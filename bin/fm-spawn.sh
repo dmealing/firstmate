@@ -604,6 +604,22 @@
 #   mutation. Secondmate launches carry neither key, because supervision
 #   relies on full skill descriptions. Read on every spawn and relaunch;
 #   inherited into secondmate homes.
+# Claude lean worker profile (config/claude-worker-lean):
+#   Opt-in; absent changes nothing. When the file exists, Claude ship and
+#   scout launches also carry, through __CLAUDELEANENV__ and
+#   __CLAUDELEANFLAGS__ plus their inline --settings JSON:
+#   ENABLE_CLAUDEAI_MCP_SERVERS=false (no claude.ai connectors),
+#   CLAUDE_CODE_DISABLE_AUTO_MEMORY=1 (no auto-memory),
+#   --disallowedTools=$FM_CLAUDE_LEAN_TOOLS_OFF (claude.ai and interactive-only
+#   tools a task worker never uses), a "skillOverrides" object turning off
+#   $FM_CLAUDE_LEAN_SKILLS_OFF plus every skill name the file lists, one per
+#   line (blank lines and `#` comments ignored), and a
+#   skillListingBudgetFraction of $FM_CLAUDE_LEAN_SKILL_LISTING_FRACTION
+#   instead of the trim's value. Project MCP servers, hooks, CLAUDE.md files,
+#   and user-scope skills and settings stay. Any line that is not one skill
+#   name refuses the spawn before any mutation. Secondmate launches never
+#   carry the profile. Read on every spawn and relaunch; inherited into
+#   secondmate homes.
 # Declared account lists (config/claude-accounts, config/codex-accounts,
 # --account <entry>):
 #   Opt-in, per runner. When a runner's list is present, a ship or scout spawn
@@ -636,6 +652,10 @@
 #                  turns Remote Control on for a secondmate, or off (with the
 #                  matching defaultMode and the start-prompt trim) for a ship
 #                  or scout; both carry the autoCompactWindow
+#     __CLAUDELEANENV__ __CLAUDELEANFLAGS__ the lean worker profile's leading
+#                  environment assignments and claude flags (header "Claude
+#                  lean worker profile"; each supplies its own trailing
+#                  space, and both are empty unless that profile is on)
 #     __CLAUDENAME__ quoted claude --name display name for the launch kind
 #                  (`2nd mate · <id>`, `worker · <id>`, `scout · <id>`)
 #     __CLAUDESTATEMOD__ quoted path of the tracked firstmate-herdr-state mod
@@ -1088,8 +1108,46 @@ if [ "$CLAUDE_PLUGINS_OFF_PRESENT" = 1 ]; then
     CLAUDE_PLUGINS_OFF_JSON="$CLAUDE_PLUGINS_OFF_JSON${CLAUDE_PLUGINS_OFF_JSON:+,}\"$plugin_line\":false"
   done <"$CONFIG/claude-worker-plugins-off"
 fi
+# Claude lean worker profile (header above): config/claude-worker-lean is
+# resolved before any mutation for the same reason.
+FM_CLAUDE_LEAN_SKILL_LISTING_FRACTION=0.002
+FM_CLAUDE_LEAN_TOOLS_OFF=Artifact,ArtifactComments,ArtifactData,AskUserQuestion,CronCreate,CronDelete,CronList,DesignSync,PushNotification,RemoteTrigger,ScheduleWakeup,SendToProject,SendToProjectContext,Workflow
+FM_CLAUDE_LEAN_SKILLS_OFF="artifact-capabilities artifact-design artifact-diagramming dataviz fewer-permission-prompts init keybindings-help loop plugin-authoring schedule update-config workflow-authoring"
+if ! CLAUDE_LEAN_PRESENT=$(fm_config_source_present "$CONFIG/claude-worker-lean"); then
+  exit 1
+fi
+CLAUDE_LEAN_ENV=
+CLAUDE_LEAN_FLAGS=
+CLAUDE_LEAN_SETTING=
+if [ "$CLAUDE_LEAN_PRESENT" = 1 ]; then
+  if [ ! -f "$CONFIG/claude-worker-lean" ] || [ ! -r "$CONFIG/claude-worker-lean" ]; then
+    echo "error: config/claude-worker-lean must be a readable regular file; it may be empty or list one extra skill name per line to turn off" >&2
+    exit 1
+  fi
+  lean_skills=$FM_CLAUDE_LEAN_SKILLS_OFF
+  while IFS= read -r skill_line || [ -n "$skill_line" ]; do
+    skill_line=${skill_line%%#*}
+    skill_line=$(printf '%s' "$skill_line" | tr -d '[:space:]')
+    [ -n "$skill_line" ] || continue
+    if ! printf '%s\n' "$skill_line" | grep -Eqx '[A-Za-z0-9][A-Za-z0-9._-]*(:[A-Za-z0-9][A-Za-z0-9._-]*)?'; then
+      echo "error: config/claude-worker-lean holds '$skill_line'; each line must name one Claude skill to turn off in workers, such as hass-axi or plugin:skill" >&2
+      exit 1
+    fi
+    lean_skills="$lean_skills $skill_line"
+  done <"$CONFIG/claude-worker-lean"
+  lean_overrides=
+  for skill_line in $lean_skills; do
+    case ",$lean_overrides," in *",\"$skill_line\":\"off\","*) continue ;; esac
+    lean_overrides="$lean_overrides${lean_overrides:+,}\"$skill_line\":\"off\""
+  done
+  CLAUDE_LEAN_ENV='ENABLE_CLAUDEAI_MCP_SERVERS=false CLAUDE_CODE_DISABLE_AUTO_MEMORY=1 '
+  CLAUDE_LEAN_FLAGS="--disallowedTools=$FM_CLAUDE_LEAN_TOOLS_OFF "
+  CLAUDE_LEAN_SETTING=",\"skillOverrides\":{$lean_overrides}"
+  FM_CLAUDE_SKILL_LISTING_FRACTION=$FM_CLAUDE_LEAN_SKILL_LISTING_FRACTION
+fi
 CLAUDE_WORKER_TRIM_SETTING=",\"skillListingBudgetFraction\":$FM_CLAUDE_SKILL_LISTING_FRACTION"
 [ -z "$CLAUDE_PLUGINS_OFF_JSON" ] || CLAUDE_WORKER_TRIM_SETTING="$CLAUDE_WORKER_TRIM_SETTING,\"enabledPlugins\":{$CLAUDE_PLUGINS_OFF_JSON}"
+CLAUDE_WORKER_TRIM_SETTING="$CLAUDE_WORKER_TRIM_SETTING$CLAUDE_LEAN_SETTING"
 SUB_HOME_MARKER=".fm-secondmate-home"
 if [ -e "$STATE" ] || [ -L "$STATE" ]; then
   fm_backlog_directory_present "$STATE" "state directory" || {
@@ -3199,7 +3257,7 @@ launch_template() {
   # project and fetched content. A persistent secondmate receives its own
   # supervisor contract instead, so this task-worker statement does not apply.
   claude)
-    printf '%s' 'CLAUDE_CODE_ENABLE_PROMPT_SUGGESTION=false CLAUDE_CODE_SEND_FEEDBACK=0 claude __CLAUDERESUME____CLAUDEPERMFLAG__ __CLAUDEADDDIRS__--settings __CLAUDESETTINGS__ --name __CLAUDENAME__ --plugin-dir __CLAUDESTATEMOD__ '
+    printf '%s' '__CLAUDELEANENV__CLAUDE_CODE_ENABLE_PROMPT_SUGGESTION=false CLAUDE_CODE_SEND_FEEDBACK=0 claude __CLAUDERESUME____CLAUDEPERMFLAG__ __CLAUDEADDDIRS____CLAUDELEANFLAGS__--settings __CLAUDESETTINGS__ --name __CLAUDENAME__ --plugin-dir __CLAUDESTATEMOD__ '
     if [ "$kind" != secondmate ]; then
       printf '%s' '__CLAUDEEXCLUDE__'
       printf '%s' "--append-system-prompt '$(spawn_claude_task_channel_statement)' "
@@ -8119,7 +8177,13 @@ case "$LAUNCH" in
 *__CLAUDESETTINGS__*)
   if [ "$KIND" = secondmate ]; then
     LAUNCH=${LAUNCH//__CLAUDESETTINGS__/$(shell_quote "$STATE_REAL/$ID.claude-settings.json")}
+    LAUNCH=${LAUNCH//__CLAUDELEANENV__/}
+    LAUNCH=${LAUNCH//__CLAUDELEANFLAGS__/}
   else
+    # The lean worker profile (header "Claude lean worker profile") is empty
+    # unless config/claude-worker-lean exists.
+    LAUNCH=${LAUNCH//__CLAUDELEANENV__/$CLAUDE_LEAN_ENV}
+    LAUNCH=${LAUNCH//__CLAUDELEANFLAGS__/$CLAUDE_LEAN_FLAGS}
     # Remote Control off and the matching defaultMode (launch_template() above
     # owns the reason), plus the worker compact window and start-prompt trim
     # (headers "Claude worker compact window" and "Claude worker start-prompt
