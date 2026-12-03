@@ -197,13 +197,22 @@ $ curl .../repos/fixture/fixture-repo/commits/<sha>/status
 {"state":"","sha":"","total_count":0,"statuses":null,...}
 ```
 
-This is read as `none`, the same way GitLab's null `head_pipeline` is read as `none` in `docs/gitlab-merge-watch.md`, and refuses the merge rather than treating an absent check as nothing to verify:
+This is read as `none`, the same way GitLab's null `head_pipeline` is read as `none` in `docs/gitlab-merge-watch.md`, and by default refuses the merge rather than treating an absent check as nothing to verify:
 
 ```
 $ fm-pr-merge.sh task-f2 https://localhost/fixture/fixture-repo/pulls/<open-mergeable-pr>
 error: refusing to merge ...
   - the combined commit status is "none", not success
 ```
+
+Gitea reports the same zero count with a different state, read on 2026-12-03 from public repositories' default-branch heads with `curl <base>/api/v1/repos/<owner>/<repo>/commits/<sha>/status?limit=50&page=1`, reduced to these fields:
+
+```
+gitea.com (29.0.0+dev-444-gb6f232087a)  {"state":"pending","total_count":0,"statuses":null}
+codeberg.org (Forgejo 17.0.0)           {"state":"","total_count":0,"statuses":null}
+```
+
+The only exception to the refusal is an attended `--allow-no-pipeline` on an explicit captain order, which waives exactly a head holding zero statuses; the header of `bin/fm-pr-merge.sh` owns its guards.
 
 **Not verified here:** the shape of a populated (non-empty) combined-status response from a real Forgejo Actions run, its pagination, the pull request `draft` field, and the compare endpoint's `total_commits` for a head that lacks base-branch commits.
 Standing up a Forgejo Actions runner was out of scope for this pass; the merge gate requires the combined status's `state` field to read exactly `success`, matching GitHub's and GitLab's own state enums, and refuses on anything else including an unrecognized value - the same fail-safe-refuse posture as every other condition here.
