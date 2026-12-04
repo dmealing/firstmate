@@ -110,9 +110,9 @@
 # canceled, or stale pipeline still refuses, every other condition still
 # holds, and a project that requires a pipeline to succeed still refuses
 # through detailed_merge_status. It is refused while the away-posture record
-# exists and on any forge other than GitLab. The verified head is then passed
-# to glab as --sha, so a push that lands between that read and the merge fails
-# the merge instead of landing commits nothing verified. A recorded pr_head that disagrees with the live head is
+# exists and on GitHub; its Forgejo meaning is described below. The verified
+# head is then passed to glab as --sha, so a push that lands between that read
+# and the merge fails the merge instead of landing commits nothing verified. A recorded pr_head that disagrees with the live head is
 # reported rather than trusted, because a rebase moves the head and leaves the
 # recorded value stale. Reading that state needs glab and jq, and either one
 # absent stops the merge before any state is recorded.
@@ -123,7 +123,14 @@
 # every status page, is success (an unconfigured status, reported as "none",
 # refuses rather than being treated as nothing to check, the same reading
 # GitLab's null head_pipeline gets above). Every
-# failing condition is reported, not just the first. tea exposes no head-
+# failing condition is reported, not just the first. An attended
+# --allow-no-pipeline, for a repository that runs no CI at all, waives only the
+# status condition and only when the first status page reports total_count 0,
+# an empty or null statuses list, and a state of "" or "pending" (Forgejo and
+# Gitea respectively report those for a head with no status). Any status at the
+# head, whatever its state, and any unreadable status read still refuse, every
+# other condition still holds, and it is refused while the away-posture record
+# exists. tea exposes no head-
 # binding flag on its own merge subcommand, so the verified head is instead
 # passed as head_commit_id to a direct call against Forgejo/Gitea's REST API
 # (through "tea api"), which rejects a mismatched value with "head out of
@@ -330,8 +337,8 @@ done
 # --allow-red names one check run to waive, which only GitHub's per-check
 # reading can match. GitLab and Forgejo each collapse their checks into a
 # single head verdict - a head pipeline status and a combined commit status -
-# so there is no per-check name to waive there; GitLab's only waiver is the
-# whole-pipeline absence --allow-no-pipeline covers. Refuse the combination
+# so there is no per-check name to waive there; their only check waiver is the
+# total absence --allow-no-pipeline covers. Refuse the combination
 # rather than accept a flag that would be silently dropped into a refusal the
 # caller cannot explain.
 if [ "${#ALLOW_RED[@]}" -gt 0 ]; then
@@ -346,11 +353,11 @@ if [ "${#ALLOW_RED[@]}" -gt 0 ]; then
       ;;
   esac
 fi
-# --allow-no-pipeline waives only GitLab's own reading of a merge request that
-# has no head pipeline at all. GitHub's per-check waivers and Forgejo's
-# combined status have no such state to waive, so it is refused there too.
-if [ "$ALLOW_NO_PIPELINE" = true ] && [ "$PROVIDER" != gitlab ]; then
-  echo "error: --allow-no-pipeline applies only to GitLab, where it waives a merge request that has no head pipeline at all" >&2
+# --allow-no-pipeline waives only a head with no CI result at all: GitLab's null
+# head_pipeline, or a Forgejo combined status holding zero statuses. GitHub's
+# per-check waivers have no such state to waive, so it is refused there.
+if [ "$ALLOW_NO_PIPELINE" = true ] && [ "$PROVIDER" = github ]; then
+  echo "error: --allow-no-pipeline applies only to GitLab and Forgejo, where it waives a head that has no pipeline or commit status at all" >&2
   exit 2
 fi
 if [ "${#ALLOW_MISSING[@]}" -gt 0 ]; then
@@ -757,6 +764,7 @@ forgejo_verify_mergeable() {
   local total=0 named=0 refusals=''
   local state='' mergeable='' draft='' live_head='' ci_state='' page_state='' page_count='' page=1
   local base_ref='' compare_json='' behind='unreadable'
+  local page_empty='' no_statuses=false status_waived=false
 
   if ! pr_json=$(tea api --login "$FORGEJO_LOGIN" --repo "$PR_OWNER/$PR_REPO" \
       "/repos/{owner}/{repo}/pulls/$PR_NUMBER" 2>/dev/null) || [ -z "$pr_json" ]; then
@@ -818,22 +826,26 @@ FIELDS
       || ! fields=$(printf '%s' "$status_json" | jq -r '
           if type == "object" and ((.statuses // []) | type) == "array" then
             "count=" + ((.statuses // []) | length | tostring),
-            "state=" + ((.state // "") | tostring)
+            "state=" + ((.state // "") | tostring),
+            "empty=" + (has("statuses") and ((.statuses // []) | length) == 0
+              and .total_count == 0 and (.state == "" or .state == "pending") | tostring)
           else
             error("status payload is not a combined status")
           end' 2>/dev/null); then
       ci_state=unreadable
       break
     fi
-    page_count='' page_state=''
+    page_count='' page_state='' page_empty=''
     while IFS= read -r line; do
       case "$line" in
         count=*) page_count=${line#count=} ;;
         state=*) page_state=${line#state=} ;;
+        empty=*) page_empty=${line#empty=} ;;
       esac
     done <<FIELDS
 $fields
 FIELDS
+    [ "$page" != 1 ] || [ "$page_empty" != true ] || no_statuses=true
     [ "$page_count" != 0 ] || break
     if [ "$page_state" != success ]; then
       ci_state=${page_state:-unreadable}
@@ -860,9 +872,15 @@ FIELDS
   [ "$draft" != true ] \
     || refusals="$refusals  - the pull request is a draft
 "
-  [ "$ci_state" = success ] \
-    || refusals="$refusals  - the combined commit status is \"$ci_state\", not success
+  # The waiver covers only a head the server positively reports as holding no
+  # status; a short or contradictory payload is not that report.
+  if [ "$ALLOW_NO_PIPELINE" = true ] && [ "$no_statuses" = true ]; then
+    status_waived=true
+  else
+    [ "$ci_state" = success ] \
+      || refusals="$refusals  - the combined commit status is \"$ci_state\", not success
 "
+  fi
   # Commits on the base branch that the head lacks: the compare of head...base.
   if [ -n "$base_ref" ] \
     && compare_json=$(tea api --login "$FORGEJO_LOGIN" --repo "$PR_OWNER/$PR_REPO" \
@@ -880,8 +898,13 @@ FIELDS
     printf '%s' "$refusals" >&2
     return 1
   fi
-  printf 'verified: %s is open and mergeable, with a successful combined status at head %s\n' \
-    "$URL" "$live_head" >&2
+  if [ "$status_waived" = true ]; then
+    printf 'verified: %s is open and mergeable at head %s, with no commit status, waived by --allow-no-pipeline\n' \
+      "$URL" "$live_head" >&2
+  else
+    printf 'verified: %s is open and mergeable, with a successful combined status at head %s\n' \
+      "$URL" "$live_head" >&2
+  fi
   FM_PR_MERGE_HEAD=$live_head
 }
 
@@ -1536,7 +1559,7 @@ require_current_away_authority() {
     return 2
   fi
   if [ "$FM_PR_AWAY_POSTURE" = true ] && [ "$ALLOW_NO_PIPELINE" = true ]; then
-    echo "error: --allow-no-pipeline is attended-only; while the away-posture record exists a GitLab merge requires a successful head pipeline" >&2
+    echo "error: --allow-no-pipeline is attended-only; while the away-posture record exists a merge requires a successful head pipeline or commit status" >&2
     return 2
   fi
 }

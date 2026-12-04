@@ -569,8 +569,8 @@ write_forgejo_pr_json() {
 
 # write_forgejo_status_json <file> [state=<value>] [total_count=<n>]
 # Defaults to a successful combined status; total_count=0 renders the
-# unconfigured-CI shape verified against a real instance (empty state, zero
-# count), regardless of any state= override.
+# unconfigured-CI shape verified against a real Forgejo instance (empty state,
+# zero count), regardless of any state= override.
 write_forgejo_status_json() {
   local file=$1 kv key value
   local state=success total=1
@@ -4559,7 +4559,7 @@ test_allow_no_pipeline_merges_only_a_null_head_pipeline() {
   pass "fm-pr-merge --allow-no-pipeline waives only a null GitLab head pipeline and keeps every other condition"
 }
 
-test_allow_no_pipeline_is_attended_only_and_gitlab_only() {
+test_allow_no_pipeline_is_attended_only_and_refused_on_github() {
   local case_dir rc head
   case_dir=$(make_gitlab_case gitlab-no-pipeline-away pipeline=null)
   write_away_record "$case_dir" --words 'merge task-x1'
@@ -4593,22 +4593,113 @@ test_allow_no_pipeline_is_attended_only_and_gitlab_only() {
   rc=$?
   set -e
   expect_code 2 "$rc" "github-no-pipeline: the waiver must not apply on GitHub"
-  assert_grep '--allow-no-pipeline applies only to GitLab' "$case_dir/stderr" \
-    "github-no-pipeline: the refusal did not name GitLab"
+  assert_grep '--allow-no-pipeline applies only to GitLab and Forgejo' "$case_dir/stderr" \
+    "github-no-pipeline: the refusal did not name the forges it applies to"
   assert_no_grep 'pr merge' "$case_dir/gh.log" \
     "github-no-pipeline: gh pr merge ran despite the waiver"
 
-  case_dir=$(make_forgejo_case forgejo-no-pipeline)
+  case_dir=$(make_forgejo_case forgejo-no-pipeline-away)
+  write_forgejo_status_json "$case_dir/tea-status.json" total_count=0
+  write_away_record "$case_dir"
   set +e
   run_pr_merge "$case_dir" task-x1 "$FJ_URL" --allow-no-pipeline \
     > "$case_dir/stdout" 2> "$case_dir/stderr"
   rc=$?
   set -e
-  expect_code 2 "$rc" "forgejo-no-pipeline: the waiver must not apply on Forgejo"
-  assert_grep '--allow-no-pipeline applies only to GitLab' "$case_dir/stderr" \
-    "forgejo-no-pipeline: the refusal did not name GitLab"
-  [ ! -s "$case_dir/tea.log" ] || fail "forgejo-no-pipeline: tea ran despite the waiver"
-  pass "fm-pr-merge --allow-no-pipeline is attended-only, takes no value, and applies only to GitLab"
+  expect_code 2 "$rc" "forgejo-no-pipeline-away: the waiver must be refused while away"
+  assert_grep '--allow-no-pipeline is attended-only' "$case_dir/stderr" \
+    "forgejo-no-pipeline-away: the refusal did not name attended-only"
+  [ ! -e "$case_dir/tea-merge-called" ] || fail "forgejo-no-pipeline-away: tea merged despite an away waiver"
+  pass "fm-pr-merge --allow-no-pipeline is attended-only, takes no value, and is refused on GitHub"
+}
+
+# --allow-no-pipeline on Forgejo is for a repository with no CI: it waives only
+# a head whose combined status positively reports zero statuses.
+test_forgejo_allow_no_pipeline_merges_only_a_head_with_no_status() {
+  local case_dir rc name payload expected
+
+  # Forgejo reports an empty state for such a head, Gitea reports pending.
+  for payload in \
+    '{"state":"","total_count":0,"statuses":null}' \
+    '{"state":"pending","total_count":0,"statuses":null}' \
+    '{"state":"","total_count":0,"statuses":[]}'; do
+    case_dir=$(make_forgejo_case forgejo-no-status-waived)
+    printf '%s\n' "$payload" > "$case_dir/tea-status.json"
+    run_pr_merge "$case_dir" task-x1 "$FJ_URL" --allow-no-pipeline \
+      > "$case_dir/stdout" 2> "$case_dir/stderr" \
+      || fail "forgejo-no-status-waived: $payload should merge: $(cat "$case_dir/stderr")"
+    [ -e "$case_dir/tea-merge-called" ] || fail "forgejo-no-status-waived: $payload did not merge"
+    assert_grep "at head $FJ_HEAD, with no commit status, waived by --allow-no-pipeline" "$case_dir/stderr" \
+      "forgejo-no-status-waived: the waived verification was not reported"
+    assert_grep "pr=$FJ_URL" "$case_dir/state/task-x1.meta" \
+      "forgejo-no-status-waived: the merge was not recorded"
+    rm -rf "$case_dir"
+  done
+
+  case_dir=$(make_forgejo_case forgejo-no-status-flag-absent)
+  printf '{"state":"pending","total_count":0,"statuses":null}\n' > "$case_dir/tea-status.json"
+  set +e
+  run_pr_merge "$case_dir" task-x1 "$FJ_URL" > "$case_dir/stdout" 2> "$case_dir/stderr"
+  rc=$?
+  set -e
+  expect_code 1 "$rc" "forgejo-no-status-flag-absent: no status must still refuse by default"
+  assert_grep 'the combined commit status is "none", not success' "$case_dir/stderr" \
+    "forgejo-no-status-flag-absent: the refusal did not name the missing status"
+  [ ! -e "$case_dir/tea-merge-called" ] || fail "forgejo-no-status-flag-absent: merged without the waiver"
+
+  while IFS='|' read -r name expected payload; do
+    case_dir=$(make_forgejo_case "forgejo-no-status-refuse-$name")
+    printf '%s\n' "$payload" > "$case_dir/tea-status.json"
+    set +e
+    run_pr_merge "$case_dir" task-x1 "$FJ_URL" --allow-no-pipeline \
+      > "$case_dir/stdout" 2> "$case_dir/stderr"
+    rc=$?
+    set -e
+    expect_code 1 "$rc" "forgejo-no-status-refuse-$name: the waiver must not merge"
+    assert_grep "the combined commit status is \"$expected\", not success" "$case_dir/stderr" \
+      "forgejo-no-status-refuse-$name: the refusal did not name the status"
+    [ ! -e "$case_dir/tea-merge-called" ] \
+      || fail "forgejo-no-status-refuse-$name: a merge was attempted despite the refusal"
+  done <<'CASES'
+pending|pending|{"state":"pending","total_count":1,"statuses":[{"context":"ci","status":"pending"}]}
+failure|failure|{"state":"failure","total_count":1,"statuses":[{"context":"ci","status":"failure"}]}
+error|error|{"state":"error","total_count":1,"statuses":[{"context":"ci","status":"error"}]}
+mixed|failure|{"state":"failure","total_count":2,"statuses":[{"context":"a","status":"success"},{"context":"b","status":"failure"}]}
+count-without-list|none|{"state":"pending","total_count":3,"statuses":null}
+no-count|none|{"state":"","statuses":[]}
+no-list|none|{"state":"","total_count":0}
+failed-state|none|{"state":"failure","total_count":0,"statuses":null}
+CASES
+
+  case_dir=$(make_forgejo_case forgejo-no-status-later-page)
+  write_forgejo_status_json "$case_dir/tea-status-page2.json" state=failure
+  set +e
+  run_pr_merge "$case_dir" task-x1 "$FJ_URL" --allow-no-pipeline \
+    > "$case_dir/stdout" 2> "$case_dir/stderr"
+  rc=$?
+  set -e
+  expect_code 1 "$rc" "forgejo-no-status-later-page: a later failing page must refuse"
+
+  case_dir=$(make_forgejo_case forgejo-no-status-unreadable)
+  : > "$case_dir/tea-status-fails"
+  set +e
+  run_pr_merge "$case_dir" task-x1 "$FJ_URL" --allow-no-pipeline \
+    > "$case_dir/stdout" 2> "$case_dir/stderr"
+  rc=$?
+  set -e
+  expect_code 1 "$rc" "forgejo-no-status-unreadable: an unreadable status must not be waived"
+
+  case_dir=$(make_forgejo_case forgejo-no-status-draft draft=true)
+  write_forgejo_status_json "$case_dir/tea-status.json" total_count=0
+  set +e
+  run_pr_merge "$case_dir" task-x1 "$FJ_URL" --allow-no-pipeline \
+    > "$case_dir/stdout" 2> "$case_dir/stderr"
+  rc=$?
+  set -e
+  expect_code 1 "$rc" "forgejo-no-status-draft: every other condition still holds"
+  assert_grep 'the pull request is a draft' "$case_dir/stderr" \
+    "forgejo-no-status-draft: the refusal did not name the draft"
+  pass "fm-pr-merge --allow-no-pipeline waives only a Forgejo head with zero statuses"
 }
 
 # A head that lacks the base branch tip was validated against an older base, so
@@ -4825,7 +4916,8 @@ test_required_partial_reads_report_all_failures
 test_allow_red_refused_on_forgejo
 test_allow_missing_refused_on_forgejo
 test_allow_no_pipeline_merges_only_a_null_head_pipeline
-test_allow_no_pipeline_is_attended_only_and_gitlab_only
+test_allow_no_pipeline_is_attended_only_and_refused_on_github
+test_forgejo_allow_no_pipeline_merges_only_a_head_with_no_status
 test_github_stale_base_refuses_and_override_waives
 test_gitlab_stale_base_refuses_and_override_waives
 test_forgejo_stale_base_refuses_and_override_waives
