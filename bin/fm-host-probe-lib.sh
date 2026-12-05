@@ -12,7 +12,8 @@
 #   host_os         uname -s, or unknown
 # Darwin reads sysctl (vm.loadavg, kern.memorystatus_level, hw.memsize,
 # hw.logicalcpu); other systems read /proc/loadavg and /proc/meminfo
-# (MemAvailable/MemTotal). Cores come from getconf with a sysctl fallback.
+# (MemAvailable/MemTotal), under FM_PROC_ROOT_OVERRIDE in place of /proc when
+# set (tests). Cores come from getconf with a sysctl fallback.
 # A probe that cannot be read degrades to unknown (or empty) and is never an
 # error; callers decide what an unknown probe means for their verdict.
 
@@ -20,7 +21,7 @@ fm_host_probe_uint() { case "${1:-}" in ''|*[!0-9]*) return 1 ;; *) return 0 ;; 
 
 # shellcheck disable=SC2034  # the probe results are this function's output for the sourcing script
 fm_host_probe() {
-  local v
+  local v proc_root=${FM_PROC_ROOT_OVERRIDE:-/proc}
   host_os=$(uname -s 2>/dev/null) || host_os=unknown
   [ -n "$host_os" ] || host_os=unknown
 
@@ -28,7 +29,7 @@ fm_host_probe() {
   if [ "$host_os" = Darwin ]; then
     v=$(sysctl -n vm.loadavg 2>/dev/null | tr -d '{}' | awk '{print $1}')
   else
-    v=$(awk '{print $1}' /proc/loadavg 2>/dev/null)
+    v=$(awk '{print $1}' "$proc_root/loadavg" 2>/dev/null)
   fi
   case "$v" in [0-9]*) load1=$v ;; esac
 
@@ -48,7 +49,7 @@ fm_host_probe() {
       probe_avail_gb=$(awk -v b="$v" -v p="$mem_free_pct" 'BEGIN{printf "%.2f", b * p / 100 / 1073741824}')
     fi
   else
-    v=$(awk '/^MemTotal:/{t=$2} /^MemAvailable:/{a=$2} END{if (t > 0 && a != "") printf "%d %.2f %.2f", a * 100 / t, a / 1048576, t / 1048576}' /proc/meminfo 2>/dev/null)
+    v=$(awk '/^MemTotal:/{t=$2} /^MemAvailable:/{a=$2} END{if (t > 0 && a != "") printf "%d %.2f %.2f", a * 100 / t, a / 1048576, t / 1048576}' "$proc_root/meminfo" 2>/dev/null)
     if [ -n "$v" ]; then
       # shellcheck disable=SC2086
       set -- $v

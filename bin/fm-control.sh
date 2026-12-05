@@ -84,8 +84,9 @@
 #              A replacement Claude or Pi profile must also pass this home's
 #              worker account pin (bin/fm-worker-account-lib.sh) here, so a pin
 #              that no longer resolves or is signed out refuses before the old
-#              agent stops. Under a declared config/claude-accounts list, a
-#              Claude ship or scout keeps the account its record names, and
+#              agent stops. Under a declared config/claude-accounts or
+#              config/codex-accounts list, a Claude or Codex ship or scout
+#              keeps the account its record names, and
 #              only an explicit --account <entry> moves it to another
 #              declared one, checked here the same way.
 #              A replacement omp secondmate likewise passes its per-secondmate
@@ -109,8 +110,10 @@
 #              state; it never leaves a half-transitioned task claiming to be
 #              running. A lane that was already parked takes a project
 #              capacity place again (bin/fm-project-capacity-lib.sh); when
-#              live lanes fill it, the launch is deferred, the lane stays
-#              parked, and relaunch exits 75.
+#              live lanes fill it, or another spawn holds the project's
+#              admission lock, the launch is deferred, the lane stays parked
+#              with its instructions restored byte-exact, and relaunch exits
+#              75, so a retry leaves no progress note behind.
 #              A secondmate relaunch holds that mate's liveness lock
 #              (bin/fm-secondmate-liveness-lib.sh) for the whole transaction,
 #              and refuses before anything is touched while a liveness episode
@@ -465,7 +468,11 @@ require_state_verified_backend() {  # <verb>
 # answer. Name it and stop. Do not type Escape or an option: both dismiss
 # or choose.
 refuse_blocking_prompt() {  # <dialog-name>
-  die "task $ID is blocked on a prompt: $1. Refusing to type Enter into it."
+  case "$1" in
+    'Codex hook review picker'|'Codex hook browser')
+      die "task $ID is blocked on a prompt: $1. Refusing further input. Resolve the dialog in Codex, then retry '$VERB'." ;;
+    *) die "task $ID is blocked on a prompt: $1. Refusing to type Enter into it." ;;
+  esac
 }
 
 # rendered_matches <ere>: whether any row of the visible viewport matches.
@@ -1096,8 +1103,8 @@ resolve_relaunch_profile() {
   # The launch owner applies this home's worker account pin too, but only after
   # the old agent has been stopped, so a pin that no longer resolves or is
   # signed out must refuse here, while nothing has changed yet.
-  # Under a declared Claude account list, the replacement stays on the
-  # account the task records unless --account explicitly moves it.
+  # Under a declared Claude or Codex account list, the replacement stays on
+  # the account the task records unless --account explicitly moves it.
   local account_model=$TARGET_MODEL account_mate=
   [ "$account_model" != default ] || account_model=
   [ "$KIND" != secondmate ] || account_mate=$ID
@@ -1326,10 +1333,14 @@ do_relaunch() {
     spawn_status=$?
     [ "$(fm_meta_get "$META" control_relaunch_tx)" != "$RELAUNCH_TX" ] \
       || RELAUNCH_META_PUBLISHED=1
-    if [ "$spawn_status" -eq "$FM_PROJECT_CAPACITY_DEFER_EXIT" ] && [ "$RELAUNCH_META_PUBLISHED" = 0 ]; then
+    if [ "$spawn_status" -eq "$FM_PROJECT_CAPACITY_DEFER_EXIT" ] && [ "$RELAUNCH_META_PUBLISHED" = 0 ] \
+      && [ "$relaunch_place_held" = 0 ]; then
+      if [ -n "$RELAUNCH_BRIEF" ] && [ -f "$BRIEF_PRIOR" ]; then
+        cp -p "$BRIEF_PRIOR" "$RELAUNCH_BRIEF" 2>/dev/null || true
+      fi
       journal_write "failed:$RELAUNCH_PHASE" "${CHECKPOINT_LINES[@]}" "$note_line" "rollback=deferred-at-capacity" || true
       RELAUNCH_ACTIVE=0
-      echo "deferred: relaunch of $ID waits for a free place in its project's capacity; no agent is running, and its work plus the recorded progress note are preserved at $WT" >&2
+      echo "deferred: relaunch of $ID waits for its project's capacity admission; no agent is running, its work is preserved at $WT, and its instructions were restored unchanged" >&2
       exit "$FM_PROJECT_CAPACITY_DEFER_EXIT"
     fi
     die "the replacement agent for $ID could not be launched on $TARGET_HARNESS"
