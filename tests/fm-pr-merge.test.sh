@@ -207,6 +207,8 @@ case "${1:-} ${2:-}" in
         else
           cat "$view_json"
         fi
+        jq -r '.mergeStateStatus // ""' "$view_json" \
+          > "$(dirname "$FM_TEST_GH_VIEW_JSON")/github-served-merge-state"
         if [ -f "${FM_TEST_GH_UPDATE_VIEW:-}" ] && [ -f "${FM_TEST_GH_UPDATE_DONE:-}" ] \
           && [ -f "${FM_TEST_GH_UPDATE_FINAL_VIEW:-}" ]; then
           cp "$FM_TEST_GH_UPDATE_FINAL_VIEW" "$FM_TEST_GH_UPDATE_VIEW"
@@ -302,8 +304,12 @@ case "${1:-} ${2:-}" in
           *) exit 1 ;;
         esac
         [ ! -f "${FM_TEST_GH_COMPARE_FAIL:-}" ] || exit 1
+        # GitHub reads a head as BEHIND only when it lacks base commits, so the
+        # default compare agrees with the merge state the last view served.
         if [ -f "${FM_TEST_GH_COMPARE:-}" ]; then
           cat "$FM_TEST_GH_COMPARE"
+        elif [ "$(cat "$(dirname "$FM_TEST_GH_VIEW_JSON")/github-served-merge-state" 2>/dev/null)" = BEHIND ]; then
+          printf '{"status":"diverged","ahead_by":1,"behind_by":2}\n'
         else
           printf '{"status":"ahead","behind_by":0}\n'
         fi
@@ -3864,6 +3870,8 @@ test_github_behind_update_requires_opt_in_and_passing_guards() {
     if [ "$scenario" = no-consent ]; then
       assert_grep 'requires explicit --update-branch consent' "$case_dir/stderr" \
         "github-behind-guard-no-consent: refusal did not explain the opt-in"
+      assert_no_grep 'behind base branch' "$case_dir/stderr" \
+        "github-behind-guard-no-consent: the stale-base refusal hid the --update-branch remedy"
     fi
   done
   pass "fm-pr-merge updates behind branches only with explicit opt-in after all guards pass"

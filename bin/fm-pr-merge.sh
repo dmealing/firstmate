@@ -201,9 +201,10 @@
 # compare endpoint), and a forge that cannot answer refuses rather than passing
 # silently. An attended --allow-stale-base waives only this condition, applies
 # on every forge, and is refused while the away-posture record exists. A GitHub
-# head that GitHub itself reads as BEHIND is not refused on this ground under
-# --update-branch consent: the update brings in the base tip and the merge then
-# waits for the updated head's own checks.
+# head that GitHub itself reads as BEHIND is not refused on this ground: without
+# --update-branch consent it is refused for missing consent, and under consent
+# the update brings in the base tip and the merge then waits for the updated
+# head's own checks.
 #
 # Before either forge merge, the task's existing per-task control lock
 # serializes the captain-hold check through the forge command. A still-held or
@@ -1313,10 +1314,10 @@ EOF
   else
     behind=unreadable
   fi
-  # A BEHIND head under --update-branch consent is not refused here: the update
-  # brings the base tip into the head, and the merge then waits for that new
-  # head's own checks, so its validation includes the current base.
-  if [ "$FM_PR_GITHUB_BEHIND" != true ] || [ "$UPDATE_BRANCH" != true ]; then
+  # A BEHIND head is not refused here: without --update-branch consent the merge
+  # refuses it for missing consent, and under consent the update brings the base
+  # tip into the head and the merge then waits for that new head's own checks.
+  if [ "$FM_PR_GITHUB_BEHIND" != true ]; then
     before_stale=$refusals
     stale_base_refusal "$behind" "$base" "$live_head"
     [ "$refusals" = "$before_stale" ] || FM_PR_GITHUB_OTHER_REFUSAL=true
