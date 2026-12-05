@@ -102,6 +102,9 @@ SH
 printf '%s\n' "\$*" >> "$world/control.log"
 if [ "\${2:-}" = relaunch ] && [ "\${3:-}" = --note-file ]; then cat "\$4" >> "$world/control.log"; fi
 [ ! -e "$world/control.fail" ] || { echo "error: control refused"; exit 1; }
+if [ "\${2:-}" = relaunch ] && [ -e "$world/control.worker-reports" ]; then
+  cat "$world/control.worker-reports" >> "$world/state/\$1.status"
+fi
 if [ "\${2:-}" = relaunch ] && [ -e "$world/control.defer" ]; then
   echo "deferred: relaunch of \$1 waits for a free place in its project's capacity" >&2
   exit 75
@@ -1060,6 +1063,23 @@ test_capacity_deferred_relaunch_is_retried_by_a_later_tick() {
   pass "a relaunch deferred at project capacity keeps the lane parked silently, writes no relaunched line, and a later tick relaunches it"
 }
 
+# fm-control returns only after the replacement agent is up, so the fresh
+# worker may already have reported; its report stays the lane's latest event.
+test_relaunch_keeps_a_report_the_fresh_worker_already_wrote() {
+  local w out report
+  w=$(make_world relaunch-early-report "$GH_URL"); gh_fixture "$w/gh.1.json"; park_world "$w"
+  gh_fixture "$w/gh.1.json" 'rollup="FAILURE"'
+  report="blocked [at=$(date +%s)]: the failing check needs a captain decision"
+  printf '%s\n' "$report" > "$w/control.worker-reports"
+  out=$(tick_and_report "$w" relaunch-early-report)
+  case "$out" in "relaunched lane: PR "*) ;; *) fail "relaunch-early-report: tick output: $out" ;; esac
+  [ "$(tail -1 "$w/state/lane.status")" = "$report" ] \
+    || fail "relaunch-early-report: the worker's own report was buried: $(tail -1 "$w/state/lane.status")"
+  ! grep -q 'relaunched from review park' "$w/state/lane.status" \
+    || fail "relaunch-early-report: a relaunched line followed the worker's report"
+  pass "a relaunch whose fresh worker already reported keeps that report as the lane's latest event"
+}
+
 test_closed_pr_is_reported_once() {
   local w out
   w=$(make_world closed "$GH_URL"); gh_fixture "$w/gh.1.json"; park_world "$w"
@@ -1388,6 +1408,7 @@ fm_test_run \
   test_quiet_parked_lane_and_approval_do_not_relaunch \
   test_failed_relaunch_keeps_record_and_stops_retrying \
   test_capacity_deferred_relaunch_is_retried_by_a_later_tick \
+  test_relaunch_keeps_a_report_the_fresh_worker_already_wrote \
   test_closed_pr_is_reported_once \
   test_tick_parks_clean_idle_lanes_only_when_opted_in \
   test_land_requires_opt_in_but_always_cleans_parked \

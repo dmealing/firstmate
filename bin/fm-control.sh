@@ -110,8 +110,10 @@
 #              state; it never leaves a half-transitioned task claiming to be
 #              running. A lane that was already parked takes a project
 #              capacity place again (bin/fm-project-capacity-lib.sh); when
-#              live lanes fill it, the launch is deferred, the lane stays
-#              parked, and relaunch exits 75.
+#              live lanes fill it, or another spawn holds the project's
+#              admission lock, the launch is deferred, the lane stays parked
+#              with its instructions restored byte-exact, and relaunch exits
+#              75, so a retry leaves no progress note behind.
 #              A secondmate relaunch holds that mate's liveness lock
 #              (bin/fm-secondmate-liveness-lib.sh) for the whole transaction,
 #              and refuses before anything is touched while a liveness episode
@@ -1331,10 +1333,14 @@ do_relaunch() {
     spawn_status=$?
     [ "$(fm_meta_get "$META" control_relaunch_tx)" != "$RELAUNCH_TX" ] \
       || RELAUNCH_META_PUBLISHED=1
-    if [ "$spawn_status" -eq "$FM_PROJECT_CAPACITY_DEFER_EXIT" ] && [ "$RELAUNCH_META_PUBLISHED" = 0 ]; then
+    if [ "$spawn_status" -eq "$FM_PROJECT_CAPACITY_DEFER_EXIT" ] && [ "$RELAUNCH_META_PUBLISHED" = 0 ] \
+      && [ "$relaunch_place_held" = 0 ]; then
+      if [ -n "$RELAUNCH_BRIEF" ] && [ -f "$BRIEF_PRIOR" ]; then
+        cp -p "$BRIEF_PRIOR" "$RELAUNCH_BRIEF" 2>/dev/null || true
+      fi
       journal_write "failed:$RELAUNCH_PHASE" "${CHECKPOINT_LINES[@]}" "$note_line" "rollback=deferred-at-capacity" || true
       RELAUNCH_ACTIVE=0
-      echo "deferred: relaunch of $ID waits for a free place in its project's capacity; no agent is running, and its work plus the recorded progress note are preserved at $WT" >&2
+      echo "deferred: relaunch of $ID waits for its project's capacity admission; no agent is running, its work is preserved at $WT, and its instructions were restored unchanged" >&2
       exit "$FM_PROJECT_CAPACITY_DEFER_EXIT"
     fi
     die "the replacement agent for $ID could not be launched on $TARGET_HARNESS"

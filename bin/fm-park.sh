@@ -77,8 +77,9 @@
 # resume writes a note naming the PR, the parked head and the trigger, then runs
 # bin/fm-control.sh relaunch --note-file, which starts a fresh agent of the
 # recorded adapter in the same copy on the same branch with its original brief
-# plus that note. Success appends a working: line superseding the declared wait
-# and removes the park record. A relaunch deferred at project capacity (exit 75,
+# plus that note. Success appends a working: line superseding the declared wait,
+# unless the fresh worker already wrote its own status line, and removes the
+# park record. A relaunch deferred at project capacity (exit 75,
 # bin/fm-project-capacity-lib.sh) writes nothing, keeps the record unchanged and
 # exits 75, so a later tick retries it once a place frees. Any other failure
 # keeps the record with resume_error=, which crew state reports as blocked and
@@ -689,7 +690,7 @@ cmd_park() {
 # --- resume ----------------------------------------------------------------
 
 cmd_resume() {
-  local id=${1-} trigger pr head note out rc=0 rec
+  local id=${1-} trigger pr head note out rc=0 rec status_size
   task_id_ok "$id" || die "usage: fm-park.sh resume <task-id> --trigger <text>" 2
   shift
   [ "${1-}" = --trigger ] && [ -n "${2-}" ] || die "usage: fm-park.sh resume <task-id> --trigger <text>" 2
@@ -705,6 +706,7 @@ cmd_resume() {
     printf 'You are a fresh agent relaunched in the same local copy on the same branch because: %s.\n' "$trigger"
     printf 'Read the PR and its new review activity, address it on this branch, then report again exactly as your instructions define done.\n'
   } > "$note"
+  status_size=$(wc -c < "$STATE/$id.status" 2>/dev/null | tr -d ' ' || true)
   out=$(FM_HOME=$FM_HOME fm_run_timed "$ACTION_SECS" "$CONTROL_BIN" "$id" relaunch --note-file "$note" 2>&1) || rc=$?
   if [ "$rc" -eq "$FM_PROJECT_CAPACITY_DEFER_EXIT" ]; then
     printf 'relaunch-deferred %s: PR %s (%s): %s\n' "$id" "$pr" "$trigger" "$(printf '%s\n' "$out" | tail -1)" >&2
@@ -716,7 +718,8 @@ cmd_resume() {
     printf 'relaunch-failed %s: PR %s (%s): %s\n' "$id" "$pr" "$trigger" "$(printf '%s\n' "$out" | tail -1)"
     return 1
   fi
-  status_append "$id" "working [at=$(date +%s)]: relaunched from review park: $trigger"
+  [ "$(wc -c < "$STATE/$id.status" 2>/dev/null | tr -d ' ' || true)" != "$status_size" ] \
+    || status_append "$id" "working [at=$(date +%s)]: relaunched from review park: $trigger"
   rm -f -- "$rec"
   printf 'relaunched %s: PR %s - %s\n' "$id" "$pr" "$trigger"
 }

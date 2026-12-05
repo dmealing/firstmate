@@ -849,14 +849,64 @@ test_relaunch_of_a_parked_lane_is_deferred_at_capacity() {
   mkdir -p "$dir/home/config"
   printf 'proj 1\n' > "$dir/home/config/project-capacity"
   printf 'project=%s\nkind=ship\n' "$dir/proj" > "$dir/home/state/holder.meta"
+  cp -p "$dir/home/data/rl-cap/brief.md" "$dir/brief.before"
   out=$(run_control "$dir" rl-cap relaunch --note "resume the parked work"); rc=$?
   expect_code 75 "$rc" "a parked relaunch at capacity should exit with the deferral code"$'\n'"$out"
+  cmp -s "$dir/brief.before" "$dir/home/data/rl-cap/brief.md" \
+    || fail "a deferred relaunch left a progress note in the instructions"
+  out=$(run_control "$dir" rl-cap relaunch --note "resume the parked work"); rc=$?
+  expect_code 75 "$rc" "a retried parked relaunch at capacity should defer again"$'\n'"$out"
+  cmp -s "$dir/brief.before" "$dir/home/data/rl-cap/brief.md" \
+    || fail "two deferred relaunches accumulated progress notes in the instructions"
   assert_contains "$out" "deferred:" "the deferred relaunch should say it was deferred"
   assert_not_contains "$out" "could not be launched" "a deferral is not a launch failure"
   [ "$(journal_field "$dir" rl-cap rollback)" = deferred-at-capacity ] \
     || fail "the journal should record the deferral, got '$(journal_field "$dir" rl-cap rollback)'"
   assert_no_grep "Firstmate operational input waiting: read" "$dir/fake/literal" "a deferred relaunch launched a replacement"
-  pass "fm-control relaunch: a parked lane's relaunch at capacity is deferred with exit 75"
+  pass "fm-control relaunch: a parked lane's relaunch at capacity is deferred with exit 75 and leaves its instructions byte-identical"
+}
+
+# Another spawn holding the project's admission lock is temporary, so a parked
+# lane's relaunch is deferred with exit 75 and no side effect, even with a free
+# place, and the same relaunch launches once the lock is released.
+test_relaunch_of_a_parked_lane_is_deferred_while_the_project_lock_is_held() {
+  local dir out rc holder i
+  dir=$(new_case parked-lock rl-lock)
+  add_ship_task "$dir" rl-lock
+  printf 'zsh' > "$dir/fake/command"
+  mkdir -p "$dir/home/config"
+  printf 'proj 2\n' > "$dir/home/config/project-capacity"
+  cp -p "$dir/home/data/rl-lock/brief.md" "$dir/brief.before"
+  # shellcheck disable=SC2016 # expanded by the holder's own shell
+  FM_HOME="$dir/home" FM_STATE_OVERRIDE='' bash -c '
+    . "$1/bin/fm-wake-lib.sh"
+    lock=$(fm_treehouse_project_lock_path "$2") || exit 1
+    fm_lock_try_acquire "$lock" || exit 1
+    : > "$3.held"
+    while [ ! -f "$3.release" ]; do sleep 0.05; done
+    fm_lock_release "$lock"
+  ' _ "$ROOT" "$dir/proj" "$dir/holder" &
+  holder=$!
+  i=0
+  while [ ! -f "$dir/holder.held" ]; do
+    i=$((i + 1))
+    [ "$i" -lt 200 ] || fail "the lock holder never took the project lock"
+    sleep 0.05
+  done
+  out=$(run_control "$dir" rl-lock relaunch --note "resume the parked work"); rc=$?
+  : > "$dir/holder.release"
+  wait "$holder" || true
+  expect_code 75 "$rc" "a parked relaunch behind a held project lock should exit with the deferral code"$'\n'"$out"
+  assert_contains "$out" "deferred:" "the lock-contended relaunch should say it was deferred"
+  cmp -s "$dir/brief.before" "$dir/home/data/rl-lock/brief.md" \
+    || fail "a lock-contended relaunch left a progress note in the instructions"
+  assert_no_grep "Firstmate operational input waiting: read" "$dir/fake/literal" "a lock-contended relaunch launched a replacement"
+  out=$(run_control "$dir" rl-lock relaunch --note "resume the parked work"); rc=$?
+  expect_code 0 "$rc" "the relaunch should launch once the project lock is free"$'\n'"$out"
+  assert_grep "Firstmate operational input waiting: read" "$dir/fake/literal" "the retried relaunch did not launch a replacement"
+  [ "$(grep -c '^## Progress note' "$dir/home/data/rl-lock/brief.md")" = 1 ] \
+    || fail "the launched relaunch's instructions should hold exactly one progress note"
+  pass "fm-control relaunch: a parked lane's relaunch behind a held project lock is deferred with no side effect and launches on retry"
 }
 
 # A lane whose agent was alive already holds its place, so its fm-control
@@ -3690,6 +3740,7 @@ test_relaunch_appends_the_progress_note_to_the_instructions
 test_relaunch_note_inbox_listing_is_safe_on_empty_inbox
 test_relaunch_requires_a_note_for_a_ship_task
 test_relaunch_of_a_parked_lane_is_deferred_at_capacity
+test_relaunch_of_a_parked_lane_is_deferred_while_the_project_lock_is_held
 test_relaunch_of_a_live_lane_keeps_its_place_at_capacity
 test_harness_switch_moves_the_record_and_clears_prior_wiring
 test_refused_relaunch_onto_polytoken_keeps_the_project_hook_layer

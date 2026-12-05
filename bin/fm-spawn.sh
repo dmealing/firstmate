@@ -4470,6 +4470,8 @@ fi
 # worker. A relaunch of a parked lane takes a place again when it goes live, so
 # it is admitted like a fresh spawn; only bin/fm-control.sh relaunch, which
 # stopped a lane that was alive and so still holds its place, skips the count.
+# A relaunch that finds the shared project lock held is deferred the same way,
+# because the other spawn or slot return is temporary.
 SPAWN_PROJECT_CAPACITY=
 SPAWN_PROJECT_CAPACITY_ANY=
 SPAWN_CAPACITY_ADMIT=0
@@ -4502,6 +4504,10 @@ if [ "$SPAWN_CAPACITY_ADMIT" -eq 1 ] &&
     exit 1
   }
   if ! fm_lock_try_acquire "$SPAWN_TREEHOUSE_PROJECT_LOCK"; then
+    if [ "$RELAUNCH" -eq 1 ]; then
+      echo "deferred: another spawn or Treehouse slot allocation or return holds the shared project lock for $PROJ_ABS; task $ID stays parked and was not relaunched - relaunch it again once that finishes" >&2
+      exit "$FM_PROJECT_CAPACITY_DEFER_EXIT"
+    fi
     if [ "$BACKEND" = orca ]; then
       echo "error: another spawn or cleanup holds the shared project lock for $PROJ_ABS; refusing to race its capacity admission" >&2
     else
