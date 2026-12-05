@@ -102,6 +102,10 @@ SH
 printf '%s\n' "\$*" >> "$world/control.log"
 if [ "\${2:-}" = relaunch ] && [ "\${3:-}" = --note-file ]; then cat "\$4" >> "$world/control.log"; fi
 [ ! -e "$world/control.fail" ] || { echo "error: control refused"; exit 1; }
+if [ "\${2:-}" = relaunch ] && [ -e "$world/control.defer" ]; then
+  echo "deferred: relaunch of \$1 waits for a free place in its project's capacity" >&2
+  exit 75
+fi
 SH
   cat > "$fakebin/fm-teardown.sh" <<SH
 #!/usr/bin/env bash
@@ -1029,6 +1033,33 @@ test_failed_relaunch_keeps_record_and_stops_retrying() {
   pass "a failed relaunch keeps the park record, reports once, and waits for a manual resume"
 }
 
+# Project capacity defers a relaunch with exit 75 (bin/fm-project-capacity-lib.sh):
+# the lane stays parked and unreported, and a later tick relaunches it once a
+# place frees.
+test_capacity_deferred_relaunch_is_retried_by_a_later_tick() {
+  local w out status_before
+  w=$(make_world relaunch-defer "$GH_URL"); gh_fixture "$w/gh.1.json"; park_world "$w"
+  gh_fixture "$w/gh.1.json" 'rollup="FAILURE"'
+  : > "$w/control.defer"
+  status_before=$(cat "$w/state/lane.status")
+  out=$(run_park "$w" tick 2>&1)
+  [ -z "$out" ] || fail "relaunch-defer: the starting tick printed: $out"
+  for _ in $(seq 1 200); do
+    grep -q '^lane relaunch ' "$w/control.log" 2>/dev/null && [ ! -e "$w/state/.review-park-lane.lock" ] && break
+    sleep 0.1
+  done
+  grep -q '^lane relaunch ' "$w/control.log" 2>/dev/null || fail "relaunch-defer: no relaunch was attempted"
+  [ ! -e "$w/state/.review-park-lane.lock" ] || fail "relaunch-defer: the deferred action never finished"
+  [ -e "$w/state/lane.review-park" ] || fail "relaunch-defer: the park record was dropped"
+  ! grep -q '^resume_error=' "$w/state/lane.review-park" || fail "relaunch-defer: a deferral was recorded as a failed relaunch"
+  [ "$(cat "$w/state/lane.status")" = "$status_before" ] \
+    || fail "relaunch-defer: the deferred attempt wrote a status line: $(tail -1 "$w/state/lane.status")"
+  ! compgen -G "$w/state/.review-park-report-*" >/dev/null || fail "relaunch-defer: the deferral was reported: $(cat "$w/state"/.review-park-report-*)"
+  rm -f "$w/control.defer" "$w/control.log"
+  expect_relaunch "$w" relaunch-defer-retry "checks are failing"
+  pass "a relaunch deferred at project capacity keeps the lane parked silently, writes no relaunched line, and a later tick relaunches it"
+}
+
 test_closed_pr_is_reported_once() {
   local w out
   w=$(make_world closed "$GH_URL"); gh_fixture "$w/gh.1.json"; park_world "$w"
@@ -1356,6 +1387,7 @@ fm_test_run \
   test_tick_resumes_where_the_last_one_ran_out_of_time \
   test_quiet_parked_lane_and_approval_do_not_relaunch \
   test_failed_relaunch_keeps_record_and_stops_retrying \
+  test_capacity_deferred_relaunch_is_retried_by_a_later_tick \
   test_closed_pr_is_reported_once \
   test_tick_parks_clean_idle_lanes_only_when_opted_in \
   test_land_requires_opt_in_but_always_cleans_parked \

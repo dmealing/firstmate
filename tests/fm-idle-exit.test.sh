@@ -60,6 +60,10 @@ SH
 printf '%s\n' "\$*" >> "$world/control.log"
 [ ! -e "$world/control.fail" ] || { echo "error: control refused"; exit 1; }
 [ ! -e "$world/control.picker" ] || { echo "error: task lane is blocked on a prompt: Claude background-task exit picker. Refusing to type Enter into it."; exit 1; }
+if [ "\$2" = relaunch ] && [ -e "$world/control.defer" ]; then
+  echo "deferred: relaunch of \$1 waits for a free place in its project's capacity" >&2
+  exit 75
+fi
 pane="$world/pane.\$1"
 case "\$2" in
   exit) printf 'zsh\n' > "\$pane" ;;
@@ -312,6 +316,32 @@ test_cycle_failed_relaunch_reports_and_holds() {
   pass "cycle: a failed relaunch is reported once, held, and recoverable by hand"
 }
 
+# Project capacity defers a relaunch with exit 75 (bin/fm-project-capacity-lib.sh):
+# the record stays as it was, nothing is reported, and a later tick relaunches.
+test_cycle_capacity_deferred_relaunch_is_retried() {
+  local w out
+  w=$(make_world cycle-defer)
+  stop_worker_on_decision "$w"
+  : > "$w/control.defer"
+  printf 'resolved [at=%s]: answered\n' "$(date +%s)" >> "$w/state/lane.status"
+  run_idle "$w" tick
+  assert_contains "$(control_log "$w")" "lane relaunch --note-file" "setup: the answered decision attempts a relaunch"
+  assert_present "$w/state/lane.idle-exit" "a deferred relaunch keeps the record"
+  assert_no_grep 'relaunch_error=' "$w/state/lane.idle-exit" "a deferral is not recorded as a failed relaunch"
+  assert_absent "$w/state/.idle-exit-woke-lane" "a deferred relaunch does not stamp the lane as woken"
+  : > "$w/control.log"
+  out=$(run_idle "$w" tick)
+  assert_equals "" "$out" "a deferred relaunch is not reported"
+  assert_contains "$(control_log "$w")" "lane relaunch --note-file" "a later tick retries the deferred relaunch"
+  rm -f "$w/control.defer"
+  : > "$w/control.log"
+  run_idle "$w" tick
+  assert_contains "$(control_log "$w")" "lane relaunch --note-file" "the tick relaunches once capacity frees"
+  assert_absent "$w/state/lane.idle-exit" "the relaunch clears the record"
+  assert_present "$w/state/.idle-exit-woke-lane" "the relaunch stamps the lane"
+  pass "cycle: a relaunch deferred at project capacity is held silently and retried by a later tick"
+}
+
 test_crew_state_reports_the_stop() {
   local w out
   w=$(make_world crew-state)
@@ -557,6 +587,7 @@ test_cycle_quiet_tick_keeps_worker_stopped
 test_cycle_answer_relaunches_with_note
 test_cycle_until_time_relaunches
 test_cycle_failed_relaunch_reports_and_holds
+test_cycle_capacity_deferred_relaunch_is_retried
 test_crew_state_reports_the_stop
 test_steer_relaunches_stopped_worker
 test_secondmate_idle_threshold_both_sides

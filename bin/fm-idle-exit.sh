@@ -93,9 +93,11 @@
 # wake <id> --trigger <text> waits (bounded) for the lane lock, then relaunches
 # a recorded lane; with no record it does nothing and succeeds. A worker is
 # relaunched with --note-file; success removes the record and stamps
-# state/.idle-exit-woke-<id>, failure keeps the record with relaunch_error=,
-# which bin/fm-crew-state.sh reports as blocked and the tick leaves for a manual
-# wake. A secondmate is relaunched under its liveness lock; on failure its
+# state/.idle-exit-woke-<id>. A relaunch deferred at project capacity (exit 75,
+# bin/fm-project-capacity-lib.sh) keeps the record unchanged and exits 75, so a
+# later tick retries it once a place frees; any other failure keeps the record
+# with relaunch_error=, which bin/fm-crew-state.sh reports as blocked and the
+# tick leaves for a manual wake. A secondmate is relaunched under its liveness lock; on failure its
 # record is removed so the secondmate liveness guarantee takes over on its
 # next tick, and the failure is reported.
 #
@@ -149,6 +151,8 @@ export FM_HOME FM_STATE_OVERRIDE="$STATE" FM_CONFIG_OVERRIDE="$CONFIG"
 . "$SCRIPT_DIR/fm-backend.sh"
 # shellcheck source=bin/fm-control-lib.sh
 . "$SCRIPT_DIR/fm-control-lib.sh"
+# shellcheck source=bin/fm-project-capacity-lib.sh
+. "$SCRIPT_DIR/fm-project-capacity-lib.sh"
 # shellcheck source=bin/fm-busy-lib.sh
 . "$SCRIPT_DIR/fm-busy-lib.sh"
 # shellcheck source=bin/fm-task-inbox-lib.sh
@@ -716,6 +720,10 @@ cmd_wake() {
     NOTE_TMP=$(mktemp "$STATE/.idle-exit-note.XXXXXX") || die "could not write the relaunch note for $id"
     worker_note "$id" "$trigger" "$NOTE_TMP"
     out=$(FM_HOME=$FM_HOME fm_run_timed "$ACTION_SECS" "$CONTROL_BIN" "$id" relaunch --note-file "$NOTE_TMP" 2>&1) || rc=$?
+    if [ "$rc" -eq "$FM_PROJECT_CAPACITY_DEFER_EXIT" ]; then
+      printf 'fm-idle-exit: relaunch of %s (%s) deferred: %s\n' "$id" "$trigger" "$(printf '%s\n' "$out" | tail -1)" >&2
+      return "$rc"
+    fi
     if [ "$rc" -ne 0 ]; then
       record_rewrite_without "$id" relaunch_error "relaunch_error=$(date +%s)" || true
       die "relaunch of $id ($trigger) failed: $(printf '%s\n' "$out" | tail -1); run fm-idle-exit.sh wake $id --trigger <why> once it is fixed"
@@ -863,8 +871,9 @@ cmd_run() {
   # A command substitution does not inherit the EXIT trap, so the action
   # releases its own locks.
   out=$( LOCKS_HELD=; trap release_locks EXIT; "cmd_$verb" "$id" "$@" 2>&1 ) || rc=$?
-  # 3 is a lane that no longer qualified: nothing changed and nothing to say.
-  if [ "$rc" -ne 0 ] && [ "$rc" -ne 3 ]; then
+  # 3 is a lane that no longer qualified and 75 a relaunch deferred at project
+  # capacity: nothing changed and nothing to say.
+  if [ "$rc" -ne 0 ] && [ "$rc" -ne 3 ] && [ "$rc" -ne "$FM_PROJECT_CAPACITY_DEFER_EXIT" ]; then
     report_write "$id" "idle-exit $verb $id failed: $(printf '%s\n' "$out" | tail -1 | sed 's/^fm-idle-exit: //')" || true
   fi
   return 0

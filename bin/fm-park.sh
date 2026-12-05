@@ -77,10 +77,12 @@
 # resume writes a note naming the PR, the parked head and the trigger, then runs
 # bin/fm-control.sh relaunch --note-file, which starts a fresh agent of the
 # recorded adapter in the same copy on the same branch with its original brief
-# plus that note. A working: line superseding the declared wait is appended just
-# before the launch, so the fresh worker's own reports always follow it. Success
-# removes the park record; failure keeps it with resume_error=, which crew state
-# reports as blocked and which stops tick retrying until resume runs by hand.
+# plus that note. Success appends a working: line superseding the declared wait
+# and removes the park record. A relaunch deferred at project capacity (exit 75,
+# bin/fm-project-capacity-lib.sh) writes nothing, keeps the record unchanged and
+# exits 75, so a later tick retries it once a place frees. Any other failure
+# keeps the record with resume_error=, which crew state reports as blocked and
+# which stops tick retrying until resume runs by hand.
 #
 # land waits for any other park action on the lane to finish, runs
 # bin/fm-teardown.sh <task-id> (never --force), so every teardown gate still
@@ -171,6 +173,8 @@ export FM_HOME FM_STATE_OVERRIDE="$STATE" FM_CONFIG_OVERRIDE="$CONFIG"
 . "$SCRIPT_DIR/fm-backend.sh"
 # shellcheck source=bin/fm-control-lib.sh
 . "$SCRIPT_DIR/fm-control-lib.sh"
+# shellcheck source=bin/fm-project-capacity-lib.sh
+. "$SCRIPT_DIR/fm-project-capacity-lib.sh"
 # shellcheck source=bin/fm-busy-lib.sh
 . "$SCRIPT_DIR/fm-busy-lib.sh"
 # shellcheck source=bin/fm-timeout-lib.sh
@@ -701,16 +705,18 @@ cmd_resume() {
     printf 'You are a fresh agent relaunched in the same local copy on the same branch because: %s.\n' "$trigger"
     printf 'Read the PR and its new review activity, address it on this branch, then report again exactly as your instructions define done.\n'
   } > "$note"
-  # Written before the launch, so the fresh worker's own reports always follow
-  # it; while the record stays, crew state still reads the record, not this.
-  status_append "$id" "working [at=$(date +%s)]: relaunched from review park: $trigger"
   out=$(FM_HOME=$FM_HOME fm_run_timed "$ACTION_SECS" "$CONTROL_BIN" "$id" relaunch --note-file "$note" 2>&1) || rc=$?
+  if [ "$rc" -eq "$FM_PROJECT_CAPACITY_DEFER_EXIT" ]; then
+    printf 'relaunch-deferred %s: PR %s (%s): %s\n' "$id" "$pr" "$trigger" "$(printf '%s\n' "$out" | tail -1)" >&2
+    return "$rc"
+  fi
   if [ "$rc" -ne 0 ]; then
     record_write "$id" "pr=$pr" "head=$head" "parked_at=$(record_get "$id" parked_at)" \
       "slot_leased=$(record_get "$id" slot_leased)" "resume_error=$(date +%s)" || true
     printf 'relaunch-failed %s: PR %s (%s): %s\n' "$id" "$pr" "$trigger" "$(printf '%s\n' "$out" | tail -1)"
     return 1
   fi
+  status_append "$id" "working [at=$(date +%s)]: relaunched from review park: $trigger"
   rm -f -- "$rec"
   printf 'relaunched %s: PR %s - %s\n' "$id" "$pr" "$trigger"
 }
