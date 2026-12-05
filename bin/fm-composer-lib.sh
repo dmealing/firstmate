@@ -2098,8 +2098,9 @@ _fm_composer_unskip_ghost_slash_menu() {  # <screen> <styled>
 # The cursorless staleness rule reads an unmatched separator BELOW a candidate
 # as proof the candidate is scrollback. A titled top rule never opens the
 # separator pair, so the composer's own closing rule becomes that unmatched
-# separator and a genuinely idle composer read `unknown`. Adjacency on BOTH
-# edges keeps the staleness rule intact everywhere else: a glyph stranded in
+# separator and a genuinely idle composer read `unknown`. The titled rule
+# directly above and an unbroken wrap region down to the closing rule keep the
+# staleness rule intact everywhere else: a glyph stranded in
 # scrollback has transcript rows, not its own rules, around it, and a blank or
 # structural row between it and the rule breaks the wrap proof.
 _fm_composer_bare_rule_sandwich() {  # <plain-screen> <row>
