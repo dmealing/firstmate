@@ -52,7 +52,9 @@
 #
 # park re-establishes everything itself and accepts no verdict as input. It
 # refuses unless: the task is a ship with pr= and an armed merge poll
-# (state/<id>.check.sh); its backend can prove a stop and launch a replacement;
+# (state/<id>.check.sh); bin/fm-idle-exit.sh has not already stopped it
+# (state/<id>.idle-exit, whose record then owns the stopped lane); its backend
+# can prove a stop and launch a replacement;
 # its local copy is clean with HEAD equal to the forge
 # head; bin/fm-crew-state.sh reads done or paused and the declared wait is not a
 # paused [wait=job] line (the worker's own running job); the agent is idle; the
@@ -595,6 +597,7 @@ park_preflight() {  # <id>
   fi
   [ -f "$STATE/$id.check.sh" ] || { echo "no merge poll is armed (run bin/fm-pr-check.sh first)"; return 1; }
   [ ! -e "$(record_path "$id")" ] || { echo "already parked"; return 1; }
+  [ ! -e "$STATE/$id.idle-exit" ] || { echo "idle-exit already stopped it and owns its relaunch"; return 1; }
   wt=$(fm_meta_get "$meta" worktree)
   [ -n "$wt" ] && [ -d "$wt" ] || { echo "the local copy is missing"; return 1; }
   [ -z "$(git -C "$wt" status --porcelain 2>/dev/null)" ] || { echo "the local copy has uncommitted changes"; return 1; }

@@ -686,6 +686,13 @@ test_park_preflight_refusals_leave_the_agent_running() {
   case "$rc:$out" in 1:*"uncommitted changes"*) ;; *) fail "dirty: $rc $out" ;; esac
   rm -f "$(fm_meta_get_test "$w" worktree)/dirty.txt"
 
+  printf 'kind=worker\nexited_at=%s\nwait=paused: captain hold on the merge\n' "$(date +%s)" > "$w/state/lane.idle-exit"
+  rc=0; out=$(run_park "$w" park lane 2>&1) || rc=$?
+  case "$rc:$out" in 1:*"idle-exit already stopped it"*) ;; *) fail "idle-exit: $rc $out" ;; esac
+  [ ! -e "$w/state/lane.review-park" ] || fail "idle-exit: a review-park record was written for a lane idle-exit owns"
+  [ ! -e "$w/control.log" ] || fail "idle-exit: the lane was acted on: $(cat "$w/control.log")"
+  rm -f "$w/state/lane.idle-exit"
+
   mv "$w/state/lane.check.sh" "$w/state/lane.check.off"
   rc=0; out=$(run_park "$w" park lane 2>&1) || rc=$?
   case "$rc:$out" in 1:*"no merge poll is armed"*) ;; *) fail "no-poll: $rc $out" ;; esac
@@ -714,7 +721,7 @@ test_park_preflight_refusals_leave_the_agent_running() {
   [ ! -e "$w/control.log" ] || fail "control-fail: the tick acted on the lane: $(cat "$w/control.log")"
 
   ! grep -q "parked on review" "$w/state/lane.status" || fail "preflight: a parked line was appended"
-  pass "park refuses a busy or unfinished worker, a waiting instruction, a dirty or lagging copy, an unarmed merge poll, an unleasable slot, and a failed stop"
+  pass "park refuses a busy or unfinished worker, a waiting instruction, a dirty or lagging copy, a lane idle-exit already stopped, an unarmed merge poll, an unleasable slot, and a failed stop"
 }
 
 test_park_refuses_a_declared_wait_for_the_workers_own_job() {
