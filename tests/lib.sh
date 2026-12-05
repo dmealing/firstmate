@@ -98,6 +98,11 @@ unset TASKS_AXI_FILE TASKS_AXI_BACKEND
 # can find the CLI; a case that verifies detection sets these itself.
 unset REX_SESSION REX_BLOCK
 
+# Clear the contributions reply-age override an operator shell exports; a
+# positive value adds a read to the contributions poll and changes the poll
+# cases' results. tests/fm-contributions.test.sh sets it in the cases that need it.
+unset FM_CONTRIBUTIONS_REPLY_AGE
+
 # Write the tracked default backlog configuration into a fixture home. Never copy
 # "$ROOT/.tasks.toml": an operator's primary checkout keeps a gitignored override
 # there (for example a beads backend at its live backlog), so a copy points the
@@ -109,7 +114,6 @@ backend = "markdown"
 
 [markdown]
 path = "data/backlog.md"
-archive = "data/done-archive.md"
 done_keep = 10
 TOML
 }
@@ -165,6 +169,24 @@ fm_test_launch_git_prefix() {  # <launch>
   tail=${launch#*' env-file '}
   tail=${tail%%"$end"*}
   printf '%s env-file %s%s' "$helper" "$tail" "$end"
+}
+
+# The launch with its OSC 7501 reporter frame removed: the arm statement ending
+# the first line and the disarm line after the agent command. Suites asserting
+# the exact launch compare the rest in its one-line shape; an empty launch
+# stays empty so "nothing was sent" assertions still hold.
+fm_test_launch_unframe() {  # <launch>
+  local launch=$1 nl=$'\n' head body last
+  [ -n "$launch" ] || return 0
+  case "$launch" in
+    *fm-osc7501.sh*' arm --task '*" || true$nl"*"$nl"*fm-osc7501.sh*' disarm --state '*' || true'*) ;;
+    *) fail "launch has no OSC 7501 arm/disarm frame: $launch" ;;
+  esac
+  head=${launch%%"$nl"*}
+  body=${launch#*"$nl"}
+  last=${body##*"$nl"}
+  body=${body%"$nl"*}
+  printf '%s; %s%s' "${head%; *fm-osc7501.sh*}" "$body" "${last##*' || true'}"
 }
 
 # The command a pane runs after the launch's Git configuration prefix and its
@@ -340,6 +362,21 @@ export FM_TEST_STUB_MAX_BLOCK_SECONDS
 FM_TEST_SUITE_PID=$$
 export FM_TEST_SUITE_PID
 
+# fm_test_nonplatform_binary <binary> <dir>: print a path that runs <binary> as
+# a non-platform process. macOS hides a platform binary's environment from
+# `ps -E`, so a holder whose environment a fixture must read cannot run Apple's
+# own copy, such as /usr/bin/jq. On Darwin this copies <binary> into <dir> and
+# ad-hoc signs the copy, which drops its platform identity; elsewhere it prints
+# <binary> unchanged.
+fm_test_nonplatform_binary() {
+  local bin=$1 dir=$2 copy
+  [ "$(uname -s)" = Darwin ] || { printf '%s\n' "$bin"; return 0; }
+  copy="$dir/$(basename "$bin")-nonplatform"
+  cp "$bin" "$copy" || return 1
+  codesign --force --sign - "$copy" >/dev/null 2>&1 || return 1
+  printf '%s\n' "$copy"
+}
+
 # Remove a fixture tree even when it holds a read-only directory, such as the
 # spawn-owned state/<id>.git-hooks strip directory.
 fm_test_remove_tree() {
@@ -426,6 +463,8 @@ trap 'fm_test_cleanup; exit 131' QUIT
 # its own directory, and a case needing a separate one sets FM_GH_STATE_DIR.
 unset FM_GH_POLL_HOURLY FM_GH_POLL_RESERVE FM_GH_BACKOFF
 FM_GH_STATE_DIR=$(fm_test_tmproot fm-gh-state) && export FM_GH_STATE_DIR
+TREEHOUSE_ROOT=$(fm_test_tmproot fm-treehouse-pool)
+export TREEHOUSE_ROOT
 
 # fm_test_reap_orphans: best-effort sweep for fixture roots left behind by a
 # prior run that was killed hard enough to skip the traps above (e.g. a
@@ -627,6 +666,50 @@ fm_fakebin() {
   printf '%s\n' "$fakebin"
 }
 
+# fm_fake_gnu_stat <fakebin>
+# Drops a `stat` that answers GNU `-c FORMAT` on a BSD host. A fixture that fakes
+# a non-Darwin uname steers product mtime readers to GNU `stat -c`, which BSD
+# stat rejects; on a GNU host the shim simply runs the real stat.
+fm_fake_gnu_stat() {
+  local fakebin=$1 real
+  real=$(command -v stat) || return 1
+  cat > "$fakebin/stat" <<SH
+#!/usr/bin/env bash
+real='$real'
+SH
+  cat >> "$fakebin/stat" <<'SH'
+"$real" -c %Y / >/dev/null 2>&1 && exec "$real" "$@"
+args=()
+while [ "$#" -gt 0 ]; do
+  if [ "$1" = -c ] && [ "$#" -ge 2 ]; then
+    gnu=$2 bsd= i=0
+    while [ "$i" -lt "${#gnu}" ]; do
+      c=${gnu:i:1}
+      if [ "$c" = % ]; then
+        i=$((i + 1))
+        case ${gnu:i:1} in
+          Y) bsd+=%m ;; s) bsd+=%z ;;
+          d) bsd+=%d ;; i) bsd+=%i ;;
+          u) bsd+=%u ;; a) bsd+=%Lp ;; h) bsd+=%l ;;
+          *) printf 'unsupported stat specifier: %%%s\n' "${gnu:i:1}" >&2; exit 1 ;;
+        esac
+      else
+        bsd+=$c
+      fi
+      i=$((i + 1))
+    done
+    args+=(-f "$bsd")
+    shift 2
+  else
+    args+=("$1")
+    shift
+  fi
+done
+exec "$real" "${args[@]}"
+SH
+  chmod +x "$fakebin/stat"
+}
+
 fm_fake_exit0() {
   local fakebin=$1 tool
   shift
@@ -642,15 +725,16 @@ SH
 # fm_gh_body_guard_prelude <file> writes a fake-gh prelude into <file>: the
 # shebang plus the two answers bin/fm-pr-check.sh's foreign-owner PR body guard
 # needs, so the guard stays inert in a fixture that is not testing it. The
-# authenticated-user lookup answers as "fixture-user", a foreign owner for every
-# fixture URL, and the live body read answers empty, which the guard treats as a
-# clean body. A fixture writes this prelude first, then appends its own dispatch
+# authenticated-user lookup (`api user --jq .login`) answers as "fixture-user", a
+# foreign owner for every fixture URL; a bare `api user` read is left to the
+# fixture. The live body read answers empty, which the guard treats as a clean
+# body. A fixture writes this prelude first, then appends its own dispatch
 # with `cat >> <file>`, keeping its heredoc quoting intact. The prelude also
 # carries fm_gh_conditional_prelude's adapter.
 fm_gh_body_guard_prelude() {
   cat > "${1:?fm_gh_body_guard_prelude: <file> required}" <<'SH'
 #!/usr/bin/env bash
-[ "${1:-} ${2:-}" != "api user" ] || { printf '%s\n' fixture-user; exit 0; }
+[ "${1:-} ${2:-} ${3:-}" != "api user --jq" ] || { printf '%s\n' fixture-user; exit 0; }
 [ "${1:-} ${3:-} ${4:-}" != "api --jq .body" ] || exit 0
 SH
   fm_gh_conditional_prelude "$1"

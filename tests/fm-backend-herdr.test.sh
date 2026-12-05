@@ -43,7 +43,9 @@ export FM_BACKEND_HERDR_SUBMIT_MIN_SLEEP=0
 # reads 1.out, call 2 reads 2.out, ...) so a test can script a short sequence
 # of calls precisely. A missing response file means "succeed with empty
 # stdout" (mirrors send-text/send-keys/pane close/tab close, which are silent
-# on success in the real CLI - verified in herdr-verification-p2.md).
+# on success in the real CLI - verified in herdr-verification-p2.md). The
+# long-lived `server --session` launch is logged but takes no response slot,
+# because it runs in the background and races the caller's next call.
 make_herdr_fakebin() {  # <dir> -> echoes fakebin dir
   local dir=$1 fb="$1/fakebin"
   mkdir -p "$fb"
@@ -61,6 +63,9 @@ next=$(( $(cat "$COUNT_FILE" 2>/dev/null || echo 0) + 1 ))
 } >> "$LOG"
 if [ "${1:-}" = status ] && [ "${2:-}" = --json ] && [ "${FM_HERDR_SCRIPT_STATUS:-0}" != 1 ]; then
   printf '{"client":{"version":"0.7.1","protocol":14},"server":{"running":true}}\n'
+  exit 0
+fi
+if [ "${1:-}" = server ] && [ "${2:-}" = --session ]; then
   exit 0
 fi
 if [ "${1:-}" = terminal ] && [ "${2:-}" = title ] && [ "${3:-}" = clear ]; then
@@ -615,6 +620,55 @@ test_registered_agent_with_a_live_foreground_process_stays_alive() {
   [ "$out" = "live alive refused" ] \
     || fail "a registered agent whose foreground process is Pi must stay live/alive, got '$out'"
   pass "herdr stale registration: a registered agent with a live Pi foreground process still reads alive"
+}
+
+# --- the foreground-occupant session proof ----------------------------------
+#
+# fm_backend_herdr_pane_owns_session is the herdr equivalent of the tmux
+# pane_pid ancestor + tpgid proof the hand-back retry makes before delivery:
+# the pane's own process-info must name a shell pid that is an ancestor-or-self
+# of the pinned pid AND that pid's process group must be the pane's foreground
+# group. The canned `pane process-info` body is paired with a real child
+# process so the ancestry walk and pgid read run against the real process
+# table, and every foreign, malformed, or unreadable half refuses.
+
+owns_session_process_info() {  # <shell-pid> <fg-pgid>
+  printf '{"result":{"type":"pane_process_info","process_info":{"pane_id":"w1:p2","shell_pid":%s,"foreground_process_group_id":%s,"foreground_processes":[]}}}' "$1" "$2"
+}
+
+owns_session_case() {  # <process-info-body|-> <pid> [process-info-exit]
+  local dir resp log fb
+  dir=$(mktemp -d "$TMP_ROOT/owns-session.XXXXXX")
+  mkdir -p "$dir/responses"; resp="$dir/responses"; log="$dir/log"; : > "$log"
+  [ "$1" = - ] || printf '%s\n' "$1" > "$resp/1.out"
+  [ -z "${3:-}" ] || printf '%s\n' "$3" > "$resp/1.exit"
+  fb=$(make_herdr_fakebin "$dir")
+  PATH="$fb:$PATH" FM_HERDR_LOG="$log" FM_HERDR_RESPONSES="$resp" \
+    bash -c '. "$0/bin/backends/herdr.sh"; fm_backend_herdr_pane_owns_session fmtest w1:p2 "$1"' "$ROOT" "$2"
+}
+
+test_pane_owns_session_proves_the_foreground_occupant() {
+  local sleep_bin pid pgid
+  sleep_bin=$(command -v sleep) || fail "sleep not found"
+  "$sleep_bin" 300 &
+  pid=$!
+  pgid=$(ps -o pgid= -p "$pid" | tr -d ' ')
+  # shell_pid = the suite's own pid $$ - a real ancestor of the child.
+  owns_session_case "$(owns_session_process_info "$$" "$pgid")" "$pid" \
+    || { kill "$pid" 2>/dev/null; fail "a real ancestor shell pid plus a matching foreground group must prove ownership"; }
+  # shell_pid = the pinned pid itself - the pane's top process IS the session.
+  owns_session_case "$(owns_session_process_info "$pid" "$pgid")" "$pid" \
+    || { kill "$pid" 2>/dev/null; fail "a pane whose top process is the session must prove ownership"; }
+  if owns_session_case "$(owns_session_process_info 999999 "$pgid")" "$pid" \
+    || owns_session_case "$(owns_session_process_info "$$" 999999)" "$pid" \
+    || owns_session_case - "$pid" 1 \
+    || owns_session_case "$(owns_session_process_info 1 "$pgid")" "$pid" \
+    || owns_session_case "$(owns_session_process_info "$$" "$pgid")" not-a-pid; then
+    kill "$pid" 2>/dev/null
+    fail "a foreign shell pid, foreign foreground group, unreadable read, invalid shell pid, or invalid pid must all refuse"
+  fi
+  kill "$pid" 2>/dev/null || true
+  pass "herdr pane owns session: the foreground-occupant proof accepts only the real ancestry plus foreground group"
 }
 
 # --- the bound agent session reference (relaunch session continuity) --------
@@ -1415,24 +1469,28 @@ test_container_ensure_refuses_an_ambiguous_home_label() {
 # --- container_ensure / create_task ------------------------------------------
 
 test_container_ensure_starts_server_and_workspace() {
-  local dir log resp fb out
+  local dir log resp fb out i
   dir="$TMP_ROOT/container"; mkdir -p "$dir/responses"; log="$dir/log"; resp="$dir/responses"; : > "$log"
   # 1: version_check status --json (server not running yet, irrelevant to client check)
   printf '{"client":{"version":"0.7.1","protocol":14}}\n' > "$resp/1.out"
   # 2: server_ensure's status --json check -> not running
   printf '{"server":{"running":false}}\n' > "$resp/2.out"
-  # 3: `herdr server` backgrounded launch - no meaningful output
-  # 4: server_ensure poll -> now running
-  printf '{"server":{"running":true}}\n' > "$resp/4.out"
-  # 5: workspace list -> empty (no "firstmate" workspace yet)
-  printf '{"result":{"workspaces":[]}}\n' > "$resp/5.out"
-  # 6: workspace create -> w1, seeding default tab w1:t9 (real herdr returns
+  # The backgrounded `herdr server` launch is logged without taking a slot.
+  # 3: server_ensure poll -> now running
+  printf '{"server":{"running":true}}\n' > "$resp/3.out"
+  # 4: workspace list -> empty (no "firstmate" workspace yet)
+  printf '{"result":{"workspaces":[]}}\n' > "$resp/4.out"
+  # 5: workspace create -> w1, seeding default tab w1:t9 (real herdr returns
   # the seeded tab/pane ids in the SAME response - verified empirically).
-  printf '{"result":{"workspace":{"workspace_id":"w1","label":"firstmate"},"tab":{"tab_id":"w1:t9"},"root_pane":{"pane_id":"w1:p9"}}}\n' > "$resp/6.out"
+  printf '{"result":{"workspace":{"workspace_id":"w1","label":"firstmate"},"tab":{"tab_id":"w1:t9"},"root_pane":{"pane_id":"w1:p9"}}}\n' > "$resp/5.out"
   fb=$(make_herdr_fakebin "$dir")
   out=$( PATH="$fb:$PATH" FM_HERDR_LOG="$log" FM_HERDR_RESPONSES="$resp" FM_HERDR_SCRIPT_STATUS=1 HERDR_SESSION=fmtest \
     bash -c '. "$0/bin/backends/herdr.sh"; fm_backend_herdr_container_ensure /tmp' "$ROOT" )
   [ "$out" = $'fmtest:w1\tw1:t9' ] || fail "container_ensure should echo '<session>:<workspace_id>\\t<seeded_default_tab_id>', got '$out'"
+  # The server launch runs in the background, so give its log line a bounded
+  # moment to land before asserting it.
+  i=0
+  while ! grep -q $'^HERDR_SESSION=fmtest\x1fserver\x1f' "$log" && [ "$i" -lt 50 ]; do sleep 0.1; i=$((i + 1)); done
   assert_contains "$(cat "$log")" "HERDR_SESSION=fmtest"$'\x1f''server' "container_ensure did not start the herdr server"
   assert_contains "$(cat "$log")" $'\x1f''workspace'$'\x1f''create'$'\x1f''--cwd'$'\x1f''/tmp'$'\x1f''--label'$'\x1f''firstmate' \
     "container_ensure did not create the firstmate workspace with the given cwd"
@@ -1458,6 +1516,62 @@ test_server_ensure_scrubs_home_and_harness_identity() {
   assert_contains "$output" "HERDR_SESSION=fmtest" "server_ensure lost explicit Herdr session routing"
   assert_contains "$output" "args=server --session fmtest" "server_ensure lost the trailing Herdr session flag"
   pass "fm_backend_herdr_server_ensure: scrubs home and harness identity without disturbing unrelated environment or session routing"
+}
+
+# make_herdr_session_probe_fakebin: `status` reports running while
+# $FM_HERDR_SERVER_MARKER exists; `server` execs python3, so the probed pid IS
+# the fake server's own, and records in $FM_HERDR_SESSION_LOG whether it leads
+# its own session - the getsid(0) == getpid() fact herdr reports as
+# capabilities.detached_server_daemon, which `herdr machine add` requires.
+make_herdr_session_probe_fakebin() {  # <dir> -> echoes fakebin dir
+  local dir=$1 fb="$1/fakebin"
+  mkdir -p "$fb"
+  cat > "$fb/herdr" <<'SH'
+#!/usr/bin/env bash
+set -u
+case "${1:-}" in
+  status)
+    if [ -e "$FM_HERDR_SERVER_MARKER" ]; then
+      printf '{"server":{"running":true}}\n'
+    else
+      printf '{"server":{"running":false}}\n'
+    fi
+    ;;
+  server)
+    exec python3 -I -c '
+import os, sys
+leader = os.getsid(0) == os.getpid()
+with open(sys.argv[1], "w") as log:
+    log.write("leader=%s\n" % ("yes" if leader else "no"))
+open(sys.argv[2], "w").close()
+' "$FM_HERDR_SESSION_LOG" "$FM_HERDR_SERVER_MARKER"
+    ;;
+esac
+SH
+  chmod +x "$fb/herdr"
+  printf '%s\n' "$fb"
+}
+
+test_server_ensure_starts_the_server_as_a_session_leader() {
+  local dir fb i
+  command -v python3 >/dev/null 2>&1 || { echo "skip: python3 not found (session-leader probe)"; return 0; }
+  dir="$TMP_ROOT/server-session-leader"; mkdir -p "$dir"
+  fb=$(make_herdr_session_probe_fakebin "$dir")
+  # Control: the same probe started the way the server used to start, as a
+  # plain background job, does not lead a session, so the assertion below
+  # cannot pass vacuously.
+  ( PATH="$fb:$PATH" FM_HERDR_SESSION_LOG="$dir/control" FM_HERDR_SERVER_MARKER="$dir/control-running" \
+      herdr server --session fmtest </dev/null >/dev/null 2>&1 & )
+  i=0
+  while [ ! -e "$dir/control-running" ] && [ "$i" -lt 50 ]; do sleep 0.1; i=$((i + 1)); done
+  [ "$(cat "$dir/control" 2>/dev/null)" = leader=no ] \
+    || fail "a plain background job did not report leader=no, so this case cannot tell the launches apart: $(cat "$dir/control" 2>/dev/null)"
+  PATH="$fb:$PATH" FM_HERDR_SESSION_LOG="$dir/log" FM_HERDR_SERVER_MARKER="$dir/running" \
+    bash -c '. "$0/bin/backends/herdr.sh"; fm_backend_herdr_server_ensure fmtest' "$ROOT"
+  expect_code 0 $? "server_ensure should start the server"
+  [ "$(cat "$dir/log" 2>/dev/null)" = leader=yes ] \
+    || fail "server_ensure started a server that does not lead its own session, which herdr machine add refuses: $(cat "$dir/log" 2>/dev/null)"
+  pass "fm_backend_herdr_server_ensure: starts the server as a session leader, so herdr reports it as a detached server daemon"
 }
 
 # run_owned_server_ensure: run server_ensure for fmtest against
@@ -4949,6 +5063,34 @@ test_wait_for_working_samples_budget_endpoint_without_final_sleep() {
   pass "fm_backend_herdr_wait_for_working: spreads six samples across the full budget endpoint without a final trailing sleep"
 }
 
+# macOS awk honors a comma-decimal LC_NUMERIC (ar_EG.UTF-8 on the machine that
+# found this): it parsed 0.5 as 0 and printed 0٫1000, so the poll interval
+# collapsed and the confirmation budget shrank to back-to-back samples.
+test_wait_for_working_budget_ignores_comma_decimal_locale() {
+  local dir log resp fb out sleep_log sleeps loc='' candidate n
+  for candidate in ar_EG.UTF-8 de_DE.UTF-8 fr_FR.UTF-8; do
+    case "$(LC_ALL=$candidate awk 'BEGIN { printf "%.1f", 0.5 }' 2>/dev/null)" in
+      0.5|'') ;;
+      *) loc=$candidate; break ;;
+    esac
+  done
+  if [ -z "$loc" ]; then
+    echo "skip: no installed locale makes this awk print a non-dot decimal separator"
+    return 0
+  fi
+  dir="$TMP_ROOT/wait-budget-locale"; mkdir -p "$dir/responses"; log="$dir/log"; resp="$dir/responses"; sleep_log="$dir/sleeps"; : > "$log"; : > "$sleep_log"
+  for n in 1 2 3 4 5 6; do
+    printf '{"result":{"agent":{"agent_status":"idle"}}}\n' > "$resp/$n.out"
+  done
+  fb=$(make_herdr_fakebin "$dir")
+  out=$( PATH="$fb:$PATH" LC_ALL=$loc FM_HERDR_LOG="$log" FM_HERDR_RESPONSES="$resp" FM_SLEEP_LOG="$sleep_log" FM_BACKEND_HERDR_SUBMIT_MIN_SLEEP=0.6 \
+    bash -c '. "$0/bin/backends/herdr.sh"; sleep() { printf "sleep:%s\n" "$1" >> "$FM_SLEEP_LOG"; }; fm_backend_herdr_wait_for_working default w1:p2 "$(fm_backend_herdr_submit_confirm_budget 0.5)" 6' "$ROOT" )
+  [ "$out" = idle ] || fail "wait_for_working under $loc should report idle, got '$out'"
+  sleeps=$(grep -c '^sleep:0.1200$' "$sleep_log")
+  [ "$sleeps" -eq 5 ] || fail "under $loc six polls across the 0.6s minimum budget should sleep five times at 0.1200s, got $sleeps; log: $(cat "$sleep_log")"
+  pass "fm_backend_herdr_wait_for_working: the confirmation budget keeps its interval under the comma-decimal locale $loc"
+}
+
 test_send_text_submit_applies_herdr_minimum_confirm_budget() {
   local dir log resp fb out sleep_log sleeps
   dir="$TMP_ROOT/submit-min-budget"; mkdir -p "$dir/responses"; log="$dir/log"; resp="$dir/responses"; sleep_log="$dir/sleeps"; : > "$log"; : > "$sleep_log"
@@ -5540,7 +5682,9 @@ herdr_wrapped_composer() {  # <text> <width> <drop>
 # sits inside a solid-rule pair (rule above, rule below), exactly as live
 # Claude draws it, with the menu rows below the closing rule; the rules are
 # structural edge rows, so the composer's content block ends there and the
-# menu rows never read as typed text.
+# unmarked menu rows never read as typed text. Claude Code 2.1.291 marks the
+# popup's selected row with a `❯` of its own, which is a different shape; the
+# real captures under tests/captures/claude-2.1.291-slash-popup cover it.
 herdr_popup_composer_screen() {  # <typed-text>
   local i typed=$1 rule
   rule=$(printf '%0.s\xe2\x94\x80' $(seq 1 60))
@@ -5867,6 +6011,98 @@ test_send_text_submit_claude_slash_popup_composer_is_still_proven_and_submitted(
     || fail "the payload proof must use the visible viewport"
   [ "$(grep -c $'\x1f''--lines' "$log")" -eq 0 ] || fail "no composer read may be a bounded --lines tail"
   pass "fm_backend_herdr_send_text_submit: a typed slash command hidden behind its popup is still proven and submitted"
+}
+
+# Claude Code 2.1.291 draws the selected row of its slash-command popup with the
+# same `❯` marker as its composer, so that row was read as a second composer and
+# the popup list as the typed command: fm-control exit and every slash command
+# sent through fm-send judged the payload unsent, cleared it, and reported
+# send-failed. The screens are real captures (Herdr 0.8.2, Haiku 4.5).
+herdr_popup_capture() {  # <name>
+  cat "$ROOT/tests/captures/claude-2.1.291-slash-popup/$1.ansi"
+}
+
+# herdr_popup_capture_with_composer: the real capture <name> with its composer
+# row replaced by <composer-text>, the popup rows below it left exactly as
+# captured. Used for the refusals that must hold while a popup is on screen.
+herdr_popup_capture_with_composer() {  # <name> <composer-text>
+  local name=$1 text=$2
+  {
+    herdr_popup_capture "$name" | sed -n 1p
+    printf '\xe2\x9d\xaf\xc2\xa0%s\n' "$text"
+    herdr_popup_capture "$name" | sed -n '3,$p'
+  }
+}
+
+test_composer_content_claude_2_1_291_marked_popup_row_is_not_the_composer() {
+  local dir log resp fb out pair name want
+  for pair in exit-typed:/exit exit-typed-with-notice:/exit no-mistakes-typed:/no-mistakes; do
+    name=${pair%%:*}
+    want=${pair#*:}
+    dir="$TMP_ROOT/composer-claude-2-1-291-popup-$name"; mkdir -p "$dir/responses"; log="$dir/log"; resp="$dir/responses"; : > "$log"
+    herdr_popup_capture "$name" > "$resp/1.out"
+    fb=$(make_herdr_fakebin "$dir")
+    out=$( PATH="$fb:$PATH" FM_HERDR_LOG="$log" FM_HERDR_RESPONSES="$resp" \
+      bash -c '. "$0/bin/backends/herdr.sh"; fm_backend_herdr_composer_content default:w1:p2' "$ROOT" )
+    [ "$out" = "$want" ] || fail "$name: the composer read must be '$want', not the popup list, got '$out'"
+    printf '%s\n' "$out" | grep -F 'Exit the CLI' >/dev/null && fail "$name: the popup list leaked into the composer read"
+    dir="$TMP_ROOT/composer-state-claude-2-1-291-popup-$name"; mkdir -p "$dir/responses"; log="$dir/log"; resp="$dir/responses"; : > "$log"
+    herdr_popup_capture "$name" > "$resp/1.out"
+    fb=$(make_herdr_fakebin "$dir")
+    out=$( PATH="$fb:$PATH" FM_HERDR_LOG="$log" FM_HERDR_RESPONSES="$resp" \
+      bash -c '. "$0/bin/backends/herdr.sh"; fm_backend_herdr_composer_state default:w1:p2' "$ROOT" )
+    [ "$out" = pending ] || fail "$name: a typed command above its popup must read pending, got '$out'"
+  done
+  pass "fm_backend_herdr_composer_content: Claude 2.1.291's marked popup row is not read as the typed command"
+}
+
+test_send_text_submit_claude_2_1_291_marked_popup_row_is_proven_and_submitted() {
+  local dir log resp fb out enter_count pair name text
+  for pair in exit-typed:/exit exit-typed-with-notice:/exit no-mistakes-typed:/no-mistakes; do
+    name=${pair%%:*}
+    text=${pair#*:}
+    dir="$TMP_ROOT/submit-claude-2-1-291-popup-$name"; mkdir -p "$dir/responses"; log="$dir/log"; resp="$dir/responses"; : > "$log"
+    herdr_submit_claude_prefix "$resp" "$text"
+    printf '{"result":{"agent":{"agent":"claude","agent_status":"idle"}}}\n' > "$resp/5.out"
+    printf '{"result":{"agent":{"agent_status":"working"}}}\n' > "$resp/7.out"
+    herdr_popup_capture "$name" > "$resp/4.out"
+    fb=$(make_herdr_fakebin "$dir")
+    out=$( PATH="$fb:$PATH" FM_HERDR_LOG="$log" FM_HERDR_RESPONSES="$resp" FM_BACKEND_HERDR_SUBMIT_POLLS=1 \
+      bash -c '. "$0/bin/backends/herdr.sh"; fm_backend_herdr_send_text_submit default:w1:p2 "$1" 3 0.01 0.01' "$ROOT" "$text" )
+    [ "$out" = empty ] || fail "$name: a typed $text proven above its marked popup row must be submitted, got '$out'"
+    enter_count=$(grep -c $'\x1f''pane'$'\x1f''send-keys'$'\x1f''w1:p2'$'\x1f''enter' "$log")
+    [ "$enter_count" -eq 1 ] || fail "$name: the proven typed command should be submitted once, sent $enter_count Enter(s)"
+    [ "$(herdr_ctrl_u_count "$log")" -eq 0 ] || fail "$name: a proven composer must not be cleared"
+  done
+  pass "fm_backend_herdr_send_text_submit: a slash command behind Claude 2.1.291's marked popup row is proven and submitted"
+}
+
+# The marked popup row must not weaken the head-truncation protection: a
+# composer holding only a suffix, a paste placeholder followed by a literal
+# remainder, or only a prefix of the payload is still refused and cleared while
+# the same popup is on screen.
+test_send_text_submit_claude_2_1_291_popup_still_refuses_a_partial_payload() {
+  local dir log resp fb out enter_count name capture text composer
+  while IFS='|' read -r name capture text composer; do
+    dir="$TMP_ROOT/submit-claude-2-1-291-popup-refuse-$name"; mkdir -p "$dir/responses"; log="$dir/log"; resp="$dir/responses"; : > "$log"
+    herdr_submit_claude_prefix "$resp" "$text"
+    herdr_popup_capture_with_composer "$capture" "$composer" > "$resp/4.out"
+    printf '  \xe2\x9d\xaf\n' > "$resp/6.out"
+    printf '{"result":{"agent":{"agent_status":"working"}}}\n' > "$resp/7.out"
+    fb=$(make_herdr_fakebin "$dir")
+    out=$( PATH="$fb:$PATH" FM_HERDR_LOG="$log" FM_HERDR_RESPONSES="$resp" FM_BACKEND_HERDR_SUBMIT_POLLS=1 \
+      bash -c '. "$0/bin/backends/herdr.sh"; fm_backend_herdr_send_text_submit default:w1:p2 "$1" 3 0.01 0.01' "$ROOT" "$text" )
+    [ "$out" = send-failed ] || fail "$name: a partial payload ('$composer') under the popup must report send-failed, got '$out'"
+    enter_count=$(grep -c $'\x1f''pane'$'\x1f''send-keys'$'\x1f''w1:p2'$'\x1f''enter' "$log")
+    [ "$enter_count" -eq 0 ] || fail "$name: a partial payload must not be submitted, sent $enter_count Enter(s)"
+    [ "$(herdr_ctrl_u_count "$log")" -eq 1 ] || fail "$name: the refused partial payload should be cleared with one Ctrl+U"
+  done <<'EOF'
+suffix|no-mistakes-typed|/no-mistakes|mistakes
+placeholder-remainder|no-mistakes-typed|/no-mistakes|[Pasted text #1] mistakes
+prefix|no-mistakes-typed|/no-mistakes now|/no-mistakes
+popup-suffix|exit-typed|/exit|xit
+EOF
+  pass "fm_backend_herdr_send_text_submit: with Claude 2.1.291's popup on screen a suffix, a placeholder plus remainder, or a prefix is still refused and cleared"
 }
 
 # Live Claude Code 2.1.283 draws a recognized typed slash command in muted
@@ -6601,6 +6837,64 @@ test_wait_transition_clean_timeout_returns_1() {
 
 # shellcheck source=bin/fm-backend.sh
 . "$ROOT/bin/fm-backend.sh"
+# fm_backend_herdr_canonical_socket_path folds a Windows drive-letter spelling
+# into the POSIX spelling of the same socket, so the launcher's claimed socket
+# and the session list's socket_path compare equal on native Windows. `cygpath`
+# ships only with Git for Windows, so these cases stub it and therefore run
+# everywhere; the guard in the adapter matches only `[A-Za-z]:[\/]*`, a shape
+# that cannot occur on Linux or macOS.
+# make_cygpath_fakebin <dir> <map|fail|empty> [mapped-path] -> echoes fakebin dir
+make_cygpath_fakebin() {
+  local dir=$1 mode=$2 mapped=${3-} fb="$1/cygpath-fakebin"
+  mkdir -p "$fb"
+  case "$mode" in
+    map)   printf '#!/usr/bin/env bash\nprintf %%s %s\n' "$(printf '%q' "$mapped")" > "$fb/cygpath" ;;
+    fail)  printf '#!/usr/bin/env bash\nexit 1\n' > "$fb/cygpath" ;;
+    empty) printf '#!/usr/bin/env bash\nprintf ""\n' > "$fb/cygpath" ;;
+  esac
+  chmod +x "$fb/cygpath"
+  printf '%s' "$fb"
+}
+
+canonical_socket_path_via() {  # <fakebin-dir-or-empty> <path> -> stdout, status
+  local fb=$1 path=$2
+  if [ -n "$fb" ]; then
+    PATH="$fb:$PATH" bash -c '. "$0/bin/backends/herdr.sh"; fm_backend_herdr_canonical_socket_path "$1"' "$ROOT" "$path"
+  else
+    bash -c '. "$0/bin/backends/herdr.sh"; fm_backend_herdr_canonical_socket_path "$1"' "$ROOT" "$path"
+  fi
+}
+
+test_canonical_socket_path_folds_a_windows_drive_letter_spelling() {
+  local dir sock fb posix_id win_id
+  dir="$TMP_ROOT/cygpath-map"; mkdir -p "$dir"
+  sock="$dir/herdr.sock"; : > "$sock"
+  fb=$(make_cygpath_fakebin "$dir" map "$sock")
+  posix_id=$(canonical_socket_path_via '' "$sock")
+  [ -n "$posix_id" ] || fail "the POSIX spelling must canonicalize to a non-empty identity"
+  win_id=$(canonical_socket_path_via "$fb" 'C:\fake\herdr.sock')
+  [ "$win_id" = "$posix_id" ] || \
+    fail "a drive-letter spelling must normalize to the same identity as its POSIX spelling (got '$win_id', want '$posix_id')"
+}
+
+test_canonical_socket_path_refuses_a_failed_cygpath() {
+  local dir fb status
+  dir="$TMP_ROOT/cygpath-fail"; mkdir -p "$dir"
+  fb=$(make_cygpath_fakebin "$dir" fail)
+  status=0
+  canonical_socket_path_via "$fb" 'C:\fake\herdr.sock' >/dev/null || status=$?
+  expect_code 1 "$status" "a drive-letter path whose cygpath conversion fails must be refused, not compared half-converted"
+}
+
+test_canonical_socket_path_refuses_empty_cygpath_output() {
+  local dir fb status
+  dir="$TMP_ROOT/cygpath-empty"; mkdir -p "$dir"
+  fb=$(make_cygpath_fakebin "$dir" empty)
+  status=0
+  canonical_socket_path_via "$fb" 'C:\fake\herdr.sock' >/dev/null || status=$?
+  expect_code 1 "$status" "a drive-letter path whose cygpath output is empty must be refused"
+}
+
 
 test_version_check_accepts_current_protocol
 test_version_check_refuses_old_protocol
@@ -6618,6 +6912,7 @@ test_stale_registration_ignores_status_and_reads_the_process
 test_pane_agent_session_ref_reports_a_resumable_reference_with_its_agent
 test_pane_agent_session_ref_degrades_to_nothing_when_not_resumable
 test_registered_agent_with_a_live_foreground_process_stays_alive
+test_pane_owns_session_proves_the_foreground_occupant
 test_registered_agent_with_a_non_shell_foreground_process_stays_alive
 test_transient_prompt_helper_settles_into_stale_agent
 test_exhausted_settle_window_keeps_a_non_shell_foreground_live
@@ -6653,6 +6948,7 @@ test_workspace_ensure_other_home_ignores_the_launcher_identity
 test_container_ensure_refuses_an_ambiguous_home_label
 test_container_ensure_starts_server_and_workspace
 test_server_ensure_scrubs_home_and_harness_identity
+test_server_ensure_starts_the_server_as_a_session_leader
 test_server_ensure_starts_a_firstmate_owned_server
 test_server_ensure_never_starts_an_externally_managed_server
 test_server_ensure_uses_a_running_externally_managed_server
@@ -6792,6 +7088,7 @@ test_composer_state_codex_non_faint_same_text_is_pending
 test_wait_for_working_returns_busy_on_first_poll
 test_wait_for_working_catches_a_slow_transition_mid_window
 test_wait_for_working_samples_budget_endpoint_without_final_sleep
+test_wait_for_working_budget_ignores_comma_decimal_locale
 test_send_text_submit_applies_herdr_minimum_confirm_budget
 test_wait_for_working_returns_idle_when_never_busy_but_readable
 test_wait_for_working_returns_unknown_when_never_readable
@@ -6832,6 +7129,9 @@ test_composer_state_claude_slash_popup_pushes_composer_above_tail_window
 test_send_text_submit_claude_slash_popup_composer_is_still_proven_and_submitted
 test_send_text_submit_claude_2_1_300_slash_menu_exit_is_submitted
 test_send_text_submit_claude_titled_wrapped_doorbell_is_submitted
+test_composer_content_claude_2_1_291_marked_popup_row_is_not_the_composer
+test_send_text_submit_claude_2_1_291_marked_popup_row_is_proven_and_submitted
+test_send_text_submit_claude_2_1_291_popup_still_refuses_a_partial_payload
 test_send_text_submit_claude_grey_slash_command_is_proven_and_submitted
 test_send_text_submit_lone_paste_placeholder_submits_the_long_payload
 test_send_text_submit_multiline_paste_placeholder_submits_the_long_payload
@@ -6858,3 +7158,6 @@ test_wait_transition_stream_absorb_clears_then_timeout
 test_wait_transition_reader_failure_returns_2
 test_wait_transition_bad_ack_returns_2_and_cleans_up
 test_wait_transition_clean_timeout_returns_1
+test_canonical_socket_path_folds_a_windows_drive_letter_spelling
+test_canonical_socket_path_refuses_a_failed_cygpath
+test_canonical_socket_path_refuses_empty_cygpath_output
