@@ -80,8 +80,9 @@
 # bin/fm-gh-budget-lib.sh, which owns the shared budget, back-off and cache. A
 # read it refuses (back-off, low remaining count, or the hourly poll cap) is
 # budget refusal. Before starting a URL, poll asks the hourly cap for that
-# URL's full core cost (seven reads for a PR, three for an issue) and stops for
-# this pass when it is spent. Every REST read is conditional: it sends the
+# URL's full core cost (seven reads for a PR, three for an issue, four while
+# config/contribution-issue-replies still owes this poll its authenticated-account
+# read) and stops for this pass when it is spent. Every REST read is conditional: it sends the
 # ETag the cache holds for the same request, from any home, and a 304 reuses
 # the cached body at no rate-limit cost, except that a pull whose mergeability
 # GitHub is still computing and a list page holding a full page of items are
@@ -865,6 +866,7 @@ poll() {
     url=${row[0]}
     # The fleet-wide hourly poll budget must cover a whole observation.
     case "$url" in */issues/*) cost=3 ;; *) cost=7 ;; esac
+    [ "$cost" -ne 3 ] || [ ! -f "$CONFIG/contribution-issue-replies" ] || [ -s "$TMP/viewer.json" ] || cost=4
     fm_gh_budget_admit core "$cost" || break
     observed=0
     observe "$url" || observed=$?
