@@ -1074,6 +1074,37 @@ test_github_mergeable_unknown_retry_rechecks_checks() {
   pass "fm-pr-merge refuses on the UNKNOWN re-check when a check turned red between reads"
 }
 
+# While GitHub still computes mergeability, a head behind the base is re-read
+# rather than refused as stale; the settled read still applies the stale-base rule.
+test_github_mergeable_unknown_behind_base_is_retried() {
+  local case_dir rc head
+  head=4646464646464646464646464646464646464646
+  case_dir=$(make_case github-mergeable-unknown-behind-base)
+  mkdir -p "$case_dir/wt"
+  add_gh_mocks "$case_dir" "$head"
+  printf '%s\n' UNKNOWN MERGEABLE > "$case_dir/mergeable-sequence"
+  printf '{"status":"diverged","ahead_by":2,"behind_by":3}\n' > "$case_dir/github-compare.json"
+  : > "$case_dir/gh-axi.log"
+  : > "$case_dir/gh.log"
+
+  set +e
+  FM_TEST_GH_MERGEABLE_SEQUENCE="$case_dir/mergeable-sequence" \
+  FM_PR_GITHUB_MERGEABLE_RETRY_DELAY=0 \
+    run_pr_merge "$case_dir" task-x1 https://github.com/example/repo/pull/87 \
+    > "$case_dir/stdout" 2> "$case_dir/stderr"
+  rc=$?
+  set -e
+
+  expect_code 1 "$rc" "github-mergeable-unknown-behind-base: the settled stale head must refuse"
+  [ "$(grep -c '^pr view .*statusCheckRollup' "$case_dir/gh.log")" -eq 2 ] \
+    || fail "github-mergeable-unknown-behind-base: the UNKNOWN read was refused instead of retried"
+  assert_grep '3 commit(s) behind base branch main' "$case_dir/stderr" \
+    "github-mergeable-unknown-behind-base: the settled read did not refuse the stale base"
+  assert_no_grep 'pr merge' "$case_dir/gh.log" \
+    "github-mergeable-unknown-behind-base: gh pr merge ran with a stale base"
+  pass "fm-pr-merge retries an UNKNOWN read of a head behind its base before applying the stale-base refusal"
+}
+
 # A real conflict (mergeable=CONFLICTING) is a different condition from GitHub
 # still computing mergeability, and must refuse immediately like every other
 # refusal, never retried.
@@ -3596,6 +3627,7 @@ test_github_open_unqueued_outcome_refuses
 test_github_mergeable_unknown_retries_then_succeeds
 test_github_mergeable_unknown_exhausts_bound_and_reports_pending
 test_github_mergeable_unknown_retry_rechecks_checks
+test_github_mergeable_unknown_behind_base_is_retried
 test_github_mergeable_conflicting_is_not_retried
 test_github_unreadable_outcome_keeps_pr_bookkeeping
 test_github_refusal_quotes_the_forge_output
