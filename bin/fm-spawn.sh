@@ -263,8 +263,9 @@
 #   else failed. A --relaunch of a parked lane takes a project-capacity place
 #   again when it goes live, so it passes the same project admission and is
 #   deferred with exit 75, leaving the lane parked, when live lanes fill that
-#   capacity; a relaunch that bin/fm-control.sh drives for a lane whose agent
-#   was alive keeps the place it already held and is not counted. A relaunch is
+#   capacity or another spawn or slot return holds the project's shared lock; a
+#   relaunch that bin/fm-control.sh drives for a lane whose agent was alive
+#   keeps the place it already held and is not counted. A relaunch is
 #   never counted against lane capacity, and a --secondmate spawn is never
 #   counted against either capacity.
 #   With no harness arg, a crewmate/scout spawn resolves the CREW harness only when
