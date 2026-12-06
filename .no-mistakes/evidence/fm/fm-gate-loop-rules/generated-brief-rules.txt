@@ -1,0 +1,5 @@
+126:A later run on this branch passes that same file, byte for byte, unless firstmate relays new captain words or a gate accepted a corrected intent, because a changed intent forces a full review again.
+133:Each run gets one review, at most one fix round, and one re-review:
+137:Never abort a run once its review step has started: answer every finding at the gate - fix, correct-intent, or approve - never by aborting, hand-fixing, and re-running.
+151:- ask-user findings are never yours to answer: escalate to firstmate using rule 6's ask-user format and stop.
+152:  The one exception is a leftover at the re-review, which you approve under the review-loop rule above.
