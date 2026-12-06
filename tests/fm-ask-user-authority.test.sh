@@ -52,7 +52,7 @@ test_no_mistakes_brief_bounds_the_review_loop() {
     "generated brief lets a leftover finding restart the fix loop"
   assert_grep "every finding still open goes into the PR body's review section" "$ship" \
     "generated brief does not record leftover findings in the PR body"
-  assert_grep 'except a finding firstmate or the captain decided not to fix, which goes in `--ignore`' "$ship" \
+  assert_grep "except a finding firstmate or the captain decided not to fix, which goes in \`--ignore\`" "$ship" \
     "generated brief does not route a decided do-not-fix finding to --ignore"
   assert_grep 'The changes-only run in the last item below is the one exception' "$ship" \
     "generated brief's first-review rule contradicts the changes-only stop"
