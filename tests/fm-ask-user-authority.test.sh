@@ -39,4 +39,31 @@ test_primary_and_secondmate_instruction_generation() {
   pass "primary workers and secondmates receive the authority rule through generated instructions"
 }
 
+test_no_mistakes_brief_bounds_the_review_loop() {
+  local home ship
+  home="$TMP_ROOT/loop-home"
+  mkdir -p "$home/data"
+  FM_HOME="$home" FM_ROOT_OVERRIDE="$ROOT" \
+    "$BRIEF" loop-worker sample --mode no-mistakes >/dev/null 2>&1
+  ship="$home/data/loop-worker/brief.md"
+  assert_grep 'Each run gets one review, at most one fix round, and one re-review' "$ship" \
+    "generated brief does not cap the review fix loop"
+  assert_grep 'never answer fix again to restart the loop, and do not escalate a leftover ask-user finding' "$ship" \
+    "generated brief lets a leftover finding restart the fix loop"
+  assert_grep "every finding still open goes into the PR body's review section" "$ship" \
+    "generated brief does not record leftover findings in the PR body"
+  assert_grep 'if that run still reports an error, append `needs-decision' "$ship" \
+    "generated brief does not stop after one changes-only re-run with an open error"
+  assert_grep 'Never abort a run once its review step has started' "$ship" \
+    "generated brief still allows an abort after review started"
+  assert_grep 'The one exception is a leftover at the re-review' "$ship" \
+    "generated brief's ask-user rule contradicts approving re-review leftovers"
+  assert_grep 'A later run on this branch passes that same file, byte for byte' "$ship" \
+    "generated brief does not pin the intent file across re-runs"
+  assert_no_grep 'abort, then start a new run' "$ship" \
+    "generated brief still narrows the intent by aborting the run"
+  pass "a no-mistakes brief bounds the review loop, forbids aborts after review starts, and pins the intent file"
+}
+
 test_primary_and_secondmate_instruction_generation
+test_no_mistakes_brief_bounds_the_review_loop
