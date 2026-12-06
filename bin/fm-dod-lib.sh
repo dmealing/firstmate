@@ -487,7 +487,7 @@ Never background a wait, and never arm a timer to stand in for one: a background
 ${pr_return_line}Whenever a drive call returns without a gate or an outcome - its own wait elapsed, or it was killed or timed out - that is not a failure: reattach at once by re-running \`no-mistakes axi run\` without flags, and issue the same foreground call again, one at a time, until a gate or outcome comes back${pr_reattach_clause} if it refuses because no run is active, read the finished outcome from \`no-mistakes axi status\`."
   else
     admit_shape="backgrounded the same way as the drive call, acting only on its return when it finishes"
-    drive_block="One drive call blocks until the next gate or outcome, which routinely outlives what your harness lets a single command run: Claude Code kills a command at ten minutes maximum, while one fix round is capped around thirty minutes and up to three rounds chain.
+    drive_block="One drive call blocks until the next gate or outcome, which routinely outlives what your harness lets a single command run: Claude Code kills a command at ten minutes maximum, while one fix round is capped around thirty minutes.
 So background the drive call with \`--wait 55m\`, which covers a whole fix round, instead of sitting in one blocking hold your harness will kill, and act only on its return when it finishes.
 Never loop \`sleep\` and \`no-mistakes axi status\` while it runs.
 Declare that wait using the brief's status-reporting rule before waiting on the backgrounded drive call.
@@ -514,13 +514,20 @@ Preserve the actual words without adding speaker labels or direct address; the s
 For a legacy brief with no such subsection, include only words on lines marked \`[captain] \`, excluding that metadata prefix; never copy its mixed \`# Task\` wholesale.
 If it has no provenance-marked captain words, stop and ask firstmate instead of starting no-mistakes.
 Do not include \`## Firstmate spec\`, later Firstmate build constraints, or your own decisions and tradeoffs.
-Keep the intent private to your task: pass it with \`--intent -\` from a heredoc, or with \`--intent-file\` pointing inside your own task data directory or at a \`mktemp\` file, and never at a fixed shared path such as \`/tmp/intent.txt\`, because concurrent workers would overwrite each other's intent and a gate run would review the wrong one.
+Keep the intent private to your task: write it to a file inside your own task data directory and pass it with \`--intent-file\`, never at a fixed shared path such as \`/tmp/intent.txt\`, because concurrent workers would overwrite each other's intent and a gate run would review the wrong one.
+A later run on this branch passes that same file, byte for byte, unless firstmate relays new captain words or a gate accepted a corrected intent, because a changed intent forces a full review again.
 The \`--intent\` string you pass must be self-sufficient: that string plus the codebase must let a reader reconstruct roughly the same specification, without depending on a separate report, a PR, or context that lives only in this conversation.
 When the captain's intent refers to a report, decision, or PR ("do items 1, 2, 3, and 7 of the report"), write the substance of the referenced items into \`--intent\` in the captain's terms, not only the pointer; that substance is the captain's ask by reference, while Firstmate's build instructions and your own decisions still stay out.
 This replaces the no-mistakes skill's advice to enrich \`--intent\` with decisions and tradeoffs; that advice does not apply to Firstmate-dispatched work.
 Before starting, compare that intent with \`git diff --stat main...HEAD\` and remove whole any item the change deliberately leaves out, without rewording the rest.
-An intent-conformance finding in the first review round is settled before any fix round and never approved around: narrow the intent (abort, then start a new run with the corrected \`--intent\`) or fix the scope, escalating first when it is an ask-user finding.
+An intent-conformance finding in the first review round is settled before any fix round and never approved around: narrow the intent with that gate's correct-intent response, whose corrected file becomes the one later runs pass, or fix the scope, escalating first when it is an ask-user finding.
 Do not hand-edit, commit, or fix findings yourself while a run is active - the pipeline applies every fix.
+Each run gets one review, at most one fix round, and one re-review:
+- At the first review gate, request the fix round with every error and warning selected, after any ask-user finding has gone through the escalation rule below, and put one decided "do not fix" in \`--ignore\` instead; approve when only info findings exist.
+- At the re-review after that fix round, approve whatever is left: never answer fix again to restart the loop, and do not escalate a leftover ask-user finding; every finding still open goes into the PR body's review section, which you write in yourself wherever you write the PR body.
+- If an approved leftover has severity \`error\`, the task is not done: once the run has finished and returned the branch, fix those errors by hand on your branch, commit, and run the gate once more, whose review then covers only the new changes; if that run still reports an error, append \`needs-decision [at=<epoch>]: {the open errors}\` and stop instead of fixing again.
+Never abort a run once its review step has started: answer every finding at the gate - fix, correct-intent, or approve - never by aborting, hand-fixing, and re-running.
+The one exception is a firstmate steer relaying a captain instruction that invalidates the work being validated.
 
 $drive_block
 A killed or timed-out call is never evidence the daemon died: the daemon accepts your response immediately and runs the round in the background, so the call was only ever waiting for a read while the run kept working.
@@ -528,6 +535,7 @@ Reattach and keep going rather than reporting the pipeline blocked; rule 7 owns 
 
 Two firstmate-specific rules layer on top of that guidance:
 - ask-user findings are never yours to answer: escalate to firstmate using rule 6's ask-user format and stop.
+  The one exception is a leftover at the re-review, which you approve under the review-loop rule above.
   Firstmate applies \`ask-user-authority\` and obtains any required captain decision.
   When the decision comes back, feed it to the gate with \`no-mistakes axi respond\` and let the pipeline apply it - do not route the question to "the user" or implement the fix yourself.
 - NEVER pass \`--yes\` (or \`-y\`) to \`no-mistakes axi run\` or \`no-mistakes axi respond\`. It is banned fleet-wide.
