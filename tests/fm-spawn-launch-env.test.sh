@@ -71,6 +71,7 @@ $(cat "$2")"
 test_records_and_applies_pairs() {
   local out status seen
   make_case record le-record-a1
+  umask 022
   out=$(run_spawn le-record-a1 "$PROJ_DIR" --mode no-mistakes --yolo off \
     --launch-env CLAUDE_CODE_EXPERIMENTAL_CODE_MODE=1 \
     "--launch-env=TRIAL_SECRET=$SECRET" --launch-env EMPTY_ONE=)
@@ -82,6 +83,7 @@ test_records_and_applies_pairs() {
     || fail "the task record should carry the second pair byte for byte"
   grep -qx 'launch_env=EMPTY_ONE=' "$HOME_DIR/state/le-record-a1.meta" \
     || fail "the task record should carry the empty-valued pair"
+  assert_equals 600 "$(stat -c %a "$HOME_DIR/state/le-record-a1.meta")" "a task record holding launch_env values should be owner-only"
   case "$out" in *s3cr3t*) fail "spawn output must not echo a launch-env value: $out" ;; esac
   install_probe "$FAKEBIN_DIR" CLAUDE_CODE_EXPERIMENTAL_CODE_MODE TRIAL_SECRET EMPTY_ONE
   seen=$(replay_launch "$FAKEBIN_DIR" "$LAUNCH_LOG" "$PANE_LOG") || fail "the emitted launch failed to run"
@@ -271,6 +273,7 @@ test_relaunch_reuses_recorded_pairs() {
   status=$?
   expect_code 0 "$status" "relaunch should succeed: $out"
   case "$out" in *s3cr3t*) fail "relaunch output must not echo a launch-env value" ;; esac
+  assert_equals 600 "$(stat -c %a "$home/state/$id.meta")" "a relaunched task record holding launch_env values should be owner-only"
   [ "$(grep -c '^launch_env=' "$home/state/$id.meta")" = 2 ] \
     || fail "the relaunched task record should keep exactly its two launch_env pairs: $(grep '^launch_env=' "$home/state/$id.meta")"
   grep -qxF "launch_env=TRIAL_SECRET=$SECRET" "$home/state/$id.meta" \

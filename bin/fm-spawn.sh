@@ -6374,6 +6374,7 @@ EOF
 spawn_meta_rewrite_before_pr() {  # <meta> <out> <owned keys> <line>...
   local meta=$1 out=$2 keys=$3
   shift 3
+  (umask 077 && : >"$out") 2>/dev/null || true
   FM_SPAWN_META_LINES=$(printf '%s\n' "$@") awk -F= -v keys="$keys" '
     BEGIN {
       n = split(keys, k, " ")
@@ -7696,6 +7697,7 @@ else
   SPAWN_FRESH_COMMIT_PENDING=1
 fi
 SPAWN_META_PATH=$SPAWN_META_TMP
+(umask 077 && : >"$SPAWN_META_PATH") 2>/dev/null || true
 preserve_relaunch_meta() {
   awk -F= '
     BEGIN {
