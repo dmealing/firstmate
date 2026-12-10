@@ -969,7 +969,9 @@ for meta in "$STATE"/*.meta; do
   META_FOUND=1
   id=$(basename "$meta" .meta)
   printf '\n--- %s ---\n' "$id"
-  [ "$REEMIT" -eq 1 ] || cat "$meta"
+  # A launch_env= value (bin/fm-spawn.sh --launch-env) may be a secret, so the
+  # digest names the variable but never prints its value.
+  [ "$REEMIT" -eq 1 ] || sed 's/^\(launch_env=[^=]*\)=.*/\1=<redacted>/' "$meta"
 
   window=$(fm_meta_get "$meta" window)
   target=$(fm_backend_target_of_meta "$meta")

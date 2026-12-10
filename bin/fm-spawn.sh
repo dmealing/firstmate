@@ -1,8 +1,8 @@
 #!/usr/bin/env bash
 # Spawn a direct report: a crewmate in a treehouse or Orca worktree, or a
 # secondmate in its isolated firstmate home.
-# Usage: fm-spawn.sh <task-id> <project-dir> --mode <no-mistakes|direct-PR|local-only> --yolo <on|off> [--branch-prefix <prefix>] [--base-branch <branch>] [--closes <issue>] [--harness <name>|harness|launch-command] [--model <name>] [--effort <level>] [--dispatch-override <reason>] [--hermes-profile <name>] [--account <entry>] [--backend <name>] [--herdr-resume-lock-wait]
-#        fm-spawn.sh <task-id> <project-dir> --scout [--base-branch <branch>] [--harness <name>|harness|launch-command] [--model <name>] [--effort <level>] [--dispatch-override <reason>] [--hermes-profile <name>] [--account <entry>] [--backend <name>] [--herdr-resume-lock-wait]
+# Usage: fm-spawn.sh <task-id> <project-dir> --mode <no-mistakes|direct-PR|local-only> --yolo <on|off> [--branch-prefix <prefix>] [--base-branch <branch>] [--closes <issue>] [--harness <name>|harness|launch-command] [--model <name>] [--effort <level>] [--dispatch-override <reason>] [--hermes-profile <name>] [--account <entry>] [--launch-env NAME=VALUE]... [--backend <name>] [--herdr-resume-lock-wait]
+#        fm-spawn.sh <task-id> <project-dir> --scout [--base-branch <branch>] [--harness <name>|harness|launch-command] [--model <name>] [--effort <level>] [--dispatch-override <reason>] [--hermes-profile <name>] [--account <entry>] [--launch-env NAME=VALUE]... [--backend <name>] [--herdr-resume-lock-wait]
 #        fm-spawn.sh <task-id> [<firstmate-home>] [--harness <name>|harness|launch-command] [--model <name>] [--effort <level>] [--backend <name>] --secondmate
 #   --mode and --yolo are this task's delivery contract, REQUIRED for every ship
 #   spawn and refused on --scout and --secondmate spawns. Firstmate resolves both
@@ -464,6 +464,22 @@
 #   This is an exec environment boundary, not a sandbox for the pane's startup
 #   shell, credential files, same-user processes, or later shell initialization.
 #   See docs/configuration.md for provider/Git setup and supported limits.
+# Per-task launch environment (--launch-env NAME=VALUE, repeatable):
+#   Ship and scout spawns only; refused on --secondmate, batch dispatch, and
+#   --relaunch (which reuses the recorded pairs instead). NAME must be a POSIX
+#   environment name outside Firstmate's own FM_* namespace, each NAME may appear
+#   once, and VALUE is any single line (empty allowed). Each pair is recorded as
+#   launch_env=NAME=VALUE in state/<id>.meta, the task's private record, so
+#   bin/fm-control.sh relaunch reapplies it without the flag. The pairs become
+#   export statements at the front of the staged private launch file that only
+#   this worker's pane sources, never a tmux/herdr server or session setting, so
+#   no other pane or home sees them; the launch file deletes itself as the pane
+#   starts sourcing it. Firstmate's own launch exports run after them, and under
+#   config/launch-env-allowlist they run inside the `env -i` boundary, so a
+#   per-task value needs no allowlist entry and wins over a forwarded value of
+#   the same name. backend=t3code has no pane to scope them to and refuses the
+#   flag. Values never appear in status lines, briefs, errors, or the
+#   session-start digest, which redacts them.
 #   On backend=orca the destination is an Orca terminal whose environment comes
 #   from the Orca app and shell startup, not this home, so a nonempty allowlist
 #   without the source below prints a stderr warning and launches unchanged.
@@ -1136,6 +1152,7 @@ CLOSES_SET=0
 TRACEPARENT_SET=0
 ACCOUNT_ARG=
 ACCOUNT_SET=0
+LAUNCH_ENV_PAIRS=()
 RELAUNCH=0
 # Opt-in only: exact-resume presentation-order lock waits instead of refusing.
 # Absent/unset keeps upstream refuse-on-contention. See header.
@@ -1204,6 +1221,7 @@ for a in "$@"; do
       ACCOUNT_ARG=$a
       ACCOUNT_SET=1
       ;;
+    launch-env) LAUNCH_ENV_PAIRS+=("$a") ;;
     *)
       echo "error: internal parser state for --$want_value" >&2
       exit 1
@@ -1287,6 +1305,8 @@ for a in "$@"; do
     ACCOUNT_ARG=${a#--account=}
     ACCOUNT_SET=1
     ;;
+  --launch-env) want_value=launch-env ;;
+  --launch-env=*) LAUNCH_ENV_PAIRS+=("${a#--launch-env=}") ;;
   *) POS+=("$a") ;;
   esac
 done
@@ -1348,6 +1368,55 @@ fi
   echo "error: --account applies to ships and scouts; secondmate ${POS[0]:-} never launches on a declared account list (a Claude secondmate uses its own config/secondmate-accounts/<id>/claude-account pin)" >&2
   exit 1
 }
+# --launch-env (header above). Every refusal names the pair by its NAME only,
+# never its value, because a value may be a secret.
+spawn_launch_env_validate() {  # <source-label> <pair>...
+  local label=$1 pair name seen=$'\n'
+  shift
+  for pair in "$@"; do
+    case "$pair" in
+      *=*) name=${pair%%=*} ;;
+      *)
+        echo "error: $label entry is not NAME=VALUE" >&2
+        return 1
+        ;;
+    esac
+    if ! [[ $name =~ ^[A-Za-z_][A-Za-z0-9_]*$ ]]; then
+      echo "error: $label needs a portable environment name (letters, digits, underscores; not starting with a digit) before '='" >&2
+      return 1
+    fi
+    case "$name" in
+      FM_*)
+        echo "error: $label cannot set $name; the FM_* namespace is Firstmate's own launch state" >&2
+        return 1
+        ;;
+    esac
+    case "$pair" in
+      *$'\n'* | *$'\r'*)
+        echo "error: $label value for $name must be a single line" >&2
+        return 1
+        ;;
+    esac
+    case "$seen" in
+      *$'\n'"$name"$'\n'*)
+        echo "error: $label sets $name more than once" >&2
+        return 1
+        ;;
+    esac
+    seen="$seen$name"$'\n'
+  done
+}
+if [ "${#LAUNCH_ENV_PAIRS[@]}" -gt 0 ]; then
+  [ "$KIND" != secondmate ] || {
+    echo "error: --launch-env applies to ship and scout spawns, never a secondmate" >&2
+    exit 1
+  }
+  [ "$RELAUNCH" -eq 0 ] || {
+    echo "error: --relaunch reuses the task's recorded launch environment; --launch-env cannot override it" >&2
+    exit 1
+  }
+  spawn_launch_env_validate --launch-env "${LAUNCH_ENV_PAIRS[@]}" || exit 1
+fi
 # A parent-delivered carrier replaces this home's own resolution, so it is
 # refused unless it is a secondmate spawn carrying a strictly valid W3C value.
 # Nothing else may reach the pane's TRACEPARENT export.
@@ -2301,6 +2370,10 @@ if [ "${#POS[@]}" -gt 0 ] && [ "${POS[0]}" != "$idpart" ] && case "$idpart" in *
     echo "error: config/crew-dispatch.json is active - pass an explicit harness resolved from the dispatch rules (the consultation backstop, so the rules are never silently skipped)." >&2
     exit 1
   fi
+  if [ "${#LAUNCH_ENV_PAIRS[@]}" -gt 0 ]; then
+    echo "error: --launch-env is per task; spawn that task on its own rather than in a batch" >&2
+    exit 1
+  fi
   rc=0
   shared_args=()
   [ -z "$HARNESS_ARG" ] || shared_args+=(--harness "$HARNESS_ARG")
@@ -2695,6 +2768,14 @@ if [ "$RELAUNCH" -eq 1 ]; then
   fi
   MODE=$(fm_meta_get "$RELAUNCH_META" mode)
   YOLO=$(fm_meta_get "$RELAUNCH_META" yolo)
+  while IFS= read -r launch_env_line || [ -n "$launch_env_line" ]; do
+    case "$launch_env_line" in
+      launch_env=*) LAUNCH_ENV_PAIRS+=("${launch_env_line#launch_env=}") ;;
+    esac
+  done <"$RELAUNCH_META"
+  if [ "${#LAUNCH_ENV_PAIRS[@]}" -gt 0 ]; then
+    spawn_launch_env_validate "task $ID's recorded launch_env" "${LAUNCH_ENV_PAIRS[@]}" || exit 1
+  fi
   UPSTREAM_CONSENT=$(fm_meta_get "$RELAUNCH_META" upstream_consent)
   CLOSES=$(fm_meta_get "$RELAUNCH_META" closes)
   if [ "$KIND" = ship ]; then
@@ -3708,6 +3789,10 @@ if [ "$BACKEND" = t3code ]; then
     codex_posture_setting="config/codex-approval-mode=$CODEX_APPROVAL_MODE"
     [ "$CODEX_PERMISSION_MODE" != restricted ] || codex_posture_setting="config/codex-permission-mode=restricted"
     echo "error: backend=t3code runs codex at T3's full-access runtime mode and cannot honor $codex_posture_setting; remove that file or choose another backend" >&2
+    exit 1
+  fi
+  if [ "${#LAUNCH_ENV_PAIRS[@]}" -gt 0 ]; then
+    echo "error: backend=t3code has no pane to scope --launch-env to; T3 starts the agent with its provider instance's environment, so choose another backend" >&2
     exit 1
   fi
   if [ "$LAUNCH_ENV_ENABLED" = 1 ]; then
@@ -6289,6 +6374,7 @@ EOF
 spawn_meta_rewrite_before_pr() {  # <meta> <out> <owned keys> <line>...
   local meta=$1 out=$2 keys=$3
   shift 3
+  (umask 077 && : >"$out") 2>/dev/null || true
   FM_SPAWN_META_LINES=$(printf '%s\n' "$@") awk -F= -v keys="$keys" '
     BEGIN {
       n = split(keys, k, " ")
@@ -7611,10 +7697,11 @@ else
   SPAWN_FRESH_COMMIT_PENDING=1
 fi
 SPAWN_META_PATH=$SPAWN_META_TMP
+(umask 077 && : >"$SPAWN_META_PATH") 2>/dev/null || true
 preserve_relaunch_meta() {
   awk -F= '
     BEGIN {
-      split("window endpoint_task_id worktree project harness hermes_profile hermes_home kind mode yolo branch tasktmp base_branch upstream_consent closes forge backup_remote backup_prefix model effort opencode_version account account_provider omp_profile busy_gen spawn_gen approval_mode traceparent backend herdr_session herdr_workspace_id herdr_tab_id herdr_pane_id zellij_session zellij_tab_id zellij_pane_id orca_worktree_id terminal cmux_workspace_id cmux_surface_id paseo_terminal_id paseo_workspace_id rex_server rex_session_id rex_window_id rex_block_id t3_thread_id t3_project_id tern_session_id tern_tab_id tern_block_id hc_session hc_terminal home projects control_relaunch_tx polytoken_session polytoken_port polytoken_credential claude_session_id", keys, " ")
+      split("window endpoint_task_id worktree project harness hermes_profile hermes_home kind mode yolo branch tasktmp base_branch upstream_consent closes forge backup_remote backup_prefix model effort opencode_version account account_provider omp_profile busy_gen spawn_gen approval_mode traceparent backend herdr_session herdr_workspace_id herdr_tab_id herdr_pane_id zellij_session zellij_tab_id zellij_pane_id orca_worktree_id terminal cmux_workspace_id cmux_surface_id paseo_terminal_id paseo_workspace_id rex_server rex_session_id rex_window_id rex_block_id t3_thread_id t3_project_id tern_session_id tern_tab_id tern_block_id hc_session hc_terminal home projects control_relaunch_tx polytoken_session polytoken_port polytoken_credential claude_session_id launch_env", keys, " ")
       for (i in keys) owned[keys[i]] = 1
     }
     !($1 in owned)
@@ -7640,6 +7727,10 @@ preserve_relaunch_meta() {
   [ -z "$BASE_BRANCH" ] || echo "base_branch=$BASE_BRANCH"
   [ -z "$UPSTREAM_CONSENT" ] || echo "upstream_consent=$UPSTREAM_CONSENT"
   [ -z "$CLOSES" ] || echo "closes=$CLOSES"
+  # --launch-env pairs (header above); none writes no line.
+  for launch_env_pair in ${LAUNCH_ENV_PAIRS[@]+"${LAUNCH_ENV_PAIRS[@]}"}; do
+    printf 'launch_env=%s\n' "$launch_env_pair"
+  done
   # Read by bin/fm-dod-lib.sh's ready-report gate; absent on every other forge.
   [ "$EXTERNAL_REVIEW" = 0 ] || echo "forge=external"
   [ -z "$EXTERNAL_BACKUP_REMOTE" ] || echo "backup_remote=$EXTERNAL_BACKUP_REMOTE"
@@ -8165,6 +8256,17 @@ fi
 if [ -z "$SPAWN_TRACEPARENT" ] && [ "$RELAUNCH" -eq 1 ]; then
   LAUNCH="unset TRACEPARENT; $LAUNCH"
 fi
+# --launch-env pairs (header above) go first, so every Firstmate export after
+# them wins, and inside LAUNCH, so the allowlist `env -i` wrapper below cannot
+# drop them and they win over a forwarded value of the same name. The launch
+# file holding them is private and deletes itself once the pane opens it.
+if [ "${#LAUNCH_ENV_PAIRS[@]}" -gt 0 ]; then
+  LAUNCH_ENV_TASK_EXPORTS=
+  for launch_env_pair in ${LAUNCH_ENV_PAIRS[@]+"${LAUNCH_ENV_PAIRS[@]}"}; do
+    LAUNCH_ENV_TASK_EXPORTS="${LAUNCH_ENV_TASK_EXPORTS}export ${launch_env_pair%%=*}=$(shell_quote "${launch_env_pair#*=}"); "
+  done
+  LAUNCH="$LAUNCH_ENV_TASK_EXPORTS$LAUNCH"
+fi
 
 spawn_record_traceparent() {
   local meta="$STATE/$ID.meta" status=0 acquired=0
@@ -8349,6 +8451,9 @@ else
     # The sourcing shell already holds the open file; unlink the credentials
     # before launching the worker, including on a later command failure.
     LAUNCH="command rm -- $(shell_quote "$LAUNCH_FILE") || { echo 'error: cannot remove private launch file; refusing worker launch' >&2; return 1 2>/dev/null || exit 1; }; $LAUNCH"
+  elif [ "${#LAUNCH_ENV_PAIRS[@]}" -gt 0 ]; then
+    # --launch-env values may be secrets: the same early unlink, best effort.
+    LAUNCH="command rm -f -- $(shell_quote "$LAUNCH_FILE") 2>/dev/null; $LAUNCH"
   fi
   if [ -e "$LAUNCH_FILE" ] || [ -L "$LAUNCH_FILE" ]; then
     echo "error: task launch file $LAUNCH_FILE already exists; refusing to replace it" >&2
