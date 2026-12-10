@@ -1,0 +1,8 @@
+1..5
+ok - the audit is due on every second Sunday from the anchor, once per day
+ok - check refuses unless the profile is a pi model on a local server that answers
+ok - inventory lists every registered local home's notes and the memory index and notes
+ok - a run launches pi on the local model with read-only tools and writes only its report
+ok - an off-week, refused, or failed run writes no report
+FM_TEST_COMPLETE
+exit=0
