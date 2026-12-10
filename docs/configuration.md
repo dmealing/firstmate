@@ -2248,7 +2248,7 @@ Allowlisted names there resolve to whatever that terminal has, often your person
 ### Per-task launch environment (--launch-env)
 
 To give one ship or scout worker a variable no other worker gets, pass `--launch-env NAME=VALUE` to `bin/fm-spawn.sh`, once per variable.
-The value is set only in that worker's own pane, through its private launch command, and never on the shared tmux or Herdr server, so workers of other tasks and other Firstmate homes on the same machine do not see it.
+The value is set only in that worker's own pane, through its private launch file, and never on the shared tmux or Herdr server, so workers of other tasks and other Firstmate homes on the same machine do not see it.
 The pairs are recorded in the task's `state/<id>.meta`, and `bin/fm-control.sh relaunch` reapplies them without the flag.
 A per-task value needs no allowlist entry and wins over an allowlisted value of the same name; with no `--launch-env`, the allowlist behaves exactly as above.
 Firstmate's own launch variables still win, and names in its `FM_*` namespace are refused.
