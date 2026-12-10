@@ -10,6 +10,8 @@
 # The downstream fork's own suites (fm-herdr-claude-state-mod*, fm-idle-exit,
 # fm-topic, fm-usage-line-mod*) carry their earlier hand-set hints, pending a
 # refresh from green CI.
+# fm-notes-audit carries a provisional hand-set hint, pending a refresh from
+# green CI.
 path	duration_ms
 tests/fm-afk-contract.test.sh	11737
 tests/fm-afk-inject-e2e.test.sh	41251
@@ -187,6 +189,7 @@ tests/fm-muse-harness.test.sh	52587
 tests/fm-muse-signals-live-e2e.test.sh	122
 tests/fm-nm-test-contract.test.sh	265
 tests/fm-no-mistakes-required.test.sh	360
+tests/fm-notes-audit.test.sh	2000
 tests/fm-omp-harness.test.sh	82272
 tests/fm-omp-primary-live-e2e.test.sh	158
 tests/fm-on.test.sh	17988
