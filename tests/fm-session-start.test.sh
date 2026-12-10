@@ -1269,7 +1269,7 @@ EOF
   make_fake_toolchain "$fakebin"
   make_fake_ps_claude "$fakebin"
 
-  printf 'kind=ship\n' > "$home/state/task-a.meta"
+  printf 'kind=ship\nlaunch_env=TRIAL_TOKEN=digest-secret-value\n' > "$home/state/task-a.meta"
   printf 'working: surfaced once\n' > "$home/state/task-a.status"
   printf 'working: orphan step 1\nworking: orphan step 2\nworking: orphan step 3\nworking: orphan step 4\nworking: orphan step 5\nworking: orphan step 6\n' \
     > "$home/state/task-orphan.status"
@@ -1287,7 +1287,11 @@ EOF
   [ "$matched_count" -eq 1 ] || fail "matched status log was printed $matched_count times: $out"
   [ "$orphan_count" -eq 1 ] || fail "orphan status log was printed $orphan_count times: $out"
 
+  assert_contains "$out" "launch_env=TRIAL_TOKEN=<redacted>" "digest should name a per-task launch variable"
+  assert_not_contains "$out" "digest-secret-value" "digest must not print a per-task launch value"
+
   pass "orphan status logs are printed once with bounded tails"
+  pass "the digest names a task's per-task launch variables but redacts their values"
 }
 
 # --- session-start secondmate recovery boundary -----------------------------

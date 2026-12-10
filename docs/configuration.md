@@ -2245,6 +2245,17 @@ Listing a name does not provision it in a daemon's environment or transfer crede
 On the Orca backend the destination is an Orca terminal whose environment comes from the Orca app and your shell startup files, not from Firstmate or its tmux session.
 Allowlisted names there resolve to whatever that terminal has, often your personal credentials or nothing, so a spawn with a nonempty allowlist prints a warning unless the Orca environment source below is configured.
 
+### Per-task launch environment (--launch-env)
+
+To give one ship or scout worker a variable no other worker gets, pass `--launch-env NAME=VALUE` to `bin/fm-spawn.sh`, once per variable.
+The value is set only in that worker's own pane, through its private launch command, and never on the shared tmux or Herdr server, so workers of other tasks and other Firstmate homes on the same machine do not see it.
+The pairs are recorded in the task's `state/<id>.meta`, and `bin/fm-control.sh relaunch` reapplies them without the flag.
+A per-task value needs no allowlist entry and wins over an allowlisted value of the same name; with no `--launch-env`, the allowlist behaves exactly as above.
+Firstmate's own launch variables still win, and names in its `FM_*` namespace are refused.
+Values may be secrets: they are kept out of status lines, briefs, and errors, and the session-start digest prints them as `<redacted>`.
+The flag is refused on secondmates, in batch dispatch, and on the T3 Code backend, which has no pane to scope it to.
+[`fm-spawn.sh --help`](../bin/fm-spawn.sh) owns the exact validation rules.
+
 ### Orca environment source (config/launch-env-tmux-session)
 
 An Orca home can opt in to taking allowlisted values from one named tmux session instead of the Orca terminal.
