@@ -72,6 +72,22 @@
 # by itself causes a false refusal of landed work.
 # A gh lookup error falls back to the content check; if that is also inconclusive,
 # teardown refuses rather than risk discarding unlanded work.
+# Merge-chain guard: reachability proves the work is safe, not that the task is
+# finished. A ship outside local-only mode whose recorded pr= is a GitHub,
+# GitLab, or Forgejo pull or merge request is refused teardown without --force
+# when a fresh forge read positively reports that PR not merged (open, queued,
+# or closed unmerged), unless the merge-notification marker, which
+# bin/fm-merge-outcome-lib.sh publishes only after a confirmed merge, names
+# exactly the recorded PR. This is what stops `fm-pr-merge.sh ... | tail` or
+# `fm-pr-merge.sh ... ; fm-teardown.sh ...` from turning a refused merge into a
+# cleanup that closes the task while its PR is still open: such a chain returns
+# the last command's status, so the refusal never reached the caller.
+# An unreadable forge (no CLI or network, or a GitLab merge request without the
+# opt-in above) leaves the decision to the landed-work proof, as before. A
+# retry whose worktree an earlier attempt already removed skips the guard.
+# require_recorded_pr_merged owns it; --force (explicit discard authority) skips
+# it, and scouts, secondmates, local-only ships, tasks with no recorded pr=, and
+# a pr= on any other provider never reach it.
 # A merge-tree option or execution error reports the content-landed proof as
 # unavailable. The merge-tree --write-tree proof requires Git 2.38 or newer.
 # Uncommitted changes are never landed. Before return, the dirty check explicitly
@@ -1847,6 +1863,73 @@ work_is_landed() {
   local branch=$1
   pr_is_merged "$branch" && return 0
   content_in_default
+}
+
+# Merge-chain guard (see header): what does the recorded pr= say? Returns 0 when
+# this task's merge-notification marker (bin/fm-pr-lib.sh, published by
+# bin/fm-merge-outcome-lib.sh only after a confirmed merge) names exactly the
+# recorded PR, or one fresh forge read reports it merged. Returns 1 when a forge
+# read positively reports it not merged. Returns 2 when the forge cannot be read
+# (no CLI, no network, or a GitLab merge request without
+# gitlab_mr_landing_opted_in, as for the landed-work proof). Sets
+# RECORDED_PR_FORGE_STATE to the state the forge reported.
+RECORDED_PR_FORGE_STATE=
+recorded_pr_merge_verified() {
+  local view
+  RECORDED_PR_FORGE_STATE=unreadable
+  fm_pr_poll_merge_already_notified "$STATE" "$ID" \
+    "$FM_PR_PROVIDER" "$FM_PR_HOST" "$FM_PR_PATH" "$FM_PR_NUMBER" && return 0
+  case "$FM_PR_PROVIDER" in
+    github)
+      view=$(gh pr view "$FM_PR_URL" --json state,headRefOid,url -q '.state + "\t" + .headRefOid + "\t" + .url' 2>/dev/null) || return 2
+      [ -n "$view" ] || return 2
+      RECORDED_PR_FORGE_STATE=${view%%$'\t'*}
+      case "$RECORDED_PR_FORGE_STATE" in
+        MERGED|merged) return 0 ;;
+      esac
+      return 1
+      ;;
+    gitlab)
+      gitlab_mr_landing_opted_in || return 2
+      fm_pr_gitlab_read_record "$FM_PR_HOST" "$FM_PR_PATH" "$FM_PR_NUMBER" || return 2
+      ;;
+    forgejo)
+      fm_pr_forgejo_read_record "$FM_PR_HOST" "$FM_PR_PATH" "$FM_PR_NUMBER" || return 2
+      ;;
+    *) return 2 ;;
+  esac
+  RECORDED_PR_FORGE_STATE=${FM_PR_RECORD_STATE:-unreadable}
+  [ "$FM_PR_RECORD_MERGED" = true ] && return 0
+  return 1
+}
+
+# Refuses cleanup of a PR-based ship whose recorded PR the forge positively
+# reports as not merged. Applies only without --force, to a ship (not a scout or
+# secondmate) outside local-only mode whose pr= parses as a pull or merge request
+# bin/fm-pr-merge.sh can merge (GitHub, GitLab, Forgejo), and only while the
+# worktree still exists: a retry after an earlier attempt removed it has already
+# passed this guard, and removed the merge marker. An unreadable forge leaves the
+# decision to the landed-work proof.
+require_recorded_pr_merged() {
+  local verified=0
+  [ "$FORCE" != "--force" ] || return 0
+  case "$KIND" in
+    scout|secondmate) return 0 ;;
+  esac
+  [ "$MODE" != local-only ] || return 0
+  [ -n "$PR_URL" ] || return 0
+  [ -d "$WT" ] || return 0
+  fm_pr_url_parse "$PR_URL" || return 0
+  case "$FM_PR_PROVIDER" in
+    github|gitlab|forgejo) ;;
+    *) return 0 ;;
+  esac
+  recorded_pr_merge_verified || verified=$?
+  [ "$verified" -eq 1 ] || return 0
+  echo "REFUSED: task $ID's recorded PR $PR_URL is not verified merged (forge state: $RECORDED_PR_FORGE_STATE); a pushed branch alone is not landed work for a PR-based ship." >&2
+  echo "If bin/fm-pr-merge.sh ran just before this cleanup, its refusal may have been masked by a pipe or ';' chain: run it on its own and act on its exit status." >&2
+  echo "Land the PR and retry once the forge reports it merged, or get the captain's explicit OK to discard, then --force." >&2
+  return 1
 }
 
 # The completion links this teardown already holds locally. A retained scout
@@ -3857,6 +3940,8 @@ if [ "$KIND" = scout ] && [ "$FORCE" != "--force" ]; then
     exit 1
   fi
 fi
+
+require_recorded_pr_merged || exit 1
 
 # A public commitment is not kept until its final reply lands in the ORIGINAL
 # thread, and this cleanup removes the task records that make the promise

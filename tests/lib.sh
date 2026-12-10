@@ -134,6 +134,18 @@ pass() {
   printf 'ok - %s\n' "$1"
 }
 
+# fm_test_mark_merge_confirmed <state-dir> <task-id> <pr-url>
+# Record a confirmed merge of <pr-url> for <task-id> the way
+# bin/fm-merge-outcome-lib.sh does once bin/fm-pr-merge.sh or the merge poll
+# confirms one, so a teardown fixture with a recorded pr= proves its merge.
+fm_test_mark_merge_confirmed() {
+  bash -c '. "$1/bin/fm-pr-lib.sh" && fm_pr_url_parse "$4" \
+    && fm_pr_poll_merge_mark_notified "$2" "$3" \
+      "$FM_PR_PROVIDER" "$FM_PR_HOST" "$FM_PR_PATH" "$FM_PR_NUMBER"' \
+    _ "$ROOT" "$1" "$2" "$3" \
+    || fail "test setup: could not record the confirmed merge of $3 for $2"
+}
+
 # fm_test_run <test-function>...
 # Print a TAP plan 1..N derived from the function names (N is $#), run each
 # function (each must emit exactly one `ok - ` line via pass), then print

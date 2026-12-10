@@ -1756,7 +1756,9 @@ fm_pr_poll_retirement_recover_all() {
 # carries the canonical PR identity across registrations for the task. Only a
 # matching identity is a no-op; a different PR for the same task reaches its
 # role-routed supervision destination and replaces the marker when its first
-# outcome is published.
+# outcome is published. Because it is written only after a confirmed merge,
+# bin/fm-teardown.sh's merge-chain guard also reads a matching marker as proof
+# that the task's recorded PR merged.
 fm_pr_poll_merge_marker_matches() {  # <marker> <device> <provider> <host> <path> <number>
   local marker=$1 device=$2 expected_provider=$3 expected_host=$4 expected_path=$5 expected_number=$6
   local version provider host path number

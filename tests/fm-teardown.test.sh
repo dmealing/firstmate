@@ -78,6 +78,13 @@
 #   (ah) hung fetch                                               -> bounded, REFUSE
 #   (ai) commits held only by the no-mistakes gate                -> REFUSE, gate not fetched
 #   (aj) file saved during the refresh, work landed                -> REFUSE, file intact
+#
+# Merge-chain guard: a pushed branch is not a finished PR-based ship.
+#   (ak) fm-pr-merge.sh refused, masked by `| tail`, then teardown -> REFUSE, task open
+#   (al) fm-pr-merge.sh refused; teardown chained with `;`        -> REFUSE, task open
+#   (am) recorded PR closed unmerged                              -> REFUSE; --force discards
+#        forge unreadable, or worktree gone on a retry            -> guard steps aside
+#   (an) confirmed merge recorded for this PR, or forge MERGED    -> ALLOW; another PR's -> REFUSE
 set -u
 
 # shellcheck source=tests/lib.sh disable=SC1091
@@ -748,6 +755,7 @@ test_teardown_closes_the_backlog_item_itself() {
   case_dir=$(make_case tasks-axi-close)
   write_meta "$case_dir" no-mistakes ship
   printf '%s\n' 'pr=https://github.com/example/repo/pull/7' >> "$case_dir/state/task-x1.meta"
+  mark_merge_confirmed "$case_dir" https://github.com/example/repo/pull/7
   seed_backlog_in_flight "$case_dir"
 
   out=$(run_teardown "$case_dir") || fail "teardown failed with a real backlog"
@@ -802,6 +810,7 @@ SH
   case_dir=$(make_case tasks-axi-close-github-under-refusal)
   write_meta "$case_dir" no-mistakes ship
   printf '%s\n' 'pr=https://github.com/example/repo/pull/7' >> "$case_dir/state/task-x1.meta"
+  mark_merge_confirmed "$case_dir" https://github.com/example/repo/pull/7
   seed_backlog_in_flight "$case_dir"
   cp "$TMP_ROOT/tasks-axi-close-gerrit/fakebin/tasks-axi" "$case_dir/fakebin/tasks-axi"
   out=$(run_teardown "$case_dir" 2>&1) || fail "teardown of a landed GitHub task failed: $out"
@@ -817,6 +826,7 @@ test_teardown_closes_a_gitlab_task_with_its_merge_request_url_as_a_note() {
   case_dir=$(make_case tasks-axi-close-gitlab)
   write_meta "$case_dir" no-mistakes ship
   printf 'pr=%s\n' "$gitlab_url" >> "$case_dir/state/task-x1.meta"
+  mark_merge_confirmed "$case_dir" "$gitlab_url"
   seed_backlog_in_flight "$case_dir"
   # Pin the refusal tasks-axi applies to a --pr link that is neither a GitHub
   # nor a Forgejo pull request, so this case keeps reproducing whatever the
@@ -850,6 +860,7 @@ SH
     case_dir=$(make_case "tasks-axi-close-pr-under-gitlab-refusal-${forge%%.*}")
     write_meta "$case_dir" no-mistakes ship
     printf 'pr=%s\n' "$url" >> "$case_dir/state/task-x1.meta"
+    mark_merge_confirmed "$case_dir" "$url"
     seed_backlog_in_flight "$case_dir"
     cp "$TMP_ROOT/tasks-axi-close-gitlab/fakebin/tasks-axi" "$case_dir/fakebin/tasks-axi"
     out=$(run_teardown "$case_dir" 2>&1) || fail "teardown of a landed task with $url failed: $out"
@@ -865,6 +876,7 @@ test_teardown_manual_backend_leaves_the_backlog_to_the_operator() {
   case_dir=$(make_case tasks-axi-manual-optout)
   write_meta "$case_dir" no-mistakes ship
   printf '%s\n' 'pr=https://github.com/example/repo/pull/7' >> "$case_dir/state/task-x1.meta"
+  mark_merge_confirmed "$case_dir" https://github.com/example/repo/pull/7
   printf '%s\n' manual > "$case_dir/config/backlog-backend"
   seed_backlog_in_flight "$case_dir"
 
@@ -6773,6 +6785,203 @@ SH
   pass "post-reap proof retains late work and retry records on ordinary and Orca paths, preserving clean/force/scout behavior"
 }
 
+# --- merge-chain guard (bin/fm-teardown.sh require_recorded_pr_merged) -------
+# A pipe or ';' chain returns its last command's status, so a refused
+# fm-pr-merge.sh followed by cleanup used to read as a landed task: the pushed
+# branch passed the reachability test, the task closed, and the PR stayed open.
+
+MERGE_CHAIN_PR=https://github.com/example/repo/pull/7
+
+# A pushed ship task with a recorded PR. Echoes the case dir.
+make_pushed_pr_case() {
+  local name=$1 case_dir
+  case_dir=$(make_case "$name")
+  write_meta "$case_dir" no-mistakes ship
+  printf 'pr=%s\n' "$MERGE_CHAIN_PR" >> "$case_dir/state/task-x1.meta"
+  seed_backlog_in_flight "$case_dir"
+  wt_commit "$case_dir" "pushed work"
+  git -C "$case_dir/wt" push -q origin fm/task-x1
+  git -C "$case_dir/project" fetch -q origin
+  printf '%s\n' "$case_dir"
+}
+
+# gh reports the recorded PR in <state> (OPEN, CLOSED, MERGED) for the
+# state,headRefOid,url read and fails every other call, so a merge attempt
+# cannot proceed.
+add_gh_pr_state() {
+  local case_dir=$1 state=$2 head
+  head=$(git -C "$case_dir/wt" rev-parse HEAD)
+  fm_gh_body_guard_prelude "$case_dir/fakebin/gh"
+  cat >> "$case_dir/fakebin/gh" <<SH
+case "\${1:-} \${2:-}" in
+  "pr view")
+    case " \$* " in
+      *"state,headRefOid,url"*) printf '%s\t%s\t%s\n' '$state' '$head' '$MERGE_CHAIN_PR' ; exit 0 ;;
+    esac
+    ;;
+esac
+echo "error: forge call refused by the test" >&2
+exit 1
+SH
+  chmod +x "$case_dir/fakebin/gh"
+}
+
+# Record a confirmed merge of <url> the way bin/fm-merge-outcome-lib.sh does
+# after fm-pr-merge.sh or the merge poll confirms one.
+mark_merge_confirmed() {
+  fm_test_mark_merge_confirmed "$1/state" task-x1 "$2"
+}
+
+run_pr_merge() {
+  local case_dir=$1
+  FM_ROOT_OVERRIDE="$ROOT" \
+  FM_STATE_OVERRIDE="$case_dir/state" \
+  FM_DATA_OVERRIDE="$case_dir/data" \
+  FM_CONFIG_OVERRIDE="$case_dir/config" \
+  PATH="$case_dir/fakebin:${FM_TEARDOWN_TEST_PATH:-$PATH}" \
+    "$ROOT/bin/fm-pr-merge.sh" task-x1 "$MERGE_CHAIN_PR"
+}
+
+assert_open_pr_cleanup_refused() {
+  local case_dir=$1 label=$2 head=$3
+  grep -F "recorded PR $MERGE_CHAIN_PR is not verified merged" "$case_dir/stderr" >/dev/null \
+    || fail "$label: cleanup did not name the unmerged PR: $(cat "$case_dir/stderr")"
+  assert_refusal_retained_task_state "$case_dir" "$label" "$head"
+  [ "$(backlog_row_state "$case_dir")" = in_flight ] \
+    || fail "$label: cleanup closed the task while its PR was still open"
+}
+
+test_merge_chain_pipe_masked_refusal_does_not_clean_up() {
+  local case_dir head rc merge_rc statuses
+  case_dir=$(make_pushed_pr_case merge-chain-pipe)
+  add_gh_pr_state "$case_dir" OPEN
+  head=$(git -C "$case_dir/wt" rev-parse HEAD)
+
+  set +e
+  run_pr_merge "$case_dir" 2>&1 | tail -n 5 > "$case_dir/merge.out"
+  statuses=("${PIPESTATUS[@]}")
+  merge_rc=${statuses[0]}
+  rc=${statuses[1]}
+  set -e
+  [ "$merge_rc" -ne 0 ] || fail "merge-chain-pipe: test setup: the merge was expected to be refused"
+  expect_code 0 "$rc" "merge-chain-pipe: the pipe should mask the refused merge, as in the incidents"
+
+  set +e
+  run_teardown "$case_dir" > "$case_dir/stdout" 2> "$case_dir/stderr"
+  rc=$?
+  set -e
+  expect_code 1 "$rc" "merge-chain-pipe: cleanup after a masked merge refusal must refuse"
+  assert_open_pr_cleanup_refused "$case_dir" merge-chain-pipe "$head"
+  pass "a merge refusal masked by a pipe cannot be cleaned up as landed work"
+}
+
+test_merge_chain_semicolon_masked_refusal_does_not_clean_up() {
+  local case_dir head rc
+  case_dir=$(make_pushed_pr_case merge-chain-semicolon)
+  add_gh_pr_state "$case_dir" OPEN
+  head=$(git -C "$case_dir/wt" rev-parse HEAD)
+
+  set +e
+  { run_pr_merge "$case_dir" > "$case_dir/merge.out" 2>&1 ; run_teardown "$case_dir" > "$case_dir/stdout" 2> "$case_dir/stderr" ; }
+  rc=$?
+  set -e
+  expect_code 1 "$rc" "merge-chain-semicolon: the ';' chain must end in a refused cleanup"
+  assert_open_pr_cleanup_refused "$case_dir" merge-chain-semicolon "$head"
+  pass "a merge refusal followed by ';' cleanup cannot be cleaned up as landed work"
+}
+
+test_closed_unmerged_pr_refuses_and_force_discards() {
+  local case_dir head rc
+  case_dir=$(make_pushed_pr_case merge-chain-closed)
+  add_gh_pr_state "$case_dir" CLOSED
+  head=$(git -C "$case_dir/wt" rev-parse HEAD)
+  set +e
+  run_teardown "$case_dir" > "$case_dir/stdout" 2> "$case_dir/stderr"
+  rc=$?
+  set -e
+  expect_code 1 "$rc" "merge-chain-closed: a closed-unmerged PR must refuse"
+  grep -F 'forge state: CLOSED' "$case_dir/stderr" >/dev/null \
+    || fail "merge-chain-closed: refusal did not report the forge state: $(cat "$case_dir/stderr")"
+  assert_open_pr_cleanup_refused "$case_dir" merge-chain-closed "$head"
+
+  set +e
+  run_teardown "$case_dir" --force > "$case_dir/stdout" 2> "$case_dir/stderr"
+  rc=$?
+  set -e
+  expect_code 0 "$rc" "merge-chain-closed: explicit discard authority must still clean up: $(cat "$case_dir/stderr")"
+  assert_absent "$case_dir/state/task-x1.meta" "merge-chain-closed: --force left the task record"
+  pass "a closed-unmerged recorded PR refuses cleanup, and --force still discards"
+}
+
+test_unreadable_forge_or_retry_without_worktree_is_not_refused() {
+  local case_dir rc
+  # No gh answer: the guard cannot read the forge and leaves the call to the
+  # landed-work proof, which accepts the pushed branch.
+  case_dir=$(make_pushed_pr_case merge-chain-unreadable)
+  set +e
+  run_teardown "$case_dir" > "$case_dir/stdout" 2> "$case_dir/stderr"
+  rc=$?
+  set -e
+  expect_code 0 "$rc" "merge-chain-unreadable: an unreadable forge must keep the content-landed behaviour: $(cat "$case_dir/stderr")"
+  assert_absent "$case_dir/state/task-x1.meta" "merge-chain-unreadable: cleanup left the task record"
+
+  # A retry after an earlier attempt removed the worktree and the merge marker
+  # must not be refused, even though the forge still reads the PR as open.
+  case_dir=$(make_pushed_pr_case merge-chain-retry)
+  add_gh_pr_state "$case_dir" OPEN
+  git -C "$case_dir/project" worktree remove --force "$case_dir/wt"
+  set +e
+  run_teardown "$case_dir" > "$case_dir/stdout" 2> "$case_dir/stderr"
+  rc=$?
+  set -e
+  if grep -F "is not verified merged" "$case_dir/stderr" >/dev/null; then
+    fail "merge-chain-retry: a retry without its worktree was refused by the merge-chain guard: $(cat "$case_dir/stderr")"
+  fi
+  pass "an unreadable forge or a retry without its worktree is not refused by the merge-chain guard"
+}
+
+test_verified_merge_allows_cleanup_of_pushed_pr_task() {
+  local case_dir rc head
+  # A confirmed merge recorded by this home needs no forge read.
+  case_dir=$(make_pushed_pr_case merge-chain-marker)
+  mark_merge_confirmed "$case_dir" "$MERGE_CHAIN_PR"
+  set +e
+  run_teardown "$case_dir" > "$case_dir/stdout" 2> "$case_dir/stderr"
+  rc=$?
+  set -e
+  expect_code 0 "$rc" "merge-chain-marker: a confirmed merge should clean up: $(cat "$case_dir/stderr")"
+  [ "$(backlog_row_state "$case_dir")" = "done" ] \
+    || fail "merge-chain-marker: cleanup did not close the task"
+
+  # A confirmed merge of a different PR is no proof for this one.
+  case_dir=$(make_pushed_pr_case merge-chain-other-marker)
+  add_gh_pr_state "$case_dir" OPEN
+  mark_merge_confirmed "$case_dir" https://github.com/example/repo/pull/8
+  head=$(git -C "$case_dir/wt" rev-parse HEAD)
+  set +e
+  run_teardown "$case_dir" > "$case_dir/stdout" 2> "$case_dir/stderr"
+  rc=$?
+  set -e
+  expect_code 1 "$rc" "merge-chain-other-marker: another PR's merge must not count"
+  assert_open_pr_cleanup_refused "$case_dir" merge-chain-other-marker "$head"
+
+  # The captain merged on the forge and the merge poll has not seen it yet.
+  case_dir=$(make_pushed_pr_case merge-chain-forge-merged)
+  add_gh_pr_state "$case_dir" MERGED
+  set +e
+  run_teardown "$case_dir" > "$case_dir/stdout" 2> "$case_dir/stderr"
+  rc=$?
+  set -e
+  expect_code 0 "$rc" "merge-chain-forge-merged: a forge-merged PR should clean up: $(cat "$case_dir/stderr")"
+  assert_absent "$case_dir/state/task-x1.meta" "merge-chain-forge-merged: cleanup left the task record"
+  pass "a recorded PR confirmed merged by this home or by the forge still cleans up"
+}
+
+test_merge_chain_pipe_masked_refusal_does_not_clean_up
+test_merge_chain_semicolon_masked_refusal_does_not_clean_up
+test_closed_unmerged_pr_refuses_and_force_discards
+test_unreadable_forge_or_retry_without_worktree_is_not_refused
+test_verified_merge_allows_cleanup_of_pushed_pr_task
 test_hidden_untracked_work_refuses_before_return
 test_content_fallback_git_capability_boundary
 test_work_written_at_reap_boundary_is_preserved

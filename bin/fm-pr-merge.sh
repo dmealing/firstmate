@@ -255,6 +255,11 @@
 # destination, normal-case deduplication, and at-least-once recovery.
 # A landed merge whose outcome cannot be written is reported loudly rather than
 # misreported as a failed merge.
+# Every refusal exits nonzero, and only a confirmed merge records the outcome
+# that bin/fm-teardown.sh's merge-chain guard accepts as proof, so run this
+# script on its own and act on its exit status: a pipe or `;` chain that hides
+# a refusal can no longer turn the task's cleanup into a closed task with an
+# open PR, because that cleanup refuses instead.
 set -eu
 
 usage() {
