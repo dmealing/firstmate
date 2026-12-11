@@ -1006,7 +1006,7 @@ _fm_composer_pi_separator_row() {  # <trimmed-row>
 # `·` that Firstmate's own session names carry (`worker · <id>`); any other
 # glyph leaves residue, and the verdict stays `unknown`, the safe direction.
 #
-# One non-ASCII title shape is known: the Abacus AI CLI 2.10.23 status line is
+# One other non-ASCII title shape is known: the Abacus AI CLI 2.10.23 status line is
 # its composer's top rule, `──── <model> • <cwd>`, where a long cwd is cut
 # short with `…` (verified on Herdr, which has no cursor row to anchor the
 # composer instead). Only when the caller names the pane's harness as abacusai
