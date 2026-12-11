@@ -84,6 +84,9 @@ The shared no-mistakes gate lifecycle boundary is summarized in [architecture.md
 | `fm-backend-hometag-lib.sh` | Shared per-installation home-tag derivation for zellij tab, cmux workspace, and tern session titles |
 | `fm-composer-lib.sh`     | Single fleet-wide owner of composer shapes, capability-aware screen classification, and verdicts |
 | `fm-agent-process-lib.sh` | Backend-neutral harness-process name classifier shared by recovery-grade adapters |
+| `fm-agy-process-lib.sh`  | agy (Antigravity CLI) process identity shared by harness detection, the session-lock ancestry walk, and agent liveness |
+| `fm-abacusai-lib.sh`     | Abacus AI CLI adapter's owned pieces: per-task hook settings, launch screen gate, and the one version-pinned interrupt screen read (see the [adapter reference](../.agents/skills/harness-adapters/references/harness/abacusai.md)) |
+| `fm-abacusai-exec.sh`    | Launch boundary for an Abacus AI CLI worker: clears inherited Claude markers, pins the environment, then replaces itself with `abacusai` |
 | `backends/tmux.sh`       | Verified tmux session-provider adapter                                               |
 | `backends/herdr.sh`      | Herdr session-provider adapter with its own required CI lane                         |
 | `backends/zellij.sh`     | Experimental zellij session-provider adapter                                         |
