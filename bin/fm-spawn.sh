@@ -4656,6 +4656,10 @@ if [ "$SPAWN_CAPACITY_ADMIT" -eq 1 ]; then
     exit 1
   fi
   SPAWN_PROJECT_CAPACITY=$FM_PROJECT_CAPACITY
+  # A worker on an exempt harness is never refused by the cap.
+  if fm_project_capacity_harness_exempt "$HARNESS"; then
+    SPAWN_PROJECT_CAPACITY=
+  fi
   SPAWN_PROJECT_CAPACITY_ANY=$FM_PROJECT_CAPACITY_ANY
 fi
 if [ "$SPAWN_CAPACITY_ADMIT" -eq 1 ] &&
