@@ -2484,9 +2484,11 @@ _fm_composer_hermes_state() {  # <screen> <styled>
 
 # agy (Antigravity CLI) composer: a `>` row, plus any continuation rows of a
 # multi-line draft, between two full-width rules, with the status footer under
-# the lower rule, below the `●` panel agy adds for its background tasks. `>` is otherwise a shell glyph (dead-shell rule), so only a
-# caller naming the harness gets this read, and `empty` needs the idle or busy
-# footer as the last thing on screen. The idle placeholder is drawn in palette
+# the lower rule, below the `●` panel agy adds for its background tasks. `>` is
+# otherwise a shell glyph (dead-shell rule), so only a caller naming the harness
+# gets this read. `empty` and `pending` both need agy's status row as the last
+# thing on screen: `empty` with its idle or busy hint, `pending` also with the
+# hint hidden, leaving the indented `·` model cell. The idle placeholder is drawn in palette
 # gray 8 (38;5;8 on Herdr, 90 from tmux) while typed text is the default
 # foreground, so an unstyled read with any text in the box stays unproven.
 _fm_composer_agy_state() {  # <screen> <styled>
@@ -2510,19 +2512,21 @@ _fm_composer_agy_state() {  # <screen> <styled>
       for (r=rules-1; r>=1; r--)
         if (rows[rule[r]+1] ~ /^>([[:space:]]|$)/) { upper=rule[r]; lower=rule[r+1]; break }
       if (!upper) { print "unknown"; exit }
+      for (i=lower+1; i<=NR; i++) {
+        if (rows[i] == "") continue
+        if (status) { print "unknown"; exit }
+        if (rows[i] ~ /^(\? for shortcuts|esc to cancel)([[:space:]]|$)/) status="hint"
+        else if (rows[i] ~ /^(─)+$|^[[:space:]]*(●|press esc again to )/) continue
+        else if (rows[i] ~ /^[[:space:]].* · /) status="bare"
+        else { print "unknown"; exit }
+      }
+      if (!status) { print "unknown"; exit }
       for (i=upper+1; i<lower; i++) {
         text=typed[i]
         if (i==upper+1) sub(/^>/, "", text)
         if (text !~ /^[[:space:]]*$/) { print (styled == 1 ? "pending" : "unknown"); exit }
       }
-      footer=0
-      for (i=lower+1; i<=NR; i++) {
-        if (rows[i] == "") continue
-        if (footer) { print "unknown"; exit }
-        if (rows[i] ~ /^(\? for shortcuts|esc to cancel)([[:space:]]|$)/) footer=1
-        else if (rows[i] !~ /^(─)+$|^[[:space:]]*(●|press esc again to )/) { print "unknown"; exit }
-      }
-      print (footer ? "empty" : "unknown")
+      print (status == "hint" ? "empty" : "unknown")
     }'
 }
 

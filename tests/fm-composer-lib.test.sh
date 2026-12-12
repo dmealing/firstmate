@@ -1847,6 +1847,10 @@ test_agy_composer_is_read_only_under_the_agy_scope() {
   assert_screen 'agy unstyled text is unproven' unknown "$CAPS_PLAIN" "$(agy_screen '> Auto mode')"
   assert_screen 'agy without its footer' unknown "$CAPS_STYLED_NOID" "$(agy_screen '>' '')"
   assert_screen 'a shell prompt below a stale agy screen' unknown "$CAPS_STYLED_NOID" "$screen"$'\n$ '
+  assert_screen 'a shell prompt below a stale agy draft' unknown "$CAPS_STYLED_NOID" \
+    "$(agy_screen "$(agy_composer_row '/quit')" '')"$'\n$ '
+  assert_screen 'a dialog below a stale agy draft' unknown "$CAPS_STYLED_NOID" \
+    "$(agy_screen "$(agy_composer_row '/quit')")"$'\n  Do you want to proceed?'
   assert_screen 'a bare shell prompt' unknown "$CAPS_STYLED_NOID" '>'
   FM_COMPOSER_HARNESS=
   assert_screen 'the same screen with no harness named' unknown "$CAPS_STYLED_NOID" "$screen"
