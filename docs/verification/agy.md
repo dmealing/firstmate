@@ -182,14 +182,18 @@ ok - agy on Orca: spawn and busy classification require a rendered screen
 
 ## Interrupt and exit
 
-A single `Escape` sent mid-turn through `herdr pane send-keys` cancelled it and printed this row, with the composer back at idle and no repolluted text:
+A single `Escape` sent mid-turn through `herdr pane send-keys` cancelled it and printed this row, with the composer back at idle when no message was queued:
 
 ```
   ⎿  Interrupted · What should Antigravity CLI do instead?
 ```
 
 Sending `/quit` plus Enter exited the process; the pane closed under the `exec` launch, and Herdr reported the pane gone.
-`bin/fm-control-lib.sh` records `Escape` once, no clear key, no ack source, and `/quit` for agy.
+With a queued message, `Escape` restores that message into the composer (verified live, agy 1.5.30).
+While a draft is in the box, the `? for shortcuts` hint is hidden and only the right-aligned status cell remains on that row.
+A single `C-u` empties the whole soft-wrapped doorbell line, both typed and restored from the queue.
+`bin/fm-control-lib.sh` records `Escape` once, no unconditional clear key, no ack source, and `/quit` for agy.
+`bin/fm-control.sh` presses `C-u` before `/quit` only when the composer holds exactly this task's doorbell line, and refuses over any other draft.
 
 ## Backend liveness: Herdr recognizes agy, tmux names it
 

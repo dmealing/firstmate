@@ -2289,6 +2289,10 @@ fm_composer_extract_selected_content() {  # <caps> <screen>
   done <<EOF
 $caps
 EOF
+  if [ "${FM_COMPOSER_HARNESS:-}" = agy ]; then
+    _fm_composer_agy_state "$screen" "$styled" content
+    return
+  fi
   plain=$(printf '%s\n' "$screen" | fm_composer_strip_ansi)
   _fm_composer_scan_screen "$plain" '' 1
   _fm_composer_select_cursorless "$plain" "$screen" "$styled" || return 1
@@ -2491,11 +2495,18 @@ _fm_composer_hermes_state() {  # <screen> <styled>
 # hint hidden, leaving the indented `·` model cell. The idle placeholder is drawn in palette
 # gray 8 (38;5;8 on Herdr, 90 from tmux) while typed text is the default
 # foreground, so an unstyled read with any text in the box stays unproven.
-_fm_composer_agy_state() {  # <screen> <styled>
-  local screen=$1 styled=$2
+# With <want>=content, prints the text in the box under the same screen proof,
+# and fails where the screen is unproven.
+_fm_composer_agy_state() {  # <screen> <styled> [content]
+  local screen=$1 styled=$2 want=${3:-}
   # The rules and the footer are gray too, so gray is dropped only from the
   # second copy of each row (`typed`), which the draft test reads.
-  printf '%s\n' "$screen" | LC_ALL=C awk -v styled="$styled" '
+  printf '%s\n' "$screen" | LC_ALL=C awk -v styled="$styled" -v want="$want" '
+    function unproven() {
+      if (want == "content") exit 1
+      print "unknown"
+      exit
+    }
     function plain(s) {
       gsub(/\033\[[0-9;:?]*[ -\/]*[@-~]/, "", s)
       sub(/[[:space:]]+$/, "", s)
@@ -2511,21 +2522,24 @@ _fm_composer_agy_state() {  # <screen> <styled>
     END {
       for (r=rules-1; r>=1; r--)
         if (rows[rule[r]+1] ~ /^>([[:space:]]|$)/) { upper=rule[r]; lower=rule[r+1]; break }
-      if (!upper) { print "unknown"; exit }
+      if (!upper) unproven()
       for (i=lower+1; i<=NR; i++) {
         if (rows[i] == "") continue
-        if (status) { print "unknown"; exit }
+        if (status) unproven()
         if (rows[i] ~ /^(\? for shortcuts|esc to cancel)([[:space:]]|$)/) status="hint"
         else if (rows[i] ~ /^(─)+$|^[[:space:]]*(●|press esc again to )/) continue
         else if (rows[i] ~ /^[[:space:]].* · /) status="bare"
-        else { print "unknown"; exit }
+        else unproven()
       }
-      if (!status) { print "unknown"; exit }
+      if (!status) unproven()
       for (i=upper+1; i<lower; i++) {
         text=typed[i]
         if (i==upper+1) sub(/^>/, "", text)
-        if (text !~ /^[[:space:]]*$/) { print (styled == 1 ? "pending" : "unknown"); exit }
+        sub(/^[[:space:]]+/, "", text)
+        if (text != "") draft = draft (draft == "" ? "" : " ") text
       }
+      if (want == "content") { printf "%s", draft; exit }
+      if (draft != "") { print (styled == 1 ? "pending" : "unknown"); exit }
       print (status == "hint" ? "empty" : "unknown")
     }'
 }

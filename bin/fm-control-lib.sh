@@ -151,8 +151,9 @@ fm_control_interrupt_transport() {  # <harness>
 # (`(esc to cancel, <n>s)`), and a single Escape was verified to cancel it.
 # rovo cancels on a single Escape too, printing "Agent cancelled" (verified,
 # 202609.1.2). agy cancels on a single Escape, printing the Interrupted row
-# with an idle composer and no repollution (verified live, agy 1.2.0 through
-# Herdr). omp (Oh My Pi) shares Pi's single Escape, empty composer
+# (verified live, agy 1.2.0 through Herdr); with a queued message, Escape
+# restores it into the composer, which fm-control.sh's exit clears only when it
+# is firstmate's own doorbell line. omp (Oh My Pi) shares Pi's single Escape, empty composer
 # afterwards, and /quit exit (verified omp 18.1.2 in a PTY, re-verified 18.1.11
 # through Herdr). kiro cancels on a single Escape, printing a `Cancelled ...`
 # row with an idle composer and no repollution (verified live, kiro-cli 2.21.4).
