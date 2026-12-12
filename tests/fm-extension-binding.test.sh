@@ -2333,13 +2333,22 @@ if [ "${#orphan_live[@]}" -gt 0 ]; then
   fail "recovered source ${orphan_live[*]%%:*} did not finish within ${orphan_wait_seconds}s"
 fi
 for orphan_source in orphan-first orphan-second; do
-  assert_present "$H_ORPHAN_READY/state/procevent-inbox/$orphan_source.1.handled" \
-    "recovered source $orphan_source never handled its private result"
+  [ -e "$H_ORPHAN_READY/state/procevent-inbox/$orphan_source.1.handled" ] \
+    || fail "recovered source $orphan_source never handled its private result (wakes: $(wake_payloads "$H_ORPHAN_READY"))"
   assert_absent "$H_ORPHAN_READY/state/procevent/$orphan_source.source" "recovered terminal source did not retire"
   assert_absent "$FM_PROCEVENT_CLAIM_ROOT/$orphan_source.claim" "recovered terminal source retained its claim"
 done
 assert_absent "$orphan_ready" "reconcile did not reclaim dead orphan readiness"
 pass "reconcile durably announces cleanup uncertainty once and recovers both extension sources"
+
+# A runner re-evaluates every pending result after its own capture, including
+# other sources' results that its one-use capture reservations do not admit.
+rm "$H_ORPHAN_READY/state/procevent-inbox/orphan-first.1.handled"
+FM_HOME="$H_ORPHAN_READY" "$PROCEVENT" register-extension ext-invocation-cleanup orphan-third --config-ref silent-result >/dev/null
+FM_HOME="$H_ORPHAN_READY" "$PROCEVENT" start orphan-third >/dev/null \
+  || fail "a silent source could not run beside another pending result"
+assert_present "$H_ORPHAN_READY/state/procevent-inbox/orphan-first.1.handled" \
+  "a runner announced another source's silent result instead of settling it"
 
 surface_orphan_wakes() {
   FM_HOME="$H_ORPHAN_READY" bash -c '

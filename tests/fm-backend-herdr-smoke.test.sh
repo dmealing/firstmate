@@ -272,14 +272,31 @@ fm_backend_herdr_kill "$SESSION:$SM_PANE_ID"
 
 # --- send_text_line (atomic run) ---------------------------------------------
 
+# Poll the pane until its capture contains <text>, for at most 30 seconds.
+capture_until() {  # <text>
+  local deadline=$((SECONDS + 30))
+  while :; do
+    out=$(fm_backend_herdr_capture "$TARGET" 20) || return 1
+    case "$out" in *"$1"*) return 0 ;; esac
+    [ "$SECONDS" -lt "$deadline" ] || return 1
+    sleep 0.1
+  done
+}
+
+# The restart above gave this pane a fresh shell, and text sent before that
+# shell is up is dropped. Wait for it to be the pane's one idle process and to
+# have drawn its prompt.
+ready_deadline=$((SECONDS + 30))
+until fm_backend_herdr_pane_idle_shell_pid "$SESSION" "$PANE_ID" >/dev/null \
+  && [ -n "$(fm_backend_herdr_capture "$TARGET" 20 | tr -d '[:space:]')" ]; do
+  [ "$SECONDS" -lt "$ready_deadline" ] || fail "the restarted pane's shell never became ready"
+  sleep 0.1
+done
+
 fm_backend_herdr_send_text_line "$TARGET" "echo captain-on-deck-line" \
   || fail "send_text_line failed"
-sleep 0.5
-out=$(fm_backend_herdr_capture "$TARGET" 20) || fail "capture failed after send_text_line"
-case "$out" in
-  *captain-on-deck-line*) : ;;
-  *) fail "real herdr: send_text_line did not run and echo the line"$'\n'"$out" ;;
-esac
+capture_until captain-on-deck-line \
+  || fail "real herdr: send_text_line did not run and echo the line"$'\n'"${out-}"
 pass "real herdr: send_text_line runs a command atomically (pane run) and its output is capturable"
 
 # --- send_literal + send_key(Enter), the two-step launch-command form -------
@@ -288,12 +305,8 @@ fm_backend_herdr_send_literal "$TARGET" 'echo literal-then-key-captain' \
   || fail "send_literal failed"
 sleep 0.2
 fm_backend_herdr_send_key "$TARGET" Enter || fail "send_key Enter failed"
-sleep 0.5
-out=$(fm_backend_herdr_capture "$TARGET" 20) || fail "capture failed after send_literal+send_key"
-case "$out" in
-  *literal-then-key-captain*) : ;;
-  *) fail "real herdr: send_literal + send_key(Enter) did not submit and echo the line"$'\n'"$out" ;;
-esac
+capture_until literal-then-key-captain \
+  || fail "real herdr: send_literal + send_key(Enter) did not submit and echo the line"$'\n'"${out-}"
 pass "real herdr: send_literal + send_key Enter submit as two separate steps (verified: send-text does NOT auto-submit)"
 
 # --- current_path -------------------------------------------------------------

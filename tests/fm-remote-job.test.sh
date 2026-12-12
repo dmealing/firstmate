@@ -28,6 +28,26 @@ STALL_JOB_GROUP=
 QUIET_WORKER_PID=
 SCAN_LANE_PID=
 mkdir -p "$REMOTE_ROOT/bin" "$REMOTE_HOME" "$ACCOUNT_HOME" "$RUNTIME_BIN"
+
+# Bash 5.2 (the hosted Ubuntu runners' shell) drops a trapped signal that lands
+# while it is parsing a command substitution: the trap never runs and stderr
+# gains "trap: line N: unexpected EOF". A TERM-stopped worker substitutes on
+# every loop, so call this after each TERM: it sends another only for a signal
+# bash reports it lost, and returns once the worker exited or [done-file] exists.
+# The caller's own assertion judges the outcome.
+await_term() {  # <pid> <worker-stderr> [done-file]
+  local pid=$1 err=$2 done_file=${3:-} answered=0 lost deadline=$((SECONDS + 10))
+  while [ "$SECONDS" -lt "$deadline" ]; do
+    case "$(ps -o state= -p "$pid" 2>/dev/null)" in ''|Z*) return 0 ;; esac
+    [ -z "$done_file" ] || [ ! -e "$done_file" ] || return 0
+    lost=$(grep -c 'trap: line [0-9]*: unexpected EOF' "$err" 2>/dev/null) || true
+    if [ "${lost:-0}" -gt "$answered" ]; then
+      answered=$lost
+      kill -TERM "$pid" 2>/dev/null || true
+    fi
+    sleep 0.05
+  done
+}
 # worker.pid records the serving child, not its restart supervisor, so stopping
 # that pid alone leaves the supervisor to respawn - the leak
 # tests/fm-remote-job-orphan-reap.test.sh pins. Stop the whole worker tree.
@@ -738,6 +758,7 @@ GROUP_PID=$(cat "$JOB_DIR/.claim/group")
 printf 'invalid\n' > "$JOB_DIR/.claim/group"
 WORKER_PID=$(cat "$STATE_ROOT/worker.pid")
 kill -TERM "$WORKER_PID"
+await_term "$WORKER_PID" "$TMP_ROOT/worker.err" "$STATE_ROOT/worker.lock/quarantine"
 wait "$WORKER_PID" 2>/dev/null || true
 for _ in $(seq 1 100); do
   [ -f "$STATE_ROOT/worker.lock/quarantine" ] && break
@@ -808,6 +829,7 @@ assert_absent "$RECOVERY_STATE/worker.lock/quarantine" "recovered worker retaine
 kill -0 "$QUARANTINED_PROCESS_PID" 2>/dev/null \
   || fail "worker recovery signalled a process whose supervisor identity did not match"
 kill -TERM "$RECOVERY_WORKER_PID"
+await_term "$RECOVERY_WORKER_PID" "$TMP_ROOT/recovery-worker.err"
 wait "$RECOVERY_WORKER_PID" 2>/dev/null || true
 RECOVERY_WORKER_PID=
 kill "$QUARANTINED_PROCESS_PID" 2>/dev/null || true
@@ -878,6 +900,7 @@ done
 assert_present "$REPEAT_STATE/worker.ready" \
   "the worker after a repeatedly signalled shutdown never reported ready"
 kill -TERM "$REPEAT_WORKER_PID"
+await_term "$REPEAT_WORKER_PID" "$TMP_ROOT/repeat-signal.err"
 wait "$REPEAT_WORKER_PID" 2>/dev/null || true
 REPEAT_WORKER_PID=
 pass "a repeatedly signalled shutdown still releases ownership for the next worker"
@@ -927,6 +950,7 @@ done
   || fail "a worker without its ownership lock kept readiness fresh"
 assert_absent "$LOST_STATE/worker.lock" "the ownership lock reappeared before TERM"
 kill -TERM "$LOST_TERM_PID"
+await_term "$LOST_TERM_PID" "$TMP_ROOT/lost-term.err"
 for _ in $(seq 1 100); do
   kill -0 "$LOST_TERM_PID" 2>/dev/null || break
   sleep 0.05
@@ -974,6 +998,7 @@ done
 rm -rf -- "$LOST_STATE/worker.lock"
 kill -TERM "$LOST_TERM_PID"
 kill -CONT "$LOST_TERM_PID"
+await_term "$LOST_TERM_PID" "$TMP_ROOT/lost-cleanup.err"
 for _ in $(seq 1 100); do
   kill -0 "$LOST_TERM_PID" 2>/dev/null || break
   sleep 0.05
@@ -1058,6 +1083,7 @@ kill -0 "$OWNER_JOB_SUPERVISOR" 2>/dev/null \
 rm -f -- "$OWNER_STATE/worker.lock/quarantine"
 assert_absent "$OWNER_SIDE_EFFECT" "the replacement command finished during the ownership handoff"
 kill -TERM "$REPLACEMENT_OWNER_PID"
+await_term "$REPLACEMENT_OWNER_PID" "$TMP_ROOT/replacement-owner.err"
 for _ in $(seq 1 100); do
   kill -0 "$REPLACEMENT_OWNER_PID" 2>/dev/null || break
   sleep 0.05
@@ -1123,6 +1149,7 @@ STALL_JOB="$STALL_STATE/jobs/$FM_REMOTE_JOB_ID"
 STALL_JOB_GROUP=$(cat "$STALL_JOB/.claim/group")
 printf 'unconfirmed\nstart\n' > "$STALL_JOB/.claim/group_start"
 kill -TERM "$STALL_WORKER_PID"
+await_term "$STALL_WORKER_PID" "$TMP_ROOT/stall-lost.err" "$STALL_HELD"
 STALL_DEADLINE=$((SECONDS + 30))
 until [ -f "$STALL_HELD" ] || [ "$SECONDS" -ge "$STALL_DEADLINE" ]; do sleep 0.05; done
 assert_present "$STALL_HELD" "shutdown did not reach its stop loop behind its own quarantine"
@@ -1184,6 +1211,7 @@ kill -0 "$STALL_REPLACEMENT_PID" 2>/dev/null \
   && [ "$(file_inode "$STALL_STATE/worker.lock/quarantine")" = "$STALL_QUARANTINE_INODE" ] \
   || fail "the ousted worker wrote or cleared the replacement quarantine during shutdown"
 kill -TERM "$STALL_REPLACEMENT_PID"
+await_term "$STALL_REPLACEMENT_PID" "$TMP_ROOT/stall-replacement.err"
 STALL_DEADLINE=$((SECONDS + 30))
 until [ "$(ps -o state= -p "$STALL_REPLACEMENT_PID" 2>/dev/null | cut -c1)" = Z ] \
   || ! kill -0 "$STALL_REPLACEMENT_PID" 2>/dev/null || [ "$SECONDS" -ge "$STALL_DEADLINE" ]; do

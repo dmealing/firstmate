@@ -578,7 +578,7 @@ test_fast_tier_shares_one_short_tripwire() {
   pass "fast tier jobs share one $fast minute tripwire"
 }
 
-# Normal tier: every test or lint lane shares ONE fixed 30-minute budget,
+# Normal tier: every test or lint lane shares ONE fixed 40-minute budget,
 # above the fast tier. That budget is a hang tripwire, not a packing estimate.
 test_normal_tier_shares_one_budget() {
   local fast normal
@@ -588,8 +588,8 @@ test_normal_tier_shares_one_budget() {
   normal=$(tier_timeout normal $NORMAL_TIER_JOBS) || exit 1
   [ "$normal" -gt "$fast" ] \
     || fail "normal tier ($normal) must exceed the fast tier ($fast)"
-  [ "$normal" = 30 ] \
-    || fail "normal tier must be the single 30-minute shared budget, got $normal"
+  [ "$normal" = 40 ] \
+    || fail "normal tier must be the single 40-minute shared budget, got $normal"
   pass "normal tier jobs share one $normal minute budget"
 }
 
@@ -728,7 +728,7 @@ test_ci_keeps_the_timecap_safeguards() {
 doc = YAML.load_file(ARGV[0])
 jobs = doc.fetch("jobs")
 lint = jobs.fetch("lint")
-raise "lint timeout-minutes must stay 30" unless lint.fetch("timeout-minutes") == 30
+raise "lint timeout-minutes must stay 40" unless lint.fetch("timeout-minutes") == 40
 raise "lint matrix must be four partitions" unless lint.fetch("strategy").fetch("matrix").fetch("partition") == [1, 2, 3, 4]
 steps = lint.fetch("steps")
 raise "lint must cache pinned tools" unless steps.any? { |s| s["uses"].to_s.start_with?("actions/cache@") }
@@ -746,13 +746,13 @@ raise "PR lint must pass --changed" unless lint_run.fetch("run").include?("--cha
 raise "lint must keep FM_LINT_JOBS=1" unless lint_run.dig("env", "FM_LINT_JOBS") == "1"
 
 serial = jobs.fetch("tests-portable-serial")
-raise "serial timeout-minutes must stay 30" unless serial.fetch("timeout-minutes") == 30
+raise "serial timeout-minutes must stay 40" unless serial.fetch("timeout-minutes") == 40
 shards = serial.fetch("strategy").fetch("matrix").fetch("shard")
 raise "serial matrix must be 19 shards" unless shards == (1..19).to_a
 
 %w[tests-portable-parallel-1 tests-portable-parallel-2 tests-portable-serial].each do |name|
   job = jobs.fetch(name)
-  raise "#{name} timeout-minutes must stay 30" unless job.fetch("timeout-minutes") == 30
+  raise "#{name} timeout-minutes must stay 40" unless job.fetch("timeout-minutes") == 40
   job_steps = job.fetch("steps")
   tool_cache = job_steps.find { |s|
     s["uses"].to_s.start_with?("actions/cache@") && s.dig("with", "path").to_s.include?("fm-ci-tools")
@@ -782,7 +782,7 @@ jobs.each do |name, job|
   end
 end
 RUBY
-  pass "CI keeps the 15-minute packing layout, 30-minute caps, lint cache, and warning-only budget check"
+  pass "CI keeps the 15-minute packing layout, 40-minute caps, lint cache, and warning-only budget check"
 }
 
 test_ci_matrices_match_executable_partitions

@@ -337,10 +337,14 @@ extension_result_command() {  # <adapter> <operation> <result-file>
   owner_state=$?
   [ "$owner_state" -eq 0 ] || return 1
   [ -x "$EXTENSION_HOST" ] && [ ! -L "$EXTENSION_HOST" ] || return 1
-  case "$operation" in
-    result.terminal) reservation=${FM_PROCEVENT_CAPTURE_RESERVATION_TERMINAL:-} ;;
-    result.silent) reservation=${FM_PROCEVENT_CAPTURE_RESERVATION_SILENT:-} ;;
-  esac
+  # A runner's capture reservations admit only the result it just captured. It
+  # also re-evaluates other pending results, which use the ordinary call.
+  if [ "${result##*/}" = "${FM_PROCEVENT_CAPTURE_RESERVATION_RESULT:-}" ]; then
+    case "$operation" in
+      result.terminal) reservation=${FM_PROCEVENT_CAPTURE_RESERVATION_TERMINAL:-} ;;
+      result.silent) reservation=${FM_PROCEVENT_CAPTURE_RESERVATION_SILENT:-} ;;
+    esac
+  fi
   local -a command=("$EXTENSION_HOST" process-event "$adapter" "$operation"
     --result-file "$result"
     --expect-extension "$FM_PROCEVENT_RESULT_EXTENSION_ID"
@@ -1318,6 +1322,7 @@ EOF
     if [ "$capture_state" = captured ]; then
       FM_PROCEVENT_CAPTURE_RESERVATION_TERMINAL=$reservation_terminal
       FM_PROCEVENT_CAPTURE_RESERVATION_SILENT=$reservation_silent
+      FM_PROCEVENT_CAPTURE_RESERVATION_RESULT=${durable##*/}
     fi
   else
     [ ! -e "$out" ] && [ ! -L "$out" ] || {
@@ -2627,7 +2632,8 @@ cmd_extension_process_event() {
 
 unset FM_PROCEVENT_CAPTURE_PINNED_INBOX FM_PROCEVENT_CAPTURE_ABSOLUTE_INBOX \
   FM_PROCEVENT_CAPTURE_RESERVATION_TERMINAL \
-  FM_PROCEVENT_CAPTURE_RESERVATION_SILENT
+  FM_PROCEVENT_CAPTURE_RESERVATION_SILENT \
+  FM_PROCEVENT_CAPTURE_RESERVATION_RESULT
 { exec 7<&-; } 2>/dev/null || true
 { exec 6<&-; } 2>/dev/null || true
 { exec 8<&-; } 2>/dev/null || true
