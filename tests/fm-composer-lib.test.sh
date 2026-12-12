@@ -20,6 +20,8 @@ set -u
 
 # shellcheck source=/dev/null
 . "$ROOT/bin/fm-composer-lib.sh"
+# shellcheck source=tests/agy-screen-fixture.sh
+. "$ROOT/tests/agy-screen-fixture.sh"
 
 # classify <bordered> <content> [idle_re] -> echoes the verdict.
 classify() { fm_composer_classify_content "$@"; }
@@ -1825,6 +1827,32 @@ test_composer_widening_is_kiro_only() {
   pass "composer widening: the near-gray ceiling, palette greys, and hinted idle row apply on kiro only"
 }
 
+# agy draws `>`, a shell glyph, between two rules. Only a caller naming the
+# harness reads it as a composer, and only with agy's own footer under it.
+test_agy_composer_is_read_only_under_the_agy_scope() {
+  local FM_COMPOSER_HARNESS=agy screen tmux_screen
+  screen=$(agy_screen "$(agy_composer_row)")
+  assert_screen 'agy idle placeholder' empty "$CAPS_STYLED_NOID" "$screen"
+  tmux_screen=${screen//38;5;8m/90m}
+  assert_screen 'agy idle placeholder as tmux encodes it' empty "$CAPS_STYLED_NOID" "$tmux_screen"
+  assert_screen 'agy bare glyph' empty "$CAPS_PLAIN" "$(agy_screen '>')"
+  assert_screen 'agy busy footer' empty "$CAPS_STYLED_NOID" "$(agy_screen '>' 'esc to cancel')"
+  assert_screen 'agy rewind hint above the footer' empty "$CAPS_STYLED_NOID" \
+    "$(agy_screen '>' $'  press esc again to rewind\n? for shortcuts')"
+  assert_screen 'agy background task panel' empty "$CAPS_STYLED_NOID" \
+    "$(agy_screen "$(agy_composer_row)" '? for shortcuts' '  ● [09:51:44] sleep 90 running')"
+  assert_screen 'agy typed draft' pending "$CAPS_STYLED_NOID" "$(agy_screen "$(agy_composer_row 'hello')" '')"
+  assert_screen 'agy draft on a continuation row' pending "$CAPS_STYLED_NOID" \
+    "$(agy_screen "$(agy_composer_row)"$'\n  second line' '')"
+  assert_screen 'agy unstyled text is unproven' unknown "$CAPS_PLAIN" "$(agy_screen '> Auto mode')"
+  assert_screen 'agy without its footer' unknown "$CAPS_STYLED_NOID" "$(agy_screen '>' '')"
+  assert_screen 'a shell prompt below a stale agy screen' unknown "$CAPS_STYLED_NOID" "$screen"$'\n$ '
+  assert_screen 'a bare shell prompt' unknown "$CAPS_STYLED_NOID" '>'
+  FM_COMPOSER_HARNESS=
+  assert_screen 'the same screen with no harness named' unknown "$CAPS_STYLED_NOID" "$screen"
+  pass 'agy composer: empty, pending, and unproven under the agy scope only'
+}
+
 test_bare_shell_glyphs_are_unknown
 test_stripped_unbordered_content_uses_plain_content
 test_bare_shell_prompt_with_command_is_not_empty
@@ -2110,3 +2138,4 @@ test_quoted_exit_picker_text_is_not_a_dialog
 test_kiro_near_gray_ghost_is_stripped_and_real_text_survives
 test_kiro_palette_gray_ghost_is_stripped_and_chromatic_indexes_survive
 test_composer_widening_is_kiro_only
+test_agy_composer_is_read_only_under_the_agy_scope

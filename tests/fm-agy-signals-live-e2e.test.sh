@@ -150,6 +150,27 @@ if case "$(capture)" in *"Do you trust the contents of this project?"*) true ;; 
   [ -n "$idle" ] || fail "the agy composer never went idle after the trust answer"
 fi
 
+# The composer read the control plane needs before it types /quit: proven empty
+# when idle, pending over a draft (bin/fm-composer-lib.sh).
+composer() {
+  FM_COMPOSER_HARNESS=agy fm_composer_classify_screen "$(printf 'styled=1\ncursor=0')" \
+    "$("$REAL_TMUX" -L "$SOCKET" capture-pane -e -p -t "$TARGET")"
+}
+AGY_VERSION=$("$AGY_BIN" --version 2>/dev/null | head -1)
+verdict=$(composer)
+[ "$verdict" = empty ] || fail "agy $AGY_VERSION idle composer reads '$verdict', not empty"
+"$REAL_TMUX" -L "$SOCKET" send-keys -t "$TARGET" -l "an unsent draft" \
+  || fail "could not type the agy draft"
+sleep 1
+verdict=$(composer)
+[ "$verdict" = pending ] || fail "agy $AGY_VERSION composer holding a draft reads '$verdict', not pending"
+"$REAL_TMUX" -L "$SOCKET" send-keys -t "$TARGET" C-u \
+  || fail "could not clear the agy draft"
+sleep 1
+verdict=$(composer)
+[ "$verdict" = empty ] || fail "agy $AGY_VERSION cleared composer reads '$verdict', not empty"
+pass "the real agy $AGY_VERSION composer reads empty when idle and pending over a draft"
+
 # Interrupt a genuinely long turn: poll until busy is observed, then send
 # exactly one Escape and wait only for the Interrupted row it prints; a busy
 # footer that merely disappears is not cancellation and no further Escape is

@@ -261,7 +261,8 @@ fm_composer_normalize_trim_var() {  # <varname>
 # read exactly as it was before kiro existed. The same variable set to abacusai
 # turns on the abacusai-only rules: its titled top rule
 # (_fm_composer_titled_rule_row) and its busy rows for a tmux submit
-# (fm_tmux_submit_busy_harness in bin/fm-tmux-lib.sh).
+# (fm_tmux_submit_busy_harness in bin/fm-tmux-lib.sh). Set to agy, it reads the
+# pane with the agy-only composer rule (_fm_composer_agy_state).
 fm_composer_kiro_scope() {
   [ "${FM_COMPOSER_HARNESS:-}" = kiro ]
 }
@@ -2481,6 +2482,50 @@ _fm_composer_hermes_state() {  # <screen> <styled>
     }'
 }
 
+# agy (Antigravity CLI) composer: a `>` row, plus any continuation rows of a
+# multi-line draft, between two full-width rules, with the status footer under
+# the lower rule, below the `●` panel agy adds for its background tasks. `>` is otherwise a shell glyph (dead-shell rule), so only a
+# caller naming the harness gets this read, and `empty` needs the idle or busy
+# footer as the last thing on screen. The idle placeholder is drawn in palette
+# gray 8 (38;5;8 on Herdr, 90 from tmux) while typed text is the default
+# foreground, so an unstyled read with any text in the box stays unproven.
+_fm_composer_agy_state() {  # <screen> <styled>
+  local screen=$1 styled=$2
+  # The rules and the footer are gray too, so gray is dropped only from the
+  # second copy of each row (`typed`), which the draft test reads.
+  printf '%s\n' "$screen" | LC_ALL=C awk -v styled="$styled" '
+    function plain(s) {
+      gsub(/\033\[[0-9;:?]*[ -\/]*[@-~]/, "", s)
+      sub(/[[:space:]]+$/, "", s)
+      return s
+    }
+    {
+      line=$0
+      rows[NR]=plain(line)
+      if (styled == 1) gsub(/\033\[(38;5;8|90)m[^\033]*/, "", line)
+      typed[NR]=plain(line)
+    }
+    rows[NR] ~ /^(─)+$/ && length(rows[NR]) >= 60 { rule[++rules]=NR }
+    END {
+      for (r=rules-1; r>=1; r--)
+        if (rows[rule[r]+1] ~ /^>([[:space:]]|$)/) { upper=rule[r]; lower=rule[r+1]; break }
+      if (!upper) { print "unknown"; exit }
+      for (i=upper+1; i<lower; i++) {
+        text=typed[i]
+        if (i==upper+1) sub(/^>/, "", text)
+        if (text !~ /^[[:space:]]*$/) { print (styled == 1 ? "pending" : "unknown"); exit }
+      }
+      footer=0
+      for (i=lower+1; i<=NR; i++) {
+        if (rows[i] == "") continue
+        if (footer) { print "unknown"; exit }
+        if (rows[i] ~ /^(\? for shortcuts|esc to cancel)([[:space:]]|$)/) footer=1
+        else if (rows[i] !~ /^(─)+$|^[[:space:]]*(●|press esc again to )/) { print "unknown"; exit }
+      }
+      print (footer ? "empty" : "unknown")
+    }'
+}
+
 fm_composer_classify_screen() {  # <caps> <screen> [cursor_row] [identity]
   local caps=$1 screen=$2 cy=${3:-} identity=${4:-}
   local styled=0 cursor=0 has_identity=0 cortex_proven=0 cortex_ask=0 kv plain dialog=
@@ -2527,6 +2572,10 @@ EOF
   fi
   if [ "$has_identity" = 1 ] && [ "${identity%%$'\t'*}" = hermes ]; then
     _fm_composer_hermes_state "$screen" "$styled"
+    return
+  fi
+  if [ "${FM_COMPOSER_HARNESS:-}" = agy ]; then
+    _fm_composer_agy_state "$screen" "$styled"
     return
   fi
   _fm_composer_scan_screen "$plain" "$cy" '' "$cortex_proven"

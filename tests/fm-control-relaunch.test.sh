@@ -21,6 +21,8 @@ set -u
 
 # shellcheck source=tests/lib.sh
 . "$(dirname "${BASH_SOURCE[0]}")/lib.sh"
+# shellcheck source=tests/agy-screen-fixture.sh
+. "$ROOT/tests/agy-screen-fixture.sh"
 # shellcheck source=/dev/null
 . "$ROOT/bin/fm-control-lib.sh"
 # shellcheck source=/dev/null
@@ -126,7 +128,9 @@ case "${1:-}" in
     printf 'fakepane\n'; exit 0 ;;
   capture-pane)
     [ -z "${FM_FAKE_COMPOSER_READ_FAIL:-}" ] || exit 1
-    if [ -s "$D/composer" ]; then
+    if [ -s "$D/screen" ]; then
+      cat "$D/screen"
+    elif [ -s "$D/composer" ]; then
       printf '╭────╮\n│ %s  │\n╰────╯\n' "$(cat "$D/composer")"
     else
       printf '╭────╮\n│    │\n╰────╯\n'
@@ -401,6 +405,24 @@ test_same_harness_relaunch_keeps_identity_and_reuses_the_endpoint() {
   assert_grep "cd -- '$dir/wt'" "$dir/fake/keys" "the replacement launch must enter the recorded worktree"
   assert_grep "Firstmate operational input waiting: read" "$dir/fake/literal" "the replacement should have been launched"
   pass "fm-control relaunch: a same-harness relaunch replaces the agent in the same endpoint and worktree"
+}
+
+test_agy_worker_relaunches_onto_claude_keeping_its_work() {
+  local dir out rc
+  dir=$(new_case from-agy rl45)
+  add_ship_task "$dir" rl45 agy
+  printf 'agy' > "$dir/fake/command"
+  agy_screen "$(agy_composer_row)" > "$dir/fake/screen"
+  printf 'unlanded\n' > "$dir/wt/unlanded.txt"
+
+  out=$(run_control "$dir" rl45 relaunch --harness claude --note "move to claude"); rc=$?
+
+  expect_code 0 "$rc" "an agy relaunch should succeed"$'\n'"$out"
+  assert_contains "$out" "relaunched rl45 harness=claude from=agy" "the outcome should name the switch"
+  assert_grep "/quit" "$dir/fake/literal" "agy should have been quit"
+  [ "$(meta_field "$dir" rl45 worktree)" = "$dir/wt" ] || fail "the worktree must be reused"
+  [ "$(cat "$dir/wt/unlanded.txt")" = unlanded ] || fail "unlanded work must survive the relaunch"
+  pass "fm-control relaunch: an agy worker moves to claude with its local copy and unlanded work intact"
 }
 
 # A lane relaunched after its PR was recorded keeps that PR as its record's
@@ -3746,6 +3768,7 @@ test_exit_and_relaunch_remove_the_dialog_file
 test_exit_removes_the_dialog_file_before_releasing_the_lock
 test_same_harness_relaunch_keeps_identity_and_reuses_the_endpoint
 test_relaunch_keeps_a_recorded_pr_valid_for_the_merge_poll
+test_agy_worker_relaunches_onto_claude_keeping_its_work
 test_relaunch_refuses_before_exit_when_the_composer_holds_pending_text
 test_relaunch_refuses_before_exit_when_the_composer_state_is_unproven
 test_relaunch_from_linked_home_preserves_recorded_worktree
