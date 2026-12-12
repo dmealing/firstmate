@@ -213,7 +213,12 @@ Before that read existed, every verdict was `unknown`, and `bin/fm-control.sh ex
 On 2026-12-12, `agy 1.5.30` on Linux drew, in a Herdr ANSI capture, a `>` glyph in palette color 12 and a placeholder in palette color 8 (`38;5;8`, which `tmux capture-pane -e` re-encodes as `90`) between two full-width rules in that same gray, with typed text in the default foreground.
 A background task adds a `●` panel and a third rule between the composer and the status footer.
 Through an isolated Herdr lab, `fm-control` then verified `interrupt` on an idle and a busy worker, `exit` from idle and busy, the refusal over an unsent draft, and `relaunch --harness claude` from a worker with a background task, which kept the worktree and its untracked file.
-That run predates the queued-steer fix in `0972cbcd`: a busy worker with a queued `fm-send` message was not exited successfully in it. Nothing after that fix has been re-driven live, so the queued-steer exit and relaunch cases are not yet live-verified on this record.
+A later live run on the fixed code (commit `0972cbcd`, 2026-12-12, agy 1.5.30 on Linux, model `gemini-4-neon-high`, Herdr backend, isolated lab via `bin/fm-herdr-lab.sh`) covered the queued-steer cases:
+
+- A busy worker with a queued `fm-send` doorbell, relaunched with `bin/fm-control.sh a1 relaunch --harness claude --model haiku`: the restored doorbell was cleared, agy stopped, and the worker relaunched on claude (`rc=0`, journal `phase=complete`). The worktree's untracked file was kept. Claude then showed its own folder-trust dialog for the untrusted lab path; nothing beyond the launch was claimed for it.
+- A busy worker with other text queued, then `bin/fm-control.sh a2 exit`: refused with `composer visibly holds pending text` (`rc=1`), and the queued text stayed in the composer untouched.
+
+Scope limit: the queued-doorbell case was driven through `relaunch`, whose stop step is the same as `exit`, not through a bare `exit`.
 The live guard asserts `empty`, `pending`, and `empty` again after clearing, against the installed agy:
 
 ```text
