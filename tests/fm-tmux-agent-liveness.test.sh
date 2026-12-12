@@ -652,21 +652,12 @@ pass "hermes composer: a non-Hermes prompt keeps the generic cursor-anchored ver
 OTHER_SOCKET="$LAB/lane.sock"
 env -u TMUX "$REAL_TMUX" -f /dev/null -S "$OTHER_SOCKET" new-session -d -s firstmate -n fm-lane \
   "exec '$LAB/bin/pi' 900" || fail "real tmux: could not start the second server"
-HOME_DIR="$LAB/home"
-mkdir -p "$HOME_DIR/state" "$HOME_DIR/config" "$HOME_DIR/data"
-META="$HOME_DIR/state/lane.meta"
-printf '%s\n' window=firstmate:fm-lane endpoint_task_id=lane "worktree=$LAB/wt" \
-  "project=$LAB/wt" harness=claude kind=ship > "$META"
+META="$LAB/lane.meta"
+printf 'window=firstmate:fm-lane\n' > "$META"
 lane_state() { fm_backend_on_meta_socket "$META" fm_backend_agent_state tmux firstmate:fm-lane; }
-crew_state() { FM_HOME="$HOME_DIR" FM_STATE_OVERRIDE='' FM_CONFIG_OVERRIDE='' FM_DATA_OVERRIDE='' "$ROOT/bin/fm-crew-state.sh" lane; }
 
 got=$(lane_state)
 [ "$got" = missing ] || fail "a lane with no recorded socket read '$got' instead of this server's 'missing'"
-got=$(crew_state)
-case "$got" in
-  *"backend target gone"*) ;;
-  *) fail "crew state with no recorded socket should read this server: $got" ;;
-esac
 
 got=$(
   # shellcheck disable=SC2329 # fm_backend_tmux_nondefault_socket calls it.
@@ -682,14 +673,10 @@ while got=$(lane_state); [ "$got" != alive ] && [ "$i" -lt 50 ]; do sleep 0.1; i
 [ "$got" = alive ] || fail "a live lane on its recorded socket read '$got'"
 fm_backend_on_meta_socket "$META" fm_backend_target_exists tmux firstmate:fm-lane \
   || fail "the recorded socket's window was not found"
-got=$(crew_state)
-case "$got" in
-  *"backend target gone"*) fail "crew state called a live lane on its recorded socket gone: $got" ;;
-esac
 if fm_backend_target_exists tmux firstmate:fm-lane; then
   fail "a recorded-socket probe leaked its socket into later calls"
 fi
-pass "real tmux: liveness reads follow a lane's recorded socket and nothing else does"
+pass "real tmux: a probe on a recorded socket reads that server and leaks nothing"
 
 "$REAL_TMUX" -S "$OTHER_SOCKET" kill-server
 i=0

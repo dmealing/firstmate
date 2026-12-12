@@ -172,7 +172,7 @@ endpoint_alive() {  # <meta>
   target=$(fm_backend_target_of_meta "$meta")
   [ -n "$target" ] || return 1
   id=$(basename "$meta" .meta)
-  fm_backend_on_meta_socket "$meta" fm_backend_target_exists "$backend" "$target" "fm-$id" >/dev/null 2>&1
+  fm_backend_target_exists "$backend" "$target" "fm-$id" >/dev/null 2>&1
 }
 
 # Read the rows of the one tasks-axi table labelled <label>; any other table in
@@ -259,7 +259,7 @@ while IFS=$'\t' read -r id kind _repo blocked held hold_kind; do
     # lookup stays the authoritative "gone".
     target=$(fm_backend_target_of_meta "$meta")
     if [ -n "$target" ] && [ "${target#%}" = "$target" ] \
-      && [ "$(fm_backend_on_meta_socket "$meta" fm_backend_agent_state "$(fm_backend_of_meta "$meta")" "$target")" = unreadable ]; then
+      && [ "$(fm_backend_agent_state "$(fm_backend_of_meta "$meta")" "$target")" = unreadable ]; then
       emit progressing "$id" endpoint-unreadable
       continue
     fi
@@ -285,7 +285,7 @@ while IFS=$'\t' read -r id kind _repo blocked held hold_kind; do
   case "$verb" in
     parked|blocked|failed) emit orphan "$id" "stopped-$verb"; continue ;;
   esac
-  case "$(fm_backend_on_meta_socket "$meta" fm_backend_agent_state "$(fm_backend_of_meta "$meta")" "$(fm_backend_target_of_meta "$meta")")" in
+  case "$(fm_backend_agent_state "$(fm_backend_of_meta "$meta")" "$(fm_backend_target_of_meta "$meta")")" in
     dead|missing) emit orphan "$id" worker-dead; continue ;;
   esac
   emit progressing "$id" idle-watched

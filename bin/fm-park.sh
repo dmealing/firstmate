@@ -871,8 +871,8 @@ settle_pending() {  # <id>
   meta="$STATE/$id.meta"
   secs=$(step_secs "$READ_SECS") || return 0
   # shellcheck disable=SC2016  # The inner script expands after bash -c receives positional args.
-  alive=$(fm_run_timed "$secs" bash -c '. "$1"; fm_backend_on_meta_socket "$4" fm_backend_agent_alive "$2" "$3"' _ \
-    "$SCRIPT_DIR/fm-backend.sh" "$(fm_backend_of_meta "$meta")" "$(fm_backend_target_of_meta "$meta")" "$meta" 2>/dev/null) || true
+  alive=$(fm_run_timed "$secs" bash -c '. "$1"; fm_backend_agent_alive "$2" "$3"' _ \
+    "$SCRIPT_DIR/fm-backend.sh" "$(fm_backend_of_meta "$meta")" "$(fm_backend_target_of_meta "$meta")" 2>/dev/null) || true
   case "$alive" in
     dead)
       record_write "$id" "pr=$(record_get "$id" pr)" "head=$(record_get "$id" head)" \

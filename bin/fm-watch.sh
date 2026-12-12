@@ -609,15 +609,6 @@ window_backend() {
   echo tmux
 }
 
-# window_probe: run a liveness read on the tmux server the window's task record
-# names (fm_backend_on_meta_socket owns which reads may use it).
-window_probe() {  # <window> <command> [arg...]
-  local meta
-  meta=$(fm_backend_meta_for_window "$1" "$STATE" 2>/dev/null || true)
-  shift
-  fm_backend_on_meta_socket "$meta" "$@"
-}
-
 window_harness() {
   local w=$1 meta
   meta=$(fm_backend_meta_for_window "$w" "$STATE" 2>/dev/null || true)
@@ -2072,7 +2063,7 @@ wedge_dead_record() {  # <window> <since-file> <triage-label> <idle-age> <pane-h
     triage_log "absorbed $label (stopped while idle, relaunched by fm-idle-exit.sh tick, idle ${age}s): $win"
     return 0
   fi
-  agent_state=$(window_probe "$win" fm_backend_agent_state "$(window_backend "$win")" "$win" 2>/dev/null) || agent_state=unreadable
+  agent_state=$(fm_backend_agent_state "$(window_backend "$win")" "$win" 2>/dev/null) || agent_state=unreadable
   case "$agent_state" in
     dead) detail='the endpoint is still there with no agent running in it' ;;
     missing) detail='the recorded endpoint is gone' ;;
@@ -2657,7 +2648,7 @@ paused_recheck_silent() {  # <window> <statusf> <key> <declaration> <status-age>
     && [ "$age" -ge "$PAUSE_RESURFACE_SECS" ] \
     && [ "$(cat "$marker" 2>/dev/null || true)" = "$declaration" ] \
     && [ "$(age_of "$marker")" -ge "$PAUSE_RESURFACE_SECS" ] \
-    && { [ "$(window_kind "$win")" = secondmate ] || [ "$(window_probe "$win" fm_backend_agent_alive "$(window_backend "$win")" "$win" 2>/dev/null || true)" = alive ]; } \
+    && { [ "$(window_kind "$win")" = secondmate ] || [ "$(fm_backend_agent_alive "$(window_backend "$win")" "$win" 2>/dev/null || true)" = alive ]; } \
     && [ -z "$(status_own_open_decisions "$statusf")" ] \
     || return 1
   printf '%s' "$declaration" > "$marker"
@@ -2992,7 +2983,7 @@ pause_state_class() {  # <window> <task>
   kind=$(window_kind "$win")
   if [ -e "$STATE/.paused-$key" ] && [ "$(age_of "$recheck_file")" -lt "$STALE_ESCALATE_SECS" ]; then
     if [ "$kind" != secondmate ]; then
-      agent_alive=$(window_probe "$win" fm_backend_agent_alive "$(window_backend "$win")" "$win" 2>/dev/null) || agent_alive=unknown
+      agent_alive=$(fm_backend_agent_alive "$(window_backend "$win")" "$win" 2>/dev/null) || agent_alive=unknown
       if [ "$agent_alive" != dead ]; then
         rm -f "$recheck_file"
         printf 'none'
@@ -3009,7 +3000,7 @@ pause_state_class() {  # <window> <task>
     return
   fi
   if [ "$kind" != secondmate ]; then
-    agent_alive=$(window_probe "$win" fm_backend_agent_alive "$(window_backend "$win")" "$win" 2>/dev/null) || agent_alive=unknown
+    agent_alive=$(fm_backend_agent_alive "$(window_backend "$win")" "$win" 2>/dev/null) || agent_alive=unknown
     if [ "$agent_alive" != dead ]; then
       rm -f "$recheck_file"
       printf 'none'
@@ -3503,7 +3494,7 @@ unknown_alive_stale_bound() {  # <window> <task>
       "$task" "$STATE")
   fi
   [ "${verdict%% *}" = unknown ] || return 1
-  agent_alive=$(window_probe "$win" fm_backend_agent_alive "$(window_backend "$win")" "$win" 2>/dev/null) || agent_alive=unknown
+  agent_alive=$(fm_backend_agent_alive "$(window_backend "$win")" "$win" 2>/dev/null) || agent_alive=unknown
   [ "$agent_alive" = alive ] || return 1
   unknown_alive_progressing "$task" || return 1
   STALE_WAIT_DECLARATION="unknown-alive:$task:$(window_backend "$win"):$win:$verdict"

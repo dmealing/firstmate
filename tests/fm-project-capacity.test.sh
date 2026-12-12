@@ -1030,6 +1030,13 @@ test_recorded_socket_lane_is_judged_on_its_own_server() {
   declare_capacity "$home" "project 1"
   write_live "$home" live-a "$case_dir/project" "tmux_socket=$sock"
   : > "$case_dir/calls.log.window"
+  # The pane starts as a shell, so wait for the stand-in to replace it.
+  while out=$(bash -c '. "$1"; fm_backend_on_meta_socket "$2" fm_backend_agent_state tmux firstmate:fm-live-a' \
+    _ "$ROOT/bin/fm-backend.sh" "$home/state/live-a.meta"); [ "$out" != alive ] && [ "$i" -lt 50 ]; do
+    sleep 0.1
+    i=$((i + 1))
+  done
+  [ "$out" = alive ] || fail "the lane on the private server never read alive: $out"
 
   out=$(spawn_ship "$case_dir" task-c "$case_dir/unused") || rc=$?
   expect_code "$DEFER_EXIT" "$rc" "a live lane on a non-default socket was counted as parked: $out"
@@ -1043,6 +1050,7 @@ test_recorded_socket_lane_is_judged_on_its_own_server() {
 
   printf 'tmux_socket=%s\n' "$sock" >> "$home/state/live-a.meta"
   "$FM_REAL_TMUX" -S "$sock" kill-server
+  i=0
   while "$FM_REAL_TMUX" -S "$sock" list-sessions >/dev/null 2>&1 && [ "$i" -lt 50 ]; do sleep 0.1; i=$((i + 1)); done
   rc=0
   out=$(spawn_ship "$case_dir" task-e) || rc=$?

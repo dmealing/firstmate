@@ -5349,7 +5349,7 @@ herdr_projection_existing_meta_allows_flat() { # <meta>
       ;;
     esac
   fi
-  old_state=$(fm_backend_on_meta_socket "$meta" fm_backend_agent_alive "$old_backend" "$old_target")
+  old_state=$(fm_backend_agent_alive "$old_backend" "$old_target")
   case "$old_state" in
   dead) return 0 ;;
   alive | unknown)
