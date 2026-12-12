@@ -202,6 +202,7 @@ SH
   grep -qx 1 "$FM_POLL_SLEEP_LOG" || fail "$label dispatcher never reached its one-second quiet wait"
   [ "$(grep -cx "$dispatch" "$FM_POLL_SLEEP_LOG")" -eq 4 ] || fail "$label dispatcher did not limit its fast burst to four $dispatch-second waits"
   kill -TERM "$pid" || fail "$label dispatcher stopped unexpectedly"
+  await_term "$pid" "$poll_dir/worker.log"
   wait "$pid" 2>/dev/null || true
   pid=''
   pass "$label: result and command samples use $expected seconds; dispatcher uses four $dispatch-second waits then one second"
@@ -639,6 +640,7 @@ done
 assert_present "$STARTED" "the shutdown fixture did not begin executing"
 WORKER_PID=$(cat "$STATE_ROOT/worker.pid")
 kill -TERM "$WORKER_PID"
+await_term "$WORKER_PID" "$TMP_ROOT/worker.err"
 for _ in $(seq 1 100); do
   kill -0 "$WORKER_PID" 2>/dev/null || break
   sleep 0.05
@@ -1317,6 +1319,7 @@ quiet_stage_completes() { # <state> <account-home> <touched> <label>
 }
 quiet_stop() { # <pid>
   kill -TERM "$1"
+  await_term "$1" "$TMP_ROOT/quiet-worker.err"
   for _ in $(seq 1 100); do
     kill -0 "$1" 2>/dev/null || break
     sleep 0.05

@@ -272,12 +272,13 @@ fm_backend_herdr_kill "$SESSION:$SM_PANE_ID"
 
 # --- send_text_line (atomic run) ---------------------------------------------
 
-# Poll the pane until its capture contains <text>, for at most 30 seconds.
+# Poll the pane until a line starts with <text>, so the echoed command line
+# alone never counts as output, for at most 30 seconds.
 capture_until() {  # <text>
   local deadline=$((SECONDS + 30))
   while :; do
     out=$(fm_backend_herdr_capture "$TARGET" 20) || return 1
-    case "$out" in *"$1"*) return 0 ;; esac
+    case $'\n'"$out" in *$'\n'"$1"*) return 0 ;; esac
     [ "$SECONDS" -lt "$deadline" ] || return 1
     sleep 0.1
   done

@@ -696,12 +696,13 @@ sys.addaudithook(hold)
 PY
   PYTHONPATH="$hook" run_export "$home" archive-task task-a > "$home/archive.out" 2> "$home/archive.err" &
   archive_pid=$!
-  while [ ! -e "$hook/held" ]; do
+  local deadline=$((SECONDS + 60))
+  while [ ! -e "$hook/held" ] && [ "$SECONDS" -lt "$deadline" ]; do
     kill -0 "$archive_pid" 2>/dev/null || break
     sleep 0.01
   done
   [ -e "$hook/held" ] \
-    || { wait "$archive_pid" || true; fail "archive did not begin replacing its stale partial generation: $(cat "$home/archive.err")"; }
+    || { kill "$archive_pid" 2>/dev/null; wait "$archive_pid" || true; fail "archive did not begin replacing its stale partial generation: $(cat "$home/archive.err")"; }
   printf 'changed after final comparison\n' >> "$home/state/task-a.status"
   : > "$hook/release"
   wait "$archive_pid" || rc=$?
