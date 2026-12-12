@@ -265,6 +265,65 @@ test_sweep_quoted_comma_values_are_read_whole() {
   pass "sweep: quoted values holding commas are read whole"
 }
 
+# A large backlog must fit the watcher's default 20-second bound. A project's
+# capacity read walks every task record and probes its endpoint, so it must not
+# be repeated for each Queued row: the probe count, unlike the elapsed time,
+# shows that on a machine of any speed. The expected lines are written out from
+# the fixture, for a full, a free, and an undeclared project.
+test_sweep_large_backlog_is_bounded() {
+  local home out rc i project reason dir calls rows=150
+  home=$(make_home pred-large)
+  for project in full free; do
+    dir=$(make_capacity_project "$home" "$project")
+    for i in 1 2 3 4 5 6 7 8 9 10; do
+      fm_write_meta "$home/state/$project-$i.meta" "window=fm:$project-$i" backend=tmux kind=ship "project=$dir"
+    done
+  done
+  printf '%s\n' 'full 10' 'free 11' > "$home/config/project-capacity"
+  add_inflight "$home" flying %60 "working [at=$OLD]: reading"
+  axi "$home" add seed-row "Seed row" --kind ship --repo undeclared
+  : > "$home/rows"
+  : > "$home/expected"
+  i=0
+  while [ "$i" -lt "$rows" ]; do
+    case $((i % 3)) in
+      0) project=full; reason='progressing project-capacity-full' ;;
+      1) project=free; reason='orphan queued-ready' ;;
+      *) project=undeclared; reason='orphan queued-ready' ;;
+    esac
+    printf -- '- [ ] unit-%s - Queued unit %s (repo: %s) (kind: ship)\n' "$i" "$i" "$project" >> "$home/rows"
+    printf '%s\tunit-%s\t%s\n' "${reason%% *}" "$i" "${reason#* }" >> "$home/expected"
+    i=$((i + 1))
+  done
+  awk -v rows="$home/rows" '
+    { print }
+    /seed-row/ { while ((getline line < rows) > 0) print line }
+  ' "$home/data/backlog.md" > "$home/backlog.new"
+  mv "$home/backlog.new" "$home/data/backlog.md"
+  mv "$home/fakebin/tmux" "$home/fakebin/tmux-answer"
+  cat > "$home/fakebin/tmux" <<'SH'
+#!/usr/bin/env bash
+printf '%s\n' "$*" >> "${0%/*}/tmux-calls"
+exec "${0%/*}/tmux-answer" "$@"
+SH
+  chmod +x "$home/fakebin/tmux"
+  # shellcheck source=bin/fm-timeout-lib.sh
+  out=$(. "$ROOT/bin/fm-timeout-lib.sh"
+    fm_run_timed 20 env PATH="$home/fakebin:$PATH" FM_HOME="$home" FM_STATE_OVERRIDE="$home/state" \
+      FM_CREW_STATE_BIN="$home/fakebin/fm-crew-state.sh" FM_FAKE_LIVE_PANES=%60 FM_FAKE_PANE_CMD=claude \
+      FM_FAKE_WINDOWS="$(printf 'full-%s free-%s ' 1 1 2 2 3 3 4 4 5 5 6 6 7 7 8 8 9 9 10 10)" \
+      "$SWEEP" --all)
+  rc=$?
+  expect_code 0 "$rc" "a $rows-row backlog must sweep within the default 20-second bound"
+  assert_equals "progressing idle-watched" "$(row_of "$out" flying)" "the In-flight row keeps its reason"
+  assert_equals "$(cat "$home/expected")" "$(printf '%s\n' "$out" | grep -F "$(printf '\tunit-')")" \
+    "every Queued row must carry its own project's verdict"
+  calls=$(wc -l < "$home/fakebin/tmux-calls")
+  [ "$calls" -ge 20 ] || fail "the capacity read must probe the 20 holders (saw $calls endpoint calls)"
+  [ "$calls" -lt "$rows" ] || fail "endpoint probes must not scale with Queued rows (saw $calls for $rows rows)"
+  pass "sweep: a large backlog is bounded and keeps every row's reason"
+}
+
 # An unanswered keyed question survives a later unrelated resolved or working
 # event: the status-log fold still holds it open, so the row is an orphan. A
 # worker that bin/fm-crew-state.sh reports stopped (parked at a gate, blocked,
@@ -562,6 +621,7 @@ fm_test_run \
   test_sweep_unanswered_or_stopped_work_is_an_orphan \
   test_sweep_unreadable_endpoint_is_not_a_dead_worker \
   test_sweep_quoted_comma_values_are_read_whole \
+  test_sweep_large_backlog_is_bounded \
   test_sweep_queued_and_out_of_scope_rows \
   test_sweep_ignores_ready_public_followups \
   test_sweep_unquotes_numeric_and_boolean_ids \
