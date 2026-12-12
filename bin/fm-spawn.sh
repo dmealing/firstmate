@@ -96,8 +96,8 @@
 #   its own step, because a backend's `missing` also covers an endpoint that is
 #   merely unreachable from here - and it is only available on HERDR, which must
 #   still read the recorded pane as gone once that session's server is running
-#   again. A tmux `missing` always refuses: a task record carries no socket
-#   identity for its endpoint, so no read here can tell a destroyed window from
+#   again. A tmux `missing` always refuses: a task record does not prove which
+#   server held its endpoint, so no read here can tell a destroyed window from
 #   one on a tmux server this process cannot address. An endpoint that turns out
 #   to have survived refuses too. The worktree is reused untouched either way; a
 #   rebind is a recovery, never a teardown. Only a crewmate or scout rebinds: a
@@ -2764,9 +2764,10 @@ if [ "$RELAUNCH" -eq 1 ]; then
   #           `unreadable` is rechecked too, because a stopped Rex server
   #           reads as unreachable to a read that never starts it
   #           (fm_control_absence_recheck_applies owns that rule).
-  #   tmux  - REFUSES, always. A task record carries no socket identity for its
-  #           endpoint, and a server-wide inventory describes only the server
-  #           this process addresses, so no read available here can tell "gone"
+  #   tmux  - REFUSES, always. A task record names at most a non-default
+  #           socket path, never which server it was, and a server-wide
+  #           inventory describes only the server this process addresses, so no
+  #           read available here can tell "gone"
   #           from "on a server I cannot see". A tmux `missing` therefore stays
   #           as deadlocked as it was before this change - deliberately, and
   #           with the reason stated rather than guessed past.
@@ -7859,10 +7860,12 @@ else
 fi
 SPAWN_META_PATH=$SPAWN_META_TMP
 (umask 077 && : >"$SPAWN_META_PATH") 2>/dev/null || true
+TMUX_SOCKET=
+[ "$BACKEND" != tmux ] || TMUX_SOCKET=$(fm_backend_tmux_nondefault_socket "$WT_TARGET")
 preserve_relaunch_meta() {
   awk -F= '
     BEGIN {
-      split("window endpoint_task_id worktree project harness hermes_profile hermes_home kind mode yolo branch tasktmp base_branch upstream_consent closes forge backup_remote backup_prefix model effort opencode_version abacusai_version account account_provider omp_profile busy_gen spawn_gen approval_mode traceparent backend herdr_session herdr_workspace_id herdr_tab_id herdr_pane_id zellij_session zellij_tab_id zellij_pane_id orca_worktree_id terminal cmux_workspace_id cmux_surface_id paseo_terminal_id paseo_workspace_id rex_server rex_session_id rex_window_id rex_block_id t3_thread_id t3_project_id tern_session_id tern_tab_id tern_block_id hc_session hc_terminal home projects control_relaunch_tx polytoken_session polytoken_port polytoken_credential claude_session_id launch_env", keys, " ")
+      split("window endpoint_task_id worktree project harness hermes_profile hermes_home kind mode yolo branch tasktmp base_branch upstream_consent closes forge backup_remote backup_prefix model effort opencode_version abacusai_version account account_provider omp_profile busy_gen spawn_gen approval_mode traceparent backend tmux_socket herdr_session herdr_workspace_id herdr_tab_id herdr_pane_id zellij_session zellij_tab_id zellij_pane_id orca_worktree_id terminal cmux_workspace_id cmux_surface_id paseo_terminal_id paseo_workspace_id rex_server rex_session_id rex_window_id rex_block_id t3_thread_id t3_project_id tern_session_id tern_tab_id tern_block_id hc_session hc_terminal home projects control_relaunch_tx polytoken_session polytoken_port polytoken_credential claude_session_id launch_env", keys, " ")
       for (i in keys) owned[keys[i]] = 1
     }
     !($1 in owned)
@@ -7921,6 +7924,9 @@ preserve_relaunch_meta() {
   # default path's meta stays byte-identical (absent backend= means tmux;
   # data/fm-backend-design-d7's P1 compatibility contract).
   [ "$BACKEND" = tmux ] || echo "backend=$BACKEND"
+  # The tmux server this endpoint lives on, only when it is not the default
+  # one, so the default path's meta stays byte-identical.
+  [ -z "$TMUX_SOCKET" ] || echo "tmux_socket=$TMUX_SOCKET"
   # backend_detect= records which Herdr app signal auto-selected hc, so the
   # task record carries the reason, not just the result. Every other
   # selection (explicit, default, or another detected backend) writes none.

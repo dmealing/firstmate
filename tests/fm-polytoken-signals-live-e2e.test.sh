@@ -45,7 +45,9 @@ cleanup() {
     fi
   fi
   if [ -n "$LAB_TMUX_DIR" ]; then
-    TMUX_TMPDIR="$LAB_TMUX_DIR" "$REAL_TMUX" kill-server >/dev/null 2>&1 || true
+    # By explicit socket: TMUX_TMPDIR alone falls back to the user's default
+    # server once that directory is gone.
+    "$REAL_TMUX" -S "$LAB_TMUX_DIR/tmux-$(id -u)/default" kill-server >/dev/null 2>&1 || true
     "$LAB_HOME_HELPER" teardown "$LAB/fm" || exit 1
   fi
   [ -z "$LAB" ] || { chmod -R u+w "$LAB" 2>/dev/null; rm -rf -- "$LAB"; }

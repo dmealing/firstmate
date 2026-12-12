@@ -1095,8 +1095,8 @@ test_missing_tmux_endpoint_refuses_rather_than_claiming_a_stop() {
   add_task "$dir" t1 claude
   : > "$dir/fake/windows"
   out=$(run_control "$dir" t1 exit); rc=$?
-  # `missing` on tmux is not a finding about the endpoint. A task record carries
-  # no socket identity for it, and any inventory describes only the tmux server
+  # `missing` on tmux is not a finding about the endpoint. A task record does
+  # not prove which server held it, and any inventory describes only the tmux server
   # this process addresses, so a window that is merely on a server this seat
   # cannot reach is indistinguishable from one that was destroyed. exit refuses
   # rather than claim a stop it cannot see, and sends nothing to an address it

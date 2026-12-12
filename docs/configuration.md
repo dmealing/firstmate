@@ -676,6 +676,8 @@ Task meta records `backend=` only for a non-default backend; an absent `backend=
 
 - Every new task records `endpoint_task_id=` as the cleanup binding between the metadata filename and its opaque runtime endpoint.
 
+- A tmux task whose server is not on the default socket, `/tmp/tmux-<uid>/default`, additionally records `tmux_socket=` with that server's socket path, and the project capacity check reads that lane's liveness from that server; every other read, sending to the worker, and controlling it use the tmux server the calling process addresses.
+
 - A herdr task additionally records `herdr_session=`, `herdr_workspace_id=`, `herdr_tab_id=`, and `herdr_pane_id=`.
 
 - A zellij task additionally records `zellij_session=`, `zellij_tab_id=`, and `zellij_pane_id=`.
@@ -2408,6 +2410,7 @@ Capacity bounds live machine load, so a parked lane, whose session has exited an
 A lane whose session cannot be proven absent still holds its place, so an uncertain read never lets the machine go over its limit.
 A lane whose task record is locked by a spawn or lifecycle action in progress, such as a launch that has not reached its session yet, and a lane that `bin/fm-control.sh relaunch` is replacing while it holds the lane's control lock also keep their place.
 A tmux lane whose tmux server cannot be reached, such as a permission error, is not proven absent, so it also keeps its place.
+A tmux lane whose task record carries `tmux_socket=` is judged on the server that socket names, and not on the server the capacity check's own process addresses ([Task metadata](#task-metadata)).
 A tmux server that reports `no server running`, or whose socket file is absent (`error connecting to <socket> (No such file or directory)`), has no sessions at all, which is the usual parked state because the server exits when its last session closes, so a lane on it is parked and holds no place.
 A parked lane takes a place again when it goes live: `bin/fm-spawn.sh --relaunch` runs the same admission as a fresh worker and, when live lanes already fill the project, prints one `deferred:` line, exits 75, and leaves the lane parked.
 It defers the same way when another spawn or Treehouse slot return holds the project's shared lock.

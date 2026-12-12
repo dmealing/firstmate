@@ -17,6 +17,7 @@
 # A probe that cannot be read degrades to unknown (or empty) and is never an
 # error; callers decide what an unknown probe means for their verdict.
 
+# fm_host_probe_uint: whether the argument is a non-negative decimal integer.
 fm_host_probe_uint() { case "${1:-}" in ''|*[!0-9]*) return 1 ;; *) return 0 ;; esac; }
 
 # shellcheck disable=SC2034  # the probe results are this function's output for the sourcing script

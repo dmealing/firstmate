@@ -263,10 +263,6 @@ case "${1:-}" in
 esac
 [ "$#" -le 1 ] || { echo "usage: fm-capacity.sh [--json|--publish|--admit|--spawn-gate|--spawn-gate-enabled|--help]" >&2; exit 2; }
 
-is_uint() {
-  case "$1" in ''|*[!0-9]*) return 1 ;; esac
-}
-
 is_num() {  # non-negative decimal
   case "$1" in ''|*[!0-9.]*|*.*.*|.*|*.) return 1 ;; esac
 }
@@ -276,8 +272,8 @@ num_lt() { awk -v a="$1" -v b="$2" 'BEGIN{exit !(a < b)}'; }
 file_mtime() {
   local m
   m=$(stat -c %Y "$1" 2>/dev/null) || m=
-  is_uint "$m" || m=$(/usr/bin/stat -f %m "$1" 2>/dev/null) || m=
-  is_uint "$m" && printf '%s\n' "$m"
+  fm_host_probe_uint "$m" || m=$(/usr/bin/stat -f %m "$1" 2>/dev/null) || m=
+  fm_host_probe_uint "$m" && printf '%s\n' "$m"
 }
 
 now=$(date +%s)
@@ -288,7 +284,7 @@ case "$mode" in
 esac
 if [ "$mode" = publish ]; then
   interval=${FM_LANE_CAPACITY_PUBLISH_INTERVAL:-30}
-  is_uint "$interval" || interval=30
+  fm_host_probe_uint "$interval" || interval=30
   if [ "$interval" -gt 0 ] && m=$(file_mtime "$PUBLISHED") && [ $((now - m)) -lt "$interval" ] && [ "$m" -le "$now" ]; then
     exit 0
   fi
@@ -358,7 +354,7 @@ parse_lane_config() {
         cap_mode=auto target=none
         continue
       fi
-      is_uint "$line" && [ "${#line}" -le 9 ] || { config_error "$lineno" "the first line must be the lane cap, one non-negative integer, or auto"; return 1; }
+      fm_host_probe_uint "$line" && [ "${#line}" -le 9 ] || { config_error "$lineno" "the first line must be the lane cap, one non-negative integer, or auto"; return 1; }
       target=$((10#$line))
       continue
     fi
@@ -396,13 +392,13 @@ parse_lane_config() {
         esac
         ;;
       max-lanes)
-        is_uint "$value" && [ "${#value}" -le 9 ] || { config_error "$lineno" "max-lanes needs one non-negative integer"; return 1; }
+        fm_host_probe_uint "$value" && [ "${#value}" -le 9 ] || { config_error "$lineno" "max-lanes needs one non-negative integer"; return 1; }
         max_lanes=$((10#$value))
         target=$max_lanes
         ;;
       admit-spawns) admit_spawns=1 ;;
       captain-idle)
-        is_uint "$value" && [ "${#value}" -le 9 ] && [ "$((10#$value))" -gt 0 ] || { config_error "$lineno" "captain-idle needs a positive number of seconds"; return 1; }
+        fm_host_probe_uint "$value" && [ "${#value}" -le 9 ] && [ "$((10#$value))" -gt 0 ] || { config_error "$lineno" "captain-idle needs a positive number of seconds"; return 1; }
         captain_idle=$((10#$value))
         ;;
       quota-provider)
@@ -467,7 +463,7 @@ case "$os" in MINGW*|MSYS*) windows=1 ;; esac
 
 disk_free_mb=unknown
 v=$(df -Pk "$FM_HOME" 2>/dev/null | awk 'NR==2{print int($4 / 1024)}')
-is_uint "$v" && disk_free_mb=$v
+fm_host_probe_uint "$v" && disk_free_mb=$v
 probe_disks=
 [ "$disk_free_mb" = unknown ] || probe_disks="home	$(awk -v m="$disk_free_mb" 'BEGIN{printf "%.1f", m / 1024}')
 "
@@ -642,7 +638,7 @@ auto_lane_rows() {
     pr=0
     grep -q '^pr=..*' "$meta" 2>/dev/null && pr=1
     spawn=$(sed -n 's/^spawn_gen=s\([0-9][0-9]*\)\..*/\1/p' "$meta" 2>/dev/null | head -1)
-    is_uint "$spawn" || spawn=$(file_mtime "$meta") || spawn=
+    fm_host_probe_uint "$spawn" || spawn=$(file_mtime "$meta") || spawn=
     verb='' at='' until=''
     sf="$dir/$id.status"
     if [ "$idx" -eq 0 ] && [ -f "$sf" ]; then
@@ -666,7 +662,7 @@ auto_host_view() {
   local line epoch rest
   if [ "$mode" != publish ] && [ -f "$HOST_CACHE" ] && IFS= read -r line < "$HOST_CACHE" 2>/dev/null; then
     epoch=${line%% *} rest=${line#* }
-    if is_uint "$epoch" && [ "$epoch" -le "$now" ] && [ $((now - epoch)) -le "$HOST_CACHE_MAX_AGE" ] &&
+    if fm_host_probe_uint "$epoch" && [ "$epoch" -le "$now" ] && [ $((now - epoch)) -le "$HOST_CACHE_MAX_AGE" ] &&
       [ "$(printf '%s\n' "$rest" | awk '{print NF}')" = 6 ]; then
       printf '%s %s\n' "$rest" $((now - epoch))
       return 0
@@ -976,7 +972,7 @@ auto_budget() {
     set -- $host
     [ -n "$lim_avail" ] || lim_avail=$1
     [ -n "$probe_total_gb" ] || probe_total_gb=$2
-    if [ "$cores" = unknown ] && is_uint "$5" && [ "$5" -gt 0 ]; then cores=$5; fi
+    if [ "$cores" = unknown ] && fm_host_probe_uint "$5" && [ "$5" -gt 0 ]; then cores=$5; fi
     if [ "$cores" != unknown ]; then
       v=$(awk -v p="$4" -v c="$cores" -v l="$load1" 'BEGIN { x = p / 100 * c; if (l != "unknown" && l + 0 > x) x = l; printf "%.2f", x }')
       load1=$v
@@ -1220,15 +1216,15 @@ done
 boot_id='' boot_epoch='' uptime_s=''
 if [ "$os" = Darwin ]; then
   v=$(sysctl -n kern.boottime 2>/dev/null | sed -n 's/^[^0-9]*sec = \([0-9][0-9]*\).*/\1/p')
-  if is_uint "$v"; then
+  if fm_host_probe_uint "$v"; then
     boot_id=$v boot_epoch=$v uptime_s=$((now - v))
   fi
 else
   IFS= read -r boot_id < "$PROC_ROOT/sys/kernel/random/boot_id" 2>/dev/null || boot_id=
   boot_epoch=$(awk '/^btime /{print $2}' "$PROC_ROOT/stat" 2>/dev/null)
   uptime_s=$(awk '{print int($1)}' "$PROC_ROOT/uptime" 2>/dev/null)
-  is_uint "$boot_epoch" || boot_epoch=
-  is_uint "$uptime_s" || uptime_s=
+  fm_host_probe_uint "$boot_epoch" || boot_epoch=
+  fm_host_probe_uint "$uptime_s" || uptime_s=
 fi
 prev_boot_id='' prev_boots='[]'
 if [ -f "$PUBLISHED" ]; then
@@ -1254,7 +1250,7 @@ if [ -n "$captain_idle" ]; then
     captain=away
   elif [ "$os" = Darwin ]; then
     v=$(ioreg -c IOHIDSystem 2>/dev/null | awk '/HIDIdleTime/{print int($NF / 1000000000); exit}')
-    if is_uint "$v"; then
+    if fm_host_probe_uint "$v"; then
       if [ "$v" -lt "$captain_idle" ]; then captain=present; else captain=idle; fi
     fi
   fi

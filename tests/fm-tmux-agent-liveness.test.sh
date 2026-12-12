@@ -29,9 +29,11 @@ REAL_TMUX=$(command -v tmux)
 SOCKET="fm-liveness-$$"
 LAB=$(mktemp -d "${TMPDIR:-/tmp}/fm-liveness.XXXXXX")
 SESSION=liveness
+OTHER_SOCKET=
 
 cleanup_all() {
   "$REAL_TMUX" -L "$SOCKET" kill-server >/dev/null 2>&1 || true
+  [ -z "$OTHER_SOCKET" ] || "$REAL_TMUX" -S "$OTHER_SOCKET" kill-server >/dev/null 2>&1 || true
   [ -n "${LAB:-}" ] && rm -rf "$LAB"
   fm_test_cleanup
 }
@@ -642,6 +644,45 @@ fi
 [ "$(fm_tmux_composer_state "$SESSION:hm-decoy")" = "$(cursor_anchored_verdict "$SESSION:hm-decoy")" ] \
   || fail "a non-Hermes prompt pane must keep the generic cursor-anchored verdict"
 pass "hermes composer: a non-Hermes prompt keeps the generic cursor-anchored verdict"
+
+# --- an endpoint on another server's socket ---------------------------------
+
+# The lane runs on a second server that this process's plain tmux calls do not
+# address, as a lane launched under TMUX_TMPDIR or `tmux -S` does.
+OTHER_SOCKET="$LAB/lane.sock"
+env -u TMUX "$REAL_TMUX" -f /dev/null -S "$OTHER_SOCKET" new-session -d -s firstmate -n fm-lane \
+  "exec '$LAB/bin/pi' 900" || fail "real tmux: could not start the second server"
+META="$LAB/lane.meta"
+printf 'window=firstmate:fm-lane\n' > "$META"
+lane_state() { fm_backend_on_meta_socket "$META" fm_backend_agent_state tmux firstmate:fm-lane; }
+
+got=$(lane_state)
+[ "$got" = missing ] || fail "a lane with no recorded socket read '$got' instead of this server's 'missing'"
+
+got=$(
+  # shellcheck disable=SC2329 # fm_backend_tmux_nondefault_socket calls it.
+  tmux() { "$REAL_TMUX" -S "$OTHER_SOCKET" "$@"; }
+  fm_backend_tmux_nondefault_socket firstmate:fm-lane
+)
+[ "$got" = "$OTHER_SOCKET" ] || fail "the server's non-default socket read as '$got', expected '$OTHER_SOCKET'"
+printf 'tmux_socket=%s\n' "$got" >> "$META"
+pass "real tmux: a non-default server names the socket to record"
+
+i=0
+while got=$(lane_state); [ "$got" != alive ] && [ "$i" -lt 50 ]; do sleep 0.1; i=$((i + 1)); done
+[ "$got" = alive ] || fail "a live lane on its recorded socket read '$got'"
+fm_backend_on_meta_socket "$META" fm_backend_target_exists tmux firstmate:fm-lane \
+  || fail "the recorded socket's window was not found"
+if fm_backend_target_exists tmux firstmate:fm-lane; then
+  fail "a recorded-socket probe leaked its socket into later calls"
+fi
+pass "real tmux: a probe on a recorded socket reads that server and leaks nothing"
+
+"$REAL_TMUX" -S "$OTHER_SOCKET" kill-server
+i=0
+while got=$(lane_state); [ "$got" != missing ] && [ "$i" -lt 50 ]; do sleep 0.1; i=$((i + 1)); done
+[ "$got" = missing ] || fail "a lane whose recorded server exited read '$got'"
+pass "real tmux: a lane whose recorded server is gone reads missing"
 
 cleanup_all
 trap - EXIT
