@@ -42,6 +42,8 @@
 #     shared project lock path (fm_treehouse_project_lock_path), which is keyed
 #     by the project's resolved origin, so workers in any clone of that origin
 #     are counted,
+#   - does not run on an exempt harness (FM_PROJECT_CAPACITY_EXEMPT_HARNESSES),
+#     read from the task record's harness= line, and
 #   - has no recorded PR handoff: the pr= line bin/fm-pr-check.sh records when a
 #     worker's PR is ready, after which the worker waits on review or merge and
 #     no longer uses local resources, and
@@ -64,6 +66,12 @@
 # A record whose project directory no longer exists cannot be matched and holds
 # no place. Remote homes are never walked, because their workers run on another
 # machine.
+#
+# Exempt harnesses: workers on a separate subscription sit outside the machine
+# worker caps by the captain's standing rule, so a lane whose recorded harness is
+# gemini or agy neither holds a place nor is refused by this cap. Only the
+# recorded harness= counts, never a model or provider name. This exempts nothing
+# else: lane capacity (bin/fm-capacity.sh) and every other cap are unchanged.
 #
 # A relaunch of a lane that was already parked is admitted like a fresh spawn,
 # against the live lanes other than itself. A relaunch of a lane whose agent was
@@ -88,6 +96,17 @@
 # the task queued from an ordinary failure.
 # shellcheck disable=SC2034 # read by bin/fm-spawn.sh after sourcing.
 FM_PROJECT_CAPACITY_DEFER_EXIT=75
+
+# Harnesses outside the project capacity cap (space-separated names).
+FM_PROJECT_CAPACITY_EXEMPT_HARNESSES="gemini agy"
+
+# Whether <harness> is exempt from the project capacity cap.
+fm_project_capacity_harness_exempt() {  # <harness>
+  case " $FM_PROJECT_CAPACITY_EXEMPT_HARNESSES " in
+    *" $1 "*) [ -n "$1" ] ;;
+    *) return 1 ;;
+  esac
+}
 
 # The config directory holding this machine's declaration: the spawning home's
 # own <config-dir> when that home is the local root (so an override of it
@@ -251,6 +270,7 @@ fm_project_capacity_occupants() {  # <project-lock> <project-dir> <first-state> 
       kind=$(fm_meta_get "$meta" kind)
       [ "$kind" != secondmate ] || continue
       [ -z "$(fm_meta_get "$meta" pr)" ] || continue
+      ! fm_project_capacity_harness_exempt "$(fm_meta_get "$meta" harness)" || continue
       project=$(fm_meta_get "$meta" project)
       [ -n "$project" ] || continue
       lock=

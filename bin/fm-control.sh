@@ -1386,12 +1386,16 @@ do_relaunch() {
   # A lane whose agent was alive until the exit above already holds a project
   # capacity place (bin/fm-project-capacity-lib.sh), so its replacement is not
   # counted against the limit again; a lane that was already parked takes a
-  # place as it goes live and passes admission in bin/fm-spawn.sh.
+  # place as it goes live and passes admission in bin/fm-spawn.sh. A lane on an
+  # exempt harness holds no place, so it is admitted like a parked one.
   relaunch_place_held=0
   case "$exit_result" in
     already-stopped | endpoint-gone) ;;
     *) relaunch_place_held=1 ;;
   esac
+  if fm_project_capacity_harness_exempt "$(fm_meta_get "$META_PRIOR" harness)"; then
+    relaunch_place_held=0
+  fi
   if FM_CONTROL_RELAUNCH_TX="$RELAUNCH_TX" FM_CONTROL_RELAUNCH_PLACE_HELD="$relaunch_place_held" \
       "$SCRIPT_DIR/fm-spawn.sh" "${spawn_args[@]}" >/dev/null; then
     RELAUNCH_META_PUBLISHED=1

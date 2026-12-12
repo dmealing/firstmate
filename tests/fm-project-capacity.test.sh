@@ -733,6 +733,40 @@ test_parked_lanes_do_not_hold_a_place() {
   pass "exited lanes do not block a spawn while a live lane still does"
 }
 
+# Workers on a separate subscription (recorded harness gemini or agy) sit outside
+# the project cap: they hold no place, a claude lane still does, and a spawn on
+# an exempt harness is not deferred even when every place is held.
+test_exempt_harness_lanes_hold_no_place() {
+  local case_dir home out rc=0
+  case_dir=$(make_case exempt task-c)
+  home="$case_dir/home"
+  declare_capacity "$home" "project 1"
+  write_live "$home" g-a "$case_dir/project" "harness=gemini"
+  write_live "$home" g-b "$case_dir/project" "harness=agy"
+  out=$(spawn_ship "$case_dir" task-c) || rc=$?
+  expect_code 0 "$rc" "gemini and agy lanes held a place: $out"
+  assert_not_contains "$out" "deferred:" "an exempt-harness lane counted toward the cap"
+  rc=0
+  out=$(spawn_ship "$case_dir" task-d "$case_dir/unused") || rc=$?
+  expect_code "$DEFER_EXIT" "$rc" "a claude-style lane did not still hold its place: $out"
+  assert_contains "$out" "1 already hold a place (task-c)" "the deferral counted exempt lanes"
+  pass "gemini and agy lanes hold no project place while other lanes still do"
+}
+
+test_exempt_harness_spawn_is_not_deferred() {
+  local case_dir home out rc=0 pane
+  case_dir=$(make_case exempt-spawn task-g)
+  home="$case_dir/home"
+  declare_capacity "$home" "project 1"
+  write_live "$home" live-a "$case_dir/project"
+  pane=$(new_worktree "$case_dir" task-g)
+  out=$(run_spawn "$case_dir" "$home" "$pane" task-g "$case_dir/project" gemini --mode no-mistakes --yolo off) || rc=$?
+  expect_code 0 "$rc" "a gemini spawn was refused by the project cap: $out"
+  assert_not_contains "$out" "deferred:" "a gemini spawn was deferred by the project cap"
+  assert_present "$home/state/task-g.meta" "the gemini spawn published no record"
+  pass "a spawn on an exempt harness is not deferred by a full project"
+}
+
 # A lane whose liveness cannot be read is not proven parked, so it keeps its
 # place rather than letting the machine go over its limit.
 test_unknown_liveness_still_holds_a_place() {
@@ -981,6 +1015,8 @@ test_batch_reports_a_deferred_pair
 test_orca_spawn_is_admitted_under_the_shared_project_lock
 test_parked_lanes_do_not_hold_a_place
 test_starting_and_replaced_lanes_keep_their_place
+test_exempt_harness_lanes_hold_no_place
+test_exempt_harness_spawn_is_not_deferred
 test_unknown_liveness_still_holds_a_place
 test_unreachable_tmux_server_still_holds_a_place
 test_no_tmux_server_reads_parked

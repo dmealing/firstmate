@@ -927,6 +927,27 @@ test_relaunch_of_a_live_lane_keeps_its_place_at_capacity() {
   pass "fm-control relaunch: a live lane's relaunch at capacity is not counted a second time"
 }
 
+# A lane on an exempt harness (gemini or agy) holds no project capacity place,
+# so relaunching it onto a counted harness is admitted like a parked lane: with
+# another lane filling the project it is deferred with exit 75, not admitted
+# unchecked, and its instructions stay untouched.
+test_relaunch_of_an_exempt_lane_onto_a_counted_harness_is_deferred_at_capacity() {
+  local dir out rc
+  dir=$(new_case exempt-cap rl-exempt)
+  add_ship_task "$dir" rl-exempt gemini
+  mkdir -p "$dir/home/config"
+  printf 'proj 1\n' > "$dir/home/config/project-capacity"
+  printf 'project=%s\nkind=ship\nharness=claude\n' "$dir/proj" > "$dir/home/state/holder.meta"
+  cp -p "$dir/home/data/rl-exempt/brief.md" "$dir/brief.before"
+  out=$(run_control "$dir" rl-exempt relaunch --harness codex --note "switching runtime"); rc=$?
+  expect_code 75 "$rc" "an exempt lane relaunched onto a counted harness at capacity was admitted unchecked"$'\n'"$out"
+  assert_contains "$out" "deferred:" "the refused relaunch printed no deferral"
+  cmp -s "$dir/brief.before" "$dir/home/data/rl-exempt/brief.md" \
+    || fail "a deferred relaunch left a progress note in the instructions"
+  assert_no_grep "Firstmate operational input waiting: read" "$dir/fake/literal" "a deferred relaunch launched a replacement"
+  pass "fm-control relaunch: an exempt-harness lane relaunched onto a counted harness at capacity is deferred"
+}
+
 test_relaunch_requires_a_note_for_a_ship_task() {
   local dir out rc before
   dir=$(new_case nonote rl3)
@@ -3742,6 +3763,7 @@ test_relaunch_requires_a_note_for_a_ship_task
 test_relaunch_of_a_parked_lane_is_deferred_at_capacity
 test_relaunch_of_a_parked_lane_is_deferred_while_the_project_lock_is_held
 test_relaunch_of_a_live_lane_keeps_its_place_at_capacity
+test_relaunch_of_an_exempt_lane_onto_a_counted_harness_is_deferred_at_capacity
 test_harness_switch_moves_the_record_and_clears_prior_wiring
 test_refused_relaunch_onto_polytoken_keeps_the_project_hook_layer
 test_refused_polytoken_profile_leaves_the_running_agent
