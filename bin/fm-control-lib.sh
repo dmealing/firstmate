@@ -506,8 +506,10 @@ fm_control_absence_recheck_applies() {  # <backend> <raw-state>
 #     V2 has no session stop and a thread cannot host a replacement.
 #   tmux CANNOT. `list-windows -a` describes only the server the CURRENT
 #     process addresses (its TMUX_TMPDIR/socket), and a task's record does not
-#     carry the endpoint's socket identity - so a different but running server
-#     would answer "not anywhere" about a window it was never able to see.
+#     prove which server held the endpoint: tmux_socket= names a socket path,
+#     only for a non-default one, and a restarted server reuses that path. These
+#     verbs also act only on the server this process addresses. So a different
+#     server would answer "not anywhere" about a window it was never able to see.
 #     There is no read available here that closes that gap, so tmux always
 #     returns `unproven` and both verbs refuse. tmux is left exactly as
 #     deadlocked as it was before this change - no worse - but deliberately.
@@ -520,7 +522,7 @@ fm_control_endpoint_absence_verdict() {  # <backend> <target> [meta]
     || { printf 'unproven\tbackend %s could not be loaded to prove anything about that endpoint' "'$backend'"; return 0; }
   case "$backend" in
     tmux)
-      printf 'unproven\ttmux absence cannot be proven from a task record: the record does not carry the endpoint'"'"'s socket identity, and a server-wide window inventory only describes the tmux server this process addresses, so a window absent from it may still be alive on another'
+      printf 'unproven\ttmux absence cannot be proven from a task record: the record does not prove which tmux server held the endpoint, and a server-wide window inventory only describes the tmux server this process addresses, so a window absent from it may still be alive on another'
       ;;
     herdr)
       # Start the RECORDED session's server (only the server - nothing is

@@ -2952,7 +2952,7 @@ strand_endpoint() {  # <case-dir> <id>
 
 # Every tmux `missing` refuses on BOTH verbs, whatever produced it. tmux is the
 # one verified backend whose absence cannot be proven from a task record: the
-# record carries no socket identity for the endpoint, and any inventory
+# record does not prove which server held the endpoint, and any inventory
 # describes only the server this process happens to address. So a window that
 # is merely on a server this seat cannot reach is indistinguishable from one
 # that was destroyed, and neither verb will guess.

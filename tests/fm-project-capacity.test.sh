@@ -28,6 +28,14 @@ TMP_ROOT=$(fm_test_tmproot fm-project-capacity)
 DEFER_EXIT=75
 HAVE_TASKS_AXI=0
 command -v tasks-axi >/dev/null 2>&1 && HAVE_TASKS_AXI=1
+FM_REAL_TMUX=$(command -v tmux) || FM_REAL_TMUX=
+export FM_REAL_TMUX
+LANE_SOCKET=
+cleanup() {
+  [ -z "$LANE_SOCKET" ] || "$FM_REAL_TMUX" -S "$LANE_SOCKET" kill-server >/dev/null 2>&1 || true
+  fm_test_cleanup
+}
+trap cleanup EXIT
 
 # --- fixture ----------------------------------------------------------------
 
@@ -81,6 +89,10 @@ make_case() {  # <name> [task-id...]
   : > "$case_dir/calls.log"
   cat > "$fakebin/tmux" <<'SH'
 #!/usr/bin/env bash
+# A call that names a socket is for that real private server, not the fake one.
+if [ "${1:-}" = -S ]; then
+  exec "$FM_REAL_TMUX" "$@"
+fi
 printf '%s\n' "$*" >> "$FM_FAKE_CALL_LOG"
 window_file="$FM_FAKE_CALL_LOG.window"
 shell_file="$FM_FAKE_CALL_LOG.shell"
@@ -99,6 +111,7 @@ if [ -e "$FM_FAKE_CALL_LOG.noserver" ]; then
 fi
 case "$*" in
   *"#{pane_tty}"*) exit 0 ;;
+  *"#{socket_path}"*) printf '%s\n' "${FM_FAKE_SOCKET_PATH:-}"; exit 0 ;;
   *"#{pane_current_command}"*)
     # A window listed in the shell file holds only a shell, so no agent runs.
     target=
@@ -997,6 +1010,67 @@ test_lane_capacity_gate_refuses_an_unreadable_opt_in() {
   pass "a malformed lane capacity refuses spawns only when it asks for the gate, and one that cannot be read always refuses"
 }
 
+# A lane launched on a tmux server other than the one this process addresses is
+# judged on the socket its record names. The server is real and private; the one
+# plain tmux calls reach is the fake, which lists no such window.
+test_recorded_socket_lane_is_judged_on_its_own_server() {
+  local case_dir home out rc=0 sock standin i=0
+  [ -n "$FM_REAL_TMUX" ] || { echo "skip: tmux not found (recorded socket)"; return 0; }
+  case_dir=$(make_case recorded-socket task-c task-d task-e)
+  standin=$(fm_agent_standin "$case_dir/standin") || {
+    echo "skip: no long-running stand-in binary survives a rename (recorded socket)"
+    return 0
+  }
+  home="$case_dir/home"
+  sock="$case_dir/lane.sock"
+  LANE_SOCKET=$sock
+  ln -s "$standin" "$case_dir/claude"
+  env -u TMUX "$FM_REAL_TMUX" -f /dev/null -S "$sock" new-session -d -s firstmate -n fm-live-a \
+    "exec '$case_dir/claude' 900" || fail "could not start the private tmux server"
+  declare_capacity "$home" "project 1"
+  write_live "$home" live-a "$case_dir/project" "tmux_socket=$sock"
+  : > "$case_dir/calls.log.window"
+
+  out=$(spawn_ship "$case_dir" task-c "$case_dir/unused") || rc=$?
+  expect_code "$DEFER_EXIT" "$rc" "a live lane on a non-default socket was counted as parked: $out"
+  assert_contains "$out" "already hold a place (live-a)" "the deferral did not name the lane on the other socket"
+
+  sed -i.bak '/^tmux_socket=/d' "$home/state/live-a.meta" && rm -f "$home/state/live-a.meta.bak"
+  rc=0
+  out=$(spawn_ship "$case_dir" task-d) || rc=$?
+  expect_code 0 "$rc" "a lane with no recorded socket was not judged on this process's server: $out"
+  rm -f "$home/state/task-d.meta"
+
+  printf 'tmux_socket=%s\n' "$sock" >> "$home/state/live-a.meta"
+  "$FM_REAL_TMUX" -S "$sock" kill-server
+  while "$FM_REAL_TMUX" -S "$sock" list-sessions >/dev/null 2>&1 && [ "$i" -lt 50 ]; do sleep 0.1; i=$((i + 1)); done
+  rc=0
+  out=$(spawn_ship "$case_dir" task-e) || rc=$?
+  expect_code 0 "$rc" "a lane whose recorded server is gone still held a place: $out"
+  pass "a lane on a non-default tmux socket is live or parked by its own server"
+}
+
+# A spawn records the server's socket only when it is not the default one.
+test_spawn_records_only_a_non_default_socket() {
+  local case_dir home out rc=0 sock
+  [ -n "$FM_REAL_TMUX" ] || { echo "skip: tmux not found (socket record)"; return 0; }
+  case_dir=$(make_case socket-record task-c task-d)
+  home="$case_dir/home"
+  sock="$case_dir/lane.sock"
+  LANE_SOCKET=$sock
+  env -u TMUX "$FM_REAL_TMUX" -f /dev/null -S "$sock" new-session -d -s holder "exec sleep 900" \
+    || fail "could not start the private tmux server"
+  out=$(FM_FAKE_SOCKET_PATH="$sock" spawn_ship "$case_dir" task-c) || rc=$?
+  expect_code 0 "$rc" "the spawn on a non-default socket failed: $out"
+  [ "$(sed -n 's/^tmux_socket=//p' "$home/state/task-c.meta")" = "$sock" ] \
+    || fail "the spawn did not record its non-default socket: $(cat "$home/state/task-c.meta")"
+  out=$(FM_FAKE_SOCKET_PATH="/tmp/tmux-$(id -u)/default" spawn_ship "$case_dir" task-d) || rc=$?
+  expect_code 0 "$rc" "the spawn on the default socket failed: $out"
+  assert_not_contains "$(cat "$home/state/task-d.meta")" "tmux_socket=" "a default-socket spawn recorded a socket"
+  "$FM_REAL_TMUX" -S "$sock" kill-server
+  pass "a spawn records its tmux socket only when it is not the default one"
+}
+
 test_undeclared_capacity_keeps_dispatch_uncapped
 test_available_capacity_admits_the_worker
 test_exhausted_capacity_defers_without_leaving_anything_behind
@@ -1020,6 +1094,8 @@ test_exempt_harness_spawn_is_not_deferred
 test_unknown_liveness_still_holds_a_place
 test_unreachable_tmux_server_still_holds_a_place
 test_no_tmux_server_reads_parked
+test_recorded_socket_lane_is_judged_on_its_own_server
+test_spawn_records_only_a_non_default_socket
 test_relaunch_of_a_parked_lane_takes_a_place
 test_place_held_claim_from_a_direct_relaunch_is_ignored
 test_lane_capacity_gate_is_opt_in

@@ -89,7 +89,7 @@
 #
 # Requires bin/fm-wake-lib.sh (root home, local homes, project lock path, lock holder),
 # bin/fm-secondmate-registry-lib.sh (which the local-homes walk reads), and
-# bin/fm-backend.sh (fm_meta_get, fm_backend_agent_state) to be sourced first. No side effects on source.
+# bin/fm-backend.sh (fm_meta_get, fm_backend_agent_state, fm_backend_on_meta_socket) to be sourced first. No side effects on source.
 
 # Exit status of a spawn deferred because the project is at capacity: the
 # sysexits "temporary failure" code, so a caller can tell a deferral that leaves
@@ -219,7 +219,8 @@ fm_project_capacity_tmux_gone_or_answering() {
 # server answers, or when tmux says definitively that no server is running or its
 # socket file is absent: a server exits when its last session closes, so that is
 # the usual parked state and no session exists. Any other server error, such as a
-# permission error, still proves nothing and the lane keeps its place.
+# permission error, still proves nothing and the lane keeps its place. Both reads
+# must reach the lane's own server, so call it through fm_backend_on_meta_socket.
 fm_project_capacity_lane_parked() {  # <backend> <target>
   case "$(fm_backend_agent_state "$1" "$2" 2>/dev/null)" in
     dead) return 0 ;;
@@ -301,7 +302,7 @@ fm_project_capacity_occupants() {  # <project-lock> <project-dir> <first-state> 
       if [ -n "$target" ] &&
         ! fm_project_capacity_lock_held "$state/.control-$id.lock" &&
         ! fm_project_capacity_lock_held "$(fm_meta_lock_path "$meta")" &&
-        fm_project_capacity_lane_parked "$backend" "$target"; then
+        fm_backend_on_meta_socket "$meta" fm_project_capacity_lane_parked "$backend" "$target"; then
         continue
       fi
       label=$id

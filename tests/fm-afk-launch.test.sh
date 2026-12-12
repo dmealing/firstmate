@@ -47,6 +47,16 @@ SLEEPER=$(mktemp "${TMPDIR:-/tmp}/fm-afk-sleeper.XXXXXX")
 printf '#!/usr/bin/env bash\nexec sleep 600\n' > "$SLEEPER"
 chmod +x "$SLEEPER"
 TRACK_TMUX_SESSIONS=""
+# Every tmux call here, the launcher's included, goes to a private server by
+# explicit socket, so this suite never starts or kills a session on the user's
+# default one.
+TMUX_LAB=
+if REAL_TMUX=$(command -v tmux); then
+  TMUX_LAB=$(mktemp -d "${TMPDIR:-/tmp}/fm-afk-tmux.XXXXXX")
+  printf '#!/usr/bin/env bash\nexec "%s" -f /dev/null -S "%s" "$@"\n' "$REAL_TMUX" "$TMUX_LAB/sock" > "$TMUX_LAB/tmux"
+  chmod +x "$TMUX_LAB/tmux"
+  export PATH="$TMUX_LAB:$PATH"
+fi
 GLOBAL_CLEANUP() {
   declare -F rex_test_cleanup >/dev/null 2>&1 && rex_test_cleanup
   rm -f "$SLEEPER" 2>/dev/null || true
@@ -55,6 +65,10 @@ GLOBAL_CLEANUP() {
   for s in $TRACK_TMUX_SESSIONS; do
     tmux kill-session -t "$s" 2>/dev/null || true
   done
+  if [ -n "$TMUX_LAB" ]; then
+    "$REAL_TMUX" -S "$TMUX_LAB/sock" kill-server 2>/dev/null || true
+    rm -rf "$TMUX_LAB"
+  fi
 }
 trap GLOBAL_CLEANUP EXIT
 

@@ -126,6 +126,23 @@ fm_backend_tmux_create_task() {  # <session> <window-name> <proj-abs> -> prints 
   printf '%s\n' "$wid"
 }
 
+# fm_backend_tmux_nondefault_socket: print the socket path of the server that
+# holds <target>, as that server reports it, or nothing when it is the user's
+# default socket (/tmp/tmux-<uid>/default, compared by file identity because
+# /tmp may be a symlink). A read that does not name an absolute path to a socket
+# prints nothing, so the caller records none.
+fm_backend_tmux_nondefault_socket() {  # <target>
+  local socket
+  socket=$(tmux display-message -p -t "$1" '#{socket_path}' 2>/dev/null) || return 0
+  case "$socket" in
+    *$'\n'*) return 0 ;;
+    /*) ;;
+    *) return 0 ;;
+  esac
+  [ -S "$socket" ] || return 0
+  [ "$socket" -ef "/tmp/tmux-$(id -u)/default" ] || printf '%s\n' "$socket"
+}
+
 # fm_backend_tmux_current_path: the live pane's current working directory, or
 # empty on any tmux error. Mirrors fm-spawn.sh's worktree-discovery poll:
 # `tmux display-message -p -t "$T" '#{pane_current_path}'`.

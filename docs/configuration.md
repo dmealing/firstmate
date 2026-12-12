@@ -676,6 +676,8 @@ Task meta records `backend=` only for a non-default backend; an absent `backend=
 
 - Every new task records `endpoint_task_id=` as the cleanup binding between the metadata filename and its opaque runtime endpoint.
 
+- A tmux task whose server is not on the default socket, `/tmp/tmux-<uid>/default`, additionally records `tmux_socket=` with that server's socket path, and liveness reads query that server; sending to the worker and controlling it still use the tmux server the calling process addresses.
+
 - A herdr task additionally records `herdr_session=`, `herdr_workspace_id=`, `herdr_tab_id=`, and `herdr_pane_id=`.
 
 - A zellij task additionally records `zellij_session=`, `zellij_tab_id=`, and `zellij_pane_id=`.

@@ -762,6 +762,31 @@ fm_backend_target_of_meta() {  # <meta-file>
   [ -n "$window" ] && printf '%s' "$window"
 }
 
+# fm_backend_on_meta_socket: run a read-only endpoint probe against the tmux
+# server <meta-file>'s endpoint was launched on. fm-spawn.sh records
+# tmux_socket= only when that server is not on the user's default socket
+# (fm_backend_tmux_nondefault_socket); with no recorded socket the probe runs
+# unchanged, on whatever server this process addresses. The scope covers shell
+# calls in this process only, so a probe that runs in its own bash must call
+# this inside that bash. It is for reads that report whether a lane is live.
+# Delivery and lifecycle control (bin/fm-send.sh, bin/fm-control.sh, the
+# doorbell ring) address this process's own server, so a check that gates them
+# must read that same server and must not come through here.
+fm_backend_on_meta_socket() {  # <meta-file> <command> [arg...]
+  local fm_backend_meta_socket
+  fm_backend_meta_socket=$(fm_meta_get "$1" tmux_socket)
+  shift
+  if [ -z "$fm_backend_meta_socket" ]; then
+    "$@"
+    return
+  fi
+  (
+    # shellcheck disable=SC2329 # the probe run below calls it.
+    tmux() { command tmux -S "$fm_backend_meta_socket" "$@"; }
+    "$@"
+  )
+}
+
 # fm_backend_validate_task_endpoint: validate a task cleanup record entirely
 # from its durable metadata before any runtime command or cleanup mutation.
 # The validation binds the exact task id, selected backend, target, project,

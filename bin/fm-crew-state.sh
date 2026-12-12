@@ -448,7 +448,7 @@ BACKEND_TARGET=$(fm_backend_target_of_meta "$META")
 EXPECTED_LABEL="fm-$ID"
 pane_readable() {  # <target>
   case "$TASK_BACKEND" in
-    tmux) fm_backend_target_exists tmux "$1" ;;
+    tmux) fm_backend_on_meta_socket "$META" fm_backend_target_exists tmux "$1" ;;
     *) fm_backend_capture "$TASK_BACKEND" "$1" 1 "$EXPECTED_LABEL" >/dev/null 2>&1 ;;
   esac
 }
@@ -469,7 +469,7 @@ pane_readable() {  # <target>
 # to misread.
 crew_busy_verdict() {  # <target>
   local tail40
-  tail40=$(fm_backend_capture "$TASK_BACKEND" "$1" 40 "$EXPECTED_LABEL" 2>/dev/null) || tail40=''
+  tail40=$(fm_backend_on_meta_socket "$META" fm_backend_capture "$TASK_BACKEND" "$1" 40 "$EXPECTED_LABEL" 2>/dev/null) || tail40=''
   fm_busy_classify "$TASK_BACKEND" "$1" "$HARNESS" "$ID" "$STATE" "$tail40"
 }
 
@@ -1628,7 +1628,7 @@ if ! pane_readable "$BACKEND_TARGET"; then
   if ! fm_backend_capable "$TASK_BACKEND" state-verified; then
     emit unknown none "backend target gone: $BACKEND_TARGET"
   fi
-  AGENT_STATE=$(fm_backend_agent_state "$TASK_BACKEND" "$BACKEND_TARGET")
+  AGENT_STATE=$(fm_backend_on_meta_socket "$META" fm_backend_agent_state "$TASK_BACKEND" "$BACKEND_TARGET")
   case "$AGENT_STATE" in
     alive)
       ;;
