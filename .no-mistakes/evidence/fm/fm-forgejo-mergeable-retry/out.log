@@ -1,0 +1,10 @@
+ok - fm-pr-merge reads a plan-gated 403 on branch rules as no merge queue, not unreadable
+ok - away merge proceeds on a plan-gated 403 because that repository cannot have a merge queue
+ok - fm-pr-merge merges a Forgejo pull request through tea api instead of refusing it
+ok - fm-pr-merge reports a stale recorded head and binds the merge to the live one instead
+ok - fm-pr-merge never trusts tea api's exit status alone; a rejected merge is caught by the confirm read
+ok - fm-pr-merge retries a transient Forgejo mergeable=false read and merges once it becomes true
+ok - fm-pr-merge still refuses a persistent Forgejo mergeable=false with the same message after the bound
+ok - fm-pr-merge refuses Forgejo PRs immediately without waiting when any condition other than mergeable fails
+ok - fm-pr-merge refuses a Forgejo merge when the head changes while re-reading mergeable
+ok - fm-pr-merge leaves GitHub and GitLab mergeability behavior unchanged
