@@ -69,7 +69,8 @@
 #   lane-capacity-full     bin/fm-capacity.sh reports free_lanes=0: the
 #                          config/lane-capacity cap is reached or a host
 #                          headroom constraint holds
-#   project-capacity-full  the project's declared capacity is reached
+#   project-capacity-full  the project's declared capacity is reached (read
+#                          once per project per sweep)
 # otherwise it is the orphan queued-ready. A capacity read that fails or
 # cannot be determined never counts as full.
 #
@@ -313,7 +314,7 @@ fi
 # 0 when <repo>'s declared machine capacity is reached. An undeclared,
 # unreadable, or unmatched declaration is not "full": an unreadable one refuses
 # every spawn, which firstmate must hear about rather than have masked here.
-project_full() {  # <repo>
+project_full_read() {  # <repo>
   local repo=$1 cfg dir lock
   [ -n "$repo" ] && [ "$repo" != - ] || return 1
   cfg=$(fm_project_capacity_config_dir "$HOME_DIR" "$CONFIG" 2>/dev/null) || return 1
@@ -325,6 +326,23 @@ project_full() {  # <repo>
   lock=$(fm_treehouse_project_lock_path "$dir" 2>/dev/null) || return 1
   fm_project_capacity_occupants "$lock" "$dir" "$STATE" "" || return 1
   [ "$FM_PROJECT_CAPACITY_OCCUPANTS" -ge "$FM_PROJECT_CAPACITY" ]
+}
+
+# project_full_read answered once per project per sweep: it walks every local
+# home's task records and probes their endpoints, so repeating it for each
+# Queued row makes the sweep cost rows times records.
+PROJECT_FULL_REPOS=()
+PROJECT_FULL_VERDICTS=()
+project_full() {  # <repo>
+  local repo=$1 i=0 verdict=0
+  while [ "$i" -lt "${#PROJECT_FULL_REPOS[@]}" ]; do
+    [ "${PROJECT_FULL_REPOS[$i]}" != "$repo" ] || return "${PROJECT_FULL_VERDICTS[$i]}"
+    i=$((i + 1))
+  done
+  project_full_read "$repo" || verdict=1
+  PROJECT_FULL_REPOS+=("$repo")
+  PROJECT_FULL_VERDICTS+=("$verdict")
+  return "$verdict"
 }
 
 while IFS=$'\t' read -r id kind repo _title; do
