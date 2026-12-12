@@ -18,6 +18,11 @@
 # already uses when it first records a remote route - and republishes this
 # home's own metadata to match. A failed or refused relaunch leaves this
 # parent's record untouched.
+#
+# Holds this home's per-mate liveness lock (state/.secondmate-liveness-<id>.lock,
+# shared with bin/fm-secondmate-liveness-lib.sh) from before the fm-on.sh
+# relaunch call until this home's metadata has been republished, and refuses
+# before contacting the host while another liveness episode holds it.
 set -eu
 
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
@@ -33,6 +38,40 @@ STATE="${FM_STATE_OVERRIDE:-$FM_HOME/state}"
 die() { printf 'error: %s\n' "$1" >&2; exit 1; }
 usage() { sed -n '2,4p' "$0" | sed 's/^# \{0,1\}//'; exit 2; }
 
+SM_LIVENESS_LOCK=
+META_LOCK=
+META_LOCK_HELD=0
+META_TMP=
+RELAUNCH_OUT_FILE=
+RELAUNCH_PID=
+
+# shellcheck disable=SC2329 # Invoked by the EXIT trap below.
+cleanup() {
+  local status=$?
+  if [ -n "$RELAUNCH_PID" ]; then
+    kill "$RELAUNCH_PID" 2>/dev/null || true
+    wait "$RELAUNCH_PID" 2>/dev/null || true
+    RELAUNCH_PID=
+  fi
+  if [ -n "$RELAUNCH_OUT_FILE" ]; then
+    rm -f -- "$RELAUNCH_OUT_FILE" 2>/dev/null || true
+    RELAUNCH_OUT_FILE=
+  fi
+  if [ -n "$META_TMP" ]; then
+    rm -f -- "$META_TMP" 2>/dev/null || true
+    META_TMP=
+  fi
+  if [ "$META_LOCK_HELD" = 1 ]; then
+    META_LOCK_HELD=0
+    fm_lock_release "$META_LOCK" || true
+  fi
+  if [ -n "$SM_LIVENESS_LOCK" ]; then
+    fm_lock_release "$SM_LIVENESS_LOCK" || true
+    SM_LIVENESS_LOCK=
+  fi
+  exit "$status"
+}
+
 [ "$#" -eq 4 ] || usage
 ID=$1
 HARNESS=$2
@@ -46,12 +85,35 @@ REMOTE_HOST=$(fm_meta_get "$META" remote_host)
 [ -n "$REMOTE_HOST" ] \
   || die "task $ID is not a remotely placed secondmate; use bin/fm-control.sh $ID relaunch instead"
 
-RELAUNCH_OUT=$("$SCRIPT_DIR/fm-on.sh" "$ID" fm-remote-secondmate-control.sh \
-  relaunch "$ID" "$HARNESS" "$MODEL" "$EFFORT" </dev/null 2>&1) || {
-  rc=$?
+trap cleanup EXIT
+trap 'exit 129' HUP
+trap 'exit 130' INT
+trap 'exit 143' TERM
+
+# Between stopping the old agent and confirming the new one on the remote host,
+# this mate's endpoint reads dead on purpose, which is exactly what the
+# watcher's liveness tick and the session-start sweep relaunch on. Hold the
+# per-mate lock they serialize on until this home's route metadata is
+# republished, so they skip this mate instead of racing a second spawn.
+fm_lock_try_acquire "$STATE/.secondmate-liveness-$ID.lock" \
+  || die "a secondmate liveness check is in progress for $ID; nothing was changed - retry the relaunch"
+SM_LIVENESS_LOCK="$STATE/.secondmate-liveness-$ID.lock"
+
+RELAUNCH_OUT_FILE=$(mktemp "$STATE/.fm-remote-relaunch-out.XXXXXX") \
+  || die "cannot stage relaunch output"
+"$SCRIPT_DIR/fm-on.sh" "$ID" fm-remote-secondmate-control.sh \
+  relaunch "$ID" "$HARNESS" "$MODEL" "$EFFORT" </dev/null >"$RELAUNCH_OUT_FILE" 2>&1 &
+RELAUNCH_PID=$!
+rc=0
+wait "$RELAUNCH_PID" || rc=$?
+RELAUNCH_PID=
+RELAUNCH_OUT=$(cat "$RELAUNCH_OUT_FILE")
+rm -f -- "$RELAUNCH_OUT_FILE"
+RELAUNCH_OUT_FILE=
+if [ "$rc" -ne 0 ]; then
   printf '%s\n' "$RELAUNCH_OUT" >&2
   exit "$rc"
-}
+fi
 printf '%s\n' "$RELAUNCH_OUT"
 
 # The confirmed identity comes from the route block the host prints after a
@@ -69,10 +131,9 @@ NEW_EFFORT=$(printf '%s\n' "$RELAUNCH_OUT" | sed -n 's/^effort=//p' | tail -1)
 
 META_LOCK=$(fm_meta_lock_path "$META") || die "metadata lock path is invalid for $ID"
 fm_lock_acquire_wait "$META_LOCK"
-META_TMP=$(mktemp "$STATE/.fm-remote-relaunch-meta.XXXXXX") || {
-  fm_lock_release "$META_LOCK"
-  die "cannot stage the updated record"
-}
+META_LOCK_HELD=1
+META_TMP=$(mktemp "$STATE/.fm-remote-relaunch-meta.XXXXXX") \
+  || die "cannot stage the updated record"
 {
   printf 'harness=%s\n' "$NEW_HARNESS"
   printf 'model=%s\n' "$NEW_MODEL"
@@ -93,4 +154,6 @@ while IFS= read -r line || [ -n "$line" ]; do
 done < "$META"
 chmod 0600 "$META_TMP"
 mv -f -- "$META_TMP" "$META"
+META_TMP=
 fm_lock_release "$META_LOCK"
+META_LOCK_HELD=0
