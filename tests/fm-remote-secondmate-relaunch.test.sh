@@ -243,7 +243,8 @@ FM_HOME="$HOME_DIR" STATE="$HOME_DIR/state" bash -c '
   fm_lock_acquire_wait "$2" || exit 1
   trap "fm_lock_release \"\$2\" || true; exit 0" TERM INT
   : > "$3"
-  while [ ! -f "$4" ]; do sleep 0.02; done
+  while [ ! -f "$4" ] && kill -0 "$FM_TEST_SUITE_PID" 2>/dev/null \
+    && [ "$SECONDS" -lt "$FM_TEST_STUB_MAX_BLOCK_SECONDS" ]; do sleep 0.02; done
   fm_lock_release "$2"
 ' _ "$ROOT/bin/fm-wake-lib.sh" "$LIVENESS_LOCK" "$HOLDER_READY" "$HOLDER_RELEASE" &
 holder_pid=$!

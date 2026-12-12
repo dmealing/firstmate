@@ -48,6 +48,7 @@ RELAUNCH_PID=
 # shellcheck disable=SC2329 # Invoked by the EXIT trap below.
 cleanup() {
   local status=$?
+  trap '' HUP INT TERM
   if [ -n "$RELAUNCH_PID" ]; then
     kill "$RELAUNCH_PID" 2>/dev/null || true
     wait "$RELAUNCH_PID" 2>/dev/null || true
