@@ -273,6 +273,12 @@ elif request["operation"] == "result.silent":
         write_exclusive(block_marker, f"{os.getpid()}\n")
         while not os.path.exists(block_release): time.sleep(.01)
         raw(success({"value":True}))
+    elif content.startswith("external evidence: silent-flaky|"):
+        failed_marker = content.rstrip("\n").split("|", 1)[1]
+        if not os.path.exists(failed_marker):
+            write_exclusive(failed_marker, "failed\n")
+            sys.exit(7)
+        raw(success({"value":True}))
     else: raw(success({"value":content == "external evidence: silent-result\n"}))
 else: sys.exit(6)
 PY
@@ -2420,6 +2426,15 @@ for orphan_recovery in attached live; do
     || fail "could not retire the recovered $orphan_source fixture"
 done
 pass "attached start and live-owner recovery renew cleanup failure wakes with delivered failure headlines"
+
+silent_flaky_marker="$TMP_ROOT/silent-flaky.failed"
+FM_HOME="$H_ORPHAN_READY" "$PROCEVENT" register-extension ext-invocation-cleanup orphan-flaky \
+  --config-ref "silent-flaky|$silent_flaky_marker" >/dev/null
+FM_HOME="$H_ORPHAN_READY" "$PROCEVENT" start orphan-flaky >/dev/null \
+  || fail "a source whose first silent verdict failed did not finish"
+assert_present "$silent_flaky_marker" "the first silent verdict did not fail"
+assert_present "$H_ORPHAN_READY/state/procevent-inbox/orphan-flaky.1.handled" \
+  "a runner did not retry its own result's failed silent verdict"
 fi
 
 # --- independent remote envelope, lifecycle, and retirement paths -----------

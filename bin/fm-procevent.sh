@@ -339,7 +339,7 @@ extension_result_command() {  # <adapter> <operation> <result-file>
   [ -x "$EXTENSION_HOST" ] && [ ! -L "$EXTENSION_HOST" ] || return 1
   # A runner's capture reservations admit only the result it just captured. It
   # also re-evaluates other pending results, which use the ordinary call.
-  if [ "${result##*/}" = "${FM_PROCEVENT_CAPTURE_RESERVATION_RESULT:-}" ]; then
+  if [ "$result" = "${FM_PROCEVENT_CAPTURE_RESERVATION_RESULT:-}" ]; then
     case "$operation" in
       result.terminal) reservation=${FM_PROCEVENT_CAPTURE_RESERVATION_TERMINAL:-} ;;
       result.silent) reservation=${FM_PROCEVENT_CAPTURE_RESERVATION_SILENT:-} ;;
@@ -1322,7 +1322,7 @@ EOF
     if [ "$capture_state" = captured ]; then
       FM_PROCEVENT_CAPTURE_RESERVATION_TERMINAL=$reservation_terminal
       FM_PROCEVENT_CAPTURE_RESERVATION_SILENT=$reservation_silent
-      FM_PROCEVENT_CAPTURE_RESERVATION_RESULT=${durable##*/}
+      FM_PROCEVENT_CAPTURE_RESERVATION_RESULT=./$durable
     fi
   else
     [ ! -e "$out" ] && [ ! -L "$out" ] || {
