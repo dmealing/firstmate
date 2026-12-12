@@ -180,6 +180,9 @@ Read live from `tea api ... /repos/{owner}/{repo}/pulls/{n}` (`state`, `mergeabl
 An unreadable compare refuses the merge as a stale base.
 The combined-status endpoint computes its `state` from one page of the latest status per context, so every page is read until an empty one and the head is green only when each non-empty page reads `success`.
 A positive `draft` reading refuses; an instance too old to report the field still refuses a work-in-progress merge server side.
+A `mergeable` value other than `true` refuses, except that when it is the only failing condition the merge re-reads every live condition for up to five reads in total, about 3 seconds apart, before refusing.
+Gitea recomputes `mergeable` in the background after a status change or a rejected merge ([go-gitea/gitea#25849](https://github.com/go-gitea/gitea/issues/25849)), so one read can be transiently `false` on a mergeable pull request.
+A head that changes between reads, or a `mergeable` that is still not `true` at the bound, refuses.
 `tea api` passes a query string through unchanged, because it builds the request URL by plain concatenation onto the login's `/api/v1` base.
 An already-merged pull request is correctly refused for a second merge attempt:
 

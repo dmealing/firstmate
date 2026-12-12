@@ -161,7 +161,11 @@
 # true, and the combined commit status at the exact current head, read across
 # every status page, is success (an unconfigured status, reported as "none",
 # refuses rather than being treated as nothing to check, the same reading
-# GitLab's null head_pipeline gets above). Every
+# GitLab's null head_pipeline gets above). When mergeable is not true and is
+# the only failing condition, the caller re-reads and re-checks every live
+# condition after a short bounded wait instead of refusing a transient
+# recomputation value, refusing if the head changes between reads or if
+# mergeable still does not become true. Every
 # failing condition is reported, not just the first. An attended
 # --allow-no-pipeline, for a repository that runs no CI at all, waives only the
 # status condition and only when the first status page reports total_count 0,
@@ -816,6 +820,19 @@ note_expected_head() {
   fi
 }
 
+FM_PR_MERGEABLE_RETRY_ATTEMPTS=5
+FM_PR_MERGEABLE_RETRY_DEFAULT_DELAY=3
+
+# Clamp an optional mergeable-recheck delay to 0-10 seconds so the bounded wait
+# stays short under the merge control lock.
+mergeable_retry_delay_seconds() {
+  local raw=${1:-$FM_PR_MERGEABLE_RETRY_DEFAULT_DELAY}
+  case "$raw" in
+    [0-9] | 10) printf '%s' "$raw" ;;
+    *) printf '%s' "$FM_PR_MERGEABLE_RETRY_DEFAULT_DELAY" ;;
+  esac
+}
+
 gitlab_verify_mergeable() {
   local json fields line pipeline_waived
   local total=0 named=0 refusals=''
@@ -948,165 +965,197 @@ FIELDS
 # it. tea's single-PR view ignores field selection entirely (verified against
 # a real instance), so the raw API is read directly through "tea api" instead
 # of any tea subcommand, exactly like glab's JSON view above but through
-# Forgejo/Gitea's REST API. Sets FM_PR_MERGE_HEAD to the verified head on
-# success and returns non-zero after reporting every condition that failed.
+# Forgejo/Gitea's REST API. When mergeable is not true and is the only refusal,
+# re-reads and re-checks every live condition on the same bounded attempts and
+# delay the GitHub UNKNOWN path uses (refusing if the head moves between reads)
+# because Gitea/Forgejo recompute mergeability asynchronously. Sets
+# FM_PR_MERGE_HEAD to the verified head on success and returns non-zero after
+# reporting every condition that failed.
 #
 # Forgejo has no merge-queue or scheduled-merge concept to detect, so unlike
 # GitHub and GitLab this never sets an async/queued signal: every accepted
 # Forgejo merge here is immediate. Shares FM_PR_MERGE_HEAD, declared above.
 forgejo_verify_mergeable() {
   local pr_json status_json fields line
-  local total=0 named=0 refusals=''
-  local state='' mergeable='' draft='' live_head='' ci_state='' page_state='' page_count='' page=1
-  local base_ref='' compare_json='' behind='unreadable'
-  local page_empty='' no_statuses=false status_waived=false
+  local total named refusals mergeable_refusal
+  local state mergeable draft live_head ci_state page_state page_count page
+  local base_ref compare_json behind
+  local page_empty no_statuses status_waived
+  local initial_head='' attempt=1 retry_delay
+  retry_delay=$(mergeable_retry_delay_seconds "${FM_PR_FORGEJO_MERGEABLE_RETRY_DELAY:-}")
 
-  if ! pr_json=$(tea api --login "$FORGEJO_LOGIN" --repo "$PR_OWNER/$PR_REPO" \
-      "/repos/{owner}/{repo}/pulls/$PR_NUMBER" 2>/dev/null) || [ -z "$pr_json" ]; then
-    echo "error: could not read the Forgejo pull request state before merging" >&2
-    return 1
-  fi
-  if ! fields=$(printf '%s' "$pr_json" | jq -r '
-      if type == "object" then
-        "state=" + ((.state // "") | tostring),
-        "mergeable=" + (.mergeable | tostring),
-        "draft=" + (.draft | tostring),
-        "head=" + ((.head.sha // "") | tostring),
-        "base_ref=" + ((.base.ref // "") | tostring)
-      else
-        error("pull request payload is not an object")
-      end' 2>/dev/null); then
-    echo "error: could not read the Forgejo pull request state before merging" >&2
-    return 1
-  fi
-  while IFS= read -r line; do
-    total=$((total + 1))
-    case "$line" in
-      state=*) state=${line#state=} ;;
-      mergeable=*) mergeable=${line#mergeable=} ;;
-      draft=*) draft=${line#draft=} ;;
-      head=*) live_head=${line#head=} ;;
-      base_ref=*) base_ref=${line#base_ref=} ;;
-      *) continue ;;
-    esac
-    named=$((named + 1))
-  done <<FIELDS
-$fields
-FIELDS
-  if [ "$named" -ne 5 ] || [ "$total" -ne 5 ]; then
-    echo "error: could not read the Forgejo pull request state before merging" >&2
-    return 1
-  fi
-
-  if ! fm_pr_head_valid "$live_head"; then
-    echo "error: could not read the Forgejo pull request head commit before merging" >&2
-    return 1
-  fi
-  if [ -n "$RECORDED_HEAD" ] && [ "$RECORDED_HEAD" != "$live_head" ]; then
-    printf 'notice: recorded head %s disagrees with the live head %s; verifying the live head\n' \
-      "$RECORDED_HEAD" "$live_head" >&2
-  fi
-
-  # An absent combined status (no statuses on any page, as a repo with no
-  # configured Actions reports) is a real "none" here rather than nothing to
-  # check, the same reading GitLab's null head_pipeline gets above. The
-  # endpoint computes its combined state from one page of the latest status
-  # per context, so every page is read until an empty one and the head is
-  # green only when each non-empty page is; the first page that is not
-  # success, or that cannot be read, decides the refusal.
-  ci_state=none
   while :; do
-    if ! status_json=$(tea api --login "$FORGEJO_LOGIN" --repo "$PR_OWNER/$PR_REPO" \
-        "/repos/{owner}/{repo}/commits/$live_head/status?limit=50&page=$page" 2>/dev/null) \
-      || ! fields=$(printf '%s' "$status_json" | jq -r '
-          if type == "object" and ((.statuses // []) | type) == "array" then
-            "count=" + ((.statuses // []) | length | tostring),
-            "state=" + ((.state // "") | tostring),
-            "empty=" + (has("statuses") and ((.statuses // []) | length) == 0
-              and .total_count == 0 and (.state == "" or .state == "pending") | tostring)
-          else
-            error("status payload is not a combined status")
-          end' 2>/dev/null); then
-      ci_state=unreadable
-      break
+    total=0 named=0 refusals='' mergeable_refusal=''
+    state='' mergeable='' draft='' live_head='' ci_state='' page_state='' page_count='' page=1
+    base_ref='' compare_json='' behind='unreadable'
+    page_empty='' no_statuses=false status_waived=false
+
+    if ! pr_json=$(tea api --login "$FORGEJO_LOGIN" --repo "$PR_OWNER/$PR_REPO" \
+        "/repos/{owner}/{repo}/pulls/$PR_NUMBER" 2>/dev/null) || [ -z "$pr_json" ]; then
+      echo "error: could not read the Forgejo pull request state before merging" >&2
+      return 1
     fi
-    page_count='' page_state='' page_empty=''
+    if ! fields=$(printf '%s' "$pr_json" | jq -r '
+        if type == "object" then
+          "state=" + ((.state // "") | tostring),
+          "mergeable=" + (.mergeable | tostring),
+          "draft=" + (.draft | tostring),
+          "head=" + ((.head.sha // "") | tostring),
+          "base_ref=" + ((.base.ref // "") | tostring)
+        else
+          error("pull request payload is not an object")
+        end' 2>/dev/null); then
+      echo "error: could not read the Forgejo pull request state before merging" >&2
+      return 1
+    fi
     while IFS= read -r line; do
+      total=$((total + 1))
       case "$line" in
-        count=*) page_count=${line#count=} ;;
-        state=*) page_state=${line#state=} ;;
-        empty=*) page_empty=${line#empty=} ;;
+        state=*) state=${line#state=} ;;
+        mergeable=*) mergeable=${line#mergeable=} ;;
+        draft=*) draft=${line#draft=} ;;
+        head=*) live_head=${line#head=} ;;
+        base_ref=*) base_ref=${line#base_ref=} ;;
+        *) continue ;;
       esac
+      named=$((named + 1))
     done <<FIELDS
 $fields
 FIELDS
-    [ "$page" != 1 ] || [ "$page_empty" != true ] || no_statuses=true
-    [ "$page_count" != 0 ] || break
-    if [ "$page_state" != success ]; then
-      ci_state=${page_state:-unreadable}
-      break
+    if [ "$named" -ne 5 ] || [ "$total" -ne 5 ]; then
+      echo "error: could not read the Forgejo pull request state before merging" >&2
+      return 1
     fi
-    ci_state=success
-    page=$((page + 1))
-    # A server that ignores the page parameter would repeat a non-empty page
-    # forever, so an implausible page count is unreadable rather than green.
-    if [ "$page" -gt 100 ]; then
-      ci_state=unreadable
-      break
+
+    if ! fm_pr_head_valid "$live_head"; then
+      echo "error: could not read the Forgejo pull request head commit before merging" >&2
+      return 1
     fi
+    if [ -z "$initial_head" ]; then
+      initial_head=$live_head
+      if [ -n "$RECORDED_HEAD" ] && [ "$RECORDED_HEAD" != "$live_head" ]; then
+        printf 'notice: recorded head %s disagrees with the live head %s; verifying the live head\n' \
+          "$RECORDED_HEAD" "$live_head" >&2
+      fi
+    fi
+
+    # An absent combined status (no statuses on any page, as a repo with no
+    # configured Actions reports) is a real "none" here rather than nothing to
+    # check, the same reading GitLab's null head_pipeline gets above. The
+    # endpoint computes its combined state from one page of the latest status
+    # per context, so every page is read until an empty one and the head is
+    # green only when each non-empty page is; the first page that is not
+    # success, or that cannot be read, decides the refusal.
+    ci_state=none
+    while :; do
+      if ! status_json=$(tea api --login "$FORGEJO_LOGIN" --repo "$PR_OWNER/$PR_REPO" \
+          "/repos/{owner}/{repo}/commits/$live_head/status?limit=50&page=$page" 2>/dev/null) \
+        || ! fields=$(printf '%s' "$status_json" | jq -r '
+            if type == "object" and ((.statuses // []) | type) == "array" then
+              "count=" + ((.statuses // []) | length | tostring),
+              "state=" + ((.state // "") | tostring),
+              "empty=" + (has("statuses") and ((.statuses // []) | length) == 0
+                and .total_count == 0 and (.state == "" or .state == "pending") | tostring)
+            else
+              error("status payload is not a combined status")
+            end' 2>/dev/null); then
+        ci_state=unreadable
+        break
+      fi
+      page_count='' page_state='' page_empty=''
+      while IFS= read -r line; do
+        case "$line" in
+          count=*) page_count=${line#count=} ;;
+          state=*) page_state=${line#state=} ;;
+          empty=*) page_empty=${line#empty=} ;;
+        esac
+      done <<FIELDS
+$fields
+FIELDS
+      [ "$page" != 1 ] || [ "$page_empty" != true ] || no_statuses=true
+      [ "$page_count" != 0 ] || break
+      if [ "$page_state" != success ]; then
+        ci_state=${page_state:-unreadable}
+        break
+      fi
+      ci_state=success
+      page=$((page + 1))
+      # A server that ignores the page parameter would repeat a non-empty page
+      # forever, so an implausible page count is unreadable rather than green.
+      if [ "$page" -gt 100 ]; then
+        ci_state=unreadable
+        break
+      fi
+    done
+
+    [ "$state" = open ] \
+      || refusals="$refusals  - state is \"${state:-unreadable}\", not open
+"
+    if [ "$mergeable" != true ]; then
+      mergeable_refusal="  - mergeable is \"${mergeable:-unreadable}\", not true
+"
+    fi
+    # Only a positive draft reading refuses: an instance too old to report the
+    # field still refuses a work-in-progress merge server side.
+    [ "$draft" != true ] \
+      || refusals="$refusals  - the pull request is a draft
+"
+    # The waiver covers only a head the server positively reports as holding no
+    # status; a short or contradictory payload is not that report.
+    if [ "$ALLOW_NO_PIPELINE" = true ] && [ "$no_statuses" = true ]; then
+      status_waived=true
+    else
+      [ "$ci_state" = success ] \
+        || refusals="$refusals  - the combined commit status is \"$ci_state\", not success
+"
+    fi
+    # Commits on the base branch that the head lacks: the compare of head...base.
+    if [ -n "$base_ref" ] \
+      && compare_json=$(tea api --login "$FORGEJO_LOGIN" --repo "$PR_OWNER/$PR_REPO" \
+        "/repos/{owner}/{repo}/compare/$live_head...$base_ref" 2>/dev/null) \
+      && behind=$(printf '%s' "$compare_json" | jq -er \
+        'if (.total_commits | type) == "number" then .total_commits | tostring else error("no count") end' 2>/dev/null); then
+      :
+    else
+      behind=unreadable
+    fi
+    stale_base_refusal "$behind" "${base_ref:-the base branch}" "$live_head"
+
+    if [ "$live_head" != "$initial_head" ]; then
+      refusals="$refusals  - the live head changed from $initial_head to $live_head while re-reading mergeability
+"
+    fi
+
+    note_expected_head "$live_head"
+    if [ -n "$FM_PR_EXPECTED_HEAD_REFUSAL" ]; then
+      refusals="$refusals$FM_PR_EXPECTED_HEAD_REFUSAL
+"
+    fi
+
+    if [ -n "$mergeable_refusal" ]; then
+      if [ -z "$refusals" ] && [ "$attempt" -lt "$FM_PR_MERGEABLE_RETRY_ATTEMPTS" ]; then
+        [ "$retry_delay" -eq 0 ] || sleep "$retry_delay"
+        attempt=$((attempt + 1))
+        continue
+      fi
+      refusals="$refusals$mergeable_refusal"
+    fi
+
+    if [ -n "$refusals" ]; then
+      printf 'error: refusing to merge %s\n' "$URL" >&2
+      printf '%s' "$refusals" >&2
+      return 1
+    fi
+    if [ "$status_waived" = true ]; then
+      printf 'verified: %s is open and mergeable at head %s, with no commit status, waived by --allow-no-pipeline\n' \
+        "$URL" "$live_head" >&2
+    else
+      printf 'verified: %s is open and mergeable, with a successful combined status at head %s\n' \
+        "$URL" "$live_head" >&2
+    fi
+    FM_PR_MERGE_HEAD=$live_head
+    return 0
   done
-
-  [ "$state" = open ] \
-    || refusals="$refusals  - state is \"${state:-unreadable}\", not open
-"
-  [ "$mergeable" = true ] \
-    || refusals="$refusals  - mergeable is \"${mergeable:-unreadable}\", not true
-"
-  # Only a positive draft reading refuses: an instance too old to report the
-  # field still refuses a work-in-progress merge server side.
-  [ "$draft" != true ] \
-    || refusals="$refusals  - the pull request is a draft
-"
-  # The waiver covers only a head the server positively reports as holding no
-  # status; a short or contradictory payload is not that report.
-  if [ "$ALLOW_NO_PIPELINE" = true ] && [ "$no_statuses" = true ]; then
-    status_waived=true
-  else
-    [ "$ci_state" = success ] \
-      || refusals="$refusals  - the combined commit status is \"$ci_state\", not success
-"
-  fi
-  # Commits on the base branch that the head lacks: the compare of head...base.
-  if [ -n "$base_ref" ] \
-    && compare_json=$(tea api --login "$FORGEJO_LOGIN" --repo "$PR_OWNER/$PR_REPO" \
-      "/repos/{owner}/{repo}/compare/$live_head...$base_ref" 2>/dev/null) \
-    && behind=$(printf '%s' "$compare_json" | jq -er \
-      'if (.total_commits | type) == "number" then .total_commits | tostring else error("no count") end' 2>/dev/null); then
-    :
-  else
-    behind=unreadable
-  fi
-  stale_base_refusal "$behind" "${base_ref:-the base branch}" "$live_head"
-
-  note_expected_head "$live_head"
-  if [ -n "$FM_PR_EXPECTED_HEAD_REFUSAL" ]; then
-    refusals="$refusals$FM_PR_EXPECTED_HEAD_REFUSAL
-"
-  fi
-
-  if [ -n "$refusals" ]; then
-    printf 'error: refusing to merge %s\n' "$URL" >&2
-    printf '%s' "$refusals" >&2
-    return 1
-  fi
-  if [ "$status_waived" = true ]; then
-    printf 'verified: %s is open and mergeable at head %s, with no commit status, waived by --allow-no-pipeline\n' \
-      "$URL" "$live_head" >&2
-  else
-    printf 'verified: %s is open and mergeable, with a successful combined status at head %s\n' \
-      "$URL" "$live_head" >&2
-  fi
-  FM_PR_MERGE_HEAD=$live_head
 }
 
 # The caller's own extra arguments may only name a merge method, in the same
@@ -1906,11 +1955,7 @@ case "$PROVIDER" in
     # re-reading and re-checking every live condition on each attempt, rather
     # than refusing a pull request that is simply still being computed. The
     # delay is capped at 0-10 seconds so the wait stays short under the lock.
-    mergeable_retry_delay=${FM_PR_GITHUB_MERGEABLE_RETRY_DELAY:-3}
-    case "$mergeable_retry_delay" in
-      [0-9] | 10) ;;
-      *) mergeable_retry_delay=3 ;;
-    esac
+    mergeable_retry_delay=$(mergeable_retry_delay_seconds "${FM_PR_GITHUB_MERGEABLE_RETRY_DELAY:-}")
     mergeable_attempt=1
     while :; do
       mergeable_status=0
@@ -1918,7 +1963,7 @@ case "$PROVIDER" in
       if [ "$mergeable_status" -eq 0 ]; then
         break
       fi
-      if [ "$mergeable_status" -ne 3 ] || [ "$mergeable_attempt" -ge 5 ]; then
+      if [ "$mergeable_status" -ne 3 ] || [ "$mergeable_attempt" -ge "$FM_PR_MERGEABLE_RETRY_ATTEMPTS" ]; then
         break
       fi
       sleep "$mergeable_retry_delay"

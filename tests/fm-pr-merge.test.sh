@@ -619,6 +619,19 @@ case "$endpoint" in
     fi
     if [ -e "$log_dir/tea-merged" ]; then
       cat "$log_dir/pr-post.json"
+    elif [ -f "$log_dir/tea-pr-sequence" ]; then
+      call_n=$(( $(cat "$log_dir/tea-pr-calls" 2>/dev/null || echo 0) + 1 ))
+      printf '%s\n' "$call_n" > "$log_dir/tea-pr-calls"
+      seq_line=$(sed -n "${call_n}p" "$log_dir/tea-pr-sequence")
+      [ -n "$seq_line" ] || seq_line=$(tail -n1 "$log_dir/tea-pr-sequence")
+      read -r seq_m seq_h <<< "$seq_line"
+      jq -c --argjson m "$seq_m" --arg h "${seq_h:-}" \
+        '.mergeable = $m | if $h != "" then .head.sha = $h else . end' \
+        "$log_dir/pr.json"
+      if [ -f "$log_dir/tea-head-after-view" ]; then
+        cp "$log_dir/tea-head-after-view" "$log_dir/tea-expected-head"
+        rm -f "$log_dir/tea-head-after-view"
+      fi
     else
       cat "$log_dir/pr.json"
       if [ -f "$log_dir/tea-head-after-view" ]; then
@@ -2491,7 +2504,8 @@ test_forgejo_each_condition_refuses_independently() {
     case_dir=$(make_forgejo_case "forgejo-refuse-$name" "${spec%%|*}")
 
     set +e
-    run_pr_merge "$case_dir" task-x1 "$FJ_URL" \
+    FM_PR_FORGEJO_MERGEABLE_RETRY_DELAY=0 \
+      run_pr_merge "$case_dir" task-x1 "$FJ_URL" \
       > "$case_dir/stdout" 2> "$case_dir/stderr"
     rc=$?
     set -e
@@ -2752,6 +2766,223 @@ test_forgejo_merge_method_and_extra_args() {
     || fail "forgejo-unsupported-arg: a merge was attempted despite the unsupported argument"
 
   pass "fm-pr-merge maps --squash/--rebase to Forgejo's Do field, defaults to the repository's default merge style, and refuses any other extra argument"
+}
+
+# Gitea/Forgejo recompute mergeability asynchronously after a status change or
+# rejected merge, so mergeable can transiently read false when every other
+# pre-merge condition holds. A short bounded re-read resolves it and merges.
+test_forgejo_mergeable_transient_false_retries_and_merges() {
+  local case_dir rc merge_line
+  case_dir=$(make_forgejo_case forgejo-mergeable-transient-false)
+  printf '%s\n' false true > "$case_dir/tea-pr-sequence"
+
+  set +e
+  FM_PR_FORGEJO_MERGEABLE_RETRY_DELAY=0 \
+    run_pr_merge "$case_dir" task-x1 "$FJ_URL" \
+    > "$case_dir/stdout" 2> "$case_dir/stderr"
+  rc=$?
+  set -e
+
+  expect_code 0 "$rc" "forgejo-mergeable-transient-false: a transient mergeable=false should merge once it resolves to true: $(cat "$case_dir/stderr")"
+  [ "$(cat "$case_dir/tea-pr-calls" 2>/dev/null || echo 0)" -eq 2 ] \
+    || fail "forgejo-mergeable-transient-false: expected 2 pre-merge PR reads, got $(cat "$case_dir/tea-pr-calls" 2>/dev/null || echo 0)"
+  [ "$(grep -c '/pulls/9$' "$case_dir/tea.log")" -eq 3 ] \
+    || fail "forgejo-mergeable-transient-false: expected 3 total PR reads (2 pre-merge + 1 confirm), got $(grep -c '/pulls/9$' "$case_dir/tea.log")"
+  merge_line=$(tea_merge_line "$case_dir/tea.log")
+  case "$merge_line" in
+    *"-X POST /repos/{owner}/{repo}/pulls/9/merge -f Do=merge -f head_commit_id=$FJ_HEAD"*) : ;;
+    *) fail "forgejo-mergeable-transient-false: unexpected merge invocation: '$merge_line'" ;;
+  esac
+  assert_grep "pr=$FJ_URL" "$case_dir/state/task-x1.meta" \
+    "forgejo-mergeable-transient-false: pr= was not recorded"
+  pass "fm-pr-merge retries a transient Forgejo mergeable=false read and merges once it becomes true"
+}
+
+# Persistent mergeable=false still refuses with the exact same refusal message
+# after the 5-attempt bound is spent, never attempting a merge.
+test_forgejo_mergeable_persistent_false_refuses_after_bound() {
+  local case_dir rc
+  case_dir=$(make_forgejo_case forgejo-mergeable-persistent-false mergeable=false)
+
+  set +e
+  FM_PR_FORGEJO_MERGEABLE_RETRY_DELAY=0 \
+    run_pr_merge "$case_dir" task-x1 "$FJ_URL" \
+    > "$case_dir/stdout" 2> "$case_dir/stderr"
+  rc=$?
+  set -e
+
+  expect_code 1 "$rc" "forgejo-mergeable-persistent-false: persistent mergeable=false must still refuse"
+  [ "$(grep -c '/pulls/9$' "$case_dir/tea.log")" -eq 5 ] \
+    || fail "forgejo-mergeable-persistent-false: expected 5 bounded PR reads, got $(grep -c '/pulls/9$' "$case_dir/tea.log")"
+  assert_grep "error: refusing to merge $FJ_URL" "$case_dir/stderr" \
+    "forgejo-mergeable-persistent-false: refusal did not name the pull request"
+  assert_grep 'mergeable is "false", not true' "$case_dir/stderr" \
+    "forgejo-mergeable-persistent-false: refusal did not preserve the mergeable message"
+  [ -z "$(tea_merge_line "$case_dir/tea.log")" ] \
+    || fail "forgejo-mergeable-persistent-false: a merge was attempted despite persistent mergeable=false"
+  pass "fm-pr-merge still refuses a persistent Forgejo mergeable=false with the same message after the bound"
+}
+
+# Any other refusal alongside mergeable=false must refuse at once with a single
+# PR read and no sleep, even when the retry delay is non-zero.
+test_forgejo_other_refusals_do_not_wait_for_mergeable() {
+  local case_dir rc name needle start_s elapsed
+  for name in closed draft red-checks missing-checks changed-head stale-base; do
+    set --
+    case "$name" in
+      closed)
+        case_dir=$(make_forgejo_case "forgejo-nowait-$name" state=closed mergeable=false)
+        needle='state is "closed", not open'
+        ;;
+      draft)
+        case_dir=$(make_forgejo_case "forgejo-nowait-$name" draft=true mergeable=false)
+        needle='the pull request is a draft'
+        ;;
+      red-checks)
+        case_dir=$(make_forgejo_case "forgejo-nowait-$name" mergeable=false)
+        write_forgejo_status_json "$case_dir/tea-status.json" state=failure
+        needle='the combined commit status is "failure", not success'
+        ;;
+      missing-checks)
+        case_dir=$(make_forgejo_case "forgejo-nowait-$name" mergeable=false)
+        write_forgejo_status_json "$case_dir/tea-status.json" total_count=0
+        needle='the combined commit status is "none", not success'
+        ;;
+      changed-head)
+        case_dir=$(make_forgejo_case "forgejo-nowait-$name" mergeable=false)
+        set -- --expected-head "$FJ_STALE_HEAD"
+        needle="the live head is \"$FJ_HEAD\", not the expected head $FJ_STALE_HEAD"
+        ;;
+      stale-base)
+        case_dir=$(make_forgejo_case "forgejo-nowait-$name" mergeable=false)
+        printf '{"total_commits":2,"commits":[]}\n' > "$case_dir/tea-compare.json"
+        needle="head $FJ_HEAD is 2 commit(s) behind base branch main"
+        ;;
+    esac
+
+    start_s=$SECONDS
+    set +e
+    FM_PR_FORGEJO_MERGEABLE_RETRY_DELAY=10 \
+      run_pr_merge "$case_dir" task-x1 "$FJ_URL" "$@" \
+      > "$case_dir/stdout" 2> "$case_dir/stderr"
+    rc=$?
+    set -e
+    elapsed=$((SECONDS - start_s))
+
+    expect_code 1 "$rc" "forgejo-nowait-$name: fm-pr-merge should refuse"
+    [ "$(grep -c '/pulls/9$' "$case_dir/tea.log")" -eq 1 ] \
+      || fail "forgejo-nowait-$name: expected 1 PR read with no retry, got $(grep -c '/pulls/9$' "$case_dir/tea.log")"
+    [ "$elapsed" -lt 5 ] \
+      || fail "forgejo-nowait-$name: waited ${elapsed}s instead of refusing at once"
+    assert_grep "$needle" "$case_dir/stderr" \
+      "forgejo-nowait-$name: refusal did not name the other failing condition"
+    assert_grep 'mergeable is "false", not true' "$case_dir/stderr" \
+      "forgejo-nowait-$name: refusal dropped the mergeable condition"
+    [ -z "$(tea_merge_line "$case_dir/tea.log")" ] \
+      || fail "forgejo-nowait-$name: a merge was attempted despite the refusal"
+  done
+  pass "fm-pr-merge refuses Forgejo PRs immediately without waiting when any condition other than mergeable fails"
+}
+
+# A head commit that changes while re-reading mergeable must refuse on that
+# read rather than merging or continuing to retry against the new head.
+test_forgejo_mergeable_retry_refuses_when_head_changes_between_reads() {
+  local case_dir rc
+
+  case_dir=$(make_forgejo_case forgejo-head-changes-becomes-true)
+  printf '%s\n' "false $FJ_HEAD" "true $FJ_STALE_HEAD" > "$case_dir/tea-pr-sequence"
+  set +e
+  FM_PR_FORGEJO_MERGEABLE_RETRY_DELAY=0 \
+    run_pr_merge "$case_dir" task-x1 "$FJ_URL" \
+    > "$case_dir/stdout" 2> "$case_dir/stderr"
+  rc=$?
+  set -e
+  expect_code 1 "$rc" "forgejo-head-changes-becomes-true: a head change between reads must refuse"
+  [ "$(grep -c '/pulls/9$' "$case_dir/tea.log")" -eq 2 ] \
+    || fail "forgejo-head-changes-becomes-true: expected 2 PR reads, got $(grep -c '/pulls/9$' "$case_dir/tea.log")"
+  assert_grep "the live head changed from $FJ_HEAD to $FJ_STALE_HEAD" "$case_dir/stderr" \
+    "forgejo-head-changes-becomes-true: refusal did not report the changed head"
+  [ -z "$(tea_merge_line "$case_dir/tea.log")" ] \
+    || fail "forgejo-head-changes-becomes-true: a merge was attempted after the head changed"
+
+  case_dir=$(make_forgejo_case forgejo-head-changes-stays-false)
+  printf '%s\n' "false $FJ_HEAD" "false $FJ_STALE_HEAD" > "$case_dir/tea-pr-sequence"
+  set +e
+  FM_PR_FORGEJO_MERGEABLE_RETRY_DELAY=0 \
+    run_pr_merge "$case_dir" task-x1 "$FJ_URL" \
+    > "$case_dir/stdout" 2> "$case_dir/stderr"
+  rc=$?
+  set -e
+  expect_code 1 "$rc" "forgejo-head-changes-stays-false: a head change with mergeable=false must stop retrying and refuse"
+  [ "$(grep -c '/pulls/9$' "$case_dir/tea.log")" -eq 2 ] \
+    || fail "forgejo-head-changes-stays-false: expected exactly 2 PR reads, got $(grep -c '/pulls/9$' "$case_dir/tea.log")"
+  assert_grep "the live head changed from $FJ_HEAD to $FJ_STALE_HEAD" "$case_dir/stderr" \
+    "forgejo-head-changes-stays-false: refusal did not report the changed head"
+  assert_grep 'mergeable is "false", not true' "$case_dir/stderr" \
+    "forgejo-head-changes-stays-false: refusal dropped mergeable=false"
+  [ -z "$(tea_merge_line "$case_dir/tea.log")" ] \
+    || fail "forgejo-head-changes-stays-false: a merge was attempted after the head changed"
+
+  case_dir=$(make_forgejo_case forgejo-head-changes-with-expected-head)
+  printf '%s\n' "false $FJ_HEAD" "true $FJ_STALE_HEAD" > "$case_dir/tea-pr-sequence"
+  set +e
+  FM_PR_FORGEJO_MERGEABLE_RETRY_DELAY=0 \
+    run_pr_merge "$case_dir" task-x1 "$FJ_URL" --expected-head "$FJ_HEAD" \
+    > "$case_dir/stdout" 2> "$case_dir/stderr"
+  rc=$?
+  set -e
+  expect_code 1 "$rc" "forgejo-head-changes-with-expected-head: a head change under --expected-head must refuse"
+  [ "$(grep -c '/pulls/9$' "$case_dir/tea.log")" -eq 2 ] \
+    || fail "forgejo-head-changes-with-expected-head: expected 2 PR reads, got $(grep -c '/pulls/9$' "$case_dir/tea.log")"
+  assert_grep "the live head is \"$FJ_STALE_HEAD\", not the expected head $FJ_HEAD" "$case_dir/stderr" \
+    "forgejo-head-changes-with-expected-head: refusal did not report the expected-head mismatch"
+  [ -z "$(tea_merge_line "$case_dir/tea.log")" ] \
+    || fail "forgejo-head-changes-with-expected-head: a merge was attempted after the head changed"
+
+  pass "fm-pr-merge refuses a Forgejo merge when the head changes while re-reading mergeable"
+}
+
+# GitHub and GitLab pre-merge verification keeps its existing behavior under
+# the shared retry helper: GitHub still retries only UNKNOWN and refuses
+# CONFLICTING at once, and GitLab still refuses a non-mergeable MR on one read.
+test_forgejo_mergeable_retry_leaves_github_and_gitlab_unchanged() {
+  local case_dir rc head
+  head=4747474747474747474747474747474747474747
+
+  case_dir=$(make_case forgejo-retry-github-unchanged)
+  mkdir -p "$case_dir/wt"
+  add_gh_mocks "$case_dir" "$head"
+  printf '%s\n' UNKNOWN MERGEABLE > "$case_dir/mergeable-sequence"
+  : > "$case_dir/gh-axi.log"
+  : > "$case_dir/gh.log"
+  set +e
+  FM_TEST_GH_MERGEABLE_SEQUENCE="$case_dir/mergeable-sequence" \
+  FM_PR_GITHUB_MERGEABLE_RETRY_DELAY=0 \
+  FM_PR_FORGEJO_MERGEABLE_RETRY_DELAY=10 \
+    run_pr_merge "$case_dir" task-x1 https://github.com/example/repo/pull/88 \
+    > "$case_dir/stdout" 2> "$case_dir/stderr"
+  rc=$?
+  set -e
+  expect_code 0 "$rc" "forgejo-retry-github-unchanged: GitHub UNKNOWN retry should still succeed using its own delay"
+  [ "$(grep -c '^pr view .*statusCheckRollup' "$case_dir/gh.log")" -eq 2 ] \
+    || fail "forgejo-retry-github-unchanged: expected 2 GitHub reads, got $(grep -c '^pr view .*statusCheckRollup' "$case_dir/gh.log")"
+
+  case_dir=$(make_gitlab_case forgejo-retry-gitlab-unchanged detail=checking)
+  set +e
+  FM_PR_FORGEJO_MERGEABLE_RETRY_DELAY=0 \
+    run_pr_merge "$case_dir" task-x1 "$MR_URL" \
+    > "$case_dir/stdout" 2> "$case_dir/stderr"
+  rc=$?
+  set -e
+  expect_code 1 "$rc" "forgejo-retry-gitlab-unchanged: GitLab non-mergeable status must still refuse"
+  [ "$(grep -c ' mr view ' "$case_dir/glab.log")" -eq 1 ] \
+    || fail "forgejo-retry-gitlab-unchanged: GitLab should still perform 1 view read, got $(grep -c ' mr view ' "$case_dir/glab.log")"
+  assert_grep 'detailed_merge_status is "checking", not mergeable' "$case_dir/stderr" \
+    "forgejo-retry-gitlab-unchanged: GitLab refusal message changed"
+  [ -z "$(glab_merge_line "$case_dir/glab.log")" ] \
+    || fail "forgejo-retry-gitlab-unchanged: GitLab attempted a merge despite non-mergeable status"
+
+  pass "fm-pr-merge leaves GitHub and GitLab mergeability behavior unchanged"
 }
 
 test_gitlab_head_override_args_refuse_before_recording() {
@@ -3684,6 +3915,11 @@ test_forgejo_missing_tool_refuses_before_recording
 test_forgejo_rejected_merge_is_never_trusted_by_exit_status
 test_forgejo_transient_confirm_read_failure_still_persists_authority
 test_forgejo_merge_method_and_extra_args
+test_forgejo_mergeable_transient_false_retries_and_merges
+test_forgejo_mergeable_persistent_false_refuses_after_bound
+test_forgejo_other_refusals_do_not_wait_for_mergeable
+test_forgejo_mergeable_retry_refuses_when_head_changes_between_reads
+test_forgejo_mergeable_retry_leaves_github_and_gitlab_unchanged
 
 # The merge gate asks whether the task is still held for the captain. A home
 # that carries no backlog records no captain calls at all, so nothing can be
