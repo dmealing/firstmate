@@ -1554,7 +1554,7 @@ test_concurrent_runs_are_ordered_longest_first() {
   # a real concurrent run over scripts whose hints differ by a wide margin.
   set +e
   "$RUNNER" --jobs 2 \
-    tests/fm-session-lock-ancestry.test.sh tests/fm-task-inbox.test.sh \
+    tests/fm-ask-user-authority.test.sh tests/fm-task-inbox.test.sh \
     >"$tmp/out" 2>"$tmp/err"
   set -e
   first=$(grep -m1 '^FM_TEST_BEGIN' "$tmp/out" | awk '{print $3}')

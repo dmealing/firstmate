@@ -5,6 +5,8 @@ unset FM_SSH_BIN
 
 # shellcheck source=tests/lib.sh
 . "$(dirname "${BASH_SOURCE[0]}")/lib.sh"
+# shellcheck source=tests/remote-job-helpers.sh
+. "$(dirname "${BASH_SOURCE[0]}")/remote-job-helpers.sh"
 
 ROOT=$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)
 TMP_ROOT=$(fm_test_tmproot fm-on)
@@ -368,6 +370,7 @@ pass "the entrypoint composes a deduplicated discovered child PATH (kept $PRESEN
 
 WORKER_PID=$(cat "$TMP_ROOT/remote-jobs/worker.pid")
 kill -TERM "$WORKER_PID"
+await_term "$WORKER_PID" "$TMP_ROOT/remote-jobs/logs/dev.firstmate.remote-job.log"
 for _ in $(seq 1 100); do
   [ ! -f "$TMP_ROOT/remote-jobs/worker.pid" ] && break
   sleep 0.05

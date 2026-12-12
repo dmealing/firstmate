@@ -191,7 +191,7 @@ PER_SCRIPT_TIMEOUT_SECS=0
 # script is tests/fm-watch-triage.test.sh at about 900s under CI load (the
 # committed timings file records that loaded figure). 1500s keeps every
 # measured script under the bound with headroom, and it stays under the
-# 30-minute normal CI tier so a wedged script fails here,
+# 40-minute normal CI tier so a wedged script fails here,
 # with its output, before the job cap
 # cancels the lane. It is a guard, not a speed control: a HUNG script becomes a
 # bounded failure instead of an unbounded suite, which is the shape that
