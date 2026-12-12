@@ -182,14 +182,18 @@ ok - agy on Orca: spawn and busy classification require a rendered screen
 
 ## Interrupt and exit
 
-A single `Escape` sent mid-turn through `herdr pane send-keys` cancelled it and printed this row, with the composer back at idle and no repolluted text:
+A single `Escape` sent mid-turn through `herdr pane send-keys` cancelled it and printed this row, with the composer back at idle when no message was queued:
 
 ```
   ⎿  Interrupted · What should Antigravity CLI do instead?
 ```
 
 Sending `/quit` plus Enter exited the process; the pane closed under the `exec` launch, and Herdr reported the pane gone.
-`bin/fm-control-lib.sh` records `Escape` once, no clear key, no ack source, and `/quit` for agy.
+With a queued message, `Escape` restores that message into the composer (verified live, agy 1.5.30).
+While a draft is in the box, the `? for shortcuts` hint is hidden and only the right-aligned status cell remains on that row.
+A single `C-u` empties the whole soft-wrapped doorbell line, both typed and restored from the queue.
+`bin/fm-control-lib.sh` records `Escape` once, no unconditional clear key, no ack source, and `/quit` for agy.
+`bin/fm-control.sh` presses `C-u` before `/quit` only when the composer holds exactly this task's doorbell line, and refuses over any other draft.
 
 ## Backend liveness: Herdr recognizes agy, tmux names it
 
@@ -202,14 +206,30 @@ Herdr tracks agy natively (`antigravity-cli` integration, detected as `agent=agy
 The tmux adapter classifies the anchored process names `agy` and `antigravity` as `agent` through the shared name vocabulary in `bin/fm-agent-process-lib.sh`, the muse/omp precedent for short bare-word names; `exe` reads as `agent` only with the argv[0] evidence above.
 agy is included in the session-lock name vocabulary in `bin/fm-session-lock-lib.sh` (`FM_HARNESS_RE` and `FM_HARNESS_NAMES`), recognizing an agy ancestor process as a verified session-lock holder.
 
-## Composer: unknown by design
+## Composer: read only under the agy scope
 
-Byte-level capture of the idle pane shows a bare unstyled `>` between two full-width `─` rules, with an unstyled `? for shortcuts` cell and a dim (`SGR 2`) model cell in the status row below.
-The shared classifier reads that bare `>` as `unknown` under the dead-shell rule, never `empty`.
-Steering still confirms delivery: the Herdr submit core leads with the native `idle`-to-`working` transition, which agy performs, and the delivery footer regex covers the tmux path.
-agy renders the busy footer late for that confirm loop - about 1.5 s after Enter for a short steer and 4-5 s for a realistic longer brief, measured live on `agy 1.2.1` (2026-09-12) against the shared budget's 3 x 0.4 s - so `bin/fm-send.sh` gives agy typed targets a longer default submit-confirm budget (20 retries, about 8 s at the default cadence); an explicit `FM_SEND_RETRIES` still wins and every other harness keeps the shared 3-retry default.
-`tests/fm-send-agy-confirm.test.sh` pins the raised default and `tests/fm-agy-harness.test.sh` pins the Herdr transition path.
-This is the cursor precedent, not a gap to patch in shared code.
+`>` is a shell glyph, so the shared classifier reads agy's composer only for a caller that names the harness (`FM_COMPOSER_HARNESS=agy`); `_fm_composer_agy_state` in `bin/fm-composer-lib.sh` owns the shape.
+Before that read existed, every verdict was `unknown`, and `bin/fm-control.sh exit` and `relaunch` refused a running agy worker.
+On 2026-12-12, `agy 1.5.30` on Linux drew, in a Herdr ANSI capture, a `>` glyph in palette color 12 and a placeholder in palette color 8 (`38;5;8`, which `tmux capture-pane -e` re-encodes as `90`) between two full-width rules in that same gray, with typed text in the default foreground.
+A background task adds a `●` panel and a third rule between the composer and the status footer.
+Through an isolated Herdr lab, `fm-control` then verified `interrupt` on an idle and a busy worker, `exit` from idle and busy, the refusal over an unsent draft, and `relaunch --harness claude` from a worker with a background task, which kept the worktree and its untracked file.
+A later live run on the fixed code (commit `0972cbcd`, 2026-12-12, agy 1.5.30 on Linux, model `gemini-4-neon-high`, Herdr backend, isolated lab via `bin/fm-herdr-lab.sh`) covered the queued-steer cases:
+
+- A busy worker with a queued `fm-send` doorbell, relaunched with `bin/fm-control.sh a1 relaunch --harness claude --model haiku`: the restored doorbell was cleared, agy stopped, and the worker relaunched on claude (`rc=0`, journal `phase=complete`). The worktree's untracked file was kept. Claude then showed its own folder-trust dialog for the untrusted lab path; nothing beyond the launch was claimed for it.
+- A busy worker with other text queued, then `bin/fm-control.sh a2 exit`: refused with `composer visibly holds pending text` (`rc=1`), and the queued text stayed in the composer untouched.
+
+Scope limit: the queued-doorbell case was driven through `relaunch`, whose stop step is the same as `exit`, not through a bare `exit`.
+The live guard asserts `empty`, `pending`, and `empty` again after clearing, against the installed agy:
+
+```text
+$ FM_AGY_SIGNALS_LIVE=1 bash tests/fm-agy-signals-live-e2e.test.sh
+ok - the real agy 1.5.30 composer reads empty when idle and pending over a draft
+ok - a single Escape cancels the real agy turn
+ok - /quit stops the real agy process
+```
+
+`bin/fm-send.sh` still gives agy typed targets the longer default submit-confirm budget (20 retries, about 8 s), measured on `agy 1.2.1` (2026-09-12) because the busy footer renders late; an explicit `FM_SEND_RETRIES` wins.
+`tests/fm-send-agy-confirm.test.sh` pins that default and `tests/fm-agy-harness.test.sh` pins the Herdr transition path.
 
 ## Supervised task: spawn, steer, relaunch, and exit through the new path
 

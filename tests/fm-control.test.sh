@@ -25,6 +25,8 @@ set -u
 . "$ROOT/bin/fm-control-lib.sh"
 # shellcheck source=/dev/null
 . "$ROOT/bin/fm-marker-lib.sh"
+# shellcheck source=tests/agy-screen-fixture.sh
+. "$ROOT/tests/agy-screen-fixture.sh"
 
 CONTROL="$ROOT/bin/fm-control.sh"
 SEND="$ROOT/bin/fm-send.sh"
@@ -35,7 +37,7 @@ mkdir -p "$TMP_ROOT"
 TMP_ROOT=$(cd "$TMP_ROOT" && pwd)
 trap 'rm -rf "$TMP_ROOT"' EXIT
 
-VERIFIED_HARNESSES="claude codex opencode pi pi-signed grok kimi cursor muse omp devin commandcode cortex abacusai"
+VERIFIED_HARNESSES="claude codex opencode pi pi-signed grok kimi cursor muse omp devin commandcode cortex abacusai agy"
 
 # The expectation table, written out independently of the implementation so a
 # silent change to either side shows up here. The fourth field is the composer
@@ -51,7 +53,7 @@ verified_adapter_contract() {  # <harness> -> exit command, interrupt key, repea
     pi-signed) printf '/quit\tEscape\t1\t\n' ;;
     omp) printf '/quit\tEscape\t1\t\n' ;;
     devin) printf '/quit\tEscape\t2\t\n' ;;
-    commandcode|cortex) printf '/quit\tEscape\t1\t\n' ;;
+    commandcode|cortex|agy) printf '/quit\tEscape\t1\t\n' ;;
     grok) printf '/exit\tC-c\t1\t\n' ;;
     kimi) printf '/exit\tEscape\t1\t\n' ;;
     cursor) printf '/exit\tEscape\t1\t\n' ;;
@@ -142,6 +144,7 @@ case "${1:-}" in
       printf '%s\n' "$payload" >> "$D/keys"
       printf '%s %s\n' "$(perl -MTime::HiRes=time -e 'printf "%.3f", time')" "$payload" >> "$D/key-times"
       if [ "$payload" = Escape ] && [ -x "$D/on-escape" ]; then "$D/on-escape"; fi
+      if [ "$payload" = C-u ] && [ -f "$D/cleared-pane" ]; then cp "$D/cleared-pane" "$D/pane"; fi
       if [ "$payload" = Escape ] && [ -f "$D/devin" ]; then
         case "$(cat "$D/devin")" in
           running) printf armed > "$D/devin" ;;
@@ -263,6 +266,14 @@ add_task() {
   printf '%s' "$wt" > "$dir/fake/cwd"
 }
 
+# show_agy <case-dir> [typed-text]: the pane renders agy's composer, which the
+# stub's default bordered box is not.
+show_agy() {
+  local dir=$1
+  shift
+  agy_screen "$(agy_composer_row "$@")" > "$dir/fake/pane"
+}
+
 # run_control <case-dir> <args...>: run fm-control against the case's home with
 # the stubbed provider on PATH. Echoes combined output; returns its exit code.
 run_control() {
@@ -304,6 +315,7 @@ test_exit_types_each_harness_verified_command() {
       commandcode) alive_as "$dir" command-code ;;
       *) alive_as "$dir" "$harness" ;;
     esac
+    [ "$harness" != agy ] || show_agy "$dir"
     out=$(run_control "$dir" t1 exit); rc=$?
     expect_code 0 "$rc" "exit on $harness should succeed"$'\n'"$out"
     IFS=$'\t' read -r expected key repeat clear <<< "$(verified_adapter_contract "$harness")"
@@ -1137,6 +1149,77 @@ test_busy_agent_is_interrupted_before_the_exit_command() {
   pass "fm-control exit: a busy agent receives interrupt delivery before the exit command"
 }
 
+test_busy_agy_is_interrupted_then_quit() {
+  local dir out rc
+  dir=$(new_case busy-agy)
+  add_task "$dir" t1 agy
+  alive_as "$dir" agy
+  # agy has no busy record; its busy state is the footer on screen.
+  agy_screen "$(agy_composer_row)" 'esc to cancel' > "$dir/fake/pane"
+  out=$(run_control "$dir" t1 exit); rc=$?
+  expect_code 0 "$rc" "exiting a busy agy should succeed"$'\n'"$out"
+  [ "$(keys_sent "$dir")" = Escape ] || fail "a busy agy takes one Escape, got: $(keys_sent "$dir")"
+  [ "$(literals "$dir")" = /quit ] || fail "agy exits on /quit, got: $(literals "$dir")"
+  pass "fm-control exit: a busy agy is interrupted once and then quit"
+}
+
+test_agy_draft_refuses_exit() {
+  local dir out rc
+  dir=$(new_case draft-agy)
+  add_task "$dir" t1 agy
+  alive_as "$dir" agy
+  show_agy "$dir" 'an unsent draft'
+  out=$(run_control "$dir" t1 exit); rc=$?
+  expect_code 1 "$rc" "exit must refuse over an agy draft"$'\n'"$out"
+  assert_contains "$out" "visibly holds pending text" "the refusal should name the draft"
+  [ -z "$(literals "$dir")" ] || fail "nothing may be typed onto an agy draft: $(literals "$dir")"
+  pass "fm-control exit: an unsent agy draft refuses before /quit is typed"
+}
+
+# queue_agy_draft <case-dir> <draft>: a busy agy whose Escape restores <draft>
+# into the composer, hint hidden, and whose C-u empties it (live agy 1.5.30).
+queue_agy_draft() {
+  local dir=$1
+  agy_screen "$(agy_composer_row)" 'esc to cancel' > "$dir/fake/pane"
+  agy_screen "$(agy_composer_row "$2")" '' > "$dir/fake/restored-pane"
+  agy_screen "$(agy_composer_row)" > "$dir/fake/cleared-pane"
+  printf '#!/bin/sh\ncp "%s" "%s"\n' "$dir/fake/restored-pane" "$dir/fake/pane" > "$dir/fake/on-escape"
+  chmod +x "$dir/fake/on-escape"
+}
+
+# The doorbell line as the steering-inbox contract renders it for task t1.
+AGY_DOORBELL=": Firstmate instruction waiting: list \"\$FM_TASK_INBOX\"/*.msg in your 't1.inbox' steering inbox, read and act on each in numeric order, then mv each into its handled/."
+
+test_agy_restored_doorbell_is_cleared_and_exits() {
+  local dir out rc
+  dir=$(new_case doorbell-agy)
+  add_task "$dir" t1 agy
+  alive_as "$dir" agy
+  # Soft-wrapped across two rows, as agy draws it.
+  queue_agy_draft "$dir" "${AGY_DOORBELL%% steering inbox*}"$'\n  '"steering inbox${AGY_DOORBELL#* steering inbox}"
+  out=$(run_control "$dir" t1 exit); rc=$?
+  expect_code 0 "$rc" "exit must clear firstmate's own restored doorbell"$'\n'"$out"
+  [ "$(keys_sent "$dir")" = $'Escape\nC-u' ] || fail "expected Escape then one C-u, got: $(keys_sent "$dir")"
+  [ "$(literals "$dir")" = /quit ] || fail "agy exits on /quit, got: $(literals "$dir")"
+  pass "fm-control exit: agy's restored doorbell line is cleared once, then quit"
+}
+
+test_agy_restored_other_text_refuses_uncleared() {
+  local dir out rc draft
+  for draft in 'captain text' "$AGY_DOORBELL and more" "$AGY_DOORBELL"$'\n  '"$AGY_DOORBELL"; do
+    dir=$(new_case other-agy)
+    add_task "$dir" t1 agy
+    alive_as "$dir" agy
+    queue_agy_draft "$dir" "$draft"
+    out=$(run_control "$dir" t1 exit); rc=$?
+    expect_code 1 "$rc" "exit must refuse over text that is not just the doorbell"$'\n'"$out"
+    assert_contains "$out" "visibly holds pending text" "the refusal should name the draft"
+    [ "$(keys_sent "$dir")" = Escape ] || fail "nothing may clear that draft, got: $(keys_sent "$dir")"
+    [ -z "$(literals "$dir")" ] || fail "nothing may be typed onto that draft: $(literals "$dir")"
+  done
+  pass "fm-control exit: any other restored agy draft refuses and is left untouched"
+}
+
 exit_picker_screen() {
   printf '%s\n' \
     'Background work is running' \
@@ -1544,6 +1627,10 @@ test_interrupt_refuses_when_no_agent_runs
 test_ambiguous_endpoint_refuses
 test_busy_agent_is_interrupted_before_the_exit_command
 test_idle_agent_is_not_interrupted
+test_busy_agy_is_interrupted_then_quit
+test_agy_draft_refuses_exit
+test_agy_restored_doorbell_is_cleared_and_exits
+test_agy_restored_other_text_refuses_uncleared
 test_exit_drops_meta_busy_gen_with_the_sidecar
 test_exit_refuses_an_open_background_picker
 test_exit_refuses_the_confirming_enter

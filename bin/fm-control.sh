@@ -226,6 +226,8 @@ DATA="${FM_DATA_OVERRIDE:-$FM_HOME/data}"
 . "$SCRIPT_DIR/fm-exclude-tools-lib.sh"
 # shellcheck source=bin/fm-abacusai-lib.sh
 . "$SCRIPT_DIR/fm-abacusai-lib.sh"
+# shellcheck source=bin/fm-task-inbox-lib.sh
+. "$SCRIPT_DIR/fm-task-inbox-lib.sh"
 
 POLL=${FM_CONTROL_POLL:-0.5}
 SETTLE_WAIT=${FM_CONTROL_SETTLE_WAIT:-5}
@@ -813,6 +815,22 @@ retire_busy_incarnation() {
   fi
 }
 
+# clear_agy_doorbell: agy's Escape restores a queued steer into its composer.
+# Press C-u once, only when the composer holds exactly this task's doorbell line
+# and so nothing anyone else typed. The caller re-reads the composer.
+clear_agy_doorbell() {
+  local line elapsed=0
+  line=$(fm_task_inbox_doorbell_line "$(fm_task_inbox_dir "$STATE" "$ID")/doorbell") || return 0
+  fm_task_inbox_composer_holds "$BACKEND" "$T" "$line" "$LABEL" || return 0
+  fm_backend_send_key "$BACKEND" "$T" C-u "$LABEL" \
+    || die "task $ID's composer holds firstmate's doorbell line, and the C-u that clears it was not delivered; nothing else was typed"
+  while [ "$(fm_backend_composer_state "$BACKEND" "$T" "$LABEL" 2>/dev/null)" != empty ]; do
+    awk -v e="$elapsed" -v t="$SETTLE_WAIT" 'BEGIN{exit !(e < t)}' || break
+    sleep "$POLL"
+    elapsed=$(awk -v e="$elapsed" -v p="$POLL" 'BEGIN{printf "%.3f", e + p}')
+  done
+}
+
 # do_exit: stop the running agent, preserving endpoint and worktree. Prints
 # `already-stopped`, `endpoint-gone`, or `stopped`.
 do_exit() {
@@ -886,6 +904,7 @@ do_exit() {
   if [ -n "$hazard" ] && rendered_matches "$hazard"; then
     die "task $ID shows the $HARNESS revert picker, where typed text becomes a search and Enter reverts file changes; refusing to type the $cmd exit command. Close it with $(fm_control_interrupt_key "$HARNESS"), never Enter, then retry '$VERB'"
   fi
+  [ "$HARNESS" != agy ] || clear_agy_doorbell
   : > "$FM_COMPOSER_DIALOG_SINK" \
     || die "task $ID's dialog check could not be recorded"
   composer_state=$(fm_backend_composer_state "$BACKEND" "$T" "$LABEL" 2>/dev/null) \

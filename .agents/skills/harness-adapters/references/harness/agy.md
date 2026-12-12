@@ -14,14 +14,14 @@ Verified as a full Firstmate harness (Primary, Secondmate, and Crewmate/Scout).
 | Rendered tail | Busy status row carries `esc to cancel` on the left; the idle row shows `? for shortcuts` instead. The `Generating...` word beside the braille spinner is free-floating output and is not a signal. |
 | Turn end | No turn-end hook or notification touch exists; completion arrives through the worker status protocol and, on Herdr, the native return to `idle`. |
 | Exit | `/quit`, one Enter; the process exits. |
-| Interrupt | Single `Escape`, which prints the Interrupted row and leaves an idle composer with no repollution, so no clear key follows. |
+| Interrupt | Single `Escape`, which prints the Interrupted row and leaves an idle composer; with a queued message, `Escape` restores it into the composer. No unconditional clear key follows; `exit` and `relaunch` press `C-u` only when the composer holds exactly this task's doorbell line. |
 | Skill | No verified slash-skill form; use natural language. |
 | Autonomy | `--dangerously-skip-permissions` auto-approves tool calls for the run. |
 | Marker | None; a live TUI carries no `AGY_*` or `ANTIGRAVITY_*` variable. |
 | Resume | `--continue` and `--conversation` exist but carry no verified pane-resume contract; use deterministic relaunch. |
 | Model | `--model <id>` with the bare catalog id from `agy models` (for example `gemini-3.8-flash-high`); `bin/fm-spawn.sh` refuses a requested id a reachable listing omits. The listing is a remote fetch, so the probe runs stdin-detached under the shared hard bound and an unreachable or hung listing launches unvalidated with a notice. |
 | Effort | `--effort low\|medium\|high`; `xhigh` and `max` stay in task metadata under the record-and-omit contract. |
-| Composer | Borderless bare `>` row, which the shared classifier reads as `unknown` under the dead-shell rule, never `empty`; steering confirms delivery through native agent-state and the delivery footer instead, the cursor precedent. |
+| Composer | A `>` row between two full-width rules, read only when the caller names the harness (`_fm_composer_agy_state` in `../../../../../bin/fm-composer-lib.sh`); the gray placeholder reads `empty` and typed text `pending`, which is what lets `exit` and `relaunch` type `/quit`. |
 
 ## Trust, and where the decision persists
 
