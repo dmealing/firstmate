@@ -1,0 +1,76 @@
+## HEAD: fm-send steer to an idle agy worker
+fm-gate-refuse: gate agent lifecycle permitted only against lab home /mnt/scratch/fm-agyT.R5UAxF/home
+●━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
+●  WATCHER DOWN - SUPERVISION IS OFF
+●  1 task(s) in flight, but no watcher has a fresh beacon (last beat: never, grace 300s).
+●  Trust the emitted supervision protocol for this harness; do not use shell & for watcher repair.
+●  This is a supervision warning only; the requested message WILL still be sent.
+●  watcher supervision needs Stop-owned automatic recovery; inspect the hook registration and startup status before ending the turn.
+●━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
+
+real	0m1.960s
+user	0m0.553s
+sys	0m0.890s
+rc=0
+agent=agy status=working
+empty
+  READY
+────────────────────────────────────────────────────────────
+> : Firstmate instruction waiting: list "$FM_TASK_INBOX"/*.msg in your 'a1.inbox' steering inbox, read and act on each
+  in numeric order, then mv each into its handled/.
+⣯  Task handling protocol mandates checking the inbox exclusively upon receiving a trigger notification, followed ... 2s
+└ Tip: Use /help to see all commands.
+────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────
+>
+────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────
+esc to cancel                                                                                auto · Gemini 4 Neon · high
+## busy agy before interrupt
+agent=agy status=working
+────────────────────────────────────────────────────────────
+> : Firstmate instruction waiting: list "$FM_TASK_INBOX"/*.msg in your 'a1.inbox' steering inbox, read and act on each
+  in numeric order, then mv each into its handled/.
+○ Thought for 26.0s (Message instructions demand a lengthy foreground sleep process before execution completion. In...)
+● Ran 2 commands (find '/mnt/scratch/f... · mkdir -p '/mnt/scrat...)
+● Running (sleep 120) (ctrl+o to expand)
+⣯  Running command... 7s
+└ Tip: Press ctrl+r to review pending artifacts.
+────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────
+>
+────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────
+esc to cancel                                                                                auto · Gemini 4 Neon · high
+## fm-control a1 interrupt (busy)
+fm-gate-refuse: gate agent lifecycle permitted only against lab home /mnt/scratch/fm-agyT.R5UAxF/home
+interrupt-delivered a1 harness=agy backend=herdr verified=agent-alive cancel=unconfirmed
+rc=0
+agent=agy status=idle
+empty
+  When it is implemented and committed, append `done [at=<epoch>]: ready in branch fm/a1` to the status file and stop.
+  The configured merge authority approves the ready branch, then firstmate merges it into local `main` through the
+  guarded fast-forward path.
+  READY
+────────────────────────────────────────────────────────────
+> : Firstmate instruction waiting: list "$FM_TASK_INBOX"/*.msg in your 'a1.inbox' steering inbox, read and act on each
+  in numeric order, then mv each into its handled/.
+○ Thought for 26.0s (Message instructions demand a lengthy foreground sleep process before execution completion. In...)
+● Ran 3 commands (+2 · sleep 120) (ctrl+o to expand)
+  ⎿  Interrupted · What should Antigravity CLI do instead?
+────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────
+>
+────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────
+? for shortcuts                                                                              auto · Gemini 4 Neon · high
+## second steer while agy is busy (fm-send confirm)
+fm-gate-refuse: gate agent lifecycle permitted only against lab home /mnt/scratch/fm-agyT.R5UAxF/home
+WARNING: watcher still down (same stale episode; last beat: never, grace 300s) - full banner already printed this episode.
+rc=0
+agent=agy status=working
+unknown
+● Running (sleep 300) (ctrl+o to expand)
+⣻  Running command... 11s
+└ Tip: Use /fork to branch the conversation from an earlier point.
+▸ : Firstmate instruction waiting: list "$FM_TASK_INBOX"/*.msg in your 'a2.inbox' steerin... (alt+m to send immediately)
+────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────
+>
+────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────
+  ● [12:38:13] sleep 300 running
+────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────
+  Press up to edit queued messages                                      auto · Gemini 4 Neon · high · 1 task(s) · /tasks

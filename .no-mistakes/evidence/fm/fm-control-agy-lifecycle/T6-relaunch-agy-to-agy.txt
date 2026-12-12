@@ -1,0 +1,34 @@
+## fm-control a2 relaunch (same harness, from a stopped agy)
+fm-gate-refuse: gate agent lifecycle permitted only against lab home /mnt/scratch/fm-agyT.R5UAxF/home
+fm-gate-refuse: gate agent lifecycle permitted only against lab home /mnt/scratch/fm-agyT.R5UAxF/home
+WARNING: watcher still down (same stale episode; last beat: never, grace 300s) - full banner already printed this episode.
+notice: a2 ships mode=local-only while the standing posture for demo is no-mistakes - less rigor than the captain's standing posture; proceed only on a current explicit captain instruction or an intake judgment you can state
+relaunched a2 harness=agy from=agy model=gemini-4-neon-high effort=high backend=herdr endpoint=fm-lab-agyt-2036698-19018:w2:p2 worktree=/mnt/scratch/fm-agyT.R5UAxF/trees/.treehouse/demo-a031b9/2/demo
+rc=0
+agent=agy status=idle
+agy pid 2807286
+## fm-control a2 relaunch agy to agy while the worker is running
+fm-gate-refuse: gate agent lifecycle permitted only against lab home /mnt/scratch/fm-agyT.R5UAxF/home
+fm-gate-refuse: gate agent lifecycle permitted only against lab home /mnt/scratch/fm-agyT.R5UAxF/home
+WARNING: watcher still down (same stale episode; last beat: never, grace 300s) - full banner already printed this episode.
+notice: a2 ships mode=local-only while the standing posture for demo is no-mistakes - less rigor than the captain's standing posture; proceed only on a current explicit captain instruction or an intake judgment you can state
+relaunched a2 harness=agy from=agy model=gemini-4-neon-low effort=low backend=herdr endpoint=fm-lab-agyt-2036698-19018:w2:p2 worktree=/mnt/scratch/fm-agyT.R5UAxF/trees/.treehouse/demo-a031b9/2/demo
+rc=0
+agent=agy status=idle
+old pid 2807286 gone; new pid 2837588
+  each message in numeric order, then mv each handled file into
+  '/mnt/scratch/fm-agyT.R5UAxF/home/state/a2.inbox/handled/'. A steer sent before the relaunch survives there.
+  Lab smoke test: reply READY only.
+  READY
+────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────
+> Auto mode: edits & safe commands auto-approved (shift+tab to cycle)
+────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────
+? for shortcuts                                                                               auto · Gemini 4 Neon · low
+phase=complete
+from_harness=agy
+from_model=gemini-4-neon-high
+from_effort=high
+to_harness=agy
+to_model=gemini-4-neon-low
+to_effort=low
+exit_result=stopped

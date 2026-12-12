@@ -1,0 +1,26 @@
+# Live agy composer and fm-control checks (agy 1.5.30, tmux lab, real agy, no prompts submitted)
+## Composer classification: NEW = HEAD, OLD = 8983dbc9 (pre-review-fix)
+idle (before draft): NEW=empty; typed draft: NEW=pending; after C-u: NEW=empty (same screens OLD=empty/pending)
+(stale draft above shell, after kill -TERM of agy with /quit typed)
+stale /quit above shell NEW=unknown OLD=pending
+
+## Captured stale pane (before fix shows pending, after shows unknown)
+    ▀▀▀▀▀▀▀▀      Gemini 4 Neon (High)
+   ▄▀▀    ▀▀▄     /mnt/scratch/fm-agy-val.lR0Tdz/workspace
+  ▄▀▀      ▀▀▄
+ ┃ Auto is now the default agent mode
+ ┃ Press Shift+Tab to switch agent modes, or change Agent Mode in /config.
+ ┃ esc to dismiss
+────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────
+> /quit
+────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────
+> /exit (quit)  Exit the CLI
+  ↑/↓ Navigate · enter Select · tab Complete
+$
+
+## fm-control live results (fm-control.sh <task> <verb>)
+exit idle agy: rc=0 stopped t1 harness=agy (pane returned to bash)
+exit over agy draft: rc=1 'visibly holds pending text' refusal; /quit not typed
+exit after clearing draft: rc=0
+interrupt idle agy: rc=0 interrupt-delivered verified=agent-alive
+relaunch agy->agy (same harness): rc=0 relaunched t1 harness=agy from=agy; unlanded.txt preserved

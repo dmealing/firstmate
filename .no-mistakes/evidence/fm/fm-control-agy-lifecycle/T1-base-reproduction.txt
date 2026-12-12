@@ -1,0 +1,32 @@
+## BASE c0de2ca1: fm-control a1 exit (idle real agy, Herdr)
+fm-gate-refuse: gate agent lifecycle permitted only against lab home /mnt/scratch/fm-agyT.R5UAxF/home
+error: task a1's composer state is 'unknown', not proven empty; refusing to type the /quit exit command because it could concatenate onto existing text. Clear the composer, then retry 'exit'
+rc=1
+## BASE c0de2ca1: fm-control a1 relaunch --harness claude --model opus
+fm-gate-refuse: gate agent lifecycle permitted only against lab home /mnt/scratch/fm-agyT.R5UAxF/home
+error: task a1's composer state is 'unknown', not proven empty; refusing to type the /quit exit command because it could concatenate onto existing text. Clear the composer, then retry 'relaunch'
+error: relaunch of a1 failed while stopping the old agent, which is still running; its original instructions were restored
+rc=1
+## control record (state/a1.control-relaunch)
+v1
+task=a1
+phase=failed:stopping
+ts=2026-12-12T17:33:26Z
+backend=herdr
+endpoint=fm-lab-agyt-2036698-19018:w1:p2
+worktree=/mnt/scratch/fm-agyT.R5UAxF/trees/.treehouse/demo-a031b9/1/demo
+kind=ship
+from_harness=agy
+from_model=gemini-4-neon-high
+from_effort=high
+to_harness=claude
+to_model=opus
+to_effort=default
+rollback=instructions-restored-agent-alive
+
+## worker afterwards: still running
+agent=agy status=idle
+────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────
+> Auto mode: edits & safe commands auto-approved (shift+tab to cycle)
+────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────
+? for shortcuts                                                                              auto · Gemini 4 Neon · high

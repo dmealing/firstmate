@@ -1,0 +1,89 @@
+## busy agy worker before exit
+agent=agy status=working
+└ Tip: Use /fork to branch the conversation from an earlier point.
+▸ : Firstmate instruction waiting: list "$FM_TASK_INBOX"/*.msg in your 'a2.inbox' steerin... (alt+m to send immediately)
+────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────
+>
+────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────
+  ● [12:38:13] sleep 300 running
+────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────
+  Press up to edit queued messages                                      auto · Gemini 4 Neon · high · 1 task(s) · /tasks
+## fm-control a2 exit
+fm-gate-refuse: gate agent lifecycle permitted only against lab home /mnt/scratch/fm-agyT.R5UAxF/home
+error: task a2's composer visibly holds pending text; refusing to type the /quit exit command because it would concatenate onto that text. Clear or submit the pending text, then retry 'exit'
+rc=1
+## afterwards
+agent=agy status=working
+agy pid 2539824 still alive
+────────────────────────────────────────────────────────────
+> : Firstmate instruction waiting: list "$FM_TASK_INBOX"/*.msg in your 'a2.inbox' steering inbox, read and act on each
+  in numeric order, then mv each into its handled/.
+○ Thought for 26.1s (Instruction mandates executing a foreground wait command before processing the next step. Init...)
+● Ran (find '/mnt/scratch/fm-agyT.R5UAxF/home/state/a2.inbox' -maxdepth 1 -name '*.msg' 2>/dev/null | sort -V)
+● Explored 1 file (001.msg)
+● Ran (mkdir -p '/mnt/scratch/fm-agyT.R5UAxF/home/state/a2.inbox/handled' && mv '/mnt/scratch/fm-agyT.R5UAxF/home/s...)
+● Running (sleep 300) (ctrl+o to expand)
+  ⎿  Interrupted · What should Antigravity CLI do instead?
+────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────
+> : Firstmate instruction waiting: list "$FM_TASK_INBOX"/*.msg in your 'a2.inbox' steering inbox, read and act on each
+  in numeric order, then mv each into its handled/.
+────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────
+  ● [12:38:13] sleep 300 running
+────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────
+                                                                        auto · Gemini 4 Neon · high · 1 task(s) · /tasks
+composer on stale screen: pending
+## repeated exit
+fm-gate-refuse: gate agent lifecycle permitted only against lab home /mnt/scratch/fm-agyT.R5UAxF/home
+error: task a2's composer visibly holds pending text; refusing to type the /quit exit command because it would concatenate onto that text. Clear or submit the pending text, then retry 'exit'
+rc=1
+worktree preserved
+## recovery: clear the restored doorbell, then retry
+fm-gate-refuse: gate agent lifecycle permitted only against lab home /mnt/scratch/fm-agyT.R5UAxF/home
+WARNING: watcher still down (same stale episode; last beat: never, grace 300s) - full banner already printed this episode.
+rc=0
+agent=agy status=done
+composer=empty
+────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────
+>
+────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────
+  ● [12:38:13] sleep 300 running
+────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────
+? for shortcuts                                                         auto · Gemini 4 Neon · high · 1 task(s) · /tasks
+
+## busy agy worker, nothing queued: fm-control a2 exit
+agent=agy status=working
+○ Running (sleep 240) (ctrl+o to expand)
+⣾  Running command... 6s
+└ Tip: View and review artifacts with /artifact.
+────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────
+>
+────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────
+  ● [12:38:13] sleep 300 running
+────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────
+esc to cancel                                                           auto · Gemini 4 Neon · high · 1 task(s) · /tasks
+fm-gate-refuse: gate agent lifecycle permitted only against lab home /mnt/scratch/fm-agyT.R5UAxF/home
+stopped a2 harness=agy backend=herdr endpoint=fm-lab-agyt-2036698-19018:w2:p2 worktree=/mnt/scratch/fm-agyT.R5UAxF/trees/.treehouse/demo-a031b9/2/demo
+rc=0
+## afterwards
+agent=null status=unknown
+agy pid 2539824 gone
+○ Thought for 11.2s (Initial assumption of command completion was incorrect; execution logs confirm the long-runnin...)
+● Ran (find '/mnt/scratch/fm-agyT.R5UAxF/home/state/a2.inbox' -maxdepth 1 -name '*.msg' 2>/dev/null | sort -V)
+● Explored 2 files (002.msg, 003.msg)
+● Ran 2 commands, listed tasks (mv '/mnt/scratch/fm-agyT.R5UAxF/home/state/a2.inbox/002.msg' '...) (ctrl+o to expand)
+────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────
+>
+────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────
+  ● [12:38:13] sleep 300 running
+────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────
+Resume with -c (or command below):
+agy --conversation=f4e54b3c-3d31-4584-978d-65c405db7122
+┌────────────pop-os-desktop─────────────>
+│demo on  HEAD
+└─>
+composer on stale screen: unknown
+## repeated exit
+fm-gate-refuse: gate agent lifecycle permitted only against lab home /mnt/scratch/fm-agyT.R5UAxF/home
+already-stopped a2 harness=agy backend=herdr endpoint=fm-lab-agyt-2036698-19018:w2:p2 worktree=/mnt/scratch/fm-agyT.R5UAxF/trees/.treehouse/demo-a031b9/2/demo
+rc=0
+worktree preserved

@@ -1,0 +1,24 @@
+## live draft
+composer=pending
+## agy (pid 2837588, lab process) killed with SIGTERM while the draft is on screen
+gone
+  Lab smoke test: reply READY only.
+  READY
+────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────
+> half typed draft
+────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────
+Resume with -c (or command below):
+agy --conversation=33ff8bc8-12d8-448a-966c-cfd5f52df121
+┌────────────pop-os-desktop─────────────>
+│demo on  HEAD
+└─>
+composer on stale screen=unknown
+## fm-control a2 exit
+fm-gate-refuse: gate agent lifecycle permitted only against lab home /mnt/scratch/fm-agyT.R5UAxF/home
+already-stopped a2 harness=agy backend=herdr endpoint=fm-lab-agyt-2036698-19018:w2:p2 worktree=/mnt/scratch/fm-agyT.R5UAxF/trees/.treehouse/demo-a031b9/2/demo
+rc=0
+## pane after (nothing typed into the shell)
+agy --conversation=33ff8bc8-12d8-448a-966c-cfd5f52df121
+┌────────────pop-os-desktop─────────────>
+│demo on  HEAD
+└─>

@@ -1,0 +1,100 @@
+## agy worker before relaunch (background task panel, uncommitted work)
+agent=agy status=idle
+────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────
+>
+────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────
+  ● [12:35:09] sleep 900 running
+────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────
+? for shortcuts                                                         auto · Gemini 4 Neon · high · 1 task(s) · /tasks
+ M README.md
+?? unlanded.txt
+## fm-control a1 relaunch --harness claude --model opus
+fm-gate-refuse: gate agent lifecycle permitted only against lab home /mnt/scratch/fm-agyT.R5UAxF/home
+fm-gate-refuse: gate agent lifecycle permitted only against lab home /mnt/scratch/fm-agyT.R5UAxF/home
+WARNING: watcher still down (same stale episode; last beat: never, grace 300s) - full banner already printed this episode.
+notice: a1 ships mode=local-only while the standing posture for demo is no-mistakes - less rigor than the captain's standing posture; proceed only on a current explicit captain instruction or an intake judgment you can state
+relaunched a1 harness=claude from=agy model=opus effort=default backend=herdr endpoint=fm-lab-agyt-2036698-19018:w1:p2 worktree=/mnt/scratch/fm-agyT.R5UAxF/trees/.treehouse/demo-a031b9/1/demo
+rc=0
+## control record
+v1
+task=a1
+phase=complete
+ts=2026-12-12T17:35:28Z
+backend=herdr
+endpoint=fm-lab-agyt-2036698-19018:w1:p2
+worktree=/mnt/scratch/fm-agyT.R5UAxF/trees/.treehouse/demo-a031b9/1/demo
+kind=ship
+from_harness=agy
+from_model=gemini-4-neon-high
+from_effort=high
+to_harness=claude
+to_model=opus
+to_effort=default
+worktree_head=6923884a5478c904ea0f712e4769a4ccd3820c40
+worktree_dirty=yes
+note_file=/mnt/scratch/fm-agyT.R5UAxF/home/state/a1.control-relaunch.note
+exit_result=stopped
+## meta
+window=fm-lab-agyt-2036698-19018:w1:p2
+worktree=/mnt/scratch/fm-agyT.R5UAxF/trees/.treehouse/demo-a031b9/1/demo
+harness=claude
+model=opus
+herdr_pane_id=w1:p2
+## work preserved
+ M README.md
+?? unlanded.txt
+unlanded-work
+## old processes
+pid 2053028 gone
+## endpoint
+agent=claude status=idle
+│demo on  HEAD [!?]
+└─> export FM_HOME='/mnt/scratch/fm-agyT.R5UAxF/home'
+┌────────────pop-os-desktop─────────────>
+│demo on  HEAD [!?]
+└─> . '/tmp/fm-a1+484360aaf40cdc1ad349f29ff9eca71ff56b94c4ed3135b4ad5f33ca736e5892/launch.s1797096922.2297067.25563.sh'
+────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────
+ Adding a new directory:
+ /mnt/scratch/fm-agyT.R5UAxF/home/state/operational-inbox
+ This session hasn't worked here before. Is this a directory you created or one you trust?
+ Claude Code'll be able to read, edit, and execute files here. Its skills, commands, and agents load and can run
+ commands, and so can the git settings of its repository. Your answer holds for this session. Starting Claude Code in
+ this directory and trusting it there lasts, and covers its whole repository or everything below it.
+ Security guide
+ ❯ No, exit
+   Yes, add it
+ enter to confirm · esc to exit
+## lab-only: answered Claude's add-directory prompt for the fresh lab home, then:
+agent=claude status=idle
+│demo on  HEAD [!?]
+└─> export FM_HOME='/mnt/scratch/fm-agyT.R5UAxF/home'
+┌────────────pop-os-desktop─────────────>
+│demo on  HEAD [!?]
+└─> . '/tmp/fm-a1+484360aaf40cdc1ad349f29ff9eca71ff56b94c4ed3135b4ad5f33ca736e5892/launch.s1797096922.2297067.25563.sh'
+────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────
+ Adding a new directory:
+ /mnt/scratch/fm-agyT.R5UAxF/home/state/a1.inbox
+ This session hasn't worked here before. Is this a directory you created or one you trust?
+ Claude Code'll be able to read, edit, and execute files here. Its skills, commands, and agents load and can run
+ commands, and so can the git settings of its repository. Your answer holds for this session. Starting Claude Code in
+ this directory and trusting it there lasts, and covers its whole repository or everything below it.
+ Security guide
+ ❯ No, exit
+   Yes, add it
+ enter to confirm · esc to exit
+ M README.md
+?? unlanded.txt
+## replacement Claude Opus worker after reading the brief
+agent=claude status=idle
+ ▝▝   ▝▝   /mnt/scratch/fm-agyT.R5UAxF/trees/.treehouse/demo-a031b9/1/demo
+❯ : Firstmate operational input waiting: read
+  '/mnt/scratch/fm-agyT.R5UAxF/home/state/operational-inbox/1797096923-9be804c9d40e7f67.msg' and handle its contents as
+  Firstmate operational input.
+  Read 1 file, ran 1 shell command
+● READY
+✻ Baked for 3s · done 12:36 PM
+────────────────────────────────────────────────────────────────────────────────────────────────────────── worker · a1 ─
+❯
+────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────
+  Opus 5.5 | 3% (39k/1000k) SHARP
+  ⏵⏵ bypass permissions on (shift+tab to cycle)
