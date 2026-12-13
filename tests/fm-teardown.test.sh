@@ -5924,10 +5924,11 @@ EOF
   pass "proc cwd scan skips exited and sibling entries and matches kernel (deleted) paths"
 }
 
-test_proc_cwd_scan_refuses_unreadable_same_user_entry() {
-  local case_dir fake_proc rc
+test_proc_cwd_scan_skips_permission_denied_and_reports_scan_errors() {
+  local case_dir fake_proc wt_real rc p_real real_alive=0
 
-  # Non-symlink cwd entry produces EINVAL on readlink (fails closed even as root).
+  # Non-symlink cwd entry produces EINVAL on readlink (fails closed even as root)
+  # and names the offending pid and error in the REFUSED line.
   case_dir=$(make_case proc-cwd-einval)
   write_meta "$case_dir" no-mistakes ship
   land_shippable_commit "$case_dir"
@@ -5943,40 +5944,50 @@ EOF
   rc=0
   FM_PROC_ROOT_OVERRIDE="$fake_proc" \
     run_teardown "$case_dir" > "$case_dir/stdout" 2> "$case_dir/stderr" || rc=$?
-  expect_code 1 "$rc" "proc-cwd-einval: teardown should refuse on unreadable cwd entry"
-  assert_grep "REFUSED: cannot determine leaked processes under $case_dir/wt for task-x1 (/proc cwd scan failed)" "$case_dir/stderr" \
-    "proc-cwd-einval: teardown did not report /proc cwd scan failure"
+  expect_code 1 "$rc" "proc-cwd-einval: teardown should refuse on non-symlink cwd entry"
+  assert_grep "REFUSED: cannot determine leaked processes under $case_dir/wt for task-x1 (/proc cwd scan failed: pid 4242: readlink $fake_proc/4242/cwd: Invalid argument)" "$case_dir/stderr" \
+    "proc-cwd-einval: teardown did not report the pid and error in the refusal"
   assert_present "$case_dir/wt" "proc-cwd-einval: teardown removed worktree"
   assert_present "$case_dir/state/task-x1.meta" "proc-cwd-einval: teardown removed task metadata"
   assert_absent "$case_dir/treehouse.log" "proc-cwd-einval: teardown returned worktree"
 
-  # Unreadable same-user /proc/<pid> directory produces EACCES for non-root users.
+  # An unreadable same-user /proc/<pid> (EACCES) is skipped like lsof does,
+  # while a real matching process in the same scan is still found and reaped.
   if [ "$(id -u)" -ne 0 ]; then
-    case_dir=$(make_case proc-cwd-eacces-same-uid)
+    case_dir=$(make_case proc-cwd-eacces-skip)
     write_meta "$case_dir" no-mistakes ship
     land_shippable_commit "$case_dir"
+    wt_real=$(cd "$case_dir/wt" && pwd -P)
     fake_proc="$case_dir/fake-proc"
     mkdir -p "$fake_proc/4244"
     ln -s /tmp "$fake_proc/4244/cwd"
     chmod 000 "$fake_proc/4244"
-    cat > "$case_dir/fakebin/treehouse" <<EOF
-#!/usr/bin/env bash
-printf 'return\n' >> "$case_dir/treehouse.log"
-EOF
-    chmod +x "$case_dir/fakebin/treehouse"
+    ( cd "$case_dir/wt" && exec perl -e '
+        my $fp = shift;
+        $SIG{TERM} = sub { unlink "$fp/$$/cwd"; exit 0; };
+        sleep 300;
+      ' "$fake_proc" ) &
+    p_real=$!
+    disown
+    sleep 0.2
+    kill -0 "$p_real" 2>/dev/null || fail "proc-cwd-eacces-skip: real sleeper did not start"
+    mkdir -p "$fake_proc/$p_real"
+    ln -s "$wt_real" "$fake_proc/$p_real/cwd"
 
     rc=0
     FM_PROC_ROOT_OVERRIDE="$fake_proc" \
       run_teardown "$case_dir" > "$case_dir/stdout" 2> "$case_dir/stderr" || rc=$?
     chmod 700 "$fake_proc/4244"
-    expect_code 1 "$rc" "proc-cwd-eacces-same-uid: teardown should refuse on unreadable same-user pid dir"
-    assert_grep "REFUSED: cannot determine leaked processes under $case_dir/wt for task-x1 (/proc cwd scan failed)" "$case_dir/stderr" \
-      "proc-cwd-eacces-same-uid: teardown did not report /proc cwd scan failure"
-    assert_present "$case_dir/wt" "proc-cwd-eacces-same-uid: teardown removed worktree"
-    assert_present "$case_dir/state/task-x1.meta" "proc-cwd-eacces-same-uid: teardown removed task metadata"
-    assert_absent "$case_dir/treehouse.log" "proc-cwd-eacces-same-uid: teardown returned worktree"
+    if kill -0 "$p_real" 2>/dev/null; then
+      real_alive=1
+      kill -KILL "$p_real" 2>/dev/null || true
+    fi
+    expect_code 0 "$rc" "proc-cwd-eacces-skip: teardown should skip EACCES entry and succeed"
+    [ "$real_alive" -eq 0 ] || fail "proc-cwd-eacces-skip: real matching process survived teardown"
+    assert_grep "reaping leaked worktree process(es) for task-x1: $p_real" "$case_dir/stderr" \
+      "proc-cwd-eacces-skip: teardown did not reap the real matching process"
   fi
-  pass "proc cwd scan fails closed when a live same-user entry cannot be read"
+  pass "proc cwd scan skips permission-denied entries, still reaps real matches, and reports pid and error on genuine scan failures"
 }
 
 test_reused_pid_identity_is_not_force_killed() {
@@ -7415,7 +7426,7 @@ test_lsof_absent_reaps_tmux_process_group
 test_lsof_error_refuses_before_removal
 test_cwd_reap_matches_dir_subdir_skips_sibling_and_ignores_hanging_lsof_on_linux
 test_proc_cwd_scan_handles_deleted_suffix_and_exited_processes
-test_proc_cwd_scan_refuses_unreadable_same_user_entry
+test_proc_cwd_scan_skips_permission_denied_and_reports_scan_errors
 test_reused_pid_identity_is_not_force_killed
 test_exec_changed_process_is_still_reaped
 test_process_spawned_during_grace_is_reaped_on_later_pass
