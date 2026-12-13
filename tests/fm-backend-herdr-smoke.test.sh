@@ -300,6 +300,27 @@ capture_until captain-on-deck-line \
   || fail "real herdr: send_text_line did not run and echo the line"$'\n'"${out-}"
 pass "real herdr: send_text_line runs a command atomically (pane run) and its output is capturable"
 
+# Regression: a capture bound smaller than viewport_rows must still return top
+# rows of a sparse viewport even when a non-empty prompt sits on row 2+ (Herdr
+# 0.7.4/0.8.2 slice recent reads from the bottom of the raw grid before
+# trimming blank rows).
+vp_rows=$(fm_backend_herdr_viewport_rows "$SESSION" "$PANE_ID") \
+  || fail "could not read viewport_rows for sparse-viewport capture regression"
+[ "$vp_rows" -gt 10 ] || fail "unexpected viewport_rows '$vp_rows' for sparse-viewport capture regression"
+sparse_bound=$((vp_rows - 2))
+fm_backend_herdr_send_text_line "$TARGET" "printf '\\033[2J\\033[Hsparse-row-0\\nsparse-row-1\\nsparse-row-2\\n'" \
+  || fail "sparse-viewport regression send_text_line failed"
+sparse_deadline=$((SECONDS + 30))
+sparse_out=""
+while :; do
+  sparse_out=$(fm_backend_herdr_capture "$TARGET" "$sparse_bound") || fail "sparse-viewport capture failed"
+  case $'\n'"$sparse_out" in *$'\n'sparse-row-1*) break ;; esac
+  [ "$SECONDS" -lt "$sparse_deadline" ] \
+    || fail "real herdr: capture with bound $sparse_bound (< viewport_rows $vp_rows) dropped top rows of a sparse viewport"$'\n'"${sparse_out-}"
+  sleep 0.1
+done
+pass "real herdr: capture with a line bound below viewport_rows preserves top rows on a sparse viewport"
+
 # --- send_literal + send_key(Enter), the two-step launch-command form -------
 
 fm_backend_herdr_send_literal "$TARGET" 'echo literal-then-key-captain' \
