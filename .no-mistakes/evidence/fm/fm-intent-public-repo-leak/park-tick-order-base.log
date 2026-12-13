@@ -1,0 +1,34 @@
+## parked lanes lane, lane-a, lane2; locale en_US.UTF-8; each forge read outlasts the tick's budget for them
+tick 1 read: lane2 | resume at: lane-a
+tick 2 read: lane-a | resume at: lane2
+tick 3 read: lane2 | resume at: lane-a
+tick 4 read: lane-a | resume at: lane2
+tick 5 read: lane2 | resume at: lane-a
+tick 6 read: lane-a | resume at: lane2
+## unparked lanes lane, lane-a, lane2; locale en_US.UTF-8; each forge read outlasts the tick's budget for them
+tick 1 read: lane2 | resume at: lane-a
+tick 2 read: lane-a | resume at: lane2
+tick 3 read: lane2 | resume at: lane-a
+tick 4 read: lane-a | resume at: lane2
+tick 5 read: lane2 | resume at: lane-a
+tick 6 read: lane-a | resume at: lane2
+## parked lanes lane, lane-a, lane2; locale C; each forge read outlasts the tick's budget for them
+tick 1 read: lane-a | resume at: lane
+tick 2 read: lane-a | resume at: lane
+tick 3 read: lane-a | resume at: lane
+tick 4 read: lane-a | resume at: lane
+tick 5 read: lane-a | resume at: lane
+tick 6 read: lane-a | resume at: lane
+## unparked lanes lane, lane-a, lane2; locale C; each forge read outlasts the tick's budget for them
+tick 1 read: lane-a | resume at: lane
+tick 2 read: lane-a | resume at: lane
+tick 3 read: lane-a | resume at: lane
+tick 4 read: lane-a | resume at: lane
+tick 5 read: lane-a | resume at: lane
+tick 6 read: lane-a | resume at: lane
+## numeric ids 9, 10, 100; saved lane 9
+one complete tick read: 9 100 10 | resume at: (cleared)
+## the command run by each visit reads all of stdin
+one complete tick read: lane2 lane-a lane | resume at: (cleared)
+## saved lane no longer exists (lane-b)
+one complete tick read: lane2 lane-a lane | resume at: (cleared)

@@ -1,0 +1,9 @@
+no-mistakes version v1.109.0-local.18
+--no-publish-intent keeps the generated public Intent section out of the
+PR body for this run. It is tighten-only: it can never publish intent on a
+repository whose trusted pr.publish_intent disabled it. The full intent
+still reaches every step prompt except the PR-drafting turns, which then
+draft from the diff and commit messages only. It is persisted on the run;
+the global intent.publish_intent: false default applies to runs started
+without it. The running daemon must honor it; an older daemon is refused.
+

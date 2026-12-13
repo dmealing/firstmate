@@ -1,0 +1,15 @@
+--- still running after 40s; process tree:
+    PID    PPID STAT WCHAN                            COMMAND
+      1       0 S    do_wait                          bash <evidence-dir>/teardown-slow-share.sh <repo-root> <scratch>/target-run <evidence-dir>
+     65       1 Ss   poll_schedule_timeout.constprop. tmux new-session -d -s firstmate -n fm-task-x1 -c <scratch>/target-run sleep 900
+     66      65 Ss+  hrtimer_nanosleep                 \_ sleep 900
+     73       1 S    hrtimer_nanosleep                sleep 900
+     80       1 S    poll_schedule_timeout.constprop. python3 -I <evidence-dir>/slowshare.py <scratch>/target-run/share <scratch>/target-run/hang <scratch>/target-run/ready
+     83       1 S    hrtimer_nanosleep                sleep 900
+     96       1 S    do_wait                          bash <evidence-dir>/teardown-slow-share.sh <repo-root> <scratch>/target-run <evidence-dir>
+     99       1 S    sigsuspend                       timeout 60 <repo-root>/bin/fm-teardown.sh task-x1
+    100      99 S    anon_pipe_read                    \_ bash <repo-root>/bin/fm-teardown.sh task-x1
+    828     100 S    do_wait                               \_ bash <repo-root>/bin/fm-teardown.sh task-x1
+    829     828 S    do_wait                                   \_ bash <repo-root>/bin/fm-teardown.sh task-x1
+    830     829 Sl   request_wait_answer                           \_ treehouse return --force <scratch>/target-run/home/.treehouse/project-c1811b/1/project
+blocked on the share: 830 treehouse return --force <scratch>/target-run/home/.treehouse/project-c1811b/1/project 

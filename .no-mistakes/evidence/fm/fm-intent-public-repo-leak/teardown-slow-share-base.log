@@ -1,0 +1,23 @@
+share hung: 1 fuse mount
+stat of share: exit=124 (124 = hung)
+one system-wide lsof: exit=124 after 60s
+teardown exit=124 after 200s
+--- teardown output
+fm-gate-refuse: gate agent lifecycle permitted only against lab home <scratch>/lab
+--- processes after teardown
+wt-root: alive
+wt-subdir: alive
+wt-deleted-dir: alive
+wt-ignores-TERM: alive
+tasktmp: alive
+sibling-dir: alive
+--- task record: present
+--- lsof invocations during teardown: 1
+03:23:13 lsof -a -d cwd -Fpn
+--- treehouse status
+A new version of treehouse is available: v3.1.2 → v3.1.8
+Run "treehouse update" to update
+
+base  main  (repository default)
+1     leased       ~/.treehouse/project-6f9716/1/project  [fm/task-x1]
+                   sleep (69), sleep (70), sleep (71), sleep (74)

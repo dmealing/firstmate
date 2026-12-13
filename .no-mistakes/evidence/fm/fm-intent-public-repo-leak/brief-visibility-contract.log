@@ -1,0 +1,20 @@
+== github (--mode no-mistakes): --no-publish-intent lines=2
+Before starting a new run that opens a PR (including one started from the command triage printed), check whether the repository the PR targets is public with `gh-axi`; when it is public or its visibility cannot be established, pass `--no-publish-intent` on that run as a flag this contract requires, and omit it on a private repository.
+A run that opens no PR may ignore this.
+If the installed command refuses `--no-publish-intent` as unknown or unsupported by its daemon, stop and append `needs-decision [at=<epoch>]: {the refusal}` rather than starting the run without it.
+== forgejo (--mode no-mistakes --forge forgejo): --no-publish-intent lines=2
+Before starting a new run that opens a PR (including one started from the command triage printed), check whether the repository the PR targets is public with `tea`; when it is public or its visibility cannot be established, pass `--no-publish-intent` on that run as a flag this contract requires, and omit it on a private repository.
+A run that opens no PR may ignore this.
+If the installed command refuses `--no-publish-intent` as unknown or unsupported by its daemon, stop and append `needs-decision [at=<epoch>]: {the refusal}` rather than starting the run without it.
+== gerrit (--mode no-mistakes --forge gerrit): --no-publish-intent lines=2
+Before starting a new run that opens a PR (including one started from the command triage printed), check whether the repository the PR targets is public with `gh-axi`; when it is public or its visibility cannot be established, pass `--no-publish-intent` on that run as a flag this contract requires, and omit it on a private repository.
+A run that opens no PR may ignore this.
+If the installed command refuses `--no-publish-intent` as unknown or unsupported by its daemon, stop and append `needs-decision [at=<epoch>]: {the refusal}` rather than starting the run without it.
+external FAILED
+error: fm-brief.sh --forge: forge=external ships direct-PR only for now; the pipeline's push, pr, and ci steps would push to the shared origin
+== pr-manual (--mode no-mistakes --pr manual): --no-publish-intent lines=2
+Before starting a new run that opens a PR (including one started from the command triage printed), check whether the repository the PR targets is public with `gh-axi`; when it is public or its visibility cannot be established, pass `--no-publish-intent` on that run as a flag this contract requires, and omit it on a private repository.
+A run that opens no PR may ignore this.
+If the installed command refuses `--no-publish-intent` as unknown or unsupported by its daemon, stop and append `needs-decision [at=<epoch>]: {the refusal}` rather than starting the run without it.
+== direct-pr (--mode direct-PR): --no-publish-intent lines=0
+== local-only (--mode local-only): --no-publish-intent lines=0

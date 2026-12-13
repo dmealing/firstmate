@@ -1,0 +1,2 @@
+835   readlinkat(AT_FDCWD, "/proc/85/cwd", "<scratch>/probe-strace/share", 128) = 41
+835   newfstatat(AT_FDCWD, "<scratch>/probe-strace/share",  <unfinished ...>

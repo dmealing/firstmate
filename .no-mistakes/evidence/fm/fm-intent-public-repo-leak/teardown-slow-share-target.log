@@ -1,0 +1,35 @@
+share hung: 1 fuse mount
+stat of share: exit=124 (124 = hung)
+one system-wide lsof: exit=124 after 60s
+<evidence-dir>/teardown-slow-share.sh: line 71:    69 Killed                  ( cd "$2" && exec sleep 900 ) > /dev/null 2>&1
+<evidence-dir>/teardown-slow-share.sh: line 71:    70 Killed                  ( cd "$2" && exec sleep 900 ) > /dev/null 2>&1
+<evidence-dir>/teardown-slow-share.sh: line 71:    71 Killed                  ( cd "$2" && exec sleep 900 ) > /dev/null 2>&1
+<evidence-dir>/teardown-slow-share.sh: line 71:    72 Killed                  ( cd "$2" && exec sleep 900 ) > /dev/null 2>&1
+<evidence-dir>/teardown-slow-share.sh: line 71:    74 Killed                  ( cd "$WT" && trap '' TERM && exec sleep 900 ) > /dev/null 2>&1
+teardown exit=0 after 2s
+--- teardown output
+fm-gate-refuse: gate agent lifecycle permitted only against lab home <scratch>/lab
+teardown: reaping leaked worktree process(es) for task-x1: 69 70 71 72 74
+teardown: force-killing leaked worktree process(es) for task-x1: 69 70 71 72 74
+A new version of treehouse is available: v3.1.2 → v3.1.8
+Run "treehouse update" to update
+
+🌳 Worktree returned to pool.
+teardown task-x1 complete (window firstmate:fm-task-x1, worktree <scratch>~/project-c1811b/1/project)
+Backlog: task-x1 just finished (this home keeps no markdown backlog at <scratch>/lab/data/backlog.md). Update <scratch>/lab/data/backlog.md - move task-x1 to Done, keep Done to the 10 most recent, then re-scan Queued and dispatch only work whose blockers are gone and date is due.
+--- processes after teardown
+wt-root: gone
+wt-subdir: gone
+wt-deleted-dir: gone
+wt-ignores-TERM: gone
+tasktmp: gone
+sibling-dir: alive
+--- task record: removed
+<evidence-dir>/teardown-slow-share.sh: line 82: <scratch>/target-run/lsof-calls.log: No such file or directory
+--- lsof invocations during teardown: 0
+--- treehouse status
+A new version of treehouse is available: v3.1.2 → v3.1.8
+Run "treehouse update" to update
+
+base  main  (repository default)
+1     available    ~/.treehouse/project-c1811b/1/project  (detached)

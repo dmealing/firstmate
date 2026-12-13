@@ -1,0 +1,25 @@
+share hung: 1 fuse mount
+stat of share: exit=124 (124 = hung)
+one system-wide lsof: exit=124 after 5s
+teardown exit=1 after 1s
+--- teardown output
+fm-gate-refuse: gate agent lifecycle permitted only against lab home <scratch>/lab
+REFUSED: cannot determine leaked processes under <scratch>~/project-baa853/1/project for task-x1 (/proc cwd scan failed); preserving the worktree/tasktmp for manual inspection or retry.
+--- processes after teardown
+wt-root: alive
+wt-subdir: alive
+wt-deleted-dir: alive
+wt-ignores-TERM: alive
+tasktmp: alive
+sibling-dir: alive
+--- task record: present
+<evidence-dir>/teardown-slow-share.sh: line 97: <scratch>/unread/lsof-calls.log: No such file or directory
+--- lsof invocations during teardown: 0
+--- treehouse status
+A new version of treehouse is available: v3.1.2 → v3.1.8
+Run "treehouse update" to update
+
+base  main  (repository default)
+1     leased       ~/.treehouse/project-baa853/1/project  [fm/task-x1]
+                   sleep (70), sleep (71), sleep (72), sleep (75)
+(treehouse status pipeline exit=0)

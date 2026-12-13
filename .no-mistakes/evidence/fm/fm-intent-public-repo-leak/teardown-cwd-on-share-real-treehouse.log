@@ -1,0 +1,25 @@
+share hung: 1 fuse mount
+stat of share: exit=124 (124 = hung)
+one system-wide lsof: exit=124 after 120s
+<evidence-dir>/teardown-slow-share.sh: line 61:    69 Killed                  ( cd "$2" && exec sleep 900 ) > /dev/null 2>&1
+<evidence-dir>/teardown-slow-share.sh: line 61:    70 Killed                  ( cd "$2" && exec sleep 900 ) > /dev/null 2>&1
+<evidence-dir>/teardown-slow-share.sh: line 61:    71 Killed                  ( cd "$2" && exec sleep 900 ) > /dev/null 2>&1
+<evidence-dir>/teardown-slow-share.sh: line 61:    72 Killed                  ( cd "$2" && exec sleep 900 ) > /dev/null 2>&1
+<evidence-dir>/teardown-slow-share.sh: line 61:    74 Killed                  ( cd "$WT" && trap '' TERM && exec sleep 900 ) > /dev/null 2>&1
+teardown exit=124 after 420s
+--- teardown output
+fm-gate-refuse: gate agent lifecycle permitted only against lab home <scratch>/lab
+teardown: reaping leaked worktree process(es) for task-x1: 69 70 71 72 74
+teardown: force-killing leaked worktree process(es) for task-x1: 69 70 71 72 74
+--- processes after teardown
+wt-root: gone
+wt-subdir: gone
+wt-deleted-dir: gone
+wt-ignores-TERM: gone
+tasktmp: gone
+sibling-dir: alive
+cwd-on-share: alive
+--- task record: present
+<evidence-dir>/teardown-slow-share.sh: line 71: <scratch>/target-run/lsof-calls.log: No such file or directory
+--- lsof invocations during teardown: 0
+--- treehouse status
