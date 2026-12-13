@@ -2208,7 +2208,7 @@ test_secondmate_teardown_archives_thread_before_home_removal_without_project_del
   mkdir -p "$nolsof"
   printf '#!/usr/bin/env bash\nexit 1\n' > "$nolsof/lsof"
   chmod +x "$nolsof/lsof"
-  out=$( PATH="$nolsof:$PATH" FM_ROOT_OVERRIDE="$ROOT" FM_HOME="$CASE_DIR/home" \
+  out=$( PATH="$nolsof:$PATH" FM_PROC_ROOT_OVERRIDE="$CASE_DIR/no-proc" FM_ROOT_OVERRIDE="$ROOT" FM_HOME="$CASE_DIR/home" \
     FM_STATE_OVERRIDE="$state" FM_DATA_OVERRIDE="$data" FM_CONFIG_OVERRIDE="$config" \
     "$ROOT/bin/fm-teardown.sh" "$id" --force 2>&1 )
   rc=$?

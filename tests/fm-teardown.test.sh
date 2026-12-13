@@ -3147,8 +3147,13 @@ test_lsof_error_never_clears_index_lock() {
   set -e
 
   expect_code 1 "$rc" "lsof-error-index-lock: teardown should refuse when lsof errors"
-  assert_grep "REFUSED: cannot determine leaked processes" "$case_dir/stderr" \
-    "lsof-error-index-lock: teardown did not report the lsof failure"
+  if [ "$(uname -s)" = Linux ]; then
+    assert_grep "not provably stale" "$case_dir/stderr" \
+      "lsof-error-index-lock: teardown did not report the unproven lock after lsof failed"
+  else
+    assert_grep "REFUSED: cannot determine leaked processes" "$case_dir/stderr" \
+      "lsof-error-index-lock: teardown did not report the lsof failure"
+  fi
   assert_not_contains "$(cat "$case_dir/stderr")" "removed provably-stale git lock" \
     "lsof-error-index-lock: teardown removed a lock after lsof failed"
   [ -e "$lock" ] || fail "lsof-error-index-lock: lock file was removed after lsof failed"
@@ -5723,6 +5728,7 @@ EOF
   chmod +x "$case_dir/fakebin/tmux"
 
   rc=0
+  FM_PROC_ROOT_OVERRIDE="$case_dir/no-proc" \
   FM_TEARDOWN_TEST_PATH="$path_without_lsof" \
     run_teardown "$case_dir" > "$case_dir/stdout" 2> "$case_dir/stderr" || rc=$?
 
@@ -5752,7 +5758,8 @@ EOF
   chmod +x "$case_dir/fakebin/lsof" "$case_dir/fakebin/treehouse"
 
   rc=0
-  run_teardown "$case_dir" > "$case_dir/stdout" 2> "$case_dir/stderr" || rc=$?
+  FM_PROC_ROOT_OVERRIDE="$case_dir/no-proc" \
+    run_teardown "$case_dir" > "$case_dir/stdout" 2> "$case_dir/stderr" || rc=$?
 
   expect_code 1 "$rc" "lsof-error-refusal: teardown should refuse"
   assert_grep "REFUSED: cannot determine leaked processes under $case_dir/wt for task-x1 (lsof failed)" "$case_dir/stderr" \
@@ -5761,6 +5768,215 @@ EOF
   assert_present "$case_dir/state/task-x1.meta" "lsof-error-refusal: teardown removed task metadata"
   assert_absent "$case_dir/treehouse.log" "lsof-error-refusal: teardown returned the worktree"
   pass "an erroring lsof scan refuses teardown and preserves the task"
+}
+
+test_cwd_reap_matches_dir_subdir_skips_sibling_and_ignores_hanging_lsof_on_linux() {
+  local case_dir rc p_root p_sub p_sib start elapsed lsof_marker
+  local root_alive=0 sub_alive=0 sib_alive=0
+  case_dir=$(make_case cwd-reap-linux-proc)
+  write_meta "$case_dir" no-mistakes ship
+  land_shippable_commit "$case_dir"
+  mkdir -p "$case_dir/wt/sub" "$case_dir/wt-sibling"
+  lsof_marker="$case_dir/lsof-called"
+
+  if [ "$(uname -s)" = Linux ]; then
+    cat > "$case_dir/fakebin/lsof" <<EOF
+#!/usr/bin/env bash
+printf 'called\n' > '$lsof_marker'
+exec sleep 30
+EOF
+    chmod +x "$case_dir/fakebin/lsof"
+  fi
+
+  ( cd "$case_dir/wt" && exec sleep 300 ) &
+  p_root=$!
+  disown
+  ( cd "$case_dir/wt/sub" && exec sleep 300 ) &
+  p_sub=$!
+  disown
+  ( cd "$case_dir/wt-sibling" && exec sleep 300 ) &
+  p_sib=$!
+  disown
+  sleep 0.2
+  kill -0 "$p_root" 2>/dev/null || fail "cwd-reap-linux-proc: root sleeper did not start"
+  kill -0 "$p_sub" 2>/dev/null || fail "cwd-reap-linux-proc: subdir sleeper did not start"
+  kill -0 "$p_sib" 2>/dev/null || fail "cwd-reap-linux-proc: sibling sleeper did not start"
+
+  start=$(date +%s)
+  rc=0
+  run_teardown "$case_dir" > "$case_dir/stdout" 2> "$case_dir/stderr" || rc=$?
+  elapsed=$(( $(date +%s) - start ))
+
+  if kill -0 "$p_root" 2>/dev/null; then
+    root_alive=1
+    kill -KILL "$p_root" 2>/dev/null || true
+  fi
+  if kill -0 "$p_sub" 2>/dev/null; then
+    sub_alive=1
+    kill -KILL "$p_sub" 2>/dev/null || true
+  fi
+  if kill -0 "$p_sib" 2>/dev/null; then
+    sib_alive=1
+    kill -KILL "$p_sib" 2>/dev/null || true
+  fi
+
+  expect_code 0 "$rc" "cwd-reap-linux-proc: teardown should succeed"
+  [ "$root_alive" -eq 0 ] || fail "cwd-reap-linux-proc: process in worktree root survived teardown"
+  [ "$sub_alive" -eq 0 ] || fail "cwd-reap-linux-proc: process in worktree subdirectory survived teardown"
+  [ "$sib_alive" -eq 1 ] || fail "cwd-reap-linux-proc: process in same-prefix sibling directory was reaped"
+  if [ "$(uname -s)" = Linux ]; then
+    assert_absent "$lsof_marker" "cwd-reap-linux-proc: Linux path must not invoke lsof"
+    [ "$elapsed" -lt 20 ] || fail "cwd-reap-linux-proc: hanging lsof delayed Linux teardown (${elapsed}s)"
+  fi
+  pass "cwd reap matches dir and subdir, leaves same-prefix sibling alone, and ignores hanging lsof on Linux"
+}
+
+test_proc_cwd_scan_handles_deleted_suffix_and_exited_processes() {
+  local case_dir fake_proc wt_real lsof_marker rc p_gone gone_alive=0
+
+  # Part A: exited process (no cwd), same-prefix sibling (live and deleted),
+  # and a dangling non-matching target must all be skipped without calling lsof.
+  case_dir=$(make_case proc-cwd-skip-cases)
+  write_meta "$case_dir" no-mistakes ship
+  land_shippable_commit "$case_dir"
+  wt_real=$(cd "$case_dir/wt" && pwd -P)
+  fake_proc="$case_dir/fake-proc"
+  lsof_marker="$case_dir/lsof-called"
+  mkdir -p "$fake_proc/999991" "$fake_proc/999992" "$fake_proc/999993" "$fake_proc/999994"
+  ln -s "$wt_real-sibling" "$fake_proc/999992/cwd"
+  ln -s "$wt_real-sibling (deleted)" "$fake_proc/999993/cwd"
+  ln -s "$case_dir/nonexistent-share/mount" "$fake_proc/999994/cwd"
+  cat > "$case_dir/fakebin/lsof" <<EOF
+#!/usr/bin/env bash
+printf 'called\n' > '$lsof_marker'
+exec sleep 30
+EOF
+  chmod +x "$case_dir/fakebin/lsof"
+
+  rc=0
+  FM_PROC_ROOT_OVERRIDE="$fake_proc" \
+    run_teardown "$case_dir" > "$case_dir/stdout" 2> "$case_dir/stderr" || rc=$?
+  expect_code 0 "$rc" "proc-cwd-skip-cases: teardown should succeed"
+  assert_absent "$lsof_marker" "proc-cwd-skip-cases: /proc scan must not call lsof"
+
+  # Part B: a symlink target with the kernel's " (deleted)" suffix matches the
+  # worktree directory itself without statting the target.
+  case_dir=$(make_case proc-cwd-deleted-match)
+  write_meta "$case_dir" no-mistakes ship
+  land_shippable_commit "$case_dir"
+  wt_real=$(cd "$case_dir/wt" && pwd -P)
+  fake_proc="$case_dir/fake-proc"
+  lsof_marker="$case_dir/lsof-called"
+  mkdir -p "$fake_proc/999997"
+  ln -s "$wt_real (deleted)" "$fake_proc/999997/cwd"
+  cat > "$case_dir/fakebin/lsof" <<EOF
+#!/usr/bin/env bash
+printf 'called\n' > '$lsof_marker'
+exec sleep 30
+EOF
+  cat > "$case_dir/fakebin/ps" <<'SH'
+#!/usr/bin/env bash
+if [ "${1:-}" = -p ] && [ "${2:-}" = 999997 ]; then
+  exit 1
+fi
+exec "$REAL_PS_FOR_TEST" "$@"
+SH
+  chmod +x "$case_dir/fakebin/lsof" "$case_dir/fakebin/ps"
+
+  rc=0
+  FM_PROC_ROOT_OVERRIDE="$fake_proc" \
+    run_teardown "$case_dir" > "$case_dir/stdout" 2> "$case_dir/stderr" || rc=$?
+  expect_code 1 "$rc" "proc-cwd-deleted-match: teardown should detect deleted-suffix pid"
+  assert_grep "cannot verify leaked process 999997 identity" "$case_dir/stderr" \
+    "proc-cwd-deleted-match: deleted-suffix cwd did not match pid 999997"
+  assert_absent "$lsof_marker" "proc-cwd-deleted-match: /proc scan must not call lsof"
+
+  # Part C: real deleted subdirectory under live Linux /proc is reaped cleanly.
+  if [ "$(uname -s)" = Linux ]; then
+    case_dir=$(make_case proc-cwd-deleted-live)
+    write_meta "$case_dir" no-mistakes ship
+    land_shippable_commit "$case_dir"
+    mkdir -p "$case_dir/wt/gone"
+    lsof_marker="$case_dir/lsof-called"
+    cat > "$case_dir/fakebin/lsof" <<EOF
+#!/usr/bin/env bash
+printf 'called\n' > '$lsof_marker'
+exec sleep 30
+EOF
+    chmod +x "$case_dir/fakebin/lsof"
+    ( cd "$case_dir/wt/gone" && exec sleep 300 ) &
+    p_gone=$!
+    disown
+    sleep 0.2
+    kill -0 "$p_gone" 2>/dev/null || fail "proc-cwd-deleted-live: sleeper did not start"
+    rmdir "$case_dir/wt/gone"
+
+    rc=0
+    run_teardown "$case_dir" > "$case_dir/stdout" 2> "$case_dir/stderr" || rc=$?
+    if kill -0 "$p_gone" 2>/dev/null; then
+      gone_alive=1
+      kill -KILL "$p_gone" 2>/dev/null || true
+    fi
+    expect_code 0 "$rc" "proc-cwd-deleted-live: teardown should succeed"
+    [ "$gone_alive" -eq 0 ] || fail "proc-cwd-deleted-live: process in deleted subdir survived teardown"
+    assert_absent "$lsof_marker" "proc-cwd-deleted-live: Linux path must not invoke lsof"
+  fi
+  pass "proc cwd scan skips exited and sibling entries and matches kernel (deleted) paths"
+}
+
+test_proc_cwd_scan_refuses_unreadable_same_user_entry() {
+  local case_dir fake_proc rc
+
+  # Non-symlink cwd entry produces EINVAL on readlink (fails closed even as root).
+  case_dir=$(make_case proc-cwd-einval)
+  write_meta "$case_dir" no-mistakes ship
+  land_shippable_commit "$case_dir"
+  fake_proc="$case_dir/fake-proc"
+  mkdir -p "$fake_proc/4242"
+  : > "$fake_proc/4242/cwd"
+  cat > "$case_dir/fakebin/treehouse" <<EOF
+#!/usr/bin/env bash
+printf 'return\n' >> "$case_dir/treehouse.log"
+EOF
+  chmod +x "$case_dir/fakebin/treehouse"
+
+  rc=0
+  FM_PROC_ROOT_OVERRIDE="$fake_proc" \
+    run_teardown "$case_dir" > "$case_dir/stdout" 2> "$case_dir/stderr" || rc=$?
+  expect_code 1 "$rc" "proc-cwd-einval: teardown should refuse on unreadable cwd entry"
+  assert_grep "REFUSED: cannot determine leaked processes under $case_dir/wt for task-x1 (/proc cwd scan failed)" "$case_dir/stderr" \
+    "proc-cwd-einval: teardown did not report /proc cwd scan failure"
+  assert_present "$case_dir/wt" "proc-cwd-einval: teardown removed worktree"
+  assert_present "$case_dir/state/task-x1.meta" "proc-cwd-einval: teardown removed task metadata"
+  assert_absent "$case_dir/treehouse.log" "proc-cwd-einval: teardown returned worktree"
+
+  # Unreadable same-user /proc/<pid> directory produces EACCES for non-root users.
+  if [ "$(id -u)" -ne 0 ]; then
+    case_dir=$(make_case proc-cwd-eacces-same-uid)
+    write_meta "$case_dir" no-mistakes ship
+    land_shippable_commit "$case_dir"
+    fake_proc="$case_dir/fake-proc"
+    mkdir -p "$fake_proc/4244"
+    ln -s /tmp "$fake_proc/4244/cwd"
+    chmod 000 "$fake_proc/4244"
+    cat > "$case_dir/fakebin/treehouse" <<EOF
+#!/usr/bin/env bash
+printf 'return\n' >> "$case_dir/treehouse.log"
+EOF
+    chmod +x "$case_dir/fakebin/treehouse"
+
+    rc=0
+    FM_PROC_ROOT_OVERRIDE="$fake_proc" \
+      run_teardown "$case_dir" > "$case_dir/stdout" 2> "$case_dir/stderr" || rc=$?
+    chmod 700 "$fake_proc/4244"
+    expect_code 1 "$rc" "proc-cwd-eacces-same-uid: teardown should refuse on unreadable same-user pid dir"
+    assert_grep "REFUSED: cannot determine leaked processes under $case_dir/wt for task-x1 (/proc cwd scan failed)" "$case_dir/stderr" \
+      "proc-cwd-eacces-same-uid: teardown did not report /proc cwd scan failure"
+    assert_present "$case_dir/wt" "proc-cwd-eacces-same-uid: teardown removed worktree"
+    assert_present "$case_dir/state/task-x1.meta" "proc-cwd-eacces-same-uid: teardown removed task metadata"
+    assert_absent "$case_dir/treehouse.log" "proc-cwd-eacces-same-uid: teardown returned worktree"
+  fi
+  pass "proc cwd scan fails closed when a live same-user entry cannot be read"
 }
 
 test_reused_pid_identity_is_not_force_killed() {
@@ -6772,9 +6988,11 @@ SH
       chmod +x "$case_dir/fakebin/lsof" "$case_dir/fakebin/treehouse" "$case_dir/fakebin/orca"
       rc=0
       if [ "$change" = force ]; then
+        FM_PROC_ROOT_OVERRIDE="$case_dir/no-proc" \
         FM_HOME="$case_dir" FM_REAP_CASE="$case_dir" FM_REAP_CHANGE="$change" \
           run_teardown "$case_dir" --force > "$case_dir/stdout" 2> "$case_dir/stderr" || rc=$?
       else
+        FM_PROC_ROOT_OVERRIDE="$case_dir/no-proc" \
         FM_HOME="$case_dir" FM_REAP_CASE="$case_dir" FM_REAP_CHANGE="$change" \
           run_teardown "$case_dir" > "$case_dir/stdout" 2> "$case_dir/stderr" || rc=$?
       fi
@@ -7195,6 +7413,9 @@ test_leaked_worktree_process_is_reaped
 test_leaked_tasktmp_process_is_reaped
 test_lsof_absent_reaps_tmux_process_group
 test_lsof_error_refuses_before_removal
+test_cwd_reap_matches_dir_subdir_skips_sibling_and_ignores_hanging_lsof_on_linux
+test_proc_cwd_scan_handles_deleted_suffix_and_exited_processes
+test_proc_cwd_scan_refuses_unreadable_same_user_entry
 test_reused_pid_identity_is_not_force_killed
 test_exec_changed_process_is_still_reaped
 test_process_spawned_during_grace_is_reaped_on_later_pass
