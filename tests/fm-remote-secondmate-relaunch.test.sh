@@ -53,6 +53,19 @@ reset_meta() {
 
 cat > "$FAKEBIN/fake-ssh" <<'SH'
 #!/usr/bin/env bash
+if [ -n "${FM_FAKE_SSH_LOG:-}" ]; then
+  printf 'invoked\n' >> "$FM_FAKE_SSH_LOG"
+fi
+if [ -n "${FM_FAKE_LOCK_PROBE:-}" ] && [ -n "${FM_FAKE_LOCK_PROBE_OUT:-}" ]; then
+  # shellcheck disable=SC1090
+  . "$FM_FAKE_WAKE_LIB"
+  if fm_lock_try_acquire "$FM_FAKE_LOCK_PROBE"; then
+    fm_lock_release "$FM_FAKE_LOCK_PROBE" || true
+    printf 'free\n' > "$FM_FAKE_LOCK_PROBE_OUT"
+  else
+    printf 'held\n' > "$FM_FAKE_LOCK_PROBE_OUT"
+  fi
+fi
 while [ "$#" -gt 0 ]; do
   case "$1" in -o) shift 2 ;; --) shift; break ;; *) exit 90 ;; esac
 done
@@ -77,6 +90,14 @@ case "$FM_FAKE_RELAUNCH_MODE" in
     printf 'error: unverified remote secondmate harness: %s\n' "$harness" >&2
     exit 1
     ;;
+  fail-code)
+    printf 'error: remote relaunch failed with custom status\n' >&2
+    exit "${FM_FAKE_RELAUNCH_EXIT:-42}"
+    ;;
+  hang)
+    [ -z "${FM_FAKE_SLEEP_READY:-}" ] || : > "$FM_FAKE_SLEEP_READY"
+    exec sleep 30
+    ;;
   confirm-other)
     harness=claude
     model=claude-opus-5-5
@@ -98,6 +119,12 @@ chmod +x "$FAKEBIN/fake-ssh"
 run_relaunch() {  # <args...>
   env FM_HOME="$HOME_DIR" FM_SSH_BIN="$FAKEBIN/fake-ssh" \
     FM_FAKE_RELAUNCH_MODE="${FM_FAKE_RELAUNCH_MODE:-}" \
+    FM_FAKE_RELAUNCH_EXIT="${FM_FAKE_RELAUNCH_EXIT:-}" \
+    FM_FAKE_SSH_LOG="${FM_FAKE_SSH_LOG:-}" \
+    FM_FAKE_LOCK_PROBE="${FM_FAKE_LOCK_PROBE:-}" \
+    FM_FAKE_LOCK_PROBE_OUT="${FM_FAKE_LOCK_PROBE_OUT:-}" \
+    FM_FAKE_WAKE_LIB="${FM_FAKE_WAKE_LIB:-}" \
+    FM_FAKE_SLEEP_READY="${FM_FAKE_SLEEP_READY:-}" \
     "$ROOT/bin/fm-remote-secondmate-relaunch.sh" "$@" 2>&1
 }
 
@@ -188,5 +215,136 @@ expect_code 0 "$RC" "a confirmed remote relaunch should succeed with an armed PR
 fm_pr_poll_artifacts_valid "$HOME_DIR/state" ios "$ROOT/bin/fm-pr-poll.sh" \
   || fail "a remote relaunch broke PR poll authentication by writing harness/model/effort after pr="
 pass "a remote relaunch keeps an already-armed PR poll authenticating"
+
+# --- liveness lock serialization and cleanup ---------------------------------
+LIVENESS_LOCK="$HOME_DIR/state/.secondmate-liveness-ios.lock"
+
+liveness_lock_is_free() {
+  [ ! -e "$LIVENESS_LOCK" ] || return 1
+  # shellcheck disable=SC2016 # Positional parameters expand in the child shell.
+  FM_HOME="$HOME_DIR" STATE="$HOME_DIR/state" bash -c '
+    . "$1"
+    fm_lock_try_acquire "$2" || exit 1
+    fm_lock_release "$2"
+  ' _ "$ROOT/bin/fm-wake-lib.sh" "$LIVENESS_LOCK"
+}
+
+# 1. With the liveness lock held by a live process, refuse non-zero with the
+#    retry message, never call fm-on.sh, and leave metadata unchanged.
+reset_meta
+cp "$HOME_DIR/state/ios.meta" "$TMP/ios-before-busy.meta"
+HOLDER_READY="$TMP/liveness-holder.ready"
+HOLDER_RELEASE="$TMP/liveness-holder.release"
+SSH_LOG="$TMP/ssh-busy.log"
+rm -f "$HOLDER_READY" "$HOLDER_RELEASE" "$SSH_LOG"
+# shellcheck disable=SC2016 # Positional parameters expand in the child shell.
+FM_HOME="$HOME_DIR" STATE="$HOME_DIR/state" bash -c '
+  . "$1"
+  fm_lock_acquire_wait "$2" || exit 1
+  trap "fm_lock_release \"\$2\" || true; exit 0" TERM INT
+  : > "$3"
+  while [ ! -f "$4" ] && kill -0 "$FM_TEST_SUITE_PID" 2>/dev/null \
+    && [ "$SECONDS" -lt "$FM_TEST_STUB_MAX_BLOCK_SECONDS" ]; do sleep 0.02; done
+  fm_lock_release "$2"
+' _ "$ROOT/bin/fm-wake-lib.sh" "$LIVENESS_LOCK" "$HOLDER_READY" "$HOLDER_RELEASE" &
+holder_pid=$!
+wait_i=0
+while [ ! -f "$HOLDER_READY" ]; do
+  kill -0 "$holder_pid" 2>/dev/null || fail "liveness lock holder exited before acquiring the lock"
+  wait_i=$((wait_i + 1))
+  [ "$wait_i" -le 250 ] || fail "liveness lock holder never acquired the lock"
+  sleep 0.02
+done
+[ "$(cat "$LIVENESS_LOCK/pid" 2>/dev/null)" = "$holder_pid" ] \
+  || fail "liveness lock holder did not own its acquired lock"
+FM_FAKE_SSH_LOG="$SSH_LOG"
+OUT=$(run_relaunch ios claude claude-opus-5-5 medium); RC=$?
+unset FM_FAKE_SSH_LOG
+[ "$RC" -ne 0 ] || fail "a remote relaunch must refuse when the liveness lock is held"
+assert_contains "$OUT" "a secondmate liveness check is in progress for ios; nothing was changed - retry the relaunch" \
+  "the busy refusal should carry the standard retry message"
+[ ! -e "$SSH_LOG" ] || fail "a busy liveness lock must refuse before calling fm-on.sh"
+cmp -s "$TMP/ios-before-busy.meta" "$HOME_DIR/state/ios.meta" \
+  || fail "a busy liveness lock refusal must leave parent metadata unchanged"
+[ "$(cat "$LIVENESS_LOCK/pid" 2>/dev/null)" = "$holder_pid" ] \
+  || fail "a refused remote relaunch must not remove or steal the holder's liveness lock"
+: > "$HOLDER_RELEASE"
+wait "$holder_pid" 2>/dev/null || true
+liveness_lock_is_free || fail "test fixture holder did not release its liveness lock"
+pass "a remote relaunch refuses without calling fm-on.sh while the liveness lock is held"
+
+# 2 & 3. The liveness lock is held while fm-on.sh runs, and free after success.
+reset_meta
+PROBE_OUT="$TMP/lock-probe-ok.out"
+rm -f "$PROBE_OUT"
+FM_FAKE_LOCK_PROBE="$LIVENESS_LOCK"
+FM_FAKE_LOCK_PROBE_OUT="$PROBE_OUT"
+FM_FAKE_WAKE_LIB="$ROOT/bin/fm-wake-lib.sh"
+OUT=$(run_relaunch ios claude claude-opus-5-5 medium); RC=$?
+unset FM_FAKE_LOCK_PROBE FM_FAKE_LOCK_PROBE_OUT FM_FAKE_WAKE_LIB
+expect_code 0 "$RC" "a remote relaunch with a free liveness lock should succeed"$'\n'"$OUT"
+[ -f "$PROBE_OUT" ] && [ "$(cat "$PROBE_OUT")" = held ] \
+  || fail "the liveness lock must be held while fm-on.sh runs (observed: $(cat "$PROBE_OUT" 2>/dev/null || echo missing))"
+liveness_lock_is_free \
+  || fail "the liveness lock must be free after a successful remote relaunch"
+assert_grep 'harness=claude' "$HOME_DIR/state/ios.meta" \
+  "the parent metadata should be republished after holding the liveness lock"
+pass "a remote relaunch holds the liveness lock during fm-on.sh and releases it after success"
+
+# 4. The liveness lock is free after a failed relaunch, keeping the original exit code.
+reset_meta
+cp "$HOME_DIR/state/ios.meta" "$TMP/ios-before-failcode.meta"
+PROBE_OUT="$TMP/lock-probe-fail.out"
+rm -f "$PROBE_OUT"
+FM_FAKE_RELAUNCH_MODE=fail-code
+FM_FAKE_RELAUNCH_EXIT=42
+FM_FAKE_LOCK_PROBE="$LIVENESS_LOCK"
+FM_FAKE_LOCK_PROBE_OUT="$PROBE_OUT"
+FM_FAKE_WAKE_LIB="$ROOT/bin/fm-wake-lib.sh"
+OUT=$(run_relaunch ios claude claude-opus-5-5 medium); RC=$?
+unset FM_FAKE_RELAUNCH_MODE FM_FAKE_RELAUNCH_EXIT FM_FAKE_LOCK_PROBE FM_FAKE_LOCK_PROBE_OUT FM_FAKE_WAKE_LIB
+expect_code 42 "$RC" "a failed remote relaunch must keep fm-on.sh's original exit code"$'\n'"$OUT"
+[ -f "$PROBE_OUT" ] && [ "$(cat "$PROBE_OUT")" = held ] \
+  || fail "the liveness lock must be held during a failing fm-on.sh call (observed: $(cat "$PROBE_OUT" 2>/dev/null || echo missing))"
+liveness_lock_is_free \
+  || fail "the liveness lock must be free after a failed remote relaunch"
+cmp -s "$TMP/ios-before-failcode.meta" "$HOME_DIR/state/ios.meta" \
+  || fail "a failed remote relaunch must leave parent metadata unchanged"
+pass "a failed remote relaunch releases the liveness lock and keeps its original exit code"
+
+# 5. The liveness lock is free after a signal interrupts an in-flight relaunch.
+reset_meta
+cp "$HOME_DIR/state/ios.meta" "$TMP/ios-before-signal.meta"
+PROBE_OUT="$TMP/lock-probe-sig.out"
+SLEEP_READY="$TMP/hang.ready"
+rm -f "$PROBE_OUT" "$SLEEP_READY"
+env FM_HOME="$HOME_DIR" FM_SSH_BIN="$FAKEBIN/fake-ssh" \
+  FM_FAKE_RELAUNCH_MODE=hang \
+  FM_FAKE_SLEEP_READY="$SLEEP_READY" \
+  FM_FAKE_LOCK_PROBE="$LIVENESS_LOCK" \
+  FM_FAKE_LOCK_PROBE_OUT="$PROBE_OUT" \
+  FM_FAKE_WAKE_LIB="$ROOT/bin/fm-wake-lib.sh" \
+  "$ROOT/bin/fm-remote-secondmate-relaunch.sh" ios claude claude-opus-5-5 medium \
+  > "$TMP/sig.out" 2>&1 &
+relaunch_pid=$!
+wait_i=0
+while [ ! -f "$SLEEP_READY" ]; do
+  kill -0 "$relaunch_pid" 2>/dev/null || fail "hanging remote relaunch exited before entering fake-ssh"
+  wait_i=$((wait_i + 1))
+  [ "$wait_i" -le 250 ] || fail "hanging remote relaunch never reached fake-ssh"
+  sleep 0.02
+done
+[ -f "$PROBE_OUT" ] && [ "$(cat "$PROBE_OUT")" = held ] \
+  || fail "the liveness lock must be held before signal delivery (observed: $(cat "$PROBE_OUT" 2>/dev/null || echo missing))"
+[ "$(cat "$LIVENESS_LOCK/pid" 2>/dev/null)" = "$relaunch_pid" ] \
+  || fail "the liveness lock should be owned by the relaunch process before SIGTERM"
+kill -TERM "$relaunch_pid" 2>/dev/null || true
+wait "$relaunch_pid"; sig_rc=$?
+[ "$sig_rc" -ne 0 ] || fail "a signaled remote relaunch must exit non-zero"
+liveness_lock_is_free \
+  || fail "the liveness lock must be free after SIGTERM interrupts a remote relaunch"
+cmp -s "$TMP/ios-before-signal.meta" "$HOME_DIR/state/ios.meta" \
+  || fail "a signaled remote relaunch must leave parent metadata unchanged"
+pass "a signaled remote relaunch releases the liveness lock on exit"
 
 echo "ALL TESTS PASSED"
