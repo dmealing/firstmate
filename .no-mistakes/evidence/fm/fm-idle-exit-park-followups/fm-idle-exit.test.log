@@ -1,0 +1,27 @@
+ok - worker: a decision wait stops its worker only past 75 minutes
+ok - worker: a captain hold stops its worker only past 75 minutes
+ok - worker: a dated pause stops at once only when it ends more than 75 minutes away
+ok - worker: undated, blocked, working, busy, and unread lanes keep running; settings apply
+ok - settings: a malformed value turns its behavior off and reports once
+ok - cycle: an unchanged wait keeps the worker stopped
+ok - cycle: an answered decision relaunches the worker once, with a note
+ok - cycle: a dated pause relaunches its worker when its time arrives, and only a new pause stops it again
+ok - cycle: a failed relaunch is reported once, held, and recoverable by hand
+ok - cycle: a relaunch deferred at project capacity is held silently, leaves no temp notes, and is retried by a later tick
+ok - crew state: a stopped worker reads as a deliberate pause, not a dead pane
+ok - steer: a steer to a stopped worker relaunches it and keeps the message
+ok - steer: fm-send reports relaunch non-occurrence for both outcomes and promises a watcher retry only for exit 75
+ok - secondmate: an idle mate stops only past 75 minutes
+ok - secondmate: child work, a recent report, and the off switch keep a mate running
+ok - liveness: a deliberate idle stop survives the probe while a crash still relaunches
+ok - secondmate: a routed message relaunches a stopped mate
+ok - secondmate: a failed relaunch hands the mate back to the liveness guarantee
+fm-idle-exit: not stopping lane: something it started is still running under its agent (2542785 sleep)
+ok - worker: a background child under the agent keeps a long wait from stopping it
+ok - worker: a long wait with nothing under the agent still stops it
+ok - worker: a long-lived helper started with the session does not count as work
+ok - worker: a process tree that cannot be read or classified reads as busy
+ok - worker: the background-work exit picker is dismissed without choosing exit
+ok - secondmate: its own background job under the agent keeps it running
+ok - worker: review-park refuses idle-exit in preflight and under the task meta lock
+idle exit=0
