@@ -9,6 +9,7 @@ metadata:
 # Validation supervision
 
 For a no-mistakes ship, trigger validation on the same worker after its implementation commit, using the harness invocation owned by `harness-adapters`.
+When a worker skips the gate on `no-mistakes axi triage`'s `verdict: skip` and reports `done: PR <url> checks green` (`bin/fm-dod-lib.sh` owns the verdict contract), do not send that worker into `/no-mistakes` validation; merge authority and the green-checks rule apply unchanged.
 The task worker that starts a no-mistakes run drives the pipeline and owns every `no-mistakes axi run` and `no-mistakes axi respond` call through the next gate or outcome.
 Firstmate never invokes `no-mistakes axi respond` for a crew-owned run.
 `bin/fm-dod-lib.sh` owns the worker's pre-start sequence: the `bin/fm-validation-admit.sh` machine-headroom wait, then the conflict check (base branch and branches in validation) immediately before the run, and the `nm-triage-stop` escalation in place of a self-granted `--triage-override`.

@@ -1702,7 +1702,11 @@ test_closes_is_rendered_only_when_set() {
   # shellcheck disable=SC2016  # literal backticks in rendered prose must stay unexpanded
   assert_grep 'pass `--closes 8504` on every `no-mistakes axi run` that starts a run' "$brief" \
     "the no-mistakes drive instruction does not pass --closes on every run start"
-  ! grep -q 'Closes #8504' "$brief" || fail "the pipeline-written PR path told the worker to write a Closes line"
+  # shellcheck disable=SC2016  # literal backticks in rendered prose must stay unexpanded
+  assert_grep 'with a plain `Closes #8504` line in its body' "$brief" \
+    "the skipped-gate PR has no closing reference"
+  ! grep -v 'verdict: skip`: skip the gate run' "$brief" | grep -q 'Closes #8504' \
+    || fail "the pipeline-written PR path told the worker to write a Closes line"
 
   FM_HOME="$home" "$ROOT/bin/fm-brief.sh" brief-closes-manual some-proj --mode no-mistakes --pr manual --closes 8504 >/dev/null 2>&1 \
     || fail "pr=manual --closes should scaffold"
