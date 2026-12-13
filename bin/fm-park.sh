@@ -914,7 +914,7 @@ visit_lanes() {  # <cursor> <visit> <id>...
   start=$(cat "$cursor" 2>/dev/null || true)
   ordered=$(printf '%s\n' "$@" | LC_ALL=C sort | START=$start LC_ALL=C awk '
     BEGIN { start = ENVIRON["START"] }
-    $0 < start { rest[++n] = $0; next }
+    ("x" $0) < ("x" start) { rest[++n] = $0; next }
     { print }
     END { for (i = 1; i <= n; i++) print rest[i] }
   ')

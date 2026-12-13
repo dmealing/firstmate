@@ -1086,13 +1086,13 @@ SH
   # Tick 1: lane (PR 1) runs out of time; cursor saves lane-a.
   # Tick 2: resumes at lane-a (PR 2), which runs out of time; cursor saves lane2.
   # Tick 3: resumes at lane2 (PR 3), wraps to lane (PR 1) and lane-a (PR 2), clears cursor.
-  printf 'sleep 2\n' > "$w/gh.1.sh"
-  printf 'sleep 2\n' > "$w/gh.2.sh"
+  printf 'sleep 3\n' > "$w/gh.1.sh"
+  printf 'sleep 3\n' > "$w/gh.2.sh"
 
   if [ -n "$lc" ]; then
-    out=$(LC_ALL="$lc" FM_PARK_TICK_SECS=2 run_park "$w" tick 2>&1)
+    out=$(LC_ALL="$lc" FM_PARK_TICK_SECS=4 run_park "$w" tick 2>&1)
   else
-    out=$(FM_PARK_TICK_SECS=2 run_park "$w" tick 2>&1)
+    out=$(FM_PARK_TICK_SECS=4 run_park "$w" tick 2>&1)
   fi
   [ -z "$out" ] || fail "$label: tick 1 printed: $out"
   [ "$(cat "$w/state/.review-park-tick-next" 2>/dev/null)" = lane-a ] \
@@ -1101,9 +1101,9 @@ SH
     || fail "$label: tick 1 visited '$(paste -sd, "$w/visit.log")', expected 1"
 
   if [ -n "$lc" ]; then
-    out=$(LC_ALL="$lc" FM_PARK_TICK_SECS=2 run_park "$w" tick 2>&1)
+    out=$(LC_ALL="$lc" FM_PARK_TICK_SECS=4 run_park "$w" tick 2>&1)
   else
-    out=$(FM_PARK_TICK_SECS=2 run_park "$w" tick 2>&1)
+    out=$(FM_PARK_TICK_SECS=4 run_park "$w" tick 2>&1)
   fi
   [ -z "$out" ] || fail "$label: tick 2 printed: $out"
   [ "$(cat "$w/state/.review-park-tick-next" 2>/dev/null)" = lane2 ] \
@@ -1130,6 +1130,25 @@ test_tick_cursor_order_is_locale_independent() {
     run_tick_locale_cursor_case en-us-utf8 en_US.UTF-8
   fi
   pass "visit_lanes orders and resumes lane, lane-a, and lane2 by C byte order regardless of locale"
+}
+
+test_tick_cursor_compares_numeric_ids_as_strings() {
+  local w id out next
+  w=$(make_world tick-numeric "$GH_URL"); gh_fixture "$w/gh.1.json"; park_world "$w"
+  for id in 10 2; do
+    cp "$w/state/lane.meta" "$w/state/$id.meta"
+    cp "$w/state/lane.review-park" "$w/state/$id.review-park"
+  done
+  rm -f "$w/state/lane.meta" "$w/state/lane.review-park"
+  printf 'sleep 3\n' > "$w/gh.1.sh"
+  printf 'sleep 3\n' > "$w/gh.2.sh"
+  for next in 2 10; do
+    out=$(FM_PARK_TICK_SECS=4 run_park "$w" tick 2>&1)
+    [ -z "$out" ] || fail "numeric: tick printed: $out"
+    [ "$(cat "$w/state/.review-park-tick-next" 2>/dev/null)" = "$next" ] \
+      || fail "numeric: cursor was '$(cat "$w/state/.review-park-tick-next" 2>/dev/null)', expected $next"
+  done
+  pass "visit_lanes resumes numeric ids by C byte order, not numeric value"
 }
 
 test_quiet_parked_lane_and_approval_do_not_relaunch() {
@@ -1531,6 +1550,7 @@ fm_test_run \
   test_slow_relaunch_is_never_cut_short_by_the_tick \
   test_tick_resumes_where_the_last_one_ran_out_of_time \
   test_tick_cursor_order_is_locale_independent \
+  test_tick_cursor_compares_numeric_ids_as_strings \
   test_quiet_parked_lane_and_approval_do_not_relaunch \
   test_failed_relaunch_keeps_record_and_stops_retrying \
   test_capacity_deferred_relaunch_is_retried_by_a_later_tick \
