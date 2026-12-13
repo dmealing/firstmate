@@ -47,10 +47,11 @@
 # An undated pause, a blocked line, and every other state never qualify.
 # Before a stop the lane must also be local (no remote_host), on a backend
 # whose agent state, exit, and relaunch are verified (bin/fm-control-lib.sh),
-# with its brief and worktree present, an empty steering inbox, an agent that
-# reads alive and exactly idle, nothing running under it (below), and a current
-# state from bin/fm-crew-state.sh other than working (so an executing
-# no-mistakes run or a busy pane keeps it running).
+# not already parked on review (state/<id>.review-park, owned by
+# bin/fm-park.sh), with its brief and worktree present, an empty steering
+# inbox, an agent that reads alive and exactly idle, nothing running under it
+# (below), and a current state from bin/fm-crew-state.sh other than working
+# (so an executing no-mistakes run or a busy pane keeps it running).
 #
 # Idle means the agent and everything it started are doing nothing. The agent's
 # process tree is read from the endpoint's own process view (the pane's shell
@@ -83,8 +84,9 @@
 #
 # exit <id> takes the lane lock (state/.idle-exit-<id>.lock), re-checks every
 # condition, then under the task's meta lock (the lock bin/fm-send.sh records a
-# steer under) checks the inbox and idle state once more and writes the record
-# marked pending=1, releases that lock, stops the agent, and rewrites the
+# steer under and bin/fm-park.sh writes state/<id>.review-park under) checks
+# for a review-park record, the inbox, and idle state once more and writes the
+# record marked pending=1, releases that lock, stops the agent, and rewrites the
 # record without pending once the stop is confirmed. A secondmate's stop also
 # holds its liveness lock. No status line is appended: the worker's declared
 # wait stays its latest event. Exit status 3 means the
@@ -218,6 +220,7 @@ lane_busy() {  # <id>
 record_path() { printf '%s/%s.idle-exit' "$STATE" "$1"; }
 record_get() { fm_meta_get "$(record_path "$1")" "$2"; }
 record_exists() { [ -e "$(record_path "$1")" ] || [ -L "$(record_path "$1")" ]; }
+park_record_exists() { [ -e "$STATE/$1.review-park" ] || [ -L "$STATE/$1.review-park" ]; }
 record_write() {  # <id> <key=value>...
   local id=$1 tmp
   shift
@@ -538,6 +541,7 @@ worker_preflight() {  # <id>
   wt=$(fm_meta_get "$meta" worktree)
   [ -n "$wt" ] && [ -d "$wt" ] || { echo "its local copy is missing"; return 1; }
   record_exists "$id" && { echo "it is already stopped"; return 1; }
+  park_record_exists "$id" && { echo "review-park already owns it"; return 1; }
   worker_wait "$id" || { echo "it is not in a qualifying declared wait"; return 1; }
   worker_wait_long || { echo "its $WAIT_KIND wait is not long enough"; return 1; }
   agent_quiet "$id" || return 1
@@ -632,12 +636,18 @@ cmd_exit() {
     why=$(worker_preflight "$id") || die "not stopping $id: $why" 3
   fi
   # bin/fm-send.sh writes a steer under the task's meta lock and looks for the
-  # record only after releasing it, so the last quiet check and the pending
-  # record are made under that lock: a steer recorded first refuses the stop,
-  # and one recorded afterwards finds the record and relaunches the agent. The
-  # lock is released before the stop because bin/fm-control.sh takes it too.
+  # record only after releasing it, and bin/fm-park.sh checks for an idle-exit
+  # record and writes state/<id>.review-park under that same lock, so the last
+  # review-park check, quiet check, and pending record are made under that lock:
+  # a steer or review-park recorded first refuses the stop, and one recorded
+  # afterwards finds this record. The lock is released before the stop because
+  # bin/fm-control.sh takes it too.
   meta_lock=$(fm_meta_lock_path "$(meta_of "$id")") || die "not stopping $id: its task metadata lock could not be resolved" 3
   fm_task_inbox_lock_acquire "$meta_lock" || die "not stopping $id: its task metadata could not be locked" 3
+  if park_record_exists "$id"; then
+    fm_lock_release "$meta_lock" || true
+    die "not stopping $id: review-park already owns it" 3
+  fi
   if ! why=$(agent_quiet "$id"); then
     fm_lock_release "$meta_lock" || true
     die "not stopping $id: $why" 3
@@ -869,8 +879,8 @@ cmd_run() {
   case "$verb" in exit|wake) ;; *) die "usage: fm-idle-exit.sh run <task-id> exit|wake [<args>...]" 2 ;; esac
   shift 2
   # A command substitution does not inherit the EXIT trap, so the action
-  # releases its own locks.
-  out=$( LOCKS_HELD=; trap release_locks EXIT; "cmd_$verb" "$id" "$@" 2>&1 ) || rc=$?
+  # releases its own locks and removes any temporary relaunch note.
+  out=$( LOCKS_HELD=; NOTE_TMP=; trap cleanup EXIT; "cmd_$verb" "$id" "$@" 2>&1 ) || rc=$?
   # 3 is a lane that no longer qualified and 75 a relaunch deferred at project
   # capacity: nothing changed and nothing to say.
   if [ "$rc" -ne 0 ] && [ "$rc" -ne 3 ] && [ "$rc" -ne "$FM_PROJECT_CAPACITY_DEFER_EXIT" ]; then

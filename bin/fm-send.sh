@@ -1228,21 +1228,30 @@ else
     fi
     # A session stopped while idle is relaunched before the ring, so the steer
     # just recorded reaches a live agent (bin/fm-idle-exit.sh owns the record
-    # and the relaunch). The steer is already durably sent: a failed relaunch
-    # never changes the exit status, and the watcher's tick retries it.
+    # and the relaunch). The steer is already durably sent: a deferred or failed
+    # relaunch never changes the exit status; only a deferral (exit 75,
+    # FM_PROJECT_CAPACITY_DEFER_EXIT in bin/fm-project-capacity-lib.sh) is
+    # retried by the watcher's tick, while a failure records relaunch_error for
+    # a manual wake.
     if [ -e "$STATE/$INBOX_TASK_ID.idle-exit" ]; then
+      # shellcheck source=bin/fm-project-capacity-lib.sh
+      . "$SCRIPT_DIR/fm-project-capacity-lib.sh"
       idle_exit_config=${FM_CONFIG_OVERRIDE:-$FM_HOME/config}
-      if idle_exit_out=$(FM_HOME="$FM_HOME" FM_STATE_OVERRIDE="$STATE" \
-          FM_CONFIG_OVERRIDE="$idle_exit_config" \
-          "$SCRIPT_DIR/fm-idle-exit.sh" wake "$INBOX_TASK_ID" \
-          --trigger "an instruction arrived in its inbox" 2>&1); then
+      idle_exit_rc=0
+      idle_exit_out=$(FM_HOME="$FM_HOME" FM_STATE_OVERRIDE="$STATE" \
+        FM_CONFIG_OVERRIDE="$idle_exit_config" \
+        "$SCRIPT_DIR/fm-idle-exit.sh" wake "$INBOX_TASK_ID" \
+        --trigger "an instruction arrived in its inbox" 2>&1) || idle_exit_rc=$?
+      if [ "$idle_exit_rc" -eq 0 ]; then
         echo "fm-send: $INBOX_TASK_ID had been stopped while idle; relaunched it to read the steer recorded at $INBOX_RECORD" >&2
         if fm_backend_validate_task_endpoint "$TARGET_META" "$INBOX_TASK_ID" >/dev/null 2>&1 \
           && [ -n "${FM_BACKEND_VALIDATED_TARGET:-}" ]; then
           T=$FM_BACKEND_VALIDATED_TARGET
         fi
+      elif [ "$idle_exit_rc" -eq "$FM_PROJECT_CAPACITY_DEFER_EXIT" ]; then
+        echo "fm-send: $INBOX_TASK_ID is stopped while idle and its relaunch did not happen ($(printf '%s\n' "$idle_exit_out" | tail -1)); the steer is durably recorded at $INBOX_RECORD and the watcher retries the relaunch" >&2
       else
-        echo "fm-send: $INBOX_TASK_ID is stopped while idle and its relaunch failed ($(printf '%s\n' "$idle_exit_out" | tail -1)); the steer is durably recorded at $INBOX_RECORD and the watcher retries the relaunch" >&2
+        echo "fm-send: $INBOX_TASK_ID is stopped while idle and its relaunch did not happen ($(printf '%s\n' "$idle_exit_out" | tail -1)); the steer is durably recorded at $INBOX_RECORD" >&2
       fi
     fi
     # Ring the doorbell, best-effort: no ring outcome changes the exit status,

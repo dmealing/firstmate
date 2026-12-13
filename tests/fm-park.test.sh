@@ -498,6 +498,47 @@ test_park_serializes_final_check_with_inbox_delivery() {
   pass "park holds the inbox delivery lock across its final check and stop, refusing a newly delivered instruction without stopping the agent"
 }
 
+test_park_serializes_record_write_with_idle_exit() {
+  local w inbox_lock meta_lock pid rc=0 out
+  w=$(make_world park-idle-exit-lock "$GH_URL")
+  gh_fixture "$w/gh.1.json"
+  (
+    # shellcheck source=/dev/null
+    . "$ROOT/bin/fm-task-inbox-lib.sh"
+    inbox_lock=$(fm_task_inbox_delivery_lock_path "$w/state" lane)
+    meta_lock=$(fm_meta_lock_path "$w/state/lane.meta")
+    fm_lock_acquire_wait "$meta_lock" || exit 99
+    run_park "$w" park lane >"$w/park.out" 2>&1 &
+    pid=$!
+    # Wait until park passes its second forge read and acquires the inbox lock,
+    # proving preflight passed and park is now blocked on the task meta lock.
+    for _ in $(seq 1 200); do
+      if [ "$(cat "$w/gh.count" 2>/dev/null || echo 0)" -ge 2 ] && [ -d "$inbox_lock" ]; then
+        break
+      fi
+      sleep 0.05
+    done
+    if [ "$(cat "$w/gh.count" 2>/dev/null || echo 0)" -lt 2 ] || [ ! -d "$inbox_lock" ]; then
+      fm_lock_release "$meta_lock" || true
+      kill "$pid" 2>/dev/null || true
+      exit 98
+    fi
+    printf 'kind=worker\nexited_at=%s\nwait=paused: waiting\npending=1\n' "$(date +%s)" \
+      > "$w/state/lane.idle-exit"
+    fm_lock_release "$meta_lock"
+    rc=0; wait "$pid" || rc=$?
+    printf '%s\n' "$rc" > "$w/park.rc"
+  ) || fail "idle-exit-lock: lock orchestration failed"
+  rc=$(cat "$w/park.rc")
+  out=$(cat "$w/park.out")
+  case "$rc:$out" in 1:*"idle-exit already stopped it"*) ;; *) fail "idle-exit-lock: park did not refuse a concurrent idle-exit record: $rc $out" ;; esac
+  [ -e "$w/state/lane.idle-exit" ] || fail "idle-exit-lock: idle-exit record was removed"
+  [ ! -e "$w/state/lane.review-park" ] || fail "idle-exit-lock: park left a record behind"
+  [ ! -e "$w/control.log" ] || fail "idle-exit-lock: park stopped the agent: $(cat "$w/control.log")"
+  ! grep -q "parked on review" "$w/state/lane.status" || fail "idle-exit-lock: a parked line was appended"
+  pass "park re-checks the idle-exit record under the task meta lock before writing its park record"
+}
+
 test_park_does_not_hold_metadata_lock_through_control_exit() {
   local w out
   w=$(make_world park-control-meta-lock "$GH_URL")
@@ -1397,6 +1438,7 @@ fm_test_run \
   test_park_refuses_when_head_moves_after_the_verdict \
   test_park_refuses_when_the_lane_is_steered_before_the_stop \
   test_park_serializes_final_check_with_inbox_delivery \
+  test_park_serializes_record_write_with_idle_exit \
   test_park_does_not_hold_metadata_lock_through_control_exit \
   test_interrupted_park_reads_as_parking_and_the_tick_settles_it \
   test_hung_pending_check_ends_within_the_tick \
