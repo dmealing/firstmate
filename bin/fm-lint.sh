@@ -56,11 +56,13 @@
 # invocations in the core bin/ and bin/backends/ scripts so every configured
 # backlog backend follows the same tasks-axi lifecycle path.
 #
-# Lint defaults to two concurrency-limited workers over two stable logical
-# shards, and each worker runs ONE canonical root per ShellCheck process, so a
-# run holds at most JOBS concurrent ShellCheck processes. Diagnostics replay
-# in stable shard/root order. FM_LINT_JOBS=1 changes concurrency, not diagnostics
-# or exit selection.
+# Lint runs concurrency-limited workers over two stable logical shards, and
+# each worker runs ONE canonical root per ShellCheck process, so a run holds at
+# most JOBS concurrent ShellCheck processes. With neither FM_LINT_JOBS nor
+# --jobs set, a local full-set run uses one worker and every other run
+# (changed-file, explicit-path, or CI) uses two; an explicit value always wins.
+# Diagnostics replay in stable shard/root order. The worker count changes
+# concurrency, not diagnostics or exit selection.
 # --partition <k>of<n> splits the selected inventory across n CI runners,
 # each with those same concurrency-limited workers. Partitions of the full
 # canonical set are complete, disjoint, and byte-weight balanced; --list-files
@@ -750,6 +752,7 @@ fm_lint_run_backend_purity() {
 }
 
 JOBS=${FM_LINT_JOBS:-2}
+JOBS_EXPLICIT=${FM_LINT_JOBS:+1}
 TELEMETRY=${FM_LINT_TELEMETRY:-}
 FAST=0
 ANALYSIS_MODE=full
@@ -762,10 +765,12 @@ while [ "$#" -gt 0 ]; do
     --jobs)
       [ "$#" -ge 2 ] || { printf 'fm-lint.sh: --jobs requires 1 or 2.\n' >&2; exit 2; }
       JOBS=$2
+      JOBS_EXPLICIT=1
       shift 2
       ;;
     --jobs=*)
       JOBS=${1#*=}
+      JOBS_EXPLICIT=1
       shift
       ;;
     --telemetry)
@@ -1040,6 +1045,9 @@ else
 
   if [ "$full_lint" -eq 1 ]; then
     ROOTS=(bin/*.sh bin/backends/*.sh tests/*.sh)
+    if [ -z "$JOBS_EXPLICIT" ] && [ "${GITHUB_ACTIONS:-}" != true ] && [ "${CI:-}" != true ]; then
+      JOBS=1
+    fi
   else
     CHANGED_MODE=1
     fm_lint_collect_changed_roots "$merge_base"
@@ -1164,9 +1172,9 @@ ROOT_GRACE=${FM_LINT_ROOT_GRACE:-5}
 # tests/fm-pending-reply.test.sh, and
 # tests/fm-launch-prompt-signals-live-e2e.test.sh. CI runs one root per
 # lint job, so worst-case resident demand is ~8 GiB plus runner overhead,
-# inside the 16 GiB runner. Local lint defaults to two workers; two such
-# caps allow ~16 GiB resident plus host overhead, so use FM_LINT_JOBS=1 on
-# smaller local machines. A root that exceeds its cap fails by name.
+# inside the 16 GiB runner. Two concurrent workers allow ~16 GiB resident
+# plus host overhead, so a local full-set run defaults to one worker. A root
+# that exceeds its cap fails by name.
 # Never disable, narrow, or redirect source-following to fit a root under
 # the cap. The roots sidecar records each root's peak RSS; roots peaking
 # above about 3 GiB resident are reduction candidates,

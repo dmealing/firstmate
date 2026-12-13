@@ -12,6 +12,7 @@
 # SC2034. A second axis was tool-version skew: CI's ShellCheck floated with the
 # runner image and still emitted SC2015, which ShellCheck retired in 0.11.0.
 set -u
+unset FM_LINT_REQUIRE_BOUNDS
 
 # shellcheck source=tests/lib.sh
 . "$(dirname "${BASH_SOURCE[0]}")/lib.sh"
@@ -2710,6 +2711,40 @@ test_local_branch_lint_definition_change_still_uses_full_set() {
   pass "local branch with a lint-definition change still upgrades to full source-aware lint"
 }
 
+test_default_jobs_are_one_for_local_full_runs_only() {
+  local tmp fakebin diff_file case_spec label branch ci env_jobs flag want got
+  tmp=$(fm_test_tmproot fm-lint-default-jobs)
+  fakebin=$(fm_fakebin "$tmp")
+  fm_lint_stub_git "$fakebin"
+  fm_lint_stub_shellcheck "$fakebin" "$tmp/shellcheck.log"
+  diff_file="$tmp/diff.nul"
+  fm_lint_write_diff_file "$diff_file" "tests/noop.test.sh"
+  mkdir -p "$tmp/repo/bin/backends" "$tmp/repo/tests"
+  cp "$LINT" "$ROOT/bin/fm-timeout-lib.sh" "$tmp/repo/bin/"
+  printf '#!/usr/bin/env bash\nexit 0\n' > "$tmp/repo/bin/fm-lint-workflows.sh"
+  printf '#!/usr/bin/env bash\nexit 0\n' > "$tmp/repo/bin/backends/noop.sh"
+  printf '#!/usr/bin/env bash\nexit 0\n' > "$tmp/repo/tests/noop.test.sh"
+  chmod +x "$tmp/repo/bin/fm-lint-workflows.sh"
+
+  # label|branch|CI|FM_LINT_JOBS|--jobs flag|expected workers
+  for case_spec in \
+    'local full|main|false|||1' \
+    'local changed|feature|false|||2' \
+    'CI full|main|true|||2' \
+    'env override|main|false|2||2' \
+    'flag override on full|main|false||--jobs=2|2' \
+    'flag override on changed|feature|false||--jobs=1|1'; do
+    IFS='|' read -r label branch ci env_jobs flag want <<< "$case_spec"
+    PATH="$fakebin:$PATH" GITHUB_ACTIONS="$ci" CI="$ci" FM_LINT_JOBS="$env_jobs" \
+      FM_TEST_GIT_BRANCH="$branch" FM_TEST_GIT_DIFF_FILE="$diff_file" \
+      "$tmp/repo/bin/fm-lint.sh" ${flag:+"$flag"} --telemetry "$tmp/telemetry.tsv" >"$tmp/out" 2>&1 \
+      || fail "$label: lint failed"$'\n'"$(cat "$tmp/out")"
+    got=$(awk -F '\t' '$1 == "jobs" { print $2 }' "$tmp/telemetry.tsv")
+    [ "$got" = "$want" ] || fail "$label: ran with $got workers, expected $want"
+  done
+  pass "local full-set runs default to one worker, other runs to two, and explicit jobs win"
+}
+
 test_ci_changed_partition_still_upgrades_sourced_helper_with_bounds() {
   local tmp fakebin log flag_log mode_log diff_file expected_part listed out require_bounds=0
   tmp=$(fm_test_tmproot fm-lint-ci-sourced-partition)
@@ -2812,5 +2847,6 @@ test_empty_changed_partition_is_a_successful_noop
 test_local_default_bounds_cap_roots_and_warn_once_when_unavailable
 test_local_branch_sourced_helper_lints_changed_files_with_ci_note
 test_local_branch_lint_definition_change_still_uses_full_set
+test_default_jobs_are_one_for_local_full_runs_only
 test_ci_changed_partition_still_upgrades_sourced_helper_with_bounds
 test_local_exclusion_list_covers_every_no_external_sources_code
