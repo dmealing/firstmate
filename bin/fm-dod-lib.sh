@@ -114,6 +114,15 @@
 # the pipeline's own review covers every change, and a standing pass before it
 # spent a full-context review per task. A host that installs a pre-gate triage
 # command (nm-triage) names the extra pass a given change needs, if any.
+# fm_nm_triage_verdict_block owns the pre-handoff `no-mistakes axi triage`
+# verdict rule shared by the standard PR and pr=manual no-mistakes blocks:
+# workers obey triage's `verdict:` line with no size limit of their own, follow
+# triage's printed run command on `verdict: go`, escalate on `verdict: stop`,
+# fall back to the existing flow on error/unrecognised verdict or when a
+# workflow under `.github/workflows` uses `require-no-mistakes`, and otherwise
+# skip the gate on `verdict: skip` to push and open a green PR reported as
+# `done: PR <url> checks green`. Gerrit, direct-PR, local-only, and external
+# blocks do not call it and render unchanged.
 # The backgrounded drive call runs with a long --wait and the worker acts only
 # on its return, because each poll in between resends the worker's whole context.
 # This file is the one owner of the no-mistakes `--intent` contract: only the
@@ -569,6 +578,45 @@ There is no pull request, no \`gh-axi\` call, and no forge CI result to report: 
 EOF
 }
 
+# Shared pre-handoff triage verdict rule for PR-based no-mistakes ships
+# (standard PR and pr=manual). Gerrit, direct-PR, local-only, and external
+# blocks never call this helper and render unchanged.
+fm_nm_triage_verdict_block() {  # <branch> <forge-cli> <pr> <base> <base-q> <closes> <pr-base>
+  local branch=$1 forge_cli=$2 pr=$3 base=$4 base_q=$5 closes=$6 pr_base=$7
+  local triage_cmd='no-mistakes axi triage' required_flags='' add_clause='adding only any flags this contract already requires'
+  local skip_merge_base='merge the current base branch first if your branch conflicts with it'
+  local skip_pr_target=", against the task's base branch when it has one" checks_clause
+  if [ -n "$base" ]; then
+    triage_cmd="no-mistakes axi triage --base-branch $base_q"
+    required_flags="\`--base-branch $base_q\`"
+    skip_merge_base="merge the current base branch \`$base\` first if your branch conflicts with it"
+    skip_pr_target=$pr_base
+  fi
+  if [ -n "$closes" ] && [ "$pr" != manual ]; then
+    required_flags="${required_flags:+$required_flags, }\`--closes $closes\`"
+  fi
+  if [ "$pr" = manual ]; then
+    required_flags="${required_flags:+$required_flags, }\`--skip pr,ci\` (merging its steps into any \`--skip\` flag triage printed)"
+  fi
+  if [ -n "$required_flags" ]; then
+    add_clause="adding only what this contract already requires ($required_flags)"
+  fi
+  if [ "$forge_cli" = gh-axi ]; then
+    checks_clause="wait for the PR's checks with \`gh-axi pr checks <number> --watch\` (a project that reports no checks is not a failure; \`gh-axi pr checks\` exits 1 in that case)"
+  else
+    checks_clause="wait for the PR's checks with \`$forge_cli\` (a project that reports no checks is not a failure)"
+  fi
+  cat <<EOF
+Once the work is committed on \`$branch\` and before appending the first \`done:\` handoff, run \`$triage_cmd\` and obey its \`verdict:\` line - never decide from a line count, a tier, or any other field:
+- \`verdict: go\`: follow the handoff and pipeline flow below (the pre-start headroom wait, conflict check, and stop handling stay in force), except run \`$triage_cmd\` again immediately before starting the run and execute the exact command that last call printed with its flags unchanged, replacing its \`--intent "..."\` placeholder with \`--intent-file <the task intent file>\`, and $add_clause (if that last call's verdict changed, obey its new verdict).
+- \`verdict: stop\`: do not append \`done:\` and do not start a run; stop and escalate using the \`nm-triage-stop\` escalation in step 3 below, and never pass \`--triage-override\` on your own judgement.
+- If no triage command is installed, triage errors, or it prints no recognised \`verdict:\` line: follow the existing handoff and pipeline flow below unchanged.
+- \`verdict: skip\` when any workflow under \`.github/workflows\` uses the \`require-no-mistakes\` action: follow the existing handoff and pipeline flow below, because that repository refuses a PR without a gate run.
+- Any other \`verdict: skip\`: skip the gate run and the first \`done:\` handoff; run the project's local tests and lint for the change, $skip_merge_base, push only your \`$branch\` branch, and open a ready-for-review PR (not a draft) with \`$forge_cli\`${skip_pr_target}, with one line in the PR body stating that the gate was skipped on triage's verdict (update the existing PR if one is already open for \`$branch\`); then ${checks_clause}, fix any failure with a new commit, and run \`$triage_cmd\` again, obeying its new verdict.
+- After a skipped-gate PR's checks are green (or when the project reports no checks), confirm the PR is not a draft using the read-back check below, then append \`done [at=<epoch>]: PR {url} checks green\` and stop (commit nothing after pushing, because the acceptance check tests this copy's HEAD on the remote).
+EOF
+}
+
 # The no-mistakes block for a pr=manual project, where the worker owns the PR
 # title and body. The pipeline's pr step would rewrite them on every validated
 # push, so the run skips `pr` and, with no PR for it to watch, `ci`; push stays,
@@ -576,18 +624,21 @@ EOF
 # check holds unchanged. The worker then opens or updates the PR and watches its
 # checks itself. Shaped like the gerrit block: skip flags, the shared driving
 # block, then what to do once the run passes. Callers are fm_dod_block only.
-fm_dod_manual_pr_block() {  # <branch> <forge-cli> <draft-check> <contract-suffix> <nm-base> <pr-base>
-  local branch=$1 forge_cli=$2 draft_check=$3 suffix=$4 nm_base=$5 pr_base=$6
+fm_dod_manual_pr_block() {  # <branch> <forge-cli> <draft-check> <contract-suffix> <nm-base> <pr-base> <base> <base-q> <closes>
+  local branch=$1 forge_cli=$2 draft_check=$3 suffix=$4 nm_base=$5 pr_base=$6 base=$7 base_q=$8 closes=$9
   cat <<EOF
 # Definition of done
 Delivery contract: mode=no-mistakes$suffix pr=manual
 Ship branch: $branch
 This project's pull-request text is written by hand: the pipeline's \`pr\` step would rewrite the title and body you write on every validated push, so **no-mistakes runs here as a validation pass that pushes the branch**, and you then open the PR yourself.
-Pass \`--skip pr,ci\` on every \`no-mistakes axi run\` for this task, and skip nothing else: \`review\`, \`test\`, \`document\`, \`lint\`, and \`push\` still run, and \`ci\` has no pipeline-opened PR to watch.
+Pass \`--skip pr,ci\` on every \`no-mistakes axi run\` for this task, and skip nothing else beyond what \`no-mistakes axi triage\` prints: \`review\`, \`test\`, \`document\`, \`lint\`, and \`push\` still run unless triage skips them, and \`ci\` has no pipeline-opened PR to watch.
 The task is complete only when committed on your branch.
-When you believe it is complete, append \`done [at=<epoch>]: {summary}\` to the status file and stop.
+EOF
+  fm_nm_triage_verdict_block "$branch" "$forge_cli" manual "$base" "$base_q" "$closes" "$pr_base"
+  cat <<EOF
+When you believe it is complete and triage does not skip the gate, append \`done [at=<epoch>]: {summary}\` to the status file and stop.
 Firstmate will then instruct you to run /no-mistakes to validate and push.
-That first \`done:\` is the handoff that starts the pipeline, which owns the push; it is not a request to push from this copy.
+That first \`done:\` is the handoff that starts the pipeline, which owns the push; it is not a request to push from this copy, except on the triage \`verdict: skip\` path above where you push \`$branch\` and open the PR yourself.
 ${nm_base}
 EOF
   fm_nm_driving_block no-ci
@@ -608,7 +659,7 @@ EOF
 
 fm_dod_block() {  # <mode> <task-id> [branch] [<forge>] [<base>] [<consent>] [<pr>] [<closes>]
   local mode=$1 id=$2 forge=${4:-none} base=${5:-} consent=${6:-} pr=${7:-auto} closes=${8:-}
-  local branch=${3:-fm/$id} pr_base='' nm_base='' nm_closes='' nm_closes_manual='' contract_closes='' base_q contract_forge='' contract_consent='' forge_cli=gh-axi draft_check adapter
+  local branch=${3:-fm/$id} pr_base='' nm_base='' nm_closes='' nm_closes_manual='' contract_closes='' base_q='' contract_forge='' contract_consent='' forge_cli=gh-axi draft_check adapter
   # shellcheck disable=SC2016  # literal backticks in rendered prose must stay unexpanded
   local lo_track='Keep your branch a clean fast-forward onto the current default branch - if `main` has advanced, rebase onto it so the eventual merge stays a fast-forward.'
   # shellcheck disable=SC2016
@@ -757,7 +808,7 @@ EOF
       if [ "$pr" = manual ]; then
         [ -z "$nm_base" ] || nm_base="This task's base branch is \`$base\`, not the repository default: pass \`--base-branch $base_q\` on every \`no-mistakes axi run\` that starts a run, so the pipeline rebases onto that branch, and open the PR against it with \`--base $base_q\`.
 "
-        fm_dod_manual_pr_block "$branch" "$forge_cli" "$draft_check" "$contract_forge$contract_consent$contract_closes" "$nm_base$nm_closes_manual" "$pr_base"
+        fm_dod_manual_pr_block "$branch" "$forge_cli" "$draft_check" "$contract_forge$contract_consent$contract_closes" "$nm_base$nm_closes_manual" "$pr_base" "$base" "$base_q" "$closes"
         return
       fi
       cat <<EOF
@@ -766,9 +817,12 @@ Delivery contract: mode=no-mistakes$contract_forge$contract_consent$contract_clo
 Ship branch: $branch
 The task is complete only when committed on your branch.
 Run no standing \`/code-review\` or \`/simplify\` before the pipeline, whose review covers the change; where an \`nm-triage\` command is installed, follow its pre-gate line instead.
-When you believe it is complete, append \`done [at=<epoch>]: {summary}\` to the status file and stop.
+EOF
+      fm_nm_triage_verdict_block "$branch" "$forge_cli" auto "$base" "$base_q" "$closes" "$pr_base"
+      cat <<EOF
+When you believe it is complete and triage does not skip the gate, append \`done [at=<epoch>]: {summary}\` to the status file and stop.
 Firstmate will then instruct you to run /no-mistakes to validate and ship a PR.
-That first \`done:\` is the handoff that starts the pipeline, which owns the push; it is not a request to push from this copy.
+That first \`done:\` is the handoff that starts the pipeline, which owns the push; it is not a request to push from this copy, except on the triage \`verdict: skip\` path above where you push \`$branch\` and open the PR yourself.
 ${nm_base}${nm_closes}
 EOF
       fm_nm_driving_block "$forge"
