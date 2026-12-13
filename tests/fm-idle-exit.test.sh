@@ -305,6 +305,7 @@ test_cycle_failed_relaunch_reports_and_holds() {
   printf 'resolved [at=%s]: answered\n' "$(date +%s)" >> "$w/state/lane.status"
   run_idle "$w" tick
   assert_grep 'relaunch_error=' "$w/state/lane.idle-exit" "a failed relaunch is recorded"
+  ! compgen -G "$w/state/.idle-exit-note.*" >/dev/null || fail "a failed relaunch left a temporary note behind"
   out=$(run_idle "$w" tick)
   assert_contains "$out" "idle-exit wake lane failed" "a failed relaunch is reported on the next tick"
   : > "$w/control.log"
@@ -329,17 +330,20 @@ test_cycle_capacity_deferred_relaunch_is_retried() {
   assert_present "$w/state/lane.idle-exit" "a deferred relaunch keeps the record"
   assert_no_grep 'relaunch_error=' "$w/state/lane.idle-exit" "a deferral is not recorded as a failed relaunch"
   assert_absent "$w/state/.idle-exit-woke-lane" "a deferred relaunch does not stamp the lane as woken"
+  ! compgen -G "$w/state/.idle-exit-note.*" >/dev/null || fail "the deferred relaunch left a temporary note behind"
   : > "$w/control.log"
   out=$(run_idle "$w" tick)
   assert_equals "" "$out" "a deferred relaunch is not reported"
   assert_contains "$(control_log "$w")" "lane relaunch --note-file" "a later tick retries the deferred relaunch"
+  ! compgen -G "$w/state/.idle-exit-note.*" >/dev/null || fail "the retried deferred relaunch left a temporary note behind"
   rm -f "$w/control.defer"
   : > "$w/control.log"
   run_idle "$w" tick
   assert_contains "$(control_log "$w")" "lane relaunch --note-file" "the tick relaunches once capacity frees"
   assert_absent "$w/state/lane.idle-exit" "the relaunch clears the record"
   assert_present "$w/state/.idle-exit-woke-lane" "the relaunch stamps the lane"
-  pass "cycle: a relaunch deferred at project capacity is held silently and retried by a later tick"
+  ! compgen -G "$w/state/.idle-exit-note.*" >/dev/null || fail "the final relaunch left a temporary note behind"
+  pass "cycle: a relaunch deferred at project capacity is held silently, leaves no temp notes, and is retried by a later tick"
 }
 
 test_crew_state_reports_the_stop() {
@@ -369,6 +373,41 @@ test_steer_relaunches_stopped_worker() {
   find "$w/state/lane.inbox" -maxdepth 1 -name '*.msg' | grep -q . \
     || fail "the steer must stay durably recorded for the relaunched worker"
   pass "steer: a steer to a stopped worker relaunches it and keeps the message"
+}
+
+test_steer_to_stopped_worker_distinguishes_deferral_from_failure() {
+  local w out
+  w=$(make_world steer-defer)
+  stop_worker_on_decision "$w"
+  : > "$w/control.defer"
+  out=$(PATH="$w/fakebin:$BASE_PATH" TMUX='' FM_BACKEND=tmux FM_HOME="$w" \
+    FM_STATE_OVERRIDE="$w/state" FM_CONFIG_OVERRIDE="$w/config" \
+    FM_IDLE_EXIT_CONTROL_BIN="$w/fakebin/fm-control.sh" \
+    FM_IDLE_EXIT_CREW_STATE_BIN="$w/fakebin/fm-crew-state.sh" \
+    "$ROOT/bin/fm-send.sh" lane "use option A" 2>&1) || fail "fm-send with deferred relaunch must succeed: $out"
+  assert_contains "$out" "its relaunch did not happen (" "a deferred steer must say the relaunch did not happen"
+  assert_not_contains "$out" "its relaunch failed" "a capacity deferral must not say the relaunch failed"
+  assert_contains "$out" "the watcher retries the relaunch" "a capacity deferral must promise a watcher retry"
+  assert_present "$w/state/lane.idle-exit" "a deferred steer keeps the idle-exit record"
+  assert_no_grep 'relaunch_error=' "$w/state/lane.idle-exit" "a deferred steer does not record relaunch_error"
+  find "$w/state/lane.inbox" -maxdepth 1 -name '*.msg' | grep -q . \
+    || fail "the steer must stay durably recorded after a deferred relaunch"
+
+  w=$(make_world steer-fail)
+  stop_worker_on_decision "$w"
+  : > "$w/control.fail"
+  out=$(PATH="$w/fakebin:$BASE_PATH" TMUX='' FM_BACKEND=tmux FM_HOME="$w" \
+    FM_STATE_OVERRIDE="$w/state" FM_CONFIG_OVERRIDE="$w/config" \
+    FM_IDLE_EXIT_CONTROL_BIN="$w/fakebin/fm-control.sh" \
+    FM_IDLE_EXIT_CREW_STATE_BIN="$w/fakebin/fm-crew-state.sh" \
+    "$ROOT/bin/fm-send.sh" lane "use option B" 2>&1) || fail "fm-send with failed relaunch must succeed: $out"
+  assert_contains "$out" "its relaunch did not happen (" "a failed steer must say the relaunch did not happen"
+  assert_not_contains "$out" "the watcher retries the relaunch" "a failed relaunch must not promise a watcher retry"
+  assert_present "$w/state/lane.idle-exit" "a failed steer keeps the idle-exit record"
+  assert_grep 'relaunch_error=' "$w/state/lane.idle-exit" "a failed steer records relaunch_error"
+  find "$w/state/lane.inbox" -maxdepth 1 -name '*.msg' | grep -q . \
+    || fail "the steer must stay durably recorded after a failed relaunch"
+  pass "steer: fm-send reports relaunch non-occurrence for both outcomes and promises a watcher retry only for exit 75"
 }
 
 # --- secondmates --------------------------------------------------------------------
@@ -578,6 +617,63 @@ test_secondmate_with_background_child_is_not_stopped() {
   pass "secondmate: its own background job under the agent keeps it running"
 }
 
+test_review_park_refuses_idle_exit_in_preflight_and_under_meta_lock() {
+  local w now out rc meta_lock pid
+  w=$(make_world review-park-preflight)
+  now=$(date +%s)
+  printf 'paused [at=%s]: waiting until %s\n' "$now" "$(iso_at $(( now + 9000 )))" > "$w/state/lane.status"
+  printf 'pr=https://github.com/example/repo/pull/7\nhead=abc\nparked_at=%s\nslot_leased=no\npending=1\n' "$now" \
+    > "$w/state/lane.review-park"
+  out=$(run_idle "$w" tick 2>&1)
+  assert_equals "" "$out" "a tick must not report a lane already claimed by review-park"
+  assert_not_contains "$(control_log "$w")" "lane exit" "a tick must not stop a lane with a review-park record"
+  assert_absent "$w/state/lane.idle-exit" "a tick must not write an idle-exit record beside a review-park record"
+  rc=0; out=$(run_idle "$w" exit lane 2>&1) || rc=$?
+  assert_equals 3 "$rc" "worker preflight must refuse a review-parked lane with exit 3"
+  assert_contains "$out" "review-park" "the refusal must name review-park"
+  assert_absent "$w/state/lane.idle-exit" "a refused direct exit must leave no idle-exit record"
+  assert_present "$w/state/lane.review-park" "the review-park record must stay untouched"
+
+  # Interleaving: worker_preflight passes before review-park writes its record,
+  # then review-park claims the task meta lock and writes state/lane.review-park
+  # before cmd_exit enters the same critical section.
+  w=$(make_world review-park-interleave)
+  now=$(date +%s)
+  printf 'paused [at=%s]: waiting until %s\n' "$now" "$(iso_at $(( now + 9000 )))" > "$w/state/lane.status"
+  cat > "$w/fakebin/fm-crew-state.sh" <<SH
+#!/usr/bin/env bash
+: > "$w/preflight.done"
+echo 'state: paused · source: status-log · waiting'
+SH
+  chmod +x "$w/fakebin/fm-crew-state.sh"
+  (
+    # shellcheck source=/dev/null
+    . "$ROOT/bin/fm-wake-lib.sh"
+    meta_lock=$(fm_meta_lock_path "$w/state/lane.meta")
+    fm_lock_acquire_wait "$meta_lock" || exit 99
+    run_idle "$w" exit lane >"$w/exit.out" 2>&1 &
+    pid=$!
+    for _ in $(seq 1 200); do
+      [ -e "$w/preflight.done" ] && break
+      sleep 0.05
+    done
+    [ -e "$w/preflight.done" ] || { fm_lock_release "$meta_lock" || true; kill "$pid" 2>/dev/null || true; exit 98; }
+    printf 'pr=https://github.com/example/repo/pull/7\nhead=abc\nparked_at=%s\nslot_leased=no\npending=1\n' "$now" \
+      > "$w/state/lane.review-park"
+    fm_lock_release "$meta_lock"
+    rc=0; wait "$pid" || rc=$?
+    printf '%s\n' "$rc" > "$w/exit.rc"
+  ) || fail "review-park-interleave: lock orchestration failed"
+  rc=$(cat "$w/exit.rc")
+  out=$(cat "$w/exit.out")
+  assert_equals 3 "$rc" "cmd_exit must refuse a concurrent review-park record under the meta lock with exit 3: $out"
+  assert_contains "$out" "review-park" "the meta-lock refusal must name review-park"
+  assert_not_contains "$(control_log "$w")" "lane exit" "a refused concurrent exit must not stop the agent"
+  assert_absent "$w/state/lane.idle-exit" "a refused concurrent exit must not write an idle-exit record"
+  assert_present "$w/state/lane.review-park" "the concurrent review-park record must survive"
+  pass "worker: review-park refuses idle-exit in preflight and under the task meta lock"
+}
+
 test_decision_wait_threshold_both_sides
 test_held_wait_threshold
 test_dated_pause_threshold_both_sides
@@ -590,6 +686,7 @@ test_cycle_failed_relaunch_reports_and_holds
 test_cycle_capacity_deferred_relaunch_is_retried
 test_crew_state_reports_the_stop
 test_steer_relaunches_stopped_worker
+test_steer_to_stopped_worker_distinguishes_deferral_from_failure
 test_secondmate_idle_threshold_both_sides
 test_secondmate_with_work_keeps_running
 test_liveness_leaves_deliberate_stop_down_and_relaunches_crash
@@ -601,3 +698,4 @@ test_session_helper_under_the_agent_does_not_count
 test_unreadable_or_unclassified_tree_is_not_stopped
 test_exit_picker_is_dismissed_and_leaves_no_record
 test_secondmate_with_background_child_is_not_stopped
+test_review_park_refuses_idle_exit_in_preflight_and_under_meta_lock
