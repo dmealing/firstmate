@@ -12,6 +12,7 @@
 # SC2034. A second axis was tool-version skew: CI's ShellCheck floated with the
 # runner image and still emitted SC2015, which ShellCheck retired in 0.11.0.
 set -u
+unset FM_LINT_REQUIRE_BOUNDS
 
 # shellcheck source=tests/lib.sh
 . "$(dirname "${BASH_SOURCE[0]}")/lib.sh"
@@ -904,8 +905,6 @@ test_changed_mode_invokes_shellcheck_once_per_root() {
   fm_lint_stub_shellcheck "$fakebin" "$log"
   diff_file="$tmp/diff.nul"
   first="bin/fm-afk-launch.sh"
-  # Pick two entrypoints that nothing else `# shellcheck source=`s: a sourced
-  # helper would upgrade this pair to the full canonical set.
   second="bin/fm-on.sh"
   fm_lint_write_diff_file "$diff_file" "$first" "$second"
 
@@ -1915,12 +1914,17 @@ test_root_memory_limit_reports_a_named_death() {
   printf '#!/usr/bin/env bash\nexit 0\n' > "$hoarder"
   printf '#!/usr/bin/env bash\nexit 0\n' > "$ok"
 
-  # Control: with no memory limit the same allocator succeeds, so a memory
-  # death below can only come from the enforced cap.
+  # Control: a copy without the sibling watchdog library warns once and runs
+  # unbounded, proving the allocator succeeds without any memory limit.
+  local lone_dir
+  lone_dir="$tmp/lone"
+  mkdir -p "$lone_dir"
+  cp "$LINT" "$lone_dir/fm-lint.sh"
+  chmod +x "$lone_dir/fm-lint.sh"
   rc=0
   out=$(PATH="$fakebin:$PATH" FM_LINT_JOBS=1 \
     FM_TEST_STUB_LOG="$stub_log" \
-    "$LINT" --telemetry "$tmp/control.tsv" "$ok" "$hoarder" 2>&1) || rc=$?
+    "$lone_dir/fm-lint.sh" --telemetry "$tmp/control.tsv" "$ok" "$hoarder" 2>&1) || rc=$?
   [ "$rc" -eq 0 ] || fail "the allocator failed without any memory limit"$'\n'"$out"
   grep -q $'^meta\tbounds_enforced\t0$' "$tmp/control.roots.tsv" \
     || fail "the control run was not unbounded"
@@ -1951,7 +1955,7 @@ test_root_memory_limit_reports_a_named_death() {
 }
 
 test_memory_failure_retries_without_external_sources() {
-  local tmp fakebin fixture out rc log rss_kib require_bounds=0 mode
+  local tmp fakebin fixture out rc log rss_kib require_bounds=0 mode lint_cmd lone_dir
   local -a modes=(0)
   if fm_lint_bounds_supported; then
     require_bounds=1
@@ -1959,6 +1963,10 @@ test_memory_failure_retries_without_external_sources() {
   fi
   tmp=$(fm_test_tmproot fm-lint-memory-fallback)
   fakebin=$(fm_fakebin "$tmp")
+  lone_dir="$tmp/lone"
+  mkdir -p "$lone_dir"
+  cp "$LINT" "$lone_dir/fm-lint.sh"
+  chmod +x "$lone_dir/fm-lint.sh"
   fixture="$tmp/teardown.sh"
   log="$tmp/flags.log"
   printf '#!/usr/bin/env bash\n# shellcheck source=lib.sh\nexit 0\n' > "$fixture"
@@ -1990,8 +1998,13 @@ SH
   for mode in "${modes[@]}"; do
     : > "$log"
     rc=0
+    if [ "$mode" -eq 1 ]; then
+      lint_cmd=$LINT
+    else
+      lint_cmd="$lone_dir/fm-lint.sh"
+    fi
     out=$(PATH="$fakebin:$PATH" FM_LINT_JOBS=1 FM_LINT_REQUIRE_BOUNDS="$mode" \
-      FM_TEST_FALLBACK_LOG="$log" "$LINT" --telemetry "$tmp/pass.$mode.tsv" "$fixture" 2>&1) || rc=$?
+      FM_TEST_FALLBACK_LOG="$log" "$lint_cmd" --telemetry "$tmp/pass.$mode.tsv" "$fixture" 2>&1) || rc=$?
     [ "$rc" -eq 0 ] || fail "a clean no-source fallback did not pass (bounded=$mode)"$'\n'"$out"
     assert_grep $'source_directives\t1' "$tmp/pass.$mode.tsv" "telemetry lost the root's source directive"
     assert_grep $'source_followed_directives\t0' "$tmp/pass.$mode.tsv" \
@@ -2117,11 +2130,15 @@ SH
 }
 
 test_memory_evidence_outranks_findings_and_signal_reasons() {
-  local tmp fakebin roots_log out rc name reason bounded
+  local tmp fakebin roots_log out rc name reason bounded lone_dir
   local -a roots modes
   tmp=$(fm_test_tmproot fm-lint-memory-evidence)
   fakebin=$(fm_fakebin "$tmp")
   fm_lint_stub_reactive_shellcheck "$fakebin"
+  lone_dir="$tmp/lone"
+  mkdir -p "$lone_dir"
+  cp "$LINT" "$lone_dir/fm-lint.sh"
+  chmod +x "$lone_dir/fm-lint.sh"
   roots=()
   for name in oom-exit1 oom-heap oom-kill oom-text-findings; do
     printf '#!/usr/bin/env bash\nexit 0\n' > "$tmp/$name.sh"
@@ -2144,7 +2161,7 @@ test_memory_evidence_outranks_findings_and_signal_reasons() {
         "$LINT" --telemetry "$tmp/lint.$bounded.tsv" "${roots[@]}" 2>&1) || rc=$?
     else
       out=$(PATH="$fakebin:$PATH" FM_LINT_JOBS=1 \
-        "$LINT" --telemetry "$tmp/lint.$bounded.tsv" "${roots[@]}" 2>&1) || rc=$?
+        "$lone_dir/fm-lint.sh" --telemetry "$tmp/lint.$bounded.tsv" "${roots[@]}" 2>&1) || rc=$?
     fi
     [ "$rc" -ne 0 ] || fail "memory deaths unexpectedly passed (bounded=$bounded)"
     for name in oom-exit1 oom-heap oom-kill oom-text-findings; do
@@ -2356,18 +2373,29 @@ test_roots_sidecar_records_per_root_lifecycle() {
   rc=0
   out=$(PATH="$fakebin:$PATH" FM_TEST_STUB_LOG="$stub_log" \
     "$LINT" --telemetry "$telemetry" "$alpha" "$beta" "$gamma" 2>&1) || rc=$?
-  [ "$rc" -eq 0 ] || fail "a clean bounded run failed"$'\n'"$out"
+  [ "$rc" -eq 0 ] || fail "a clean default run failed"$'\n'"$out"
   [ -f "$roots_log" ] || fail "the run wrote no per-root sidecar beside telemetry"
   grep -q $'^format\tfm-lint-roots-v1$' "$roots_log" \
     || fail "the sidecar is missing its format header"
-  grep -q $'^meta\tbounds_enforced\t0$' "$roots_log" \
-    || fail "the sidecar did not record the unenforced bounds state"
-  grep -q $'^meta\ttiming_mechanism\tnone$' "$roots_log" \
-    || fail "the sidecar did not record the timing mechanism"
-  grep -q $'^meta\troot_deadline_seconds\tunbounded$' "$roots_log" \
-    || fail "the sidecar did not record the unbounded deadline state"
-  grep -q $'^meta\troot_memory_limit_kib\tunbounded$' "$roots_log" \
-    || fail "the sidecar did not record the unbounded memory state"
+  if fm_lint_bounds_supported; then
+    grep -q $'^meta\tbounds_enforced\t1$' "$roots_log" \
+      || fail "the sidecar did not record default enforced bounds"
+    grep -q $'^meta\ttiming_mechanism\tperl$' "$roots_log" \
+      || fail "the sidecar did not record the perl timing mechanism"
+    grep -q $'^meta\troot_deadline_seconds\t1200$' "$roots_log" \
+      || fail "the sidecar did not record the default deadline"
+    grep -q $'^meta\troot_memory_limit_kib\t12582912$' "$roots_log" \
+      || fail "the sidecar did not record the default memory limit"
+  else
+    grep -q $'^meta\tbounds_enforced\t0$' "$roots_log" \
+      || fail "the sidecar did not record the unenforced bounds state"
+    grep -q $'^meta\ttiming_mechanism\tnone$' "$roots_log" \
+      || fail "the sidecar did not record the timing mechanism"
+    grep -q $'^meta\troot_deadline_seconds\tunbounded$' "$roots_log" \
+      || fail "the sidecar did not record the unbounded deadline state"
+    grep -q $'^meta\troot_memory_limit_kib\tunbounded$' "$roots_log" \
+      || fail "the sidecar did not record the unbounded memory state"
+  fi
   grep -q $'^meta\troots_completed\t3$' "$roots_log" \
     || fail "the sidecar did not count three completed roots"
   [ "$(grep -c '^begin' "$roots_log")" -eq 3 ] \
@@ -2445,6 +2473,317 @@ SH
   pass "seeded dispatcher, adapter, production-owner, and test-local diagnostics preserve parity"
 }
 
+test_local_default_bounds_cap_roots_and_warn_once_when_unavailable() {
+  local tmp fakebin stub_log out rc lone_dir warn_count child_pid_file stub_pid_file child_pid stub_pid
+  local ok_a ok_b hoarder blocker
+  tmp=$(fm_test_tmproot fm-lint-local-default-bounds)
+  fakebin=$(fm_fakebin "$tmp")
+  stub_log="$tmp/stub.log"
+  ok_a="$tmp/ok-a.sh"
+  ok_b="$tmp/ok-b.sh"
+  hoarder="$tmp/hoarder.sh"
+  blocker="$tmp/blocker.sh"
+  printf '#!/usr/bin/env bash\nexit 0\n' > "$ok_a"
+  printf '#!/usr/bin/env bash\nexit 0\n' > "$ok_b"
+  printf '#!/usr/bin/env bash\nexit 0\n' > "$hoarder"
+  printf '#!/usr/bin/env bash\nexit 0\n' > "$blocker"
+
+  if fm_lint_bounds_supported; then
+    fm_lint_stub_reactive_shellcheck "$fakebin"
+
+    # Default local run (no FM_LINT_REQUIRE_BOUNDS) caps per-root memory.
+    rc=0
+    out=$(PATH="$fakebin:$PATH" GITHUB_ACTIONS='' CI='' FM_LINT_JOBS=1 \
+      FM_LINT_ROOT_MEMORY_KIB=262144 FM_TEST_STUB_LOG="$stub_log" \
+      "$LINT" --telemetry "$tmp/mem.tsv" "$ok_a" "$hoarder" 2>&1) || rc=$?
+    [ "$rc" -ne 0 ] || fail "default local run failed to enforce per-root memory limit"$'\n'"$out"
+    assert_contains "$out" "hoarder.sh" "default local memory limit did not name the offending root"
+    assert_contains "$out" "reason=memory" "default local memory limit did not classify memory"
+    assert_not_contains "$out" "per-root bounds unavailable" \
+      "enforceable default local run emitted an unavailable-bounds warning"
+    grep -q $'^meta\tbounds_enforced\t1$' "$tmp/mem.roots.tsv" \
+      || fail "default local run did not record enforced bounds"
+
+    # Default local run (no FM_LINT_REQUIRE_BOUNDS) enforces per-root deadline.
+    child_pid_file="$tmp/child.pid"
+    stub_pid_file="$tmp/stub.pid"
+    rc=0
+    out=$(PATH="$fakebin:$PATH" GITHUB_ACTIONS='' CI='' FM_LINT_JOBS=1 \
+      FM_LINT_ROOT_SECONDS=1 FM_LINT_ROOT_GRACE=1 \
+      FM_TEST_STUB_LOG="$stub_log" FM_TEST_CHILD_PID="$child_pid_file" \
+      FM_TEST_STUB_PID="$stub_pid_file" FM_TEST_BLOCK_SECS=300 \
+      "$LINT" --telemetry "$tmp/time.tsv" "$ok_a" "$blocker" 2>&1) || rc=$?
+    [ "$rc" -ne 0 ] || fail "default local run failed to enforce per-root deadline"$'\n'"$out"
+    assert_contains "$out" "blocker.sh" "default local deadline did not name the timed-out root"
+    assert_contains "$out" "reason=timeout" "default local deadline did not classify timeout"
+    if [ -s "$child_pid_file" ]; then
+      child_pid=$(cat "$child_pid_file")
+      kill -0 "$child_pid" 2>/dev/null \
+        && fail "default local deadline left the root's child running"
+    else
+      fail "default local deadline never recorded its child pid"
+    fi
+    if [ -s "$stub_pid_file" ]; then
+      stub_pid=$(cat "$stub_pid_file")
+      kill -0 "$stub_pid" 2>/dev/null \
+        && fail "default local deadline left ShellCheck running"
+    else
+      fail "default local deadline never recorded its ShellCheck pid"
+    fi
+  fi
+
+  # A local host without enforceable bounds warns once and continues unbounded.
+  fm_lint_stub_shellcheck "$fakebin" "$stub_log"
+  lone_dir="$tmp/lone"
+  mkdir -p "$lone_dir"
+  cp "$LINT" "$lone_dir/fm-lint.sh"
+  chmod +x "$lone_dir/fm-lint.sh"
+  : > "$stub_log"
+  rc=0
+  out=$(PATH="$fakebin:$PATH" GITHUB_ACTIONS='' CI='' FM_LINT_JOBS=1 \
+    "$lone_dir/fm-lint.sh" --telemetry "$tmp/unbounded.tsv" "$ok_a" "$ok_b" 2>&1) || rc=$?
+  [ "$rc" -eq 0 ] || fail "local run without watchdog did not continue unbounded (exit $rc)"$'\n'"$out"
+  warn_count=$(printf '%s\n' "$out" | grep -Fc 'per-root bounds unavailable' || true)
+  [ "$warn_count" -eq 1 ] \
+    || fail "local run without bounds should warn once across multiple roots, warned $warn_count times"$'\n'"$out"
+  assert_contains "$out" "continuing unbounded" \
+    "local bounds warning did not state it is continuing unbounded"
+  [ "$(LC_ALL=C sort "$stub_log")" = "$(printf '%s\n%s' "$ok_a" "$ok_b" | LC_ALL=C sort)" ] \
+    || fail "local unbounded fallback did not lint every root"$'\n'"$(cat "$stub_log")"
+  grep -q $'^meta\tbounds_enforced\t0$' "$tmp/unbounded.roots.tsv" \
+    || fail "local unbounded fallback did not record bounds_enforced=0"
+  grep -q $'^meta\ttiming_mechanism\tnone$' "$tmp/unbounded.roots.tsv" \
+    || fail "local unbounded fallback did not record timing_mechanism=none"
+  grep -q $'^meta\troot_deadline_seconds\tunbounded$' "$tmp/unbounded.roots.tsv" \
+    || fail "local unbounded fallback did not record unbounded deadline"
+  grep -q $'^meta\troot_memory_limit_kib\tunbounded$' "$tmp/unbounded.roots.tsv" \
+    || fail "local unbounded fallback did not record unbounded memory"
+
+  # Unenforceable ulimit -v: local warns once and continues; REQUIRE_BOUNDS=1 refuses.
+  if ( ulimit -Hv 2097152 ) 2>/dev/null; then
+    : > "$stub_log"
+    rc=0
+    out=$(
+      ulimit -Hv 2097152
+      PATH="$fakebin:$PATH" GITHUB_ACTIONS='' CI='' FM_LINT_JOBS=1 \
+        FM_LINT_ROOT_MEMORY_KIB=12582912 \
+        "$LINT" --telemetry "$tmp/ulimit-local.tsv" "$ok_a" "$ok_b" 2>&1
+    ) || rc=$?
+    [ "$rc" -eq 0 ] \
+      || fail "local run with unenforceable ulimit -v did not continue unbounded (exit $rc)"$'\n'"$out"
+    warn_count=$(printf '%s\n' "$out" | grep -Fc 'per-root bounds unavailable' || true)
+    [ "$warn_count" -eq 1 ] \
+      || fail "unenforceable ulimit -v should warn once, warned $warn_count times"$'\n'"$out"
+    assert_contains "$out" "ulimit -v" \
+      "unenforceable ulimit -v warning did not name ulimit -v"
+    [ "$(LC_ALL=C sort "$stub_log")" = "$(printf '%s\n%s' "$ok_a" "$ok_b" | LC_ALL=C sort)" ] \
+      || fail "unenforceable ulimit -v local run did not lint every root"
+    grep -q $'^meta\tbounds_enforced\t0$' "$tmp/ulimit-local.roots.tsv" \
+      || fail "unenforceable ulimit -v local run did not record bounds_enforced=0"
+
+    : > "$stub_log"
+    rc=0
+    out=$(
+      ulimit -Hv 2097152
+      PATH="$fakebin:$PATH" FM_LINT_JOBS=1 FM_LINT_REQUIRE_BOUNDS=1 \
+        FM_LINT_ROOT_MEMORY_KIB=12582912 \
+        "$LINT" "$ok_a" "$ok_b" 2>&1
+    ) || rc=$?
+    [ "$rc" -eq 2 ] \
+      || fail "REQUIRE_BOUNDS=1 with unenforceable ulimit -v exited $rc, expected 2"$'\n'"$out"
+    assert_contains "$out" "FM_LINT_ROOT_MEMORY_KIB" \
+      "REQUIRE_BOUNDS=1 refusal did not name FM_LINT_ROOT_MEMORY_KIB"
+    assert_contains "$out" "refusing to lint uncapped" \
+      "REQUIRE_BOUNDS=1 refusal did not refuse uncapped lint"
+    [ ! -s "$stub_log" ] \
+      || fail "REQUIRE_BOUNDS=1 still invoked ShellCheck after refusing ulimit -v"
+  fi
+  pass "default local runs enforce per-root bounds and warn once when unavailable while REQUIRE_BOUNDS refuses"
+}
+
+test_local_branch_sourced_helper_lints_changed_files_with_ci_note() {
+  local tmp fakebin log flag_log mode_log diff_file status_file telemetry listed out note_count
+  tmp=$(fm_test_tmproot fm-lint-local-sourced-helper)
+  fakebin=$(fm_fakebin "$tmp")
+  fm_lint_stub_git "$fakebin"
+  log="$tmp/shellcheck.log"
+  flag_log="$tmp/flags.log"
+  mode_log="$tmp/mode.log"
+  telemetry="$tmp/telemetry.tsv"
+  fm_lint_stub_shellcheck "$fakebin" "$log"
+  diff_file="$tmp/diff.nul"
+  fm_lint_write_diff_file "$diff_file" "bin/fm-wake-lib.sh" "README.md"
+
+  listed=$(PATH="$fakebin:$PATH" GITHUB_ACTIONS='' CI='' \
+    FM_TEST_GIT_BRANCH=feature FM_TEST_GIT_DIFF_FILE="$diff_file" \
+    "$LINT" --list-files 2>"$tmp/err") \
+    || fail "local --list-files with changed sourced helper failed"
+  [ "$listed" = "bin/fm-wake-lib.sh" ] \
+    || fail "local branch with changed sourced helper did not stay on changed files"$'\n'"listed: $listed"
+  assert_contains "$(cat "$tmp/err")" "a sourced helper changed" \
+    "local --list-files omitted the sourced-helper note"
+  assert_contains "$(cat "$tmp/err")" "CI checks its consumers" \
+    "local --list-files note did not mention CI checks its consumers"
+
+  out=$(PATH="$fakebin:$PATH" GITHUB_ACTIONS='' CI='' FM_LINT_JOBS=1 \
+    FM_TEST_GIT_BRANCH=feature FM_TEST_GIT_DIFF_FILE="$diff_file" \
+    FM_TEST_FLAG_LOG="$flag_log" FM_TEST_MODE_LOG="$mode_log" \
+    "$LINT" --telemetry "$telemetry" 2>&1) \
+    || fail "local lint with changed sourced helper failed"$'\n'"$out"
+  [ "$(cat "$log")" = "bin/fm-wake-lib.sh" ] \
+    || fail "local lint with changed sourced helper linted more than changed files"$'\n'"logged: $(cat "$log")"
+  [ "$(cat "$mode_log")" = on ] \
+    || fail "local lint with changed sourced helper disabled dataflow analysis"
+  fm_lint_assert_flag_log "$flag_log" no "SC1091,SC2034,SC2153,SC2329"
+  assert_grep $'analysis_mode\tlocal' "$telemetry" \
+    "telemetry did not record local analysis mode for a changed sourced helper"
+  note_count=$(printf '%s\n' "$out" | grep -Fc 'CI checks its consumers' || true)
+  [ "$note_count" -eq 1 ] \
+    || fail "local lint should print the sourced-helper CI note once, printed $note_count times"$'\n'"$out"
+
+  # A deleted sourced helper on a local branch also stays on changed files.
+  status_file="$tmp/name-status"
+  fm_lint_write_diff_file "$diff_file" "bin/fm-afk-launch.sh"
+  fm_lint_write_name_status "$status_file" $'D\tbin/fm-wake-lib.sh' $'M\tbin/fm-afk-launch.sh'
+  listed=$(PATH="$fakebin:$PATH" GITHUB_ACTIONS='' CI='' \
+    FM_TEST_GIT_BRANCH=feature FM_TEST_GIT_DIFF_FILE="$diff_file" \
+    FM_TEST_GIT_NAME_STATUS_FILE="$status_file" \
+    "$LINT" --list-files 2>"$tmp/del.err") \
+    || fail "local --list-files with deleted sourced helper failed"
+  [ "$listed" = "bin/fm-afk-launch.sh" ] \
+    || fail "local branch with deleted sourced helper upgraded to full set"$'\n'"listed: $listed"
+  assert_contains "$(cat "$tmp/del.err")" "CI checks its consumers" \
+    "local branch with deleted sourced helper omitted the CI note"
+  pass "local branch with a changed sourced helper lints only changed files in local mode and prints the CI note"
+}
+
+test_local_branch_lint_definition_change_still_uses_full_set() {
+  local tmp fakebin log flag_log mode_log diff_file status_file listed expected out repo_expected
+  tmp=$(fm_test_tmproot fm-lint-local-definition-full)
+  fakebin=$(fm_fakebin "$tmp")
+  fm_lint_stub_git "$fakebin"
+  log="$tmp/shellcheck.log"
+  flag_log="$tmp/flags.log"
+  mode_log="$tmp/mode.log"
+  fm_lint_stub_shellcheck "$fakebin" "$log"
+  diff_file="$tmp/diff.nul"
+  fm_lint_write_diff_file "$diff_file" "bin/fm-lint.sh" "README.md"
+  expected=$(find bin bin/backends tests -maxdepth 1 -type f -name '*.sh' ! -name '.*' -print | LC_ALL=C sort)
+
+  listed=$(PATH="$fakebin:$PATH" GITHUB_ACTIONS='' CI='' \
+    FM_TEST_GIT_BRANCH=feature FM_TEST_GIT_DIFF_FILE="$diff_file" \
+    "$LINT" --list-files 2>"$tmp/err") \
+    || fail "local --list-files with changed lint definition failed"
+  [ "$(printf '%s\n' "$listed" | LC_ALL=C sort)" = "$expected" ] \
+    || fail "local branch with changed lint definition did not select the full canonical set"
+  assert_contains "$(cat "$tmp/err")" "lint definition files changed" \
+    "local lint-definition upgrade did not explain why it used the full set"
+
+  mkdir -p "$tmp/repo/bin/backends" "$tmp/repo/tests"
+  cp "$LINT" "$tmp/repo/bin/fm-lint.sh"
+  cp "$ROOT/bin/fm-timeout-lib.sh" "$tmp/repo/bin/fm-timeout-lib.sh"
+  printf '#!/usr/bin/env bash\nexit 0\n' > "$tmp/repo/bin/fm-lint-workflows.sh"
+  printf '#!/usr/bin/env bash\nexit 0\n' > "$tmp/repo/bin/backends/noop.sh"
+  printf '#!/usr/bin/env bash\nexit 0\n' > "$tmp/repo/tests/noop.test.sh"
+  chmod +x "$tmp/repo/bin/fm-lint.sh" "$tmp/repo/bin/fm-lint-workflows.sh"
+  repo_expected=$(printf '%s\n' bin/fm-lint.sh bin/fm-lint-workflows.sh bin/fm-timeout-lib.sh bin/backends/noop.sh tests/noop.test.sh | LC_ALL=C sort)
+  out=$(PATH="$fakebin:$PATH" GITHUB_ACTIONS='' CI='' FM_LINT_JOBS=1 \
+    FM_TEST_GIT_BRANCH=feature FM_TEST_GIT_DIFF_FILE="$diff_file" \
+    FM_TEST_FLAG_LOG="$flag_log" FM_TEST_MODE_LOG="$mode_log" \
+    "$tmp/repo/bin/fm-lint.sh" 2>&1) || fail "local lint with changed lint definition failed"$'\n'"$out"
+  [ "$(LC_ALL=C sort "$log")" = "$repo_expected" ] \
+    || fail "local lint with changed lint definition did not lint the full canonical set"$'\n'"logged: $(cat "$log")"
+  [ "$(LC_ALL=C sort -u "$mode_log")" = on ] \
+    || fail "local lint-definition upgrade disabled dataflow analysis"
+  fm_lint_assert_flag_log "$flag_log" yes none
+
+  status_file="$tmp/name-status"
+  fm_lint_write_name_status "$status_file" \
+    $'R100\tbin/fm-timeout-lib.sh\tbin/fm-timeout-lib-moved.sh' $'M\tREADME.md'
+  listed=$(PATH="$fakebin:$PATH" GITHUB_ACTIONS='' CI='' \
+    FM_TEST_GIT_BRANCH=feature FM_TEST_GIT_NAME_STATUS_FILE="$status_file" \
+    "$LINT" --list-files 2>"$tmp/ren.err") \
+    || fail "local --list-files with renamed lint definition failed"
+  [ "$(printf '%s\n' "$listed" | LC_ALL=C sort)" = "$expected" ] \
+    || fail "local branch with renamed lint definition did not select the full canonical set"
+  assert_contains "$(cat "$tmp/ren.err")" "lint definition files changed" \
+    "local renamed lint-definition upgrade did not explain why it used the full set"
+  pass "local branch with a lint-definition change still upgrades to full source-aware lint"
+}
+
+test_default_jobs_are_one_for_local_full_runs_only() {
+  local tmp fakebin diff_file case_spec label branch ci env_jobs flag want got
+  tmp=$(fm_test_tmproot fm-lint-default-jobs)
+  fakebin=$(fm_fakebin "$tmp")
+  fm_lint_stub_git "$fakebin"
+  fm_lint_stub_shellcheck "$fakebin" "$tmp/shellcheck.log"
+  diff_file="$tmp/diff.nul"
+  fm_lint_write_diff_file "$diff_file" "tests/noop.test.sh"
+  mkdir -p "$tmp/repo/bin/backends" "$tmp/repo/tests"
+  cp "$LINT" "$ROOT/bin/fm-timeout-lib.sh" "$tmp/repo/bin/"
+  printf '#!/usr/bin/env bash\nexit 0\n' > "$tmp/repo/bin/fm-lint-workflows.sh"
+  printf '#!/usr/bin/env bash\nexit 0\n' > "$tmp/repo/bin/backends/noop.sh"
+  printf '#!/usr/bin/env bash\nexit 0\n' > "$tmp/repo/tests/noop.test.sh"
+  chmod +x "$tmp/repo/bin/fm-lint-workflows.sh"
+
+  # label|branch|CI|FM_LINT_JOBS|--jobs flag|expected workers
+  for case_spec in \
+    'local full|main|false|||1' \
+    'local changed|feature|false|||2' \
+    'CI full|main|true|||2' \
+    'env override|main|false|2||2' \
+    'flag override on full|main|false||--jobs=2|2' \
+    'flag override on changed|feature|false||--jobs=1|1'; do
+    IFS='|' read -r label branch ci env_jobs flag want <<< "$case_spec"
+    PATH="$fakebin:$PATH" GITHUB_ACTIONS="$ci" CI="$ci" FM_LINT_JOBS="$env_jobs" \
+      FM_TEST_GIT_BRANCH="$branch" FM_TEST_GIT_DIFF_FILE="$diff_file" \
+      "$tmp/repo/bin/fm-lint.sh" ${flag:+"$flag"} --telemetry "$tmp/telemetry.tsv" >"$tmp/out" 2>&1 \
+      || fail "$label: lint failed"$'\n'"$(cat "$tmp/out")"
+    got=$(awk -F '\t' '$1 == "jobs" { print $2 }' "$tmp/telemetry.tsv")
+    [ "$got" = "$want" ] || fail "$label: ran with $got workers, expected $want"
+  done
+  pass "local full-set runs default to one worker, other runs to two, and explicit jobs win"
+}
+
+test_ci_changed_partition_still_upgrades_sourced_helper_with_bounds() {
+  local tmp fakebin log flag_log mode_log diff_file expected_part listed out require_bounds=0
+  tmp=$(fm_test_tmproot fm-lint-ci-sourced-partition)
+  fakebin=$(fm_fakebin "$tmp")
+  fm_lint_stub_git "$fakebin"
+  log="$tmp/shellcheck.log"
+  flag_log="$tmp/flags.log"
+  mode_log="$tmp/mode.log"
+  fm_lint_stub_shellcheck "$fakebin" "$log"
+  diff_file="$tmp/diff.nul"
+  fm_lint_write_diff_file "$diff_file" "bin/fm-wake-lib.sh" "README.md"
+  expected_part=$(CI=true GITHUB_ACTIONS=true "$LINT" --partition 1of4 --list-files)
+
+  listed=$(PATH="$fakebin:$PATH" CI=true GITHUB_ACTIONS=true \
+    FM_TEST_GIT_BRANCH=feature FM_TEST_GIT_DIFF_FILE="$diff_file" \
+    "$LINT" --changed --partition 1of4 --list-files 2>"$tmp/err") \
+    || fail "CI --changed --partition --list-files failed"
+  [ "$listed" = "$expected_part" ] \
+    || fail "CI --changed --partition did not keep the full canonical partition when a sourced helper changed"
+  assert_contains "$(cat "$tmp/err")" "a sourced helper changed; using full canonical lint" \
+    "CI --changed --partition did not report the full-lint upgrade"
+
+  if fm_lint_bounds_supported; then
+    require_bounds=1
+  fi
+  out=$(PATH="$fakebin:$PATH" CI=true GITHUB_ACTIONS=true \
+    FM_LINT_JOBS=1 FM_LINT_REQUIRE_BOUNDS="$require_bounds" \
+    FM_TEST_GIT_BRANCH=feature FM_TEST_GIT_DIFF_FILE="$diff_file" \
+    FM_TEST_FLAG_LOG="$flag_log" FM_TEST_MODE_LOG="$mode_log" \
+    "$LINT" --changed --partition 1of4 2>&1) \
+    || fail "CI --changed --partition run failed"$'\n'"$out"
+  [ "$(LC_ALL=C sort "$log")" = "$(printf '%s\n' "$expected_part" | LC_ALL=C sort)" ] \
+    || fail "CI --changed --partition did not execute the full canonical partition"
+  [ "$(LC_ALL=C sort -u "$mode_log")" = on ] \
+    || fail "CI --changed --partition disabled dataflow analysis"
+  fm_lint_assert_flag_log "$flag_log" yes none
+  pass "CI --changed partitions still upgrade to full source-aware lint with required bounds on a sourced helper change"
+}
+
 test_now_ms_accepts_any_decimal_separator
 test_help_reports_the_complete_interface
 test_list_files_reports_the_shell_inventory
@@ -2505,4 +2844,9 @@ test_changed_flag_upgrades_when_a_sourced_helper_is_deleted
 test_changed_flag_upgrades_when_a_sourced_helper_is_renamed
 test_changed_flag_upgrades_when_a_lint_definition_is_renamed
 test_empty_changed_partition_is_a_successful_noop
+test_local_default_bounds_cap_roots_and_warn_once_when_unavailable
+test_local_branch_sourced_helper_lints_changed_files_with_ci_note
+test_local_branch_lint_definition_change_still_uses_full_set
+test_default_jobs_are_one_for_local_full_runs_only
+test_ci_changed_partition_still_upgrades_sourced_helper_with_bounds
 test_local_exclusion_list_covers_every_no_external_sources_code
