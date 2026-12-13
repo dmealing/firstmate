@@ -115,15 +115,17 @@
 # spent a full-context review per task. A host that installs a pre-gate triage
 # command (nm-triage) names the extra pass a given change needs, if any.
 # fm_nm_triage_verdict_block owns the pre-handoff `no-mistakes axi triage`
-# verdict rule shared by the standard PR and pr=manual no-mistakes blocks:
-# workers obey triage's `verdict:` line with no size limit of their own, run
-# local tests and follow triage's printed run command on `verdict: go`, escalate
-# on `verdict: stop`, fall back to the existing flow on error/unrecognised
-# verdict, always run a full pipeline (except `verdict: stop`) when a workflow
-# under `.github/workflows` uses `require-no-mistakes`, and otherwise skip the
-# gate on `verdict: skip` to push and open a green PR reported as
-# `done: PR <url> checks green`. Gerrit, direct-PR, local-only, and external
-# blocks do not call it and render unchanged.
+# verdict rule shared by the standard PR and pr=manual no-mistakes blocks.
+# It states first the exception for a repository whose workflow under
+# `.github/workflows` uses `require-no-mistakes`: the standard block always runs
+# a full pipeline there (except `verdict: stop`), and the pr=manual block starts
+# no run and escalates, because the pipeline writes no PR body under pr=manual.
+# Otherwise workers obey triage's `verdict:` line with no size limit of their
+# own, run local tests and follow triage's printed run command on `verdict: go`,
+# escalate on `verdict: stop`, fall back to the existing flow on
+# error/unrecognised verdict, and skip the gate on `verdict: skip` to push and
+# open a green PR reported as `done: PR <url> checks green`. Gerrit, direct-PR,
+# local-only, and external blocks do not call it and render unchanged.
 # The backgrounded drive call runs with a long --wait and the worker acts only
 # on its return, because each poll in between resends the worker's whole context.
 # This file is the one owner of the no-mistakes `--intent` contract: only the
@@ -584,26 +586,30 @@ EOF
 # blocks never call this helper and render unchanged.
 fm_nm_triage_verdict_block() {  # <branch> <forge-cli> <pr> <base> <base-q> <closes> <pr-base>
   local branch=$1 forge_cli=$2 pr=$3 base=$4 base_q=$5 closes=$6 pr_base=$7
-  local triage_cmd='no-mistakes axi triage' required_flags='' add_clause='adding only any flags this contract already requires'
+  local triage_cmd='no-mistakes axi triage' required_flags='' add_clause='adding only the flags this contract requires below'
+  local require_nm_rule skip_closes=''
   local skip_merge_base='merge the current base branch first if your branch conflicts with it'
   # shellcheck disable=SC2016  # literal backticks in rendered prose must stay unexpanded
-  local skip_pr_target=", against the task's base branch when it has one" checks_clause require_nm_skip_clause='with no skipped gate and no `--skip` flag'
+  local skip_pr_target=", against the task's base branch when it has one" checks_clause
   if [ -n "$base" ]; then
     triage_cmd="no-mistakes axi triage --base-branch $base_q"
     required_flags="\`--base-branch $base_q\`"
     skip_merge_base="merge the current base branch \`$base\` first if your branch conflicts with it"
     skip_pr_target=$pr_base
   fi
+  # shellcheck disable=SC2016  # literal backticks in rendered prose must stay unexpanded
+  require_nm_rule='triage'\''s answer does not apply except `verdict: stop`: follow the existing handoff and pipeline flow below and always run a full pipeline with no skipped gate and no `--skip` flag, because that check accepts a PR only when `review`, `test`, and `document` all completed, and triage does not detect it.'
   if [ -n "$closes" ] && [ "$pr" != manual ]; then
     required_flags="${required_flags:+$required_flags, }\`--closes $closes\`"
+    skip_closes=", with a plain \`Closes #$closes\` line in its body"
   fi
   if [ "$pr" = manual ]; then
     required_flags="${required_flags:+$required_flags, }\`--skip pr,ci\` (merging its steps into any \`--skip\` flag triage printed)"
     # shellcheck disable=SC2016  # literal backticks in rendered prose must stay unexpanded
-    require_nm_skip_clause='with no skipped gate and only this contract'\''s own `--skip pr,ci` flag (no other `--skip` flag)'
+    require_nm_rule='do not append `done:`, do not start a run, and do not skip the gate; stop and report `needs-decision [at=<epoch>] [key=nm-pr-manual-attestation]: the hand-written PR setting (pr=manual) conflicts with the required require-no-mistakes check, because the pipeline does not write the PR body`.'
   fi
   if [ -n "$required_flags" ]; then
-    add_clause="adding only what this contract already requires ($required_flags)"
+    add_clause="$add_clause, including $required_flags"
   fi
   if [ "$forge_cli" = gh-axi ]; then
     checks_clause="wait for the PR's checks with \`gh-axi pr checks <number> --watch\` (a project that reports no checks is not a failure; \`gh-axi pr checks\` exits 1 in that case)"
@@ -612,12 +618,12 @@ fm_nm_triage_verdict_block() {  # <branch> <forge-cli> <pr> <base> <base-q> <clo
   fi
   cat <<EOF
 Once the work is committed on \`$branch\` and before appending the first \`done:\` handoff, run \`$triage_cmd\` and obey its \`verdict:\` line - never decide from a line count, a tier, or any other field:
+- Where any workflow under \`.github/workflows\` uses the \`require-no-mistakes\` action, ${require_nm_rule}
 - \`verdict: go\`: run the project's local tests for the change and have them passing before the run (the command triage prints may skip the pipeline's \`test\`, \`lint\`, and \`document\` steps), then follow the handoff and pipeline flow below (the pre-start headroom wait, conflict check, and stop handling stay in force), except run \`$triage_cmd\` again immediately before starting the run and execute the exact command that last call printed with its flags unchanged, replacing its \`--intent "..."\` placeholder with \`--intent-file <the task intent file>\`, and $add_clause (if that last call's verdict changed, obey its new verdict).
 - \`verdict: stop\`: do not append \`done:\` and do not start a run; stop and escalate using the \`nm-triage-stop\` escalation in step 3 below, and never pass \`--triage-override\` on your own judgement.
 - If no triage command is installed, triage errors, or it prints no recognised \`verdict:\` line: follow the existing handoff and pipeline flow below unchanged.
-- Where any workflow under \`.github/workflows\` uses the \`require-no-mistakes\` action, triage's answer does not apply except \`verdict: stop\`: follow the existing handoff and pipeline flow below and always run a full pipeline ${require_nm_skip_clause}, because that check accepts a PR only when \`review\`, \`test\`, and \`document\` all completed, and triage does not detect it.
-- Any other \`verdict: skip\`: skip the gate run and the first \`done:\` handoff; run the project's local tests and lint for the change, $skip_merge_base, push only your \`$branch\` branch, and open a ready-for-review PR (not a draft) with \`$forge_cli\`${skip_pr_target}, with one line in the PR body stating that the gate was skipped on triage's verdict (update the existing PR if one is already open for \`$branch\`); then ${checks_clause}, fix any failure with a new commit, and run \`$triage_cmd\` again, obeying its new verdict.
-- After a skipped-gate PR's checks are green (or when the project reports no checks), confirm the PR is not a draft using the read-back check below, then append \`done [at=<epoch>]: PR {url} checks green\` and stop (commit nothing after pushing, because the acceptance check tests this copy's HEAD on the remote).
+- Any other \`verdict: skip\`: skip the gate run and the first \`done:\` handoff; run the project's local tests for the change, $skip_merge_base, push only your \`$branch\` branch, and open a ready-for-review PR (not a draft) with \`$forge_cli\`${skip_pr_target}${skip_closes} (update the existing PR if one is already open for \`$branch\`); then ${checks_clause}, fix any failure with a new commit, and run \`$triage_cmd\` again, obeying its new verdict.
+- After a skipped-gate PR's checks are green (or when the project reports no checks), confirm the PR is not a draft using the read-back check below, and confirm that \`git rev-parse HEAD\` equals the PR's head commit on the forge (if they differ, push first and wait for the checks again); then append \`done [at=<epoch>]: PR {url} checks green\` and stop.
 EOF
 }
 

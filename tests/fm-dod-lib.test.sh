@@ -888,22 +888,22 @@ test_no_mistakes_dod_triage_verdict_rule() {
     text=$(cat "$brief")
 
     a_at=$(line_of "$text" 'run `no-mistakes axi triage` and obey its `verdict:` line - never decide from a line count, a tier, or any other field:')
-    b_at=$(line_of "$text" '- `verdict: go`: run the project'\''s local tests for the change and have them passing before the run (the command triage prints may skip the pipeline'\''s `test`, `lint`, and `document` steps), then follow the handoff and pipeline flow below (the pre-start headroom wait, conflict check, and stop handling stay in force), except run `no-mistakes axi triage` again immediately before starting the run and execute the exact command that last call printed with its flags unchanged, replacing its `--intent "..."` placeholder with `--intent-file <the task intent file>`')
-    c_at=$(line_of "$text" '- `verdict: stop`: do not append `done:` and do not start a run; stop and escalate using the `nm-triage-stop` escalation in step 3 below')
-    d_at=$(line_of "$text" '- If no triage command is installed, triage errors, or it prints no recognised `verdict:` line: follow the existing handoff and pipeline flow below unchanged.')
     if [ "$label" = standard ]; then
       e_at=$(line_of "$text" '- Where any workflow under `.github/workflows` uses the `require-no-mistakes` action, triage'\''s answer does not apply except `verdict: stop`: follow the existing handoff and pipeline flow below and always run a full pipeline with no skipped gate and no `--skip` flag, because that check accepts a PR only when `review`, `test`, and `document` all completed, and triage does not detect it.')
     else
-      e_at=$(line_of "$text" '- Where any workflow under `.github/workflows` uses the `require-no-mistakes` action, triage'\''s answer does not apply except `verdict: stop`: follow the existing handoff and pipeline flow below and always run a full pipeline with no skipped gate and only this contract'\''s own `--skip pr,ci` flag (no other `--skip` flag), because that check accepts a PR only when `review`, `test`, and `document` all completed, and triage does not detect it.')
+      e_at=$(line_of "$text" '- Where any workflow under `.github/workflows` uses the `require-no-mistakes` action, do not append `done:`, do not start a run, and do not skip the gate; stop and report `needs-decision [at=<epoch>] [key=nm-pr-manual-attestation]: the hand-written PR setting (pr=manual) conflicts with the required require-no-mistakes check, because the pipeline does not write the PR body`.')
     fi
-    f_at=$(line_of "$text" '- Any other `verdict: skip`: skip the gate run and the first `done:` handoff; run the project'\''s local tests and lint for the change, merge the current base branch first if your branch conflicts with it, push only your `fm/tv-'"$label"'` branch, and open a ready-for-review PR (not a draft) with `gh-axi`, against the task'\''s base branch when it has one, with one line in the PR body stating that the gate was skipped on triage'\''s verdict')
-    g_at=$(line_of "$text" '- After a skipped-gate PR'\''s checks are green (or when the project reports no checks), confirm the PR is not a draft using the read-back check below, then append `done [at=<epoch>]: PR {url} checks green` and stop')
+    b_at=$(line_of "$text" '- `verdict: go`: run the project'\''s local tests for the change and have them passing before the run (the command triage prints may skip the pipeline'\''s `test`, `lint`, and `document` steps), then follow the handoff and pipeline flow below (the pre-start headroom wait, conflict check, and stop handling stay in force), except run `no-mistakes axi triage` again immediately before starting the run and execute the exact command that last call printed with its flags unchanged, replacing its `--intent "..."` placeholder with `--intent-file <the task intent file>`')
+    c_at=$(line_of "$text" '- `verdict: stop`: do not append `done:` and do not start a run; stop and escalate using the `nm-triage-stop` escalation in step 3 below')
+    d_at=$(line_of "$text" '- If no triage command is installed, triage errors, or it prints no recognised `verdict:` line: follow the existing handoff and pipeline flow below unchanged.')
+    f_at=$(line_of "$text" '- Any other `verdict: skip`: skip the gate run and the first `done:` handoff; run the project'\''s local tests for the change, merge the current base branch first if your branch conflicts with it, push only your `fm/tv-'"$label"'` branch, and open a ready-for-review PR (not a draft) with `gh-axi`, against the task'\''s base branch when it has one (update the existing PR if one is already open for `fm/tv-'"$label"'`)')
+    g_at=$(line_of "$text" '- After a skipped-gate PR'\''s checks are green (or when the project reports no checks), confirm the PR is not a draft using the read-back check below, and confirm that `git rev-parse HEAD` equals the PR'\''s head commit on the forge (if they differ, push first and wait for the checks again); then append `done [at=<epoch>]: PR {url} checks green` and stop.')
     handoff_at=$(line_of "$text" 'That first `done:` is the handoff that starts the pipeline, which owns the push; it is not a request to push from this copy, except on the triage `verdict: skip` path above where you push `fm/tv-'"$label"'` and open the PR yourself.')
 
-    [ "$a_at" -gt 0 ] && [ "$b_at" -gt "$a_at" ] && [ "$c_at" -gt "$b_at" ] \
-      && [ "$d_at" -gt "$c_at" ] && [ "$e_at" -gt "$d_at" ] && [ "$f_at" -gt "$e_at" ] \
+    [ "$a_at" -gt 0 ] && [ "$e_at" -gt "$a_at" ] && [ "$b_at" -gt "$e_at" ] \
+      && [ "$c_at" -gt "$b_at" ] && [ "$d_at" -gt "$c_at" ] && [ "$f_at" -gt "$d_at" ] \
       && [ "$g_at" -gt "$f_at" ] && [ "$handoff_at" -gt "$g_at" ] ||
-      fail "$label: triage verdict branches must appear in order (a)-(g) before the handoff (lines $a_at $b_at $c_at $d_at $e_at $f_at $g_at $handoff_at)"
+      fail "$label: triage verdict branches must appear in order before the handoff (lines $a_at $e_at $b_at $c_at $d_at $f_at $g_at $handoff_at)"
 
     assert_contains "$text" 'wait for the PR'\''s checks with `gh-axi pr checks <number> --watch` (a project that reports no checks is not a failure' \
       "$label: skip branch must wait for PR checks and treat no checks as non-failure"
@@ -916,21 +916,23 @@ test_no_mistakes_dod_triage_verdict_rule() {
     fi
   done
 
-  assert_grep 'adding only what this contract already requires (`--skip pr,ci` (merging its steps into any `--skip` flag triage printed))' \
+  assert_grep 'adding only the flags this contract requires below, including `--skip pr,ci` (merging its steps into any `--skip` flag triage printed) (if' \
     "$home/data/tv-manual/brief.md" "pr=manual must keep --skip pr,ci in the verdict: go rule"
 
   FM_HOME="$home" "$ROOT/bin/fm-brief.sh" tv-std-flags some-proj --mode no-mistakes --base-branch release/2 --closes 42 >/dev/null 2>&1 \
     || fail "standard no-mistakes brief with base and closes did not scaffold"
   assert_grep 'run `no-mistakes axi triage --base-branch release/2` and obey its `verdict:` line' \
     "$home/data/tv-std-flags/brief.md" "triage command must pass the task base branch"
-  assert_grep 'adding only what this contract already requires (`--base-branch release/2`, `--closes 42`)' \
+  assert_grep 'adding only the flags this contract requires below, including `--base-branch release/2`, `--closes 42` (if' \
     "$home/data/tv-std-flags/brief.md" "standard verdict: go must list --base-branch and --closes"
   assert_grep 'open a ready-for-review PR (not a draft) with `gh-axi`, against the base branch `release/2` (`--base release/2`)' \
     "$home/data/tv-std-flags/brief.md" "standard verdict: skip must target the task base branch"
+  assert_grep '(`--base release/2`), not the repository default, with a plain `Closes #42` line in its body' \
+    "$home/data/tv-std-flags/brief.md" "standard verdict: skip must write the closing reference"
 
   FM_HOME="$home" "$ROOT/bin/fm-brief.sh" tv-man-flags some-proj --mode no-mistakes --pr manual --base-branch release/2 --closes 42 >/dev/null 2>&1 \
     || fail "pr=manual brief with base and closes did not scaffold"
-  assert_grep 'adding only what this contract already requires (`--base-branch release/2`, `--skip pr,ci` (merging its steps into any `--skip` flag triage printed))' \
+  assert_grep 'adding only the flags this contract requires below, including `--base-branch release/2`, `--skip pr,ci` (merging its steps into any `--skip` flag triage printed) (if' \
     "$home/data/tv-man-flags/brief.md" "pr=manual verdict: go must list --base-branch and --skip pr,ci without --closes"
   assert_no_grep '--closes' "$home/data/tv-man-flags/brief.md" "pr=manual verdict: go must not pass --closes"
 
@@ -955,31 +957,16 @@ test_no_mistakes_dod_triage_verdict_rule() {
     assert_no_grep 'require-no-mistakes' "$home/data/$label/brief.md" "$label must not mention require-no-mistakes"
   done
 
-  pass "no-mistakes DoD: standard and pr=manual render triage verdict branches (a)-(g) with no size limit; other modes stay unchanged"
+  pass "no-mistakes DoD: standard and pr=manual render the require-no-mistakes exception before the triage verdict branches, with no size limit; other modes stay unchanged"
 }
 
 test_skipped_gate_done_requires_pushed_head() {
-  local repo wt fakebin triage_out sha later reason rc
+  local repo wt sha later reason rc
   repo="$TMP_ROOT/skip-gate-repo"
   wt="$TMP_ROOT/skip-gate-wt"
-  fakebin=$(fm_fakebin "$TMP_ROOT/skip-gate-bin")
-  cat > "$fakebin/no-mistakes" <<'STUB'
-#!/usr/bin/env bash
-if [ "${1:-}" = axi ] && [ "${2:-}" = triage ]; then
-  printf 'tier: DOCS\nverdict: skip\ngate: skip\n'
-  exit 0
-fi
-exit 1
-STUB
-  chmod +x "$fakebin/no-mistakes"
-
   fm_git_worktree "$repo" "$wt" fm/skip-gate
   git -C "$wt" commit -q --allow-empty -m 'small change skipped by triage'
   sha=$(git -C "$wt" rev-parse HEAD)
-
-  triage_out=$(PATH="$fakebin:$PATH" no-mistakes axi triage) \
-    || fail "stubbed no-mistakes axi triage did not exit 0"
-  assert_contains "$triage_out" 'verdict: skip' "stubbed triage did not print verdict: skip"
 
   reason=$(accept_done ship no-mistakes "$wt" "$repo" \
     "done [at=1700000000]: PR https://example.test/o/r/pull/42 checks green")
