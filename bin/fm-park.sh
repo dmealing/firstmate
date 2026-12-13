@@ -900,24 +900,34 @@ settle_pending() {  # <id>
   esac
 }
 
-# visit_lanes <cursor> <visit> <id>... runs <visit> on each lane, starting at
-# the lane saved in <cursor> and wrapping around. When the tick runs out of time
-# it saves the next lane there, so a slow early lane cannot starve later ones.
+# visit_lanes <cursor> <visit> <id>... runs <visit> on each lane in plain byte
+# order of the bare id (LC_ALL=C), starting at the lane saved in <cursor> and
+# wrapping around. When the tick runs out of time it saves the next lane there,
+# so a slow early lane cannot starve later ones.
 visit_lanes() {  # <cursor> <visit> <id>...
-  local cursor=$1 visit=$2 start id
-  local -a first=() rest=()
+  local cursor=$1 visit=$2 start id ordered
   shift 2
+  if [ "$#" -eq 0 ]; then
+    rm -f -- "$cursor"
+    return 0
+  fi
   start=$(cat "$cursor" 2>/dev/null || true)
-  for id in "$@"; do
-    if [[ "$id" < "$start" ]]; then rest+=("$id"); else first+=("$id"); fi
-  done
-  for id in ${first[@]+"${first[@]}"} ${rest[@]+"${rest[@]}"}; do
+  ordered=$(printf '%s\n' "$@" | LC_ALL=C sort | START=$start LC_ALL=C awk '
+    BEGIN { start = ENVIRON["START"] }
+    $0 < start { rest[++n] = $0; next }
+    { print }
+    END { for (i = 1; i <= n; i++) print rest[i] }
+  ')
+  while IFS= read -r id; do
+    [ -n "$id" ] || continue
     if [ "$(date +%s)" -ge "$DEADLINE" ]; then
       printf '%s\n' "$id" > "$cursor"
       return 1
     fi
     "$visit" "$id"
-  done
+  done <<EOF
+$ordered
+EOF
   rm -f -- "$cursor"
 }
 
