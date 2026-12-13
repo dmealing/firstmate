@@ -40,9 +40,15 @@
 #     only the canonical-set files changed since that merge-base, including
 #     uncommitted local edits, via plain local `git diff` (no network, no
 #     `gh`). That local pass drops --external-sources and excludes SC1091,
-#     SC2034, SC2153, and SC2329. A branch with zero matching changed files
-#     skips ShellCheck and prints a "no changed lint targets" note, then
-#     still runs the backend-purity check and validates workflows.
+#     SC2034, SC2153, and SC2329. A changed lint-definition file (including a
+#     delete or rename) still upgrades to the full canonical set with
+#     --external-sources and full dataflow. A changed sourced helper stays on
+#     the changed canonical files in local no-source mode and prints a note
+#     that CI checks its consumers, because local mode does not follow sources
+#     and linting unchanged consumers locally cannot detect a helper break. A
+#     branch with zero matching changed files skips ShellCheck and prints a
+#     "no changed lint targets" note, then still runs the backend-purity check
+#     and validates workflows.
 # Explicit paths always bypass this file-set selection and lint exactly the
 # given paths, matching the same config, without the workflow YAML check.
 # Explicit core bin/ and bin/backends/ scripts still receive the
@@ -65,22 +71,23 @@
 # runs workflow lint and backend-purity checks, keeping either invocation
 # independently useful.
 #
-# With FM_LINT_REQUIRE_BOUNDS=1, which CI sets, every per-root ShellCheck
-# process runs under an enforced envelope: a wall deadline
-# (FM_LINT_ROOT_SECONDS, default 1200), a terminate-then-kill cleanup grace
-# (FM_LINT_ROOT_GRACE, default 5), and a per-process address-space limit
-# (FM_LINT_ROOT_MEMORY_KIB, default 12582912 = 12 GiB of virtual address
-# space per analysis process). The sizing rationale and RSS reduction threshold
-# live beside ROOT_MEMORY_KIB below. This is not a resident-memory ceiling;
-# check aggregate runner RSS in CI. The watchdog uses the shared
-# bin/fm-timeout-lib.sh group-kill pattern, so a deadline or an interrupt
-# removes the owned process group. Bounds mode proves the watchdog can
-# actually bound a probe command and that the host accepts the memory limit
-# BEFORE any root starts; when either check fails the run refuses with a
-# named error, so a required-bounds run never lints uncapped. Without
-# FM_LINT_REQUIRE_BOUNDS (a local developer lint, where hosts like macOS
-# cannot apply the address-space limit at all) each root still runs in its
-# own ShellCheck process with identical diagnostics, just unbounded.
+# Every per-root ShellCheck process runs under an enforced envelope by default
+# whenever the host supports it: a wall deadline (FM_LINT_ROOT_SECONDS,
+# default 1200), a terminate-then-kill cleanup grace (FM_LINT_ROOT_GRACE,
+# default 5), and a per-process address-space limit (FM_LINT_ROOT_MEMORY_KIB,
+# default 12582912 = 12 GiB of virtual address space per analysis process).
+# The sizing rationale and RSS reduction threshold live beside ROOT_MEMORY_KIB
+# below. This is not a resident-memory ceiling; check aggregate runner RSS in
+# CI. The watchdog uses the shared bin/fm-timeout-lib.sh group-kill pattern,
+# so a deadline or an interrupt removes the owned process group. Preflight
+# checks that the watchdog can run a probe command and that the host accepts
+# the memory limit BEFORE any root starts. With FM_LINT_REQUIRE_BOUNDS=1,
+# which CI sets, preflight also proves an over-deadline probe times out and
+# refuses with a named error when any check fails, so a required-bounds run
+# never lints uncapped. Without FM_LINT_REQUIRE_BOUNDS=1 (an ordinary local
+# run, where hosts like macOS cannot apply the address-space limit at all), a
+# host that cannot enforce one warns once and continues unbounded in per-root
+# ShellCheck processes with identical diagnostics.
 #
 # If a source-following root exits with a memory failure, it is retried once
 # without --external-sources under the same memory limit and only the time
@@ -125,6 +132,43 @@
 #   fm-lint.sh --help                  print this usage
 set -u
 
+# Private per-root payload mode used only by the bounded runner below: apply
+# the per-process address-space limit (a positive KiB count), then exec
+# /usr/bin/time for the per-root peak-RSS record when it is available, else the
+# tool itself. A limit the host cannot apply exits 97 so the parent reports
+# limit-unavailable instead of running uncapped. Handled before resolving paths
+# or sourcing fm-timeout-lib.sh because the worker already runs in ROOT and
+# every bounded root enters here.
+if [ "${1:-}" = "--internal-root" ]; then
+  [ "${FM_LINT_INTERNAL:-}" = 1 ] || {
+    printf 'fm-lint.sh: --internal-root is private to the lint owner.\n' >&2
+    exit 2
+  }
+  [ "$#" -ge 4 ] || exit 2
+  internal_rss_file=$2
+  internal_memory_kib=$3
+  shift 3
+  case "$internal_memory_kib" in
+    ''|0*|*[!0-9]*)
+      printf 'fm-lint.sh: --internal-root memory limit must be a positive KiB count, got %s\n' \
+        "$internal_memory_kib" >&2
+      exit 2
+      ;;
+  esac
+  ulimit -v "$internal_memory_kib" 2>/dev/null || {
+    printf 'fm-lint.sh: per-root memory limit %s KiB is not enforceable on this host\n' \
+      "$internal_memory_kib" >&2
+    exit 97
+  }
+  if [ -x /usr/bin/time ]; then
+    if [ "$(uname)" = Darwin ]; then
+      exec /usr/bin/time -l -o "$internal_rss_file" "$@"
+    fi
+    exec /usr/bin/time -f 'max_rss_kib=%M' -o "$internal_rss_file" "$@"
+  fi
+  exec "$@"
+fi
+
 REQUIRED_SHELLCHECK=0.11.0
 # Cross-file codes that need --external-sources. No-source checks (local
 # changed-file mode and memory fallback) cannot judge them.
@@ -135,8 +179,9 @@ ROOT="$(cd "$SELF_DIR/.." && pwd -P)"
 cd "$ROOT" || exit 1
 
 # The sibling timeout library supplies the shared group-kill watchdog that
-# bounds each root when FM_LINT_REQUIRE_BOUNDS=1 requires it; without the
-# library a required-bounds run refuses in preflight rather than lint uncapped.
+# bounds each root whenever the host supports it; without the library a
+# required-bounds run refuses in preflight, while a local run warns once and
+# continues unbounded.
 if [ -r "$SELF_DIR/fm-timeout-lib.sh" ]; then
   # shellcheck source=bin/fm-timeout-lib.sh
   . "$SELF_DIR/fm-timeout-lib.sh"
@@ -420,41 +465,6 @@ if [ "${1:-}" = "--internal-worker" ]; then
   [ "$#" -eq 4 ] && [ -n "${FM_LINT_SHELLCHECK:-}" ] || exit 2
   fm_lint_worker "$2" "$3" "$4"
   exit $?
-fi
-
-# Private per-root payload mode used only by the bounded runner above: apply
-# the per-process address-space limit (a positive KiB count), then exec
-# /usr/bin/time for the per-root peak-RSS record when it is available, else the
-# tool itself. A limit the host cannot apply exits 97 so the parent reports
-# limit-unavailable instead of running uncapped.
-if [ "${1:-}" = "--internal-root" ]; then
-  [ "${FM_LINT_INTERNAL:-}" = 1 ] || {
-    printf 'fm-lint.sh: --internal-root is private to the lint owner.\n' >&2
-    exit 2
-  }
-  [ "$#" -ge 4 ] || exit 2
-  internal_rss_file=$2
-  internal_memory_kib=$3
-  shift 3
-  case "$internal_memory_kib" in
-    ''|0*|*[!0-9]*)
-      printf 'fm-lint.sh: --internal-root memory limit must be a positive KiB count, got %s\n' \
-        "$internal_memory_kib" >&2
-      exit 2
-      ;;
-  esac
-  ulimit -v "$internal_memory_kib" 2>/dev/null || {
-    printf 'fm-lint.sh: per-root memory limit %s KiB is not enforceable on this host\n' \
-      "$internal_memory_kib" >&2
-    exit 97
-  }
-  if [ -x /usr/bin/time ]; then
-    if [ "$(uname)" = Darwin ]; then
-      exec /usr/bin/time -l -o "$internal_rss_file" "$@"
-    fi
-    exec /usr/bin/time -f 'max_rss_kib=%M' -o "$internal_rss_file" "$@"
-  fi
-  exec "$@"
 fi
 
 # Private bounded-run mode used only by the per-root runner above: the caller
@@ -1012,8 +1022,13 @@ else
         printf 'fm-lint.sh: lint definition files changed; using full canonical lint\n' >&2
         full_lint=1
       elif fm_lint_sourced_helper_changed "$merge_base"; then
-        printf 'fm-lint.sh: a sourced helper changed; using full canonical lint\n' >&2
-        full_lint=1
+        if [ "$FORCE_CHANGED" -eq 1 ]; then
+          printf 'fm-lint.sh: a sourced helper changed; using full canonical lint\n' >&2
+          full_lint=1
+        else
+          printf 'fm-lint.sh: a sourced helper changed; linting only changed files locally (CI checks its consumers)\n' >&2
+          full_lint=0
+        fi
       else
         full_lint=0
       fi
@@ -1133,11 +1148,12 @@ if [ -n "$TELEMETRY" ]; then
   }
 fi
 
-# Per-root bounded-execution envelope. Under FM_LINT_REQUIRE_BOUNDS=1 the
-# watchdog is probed and the host's acceptance of ulimit -v is checked before
-# any root starts; failed checks refuse with a named error. A required-bounds run
-# never lints uncapped. Without it each root still runs alone in its own
-# ShellCheck process, unbounded, for local developer lint.
+# Per-root bounded-execution envelope. Applied by default whenever the host
+# can enforce both the watchdog and ulimit -v. Under FM_LINT_REQUIRE_BOUNDS=1
+# preflight also proves an over-deadline watchdog probe and refuses with a
+# named error when any check fails, so a required-bounds run never lints
+# uncapped. Without FM_LINT_REQUIRE_BOUNDS=1 a host that cannot enforce one
+# warns once and continues unbounded in per-root ShellCheck processes.
 ROOT_SECONDS=${FM_LINT_ROOT_SECONDS:-1200}
 ROOT_GRACE=${FM_LINT_ROOT_GRACE:-5}
 # 12 GiB of virtual address space per analysis process. ulimit -v caps
@@ -1170,7 +1186,7 @@ for bound_pair in \
 done
 
 BOUND_MECH=none
-if [ "$ROOT_COUNT" -gt 0 ] && [ "${FM_LINT_REQUIRE_BOUNDS:-0}" = 1 ]; then
+if [ "$ROOT_COUNT" -gt 0 ]; then
   bounds_problems=()
   if declare -F fm_exec_timed >/dev/null 2>&1; then
     # perl is mandatory above, so fm_exec_timed always takes its perl watchdog.
@@ -1179,16 +1195,16 @@ if [ "$ROOT_COUNT" -gt 0 ] && [ "${FM_LINT_REQUIRE_BOUNDS:-0}" = 1 ]; then
     bounds_problems+=('bin/fm-timeout-lib.sh is missing beside fm-lint.sh, so no watchdog is available')
   fi
   if [ "$BOUND_MECH" != none ]; then
-    # Exercise the real bound end to end before any root starts: a clean probe
-    # must exit 0 and an over-deadline probe must come back as a timeout, so a
-    # watchdog that cannot actually bound a command (a perl without
-    # Time::HiRes, say) refuses the run here instead of failing every root at
-    # run time.
+    # Exercise the watchdog before any root starts: a clean probe must exit 0.
+    # Under FM_LINT_REQUIRE_BOUNDS=1 also prove an over-deadline probe comes
+    # back as a timeout, so a watchdog that cannot actually bound a command (a
+    # perl without Time::HiRes, say) refuses the run here instead of failing
+    # every root at run time.
     probe_rc=0
     ( fm_exec_timed 30 1 true ) >/dev/null 2>&1 || probe_rc=$?
     if [ "$probe_rc" -ne 0 ]; then
       bounds_problems+=("the timeout watchdog could not run a probe command (rc=$probe_rc)")
-    else
+    elif [ "${FM_LINT_REQUIRE_BOUNDS:-0}" = 1 ]; then
       probe_rc=0
       ( fm_exec_timed 2 1 sleep 30 ) >/dev/null 2>&1 || probe_rc=$?
       case "$probe_rc" in
@@ -1200,11 +1216,17 @@ if [ "$ROOT_COUNT" -gt 0 ] && [ "${FM_LINT_REQUIRE_BOUNDS:-0}" = 1 ]; then
   ( ulimit -v "$ROOT_MEMORY_KIB" ) 2>/dev/null \
     || bounds_problems+=("per-root memory limit FM_LINT_ROOT_MEMORY_KIB=$ROOT_MEMORY_KIB KiB is not enforceable on this host (ulimit -v)")
   if [ "${#bounds_problems[@]}" -gt 0 ]; then
-    for problem in "${bounds_problems[@]}"; do
-      printf 'fm-lint.sh: bounds required but %s.\n' "$problem" >&2
-    done
-    printf 'fm-lint.sh: refusing to lint uncapped under FM_LINT_REQUIRE_BOUNDS=1.\n' >&2
-    exit 2
+    if [ "${FM_LINT_REQUIRE_BOUNDS:-0}" = 1 ]; then
+      for problem in "${bounds_problems[@]}"; do
+        printf 'fm-lint.sh: bounds required but %s.\n' "$problem" >&2
+      done
+      printf 'fm-lint.sh: refusing to lint uncapped under FM_LINT_REQUIRE_BOUNDS=1.\n' >&2
+      exit 2
+    fi
+    BOUND_MECH=none
+    joined_problems=$(printf '%s; ' "${bounds_problems[@]}")
+    joined_problems=${joined_problems%'; '}
+    printf 'fm-lint.sh: per-root bounds unavailable (%s); continuing unbounded.\n' "$joined_problems" >&2
   fi
 fi
 
