@@ -37,10 +37,10 @@ The registry records the project's standing delivery posture and optional ship-b
 `AGENTS.md` section 7 owns how each task's concrete mode, yolo, and branch prefix are resolved at intake and passed explicitly to the brief, the spawn, and any promotion.
 Choose that posture when adding or creating the project:
 
-- `no-mistakes` runs the validation pipeline before a PR, where `no-mistakes axi triage`'s verdict wins over a full run except under a `require-no-mistakes` CI check (`bin/fm-dod-lib.sh`).
+- `no-mistakes` runs the validation pipeline before a PR, where on a PR-based ship `no-mistakes axi triage`'s verdict wins over a full run except under a `require-no-mistakes` CI check (`bin/fm-dod-lib.sh`).
 - `direct-PR` pushes and opens a PR without the no-mistakes pipeline.
 - `local-only` has no required remote or PR and lands only through the approved local fast-forward path.
-- `no-mistakes-prod-only` is a conditional policy rather than one flat mode: genuinely internal-only tooling, automation, contributor or operator process, and release or submission work ships `direct-PR`, while product-facing, mixed, and uncertain work ships `no-mistakes`, where `no-mistakes axi triage`'s verdict wins except under a `require-no-mistakes` CI check (`bin/fm-dod-lib.sh`).
+- `no-mistakes-prod-only` is a conditional policy rather than one flat mode: genuinely internal-only tooling, automation, contributor or operator process, and release or submission work ships `direct-PR`, while product-facing, mixed, and uncertain work ships `no-mistakes`, where on a PR-based ship `no-mistakes axi triage`'s verdict wins except under a `require-no-mistakes` CI check (`bin/fm-dod-lib.sh`).
 
 `no-mistakes-prod-only` is the default for a newly added or created remote-backed project when the captain specifies nothing, and a project with no remote defaults to `local-only`.
 State that resolved default while confirming the source, local name, and posture instead of asking the captain to choose from scratch, and record a flat mode instead whenever they ask for one.
