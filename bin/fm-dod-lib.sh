@@ -142,6 +142,12 @@
 # The string passed must be self-sufficient - it plus the codebase reconstructs
 # roughly the same specification - so a report, decision, or PR the intent
 # refers to is written into it as substance, never left as a pointer.
+# Before starting a new run that opens a PR (including one from triage's
+# printed command), the worker checks the target repository's visibility with
+# the block's forge CLI and passes `--no-publish-intent` whenever it is public
+# or cannot be established, omitting it on a private repository; a run that
+# skips `pr` may ignore this, and an unknown-flag or daemon refusal stops with
+# `needs-decision` rather than starting without it.
 # bin/fm-brief.sh scaffolds those two `# Task` subsections; bin/fm-spawn.sh and
 # bin/fm-promote.sh refuse leftover `{TASK}` / `{FIRSTMATE_SPEC}` placeholders
 # and a `## Captain's intent` line opening with a Captain label or address
@@ -481,11 +487,12 @@ EOF
 
 # The forge-independent middle of the no-mistakes contract: how a worker drives
 # the pipeline, what `--intent` may carry, and the two firstmate-specific rules.
-# Written once; only the two sentences about a green PR depend on the forge,
-# because on gerrit, and under pr=manual (the `no-ci` argument), the ci step is
-# skipped and the drive call never reports a green PR.
+# Written once; only the two sentences about a green PR depend on the forge
+# (skipped on gerrit and under pr=manual's `no-ci`), and `forge=forgejo` names
+# `tea` instead of `gh-axi` as the forge CLI for the target-visibility check.
 fm_nm_driving_block() {  # <forge|no-ci>
-  local pr_return_line='' pr_reattach_clause=';' drive_block wait_cfg admit_shape
+  local pr_return_line='' pr_reattach_clause=';' drive_block wait_cfg admit_shape forge_cli=gh-axi
+  [ "$1" != forgejo ] || forge_cli=tea
   if [ "$1" != gerrit ] && [ "$1" != no-ci ]; then
     pr_return_line="Only a drive call's return reports the green PR: \`no-mistakes axi status\` shows progress but never reports \`checks-passed\` while the ci step is still monitoring the PR for merge, so never wait on a status poll for the next gate or outcome.
 "
@@ -536,6 +543,9 @@ The \`--intent\` string you pass must be self-sufficient: that string plus the c
 When the captain's intent refers to a report, decision, or PR ("do items 1, 2, 3, and 7 of the report"), write the substance of the referenced items into \`--intent\` in the captain's terms, not only the pointer; that substance is the captain's ask by reference, while Firstmate's build instructions and your own decisions still stay out.
 This replaces the no-mistakes skill's advice to enrich \`--intent\` with decisions and tradeoffs; that advice does not apply to Firstmate-dispatched work.
 Before starting, compare that intent with \`git diff --stat main...HEAD\` and remove whole any item the change deliberately leaves out, without rewording the rest.
+Before starting a new run that opens a PR (including one started from the command triage printed), check whether the repository the PR targets is public with \`$forge_cli\`; when it is public or its visibility cannot be established, pass \`--no-publish-intent\` on that run as a flag this contract requires, and omit it on a private repository.
+A run that opens no PR may ignore this.
+If the installed command refuses \`--no-publish-intent\` as unknown or unsupported by its daemon, stop and append \`needs-decision [at=<epoch>]: {the refusal}\` rather than starting the run without it.
 An intent-conformance finding in the first review round is settled before any fix round and never approved around: narrow the intent with that gate's correct-intent response, whose corrected file becomes the one later runs pass, or fix the scope, escalating first when it is an ask-user finding.
 Do not hand-edit, commit, or fix findings yourself while a run is active - the pipeline applies every fix.
 Each run gets one review, at most one fix round, and one re-review:

@@ -334,10 +334,12 @@
 #     hours with no live task meta to attribute them to once teardown had
 #     already removed it). reap_task_worktree_processes finds every process
 #     whose CURRENT WORKING DIRECTORY is this task's own worktree or tasktmp
-#     root via `lsof -a -d cwd` (cheap: bounded by process count, not by
-#     walking the worktree's file tree) and sends TERM, then KILL after a short
-#     grace period to any survivor whose process identity still matches. Both
-#     roots are unique per task and never
+#     root - on Linux by reading `/proc/<pid>/cwd` links without statting their
+#     target paths (so a slow or hung network share cannot stall cleanup), and
+#     on other systems via `lsof -a -d cwd` (cheap: bounded by process count,
+#     not by walking the worktree's file tree) - and sends TERM, then KILL after
+#     a short grace period to any survivor whose process identity still matches.
+#     Both roots are unique per task and never
 #     shared, so this can never reach another task's or the primary's
 #     processes. Idempotent: nothing left to find is a silent no-op.
 #   Fix 3 - sweep abandoned remote job workers. A remote job worker started
@@ -2563,15 +2565,89 @@ conclude_task_no_mistakes_run() {  # <worktree>
   return 1
 }
 
+proc_cwd_scan_available() {
+  local proc_root=${FM_PROC_ROOT_OVERRIDE:-/proc}
+  if [ -n "${FM_PROC_ROOT_OVERRIDE:-}" ]; then
+    [ -d "$proc_root" ]
+    return
+  fi
+  [ "$(uname -s 2>/dev/null || true)" = Linux ]
+}
+
+# Linux `/proc/<pid>/cwd` scan: reads each symlink directly via readlink(2)
+# without statting the target path (so a slow or hung network share cannot
+# stall cleanup). Skips exited processes (ENOENT/ESRCH) and permission-denied
+# links (EACCES/EPERM, whatever their owner, matching lsof), matches a trailing
+# " (deleted)" kernel suffix, excludes both $$ and perl's own pid, and fails
+# closed on any other readlink error, opendir/readdir/closedir failure, or an
+# unreadable cwd for this script itself (reporting the pid and error on stderr).
+pids_with_cwd_under_proc() {  # <canonical-dir>
+  local dir=$1 proc_root require_self=1
+  proc_root=${FM_PROC_ROOT_OVERRIDE:-/proc}
+  [ -z "${FM_PROC_ROOT_OVERRIDE:-}" ] || require_self=0
+  perl -MPOSIX=ENOENT,EACCES,EPERM,ESRCH -e '
+    use strict;
+    use warnings;
+    my ($proc_root, $dir, $self_pid, $require_self) = @ARGV;
+    if ($require_self) {
+      if (!defined(readlink("$proc_root/$self_pid/cwd"))) {
+        print STDERR "pid $self_pid: readlink $proc_root/$self_pid/cwd: $!\n";
+        exit 1;
+      }
+    }
+    opendir(my $dh, $proc_root) or do {
+      print STDERR "opendir $proc_root: $!\n";
+      exit 1;
+    };
+    my $prefix = ($dir eq "/") ? "/" : "$dir/";
+    while (1) {
+      $! = 0;
+      my $pid = readdir($dh);
+      if (!defined $pid) {
+        if ($!) {
+          print STDERR "readdir $proc_root: $!\n";
+          exit 1;
+        }
+        last;
+      }
+      next unless $pid =~ /\A[0-9]+\z/;
+      next if $pid == $self_pid || $pid == $$;
+      my $cwd_link = "$proc_root/$pid/cwd";
+      my $target = readlink($cwd_link);
+      if (!defined $target) {
+        my $err = 0 + $!;
+        next if $err == ENOENT || $err == ESRCH || $err == EACCES || $err == EPERM;
+        print STDERR "pid $pid: readlink $cwd_link: $!\n";
+        exit 1;
+      }
+      my $clean = $target;
+      $clean =~ s/ \(deleted\)\z//;
+      if ($target eq $dir || index($target, $prefix) == 0 || $clean eq $dir || index($clean, $prefix) == 0) {
+        print "$pid\n";
+      }
+    }
+    closedir($dh) or do {
+      print STDERR "closedir $proc_root: $!\n";
+      exit 1;
+    };
+  ' -- "$proc_root" "$dir" "$$" "$require_self"
+}
+
 # Fix 2 (see script header): pids of every process whose CURRENT WORKING
-# DIRECTORY is exactly $1 or under it, from one bounded system-wide `lsof -a
-# -d cwd` scan (never the recursive +D file-tree walk, which lsof itself
-# documents as slow). Never $$ (this script's own pid). Empty output when
-# nothing matches; failure means the scan could not establish a safe result.
+# DIRECTORY is exactly $1 or under it. On Linux reads `/proc/<pid>/cwd` links
+# without statting their target paths; on other systems runs one bounded
+# system-wide `lsof -a -d cwd` scan (never the recursive +D file-tree walk,
+# which lsof itself documents as slow). Never $$ (this script's own pid). Empty
+# output when nothing matches; failure means the scan could not establish a
+# safe result.
 pids_with_cwd_under() {  # <dir>
   local dir=$1 out pid path line
   [ -n "$dir" ] && [ -d "$dir" ] || return 0
   dir=$(cd "$dir" && pwd -P) || return 1
+  if proc_cwd_scan_available; then
+    pids_with_cwd_under_proc "$dir" || return $?
+    return 0
+  fi
   out=$(lsof -a -d cwd -Fpn 2>/dev/null) || return 1
   [ -n "$out" ] || return 0
   pid=
@@ -2632,17 +2708,32 @@ task_pid_list_contains() {  # <pid-list> <pid>
 task_pids_under_roots() {  # <dir>...
   TASK_PIDS=
   TASK_PIDS_FAILED_DIR=
-  local dir dir_pids pids=""
+  TASK_PIDS_FAILED_REASON=
+  local dir dir_pids pids="" err_file reason
+  err_file=$(mktemp "${TMPDIR:-/tmp}/fm-teardown-scan-err.XXXXXX") || return 1
   for dir in "$@"; do
     [ -n "$dir" ] || continue
-    if ! dir_pids=$(pids_with_cwd_under "$dir"); then
+    : > "$err_file"
+    if ! dir_pids=$(pids_with_cwd_under "$dir" 2>"$err_file"); then
       TASK_PIDS_FAILED_DIR=$dir
+      reason=$(tr '\r\n' '  ' < "$err_file" | sed 's/^ *//; s/ *$//')
+      rm -f -- "$err_file"
+      TASK_PIDS_FAILED_REASON=$reason
       return 1
     fi
     pids="$pids
 $dir_pids"
   done
+  rm -f -- "$err_file"
   TASK_PIDS=$(printf '%s\n' "$pids" | grep -E '^[0-9]+$' | sort -un || true)
+}
+
+reap_scan_failed_detail() {  # <scan-tool>
+  if [ -n "${TASK_PIDS_FAILED_REASON:-}" ]; then
+    printf '%s failed: %s' "$1" "$TASK_PIDS_FAILED_REASON"
+  else
+    printf '%s failed' "$1"
+  fi
 }
 
 reap_task_backend_process_group() {  # <label>
@@ -2693,19 +2784,21 @@ reap_task_backend_process_group() {  # <label>
 # - both unique per task and never shared - before either is removed. TERM
 # first, then KILL after a short grace period for anything still alive; a
 # process that exits on its own between the two passes is simply absent from
-# the recheck. A missing lsof uses the backend process-group fallback; an lsof
-# scan error refuses before destructive teardown.
+# the recheck. Outside the Linux /proc scan, a missing lsof uses the backend
+# process-group fallback; a scan error refuses before destructive teardown.
 reap_task_worktree_processes() {  # <label> <dir>...
-  local label=$1 pids pid identity current_pids i pass=1 max_passes=3
+  local label=$1 scan_tool='lsof' pids pid identity current_pids i pass=1 max_passes=3
   local -a tracked_pids tracked_identities remaining_pids remaining_identities
   shift
-  if ! command -v lsof >/dev/null 2>&1; then
+  if proc_cwd_scan_available; then
+    scan_tool='/proc cwd scan'
+  elif ! command -v lsof >/dev/null 2>&1; then
     reap_task_backend_process_group "$label"
     return 0
   fi
   while [ "$pass" -le "$max_passes" ]; do
     if ! task_pids_under_roots "$@"; then
-      echo "REFUSED: cannot determine leaked processes under ${TASK_PIDS_FAILED_DIR:-<missing>} for $ID (lsof failed); preserving the worktree/tasktmp for manual inspection or retry." >&2
+      echo "REFUSED: cannot determine leaked processes under ${TASK_PIDS_FAILED_DIR:-<missing>} for $ID ($(reap_scan_failed_detail "$scan_tool")); preserving the worktree/tasktmp for manual inspection or retry." >&2
       return 1
     fi
     pids=$TASK_PIDS
@@ -2716,7 +2809,7 @@ reap_task_worktree_processes() {  # <label> <dir>...
       [ -n "$pid" ] || continue
       if ! identity=$(task_process_identity "$pid"); then
         if ! task_pids_under_roots "$@"; then
-          echo "REFUSED: cannot determine leaked processes under ${TASK_PIDS_FAILED_DIR:-<missing>} for $ID (lsof failed); preserving the worktree/tasktmp for manual inspection or retry." >&2
+          echo "REFUSED: cannot determine leaked processes under ${TASK_PIDS_FAILED_DIR:-<missing>} for $ID ($(reap_scan_failed_detail "$scan_tool")); preserving the worktree/tasktmp for manual inspection or retry." >&2
           return 1
         fi
         if task_pid_list_contains "$TASK_PIDS" "$pid"; then
@@ -2735,7 +2828,7 @@ EOF
       continue
     fi
     if ! task_pids_under_roots "$@"; then
-      echo "REFUSED: cannot determine leaked processes under ${TASK_PIDS_FAILED_DIR:-<missing>} for $ID (lsof failed); preserving the worktree/tasktmp for manual inspection or retry." >&2
+      echo "REFUSED: cannot determine leaked processes under ${TASK_PIDS_FAILED_DIR:-<missing>} for $ID ($(reap_scan_failed_detail "$scan_tool")); preserving the worktree/tasktmp for manual inspection or retry." >&2
       return 1
     fi
     current_pids=$TASK_PIDS
@@ -2750,7 +2843,7 @@ EOF
     done
     sleep 1
     if ! task_pids_under_roots "$@"; then
-      echo "REFUSED: cannot determine leaked processes under ${TASK_PIDS_FAILED_DIR:-<missing>} for $ID (lsof failed); preserving the worktree/tasktmp for manual inspection or retry." >&2
+      echo "REFUSED: cannot determine leaked processes under ${TASK_PIDS_FAILED_DIR:-<missing>} for $ID ($(reap_scan_failed_detail "$scan_tool")); preserving the worktree/tasktmp for manual inspection or retry." >&2
       return 1
     fi
     current_pids=$TASK_PIDS
@@ -2768,7 +2861,7 @@ EOF
     if [ "${#remaining_pids[@]}" -gt 0 ]; then
       echo "teardown: force-killing leaked $label process(es) for $ID: ${remaining_pids[*]}" >&2
       if ! task_pids_under_roots "$@"; then
-        echo "REFUSED: cannot determine leaked processes under ${TASK_PIDS_FAILED_DIR:-<missing>} for $ID (lsof failed); preserving the worktree/tasktmp for manual inspection or retry." >&2
+        echo "REFUSED: cannot determine leaked processes under ${TASK_PIDS_FAILED_DIR:-<missing>} for $ID ($(reap_scan_failed_detail "$scan_tool")); preserving the worktree/tasktmp for manual inspection or retry." >&2
         return 1
       fi
       current_pids=$TASK_PIDS
@@ -2784,7 +2877,7 @@ EOF
     pass=$((pass + 1))
   done
   if ! task_pids_under_roots "$@"; then
-    echo "REFUSED: cannot determine leaked processes under ${TASK_PIDS_FAILED_DIR:-<missing>} for $ID (lsof failed); preserving the worktree/tasktmp for manual inspection or retry." >&2
+    echo "REFUSED: cannot determine leaked processes under ${TASK_PIDS_FAILED_DIR:-<missing>} for $ID ($(reap_scan_failed_detail "$scan_tool")); preserving the worktree/tasktmp for manual inspection or retry." >&2
     return 1
   fi
   [ -z "$TASK_PIDS" ] && return 0

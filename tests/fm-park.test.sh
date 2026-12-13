@@ -667,9 +667,7 @@ test_hung_pending_check_ends_within_the_tick() {
   cp "$w/state/lane.review-park" "$w/state/lane2.review-park"
   : > "$w/tmux.hang"
   start=$(date +%s)
-  # C order pins which lane the tick visits first: locale collation can sort
-  # lane2.review-park ahead of lane.review-park.
-  out=$(LC_ALL=C FM_PARK_TICK_SECS=6 run_park "$w" tick 2>&1)
+  out=$(FM_PARK_TICK_SECS=4 run_park "$w" tick 2>&1)
   took=$(( $(date +%s) - start ))
   [ "$took" -lt 10 ] || fail "pending-hang: a hung agent check held the tick for ${took}s"
   [ -z "$out" ] && [ ! -e "$w/control.log" ] || fail "pending-hang: tick acted: $out"
@@ -1056,6 +1054,139 @@ test_tick_resumes_where_the_last_one_ran_out_of_time() {
   [ ! -e "$w/state/lane.review-park" ] && [ ! -e "$w/state/lane2.review-park" ] \
     || fail "rotate: a complete tick did not visit every lane: $out"
   pass "a tick that runs out of time resumes at the next unvisited lane, so a slow early lane cannot starve later ones"
+}
+
+# Wraps fakebin/gh so every parked-lane GraphQL read appends the PR number it
+# visited to visit.log, in order.
+log_visits() {  # <world>
+  local w=$1
+  mv "$w/fakebin/gh" "$w/fakebin/gh.orig"
+  cat > "$w/fakebin/gh" <<SH
+#!/usr/bin/env bash
+for arg in "\$@"; do
+  case "\$arg" in
+    number=*) printf '%s\\n' "\${arg#number=}" >> "$w/visit.log" ;;
+  esac
+done
+exec "$w/fakebin/gh.orig" "\$@"
+SH
+  chmod +x "$w/fakebin/gh"
+}
+
+run_tick_locale_cursor_case() {  # <label> [<lc-all>]
+  local label=$1 lc=${2:-} w out order
+  w=$(make_world "tick-locale-$label" "https://github.com/example/repo/pull/1")
+  gh_fixture "$w/gh.1.json"
+  park_world "$w"
+  cp "$w/state/lane.meta" "$w/state/lane-a.meta"
+  cp "$w/state/lane.review-park" "$w/state/lane-a.review-park"
+  sed -i.bak 's#/pull/1#/pull/2#' "$w/state/lane-a.meta" "$w/state/lane-a.review-park"
+  cp "$w/state/lane.meta" "$w/state/lane2.meta"
+  cp "$w/state/lane.review-park" "$w/state/lane2.review-park"
+  sed -i.bak 's#/pull/1#/pull/3#' "$w/state/lane2.meta" "$w/state/lane2.review-park"
+  rm -f "$w/state"/*.bak
+
+  log_visits "$w"
+
+  # Tick 1: lane (PR 1) runs out of time; cursor saves lane-a.
+  # Tick 2: resumes at lane-a (PR 2), which runs out of time; cursor saves lane2.
+  # Tick 3: resumes at lane2 (PR 3), wraps to lane (PR 1) and lane-a (PR 2), clears cursor.
+  printf 'sleep 3\n' > "$w/gh.1.sh"
+  printf 'sleep 3\n' > "$w/gh.2.sh"
+
+  if [ -n "$lc" ]; then
+    out=$(LC_ALL="$lc" FM_PARK_TICK_SECS=4 run_park "$w" tick 2>&1)
+  else
+    out=$(FM_PARK_TICK_SECS=4 run_park "$w" tick 2>&1)
+  fi
+  [ -z "$out" ] || fail "$label: tick 1 printed: $out"
+  [ "$(cat "$w/state/.review-park-tick-next" 2>/dev/null)" = lane-a ] \
+    || fail "$label: tick 1 cursor was '$(cat "$w/state/.review-park-tick-next" 2>/dev/null)', expected lane-a"
+  [ "$(paste -sd, "$w/visit.log")" = "1" ] \
+    || fail "$label: tick 1 visited '$(paste -sd, "$w/visit.log")', expected 1"
+
+  if [ -n "$lc" ]; then
+    out=$(LC_ALL="$lc" FM_PARK_TICK_SECS=4 run_park "$w" tick 2>&1)
+  else
+    out=$(FM_PARK_TICK_SECS=4 run_park "$w" tick 2>&1)
+  fi
+  [ -z "$out" ] || fail "$label: tick 2 printed: $out"
+  [ "$(cat "$w/state/.review-park-tick-next" 2>/dev/null)" = lane2 ] \
+    || fail "$label: tick 2 cursor was '$(cat "$w/state/.review-park-tick-next" 2>/dev/null)', expected lane2"
+  [ "$(paste -sd, "$w/visit.log")" = "1,2" ] \
+    || fail "$label: tick 2 did not resume at lane-a; visited '$(paste -sd, "$w/visit.log")'"
+
+  if [ -n "$lc" ]; then
+    out=$(LC_ALL="$lc" FM_PARK_TICK_SECS=10 run_park "$w" tick 2>&1)
+  else
+    out=$(FM_PARK_TICK_SECS=10 run_park "$w" tick 2>&1)
+  fi
+  [ -z "$out" ] || fail "$label: tick 3 printed: $out"
+  [ ! -e "$w/state/.review-park-tick-next" ] \
+    || fail "$label: complete tick 3 left cursor '$(cat "$w/state/.review-park-tick-next")' behind"
+  order=$(paste -sd, "$w/visit.log")
+  [ "$order" = "1,2,3,1,2" ] \
+    || fail "$label: visit order across ticks was '$order', expected '1,2,3,1,2'"
+}
+
+test_tick_cursor_order_is_locale_independent() {
+  run_tick_locale_cursor_case default
+  if locale -a 2>/dev/null | grep -Eixq 'en_US\.utf-?8'; then
+    run_tick_locale_cursor_case en-us-utf8 en_US.UTF-8
+  fi
+  pass "visit_lanes orders and resumes lane, lane-a, and lane2 by C byte order regardless of locale"
+}
+
+test_tick_cursor_compares_numeric_ids_as_strings() {
+  local w id out next
+  w=$(make_world tick-numeric "$GH_URL"); gh_fixture "$w/gh.1.json"; park_world "$w"
+  for id in 10 2; do
+    cp "$w/state/lane.meta" "$w/state/$id.meta"
+    cp "$w/state/lane.review-park" "$w/state/$id.review-park"
+  done
+  rm -f "$w/state/lane.meta" "$w/state/lane.review-park"
+  printf 'sleep 3\n' > "$w/gh.1.sh"
+  printf 'sleep 3\n' > "$w/gh.2.sh"
+  for next in 2 10; do
+    out=$(FM_PARK_TICK_SECS=4 run_park "$w" tick 2>&1)
+    [ -z "$out" ] || fail "numeric: tick printed: $out"
+    [ "$(cat "$w/state/.review-park-tick-next" 2>/dev/null)" = "$next" ] \
+      || fail "numeric: cursor was '$(cat "$w/state/.review-park-tick-next" 2>/dev/null)', expected $next"
+  done
+  pass "visit_lanes resumes numeric ids by C byte order, not numeric value"
+}
+
+test_tick_visit_that_reads_stdin_does_not_consume_the_lanes() {
+  local w out
+  w=$(make_world tick-stdin "$GH_URL"); gh_fixture "$w/gh.1.json"; park_world "$w"
+  cp "$w/state/lane.meta" "$w/state/lane2.meta"
+  cp "$w/state/lane.review-park" "$w/state/lane2.review-park"
+  log_visits "$w"
+  # The first lane's read drains whatever stdin the visit hands it.
+  printf 'cat >/dev/null\n' > "$w/gh.1.sh"
+  out=$(FM_PARK_TICK_SECS=10 run_park "$w" tick </dev/null 2>&1)
+  [ -z "$out" ] || fail "stdin: tick printed: $out"
+  [ "$(paste -sd, "$w/visit.log")" = "7,7" ] \
+    || fail "stdin: expected both lanes to be visited, saw '$(paste -sd, "$w/visit.log")'"
+  pass "a command that reads stdin during a visit does not consume the lanes still to visit"
+}
+
+test_tick_resumes_from_a_numeric_cursor_in_byte_order() {
+  local w id out order
+  w=$(make_world tick-byte-order "https://github.com/example/repo/pull/1"); gh_fixture "$w/gh.1.json"; park_world "$w"
+  for id in 9 10 100; do
+    cp "$w/state/lane.meta" "$w/state/$id.meta"
+    cp "$w/state/lane.review-park" "$w/state/$id.review-park"
+    sed -i.bak "s#/pull/1#/pull/$id#" "$w/state/$id.meta" "$w/state/$id.review-park"
+  done
+  rm -f "$w/state/lane.meta" "$w/state/lane.review-park" "$w/state"/*.bak
+  log_visits "$w"
+  printf '9\n' > "$w/state/.review-park-tick-next"
+  out=$(FM_PARK_TICK_SECS=10 run_park "$w" tick 2>&1)
+  [ -z "$out" ] || fail "byte-order: tick printed: $out"
+  order=$(paste -sd, "$w/visit.log")
+  [ "$order" = "9,10,100" ] || fail "byte-order: visit order was '$order', expected '9,10,100'"
+  pass "visit_lanes starts at saved lane 9 and wraps to 10 and 100 in byte order"
 }
 
 test_quiet_parked_lane_and_approval_do_not_relaunch() {
@@ -1456,6 +1587,10 @@ fm_test_run \
   test_behind_base_does_not_relaunch \
   test_slow_relaunch_is_never_cut_short_by_the_tick \
   test_tick_resumes_where_the_last_one_ran_out_of_time \
+  test_tick_cursor_order_is_locale_independent \
+  test_tick_cursor_compares_numeric_ids_as_strings \
+  test_tick_visit_that_reads_stdin_does_not_consume_the_lanes \
+  test_tick_resumes_from_a_numeric_cursor_in_byte_order \
   test_quiet_parked_lane_and_approval_do_not_relaunch \
   test_failed_relaunch_keeps_record_and_stops_retrying \
   test_capacity_deferred_relaunch_is_retried_by_a_later_tick \

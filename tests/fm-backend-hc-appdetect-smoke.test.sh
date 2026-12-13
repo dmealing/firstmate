@@ -133,11 +133,12 @@ spawn_one() {  # <id> <launch-line> -> spawn with the caller's extra env already
 }
 
 teardown_one() {  # <id>
+  local out rc=0
   WT=$(grep '^worktree=' "$STATE/$1.meta" 2>/dev/null | cut -d= -f2-)
-  FM_ROOT_OVERRIDE="$ROOT" FM_STATE_OVERRIDE="$STATE" FM_DATA_OVERRIDE="$DATA" \
+  out=$(FM_ROOT_OVERRIDE="$ROOT" FM_STATE_OVERRIDE="$STATE" FM_DATA_OVERRIDE="$DATA" \
     FM_CONFIG_OVERRIDE="$CONFIG" \
-    "$ROOT/bin/fm-teardown.sh" "$1" >/dev/null 2>&1 \
-    || fail "fm-teardown.sh failed for $1"
+    "$ROOT/bin/fm-teardown.sh" "$1" 2>&1) || rc=$?
+  [ "$rc" -eq 0 ] || fail "fm-teardown.sh failed for $1 (rc=$rc)"$'\n'"$out"
   WT=
 }
 

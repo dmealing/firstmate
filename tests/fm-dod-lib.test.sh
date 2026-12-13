@@ -960,6 +960,54 @@ test_no_mistakes_dod_triage_verdict_rule() {
   pass "no-mistakes DoD: standard and pr=manual render the require-no-mistakes exception before the triage verdict branches, with no size limit; other modes stay unchanged"
 }
 
+# shellcheck disable=SC2016  # single quotes are deliberate: the backticks must stay literal
+test_no_mistakes_dod_no_publish_intent_rule() {
+  local home brief label mode
+  home="$TMP_ROOT/no-publish-intent-home"
+  mkdir -p "$home/data" "$home/config"
+  printf '%s\n' 'Run `review-tool upload`.' > "$home/config/external-review.md"
+
+  for mode in \
+    "npi-std|--mode no-mistakes" \
+    "npi-base|--mode no-mistakes --base-branch release/2" \
+    "npi-manual|--mode no-mistakes --pr manual"; do
+    label=${mode%%|*}
+    # shellcheck disable=SC2086 # Intentional flag word-splitting.
+    FM_HOME="$home" "$ROOT/bin/fm-brief.sh" "$label" some-proj ${mode#*|} >/dev/null 2>&1 \
+      || fail "$label brief did not scaffold"
+    brief="$home/data/$label/brief.md"
+    assert_grep 'Before starting a new run that opens a PR (including one started from the command triage printed), check whether the repository the PR targets is public with `gh-axi`; when it is public or its visibility cannot be established, pass `--no-publish-intent` on that run as a flag this contract requires, and omit it on a private repository.' \
+      "$brief" "$label must render the public-repo --no-publish-intent rule with gh-axi"
+    assert_grep 'A run that opens no PR may ignore this.' \
+      "$brief" "$label must allow runs with no PR to ignore --no-publish-intent"
+    assert_grep 'If the installed command refuses `--no-publish-intent` as unknown or unsupported by its daemon, stop and append `needs-decision [at=<epoch>]: {the refusal}` rather than starting the run without it.' \
+      "$brief" "$label must stop with needs-decision when --no-publish-intent is refused"
+  done
+
+  FM_HOME="$home" "$ROOT/bin/fm-brief.sh" npi-forgejo some-proj --mode no-mistakes --forge forgejo >/dev/null 2>&1 \
+    || fail "forgejo no-mistakes brief did not scaffold"
+  brief="$home/data/npi-forgejo/brief.md"
+  assert_grep 'check whether the repository the PR targets is public with `tea`; when it is public or its visibility cannot be established, pass `--no-publish-intent`' \
+    "$brief" "forgejo no-mistakes brief must check visibility with tea"
+  assert_no_grep 'gh-axi' "$brief" "forgejo no-mistakes brief must not mention gh-axi"
+
+  for mode in \
+    "npi-dp-none|--mode direct-PR" \
+    "npi-dp-forgejo|--mode direct-PR --forge forgejo" \
+    "npi-dp-gerrit|--mode direct-PR --forge gerrit" \
+    "npi-dp-ext|--mode direct-PR --forge external" \
+    "npi-local|--mode local-only"; do
+    label=${mode%%|*}
+    # shellcheck disable=SC2086 # Intentional flag word-splitting.
+    FM_HOME="$home" "$ROOT/bin/fm-brief.sh" "$label" some-proj ${mode#*|} >/dev/null 2>&1 \
+      || fail "$label brief did not scaffold"
+    assert_no_grep '--no-publish-intent' "$home/data/$label/brief.md" \
+      "$label must not render the no-mistakes --no-publish-intent rule"
+  done
+
+  pass "no-mistakes DoD: renders the public-repo --no-publish-intent rule with the block's forge CLI and leaves direct-PR, local-only, and external unchanged"
+}
+
 test_skipped_gate_done_requires_pushed_head() {
   local repo wt sha later reason rc
   repo="$TMP_ROOT/skip-gate-repo"
@@ -1003,6 +1051,7 @@ test_skipped_gate_done_requires_pushed_head() {
 
 test_no_mistakes_dod_staggers_and_checks_before_a_new_run
 test_no_mistakes_dod_triage_verdict_rule
+test_no_mistakes_dod_no_publish_intent_rule
 test_skipped_gate_done_requires_pushed_head
 test_external_forge_is_direct_pr_only
 test_external_rule_one_forbids_every_task_push
