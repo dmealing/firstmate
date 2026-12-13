@@ -918,16 +918,14 @@ visit_lanes() {  # <cursor> <visit> <id>...
     { print }
     END { for (i = 1; i <= n; i++) print rest[i] }
   ')
-  while IFS= read -r id; do
-    [ -n "$id" ] || continue
+  # Task ids hold no whitespace or globs, and a for loop leaves stdin to the visit.
+  for id in $ordered; do
     if [ "$(date +%s)" -ge "$DEADLINE" ]; then
       printf '%s\n' "$id" > "$cursor"
       return 1
     fi
     "$visit" "$id"
-  done <<EOF
-$ordered
-EOF
+  done
   rm -f -- "$cursor"
 }
 
