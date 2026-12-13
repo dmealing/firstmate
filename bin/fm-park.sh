@@ -64,7 +64,9 @@
 # endpoint shell dies; bin/fm-teardown.sh's treehouse return releases it),
 # evaluates the gate again with --expect-head immediately before the stop,
 # acquires the same inbox-delivery lock as fm-send, checks once more that the
-# agent is idle, the inbox empty and no job wait declared, writes
+# agent is idle, the inbox empty and no job wait declared, then under the
+# task's meta lock (the lock fm-idle-exit.sh exit writes its record under)
+# checks once more for an idle-exit record and writes
 # state/<id>.review-park marked pending=1, stops the agent with
 # bin/fm-control.sh exit (endpoint, branch, PR, task record, brief, and copy all
 # stay), rewrites the record without pending once the stop is confirmed, and
@@ -646,7 +648,7 @@ slot_lease() {  # <id>
 }
 
 cmd_park() {
-  local id=${1-} why result head local_head pr lease parked_at out rc=0 line inbox_lock
+  local id=${1-} why result head local_head pr lease parked_at out rc=0 line inbox_lock meta_lock
   task_id_ok "$id" || die "usage: fm-park.sh park <task-id>" 2
   lock_try "$(lane_lock "$id")" || die "another park action holds $id"
   why=$(park_preflight "$id") || die "refusing to park $id: $why"
@@ -675,9 +677,23 @@ cmd_park() {
     die "refusing to park $id: $why"
   fi
   # Written before the stop and marked pending, so a park that dies after the
-  # stop still leaves the lane watched; the next tick settles it.
-  record_write "$id" "pr=$pr" "head=$head" "parked_at=$parked_at" "slot_leased=$lease" "pending=1" \
-    || die "refusing to park $id: its park record could not be written"
+  # stop still leaves the lane watched; the next tick settles it. The record is
+  # written under the task's meta lock, which bin/fm-idle-exit.sh exit writes
+  # its own record under, so only one of the two ever claims a lane: an
+  # idle-exit record already there refuses the park, and one that idle exit
+  # would write next finds this record and refuses the stop. The lock is
+  # released before the stop because bin/fm-control.sh takes it too.
+  meta_lock=$(fm_meta_lock_path "$STATE/$id.meta") || die "refusing to park $id: its task metadata lock could not be resolved"
+  fm_task_inbox_lock_acquire "$meta_lock" || die "refusing to park $id: its task metadata could not be locked"
+  if [ -e "$STATE/$id.idle-exit" ]; then
+    fm_lock_release "$meta_lock" || true
+    die "refusing to park $id: idle-exit already stopped it and owns its relaunch"
+  fi
+  if ! record_write "$id" "pr=$pr" "head=$head" "parked_at=$parked_at" "slot_leased=$lease" "pending=1"; then
+    fm_lock_release "$meta_lock" || true
+    die "refusing to park $id: its park record could not be written"
+  fi
+  fm_lock_release "$meta_lock" || true
   out=$(FM_HOME=$FM_HOME fm_run_timed "$ACTION_SECS" "$CONTROL_BIN" "$id" exit 2>&1) || rc=$?
   if [ "$rc" -ne 0 ]; then
     die "refusing to park $id: the agent could not be stopped: $(printf '%s\n' "$out" | tail -1); the next tick settles its pending park record"
