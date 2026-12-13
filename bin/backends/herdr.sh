@@ -3320,23 +3320,25 @@ fm_backend_herdr_viewport_rows() {  # <session> <pane_id>
 # fm_backend_herdr_capture: bounded plain-text pane capture. Mirrors
 # fm-peek.sh's/fm-watch.sh's `tmux capture-pane -p -t T -S -N`. Herdr's
 # `--source recent` stays passive on alternate-screen panes only while the read
-# asks for no more rows than the CURRENT viewport height, so this caps the
-# request there and trims to the caller's requested bound with `tail`.
+# asks for no more rows than the CURRENT viewport height.
 #
-# Verified CLI quirk (herdr-verification-p2.md "pane read --lines bug", v0.7.1):
-# a small `--source recent --lines N` read could return COMPLETELY EMPTY output
-# instead of clamping to the last N lines. On current Herdr the small passive
-# read works again, but keep the old-release guard by falling back to
-# `--source visible` when the bounded recent read comes back empty. When the
-# viewport height itself cannot be read, go straight to `--source visible`, the
-# other passive primitive this adapter already trusts for composer reads.
+# Verified CLI quirk (herdr-verification-p2.md "pane read --lines bug", v0.7.1,
+# also observed on v0.7.4 and v0.8.2): `pane read --source recent --lines N`
+# with N smaller than `viewport_rows` slices the bottom N rows of the raw
+# terminal grid before trimming trailing blank rows. On a sparse pane that can
+# drop top rows (returning only a trailing bare prompt row, which is non-empty
+# and suppresses an empty-read fallback), or return empty output altogether.
+# Requesting the full `viewport_rows` height stays within the passive
+# alternate-screen bound while preserving every row of a sparse viewport, and
+# `tail -n "$lines"` trims to the caller's smaller bound locally. Keep the
+# `--source visible` fallback when that recent read returns empty or when the
+# viewport height itself cannot be read.
 fm_backend_herdr_capture() {  # <target> <lines>
   fm_backend_herdr_target_ready "$1" || return 1
   local lines=${2:-200} fetch out
   case "$lines" in ''|*[!0-9]*) lines=200 ;; esac
   fetch=$(fm_backend_herdr_viewport_rows "$FM_BACKEND_HERDR_SESSION" "$FM_BACKEND_HERDR_PANE" 2>/dev/null || true)
   if [ -n "$fetch" ]; then
-    [ "$fetch" -le "$lines" ] || fetch=$lines
     out=$(fm_backend_herdr_cli "$FM_BACKEND_HERDR_SESSION" pane read "$FM_BACKEND_HERDR_PANE" --source recent --lines "$fetch" 2>/dev/null) || return 1
   else
     out=

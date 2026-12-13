@@ -4246,12 +4246,83 @@ test_capture_caps_recent_read_to_viewport_rows() {
   pass "fm_backend_herdr_capture: caps a recent read to the pane viewport rows"
 }
 
+test_capture_requests_full_viewport_rows_for_small_bounds() {
+  local dir log fb out
+  # On Herdr 0.7.x and 0.8.2, `pane read --source recent --lines N` slices the
+  # bottom N rows of the raw terminal grid before trimming trailing blank rows.
+  # On a sparse 22-row viewport with 3 occupied rows (command, output, prompt),
+  # requesting --lines 20 drops rows 0..1 and returns only the bare prompt row,
+  # which is non-empty and suppresses the --source visible fallback.
+  dir="$TMP_ROOT/capture-sparse-grid"; mkdir -p "$dir/fakebin"; log="$dir/log"; : > "$log"
+  fb="$dir/fakebin"
+  cat > "$fb/herdr" <<'SH'
+#!/usr/bin/env bash
+set -u
+LOG="${FM_HERDR_LOG:?}"
+{
+  printf 'HERDR_SESSION=%s' "${HERDR_SESSION:-}"
+  for a in "$@"; do printf '\x1f%s' "$a"; done
+  printf '\n'
+} >> "$LOG"
+if [ "${1:-}" = status ] && [ "${2:-}" = --json ]; then
+  printf '{"client":{"version":"0.7.4","protocol":16},"server":{"running":true}}\n'
+  exit 0
+fi
+if [ "${1:-}" = pane ] && [ "${2:-}" = get ]; then
+  printf '{"result":{"pane":{"scroll":{"viewport_rows":22}}}}\n'
+  exit 0
+fi
+if [ "${1:-}" = pane ] && [ "${2:-}" = read ]; then
+  src=
+  req=
+  shift 3
+  while [ "$#" -gt 0 ]; do
+    case "$1" in
+      --source) src=${2:-}; shift 2 ;;
+      --lines) req=${2:-}; shift 2 ;;
+      *) shift ;;
+    esac
+  done
+  if [ "$src" = visible ]; then
+    printf 'runner@host:/tmp$ echo captain-on-deck-line\ncaptain-on-deck-line\nrunner@host:/tmp$\n'
+    exit 0
+  fi
+  if [ "$src" = recent ]; then
+    # Simulate Herdr 0.7.4/0.8.2 raw-grid bottom slice across 22 rows where
+    # rows 0..2 hold content and rows 3..21 are blank.
+    if [ "${req:-0}" -ge 22 ]; then
+      printf 'runner@host:/tmp$ echo captain-on-deck-line\ncaptain-on-deck-line\nrunner@host:/tmp$\n'
+    elif [ "${req:-0}" -eq 21 ]; then
+      printf 'captain-on-deck-line\nrunner@host:/tmp$\n'
+    elif [ "${req:-0}" -eq 20 ]; then
+      printf 'runner@host:/tmp$\n'
+    fi
+    exit 0
+  fi
+fi
+exit 1
+SH
+  chmod +x "$fb/herdr"
+  out=$( PATH="$fb:$PATH" FM_HERDR_LOG="$log" \
+    bash -c '. "$0/bin/backends/herdr.sh"; fm_backend_herdr_capture default:w1:p2 20' "$ROOT" )
+  [ "$out" = $'runner@host:/tmp$ echo captain-on-deck-line\ncaptain-on-deck-line\nrunner@host:/tmp$' ] \
+    || fail "small capture on a sparse viewport must not drop top rows, got '$out'"
+  assert_contains "$(cat "$log")" "HERDR_SESSION=default"$'\x1f''pane'$'\x1f''read'$'\x1f''w1:p2'$'\x1f''--source'$'\x1f''recent'$'\x1f''--lines'$'\x1f''22' \
+    "capture must request the full passive viewport_rows height and trim locally"
+  assert_not_contains "$(cat "$log")" $'\x1f''--lines'$'\x1f''20' \
+    "capture must not pass a --lines bound smaller than viewport_rows to Herdr"
+  out=$( PATH="$fb:$PATH" FM_HERDR_LOG="$log" \
+    bash -c '. "$0/bin/backends/herdr.sh"; fm_backend_herdr_capture default:w1:p2 2' "$ROOT" )
+  [ "$out" = $'captain-on-deck-line\nrunner@host:/tmp$' ] \
+    || fail "capture must still trim the full viewport read locally to the caller's line bound, got '$out'"
+  pass "fm_backend_herdr_capture: reads full viewport_rows passively for small bounds and trims locally"
+}
+
 test_capture_falls_back_to_visible_after_empty_small_recent_read() {
   local dir log resp fb out
-  # Verified herdr v0.7.1 bug (herdr-verification-p2.md): a bounded small
-  # recent read could return EMPTY instead of the last N lines. The adapter now
-  # keeps the passive bound but falls back to visible when that old release
-  # shape appears.
+  # Verified herdr v0.7.1 bug (herdr-verification-p2.md): a bounded recent read
+  # could return EMPTY instead of the pane's content. Keep the passive
+  # viewport_rows bound and fall back to visible when that read is empty.
   dir="$TMP_ROOT/capture-small"; mkdir -p "$dir/responses"; log="$dir/log"; resp="$dir/responses"; : > "$log"
   printf '{"result":{"pane":{"scroll":{"viewport_rows":40}}}}\n' > "$resp/1.out"
   printf 'visible line one\nvisible line two\nvisible line three\n' > "$resp/3.out"
@@ -4259,8 +4330,8 @@ test_capture_falls_back_to_visible_after_empty_small_recent_read() {
   out=$( PATH="$fb:$PATH" FM_HERDR_LOG="$log" FM_HERDR_RESPONSES="$resp" \
     bash -c '. "$0/bin/backends/herdr.sh"; fm_backend_herdr_capture default:w1:p2 2' "$ROOT" )
   [ "$out" = $'visible line two\nvisible line three' ] || fail "an empty bounded recent read should fall back to visible and trim to the caller's bound, got '$out'"
-  assert_contains "$(cat "$log")" "HERDR_SESSION=default"$'\x1f''pane'$'\x1f''read'$'\x1f''w1:p2'$'\x1f''--source'$'\x1f''recent'$'\x1f''--lines'$'\x1f''2' \
-    "capture did not first try the bounded passive recent read"
+  assert_contains "$(cat "$log")" "HERDR_SESSION=default"$'\x1f''pane'$'\x1f''read'$'\x1f''w1:p2'$'\x1f''--source'$'\x1f''recent'$'\x1f''--lines'$'\x1f''40' \
+    "capture did not first try the full-viewport passive recent read"
   assert_contains "$(cat "$log")" "HERDR_SESSION=default"$'\x1f''pane'$'\x1f''read'$'\x1f''w1:p2'$'\x1f''--source'$'\x1f''visible' \
     "capture did not fall back to the passive visible read after an empty bounded recent read"
   pass "fm_backend_herdr_capture: falls back to visible after an empty bounded recent read"
@@ -7078,6 +7149,7 @@ test_list_live_scoped_to_this_homes_workspace_only
 test_parse_target
 test_normalize_key
 test_capture_caps_recent_read_to_viewport_rows
+test_capture_requests_full_viewport_rows_for_small_bounds
 test_capture_falls_back_to_visible_after_empty_small_recent_read
 test_capture_falls_back_when_viewport_unavailable
 test_capture_preserves_pane_read_failure
