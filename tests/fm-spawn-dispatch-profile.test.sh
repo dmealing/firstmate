@@ -2581,7 +2581,7 @@ lean_profile_of() {  # <launch-command>
     ($w | split("\n")) as $words
     | {connectors_off: ($words | index("ENABLE_CLAUDEAI_MCP_SERVERS=false") != null),
        memory_off: ($words | index("CLAUDE_CODE_DISABLE_AUTO_MEMORY=1") != null),
-       tools_off: ([$words[] | select(startswith("--disallowedTools="))] | first // null),
+       tools_off: ([range(0; ($words | length) - 1) as $i | select($words[$i] == "--disallowedTools") | $words[$i + 1]] | first // null),
        fraction: $s.skillListingBudgetFraction,
        overrides: $s.skillOverrides}'
 }
@@ -2613,7 +2613,7 @@ test_claude_lean_worker_profile_is_opt_in_and_worker_only() {
     lean_profile=$(lean_profile_of "$(cat "$LAUNCH_LOG")")
     printf '%s' "$lean_profile" | jq -e '
       .connectors_off and .memory_off and .fraction == 0.002
-      and (.tools_off | ltrimstr("--disallowedTools=") | split(",") | index("Artifact") != null and index("AskUserQuestion") != null and index("Bash") == null and index("Skill") == null)
+      and (.tools_off | split(",") | index("Artifact") != null and index("AskUserQuestion") != null and index("Bash") == null and index("Skill") == null)
       and .overrides["hass-axi"] == "off" and .overrides.taskcrew == "off" and .overrides.dataviz == "off"
       and ([.overrides[]] | all(. == "off"))
       and (.overrides | has("gh-axi") or has("no-mistakes") or has("code-review") | not)' >/dev/null \
@@ -2646,6 +2646,32 @@ test_claude_lean_worker_profile_invalid_refuses_before_endpoint_or_metadata() {
     assert_absent "$HOME_DIR/state/$id.meta" "refusal must happen before meta is written"
   done
   pass "a malformed config/claude-worker-lean line refuses before any endpoint or metadata"
+}
+
+# config/crew-exclude-tools and the lean profile share one --disallowedTools
+# flag, so neither list depends on how Claude Code treats a repeated flag.
+test_claude_lean_worker_profile_merges_with_tool_exclusions() {
+  local rec id out status words flags list
+  id=lean-excl-z43
+  rec=$(make_spawn_case lean-excl claude "$id")
+  read_case_record "$rec"
+  write_exclude_file "$HOME_DIR" 'mcp__other-srv' 'Workflow'
+  : > "$HOME_DIR/config/claude-worker-lean"
+  out=$(run_ship_spawn "$HOME_DIR" "$WT_DIR" "$FAKEBIN_DIR" "$LAUNCH_LOG" "$id" "$PROJ_DIR")
+  status=$?
+  expect_code 0 "$status" "claude spawn with exclusions and the lean switch should succeed"$'\n'"$out"
+  words=$(launch_words "$(cat "$LAUNCH_LOG")")
+  flags=$(printf '%s\n' "$words" | grep -c -- '^--disallowedTools')
+  [ "$flags" = 1 ] || fail "the launch must carry exactly one --disallowedTools flag, got $flags: $words"
+  list=$(printf '%s\n' "$words" | awk 'prev == "--disallowedTools" { print; exit } { prev = $0 }')
+  printf '%s' "$list" | jq -Re 'split(",") as $t
+    | $t[0] == "mcp__other-srv" and $t[1] == "Workflow"
+    and (["Artifact", "AskUserQuestion", "CronCreate"] - $t | length == 0)
+    and ($t | length == (unique | length))' >/dev/null \
+    || fail "the one flag must carry the exclusions first, then the lean tools, without duplicates: $list"
+  assert_contains "$(fm_test_launch_unframe "$(cat "$LAUNCH_LOG")")" "--disallowedTools '$list' --append-system-prompt " \
+    "the merged list must sit directly before the next flag"
+  pass "config/crew-exclude-tools and the lean profile merge into one --disallowedTools flag"
 }
 
 test_active_dispatch_profile_does_not_block_secondmate_launch() {
@@ -3388,6 +3414,7 @@ test_claude_worker_start_prompt_trim_reaches_workers_not_secondmates
 test_claude_worker_plugins_off_invalid_refuses_before_endpoint_or_metadata
 test_claude_lean_worker_profile_is_opt_in_and_worker_only
 test_claude_lean_worker_profile_invalid_refuses_before_endpoint_or_metadata
+test_claude_lean_worker_profile_merges_with_tool_exclusions
 test_active_dispatch_profile_does_not_block_secondmate_launch
 
 echo "# all fm-spawn-dispatch-profile tests passed"

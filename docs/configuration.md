@@ -2260,7 +2260,7 @@ With the switch on, each ship and scout launch:
 
 - turns off claude.ai connectors (`ENABLE_CLAUDEAI_MCP_SERVERS=false`); MCP servers a project or the user declares still load;
 - turns off auto-memory (`CLAUDE_CODE_DISABLE_AUTO_MEMORY=1`);
-- removes claude.ai and interactive-only tools a task worker never uses, such as the Artifact, Workflow, scheduling, push-notification, and `AskUserQuestion` tools, through `--disallowedTools`;
+- removes claude.ai and interactive-only tools a task worker never uses, such as the Artifact, Workflow, scheduling, push-notification, and `AskUserQuestion` tools, through the same single `--disallowedTools` flag that carries any [worker tool exclusions](#worker-tool-exclusions-configcrew-exclude-tools), with both lists merged and duplicates dropped;
 - turns off Claude Code's bundled skills that serve the captain's own sessions rather than task work, such as the artifact, dataviz, loop, schedule, and settings-editing skills, through `skillOverrides`;
 - lowers `skillListingBudgetFraction` from the start-prompt trim's 0.004 to 0.002, so fewer skill descriptions are re-read on every call while every skill name stays listed and invocable.
 

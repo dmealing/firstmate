@@ -606,12 +606,12 @@
 #   inherited into secondmate homes.
 # Claude lean worker profile (config/claude-worker-lean):
 #   Opt-in; absent changes nothing. When the file exists, Claude ship and
-#   scout launches also carry, through __CLAUDELEANENV__ and
-#   __CLAUDELEANFLAGS__ plus their inline --settings JSON:
+#   scout launches also carry, through __CLAUDELEANENV__, __CLAUDEEXCLUDE__,
+#   and their inline --settings JSON:
 #   ENABLE_CLAUDEAI_MCP_SERVERS=false (no claude.ai connectors),
 #   CLAUDE_CODE_DISABLE_AUTO_MEMORY=1 (no auto-memory),
-#   --disallowedTools=$FM_CLAUDE_LEAN_TOOLS_OFF (claude.ai and interactive-only
-#   tools a task worker never uses), a "skillOverrides" object turning off
+#   $FM_CLAUDE_LEAN_TOOLS_OFF (claude.ai and interactive-only tools a task
+#   worker never uses) appended to the one --disallowedTools list, a "skillOverrides" object turning off
 #   $FM_CLAUDE_LEAN_SKILLS_OFF plus every skill name the file lists, one per
 #   line (blank lines and `#` comments ignored), and a
 #   skillListingBudgetFraction of $FM_CLAUDE_LEAN_SKILL_LISTING_FRACTION
@@ -652,10 +652,9 @@
 #                  turns Remote Control on for a secondmate, or off (with the
 #                  matching defaultMode and the start-prompt trim) for a ship
 #                  or scout; both carry the autoCompactWindow
-#     __CLAUDELEANENV__ __CLAUDELEANFLAGS__ the lean worker profile's leading
-#                  environment assignments and claude flags (header "Claude
-#                  lean worker profile"; each supplies its own trailing
-#                  space, and both are empty unless that profile is on)
+#     __CLAUDELEANENV__ the lean worker profile's leading environment
+#                  assignments (header "Claude lean worker profile"; supplies
+#                  its own trailing space, empty unless that profile is on)
 #     __CLAUDENAME__ quoted claude --name display name for the launch kind
 #                  (`2nd mate · <id>`, `worker · <id>`, `scout · <id>`)
 #     __CLAUDESTATEMOD__ quoted path of the tracked firstmate-herdr-state mod
@@ -669,8 +668,10 @@
 #                  config/crew-exclude-tools on Pi/pi-signed ship and scout
 #                  launches (supplies its own leading space, empty otherwise)
 #     __CLAUDEEXCLUDE__ optional `--disallowedTools '<comma-joined names>' ` from
-#                  config/crew-exclude-tools on Claude ship and scout launches
-#                  (supplies its own trailing space, empty otherwise). Claude
+#                  config/crew-exclude-tools plus, when the lean worker profile
+#                  is on, its tool list, merged into one flag with duplicates
+#                  dropped, on Claude ship and scout launches (supplies its own
+#                  trailing space, empty otherwise). Claude
 #                  Code drops a disallowed tool's schema from every request, and
 #                  a later flag always follows so the variadic option cannot
 #                  swallow the launch prompt.
@@ -1117,7 +1118,7 @@ if ! CLAUDE_LEAN_PRESENT=$(fm_config_source_present "$CONFIG/claude-worker-lean"
   exit 1
 fi
 CLAUDE_LEAN_ENV=
-CLAUDE_LEAN_FLAGS=
+CLAUDE_LEAN_TOOLS=
 CLAUDE_LEAN_SETTING=
 if [ "$CLAUDE_LEAN_PRESENT" = 1 ]; then
   if [ ! -f "$CONFIG/claude-worker-lean" ] || [ ! -r "$CONFIG/claude-worker-lean" ]; then
@@ -1141,7 +1142,7 @@ if [ "$CLAUDE_LEAN_PRESENT" = 1 ]; then
     lean_overrides="$lean_overrides${lean_overrides:+,}\"$skill_line\":\"off\""
   done
   CLAUDE_LEAN_ENV='ENABLE_CLAUDEAI_MCP_SERVERS=false CLAUDE_CODE_DISABLE_AUTO_MEMORY=1 '
-  CLAUDE_LEAN_FLAGS="--disallowedTools=$FM_CLAUDE_LEAN_TOOLS_OFF "
+  CLAUDE_LEAN_TOOLS=$FM_CLAUDE_LEAN_TOOLS_OFF
   CLAUDE_LEAN_SETTING=",\"skillOverrides\":{$lean_overrides}"
   FM_CLAUDE_SKILL_LISTING_FRACTION=$FM_CLAUDE_LEAN_SKILL_LISTING_FRACTION
 fi
@@ -3257,7 +3258,7 @@ launch_template() {
   # project and fetched content. A persistent secondmate receives its own
   # supervisor contract instead, so this task-worker statement does not apply.
   claude)
-    printf '%s' '__CLAUDELEANENV__CLAUDE_CODE_ENABLE_PROMPT_SUGGESTION=false CLAUDE_CODE_SEND_FEEDBACK=0 claude __CLAUDERESUME____CLAUDEPERMFLAG__ __CLAUDEADDDIRS____CLAUDELEANFLAGS__--settings __CLAUDESETTINGS__ --name __CLAUDENAME__ --plugin-dir __CLAUDESTATEMOD__ '
+    printf '%s' '__CLAUDELEANENV__CLAUDE_CODE_ENABLE_PROMPT_SUGGESTION=false CLAUDE_CODE_SEND_FEEDBACK=0 claude __CLAUDERESUME____CLAUDEPERMFLAG__ __CLAUDEADDDIRS__--settings __CLAUDESETTINGS__ --name __CLAUDENAME__ --plugin-dir __CLAUDESTATEMOD__ '
     if [ "$kind" != secondmate ]; then
       printf '%s' '__CLAUDEEXCLUDE__'
       printf '%s' "--append-system-prompt '$(spawn_claude_task_channel_statement)' "
@@ -8170,20 +8171,28 @@ if [ "$RELAUNCH" -eq 1 ]; then
 fi
 LAUNCH=${LAUNCH//__CLAUDERESUME__/$CLAUDE_RESUME_ARGS}
 LAUNCH=${LAUNCH//__CLAUDEPERMFLAG__/$CLAUDE_PERM_FLAG}
+# One --disallowedTools flag carries both config/crew-exclude-tools and the
+# lean worker profile's list, so no list depends on how Claude Code combines
+# repeated flags. __CLAUDEEXCLUDE__ only appears in ship and scout launches.
+CLAUDE_DISALLOWED=$EXCLUDE_TOOLS
+if [ -n "$CLAUDE_LEAN_TOOLS" ]; then
+  for lean_tool in ${CLAUDE_LEAN_TOOLS//,/ }; do
+    case ",$CLAUDE_DISALLOWED," in *",$lean_tool,"*) continue ;; esac
+    CLAUDE_DISALLOWED="$CLAUDE_DISALLOWED${CLAUDE_DISALLOWED:+,}$lean_tool"
+  done
+fi
 CLAUDE_EXCLUDE=
-[ -z "$EXCLUDE_TOOLS" ] || [ "$HARNESS" != claude ] || CLAUDE_EXCLUDE="--disallowedTools $(shell_quote "$EXCLUDE_TOOLS") "
+[ -z "$CLAUDE_DISALLOWED" ] || [ "$HARNESS" != claude ] || CLAUDE_EXCLUDE="--disallowedTools $(shell_quote "$CLAUDE_DISALLOWED") "
 LAUNCH=${LAUNCH//__CLAUDEEXCLUDE__/$CLAUDE_EXCLUDE}
 case "$LAUNCH" in
 *__CLAUDESETTINGS__*)
   if [ "$KIND" = secondmate ]; then
     LAUNCH=${LAUNCH//__CLAUDESETTINGS__/$(shell_quote "$STATE_REAL/$ID.claude-settings.json")}
     LAUNCH=${LAUNCH//__CLAUDELEANENV__/}
-    LAUNCH=${LAUNCH//__CLAUDELEANFLAGS__/}
   else
     # The lean worker profile (header "Claude lean worker profile") is empty
     # unless config/claude-worker-lean exists.
     LAUNCH=${LAUNCH//__CLAUDELEANENV__/$CLAUDE_LEAN_ENV}
-    LAUNCH=${LAUNCH//__CLAUDELEANFLAGS__/$CLAUDE_LEAN_FLAGS}
     # Remote Control off and the matching defaultMode (launch_template() above
     # owns the reason), plus the worker compact window and start-prompt trim
     # (headers "Claude worker compact window" and "Claude worker start-prompt
