@@ -2271,7 +2271,6 @@ The profile keeps everything a worker uses: the brief, the project's `AGENTS.md`
 It never edits the captain's Claude files; every change rides the launch command and its `--settings` value.
 User-scope SessionStart hooks still print into workers, because removing them would mean dropping the whole user settings scope, which also drops user skills, the captain's `CLAUDE.md`, user environment, and the bypass-permissions consent; a hook that should stay quiet in workers can test for `FM_TASK_ID`, which every task worker's environment carries.
 Secondmates never get the profile, because supervision relies on the full tool and skill surface.
-On a firstmate-repository worker on Claude Code 2.1.330, the profile cut the first call from about 59,000 to about 37,000 tokens, most of it the Artifact tool's schema.
 
 `bin/fm-spawn.sh` reads the file on every spawn and relaunch, and the file is inherited into secondmate homes, so a secondmate's own Claude crewmates use the same profile.
 [`bin/fm-spawn.sh`](../bin/fm-spawn.sh)'s header owns the launch mechanics.
