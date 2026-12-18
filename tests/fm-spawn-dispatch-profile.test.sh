@@ -2566,6 +2566,114 @@ test_claude_worker_plugins_off_invalid_refuses_before_endpoint_or_metadata() {
   pass "a malformed config/claude-worker-plugins-off line refuses before any endpoint or metadata"
 }
 
+# Prints the launch command's words one per line, the way the pane shell splits them.
+launch_words() {  # <launch-command>
+  local command
+  command=$(fm_test_launch_command "$1")
+  eval "set -- $command"
+  printf '%s\n' "$@"
+}
+
+lean_profile_of() {  # <launch-command>
+  local words
+  words=$(launch_words "$1")
+  jq -nc --arg w "$words" --argjson s "$(launch_settings_json "$1")" '
+    ($w | split("\n")) as $words
+    | {connectors_off: ($words | index("ENABLE_CLAUDEAI_MCP_SERVERS=false") != null),
+       memory_off: ($words | index("CLAUDE_CODE_DISABLE_AUTO_MEMORY=1") != null),
+       tools_off: ([range(0; ($words | length) - 1) as $i | select($words[$i] == "--disallowedTools") | $words[$i + 1]] | first // null),
+       fraction: $s.skillListingBudgetFraction,
+       overrides: $s.skillOverrides}'
+}
+
+test_claude_lean_worker_profile_is_opt_in_and_worker_only() {
+  local rec id out status kind lean_profile
+  id=lean-absent-z39
+  rec=$(make_spawn_case lean-absent claude "$id")
+  read_case_record "$rec"
+  out=$(run_ship_spawn "$HOME_DIR" "$WT_DIR" "$FAKEBIN_DIR" "$LAUNCH_LOG" "$id" "$PROJ_DIR")
+  status=$?
+  expect_code 0 "$status" "claude spawn without the lean switch should succeed"$'\n'"$out"
+  [ "$(lean_profile_of "$(cat "$LAUNCH_LOG")")" = '{"connectors_off":false,"memory_off":false,"tools_off":null,"fraction":0.004,"overrides":null}' ] \
+    || fail "an absent config/claude-worker-lean must leave the launch unchanged: $(lean_profile_of "$(cat "$LAUNCH_LOG")")"
+
+  for kind in ship scout; do
+    id="lean-$kind-z40"
+    rec=$(make_spawn_case "lean-$kind" claude "$id")
+    read_case_record "$rec"
+    printf '%s\n' '# extra skills to keep out of workers' 'hass-axi' '' '  taskcrew  # note' 'init' \
+      > "$HOME_DIR/config/claude-worker-lean"
+    if [ "$kind" = scout ]; then
+      out=$(run_spawn "$HOME_DIR" "$WT_DIR" "$FAKEBIN_DIR" "$LAUNCH_LOG" "$id" "$PROJ_DIR" --scout)
+    else
+      out=$(run_ship_spawn "$HOME_DIR" "$WT_DIR" "$FAKEBIN_DIR" "$LAUNCH_LOG" "$id" "$PROJ_DIR")
+    fi
+    status=$?
+    expect_code 0 "$status" "claude $kind spawn with the lean switch should succeed"$'\n'"$out"
+    lean_profile=$(lean_profile_of "$(cat "$LAUNCH_LOG")")
+    printf '%s' "$lean_profile" | jq -e '
+      .connectors_off and .memory_off and .fraction == 0.002
+      and (.tools_off | split(",") | index("Artifact") != null and index("AskUserQuestion") != null and index("Bash") == null and index("Skill") == null)
+      and .overrides["hass-axi"] == "off" and .overrides.taskcrew == "off" and .overrides.dataviz == "off"
+      and ([.overrides[]] | all(. == "off"))
+      and (.overrides | has("gh-axi") or has("no-mistakes") or has("code-review") | not)' >/dev/null \
+      || fail "claude $kind launch did not carry the lean profile: $lean_profile"
+    [ "$(launch_settings_json "$(cat "$LAUNCH_LOG")" | grep -o '"init"' | wc -l | tr -d ' ')" = 1 ] \
+      || fail "a skill the file repeats from the built-in list must appear once: $(launch_settings_json "$(cat "$LAUNCH_LOG")")"
+  done
+
+  spawn_claude_secondmate_case lean-secondmate lean-secondmate-z41 claude-worker-lean hass-axi
+  [ "$(lean_profile_of "$(cat "$LAUNCH_LOG")")" = '{"connectors_off":false,"memory_off":false,"tools_off":null,"fraction":null,"overrides":null}' ] \
+    || fail "a secondmate launch must not carry the lean profile: $(lean_profile_of "$(cat "$LAUNCH_LOG")")"
+  [ "$(cat "$CASE_DIR/secondmate-home/config/claude-worker-lean")" = hass-axi ] \
+    || fail "the secondmate home did not inherit config/claude-worker-lean"
+  pass "config/claude-worker-lean gives ship and scout launches the lean profile; absent changes nothing and secondmates never carry it"
+}
+
+test_claude_lean_worker_profile_invalid_refuses_before_endpoint_or_metadata() {
+  local rec id out status value n=0
+  for value in 'bad"skill' ':skill' 'a:b:c'; do
+    n=$((n + 1))
+    id="lean-invalid-$n-z42"
+    rec=$(make_spawn_case "lean-invalid-$n" claude "$id")
+    read_case_record "$rec"
+    printf '%s\n' "$value" > "$HOME_DIR/config/claude-worker-lean"
+    out=$(run_ship_spawn "$HOME_DIR" "$WT_DIR" "$FAKEBIN_DIR" "$LAUNCH_LOG" "$id" "$PROJ_DIR")
+    status=$?
+    expect_code 1 "$status" "claude-worker-lean line '$value' must refuse the spawn"
+    assert_contains "$out" "config/claude-worker-lean holds '" "refusal must name the file and the offending line"
+    [ ! -s "$LAUNCH_LOG" ] || fail "an invalid lean line must launch nothing (got: $(cat "$LAUNCH_LOG"))"
+    assert_absent "$HOME_DIR/state/$id.meta" "refusal must happen before meta is written"
+  done
+  pass "a malformed config/claude-worker-lean line refuses before any endpoint or metadata"
+}
+
+# config/crew-exclude-tools and the lean profile share one --disallowedTools
+# flag, so neither list depends on how Claude Code treats a repeated flag.
+test_claude_lean_worker_profile_merges_with_tool_exclusions() {
+  local rec id out status words flags list
+  id=lean-excl-z43
+  rec=$(make_spawn_case lean-excl claude "$id")
+  read_case_record "$rec"
+  write_exclude_file "$HOME_DIR" 'mcp__other-srv' 'Workflow'
+  : > "$HOME_DIR/config/claude-worker-lean"
+  out=$(run_ship_spawn "$HOME_DIR" "$WT_DIR" "$FAKEBIN_DIR" "$LAUNCH_LOG" "$id" "$PROJ_DIR")
+  status=$?
+  expect_code 0 "$status" "claude spawn with exclusions and the lean switch should succeed"$'\n'"$out"
+  words=$(launch_words "$(cat "$LAUNCH_LOG")")
+  flags=$(printf '%s\n' "$words" | grep -c -- '^--disallowedTools')
+  [ "$flags" = 1 ] || fail "the launch must carry exactly one --disallowedTools flag, got $flags: $words"
+  list=$(printf '%s\n' "$words" | awk 'prev == "--disallowedTools" { print; exit } { prev = $0 }')
+  printf '%s' "$list" | jq -Re 'split(",") as $t
+    | $t[0] == "mcp__other-srv" and $t[1] == "Workflow"
+    and (["Artifact", "AskUserQuestion", "CronCreate"] - $t | length == 0)
+    and ($t | length == (unique | length))' >/dev/null \
+    || fail "the one flag must carry the exclusions first, then the lean tools, without duplicates: $list"
+  assert_contains "$(fm_test_launch_unframe "$(cat "$LAUNCH_LOG")")" "--disallowedTools '$list' --append-system-prompt " \
+    "the merged list must sit directly before the next flag"
+  pass "config/crew-exclude-tools and the lean profile merge into one --disallowedTools flag"
+}
+
 test_active_dispatch_profile_does_not_block_secondmate_launch() {
   local rec id sm out status
   id=profile-secondmate-z16
@@ -3304,6 +3412,9 @@ test_claude_compact_window_config_overrides_or_inherits
 test_claude_compact_window_invalid_refuses_before_endpoint_or_metadata
 test_claude_worker_start_prompt_trim_reaches_workers_not_secondmates
 test_claude_worker_plugins_off_invalid_refuses_before_endpoint_or_metadata
+test_claude_lean_worker_profile_is_opt_in_and_worker_only
+test_claude_lean_worker_profile_invalid_refuses_before_endpoint_or_metadata
+test_claude_lean_worker_profile_merges_with_tool_exclusions
 test_active_dispatch_profile_does_not_block_secondmate_launch
 
 echo "# all fm-spawn-dispatch-profile tests passed"

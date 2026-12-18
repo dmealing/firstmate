@@ -9,7 +9,7 @@ Start with the directory layout, then use the setting reference for the behavior
 | --- | --- |
 | Firstmate's code, private files, or project location | [FM_HOME](#fm_home) and [operational home layout](#operational-home-layout-and-state) |
 | Task windows and worker tools | [Runtime backend](#runtime-backend-configbackend--fm_backend) and [harness support](#harness-support) |
-| Worker permissions, accounts, or environment | [Codex approval review](#codex-automatic-approval-review), [Claude permission mode](#claude-permission-mode-configclaude-permission-mode), [Codex permission mode](#codex-permission-mode-configcodex-permission-mode), [persistent managed-policy failover](#persistent-managed-policy-failover), [Claude worker compact window](#claude-worker-compact-window-configclaude-compact-window), [Claude worker start-prompt trim](#claude-worker-start-prompt-trim-configclaude-worker-plugins-off), [worker account pin](#worker-account-pin-configclaude-account-configpi-account), [several Claude accounts](#several-claude-accounts-configclaude-accounts), [several Codex accounts](#several-codex-accounts-configcodex-accounts), [worker tool exclusions](#worker-tool-exclusions-configcrew-exclude-tools), [worker launch environment](#worker-launch-environment-configlaunch-env-allowlist), and its [Orca environment source](#orca-environment-source-configlaunch-env-tmux-session) |
+| Worker permissions, accounts, or environment | [Codex approval review](#codex-automatic-approval-review), [Claude permission mode](#claude-permission-mode-configclaude-permission-mode), [Codex permission mode](#codex-permission-mode-configcodex-permission-mode), [persistent managed-policy failover](#persistent-managed-policy-failover), [Claude worker compact window](#claude-worker-compact-window-configclaude-compact-window), [Claude worker start-prompt trim](#claude-worker-start-prompt-trim-configclaude-worker-plugins-off), [Claude lean worker profile](#claude-lean-worker-profile-configclaude-worker-lean), [worker account pin](#worker-account-pin-configclaude-account-configpi-account), [several Claude accounts](#several-claude-accounts-configclaude-accounts), [several Codex accounts](#several-codex-accounts-configcodex-accounts), [worker tool exclusions](#worker-tool-exclusions-configcrew-exclude-tools), [worker launch environment](#worker-launch-environment-configlaunch-env-allowlist), and its [Orca environment source](#orca-environment-source-configlaunch-env-tmux-session) |
 | Backlog, preferences, and memory | [Backlog backend](#backlog-backend-taskstoml--configbacklog-backend), [captain preferences](#captain-preferences-datacaptainmd--datacaptain-sharedmd), [external memory tiers](#external-memory-tiers-memory-layering-section), [record export](#record-export-configrecord-export-root), [startup memory budget](#startup-memory-budget-configstartup-memory-budget), [stow guard](#stow-guard-configstow-guard), and [notes audit](#notes-audit-confignotes-auditjson) |
 | Supervision and presentation | [Pi supervision branch](#pi-supervision-branch), [supervision host](#supervision-host-configsupervision-host), [Codex native Stop park](#codex-native-stop-park-configcodex-stop-park), [warm-cache compaction](#warm-cache-compaction-configwarm-compact), [freshness gate](#freshness-gate-configfm-ask-freshness), and [Calm preference](#calm-preference-configcalm) |
 | Persistent secondmates | [Secondmate routes](#secondmate-routes-datasecondmatesmd) |
@@ -2250,6 +2250,29 @@ Absent or empty means no plugin changes.
 Any other line or an unreadable file refuses every spawn from that home before any endpoint, worktree, or task record exists, and the diagnostic names the offending line.
 
 `bin/fm-spawn.sh` reads the file on every spawn and relaunch, and the file is inherited into secondmate homes, so a secondmate's own Claude crewmates drop the same plugins.
+[`bin/fm-spawn.sh`](../bin/fm-spawn.sh)'s header owns the launch mechanics.
+
+## Claude lean worker profile (config/claude-worker-lean)
+
+The optional local, gitignored `config/claude-worker-lean` is a switch: when the file exists, Claude ship workers and scouts start with a smaller context, and when it is absent nothing changes.
+Every call a worker makes re-reads its start context, so a smaller start saves quota on every turn.
+With the switch on, each ship and scout launch:
+
+- turns off claude.ai connectors (`ENABLE_CLAUDEAI_MCP_SERVERS=false`); MCP servers a project or the user declares still load;
+- turns off auto-memory (`CLAUDE_CODE_DISABLE_AUTO_MEMORY=1`);
+- removes claude.ai and interactive-only tools a task worker never uses, such as the Artifact, Workflow, scheduling, push-notification, and `AskUserQuestion` tools, through the same single `--disallowedTools` flag that carries any [worker tool exclusions](#worker-tool-exclusions-configcrew-exclude-tools), with both lists merged and duplicates dropped;
+- turns off Claude Code's bundled skills that serve the captain's own sessions rather than task work, such as the artifact, dataviz, loop, schedule, and settings-editing skills, through `skillOverrides`;
+- lowers `skillListingBudgetFraction` from the start-prompt trim's 0.004 to 0.002, so fewer skill descriptions are re-read on every call while every skill name stays listed and invocable.
+
+Each non-blank line of the file, after `#` comments are stripped, names one more skill to turn off in workers, such as `hass-axi` or `plugin:skill`; an empty file turns on the profile with only the built-in list.
+Any other line or an unreadable file refuses every spawn from that home before any endpoint, worktree, or task record exists, and the diagnostic names the offending line.
+
+The profile keeps everything a worker uses: the brief, the project's `AGENTS.md` and `CLAUDE.md`, the captain's own `CLAUDE.md`, project skills, user-scope skills such as `gh-axi` and `no-mistakes`, every configured hook, and the captain's user settings.
+It never edits the captain's Claude files; every change rides the launch command and its `--settings` value.
+User-scope SessionStart hooks still print into workers, because removing them would mean dropping the whole user settings scope, which also drops user skills, the captain's `CLAUDE.md`, user environment, and the bypass-permissions consent; a hook that should stay quiet in workers can test for `FM_TASK_ID`, which every task worker's environment carries.
+Secondmates never get the profile, because supervision relies on the full tool and skill surface.
+
+`bin/fm-spawn.sh` reads the file on every spawn and relaunch, and the file is inherited into secondmate homes, so a secondmate's own Claude crewmates use the same profile.
 [`bin/fm-spawn.sh`](../bin/fm-spawn.sh)'s header owns the launch mechanics.
 
 ## Home branch prompt include (config/branch-prompt-include.md)
