@@ -53,7 +53,9 @@
 # bin/fm-task-inbox-lib.sh owns the record format, doorbell line, and retry and
 # escalation policy for ordinary and fire-and-forget records.
 # A local task whose session was stopped while idle (bin/fm-idle-exit.sh owns
-# that record) is relaunched after its steer is recorded and before the ring.
+# that record) is relaunched after its steer is recorded and before the ring;
+# the send releases its supervision lease guard first, because the relaunch's
+# own guard (bin/fm-control.sh) waits on that same lock.
 # On pane backends, the composer pre-check before the ring is ADVISORY only: when
 # the composer visibly holds pending text the ring is skipped with a notice and
 # the watcher re-rings an ordinary record later; no composer verdict is
@@ -1234,6 +1236,12 @@ else
     # retried by the watcher's tick, while a failure records relaunch_error for
     # a manual wake.
     if [ -e "$STATE/$INBOX_TASK_ID.idle-exit" ]; then
+      # The relaunch runs bin/fm-control.sh, whose own lease guard waits on the
+      # lease-command lock this send's guard may still retain; holding it here
+      # deadlocks the relaunch until its action bound. The guarded mutation -
+      # the inbox record - is complete, and fm-control re-checks the lease
+      # itself, so release it first.
+      fm_lease_guard_release
       # shellcheck source=bin/fm-project-capacity-lib.sh
       . "$SCRIPT_DIR/fm-project-capacity-lib.sh"
       idle_exit_config=${FM_CONFIG_OVERRIDE:-$FM_HOME/config}
