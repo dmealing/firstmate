@@ -749,6 +749,7 @@ SHARED_INFRA_RULE=${SHARED_INFRA_RULE%$'\n'}
 IFS= read -r -d '' SHARED_NO_CD_RULE <<'EOF' || true
 8. Never start a shell command with `cd`, and never run a search whose path depends on the current directory.
    Use absolute paths, `git -C <abs>`, or a `( cd <abs> && ... )` subshell.
+   Do not search the filesystem outside your own worktree (no `find /` or `grep -r /`) unless your task instructions or a firstmate steer explicitly ask for a wider search; then bound it to the named paths.
    Pass this rule to every sub-agent you launch.
 EOF
 SHARED_NO_CD_RULE=${SHARED_NO_CD_RULE%$'\n'}
