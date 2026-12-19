@@ -1127,16 +1127,16 @@ An existing ledger is left untouched while recording is disabled.
 ## Local worker run log (config/local-worker-log)
 
 Firstmate automatically logs ship and scout tasks that run on `pi` or `pi-signed` into one shared append-only JSONL ledger (`fm-local-run.v1`).
-When `bin/fm-spawn.sh` overwrites an existing task record on relaunch or harness switch, it preserves the original spawn epoch (`first_spawn_epoch`) and prior harness history (`prior_harnesses`), and appends a `switched` entry if the task moves off `pi` or `pi-signed`.
+When `bin/fm-spawn.sh` overwrites an existing task record on relaunch or harness switch, it preserves the original spawn epoch (`first_spawn_epoch`) and prior harness and model history (`prior_harnesses`), and appends a `switched` entry if the task moves off `pi` or `pi-signed`.
 `bin/fm-park.sh` appends a `park` entry when a qualifying lane parks on review, and `bin/fm-teardown.sh` appends a `teardown` entry under the task metadata lock immediately before removing the steering inbox and task record.
 
 By default, every home on the machine appends to `${XDG_STATE_HOME:-$HOME/.local/state}/firstmate/local-worker-runs.jsonl`.
 The optional local, gitignored `config/local-worker-log` file overrides that path for one home.
-Its first non-empty, non-`#` line must be either an absolute file path for the ledger or the literal `off` to disable logging for that home.
-When `config/local-worker-log` is absent or contains only comments, `FM_LOCAL_WORKER_LOG` can supply an absolute path or `off` before falling back to the XDG default.
+Its first non-empty, non-`#` line must be an absolute file path for the ledger.
+When `config/local-worker-log` is absent or contains only comments, the XDG default applies.
 The file is home-local and is not inherited by secondmate homes.
 
-Writes serialize on `<ledger>.lock` with a bounded wait (`FM_LOCAL_WORKER_LOG_LOCK_SECS`, default 5 seconds) and refuse symlinked config or ledger targets.
+Writes serialize on `<ledger>.lock` with a bounded 5-second wait and refuse symlinked config or ledger targets.
 Logging is best effort: a malformed config, unwritable path, missing `jq`, or lock timeout warns on stderr and never blocks or fails spawn, park, or teardown.
 [`bin/fm-local-run-log-lib.sh`](../bin/fm-local-run-log-lib.sh) owns the exact `fm-local-run.v1` field schema and writer mechanics.
 
@@ -4094,8 +4094,6 @@ FM_TASK_INBOX_RING_MAX=3      # watcher delivery attempts without an acknowledge
 FM_TASK_INBOX_BUSY_MAX=2      # consecutive busy-deferred due polls before a stuck-busy stale wake unless config/task-inbox-busy-bound selects the time bound above; 1..999999999, at most 9 decimal digits, otherwise 2; policy: bin/fm-task-inbox-lib.sh
 FM_CHECK_TIMEOUT=30     # seconds allowed per slow check script; a cut check wakes with its output so far plus `timed out after <seconds>s`
 FM_GH_STATE_DIR=        # machine-wide GitHub poll budget, back-off and ETag cache; default $XDG_STATE_HOME/firstmate/github; give homes on different GitHub accounts different directories
-FM_LOCAL_WORKER_LOG=    # fallback path (or "off") for the shared local-model (pi) worker run ledger when config/local-worker-log is absent; default ${XDG_STATE_HOME:-$HOME/.local/state}/firstmate/local-worker-runs.jsonl
-FM_LOCAL_WORKER_LOG_LOCK_SECS=5  # bounded seconds to wait for the local-worker run ledger or metadata lock before skipping a record; never blocks or fails lifecycle commands
 FM_GH_POLL_HOURLY=1000  # core GitHub reads the contribution poll may spend per hour across every home sharing FM_GH_STATE_DIR; the PR health monitor's reads are charged to the same ledger without the cap ever refusing the monitor; 304 answers are free
 FM_GH_POLL_RESERVE=1000 # background GitHub polls pause while the last reported X-RateLimit-Remaining is below this, until the window resets
 FM_GH_BACKOFF=300       # seconds a rate-limit response with no Retry-After or reset backs off its resource, or every resource after a secondary rate limit

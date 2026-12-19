@@ -5,11 +5,8 @@
 # ONE owner of the fm-local-run.v1 ledger contract:
 #   - Default ledger path:
 #       ${XDG_STATE_HOME:-$HOME/.local/state}/firstmate/local-worker-runs.jsonl
-#   - Override precedence:
-#       1. $CONFIG/local-worker-log (first non-empty, non-# line: an absolute
-#          file path, or literal "off" to disable logging for that home).
-#       2. FM_LOCAL_WORKER_LOG (absolute file path, or literal "off").
-#       3. Default XDG state path above.
+#   - Override: $CONFIG/local-worker-log (first non-empty, non-# line: an
+#     absolute file path).
 #   - Eligible tasks: non-secondmate worker tasks (kind != secondmate) whose
 #     current harness is pi or pi-signed, or whose prior_harnesses CSV contains
 #     a pi or pi-signed entry.
@@ -18,12 +15,12 @@
 #       first_spawn_epoch=<epoch>  preserved from existing first_spawn_epoch or
 #                                  parsed from the original spawn_gen (s<epoch>.*)
 #       prior_harnesses=<csv>      <old_harness>:<old_model> appended whenever
-#                                  harness changes
+#                                  harness or model changes
 #   - Lifecycle producers:
 #       bin/fm-spawn.sh     event="switched", outcome="switched" when an
 #                           overwrite switches off pi/pi-signed onto another
-#                           harness (emitted after publish/commit, under the
-#                           task meta lock).
+#                           harness (emitted right after the replacement record
+#                           is published, under the task meta lock).
 #       bin/fm-park.sh      event="park", outcome="parked" when a lane parks on
 #                           review (acquires the task meta lock with a bounded
 #                           wait).
@@ -50,13 +47,11 @@
 #       outcome          "switched" | "parked" | "merged" | "local-main" |
 #                        "landed" | "completed" | "discarded"
 #       pr_url           PR/MR URL if known, else null
-#       worktree         worktree path from meta, or null
-#       inbox_steers     integer count of regular *.msg files in state/<id>.inbox/handled/
-#       bo_non_silent    integer count of non-silent rows for task_id in
-#                        state/branch-outcomes.jsonl (at or after started_epoch when known)
+#       inbox_steers     integer count of steers sent: regular *.msg files in
+#                        state/<id>.inbox/ and state/<id>.inbox/handled/
 #   - Concurrency & safety:
 #       Writes serialize on "<ledger>.lock" using bin/fm-wake-lib.sh's portable
-#       lock with a bounded wait (FM_LOCAL_WORKER_LOG_LOCK_SECS, default 5).
+#       lock with a bounded 5-second wait.
 #       Lock order is strictly meta_lock -> ledger_lock everywhere.
 #       Symlinked config or ledger targets are refused.
 #       All logging runs best-effort in an isolated subshell: missing tools,
@@ -136,8 +131,8 @@ _fm_local_run_trim() {  # <string>
 #   FM_LOCAL_RUN_FIRST_SPAWN_EPOCH
 #   FM_LOCAL_RUN_PRIOR_HARNESSES
 #   FM_LOCAL_RUN_SWITCHED_OFF_PI   (0 or 1)
-fm_local_run_compute_relaunch_fields() {  # <prior-meta> <new-harness>
-  local prior_meta=${1:-} new_harness=${2:-}
+fm_local_run_compute_relaunch_fields() {  # <prior-meta> <new-harness> <new-model>
+  local prior_meta=${1:-} new_harness=${2:-} new_model=${3:-default}
   local first_epoch prior_gen prior_csv old_harness old_model entry
   FM_LOCAL_RUN_FIRST_SPAWN_EPOCH=
   FM_LOCAL_RUN_PRIOR_HARNESSES=
@@ -157,7 +152,8 @@ fm_local_run_compute_relaunch_fields() {  # <prior-meta> <new-harness>
   prior_csv=$(_fm_local_run_meta_get "$prior_meta" prior_harnesses)
   old_harness=$(_fm_local_run_meta_get "$prior_meta" harness)
   old_model=$(_fm_local_run_meta_get "$prior_meta" model)
-  if [ -n "$old_harness" ] && [ -n "$new_harness" ] && [ "$old_harness" != "$new_harness" ]; then
+  if [ -n "$old_harness" ] && [ -n "$new_harness" ] &&
+    [ "$old_harness:${old_model:-default}" != "$new_harness:$new_model" ]; then
     entry="${old_harness}:${old_model:-default}"
     if [ -n "$prior_csv" ]; then
       prior_csv="${prior_csv},${entry}"
@@ -174,9 +170,9 @@ fm_local_run_compute_relaunch_fields() {  # <prior-meta> <new-harness>
 }
 
 # Print the resolved absolute ledger path on stdout and return 0.
-# Return 2 when disabled via "off"; return 1 with a stderr warning on invalid config.
+# Return 1 with a stderr warning on invalid config.
 fm_local_run_resolve_ledger_path() {  # <config-dir>
-  local config_dir=${1:-} cfg line trimmed raw='' val xdg_state
+  local config_dir=${1:-} cfg line trimmed raw='' xdg_state
   if [ -n "$config_dir" ]; then
     cfg="${config_dir}/local-worker-log"
     if [ -e "$cfg" ] || [ -L "$cfg" ]; then
@@ -192,32 +188,15 @@ fm_local_run_resolve_ledger_path() {  # <config-dir>
         esac
       done < "$cfg"
       if [ -n "$raw" ]; then
-        if [ "$raw" = off ]; then
-          return 2
-        fi
         case "$raw" in
           /*) printf '%s\n' "$raw"; return 0 ;;
           *)
-            printf 'warning: local-worker-log: config %s must contain an absolute path or "off"\n' "$cfg" >&2
+            printf 'warning: local-worker-log: config %s must contain an absolute path\n' "$cfg" >&2
             return 1
             ;;
         esac
       fi
     fi
-  fi
-
-  if [ -n "${FM_LOCAL_WORKER_LOG:-}" ]; then
-    val=$(_fm_local_run_trim "$FM_LOCAL_WORKER_LOG")
-    if [ "$val" = off ]; then
-      return 2
-    fi
-    case "$val" in
-      /*) printf '%s\n' "$val"; return 0 ;;
-      *)
-        printf 'warning: local-worker-log: FM_LOCAL_WORKER_LOG must be an absolute path or "off"\n' >&2
-        return 1
-        ;;
-    esac
   fi
 
   xdg_state=${XDG_STATE_HOME:-}
@@ -259,42 +238,16 @@ fm_local_run_home_name() {  # <fm-home>
   fi
 }
 
-_fm_local_run_lock_secs() {
-  local secs=${FM_LOCAL_WORKER_LOG_LOCK_SECS:-5}
-  case "$secs" in
-    ''|0|*[!0-9]*) secs=5 ;;
-  esac
-  printf '%s\n' "$secs"
-}
-
-_fm_local_run_count_handled_steers() {  # <state-dir> <task-id>
-  local handled_dir="$1/$2.inbox/handled" count=0 f
-  if [ -d "$handled_dir" ] && [ ! -L "$handled_dir" ]; then
-    for f in "$handled_dir"/*.msg; do
+_fm_local_run_count_steers() {  # <state-dir> <task-id>
+  local inbox="$1/$2.inbox" count=0 dir f
+  for dir in "$inbox" "$inbox/handled"; do
+    [ -d "$dir" ] && [ ! -L "$dir" ] || continue
+    for f in "$dir"/*.msg; do
       if [ -f "$f" ] && [ ! -L "$f" ]; then
         count=$((count + 1))
       fi
     done
-  fi
-  printf '%s\n' "$count"
-}
-
-_fm_local_run_count_bo_non_silent() {  # <state-dir> <task-id> <started-epoch-or-empty>
-  local bo_file="$1/branch-outcomes.jsonl" task_id=$2 since=${3:-0} count
-  [ -n "$since" ] || since=0
-  if [ ! -f "$bo_file" ] || [ -L "$bo_file" ] || [ ! -r "$bo_file" ] || [ ! -s "$bo_file" ]; then
-    printf '0\n'
-    return 0
-  fi
-  # shellcheck disable=SC2016  # jq variables, not shell expansion.
-  count=$(jq -Rn --arg task "$task_id" --argjson since "$since" '
-    [inputs | try fromjson catch empty
-     | select(type == "object" and .task == $task and (.silent != true)
-              and ($since == 0 or ((.epoch // 0) >= $since)))] | length
-  ' "$bo_file" 2>/dev/null) || count=0
-  case "$count" in
-    ''|*[!0-9]*) count=0 ;;
-  esac
+  done
   printf '%s\n' "$count"
 }
 
@@ -305,10 +258,10 @@ fm_local_run_log_record() {  # <fm-home> <state-dir> <config-dir> <task-id> <eve
     set +e
     local fm_home=${1:-} state_dir=${2:-} config_dir=${3:-} task_id=${4:-}
     local event=${5:-} outcome=${6:-} pr_override=${7:-}
-    local meta kind harness prior_harnesses ledger resolve_rc
-    local model mode proj worktree pr_url first_epoch now_epoch wall_sec
-    local initial_harness first_entry moved_off_pi home_name inbox_steers bo_non_silent
-    local json_line ledger_dir lock lock_secs
+    local meta kind harness prior_harnesses ledger
+    local model mode proj pr_url first_epoch now_epoch wall_sec
+    local initial_harness first_entry moved_off_pi home_name inbox_steers
+    local json_line ledger_dir lock
 
     meta="$state_dir/$task_id.meta"
     [ -n "$task_id" ] && [ -f "$meta" ] && [ ! -L "$meta" ] || exit 0
@@ -323,9 +276,7 @@ fm_local_run_log_record() {  # <fm-home> <state-dir> <config-dir> <task-id> <eve
       exit 0
     fi
 
-    ledger=$(fm_local_run_resolve_ledger_path "$config_dir")
-    resolve_rc=$?
-    [ "$resolve_rc" -eq 0 ] && [ -n "$ledger" ] || exit 0
+    ledger=$(fm_local_run_resolve_ledger_path "$config_dir") || exit 0
 
     if ! command -v jq >/dev/null 2>&1; then
       printf 'warning: local-worker-log: jq is unavailable; skipping record for %s\n' "$task_id" >&2
@@ -340,7 +291,6 @@ fm_local_run_log_record() {  # <fm-home> <state-dir> <config-dir> <task-id> <eve
     proj=$(_fm_local_run_meta_get "$meta" project)
     proj=${proj%/}
     proj=${proj##*/}
-    worktree=$(_fm_local_run_meta_get "$meta" worktree)
     pr_url=$pr_override
     [ -n "$pr_url" ] || pr_url=$(_fm_local_run_meta_get "$meta" pr)
 
@@ -376,8 +326,7 @@ fm_local_run_log_record() {  # <fm-home> <state-dir> <config-dir> <task-id> <eve
     fi
 
     home_name=$(fm_local_run_home_name "$fm_home")
-    inbox_steers=$(_fm_local_run_count_handled_steers "$state_dir" "$task_id")
-    bo_non_silent=$(_fm_local_run_count_bo_non_silent "$state_dir" "$task_id" "$first_epoch")
+    inbox_steers=$(_fm_local_run_count_steers "$state_dir" "$task_id")
 
     # shellcheck disable=SC2016  # jq variables, not shell expansion.
     json_line=$(jq -cn \
@@ -398,9 +347,7 @@ fm_local_run_log_record() {  # <fm-home> <state-dir> <config-dir> <task-id> <eve
       --argjson moved_off_pi "$moved_off_pi" \
       --arg outcome "$outcome" \
       --arg pr_url "$pr_url" \
-      --arg worktree "$worktree" \
       --argjson inbox_steers "$inbox_steers" \
-      --argjson bo_non_silent "$bo_non_silent" \
       '
       def n: if . == "" then null else . end;
       def num: if . == "" then null else tonumber end;
@@ -422,9 +369,7 @@ fm_local_run_log_record() {  # <fm-home> <state-dir> <config-dir> <task-id> <eve
         moved_off_pi: $moved_off_pi,
         outcome: $outcome,
         pr_url: ($pr_url | n),
-        worktree: ($worktree | n),
-        inbox_steers: $inbox_steers,
-        bo_non_silent: $bo_non_silent
+        inbox_steers: $inbox_steers
       }
       ' 2>/dev/null)
     if [ -z "$json_line" ]; then
@@ -443,8 +388,7 @@ fm_local_run_log_record() {  # <fm-home> <state-dir> <config-dir> <task-id> <eve
     fi
 
     lock="$ledger.lock"
-    lock_secs=$(_fm_local_run_lock_secs)
-    if ! fm_lock_acquire_wait_max "$lock" "$lock_secs" 2>/dev/null; then
+    if ! fm_lock_acquire_wait_max "$lock" 5 2>/dev/null; then
       printf 'warning: local-worker-log: timed out waiting for lock %s; skipping record for %s\n' "$lock" "$task_id" >&2
       exit 0
     fi
@@ -468,12 +412,11 @@ fm_local_run_log_record() {  # <fm-home> <state-dir> <config-dir> <task-id> <eve
 fm_local_run_log_record_locked() {  # <fm-home> <state-dir> <config-dir> <task-id> <event> <outcome> [pr-url-override]
   (
     set +e
-    local state_dir=${2:-} task_id=${4:-} meta meta_lock lock_secs
+    local state_dir=${2:-} task_id=${4:-} meta meta_lock
     meta="$state_dir/$task_id.meta"
     [ -n "$task_id" ] && [ -f "$meta" ] && [ ! -L "$meta" ] || exit 0
     meta_lock=$(fm_meta_lock_path "$meta" 2>/dev/null) || exit 0
-    lock_secs=$(_fm_local_run_lock_secs)
-    if ! fm_lock_acquire_wait_max "$meta_lock" "$lock_secs" 2>/dev/null; then
+    if ! fm_lock_acquire_wait_max "$meta_lock" 5 2>/dev/null; then
       printf 'warning: local-worker-log: timed out waiting for meta lock %s; skipping record for %s\n' "$meta_lock" "$task_id" >&2
       exit 0
     fi

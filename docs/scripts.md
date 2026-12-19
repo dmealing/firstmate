@@ -131,6 +131,7 @@ The shared no-mistakes gate lifecycle boundary is summarized in [architecture.md
 | `fm-crew-state.sh`       | Print one deterministic current-state line for a crew                                |
 | `fm-nm-run-lib.sh`       | Single owner of shared no-mistakes run-attribution primitives and rules             |
 | `fm-pipeline-spend.sh`   | Attribute a task's no-mistakes pipeline spend to the task and keep it in the private spend ledger |
+| `fm-local-run-log-lib.sh` | Single owner of the `fm-local-run.v1` ledger of local-model (pi) worker runs ([configuration.md](configuration.md#local-worker-run-log-configlocal-worker-log)) |
 | `fm-tangle-lib.sh`       | Shared default-branch resolution and primary-checkout tangle classification          |
 | `fm-timeout-lib.sh`      | Single owner of hard-bounded command execution and its fallback watchdog |
 | `fm-gh-budget-lib.sh`    | Single owner of the machine-wide GitHub poll budget, rate-limit back-off, and conditional-read cache |

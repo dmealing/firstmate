@@ -7956,7 +7956,7 @@ SPAWN_FIRST_SPAWN_EPOCH=
 SPAWN_PRIOR_HARNESSES=
 SPAWN_SWITCHED_OFF_PI=0
 if [ "$KIND" != secondmate ] && [ -n "$SPAWN_PRIOR_META" ]; then
-  fm_local_run_compute_relaunch_fields "$SPAWN_PRIOR_META" "$HARNESS"
+  fm_local_run_compute_relaunch_fields "$SPAWN_PRIOR_META" "$HARNESS" "${MODEL:-default}"
   SPAWN_FIRST_SPAWN_EPOCH=$FM_LOCAL_RUN_FIRST_SPAWN_EPOCH
   SPAWN_PRIOR_HARNESSES=$FM_LOCAL_RUN_PRIOR_HARNESSES
   SPAWN_SWITCHED_OFF_PI=$FM_LOCAL_RUN_SWITCHED_OFF_PI
@@ -8172,6 +8172,9 @@ if [ "$RELAUNCH" -eq 1 ]; then
   RELAUNCH_REPLACEMENT_PENDING=0
   SPAWN_META_PUBLISH_STARTED=0
   SPAWN_META_TMP=
+fi
+if [ "${SPAWN_SWITCHED_OFF_PI:-0}" = 1 ] && [ "$KIND" != secondmate ]; then
+  fm_local_run_log_record "$FM_HOME" "$STATE" "$CONFIG" "$ID" switched switched || true
 fi
 # A dispatch or relaunch keeps the per-task meta lock through launch delivery.
 # The backlog mutation is deliberately the final fallible commit below, so
@@ -9045,9 +9048,6 @@ if [ -n "$SPAWN_DEFERRED_SIGNAL" ]; then
   trap - HUP INT TERM
   echo "error: spawn of $ID was interrupted after launch delivery began; $SPAWN_PRESERVED_CLAIM" >&2
   exit "$SPAWN_DEFERRED_SIGNAL_STATUS"
-fi
-if [ "${SPAWN_SWITCHED_OFF_PI:-0}" = 1 ] && [ "$KIND" != secondmate ]; then
-  fm_local_run_log_record "$FM_HOME" "$STATE" "$CONFIG" "$ID" switched switched || true
 fi
 fm_lock_release "$SPAWN_META_LOCK"
 SPAWN_META_LOCK_HELD=0

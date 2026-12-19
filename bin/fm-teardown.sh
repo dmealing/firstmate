@@ -1777,6 +1777,7 @@ gitlab_mr_landing_opted_in() {
   [ -e "$CONFIG/park-on-review" ] || [ -e "$CONFIG/auto-land" ]
 }
 
+PR_MERGE_VERIFIED=0
 pr_is_merged() {
   local branch=$1 target view state remainder head resolved_url current landed=0
   if [ -n "$PR_URL" ]; then
@@ -1823,6 +1824,7 @@ pr_is_merged() {
     [ -n "$resolved_url" ] || return 1
     PR_URL=$resolved_url
   fi
+  PR_MERGE_VERIFIED=1
   return 0
 }
 
@@ -1933,6 +1935,7 @@ require_recorded_pr_merged() {
     *) return 0 ;;
   esac
   recorded_pr_merge_verified || verified=$?
+  [ "$verified" -ne 0 ] || PR_MERGE_VERIFIED=1
   [ "$verified" -eq 1 ] || return 0
   echo "REFUSED: task $ID's recorded PR $PR_URL is not verified merged (forge state: $RECORDED_PR_FORGE_STATE); a pushed branch alone is not landed work for a PR-based ship." >&2
   echo "If bin/fm-pr-merge.sh ran just before this cleanup, its refusal may have been masked by a pipe or ';' chain: run it on its own and act on its exit status." >&2
@@ -4563,7 +4566,7 @@ if [ "$KIND" != secondmate ]; then
     TEARDOWN_LOCAL_RUN_OUTCOME=completed
   elif [ "${MODE:-}" = local-only ]; then
     TEARDOWN_LOCAL_RUN_OUTCOME=local-main
-  elif [ -n "${PR_URL:-}" ]; then
+  elif [ "$PR_MERGE_VERIFIED" = 1 ]; then
     TEARDOWN_LOCAL_RUN_OUTCOME=merged
   else
     TEARDOWN_LOCAL_RUN_OUTCOME=landed

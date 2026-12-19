@@ -102,6 +102,11 @@ add_handled_steers() {  # <state-dir> <task-id> <count>
   done
 }
 
+add_pending_steer() {  # <state-dir> <task-id>
+  mkdir -p "$1/$2.inbox"
+  printf 'schema=fm-task-inbox.v1\n--\npending\n' > "$1/$2.inbox/900.msg"
+}
+
 test_spawn_relaunch_and_switch_off_pi() {
   local id=pi-switch-a1 dir home proj ledger out rc orig_gen orig_epoch
   local second_epoch line count
@@ -128,7 +133,7 @@ test_spawn_relaunch_and_switch_off_pi() {
   fi
   [ ! -e "$ledger" ] || fail "fresh pi spawn must not append to the ledger"
 
-  # 2. Same-harness relaunch preserves first_spawn_epoch and adds no prior_harnesses.
+  # 2. A model-only relaunch preserves first_spawn_epoch and records the prior model.
   out=$(FM_FAKE_PANE_DEAD=1 FM_FAKE_WINDOW_NAME="fm-$id" \
     run_spawn_in "$dir" "$id" --relaunch --harness pi --model local/qwen-b)
   rc=$?
@@ -136,21 +141,13 @@ test_spawn_relaunch_and_switch_off_pi() {
   assert_equals "$orig_epoch" \
     "$(grep '^first_spawn_epoch=' "$home/state/$id.meta" | tail -1 | cut -d= -f2-)" \
     "same-harness relaunch should preserve first_spawn_epoch from original spawn_gen"
-  if grep -q '^prior_harnesses=' "$home/state/$id.meta"; then
-    fail "same-harness relaunch must not append prior_harnesses"
-  fi
+  assert_equals "pi:local/qwen-a" \
+    "$(grep '^prior_harnesses=' "$home/state/$id.meta" | tail -1 | cut -d= -f2-)" \
+    "model-only relaunch should record prior harness:model"
   [ ! -e "$ledger" ] || fail "same-harness pi relaunch must not emit a switched row"
 
-  # Seed steers and branch outcomes before switching off pi.
+  # Seed steers before switching off pi.
   add_handled_steers "$home/state" "$id" 2
-  {
-    printf '{"seq":1,"epoch":%s,"task":"%s","wake":"w1","verdict":"routine","summary":"s1","silent":false}\n' \
-      "$orig_epoch" "$id"
-    printf '{"seq":2,"epoch":%s,"task":"%s","wake":"w2","verdict":"routine","summary":"s2","silent":true}\n' \
-      "$orig_epoch" "$id"
-    printf '{"seq":3,"epoch":%s,"task":"other","wake":"w3","verdict":"routine","summary":"s3","silent":false}\n' \
-      "$orig_epoch"
-  } > "$home/state/branch-outcomes.jsonl"
 
   # 3. Switch off pi -> claude appends prior_harnesses and immediately logs event=switched.
   out=$(FM_FAKE_PANE_DEAD=1 FM_FAKE_WINDOW_NAME="fm-$id" \
@@ -160,7 +157,7 @@ test_spawn_relaunch_and_switch_off_pi() {
   assert_equals "$orig_epoch" \
     "$(grep '^first_spawn_epoch=' "$home/state/$id.meta" | tail -1 | cut -d= -f2-)" \
     "switch off pi should preserve original first_spawn_epoch"
-  assert_equals "pi:local/qwen-b" \
+  assert_equals "pi:local/qwen-a,pi:local/qwen-b" \
     "$(grep '^prior_harnesses=' "$home/state/$id.meta" | tail -1 | cut -d= -f2-)" \
     "switch off pi should record prior harness:model"
   [ -f "$ledger" ] || fail "switch off pi should create and append to the ledger"
@@ -185,11 +182,11 @@ test_spawn_relaunch_and_switch_off_pi() {
     and .initial_harness == "pi"
     and .final_harness == "claude"
     and .model == "sonnet"
-    and .prior_harnesses == ["pi:local/qwen-b"]
+    and .prior_harnesses == ["pi:local/qwen-a","pi:local/qwen-b"]
     and .moved_off_pi == true
     and .pr_url == null
     and .inbox_steers == 2
-    and .bo_non_silent == 1
+    and (has("worktree") | not)
     ' >/dev/null || fail "switched ledger row did not match contract: $line"
 
   # 4. Subsequent claude -> codex switch preserves first_spawn_epoch, appends
@@ -200,7 +197,7 @@ test_spawn_relaunch_and_switch_off_pi() {
   expect_code 0 "$rc" "claude to codex relaunch should succeed: $out"
   second_epoch=$(grep '^first_spawn_epoch=' "$home/state/$id.meta" | tail -1 | cut -d= -f2-)
   assert_equals "$orig_epoch" "$second_epoch" "multi-hop relaunch must keep original first_spawn_epoch"
-  assert_equals "pi:local/qwen-b,claude:sonnet" \
+  assert_equals "pi:local/qwen-a,pi:local/qwen-b,claude:sonnet" \
     "$(grep '^prior_harnesses=' "$home/state/$id.meta" | tail -1 | cut -d= -f2-)" \
     "multi-hop relaunch should accumulate prior_harnesses CSV"
   assert_equals "1" "$(wc -l < "$ledger" | tr -d ' ')" \
@@ -325,19 +322,12 @@ run_park_in() {  # <world> <args...>
 
 test_park_logs_pi_and_skips_non_pi() {
   local url=https://github.com/example/repo/pull/19
-  local world ledger out rc now line
-  now=$(date +%s)
+  local world ledger out rc line
   world=$(make_park_world park-pi pi local/qwen-a "$url")
   printf 'review-mate\n' > "$world/.fm-secondmate-home"
   ledger="$world/ledger.jsonl"
   printf '%s\n' "$ledger" > "$world/config/local-worker-log"
   add_handled_steers "$world/state" lane 2
-  {
-    printf '{"seq":1,"epoch":%s,"task":"lane","wake":"w1","verdict":"routine","summary":"old","silent":false}\n' "$((now - 500))"
-    printf '{"seq":2,"epoch":%s,"task":"lane","wake":"w2","verdict":"routine","summary":"ok1","silent":false}\n' "$((now - 60))"
-    printf '{"seq":3,"epoch":%s,"task":"lane","wake":"w3","verdict":"routine","summary":"silent","silent":true}\n' "$((now - 30))"
-    printf '{"seq":4,"epoch":%s,"task":"lane","wake":"w4","verdict":"captain","summary":"ok2"}\n' "$((now - 10))"
-  } > "$world/state/branch-outcomes.jsonl"
 
   out=$(run_park_in "$world" park lane)
   rc=$?
@@ -362,7 +352,6 @@ test_park_logs_pi_and_skips_non_pi() {
     and .moved_off_pi == false
     and .pr_url == $url
     and .inbox_steers == 2
-    and .bo_non_silent == 2
     and (.started_epoch | type == "number")
     and (.wall_sec | type == "number" and . >= 100)
   ' >/dev/null || fail "park ledger row did not match contract: $line"
@@ -454,12 +443,10 @@ test_teardown_logs_all_outcomes_and_skips_non_pi() {
   local ledger="$TMP_ROOT/teardown-shared.jsonl"
   local dir out rc line url=https://github.com/example/repo/pull/42
 
-  # 1. pi ship with merged PR + handled steers + branch outcome.
+  # 1. pi ship with merged PR + handled steers.
   dir=$(make_teardown_world td-merged td-merged ship no-mistakes pi local/qwen-a "pr=$url")
   printf '%s\n' "$ledger" > "$dir/home/config/local-worker-log"
   add_handled_steers "$dir/home/state" td-merged 3
-  printf '{"seq":1,"epoch":%s,"task":"td-merged","wake":"w1","verdict":"routine","summary":"ok","silent":false}\n' \
-    "$(date +%s)" > "$dir/home/state/branch-outcomes.jsonl"
   printf 'pr=%s\n' "$url" > "$dir/home/state/td-merged.merged"
   out=$(run_teardown_in "$dir" td-merged)
   rc=$?
@@ -481,8 +468,18 @@ test_teardown_logs_all_outcomes_and_skips_non_pi() {
     and .moved_off_pi == false
     and .pr_url == $url
     and .inbox_steers == 3
-    and .bo_non_silent == 1
   ' >/dev/null || fail "merged pi ship teardown row mismatch: $line"
+
+  # A pushed branch whose PR state is unreadable is landed, never merged.
+  dir=$(make_teardown_world td-unread td-unread ship no-mistakes pi local/qwen-a "pr=$url")
+  printf '#!/bin/sh\nexit 1\n' > "$dir/fakebin/gh"
+  printf '%s\n' "$ledger" > "$dir/home/config/local-worker-log"
+  out=$(run_teardown_in "$dir" td-unread)
+  rc=$?
+  expect_code 0 "$rc" "unreadable-forge pi ship teardown should succeed: $out"
+  line=$(tail -n 1 "$ledger")
+  printf '%s\n' "$line" | jq -e '.task_id == "td-unread" and .outcome == "landed"' >/dev/null \
+    || fail "unverified PR must not be logged as merged: $line"
 
   # 2. pi ship in local-only mode.
   dir=$(make_teardown_world td-local td-local ship local-only pi local/qwen-a)
@@ -511,12 +508,15 @@ test_teardown_logs_all_outcomes_and_skips_non_pi() {
   # 4. pi ship discarded via --force.
   dir=$(make_teardown_world td-discard td-discard ship no-mistakes pi local/qwen-a)
   printf '%s\n' "$ledger" > "$dir/home/config/local-worker-log"
+  add_handled_steers "$dir/home/state" td-discard 1
+  add_pending_steer "$dir/home/state" td-discard
   out=$(run_teardown_in "$dir" td-discard --force)
   rc=$?
   expect_code 0 "$rc" "forced pi ship teardown should succeed: $out"
   line=$(tail -n 1 "$ledger")
   printf '%s\n' "$line" | jq -e '
     .event == "teardown" and .outcome == "discarded" and .task_id == "td-discard"
+    and .inbox_steers == 2
   ' >/dev/null || fail "discarded teardown row mismatch: $line"
 
   # 5. Task that started on pi and moved off pi to claude.
@@ -553,48 +553,38 @@ test_teardown_logs_all_outcomes_and_skips_non_pi() {
   pass "fm-teardown logs merged/local-main/completed/discarded/moved-off-pi rows before deletion and skips non-pi"
 }
 
-test_config_override_xdg_default_and_off() {
+test_config_override_and_xdg_default() {
   local dir xdg default_ledger custom_ledger out rc err
-  # 1. Default XDG path when config/local-worker-log and FM_LOCAL_WORKER_LOG are absent.
+  # 1. Default XDG path when config/local-worker-log is absent.
   dir=$(make_teardown_world cfg-xdg cfg-xdg ship local-only pi local/qwen-a)
   xdg="$dir/xdg-state"
   default_ledger="$xdg/firstmate/local-worker-runs.jsonl"
-  out=$(env -u FM_LOCAL_WORKER_LOG XDG_STATE_HOME="$xdg" \
-    PATH="$dir/fakebin:$PATH" FM_HOME="$dir/home" "$TEARDOWN" cfg-xdg)
+  out=$(XDG_STATE_HOME="$xdg" run_teardown_in "$dir" cfg-xdg)
   rc=$?
   expect_code 0 "$rc" "default XDG teardown should succeed: $out"
   [ -f "$default_ledger" ] || fail "default XDG ledger should be created at $default_ledger"
   assert_equals "1" "$(wc -l < "$default_ledger" | tr -d ' ')" "default XDG ledger should hold one row"
 
-  # 2. config/local-worker-log with comments and blank lines overrides XDG and env.
+  # 2. config/local-worker-log with comments and blank lines overrides XDG.
   dir=$(make_teardown_world cfg-custom cfg-custom ship local-only pi local/qwen-a)
   custom_ledger="$dir/custom/runs.jsonl"
   printf '\n# custom ledger location\n  %s  \n' "$custom_ledger" > "$dir/home/config/local-worker-log"
-  out=$(FM_LOCAL_WORKER_LOG="$dir/ignored.jsonl" XDG_STATE_HOME="$dir/ignored-xdg" \
-    PATH="$dir/fakebin:$PATH" FM_HOME="$dir/home" "$TEARDOWN" cfg-custom)
+  out=$(XDG_STATE_HOME="$dir/ignored-xdg" run_teardown_in "$dir" cfg-custom)
   rc=$?
   expect_code 0 "$rc" "custom config teardown should succeed: $out"
   [ -f "$custom_ledger" ] || fail "config/local-worker-log should redirect ledger to $custom_ledger"
-  [ ! -e "$dir/ignored.jsonl" ] || fail "config/local-worker-log must beat FM_LOCAL_WORKER_LOG"
+  [ ! -e "$dir/ignored-xdg/firstmate/local-worker-runs.jsonl" ] \
+    || fail "config/local-worker-log must beat the XDG default"
 
-  # 3. config/local-worker-log=off disables logging.
-  dir=$(make_teardown_world cfg-off cfg-off ship local-only pi local/qwen-a)
-  printf 'off\n' > "$dir/home/config/local-worker-log"
-  out=$(FM_LOCAL_WORKER_LOG="$dir/must-not-exist.jsonl" \
-    PATH="$dir/fakebin:$PATH" FM_HOME="$dir/home" "$TEARDOWN" cfg-off)
-  rc=$?
-  expect_code 0 "$rc" "off config teardown should succeed: $out"
-  [ ! -e "$dir/must-not-exist.jsonl" ] || fail "config/local-worker-log=off must suppress ledger writes"
-
-  # 4. Relative path in config/local-worker-log warns without failing teardown.
+  # 3. Relative path in config/local-worker-log warns without failing teardown.
   dir=$(make_teardown_world cfg-rel cfg-rel ship local-only pi local/qwen-a)
   printf 'relative/runs.jsonl\n' > "$dir/home/config/local-worker-log"
   err="$dir/stderr.txt"
-  out=$(PATH="$dir/fakebin:$PATH" FM_HOME="$dir/home" "$TEARDOWN" cfg-rel 2>"$err")
+  out=$(run_teardown_in "$dir" cfg-rel 2>"$err")
   rc=$?
   expect_code 0 "$rc" "relative config path must not fail teardown: $out"
   assert_contains "$(cat "$err")" "local-worker-log" "relative config path should emit a stderr warning"
-  pass "default XDG path, config/local-worker-log override, off opt-out, and malformed config behave as documented"
+  pass "default XDG path, config/local-worker-log override, and malformed config behave as documented"
 }
 
 test_failure_modes_never_block_or_fail_park_or_teardown() {
@@ -642,7 +632,7 @@ test_failure_modes_never_block_or_fail_park_or_teardown() {
   mkdir -p "$ledger.lock"
   printf '%s\n' "$$" > "$ledger.lock/pid"
   err="$dir/stderr.txt"
-  out=$(FM_LOCAL_WORKER_LOG_LOCK_SECS=1 run_teardown_in "$dir" fail-td-lock 2>"$err")
+  out=$(run_teardown_in "$dir" fail-td-lock 2>"$err")
   rc=$?
   rm -rf "$ledger.lock"
   expect_code 0 "$rc" "contended ledger lock must not fail teardown: $out"
@@ -673,8 +663,7 @@ test_concurrent_shared_ledger_appends() {
     (
       # shellcheck source=bin/fm-local-run-log-lib.sh
       . "$ROOT/bin/fm-local-run-log-lib.sh"
-      FM_LOCAL_WORKER_LOG_LOCK_SECS=15 \
-        fm_local_run_log_record "$h" "$h/state" "$h/config" "task-$i" teardown merged "https://github.com/example/repo/pull/$i"
+      fm_local_run_log_record "$h" "$h/state" "$h/config" "task-$i" teardown merged "https://github.com/example/repo/pull/$i"
     ) &
     pids+=("$!")
     i=$((i + 1))
@@ -698,6 +687,6 @@ fm_test_run \
   test_spawn_non_pi_and_switch_onto_pi \
   test_park_logs_pi_and_skips_non_pi \
   test_teardown_logs_all_outcomes_and_skips_non_pi \
-  test_config_override_xdg_default_and_off \
+  test_config_override_and_xdg_default \
   test_failure_modes_never_block_or_fail_park_or_teardown \
   test_concurrent_shared_ledger_appends
