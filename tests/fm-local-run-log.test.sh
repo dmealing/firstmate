@@ -91,6 +91,11 @@ run_spawn_in() {  # <world-dir> <args...>
     fm_test_run_spawn "$dir/home" "$dir/wt" "$dir/fakebin" "$@"
 }
 
+use_ledger() {  # <xdg-state-dir>; sets LEDGER to the ledger below it
+  export XDG_STATE_HOME=$1
+  LEDGER="$1/firstmate/local-worker-runs.jsonl"
+}
+
 add_handled_steers() {  # <state-dir> <task-id> <count>
   local state=$1 id=$2 n=$3 i
   mkdir -p "$state/$id.inbox/handled"
@@ -113,8 +118,8 @@ test_spawn_relaunch_and_switch_off_pi() {
   dir=$(make_spawn_world spawn-switch "$id")
   home="$dir/home"
   proj="$dir/repo-alpha"
-  ledger="$dir/ledger.jsonl"
-  printf '%s\n' "$ledger" > "$home/config/local-worker-log"
+  use_ledger "$dir/xdg"
+  ledger=$LEDGER
 
   # 1. Fresh spawn on pi keeps meta clean and writes no ledger entry.
   out=$(run_spawn_in "$dir" "$id" "$proj" --harness pi --model local/qwen-a \
@@ -210,8 +215,8 @@ test_spawn_non_pi_and_switch_onto_pi() {
   dir=$(make_spawn_world spawn-nonpi "$id")
   home="$dir/home"
   proj="$dir/repo-alpha"
-  ledger="$dir/ledger.jsonl"
-  printf '%s\n' "$ledger" > "$home/config/local-worker-log"
+  use_ledger "$dir/xdg"
+  ledger=$LEDGER
 
   out=$(run_spawn_in "$dir" "$id" "$proj" --harness claude --model sonnet \
     --mode no-mistakes --yolo off)
@@ -325,8 +330,8 @@ test_park_logs_pi_and_skips_non_pi() {
   local world ledger out rc line
   world=$(make_park_world park-pi pi local/qwen-a "$url")
   printf 'review-mate\n' > "$world/.fm-secondmate-home"
-  ledger="$world/ledger.jsonl"
-  printf '%s\n' "$ledger" > "$world/config/local-worker-log"
+  use_ledger "$world/xdg"
+  ledger=$LEDGER
   add_handled_steers "$world/state" lane 2
 
   out=$(run_park_in "$world" park lane)
@@ -358,8 +363,8 @@ test_park_logs_pi_and_skips_non_pi() {
 
   # Non-pi lane must write nothing to the ledger.
   world=$(make_park_world park-claude claude sonnet "$url")
-  ledger="$world/ledger.jsonl"
-  printf '%s\n' "$ledger" > "$world/config/local-worker-log"
+  use_ledger "$world/xdg"
+  ledger=$LEDGER
   out=$(run_park_in "$world" park lane)
   rc=$?
   expect_code 0 "$rc" "parking a claude lane should succeed: $out"
@@ -440,12 +445,12 @@ run_teardown_in() {  # <world-dir> <args...>
 }
 
 test_teardown_logs_all_outcomes_and_skips_non_pi() {
-  local ledger="$TMP_ROOT/teardown-shared.jsonl"
-  local dir out rc line url=https://github.com/example/repo/pull/42
+  local ledger dir out rc line url=https://github.com/example/repo/pull/42
+  use_ledger "$TMP_ROOT/teardown-xdg"
+  ledger=$LEDGER
 
   # 1. pi ship with merged PR + handled steers.
   dir=$(make_teardown_world td-merged td-merged ship no-mistakes pi local/qwen-a "pr=$url")
-  printf '%s\n' "$ledger" > "$dir/home/config/local-worker-log"
   add_handled_steers "$dir/home/state" td-merged 3
   printf 'pr=%s\n' "$url" > "$dir/home/state/td-merged.merged"
   out=$(run_teardown_in "$dir" td-merged)
@@ -473,7 +478,6 @@ test_teardown_logs_all_outcomes_and_skips_non_pi() {
   # A pushed branch whose PR state is unreadable is landed, never merged.
   dir=$(make_teardown_world td-unread td-unread ship no-mistakes pi local/qwen-a "pr=$url")
   printf '#!/bin/sh\nexit 1\n' > "$dir/fakebin/gh"
-  printf '%s\n' "$ledger" > "$dir/home/config/local-worker-log"
   out=$(run_teardown_in "$dir" td-unread)
   rc=$?
   expect_code 0 "$rc" "unreadable-forge pi ship teardown should succeed: $out"
@@ -483,7 +487,6 @@ test_teardown_logs_all_outcomes_and_skips_non_pi() {
 
   # 2. pi ship in local-only mode.
   dir=$(make_teardown_world td-local td-local ship local-only pi local/qwen-a)
-  printf '%s\n' "$ledger" > "$dir/home/config/local-worker-log"
   out=$(run_teardown_in "$dir" td-local)
   rc=$?
   expect_code 0 "$rc" "local-only pi ship teardown should succeed: $out"
@@ -495,7 +498,6 @@ test_teardown_logs_all_outcomes_and_skips_non_pi() {
 
   # 3. pi scout completed.
   dir=$(make_teardown_world td-scout td-scout scout "" pi local/qwen-a)
-  printf '%s\n' "$ledger" > "$dir/home/config/local-worker-log"
   out=$(run_teardown_in "$dir" td-scout)
   rc=$?
   expect_code 0 "$rc" "pi scout teardown should succeed: $out"
@@ -507,7 +509,6 @@ test_teardown_logs_all_outcomes_and_skips_non_pi() {
 
   # 4. pi ship discarded via --force.
   dir=$(make_teardown_world td-discard td-discard ship no-mistakes pi local/qwen-a)
-  printf '%s\n' "$ledger" > "$dir/home/config/local-worker-log"
   add_handled_steers "$dir/home/state" td-discard 1
   add_pending_steer "$dir/home/state" td-discard
   out=$(run_teardown_in "$dir" td-discard --force)
@@ -522,7 +523,6 @@ test_teardown_logs_all_outcomes_and_skips_non_pi() {
   # 5. Task that started on pi and moved off pi to claude.
   dir=$(make_teardown_world td-moved td-moved ship no-mistakes claude sonnet \
     "first_spawn_epoch=1700000000" "prior_harnesses=pi:local/qwen-a" "pr=$url")
-  printf '%s\n' "$ledger" > "$dir/home/config/local-worker-log"
   printf 'pr=%s\n' "$url" > "$dir/home/state/td-moved.merged"
   out=$(run_teardown_in "$dir" td-moved)
   rc=$?
@@ -544,7 +544,6 @@ test_teardown_logs_all_outcomes_and_skips_non_pi() {
   local before_lines after_lines
   before_lines=$(wc -l < "$ledger" | tr -d ' ')
   dir=$(make_teardown_world td-claude td-claude ship local-only claude sonnet)
-  printf '%s\n' "$ledger" > "$dir/home/config/local-worker-log"
   out=$(run_teardown_in "$dir" td-claude)
   rc=$?
   expect_code 0 "$rc" "claude ship teardown should succeed: $out"
@@ -553,38 +552,34 @@ test_teardown_logs_all_outcomes_and_skips_non_pi() {
   pass "fm-teardown logs merged/local-main/completed/discarded/moved-off-pi rows before deletion and skips non-pi"
 }
 
-test_config_override_and_xdg_default() {
-  local dir xdg default_ledger custom_ledger out rc err
-  # 1. Default XDG path when config/local-worker-log is absent.
-  dir=$(make_teardown_world cfg-xdg cfg-xdg ship local-only pi local/qwen-a)
-  xdg="$dir/xdg-state"
-  default_ledger="$xdg/firstmate/local-worker-runs.jsonl"
-  out=$(XDG_STATE_HOME="$xdg" run_teardown_in "$dir" cfg-xdg)
-  rc=$?
-  expect_code 0 "$rc" "default XDG teardown should succeed: $out"
-  [ -f "$default_ledger" ] || fail "default XDG ledger should be created at $default_ledger"
-  assert_equals "1" "$(wc -l < "$default_ledger" | tr -d ' ')" "default XDG ledger should hold one row"
+test_ledger_path_is_shared_xdg_default() {
+  local dir ledger ignored out rc err
+  # 1. A per-home config/local-worker-log neither redirects nor disables the ledger.
+  for ignored in custom off; do
+    dir=$(make_teardown_world "cfg-$ignored" "cfg-$ignored" ship local-only pi local/qwen-a)
+    use_ledger "$dir/xdg"
+    ledger=$LEDGER
+    if [ "$ignored" = custom ]; then
+      printf '%s\n' "$dir/custom/runs.jsonl" > "$dir/home/config/local-worker-log"
+    else
+      printf 'off\n' > "$dir/home/config/local-worker-log"
+    fi
+    out=$(run_teardown_in "$dir" "cfg-$ignored")
+    rc=$?
+    expect_code 0 "$rc" "teardown with a stray per-home config should succeed: $out"
+    [ -f "$ledger" ] || fail "XDG ledger should be written despite config/local-worker-log ($ignored)"
+    assert_equals "1" "$(wc -l < "$ledger" | tr -d ' ')" "XDG ledger should hold one row"
+    [ ! -e "$dir/custom/runs.jsonl" ] || fail "per-home config must not redirect the ledger"
+  done
 
-  # 2. config/local-worker-log with comments and blank lines overrides XDG.
-  dir=$(make_teardown_world cfg-custom cfg-custom ship local-only pi local/qwen-a)
-  custom_ledger="$dir/custom/runs.jsonl"
-  printf '\n# custom ledger location\n  %s  \n' "$custom_ledger" > "$dir/home/config/local-worker-log"
-  out=$(XDG_STATE_HOME="$dir/ignored-xdg" run_teardown_in "$dir" cfg-custom)
-  rc=$?
-  expect_code 0 "$rc" "custom config teardown should succeed: $out"
-  [ -f "$custom_ledger" ] || fail "config/local-worker-log should redirect ledger to $custom_ledger"
-  [ ! -e "$dir/ignored-xdg/firstmate/local-worker-runs.jsonl" ] \
-    || fail "config/local-worker-log must beat the XDG default"
-
-  # 3. Relative path in config/local-worker-log warns without failing teardown.
+  # 2. A relative XDG_STATE_HOME warns without failing teardown.
   dir=$(make_teardown_world cfg-rel cfg-rel ship local-only pi local/qwen-a)
-  printf 'relative/runs.jsonl\n' > "$dir/home/config/local-worker-log"
   err="$dir/stderr.txt"
-  out=$(run_teardown_in "$dir" cfg-rel 2>"$err")
+  out=$(XDG_STATE_HOME=relative-state run_teardown_in "$dir" cfg-rel 2>"$err")
   rc=$?
-  expect_code 0 "$rc" "relative config path must not fail teardown: $out"
-  assert_contains "$(cat "$err")" "local-worker-log" "relative config path should emit a stderr warning"
-  pass "default XDG path, config/local-worker-log override, and malformed config behave as documented"
+  expect_code 0 "$rc" "relative XDG_STATE_HOME must not fail teardown: $out"
+  assert_contains "$(cat "$err")" "must be an absolute path" "relative XDG_STATE_HOME should warn on stderr"
+  pass "every home writes the XDG default ledger and a relative XDG_STATE_HOME only warns"
 }
 
 test_failure_modes_never_block_or_fail_park_or_teardown() {
@@ -594,7 +589,7 @@ test_failure_modes_never_block_or_fail_park_or_teardown() {
   # 1. Unwritable ledger parent (a file where parent directory would be) must not fail park or teardown.
   world=$(make_park_world fail-park-unwritable pi local/qwen-a "$url")
   printf 'blocker\n' > "$world/not-a-dir"
-  printf '%s/not-a-dir/runs.jsonl\n' "$world" > "$world/config/local-worker-log"
+  use_ledger "$world/not-a-dir"
   err="$world/stderr.txt"
   out=$(run_park_in "$world" park lane 2>"$err")
   rc=$?
@@ -604,7 +599,7 @@ test_failure_modes_never_block_or_fail_park_or_teardown() {
 
   dir=$(make_teardown_world fail-td-unwritable fail-td-unwritable ship local-only pi local/qwen-a)
   printf 'blocker\n' > "$dir/not-a-dir"
-  printf '%s/not-a-dir/runs.jsonl\n' "$dir" > "$dir/home/config/local-worker-log"
+  use_ledger "$dir/not-a-dir"
   err="$dir/stderr.txt"
   out=$(run_teardown_in "$dir" fail-td-unwritable 2>"$err")
   rc=$?
@@ -614,10 +609,11 @@ test_failure_modes_never_block_or_fail_park_or_teardown() {
   # 2. Symlinked ledger target is refused without touching the target or failing teardown.
   dir=$(make_teardown_world fail-td-symlink fail-td-symlink ship local-only pi local/qwen-a)
   target="$dir/real-target.jsonl"
-  ledger="$dir/symlink-ledger.jsonl"
+  use_ledger "$dir/xdg"
+  ledger=$LEDGER
+  mkdir -p "${ledger%/*}"
   printf 'untouched\n' > "$target"
   ln -s "$target" "$ledger"
-  printf '%s\n' "$ledger" > "$dir/home/config/local-worker-log"
   err="$dir/stderr.txt"
   out=$(run_teardown_in "$dir" fail-td-symlink 2>"$err")
   rc=$?
@@ -627,8 +623,8 @@ test_failure_modes_never_block_or_fail_park_or_teardown() {
 
   # 3. Held ledger lock times out cleanly within bounded wait without blocking teardown or park.
   dir=$(make_teardown_world fail-td-lock fail-td-lock ship local-only pi local/qwen-a)
-  ledger="$dir/locked.jsonl"
-  printf '%s\n' "$ledger" > "$dir/home/config/local-worker-log"
+  use_ledger "$dir/xdg"
+  ledger=$LEDGER
   mkdir -p "$ledger.lock"
   printf '%s\n' "$$" > "$ledger.lock/pid"
   err="$dir/stderr.txt"
@@ -644,14 +640,13 @@ test_failure_modes_never_block_or_fail_park_or_teardown() {
 test_concurrent_shared_ledger_appends() {
   local dir shared_ledger i pids=() home_a home_b lines valid distinct
   dir="$TMP_ROOT/concurrent"
-  shared_ledger="$dir/shared.jsonl"
+  use_ledger "$dir/xdg"
+  shared_ledger=$LEDGER
   home_a="$dir/home-a"
   home_b="$dir/home-b"
-  mkdir -p "$home_a/state" "$home_a/config" "$home_b/state" "$home_b/config"
+  mkdir -p "$home_a/state" "$home_b/state"
   printf 'mate-a\n' > "$home_a/.fm-secondmate-home"
   printf 'mate-b\n' > "$home_b/.fm-secondmate-home"
-  printf '%s\n' "$shared_ledger" > "$home_a/config/local-worker-log"
-  printf '%s\n' "$shared_ledger" > "$home_b/config/local-worker-log"
 
   i=1
   while [ "$i" -le 12 ]; do
@@ -663,7 +658,7 @@ test_concurrent_shared_ledger_appends() {
     (
       # shellcheck source=bin/fm-local-run-log-lib.sh
       . "$ROOT/bin/fm-local-run-log-lib.sh"
-      fm_local_run_log_record "$h" "$h/state" "$h/config" "task-$i" teardown merged "https://github.com/example/repo/pull/$i"
+      fm_local_run_log_record "$h" "$h/state" "task-$i" teardown merged "https://github.com/example/repo/pull/$i"
     ) &
     pids+=("$!")
     i=$((i + 1))
@@ -687,6 +682,6 @@ fm_test_run \
   test_spawn_non_pi_and_switch_onto_pi \
   test_park_logs_pi_and_skips_non_pi \
   test_teardown_logs_all_outcomes_and_skips_non_pi \
-  test_config_override_and_xdg_default \
+  test_ledger_path_is_shared_xdg_default \
   test_failure_modes_never_block_or_fail_park_or_teardown \
   test_concurrent_shared_ledger_appends

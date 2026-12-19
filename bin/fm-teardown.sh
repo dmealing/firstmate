@@ -3957,7 +3957,7 @@ cleanup_firstmate_home_children() {
     teardown_retire_status "$sub_state" "$child_id" "$archive_parent/children/$child_id" || return 1
     fm_wake_queue_prune_task "$sub_state" "$child_id" "$child_t" 2>/dev/null || true
     if [ "$child_kind" != secondmate ]; then
-      fm_local_run_log_record "$home" "$sub_state" "$home/config" "$child_id" teardown \
+      fm_local_run_log_record "$home" "$sub_state" "$child_id" teardown \
         discarded "$(meta_value "$child_meta" pr)" || true
     fi
     fm_backlog_atomic_transition remove "$sub_state/$child_id.meta" "task record" "$sub_state" || return 1
@@ -4571,7 +4571,7 @@ if [ "$KIND" != secondmate ]; then
   else
     TEARDOWN_LOCAL_RUN_OUTCOME=landed
   fi
-  fm_local_run_log_record "$FM_HOME" "$STATE" "$CONFIG" "$ID" teardown \
+  fm_local_run_log_record "$FM_HOME" "$STATE" "$ID" teardown \
     "$TEARDOWN_LOCAL_RUN_OUTCOME" "${PR_URL:-}" || true
 fi
 rm -rf "$STATE/$ID.inbox" "$STATE/$ID.git-hooks" "$STATE/$ID.push-guard" \

@@ -705,7 +705,7 @@ cmd_park() {
   line="paused [at=$(date +%s)]: parked on review: PR $pr clean at ${head:0:12}; agent stopped, relaunches on review activity"
   status_append "$id" "$line"
   fm_parent_channel_report "$FM_HOME" "$STATE" "$line" >/dev/null 2>&1 || true
-  fm_local_run_log_record_locked "$FM_HOME" "$STATE" "$CONFIG" "$id" park parked "$pr" || true
+  fm_local_run_log_record_locked "$FM_HOME" "$STATE" "$id" park parked "$pr" || true
   printf 'parked %s: PR %s clean at %s; agent stopped\n' "$id" "$pr" "${head:0:12}"
 }
 
@@ -896,7 +896,7 @@ settle_pending() {  # <id>
     dead)
       if record_write "$id" "pr=$(record_get "$id" pr)" "head=$(record_get "$id" head)" \
         "parked_at=$(record_get "$id" parked_at)" "slot_leased=$(record_get "$id" slot_leased)"; then
-        fm_local_run_log_record_locked "$FM_HOME" "$STATE" "$CONFIG" "$id" park parked "$(record_get "$id" pr)" || true
+        fm_local_run_log_record_locked "$FM_HOME" "$STATE" "$id" park parked "$(record_get "$id" pr)" || true
       fi ;;
     alive)
       parked_at=$(record_get "$id" parked_at)

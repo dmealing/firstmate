@@ -3,10 +3,8 @@
 # worker tasks into one shared append-only JSONL ledger.
 #
 # ONE owner of the fm-local-run.v1 ledger contract:
-#   - Default ledger path:
+#   - Ledger path, shared by every home, with no per-home override:
 #       ${XDG_STATE_HOME:-$HOME/.local/state}/firstmate/local-worker-runs.jsonl
-#   - Override: $CONFIG/local-worker-log (first non-empty, non-# line: an
-#     absolute file path).
 #   - Eligible tasks: non-secondmate worker tasks (kind != secondmate) whose
 #     current harness is pi or pi-signed, or whose prior_harnesses CSV contains
 #     a pi or pi-signed entry.
@@ -53,9 +51,9 @@
 #       Writes serialize on "<ledger>.lock" using bin/fm-wake-lib.sh's portable
 #       lock with a bounded 5-second wait.
 #       Lock order is strictly meta_lock -> ledger_lock everywhere.
-#       Symlinked config or ledger targets are refused.
+#       Symlinked ledger targets are refused.
 #       All logging runs best-effort in an isolated subshell: missing tools,
-#       unwritable paths, malformed config, or lock contention warn to stderr
+#       unwritable paths, or lock contention warn to stderr
 #       and return 0, never blocking or failing spawn, park, or cleanup.
 
 if [ -n "${_FM_LOCAL_RUN_LOG_LIB_SOURCED:-}" ]; then
@@ -169,36 +167,10 @@ fm_local_run_compute_relaunch_fields() {  # <prior-meta> <new-harness> <new-mode
   FM_LOCAL_RUN_PRIOR_HARNESSES=$prior_csv
 }
 
-# Print the resolved absolute ledger path on stdout and return 0.
-# Return 1 with a stderr warning on invalid config.
-fm_local_run_resolve_ledger_path() {  # <config-dir>
-  local config_dir=${1:-} cfg line trimmed raw='' xdg_state
-  if [ -n "$config_dir" ]; then
-    cfg="${config_dir}/local-worker-log"
-    if [ -e "$cfg" ] || [ -L "$cfg" ]; then
-      if [ -L "$cfg" ] || [ ! -f "$cfg" ] || [ ! -r "$cfg" ]; then
-        printf 'warning: local-worker-log: ignoring unsafe or unreadable config %s\n' "$cfg" >&2
-        return 1
-      fi
-      while IFS= read -r line || [ -n "$line" ]; do
-        trimmed=$(_fm_local_run_trim "$line")
-        case "$trimmed" in
-          ''|'#'*) continue ;;
-          *) raw=$trimmed; break ;;
-        esac
-      done < "$cfg"
-      if [ -n "$raw" ]; then
-        case "$raw" in
-          /*) printf '%s\n' "$raw"; return 0 ;;
-          *)
-            printf 'warning: local-worker-log: config %s must contain an absolute path\n' "$cfg" >&2
-            return 1
-            ;;
-        esac
-      fi
-    fi
-  fi
-
+# Print the absolute ledger path on stdout and return 0.
+# Return 1 with a stderr warning when no absolute path can be resolved.
+fm_local_run_resolve_ledger_path() {
+  local xdg_state
   xdg_state=${XDG_STATE_HOME:-}
   if [ -z "$xdg_state" ]; then
     if [ -z "${HOME:-}" ]; then
@@ -253,11 +225,11 @@ _fm_local_run_count_steers() {  # <state-dir> <task-id>
 
 # Append one fm-local-run.v1 JSONL line when the task ran on pi or pi-signed.
 # Caller must hold the task's meta lock. Never writes to stdout; never fails.
-fm_local_run_log_record() {  # <fm-home> <state-dir> <config-dir> <task-id> <event> <outcome> [pr-url-override]
+fm_local_run_log_record() {  # <fm-home> <state-dir> <task-id> <event> <outcome> [pr-url-override]
   (
     set +e
-    local fm_home=${1:-} state_dir=${2:-} config_dir=${3:-} task_id=${4:-}
-    local event=${5:-} outcome=${6:-} pr_override=${7:-}
+    local fm_home=${1:-} state_dir=${2:-} task_id=${3:-}
+    local event=${4:-} outcome=${5:-} pr_override=${6:-}
     local meta kind harness prior_harnesses ledger
     local model mode proj pr_url first_epoch now_epoch wall_sec
     local initial_harness first_entry moved_off_pi home_name inbox_steers
@@ -276,7 +248,7 @@ fm_local_run_log_record() {  # <fm-home> <state-dir> <config-dir> <task-id> <eve
       exit 0
     fi
 
-    ledger=$(fm_local_run_resolve_ledger_path "$config_dir") || exit 0
+    ledger=$(fm_local_run_resolve_ledger_path) || exit 0
 
     if ! command -v jq >/dev/null 2>&1; then
       printf 'warning: local-worker-log: jq is unavailable; skipping record for %s\n' "$task_id" >&2
@@ -409,10 +381,10 @@ fm_local_run_log_record() {  # <fm-home> <state-dir> <config-dir> <task-id> <eve
 # Variant for callers (bin/fm-park.sh) that do not currently hold the task's
 # meta lock. Acquires the task meta lock with a bounded wait, then logs.
 # Never writes to stdout; never fails.
-fm_local_run_log_record_locked() {  # <fm-home> <state-dir> <config-dir> <task-id> <event> <outcome> [pr-url-override]
+fm_local_run_log_record_locked() {  # <fm-home> <state-dir> <task-id> <event> <outcome> [pr-url-override]
   (
     set +e
-    local state_dir=${2:-} task_id=${4:-} meta meta_lock
+    local state_dir=${2:-} task_id=${3:-} meta meta_lock
     meta="$state_dir/$task_id.meta"
     [ -n "$task_id" ] && [ -f "$meta" ] && [ ! -L "$meta" ] || exit 0
     meta_lock=$(fm_meta_lock_path "$meta" 2>/dev/null) || exit 0

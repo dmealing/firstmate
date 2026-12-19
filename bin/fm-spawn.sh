@@ -8174,7 +8174,7 @@ if [ "$RELAUNCH" -eq 1 ]; then
   SPAWN_META_TMP=
 fi
 if [ "${SPAWN_SWITCHED_OFF_PI:-0}" = 1 ] && [ "$KIND" != secondmate ]; then
-  fm_local_run_log_record "$FM_HOME" "$STATE" "$CONFIG" "$ID" switched switched || true
+  fm_local_run_log_record "$FM_HOME" "$STATE" "$ID" switched switched || true
 fi
 # A dispatch or relaunch keeps the per-task meta lock through launch delivery.
 # The backlog mutation is deliberately the final fallible commit below, so
