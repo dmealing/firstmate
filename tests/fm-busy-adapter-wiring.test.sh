@@ -1198,7 +1198,8 @@ case "\${1:-}" in
     esac
     ;;
   capture-pane) printf 'working\n' ;;
-  display-message) printf '0\n' ;;
+  # No pane tty: "0" would make the liveness probe read the host's own tty 0.
+  display-message) case "\$*" in *pane_tty*) ;; *) printf '0\n' ;; esac ;;
   *) exit 0 ;;
 esac
 SH
