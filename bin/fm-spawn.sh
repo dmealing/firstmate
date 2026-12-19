@@ -620,6 +620,15 @@
 #   name refuses the spawn before any mutation. Secondmate launches never
 #   carry the profile. Read on every spawn and relaunch; inherited into
 #   secondmate homes.
+# Claude worker Remote Control (config/worker-remote-control):
+#   Opt-in; absent, empty, or `off` keeps Claude ship and scout launches at
+#   "remoteControlAtStartup":false. The whitespace-trimmed token `on` sets it
+#   to true in their inline --settings JSON, so each worker session appears in
+#   the captain's Claude Remote Control list. The permissions.defaultMode pin
+#   stays in both states. Any other value or an unreadable file refuses the
+#   spawn before any mutation. Secondmate launches always start with Remote
+#   Control and ignore the file. Read on every spawn and relaunch; local to
+#   each home, never inherited into secondmate homes.
 # Declared account lists (config/claude-accounts, config/codex-accounts,
 # --account <entry>):
 #   Opt-in, per runner. When a runner's list is present, a ship or scout spawn
@@ -649,9 +658,10 @@
 #     __CLAUDESETTINGS__ the single claude --settings value: a quoted inline
 #                  JSON object for a crewmate or scout, or a quoted path to
 #                  state/<task-id>.claude-settings.json for a secondmate; it
-#                  turns Remote Control on for a secondmate, or off (with the
-#                  matching defaultMode and the start-prompt trim) for a ship
-#                  or scout; both carry the autoCompactWindow
+#                  turns Remote Control on for a secondmate, or off unless
+#                  config/worker-remote-control is on (with the matching
+#                  defaultMode and the start-prompt trim either way) for a
+#                  ship or scout; both carry the autoCompactWindow
 #     __CLAUDELEANENV__ the lean worker profile's leading environment
 #                  assignments (header "Claude lean worker profile"; supplies
 #                  its own trailing space, empty unless that profile is on)
@@ -1149,6 +1159,27 @@ fi
 CLAUDE_WORKER_TRIM_SETTING=",\"skillListingBudgetFraction\":$FM_CLAUDE_SKILL_LISTING_FRACTION"
 [ -z "$CLAUDE_PLUGINS_OFF_JSON" ] || CLAUDE_WORKER_TRIM_SETTING="$CLAUDE_WORKER_TRIM_SETTING,\"enabledPlugins\":{$CLAUDE_PLUGINS_OFF_JSON}"
 CLAUDE_WORKER_TRIM_SETTING="$CLAUDE_WORKER_TRIM_SETTING$CLAUDE_LEAN_SETTING"
+# Claude worker Remote Control (header above): config/worker-remote-control is
+# resolved before any mutation for the same reason.
+if ! CLAUDE_WORKER_RC_PRESENT=$(fm_config_source_present "$CONFIG/worker-remote-control"); then
+  exit 1
+fi
+CLAUDE_WORKER_REMOTE_CONTROL=false
+if [ "$CLAUDE_WORKER_RC_PRESENT" = 1 ]; then
+  if [ ! -f "$CONFIG/worker-remote-control" ] || [ ! -r "$CONFIG/worker-remote-control" ]; then
+    echo "error: config/worker-remote-control must be a readable regular file holding on or off" >&2
+    exit 1
+  fi
+  worker_rc_value=$(tr -d '[:space:]' <"$CONFIG/worker-remote-control" || true)
+  case "$worker_rc_value" in
+  on) CLAUDE_WORKER_REMOTE_CONTROL=true ;;
+  '' | off) ;;
+  *)
+    echo "error: config/worker-remote-control holds '$worker_rc_value'; accepted values are: on (Claude ship and scout sessions start with Remote Control), off; absent or empty means off" >&2
+    exit 1
+    ;;
+  esac
+fi
 SUB_HOME_MARKER=".fm-secondmate-home"
 if [ -e "$STATE" ] || [ -L "$STATE" ]; then
   fm_backlog_directory_present "$STATE" "state directory" || {
@@ -3226,11 +3257,13 @@ launch_template() {
   # The same JSON sets remoteControlAtStartup, which outranks the captain's
   # user-scope setting either way: true for a secondmate, which the captain
   # may talk to from the Claude app, and false for a ship or scout, so
-  # workers never appear in the Remote Control list. The primary session is
+  # workers never appear in the Remote Control list, unless
+  # config/worker-remote-control is on (header "Claude worker Remote
+  # Control"), which makes it true for them too. The primary session is
   # never launched here, so the captain names it.
   # Ship and scout launches also pin permissions.defaultMode matching
-  # __CLAUDEPERMFLAG__. Without Remote Control
-  # at startup, Claude 2.1.288 opens its blocking "Make auto mode your default
+  # __CLAUDEPERMFLAG__, whichever Remote Control value they carry. Without
+  # Remote Control at startup, Claude 2.1.288 opens its blocking "Make auto mode your default
   # permission mode?" nudge whenever only user settings name a non-auto
   # defaultMode, and Enter there accepts it, rewriting the captain's settings;
   # a flag-scope defaultMode makes the launch ineligible for that nudge.
@@ -8193,11 +8226,12 @@ case "$LAUNCH" in
     # The lean worker profile (header "Claude lean worker profile") is empty
     # unless config/claude-worker-lean exists.
     LAUNCH=${LAUNCH//__CLAUDELEANENV__/$CLAUDE_LEAN_ENV}
-    # Remote Control off and the matching defaultMode (launch_template() above
-    # owns the reason), plus the worker compact window and start-prompt trim
-    # (headers "Claude worker compact window" and "Claude worker start-prompt
-    # trim").
-    claude_settings="'{\"feedbackDrafts\":\"off\"__CLAUDEATTRIBUTION__,\"remoteControlAtStartup\":false,\"permissions\":{\"defaultMode\":\"$CLAUDE_PERM_DEFAULT_MODE\"}$CLAUDE_COMPACT_SETTING$CLAUDE_WORKER_TRIM_SETTING}'"
+    # Remote Control off unless config/worker-remote-control is on, and the
+    # matching defaultMode either way (launch_template() above owns the
+    # reason), plus the worker compact window and start-prompt trim (headers
+    # "Claude worker Remote Control", "Claude worker compact window", and
+    # "Claude worker start-prompt trim").
+    claude_settings="'{\"feedbackDrafts\":\"off\"__CLAUDEATTRIBUTION__,\"remoteControlAtStartup\":$CLAUDE_WORKER_REMOTE_CONTROL,\"permissions\":{\"defaultMode\":\"$CLAUDE_PERM_DEFAULT_MODE\"}$CLAUDE_COMPACT_SETTING$CLAUDE_WORKER_TRIM_SETTING}'"
     LAUNCH=${LAUNCH//__CLAUDESETTINGS__/$claude_settings}
   fi
   case "$KIND" in

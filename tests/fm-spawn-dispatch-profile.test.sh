@@ -2648,6 +2648,71 @@ test_claude_lean_worker_profile_invalid_refuses_before_endpoint_or_metadata() {
   pass "a malformed config/claude-worker-lean line refuses before any endpoint or metadata"
 }
 
+# config/worker-remote-control: absent, empty, or off keeps ship and scout
+# Remote Control off; on turns it on. The defaultMode pin stays both ways, and
+# a secondmate keeps its own Remote Control on without the pin.
+worker_remote_control_of() {  # <launch-command>
+  launch_settings_json "$1" | jq -c '{rc: .remoteControlAtStartup, mode: .permissions.defaultMode}'
+}
+
+test_claude_worker_remote_control_switch() {
+  local rec id out status kind value want n=0
+  for value in absent '' off ' on '; do
+    for kind in ship scout; do
+      n=$((n + 1))
+      id="worker-rc-$n-z44"
+      rec=$(make_spawn_case "worker-rc-$n" claude "$id")
+      read_case_record "$rec"
+      [ "$value" = absent ] || printf '%s\n' "$value" > "$HOME_DIR/config/worker-remote-control"
+      if [ "$kind" = scout ]; then
+        out=$(run_spawn "$HOME_DIR" "$WT_DIR" "$FAKEBIN_DIR" "$LAUNCH_LOG" "$id" "$PROJ_DIR" --scout)
+      else
+        out=$(run_ship_spawn "$HOME_DIR" "$WT_DIR" "$FAKEBIN_DIR" "$LAUNCH_LOG" "$id" "$PROJ_DIR")
+      fi
+      status=$?
+      expect_code 0 "$status" "claude $kind spawn with worker-remote-control '$value' should succeed"$'\n'"$out"
+      want='{"rc":false,"mode":"bypassPermissions"}'
+      [ "$value" = ' on ' ] && want='{"rc":true,"mode":"bypassPermissions"}'
+      [ "$(worker_remote_control_of "$(cat "$LAUNCH_LOG")")" = "$want" ] \
+        || fail "claude $kind launch with worker-remote-control '$value' gave $(worker_remote_control_of "$(cat "$LAUNCH_LOG")"), expected $want"
+    done
+  done
+
+  id=worker-rc-auto-z44
+  rec=$(make_spawn_case worker-rc-auto claude "$id")
+  read_case_record "$rec"
+  printf 'on\n' > "$HOME_DIR/config/worker-remote-control"
+  printf 'auto\n' > "$HOME_DIR/config/claude-permission-mode"
+  out=$(run_ship_spawn "$HOME_DIR" "$WT_DIR" "$FAKEBIN_DIR" "$LAUNCH_LOG" "$id" "$PROJ_DIR")
+  status=$?
+  expect_code 0 "$status" "claude spawn with worker-remote-control on and auto permissions should succeed"$'\n'"$out"
+  [ "$(worker_remote_control_of "$(cat "$LAUNCH_LOG")")" = '{"rc":true,"mode":"auto"}' ] \
+    || fail "worker-remote-control on must keep the auto defaultMode pin: $(worker_remote_control_of "$(cat "$LAUNCH_LOG")")"
+
+  spawn_claude_secondmate_case worker-rc-secondmate worker-rc-secondmate-z45 worker-remote-control off
+  [ "$(worker_remote_control_of "$(cat "$LAUNCH_LOG")")" = '{"rc":true,"mode":null}' ] \
+    || fail "a secondmate launch must keep Remote Control on without a defaultMode pin: $(worker_remote_control_of "$(cat "$LAUNCH_LOG")")"
+  pass "config/worker-remote-control turns ship and scout Remote Control on, keeps the defaultMode pin both ways, and leaves secondmates alone"
+}
+
+test_claude_worker_remote_control_invalid_refuses_before_endpoint_or_metadata() {
+  local rec id out status value n=0
+  for value in yes true 'on off'; do
+    n=$((n + 1))
+    id="worker-rc-invalid-$n-z46"
+    rec=$(make_spawn_case "worker-rc-invalid-$n" claude "$id")
+    read_case_record "$rec"
+    printf '%s\n' "$value" > "$HOME_DIR/config/worker-remote-control"
+    out=$(run_ship_spawn "$HOME_DIR" "$WT_DIR" "$FAKEBIN_DIR" "$LAUNCH_LOG" "$id" "$PROJ_DIR")
+    status=$?
+    expect_code 1 "$status" "worker-remote-control '$value' must refuse the spawn"
+    assert_contains "$out" "config/worker-remote-control holds '" "refusal must name the file and the offending value"
+    [ ! -s "$LAUNCH_LOG" ] || fail "an invalid worker-remote-control must launch nothing (got: $(cat "$LAUNCH_LOG"))"
+    assert_absent "$HOME_DIR/state/$id.meta" "refusal must happen before meta is written"
+  done
+  pass "a malformed config/worker-remote-control refuses before any endpoint or metadata"
+}
+
 # config/crew-exclude-tools and the lean profile share one --disallowedTools
 # flag, so neither list depends on how Claude Code treats a repeated flag.
 test_claude_lean_worker_profile_merges_with_tool_exclusions() {
@@ -3415,6 +3480,8 @@ test_claude_worker_plugins_off_invalid_refuses_before_endpoint_or_metadata
 test_claude_lean_worker_profile_is_opt_in_and_worker_only
 test_claude_lean_worker_profile_invalid_refuses_before_endpoint_or_metadata
 test_claude_lean_worker_profile_merges_with_tool_exclusions
+test_claude_worker_remote_control_switch
+test_claude_worker_remote_control_invalid_refuses_before_endpoint_or_metadata
 test_active_dispatch_profile_does_not_block_secondmate_launch
 
 echo "# all fm-spawn-dispatch-profile tests passed"
