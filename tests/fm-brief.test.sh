@@ -1953,8 +1953,9 @@ test_crewmate_scaffolds_forbid_pool_administration() {
   [ "$ship_cd_rule" = "$scout_cd_rule" ] \
     || fail "scout brief leading-cd rule is missing or differs from the ship brief"
   assert_grep "every sub-agent you launch" "$brief" "scout brief did not pass the leading-cd rule to sub-agents"
-  assert_grep "Never search the filesystem outside your own worktree" "$home/data/brief-pool-no-mistakes/brief.md" "ship brief is missing the no-filesystem-search rule"
-  assert_grep "Never search the filesystem outside your own worktree" "$brief" "scout brief is missing the no-filesystem-search rule"
+  assert_grep "Do not search the filesystem outside your own worktree" "$home/data/brief-pool-no-mistakes/brief.md" "ship brief is missing the no-filesystem-search rule"
+  assert_grep "Do not search the filesystem outside your own worktree" "$brief" "scout brief is missing the no-filesystem-search rule"
+  assert_grep "unless your task instructions or a firstmate steer explicitly ask for a wider search" "$brief" "scout brief no-filesystem-search rule lost its override clause"
 
   # The daemon half of the rule survived the fold.
   assert_grep "no-mistakes" "$brief" "scout brief lost the shared no-mistakes daemon rule"
