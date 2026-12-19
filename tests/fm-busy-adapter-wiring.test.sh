@@ -255,6 +255,221 @@ test_pi_extension_stale_incarnation_rejected() {
   pass "pi extension events from a superseded incarnation are rejected as stale"
 }
 
+test_pi_extension_reprompts_once_on_text_only_edit_before_waking() {
+  local rec id=pi-text-edit out state ext sm_case sm_state sm_ext
+  rec=$(make_spawn_case pi-text-edit pi "$id")
+  read_case_record "$rec"
+  out=$(run_spawn "$HOME_DIR" "$WT_DIR" "$FAKEBIN_DIR" "$id" "$PROJ_DIR")
+  expect_code 0 $? "pi spawn should succeed: $out"
+  state="$HOME_DIR/state"
+  ext="$state/$id.pi-ext.ts"
+  assert_present "$ext" "pi spawn did not write the per-task extension"
+
+  EXT_PATH="$ext" TURNEND="$state/$id.turn-ended" BUSY_STATE="$state/$id.busy-state" \
+    node --input-type=module 2>&1 <<'JS' || fail "pi text-only-edit reprompt behavior failed"
+import assert from "node:assert/strict";
+import { existsSync, readFileSync, rmSync } from "node:fs";
+import { setTimeout } from "node:timers/promises";
+import { pathToFileURL } from "node:url";
+
+const { default: extension } = await import(pathToFileURL(process.env.EXT_PATH).href);
+const handlers = {};
+const sent = [];
+let throwOnSend = false;
+extension({
+  on: (name, fn) => { handlers[name] = fn; },
+  events: { on() {} },
+  sendUserMessage: async (content, options) => {
+    if (throwOnSend) throw new Error("synthetic send failure");
+    sent.push({ content, options });
+  },
+});
+
+const turnEnd = process.env.TURNEND;
+const busyState = () => readFileSync(process.env.BUSY_STATE, "utf8").trim();
+const ctx = { isIdle: () => true };
+const waitForTouch = async () => {
+  for (let i = 0; i < 40; i += 1) {
+    if (existsSync(turnEnd)) return true;
+    await setTimeout(15);
+  }
+  return existsSync(turnEnd);
+};
+
+// 1. First text-only edit (XML tool_call markup) suppresses turn-ended and idle, reprompts once.
+rmSync(turnEnd, { force: true });
+await handlers.before_agent_start?.();
+await handlers.agent_start();
+await handlers.turn_end({
+  message: {
+    role: "assistant",
+    stopReason: "stop",
+    content: [{ type: "text", text: "<tool_call>\n<function=edit>\n<parameter=path>a.ts</parameter>\n</function>\n</tool_call>" }],
+  },
+  toolResults: [],
+});
+await handlers.agent_settled({ aborted: false }, ctx);
+await setTimeout(60);
+assert.equal(sent.length, 1, "first text-only edit must reprompt once");
+assert.equal(sent[0].options?.deliverAs, "followUp");
+assert.equal(existsSync(turnEnd), false, "first text-only edit must not touch turn-ended before reprompt");
+assert.match(busyState(), /state=busy source=pi-ext/, "reprompted worker must stay busy instead of settling idle");
+
+// 2. Reprompted turn runs and emits another text-only edit (JSON edit args): must NOT reprompt a second time.
+await handlers.before_agent_start?.();
+await handlers.agent_start();
+await handlers.turn_end({
+  message: {
+    role: "assistant",
+    stopReason: "stop",
+    content: [{ type: "text", text: '{"path": "a.ts", "oldText": "foo", "newText": "bar"}' }],
+  },
+  toolResults: [],
+});
+await handlers.agent_settled({ aborted: false }, ctx);
+assert.equal(sent.length, 1, "second consecutive text-only edit must not reprompt again");
+assert.equal(await waitForTouch(), true, "second text-only edit must touch turn-ended to wake supervisor");
+assert.match(busyState(), /state=idle source=pi-ext/, "second text-only edit must settle idle");
+
+// 3. External supervisor steer resets the one-shot budget; edit inside thinking block reprompts once.
+rmSync(turnEnd, { force: true });
+await handlers.before_agent_start?.();
+await handlers.agent_start();
+await handlers.turn_end({
+  message: {
+    role: "assistant",
+    stopReason: "stop",
+    content: [
+      { type: "thinking", thinking: "Applying patch:\n*** Begin Patch\n*** Update File: a.ts\n@@\n-x\n+y\n*** End Patch" },
+      { type: "text", text: "" },
+    ],
+  },
+  toolResults: [],
+});
+await handlers.agent_settled({ aborted: false }, ctx);
+await setTimeout(60);
+assert.equal(sent.length, 2, "external steer must allow one fresh reprompt on thinking-block edit");
+assert.equal(existsSync(turnEnd), false, "thinking-block edit reprompt must suppress turn-ended");
+
+// 4. Negative cases after a fresh steer: real tool call, normal prose, non-stop stopReason do NOT reprompt.
+rmSync(turnEnd, { force: true });
+await handlers.before_agent_start?.();
+await handlers.before_agent_start?.();
+await handlers.agent_start();
+await handlers.turn_end({
+  message: {
+    role: "assistant",
+    stopReason: "stop",
+    content: [
+      { type: "text", text: "<function=edit>" },
+      { type: "toolCall", name: "edit", arguments: { path: "a.ts" } },
+    ],
+  },
+  toolResults: [{ role: "toolResult" }],
+});
+await handlers.agent_settled({ aborted: false }, ctx);
+assert.equal(sent.length, 2, "turn with real toolCall must not reprompt");
+assert.equal(await waitForTouch(), true, "real tool turn must touch turn-ended");
+assert.match(busyState(), /state=idle source=pi-ext/);
+
+rmSync(turnEnd, { force: true });
+await handlers.before_agent_start?.();
+await handlers.agent_start();
+await handlers.turn_end({
+  message: {
+    role: "assistant",
+    stopReason: "stop",
+    content: [{ type: "text", text: "Done: I edited the file and ran the tests." }],
+  },
+  toolResults: [],
+});
+await handlers.agent_settled({ aborted: false }, ctx);
+assert.equal(sent.length, 2, "normal prose must not reprompt");
+assert.equal(await waitForTouch(), true, "normal prose must touch turn-ended");
+
+rmSync(turnEnd, { force: true });
+await handlers.before_agent_start?.();
+await handlers.agent_start();
+await handlers.turn_end({
+  message: {
+    role: "assistant",
+    stopReason: "length",
+    content: [{ type: "text", text: "<function=edit><parameter=path>a.ts</parameter>" }],
+  },
+  toolResults: [],
+});
+await handlers.agent_settled({ aborted: false }, ctx);
+assert.equal(sent.length, 2, "truncated length stopReason must not reprompt");
+
+// 5. Aborted settlement or sendUserMessage failure restores turn-ended and settles idle.
+rmSync(turnEnd, { force: true });
+await handlers.before_agent_start?.();
+await handlers.agent_start();
+await handlers.turn_end({
+  message: {
+    role: "assistant",
+    stopReason: "stop",
+    content: [{ type: "text", text: "<function=write><parameter=path>a.ts</parameter>" }],
+  },
+  toolResults: [],
+});
+await handlers.agent_settled({ aborted: true }, ctx);
+assert.equal(sent.length, 2, "aborted settlement must not reprompt");
+assert.equal(await waitForTouch(), true, "aborted settlement must restore turn-ended touch");
+assert.match(busyState(), /state=idle source=pi-ext/);
+
+rmSync(turnEnd, { force: true });
+throwOnSend = true;
+await handlers.before_agent_start?.();
+await handlers.agent_start();
+await handlers.turn_end({
+  message: {
+    role: "assistant",
+    stopReason: "stop",
+    content: [{ type: "text", text: "<<<<<<< SEARCH\nold\n=======\nnew\n>>>>>>> REPLACE" }],
+  },
+  toolResults: [],
+});
+await handlers.agent_settled({ aborted: false }, ctx);
+assert.equal(await waitForTouch(), true, "sendUserMessage failure must restore turn-ended touch");
+assert.match(busyState(), /state=idle source=pi-ext/, "sendUserMessage failure must settle idle");
+JS
+
+  # Secondmates must not auto-reprompt on text-only edits.
+  sm_case="$TMP_ROOT/sm-pi-text-edit"
+  out=$(spawn_secondmate_harness "$sm_case" sm-pi-edit pi) \
+    || fail "pi secondmate spawn failed: $out"
+  sm_state="$sm_case/primary/state"
+  sm_ext="$sm_state/sm-pi-edit.pi-ext.ts"
+  EXT_PATH="$sm_ext" BUSY_STATE="$sm_state/sm-pi-edit.busy-state" \
+    node --input-type=module 2>&1 <<'JS' || fail "secondmate pi extension unexpectedly reprompted"
+import assert from "node:assert/strict";
+import { readFileSync } from "node:fs";
+import { pathToFileURL } from "node:url";
+const { default: extension } = await import(pathToFileURL(process.env.EXT_PATH).href);
+const handlers = {};
+let sent = 0;
+extension({
+  on: (name, fn) => { handlers[name] = fn; },
+  events: { on() {} },
+  sendUserMessage: async () => { sent += 1; },
+});
+await handlers.agent_start();
+await handlers.turn_end({
+  message: {
+    role: "assistant",
+    stopReason: "stop",
+    content: [{ type: "text", text: "<function=edit><parameter=path>a.ts</parameter>" }],
+  },
+  toolResults: [],
+});
+await handlers.agent_settled({ aborted: false }, { isIdle: () => true });
+assert.equal(sent, 0, "secondmate pi extension must not auto-reprompt");
+assert.match(readFileSync(process.env.BUSY_STATE, "utf8"), /state=idle source=pi-ext/);
+JS
+  pass "pi worker extension reprompts once on text-only edit before waking supervisor and leaves secondmates untouched"
+}
+
 # drive_oc_plugin <plugin-path> <events-json-lines...>: load the generated
 # OpenCode plugin in a plain Node host and feed it one event per argument, in
 # order, through the same hooks.event entry OpenCode calls.
@@ -1333,6 +1548,7 @@ test_secondmate_codex_and_grok_do_not_arm_a_parent_turnend
 test_pi_extension_semantic_lifecycle
 test_pi_extension_serializes_settle_before_next_start
 test_pi_extension_stale_incarnation_rejected
+test_pi_extension_reprompts_once_on_text_only_edit_before_waking
 test_kimi_and_grok_install_no_unverified_wiring
 test_opencode_plugin_semantic_lifecycle
 test_opencode_plugin_v2_execution_lifecycle
