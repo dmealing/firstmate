@@ -1,0 +1,557 @@
+#!/usr/bin/env bash
+# fm-attention.sh - publish this home's captain calls to the attention page.
+#
+# Usage:
+#   fm-attention.sh publish <task-id>
+#   fm-attention.sh settle <task-id> <occurrence>
+#   fm-attention.sh note <task-id>
+#   fm-attention.sh sync
+#   fm-attention.sh serve
+#   fm-attention.sh listen
+#   fm-attention.sh start
+#   fm-attention.sh siblings <origin-task-id>
+#   fm-attention.sh result <task-id> <occurrence> <line>
+#   fm-attention.sh url
+#
+# Opt-in per home: every command except `url` exits 0 doing nothing unless
+# config/attention-ledger exists, so a producer that calls this pays one file
+# test when the page is off. docs/attention-ledger.md owns the contract, the
+# item fields, and the flag file's optional settings; docs/configuration.md
+# owns the flag entry.
+#
+# The page is a view. The backlog owns every captain call, so anything this
+# script writes to the page can be rebuilt from the backlog by `sync`, and a
+# failure here never changes the backlog. It talks to the page only through
+# the page's AXI command (resolved by fm_attention_cli in
+# bin/fm-attention-lib.sh) and its --json output and exit codes; it never reads
+# or writes the page's own files and never calls its HTTP API.
+#
+# publish  Upsert the item for one task's current captain call, keyed
+#          fm:<home-id>:<task-id>:<occurrence>. A task that is not an open
+#          captain call publishes nothing. bin/fm-captain-hold.sh calls this
+#          after `hold`.
+# settle   Retire every item this home published for <task-id> up to and
+#          including <occurrence>: an answered item not yet acknowledged is
+#          acknowledged first, then the item is resolved. bin/fm-captain-hold.sh
+#          calls this whenever it publishes a `resolved` parent line.
+# note     Refresh one task's item, so a reconcile note shows on the page.
+# sync     The completeness guarantee, run by the supervision cycle: publish
+#          every open captain call whose item changed, resolve every item whose
+#          task is no longer an open captain call (an undecidable check leaves
+#          it alone), and, with `auto-recheck-days=N`, file one re-check request
+#          per aged call at most every N days.
+# serve    Make sure exactly one machine-wide page server is up: adopt an
+#          active user service, start an installed one, reuse a healthy
+#          listener on the port, otherwise start the web command detached under
+#          a machine-wide lock. Prints `page: <url>`.
+# listen   Bind and register this home's answer listener
+#          (bin/fm-procevent-attention.sh) when it is not registered yet; the
+#          supervision cycle starts it.
+# start    Session start: serve, listen, then sync. Each step is best-effort.
+# siblings Raise one `check: hold-sibling <id>` notification for each open
+#          captain call whose recorded origin is <origin-task-id>, so a call
+#          left behind when its originating work is cleaned up is re-checked
+#          instead of lingering. bin/fm-teardown.sh calls this at cleanup.
+# result   Write one line saying what this home did with the captain's answer
+#          onto the item for <task-id> at <occurrence>, as the body's final
+#          `Result: <line>` line, replacing any earlier one. It writes the item
+#          directly, so it also works after the item was resolved, and keeps the
+#          line on the record of a still-open item so a later publish keeps it.
+#          The page command has no note command or result field, so the body
+#          carries it. bin/fm-procevent-attention.sh calls this.
+# url      Print the page link when the flag is on; print nothing otherwise.
+#
+# Item state lives under state/attention/: one record per published key with
+# its digest, close mode (done for a decision-only task, release for a work
+# item held for the captain), and the result line the listener attached. Exit
+# status: 0 on success, 1 when the page could not be reached or updated
+# (callers report and continue), 2 on usage errors.
+set -u
+
+SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+FM_ROOT="${FM_ROOT_OVERRIDE:-$(cd "$SCRIPT_DIR/.." && pwd)}"
+FM_HOME="${FM_HOME:-${FM_ROOT_OVERRIDE:-$FM_ROOT}}"
+STATE="${FM_STATE_OVERRIDE:-$FM_HOME/state}"
+DATA="${FM_DATA_OVERRIDE:-$FM_HOME/data}"
+CONFIG="${FM_CONFIG_OVERRIDE:-$FM_HOME/config}"
+
+die() { printf 'fm-attention: %s\n' "$1" >&2; exit 1; }
+usage() { sed -n '2,/^set -u$/p' "${BASH_SOURCE[0]}" | sed '$d; s/^# \{0,1\}//'; exit 2; }
+
+case "${1:-}" in
+  publish|settle|note|sync|serve|listen|start|siblings|result|url) ;;
+  -h|--help|help) usage ;;
+  *) usage ;;
+esac
+COMMAND=$1
+shift
+if [ ! -e "$CONFIG/attention-ledger" ]; then
+  exit 0
+fi
+
+# shellcheck source=bin/fm-attention-lib.sh
+. "$SCRIPT_DIR/fm-attention-lib.sh"
+# shellcheck source=bin/fm-timeout-lib.sh
+. "$SCRIPT_DIR/fm-timeout-lib.sh"
+# shellcheck source=bin/fm-wake-lib.sh
+. "$SCRIPT_DIR/fm-wake-lib.sh"
+
+ITEMS_DIR=$(fm_attention_items_dir "$STATE")
+CLI_TIMEOUT=${FM_ATTENTION_CLI_TIMEOUT:-20}
+HOME_ID=
+LABEL=
+CLI=
+CAP_PROBED=0
+CAP_ACTION_KIND=0
+CAP_ACTIONS=0
+CAP_SNOOZE=0
+STANDARD_ACTIONS='backlog someday recheck'
+
+home_identity() {
+  HOME_ID=$(fm_attention_home_id "$FM_HOME" "$CONFIG") \
+    || die "cannot determine this home's id; set home-id= in config/attention-ledger"
+  LABEL=$(fm_attention_label "$FM_HOME" "$CONFIG") || LABEL=$HOME_ID
+}
+
+need_cli() {
+  [ -n "$CLI" ] && return 0
+  CLI=$(fm_attention_cli "$CONFIG") \
+    || die "the attention page command is not installed (firstmate-quarterdeck or attention-axi, or cli= in config/attention-ledger)"
+}
+
+axi() { fm_run_timed "$CLI_TIMEOUT" "$CLI" "$@"; }
+
+# Pass only flags the installed command declares, so this works with the
+# current page command and starts using action items, standard answers, and
+# snoozing as soon as the command offers them.
+probe_capabilities() {
+  local help
+  [ "$CAP_PROBED" = 1 ] && return 0
+  CAP_PROBED=1
+  help=$(axi add --help 2>/dev/null) || return 0
+  case "$help" in *'--kind'*action*) CAP_ACTION_KIND=1 ;; esac
+  case "$help" in *'--action '*) CAP_ACTIONS=1 ;; esac
+  case "$help" in *'--snoozed-until'*) CAP_SNOOZE=1 ;; esac
+}
+
+lock_items() { fm_attention_lock "$STATE" || die "another attention update is still running"; }
+unlock_items() { fm_attention_unlock "$STATE"; }
+
+rec_path() { fm_attention_rec_path "$STATE" "$1" "$2"; }
+rec_get() { fm_attention_rec_get "$@"; }
+rec_set() { fm_attention_rec_set "$@"; }
+
+# Every structured backlog record goes into ALL_RECORDS, so an item can name
+# the tasks its call blocks; the open captain calls are the selection publish
+# and sync act on.
+ALL_RECORDS='[]'
+load_records() {
+  ALL_RECORDS=$(FM_HOME="$FM_HOME" FM_STATE_OVERRIDE="$STATE" FM_DATA_OVERRIDE="$DATA" FM_CONFIG_OVERRIDE="$CONFIG" \
+    "$SCRIPT_DIR/fm-fleet-snapshot.sh" --contribution-input 2>/dev/null \
+    | jq -c '[.backlog.records[]? | select(.structured == true)]') || return 1
+  [ -n "$ALL_RECORDS" ] || return 1
+}
+captain_records() {
+  jq -c '[.[] | select(.hold_kind == "captain" and .state != "done")]' <<<"$ALL_RECORDS"
+}
+
+# The current occurrence equals the count of resolution records already in the
+# body plus one, matching bin/fm-captain-hold.sh's parent-channel key.
+record_occurrence() {  # <record-json>
+  jq -r '([.body_lines[]? | select(test("^Resolution recorded by fm-(captain|decision)-hold\\.$"))] | length) + 1' <<<"$1"
+}
+
+# Build the item for one record as a JSON object, from structured fields only.
+# The body leads with the question, then a Context block under fixed headings
+# (docs/attention-ledger.md owns the layout); nothing is guessed from prose, and
+# a call with nothing more recorded says so.
+item_json() {  # <record-json> <result>
+  jq -c --arg result "$2" --arg home_label "$LABEL" --arg today "$(date -u +%Y-%m-%d)" \
+    --argjson all "$ALL_RECORDS" '
+    def first_line($re): [.body_lines[]? | select(test($re))][0];
+    . as $r
+    | ([.body_lines[]?] | to_entries
+        | map(select(.value | test("^Captain hold reconciled: "))) | last) as $note
+    | ($r.hold_options // []) as $options
+    | ($r.hold_option_consequences // []) as $consequences
+    | ([$all[] | select((.blocked_by_ids // []) | index($r.id)) | select(.state != "done")
+        | "- " + .id + (if .title then " (" + .title + ")" else "" end)]) as $blocks
+    | ([$r.links[]? | select(test("^https?://"))] | unique) as $links
+    | (first_line("^Recommendation: ") // null) as $recommendation
+    | ([
+        (if $r.hold_note then "Task note: " + $r.hold_note else empty end),
+        (if ($options | length) > 0 then
+           "Options:",
+           ($options | to_entries[]
+             | "- " + .value + (($consequences[.key] // "") as $c | if $c == "" then "" else ": " + $c end))
+         else empty end),
+        (if $recommendation then $recommendation else empty end),
+        (if ($blocks | length) > 0 then "Blocks:", $blocks[] else empty end),
+        (if $note then
+           "Re-checked " + ($note.value | sub("^Captain hold reconciled: "; "") | sub("T.*$"; ""))
+           + (($r.body_lines[$note.key + 2] // "") as $n | if $n == "" then "" else ": " + $n end)
+         else empty end),
+        (if $r.report_path or ($links | length) > 0 then
+           "Links:",
+           (if $r.report_path then "- Report: " + $r.report_path else empty end),
+           ($links[] | if test("/pull/[0-9]+|/merge_requests/[0-9]+") then "- PR: " + .
+                       elif test("/session/") then "- Review board: " + .
+                       else "- Link: " + . end)
+         else empty end)
+      ]) as $more
+    | {
+        title: ($r.title // $r.id),
+        kind: (if $r.hold_needs == "action" then "action" else "question" end),
+        mode: (if $r.kind == "captain" then "done" else "release" end),
+        options: $options,
+        links: $links,
+        snoozed: (if ($r.hold_until // "") > $today then $r.hold_until else "" end),
+        body: ([
+          ($r.hold_reason // ""),
+          "",
+          "Context",
+          ("Estate: " + $home_label + (if $r.repo then "; project: " + $r.repo else "" end)),
+          ("Task: " + $r.id + (if $r.title then " - " + $r.title else "" end)),
+          (if $r.hold_set then "Waiting since: " + ($r.hold_set | sub("T.*$"; "")) else empty end),
+          (if ($more | length) > 0 then $more[] else "No more context recorded." end),
+          (if $result != "" then "", "Result: " + $result else empty end)
+        ] | join("\n"))
+      }' <<<"$1"
+}
+
+# Upsert one record's item when its content changed. Caller holds the lock.
+publish_record() {  # <record-json>
+  local record=$1 id occ key file item digest kind body title mode snoozed result
+  local -a args=()
+  id=$(jq -r '.id' <<<"$record")
+  fm_attention_slug_valid "$id" || return 0
+  occ=$(record_occurrence "$record")
+  key=$(fm_attention_key "$HOME_ID" "$id" "$occ")
+  file=$(rec_path "$id" "$occ")
+  result=$(rec_get "$file" result)
+  item=$(item_json "$record" "$result") || return 1
+  probe_capabilities
+  title=$(jq -r '.title' <<<"$item")
+  body=$(jq -r '.body' <<<"$item")
+  kind=$(jq -r '.kind' <<<"$item")
+  mode=$(jq -r '.mode' <<<"$item")
+  snoozed=$(jq -r '.snoozed' <<<"$item")
+  [ "$kind" != action ] || [ "$CAP_ACTION_KIND" = 1 ] || kind=question
+  args=(add "$key" --session "$HOME_ID" --label "$LABEL" --kind "$kind" --title "$title" --body -)
+  while IFS= read -r option; do
+    [ -z "$option" ] || args+=(--option "$option")
+  done < <(jq -r '.options[]' <<<"$item")
+  while IFS= read -r link; do
+    [ -z "$link" ] || args+=(--link "$link")
+  done < <(jq -r '.links[]' <<<"$item")
+  if [ "$CAP_ACTIONS" = 1 ]; then
+    for action in $STANDARD_ACTIONS; do args+=(--action "$action"); done
+  fi
+  [ "$CAP_SNOOZE" = 0 ] || [ -z "$snoozed" ] || args+=(--snoozed-until "$snoozed")
+  digest=$(printf '%s\n' "${args[@]}" "$body" | cksum | tr -d ' ')
+  if [ "$(rec_get "$file" digest)" = "$digest" ]; then
+    return 0
+  fi
+  printf '%s\n' "$body" | axi "${args[@]}" >/dev/null 2>&1 || return 1
+  [ -f "$file" ] || { rec_set "$file" key "$key" && rec_set "$file" snoozed "$snoozed"; } || return 1
+  rec_set "$file" mode "$mode" && rec_set "$file" digest "$digest"
+}
+
+# Retire one published key and forget it. Caller holds the lock.
+retire_key() {  # <rec-file>
+  local file=$1 key status acknowledged show
+  key=$(rec_get "$file" key)
+  [ -n "$key" ] || { rm -f -- "$file"; return 0; }
+  if ! show=$(axi show "$key" --json 2>&1); then
+    # An item the page no longer knows needs no retirement; any other failure
+    # keeps the record so the next sync retries.
+    case "$show" in
+      *"no item with key"*) rm -f -- "$file"; return 0 ;;
+    esac
+    return 1
+  fi
+  status=$(jq -r '.item.status // empty' <<<"$show" 2>/dev/null)
+  acknowledged=$(jq -r '.item.acknowledged // false' <<<"$show" 2>/dev/null)
+  if [ "$status" = answered ] && [ "$acknowledged" != true ]; then
+    axi ack "$key" >/dev/null 2>&1 || return 1
+  fi
+  if [ "$status" != closed ]; then
+    axi resolve "$key" >/dev/null 2>&1 || return 1
+  fi
+  rm -f -- "$file"
+}
+
+publish_task() {  # <task-id>
+  local id=$1 records record
+  fm_attention_slug_valid "$id" || die "invalid task id: $id"
+  home_identity
+  need_cli
+  load_records || die "cannot read this home's backlog"
+  records=$(captain_records)
+  record=$(jq -c --arg id "$id" '[.[] | select(.id == $id)][0] // empty' <<<"$records")
+  [ -n "$record" ] || return 0
+  lock_items
+  publish_record "$record" || { unlock_items; die "the attention page did not accept $id"; }
+  unlock_items
+}
+
+cmd_settle() {
+  local id=${1:-} occ=${2:-} file rc=0 n
+  [ "$#" -eq 2 ] || usage
+  fm_attention_slug_valid "$id" || die "invalid task id: $id"
+  case "$occ" in ''|*[!0-9]*) die "invalid occurrence: $occ" ;; esac
+  home_identity
+  need_cli
+  lock_items
+  for file in "$ITEMS_DIR/$id".*.rec; do
+    [ -e "$file" ] || continue
+    n=${file%.rec}
+    n=${n##*.}
+    case "$n" in ''|*[!0-9]*) continue ;; esac
+    [ "$n" -le "$occ" ] || continue
+    retire_key "$file" || rc=1
+  done
+  unlock_items
+  [ "$rc" -eq 0 ] || die "the attention page did not retire every item for $id"
+}
+
+cmd_sync() {
+  local records record file id occ current_keys open_rc rc=0 days stamp now due
+  local -a recheck=()
+  home_identity
+  need_cli
+  load_records || die "cannot read this home's backlog"
+  records=$(captain_records)
+  lock_items
+  current_keys=$(jq -r '.[] | .id' <<<"$records")
+  while IFS= read -r record; do
+    [ -n "$record" ] || continue
+    publish_record "$record" || rc=1
+  done < <(jq -c '.[]' <<<"$records")
+  for file in "$ITEMS_DIR"/*.rec; do
+    [ -e "$file" ] || continue
+    id=${file##*/}
+    id=${id%.rec}
+    occ=${id##*.}
+    id=${id%.*}
+    if printf '%s\n' "$current_keys" | grep -Fxq -- "$id"; then
+      record=$(jq -c --arg id "$id" '[.[] | select(.id == $id)][0]' <<<"$records")
+      [ "$(record_occurrence "$record")" != "$occ" ] || continue
+      retire_key "$file" || rc=1
+      continue
+    fi
+    open_rc=0
+    FM_HOME="$FM_HOME" FM_STATE_OVERRIDE="$STATE" FM_DATA_OVERRIDE="$DATA" FM_CONFIG_OVERRIDE="$CONFIG" \
+      "$SCRIPT_DIR/fm-captain-hold.sh" open "$id" >/dev/null 2>&1 || open_rc=$?
+    # 0 is still an open call the snapshot did not list (another backend
+    # shape): leave it. 2 cannot tell: leave it. Only 1 retires.
+    [ "$open_rc" -eq 1 ] || continue
+    retire_key "$file" || rc=1
+  done
+  days=$(fm_attention_conf "$CONFIG" auto-recheck-days)
+  case "$days" in ''|*[!0-9]*|0) days='' ;; esac
+  if [ -n "$days" ]; then
+    now=$(date +%s)
+    while IFS= read -r id; do
+      [ -n "$id" ] || continue
+      occ=$(record_occurrence "$(jq -c --arg id "$id" '[.[] | select(.id == $id)][0]' <<<"$records")")
+      file=$(rec_path "$id" "$occ")
+      [ -f "$file" ] || continue
+      stamp=$(rec_get "$file" rechecked_at)
+      case "$stamp" in ''|*[!0-9]*) stamp=0 ;; esac
+      due=$((stamp + days * 86400))
+      [ "$now" -ge "$due" ] || continue
+      rec_set "$file" rechecked_at "$now" || continue
+      recheck+=("$id")
+    done < <(jq -r '.[] | select(.hold_bucket == "aged") | .id' <<<"$records")
+  fi
+  unlock_items
+  if [ "${#recheck[@]}" -gt 0 ]; then
+    # Outside the lock: the request intake takes each task's control lock.
+    printf '%s\n' "${recheck[@]}" \
+      | FM_HOME="$FM_HOME" FM_STATE_OVERRIDE="$STATE" FM_DATA_OVERRIDE="$DATA" FM_CONFIG_OVERRIDE="$CONFIG" \
+        "$SCRIPT_DIR/fm-captain-hold.sh" reconcile-requests --source-id "$(fm_attention_source_id "$HOME_ID")" \
+          --source "the attention page's automatic re-check after $days days" >/dev/null 2>&1 || rc=1
+  fi
+  [ "$rc" -eq 0 ] || die "some attention page updates did not apply; the next sync retries them"
+}
+
+# --- the page server --------------------------------------------------------
+
+page_port() {
+  local port
+  port=$(fm_attention_conf "$CONFIG" port)
+  case "$port" in ''|*[!0-9]*) port=${ATTENTION_AXI_WEB_PORT:-4380} ;; esac
+  printf '%s\n' "$port"
+}
+
+page_url() {
+  local url host
+  url=$(fm_attention_conf "$CONFIG" url)
+  if [ -z "$url" ]; then
+    host=''
+    if command -v tailscale >/dev/null 2>&1; then
+      host=$(fm_run_timed 3 tailscale ip -4 2>/dev/null | head -1 || true)
+    fi
+    case "$host" in ''|*[!0-9.]*) host=127.0.0.1 ;; esac
+    url="http://$host:$(page_port)/"
+  fi
+  printf '%s\n' "$url"
+}
+
+port_healthy() {  # <port>
+  (exec 3<>"/dev/tcp/127.0.0.1/$1") 2>/dev/null
+}
+
+user_unit_state() {  # <unit>
+  command -v systemctl >/dev/null 2>&1 || return 1
+  fm_run_timed 5 systemctl --user is-active "$1" 2>/dev/null | head -1
+}
+
+user_unit_installed() {  # <unit>
+  command -v systemctl >/dev/null 2>&1 || return 1
+  fm_run_timed 5 systemctl --user cat "$1" >/dev/null 2>&1
+}
+
+web_command() {
+  local name
+  for name in $(fm_attention_conf "$CONFIG" web) firstmate-quarterdeck-web attention-axi-web; do
+    case "$name" in */*|-*) continue ;; esac
+    if command -v "$name" >/dev/null 2>&1; then
+      printf '%s\n' "$name"
+      return 0
+    fi
+  done
+  return 1
+}
+
+ensure_server() {
+  local port unit units web runtime lock state waited
+  port=$(page_port)
+  units=$(fm_attention_conf "$CONFIG" unit)
+  [ -n "$units" ] || units='firstmate-quarterdeck-web.service attention-axi-web.service'
+  for unit in $units; do
+    state=$(user_unit_state "$unit" || true)
+    [ "$state" = active ] && return 0
+  done
+  for unit in $units; do
+    user_unit_installed "$unit" || continue
+    fm_run_timed 10 systemctl --user start "$unit" >/dev/null 2>&1 || continue
+    return 0
+  done
+  port_healthy "$port" && return 0
+  web=$(web_command) || die "the attention page server is not installed (firstmate-quarterdeck-web or attention-axi-web, or web= in config/attention-ledger)"
+  runtime=${FM_ATTENTION_RUNTIME_DIR:-${XDG_RUNTIME_DIR:-/tmp}}
+  lock="$runtime/fm-attention-web-$port.lock"
+  if ! mkdir "$lock" 2>/dev/null; then
+    # Another home is starting it; a lock older than a minute is abandoned.
+    if [ -n "$(find "$lock" -maxdepth 0 -mmin +1 2>/dev/null)" ]; then
+      rmdir "$lock" 2>/dev/null || true
+      mkdir "$lock" 2>/dev/null || return 0
+    else
+      return 0
+    fi
+  fi
+  if port_healthy "$port"; then
+    rmdir "$lock" 2>/dev/null || true
+    return 0
+  fi
+  ATTENTION_AXI_WEB_PORT=$port setsid nohup "$web" </dev/null >/dev/null 2>&1 &
+  waited=0
+  while [ "$waited" -lt 50 ] && ! port_healthy "$port"; do
+    sleep 0.1
+    waited=$((waited + 1))
+  done
+  rmdir "$lock" 2>/dev/null || true
+  port_healthy "$port" || die "the attention page server did not come up on port $port"
+}
+
+cmd_serve() {
+  ensure_server
+  printf 'page: %s\n' "$(page_url)"
+}
+
+cmd_listen() {
+  local source_id home
+  home_identity
+  source_id=$(fm_attention_source_id "$HOME_ID")
+  if FM_HOME="$FM_HOME" FM_STATE_OVERRIDE="$STATE" "$SCRIPT_DIR/fm-procevent.sh" list 2>/dev/null \
+    | awk -v id="$source_id" '$1 == id { found = 1 } END { exit !found }'; then
+    return 0
+  fi
+  FM_HOME="$FM_HOME" FM_STATE_OVERRIDE="$STATE" FM_DATA_OVERRIDE="$DATA" FM_CONFIG_OVERRIDE="$CONFIG" \
+    "$SCRIPT_DIR/fm-captain-hold.sh" bind "$source_id" >/dev/null \
+    || die "cannot bind the answer listener $source_id"
+  home=$FM_HOME
+  FM_HOME="$home" FM_STATE_OVERRIDE="$STATE" "$SCRIPT_DIR/fm-procevent.sh" register attention "$source_id" -- \
+    "$SCRIPT_DIR/fm-procevent-attention.sh" poll --home "$home" --state "$STATE" --config "$CONFIG" \
+    >/dev/null || die "cannot register the answer listener $source_id"
+  printf 'listening: %s\n' "$source_id"
+}
+
+cmd_start() {
+  local rc=0
+  cmd_serve || rc=1
+  ( cmd_listen ) >/dev/null || rc=1
+  ( cmd_sync ) || rc=1
+  return "$rc"
+}
+
+cmd_siblings() {
+  local origin=${1:-} id
+  fm_attention_slug_valid "$origin" || die "invalid task id: $origin"
+  load_records || die "cannot read this home's backlog"
+  while IFS= read -r id; do
+    fm_attention_slug_valid "$id" || continue
+    fm_wake_append check "hold-sibling:$id:$origin" \
+      "check: hold-sibling $id: its origin $origin was cleaned up; re-check whether this captain call is still open" \
+      >/dev/null || die "cannot queue the sibling notice for $id"
+  done < <(captain_records | jq -r --arg o "$origin" \
+    '.[] | select(.id != $o) | select(any(.body_lines[]?; . == "Captain hold origin: " + $o)) | .id')
+}
+
+cmd_result() {
+  local id=${1:-} occ=${2:-} line=${3:-} key file show body
+  fm_attention_slug_valid "$id" || die "invalid task id: $id"
+  case "$occ" in ''|*[!0-9]*) die "invalid occurrence: $occ" ;; esac
+  line=$(printf '%s' "$line" | tr '\t\r\n' '   ')
+  [ -n "$line" ] || die "empty result line"
+  home_identity
+  need_cli
+  key=$(fm_attention_key "$HOME_ID" "$id" "$occ")
+  file=$(rec_path "$id" "$occ")
+  lock_items
+  [ ! -f "$file" ] || rec_set "$file" result "$line"
+  if ! show=$(axi show "$key" --json 2>&1); then
+    unlock_items
+    case "$show" in *"no item with key"*) return 0 ;; esac
+    die "the attention page did not show $key"
+  fi
+  # Drop an earlier result line and the blank line before it, then append.
+  body=$(jq -r '.item.body // ""' <<<"$show" | awk '
+    { lines[NR] = $0 }
+    END {
+      n = NR
+      if (n > 0 && lines[n] ~ /^Result: /) { n--; if (n > 0 && lines[n] == "") n-- }
+      for (i = 1; i <= n; i++) print lines[i]
+    }')
+  if ! printf '%s\n\nResult: %s\n' "$body" "$line" \
+    | axi add "$key" --session "$HOME_ID" --label "$LABEL" --body - >/dev/null 2>&1; then
+    unlock_items
+    die "the attention page did not take the result for $key"
+  fi
+  unlock_items
+}
+
+case "$COMMAND" in
+  result) [ "$#" -eq 3 ] || usage; cmd_result "$@" ;;
+  siblings) [ "$#" -eq 1 ] || usage; cmd_siblings "$1" ;;
+  publish) [ "$#" -eq 1 ] || usage; publish_task "$1" ;;
+  note) [ "$#" -eq 1 ] || usage; publish_task "$1" ;;
+  settle) cmd_settle "$@" ;;
+  sync) [ "$#" -eq 0 ] || usage; cmd_sync ;;
+  serve) [ "$#" -eq 0 ] || usage; cmd_serve ;;
+  listen) [ "$#" -eq 0 ] || usage; cmd_listen ;;
+  start) [ "$#" -eq 0 ] || usage; cmd_start ;;
+  url) [ "$#" -eq 0 ] || usage; page_url ;;
+esac

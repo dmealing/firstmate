@@ -4343,6 +4343,25 @@ lane_capacity_publish_detached() {
   LANE_CAPACITY_PID=$!
 }
 
+# Opt-in attention page (docs/attention-ledger.md): sync this home's captain
+# calls to the page, and at each heartbeat make sure its machine-wide server is
+# up, detached for the same beacon-freshness reason as the home summary above.
+# bin/fm-attention.sh's header owns both commands.
+ATTENTION_PID=
+attention_detached() {  # <sync|serve>
+  if [ -n "$ATTENTION_PID" ]; then
+    if kill -0 "$ATTENTION_PID" 2>/dev/null; then
+      return 0
+    fi
+    wait "$ATTENTION_PID" 2>/dev/null || true
+    ATTENTION_PID=
+  fi
+  [ "$1" != sync ] || touch "$STATE/.attention-sync"
+  FM_HOME=$FM_HOME FM_STATE_OVERRIDE=$STATE FM_CONFIG_OVERRIDE=$CONFIG \
+    "$SCRIPT_DIR/fm-attention.sh" "$1" </dev/null >/dev/null 2>&1 &
+  ATTENTION_PID=$!
+}
+
 [ -e "$STATE/.last-heartbeat" ] || touch "$STATE/.last-heartbeat"
 
 # A merged poll may have queued its terminal wake and then lost the process
@@ -4495,6 +4514,11 @@ while :; do
   # Opt-in lane capacity facts: off costs one file test.
   if [ -e "$CONFIG/lane-capacity" ] && [ "$(age_of "$STATE/lane-capacity.json")" -ge 30 ]; then
     lane_capacity_publish_detached
+  fi
+  # Opt-in attention page: off costs one file test.
+  if [ -e "$CONFIG/attention-ledger" ] \
+    && [ "$(age_of "$STATE/.attention-sync")" -ge "${FM_ATTENTION_SYNC_SECONDS:-60}" ]; then
+    attention_detached sync
   fi
 
   # Bearings publishes reconcile asks as local one-shot request files and
@@ -5258,6 +5282,8 @@ EOF
   hb=$(( HEARTBEAT * (1 << streak) ))
   [ "$hb" -gt "$HEARTBEAT_MAX" ] && hb=$HEARTBEAT_MAX
   if [ "$(age_of "$STATE/.last-heartbeat")" -ge "$hb" ]; then
+    # Opt-in attention page: restart its server if it died. Off costs one file test.
+    [ ! -e "$CONFIG/attention-ledger" ] || attention_detached serve
     if [ "$hygiene_enabled" = 1 ] && [ -e "$hygiene_running" ]; then
       hygiene_owner=$(cat "$hygiene_running" 2>/dev/null || true)
       IFS=$'\t' read -r hygiene_pid hygiene_started <<< "$hygiene_owner"

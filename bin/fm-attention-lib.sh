@@ -1,0 +1,177 @@
+#!/usr/bin/env bash
+# fm-attention-lib.sh - shared helpers for the opt-in attention page.
+#
+# Sourced, never executed. bin/fm-attention.sh (the publisher, sync, and web
+# server keeper) and bin/fm-procevent-attention.sh (the answer listener) both
+# need the same reading of the flag file, the same home identity, the same CLI
+# name, and the same item keys, so those live here once.
+# docs/attention-ledger.md owns the contract these helpers implement.
+#
+#   fm_attention_conf <config-dir> <key>
+#       Prints the last `<key>=<value>` setting in config/attention-ledger,
+#       trimmed, or nothing. The flag file's presence turns the page on; its
+#       optional lines tune it. Blank lines and `#` comments are ignored.
+#
+#   fm_attention_home_id <home> <config-dir>
+#       Prints this home's id: the flag file's `home-id=` when set, else the
+#       second mate identity in <home>/.fm-secondmate-home, else `main`.
+#
+#   fm_attention_label <home> <config-dir>
+#       Prints the display label: the flag file's `label=`, else the home id.
+#
+#   fm_attention_cli <config-dir>
+#       Prints the page's AXI command: the flag file's `cli=` when set and on
+#       PATH, else the first of `firstmate-quarterdeck` and `attention-axi` on
+#       PATH. Returns 1 when none is installed.
+#
+#   fm_attention_key <home-id> <task-id> <occurrence>
+#       Prints `fm:<home-id>:<task-id>:<occurrence>`.
+#
+#   fm_attention_parse_key <key>
+#       Splits a key into FM_ATTENTION_KEY_HOME, FM_ATTENTION_KEY_TASK, and
+#       FM_ATTENTION_KEY_OCCURRENCE; returns 1 for anything else.
+#
+#   fm_attention_source_id <home-id>
+#       Prints the answer listener's process-event source id, `attention-<home-id>`.
+#
+#   fm_attention_items_dir <state>, fm_attention_rec_path <state> <task> <occurrence>
+#       The per-key item records under state/attention/items/, one
+#       `<task>.<occurrence>.rec` file of `field=value` lines per published key.
+#
+#   fm_attention_rec_get <rec-file> <field>, fm_attention_rec_set <rec-file> <field> <value>
+#       Read the last value of a field, or atomically replace it (one line).
+#
+#   fm_attention_lock <state>, fm_attention_unlock <state>
+#       The home-local lock every record update takes. Hold it only around
+#       record and page updates, never across a bin/fm-captain-hold.sh call,
+#       because that script calls back into the page while it holds a task's
+#       control lock. The caller must have sourced bin/fm-wake-lib.sh.
+
+# shellcheck disable=SC2034  # Read by the scripts that source this library.
+FM_ATTENTION_KEY_HOME=
+# shellcheck disable=SC2034
+FM_ATTENTION_KEY_TASK=
+# shellcheck disable=SC2034
+FM_ATTENTION_KEY_OCCURRENCE=
+
+fm_attention_slug_valid() {  # <value>
+  case "${1-}" in
+    ''|.*|*[!A-Za-z0-9._-]*) return 1 ;;
+  esac
+  [ "${#1}" -le 128 ]
+}
+
+fm_attention_conf() {  # <config-dir> <key>
+  local file="$1/attention-ledger"
+  [ -f "$file" ] || return 0
+  awk -v key="$2" '
+    /^[[:space:]]*(#|$)/ { next }
+    {
+      line = $0
+      sub(/^[[:space:]]+/, "", line)
+      split(line, parts, "=")
+      name = parts[1]
+      sub(/[[:space:]]+$/, "", name)
+      if (name != key) next
+      value = substr(line, index(line, "=") + 1)
+      sub(/^[[:space:]]+/, "", value)
+      sub(/[[:space:]]+$/, "", value)
+      found = value
+    }
+    END { if (found != "") print found }
+  ' "$file"
+}
+
+fm_attention_home_id() {  # <home> <config-dir>
+  local id marker="$1/.fm-secondmate-home"
+  id=$(fm_attention_conf "$2" home-id)
+  if [ -z "$id" ] && [ -f "$marker" ] && [ ! -L "$marker" ]; then
+    id=$(head -1 "$marker" 2>/dev/null || true)
+  fi
+  [ -n "$id" ] || id=main
+  fm_attention_slug_valid "$id" || return 1
+  [ "${#id}" -le 54 ] || return 1
+  printf '%s\n' "$id"
+}
+
+fm_attention_label() {  # <home> <config-dir>
+  local label
+  label=$(fm_attention_conf "$2" label)
+  [ -n "$label" ] || label=$(fm_attention_home_id "$1" "$2") || return 1
+  printf '%s\n' "$label"
+}
+
+fm_attention_cli() {  # <config-dir>
+  local configured name
+  configured=$(fm_attention_conf "$1" cli)
+  for name in $configured firstmate-quarterdeck attention-axi; do
+    case "$name" in */*|-*) continue ;; esac
+    if command -v "$name" >/dev/null 2>&1; then
+      printf '%s\n' "$name"
+      return 0
+    fi
+  done
+  return 1
+}
+
+fm_attention_key() {  # <home-id> <task-id> <occurrence>
+  printf 'fm:%s:%s:%s\n' "$1" "$2" "$3"
+}
+
+fm_attention_parse_key() {  # <key>
+  local key=${1-} rest home task occurrence
+  FM_ATTENTION_KEY_HOME=
+  FM_ATTENTION_KEY_TASK=
+  FM_ATTENTION_KEY_OCCURRENCE=
+  case "$key" in fm:*:*:*) ;; *) return 1 ;; esac
+  rest=${key#fm:}
+  home=${rest%%:*}
+  rest=${rest#*:}
+  task=${rest%%:*}
+  occurrence=${rest#*:}
+  fm_attention_slug_valid "$home" || return 1
+  fm_attention_slug_valid "$task" || return 1
+  case "$occurrence" in ''|*[!0-9]*|0*) return 1 ;; esac
+  # shellcheck disable=SC2034  # Read by the scripts that source this library.
+  FM_ATTENTION_KEY_HOME=$home
+  # shellcheck disable=SC2034
+  FM_ATTENTION_KEY_TASK=$task
+  # shellcheck disable=SC2034
+  FM_ATTENTION_KEY_OCCURRENCE=$occurrence
+}
+
+fm_attention_source_id() {  # <home-id>
+  printf 'attention-%s\n' "$1"
+}
+
+fm_attention_items_dir() { printf '%s/attention/items\n' "$1"; }
+
+fm_attention_rec_path() {  # <state> <task-id> <occurrence>
+  printf '%s/%s.%s.rec\n' "$(fm_attention_items_dir "$1")" "$2" "$3"
+}
+
+fm_attention_rec_get() {  # <rec-file> <field>
+  [ -f "$1" ] || return 0
+  sed -n "s/^$2=//p" "$1" | tail -1
+}
+
+fm_attention_rec_set() {  # <rec-file> <field> <value>
+  local file=$1 field=$2 value tmp
+  value=$(printf '%s' "$3" | tr '\n\r\t' '   ')
+  tmp=$(umask 077; mktemp "$file.XXXXXX") || return 1
+  if { [ ! -f "$file" ] || grep -v "^$field=" "$file"; printf '%s=%s\n' "$field" "$value"; } > "$tmp" \
+    && mv -f -- "$tmp" "$file"; then
+    return 0
+  fi
+  rm -f -- "$tmp"
+  return 1
+}
+
+fm_attention_lock() {  # <state>
+  (umask 077; mkdir -p "$(fm_attention_items_dir "$1")") || return 1
+  fm_lock_acquire_wait_max "$1/attention/.lock" "${FM_ATTENTION_LOCK_SECONDS:-30}"
+}
+
+fm_attention_unlock() {  # <state>
+  fm_lock_release "$1/attention/.lock" 2>/dev/null || true
+}

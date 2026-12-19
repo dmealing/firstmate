@@ -21,8 +21,10 @@
 #
 # Usage:
 #   fm-captain-hold.sh hold <task-id> --reason <reason> \
-#     [--title <title>] [--repo <repo>] [--origin <origin-id>] [--until YYYY-MM-DD]
+#     [--title <title>] [--repo <repo>] [--origin <origin-id>] [--until YYYY-MM-DD] \
+#     [--needs decision|action] [--option <text>]... [--new-question]
 #   fm-captain-hold.sh answer <task-id> --decision-file <path> [--release]
+#   fm-captain-hold.sh park <task-id> --decision-file <path>
 #   fm-captain-hold.sh pr-policy <task-id> <PR-url> <merged|closed|terminal> <close|release>
 #   fm-captain-hold.sh settle-pr <task-id> <PR-url>
 #   fm-captain-hold.sh answers [<legacy-origin> | --any-origin] --source <provenance>   (keyed answers on stdin)
@@ -58,6 +60,33 @@
 # `--until` records the captain's own deferral date through `tasks-axi hold
 # --until`, so a "revisit later" answer is stored as a date instead of a live
 # card.
+# `--needs` records what the call asks of the captain on a `Captain hold needs:`
+# body line: `decision` (the default when absent) for a choice, `action` for a
+# step only the captain can take. Each repeatable `--option` adds one
+# one-click choice to a `Captain hold options:` body line holding a JSON array
+# of strings (at most 10, each one line of at most 200 bytes). An option written
+# `<choice> => <consequence>` records only <choice> as the clickable answer and
+# keeps <consequence> in a parallel `Captain hold consequences:` JSON array (an
+# empty string where an option has none), which the attention page shows as
+# context. These lines sit in
+# the hold's leading header, before any resolution record, which is the only
+# place bin/fm-fleet-snapshot.sh reads them; no prose is matched to guess them.
+# Repeating an active hold without either flag keeps the recorded values, and
+# passing one replaces only that value; a new hold lifecycle starts without them.
+# With config/attention-ledger present, holding a task that is not actively held
+# for the captain but already records a captain resolution is refused, printing
+# the newest recorded answer, unless `--new-question` says this is a genuinely
+# new question; this keeps a sweep from re-marking an answered call. The same
+# flag publishes the hold to the attention page after it is recorded
+# (docs/attention-ledger.md owns that contract).
+#
+# `park` is the "not sure I ever want this" answer. It records the captain's
+# words in a resolution block with mode `parked`, through the same writer as
+# `answer`, then replaces the captain hold with `tasks-axi hold --kind parked`
+# whose reason is `captain <date>: not sure I ever want this`. The task stays in
+# the backlog, is not dispatched, and is no longer a captain call. It is not
+# attended-only, because a parked task stays held and no work resumes. An exact
+# retry on a task already parked with the same words is an idempotent no-op.
 #
 # `answer` records the captain's exact words and resolves the call in the same
 # act. It requires a non-empty captain decision file of at most 8192 bytes.
@@ -243,7 +272,7 @@
 #
 # Resolution records: the block written into the body names this script, the
 # decision digest, and a `Resolution mode:` of answered, released, repaired,
-# reconciled, forge-closed, or forge-released.
+# parked, reconciled, forge-closed, or forge-released.
 # Records written by the retired fm-decision-hold.sh (routed,
 # declined, answered, repaired) are recognized everywhere a record is read, so
 # nothing already closed needs rewriting.
@@ -265,6 +294,15 @@
 # The hold or answer is already durable in the backlog, so a channel that
 # cannot be written is reported as `actionable:` on stderr rather than undoing
 # the record; bin/fm-inactive-reconcile.sh's diagnostics name a broken binding.
+#
+# Attention page: with config/attention-ledger present, every resolution that
+# publishes a `resolved` parent line (answer, answers, park, PR settlement, and
+# both reconcile outcomes that close) also settles the call's attention-page
+# item, `reconcile note` refreshes it, and `hold` publishes it, all through
+# bin/fm-attention.sh. Like the parent channel, that page is a view of a record
+# already durable here, so a page that cannot be updated is reported as
+# `actionable:` on stderr and never undoes the backlog change. With the flag
+# absent each hook is one file test.
 set -eu
 
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
@@ -309,6 +347,17 @@ publish_parent_hold() {  # <task-id> <occurrence> <verb> <note> [until-date]
     0|1) PARENT_HOLD_PUBLISHED=1 ;;
     *) printf 'actionable: task %s is held for the captain in this home but that did not reach the parent channel (rc=%s)\n' "$id" "$rc" >&2 ;;
   esac
+  [ "$verb" != resolved ] || attention_page settle "$id" "$occurrence"
+}
+
+# The opt-in attention page (docs/attention-ledger.md) is a view rebuilt from
+# this backlog, so a failure to update it is reported and never fatal.
+attention_page() {  # <subcommand> <args...>
+  [ -e "$CONFIG/attention-ledger" ] || return 0
+  FM_HOME="$FM_HOME" FM_STATE_OVERRIDE="$STATE" FM_DATA_OVERRIDE="$DATA" \
+    FM_CONFIG_OVERRIDE="$CONFIG" "$SCRIPT_DIR/fm-attention.sh" "$@" </dev/null >/dev/null \
+    || printf 'actionable: the attention page was not updated for %s %s; the next supervision sync retries it\n' \
+      "$1" "${2:-}" >&2
 }
 
 CAPTAIN_META_LOCK=
@@ -1169,6 +1218,8 @@ verify_entry_durable() {  # <origin-or-empty> <entry>; prints "<id> <how> <origi
 command_hold() {
   local id=${1:-} title='' reason='' repo='' origin='' until='' show state existing_title body='' hold_kind hold_set occurrence
   local existing_hold_kind='' existing_held='' preserve_hold_set=0 stored_reason original_body='' hold_status=0
+  local needs='' new_question=0 options_given=0 options_json='' consequences_json='' option recorded
+  local -a options=()
   [ "$#" -ge 1 ] || { usage >&2; exit 2; }
   shift
   while [ "$#" -gt 0 ]; do
@@ -1178,12 +1229,35 @@ command_hold() {
       --repo) shift; repo=${1:-} ;;
       --origin) shift; origin=${1:-} ;;
       --until) shift; until=${1:-} ;;
+      --needs) shift; needs=${1:-} ;;
+      --option) shift; options+=("${1:-}"); options_given=1 ;;
+      --new-question) new_question=1 ;;
       *) usage >&2; exit 2 ;;
     esac
     shift
   done
   validate_slug task-id "$id"
   [ -n "$reason" ] || fail "reason must not be empty"
+  case "$needs" in
+    ''|decision|action) : ;;
+    *) fail "--needs must be decision or action: $needs" ;;
+  esac
+  if [ "$options_given" = 1 ]; then
+    [ "${#options[@]}" -le 10 ] || fail "at most 10 --option values are allowed"
+    for option in "${options[@]}"; do
+      validate_one_line option "$option"
+      ! is_blank "$option" || fail "an --option must not be blank"
+      [ "$(printf '%s' "$option" | LC_ALL=C wc -c | tr -d ' ')" -le 200 ] \
+        || fail "an --option must be at most 200 bytes: $option"
+    done
+    options_json=$(jq -cn '$ARGS.positional | map(split(" => ") | .[0] | gsub("^\\s+|\\s+$"; ""))' \
+      --args "${options[@]}") || fail "could not encode the hold options"
+    consequences_json=$(jq -cn '$ARGS.positional
+        | map(if test(" => ") then (split(" => ") | .[1:] | join(" => ") | gsub("^\\s+|\\s+$"; "")) else "" end)
+        | if all(. == "") then empty else . end' --args "${options[@]}") \
+      || fail "could not encode the hold option consequences"
+    jq -e 'all(. != "")' <<<"$options_json" >/dev/null || fail "an --option must name a choice before =>"
+  fi
   # bin/fm-hold-reason-lib.sh owns the storage constraint and reversible encoding.
   stored_reason=$(fm_hold_reason_encode "$reason") || fail "could not encode the hold reason"
   if [ -n "$origin" ]; then
@@ -1211,6 +1285,11 @@ command_hold() {
     existing_held=$(show_field_value "$show" held)
     if [ "$existing_hold_kind" = captain ] && [ "$existing_held" = yes ]; then
       preserve_hold_set=1
+    fi
+    if [ "$preserve_hold_set" = 0 ] && [ "$new_question" = 0 ] && [ -e "$CONFIG/attention-ledger" ] \
+      && body_has_resolution_record "$(show_field "$show" body)"; then
+      recorded=$(newest_recorded_answer "$(show_field "$show" body)")
+      fail "task $id already records a captain resolution (mode $(recorded_resolution_mode "$(show_field "$show" body)" || printf unknown)): ${recorded:-no answer text}; pass --new-question to ask a genuinely new question"
     fi
     if [ -n "$title" ]; then
       existing_title=$(show_field_value "$show" title)
@@ -1278,7 +1357,76 @@ command_hold() {
   if [ -n "$origin" ]; then
     write_hold_origin "$id" "$(show_field "$show" body)" "$origin" || exit $?
   fi
+  task_show_or_fail "$id" "task $id disappeared while recording what it needs"
+  write_hold_shape "$id" "$(show_field "$show" body)" "$needs" "$options_given" "$options_json" \
+    "$consequences_json" "$preserve_hold_set" || exit $?
+  attention_page publish "$id"
   printf '%s\n' "$id"
+}
+
+# The newest recorded answer, for a refusal that must show what was decided:
+# the `Selected answer:` line when present, else the first line of the newest
+# record's decision or evidence text.
+newest_recorded_answer() {  # <shown-body>
+  local body
+  body=$(decode_shown_value "$1") || return 0
+  printf '%s\n' "$body" | awk '
+    /^Resolution recorded by fm-(captain|decision)-hold\.$/ { seen++; if (seen > 1) exit }
+    seen == 1 && /^Selected answer: / { sub(/^Selected answer: /, ""); print; exit }
+    seen == 1 && grab { print; exit }
+    seen == 1 && /^(Captain decision|Reconciliation evidence):$/ { grab = 1 }
+  ' | cut -c1-300
+}
+
+# What the hold asks of the captain lives above the body's first resolution
+# record, beside the stamp and any origin, so a resolution record's quoted words
+# and an earlier lifecycle's values further down are never read or rewritten.
+# With <keep> 1 a value not passed keeps what the current hold records; with 0
+# (a new hold lifecycle) every value not passed is dropped.
+write_hold_shape() {  # <task-id> <shown-body> <needs-or-empty> <options-given-0-or-1> <options-json> <consequences-json> <keep-0-or-1>
+  local id=$1 body=$2 needs=$3 options_given=$4 options_json=$5 consequences_json=$6 keep=$7 current rest header middle
+  local old_needs old_options old_consequences new_body tmp record_re='^Resolution recorded by fm-(captain|decision)-hold[.]$'
+  body=$(decode_shown_value "$body") \
+    || fail "could not decode the existing body for $id"
+  [ -n "$(body_hold_set_timestamp "$body")" ] \
+    || fail "task $id lost its hold-set stamp before recording what it needs"
+  current=$(printf '%s\n' "$body" | awk -v re="$record_re" '$0 ~ re { exit } { print }')
+  rest=$(printf '%s\n' "$body" | awk -v re="$record_re" '$0 ~ re { found = 1 } found { print }')
+  old_needs=$(printf '%s\n' "$current" | sed -n 's/^Captain hold needs: //p' | head -1)
+  old_options=$(printf '%s\n' "$current" | sed -n 's/^Captain hold options: //p' | head -1)
+  old_consequences=$(printf '%s\n' "$current" | sed -n 's/^Captain hold consequences: //p' | head -1)
+  if [ "$keep" = 1 ]; then
+    [ -n "$needs" ] || needs=$old_needs
+    if [ "$options_given" = 0 ]; then
+      options_json=$old_options
+      consequences_json=$old_consequences
+    fi
+  fi
+  [ "$needs" != "$old_needs" ] || [ "$options_json" != "$old_options" ] \
+    || [ "$consequences_json" != "$old_consequences" ] || return 0
+  current=$(printf '%s\n' "$current" | awk '!/^Captain hold (needs|options|consequences): /')
+  header=$(printf '%s\n' "$current" | awk '!NF { exit } { print }')
+  middle=$(printf '%s\n' "$current" | awk 'started { print; next } !NF { started = 1 }' \
+    | awk 'NF || begun { begun = 1; print }')
+  new_body=$header
+  [ -z "$needs" ] || new_body=$(printf '%s\nCaptain hold needs: %s' "$new_body" "$needs")
+  [ -z "$options_json" ] || new_body=$(printf '%s\nCaptain hold options: %s' "$new_body" "$options_json")
+  [ -z "$consequences_json" ] \
+    || new_body=$(printf '%s\nCaptain hold consequences: %s' "$new_body" "$consequences_json")
+  [ -z "$middle" ] || new_body=$(printf '%s\n\n%s' "$new_body" "$middle")
+  [ -z "$rest" ] || new_body=$(printf '%s\n\n%s' "$new_body" "$rest")
+  tmp=$(umask 077; mktemp "${TMPDIR:-/tmp}/fm-captain-hold-shape.XXXXXX") \
+    || fail "cannot stage what the hold needs"
+  if ! printf '%s\n' "$new_body" > "$tmp"; then
+    rm -f -- "$tmp"
+    fail "cannot stage what the hold needs for $id"
+  fi
+  if ! tasks_axi update "$id" --body-file "$tmp" >/dev/null; then
+    rm -f -- "$tmp"
+    printf 'fm-captain-hold: could not record what hold %s needs\n' "$id" >&2
+    return 1
+  fi
+  rm -f -- "$tmp"
 }
 
 # Record a resolution block beneath any leading active hold-set stamp,
@@ -1507,6 +1655,62 @@ command_answer() {
     return 0
   fi
   fail "task $id is not held for the captain; hold it first or name the right task"
+}
+
+# "Not sure I ever want this": record the captain's words, then trade the
+# captain hold for a parked hold so the task stays in the backlog, is not
+# dispatched, and stops being a captain call.
+command_park() {
+  local id=${1:-} decision_file='' show state hold_kind body occurrence recorded_mode today stored_reason
+  [ "$#" -ge 1 ] || { usage >&2; exit 2; }
+  shift
+  while [ "$#" -gt 0 ]; do
+    case "$1" in
+      --decision-file) shift; decision_file=${1:-} ;;
+      *) usage >&2; exit 2 ;;
+    esac
+    shift
+  done
+  validate_slug task-id "$id"
+  load_decision "$decision_file"
+  acquire_task_control_lock "$id"
+  require_tasks_axi
+  task_show_or_fail "$id" "captain-held task $id is absent from this home's configured backlog (data directory $DATA)"
+  state=$(show_field "$show" state)
+  hold_kind=$(show_field_value "$show" hold_kind)
+  body=$(show_field "$show" body)
+  [ "$state" != "done" ] || fail "task $id is already closed; there is nothing to park"
+  occurrence=$(( $(resolution_record_count "$body") + 1 ))
+  if body_has_resolution_record "$body" \
+    && [ "$(recorded_decision_digest "$body" || true)" = "$DECISION_DIGEST" ]; then
+    recorded_mode=$(recorded_resolution_mode "$body" || true)
+    [ "$recorded_mode" = parked ] \
+      || fail "task $id records this answer with mode ${recorded_mode:-unknown}; it is not a park replay"
+    occurrence=$((occurrence - 1))
+    if [ "$hold_kind" = parked ]; then
+      publish_parent_resolution_then_retire "$id" "$occurrence" parked
+      printf 'parked: %s\n' "$id"
+      return 0
+    fi
+  else
+    [ "$hold_kind" = captain ] \
+      || fail "task $id is not held for the captain; there is no captain call to park"
+    write_resolution_record "$id" parked "$body"
+  fi
+  today=${FM_CAPTAIN_HOLD_NOW:-$(date -u +%Y-%m-%dT%H:%M:%SZ)}
+  today=${today%%T*}
+  stored_reason=$(fm_hold_reason_encode "captain $today: not sure I ever want this") \
+    || fail "could not encode the parked hold reason"
+  tasks_axi hold "$id" --reason "$stored_reason" --kind parked >/dev/null \
+    || fail "could not park task $id; its captain answer is recorded and a retry finishes the park"
+  rm -f -- "$DATA/$id/hold-pr-policy.json"
+  remove_interrupted_answer_stamp "$id"
+  task_show_or_fail "$id" "task $id disappeared while parking it"
+  [ "$(show_field_value "$show" hold_kind)" = parked ] || fail "task $id did not retain its parked hold"
+  body_has_resolution_record "$(show_field "$show" body)" \
+    || fail "parked task $id did not retain its durable resolution record"
+  publish_parent_resolution_then_retire "$id" "$occurrence" parked
+  printf 'parked: %s\n' "$id"
 }
 
 # --- the one keyed-answer intake, and the source bindings that feed it --------
@@ -2151,6 +2355,7 @@ reconcile_note() {
   reconcile_request_retire "$id" \
     || fail "could not retire the applied reconcile request for $id"
   command_open "$id" || fail "recording the reconcile note released captain-held task $id"
+  attention_page note "$id"
   printf 'still-open: %s\n' "$id"
 }
 
@@ -2476,6 +2681,7 @@ command_open() {  # <task-id> [--identity] [--distinguish-absent]
 case "${1:-}" in
   hold) shift; command_hold "$@" ;;
   answer) shift; command_answer "$@" ;;
+  park) shift; command_park "$@" ;;
   answers) shift; command_answers "$@" ;;
   reconcile-requests) shift; command_reconcile_requests "$@" ;;
   bind) shift; command_bind "$@" ;;
