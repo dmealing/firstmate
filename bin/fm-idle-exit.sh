@@ -87,7 +87,7 @@
 # mail.check.sh, and x-watch.check.sh), with no pending child inbox, no pending
 # merge-land request, no busy or working/blocked/failed state, and nothing
 # running under a live child agent - its own wake queue is empty, its
-# running a turn, its steering inbox in this home holds no unhandled message,
+# supervision host is not running a turn, its steering inbox in this home holds no unhandled message,
 # no unresolved pending reply in this home names it, and its agent reads alive
 # and exactly idle with nothing running under it other than its own
 # identity-verified supervision watcher and helpers (verified from its home's
