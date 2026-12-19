@@ -1008,8 +1008,6 @@ test_behind_base_does_not_relaunch() {
   pass "a parked branch that merely fell behind its base stays parked"
 }
 
-# A relaunch that takes longer than the whole tick budget still completes: the
-# tick only starts it, and nothing bounded by the tick can kill it.
 test_triggers_read_applies_the_tick_rule() {
   local w out closed
   w=$(make_world triggers-read "$GH_URL"); gh_fixture "$w/gh.1.json"; park_world "$w"
@@ -1036,6 +1034,8 @@ test_triggers_read_applies_the_tick_rule() {
   pass "triggers: a read-only lane read applies the tick's relaunch and close rules"
 }
 
+# A relaunch that takes longer than the whole tick budget still completes: the
+# tick only starts it, and nothing bounded by the tick can kill it.
 test_slow_relaunch_is_never_cut_short_by_the_tick() {
   local w out
   w=$(make_world tick-slow-relaunch "$GH_URL"); gh_fixture "$w/gh.1.json"; park_world "$w"

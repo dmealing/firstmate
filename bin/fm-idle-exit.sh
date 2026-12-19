@@ -81,9 +81,12 @@
 # state/<cid>.idle-exit whose wait still holds, or a worker whose status record
 # declares captain-held, a non-job paused wait before its until time, or done
 # with no open decisions (an undated pause has nothing to wake on, and so has
-# any state/*.check.sh in the home other than a validated PR poll), with no pending child inbox, no pending merge-land
-# request, no busy or working/blocked/failed state, and nothing running under a
-# live child agent - its own wake queue is empty, its supervision host is not
+# any custom state/*.check.sh in the home other than a validated PR poll or
+# Firstmate's standing home observers: contributions.check.sh,
+# pr-health.check.sh, pr-follow.check.sh, startup-growth.check.sh,
+# mail.check.sh, and x-watch.check.sh), with no pending child inbox, no pending
+# merge-land request, no busy or working/blocked/failed state, and nothing
+# running under a live child agent - its own wake queue is empty, its
 # running a turn, its steering inbox in this home holds no unhandled message,
 # no unresolved pending reply in this home names it, and its agent reads alive
 # and exactly idle with nothing running under it other than its own
@@ -133,7 +136,8 @@
 # longer the recorded line (resolved, answered, released, or any later event);
 # and a recorded secondmate when its inbox holds an unhandled message, it is
 # exempted by secondmate_exempt, its own wake queue has a row, its home gains a
-# check script other than a validated PR poll, a child status file changed
+# custom check script (other than a validated PR poll or Firstmate's standing
+# home observers), a child status file changed
 # since it stopped, any child lane in its home is active or has a cleared wait
 # (pause elapsed, inbox arrived, busy/working, or a new active child), or -
 # when its home has no healthy watcher of its own - a parked child's validated
@@ -978,16 +982,30 @@ sm_child_parked() {  # <home> <cid>
   return 0
 }
 
-# Succeeds (printing the reason) when <home> has a check script other than a
-# validated PR poll: nothing runs it while the mate sleeps.
+# Firstmate's own standing home observer shims that a sleeping secondmate may
+# pause until it wakes. Any other state/*.check.sh that is not a validated PR
+# poll is a custom per-task check and keeps the mate awake.
+sm_standing_observer_check() {  # <check-basename>
+  case "$1" in
+    contributions.check.sh|pr-health.check.sh|pr-follow.check.sh|startup-growth.check.sh|mail.check.sh|x-watch.check.sh)
+      return 0
+      ;;
+  esac
+  return 1
+}
+
+# Succeeds (printing the reason) when <home> has a custom check script other
+# than a validated PR poll or a standing home observer: nothing runs it while
+# the mate sleeps.
 sm_unwatched_check() {  # <home>
-  local home=$1 c cid
+  local home=$1 c base cid
   for c in "$home/state"/*.check.sh; do
     [ -e "$c" ] || [ -L "$c" ] || continue
-    cid=${c##*/}
-    cid=${cid%.check.sh}
+    base=${c##*/}
+    sm_standing_observer_check "$base" && continue
+    cid=${base%.check.sh}
     fm_pr_poll_snapshot_capture "$home/state" "$cid" "$SCRIPT_DIR/fm-pr-poll.sh" >/dev/null 2>&1 && continue
-    printf 'check %s.check.sh would not run while it sleeps\n' "$cid"
+    printf 'check %s would not run while it sleeps\n' "$base"
     return 0
   done
   return 1

@@ -101,7 +101,7 @@ SH
   cat > "$fakebin/fm-park.sh" <<SH
 #!/usr/bin/env bash
 printf '%s\n' "\$*" >> "$world/park.log"
-[ ! -e "$world/park.slow" ] || sleep 2
+[ ! -e "$world/park.slow" ] || sleep 3
 cat "$world/park-triggers.\$2" 2>/dev/null || true
 SH
   chmod +x "$fakebin"/*
@@ -1224,12 +1224,79 @@ test_sleeping_lane_reads_are_budgeted_and_resume() {
   done
   stop_secondmate "$w"
   : > "$w/park.slow"
-  FM_IDLE_EXIT_TICK_SECS=1 run_idle "$w" tick
+  FM_IDLE_EXIT_TICK_SECS=2 run_idle "$w" tick
   assert_equals "triggers c1" "$(cat "$w/park.log")" "a spent budget must defer the remaining lanes"
   : > "$w/park.log"
-  FM_IDLE_EXIT_TICK_SECS=1 run_idle "$w" tick
+  FM_IDLE_EXIT_TICK_SECS=2 run_idle "$w" tick
   assert_equals "triggers c2" "$(cat "$w/park.log")" "the next tick must start at the deferred lane"
   pass "secondmate: per-lane reads share a tick budget and resume where it ran out"
+}
+
+test_secondmate_real_fm_pr_check_and_standing_observers_sleep() {
+  local w now home wt head1 pr_url obs
+  w=$(make_world sm-real-pr-check)
+  add_secondmate "$w"
+  home="$w/sm1home"
+  now=$(date +%s)
+  pr_url="https://github.com/example/repo/pull/88"
+  wt=$(add_sm_child_git_lane "$w" "$home" c1 fm/c1)
+  head1=$(git -C "$wt" rev-parse HEAD)
+  fm_write_meta "$home/state/c1.meta" \
+    "window=fm:fm-c1" "endpoint_task_id=c1" "worktree=$wt" \
+    "project=$w/project" "kind=ship" "mode=no-mistakes" "harness=claude" \
+    "branch=fm/c1"
+  printf 'done [at=%s]: PR %s checks green\n' $(( now - 600 )) "$pr_url" > "$home/state/c1.status"
+  set_idle "$home" c1
+  printf 'claude\n' > "$w/pane.c1"
+  start_agent "$w" c1 'read -r x'
+  printf 'state: done · source: status-log · PR %s checks green\n' "$pr_url" > "$w/crew-state.c1"
+
+  # Fake gh for real bin/fm-pr-check.sh (non-draft, same-owner, matching head).
+  cat > "$w/fakebin/gh" <<SH
+#!/usr/bin/env bash
+case "\$*" in
+  *"--json isDraft"*) printf '{"isDraft":false}\n' ;;
+  *"--json headRefOid"*) printf '%s\n' "$head1" ;;
+  *"api user"*) printf 'example\n' ;;
+  *) exit 0 ;;
+esac
+SH
+  chmod +x "$w/fakebin/gh"
+
+  # Arm through the real bin/fm-pr-check.sh path, which also arms state/contributions.check.sh.
+  mkdir -p "$home/data"
+  PATH="$w/fakebin:$BASE_PATH" FM_HOME="$home" FM_STATE_OVERRIDE="$home/state" \
+    FM_CONFIG_OVERRIDE="$home/config" FM_DATA_OVERRIDE="$home/data" \
+    "$ROOT/bin/fm-pr-check.sh" c1 "$pr_url" >/dev/null 2>&1 \
+    || fail "real bin/fm-pr-check.sh must succeed"
+  assert_present "$home/state/c1.check.sh" "real fm-pr-check.sh must arm c1.check.sh"
+  assert_present "$home/state/contributions.check.sh" "real fm-pr-check.sh must arm contributions.check.sh"
+
+  # Also place every other standing home observer shim in the allowlist.
+  for obs in pr-health.check.sh pr-follow.check.sh startup-growth.check.sh mail.check.sh x-watch.check.sh; do
+    printf '#!/bin/sh\nexit 0\n' > "$home/state/$obs"
+  done
+
+  printf '%s\n' $(( now - 4560 )) > "$w/state/.idle-exit-since-sm1"
+  run_idle "$w" tick
+  assert_present "$w/state/sm1.idle-exit" "a mate armed through real fm-pr-check.sh with standing observers must sleep"
+  assert_contains "$(control_log "$w")" "sm1 exit" "the mate exit must run"
+
+  # Quiet tick keeps the mate asleep even with standing observers present.
+  : > "$w/control.log"
+  run_idle "$w" tick
+  assert_not_contains "$(control_log "$w")" relaunch "standing observers must not spuriously wake a sleeping mate"
+
+  # Adding a truly custom per-task check still wakes a sleeping mate and blocks sleep.
+  printf '#!/bin/sh\nexit 0\n' > "$home/state/custom-wait.check.sh"
+  run_idle "$w" tick
+  assert_contains "$(control_log "$w")" "sm1 relaunch" "a truly custom check must wake a sleeping mate"
+  assert_absent "$w/state/sm1.idle-exit" "the wake removes the stop record"
+  printf '%s\n' $(( now - 4560 )) > "$w/state/.idle-exit-since-sm1"
+  rm -f "$w/state/.idle-exit-woke-sm1"
+  run_idle "$w" tick
+  assert_absent "$w/state/sm1.idle-exit" "a truly custom check must keep the mate awake"
+  pass "secondmate: real fm-pr-check.sh and standing home observers allow sleep while truly custom checks still keep it awake"
 }
 
 test_decision_wait_threshold_both_sides
@@ -1266,3 +1333,4 @@ test_secondmate_routed_work_via_fm_send_wakes_without_liveness_deadlock
 test_secondmate_parked_child_wait_clearing_wakes_sleeping_mate
 test_secondmate_stays_awake_for_waits_it_could_not_observe
 test_sleeping_lane_reads_are_budgeted_and_resume
+test_secondmate_real_fm_pr_check_and_standing_observers_sleep
