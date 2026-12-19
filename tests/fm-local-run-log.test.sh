@@ -10,6 +10,7 @@ set -u
 
 # shellcheck source=tests/fixtures.sh
 . "$(dirname "${BASH_SOURCE[0]}")/fixtures.sh"
+fm_git_identity fmtest fmtest@example.invalid
 
 PARK="$ROOT/bin/fm-park.sh"
 TEARDOWN="$ROOT/bin/fm-teardown.sh"
@@ -386,7 +387,7 @@ make_teardown_world() {  # <name> <task-id> <kind> <mode> <harness> <model> [ext
   now=$(date +%s)
   mkdir -p "$home/state" "$home/data/$id" "$home/config" "$fakebin"
   printf 'manual\n' > "$home/config/backlog-backend"
-  git init -q --bare "$bare"
+  git init -q --bare -b main "$bare"
   git init -q -b main "$proj"
   git -C "$proj" remote add origin "$bare"
   git -C "$proj" commit -q --allow-empty -m base
