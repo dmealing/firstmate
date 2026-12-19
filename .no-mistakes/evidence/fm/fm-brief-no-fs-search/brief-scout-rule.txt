@@ -1,0 +1,5 @@
+72-8. Never start a shell command with `cd`, and never run a search whose path depends on the current directory.
+73-   Use absolute paths, `git -C <abs>`, or a `( cd <abs> && ... )` subshell.
+74:   Do not search the filesystem outside your own worktree (no `find /` or `grep -r /`) unless your task instructions or a firstmate steer explicitly ask for a wider search; then bound it to the named paths.
+75-   Pass this rule to every sub-agent you launch.
+76-9. When you delegate to a helper subagent, give it one bounded deliverable and a budget of about 150 tool calls; make any loop over a harness a script that writes a results file, and have the helper return a one-page summary.
