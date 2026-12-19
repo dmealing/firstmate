@@ -10,7 +10,7 @@
 #   fm-attention.sh listen
 #   fm-attention.sh start
 #   fm-attention.sh siblings <origin-task-id>
-#   fm-attention.sh result <task-id> <occurrence> <line>
+#   fm-attention.sh result <key> <line>
 #   fm-attention.sh url
 #
 # Opt-in per home: every command except `url` exits 0 doing nothing unless
@@ -27,19 +27,22 @@
 # or writes the page's own files and never calls its HTTP API.
 #
 # publish  Upsert the item for one task's current captain call, keyed
-#          fm:<home-id>:<task-id>:<occurrence>. A task that is not an open
+#          fm:<home-id>:<task-id>:<occurrence>:<stamp>. A task that is not an open
 #          captain call publishes nothing. bin/fm-captain-hold.sh calls this
 #          after `hold`.
 # settle   Retire every item this home published for <task-id> up to and
 #          including <occurrence>: an answered item not yet acknowledged is
 #          acknowledged first, then the item is resolved. bin/fm-captain-hold.sh
 #          calls this whenever it publishes a `resolved` parent line.
-# note     Refresh one task's item, so a reconcile note shows on the page.
-# sync     The completeness guarantee, run by the supervision cycle: publish
-#          every open captain call whose item changed, resolve every item whose
-#          task is no longer an open captain call (an undecidable check leaves
-#          it alone), and, with `auto-recheck-days=N`, file one re-check request
-#          per aged call at most every N days.
+# note     Refresh one task's item after a reconcile note, replacing its result
+#          line with `still open (checked <date>): <note>`.
+# sync     The completeness guarantee, run by the supervision cycle: make sure
+#          the answer listener is registered, publish every open captain call
+#          whose item changed or is missing from the page, resolve every item of
+#          an earlier hold or of a task that is no longer an open captain call
+#          (an undecidable check leaves it alone), and, with
+#          `auto-recheck-days=N`, file one re-check request per aged call at
+#          most every N days.
 # serve    Make sure exactly one machine-wide page server is up: adopt an
 #          active user service, start an installed one, reuse a healthy
 #          listener on the port, otherwise start the web command detached under
@@ -47,13 +50,13 @@
 # listen   Bind and register this home's answer listener
 #          (bin/fm-procevent-attention.sh) when it is not registered yet; the
 #          supervision cycle starts it.
-# start    Session start: serve, listen, then sync. Each step is best-effort.
+# start    Session start: serve, then sync. Each step is best-effort.
 # siblings Raise one `check: hold-sibling <id>` notification for each open
 #          captain call whose recorded origin is <origin-task-id>, so a call
 #          left behind when its originating work is cleaned up is re-checked
 #          instead of lingering. bin/fm-teardown.sh calls this at cleanup.
 # result   Write one line saying what this home did with the captain's answer
-#          onto the item for <task-id> at <occurrence>, as the body's final
+#          onto the item at <key>, as the body's final
 #          `Result: <line>` line, replacing any earlier one. It writes the item
 #          directly, so it also works after the item was resolved, and keeps the
 #          line on the record of a still-open item so a later publish keeps it.
@@ -137,7 +140,7 @@ probe_capabilities() {
 lock_items() { fm_attention_lock "$STATE" || die "another attention update is still running"; }
 unlock_items() { fm_attention_unlock "$STATE"; }
 
-rec_path() { fm_attention_rec_path "$STATE" "$1" "$2"; }
+rec_path() { fm_attention_rec_path "$STATE" "$1"; }
 rec_get() { fm_attention_rec_get "$@"; }
 rec_set() { fm_attention_rec_set "$@"; }
 
@@ -155,29 +158,22 @@ captain_records() {
   jq -c '[.[] | select(.hold_kind == "captain" and .state != "done")]' <<<"$ALL_RECORDS"
 }
 
-# The current occurrence equals the count of resolution records already in the
-# body plus one, matching bin/fm-captain-hold.sh's parent-channel key.
-record_occurrence() {  # <record-json>
-  jq -r '([.body_lines[]? | select(test("^Resolution recorded by fm-(captain|decision)-hold\\.$"))] | length) + 1' <<<"$1"
-}
-
 # Build the item for one record as a JSON object, from structured fields only.
 # The body leads with the question, then a Context block under fixed headings
 # (docs/attention-ledger.md owns the layout); nothing is guessed from prose, and
 # a call with nothing more recorded says so.
 item_json() {  # <record-json> <result>
-  jq -c --arg result "$2" --arg home_label "$LABEL" --arg today "$(date -u +%Y-%m-%d)" \
+  jq -c --arg result "$2" --arg home_label "$LABEL" \
     --argjson all "$ALL_RECORDS" '
-    def first_line($re): [.body_lines[]? | select(test($re))][0];
     . as $r
     | ([.body_lines[]?] | to_entries
-        | map(select(.value | test("^Captain hold reconciled: "))) | last) as $note
+        | map(select((.value | test("^Captain hold reconciled: "))
+            and (.value | sub("^Captain hold reconciled: "; "")) >= ($r.hold_set // ""))) | last) as $note
     | ($r.hold_options // []) as $options
     | ($r.hold_option_consequences // []) as $consequences
     | ([$all[] | select((.blocked_by_ids // []) | index($r.id)) | select(.state != "done")
         | "- " + .id + (if .title then " (" + .title + ")" else "" end)]) as $blocks
     | ([$r.links[]? | select(test("^https?://"))] | unique) as $links
-    | (first_line("^Recommendation: ") // null) as $recommendation
     | ([
         (if $r.hold_note then "Task note: " + $r.hold_note else empty end),
         (if ($options | length) > 0 then
@@ -185,7 +181,7 @@ item_json() {  # <record-json> <result>
            ($options | to_entries[]
              | "- " + .value + (($consequences[.key] // "") as $c | if $c == "" then "" else ": " + $c end))
          else empty end),
-        (if $recommendation then $recommendation else empty end),
+        (if $r.hold_recommendation then $r.hold_recommendation else empty end),
         (if ($blocks | length) > 0 then "Blocks:", $blocks[] else empty end),
         (if $note then
            "Re-checked " + ($note.value | sub("^Captain hold reconciled: "; "") | sub("T.*$"; ""))
@@ -205,7 +201,6 @@ item_json() {  # <record-json> <result>
         mode: (if $r.kind == "captain" then "done" else "release" end),
         options: $options,
         links: $links,
-        snoozed: (if ($r.hold_until // "") > $today then $r.hold_until else "" end),
         body: ([
           ($r.hold_reason // ""),
           "",
@@ -219,15 +214,21 @@ item_json() {  # <record-json> <result>
       }' <<<"$1"
 }
 
+# The keys the page holds for this home, read once by sync so an item the page
+# lost is published again although its content did not change.
+PAGE_KEYS=
+PAGE_LISTED=0
+
 # Upsert one record's item when its content changed. Caller holds the lock.
 publish_record() {  # <record-json>
-  local record=$1 id occ key file item digest kind body title mode snoozed result
+  local record=$1 id generation key file item digest kind body title mode sent result
+  local today
   local -a args=()
   id=$(jq -r '.id' <<<"$record")
   fm_attention_slug_valid "$id" || return 0
-  occ=$(record_occurrence "$record")
-  key=$(fm_attention_key "$HOME_ID" "$id" "$occ")
-  file=$(rec_path "$id" "$occ")
+  generation=$(fm_attention_generation "$record")
+  key=$(fm_attention_key "$HOME_ID" "$id" "$generation")
+  file=$(rec_path "$key") || return 1
   result=$(rec_get "$file" result)
   item=$(item_json "$record" "$result") || return 1
   probe_capabilities
@@ -235,7 +236,6 @@ publish_record() {  # <record-json>
   body=$(jq -r '.body' <<<"$item")
   kind=$(jq -r '.kind' <<<"$item")
   mode=$(jq -r '.mode' <<<"$item")
-  snoozed=$(jq -r '.snoozed' <<<"$item")
   [ "$kind" != action ] || [ "$CAP_ACTION_KIND" = 1 ] || kind=question
   args=(add "$key" --session "$HOME_ID" --label "$LABEL" --kind "$kind" --title "$title" --body -)
   while IFS= read -r option; do
@@ -247,14 +247,27 @@ publish_record() {  # <record-json>
   if [ "$CAP_ACTIONS" = 1 ]; then
     for action in $STANDARD_ACTIONS; do args+=(--action "$action"); done
   fi
-  [ "$CAP_SNOOZE" = 0 ] || [ -z "$snoozed" ] || args+=(--snoozed-until "$snoozed")
+  # The command keeps a field an update omits, so a removed date is cleared by
+  # sending one that has passed.
+  sent=''
+  if [ "$CAP_SNOOZE" = 1 ]; then
+    sent=$(jq -r '.hold_until // ""' <<<"$record")
+    if [ -z "$sent" ]; then
+      sent=$(rec_get "$file" snoozed)
+      today=$(date -u +%Y-%m-%d)
+      [[ -z "$sent" || ! "$sent" > "$today" ]] || sent=$today
+    fi
+    [ -z "$sent" ] || args+=(--snoozed-until "$sent")
+  fi
   digest=$(printf '%s\n' "${args[@]}" "$body" | cksum | tr -d ' ')
-  if [ "$(rec_get "$file" digest)" = "$digest" ]; then
+  if [ "$(rec_get "$file" digest)" = "$digest" ] \
+    && { [ "$PAGE_LISTED" = 0 ] || grep -Fxq -- "$key" <<<"$PAGE_KEYS"; }; then
     return 0
   fi
   printf '%s\n' "$body" | axi "${args[@]}" >/dev/null 2>&1 || return 1
-  [ -f "$file" ] || { rec_set "$file" key "$key" && rec_set "$file" snoozed "$snoozed"; } || return 1
-  rec_set "$file" mode "$mode" && rec_set "$file" digest "$digest"
+  rec_set "$file" key "$key" && rec_set "$file" mode "$mode" \
+    && { [ "$CAP_SNOOZE" = 0 ] || rec_set "$file" snoozed "$sent"; } \
+    && rec_set "$file" digest "$digest"
 }
 
 # Retire one published key and forget it. Caller holds the lock.
@@ -281,8 +294,18 @@ retire_key() {  # <rec-file>
   rm -f -- "$file"
 }
 
-publish_task() {  # <task-id>
-  local id=$1 records record
+# The result line a reconcile note leaves behind: what the re-check found.
+note_result() {  # <record-json>
+  jq -r '[.body_lines[]?] as $lines
+    | ([range(0; $lines | length) | select($lines[.] | test("^Captain hold reconciled: "))] | last) as $i
+    | if $i == null then empty
+      else "still open (checked " + ($lines[$i] | sub("^Captain hold reconciled: "; "") | sub("T.*$"; "")) + "): "
+        + ($lines[$i + 2] // "")
+      end' <<<"$1"
+}
+
+publish_task() {  # <task-id> [note]
+  local id=$1 records record key file result
   fm_attention_slug_valid "$id" || die "invalid task id: $id"
   home_identity
   need_cli
@@ -291,12 +314,31 @@ publish_task() {  # <task-id>
   record=$(jq -c --arg id "$id" '[.[] | select(.id == $id)][0] // empty' <<<"$records")
   [ -n "$record" ] || return 0
   lock_items
+  if [ "${2:-}" = note ]; then
+    result=$(note_result "$record")
+    key=$(fm_attention_key "$HOME_ID" "$id" "$(fm_attention_generation "$record")")
+    file=$(rec_path "$key")
+    [ -z "$result" ] || rec_set "$file" result "$result" \
+      || { unlock_items; die "cannot record the re-check result for $id"; }
+  fi
   publish_record "$record" || { unlock_items; die "the attention page did not accept $id"; }
   unlock_items
 }
 
+# Split a record file name into REC_ID, REC_OCCURRENCE, and REC_STAMP. A task id
+# may itself contain dots, so the two numeric fields come off the end.
+rec_name() {  # <rec-file>
+  local name=${1##*/}
+  name=${name%.rec}
+  REC_STAMP=${name##*.}
+  name=${name%.*}
+  REC_OCCURRENCE=${name##*.}
+  REC_ID=${name%.*}
+  case "$REC_OCCURRENCE:$REC_STAMP" in *[!0-9:]*|:*|*:) return 1 ;; esac
+}
+
 cmd_settle() {
-  local id=${1:-} occ=${2:-} file rc=0 n
+  local id=${1:-} occ=${2:-} file rc=0
   [ "$#" -eq 2 ] || usage
   fm_attention_slug_valid "$id" || die "invalid task id: $id"
   case "$occ" in ''|*[!0-9]*) die "invalid occurrence: $occ" ;; esac
@@ -305,10 +347,7 @@ cmd_settle() {
   lock_items
   for file in "$ITEMS_DIR/$id".*.rec; do
     [ -e "$file" ] || continue
-    n=${file%.rec}
-    n=${n##*.}
-    case "$n" in ''|*[!0-9]*) continue ;; esac
-    [ "$n" -le "$occ" ] || continue
+    rec_name "$file" && [ "$REC_ID" = "$id" ] && [ "$REC_OCCURRENCE" -le "$occ" ] || continue
     retire_key "$file" || rc=1
   done
   unlock_items
@@ -316,13 +355,20 @@ cmd_settle() {
 }
 
 cmd_sync() {
-  local records record file id occ current_keys open_rc rc=0 days stamp now due
-  local -a recheck=()
+  local records record file id key current_keys open_rc rc=0 days stamp now due generation json entry line
+  local -a recheck=() pending=()
   home_identity
+  # Before anything that needs the page, so answers are heard even when the flag
+  # was turned on mid-session or an earlier registration failed.
+  ( cmd_listen ) >/dev/null || rc=1
   need_cli
   load_records || die "cannot read this home's backlog"
   records=$(captain_records)
   lock_items
+  if json=$(axi list --session "$HOME_ID" --status all --json 2>/dev/null) \
+    && PAGE_KEYS=$(jq -r '.items[].key' <<<"$json" 2>/dev/null); then
+    PAGE_LISTED=1
+  fi
   current_keys=$(jq -r '.[] | .id' <<<"$records")
   while IFS= read -r record; do
     [ -n "$record" ] || continue
@@ -330,13 +376,16 @@ cmd_sync() {
   done < <(jq -c '.[]' <<<"$records")
   for file in "$ITEMS_DIR"/*.rec; do
     [ -e "$file" ] || continue
-    id=${file##*/}
-    id=${id%.rec}
-    occ=${id##*.}
-    id=${id%.*}
+    rec_name "$file" || continue
+    id=$REC_ID
     if printf '%s\n' "$current_keys" | grep -Fxq -- "$id"; then
       record=$(jq -c --arg id "$id" '[.[] | select(.id == $id)][0]' <<<"$records")
-      [ "$(record_occurrence "$record")" != "$occ" ] || continue
+      generation=$(fm_attention_generation "$record")
+      # Retire only an earlier hold: one newer than this snapshot was published
+      # while sync waited for the lock.
+      [ "$REC_OCCURRENCE" -lt "${generation%:*}" ] \
+        || { [ "$REC_OCCURRENCE" -eq "${generation%:*}" ] && [ "$REC_STAMP" -lt "${generation#*:}" ]; } \
+        || continue
       retire_key "$file" || rc=1
       continue
     fi
@@ -354,24 +403,33 @@ cmd_sync() {
     now=$(date +%s)
     while IFS= read -r id; do
       [ -n "$id" ] || continue
-      occ=$(record_occurrence "$(jq -c --arg id "$id" '[.[] | select(.id == $id)][0]' <<<"$records")")
-      file=$(rec_path "$id" "$occ")
+      record=$(jq -c --arg id "$id" '[.[] | select(.id == $id)][0]' <<<"$records")
+      key=$(fm_attention_key "$HOME_ID" "$id" "$(fm_attention_generation "$record")")
+      file=$(rec_path "$key") || continue
       [ -f "$file" ] || continue
       stamp=$(rec_get "$file" rechecked_at)
       case "$stamp" in ''|*[!0-9]*) stamp=0 ;; esac
       due=$((stamp + days * 86400))
       [ "$now" -ge "$due" ] || continue
-      rec_set "$file" rechecked_at "$now" || continue
       recheck+=("$id")
+      pending+=("$id $file")
     done < <(jq -r '.[] | select(.hold_bucket == "aged") | .id' <<<"$records")
   fi
   unlock_items
   if [ "${#recheck[@]}" -gt 0 ]; then
     # Outside the lock: the request intake takes each task's control lock.
-    printf '%s\n' "${recheck[@]}" \
+    json=$(printf '%s\n' "${recheck[@]}" \
       | FM_HOME="$FM_HOME" FM_STATE_OVERRIDE="$STATE" FM_DATA_OVERRIDE="$DATA" FM_CONFIG_OVERRIDE="$CONFIG" \
         "$SCRIPT_DIR/fm-captain-hold.sh" reconcile-requests --source-id "$(fm_attention_source_id "$HOME_ID")" \
-          --source "the attention page's automatic re-check after $days days" >/dev/null 2>&1 || rc=1
+          --source "the attention page's automatic re-check after $days days" 2>/dev/null) || rc=1
+    lock_items
+    for entry in "${pending[@]}"; do
+      id=${entry%% *}
+      file=${entry#* }
+      line="reconcile: $id"
+      [ ! -f "$file" ] || ! grep -Fxq -- "$line" <<<"$json" || rec_set "$file" rechecked_at "$now" || rc=1
+    done
+    unlock_items
   fi
   [ "$rc" -eq 0 ] || die "some attention page updates did not apply; the next sync retries them"
 }
@@ -427,6 +485,7 @@ web_command() {
 
 ensure_server() {
   local port unit units web runtime lock state waited
+  local -a detach=()
   port=$(page_port)
   units=$(fm_attention_conf "$CONFIG" unit)
   [ -n "$units" ] || units='firstmate-quarterdeck-web.service attention-axi-web.service'
@@ -456,7 +515,8 @@ ensure_server() {
     rmdir "$lock" 2>/dev/null || true
     return 0
   fi
-  ATTENTION_AXI_WEB_PORT=$port setsid nohup "$web" </dev/null >/dev/null 2>&1 &
+  command -v setsid >/dev/null 2>&1 && detach=(setsid)
+  ATTENTION_AXI_WEB_PORT=$port ${detach[@]+"${detach[@]}"} nohup "$web" </dev/null >/dev/null 2>&1 &
   waited=0
   while [ "$waited" -lt 50 ] && ! port_healthy "$port"; do
     sleep 0.1
@@ -491,8 +551,7 @@ cmd_listen() {
 
 cmd_start() {
   local rc=0
-  cmd_serve || rc=1
-  ( cmd_listen ) >/dev/null || rc=1
+  ( cmd_serve ) || rc=1
   ( cmd_sync ) || rc=1
   return "$rc"
 }
@@ -511,15 +570,13 @@ cmd_siblings() {
 }
 
 cmd_result() {
-  local id=${1:-} occ=${2:-} line=${3:-} key file show body
-  fm_attention_slug_valid "$id" || die "invalid task id: $id"
-  case "$occ" in ''|*[!0-9]*) die "invalid occurrence: $occ" ;; esac
+  local key=${1:-} line=${2:-} file show body
+  fm_attention_parse_key "$key" || die "invalid item key: $key"
   line=$(printf '%s' "$line" | tr '\t\r\n' '   ')
   [ -n "$line" ] || die "empty result line"
   home_identity
   need_cli
-  key=$(fm_attention_key "$HOME_ID" "$id" "$occ")
-  file=$(rec_path "$id" "$occ")
+  file=$(rec_path "$key")
   lock_items
   [ ! -f "$file" ] || rec_set "$file" result "$line"
   if ! show=$(axi show "$key" --json 2>&1); then
@@ -544,10 +601,10 @@ cmd_result() {
 }
 
 case "$COMMAND" in
-  result) [ "$#" -eq 3 ] || usage; cmd_result "$@" ;;
+  result) [ "$#" -eq 2 ] || usage; cmd_result "$@" ;;
   siblings) [ "$#" -eq 1 ] || usage; cmd_siblings "$1" ;;
   publish) [ "$#" -eq 1 ] || usage; publish_task "$1" ;;
-  note) [ "$#" -eq 1 ] || usage; publish_task "$1" ;;
+  note) [ "$#" -eq 1 ] || usage; publish_task "$1" note ;;
   settle) cmd_settle "$@" ;;
   sync) [ "$#" -eq 0 ] || usage; cmd_sync ;;
   serve) [ "$#" -eq 0 ] || usage; cmd_serve ;;

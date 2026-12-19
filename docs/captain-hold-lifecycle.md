@@ -35,6 +35,7 @@ It never reads report bodies, review artifacts, terminal output, or chat.
 | --- | --- | --- |
 | `hold` | Creates or reuses a task and holds it for the captain. | [Creating a hold](#creating-a-hold-hold) |
 | `answer` | Records the captain's exact words and resolves the call. | [Answering a call](#answering-a-call-answer) |
+| `defer` | Moves only the date of an open captain call. | [Creating a hold](#creating-a-hold-hold) |
 | `park` | Records "not sure I ever want this" and parks the task instead of closing it. | [Parking a call](#parking-a-call-park) |
 | `complete` | Records the reviewed captain-held task ids in the originating task's metadata. | [Recording a reviewed inventory](#recording-a-reviewed-inventory-complete) |
 | `verify` | Read-only check that scout teardown runs before removing source state. | [Checking before scout teardown](#checking-before-scout-teardown-verify) |
@@ -66,8 +67,9 @@ Repeat and edge cases:
 - Re-holding released work starts a new timestamped lifecycle.
 - A closed task is refused rather than reopened.
 - `--until` stores the captain's own deferral date through tasks-axi's date gate.
+- `defer <task-id> --until <date>` changes only that date on an open captain call, so its stamp, body, reason, and PR settlement policy stay.
 - `--needs decision|action` and repeatable `--option` record what the call asks of the captain on structured body lines beside the stamp; `bin/fm-captain-hold.sh --help` owns their format and repeat rules, and the [fleet snapshot](#fleet-snapshot-buckets) exposes them.
-- With the [attention page](attention-ledger.md) on, holding a task that is not actively held but already records a captain resolution is refused, printing the newest recorded answer, unless `--new-question` says the question is genuinely new.
+- With the [attention page](attention-ledger.md) on, holding a task that is not already held for the captain but already records a captain resolution is refused, printing the newest recorded answer, unless `--new-question` says the question is genuinely new.
 - `--origin` resolves the backend origin identity before writing the hold-set stamp.
   The association lives on its own `Captain hold origin:` body line; [completion inventory checks](#recording-a-reviewed-inventory-complete) own how it is verified.
   The ordering above prevents an interrupted or refused backend hold from publishing the new association, even when an old captain hold is still active or date-expired.

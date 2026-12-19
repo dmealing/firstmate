@@ -24,19 +24,27 @@
 #       PATH, else the first of `firstmate-quarterdeck` and `attention-axi` on
 #       PATH. Returns 1 when none is installed.
 #
-#   fm_attention_key <home-id> <task-id> <occurrence>
-#       Prints `fm:<home-id>:<task-id>:<occurrence>`.
+#   fm_attention_generation <record-json>
+#       Prints `<occurrence>:<stamp>` for one fleet-snapshot backlog record: the
+#       count of its resolution records plus one (bin/fm-captain-hold.sh's
+#       parent-channel counter), and its hold-set timestamp compacted to digits
+#       (0 without one), so every hold lifecycle gets a new key.
+#
+#   fm_attention_key <home-id> <task-id> <generation>
+#       Prints `fm:<home-id>:<task-id>:<occurrence>:<stamp>`.
 #
 #   fm_attention_parse_key <key>
-#       Splits a key into FM_ATTENTION_KEY_HOME, FM_ATTENTION_KEY_TASK, and
-#       FM_ATTENTION_KEY_OCCURRENCE; returns 1 for anything else.
+#       Splits a key into FM_ATTENTION_KEY_HOME, FM_ATTENTION_KEY_TASK,
+#       FM_ATTENTION_KEY_OCCURRENCE, and FM_ATTENTION_KEY_STAMP; returns 1 for
+#       anything else.
 #
 #   fm_attention_source_id <home-id>
 #       Prints the answer listener's process-event source id, `attention-<home-id>`.
 #
-#   fm_attention_items_dir <state>, fm_attention_rec_path <state> <task> <occurrence>
+#   fm_attention_items_dir <state>, fm_attention_rec_path <state> <key>
 #       The per-key item records under state/attention/items/, one
-#       `<task>.<occurrence>.rec` file of `field=value` lines per published key.
+#       `<task>.<occurrence>.<stamp>.rec` file of `field=value` lines per
+#       published key.
 #
 #   fm_attention_rec_get <rec-file> <field>, fm_attention_rec_set <rec-file> <field> <value>
 #       Read the last value of a field, or atomically replace it (one line).
@@ -53,6 +61,8 @@ FM_ATTENTION_KEY_HOME=
 FM_ATTENTION_KEY_TASK=
 # shellcheck disable=SC2034
 FM_ATTENTION_KEY_OCCURRENCE=
+# shellcheck disable=SC2034
+FM_ATTENTION_KEY_STAMP=
 
 fm_attention_slug_valid() {  # <value>
   case "${1-}" in
@@ -114,30 +124,42 @@ fm_attention_cli() {  # <config-dir>
   return 1
 }
 
-fm_attention_key() {  # <home-id> <task-id> <occurrence>
+fm_attention_generation() {  # <record-json>
+  jq -r '
+    (([.body_lines[]? | select(test("^Resolution recorded by fm-(captain|decision)-hold\\.$"))] | length) + 1 | tostring)
+    + ":" + ((.hold_set // "") | gsub("[^0-9]"; "") | if . == "" then "0" else . end)' <<<"$1"
+}
+
+fm_attention_key() {  # <home-id> <task-id> <generation>
   printf 'fm:%s:%s:%s\n' "$1" "$2" "$3"
 }
 
 fm_attention_parse_key() {  # <key>
-  local key=${1-} rest home task occurrence
+  local key=${1-} rest home task occurrence stamp
   FM_ATTENTION_KEY_HOME=
   FM_ATTENTION_KEY_TASK=
   FM_ATTENTION_KEY_OCCURRENCE=
-  case "$key" in fm:*:*:*) ;; *) return 1 ;; esac
+  FM_ATTENTION_KEY_STAMP=
+  case "$key" in fm:*:*:*:*) ;; *) return 1 ;; esac
   rest=${key#fm:}
   home=${rest%%:*}
   rest=${rest#*:}
   task=${rest%%:*}
-  occurrence=${rest#*:}
+  rest=${rest#*:}
+  occurrence=${rest%%:*}
+  stamp=${rest#*:}
   fm_attention_slug_valid "$home" || return 1
   fm_attention_slug_valid "$task" || return 1
   case "$occurrence" in ''|*[!0-9]*|0*) return 1 ;; esac
+  case "$stamp" in ''|*[!0-9]*) return 1 ;; esac
   # shellcheck disable=SC2034  # Read by the scripts that source this library.
   FM_ATTENTION_KEY_HOME=$home
   # shellcheck disable=SC2034
   FM_ATTENTION_KEY_TASK=$task
   # shellcheck disable=SC2034
   FM_ATTENTION_KEY_OCCURRENCE=$occurrence
+  # shellcheck disable=SC2034
+  FM_ATTENTION_KEY_STAMP=$stamp
 }
 
 fm_attention_source_id() {  # <home-id>
@@ -146,8 +168,10 @@ fm_attention_source_id() {  # <home-id>
 
 fm_attention_items_dir() { printf '%s/attention/items\n' "$1"; }
 
-fm_attention_rec_path() {  # <state> <task-id> <occurrence>
-  printf '%s/%s.%s.rec\n' "$(fm_attention_items_dir "$1")" "$2" "$3"
+fm_attention_rec_path() {  # <state> <key>
+  fm_attention_parse_key "$2" || return 1
+  printf '%s/%s.%s.%s.rec\n' "$(fm_attention_items_dir "$1")" \
+    "$FM_ATTENTION_KEY_TASK" "$FM_ATTENTION_KEY_OCCURRENCE" "$FM_ATTENTION_KEY_STAMP"
 }
 
 fm_attention_rec_get() {  # <rec-file> <field>

@@ -4347,19 +4347,22 @@ lane_capacity_publish_detached() {
 # calls to the page, and at each heartbeat make sure its machine-wide server is
 # up, detached for the same beacon-freshness reason as the home summary above.
 # bin/fm-attention.sh's header owns both commands.
-ATTENTION_PID=
-attention_detached() {  # <sync|serve>
-  if [ -n "$ATTENTION_PID" ]; then
-    if kill -0 "$ATTENTION_PID" 2>/dev/null; then
+# shellcheck disable=SC2034  # Read indirectly by name.
+ATTENTION_SYNC_PID=
+# shellcheck disable=SC2034  # Read indirectly by name.
+ATTENTION_SERVE_PID=
+attention_detached() {  # <sync|serve> <pid-variable>
+  local pid=${!2}
+  if [ -n "$pid" ]; then
+    if kill -0 "$pid" 2>/dev/null; then
       return 0
     fi
-    wait "$ATTENTION_PID" 2>/dev/null || true
-    ATTENTION_PID=
+    wait "$pid" 2>/dev/null || true
   fi
   [ "$1" != sync ] || touch "$STATE/.attention-sync"
   FM_HOME=$FM_HOME FM_STATE_OVERRIDE=$STATE FM_CONFIG_OVERRIDE=$CONFIG \
     "$SCRIPT_DIR/fm-attention.sh" "$1" </dev/null >/dev/null 2>&1 &
-  ATTENTION_PID=$!
+  printf -v "$2" '%s' "$!"
 }
 
 [ -e "$STATE/.last-heartbeat" ] || touch "$STATE/.last-heartbeat"
@@ -4518,7 +4521,7 @@ while :; do
   # Opt-in attention page: off costs one file test.
   if [ -e "$CONFIG/attention-ledger" ] \
     && [ "$(age_of "$STATE/.attention-sync")" -ge "${FM_ATTENTION_SYNC_SECONDS:-60}" ]; then
-    attention_detached sync
+    attention_detached sync ATTENTION_SYNC_PID
   fi
 
   # Bearings publishes reconcile asks as local one-shot request files and
@@ -5283,7 +5286,7 @@ EOF
   [ "$hb" -gt "$HEARTBEAT_MAX" ] && hb=$HEARTBEAT_MAX
   if [ "$(age_of "$STATE/.last-heartbeat")" -ge "$hb" ]; then
     # Opt-in attention page: restart its server if it died. Off costs one file test.
-    [ ! -e "$CONFIG/attention-ledger" ] || attention_detached serve
+    [ ! -e "$CONFIG/attention-ledger" ] || attention_detached serve ATTENTION_SERVE_PID
     if [ "$hygiene_enabled" = 1 ] && [ -e "$hygiene_running" ]; then
       hygiene_owner=$(cat "$hygiene_running" 2>/dev/null || true)
       IFS=$'\t' read -r hygiene_pid hygiene_started <<< "$hygiene_owner"

@@ -22,16 +22,18 @@
 #            print it as one JSON object {"items":[...]}, and exit 0. At the end
 #            of the wait window (FM_ATTENTION_WAIT_SECONDS, default 600) it
 #            prints nothing and exits 75, which the runner treats as no result
-#            and polls again; with config/attention-ledger gone it exits 1 and
-#            the runner lets the source go. It uses the page command's
+#            and polls again; with config/attention-ledger gone it prints
+#            {"items":[],"off":true} and exits 0, which `silent` and `terminal`
+#            turn into a quiet retirement of the source. It uses the page command's
 #            `wait --session` when the command offers it, otherwise it lists this
 #            home's open and answered items every FM_ATTENTION_POLL_SECONDS
 #            (default 10). It reports an item only when this home published that
 #            exact key and still records it, and only for an answered item not
 #            yet acknowledged, or a snooze date that differs from the one this
-#            home recorded. An answer that could not be applied is reported
-#            again after FM_ATTENTION_RETRY_SECONDS (default 1800), or at once
-#            when the captain changes it. Each printed item carries its task, occurrence,
+#            home recorded. An answer or snooze that could not be applied is
+#            reported again after FM_ATTENTION_RETRY_SECONDS (default 1800), or
+#            at once when the captain changes it. Each printed item carries its
+#            key, task, occurrence,
 #            trigger (answer or snooze), close mode, answer text, structured
 #            answer action, and snooze date, so the capture is self-contained.
 # answers    Keyed answers for bin/fm-captain-hold.sh's one intake: a plain
@@ -41,7 +43,7 @@
 # reconciles One task id per "check if still open" answer, for the
 #            binding-verified reconcile-requests intake.
 # read       A plain summary of one captured result for the handler.
-# terminal   Always nonzero: the source never ends by itself.
+# terminal   Exit 0 only for the capture `poll` prints once the flag is gone.
 # silent     Exit 0 only for a capture that carries no items.
 # relisten   Exit 0: the runner keeps polling after a capture.
 # autohandle Apply what the intake does not own, then acknowledge the capture.
@@ -52,13 +54,14 @@
 #            that closed retires its item, and one that was skipped or refused
 #            stays answered on the page to be retried later. "Not sure I ever
 #            want this" runs `fm-captain-hold.sh park`. "Check if still open"
-#            needs nothing more (the runner already filed the request). A snooze
-#            re-holds the task with the same reason and an --until date. Each
-#            outcome writes one result line onto the item through
-#            `fm-attention.sh result`: closed, released, released to the
-#            backlog, parked, re-held until a date, re-checking, or not applied
-#            with the reason. Finally `fm-procevent.sh handled` records the
-#            capture.
+#            succeeds once the runner's re-check request is on file. A snooze
+#            moves only the hold date, through `fm-captain-hold.sh defer`. An
+#            item whose task now carries a newer captain call is never applied,
+#            here or through `answers` and `reconciles`. Each outcome writes one
+#            result line onto the item through `fm-attention.sh result`: closed,
+#            released, released to the backlog, parked, re-held until a date,
+#            re-checking, or not applied with the reason. Finally
+#            `fm-procevent.sh handled` records the capture.
 #            A release stays refused while the away record exists; the answer
 #            waits on the page until the captain is back.
 # retire     Retire this home's source registration.
@@ -98,8 +101,15 @@ one_line() { printf '%s' "$1" | tr '\t\r\n' '   '; }
 
 # --- poll -------------------------------------------------------------------
 
+deferred_since() {  # <rec-file> <field>
+  local at
+  at=$(fm_attention_rec_get "$1" "$2")
+  case "$at" in ''|*[!0-9]*) at=0 ;; esac
+  printf '%s\n' "$at"
+}
+
 poll_triggers() {  # <page-json> <home-id>
-  local json=$1 home_id=$2 now retry item key file trigger answered_at deferred deferred_at snoozed rec_snoozed
+  local json=$1 home_id=$2 now retry item key file trigger answered_at snoozed rec_snoozed
   now=$(date +%s)
   retry=${FM_ATTENTION_RETRY_SECONDS:-1800}
   while IFS= read -r item; do
@@ -107,17 +117,15 @@ poll_triggers() {  # <page-json> <home-id>
     key=$(jq -r '.key // empty' <<<"$item")
     fm_attention_parse_key "$key" || continue
     [ "$FM_ATTENTION_KEY_HOME" = "$home_id" ] || continue
-    file=$(fm_attention_rec_path "$STATE" "$FM_ATTENTION_KEY_TASK" "$FM_ATTENTION_KEY_OCCURRENCE")
+    file=$(fm_attention_rec_path "$STATE" "$key")
     [ -f "$file" ] || continue
     trigger=''
     if [ "$(jq -r '.status // empty' <<<"$item")" = answered ]; then
       answered_at=$(jq -r '.answeredAt // ""' <<<"$item")
-      deferred=$(fm_attention_rec_get "$file" deferred)
-      deferred_at=$(fm_attention_rec_get "$file" deferred_at)
-      case "$deferred_at" in ''|*[!0-9]*) deferred_at=0 ;; esac
       if [ "$(jq -r '.acknowledged // false' <<<"$item")" != true ]; then
         trigger=answer
-      elif [ -n "$answered_at" ] && [ "$deferred" = "$answered_at" ] && [ $((now - deferred_at)) -ge "$retry" ]; then
+      elif [ -n "$answered_at" ] && [ "$(fm_attention_rec_get "$file" deferred)" = "$answered_at" ] \
+        && [ $((now - $(deferred_since "$file" deferred_at))) -ge "$retry" ]; then
         trigger=answer
       fi
     fi
@@ -125,7 +133,10 @@ poll_triggers() {  # <page-json> <home-id>
       snoozed=$(jq -r '.snoozedUntil' <<<"$item")
       snoozed=${snoozed%%T*}
       rec_snoozed=$(fm_attention_rec_get "$file" snoozed)
-      [ "$snoozed" = "$rec_snoozed" ] || trigger=snooze
+      [ "$snoozed" = "$rec_snoozed" ] \
+        || { [ "$(fm_attention_rec_get "$file" snooze_deferred)" = "$snoozed" ] \
+          && [ $((now - $(deferred_since "$file" snooze_deferred_at))) -lt "$retry" ]; } \
+        || trigger=snooze
     fi
     [ -n "$trigger" ] || continue
     jq -c --arg task "$FM_ATTENTION_KEY_TASK" --arg occ "$FM_ATTENTION_KEY_OCCURRENCE" \
@@ -152,8 +163,10 @@ cmd_poll() {
   pace=${FM_ATTENTION_POLL_SECONDS:-10}
   deadline=$((SECONDS + wait_secs))
   while [ "$SECONDS" -lt "$deadline" ]; do
-    # The flag going away ends the listener quietly.
-    [ -e "$CONFIG/attention-ledger" ] || return 1
+    if [ ! -e "$CONFIG/attention-ledger" ]; then
+      printf '{"items":[],"off":true}\n'
+      return 0
+    fi
     home_id=$(fm_attention_home_id "$FM_HOME" "$CONFIG") || return 1
     if cli=$(fm_attention_cli "$CONFIG"); then
       if [ "$has_wait" = 0 ] && fm_run_timed 20 "$cli" wait --help >/dev/null 2>&1; then
@@ -182,6 +195,29 @@ cmd_poll() {
   return 75
 }
 
+# --- currency ---------------------------------------------------------------
+
+# 0 when the item's task now carries a different open captain call than the one
+# the item was published for, 1 when it does not, 2 when the backlog cannot be
+# read. A task with no open call is not superseded: the intake decides that one,
+# which is how an exact replay of an applied answer still reports it closed.
+superseded() {  # <key>
+  local records record
+  fm_attention_parse_key "$1" || return 2
+  records=$(home_env "$SCRIPT_DIR/fm-fleet-snapshot.sh" --contribution-input 2>/dev/null) || return 2
+  record=$(jq -c --arg id "$FM_ATTENTION_KEY_TASK" \
+    '[.backlog.records[] | select(.id == $id and .hold_kind == "captain" and .state != "done")][0] // empty' \
+    <<<"$records" 2>/dev/null) || return 2
+  [ -n "$record" ] || return 1
+  [ "$(fm_attention_generation "$record")" != "$FM_ATTENTION_KEY_OCCURRENCE:$FM_ATTENTION_KEY_STAMP" ]
+}
+
+current_item() {  # <item-json>
+  local rc=0
+  superseded "$(jq -r '.key' <<<"$1")" || rc=$?
+  [ "$rc" -eq 1 ]
+}
+
 # --- result readers -----------------------------------------------------------
 
 cmd_answers() {
@@ -191,6 +227,7 @@ cmd_answers() {
     [ "$(jq -r '.trigger' <<<"$item")" = answer ] || continue
     task=$(jq -r '.task' <<<"$item")
     fm_attention_slug_valid "$task" || continue
+    current_item "$item" || continue
     action=$(jq -r '.action' <<<"$item")
     mode=$(jq -r '.mode' <<<"$item")
     case "$action" in
@@ -211,6 +248,7 @@ cmd_reconciles() {
     [ "$(jq -r '.action' <<<"$item")" = recheck ] || continue
     task=$(jq -r '.task' <<<"$item")
     fm_attention_slug_valid "$task" || continue
+    current_item "$item" || continue
     note=$(one_line "$(jq -r '.answer' <<<"$item")")
     printf '%s\t%s\n' "$task" "$note"
   done < <(result_items "$result")
@@ -248,16 +286,16 @@ rec_lock() {
   fm_attention_lock "$STATE"
 }
 
-# Set (or with an empty answered-at, clear) the deferral that keeps one
-# answer from being retried before FM_ATTENTION_RETRY_SECONDS. A deferral
-# stamped at 0 is due at once.
-set_deferral() {  # <task> <occurrence> <answered-at> <epoch>
+# Set (or with an empty value, clear) one deferral, which keeps an answer
+# (`deferred`) or a snooze (`snooze_deferred`) from being retried before
+# FM_ATTENTION_RETRY_SECONDS. A deferral stamped at 0 is due at once.
+set_deferral() {  # <key> <field> <value> <epoch>
   local file
-  file=$(fm_attention_rec_path "$STATE" "$1" "$2")
+  file=$(fm_attention_rec_path "$STATE" "$1") || return 1
   [ -f "$file" ] || return 0
   rec_lock || return 1
-  fm_attention_rec_set "$file" deferred "$3"
-  fm_attention_rec_set "$file" deferred_at "$4"
+  fm_attention_rec_set "$file" "$2" "$3"
+  fm_attention_rec_set "$file" "$2_at" "$4"
   fm_attention_unlock "$STATE"
 }
 
@@ -266,32 +304,41 @@ set_deferral() {  # <task> <occurrence> <answered-at> <epoch>
 # again at once if this process dies before it is applied, because an
 # acknowledged answer is otherwise not reported again.
 mark_received() {  # <item-json>
-  local item=$1
-  set_deferral "$(jq -r '.task' <<<"$item")" "$(jq -r '.occurrence' <<<"$item")" \
-    "$(jq -r '.answeredAt' <<<"$item")" 0 || true
-  page ack "$(jq -r '.key' <<<"$item")" || true
+  local key
+  key=$(jq -r '.key' <<<"$1")
+  set_deferral "$key" deferred "$(jq -r '.answeredAt' <<<"$1")" 0 || true
+  page ack "$key" || true
 }
 
 # The one-line result of acting on the answer, written onto the item.
-record_result() {  # <task> <occurrence> <line>
-  home_env "$SCRIPT_DIR/fm-attention.sh" result "$1" "$2" "$3" >/dev/null 2>&1 || true
+record_result() {  # <key> <line>
+  home_env "$SCRIPT_DIR/fm-attention.sh" result "$1" "$2" >/dev/null 2>&1 || true
 }
 
-# A result that leaves the answer unapplied, deferred for a later retry.
-record_failure() {  # <task> <occurrence> <reason> <answered-at>
-  set_deferral "$1" "$2" "$4" "$(date +%s)" || true
-  record_result "$1" "$2" "not applied: $3; it will be retried"
+# A result that leaves the answer or snooze unapplied, deferred for a later retry.
+record_failure() {  # <item-json> <reason>
+  local key
+  key=$(jq -r '.key' <<<"$1")
+  if [ "$(jq -r '.trigger' <<<"$1")" = snooze ]; then
+    set_deferral "$key" snooze_deferred "$(jq -r '.snoozedUntil' <<<"$1")" "$(date +%s)" || true
+  else
+    set_deferral "$key" deferred "$(jq -r '.answeredAt' <<<"$1")" "$(date +%s)" || true
+  fi
+  record_result "$key" "not applied: $2; it will be retried"
 }
 
-current_reason() {  # <task>
-  home_env "$SCRIPT_DIR/fm-fleet-snapshot.sh" --contribution-input 2>/dev/null \
-    | jq -r --arg id "$1" '[.backlog.records[]? | select(.id == $id)][0].hold_reason // empty'
+# The reason a refused hold-tool call printed, as one short line.
+refusal_reason() {  # <stderr-text>
+  local reason
+  reason=$(one_line "$1" | sed 's/fm-captain-hold: //g' | cut -c1-300)
+  printf '%s\n' "${reason:-the backlog did not record it}"
 }
 
 apply_answer() {  # <source-id> <sequence> <item-json>
-  local sid=$1 seq=$2 item=$3 task occ mode action answer origin outcome reason done_line
+  local sid=$1 seq=$2 item=$3 task occ key mode action answer origin outcome reason done_line
   task=$(jq -r '.task' <<<"$item")
   occ=$(jq -r '.occurrence' <<<"$item")
+  key=$(jq -r '.key' <<<"$item")
   action=$(jq -r '.action' <<<"$item")
   mode=$(jq -r '.mode' <<<"$item")
   case "$action" in
@@ -302,7 +349,7 @@ apply_answer() {  # <source-id> <sequence> <item-json>
   [ -n "$answer" ] || return 0
   origin=$(home_env "$SCRIPT_DIR/fm-captain-hold.sh" binding "$sid" 2>/dev/null) || origin=''
   if [ -z "$origin" ]; then
-    record_failure "$task" "$occ" "this home's answer listener is not bound" "$(jq -r '.answeredAt' <<<"$item")"
+    record_failure "$item" "this home's answer listener is not bound"
     return 0
   fi
   outcome=$(printf '%s\t%s\t\t%s\n' "$task" "$answer" "$mode" \
@@ -310,13 +357,13 @@ apply_answer() {  # <source-id> <sequence> <item-json>
         --source "the captured result $sid sequence $seq" 2>/dev/null | head -1)
   case "$outcome" in
     "closed: $task")
-      set_deferral "$task" "$occ" '' '' || true
+      set_deferral "$key" deferred '' '' || true
       case "$action:$mode" in
         backlog:*) done_line='released to the backlog; it goes ahead when there is room' ;;
         *:release) done_line='released; the held work can go ahead' ;;
         *) done_line='closed; your answer is recorded' ;;
       esac
-      record_result "$task" "$occ" "$done_line"
+      record_result "$key" "$done_line"
       home_env "$SCRIPT_DIR/fm-attention.sh" settle "$task" "$occ" >/dev/null 2>&1 || true
       ;;
     *)
@@ -325,74 +372,94 @@ apply_answer() {  # <source-id> <sequence> <item-json>
       reason=${reason#(}
       reason=${reason%)}
       [ -n "$reason" ] || reason='the backlog did not record it'
-      record_failure "$task" "$occ" "$reason" "$(jq -r '.answeredAt' <<<"$item")"
+      record_failure "$item" "$reason"
       ;;
   esac
 }
 
 apply_someday() {  # <item-json>
-  local item=$1 task occ answer tmp
+  local item=$1 task occ key answer tmp err
   task=$(jq -r '.task' <<<"$item")
   occ=$(jq -r '.occurrence' <<<"$item")
+  key=$(jq -r '.key' <<<"$item")
   answer=$(one_line "$(jq -r '.answer' <<<"$item")")
   tmp=$(umask 077; mktemp "${TMPDIR:-/tmp}/fm-attention-park.XXXXXX") || return 1
   {
     printf 'Captain answered this call on the attention page: %s.\n' "$SOMEDAY_ANSWER"
     printf 'Task: %s\n' "$task"
+    printf 'Occurrence: %s\n' "$occ"
     [ -z "$answer" ] || [ "$answer" = "$SOMEDAY_ANSWER" ] || printf 'Captain note: %s\n' "$answer"
   } > "$tmp"
-  if home_env "$SCRIPT_DIR/fm-captain-hold.sh" park "$task" --decision-file "$tmp" >/dev/null 2>&1; then
-    set_deferral "$task" "$occ" '' '' || true
-    record_result "$task" "$occ" "parked; it stays in the backlog and is not asked again"
+  if err=$(home_env "$SCRIPT_DIR/fm-captain-hold.sh" park "$task" --decision-file "$tmp" 2>&1 >/dev/null); then
+    set_deferral "$key" deferred '' '' || true
+    record_result "$key" "parked; it stays in the backlog and is not asked again"
     home_env "$SCRIPT_DIR/fm-attention.sh" settle "$task" "$occ" >/dev/null 2>&1 || true
   else
-    record_failure "$task" "$occ" "parking this call failed" "$(jq -r '.answeredAt' <<<"$item")"
+    record_failure "$item" "$(refusal_reason "$err")"
   fi
   rm -f -- "$tmp"
 }
 
 apply_recheck() {  # <item-json>
-  local item=$1 task occ
+  local item=$1 task key
   task=$(jq -r '.task' <<<"$item")
-  occ=$(jq -r '.occurrence' <<<"$item")
-  set_deferral "$task" "$occ" '' '' || true
-  record_result "$task" "$occ" "re-checking whether this is still open"
+  key=$(jq -r '.key' <<<"$item")
+  if [ ! -f "$STATE/reconcile-requests/$task.request" ]; then
+    record_failure "$item" "the re-check request could not be filed"
+    return 0
+  fi
+  set_deferral "$key" deferred '' '' || true
+  record_result "$key" "re-checking whether this is still open"
 }
 
 apply_snooze() {  # <item-json>
-  local item=$1 task occ key until reason file
+  local item=$1 task key until err file
   task=$(jq -r '.task' <<<"$item")
-  occ=$(jq -r '.occurrence' <<<"$item")
   key=$(jq -r '.key' <<<"$item")
   until=$(jq -r '.snoozedUntil' <<<"$item")
   case "$until" in
     [0-9][0-9][0-9][0-9]-[0-9][0-9]-[0-9][0-9]) ;;
-    *) return 0 ;;
+    *) record_failure "$item" "the page sent no readable date"; return 0 ;;
   esac
-  reason=$(current_reason "$task")
-  if [ -n "$reason" ] \
-    && home_env "$SCRIPT_DIR/fm-captain-hold.sh" hold "$task" --reason "$reason" --until "$until" >/dev/null 2>&1; then
-    file=$(fm_attention_rec_path "$STATE" "$task" "$occ")
+  if err=$(home_env "$SCRIPT_DIR/fm-captain-hold.sh" defer "$task" --until "$until" 2>&1 >/dev/null); then
+    file=$(fm_attention_rec_path "$STATE" "$key")
     if [ -f "$file" ] && rec_lock; then
       fm_attention_rec_set "$file" snoozed "$until"
       fm_attention_unlock "$STATE"
     fi
     page ack "$key" || true
-    record_result "$task" "$occ" "re-held until $until"
+    record_result "$key" "re-held until $until"
   else
-    record_result "$task" "$occ" "not applied: re-holding until $until failed; it will be retried"
+    record_failure "$item" "$(refusal_reason "$err")"
   fi
 }
 
 cmd_autohandle() {
-  local sid=${1:-} seq=${2:-} result=${3:-} item trigger action
+  local sid=${1:-} seq=${2:-} result=${3:-} item trigger action key rc
   [ "$#" -eq 3 ] || usage
   [ -f "$result" ] || die "no such result: $result"
   while IFS= read -r item; do
     trigger=$(jq -r '.trigger' <<<"$item")
     action=$(jq -r '.action' <<<"$item")
+    key=$(jq -r '.key' <<<"$item")
     fm_attention_slug_valid "$(jq -r '.task' <<<"$item")" || continue
     [ "$trigger" != answer ] || mark_received "$item"
+    rc=0
+    superseded "$key" || rc=$?
+    if [ "$rc" -eq 2 ]; then
+      record_failure "$item" "this home's backlog could not be read"
+      continue
+    fi
+    if [ "$rc" -eq 0 ]; then
+      # Sync retires the old item; until then it must not be reported again.
+      if [ "$trigger" = snooze ]; then
+        set_deferral "$key" snooze_deferred "$(jq -r '.snoozedUntil' <<<"$item")" "$(date +%s)" || true
+      else
+        set_deferral "$key" deferred '' '' || true
+      fi
+      record_result "$key" "not applied: a newer question replaced this one"
+      continue
+    fi
     case "$trigger:$action" in
       snooze:*) apply_snooze "$item" ;;
       answer:someday) apply_someday "$item" ;;
@@ -414,7 +481,7 @@ case "${1:-}" in
   answers) shift; cmd_answers "$@" ;;
   reconciles) shift; cmd_reconciles "$@" ;;
   read) shift; cmd_read "$@" ;;
-  terminal) exit 1 ;;
+  terminal) jq -e '.off == true' "${2:-}" >/dev/null 2>&1; exit $? ;;
   silent) shift; cmd_silent "$@" ;;
   relisten) exit 0 ;;
   autohandle) shift; cmd_autohandle "$@" ;;

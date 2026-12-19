@@ -9,6 +9,7 @@ This page is the contract between firstmate and the page.
 Create `config/attention-ledger` in a firstmate home to turn the page on for that home, and delete it to turn it off.
 The flag is local, gitignored, per home, and not inherited by second mate homes, so each home that should publish needs its own flag.
 While the flag is absent, each producer performs one file-existence test and nothing else.
+A listener registered earlier sees that the flag is gone and retires its own source without raising a notification.
 
 The file may stay empty.
 Optional `key=value` lines tune it; blank lines and `#` comments are ignored, and the last value of a key wins:
@@ -33,8 +34,8 @@ It reads the command's `add --help` once per run and passes only the flags the c
 ## Items
 
 The backlog owns every captain call; the page is a view that `bin/fm-attention.sh sync` can rebuild at any time.
-There is one item per captain-held task, keyed `fm:<home-id>:<task-id>:<occurrence>`, where the occurrence is the same counter the hold tool uses for its parent-channel key.
-A task held again after an answer therefore gets a new key, which is how a re-opened call reappears although closed items never reopen.
+There is one item per captain-held task, keyed `fm:<home-id>:<task-id>:<occurrence>:<stamp>`, where the occurrence is the same counter the hold tool uses for its parent-channel key and the stamp is the digits of the task's `Captain hold set:` time, or `0` without one.
+A task held again, after an answer or after being unheld some other way, therefore gets a new key, which is how a re-opened call reappears although closed items never reopen.
 
 | Field | Source |
 | --- | --- |
@@ -52,11 +53,11 @@ The body leads with the hold reason, then a `Context` block built only from stru
 - `Estate:` the home label and the task's project.
 - `Task:` the task id and title.
 - `Waiting since:` the hold date.
-- `Task note:` the first other line of the task's current hold header, when there is one.
+- `Task note:` the first other line of the task's current hold header, above any re-check note.
 - `Options:` each option with its consequence, when the hold recorded one as `<choice> => <consequence>`.
 - The recorded `Recommendation:` line.
 - `Blocks:` each open task that lists this task as a dependency.
-- The latest re-check date and note.
+- The latest re-check date and note since the current hold was set.
 - `Links:` the report path, PR URLs, review board URLs, and other links.
 
 A call with none of the optional parts says `No more context recorded.` rather than inventing any.
@@ -69,10 +70,11 @@ The page command has no separate context field yet, so the block lives in the bo
 - `hold` publishes the item after the hold is recorded.
 - Every resolution that publishes a `resolved` parent line settles the item: an answer from any channel, `park`, PR settlement, and both reconcile outcomes that close the call.
   Settling acknowledges an answered item first, then resolves it.
-- `reconcile note` refreshes the item so the re-check shows.
+- `reconcile note` refreshes the item so the re-check shows, and replaces its result line with `still open (checked <date>): <note>`.
 
 The supervision cycle runs `sync` about once a minute, detached from the cycle itself.
-It publishes every open captain call whose item changed, writes nothing for unchanged ones, and resolves any item whose task is no longer an open captain call, including tasks changed outside the hold tool; when the hold tool cannot tell, it leaves the item alone.
+It first registers the answer listener when it is not registered.
+It lists this home's page keys once, publishes every open captain call whose item changed or is missing from the page, writes nothing for the others, and resolves any item of an earlier hold or of a task that is no longer an open captain call, including tasks changed outside the hold tool; when the hold tool cannot tell, it leaves the item alone.
 A failure to reach the page is reported and never changes the backlog; the next sync retries it.
 Per-key records live under `state/attention/items/`.
 
@@ -88,8 +90,10 @@ It reports only answers to keys this home published and still records, so each h
 | An option, typed text, or Done | A keyed answer through the intake, with the close mode recorded at publish time: `done` for a decision-only task, `release` for a work item held for the captain. |
 | Backlog | A keyed answer with mode `release` and the text "Backlog: queue it; ask me only if it cannot proceed without a choice". |
 | Not sure I ever want this | `fm-captain-hold.sh park`. |
-| Check if still open | A binding-verified re-check request; the item stays open. |
-| Later | The hold is repeated with the same reason and an `--until` date. |
+| Check if still open | A binding-verified re-check request; the item stays answerable. |
+| Later | `fm-captain-hold.sh defer` moves only the hold date, so the reason, the hold's shape, its age, and any PR settlement policy stay. |
+
+An answer or snooze on an item whose task now carries a newer captain call is not applied, and the next sync retires that item.
 
 The listener writes back onto the item twice, with no model turn, so the page can show that an answer is in flight and what became of it:
 
@@ -98,7 +102,7 @@ The listener writes back onto the item twice, with no model turn, so the page ca
    The page command has no note command or result field, so `bin/fm-attention.sh result` rewrites the body through `add`, which also works on a resolved item; a structured result field is the change wanted on the page side.
 
 An answer that closes the call retires its item.
-An answer the intake skips or refuses stays answered on the page with its `not applied` result and is retried after half an hour, or at once when the captain changes it; the listener keeps that retry on its own per-key record because the answer is already acknowledged.
+An answer or snooze that is refused keeps its `not applied` result on the page and is retried after half an hour, or at once when the captain changes it; the listener keeps that retry on its own per-key record because the answer is already acknowledged.
 A release is refused while the away-posture record exists, exactly as in every other channel, so such an answer waits on the page until the captain is back; whether a page answer should count as attended is an open security decision, because the tailnet is the page's only login.
 Every captured answer also reaches firstmate as an ordinary process-event notification, because recording the captain's answer is transcription while acting on it is firstmate's judgement.
 
@@ -111,7 +115,7 @@ Nothing on the page wakes a sleeping second mate.
 
 ## The page server
 
-With the flag on, a full session start runs `bin/fm-attention.sh start` detached: it makes sure the server is up, registers the listener, and syncs.
+With the flag on, a full session start runs `bin/fm-attention.sh start` detached: it makes sure the server is up, then syncs, which registers the listener.
 The digest's context section prints the page link.
 Each supervision heartbeat checks the server again and restarts it if it died.
 
@@ -124,7 +128,8 @@ There is one server per machine, shared by every home:
 
 ## Limits
 
-- The sync reads the markdown backlog through `bin/fm-fleet-snapshot.sh`; a home on another backlog backend publishes from the hold tool's own calls only.
+- The page needs the markdown backlog backend, which is the default, because every publish reads the backlog through `bin/fm-fleet-snapshot.sh`; a home on another backend publishes nothing.
+- The page command keeps a field that an update omits and offers no way to empty the link list, so a task that loses its last link keeps it on the item.
 - The page command's `wait`, action items, standard answers, and snoozing are used only once the command declares them; until then the listener polls the item list and the standard answers arrive as plain answers.
 - The page has no login of its own; anyone who can reach the server can answer.
 - The hold tool records no date on a resolution, so the re-ask refusal shows the recorded answer and its mode but not when it was given.

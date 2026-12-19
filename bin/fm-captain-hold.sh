@@ -24,6 +24,7 @@
 #     [--title <title>] [--repo <repo>] [--origin <origin-id>] [--until YYYY-MM-DD] \
 #     [--needs decision|action] [--option <text>]... [--new-question]
 #   fm-captain-hold.sh answer <task-id> --decision-file <path> [--release]
+#   fm-captain-hold.sh defer <task-id> --until YYYY-MM-DD
 #   fm-captain-hold.sh park <task-id> --decision-file <path>
 #   fm-captain-hold.sh pr-policy <task-id> <PR-url> <merged|closed|terminal> <close|release>
 #   fm-captain-hold.sh settle-pr <task-id> <PR-url>
@@ -73,12 +74,15 @@
 # place bin/fm-fleet-snapshot.sh reads them; no prose is matched to guess them.
 # Repeating an active hold without either flag keeps the recorded values, and
 # passing one replaces only that value; a new hold lifecycle starts without them.
-# With config/attention-ledger present, holding a task that is not actively held
+# With config/attention-ledger present, holding a task that is not already held
 # for the captain but already records a captain resolution is refused, printing
 # the newest recorded answer, unless `--new-question` says this is a genuinely
 # new question; this keeps a sweep from re-marking an answered call. The same
 # flag publishes the hold to the attention page after it is recorded
 # (docs/attention-ledger.md owns that contract).
+#
+# `defer` moves only the date of an open captain call: the hold-set stamp, the
+# body, the reason, and any PR settlement policy stay as they are.
 #
 # `park` is the "not sure I ever want this" answer. It records the captain's
 # words in a resolution block with mode `parked`, through the same writer as
@@ -1286,7 +1290,7 @@ command_hold() {
     if [ "$existing_hold_kind" = captain ] && [ "$existing_held" = yes ]; then
       preserve_hold_set=1
     fi
-    if [ "$preserve_hold_set" = 0 ] && [ "$new_question" = 0 ] && [ -e "$CONFIG/attention-ledger" ] \
+    if [ "$existing_hold_kind" != captain ] && [ "$new_question" = 0 ] && [ -e "$CONFIG/attention-ledger" ] \
       && body_has_resolution_record "$(show_field "$show" body)"; then
       recorded=$(newest_recorded_answer "$(show_field "$show" body)")
       fail "task $id already records a captain resolution (mode $(recorded_resolution_mode "$(show_field "$show" body)" || printf unknown)): ${recorded:-no answer text}; pass --new-question to ask a genuinely new question"
@@ -1655,6 +1659,39 @@ command_answer() {
     return 0
   fi
   fail "task $id is not held for the captain; hold it first or name the right task"
+}
+
+command_defer() {
+  local id=${1:-} until='' show reason plain occurrence
+  [ "$#" -ge 1 ] || { usage >&2; exit 2; }
+  shift
+  while [ "$#" -gt 0 ]; do
+    case "$1" in
+      --until) shift; until=${1:-} ;;
+      *) usage >&2; exit 2 ;;
+    esac
+    shift
+  done
+  validate_slug task-id "$id"
+  case "$until" in
+    [0-9][0-9][0-9][0-9]-[0-9][0-9]-[0-9][0-9]) : ;;
+    *) fail "--until must be a YYYY-MM-DD date: $until" ;;
+  esac
+  acquire_task_control_lock "$id"
+  require_tasks_axi
+  task_show_or_fail "$id" "captain-held task $id is absent from this home's configured backlog (data directory $DATA)"
+  [ "$(show_field "$show" state)" != "done" ] || fail "task $id is already closed; there is nothing to defer"
+  [ "$(show_field_value "$show" hold_kind)" = captain ] \
+    || fail "task $id is not held for the captain; there is no captain call to defer"
+  reason=$(show_field_value "$show" hold_reason)
+  tasks_axi hold "$id" --reason "$reason" --kind captain --until "$until" >/dev/null \
+    || fail "could not defer task $id"
+  occurrence=$(( $(resolution_record_count "$(show_field "$show" body)") + 1 ))
+  plain=$(jq -cn --arg r "$reason" '{records:[{hold_reason:$r}]}' | fm_hold_reason_decode_stream json \
+    | jq -r '.records[0].hold_reason') || plain=$reason
+  publish_parent_hold "$id" "$occurrence" needs-decision "$plain" "$until"
+  attention_page publish "$id"
+  printf '%s\n' "$id"
 }
 
 # "Not sure I ever want this": record the captain's words, then trade the
@@ -2336,6 +2373,7 @@ reconcile_note() {
       reconcile_request_retire "$id" \
         || fail "could not retire the applied reconcile request for $id"
       command_open "$id" || fail "recording the reconcile note released captain-held task $id"
+      attention_page note "$id"
       printf 'still-open: %s\n' "$id"
       return 0
       ;;
@@ -2681,6 +2719,7 @@ command_open() {  # <task-id> [--identity] [--distinguish-absent]
 case "${1:-}" in
   hold) shift; command_hold "$@" ;;
   answer) shift; command_answer "$@" ;;
+  defer) shift; command_defer "$@" ;;
   park) shift; command_park "$@" ;;
   answers) shift; command_answers "$@" ;;
   reconcile-requests) shift; command_reconcile_requests "$@" ;;
