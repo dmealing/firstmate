@@ -7607,7 +7607,8 @@ const isTextOnlyEditTurn = (event: any): boolean => {
       thinkingParts.push(part.thinking);
     }
   }
-  return isTextOnlyEditPayload(textParts.join("\n")) || isTextOnlyEditPayload(thinkingParts.join("\n"));
+  const text = textParts.join("\n");
+  return isTextOnlyEditPayload(text.trim() ? text : thinkingParts.join("\n"));
 };
 const busyEvent = (state: string, event: string) =>
   new Promise<void>((resolve) => {

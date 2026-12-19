@@ -401,6 +401,24 @@ await handlers.turn_end({
 await handlers.agent_settled({ aborted: false }, ctx);
 assert.equal(sent.length, 2, "truncated length stopReason must not reprompt");
 
+rmSync(turnEnd, { force: true });
+await handlers.before_agent_start?.();
+await handlers.agent_start();
+await handlers.turn_end({
+  message: {
+    role: "assistant",
+    stopReason: "stop",
+    content: [
+      { type: "thinking", thinking: "I already applied edit(path=\"a.ts\") above." },
+      { type: "text", text: "Done. All tests pass." },
+    ],
+  },
+  toolResults: [],
+});
+await handlers.agent_settled({ aborted: false }, ctx);
+assert.equal(sent.length, 2, "an edit drafted in thinking must not reprompt an answered turn");
+assert.equal(await waitForTouch(), true, "answered turn must touch turn-ended");
+
 // 5. Aborted settlement or sendUserMessage failure restores turn-ended and settles idle.
 rmSync(turnEnd, { force: true });
 await handlers.before_agent_start?.();

@@ -2965,13 +2965,14 @@ crew_parked_human_gate() {  # <id> <read-budget-seconds> -> "<run>\t<step>\t<che
 # Classify a live local (pi / pi-signed) ship worker's authoritative
 # no-mistakes run state for bin/fm-watch.sh's local_gate_tick.
 #
-# Prints one tab-separated record and returns 0 when the attributed run-step
+# Prints one unit-separator (\037) delimited record, so empty fields keep their
+# position, and returns 0 when the attributed run-step
 # verdict has reached either:
 #   - awaiting-approval: state: parked · source: run-step · parked at <step>...
-#     -> "awaiting-approval\t<run>\t<step>\t<findings-count>\t<ask-user-0|1>\t<checksum>"
+#     -> "awaiting-approval\037<run>\037<step>\037<findings-count>\037<ask-user-0|1>\037<checksum>"
 #   - passed: state: done · source: run-step · ... (excluding already-merged or
 #     closed PRs)
-#     -> "passed\t<run>\t<pr-url>\t<detail>\t0\t"
+#     -> "passed\037<run>\037<pr-url>"
 #
 # Returns 2 when the attributed run-step verdict is state: working so the
 # caller can clear a prior parked-gate wake marker once the run resumes.
@@ -3024,7 +3025,7 @@ crew_local_nm_signal() {  # <id> <read-budget-seconds>
   case "$fcount" in *[!0-9]*) fcount='' ;; esac
   if [ "$state" = parked ]; then
     case "$step" in ''|*[[:space:]]*) return 1 ;; esac
-    printf 'awaiting-approval\t%s\t%s\t%s\t%s\t%s\n' "$run" "$step" "$fcount" "$ask_user" "$checksum"
+    printf 'awaiting-approval\037%s\037%s\037%s\037%s\037%s\n' "$run" "$step" "$fcount" "$ask_user" "$checksum"
     return 0
   fi
   case "$detail" in
@@ -3036,7 +3037,7 @@ crew_local_nm_signal() {  # <id> <read-budget-seconds>
     esac
   fi
   case "$pr" in *[[:space:]]*) pr='' ;; esac
-  printf 'passed\t%s\t%s\t%s\t0\t\n' "$run" "$pr" "$detail"
+  printf 'passed\037%s\037%s\n' "$run" "$pr"
   return 0
 }
 

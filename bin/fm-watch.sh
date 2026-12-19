@@ -191,8 +191,7 @@
 #                          or passed / checks green without a matching status
 #                          report, queues one check wake per gate or passed run
 #                          instead of letting the worker park silently; polled
-#                          at FM_LOCAL_GATE_POLL_SECS (default 15, 0 every
-#                          cycle) within a shared 5-second budget
+#                          every 15 seconds within a shared 5-second budget
 #                          (local_gate_tick)
 #   check: inactive-outcome bounded poll-loop reconciliation found a suspicious
 #                          inactive terminal outcome that still lacks its durable
@@ -478,8 +477,7 @@ BUSY_TURN_MAX_SECS=${FM_BUSY_TURN_MAX_SECS:-3600}
 # The generation/request record contract is owned by fm-busy-lib.sh.
 STREAM_SILENT_MAX_SECS=$(fm_busy_stream_seconds "${FM_STREAM_SILENT_MAX_SECS:-}")
 BUSY_STREAM_SNAPSHOT=
-LOCAL_GATE_POLL_SECS=${FM_LOCAL_GATE_POLL_SECS:-15}
-case "$LOCAL_GATE_POLL_SECS" in ''|*[!0-9]*) LOCAL_GATE_POLL_SECS=15 ;; esac
+LOCAL_GATE_POLL_SECS=15
 LOCAL_GATE_LAST_CHECK=
 LOCAL_GATE_DEFERRED=0
 # A local secondmate's foreign queue is checked on every poll, but only after this
@@ -1902,12 +1900,14 @@ EOF
 # Local models routinely background `no-mistakes axi run` / `respond` or finish
 # a turn without escalating the gate or reporting the green PR, sitting parked
 # behind `paused:` or quiet panes for hours. Checking the attributed run from
-# the watcher works regardless of how the worker launched no-mistakes, skips
-# workers that are actively busy in Pi right now, and wakes once per gate or
-# passed run (clearing the marker once the run returns to working).
+# the watcher works regardless of how the worker launched no-mistakes, never
+# wakes for a worker that is actively busy in Pi right now, and wakes once per
+# gate or passed run. The marker names the park already accounted for (woken, or
+# known to the supervisor through the status log) and clears once the run returns
+# to working, which is also read while the worker is busy.
 local_gate_tick() {
-  local meta task harness mode busy_rec sig rc kind run step_or_pr detail_or_fcount ask_user checksum
-  local step fcount pr detail statusf last note marker marker_tmp sig_val reason notify_key queued status
+  local meta task harness mode busy_rec sig rc kind run step_or_pr fcount ask_user checksum
+  local step pr statusf last note marker marker_tmp sig_val reason notify_key queued status
   local deadline remaining count start offset index deferred=0
   local -a ships=()
   for meta in "$STATE"/*.meta; do
@@ -1920,13 +1920,11 @@ local_gate_tick() {
     task=${meta##*/}
     task=${task%.meta}
     [ ! -f "$STATE/$task.review-park" ] || continue
-    busy_rec=$(fm_busy_record_read "$STATE" "$task" 2>/dev/null || true)
-    case "$busy_rec" in busy\ *) continue ;; esac
     ships+=("$meta")
   done
   count=${#ships[@]}
   [ "$count" -gt 0 ] || return 0
-  if [ "$LOCAL_GATE_DEFERRED" -eq 0 ] && [ "$LOCAL_GATE_POLL_SECS" -gt 0 ] && [ -n "$LOCAL_GATE_LAST_CHECK" ]; then
+  if [ "$LOCAL_GATE_DEFERRED" -eq 0 ] && [ -n "$LOCAL_GATE_LAST_CHECK" ]; then
     [ "$((SECONDS - LOCAL_GATE_LAST_CHECK))" -ge "$LOCAL_GATE_POLL_SECS" ] || return 0
   fi
   deadline=$((SECONDS + 5))
@@ -1955,7 +1953,7 @@ local_gate_tick() {
       fi
       continue
     fi
-    IFS=$'\t' read -r kind run step_or_pr detail_or_fcount ask_user checksum <<EOF
+    IFS=$'\037' read -r kind run step_or_pr fcount ask_user checksum <<EOF
 $sig
 EOF
     statusf="$STATE/$task.status"
@@ -1964,54 +1962,43 @@ EOF
     fi
     if [ "$kind" = awaiting-approval ]; then
       step=$step_or_pr
-      fcount=$detail_or_fcount
-      if [ -n "$run" ]; then
-        [ -z "$(status_key_closing_verb "$statusf" "nm-$run-$step")" ] || continue
-        ! status_has_open_needs_decision "$statusf" "$run" || continue
-        if [ "$ask_user" = 1 ] && [ -n "$checksum" ] \
-          && [ "$(cat "$STATE/.parked-gate-wake-$task" 2>/dev/null || true)" = "$run|$step|$checksum" ]; then
-          continue
-        fi
-      else
-        ! status_has_open_needs_decision "$statusf" || continue
+      if [ "$ask_user" = 1 ] && [ -n "$checksum" ] \
+        && [ "$(cat "$STATE/.parked-gate-wake-$task" 2>/dev/null || true)" = "$run|$step|$checksum" ]; then
+        continue
       fi
       sig_val="awaiting-approval|$run|$step|${checksum:-$fcount}"
-      [ "$(cat "$marker" 2>/dev/null || true)" = "$sig_val" ] && continue
       if [ "$ask_user" = 1 ]; then
         reason="check: local worker no-mistakes awaiting-approval (ask-user): task=$task${run:+ run=$run} step=$step"
       else
         reason="check: local worker no-mistakes awaiting-approval: task=$task${run:+ run=$run} step=$step"
       fi
       notify_key="local-gate-$task-awaiting-approval-${run:-none}-$step-${checksum:-${fcount:-0}}"
+      if status_has_open_needs_decision "$statusf" ${run:+"$run"} \
+        || { [ -n "$run" ] && [ "$(status_key_closing_verb "$statusf" "nm-$run-$step")" = blocked ]; }; then
+        reason=
+      fi
     else
       pr=$step_or_pr
-      detail=$detail_or_fcount
-      last=$(last_status_line "$statusf")
+      sig_val="passed|$run|$pr"
+      reason="check: local worker no-mistakes passed: task=$task${run:+ run=$run}${pr:+ pr=$pr}"
+      notify_key="local-gate-$task-passed-${run:-none}"
+      last=$(last_crew_status_line "$statusf")
       if [ "$(status_line_verb "$last")" = "done" ]; then
         note=$(status_line_note "$last")
         if fm_dod_note_reports_ci_ready "$note" || fm_dod_note_reports_published_change "$note"; then
-          continue
-        fi
-        if [ -z "$pr" ]; then
-          case "$detail" in
-            *"PR "*|*"https://"*) ;;
-            *)
-              case "$note" in
-                *"validation passed"*|*"checks green"*|*"no-mistakes passed"*|*"gate passed"*) continue ;;
-              esac
-              ;;
-          esac
+          reason=
         fi
       fi
-      sig_val="passed|$run|$pr"
-      [ "$(cat "$marker" 2>/dev/null || true)" = "$sig_val" ] && continue
-      reason="check: local worker no-mistakes passed: task=$task${run:+ run=$run}${pr:+ pr=$pr}"
-      notify_key="local-gate-$task-passed-${run:-none}"
+    fi
+    [ "$(cat "$marker" 2>/dev/null || true)" = "$sig_val" ] && continue
+    if [ -n "$reason" ]; then
+      busy_rec=$(fm_busy_record_read "$STATE" "$task" 2>/dev/null || true)
+      case "$busy_rec" in busy\ *) continue ;; esac
     fi
     fm_lock_acquire_wait "$FM_WAKE_QUEUE_LOCK" || continue
     status=0
     queued=$(fm_wake_queued_keys_locked check)
-    if ! printf '%s\n' "$queued" | grep -Fx -- "$notify_key" >/dev/null 2>&1; then
+    if [ -n "$reason" ] && ! printf '%s\n' "$queued" | grep -Fx -- "$notify_key" >/dev/null 2>&1; then
       fm_wake_append_locked check "$notify_key" "$reason" || status=$?
     fi
     if [ "$status" -eq 0 ]; then
@@ -2025,7 +2012,7 @@ EOF
       fi
     fi
     fm_lock_release "$FM_WAKE_QUEUE_LOCK" || [ "$status" -ne 0 ] || status=1
-    [ "$status" -eq 0 ] || continue
+    [ "$status" -eq 0 ] && [ -n "$reason" ] || continue
     LOCAL_GATE_DEFERRED=0
     LOCAL_GATE_LAST_CHECK=$SECONDS
     triage_log "local worker no-mistakes $kind without status signal: $reason"

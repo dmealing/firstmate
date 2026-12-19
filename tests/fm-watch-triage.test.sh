@@ -4110,9 +4110,10 @@ run_local_gate_tick() {  # <dir> <verdict> [extra-env...]
   # shellcheck disable=SC2016
   env FM_STATE_OVERRIDE="$dir/state" FM_CONFIG_OVERRIDE="$dir/config" \
     FM_CREW_STATE_BIN="$dir/fakebin/fm-crew-state.sh" \
-    FM_FAKE_CREW_STATE="$verdict" FM_LOCAL_GATE_POLL_SECS=0 "$@" \
+    FM_FAKE_CREW_STATE="$verdict" "$@" \
     bash -c '
       . "$1"
+      LOCAL_GATE_POLL_SECS=0
       wake() { printf "%s\n" "$1"; }
       local_gate_tick
     ' _ "$WATCH"
@@ -4200,7 +4201,60 @@ test_local_gate_passed_wakes_unless_ci_ready_reported() {
   out=$(run_local_gate_tick "$dir" "$passed_verdict") \
     || fail "reported-done local_gate_tick failed"
   [ -z "$out" ] || fail "already-reported CI-ready PR should not wake: $out"
+
+  # A reported run stays counted after later supervisor or worker lines.
+  printf 'note: waiting for merge\n' >> "$dir/state/local-task.status"
+  out=$(run_local_gate_tick "$dir" "$passed_verdict") \
+    || fail "post-report local_gate_tick failed"
+  [ -z "$out" ] || fail "a later note re-announced a reported PR: $out"
+
+  # A supervisor annotation written before the first tick does not hide the report.
+  dir=$(local_gate_case local-gate-annotated pi no-mistakes ship 'done: PR https://github.com/org/repo/pull/42 checks green')
+  printf 'resolved: acknowledged\n' >> "$dir/state/local-task.status"
+  out=$(run_local_gate_tick "$dir" "$passed_verdict") \
+    || fail "annotated-report local_gate_tick failed"
+  [ -z "$out" ] || fail "a supervisor annotation re-announced a reported PR: $out"
+
+  # Absent record fields do not shift the others.
+  dir=$(local_gate_case local-gate-no-pr pi no-mistakes ship 'working: validating')
+  out=$(run_local_gate_tick "$dir" 'state: done · source: run-step · run completed · run: 01RUNN') \
+    || fail "no-PR local_gate_tick failed"
+  [ "$out" = "check: local worker no-mistakes passed: task=local-task run=01RUNN" ] \
+    || fail "unexpected passed wake without a PR: $out"
+  out=$(run_local_gate_tick "$dir" 'state: done · source: run-step · checks green: PR ready for review: https://github.com/org/repo/pull/43') \
+    || fail "no-run local_gate_tick failed"
+  [ "$out" = "check: local worker no-mistakes passed: task=local-task pr=https://github.com/org/repo/pull/43" ] \
+    || fail "unexpected passed wake without a run id: $out"
   pass "local_gate_tick signals passed runs once unless already merged, closed, or reported CI-ready"
+}
+
+test_local_gate_new_park_after_resolved_escalation_wakes() {
+  local dir out gen ask worker expected
+  dir=$(local_gate_case local-gate-repark pi no-mistakes ship 'needs-decision [key=nm-01RUNR-review]: ask-user findings=R1')
+  ask=$(gate_verdict 01RUNR review chk1)
+  worker='state: parked · source: run-step · parked at review: 1 finding(s) · run: 01RUNR'
+  expected='check: local worker no-mistakes awaiting-approval: task=local-task run=01RUNR step=review'
+
+  out=$(run_local_gate_tick "$dir" "$ask") || fail "escalated tick failed"
+  [ -z "$out" ] || fail "escalated park woke: $out"
+  printf 'resolved [key=nm-01RUNR-review]: fix R1\n' >> "$dir/state/local-task.status"
+  out=$(run_local_gate_tick "$dir" "$ask") || fail "resolved tick failed"
+  [ -z "$out" ] || fail "the answered park woke again: $out"
+
+  # Changed findings are a new park even when no working state was seen.
+  out=$(run_local_gate_tick "$dir" "$worker") || fail "re-park tick failed"
+  [ "$out" = "$expected" ] || fail "new park after a resolved escalation did not wake: $out"
+
+  # A fix round run in the foreground is seen while the worker is busy.
+  gen=$("$ROOT/bin/fm-busy-event.sh" arm "$dir/state" local-task)
+  "$ROOT/bin/fm-busy-event.sh" apply "$dir/state" local-task busy --gen "$gen" --source pi-ext --event agent-start >/dev/null
+  out=$(run_local_gate_tick "$dir" 'state: working · source: run-step · validating (fixing) · run: 01RUNR') \
+    || fail "busy fix-round tick failed"
+  [ -z "$out" ] || fail "busy fix round woke: $out"
+  "$ROOT/bin/fm-busy-event.sh" apply "$dir/state" local-task idle --gen "$gen" --source pi-ext --event agent-settled >/dev/null
+  out=$(run_local_gate_tick "$dir" "$worker") || fail "post-fix-round tick failed"
+  [ "$out" = "$expected" ] || fail "re-park after a fix round did not wake: $out"
+  pass "local_gate_tick wakes for a new park after an earlier escalation at that step was resolved"
 }
 
 test_local_gate_skips_busy_non_pi_direct_pr_and_reported_decisions() {
@@ -4240,11 +4294,11 @@ test_local_gate_skips_busy_non_pi_direct_pr_and_reported_decisions() {
 
   # pi-signed ships are covered identically to pi, including through a live watcher cycle.
   dir=$(local_gate_case local-gate-signed pi-signed no-mistakes ship 'paused: waiting')
-  [ "$(FM_LOCAL_GATE_POLL_SECS=0 gate_wake_round "$dir" "$verdict")" = woke ] \
+  [ "$(gate_wake_round "$dir" "$verdict")" = woke ] \
     || fail "live watcher poll cycle did not wake for idle pi-signed ship at awaiting-approval"
   grep -Fx 'check: local worker no-mistakes awaiting-approval: task=local-task run=01RUNC step=review' "$dir/watch.out" >/dev/null \
     || fail "live watcher printed unexpected local-gate wake: $(cat "$dir/watch.out")"
-  [ "$(FM_LOCAL_GATE_POLL_SECS=0 gate_wake_round "$dir" "$verdict")" = quiet ] \
+  [ "$(gate_wake_round "$dir" "$verdict")" = quiet ] \
     || fail "live watcher repeated local-gate wake for the same gate"
   pass "local_gate_tick skips busy, non-pi, direct-PR, scout, and escalated tasks while covering pi-signed"
 }
@@ -4369,5 +4423,6 @@ fm_test_run \
   test_parked_gate_wake_skips_running_crewmate_owed_and_scout \
   test_local_gate_awaiting_approval_wakes_once_and_rearms_after_working \
   test_local_gate_passed_wakes_unless_ci_ready_reported \
+  test_local_gate_new_park_after_resolved_escalation_wakes \
   test_local_gate_skips_busy_non_pi_direct_pr_and_reported_decisions
 
