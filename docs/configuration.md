@@ -10,7 +10,7 @@ Start with the directory layout, then use the setting reference for the behavior
 | Firstmate's code, private files, or project location | [FM_HOME](#fm_home) and [operational home layout](#operational-home-layout-and-state) |
 | Task windows and worker tools | [Runtime backend](#runtime-backend-configbackend--fm_backend) and [harness support](#harness-support) |
 | Worker permissions, accounts, or environment | [Codex approval review](#codex-automatic-approval-review), [Claude permission mode](#claude-permission-mode-configclaude-permission-mode), [Codex permission mode](#codex-permission-mode-configcodex-permission-mode), [persistent managed-policy failover](#persistent-managed-policy-failover), [Claude worker compact window](#claude-worker-compact-window-configclaude-compact-window), [Claude worker start-prompt trim](#claude-worker-start-prompt-trim-configclaude-worker-plugins-off), [Claude lean worker profile](#claude-lean-worker-profile-configclaude-worker-lean), [Claude worker Remote Control](#claude-worker-remote-control-configworker-remote-control), [worker account pin](#worker-account-pin-configclaude-account-configpi-account), [several Claude accounts](#several-claude-accounts-configclaude-accounts), [several Codex accounts](#several-codex-accounts-configcodex-accounts), [worker tool exclusions](#worker-tool-exclusions-configcrew-exclude-tools), [worker launch environment](#worker-launch-environment-configlaunch-env-allowlist), and its [Orca environment source](#orca-environment-source-configlaunch-env-tmux-session) |
-| Backlog, preferences, and memory | [Backlog backend](#backlog-backend-taskstoml--configbacklog-backend), [captain preferences](#captain-preferences-datacaptainmd--datacaptain-sharedmd), [external memory tiers](#external-memory-tiers-memory-layering-section), [record export](#record-export-configrecord-export-root), [startup memory budget](#startup-memory-budget-configstartup-memory-budget), [stow guard](#stow-guard-configstow-guard), and [notes audit](#notes-audit-confignotes-auditjson) |
+| Backlog, preferences, and memory | [Backlog backend](#backlog-backend-taskstoml--configbacklog-backend), [captain preferences](#captain-preferences-datacaptainmd--datacaptain-sharedmd), [external memory tiers](#external-memory-tiers-memory-layering-section), [record export](#record-export-configrecord-export-root), [local worker run log](#local-worker-run-log-configlocal-worker-log), [startup memory budget](#startup-memory-budget-configstartup-memory-budget), [stow guard](#stow-guard-configstow-guard), and [notes audit](#notes-audit-confignotes-auditjson) |
 | Supervision and presentation | [Pi supervision branch](#pi-supervision-branch), [supervision host](#supervision-host-configsupervision-host), [Codex native Stop park](#codex-native-stop-park-configcodex-stop-park), [warm-cache compaction](#warm-cache-compaction-configwarm-compact), [freshness gate](#freshness-gate-configfm-ask-freshness), and [Calm preference](#calm-preference-configcalm) |
 | Persistent secondmates | [Secondmate routes](#secondmate-routes-datasecondmatesmd) |
 | Review bots on owned GitHub pull requests | [Contribution review bots](#contribution-review-bots-configcontribution-review-bots) |
@@ -1123,6 +1123,22 @@ The flag is a home-local preference, is not inherited by secondmate homes, and t
 The optional local, gitignored `config/pipeline-spend` presence flag opts this home into recording per-task no-mistakes pipeline spend in `data/pipeline-spend.jsonl` during teardown.
 When the flag is absent, teardown skips recording and the recorder exits before reading task metadata, no-mistakes state, or the spend ledger.
 An existing ledger is left untouched while recording is disabled.
+
+## Local worker run log (config/local-worker-log)
+
+Firstmate automatically logs ship and scout tasks that run on `pi` or `pi-signed` into one shared append-only JSONL ledger (`fm-local-run.v1`).
+When `bin/fm-spawn.sh` overwrites an existing task record on relaunch or harness switch, it preserves the original spawn epoch (`first_spawn_epoch`) and prior harness history (`prior_harnesses`), and appends a `switched` entry if the task moves off `pi` or `pi-signed`.
+`bin/fm-park.sh` appends a `park` entry when a qualifying lane parks on review, and `bin/fm-teardown.sh` appends a `teardown` entry under the task metadata lock immediately before removing the steering inbox and task record.
+
+By default, every home on the machine appends to `${XDG_STATE_HOME:-$HOME/.local/state}/firstmate/local-worker-runs.jsonl`.
+The optional local, gitignored `config/local-worker-log` file overrides that path for one home.
+Its first non-empty, non-`#` line must be either an absolute file path for the ledger or the literal `off` to disable logging for that home.
+When `config/local-worker-log` is absent or contains only comments, `FM_LOCAL_WORKER_LOG` can supply an absolute path or `off` before falling back to the XDG default.
+The file is home-local and is not inherited by secondmate homes.
+
+Writes serialize on `<ledger>.lock` with a bounded wait (`FM_LOCAL_WORKER_LOG_LOCK_SECS`, default 5 seconds) and refuse symlinked config or ledger targets.
+Logging is best effort: a malformed config, unwritable path, missing `jq`, or lock timeout warns on stderr and never blocks or fails spawn, park, or teardown.
+[`bin/fm-local-run-log-lib.sh`](../bin/fm-local-run-log-lib.sh) owns the exact `fm-local-run.v1` field schema and writer mechanics.
 
 ## No-mistakes home resolver (config/nm-home-resolver)
 
@@ -4078,6 +4094,8 @@ FM_TASK_INBOX_RING_MAX=3      # watcher delivery attempts without an acknowledge
 FM_TASK_INBOX_BUSY_MAX=2      # consecutive busy-deferred due polls before a stuck-busy stale wake unless config/task-inbox-busy-bound selects the time bound above; 1..999999999, at most 9 decimal digits, otherwise 2; policy: bin/fm-task-inbox-lib.sh
 FM_CHECK_TIMEOUT=30     # seconds allowed per slow check script; a cut check wakes with its output so far plus `timed out after <seconds>s`
 FM_GH_STATE_DIR=        # machine-wide GitHub poll budget, back-off and ETag cache; default $XDG_STATE_HOME/firstmate/github; give homes on different GitHub accounts different directories
+FM_LOCAL_WORKER_LOG=    # fallback path (or "off") for the shared local-model (pi) worker run ledger when config/local-worker-log is absent; default ${XDG_STATE_HOME:-$HOME/.local/state}/firstmate/local-worker-runs.jsonl
+FM_LOCAL_WORKER_LOG_LOCK_SECS=5  # bounded seconds to wait for the local-worker run ledger or metadata lock before skipping a record; never blocks or fails lifecycle commands
 FM_GH_POLL_HOURLY=1000  # core GitHub reads the contribution poll may spend per hour across every home sharing FM_GH_STATE_DIR; the PR health monitor's reads are charged to the same ledger without the cap ever refusing the monitor; 304 answers are free
 FM_GH_POLL_RESERVE=1000 # background GitHub polls pause while the last reported X-RateLimit-Remaining is below this, until the window resets
 FM_GH_BACKOFF=300       # seconds a rate-limit response with no Retry-After or reset backs off its resource, or every resource after a secondary rate limit

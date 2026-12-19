@@ -186,6 +186,8 @@ export FM_HOME FM_STATE_OVERRIDE="$STATE" FM_CONFIG_OVERRIDE="$CONFIG"
 . "$SCRIPT_DIR/fm-timeout-lib.sh"
 # shellcheck source=bin/fm-parent-channel-lib.sh
 . "$SCRIPT_DIR/fm-parent-channel-lib.sh"
+# shellcheck source=bin/fm-local-run-log-lib.sh
+. "$SCRIPT_DIR/fm-local-run-log-lib.sh"
 
 # The lifecycle owners this script drives; the overrides exist for tests.
 CONTROL_BIN="${FM_PARK_CONTROL_BIN:-$SCRIPT_DIR/fm-control.sh}"
@@ -703,6 +705,7 @@ cmd_park() {
   line="paused [at=$(date +%s)]: parked on review: PR $pr clean at ${head:0:12}; agent stopped, relaunches on review activity"
   status_append "$id" "$line"
   fm_parent_channel_report "$FM_HOME" "$STATE" "$line" >/dev/null 2>&1 || true
+  fm_local_run_log_record_locked "$FM_HOME" "$STATE" "$CONFIG" "$id" park parked "$pr" || true
   printf 'parked %s: PR %s clean at %s; agent stopped\n' "$id" "$pr" "${head:0:12}"
 }
 
@@ -891,8 +894,10 @@ settle_pending() {  # <id>
     "$SCRIPT_DIR/fm-backend.sh" "$(fm_backend_of_meta "$meta")" "$(fm_backend_target_of_meta "$meta")" 2>/dev/null) || true
   case "$alive" in
     dead)
-      record_write "$id" "pr=$(record_get "$id" pr)" "head=$(record_get "$id" head)" \
-        "parked_at=$(record_get "$id" parked_at)" "slot_leased=$(record_get "$id" slot_leased)" ;;
+      if record_write "$id" "pr=$(record_get "$id" pr)" "head=$(record_get "$id" head)" \
+        "parked_at=$(record_get "$id" parked_at)" "slot_leased=$(record_get "$id" slot_leased)"; then
+        fm_local_run_log_record_locked "$FM_HOME" "$STATE" "$CONFIG" "$id" park parked "$(record_get "$id" pr)" || true
+      fi ;;
     alive)
       parked_at=$(record_get "$id" parked_at)
       [[ "$parked_at" =~ ^[0-9]+$ ]] || return 0

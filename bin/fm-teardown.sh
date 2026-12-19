@@ -434,7 +434,8 @@ for _teardown_source in \
   fm-dod-lib.sh \
   fm-wake-lib.sh \
   fm-path-lib.sh \
-  fm-lease-lib.sh
+  fm-lease-lib.sh \
+  fm-local-run-log-lib.sh
 do
   teardown_require_source "$SCRIPT_DIR/$_teardown_source"
 done
@@ -588,6 +589,8 @@ fm_backlog_directory_present "$STATE" "state directory" || {
 }
 # shellcheck source=bin/fm-wake-lib.sh
 . "$SCRIPT_DIR/fm-wake-lib.sh"
+# shellcheck source=bin/fm-local-run-log-lib.sh
+. "$SCRIPT_DIR/fm-local-run-log-lib.sh"
 # Supervision lease guard: post-landing cleanup is overlap territory between
 # the two Pi supervision actors; refuse while the OTHER actor holds this
 # task's live lease (contract: bin/fm-lease-lib.sh; no-op in homes without
@@ -3950,6 +3953,10 @@ cleanup_firstmate_home_children() {
     retire_busy_state "$sub_state" "$child_id" "$child_busy_gen" || return 1
     teardown_retire_status "$sub_state" "$child_id" "$archive_parent/children/$child_id" || return 1
     fm_wake_queue_prune_task "$sub_state" "$child_id" "$child_t" 2>/dev/null || true
+    if [ "$child_kind" != secondmate ]; then
+      fm_local_run_log_record "$home" "$sub_state" "$home/config" "$child_id" teardown \
+        discarded "$(meta_value "$child_meta" pr)" || true
+    fi
     fm_backlog_atomic_transition remove "$sub_state/$child_id.meta" "task record" "$sub_state" || return 1
     rm -f "$sub_state/$child_id.turn-ended" "$sub_state/$child_id.progress" \
       "$(fm_wake_signal_seen_path "$sub_state" "$sub_state/$child_id.turn-ended")" \
@@ -4546,6 +4553,24 @@ chmod u+w "$STATE/$ID.git-hooks" 2>/dev/null || true
 # and the git-hooks dir rather than the flat file list above.
 # state/<id>.cortex-plugin is the per-task Cortex Code plugin directory
 # (bin/fm-cortex-plugin.sh) carrying the busy-state hooks.
+# Record local-model (pi) worker runs under the task meta lock before the
+# steering inbox and state/<id>.meta are deleted (bin/fm-local-run-log-lib.sh).
+# Best effort: never blocks or fails cleanup.
+if [ "$KIND" != secondmate ]; then
+  if [ "$FORCE" = "--force" ]; then
+    TEARDOWN_LOCAL_RUN_OUTCOME=discarded
+  elif [ "$KIND" = scout ]; then
+    TEARDOWN_LOCAL_RUN_OUTCOME=completed
+  elif [ "${MODE:-}" = local-only ]; then
+    TEARDOWN_LOCAL_RUN_OUTCOME=local-main
+  elif [ -n "${PR_URL:-}" ]; then
+    TEARDOWN_LOCAL_RUN_OUTCOME=merged
+  else
+    TEARDOWN_LOCAL_RUN_OUTCOME=landed
+  fi
+  fm_local_run_log_record "$FM_HOME" "$STATE" "$CONFIG" "$ID" teardown \
+    "$TEARDOWN_LOCAL_RUN_OUTCOME" "${PR_URL:-}" || true
+fi
 rm -rf "$STATE/$ID.inbox" "$STATE/$ID.git-hooks" "$STATE/$ID.push-guard" \
   "$STATE/$ID.cortex-plugin" "$STATE/$ID.hermes-hooks" \
   "$STATE/$ID.polytoken-config" \
