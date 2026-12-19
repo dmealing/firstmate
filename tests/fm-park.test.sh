@@ -1010,6 +1010,32 @@ test_behind_base_does_not_relaunch() {
 
 # A relaunch that takes longer than the whole tick budget still completes: the
 # tick only starts it, and nothing bounded by the tick can kill it.
+test_triggers_read_applies_the_tick_rule() {
+  local w out closed
+  w=$(make_world triggers-read "$GH_URL"); gh_fixture "$w/gh.1.json"; park_world "$w"
+  closed="closed lane: PR $GH_URL was closed without merging; the lane needs a decision"
+  gh_fixture "$w/gh.1.json" mss=BEHIND
+  out=$(run_park "$w" triggers lane) || fail "triggers: behind read failed"
+  [ -z "$out" ] || fail "triggers: a branch behind its base is not a trigger: $out"
+  gh_fixture "$w/gh.1.json" comments="[{\"author\":{\"login\":\"carol\",\"__typename\":\"User\"},\"createdAt\":\"2099-01-01T00:00:00Z\",\"updatedAt\":\"2099-01-01T00:00:00Z\"}]"
+  out=$(run_park "$w" triggers lane) || fail "triggers: comment read failed"
+  [ "$out" = "trigger: new comments from carol" ] || fail "triggers: new comment: $out"
+  gh_fixture "$w/gh.1.json" state=CLOSED
+  out=$(run_park "$w" triggers lane)
+  [ "$out" = "$closed" ] || fail "triggers: closed: $out"
+  : > "$w/state/.review-park-closed-lane"
+  out=$(run_park "$w" triggers lane)
+  [ -z "$out" ] || fail "triggers: a reported close repeated: $out"
+  rm -f "$w/state/.review-park-closed-lane" "$w/state/lane.review-park"
+  out=$(run_park "$w" triggers lane)
+  [ -z "$out" ] || fail "triggers: an unparked close without opt-in: $out"
+  : > "$w/config/park-on-review"
+  out=$(run_park "$w" triggers lane)
+  [ "$out" = "$closed" ] || fail "triggers: unparked close: $out"
+  [ ! -e "$w/control.log" ] || fail "triggers: a read made a lifecycle call"
+  pass "triggers: a read-only lane read applies the tick's relaunch and close rules"
+}
+
 test_slow_relaunch_is_never_cut_short_by_the_tick() {
   local w out
   w=$(make_world tick-slow-relaunch "$GH_URL"); gh_fixture "$w/gh.1.json"; park_world "$w"
@@ -1585,6 +1611,7 @@ fm_test_run \
   test_each_relaunch_trigger_relaunches_a_fresh_worker \
   test_edited_comment_beyond_first_hundred_triggers_relaunch \
   test_behind_base_does_not_relaunch \
+  test_triggers_read_applies_the_tick_rule \
   test_slow_relaunch_is_never_cut_short_by_the_tick \
   test_tick_resumes_where_the_last_one_ran_out_of_time \
   test_tick_cursor_order_is_locale_independent \

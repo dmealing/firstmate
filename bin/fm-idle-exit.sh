@@ -79,8 +79,9 @@
 # active work under way when every child *.meta in its home's state (if any) is
 # provably parked - a confirmed state/<cid>.review-park, a confirmed
 # state/<cid>.idle-exit whose wait still holds, or a worker whose status record
-# declares captain-held, a non-job paused wait before any until time, or done
-# with no open decisions, with no pending child inbox, no pending merge-land
+# declares captain-held, a non-job paused wait before its until time, or done
+# with no open decisions (an undated pause has nothing to wake on, and so has
+# any state/*.check.sh in the home other than a validated PR poll), with no pending child inbox, no pending merge-land
 # request, no busy or working/blocked/failed state, and nothing running under a
 # live child agent - its own wake queue is empty, its supervision host is not
 # running a turn, its steering inbox in this home holds no unhandled message,
@@ -131,12 +132,16 @@
 # its dated pause reaches its until time, or its current declared wait is no
 # longer the recorded line (resolved, answered, released, or any later event);
 # and a recorded secondmate when its inbox holds an unhandled message, it is
-# exempted by secondmate_exempt, its own wake queue has a row, any child lane
-# in its home is active or has a cleared wait (status changed, pause elapsed,
-# inbox arrived, busy/working, or a new active child), or - when its home has
-# no healthy watcher of its own - a parked child's validated PR poll reports
-# merged/degraded or a confirmed review-park lane's read-only gate reports
-# unclean.
+# exempted by secondmate_exempt, its own wake queue has a row, its home gains a
+# check script other than a validated PR poll, a child status file changed
+# since it stopped, any child lane in its home is active or has a cleared wait
+# (pause elapsed, inbox arrived, busy/working, or a new active child), or -
+# when its home has no healthy watcher of its own - a parked child's validated
+# PR poll reports merged/degraded or bin/fm-park.sh triggers prints a relaunch
+# trigger or unreported close for it.
+# Those per-lane reads share one budget of FM_IDLE_EXIT_TICK_SECS per tick
+# across all sleeping mates; a tick that runs out saves the lane it did not
+# reach (state/.idle-exit-tick-next) and the next tick starts there.
 #
 # tick is what bin/fm-watch.sh runs on each check sweep. With both behaviors on
 # by default it evaluates every local task record in this home; it holds
@@ -162,7 +167,8 @@
 # FM_IDLE_EXIT_PR_POLL_BIN, FM_IDLE_EXIT_PARK_BIN,
 # FM_IDLE_EXIT_ACTION_SECS (default 900, the bound on each lifecycle call and on
 # lock waits), FM_IDLE_EXIT_HELPER_GRACE_SECS (default 180, the grace window
-# above), and FM_IDLE_EXIT_INLINE=1, which runs tick actions in the foreground.
+# above), FM_IDLE_EXIT_TICK_SECS (default 30, the per-lane read budget above),
+# and FM_IDLE_EXIT_INLINE=1, which runs tick actions in the foreground.
 set -eu
 
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
@@ -200,6 +206,8 @@ CONTROL_BIN="${FM_IDLE_EXIT_CONTROL_BIN:-$SCRIPT_DIR/fm-control.sh}"
 CREW_STATE_BIN="${FM_IDLE_EXIT_CREW_STATE_BIN:-$SCRIPT_DIR/fm-crew-state.sh}"
 PR_POLL_BIN="${FM_IDLE_EXIT_PR_POLL_BIN:-$SCRIPT_DIR/fm-pr-poll.sh}"
 PARK_BIN="${FM_IDLE_EXIT_PARK_BIN:-$SCRIPT_DIR/fm-park.sh}"
+TICK_SECS=${FM_IDLE_EXIT_TICK_SECS:-30}
+case "$TICK_SECS" in ''|*[!0-9]*) printf 'fm-idle-exit: FM_IDLE_EXIT_TICK_SECS must be whole seconds\n' >&2; exit 2 ;; esac
 ACTION_SECS=${FM_IDLE_EXIT_ACTION_SECS:-900}
 case "$ACTION_SECS" in ''|*[!0-9]*) printf 'fm-idle-exit: FM_IDLE_EXIT_ACTION_SECS must be whole seconds\n' >&2; exit 2 ;; esac
 HELPER_GRACE_SECS=${FM_IDLE_EXIT_HELPER_GRACE_SECS:-180}
@@ -304,6 +312,7 @@ SECONDMATE_EXEMPT='' SECONDMATE_EXEMPT_ERROR=0
 SETTINGS_ERROR=
 settings_load() {
   local f="$CONFIG/idle-exit" line key value trimmed normalized tok
+  local -a toks
   WORKERS_ON=1 SECONDMATES_ON=1
   WORKER_WAIT_SECS=4500 WORKER_UNTIL_SECS=4500 SECONDMATE_IDLE_SECS=4500
   SECONDMATE_EXEMPT='' SECONDMATE_EXEMPT_ERROR=0
@@ -352,13 +361,14 @@ settings_load() {
           continue
         fi
         normalized=$(printf '%s' "$trimmed" | tr ',' ' ')
-        for tok in $normalized; do
+        read -ra toks <<< "$normalized"
+        for tok in "${toks[@]}"; do
           if ! task_id_ok "$tok"; then
             settings_bad "secondmate_exempt=$value contains invalid task id '$tok'" secondmate_exempt
             continue 2
           fi
         done
-        for tok in $normalized; do
+        for tok in "${toks[@]}"; do
           case " $SECONDMATE_EXEMPT " in
             *" $tok "*) ;;
             *) SECONDMATE_EXEMPT="${SECONDMATE_EXEMPT:+$SECONDMATE_EXEMPT }$tok" ;;
@@ -897,7 +907,11 @@ sm_child_parked() {  # <home> <cid>
       echo "child $cid is waiting on its own running job"
       return 1
     fi
-    if until=$(status_paused_until "$decl_wait") && [ "$now" -ge "$until" ]; then
+    if ! until=$(status_paused_until "$decl_wait"); then
+      echo "child $cid is paused with no until time to wake on"
+      return 1
+    fi
+    if [ "$now" -ge "$until" ]; then
       echo "child $cid dated pause time arrived"
       return 1
     fi
@@ -964,10 +978,26 @@ sm_child_parked() {  # <home> <cid>
   return 0
 }
 
-# Succeeds (printing the reason) when any child in <home>/state is active or
-# non-parked; returns 1 when <home> has no children or every child is parked.
+# Succeeds (printing the reason) when <home> has a check script other than a
+# validated PR poll: nothing runs it while the mate sleeps.
+sm_unwatched_check() {  # <home>
+  local home=$1 c cid
+  for c in "$home/state"/*.check.sh; do
+    [ -e "$c" ] || [ -L "$c" ] || continue
+    cid=${c##*/}
+    cid=${cid%.check.sh}
+    fm_pr_poll_snapshot_capture "$home/state" "$cid" "$SCRIPT_DIR/fm-pr-poll.sh" >/dev/null 2>&1 && continue
+    printf 'check %s.check.sh would not run while it sleeps\n' "$cid"
+    return 0
+  done
+  return 1
+}
+
+# Succeeds (printing the reason) when <home> holds a wait a sleeping mate could
+# not observe, or any child in <home>/state is active or non-parked.
 sm_has_active_child() {  # <home>
   local home=$1 m cid why
+  sm_unwatched_check "$home" && return 0
   for m in "$home/state"/*.meta; do
     [ -e "$m" ] || [ -L "$m" ] || continue
     cid=${m##*/}
@@ -980,66 +1010,60 @@ sm_has_active_child() {  # <home>
   return 1
 }
 
-# Read-only wait-cleared check for parked children of a sleeping secondmate
-# whose own home has no healthy live watcher: runs validated PR polls and
-# read-only review-park gates without mutating the secondmate's home. Prints
-# the wake trigger and returns 0 when a parked wait cleared, else returns 1.
-sm_parked_child_wake_trigger() {  # <home>
-  local home=$1 cstate="$1/state" cconfig="$1/config" m cid out degraded_id pr head rc
-  ! sm_home_watcher_healthy "$home" || return 1
-  for m in "$cstate"/*.meta; do
-    [ -f "$m" ] || continue
-    cid=${m##*/}
-    cid=${cid%.meta}
-    task_id_ok "$cid" || continue
-    if [ -e "$cstate/$cid.check.sh" ] \
-      && fm_pr_poll_snapshot_capture "$cstate" "$cid" "$SCRIPT_DIR/fm-pr-poll.sh" >/dev/null 2>&1; then
-      out=$(FM_HOME="$home" FM_STATE_OVERRIDE="$cstate" FM_CONFIG_OVERRIDE="$cconfig" \
-        fm_run_timed 15 "$PR_POLL_BIN" --validated \
-        "$FM_PR_POLL_SNAPSHOT_PROVIDER" "$FM_PR_POLL_SNAPSHOT_URL" \
-        "$FM_PR_POLL_SNAPSHOT_HOST" "$FM_PR_POLL_SNAPSHOT_PATH" \
-        "$FM_PR_POLL_SNAPSHOT_NUMBER" 2>/dev/null | head -1 || true)
-      if [ "$out" = merged ]; then
-        printf 'parked lane %s PR merged (%s)\n' "$cid" "$FM_PR_POLL_SNAPSHOT_URL"
-        return 0
-      fi
-      if [ -e "$cconfig/pr-degraded-watch" ] && [ "${out%% *}" = degraded ]; then
-        degraded_id=${out#'degraded '}
-        degraded_id=${degraded_id%% *}
-        if fm_pr_poll_degraded_identity_valid "$degraded_id"; then
-          if [ "$degraded_id" = train=dropped ]; then
-            if fm_pr_poll_degraded_already_notified "$cstate" "$cid" \
-              "$FM_PR_POLL_SNAPSHOT_PROVIDER" "$FM_PR_POLL_SNAPSHOT_HOST" \
-              "$FM_PR_POLL_SNAPSHOT_PATH" "$FM_PR_POLL_SNAPSHOT_NUMBER" train=on; then
-              printf 'parked lane %s PR degraded (%s)\n' "$cid" "$FM_PR_POLL_SNAPSHOT_URL"
-              return 0
-            fi
-          elif ! fm_pr_poll_degraded_already_notified "$cstate" "$cid" \
+# Read-only forge check for one parked child of a sleeping secondmate whose own
+# home has no healthy live watcher: its validated PR poll, then bin/fm-park.sh's
+# own trigger rule, without mutating the secondmate's home. Prints the wake
+# trigger when the wait cleared.
+sm_child_forge_trigger() {  # <home> <cid>
+  local home=$1 cid=$2 cstate="$1/state" cconfig="$1/config" out degraded_id
+  if [ -e "$cstate/$cid.check.sh" ] \
+    && fm_pr_poll_snapshot_capture "$cstate" "$cid" "$SCRIPT_DIR/fm-pr-poll.sh" >/dev/null 2>&1; then
+    out=$(FM_HOME="$home" FM_STATE_OVERRIDE="$cstate" FM_CONFIG_OVERRIDE="$cconfig" \
+      fm_run_timed 15 "$PR_POLL_BIN" --validated \
+      "$FM_PR_POLL_SNAPSHOT_PROVIDER" "$FM_PR_POLL_SNAPSHOT_URL" \
+      "$FM_PR_POLL_SNAPSHOT_HOST" "$FM_PR_POLL_SNAPSHOT_PATH" \
+      "$FM_PR_POLL_SNAPSHOT_NUMBER" 2>/dev/null | head -1 || true)
+    if [ "$out" = merged ]; then
+      printf 'parked lane %s PR merged (%s)\n' "$cid" "$FM_PR_POLL_SNAPSHOT_URL"
+      return 0
+    fi
+    if [ -e "$cconfig/pr-degraded-watch" ] && [ "${out%% *}" = degraded ]; then
+      degraded_id=${out#'degraded '}
+      degraded_id=${degraded_id%% *}
+      if fm_pr_poll_degraded_identity_valid "$degraded_id"; then
+        if [ "$degraded_id" = train=dropped ]; then
+          if fm_pr_poll_degraded_already_notified "$cstate" "$cid" \
             "$FM_PR_POLL_SNAPSHOT_PROVIDER" "$FM_PR_POLL_SNAPSHOT_HOST" \
-            "$FM_PR_POLL_SNAPSHOT_PATH" "$FM_PR_POLL_SNAPSHOT_NUMBER" "$degraded_id"; then
+            "$FM_PR_POLL_SNAPSHOT_PATH" "$FM_PR_POLL_SNAPSHOT_NUMBER" train=on; then
             printf 'parked lane %s PR degraded (%s)\n' "$cid" "$FM_PR_POLL_SNAPSHOT_URL"
             return 0
           fi
-        fi
-      fi
-    fi
-    if [ -f "$cstate/$cid.review-park" ] \
-      && [ -z "$(fm_meta_get "$cstate/$cid.review-park" pending)" ] \
-      && [ -z "$(fm_meta_get "$cstate/$cid.review-park" resume_error)" ]; then
-      pr=$(fm_meta_get "$cstate/$cid.review-park" pr)
-      head=$(fm_meta_get "$cstate/$cid.review-park" head)
-      if [ -n "$pr" ] && [ -n "$head" ]; then
-        rc=0
-        FM_HOME="$home" FM_STATE_OVERRIDE="$cstate" FM_CONFIG_OVERRIDE="$cconfig" \
-          fm_run_timed 15 "$PARK_BIN" gate "$cid" --expect-head "$head" >/dev/null 2>&1 || rc=$?
-        if [ "$rc" -eq 3 ]; then
-          printf 'parked lane %s review state changed (%s)\n' "$cid" "$pr"
+        elif ! fm_pr_poll_degraded_already_notified "$cstate" "$cid" \
+          "$FM_PR_POLL_SNAPSHOT_PROVIDER" "$FM_PR_POLL_SNAPSHOT_HOST" \
+          "$FM_PR_POLL_SNAPSHOT_PATH" "$FM_PR_POLL_SNAPSHOT_NUMBER" "$degraded_id"; then
+          printf 'parked lane %s PR degraded (%s)\n' "$cid" "$FM_PR_POLL_SNAPSHOT_URL"
           return 0
         fi
       fi
     fi
-  done
-  return 1
+  fi
+  if [ -e "$cstate/$cid.review-park" ] || [ -n "$(fm_meta_get "$cstate/$cid.meta" pr)" ]; then
+    out=$(FM_HOME="$home" FM_STATE_OVERRIDE="$cstate" FM_CONFIG_OVERRIDE="$cconfig" \
+      fm_run_timed 15 "$PARK_BIN" triggers "$cid" 2>/dev/null | head -1 || true)
+    [ -z "$out" ] || printf 'parked lane %s: %s\n' "$cid" "${out#trigger: }"
+  fi
+}
+
+# Prints the trigger when child <cid> of sleeping mate <id> stopped being parked
+# or its wait cleared on the forge.
+sm_lane_trigger() {  # <id> <cid>
+  local home why
+  home=$(sm_home "$1")
+  if ! why=$(sm_child_parked "$home" "$2"); then
+    printf 'its home has active work (%s)\n' "$why"
+    return 0
+  fi
+  sm_home_watcher_healthy "$home" || sm_child_forge_trigger "$home" "$2"
 }
 
 sm_reply_open() {  # <id>
@@ -1096,7 +1120,7 @@ sm_idle_age() {  # <id>
 # --- exit --------------------------------------------------------------------------
 
 cmd_exit() {
-  local id=${1-} kind meta why meta_lock live_lock='' out rc=0 now
+  local id=${1-} kind meta why meta_lock live_lock='' out rc=0 now started
   task_id_ok "$id" || die "usage: fm-idle-exit.sh exit <task-id>" 2
   settings_load
   meta=$(meta_of "$id")
@@ -1104,6 +1128,7 @@ cmd_exit() {
   kind=$(fm_meta_get "$meta" kind)
   lock_try "$(lane_lock "$id")" || die "another idle-exit action holds $id" 3
   if [ "$kind" = secondmate ]; then
+    started=$(date +%s)
     why=$(sm_preflight "$id") || die "not stopping $id: $why" 3
     [ "$(sm_idle_age "$id")" -ge "$SECONDMATE_IDLE_SECS" ] || die "not stopping $id: it has not been idle long enough" 3
     live_lock="$STATE/.secondmate-liveness-$id.lock"
@@ -1131,7 +1156,7 @@ cmd_exit() {
   now=$(date +%s)
   local -a fields=("exited_at=$now")
   if [ "$kind" = secondmate ]; then
-    fields=("kind=secondmate" "${fields[@]}")
+    fields=("kind=secondmate" "exited_at=$started")
   elif worker_wait "$id"; then
     fields=("kind=worker" "${fields[@]}" "wait=$WAIT_LINE")
     [ -z "$WAIT_UNTIL" ] || fields+=("until=$WAIT_UNTIL")
@@ -1200,13 +1225,6 @@ cmd_wake() {
     lock_wait "$live_lock" "$ACTION_SECS" || die "a liveness check still holds $id"
     lock_drop "$live_lock"
     out=$(FM_HOME=$FM_HOME fm_run_timed "$ACTION_SECS" "$CONTROL_BIN" "$id" relaunch 2>&1) || rc=$?
-    if [ "$rc" -ne 0 ] && printf '%s\n' "$out" | grep -q 'a secondmate liveness check is in progress'; then
-      if lock_wait "$live_lock" "$ACTION_SECS"; then
-        lock_drop "$live_lock"
-        rc=0
-        out=$(FM_HOME=$FM_HOME fm_run_timed "$ACTION_SECS" "$CONTROL_BIN" "$id" relaunch 2>&1) || rc=$?
-      fi
-    fi
     # Either way the deliberate stop is over: on failure the liveness guarantee
     # relaunches the mate on its next tick.
     rm -f -- "$(record_path "$id")"
@@ -1244,20 +1262,24 @@ action_start() {  # <id> <verb> <args...>
 
 # Prints the trigger that should relaunch a recorded lane, or nothing.
 recorded_trigger() {  # <id>
-  local id=$1 home now until why trig
+  local id=$1 home now until why exited f changed
   inbox_pending "$id" && { echo "an instruction arrived in its inbox"; return 0; }
   if [ "$(record_get "$id" kind)" = secondmate ]; then
     sm_is_exempt "$id" && { echo "it is exempt from idle exit"; return 0; }
     home=$(sm_home "$id")
     [ ! -s "$home/state/.wake-queue" ] || { echo "its home has a queued notification"; return 0; }
-    if why=$(sm_has_active_child "$home"); then
+    if why=$(sm_unwatched_check "$home"); then
       echo "its home has active work ($why)"
       return 0
     fi
-    if trig=$(sm_parked_child_wake_trigger "$home"); then
-      echo "$trig"
-      return 0
-    fi
+    exited=$(record_get "$id" exited_at)
+    case "$exited" in ''|*[!0-9]*) return 0 ;; esac
+    for f in "$home/state"/*.status; do
+      [ -e "$f" ] || continue
+      changed=$(file_mtime "$f")
+      case "$changed" in ''|*[!0-9]*) continue ;; esac
+      [ "$changed" -lt "$exited" ] || { f=${f##*/}; echo "child ${f%.status} reported since it stopped"; return 0; }
+    done
     return 0
   fi
   until=$(record_get "$id" until)
@@ -1272,7 +1294,7 @@ recorded_trigger() {  # <id>
 }
 
 tick_recorded() {  # <id>
-  local id=$1 state exited trigger
+  local id=$1 state exited trigger home m
   lane_busy "$id" && return 0
   [ -f "$(meta_of "$id")" ] || { rm -f -- "$(record_path "$id")"; return 0; }
   state=$(agent_state_of "$id")
@@ -1291,7 +1313,25 @@ tick_recorded() {  # <id>
   [ "$state" != alive ] || { rm -f -- "$(record_path "$id")"; return 0; }
   [ -z "$(record_get "$id" relaunch_error)" ] || return 0
   trigger=$(recorded_trigger "$id")
-  [ -z "$trigger" ] || action_start "$id" wake --trigger "$trigger"
+  if [ -n "$trigger" ]; then
+    action_start "$id" wake --trigger "$trigger"
+  elif [ "$(record_get "$id" kind)" = secondmate ]; then
+    home=$(sm_home "$id")
+    for m in "$home/state"/*.meta; do
+      [ -e "$m" ] || [ -L "$m" ] || continue
+      m=${m##*/}
+      SLEEPING_LANES+=("$id/${m%.meta}")
+    done
+  fi
+}
+
+visit_sleeping_lane() {  # <id>/<cid>
+  local id=${1%%/*} trigger
+  case "$WOKEN_MATES" in *" $id "*) return 0 ;; esac
+  trigger=$(sm_lane_trigger "$id" "${1#*/}") || true
+  [ -n "$trigger" ] || return 0
+  WOKEN_MATES="$WOKEN_MATES$id "
+  action_start "$id" wake --trigger "$trigger"
 }
 
 settings_report_once() {
@@ -1307,7 +1347,8 @@ settings_report_once() {
 }
 
 cmd_tick() {
-  local meta id kind report why
+  local meta id kind report why DEADLINE WOKEN_MATES=' '
+  local -a SLEEPING_LANES=()
   settings_load
   lock_try "$STATE/.idle-exit-tick.lock" || return 0
   settings_report_once
@@ -1323,6 +1364,8 @@ cmd_tick() {
     task_id_ok "$id" || continue
     tick_recorded "$id"
   done
+  DEADLINE=$(( $(date +%s) + TICK_SECS ))
+  visit_lanes "$STATE/.idle-exit-tick-next" visit_sleeping_lane ${SLEEPING_LANES[@]+"${SLEEPING_LANES[@]}"} || true
   for meta in "$STATE"/*.meta; do
     [ -f "$meta" ] || continue
     id=${meta##*/}

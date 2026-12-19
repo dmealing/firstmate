@@ -3623,3 +3623,33 @@ EOF
 
   return 0
 }
+
+# visit_lanes <cursor> <visit> <id>... runs <visit> on each lane in plain byte
+# order of the bare id (LC_ALL=C), starting at the lane saved in <cursor> and
+# wrapping around. When the caller's $DEADLINE (epoch seconds) passes it saves
+# the next lane there and returns 1, so a slow early lane cannot starve later
+# ones.
+visit_lanes() {  # <cursor> <visit> <id>...
+  local cursor=$1 visit=$2 start id ordered
+  shift 2
+  if [ "$#" -eq 0 ]; then
+    rm -f -- "$cursor"
+    return 0
+  fi
+  start=$(cat "$cursor" 2>/dev/null || true)
+  ordered=$(printf '%s\n' "$@" | LC_ALL=C sort | START=$start LC_ALL=C awk '
+    BEGIN { start = ENVIRON["START"] }
+    ("x" $0) < ("x" start) { rest[++n] = $0; next }
+    { print }
+    END { for (i = 1; i <= n; i++) print rest[i] }
+  ')
+  # Task ids hold no whitespace or globs, and a for loop leaves stdin to the visit.
+  for id in $ordered; do
+    if [ "$(date +%s)" -ge "$DEADLINE" ]; then
+      printf '%s\n' "$id" > "$cursor"
+      return 1
+    fi
+    "$visit" "$id"
+  done
+  rm -f -- "$cursor"
+}
