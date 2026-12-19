@@ -41,16 +41,28 @@ make_world() {
   cat > "$fakebin/tmux" <<SH
 #!/usr/bin/env bash
 case "\$1" in
-  list-windows) printf '%s\n' fm-lane fm-sm1 ;;
+  list-windows)
+    for pf in "$world"/pane.*; do
+      [ -e "\$pf" ] || continue
+      printf 'fm-%s\n' "\${pf##*.}"
+    done
+    ;;
   capture-pane) cat "$world/screen.lane" 2>/dev/null; exit 0 ;;
   send-keys) printf '%s\\n' "\$*" >> "$world/keys.log"; exit 0 ;;
   display-message)
+    target=lane
+    prev=
+    for a in "\$@"; do
+      if [ "\$prev" = -t ]; then
+        t=\${a##*:}
+        target=\${t#fm-}
+      fi
+      prev=\$a
+    done
     for a in "\$@"; do case "\$a" in *pane_pid*)
-      for t in "\$@"; do case "\$t" in *fm-sm1*) cat "$world/panepid.sm1" 2>/dev/null; exit 0 ;; esac; done
-      cat "$world/panepid.lane" 2>/dev/null; exit 0 ;; esac; done
+      cat "$world/panepid.\$target" 2>/dev/null; exit 0 ;; esac; done
     for a in "\$@"; do case "\$a" in *pane_current_command*)
-      for t in "\$@"; do case "\$t" in *fm-sm1*) cat "$world/pane.sm1"; exit 0 ;; esac; done
-      cat "$world/pane.lane"; exit 0 ;; esac; done
+      cat "$world/pane.\$target" 2>/dev/null; exit 0 ;; esac; done
     exit 0 ;;
   *) exit 1 ;;
 esac
@@ -75,7 +87,23 @@ esac
 SH
   cat > "$fakebin/fm-crew-state.sh" <<SH
 #!/usr/bin/env bash
-cat "$world/crew-state" 2>/dev/null || echo 'state: paused · source: status-log · waiting'
+if [ -n "\${1:-}" ] && [ -e "$world/crew-state.\$1" ]; then
+  cat "$world/crew-state.\$1"
+else
+  cat "$world/crew-state" 2>/dev/null || echo 'state: paused · source: status-log · waiting'
+fi
+SH
+  cat > "$fakebin/fm-pr-poll.sh" <<SH
+#!/usr/bin/env bash
+printf '%s\n' "\$*" >> "$world/pr-poll.log"
+cat "$world/pr-poll.out" 2>/dev/null || true
+SH
+  cat > "$fakebin/fm-park.sh" <<SH
+#!/usr/bin/env bash
+printf '%s\n' "\$*" >> "$world/park-gate.log"
+rc=0
+[ -f "$world/park-gate.\$2.rc" ] && rc=\$(cat "$world/park-gate.\$2.rc")
+exit "\$rc"
 SH
   chmod +x "$fakebin"/*
   start_agent "$world" lane 'read -r x'
@@ -121,6 +149,8 @@ run_idle() {  # <world> <args...>
     FM_STATE_OVERRIDE="$world/state" FM_CONFIG_OVERRIDE="$world/config" \
     FM_IDLE_EXIT_CONTROL_BIN="$world/fakebin/fm-control.sh" \
     FM_IDLE_EXIT_CREW_STATE_BIN="$world/fakebin/fm-crew-state.sh" \
+    FM_IDLE_EXIT_PR_POLL_BIN="$world/fakebin/fm-pr-poll.sh" \
+    FM_IDLE_EXIT_PARK_BIN="$world/fakebin/fm-park.sh" \
     FM_IDLE_EXIT_INLINE=1 "$IDLE" "$@"
 }
 
@@ -449,18 +479,22 @@ SH
 
 # --- secondmates --------------------------------------------------------------------
 
-add_secondmate() {  # <world>
-  local w=$1 home="$1/sm1home"
-  mkdir -p "$home/state"
-  printf 'sm1\n' > "$home/.fm-secondmate-home"
-  fm_write_meta "$w/state/sm1.meta" \
-    "window=fm:fm-sm1" "endpoint_task_id=sm1" "worktree=$home" "home=$home" \
+add_named_secondmate() {  # <world> <id>
+  local w=$1 id=$2 home="$1/${2}home"
+  mkdir -p "$home/state" "$home/config"
+  printf '%s\n' "$id" > "$home/.fm-secondmate-home"
+  fm_write_meta "$w/state/$id.meta" \
+    "window=fm:fm-$id" "endpoint_task_id=$id" "worktree=$home" "home=$home" \
     "kind=secondmate" "harness=claude"
-  set_idle "$w" sm1
-  printf 'claude\n' > "$w/pane.sm1"
-  start_agent "$w" sm1 'read -r x'
-  printf 'done [at=1]: ready\n' > "$w/state/sm1.status"
-  fm_touch_epoch 1700000000 "$w/state/sm1.status"
+  set_idle "$w" "$id"
+  printf 'claude\n' > "$w/pane.$id"
+  start_agent "$w" "$id" 'read -r x'
+  printf 'done [at=1]: ready\n' > "$w/state/$id.status"
+  fm_touch_epoch 1700000000 "$w/state/$id.status"
+}
+
+add_secondmate() {  # <world>
+  add_named_secondmate "$1" sm1
 }
 
 test_secondmate_idle_threshold_both_sides() {
@@ -711,6 +745,426 @@ SH
   pass "worker: review-park refuses idle-exit in preflight and under the task meta lock"
 }
 
+# --- secondmate watcher identity, parked children, exemption, and wakes ------
+
+write_watcher_lock() {  # <sm-home> <pid> [watcher-path] [fm-home-override] [id-override]
+  local home=$1 pid=$2 wpath=${3:-$ROOT/bin/fm-watch.sh} lhome=${4:-$1} ident=${5:-}
+  if [ -z "$ident" ]; then
+    ident=$(bash -c '. "$1/bin/fm-wake-lib.sh"; fm_pid_identity "$2"' _ "$ROOT" "$pid")
+  fi
+  mkdir -p "$home/state/.watch.lock"
+  printf '%s\n' "$pid" > "$home/state/.watch.lock/pid"
+  printf '%s\n' "$lhome" > "$home/state/.watch.lock/fm-home"
+  printf '%s\n' "$wpath" > "$home/state/.watch.lock/watcher-path"
+  printf '%s\n' "$ident" > "$home/state/.watch.lock/pid-identity"
+}
+
+wait_for_pid_file() {  # <file>
+  local i
+  for i in $(seq 1 80); do
+    [ -s "$1" ] && return 0
+    sleep 0.1
+  done
+  return 1
+}
+
+test_secondmate_own_watcher_and_supervision_helpers_sleep_by_identity() {
+  local w now wpid hpid spid
+  w=$(make_world sm-watcher-identity)
+  add_secondmate "$w"
+  now=$(date +%s)
+
+  # Start a mate agent that spawns an intermediate wrapper -> watcher -> sleep
+  # AFTER the helper grace window (1s). Without a verified .watch.lock, even a
+  # process named fm-watch.sh must NOT be exempted.
+  mkdir -p "$w/fakewatch"
+  cp "$(command -v bash)" "$w/fakewatch/fm-watch.sh"
+  start_agent "$w" sm1 "sleep 2; bash -c '\"$w/fakewatch/fm-watch.sh\" -c \"echo \\\$\\\$ > $w/watcher.pid; sleep 600\" & wait' & read -r x"
+  wait_for_pid_file "$w/watcher.pid" || fail "watcher stand-in did not start"
+  wpid=$(cat "$w/watcher.pid")
+  sleep 1
+  printf '%s\n' $(( now - 4560 )) > "$w/state/.idle-exit-since-sm1"
+  run_idle "$w" tick
+  assert_absent "$w/state/sm1.idle-exit" "an unverified process named fm-watch.sh must not be exempted by name"
+
+  # A .watch.lock pointing to a different home or wrong identity must also fail closed.
+  write_watcher_lock "$w/sm1home" "$wpid" "$ROOT/bin/fm-watch.sh" "$w/otherhome"
+  printf '%s\n' $(( now - 4560 )) > "$w/state/.idle-exit-since-sm1"
+  run_idle "$w" tick
+  assert_absent "$w/state/sm1.idle-exit" "a .watch.lock naming another home must not exempt the process"
+
+  write_watcher_lock "$w/sm1home" "$wpid" "$ROOT/bin/fm-watch.sh" "$w/sm1home" "wrong-identity"
+  printf '%s\n' $(( now - 4560 )) > "$w/state/.idle-exit-since-sm1"
+  run_idle "$w" tick
+  assert_absent "$w/state/sm1.idle-exit" "a .watch.lock with a mismatched pid-identity must not exempt the process"
+
+  # Now record the exact OS identity in sm1home/state/.watch.lock: the watcher,
+  # its child sleep loop, and its exact ancestor wrapper must not count as busy.
+  write_watcher_lock "$w/sm1home" "$wpid"
+  printf '%s\n' $(( now - 4560 )) > "$w/state/.idle-exit-since-sm1"
+  run_idle "$w" tick
+  assert_present "$w/state/sm1.idle-exit" "a mate with only its identity-verified watcher and sleep loop must sleep"
+  assert_contains "$(control_log "$w")" "sm1 exit" "the mate exit must reach fm-control"
+
+  # Re-arm the mate with BOTH a verified watcher AND an unrelated sibling job
+  # under the same intermediate shell: only the ancestor itself is exempted,
+  # never its unrelated sibling child.
+  rm -f "$w/state/sm1.idle-exit" "$w/watcher.pid" "$w/sibling.pid"
+  rm -rf "$w/sm1home/state/.watch.lock"
+  printf 'claude\n' > "$w/pane.sm1"
+  : > "$w/control.log"
+  start_agent "$w" sm1 "sleep 2; bash -c 'sleep 600 & echo \$! > $w/sibling.pid; \"$w/fakewatch/fm-watch.sh\" -c \"echo \\\$\\\$ > $w/watcher.pid; sleep 600\" & wait' & read -r x"
+  wait_for_pid_file "$w/watcher.pid" || fail "watcher with sibling did not start"
+  wait_for_pid_file "$w/sibling.pid" || fail "sibling job did not start"
+  wpid=$(cat "$w/watcher.pid")
+  spid=$(cat "$w/sibling.pid")
+  [ "$(ps -o ppid= -p "$spid" 2>/dev/null | tr -d ' ')" != "$wpid" ] || fail "setup: sibling must not be a child of watcher"
+  write_watcher_lock "$w/sm1home" "$wpid"
+  sleep 1
+  printf '%s\n' $(( now - 4560 )) > "$w/state/.idle-exit-since-sm1"
+  run_idle "$w" tick
+  assert_absent "$w/state/sm1.idle-exit" "a sibling background job alongside the watcher must keep the mate awake"
+
+  # A verified supervision host running an active engine turn must keep the mate
+  # awake; once the engine turn ends, the parked supervision host lets it sleep.
+  rm -f "$w/watcher.pid" "$w/host.pid" "$w/engine.pid"
+  rm -rf "$w/sm1home/state/.watch.lock"
+  start_agent "$w" sm1 "sleep 2; bash -c 'echo \$\$ > $w/host.pid; sleep 600 & echo \$! > $w/engine.pid; wait' & read -r x"
+  wait_for_pid_file "$w/engine.pid" || fail "supervision host stand-in did not start"
+  hpid=$(cat "$w/host.pid")
+  spid=$(cat "$w/engine.pid")
+  local hident eident
+  hident=$(bash -c '. "$1/bin/fm-wake-lib.sh"; fm_pid_identity "$2" | tr "\t\n" "  " | sed "s/ *$//"' _ "$ROOT" "$hpid")
+  eident=$(bash -c '. "$1/bin/fm-wake-lib.sh"; fm_pid_identity "$2" | tr "\t\n" "  " | sed "s/ *$//"' _ "$ROOT" "$spid")
+  printf 'host\t%s\t%s\n' "$hpid" "$hident" > "$w/sm1home/state/.supervision-host"
+  printf '%s\t%s\n' "$spid" "$eident" > "$w/sm1home/state/.supervision-host.engine-pid"
+  sleep 1
+  printf '%s\n' $(( now - 4560 )) > "$w/state/.idle-exit-since-sm1"
+  run_idle "$w" tick
+  assert_absent "$w/state/sm1.idle-exit" "a mate whose supervision host is running an engine turn must not sleep"
+  rm -f "$w/sm1home/state/.supervision-host.engine-pid"
+  printf '%s\n' $(( now - 4560 )) > "$w/state/.idle-exit-since-sm1"
+  run_idle "$w" tick
+  assert_present "$w/state/sm1.idle-exit" "once the supervision-host engine turn finishes, the parked host lets the mate sleep"
+  pass "secondmate: identity-verified watcher and supervision helpers sleep; unverified processes, sibling jobs, and active host turns stay awake"
+}
+
+add_sm_child_git_lane() {  # <world> <sm-home> <cid> <branch>
+  local w=$1 home=$2 cid=$3 branch=$4 wt="$2/wt-$3"
+  git -C "$w/project" worktree add -q -b "$branch" "$wt" main
+  printf '%s\n' "$cid" > "$wt/$cid.txt"
+  git -C "$wt" add "$cid.txt"
+  git -C "$wt" commit -q -m "work for $cid"
+  printf '%s\n' "$wt"
+}
+
+arm_pr_poll_files() {  # <state-dir> <cid> <pr-url> <owner> <repo> <num>
+  local s=$1 cid=$2 url=$3 owner=$4 repo=$5 num=$6
+  bash -c '
+    set -eu
+    . "$1/bin/fm-pr-lib.sh"
+    fm_pr_poll_prepare "$2" "$3" github "$4" github.com "$5/$6" "$7" "$1/bin/fm-pr-poll.sh"
+    fm_pr_poll_publish_prepared
+  ' _ "$ROOT" "$s" "$cid" "$url" "$owner" "$repo" "$num"
+}
+
+test_secondmate_with_parked_children_sleeps_and_preserves_them() {
+  local w now home wt1 wt2 head1 head2 pr_url
+  w=$(make_world sm-parked-children)
+  add_secondmate "$w"
+  home="$w/sm1home"
+  now=$(date +%s)
+  pr_url="https://github.com/example/repo/pull/42"
+
+  # 1. Green unmerged PR (finished-parked, live idle child agent + armed PR poll)
+  wt1=$(add_sm_child_git_lane "$w" "$home" child1 fm/child1)
+  head1=$(git -C "$wt1" rev-parse HEAD)
+  fm_write_meta "$home/state/child1.meta" \
+    "window=fm:fm-child1" "endpoint_task_id=child1" "worktree=$wt1" \
+    "project=$w/project" "kind=ship" "mode=no-mistakes" "harness=claude" \
+    "branch=fm/child1" "pr=$pr_url"
+  printf 'done [at=%s]: PR %s checks green\n' $(( now - 600 )) "$pr_url" > "$home/state/child1.status"
+  set_idle "$home" child1
+  printf 'claude\n' > "$w/pane.child1"
+  start_agent "$w" child1 'read -r x'
+  printf 'state: done · source: status-log · PR %s checks green\n' "$pr_url" > "$w/crew-state.child1"
+  arm_pr_poll_files "$home/state" child1 "$pr_url" example repo 42
+
+  # 2. Set-aside branch (captain-held, exited agent)
+  wt2=$(add_sm_child_git_lane "$w" "$home" child2 fm/child2)
+  head2=$(git -C "$wt2" rev-parse HEAD)
+  fm_write_meta "$home/state/child2.meta" \
+    "window=fm:fm-child2" "endpoint_task_id=child2" "worktree=$wt2" \
+    "project=$w/project" "kind=ship" "mode=local-only" "harness=claude" \
+    "branch=fm/child2"
+  printf 'captain-held [at=%s]: set aside until next release\n' $(( now - 600 )) > "$home/state/child2.status"
+  printf 'zsh\n' > "$w/pane.child2"
+  printf 'state: paused · source: status-log · held\n' > "$w/crew-state.child2"
+
+  # 3. Confirmed review-park child
+  fm_write_meta "$home/state/child3.meta" \
+    "window=fm:fm-child3" "endpoint_task_id=child3" "worktree=$wt1" \
+    "project=$w/project" "kind=ship" "mode=no-mistakes" "harness=claude" \
+    "branch=fm/child1" "pr=$pr_url"
+  printf 'pr=%s\nhead=%s\nparked_at=%s\nslot_leased=no\n' "$pr_url" "$head1" $(( now - 600 )) \
+    > "$home/state/child3.review-park"
+
+  # 4. Confirmed idle-exit child with future until
+  fm_write_meta "$home/state/child4.meta" \
+    "window=fm:fm-child4" "endpoint_task_id=child4" "worktree=$wt2" \
+    "project=$w/project" "kind=ship" "mode=local-only" "harness=claude" \
+    "branch=fm/child2"
+  printf 'paused [at=%s]: waiting until %s\n' "$now" "$(iso_at $(( now + 9000 )))" > "$home/state/child4.status"
+  printf 'kind=worker\nexited_at=%s\nwait=paused [at=%s]: waiting until %s\nuntil=%s\n' \
+    "$now" "$now" "$(iso_at $(( now + 9000 )))" $(( now + 9000 )) > "$home/state/child4.idle-exit"
+
+  printf '%s\n' $(( now - 4560 )) > "$w/state/.idle-exit-since-sm1"
+  run_idle "$w" tick
+  assert_present "$w/state/sm1.idle-exit" "a mate with only parked child lanes must sleep"
+  assert_contains "$(control_log "$w")" "sm1 exit" "the mate exit must run"
+  assert_not_contains "$(control_log "$w")" "child" "sleeping the mate must never touch any child agent"
+
+  # Every parked child's records, worktrees, branches, and commits must be untouched.
+  assert_present "$home/state/child1.meta" "child1 meta must remain"
+  assert_present "$home/state/child1.status" "child1 status must remain"
+  assert_present "$home/state/child1.check.sh" "child1 PR poll must remain"
+  assert_present "$home/state/child2.meta" "child2 meta must remain"
+  assert_present "$home/state/child2.status" "child2 status must remain"
+  assert_present "$home/state/child3.review-park" "child3 review-park record must remain"
+  assert_present "$home/state/child4.idle-exit" "child4 idle-exit record must remain"
+  assert_equals "$head1" "$(git -C "$wt1" rev-parse HEAD)" "child1 branch commit must be untouched"
+  assert_equals "$head2" "$(git -C "$wt2" rev-parse HEAD)" "child2 branch commit must be untouched"
+  assert_equals "fm/child1" "$(git -C "$wt1" rev-parse --abbrev-ref HEAD)" "child1 branch must be untouched"
+  assert_equals "fm/child2" "$(git -C "$wt2" rev-parse --abbrev-ref HEAD)" "child2 branch must be untouched"
+  pass "secondmate: a mate with parked child lanes sleeps and preserves every lane, branch, and record"
+}
+
+test_secondmate_with_live_busy_child_does_not_sleep() {
+  local w now home wt
+  w=$(make_world sm-busy-child-lane)
+  add_secondmate "$w"
+  home="$w/sm1home"
+  now=$(date +%s)
+  wt=$(add_sm_child_git_lane "$w" "$home" c1 fm/c1)
+  fm_write_meta "$home/state/c1.meta" \
+    "window=fm:fm-c1" "endpoint_task_id=c1" "worktree=$wt" \
+    "project=$w/project" "kind=ship" "mode=local-only" "harness=claude" \
+    "branch=fm/c1"
+  printf 'claude\n' > "$w/pane.c1"
+  start_agent "$w" c1 'read -r x'
+
+  # 1. working: status
+  printf 'working [at=%s]: implementing fix\n' "$now" > "$home/state/c1.status"
+  set_idle "$home" c1
+  printf '%s\n' $(( now - 4560 )) > "$w/state/.idle-exit-since-sm1"
+  run_idle "$w" tick
+  assert_absent "$w/state/sm1.idle-exit" "a working child must keep the mate awake"
+
+  # 2. paused [wait=job]: status
+  printf 'paused [wait=job] [at=%s]: waiting on validation\n' "$now" > "$home/state/c1.status"
+  printf '%s\n' $(( now - 4560 )) > "$w/state/.idle-exit-since-sm1"
+  run_idle "$w" tick
+  assert_absent "$w/state/sm1.idle-exit" "a child in a job wait must keep the mate awake"
+
+  # 3. done: status, but agent busy-state reads busy
+  printf 'done [at=%s]: PR https://github.com/example/repo/pull/9 checks green\n' "$now" > "$home/state/c1.status"
+  printf 'v1 gen=gen1 seq=4 state=busy source=claude-hook event=UserPromptSubmit ts=%s\n' "$now" > "$home/state/c1.busy-state"
+  printf '%s\n' $(( now - 4560 )) > "$w/state/.idle-exit-since-sm1"
+  run_idle "$w" tick
+  assert_absent "$w/state/sm1.idle-exit" "a child whose agent is busy must keep the mate awake"
+  set_idle "$home" c1
+
+  # 4. done: status, idle hook, but crew-state reads working (active pipeline run)
+  printf 'state: working · source: run-step · validating\n' > "$w/crew-state.c1"
+  printf '%s\n' $(( now - 4560 )) > "$w/state/.idle-exit-since-sm1"
+  run_idle "$w" tick
+  assert_absent "$w/state/sm1.idle-exit" "a child with an active run-step must keep the mate awake"
+  printf 'state: done · source: status-log · ready\n' > "$w/crew-state.c1"
+
+  # 5. done: status, idle hook, but child has a background job under its agent
+  start_agent "$w" c1 'sleep 2; sleep 600 & read -r x'
+  sleep 3
+  printf '%s\n' $(( now - 4560 )) > "$w/state/.idle-exit-since-sm1"
+  run_idle "$w" tick
+  assert_absent "$w/state/sm1.idle-exit" "a live child with a running background job must keep the mate awake"
+  start_agent "$w" c1 'read -r x'
+
+  # 6. done: status, idle child, but unread message in child inbox
+  mkdir -p "$home/state/c1.inbox"
+  printf 'fix lint\n' > "$home/state/c1.inbox/001.msg"
+  printf '%s\n' $(( now - 4560 )) > "$w/state/.idle-exit-since-sm1"
+  run_idle "$w" tick
+  assert_absent "$w/state/sm1.idle-exit" "a child with an unread inbox message must keep the mate awake"
+  rm -f "$home/state/c1.inbox/001.msg"
+
+  # 7. Once none of those busy conditions hold, the mate sleeps.
+  printf '%s\n' $(( now - 4560 )) > "$w/state/.idle-exit-since-sm1"
+  run_idle "$w" tick
+  assert_present "$w/state/sm1.idle-exit" "once the child is cleanly parked and idle, the mate sleeps"
+  pass "secondmate: any live busy child lane keeps the mate awake"
+}
+
+test_secondmate_exempt_never_sleeps_and_wakes_if_sleeping() {
+  local w now rc out
+  w=$(make_world sm-exempt)
+  add_named_secondmate "$w" sm1
+  add_named_secondmate "$w" sm2
+  now=$(date +%s)
+
+  printf 'secondmate_exempt=sm1\n' > "$w/config/idle-exit"
+  printf '%s\n' $(( now - 4560 )) > "$w/state/.idle-exit-since-sm1"
+  printf '%s\n' $(( now - 4560 )) > "$w/state/.idle-exit-since-sm2"
+  run_idle "$w" tick
+  assert_absent "$w/state/sm1.idle-exit" "an exempt mate must never sleep on tick"
+  assert_absent "$w/state/.idle-exit-since-sm1" "an exempt mate keeps no idle stamp"
+  assert_present "$w/state/sm2.idle-exit" "a non-exempt mate still sleeps normally"
+
+  # Direct exit must also refuse an exempt mate with exit 3.
+  rc=0; out=$(run_idle "$w" exit sm1 2>&1) || rc=$?
+  assert_equals 3 "$rc" "direct exit must refuse an exempt mate with exit 3: $out"
+  assert_contains "$out" "exempt" "the refusal must name the exemption"
+  assert_absent "$w/state/sm1.idle-exit" "a refused direct exit must leave no record"
+
+  # Adding an already-sleeping mate (sm2) to secondmate_exempt wakes it on the next tick.
+  : > "$w/control.log"
+  printf 'secondmate_exempt=sm1, sm2\n' > "$w/config/idle-exit"
+  run_idle "$w" tick
+  assert_contains "$(control_log "$w")" "sm2 relaunch" "exempting a sleeping mate must wake it on tick"
+  assert_absent "$w/state/sm2.idle-exit" "waking an exempted mate removes its stop record"
+
+  # Repeated secondmate_exempt lines accumulate.
+  printf 'secondmate_exempt=sm1\nsecondmate_exempt=sm2\n' > "$w/config/idle-exit"
+  printf '%s\n' $(( now - 4560 )) > "$w/state/.idle-exit-since-sm2"
+  run_idle "$w" tick
+  assert_absent "$w/state/sm2.idle-exit" "repeated secondmate_exempt lines must exempt every listed mate"
+
+  # Malformed secondmate_exempt fails safe: turns secondmate exits off and reports once.
+  printf 'secondmate_exempt=bad/id\n' > "$w/config/idle-exit"
+  printf '%s\n' $(( now - 4560 )) > "$w/state/.idle-exit-since-sm2"
+  out=$(run_idle "$w" tick)
+  assert_contains "$out" "secondmate_exempt=bad/id" "malformed secondmate_exempt must be reported"
+  assert_absent "$w/state/sm2.idle-exit" "malformed secondmate_exempt must stop no secondmate"
+  out=$(run_idle "$w" tick)
+  assert_equals "" "$out" "malformed secondmate_exempt must report only once"
+  pass "secondmate: secondmate_exempt keeps named mates always on, wakes sleeping ones, and fails safe when malformed"
+}
+
+test_secondmate_routed_work_via_fm_send_wakes_without_liveness_deadlock() {
+  local w now home wt head1 out
+  w=$(make_world sm-send-wake)
+  add_secondmate "$w"
+  home="$w/sm1home"
+  now=$(date +%s)
+
+  # Park a child lane in sm1home before sleeping sm1.
+  wt=$(add_sm_child_git_lane "$w" "$home" p1 fm/p1)
+  head1=$(git -C "$wt" rev-parse HEAD)
+  fm_write_meta "$home/state/p1.meta" \
+    "window=fm:fm-p1" "endpoint_task_id=p1" "worktree=$wt" \
+    "project=$w/project" "kind=ship" "mode=local-only" "harness=claude" \
+    "branch=fm/p1"
+  printf 'captain-held [at=%s]: waiting on captain\n' $(( now - 600 )) > "$home/state/p1.status"
+  printf 'zsh\n' > "$w/pane.p1"
+  stop_secondmate "$w"
+
+  # Stand-in fm-control that takes state/.secondmate-liveness-<id>.lock on
+  # relaunch, matching real bin/fm-control.sh's transaction lock.
+  cat > "$w/fakebin/fm-control-liveness-locked.sh" <<SH
+#!/usr/bin/env bash
+. "$ROOT/bin/fm-wake-lib.sh"
+if [ "\$2" = relaunch ]; then
+  lock="$w/state/.secondmate-liveness-\$1.lock"
+  fm_lock_try_acquire "\$lock" || { echo "error: a secondmate liveness check is in progress for \$1; nothing was changed - retry the relaunch" >&2; exit 1; }
+  trap 'fm_lock_release "\$lock" || true' EXIT
+fi
+"$w/fakebin/fm-control.sh" "\$@"
+SH
+  chmod +x "$w/fakebin/fm-control-liveness-locked.sh"
+
+  out=$(PATH="$w/fakebin:$BASE_PATH" TMUX='' FM_BACKEND=tmux FM_HOME="$w" \
+    FM_STATE_OVERRIDE="$w/state" FM_CONFIG_OVERRIDE="$w/config" \
+    FM_IDLE_EXIT_CONTROL_BIN="$w/fakebin/fm-control-liveness-locked.sh" \
+    FM_IDLE_EXIT_CREW_STATE_BIN="$w/fakebin/fm-crew-state.sh" \
+    "$ROOT/bin/fm-send.sh" sm1 "triage the new bug report" 2>&1) \
+    || fail "fm-send to a sleeping secondmate must succeed: $out"
+  assert_contains "$out" "relaunched it" "fm-send must report relaunching the sleeping secondmate"
+  assert_contains "$(control_log "$w")" "sm1 relaunch" "routed work must relaunch the sleeping secondmate"
+  assert_absent "$w/state/sm1.idle-exit" "the wake must clear the idle-exit record"
+  assert_present "$w/state/.idle-exit-woke-sm1" "the wake must stamp .idle-exit-woke-sm1"
+  find "$w/state/sm1.inbox" -maxdepth 1 -name '*.msg' | grep -q . \
+    || fail "the routed message must stay durably recorded in sm1.inbox"
+  assert_equals "$head1" "$(git -C "$wt" rev-parse HEAD)" "parked child branch must stay intact across sleep and wake"
+  assert_present "$home/state/p1.meta" "parked child record must stay intact across sleep and wake"
+  pass "secondmate: routed work via fm-send wakes a sleeping mate without deadlocking on the liveness lock"
+}
+
+test_secondmate_parked_child_wait_clearing_wakes_sleeping_mate() {
+  local w now home wt pr_url head1
+  w=$(make_world sm-parked-wake)
+  add_secondmate "$w"
+  home="$w/sm1home"
+  now=$(date +%s)
+  pr_url="https://github.com/example/repo/pull/77"
+
+  # 1. Captain-held parked child: quiet tick stays asleep; resolved: wakes mate.
+  wt=$(add_sm_child_git_lane "$w" "$home" c1 fm/c1)
+  head1=$(git -C "$wt" rev-parse HEAD)
+  fm_write_meta "$home/state/c1.meta" \
+    "window=fm:fm-c1" "endpoint_task_id=c1" "worktree=$wt" \
+    "project=$w/project" "kind=ship" "mode=local-only" "harness=claude" \
+    "branch=fm/c1"
+  printf 'captain-held [at=%s]: held for decision\n' $(( now - 600 )) > "$home/state/c1.status"
+  printf 'zsh\n' > "$w/pane.c1"
+  stop_secondmate "$w"
+
+  run_idle "$w" tick
+  assert_not_contains "$(control_log "$w")" relaunch "a quiet tick with a still-parked child keeps the mate asleep"
+  assert_present "$w/state/sm1.idle-exit" "the stop record stays while the child remains parked"
+
+  printf 'resolved [at=%s]: captain approved\n' "$now" >> "$home/state/c1.status"
+  run_idle "$w" tick
+  assert_contains "$(control_log "$w")" "sm1 relaunch" "resolving a parked child wait must wake the sleeping mate"
+  assert_absent "$w/state/sm1.idle-exit" "the wake removes the stop record"
+
+  # 2. Dated pause parked child: arriving until time wakes the sleeping mate.
+  printf 'paused [at=%s]: waiting until %s\n' "$now" "$(iso_at $(( now + 9000 )))" > "$home/state/c1.status"
+  rm -f "$w/state/.idle-exit-woke-sm1"
+  stop_secondmate "$w"
+  printf 'paused [at=%s]: waiting until %s\n' $(( now - 120 )) "$(iso_at $(( now - 60 )))" > "$home/state/c1.status"
+  run_idle "$w" tick
+  assert_contains "$(control_log "$w")" "sm1 relaunch" "an elapsed child dated pause must wake the sleeping mate"
+  assert_absent "$w/state/sm1.idle-exit" "the wake removes the stop record"
+
+  # 3. Parked PR awaiting merge: armed PR poll returning merged wakes the sleeping mate.
+  printf 'pr=%s\n' "$pr_url" >> "$home/state/c1.meta"
+  printf 'done [at=%s]: PR %s checks green\n' $(( now - 600 )) "$pr_url" > "$home/state/c1.status"
+  arm_pr_poll_files "$home/state" c1 "$pr_url" example repo 77 || fail "setup: arm_pr_poll_files failed"
+  rm -f "$w/state/.idle-exit-woke-sm1" "$w/pr-poll.out"
+  stop_secondmate "$w"
+  run_idle "$w" tick
+  assert_not_contains "$(control_log "$w")" relaunch "an unmerged PR keeps the mate asleep"
+  printf 'merged\n' > "$w/pr-poll.out"
+  run_idle "$w" tick
+  assert_contains "$(control_log "$w")" "sm1 relaunch" "a merged parked PR must wake the sleeping mate"
+  assert_absent "$w/state/sm1.idle-exit" "the wake removes the stop record"
+  assert_present "$home/state/c1.check.sh" "the read-only poll wake must not mutate the secondmate home"
+
+  # 4. Confirmed review-park child: gate exit 3 (review activity) wakes the sleeping mate.
+  rm -f "$w/pr-poll.out" "$home/state/c1.check.sh" "$home/state/c1.pr-poll" "$home/state/c1.pr-poll-registration"
+  printf 'pr=%s\nhead=%s\nparked_at=%s\nslot_leased=no\n' "$pr_url" "$head1" $(( now - 600 )) \
+    > "$home/state/c1.review-park"
+  printf '0\n' > "$w/park-gate.c1.rc"
+  rm -f "$w/state/.idle-exit-woke-sm1"
+  stop_secondmate "$w"
+  run_idle "$w" tick
+  assert_not_contains "$(control_log "$w")" relaunch "a clean review-parked PR keeps the mate asleep"
+  printf '3\n' > "$w/park-gate.c1.rc"
+  run_idle "$w" tick
+  assert_contains "$(control_log "$w")" "sm1 relaunch" "review activity on a review-parked child must wake the sleeping mate"
+  assert_absent "$w/state/sm1.idle-exit" "the wake removes the stop record"
+  pass "secondmate: a sleeping mate wakes when a parked child's wait clears (resolved, until, merged PR, or review-park change)"
+}
+
 test_decision_wait_threshold_both_sides
 test_held_wait_threshold
 test_dated_pause_threshold_both_sides
@@ -737,3 +1191,9 @@ test_unreadable_or_unclassified_tree_is_not_stopped
 test_exit_picker_is_dismissed_and_leaves_no_record
 test_secondmate_with_background_child_is_not_stopped
 test_review_park_refuses_idle_exit_in_preflight_and_under_meta_lock
+test_secondmate_own_watcher_and_supervision_helpers_sleep_by_identity
+test_secondmate_with_parked_children_sleeps_and_preserves_them
+test_secondmate_with_live_busy_child_does_not_sleep
+test_secondmate_exempt_never_sleeps_and_wakes_if_sleeping
+test_secondmate_routed_work_via_fm_send_wakes_without_liveness_deadlock
+test_secondmate_parked_child_wait_clearing_wakes_sleeping_mate

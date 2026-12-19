@@ -1004,13 +1004,14 @@ The flag is a home-local preference and is not inherited by secondmate homes.
 Firstmate stops idle agent sessions to free their memory and relaunches them when they are needed again.
 It is on by default in every home.
 A ship or scout worker stops when it has waited on the captain or an owner with no known end for longer than the wait threshold, or at once when it is paused with an `until` time more than the dated-pause threshold away; a pause declared before a relaunch does not stop the worker again.
-A local secondmate stops when it has had no work under way for longer than its idle threshold.
+A local secondmate stops when it is not exempted by `secondmate_exempt` and has had no active work under way for longer than its idle threshold.
 A session counts as idle only when its agent and everything the agent started are doing nothing: a worker or secondmate with a test run, shell, or server still running under its agent is busy and is not stopped, and a process tree that cannot be read counts as busy.
 The agent's own helpers started with the session, such as tool servers, do not count as work.
+For a local secondmate, its own supervision watcher and helpers - verified by OS process identity from its home's runtime records rather than process-name guesses - do not count as busy work while its supervision host is not running a turn; any unrelated background job or active supervision turn still keeps the mate running.
 If a stop is still attempted and the harness answers with its background-work exit picker, the picker is dismissed without choosing exit and the session keeps running.
-A secondmate also needs no live worker under it, and its own background jobs fall under the same rule.
-A stop keeps the worker's local copy, branch, uncommitted changes, instructions, and task record, and a relaunch starts a fresh agent in the same place with a note naming the wait and why it was relaunched.
-A steer sent to a stopped session relaunches it before the doorbell rings, and the watcher relaunches a stopped worker when its wait time arrives or its wait is answered or released, and a stopped secondmate when it receives work.
+A secondmate also needs no actively running child lane under it; parked child lanes (review-parked, idle-exited with their wait intact, held, externally paused, or finished-parked / PR ready awaiting merge with no open decisions and no active work) do not count as work under way and stay untouched while the mate sleeps.
+A stop keeps every local copy, branch, uncommitted change, instructions, and task record intact, and a relaunch starts a fresh agent in the same place (with a progress note for a worker, and with its charter untouched for a secondmate).
+A steer sent to a stopped session relaunches it before the doorbell rings, and the watcher relaunches a stopped worker when its wait time arrives or its wait is answered or released, and a stopped secondmate when work is routed to it, when it is exempted by `secondmate_exempt`, when its wake queue gains a row, or when a parked child lane's wait clears (status change, elapsed wait time, merged or degraded PR poll, or review-park gate change).
 A stopped secondmate is left down by the secondmate liveness check, while a secondmate that crashes is still relaunched exactly as before.
 A config push or session start writes changed inherited config into a stopped secondmate's home without waking it for a reread, because it reads its current config when it relaunches.
 
@@ -1022,11 +1023,13 @@ The optional local, gitignored `config/idle-exit` file is the one place these se
 | `secondmates` | `on` | `off` stops no more secondmates |
 | `worker_wait_secs` | `4500` | how long a wait with no known end must last before its worker stops |
 | `worker_until_secs` | `4500` | a dated pause stops its worker only while its `until` time is more than this far away |
-| `secondmate_idle_secs` | `4500` | how long a secondmate must have had no work before it stops |
+| `secondmate_idle_secs` | `4500` | how long a secondmate must have had no active work before it stops |
+| `secondmate_exempt` | empty | comma- or space-separated local secondmate task ids to keep always on and never stop (repeatable) |
 
-Each default is 75 minutes: the 60-minute life of the prompt cache these sessions use plus 15 minutes of margin, so a wait that ends sooner resumes on a warm cache instead of paying a relaunch.
-Turning a behavior off stops new exits only; a session already stopped still relaunches on its triggers.
-A malformed value turns its behavior off and the watcher reports it once.
+Each default threshold is 75 minutes: the 60-minute life of the prompt cache these sessions use plus 15 minutes of margin, so a wait that ends sooner resumes on a warm cache instead of paying a relaunch.
+Turning `workers` or `secondmates` off stops new exits only; a session already stopped still relaunches on its triggers.
+Adding an already-stopped secondmate to `secondmate_exempt` wakes it on the next tick.
+A malformed value turns its behavior off and the watcher reports it once; a malformed `secondmate_exempt` turns secondmate exits off so an exempt mate is never stopped by mistake.
 The file is home-local and not inherited by secondmate homes.
 The full behavior contract, the exact qualifying waits, and the record format are owned by [`bin/fm-idle-exit.sh`](../bin/fm-idle-exit.sh); the watcher calls its `tick` command on each check sweep.
 
