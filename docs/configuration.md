@@ -1013,7 +1013,7 @@ A secondmate also needs no actively running child lane under it; parked child la
 A wait that a sleeping mate could not observe keeps it awake: a child paused with no `until` time, or a custom check script in its home other than a PR poll or Firstmate's standing home observers (`contributions.check.sh`, `pr-health.check.sh`, `pr-follow.check.sh`, `startup-growth.check.sh`, `mail.check.sh`, and `x-watch.check.sh`).
 A stop keeps every local copy, branch, uncommitted change, instructions, and task record intact, and a relaunch starts a fresh agent in the same place (with a progress note for a worker, and with its charter untouched for a secondmate).
 A steer sent to a stopped session relaunches it before the doorbell rings, and the watcher relaunches a stopped worker when its wait time arrives or its wait is answered or released, and a stopped secondmate when work is routed to it, when it is exempted by `secondmate_exempt`, when its wake queue gains a row, or when a parked child lane's wait clears (status change, elapsed wait time, merged or degraded PR poll, or a review-park relaunch trigger or close without merge).
-Each watcher sweep spends about 30 seconds on those per-lane reads and leaves the rest for the next sweep.
+Each watcher sweep spends about 30 seconds on secondmate checks (awake mates and parked child lanes) and leaves the rest for the next sweep; a mate whose checks cannot finish within one sweep stays awake.
 A stopped secondmate is left down by the secondmate liveness check, while a secondmate that crashes is still relaunched exactly as before.
 A config push or session start writes changed inherited config into a stopped secondmate's home without waking it for a reread, because it reads its current config when it relaunches.
 
@@ -1026,7 +1026,7 @@ The optional local, gitignored `config/idle-exit` file is the one place these se
 | `worker_wait_secs` | `4500` | how long a wait with no known end must last before its worker stops |
 | `worker_until_secs` | `4500` | a dated pause stops its worker only while its `until` time is more than this far away |
 | `secondmate_idle_secs` | `4500` | how long a secondmate must have had no active work before it stops |
-| `secondmate_exempt` | empty | comma- or space-separated local secondmate task ids to keep always on and never stop (repeatable) |
+| `secondmate_exempt` | none | one local secondmate task id to keep always on and never stop; repeat the line for each further id |
 
 Each default threshold is 75 minutes: the 60-minute life of the prompt cache these sessions use plus 15 minutes of margin, so a wait that ends sooner resumes on a warm cache instead of paying a relaunch.
 Turning `workers` or `secondmates` off stops new exits only; a session already stopped still relaunches on its triggers.

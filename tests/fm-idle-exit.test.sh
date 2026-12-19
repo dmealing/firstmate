@@ -748,7 +748,7 @@ SH
 # --- secondmate watcher identity, parked children, exemption, and wakes ------
 
 write_watcher_lock() {  # <sm-home> <pid> [watcher-path] [fm-home-override] [id-override]
-  local home=$1 pid=$2 wpath=${3:-$ROOT/bin/fm-watch.sh} lhome=${4:-$1} ident=${5:-}
+  local home=$1 pid=$2 wpath=${3:-$1/bin/fm-watch.sh} lhome=${4:-$1} ident=${5:-}
   if [ -z "$ident" ]; then
     ident=$(bash -c '. "$1/bin/fm-wake-lib.sh"; fm_pid_identity "$2"' _ "$ROOT" "$pid")
   fi
@@ -788,12 +788,12 @@ test_secondmate_own_watcher_and_supervision_helpers_sleep_by_identity() {
   assert_absent "$w/state/sm1.idle-exit" "an unverified process named fm-watch.sh must not be exempted by name"
 
   # A .watch.lock pointing to a different home or wrong identity must also fail closed.
-  write_watcher_lock "$w/sm1home" "$wpid" "$ROOT/bin/fm-watch.sh" "$w/otherhome"
+  write_watcher_lock "$w/sm1home" "$wpid" "" "$w/otherhome"
   printf '%s\n' $(( now - 4560 )) > "$w/state/.idle-exit-since-sm1"
   run_idle "$w" tick
   assert_absent "$w/state/sm1.idle-exit" "a .watch.lock naming another home must not exempt the process"
 
-  write_watcher_lock "$w/sm1home" "$wpid" "$ROOT/bin/fm-watch.sh" "$w/sm1home" "wrong-identity"
+  write_watcher_lock "$w/sm1home" "$wpid" "" "$w/sm1home" "wrong-identity"
   printf '%s\n' $(( now - 4560 )) > "$w/state/.idle-exit-since-sm1"
   run_idle "$w" tick
   assert_absent "$w/state/sm1.idle-exit" "a .watch.lock with a mismatched pid-identity must not exempt the process"
@@ -1027,13 +1027,12 @@ test_secondmate_exempt_never_sleeps_and_wakes_if_sleeping() {
 
   # Adding an already-sleeping mate (sm2) to secondmate_exempt wakes it on the next tick.
   : > "$w/control.log"
-  printf 'secondmate_exempt=sm1, sm2\n' > "$w/config/idle-exit"
+  printf 'secondmate_exempt=sm1\nsecondmate_exempt=sm2\n' > "$w/config/idle-exit"
   run_idle "$w" tick
   assert_contains "$(control_log "$w")" "sm2 relaunch" "exempting a sleeping mate must wake it on tick"
   assert_absent "$w/state/sm2.idle-exit" "waking an exempted mate removes its stop record"
 
-  # Repeated secondmate_exempt lines accumulate.
-  printf 'secondmate_exempt=sm1\nsecondmate_exempt=sm2\n' > "$w/config/idle-exit"
+  # Every listed mate stays exempt.
   printf '%s\n' $(( now - 4560 )) > "$w/state/.idle-exit-since-sm2"
   run_idle "$w" tick
   assert_absent "$w/state/sm2.idle-exit" "repeated secondmate_exempt lines must exempt every listed mate"
@@ -1050,7 +1049,7 @@ test_secondmate_exempt_never_sleeps_and_wakes_if_sleeping() {
   printf 'secondmate_exempt=sm?\n' > "$w/config/idle-exit"
   : > "$w/sm9"
   out=$(cd "$w" && run_idle "$w" tick)
-  assert_contains "$out" "invalid task id 'sm?'" "a glob must be rejected, not expanded to file names"
+  assert_contains "$out" "secondmate_exempt=sm? is not one task id" "a glob must be rejected, not expanded to file names"
   pass "secondmate: secondmate_exempt keeps named mates always on, wakes sleeping ones, and fails safe when malformed"
 }
 
@@ -1232,6 +1231,42 @@ test_sleeping_lane_reads_are_budgeted_and_resume() {
   pass "secondmate: per-lane reads share a tick budget and resume where it ran out"
 }
 
+test_awake_mate_child_reads_are_budgeted_without_starving() {
+  local w now mate cid
+  w=$(make_world sm-awake-budget)
+  add_named_secondmate "$w" sm1
+  add_named_secondmate "$w" sm2
+  now=$(date +%s)
+  for cid in sm1/c1 sm2/c2 sm2/c3; do
+    mate=${cid%/*}
+    cid=${cid#*/}
+    fm_write_meta "$w/${mate}home/state/$cid.meta" \
+      "window=fm:fm-$cid" "endpoint_task_id=$cid" "kind=ship" "harness=claude"
+    printf 'captain-held [at=%s]: held\n' "$now" > "$w/${mate}home/state/$cid.status"
+    printf 'zsh\n' > "$w/pane.$cid"
+  done
+  cat > "$w/fakebin/fm-crew-state.sh" <<SH
+#!/usr/bin/env bash
+printf '%s\n' "\$1" >> "$w/crew.log"
+case "\$1" in c1|c2) sleep 3 ;; esac
+echo 'state: paused · source: status-log · held'
+SH
+
+  FM_IDLE_EXIT_TICK_SECS=5 run_idle "$w" tick
+  assert_present "$w/state/.idle-exit-since-sm1" "a fully read mate is observed idle"
+  assert_absent "$w/state/.idle-exit-since-sm2" "a mate cut short by the budget is not observed idle"
+  assert_no_grep 'c3' "$w/crew.log" "a spent budget must stop the child reads"
+  FM_IDLE_EXIT_TICK_SECS=5 run_idle "$w" tick
+  assert_present "$w/state/.idle-exit-since-sm2" "a cut-short mate gets a full budget on the next tick"
+
+  printf 'row\n' > "$w/sm1home/state/.wake-queue"
+  : > "$w/crew.log"
+  FM_IDLE_EXIT_TICK_SECS=5 run_idle "$w" tick
+  assert_no_grep 'c1' "$w/crew.log" "a busy mate's child lanes are not read"
+  assert_absent "$w/state/.idle-exit-since-sm1" "a busy mate keeps no idle stamp"
+  pass "secondmate: awake mates' child reads share the tick budget without starving a mate"
+}
+
 test_secondmate_real_fm_pr_check_and_standing_observers_sleep() {
   local w now home wt head1 pr_url obs
   w=$(make_world sm-real-pr-check)
@@ -1333,4 +1368,5 @@ test_secondmate_routed_work_via_fm_send_wakes_without_liveness_deadlock
 test_secondmate_parked_child_wait_clearing_wakes_sleeping_mate
 test_secondmate_stays_awake_for_waits_it_could_not_observe
 test_sleeping_lane_reads_are_budgeted_and_resume
+test_awake_mate_child_reads_are_budgeted_without_starving
 test_secondmate_real_fm_pr_check_and_standing_observers_sleep
