@@ -68,8 +68,9 @@
 #            dispatch take it ahead of other queued work; a refused, superseded,
 #            or skipped answer never touches the priority, a replay sets the
 #            same priority again, and a priority that could not be set is named
-#            in the result line for firstmate to set by hand, because the
-#            recorded release has already retired the item. Drop is refused,
+#            in the result line and queued to firstmate as a check wake to set
+#            by hand, because the recorded release has already retired the
+#            item. Drop is refused,
 #            leaving the call held and not retried, while another open task is
 #            blocked by this one, while the task is in flight, or while it has a
 #            pull request (a PR link on its backlog row or a `pr=` in its task
@@ -443,9 +444,13 @@ page_ack() {  # <key>
   fi
 }
 
-rec_lock() {
+wake_lib() {
   # shellcheck source=bin/fm-wake-lib.sh
   [ "$(type -t fm_lock_acquire_wait_max)" = function ] || . "$SCRIPT_DIR/fm-wake-lib.sh"
+}
+
+rec_lock() {
+  wake_lib
   fm_attention_lock "$STATE"
 }
 
@@ -566,6 +571,10 @@ apply_answer() {  # <source-id> <sequence> <item-json>
       # never leaves a priority behind.
       if [ -n "$priority" ] \
         && ! err=$(home_env "$SCRIPT_DIR/fm-tasks-axi.sh" update "$task" --priority "$priority" 2>&1 >/dev/null); then
+        wake_lib
+        fm_wake_append check "attention-priority:$task" \
+          "check: attention-priority $task: the captain's release is recorded but its queue priority is not set; run fm-tasks-axi.sh update $task --priority $priority" \
+          >/dev/null || die "cannot queue the priority notice for $task"
         record_result "$key" "released, but its queue priority could not be set ($(refusal_reason "$err")); firstmate will set it"
         home_env "$SCRIPT_DIR/fm-attention.sh" settle "$task" "$occ" >/dev/null 2>&1 || true
         return 0

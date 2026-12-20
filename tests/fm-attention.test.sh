@@ -585,7 +585,9 @@ test_a_priority_that_could_not_be_set_is_reported() {
   [ "$(item_status "$home" "$key")" = closed ] || fail "the released Do it now left its item open"
   assert_contains "$(jq -r '.body' <<<"$(page_item "$home" "$key")")" \
     "released, but its queue priority could not be set" "the page does not say the priority is still owed"
-  pass "a Do it now whose priority could not be set after the release says so on the page"
+  assert_contains "$(cat "$home/state/.wake-queue" 2>/dev/null)" "update work-n --priority 0" \
+    "firstmate was not told which priority is still owed"
+  pass "a Do it now whose priority could not be set after the release says so on the page and wakes firstmate"
 }
 
 test_a_refused_release_keeps_the_previous_priority() {

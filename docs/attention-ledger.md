@@ -99,7 +99,7 @@ It reports only answers to keys this home published and still records, so each h
 
 Words the captain types alongside Do it now, Next, or Drop, other than the button's own label, are kept on the recorded answer as a trailing `Captain note:`.
 The listener sets that priority through `bin/fm-tasks-axi.sh update --priority` only after the intake has recorded the release, so a refused, superseded, or skipped answer never leaves a priority behind.
-Recording the release retires the item, so a priority that could not be set is not retried; the result line says so and firstmate sets it by hand.
+Recording the release retires the item, so a priority that could not be set is not retried; the result line says so, and a check wake names the task and the owed priority for firstmate to set by hand.
 
 Drop records the call as finished work, so it never closes work another task depends on or work that is still live.
 It is refused while another open task is blocked by this one, while the task is in flight, or while it has a pull request: a PR link on its backlog row, or a `pr=` in its task record.
