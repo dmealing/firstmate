@@ -206,6 +206,18 @@
       "section": "Backlog backend (.tasks.toml / config/backlog-backend)"
     },
     {
+      "name": "queue-order",
+      "file": "data/queue-order",
+      "store": "data",
+      "group": "behaviour",
+      "type": "lines",
+      "default": null,
+      "applies": "next-use",
+      "captain": false,
+      "description": "Per-home explicit dispatch and display order of queued and held task ids, one per line",
+      "section": "Queue order (data/queue-order)"
+    },
+    {
       "name": "backend",
       "file": "config/backend",
       "group": "workers",

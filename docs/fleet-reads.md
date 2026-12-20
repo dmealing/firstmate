@@ -1,6 +1,6 @@
 # Fleet reads
 
-`bin/fm-fleet-read.sh` gives outside tools a documented way to look inside a firstmate home without spending model tokens: a worker's recent screen, a task's validation steps and findings, the commits on its branch, its PR checks, and the home's gate runs over a window.
+`bin/fm-fleet-read.sh` gives outside tools a documented way to look inside a firstmate home without spending model tokens: a worker's recent screen, a task's validation steps and findings, the commits on its branch, its PR checks, the home's gate runs over a window, and its explicit queue order.
 It complements the append-only [fleet activity ledger](fleet-ledger.md), which records what happened; these commands answer what a task looks like right now.
 This page is their contract.
 
@@ -12,6 +12,7 @@ FM_HOME=/path/to/home bin/fm-fleet-read.sh validation <task>
 FM_HOME=/path/to/home bin/fm-fleet-read.sh commits <task> [--limit N]
 FM_HOME=/path/to/home bin/fm-fleet-read.sh checks <task> [--max-age SECS]
 FM_HOME=/path/to/home bin/fm-fleet-read.sh gate-runs [--days N | --since EPOCH]
+FM_HOME=/path/to/home bin/fm-fleet-read.sh queue-order
 ```
 
 `FM_HOME` must be set explicitly; there is no default home.
@@ -113,6 +114,17 @@ It reads one state database: the one `NM_HOME` names, else the one [`config/nm-h
 On a home that runs one daemon per workspace, runs in the other databases are not listed.
 `task` names a live task whose record has that branch, else a cleaned-up task whose run the opt-in `data/pipeline-spend.jsonl` ledger lists, else `null`.
 Reasons when unavailable: `no-state`, `state-unreadable`.
+
+### queue-order
+
+The home's active explicit queue order from `data/queue-order`, filtered against this home's backlog so closed, running unheld in-flight, and vanished ids drop out silently ([queue order contract](configuration.md#queue-order-dataqueue-order)).
+
+| Member    | Meaning |
+| --------- | ------- |
+| `present` | `true` when `data/queue-order` exists in this home, `false` when absent |
+| `order[]` | Active queued and held task ids in explicit order (`[]` when absent or empty) |
+
+Reasons when unavailable: `unreadable` (when `data/queue-order` is a symlink, non-regular file, or unreadable, or when the home's backlog cannot be read).
 
 ## Limits
 

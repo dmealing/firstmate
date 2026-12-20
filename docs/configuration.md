@@ -44,6 +44,7 @@ Each entry names the setting, its file, its group, its type, its default, when a
 A setting's name is its path under `config/`, such as `calm` or `crew-dispatch.json`.
 Per-secondmate account pins use the secondmate id in the name, such as `secondmate-accounts/<id>/claude-account`.
 A registered project's delivery mode and merge posture are `project.<name>.mode` and `project.<name>.yolo`, stored as that project's bracket tokens in `data/projects.md`.
+A home's explicit queue order is `queue-order`, stored in `data/queue-order` and validated against that home's open queued and held backlog items.
 `list` shows each template row once and then one row for each registered project and each existing per-secondmate directory.
 
 | Type | Value and file |
@@ -197,7 +198,7 @@ Each effective `FM_HOME` contains private operational directories.
 
 - Project and secondmate registries.
 - Captain preferences and optional shared captain preferences.
-- Learnings, backlog, briefs, scout reports, optional task status archives, and the optional per-task no-mistakes pipeline-spend ledger.
+- Learnings, backlog, explicit queue order (`data/queue-order`), briefs, scout reports, optional task status archives, and the optional per-task no-mistakes pipeline-spend ledger.
 - Explicitly installed content-addressed extension packages under `data/extensions/packages/`.
 - Backups and the audit log of changes made through the [settings command](#settings-command-binfm-settingssh).
 
@@ -637,9 +638,24 @@ Either would place a row In flight without a task record, status file, or inbox,
 The wrapper still passes through the documented direct transition `tasks-axi start <id>`.
 Completion refuses to report success until the item is closed, and session start reconciles this home's own books after an interrupted run.
 
-Firstmate dispatches ready work in the order `bin/fm-tasks-axi.sh ready` lists it: highest backlog priority first (0, then 1, through 4), with an item that has no priority counted as normal (2) and backlog order kept within one priority.
-`tasks-axi ready` itself lists backlog order, so the wrapper and the session-start digest's ready group apply that order ([`bin/fm-tasks-axi-lib.sh`](../bin/fm-tasks-axi-lib.sh) `fm_tasks_axi_ready_by_priority`).
-The attention page answers that set a priority, and the priority each one sets, are owned by the [attention ledger](attention-ledger.md).
+Firstmate dispatches ready work in the order `bin/fm-tasks-axi.sh ready` lists it: this home's explicit queue order (`data/queue-order`) first, then highest backlog priority first (0, then 1, through 4), with an item that has no priority counted as normal (2) and backlog order kept within one priority.
+`tasks-axi ready` itself lists backlog order, so the wrapper and the session-start digest's ready and held groups apply that order ([`bin/fm-tasks-axi-lib.sh`](../bin/fm-tasks-axi-lib.sh) `fm_tasks_axi_ready_by_priority` and `fm_tasks_axi_order_task_list`).
+The attention page answers that set a priority and update the queue order are owned by the [attention ledger](attention-ledger.md).
+
+### Queue order (data/queue-order)
+
+Each home may keep a durable explicit order of queued and held task ids at `data/queue-order`, one task id per line.
+On read, blank lines and `#` comments are ignored, duplicate ids keep their first occurrence, and any id that has closed, moved to unheld in-flight work, or vanished from the backlog drops out silently.
+Items listed in `data/queue-order` come first in that exact order, ahead of any unlisted items regardless of backlog priority.
+Unlisted items keep their current order after the listed ones: highest backlog priority first (0 through 4, normal 2) and backlog order within a priority for ready work, or existing order for held work.
+
+When the attention page applies a `Do it now` or `Next` release, it sets the backlog priority (0 or 1) and updates `data/queue-order` atomically under the shared queue-order lock (`bin/fm-queue-order-lib.sh`): `Do it now` moves the task to position 1, and `Next` places it right after any leading priority-0 tasks (or, when `data/queue-order` is currently empty, after any existing queued priority-0 tasks in backlog order).
+A later explicit reorder through `bin/fm-settings.sh set queue-order` replaces the whole order atomically, so moving a task ahead of an earlier `Do it now` or `Next` item takes effect without changing its backlog priority.
+
+Read the active order with `FM_HOME=<home> bin/fm-settings.sh get queue-order`, `FM_HOME=<home> bin/fm-fleet-read.sh queue-order`, or the `backlog.queue_order` member of `bin/fm-fleet-snapshot.sh` (and `queue_order` in `state/home-summary.json`).
+Replace the whole order atomically in one call with `FM_HOME=<home> bin/fm-settings.sh set queue-order -` (passing one task id per line on stdin, or an empty value or `--unset` to clear it).
+Validation refuses unknown ids, closed (`done`) ids, unheld in-flight ids, duplicates, and malformed or unsafe ids with a clear message before writing anything.
+The file is per-home under `data/` and is not inherited from the primary home by secondmates.
 
 When a spawn is interrupted after launch delivery began, its exit path re-reads the paired task record and the backlog row under the same per-task lock as the commit, repairs a row the commit believed it had moved, and reports only what was verified or honestly attempted, never intent phrased as outcome ([`bin/fm-spawn.sh`](../bin/fm-spawn.sh); [`tests/fm-backlog-atomicity.test.sh`](../tests/fm-backlog-atomicity.test.sh)).
 

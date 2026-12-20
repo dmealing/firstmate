@@ -17,9 +17,12 @@
 # `show` (including `view`) and `list` decode stored captain-hold reasons
 # through bin/fm-hold-reason-lib.sh, which owns the field-only decoding contract.
 # Decoded reasons use quoted strings so embedded line breaks remain intact.
-# `ready` lists dispatchable work highest priority first, the order firstmate
+# `ready` lists dispatchable work in this home's explicit queue order
+# (data/queue-order) first and then highest priority first, the order firstmate
 # dispatches it in (fm_tasks_axi_ready_by_priority in bin/fm-tasks-axi-lib.sh
-# owns it); when the priorities cannot be read it prints tasks-axi's own order.
+# owns it); with --include-held, held rows follow the explicit queue order too.
+# When neither priorities nor the queue order can be read it prints tasks-axi's
+# own order.
 #
 # Why it exists: a bare `tasks-axi` resolves the tracked `.tasks.toml` paths
 # against its working directory, so from the code root it forks the queue
@@ -63,6 +66,8 @@ FM_HOME="${FM_HOME:-${FM_ROOT_OVERRIDE:-$FM_ROOT}}"
 DATA="${FM_DATA_OVERRIDE:-$FM_HOME/data}"
 # shellcheck source=bin/fm-tasks-axi-lib.sh disable=SC1091
 . "$SCRIPT_DIR/fm-tasks-axi-lib.sh"
+# shellcheck source=bin/fm-queue-order-lib.sh disable=SC1091
+. "$SCRIPT_DIR/fm-queue-order-lib.sh"
 # shellcheck source=bin/fm-backlog-transition-lib.sh disable=SC1091
 . "$SCRIPT_DIR/fm-backlog-transition-lib.sh"
 # shellcheck source=bin/fm-hold-reason-lib.sh disable=SC1091
@@ -156,8 +161,12 @@ case "${1:-}" in
   ready)
     ready_rc=0
     ready_out=$(tasks-axi ${ARGS[@]+"${ARGS[@]}"}) || ready_rc=$?
-    if [ "$ready_rc" -eq 0 ] && priorities=$(tasks-axi list --state queued --fields priority 2>/dev/null); then
-      ready_out=$(fm_tasks_axi_ready_by_priority "$ready_out" "$priorities")
+    if [ "$ready_rc" -eq 0 ]; then
+      queue_order=$(fm_queue_order_read_raw "$DATA" 2>/dev/null || true)
+      priorities=$(tasks-axi list --state queued --fields priority 2>/dev/null) || priorities=
+      if [ -n "$priorities" ] || [ -n "$queue_order" ]; then
+        ready_out=$(fm_tasks_axi_ready_by_priority "$ready_out" "$priorities" "$queue_order")
+      fi
     fi
     [ -z "$ready_out" ] || printf '%s\n' "$ready_out"
     exit "$ready_rc"

@@ -64,13 +64,16 @@
 #            stays answered on the page to be retried later. Once the intake
 #            has recorded a Do it now or Next release, and only then, the task's
 #            backlog priority is set through `fm-tasks-axi.sh update --priority`
-#            (0 for Do it now, 1 for Next), so firstmate's ready list and
-#            dispatch take it ahead of other queued work; a refused, superseded,
-#            or skipped answer never touches the priority, a replay sets the
-#            same priority again, and a priority that could not be set is named
-#            in the result line and queued to firstmate as a check wake to set
-#            by hand, because the recorded release has already retired the
-#            item. Drop is refused,
+#            (0 for Do it now, 1 for Next) and the task is placed in
+#            data/queue-order via fm_queue_order_promote (position 1 for Do it
+#            now; right after leading priority-0 items for Next), so firstmate's
+#            ready list and dispatch take it ahead of other queued work even
+#            when an explicit queue order already exists; a refused, superseded,
+#            or skipped answer never touches the priority or queue order, a
+#            replay is idempotent, and a priority or queue-order update that
+#            could not be applied is named in the result line and queued to
+#            firstmate as a check wake to set by hand, because the recorded
+#            release has already retired the item. Drop is refused,
 #            leaving the call held and not retried, while another open task is
 #            blocked by this one, while the task is in flight, or while it has a
 #            pull request (a PR link on its backlog row or a `pr=` in its task
@@ -108,6 +111,8 @@ usage() { sed -n '2,/^set -u$/p' "${BASH_SOURCE[0]}" | sed '$d; s/^# \{0,1\}//';
 
 # shellcheck source=bin/fm-attention-lib.sh
 . "$SCRIPT_DIR/fm-attention-lib.sh"
+# shellcheck source=bin/fm-queue-order-lib.sh
+. "$SCRIPT_DIR/fm-queue-order-lib.sh"
 # shellcheck source=bin/fm-timeout-lib.sh
 . "$SCRIPT_DIR/fm-timeout-lib.sh"
 
@@ -578,6 +583,17 @@ apply_answer() {  # <source-id> <sequence> <item-json>
         record_result "$key" "released, but its queue priority could not be set ($(refusal_reason "$err")); firstmate will set it"
         home_env "$SCRIPT_DIR/fm-attention.sh" settle "$task" "$occ" >/dev/null 2>&1 || true
         return 0
+      fi
+      if [ "$action" = now ] || [ "$action" = next ]; then
+        if ! err=$(fm_queue_order_promote "$FM_HOME" "$DATA" "$CONFIG" "$task" "$action" 2>&1 >/dev/null); then
+          wake_lib
+          fm_wake_append check "attention-queue-order:$task" \
+            "check: attention-queue-order $task: the captain's release is recorded with priority $priority but data/queue-order could not be updated; place $task in data/queue-order via fm-settings.sh set queue-order" \
+            >/dev/null || die "cannot queue the queue-order notice for $task"
+          record_result "$key" "released, but its queue order could not be updated ($(refusal_reason "$err")); firstmate will set it"
+          home_env "$SCRIPT_DIR/fm-attention.sh" settle "$task" "$occ" >/dev/null 2>&1 || true
+          return 0
+        fi
       fi
       case "$action:$mode" in
         backlog:*) done_line='released to the backlog; it goes ahead when there is room' ;;

@@ -1152,10 +1152,71 @@ EOF
   pass "home-summary excludes kind=secondmate from unowned_current and terminal_in_flight"
 }
 
+test_snapshot_and_home_summary_expose_queue_order() {
+  local home fakebin out contrib summary
+  home=$(make_home queue-order-snapshot)
+  fakebin=$(make_fakebin "$home")
+  cat > "$home/data/backlog.md" <<'EOF'
+# Backlog
+
+## In flight
+- [ ] live-run - Running task (repo: alpha) (kind: ship) (since 2026-07-10)
+
+## Queued
+- [ ] q-old - Older queued task (repo: alpha) (kind: ship) (since 2026-07-01)
+- [ ] q-new - Newer queued task (repo: alpha) (kind: ship) (since 2026-07-12)
+- [ ] q-mid - Middle queued task (repo: alpha) (kind: ship) (since 2026-07-05)
+- [ ] hold-a - First held call (repo: alpha) (kind: ship) (since 2026-07-10) (hold: decide A) (hold-kind: captain)
+- [ ] hold-b - Second held call (repo: alpha) (kind: ship) (since 2026-07-11) (hold: decide B) (hold-kind: captain)
+
+## Done
+- [x] done-old - Finished work (repo: alpha) (kind: ship) (done 2026-07-09)
+EOF
+  fm_write_meta "$home/state/live-run.meta" \
+    "window=firstmate:fm-live-run" \
+    "worktree=$home/projects/alpha" \
+    "project=alpha" \
+    "harness=claude" \
+    "kind=ship" \
+    "mode=no-mistakes"
+  cat > "$home/data/queue-order" <<'EOF'
+# explicit captain order
+done-old
+vanished-id
+live-run
+q-old
+hold-b
+q-mid
+hold-a
+EOF
+  out=$(PATH="$fakebin:$PATH" FM_SNAPSHOT_NOW=2026-07-15T12:00:00Z FM_HOME="$home" "$SNAPSHOT" --json) || fail "fleet snapshot failed"
+  [ -n "$out" ] || fail "fleet snapshot produced empty output"
+  printf '%s' "$out" | jq -e '
+    .backlog.queue_order == ["q-old","hold-b","q-mid","hold-a"]
+  ' >/dev/null || fail "fleet snapshot backlog.queue_order mismatch: $out"
+
+  contrib=$(PATH="$fakebin:$PATH" FM_SNAPSHOT_NOW=2026-07-15T12:00:00Z FM_HOME="$home" "$SNAPSHOT" --contribution-input) || fail "contribution-input failed"
+  [ -n "$contrib" ] || fail "contribution-input produced empty output"
+  printf '%s' "$contrib" | jq -e '
+    .backlog.queue_order == ["q-old","hold-b","q-mid","hold-a"]
+  ' >/dev/null || fail "contribution-input backlog.queue_order mismatch: $contrib"
+
+  summary=$(PATH="$fakebin:$PATH" FM_SNAPSHOT_NOW=2026-07-15T12:00:00Z FM_HOME="$home" "$SNAPSHOT" --secondmate-home-summary) || fail "home-summary failed"
+  [ -n "$summary" ] || fail "home-summary produced empty output"
+  printf '%s' "$summary" | jq -e '
+    .queue_order == ["q-old","hold-b","q-mid","hold-a"]
+      and ([.queued[] | select(.captain_actionable != true) | .id] == ["q-old","q-mid","q-new"])
+      and ([.queued[] | select(.captain_actionable == true) | .id] == ["hold-b","hold-a"])
+      and ([.decisions_open[] | .id] == ["hold-b","hold-a"])
+  ' >/dev/null || fail "home-summary did not expose and honour queue_order: $summary"
+  pass "fleet snapshot, contribution-input, and home-summary expose active queue_order and honour it"
+}
+
 fm_test_run \
   test_empty_fleet_json \
   test_fixture_snapshot_json \
   test_home_summary_excludes_secondmate_from_child_inventory \
+  test_snapshot_and_home_summary_expose_queue_order \
   test_undated_captain_hold_phrasing_and_aging \
   test_hold_buckets_are_total_and_text_blind \
   test_main_inventory_orphan_and_unstructured_disclosure \

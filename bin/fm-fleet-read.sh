@@ -3,7 +3,8 @@
 # shellcheck disable=SC2016
 # fm-fleet-read.sh - zero-token, read-only JSON reads of one firstmate home for
 # outside tools: a worker's recent screen, a task's validation state, its
-# commits, its PR checks, and the home's gate runs over a window.
+# commits, its PR checks, the home's gate runs over a window, and the home's
+# explicit queue order.
 #
 # Usage (FM_HOME must be set explicitly; there is no default home):
 #   fm-fleet-read.sh screen <task> [--lines N]       N: 1-200, default 40
@@ -11,6 +12,7 @@
 #   fm-fleet-read.sh commits <task> [--limit N]      N: 1-500, default 50
 #   fm-fleet-read.sh checks <task> [--max-age SECS]  default 60; 0 skips the cache
 #   fm-fleet-read.sh gate-runs [--days N | --since EPOCH]   default 7 days
+#   fm-fleet-read.sh queue-order
 #
 # docs/fleet-reads.md is the contract: every subcommand's output members,
 # sources, and limits. Each prints exactly one JSON object on stdout with
@@ -36,6 +38,8 @@
 #   - checks calls `gh-axi pr checks` for the task's recorded pr=. Its brief
 #     cache is the one write, kept outside every home under
 #     FM_FLEET_READ_CACHE (default ${XDG_CACHE_HOME:-~/.cache}/firstmate/fleet-read).
+#   - queue-order reads data/queue-order and filters it against this home's
+#     backlog through bin/fm-queue-order-lib.sh without writing anything.
 set -u
 
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
@@ -49,7 +53,7 @@ die() { printf 'fm-fleet-read: %s\n' "$1" >&2; exit 1; }
 
 case "${1:-}" in
   -h|--help) usage; exit 0 ;;
-  screen|validation|commits|checks|gate-runs) SUB=$1; shift ;;
+  screen|validation|commits|checks|gate-runs|queue-order) SUB=$1; shift ;;
   '') die_usage "missing subcommand" ;;
   *) die_usage "unknown subcommand '$1'" ;;
 esac
@@ -65,12 +69,14 @@ STATE="$FM_HOME/state"
 . "$SCRIPT_DIR/fm-nm-run-lib.sh"
 # shellcheck source=bin/fm-pr-lib.sh
 . "$SCRIPT_DIR/fm-pr-lib.sh"
+# shellcheck source=bin/fm-queue-order-lib.sh
+. "$SCRIPT_DIR/fm-queue-order-lib.sh"
 
 TASK=
 OPT_N=
 OPT_SINCE=
 OPT_DAYS=
-if [ "$SUB" != gate-runs ]; then
+if [ "$SUB" != gate-runs ] && [ "$SUB" != queue-order ]; then
   [ $# -gt 0 ] || die_usage "$SUB needs a task id"
   TASK=$1
   shift
@@ -422,10 +428,40 @@ print(json.dumps({"state": state, "total": len(checks), "counts": counts, "check
       fetched_at:$fetched, cached:$cached} + input'
 }
 
+# --- queue-order ----------------------------------------------------------
+read_queue_order() {
+  local data="${FM_DATA_OVERRIDE:-$FM_HOME/data}"
+  local config="${FM_CONFIG_OVERRIDE:-$FM_HOME/config}"
+  local path present=false active
+  path=$(fm_queue_order_path "$data")
+  if [ -L "$path" ]; then
+    emit --arg detail "data/queue-order is a symlink and cannot be read safely" \
+      '{schema:$schema, generated:$now, available:false, reason:"unreadable", detail:$detail}'
+    return 0
+  fi
+  if [ -e "$path" ]; then
+    present=true
+    if [ ! -f "$path" ] || [ ! -r "$path" ]; then
+      emit --arg detail "data/queue-order cannot be read or is not a regular file" \
+        '{schema:$schema, generated:$now, available:false, reason:"unreadable", detail:$detail}'
+      return 0
+    fi
+  fi
+  if ! active=$(fm_queue_order_active "$FM_HOME" "$data" "$config" 2>/dev/null); then
+    emit --arg detail "data/queue-order or this home's backlog cannot be read" \
+      '{schema:$schema, generated:$now, available:false, reason:"unreadable", detail:$detail}'
+    return 0
+  fi
+  printf '%s' "$active" | emit -Rs --argjson present "$present" \
+    '{schema:$schema, generated:$now, available:true, present:$present,
+      order:(input | split("\n") | map(select(length > 0)))}'
+}
+
 case "$SUB" in
   screen) read_screen ;;
   commits) read_commits ;;
   validation) read_validation ;;
   gate-runs) read_gate_runs ;;
   checks) read_checks ;;
+  queue-order) read_queue_order ;;
 esac

@@ -301,10 +301,59 @@ test_refusals() {
   pass 'bad input is refused and missing sources report unavailable'
 }
 
+test_queue_order_reads_active_order_without_writing() {
+  local d out before
+  d=$(make_case queue-order)
+  cat > "$d/fmhome/data/backlog.md" <<'EOF'
+# Backlog
+
+## In flight
+- [ ] live-run - Running ship (repo: app) (since 2026-12-20)
+- [ ] live-held - Running held task (repo: app) (since 2026-12-20) (hold: decide) (hold-kind: captain)
+
+## Queued
+- [ ] q-1 - First queued (repo: app) (since 2026-12-20)
+- [ ] q-2 - Second queued (repo: app) (since 2026-12-20)
+- [ ] h-1 - Held queued (repo: app) (since 2026-12-20) (hold: confirm) (hold-kind: captain)
+
+## Done
+- [x] closed-1 - Finished (done 2026-12-20)
+EOF
+  before=$(home_digest "$d")
+  out=$(rd "$d" queue-order)
+  assert_equals '"fm-fleet-read.queue-order.v1"' "$(field "$out" .schema)" 'schema'
+  assert_equals '{"available":true,"order":[],"present":false}' "$(field "$out" '{available,present,order}')" 'absent queue-order'
+  assert_equals "$before" "$(home_digest "$d")" 'absent read wrote nothing'
+
+  cat > "$d/fmhome/data/queue-order" <<'EOF'
+# explicit order
+closed-1
+vanished
+live-run
+q-2
+h-1
+live-held
+q-2
+q-1
+EOF
+  before=$(home_digest "$d")
+  out=$(rd "$d" queue-order)
+  assert_equals '{"available":true,"order":["q-2","h-1","live-held","q-1"],"present":true}' \
+    "$(field "$out" '{available,present,order}')" 'active queue-order filtered'
+  assert_equals "$before" "$(home_digest "$d")" 'present read wrote nothing'
+
+  rm -f "$d/fmhome/data/queue-order"
+  ln -s "$d/fmhome/data/backlog.md" "$d/fmhome/data/queue-order"
+  out=$(rd "$d" queue-order)
+  assert_equals '{"available":false,"reason":"unreadable"}' "$(field "$out" '{available,reason}')" 'symlink unavailable'
+  pass 'queue-order returns active queued and held ids read-only and marks symlinks unreadable'
+}
+
 fm_test_run \
   test_screen_reads_the_backend_capture_and_sends_no_keys \
   test_commits_lists_the_task_branch_since_its_base \
   test_validation_reports_the_newest_run_steps_and_findings \
   test_checks_summarize_and_cache_the_recorded_pr \
   test_gate_runs_cover_this_home_within_the_window \
-  test_refusals
+  test_refusals \
+  test_queue_order_reads_active_order_without_writing

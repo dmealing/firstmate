@@ -345,6 +345,97 @@ test_wrapper_ready_keeps_tasks_axi_order_when_the_reorder_fails() {
   pass "fm-tasks-axi.sh ready keeps tasks-axi's listing when the reorder fails, and reorders under a strict POSIX awk"
 }
 
+held_ids_from_ready() {  # <case-dir>
+  wrapper_from_code "$1" ready --include-held \
+    | awk '/^held\[/ { h = 1; next } h && /^[[:space:]]/ { sub(/^[[:space:]]+/, ""); sub(/,.*/, ""); print; next } { h = 0 }' \
+    | tr '\n' ' '
+}
+
+test_wrapper_ready_honours_explicit_queue_order_and_drops_stale_ids() {
+  local dir out
+  dir=$(make_split ready-queue-order)
+  for id in plain-a low-b next-c plain-d now-e; do
+    wrapper_from_code "$dir" add "$id" "task $id" >/dev/null || fail "could not add $id"
+  done
+  wrapper_from_code "$dir" update now-e --priority 0 >/dev/null || fail "could not prioritize now-e"
+  wrapper_from_code "$dir" update next-c --priority 1 >/dev/null || fail "could not prioritize next-c"
+  wrapper_from_code "$dir" update low-b --priority 3 >/dev/null || fail "could not deprioritize low-b"
+  for id in held-1 held-2 held-3; do
+    wrapper_from_code "$dir" add "$id" "held $id" >/dev/null || fail "could not add $id"
+    wrapper_from_code "$dir" hold "$id" --reason "waiting" >/dev/null || fail "could not hold $id"
+  done
+  wrapper_from_code "$dir" add done-z "closed task" >/dev/null || fail "could not add done-z"
+  wrapper_from_code "$dir" 'done' done-z >/dev/null || fail "could not close done-z"
+  wrapper_from_code "$dir" add flight-w "in-flight task" >/dev/null || fail "could not add flight-w"
+  wrapper_from_code "$dir" start flight-w >/dev/null || fail "could not start flight-w"
+
+  cat > "$dir/home/data/queue-order" <<'EOF'
+# captain-set order
+done-z
+vanished-x
+flight-w
+plain-d
+low-b
+plain-d
+held-3
+held-1
+EOF
+  [ "$(ready_ids "$dir")" = "plain-d low-b now-e next-c plain-a " ] \
+    || fail "explicit queue order did not lead before priority order: $(ready_ids "$dir")"
+  [ "$(held_ids_from_ready "$dir")" = "held-3 held-1 held-2 " ] \
+    || fail "held items in ready --include-held did not honour explicit queue order: $(held_ids_from_ready "$dir")"
+
+  # Explicit order beats an earlier priority 0 on a listed task.
+  printf 'plain-a\nnow-e\n' > "$dir/home/data/queue-order"
+  [ "$(ready_ids "$dir")" = "plain-a now-e next-c plain-d low-b " ] \
+    || fail "explicit queue order did not override priority 0: $(ready_ids "$dir")"
+
+  if command -v gawk >/dev/null 2>&1; then
+    mkdir -p "$dir/fakebin"
+    printf '#!/usr/bin/env bash\nexec gawk --posix "$@"\n' > "$dir/fakebin/awk"
+    chmod +x "$dir/fakebin/awk"
+    [ "$(PATH="$dir/fakebin:$PATH" ready_ids "$dir")" = "plain-a now-e next-c plain-d low-b " ] \
+      || fail "queue-order reorder failed under strict POSIX awk"
+  fi
+  out=$(wrapper_from_code "$dir" ready --include-held) || fail "ready --include-held failed"
+  assert_not_contains "$out" "done-z" "closed id leaked into ready output: $out"
+  assert_not_contains "$out" "vanished-x" "vanished id leaked into ready output: $out"
+  pass "fm-tasks-axi.sh ready and ready --include-held honour data/queue-order first, drop closed/vanished ids, and fall back to priority order"
+}
+
+test_session_start_backlog_honours_explicit_queue_order() {
+  local dir out ready_lines held_lines
+  dir=$(make_split session-start-queue-order)
+  for id in plain-a now-b plain-c; do
+    wrapper_from_code "$dir" add "$id" "task $id" >/dev/null || fail "could not add $id"
+  done
+  wrapper_from_code "$dir" update now-b --priority 0 >/dev/null || fail "could not prioritize now-b"
+  for id in held-a held-b held-c; do
+    wrapper_from_code "$dir" add "$id" "held $id" >/dev/null || fail "could not add $id"
+    wrapper_from_code "$dir" hold "$id" --reason "waiting" --kind captain >/dev/null || fail "could not hold $id"
+  done
+  printf 'plain-c\nplain-a\nheld-c\nheld-a\n' > "$dir/home/data/queue-order"
+  # Exercise session-start's compact backlog renderer in read-only reemit-free mode.
+  out=$(
+    FM_ROOT_OVERRIDE="$ROOT" FM_HOME="$dir/home" \
+    FM_DATA_OVERRIDE="$dir/home/data" FM_STATE_OVERRIDE="$dir/home/state" \
+    FM_CONFIG_OVERRIDE="$dir/home/config" FM_PROJECTS_OVERRIDE="$dir/home/projects" \
+    FM_SESSION_START_SKIP_NETWORK=1 \
+    bash "$ROOT/bin/fm-session-start.sh" 2>/dev/null
+  ) || true
+  ready_lines=$(printf '%s\n' "$out" \
+    | awk '/^ready queued / { s = 1; next } s && /^ready\[/ { r = 1; next } r && /^[[:space:]]/ { sub(/^[[:space:]]+/, ""); sub(/,.*/, ""); print; next } r { exit }' \
+    | tr '\n' ' ')
+  held_lines=$(printf '%s\n' "$out" \
+    | awk '/^held / { s = 1; next } s && /^tasks\[/ { r = 1; next } r && /^[[:space:]]/ { sub(/^[[:space:]]+/, ""); sub(/,.*/, ""); print; next } r { exit }' \
+    | tr '\n' ' ')
+  [ "$ready_lines" = "plain-c plain-a now-b " ] \
+    || fail "session-start ready group did not honour data/queue-order: '$ready_lines'"
+  [ "$held_lines" = "held-c held-a held-b " ] \
+    || fail "session-start held group did not honour data/queue-order: '$held_lines'"
+  pass "fm-session-start.sh lists both ready and held backlog groups in explicit queue order"
+}
+
 test_guard_reports_regular_code_root_backlog
 test_guard_reports_foreign_link_and_archive
 test_guard_silent_for_single_home
@@ -358,6 +449,8 @@ if [ "$HAVE_TASKS_AXI" = 1 ]; then
   test_wrapper_single_home
   test_wrapper_ready_lists_highest_priority_first
   test_wrapper_ready_keeps_tasks_axi_order_when_the_reorder_fails
+  test_wrapper_ready_honours_explicit_queue_order_and_drops_stale_ids
+  test_session_start_backlog_honours_explicit_queue_order
 else
   echo "skip: tasks-axi not found; home-addressing cases not run"
 fi
