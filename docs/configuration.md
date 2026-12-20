@@ -19,6 +19,73 @@ Start with the directory layout, then use the setting reference for the behavior
 | Stopping idle workers while a PR awaits review, and cleanup on merge | [Park on review](#park-on-review) |
 | Disk reclaimed from a finished task's pool slot | [Pool slot reclaim](#pool-slot-reclaim-configreclaim-pool-slots) |
 | Per-run overrides and tuning | [Environment variables](#environment-variables) |
+| Reading or changing settings from a tool or settings page | [Settings command](#settings-command-binfm-settingssh) |
+
+## Settings command (bin/fm-settings.sh)
+
+`bin/fm-settings.sh` lists, reads, validates, and changes one home's settings without starting a model, for an outside settings page or an operator.
+`FM_HOME` must be set explicitly; there is no default home.
+The script header owns the exact usage, flags, and exit codes.
+
+```sh
+FM_HOME=/path/to/home bin/fm-settings.sh list [--group G]
+FM_HOME=/path/to/home bin/fm-settings.sh get <name>
+FM_HOME=/path/to/home bin/fm-settings.sh validate <name> <value>
+FM_HOME=/path/to/home bin/fm-settings.sh set <name> <value> [--dry-run] [--captain] [--actor A]
+FM_HOME=/path/to/home bin/fm-settings.sh set <name> --unset [--dry-run] [--captain] [--actor A]
+```
+
+### The settings catalog
+
+[`configuration-settings.json`](configuration-settings.json) is the declared table of every setting this page documents.
+The command reads it rather than this prose, so a new `config/` file documented here needs a catalog entry in the same change; `tests/fm-settings.test.sh` fails when one is missing.
+Each entry names the setting, its file, its group, its type, its default, when a change applies, whether it is captain-only, a one-line description, and the heading here that documents it.
+
+A setting's name is its path under `config/`, such as `calm` or `crew-dispatch.json`.
+Per-secondmate account pins use the secondmate id in the name, such as `secondmate-accounts/<id>/claude-account`.
+A registered project's delivery mode and merge posture are `project.<name>.mode` and `project.<name>.yolo`, stored as that project's bracket tokens in `data/projects.md`.
+`list` shows each template row once and then one row for each registered project and each existing per-secondmate directory.
+
+| Type | Value and file |
+| --- | --- |
+| `flag` | `on` creates the file and `off` removes it; presence is the setting. |
+| `enum`, `int`, `text` | One line, checked against the entry's values, bounds, or pattern. |
+| `lines`, `markdown`, `json` | Multi-line content, passed as `-` to read stdin; `json` must parse. |
+| `secret`, `directory`, `internal` | Listed but never written; a secret's value is never shown. |
+
+A setting whose own section says it is written by hand, such as `firstmate-role`, is listed with `settable` false and is never written either.
+
+A `default` of `null` means absence is not a value of the setting's own type, such as inheriting another setting or auto-detection; the setting's section here says what absence does.
+`--unset` removes the file so the documented default applies again.
+
+### When a change applies
+
+The command never restarts, signals, or steers a session; each entry's `applies` says when firstmate picks a change up.
+
+| `applies` | Takes effect |
+| --- | --- |
+| `next-use` | The next time the setting is read, with no restart. |
+| `next-spawn` | For workers and secondmates launched after the change. |
+| `next-start` | At the next firstmate session start, or when the long-lived process that reads it restarts. |
+
+### Changes, backups, and the audit log
+
+`list`, `get`, and `validate` never write.
+`set` validates first and refuses with a reason, and `--dry-run` stops after reporting the old and new values.
+A real change takes a home-local lock and copies the previous file to `data/settings-backups/<file>.<UTC stamp>`.
+It then replaces the file by rename and appends one JSON line with the time, setting, file, old value, new value, actor, and captain flag to `data/settings-audit.jsonl`.
+The actor is `--actor`, else `FM_SETTINGS_ACTOR`, else the login name.
+Setting a value that is already in force is a successful no-op that writes nothing.
+A project change rewrites only that project's bracket tokens, and is refused when `bin/fm-project-mode.sh` would refuse the result or resolve it to a different value.
+
+Account pins and account lists (`claude-account`, `pi-account`, `claude-accounts`, `codex-accounts`, and `secondmate-accounts/<id>/*`) and `project.<name>.yolo` are captain-only.
+`set` refuses them without an explicit `--captain` flag, which a caller passes only on the captain's own instruction, as the captain's own settings page does.
+
+### Output
+
+Each command prints one JSON object on stdout, stamped with `schema` `fm-settings.<command>.v1`; `--toon` prints the same content as TOON.
+A refusal or usage error prints a `fm-settings.error.v1` object with `error` and usually `help`, on stdout as well.
+Environment variables and `.env` keys are per-process tuning rather than home settings, so the command does not list them.
 
 ## FM_HOME
 
@@ -114,6 +181,7 @@ Each effective `FM_HOME` contains private operational directories.
 - Captain preferences and optional shared captain preferences.
 - Learnings, backlog, briefs, scout reports, optional task status archives, and the optional per-task no-mistakes pipeline-spend ledger.
 - Explicitly installed content-addressed extension packages under `data/extensions/packages/`.
+- Backups and the audit log of changes made through the [settings command](#settings-command-binfm-settingssh).
 
 `state/` holds runtime records:
 
@@ -4056,6 +4124,7 @@ FM_PROC_ROOT_OVERRIDE=   # alternate /proc root for Linux process-identity reade
 FM_BACKEND=             # optional runtime backend override for new spawns; tmux/herdr/zellij/orca/cmux/paseo/rex/t3code/tern support ship/scout spawns, codex-app is not accepted
 FM_T3CODE_ORIGIN=       # optional T3 Code server origin for bin/fm-t3-mcp.mjs login; the default is read from ~/.t3/userdata/server-runtime.json
 FM_TRACE_CONTEXT=       # optional trace-context override; see "Trace context propagation"
+FM_SETTINGS_ACTOR=      # optional actor name bin/fm-settings.sh records in data/settings-audit.jsonl when --actor is absent; the login name otherwise
 FM_TASK_ID=             # internal task-worker marker fm-spawn.sh delivers to ship and scout environments, never set by hand; inherited primary hooks stand down, and bin/fm-test-run.sh refuses to execute in the repository primary checkout, while it is set
 FM_TASK_INBOX=          # internal: absolute path of the task's steering inbox (state/<id>.inbox) that fm-spawn.sh exports into every ship, scout, and secondmate launch, never set by hand; the steering doorbell names "$FM_TASK_INBOX"
 HERDR_SESSION=default  # herdr-only: named session for normal backend ops; not enough for destructive cleanup (docs/herdr-backend.md)

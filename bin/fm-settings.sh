@@ -1,0 +1,708 @@
+#!/usr/bin/env bash
+# jq programs below are single-quoted on purpose; their $names are jq variables.
+# shellcheck disable=SC2016
+# fm-settings.sh - AXI settings command for one firstmate home: list, read,
+# validate, and change the home's documented settings without spending model
+# tokens. Built for an outside settings page and for operators.
+#
+# Usage (FM_HOME must be set explicitly; there is no default home):
+#   fm-settings.sh [list] [--group G] [--toon]
+#   fm-settings.sh get <name> [--toon]
+#   fm-settings.sh validate <name> <value> [--captain] [--toon]
+#   fm-settings.sh set <name> <value> [--dry-run] [--captain] [--actor A] [--toon]
+#   fm-settings.sh set <name> --unset [--dry-run] [--captain] [--actor A] [--toon]
+#   A <value> of "-" is read from stdin (for multi-line, JSON, and Markdown settings).
+#
+# The catalog is docs/configuration-settings.json, the declared table kept next
+# to docs/configuration.md (the schema owner); its "Settings command" section
+# owns the catalog fields, the output shapes, and when each kind of setting
+# takes effect. Output is one JSON object on stdout by default, stamped with
+# "schema": "fm-settings.<command>.v1"; --toon prints the same content as TOON.
+# Errors are printed the same way with "schema": "fm-settings.error.v1".
+# Exit 0: success, including a no-op set. Exit 1: refused (unknown setting,
+# invalid value, captain-only, not settable, write failure) or FM_HOME/jq
+# missing. Exit 2: bad usage.
+#
+# Read-only by default: list, get, and validate never write. set validates
+# first and refuses with a reason; --dry-run stops there. A real set takes a
+# home-local lock, copies the previous file to
+# data/settings-backups/<file>.<UTC stamp>, replaces the file atomically (or
+# removes it for --unset and a flag set off), and appends one JSON line
+# {time, setting, file, old, new, actor, captain} to data/settings-audit.jsonl.
+# Nothing here restarts, signals, or steers any session; the catalog's
+# "applies" field says when firstmate picks a change up.
+#
+# Account pins, account lists, and project merge posture (catalog "captain":
+# true) change only with an explicit --captain flag; a setting its own section
+# says is written by hand (catalog "hand_only") is never written. Per-project
+# delivery mode and merge posture live in the data/projects.md registry; set
+# rewrites only that project's bracket tokens and refuses any result
+# bin/fm-project-mode.sh would refuse or resolve differently.
+set -u
+
+SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+CATALOG="$SCRIPT_DIR/../docs/configuration-settings.json"
+SELF="${BASH_SOURCE[0]}"
+
+TOON=0
+emit_raw() {  # <json>: print as JSON or TOON
+  if [ "$TOON" -eq 1 ]; then
+    printf '%s\n' "$1" | jq -r "$TOON_JQ"
+  else
+    printf '%s\n' "$1"
+  fi
+}
+
+# Generic JSON -> TOON encoder (objects, primitive arrays, uniform tabular
+# arrays of flat objects, and list items for anything else).
+TOON_JQ='
+def pad($n): [range($n)] | map(" ") | join("");
+def prim: (type != "object" and type != "array");
+def tk: if test("^[A-Za-z_][A-Za-z0-9_.]*$") then . else tojson end;
+def tq:
+  if type == "string" then
+    if . == "" or test("^\\s|\\s$") or test("[,:\"\\\\\\[\\]{}#]") or (explode | any(. < 32))
+       or test("^(true|false|null)$") or test("^-?[0-9]+(\\.[0-9]+)?([eE][-+]?[0-9]+)?$")
+       or startswith("-")
+    then tojson else . end
+  elif type == "null" then "null"
+  else tojson end;
+def tabular: length > 0 and all(.[]; type == "object")
+  and ((map(keys_unsorted) | unique | length) == 1)
+  and all(.[]; [.[]] | all(prim));
+def lines($ind):
+  to_entries | map(
+    .key as $k | .value as $v |
+    if ($v | type) == "object" then
+      if ($v | length) == 0 then ["\(pad($ind))\($k | tk):"]
+      else ["\(pad($ind))\($k | tk):"] + ($v | lines($ind + 2)) end
+    elif ($v | type) == "array" then
+      if ($v | length) == 0 then ["\(pad($ind))\($k | tk)[0]:"]
+      elif ($v | all(prim)) then ["\(pad($ind))\($k | tk)[\($v | length)]: \($v | map(tq) | join(","))"]
+      elif ($v | tabular) then
+        ($v[0] | keys_unsorted) as $f
+        | ["\(pad($ind))\($k | tk)[\($v | length)]{\($f | map(tk) | join(","))}:"]
+          + ($v | map(. as $r | pad($ind + 2) + ($f | map($r[.] | tq) | join(","))))
+      else
+        ["\(pad($ind))\($k | tk)[\($v | length)]:"]
+        + ($v | map(
+            if prim then [pad($ind + 2) + "- " + tq]
+            elif type == "object" then
+              (lines($ind + 4)) as $l
+              | [pad($ind + 2) + "- " + ($l[0] | ltrimstr(pad($ind + 4)))] + $l[1:]
+            else [pad($ind + 2) + "- " + tojson] end) | add)
+      end
+    else ["\(pad($ind))\($k | tk): \($v | tq)"] end) | add // [];
+lines(0) | join("\n")'
+
+usage() {
+  sed -n '/^# Usage/,/^#$/p' "$SELF" | sed 's/^# \{0,1\}//'
+}
+
+# err <exit> <message> [help]: structured error on stdout, then exit.
+err() {
+  local code=$1 msg=$2 help=${3:-}
+  if command -v jq >/dev/null 2>&1; then
+    emit_raw "$(jq -cn --arg e "$msg" --arg h "$help" \
+      '{schema:"fm-settings.error.v1", error:$e} + (if $h == "" then {} else {help:$h} end)')"
+  else
+    printf '{"schema":"fm-settings.error.v1","error":"%s"}\n' "$msg"
+  fi
+  exit "$code"
+}
+die_usage() { err 2 "$1" "${2:-run \`fm-settings.sh --help\` for usage}"; }
+
+# --- arguments ------------------------------------------------------------
+for a in "$@"; do
+  case "$a" in -h|--help) usage; exit 0 ;; --toon) TOON=1 ;; esac
+done
+
+SUB=list
+case "${1:-}" in
+  list|get|validate|set) SUB=$1; shift ;;
+  ''|--*) : ;;
+  *) die_usage "unknown command '$1'" "commands: list, get, validate, set" ;;
+esac
+
+NAME=
+VALUE=
+HAVE_VALUE=0
+OPT_GROUP=
+OPT_DRY=0
+OPT_CAPTAIN=0
+OPT_UNSET=0
+OPT_ACTOR=
+valid_flags() {
+  case "$SUB" in
+    list) echo "--group, --toon" ;;
+    get) echo "--toon" ;;
+    validate) echo "--captain, --toon" ;;
+    set) echo "--dry-run, --captain, --unset, --actor, --toon" ;;
+  esac
+}
+while [ $# -gt 0 ]; do
+  case "$SUB:$1" in
+    *:--toon) shift ;;
+    list:--group) [ $# -ge 2 ] || die_usage "--group needs a value"; OPT_GROUP=$2; shift 2 ;;
+    set:--dry-run) OPT_DRY=1; shift ;;
+    set:--captain|validate:--captain) OPT_CAPTAIN=1; shift ;;
+    set:--unset) OPT_UNSET=1; shift ;;
+    set:--actor) [ $# -ge 2 ] || die_usage "--actor needs a value"; OPT_ACTOR=$2; shift 2 ;;
+    *:--*) die_usage "unknown flag $1 for \`$SUB\`" "valid flags for \`$SUB\`: $(valid_flags) (--help always allowed)" ;;
+    *)
+      if [ "$SUB" = list ]; then
+        die_usage "unexpected argument '$1' for \`list\`"
+      elif [ -z "$NAME" ]; then
+        NAME=$1
+      elif [ "$HAVE_VALUE" -eq 0 ] && [ "$SUB" != get ]; then
+        VALUE=$1; HAVE_VALUE=1
+      else
+        die_usage "unexpected argument '$1' for \`$SUB\`"
+      fi
+      shift ;;
+  esac
+done
+
+command -v jq >/dev/null 2>&1 || err 1 "jq not found"
+[ -n "${FM_HOME:-}" ] || err 1 "FM_HOME must be set explicitly to the home to read" \
+  "FM_HOME=/path/to/home fm-settings.sh"
+[ -d "$FM_HOME" ] || err 1 "FM_HOME is not a directory: $FM_HOME"
+[ -f "$CATALOG" ] || err 1 "settings catalog missing: $CATALOG"
+CONFIG="${FM_CONFIG_OVERRIDE:-$FM_HOME/config}"
+DATA="${FM_DATA_OVERRIDE:-$FM_HOME/data}"
+REGISTRY="$DATA/projects.md"
+NOW=$(date +%s)
+
+case "$SUB" in
+  get|validate|set) [ -n "$NAME" ] || die_usage "$SUB needs a setting name" "fm-settings.sh $SUB <name>$( [ "$SUB" = get ] || echo ' <value>')" ;;
+esac
+if [ "$SUB" = validate ] && [ "$HAVE_VALUE" -eq 0 ]; then
+  die_usage "validate needs a value" "fm-settings.sh validate <name> <value>"
+fi
+if [ "$SUB" = set ]; then
+  if [ "$OPT_UNSET" -eq 1 ] && [ "$HAVE_VALUE" -eq 1 ]; then
+    die_usage "give either a value or --unset, not both"
+  elif [ "$OPT_UNSET" -eq 0 ] && [ "$HAVE_VALUE" -eq 0 ]; then
+    die_usage "set needs a value or --unset" "fm-settings.sh set <name> <value> [--dry-run]"
+  fi
+fi
+if [ "$HAVE_VALUE" -eq 1 ] && [ "$VALUE" = - ]; then
+  VALUE=$(cat; printf x)
+  VALUE=${VALUE%x}
+fi
+
+# --- catalog --------------------------------------------------------------
+# Template entries carry one <param> placeholder in name and file.
+# resolve <name>: print the matching catalog entry with the param substituted
+# (name, file, param), or nothing.
+resolve() {
+  jq -c --arg n "$1" "$RESOLVE_JQ"' resolve($n) // empty' "$CATALOG"
+}
+
+# Registered project names (data/projects.md "- <name> ..." rows), read once.
+PROJECTS=()
+PROJECTS_READ=0
+load_projects() {
+  [ "$PROJECTS_READ" -eq 0 ] || return 0
+  PROJECTS_READ=1
+  [ -f "$REGISTRY" ] || return 0
+  local p
+  while IFS= read -r p; do PROJECTS+=("$p"); done < <(awk '/^- / {
+      s = substr($0, 3); i = index(s, " ["); j = index(s, " - ");
+      k = (i && (!j || i < j)) ? i : j; if (k) s = substr(s, 1, k - 1); if (s != "") print s }' "$REGISTRY")
+}
+is_registered() {  # <name>
+  local p
+  load_projects
+  for p in "${PROJECTS[@]+"${PROJECTS[@]}"}"; do [ "$p" != "$1" ] || return 0; done
+  return 1
+}
+
+param_ok() {  # <entry-json>: is the substituted param safe and known?
+  local store p
+  store=$(jq -r '.store // "config"' <<<"$1")
+  p=$(jq -r '.param // empty' <<<"$1")
+  [ -n "$p" ] || return 0
+  case "$p" in *$'\n'*|*/*|.|..) return 1 ;; esac
+  if [ "$store" = registry ]; then
+    is_registered "$p"
+  else
+    [[ "$p" =~ ^[A-Za-z0-9][A-Za-z0-9._-]*$ ]]
+  fi
+}
+
+# --- reading current values -----------------------------------------------
+# read_state <name> <type> <file> <store> <param>: set RV_STATE to one of
+# absent, present, redacted, unreadable, or template, and RV_VALUE to the
+# current value (flags read on/off; secrets are never read).
+read_state() {
+  local name=$1 type=$2 file=$3 store=$4 param=$5 path raw out
+  RV_STATE=absent
+  RV_VALUE=
+  if [[ "$name" == *"<"*">"* ]]; then RV_STATE=template; return 0; fi
+  if [ "$store" = registry ]; then
+    is_registered "$param" || return 0
+    if [ "${name##*.}" = mode ]; then
+      out=$(FM_HOME="$FM_HOME" FM_DATA_OVERRIDE="$DATA" "$SCRIPT_DIR/fm-project-mode.sh" --raw "$param" 2>/dev/null)
+      RV_VALUE=${out%% *}
+    else
+      out=$(FM_HOME="$FM_HOME" FM_DATA_OVERRIDE="$DATA" "$SCRIPT_DIR/fm-project-mode.sh" "$param" 2>/dev/null)
+      RV_VALUE=${out##* }
+    fi
+    if [ -n "$RV_VALUE" ]; then RV_STATE=present; else RV_STATE=unreadable; fi
+    return 0
+  fi
+  path="$CONFIG/${file#config/}"
+  case "$type" in
+    flag)
+      if [ -e "$path" ] || [ -L "$path" ]; then RV_STATE=present; RV_VALUE=on; else RV_VALUE=off; fi ;;
+    secret)
+      if [ -e "$path" ] || [ -L "$path" ]; then RV_STATE=redacted; fi ;;
+    directory)
+      if [ -d "$path" ]; then
+        RV_STATE=present
+        RV_VALUE=$(find "$path" -mindepth 1 -maxdepth 1 ! -name '.*' 2>/dev/null | sed 's|.*/||' | LC_ALL=C sort)
+      fi ;;
+    *)
+      if [ -f "$path" ] && [ -r "$path" ]; then
+        RV_STATE=present
+        raw=$(cat -- "$path" 2>/dev/null; printf x)
+        raw=${raw%x}
+        case "$type" in
+          enum|int|text)
+            raw=${raw%%$'\n'*}
+            raw=${raw#"${raw%%[![:space:]]*}"}
+            raw=${raw%"${raw##*[![:space:]]}"}
+            ;;
+          *) raw=${raw%$'\n'} ;;
+        esac
+        RV_VALUE=$raw
+      elif [ -e "$path" ] || [ -L "$path" ]; then
+        RV_STATE=unreadable
+      fi ;;
+  esac
+}
+
+# The catalog lookup shared by resolve and describe: match a concrete name to
+# its entry, substituting a template's one <param> into name and file.
+RESOLVE_JQ='
+def resolve($n):
+  first(.settings[] as $e
+    | if ($e.name | test("<[a-z]+>")) then
+        ($e.name | capture("^(?<pre>[^<]*)<[a-z]+>(?<suf>.*)$")) as $t
+        | if ($n | startswith($t.pre)) and ($n | endswith($t.suf))
+             and (($n | length) > ($t.pre | length) + ($t.suf | length)) then
+            ($n[($t.pre | length):(($n | length) - ($t.suf | length))]) as $p
+            | $e + {template_name: $e.name, name: $n, param: $p,
+                    file: ($e.file | sub("<[a-z]+>"; $p))}
+          else empty end
+      elif $e.name == $n then $e
+      else empty end) // null;'
+
+# describe_many <name> <state> <value> ...: print a JSON array with the full
+# public view of each named setting, in one jq call.
+describe_many() {
+  jq -c --slurpfile cat "$CATALOG" -n "$RESOLVE_JQ"'
+    $ARGS.positional as $a
+    | [range(0; $a | length; 3) as $i
+       | ($a[$i + 1]) as $s | ($a[$i + 2]) as $v
+       | ($cat[0] | resolve($a[$i])) as $e
+       | ($e.type) as $t
+       | (if ($s | IN("present")) then $v else null end) as $val
+       | {name: $e.name, file: $e.file, group: $e.group, type: $t}
+         + (if $e.values then {values: $e.values} else {} end)
+         + (if $e.min != null then {min: $e.min} else {} end)
+         + (if $e.max != null then {max: $e.max} else {} end)
+         + (if $e.pattern then {pattern: $e.pattern} else {} end)
+         + {default: $e.default, applies: $e.applies, captain: ($e.captain // false),
+            settable: ((($t | IN("secret", "directory", "internal")) or ($e.hand_only // false)) | not),
+            present: ($s | IN("present", "redacted", "unreadable")),
+            value: (if $t == "flag" then $v else $val end),
+            effective: (if $t == "flag" then $v elif $s == "present" then $v else $e.default end),
+            description: $e.description, section: $e.section}
+         + (if $s == "template" then {template: true} else {} end)
+         + (if $s == "redacted" then {redacted: true} else {} end)
+         + (if $s == "unreadable" then {unreadable: true} else {} end)]' --args "$@"
+}
+
+
+# --- validation -----------------------------------------------------------
+# validate_value <entry-json> <value>: print a refusal reason, or nothing.
+validate_value() {
+  local e=$1 v=$2 type min max pat nl=$'\n'
+  type=$(jq -r .type <<<"$e")
+  case "$type" in
+    secret) echo "is a secret and is never written through fm-settings; edit the file by hand"; return ;;
+    directory) echo "is a directory managed by its own command, not fm-settings"; return ;;
+    internal) echo "is maintained by firstmate itself and is not a captain choice"; return ;;
+  esac
+  if [ "$(jq -r '.hand_only // false' <<<"$e")" = true ]; then
+    echo "is written by hand only; see its section in docs/configuration.md"; return
+  fi
+  case "$type" in
+    flag|enum|int|text)
+      case "$v" in *"$nl"*) echo "must be a single line"; return ;; esac
+      case "$v" in [[:space:]]*|*[[:space:]]) echo "must not start or end with whitespace"; return ;; esac
+      if [ -n "$(printf '%s' "$v" | tr -d '[:print:]')" ]; then echo "must not contain control characters"; return; fi ;;
+    *)
+      if [ -n "$(printf '%s' "$v" | tr -d '[:print:]\n\t')" ]; then echo "must not contain control characters other than newline and tab"; return; fi
+      [ "${#v}" -le 65536 ] || { echo "is longer than 65536 characters"; return; } ;;
+  esac
+  case "$type" in
+    flag) case "$v" in on|off) : ;; *) echo "must be on or off"; return ;; esac ;;
+    enum)
+      jq -e --arg v "$v" '.values | index($v) != null' <<<"$e" >/dev/null \
+        || { echo "must be one of: $(jq -r '.values | join(", ")' <<<"$e")"; return; } ;;
+    int)
+      [[ "$v" =~ ^[0-9]{1,15}$ ]] || { echo "must be a whole number"; return; }
+      min=$(jq -r '.min // empty' <<<"$e"); max=$(jq -r '.max // empty' <<<"$e")
+      v=$((10#$v))
+      if [ -n "$min" ] && [ "$v" -lt "$min" ]; then echo "must be at least $min"; return; fi
+      if [ -n "$max" ] && [ "$v" -gt "$max" ]; then echo "must be at most $max"; return; fi ;;
+    text)
+      [ -n "$v" ] || { echo "must not be empty; use --unset to remove the setting"; return; }
+      [ "${#v}" -le 4096 ] || { echo "is longer than 4096 characters"; return; }
+      pat=$(jq -r '.pattern // empty' <<<"$e")
+      if [ -n "$pat" ] && ! [[ "$v" =~ $pat ]]; then echo "must match $pat"; return; fi ;;
+    json)
+      printf '%s' "$v" | jq -e . >/dev/null 2>&1 || { echo "must be valid JSON"; return; } ;;
+  esac
+}
+
+# --- registry rewriting ---------------------------------------------------
+# registry_rewrite <project> <field: mode|yolo> <value>: print data/projects.md
+# with only that project's bracket tokens changed; exit 1 if the project is absent.
+registry_rewrite() {
+  awk -v n="$1" -v field="$2" -v val="$3" '
+    BEGIN { found = 0 }
+    {
+      prefix = "- " n; plen = length(prefix)
+      if (found || substr($0, 1, plen) != prefix) { print; next }
+      after = substr($0, plen + 1)
+      if (after != "" && substr(after, 1, 2) != " [" && substr(after, 1, 3) != " - ") { print; next }
+      found = 1; tokens = ""; rest = after
+      if (substr(after, 1, 2) == " [") {
+        c = index(after, "]")
+        tokens = substr(after, 3, c - 3); rest = substr(after, c + 1)
+      }
+      k = split(tokens, t, " "); out = ""; have_mode = 0
+      for (i = 1; i <= k; i++) {
+        tok = t[i]
+        if (tok == "") continue
+        if (tok == "+yolo") { if (field == "yolo") continue }
+        else if (index(tok, "=") == 0 && !have_mode) {
+          have_mode = 1
+          if (field == "mode") tok = val
+        }
+        out = out (out == "" ? "" : " ") tok
+      }
+      if (field == "mode" && !have_mode) out = val (out == "" ? "" : " " out)
+      if (field == "yolo" && val == "on") out = out (out == "" ? "" : " ") "+yolo"
+      print prefix (out == "" ? "" : " [" out "]") rest
+    }
+    END { exit found ? 0 : 1 }' "$REGISTRY"
+}
+
+# --- locking --------------------------------------------------------------
+LOCK=
+release_lock() { [ -z "$LOCK" ] || rm -rf -- "$LOCK" 2>/dev/null || true; LOCK=; }
+acquire_lock() {
+  local dir="$DATA/.settings.lock" waited=0 pid
+  mkdir -p "$DATA" || return 1
+  while ! mkdir "$dir" 2>/dev/null; do
+    pid=$(cat "$dir/pid" 2>/dev/null || true)
+    if [ -n "$pid" ] && ! kill -0 "$pid" 2>/dev/null; then
+      rm -rf -- "$dir"; continue
+    fi
+    [ "$waited" -lt 100 ] || return 1
+    sleep 0.1; waited=$((waited + 1))
+  done
+  printf '%s\n' "$$" > "$dir/pid"
+  LOCK=$dir
+  trap release_lock EXIT
+}
+
+# --- commands -------------------------------------------------------------
+home_disp=${FM_HOME/#$HOME/\~}
+
+# state_args <name> <type> <file> <store> <param>: append the describe_many
+# triple for one concrete or template setting to ARGS.
+ARGS=()
+state_args() {
+  read_state "$@"
+  ARGS+=("$1" "$RV_STATE" "$RV_VALUE")
+}
+
+cmd_list() {
+  local n type file store p ids=() d json self=${SELF/#$HOME/\~}
+  load_projects
+  if [ -d "$CONFIG/secondmate-accounts" ]; then
+    for d in "$CONFIG/secondmate-accounts"/*/; do
+      [ -d "$d" ] || continue
+      d=${d%/}; d=${d##*/}
+      [[ "$d" =~ ^[A-Za-z0-9][A-Za-z0-9._-]*$ ]] && ids+=("$d")
+    done
+  fi
+  while IFS=$'\t' read -r n type file store; do
+    state_args "$n" "$type" "$file" "$store" ""
+    [[ "$n" == *"<"*">"* ]] || continue
+    if [ "$store" = registry ]; then
+      for p in "${PROJECTS[@]+"${PROJECTS[@]}"}"; do
+        state_args "${n%%<*}$p${n#*>}" "$type" "${file%%<*}$p${file#*>}" "$store" "$p"
+      done
+    else
+      for p in "${ids[@]+"${ids[@]}"}"; do
+        state_args "${n%%<*}$p${n#*>}" "$type" "${file%%<*}$p${file#*>}" "$store" "$p"
+      done
+    fi
+  done < <(jq -r --arg g "$OPT_GROUP" '.settings[] | select($g == "" or .group == $g)
+      | [.name, .type, .file, (.store // "config")] | @tsv' "$CATALOG")
+  json=$(describe_many "${ARGS[@]+"${ARGS[@]}"}" | jq -c --arg home "$home_disp" --arg bin "$self" \
+    --argjson now "$NOW" --arg g "$OPT_GROUP" '
+    {schema: "fm-settings.list.v1", bin: $bin,
+     description: "Read and change this firstmate home'"'"'s documented settings",
+     home: $home, generated: $now,
+     count: length, configured: (map(select(.present)) | length),
+     groups: (map(.group) | unique)}
+    + (if $g == "" then {} else {group: $g} end)
+    + (if length == 0 then {note: "no settings in this group"} else {} end)
+    + {settings: .}')
+  if [ "$TOON" -eq 1 ]; then
+    json=$(jq -c '.settings |= map({name, file, group, type,
+        allowed: (if .values then (.values | join("|")) elif .type == "flag" then "on|off"
+                  elif .type == "int" then "\(.min // 0)-\(.max // "")" else .type end),
+        value, default, applies, description})
+      | . + {help: ["Run `fm-settings.sh get <name>` for one setting",
+                    "Run `fm-settings.sh set <name> <value> --dry-run` to check a change"]}' <<<"$json")
+  fi
+  emit_raw "$json"
+}
+
+# entry_state <entry-json>: read_state for one resolved entry.
+entry_state() {
+  read_state "$(jq -r .name <<<"$1")" "$(jq -r .type <<<"$1")" "$(jq -r .file <<<"$1")" \
+    "$(jq -r '.store // "config"' <<<"$1")" "$(jq -r '.param // ""' <<<"$1")"
+}
+
+# resolve_entry: set ENTRY to the catalog entry for NAME, or print the error
+# and exit (never call it in a command substitution).
+ENTRY=
+resolve_entry() {
+  local e
+  case "$NAME" in
+    *"<"*">"*) err 1 "'$NAME' is a template; name a concrete setting" "run \`fm-settings.sh list\` for the concrete names" ;;
+  esac
+  e=$(resolve "$NAME")
+  [ -n "$e" ] || err 1 "unknown setting '$NAME'" "run \`fm-settings.sh list\` for every setting name"
+  if [ "$(jq -r '.param // empty' <<<"$e")" = "" ] && [[ "$(jq -r .name <<<"$e")" == *"<"*">"* ]]; then
+    err 1 "'$NAME' is a template; name a concrete $(jq -r '.name | capture("<(?<p>[a-z]+)>").p' <<<"$e")" \
+      "run \`fm-settings.sh list\` for the concrete names"
+  fi
+  param_ok "$e" || err 1 "unknown or unsafe name in '$NAME'" "run \`fm-settings.sh list\` for every setting name"
+  ENTRY=$e
+  # A single-line value read from stdin arrives with its final newline.
+  case "$(jq -r .type <<<"$e")" in
+    flag|enum|int|text) VALUE=${VALUE%$'\n'} ;;
+  esac
+}
+
+cmd_get() {
+  local e
+  resolve_entry
+  e=$ENTRY
+  entry_state "$e"
+  emit_raw "$(describe_many "$NAME" "$RV_STATE" "$RV_VALUE" | jq -c --argjson now "$NOW" --arg home "$home_disp" \
+    '{schema: "fm-settings.get.v1", home: $home, generated: $now, setting: .[0]}')"
+}
+
+# check <entry>: print a refusal reason for VALUE (or --unset), or nothing.
+check() {
+  local e=$1 reason store
+  store=$(jq -r '.store // "config"' <<<"$e")
+  if [ "$OPT_UNSET" -eq 1 ]; then
+    if [ "$(jq -r '(.type | IN("secret", "directory", "internal")) or (.hand_only // false)' <<<"$e")" = true ]; then
+      validate_value "$e" ""
+    fi
+    [ "$store" != registry ] || echo "cannot be unset; set a value instead"
+    return
+  fi
+  reason=$(validate_value "$e" "$VALUE")
+  [ -z "$reason" ] || { echo "$reason"; return; }
+  [ "$store" != registry ] || check_registry "$e"
+}
+
+# check_registry <entry>: prove bin/fm-project-mode.sh accepts the rewritten
+# registry and resolves the project to the requested value.
+check_registry() {
+  local e=$1 p field tmp got rc
+  p=$(jq -r .param <<<"$e")
+  field=${NAME##*.}
+  tmp=$(mktemp -d "${TMPDIR:-/tmp}/fm-settings.XXXXXX") || { echo "cannot create a temporary directory"; return; }
+  if ! registry_rewrite "$p" "$field" "$VALUE" > "$tmp/projects.md"; then
+    rm -rf -- "$tmp"; echo "names a project that is not registered"; return
+  fi
+  if [ "$field" = mode ]; then
+    got=$(FM_HOME="$FM_HOME" FM_DATA_OVERRIDE="$tmp" "$SCRIPT_DIR/fm-project-mode.sh" --raw "$p" 2>"$tmp/err"); rc=$?
+    got=${got%% *}
+  else
+    got=$(FM_HOME="$FM_HOME" FM_DATA_OVERRIDE="$tmp" "$SCRIPT_DIR/fm-project-mode.sh" "$p" 2>"$tmp/err"); rc=$?
+    got=${got##* }
+    [ "$rc" -ne 0 ] || [ "$got" = "$VALUE" ] || rc=3
+  fi
+  [ "$rc" -eq 0 ] || echo "is refused by the project registry: $(head -n 1 "$tmp/err" | sed 's/^refused: //')"
+  rm -rf -- "$tmp"
+}
+
+cmd_validate() {
+  local e reason captain
+  resolve_entry
+  e=$ENTRY
+  reason=$(check "$e")
+  captain=$(jq -r '.captain // false' <<<"$e")
+  if [ -z "$reason" ] && [ "$captain" = true ] && [ "$OPT_CAPTAIN" -eq 0 ]; then
+    reason="is captain-only and changes only with --captain"
+  fi
+  if [ -n "$reason" ]; then
+    emit_raw "$(jq -cn --arg n "$NAME" --arg r "$reason" --argjson c "$captain" \
+      '{schema:"fm-settings.validate.v1", name:$n, valid:false, reason:$r, captain:$c}')"
+    exit 1
+  fi
+  emit_raw "$(jq -cn --arg n "$NAME" --argjson c "$captain" \
+    '{schema:"fm-settings.validate.v1", name:$n, valid:true, captain:$c}')"
+}
+
+# new_value <entry>: set NEW_JSON (the logical value a later get would read,
+# null when absent) and NEW_BYTES (the exact file content; unset when absent).
+new_value() {
+  local e=$1 type on
+  type=$(jq -r .type <<<"$e")
+  NEW_BYTES=
+  NEW_ABSENT=0
+  if [ "$OPT_UNSET" -eq 1 ] || { [ "$type" = flag ] && [ "$VALUE" = off ]; }; then
+    NEW_ABSENT=1
+    if [ "$type" = flag ]; then NEW_JSON='"off"'; else NEW_JSON=null; fi
+    return
+  fi
+  case "$type" in
+    flag)
+      on=$(jq -r '.on_value // ""' <<<"$e")
+      NEW_BYTES=${on:+$on$'\n'}
+      NEW_JSON='"on"' ;;
+    enum|int|text)
+      NEW_BYTES="$VALUE"$'\n'
+      NEW_JSON=$(jq -cn --arg v "$VALUE" '$v') ;;
+    *)
+      NEW_BYTES=$VALUE
+      [ -z "$VALUE" ] || [ "${VALUE: -1}" = $'\n' ] || NEW_BYTES="$VALUE"$'\n'
+      NEW_JSON=$(jq -cn --arg v "${VALUE%$'\n'}" '$v') ;;
+  esac
+}
+
+audit() {  # <setting> <file> <old-json> <new-json>
+  local actor=${OPT_ACTOR:-${FM_SETTINGS_ACTOR:-$(id -un 2>/dev/null || echo unknown)}}
+  jq -cn --arg t "$(date -u +%Y-%m-%dT%H:%M:%SZ)" --arg s "$1" --arg f "$2" \
+    --argjson o "$3" --argjson n "$4" --arg a "$actor" --argjson c "$([ "$OPT_CAPTAIN" -eq 1 ] && echo true || echo false)" \
+    '{time:$t, setting:$s, file:$f, old:$o, new:$n, actor:$a, captain:$c}' >> "$DATA/settings-audit.jsonl"
+}
+
+backup() {  # <path> <file-label>: copy the previous file aside; print the backup path
+  local src=$1 label=$2 dir="$DATA/settings-backups" stamp dest i=0
+  mkdir -p "$dir" || return 1
+  stamp=$(date -u +%Y%m%dT%H%M%SZ)
+  dest="$dir/${label//\//__}.$stamp"
+  while [ -e "$dest" ]; do i=$((i + 1)); dest="$dir/${label//\//__}.$stamp.$i"; done
+  cp -p -- "$src" "$dest" || return 1
+  printf '%s\n' "$dest"
+}
+
+write_atomic() {  # <path> <content>: replace by rename, keeping an existing file's mode
+  local path=$1 tmp
+  mkdir -p "$(dirname "$path")" || return 1
+  tmp=$(mktemp "$(dirname "$path")/.fm-settings.XXXXXX") || return 1
+  if [ -f "$path" ]; then
+    cp -p -- "$path" "$tmp" || { rm -f -- "$tmp"; return 1; }
+  else
+    chmod "$(printf '%o' $((0666 & ~$(umask))))" "$tmp" || { rm -f -- "$tmp"; return 1; }
+  fi
+  if printf '%s' "$2" > "$tmp" && mv -f -- "$tmp" "$path"; then return 0; fi
+  rm -f -- "$tmp"; return 1
+}
+
+cmd_set() {
+  local e reason captain store type path file old_json bak='' changed applies content
+  resolve_entry
+  e=$ENTRY
+  reason=$(check "$e")
+  [ -z "$reason" ] || err 1 "refused: $NAME $reason" "run \`fm-settings.sh get $NAME\` for its type and allowed values"
+  captain=$(jq -r '.captain // false' <<<"$e")
+  if [ "$captain" = true ] && [ "$OPT_CAPTAIN" -eq 0 ]; then
+    err 1 "refused: $NAME is captain-only" "pass --captain only on the captain's own instruction"
+  fi
+  store=$(jq -r '.store // "config"' <<<"$e")
+  type=$(jq -r .type <<<"$e")
+  applies=$(jq -r .applies <<<"$e")
+  file=$(jq -r .file <<<"$e")
+  if [ "$store" = registry ]; then
+    path=$REGISTRY
+  else
+    path="$CONFIG/${file#config/}"
+    if [ -L "$path" ]; then err 1 "refused: $file is a symlink; edit it by hand"; fi
+    if [ -e "$path" ] && [ ! -f "$path" ]; then err 1 "refused: $file is not a regular file"; fi
+  fi
+
+  # Read the old value under the lock, so the backup and audit line match it.
+  if [ "$OPT_DRY" -eq 0 ]; then
+    acquire_lock || err 1 "another settings change holds the lock; try again"
+  fi
+  entry_state "$e"
+  case "$RV_STATE" in
+    unreadable) err 1 "refused: the current $file cannot be read" ;;
+    present) old_json=$(jq -cn --arg v "$RV_VALUE" '$v') ;;
+    *) if [ "$type" = flag ]; then old_json='"off"'; else old_json=null; fi ;;
+  esac
+  if [ "$store" = registry ]; then
+    NEW_JSON=$(jq -cn --arg v "$VALUE" '$v')
+  else
+    new_value "$e"
+  fi
+  if [ "$old_json" = "$NEW_JSON" ]; then changed=false; else changed=true; fi
+
+  result() {  # <changed> <dry> [backup]
+    emit_raw "$(jq -cn --arg n "$NAME" --arg f "$file" --argjson o "$old_json" --argjson v "$NEW_JSON" \
+      --argjson ch "$1" --argjson dry "$2" --arg b "${3:-}" --arg ap "$applies" --argjson now "$NOW" '
+      {schema: "fm-settings.set.v1", generated: $now, name: $n, file: $f, changed: $ch, dry_run: $dry,
+       old: $o, new: $v, applies: $ap}
+      + (if $b == "" then {} else {backup: $b} end)
+      + (if $ch | not then {note: "already set; no change"} else {} end)')"
+  }
+  if [ "$changed" = false ]; then result false "$([ "$OPT_DRY" -eq 1 ] && echo true || echo false)"; exit 0; fi
+  if [ "$OPT_DRY" -eq 1 ]; then result true true; exit 0; fi
+
+  if [ "$store" = registry ]; then
+    content=$(registry_rewrite "$(jq -r .param <<<"$e")" "${NAME##*.}" "$VALUE" && printf x) \
+      || err 1 "refused: project '$(jq -r .param <<<"$e")' is not registered"
+    content=${content%x}
+    bak=$(backup "$path" "$file") || err 1 "could not back up $file; nothing changed"
+    write_atomic "$path" "$content" || err 1 "could not write $file; nothing changed"
+  else
+    if [ -e "$path" ]; then
+      bak=$(backup "$path" "$file") || err 1 "could not back up $file; nothing changed"
+    fi
+    if [ "$NEW_ABSENT" -eq 1 ]; then
+      rm -f -- "$path" || err 1 "could not remove $file" "the previous file is kept at $bak"
+    else
+      write_atomic "$path" "$NEW_BYTES" || err 1 "could not write $file; nothing changed"
+    fi
+  fi
+  audit "$NAME" "$file" "$old_json" "$NEW_JSON" \
+    || err 1 "changed $file but could not append the audit line" "the previous file is kept at ${bak:-nowhere (it was absent)}"
+  release_lock
+  result true false "$bak"
+}
+
+case "$SUB" in
+  list) cmd_list ;;
+  get) cmd_get ;;
+  validate) cmd_validate ;;
+  set) cmd_set ;;
+esac
