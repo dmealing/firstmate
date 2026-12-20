@@ -177,59 +177,14 @@ if [ -n "$PR_URL" ]; then
   fi
 fi
 
-# The commit `git diff <anchor>...<compare>` starts from: the anchor's merge base
-# with the compare ref, empty when the two histories are unrelated.
-merge_base_with_compare() { # <rev>
-  git -C "$WT" merge-base "$1" "$COMPARE_REF" 2>/dev/null || true
-}
-
-# The anchor a home with config/spawn-base-primary-checkout reviews a
-# remote-backed task against; the header owns the rule.
-resolve_review_base() {
-  local local_rev origin_rev compare_rev mb_local mb_origin
-  if fm_mode_publishes "$MODE"; then
-    printf '%s' "origin/$DEFAULT"
-    return 0
-  fi
-  local_rev=$(git -C "$WT" rev-parse --verify --quiet "refs/heads/$DEFAULT^{commit}" 2>/dev/null || true)
-  if [ -z "$local_rev" ]; then
-    printf '%s' "origin/$DEFAULT"
-    return 0
-  fi
-  origin_rev=$(git -C "$WT" rev-parse --verify --quiet "refs/remotes/origin/$DEFAULT^{commit}" 2>/dev/null || true)
-  compare_rev=$(git -C "$WT" rev-parse --verify --quiet "$COMPARE_REF^{commit}" 2>/dev/null || true)
-  mb_local=$(merge_base_with_compare "$local_rev")
-  mb_origin=
-  [ -z "$origin_rev" ] || mb_origin=$(merge_base_with_compare "$origin_rev")
-  if [ -n "$mb_local" ] && [ "$mb_local" = "$compare_rev" ]; then
-    echo "note: $DEFAULT already contains $COMPARE_REF, so there is nothing left to review against it" >&2
-  fi
-  if [ -z "$mb_origin" ] || [ "$mb_local" = "$mb_origin" ] \
-    || { [ -n "$mb_local" ] && git -C "$WT" merge-base --is-ancestor "$mb_origin" "$mb_local" 2>/dev/null; }; then
-    printf '%s' "refs/heads/$DEFAULT"
-    return 0
-  fi
-  if [ -z "$mb_local" ] || git -C "$WT" merge-base --is-ancestor "$mb_local" "$mb_origin" 2>/dev/null; then
-    printf '%s' "origin/$DEFAULT"
-    return 0
-  fi
-  echo "note: $DEFAULT and origin/$DEFAULT meet $COMPARE_REF at unrelated commits, so neither is the tighter anchor; anchoring on $DEFAULT" >&2
-  printf '%s' "refs/heads/$DEFAULT"
-}
-
 if git -C "$PROJ" remote get-url origin >/dev/null 2>&1; then
   # Update the remote-tracking ref itself; a bare single-branch fetch can leave
   # origin/<default> stale on some Git versions and only refresh FETCH_HEAD.
   git -C "$WT" fetch origin "+refs/heads/$DEFAULT:refs/remotes/origin/$DEFAULT" --quiet
-  BASE="origin/$DEFAULT"
-  if [ -e "$CONFIG/spawn-base-primary-checkout" ]; then
-    MODE=$(grep '^mode=' "$META" | tail -1 | cut -d= -f2- || true)
-    if [ -z "$RECORDED_BASE" ] || [ "$MODE" = local-only ]; then
-      # shellcheck source=bin/fm-dod-lib.sh
-      . "$SCRIPT_DIR/fm-dod-lib.sh"
-      BASE=$(resolve_review_base)
-    fi
-  fi
+  MODE=$(grep '^mode=' "$META" | tail -1 | cut -d= -f2- || true)
+  # shellcheck source=bin/fm-dod-lib.sh
+  . "$SCRIPT_DIR/fm-dod-lib.sh"
+  BASE=$(fm_review_base "$WT" "$DEFAULT" "$COMPARE_REF" "$MODE" "$RECORDED_BASE" "$CONFIG")
 else
   BASE="refs/heads/$DEFAULT"
 fi

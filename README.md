@@ -226,6 +226,7 @@ Firstmate's skills live in two separate places with different audiences:
 - [docs/topic-sessions.md](docs/topic-sessions.md) - topic sessions: a clean chat that hands requests to firstmate through the captain inbox and reads the answer back, with the trust rule for relayed requests.
 - [docs/voice-relay.md](docs/voice-relay.md) - the optional spoken interface: setup on both machines, measured round-trip cost, what a spoken answer may read, and what this build does not do yet.
 - [docs/fleet-ledger.md](docs/fleet-ledger.md) - the opt-in activity ledger outside tools can read to follow a home's tasks, and its record contract.
+- [docs/fleet-reads.md](docs/fleet-reads.md) - read-only JSON of a worker's screen, a task's validation, commits, PR checks, and a home's gate runs, for outside tools.
 - [docs/wedge-alarm.md](docs/wedge-alarm.md) - configure the active alert for an away-mode escalation delivery that gets stuck.
 - [docs/usage-warner.md](docs/usage-warner.md) - configure the opt-in local threshold warner for Claude usage windows.
 - [docs/tmux-backend.md](docs/tmux-backend.md) - current setup and limits for the tmux reference backend.

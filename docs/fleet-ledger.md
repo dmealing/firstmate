@@ -2,6 +2,7 @@
 
 The fleet activity ledger is an opt-in, append-only file that outside tools can read to follow what a firstmate home is doing: which tasks were dispatched, what their workers reported, when a PR became ready for review, when their work merged, and when they were cleaned up.
 It is the stable, documented hook for firstmate status; this page is its contract.
+For what a task looks like right now - its screen, validation, commits, and PR checks - see [fleet reads](fleet-reads.md).
 
 ## Turning it on and off
 

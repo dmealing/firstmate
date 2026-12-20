@@ -762,11 +762,12 @@ fm_backend_target_of_meta() {  # <meta-file>
   [ -n "$window" ] && printf '%s' "$window"
 }
 
-# fm_backend_on_meta_socket: run the project capacity check's read-only endpoint
-# probe (bin/fm-project-capacity-lib.sh) against the tmux server <meta-file>'s
+# fm_backend_on_meta_socket: run a read-only endpoint read (the project capacity
+# check's probe in bin/fm-project-capacity-lib.sh, or the screen capture in
+# bin/fm-fleet-read.sh) against the tmux server <meta-file>'s
 # endpoint was launched on. fm-spawn.sh records tmux_socket= only when that
 # server is not on the user's default socket
-# (fm_backend_tmux_nondefault_socket); with no recorded socket the probe runs
+# (fm_backend_tmux_nondefault_socket); with no recorded socket the read runs
 # unchanged, on whatever server this process addresses. Every other read, and
 # delivery and lifecycle control, address this process's own server.
 fm_backend_on_meta_socket() {  # <meta-file> <command> [arg...]
