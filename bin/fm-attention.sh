@@ -110,7 +110,7 @@ CAP_PROBED=0
 CAP_ACTION_KIND=0
 CAP_ACTIONS=0
 CAP_SNOOZE=0
-STANDARD_ACTIONS='backlog someday recheck'
+STANDARD_ACTIONS='backlog someday recheck now next drop'
 
 home_identity() {
   HOME_ID=$(fm_attention_home_id "$FM_HOME" "$CONFIG") \

@@ -306,7 +306,7 @@ test_action_kind_and_capabilities() {
     >/dev/null || fail "repeat hold failed"
   item=$(page_item "$home" fm:testhome:plug-in:1:$STAMP)
   [ "$(jq -r '.kind' <<<"$item")" = action ] || fail "the action kind was not used once offered: $item"
-  [ "$(jq -c '.actions' <<<"$item")" = '["backlog","someday","recheck"]' ] \
+  [ "$(jq -c '.actions' <<<"$item")" = '["backlog","someday","recheck","now","next","drop"]' ] \
     || fail "the standard answers were not offered: $item"
   pass "an action call publishes as an action item only when the page command offers it"
 }
@@ -469,6 +469,105 @@ test_listener_applies_page_answers() {
   queue=$(cat "$home/state/.wake-queue" 2>/dev/null || true)
   assert_contains "$queue" "check: procevent attention attention-testhome 1" "the page answers produced no wake: $queue"
   pass "the listener applies plain, Backlog, someday, and re-check answers from the page"
+}
+
+# Redelivers an already-applied capture to the listener's autohandle, as the
+# runner would after an interruption, under the original source and sequence.
+replay_capture() {  # <home> <capture-json>
+  local home=$1
+  printf '%s\n' "$2" > "$home/replay.json"
+  page_env "$home" env PATH="$home/fakebin:$PATH" REAL_TASKS_AXI="$TASKS_AXI_BIN" FM_ROOT_OVERRIDE="$ROOT" \
+    FM_HOME="$home" FM_STATE_OVERRIDE="$home/state" FM_DATA_OVERRIDE="$home/data" FM_CONFIG_OVERRIDE="$home/config" \
+    FM_PROCEVENT_CLAIM_ROOT="$home/procevent-claims" \
+    "$ROOT/bin/fm-procevent-attention.sh" autohandle attention-testhome 1 "$home/replay.json"
+}
+
+test_listener_applies_now_next_and_drop() {
+  local home out show capture task
+  home=$(page_home now-next-drop)
+  for task in work-n work-x work-d; do
+    (cd "$home" && tasks-axi add "$task" "Build $task" --kind ship --repo sample) >/dev/null \
+      || fail "could not add $task"
+    captain "$home" hold "$task" --reason "captain must say what to do with $task" >/dev/null || fail "hold failed"
+  done
+  FAKE_ATTENTION_ACTION=now page_cli "$home" answer fm:testhome:work-n:1:$STAMP "Do it now"
+  FAKE_ATTENTION_ACTION=next page_cli "$home" answer fm:testhome:work-x:1:$STAMP "after the release"
+  FAKE_ATTENTION_ACTION=drop page_cli "$home" answer fm:testhome:work-d:1:$STAMP "superseded by the new design"
+  arm_listener "$home"
+  out=$(run_listener_once "$home" attention-testhome)
+  assert_contains "$out" "answers-fed: attention-testhome" "the page answers never reached the intake: $out"
+  assert_contains "$out" "autohandled: attention-testhome" "the listener did not apply its capture: $out"
+  show=$(tasks_in "$home" show work-n --full)
+  assert_contains "$show" "Resolution mode: released" "Do it now did not release the work item: $show"
+  assert_contains "$show" "Do it now: start it next" "Do it now did not record its answer: $show"
+  assert_not_contains "$show" "Captain note:" "a typed answer equal to the action label was recorded twice: $show"
+  assert_contains "$show" "priority: 0" "Do it now did not put the task first in the queue: $show"
+  assert_contains "$show" "held: no" "Do it now left the task held: $show"
+  show=$(tasks_in "$home" show work-x --full)
+  assert_contains "$show" "Resolution mode: released" "Next did not release the work item: $show"
+  assert_contains "$show" "Next: queue it at the top" "Next did not record its answer: $show"
+  assert_contains "$show" "Captain note: after the release" "Next lost the captain's words: $show"
+  assert_contains "$show" "priority: 1" "Next did not put the task at the top of the queue: $show"
+  show=$(tasks_in "$home" show work-d --full)
+  assert_contains "$show" "state: done" "Drop did not close the task: $show"
+  assert_contains "$show" "Drop: close it; this will not be done" "Drop did not record its answer: $show"
+  assert_contains "$show" "Captain note: superseded by the new design" "Drop lost the captain's words: $show"
+  assert_contains "$show" 'priority: "-"' "Drop set a queue priority: $show"
+  for task in work-n work-x work-d; do
+    [ "$(item_status "$home" "fm:testhome:$task:1:$STAMP")" = closed ] || fail "the applied answer for $task left its item open"
+  done
+  assert_result "$home" work-n "released to start now; it is first in the queue"
+  assert_result "$home" work-x "released to go next; it is at the top of the queue"
+  assert_result "$home" work-d "dropped; closed as will not do, with your words recorded"
+  capture=$(printf '%s\t%s\t%s\n' work-n now "Do it now" work-x next "after the release" \
+      work-d drop "superseded by the new design" \
+    | jq -cRs --arg st "$STAMP" '{items: [split("\n")[] | select(length > 0) | split("\t")
+        | {key:"fm:testhome:\(.[0]):1:\($st)", task:.[0], occurrence:1, trigger:"answer", mode:"release",
+           answer:.[2], action:.[1], answeredAt:"", snoozedUntil:"", responseId:""}]}')
+  # A stale result on each item proves the replay ran to a recorded close.
+  for task in work-n work-x work-d; do
+    attention "$home" result "fm:testhome:$task:1:$STAMP" "stale" || fail "could not stage a stale result for $task"
+  done
+  replay_capture "$home" "$capture" >/dev/null 2>&1 || true
+  for task in work-n work-x work-d; do
+    show=$(tasks_in "$home" show "$task" --full)
+    [ "$(grep -o 'Resolution mode:' <<<"$show" | wc -l)" -eq 1 ] || fail "the replay recorded $task's answer twice: $show"
+  done
+  assert_contains "$(tasks_in "$home" show work-n --full)" "priority: 0" "the replay changed the Do it now priority"
+  assert_contains "$(tasks_in "$home" show work-x --full)" "priority: 1" "the replay changed the Next priority"
+  assert_contains "$(tasks_in "$home" show work-d --full)" "state: done" "the replay reopened the dropped task"
+  assert_result "$home" work-n "released to start now; it is first in the queue"
+  assert_result "$home" work-x "released to go next; it is at the top of the queue"
+  assert_result "$home" work-d "dropped; closed as will not do, with your words recorded"
+  pass "the listener applies Do it now, Next, and Drop, and an exact replay of each is a no-op"
+}
+
+test_a_priority_that_was_not_set_is_retried() {
+  local home key show
+  home=$(page_home now-retry)
+  key=fm:testhome:work-n:1:$STAMP
+  (cd "$home" && tasks-axi add work-n "Build it" --kind ship --repo sample) >/dev/null || fail "could not add work-n"
+  captain "$home" hold work-n --reason "captain must say when to build it" >/dev/null || fail "hold failed"
+  FAKE_ATTENTION_ACTION=now page_cli "$home" answer "$key" "Do it now"
+  arm_listener "$home"
+  fail_tasks_once "$home" "--priority"
+  run_listener_once "$home" attention-testhome >/dev/null
+  [ ! -e "$home/fail-once" ] || fail "the injected priority failure never fired"
+  show=$(tasks_in "$home" show work-n --full)
+  assert_contains "$show" "hold_kind: captain" "the task was released although its priority was not set: $show"
+  assert_not_contains "$show" "priority: 0" "the failed priority was reported set: $show"
+  [ "$(item_status "$home" "$key")" != closed ] || fail "an unfinished Do it now retired its item"
+  assert_contains "$(jq -r '.body' <<<"$(page_item "$home" "$key")")" "queue priority could not be set" \
+    "the page does not say the priority is still owed"
+  rm -f "$home/once.done"
+  FM_ATTENTION_RETRY_SECONDS=0 run_listener_once "$home" attention-testhome >/dev/null
+  show=$(tasks_in "$home" show work-n --full)
+  assert_contains "$show" "priority: 0" "the retry did not set the priority: $show"
+  assert_contains "$show" "Resolution mode: released" "the retry did not release the task: $show"
+  [ "$(grep -o 'Resolution mode:' <<<"$show" | wc -l)" -eq 1 ] || fail "the retry recorded the answer twice: $show"
+  [ "$(item_status "$home" "$key")" = closed ] || fail "the finished Do it now left its item open"
+  assert_result_key "$home" "$key" "released to start now; it is first in the queue"
+  pass "a Do it now whose priority could not be set is retried and finished without a second answer"
 }
 
 test_listener_keeps_a_release_refused_while_away() {
@@ -1068,6 +1167,8 @@ test_shape_is_kept_on_repeat_and_dropped_on_new_lifecycle
 test_sync_resolves_closed_calls_and_snoozes_dated_ones
 test_park_records_and_replays
 test_listener_applies_page_answers
+test_listener_applies_now_next_and_drop
+test_a_priority_that_was_not_set_is_retried
 test_listener_keeps_a_release_refused_while_away
 test_listener_applies_a_later_snooze
 test_cleanup_raises_sibling_notices
