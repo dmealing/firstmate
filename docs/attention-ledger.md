@@ -90,8 +90,8 @@ It reports only answers to keys this home published and still records, so each h
 | --- | --- |
 | An option, typed text, or Done | A keyed answer through the intake, with the close mode recorded at publish time: `done` for a decision-only task, `release` for a work item held for the captain. |
 | Backlog | A keyed answer with mode `release` and the text "Backlog: queue it; ask me only if it cannot proceed without a choice". |
-| Do it now | A keyed answer with mode `release` and the text "Do it now: start it next, ahead of everything else queued", with backlog priority 0 so the next dispatch pass takes it first. |
-| Next | A keyed answer with mode `release` and the text "Next: queue it at the top, ahead of other queued work", with backlog priority 1, ahead of unprioritized queued work. |
+| Do it now | A keyed answer with mode `release` and the text "Do it now: start it next, ahead of everything else queued", with backlog priority 0, which firstmate's ready list and dispatch order put first. |
+| Next | A keyed answer with mode `release` and the text "Next: queue it at the top, ahead of other queued work", with backlog priority 1, listed and dispatched right after Do it now work and ahead of unprioritized queued work. |
 | Drop | A keyed answer with mode `done` and the text "Drop: close it; this will not be done", which closes the task as will not do. |
 | Not sure I ever want this | `fm-captain-hold.sh park`. |
 | Check if still open | A binding-verified re-check request; the item stays answerable. |

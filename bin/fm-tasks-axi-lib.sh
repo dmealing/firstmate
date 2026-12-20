@@ -260,3 +260,43 @@ fm_tasks_axi_backend_available() {
   fm_backlog_backend_manual "$config_dir" && return 1
   fm_tasks_axi_compatible
 }
+
+# READY ORDER. Firstmate dispatches ready work highest priority first, and this
+# is the single owner of that order. `tasks-axi ready` lists rows in backlog
+# order with no priority column, so fm_tasks_axi_ready_by_priority takes its
+# rendered output and the output of `tasks-axi list --state queued --fields
+# priority` (priority is then each row's last field) and prints the ready output
+# with only the rows under its `ready[N]{...}` header reordered: priority 0
+# first through 4, a row with no priority counted as 2 (normal), backlog order
+# kept within one priority. Every other line passes through untouched, and a
+# ready row the priority listing does not name keeps priority 2.
+fm_tasks_axi_ready_by_priority() {  # <ready-output> <priority-list-output>
+  awk -v plist="$2" '
+    function flush(   p, i) {
+      for (p = 0; p <= 4; p++)
+        for (i = 1; i <= n; i++)
+          if (rank[i] == p) print row[i]
+      n = 0
+    }
+    BEGIN {
+      lines = split(plist, pl, "\n")
+      for (i = 1; i <= lines; i++) {
+        if (pl[i] ~ /^tasks\[/) { inrows = 1; continue }
+        if (!inrows) continue
+        if (pl[i] !~ /^[[:space:]]/) { inrows = 0; continue }
+        line = pl[i]; sub(/^[[:space:]]+/, "", line)
+        id = line; sub(/,.*/, "", id)
+        p = line; sub(/.*,/, "", p); gsub(/"/, "", p)
+        if (p ~ /^[0-4]$/) prio[id] = p + 0
+      }
+    }
+    /^ready\[/ { if (n) flush(); rows = 1; print; next }
+    rows && /^[[:space:]]/ {
+      id = $0; sub(/^[[:space:]]+/, "", id); sub(/,.*/, "", id)
+      n++; row[n] = $0; rank[n] = (id in prio) ? prio[id] : 2
+      next
+    }
+    { if (n) flush(); rows = 0; print }
+    END { if (n) flush() }
+  ' <<<"$1"
+}

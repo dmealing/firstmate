@@ -280,6 +280,36 @@ test_wrapper_single_home() {
   pass "fm-tasks-axi.sh keeps the single-home layout addressing its own code-root backlog"
 }
 
+# The ready ids, in the order the wrapper lists them.
+ready_ids() {  # <case-dir>
+  wrapper_from_code "$1" ready | awk '/^ready\[/ { r = 1; next } r && /^[[:space:]]/ { sub(/^[[:space:]]+/, ""); sub(/,.*/, ""); print; next } { r = 0 }' \
+    | tr '\n' ' '
+}
+
+test_wrapper_ready_lists_highest_priority_first() {
+  local dir out
+  dir=$(make_split ready-order)
+  for id in plain-a low-b next-c plain-d now-e; do
+    wrapper_from_code "$dir" add "$id" "task $id, with a comma" >/dev/null || fail "could not add $id"
+  done
+  wrapper_from_code "$dir" add held-f "held task" >/dev/null || fail "could not add held-f"
+  wrapper_from_code "$dir" hold held-f --reason "waiting" >/dev/null || fail "could not hold held-f"
+  [ "$(ready_ids "$dir")" = "plain-a low-b next-c plain-d now-e " ] \
+    || fail "with no priorities the wrapper changed the backlog order: $(ready_ids "$dir")"
+  wrapper_from_code "$dir" update next-c --priority 1 >/dev/null || fail "could not mark next-c next"
+  wrapper_from_code "$dir" update low-b --priority 3 >/dev/null || fail "could not lower low-b"
+  [ "$(ready_ids "$dir")" = "next-c plain-a plain-d now-e low-b " ] \
+    || fail "a next item (priority 1) is not listed first: $(ready_ids "$dir")"
+  wrapper_from_code "$dir" update now-e --priority 0 >/dev/null || fail "could not mark now-e now"
+  [ "$(ready_ids "$dir")" = "now-e next-c plain-a plain-d low-b " ] \
+    || fail "a do-it-now item (priority 0) is not listed ahead of next: $(ready_ids "$dir")"
+  out=$(wrapper_from_code "$dir" ready --include-held) || fail "ready --include-held failed: $out"
+  assert_contains "$out" "count: 5" "the reorder dropped the ready count line: $out"
+  assert_contains "$out" "held-f" "the reorder dropped the held group: $out"
+  assert_contains "$out" "task now-e, with a comma" "the reorder damaged a row: $out"
+  pass "fm-tasks-axi.sh ready lists do-it-now, then next, then normal work, keeping backlog order within a priority"
+}
+
 test_guard_reports_regular_code_root_backlog
 test_guard_reports_foreign_link_and_archive
 test_guard_silent_for_single_home
@@ -291,6 +321,7 @@ if [ "$HAVE_TASKS_AXI" = 1 ]; then
   test_wrapper_refusals
   test_wrapper_refuses_add_start
   test_wrapper_single_home
+  test_wrapper_ready_lists_highest_priority_first
 else
   echo "skip: tasks-axi not found; home-addressing cases not run"
 fi

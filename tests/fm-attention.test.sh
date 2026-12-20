@@ -485,6 +485,8 @@ replay_capture() {  # <home> <capture-json>
 test_listener_applies_now_next_and_drop() {
   local home out show capture task
   home=$(page_home now-next-drop)
+  (cd "$home" && tasks-axi add plain-q "Already queued" --kind ship --repo sample) >/dev/null \
+    || fail "could not add plain-q"
   for task in work-n work-x work-d; do
     (cd "$home" && tasks-axi add "$task" "Build $task" --kind ship --repo sample) >/dev/null \
       || fail "could not add $task"
@@ -516,6 +518,10 @@ test_listener_applies_now_next_and_drop() {
   for task in work-n work-x work-d; do
     [ "$(item_status "$home" "fm:testhome:$task:1:$STAMP")" = closed ] || fail "the applied answer for $task left its item open"
   done
+  out=$(FM_ROOT_OVERRIDE="$ROOT" FM_HOME="$home" FM_DATA_OVERRIDE="$home/data" "$ROOT/bin/fm-tasks-axi.sh" ready \
+    | awk '/^ready\[/ { r = 1; next } r && /^[[:space:]]/ { sub(/^[[:space:]]+/, ""); sub(/,.*/, ""); printf "%s ", $0; next } { r = 0 }')
+  [ "$out" = "work-n work-x plain-q " ] \
+    || fail "firstmate's ready list does not put Do it now, then Next, ahead of queued work: $out"
   assert_result "$home" work-n "released to start now; it is first in the queue"
   assert_result "$home" work-x "released to go next; it is at the top of the queue"
   assert_result "$home" work-d "dropped; closed as will not do, with your words recorded"
