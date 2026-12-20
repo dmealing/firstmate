@@ -576,7 +576,7 @@
 #   Pins are never inherited; remote per-mate overrides refuse locally.
 #   T3 Code refuses a pin because its provider instance owns the account.
 #   bin/fm-worker-account-lib.sh owns parsing, the check, and the shed list.
-# Claude worker compact window (config/claude-compact-window):
+# Claude worker compact window (config/claude-compact-window, config/claude-compact-floor):
 #   Claude ship, scout, and secondmate launches carry "autoCompactWindow" in
 #   their --settings value (inline JSON for a ship or scout, the
 #   state/<id>.claude-settings.json file for a secondmate), so the session and
@@ -587,8 +587,15 @@
 #   FM_CLAUDE_COMPACT_WINDOW_DEFAULT (300000). The file's whitespace-trimmed
 #   token is either an integer from 100000 to 1000000, which replaces the
 #   default, or `inherit`, which omits the key so every launch follows the
-#   captain's own settings. Any other value refuses the spawn before any
-#   mutation. Read on every spawn and relaunch; inherited into secondmate homes.
+#   captain's own settings. Any numeric window must also be at least the
+#   post-compaction floor plus FM_CLAUDE_COMPACT_MIN_HEADROOM (60000) so
+#   compaction cannot thrash against the floor; optional
+#   config/claude-compact-floor sets that floor (an integer from 0 to 940000,
+#   absent means FM_CLAUDE_COMPACT_FLOOR_DEFAULT = 90000, giving a 150000
+#   minimum window). `inherit` omits autoCompactWindow and is unaffected by the
+#   floor guard. Any other value or violation refuses the spawn before any
+#   mutation. Both files are read on every spawn and relaunch and inherited
+#   into secondmate homes.
 # Claude worker start-prompt trim (config/claude-worker-plugins-off):
 #   Claude ship and scout launches also carry "skillListingBudgetFraction"
 #   FM_CLAUDE_SKILL_LISTING_FRACTION (0.004, against Claude Code's 0.01
@@ -1091,9 +1098,36 @@ fi
 EXTERNAL_REVIEW=0
 EXTERNAL_BACKUP_REMOTE=
 EXTERNAL_BACKUP_PREFIX=
-# config/claude-compact-window (header above): resolved before any mutation so
-# a malformed file refuses instead of launching on an unchosen window.
+# config/claude-compact-window and config/claude-compact-floor (header above):
+# resolved before any mutation so a malformed file or a window too close to the
+# post-compaction floor refuses instead of launching a thrashing session.
 FM_CLAUDE_COMPACT_WINDOW_DEFAULT=300000
+FM_CLAUDE_COMPACT_FLOOR_DEFAULT=90000
+FM_CLAUDE_COMPACT_MIN_HEADROOM=60000
+if ! CLAUDE_COMPACT_FLOOR_PRESENT=$(fm_config_source_present "$CONFIG/claude-compact-floor"); then
+  exit 1
+fi
+CLAUDE_COMPACT_FLOOR=$FM_CLAUDE_COMPACT_FLOOR_DEFAULT
+if [ "$CLAUDE_COMPACT_FLOOR_PRESENT" = 1 ]; then
+  if [ ! -f "$CONFIG/claude-compact-floor" ] || [ ! -r "$CONFIG/claude-compact-floor" ]; then
+    echo "error: config/claude-compact-floor must be a readable regular file holding a post-compaction floor token count (0 to 940000)" >&2
+    exit 1
+  fi
+  CLAUDE_COMPACT_FLOOR=$(tr -d '[:space:]' <"$CONFIG/claude-compact-floor" || true)
+  case "$CLAUDE_COMPACT_FLOOR" in
+  0 | [1-9] | [1-9][0-9] | [1-9][0-9][0-9] | [1-9][0-9][0-9][0-9] | [1-9][0-9][0-9][0-9][0-9] | [1-9][0-9][0-9][0-9][0-9][0-9])
+    if [ "$CLAUDE_COMPACT_FLOOR" -gt 940000 ]; then
+      echo "error: config/claude-compact-floor holds '$CLAUDE_COMPACT_FLOOR'; accepted values are: a token count from 0 to 940000; absent means $FM_CLAUDE_COMPACT_FLOOR_DEFAULT" >&2
+      exit 1
+    fi
+    ;;
+  *)
+    echo "error: config/claude-compact-floor holds '$CLAUDE_COMPACT_FLOOR'; accepted values are: a token count from 0 to 940000; absent means $FM_CLAUDE_COMPACT_FLOOR_DEFAULT" >&2
+    exit 1
+    ;;
+  esac
+fi
+CLAUDE_COMPACT_MIN=$((CLAUDE_COMPACT_FLOOR + FM_CLAUDE_COMPACT_MIN_HEADROOM))
 if ! CLAUDE_COMPACT_PRESENT=$(fm_config_source_present "$CONFIG/claude-compact-window"); then
   exit 1
 fi
@@ -1111,6 +1145,14 @@ if [ "$CLAUDE_COMPACT_PRESENT" = 1 ]; then
     exit 1
     ;;
   esac
+fi
+if [ "$CLAUDE_COMPACT_WINDOW" != inherit ] && [ "$CLAUDE_COMPACT_WINDOW" -lt "$CLAUDE_COMPACT_MIN" ]; then
+  if [ "$CLAUDE_COMPACT_PRESENT" = 1 ]; then
+    echo "error: config/claude-compact-window holds '$CLAUDE_COMPACT_WINDOW', which is below the minimum $CLAUDE_COMPACT_MIN (post-compaction floor $CLAUDE_COMPACT_FLOOR + $FM_CLAUDE_COMPACT_MIN_HEADROOM); a window too close to the post-compaction floor thrashes compaction (set config/claude-compact-window to at least $CLAUDE_COMPACT_MIN or inherit, or adjust config/claude-compact-floor)" >&2
+  else
+    echo "error: the default Claude compact window ($CLAUDE_COMPACT_WINDOW) is below the minimum $CLAUDE_COMPACT_MIN (post-compaction floor $CLAUDE_COMPACT_FLOOR + $FM_CLAUDE_COMPACT_MIN_HEADROOM); set config/claude-compact-window to at least $CLAUDE_COMPACT_MIN or inherit, or adjust config/claude-compact-floor" >&2
+  fi
+  exit 1
 fi
 CLAUDE_COMPACT_SETTING=
 [ "$CLAUDE_COMPACT_WINDOW" = inherit ] || CLAUDE_COMPACT_SETTING=",\"autoCompactWindow\":$CLAUDE_COMPACT_WINDOW"

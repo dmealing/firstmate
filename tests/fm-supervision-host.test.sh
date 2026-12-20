@@ -916,6 +916,84 @@ test_incomplete_engine_result_hands_the_wake_to_main() {
   pass "host: an engine turn whose result is incomplete hands its wake to main"
 }
 
+# On a secondmate home (no mirror / unready attended engine), a drain-only
+# working: signal is closed mechanically by the host without waking main,
+# logged to state/skipped-wakes.log, and the host stays parked until a real
+# actionable event (done:) arrives and wakes main.
+test_attended_secondmate_skips_drain_only_wake_and_wakes_on_actionable() {
+  local home parent_dir
+  home=$(make_home secondmate-drain-only attended pi)
+  parent_dir="$home/parent"
+  mkdir -p "$parent_dir/state"
+  printf 'mate-demo\n' > "$home/.fm-secondmate-home"
+  printf 'schema=fm-secondmate-parent.v1\nroute=local\nparent_home=%s\n' "$parent_dir" > "$home/.fm-secondmate-parent"
+  start_host "$home"
+  wait_until 150 watcher_live "$home" || fail "secondmate skip: the host never started a watcher cycle"
+
+  append_status "$home" 'routine progress only' 'working'
+  wait_until 250 grep -q '	drain-only-skip	attended	' "$home/state/.supervision-host.log" \
+    || fail "secondmate skip: working: wake was not closed mechanically: $(cat "$home/host.out"; cat "$home/state/.supervision-host.log")"
+  host_exited "$home" && fail "secondmate skip: a drain-only wake must not exit to main: $(cat "$home/host.out")"
+  assert_re '	secondmate	signal: .*demo\.status	signal-non-actionable\(working\)	seq=' "$home/state/skipped-wakes.log" \
+    "skipped-wakes.log must record the secondmate skip"
+  assert_re '	drain-only-skip	attended	' "$home/state/.supervision-host.log" \
+    "the host ledger must record the drain-only skip"
+  [ ! -s "$home/state/.wake-queue" ] || fail "the skipped wake row must be acknowledged out of the queue"
+  wait_until 150 watcher_live "$home" || fail "the host must stay parked on a live watcher after a drain-only skip"
+
+  append_status "$home" 'PR https://example.test/o/r/pull/42 checks green' 'done'
+  wait_until_deadline 60 host_exited "$home" \
+    || fail "secondmate skip: an actionable done: wake did not wake main: $(cat "$home/state/.supervision-host.log")"
+  assert_re '^signal: .*demo.status' "$home/host.out" "the actionable done: wake must reach main"
+  assert_grep 'demo.status' "$home/state/.wake-queue" "the actionable done: wake must remain queued for main"
+  stop_home_processes "$home"
+  pass "host: a secondmate home skips drain-only wakes mechanically with logging and still wakes main on done:"
+}
+
+# On an attended host with a yolo=on ship task, a green PR done: signal is
+# merged directly via bin/fm-pr-merge.sh without running the branch engine or
+# waking main, and is logged in state/skipped-wakes.log.
+test_attended_host_auto_merges_green_yolo_pr_without_model_turn() {
+  local home merge_stub parent_dir
+  home=$(make_home attended-auto-merge attended)
+  parent_dir="$home/parent"
+  mkdir -p "$parent_dir/state"
+  printf 'mate-merge\n' > "$home/.fm-secondmate-home"
+  printf 'schema=fm-secondmate-parent.v1\nroute=local\nparent_home=%s\n' "$parent_dir" > "$home/.fm-secondmate-parent"
+  : > "$home/config/auto-land"
+  printf 'mode=no-mistakes\nyolo=on\n' >> "$home/state/demo.meta"
+  merge_stub="$home/fake-pr-merge.sh"
+  cat > "$merge_stub" <<SH
+#!/usr/bin/env bash
+set -eu
+printf '%s %s\n' "\$1" "\$2" >> "$home/auto-merge.calls"
+. "$ROOT/bin/fm-merge-outcome-lib.sh"
+fm_merge_outcome_report "\$FM_HOME" "\$FM_STATE_OVERRIDE" "\$1" "\$2" self attended
+SH
+  chmod +x "$merge_stub"
+  FM_PR_MERGE_BIN="$merge_stub" start_host "$home"
+  wait_until 150 watcher_live "$home" || fail "auto-merge host: the host never started a watcher cycle"
+
+  append_status "$home" 'PR https://github.com/example/repo/pull/77 checks green' 'done'
+  wait_until 250 grep -q '	auto-merge	attended	' "$home/state/.supervision-host.log" \
+    || fail "auto-merge host: green yolo PR was not auto-merged: $(cat "$home/host.out"; cat "$home/state/.supervision-host.log")"
+  host_exited "$home" && fail "auto-merge host: auto-merged PR must not wake main: $(cat "$home/host.out")"
+  [ "$(engine_calls "$home")" -eq 0 ] || fail "auto-merge host: must not spend a branch engine turn (calls=$(engine_calls "$home"))"
+  assert_re '^demo https://github.com/example/repo/pull/77$' "$home/auto-merge.calls" \
+    "auto-merge host must invoke the guarded merge script with task id and PR URL"
+  assert_contains "$(cat "$parent_dir/state/mate-merge.status" 2>/dev/null || true)" \
+    "merged demo https://github.com/example/repo/pull/77" \
+    "auto-merge host must publish the merge outcome to the parent channel"
+  assert_contains "$(cat "$home/state/skipped-wakes.log")" \
+    "auto-merged(demo https://github.com/example/repo/pull/77)" \
+    "skipped-wakes.log must record the automatic merge"
+  assert_re '	auto-merge	attended	' "$home/state/.supervision-host.log" \
+    "the host ledger must record the automatic merge"
+  [ ! -s "$home/state/.wake-queue" ] || fail "the original PR-ready wake must be acknowledged"
+  stop_home_processes "$home"
+  pass "host: an attended green yolo=on PR auto-merges without a branch engine or main turn and logs to skipped-wakes.log"
+}
+
 fm_test_run \
   test_park_exit_probe_uses_half_second_child_sleeps \
   test_attended_routine_wake_is_handled_on_the_engine_and_stays_off_main \
@@ -945,4 +1023,6 @@ fm_test_run \
   test_next_host_clears_a_turn_its_killed_predecessor_left \
   test_report_without_acknowledgement_hands_the_wake_to_main \
   test_return_during_a_failed_turn_still_hands_its_outcomes_to_main \
-  test_incomplete_engine_result_hands_the_wake_to_main
+  test_incomplete_engine_result_hands_the_wake_to_main \
+  test_attended_secondmate_skips_drain_only_wake_and_wakes_on_actionable \
+  test_attended_host_auto_merges_green_yolo_pr_without_model_turn

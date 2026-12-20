@@ -1183,9 +1183,22 @@
       "default": "300000",
       "applies": "next-spawn",
       "captain": false,
-      "description": "Claude worker auto-compact window in tokens (100000-1000000) or 'inherit'.",
+      "description": "Claude worker auto-compact window in tokens (100000-1000000, at least floor + 60000) or 'inherit'.",
       "section": "Claude worker compact window (config/claude-compact-window)",
       "pattern": "^(inherit|[1-9][0-9]{5}|1000000)$"
+    },
+    {
+      "name": "claude-compact-floor",
+      "file": "config/claude-compact-floor",
+      "group": "workers",
+      "type": "int",
+      "min": 0,
+      "max": 940000,
+      "default": "90000",
+      "applies": "next-spawn",
+      "captain": false,
+      "description": "Post-compaction context floor in tokens; fm-spawn refuses a compact window below floor + 60000.",
+      "section": "Claude worker compact window (config/claude-compact-window)"
     },
     {
       "name": "claude-worker-plugins-off",

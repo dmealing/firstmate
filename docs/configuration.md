@@ -2359,8 +2359,14 @@ Its whitespace-trimmed token is either a token count from 100000 to 1000000, whi
 Use `inherit` to turn the cap off.
 Any other value or an unreadable file refuses every spawn from that home before any endpoint, worktree, or task record exists, and the diagnostic names the accepted values.
 
-`bin/fm-spawn.sh` reads the file on every spawn and relaunch, so a change reaches the next launch without a restart.
-The file is inherited into secondmate homes, so a secondmate's own Claude crewmates use the same window.
+Claude auto-compaction triggers roughly 33,000 tokens below the configured window, so a window set too close to the post-compaction context floor thrashes compaction on every turn.
+The optional local, gitignored `config/claude-compact-floor` records that post-compaction floor as a whole number from 0 to 940000; absent means 90000.
+Before any endpoint, worktree, or task record exists, `bin/fm-spawn.sh` refuses to launch whenever the effective numeric compact window is below `floor + 60000` (150000 with the 90000 default), naming the rule, the floor, and the minimum in its diagnostic.
+`inherit` omits `autoCompactWindow` and is unaffected by the floor check.
+Keep any chosen numeric window at least `floor + 100000` (and never under 180000 while the floor is above 80000; 200000 is a safe standing choice).
+
+`bin/fm-spawn.sh` reads both files on every spawn and relaunch, so a change reaches the next launch without a restart.
+Both files are inherited into secondmate homes, so a secondmate's own Claude crewmates use the same window and floor guard.
 [`bin/fm-spawn.sh`](../bin/fm-spawn.sh)'s header owns the launch mechanics.
 
 ## Claude worker start-prompt trim (config/claude-worker-plugins-off)

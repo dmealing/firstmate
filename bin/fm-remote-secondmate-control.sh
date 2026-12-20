@@ -6,8 +6,8 @@
 #   fm-remote-secondmate-control.sh relaunch <id> <harness> <model|default|-> <effort|default|->
 #   fm-remote-secondmate-control.sh state <id>
 #   fm-remote-secondmate-control.sh route <id>
-#   fm-remote-secondmate-control.sh send <id> <message> [fire-and-forget]
-#   fm-remote-secondmate-control.sh send-stdin <id> [fire-and-forget]  # message on stdin
+#   fm-remote-secondmate-control.sh send <id> <message> [fire-and-forget|no-decision]
+#   fm-remote-secondmate-control.sh send-stdin <id> [fire-and-forget|no-decision]  # message on stdin
 #   fm-remote-secondmate-control.sh key <id> <key>
 #   fm-remote-secondmate-control.sh capture <id> [lines]
 #   fm-remote-secondmate-control.sh observe <id>
@@ -375,7 +375,10 @@ cmd_relaunch() {
 cmd_send_body() {
   local id=$1 message=$2 delivery_mode=${3:-} rec ring_rc=0 meta meta_lock
   validate_id "$id"
-  [ -z "$delivery_mode" ] || [ "$delivery_mode" = fire-and-forget ] || die "invalid send delivery mode"
+  case "$delivery_mode" in
+    ''|fire-and-forget|no-decision) ;;
+    *) die "invalid send delivery mode" ;;
+  esac
   validate_home "$id"
   meta=$(meta_path "$id")
   meta_lock=$(fm_meta_lock_path "$meta") || die "remote secondmate metadata lock path is invalid"
@@ -407,6 +410,9 @@ cmd_send_body() {
       return 0
       ;;
   esac
+  if [ "$delivery_mode" = no-decision ]; then
+    return 0
+  fi
   fm_task_inbox_ring "$REMOTE_ENDPOINT_BACKEND" "$REMOTE_ENDPOINT_TARGET" "$rec" "fm-$id" || ring_rc=$?
   case "$ring_rc" in
     1) printf 'notice: doorbell skipped (composer visibly holds pending text); the steer is durably recorded at %s\n' "$rec" >&2 ;;
