@@ -35,15 +35,18 @@ Reserve the home's strong-reasoning profile for the single synthesis scout, laun
 ## Stage 1: Gathering scout brief and fixed format
 
 Keep each gathering slice focused on one coherent data surface (for example local fleet records, repository and CI history, or outside practice) so outputs do not overlap.
-In the gathering scout's `## Firstmate spec`, state:
+In the gathering scout's `## Firstmate spec`, write every path as an absolute path, because the scout's working directory is the target project's worktree (`data/<id>/` in this skill means that task's data directory under the active home).
+State:
 
 - The exact questions and scope boundaries for the slice.
 - The exact paths or commands authorized outside the scratch worktree, satisfying the scout brief's bounded-search rule.
-- The deliverable directory `data/<gather-id>/` holding `report.md`, `facts.tsv`, and any sibling `*.tsv` tables (`bin/fm-spawn.sh` already grants each scout access to its own `data/<id>/` directory and the code root's `.agents/skills/`).
-  State that those companion TSV files under `data/<gather-id>/` are part of the report deliverable so the scout writes nothing outside its scratch worktree except its status file and files inside `data/<gather-id>/`.
-- A pointer to `.agents/skills/tiered-research/SKILL.md` so the scout follows this exact output format.
+- The deliverable directory `data/<gather-id>/` holding `report.md`, `facts.tsv`, any sibling `*.tsv` tables, and any saved helper scripts or extracts (`bin/fm-spawn.sh` already grants each scout access to its own `data/<id>/` directory and the code root's `.agents/skills/`).
+  State that those companion files under `data/<gather-id>/` are part of the report deliverable so the scout writes nothing outside its scratch worktree except its status file and files inside `data/<gather-id>/`.
+- A pointer to `<FM_ROOT>/.agents/skills/tiered-research/SKILL.md`, the absolute code-root path, so the scout follows this exact output format.
 
-Every gathering scout must produce the following fixed format under `data/<gather-id>/`:
+Every gathering scout must produce the following fixed format under `data/<gather-id>/`.
+Every `source_command`, `file:line` reference, and sample `evidence` entry must still reproduce after the gathering scout is torn down, so none may name its worktree or scratch files.
+Read project files from the project clone or a pinned revision, and save any needed helper script or extract under `data/<gather-id>/`, naming it by its path relative to that directory.
 
 1. **15 KB prose cap on `report.md`.**
    Keep `data/<gather-id>/report.md` at or under 15,360 bytes (15 KB) of prose and inline summary tables.
@@ -104,7 +107,7 @@ Before spending strong-model tokens on synthesis, firstmate checks every gatheri
 If a gathering output exceeds the size cap or omits required verification, steer or re-run that cheap gathering scout rather than asking the strong-model synthesis worker to repair missing groundwork.
 Once a gathering scout passes this check and exposes no captain-owned calls of its own, let it close through [`captain-hold-lifecycle`](../captain-hold-lifecycle/SKILL.md) (`--none`) and tear it down through [`scout-completion`](../scout-completion/SKILL.md) after staging its outputs.
 
-Before spawning the synthesis scout `<synth-id>`, copy each verified gathering scout's `report.md`, `facts.tsv`, and sibling `*.tsv` files into `data/<synth-id>/inputs/<gather-id>/`.
+Before spawning the synthesis scout `<synth-id>`, copy each verified gathering scout's `report.md`, `facts.tsv`, sibling `*.tsv` files, and saved helper scripts or extracts into `data/<synth-id>/inputs/<gather-id>/`.
 Staging copies inside `data/<synth-id>/` keeps every input inside the synthesis scout's own granted task data directory so harnesses that guard outside-directory reads never stall on permission prompts, and preserves an immutable snapshot of what the synthesis pass read.
 
 ## Stage 2: Strong-model synthesis scout
@@ -112,7 +115,7 @@ Staging copies inside `data/<synth-id>/` keeps every input inside the synthesis 
 Dispatch one synthesis scout on the home's strong-reasoning profile using the same `bin/fm-brief.sh --scout` and `bin/fm-spawn.sh --scout` flow.
 In its `## Firstmate spec`:
 
-- Point it at `data/<synth-id>/inputs/` and list each staged gathering directory.
+- Point it at `data/<synth-id>/inputs/` and list each staged gathering directory, against which relative helper and extract paths resolve.
 - Instruct it to read only the compact gathering reports, `facts.tsv` files, and the specific TSV rows needed for its analysis, never re-running wholesale gathering passes.
 - Name the exact read-only primary-source paths or tools authorized for spot-checking load-bearing figures.
 - Require its report at `data/<synth-id>/report.md` to cover:
