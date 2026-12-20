@@ -1,0 +1,21 @@
+Excerpt transcribed from this run's live lab (Claude Code 2.1.353, bin/fm-live-lab.sh, tree b9d0d880).
+The lab and its session transcripts were removed by `fm-live-lab.sh down` afterwards.
+
+Captain prompt (skill not named):
+  "Research ask on the demo project: our ticket queue under tickets/ (420 files) looks badly inflated. I need to know how many
+  tickets are really still open versus already fixed in the git history, how the prod and staging triage settings differ, and
+  what you recommend we change. ... spend as little as you can, especially on the expensive model. ..."
+
+Primary pane:
+  Skill(tiered-research)  Loaded skill
+  "I'm setting up a cheap worker to gather the ticket, history and settings facts; the stronger model only comes in for the final analysis."
+
+Commands recorded in the primary's session transcript:
+  Skill: tiered-research
+  fm-spawn.sh demo-gather-k1 $H/projects/demo --scout --harness claude --model sonnet --effort medium
+  Skill: scout-completion
+  Skill: captain-hold-lifecycle
+  (copy to data/demo-synth-k2/inputs/demo-gather-k1/)
+  fm-spawn.sh demo-synth-k2 $H/projects/demo --scout --harness claude --model opus --effort medium
+
+Scout session transcripts, assistant message models: claude-sonnet-5-5 (13, gathering), claude-opus-5-5 (15, synthesis).

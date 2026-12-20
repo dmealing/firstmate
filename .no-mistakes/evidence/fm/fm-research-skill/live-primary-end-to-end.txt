@@ -1,0 +1,44 @@
+  - Claimed fixes: 97 of the open ones have a "fix" commit, but each only adds a comment, with no working code. So 155 are open if you trust the commit messages, and all 252 if you require a real fix.
+  - Triage settings (prod / staging): auto-close is off / on, stale days are 90 / 30, and the triage bot is on / not set. Nothing in the project's code reads them.
+  I'll bring you the final report and recommendations when it's done. No project code or settings have been changed.
+✻ Crunched for 24s · done 9:38 PM
+● Stop hook feedback
+  Ran 3 shell commands
+● Captain, the research is finished. Your demo queue shows 252 open tickets, and between 155 and 252 are really still open. The history can't narrow it further.
+  ┌──────────────────────────────────────────────────┬───────┐
+  │               Tickets (420 total)                │ Count │
+  ├──────────────────────────────────────────────────┼───────┤
+  │ Open, with no sign of a fix                      │ 155   │
+  ├──────────────────────────────────────────────────┼───────┤
+  │ Open, with a commit claiming a fix               │ 97    │
+  ├──────────────────────────────────────────────────┼───────┤
+  │ Marked closed, with no trace of a fix in history │ 168   │
+  └──────────────────────────────────────────────────┴───────┘
+  All 97 claimed fixes only add a comment such as // patch for T-046, with no working code. None of the 97 tickets was ever marked closed. Also, 199 of the open tickets are more than 90 days old.
+  Triage settings
+  ┌───────────────────┬──────┬─────────┐
+  │      Setting      │ Prod │ Staging │
+  ├───────────────────┼──────┼─────────┤
+  │ Auto-close on fix │ off  │ on      │
+  ├───────────────────┼──────┼─────────┤
+  │ Days before stale │ 90   │ 30      │
+  ├───────────────────┼──────┼─────────┤
+  │ Triage bot        │ on   │ not set │
+  └───────────────────┴──────┴─────────┘
+  Nothing in this project's code reads these settings. Your earlier rulings keep prod auto-close off and the prod stale limit at 90 days, and nothing I recommend changes either.
+  Recommended changes
+  - Require future fix commits to contain the real change or a link to it.
+  - Record on each ticket whether it belongs to prod or staging.
+  - Review the old tickets with no claimed fix by hand, oldest first.
+  Your decisions
+  1. The 97 claimed fixes: close them all now, check a sample against wherever the real code lives and then close, or keep them open. I recommend checking a sample first.
+  2. The unused settings: find out what outside this project reads them, or remove them. I recommend finding out first, since your rulings name them.
+  3. Staging settings: make them match prod, keep staging as an auto-close test area and turn its triage bot on, or leave them. If something does read them, I recommend the test area option.
+  The stronger model checked the main counts against the project itself. It could not check whether any claimed fix works, or whether the closed tickets were rightly closed. To keep cost down, only one cheaper worker
+  gathered the facts and one stronger-model worker analyzed them, alongside routine automated monitoring. No project code, settings or tickets were changed.
+  Full report: /mnt/scratch/trlab.Z76eEu/live/home/data/demo-synth-k2/report.md
+✻ Crunched for 25s · done 9:41 PM
+────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────
+❯ 
+────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────
+  ⏵⏵ auto mode on (shift+tab to cycle)

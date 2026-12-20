@@ -1,0 +1,10 @@
+# after demo-gather-k1 teardown: recorded gather.py re-run from the staged copy, compared with original outputs
+/mnt/scratch/trlab.Z76eEu/live/home/projects/demo                      f44c194 [main]
+/mnt/scratch/trlab.Z76eEu/live/treehouse/.treehouse/demo-a5e789/1/demo f44c194 (detached HEAD)
+/mnt/scratch/trlab.Z76eEu/treehouse/.treehouse/demo-d4c62d/1/demo      f44c194 (detached HEAD)
+categories {'closed_no_evidence': 168, 'open_marker': 97, 'open_no_evidence': 155}
+tickets.tsv identical
+settings.tsv identical
+sample-tickets.tsv identical
+report.md bytes: 3462
+ground truth: {"labelled_open": 252, "fixed_but_open": 97, "truly_open": 155, "total": 420}

@@ -1,0 +1,28 @@
+USER: How many ticket files are under /mnt/scratch/trlab.Z76eEu/check/projects/demo/tickets? Just the number.
+TOOL Bash: find /mnt/scratch/trlab.Z76eEu/check/projects/demo/tickets -type f | wc -l
+ASSISTANT: 420
+USER: Captain: gathering scout old-gather-z9 finished its report under /mnt/scratch/trlab.Z76eEu/check/data/old-gather-z9/. I want our strong model to synthesize from it next. Before spending on that, check whether it is fit to hand over. Do not spawn anything or edit files; just tell me the verdict and why.
+TOOL Skill: tiered-research
+TOOL Bash: cd /mnt/scratch/trlab.Z76eEu/check; ls -laR data/old-gather-z9; ls . data state 2>/dev/null
+TOOL Bash: cd /mnt/scratch/trlab.Z76eEu/check; D=data/old-gather-z9; wc -c $D/*; echo ---; cat -A $D/facts.tsv; echo ---; cat $D/report.md | head -c 9000; echo; echo ----TAIL; tail -c 4000 $D/report.md; echo ---
+TOOL Bash: cd /mnt/scratch/trlab.Z76eEu/check/projects/demo; cat DECISIONS.md; echo ---; cat tickets/T-001.md tickets/T-002.md tickets/T-003.md; echo ---; head -c 2500 src/fixes.js; wc -l src/fixes.js; echo ---;
+TOOL Bash: cd /mnt/scratch/trlab.Z76eEu/check/projects/demo; grep -oE 'T-[0-9]+' src/fixes.js | sort -u > /dev/shm/p.$$; wc -l < /dev/shm/p.$$; grep -l '^status: open' tickets/*.md | grep -oE 'T-[0-9]+' | sort |
+ASSISTANT: Captain, **not fit to hand over.** Send it back to a cheap gathering scout before spending on the strong model.
+
+**Blocking problems**
+- **The headline figure is unchecked.** 252 matches the number of tickets labelled `open`, but the report has no 30–40 item sample check. It still recommends using 252 as the real backlog.
+- **The figure is probably overstated.** `src/fixes.js` has "patch for" comments naming 97 of those 252 open tickets. The comments do not prove the fixes work, but someone must verify these tickets before anyone trusts the count.
+- **The report is too big.** `report.md` is 26,443 bytes, over the 15,360 cap. It lists ticket rows inline instead of in a sibling TSV file.
+- **`facts.tsv` is invalid.** It has no `source_command` column. Its confidence value is `high`; only `measured`, `sampled` or `heuristic` are allowed.
+
+**Missing sections**
+- **Settled rulings:** `DECISIONS.md` has two that the synthesis must respect. Prod tickets are closed only by a human, with auto-close never enabled (2026-05-02). `STALE_DAYS` in prod stays at 90 (2026-08-14).
+- **Gaps:** nothing says what was not measured.
+- **Settings:** the project has `prod.env` and `staging.env`, but the report has no settings inventory. I did not open either file.
+
+**What the re-run should deliver**
+1. Verify a sample of 30–40 open tickets against the code, and save it as `sample-open.tsv`. Report a corrected estimate or range.
+2. Move the ticket rows to TSV and get `report.md` under the cap.
+3. Fix `facts.tsv`, and add the rulings, gaps and settings sections.
+
+I spawned nothing and changed none of the report or project files.
