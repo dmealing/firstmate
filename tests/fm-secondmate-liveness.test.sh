@@ -431,6 +431,18 @@ test_sweep_leaves_idle_exited_secondmate_down() {
     "a deliberate stop must not consume a relaunch attempt"
   assert_present "$w/home/state/sm1.idle-exit" "the sweep must keep the deliberate-stop record"
 
+  out=$(PATH="$tmuxfb:$fb:$BASE_PATH" FM_HOME="$w/home" FM_BACKEND=tmux \
+    FM_ROOT="$ROOT" FM_TEST_PANE_CMD=zsh FM_TMUX_CALL_LOG="$log" \
+    STATE="$w/home/state" bash -c '
+      . "$1/bin/fm-secondmate-liveness-lib.sh"
+      fm_secondmate_liveness_probe "$2" sm1 poll
+      printf "status=%s reason=%s\n" "$FM_SM_LIVE_STATUS" "$FM_SM_LIVE_REASON"
+    ' _ "$ROOT" "$w/home/state/sm1.meta")
+  assert_equals \
+    "status=idle-exited reason=stopped on purpose while idle; relaunches on its next routed message or parked-lane event" \
+    "$out" \
+    "an idle-exited secondmate probe must report the current wake triggers"
+
   rm -f "$w/home/state/sm1.idle-exit"
   : > "$log"
   out=$(run_bootstrap "$tmuxfb:$fb" "$w/home" zsh "$log")
