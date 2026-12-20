@@ -1,8 +1,8 @@
 #!/usr/bin/env bash
 # fm-idle-exit.sh - stop an idle agent session to free its memory, and relaunch
 # it when it is needed again. Two kinds of session qualify: a ship or scout
-# worker sitting in a long declared wait, and a local secondmate with no work
-# under way.
+# worker sitting in a long declared wait, and a local secondmate with no active
+# work under way.
 #
 # Usage:
 #   fm-idle-exit.sh tick
@@ -28,7 +28,7 @@
 #   worker_wait_secs=<n>       a wait with no known end must last this long (4500)
 #   worker_until_secs=<n>      a dated pause exits only while its until time is
 #                              more than this far away (4500)
-#   secondmate_idle_secs=<n>   a secondmate must have had no work this long (4500)
+#   secondmate_idle_secs=<n>   a secondmate must have had no active work this long (4500)
 #   secondmate_exempt=<id>     one local secondmate task id to keep always on
 #                              and never stop (one id per line; repeat the line
 #                              for more; none by default); adding a sleeping
