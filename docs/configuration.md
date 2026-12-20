@@ -2355,7 +2355,7 @@ The default exists because context size drives most quota use: every call re-rea
 A secondmate's supervision state lives in durable files, so compaction loses little there.
 
 The optional local, gitignored `config/claude-compact-window` changes the window.
-Its whitespace-trimmed token is either a token count from 100000 to 1000000, which replaces the default, or `inherit`, which omits the key so every launch follows the captain's own Claude settings.
+Its whitespace-trimmed token is either a token count from 150000 to 1000000, which replaces the default, or `inherit`, which omits the key so every launch follows the captain's own Claude settings.
 Use `inherit` to turn the cap off.
 Any other value or an unreadable file refuses every spawn from that home before any endpoint, worktree, or task record exists, and the diagnostic names the accepted values.
 

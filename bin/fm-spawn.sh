@@ -585,7 +585,7 @@
 #   project, and local settings, and the key is never exported, so a validation
 #   gate or other separately launched claude keeps its own window. Absent file:
 #   FM_CLAUDE_COMPACT_WINDOW_DEFAULT (300000). The file's whitespace-trimmed
-#   token is either an integer from 100000 to 1000000, which replaces the
+#   token is either an integer from 150000 to 1000000, which replaces the
 #   default, or `inherit`, which omits the key so every launch follows the
 #   captain's own settings. Any numeric window must also be at least the
 #   post-compaction floor FM_CLAUDE_COMPACT_FLOOR (90000) plus
