@@ -33,7 +33,7 @@
       "on_value": "",
       "default": "off",
       "applies": "next-use",
-      "captain": false,
+      "captain": true,
       "description": "Let outside accounts wake the agent by replying to issues it opened (prompt-injection risk)",
       "section": "Issue replies (config/contribution-issue-replies)"
     },
@@ -1058,7 +1058,7 @@
       "type": "lines",
       "default": null,
       "applies": "next-spawn",
-      "captain": false,
+      "captain": true,
       "description": "Tool names hidden from ship and scout workers, one per line.",
       "section": "Worker tool exclusions (config/crew-exclude-tools)"
     },
@@ -1195,7 +1195,7 @@
       "line_pattern": "^[[:space:]]*([A-Za-z0-9][A-Za-z0-9._-]*@[A-Za-z0-9][A-Za-z0-9._-]*)?[[:space:]]*(#.*)?$",
       "default": null,
       "applies": "next-spawn",
-      "captain": false,
+      "captain": true,
       "description": "Claude plugins (plugin@marketplace) to disable in ship and scout sessions.",
       "section": "Claude worker start-prompt trim (config/claude-worker-plugins-off)"
     },
@@ -1245,7 +1245,7 @@
       "on_value": "",
       "default": "off",
       "applies": "next-spawn",
-      "captain": false,
+      "captain": true,
       "description": "Refuse spawning briefs that drive Herdr lifecycle without the isolation contract.",
       "section": "Herdr lifecycle spawn guard (config/herdr-lifecycle-spawn-guard)"
     },
@@ -1381,7 +1381,7 @@
       "type": "json",
       "default": null,
       "applies": "next-use",
-      "captain": false,
+      "captain": true,
       "description": "List of tools to check for available or not-in-effect updates.",
       "section": "Watched tool updates (config/watched-tools.json)"
     },

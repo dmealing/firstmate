@@ -342,6 +342,85 @@ Beta LLC" "$(cat "$h/config/dispatch-never-send")" "the captain can change it"
   pass "confidential lists are redacted in list, in get without --captain, and in the audit log"
 }
 
+# documented_captain_only: the setting names the doc's captain-only list names,
+# one per line, read from the bullet list under "These settings are captain-only:".
+documented_captain_only() {
+  # shellcheck disable=SC2016 # the backticks are literal Markdown, not expansions
+  awk '/^These settings are captain-only:$/ { on = 1; next }
+       on && /^- / { print; next }
+       on && NF && !/^- / { exit }' "$DOC" | grep -oE '`[^`]+`' | tr -d '`'
+}
+
+test_captain_only_list_matches_the_docs() {
+  local h doc listed name inst out rc missing='' extra=''
+  h=$(make_home captain-list)
+  doc=$(documented_captain_only)
+  [ -n "$doc" ] || fail "the doc's captain-only list is empty or its lead-in line moved"
+  # Every setting the command treats as captain-only is named in the doc.
+  listed=$(st "$h" list | jq -r '.settings[] | select(.captain) | .name' \
+    | sed -E 's|^secondmate-accounts/[^/]+/|secondmate-accounts/<id>/|; s|^project\.[^.]+\.|project.<name>.|' | sort -u)
+  while IFS= read -r name; do
+    case "$name" in
+      secondmate-accounts/'<id>'/*) printf '%s\n' "$doc" | grep -Fxq 'secondmate-accounts/<id>/*' && continue ;;
+    esac
+    printf '%s\n' "$doc" | grep -Fxq -- "$name" || missing="$missing $name"
+  done <<<"$listed"
+  [ -z "$missing" ] || fail "captain-only settings the doc's list does not name:$missing"
+  # Every setting the doc names is captain-only and refused without --captain.
+  while IFS= read -r name; do
+    case "$name" in
+      'secondmate-accounts/<id>/*') inst=secondmate-accounts/work/claude-account ;;
+      'project.<name>.yolo') inst=project.app.yolo ;;
+      *) inst=$name ;;
+    esac
+    [ "$(st "$h" get "$inst" | jq -r .setting.captain)" = true ] || { extra="$extra $name"; continue; }
+    rc=0
+    case "$inst" in
+      project.*) out=$(st "$h" set "$inst" on) || rc=$? ;;
+      *) out=$(st "$h" set "$inst" --unset) || rc=$? ;;
+    esac
+    [ "$rc" -eq 1 ] && printf '%s' "$out" | grep -q "captain-only" || extra="$extra $name(not-refused)"
+  done <<<"$doc"
+  [ -z "$extra" ] || fail "settings the doc calls captain-only that the command does not treat that way:$extra"
+  pass "the doc's captain-only list and the command's captain-only settings match, and each is refused without --captain"
+}
+
+test_set_refuses_reader_rejected_json_and_notes_a_missing_reader() {
+  local h before out rc fakebin
+  h=$(make_home strict-json)
+  before=$(home_digest "$h")
+  # A real set (no --dry-run) of content the registry or credential reader rejects
+  # is refused with that reader's reason and writes nothing: no file, backup, or
+  # audit line. The reasons come from bin/fm-tool-update-check.sh's registry rules
+  # and fm_credsrc_check's declared-source rules.
+  rc=0; out=$(printf '%s' '{"tools":[{"name":"x"}]}' | st "$h" set watched-tools.json - --captain) || rc=$?
+  assert_equals 1 "$rc" "watched-tools.json without command or git is refused"
+  assert_contains "$out" "needs command, git, or both" "the registry reader's reason"
+  rc=0; out=$(printf '%s' '{"typesafe":{"source":"env"}}' | st "$h" set dispatch-credential-sources.json - --captain) || rc=$?
+  assert_equals 1 "$rc" "a credential source the reader rejects is refused"
+  assert_contains "$out" "is refused by its reader" "refused by the credential reader"
+  assert_equals "$before" "$(home_digest "$h")" "a refused set writes nothing"
+
+  # A node that cannot load the TypeScript reader (as before type stripping)
+  # leaves read-repetition.json unchecked with a note, not refused.
+  fakebin=$TMP_ROOT/old-node-bin
+  mkdir -p "$fakebin"
+  printf '%s\n' '#!/bin/sh' 'echo "TypeError [ERR_UNKNOWN_FILE_EXTENSION]: Unknown file extension \".ts\"" >&2' 'exit 1' > "$fakebin/node"
+  chmod +x "$fakebin/node"
+  rc=0; out=$(printf '%s' '{"enabled":true,"repeatLimit":3}' | PATH="$fakebin:$PATH" st "$h" set read-repetition.json - --dry-run) || rc=$?
+  assert_equals 0 "$rc" "a correct file is not refused when the reader cannot run"
+  assert_contains "$(jf "$out" .reader_note)" "reader unavailable" "set notes the unavailable reader"
+  rc=0; out=$(printf '%s' '{"repeatLimit":3}' | PATH="$fakebin:$PATH" st "$h" validate read-repetition.json -) || rc=$?
+  assert_equals 0 "$rc" "validate does not refuse when the reader cannot run"
+  assert_contains "$(jf "$out" .reader_note)" "ERR_UNKNOWN_FILE_EXTENSION" "the note carries node's reason"
+  # With a node that can load it, the reader still refuses bad content and adds no note.
+  if command -v node >/dev/null 2>&1 && node --input-type=module -e 'await import("data:text/javascript,")' 2>/dev/null; then
+    out=$(printf '%s' '{"repeatLimit":3}' | st "$h" validate read-repetition.json -)
+    assert_equals null "$(jf "$out" .reader_note)" "no note when the reader runs"
+  fi
+  pass "set refuses JSON its reader rejects, and notes rather than refuses when the read-repetition reader cannot run"
+}
+
 test_dry_run_writes_nothing() {
   local h out before
   h=$(make_home dry)
@@ -357,6 +436,7 @@ test_dry_run_writes_nothing() {
 }
 
 fm_test_run \
+  test_captain_only_list_matches_the_docs \
   test_catalog_lists_every_documented_config_file \
   test_list_shows_values_defaults_and_groups \
   test_validation_refusals \
@@ -364,4 +444,5 @@ fm_test_run \
   test_accepts_only_what_the_readers_accept \
   test_secondmate_home_refuses_inherited_settings \
   test_confidential_values_stay_out_of_list_and_audit \
+  test_set_refuses_reader_rejected_json_and_notes_a_missing_reader \
   test_dry_run_writes_nothing

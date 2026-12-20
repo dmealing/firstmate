@@ -55,6 +55,7 @@ A registered project's delivery mode and merge posture are `project.<name>.mode`
 
 `validate` and `set` also refuse content that the firstmate reader of the file rejects, and a change that leaves two files firstmate refuses together.
 That reader check includes an account pin naming a directory that does not exist, a `crew-dispatch.json` the session-start validator (`bin/fm-crew-dispatch-lib.sh`) reports invalid, and a `secondmate-harness` naming a harness that cannot run a secondmate.
+The `read-repetition.json` reader is TypeScript and needs a `node` that strips types by default (22.18 or later, or 23.6 or later); without one, `validate` and `set` skip that check and say so in a `reader_note` field rather than refusing the content.
 
 A setting whose own section says it is written by hand, such as `firstmate-role`, is listed with `settable` false and is never written either.
 
@@ -89,9 +90,11 @@ These settings are captain-only:
 
 - Account pins and account lists: `claude-account`, `pi-account`, `claude-accounts`, `codex-accounts`, `secondmate-accounts/<id>/*`, and `t3code-instances`.
 - Merge posture: `project.<name>.yolo`.
-- Settings that run a command or loosen a safety boundary: `watch.env`, `wedge-alarm`, `nm-home-resolver`, `wedge-evidence-guards`, `self-update-source`, `claude-permission-mode`, `codex-permission-mode`, `codex-approval-mode`, `launch-env-allowlist`, `dispatch-never-send`, `voice-read-deny`, `voice-read-scope`, and `external-review-backup`.
+- Settings that run a command: `watch.env`, `wedge-alarm`, `nm-home-resolver`, `self-update-source`, and `watched-tools.json`.
+- Settings that loosen a safety boundary: `wedge-evidence-guards`, `claude-permission-mode`, `codex-permission-mode`, `codex-approval-mode`, `launch-env-allowlist`, `dispatch-never-send`, `voice-read-deny`, `voice-read-scope`, `external-review-backup`, `crew-exclude-tools`, `claude-worker-plugins-off`, `herdr-lifecycle-spawn-guard`, and `contribution-issue-replies`.
 
 `set` refuses them without an explicit `--captain` flag, which a caller passes only on the captain's own instruction, as the captain's own settings page does.
+This list and the catalog's `captain` field must agree; `tests/fm-settings.test.sh` fails when a setting is in one and not the other.
 
 `dispatch-never-send` and `voice-read-deny` hold values that must not leave the machine, so they are confidential.
 `list` redacts their values, `get` redacts them unless `--captain` is passed, and their audit lines record the change with `confidential` true and no old or new value.

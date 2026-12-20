@@ -434,6 +434,15 @@ run_reader() {
     notes-audit.json)
       FM_HOME="$FM_HOME" FM_CONFIG_OVERRIDE="$tmp" "$SCRIPT_DIR/fm-notes-audit.sh" profile >/dev/null ;;
     read-repetition.json)
+      # The policy is TypeScript, so its reader needs a node that strips types
+      # (22.18+ or 23.6+). Without one the check cannot run: exit 3, which
+      # check_reader reports as a note rather than a refusal.
+      local policy="$SCRIPT_DIR/../.pi/extensions/lib/fm-primary-read-repetition-policy.ts"
+      if ! command -v node >/dev/null 2>&1; then echo "node is not on PATH" >&2; return 3; fi
+      if ! NODE_NO_WARNINGS=1 node --input-type=module \
+          -e 'await import((await import("node:url")).pathToFileURL(process.argv[1]).href)' "$policy" >/dev/null; then
+        return 3
+      fi
       NODE_NO_WARNINGS=1 node --input-type=module -e '
         import { readFileSync } from "node:fs";
         import { pathToFileURL } from "node:url";
@@ -443,7 +452,7 @@ run_reader() {
         } catch (error) {
           console.error(error.message);
           process.exit(1);
-        }' "$SCRIPT_DIR/../.pi/extensions/lib/fm-primary-read-repetition-policy.ts" "$tmp/$base" ;;
+        }' "$policy" "$tmp/$base" ;;
     crew-exclude-tools)
       # shellcheck source=bin/fm-exclude-tools-lib.sh
       . "$SCRIPT_DIR/fm-exclude-tools-lib.sh" && fm_exclude_tools_names "$tmp" >/dev/null ;;
@@ -462,7 +471,7 @@ run_reader() {
 # check_reader <entry>: run the parser firstmate reads this file with over the
 # candidate content, and print a refusal reason when that parser rejects it.
 check_reader() {
-  local e=$1 rel base tmp err
+  local e=$1 rel base tmp err rc
   rel=$(jq -r .file <<<"$e")
   base=${rel##*/}
   case "$base" in
@@ -473,10 +482,13 @@ check_reader() {
   tmp=$(mktemp -d "${TMPDIR:-/tmp}/fm-settings.XXXXXX") || { echo "cannot create a temporary directory"; return; }
   new_value "$e"
   printf '%s' "$NEW_BYTES" > "$tmp/$base"
-  if ! err=$(run_reader "$base" "$tmp" "$rel" 2>&1); then
-    err=${err%%$'\n'*}
-    err=${err//"$tmp/$base"/$rel}
-    err=${err//"$tmp"/config}
+  err=$(run_reader "$base" "$tmp" "$rel" 2>&1) && rc=0 || rc=$?
+  err=${err%%$'\n'*}
+  err=${err//"$tmp/$base"/$rel}
+  err=${err//"$tmp"/config}
+  if [ "$rc" -eq 3 ] && [ "$base" = read-repetition.json ]; then
+    echo "${NOTE_MARK}reader unavailable (${err:-node cannot load the TypeScript reader}); the content was not checked by its reader"
+  elif [ "$rc" -ne 0 ]; then
     echo "is refused by its reader: ${err:-the content is not in the documented format}"
   fi
   rm -rf -- "$tmp"
@@ -660,7 +672,12 @@ cmd_get() {
     '{schema: "fm-settings.get.v1", home: $home, generated: $now, setting: .[0]}')"
 }
 
-# check <entry>: print a refusal reason for VALUE (or --unset), or nothing.
+# A check result starting with NOTE_MARK is not a refusal but a note that a
+# reader could not run (see run_check).
+NOTE_MARK='note: '
+
+# check <entry>: print a refusal reason for VALUE (or --unset), a NOTE_MARK
+# line, or nothing.
 check() {
   local e=$1 reason store
   store=$(jq -r '.store // "config"' <<<"$e")
@@ -678,9 +695,23 @@ check() {
   reason=$(validate_value "$e" "$VALUE")
   [ -z "$reason" ] || { echo "$reason"; return; }
   if [ "$store" = registry ]; then check_registry "$e"; return; fi
+  local note=
   reason=$(check_reader "$e")
+  case "$reason" in "$NOTE_MARK"*) note=$reason; reason= ;; esac
   [ -z "$reason" ] || { echo "$reason"; return; }
-  check_pair
+  reason=$(check_pair)
+  [ -z "$reason" ] || { echo "$reason"; return; }
+  [ -z "$note" ] || echo "$note"
+}
+
+# run_check <entry>: run check, setting REASON (a refusal, or empty) and
+# READER_NOTE (why a reader could not run, or empty).
+run_check() {
+  local out
+  out=$(check "$1")
+  REASON=$out
+  READER_NOTE=
+  case "$out" in "$NOTE_MARK"*) READER_NOTE=${out#"$NOTE_MARK"}; REASON= ;; esac
 }
 
 # check_registry <entry>: prove bin/fm-project-mode.sh accepts the rewritten
@@ -709,7 +740,8 @@ cmd_validate() {
   local e reason captain
   resolve_entry
   e=$ENTRY
-  reason=$(check "$e")
+  run_check "$e"
+  reason=$REASON
   captain=$(jq -r '.captain // false' <<<"$e")
   if [ -z "$reason" ] && [ "$captain" = true ] && [ "$OPT_CAPTAIN" -eq 0 ]; then
     reason="is captain-only and changes only with --captain"
@@ -719,8 +751,9 @@ cmd_validate() {
       '{schema:"fm-settings.validate.v1", name:$n, valid:false, reason:$r, captain:$c}')"
     exit 1
   fi
-  emit_raw "$(jq -cn --arg n "$NAME" --argjson c "$captain" \
-    '{schema:"fm-settings.validate.v1", name:$n, valid:true, captain:$c}')"
+  emit_raw "$(jq -cn --arg n "$NAME" --argjson c "$captain" --arg rn "$READER_NOTE" \
+    '{schema:"fm-settings.validate.v1", name:$n, valid:true, captain:$c}
+     + (if $rn == "" then {} else {reader_note: $rn} end)')"
 }
 
 # new_value <entry>: set NEW_JSON (the logical value a later get would read,
@@ -788,7 +821,8 @@ cmd_set() {
   local e reason captain store type path file old_json bak='' changed applies content
   resolve_entry
   e=$ENTRY
-  reason=$(check "$e")
+  run_check "$e"
+  reason=$REASON
   [ -z "$reason" ] || err 1 "refused: $NAME $reason" "run \`fm-settings.sh get $NAME\` for its type and allowed values"
   captain=$(jq -r '.captain // false' <<<"$e")
   if [ "$captain" = true ] && [ "$OPT_CAPTAIN" -eq 0 ]; then
@@ -825,10 +859,12 @@ cmd_set() {
 
   result() {  # <changed> <dry> [backup]
     emit_raw "$(jq -cn --arg n "$NAME" --arg f "$file" --argjson o "$old_json" --argjson v "$NEW_JSON" \
-      --argjson ch "$1" --argjson dry "$2" --arg b "${3:-}" --arg ap "$applies" --argjson now "$NOW" '
+      --argjson ch "$1" --argjson dry "$2" --arg b "${3:-}" --arg ap "$applies" --argjson now "$NOW" \
+      --arg rn "$READER_NOTE" '
       {schema: "fm-settings.set.v1", generated: $now, name: $n, file: $f, changed: $ch, dry_run: $dry,
        old: $o, new: $v, applies: $ap}
       + (if $b == "" then {} else {backup: $b} end)
+      + (if $rn == "" then {} else {reader_note: $rn} end)
       + (if $ch | not then {note: "already set; no change"} else {} end)')"
   }
   if [ "$changed" = false ]; then result false "$([ "$OPT_DRY" -eq 1 ] && echo true || echo false)"; exit 0; fi
