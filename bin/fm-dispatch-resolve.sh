@@ -65,6 +65,33 @@
 #   confidence floors, `why`, or `use`. With no rules, it returns a non-clear
 #   result so firstmate keeps using the existing intake.
 #
+# Rule selector: an optional rule-level "selector" in the rules file is an argv
+#   array of a local command: the first element is the command, the rest are
+#   arguments. When the matched rule declares one, this tool runs it once,
+#   bounded by 5 seconds with stdin closed, and reads one answer: a JSON object
+#   whose "answer" string is "local", "gemini", "sonnet", or "wait". An answer
+#   names candidates by harness and model, never by provider: local is pi or
+#   pi-signed on a strata/ model, gemini is agy on a gemini model, and sonnet is
+#   claude on a sonnet model (model names match case-insensitively). The answer
+#   replaces the spendPriority ranking across the matched rule's candidates: the
+#   eligible matches within the pool the existing gates and preferred_provider
+#   narrowing produced are selected, ranked or not, so a missing quota row never
+#   skips one. An unranked match is selected unless it declares a floor its
+#   quota data cannot verify; such a match counts as unmatched and falls back
+#   with the disclosed reason. Among several matches the existing
+#   ranking picks from the rankable ones, and declared order picks when none is
+#   rankable or under the shared-quota opt-out. "wait" resolves to the wait
+#   outcome below: the item
+#   stays queued, not dispatched, blocked, or escalated, and never falls back.
+#   A missing, failing, late, or unusable answer - including one that matches no
+#   eligible candidate in the pool - falls back to the existing selection and
+#   discloses the reason on the selector: line; the failure itself never blocks
+#   dispatch. Exit 127 reports a missing command; the bound reports a
+#   timeout. The answer contract is owned by docs/configuration.md "Crew
+#   dispatch profiles"; a selector never applies to a rule that does not declare
+#   one, to the default profile set, or after a rule floor falls through to
+#   default.
+#
 # Shared-quota opt-out: an optional top-level "shared_quota": true in the
 #   rules file declares this home draws every provider's usage from one single
 #   shared budget, so per-provider quota rows do not describe what is left.
@@ -91,24 +118,26 @@
 #
 # Output (stdout, TOON-style block):
 #   dispatch-resolve:
-#     status: clear | ambiguous | escalate | error
+#     status: clear | ambiguous | escalate | error | wait
 #     model/latency_ms/tokens, rule (when excerpt) and confidence, probabilities
 #     fallback: <runner-up rule taken when the picked rule missed its own floor>
 #     reason: <why the status is not clear>
 #     preferred_provider: <family and preference or fallback decision, when applied>
+#     selector: <the matched rule's selector command and its answer, or its fallback disclosure, when the matched rule declares one>
 #     candidate: <harness>:<model> provider=.. scope=.. remaining=..% spendPriority=.. runway=.. -> eligible | eligible, unranked: <reason> | not eligible: <reason>
 #        (with the shared-quota opt-out: <harness>:<model> provider=.. -> eligible (quota ranking off: home declares a single shared quota))
 #     profile: --harness <h> [--model <m>] [--effort <e>]     (status clear only)
 #   Task record: for <data>/<id>/brief.md, where <data> is FM_DATA_OVERRIDE,
 #   else $FM_HOME/data, every run first removes
 #   <data>/<id>/dispatch-resolution.json, then every outcome except exit 2 writes
-#   {"task", "status" (clear, ambiguous, escalate, error, or off), "profile"}
+#   {"task", "status" (clear, ambiguous, escalate, wait, error, or off), "profile"}
 #   there; profile holds harness, model, and effort on clear and is null
 #   otherwise. fm-spawn.sh reads it as the task's dispatch decision.
 #   clear     -> pass the profile line to fm-spawn.sh unless you state a reason to override
 #   ambiguous -> confidence below the floor; decide as today from the probabilities
 #   escalate  -> the rule requires captain approval, no candidate is rankable, or a genuine tie
 #   error     -> API, network, response, quota-axi, or declared credential source failure; decide as today
+#   wait      -> the matched rule's selector answered wait; keep the item queued and do not dispatch
 #   Every outcome exits 0 so an intake is never blocked by this tool.
 #   Exit 2 only for a usage or configuration error (unreadable brief, an
 #   existing unreadable rules file, malformed rules, an unreadable or invalid
@@ -157,6 +186,8 @@ CONFIG="${FM_CONFIG_OVERRIDE:-$FM_HOME/config}"
 . "$SCRIPT_DIR/fm-brief-heading-lib.sh"
 # shellcheck source=bin/fm-credential-source-lib.sh
 . "$SCRIPT_DIR/fm-credential-source-lib.sh"
+# shellcheck source=bin/fm-timeout-lib.sh
+. "$SCRIPT_DIR/fm-timeout-lib.sh"
 
 CONFIDENCE_FLOOR=0.6
 TS_MODEL=jev-latest
@@ -405,6 +436,12 @@ rules_err=$(jq -r --argjson verified_harnesses "$VERIFIED_HARNESSES" --arg provi
   def duplicate_profiles($items):
     ($items | map([.harness, (.model // null), (.effort // null)] | @json)) as $keys
     | ($keys | length) != ($keys | unique | length);
+  def selector_bad:
+    if (has("selector") | not) then false
+    elif (.selector | type) != "array" then true
+    elif (.selector | length) == 0 then true
+    else (.selector | any(.[]; (if (type != "string") then true elif (length == 0) then true else false end)))
+    end;
   if type != "object" then "top-level value must be an object"
   elif has("preferred_provider") and (provider_id(.preferred_provider) | not) then "preferred_provider must be a lowercase provider ID (for example codex)"
   elif has("rules") and (.rules | type) != "array" then "rules must be an array"
@@ -416,6 +453,7 @@ rules_err=$(jq -r --argjson verified_harnesses "$VERIFIED_HARNESSES" --arg provi
   elif any((.rules // [])[]; has("select") and ((.select | type) != "string" or (.select | length) == 0)) then "select must be a non-empty string"
   elif any((.rules // [])[]; has("select") and .select != "quota-balanced") then
     "unknown select: " + ([.rules[] | select(has("select") and .select != "quota-balanced") | .select] | unique | join(", "))
+  elif any((.rules // [])[]; selector_bad) then "rule selector must be a non-empty array of non-empty strings when present"
   elif has("shared_quota") and (.shared_quota | type) != "boolean" then "shared_quota must be true or false when present"
   elif any((.rules // [])[]; has("floor") and floor_bad(.floor; true)) then "rule floor needs scope, min_percent 0..100, and provider matching ^[a-z0-9]+(-[a-z0-9]+)*\\z"
   elif any((.rules // [])[] | profiles(.use)[]; type == "object" and has("quota_scope") and ((.quota_scope | type) != "string" or (.quota_scope | length) == 0)) then "each use profile quota_scope must be a non-empty string when present"
@@ -641,8 +679,15 @@ else
 fi
 
 # ---- resolution: declared gates + quota evidence + argmax, all in jq ------------
-RESULT=$(jq -n --arg floor "$CONFIDENCE_FLOOR" --argjson lat "$LAT_MS" --arg none_criterion "$DEFAULT_WHEN" --argjson pmap "$PMAP" --argjson sq "$SQ" \
-  --slurpfile resp "$RESP_FILE" --slurpfile rules "$RULES" --slurpfile quota "$QUOTA" "$FM_QUOTA_ROW_JQ"'
+# run_resolution takes the rule selector's answer ("" when the command has not
+# answered yet) and the fallback reason to disclose. A matched rule's selector
+# makes the first pass stop at the "selector" marker so the shell can run the
+# command once below and call this program again with its answer; the program is
+# otherwise a pure function of these inputs and the same files.
+run_resolution() {
+  jq -n --arg floor "$CONFIDENCE_FLOOR" --argjson lat "$LAT_MS" --arg none_criterion "$DEFAULT_WHEN" --argjson pmap "$PMAP" --argjson sq "$SQ" \
+    --arg selector_answer "${1:-}" --arg selector_fallback "${2:-}" \
+    --slurpfile resp "$RESP_FILE" --slurpfile rules "$RULES" --slurpfile quota "$QUOTA" "$FM_QUOTA_ROW_JQ"'
   ($resp[0]) as $r | ($rules[0]) as $cfg | ($quota[0]) as $q | ($r.answers.rule) as $a |
   def profiles($v): if ($v | type) == "array" then $v elif ($v | type) == "object" then [$v] else [] end;
   def prov($p; $lane): quota_row($q; $p; $lane);
@@ -650,6 +695,12 @@ RESULT=$(jq -n --arg floor "$CONFIDENCE_FLOOR" --argjson lat "$LAT_MS" --arg non
   def bare($m): ($m | split("/") | last);
   def provider_of($c): ($c.provider // $pmap[$c.harness] // null);
   def lane_of($c): quota_lane($c.harness; $c.model);
+  def answers_to($c):
+    (($c.model // "") | ascii_downcase) as $m |
+    if ($c.harness == "pi" or $c.harness == "pi-signed") and ($m | startswith("strata/")) then "local"
+    elif $c.harness == "agy" and ($m | contains("gemini")) then "gemini"
+    elif $c.harness == "claude" and ($m | contains("sonnet")) then "sonnet"
+    else null end;
   def measured($p; $lane):
     (prov($p; $lane) != null and (["known", "partial"] | index(prov($p; $lane).quotaSemantics.status)) != null);
   def applicable($p; $lane; $m; $qs):
@@ -676,7 +727,7 @@ RESULT=$(jq -n --arg floor "$CONFIDENCE_FLOOR" --argjson lat "$LAT_MS" --arg non
       {profile: $c, provider: $p, eligible: true, sq: true, reason: "ok"}
     elif $p == null then {profile: $c, eligible: false, reason: "no provider family for harness \($c.harness); declare provider on the profile"}
     elif prov($p; $lane) == null then
-      {profile: $c, provider: $p, eligible: true, unranked: true,
+      {profile: $c, provider: $p, eligible: true, unranked: true, floor_unverified: ($c.floor != null),
        reason: (if any($q.providers[]; .provider == $p)
                 then "provider \($p) has no quota row for account \(if $lane == "" then "default" else $lane end)"
                 else "provider \($p) not in the quota snapshot" end)}
@@ -684,7 +735,7 @@ RESULT=$(jq -n --arg floor "$CONFIDENCE_FLOOR" --argjson lat "$LAT_MS" --arg non
       (applicable($p; $lane; ($c.model // ""); ($c.quota_scope // null))) as $rows |
       (evidence($rows)) as $bounds |
       (floor_state($c.floor; $p; $lane)) as $profile_floor_state |
-      if any($rows[]; (.runway.status // "") == "exhausted_now") then
+      (if any($rows[]; (.runway.status // "") == "exhausted_now") then
         ($rows | map(select((.runway.status // "") == "exhausted_now")) | first) as $bad |
         {profile: $c, provider: $p, bounds: $bounds, scope: $bad.scope, pct: ($bad.effectivePercentRemaining // null), runway: $bad.runway.status, eligible: false, reason: "runway exhausted_now at \($bad.scope)"}
       elif any($rows[]; .status == "known" and (.effectivePercentRemaining | type) == "number" and .effectivePercentRemaining <= 0) then
@@ -716,7 +767,7 @@ RESULT=$(jq -n --arg floor "$CONFIDENCE_FLOOR" --argjson lat "$LAT_MS" --arg non
         ($rows | min_by(.selection.spendPriority)) as $limiting |
         {profile: $c, provider: $p, bounds: $bounds, scope: $limiting.scope, pct: $limiting.effectivePercentRemaining,
          spendPriority: $limiting.selection.spendPriority, runway: $limiting.runway.status, eligible: true, reason: "ok"}
-      end
+      end) + {floor_unverified: ($profile_floor_state == "unknown")}
     end;
   def rule_at($c):
     if ($c | test("^rule_[1-9][0-9]*$")) then
@@ -783,23 +834,96 @@ RESULT=$(jq -n --arg floor "$CONFIDENCE_FLOOR" --argjson lat "$LAT_MS" --arg non
         (if ($family | length) == 0 then "not in matched profiles; preserve the selected rule"
          elif ($preferred | length) > 0 then "prefer eligible family candidates"
          else "fall back; every matched family candidate is ineligible" end))} end)) as $ev |
-    ([$pool[] | select(.eligible and ((.unranked // false) | not))]) as $elig |
     ([$cands[] | select(.unranked)]) as $unranked |
-    if ($elig | length) == 0 then $ev + {status: "escalate",
-      reason: ("no rankable eligible candidate" +
-        (if ($preferred | length) > 0 then " in preferred provider \($cfg.preferred_provider); uncertainty does not authorize fallback" else "" end)),
-      note: $sel.note, candidates: $cands}
-    else
-      (if $sq then ($elig | first) else ($elig | max_by(.spendPriority)) end) as $best |
-      (if $sq then 1 else ([$elig[] | select(.spendPriority == $best.spendPriority)] | length) end) as $ties |
-      if $ties > 1 then $ev + {status: "escalate", reason: "genuine spendPriority tie", note: $sel.note, candidates: $cands}
-      else $ev + {status: "clear", note: $sel.note, candidates: $cands, chosen: $best}
-        + (if ($unranked | length) > 0 then
-             {unranked_note: "\($unranked | length) eligible candidate(s) unranked (\([$unranked[].provider] | unique | join(", ")))"}
-           else {} end)
+    # The matched rule opt-in selector. An empty answer with no fallback
+    # reason means the command has not run yet, so this pass stops at the
+    # "selector" marker; the shell runs the command once and re-runs this
+    # program with its answer. A rule floor that fell through to default keeps
+    # $sel.source "default" and never applies the selector of the picked rule.
+    (if $sel.source == "default" then null else ($rule.selector // null) end) as $sel_argv |
+    def cleared($ev_out; $best): $ev_out + {status: "clear", note: $sel.note, candidates: $cands, chosen: $best}
+      + (if ($unranked | length) > 0 then
+           {unranked_note: "\($unranked | length) eligible candidate(s) unranked (\([$unranked[].provider] | unique | join(", ")))"}
+         else {} end);
+    def rank($rank_pool; $ev_out):
+      ([$rank_pool[] | select(.eligible and ((.unranked // false) | not))]) as $elig |
+      if ($elig | length) == 0 then $ev_out + {status: "escalate",
+        reason: ("no rankable eligible candidate" +
+          (if ($preferred | length) > 0 then " in preferred provider \($cfg.preferred_provider); uncertainty does not authorize fallback" else "" end)),
+        note: $sel.note, candidates: $cands}
+      else
+        (if $sq then ($elig | first) else ($elig | max_by(.spendPriority)) end) as $best |
+        (if $sq then 1 else ([$elig[] | select(.spendPriority == $best.spendPriority)] | length) end) as $ties |
+        if $ties > 1 then $ev_out + {status: "escalate", reason: "genuine spendPriority tie", note: $sel.note, candidates: $cands}
+        else cleared($ev_out; $best)
+        end
+      end;
+    if $sel_argv != null and $selector_answer == "" and $selector_fallback == "" then
+      $ev + {status: "selector", selector_argv: $sel_argv}
+    elif $sel_argv != null and $selector_answer == "wait" then
+      $ev + {status: "wait",
+        reason: "selector \($sel_argv | join(" ")) answered wait; the item stays queued",
+        note: $sel.note, candidates: $cands}
+    elif $sel_argv != null and $selector_answer != "" then
+      ([$pool[] | select(.eligible and answers_to(.profile) == $selector_answer)]) as $matched |
+      ([$matched[] | select((.unranked // false) | not)]) as $ranked |
+      # A declared floor the quota data cannot verify is not proof the
+      # candidate clears it, so such an unranked match counts as unmatched and
+      # falls back with the disclosed reason.
+      ([$matched[] | select((.unranked // false) and (.floor_unverified | not))]) as $selectable |
+      if ($ranked | length) > 0 then
+        rank($ranked; $ev + {selector: "\($sel_argv | join(" ")) -> \($selector_answer)"})
+      elif ($selectable | length) > 0 then
+        cleared($ev + {selector: "\($sel_argv | join(" ")) -> \($selector_answer)"}; $selectable | first)
+      elif ($matched | length) == 0 then
+        rank($pool; $ev + {selector: "\($sel_argv | join(" ")) -> \($selector_answer); no eligible candidate in the pool matches that answer; fell back to the existing selection"})
+      else
+        rank($pool; $ev + {selector: "\($sel_argv | join(" ")) -> \($selector_answer); every candidate matching that answer declares a floor its quota data cannot verify; treated as unmatched; fell back to the existing selection"})
       end
+    elif $sel_argv != null then
+      rank($pool; $ev + {selector: "\($sel_argv | join(" ")) unavailable (\($selector_fallback)); fell back to the existing selection"})
+    else
+      rank($pool; $ev)
     end
-  end') || emit_error "resolution failed"
+  end'
+}
+RESULT=$(run_resolution '' '') || emit_error "resolution failed"
+# A matched rule's selector: run its command once, bounded, and re-run the
+# resolution with its answer. The answer contract is owned by
+# docs/configuration.md "Crew dispatch profiles". A missing, failing, late, or
+# unusable answer is disclosed and falls back to the existing selection; it
+# never blocks dispatch.
+if [ "$(jq -r '.status' <<<"$RESULT")" = selector ]; then
+  SELECTOR_TIMEOUT=5
+  SEL_ARGV=()
+  while IFS= read -r -d '' part; do SEL_ARGV+=("$part"); done < <(jq -j '.selector_argv[] + "\u0000"' <<<"$RESULT")
+  # Capture to a file, not a command substitution: a substitution waits for every
+  # process holding stdout, so a child the selector leaves behind would outlast
+  # the bound.
+  SEL_OUT=$(mktemp) || emit_error "mktemp failed"
+  trap 'rm -f "$RULES" "$RESP_FILE" "$QUOTA" "$TASK_TEXT" "$SEND_TEXT" "$SEL_OUT"' EXIT
+  SEL_RC=0
+  fm_run_timed "$SELECTOR_TIMEOUT" "${SEL_ARGV[@]}" </dev/null >"$SEL_OUT" 2>/dev/null || SEL_RC=$?
+  SEL_ANSWER='' SEL_FALLBACK=''
+  if fm_timed_out "$SEL_RC"; then
+    SEL_FALLBACK="did not answer within ${SELECTOR_TIMEOUT}s"
+  elif [ "$SEL_RC" -eq 127 ]; then
+    SEL_FALLBACK="command not found"
+  elif [ "$SEL_RC" -ne 0 ]; then
+    SEL_FALLBACK="failed with exit $SEL_RC"
+  elif SEL_ANSWER=$(jq -er 'select(type == "object") | .answer | select(. == "local" or . == "gemini" or . == "sonnet" or . == "wait")' "$SEL_OUT" 2>/dev/null) && [ -n "$SEL_ANSWER" ]; then
+    :
+  else
+    # A parse failure can still print a partial answer, so clear it here.
+    SEL_ANSWER=''
+    SEL_FALLBACK="output is not a JSON object with an answer of local, gemini, sonnet, or wait"
+  fi
+  RESULT=$(run_resolution "$SEL_ANSWER" "$SEL_FALLBACK") || emit_error "resolution failed"
+  # The second pass always carries an answer or a fallback reason, so the
+  # marker can only reappear through a future bug; fail loudly instead of
+  # leaking it as a result.
+  [ "$(jq -r '.status' <<<"$RESULT")" != selector ] || emit_error "the rule selector did not produce an answer"
+fi
 
 TEXT=$(jq -r '
   def flat: tostring | gsub("[\t\r\n]"; " ");
@@ -814,6 +938,7 @@ TEXT=$(jq -r '
   (if .reason then "  reason: \(.reason | flat)" else empty end),
   (if .note then "  note: \(.note | flat)" else empty end),
   (if .preferred_provider then "  preferred_provider: \(.preferred_provider | flat)" else empty end),
+  (if .selector then "  selector: \(.selector | flat)" else empty end),
   (if .unranked_note then "  note: \(.unranked_note | flat)" else empty end),
   (.candidates[]? | "  candidate: \(.profile.harness | flat):\(show(.profile.model))"
       + (if .provider then "  provider=\(.provider | flat)" else "" end)
