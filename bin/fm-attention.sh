@@ -58,12 +58,16 @@
 #          instead of lingering. bin/fm-teardown.sh calls this at cleanup.
 # result   Write one line saying what this home did with the captain's answer
 #          onto the item at <key>. When the page command offers a `result`
-#          command, the line goes there, with `--response <id>` when that
-#          command declares it. Otherwise it becomes the body's final
-#          `Result: <line>` line, replacing any earlier one: written directly,
-#          so it also works after the item was resolved, and kept on the record
-#          of a still-open item so a later publish keeps it.
-#          bin/fm-procevent-attention.sh calls this.
+#          command, the line goes there as `--text <line>` where that command
+#          declares the flag - the current page command requires it and refuses
+#          a positional line - and positionally where it does not, with
+#          `--response <id>` when that command declares it. Otherwise it
+#          becomes the body's final `Result: <line>` line, replacing any
+#          earlier one: written directly, so it also works after the item was
+#          resolved, and kept on the record of a still-open item so a later
+#          publish keeps it. bin/fm-procevent-attention.sh calls this; a result
+#          the page does not take is reported on stderr with the page command's
+#          own error, and the caller stays non-fatal.
 # url      Print the page link when the flag is on; print nothing otherwise.
 #
 # Item state lives under state/attention/: one record per published key with
@@ -604,8 +608,8 @@ cmd_siblings() {
 }
 
 cmd_result() {
-  local response='' key line file show body help
-  local -a extra=()
+  local response='' key line file show body help err
+  local -a extra=() line_arg=()
   if [ "${1:-}" = --response ]; then
     response=${2:-}
     shift 2 || usage
@@ -620,10 +624,18 @@ cmd_result() {
   need_cli
   file=$(rec_path "$key")
   if help=$(axi result --help 2>/dev/null); then
-    # The page shows the result itself; the body stays the question.
+    # The page shows the result itself; the body stays the question. Pass the
+    # line as --text where the command declares it - the current page command
+    # requires it and refuses a positional one - and positionally where it does
+    # not, so an older command still takes the line.
     case "$help" in *'--response'*) [ -z "$response" ] || extra=(--response "$response") ;; esac
-    axi result "$key" "${extra[@]+"${extra[@]}"}" "$line" >/dev/null 2>&1 \
-      || die "the attention page did not take the result for $key"
+    case "$help" in
+      *'--text'*) line_arg=(--text "$line") ;;
+      *) line_arg=("$line") ;;
+    esac
+    if ! err=$(axi result "$key" "${extra[@]+"${extra[@]}"}" "${line_arg[@]}" 2>&1 >/dev/null); then
+      die "the attention page did not take the result for $key: ${err:-the page command failed}"
+    fi
     return 0
   fi
   lock_items
@@ -641,10 +653,10 @@ cmd_result() {
       if (n > 0 && lines[n] ~ /^Result: /) { n--; if (n > 0 && lines[n] == "") n-- }
       for (i = 1; i <= n; i++) print lines[i]
     }')
-  if ! printf '%s\n\nResult: %s\n' "$body" "$line" \
-    | axi add "$key" --session "$HOME_ID" --label "$LABEL" --body - >/dev/null 2>&1; then
+  if ! err=$(printf '%s\n\nResult: %s\n' "$body" "$line" \
+    | axi add "$key" --session "$HOME_ID" --label "$LABEL" --body - 2>&1 >/dev/null); then
     unlock_items
-    die "the attention page did not take the result for $key"
+    die "the attention page did not take the result for $key: ${err:-the page command failed}"
   fi
   unlock_items
 }
