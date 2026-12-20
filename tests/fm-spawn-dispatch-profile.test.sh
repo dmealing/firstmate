@@ -2543,7 +2543,7 @@ test_claude_compact_window_invalid_refuses_before_endpoint_or_metadata() {
 
 test_claude_compact_window_floor_guard_refuses_too_low_and_accepts_200000() {
   local rec id out status launch value
-  # Default post-compaction floor (90000) requires at least 150000 (floor + 60000).
+  # The post-compaction floor (90000) requires at least 150000 (floor + 60000).
   for value in 120000 149999; do
     id="compact-floor-refuse-$value-z33a"
     rec=$(make_spawn_case "compact-floor-refuse-$value" claude "$id")
@@ -2588,46 +2588,7 @@ test_claude_compact_window_floor_guard_refuses_too_low_and_accepts_200000() {
       || fail "claude-compact-window=$value gave settings $(launch_settings_json "$launch")"
   done
 
-  # Custom config/claude-compact-floor raises or lowers the minimum; inherit stays allowed.
-  id="compact-custom-floor-refuse-z33d"
-  rec=$(make_spawn_case "compact-custom-floor-refuse" claude "$id")
-  read_case_record "$rec"
-  printf '160000\n' > "$HOME_DIR/config/claude-compact-floor"
-  printf '200000\n' > "$HOME_DIR/config/claude-compact-window"
-  out=$(run_ship_spawn "$HOME_DIR" "$WT_DIR" "$FAKEBIN_DIR" "$LAUNCH_LOG" "$id" "$PROJ_DIR")
-  status=$?
-  expect_code 1 "$status" "window 200000 under custom floor 160000 (+60000=220000) must refuse"
-  assert_contains "$out" "below the minimum 220000" "custom floor refusal must name 220000"
-
-  id="compact-custom-floor-accept-z33e"
-  rec=$(make_spawn_case "compact-custom-floor-accept" claude "$id")
-  read_case_record "$rec"
-  printf '40000\n' > "$HOME_DIR/config/claude-compact-floor"
-  printf '100000\n' > "$HOME_DIR/config/claude-compact-window"
-  out=$(run_ship_spawn "$HOME_DIR" "$WT_DIR" "$FAKEBIN_DIR" "$LAUNCH_LOG" "$id" "$PROJ_DIR")
-  status=$?
-  expect_code 0 "$status" "window 100000 with floor 40000 should succeed"$'\n'"$out"
-
-  id="compact-custom-floor-inherit-z33f"
-  rec=$(make_spawn_case "compact-custom-floor-inherit" claude "$id")
-  read_case_record "$rec"
-  printf '300000\n' > "$HOME_DIR/config/claude-compact-floor"
-  printf 'inherit\n' > "$HOME_DIR/config/claude-compact-window"
-  out=$(run_ship_spawn "$HOME_DIR" "$WT_DIR" "$FAKEBIN_DIR" "$LAUNCH_LOG" "$id" "$PROJ_DIR")
-  status=$?
-  expect_code 0 "$status" "inherit must bypass the floor check even with a high floor"$'\n'"$out"
-
-  for value in 940001 090000 nope; do
-    id="compact-floor-bad-$value-z33g"
-    rec=$(make_spawn_case "compact-floor-bad-$value" claude "$id")
-    read_case_record "$rec"
-    printf '%s\n' "$value" > "$HOME_DIR/config/claude-compact-floor"
-    out=$(run_ship_spawn "$HOME_DIR" "$WT_DIR" "$FAKEBIN_DIR" "$LAUNCH_LOG" "$id" "$PROJ_DIR")
-    status=$?
-    expect_code 1 "$status" "invalid config/claude-compact-floor=$value must refuse"
-    assert_contains "$out" "config/claude-compact-floor holds '$value'" "refusal must name the floor file and value"
-  done
-  pass "config/claude-compact-window refuses below floor+60000, accepts 200000 and inherit, and honors config/claude-compact-floor"
+  pass "config/claude-compact-window refuses below floor+60000 and accepts 200000"
 }
 
 # Ship and scout workers start with a smaller skill listing and drop the

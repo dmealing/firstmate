@@ -137,7 +137,7 @@
 # fm_task_inbox_drain_no_decision in bin/fm-task-inbox-lib.sh), which moves
 # each presented record into handled/ so it is shown once. Ordinary notes
 # without --no-decision keep ringing exactly as before. --no-decision requires
-# a recorded task selector and is refused with --key, --resolve-key, or
+# a recorded secondmate task selector and is refused with --key, --resolve-key, or
 # --fire-and-forget.
 #
 # Remote secondmate delivery: the send crosses fm-on.sh to a host-local leg
@@ -716,9 +716,9 @@ fm_send_resolve_close_note() { # <key> <excerpt>
 }
 
 if [ "$NO_DECISION" = 1 ]; then
-  [ -n "$TARGET_SELECTOR" ] && [ -n "$TARGET_META" ] ||
+  [ "$MARK_FROM_FIRSTMATE" = 1 ] ||
     {
-      echo "error: --no-decision requires a task selector resolved through this home's metadata; an explicit backend target has no steering inbox here" >&2
+      echo "error: --no-decision requires a recorded secondmate task selector" >&2
       exit 1
     }
   [ -z "$FIRE_AND_FORGET_ID" ] ||
@@ -990,9 +990,7 @@ else
   # durable ledger records the plain answer without marker or corr bytes.
   RESOLVE_ANSWER_TEXT=$MESSAGE
   if [ "$NO_DECISION" = 1 ]; then
-    if [ "$MARK_FROM_FIRSTMATE" = 1 ]; then
-      fm_message_mark_from_firstmate "$MESSAGE" MESSAGE
-    fi
+    fm_message_mark_from_firstmate "$MESSAGE" MESSAGE
   elif [ "$MARK_FROM_FIRSTMATE" = 1 ] && [ -n "$FIRE_AND_FORGET_ID" ]; then
     fm_message_mark_from_firstmate "$MESSAGE" MESSAGE
     MESSAGE="${FM_FROMFIRST_MARK}delivery=${FIRE_AND_FORGET_ID} ${MESSAGE#"$FM_FROMFIRST_MARK"}"
@@ -1142,7 +1140,7 @@ else
     fm_lock_release "$REMOTE_META_LOCK"
     if [ "$remote_rc" -ne 0 ] && [ "$remote_completion_unknown" -eq 1 ]; then
       if [ "$NO_DECISION" = 1 ]; then
-        echo "error: --no-decision note to remote secondmate $TARGET_REMOTE_ID is unconfirmed (remote completion unknown); re-running the identical --no-decision send deduplicates on the remote inbox" >&2
+        echo "error: --no-decision note to remote secondmate $TARGET_REMOTE_ID is unconfirmed (remote completion unknown); re-running the send may record a duplicate note" >&2
         exit 3
       fi
       if [ -n "$FIRE_AND_FORGET_ID" ]; then

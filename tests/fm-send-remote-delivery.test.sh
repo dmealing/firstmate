@@ -847,6 +847,14 @@ test_remote_no_decision_records_without_ring_or_pending_reply() {
   assert_contains "$drained" "remote throttle notice" "remote secondmate drain must include the note body"
   [ ! -e "$rec" ] && [ -f "${rec%/*}/handled/${rec##*/}" ] \
     || fail "remote --no-decision record must move into handled/ after drain"
+
+  # The same note sent again is new news: it must not match the read record.
+  rc=0
+  send_env "$fb" "$home" "$ssh_log" \
+    "$SEND" rsm --no-decision "remote throttle notice" >"$dir/out" 2>"$dir/err" || rc=$?
+  expect_code 0 "$rc" "a repeated remote --no-decision note must exit 0: $(cat "$dir/err")"
+  drained=$(FM_HOME="$rhome" env -u FM_TASK_INBOX "$ROOT/bin/fm-wake-drain.sh" 2>/dev/null)
+  assert_contains "$drained" "remote throttle notice" "a repeated remote note must be presented again"
   pass "fm-send remote: --no-decision records without ringing or reply tracking and drains on the remote mate"
 }
 

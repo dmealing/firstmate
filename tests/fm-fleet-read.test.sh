@@ -174,7 +174,7 @@ run old r1 fm/task failed -500
 run new r1 fm/task running -100
 run other r1 fm/other completed -50
 step new 1 intent completed -
-step new 2 review fix_review {"findings":[{"id":"f1","severity":"error","file":"a.sh","line":3,"description":"bad","action":"auto-fix"},{"id":"f2","severity":"info","file":"b.sh","line":null,"description":"note","action":"no-op"}]}
+step new 2 review fix_review {"findings":[{"id":"f1","severity":"error","file":"a.sh","line":3,"description":"bad","action":"auto-fix"},{"id":"f2","severity":"info","file":"b.sh","line":null,"description":"note","action":"no-op"}],"risk_level":"low"}
 step new 3 test pending -
 step old 1 intent failed -
 EOF
@@ -183,6 +183,7 @@ EOF
   assert_equals '{"id":"new","status":"running"}' "$(field "$out" '.run|{id,status}')" 'newest run on the branch'
   assert_equals '["intent:completed","review:fix_review","test:pending"]' "$(field "$out" '[.steps[]|.name+":"+.status]')" 'steps'
   assert_equals '"review"' "$(field "$out" .awaiting_step)" 'awaiting gate'
+  assert_equals '[null,"low",null]' "$(field "$out" '[.steps[].risk_level]')" 'step risk levels'
   assert_equals '[["review","f1","error","a.sh",3],["review","f2","info","b.sh",null]]' \
     "$(field "$out" '[.findings[]|[.step,.id,.severity,.file,.line]]')" 'findings'
   assert_equals '{"error":1,"info":1}' "$(field "$out" .findings_by_severity)" 'severity counts'

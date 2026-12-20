@@ -1188,19 +1188,6 @@
       "pattern": "^(inherit|[1-9][0-9]{5}|1000000)$"
     },
     {
-      "name": "claude-compact-floor",
-      "file": "config/claude-compact-floor",
-      "group": "workers",
-      "type": "int",
-      "min": 0,
-      "max": 940000,
-      "default": "90000",
-      "applies": "next-spawn",
-      "captain": false,
-      "description": "Post-compaction context floor in tokens; fm-spawn refuses a compact window below floor + 60000.",
-      "section": "Claude worker compact window (config/claude-compact-window)"
-    },
-    {
       "name": "claude-worker-plugins-off",
       "file": "config/claude-worker-plugins-off",
       "group": "workers",

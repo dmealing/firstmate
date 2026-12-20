@@ -954,33 +954,50 @@ test_attended_secondmate_skips_drain_only_wake_and_wakes_on_actionable() {
 # merged directly via bin/fm-pr-merge.sh without running the branch engine or
 # waking main, and is logged in state/skipped-wakes.log.
 test_attended_host_auto_merges_green_yolo_pr_without_model_turn() {
-  local home merge_stub parent_dir
+  local home parent_dir head=7777777777777777777777777777777777777777
+  local url=https://github.com/example/repo/pull/77
   home=$(make_home attended-auto-merge attended)
   parent_dir="$home/parent"
   mkdir -p "$parent_dir/state"
   printf 'mate-merge\n' > "$home/.fm-secondmate-home"
   printf 'schema=fm-secondmate-parent.v1\nroute=local\nparent_home=%s\n' "$parent_dir" > "$home/.fm-secondmate-parent"
   : > "$home/config/auto-land"
-  printf 'mode=no-mistakes\nyolo=on\n' >> "$home/state/demo.meta"
-  merge_stub="$home/fake-pr-merge.sh"
-  cat > "$merge_stub" <<SH
+  fm_git_init_commit "$home/wt"
+  printf 'kind=ship\nmode=no-mistakes\nyolo=on\nproject=%s\nworktree=%s\nbranch=fm/demo\n' \
+    "$home/project" "$home/wt" >> "$home/state/demo.meta"
+  mkdir -p "$home/data"
+  fm_test_tasks_toml "$home/.tasks.toml"
+  printf '%s\n' '## In flight' '' '## Queued' '' '## Done' > "$home/data/backlog.md"
+  fm_test_seed_nm_run "$home/nm" "$home/project" fm/demo "$head" "$url" low
+  cat > "$home/fakebin/gh-axi" <<'SH'
 #!/usr/bin/env bash
-set -eu
-printf '%s %s\n' "\$1" "\$2" >> "$home/auto-merge.calls"
-. "$ROOT/bin/fm-merge-outcome-lib.sh"
-fm_merge_outcome_report "\$FM_HOME" "\$FM_STATE_OVERRIDE" "\$1" "\$2" self attended
+exit 0
 SH
-  chmod +x "$merge_stub"
-  FM_PR_MERGE_BIN="$merge_stub" start_host "$home"
+  fm_gh_body_guard_prelude "$home/fakebin/gh"
+  cat >> "$home/fakebin/gh" <<SH
+case "\$*" in
+  "pr view "*statusCheckRollup*)
+    printf '%s\\n' '{"state":"OPEN","isDraft":false,"mergeable":"MERGEABLE","mergeStateStatus":"CLEAN","headRefOid":"$head","baseRefName":"main","statusCheckRollup":[{"__typename":"CheckRun","name":"ci","status":"COMPLETED","conclusion":"SUCCESS"}]}' ;;
+  "pr view "*headRefOid*) echo $head ;;
+  "pr merge "*) printf '%s\\n' "\$*" >> "$home/auto-merge.calls" ;;
+  "api graphql"*) printf '%s\\n' state=MERGED merged=true queued=false base=main ;;
+  *"/compare/"*) echo '{"status":"ahead","behind_by":0}' ;;
+  *"/rules/branches/"*) echo '[]' ;;
+  *"/branches/"*) echo '{"name":"main","protected":false,"protection":{"enabled":false,"required_status_checks":{"enforcement_level":"off","contexts":[],"checks":[]}}}' ;;
+  *) exit 1 ;;
+esac
+SH
+  chmod +x "$home/fakebin/gh-axi" "$home/fakebin/gh"
+  NM_HOME="$home/nm" start_host "$home"
   wait_until 150 watcher_live "$home" || fail "auto-merge host: the host never started a watcher cycle"
 
-  append_status "$home" 'PR https://github.com/example/repo/pull/77 checks green' 'done'
+  append_status "$home" "PR $url checks green" 'done'
   wait_until 250 grep -q '	auto-merge	attended	' "$home/state/.supervision-host.log" \
     || fail "auto-merge host: green yolo PR was not auto-merged: $(cat "$home/host.out"; cat "$home/state/.supervision-host.log")"
   host_exited "$home" && fail "auto-merge host: auto-merged PR must not wake main: $(cat "$home/host.out")"
   [ "$(engine_calls "$home")" -eq 0 ] || fail "auto-merge host: must not spend a branch engine turn (calls=$(engine_calls "$home"))"
-  assert_re '^demo https://github.com/example/repo/pull/77$' "$home/auto-merge.calls" \
-    "auto-merge host must invoke the guarded merge script with task id and PR URL"
+  assert_re "^pr merge 77 --repo example/repo --match-head-commit $head" "$home/auto-merge.calls" \
+    "auto-merge host must merge the validated head through the guarded merge script"
   assert_contains "$(cat "$parent_dir/state/mate-merge.status" 2>/dev/null || true)" \
     "merged demo https://github.com/example/repo/pull/77" \
     "auto-merge host must publish the merge outcome to the parent channel"

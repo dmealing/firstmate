@@ -34,10 +34,8 @@
 # Primary config/supervision-host-off is the fleet's supervision-host opt-out,
 # so a primary that opts out opts every secondmate home out too, while each
 # home's config/supervision-host engine line stays its own.
-# Primary config/claude-compact-window and config/claude-compact-floor are the
-# fleet's Claude context window and post-compaction floor guard, so a
-# secondmate's own claude crewmates compact at the same size under the same
-# floor rule, and primary config/claude-worker-plugins-off keeps the same
+# Primary config/claude-compact-window is the fleet's Claude context window, so
+# a secondmate's own claude crewmates compact at the same size, and primary config/claude-worker-plugins-off keeps the same
 # plugins out of them, and primary config/claude-worker-lean gives them the
 # same lean start profile, and primary config/claude-secondmate-lean gives
 # their own secondmates the lean secondmate profile.
@@ -100,7 +98,7 @@ FM_SHARED_CAPTAIN_MODE="444"
 # The declared inheritable set (space-separated, config-dir-relative item paths).
 # Extend here to inherit more of the primary's local config; override via the
 # environment only in tests. Items must not contain whitespace.
-FM_INHERITABLE_CONFIG="${FM_INHERITABLE_CONFIG:-crew-dispatch.json dispatch-never-send crew-harness backlog-backend backend herdr-presentation-spaces herdr-project-groups startup-memory-budget trace-context launch-env-allowlist claude-permission-mode codex-approval-mode lavish-axi-host t3code-instances keep-ai-trailers supervision-host-off firstmate-role claude-compact-window claude-compact-floor claude-worker-plugins-off claude-worker-lean claude-secondmate-lean}"
+FM_INHERITABLE_CONFIG="${FM_INHERITABLE_CONFIG:-crew-dispatch.json dispatch-never-send crew-harness backlog-backend backend herdr-presentation-spaces herdr-project-groups startup-memory-budget trace-context launch-env-allowlist claude-permission-mode codex-approval-mode lavish-axi-host t3code-instances keep-ai-trailers supervision-host-off firstmate-role claude-compact-window claude-worker-plugins-off claude-worker-lean claude-secondmate-lean}"
 
 # firstmate-role additionally carries a proof-of-state receipt: a scoped role
 # grant (or its recorded absence) authorizes a secondmate home only while
@@ -1153,7 +1151,7 @@ fm_config_reread_send_pointer() {
     FM_ROOT_OVERRIDE="${FM_ROOT_OVERRIDE:-}" \
     FM_STATE_OVERRIDE="${FM_STATE_OVERRIDE:-}" \
     FM_SEND_SETTLE="${FM_SEND_SETTLE:-0}" \
-    "$send_bin" "$selector" "$message" 2>&1) && rc=0 || rc=$?
+    "$send_bin" "$selector" --no-decision "$message" 2>&1) && rc=0 || rc=$?
   if [ "$rc" -eq 0 ]; then
     rm -f "$pending_path"
     return 0
@@ -1309,7 +1307,7 @@ fm_config_reread_quarantine_pending() {
 # After successful propagation, if any allowlisted config item changed for this
 # home, write the exact-byte instruction under the destination home and send a
 # single-line pointers to those files through the routed secondmate path
-# (fm-send). The files contain only changed config paths, clear delimiters, and
+# (fm-send --no-decision, so no doorbell wakes the mate). The files contain only changed config paths, clear delimiters, and
 # the destination's full exact post-write bytes (or ABSENT) - never summaries,
 # SHA values, selected profiles, or data/captain-shared.md. No-op (return 0) when
 # nothing changed and no pending delivery exists. On publication or send
