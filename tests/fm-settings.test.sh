@@ -210,6 +210,70 @@ test_set_writes_backs_up_and_audits() {
   pass "set replaces the file, keeps a backup, appends an audit line, and rewrites only the named project"
 }
 
+test_accepts_only_what_the_readers_accept() {
+  local h out rc name value
+  h=$(make_home readers)
+  st "$h" set brief-include.md 'Use café — please 🚀' >/dev/null
+  assert_equals 'Use café — please 🚀' "$(cat "$h/config/brief-include.md")" "non-ASCII markdown written"
+  st "$h" set claude-account /srv/comptes/José --captain >/dev/null
+  assert_equals /srv/comptes/José "$(cat "$h/config/claude-account")" "non-ASCII path written"
+  while IFS='|' read -r name value; do
+    rc=0
+    out=$(printf '%b' "$value" | st "$h" set "$name" - --captain --dry-run) || rc=$?
+    expect_code 1 "$rc" "$name $value: $out"
+  done <<'EOF'
+brief-include.md|bell \a
+calm|o\001n
+startup-memory-budget|0100
+claude-compact-window|200
+claude-compact-window|1000001
+crew-dispatch.json|
+crew-dispatch.json|{} {}
+lavish-axi-host|a b
+launch-env-tmux-session|fleet
+supervision-host|nope
+secondmate-accounts/work/omp-profile|Bad Name
+secondmate-accounts/work/pi-account|ordinary
+codex-accounts|ordinary\n\nordinary
+claude-accounts|ordinary
+claude-worker-plugins-off|noatsign
+crew-exclude-tools|two words
+launch-env-allowlist|NOT-A-NAME
+t3code-instances|claude=
+secondmate-harness|mate work:
+project-capacity|app zero
+EOF
+  while IFS='|' read -r name value; do
+    out=$(printf '%b' "$value" | st "$h" set "$name" - --captain --dry-run) || fail "$name $value refused: $out"
+  done <<'EOF'
+startup-memory-budget|100
+claude-compact-window|inherit
+claude-compact-window|100000
+crew-dispatch.json|{"rules":[]}
+lavish-axi-host|host.example:4387
+supervision-host|claude sonnet
+secondmate-accounts/work/omp-profile|work
+secondmate-accounts/work/pi-account|ordinary\nanthropic
+codex-accounts|ordinary\n/srv/codex
+claude-worker-plugins-off|# note\nsuperpowers@official
+crew-exclude-tools|# note\nWebSearch
+launch-env-allowlist|# note\nSSH_AUTH_SOCK
+t3code-instances|claude=claudeAgent\ncodex=codex
+secondmate-harness|claude\nmate work: codex
+project-capacity|app 2
+EOF
+  st "$h" set launch-env-allowlist HOME >/dev/null
+  st "$h" set launch-env-tmux-session fleet >/dev/null
+  rc=0
+  out=$(st "$h" set launch-env-allowlist --unset) || rc=$?
+  expect_code 1 "$rc" "allowlist stays while the tmux source needs it"
+  printf '# tint\n\nSubtle extra\n' > "$h/config/rex-tint"
+  assert_equals subtle "$(jf "$(st "$h" get rex-tint)" .setting.value)" "comments skipped as the reader does"
+  printf '\ntmux\n' > "$h/config/backend"
+  assert_equals tmux "$(jf "$(st "$h" get backend)" .setting.value)" "leading blank line skipped"
+  pass "set accepts non-ASCII text and refuses content the setting's reader rejects"
+}
+
 test_dry_run_writes_nothing() {
   local h out before
   h=$(make_home dry)
@@ -229,4 +293,5 @@ fm_test_run \
   test_list_shows_values_defaults_and_groups \
   test_validation_refusals \
   test_set_writes_backs_up_and_audits \
+  test_accepts_only_what_the_readers_accept \
   test_dry_run_writes_nothing

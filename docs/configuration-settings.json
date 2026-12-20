@@ -1146,6 +1146,7 @@
       "file": "config/lavish-axi-host",
       "group": "integrations",
       "type": "text",
+      "pattern": "^[^[:space:][:cntrl:]]+$",
       "default": null,
       "applies": "next-spawn",
       "captain": false,
@@ -1184,13 +1185,14 @@
       "captain": false,
       "description": "Claude worker auto-compact window in tokens (100000-1000000) or 'inherit'.",
       "section": "Claude worker compact window (config/claude-compact-window)",
-      "pattern": "^([0-9]+|inherit)$"
+      "pattern": "^(inherit|[1-9][0-9]{5}|1000000)$"
     },
     {
       "name": "claude-worker-plugins-off",
       "file": "config/claude-worker-plugins-off",
       "group": "workers",
       "type": "lines",
+      "line_pattern": "^[[:space:]]*([A-Za-z0-9][A-Za-z0-9._-]*@[A-Za-z0-9][A-Za-z0-9._-]*)?[[:space:]]*(#.*)?$",
       "default": null,
       "applies": "next-spawn",
       "captain": false,
@@ -1252,6 +1254,7 @@
       "file": "config/launch-env-allowlist",
       "group": "workers",
       "type": "lines",
+      "line_pattern": "^(#.*|[A-Za-z_][A-Za-z0-9_]*)?$",
       "default": null,
       "applies": "next-spawn",
       "captain": false,
@@ -1263,6 +1266,7 @@
       "file": "config/launch-env-tmux-session",
       "group": "workers",
       "type": "text",
+      "pattern": "^[A-Za-z0-9_-]+$",
       "default": null,
       "applies": "next-spawn",
       "captain": false,
@@ -1587,6 +1591,18 @@
       "captain": false,
       "description": "Turns on display-only Herdr project groups (on, or group rule lines); absent or off is off.",
       "section": "Herdr homes and presentation"
+    },
+    {
+      "name": "t3code-instances",
+      "file": "config/t3code-instances",
+      "group": "integrations",
+      "type": "lines",
+      "line_pattern": "^(#.*|(claude|codex)=[^[:space:]]+)?$",
+      "default": null,
+      "applies": "next-spawn",
+      "captain": false,
+      "description": "T3 Code provider instance for each harness, one harness=instanceId line each",
+      "section": "T3 Code provider instances (config/t3code-instances)"
     },
     {
       "name": "t3code-token",

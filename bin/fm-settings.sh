@@ -270,11 +270,16 @@ read_state() {
         raw=${raw%x}
         case "$type" in
           enum|int|text)
-            raw=${raw%%$'\n'*}
             raw=${raw#"${raw%%[![:space:]]*}"}
+            raw=${raw%%$'\n'*}
             raw=${raw%"${raw##*[![:space:]]}"}
             ;;
           *) raw=${raw%$'\n'} ;;
+        esac
+        case "$name" in
+          rex-tint|rex-status-marks|osc7501-status)
+            raw=$(awk '$1 != "" && $1 !~ /^#/ { print tolower($1); exit }' "$path")
+            [ -n "$raw" ] || RV_STATE=absent ;;
         esac
         RV_VALUE=$raw
       elif [ -e "$path" ] || [ -L "$path" ]; then
@@ -343,9 +348,9 @@ validate_value() {
     flag|enum|int|text)
       case "$v" in *"$nl"*) echo "must be a single line"; return ;; esac
       case "$v" in [[:space:]]*|*[[:space:]]) echo "must not start or end with whitespace"; return ;; esac
-      if [ -n "$(printf '%s' "$v" | tr -d '[:print:]')" ]; then echo "must not contain control characters"; return; fi ;;
+      if [ "$(printf '%s' "$v" | LC_ALL=C tr -d '[:cntrl:]')" != "$v" ]; then echo "must not contain control characters"; return; fi ;;
     *)
-      if [ -n "$(printf '%s' "$v" | tr -d '[:print:]\n\t')" ]; then echo "must not contain control characters other than newline and tab"; return; fi
+      if [ "$(printf '%s' "$v" | LC_ALL=C tr -d '\001-\010\013-\037\177'; printf x)" != "${v}x" ]; then echo "must not contain control characters other than newline and tab"; return; fi
       [ "${#v}" -le 65536 ] || { echo "is longer than 65536 characters"; return; } ;;
   esac
   case "$type" in
@@ -354,9 +359,8 @@ validate_value() {
       jq -e --arg v "$v" '.values | index($v) != null' <<<"$e" >/dev/null \
         || { echo "must be one of: $(jq -r '.values | join(", ")' <<<"$e")"; return; } ;;
     int)
-      [[ "$v" =~ ^[0-9]{1,15}$ ]] || { echo "must be a whole number"; return; }
+      [[ "$v" =~ ^(0|[1-9][0-9]{0,14})$ ]] || { echo "must be a whole number without leading zeros"; return; }
       min=$(jq -r '.min // empty' <<<"$e"); max=$(jq -r '.max // empty' <<<"$e")
-      v=$((10#$v))
       if [ -n "$min" ] && [ "$v" -lt "$min" ]; then echo "must be at least $min"; return; fi
       if [ -n "$max" ] && [ "$v" -gt "$max" ]; then echo "must be at most $max"; return; fi ;;
     text)
@@ -365,7 +369,65 @@ validate_value() {
       pat=$(jq -r '.pattern // empty' <<<"$e")
       if [ -n "$pat" ] && ! [[ "$v" =~ $pat ]]; then echo "must match $pat"; return; fi ;;
     json)
-      printf '%s' "$v" | jq -e . >/dev/null 2>&1 || { echo "must be valid JSON"; return; } ;;
+      printf '%s' "$v" | jq -es 'length == 1' >/dev/null 2>&1 || { echo "must be valid JSON, exactly one document"; return; } ;;
+    lines)
+      pat=$(jq -r '.line_pattern // empty' <<<"$e")
+      [ -z "$pat" ] || jq -en --arg v "$v" --arg p "$pat" '$v | rtrimstr("\n") | split("\n") | all(.[]; test($p))' >/dev/null \
+        || { echo "has a line that does not match $pat"; return; } ;;
+  esac
+}
+
+# check_reader <entry>: run the parser firstmate reads this file with over the
+# candidate content, and print a refusal reason when that parser rejects it.
+check_reader() {
+  local e=$1 file base tmp err
+  file=$(jq -r .file <<<"$e")
+  base=${file##*/}
+  case "$base" in
+    pi-account|claude-accounts|codex-accounts|omp-profile|crew-exclude-tools|supervision-host|secondmate-harness|project-capacity) ;;
+    *) return 0 ;;
+  esac
+  tmp=$(mktemp -d "${TMPDIR:-/tmp}/fm-settings.XXXXXX") || { echo "cannot create a temporary directory"; return; }
+  new_value "$e"
+  printf '%s' "$NEW_BYTES" > "$tmp/$base"
+  if ! err=$({
+    case "$base" in
+      pi-account)
+        # shellcheck source=bin/fm-worker-account-lib.sh
+        . "$SCRIPT_DIR/fm-worker-account-lib.sh" && fm_worker_account_read pi "$tmp/$base" >/dev/null ;;
+      claude-accounts|codex-accounts)
+        # shellcheck source=bin/fm-worker-account-lib.sh
+        . "$SCRIPT_DIR/fm-worker-account-lib.sh" && fm_worker_account_list "${base%-accounts}" "$tmp" >/dev/null ;;
+      omp-profile)
+        # shellcheck source=bin/fm-omp-profile-lib.sh
+        . "$SCRIPT_DIR/fm-omp-profile-lib.sh" && fm_omp_profile_read "$tmp/$base" >/dev/null ;;
+      crew-exclude-tools)
+        # shellcheck source=bin/fm-exclude-tools-lib.sh
+        . "$SCRIPT_DIR/fm-exclude-tools-lib.sh" && fm_exclude_tools_names "$tmp" >/dev/null ;;
+      supervision-host)
+        # shellcheck source=bin/fm-supervision-engine-lib.sh
+        . "$SCRIPT_DIR/fm-supervision-engine-lib.sh" && fm_supervision_host_config "$tmp" claude \
+          && { [ -z "$FM_SUPERVISION_ENGINE_PROBLEM" ] || { echo "$FM_SUPERVISION_ENGINE_PROBLEM" >&2; false; }; } ;;
+      secondmate-harness) FM_CONFIG_OVERRIDE="$tmp" "$SCRIPT_DIR/fm-harness.sh" secondmate >/dev/null ;;
+      project-capacity)
+        # shellcheck source=bin/fm-project-capacity-lib.sh
+        . "$SCRIPT_DIR/fm-project-capacity-lib.sh" && { fm_project_capacity_lookup "$tmp" "" || { echo "$FM_PROJECT_CAPACITY_ERROR" >&2; false; }; } ;;
+    esac
+  } 2>&1); then
+    err=${err%%$'\n'*}
+    err=${err//"$tmp"/config}
+    echo "is refused by its reader: ${err:-the content is not in the documented format}"
+  fi
+  rm -rf -- "$tmp"
+}
+
+# check_pair: refuse a change that leaves two files firstmate refuses together.
+check_pair() {
+  case "$NAME:$OPT_UNSET" in
+    claude-account:0) [ ! -e "$CONFIG/claude-accounts" ] || echo "cannot be set while config/claude-accounts is present" ;;
+    claude-accounts:0) [ ! -e "$CONFIG/claude-account" ] || echo "cannot be set while config/claude-account is present" ;;
+    launch-env-tmux-session:0) [ -e "$CONFIG/launch-env-allowlist" ] || echo "requires config/launch-env-allowlist" ;;
+    launch-env-allowlist:1) [ ! -e "$CONFIG/launch-env-tmux-session" ] || echo "cannot be unset while config/launch-env-tmux-session is present" ;;
   esac
 }
 
@@ -524,11 +586,15 @@ check() {
       validate_value "$e" ""
     fi
     [ "$store" != registry ] || echo "cannot be unset; set a value instead"
+    check_pair
     return
   fi
   reason=$(validate_value "$e" "$VALUE")
   [ -z "$reason" ] || { echo "$reason"; return; }
-  [ "$store" != registry ] || check_registry "$e"
+  if [ "$store" = registry ]; then check_registry "$e"; return; fi
+  reason=$(check_reader "$e")
+  [ -z "$reason" ] || { echo "$reason"; return; }
+  check_pair
 }
 
 # check_registry <entry>: prove bin/fm-project-mode.sh accepts the rewritten

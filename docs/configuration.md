@@ -50,8 +50,10 @@ A registered project's delivery mode and merge posture are `project.<name>.mode`
 | --- | --- |
 | `flag` | `on` creates the file and `off` removes it; presence is the setting. |
 | `enum`, `int`, `text` | One line, checked against the entry's values, bounds, or pattern. |
-| `lines`, `markdown`, `json` | Multi-line content, passed as `-` to read stdin; `json` must parse. |
+| `lines`, `markdown`, `json` | Multi-line content, passed as `-` to read stdin; `json` must be exactly one document. |
 | `secret`, `directory`, `internal` | Listed but never written; a secret's value is never shown. |
+
+`validate` and `set` also refuse content that the firstmate reader of the file rejects, and a change that leaves two files firstmate refuses together.
 
 A setting whose own section says it is written by hand, such as `firstmate-role`, is listed with `settable` false and is never written either.
 
@@ -825,6 +827,12 @@ tern uses one home-tagged session named `fm-<hometag>` (or `FM_TERN_SESSION` in 
 The caller-facing endpoint is `<session-id>:<block-id>`; tab titles are `fm-<hometag>-<id>`; ids are 64-bit integers and must keep full precision.
 Test cleanup must use the guarded path in [`docs/tern-backend.md`](tern-backend.md#current-operation-and-safety) and only sessions named `fm-test-*`.
 `config/backend` is inherited into secondmate homes under the primary-authoritative contract owned by [`secondmate-provisioning`](../.agents/skills/secondmate-provisioning/SKILL.md).
+
+## T3 Code provider instances (config/t3code-instances)
+
+The optional local, gitignored `config/t3code-instances` selects the T3 Code provider instance for each harness, one `harness=instanceId` line each.
+It is inherited into secondmate homes.
+[`t3code-backend.md`](t3code-backend.md#provider-instances-and-models) owns the defaults and the catalog validation.
 
 ## Away-mode supervisor backend (FM_SUPERVISOR_BACKEND / FM_SUPERVISOR_TARGET)
 
