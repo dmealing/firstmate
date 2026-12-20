@@ -1,0 +1,76 @@
+### Later (snooze)
+=== S3: Later (snooze) while the listener waits
+{"status":"open","answer":null,"answerAction":null,"acknowledged":false,"snoozedUntil":"2099-02-03","snoozeAcknowledged":true,"recheckAcknowledged":null}
+  held: yes
+  hold_kind: captain
+  hold_until: 2099-02-03
+captures for this action: 1
+new captures in 8s: 0
+
+=== S4: 'Check if this is still open' while the listener waits
+recheck-requested
+check-call.request
+{"status":"open","answer":null,"answerAction":"recheck","acknowledged":false,"snoozedUntil":null,"snoozeAcknowledged":null,"recheckAcknowledged":true}
+state: queued
+held: yes
+hold_kind: captain
+new captures in 6s: 0
+
+=== S5: Backlog answer on a held work item (release)
+answered
+{"status":"closed","answer":"Backlog: do it when there is room","answerAction":"backlog","acknowledged":true,"snoozedUntil":null,"snoozeAcknowledged":null,"recheckAcknowledged":null}
+held: no
+Resolution mode: released
+Backlog: queue it; ask me only if it cannot proceed without a choice"
+
+=== S6: release answered while away is refused, then retried (real wait in use, retry=20s)
+answered
+{"status":"answered","answer":"go ahead","answerAction":null,"acknowledged":true,"snoozedUntil":null,"snoozeAcknowledged":null,"recheckAcknowledged":null}
+held: yes
+hold_kind: captain
+key=fm:main:work-b:1:20261220032250
+mode=release
+snoozed=
+digest=4027667168290
+deferred=2026-12-20T03:34:19.976Z
+deferred_at=1797737662
+--- wait no longer returns this acknowledged answer:
+{"events_for_work_b":0}
+--- back from away at 22:34:25; waiting for the due retry
+checked at 22:34:44
+{"status":"closed","answer":"go ahead","answerAction":null,"acknowledged":true,"snoozedUntil":null,"snoozeAcknowledged":null,"recheckAcknowledged":null}
+held: no
+Resolution mode: released
+Answer: go ahead"
+new captures in 6s: 0
+
+=== S7: other session and unpublished keys are never applied
+      1 fm:main:base-live:1:20261220032125
+      1 fm:main:check-call:1:20261220032159
+      1 fm:main:later-call:1:20261220032133
+      1 fm:main:pre-answered:1:20261220032119
+      1 fm:main:repro-call:1:20261220032409
+      1 fm:main:test-call:1:20261220032004
+      1 fm:main:work-a:1:20261220032226
+      2 fm:main:work-b:1:20261220032250
+{"status":"answered","answer":"yes","answerAction":null,"acknowledged":false,"snoozedUntil":null,"snoozeAcknowledged":null,"recheckAcknowledged":null}
+{"status":"answered","answer":"yes","answerAction":null,"acknowledged":false,"snoozedUntil":null,"snoozeAcknowledged":null,"recheckAcknowledged":null}
+
+=== note: the result line fm-attention.sh sends to the real page command
+fm-attention: the attention page did not take the result for fm:main:work-b:1:20261220032250
+att result exit=1
+
+=== S6b: refused release retried while the listener is really blocked in 'wait'
+work-c
+listener blocked in real 'wait'
+answered
+{"status":"answered","answer":"go ahead","answerAction":null,"acknowledged":true,"snoozedUntil":null,"snoozeAcknowledged":null,"recheckAcknowledged":null}
+held: yes
+hold_kind: captain
+--- back from away at 22:35:29
+listener blocked in real 'wait' again
+checked at 22:36:30
+{"status":"closed","answer":"go ahead","answerAction":null,"acknowledged":true,"snoozedUntil":null,"snoozeAcknowledged":null,"recheckAcknowledged":null}
+held: no
+Resolution mode: released
+Answer: go ahead"

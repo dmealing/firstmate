@@ -1,0 +1,24 @@
+Disposable home + isolated QUARTERDECK_HOME; real firstmate-quarterdeck, real firstmate-quarterdeck-web, real listener.
+Answer 'A' clicked and sent in the browser while the registered listener was blocked in 'wait'.
+
+--- page item after:
+{"status":"closed","answer":"A","answerAction":null,"acknowledged":true,"snoozedUntil":null,"snoozeAcknowledged":null,"recheckAcknowledged":null}
+--- backlog task after:
+task:
+  id: test-call
+  title: Test captain call
+  state: done
+  blocked: no
+  blocked_by: none
+  held: no
+  hold_reason: "fm-hold-v1:cGljayBBIG9yIEI="
+  hold_kind: captain
+  hold_until: "-"
+  kind: captain
+  repo: sample
+  priority: "-"
+  created: "-"
+  closed: 2026-12-19
+  deps: none
+  links: none
+  body: "Resolution recorded by fm-captain-hold.\nDecision digest: c5b55060ce35080bd89939366ef6e2b706e883a70c371d17e2c998bacf0c07d7\nResolution mode: answered\n\nCaptain decision:\nCaptain answered this call through the captured result attention-main sequence 1.\nTask: test-call\nAnswer: A\n\nCaptain hold options: [\"A\",\"B\"]"

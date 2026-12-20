@@ -1,0 +1,14 @@
+=== S2: answer waiting on the real page; base-commit listener vs target listener (no other listener running)
+repro-call
+answered A on page
+{"status":"answered","answer":"A","answerAction":null,"acknowledged":false,"snoozedUntil":null,"snoozeAcknowledged":null,"recheckAcknowledged":null}
+--- wait --json from the real page command:
+{"session":"main","timedOut":false,"events":[{"trigger":"answer","key":"fm:main:never-published:1:1","responseId":"2026-12-20T03:23:18.329Z","answer":"yes","answeredAt":"2026-12-20T03:23:18.329Z","item":"<full item>"},{"trigger":"answer","key":"fm:main:repro-call:1:20261220032409","responseId":"2026-12-20T03:24:10.140Z","answer":"A","answeredAt":"2026-12-20T03:24:10.140Z","item":"<full item>"}]}
+--- base b2cd2444 poll:
+jq: error (at <stdin>:1): Cannot index string with string "key"
+jq: error (at <stdin>:1): Cannot index boolean with string "key"
+jq: error (at <stdin>:1): Cannot index array with string "key"
+poll_exit=75
+--- target 8cdd6f38 poll:
+{"items":[{"key":"fm:main:repro-call:1:20261220032409","task":"repro-call","occurrence":1,"trigger":"answer","mode":"done","answer":"A","action":"","answeredAt":"2026-12-20T03:24:10.140Z","snoozedUntil":"","responseId":"2026-12-20T03:24:10.140Z"}]}
+poll_exit=0

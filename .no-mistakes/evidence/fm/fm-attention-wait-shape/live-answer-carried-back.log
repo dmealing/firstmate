@@ -1,0 +1,6 @@
+pick-route
+key=fm:testhome:pick-route:1:20260102030405
+--- captain answers on page (real firstmate-quarterdeck answer north)
+--- listener poll (real fm-procevent-attention.sh poll, real wait)
+{"items":[{"key":"fm:testhome:pick-route:1:20260102030405","task":"pick-route","occurrence":1,"trigger":"answer","mode":"done","answer":"north","action":"","answeredAt":"2026-12-20T03:18:15.231Z","snoozedUntil":"","responseId":"2026-12-20T03:18:15.231Z"}]}
+poll_exit=0
