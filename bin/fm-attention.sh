@@ -110,7 +110,7 @@ CAP_PROBED=0
 CAP_ACTION_KIND=0
 CAP_ACTIONS=0
 CAP_SNOOZE=0
-STANDARD_ACTIONS='backlog someday recheck now next drop'
+STANDARD_ACTIONS='backlog someday recheck'
 
 home_identity() {
   HOME_ID=$(fm_attention_home_id "$FM_HOME" "$CONFIG") \
@@ -130,12 +130,24 @@ axi() { fm_run_timed "$CLI_TIMEOUT" "$CLI" "$@"; }
 # current page command and starts using action items, standard answers, and
 # snoozing as soon as the command offers them.
 probe_capabilities() {
-  local help
+  local help offered action
   [ "$CAP_PROBED" = 1 ] && return 0
   CAP_PROBED=1
   help=$(axi add --help 2>/dev/null) || return 0
   case "$help" in *'--kind'*action*) CAP_ACTION_KIND=1 ;; esac
-  case "$help" in *'--action '*) CAP_ACTIONS=1 ;; esac
+  case "$help" in
+    *'--action '*)
+      CAP_ACTIONS=1
+      offered=${help#*'--action '}
+      offered=${offered%%$'\n'*}
+      offered=${offered#*\(}
+      offered=${offered%%\)*}
+      offered=" ${offered//,/ } "
+      for action in now next drop; do
+        case "$offered" in *" $action "*) STANDARD_ACTIONS="$STANDARD_ACTIONS $action" ;; esac
+      done
+      ;;
+  esac
   case "$help" in *'--snoozed-until'*) CAP_SNOOZE=1 ;; esac
 }
 

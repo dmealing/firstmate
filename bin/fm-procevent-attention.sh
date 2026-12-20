@@ -67,8 +67,9 @@
 #            `fm-tasks-axi.sh update --priority` (0 for Do it now, 1 for Next),
 #            so the next dispatch pass takes it ahead of other queued work, and
 #            then release it through the intake; a priority that could not be
-#            set is retried like a refused answer, and a replay sets the same
-#            priority and is a no-op answer. "Not sure I ever
+#            set is retried like a refused answer, a release that was not
+#            recorded puts the previous priority back (2 when there was none),
+#            and a replay sets the same priority and is a no-op answer. "Not sure I ever
 #            want this" runs `fm-captain-hold.sh park`. "Check if still open"
 #            succeeds once the runner's re-check request is on file. A snooze
 #            moves only the hold date, through `fm-captain-hold.sh defer`. An
@@ -498,7 +499,7 @@ refusal_reason() {  # <stderr-text>
 }
 
 apply_answer() {  # <source-id> <sequence> <item-json>
-  local sid=$1 seq=$2 item=$3 task occ key mode action answer origin outcome reason done_line priority='' err
+  local sid=$1 seq=$2 item=$3 task occ key mode action answer origin outcome reason done_line priority='' previous='' shown err=''
   task=$(jq -r '.task' <<<"$item")
   occ=$(jq -r '.occurrence' <<<"$item")
   key=$(jq -r '.key' <<<"$item")
@@ -510,17 +511,20 @@ apply_answer() {  # <source-id> <sequence> <item-json>
     now) priority=0 ;;
     next) priority=1 ;;
   esac
-  # Before the release: recording it retires the page item, so a priority
-  # attempted afterwards could never be retried.
-  if [ -n "$priority" ] \
-    && ! err=$(home_env "$SCRIPT_DIR/fm-tasks-axi.sh" update "$task" --priority "$priority" 2>&1 >/dev/null); then
-    record_failure "$item" "its queue priority could not be set: $(refusal_reason "$err")"
-    return 0
-  fi
   origin=$(home_env "$SCRIPT_DIR/fm-captain-hold.sh" binding "$sid" 2>/dev/null) || origin=''
   if [ -z "$origin" ]; then
     record_failure "$item" "this home's answer listener is not bound"
     return 0
+  fi
+  # Before the release: recording it retires the page item, so a priority
+  # attempted afterwards could never be retried.
+  if [ -n "$priority" ]; then
+    if ! shown=$(home_env "$SCRIPT_DIR/fm-tasks-axi.sh" show "$task" 2>/dev/null) \
+      || ! err=$(home_env "$SCRIPT_DIR/fm-tasks-axi.sh" update "$task" --priority "$priority" 2>&1 >/dev/null); then
+      record_failure "$item" "its queue priority could not be set: $(refusal_reason "$err")"
+      return 0
+    fi
+    previous=$(sed -n 's/^  priority: \([0-4]\)$/\1/p' <<<"$shown" | tail -n 1)
   fi
   outcome=$(printf '%s\t%s\t\t%s\n' "$task" "$answer" "$mode" \
     | home_env "$SCRIPT_DIR/fm-captain-hold.sh" answers "$origin" \
@@ -540,6 +544,8 @@ apply_answer() {  # <source-id> <sequence> <item-json>
       home_env "$SCRIPT_DIR/fm-attention.sh" settle "$task" "$occ" >/dev/null 2>&1 || true
       ;;
     *)
+      [ -z "$priority" ] \
+        || home_env "$SCRIPT_DIR/fm-tasks-axi.sh" update "$task" --priority "${previous:-2}" >/dev/null 2>&1 || true
       reason=${outcome#*: }
       reason=${reason#"$task "}
       reason=${reason#(}

@@ -25,7 +25,8 @@ STAMP=20260102030405
 . "$(dirname "${BASH_SOURCE[0]}")/captain-hold-helpers.sh"
 
 # The fake page command. FAKE_ATTENTION_CAPS lists the optional features its
-# help declares (action, actions, snooze, wait); every call is logged.
+# help declares (action, actions, priority-actions, snooze, wait); every call is
+# logged. Like the real command, it refuses a standard answer its help omits.
 write_fake_page() {  # <home>
   local home=$1
   cat > "$home/fakebin/attention-axi" <<'SH'
@@ -37,11 +38,13 @@ printf '%s\n' "$*" >> "$log"
 caps=" ${FAKE_ATTENTION_CAPS:-} "
 cmd=${1:-}
 shift || true
+offered='backlog, someday, recheck'
+case "$caps" in *" priority-actions "*) offered="$offered, now, next, drop" ;; esac
 case "$cmd ${1:-}" in
   "add --help")
     printf 'flags:\n'
     case "$caps" in *" action "*) printf '  --kind <v>  question, action, or info\n' ;; *) printf '  --kind <v>  question or info\n' ;; esac
-    case "$caps" in *" actions "*) printf '  --action <v>  a standard answer\n' ;; esac
+    case "$caps" in *" actions "*) printf '  --action <v>  a structured action button (%s); repeat for several\n' "$offered" ;; esac
     case "$caps" in *" snooze "*) printf '  --snoozed-until <v>  date\n' ;; esac
     exit 0 ;;
   "wait --help") case "$caps" in *" wait "*) exit 0 ;; *) exit 2 ;; esac ;;
@@ -67,7 +70,9 @@ case "$cmd" in
         --body) if [ "$2" = - ]; then v=$(cat); else v=$2; fi; item=$(jq -c --arg v "$v" '.body = $v' <<<"$item"); shift 2 ;;
         --option) item=$(jq -c --arg v "$2" '.options += [$v]' <<<"$item"); shift 2 ;;
         --link) item=$(jq -c --arg v "$2" '.links += [{url:$v}]' <<<"$item"); shift 2 ;;
-        --action) item=$(jq -c --arg v "$2" '.actions += [$v]' <<<"$item"); shift 2 ;;
+        --action)
+          case ", $offered," in *", $2,"*) ;; *) echo "bad --action \"$2\": use $offered" >&2; exit 2 ;; esac
+          item=$(jq -c --arg v "$2" '.actions += [$v]' <<<"$item"); shift 2 ;;
         --snoozed-until) item=$(jq -c --arg v "$2" '.snoozedUntil = $v | .snoozedBy = "session" | .snoozeAcknowledged = true' <<<"$item"); shift 2 ;;
         --kind|--session|--label|--title)
           f=${1#--}; [ "$f" = label ] && f=sessionLabel
@@ -306,8 +311,13 @@ test_action_kind_and_capabilities() {
     >/dev/null || fail "repeat hold failed"
   item=$(page_item "$home" fm:testhome:plug-in:1:$STAMP)
   [ "$(jq -r '.kind' <<<"$item")" = action ] || fail "the action kind was not used once offered: $item"
+  [ "$(jq -c '.actions' <<<"$item")" = '["backlog","someday","recheck"]' ] \
+    || fail "a page command without the new answers was not sent the three it offers: $item"
+  FAKE_ATTENTION_CAPS="action actions priority-actions" captain "$home" hold plug-in \
+    --reason "captain must plug in the other drive" >/dev/null || fail "third hold failed"
+  item=$(page_item "$home" fm:testhome:plug-in:1:$STAMP)
   [ "$(jq -c '.actions' <<<"$item")" = '["backlog","someday","recheck","now","next","drop"]' ] \
-    || fail "the standard answers were not offered: $item"
+    || fail "the new standard answers were not offered: $item"
   pass "an action call publishes as an action item only when the page command offers it"
 }
 
@@ -574,6 +584,27 @@ test_a_priority_that_was_not_set_is_retried() {
   [ "$(item_status "$home" "$key")" = closed ] || fail "the finished Do it now left its item open"
   assert_result_key "$home" "$key" "released to start now; it is first in the queue"
   pass "a Do it now whose priority could not be set is retried and finished without a second answer"
+}
+
+test_a_refused_release_keeps_the_previous_priority() {
+  local home key show before
+  for before in 3 none; do
+    home=$(page_home "now-refused-$before")
+    key=fm:testhome:work-n:1:$STAMP
+    (cd "$home" && tasks-axi add work-n "Build it" --kind ship --repo sample) >/dev/null || fail "could not add work-n"
+    [ "$before" = none ] || (cd "$home" && tasks-axi update work-n --priority "$before") >/dev/null \
+      || fail "could not set the starting priority"
+    captain "$home" hold work-n --reason "captain must say when to build it" >/dev/null || fail "hold failed"
+    FAKE_ATTENTION_ACTION=now page_cli "$home" answer "$key" "Do it now"
+    printf 'away\n%s\n' "$(date +%s)" > "$home/state/.afk"
+    arm_listener "$home"
+    run_listener_once "$home" attention-testhome >/dev/null
+    show=$(tasks_in "$home" show work-n --full)
+    assert_contains "$show" "hold_kind: captain" "a release was applied while away: $show"
+    [ "$before" != none ] || before=2
+    assert_contains "$show" "priority: $before" "the refused Do it now kept its queue priority: $show"
+  done
+  pass "a Do it now whose release is refused puts the task's previous priority back"
 }
 
 test_listener_keeps_a_release_refused_while_away() {
@@ -1175,6 +1206,7 @@ test_park_records_and_replays
 test_listener_applies_page_answers
 test_listener_applies_now_next_and_drop
 test_a_priority_that_was_not_set_is_retried
+test_a_refused_release_keeps_the_previous_priority
 test_listener_keeps_a_release_refused_while_away
 test_listener_applies_a_later_snooze
 test_cleanup_raises_sibling_notices

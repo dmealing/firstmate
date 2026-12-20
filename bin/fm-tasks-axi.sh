@@ -155,11 +155,11 @@ case "${1:-}" in
     ;;
   ready)
     ready_rc=0
-    ready_out=$(tasks-axi ${ARGS[@]+"${ARGS[@]}"} 2>&1) || ready_rc=$?
+    ready_out=$(tasks-axi ${ARGS[@]+"${ARGS[@]}"}) || ready_rc=$?
     if [ "$ready_rc" -eq 0 ] && priorities=$(tasks-axi list --state queued --fields priority 2>/dev/null); then
       ready_out=$(fm_tasks_axi_ready_by_priority "$ready_out" "$priorities")
     fi
-    printf '%s\n' "$ready_out"
+    [ -z "$ready_out" ] || printf '%s\n' "$ready_out"
     exit "$ready_rc"
     ;;
 esac

@@ -271,24 +271,23 @@ fm_tasks_axi_backend_available() {
 # kept within one priority. Every other line passes through untouched, and a
 # ready row the priority listing does not name keeps priority 2.
 fm_tasks_axi_ready_by_priority() {  # <ready-output> <priority-list-output>
-  awk -v plist="$2" '
+  local sorted
+  if sorted=$(awk '
     function flush(   p, i) {
       for (p = 0; p <= 4; p++)
         for (i = 1; i <= n; i++)
           if (rank[i] == p) print row[i]
       n = 0
     }
-    BEGIN {
-      lines = split(plist, pl, "\n")
-      for (i = 1; i <= lines; i++) {
-        if (pl[i] ~ /^tasks\[/) { inrows = 1; continue }
-        if (!inrows) continue
-        if (pl[i] !~ /^[[:space:]]/) { inrows = 0; continue }
-        line = pl[i]; sub(/^[[:space:]]+/, "", line)
-        id = line; sub(/,.*/, "", id)
-        p = line; sub(/.*,/, "", p); gsub(/"/, "", p)
-        if (p ~ /^[0-4]$/) prio[id] = p + 0
-      }
+    NR == FNR {
+      if ($0 ~ /^tasks\[/) { inrows = 1; next }
+      if (!inrows) next
+      if ($0 !~ /^[[:space:]]/) { inrows = 0; next }
+      line = $0; sub(/^[[:space:]]+/, "", line)
+      id = line; sub(/,.*/, "", id)
+      p = line; sub(/.*,/, "", p); gsub(/"/, "", p)
+      if (p ~ /^[0-4]$/) prio[id] = p + 0
+      next
     }
     /^ready\[/ { if (n) flush(); rows = 1; print; next }
     rows && /^[[:space:]]/ {
@@ -298,5 +297,9 @@ fm_tasks_axi_ready_by_priority() {  # <ready-output> <priority-list-output>
     }
     { if (n) flush(); rows = 0; print }
     END { if (n) flush() }
-  ' <<<"$1"
+  ' <(printf '%s\n' "$2") <(printf '%s\n' "$1")); then
+    printf '%s\n' "$sorted"
+  else
+    printf '%s\n' "$1"
+  fi
 }

@@ -45,7 +45,7 @@ The stamp names the call: an answer or park writes its resolution record before 
 | title | The task title. |
 | options | The hold's `--option` choices, without their consequences. |
 | links | The task's `http(s)` links. |
-| actions | `backlog`, `someday`, `recheck`, `now`, `next`, and `drop`, when the command offers standard answers. |
+| actions | `backlog`, `someday`, and `recheck`, when the command offers standard answers; `now`, `next`, and `drop` too when the `--action` line of its `add --help` names them. |
 | snoozed until | A dated hold's `--until` date, when the command offers snoozing. |
 | body | The question, then a context block, described below. |
 
@@ -99,6 +99,7 @@ It reports only answers to keys this home published and still records, so each h
 
 Words the captain types alongside Do it now, Next, or Drop, other than the button's own label, are kept on the recorded answer as a trailing `Captain note:`.
 The listener sets that priority through `bin/fm-tasks-axi.sh update --priority` before it records the release, because recording the release retires the item, and a priority that could not be set is retried like a refused answer.
+When the release is then not recorded, the listener puts the previous priority back, or 2 for a task that had none.
 
 An answer or snooze on an item whose task now carries a newer captain call is not applied, and the next sync retires that item.
 A Later that is not applied yet keeps the captain's date on the page while it waits for its retry, unless firstmate has since re-dated the hold itself.
