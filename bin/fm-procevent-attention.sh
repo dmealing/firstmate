@@ -60,8 +60,11 @@
 #            here or through `answers` and `reconciles`. Each outcome writes one
 #            result line onto the item through `fm-attention.sh result`: closed,
 #            released, released to the backlog, parked, re-held until a date,
-#            re-checking, or not applied with the reason. Finally
-#            `fm-procevent.sh handled` records the capture.
+#            re-checking, or not applied with the reason. When the page sends a
+#            response id with an answer or snooze, ack and result pass it as
+#            --response wherever the installed page command declares that flag,
+#            and otherwise use the forms above. Finally `fm-procevent.sh
+#            handled` records the capture.
 #            A release stays refused while the away record exists; the answer
 #            waits on the page until the captain is back.
 # retire     Retire this home's source registration.
@@ -144,7 +147,8 @@ poll_triggers() {  # <page-json> <home-id>
       {key, task:$task, occurrence:($occ | tonumber), trigger:$trigger,
        mode:(if $mode == "release" then "release" else "done" end),
        answer:(.answer // ""), action:(.answerAction // .action // ""),
-       answeredAt:(.answeredAt // ""), snoozedUntil:((.snoozedUntil // "") | sub("T.*$"; ""))}' <<<"$item"
+       answeredAt:(.answeredAt // ""), snoozedUntil:((.snoozedUntil // "") | sub("T.*$"; "")),
+       responseId:((.responseId // .response.id // "") | tostring)}' <<<"$item"
   done < <(jq -c '(.items // .)[]?' <<<"$json" 2>/dev/null)
 }
 
@@ -209,7 +213,10 @@ superseded() {  # <key>
     '[.backlog.records[] | select(.id == $id and .hold_kind == "captain" and .state != "done")][0] // empty' \
     <<<"$records" 2>/dev/null) || return 2
   [ -n "$record" ] || return 1
-  [ "$(fm_attention_generation "$record")" != "$FM_ATTENTION_KEY_OCCURRENCE:$FM_ATTENTION_KEY_STAMP" ]
+  # An answer or park interrupted after its resolution record raised the
+  # counter but not the stamp: still this call, so its retry finishes it.
+  ! fm_attention_same_call "$FM_ATTENTION_KEY_OCCURRENCE" "$FM_ATTENTION_KEY_STAMP" \
+    "$(fm_attention_generation "$record")"
 }
 
 current_item() {  # <item-json>
@@ -280,6 +287,26 @@ page() {  # <args...>
   fm_run_timed 20 "$cli" "$@" >/dev/null 2>&1
 }
 
+# The id of the page response being handled, when the page sends one; ack and
+# result carry it only where the installed page command declares --response.
+RESPONSE_ID=''
+ACK_TAKES_RESPONSE=''
+
+page_ack() {  # <key>
+  local cli
+  if [ -z "$ACK_TAKES_RESPONSE" ]; then
+    ACK_TAKES_RESPONSE=0
+    if cli=$(fm_attention_cli "$CONFIG"); then
+      case "$(fm_run_timed 20 "$cli" ack --help 2>/dev/null)" in *'--response'*) ACK_TAKES_RESPONSE=1 ;; esac
+    fi
+  fi
+  if [ "$ACK_TAKES_RESPONSE" = 1 ] && [ -n "$RESPONSE_ID" ]; then
+    page ack "$1" --response "$RESPONSE_ID"
+  else
+    page ack "$1"
+  fi
+}
+
 rec_lock() {
   # shellcheck source=bin/fm-wake-lib.sh
   [ "$(type -t fm_lock_acquire_wait_max)" = function ] || . "$SCRIPT_DIR/fm-wake-lib.sh"
@@ -307,12 +334,16 @@ mark_received() {  # <item-json>
   local key
   key=$(jq -r '.key' <<<"$1")
   set_deferral "$key" deferred "$(jq -r '.answeredAt' <<<"$1")" 0 || true
-  page ack "$key" || true
+  page_ack "$key" || true
 }
 
 # The one-line result of acting on the answer, written onto the item.
 record_result() {  # <key> <line>
-  home_env "$SCRIPT_DIR/fm-attention.sh" result "$1" "$2" >/dev/null 2>&1 || true
+  if [ -n "$RESPONSE_ID" ]; then
+    home_env "$SCRIPT_DIR/fm-attention.sh" result --response "$RESPONSE_ID" "$1" "$2" >/dev/null 2>&1 || true
+  else
+    home_env "$SCRIPT_DIR/fm-attention.sh" result "$1" "$2" >/dev/null 2>&1 || true
+  fi
 }
 
 # A result that leaves the answer or snooze unapplied, deferred for a later retry.
@@ -427,7 +458,7 @@ apply_snooze() {  # <item-json>
       fm_attention_rec_set "$file" snoozed "$until"
       fm_attention_unlock "$STATE"
     fi
-    page ack "$key" || true
+    page_ack "$key" || true
     record_result "$key" "re-held until $until"
   else
     record_failure "$item" "$(refusal_reason "$err")"
@@ -443,6 +474,7 @@ cmd_autohandle() {
     action=$(jq -r '.action' <<<"$item")
     key=$(jq -r '.key' <<<"$item")
     fm_attention_slug_valid "$(jq -r '.task' <<<"$item")" || continue
+    RESPONSE_ID=$(jq -r '.responseId // ""' <<<"$item")
     [ "$trigger" != answer ] || mark_received "$item"
     rc=0
     superseded "$key" || rc=$?

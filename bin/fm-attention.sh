@@ -10,7 +10,7 @@
 #   fm-attention.sh listen
 #   fm-attention.sh start
 #   fm-attention.sh siblings <origin-task-id>
-#   fm-attention.sh result <key> <line>
+#   fm-attention.sh result [--response <id>] <key> <line>
 #   fm-attention.sh url
 #
 # Opt-in per home: every command except `url` exits 0 doing nothing unless
@@ -56,12 +56,13 @@
 #          left behind when its originating work is cleaned up is re-checked
 #          instead of lingering. bin/fm-teardown.sh calls this at cleanup.
 # result   Write one line saying what this home did with the captain's answer
-#          onto the item at <key>, as the body's final
-#          `Result: <line>` line, replacing any earlier one. It writes the item
-#          directly, so it also works after the item was resolved, and keeps the
-#          line on the record of a still-open item so a later publish keeps it.
-#          The page command has no note command or result field, so the body
-#          carries it. bin/fm-procevent-attention.sh calls this.
+#          onto the item at <key>. When the page command offers a `result`
+#          command, the line goes there, with `--response <id>` when that
+#          command declares it. Otherwise it becomes the body's final
+#          `Result: <line>` line, replacing any earlier one: written directly,
+#          so it also works after the item was resolved, and kept on the record
+#          of a still-open item so a later publish keeps it.
+#          bin/fm-procevent-attention.sh calls this.
 # url      Print the page link when the flag is on; print nothing otherwise.
 #
 # Item state lives under state/attention/: one record per published key with
@@ -222,11 +223,11 @@ PAGE_LISTED=0
 # Upsert one record's item when its content changed. Caller holds the lock.
 publish_record() {  # <record-json>
   local record=$1 id generation key file item digest kind body title mode sent result
-  local today
+  local today pending recorded keep_snooze
   local -a args=()
   id=$(jq -r '.id' <<<"$record")
   fm_attention_slug_valid "$id" || return 0
-  generation=$(fm_attention_generation "$record")
+  generation=$(fm_attention_call_generation "$STATE" "$record")
   key=$(fm_attention_key "$HOME_ID" "$id" "$generation")
   file=$(rec_path "$key") || return 1
   result=$(rec_get "$file" result)
@@ -250,10 +251,18 @@ publish_record() {  # <record-json>
   # The command keeps a field an update omits, so a removed date is cleared by
   # sending one that has passed.
   sent=''
+  keep_snooze=0
   if [ "$CAP_SNOOZE" = 1 ]; then
     sent=$(jq -r '.hold_until // ""' <<<"$record")
-    if [ -z "$sent" ]; then
-      sent=$(rec_get "$file" snoozed)
+    # A Later the listener could not apply yet keeps the captain's date on the
+    # page for its retry, unless firstmate has since re-dated the hold itself.
+    pending=$(rec_get "$file" snooze_deferred)
+    recorded=$(rec_get "$file" snoozed)
+    if [ -n "$pending" ] && [ "$pending" != "$recorded" ] && { [ -z "$sent" ] || [ "$sent" = "$recorded" ]; }; then
+      keep_snooze=1
+      sent=''
+    elif [ -z "$sent" ]; then
+      sent=$recorded
       today=$(date -u +%Y-%m-%d)
       [[ -z "$sent" || ! "$sent" > "$today" ]] || sent=$today
     fi
@@ -266,7 +275,7 @@ publish_record() {  # <record-json>
   fi
   printf '%s\n' "$body" | axi "${args[@]}" >/dev/null 2>&1 || return 1
   rec_set "$file" key "$key" && rec_set "$file" mode "$mode" \
-    && { [ "$CAP_SNOOZE" = 0 ] || rec_set "$file" snoozed "$sent"; } \
+    && { [ "$CAP_SNOOZE" = 0 ] || [ "$keep_snooze" = 1 ] || rec_set "$file" snoozed "$sent"; } \
     && rec_set "$file" digest "$digest"
 }
 
@@ -316,7 +325,7 @@ publish_task() {  # <task-id> [note]
   lock_items
   if [ "${2:-}" = note ]; then
     result=$(note_result "$record")
-    key=$(fm_attention_key "$HOME_ID" "$id" "$(fm_attention_generation "$record")")
+    key=$(fm_attention_key "$HOME_ID" "$id" "$(fm_attention_call_generation "$STATE" "$record")")
     file=$(rec_path "$key")
     [ -z "$result" ] || rec_set "$file" result "$result" \
       || { unlock_items; die "cannot record the re-check result for $id"; }
@@ -381,10 +390,13 @@ cmd_sync() {
     if printf '%s\n' "$current_keys" | grep -Fxq -- "$id"; then
       record=$(jq -c --arg id "$id" '[.[] | select(.id == $id)][0]' <<<"$records")
       generation=$(fm_attention_generation "$record")
+      # Keep the current call, including one whose answer or park was
+      # interrupted after its resolution record (same stamp, higher counter).
       # Retire only an earlier hold: one newer than this snapshot was published
       # while sync waited for the lock.
-      [ "$REC_OCCURRENCE" -lt "${generation%:*}" ] \
-        || { [ "$REC_OCCURRENCE" -eq "${generation%:*}" ] && [ "$REC_STAMP" -lt "${generation#*:}" ]; } \
+      ! fm_attention_same_call "$REC_OCCURRENCE" "$REC_STAMP" "$generation" || continue
+      [ "$REC_STAMP" -lt "${generation#*:}" ] \
+        || { [ "${generation#*:}" = 0 ] && [ "$REC_OCCURRENCE" -lt "${generation%:*}" ]; } \
         || continue
       retire_key "$file" || rc=1
       continue
@@ -404,7 +416,7 @@ cmd_sync() {
     while IFS= read -r id; do
       [ -n "$id" ] || continue
       record=$(jq -c --arg id "$id" '[.[] | select(.id == $id)][0]' <<<"$records")
-      key=$(fm_attention_key "$HOME_ID" "$id" "$(fm_attention_generation "$record")")
+      key=$(fm_attention_key "$HOME_ID" "$id" "$(fm_attention_call_generation "$STATE" "$record")")
       file=$(rec_path "$key") || continue
       [ -f "$file" ] || continue
       stamp=$(rec_get "$file" rechecked_at)
@@ -570,13 +582,28 @@ cmd_siblings() {
 }
 
 cmd_result() {
-  local key=${1:-} line=${2:-} file show body
+  local response='' key line file show body help
+  local -a extra=()
+  if [ "${1:-}" = --response ]; then
+    response=${2:-}
+    shift 2 || usage
+  fi
+  [ "$#" -eq 2 ] || usage
+  key=$1
+  line=$2
   fm_attention_parse_key "$key" || die "invalid item key: $key"
   line=$(printf '%s' "$line" | tr '\t\r\n' '   ')
   [ -n "$line" ] || die "empty result line"
   home_identity
   need_cli
   file=$(rec_path "$key")
+  if help=$(axi result --help 2>/dev/null); then
+    # The page shows the result itself; the body stays the question.
+    case "$help" in *'--response'*) [ -z "$response" ] || extra=(--response "$response") ;; esac
+    axi result "$key" "${extra[@]+"${extra[@]}"}" "$line" >/dev/null 2>&1 \
+      || die "the attention page did not take the result for $key"
+    return 0
+  fi
   lock_items
   [ ! -f "$file" ] || rec_set "$file" result "$line"
   if ! show=$(axi show "$key" --json 2>&1); then
@@ -601,7 +628,7 @@ cmd_result() {
 }
 
 case "$COMMAND" in
-  result) [ "$#" -eq 2 ] || usage; cmd_result "$@" ;;
+  result) cmd_result "$@" ;;
   siblings) [ "$#" -eq 1 ] || usage; cmd_siblings "$1" ;;
   publish) [ "$#" -eq 1 ] || usage; publish_task "$1" ;;
   note) [ "$#" -eq 1 ] || usage; publish_task "$1" note ;;

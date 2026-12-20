@@ -36,6 +36,7 @@ It reads the command's `add --help` once per run and passes only the flags the c
 The backlog owns every captain call; the page is a view that `bin/fm-attention.sh sync` can rebuild at any time.
 There is one item per captain-held task, keyed `fm:<home-id>:<task-id>:<occurrence>:<stamp>`, where the occurrence is the same counter the hold tool uses for its parent-channel key and the stamp is the digits of the task's `Captain hold set:` time, or `0` without one.
 A task held again, after an answer or after being unheld some other way, therefore gets a new key, which is how a re-opened call reappears although closed items never reopen.
+The stamp names the call: an answer or park writes its resolution record before the task leaves the captain hold, so one that is interrupted raises the counter while the stamp stays, and the item keeps its key until the retry finishes it.
 
 | Field | Source |
 | --- | --- |
@@ -94,12 +95,16 @@ It reports only answers to keys this home published and still records, so each h
 | Later | `fm-captain-hold.sh defer` moves only the hold date, so the reason, the hold's shape, its age, and any PR settlement policy stay. |
 
 An answer or snooze on an item whose task now carries a newer captain call is not applied, and the next sync retires that item.
+A Later that is not applied yet keeps the captain's date on the page while it waits for its retry, unless firstmate has since re-dated the hold itself.
 
 The listener writes back onto the item twice, with no model turn, so the page can show that an answer is in flight and what became of it:
 
 1. **Received.** As soon as the listener holds the answer, it acknowledges the item through the page command's `ack`, which sets the item's `acknowledged` flag.
-2. **Result.** When the home has acted, it writes one line as the item body's final `Result: <line>` line, replacing any earlier one: closed, released, released to the backlog, parked, re-held until a date, re-checking, or not applied with the reason.
-   The page command has no note command or result field, so `bin/fm-attention.sh result` rewrites the body through `add`, which also works on a resolved item; a structured result field is the change wanted on the page side.
+2. **Result.** When the home has acted, it writes one line saying so: closed, released, released to the backlog, parked, re-held until a date, re-checking, or not applied with the reason.
+   A page command that offers a `result` command takes the line there.
+   Today's page command has none, so `bin/fm-attention.sh result` writes it as the item body's final `Result: <line>` line through `add`, replacing any earlier one, which also works on a resolved item.
+
+When the page sends a response id with an answer or snooze, both writes name that response with `--response <id>` wherever the installed page command declares the flag, and use the forms above otherwise.
 
 An answer that closes the call retires its item.
 An answer or snooze that is refused keeps its `not applied` result on the page and is retried after half an hour, or at once when the captain changes it; the listener keeps that retry on its own per-key record because the answer is already acknowledged.

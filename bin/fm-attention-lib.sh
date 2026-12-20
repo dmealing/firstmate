@@ -30,6 +30,19 @@
 #       parent-channel counter), and its hold-set timestamp compacted to digits
 #       (0 without one), so every hold lifecycle gets a new key.
 #
+#   fm_attention_call_generation <state> <record-json>
+#       The generation to key the record's current call by: the record's own
+#       generation, except that when this home already published an item for
+#       the same task under the same non-zero hold-set stamp, that item's
+#       generation. `answer` and `park` write their resolution record before
+#       the task leaves the captain hold, so an interrupted one raises the
+#       counter while the stamp, and so the call, stay the same.
+#
+#   fm_attention_same_call <occurrence> <stamp> <generation>
+#       0 when an item keyed <occurrence>:<stamp> is for the call <generation>
+#       names: the same non-zero hold-set stamp, or for a hold with no stamp
+#       the same counter. Only a new hold lifecycle writes a new stamp.
+#
 #   fm_attention_key <home-id> <task-id> <generation>
 #       Prints `fm:<home-id>:<task-id>:<occurrence>:<stamp>`.
 #
@@ -128,6 +141,37 @@ fm_attention_generation() {  # <record-json>
   jq -r '
     (([.body_lines[]? | select(test("^Resolution recorded by fm-(captain|decision)-hold\\.$"))] | length) + 1 | tostring)
     + ":" + ((.hold_set // "") | gsub("[^0-9]"; "") | if . == "" then "0" else . end)' <<<"$1"
+}
+
+fm_attention_call_generation() {  # <state> <record-json>
+  local generation task stamp file name occ best=''
+  generation=$(fm_attention_generation "$2") || return 1
+  stamp=${generation#*:}
+  if [ "$stamp" != 0 ]; then
+    task=$(jq -r '.id // empty' <<<"$2")
+    for file in "$(fm_attention_items_dir "$1")/$task".*."$stamp".rec; do
+      [ -e "$file" ] || continue
+      name=${file##*/}
+      name=${name%".$stamp.rec"}
+      occ=${name##*.}
+      [ "${name%.*}" = "$task" ] || continue
+      case "$occ" in ''|*[!0-9]*) continue ;; esac
+      if [ -z "$best" ] || [ "$occ" -lt "$best" ]; then best=$occ; fi
+    done
+  fi
+  if [ -n "$best" ]; then
+    printf '%s:%s\n' "$best" "$stamp"
+  else
+    printf '%s\n' "$generation"
+  fi
+}
+
+fm_attention_same_call() {  # <occurrence> <stamp> <generation>
+  if [ "$2" != 0 ]; then
+    [ "$2" = "${3#*:}" ]
+  else
+    [ "${3#*:}" = 0 ] && [ "$1" = "${3%%:*}" ]
+  fi
 }
 
 fm_attention_key() {  # <home-id> <task-id> <generation>

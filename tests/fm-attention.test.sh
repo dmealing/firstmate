@@ -44,6 +44,11 @@ case "$cmd ${1:-}" in
     case "$caps" in *" snooze "*) printf '  --snoozed-until <v>  date\n' ;; esac
     exit 0 ;;
   "wait --help") case "$caps" in *" wait "*) exit 0 ;; *) exit 2 ;; esac ;;
+  "ack --help")
+    printf 'usage: ack <key>\n'
+    case "$caps" in *" response "*) printf '  --response <id>  the response being acknowledged\n' ;; esac
+    exit 0 ;;
+  "result --help") case "$caps" in *" response "*) printf '  --response <id>\n'; exit 0 ;; *) exit 2 ;; esac ;;
 esac
 save() { printf '%s\n' "$1" > "$store.tmp" && mv "$store.tmp" "$store"; }
 case "$cmd" in
@@ -86,14 +91,26 @@ case "$cmd" in
            | select($st == "all" or (.status as $x | $st | split(",") | index($x)))]
       | {count:length,total:length,items:.}' "$store" ;;
   answer)
-    save "$(jq -c --arg k "$1" --arg a "$2" --arg act "${FAKE_ATTENTION_ACTION:-}" '
+    resp=''
+    case "$caps" in *" response "*) resp="resp-$RANDOM" ;; esac
+    save "$(jq -c --arg k "$1" --arg a "$2" --arg resp "$resp" --arg act "${FAKE_ATTENTION_ACTION:-}" '
       map(if .key == $k then .status = "answered" | .answer = $a | .acknowledged = false
+            | (if $resp != "" then .responseId = $resp else . end)
             | .answeredAt = (now | todate) | (if $act != "" then .answerAction = $act else del(.answerAction) end)
           else . end)' "$store")" ;;
   snooze)
     save "$(jq -c --arg k "$1" --arg u "$3" 'map(if .key == $k then .snoozedUntil = $u else . end)' "$store")" ;;
   ack)
-    save "$(jq -c --arg k "$1" 'map(if .key == $k then .acknowledged = true else . end)' "$store")" ;;
+    k=$1; r=''
+    [ "${2:-}" != --response ] || r=${3:-}
+    save "$(jq -c --arg k "$k" --arg r "$r" 'map(if .key == $k then .acknowledged = true
+      | (if $r != "" then .ackedResponse = $r else . end) else . end)' "$store")" ;;
+  result)
+    case "$caps" in *" response "*) ;; *) echo "unknown command result" >&2; exit 2 ;; esac
+    k=$1; shift; r=''
+    if [ "${1:-}" = --response ]; then r=$2; shift 2; fi
+    save "$(jq -c --arg k "$k" --arg r "$r" --arg l "$1" 'map(if .key == $k then .result = $l
+      | (if $r != "" then .resultResponse = $r else . end) else . end)' "$store")" ;;
   resolve)
     save "$(jq -c --arg k "$1" 'map(if .key == $k then .status = "closed" | .closedBy = "session" else . end)' "$store")" ;;
   *) echo "unknown command $cmd" >&2; exit 2 ;;
@@ -136,11 +153,15 @@ attention() {  # <home> <args...>
 }
 
 # The item's body ends with exactly one result line, the given one.
-assert_result() {  # <home> <task> <line>
+assert_result_key() {  # <home> <key> <line>
   local body
-  body=$(jq -r '.body' <<<"$(page_item "$1" "fm:testhome:$2:1:$STAMP")")
+  body=$(jq -r '.body' <<<"$(page_item "$1" "$2")")
   [ "$(tail -n 1 <<<"$body")" = "Result: $3" ] || fail "the $2 item does not end with its result: $body"
   [ "$(grep -c '^Result: ' <<<"$body")" = 1 ] || fail "the $2 item carries more than one result line: $body"
+}
+
+assert_result() {  # <home> <task> <line>
+  assert_result_key "$1" "fm:testhome:$2:1:$STAMP" "$3"
 }
 
 page_item() {  # <home> <key>
@@ -621,6 +642,115 @@ auto-recheck-days=7')
   pass "an automatic re-check that was not filed is retried by the next sync"
 }
 
+# A tasks-axi that fails the first call whose arguments contain the text in
+# <home>/fail-once, then removes that file; every other call is the real one.
+fail_tasks_once() {  # <home> <argument text>
+  local home=$1
+  printf '%s\n' "$2" > "$home/fail-once"
+  cat > "$home/fakebin/tasks-axi" <<'SH'
+#!/usr/bin/env bash
+flag="$(dirname "$0")/../fail-once"
+if [ -f "$flag" ] && [[ " $* " == *" $(cat "$flag") "* ]]; then
+  rm -f -- "$flag"
+  echo "error: injected failure" >&2
+  exit 1
+fi
+exec "${REAL_TASKS_AXI:?}" "$@"
+SH
+  chmod +x "$home/fakebin/tasks-axi"
+}
+
+test_an_interrupted_park_is_finished_not_asked_again() {
+  local home key show
+  home=$(page_home park-interrupted)
+  key=fm:testhome:idea:1:$STAMP
+  captain "$home" hold idea --title "Idea" --reason "captain must decide on the idea" --repo sample >/dev/null \
+    || fail "hold failed"
+  FAKE_ATTENTION_ACTION=someday page_cli "$home" answer "$key" "never mind"
+  arm_listener "$home"
+  fail_tasks_once "$home" "--kind parked"
+  run_listener_once "$home" attention-testhome >/dev/null
+  [ ! -e "$home/fail-once" ] || fail "the injected park failure never fired"
+  show=$(tasks_in "$home" show idea --full)
+  assert_contains "$show" "hold_kind: captain" "the park was not interrupted: $show"
+  assert_contains "$show" "Resolution mode: parked" "the interrupted park left no resolution record: $show"
+  attention "$home" sync || fail "sync failed"
+  [ "$(item_status "$home" "$key")" = answered ] || fail "sync retired the interrupted call's item"
+  if jq -e '.[] | select(.key | startswith("fm:testhome:idea:2:"))' "$home/page.json" >/dev/null; then
+    fail "sync asked the interrupted call again under a new key: $(cat "$home/page.json")"
+  fi
+  rm -f "$home/once.done"
+  FM_ATTENTION_RETRY_SECONDS=0 run_listener_once "$home" attention-testhome >/dev/null
+  show=$(tasks_in "$home" show idea --full)
+  assert_contains "$show" "hold_kind: parked" "the retry did not finish the park: $show"
+  [ "$(grep -o 'Resolution recorded by fm-captain-hold[.]' <<<"$show" | wc -l | tr -d ' ')" = 1 ] \
+    || fail "the retry wrote a second resolution record: $show"
+  [ "$(item_status "$home" "$key")" = closed ] || fail "the finished park left its item open"
+  assert_result_key "$home" "$key" "parked; it stays in the backlog and is not asked again"
+  pass "an interrupted park is finished by its retry, never asked again"
+}
+
+test_an_interrupted_answer_close_is_finished() {
+  local home key show
+  home=$(page_home answer-interrupted)
+  key=fm:testhome:pick:1:$STAMP
+  captain "$home" hold pick --title "Pick" --reason "captain must pick" --repo sample --option north >/dev/null \
+    || fail "hold failed"
+  page_cli "$home" answer "$key" north
+  arm_listener "$home"
+  fail_tasks_once "$home" "done pick"
+  run_listener_once "$home" attention-testhome >/dev/null
+  [ ! -e "$home/fail-once" ] || fail "the injected close failure never fired"
+  show=$(tasks_in "$home" show pick --full)
+  assert_contains "$show" "state: done" "the listener did not finish the interrupted close: $show"
+  [ "$(item_status "$home" "$key")" = closed ] || fail "the finished answer left its item open"
+  assert_result_key "$home" "$key" "closed; your answer is recorded"
+  pass "an answer whose close was interrupted is finished by the listener's replay"
+}
+
+test_a_failed_later_keeps_the_captains_date() {
+  local home key
+  home=$(page_home later-failed)
+  key=fm:testhome:dated:1:$STAMP
+  FAKE_ATTENTION_CAPS=snooze captain "$home" hold dated --title "Dated" --reason "captain must decide" --repo sample \
+    --until 2099-01-01 >/dev/null || fail "hold failed"
+  page_cli "$home" snooze "$key" --until 2099-02-03
+  arm_listener "$home"
+  fail_tasks_once "$home" "2099-02-03"
+  FAKE_ATTENTION_CAPS=snooze run_listener_once "$home" attention-testhome >/dev/null
+  [ ! -e "$home/fail-once" ] || fail "the injected re-hold failure never fired"
+  assert_contains "$(jq -r '.body' <<<"$(page_item "$home" "$key")")" "Result: not applied:" \
+    "the failed Later does not say so"
+  FAKE_ATTENTION_CAPS=snooze attention "$home" sync || fail "sync failed"
+  [ "$(jq -r '.snoozedUntil' <<<"$(page_item "$home" "$key")")" = 2099-02-03 ] \
+    || fail "sync overwrote the captain's pending date: $(page_item "$home" "$key")"
+  rm -f "$home/once.done"
+  FAKE_ATTENTION_CAPS=snooze FM_ATTENTION_RETRY_SECONDS=0 run_listener_once "$home" attention-testhome >/dev/null
+  assert_contains "$(tasks_in "$home" show dated --full)" "hold_until: 2099-02-03" "the retried Later was not applied"
+  pass "a Later that failed keeps the captain's date on the page until its retry applies it"
+}
+
+test_response_ids_reach_ack_and_result_when_offered() {
+  local home key item body
+  home=$(page_home response-ids)
+  key=fm:testhome:pick:1:$STAMP
+  captain "$home" hold pick --title "Pick" --reason "captain must pick" --repo sample --option north >/dev/null \
+    || fail "hold failed"
+  FAKE_ATTENTION_CAPS=response page_cli "$home" answer "$key" north
+  arm_listener "$home"
+  FAKE_ATTENTION_CAPS=response run_listener_once "$home" attention-testhome >/dev/null
+  item=$(page_item "$home" "$key")
+  [ -n "$(jq -r '.responseId // empty' <<<"$item")" ] || fail "the fake page sent no response id: $item"
+  [ "$(jq -r '.ackedResponse' <<<"$item")" = "$(jq -r '.responseId' <<<"$item")" ] \
+    || fail "received was not acknowledged with the response id: $item"
+  [ "$(jq -r '.resultResponse' <<<"$item")" = "$(jq -r '.responseId' <<<"$item")" ] \
+    || fail "the result did not carry the response id: $item"
+  [ "$(jq -r '.result' <<<"$item")" = "closed; your answer is recorded" ] || fail "the result went astray: $item"
+  body=$(jq -r '.body' <<<"$item")
+  case "$body" in *"Result: "*) fail "a page with a result command still got a body result line: $body" ;; esac
+  pass "response ids reach ack and result when the page command offers them"
+}
+
 test_removing_the_flag_retires_the_listener() {
   local home out
   home=$(page_home turned-off)
@@ -655,3 +785,7 @@ test_an_old_answer_never_reaches_a_newer_question
 test_reconcile_note_replaces_the_recheck_result
 test_auto_recheck_retries_a_request_that_was_not_filed
 test_removing_the_flag_retires_the_listener
+test_an_interrupted_park_is_finished_not_asked_again
+test_an_interrupted_answer_close_is_finished
+test_a_failed_later_keeps_the_captains_date
+test_response_ids_reach_ack_and_result_when_offered
