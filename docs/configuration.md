@@ -2408,7 +2408,7 @@ With the switch on, each Claude secondmate launch and relaunch:
 - lowers `skillListingBudgetFraction` to 0.004, against Claude Code's 0.01 default, so fewer skill descriptions are re-read on every call while every skill name stays listed and invocable, and `AGENTS.md` names the skills a supervisor loads;
 - turns off the plugins [`config/claude-worker-plugins-off`](#claude-worker-start-prompt-trim-configclaude-worker-plugins-off) names, exactly as for workers.
 
-The file holds no values: any line other than a blank line or a `#` comment, or an unreadable file, refuses every secondmate spawn from that home before any endpoint or record exists, and the diagnostic names the offending line.
+The file holds no values: any line other than a blank line or a `#` comment, or an unreadable file, refuses every spawn from that home before any endpoint, worktree, or task record exists, and the diagnostic names the offending line.
 The profile keeps every tool supervision uses, such as Bash, Read, Edit, Write, Skill, Agent, SendMessage, Monitor, TaskStop, and AskUserQuestion, plus the mate's `AGENTS.md`, the captain's own `CLAUDE.md`, hooks, and user settings.
 It never edits the captain's Claude files; every change rides the launch command and the mate's firstmate-owned settings file.
 Auto-memory stays on, and ship and scout launches are unaffected.
