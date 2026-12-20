@@ -98,6 +98,8 @@ MAX_LINE=1000
 . "$SCRIPT_DIR/fm-pr-lib.sh"
 # shellcheck source=bin/fm-line-cap-lib.sh
 . "$SCRIPT_DIR/fm-line-cap-lib.sh"
+# shellcheck source=bin/fm-watched-tools-lib.sh
+. "$SCRIPT_DIR/fm-watched-tools-lib.sh"
 # shellcheck source=bin/fm-check-lib.sh
 . "$SCRIPT_DIR/fm-check-lib.sh"
 
@@ -294,93 +296,19 @@ commit_phrase() {
 
 CONFIG_PROBLEM=
 
-# jq can check that an announce_pattern is a non-empty single-line string, but
-# only grep can say whether it compiles as an extended regular expression. A
-# pattern grep refuses would silently disable that tool's update source, which is
-# the exact failure this script exists to prevent.
-announce_pattern_usable() {
-  local pattern=$1 status
-  printf '%s' '' | grep -qE -- "$pattern" 2>/dev/null
-  status=$?
-  [ "$status" -le 1 ]
-}
-
 # Deliberately separate from config_validate, and asked only by arm. Arming is a
 # deliberate operator action that should fail loudly, but a sweep must not treat
 # one tool's unusable pattern as a reason to stop watching every other tool: that
 # would let a one character typo turn the PATH skew detector off. So `check`
 # reports this per tool instead, in command_findings.
 config_announce_patterns_usable() {
-  local name announce
-  while IFS=$FIELD_SEP read -r name _ _ announce _; do
-    [ -n "$announce" ] || continue
-    if ! announce_pattern_usable "$announce"; then
-      CONFIG_PROBLEM="tool $name announce_pattern is not a usable extended regular expression"
-      return 1
-    fi
-  done < <(config_records)
-  return 0
+  CONFIG_PROBLEM=$(fm_watched_tools_announce_problem "$CONFIG")
+  [ -z "$CONFIG_PROBLEM" ]
 }
 
 config_validate() {
-  local problem status
-  if ! command -v jq >/dev/null 2>&1; then
-    CONFIG_PROBLEM='jq is required to read the watched tool registry'
-    return 1
-  fi
-  problem=$(jq -r '
-    def tool_problem($t):
-      if ($t | type) != "object" then "every entry in tools must be an object"
-      elif ($t.name | type) != "string" or ($t.name | length) == 0 then "every tool needs a non-empty name"
-      elif ($t.name | test("^[A-Za-z0-9._+-]+$") | not) then "tool name \($t.name) may use only letters, digits, dot, underscore, plus, and dash"
-      elif ($t | has("command") | not) and ($t | has("git") | not) then "tool \($t.name) needs command, git, or both"
-      elif ($t | has("command")) and (($t.command | type) != "string" or ($t.command | test("^[A-Za-z0-9._+-]+$") | not)) then "tool \($t.name) command must be a bare executable name"
-      elif ($t | has("version_args")) and (($t.version_args | type) != "array" or ($t.version_args | length) == 0) then "tool \($t.name) version_args must be a non-empty array"
-      elif ($t | has("version_args")) and ([$t.version_args[] | select((type != "string") or (test("^[A-Za-z0-9._=+/:-]+$") | not))] | length) > 0 then "tool \($t.name) version_args must be simple flag strings without spaces"
-      elif ($t | has("announce_pattern")) and (($t.announce_pattern | type) != "string" or ($t.announce_pattern | length) == 0 or ($t.announce_pattern | test("[[:cntrl:]]"))) then "tool \($t.name) announce_pattern must be a non-empty single-line string"
-      elif ($t | has("announce_pattern")) and (($t | has("command")) | not) then "tool \($t.name) announce_pattern needs command"
-      elif ($t | has("announce_args")) and (($t.announce_args | type) != "array" or ($t.announce_args | length) == 0) then "tool \($t.name) announce_args must be a non-empty array"
-      elif ($t | has("announce_args")) and ([$t.announce_args[] | select((type != "string") or (test("^[A-Za-z0-9._=+/:-]+$") | not))] | length) > 0 then "tool \($t.name) announce_args must be simple flag strings without spaces"
-      elif ($t | has("announce_args")) and (($t | has("announce_pattern")) | not) then "tool \($t.name) announce_args needs announce_pattern"
-      elif ($t | has("version_url")) and (($t.version_url | type) != "string" or ($t.version_url | test("^https://[^[:space:][:cntrl:]]+$") | not)) then "tool \($t.name) version_url must be one https URL"
-      elif ($t | has("version_url")) and (($t | has("command")) | not) then "tool \($t.name) version_url needs command"
-      elif ($t | has("git")) and (($t.git | type) != "object") then "tool \($t.name) git must be an object"
-      elif ($t | has("git")) and (($t.git.repo | type) != "string" or ($t.git.repo | startswith("/") | not) or ($t.git.repo | test("[[:cntrl:]]"))) then "tool \($t.name) git.repo must be an absolute path on one line"
-      elif ($t | has("git")) and ($t.git | has("remote")) and (($t.git.remote | type) != "string" or ($t.git.remote | test("^[A-Za-z0-9._-]+$") | not)) then "tool \($t.name) git.remote must be a simple remote name"
-      elif ($t | has("git")) and ($t.git | has("branch")) and (($t.git.branch | type) != "string" or ($t.git.branch | test("^[A-Za-z0-9._/-]+$") | not)) then "tool \($t.name) git.branch must be a simple branch name"
-      elif ($t | has("published")) and (($t.published | type) != "object") then "tool \($t.name) published must be an object"
-      elif ($t | has("published")) and (($t | has("command")) | not) then "tool \($t.name) published needs command to report the installed version"
-      elif ($t | has("published")) and ($t | has("version_url")) then "tool \($t.name) may set published or version_url, not both"
-      elif ($t | has("published")) and ($t.published.source != "npm" and $t.published.source != "github") then "tool \($t.name) published.source must be npm or github"
-      elif ($t | has("published")) and $t.published.source == "npm" and
-        (($t.published.package | type) != "string" or ($t.published.package | test("^(@[a-z0-9][a-z0-9._-]*/)?[a-z0-9][a-z0-9._-]*$") | not)) then "tool \($t.name) published.package must be an npm package name"
-      elif ($t | has("published")) and $t.published.source == "github" and
-        (($t.published.repo | type) != "string" or ($t.published.repo | test("^[A-Za-z0-9][A-Za-z0-9-]*/[A-Za-z0-9_.-]+$") | not)) then "tool \($t.name) published.repo must be a GitHub owner/repo"
-      elif ($t | has("published")) and
-        (($t.published | keys) - (if $t.published.source == "npm" then ["source", "package"] else ["source", "repo"] end) | length) > 0 then "tool \($t.name) published has unsupported fields"
-      else empty
-      end;
-    def problems:
-      if type != "object" then ["the top level must be an object"]
-      elif (.tools | type) != "array" then ["tools must be an array"]
-      elif (.tools | length) == 0 then ["tools must list at least one tool"]
-      else
-        [.tools[] | tool_problem(.)]
-        + (if ([.tools[].name] | unique | length) != (.tools | length) then ["tool names must be unique"] else [] end)
-      end;
-    problems | .[0] // "ok"
-  ' "$CONFIG" 2>/dev/null)
-  status=$?
-  if [ "$status" -ne 0 ] || [ -z "$problem" ]; then
-    CONFIG_PROBLEM='the watched tool registry is not valid JSON'
-    return 1
-  fi
-  if [ "$problem" != ok ]; then
-    CONFIG_PROBLEM=$problem
-    return 1
-  fi
-  CONFIG_PROBLEM=
-  return 0
+  CONFIG_PROBLEM=$(fm_watched_tools_problem "$CONFIG")
+  [ -z "$CONFIG_PROBLEM" ]
 }
 
 # One record per tool, in config order. Fields are joined with the unit

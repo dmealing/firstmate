@@ -107,7 +107,8 @@ test_list_shows_values_defaults_and_groups() {
   out=$(st "$h" list --toon)
   assert_contains "$out" "schema: fm-settings.list.v1" "TOON scalar"
   assert_contains "$out" "settings[" "TOON table header"
-  assert_contains "$out" "  calm,config/calm,presentation,enum,on|off,on,off,next-start," "TOON row"
+  assert_contains "$out" "  calm,config/calm,presentation,enum,on|off,on,off,next-start,true,false,true,false,false,false," "TOON row"
+  assert_contains "$out" ",applies,present,captain,settable,inherited,confidential,redacted,description}:" "TOON state columns"
   out=$(st "$h" get calm --toon)
   assert_contains "$out" "  values[2]: on,off" "TOON get"
   assert_equals "$before" "$(home_digest "$h")" "list and get write nothing"
@@ -254,6 +255,12 @@ launch-env-allowlist|NOT-A-NAME
 t3code-instances|claude=
 secondmate-harness|mate work:
 project-capacity|app zero
+watched-tools.json|{"tools":[{"name":"x"}]}
+watched-tools.json|{"tools":[{"name":"x","command":"x","announce_pattern":"("}]}
+dispatch-credential-sources.json|{"typesafe":{"source":"env"}}
+notes-audit.json|{"model":"local/qwen","anchor":"2026-01-05"}
+notes-audit.json|{"harness":"claude","model":"local/qwen"}
+read-repetition.json|{"repeatLimit":1}
 EOF
   while IFS='|' read -r name value; do
     out=$(printf '%b' "$value" | st "$h" set "$name" - --captain --dry-run) || fail "$name $value refused: $out"
@@ -276,6 +283,10 @@ secondmate-harness|claude\nmate work: codex
 secondmate-harness|default
 secondmate-harness|agy\nignored second line
 project-capacity|app 2
+watched-tools.json|{"tools":[{"name":"x","command":"x"}]}
+dispatch-credential-sources.json|{"typesafe":{"source":"macos-keychain","service":"typesafe-api-key"}}
+notes-audit.json|{"model":"local/qwen","anchor":"2026-01-04"}
+read-repetition.json|{"enabled":true,"repeatLimit":3}
 EOF
   st "$h" set launch-env-allowlist HOME --captain >/dev/null
   st "$h" set launch-env-tmux-session fleet >/dev/null

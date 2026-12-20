@@ -422,6 +422,28 @@ run_reader() {
     omp-profile)
       # shellcheck source=bin/fm-omp-profile-lib.sh
       . "$SCRIPT_DIR/fm-omp-profile-lib.sh" && fm_omp_profile_read "$tmp/$base" >/dev/null ;;
+    dispatch-credential-sources.json)
+      # shellcheck source=bin/fm-credential-source-lib.sh
+      . "$SCRIPT_DIR/fm-credential-source-lib.sh" && fm_credsrc_check "$tmp/$base" typesafe openrouter ;;
+    watched-tools.json)
+      # shellcheck source=bin/fm-watched-tools-lib.sh
+      . "$SCRIPT_DIR/fm-watched-tools-lib.sh" || return 1
+      problem=$(fm_watched_tools_problem "$tmp/$base")
+      [ -n "$problem" ] || problem=$(fm_watched_tools_announce_problem "$tmp/$base")
+      [ -z "$problem" ] || { echo "$problem" >&2; false; } ;;
+    notes-audit.json)
+      FM_HOME="$FM_HOME" FM_CONFIG_OVERRIDE="$tmp" "$SCRIPT_DIR/fm-notes-audit.sh" profile >/dev/null ;;
+    read-repetition.json)
+      NODE_NO_WARNINGS=1 node --input-type=module -e '
+        import { readFileSync } from "node:fs";
+        import { pathToFileURL } from "node:url";
+        const [policy, file] = process.argv.slice(1);
+        try {
+          (await import(pathToFileURL(policy).href)).readLimits(JSON.parse(readFileSync(file, "utf8")));
+        } catch (error) {
+          console.error(error.message);
+          process.exit(1);
+        }' "$SCRIPT_DIR/../.pi/extensions/lib/fm-primary-read-repetition-policy.ts" "$tmp/$base" ;;
     crew-exclude-tools)
       # shellcheck source=bin/fm-exclude-tools-lib.sh
       . "$SCRIPT_DIR/fm-exclude-tools-lib.sh" && fm_exclude_tools_names "$tmp" >/dev/null ;;
@@ -444,7 +466,8 @@ check_reader() {
   rel=$(jq -r .file <<<"$e")
   base=${rel##*/}
   case "$base" in
-    claude-account|pi-account|claude-accounts|codex-accounts|omp-profile|crew-exclude-tools|supervision-host|secondmate-harness|project-capacity|crew-dispatch.json) ;;
+    claude-account|pi-account|claude-accounts|codex-accounts|omp-profile|crew-exclude-tools|supervision-host|secondmate-harness|project-capacity) ;;
+    crew-dispatch.json|dispatch-credential-sources.json|watched-tools.json|notes-audit.json|read-repetition.json) ;;
     *) return 0 ;;
   esac
   tmp=$(mktemp -d "${TMPDIR:-/tmp}/fm-settings.XXXXXX") || { echo "cannot create a temporary directory"; return; }
@@ -592,7 +615,8 @@ cmd_list() {
     json=$(jq -c '.settings |= map({name, file, group, type,
         allowed: (if .values then (.values | join("|")) elif .type == "flag" then "on|off"
                   elif .type == "int" then "\(.min // 0)-\(.max // "")" else .type end),
-        value, default, applies, description})
+        value, default, applies, present, captain, settable, inherited,
+        confidential: (.confidential // false), redacted: (.redacted // false), description})
       | . + {help: ["Run `fm-settings.sh get <name>` for one setting",
                     "Run `fm-settings.sh set <name> <value> --dry-run` to check a change"]}' <<<"$json")
   fi
