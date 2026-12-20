@@ -51,7 +51,7 @@ The captain's approval must be a current explicit instruction naming the contrib
 The gate is code, not memory: `bin/fm-role-lib.sh`'s `fm_role_gate_self_publish` applies the [lineage and publication-target policy](../../../docs/configuration.md#firstmate-role-configfirstmate-role) to publishing contracts.
 
 - `bin/fm-brief.sh --project <dir>` refuses to scaffold a publishing ship brief the home cannot authorize.
-- `bin/fm-spawn.sh` refuses to launch a ship task on this repository without a maintainer scope or matching task consent, and refuses a brief whose `upstream-consent=` disagrees with the flag.
+- `bin/fm-spawn.sh` refuses to launch a ship task on this repository that the gate does not authorize (the authorization rule is owned by [Firstmate role](../../../docs/configuration.md#firstmate-role-configfirstmate-role)), and refuses a brief whose `upstream-consent=` disagrees with the flag.
 - `bin/fm-promote.sh` applies the same gate to scout promotion so the in-place path grants no more than a fresh spawn.
 - `local-only` publishes nothing, so it never needs authority and never takes consent.
 
