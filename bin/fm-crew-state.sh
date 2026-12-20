@@ -334,7 +334,7 @@ if [ -f "$IDLE_EXIT_RECORD" ]; then
     emit paused idle-exit "stopping while idle since $IDLE_EXIT_WHEN; the agent's stop is not yet confirmed"
   fi
   if [ "$(fm_meta_get "$IDLE_EXIT_RECORD" kind)" = secondmate ]; then
-    emit paused idle-exit "stopped while idle since $IDLE_EXIT_WHEN; relaunches on its next routed message"
+    emit paused idle-exit "stopped while idle since $IDLE_EXIT_WHEN; relaunches on its next routed message or parked-lane event"
   fi
   emit paused idle-exit "stopped during its declared wait since $IDLE_EXIT_WHEN; relaunches when the wait clears or a steer arrives: $(status_line_note "$(fm_meta_get "$IDLE_EXIT_RECORD" wait)")"
 fi

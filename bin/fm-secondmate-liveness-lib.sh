@@ -141,7 +141,7 @@ fm_secondmate_liveness_recent_attempts() {  # <id> <window-secs>
 # secondmate-provisioning recovery, not liveness. `idle-exited` means a local
 # endpoint reads dead or missing while bin/fm-idle-exit.sh's record says the
 # mate was stopped on purpose; nothing relaunches it here, because that script
-# relaunches it on its next routed message. A death with no record stays
+# relaunches it on its next wake trigger. A death with no record stays
 # relaunchable exactly as before.
 #
 # The caller must hold fm_secondmate_liveness_lock for <id> whenever a

@@ -9,6 +9,7 @@
 #   fm-park.sh resume <task-id> --trigger <text>
 #   fm-park.sh land <task-id> [--if-eligible] [--detach]
 #   fm-park.sh tick
+#   fm-park.sh triggers <task-id>
 #   fm-park.sh list
 #   fm-park.sh run <task-id> park|resume|land [<args>...]   (internal)
 #
@@ -151,6 +152,11 @@
 # (state/.review-park-tick-next) and the next tick starts there.
 # Parked lanes use only the first half of the tick, reserving the rest for
 # unparked lanes.
+#
+# triggers is read-only: it applies tick's own rule to one lane and prints
+# "trigger: <reasons>" when tick would relaunch it, tick's close line when a
+# close is not yet reported, and nothing otherwise. bin/fm-idle-exit.sh reads
+# it for the lanes of a sleeping secondmate.
 #
 # list prints each parked lane: id, PR, parked head, and when it parked.
 #
@@ -835,8 +841,25 @@ closed_once() {  # <id> <pr>
   printf 'closed %s: PR %s was closed without merging; the lane needs a decision\n' "$1" "$2"
 }
 
+# Prints what tick does about a confirmed parked lane: "trigger: <reasons>",
+# the first close line, or nothing.
+parked_verdict() {  # <id>
+  local id=$1 pr head parked snap result
+  pr=$(record_get "$id" pr)
+  head=$(record_get "$id" head)
+  parked=$(record_get "$id" parked_at)
+  case "$parked" in ''|*[!0-9]*) return 0 ;; esac
+  snap=$(snapshot "$pr") || return 0
+  result=$(printf '%s' "$snap" | jq -c --arg head "$head" --argjson parked "$parked" "$TRIGGER_PROGRAM") || return 0
+  case "$(printf '%s' "$result" | jq -r .state)" in
+    merged) ;;
+    closed) closed_once "$id" "$pr" ;;
+    *) printf '%s' "$result" | jq -r '.triggers | join("; ") | select(. != "") | "trigger: " + .' ;;
+  esac
+}
+
 watch_parked() {  # <id>
-  local id=$1 pr head parked snap result state triggers
+  local id=$1 verdict
   ! lane_busy "$id" || return 0
   if [ -n "$(record_get "$id" pending)" ]; then
     ( LOCKS_HELD=; trap release_locks EXIT; settle_pending "$id" ) || true
@@ -844,32 +867,29 @@ watch_parked() {  # <id>
     [ -e "$(record_path "$id")" ] && [ -z "$(record_get "$id" pending)" ] || return 0
   fi
   [ -z "$(record_get "$id" resume_error)" ] || return 0
-  pr=$(record_get "$id" pr)
-  head=$(record_get "$id" head)
-  parked=$(record_get "$id" parked_at)
-  case "$parked" in ''|*[!0-9]*) return 0 ;; esac
-  snap=$(snapshot "$pr") || return 0
-  result=$(printf '%s' "$snap" | jq -c --arg head "$head" --argjson parked "$parked" "$TRIGGER_PROGRAM") || return 0
-  state=$(printf '%s' "$result" | jq -r .state)
-  case "$state" in
-    merged) return 0 ;;
-    closed) closed_once "$id" "$pr"; return 0 ;;
+  verdict=$(parked_verdict "$id")
+  case "$verdict" in
+    "trigger: "*) action_start "$id" resume --trigger "${verdict#trigger: }" ;;
+    ?*) printf '%s\n' "$verdict" ;;
   esac
-  triggers=$(printf '%s' "$result" | jq -r '.triggers | join("; ")')
-  [ -n "$triggers" ] || return 0
-  action_start "$id" resume --trigger "$triggers"
+}
+
+# Prints the forge snapshot of an unparked lane tick watches for a close.
+unparked_snapshot() {  # <id>
+  local id=$1 meta pr
+  meta="$STATE/$id.meta"
+  [ "$(fm_meta_get "$meta" kind)" != secondmate ] || return 1
+  pr=$(fm_meta_get "$meta" pr)
+  [ -n "$pr" ] && [ -f "$STATE/$id.check.sh" ] || return 1
+  [ ! -e "$(record_path "$id")" ] || return 1
+  snapshot "$pr"
 }
 
 watch_unparked() {  # <id>
-  local id=$1 meta pr snap state result
-  meta="$STATE/$id.meta"
-  [ "$(fm_meta_get "$meta" kind)" != secondmate ] || return 0
-  pr=$(fm_meta_get "$meta" pr)
-  [ -n "$pr" ] && [ -f "$STATE/$id.check.sh" ] || return 0
-  [ ! -e "$(record_path "$id")" ] || return 0
-  snap=$(snapshot "$pr") || return 0
+  local id=$1 snap state result
+  snap=$(unparked_snapshot "$id") || return 0
   state=$(printf '%s' "$snap" | jq -r .state)
-  [ "$state" != closed ] || { closed_once "$id" "$pr"; return 0; }
+  [ "$state" != closed ] || { closed_once "$id" "$(fm_meta_get "$STATE/$id.meta" pr)"; return 0; }
   [ "$state" = open ] && [ -e "$CONFIG/park-on-review" ] || return 0
   ! lane_busy "$id" || return 0
   local idle_secs
@@ -903,35 +923,6 @@ settle_pending() {  # <id>
       [[ "$parked_at" =~ ^[0-9]+$ ]] || return 0
       [ "$(( $(date +%s) - parked_at ))" -ge "$ACTION_SECS" ] && rm -f -- "$(record_path "$id")" ;;
   esac
-}
-
-# visit_lanes <cursor> <visit> <id>... runs <visit> on each lane in plain byte
-# order of the bare id (LC_ALL=C), starting at the lane saved in <cursor> and
-# wrapping around. When the tick runs out of time it saves the next lane there,
-# so a slow early lane cannot starve later ones.
-visit_lanes() {  # <cursor> <visit> <id>...
-  local cursor=$1 visit=$2 start id ordered
-  shift 2
-  if [ "$#" -eq 0 ]; then
-    rm -f -- "$cursor"
-    return 0
-  fi
-  start=$(cat "$cursor" 2>/dev/null || true)
-  ordered=$(printf '%s\n' "$@" | LC_ALL=C sort | START=$start LC_ALL=C awk '
-    BEGIN { start = ENVIRON["START"] }
-    ("x" $0) < ("x" start) { rest[++n] = $0; next }
-    { print }
-    END { for (i = 1; i <= n; i++) print rest[i] }
-  ')
-  # Task ids hold no whitespace or globs, and a for loop leaves stdin to the visit.
-  for id in $ordered; do
-    if [ "$(date +%s)" -ge "$DEADLINE" ]; then
-      printf '%s\n' "$id" > "$cursor"
-      return 1
-    fi
-    "$visit" "$id"
-  done
-  rm -f -- "$cursor"
 }
 
 cmd_tick() {
@@ -984,6 +975,19 @@ cmd_tick() {
   printf '%s\n' "$lines"
 }
 
+cmd_triggers() {  # <id>
+  local id=${1-} snap
+  task_id_ok "$id" || die "usage: fm-park.sh triggers <task-id>" 2
+  if [ -e "$(record_path "$id")" ]; then
+    [ -z "$(record_get "$id" pending)$(record_get "$id" resume_error)" ] || return 0
+    parked_verdict "$id"
+    return 0
+  fi
+  [ -e "$CONFIG/park-on-review" ] || [ -e "$CONFIG/auto-land" ] || return 0
+  snap=$(unparked_snapshot "$id") || return 0
+  [ "$(printf '%s' "$snap" | jq -r .state)" != closed ] || closed_once "$id" "$(fm_meta_get "$STATE/$id.meta" pr)"
+}
+
 cmd_list() {
   local rec id
   for rec in "$STATE"/*.review-park; do
@@ -1004,6 +1008,7 @@ case "${1:-}" in
   resume) shift; cmd_resume "$@" ;;
   land) shift; cmd_land "$@" ;;
   tick) cmd_tick ;;
+  triggers) shift; cmd_triggers "$@" ;;
   list) cmd_list ;;
   run) shift; cmd_run "$@" ;;
   *) usage >&2; exit 2 ;;

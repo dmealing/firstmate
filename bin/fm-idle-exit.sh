@@ -1,8 +1,8 @@
 #!/usr/bin/env bash
 # fm-idle-exit.sh - stop an idle agent session to free its memory, and relaunch
 # it when it is needed again. Two kinds of session qualify: a ship or scout
-# worker sitting in a long declared wait, and a local secondmate with no work
-# under way.
+# worker sitting in a long declared wait, and a local secondmate with no active
+# work under way.
 #
 # Usage:
 #   fm-idle-exit.sh tick
@@ -28,10 +28,16 @@
 #   worker_wait_secs=<n>       a wait with no known end must last this long (4500)
 #   worker_until_secs=<n>      a dated pause exits only while its until time is
 #                              more than this far away (4500)
-#   secondmate_idle_secs=<n>   a secondmate must have had no work this long (4500)
+#   secondmate_idle_secs=<n>   a secondmate must have had no active work this long (4500)
+#   secondmate_exempt=<id>     one local secondmate task id to keep always on
+#                              and never stop (one id per line; repeat the line
+#                              for more; none by default); adding a sleeping
+#                              mate wakes it on the next tick
 # A malformed value turns its behavior off and is reported once per change of
-# the file. Turning a behavior off stops new exits only: a session already
-# stopped still relaunches on its triggers, so nothing is stranded.
+# the file (a malformed secondmate_exempt turns secondmates off so an exempt
+# mate is never stopped by mistake). Turning workers or secondmates off stops
+# new exits only: a session already stopped still relaunches on its triggers,
+# so nothing is stranded.
 #
 # Worker waits (ship and scout). The classifier in bin/fm-classify-lib.sh is
 # the only reader of what the worker declared:
@@ -68,19 +74,35 @@
 # keeps running, and no record is written. bin/fm-control.sh's refusal to
 # press Enter there stays.
 #
-# Secondmates (local only; a remote route is never stopped here). A mate has no
-# work under way when its home's state holds no child *.meta, its own wake
-# queue is empty, its steering inbox in this home holds no unhandled message,
+# Secondmates (local only; a remote route is never stopped here). A mate named
+# in secondmate_exempt is always on and never stops. Otherwise, a mate has no
+# active work under way when every child *.meta in its home's state (if any) is
+# provably parked - a confirmed state/<cid>.review-park, a confirmed
+# state/<cid>.idle-exit whose wait still holds, or a worker whose status record
+# declares captain-held, a non-job paused wait before its until time, or done
+# with no open decisions (an undated pause has nothing to wake on, and so has
+# any custom state/*.check.sh in the home other than a validated PR poll or
+# Firstmate's standing home observers: contributions.check.sh,
+# pr-health.check.sh, pr-follow.check.sh, startup-growth.check.sh,
+# mail.check.sh, and x-watch.check.sh), with no pending child inbox, no pending
+# merge-land request, no busy or working/blocked/failed state, and nothing
+# running under a live child agent - its own wake queue is empty, its
+# supervision host is not running a turn, its steering inbox in this home holds no unhandled message,
 # no unresolved pending reply in this home names it, and its agent reads alive
-# and exactly idle with nothing running under it (the same process-tree check
-# as a worker's, which covers the mate's own background shells). The first such observation is stamped in
-# state/.idle-exit-since-<id>, removed by any observation with work; the mate
-# stops once the latest of that stamp, its status file's last change, its
-# newest handled inbox message, and its last relaunch is secondmate_idle_secs
-# old. While its record exists, bin/fm-secondmate-liveness-lib.sh's probe
-# leaves the stopped endpoint down (status idle-exited) instead of relaunching
-# it, so the session-start sweep and the watcher tick both honor a deliberate
-# stop. A mate that dies without a record is relaunched exactly as before.
+# and exactly idle with nothing running under it other than its own
+# identity-verified supervision watcher and helpers (verified from its home's
+# .watch.lock, .supervision-host, .supervision-host-left,
+# .supervision-handoff-owner, .claude-autoarm-epoch, and .codex-park.json via
+# fm_pid_identity, never by process-name guesses). Stopping a mate leaves every
+# parked child lane, branch, worktree, and record in its home untouched. The
+# first such observation is stamped in state/.idle-exit-since-<id>, removed by
+# any observation with work or an exemption; the mate stops once the latest of
+# that stamp, its status file's last change, its newest handled inbox message,
+# and its last relaunch is secondmate_idle_secs old. While its record exists,
+# bin/fm-secondmate-liveness-lib.sh's probe leaves the stopped endpoint down
+# (status idle-exited) instead of relaunching it, so the session-start sweep
+# and the watcher tick both honor a deliberate stop. A mate that dies without
+# a record is relaunched exactly as before.
 #
 # exit <id> takes the lane lock (state/.idle-exit-<id>.lock), re-checks every
 # condition, then under the task's meta lock (the lock bin/fm-send.sh records a
@@ -99,9 +121,11 @@
 # bin/fm-project-capacity-lib.sh) keeps the record unchanged and exits 75, so a
 # later tick retries it once a place frees; any other failure keeps the record
 # with relaunch_error=, which bin/fm-crew-state.sh reports as blocked and the
-# tick leaves for a manual wake. A secondmate is relaunched under its liveness lock; on failure its
-# record is removed so the secondmate liveness guarantee takes over on its
-# next tick, and the failure is reported.
+# tick leaves for a manual wake. For a secondmate, the record stays in place
+# while bin/fm-control.sh <id> relaunch runs (keeping the liveness probe in
+# idle-exited without holding the liveness lock that fm-control.sh itself
+# acquires); afterwards the record is removed so on failure the secondmate
+# liveness guarantee takes over on its next tick, and the failure is reported.
 #
 # Triggers. bin/fm-send.sh calls wake synchronously after durably recording a
 # steer for a task that has a record, before it rings the doorbell, so the
@@ -110,8 +134,19 @@
 # tick relaunches a recorded worker when its inbox holds an unhandled message,
 # its dated pause reaches its until time, or its current declared wait is no
 # longer the recorded line (resolved, answered, released, or any later event);
-# and a recorded secondmate when its inbox holds an unhandled message, its own
-# wake queue has a row, or its home has a child record.
+# and a recorded secondmate when its inbox holds an unhandled message, it is
+# exempted by secondmate_exempt, its own wake queue has a row, its home gains a
+# custom check script (other than a validated PR poll or Firstmate's standing
+# home observers), a child status file changed
+# since it stopped, any child lane in its home is active or has a cleared wait
+# (pause elapsed, inbox arrived, busy/working, or a new active child), or a
+# parked child's validated PR poll reports merged/degraded or
+# bin/fm-park.sh triggers prints a relaunch trigger or unreported close for it.
+# Those per-lane reads, and each awake mate's checks (its own first, then its
+# child lanes), share one budget of FM_IDLE_EXIT_TICK_SECS per tick. A tick that
+# runs out saves where to resume (state/.idle-exit-tick-next): the lane or mate
+# it did not reach, or an awake mate it cut short after others had used part of
+# the budget. A mate whose checks cannot finish within one budget stays awake.
 #
 # tick is what bin/fm-watch.sh runs on each check sweep. With both behaviors on
 # by default it evaluates every local task record in this home; it holds
@@ -134,9 +169,11 @@
 # stamps above.
 #
 # Overrides for tests: FM_IDLE_EXIT_CONTROL_BIN, FM_IDLE_EXIT_CREW_STATE_BIN,
+# FM_IDLE_EXIT_PR_POLL_BIN, FM_IDLE_EXIT_PARK_BIN,
 # FM_IDLE_EXIT_ACTION_SECS (default 900, the bound on each lifecycle call and on
 # lock waits), FM_IDLE_EXIT_HELPER_GRACE_SECS (default 180, the grace window
-# above), and FM_IDLE_EXIT_INLINE=1, which runs tick actions in the foreground.
+# above), FM_IDLE_EXIT_TICK_SECS (default 30, the secondmate read budget above),
+# and FM_IDLE_EXIT_INLINE=1, which runs tick actions in the foreground.
 set -eu
 
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
@@ -167,9 +204,16 @@ export FM_HOME FM_STATE_OVERRIDE="$STATE" FM_CONFIG_OVERRIDE="$CONFIG"
 . "$SCRIPT_DIR/fm-secondmate-liveness-lib.sh"
 # shellcheck source=bin/fm-agent-process-lib.sh
 . "$SCRIPT_DIR/fm-agent-process-lib.sh"
+# shellcheck source=bin/fm-pr-lib.sh
+. "$SCRIPT_DIR/fm-pr-lib.sh"
 
 CONTROL_BIN="${FM_IDLE_EXIT_CONTROL_BIN:-$SCRIPT_DIR/fm-control.sh}"
 CREW_STATE_BIN="${FM_IDLE_EXIT_CREW_STATE_BIN:-$SCRIPT_DIR/fm-crew-state.sh}"
+PR_POLL_BIN="${FM_IDLE_EXIT_PR_POLL_BIN:-$SCRIPT_DIR/fm-pr-poll.sh}"
+PARK_BIN="${FM_IDLE_EXIT_PARK_BIN:-$SCRIPT_DIR/fm-park.sh}"
+TICK_SECS=${FM_IDLE_EXIT_TICK_SECS:-30}
+case "$TICK_SECS" in ''|*[!0-9]*) printf 'fm-idle-exit: FM_IDLE_EXIT_TICK_SECS must be whole seconds\n' >&2; exit 2 ;; esac
+DEADLINE=
 ACTION_SECS=${FM_IDLE_EXIT_ACTION_SECS:-900}
 case "$ACTION_SECS" in ''|*[!0-9]*) printf 'fm-idle-exit: FM_IDLE_EXIT_ACTION_SECS must be whole seconds\n' >&2; exit 2 ;; esac
 HELPER_GRACE_SECS=${FM_IDLE_EXIT_HELPER_GRACE_SECS:-180}
@@ -270,15 +314,17 @@ report_write() {  # <id> <line>
 
 WORKERS_ON=1 SECONDMATES_ON=1
 WORKER_WAIT_SECS=4500 WORKER_UNTIL_SECS=4500 SECONDMATE_IDLE_SECS=4500
+SECONDMATE_EXEMPT='' SECONDMATE_EXEMPT_ERROR=0
 SETTINGS_ERROR=
 settings_load() {
   local f="$CONFIG/idle-exit" line key value
   WORKERS_ON=1 SECONDMATES_ON=1
   WORKER_WAIT_SECS=4500 WORKER_UNTIL_SECS=4500 SECONDMATE_IDLE_SECS=4500
+  SECONDMATE_EXEMPT='' SECONDMATE_EXEMPT_ERROR=0
   SETTINGS_ERROR=
   [ -e "$f" ] || return 0
   if [ ! -f "$f" ] || [ ! -r "$f" ]; then
-    WORKERS_ON=0 SECONDMATES_ON=0
+    WORKERS_ON=0 SECONDMATES_ON=0 SECONDMATE_EXEMPT_ERROR=1
     SETTINGS_ERROR="$f is not a readable file; idle exit is off until it is fixed"
     return 0
   fi
@@ -306,6 +352,10 @@ settings_load() {
           secondmate_idle_secs) SECONDMATE_IDLE_SECS=$value ;;
         esac
         ;;
+      secondmate_exempt)
+        task_id_ok "$value" || { settings_bad "secondmate_exempt=$value is not one task id" secondmate_exempt; continue; }
+        SECONDMATE_EXEMPT="$SECONDMATE_EXEMPT $value"
+        ;;
       *) settings_bad "unknown key '$key'" all ;;
     esac
   done < "$f"
@@ -313,10 +363,18 @@ settings_load() {
 settings_bad() {  # <message> <workers|secondmates|worker_*|secondmate_*|all>
   case "$2" in
     workers|worker_*) WORKERS_ON=0 ;;
+    secondmate_exempt) SECONDMATES_ON=0 SECONDMATE_EXEMPT_ERROR=1 ;;
     secondmates|secondmate_*) SECONDMATES_ON=0 ;;
-    *) WORKERS_ON=0 SECONDMATES_ON=0 ;;
+    *) WORKERS_ON=0 SECONDMATES_ON=0 SECONDMATE_EXEMPT_ERROR=1 ;;
   esac
   SETTINGS_ERROR="${SETTINGS_ERROR:+$SETTINGS_ERROR; }config/idle-exit: $1"
+}
+
+sm_is_exempt() {  # <id>
+  case " $SECONDMATE_EXEMPT " in
+    *" $1 "*) return 0 ;;
+  esac
+  return 1
 }
 
 # --- shared reads ------------------------------------------------------------
@@ -351,9 +409,8 @@ agent_idle() {  # <id>
 # The pids an endpoint's process view names as its terminal's root: the pane
 # shell on tmux and Herdr, the foreground chain on Rex. Any other backend, or
 # an unreadable view, prints nothing.
-tree_roots() {  # <id>
-  local meta backend target
-  meta=$(meta_of "$1")
+tree_roots_meta() {  # <meta>
+  local meta=$1 backend target
   backend=$(fm_backend_of_meta "$meta")
   target=$(fm_backend_target_of_meta "$meta")
   [ -n "$target" ] || target=$(fm_meta_get "$meta" window)
@@ -373,12 +430,154 @@ tree_roots() {  # <id>
   esac | grep -E '^[0-9]+$'
 }
 
+tree_roots() {  # <id>
+  tree_roots_meta "$(meta_of "$1")"
+}
+
+canonical_dir() {  # <dir>
+  ( cd -P -- "$1" 2>/dev/null && pwd -P )
+}
+
+canonical_file() {  # <file>
+  local dir
+  dir=$(canonical_dir "$(dirname -- "$1")") || return 1
+  printf '%s/%s\n' "$dir" "$(basename -- "$1")"
+}
+
+paths_same_dir() {  # <a> <b>
+  local ca cb
+  [ -n "$1" ] && [ -n "$2" ] || return 1
+  [ "$1" != "$2" ] || return 0
+  ca=$(canonical_dir "$1") && cb=$(canonical_dir "$2") && [ "$ca" = "$cb" ]
+}
+
+paths_same_file() {  # <a> <b>
+  local ca cb
+  [ -n "$1" ] && [ -n "$2" ] || return 1
+  [ "$1" != "$2" ] || return 0
+  ca=$(canonical_file "$1") && cb=$(canonical_file "$2") && [ "$ca" = "$cb" ]
+}
+
+pid_identity_norm() {  # <pid>
+  local ident
+  ident=$(fm_pid_identity "$1" 2>/dev/null) || return 1
+  [ -n "$ident" ] || return 1
+  printf '%s\n' "$ident" | tr '\t\n' '  ' | sed 's/ *$//'
+}
+
+pid_matches_identity() {  # <pid> <expected-identity> [norm=0|1]
+  local pid=$1 expected=$2 norm=${3:-0} current
+  case "$pid" in ''|*[!0-9]*|0) return 1 ;; esac
+  [ -n "$expected" ] || return 1
+  fm_pid_alive "$pid" || return 1
+  if [ "$norm" = 1 ]; then
+    current=$(pid_identity_norm "$pid") || return 1
+  else
+    current=$(fm_pid_identity "$pid" 2>/dev/null) || return 1
+  fi
+  [ -n "$current" ] && [ "$current" = "$expected" ]
+}
+
+# Print the live watcher pid verified by <home>/state/.watch.lock, or fail.
+sm_home_watcher_pid() {  # <home>
+  local home=$1 lockdir pid lock_home lock_path lock_id
+  lockdir="$home/state/.watch.lock"
+  [ -d "$lockdir" ] || return 1
+  pid=$(cat "$lockdir/pid" 2>/dev/null || true)
+  lock_home=$(cat "$lockdir/fm-home" 2>/dev/null || true)
+  lock_path=$(cat "$lockdir/watcher-path" 2>/dev/null || true)
+  lock_id=$(cat "$lockdir/pid-identity" 2>/dev/null || true)
+  paths_same_dir "$lock_home" "$home" || return 1
+  if ! paths_same_file "$lock_path" "$home/bin/fm-watch.sh" \
+    && ! paths_same_file "$lock_path" "$SCRIPT_DIR/fm-watch.sh" \
+    && ! paths_same_file "$lock_path" "$FM_ROOT/bin/fm-watch.sh"; then
+    return 1
+  fi
+  pid_matches_identity "$pid" "$lock_id" 0 || return 1
+  printf '%s\n' "$pid"
+}
+
+# Succeeds when <home>'s supervision host is actively running a headless engine
+# turn right now (so the mate is busy, never idle).
+sm_supervision_host_busy() {  # <home>
+  local s="$1/state" pid ident role host_alive=0
+  if [ -f "$s/.supervision-host.engine-pid" ]; then
+    pid='' ident=''
+    IFS="$(printf '\t')" read -r pid ident < "$s/.supervision-host.engine-pid" || true
+    if pid_matches_identity "$pid" "$ident" 1; then
+      return 0
+    fi
+  fi
+  if [ -f "$s/.supervision-host-turn" ] && [ -f "$s/.supervision-host" ]; then
+    while IFS="$(printf '\t')" read -r role pid ident; do
+      [ "$role" = host ] || continue
+      if pid_matches_identity "$pid" "$ident" 1; then
+        host_alive=1
+        break
+      fi
+    done < "$s/.supervision-host"
+    [ "$host_alive" = 1 ] && return 0
+  fi
+  return 1
+}
+
+# Print space-separated live pids belonging to <home>'s own supervision stack,
+# each proven strictly by its recorded OS process identity (fm_pid_identity).
+sm_supervision_pids() {  # <home>
+  local home=$1 s="$1/state" pids='' pid role ident
+  if pid=$(sm_home_watcher_pid "$home"); then
+    pids="$pids $pid"
+  fi
+  if [ -f "$s/.supervision-host" ]; then
+    while IFS="$(printf '\t')" read -r role pid ident; do
+      case "$role" in host|arm) ;; *) continue ;; esac
+      if pid_matches_identity "$pid" "$ident" 1; then
+        pids="$pids $pid"
+      fi
+    done < "$s/.supervision-host"
+  fi
+  if [ -f "$s/.supervision-host-left" ]; then
+    pid='' ident=''
+    IFS="$(printf '\t')" read -r pid ident < "$s/.supervision-host-left" || true
+    if pid_matches_identity "$pid" "$ident" 1; then
+      pids="$pids $pid"
+    fi
+  fi
+  if [ -f "$s/.supervision-handoff-owner" ]; then
+    pid='' ident=''
+    IFS="$(printf '\t')" read -r pid ident < "$s/.supervision-handoff-owner" || true
+    if pid_matches_identity "$pid" "$ident" 0 || pid_matches_identity "$pid" "$ident" 1; then
+      pids="$pids $pid"
+    fi
+  fi
+  if fm_autoarm_ledger_read "$s" >/dev/null 2>&1 \
+    && [ "${FM_AUTOARM_OUTCOME:-}" = arming ] \
+    && pid_matches_identity "${FM_AUTOARM_OWNER:-}" "${FM_AUTOARM_IDENTITY:-}" 0; then
+    pids="$pids $FM_AUTOARM_OWNER"
+  fi
+  if [ -f "$s/.codex-park.json" ] && command -v jq >/dev/null 2>&1; then
+    pid=$(jq -r '.pid // empty' "$s/.codex-park.json" 2>/dev/null || true)
+    ident=$(jq -r '.identity // empty' "$s/.codex-park.json" 2>/dev/null || true)
+    if pid_matches_identity "$pid" "$ident" 0; then
+      pids="$pids $pid"
+    fi
+  fi
+  printf '%s\n' "$pids"
+}
+
 # Succeeds only when nothing is running under the agent that it did not start
 # with its session (header "Idle means"); prints the reason and returns 1
-# otherwise, including whenever the tree cannot be read or classified.
-agent_tree_quiet() {  # <id>
-  local id=$1 roots members pid age comm args argv0 amax=-1 agents='' busy
-  roots=$(tree_roots "$id" 2>/dev/null | tr '\n' ' ') || roots=
+# otherwise, including whenever the tree cannot be read or classified. When
+# <sup-home> is passed (for a secondmate), that home's own identity-verified
+# supervision watcher/helpers, their descendants, and their exact ancestor chain
+# up to the agent are excluded from busy work while no engine turn is running.
+agent_tree_quiet_meta() {  # <meta> [sup-home]
+  local meta=$1 sup_home=${2:-} roots members pid age comm args argv0 amax=-1 agents='' sup_pids='' busy
+  if [ -n "$sup_home" ] && sm_supervision_host_busy "$sup_home"; then
+    echo "its supervision host is running a turn"
+    return 1
+  fi
+  roots=$(tree_roots_meta "$meta" 2>/dev/null | tr '\n' ' ') || roots=
   case "$roots" in *[0-9]*) ;; *) echo "its process tree could not be read"; return 1 ;; esac
   members=$(LC_ALL=C ps -axo pid=,ppid=,etime=,stat=,comm= 2>/dev/null | awk -v roots="$roots" '
     function secs(e,  d, p, n, i, s) {
@@ -416,9 +615,15 @@ agent_tree_quiet() {  # <id>
 $members
 EOF
   [ -n "$agents" ] || { echo "no agent process was found in its terminal"; return 1; }
-  busy=$(printf '%s\n' "$members" | awk -F'\t' -v agents="$agents" -v amax="$amax" -v grace="$HELPER_GRACE_SECS" '
-    BEGIN { n = split(agents, a, " "); for (i = 1; i <= n; i++) root[a[i]] = 1 }
-    { pid[NR] = $1; ppid[NR] = $2; age[NR] = $3; stat[NR] = $4; comm[NR] = $5 }
+  if [ -n "$sup_home" ]; then
+    sup_pids=$(sm_supervision_pids "$sup_home")
+  fi
+  busy=$(printf '%s\n' "$members" | awk -F'\t' -v agents="$agents" -v amax="$amax" -v grace="$HELPER_GRACE_SECS" -v sup_in="$sup_pids" '
+    BEGIN {
+      n = split(agents, a, " "); for (i = 1; i <= n; i++) if (a[i] != "") root[a[i]] = 1
+      m = split(sup_in, s, " "); for (i = 1; i <= m; i++) if (s[i] != "") sup_seed[s[i]] = 1
+    }
+    { pid[NR] = $1; ppid[NR] = $2; age[NR] = $3; stat[NR] = $4; comm[NR] = $5; ppid_of[$1] = $2 }
     END {
       changed = 1
       for (i = 1; i <= NR; i++) if (ppid[i] in root) under[pid[i]] = 1
@@ -426,10 +631,41 @@ EOF
         changed = 0
         for (i = 1; i <= NR; i++) if ((ppid[i] in under) && !(pid[i] in under)) { under[pid[i]] = 1; changed = 1 }
       }
+      # Identity-verified supervision helpers and their descendants (e.g.
+      # fm-watch.sh and its poll sleep), plus only the exact ancestor chain
+      # linking them up to the agent (without exempting unrelated siblings).
+      for (i = 1; i <= NR; i++) {
+        if ((pid[i] in under) && (pid[i] in sup_seed)) {
+          sup_sub[pid[i]] = 1
+          cur = ppid[i]
+          steps = 0
+          while ((cur in under) && !(cur in root) && steps < NR) {
+            sup_anc[cur] = 1
+            cur = ppid_of[cur]
+            steps++
+          }
+        }
+      }
+      changed = 1
+      while (changed) {
+        changed = 0
+        for (i = 1; i <= NR; i++) if ((ppid[i] in sup_sub) && !(pid[i] in sup_sub)) { sup_sub[pid[i]] = 1; changed = 1 }
+      }
       for (i = 1; i <= NR; i++)
-        if ((pid[i] in under) && stat[i] !~ /^Z/ && age[i] + grace < amax) { printf "%s %s\n", pid[i], comm[i]; exit }
+        if ((pid[i] in under) && !(pid[i] in sup_sub) && !(pid[i] in sup_anc) && stat[i] !~ /^Z/ && age[i] + grace < amax) {
+          printf "%s %s\n", pid[i], comm[i]; exit
+        }
     }')
   [ -z "$busy" ] || { echo "something it started is still running under its agent ($busy)"; return 1; }
+}
+
+agent_tree_quiet() {  # <id>
+  local meta sup_home=''
+  meta=$(meta_of "$1")
+  if [ "$(fm_meta_get "$meta" kind)" = secondmate ]; then
+    sup_home=$(sm_home "$1")
+  fi
+  agent_tree_quiet_meta "$meta" "$sup_home"
 }
 
 # The harness answered the stop with its background-work exit picker: close it
@@ -562,13 +798,258 @@ sm_home() {  # <id>
   printf '%s\n' "$home"
 }
 
-sm_has_child() {  # <home>
-  local m
-  for m in "$1/state"/*.meta; do
-    [ -e "$m" ] || [ -L "$m" ] || continue
+# Succeeds when <status-file>'s current qualifying worker wait still equals
+# <expected-line> (the same three wait shapes worker_wait recognizes).
+sm_child_wait_matches() {  # <status-file> <expected-line>
+  local f=$1 expected=$2 line verb
+  [ -f "$f" ] || return 1
+  line=$(status_declared_wait_line "$f")
+  if [ -n "$line" ] && status_is_captain_held "$line"; then
+    :
+  elif [ -n "$line" ] && status_paused_until "$line" >/dev/null; then
+    :
+  elif verb=$(status_worker_wait_verb "$f") && [ "$verb" = needs-decision ]; then
+    line=$(last_status_line "$f")
+  else
+    return 1
+  fi
+  [ "$line" = "$expected" ]
+}
+
+# Succeeds when child task <cid> in secondmate home <home> is provably parked
+# (review-parked, idle-exited with its wait still holding, captain-held,
+# externally paused before any until time, or finished-parked / PR ready
+# awaiting merge with no open decisions, and not actively running). Prints the
+# active reason and returns 1 otherwise (fail closed).
+sm_child_parked() {  # <home> <cid>
+  local home=$1 cid=$2 cstate cconfig meta kind rec until now wait_rec status_f
+  local decl_wait last_line verb open_dec busy target backend astate crew why
+  cstate="$home/state"
+  cconfig="$home/config"
+  meta="$cstate/$cid.meta"
+  task_id_ok "$cid" || { echo "invalid child task id"; return 1; }
+  [ -f "$meta" ] || { echo "missing child metadata for $cid"; return 1; }
+  kind=$(fm_meta_get "$meta" kind)
+  case "${kind:-ship}" in
+    ship|scout) ;;
+    *) echo "child $cid kind $kind is not a worker"; return 1 ;;
+  esac
+  [ -z "$(fm_meta_get "$meta" remote_host)" ] || { echo "child $cid runs remotely"; return 1; }
+  if find "$cstate/$cid.inbox" -maxdepth 1 -name '*.msg' 2>/dev/null | grep -q .; then
+    echo "child $cid has an unread instruction"
+    return 1
+  fi
+  if [ -e "$cstate/$cid.review-park-land" ] || [ -L "$cstate/$cid.review-park-land" ]; then
+    echo "child $cid has a pending merge cleanup"
+    return 1
+  fi
+  now=$(date +%s)
+  rec="$cstate/$cid.review-park"
+  if [ -e "$rec" ] || [ -L "$rec" ]; then
+    [ -f "$rec" ] || { echo "child $cid has an unreadable review-park record"; return 1; }
+    [ -z "$(fm_meta_get "$rec" pending)" ] || { echo "child $cid is still parking on review"; return 1; }
+    [ -z "$(fm_meta_get "$rec" resume_error)" ] || { echo "child $cid failed to resume from review-park"; return 1; }
+    return 0
+  fi
+  rec="$cstate/$cid.idle-exit"
+  if [ -e "$rec" ] || [ -L "$rec" ]; then
+    [ -f "$rec" ] || { echo "child $cid has an unreadable idle-exit record"; return 1; }
+    [ -z "$(fm_meta_get "$rec" pending)" ] || { echo "child $cid is still stopping while idle"; return 1; }
+    [ -z "$(fm_meta_get "$rec" relaunch_error)" ] || { echo "child $cid failed to relaunch from idle-exit"; return 1; }
+    until=$(fm_meta_get "$rec" until)
+    case "$until" in
+      ''|*[!0-9]*) ;;
+      *) [ "$now" -lt "$until" ] || { echo "child $cid idle-exit wait time arrived"; return 1; } ;;
+    esac
+    wait_rec=$(fm_meta_get "$rec" wait)
+    if [ -n "$wait_rec" ] && ! sm_child_wait_matches "$cstate/$cid.status" "$wait_rec"; then
+      echo "child $cid declared wait changed or cleared"
+      return 1
+    fi
+    return 0
+  fi
+  status_f="$cstate/$cid.status"
+  [ -f "$status_f" ] || { echo "child $cid has no status record"; return 1; }
+  decl_wait=$(status_declared_wait_line "$status_f")
+  if [ -n "$decl_wait" ] && status_is_captain_held "$decl_wait"; then
+    :
+  elif [ -n "$decl_wait" ] && status_is_paused "$decl_wait"; then
+    if status_is_job_wait "$decl_wait"; then
+      echo "child $cid is waiting on its own running job"
+      return 1
+    fi
+    if ! until=$(status_paused_until "$decl_wait"); then
+      echo "child $cid is paused with no until time to wake on"
+      return 1
+    fi
+    if [ "$now" -ge "$until" ]; then
+      echo "child $cid dated pause time arrived"
+      return 1
+    fi
+  else
+    last_line=$(last_status_line "$status_f")
+    verb=$(status_line_verb "$last_line")
+    if [ "$verb" = "done" ]; then
+      open_dec=$(status_open_decisions "$status_f")
+      [ -z "$open_dec" ] || { echo "child $cid has an open decision or blocker"; return 1; }
+    else
+      echo "child $cid status is ${verb:-unrecognized}"
+      return 1
+    fi
+  fi
+  busy=$(fm_busy_classify_meta "$meta" "$cid" "$cstate" 2>/dev/null || true)
+  case "$busy" in
+    busy\ *|busy) echo "child $cid agent is busy"; return 1 ;;
+  esac
+  crew=$(FM_HOME="$home" FM_STATE_OVERRIDE="$cstate" FM_CONFIG_OVERRIDE="$cconfig" \
+    FM_CREW_STATE_NO_FORGE=1 fm_run_timed 15 "$CREW_STATE_BIN" "$cid" 2>/dev/null | head -1 || true)
+  case "$crew" in
+    'state: working '*) echo "child $cid is working ($crew)"; return 1 ;;
+    'state: blocked '*) echo "child $cid is blocked ($crew)"; return 1 ;;
+    'state: failed '*) echo "child $cid failed ($crew)"; return 1 ;;
+    'state: parked · source: run-step'*)
+      if [ -z "$decl_wait" ] || ! status_is_captain_held "$decl_wait"; then
+        echo "child $cid is parked at a pipeline gate"
+        return 1
+      fi
+      ;;
+  esac
+  backend=$(fm_backend_of_meta "$meta")
+  target=$(fm_backend_target_of_meta "$meta")
+  [ -n "$target" ] || target=$(fm_meta_get "$meta" window)
+  if [ -n "$target" ]; then
+    astate=$(fm_backend_agent_state "$backend" "$target" 2>/dev/null || printf 'unreadable')
+    case "$astate" in
+      dead|missing) ;;
+      alive)
+        case "$busy" in
+          idle\ *|idle)
+            if ! why=$(agent_tree_quiet_meta "$meta"); then
+              echo "child $cid: $why"
+              return 1
+            fi
+            ;;
+          'unknown codex-unverified')
+            case "$crew" in
+              'state: done '*|'state: paused '*) ;;
+              *) echo "child $cid live agent state is unverified"; return 1 ;;
+            esac
+            ;;
+          *) echo "child $cid has a live agent whose state is ${busy:-unknown}"; return 1 ;;
+        esac
+        ;;
+      *)
+        case "$busy" in
+          idle\ *|idle) ;;
+          *) echo "child $cid endpoint reads $astate"; return 1 ;;
+        esac
+        ;;
+    esac
+  fi
+  return 0
+}
+
+# Firstmate's own standing home observer shims that a sleeping secondmate may
+# pause until it wakes. Any other state/*.check.sh that is not a validated PR
+# poll is a custom per-task check and keeps the mate awake.
+sm_standing_observer_check() {  # <check-basename>
+  case "$1" in
+    contributions.check.sh|pr-health.check.sh|pr-follow.check.sh|startup-growth.check.sh|mail.check.sh|x-watch.check.sh)
+      return 0
+      ;;
+  esac
+  return 1
+}
+
+# Succeeds (printing the reason) when <home> has a custom check script other
+# than a validated PR poll or a standing home observer: nothing runs it while
+# the mate sleeps.
+sm_unwatched_check() {  # <home>
+  local home=$1 c base cid
+  for c in "$home/state"/*.check.sh; do
+    [ -e "$c" ] || [ -L "$c" ] || continue
+    base=${c##*/}
+    sm_standing_observer_check "$base" && continue
+    cid=${base%.check.sh}
+    fm_pr_poll_snapshot_capture "$home/state" "$cid" "$SCRIPT_DIR/fm-pr-poll.sh" >/dev/null 2>&1 && continue
+    printf 'check %s would not run while it sleeps\n' "$base"
     return 0
   done
   return 1
+}
+
+# Succeeds (printing the reason) when <home> holds a wait a sleeping mate could
+# not observe, or any child in <home>/state is active or non-parked; returns 2
+# when the tick's $DEADLINE passes before every child was read.
+sm_has_active_child() {  # <home>
+  local home=$1 m cid why
+  sm_unwatched_check "$home" && return 0
+  for m in "$home/state"/*.meta; do
+    [ -e "$m" ] || [ -L "$m" ] || continue
+    cid=${m##*/}
+    cid=${cid%.meta}
+    [ -z "$DEADLINE" ] || [ "$(date +%s)" -lt "$DEADLINE" ] || return 2
+    if ! why=$(sm_child_parked "$home" "$cid"); then
+      printf '%s\n' "$why"
+      return 0
+    fi
+  done
+  return 1
+}
+
+# Read-only forge check for one parked child of a sleeping secondmate: its
+# validated PR poll, then bin/fm-park.sh's own trigger rule, without mutating
+# the secondmate's home. Prints the wake trigger when the wait cleared.
+sm_child_forge_trigger() {  # <home> <cid>
+  local home=$1 cid=$2 cstate="$1/state" cconfig="$1/config" out degraded_id
+  if [ -e "$cstate/$cid.check.sh" ] \
+    && fm_pr_poll_snapshot_capture "$cstate" "$cid" "$SCRIPT_DIR/fm-pr-poll.sh" >/dev/null 2>&1; then
+    out=$(FM_HOME="$home" FM_STATE_OVERRIDE="$cstate" FM_CONFIG_OVERRIDE="$cconfig" \
+      fm_run_timed 15 "$PR_POLL_BIN" --validated \
+      "$FM_PR_POLL_SNAPSHOT_PROVIDER" "$FM_PR_POLL_SNAPSHOT_URL" \
+      "$FM_PR_POLL_SNAPSHOT_HOST" "$FM_PR_POLL_SNAPSHOT_PATH" \
+      "$FM_PR_POLL_SNAPSHOT_NUMBER" 2>/dev/null | head -1 || true)
+    if [ "$out" = merged ]; then
+      printf 'parked lane %s PR merged (%s)\n' "$cid" "$FM_PR_POLL_SNAPSHOT_URL"
+      return 0
+    fi
+    if [ -e "$cconfig/pr-degraded-watch" ] && [ "${out%% *}" = degraded ]; then
+      degraded_id=${out#'degraded '}
+      degraded_id=${degraded_id%% *}
+      if fm_pr_poll_degraded_identity_valid "$degraded_id"; then
+        if [ "$degraded_id" = train=dropped ]; then
+          if fm_pr_poll_degraded_already_notified "$cstate" "$cid" \
+            "$FM_PR_POLL_SNAPSHOT_PROVIDER" "$FM_PR_POLL_SNAPSHOT_HOST" \
+            "$FM_PR_POLL_SNAPSHOT_PATH" "$FM_PR_POLL_SNAPSHOT_NUMBER" train=on; then
+            printf 'parked lane %s PR degraded (%s)\n' "$cid" "$FM_PR_POLL_SNAPSHOT_URL"
+            return 0
+          fi
+        elif ! fm_pr_poll_degraded_already_notified "$cstate" "$cid" \
+          "$FM_PR_POLL_SNAPSHOT_PROVIDER" "$FM_PR_POLL_SNAPSHOT_HOST" \
+          "$FM_PR_POLL_SNAPSHOT_PATH" "$FM_PR_POLL_SNAPSHOT_NUMBER" "$degraded_id"; then
+          printf 'parked lane %s PR degraded (%s)\n' "$cid" "$FM_PR_POLL_SNAPSHOT_URL"
+          return 0
+        fi
+      fi
+    fi
+  fi
+  if [ -e "$cstate/$cid.review-park" ] || [ -n "$(fm_meta_get "$cstate/$cid.meta" pr)" ]; then
+    out=$(FM_HOME="$home" FM_STATE_OVERRIDE="$cstate" FM_CONFIG_OVERRIDE="$cconfig" \
+      fm_run_timed 15 "$PARK_BIN" triggers "$cid" 2>/dev/null | head -1 || true)
+    [ -z "$out" ] || printf 'parked lane %s: %s\n' "$cid" "${out#trigger: }"
+  fi
+}
+
+# Prints the trigger when child <cid> of sleeping mate <id> stopped being parked
+# or its wait cleared on the forge.
+sm_lane_trigger() {  # <id> <cid>
+  local home why
+  home=$(sm_home "$1")
+  if ! why=$(sm_child_parked "$home" "$2"); then
+    printf 'its home has active work (%s)\n' "$why"
+    return 0
+  fi
+  sm_child_forge_trigger "$home" "$2"
 }
 
 sm_reply_open() {  # <id>
@@ -582,23 +1063,30 @@ sm_reply_open() {  # <id>
   return 1
 }
 
-# Every condition for a secondmate to have no work right now; prints the first
-# reason it has some (or cannot be stopped).
+# Every condition for a secondmate to have no active work right now; prints the
+# first reason it has some (or cannot be stopped), or returns 2 when the tick's
+# budget ran out before its child lanes were all read.
 sm_preflight() {  # <id>
-  local id=$1 meta home
+  local id=$1 meta home why rc=0
   meta=$(meta_of "$id")
   [ -f "$meta" ] || { echo "no task record"; return 1; }
   [ "$(fm_meta_get "$meta" kind)" = secondmate ] || { echo "not a secondmate"; return 1; }
+  [ "$SECONDMATE_EXEMPT_ERROR" = 0 ] || { echo "config/idle-exit secondmate_exempt is malformed"; return 1; }
+  ! sm_is_exempt "$id" || { echo "it is exempt from idle exit (config/idle-exit)"; return 1; }
   [ -z "$(fm_meta_get "$meta" remote_host)" ] || { echo "it runs on another host"; return 1; }
   backend_ok "$meta" || { echo "its backend cannot prove a stop and relaunch"; return 1; }
   record_exists "$id" && { echo "it is already stopped"; return 1; }
   home=$(sm_home "$id")
   [ -n "$home" ] && [ -d "$home/state" ] || { echo "its home state is unreadable"; return 1; }
   [ "$(cat "$home/.fm-secondmate-home" 2>/dev/null || true)" = "$id" ] || { echo "its home is not marked as its own"; return 1; }
-  sm_has_child "$home" && { echo "it has work under way"; return 1; }
   [ ! -s "$home/state/.wake-queue" ] || { echo "its home has a queued notification"; return 1; }
   sm_reply_open "$id" && { echo "it owes a reply"; return 1; }
   agent_quiet "$id" || return 1
+  why=$(sm_has_active_child "$home") || rc=$?
+  case "$rc" in
+    0) echo "it has work under way ($why)"; return 1 ;;
+    2) return 2 ;;
+  esac
 }
 
 # Seconds the mate has had no work, from the latest of its first idle
@@ -620,7 +1108,7 @@ sm_idle_age() {  # <id>
 # --- exit --------------------------------------------------------------------------
 
 cmd_exit() {
-  local id=${1-} kind meta why meta_lock live_lock='' out rc=0 now
+  local id=${1-} kind meta why meta_lock live_lock='' out rc=0 now started
   task_id_ok "$id" || die "usage: fm-idle-exit.sh exit <task-id>" 2
   settings_load
   meta=$(meta_of "$id")
@@ -628,6 +1116,7 @@ cmd_exit() {
   kind=$(fm_meta_get "$meta" kind)
   lock_try "$(lane_lock "$id")" || die "another idle-exit action holds $id" 3
   if [ "$kind" = secondmate ]; then
+    started=$(date +%s)
     why=$(sm_preflight "$id") || die "not stopping $id: $why" 3
     [ "$(sm_idle_age "$id")" -ge "$SECONDMATE_IDLE_SECS" ] || die "not stopping $id: it has not been idle long enough" 3
     live_lock="$STATE/.secondmate-liveness-$id.lock"
@@ -655,7 +1144,7 @@ cmd_exit() {
   now=$(date +%s)
   local -a fields=("exited_at=$now")
   if [ "$kind" = secondmate ]; then
-    fields=("kind=secondmate" "${fields[@]}")
+    fields=("kind=secondmate" "exited_at=$started")
   elif worker_wait "$id"; then
     fields=("kind=worker" "${fields[@]}" "wait=$WAIT_LINE")
     [ -z "$WAIT_UNTIL" ] || fields+=("until=$WAIT_UNTIL")
@@ -716,13 +1205,17 @@ cmd_wake() {
   fi
   kind=$(record_get "$id" kind)
   if [ "$kind" = secondmate ]; then
+    # Wait for any in-progress liveness check to finish, then release before
+    # invoking fm-control.sh: fm-control.sh relaunch acquires this same lock
+    # itself, and state/<id>.idle-exit remains in place until relaunch finishes
+    # so any intervening liveness probe sees idle-exited and stands down.
     live_lock="$STATE/.secondmate-liveness-$id.lock"
     lock_wait "$live_lock" "$ACTION_SECS" || die "a liveness check still holds $id"
+    lock_drop "$live_lock"
     out=$(FM_HOME=$FM_HOME fm_run_timed "$ACTION_SECS" "$CONTROL_BIN" "$id" relaunch 2>&1) || rc=$?
     # Either way the deliberate stop is over: on failure the liveness guarantee
     # relaunches the mate on its next tick.
     rm -f -- "$(record_path "$id")"
-    lock_drop "$live_lock"
     if [ "$rc" -ne 0 ]; then
       die "relaunch of secondmate $id ($trigger) failed: $(printf '%s\n' "$out" | tail -1); the liveness check takes it over"
     fi
@@ -757,12 +1250,24 @@ action_start() {  # <id> <verb> <args...>
 
 # Prints the trigger that should relaunch a recorded lane, or nothing.
 recorded_trigger() {  # <id>
-  local id=$1 home now until
+  local id=$1 home now until why exited f changed
   inbox_pending "$id" && { echo "an instruction arrived in its inbox"; return 0; }
   if [ "$(record_get "$id" kind)" = secondmate ]; then
+    sm_is_exempt "$id" && { echo "it is exempt from idle exit"; return 0; }
     home=$(sm_home "$id")
     [ ! -s "$home/state/.wake-queue" ] || { echo "its home has a queued notification"; return 0; }
-    ! sm_has_child "$home" || { echo "its home has work under way"; return 0; }
+    if why=$(sm_unwatched_check "$home"); then
+      echo "its home has active work ($why)"
+      return 0
+    fi
+    exited=$(record_get "$id" exited_at)
+    case "$exited" in ''|*[!0-9]*) return 0 ;; esac
+    for f in "$home/state"/*.status; do
+      [ -e "$f" ] || continue
+      changed=$(file_mtime "$f")
+      case "$changed" in ''|*[!0-9]*) continue ;; esac
+      [ "$changed" -lt "$exited" ] || { f=${f##*/}; echo "child ${f%.status} reported since it stopped"; return 0; }
+    done
     return 0
   fi
   until=$(record_get "$id" until)
@@ -777,7 +1282,7 @@ recorded_trigger() {  # <id>
 }
 
 tick_recorded() {  # <id>
-  local id=$1 state exited trigger
+  local id=$1 state exited trigger home m
   lane_busy "$id" && return 0
   [ -f "$(meta_of "$id")" ] || { rm -f -- "$(record_path "$id")"; return 0; }
   state=$(agent_state_of "$id")
@@ -796,7 +1301,49 @@ tick_recorded() {  # <id>
   [ "$state" != alive ] || { rm -f -- "$(record_path "$id")"; return 0; }
   [ -z "$(record_get "$id" relaunch_error)" ] || return 0
   trigger=$(recorded_trigger "$id")
-  [ -z "$trigger" ] || action_start "$id" wake --trigger "$trigger"
+  if [ -n "$trigger" ]; then
+    action_start "$id" wake --trigger "$trigger"
+  elif [ "$(record_get "$id" kind)" = secondmate ]; then
+    home=$(sm_home "$id")
+    for m in "$home/state"/*.meta; do
+      [ -e "$m" ] || [ -L "$m" ] || continue
+      m=${m##*/}
+      LANES+=("$id/${m%.meta}")
+    done
+  fi
+}
+
+visit_sleeping_lane() {  # <id>/<cid>
+  local id=${1%%/*} trigger
+  case "$WOKEN_MATES" in *" $id "*) return 0 ;; esac
+  trigger=$(sm_lane_trigger "$id" "${1#*/}") || true
+  [ -n "$trigger" ] || return 0
+  WOKEN_MATES="$WOKEN_MATES$id "
+  action_start "$id" wake --trigger "$trigger"
+}
+
+visit_awake_mate() {  # <id>
+  local id=$1 rc=0
+  ( sm_preflight "$id" >/dev/null ) || rc=$?
+  if [ "$rc" = 2 ]; then
+    [ "$VISITS" = 1 ] || CUT_SHORT=$id
+    return 0
+  fi
+  if [ "$rc" != 0 ]; then
+    rm -f -- "$(since_path "$id")"
+    return 0
+  fi
+  [ -e "$(since_path "$id")" ] || date +%s > "$(since_path "$id")" || return 0
+  [ "$(sm_idle_age "$id")" -ge "$SECONDMATE_IDLE_SECS" ] || return 0
+  action_start "$id" exit
+}
+
+visit_lane() {  # <id>[/<cid>]
+  VISITS=$((VISITS + 1))
+  case "$1" in
+    */*) visit_sleeping_lane "$1" ;;
+    *) visit_awake_mate "$1" ;;
+  esac
 }
 
 settings_report_once() {
@@ -812,7 +1359,9 @@ settings_report_once() {
 }
 
 cmd_tick() {
-  local meta id kind report why
+  local meta id kind report DEADLINE WOKEN_MATES=' ' VISITS=0 CUT_SHORT=''
+  local cursor="$STATE/.idle-exit-tick-next"
+  local -a LANES=()
   settings_load
   lock_try "$STATE/.idle-exit-tick.lock" || return 0
   settings_report_once
@@ -846,19 +1395,12 @@ cmd_tick() {
         worker_preflight "$id" >/dev/null || continue
         action_start "$id" exit
         ;;
-      secondmate)
-        [ "$SECONDMATES_ON" = 1 ] || continue
-        if ! why=$(sm_preflight "$id"); then
-          rm -f -- "$(since_path "$id")"
-          continue
-        fi
-        : "$why"
-        [ -e "$(since_path "$id")" ] || date +%s > "$(since_path "$id")" || continue
-        [ "$(sm_idle_age "$id")" -ge "$SECONDMATE_IDLE_SECS" ] || continue
-        action_start "$id" exit
-        ;;
+      secondmate) [ "$SECONDMATES_ON" != 1 ] || LANES+=("$id") ;;
     esac
   done
+  DEADLINE=$(( $(date +%s) + TICK_SECS ))
+  visit_lanes "$cursor" visit_lane ${LANES[@]+"${LANES[@]}"} || true
+  [ -z "$CUT_SHORT" ] || printf '%s\n' "$CUT_SHORT" > "$cursor"
 }
 
 # --- list and detached run --------------------------------------------------------
