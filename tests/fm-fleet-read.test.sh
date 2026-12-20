@@ -1,0 +1,262 @@
+#!/usr/bin/env bash
+# Behavior tests for bin/fm-fleet-read.sh, the read-only JSON reads an outside
+# tool calls against a firstmate home. Each case builds a private home with
+# task metadata, a real git task copy, a SQLite state database shaped like
+# no-mistakes' own under a private NM_HOME, and fake tmux and gh-axi tools that
+# log every invocation, then reads only through the script's public commands.
+# Every case also proves the home is byte-for-byte unchanged afterwards.
+set -eu
+
+# shellcheck source=tests/lib.sh
+. "$(dirname "${BASH_SOURCE[0]}")/lib.sh"
+
+fm_git_identity
+TMP_ROOT=$(fm_test_tmproot fm-fleet-read)
+READ="$ROOT/bin/fm-fleet-read.sh"
+NOW=$(date +%s)
+
+# make_case <name>: echo a case dir holding a home (fmhome/state, fmhome/data,
+# fmhome/projects/app as the registered project clone), a task copy (wt) on
+# branch fm/task with two commits past main, the task's meta, an empty NM_HOME
+# (nm), a cache dir, and a fakebin with logging tmux and gh-axi stand-ins.
+make_case() {
+  local d=$TMP_ROOT/$1 fakebin
+  mkdir -p "$d/fmhome/state" "$d/fmhome/data" "$d/fmhome/config" "$d/nm" "$d/cache"
+  fm_git_init_commit "$d/fmhome/projects/app"
+  git -C "$d/fmhome/projects/app" worktree add -q -b fm/task "$d/wt"
+  printf 'one\n' > "$d/wt/one.txt"
+  git -C "$d/wt" add one.txt && git -C "$d/wt" commit -qm 'first change'
+  printf 'two\n' > "$d/wt/two.txt"
+  git -C "$d/wt" add two.txt && git -C "$d/wt" commit -qm 'second change'
+  fm_write_meta "$d/fmhome/state/task.meta" \
+    "window=fmsess:fm-task" \
+    "endpoint_task_id=task" \
+    "worktree=$d/wt" \
+    "project=$d/fmhome/projects/app" \
+    "kind=ship" \
+    "mode=no-mistakes" \
+    "branch=fm/task"
+  fakebin=$(fm_fakebin "$d")
+  cat > "$fakebin/tmux" <<'SH'
+#!/usr/bin/env bash
+printf '%s\n' "$*" >> "$FAKE_LOG"
+case "$1" in
+  capture-pane) for i in 1 2 3 4 5 6; do printf 'screen line %s\n' "$i"; done ;;
+  *) exit 1 ;;
+esac
+SH
+  cat > "$fakebin/gh-axi" <<'SH'
+#!/usr/bin/env bash
+printf 'gh-axi %s\n' "$*" >> "$FAKE_LOG"
+cat "$FAKE_CHECKS"
+SH
+  chmod +x "$fakebin/tmux" "$fakebin/gh-axi"
+  : > "$d/log"
+  printf '%s\n' "$d"
+}
+
+# rd <case-dir> <args...>: run the script against the case's home and tools.
+rd() {
+  local d=$1
+  shift
+  env -u FM_STATE_OVERRIDE -u FM_CONFIG_OVERRIDE -u TMUX FM_HOME="$d/fmhome" NM_HOME="$d/nm" \
+    FM_FLEET_READ_CACHE="$d/cache" FAKE_LOG="$d/log" FAKE_CHECKS="$d/checks.toon" \
+    PATH="$d/fakebin:$PATH" "$READ" "$@"
+}
+
+# home_digest <case-dir>: a fingerprint of every path, size, and mtime under
+# the home and the task copy, so a case can prove the reads wrote nothing.
+home_digest() {
+  find "$1/fmhome" "$1/wt" -exec stat -c '%n %s %Y' {} + 2>/dev/null | sort | cksum \
+    || find "$1/fmhome" "$1/wt" -exec stat -f '%N %z %m' {} + | sort | cksum
+}
+
+# seed_db <case-dir>: build nm/state.sqlite from stdin rows, times as offsets
+# from NOW:
+#   repo <id> <working_path>
+#   run <id> <repo-id> <branch> <status> <created-offset>
+#   step <run-id> <order> <name> <status> <findings-json|->
+seed_db() {
+  SEED_ROWS=$(cat) python3 - "$1/nm/state.sqlite" "$NOW" <<'PY'
+import os, sqlite3, sys
+db = sqlite3.connect(sys.argv[1]); now = int(sys.argv[2])
+db.executescript("""
+CREATE TABLE repos (id TEXT PRIMARY KEY, working_path TEXT NOT NULL UNIQUE);
+CREATE TABLE runs (id TEXT PRIMARY KEY, repo_id TEXT, branch TEXT, head_sha TEXT, base_sha TEXT,
+  status TEXT, pr_url TEXT, error TEXT, created_at INTEGER, updated_at INTEGER);
+CREATE TABLE step_results (id TEXT PRIMARY KEY, run_id TEXT, step_name TEXT, step_order INTEGER,
+  status TEXT, exit_code INTEGER, duration_ms INTEGER, log_path TEXT, findings_json TEXT, error TEXT,
+  started_at INTEGER, completed_at INTEGER, skip_reason TEXT);
+""")
+for n, line in enumerate(os.environ["SEED_ROWS"].splitlines()):
+    f = line.split(" ", 5)
+    if f[0] == "repo":
+        db.execute("INSERT INTO repos VALUES (?, ?)", (f[1], f[2]))
+    elif f[0] == "run":
+        t = now + int(f[5])
+        db.execute("INSERT INTO runs VALUES (?,?,?,?,?,?,?,?,?,?)",
+                   (f[1], f[2], f[3], "a" * 40, "b" * 40, f[4], None, None, t, t))
+    elif f[0] == "step":
+        db.execute("INSERT INTO step_results VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?)",
+                   ("s%d" % n, f[1], f[3], int(f[2]), f[4], 0, 10, None,
+                    None if f[5] == "-" else f[5], None, now, now, None))
+db.commit()
+PY
+}
+
+field() { printf '%s\n' "$1" | jq -cS "$2"; }
+
+test_screen_reads_the_backend_capture_and_sends_no_keys() {
+  local d out before
+  d=$(make_case screen)
+  before=$(home_digest "$d")
+  out=$(rd "$d" screen task --lines 4)
+  assert_equals '"fm-fleet-read.screen.v1"' "$(field "$out" .schema)" 'schema'
+  assert_equals '["screen line 3","screen line 4","screen line 5","screen line 6"]' "$(field "$out" .lines)" 'last N lines'
+  assert_equals '4' "$(field "$out" .lines_requested)" 'requested lines'
+  assert_equals 'capture-pane -p -t fmsess:fm-task -S -4' "$(cat "$d/log")" 'only a capture reached tmux'
+  assert_equals "$before" "$(home_digest "$d")" 'screen wrote to the home or task copy'
+  fm_write_meta "$d/fmhome/state/mate.meta" "kind=secondmate" "remote_host=elsewhere" "window=x:y"
+  out=$(rd "$d" screen mate)
+  assert_equals '{"available":false,"reason":"remote"}' "$(field "$out" '{available,reason}')" 'remote mate'
+  assert_equals 'capture-pane -p -t fmsess:fm-task -S -4' "$(cat "$d/log")" 'a remote mate was captured locally'
+  pass 'screen returns bounded capture text and never steers'
+}
+
+test_commits_lists_the_task_branch_since_its_base() {
+  local d out before
+  d=$(make_case commits)
+  before=$(home_digest "$d")
+  out=$(rd "$d" commits task)
+  assert_equals '["second change","first change"]' "$(field "$out" '[.commits[].subject]')" 'newest first'
+  assert_equals '{"base":"main","total":2,"truncated":false}' "$(field "$out" '{base,total,truncated}')" 'base and count'
+  assert_equals "\"$(git -C "$d/wt" rev-parse HEAD)\"" "$(field "$out" '.commits[0].sha')" 'sha'
+  out=$(rd "$d" commits task --limit 1)
+  assert_equals '{"n":1,"total":2,"truncated":true}' "$(field "$out" '{n:(.commits|length),total,truncated}')" 'limit'
+  assert_equals "$before" "$(home_digest "$d")" 'commits wrote to the home or task copy'
+  pass 'commits reads the branch range without touching the copy'
+}
+
+test_validation_reports_the_newest_run_steps_and_findings() {
+  local d out before
+  d=$(make_case validation)
+  seed_db "$d" <<EOF
+repo r1 $d/fmhome/projects/app
+run old r1 fm/task failed -500
+run new r1 fm/task running -100
+run other r1 fm/other completed -50
+step new 1 intent completed -
+step new 2 review fix_review {"findings":[{"id":"f1","severity":"error","file":"a.sh","line":3,"description":"bad","action":"auto-fix"},{"id":"f2","severity":"info","file":"b.sh","line":null,"description":"note","action":"no-op"}]}
+step new 3 test pending -
+step old 1 intent failed -
+EOF
+  before=$(home_digest "$d")
+  out=$(rd "$d" validation task)
+  assert_equals '{"id":"new","status":"running"}' "$(field "$out" '.run|{id,status}')" 'newest run on the branch'
+  assert_equals '["intent:completed","review:fix_review","test:pending"]' "$(field "$out" '[.steps[]|.name+":"+.status]')" 'steps'
+  assert_equals '"review"' "$(field "$out" .awaiting_step)" 'awaiting gate'
+  assert_equals '[["review","f1","error","a.sh",3],["review","f2","info","b.sh",null]]' \
+    "$(field "$out" '[.findings[]|[.step,.id,.severity,.file,.line]]')" 'findings'
+  assert_equals '{"error":1,"info":1}' "$(field "$out" .findings_by_severity)" 'severity counts'
+  assert_equals '2' "$(field "$out" .runs_on_branch)" 'runs on branch'
+  assert_equals "$before" "$(home_digest "$d")" 'validation wrote to the home'
+  fm_write_meta "$d/fmhome/state/idle.meta" "project=$d/fmhome/projects/app" "branch=fm/idle" "worktree=$d/wt"
+  out=$(rd "$d" validation idle)
+  assert_equals '{"available":false,"reason":"no-runs"}' "$(field "$out" '{available,reason}')" 'no run'
+  pass 'validation reads structured run state read-only'
+}
+
+test_checks_summarize_and_cache_the_recorded_pr() {
+  local d out
+  d=$(make_case checks)
+  printf 'pr=https://github.com/acme/app/pull/7\n' >> "$d/fmhome/state/task.meta"
+  cat > "$d/checks.toon" <<'EOF'
+summary: "2 passed, 1 failed, 4 total"
+checks[4]{name,conclusion}:
+  Lint,pass
+  "Unit, fast",fail
+  Docs,skipping
+  Build,pass
+EOF
+  out=$(rd "$d" checks task)
+  assert_equals '{"cached":false,"state":"failing","total":4}' "$(field "$out" '{cached,state,total}')" 'summary'
+  assert_equals '{"fail":1,"pass":2,"skipping":1}' "$(field "$out" .counts)" 'counts'
+  assert_equals '"Unit, fast"' "$(field "$out" '.checks[1].name')" 'quoted name'
+  assert_equals 'gh-axi pr checks 7 --repo acme/app' "$(cat "$d/log")" 'one gh-axi read'
+  out=$(rd "$d" checks task)
+  assert_equals 'true' "$(field "$out" .cached)" 'second read is cached'
+  assert_equals '1' "$(grep -c '^gh-axi' "$d/log")" 'cache avoided a second read'
+  out=$(rd "$d" checks task --max-age 0)
+  assert_equals '2' "$(grep -c '^gh-axi' "$d/log")" '--max-age 0 reads again'
+  printf 'checks: "0 passed, 0 failed - this PR has no CI checks configured"\n' > "$d/checks.toon"
+  out=$(rd "$d" checks task --max-age 0)
+  assert_equals '{"state":"none","total":0}' "$(field "$out" '{state,total}')" 'no checks'
+  fm_write_meta "$d/fmhome/state/gl.meta" "pr=https://gitlab.example.com/g/p/-/merge_requests/3"
+  out=$(rd "$d" checks gl)
+  assert_equals '"unsupported-forge"' "$(field "$out" .reason)" 'gitlab'
+  out=$(rd "$d" checks validationless 2>/dev/null) && fail 'unknown task accepted' || true
+  fm_write_meta "$d/fmhome/state/nopr.meta" "kind=ship"
+  out=$(rd "$d" checks nopr)
+  assert_equals '"no-pr"' "$(field "$out" .reason)" 'no pr'
+  assert_absent "$d/fmhome/cache" 'cache landed in the home'
+  pass 'checks summarize the PR through gh-axi with a brief outside cache'
+}
+
+test_gate_runs_cover_this_home_within_the_window() {
+  local d out before
+  d=$(make_case gates)
+  mkdir -p "$d/fmhome/projects/lib"
+  seed_db "$d" <<EOF
+repo r1 $d/fmhome/projects/app
+repo r2 $d/fmhome/projects/lib
+repo r3 $d/elsewhere/app
+run live r1 fm/task completed -100
+run gone r2 fm/gone failed -200
+run stale r1 fm/task completed -900000
+run foreign r3 fm/task completed -100
+EOF
+  printf '{"task":"gone","runs":[{"id":"gone","status":"failed"}]}\n' > "$d/fmhome/data/pipeline-spend.jsonl"
+  before=$(home_digest "$d")
+  out=$(rd "$d" gate-runs)
+  assert_equals '[["live","task","app"],["gone","gone","lib"]]' "$(field "$out" '[.runs[]|[.id,.task,.project]]')" 'runs and tasks'
+  assert_equals '{"completed":1,"failed":1}' "$(field "$out" .by_status)" 'status counts'
+  out=$(rd "$d" gate-runs --days 30)
+  assert_equals '3' "$(field "$out" .count)" 'wider window'
+  out=$(rd "$d" gate-runs --since "$((NOW - 150))")
+  assert_equals '["live"]' "$(field "$out" '[.runs[].id]')" 'since'
+  assert_equals "$before" "$(home_digest "$d")" 'gate-runs wrote to the home'
+  pass 'gate runs count this home only, attributed to tasks'
+}
+
+test_refusals() {
+  local d rc
+  d=$(make_case refusals)
+  set +e
+  env -u FM_HOME "$READ" screen task >/dev/null 2>&1; rc=$?
+  set -e
+  expect_code 1 "$rc" 'FM_HOME unset'
+  set +e
+  rd "$d" screen ../task >/dev/null 2>&1; rc=$?
+  set -e
+  expect_code 1 "$rc" 'unsafe task id'
+  set +e
+  rd "$d" screen task --lines 999 >/dev/null 2>&1; rc=$?
+  set -e
+  expect_code 2 "$rc" 'lines out of range'
+  set +e
+  rd "$d" steer task >/dev/null 2>&1; rc=$?
+  set -e
+  expect_code 2 "$rc" 'unknown subcommand'
+  out=$(rd "$d" validation task)
+  assert_equals '"no-state"' "$(field "$out" .reason)" 'no database'
+  assert_absent "$d/nm/state.sqlite" 'a missing database was created'
+  pass 'bad input is refused and missing sources report unavailable'
+}
+
+fm_test_run \
+  test_screen_reads_the_backend_capture_and_sends_no_keys \
+  test_commits_lists_the_task_branch_since_its_base \
+  test_validation_reports_the_newest_run_steps_and_findings \
+  test_checks_summarize_and_cache_the_recorded_pr \
+  test_gate_runs_cover_this_home_within_the_window \
+  test_refusals
