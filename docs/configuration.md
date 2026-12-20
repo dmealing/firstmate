@@ -12,7 +12,7 @@ Start with the directory layout, then use the setting reference for the behavior
 | Worker permissions, accounts, or environment | [Codex approval review](#codex-automatic-approval-review), [Claude permission mode](#claude-permission-mode-configclaude-permission-mode), [Codex permission mode](#codex-permission-mode-configcodex-permission-mode), [persistent managed-policy failover](#persistent-managed-policy-failover), [Claude worker compact window](#claude-worker-compact-window-configclaude-compact-window), [Claude worker start-prompt trim](#claude-worker-start-prompt-trim-configclaude-worker-plugins-off), [Claude lean worker profile](#claude-lean-worker-profile-configclaude-worker-lean), [Claude worker Remote Control](#claude-worker-remote-control-configworker-remote-control), [worker account pin](#worker-account-pin-configclaude-account-configpi-account), [several Claude accounts](#several-claude-accounts-configclaude-accounts), [several Codex accounts](#several-codex-accounts-configcodex-accounts), [worker tool exclusions](#worker-tool-exclusions-configcrew-exclude-tools), [worker launch environment](#worker-launch-environment-configlaunch-env-allowlist), and its [Orca environment source](#orca-environment-source-configlaunch-env-tmux-session) |
 | Backlog, preferences, and memory | [Backlog backend](#backlog-backend-taskstoml--configbacklog-backend), [captain preferences](#captain-preferences-datacaptainmd--datacaptain-sharedmd), [external memory tiers](#external-memory-tiers-memory-layering-section), [record export](#record-export-configrecord-export-root), [local worker run log](#local-worker-run-log), [startup memory budget](#startup-memory-budget-configstartup-memory-budget), [stow guard](#stow-guard-configstow-guard), and [notes audit](#notes-audit-confignotes-auditjson) |
 | Supervision and presentation | [Pi supervision branch](#pi-supervision-branch), [supervision host](#supervision-host-configsupervision-host), [Codex native Stop park](#codex-native-stop-park-configcodex-stop-park), [warm-cache compaction](#warm-cache-compaction-configwarm-compact), [freshness gate](#freshness-gate-configfm-ask-freshness), and [Calm preference](#calm-preference-configcalm) |
-| Persistent secondmates | [Secondmate routes](#secondmate-routes-datasecondmatesmd) |
+| Persistent secondmates | [Secondmate routes](#secondmate-routes-datasecondmatesmd) and [Claude lean secondmate profile](#claude-lean-secondmate-profile-configclaude-secondmate-lean) |
 | Review bots on owned GitHub pull requests | [Contribution review bots](#contribution-review-bots-configcontribution-review-bots) |
 | Stopping idle workers and secondmates to free memory | [Idle session exit](#idle-session-exit-configidle-exit) |
 | Replies on GitHub issues the home opened | Enable [`config/contribution-issue-replies`](#issue-replies-configcontribution-issue-replies) only if you accept the prompt injection risk of letting anyone, including untrusted non-maintainers, wake the agent with a reply. |
@@ -2363,11 +2363,11 @@ The file is inherited into secondmate homes, so a secondmate's own Claude crewma
 
 Claude ship workers and scouts start with a smaller skill listing: their inline `--settings` JSON sets `skillListingBudgetFraction` to 0.004, against Claude Code's 0.01 default.
 Every skill name stays listed and invocable; only the least-used skill descriptions are dropped from the listing that every call re-reads.
-Secondmates keep the full listing, because supervision relies on skill descriptions as load triggers.
+Secondmates keep the full listing unless the [Claude lean secondmate profile](#claude-lean-secondmate-profile-configclaude-secondmate-lean) is on.
 
 The optional local, gitignored `config/claude-worker-plugins-off` names Claude plugins to turn off in ship and scout sessions, one `<plugin>@<marketplace>` per line, such as `superpowers@claude-plugins-official`.
 Blank lines and `#` comments are ignored.
-Each named plugin becomes a `false` entry under `enabledPlugins` in the same JSON, so its skills, agents, and SessionStart or prompt hook injections stay out of the worker and its helper subagents while the captain's own sessions and secondmates keep it.
+Each named plugin becomes a `false` entry under `enabledPlugins` in the same JSON, so its skills, agents, and SessionStart or prompt hook injections stay out of the worker and its helper subagents while the captain's own sessions keep it, and secondmates keep it unless the lean secondmate profile is on.
 Absent or empty means no plugin changes.
 Any other line or an unreadable file refuses every spawn from that home before any endpoint, worktree, or task record exists, and the diagnostic names the offending line.
 
@@ -2395,6 +2395,25 @@ User-scope SessionStart hooks still print into workers, because removing them wo
 Secondmates never get the profile, because supervision relies on the full tool and skill surface.
 
 `bin/fm-spawn.sh` reads the file on every spawn and relaunch, and the file is inherited into secondmate homes, so a secondmate's own Claude crewmates use the same profile.
+[`bin/fm-spawn.sh`](../bin/fm-spawn.sh)'s header owns the launch mechanics.
+
+## Claude lean secondmate profile (config/claude-secondmate-lean)
+
+The optional local, gitignored `config/claude-secondmate-lean` is a switch: when the file exists, Claude secondmates start with a smaller context, and when it is absent nothing changes.
+A persistent supervisor re-reads its start context on every call and after every compaction, so a smaller start saves quota on every turn and lowers the floor each compaction returns to.
+With the switch on, each Claude secondmate launch and relaunch:
+
+- turns off claude.ai connectors (`ENABLE_CLAUDEAI_MCP_SERVERS=false`); MCP servers a project or the user declares still load;
+- denies tools and MCP servers a supervisor never calls - the Workflow, scheduled-wakeup, findings-report, notification-read, and agent-list tools, the Artifact tools, and the artifact-publishing, chart, and platform-docs MCP servers - through `permissions.deny` in the mate's settings file, which removes them from the session's context;
+- lowers `skillListingBudgetFraction` to 0.004, against Claude Code's 0.01 default, so fewer skill descriptions are re-read on every call while every skill name stays listed and invocable, and `AGENTS.md` names the skills a supervisor loads;
+- turns off the plugins [`config/claude-worker-plugins-off`](#claude-worker-start-prompt-trim-configclaude-worker-plugins-off) names, exactly as for workers.
+
+The file holds no values: any line other than a blank line or a `#` comment, or an unreadable file, refuses every secondmate spawn from that home before any endpoint or record exists, and the diagnostic names the offending line.
+The profile keeps every tool supervision uses, such as Bash, Read, Edit, Write, Skill, Agent, SendMessage, Monitor, TaskStop, and AskUserQuestion, plus the mate's `AGENTS.md`, the captain's own `CLAUDE.md`, hooks, and user settings.
+It never edits the captain's Claude files; every change rides the launch command and the mate's firstmate-owned settings file.
+Auto-memory stays on, and ship and scout launches are unaffected.
+
+`bin/fm-spawn.sh` reads the file on every spawn and relaunch, so a change reaches a running secondmate at its next relaunch, and the file is inherited into secondmate homes, so a secondmate's own Claude secondmates use the same profile.
 [`bin/fm-spawn.sh`](../bin/fm-spawn.sh)'s header owns the launch mechanics.
 
 ## Claude worker Remote Control (config/worker-remote-control)

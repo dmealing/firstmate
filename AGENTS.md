@@ -417,6 +417,7 @@ The skill owns the guarded fleet update and restart procedure; it never touches 
 ## 13. Agent-only reference skills
 
 Skill descriptions are the always-loaded trigger index; load each agent-only skill only at its stated trigger.
+A launch that caps the skill listing keeps every skill name but may drop descriptions, so this line names the triggers no other rule here carries: `bootstrap-diagnostics` on an actionable bootstrap or network-check diagnostic, `process-event-sources` on a `procevent` or process-event source wake, `notes-audit` for a notes audit, `lavish-url` to capture a page into a Lavish review, `firstmate-orca` for Orca-backed work, and `firstmate-codexapp` for Codex App threads.
 Load `agent-skill-trigger-index` only when auditing or maintaining the complete trigger index.
 
 ## 14. Relay
