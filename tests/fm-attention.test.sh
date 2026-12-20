@@ -87,9 +87,15 @@ case "$cmd" in
     while [ "$#" -gt 0 ]; do
       case "$1" in --session) session=$2; shift 2 ;; --status) status=$2; shift 2 ;; *) shift ;; esac
     done
+    if [ -n "${FAKE_ATTENTION_ARRIVES_IN_WAIT:-}" ] && [ "$status" != all ]; then
+      printf '{"count":0,"total":0,"items":[]}\n'
+      exit 0
+    fi
     jq -c --arg s "$session" --arg st "$status" '
-      [.[] | select($s == "" or .session == $s)
-           | select($st == "all" or (.status as $x | $st | split(",") | index($x)))]
+      (now | strftime("%Y-%m-%d")) as $today
+      | [.[] | select($s == "" or .session == $s)
+           | select($st == "all" or ((if .status == "open" and (.snoozedUntil // "") > $today then "snoozed" else .status end)
+               as $x | $st | split(",") | index($x)))]
       | {count:length,total:length,items:.}' "$store" ;;
   wait)
     case "$caps" in *" wait "*) ;; *) echo "unknown command wait" >&2; exit 2 ;; esac
@@ -460,8 +466,16 @@ test_listener_applies_page_answers() {
 }
 
 test_listener_keeps_a_release_refused_while_away() {
+  local caps
+  for caps in '' wait; do
+    FAKE_ATTENTION_CAPS=$caps check_refused_release_is_retried "away-${caps:-list}"
+  done
+  pass "a release stays refused while away, the page shows why, and a later retry applies it with or without wait"
+}
+
+check_refused_release_is_retried() {  # <name>
   local home out show body
-  home=$(page_home away)
+  home=$(page_home "$1")
   (cd "$home" && tasks-axi add work-a "Build widget" --kind ship --repo sample) >/dev/null || fail "could not add work-a"
   captain "$home" hold work-a --reason "captain must say whether to build it" >/dev/null || fail "hold failed"
   page_cli "$home" answer fm:testhome:work-a:1:$STAMP "go ahead"
@@ -483,7 +497,6 @@ test_listener_keeps_a_release_refused_while_away() {
   show=$(tasks_in "$home" show work-a --full)
   assert_contains "$show" "Resolution mode: released" "the retried answer was not applied: $show"
   assert_result "$home" work-a "released; the held work can go ahead"
-  pass "a release stays refused while away, the page shows why, and a later retry applies it"
 }
 
 test_listener_applies_a_later_snooze() {
@@ -776,25 +789,32 @@ test_an_interrupted_answer_close_is_finished() {
 }
 
 test_a_failed_later_keeps_the_captains_date() {
-  local home key
-  home=$(page_home later-failed)
+  local caps
+  for caps in snooze 'snooze wait'; do
+    check_failed_later_is_retried "later-failed-${caps// /-}" "$caps"
+  done
+  pass "a Later that failed keeps the captain's date on the page until its retry applies it, with or without wait"
+}
+
+check_failed_later_is_retried() {  # <name> <caps>
+  local home key caps=$2
+  home=$(page_home "$1")
   key=fm:testhome:dated:1:$STAMP
-  FAKE_ATTENTION_CAPS=snooze captain "$home" hold dated --title "Dated" --reason "captain must decide" --repo sample \
+  FAKE_ATTENTION_CAPS=$caps captain "$home" hold dated --title "Dated" --reason "captain must decide" --repo sample \
     --until 2099-01-01 >/dev/null || fail "hold failed"
   page_cli "$home" snooze "$key" --until 2099-02-03
   arm_listener "$home"
   fail_tasks_once "$home" "2099-02-03"
-  FAKE_ATTENTION_CAPS=snooze run_listener_once "$home" attention-testhome >/dev/null
+  FAKE_ATTENTION_CAPS=$caps run_listener_once "$home" attention-testhome >/dev/null
   [ ! -e "$home/fail-once" ] || fail "the injected re-hold failure never fired"
   assert_contains "$(jq -r '.body' <<<"$(page_item "$home" "$key")")" "Result: not applied:" \
     "the failed Later does not say so"
-  FAKE_ATTENTION_CAPS=snooze attention "$home" sync || fail "sync failed"
+  FAKE_ATTENTION_CAPS=$caps attention "$home" sync || fail "sync failed"
   [ "$(jq -r '.snoozedUntil' <<<"$(page_item "$home" "$key")")" = 2099-02-03 ] \
     || fail "sync overwrote the captain's pending date: $(page_item "$home" "$key")"
   rm -f "$home/once.done"
-  FAKE_ATTENTION_CAPS=snooze FM_ATTENTION_RETRY_SECONDS=0 run_listener_once "$home" attention-testhome >/dev/null
+  FAKE_ATTENTION_CAPS=$caps FM_ATTENTION_RETRY_SECONDS=0 run_listener_once "$home" attention-testhome >/dev/null
   assert_contains "$(tasks_in "$home" show dated --full)" "hold_until: 2099-02-03" "the retried Later was not applied"
-  pass "a Later that failed keeps the captain's date on the page until its retry applies it"
 }
 
 test_a_failed_later_never_outlives_a_new_date() {
@@ -880,7 +900,7 @@ test_wait_events_shape_handles_answer_snooze_and_recheck() {
   FAKE_ATTENTION_CAPS=$caps page_cli "$home" answer "fm:testhome:check-c:1:$STAMP" "is this still open?" --action recheck
   : > "$home/page.log"
   arm_listener "$home"
-  out=$(FAKE_ATTENTION_CAPS=$caps run_listener_once "$home" attention-testhome)
+  out=$(FAKE_ATTENTION_ARRIVES_IN_WAIT=1 FAKE_ATTENTION_CAPS=$caps run_listener_once "$home" attention-testhome)
   grep -q '^wait --session testhome ' "$home/page.log" \
     || fail "the listener did not use wait --json: $(cat "$home/page.log")"
   assert_contains "$out" "answers-fed: attention-testhome" "wait events never reached the answers intake: $out"
@@ -929,6 +949,7 @@ test_wait_event_fields_take_precedence_and_bare_array_still_works() {
 #!/usr/bin/env bash
 case "\$1 \${2:-}" in
   "wait --help") exit 0 ;;
+  "list "*) printf '{"count":0,"items":[]}\n'; exit 0 ;;
 esac
 cat <<'JSON'
 {"session":"testhome","timedOut":false,"events":[

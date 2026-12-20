@@ -24,12 +24,13 @@
 #            prints nothing and exits 75, which the runner treats as no result
 #            and polls again; with config/attention-ledger gone it prints
 #            {"items":[],"off":true} and exits 0, which `silent` and `terminal`
-#            turn into a quiet retirement of the source. It uses the page command's
-#            `wait --session` when the command offers it (reading its `events`
-#            payload where each event carries `item` plus event-level trigger
-#            fields), otherwise it lists this home's open and answered items
-#            every FM_ATTENTION_POLL_SECONDS (default 10), and still accepts
-#            `.items` or a bare array. It reports an item only when this home
+#            turn into a quiet retirement of the source. It lists this home's
+#            open, snoozed, and answered items (`.items` or a bare array), which
+#            is where a due retry is found, then, when the page command offers
+#            `wait --session`, blocks on it for at most 60 seconds (reading its
+#            `events` payload where each event carries `item` plus event-level
+#            trigger fields). It pauses FM_ATTENTION_POLL_SECONDS (default 10)
+#            before the next round. It reports an item only when this home
 #            published that exact key and still records it, and only for an
 #            unacknowledged answer or re-check request, or a snooze date that
 #            differs from the one this home recorded. An answer or snooze that
@@ -215,7 +216,7 @@ poll_triggers() {  # <page-json> <home-id>
             is_recheck=1
           fi
         fi
-        if [ -z "$trigger" ] && jq -e '(.snoozedUntil | type) == "string" and (.snoozedUntil | length) > 0' <<<"$item" >/dev/null; then
+        if [ -z "$trigger" ] && jq -e '.snoozedBy != "session" and (.snoozedUntil | type) == "string" and (.snoozedUntil | length) > 0' <<<"$item" >/dev/null; then
           snoozed=$(jq -r '.snoozedUntil' <<<"$item")
           snoozed=${snoozed%%T*}
           rec_snoozed=$(fm_attention_rec_get "$file" snoozed)
@@ -250,7 +251,7 @@ poll_triggers() {  # <page-json> <home-id>
 }
 
 cmd_poll() {
-  local home_id cli has_wait=0 deadline wait_secs pace json found remaining
+  local home_id cli has_wait=0 deadline wait_secs wait_for pace json found remaining
   while [ "$#" -gt 0 ]; do
     case "$1" in
       --home) FM_HOME=${2:-}; shift 2 ;;
@@ -273,19 +274,17 @@ cmd_poll() {
       if [ "$has_wait" = 0 ] && fm_run_timed 20 "$cli" wait --help >/dev/null 2>&1; then
         has_wait=1
       fi
+      json=$(fm_run_timed 30 "$cli" list --session "$home_id" --status open,snoozed,answered --json 2>/dev/null) || json=''
+      found=$(poll_triggers "$json" "$home_id")
       remaining=$((deadline - SECONDS))
-      [ "$remaining" -gt 0 ] || break
-      if [ "$has_wait" = 1 ]; then
-        json=$(fm_run_timed $((remaining + 30)) "$cli" wait --session "$home_id" --timeout "$remaining" --json 2>/dev/null) || json=''
-      else
-        json=$(fm_run_timed 30 "$cli" list --session "$home_id" --status open,answered --json 2>/dev/null) || json=''
-      fi
-      if [ -n "$json" ]; then
+      if [ -z "$found" ] && [ "$has_wait" = 1 ] && [ "$remaining" -gt 0 ]; then
+        wait_for=$((remaining < 60 ? remaining : 60))
+        json=$(fm_run_timed $((wait_for + 30)) "$cli" wait --session "$home_id" --timeout "$wait_for" --json 2>/dev/null) || json=''
         found=$(poll_triggers "$json" "$home_id")
-        if [ -n "$found" ]; then
-          jq -cs '{items:.}' <<<"$found"
-          return 0
-        fi
+      fi
+      if [ -n "$found" ]; then
+        jq -cs '{items:.}' <<<"$found"
+        return 0
       fi
     fi
     remaining=$((deadline - SECONDS))
