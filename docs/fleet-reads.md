@@ -42,7 +42,7 @@ The last `N` lines (1-200, default 40) of the worker's terminal, read through th
 | `lines`           | The captured lines, oldest first                |
 | `text`            | The same lines joined with newlines             |
 
-Reasons when unavailable: `remote` (a remote second mate, whose pane lives on another machine), `no-endpoint`, `capture-failed`.
+Reasons when unavailable: `remote` (a remote second mate, whose pane lives on another machine), `no-endpoint`, `capture-failed` (including a herdr server that is not running, which `screen` never starts).
 
 ### validation
 
@@ -53,11 +53,12 @@ The task's newest no-mistakes run on its branch, read from no-mistakes' local st
 | `run`                  | `id`, `branch`, `status` (`pending`, `running`, `completed`, `failed`, `cancelled`), `head_sha`, `base_sha`, `pr_url`, `error`, `created_at`, `updated_at` |
 | `awaiting_step`        | The step waiting at an approval gate, or `null` |
 | `runs_on_branch`       | How many runs the branch has had |
-| `steps[]`              | In pipeline order: `name`, `order`, `status` (such as `pending`, `completed`, `failed`, `skipped`, `fix_review`), `exit_code`, `duration_ms`, `started_at`, `completed_at`, `error`, `skip_reason`, `finding_count` |
+| `steps[]`              | In pipeline order: `name`, `order`, `status` (such as `pending`, `completed`, `failed`, `skipped`, `awaiting_approval`, `fix_review`), `exit_code`, `duration_ms`, `started_at`, `completed_at`, `error`, `skip_reason`, `finding_count` |
 | `findings[]`           | Every step's current findings: `step`, `id`, `severity` (`error`, `warning`, `info`), `file`, `line`, `description`, `action` |
 | `findings_by_severity` | Count of findings per severity |
 
 The run is attributed by the task's registered project clone (`project=` in its record) and branch (`branch=`).
+The state database is located from the task's local copy (`worktree=`), or the project clone when that copy is gone.
 Reasons when unavailable: `no-branch`, `no-state` (no state database), `no-runs`, `state-unreadable`.
 
 ### commits
@@ -67,7 +68,7 @@ Commits on the task branch since its base, newest first, read from the task's lo
 | Member      | Meaning |
 | ----------- | ------- |
 | `branch`    | The task branch, or `null` when its record names none |
-| `base`      | The base ref compared against: the task's base branch when it has one, else the clone's default branch, preferring the remote-tracking ref |
+| `base`      | The base ref compared against: the task's base branch when it has one, else the clone's default branch, choosing its remote-tracking or local ref by the rule `bin/fm-review-diff.sh`'s header owns, without fetching |
 | `head`      | The ref read |
 | `total`     | Commits in the range |
 | `limit`     | `N` (1-500, default 50) |
@@ -108,6 +109,8 @@ Every no-mistakes run on this home's project clones in a window: the last `--day
 | `runs[]`    | Newest first: `id`, `task`, `project`, `branch`, `status`, `pr_url`, `created_at`, `updated_at` |
 
 A run belongs to the home when its repository is a clone under the home's `projects/` directory, so runs started by hand in those clones count too.
+It reads one state database: the one `NM_HOME` names, else the one [`config/nm-home-resolver`](configuration.md#no-mistakes-home-resolver-confignm-home-resolver) answers for the home directory, else `~/.no-mistakes`.
+On a home that runs one daemon per workspace, runs in the other databases are not listed.
 `task` names a live task whose record has that branch, else a cleaned-up task whose run the opt-in `data/pipeline-spend.jsonl` ledger lists, else `null`.
 Reasons when unavailable: `no-state`, `state-unreadable`.
 

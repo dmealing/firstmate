@@ -205,7 +205,7 @@ EOF
 # done below publishes the task for review: a pull request, or on a
 # forge=gerrit project a change. local-only publishes nothing, and a scout
 # records no mode. A home that opts in with config/spawn-base-primary-checkout
-# reads it in bin/fm-spawn.sh, bin/fm-review-diff.sh, and bin/fm-promote.sh:
+# reads it in bin/fm-spawn.sh, bin/fm-promote.sh, and fm_review_base below:
 # published work must start from, and be reviewed against, origin's tip rather
 # than a local branch carrying commits origin has never received.
 fm_mode_publishes() {  # <mode>
@@ -213,6 +213,43 @@ fm_mode_publishes() {  # <mode>
     no-mistakes|direct-PR) return 0 ;;
   esac
   return 1
+}
+
+# Print the anchor a remote-backed task's branch is compared against, for
+# bin/fm-review-diff.sh, whose header owns the rule, and bin/fm-fleet-read.sh.
+fm_review_base() {  # <worktree> <base> <compare-ref> <mode> <recorded-base> <config-dir>
+  local wt=$1 base=$2 compare=$3 mode=$4 recorded=$5 config=$6
+  local local_rev origin_rev compare_rev mb_local mb_origin
+  if [ ! -e "$config/spawn-base-primary-checkout" ] \
+    || { [ -n "$recorded" ] && [ "$mode" != local-only ]; } \
+    || fm_mode_publishes "$mode"; then
+    printf '%s' "origin/$base"
+    return 0
+  fi
+  local_rev=$(git -C "$wt" rev-parse --verify --quiet "refs/heads/$base^{commit}" 2>/dev/null || true)
+  if [ -z "$local_rev" ]; then
+    printf '%s' "origin/$base"
+    return 0
+  fi
+  origin_rev=$(git -C "$wt" rev-parse --verify --quiet "refs/remotes/origin/$base^{commit}" 2>/dev/null || true)
+  compare_rev=$(git -C "$wt" rev-parse --verify --quiet "$compare^{commit}" 2>/dev/null || true)
+  mb_local=$(git -C "$wt" merge-base "$local_rev" "$compare" 2>/dev/null || true)
+  mb_origin=
+  [ -z "$origin_rev" ] || mb_origin=$(git -C "$wt" merge-base "$origin_rev" "$compare" 2>/dev/null || true)
+  if [ -n "$mb_local" ] && [ "$mb_local" = "$compare_rev" ]; then
+    echo "note: $base already contains $compare, so there is nothing left to review against it" >&2
+  fi
+  if [ -z "$mb_origin" ] || [ "$mb_local" = "$mb_origin" ] \
+    || { [ -n "$mb_local" ] && git -C "$wt" merge-base --is-ancestor "$mb_origin" "$mb_local" 2>/dev/null; }; then
+    printf '%s' "refs/heads/$base"
+    return 0
+  fi
+  if [ -z "$mb_local" ] || git -C "$wt" merge-base --is-ancestor "$mb_local" "$mb_origin" 2>/dev/null; then
+    printf '%s' "origin/$base"
+    return 0
+  fi
+  echo "note: $base and origin/$base meet $compare at unrelated commits, so neither is the tighter anchor; anchoring on $base" >&2
+  printf '%s' "refs/heads/$base"
 }
 
 # Closed-set gate shared by every forge-aware renderer and bin/fm-brief.sh, so a

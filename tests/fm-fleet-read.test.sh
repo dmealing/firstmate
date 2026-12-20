@@ -40,6 +40,7 @@ make_case() {
   cat > "$fakebin/tmux" <<'SH'
 #!/usr/bin/env bash
 printf '%s\n' "$*" >> "$FAKE_LOG"
+[ "$1" != -S ] || shift 2
 case "$1" in
   capture-pane) for i in 1 2 3 4 5 6; do printf 'screen line %s\n' "$i"; done ;;
   *) exit 1 ;;
@@ -67,8 +68,9 @@ rd() {
 # home_digest <case-dir>: a fingerprint of every path, size, and mtime under
 # the home and the task copy, so a case can prove the reads wrote nothing.
 home_digest() {
-  find "$1/fmhome" "$1/wt" -exec stat -c '%n %s %Y' {} + 2>/dev/null | sort | cksum \
-    || find "$1/fmhome" "$1/wt" -exec stat -f '%N %z %m' {} + | sort | cksum
+  local format=(-c '%n %s %Y')
+  stat -c '' "$1" >/dev/null 2>&1 || format=(-f '%N %z %m')
+  find "$1/fmhome" "$1/wt" -exec stat "${format[@]}" {} + | sort | cksum
 }
 
 # seed_db <case-dir>: build nm/state.sqlite from stdin rows, times as offsets
@@ -120,6 +122,21 @@ test_screen_reads_the_backend_capture_and_sends_no_keys() {
   out=$(rd "$d" screen mate)
   assert_equals '{"available":false,"reason":"remote"}' "$(field "$out" '{available,reason}')" 'remote mate'
   assert_equals 'capture-pane -p -t fmsess:fm-task -S -4' "$(cat "$d/log")" 'a remote mate was captured locally'
+  : > "$d/log"
+  printf 'tmux_socket=%s\n' "$d/sock" >> "$d/fmhome/state/task.meta"
+  rd "$d" screen task --lines 4 >/dev/null
+  assert_equals "-S $d/sock capture-pane -p -t fmsess:fm-task -S -4" "$(cat "$d/log")" 'capture used the recorded tmux server'
+  cat > "$d/fakebin/herdr" <<'SH'
+#!/usr/bin/env bash
+printf 'herdr %s\n' "$*" >> "$FAKE_LOG"
+printf '{"server":{"running":false}}\n'
+SH
+  chmod +x "$d/fakebin/herdr"
+  : > "$d/log"
+  fm_write_meta "$d/fmhome/state/herd.meta" "backend=herdr" "window=sess:w1:p2"
+  out=$(rd "$d" screen herd)
+  assert_equals '{"available":false,"reason":"capture-failed"}' "$(field "$out" '{available,reason}')" 'stopped herdr'
+  assert_equals 'herdr status --json --session sess' "$(cat "$d/log")" 'a stopped herdr server was only queried'
   pass 'screen returns bounded capture text and never steers'
 }
 
@@ -134,6 +151,17 @@ test_commits_lists_the_task_branch_since_its_base() {
   out=$(rd "$d" commits task --limit 1)
   assert_equals '{"n":1,"total":2,"truncated":true}' "$(field "$out" '{n:(.commits|length),total,truncated}')" 'limit'
   assert_equals "$before" "$(home_digest "$d")" 'commits wrote to the home or task copy'
+  git -C "$d/fmhome/projects/app" update-ref refs/remotes/origin/main main
+  git -C "$d/fmhome/projects/app" commit -q --allow-empty -m 'another task landed'
+  git -C "$d/wt" rebase -q main
+  printf 'mode=local-only\n' >> "$d/fmhome/state/task.meta"
+  : > "$d/fmhome/config/spawn-base-primary-checkout"
+  out=$(rd "$d" commits task)
+  assert_equals '["second change","first change"]' "$(field "$out" '[.commits[].subject]')" 'local landing listed as task work'
+  assert_equals '"main"' "$(field "$out" .base)" 'local base'
+  printf 'mode=no-mistakes\n' >> "$d/fmhome/state/task.meta"
+  out=$(rd "$d" commits task)
+  assert_equals '{"base":"origin/main","total":3}' "$(field "$out" '{base,total}')" 'publishing mode base'
   pass 'commits reads the branch range without touching the copy'
 }
 
@@ -160,6 +188,26 @@ EOF
   assert_equals '{"error":1,"info":1}' "$(field "$out" .findings_by_severity)" 'severity counts'
   assert_equals '2' "$(field "$out" .runs_on_branch)" 'runs on branch'
   assert_equals "$before" "$(home_digest "$d")" 'validation wrote to the home'
+  python3 - "$d/nm/state.sqlite" <<'PY'
+import json, sqlite3, sys
+db = sqlite3.connect(sys.argv[1])
+db.execute("UPDATE step_results SET status = 'awaiting_approval', findings_json = ? WHERE run_id = 'new' AND step_name = 'review'",
+           (json.dumps({"findings": [{"id": "big", "severity": "error", "description": "x" * 200000}]}),))
+db.commit()
+PY
+  out=$(rd "$d" validation task)
+  assert_equals '"review"' "$(field "$out" .awaiting_step)" 'first gate'
+  assert_equals '200000' "$(field "$out" '.findings[0].description|length')" 'findings past the argument limit'
+  mkdir -p "$d/workspace-nm"
+  mv "$d/nm/state.sqlite" "$d/workspace-nm/state.sqlite"
+  # shellcheck disable=SC2016
+  printf '#!/usr/bin/env bash\n[ "$1" = "%s" ] && printf "%%s\\n" "%s"\n' "$d/wt" "$d/workspace-nm" > "$d/resolver"
+  chmod +x "$d/resolver"
+  printf '%s\n' "$d/resolver" > "$d/fmhome/config/nm-home-resolver"
+  out=$(env -u NM_HOME -u FM_CONFIG_OVERRIDE HOME="$d" FM_HOME="$d/fmhome" "$READ" validation task)
+  assert_equals '"new"' "$(field "$out" .run.id)" 'database resolved from the task copy'
+  rm "$d/fmhome/config/nm-home-resolver"
+  mv "$d/workspace-nm/state.sqlite" "$d/nm/state.sqlite"
   fm_write_meta "$d/fmhome/state/idle.meta" "project=$d/fmhome/projects/app" "branch=fm/idle" "worktree=$d/wt"
   out=$(rd "$d" validation idle)
   assert_equals '{"available":false,"reason":"no-runs"}' "$(field "$out" '{available,reason}')" 'no run'
@@ -175,12 +223,12 @@ summary: "2 passed, 1 failed, 4 total"
 checks[4]{name,conclusion}:
   Lint,pass
   "Unit, fast",fail
-  Docs,skipping
+  Docs,skip
   Build,pass
 EOF
   out=$(rd "$d" checks task)
   assert_equals '{"cached":false,"state":"failing","total":4}' "$(field "$out" '{cached,state,total}')" 'summary'
-  assert_equals '{"fail":1,"pass":2,"skipping":1}' "$(field "$out" .counts)" 'counts'
+  assert_equals '{"fail":1,"pass":2,"skip":1}' "$(field "$out" .counts)" 'counts'
   assert_equals '"Unit, fast"' "$(field "$out" '.checks[1].name')" 'quoted name'
   assert_equals 'gh-axi pr checks 7 --repo acme/app' "$(cat "$d/log")" 'one gh-axi read'
   out=$(rd "$d" checks task)

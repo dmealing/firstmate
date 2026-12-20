@@ -25,10 +25,13 @@
 #   - screen calls only the runtime backend's capture adapter
 #     (fm_backend_capture in bin/fm-backend.sh), never bin/fm-peek.sh, whose
 #     supervision guard keeps episode state under state/. A remote second mate
-#     reports available false rather than reaching over the network.
+#     reports available false rather than reaching over the network, and so
+#     does a herdr task whose server is not running, since herdr's capture
+#     would start it.
 #   - validation and gate-runs open no-mistakes' local state database with
 #     SQLite mode=ro (located by fm_nm_state_db in bin/fm-nm-run-lib.sh) and
-#     never call the no-mistakes CLI or its daemon.
+#     never call the no-mistakes CLI or its daemon. validation locates it from
+#     the task's local copy; gate-runs locates one database from FM_HOME.
 #   - commits runs `git --no-optional-locks log` in the task's local copy.
 #   - checks calls `gh-axi pr checks` for the task's recorded pr=. Its brief
 #     cache is the one write, kept outside every home under
@@ -118,19 +121,23 @@ read_screen() {
   backend=$(fm_backend_of_meta "$META")
   target=$(fm_backend_target_of_meta "$META")
   [ -n "$target" ] || unavailable no-endpoint "no runtime target recorded"
-  if ! text=$(fm_backend_capture "$backend" "$target" "$lines" "fm-$TASK" 2>/dev/null); then
+  if [ "$backend" = herdr ]; then
+    { fm_backend_source herdr && fm_backend_herdr_target_observable "$target"; } 2>/dev/null \
+      || unavailable capture-failed "the herdr server is not running"
+  fi
+  if ! text=$(fm_backend_on_meta_socket "$META" fm_backend_capture "$backend" "$target" "$lines" "fm-$TASK" 2>/dev/null); then
     unavailable capture-failed "the $backend endpoint could not be read"
   fi
   text=$(printf '%s\n' "$text" | tail -n "$lines")
-  emit --arg backend "$backend" --arg text "$text" --argjson requested "$lines" \
-    '{schema:$schema, task:$task, generated:$now, available:true, backend:$backend,
+  printf '%s' "$text" | emit -Rs --arg backend "$backend" --argjson requested "$lines" \
+    'input as $text | {schema:$schema, task:$task, generated:$now, available:true, backend:$backend,
       lines_requested:$requested,
       lines:($text | split("\n")), text:$text}'
 }
 
 # --- commits --------------------------------------------------------------
 read_commits() {
-  local limit=${OPT_N:-50} wt branch base base_ref head log
+  local limit=${OPT_N:-50} wt branch base default base_ref head log total
   num_or_die "$limit" 1 500 --limit
   wt=$(meta worktree)
   [ -n "$wt" ] && [ -d "$wt" ] || unavailable no-worktree "the task has no local copy on this machine"
@@ -140,26 +147,30 @@ read_commits() {
   if [ -n "$branch" ] && g show-ref --verify --quiet "refs/heads/$branch"; then
     head="refs/heads/$branch"
   fi
+  # shellcheck source=bin/fm-dod-lib.sh
+  . "$SCRIPT_DIR/fm-dod-lib.sh"
+  # shellcheck source=bin/fm-tangle-lib.sh
+  . "$SCRIPT_DIR/fm-tangle-lib.sh"
   base=$(meta base_branch)
-  if [ -z "$base" ]; then
-    base=$(g symbolic-ref --quiet --short refs/remotes/origin/HEAD 2>/dev/null || true)
-    base=${base#origin/}
-  fi
+  default=$base
+  [ -n "$default" ] || default=$(fm_default_branch "$wt") || unavailable no-base "no base branch found in the local copy"
   base_ref=
-  for cand in ${base:+"origin/$base" "$base"} origin/main main origin/master master; do
-    if g rev-parse --verify --quiet "$cand^{commit}" >/dev/null 2>&1; then base_ref=$cand; break; fi
-  done
+  if g rev-parse --verify --quiet "refs/remotes/origin/$default^{commit}" >/dev/null 2>&1; then
+    base_ref=$(fm_review_base "$wt" "$default" "$head" "$(meta mode)" "$base" "$FM_HOME/config" 2>/dev/null)
+  elif g rev-parse --verify --quiet "refs/heads/$default^{commit}" >/dev/null 2>&1; then
+    base_ref="refs/heads/$default"
+  fi
   [ -n "$base_ref" ] || unavailable no-base "no base branch found in the local copy"
   log=$(g log --no-color --max-count="$limit" \
     --format='%H%x1f%an%x1f%at%x1f%ct%x1f%s%x1e' "$base_ref..$head" 2>/dev/null) \
     || unavailable git-failed "git log failed in the local copy"
   total=$(g rev-list --count "$base_ref..$head" 2>/dev/null || echo 0)
-  emit --arg log "$log" --arg base "$base_ref" --arg head "$head" --arg branch "$branch" \
+  printf '%s' "$log" | emit -Rs --arg base "${base_ref#refs/heads/}" --arg head "$head" --arg branch "$branch" \
     --argjson total "${total:-0}" --argjson limit "$limit" \
     '{schema:$schema, task:$task, generated:$now, available:true,
       branch:(if $branch == "" then null else $branch end), base:$base, head:$head,
       total:$total, limit:$limit, truncated:($total > $limit),
-      commits:[$log | split("\u001e")[] | ltrimstr("\n") | select(length > 0)
+      commits:[input | split("\u001e")[] | ltrimstr("\n") | select(length > 0)
         | split("\u001f")
         | {sha:.[0], author:.[1], authored_at:(.[2]|tonumber), committed_at:(.[3]|tonumber), subject:.[4]}]}'
 }
@@ -173,12 +184,14 @@ nm_db() {  # <dir>
 }
 
 read_validation() {
-  local project branch db out
+  local project branch wt db out
   need_python
   project=$(meta project)
   branch=$(meta branch)
   [ -n "$project" ] && [ -n "$branch" ] || unavailable no-branch "the task records no project and branch"
-  db=$(nm_db "${project}") || unavailable no-state "no-mistakes state database not found"
+  wt=$(meta worktree)
+  [ -d "$wt" ] || wt=$project
+  db=$(nm_db "$wt") || unavailable no-state "no-mistakes state database not found"
   out=$(python3 - "$db" "$project" "$branch" <<'PY'
 import json, os, sqlite3, sys
 from contextlib import closing
@@ -223,7 +236,7 @@ try:
             steps.append(step)
             for f in fs:
                 all_findings.append(dict(step=s["step_name"], **f))
-            if s["status"] == "fix_review" and gate is None:
+            if s["status"] in ("awaiting_approval", "fix_review") and gate is None:
                 gate = s["step_name"]
         sev = {}
         for f in all_findings:
@@ -242,7 +255,7 @@ except sqlite3.Error as e:
     print(json.dumps({"available": False, "reason": "state-unreadable", "detail": str(e)}))
 PY
 ) || unavailable state-unreadable "the state database reader failed"
-  emit --argjson body "$out" '{schema:$schema, task:$task, generated:$now} + $body'
+  printf '%s' "$out" | emit '{schema:$schema, task:$task, generated:$now} + input'
 }
 
 read_gate_runs() {
@@ -324,7 +337,7 @@ except sqlite3.Error as e:
     print(json.dumps({"available": False, "reason": "state-unreadable", "detail": str(e)}))
 PY
 ) || { emit --argjson since "$since" '{schema:$schema, generated:$now, since:$since, available:false, reason:"state-unreadable"}'; return 0; }
-  emit --argjson since "$since" --argjson body "$out" '{schema:$schema, generated:$now, since:$since, until:$now} + $body'
+  printf '%s' "$out" | emit --argjson since "$since" '{schema:$schema, generated:$now, since:$since, until:$now} + input'
 }
 
 # --- checks ---------------------------------------------------------------
@@ -397,16 +410,16 @@ print(json.dumps({"state": state, "total": len(checks), "counts": counts, "check
 ') || unavailable read-failed "gh-axi pr checks printed no readable checks table"
     if [ "$max_age" -gt 0 ] && mkdir -p "$cache_dir" 2>/dev/null; then
       if tmp=$(mktemp "$cache_dir/.checks.XXXXXX" 2>/dev/null); then
-        if ! { jq -cn --arg pr "$pr" --argjson at "$fetched" --argjson body "$parsed" \
-          '{pr:$pr, fetched_at:$at, body:$body}' > "$tmp" && mv -f "$tmp" "$cache"; }; then
+        if ! { printf '%s' "$parsed" | jq -cn --arg pr "$pr" --argjson at "$fetched" \
+          '{pr:$pr, fetched_at:$at, body:input}' > "$tmp" && mv -f "$tmp" "$cache"; }; then
           rm -f "$tmp"
         fi
       fi
     fi
   fi
-  emit --arg pr "$pr" --argjson fetched "$fetched" --argjson cached "$cached" --argjson body "$parsed" \
+  printf '%s' "$parsed" | emit --arg pr "$pr" --argjson fetched "$fetched" --argjson cached "$cached" \
     '{schema:$schema, task:$task, generated:$now, available:true, pr:$pr,
-      fetched_at:$fetched, cached:$cached} + $body'
+      fetched_at:$fetched, cached:$cached} + input'
 }
 
 case "$SUB" in
