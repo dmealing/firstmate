@@ -790,9 +790,9 @@ if [ "$ACTIONABLE" -eq 1 ]; then
     start_handling_successor "$CLOSED_ARM_PID" || true
   fi
   {
-    # One line: the full ordinary-wake steps live in the session's supervision
-    # instructions (docs/supervision-protocols/claude.md), printed once.
-    printf 'firstmate watcher wake - one supervision event needs a handling turn now. Run bin/fm-wake-drain.sh, handle it, then run the printed WAKE_ACK_REQUIRED command; do NOT run bin/fm-watch-arm.sh.\n'
+    # The ordinary-wake steps live in the session's supervision instructions
+    # (docs/supervision-protocols/claude.md), so this carries only the wake.
+    printf 'firstmate watcher wake\n'
     if [ "$HOST_MODE" -eq 1 ]; then
       [ -n "$OUT" ] && awk '/^supervision-host:/ { print; next } /^(signal:|stale:|check:|heartbeat)/ && shown++ < 8' "$OUT" 2>/dev/null
     else

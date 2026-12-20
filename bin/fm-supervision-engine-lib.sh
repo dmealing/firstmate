@@ -41,8 +41,11 @@
 # verified engine facts each argument list below is built from.
 #
 # Record-only turns: with FM_SUPERVISION_ENGINE_RECORD_ONLY=1 the turn still
-# offers the same tools but allows only Read, so every command the engine asks
-# to run is refused unrun and listed in the result's permission_denials. The
+# offers the same tools, but loads no user, project, or local settings, allows
+# only Read, and denies every Bash command, including the read-only ones the
+# CLI would otherwise run unasked, so each command the engine asks to run is
+# refused unrun and listed in the result's permission_denials. The deny rule is
+# Bash(**): a bare Bash deny withholds the tool, leaving nothing to record. The
 # decision replay (bin/fm-decision-replay.sh) uses it; the host never sets it.
 #
 # Test seams: FM_SUPERVISION_ENGINE_CLAUDE_BIN names the claude executable
@@ -355,11 +358,12 @@ fm_supervision_engine_turn() {
     claude)
       # The prompt is the first positional argument, ahead of the variadic
       # tool and directory options that would otherwise absorb it.
-      local allowed=Bash
-      [ "${FM_SUPERVISION_ENGINE_RECORD_ONLY:-}" != 1 ] || allowed=Read
+      local permissions=(--allowedTools Bash Read)
+      [ "${FM_SUPERVISION_ENGINE_RECORD_ONLY:-}" != 1 ] \
+        || permissions=(--allowedTools Read --setting-sources '' --settings '{"permissions":{"deny":["Bash(**)"]}}')
       # shellcheck disable=SC2054 # Bash,Read is one --tools value.
       args=(-p "$(cat "$message")" --safe-mode --system-prompt-file "$prompt"
-        --tools Bash,Read --permission-mode dontAsk --allowedTools "$allowed" Read
+        --tools Bash,Read --permission-mode dontAsk "${permissions[@]}"
         --model "$model" --output-format json)
       root_phys=$(cd "$FM_ROOT" 2>/dev/null && pwd -P) || root_phys=$FM_ROOT
       home_phys=$(cd "$FM_HOME" 2>/dev/null && pwd -P) || home_phys=$FM_HOME

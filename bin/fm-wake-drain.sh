@@ -623,9 +623,10 @@ EOF
   printf 'OPEN DECISIONS: <key> is the [key=...] printed before the verb; a token inside a note is prose, not a key.\n' || return 1
 }
 
-# drain_hint_once <name>: whether to print the named how-to footer. Always for
+# drain_hint_once <name>: whether to print the named how-to text. Always for
 # the branch actor and whenever the main-session key is unknown; otherwise
-# once per main session, remembered in state/.drain-hints (current key only).
+# once per main session, remembered in state/.drain-hints (current key only)
+# until a session start, including a clear or compaction, removes that file.
 drain_hint_once() {
   local key file="$STATE/.drain-hints"
   [ "$ACTOR" = main ] || return 0
@@ -740,6 +741,7 @@ EOF
 # outcomes a later drain would present again.
 print_branch_outcomes_section() {
   local config rows through captain routine line seq task task_line target i
+  local heading
   local text='' used=0 shown=0 held=0 bytes item_bytes=600 captain_bytes=4000 routine_bytes=2000
   local routine_lines='' routine_count=0 routine_shown=0
   local -a captain_tasks=() captain_lines=() captain_line_bytes=()
@@ -797,7 +799,9 @@ print_branch_outcomes_section() {
 $captain
 ROWS
   if [ "$shown" -gt 0 ]; then
-    text="BRANCH OUTCOMES (captain outcomes the supervision session recorded for you, one line per task, oldest first; each says what was true when it was recorded, so check the task's current state first, including its still-open decisions listed above under OPEN DECISIONS, and sort them into still open and already settled, such as a decision since answered, a PR since merged, or a task since finished - process the still-open ones as firstmate: tell the captain, land or merge what is ready, answer or escalate a decision, or act on a blocker; your reply to the captain covers only those, as if the settled ones had never been listed, and a settled one needs only the acknowledgement):
+    heading="BRANCH OUTCOMES (captain outcomes, oldest first):"
+    ! drain_hint_once branch-outcomes || heading="BRANCH OUTCOMES (captain outcomes the supervision session recorded for you, one line per task, oldest first; each says what was true when it was recorded, so check the task's current state first, including its still-open decisions listed above under OPEN DECISIONS, and sort them into still open and already settled, such as a decision since answered, a PR since merged, or a task since finished - process the still-open ones as firstmate: tell the captain, land or merge what is ready, answer or escalate a decision, or act on a blocker; your reply to the captain covers only those, as if the settled ones had never been listed, and a settled one needs only the acknowledgement):"
+    text="$heading
 "
     for line in "${captain_lines[@]}"; do
       text="$text$line

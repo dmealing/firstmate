@@ -2,8 +2,7 @@
 # fm-router.sh - the model-free wake router, in log-only mode.
 #
 # Usage:
-#   fm-router.sh classify <kind> <key> [<status-line> [<task-kind> [<yolo>]]]
-#   fm-router.sh classify-row <row>
+#   fm-router.sh classify <kind> <key> [<status-lines> [<task-kind> [<yolo> [<payload>]]]]
 #   fm-router.sh log-queue
 #
 # CONTRACT (this header is the one owner of the rule table).
@@ -31,11 +30,12 @@
 #     check any other key                         model   unknown-check
 #     signal *.turn-ended                         script  turn-ended-peek
 #     signal, no readable status line             model   unreadable-signal
-#     signal, by the line's verb:
+#     signal payload marked needs-decision: with no needs-decision line, unless
+#       another line already needs a model        model   needs-decision-marker
+#     signal, by each line's verb:
 #       working | paused                          record  progress
 #       captain-held                              record  held-receipt
 #       resolved                                  script  resolved-key
-#       done | resolved carrying corr=            script  correlated-receipt
 #       any line tagged [for=captain] [class=outcome]
 #                                                 show    captain-outcome
 #       needs-decision for the captain, keyed, with a nonblank question
@@ -56,11 +56,12 @@
 #   grammar) are read when present; status_line_route_tags supplies the
 #   verb's defaults when they are absent.
 #
-#   classify prints `class=<class> rule=<rule>`. classify-row takes one wake
-#   queue row (epoch TAB seq TAB kind TAB key TAB payload) and reads the named
-#   task's latest status line and its metadata's kind and yolo; the line read is
-#   the latest at classification time, which is how the supervisor that drains
-#   the row sees it too.
+#   A signal event may carry several status lines: each is classed and the most
+#   severe verdict stands (model, then show, script, record; the later line on a
+#   tie).
+#
+#   classify prints `class=<class> rule=<rule>`; <status-lines> is newline
+#   separated and <payload> is the wake row's payload.
 #   log-queue classes every row of this home's state/.wake-queue above the
 #   state/.router-verdict-seq high-water mark and records each verdict as a
 #   router.verdict fleet-ledger event (docs/fleet-ledger.md), then advances the
@@ -69,6 +70,11 @@
 #   depends on it. bin/fm-wake-drain.sh calls it before every presentation, so
 #   the actor that drains a row (FM_SUPERVISION_ACTOR, main when unset) is
 #   recorded beside the verdict.
+#   A signal row's lines are those the drain has not yet presented from the
+#   task's status log, or its latest line when none is unread. A row's task is
+#   the status file's (signal), the one whose metadata records the endpoint
+#   (stale), or the one a task-specific check key names; its metadata supplies
+#   kind and yolo.
 set -u
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 FM_ROOT="${FM_ROOT_OVERRIDE:-$(cd "$SCRIPT_DIR/.." && pwd)}"
@@ -103,9 +109,6 @@ route_signal_line() {
     working|paused) verdict record progress; return ;;
     captain-held) verdict record held-receipt; return ;;
   esac
-  case "$verb:$text" in
-    done:corr=*|resolved:corr=*) verdict script correlated-receipt; return ;;
-  esac
   if [ "$verb" = resolved ]; then verdict script resolved-key; return; fi
   if [ "$for:$class" = captain:outcome ]; then verdict show captain-outcome; return; fi
   case "$verb" in
@@ -138,9 +141,29 @@ route_signal_line() {
   verdict model unknown-signal
 }
 
-# route <kind> <key> <status-line> <task-kind> <yolo>
+# route_signal_lines <status-lines> <task-kind> <yolo> <payload>
+route_signal_lines() {
+  local line verb rank best=0 best_class='' best_rule='' asked=0
+  while IFS= read -r line; do
+    [ -n "${line//[[:space:]]/}" ] || continue
+    route_signal_line "$line" "$2" "$3"
+    case "$ROUTER_CLASS" in model) rank=4 ;; show) rank=3 ;; script) rank=2 ;; *) rank=1 ;; esac
+    [ "$rank" -lt "$best" ] || { best=$rank best_class=$ROUTER_CLASS best_rule=$ROUTER_RULE; }
+    status_line_verb "$line" verb
+    [ "$verb" != needs-decision ] || asked=1
+  done <<< "$1"
+  if [ "$best" -eq 0 ]; then
+    verdict model unreadable-signal
+  elif [ "$best" -lt 4 ] && [ "$asked" -eq 0 ] && [[ $4 == needs-decision:* ]]; then
+    verdict model needs-decision-marker
+  else
+    verdict "$best_class" "$best_rule"
+  fi
+}
+
+# route <kind> <key> <status-lines> <task-kind> <yolo> <payload>
 route() {
-  local kind=$1 key=$2 line=$3 task_kind=$4 yolo=$5
+  local kind=$1 key=$2 lines=$3 task_kind=$4 yolo=$5 payload=$6
   case "$kind" in
     heartbeat) verdict script heartbeat-reconcile ;;
     stale) verdict script stale-peek ;;
@@ -160,12 +183,7 @@ route() {
     signal)
       case "$key" in
         *.turn-ended) verdict script turn-ended-peek ;;
-        *)
-          if [ -z "${line//[[:space:]]/}" ]; then
-            verdict model unreadable-signal
-          else
-            route_signal_line "$line" "$task_kind" "$yolo"
-          fi ;;
+        *) route_signal_lines "$lines" "$task_kind" "$yolo" "$payload" ;;
       esac ;;
     *) verdict model unknown-kind ;;
   esac
@@ -178,32 +196,62 @@ meta_field() {
   sed -n "s/^$2=//p" "$meta" | head -n 1
 }
 
-# The task a signal or stale row names: the status file's basename without its
-# suffix. Check and heartbeat rows name no task.
-row_task() {  # <kind> <key>
-  case "$1" in
-    signal|stale) local t=${2%.status}; t=${t%.turn-ended}; case "$t" in ''|.*|*[!A-Za-z0-9._-]*) ;; *) printf '%s' "$t" ;; esac ;;
+# The task a task-specific check key names; empty for any other key.
+check_task() {  # <key>
+  local key=$1 task='' meta id
+  case "$key" in
+    merged-*) task=${key#merged-}; task=${task%%-http*} ;;
+    pr-follow:*|attention-priority:*|reconcile-request:*|progress-orphan:*) task=${key#*:} ;;
+    captain-hold-due:*|hold-sibling:*|open-decision:*) task=${key#*:}; task=${task%%:*} ;;
+    */*.check.sh)
+      task=${key##*/}; task=${task%.check.sh}
+      [ -f "$STATE/$task.meta" ] || task='' ;;
+    parked-gate-*|local-gate-*|secondmate-*)
+      for meta in "$STATE"/*.meta; do
+        id=${meta##*/}; id=${id%.meta}
+        case "$key" in
+          *"-$id-"*|*"-$id") [ "${#id}" -le "${#task}" ] || task=$id ;;
+        esac
+      done ;;
   esac
+  printf '%s' "$task"
+}
+
+# The task a wake row names, or empty when it names none.
+row_task() {  # <kind> <key>
+  local t=''
+  case "$1" in
+    signal) t=${2%.status}; t=${t%.turn-ended} ;;
+    stale)
+      t=$(window_to_task "$2" "$STATE")
+      [ -f "$STATE/$t.meta" ] || t='' ;;
+    check) t=$(check_task "$2") ;;
+  esac
+  case "$t" in ''|.*|*[!A-Za-z0-9._-]*) ;; *) printf '%s' "$t" ;; esac
 }
 
 # classify_row <row>: sets ROUTER_CLASS, ROUTER_RULE, ROUTER_TASK, ROUTER_SEQ, ROUTER_KIND.
 ROUTER_TASK='' ROUTER_SEQ='' ROUTER_KIND=''
 classify_row() {
-  local epoch seq kind key payload task line='' task_kind='' yolo='' status
+  local epoch seq kind key payload task lines='' task_kind='' yolo='' status
   IFS=$'\t' read -r epoch seq kind key payload <<< "$1"
-  : "$epoch" "$payload"
+  : "$epoch"
   task=$(row_task "$kind" "$key")
   if [ -n "$task" ]; then
     status="$STATE/$task.status"
     if [ "$kind" = signal ] && [ -f "$status" ] && [ ! -L "$status" ]; then
-      line=$(last_status_line "$status" 2>/dev/null) || line=''
+      if lines=$(status_new_lines_since_cursor "$status" 2>/dev/null); then
+        [ -n "$lines" ] || lines=$(last_status_line "$status" 2>/dev/null) || lines=''
+      else
+        lines=''
+      fi
     fi
     task_kind=$(meta_field "$task" kind)
     yolo=$(meta_field "$task" yolo)
     [ -n "$task_kind" ] || task_kind=ship
   fi
   ROUTER_TASK=$task ROUTER_SEQ=$seq ROUTER_KIND=$kind
-  route "$kind" "$key" "$line" "$task_kind" "$yolo"
+  route "$kind" "$key" "$lines" "$task_kind" "$yolo" "$payload"
 }
 
 log_queue() {
@@ -236,12 +284,7 @@ log_queue() {
 case "${1:-}" in
   classify)
     [ $# -ge 3 ] || { usage >&2; exit 2; }
-    route "$2" "$3" "${4:-}" "${5:-ship}" "${6:-}"
-    printf 'class=%s rule=%s\n' "$ROUTER_CLASS" "$ROUTER_RULE"
-    ;;
-  classify-row)
-    [ $# -eq 2 ] || { usage >&2; exit 2; }
-    classify_row "$2"
+    route "$2" "$3" "${4:-}" "${5:-ship}" "${6:-}" "${7:-}"
     printf 'class=%s rule=%s\n' "$ROUTER_CLASS" "$ROUTER_RULE"
     ;;
   log-queue)

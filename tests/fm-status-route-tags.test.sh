@@ -27,7 +27,7 @@ test_verb_table() {
     stamped=$(status_stamp_line "$line") || fail "could not stamp '$line'"
     assert_equals "$want" "$(tags_of "$stamped")" "tags for '$line'"
   done <<'TABLE'
-needs-decision [key=k]: merge?|for=captain class=question
+needs-decision [key=k]: merge?|for=firstmate class=question
 blocked [key=b]: credential|for=firstmate class=question
 done: PR ready|for=firstmate class=outcome
 failed: broke|for=firstmate class=outcome
@@ -69,7 +69,7 @@ test_real_writer_tags_its_line() {
   printf 'schema=fm-secondmate-parent.v1\nroute=local\nparent_home=%s\n' "$parent" > "$mate/.fm-secondmate-parent"
   FM_HOME="$mate" "$REPORT" needs-decision 0123456789abcdef "pick a base" || fail "report helper failed"
   line=$(tail -1 "$parent/state/pinned.status")
-  assert_equals 'for=captain class=question' "$(tags_of "$line")" "the report helper's line is tagged"
+  assert_equals 'for=firstmate class=question' "$(tags_of "$line")" "the report helper's line is tagged"
   assert_equals needs-decision "$(status_line_verb "$line")" "the report helper's verb survives"
   pass "a real firstmate status writer tags the line it appends"
 }

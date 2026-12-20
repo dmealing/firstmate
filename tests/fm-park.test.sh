@@ -435,7 +435,7 @@ test_park_stops_agent_records_lane_and_leases_slot() {
     || mode=$(stat -f %Lp "$w/state/lane.review-park" 2>/dev/null) \
     || fail "park: could not read record mode"
   [ "$mode" = 600 ] || fail "park: record is not private (mode=$mode)"
-  tail -1 "$w/state/lane.status" | grep -q "^paused \[at=[0-9]*\]: parked on review: PR $GH_URL clean at ${head:0:12}" \
+  tail -1 "$w/state/lane.status" | grep -q "^paused \[at=[0-9]*\] \[for=none\] \[class=progress\]: parked on review: PR $GH_URL clean at ${head:0:12}" \
     || fail "park: no declared wait in the status log: $(tail -1 "$w/state/lane.status")"
   [ "$(cat "$w/gh.count")" = 2 ] || fail "park: expected a fresh gate read and a re-check before the stop, got $(cat "$w/gh.count") reads"
   out=$(run_park "$w" list)
@@ -910,7 +910,7 @@ expect_relaunch() {  # <world> <label> <trigger-substring>
   grep -qF "$want" "$world/control.log" || fail "$label: the relaunch note does not carry the trigger"
   grep -qF "same local copy on the same branch" "$world/control.log" || fail "$label: the note does not name the same copy and branch"
   [ ! -e "$world/state/lane.review-park" ] || fail "$label: park record kept after relaunch"
-  tail -1 "$world/state/lane.status" | grep -q "^working \[at=[0-9]*\]: relaunched from review park: .*$want" \
+  tail -1 "$world/state/lane.status" | grep -q "^working \[at=[0-9]*\] \[for=none\] \[class=progress\]: relaunched from review park: .*$want" \
     || fail "$label: no working line: $(tail -1 "$world/state/lane.status")"
 }
 

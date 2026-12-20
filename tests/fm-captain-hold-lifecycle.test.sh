@@ -1437,13 +1437,13 @@ EOF
     || fail "could not create quoted-record captain call"
   run_captain "$mate" hold quoted-record-call --reason "quoted record choice pending" \
     --origin quoted-origin >/dev/null || fail "quoted-record hold failed"
-  assert_grep 'needs-decision [key=captain-hold-quoted-record-call-1]: captain hold quoted-record-call: quoted record choice pending' \
+  assert_grep 'needs-decision [key=captain-hold-quoted-record-call-1] [for=captain]: captain hold quoted-record-call: quoted record choice pending' \
     <(sed -E 's/ \[at=[0-9]+\]( \[for=[a-z]+\])?( \[class=[a-z]+\])?//' "$channel") "body prose was incorrectly counted as a resolution record"
 
   run_captain "$mate" hold dated-call --title "Choose the dated release" \
     --reason "dated choice pending" --repo sample --until 2099-01-01 >/dev/null \
     || fail "dated mate hold failed"
-  assert_grep 'needs-decision [key=captain-hold-dated-call-1] [until=2099-01-01]: captain hold dated-call: dated choice pending' \
+  assert_grep 'needs-decision [key=captain-hold-dated-call-1] [until=2099-01-01] [for=captain]: captain hold dated-call: dated choice pending' \
     <(sed -E 's/ \[at=[0-9]+\]( \[for=[a-z]+\])?( \[class=[a-z]+\])?//' "$channel") "a dated hold did not publish its structured deferral date"
   # Re-holding A -> B -> A keeps one key, and the parent fold reads that key's
   # latest line, so the final A must reach the channel; an exact retry of the
@@ -1452,7 +1452,7 @@ EOF
     || fail "re-dated mate hold failed"
   run_captain "$mate" hold dated-call --reason "dated choice pending" --until 2099-01-01 >/dev/null \
     || fail "restored-date mate hold failed"
-  assert_equals 'needs-decision [key=captain-hold-dated-call-1] [until=2099-01-01]: captain hold dated-call: dated choice pending' \
+  assert_equals 'needs-decision [key=captain-hold-dated-call-1] [until=2099-01-01] [for=captain]: captain hold dated-call: dated choice pending' \
     "$(grep -F 'captain-hold-dated-call-1' "$channel" | tail -n 1 | sed -E 's/ \[at=[0-9]+\]( \[for=[a-z]+\])?( \[class=[a-z]+\])?//')" \
     "a hold restored to an earlier date did not reach the parent channel"
   run_captain "$mate" hold dated-call --reason "dated choice pending" --until 2099-01-01 >/dev/null \
@@ -1463,7 +1463,7 @@ EOF
   run_captain "$mate" hold mate-call --title "Choose the mate release" \
     --reason "release choice pending" --repo sample >/dev/null \
     || fail "mate hold failed"
-  assert_grep 'needs-decision [key=captain-hold-mate-call-1]: captain hold mate-call: release choice pending' \
+  assert_grep 'needs-decision [key=captain-hold-mate-call-1] [for=captain]: captain hold mate-call: release choice pending' \
     <(sed -E 's/ \[at=[0-9]+\]( \[for=[a-z]+\])?( \[class=[a-z]+\])?//' "$channel") "the mate's hold did not reach the parent channel"
   run_captain "$mate" hold mate-call --reason "release choice pending" >/dev/null \
     || fail "repeated mate hold failed"
@@ -1478,7 +1478,7 @@ EOF
 
   run_captain "$mate" hold mate-call --reason "second release choice" >/dev/null \
     || fail "re-hold after release failed"
-  assert_grep 'needs-decision [key=captain-hold-mate-call-2]: captain hold mate-call: second release choice' \
+  assert_grep 'needs-decision [key=captain-hold-mate-call-2] [for=captain]: captain hold mate-call: second release choice' \
     <(sed -E 's/ \[at=[0-9]+\]( \[for=[a-z]+\])?( \[class=[a-z]+\])?//' "$channel") "a re-held task did not open a distinct parent decision"
   printf 'ship it\n' > "$decision"
   run_captain "$mate" answer mate-call --decision-file "$decision" >/dev/null \

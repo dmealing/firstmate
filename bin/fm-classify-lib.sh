@@ -559,8 +559,8 @@ status_line_at_epoch() {  # <status-line> -> epoch; nonzero when unknown
 # status_line_route_tags for an untagged line, such as one a worker wrote.
 # A tag the writer already put in the head is kept, so a writer that knows
 # better (a captain question it relays) states it before stamping.
-# Default by verb: needs-decision is for the captain, a question; blocked is
-# for firstmate, a question; done and failed are for firstmate, an outcome;
+# Default by verb: needs-decision and blocked are for firstmate, a question, so
+# a captain question is one whose writer says [for=captain]; done and failed are for firstmate, an outcome;
 # resolved and captain-held are for no one, a receipt; every other verb is for
 # no one, progress. The tags are part of the stamp: _fm_status_untimed removes
 # them with the time tag, so a stamped line's identity is still its bytes
@@ -570,8 +570,7 @@ status_line_route_tags() {  # <status-line> <out-var> -> " [for=..] [class=..]" 
   __fm_route_head=${1%%:*}
   status_line_verb "$1" __fm_route_verb
   case "$__fm_route_verb" in
-    needs-decision) __fm_route_for=captain __fm_route_class=question ;;
-    blocked) __fm_route_for=firstmate __fm_route_class=question ;;
+    needs-decision|blocked) __fm_route_for=firstmate __fm_route_class=question ;;
     done|failed) __fm_route_for=firstmate __fm_route_class=outcome ;;
     resolved|captain-held) __fm_route_for=none __fm_route_class=receipt ;;
     *) __fm_route_for=none __fm_route_class=progress ;;

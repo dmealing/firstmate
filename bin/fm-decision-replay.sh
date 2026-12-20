@@ -11,18 +11,29 @@
 #
 # CONTRACT (this header is the one owner).
 #   Input is read-only: the source home's state/branch-outcomes.jsonl (the
-#   events its supervisor handled, with the verdict and summary it gave),
+#   wakes its supervisor handled, with the verdict and summary it gave),
 #   state/<task>.status (for the status lines each event carried),
 #   state/home-summary.json (for the state card),
-#   state/<task>.meta (task kind and merge posture), and
+#   state/<task>.meta (task kind and merge posture), data/<task>/brief.md
+#   (named on the task card), and
 #   config/branch-prompt-include.md (the home rules). Nothing is written under
 #   the source home; every output goes under --out, which must lie outside it.
-#   Status lines come from each event task's state/<task>.status by its [at=]
-#   stamp; unstamped lines are skipped.
 #   The window defaults to the three days ending at the newest outcome.
 #
-#   Every event in the window is classed by bin/fm-router.sh against its
-#   newest status line at that moment; the router share needs no model.
+#   An event is one recorded wake: outcome rows that share a wake text, one per
+#   task, are one event, its verdict captain when any row's is; notice rows are
+#   not wakes. Each event is classed by bin/fm-router.sh under its recorded
+#   wake kind (signal, stale, check, heartbeat; anything else is unknown), a
+#   signal by every status file it names and the most severe verdict; the
+#   router share needs no model.
+#   The record holds no wake time, so it is estimated per event: 30 seconds
+#   after the first status line, among those of its tasks since their previous
+#   outcome, that is not working, resolved, or captain-held (else the last
+#   working line), and never after the outcome's own time. With no such line no
+#   status line newer than the previous outcome is used. An event's status
+#   lines are those after its task's previous event up to that bound (the
+#   latest one when none), read by their [at=] stamp; unstamped lines are
+#   skipped.
 #   Events the router classes as needing a model are then sampled evenly, up
 #   to --max-decisions (default 200), and each runs as one fresh decision
 #   conversation: the bin/fm-branch-prompt.sh --decision prompt, and a first
@@ -39,15 +50,16 @@
 #   the budget is spent. --dry-run builds every message and the router share
 #   but starts no engine.
 #
-#   Outputs under --out: events.tsv (one row per event: seq, epoch, task,
+#   Outputs under --out: events.tsv (one row per event: seq, epoch, tasks,
 #   actual verdict, silent, router class, router rule), card.txt,
 #   messages/<seq>.txt, results/<seq>.json and decisions.tsv (per decision:
 #   seq, weighted, input, cache_read, write_5m, write_1h, output, turns,
-#   engine verdict, recorded commands, rc), commands/<seq>.txt, and
+#   engine verdict, recorded commands, rc; a failed decision that reports no
+#   usage is charged --reserve), commands/<seq>.txt, and
 #   replay-report.md, which --report regenerates from those files.
 #   The card each decision sees is today's published summary aged to the
-#   event's time, with last decisions taken only from outcomes recorded before
-#   the event; Read calls see the home as it is now. The report says so.
+#   event's estimated time, with last decisions taken only from outcomes
+#   recorded before it; Read calls see the home as it is now. The report says so.
 set -u
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 CODE_ROOT="$(cd "$SCRIPT_DIR/.." && pwd)"
@@ -127,15 +139,15 @@ report() {
       awk -F'\t' '
         $11 == 0 { ok++; w += $2; i += $3; cr += $4; c5 += $5; c1 += $6; o += $7; t += $8; cmds += $10
                    if (min == "" || $2 < min) min = $2; if ($2 > max) max = $2 }
-        $11 != 0 { bad++ }
+        $11 != 0 { bad++; fw += $2 }
         END {
           printf "%d decisions completed, %d failed.\n\n", ok, bad
           if (ok) {
             printf "| Measure | Per decision (mean) |\n| --- | --- |\n"
             printf "| Weighted tokens | %.0f (min %d, max %d) |\n", w / ok, min, max
             printf "| Input | %.0f |\n| Cache read | %.0f |\n| Cache write, 5 minute | %.0f |\n| Cache write, 1 hour | %.0f |\n| Output | %.0f |\n| Model calls | %.1f |\n| Commands recorded | %.1f |\n", i / ok, cr / ok, c5 / ok, c1 / ok, o / ok, t / ok, cmds / ok
-            printf "\nTotal weighted tokens: %d (%.2f weekly points at 9.0M weighted a point).\n", w, w / 9000000
           }
+          if (w + fw) printf "\nTotal weighted tokens: %d (%.2f weekly points at 9.0M weighted a point).\n", w + fw, (w + fw) / 9000000
         }' "$decisions"
       printf '\n## Quality: decision verdict against the supervisor'"'"'s verdict\n\n'
       awk -F'\t' 'NR == FNR { actual[$1] = $4; next } $11 == 0 { m[actual[$1] "\t" $9]++; n++ }
@@ -164,7 +176,8 @@ report() {
       done
     fi
     printf '\n## Limits\n\n'
-    printf -- '- Events are the ones the supervision session reported an outcome for; events main handled itself are not in this record.\n'
+    printf -- '- Events are the wakes the supervision session reported an outcome for; wakes main handled itself are not in this record.\n'
+    printf -- '- Wake times are not recorded, so each is estimated from the status lines; a replayed event may see fewer lines than the supervisor did.\n'
     printf -- '- The state card is built from the home'"'"'s current published summary, aged to each event'"'"'s time, not the summary of that moment.\n'
     printf -- '- Read calls see the home as it is now, and commands were recorded, not run, so a decision never saw a command'"'"'s output.\n'
   } > "$out/replay-report.md"
@@ -182,9 +195,13 @@ fi
 HOME_DIR=$(cd "$HOME_DIR" && pwd -P)
 OUTCOMES="$HOME_DIR/state/branch-outcomes.jsonl"
 [ -s "$OUTCOMES" ] || die "the home has no recorded supervisor outcomes"
-mkdir -p "$OUT"/messages "$OUT"/results "$OUT"/commands "$OUT"/engine-state || die "cannot create $OUT"
+probe=$OUT below=''
+while [ ! -d "$probe" ]; do below="/$(basename "$probe")$below"; probe=$(dirname "$probe"); done
+case "$below/" in */../*) die "--out must not use .. below a missing directory" ;; esac
+probe=$(cd "$probe" && pwd -P) || die "cannot resolve $OUT"
+case "${probe%/}$below/" in "$HOME_DIR"/*) die "--out must lie outside the source home" ;; esac
+mkdir -p "$OUT"/messages "$OUT"/results "$OUT"/commands "$OUT"/engine-state "$OUT"/status "$OUT"/lines || die "cannot create $OUT"
 OUT=$(cd "$OUT" && pwd -P)
-case "$OUT/" in "$HOME_DIR"/*) die "--out must lie outside the source home" ;; esac
 
 [ -n "$UNTIL" ] || UNTIL=$(tail -n 1 "$OUTCOMES" | jq -r '.epoch // empty')
 case "$UNTIL" in ''|*[!0-9]*) die "cannot read the newest outcome's time" ;; esac
@@ -192,35 +209,38 @@ case "$UNTIL" in ''|*[!0-9]*) die "cannot read the newest outcome's time" ;; esa
 printf '%s to %s (Unix time), %s\n' "$SINCE" "$UNTIL" \
   "$(date -u -d "@$SINCE" '+%Y-%m-%d %H:%M UTC' 2>/dev/null || true) to $(date -u -d "@$UNTIL" '+%Y-%m-%d %H:%M UTC' 2>/dev/null || true)" > "$OUT/window"
 
-jq -c --argjson s "$SINCE" --argjson u "$UNTIL" \
-  'select((.epoch // 0) >= $s and (.epoch // 0) <= $u) | {seq, epoch, task, wake, verdict, silent, summary}' \
-  "$OUTCOMES" > "$OUT/events.jsonl" || die "cannot read the outcomes"
+# One wake event per line, from a day before the window so that each event in
+# it knows its tasks' previous one.
+jq -cn --argjson s "$((SINCE - 86400))" --argjson u "$UNTIL" '
+  reduce (inputs | select((.epoch // 0) >= $s and (.epoch // 0) <= $u and .verdict != "notice")) as $r ([];
+    (last // null) as $p
+    | ($r.task // "") as $task
+    | if $p != null and ($r.wake // "") != "" and $p.wake == $r.wake and ($p.tasks | index([$task])) == null
+      then .[-1] |= (.tasks += [$task]
+        | .verdict = (if $r.verdict == "captain" then "captain" else .verdict end)
+        | .silent = (.silent and $r.silent == true)
+        | .summary += "; " + ($r.summary // ""))
+      else . + [{seq: $r.seq, epoch: $r.epoch, wake: ($r.wake // ""), tasks: [$task], verdict: $r.verdict,
+                 silent: ($r.silent == true), summary: ($r.summary // "")}]
+      end)
+  | .[]
+  | .files = ([ .wake | scan("[^\\s]+\\.(?:status|turn-ended)(?=\\s|$)") | split("/") | last ] | unique)
+  | .tasks = ([ .tasks[], (.files[] | sub("\\.(status|turn-ended)$"; "")) ]
+      | map(select(test("^[A-Za-z0-9_-][A-Za-z0-9._-]*$"))) | unique)
+  | .kind = (.wake | [splits("[: \n]")] | first // "" | if . == "needs-decision" then "signal" else . end)
+  ' "$OUTCOMES" > "$OUT/events-all.jsonl" || die "cannot read the outcomes"
+jq -c --argjson s "$SINCE" 'select(.epoch >= $s)' "$OUT/events-all.jsonl" > "$OUT/events.jsonl"
 
-# Status lines by task, from a week before the window, oldest first, read from
-# each event task's append-only status file by its [at=] stamp.
-: > "$OUT/status.tsv"
-jq -r '.task // empty' "$OUT/events.jsonl" | sort -u | while IFS= read -r t; do
-  case "$t" in ''|*/*|.*) continue ;; esac
+# Status lines by task, "<epoch> TAB <line>" in file order.
+jq -r '.tasks[]' "$OUT/events-all.jsonl" | sort -u | while IFS= read -r t; do
+  : > "$OUT/status/$t"
   [ -f "$HOME_DIR/state/$t.status" ] || continue
-  awk -v t="$t" -v s="$((SINCE - 7 * 86400))" -v u="$UNTIL" '
+  awk -v u="$UNTIL" '
     match($0, /\[at=[0-9]+\]/) {
       ts = substr($0, RSTART + 4, RLENGTH - 5) + 0
-      if (ts >= s && ts <= u) { gsub(/\t/, " "); print ts "\t" t "\t" $0 }
-    }' "$HOME_DIR/state/$t.status" >> "$OUT/status.tsv"
+      if (ts <= u) { gsub(/\t/, " "); print ts "\t" $0 }
+    }' "$HOME_DIR/state/$t.status" > "$OUT/status/$t"
 done
-
-# One row per event: seq epoch task verdict silent line recent(\x1f-joined, up to 5)
-jq -r '[.seq, .epoch, .task, .verdict, (.silent | tostring), "E"] | @tsv' "$OUT/events.jsonl" > "$OUT/.events.raw"
-awk -F'\t' -v OFS='\t' '{ print $1, $2, "S", $3 }' "$OUT/status.tsv" > "$OUT/.status.raw"
-awk -F'\t' -v OFS='\t' '{ print $2, $1, "T", $3, $4, $5 }' "$OUT/.events.raw" \
-  | cat "$OUT/.status.raw" - | sort -t "$(printf '\t')" -k1,1n -k3,3 \
-  | awk -F'\t' -v OFS='\t' '
-      $3 == "S" { t = $2; n[t]++; buf[t, n[t] % 5] = $4; last[t] = $4; next }
-      $3 == "T" {
-        t = $4; recent = ""
-        for (i = n[t] - 4; i <= n[t]; i++) if (i >= 1) recent = recent (recent == "" ? "" : "\037") buf[t, i % 5]
-        print $2, $1, t, $5, $6, last[t], recent
-      }' | sort -t "$(printf '\t')" -k1,1n > "$OUT/.joined.tsv"
 
 meta_field() {  # <task> <field>
   local meta="$HOME_DIR/state/$1.meta"
@@ -228,15 +248,88 @@ meta_field() {  # <task> <field>
   [ -f "$meta" ] && sed -n "s/^$2=//p" "$meta" | head -n 1
 }
 
+# trigger <task> <after> <record-epoch>: the time of the line that raised the wake.
+trigger() {
+  awk -F'\t' -v p="$2" -v r="$3" '
+    $1 > p && $1 <= r {
+      v = $2; sub(/[ :[].*/, "", v)
+      if (v == "working") w = $1
+      else if (v != "resolved" && v != "captain-held") { found = 1; print $1; exit }
+    }
+    END { if (!found && w != "") print w }' "$OUT/status/$1"
+}
+
+# lines_between <task> <after> <upto>: the lines in that span, else the latest one.
+lines_between() {
+  awk -F'\t' -v a="$2" -v b="$3" '
+    $1 <= b { last = $2; if ($1 > a) { print $2; n++ } }
+    END { if (!n && last != "") print last }' "$OUT/status/$1"
+}
+
+route() {  # <classify args...>
+  FM_HOME="$OUT/engine-state" "$SCRIPT_DIR/fm-router.sh" classify "$@"
+}
+
+severity() {  # <verdict-line>
+  case "$1" in "class=model "*) echo 4 ;; "class=show "*) echo 3 ;; "class=script "*) echo 2 ;; "class=record "*) echo 1 ;; *) echo 0 ;; esac
+}
+
+declare -A prev_record=() prev_bound=()
 : > "$OUT/events.tsv"
-while IFS=$'\t' read -r seq epoch task verdict silent line recent; do
-  kind=$(meta_field "$task" kind); [ -n "$kind" ] || kind=ship
-  yolo=$(meta_field "$task" yolo)
-  verdict_line=$(FM_HOME="$OUT/engine-state" "$SCRIPT_DIR/fm-router.sh" classify signal "$task.status" "$line" "$kind" "$yolo")
+: > "$OUT/.plan"
+while IFS=$'\t' read -r seq epoch kind verdict silent tasks files wake <&3; do
+  tasks=${tasks#-} files=${files#-} wake=${wake#-}
+  IFS=, read -ra task_list <<< "$tasks"
+  IFS=, read -ra file_list <<< "$files"
+  bound=0 found=0
+  for t in ${task_list[@]+"${task_list[@]}"}; do
+    before=${prev_record[$t]:-$((epoch - 3600))}
+    at=$(trigger "$t" "$before" "$epoch")
+    if [ -n "$at" ]; then
+      found=1 at=$((at + 30))
+      [ "$at" -le "$epoch" ] || at=$epoch
+    else
+      at=$before
+    fi
+    [ "$at" -le "$bound" ] || bound=$at
+  done
+  [ "${#task_list[@]}" -gt 0 ] || bound=$epoch
+  at=$epoch
+  [ "$found" -eq 0 ] || at=$bound
+  : > "$OUT/lines/$seq"
+  verdict_line=''
+  for t in ${task_list[@]+"${task_list[@]}"}; do
+    since=${prev_bound[$t]:-${prev_record[$t]:-$((epoch - 3600))}}
+    prev_record[$t]=$epoch prev_bound[$t]=$bound
+    [ "$epoch" -ge "$SINCE" ] || continue
+    [ "$kind" = signal ] || continue
+    case ",$files," in *",$t.status,"*) lines_between "$t" "$since" "$bound" >> "$OUT/lines/$seq" ;; esac
+    task_kind=$(meta_field "$t" kind); yolo=$(meta_field "$t" yolo)
+    for f in ${file_list[@]+"${file_list[@]}"}; do
+      case "$f" in
+        "$t.status") v=$(route signal "$f" "$(lines_between "$t" "$since" "$bound")" "${task_kind:-ship}" "$yolo" "$wake") ;;
+        "$t.turn-ended") v=$(route signal "$f") ;;
+        *) continue ;;
+      esac
+      [ "$(severity "$v")" -lt "$(severity "$verdict_line")" ] || verdict_line=$v
+    done
+  done
+  [ "$epoch" -ge "$SINCE" ] || continue
+  if [ -z "$verdict_line" ]; then
+    case "$kind" in
+      signal) verdict_line=$(route signal '') ;;
+      check) verdict_line=$(route check "${wake#check: }") ;;
+      *) verdict_line=$(route "$kind" "$kind") ;;
+    esac
+  fi
   class=${verdict_line#class=}; class=${class%% *}
   rule=${verdict_line##*rule=}
-  printf '%s\t%s\t%s\t%s\t%s\t%s\t%s\n' "$seq" "$epoch" "$task" "$verdict" "$silent" "$class" "$rule" >> "$OUT/events.tsv"
-done < "$OUT/.joined.tsv"
+  printf '%s\t%s\t%s\t%s\t%s\t%s\t%s\n' "$seq" "$epoch" "${tasks:--}" "$verdict" "$silent" "$class" "$rule" >> "$OUT/events.tsv"
+  printf '%s\t%s\t%s\t%s\t%s\t%s\t%s\n' "$seq" "$at" "$bound" "$kind" "${tasks:--}" "${files:--}" "${wake:--}" >> "$OUT/.plan"
+done 3< <(jq -r '[.seq, .epoch, (.kind | if . == "" then "-" else . end), .verdict, (.silent | tostring),
+    (.tasks | join(",") | if . == "" then "-" else . end),
+    (.files | join(",") | if . == "" then "-" else . end),
+    (.wake | gsub("[\t\r\n]+"; " ") | if . == "" then "-" else . end)] | @tsv' "$OUT/events-all.jsonl")
 
 # Outcomes from a day before the window, for each event's card view.
 jq -c --argjson s "$((SINCE - 86400))" --argjson u "$UNTIL" \
@@ -251,23 +344,55 @@ fi
 
 # ---- messages ---------------------------------------------------------------
 
-build_message() {  # <seq> <epoch> <task> <line> <recent> -> stdout
-  local seq=$1 epoch=$2 task=$3 line=$4 recent=$5 card kind project pr view="$OUT/card-views/$1"
+# shellcheck source=bin/fm-classify-lib.sh
+. "$SCRIPT_DIR/fm-classify-lib.sh"
+
+task_card() {  # <task> <upto>
+  local task=$1 upto=$2 kind project pr title open
+  kind=$(meta_field "$task" kind); project=$(meta_field "$task" project); pr=$(meta_field "$task" pr)
+  printf '\n# TASK CARD\n\ntask=%s kind=%s project=%s pr=%s\n' "$task" "${kind:-unknown}" "${project:-unknown}" "${pr:-none}"
+  title=$(jq -r --arg id "$task" '[(.queued // [])[], (.active_children // [])[] | select(.id == $id) | .title // .name // empty] | first // empty' \
+    "$HOME_DIR/state/home-summary.json" 2>/dev/null)
+  [ -z "$title" ] || printf 'title=%s\n' "$title"
+  [ ! -f "$HOME_DIR/data/$task/brief.md" ] || printf 'brief=%s\n' "$HOME_DIR/data/$task/brief.md"
+  awk -F'\t' -v b="$upto" '$1 <= b { print $2 }' "$OUT/status/$task" > "$OUT/.upto"
+  open=$(status_open_decisions "$OUT/.upto" "${kind:-ship}")
+  printf 'Open questions:\n'
+  if [ -z "$open" ]; then
+    printf -- '- none\n'
+  else
+    printf '%s\n' "$open" | awk -F'\t' '{ print "- [" $1 "] " $2 ": " $3 }' | cut -c1-400
+  fi
+  printf 'Recent status lines, oldest first:\n'
+  tail -n 5 "$OUT/.upto" | cut -c1-400 | sed 's/^/- /'
+}
+
+build_message() {  # <seq> <time> <upto> <kind> <tasks> <files> <wake> -> stdout
+  local seq=$1 at=$2 upto=$3 kind=$4 tasks=${5#-} files=${6#-} wake=${7#-} card key t view="$OUT/card-views/$1"
+  local -a task_list
   # The card's last decisions come only from outcomes recorded before the event.
   mkdir -p "$view"
-  jq -c --argjson e "$epoch" 'select((.epoch // 0) < $e)' "$OUT/.outcomes-before" 2>/dev/null | tail -n 50 > "$view/branch-outcomes.jsonl"
+  ln -sf "$HOME_DIR/state/"*.status "$view/" 2>/dev/null
+  jq -c --argjson e "$at" 'select((.epoch // 0) < $e)' "$OUT/.outcomes-before" 2>/dev/null | tail -n 50 > "$view/branch-outcomes.jsonl"
   card=$(FM_STATE_OVERRIDE="$view" FM_CONFIG_OVERRIDE="$HOME_DIR/config" "$SCRIPT_DIR/fm-state-card.sh" \
-    --summary "$HOME_DIR/state/home-summary.json" --now "$epoch" 2>/dev/null) || card='(no state card)'
-  kind=$(meta_field "$task" kind); project=$(meta_field "$task" project); pr=$(meta_field "$task" pr)
+    --summary "$HOME_DIR/state/home-summary.json" --now "$at" 2>/dev/null) || card='(no state card)'
   printf 'REPLAY: this is a replay of a past event. Commands are recorded, not run: a refused Bash call has been recorded, so do not retry it - decide as if it ran, and end with the DECISION line.\n\n'
   printf '# HOME RULES\n\n'
   if [ -s "$HOME_DIR/config/branch-prompt-include.md" ]; then cat "$HOME_DIR/config/branch-prompt-include.md"; else printf '(none)\n'; fi
   printf '\n# STATE CARD\n\n%s\n\n' "$card"
-  printf '# EVENT\n\nseq=%s kind=signal key=%s.status time=%s\n%s\n\n' "$seq" "$task" \
-    "$(date -u -d "@$epoch" '+%Y-%m-%dT%H:%M:%SZ' 2>/dev/null || printf '%s' "$epoch")" "${line:-(no status line recorded)}"
-  printf '# TASK CARD\n\ntask=%s kind=%s project=%s pr=%s\nRecent status lines, oldest first:\n' \
-    "$task" "${kind:-unknown}" "${project:-unknown}" "${pr:-none}"
-  printf '%s\n' "$recent" | tr '\037' '\n' | cut -c1-400 | sed 's/^/- /'
+  key=$kind
+  [ "$kind" != signal ] || key=${files//,/ }
+  printf '# EVENT\n\nseq=%s kind=%s key=%s time=%s\n' "$seq" "$kind" "$key" \
+    "$(date -u -d "@$at" '+%Y-%m-%dT%H:%M:%SZ' 2>/dev/null || printf '%s' "$at")"
+  if [ "$kind" != signal ]; then
+    printf '%s\n' "${wake:-(no wake text recorded)}"
+  elif [ -s "$OUT/lines/$seq" ]; then
+    cut -c1-400 "$OUT/lines/$seq"
+  else
+    printf '(no status line recorded)\n'
+  fi
+  IFS=, read -ra task_list <<< "$tasks"
+  for t in ${task_list[@]+"${task_list[@]}"}; do task_card "$t" "$upto"; done
 }
 
 awk -F'\t' '$6 == "model" { print $1 }' "$OUT/events.tsv" > "$OUT/.model-seqs"
@@ -280,8 +405,8 @@ else
     "$OUT/.model-seqs" > "$OUT/sample"
 fi
 while IFS= read -r seq; do
-  IFS=$'\t' read -r _ epoch task _ _ line recent < <(awk -F'\t' -v s="$seq" '$1 == s' "$OUT/.joined.tsv")
-  build_message "$seq" "$epoch" "$task" "$line" "$recent" > "$OUT/messages/$seq.txt"
+  IFS=$'\t' read -r _ at upto kind tasks files wake < <(awk -F'\t' -v s="$seq" '$1 == s' "$OUT/.plan")
+  build_message "$seq" "$at" "$upto" "$kind" "$tasks" "$files" "$wake" > "$OUT/messages/$seq.txt"
 done < "$OUT/sample"
 
 if [ "$DRY" = 1 ]; then
@@ -327,6 +452,7 @@ decide() {  # <seq>
     "$result" > "$OUT/commands/$seq.txt" 2>/dev/null || : > "$OUT/commands/$seq.txt"
   cmds=$(wc -l < "$OUT/commands/$seq.txt" | tr -d ' ')
   [ "$rc" -ne 0 ] || [ "$(jq -r '.is_error' "$result" 2>/dev/null)" = false ] || rc=1
+  [ "$rc" -eq 0 ] || [ "${w%% *}" != 0 ] || w="$RESERVE 0 0 0 0 0 0"
   printf '%s\t%s\t%s\t%s\t%s\n' "$seq" "$(printf '%s' "$w" | tr ' ' '\t')" "$verdict" "$cmds" "$rc" > "$OUT/results/$seq.row"
 }
 

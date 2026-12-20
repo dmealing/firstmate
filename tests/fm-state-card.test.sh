@@ -122,14 +122,36 @@ test_posture_and_rejects_foreign_input() {
   local home="$TMP_ROOT/posture" out
   make_home "$home" 0 0 0 0 0 0
   printf 'quiet\n' > "$home/state/.afk"
-  out=$(card "$home" --pace "pace: steady") || fail "card failed"
-  assert_contains "$out" "Posture: quiet. Pace: pace: steady." "posture and pace reach the header"
+  printf 'steady\n' > "$home/state/pace-line"
+  out=$(card "$home") || fail "card failed"
+  assert_contains "$out" "Posture: quiet. Pace: steady." "posture and pace reach the header"
   printf '{"schema":"other"}' > "$home/summary.json"
   if card "$home" >/dev/null 2>&1; then fail "a non-summary document was accepted"; fi
   pass "posture and pace reach the header and a foreign document is refused"
 }
 
+test_blocked_counts_once_and_workers_show_age() {
+  local home="$TMP_ROOT/once" out
+  make_home "$home" 2 0 0 0 0 0
+  printf 'working [at=%s]: start\nworking [at=%s]: more\n' "$((NOW - 3 * DAY))" "$NOW" > "$home/state/w0.status"
+  jq '.decisions_open = [
+        {id:"w1",key:"cred",verb:"blocked",summary:"credential missing",source:"status"},
+        {id:"held",key:"held",verb:"captain-hold",summary:"pick one",hold_until:null,hold_age_days:1,source:"backlog"}]
+      | .holds = [
+        {id:"w1",title:"held",reason:"worker blocked",source:"child-state"},
+        {id:"held",title:"held",reason:"captain hold",source:"backlog"},
+        {id:"other",title:"held",reason:"waiting on a release",source:"backlog"}]' \
+    "$home/summary.json" > "$home/next.json"
+  mv "$home/next.json" "$home/summary.json"
+  out=$(card "$home") || fail "card failed"
+  assert_contains "$out" "waiting on captain 1, blocked 2," "a captain hold and a blocked worker count once"
+  assert_contains "$out" "Blocked or waiting on something else (2):" "the blocked section lists each once"
+  assert_contains "$out" "(3d)" "a live worker shows its age from its first stamped line"
+  pass "blocked work counts once and live workers show their age"
+}
+
 fm_test_run \
+  test_blocked_counts_once_and_workers_show_age \
   test_byte_identical_while_records_unchanged \
   test_section_and_card_caps \
   test_fourteen_day_rule_and_newest_first \

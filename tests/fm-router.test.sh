@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # Behavioral coverage for bin/fm-router.sh: the rule table through `classify`,
-# row classification against a task's status and metadata, and log-only
+# queue rows classed against their task's status and metadata, and log-only
 # verdict logging into the fleet ledger once per wake sequence.
 set -u
 
@@ -40,11 +40,12 @@ test_rule_table() {
   expect 'class=record rule=progress' signal task.status 'paused [wait=job]: tests'
   expect 'class=record rule=held-receipt' signal task.status 'captain-held [key=k]: parked'
   expect 'class=script rule=resolved-key' signal task.status 'resolved [key=k]: answered'
-  expect 'class=script rule=correlated-receipt' signal task.status 'done: corr=abc123 reply ready'
+  expect 'class=model rule=done-review' signal task.status 'done [corr=0123456789abcdef]: reply ready'
   expect 'class=show rule=captain-outcome' signal task.status 'done [for=captain] [class=outcome]: shipped'
-  expect 'class=show rule=captain-question' signal task.status 'needs-decision [key=merge]: merge the PR?'
-  expect 'class=model rule=captain-question-malformed' signal task.status 'needs-decision: which one?'
-  expect 'class=model rule=captain-question-malformed' signal task.status "needs-decision [key=long]: $(printf 'x%.0s' $(seq 1 301))"
+  expect 'class=show rule=captain-question' signal task.status 'needs-decision [for=captain] [key=merge]: merge the PR?'
+  expect 'class=model rule=firstmate-question' signal task.status 'needs-decision [key=merge]: merge the PR?'
+  expect 'class=model rule=captain-question-malformed' signal task.status 'needs-decision [for=captain]: which one?'
+  expect 'class=model rule=captain-question-malformed' signal task.status "needs-decision [for=captain] [key=long]: $(printf 'x%.0s' $(seq 1 301))"
   expect 'class=model rule=firstmate-question' signal task.status 'needs-decision [for=firstmate] [key=k]: which base?'
   expect 'class=model rule=blocked' signal task.status 'blocked [key=b]: credential missing'
   expect 'class=model rule=failed' signal task.status 'failed: build broke'
@@ -54,22 +55,44 @@ test_rule_table() {
   expect 'class=model rule=done-review' signal task.status 'done: PR https://example.test/pr/2 opened' ship on
   expect 'class=record rule=tagged-receipt' signal task.status 'note [for=none] [class=receipt]: recorded'
   expect 'class=model rule=unknown-signal' signal task.status 'note: something unlisted'
+  expect 'class=model rule=blocked' signal task.status $'blocked [key=b]: credential missing\nworking: meanwhile'
+  expect 'class=model rule=needs-decision-marker' signal task.status 'working: building' ship off 'needs-decision: task.status'
   pass "router rule table classes every listed event and sends unknown events to a model"
 }
 
-test_row_reads_status_and_meta() {
-  local home=$TMP_ROOT/row got tab=$'\t'
+# logged <home> <kind> <key>: queue one row and print its logged "class rule task".
+logged() {
+  local home=$1 seq tab=$'\t'
+  seq=$(($(cat "$home/seq" 2>/dev/null || echo 0) + 1))
+  printf '%s\n' "$seq" > "$home/seq"
+  printf '100%s%s%s%s%s%s%s%s: %s\n' "$tab" "$seq" "$tab" "$2" "$tab" "$3" "$tab" "$2" "$3" >> "$home/state/.wake-queue"
+  FM_HOME=$home bash "$ROUTER" log-queue || fail "log-queue exited non-zero"
+  jq -rs 'last | "\(.class) \(.rule) \(.task)"' "$home/state/fleet-ledger.jsonl"
+}
+
+test_rows_read_the_task_they_name() {
+  local home=$TMP_ROOT/row
   mkdir -p "$home/state" "$home/config"
-  printf 'kind=ship\nyolo=on\n' > "$home/state/task.meta"
+  : > "$home/config/fleet-ledger"
+  printf 'kind=ship\nyolo=on\nwindow=fleet:fm-task\n' > "$home/state/task.meta"
   printf 'working: start\ndone: PR https://example.test/pr/3 checks green\n' > "$home/state/task.status"
-  got=$(FM_HOME=$home bash "$ROUTER" classify-row "1${tab}4${tab}signal${tab}task.status${tab}signal:task.status")
-  assert_equals "class=script rule=ship-done-green-approved" "$got" "row classification read the latest line and yolo"
-  printf 'kind=scout\n' > "$home/state/task.meta"
-  got=$(FM_HOME=$home bash "$ROUTER" classify-row "1${tab}5${tab}signal${tab}task.status${tab}signal:task.status")
-  assert_equals "class=model rule=scout-done" "$got" "row classification read the task kind"
-  got=$(FM_HOME=$home bash "$ROUTER" classify-row "1${tab}6${tab}signal${tab}gone.status${tab}signal:gone.status")
-  assert_equals "class=model rule=unreadable-signal" "$got" "a missing status file needs a model"
-  pass "row classification reads the task's latest status line and metadata"
+  assert_equals 'script ship-done-green-approved task' "$(logged "$home" signal task.status)" \
+    "a signal row read the status lines and yolo"
+  printf 'needs-decision [key=k]: which base?\nworking: meanwhile\n' > "$home/state/task.status"
+  assert_equals 'model firstmate-question task' "$(logged "$home" signal task.status)" \
+    "an earlier unread question outranks the latest line"
+  assert_equals 'script stale-peek task' "$(logged "$home" stale fleet:fm-task)" \
+    "a stale row is attributed through the metadata window"
+  assert_equals 'script stale-peek null' "$(logged "$home" stale fleet:fm-other)" \
+    "a window no metadata records names no task"
+  assert_equals 'show pr-follow-notice task' "$(logged "$home" check pr-follow:task)" "a keyed check row names its task"
+  assert_equals 'script merged-refresh task' "$(logged "$home" check merged-task-https://example.test/pr/3)" \
+    "a merge check row names its task"
+  assert_equals 'model unknown-check task' "$(logged "$home" check local-gate-task-run1)" \
+    "a gate check row names its task"
+  assert_equals 'model unreadable-signal gone' "$(logged "$home" signal gone.status)" \
+    "a missing status file needs a model"
+  pass "queue rows are attributed to their task and classed by every unread line"
 }
 
 test_log_queue_is_once_per_sequence_and_opt_in() {
@@ -112,6 +135,6 @@ test_drain_logs_without_changing_its_output() {
 }
 
 fm_test_run test_rule_table
-fm_test_run test_row_reads_status_and_meta
+fm_test_run test_rows_read_the_task_they_name
 fm_test_run test_log_queue_is_once_per_sequence_and_opt_in
 fm_test_run test_drain_logs_without_changing_its_output

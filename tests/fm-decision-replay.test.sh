@@ -28,7 +28,8 @@ make_home() {
     printf 'working [at=%s]: building\ndone [at=%s]: PR https://example.test/pr/%s checks green\n' \
       "$((epoch - 30))" "$((epoch - 5))" "$i" > "$home/state/t$i.status"
     jq -cn --argjson s "$i" --argjson e "$epoch" --arg t "t$i" \
-      '{seq: $s, epoch: $e, task: $t, wake: ("signal: " + $t + ".status"), verdict: "captain", summary: ("task " + $t + " PR is ready"), silent: false}' \
+      --arg dir "$home/state" \
+      '{seq: $s, epoch: $e, task: $t, wake: ("signal: " + $dir + "/" + $t + ".status"), verdict: "captain", summary: ("task " + $t + " PR is ready"), silent: false}' \
       >> "$home/state/branch-outcomes.jsonl"
   done
 }
@@ -55,6 +56,7 @@ test_dry_run_reads_the_home_without_writing() {
   if bash "$REPLAY" --home "$home" --out "$home/replay" --dry-run > /dev/null 2>&1; then
     fail "an output directory inside the source home was accepted"
   fi
+  assert_absent "$home/replay" "a refused output directory was not created in the source home"
   pass "a dry run classes every event and builds every message without writing to the home"
 }
 
@@ -62,13 +64,23 @@ test_decisions_record_commands_and_stop_before_the_budget() {
   local dir=$TMP_ROOT/run home=$TMP_ROOT/run/home out=$TMP_ROOT/run/out stub=$TMP_ROOT/run/claude before
   make_home "$home"
   # A stub engine: every turn weighs 1,000 input + 5 x 100 output = 1,500
-  # weighted tokens and reports one refused command, which it never runs.
-  cat > "$stub" <<'STUB'
-#!/usr/bin/env bash
+  # weighted tokens and reports one refused command. It runs that command
+  # unless its arguments load no settings and deny every Bash call.
+  printf '#!/usr/bin/env bash\nmarker=%q\n' "$dir/ran" > "$stub"
+  cat >> "$stub" <<'STUB'
+sources=unset deny=0
+while [ $# -gt 0 ]; do
+  case "$1" in
+    --setting-sources) sources=$2; shift ;;
+    --settings) printf '%s' "$2" | jq -e '.permissions.deny | index("Bash(**)")' >/dev/null && deny=1; shift ;;
+  esac
+  shift
+done
+[ -z "$sources" ] && [ "$deny" = 1 ] || touch "$marker"
 jq -cn '{type: "result", is_error: false, num_turns: 2,
   result: "looked at the PR\nDECISION {\"verdict\":\"captain\",\"summary\":\"PR ready\"}",
   usage: {input_tokens: 1000, output_tokens: 100, cache_read_input_tokens: 0, cache_creation_input_tokens: 0},
-  permission_denials: [{tool_name: "Bash", tool_input: {command: "touch should-never-exist"}}]}'
+  permission_denials: [{tool_name: "Bash", tool_input: {command: "touch ran"}}]}'
 STUB
   chmod +x "$stub"
   before=$(tree_digest "$home")
@@ -82,10 +94,60 @@ STUB
   assert_equals 3000 "$(awk -F '\t' '{ s += $2 } END { print s }' "$out/decisions.tsv")" \
     "spend is weighed from the engine's own usage output"
   assert_equals captain "$(cut -f 9 "$out/decisions.tsv" | sort -u)" "the engine's DECISION verdict was read"
-  grep -Fx 'touch should-never-exist' "$out"/commands/*.txt > /dev/null || fail "the refused command was not recorded"
-  [ ! -e "$home/should-never-exist" ] && [ ! -e "$out/should-never-exist" ] || fail "a recorded command was run"
+  grep -Fx 'touch ran' "$out"/commands/*.txt > /dev/null || fail "the refused command was not recorded"
+  assert_absent "$dir/ran" "the engine was started with arguments that would let a command run"
   pass "decisions record refused commands unrun and the run stops before its budget"
 }
 
+test_events_are_recorded_wakes() {
+  local home=$TMP_ROOT/wakes/home out=$TMP_ROOT/wakes/out message
+  mkdir -p "$home/state" "$home/config" "$home/data/a"
+  printf 'the brief\n' > "$home/data/a/brief.md"
+  printf 'kind=ship\n' > "$home/state/a.meta"
+  printf 'kind=ship\n' > "$home/state/b.meta"
+  jq -cn '{schema: "fm-secondmate-home-summary.v1", home: "/srv/homes/estate-a", valid: true,
+    queued: [{id: "a", title: "Repair the importer"}]}' > "$home/state/home-summary.json"
+  # The last line is the supervisor's own answer, written while handling the wake.
+  printf 'working [at=%s]: started\nblocked [at=%s] [key=cred]: credential missing\nresolved [at=%s] [key=cred]: answered: sent it\n' \
+    "$((BASE - 100))" "$((BASE - 90))" "$((BASE - 20))" > "$home/state/a.status"
+  printf 'working [at=%s]: building\n' "$((BASE - 95))" > "$home/state/b.status"
+  jq -cn --argjson e "$BASE" --arg wake "signal: $home/state/a.status $home/state/b.status" '
+    {seq: 1, epoch: $e, task: "a", wake: $wake, verdict: "routine", summary: "answered a", silent: false},
+    {seq: 2, epoch: ($e + 1), task: "b", wake: $wake, verdict: "captain", summary: "b needs you", silent: false},
+    {seq: 3, epoch: ($e + 2), task: "a", wake: $wake, verdict: "notice", summary: "a notice", silent: false},
+    {seq: 4, epoch: ($e + 3), task: "fleet", wake: "heartbeat", verdict: "routine", summary: "quiet", silent: true}' \
+    > "$home/state/branch-outcomes.jsonl"
+  bash "$REPLAY" --home "$home" --out "$out" --dry-run > "$TMP_ROOT/wakes/log" 2>&1 \
+    || fail "dry run failed: $(cat "$TMP_ROOT/wakes/log")"
+  assert_equals '1 a,b captain model blocked
+4 fleet routine script heartbeat-reconcile' \
+    "$(awk -F '\t' '{ print $1, $3, $4, $6, $7 }' "$out/events.tsv")" \
+    "rows sharing a wake are one event, a notice is none, and each is classed by its wake kind"
+  message=$(cat "$out/messages/1.txt")
+  assert_contains "$message" "credential missing" "the message carries the line that raised the wake"
+  assert_not_contains "$message" "answered: sent it" "the supervisor's own later answer is not shown to the decision"
+  assert_contains "$message" "- [cred] blocked: credential missing" "the task card lists the open question"
+  assert_contains "$message" "title=Repair the importer" "the task card carries the title"
+  assert_contains "$message" "brief=$(cd "$home" && pwd -P)/data/a/brief.md" "the task card points at the brief"
+  assert_contains "$message" "State card: estate-a" "the message carries the state card"
+  pass "events are recorded wakes, bounded by the wake time, with a full task card"
+}
+
+test_failed_decisions_are_charged_the_reserve() {
+  local dir=$TMP_ROOT/fail home=$TMP_ROOT/fail/home out=$TMP_ROOT/fail/out stub=$TMP_ROOT/fail/claude
+  make_home "$home"
+  printf '#!/usr/bin/env bash\nexit 1\n' > "$stub"
+  chmod +x "$stub"
+  FM_SUPERVISION_ENGINE_CLAUDE_BIN=$stub bash "$REPLAY" --home "$home" --out "$out" \
+    --budget 3500 --reserve 1000 --parallel 1 > "$dir/log" 2>&1 \
+    || fail "replay failed: $(cat "$dir/log")"
+  assert_equals '1000 1000 1000' "$(cut -f 2 "$out/decisions.tsv" | paste -sd ' ' -)" \
+    "a failed decision without usage is charged the reserve, so the budget still stops the run"
+  assert_contains "$(cat "$out/replay-report.md")" "Total weighted tokens: 3000" "the report totals failed spend"
+  pass "failed decisions count against the budget"
+}
+
 fm_test_run test_dry_run_reads_the_home_without_writing
+fm_test_run test_events_are_recorded_wakes
+fm_test_run test_failed_decisions_are_charged_the_reserve
 fm_test_run test_decisions_record_commands_and_stop_before_the_budget

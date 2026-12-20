@@ -3,30 +3,33 @@
 # projection of its home summary that a fresh decision conversation reads in
 # place of a long supervisor transcript.
 #
-# Usage: fm-state-card.sh [--summary <file>] [--now <epoch>] [--pace <line>]
-#                         [--estate <name>]
+# Usage: fm-state-card.sh [--summary <file>] [--now <epoch>]
 #
 # CONTRACT (this header is the one owner of the card's format).
 #   Source: the `fm-fleet-snapshot.sh --secondmate-home-summary` document. With
 #   --summary the card projects that file; otherwise it takes a fresh local
-#   snapshot with the open-decision bound lifted (FM_STATE_CARD_DECISIONS,
-#   default 5000) so counts and the newest-first order see every decision
-#   rather than the published summary's first 20. Two further read-only inputs:
-#   the first non-blank lines of config/branch-prompt-include.md as the
-#   standing rules, and the tail of state/branch-outcomes.jsonl as the last
-#   decisions. Posture comes from state/.afk (attended when absent).
+#   snapshot with the summary's decision, hold, queue, and worker bounds lifted
+#   to 5000, so counts and the newest-first order see every record rather than
+#   the published summary's first 20. Further read-only inputs: the first
+#   non-blank lines of config/branch-prompt-include.md as the standing rules,
+#   the tail of state/branch-outcomes.jsonl as the last decisions, the first
+#   line of state/pace-line as the pace verdict (not recorded when absent), and
+#   the first [at=] stamp of each live worker's state/<id>.status as the start
+#   of its age. Posture comes from state/.afk (attended when absent).
 #   Sections and caps, each cap counting the section's own heading line:
 #     header (estate, UTC date, posture, pace, counts)  3 lines
 #     Standing rules                                     10 lines
-#     Live workers (id, kind, state, doing)               8 lines
+#     Live workers (id, kind, state, doing, age)          8 lines
 #     Waiting on the captain (count, newest with keys)    6 lines
 #     Blocked or waiting on something else                5 lines
 #     Queue head                                          3 lines
 #     Last decisions                                      5 lines
 #   Every line is cut to 150 characters and the whole card to 6,000. No
 #   question bodies, report text, or history beyond those lines.
-#   14-day rule: an open decision whose age is at least FM_STATE_CARD_MAX_AGE_DAYS
-#   (default 14) and that has no hold-until date leaves the card and is counted
+#   A captain-held row is listed only under Waiting on the captain, and a
+#   worker with a blocked decision only by that decision.
+#   14-day rule: an open decision whose age is at least 14 days
+#   and that has no hold-until date leaves the card and is counted
 #   as left off; it stays on Quarterdeck's Waiting list. A backlog hold ages
 #   by hold_age_days, a status decision by its opened_epoch; an unknown age
 #   stays on the card.
@@ -40,8 +43,8 @@ FM_ROOT="${FM_ROOT_OVERRIDE:-$(cd "$SCRIPT_DIR/.." && pwd)}"
 FM_HOME="${FM_HOME:-${FM_ROOT_OVERRIDE:-$FM_ROOT}}"
 STATE="${FM_STATE_OVERRIDE:-$FM_HOME/state}"
 CONFIG="${FM_CONFIG_OVERRIDE:-$FM_HOME/config}"
-MAX_AGE_DAYS=${FM_STATE_CARD_MAX_AGE_DAYS:-14}
-DECISIONS_BOUND=${FM_STATE_CARD_DECISIONS:-5000}
+MAX_AGE_DAYS=14
+SNAPSHOT_BOUND=5000
 
 usage() {
   sed -n '2,${/^#/!q;p;}' "$0" | sed 's/^# \{0,1\}//'
@@ -49,26 +52,24 @@ usage() {
 
 die() { printf 'fm-state-card.sh: %s\n' "$*" >&2; exit 2; }
 
-SUMMARY_FILE='' NOW='' PACE='' ESTATE=''
+SUMMARY_FILE='' NOW=''
 while [ $# -gt 0 ]; do
   case "$1" in
     --summary) [ $# -ge 2 ] || die '--summary needs a file'; SUMMARY_FILE=$2; shift 2 ;;
     --now) [ $# -ge 2 ] || die '--now needs an epoch'; NOW=$2; shift 2 ;;
-    --pace) [ $# -ge 2 ] || die '--pace needs a line'; PACE=$2; shift 2 ;;
-    --estate) [ $# -ge 2 ] || die '--estate needs a name'; ESTATE=$2; shift 2 ;;
     -h|--help) usage; exit 0 ;;
     *) die "unknown argument: $1" ;;
   esac
 done
 [ -n "$NOW" ] || NOW=$(date +%s)
 case "$NOW" in ''|*[!0-9]*) die "--now must be a whole epoch, got: $NOW" ;; esac
-case "$MAX_AGE_DAYS" in ''|*[!0-9]*) die "FM_STATE_CARD_MAX_AGE_DAYS must be a whole number" ;; esac
-case "$DECISIONS_BOUND" in ''|0|*[!0-9]*) die "FM_STATE_CARD_DECISIONS must be a positive whole number" ;; esac
 
 if [ -n "$SUMMARY_FILE" ]; then
   summary=$(cat -- "$SUMMARY_FILE") || die "cannot read summary: $SUMMARY_FILE"
 else
-  summary=$(FM_SNAPSHOT_SECONDMATE_DECISIONS=$DECISIONS_BOUND \
+  summary=$(FM_SNAPSHOT_SECONDMATE_DECISIONS=$SNAPSHOT_BOUND \
+    FM_SNAPSHOT_SECONDMATE_QUEUED=$SNAPSHOT_BOUND \
+    FM_SNAPSHOT_SECONDMATE_CHILDREN=$SNAPSHOT_BOUND \
     "$SCRIPT_DIR/fm-fleet-snapshot.sh" --secondmate-home-summary) || die 'home summary snapshot failed'
 fi
 printf '%s' "$summary" | jq -e '.schema == "fm-secondmate-home-summary.v1"' >/dev/null 2>&1 \
@@ -83,10 +84,19 @@ rules=''
 [ -f "$CONFIG/branch-prompt-include.md" ] && rules=$(grep -v '^[[:space:]]*$' "$CONFIG/branch-prompt-include.md" 2>/dev/null)
 outcomes=''
 [ -f "$STATE/branch-outcomes.jsonl" ] && outcomes=$(tail -n 50 "$STATE/branch-outcomes.jsonl" 2>/dev/null)
+pace=''
+[ -f "$STATE/pace-line" ] && pace=$(head -n 1 "$STATE/pace-line" 2>/dev/null)
+born=$(printf '%s' "$summary" | jq -r '.active_children[]?.id' | while IFS= read -r id; do
+  case "$id" in ''|.*|*/*) continue ;; esac
+  [ -f "$STATE/$id.status" ] || continue
+  at=$(grep -m 1 -o '\[at=[0-9]*[0-9]\]' "$STATE/$id.status" 2>/dev/null | head -n 1)
+  at=${at#\[at=}
+  [ -z "$at" ] || printf '%s\t%s\n' "$id" "${at%\]}"
+done)
 
 printf '%s' "$summary" | jq -r \
   --argjson now "$NOW" --argjson max_age "$MAX_AGE_DAYS" \
-  --arg posture "$posture" --arg pace "$PACE" --arg estate "$ESTATE" \
+  --arg posture "$posture" --arg pace "$pace" --arg born "$born" \
   --arg rules "$rules" --arg outcomes "$outcomes" '
   def one: tostring | gsub("[[:space:]]+"; " ") | sub("^ "; "") | sub(" $"; "");
   def cut: if length > 150 then .[:149] + "~" else . end;
@@ -102,14 +112,20 @@ printf '%s' "$summary" | jq -r \
   def aged_out: (.hold_until // null) == null and (age_days | type) == "number" and age_days >= $max_age;
   def newest_first: sort_by((opened) as $o | [(if $o == null then 1 else 0 end), -($o // 0), (.key // .id)]);
   . as $s
-  | ($estate | if . == "" then ($s.home // "home" | tostring | split("/") | map(select(. != "")) | last // "home") else . end) as $name
+  | ($s.home // "home" | tostring | split("/") | map(select(. != "")) | last // "home") as $name
+  | ([ $born | splits("\n") | select(length > 0) | split("\t") | {key: .[0], value: (.[1] | tonumber)} ] | from_entries) as $first_seen
   | ($s.decisions_open // []) as $decisions
   | [ $decisions[] | select(.verb == "needs-decision" or .verb == "captain-hold") ] as $asks
   | [ $asks[] | select(aged_out | not) ] as $asks_kept
   | [ $decisions[] | select(.verb != "needs-decision" and .verb != "captain-hold") ] as $other_decisions
   | [ $other_decisions[] | select(aged_out | not) ] as $other_kept
   | ($s.active_children // []) as $live
-  | [ ($s.holds // [])[] ] as $holds
+  | [ $decisions[] | select(.verb == "captain-hold") | .id ] as $captain_ids
+  | [ $decisions[] | select(.verb == "blocked") | .id ] as $blocked_ids
+  | [ ($s.holds // [])[]
+      | .id as $id
+      | select(($captain_ids | index($id)) == null)
+      | select(.source != "child-state" or ($blocked_ids | index($id)) == null) ] as $holds
   | [ ($s.queued // [])[]
       | select((.hold_kind // null) == null and ((.unresolved_blocker_ids // []) | length) == 0) ] as $ready
   | ($s.omitted // [] | map(select(.surface == "decisions_open") | .count) | add // 0) as $decisions_omitted
@@ -135,7 +151,8 @@ printf '%s' "$summary" | jq -r \
       (if ($live | length) == 0 then "- none" else
         ($live | sort_by(.id) | take(7)[]
          | "- " + .id + " " + (.kind // "task" | tostring) + " " + (.state // "unknown" | tostring)
-           + (if (.doing // "") == "" then "" else ": " + (.doing | one) end)) end),
+           + (if (.doing // "") == "" then "" else ": " + (.doing | one | if length > 100 then .[:99] + "~" else . end) end)
+           + ($first_seen[.id] as $at | if $at == null then "" else " (" + (($now - $at) / 86400 | floor | tostring) + "d)" end)) end),
       "",
       ("Waiting on the captain (" + ($asks_kept | length | tostring) + "):"),
       (if ($asks_kept | length) == 0 then "- none" else

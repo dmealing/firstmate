@@ -726,10 +726,10 @@ prefetch_task_observations() {  # <meta> <id>
   # still outstanding rather than after every read has finished.
   status_open_decisions "$status_capture" "$kind" > "$open_file" || current_rc=1
   # The epoch of each key's latest stamped opening line, so a consumer such as
-  # bin/fm-state-card.sh can age a status-sourced decision; unstamped or
-  # unkeyed openings simply have no entry.
-  awk '/^(needs-decision|blocked|captain-held)[ :[]/ && match($0, /\[key=[^]]*\]/) {
-         k = substr($0, RSTART + 5, RLENGTH - 6)
+  # bin/fm-state-card.sh can age a status-sourced decision; an unkeyed opening
+  # is recorded as `default`, and an unstamped one has no entry.
+  awk '/^(needs-decision|blocked|captain-held)[ :[]/ {
+         k = match($0, /\[key=[^]]*\]/) ? substr($0, RSTART + 5, RLENGTH - 6) : "default"
          if (match($0, /\[at=[0-9]+\]/)) e[k] = substr($0, RSTART + 4, RLENGTH - 5)
        } END { for (k in e) print k "\t" e[k] }' "$status_capture" \
     > "$SNAPSHOT_TASK_DIR/$id.open-epochs" 2>/dev/null || : > "$SNAPSHOT_TASK_DIR/$id.open-epochs"
