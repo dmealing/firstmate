@@ -255,7 +255,7 @@ fm_secondmate_liveness_probe() {  # <meta> <id> <full|poll>
     dead|missing)
       if [ -e "$STATE/$id.idle-exit" ] || [ -L "$STATE/$id.idle-exit" ]; then
         FM_SM_LIVE_STATUS=idle-exited
-        FM_SM_LIVE_REASON="stopped on purpose while idle; relaunches on its next routed message"
+        FM_SM_LIVE_REASON="stopped on purpose while idle; relaunches on its next routed message or parked-lane event"
         return 0
       fi
       FM_SM_LIVE_STATUS=relaunchable
