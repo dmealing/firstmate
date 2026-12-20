@@ -34,7 +34,7 @@ EOF
 st() {
   local h=$1
   shift
-  env -u FM_CONFIG_OVERRIDE -u FM_DATA_OVERRIDE -u FM_SETTINGS_ACTOR FM_HOME="$h" "$SETTINGS" "$@"
+  env -u FM_CONFIG_OVERRIDE -u FM_DATA_OVERRIDE FM_HOME="$h" "$SETTINGS" "$@"
 }
 
 # home_digest <home>: fingerprint of every path, size, and content, so a case
@@ -45,6 +45,9 @@ home_digest() {
 
 # jf <json> <filter>: read one field.
 jf() { printf '%s\n' "$1" | jq -r "$2"; }
+
+# owner_only <path>: "yes" when the file's mode is exactly 0600.
+owner_only() { if [ -n "$(find "$1" -maxdepth 0 -perm 600)" ]; then echo yes; else echo no; fi; }
 
 test_catalog_lists_every_documented_config_file() {
   local h listed missing='' f fam
@@ -100,11 +103,8 @@ test_list_shows_values_defaults_and_groups() {
   assert_equals "true" "$(jf "$out" '.settings[] | select(.name == "secondmate-accounts/<id>/claude-account") | .template')" "template row kept"
   assert_equals "direct-PR" "$(jf "$out" '.settings[] | select(.name == "project.app.mode") | .value')" "project mode"
   assert_equals "no-mistakes off" "$(jf "$out" '[.settings[] | select(.name == "project.my tool.mode" or .name == "project.my tool.yolo") | .value] | join(" ")')" "spaced project name"
-  out=$(st "$h" list --group delivery)
-  assert_equals "delivery" "$(jf "$out" '[.settings[].group] | unique | join(",")')" "group filter"
-  out=$(st "$h" list --group no-such-group)
-  assert_equals "0 no settings in this group" "$(jf "$out" '"\(.count) \(.note)"')" "definitive empty group"
-  out=$(st "$h" list --toon --group presentation)
+  assert_equals "false" "$(jf "$out" '.settings[] | select(.name == "crew-harness") | .inherited')" "nothing is inherited on a primary home"
+  out=$(st "$h" list --toon)
   assert_contains "$out" "schema: fm-settings.list.v1" "TOON scalar"
   assert_contains "$out" "settings[" "TOON table header"
   assert_contains "$out" "  calm,config/calm,presentation,enum,on|off,on,off,next-start," "TOON row"
@@ -141,6 +141,9 @@ test_validation_refusals() {
   refuse "written by hand only" set firstmate-role user --captain
   refuse "captain-only" set secondmate-accounts/work/claude-account ordinary
   refuse "captain-only" set project.app.yolo on
+  refuse "captain-only" set watch.env 'FM_CHECK_INTERVAL=30'
+  refuse "captain-only" set launch-env-allowlist --unset
+  refuse "captain-only" set dispatch-never-send 'Acme'
   refuse "unknown setting" set no-such-setting 1
   refuse "is a template" get 'secondmate-accounts/<id>/claude-account'
   refuse "unknown or unsafe" get project.ghost.mode
@@ -187,10 +190,10 @@ test_set_writes_backs_up_and_audits() {
   st "$h" set trace-context off >/dev/null
   assert_absent "$h/config/trace-context" "flag off removes the file"
 
-  printf '{"rules":[]}\n' | env -u FM_CONFIG_OVERRIDE -u FM_DATA_OVERRIDE FM_SETTINGS_ACTOR=page FM_HOME="$h" \
-    "$SETTINGS" set crew-dispatch.json - >/dev/null
+  printf '{"rules":[]}\n' | st "$h" set crew-dispatch.json - >/dev/null
   assert_equals '{"rules":[]}' "$(cat "$h/config/crew-dispatch.json")" "stdin JSON written"
-  assert_equals page "$(tail -n 1 "$h/data/settings-audit.jsonl" | jq -r .actor)" "actor from environment"
+  assert_equals yes "$(owner_only "$h/data/settings-audit.jsonl")" "audit log is owner-only"
+  assert_equals yes "$(owner_only "$bak")" "backup is owner-only"
 
   out=$(st "$h" set claude-account ordinary --captain)
   assert_equals "ordinary" "$(cat "$h/config/claude-account")" "captain sets a pin"
@@ -215,8 +218,9 @@ test_accepts_only_what_the_readers_accept() {
   h=$(make_home readers)
   st "$h" set brief-include.md 'Use café — please 🚀' >/dev/null
   assert_equals 'Use café — please 🚀' "$(cat "$h/config/brief-include.md")" "non-ASCII markdown written"
-  st "$h" set claude-account /srv/comptes/José --captain >/dev/null
-  assert_equals /srv/comptes/José "$(cat "$h/config/claude-account")" "non-ASCII path written"
+  mkdir -p "$TMP_ROOT/comptes/José" "$TMP_ROOT/pi-root"
+  st "$h" set claude-account "$TMP_ROOT/comptes/José" --captain >/dev/null
+  assert_equals "$TMP_ROOT/comptes/José" "$(cat "$h/config/claude-account")" "non-ASCII path written"
   while IFS='|' read -r name value; do
     rc=0
     out=$(printf '%b' "$value" | st "$h" set "$name" - --captain --dry-run) || rc=$?
@@ -234,6 +238,14 @@ launch-env-tmux-session|fleet
 supervision-host|nope
 secondmate-accounts/work/omp-profile|Bad Name
 secondmate-accounts/work/pi-account|ordinary
+secondmate-accounts/work/pi-account|/no/such/pi-root\nanthropic
+claude-account|/no/such/claude-root
+secondmate-accounts/work/claude-account|/no/such/claude-root
+crew-dispatch.json|{"rules":{}}
+crew-dispatch.json|{"default":{"harness":"nope"}}
+secondmate-harness|codx
+secondmate-harness|muse
+secondmate-harness|claude\nmate work: codx
 codex-accounts|ordinary\n\nordinary
 claude-accounts|ordinary
 claude-worker-plugins-off|noatsign
@@ -245,7 +257,7 @@ project-capacity|app zero
 EOF
   while IFS='|' read -r name value; do
     out=$(printf '%b' "$value" | st "$h" set "$name" - --captain --dry-run) || fail "$name $value refused: $out"
-  done <<'EOF'
+  done <<EOF
 startup-memory-budget|100
 claude-compact-window|inherit
 claude-compact-window|100000
@@ -253,25 +265,70 @@ crew-dispatch.json|{"rules":[]}
 lavish-axi-host|host.example:4387
 supervision-host|claude sonnet
 secondmate-accounts/work/omp-profile|work
-secondmate-accounts/work/pi-account|ordinary\nanthropic
+secondmate-accounts/work/pi-account|$TMP_ROOT/pi-root\nanthropic
+crew-dispatch.json|{"default":{"harness":"codex","effort":"high"}}
 codex-accounts|ordinary\n/srv/codex
 claude-worker-plugins-off|# note\nsuperpowers@official
 crew-exclude-tools|# note\nWebSearch
 launch-env-allowlist|# note\nSSH_AUTH_SOCK
 t3code-instances|claude=claudeAgent\ncodex=codex
 secondmate-harness|claude\nmate work: codex
+secondmate-harness|default
+secondmate-harness|agy\nignored second line
 project-capacity|app 2
 EOF
-  st "$h" set launch-env-allowlist HOME >/dev/null
+  st "$h" set launch-env-allowlist HOME --captain >/dev/null
   st "$h" set launch-env-tmux-session fleet >/dev/null
   rc=0
-  out=$(st "$h" set launch-env-allowlist --unset) || rc=$?
+  out=$(st "$h" set launch-env-allowlist --unset --captain) || rc=$?
   expect_code 1 "$rc" "allowlist stays while the tmux source needs it"
   printf '# tint\n\nSubtle extra\n' > "$h/config/rex-tint"
   assert_equals subtle "$(jf "$(st "$h" get rex-tint)" .setting.value)" "comments skipped as the reader does"
   printf '\ntmux\n' > "$h/config/backend"
   assert_equals tmux "$(jf "$(st "$h" get backend)" .setting.value)" "leading blank line skipped"
   pass "set accepts non-ASCII text and refuses content the setting's reader rejects"
+}
+
+test_secondmate_home_refuses_inherited_settings() {
+  local h out rc
+  h=$(make_home mate)
+  printf 'mate1\n' > "$h/.fm-secondmate-home"
+  printf 'claude\n' > "$h/config/crew-harness"
+  out=$(st "$h" list)
+  assert_equals "true claude" "$(jf "$out" '.settings[] | select(.name == "crew-harness") | "\(.inherited) \(.value)"')" "inherited setting marked"
+  assert_equals "false" "$(jf "$out" '.settings[] | select(.name == "calm") | .inherited')" "home-local setting not marked"
+  assert_equals "true" "$(jf "$(st "$h" get crew-harness)" .setting.inherited)" "get marks it too"
+  rc=0
+  out=$(st "$h" set crew-harness codex) || rc=$?
+  expect_code 1 "$rc" "inherited setting refused"
+  assert_contains "$(jf "$out" .error)" "inherited from the primary home; change it there" "inherited refusal reason"
+  rc=0
+  out=$(st "$h" validate crew-harness codex) || rc=$?
+  expect_code 1 "$rc" "validate refuses it too"
+  assert_equals claude "$(cat "$h/config/crew-harness")" "inherited file untouched"
+  st "$h" set calm off >/dev/null
+  assert_equals off "$(cat "$h/config/calm")" "home-local setting still settable"
+  pass "a secondmate home marks and refuses the settings its primary home propagates"
+}
+
+test_confidential_values_stay_out_of_list_and_audit() {
+  local h out
+  h=$(make_home secret-lists)
+  printf 'Acme Corp\n' > "$h/config/dispatch-never-send"
+  printf 'wedge alarm text\n' > "$h/config/watch.env"
+  out=$(st "$h" list)
+  assert_not_contains "$out" "Acme" "list never shows a confidential value"
+  assert_equals "true null true" "$(jf "$out" '.settings[] | select(.name == "dispatch-never-send") | "\(.redacted) \(.value) \(.present)"')" "confidential value redacted"
+  assert_equals "wedge alarm text" "$(jf "$out" '.settings[] | select(.name == "watch.env") | .value')" "watch.env stays visible"
+  assert_not_contains "$(st "$h" get dispatch-never-send)" "Acme" "get without --captain redacts"
+  assert_equals "Acme Corp" "$(jf "$(st "$h" get dispatch-never-send --captain)" .setting.value)" "the captain can read it"
+  printf 'Acme Corp\nBeta LLC\n' | st "$h" set dispatch-never-send - --captain >/dev/null
+  assert_equals "Acme Corp
+Beta LLC" "$(cat "$h/config/dispatch-never-send")" "the captain can change it"
+  assert_equals "dispatch-never-send true null null" \
+    "$(tail -n 1 "$h/data/settings-audit.jsonl" | jq -r '"\(.setting) \(.confidential) \(.old) \(.new)"')" "audit records the change, not the values"
+  assert_not_contains "$(cat "$h/data/settings-audit.jsonl")" "Acme" "no confidential value in the audit log"
+  pass "confidential lists are redacted in list, in get without --captain, and in the audit log"
 }
 
 test_dry_run_writes_nothing() {
@@ -294,4 +351,6 @@ fm_test_run \
   test_validation_refusals \
   test_set_writes_backs_up_and_audits \
   test_accepts_only_what_the_readers_accept \
+  test_secondmate_home_refuses_inherited_settings \
+  test_confidential_values_stay_out_of_list_and_audit \
   test_dry_run_writes_nothing

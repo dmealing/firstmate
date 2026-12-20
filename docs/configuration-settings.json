@@ -307,7 +307,7 @@
       "type": "lines",
       "default": null,
       "applies": "next-use",
-      "captain": false,
+      "captain": true,
       "description": "Channels for the away-mode wedge alarm: off, auto, osascript, herdr, command:<cmd>",
       "section": "Away-mode wedge alarm channels (config/wedge-alarm)"
     },
@@ -674,7 +674,7 @@
       "type": "text",
       "default": null,
       "applies": "next-use",
-      "captain": false,
+      "captain": true,
       "description": "Absolute path of a site executable that resolves each task's no-mistakes home",
       "section": "No-mistakes home resolver (config/nm-home-resolver)"
     },
@@ -803,7 +803,7 @@
       "type": "lines",
       "default": null,
       "applies": "next-use",
-      "captain": false,
+      "captain": true,
       "description": "Absolute paths of guard executables consulted before wedge escalation",
       "section": "Wedge evidence guards (config/wedge-evidence-guards)"
     },
@@ -944,7 +944,7 @@
       "type": "text",
       "default": null,
       "applies": "next-use",
-      "captain": false,
+      "captain": true,
       "description": "Remote and branch that /updatefirstmate follows, as '<remote> <branch>'.",
       "section": "Self-update source (config/self-update-source)",
       "pattern": "^[^[:space:]]+ [^[:space:]]+$"
@@ -1017,7 +1017,7 @@
       ],
       "default": "bypass",
       "applies": "next-spawn",
-      "captain": false,
+      "captain": true,
       "description": "Codex approval posture: bypass flag or model-reviewed approve-for-me.",
       "section": "Codex automatic approval review"
     },
@@ -1032,7 +1032,7 @@
       ],
       "default": "bypass",
       "applies": "next-spawn",
-      "captain": false,
+      "captain": true,
       "description": "Permission flag for Claude workers: auto or dangerously-skip-permissions bypass.",
       "section": "Claude permission mode (config/claude-permission-mode)"
     },
@@ -1047,7 +1047,7 @@
       ],
       "default": "bypass",
       "applies": "next-spawn",
-      "captain": false,
+      "captain": true,
       "description": "Codex sandbox posture: bypass or restricted workspace-write with on-request approvals.",
       "section": "Codex permission mode (config/codex-permission-mode)"
     },
@@ -1257,7 +1257,7 @@
       "line_pattern": "^(#.*|[A-Za-z_][A-Za-z0-9_]*)?$",
       "default": null,
       "applies": "next-spawn",
-      "captain": false,
+      "captain": true,
       "description": "Environment variable names allowed through to launched workers; empty file filters to the floor.",
       "section": "Worker launch environment (config/launch-env-allowlist)"
     },
@@ -1314,7 +1314,8 @@
       "type": "lines",
       "default": null,
       "applies": "next-use",
-      "captain": false,
+      "captain": true,
+      "confidential": true,
       "description": "Literal values never sent to the dispatch resolver, one per line.",
       "section": "Typed dispatch resolution (.env FM_DISPATCH_PROVIDER, FM_DISPATCH_MODEL)"
     },
@@ -1369,7 +1370,7 @@
       "type": "lines",
       "default": null,
       "applies": "next-spawn",
-      "captain": false,
+      "captain": true,
       "description": "Backup git remote (line 1) and optional prefix=<ref-prefix> (line 2).",
       "section": "External review tool (config/external-review.md, config/external-review-url, config/external-review-backup)"
     },
@@ -1457,7 +1458,7 @@
       "type": "enum",
       "default": "counts",
       "applies": "next-use",
-      "captain": false,
+      "captain": true,
       "description": "What a spoken status answer may say: counts only or full detail.",
       "section": "Spoken interface and captain inbox (config/voice-*, config/inbox-*)",
       "values": [
@@ -1472,7 +1473,8 @@
       "type": "lines",
       "default": null,
       "applies": "next-use",
-      "captain": false,
+      "captain": true,
+      "confidential": true,
       "description": "Case-insensitive substrings; matching open items are withheld from spoken lists.",
       "section": "Spoken interface and captain inbox (config/voice-*, config/inbox-*)"
     },
@@ -1562,7 +1564,7 @@
       "type": "lines",
       "default": null,
       "applies": "next-start",
-      "captain": false,
+      "captain": true,
       "description": "Home-local watcher overrides as exported shell assignments.",
       "section": "Relay (.env)"
     },
@@ -1600,7 +1602,7 @@
       "line_pattern": "^(#.*|(claude|codex)=[^[:space:]]+)?$",
       "default": null,
       "applies": "next-spawn",
-      "captain": false,
+      "captain": true,
       "description": "T3 Code provider instance for each harness, one harness=instanceId line each",
       "section": "T3 Code provider instances (config/t3code-instances)"
     },

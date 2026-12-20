@@ -6,8 +6,8 @@
 # tokens. Built for an outside settings page and for operators.
 #
 # Usage (FM_HOME must be set explicitly; there is no default home):
-#   fm-settings.sh [list] [--group G] [--toon]
-#   fm-settings.sh get <name> [--toon]
+#   fm-settings.sh [list] [--toon]
+#   fm-settings.sh get <name> [--captain] [--toon]
 #   fm-settings.sh validate <name> <value> [--captain] [--toon]
 #   fm-settings.sh set <name> <value> [--dry-run] [--captain] [--actor A] [--toon]
 #   fm-settings.sh set <name> --unset [--dry-run] [--captain] [--actor A] [--toon]
@@ -29,15 +29,21 @@
 # data/settings-backups/<file>.<UTC stamp>, replaces the file atomically (or
 # removes it for --unset and a flag set off), and appends one JSON line
 # {time, setting, file, old, new, actor, captain} to data/settings-audit.jsonl.
-# Nothing here restarts, signals, or steers any session; the catalog's
-# "applies" field says when firstmate picks a change up.
+# Backups and the audit log are created mode 0600. Nothing here restarts,
+# signals, or steers any session; the catalog's "applies" field says when
+# firstmate picks a change up.
 #
-# Account pins, account lists, and project merge posture (catalog "captain":
-# true) change only with an explicit --captain flag; a setting its own section
-# says is written by hand (catalog "hand_only") is never written. Per-project
-# delivery mode and merge posture live in the data/projects.md registry; set
-# rewrites only that project's bracket tokens and refuses any result
-# bin/fm-project-mode.sh would refuse or resolve differently.
+# Settings with catalog "captain": true (account pins and lists, merge posture,
+# and settings that run commands or loosen a safety boundary) change only with
+# an explicit --captain flag; a setting its own section says is written by hand
+# (catalog "hand_only") is never written. A "confidential" setting's value is
+# redacted in list, in get without --captain, and in the audit log. On a
+# secondmate home, a setting the primary home propagates (FM_INHERITABLE_CONFIG
+# in bin/fm-config-inherit-lib.sh) is marked inherited and refused, because the
+# primary's copy overwrites it. Per-project delivery mode and merge posture live
+# in the data/projects.md registry; set rewrites only that project's bracket
+# tokens and refuses any result bin/fm-project-mode.sh would refuse or resolve
+# differently.
 set -u
 
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
@@ -127,15 +133,14 @@ esac
 NAME=
 VALUE=
 HAVE_VALUE=0
-OPT_GROUP=
 OPT_DRY=0
 OPT_CAPTAIN=0
 OPT_UNSET=0
 OPT_ACTOR=
 valid_flags() {
   case "$SUB" in
-    list) echo "--group, --toon" ;;
-    get) echo "--toon" ;;
+    list) echo "--toon" ;;
+    get) echo "--captain, --toon" ;;
     validate) echo "--captain, --toon" ;;
     set) echo "--dry-run, --captain, --unset, --actor, --toon" ;;
   esac
@@ -143,9 +148,8 @@ valid_flags() {
 while [ $# -gt 0 ]; do
   case "$SUB:$1" in
     *:--toon) shift ;;
-    list:--group) [ $# -ge 2 ] || die_usage "--group needs a value"; OPT_GROUP=$2; shift 2 ;;
     set:--dry-run) OPT_DRY=1; shift ;;
-    set:--captain|validate:--captain) OPT_CAPTAIN=1; shift ;;
+    set:--captain|validate:--captain|get:--captain) OPT_CAPTAIN=1; shift ;;
     set:--unset) OPT_UNSET=1; shift ;;
     set:--actor) [ $# -ge 2 ] || die_usage "--actor needs a value"; OPT_ACTOR=$2; shift 2 ;;
     *:--*) die_usage "unknown flag $1 for \`$SUB\`" "valid flags for \`$SUB\`: $(valid_flags) (--help always allowed)" ;;
@@ -172,6 +176,18 @@ CONFIG="${FM_CONFIG_OVERRIDE:-$FM_HOME/config}"
 DATA="${FM_DATA_OVERRIDE:-$FM_HOME/data}"
 REGISTRY="$DATA/projects.md"
 NOW=$(date +%s)
+
+# On a secondmate home, the config/ paths the primary home propagates over this
+# home's own copy (one per line); empty on a primary home.
+INHERITED=
+if [ -f "$FM_HOME/.fm-secondmate-home" ] && [ ! -L "$FM_HOME/.fm-secondmate-home" ]; then
+  # shellcheck source=bin/fm-config-inherit-lib.sh
+  . "$SCRIPT_DIR/fm-config-inherit-lib.sh"
+  INHERITED=$(fm_config_inherit_items | grep '^config/')
+fi
+is_inherited() {  # <file>
+  [ -n "$INHERITED" ] && printf '%s\n' "$INHERITED" | grep -Fxq -- "$1"
+}
 
 case "$SUB" in
   get|validate|set) [ -n "$NAME" ] || die_usage "$SUB needs a setting name" "fm-settings.sh $SUB <name>$( [ "$SUB" = get ] || echo ' <value>')" ;;
@@ -304,14 +320,19 @@ def resolve($n):
       elif $e.name == $n then $e
       else empty end) // null;'
 
-# describe_many <name> <state> <value> ...: print a JSON array with the full
-# public view of each named setting, in one jq call.
+# describe_many <reveal> <name> <state> <value> ...: print a JSON array with the
+# full public view of each named setting, in one jq call. <reveal> 1 shows a
+# confidential setting's value; 0 redacts it.
 describe_many() {
-  jq -c --slurpfile cat "$CATALOG" -n "$RESOLVE_JQ"'
-    $ARGS.positional as $a
+  local reveal=$1
+  shift
+  jq -c --slurpfile cat "$CATALOG" --arg inherited "$INHERITED" --argjson reveal "$reveal" -n "$RESOLVE_JQ"'
+    ($inherited | split("\n")) as $inh
+    | $ARGS.positional as $a
     | [range(0; $a | length; 3) as $i
-       | ($a[$i + 1]) as $s | ($a[$i + 2]) as $v
        | ($cat[0] | resolve($a[$i])) as $e
+       | (($e.confidential // false) and $reveal == 0 and $a[$i + 1] == "present") as $hide
+       | (if $hide then "redacted" else $a[$i + 1] end) as $s | ($a[$i + 2]) as $v
        | ($e.type) as $t
        | (if ($s | IN("present")) then $v else null end) as $val
        | {name: $e.name, file: $e.file, group: $e.group, type: $t}
@@ -323,8 +344,10 @@ describe_many() {
             settable: ((($t | IN("secret", "directory", "internal")) or ($e.hand_only // false)) | not),
             present: ($s | IN("present", "redacted", "unreadable")),
             value: (if $t == "flag" then $v else $val end),
-            effective: (if $t == "flag" then $v elif $s == "present" then $v else $e.default end),
+            effective: (if $t == "flag" then $v elif $s == "present" then $v elif $hide then null else $e.default end),
+            inherited: ($inh | index($e.file) != null),
             description: $e.description, section: $e.section}
+         + (if $e.confidential then {confidential: true} else {} end)
          + (if $s == "template" then {template: true} else {} end)
          + (if $s == "redacted" then {redacted: true} else {} end)
          + (if $s == "unreadable" then {unreadable: true} else {} end)]' --args "$@"
@@ -377,48 +400,88 @@ validate_value() {
   esac
 }
 
+# run_reader <base> <tmp> <rel>: run the reader of config file <base> over
+# <tmp>/<base>, returning nonzero with the refusal on stderr. It is a function
+# because stock macOS Bash 3.2 cannot parse a case inside a command substitution.
+run_reader() {
+  local base=$1 tmp=$2 rel=$3 problem
+  case "$base" in
+    claude-account|pi-account)
+      # The launch resolver: the pin's format, and that its directory exists.
+      # shellcheck source=bin/fm-worker-account-lib.sh
+      . "$SCRIPT_DIR/fm-worker-account-lib.sh" \
+        && fm_worker_account_resolve "${base%-account}" "$tmp" "$rel" >/dev/null ;;
+    crew-dispatch.json)
+      # shellcheck source=bin/fm-crew-dispatch-lib.sh
+      . "$SCRIPT_DIR/fm-crew-dispatch-lib.sh" \
+        && problem=$(fm_crew_dispatch_problem "$tmp/$base" "$CONFIG" "$FM_HOME/.env" "${TYPESAFE_API_KEY:-}") \
+        && { [ -z "$problem" ] || { echo "$problem" >&2; false; }; } ;;
+    claude-accounts|codex-accounts)
+      # shellcheck source=bin/fm-worker-account-lib.sh
+      . "$SCRIPT_DIR/fm-worker-account-lib.sh" && fm_worker_account_list "${base%-accounts}" "$tmp" >/dev/null ;;
+    omp-profile)
+      # shellcheck source=bin/fm-omp-profile-lib.sh
+      . "$SCRIPT_DIR/fm-omp-profile-lib.sh" && fm_omp_profile_read "$tmp/$base" >/dev/null ;;
+    crew-exclude-tools)
+      # shellcheck source=bin/fm-exclude-tools-lib.sh
+      . "$SCRIPT_DIR/fm-exclude-tools-lib.sh" && fm_exclude_tools_names "$tmp" >/dev/null ;;
+    supervision-host)
+      # shellcheck source=bin/fm-supervision-engine-lib.sh
+      . "$SCRIPT_DIR/fm-supervision-engine-lib.sh" && fm_supervision_host_config "$tmp" claude \
+        && { [ -z "$FM_SUPERVISION_ENGINE_PROBLEM" ] || { echo "$FM_SUPERVISION_ENGINE_PROBLEM" >&2; false; }; } ;;
+    secondmate-harness)
+      FM_CONFIG_OVERRIDE="$tmp" "$SCRIPT_DIR/fm-harness.sh" secondmate >/dev/null && secondmate_harnesses_ok "$tmp/$base" ;;
+    project-capacity)
+      # shellcheck source=bin/fm-project-capacity-lib.sh
+      . "$SCRIPT_DIR/fm-project-capacity-lib.sh" && { fm_project_capacity_lookup "$tmp" "" || { echo "$FM_PROJECT_CAPACITY_ERROR" >&2; false; }; } ;;
+  esac
+}
+
 # check_reader <entry>: run the parser firstmate reads this file with over the
 # candidate content, and print a refusal reason when that parser rejects it.
 check_reader() {
-  local e=$1 file base tmp err
-  file=$(jq -r .file <<<"$e")
-  base=${file##*/}
+  local e=$1 rel base tmp err
+  rel=$(jq -r .file <<<"$e")
+  base=${rel##*/}
   case "$base" in
-    pi-account|claude-accounts|codex-accounts|omp-profile|crew-exclude-tools|supervision-host|secondmate-harness|project-capacity) ;;
+    claude-account|pi-account|claude-accounts|codex-accounts|omp-profile|crew-exclude-tools|supervision-host|secondmate-harness|project-capacity|crew-dispatch.json) ;;
     *) return 0 ;;
   esac
   tmp=$(mktemp -d "${TMPDIR:-/tmp}/fm-settings.XXXXXX") || { echo "cannot create a temporary directory"; return; }
   new_value "$e"
   printf '%s' "$NEW_BYTES" > "$tmp/$base"
-  if ! err=$({
-    case "$base" in
-      pi-account)
-        # shellcheck source=bin/fm-worker-account-lib.sh
-        . "$SCRIPT_DIR/fm-worker-account-lib.sh" && fm_worker_account_read pi "$tmp/$base" >/dev/null ;;
-      claude-accounts|codex-accounts)
-        # shellcheck source=bin/fm-worker-account-lib.sh
-        . "$SCRIPT_DIR/fm-worker-account-lib.sh" && fm_worker_account_list "${base%-accounts}" "$tmp" >/dev/null ;;
-      omp-profile)
-        # shellcheck source=bin/fm-omp-profile-lib.sh
-        . "$SCRIPT_DIR/fm-omp-profile-lib.sh" && fm_omp_profile_read "$tmp/$base" >/dev/null ;;
-      crew-exclude-tools)
-        # shellcheck source=bin/fm-exclude-tools-lib.sh
-        . "$SCRIPT_DIR/fm-exclude-tools-lib.sh" && fm_exclude_tools_names "$tmp" >/dev/null ;;
-      supervision-host)
-        # shellcheck source=bin/fm-supervision-engine-lib.sh
-        . "$SCRIPT_DIR/fm-supervision-engine-lib.sh" && fm_supervision_host_config "$tmp" claude \
-          && { [ -z "$FM_SUPERVISION_ENGINE_PROBLEM" ] || { echo "$FM_SUPERVISION_ENGINE_PROBLEM" >&2; false; }; } ;;
-      secondmate-harness) FM_CONFIG_OVERRIDE="$tmp" "$SCRIPT_DIR/fm-harness.sh" secondmate >/dev/null ;;
-      project-capacity)
-        # shellcheck source=bin/fm-project-capacity-lib.sh
-        . "$SCRIPT_DIR/fm-project-capacity-lib.sh" && { fm_project_capacity_lookup "$tmp" "" || { echo "$FM_PROJECT_CAPACITY_ERROR" >&2; false; }; } ;;
-    esac
-  } 2>&1); then
+  if ! err=$(run_reader "$base" "$tmp" "$rel" 2>&1); then
     err=${err%%$'\n'*}
+    err=${err//"$tmp/$base"/$rel}
     err=${err//"$tmp"/config}
     echo "is refused by its reader: ${err:-the content is not in the documented format}"
   fi
   rm -rf -- "$tmp"
+}
+
+# secondmate_harnesses_ok <file>: every harness config/secondmate-harness names
+# (the first line alone in a file with no "mate <id>:" override, as
+# bin/fm-harness.sh reads it) must be "default" or a verified adapter that can
+# run a secondmate.
+secondmate_harnesses_ok() {
+  local h
+  # shellcheck source=bin/fm-control-lib.sh
+  . "$SCRIPT_DIR/fm-control-lib.sh" || return 1
+  while IFS= read -r h; do
+    [ "$h" = default ] || fm_control_harness_supports_kind "$h" secondmate || {
+      echo "harness '$h' is not a verified adapter that can run a secondmate" >&2
+      return 1
+    }
+  done < <(awk '
+    { sub(/^[ \t]+/, ""); sub(/[ \t\r]+$/, "") }
+    $0 == "" || /^#/ { next }
+    { n++; line[n] = $0; if ($0 ~ /^mate[ \t]+[^: \t]+[ \t]*:/) over = 1 }
+    END {
+      for (i = 1; i <= (over ? n : (n ? 1 : 0)); i++) {
+        l = line[i]; sub(/^mate[ \t]+[^: \t]+[ \t]*:[ \t]*/, "", l)
+        split(l, t, /[ \t]+/); print t[1]
+      }
+    }' "$1")
 }
 
 # check_pair: refuse a change that leaves two files firstmate refuses together.
@@ -517,18 +580,14 @@ cmd_list() {
         state_args "${n%%<*}$p${n#*>}" "$type" "${file%%<*}$p${file#*>}" "$store" "$p"
       done
     fi
-  done < <(jq -r --arg g "$OPT_GROUP" '.settings[] | select($g == "" or .group == $g)
-      | [.name, .type, .file, (.store // "config")] | @tsv' "$CATALOG")
-  json=$(describe_many "${ARGS[@]+"${ARGS[@]}"}" | jq -c --arg home "$home_disp" --arg bin "$self" \
-    --argjson now "$NOW" --arg g "$OPT_GROUP" '
+  done < <(jq -r '.settings[] | [.name, .type, .file, (.store // "config")] | @tsv' "$CATALOG")
+  json=$(describe_many 0 "${ARGS[@]+"${ARGS[@]}"}" | jq -c --arg home "$home_disp" --arg bin "$self" \
+    --argjson now "$NOW" '
     {schema: "fm-settings.list.v1", bin: $bin,
      description: "Read and change this firstmate home'"'"'s documented settings",
      home: $home, generated: $now,
      count: length, configured: (map(select(.present)) | length),
-     groups: (map(.group) | unique)}
-    + (if $g == "" then {} else {group: $g} end)
-    + (if length == 0 then {note: "no settings in this group"} else {} end)
-    + {settings: .}')
+     groups: (map(.group) | unique), settings: .}')
   if [ "$TOON" -eq 1 ]; then
     json=$(jq -c '.settings |= map({name, file, group, type,
         allowed: (if .values then (.values | join("|")) elif .type == "flag" then "on|off"
@@ -573,7 +632,7 @@ cmd_get() {
   resolve_entry
   e=$ENTRY
   entry_state "$e"
-  emit_raw "$(describe_many "$NAME" "$RV_STATE" "$RV_VALUE" | jq -c --argjson now "$NOW" --arg home "$home_disp" \
+  emit_raw "$(describe_many "$OPT_CAPTAIN" "$NAME" "$RV_STATE" "$RV_VALUE" | jq -c --argjson now "$NOW" --arg home "$home_disp" \
     '{schema: "fm-settings.get.v1", home: $home, generated: $now, setting: .[0]}')"
 }
 
@@ -581,6 +640,9 @@ cmd_get() {
 check() {
   local e=$1 reason store
   store=$(jq -r '.store // "config"' <<<"$e")
+  if is_inherited "$(jq -r .file <<<"$e")"; then
+    echo "is inherited from the primary home; change it there"; return
+  fi
   if [ "$OPT_UNSET" -eq 1 ]; then
     if [ "$(jq -r '(.type | IN("secret", "directory", "internal")) or (.hand_only // false)' <<<"$e")" = true ]; then
       validate_value "$e" ""
@@ -664,20 +726,24 @@ new_value() {
   esac
 }
 
-audit() {  # <setting> <file> <old-json> <new-json>
-  local actor=${OPT_ACTOR:-${FM_SETTINGS_ACTOR:-$(id -un 2>/dev/null || echo unknown)}}
-  jq -cn --arg t "$(date -u +%Y-%m-%dT%H:%M:%SZ)" --arg s "$1" --arg f "$2" \
+audit() {  # <setting> <file> <old-json> <new-json> <confidential>
+  local actor=${OPT_ACTOR:-$(id -un 2>/dev/null || echo unknown)} line
+  line=$(jq -cn --arg t "$(date -u +%Y-%m-%dT%H:%M:%SZ)" --arg s "$1" --arg f "$2" \
     --argjson o "$3" --argjson n "$4" --arg a "$actor" --argjson c "$([ "$OPT_CAPTAIN" -eq 1 ] && echo true || echo false)" \
-    '{time:$t, setting:$s, file:$f, old:$o, new:$n, actor:$a, captain:$c}' >> "$DATA/settings-audit.jsonl"
+    --argjson conf "$5" '
+    {time:$t, setting:$s, file:$f}
+    + (if $conf then {confidential: true} else {old:$o, new:$n} end)
+    + {actor:$a, captain:$c}') || return 1
+  (umask 077 && printf '%s\n' "$line" >> "$DATA/settings-audit.jsonl")
 }
 
 backup() {  # <path> <file-label>: copy the previous file aside; print the backup path
   local src=$1 label=$2 dir="$DATA/settings-backups" stamp dest i=0
-  mkdir -p "$dir" || return 1
+  (umask 077 && mkdir -p "$dir") || return 1
   stamp=$(date -u +%Y%m%dT%H%M%SZ)
   dest="$dir/${label//\//__}.$stamp"
   while [ -e "$dest" ]; do i=$((i + 1)); dest="$dir/${label//\//__}.$stamp.$i"; done
-  cp -p -- "$src" "$dest" || return 1
+  if ! (umask 077 && cp -- "$src" "$dest" && chmod 600 "$dest"); then rm -f -- "$dest"; return 1; fi
   printf '%s\n' "$dest"
 }
 
@@ -760,7 +826,7 @@ cmd_set() {
       write_atomic "$path" "$NEW_BYTES" || err 1 "could not write $file; nothing changed"
     fi
   fi
-  audit "$NAME" "$file" "$old_json" "$NEW_JSON" \
+  audit "$NAME" "$file" "$old_json" "$NEW_JSON" "$(jq -r '.confidential // false' <<<"$e")" \
     || err 1 "changed $file but could not append the audit line" "the previous file is kept at ${bak:-nowhere (it was absent)}"
   release_lock
   result true false "$bak"
