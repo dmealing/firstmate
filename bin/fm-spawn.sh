@@ -1109,14 +1109,14 @@ fi
 CLAUDE_COMPACT_WINDOW=$FM_CLAUDE_COMPACT_WINDOW_DEFAULT
 if [ "$CLAUDE_COMPACT_PRESENT" = 1 ]; then
   if [ ! -f "$CONFIG/claude-compact-window" ] || [ ! -r "$CONFIG/claude-compact-window" ]; then
-    echo "error: config/claude-compact-window must be a readable regular file holding a token count (100000 to 1000000) or inherit" >&2
+    echo "error: config/claude-compact-window must be a readable regular file holding a token count (150000 to 1000000) or inherit" >&2
     exit 1
   fi
   CLAUDE_COMPACT_WINDOW=$(tr -d '[:space:]' <"$CONFIG/claude-compact-window" || true)
   case "$CLAUDE_COMPACT_WINDOW" in
   inherit | [1-9][0-9][0-9][0-9][0-9][0-9] | 1000000) ;;
   *)
-    echo "error: config/claude-compact-window holds '$CLAUDE_COMPACT_WINDOW'; accepted values are: a token count from 100000 to 1000000, or inherit (follow the captain's own Claude settings); absent means $FM_CLAUDE_COMPACT_WINDOW_DEFAULT" >&2
+    echo "error: config/claude-compact-window holds '$CLAUDE_COMPACT_WINDOW'; accepted values are: a token count from 150000 to 1000000, or inherit (follow the captain's own Claude settings); absent means $FM_CLAUDE_COMPACT_WINDOW_DEFAULT" >&2
     exit 1
     ;;
   esac
