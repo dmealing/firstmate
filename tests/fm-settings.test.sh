@@ -359,7 +359,7 @@ documented_captain_only() {
 }
 
 test_captain_only_list_matches_the_docs() {
-  local h doc listed name inst out rc missing='' extra=''
+  local h doc mates listed name inst out rc missing='' extra=''
   h=$(make_home captain-list)
   doc=$(documented_captain_only)
   [ -n "$doc" ] || fail "the doc's captain-only list is empty or its lead-in line moved"
@@ -374,9 +374,10 @@ test_captain_only_list_matches_the_docs() {
   done <<<"$listed"
   [ -z "$missing" ] || fail "captain-only settings the doc's list does not name:$missing"
   # Every setting the doc names is captain-only and refused without --captain.
+  mates=$(st "$h" list | jq -r '.settings[].name | select(startswith("secondmate-accounts/work/"))')
+  doc=${doc/'secondmate-accounts/<id>/*'/$mates}
   while IFS= read -r name; do
     case "$name" in
-      'secondmate-accounts/<id>/*') inst=secondmate-accounts/work/claude-account ;;
       'project.<name>.yolo') inst=project.app.yolo ;;
       *) inst=$name ;;
     esac
