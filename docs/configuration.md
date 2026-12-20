@@ -19,6 +19,91 @@ Start with the directory layout, then use the setting reference for the behavior
 | Stopping idle workers while a PR awaits review, and cleanup on merge | [Park on review](#park-on-review) |
 | Disk reclaimed from a finished task's pool slot | [Pool slot reclaim](#pool-slot-reclaim-configreclaim-pool-slots) |
 | Per-run overrides and tuning | [Environment variables](#environment-variables) |
+| Reading or changing settings from a tool or settings page | [Settings command](#settings-command-binfm-settingssh) |
+
+## Settings command (bin/fm-settings.sh)
+
+`bin/fm-settings.sh` lists, reads, validates, and changes one home's settings without starting a model, for an outside settings page or an operator.
+`FM_HOME` must be set explicitly; there is no default home.
+The script header owns the exact usage, flags, and exit codes.
+
+```sh
+FM_HOME=/path/to/home bin/fm-settings.sh list
+FM_HOME=/path/to/home bin/fm-settings.sh get <name> [--captain]
+FM_HOME=/path/to/home bin/fm-settings.sh validate <name> <value> [--captain]
+FM_HOME=/path/to/home bin/fm-settings.sh set <name> <value> [--dry-run] [--captain] [--actor A]
+FM_HOME=/path/to/home bin/fm-settings.sh set <name> --unset [--dry-run] [--captain] [--actor A]
+```
+
+### The settings catalog
+
+[`configuration-settings.json`](configuration-settings.json) is the declared table of every setting this page documents.
+The command reads it rather than this prose, so a new `config/` file documented here needs a catalog entry in the same change; `tests/fm-settings.test.sh` fails when one is missing.
+Each entry names the setting, its file, its group, its type, its default, when a change applies, whether it is captain-only or confidential, a one-line description, and the heading here that documents it.
+
+A setting's name is its path under `config/`, such as `calm` or `crew-dispatch.json`.
+Per-secondmate account pins use the secondmate id in the name, such as `secondmate-accounts/<id>/claude-account`.
+A registered project's delivery mode and merge posture are `project.<name>.mode` and `project.<name>.yolo`, stored as that project's bracket tokens in `data/projects.md`.
+`list` shows each template row once and then one row for each registered project and each existing per-secondmate directory.
+
+| Type | Value and file |
+| --- | --- |
+| `flag` | `on` creates the file and `off` removes it; presence is the setting. |
+| `enum`, `int`, `text` | One line, checked against the entry's values, bounds, or pattern. |
+| `lines`, `markdown`, `json` | Multi-line content, passed as `-` to read stdin; `json` must be exactly one document. |
+| `secret`, `directory`, `internal` | Listed but never written; a secret's value is never shown. |
+
+`validate` and `set` also refuse content that the firstmate reader of the file rejects, and a change that leaves two files firstmate refuses together.
+That reader check includes an account pin naming a directory that does not exist, a `crew-dispatch.json` the session-start validator (`bin/fm-crew-dispatch-lib.sh`) reports invalid, and a `secondmate-harness` naming a harness that cannot run a secondmate.
+The `read-repetition.json` reader is TypeScript and needs a `node` that strips types by default (22.18 or a later 22 release, or 23.6 or later); without one, `validate` and `set` skip that check and say so in a `reader_note` field rather than refusing the content.
+
+A setting whose own section says it is written by hand, such as `firstmate-role`, is listed with `settable` false and is never written either.
+
+On a secondmate home, each setting the primary home propagates (the items [`fm_config_inherit_items`](../bin/fm-config-inherit-lib.sh) declares) is listed with `inherited` true.
+`validate` and `set` refuse it with "inherited from the primary home; change it there", because the primary's copy overwrites the secondmate's at the next convergence.
+
+A `default` of `null` means absence is not a value of the setting's own type, such as inheriting another setting or auto-detection; the setting's section here says what absence does.
+`--unset` removes the file so the documented default applies again.
+
+### When a change applies
+
+The command never restarts, signals, or steers a session; each entry's `applies` says when firstmate picks a change up.
+
+| `applies` | Takes effect |
+| --- | --- |
+| `next-use` | The next time the setting is read, with no restart. |
+| `next-spawn` | For workers and secondmates launched after the change. |
+| `next-start` | At the next firstmate session start, or when the long-lived process that reads it restarts. |
+
+### Changes, backups, and the audit log
+
+`list`, `get`, and `validate` never write.
+`set` validates first and refuses with a reason, and `--dry-run` stops after reporting the old and new values.
+A real change takes a home-local lock and copies the previous file to `data/settings-backups/<file>.<UTC stamp>`.
+It then replaces the file by rename and appends one JSON line with the time, setting, file, old value, new value, actor, and captain flag to `data/settings-audit.jsonl`.
+Backups and the audit log are created readable by their owner only (mode 0600).
+The actor is `--actor`, else the login name.
+Setting a value that is already in force is a successful no-op that writes nothing.
+A project change rewrites only that project's bracket tokens, and is refused when `bin/fm-project-mode.sh` would refuse the result or resolve it to a different value.
+
+These settings are captain-only:
+
+- Account pins and account lists: `claude-account`, `pi-account`, `claude-accounts`, `codex-accounts`, `secondmate-accounts/<id>/*`, and `t3code-instances`.
+- Merge posture: `project.<name>.yolo`.
+- Settings that run a command: `watch.env`, `wedge-alarm`, `nm-home-resolver`, `self-update-source`, and `watched-tools.json`.
+- Settings that loosen a safety boundary: `wedge-evidence-guards`, `claude-permission-mode`, `codex-permission-mode`, `codex-approval-mode`, `launch-env-allowlist`, `dispatch-never-send`, `voice-read-deny`, `voice-read-scope`, `external-review-backup`, `crew-exclude-tools`, `claude-worker-plugins-off`, `herdr-lifecycle-spawn-guard`, and `contribution-issue-replies`.
+
+`set` refuses them without an explicit `--captain` flag, which a caller passes only on the captain's own instruction, as the captain's own settings page does.
+This list and the catalog's `captain` field must agree; `tests/fm-settings.test.sh` fails when a setting is in one and not the other.
+
+`dispatch-never-send` and `voice-read-deny` hold values that must not leave the machine, so they are confidential.
+`list` redacts their values, `get` redacts them unless `--captain` is passed, and their audit lines record the change with `confidential` true and no old or new value.
+
+### Output
+
+Each command prints one JSON object on stdout, stamped with `schema` `fm-settings.<command>.v1`; `--toon` prints the same content as TOON.
+A refusal or usage error prints a `fm-settings.error.v1` object with `error` and usually `help`, on stdout as well.
+Environment variables and `.env` keys are per-process tuning rather than home settings, so the command does not list them.
 
 ## FM_HOME
 
@@ -114,6 +199,7 @@ Each effective `FM_HOME` contains private operational directories.
 - Captain preferences and optional shared captain preferences.
 - Learnings, backlog, briefs, scout reports, optional task status archives, and the optional per-task no-mistakes pipeline-spend ledger.
 - Explicitly installed content-addressed extension packages under `data/extensions/packages/`.
+- Backups and the audit log of changes made through the [settings command](#settings-command-binfm-settingssh).
 
 `state/` holds runtime records:
 
@@ -757,6 +843,12 @@ tern uses one home-tagged session named `fm-<hometag>` (or `FM_TERN_SESSION` in 
 The caller-facing endpoint is `<session-id>:<block-id>`; tab titles are `fm-<hometag>-<id>`; ids are 64-bit integers and must keep full precision.
 Test cleanup must use the guarded path in [`docs/tern-backend.md`](tern-backend.md#current-operation-and-safety) and only sessions named `fm-test-*`.
 `config/backend` is inherited into secondmate homes under the primary-authoritative contract owned by [`secondmate-provisioning`](../.agents/skills/secondmate-provisioning/SKILL.md).
+
+## T3 Code provider instances (config/t3code-instances)
+
+The optional local, gitignored `config/t3code-instances` selects the T3 Code provider instance for each harness, one `harness=instanceId` line each.
+It is inherited into secondmate homes.
+[`t3code-backend.md`](t3code-backend.md#provider-instances-and-models) owns the defaults and the catalog validation.
 
 ## Away-mode supervisor backend (FM_SUPERVISOR_BACKEND / FM_SUPERVISOR_TARGET)
 
@@ -1678,6 +1770,7 @@ Without `config/notes-audit.json` the audit refuses to run, and nothing else cha
 | `memory_dirs` | Optional extra memory directories; each one's `*.md` files are audited. |
 | `local_hosts` | Optional hostnames to treat as local besides loopback and private address literals. |
 
+Run `bin/fm-notes-audit.sh profile` to check the profile's shape and the model reference without contacting a server.
 Run `bin/fm-notes-audit.sh check` to confirm the model is local and its server answers.
 The audit writes `data/notes-audit/<date>.md` and never changes a note.
 

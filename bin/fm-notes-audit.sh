@@ -3,6 +3,7 @@
 #
 # Usage:
 #   fm-notes-audit.sh due [--date YYYY-MM-DD]
+#   fm-notes-audit.sh profile        # config-only checks; no server is asked
 #   fm-notes-audit.sh check
 #   fm-notes-audit.sh inventory
 #   fm-notes-audit.sh run [--if-due] [--date YYYY-MM-DD]
@@ -82,7 +83,7 @@ usage() {
 
 die_usage() {
   echo "error: $1" >&2
-  echo "usage: fm-notes-audit.sh due|check|inventory|run [--if-due] [--date YYYY-MM-DD]" >&2
+  echo "usage: fm-notes-audit.sh due|profile|check|inventory|run [--if-due] [--date YYYY-MM-DD]" >&2
   exit 2
 }
 
@@ -190,9 +191,8 @@ EOF
 
 MODEL=
 BASE_URL=
-check_local_model() {
-  local harness provider model_id models_json host rest code
-  [ -f "$CONF_FILE" ] || refuse "no local-model profile: $CONF_FILE does not exist (see docs/configuration.md \"Notes audit\")"
+check_profile() {
+  local harness
   harness=$(config_field .harness)
   [ -n "$harness" ] || harness=pi
   [ "$harness" = pi ] || refuse "harness '$harness' in $CONF_FILE is not pi; the audit runs only on pi's local model"
@@ -201,9 +201,15 @@ check_local_model() {
     */*) ;;
     *) refuse "no local-model profile: $CONF_FILE needs model as \"<pi provider>/<model id>\"" ;;
   esac
+  [ -n "${MODEL%%/*}" ] && [ -n "${MODEL#*/}" ] || refuse "model '$MODEL' in $CONF_FILE is not \"<pi provider>/<model id>\""
+}
+
+check_local_model() {
+  local provider model_id models_json host rest code
+  [ -f "$CONF_FILE" ] || refuse "no local-model profile: $CONF_FILE does not exist (see docs/configuration.md \"Notes audit\")"
+  check_profile
   provider=${MODEL%%/*}
   model_id=${MODEL#*/}
-  [ -n "$provider" ] && [ -n "$model_id" ] || refuse "model '$MODEL' in $CONF_FILE is not \"<pi provider>/<model id>\""
   command -v pi >/dev/null 2>&1 || refuse "pi is not on PATH"
   command -v curl >/dev/null 2>&1 || refuse "curl is required to check the local server"
   models_json="${PI_CODING_AGENT_DIR:-$HOME/.pi/agent}/models.json"
@@ -344,6 +350,12 @@ case "$cmd" in
     [ "$IF_DUE" = 0 ] || die_usage "--if-due applies to run"
     if date_is_due "$DATE"; then echo "due: $DATE"; exit 0; fi
     exit 1
+    ;;
+  profile)
+    [ "$#" -eq 0 ] || die_usage "profile takes no arguments"
+    validate_config
+    resolve_anchor
+    check_profile
     ;;
   check)
     [ "$#" -eq 0 ] || die_usage "check takes no arguments"
