@@ -43,8 +43,12 @@
 #            self-contained.
 # answers    Keyed answers for bin/fm-captain-hold.sh's one intake: a plain
 #            answer (an option, typed text, or Done) with the recorded close
-#            mode, and the Backlog answer as a release whose text says to queue
-#            it. Tabs and line breaks in the captain's text become spaces.
+#            mode; the Backlog, Do it now, and Next answers as a release whose
+#            text says how to queue it. Drop is left to autohandle, which must
+#            first check that dropping it is allowed. Do it now, Next, and Drop
+#            keep any words the captain typed with them, other than the
+#            button's own label, as a trailing `Captain note:`. Tabs and line
+#            breaks in the captain's text become spaces.
 # reconciles One task id per "check if still open" answer, for the
 #            binding-verified reconcile-requests intake.
 # read       A plain summary of one captured result for the handler.
@@ -57,14 +61,28 @@
 #            through the intake with the runner's own provenance (an exact
 #            replay of an applied answer is a no-op that reports it closed); one
 #            that closed retires its item, and one that was skipped or refused
-#            stays answered on the page to be retried later. "Not sure I ever
+#            stays answered on the page to be retried later. Once the intake
+#            has recorded a Do it now or Next release, and only then, the task's
+#            backlog priority is set through `fm-tasks-axi.sh update --priority`
+#            (0 for Do it now, 1 for Next), so firstmate's ready list and
+#            dispatch take it ahead of other queued work; a refused, superseded,
+#            or skipped answer never touches the priority, a replay sets the
+#            same priority again, and a priority that could not be set is named
+#            in the result line and queued to firstmate as a check wake to set
+#            by hand, because the recorded release has already retired the
+#            item. Drop is refused,
+#            leaving the call held and not retried, while another open task is
+#            blocked by this one, while the task is in flight, or while it has a
+#            pull request (a PR link on its backlog row or a `pr=` in its task
+#            record); the result line names the reason. "Not sure I ever
 #            want this" runs `fm-captain-hold.sh park`. "Check if still open"
 #            succeeds once the runner's re-check request is on file. A snooze
 #            moves only the hold date, through `fm-captain-hold.sh defer`. An
 #            item whose task now carries a newer captain call is never applied,
 #            here or through `answers` and `reconciles`. Each outcome writes one
 #            result line onto the item through `fm-attention.sh result`: closed,
-#            released, released to the backlog, parked, re-held until a date,
+#            released, released to the backlog, released to start now,
+#            released to go next, dropped, parked, re-held until a date,
 #            re-checking, or not applied with the reason. When the page sends a
 #            response id with an answer or snooze, ack and result pass it as
 #            --response wherever the installed page command declares that flag,
@@ -95,6 +113,9 @@ usage() { sed -n '2,/^set -u$/p' "${BASH_SOURCE[0]}" | sed '$d; s/^# \{0,1\}//';
 
 BACKLOG_ANSWER='Backlog: queue it; ask me only if it cannot proceed without a choice'
 SOMEDAY_ANSWER='Not sure I ever want this'
+NOW_ANSWER='Do it now: start it next, ahead of everything else queued'
+NEXT_ANSWER='Next: queue it at the top, ahead of other queued work'
+DROP_ANSWER='Drop: close it; this will not be done'
 
 home_env() {
   env FM_HOME="$FM_HOME" FM_STATE_OVERRIDE="$STATE" FM_DATA_OVERRIDE="$DATA" FM_CONFIG_OVERRIDE="$CONFIG" "$@"
@@ -325,23 +346,41 @@ current_item() {  # <item-json>
 
 # --- result readers -----------------------------------------------------------
 
+# The keyed answer text and close mode an answer item feeds the intake, in
+# KEYED_ANSWER and KEYED_MODE. Returns 1 for an action the intake does not own
+# (someday, recheck, or one this home does not know) or an empty answer. The
+# same item always maps to the same line, so a replay matches the record.
+keyed_answer() {  # <item-json>
+  local typed fixed='' label=''
+  typed=$(one_line "$(jq -r '.answer' <<<"$1")")
+  KEYED_MODE=$(jq -r '.mode' <<<"$1")
+  case "$(jq -r '.action' <<<"$1")" in
+    ''|none) KEYED_ANSWER=$typed ;;
+    backlog) KEYED_ANSWER=$BACKLOG_ANSWER; KEYED_MODE=release ;;
+    now) fixed=$NOW_ANSWER; label='Do it now'; KEYED_MODE=release ;;
+    next) fixed=$NEXT_ANSWER; label='Next'; KEYED_MODE=release ;;
+    drop) fixed=$DROP_ANSWER; label='Drop'; KEYED_MODE='done' ;;
+    *) return 1 ;;
+  esac
+  if [ -n "$fixed" ]; then
+    KEYED_ANSWER=$fixed
+    # The page may send the button's own label as the answer: that is not a note.
+    case "$typed" in ''|"$fixed"|"$label") ;; *) KEYED_ANSWER="$fixed. Captain note: $typed" ;; esac
+  fi
+  [ -n "$KEYED_ANSWER" ]
+}
+
 cmd_answers() {
-  local result=${1:-} item task answer action mode
+  local result=${1:-} item task
   [ -n "$result" ] || usage
   while IFS= read -r item; do
     [ "$(jq -r '.trigger' <<<"$item")" = answer ] || continue
     task=$(jq -r '.task' <<<"$item")
     fm_attention_slug_valid "$task" || continue
     current_item "$item" || continue
-    action=$(jq -r '.action' <<<"$item")
-    mode=$(jq -r '.mode' <<<"$item")
-    case "$action" in
-      ''|none) answer=$(one_line "$(jq -r '.answer' <<<"$item")") ;;
-      backlog) answer=$BACKLOG_ANSWER; mode=release ;;
-      *) continue ;;
-    esac
-    [ -n "$answer" ] || continue
-    printf '%s\t%s\t\t%s\n' "$task" "$answer" "$mode"
+    [ "$(jq -r '.action' <<<"$item")" != drop ] || continue
+    keyed_answer "$item" || continue
+    printf '%s\t%s\t\t%s\n' "$task" "$KEYED_ANSWER" "$KEYED_MODE"
   done < <(result_items "$result")
 }
 
@@ -405,9 +444,13 @@ page_ack() {  # <key>
   fi
 }
 
-rec_lock() {
+wake_lib() {
   # shellcheck source=bin/fm-wake-lib.sh
   [ "$(type -t fm_lock_acquire_wait_max)" = function ] || . "$SCRIPT_DIR/fm-wake-lib.sh"
+}
+
+rec_lock() {
+  wake_lib
   fm_attention_lock "$STATE"
 }
 
@@ -464,23 +507,59 @@ refusal_reason() {  # <stderr-text>
   printf '%s\n' "${reason:-the backlog did not record it}"
 }
 
+# Why Drop must not close this task, as one line the page shows, or nothing
+# when it may. Drop records the call as finished work, so it is refused while
+# another open task waits on this one or while live work could still land.
+# Exit 2 when the backlog cannot be read.
+drop_refusal() {  # <task>
+  local task=$1 records record dependents pr=''
+  records=$(home_env "$SCRIPT_DIR/fm-fleet-snapshot.sh" --contribution-input 2>/dev/null) || return 2
+  record=$(jq -c --arg id "$task" '[.backlog.records[]? | select(.id == $id)][0] // empty' <<<"$records" 2>/dev/null) \
+    || return 2
+  dependents=$(jq -r --arg id "$task" '[.backlog.records[]? | select(.state != "done"
+      and ((.blocked_by_ids // []) | index($id) != null)) | .id] | join(", ")' <<<"$records" 2>/dev/null) || return 2
+  if [ -n "$dependents" ]; then
+    printf 'Another task depends on this (%s); park it instead\n' "$dependents"
+  elif [ "$(jq -r '.state // ""' <<<"$record")" = in_flight ]; then
+    printf 'This work is in flight; stop it first, or park it instead\n'
+  else
+    pr=$(jq -r '.pr_url // ""' <<<"$record")
+    [ -n "$pr" ] || [ ! -f "$STATE/$task.meta" ] || pr=$(sed -n 's/^pr=//p' "$STATE/$task.meta" | tail -n 1)
+    [ -z "$pr" ] || printf 'This has a pull request (%s); close it first, or park it instead\n' "$pr"
+  fi
+}
+
 apply_answer() {  # <source-id> <sequence> <item-json>
-  local sid=$1 seq=$2 item=$3 task occ key mode action answer origin outcome reason done_line
+  local sid=$1 seq=$2 item=$3 task occ key mode action answer origin outcome reason done_line priority='' err='' refusal rc
   task=$(jq -r '.task' <<<"$item")
   occ=$(jq -r '.occurrence' <<<"$item")
   key=$(jq -r '.key' <<<"$item")
   action=$(jq -r '.action' <<<"$item")
-  mode=$(jq -r '.mode' <<<"$item")
+  keyed_answer "$item" || return 0
+  answer=$KEYED_ANSWER
+  mode=$KEYED_MODE
   case "$action" in
-    ''|none) answer=$(one_line "$(jq -r '.answer' <<<"$item")") ;;
-    backlog) answer=$BACKLOG_ANSWER; mode=release ;;
-    *) return 0 ;;
+    now) priority=0 ;;
+    next) priority=1 ;;
   esac
-  [ -n "$answer" ] || return 0
   origin=$(home_env "$SCRIPT_DIR/fm-captain-hold.sh" binding "$sid" 2>/dev/null) || origin=''
   if [ -z "$origin" ]; then
     record_failure "$item" "this home's answer listener is not bound"
     return 0
+  fi
+  if [ "$action" = drop ]; then
+    rc=0
+    refusal=$(drop_refusal "$task") || rc=$?
+    if [ "$rc" -ne 0 ]; then
+      record_failure "$item" "this home's backlog could not be read"
+      return 0
+    fi
+    if [ -n "$refusal" ]; then
+      # A standing refusal: not retried, until the captain answers again.
+      set_deferral "$key" deferred '' '' || true
+      record_result "$key" "not applied: $refusal; it stays held"
+      return 0
+    fi
   fi
   outcome=$(printf '%s\t%s\t\t%s\n' "$task" "$answer" "$mode" \
     | home_env "$SCRIPT_DIR/fm-captain-hold.sh" answers "$origin" \
@@ -488,8 +567,23 @@ apply_answer() {  # <source-id> <sequence> <item-json>
   case "$outcome" in
     "closed: $task")
       set_deferral "$key" deferred '' '' || true
+      # Only after the release is recorded, so a refused or skipped answer
+      # never leaves a priority behind.
+      if [ -n "$priority" ] \
+        && ! err=$(home_env "$SCRIPT_DIR/fm-tasks-axi.sh" update "$task" --priority "$priority" 2>&1 >/dev/null); then
+        wake_lib
+        fm_wake_append check "attention-priority:$task" \
+          "check: attention-priority $task: the captain's release is recorded but its queue priority is not set; run fm-tasks-axi.sh update $task --priority $priority" \
+          >/dev/null || die "cannot queue the priority notice for $task"
+        record_result "$key" "released, but its queue priority could not be set ($(refusal_reason "$err")); firstmate will set it"
+        home_env "$SCRIPT_DIR/fm-attention.sh" settle "$task" "$occ" >/dev/null 2>&1 || true
+        return 0
+      fi
       case "$action:$mode" in
         backlog:*) done_line='released to the backlog; it goes ahead when there is room' ;;
+        now:*) done_line='released to start now; it is first in the queue' ;;
+        next:*) done_line='released to go next; it is at the top of the queue' ;;
+        drop:*) done_line='dropped; closed as will not do, with your words recorded' ;;
         *:release) done_line='released; the held work can go ahead' ;;
         *) done_line='closed; your answer is recorded' ;;
       esac

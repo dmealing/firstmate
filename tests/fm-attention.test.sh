@@ -25,7 +25,8 @@ STAMP=20260102030405
 . "$(dirname "${BASH_SOURCE[0]}")/captain-hold-helpers.sh"
 
 # The fake page command. FAKE_ATTENTION_CAPS lists the optional features its
-# help declares (action, actions, snooze, wait); every call is logged.
+# help declares (action, actions, priority-actions, snooze, wait); every call is
+# logged. Like the real command, it refuses a standard answer its help omits.
 write_fake_page() {  # <home>
   local home=$1
   cat > "$home/fakebin/attention-axi" <<'SH'
@@ -37,11 +38,13 @@ printf '%s\n' "$*" >> "$log"
 caps=" ${FAKE_ATTENTION_CAPS:-} "
 cmd=${1:-}
 shift || true
+offered='backlog, someday, recheck'
+case "$caps" in *" priority-actions "*) offered="$offered, now, next, drop" ;; esac
 case "$cmd ${1:-}" in
   "add --help")
     printf 'flags:\n'
     case "$caps" in *" action "*) printf '  --kind <v>  question, action, or info\n' ;; *) printf '  --kind <v>  question or info\n' ;; esac
-    case "$caps" in *" actions "*) printf '  --action <v>  a standard answer\n' ;; esac
+    case "$caps" in *" actions "*) printf '  --action <v>  a structured action button (%s); repeat for several\n' "$offered" ;; esac
     case "$caps" in *" snooze "*) printf '  --snoozed-until <v>  date\n' ;; esac
     exit 0 ;;
   "wait --help") case "$caps" in *" wait "*) exit 0 ;; *) exit 2 ;; esac ;;
@@ -67,7 +70,9 @@ case "$cmd" in
         --body) if [ "$2" = - ]; then v=$(cat); else v=$2; fi; item=$(jq -c --arg v "$v" '.body = $v' <<<"$item"); shift 2 ;;
         --option) item=$(jq -c --arg v "$2" '.options += [$v]' <<<"$item"); shift 2 ;;
         --link) item=$(jq -c --arg v "$2" '.links += [{url:$v}]' <<<"$item"); shift 2 ;;
-        --action) item=$(jq -c --arg v "$2" '.actions += [$v]' <<<"$item"); shift 2 ;;
+        --action)
+          case ", $offered," in *", $2,"*) ;; *) echo "bad --action \"$2\": use $offered" >&2; exit 2 ;; esac
+          item=$(jq -c --arg v "$2" '.actions += [$v]' <<<"$item"); shift 2 ;;
         --snoozed-until) item=$(jq -c --arg v "$2" '.snoozedUntil = $v | .snoozedBy = "session" | .snoozeAcknowledged = true' <<<"$item"); shift 2 ;;
         --kind|--session|--label|--title)
           f=${1#--}; [ "$f" = label ] && f=sessionLabel
@@ -307,7 +312,22 @@ test_action_kind_and_capabilities() {
   item=$(page_item "$home" fm:testhome:plug-in:1:$STAMP)
   [ "$(jq -r '.kind' <<<"$item")" = action ] || fail "the action kind was not used once offered: $item"
   [ "$(jq -c '.actions' <<<"$item")" = '["backlog","someday","recheck"]' ] \
-    || fail "the standard answers were not offered: $item"
+    || fail "a page command without the new answers was not sent the three it offers: $item"
+  # That page refuses now, next, and drop outright, so a publish or sync that
+  # sent them would fail; both must still succeed and keep the item current.
+  FAKE_ATTENTION_CAPS="action actions" captain "$home" hold plug-in --reason "captain must plug in the spare drive" \
+    >/dev/null || fail "a publish to a page without the new answers failed"
+  assert_contains "$(jq -r '.body' <<<"$(page_item "$home" fm:testhome:plug-in:1:$STAMP)")" "the spare drive" \
+    "a page without the new answers never received the refreshed call"
+  rm -rf "$home/state/attention/items"
+  FAKE_ATTENTION_CAPS="action actions" attention "$home" sync \
+    || fail "a sync to a page without the new answers failed"
+  assert_not_contains "$(cat "$home/page.log")" "--action now" "a page without the new answers was sent one"
+  FAKE_ATTENTION_CAPS="action actions priority-actions" captain "$home" hold plug-in \
+    --reason "captain must plug in the other drive" >/dev/null || fail "third hold failed"
+  item=$(page_item "$home" fm:testhome:plug-in:1:$STAMP)
+  [ "$(jq -c '.actions' <<<"$item")" = '["backlog","someday","recheck","now","next","drop"]' ] \
+    || fail "the new standard answers were not offered: $item"
   pass "an action call publishes as an action item only when the page command offers it"
 }
 
@@ -469,6 +489,175 @@ test_listener_applies_page_answers() {
   queue=$(cat "$home/state/.wake-queue" 2>/dev/null || true)
   assert_contains "$queue" "check: procevent attention attention-testhome 1" "the page answers produced no wake: $queue"
   pass "the listener applies plain, Backlog, someday, and re-check answers from the page"
+}
+
+# Redelivers an already-applied capture to the listener's autohandle, as the
+# runner would after an interruption, under the original source and sequence.
+replay_capture() {  # <home> <capture-json>
+  local home=$1
+  printf '%s\n' "$2" > "$home/replay.json"
+  page_env "$home" env PATH="$home/fakebin:$PATH" REAL_TASKS_AXI="$TASKS_AXI_BIN" FM_ROOT_OVERRIDE="$ROOT" \
+    FM_HOME="$home" FM_STATE_OVERRIDE="$home/state" FM_DATA_OVERRIDE="$home/data" FM_CONFIG_OVERRIDE="$home/config" \
+    FM_PROCEVENT_CLAIM_ROOT="$home/procevent-claims" \
+    "$ROOT/bin/fm-procevent-attention.sh" autohandle attention-testhome 1 "$home/replay.json"
+}
+
+test_listener_applies_now_next_and_drop() {
+  local home out show capture task
+  home=$(page_home now-next-drop)
+  (cd "$home" && tasks-axi add plain-q "Already queued" --kind ship --repo sample) >/dev/null \
+    || fail "could not add plain-q"
+  for task in work-n work-x work-d; do
+    (cd "$home" && tasks-axi add "$task" "Build $task" --kind ship --repo sample) >/dev/null \
+      || fail "could not add $task"
+    captain "$home" hold "$task" --reason "captain must say what to do with $task" >/dev/null || fail "hold failed"
+  done
+  FAKE_ATTENTION_ACTION=now page_cli "$home" answer fm:testhome:work-n:1:$STAMP "Do it now"
+  FAKE_ATTENTION_ACTION=next page_cli "$home" answer fm:testhome:work-x:1:$STAMP "after the release"
+  FAKE_ATTENTION_ACTION=drop page_cli "$home" answer fm:testhome:work-d:1:$STAMP "superseded by the new design"
+  arm_listener "$home"
+  out=$(run_listener_once "$home" attention-testhome)
+  assert_contains "$out" "answers-fed: attention-testhome" "the page answers never reached the intake: $out"
+  assert_contains "$out" "autohandled: attention-testhome" "the listener did not apply its capture: $out"
+  show=$(tasks_in "$home" show work-n --full)
+  assert_contains "$show" "Resolution mode: released" "Do it now did not release the work item: $show"
+  assert_contains "$show" "Do it now: start it next" "Do it now did not record its answer: $show"
+  assert_not_contains "$show" "Captain note:" "a typed answer equal to the action label was recorded twice: $show"
+  assert_contains "$show" "priority: 0" "Do it now did not put the task first in the queue: $show"
+  assert_contains "$show" "held: no" "Do it now left the task held: $show"
+  show=$(tasks_in "$home" show work-x --full)
+  assert_contains "$show" "Resolution mode: released" "Next did not release the work item: $show"
+  assert_contains "$show" "Next: queue it at the top" "Next did not record its answer: $show"
+  assert_contains "$show" "Captain note: after the release" "Next lost the captain's words: $show"
+  assert_contains "$show" "priority: 1" "Next did not put the task at the top of the queue: $show"
+  show=$(tasks_in "$home" show work-d --full)
+  assert_contains "$show" "state: done" "Drop did not close the task: $show"
+  assert_contains "$show" "Drop: close it; this will not be done" "Drop did not record its answer: $show"
+  assert_contains "$show" "Captain note: superseded by the new design" "Drop lost the captain's words: $show"
+  assert_contains "$show" 'priority: "-"' "Drop set a queue priority: $show"
+  for task in work-n work-x work-d; do
+    [ "$(item_status "$home" "fm:testhome:$task:1:$STAMP")" = closed ] || fail "the applied answer for $task left its item open"
+  done
+  out=$(FM_ROOT_OVERRIDE="$ROOT" FM_HOME="$home" FM_DATA_OVERRIDE="$home/data" "$ROOT/bin/fm-tasks-axi.sh" ready \
+    | awk '/^ready\[/ { r = 1; next } r && /^[[:space:]]/ { sub(/^[[:space:]]+/, ""); sub(/,.*/, ""); printf "%s ", $0; next } { r = 0 }')
+  [ "$out" = "work-n work-x plain-q " ] \
+    || fail "firstmate's ready list does not put Do it now, then Next, ahead of queued work: $out"
+  assert_result "$home" work-n "released to start now; it is first in the queue"
+  assert_result "$home" work-x "released to go next; it is at the top of the queue"
+  assert_result "$home" work-d "dropped; closed as will not do, with your words recorded"
+  capture=$(printf '%s\t%s\t%s\n' work-n now "Do it now" work-x next "after the release" \
+      work-d drop "superseded by the new design" \
+    | jq -cRs --arg st "$STAMP" '{items: [split("\n")[] | select(length > 0) | split("\t")
+        | {key:"fm:testhome:\(.[0]):1:\($st)", task:.[0], occurrence:1, trigger:"answer", mode:"release",
+           answer:.[2], action:.[1], answeredAt:"", snoozedUntil:"", responseId:""}]}')
+  # A stale result on each item proves the replay ran to a recorded close.
+  for task in work-n work-x work-d; do
+    attention "$home" result "fm:testhome:$task:1:$STAMP" "stale" || fail "could not stage a stale result for $task"
+  done
+  replay_capture "$home" "$capture" >/dev/null 2>&1 || true
+  for task in work-n work-x work-d; do
+    show=$(tasks_in "$home" show "$task" --full)
+    [ "$(grep -o 'Resolution mode:' <<<"$show" | wc -l)" -eq 1 ] || fail "the replay recorded $task's answer twice: $show"
+  done
+  assert_contains "$(tasks_in "$home" show work-n --full)" "priority: 0" "the replay changed the Do it now priority"
+  assert_contains "$(tasks_in "$home" show work-x --full)" "priority: 1" "the replay changed the Next priority"
+  assert_contains "$(tasks_in "$home" show work-d --full)" "state: done" "the replay reopened the dropped task"
+  assert_result "$home" work-n "released to start now; it is first in the queue"
+  assert_result "$home" work-x "released to go next; it is at the top of the queue"
+  assert_result "$home" work-d "dropped; closed as will not do, with your words recorded"
+  pass "the listener applies Do it now, Next, and Drop, and an exact replay of each is a no-op"
+}
+
+test_a_priority_that_could_not_be_set_is_reported() {
+  local home key show
+  home=$(page_home now-priority-fail)
+  key=fm:testhome:work-n:1:$STAMP
+  (cd "$home" && tasks-axi add work-n "Build it" --kind ship --repo sample) >/dev/null || fail "could not add work-n"
+  captain "$home" hold work-n --reason "captain must say when to build it" >/dev/null || fail "hold failed"
+  FAKE_ATTENTION_ACTION=now page_cli "$home" answer "$key" "Do it now"
+  arm_listener "$home"
+  fail_tasks_once "$home" "--priority"
+  run_listener_once "$home" attention-testhome >/dev/null
+  [ ! -e "$home/fail-once" ] || fail "the injected priority failure never fired"
+  show=$(tasks_in "$home" show work-n --full)
+  assert_contains "$show" "Resolution mode: released" "the recorded release was undone by the priority failure: $show"
+  assert_contains "$show" 'priority: "-"' "the failed priority was reported set: $show"
+  [ "$(item_status "$home" "$key")" = closed ] || fail "the released Do it now left its item open"
+  assert_contains "$(jq -r '.body' <<<"$(page_item "$home" "$key")")" \
+    "released, but its queue priority could not be set" "the page does not say the priority is still owed"
+  assert_contains "$(cat "$home/state/.wake-queue" 2>/dev/null)" "update work-n --priority 0" \
+    "firstmate was not told which priority is still owed"
+  pass "a Do it now whose priority could not be set after the release says so on the page and wakes firstmate"
+}
+
+test_a_refused_release_keeps_the_previous_priority() {
+  local home key show before
+  for before in 3 none; do
+    home=$(page_home "now-refused-$before")
+    key=fm:testhome:work-n:1:$STAMP
+    (cd "$home" && tasks-axi add work-n "Build it" --kind ship --repo sample) >/dev/null || fail "could not add work-n"
+    [ "$before" = none ] || (cd "$home" && tasks-axi update work-n --priority "$before") >/dev/null \
+      || fail "could not set the starting priority"
+    captain "$home" hold work-n --reason "captain must say when to build it" >/dev/null || fail "hold failed"
+    FAKE_ATTENTION_ACTION=now page_cli "$home" answer "$key" "Do it now"
+    printf 'away\n%s\n' "$(date +%s)" > "$home/state/.afk"
+    arm_listener "$home"
+    run_listener_once "$home" attention-testhome >/dev/null
+    show=$(tasks_in "$home" show work-n --full)
+    assert_contains "$show" "hold_kind: captain" "a release was applied while away: $show"
+    [ "$before" != none ] || before='"-"'
+    assert_contains "$show" "priority: $before" "the refused Do it now changed the queue priority: $show"
+    # Still away, the captain changes the answer to Backlog; back, it applies
+    # with the priority the task had before Do it now was ever pressed.
+    FAKE_ATTENTION_NOW=2026-01-02T09:00:00Z FAKE_ATTENTION_ACTION=backlog page_cli "$home" answer "$key" "queue it"
+    rm -f "$home/state/.afk" "$home/once.done"
+    run_listener_once "$home" attention-testhome >/dev/null
+    show=$(tasks_in "$home" show work-n --full)
+    assert_contains "$show" "Backlog: queue it" "the changed Backlog answer was not applied: $show"
+    assert_contains "$show" "priority: $before" "the refused Do it now left a priority behind on the Backlog release: $show"
+    assert_result_key "$home" "$key" "released to the backlog; it goes ahead when there is room"
+  done
+  pass "a refused Do it now never touches the priority, and a later Backlog answer releases the task without it"
+}
+
+# Answers Drop on drop-me, held for the captain, and asserts it is refused with
+# the given reason, left held, and not retried.
+check_drop_refused() {  # <home> <reason>
+  local home=$1 key=fm:testhome:drop-me:1:$STAMP show
+  captain "$home" hold drop-me --reason "captain must say whether to keep it" >/dev/null || fail "hold failed"
+  FAKE_ATTENTION_ACTION=drop page_cli "$home" answer "$key" "not needed"
+  arm_listener "$home"
+  run_listener_once "$home" attention-testhome >/dev/null
+  show=$(tasks_in "$home" show drop-me --full)
+  assert_contains "$show" "hold_kind: captain" "a refused Drop released the hold: $show"
+  assert_not_contains "$show" "state: done" "a refused Drop closed the task: $show"
+  assert_not_contains "$show" "Resolution mode:" "a refused Drop recorded an answer: $show"
+  assert_result_key "$home" "$key" "not applied: $2; it stays held"
+  [ "$(item_status "$home" "$key")" = answered ] || fail "a refused Drop retired its item"
+  rm -f "$home/once.done"
+  FM_ATTENTION_RETRY_SECONDS=0 run_listener_once "$home" attention-testhome >/dev/null
+  assert_not_contains "$(tasks_in "$home" show drop-me --full)" "state: done" "a refused Drop was applied on a retry"
+}
+
+test_drop_is_refused_for_dependents_and_live_work() {
+  local home
+  home=$(page_home drop-dependents)
+  (cd "$home" && tasks-axi add drop-me "Build base" --kind ship --repo sample \
+    && tasks-axi add needs-it "Build on top" --kind ship --repo sample --blocked-by drop-me) >/dev/null \
+    || fail "could not add the tasks"
+  check_drop_refused "$home" "Another task depends on this (needs-it); park it instead"
+  assert_contains "$(tasks_in "$home" show needs-it --full)" "blocked: yes" "a refused Drop unblocked the dependent"
+
+  home=$(page_home drop-in-flight)
+  (cd "$home" && tasks-axi add drop-me "Build it" --kind ship --repo sample && tasks-axi start drop-me) >/dev/null \
+    || fail "could not start drop-me"
+  check_drop_refused "$home" "This work is in flight; stop it first, or park it instead"
+
+  home=$(page_home drop-pr)
+  (cd "$home" && tasks-axi add drop-me "Build it" --kind ship --repo sample \
+    --pr https://github.com/o/r/pull/7) >/dev/null || fail "could not add drop-me"
+  check_drop_refused "$home" "This has a pull request (https://github.com/o/r/pull/7); close it first, or park it instead"
+  pass "Drop is refused, left held, and not retried while a task depends on it, it is in flight, or it has a PR"
 }
 
 test_listener_keeps_a_release_refused_while_away() {
@@ -1068,6 +1257,10 @@ test_shape_is_kept_on_repeat_and_dropped_on_new_lifecycle
 test_sync_resolves_closed_calls_and_snoozes_dated_ones
 test_park_records_and_replays
 test_listener_applies_page_answers
+test_listener_applies_now_next_and_drop
+test_a_priority_that_could_not_be_set_is_reported
+test_a_refused_release_keeps_the_previous_priority
+test_drop_is_refused_for_dependents_and_live_work
 test_listener_keeps_a_release_refused_while_away
 test_listener_applies_a_later_snooze
 test_cleanup_raises_sibling_notices
