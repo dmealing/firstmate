@@ -316,7 +316,7 @@ Load `away-quiet-supervision` whenever either mode is invoked, either record exi
 
 ### Stuck-worker trigger
 
-For the full `stuck-crewmate-recovery` trigger, including a live worker claiming its no-mistakes pipeline is dead, unreachable, or timed out, follow that skill's description.
+Load `stuck-crewmate-recovery` after an answered-by-brief question or a failed steer, after observing a defeated Claude or Codex bypass, and when a live crewmate reports its no-mistakes pipeline dead, unreachable, or timed out.
 
 ## 9. Escalation and captain etiquette
 
@@ -418,6 +418,7 @@ The skill owns the guarded fleet update and restart procedure; it never touches 
 ## 13. Agent-only reference skills
 
 Skill descriptions are the always-loaded trigger index; load each agent-only skill only at its stated trigger.
+A launch that caps the skill listing keeps every skill name but may drop descriptions, so this line names the triggers no other rule here carries: `bootstrap-diagnostics` on an actionable bootstrap or network-check diagnostic; `process-event-sources` before arming a long-polling source or registering a condition->action watch, and on a `procevent` or process-event source wake; `bearings` for a status report, morning brief, catch-up, "where did I leave off", or "what's in the works", and on the bearings board's `procevent lavish` wake; `lavish-url` to capture or annotate a web page in Lavish, and on a `procevent lavish` wake whose source id `bin/fm-lavish-url.sh owns` accepts; `notes-audit` for a notes audit; `stow` before a session reset or context compaction, and periodically to keep operational memory current; `quiet` when the captain asks for fewer routine wake turns while staying in the session; `firstmate-coding-guidelines` before editing shared tracked material yourself; `firstmate-self-repo` before relaunching work on this repository or deciding whether any push, pull request, issue, comment, or fork may reach its upstream; `firstmate-orca` to switch to Orca and for Orca-backed work, tests, or task state; and `firstmate-codexapp` for Codex App threads and requests to make Codex App native.
 Load `agent-skill-trigger-index` only when auditing or maintaining the complete trigger index.
 
 ## 14. Relay

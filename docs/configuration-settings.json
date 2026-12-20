@@ -1212,6 +1212,18 @@
       "section": "Claude lean worker profile (config/claude-worker-lean)"
     },
     {
+      "name": "claude-secondmate-lean",
+      "file": "config/claude-secondmate-lean",
+      "group": "workers",
+      "type": "flag",
+      "on_value": "",
+      "default": "off",
+      "applies": "next-spawn",
+      "captain": false,
+      "description": "Start Claude secondmates with a smaller context profile.",
+      "section": "Claude lean secondmate profile (config/claude-secondmate-lean)"
+    },
+    {
       "name": "worker-remote-control",
       "file": "config/worker-remote-control",
       "group": "workers",
