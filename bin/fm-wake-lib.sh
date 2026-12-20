@@ -3645,6 +3645,7 @@ visit_lanes() {  # <cursor> <visit> <id>...
   ')
   # Task ids hold no whitespace or globs, and a for loop leaves stdin to the visit.
   for id in $ordered; do
+    # shellcheck disable=SC2153 # Caller sets DEADLINE before calling visit_lanes.
     if [ "$(date +%s)" -ge "$DEADLINE" ]; then
       printf '%s\n' "$id" > "$cursor"
       return 1
