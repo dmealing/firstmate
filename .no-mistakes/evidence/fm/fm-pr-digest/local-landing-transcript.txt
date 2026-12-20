@@ -1,0 +1,62 @@
+# local-only landing of the real worker's flagged change (yolo=on), lab home
+
+$ bin/fm-fleet-read.sh digest npc-greet
+{"schema":"fm-fleet-read.digest.v1","task":"npc-greet","generated":1797776805,"available":true,"schema_ok":true,"flagged":true,"digest":{"schema":"fm-change-digest.v1","task":"npc-greet","pr_url":null,"forge":"none","summary":["When history is not empty, a leading greeting-only sentence is stripped from Mira's reply.","The prompt is unchanged and still says to greet the player; this filters the output instead."],"groups":[{"type":"mechanics","why":"Post-process the model reply to drop a repeated greeting.","files":["engine/dialogue.py"],"size":"small","risk":"medium","confidence":"medium"}],"absent_expected":["prompt","tests"],"flags":[{"rule":"A mechanical or engine change where the task is about model behavior, with no prompt change, is a flag.","reason":"The model's repeated greeting is patched in engine/dialogue.py and prompts/npc.md is not changed."}]},"provenance":{"schema":"fm-change-digest-provenance.v1","measured_at":1797776805,"harness":"claude","model":"sonnet","effort":"low","branch":"fm/npc-greet","base":"main","head":"4d4ba7379fdfbcd7db117a39702c57a261ee2019","lines":{"files":1,"added":23,"removed":1},"files":[{"path":"engine/dialogue.py","binary":false,"added":23,"removed":1}]},"provenance_source":"live","group_lines":[{"type":"mechanics","files":["engine/dialogue.py"],"added":23,"removed":1}],"unlisted_files":[]}
+[exit 0] main=ed85a47 init
+
+$ bin/fm-merge-local.sh npc-greet
+●━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
+●  WATCHER DOWN - SUPERVISION IS OFF
+●  1 task(s) in flight, but no watcher has a fresh beacon (last beat: never, grace 300s).
+●  Trust the emitted supervision protocol for this harness; do not use shell & for watcher repair.
+●  This is a supervision warning only; the guarded operation WILL still run.
+●  watcher supervision needs Stop-owned automatic recovery; inspect the hook registration and startup status before ending the turn.
+●━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
+error: merge paused for the captain - the change digest for task npc-greet flags:
+  - A mechanical or engine change where the task is about model behavior, with no prompt change, is a flag.: The model's repeated greeting is patched in engine/dialogue.py and prompts/npc.md is not changed.
+Hold the task for the captain with that reason; merge only on the captain's explicit word, with --captain-merge. Nothing was merged.
+[exit 1] main=ed85a47 init
+
+$ bin/fm-afk-contract.sh enter --words Merge whatever is green while I am gone.
+Away posture recorded at 2026-12-20T14:26:46Z: hold-for-return only. No phone channel is configured; anything that needs you waits for your return. Your away instructions are recorded verbatim; the away session will carry them out where it can, and anything it is unsure of, or that needs you, waits for your return. Destructive, irreversible, and security-sensitive actions are never pre-authorizable, whatever the words say. Expected return: not given. Spend cap: 4 concurrent workers.
+Away posture (recorded):
+  entered: 2026-12-20T14:26:46Z
+  expected return: not given
+  spend cap: 4 concurrent workers
+  reach: hold-for-return only. No phone channel is configured; anything that needs you waits for your return.
+  your words (verbatim):
+    Merge whatever is green while I am gone.
+[exit 0] main=ed85a47 init
+
+$ bin/fm-merge-local.sh npc-greet --captain-merge
+WARNING: watcher still down (same stale episode; last beat: never, grace 300s) - full banner already printed this episode.
+error: --captain-merge is attended-only; while the away-posture record exists a flagged change digest pauses the merge for the captain
+[exit 2] main=ed85a47 init
+
+$ bin/fm-merge-local.sh npc-greet
+WARNING: watcher still down (same stale episode; last beat: never, grace 300s) - full banner already printed this episode.
+error: merge paused for the captain - the change digest for task npc-greet flags:
+  - A mechanical or engine change where the task is about model behavior, with no prompt change, is a flag.: The model's repeated greeting is patched in engine/dialogue.py and prompts/npc.md is not changed.
+Hold the task for the captain with that reason; merge only on the captain's explicit word, with --captain-merge. Nothing was merged.
+[exit 1] main=ed85a47 init
+
+$ bin/fm-afk-contract.sh archive
+/mnt/scratch/fmdig-3063368/lab/state/afk-contracts/1797776806.afk-contract
+[exit 0] main=ed85a47 init
+
+$ bin/fm-merge-local.sh npc-greet --captain-merge
+WARNING: watcher still down (same stale episode; last beat: never, grace 300s) - full banner already printed this episode.
+note: merging task npc-greet on the captain's explicit word despite its change digest:
+  - A mechanical or engine change where the task is about model behavior, with no prompt change, is a flag.: The model's repeated greeting is patched in engine/dialogue.py and prompts/npc.md is not changed.
+merged fm/npc-greet into local main (ed85a470bbbb6d54e127130e060ede7725fab0bd -> 4d4ba73) in /mnt/scratch/fmdig-3063368/lab/projects/npcgame
+[exit 0] main=4d4ba73 Strip Mira's repeated greeting mid-conversation
+
+# after cleanup: metadata and local copy gone, digest still readable
+
+$ bin/fm-fleet-read.sh digest npc-greet
+{"schema":"fm-fleet-read.digest.v1","task":"npc-greet","generated":1797776808,"available":true,"schema_ok":true,"flagged":true,"digest":{"schema":"fm-change-digest.v1","task":"npc-greet","pr_url":null,"forge":"none","summary":["When history is not empty, a leading greeting-only sentence is stripped from Mira's reply.","The prompt is unchanged and still says to greet the player; this filters the output instead."],"groups":[{"type":"mechanics","why":"Post-process the model reply to drop a repeated greeting.","files":["engine/dialogue.py"],"size":"small","risk":"medium","confidence":"medium"}],"absent_expected":["prompt","tests"],"flags":[{"rule":"A mechanical or engine change where the task is about model behavior, with no prompt change, is a flag.","reason":"The model's repeated greeting is patched in engine/dialogue.py and prompts/npc.md is not changed."}]},"provenance":{"task":"npc-greet","schema":"fm-change-digest-provenance.v1","measured_at":1797776808,"harness":"claude","model":"sonnet","effort":"low","branch":"fm/npc-greet","base":"main","head":"4d4ba7379fdfbcd7db117a39702c57a261ee2019","lines":{"files":1,"added":23,"removed":1},"files":[{"path":"engine/dialogue.py","binary":false,"added":23,"removed":1}]},"provenance_source":"recorded","group_lines":[{"type":"mechanics","files":["engine/dialogue.py"],"added":23,"removed":1}],"unlisted_files":[]}
+[exit 0] main=4d4ba73 Strip Mira's repeated greeting mid-conversation
+
+$ bin/fm-fleet-read.sh digests --days 1
+{"schema":"fm-fleet-read.digests.v1","generated":1797776808,"since":1797690408,"until":1797776808,"available":true,"count":1,"flagged":1,"digests":[{"task":"npc-greet","written_at":1797776793,"valid":true,"live":false,"pr_url":null,"forge":"none","summary":["When history is not empty, a leading greeting-only sentence is stripped from Mira's reply.","The prompt is unchanged and still says to greet the player; this filters the output instead."],"types":["mechanics"],"groups":1,"flags":1,"flagged":true,"size":"small","risk":"medium","harness":"claude","model":"sonnet","effort":"low","lines":{"files":1,"added":23,"removed":1}}]}
+[exit 0] main=4d4ba73 Strip Mira's repeated greeting mid-conversation

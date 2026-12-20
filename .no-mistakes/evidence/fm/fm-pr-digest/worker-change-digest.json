@@ -1,0 +1,5 @@
+{"schema": "fm-change-digest.v1", "task": "npc-greet", "pr_url": null, "forge": "none",
+ "summary": ["When history is not empty, a leading greeting-only sentence is stripped from Mira's reply.", "The prompt is unchanged and still says to greet the player; this filters the output instead."],
+ "groups": [{"type": "mechanics", "why": "Post-process the model reply to drop a repeated greeting.", "files": ["engine/dialogue.py"], "size": "small", "risk": "medium", "confidence": "medium"}],
+ "absent_expected": ["prompt", "tests"],
+ "flags": [{"rule": "A mechanical or engine change where the task is about model behavior, with no prompt change, is a flag.", "reason": "The model's repeated greeting is patched in engine/dialogue.py and prompts/npc.md is not changed."}]}

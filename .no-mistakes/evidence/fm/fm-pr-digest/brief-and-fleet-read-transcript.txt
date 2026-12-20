@@ -1,0 +1,39 @@
+# brief scaffolding in a lab home: which tasks are told to write a digest (count of '# Change digest' sections)
+ship --mode no-mistakes: 1
+ship --mode direct-PR: 1
+ship --mode local-only: 1
+scout: 0
+$ bin/fm-promote.sh b-scout --mode direct-PR --yolo off
+warn: no registry at /mnt/scratch/fmdig-3063368/lab/data/projects.md; defaulting npcgame to no-mistakes off
+promoted b-scout to ship mode=direct-PR yolo=off (teardown protection restored)
+wrote ship instructions for mode=direct-PR: /mnt/scratch/fmdig-3063368/lab/data/b-scout/ship-instructions.md
+next: FM_HOME=/mnt/scratch/fmdig-3063368/lab bin/fm-send.sh fm-b-scout "$(cat /mnt/scratch/fmdig-3063368/lab/data/b-scout/ship-instructions.md)"
+promoted scout instructions with a digest section: data/b-scout/brief.md
+promoted scout instructions with a digest section: data/b-scout/ship-instructions.md
+
+# fleet reads against hostile worker-written digests (live task b-local-only is replaced by synthetic data dirs)
+$ fm-fleet-read.sh digest h-types
+{"available":true,"reason":null,"flagged":true,"provenance":null,"group_lines":null,"unlisted_files":null}
+$ fm-fleet-read.sh digest h-empty
+{"available":false,"reason":"digest-unreadable","flagged":null,"provenance":null,"group_lines":null,"unlisted_files":null}
+$ fm-fleet-read.sh digest h-array
+{"available":false,"reason":"digest-unreadable","flagged":null,"provenance":null,"group_lines":null,"unlisted_files":null}
+$ fm-fleet-read.sh digest h-two
+{"available":false,"reason":"digest-unreadable","flagged":null,"provenance":null,"group_lines":null,"unlisted_files":null}
+$ fm-fleet-read.sh digest h-ok
+{"available":true,"reason":null,"flagged":false,"provenance":null,"group_lines":null,"unlisted_files":null}
+$ fm-fleet-read.sh digests --days 1
+true
+11
+6
+{"task":"h-array","valid":false,"flagged":null,"size":null,"risk":null,"types":null,"model":null,"lines":null}
+{"task":"h-empty","valid":false,"flagged":null,"size":null,"risk":null,"types":null,"model":null,"lines":null}
+{"task":"h-ok","valid":true,"flagged":false,"size":"large","risk":"high","types":["mechanics","prompt"],"model":null,"lines":null}
+{"task":"h-two","valid":false,"flagged":null,"size":null,"risk":null,"types":null,"model":null,"lines":null}
+{"task":"h-types","valid":true,"flagged":true,"size":null,"risk":null,"types":[],"model":null,"lines":null}
+$ fm-fleet-read.sh digest ../etc
+fm-fleet-read: unsafe task id: ../etc
+[exit 1]
+$ fm-fleet-read.sh digest nope
+fm-fleet-read: no task 'nope' in /mnt/scratch/fmdig-3063368/lab/state
+[exit 1]

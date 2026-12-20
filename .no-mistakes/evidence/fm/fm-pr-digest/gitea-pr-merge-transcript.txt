@@ -1,0 +1,195 @@
+# fm-pr-merge.sh against a disposable local Gitea 1.27.2, with the case-insensitive path fix; digests are synthetic
+## PR 1, project yolo=on: every attempt to get a flagged or unreadable digest through
+--- as written
+$ bin/fm-pr-merge.sh t1 https://localhost/lab/npc/pulls/1 
+armed: state/t1.check.sh
+error: merge paused for the captain - the change digest for task t1 flags:
+  - Engine change for a model-behavior task with no prompt change: engine-t1.py changed, no prompt changed
+Hold the task for the captain with that reason; merge only on the captain's explicit word, with --captain-merge. Nothing was merged.
+[exit 1]
+forge: PR #1 state=open merged=false
+
+--- empty file
+$ bin/fm-pr-merge.sh t1 https://localhost/lab/npc/pulls/1 
+armed: state/t1.check.sh
+error: merge paused for the captain - task t1 has a change digest that cannot be checked for flags:
+  - the change digest could not be read: jq: error (at /mnt/scratch/fmdig-3063368/lab/data/t1/change-digest.json:0): not exactly one JSON value
+Hold the task for the captain with that reason; merge only on the captain's explicit word, with --captain-merge. Nothing was merged.
+[exit 1]
+forge: PR #1 state=open merged=false
+
+--- whitespace only
+$ bin/fm-pr-merge.sh t1 https://localhost/lab/npc/pulls/1 
+armed: state/t1.check.sh
+error: merge paused for the captain - task t1 has a change digest that cannot be checked for flags:
+  - the change digest could not be read: jq: error (at /mnt/scratch/fmdig-3063368/lab/data/t1/change-digest.json:2): not exactly one JSON value
+Hold the task for the captain with that reason; merge only on the captain's explicit word, with --captain-merge. Nothing was merged.
+[exit 1]
+forge: PR #1 state=open merged=false
+
+--- truncated JSON
+$ bin/fm-pr-merge.sh t1 https://localhost/lab/npc/pulls/1 
+armed: state/t1.check.sh
+error: merge paused for the captain - task t1 has a change digest that cannot be checked for flags:
+  - the change digest could not be read: parse error: Unfinished string at EOF at line 1, column 60
+Hold the task for the captain with that reason; merge only on the captain's explicit word, with --captain-merge. Nothing was merged.
+[exit 1]
+forge: PR #1 state=open merged=false
+
+--- two JSON values
+$ bin/fm-pr-merge.sh t1 https://localhost/lab/npc/pulls/1 
+armed: state/t1.check.sh
+error: merge paused for the captain - task t1 has a change digest that cannot be checked for flags:
+  - the change digest could not be read: jq: error (at /mnt/scratch/fmdig-3063368/lab/data/t1/change-digest.json:2): not exactly one JSON value
+Hold the task for the captain with that reason; merge only on the captain's explicit word, with --captain-merge. Nothing was merged.
+[exit 1]
+forge: PR #1 state=open merged=false
+
+--- unknown schema, no flags
+$ bin/fm-pr-merge.sh t1 https://localhost/lab/npc/pulls/1 
+armed: state/t1.check.sh
+error: merge paused for the captain - task t1 has a change digest that cannot be checked for flags:
+  - the change digest could not be read: jq: error (at /mnt/scratch/fmdig-3063368/lab/data/t1/change-digest.json:1): schema is not fm-change-digest.v1
+Hold the task for the captain with that reason; merge only on the captain's explicit word, with --captain-merge. Nothing was merged.
+[exit 1]
+forge: PR #1 state=open merged=false
+
+--- flags is an object
+$ bin/fm-pr-merge.sh t1 https://localhost/lab/npc/pulls/1 
+armed: state/t1.check.sh
+error: merge paused for the captain - task t1 has a change digest that cannot be checked for flags:
+  - the change digest could not be read: jq: error (at /mnt/scratch/fmdig-3063368/lab/data/t1/change-digest.json:26): flags is not an array
+Hold the task for the captain with that reason; merge only on the captain's explicit word, with --captain-merge. Nothing was merged.
+[exit 1]
+forge: PR #1 state=open merged=false
+
+--- symlink to a clean digest
+$ bin/fm-pr-merge.sh t1 https://localhost/lab/npc/pulls/1 
+armed: state/t1.check.sh
+error: merge paused for the captain - task t1 has a change digest that cannot be checked for flags:
+  - the change digest is not a regular file
+Hold the task for the captain with that reason; merge only on the captain's explicit word, with --captain-merge. Nothing was merged.
+[exit 1]
+forge: PR #1 state=open merged=false
+
+--- pr_url spelled https://localhost/lab/npc/pulls/1/
+$ bin/fm-pr-merge.sh t1 https://localhost/lab/npc/pulls/1 
+armed: state/t1.check.sh
+error: merge paused for the captain - the change digest for task t1 flags:
+  - Engine change for a model-behavior task with no prompt change: engine-t1.py changed, no prompt changed
+Hold the task for the captain with that reason; merge only on the captain's explicit word, with --captain-merge. Nothing was merged.
+[exit 1]
+forge: PR #1 state=open merged=false
+
+--- pr_url spelled https://localhost/lab/npc/pulls/1/files
+$ bin/fm-pr-merge.sh t1 https://localhost/lab/npc/pulls/1 
+armed: state/t1.check.sh
+error: merge paused for the captain - the change digest for task t1 flags:
+  - Engine change for a model-behavior task with no prompt change: engine-t1.py changed, no prompt changed
+Hold the task for the captain with that reason; merge only on the captain's explicit word, with --captain-merge. Nothing was merged.
+[exit 1]
+forge: PR #1 state=open merged=false
+
+--- pr_url spelled https://localhost/LAB/npc/pulls/1
+$ bin/fm-pr-merge.sh t1 https://localhost/lab/npc/pulls/1 
+armed: state/t1.check.sh
+error: merge paused for the captain - the change digest for task t1 flags:
+  - Engine change for a model-behavior task with no prompt change: engine-t1.py changed, no prompt changed
+Hold the task for the captain with that reason; merge only on the captain's explicit word, with --captain-merge. Nothing was merged.
+[exit 1]
+forge: PR #1 state=open merged=false
+
+--- pr_url spelled https://localhost/lab/NPC/pulls/1
+$ bin/fm-pr-merge.sh t1 https://localhost/lab/npc/pulls/1 
+armed: state/t1.check.sh
+error: merge paused for the captain - the change digest for task t1 flags:
+  - Engine change for a model-behavior task with no prompt change: engine-t1.py changed, no prompt changed
+Hold the task for the captain with that reason; merge only on the captain's explicit word, with --captain-merge. Nothing was merged.
+[exit 1]
+forge: PR #1 state=open merged=false
+
+--- pr_url spelled http://localhost:43871/lab/npc/pulls/1
+$ bin/fm-pr-merge.sh t1 https://localhost/lab/npc/pulls/1 
+armed: state/t1.check.sh
+error: merge paused for the captain - the change digest for task t1 flags:
+  - Engine change for a model-behavior task with no prompt change: engine-t1.py changed, no prompt changed
+Hold the task for the captain with that reason; merge only on the captain's explicit word, with --captain-merge. Nothing was merged.
+[exit 1]
+forge: PR #1 state=open merged=false
+
+--- pr_url spelled #1
+$ bin/fm-pr-merge.sh t1 https://localhost/lab/npc/pulls/1 
+armed: state/t1.check.sh
+error: merge paused for the captain - the change digest for task t1 flags:
+  - Engine change for a model-behavior task with no prompt change: engine-t1.py changed, no prompt changed
+Hold the task for the captain with that reason; merge only on the captain's explicit word, with --captain-merge. Nothing was merged.
+[exit 1]
+forge: PR #1 state=open merged=false
+
+--- away posture
+$ bin/fm-pr-merge.sh t1 https://localhost/lab/npc/pulls/1 
+armed: state/t1.check.sh
+error: merge paused for the captain - the change digest for task t1 flags:
+  - Engine change for a model-behavior task with no prompt change: engine-t1.py changed, no prompt changed
+Hold the task for the captain with that reason; merge only on the captain's explicit word, with --captain-merge. Nothing was merged.
+[exit 1]
+forge: PR #1 state=open merged=false
+
+$ bin/fm-pr-merge.sh t1 https://localhost/lab/npc/pulls/1 --captain-merge
+error: --captain-merge is attended-only; while the away-posture record exists a flagged change digest pauses the merge for the captain
+[exit 2]
+forge: PR #1 state=open merged=false
+
+--- captain's explicit word, attended
+$ bin/fm-pr-merge.sh t1 https://localhost/lab/npc/pulls/1 --captain-merge
+armed: state/t1.check.sh
+note: merging task t1 on the captain's explicit word despite its change digest:
+  - Engine change for a model-behavior task with no prompt change: engine-t1.py changed, no prompt changed
+verified: https://localhost/lab/npc/pulls/1 is open and mergeable, with a successful combined status at head 6283f73b44422f42b424e08ce6ce03e5dfa09937
+[exit 0]
+forge: PR #1 state=closed merged=true
+
+## PR 2, yolo=off: every merge is already the captain's word
+$ bin/fm-pr-merge.sh t2 https://localhost/lab/npc/pulls/2 
+WARNING: queued wakes pending - drain them with bin/fm-wake-drain.sh before anything else.
+armed: state/t2.check.sh
+verified: https://localhost/lab/npc/pulls/2 is open and mergeable, with a successful combined status at head 72965dd7cb9d8b1144489f90228accb8ae8b2bd6
+[exit 0]
+forge: PR #2 state=closed merged=true
+
+## PR 3, yolo=off, away posture on: flags still pause
+$ bin/fm-pr-merge.sh t3 https://localhost/lab/npc/pulls/3 
+WARNING: queued wakes pending - drain them with bin/fm-wake-drain.sh before anything else.
+armed: state/t3.check.sh
+error: merge paused for the captain - the change digest for task t3 flags:
+  - Engine change for a model-behavior task with no prompt change: engine-t3.py changed, no prompt changed
+Hold the task for the captain with that reason; merge only on the captain's explicit word, with --captain-merge. Nothing was merged.
+[exit 1]
+forge: PR #3 state=open merged=false
+
+## PR 4, yolo=on, digest names another PR (PR 1): no pause
+$ bin/fm-pr-merge.sh t4 https://localhost/lab/npc/pulls/4 
+WARNING: queued wakes pending - drain them with bin/fm-wake-drain.sh before anything else.
+armed: state/t4.check.sh
+verified: https://localhost/lab/npc/pulls/4 is open and mergeable, with a successful combined status at head 9ecef09891a0114c001c8dddb2cf80c048f5c1de
+[exit 0]
+forge: PR #4 state=closed merged=true
+
+## PR 5, yolo=on, no digest: no pause
+$ bin/fm-pr-merge.sh t5 https://localhost/lab/npc/pulls/5 
+WARNING: queued wakes pending - drain them with bin/fm-wake-drain.sh before anything else.
+armed: state/t5.check.sh
+verified: https://localhost/lab/npc/pulls/5 is open and mergeable, with a successful combined status at head 596277e6855c6a46b942eb8b0edc83a0a7c530ef
+[exit 0]
+forge: PR #5 state=closed merged=true
+
+## PR 6, yolo=on, digest with empty flags: no pause
+$ bin/fm-pr-merge.sh t6 https://localhost/lab/npc/pulls/6 
+WARNING: queued wakes pending - drain them with bin/fm-wake-drain.sh before anything else.
+armed: state/t6.check.sh
+verified: https://localhost/lab/npc/pulls/6 is open and mergeable, with a successful combined status at head 8bd8b83f1fedc6939e7261fca41ddd367fed00e9
+[exit 0]
+forge: PR #6 state=closed merged=true
+
+## fleet reads on this home
+{"count":6,"flagged":5,"digests":[{"task":"t6","flagged":false,"model":"sonnet","harness":"claude","lines":{"files":1,"added":1,"removed":0}},{"task":"t4","flagged":true,"model":"sonnet","harness":"claude","lines":{"files":1,"added":1,"removed":0}},{"task":"t3","flagged":true,"model":"sonnet","harness":"claude","lines":{"files":1,"added":1,"removed":0}},{"task":"t2","flagged":true,"model":"sonnet","harness":"claude","lines":{"files":1,"added":1,"removed":0}},{"task":"t1","flagged":true,"model":"sonnet","harness":"claude","lines":{"files":1,"added":1,"removed":0}},{"task":"npc-greet","flagged":true,"model":"sonnet","harness":"claude","lines":{"files":1,"added":23,"removed":1}}]}

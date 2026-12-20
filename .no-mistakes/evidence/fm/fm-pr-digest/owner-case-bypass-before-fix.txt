@@ -1,0 +1,12 @@
+# BEFORE the fix in this test turn (commit edf7114c): digest pr_url https://localhost/LAB/npc/pulls/1, flagged, yolo=on, PR 1
+--- pr_url spelled https://localhost/LAB/npc/pulls/1
+$ bin/fm-pr-merge.sh t1 https://localhost/lab/npc/pulls/1 
+armed: state/t1.check.sh
+verified: https://localhost/lab/npc/pulls/1 is open and mergeable, with a successful combined status at head 8c7f90ab3b997b1f5e91cf21284cf51bb85225f8
+error: Forgejo did not confirm https://localhost/lab/npc/pulls/1 as merged
+[exit 1]
+forge: PR #1 state=open merged=false
+
+# The forge's main branch afterwards held the merge commit of the flagged PR:
+eabba8be Merge pull request 't1' (#1) from fm/t1 into main
+# (that container's PR record stayed 'open' only because of a ROOT_URL override in the test setup)
