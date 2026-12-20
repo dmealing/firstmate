@@ -17,7 +17,7 @@ The shared no-mistakes gate lifecycle boundary is summarized in [architecture.md
 | `fm-fleet-snapshot.sh`   | Print structured fleet snapshot JSON and refresh only its parent-side remote-ledger cache (schema `fm-fleet-snapshot.v1`) |
 | `fm-home-summary-refresh.sh` | Atomically publish this home's structured summary ledger                         |
 | `fm-fleet-ledger.sh`     | Append the opt-in fleet activity ledger's records ([contract](fleet-ledger.md))      |
-| `fm-fleet-read.sh`       | Print read-only JSON of a task's screen, validation, commits, or PR checks, or a home's gate runs ([contract](fleet-reads.md)) |
+| `fm-fleet-read.sh`       | Print read-only JSON of a task's screen, validation, commits, PR checks, or change digest, or a home's gate runs or change digests ([contract](fleet-reads.md)) |
 | `fm-settings.sh`         | List, read, validate, and change one home's documented settings as JSON or TOON ([contract](configuration.md#settings-command-binfm-settingssh)) |
 | `fm-fleet-view.sh`       | Render the fleet snapshot as a human Markdown view                                   |
 | `fm-bearings-snapshot.sh` | Project the bounded remote-ledger fleet snapshot to compact TOON; `--include-prs` adds live GitHub enrichment |
@@ -39,6 +39,7 @@ The shared no-mistakes gate lifecycle boundary is summarized in [architecture.md
 | `fm-notes-audit.sh`      | Run the report-only notes audit on the home's local pi model, refusing without one, and say when the biweekly Sunday run is due |
 | `fm-ask-freshness.sh`    | Check, when the opt-in freshness gate is enabled, that every triage-report row's timestamp is within the allowed age before the row becomes a captain ask |
 | `fm-brief.sh`            | Scaffold ship (explicit `--mode`, plus the project's registered `--forge` and `--pr`), scout, secondmate-charter, and Herdr-lab briefs, with Captain's intent and Firstmate spec subsections on ship/scout |
+| [`fm-change-digest-lib.sh`](../bin/fm-change-digest-lib.sh) | Own the ship worker's change digest instruction, the default change types, the merge-time flag read, and firstmate-measured provenance ([meaning](change-digest.md)) |
 | [`fm-dod-lib.sh`](../bin/fm-dod-lib.sh) | Own ship/scout worker role scope, ship definitions of done, the named-head reachability gate on ship `done:` acceptance, and the no-mistakes `--intent` contract |
 | `fm-brief-heading-lib.sh` | Single owner of reading a brief's sections, shared by the `--intent` contract, spawn and promotion validation, and `fm-dispatch-resolve.sh` |
 | `fm-herdr-lab.sh`        | Provision and guardedly operate an isolated, never-default Herdr lab session         |

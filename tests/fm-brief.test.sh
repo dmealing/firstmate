@@ -278,6 +278,46 @@ test_ship_modes_generate_clean_briefs() {
   pass "fm-brief.sh: no-mistakes/direct-PR/local-only briefs generate cleanly"
 }
 
+# Every ship brief, in every delivery mode, asks the worker to write a change
+# digest into the home's data directory just before its ready report, pointing
+# at the home's focus file and carrying the default change types for a home
+# without one. Scouts and secondmate charters ship nothing and get no digest.
+test_ship_briefs_ask_for_a_change_digest() {
+  local home id mode brief
+  home="$TMP_ROOT/digest-home"
+  mkdir -p "$home/data"
+  for mode in no-mistakes direct-PR local-only; do
+    id="brief-digest-$mode"
+    FM_HOME="$home" "$ROOT/bin/fm-brief.sh" "$id" some-proj --mode "$mode" >/dev/null 2>&1 \
+      || fail "$id: the ship brief did not scaffold"
+    brief="$home/data/$id/brief.md"
+    grep -qx '# Change digest' "$brief" || fail "$id: the brief has no change digest section"
+    # shellcheck disable=SC2016 # Backticks are literal generated brief text.
+    assert_grep "write a change digest at \`$home/data/$id/change-digest.json\`" "$brief" \
+      "$id: the digest path is not the home's task data directory"
+    assert_grep "Immediately before the \`done:\` line that reports your work ready for review" "$brief" \
+      "$id: the digest is not tied to the ready report"
+    assert_grep "Read \`$home/config/change-focus.md\` first if it exists" "$brief" \
+      "$id: the brief does not point at the home's focus file"
+    assert_grep '"schema": "fm-change-digest.v1", "task": "'"$id"'"' "$brief" "$id: the digest shape lacks schema and task"
+    for member in '"pr_url"' '"forge"' '"summary"' '"groups"' '"why"' '"files"' '"size": "small|medium|large"' \
+      '"risk": "low|medium|high"' '"confidence": "low|medium|high"' '"absent_expected"' '"flags"' '"rule"' '"reason"'; do
+      assert_grep "$member" "$brief" "$id: the digest shape lacks $member"
+    done
+    for type in prompt mechanics metadata/schema config tests docs UI; do
+      assert_grep "- \`$type\`: " "$brief" "$id: the default change types lack $type"
+    done
+    assert_grep 'A flag pauses an autonomous merge until the captain decides' "$brief" \
+      "$id: the brief does not say what a flag does"
+    assert_grep 'Do not record the model, harness, effort, or line counts' "$brief" \
+      "$id: the worker is not told firstmate measures provenance"
+  done
+  FM_HOME="$home" "$ROOT/bin/fm-brief.sh" brief-digest-scout some-proj --scout >/dev/null 2>&1 \
+    || fail "the scout brief did not scaffold"
+  assert_no_grep 'Change digest' "$home/data/brief-digest-scout/brief.md" "a scout brief asked for a change digest"
+  pass "fm-brief.sh: every ship mode asks for a change digest with the focus file and default types"
+}
+
 # --forge forgejo is the Forgejo value of the project's registered forge binding
 # (bin/fm-project-mode.sh --forge), passed at intake exactly like --mode. It
 # names tea instead of gh-axi in the ship brief's forge-CLI rule and in the
@@ -1984,6 +2024,7 @@ test_forge_external_renders_the_review_rail
 test_ship_mode_is_required_and_closed_set
 test_ship_mode_is_explicit_not_registry
 test_delivery_flags_are_refused_where_they_do_not_apply
+test_ship_briefs_ask_for_a_change_digest
 test_faster_paths_use_configured_authority_without_stacked_review
 test_no_mistakes_dod_wording
 test_no_mistakes_dod_green_detection
