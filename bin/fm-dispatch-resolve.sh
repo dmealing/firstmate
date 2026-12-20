@@ -897,8 +897,13 @@ if [ "$(jq -r '.status' <<<"$RESULT")" = selector ]; then
   SELECTOR_TIMEOUT=5
   SEL_ARGV=()
   while IFS= read -r -d '' part; do SEL_ARGV+=("$part"); done < <(jq -j '.selector_argv[] + "\u0000"' <<<"$RESULT")
-  SEL_OUT='' SEL_RC=0
-  SEL_OUT=$(fm_run_timed "$SELECTOR_TIMEOUT" "${SEL_ARGV[@]}" </dev/null 2>/dev/null) || SEL_RC=$?
+  # Capture to a file, not a command substitution: a substitution waits for every
+  # process holding stdout, so a child the selector leaves behind would outlast
+  # the bound.
+  SEL_OUT=$(mktemp) || emit_error "mktemp failed"
+  trap 'rm -f "$RULES" "$RESP_FILE" "$QUOTA" "$TASK_TEXT" "$SEND_TEXT" "$SEL_OUT"' EXIT
+  SEL_RC=0
+  fm_run_timed "$SELECTOR_TIMEOUT" "${SEL_ARGV[@]}" </dev/null >"$SEL_OUT" 2>/dev/null || SEL_RC=$?
   SEL_ANSWER='' SEL_FALLBACK=''
   if fm_timed_out "$SEL_RC"; then
     SEL_FALLBACK="did not answer within ${SELECTOR_TIMEOUT}s"
@@ -906,7 +911,7 @@ if [ "$(jq -r '.status' <<<"$RESULT")" = selector ]; then
     SEL_FALLBACK="command not found"
   elif [ "$SEL_RC" -ne 0 ]; then
     SEL_FALLBACK="failed with exit $SEL_RC"
-  elif SEL_ANSWER=$(jq -er 'select(type == "object") | .answer | select(. == "local" or . == "gemini" or . == "sonnet" or . == "wait")' <<<"$SEL_OUT" 2>/dev/null) && [ -n "$SEL_ANSWER" ]; then
+  elif SEL_ANSWER=$(jq -er 'select(type == "object") | .answer | select(. == "local" or . == "gemini" or . == "sonnet" or . == "wait")' "$SEL_OUT" 2>/dev/null) && [ -n "$SEL_ANSWER" ]; then
     :
   else
     # A parse failure can still print a partial answer, so clear it here.

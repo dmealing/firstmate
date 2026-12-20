@@ -2161,6 +2161,21 @@ assert_contains "$out" 'selector: hanging-selector unavailable (did not answer w
 assert_contains "$out" "  profile: --harness 'cursor' --model 'cursor-grok-4.6-medium'" "the bound falls back to the argmax"
 pass "rule selector: a command that never answers is bounded and falls back"
 
+# The 5s bound covers the whole selector run: a child it leaves holding stdout
+# must not keep the resolver waiting after the command itself has answered.
+jq '.rules[3].selector = ["bash", "-c", "sleep 30 & echo $! > \"$0\"; echo \"{\\\"answer\\\":\\\"sonnet\\\"}\"", $pidfile]' \
+  --arg pidfile "$TMP_ROOT/selector-child.pid" "$BASE_RULES" > "$RULES"
+reset_log
+write_response "$RESPONSE" rule_4 0.9
+started=$SECONDS
+TYPESAFE_API_KEY=$KEY run code out err "$BRIEF"
+elapsed=$((SECONDS - started))
+kill "$(cat "$TMP_ROOT/selector-child.pid")" 2>/dev/null || true
+expect_code 0 "$code" "a selector with a lingering child resolves"
+[ "$elapsed" -lt 20 ] || fail "a lingering selector child held the resolver for ${elapsed}s"
+assert_contains "$out" ' -> sonnet' "the answer of an exited selector is honoured"
+pass "rule selector: a child left holding stdout does not outlast the bound"
+
 for malformed in 'not json' '{"answer": 42}' '{"answer": ""}' '{"answer": "claude"}' '{"provider": "claude"}' '[]' ''; do
   printf '%s\n' "$malformed" > "$SEL_ANSWER_FILE"
   reset_log
