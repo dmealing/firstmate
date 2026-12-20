@@ -1770,6 +1770,7 @@ Without `config/notes-audit.json` the audit refuses to run, and nothing else cha
 | `memory_dirs` | Optional extra memory directories; each one's `*.md` files are audited. |
 | `local_hosts` | Optional hostnames to treat as local besides loopback and private address literals. |
 
+Run `bin/fm-notes-audit.sh profile` to check the profile's shape and the model reference without contacting a server.
 Run `bin/fm-notes-audit.sh check` to confirm the model is local and its server answers.
 The audit writes `data/notes-audit/<date>.md` and never changes a note.
 
