@@ -6401,11 +6401,14 @@ test_auto_merge_if_ready_merges_green_yolo_on_and_logs() {
   seed_validation "$case_dir" 7070707070707070707070707070707070707070 "$url"
   printf 'done [at=1700000100]: PR %s checks green\n' "$url" > "$case_dir/state/task-x1.status"
   FM_HOME="$case_dir/home" FM_STATE_OVERRIDE="$case_dir/state" \
-    bash -c '. "$1"; fm_wake_append signal task-x1.status "signal: $2/state/task-x1.status"' \
+    bash -c '. "$1"; fm_wake_append signal task-x1.status "signal: $2/state/task-x1.status"
+      fm_wake_append signal task-x1.turn-ended "signal: $2/state/task-x1.turn-ended"' \
     _ "$ROOT/bin/fm-wake-lib.sh" "$case_dir"
   rc=0
   run_auto_merge_drain "$case_dir" --reason "signal: $case_dir/state/task-x1.status" || rc=$?
   expect_code 0 "$rc" "green yolo=on PR must auto-merge cleanly"
+  assert_not_contains "$(cat "$case_dir/state/.wake-queue")" "task-x1.turn-ended" \
+    "the turn-end row of the same batch must be acknowledged after auto-merge"
   assert_logged_gh_merge "$case_dir" 70 example/repo --squash
   assert_not_contains "$(cat "$case_dir/state/.wake-queue")" "task-x1.status" \
     "original signal row must be acknowledged after auto-merge"
