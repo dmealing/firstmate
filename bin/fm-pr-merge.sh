@@ -1752,28 +1752,6 @@ require_current_away_authority() {
   fi
 }
 
-# The header's change-digest paragraph owns this rule.
-require_unflagged_change_digest() {
-  local flags status=0 yolo
-  flags=$(fm_change_digest_flags "$DATA" "$ID" "$URL") || status=$?
-  [ "$status" -ne 0 ] || return 0
-  yolo=$(grep '^yolo=' "$META" 2>/dev/null | tail -1 | cut -d= -f2- || true)
-  [ "$FM_PR_AWAY_POSTURE" = true ] || [ "$yolo" = on ] || return 0
-  if [ "$CAPTAIN_MERGE" = true ]; then
-    printf 'note: merging task %s on the captain'"'"'s explicit word despite its change digest:\n' "$ID" >&2
-    printf '%s\n' "$flags" | sed 's/^/  - /' >&2
-    return 0
-  fi
-  if [ "$status" -eq 1 ]; then
-    printf 'error: PR merge paused for the captain - the change digest for task %s flags:\n' "$ID" >&2
-  else
-    printf 'error: PR merge paused for the captain - task %s has a change digest that cannot be checked for flags:\n' "$ID" >&2
-  fi
-  printf '%s\n' "$flags" | sed 's/^/  - /' >&2
-  printf 'Hold the task for the captain with that reason; merge only on the captain'"'"'s explicit word, with --captain-merge. Nothing was merged.\n' >&2
-  return 1
-}
-
 persist_accepted_merge_authority() {
   local status=0
   MERGE_META_LOCK=$(fm_meta_lock_path "$META") || return 1
@@ -1986,7 +1964,7 @@ require_current_away_authority || away_status=$?
 require_recorded_pr_identity || exit 1
 record_pr_metadata || exit 1
 require_released_captain_hold || exit 1
-require_unflagged_change_digest || exit 1
+fm_change_digest_gate "$DATA" "$ID" "$META" "$URL" "$FM_PR_AWAY_POSTURE" "$CAPTAIN_MERGE" || exit 1
 
 # Accepted confused-agent-grade limitation, as in bin/fm-lease-lib.sh, not an
 # oversight: if this lock-owning shell dies while its gh or glab child lives,

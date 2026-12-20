@@ -39,7 +39,8 @@
 #   - digest and digests read the change digest files under data/<task>/
 #     (bin/fm-change-digest-lib.sh owns them). digest accepts a task whose
 #     metadata is gone; for a live task it measures provenance and line counts
-#     read-only from task metadata and the local copy instead of the recorded file.
+#     read-only from task metadata and the local copy, and uses the recorded file
+#     instead when that measurement finds no changed file.
 #   - checks calls `gh-axi pr checks` for the task's recorded pr=. Its brief
 #     cache is the one write, kept outside every home under
 #     FM_FLEET_READ_CACHE (default ${XDG_CACHE_HOME:-~/.cache}/firstmate/fleet-read).
@@ -344,39 +345,43 @@ PY
 
 # --- digest and digests (change digests, read-only) -----------------------
 read_digest() {
-  local path prov source=null
+  local path prov=null live=null recorded=null source=null
   path=$(fm_change_digest_path "$DATA" "$TASK")
   [ -f "$path" ] && [ ! -L "$path" ] || unavailable no-digest "the task has no change digest"
-  jq -e 'type == "object"' "$path" >/dev/null 2>&1 \
+  jq -es 'length == 1 and (.[0] | type == "object")' "$path" >/dev/null 2>&1 \
     || unavailable digest-unreadable "the change digest is not a JSON object"
-  prov=null
   if [ -f "$META" ]; then
-    prov=$(fm_change_digest_provenance "$META" "$FM_HOME/config" 2>/dev/null) && source='"live"' || prov=null
+    live=$(fm_change_digest_provenance "$META" "$FM_HOME/config" 2>/dev/null) || live=null
   fi
-  if [ "$prov" = null ]; then
-    path=$(fm_change_digest_provenance_path "$DATA" "$TASK")
-    if [ -f "$path" ] && [ ! -L "$path" ] && prov=$(jq -ce 'select(type == "object")' "$path" 2>/dev/null); then
-      source='"recorded"'
-    else
-      prov=null
-    fi
+  path=$(fm_change_digest_provenance_path "$DATA" "$TASK")
+  if [ -f "$path" ] && [ ! -L "$path" ]; then
+    recorded=$(jq -cs 'if length == 1 and (.[0] | type) == "object" then .[0] else null end' "$path" 2>/dev/null) \
+      || recorded=null
+  fi
+  if printf '%s' "$live" | jq -e '(.files // []) | length > 0' >/dev/null 2>&1; then
+    prov=$live source='"live"'
+  elif [ "$recorded" != null ]; then
+    prov=$recorded source='"recorded"'
+  elif [ "$live" != null ]; then
+    prov=$live source='"live"'
   fi
   emit --slurpfile d "$(fm_change_digest_path "$DATA" "$TASK")" \
     --argjson prov "$prov" --argjson source "$source" \
     --arg want "$FM_CHANGE_DIGEST_SCHEMA" '
     $d[0] as $dg
     | (($prov.files // null) | if . == null then null else map({key: .path, value: .}) | from_entries end) as $byfile
-    | ([$dg.groups // [] | .[]? | select(type == "object") | (.files // [])[]?]) as $listed
+    | def paths: [(.files // [])[]? | strings];
+      ([$dg.groups // [] | .[]? | select(type == "object") | paths[]]) as $listed
     | {schema:$schema, task:$task, generated:$now, available:true,
        schema_ok: ($dg.schema == $want),
-       flagged: ((($dg.flags // []) | type) == "array" and (($dg.flags // []) | length) > 0),
+       flagged: (($dg.flags // []) | if type == "array" then length > 0 else true end),
        digest: $dg,
        provenance: $prov, provenance_source: $source,
        group_lines: (if $byfile == null then null else
          [$dg.groups // [] | .[]? | select(type == "object")
-          | {type, files: (.files // []),
-             added: ([(.files // [])[]? | $byfile[.].added // 0] | add // 0),
-             removed: ([(.files // [])[]? | $byfile[.].removed // 0] | add // 0)}] end),
+          | {type, files: paths,
+             added: ([paths[] | $byfile[.].added // 0] | add // 0),
+             removed: ([paths[] | $byfile[.].removed // 0] | add // 0)}] end),
        unlisted_files: (if $byfile == null then null else
          [($byfile | keys[]) | select(. as $f | $listed | index($f) | not)] end)}'
 }
@@ -407,7 +412,7 @@ def meta(path):
         pass
     return d
 def highest(groups, key):
-    vals = [g.get(key) for g in groups if isinstance(g, dict) and g.get(key) in rank]
+    vals = [g[key] for g in groups if isinstance(g, dict) and isinstance(g.get(key), str) and g[key] in rank]
     return max(vals, key=lambda v: rank[v]) if vals else None
 rows = []
 for path in glob.glob(os.path.join(home, "data", "*", "change-digest.json")):
@@ -428,7 +433,9 @@ for path in glob.glob(os.path.join(home, "data", "*", "change-digest.json")):
         rows.append(row)
         continue
     groups = d.get("groups") if isinstance(d.get("groups"), list) else []
-    flags = d.get("flags") if isinstance(d.get("flags"), list) else []
+    raw = d.get("flags")
+    flags = raw if isinstance(raw, list) else []
+    unchecked = not (raw is None or raw is False or isinstance(raw, list))
     prov = {}
     ppath = os.path.join(os.path.dirname(path), "change-digest.provenance.json")
     try:
@@ -448,7 +455,7 @@ for path in glob.glob(os.path.join(home, "data", "*", "change-digest.json")):
         "types": sorted({g.get("type") for g in groups if isinstance(g, dict) and isinstance(g.get("type"), str)}),
         "groups": len(groups),
         "flags": len(flags),
-        "flagged": len(flags) > 0,
+        "flagged": unchecked or len(flags) > 0,
         "size": highest(groups, "size"),
         "risk": highest(groups, "risk"),
         "harness": prov.get("harness") or m.get("harness") or None,

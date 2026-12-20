@@ -906,7 +906,7 @@ test_flagged_change_digest_pauses_unattended_merge() {
   rc=$?
   set -e
   expect_code 1 "$rc" "digest-yolo-flagged: a flagged digest must pause a yolo merge"
-  assert_grep 'PR merge paused for the captain' "$case_dir/stderr" "digest-yolo-flagged: the refusal does not say why"
+  assert_grep 'error: merge paused for the captain' "$case_dir/stderr" "digest-yolo-flagged: the refusal does not say why"
   assert_grep '  - Mechanics without a prompt change: engine fix for a model-behavior task' "$case_dir/stderr" \
     "digest-yolo-flagged: the refusal does not name the flag"
   assert_grep 'with --captain-merge' "$case_dir/stderr" "digest-yolo-flagged: the refusal does not name the captain path"
@@ -957,6 +957,25 @@ test_flagged_change_digest_pauses_unattended_merge() {
   expect_code 1 "$rc" "digest-yolo-unreadable: an unreadable digest must pause a yolo merge"
   assert_grep 'cannot be checked for flags' "$case_dir/stderr" "digest-yolo-unreadable: the refusal does not say why"
   assert_no_grep 'pr merge' "$case_dir/gh.log" "digest-yolo-unreadable: gh pr merge ran"
+
+  # An interrupted write leaves an empty file, and a PR URL the worker misspelled
+  # still names no other PR: both must pause.
+  for label in empty trailing-slash owner-case; do
+    case_dir=$(make_case "digest-yolo-$label")
+    add_gh_mocks "$case_dir" "$head"
+    printf 'yolo=on\n' >> "$case_dir/state/task-x1.meta"
+    case "$label" in
+      empty) mkdir -p "$(digest_dir "$case_dir")"; : > "$(digest_dir "$case_dir")/change-digest.json" ;;
+      trailing-slash) write_change_digest "$case_dir" "$url/" "$flag" ;;
+      owner-case) write_change_digest "$case_dir" https://github.com/Example/Repo/pull/71 "$flag" ;;
+    esac
+    set +e
+    run_pr_merge "$case_dir" task-x1 "$url" > "$case_dir/stdout" 2> "$case_dir/stderr"
+    rc=$?
+    set -e
+    expect_code 1 "$rc" "digest-yolo-$label: the digest must pause a yolo merge"
+    assert_no_grep 'pr merge' "$case_dir/gh.log" "digest-yolo-$label: gh pr merge ran"
+  done
 
   case_dir=$(make_case digest-away-flagged)
   add_gh_mocks "$case_dir" "$head"

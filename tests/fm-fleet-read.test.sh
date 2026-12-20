@@ -315,6 +315,23 @@ test_digest_shows_one_task_with_measured_lines() {
   out=$(rd "$d" digest task)
   assert_equals '{"model":"sonnet","source":"recorded"}' \
     "$(field "$out" '{model:.provenance.model,source:.provenance_source}')" 'recorded provenance after cleanup'
+  # A live task whose local copy is gone falls back to the recorded counts.
+  printf '%s\n' kind=ship "worktree=$d/gone" > "$d/fmhome/state/task.meta"
+  out=$(rd "$d" digest task)
+  assert_equals '{"files":1,"source":"recorded"}' \
+    "$(field "$out" '{files:.provenance.lines.files,source:.provenance_source}')" 'unmeasurable live task'
+  rm -f "$d/fmhome/state/task.meta"
+  # Worker-written members of the wrong type are ignored, and unreadable flags show as flagged.
+  printf '%s\n' '{"schema":"fm-change-digest.v1","groups":[{"type":"mechanics","files":["one.txt",7,{}],"size":["small"],"risk":{}}],"flags":"oops"}' \
+    > "$d/fmhome/data/task/change-digest.json"
+  out=$(rd "$d" digest task)
+  assert_equals '{"added":1,"flagged":true}' "$(field "$out" '{flagged,added:.group_lines[0].added}')" 'mistyped members'
+  out=$(rd "$d" digests)
+  assert_equals '{"flagged":true,"risk":null,"size":null}' \
+    "$(field "$out" '.digests[0] | {flagged,size,risk}')" 'mistyped members in the listing'
+  : > "$d/fmhome/data/task/change-digest.json"
+  out=$(rd "$d" digest task)
+  assert_equals '{"available":false,"reason":"digest-unreadable"}' "$(field "$out" '{available,reason}')" 'empty digest'
   printf 'not json\n' > "$d/fmhome/data/task/change-digest.json"
   out=$(rd "$d" digest task)
   assert_equals '{"available":false,"reason":"digest-unreadable"}' "$(field "$out" '{available,reason}')" 'unreadable digest'

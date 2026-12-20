@@ -719,10 +719,8 @@ fi
 # The merge-time re-record is not a new review-ready PR, so it writes nothing.
 [ ! -e "${FM_CONFIG_OVERRIDE:-$FM_HOME/config}/fleet-ledger" ] || [ "${FM_PR_CHECK_MERGE:-}" = 1 ] \
   || FM_HOME=$FM_HOME FM_STATE_OVERRIDE=$STATE "$SCRIPT_DIR/fm-fleet-ledger.sh" pr_ready "$ID" "$URL" || true
-if [ "$(grep '^kind=' "$META" | tail -1 | cut -d= -f2- || true)" = ship ]; then
-  fm_change_digest_stamp "${FM_DATA_OVERRIDE:-$FM_HOME/data}" "$ID" "$META" \
-    "${FM_CONFIG_OVERRIDE:-$FM_HOME/config}" 2>/dev/null || true
-fi
+fm_change_digest_stamp "${FM_DATA_OVERRIDE:-$FM_HOME/data}" "$ID" "$META" \
+  "${FM_CONFIG_OVERRIDE:-$FM_HOME/config}" 2>/dev/null || true
 # The contribution observer uses the same authenticated check mechanism and
 # owns verdict freshness, required actors and external feedback separately from
 # the exact merged-state poll. Registration is local and performs no forge read.

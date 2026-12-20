@@ -17,7 +17,8 @@ Two files sit under the home's `data/<task-id>/` directory:
 
 Every ship brief, in every delivery mode, tells the worker to write the digest; a promoted scout receives the same instruction.
 `bin/fm-change-digest-lib.sh` renders that instruction, owns the generic default change types, and writes the provenance file.
-Firstmate refreshes the provenance file each time it records the task's PR, including just before a merge, so it outlives the task's record and local copy.
+Firstmate refreshes the provenance file each time it records the task's PR or external review, including just before a merge, and just before a local-only landing, so it outlives the task's record and local copy.
+A measurement that finds no changed file never replaces a recorded one that has them.
 Firstmate never takes the model, harness, effort, or line counts from the worker.
 
 ## The worker's digest
@@ -61,13 +62,14 @@ Readers must ignore members they do not recognize.
 A home names its change types and red-flag rules in [`config/change-focus.md`](configuration.md#change-focus-configchange-focusmd).
 The worker reads it when it writes the digest and records each rule the change trips in `flags[]`.
 
-A digest with flags pauses an unattended merge: `bin/fm-pr-merge.sh` refuses to merge a task whose project merges under standing `yolo`, or any task while the away posture is active, and names each flag.
+A digest with flags pauses an unattended merge: `bin/fm-pr-merge.sh` and, for local-only landing, `bin/fm-merge-local.sh` refuse to merge a task whose project merges under standing `yolo`, or any task while the away posture is active, and name each flag.
 Firstmate then holds the task for the captain with the flag's reason instead of merging.
 The captain can still merge it: on the captain's explicit word firstmate merges with `--captain-merge`, which is refused while the away posture is active.
 With `yolo` off every merge is already the captain's call, so flags never refuse it.
 A missing digest, or one whose `pr_url` names a different PR, never blocks a merge.
+A `pr_url` that does not parse as a PR URL does not count as a different PR, and a local-only landing has no PR to compare.
 A digest that exists but cannot be read pauses an unattended merge the same way, because its flags cannot be checked.
-`bin/fm-pr-merge.sh`'s header owns the exact rule.
+`fm_change_digest_gate` in `bin/fm-change-digest-lib.sh` owns the exact rule.
 
 ## Reading digests
 

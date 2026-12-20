@@ -26,13 +26,22 @@
 #       different PR than <pr-url>, or a digest with no flags. Exit 1 when the
 #       digest records tripped focus rules, printing one "<rule>: <reason>" line
 #       each. Exit 2 when the digest exists but cannot be read as a digest,
-#       printing why. bin/fm-pr-merge.sh owns what a merge does with the answer.
+#       printing why.
+#   fm_change_digest_gate <data-dir> <task-id> <meta> <pr-url> <away> <captain-merge>
+#       The merge pause both landing paths apply (bin/fm-pr-merge.sh and
+#       bin/fm-merge-local.sh). An unattended landing - <away> is true, or the
+#       task records yolo=on - whose flags read does not exit 0 returns 1 and
+#       names why, unless <captain-merge> is true. Every other case returns 0.
+#       <pr-url> is empty for a local landing.
 #   fm_change_digest_provenance <meta> <config-dir>
 #       Print the firstmate-measured provenance JSON for a live task. Read-only.
 #   fm_change_digest_stamp <data-dir> <task-id> <meta> <config-dir>
 #       Write that provenance atomically to change-digest.provenance.json, so it
-#       outlives the task's metadata and local copy. bin/fm-pr-check.sh calls it
-#       best effort whenever it records a PR, including the merge-time re-record.
+#       outlives the task's metadata and local copy. Only a kind=ship task is
+#       stamped, and a measurement with no changed files never replaces one that
+#       has them. Called best effort by bin/fm-pr-check.sh whenever it records a
+#       PR, including the merge-time re-record, by bin/fm-review-check.sh when it
+#       records a review, and by bin/fm-merge-local.sh before it lands.
 #   fm_task_base_ref <meta> <worktree> <head> <config-dir>
 #       Print the base ref a task branch is compared against, the rule the
 #       fleet-read commits command also uses. Returns 1 when none is found.
@@ -105,22 +114,26 @@ Do not record the model, harness, effort, or line counts: firstmate measures tho
 EOF
 }
 
-# Canonical form of a PR URL when it parses, else the raw string, so a digest
-# written with the forge's own spelling still matches the merge's canonical URL.
-_fm_change_digest_canonical_url() {  # <url>
-  ( fm_pr_url_parse "$1" >/dev/null 2>&1 && printf '%s' "$FM_PR_URL" ) || printf '%s' "$1"
+# Which PR a URL names; returns 1 when it does not parse as one.
+_fm_change_digest_pr_identity() {  # <url>
+  (
+    fm_pr_url_parse "$1" >/dev/null 2>&1 || exit 1
+    [ "$FM_PR_PROVIDER" != github ] || FM_PR_PATH=$(printf '%s' "$FM_PR_PATH" | tr '[:upper:]' '[:lower:]')
+    printf '%s %s %s' "$FM_PR_HOST" "$FM_PR_PATH" "$FM_PR_NUMBER"
+  )
 }
 
 fm_change_digest_flags() {  # <data-dir> <task-id> [<pr-url>]
-  local data=$1 id=$2 pr=${3:-} path digest_pr out
+  local data=$1 id=$2 pr=${3:-} path digest_pr digest_identity out
   path=$(fm_change_digest_path "$data" "$id")
   [ -e "$path" ] || [ -L "$path" ] || return 0
   if [ ! -f "$path" ] || [ -L "$path" ]; then
     printf 'the change digest is not a regular file\n'
     return 2
   fi
-  if ! out=$(jq -r --arg schema "$FM_CHANGE_DIGEST_SCHEMA" '
-      if type != "object" then error("not a JSON object")
+  if ! out=$(jq -rs --arg schema "$FM_CHANGE_DIGEST_SCHEMA" '
+      if length != 1 then error("not exactly one JSON value") else .[0] end
+      | if type != "object" then error("not a JSON object")
       elif .schema != $schema then error("schema is not \($schema)")
       elif (.flags // []) | type != "array" then error("flags is not an array")
       else (.pr_url // "" | tostring), ((.flags // [])[] |
@@ -131,13 +144,33 @@ fm_change_digest_flags() {  # <data-dir> <task-id> [<pr-url>]
     return 2
   fi
   digest_pr=$(printf '%s\n' "$out" | head -1)
-  if [ -n "$pr" ] && [ -n "$digest_pr" ] && [ "$digest_pr" != null ] \
-    && [ "$(_fm_change_digest_canonical_url "$digest_pr")" != "$(_fm_change_digest_canonical_url "$pr")" ]; then
+  if [ -n "$pr" ] && digest_identity=$(_fm_change_digest_pr_identity "$digest_pr") \
+    && [ "$digest_identity" != "$(_fm_change_digest_pr_identity "$pr")" ]; then
     return 0
   fi
   out=$(printf '%s\n' "$out" | tail -n +2)
   [ -n "$out" ] || return 0
   printf '%s\n' "$out"
+  return 1
+}
+
+fm_change_digest_gate() {  # <data-dir> <task-id> <meta> <pr-url> <away> <captain-merge>
+  local data=$1 id=$2 meta=$3 pr=$4 away=$5 captain=$6 flags status=0
+  flags=$(fm_change_digest_flags "$data" "$id" "$pr") || status=$?
+  [ "$status" -ne 0 ] || return 0
+  [ "$away" = true ] || [ "$(_fm_change_digest_meta "$meta" yolo)" = on ] || return 0
+  if [ "$captain" = true ]; then
+    printf 'note: merging task %s on the captain'"'"'s explicit word despite its change digest:\n' "$id" >&2
+    printf '%s\n' "$flags" | sed 's/^/  - /' >&2
+    return 0
+  fi
+  if [ "$status" -eq 1 ]; then
+    printf 'error: merge paused for the captain - the change digest for task %s flags:\n' "$id" >&2
+  else
+    printf 'error: merge paused for the captain - task %s has a change digest that cannot be checked for flags:\n' "$id" >&2
+  fi
+  printf '%s\n' "$flags" | sed 's/^/  - /' >&2
+  printf 'Hold the task for the captain with that reason; merge only on the captain'"'"'s explicit word, with --captain-merge. Nothing was merged.\n' >&2
   return 1
 }
 
@@ -194,14 +227,20 @@ fm_change_digest_provenance() {  # <meta> <config-dir>
 fm_change_digest_stamp() {  # <data-dir> <task-id> <meta> <config-dir>
   local data=$1 id=$2 meta=$3 config=$4 dir dest tmp
   [ -f "$meta" ] || return 1
+  [ "$(_fm_change_digest_meta "$meta" kind)" = ship ] || return 0
   dir="$data/$id"
   dest=$(fm_change_digest_provenance_path "$data" "$id")
   mkdir -p "$dir" 2>/dev/null || return 1
   [ ! -L "$dest" ] || return 1
   tmp=$(mktemp "$dir/.change-digest-provenance.XXXXXX") || return 1
   if fm_change_digest_provenance "$meta" "$config" | jq -c --arg task "$id" '{task: $task} + .' > "$tmp" \
-    && [ -s "$tmp" ] && mv -f "$tmp" "$dest"; then
-    return 0
+    && [ -s "$tmp" ]; then
+    if ! jq -e '(.files // []) | length > 0' "$tmp" >/dev/null 2>&1 \
+      && jq -e '(.files // []) | length > 0' "$dest" >/dev/null 2>&1; then
+      rm -f "$tmp"
+      return 0
+    fi
+    mv -f "$tmp" "$dest" && return 0
   fi
   rm -f "$tmp"
   return 1
