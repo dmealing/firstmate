@@ -114,12 +114,13 @@ Do not record the model, harness, effort, or line counts: firstmate measures tho
 EOF
 }
 
-# Which PR a URL names; returns 1 when it does not parse as one.
+# Which PR a URL names; returns 1 when it does not parse as one. The path is
+# compared without regard to case: GitHub, Forgejo/Gitea, and GitLab resolve it
+# that way, and on any other forge the only effect is that a flag still pauses.
 _fm_change_digest_pr_identity() {  # <url>
   (
     fm_pr_url_parse "$1" >/dev/null 2>&1 || exit 1
-    [ "$FM_PR_PROVIDER" != github ] || FM_PR_PATH=$(printf '%s' "$FM_PR_PATH" | tr '[:upper:]' '[:lower:]')
-    printf '%s %s %s' "$FM_PR_HOST" "$FM_PR_PATH" "$FM_PR_NUMBER"
+    printf '%s %s %s' "$FM_PR_HOST" "$(printf '%s' "$FM_PR_PATH" | tr '[:upper:]' '[:lower:]')" "$FM_PR_NUMBER"
   )
 }
 

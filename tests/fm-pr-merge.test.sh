@@ -2535,6 +2535,25 @@ tea_merge_line() {
   grep -F '/merge' "$1" 2>/dev/null | tail -1
 }
 
+# Forgejo/Gitea resolve owner and repository without regard to case, so a digest
+# that spells them differently names this PR and its flags must still pause.
+test_forgejo_digest_owner_case_still_pauses() {
+  local case_dir rc
+  case_dir=$(make_forgejo_case forgejo-digest-owner-case)
+  printf 'yolo=on\n' >> "$case_dir/state/task-x1.meta"
+  write_change_digest "$case_dir" "https://$FJ_HOST/Fixture/Fixture-Repo/pulls/9" \
+    '[{"rule":"Mechanics without a prompt change","reason":"engine fix"}]'
+  set +e
+  run_pr_merge "$case_dir" task-x1 "$FJ_URL" > "$case_dir/stdout" 2> "$case_dir/stderr"
+  rc=$?
+  set -e
+  expect_code 1 "$rc" "forgejo-digest-owner-case: the flagged digest must pause a yolo merge"
+  assert_grep 'error: merge paused for the captain' "$case_dir/stderr" \
+    "forgejo-digest-owner-case: the refusal does not say why"
+  [ -z "$(tea_merge_line "$case_dir/tea.log")" ] || fail "forgejo-digest-owner-case: the merge request was sent"
+  pass "fm-pr-merge pauses on a flagged Forgejo digest that differs only in owner and repo case"
+}
+
 test_forgejo_url_resolves_and_merges() {
   local case_dir rc merge_line
   case_dir=$(make_forgejo_case forgejo-merges)
@@ -4022,6 +4041,7 @@ test_gitlab_stale_recorded_head_is_reported
 test_gitlab_unreadable_state_refuses
 test_gitlab_invalid_head_refuses
 test_gitlab_missing_tool_refuses_before_recording
+test_forgejo_digest_owner_case_still_pauses
 test_forgejo_url_resolves_and_merges
 test_forgejo_login_resolves_from_the_host
 test_forgejo_refuses_when_login_is_ambiguous
