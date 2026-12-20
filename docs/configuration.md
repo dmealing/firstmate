@@ -811,6 +811,12 @@ See [`trace-context.md`](trace-context.md) for carrier semantics, supported rout
 
 See [`fleet-ledger.md`](fleet-ledger.md) for the opt-in setup, record contract, and limits.
 
+## Attention page (config/attention-ledger)
+
+The presence of `config/attention-ledger` publishes this home's captain calls to the attention page, carries the captain's answers from it back into the backlog, and has firstmate keep the page's server running.
+Its optional `key=value` lines tune the page command, server, link, home identity, and automatic re-check; see [`attention-ledger.md`](attention-ledger.md) for the settings, the contract, and its limits.
+Absent, each producer performs one file test and nothing else.
+
 ## Firstmate role (config/firstmate-role)
 
 The optional local, gitignored `config/firstmate-role` declares this home's relationship to the firstmate repository itself.
