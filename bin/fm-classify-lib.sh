@@ -2962,6 +2962,84 @@ crew_parked_human_gate() {  # <id> <read-budget-seconds> -> "<run>\t<step>\t<che
   printf '%s\t%s\t%s\n' "$run" "$step" "$checksum"
 }
 
+# Classify a live local (pi / pi-signed) ship worker's authoritative
+# no-mistakes run state for bin/fm-watch.sh's local_gate_tick.
+#
+# Prints one unit-separator (\037) delimited record, so empty fields keep their
+# position, and returns 0 when the attributed run-step
+# verdict has reached either:
+#   - awaiting-approval: state: parked · source: run-step · parked at <step>...
+#     -> "awaiting-approval\037<run>\037<step>\037<findings-count>\037<ask-user-0|1>\037<checksum>"
+#   - passed: state: done · source: run-step · ...
+#     -> "passed\037<run>\037<pr-url>\037<merged-or-closed-0|1>"
+#
+# Returns 2 when the attributed run-step verdict is state: working so the
+# caller can clear a prior parked-gate wake marker once the run resumes.
+# Returns 1 for every other state (no run, failed, unknown, timeout, or
+# malformed verdict).
+# Same cost and caveat as crew_absorb_class: one bounded fm-crew-state.sh read.
+crew_local_nm_signal() {  # <id> <read-budget-seconds>
+  local id=$1 budget=$2 line state src rest part
+  local run='' step='' fcount='' ask_user=0 checksum='' pr='' detail='' settled=0
+  local idx=0
+  [ -n "$id" ] || return 1
+  line=$(fm_run_timed "$budget" "$FM_CREW_STATE_BIN" "$id" 2>/dev/null) || return 1
+  case "$line" in state:*) ;; *) return 1 ;; esac
+  state=${line#state: }; state=${state%% *}
+  src=${line#*source: }; src=${src%% *}
+  [ "$src" = run-step ] || return 1
+  if [ "$state" = working ]; then
+    return 2
+  fi
+  [ "$state" = parked ] || [ "$state" = "done" ] || return 1
+  rest="$line · "
+  while [ -n "$rest" ]; do
+    part=${rest%% · *}
+    rest=${rest#* · }
+    idx=$((idx + 1))
+    [ "$idx" -eq 3 ] && detail=$part
+    [ "$part" = "$FM_GATE_HUMAN_DECISION" ] && ask_user=1
+    case "$part" in
+      "run: "?*) run=${part#run: } ;;
+      "parked at "?*)
+        step=${part#parked at }
+        step=${step%%:*}
+        case "$part" in
+          *": "*" finding(s)")
+            fcount=${part#*: }
+            fcount=${fcount%% finding(s)*}
+            ;;
+        esac
+        ;;
+      "$FM_GATE_FINDINGS_CHECKSUM_PREFIX"?*)
+        checksum=${part#"$FM_GATE_FINDINGS_CHECKSUM_PREFIX"}
+        ;;
+      pr=https://*)
+        pr=${part#pr=}
+        ;;
+    esac
+  done
+  case "$run" in *[[:space:]]*) run='' ;; esac
+  case "$checksum" in *[[:space:]]*) checksum='' ;; esac
+  case "$fcount" in *[!0-9]*) fcount='' ;; esac
+  if [ "$state" = parked ]; then
+    case "$step" in ''|*[[:space:]]*) return 1 ;; esac
+    printf 'awaiting-approval\037%s\037%s\037%s\037%s\037%s\n' "$run" "$step" "$fcount" "$ask_user" "$checksum"
+    return 0
+  fi
+  case "$detail" in
+    *"PR merged"*|*"PR closed"*) settled=1 ;;
+  esac
+  if [ -z "$pr" ]; then
+    case "$detail" in
+      *": https://"*) pr="https://${detail##*: https://}" ;;
+    esac
+  fi
+  case "$pr" in *[[:space:]]*) pr='' ;; esac
+  printf 'passed\037%s\037%s\037%s\n' "$run" "$pr" "$settled"
+  return 0
+}
+
 # 0 if crew <id>'s authoritative current state is an attributed no-mistakes run
 # whose step is running or fixing: the pipeline itself is executing a round, and
 # the worker is correctly idle behind its own drive call.
