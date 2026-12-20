@@ -1,0 +1,22 @@
+ok - with the flag absent the hold path never reaches the page
+ok - a hold publishes one keyed item with options and a structured context block
+ok - a call with little recorded context says so
+ok - an action call publishes as an action item only when the page command offers it
+ok - an answer settles the item, and re-asking an answered call needs --new-question
+ok - a repeat hold keeps what it needs and a new lifecycle starts without it
+ok - sync resolves calls closed elsewhere, snoozes dated holds, and skips unchanged items
+ok - park records the answer, parks the task, retires the item, and replays cleanly
+ok - the listener applies plain, Backlog, someday, and re-check answers from the page
+ok - a release stays refused while away, the page shows why, and a later retry applies it
+ok - a Later snooze on the page defers the hold with the same reason
+ok - cleanup asks for a re-check of each open call its task originated
+ok - serve adopts an active page service and prints the link
+ok - a call held again after being unheld appears as a new open item
+ok - sync republishes an item the page lost and registers the listener
+ok - start still syncs and listens when the page server cannot start
+ok - a date set by the home is not read back, and removing it unsnoozes the item
+ok - Later moves only the date, and a refused one says why and waits before retrying
+ok - an answer to a replaced question is never applied to the newer one
+ok - a reconcile note replaces the pending re-check line
+ok - an automatic re-check that was not filed is retried by the next sync
+ok - removing the flag retires the listener quietly
