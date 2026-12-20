@@ -1,0 +1,12 @@
+1..10
+ok - the doc's captain-only list and the command's captain-only settings match, and each is refused without --captain
+ok - the catalog lists every config file the configuration doc documents, and nothing stale
+ok - list and get report values, defaults, groups, templates, projects, and redacted secrets, and write nothing
+ok - set and validate refuse invalid values, captain-only and unsettable settings, and unknown names
+ok - set replaces the file, keeps a backup, appends an audit line, and rewrites only the named project
+ok - set accepts non-ASCII text and refuses content the setting's reader rejects
+ok - a secondmate home marks and refuses the settings its primary home propagates
+ok - confidential lists are redacted in list, in get without --captain, and in the audit log
+ok - set refuses JSON its reader rejects, and notes rather than refuses when the read-repetition reader cannot run
+ok - dry-run reports the change and writes nothing
+FM_TEST_COMPLETE

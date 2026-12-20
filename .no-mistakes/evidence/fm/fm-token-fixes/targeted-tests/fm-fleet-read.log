@@ -1,0 +1,8 @@
+1..6
+ok - screen returns bounded capture text and never steers
+ok - commits reads the branch range without touching the copy
+ok - validation reads structured run state read-only
+ok - checks summarize the PR through gh-axi with a brief outside cache
+ok - gate runs count this home only, attributed to tasks
+ok - bad input is refused and missing sources report unavailable
+FM_TEST_COMPLETE
