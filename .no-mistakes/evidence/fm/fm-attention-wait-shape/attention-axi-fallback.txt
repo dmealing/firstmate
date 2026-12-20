@@ -1,0 +1,26 @@
+page command: attention-axi (no wait, no snoozed status)
+error: unknown command wait
+help: attention-axi --help (commands: add, list, show, answer, close, resolve, sessions, ack)
+$ attention-axi answer fm:lab:axi-n:1:20261220041051 A
+result: answered
+item:
+  key: "fm:lab:axi-n:1:20261220041051"
+  kind: question
+  status: answered
+  title: Fallback call
+help: The raising session receives it with its next prompt (see the hook in the README)
+--- listener
+reconciles-fed: attention-lab
+answers-fed: attention-lab
+autohandled: attention-lab
+captured: /mnt/scratch/fmatt-live.I0PPgZ/axi/home/state/procevent-inbox/attention-lab.1.result
+--- task
+  id: axi-n
+  state: done
+  hold_reason: "fm-hold-v1:Y2FwdGFpbiBtdXN0IHBpY2sgQSBvciBC"
+  hold_kind: captain
+  hold_until: "-"
+  kind: captain
+  body: "Resolution recorded by fm-captain-hold.\nDecision digest: 173c6647eba6919c20ec1441c3dec7fd05dd34cfae6e9710d871a37bcb98b8b7\nResolution mode: answered\n\nCaptain decision:\nCaptain answered this call through the captured result attention-lab sequence 1.\nTask: axi-n\nAnswer: A\n\nCaptain hol
+--- item
+{"status":"closed","answer":"A","acknowledged":true}

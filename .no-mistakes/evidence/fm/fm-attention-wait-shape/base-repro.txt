@@ -1,0 +1,14 @@
+BASE c90f8b53 listener, real firstmate-quarterdeck: captain answered A on the page.
+--- one wait call and what it returned (truncated)
+23:03:02 | wait --session lab --timeout 600 --json
+23:03:11 | wait-> rc=0 {"session":"lab","timedOut":false,"events":[{"trigger":"answer","key":"fm:lab:pick-a:1:20261220040300","session":"lab","kind":"question","title":"Pick a route","responseId":"2026-12-20T04:03:10.860Z","answer":"A","answeredAt":"2026-12-20T04:03:10.860Z","item":{"key":"fm:lab:pick-a:1:20261220040300","kind":"question","session":"lab","sessionLabel":"Lab home","title":"Pick a route","body":"captai
+--- wait kept returning the same answer 28 times; nothing was captured
+base listener still running; task and item after     291s:
+  id: pick-a
+  state: queued
+  hold_reason: "fm-hold-v1:Y2FwdGFpbiBtdXN0IHBpY2sgQSBvciBC"
+  hold_kind: captain
+  hold_until: "-"
+  kind: captain
+  body: "Captain hold set: 2026-12-20T04:03:00Z\nCaptain hold options: [\"A\",\"B\"]"
+{"status":"answered","answer":"A","answerAction":null,"acknowledged":false,"snoozedUntil":null,"snoozeAcknowledged":null,"recheckRequestedAt":null,"recheckAcknowledged":null}

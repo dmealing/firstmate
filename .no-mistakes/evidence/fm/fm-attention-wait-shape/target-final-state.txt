@@ -1,0 +1,20 @@
+TARGET d453cc3d: final state of every driven item (real backlog and real page)
+pick-a | state: done; hold_kind: captain; hold_until: "-"; Resolution mode: answered | page [{"status":"closed","answer":"A","acknowledged":true},{"status":"answered","answer":"A","acknowledged":false}]
+late-b | state: done; hold_kind: captain; hold_until: "-"; Resolution mode: answered | page [{"status":"closed","answer":"B","acknowledged":true}]
+later-c | state: queued; hold_kind: captain; hold_until: 2026-12-27;  | page [{"status":"open","answer":null,"acknowledged":false}]
+recheck-d | state: queued; hold_kind: captain; hold_until: "-";  | page [{"status":"open","answer":null,"acknowledged":false}]
+ship-e | state: queued; hold_kind: "-"; hold_until: "-"; Resolution mode: released | page [{"status":"closed","answer":"Backlog: queue it; ask me only if it cannot proceed without a choice","acknowledged":true}]
+idea-f | state: queued; hold_kind: parked; hold_until: "-"; Resolution mode: parked | page [{"status":"closed","answer":"Not sure I ever want this","acknowledged":true}]
+ship-g | state: queued; hold_kind: "-"; hold_until: "-"; Resolution mode: released | page [{"status":"closed","answer":"A","acknowledged":true}]
+ship-j | state: queued; hold_kind: "-"; hold_until: "-"; Resolution mode: released | page [{"status":"closed","answer":"A","acknowledged":true}]
+down-k | state: done; hold_kind: captain; hold_until: "-"; Resolution mode: answered | page [{"status":"closed","answer":"B","acknowledged":true}]
+both-h | state: queued; hold_kind: captain; hold_until: 2026-12-27;  | page [{"status":"open","answer":null,"acknowledged":false}]
+both-m | state: queued; hold_kind: captain; hold_until: 2026-12-27;  | page [{"status":"open","answer":null,"acknowledged":false}]
+old-i | state: queued; hold_kind: captain; hold_until: "-";  | page [{"status":"closed","answer":"A","acknowledged":true},{"status":"open","answer":null,"acknowledged":false}]
+--- foreign home item
+{"status":"answered","answer":"A","answerAction":null,"acknowledged":false,"snoozedUntil":null,"snoozeAcknowledged":null,"recheckRequestedAt":null,"recheckAcknowledged":null}
+--- ack and result calls
+23:10:20 | ack fm:lab:both-m:1:20261220041008 --response 2026-12-20T04:10:12.661Z
+23:10:20 | result fm:lab:both-m:1:20261220041008 --response 2026-12-20T04:10:12.661Z re-checking whether this is still open
+23:10:22 | ack fm:lab:both-m:1:20261220041008 --response 2026-12-20T04:10:16.759Z
+23:10:22 | result fm:lab:both-m:1:20261220041008 --response 2026-12-20T04:10:16.759Z re-held until 2026-12-27

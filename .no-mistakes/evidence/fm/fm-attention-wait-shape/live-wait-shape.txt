@@ -1,0 +1,7 @@
+Live drive: real firstmate-quarterdeck (temp QUARTERDECK_HOME), synthetic item fm-task-1 session homeA.
+$ firstmate-quarterdeck answer fm-task-1 A --json
+$ firstmate-quarterdeck wait --session homeA --timeout 5 --json
+{"session":"homeA","timedOut":false,"events":[{"trigger":"answer","key":"fm-task-1",...,"responseId":"2026-12-20T03:54:21.779Z","answer":"A",...,"item":{...}}]}
+$ poll_entries (sed-extracted from bin/fm-procevent-attention.sh) on that wait output
+-> emits key fm-task-1, answer A, _eventTrigger answer, _eventResponseId 2026-12-20T03:54:21.779Z
+$ firstmate-quarterdeck list --session homeA --status all --json -> {"count":1,"items":[...answer A...]}
