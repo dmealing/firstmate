@@ -1,0 +1,2 @@
+ok - local_gate_tick skips busy, non-pi, direct-PR, scout, and escalated tasks while covering pi-signed
+exit=0
