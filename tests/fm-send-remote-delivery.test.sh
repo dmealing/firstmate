@@ -820,6 +820,36 @@ test_local_pending_does_not_close_resolve_key() {
   pass "fm-send local: an unconfirmed submit still never closes a --resolve-key decision"
 }
 
+test_remote_no_decision_records_without_ring_or_pending_reply() {
+  local dir fb ssh_log home rhome rc err rec pend drained
+  dir="$TMP_ROOT/remote-no-decision"; mkdir -p "$dir"
+  fb=$(make_stubs "$dir"); ssh_log="$dir/ssh.log"; : > "$ssh_log"
+  rhome=$(setup_remote_secondmate_home remote-no-decision)
+  home=$(setup_remote_parent_home remote-no-decision "$rhome")
+
+  rc=0
+  send_env "$fb" "$home" "$ssh_log" \
+    "$SEND" rsm --no-decision "remote throttle notice" >"$dir/out" 2>"$dir/err" || rc=$?
+  err=$(cat "$dir/err")
+  expect_code 0 "$rc" "a remote --no-decision note must exit 0: $err"
+  # No doorbell attempt on the remote side (ordinary sends emit 'doorbell' notice because fake herdr is absent).
+  assert_not_contains "$err" "doorbell" "remote --no-decision must not attempt to ring the doorbell: $err"
+  rec=$(remote_inbox_records "$rhome" | head -1)
+  [ -n "$rec" ] || fail "remote --no-decision note must land in the remote steering inbox"
+  grep -qx 'delivery=no-decision' "$rec" || fail "remote record must carry delivery=no-decision: $(cat "$rec")"
+  pend=$(pending_record "$home")
+  [ -z "$pend" ] || fail "remote --no-decision must not create a pending-reply expectation: $pend"
+
+  # The remote secondmate's next drain discovers state/parent-route/<id>.inbox automatically
+  # even without FM_TASK_INBOX set, presents the note once, and moves it to handled/.
+  drained=$(FM_HOME="$rhome" env -u FM_TASK_INBOX "$ROOT/bin/fm-wake-drain.sh" 2>/dev/null)
+  assert_contains "$drained" "STEERING NOTES" "remote secondmate drain must present batched STEERING NOTES"
+  assert_contains "$drained" "remote throttle notice" "remote secondmate drain must include the note body"
+  [ ! -e "$rec" ] && [ -f "${rec%/*}/handled/${rec##*/}" ] \
+    || fail "remote --no-decision record must move into handled/ after drain"
+  pass "fm-send remote: --no-decision records without ringing or reply tracking and drains on the remote mate"
+}
+
 test_remote_large_steer_uses_stdin
 test_remote_steer_lands_in_remote_inbox
 test_remote_rerun_is_idempotent
@@ -837,5 +867,6 @@ test_remote_send_budget_bounds_busy_lane
 test_local_pending_reports_delivered_unconfirmed
 test_local_pending_does_not_close_resolve_key
 test_local_secondmate_pending_keeps_expectation_armed
+test_remote_no_decision_records_without_ring_or_pending_reply
 
 echo "all fm-send-remote-delivery tests passed"

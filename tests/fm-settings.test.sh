@@ -232,6 +232,9 @@ calm|o\001n
 startup-memory-budget|0100
 claude-compact-window|200
 claude-compact-window|1000001
+claude-compact-floor|940001
+claude-compact-floor|090000
+claude-compact-floor|nope
 crew-dispatch.json|
 crew-dispatch.json|{} {}
 lavish-axi-host|a b
@@ -267,6 +270,9 @@ EOF
 startup-memory-budget|100
 claude-compact-window|inherit
 claude-compact-window|100000
+claude-compact-floor|0
+claude-compact-floor|90000
+claude-compact-floor|940000
 crew-dispatch.json|{"rules":[]}
 lavish-axi-host|host.example:4387
 supervision-host|claude sonnet
