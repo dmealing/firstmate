@@ -30,7 +30,7 @@ The script header owns the exact usage, flags, and exit codes.
 ```sh
 FM_HOME=/path/to/home bin/fm-settings.sh list [--group G]
 FM_HOME=/path/to/home bin/fm-settings.sh get <name>
-FM_HOME=/path/to/home bin/fm-settings.sh validate <name> <value>
+FM_HOME=/path/to/home bin/fm-settings.sh validate <name> <value> [--captain]
 FM_HOME=/path/to/home bin/fm-settings.sh set <name> <value> [--dry-run] [--captain] [--actor A]
 FM_HOME=/path/to/home bin/fm-settings.sh set <name> --unset [--dry-run] [--captain] [--actor A]
 ```
