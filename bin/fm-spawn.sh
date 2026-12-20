@@ -1233,6 +1233,8 @@ fm_backlog_directory_present "$STATE" "state directory" || {
 . "$SCRIPT_DIR/fm-worker-account-lib.sh"
 # shellcheck source=bin/fm-omp-profile-lib.sh
 . "$SCRIPT_DIR/fm-omp-profile-lib.sh"
+# shellcheck source=bin/fm-local-run-log-lib.sh
+. "$SCRIPT_DIR/fm-local-run-log-lib.sh"
 # Fail closed before any fleet mutation: a no-mistakes gate agent must never spawn
 # a direct report (see bin/fm-gate-refuse-lib.sh).
 fm_refuse_if_gate_agent
@@ -8036,6 +8038,21 @@ if [ "$SPAWN_META_LOCK_HELD" != 1 ]; then
   fm_lock_acquire_wait "$SPAWN_META_LOCK"
   SPAWN_META_LOCK_HELD=1
 fi
+SPAWN_PRIOR_META=
+if [ "$RELAUNCH" -eq 1 ]; then
+  SPAWN_PRIOR_META=$RELAUNCH_META
+elif [ -f "$STATE/$ID.meta" ] && [ ! -L "$STATE/$ID.meta" ]; then
+  SPAWN_PRIOR_META="$STATE/$ID.meta"
+fi
+SPAWN_FIRST_SPAWN_EPOCH=
+SPAWN_PRIOR_HARNESSES=
+SPAWN_SWITCHED_OFF_PI=0
+if [ "$KIND" != secondmate ] && [ -n "$SPAWN_PRIOR_META" ]; then
+  fm_local_run_compute_relaunch_fields "$SPAWN_PRIOR_META" "$HARNESS" "${MODEL:-default}"
+  SPAWN_FIRST_SPAWN_EPOCH=$FM_LOCAL_RUN_FIRST_SPAWN_EPOCH
+  SPAWN_PRIOR_HARNESSES=$FM_LOCAL_RUN_PRIOR_HARNESSES
+  SPAWN_SWITCHED_OFF_PI=$FM_LOCAL_RUN_SWITCHED_OFF_PI
+fi
 if [ "$RELAUNCH" -eq 1 ]; then
   SPAWN_META_TMP="$STATE/.$ID.meta.relaunch.${BASHPID:-$$}"
 else
@@ -8049,7 +8066,7 @@ TMUX_SOCKET=
 preserve_relaunch_meta() {
   awk -F= '
     BEGIN {
-      split("window endpoint_task_id worktree project harness hermes_profile hermes_home kind mode yolo branch tasktmp base_branch upstream_consent closes forge backup_remote backup_prefix model effort opencode_version abacusai_version account account_provider omp_profile busy_gen spawn_gen approval_mode traceparent backend tmux_socket herdr_session herdr_workspace_id herdr_tab_id herdr_pane_id zellij_session zellij_tab_id zellij_pane_id orca_worktree_id terminal cmux_workspace_id cmux_surface_id paseo_terminal_id paseo_workspace_id rex_server rex_session_id rex_window_id rex_block_id t3_thread_id t3_project_id tern_session_id tern_tab_id tern_block_id hc_session hc_terminal home projects control_relaunch_tx polytoken_session polytoken_port polytoken_credential claude_session_id launch_env", keys, " ")
+      split("window endpoint_task_id worktree project harness hermes_profile hermes_home kind mode yolo branch tasktmp base_branch upstream_consent closes forge backup_remote backup_prefix model effort opencode_version abacusai_version account account_provider omp_profile busy_gen spawn_gen first_spawn_epoch prior_harnesses approval_mode traceparent backend tmux_socket herdr_session herdr_workspace_id herdr_tab_id herdr_pane_id zellij_session zellij_tab_id zellij_pane_id orca_worktree_id terminal cmux_workspace_id cmux_surface_id paseo_terminal_id paseo_workspace_id rex_server rex_session_id rex_window_id rex_block_id t3_thread_id t3_project_id tern_session_id tern_tab_id tern_block_id hc_session hc_terminal home projects control_relaunch_tx polytoken_session polytoken_port polytoken_credential claude_session_id launch_env", keys, " ")
       for (i in keys) owned[keys[i]] = 1
     }
     !($1 in owned)
@@ -8103,6 +8120,11 @@ preserve_relaunch_meta() {
   [ -z "${ABACUSAI_VERSION:-}" ] || echo "abacusai_version=$ABACUSAI_VERSION"
   [ -z "${BUSY_GEN:-}" ] || echo "busy_gen=$BUSY_GEN"
   echo "spawn_gen=$SPAWN_GEN"
+  # Preserved across relaunch/harness-switch overwrites for local-worker run
+  # logging (bin/fm-local-run-log-lib.sh); absent on fresh spawns so the default
+  # task record stays byte-identical.
+  [ -z "$SPAWN_FIRST_SPAWN_EPOCH" ] || echo "first_spawn_epoch=$SPAWN_FIRST_SPAWN_EPOCH"
+  [ -z "$SPAWN_PRIOR_HARNESSES" ] || echo "prior_harnesses=$SPAWN_PRIOR_HARNESSES"
   # Default-off writes no traceparent= line.
   # backend= is written only for a non-default (non-tmux) backend, so the
   # default path's meta stays byte-identical (absent backend= means tmux;
@@ -8242,6 +8264,9 @@ if [ "$RELAUNCH" -eq 1 ]; then
   RELAUNCH_REPLACEMENT_PENDING=0
   SPAWN_META_PUBLISH_STARTED=0
   SPAWN_META_TMP=
+fi
+if [ "${SPAWN_SWITCHED_OFF_PI:-0}" = 1 ] && [ "$KIND" != secondmate ]; then
+  fm_local_run_log_record "$FM_HOME" "$STATE" "$ID" switched switched || true
 fi
 # A dispatch or relaunch keeps the per-task meta lock through launch delivery.
 # The backlog mutation is deliberately the final fallible commit below, so
