@@ -2418,14 +2418,18 @@ compact_window_of() {  # <launch-command>
 }
 
 # Spawns one secondmate in a fresh case and leaves its launch in LAUNCH_LOG.
-spawn_claude_secondmate_case() {  # <case-name> <id> [home-config-file value]
-  local rec out status sm
-  rec=$(make_spawn_case "$1" claude "$2")
+spawn_claude_secondmate_case() {  # <case-name> <id> [home-config-file value]...
+  local rec out status sm id=$2
+  rec=$(make_spawn_case "$1" claude "$id")
   read_case_record "$rec"
-  [ "$#" -lt 4 ] || printf '%s\n' "$4" > "$HOME_DIR/config/$3"
+  shift 2
+  while [ "$#" -ge 2 ]; do
+    printf '%s\n' "$2" > "$HOME_DIR/config/$1"
+    shift 2
+  done
   sm="$CASE_DIR/secondmate-home"
-  make_seeded_secondmate_home "$sm" "$2"
-  out=$(run_spawn "$HOME_DIR" "$WT_DIR" "$FAKEBIN_DIR" "$LAUNCH_LOG" "$2" "$sm" --secondmate)
+  make_seeded_secondmate_home "$sm" "$id"
+  out=$(run_spawn "$HOME_DIR" "$WT_DIR" "$FAKEBIN_DIR" "$LAUNCH_LOG" "$id" "$sm" --secondmate)
   status=$?
   expect_code 0 "$status" "secondmate claude spawn should succeed"$'\n'"$out"
   [ -n "$(launch_settings_json "$(cat "$LAUNCH_LOG")")" ] \
@@ -2646,6 +2650,82 @@ test_claude_lean_worker_profile_invalid_refuses_before_endpoint_or_metadata() {
     assert_absent "$HOME_DIR/state/$id.meta" "refusal must happen before meta is written"
   done
   pass "a malformed config/claude-worker-lean line refuses before any endpoint or metadata"
+}
+
+# config/claude-secondmate-lean: present turns on the lean secondmate profile
+# (claude.ai connectors off on the launch, plus a deny list, the skill-listing
+# cap, and the plugins-off list in the mate's settings file); absent changes
+# nothing, and ship and scout launches never carry it.
+mate_lean_profile_of() {  # <launch-command>
+  local words
+  words=$(launch_words "$1")
+  jq -nc --arg w "$words" --argjson s "$(launch_settings_json "$1")" '
+    ($w | split("\n")) as $words
+    | {connectors_off: ($words | index("ENABLE_CLAUDEAI_MCP_SERVERS=false") != null),
+       disallowed_flag: ($words | index("--disallowedTools") != null),
+       fraction: $s.skillListingBudgetFraction,
+       plugins: $s.enabledPlugins,
+       deny: $s.permissions.deny}'
+}
+
+test_claude_lean_secondmate_profile_is_opt_in_and_secondmate_only() {
+  local rec id out status launch mate_profile want_deny
+  spawn_claude_secondmate_case mate-lean-absent mate-lean-absent-z61 claude-worker-plugins-off superpowers@claude-plugins-official
+  [ "$(mate_lean_profile_of "$(cat "$LAUNCH_LOG")")" = '{"connectors_off":false,"disallowed_flag":false,"fraction":null,"plugins":null,"deny":null}' ] \
+    || fail "an absent config/claude-secondmate-lean must leave the secondmate launch unchanged: $(mate_lean_profile_of "$(cat "$LAUNCH_LOG")")"
+
+  spawn_claude_secondmate_case mate-lean-on mate-lean-on-z62 \
+    claude-secondmate-lean "$(printf '%s\n' '# lean supervisor start' '' '   # indented note')" \
+    claude-worker-plugins-off superpowers@claude-plugins-official
+  launch=$(cat "$LAUNCH_LOG")
+  mate_profile=$(mate_lean_profile_of "$launch")
+  want_deny='["Workflow","ScheduleWakeup","ReportFindings","ReadNotifications","ListAgents","Artifact","ArtifactComments","ArtifactData","ArtifactCheck","mcp__claude-artifacts","mcp__easel","mcp__plugin_claude-platform_docs"]'
+  printf '%s' "$mate_profile" | jq -e --argjson want "$want_deny" '
+    .connectors_off and (.disallowed_flag | not) and .fraction == 0.004
+    and .plugins == {"superpowers@claude-plugins-official": false}
+    and .deny == $want' >/dev/null \
+    || fail "a secondmate launch with the switch did not carry the lean secondmate profile: $mate_profile"
+  printf '%s' "$mate_profile" | jq -e '[.deny[] | select(IN("Bash", "Read", "Edit", "Write", "Skill", "Agent", "Task", "SendMessage", "Monitor", "TaskStop", "AskUserQuestion", "ToolSearch"))] == []' >/dev/null \
+    || fail "the lean secondmate profile must keep every supervision tool: $mate_profile"
+  launch_settings_json "$launch" | jq -e '.remoteControlAtStartup == true and .autoCompactWindow == 300000 and (.hooks.UserPromptSubmit | length) == 1' >/dev/null \
+    || fail "the lean secondmate profile lost the mate's session keys or busy hooks: $(launch_settings_json "$launch")"
+  [ -e "$CASE_DIR/secondmate-home/config/claude-secondmate-lean" ] \
+    || fail "the secondmate home did not inherit config/claude-secondmate-lean"
+
+  spawn_claude_secondmate_case mate-lean-noplugins mate-lean-noplugins-z63 claude-secondmate-lean ''
+  [ "$(mate_lean_profile_of "$(cat "$LAUNCH_LOG")" | jq -c '{connectors_off, fraction, plugins}')" = '{"connectors_off":true,"fraction":0.004,"plugins":null}' ] \
+    || fail "an empty switch without a plugin file must turn the profile on with no enabledPlugins key: $(mate_lean_profile_of "$(cat "$LAUNCH_LOG")")"
+
+  id=mate-lean-ship-z64
+  rec=$(make_spawn_case mate-lean-ship claude "$id")
+  read_case_record "$rec"
+  : > "$HOME_DIR/config/claude-secondmate-lean"
+  out=$(run_ship_spawn "$HOME_DIR" "$WT_DIR" "$FAKEBIN_DIR" "$LAUNCH_LOG" "$id" "$PROJ_DIR")
+  status=$?
+  expect_code 0 "$status" "claude ship spawn with the secondmate switch should succeed"$'\n'"$out"
+  [ "$(mate_lean_profile_of "$(cat "$LAUNCH_LOG")")" = '{"connectors_off":false,"disallowed_flag":false,"fraction":0.004,"plugins":null,"deny":null}' ] \
+    || fail "a ship launch must not carry the lean secondmate profile: $(mate_lean_profile_of "$(cat "$LAUNCH_LOG")")"
+  pass "config/claude-secondmate-lean gives secondmate launches the lean profile; absent changes nothing and ship launches never carry it"
+}
+
+test_claude_lean_secondmate_profile_invalid_refuses_before_endpoint_or_metadata() {
+  local rec id out status value sm n=0
+  for value in on 'Workflow' 'yes # please'; do
+    n=$((n + 1))
+    id="mate-lean-invalid-$n-z65"
+    rec=$(make_spawn_case "mate-lean-invalid-$n" claude "$id")
+    read_case_record "$rec"
+    printf '%s\n' "$value" > "$HOME_DIR/config/claude-secondmate-lean"
+    sm="$CASE_DIR/secondmate-home"
+    make_seeded_secondmate_home "$sm" "$id"
+    out=$(run_spawn "$HOME_DIR" "$WT_DIR" "$FAKEBIN_DIR" "$LAUNCH_LOG" "$id" "$sm" --secondmate)
+    status=$?
+    expect_code 1 "$status" "claude-secondmate-lean line '$value' must refuse the spawn"
+    assert_contains "$out" "config/claude-secondmate-lean holds '" "refusal must name the file and the offending line"
+    [ ! -s "$LAUNCH_LOG" ] || fail "an invalid switch line must launch nothing (got: $(cat "$LAUNCH_LOG"))"
+    assert_absent "$HOME_DIR/state/$id.meta" "refusal must happen before meta is written"
+  done
+  pass "a config/claude-secondmate-lean line with a value refuses before any endpoint or metadata"
 }
 
 # config/worker-remote-control: absent, empty, or off keeps ship and scout
@@ -3480,6 +3560,8 @@ test_claude_worker_plugins_off_invalid_refuses_before_endpoint_or_metadata
 test_claude_lean_worker_profile_is_opt_in_and_worker_only
 test_claude_lean_worker_profile_invalid_refuses_before_endpoint_or_metadata
 test_claude_lean_worker_profile_merges_with_tool_exclusions
+test_claude_lean_secondmate_profile_is_opt_in_and_secondmate_only
+test_claude_lean_secondmate_profile_invalid_refuses_before_endpoint_or_metadata
 test_claude_worker_remote_control_switch
 test_claude_worker_remote_control_invalid_refuses_before_endpoint_or_metadata
 test_active_dispatch_profile_does_not_block_secondmate_launch

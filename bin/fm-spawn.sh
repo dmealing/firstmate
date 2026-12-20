@@ -601,9 +601,9 @@
 #   which also drops those plugins' skills, agents, and SessionStart and
 #   prompt hook injections from the worker and its helper subagents. Absent or
 #   empty: no enabledPlugins key. Any other line refuses the spawn before any
-#   mutation. Secondmate launches carry neither key, because supervision
-#   relies on full skill descriptions. Read on every spawn and relaunch;
-#   inherited into secondmate homes.
+#   mutation. Secondmate launches carry neither key unless the lean secondmate
+#   profile below is on. Read on every spawn and relaunch; inherited into
+#   secondmate homes.
 # Claude lean worker profile (config/claude-worker-lean):
 #   Opt-in; absent changes nothing. When the file exists, Claude ship and
 #   scout launches also carry, through __CLAUDELEANENV__, __CLAUDEEXCLUDE__,
@@ -620,6 +620,20 @@
 #   name refuses the spawn before any mutation. Secondmate launches never
 #   carry the profile. Read on every spawn and relaunch; inherited into
 #   secondmate homes.
+# Claude lean secondmate profile (config/claude-secondmate-lean):
+#   Opt-in; absent changes nothing. When the file exists, a Claude secondmate
+#   launch also carries ENABLE_CLAUDEAI_MCP_SERVERS=false (no claude.ai
+#   connectors) through __CLAUDELEANENV__, and its
+#   state/<id>.claude-settings.json also carries a "permissions" "deny" list of
+#   $FM_CLAUDE_MATE_LEAN_TOOLS_OFF (tools and MCP servers a supervisor never
+#   calls; a whole-tool deny rule removes the tool from the session's context,
+#   as --disallowedTools does), a skillListingBudgetFraction of
+#   $FM_CLAUDE_MATE_SKILL_LISTING_FRACTION, and the start-prompt trim's
+#   config/claude-worker-plugins-off list as "enabledPlugins" false values.
+#   Skill names all stay listed and invocable, and AGENTS.md names the skills
+#   a mate loads. The file holds no values: any line other than a blank line or
+#   a `#` comment refuses the spawn before any mutation. Read on every spawn
+#   and relaunch; inherited into secondmate homes.
 # Claude worker Remote Control (config/worker-remote-control):
 #   Opt-in; absent, empty, or `off` keeps Claude ship and scout launches at
 #   "remoteControlAtStartup":false. The whitespace-trimmed token `on` sets it
@@ -661,10 +675,14 @@
 #                  turns Remote Control on for a secondmate, or off unless
 #                  config/worker-remote-control is on (with the matching
 #                  defaultMode and the start-prompt trim either way) for a
-#                  ship or scout; both carry the autoCompactWindow
-#     __CLAUDELEANENV__ the lean worker profile's leading environment
-#                  assignments (header "Claude lean worker profile"; supplies
-#                  its own trailing space, empty unless that profile is on)
+#                  ship or scout; both carry the autoCompactWindow, and a
+#                  secondmate's file also carries the lean secondmate
+#                  profile's keys when that profile is on
+#     __CLAUDELEANENV__ the lean worker or, for a secondmate, lean secondmate
+#                  profile's leading environment assignments (headers "Claude
+#                  lean worker profile" and "Claude lean secondmate profile";
+#                  supplies its own trailing space, empty unless that profile
+#                  is on)
 #     __CLAUDENAME__ quoted claude --name display name for the launch kind
 #                  (`2nd mate · <id>`, `worker · <id>`, `scout · <id>`)
 #     __CLAUDESTATEMOD__ quoted path of the tracked firstmate-herdr-state mod
@@ -1155,6 +1173,37 @@ if [ "$CLAUDE_LEAN_PRESENT" = 1 ]; then
   CLAUDE_LEAN_TOOLS=$FM_CLAUDE_LEAN_TOOLS_OFF
   CLAUDE_LEAN_SETTING=",\"skillOverrides\":{$lean_overrides}"
   FM_CLAUDE_SKILL_LISTING_FRACTION=$FM_CLAUDE_LEAN_SKILL_LISTING_FRACTION
+fi
+# Claude lean secondmate profile (header above): config/claude-secondmate-lean
+# is resolved before any mutation for the same reason.
+FM_CLAUDE_MATE_SKILL_LISTING_FRACTION=0.004
+FM_CLAUDE_MATE_LEAN_TOOLS_OFF=Workflow,ScheduleWakeup,ReportFindings,ReadNotifications,ListAgents,Artifact,ArtifactComments,ArtifactData,ArtifactCheck,mcp__claude-artifacts,mcp__easel,mcp__plugin_claude-platform_docs
+if ! CLAUDE_MATE_LEAN_PRESENT=$(fm_config_source_present "$CONFIG/claude-secondmate-lean"); then
+  exit 1
+fi
+CLAUDE_MATE_LEAN_ENV=
+CLAUDE_MATE_LEAN_SETTING=
+if [ "$CLAUDE_MATE_LEAN_PRESENT" = 1 ]; then
+  if [ ! -f "$CONFIG/claude-secondmate-lean" ] || [ ! -r "$CONFIG/claude-secondmate-lean" ]; then
+    echo "error: config/claude-secondmate-lean must be a readable regular file; it is a switch and holds only blank lines or # comments" >&2
+    exit 1
+  fi
+  while IFS= read -r mate_lean_line || [ -n "$mate_lean_line" ]; do
+    mate_lean_line=${mate_lean_line%%#*}
+    mate_lean_line=$(printf '%s' "$mate_lean_line" | tr -d '[:space:]')
+    [ -z "$mate_lean_line" ] || {
+      echo "error: config/claude-secondmate-lean holds '$mate_lean_line'; the file is a switch: its presence turns the lean secondmate profile on, and it may hold only blank lines or # comments" >&2
+      exit 1
+    }
+  done <"$CONFIG/claude-secondmate-lean"
+  mate_lean_deny=
+  for mate_lean_tool in ${FM_CLAUDE_MATE_LEAN_TOOLS_OFF//,/ }; do
+    mate_lean_deny="$mate_lean_deny${mate_lean_deny:+,}\"$mate_lean_tool\""
+  done
+  CLAUDE_MATE_LEAN_ENV='ENABLE_CLAUDEAI_MCP_SERVERS=false '
+  CLAUDE_MATE_LEAN_SETTING=",\"skillListingBudgetFraction\":$FM_CLAUDE_MATE_SKILL_LISTING_FRACTION"
+  [ -z "$CLAUDE_PLUGINS_OFF_JSON" ] || CLAUDE_MATE_LEAN_SETTING="$CLAUDE_MATE_LEAN_SETTING,\"enabledPlugins\":{$CLAUDE_PLUGINS_OFF_JSON}"
+  CLAUDE_MATE_LEAN_SETTING="$CLAUDE_MATE_LEAN_SETTING,\"permissions\":{\"deny\":[$mate_lean_deny]}"
 fi
 CLAUDE_WORKER_TRIM_SETTING=",\"skillListingBudgetFraction\":$FM_CLAUDE_SKILL_LISTING_FRACTION"
 [ -z "$CLAUDE_PLUGINS_OFF_JSON" ] || CLAUDE_WORKER_TRIM_SETTING="$CLAUDE_WORKER_TRIM_SETTING,\"enabledPlugins\":{$CLAUDE_PLUGINS_OFF_JSON}"
@@ -7203,8 +7252,10 @@ BUSY_GEN=
         session_keys='"feedbackDrafts":"off","remoteControlAtStartup":true,"attribution":{"commit":"","pr":"","sessionUrl":false},'
       fi
       # The compact window (header "Claude worker compact window") caps the
-      # mate's context too; the start-prompt trim stays worker-only.
+      # mate's context too; the start-prompt trim reaches a mate only through
+      # the lean secondmate profile (header "Claude lean secondmate profile").
       session_keys="${session_keys}${CLAUDE_COMPACT_SETTING#,}${CLAUDE_COMPACT_SETTING:+,}"
+      session_keys="${session_keys}${CLAUDE_MATE_LEAN_SETTING#,}${CLAUDE_MATE_LEAN_SETTING:+,}"
       printf '{%s%s}\n' "$session_keys" "$hooks_json" >"$STATE_REAL/$ID.claude-settings.json"
     else
       mkdir -p "$WT/.claude"
@@ -8340,7 +8391,9 @@ case "$LAUNCH" in
 *__CLAUDESETTINGS__*)
   if [ "$KIND" = secondmate ]; then
     LAUNCH=${LAUNCH//__CLAUDESETTINGS__/$(shell_quote "$STATE_REAL/$ID.claude-settings.json")}
-    LAUNCH=${LAUNCH//__CLAUDELEANENV__/}
+    # Empty unless config/claude-secondmate-lean exists (header "Claude lean
+    # secondmate profile").
+    LAUNCH=${LAUNCH//__CLAUDELEANENV__/$CLAUDE_MATE_LEAN_ENV}
   else
     # The lean worker profile (header "Claude lean worker profile") is empty
     # unless config/claude-worker-lean exists.
