@@ -126,10 +126,11 @@ poll_entries() {  # <page-json>
      else [] end)[]
     | select(type == "object")
     | . as $e
+    | (($e.item | type) == "object" or ($e.trigger | type) == "string") as $is_event
     | (if ($e.item | type) == "object" then $e.item else $e end)
     + (if $e.key != null then {key: $e.key} else {} end)
     + (if ($e.trigger | type) == "string" then {_eventTrigger: $e.trigger} else {} end)
-    + (if $e.responseId != null then {responseId: $e.responseId} else {} end)
+    + (if $is_event and $e.responseId != null then {_eventResponseId: $e.responseId, responseId: $e.responseId} else {} end)
     + (if $e.answer != null then {answer: $e.answer}
        elif $e.trigger == "recheck" and $e.text != null then {answer: $e.text}
        else {} end)
@@ -244,9 +245,9 @@ poll_triggers() {  # <page-json> <home-id>
                    elif $recheck == 1 then (.answeredAt // .recheckRequestedAt // "")
                    else (.answeredAt // "") end),
        snoozedUntil:(if $trigger == "snooze" then ((.snoozedUntil // "") | sub("T.*$"; "")) else "" end),
-       responseId:(if $recheck == 1 then ((.responseId // .response.id // .recheckRequestedAt // "") | tostring)
-                   elif $trigger == "snooze" then ((.responseId // .response.id // .snoozedAt // "") | tostring)
-                   else ((.responseId // .response.id // "") | tostring) end)}' <<<"$item"
+       responseId:(if $recheck == 1 then ((._eventResponseId // .recheckRequestedAt // .responseId // .response.id // "") | tostring)
+                   elif $trigger == "snooze" then ((._eventResponseId // .snoozedAt // .responseId // .response.id // "") | tostring)
+                   else ((._eventResponseId // .responseId // .response.id // .answeredAt // "") | tostring) end)}' <<<"$item"
   done < <(poll_entries "$json")
 }
 

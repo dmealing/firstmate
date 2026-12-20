@@ -108,18 +108,18 @@ case "$cmd" in
       | [ .[] |
           (if .answer != null and (.acknowledged // false) != true then
              {trigger:"answer", key:.key, session:.session, kind:(.kind // "question"), title:(.title // ""),
-              responseId:(.responseId // .answeredAt // ""), answer:.answer, item:.}
+              responseId:(.answeredAt // .responseId // ""), answer:.answer, item:.}
              + (if .answerAction != null then {action:.answerAction} else {} end)
              + (if .answeredAt != null then {answeredAt:.answeredAt} else {} end)
            else empty end),
           (if .status == "open" and .snoozedUntil != null and .snoozedBy == "human" and (.snoozeAcknowledged // false) != true then
              {trigger:"snooze", key:.key, session:.session, kind:(.kind // "question"), title:(.title // ""),
-              responseId:(.responseId // .snoozedAt // ""), until:.snoozedUntil, item:.}
+              responseId:(.snoozedAt // .responseId // ""), until:.snoozedUntil, item:.}
              + (if .snoozedAt != null then {snoozedAt:.snoozedAt} else {} end)
            else empty end),
           (if .status != "closed" and .recheckRequestedAt != null and (.recheckAcknowledged // false) != true then
              {trigger:"recheck", key:.key, session:.session, kind:(.kind // "question"), title:(.title // ""),
-              responseId:(.responseId // .recheckRequestedAt // ""), action:"recheck",
+              responseId:(.recheckRequestedAt // .responseId // ""), action:"recheck",
               recheckRequestedAt:.recheckRequestedAt, item:.}
              + (if .recheckText != null then {text:.recheckText} else {} end)
            else empty end)
@@ -135,18 +135,18 @@ case "$cmd" in
     has_wait=0
     case "$caps" in *" response "*) resp="resp-$RANDOM" ;; esac
     case "$caps" in *" wait "*) has_wait=1 ;; esac
-    save "$(jq -c --arg k "$k" --arg a "$a" --arg resp "$resp" --arg act "$act" --argjson has_wait "$has_wait" '
+    save "$(jq -c --arg k "$k" --arg a "$a" --arg resp "$resp" --arg act "$act" --arg now_override "${FAKE_ATTENTION_NOW:-}" --argjson has_wait "$has_wait" '
       map(if .key == $k then
-            (now | todate) as $ts
+            (if $now_override != "" then $now_override else (now | todate) end) as $ts
             | if $act == "recheck" and $has_wait == 1 then
                 .answerAction = "recheck"
                 | .recheckRequestedAt = $ts
                 | .recheckText = $a
                 | .recheckAcknowledged = false
-                | .responseId = (if $resp != "" then $resp else $ts end)
+                | .responseId = $ts
               else
                 .status = "answered" | .answer = $a | .acknowledged = false
-                | (if $resp != "" then .responseId = $resp elif $has_wait == 1 then .responseId = $ts else . end)
+                | (if $has_wait == 1 then .responseId = $ts elif $resp != "" then .responseId = $resp else . end)
                 | .answeredAt = $ts
                 | (if $act != "" then .answerAction = $act else del(.answerAction) end)
               end
@@ -156,20 +156,22 @@ case "$cmd" in
     has_wait=0
     case "$caps" in *" response "*) resp="resp-$RANDOM" ;; esac
     case "$caps" in *" wait "*) has_wait=1 ;; esac
-    save "$(jq -c --arg k "$1" --arg u "$3" --arg resp "$resp" --argjson has_wait "$has_wait" '
+    save "$(jq -c --arg k "$1" --arg u "$3" --arg resp "$resp" --arg now_override "${FAKE_ATTENTION_NOW:-}" --argjson has_wait "$has_wait" '
       map(if .key == $k then
-            (now | todate) as $ts
+            (if $now_override != "" then $now_override else (now | todate) end) as $ts
             | .snoozedUntil = $u | .snoozedBy = "human" | .snoozedAt = $ts | .snoozeAcknowledged = false
-            | (if $resp != "" then .responseId = $resp elif $has_wait == 1 then .responseId = $ts else . end)
+            | (if $has_wait == 1 then .responseId = $ts elif $resp != "" then .responseId = $resp else . end)
           else . end)' "$store")" ;;
   ack)
     k=$1; r=''
     [ "${2:-}" != --response ] || r=${3:-}
-    save "$(jq -c --arg k "$k" --arg r "$r" 'map(if .key == $k then
+    has_wait=0
+    case "$caps" in *" wait "*) has_wait=1 ;; esac
+    save "$(jq -c --arg k "$k" --arg r "$r" --argjson has_wait "$has_wait" 'map(if .key == $k then
       (if $r != "" then .ackedResponse = $r else . end)
-      | (if $r == "" or .answer != null then .acknowledged = true else . end)
-      | (if .snoozedBy == "human" and ($r == "" or $r == .snoozedAt or $r == .responseId) then .snoozeAcknowledged = true else . end)
-      | (if .recheckRequestedAt != null and ($r == "" or $r == .recheckRequestedAt or $r == .responseId) then .recheckAcknowledged = true else . end)
+      | (if $r == "" or (.answer != null and ($r == .answeredAt or ($has_wait == 0 and $r == .responseId))) then .acknowledged = true else . end)
+      | (if .snoozedBy == "human" and ($r == "" or $r == .snoozedAt) then .snoozeAcknowledged = true else . end)
+      | (if .recheckRequestedAt != null and ($r == "" or $r == .recheckRequestedAt) then .recheckAcknowledged = true else . end)
       else . end)' "$store")" ;;
   result)
     case "$caps" in *" response "*) ;; *) echo "unknown command result" >&2; exit 2 ;; esac
@@ -992,6 +994,67 @@ SH
   pass "wait event fields take precedence over item fields, and bare arrays still work"
 }
 
+test_list_read_recheck_and_later_use_per_response_ids() {
+  local home caps key item show wait_out
+  caps="action actions snooze wait response"
+
+  # Recheck at T1 followed by Later at T2 on the same item, read through list:
+  # item.responseId is T2, so recheck must ack T1 and leave Later for the next pass.
+  home=$(page_home recheck-then-later)
+  key="fm:testhome:both-a:1:$STAMP"
+  FAKE_ATTENTION_CAPS=$caps captain "$home" hold both-a --title "Both A" --reason "captain must decide" \
+    --repo sample >/dev/null || fail "hold both-a failed"
+  FAKE_ATTENTION_CAPS=$caps FAKE_ATTENTION_NOW=2026-01-02T04:00:01Z \
+    page_cli "$home" answer "$key" "still open?" --action recheck
+  FAKE_ATTENTION_CAPS=$caps FAKE_ATTENTION_NOW=2026-01-02T04:00:02Z \
+    page_cli "$home" snooze "$key" --until 2099-02-03
+  arm_listener "$home"
+  FAKE_ATTENTION_CAPS=$caps run_listener_once "$home" attention-testhome >/dev/null
+  [ -f "$home/state/reconcile-requests/both-a.request" ] || fail "recheck-then-Later lost the re-check request"
+  item=$(page_item "$home" "$key")
+  [ "$(jq -r '.recheckAcknowledged' <<<"$item")" = true ] \
+    || fail "recheck-then-Later acked the wrong response id; recheck stayed unacked: $item"
+  [ "$(jq -r '.snoozeAcknowledged' <<<"$item")" = false ] \
+    || fail "recheck-then-Later prematurely acked the snooze: $item"
+  rm -f "$home/once.done"
+  FAKE_ATTENTION_CAPS=$caps run_listener_once "$home" attention-testhome >/dev/null
+  show=$(tasks_in "$home" show both-a --full)
+  assert_contains "$show" "hold_until: 2099-02-03" "recheck-then-Later never applied the Later snooze: $show"
+  item=$(page_item "$home" "$key")
+  [ "$(jq -r '.snoozeAcknowledged' <<<"$item")" = true ] || fail "Later was not acknowledged on pass 2: $item"
+  wait_out=$(FAKE_ATTENTION_CAPS=$caps page_env "$home" "$home/fakebin/attention-axi" wait --session testhome --json)
+  [ "$(jq -r '.events | length' <<<"$wait_out")" = 0 ] \
+    || fail "recheck-then-Later left pending wait events: $wait_out"
+
+  # Later at T1 followed by recheck at T2 on the same item:
+  # recheck acks T2 first, then Later must ack T1 (not item.responseId T2).
+  home=$(page_home later-then-recheck)
+  key="fm:testhome:both-b:1:$STAMP"
+  FAKE_ATTENTION_CAPS=$caps captain "$home" hold both-b --title "Both B" --reason "captain must decide" \
+    --repo sample >/dev/null || fail "hold both-b failed"
+  FAKE_ATTENTION_CAPS=$caps FAKE_ATTENTION_NOW=2026-01-02T05:00:01Z \
+    page_cli "$home" snooze "$key" --until 2099-03-04
+  FAKE_ATTENTION_CAPS=$caps FAKE_ATTENTION_NOW=2026-01-02T05:00:02Z \
+    page_cli "$home" answer "$key" "still open?" --action recheck
+  arm_listener "$home"
+  FAKE_ATTENTION_CAPS=$caps run_listener_once "$home" attention-testhome >/dev/null
+  [ -f "$home/state/reconcile-requests/both-b.request" ] || fail "Later-then-recheck lost the re-check request"
+  item=$(page_item "$home" "$key")
+  [ "$(jq -r '.recheckAcknowledged' <<<"$item")" = true ] || fail "Later-then-recheck did not ack recheck: $item"
+  [ "$(jq -r '.snoozeAcknowledged' <<<"$item")" = false ] || fail "Later-then-recheck prematurely acked snooze: $item"
+  rm -f "$home/once.done"
+  FAKE_ATTENTION_CAPS=$caps run_listener_once "$home" attention-testhome >/dev/null
+  show=$(tasks_in "$home" show both-b --full)
+  assert_contains "$show" "hold_until: 2099-03-04" "Later-then-recheck never applied the Later snooze: $show"
+  item=$(page_item "$home" "$key")
+  [ "$(jq -r '.snoozeAcknowledged' <<<"$item")" = true ] \
+    || fail "Later-then-recheck acked the wrong response id; snooze stayed unacked: $item"
+  wait_out=$(FAKE_ATTENTION_CAPS=$caps page_env "$home" "$home/fakebin/attention-axi" wait --session testhome --json)
+  [ "$(jq -r '.events | length' <<<"$wait_out")" = 0 ] \
+    || fail "Later-then-recheck left pending wait events: $wait_out"
+  pass "list-read re-check and Later on the same item each acknowledge their own response id"
+}
+
 test_flag_absent_touches_nothing
 test_hold_publishes_an_item_with_context
 test_sparse_call_says_no_more_context
@@ -1021,3 +1084,4 @@ test_a_failed_later_never_outlives_a_new_date
 test_response_ids_reach_ack_and_result_when_offered
 test_wait_events_shape_handles_answer_snooze_and_recheck
 test_wait_event_fields_take_precedence_and_bare_array_still_works
+test_list_read_recheck_and_later_use_per_response_ids
