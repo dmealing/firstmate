@@ -34,7 +34,8 @@
 # is idempotent: the remote leg deduplicates an exact re-run of the same
 # request onto the existing record (bin/fm-task-inbox-lib.sh), so after a lost
 # transport (ssh exit 255, completion unknown) fm-send retries the same leg
-# once itself. For an ordinary reply-bearing request, a later re-run is
+# once itself. A --no-decision note is the exception: it is never deduplicated,
+# so that retry can record it twice. For an ordinary reply-bearing request, a later re-run is
 # idempotent only through the printed FM_PENDING_REPLY_EXISTING_CORR=<corr>
 # command: it preserves the same correlation, body, and record, while a plain
 # re-run mints a new correlation and delivers a separate record. An explicit
@@ -1126,7 +1127,8 @@ else
     # the same unconfirmed-delivery contract as a lost transport, without a
     # retry that would only wait out the same busy remote queue again. (A
     # remote job's own timeout also relays as 124; treating it as unconfirmed
-    # stays safe because the remote enqueue deduplicates.)
+    # stays safe because the remote enqueue deduplicates, except for a
+    # --no-decision note, where a repeat only records a second quiet note.)
     printf '%s' "$MESSAGE" | fm_run_timed "$FM_SEND_REMOTE_BUDGET" "$SCRIPT_DIR/fm-on.sh" --stdin \
       "$TARGET_REMOTE_ID" fm-remote-secondmate-control.sh send-stdin "${REMOTE_SEND_ARGS[@]}" || remote_rc=$?
     if [ "$remote_rc" -eq 124 ]; then
