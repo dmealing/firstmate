@@ -313,6 +313,16 @@ test_action_kind_and_capabilities() {
   [ "$(jq -r '.kind' <<<"$item")" = action ] || fail "the action kind was not used once offered: $item"
   [ "$(jq -c '.actions' <<<"$item")" = '["backlog","someday","recheck"]' ] \
     || fail "a page command without the new answers was not sent the three it offers: $item"
+  # That page refuses now, next, and drop outright, so a publish or sync that
+  # sent them would fail; both must still succeed and keep the item current.
+  FAKE_ATTENTION_CAPS="action actions" captain "$home" hold plug-in --reason "captain must plug in the spare drive" \
+    >/dev/null || fail "a publish to a page without the new answers failed"
+  assert_contains "$(jq -r '.body' <<<"$(page_item "$home" fm:testhome:plug-in:1:$STAMP)")" "the spare drive" \
+    "a page without the new answers never received the refreshed call"
+  rm -rf "$home/state/attention/items"
+  FAKE_ATTENTION_CAPS="action actions" attention "$home" sync \
+    || fail "a sync to a page without the new answers failed"
+  assert_not_contains "$(cat "$home/page.log")" "--action now" "a page without the new answers was sent one"
   FAKE_ATTENTION_CAPS="action actions priority-actions" captain "$home" hold plug-in \
     --reason "captain must plug in the other drive" >/dev/null || fail "third hold failed"
   item=$(page_item "$home" fm:testhome:plug-in:1:$STAMP)
@@ -558,9 +568,9 @@ test_listener_applies_now_next_and_drop() {
   pass "the listener applies Do it now, Next, and Drop, and an exact replay of each is a no-op"
 }
 
-test_a_priority_that_was_not_set_is_retried() {
+test_a_priority_that_could_not_be_set_is_reported() {
   local home key show
-  home=$(page_home now-retry)
+  home=$(page_home now-priority-fail)
   key=fm:testhome:work-n:1:$STAMP
   (cd "$home" && tasks-axi add work-n "Build it" --kind ship --repo sample) >/dev/null || fail "could not add work-n"
   captain "$home" hold work-n --reason "captain must say when to build it" >/dev/null || fail "hold failed"
@@ -570,20 +580,12 @@ test_a_priority_that_was_not_set_is_retried() {
   run_listener_once "$home" attention-testhome >/dev/null
   [ ! -e "$home/fail-once" ] || fail "the injected priority failure never fired"
   show=$(tasks_in "$home" show work-n --full)
-  assert_contains "$show" "hold_kind: captain" "the task was released although its priority was not set: $show"
-  assert_not_contains "$show" "priority: 0" "the failed priority was reported set: $show"
-  [ "$(item_status "$home" "$key")" != closed ] || fail "an unfinished Do it now retired its item"
-  assert_contains "$(jq -r '.body' <<<"$(page_item "$home" "$key")")" "queue priority could not be set" \
-    "the page does not say the priority is still owed"
-  rm -f "$home/once.done"
-  FM_ATTENTION_RETRY_SECONDS=0 run_listener_once "$home" attention-testhome >/dev/null
-  show=$(tasks_in "$home" show work-n --full)
-  assert_contains "$show" "priority: 0" "the retry did not set the priority: $show"
-  assert_contains "$show" "Resolution mode: released" "the retry did not release the task: $show"
-  [ "$(grep -o 'Resolution mode:' <<<"$show" | wc -l)" -eq 1 ] || fail "the retry recorded the answer twice: $show"
-  [ "$(item_status "$home" "$key")" = closed ] || fail "the finished Do it now left its item open"
-  assert_result_key "$home" "$key" "released to start now; it is first in the queue"
-  pass "a Do it now whose priority could not be set is retried and finished without a second answer"
+  assert_contains "$show" "Resolution mode: released" "the recorded release was undone by the priority failure: $show"
+  assert_contains "$show" 'priority: "-"' "the failed priority was reported set: $show"
+  [ "$(item_status "$home" "$key")" = closed ] || fail "the released Do it now left its item open"
+  assert_contains "$(jq -r '.body' <<<"$(page_item "$home" "$key")")" \
+    "released, but its queue priority could not be set" "the page does not say the priority is still owed"
+  pass "a Do it now whose priority could not be set after the release says so on the page"
 }
 
 test_a_refused_release_keeps_the_previous_priority() {
@@ -601,10 +603,59 @@ test_a_refused_release_keeps_the_previous_priority() {
     run_listener_once "$home" attention-testhome >/dev/null
     show=$(tasks_in "$home" show work-n --full)
     assert_contains "$show" "hold_kind: captain" "a release was applied while away: $show"
-    [ "$before" != none ] || before=2
-    assert_contains "$show" "priority: $before" "the refused Do it now kept its queue priority: $show"
+    [ "$before" != none ] || before='"-"'
+    assert_contains "$show" "priority: $before" "the refused Do it now changed the queue priority: $show"
+    # Still away, the captain changes the answer to Backlog; back, it applies
+    # with the priority the task had before Do it now was ever pressed.
+    FAKE_ATTENTION_NOW=2026-01-02T09:00:00Z FAKE_ATTENTION_ACTION=backlog page_cli "$home" answer "$key" "queue it"
+    rm -f "$home/state/.afk" "$home/once.done"
+    run_listener_once "$home" attention-testhome >/dev/null
+    show=$(tasks_in "$home" show work-n --full)
+    assert_contains "$show" "Backlog: queue it" "the changed Backlog answer was not applied: $show"
+    assert_contains "$show" "priority: $before" "the refused Do it now left a priority behind on the Backlog release: $show"
+    assert_result_key "$home" "$key" "released to the backlog; it goes ahead when there is room"
   done
-  pass "a Do it now whose release is refused puts the task's previous priority back"
+  pass "a refused Do it now never touches the priority, and a later Backlog answer releases the task without it"
+}
+
+# Answers Drop on drop-me, held for the captain, and asserts it is refused with
+# the given reason, left held, and not retried.
+check_drop_refused() {  # <home> <reason>
+  local home=$1 key=fm:testhome:drop-me:1:$STAMP show
+  captain "$home" hold drop-me --reason "captain must say whether to keep it" >/dev/null || fail "hold failed"
+  FAKE_ATTENTION_ACTION=drop page_cli "$home" answer "$key" "not needed"
+  arm_listener "$home"
+  run_listener_once "$home" attention-testhome >/dev/null
+  show=$(tasks_in "$home" show drop-me --full)
+  assert_contains "$show" "hold_kind: captain" "a refused Drop released the hold: $show"
+  assert_not_contains "$show" "state: done" "a refused Drop closed the task: $show"
+  assert_not_contains "$show" "Resolution mode:" "a refused Drop recorded an answer: $show"
+  assert_result_key "$home" "$key" "not applied: $2; it stays held"
+  [ "$(item_status "$home" "$key")" = answered ] || fail "a refused Drop retired its item"
+  rm -f "$home/once.done"
+  FM_ATTENTION_RETRY_SECONDS=0 run_listener_once "$home" attention-testhome >/dev/null
+  assert_not_contains "$(tasks_in "$home" show drop-me --full)" "state: done" "a refused Drop was applied on a retry"
+}
+
+test_drop_is_refused_for_dependents_and_live_work() {
+  local home
+  home=$(page_home drop-dependents)
+  (cd "$home" && tasks-axi add drop-me "Build base" --kind ship --repo sample \
+    && tasks-axi add needs-it "Build on top" --kind ship --repo sample --blocked-by drop-me) >/dev/null \
+    || fail "could not add the tasks"
+  check_drop_refused "$home" "Another task depends on this (needs-it); park it instead"
+  assert_contains "$(tasks_in "$home" show needs-it --full)" "blocked: yes" "a refused Drop unblocked the dependent"
+
+  home=$(page_home drop-in-flight)
+  (cd "$home" && tasks-axi add drop-me "Build it" --kind ship --repo sample && tasks-axi start drop-me) >/dev/null \
+    || fail "could not start drop-me"
+  check_drop_refused "$home" "This work is in flight; stop it first, or park it instead"
+
+  home=$(page_home drop-pr)
+  (cd "$home" && tasks-axi add drop-me "Build it" --kind ship --repo sample \
+    --pr https://github.com/o/r/pull/7) >/dev/null || fail "could not add drop-me"
+  check_drop_refused "$home" "This has a pull request (https://github.com/o/r/pull/7); close it first, or park it instead"
+  pass "Drop is refused, left held, and not retried while a task depends on it, it is in flight, or it has a PR"
 }
 
 test_listener_keeps_a_release_refused_while_away() {
@@ -1205,8 +1256,9 @@ test_sync_resolves_closed_calls_and_snoozes_dated_ones
 test_park_records_and_replays
 test_listener_applies_page_answers
 test_listener_applies_now_next_and_drop
-test_a_priority_that_was_not_set_is_retried
+test_a_priority_that_could_not_be_set_is_reported
 test_a_refused_release_keeps_the_previous_priority
+test_drop_is_refused_for_dependents_and_live_work
 test_listener_keeps_a_release_refused_while_away
 test_listener_applies_a_later_snooze
 test_cleanup_raises_sibling_notices

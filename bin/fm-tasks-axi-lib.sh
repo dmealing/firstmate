@@ -269,25 +269,30 @@ fm_tasks_axi_backend_available() {
 # with only the rows under its `ready[N]{...}` header reordered: priority 0
 # first through 4, a row with no priority counted as 2 (normal), backlog order
 # kept within one priority. Every other line passes through untouched, and a
-# ready row the priority listing does not name keeps priority 2.
+# ready row the priority listing does not name keeps priority 2. The priority
+# listing reaches awk through ENVIRON, which every supported awk reads intact
+# (a multi-line `-v` value is refused by stock macOS awk), and when the reorder
+# fails the ready output is printed exactly as tasks-axi rendered it.
 fm_tasks_axi_ready_by_priority() {  # <ready-output> <priority-list-output>
   local sorted
-  if sorted=$(awk '
+  if sorted=$(FM_READY_PRIORITIES=$2 awk '
     function flush(   p, i) {
       for (p = 0; p <= 4; p++)
         for (i = 1; i <= n; i++)
           if (rank[i] == p) print row[i]
       n = 0
     }
-    NR == FNR {
-      if ($0 ~ /^tasks\[/) { inrows = 1; next }
-      if (!inrows) next
-      if ($0 !~ /^[[:space:]]/) { inrows = 0; next }
-      line = $0; sub(/^[[:space:]]+/, "", line)
-      id = line; sub(/,.*/, "", id)
-      p = line; sub(/.*,/, "", p); gsub(/"/, "", p)
-      if (p ~ /^[0-4]$/) prio[id] = p + 0
-      next
+    BEGIN {
+      lines = split(ENVIRON["FM_READY_PRIORITIES"], pl, "\n")
+      for (i = 1; i <= lines; i++) {
+        if (pl[i] ~ /^tasks\[/) { inrows = 1; continue }
+        if (!inrows) continue
+        if (pl[i] !~ /^[[:space:]]/) { inrows = 0; continue }
+        line = pl[i]; sub(/^[[:space:]]+/, "", line)
+        id = line; sub(/,.*/, "", id)
+        p = line; sub(/.*,/, "", p); gsub(/"/, "", p)
+        if (p ~ /^[0-4]$/) prio[id] = p + 0
+      }
     }
     /^ready\[/ { if (n) flush(); rows = 1; print; next }
     rows && /^[[:space:]]/ {
@@ -297,7 +302,7 @@ fm_tasks_axi_ready_by_priority() {  # <ready-output> <priority-list-output>
     }
     { if (n) flush(); rows = 0; print }
     END { if (n) flush() }
-  ' <(printf '%s\n' "$2") <(printf '%s\n' "$1")); then
+  ' <<<"$1"); then
     printf '%s\n' "$sorted"
   else
     printf '%s\n' "$1"

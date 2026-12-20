@@ -310,6 +310,41 @@ test_wrapper_ready_lists_highest_priority_first() {
   pass "fm-tasks-axi.sh ready lists do-it-now, then next, then normal work, keeping backlog order within a priority"
 }
 
+# An awk that fails only for the reorder, which is the one awk call that gets
+# the priority listing in its environment; every other call runs the real awk.
+write_failing_reorder_awk() {  # <dir>
+  local real
+  real=$(command -v awk)
+  mkdir -p "$1"
+  cat > "$1/awk" <<SH
+#!/usr/bin/env bash
+[ -z "\${FM_READY_PRIORITIES+set}" ] || { echo "awk: injected failure" >&2; exit 2; }
+exec "$real" "\$@"
+SH
+  chmod +x "$1/awk"
+}
+
+test_wrapper_ready_keeps_tasks_axi_order_when_the_reorder_fails() {
+  local dir plain ordered
+  dir=$(make_split ready-fallback)
+  for id in plain-a next-b; do
+    wrapper_from_code "$dir" add "$id" "task $id" >/dev/null || fail "could not add $id"
+  done
+  wrapper_from_code "$dir" update next-b --priority 1 >/dev/null || fail "could not mark next-b next"
+  plain=$(tasks-axi ready --file "$dir/home/data/backlog.md" | sed '/^help\[/,$d')
+  write_failing_reorder_awk "$dir/fakebin"
+  ordered=$(PATH="$dir/fakebin:$PATH" wrapper_from_code "$dir" ready | sed '/^help\[/,$d') \
+    || fail "ready failed when the reorder failed"
+  [ "$ordered" = "$plain" ] || fail "a failed reorder did not keep tasks-axi's own listing: $ordered (expected $plain)"
+  assert_contains "$ordered" "next-b" "a failed reorder lost ready work: $ordered"
+  if command -v gawk >/dev/null 2>&1; then
+    printf '#!/usr/bin/env bash\nexec gawk --posix "$@"\n' > "$dir/fakebin/awk"
+    [ "$(PATH="$dir/fakebin:$PATH" ready_ids "$dir")" = "next-b plain-a " ] \
+      || fail "the reorder does not work under a strict POSIX awk: $(PATH="$dir/fakebin:$PATH" ready_ids "$dir")"
+  fi
+  pass "fm-tasks-axi.sh ready keeps tasks-axi's listing when the reorder fails, and reorders under a strict POSIX awk"
+}
+
 test_guard_reports_regular_code_root_backlog
 test_guard_reports_foreign_link_and_archive
 test_guard_silent_for_single_home
@@ -322,6 +357,7 @@ if [ "$HAVE_TASKS_AXI" = 1 ]; then
   test_wrapper_refuses_add_start
   test_wrapper_single_home
   test_wrapper_ready_lists_highest_priority_first
+  test_wrapper_ready_keeps_tasks_axi_order_when_the_reorder_fails
 else
   echo "skip: tasks-axi not found; home-addressing cases not run"
 fi

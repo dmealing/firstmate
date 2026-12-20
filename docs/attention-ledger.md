@@ -92,14 +92,18 @@ It reports only answers to keys this home published and still records, so each h
 | Backlog | A keyed answer with mode `release` and the text "Backlog: queue it; ask me only if it cannot proceed without a choice". |
 | Do it now | A keyed answer with mode `release` and the text "Do it now: start it next, ahead of everything else queued", with backlog priority 0, which firstmate's ready list and dispatch order put first. |
 | Next | A keyed answer with mode `release` and the text "Next: queue it at the top, ahead of other queued work", with backlog priority 1, listed and dispatched right after Do it now work and ahead of unprioritized queued work. |
-| Drop | A keyed answer with mode `done` and the text "Drop: close it; this will not be done", which closes the task as will not do. |
+| Drop | A keyed answer with mode `done` and the text "Drop: close it; this will not be done", which closes the task as will not do, unless Drop is refused as described below. |
 | Not sure I ever want this | `fm-captain-hold.sh park`. |
 | Check if still open | A binding-verified re-check request; the item stays answerable. |
 | Later | `fm-captain-hold.sh defer` moves only the hold date, so the reason, the hold's shape, its age, and any PR settlement policy stay. |
 
 Words the captain types alongside Do it now, Next, or Drop, other than the button's own label, are kept on the recorded answer as a trailing `Captain note:`.
-The listener sets that priority through `bin/fm-tasks-axi.sh update --priority` before it records the release, because recording the release retires the item, and a priority that could not be set is retried like a refused answer.
-When the release is then not recorded, the listener puts the previous priority back, or 2 for a task that had none.
+The listener sets that priority through `bin/fm-tasks-axi.sh update --priority` only after the intake has recorded the release, so a refused, superseded, or skipped answer never leaves a priority behind.
+Recording the release retires the item, so a priority that could not be set is not retried; the result line says so and firstmate sets it by hand.
+
+Drop records the call as finished work, so it never closes work another task depends on or work that is still live.
+It is refused while another open task is blocked by this one, while the task is in flight, or while it has a pull request: a PR link on its backlog row, or a `pr=` in its task record.
+A refused Drop leaves the task held and is not retried; the result line names the reason, for example "Another task depends on this (b-task); park it instead", and the captain can answer again.
 
 An answer or snooze on an item whose task now carries a newer captain call is not applied, and the next sync retires that item.
 A Later that is not applied yet keeps the captain's date on the page while it waits for its retry, unless firstmate has since re-dated the hold itself.
