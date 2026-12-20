@@ -702,6 +702,37 @@ test_close_if_drain_only_conservatively_wakes_on_actionable_or_uncertain() {
   pass "drain: --close-if-drain-only refuses every actionable, captain-facing, or uncertain wake with zero mutations"
 }
 
+test_close_if_drain_only_pairs_turn_end_with_declared_wait() {
+  local home rc verb case_no=0
+  for verb in paused captain-held working lone; do
+    case_no=$((case_no + 1))
+    home="$TMP_ROOT/drain-only-turn-end-$case_no"
+    mkdir -p "$home/state" "$home/config"
+    : > "$home/config/supervision-host"
+    : > "$home/state/t1.turn-ended"
+    if [ "$verb" != lone ]; then
+      printf '%s [at=1700000001]: waiting on the release window\n' "$verb" > "$home/state/t1.status"
+      FM_HOME="$home" bash -c '. "$1"; fm_wake_append signal t1.status "signal: $2/state/t1.status $2/state/t1.turn-ended"' \
+        _ "$ROOT/bin/fm-wake-lib.sh" "$home"
+    fi
+    FM_HOME="$home" bash -c '. "$1"; fm_wake_append signal t1.turn-ended "signal: $2/state/t1.status $2/state/t1.turn-ended"' \
+      _ "$ROOT/bin/fm-wake-lib.sh" "$home"
+    rc=0
+    FM_HOME="$home" "$ROOT/bin/fm-wake-drain.sh" --close-if-drain-only --reason "signal: $home/state/t1.turn-ended" || rc=$?
+    case "$verb" in
+      paused|captain-held)
+        expect_code 0 "$rc" "$verb: status plus turn-end must close mechanically"
+        [ ! -s "$home/state/.wake-queue" ] || fail "$verb: both rows of the batch must be acknowledged"
+        ;;
+      *)
+        expect_code 1 "$rc" "$verb turn-end must wake the supervisor"
+        assert_grep 't1.turn-ended' "$home/state/.wake-queue" "$verb: the turn-end row must stay queued"
+        ;;
+    esac
+  done
+  pass "drain: a turn-end row closes only beside its task's declared wait"
+}
+
 test_close_if_drain_only_secondmate_info_checks_vs_action_checks() {
   local sm rc
   sm="$TMP_ROOT/drain-only-secondmate"
@@ -764,4 +795,5 @@ fm_test_run \
   test_branch_outcomes_keep_a_drain_presented_outcome_across_an_index_repair \
   test_close_if_drain_only_closes_non_actionable_and_logs \
   test_close_if_drain_only_conservatively_wakes_on_actionable_or_uncertain \
+  test_close_if_drain_only_pairs_turn_end_with_declared_wait \
   test_close_if_drain_only_secondmate_info_checks_vs_action_checks

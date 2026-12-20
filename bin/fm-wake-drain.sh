@@ -19,7 +19,9 @@
 # when a wake provably needs only drain plus acknowledgement (no OPEN
 # DECISIONS, no UNREAD STATUS, no STATUS OUTCOME BACKSTOP, no RECORD
 # DIVERGENCE, no captain BRANCH OUTCOMES, and every queued row for main is
-# provably non-actionable), it commits the inspected presentation cursors, runs
+# provably non-actionable; a <task>.turn-ended row passes only when the same
+# batch holds that task's status row ending in a declared wait (paused:,
+# captain-held:) or an auto-mergeable done: line), it commits the inspected presentation cursors, runs
 # the exact --ack-through acknowledgement, appends one tab-separated line
 # (<utc-iso>\t<primary|secondmate>\t<wake-reason>\t<why>\tseq=<seq>) to
 # state/skipped-wakes.log without consuming pending no-decision steering notes
@@ -1141,6 +1143,7 @@ close_if_drain_only() {
   local epoch seq kind key payload task endpoint lines line verb saw_line last
   local _st_task _st_ep _st_id candidate_seqs_sp=''
   local signal_tasks='' acknowledged='' ack_gen='' acked_seq=none log_reason=''
+  local turn_tasks='' settled_tasks=''
   local verify_bad=0 found_url line_url
   local merge_items='' merge_tasks='' merge_failed=0 m_task m_url m_head m_seq m_reason
   DRAIN_ONLY_WHY=
@@ -1259,6 +1262,10 @@ close_if_drain_only() {
           esac
           case "$key" in
             *.status) ;;
+            *.turn-ended)
+              turn_tasks="${turn_tasks}${turn_tasks:+$'\n'}${key%.turn-ended}"
+              continue
+              ;;
             *) return 1 ;;
           esac
           task=${key%.status}
@@ -1310,6 +1317,11 @@ EOF
             status_is_captain_relevant "$last" && return 1
             drain_only_add_why signal-already-presented
           fi
+          status_line_verb "$(last_status_line "$STATE/$key")" verb
+          if [ "$verb" = paused ] || [ "$verb" = captain-held ] \
+            || { [ "$verb" = "done" ] && [ -n "$found_url" ]; }; then
+            settled_tasks="${settled_tasks}${settled_tasks:+$'\n'}$task"
+          fi
           case "
 $signal_tasks
 " in
@@ -1341,6 +1353,16 @@ $signal_tasks
 $candidate_rows
 EOF
   fi
+
+  while IFS= read -r task; do
+    [ -n "$task" ] || continue
+    case $'\n'"$settled_tasks"$'\n' in
+      *$'\n'"$task"$'\n'*) drain_only_add_why turn-ended-settled ;;
+      *) return 1 ;;
+    esac
+  done <<EOF
+$turn_tasks
+EOF
 
   backstop_covered_by_tasks "$backstop" "$merge_tasks" || return 1
 

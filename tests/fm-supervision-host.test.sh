@@ -950,6 +950,21 @@ test_attended_secondmate_skips_drain_only_wake_and_wakes_on_actionable() {
   pass "host: a secondmate home skips drain-only wakes mechanically with logging and still wakes main on done:"
 }
 
+test_attended_branch_capable_home_closes_drain_only_wake_without_engine_turn() {
+  local home
+  home=$(make_home branch-capable-drain-only attended)
+  start_host "$home"
+  wait_until 150 watcher_live "$home" || fail "branch-capable skip: the host never started a watcher cycle"
+  append_status "$home" 'routine progress only' 'working'
+  wait_until 250 grep -q '	drain-only-skip	attended	' "$home/state/.supervision-host.log" \
+    || fail "branch-capable skip: working: wake was not closed mechanically: $(cat "$home/host.out"; cat "$home/state/.supervision-host.log")"
+  [ "$(engine_calls "$home")" -eq 0 ] || fail "branch-capable skip: a drain-only wake must not spend an engine turn"
+  host_exited "$home" && fail "branch-capable skip: a drain-only wake must not exit to main: $(cat "$home/host.out")"
+  [ ! -s "$home/state/.wake-queue" ] || fail "branch-capable skip: the wake row must be acknowledged"
+  stop_home_processes "$home"
+  pass "host: a branch-capable attended home closes a drain-only wake without an engine turn"
+}
+
 # On an attended host with a yolo=on ship task, a green PR done: signal is
 # merged directly via bin/fm-pr-merge.sh without running the branch engine or
 # waking main, and is logged in state/skipped-wakes.log.
@@ -1042,4 +1057,5 @@ fm_test_run \
   test_return_during_a_failed_turn_still_hands_its_outcomes_to_main \
   test_incomplete_engine_result_hands_the_wake_to_main \
   test_attended_secondmate_skips_drain_only_wake_and_wakes_on_actionable \
+  test_attended_branch_capable_home_closes_drain_only_wake_without_engine_turn \
   test_attended_host_auto_merges_green_yolo_pr_without_model_turn
