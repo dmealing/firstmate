@@ -7535,9 +7535,10 @@ EOF
       fi
     fi
     cat >"$STATE/$ID.pi-ext.ts" <<EOF
-// Firstmate semantic busy-state events, turn-end notification, and - when this
-// worker was launched with opted-in stream observation - foreground model-stream
-// evidence; written by fm-spawn under the contract owned by bin/fm-busy-lib.sh.
+// Firstmate semantic busy-state events, turn-end notification, one-shot
+// text-only-edit reprompt for ordinary workers, and - when this worker was
+// launched with opted-in stream observation - foreground model-stream evidence;
+// written by fm-spawn under the contract owned by bin/fm-busy-lib.sh.
 // Semantic state: "agent_start" -> busy when a low-level agent run begins;
 // "agent_settled" -> idle only when ctx.isIdle() confirms Pi will not
 // continue automatically - auto-retries, auto-compaction retries, tool
@@ -7545,7 +7546,11 @@ EOF
 // that raced another extension's fresh run keeps state busy via isIdle().
 // "turn_end" fires at every inner turn boundary (one LLM response plus its
 // tool calls) and stays a wake NOTIFICATION touch for the watcher, never
-// current-state truth.
+// current-state truth. When an ordinary worker turn ends cleanly
+// (stopReason === "stop", no tool calls) with an edit written as text instead
+// of a real tool call, this extension suppresses the turn-end/idle supervisor
+// wake and reprompts the worker ONCE via pi.sendUserMessage() before letting
+// any repeat wake the supervisor.
 import { execFile } from "node:child_process";
 import { appendFileSync } from "node:fs";
 const notifyTurnEnd = $busy_notify_turnend;
@@ -7553,15 +7558,73 @@ const streamMonitoring = $pi_stream_monitoring;
 const excludeTools = "$EXCLUDE_TOOLS".split(",").filter(Boolean);
 const excludeFile = $(perl -MJSON::PP -MEncode=decode_utf8 -e 'print encode_json(decode_utf8($ARGV[0]))' -- "$CONFIG/crew-exclude-tools");
 const statusFile = $(perl -MJSON::PP -MEncode=decode_utf8 -e 'print encode_json(decode_utf8($ARGV[0]))' -- "$STATE/$ID.status");
+const fmRoot = $(perl -MJSON::PP -MEncode=decode_utf8 -e 'print encode_json(decode_utf8($ARGV[0]))' -- "$FM_ROOT");
+const stateReal = $(perl -MJSON::PP -MEncode=decode_utf8 -e 'print encode_json(decode_utf8($ARGV[0]))' -- "$STATE_REAL");
+const taskId = $(perl -MJSON::PP -MEncode=decode_utf8 -e 'print encode_json(decode_utf8($ARGV[0]))' -- "$ID");
+const busyGen = $(perl -MJSON::PP -MEncode=decode_utf8 -e 'print encode_json(decode_utf8($ARGV[0]))' -- "$BUSY_GEN");
+const turnEndFile = $(perl -MJSON::PP -MEncode=decode_utf8 -e 'print encode_json(decode_utf8($ARGV[0]))' -- "$TURNEND");
+EOF
+    cat >>"$STATE/$ID.pi-ext.ts" <<'EOF'
+const TEXT_EDIT_REPROMPT =
+  "Your previous turn ended without executing a tool call, with an edit written as text instead of invoking a tool. " +
+  "Invoke the edit or write tool directly to apply your change now, or continue without writing raw tool-call markup as text.";
+const TEXT_EDIT_REPROMPT_START_MS = 30000;
+const isTextOnlyEditPayload = (text: string): boolean => {
+  if (!text || !text.trim()) return false;
+  if (/^[ \t]*<tool_call>\s*[\s\S]*?(?:<function=(?:edit|write|apply_patch)\b|"(?:name|tool)"\s*:\s*"(?:edit|write|apply_patch)")/im.test(text)) {
+    return true;
+  }
+  if (/^[ \t]*<function=(?:edit|write|apply_patch)\b/im.test(text)) return true;
+  if (/^[ \t]*<invoke\s+name=["']?(?:edit|write|apply_patch)["']?/im.test(text)) return true;
+  if (/^[ \t]*<parameter=(?:oldText|newText|old_string|new_string|edits)>/im.test(text)) return true;
+  if (/^[ \t]*(?:\{\s*)?"(?:name|tool)"\s*:\s*"(?:edit|write|apply_patch)"/im.test(text) && /"(?:arguments|input|params)"\s*:\s*\{/i.test(text)) {
+    return true;
+  }
+  if (/^[ \t]*(?:\{\s*)?"(?:path|edits|oldText|old_string)"\s*:/m.test(text) && /"path"\s*:\s*"[^"]+"/.test(text) && (
+    (/"oldText"\s*:/.test(text) && /"newText"\s*:/.test(text)) ||
+    (/"old_string"\s*:/.test(text) && /"new_string"\s*:/.test(text))
+  )) {
+    return true;
+  }
+  if (/^[ \t]*(?:edit|write)\s*\(\s*(?:path\s*=|\{[\s\S]*?(?:oldText|old_string|path)\s*:)/m.test(text)) return true;
+  if (/^\*\*\* Begin Patch\b[\s\S]*?^\*\*\* (?:Update|Add|Delete) File:/m.test(text)) return true;
+  if (/^<{7}\s*SEARCH\b[\s\S]*?^={7}\s*$[\s\S]*?^>{7}\s*REPLACE\b/m.test(text)) return true;
+  return false;
+};
+const isTextOnlyEditTurn = (event: any): boolean => {
+  const msg = event?.message;
+  if (!msg || msg.role !== "assistant") return false;
+  if (msg.stopReason !== "stop") return false;
+  if (Array.isArray(event?.toolResults) && event.toolResults.length > 0) return false;
+  const content = msg.content;
+  if (typeof content === "string") return isTextOnlyEditPayload(content);
+  if (!Array.isArray(content) || content.length === 0) return false;
+  const textParts: string[] = [];
+  const thinkingParts: string[] = [];
+  for (const part of content) {
+    if (!part || typeof part !== "object") continue;
+    if (part.type === "toolCall" || part.type === "tool_use") return false;
+    if (part.type === "text" && typeof part.text === "string" && part.text) {
+      textParts.push(part.text);
+    } else if (part.type === "thinking" && typeof part.thinking === "string" && part.thinking) {
+      thinkingParts.push(part.thinking);
+    }
+  }
+  const text = textParts.join("\n");
+  return isTextOnlyEditPayload(text.trim() ? text : thinkingParts.join("\n"));
+};
 const busyEvent = (state: string, event: string) =>
   new Promise<void>((resolve) => {
-    execFile("$FM_ROOT/bin/fm-busy-event.sh", [
-      "apply", "$STATE_REAL", "$ID", state,
-      "--gen", "$BUSY_GEN", "--source", "pi-ext", "--event", event,
+    execFile(fmRoot + "/bin/fm-busy-event.sh", [
+      "apply", stateReal, taskId, state,
+      "--gen", busyGen, "--source", "pi-ext", "--event", event,
     ], () => resolve());
   });
 export default function (pi: any) {
   let checkedExclusions = false;
+  let textEditRepromptConsumed = false;
+  let pendingTextEditReprompt = false;
+  let textEditRepromptTimer: ReturnType<typeof setTimeout> | undefined;
   let request = 0;
   let activeRequest = 0;
   let lastStreamProgress = -Infinity;
@@ -7570,10 +7633,10 @@ export default function (pi: any) {
   const streamEvent = (operation: string, current: number) => {
     streamWrites = streamWrites.then(() => new Promise<void>((resolve) => {
       execFile("bash", [
-        "-c", '. "\$1"; shift; fm_exec_timed 5 1 "\$@"', "fm-stream-observation",
-        "$FM_ROOT/bin/fm-timeout-lib.sh", "$FM_ROOT/bin/fm-busy-event.sh",
-        "stream", "$STATE_REAL", "$ID", operation,
-        "--gen", "$BUSY_GEN", "--request", String(current),
+        "-c", '. "$1"; shift; fm_exec_timed 5 1 "$@"', "fm-stream-observation",
+        fmRoot + "/bin/fm-timeout-lib.sh", fmRoot + "/bin/fm-busy-event.sh",
+        "stream", stateReal, taskId, operation,
+        "--gen", busyGen, "--request", String(current),
       ], (error) => {
         if (error) console.error("Firstmate model-stream observation write failed; inspect worker instrumentation.");
         resolve();
@@ -7619,7 +7682,17 @@ export default function (pi: any) {
     });
     pi.on("tool_execution_start", closeStream);
   }
+  pi.on("before_agent_start", () => {
+    if (textEditRepromptTimer) {
+      clearTimeout(textEditRepromptTimer);
+      textEditRepromptTimer = undefined;
+    } else {
+      textEditRepromptConsumed = false;
+    }
+    pendingTextEditReprompt = false;
+  });
   pi.on("agent_start", async () => {
+    pendingTextEditReprompt = false;
     await busyEvent("busy", "agent-start");
     // Verify only this worker's registry, never connect servers from Firstmate.
     // Check before actions so the warning cannot supersede this turn's terminal status.
@@ -7634,12 +7707,33 @@ export default function (pi: any) {
       checkedExclusions = true;
     }
   });
-  pi.on("agent_settled", async (_event: any, ctx: any) => {
+  pi.on("agent_settled", async (event: any, ctx: any) => {
     if (ctx && typeof ctx.isIdle === "function" && !ctx.isIdle()) return;
     await closeStream();
+    if (pendingTextEditReprompt) {
+      pendingTextEditReprompt = false;
+      if (!event?.aborted && !textEditRepromptConsumed && typeof pi.sendUserMessage === "function") {
+        textEditRepromptConsumed = true;
+        textEditRepromptTimer = setTimeout(() => {
+          textEditRepromptTimer = undefined;
+          execFile("touch", [turnEndFile]);
+          void busyEvent("idle", "agent-settled");
+        }, TEXT_EDIT_REPROMPT_START_MS);
+        pi.sendUserMessage(TEXT_EDIT_REPROMPT, { deliverAs: "followUp" });
+        return;
+      }
+      if (notifyTurnEnd) execFile("touch", [turnEndFile]);
+    }
     return busyEvent("idle", "agent-settled");
   });
-  pi.on("turn_end", () => { if (notifyTurnEnd) execFile("touch", ["$TURNEND"]); });
+  pi.on("turn_end", (event: any) => {
+    if (notifyTurnEnd && !textEditRepromptConsumed && typeof pi.sendUserMessage === "function" && isTextOnlyEditTurn(event)) {
+      pendingTextEditReprompt = true;
+      return;
+    }
+    pendingTextEditReprompt = false;
+    if (notifyTurnEnd) execFile("touch", [turnEndFile]);
+  });
   // A native harness can make progress inside one Pi turn. This separate
   // marker prevents false wedge alarms without fabricating a completed turn.
   let lastProgress = 0;
@@ -7647,8 +7741,8 @@ export default function (pi: any) {
     const now = Date.now();
     if (now - lastProgress < 1000) return;
     lastProgress = now;
-    execFile("$FM_ROOT/bin/fm-busy-event.sh", [
-      "progress", "$STATE_REAL", "$ID", "--gen", "$BUSY_GEN",
+    execFile(fmRoot + "/bin/fm-busy-event.sh", [
+      "progress", stateReal, taskId, "--gen", busyGen,
     ]);
   });
 }
