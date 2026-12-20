@@ -135,6 +135,7 @@ There is one server per machine, shared by every home:
 
 - The page needs the markdown backlog backend, which is the default, because every publish reads the backlog through `bin/fm-fleet-snapshot.sh`; a home on another backend publishes nothing.
 - The page command keeps a field that an update omits and offers no way to empty the link list, so a task that loses its last link keeps it on the item.
-- The page command's `wait`, action items, standard answers, and snoozing are used only once the command declares them; until then the listener polls the item list and the standard answers arrive as plain answers.
+- The page command's `wait`, action items, standard answers, and snoozing are used only once the command declares them; until then standard answers arrive as plain answers.
+- The listener always polls the item list, because `wait` returns only unacknowledged responses and so never returns one that is waiting for a retry.
 - The page has no login of its own; anyone who can reach the server can answer.
 - The hold tool records no date on a resolution, so the re-ask refusal shows the recorded answer and its mode but not when it was given.
