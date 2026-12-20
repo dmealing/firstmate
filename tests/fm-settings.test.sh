@@ -260,7 +260,6 @@ watched-tools.json|{"tools":[{"name":"x","command":"x","announce_pattern":"("}]}
 dispatch-credential-sources.json|{"typesafe":{"source":"env"}}
 notes-audit.json|{"model":"local/qwen","anchor":"2026-01-05"}
 notes-audit.json|{"harness":"claude","model":"local/qwen"}
-read-repetition.json|{"repeatLimit":1}
 EOF
   while IFS='|' read -r name value; do
     out=$(printf '%b' "$value" | st "$h" set "$name" - --captain --dry-run) || fail "$name $value refused: $out"
@@ -286,7 +285,6 @@ project-capacity|app 2
 watched-tools.json|{"tools":[{"name":"x","command":"x"}]}
 dispatch-credential-sources.json|{"typesafe":{"source":"macos-keychain","service":"typesafe-api-key"}}
 notes-audit.json|{"model":"local/qwen","anchor":"2026-01-04"}
-read-repetition.json|{"enabled":true,"repeatLimit":3}
 EOF
   st "$h" set launch-env-allowlist HOME --captain >/dev/null
   st "$h" set launch-env-tmux-session fleet >/dev/null
@@ -340,6 +338,15 @@ Beta LLC" "$(cat "$h/config/dispatch-never-send")" "the captain can change it"
     "$(tail -n 1 "$h/data/settings-audit.jsonl" | jq -r '"\(.setting) \(.confidential) \(.old) \(.new)"')" "audit records the change, not the values"
   assert_not_contains "$(cat "$h/data/settings-audit.jsonl")" "Acme" "no confidential value in the audit log"
   pass "confidential lists are redacted in list, in get without --captain, and in the audit log"
+}
+
+# node_strips_types: true when the node on PATH can import a TypeScript module.
+node_strips_types() {
+  command -v node >/dev/null 2>&1 || return 1
+  printf 'const probe: number = 1;\nexport default probe;\n' > "$TMP_ROOT/strip-probe.ts"
+  NODE_NO_WARNINGS=1 node --input-type=module \
+    -e 'await import((await import("node:url")).pathToFileURL(process.argv[1]).href)' \
+    "$TMP_ROOT/strip-probe.ts" >/dev/null 2>&1
 }
 
 # documented_captain_only: the setting names the doc's captain-only list names,
@@ -401,22 +408,31 @@ test_set_refuses_reader_rejected_json_and_notes_a_missing_reader() {
   assert_contains "$out" "is refused by its reader" "refused by the credential reader"
   assert_equals "$before" "$(home_digest "$h")" "a refused set writes nothing"
 
-  # A node that cannot load the TypeScript reader (as before type stripping)
-  # leaves read-repetition.json unchecked with a note, not refused.
+  # A node that cannot strip types (older than 22.18) leaves read-repetition.json
+  # unchecked with a note naming the type-stripping error, not refused. The fake
+  # node fails the way such a node does, with the error after a stack line.
   fakebin=$TMP_ROOT/old-node-bin
   mkdir -p "$fakebin"
-  printf '%s\n' '#!/bin/sh' 'echo "TypeError [ERR_UNKNOWN_FILE_EXTENSION]: Unknown file extension \".ts\"" >&2' 'exit 1' > "$fakebin/node"
+  printf '%s\n' '#!/bin/sh' \
+    'echo "node:internal/modules/esm/get_format:218" >&2' \
+    'echo "TypeError [ERR_UNKNOWN_FILE_EXTENSION]: Unknown file extension \".ts\"" >&2' 'exit 1' > "$fakebin/node"
   chmod +x "$fakebin/node"
   rc=0; out=$(printf '%s' '{"enabled":true,"repeatLimit":3}' | PATH="$fakebin:$PATH" st "$h" set read-repetition.json - --dry-run) || rc=$?
   assert_equals 0 "$rc" "a correct file is not refused when the reader cannot run"
   assert_contains "$(jf "$out" .reader_note)" "reader unavailable" "set notes the unavailable reader"
-  rc=0; out=$(printf '%s' '{"repeatLimit":3}' | PATH="$fakebin:$PATH" st "$h" validate read-repetition.json -) || rc=$?
+  rc=0; out=$(printf '%s' '{"repeatLimit":1}' | PATH="$fakebin:$PATH" st "$h" validate read-repetition.json -) || rc=$?
   assert_equals 0 "$rc" "validate does not refuse when the reader cannot run"
-  assert_contains "$(jf "$out" .reader_note)" "ERR_UNKNOWN_FILE_EXTENSION" "the note carries node's reason"
-  # With a node that can load it, the reader still refuses bad content and adds no note.
-  if command -v node >/dev/null 2>&1 && node --input-type=module -e 'await import("data:text/javascript,")' 2>/dev/null; then
-    out=$(printf '%s' '{"repeatLimit":3}' | st "$h" validate read-repetition.json -)
-    assert_equals null "$(jf "$out" .reader_note)" "no note when the reader runs"
+  assert_contains "$(jf "$out" .reader_note)" "ERR_UNKNOWN_FILE_EXTENSION" "the note names the type-stripping error, not the first stack line"
+  # With a node that strips types, the reader runs: no note, and content
+  # its readLimits rejects (repeatLimit below 2) is refused.
+  if node_strips_types; then
+    out=$(printf '%s' '{"enabled":true,"repeatLimit":3}' | st "$h" validate read-repetition.json -)
+    assert_equals "true null" "$(jf "$out" '"\(.valid) \(.reader_note)"')" "a correct file passes with no note when the reader runs"
+    rc=0; out=$(printf '%s' '{"repeatLimit":1}' | st "$h" set read-repetition.json - --dry-run) || rc=$?
+    assert_equals 1 "$rc" "content the reader rejects is refused when the reader runs"
+    assert_contains "$out" "is refused by its reader" "refused by the read-repetition reader"
+  else
+    echo "# skip: this node cannot strip types, so the read-repetition reader cannot run here"
   fi
   pass "set refuses JSON its reader rejects, and notes rather than refuses when the read-repetition reader cannot run"
 }

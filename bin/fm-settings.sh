@@ -435,12 +435,19 @@ run_reader() {
       FM_HOME="$FM_HOME" FM_CONFIG_OVERRIDE="$tmp" "$SCRIPT_DIR/fm-notes-audit.sh" profile >/dev/null ;;
     read-repetition.json)
       # The policy is TypeScript, so its reader needs a node that strips types
-      # (22.18+ or 23.6+). Without one the check cannot run: exit 3, which
-      # check_reader reports as a note rather than a refusal.
-      local policy="$SCRIPT_DIR/../.pi/extensions/lib/fm-primary-read-repetition-policy.ts"
+      # (22.18+ or 23.6+). A tiny TypeScript probe proves that first. Only a
+      # missing node or a failed probe means the check cannot run (exit 3,
+      # which check_reader reports as a note); any failure of the policy itself
+      # is a refusal like any other reader's.
+      local policy="$SCRIPT_DIR/../.pi/extensions/lib/fm-primary-read-repetition-policy.ts" probe_err
       if ! command -v node >/dev/null 2>&1; then echo "node is not on PATH" >&2; return 3; fi
-      if ! NODE_NO_WARNINGS=1 node --input-type=module \
-          -e 'await import((await import("node:url")).pathToFileURL(process.argv[1]).href)' "$policy" >/dev/null; then
+      printf '%s\n' 'const probe: number = 1;' 'export default probe;' > "$tmp/fm-strip-probe.ts"
+      if ! probe_err=$(NODE_NO_WARNINGS=1 node --input-type=module \
+          -e 'await import((await import("node:url")).pathToFileURL(process.argv[1]).href)' \
+          "$tmp/fm-strip-probe.ts" 2>&1 >/dev/null); then
+        # Name the type-stripping cause, not whatever stack line came first.
+        printf '%s\n' "$probe_err" | grep -m1 -E 'ERR_UNKNOWN_FILE_EXTENSION|ERR_UNSUPPORTED|strip-types|[Tt]ype[ -]?[Ss]tripping' >&2 \
+          || printf '%s\n' "${probe_err%%$'\n'*}" >&2
         return 3
       fi
       NODE_NO_WARNINGS=1 node --input-type=module -e '
