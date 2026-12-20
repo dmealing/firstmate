@@ -391,13 +391,17 @@ cmd_send_body() {
   # A remote steer is delivered by durable record, never by submitting its payload
   # directly: write it into this secondmate's host-local steering inbox, then ring
   # the constant self-describing doorbell through the recorded backend endpoint,
-  # best-effort (bin/fm-task-inbox-lib.sh owns the record and doorbell). The
-  # write is idempotent - re-running the same request after an ambiguous
+  # best-effort (bin/fm-task-inbox-lib.sh owns the record and doorbell). A
+  # no-decision note is a plain enqueue with no doorbell, so a repeated note is
+  # never matched to an already-read one and lost. Every other write is
+  # idempotent - re-running the same request after an ambiguous
   # transport failure lands on the existing record instead of a duplicate - so
   # the parent may safely repeat this leg. Exit 0 once the record durably
   # exists; no ring outcome changes it, because the parent transport owns any
   # retry or reply-tracking policy from here.
-  if ! rec=$(fm_task_inbox_write_idempotent "$CONTROL_STATE" "$id" "$message" "$delivery_mode"); then
+  inbox_write=fm_task_inbox_write_idempotent
+  [ "$delivery_mode" != no-decision ] || inbox_write=fm_task_inbox_write
+  if ! rec=$("$inbox_write" "$CONTROL_STATE" "$id" "$message" "$delivery_mode"); then
     fm_lock_release "$meta_lock"
     die "steering-inbox record could not be written under $CONTROL_STATE/$id.inbox"
   fi

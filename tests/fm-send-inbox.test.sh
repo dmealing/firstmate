@@ -634,7 +634,15 @@ test_no_decision_note_records_without_doorbell_and_batches_at_drain() {
 
   run_send "$dir" "$err" -- sess:fm-t1 --no-decision "hi"; rc=$?
   [ "$rc" -ne 0 ] || fail "--no-decision on explicit backend target must refuse"
-  assert_contains "$(cat "$err")" "--no-decision requires a task selector" "must explain explicit target refusal"
+  assert_contains "$(cat "$err")" "--no-decision requires a recorded secondmate task selector" "must explain explicit target refusal"
+
+  # A crewmate drains no steering notes, so a quiet note to one is refused.
+  fm_write_meta "$dir/home/state/crew.meta" "window=sess:fm-crew" "kind=ship"
+  run_send "$dir" "$err" -- fm-crew --no-decision "hi"; rc=$?
+  [ "$rc" -ne 0 ] || fail "--no-decision to a crewmate must refuse"
+  assert_contains "$(cat "$err")" "--no-decision requires a recorded secondmate task selector" "must explain crewmate refusal"
+  [ -z "$(find "$dir/home/state/crew.inbox" -name '*.msg' 2>/dev/null)" ] \
+    || fail "a refused crewmate --no-decision must record nothing"
 
   # An idle-exited target is NOT relaunched by --no-decision.
   printf 'kind=secondmate\nexited_at=100\n' > "$dir/home/state/domain.idle-exit"

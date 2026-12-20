@@ -10,8 +10,8 @@
 # fast-forward tracked files.
 # After per-home propagation that changes any allowlisted config/* item, local
 # routes receive the generation-specific literal-content pointer from
-# fm-config-inherit-lib.sh. Remote routes receive one durable marked reread nudge
-# through their SSH route when the transfer changed the home, and keep that
+# fm-config-inherit-lib.sh. Remote routes receive one durable marked reread note,
+# with no doorbell (fm-send --no-decision), through their SSH route when the transfer changed the home, and keep that
 # obligation across a partial, unknown, or killed completion. Unchanged homes send no
 # reread unless a previous reread is still owed. For local routes only,
 # data/captain-shared.md-only updates send no new reread pointer.
@@ -164,7 +164,7 @@ while IFS='|' read -r id home _window meta; do
     if [ "$remote_rc" -eq 0 ]; then
       if [ "$remote_nudge" -eq 1 ]; then
         if FM_HOME="$FM_HOME" FM_ROOT_OVERRIDE="$FM_ROOT" FM_STATE_OVERRIDE="$STATE" \
-          "$SCRIPT_DIR/fm-send.sh" "fm-$id" "$FM_REMOTE_SECOND_MATE_NUDGE_MESSAGE" >/dev/null 2>&1; then
+          "$SCRIPT_DIR/fm-send.sh" "fm-$id" --no-decision "$FM_REMOTE_SECOND_MATE_NUDGE_MESSAGE" >/dev/null 2>&1; then
           rm -f -- "$remote_marker"
           echo "  config-reread: sent"
         else

@@ -6346,6 +6346,7 @@ run_auto_merge_drain() {
   FM_HOME="${FM_TEST_HOME:-$case_dir/home}" \
   FM_STATE_OVERRIDE="$case_dir/state" \
   FM_CONFIG_OVERRIDE="$case_dir/home/config" \
+  NM_HOME="$case_dir/nm" \
   FM_TEST_GH_AXI_LOG="$case_dir/gh-axi.log" \
   FM_TEST_GH_LOG="$case_dir/gh.log" \
   FM_TEST_GH_OUTCOME="$case_dir/github-outcome" \
@@ -6381,6 +6382,12 @@ run_auto_merge_drain() {
     "$ROOT/bin/fm-wake-drain.sh" --auto-merge-if-ready "$@"
 }
 
+# Record the task branch and its validation run, as a validated ship task has.
+seed_validation() {  # <case-dir> <head> <url> [risk-level]
+  printf 'branch=fm/task-x1\n' >> "$1/state/task-x1.meta"
+  fm_test_seed_nm_run "$1/nm" "$1/project" fm/task-x1 "$2" "$3" "${4-low}"
+}
+
 test_auto_merge_if_ready_merges_green_yolo_on_and_logs() {
   local case_dir rc url parent_dir
   url="https://github.com/example/repo/pull/70"
@@ -6391,6 +6398,7 @@ test_auto_merge_if_ready_merges_green_yolo_on_and_logs() {
   case_dir=$(make_case auto-merge-primary)
   printf 'yolo=on\n' >> "$case_dir/state/task-x1.meta"
   add_gh_mocks "$case_dir" 7070707070707070707070707070707070707070
+  seed_validation "$case_dir" 7070707070707070707070707070707070707070 "$url"
   printf 'done [at=1700000100]: PR %s checks green\n' "$url" > "$case_dir/state/task-x1.status"
   FM_HOME="$case_dir/home" FM_STATE_OVERRIDE="$case_dir/state" \
     bash -c '. "$1"; fm_wake_append signal task-x1.status "signal: $2/state/task-x1.status"' \
@@ -6416,6 +6424,7 @@ test_auto_merge_if_ready_merges_green_yolo_on_and_logs() {
   printf 'yolo=on\n' >> "$case_dir/state/task-x1.meta"
   add_gh_mocks "$case_dir" 7171717171717171717171717171717171717171
   url="https://github.com/example/repo/pull/71"
+  seed_validation "$case_dir" 7171717171717171717171717171717171717171 "$url"
   printf 'done [at=1700000101]: PR %s checks green\n' "$url" > "$case_dir/state/task-x1.status"
   FM_HOME="$case_dir/home" FM_STATE_OVERRIDE="$case_dir/state" \
     bash -c '. "$1"; fm_wake_append signal task-x1.status "signal: $2/state/task-x1.status"' \
@@ -6442,6 +6451,7 @@ test_auto_merge_if_ready_refuses_yolo_off_draft_red_or_pending_checks() {
   case_dir=$(make_case auto-merge-yolo-off)
   printf 'yolo=off\n' >> "$case_dir/state/task-x1.meta"
   add_gh_mocks "$case_dir" "$head"
+  seed_validation "$case_dir" "$head" "$url"
   printf 'done [at=1700000110]: PR %s checks green\n' "$url" > "$case_dir/state/task-x1.status"
   FM_HOME="$case_dir/home" FM_STATE_OVERRIDE="$case_dir/state" \
     bash -c '. "$1"; fm_wake_append signal task-x1.status "signal: $2/state/task-x1.status"' \
@@ -6457,6 +6467,7 @@ test_auto_merge_if_ready_refuses_yolo_off_draft_red_or_pending_checks() {
   case_dir=$(make_case auto-merge-draft)
   printf 'yolo=on\n' >> "$case_dir/state/task-x1.meta"
   add_gh_mocks "$case_dir" "$head"
+  seed_validation "$case_dir" "$head" "$url"
   jq '.isDraft = true' "$case_dir/github-view.json" > "$case_dir/github-view.tmp" \
     && mv "$case_dir/github-view.tmp" "$case_dir/github-view.json"
   printf 'done [at=1700000111]: PR %s checks green\n' "$url" > "$case_dir/state/task-x1.status"
@@ -6473,6 +6484,7 @@ test_auto_merge_if_ready_refuses_yolo_off_draft_red_or_pending_checks() {
   case_dir=$(make_case auto-merge-red)
   printf 'yolo=on\n' >> "$case_dir/state/task-x1.meta"
   add_gh_mocks "$case_dir" "$head"
+  seed_validation "$case_dir" "$head" "$url"
   write_github_red_json "$case_dir" "$head" ci
   printf 'done [at=1700000112]: PR %s checks green\n' "$url" > "$case_dir/state/task-x1.status"
   FM_HOME="$case_dir/home" FM_STATE_OVERRIDE="$case_dir/state" \
@@ -6488,6 +6500,7 @@ test_auto_merge_if_ready_refuses_yolo_off_draft_red_or_pending_checks() {
   case_dir=$(make_case auto-merge-pending)
   printf 'yolo=on\n' >> "$case_dir/state/task-x1.meta"
   add_gh_mocks "$case_dir" "$head"
+  seed_validation "$case_dir" "$head" "$url"
   write_github_rollup_json "$case_dir" "$head" "$(check_run ci IN_PROGRESS -)"
   printf 'done [at=1700000113]: PR %s checks green\n' "$url" > "$case_dir/state/task-x1.status"
   FM_HOME="$case_dir/home" FM_STATE_OVERRIDE="$case_dir/state" \
@@ -6501,6 +6514,45 @@ test_auto_merge_if_ready_refuses_yolo_off_draft_red_or_pending_checks() {
   pass "auto-merge-if-ready refuses yolo=off, draft PRs, red checks, and pending checks and leaves the wake queued"
 }
 
+test_auto_merge_if_ready_keeps_the_model_turn_without_a_confirmed_low_risk_merge() {
+  local case_dir rc url head label risk note
+  url="https://github.com/example/repo/pull/73"
+  head="7373737373737373737373737373737373737373"
+
+  # A high, unknown, or unrecorded validation risk, and a done: line without
+  # the checks-green claim, never reach gh pr merge. A queued merge does, but
+  # is not confirmed, so its wake stays queued too.
+  for label in high unknown no-run bare queued; do
+    case_dir=$(make_case "auto-merge-$label")
+    printf 'yolo=on\n' >> "$case_dir/state/task-x1.meta"
+    add_gh_mocks "$case_dir" "$head"
+    risk=low
+    note="PR $url checks green"
+    case "$label" in
+      high) risk=high ;;
+      unknown) risk='' ;;
+      bare) note="PR $url" ;;
+      queued) printf '%s\n' 'state=OPEN' 'merged=false' 'queued=true' 'base=main' > "$case_dir/github-outcome" ;;
+    esac
+    [ "$label" = no-run ] || seed_validation "$case_dir" "$head" "$url" "$risk"
+    printf 'done [at=1700000120]: %s\n' "$note" > "$case_dir/state/task-x1.status"
+    FM_HOME="$case_dir/home" FM_STATE_OVERRIDE="$case_dir/state" \
+      bash -c '. "$1"; fm_wake_append signal task-x1.status "signal: $2/state/task-x1.status"' \
+      _ "$ROOT/bin/fm-wake-lib.sh" "$case_dir"
+    rc=0
+    run_auto_merge_drain "$case_dir" --reason "signal: $case_dir/state/task-x1.status" || rc=$?
+    expect_code 1 "$rc" "$label: the wake must keep its model turn"
+    if [ "$label" = queued ]; then
+      assert_logged_gh_merge "$case_dir" 73 example/repo --squash
+    else
+      assert_not_contains "$(cat "$case_dir/gh.log")" "pr merge" "$label: must never run gh pr merge"
+    fi
+    assert_contains "$(cat "$case_dir/state/.wake-queue")" "task-x1.status" "$label: wake must remain queued"
+    assert_absent "$case_dir/state/skipped-wakes.log" "$label: must not log a merge"
+  done
+  pass "auto-merge-if-ready leaves high-risk, unvalidated, bare done:, and queued merges to the supervisor turn"
+}
+
 test_squash_summary_uses_title_and_what_changed
 test_squash_summary_reads_crlf_bodies
 test_squash_summary_falls_back_to_repository_default
@@ -6509,3 +6561,4 @@ test_squash_summary_leaves_gitlab_and_forgejo_untouched
 test_squash_summary_ignores_headings_inside_code_fences
 test_auto_merge_if_ready_merges_green_yolo_on_and_logs
 test_auto_merge_if_ready_refuses_yolo_off_draft_red_or_pending_checks
+test_auto_merge_if_ready_keeps_the_model_turn_without_a_confirmed_low_risk_merge
