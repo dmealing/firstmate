@@ -87,7 +87,11 @@ case "$cmd" in
     while [ "$#" -gt 0 ]; do
       case "$1" in --session) session=$2; shift 2 ;; --status) status=$2; shift 2 ;; *) shift ;; esac
     done
-    if [ -n "${FAKE_ATTENTION_ARRIVES_IN_WAIT:-}" ] && [ "$status" != all ]; then
+    case "$caps,$status," in
+      *" snooze "*) ;;
+      *,snoozed,*) echo 'bad --status "snoozed": use open, answered, closed or all' >&2; exit 2 ;;
+    esac
+    if [ -n "${FAKE_ATTENTION_ARRIVES_IN_WAIT:-}" ] && ! grep -q '^wait --session ' "$log"; then
       printf '{"count":0,"total":0,"items":[]}\n'
       exit 0
     fi

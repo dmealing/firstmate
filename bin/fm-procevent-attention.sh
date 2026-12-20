@@ -25,8 +25,9 @@
 #            and polls again; with config/attention-ledger gone it prints
 #            {"items":[],"off":true} and exits 0, which `silent` and `terminal`
 #            turn into a quiet retirement of the source. It lists this home's
-#            open, snoozed, and answered items (`.items` or a bare array), which
-#            is where a due retry is found, then, when the page command offers
+#            items with `--status all` (`.items` or a bare array), dropping
+#            closed ones, which is where a due retry is found, then, when the
+#            page command offers
 #            `wait --session`, blocks on it for at most 60 seconds (reading its
 #            `events` payload where each event carries `item` plus event-level
 #            trigger fields). It pauses FM_ATTENTION_POLL_SECONDS (default 10)
@@ -144,6 +145,7 @@ poll_entries() {  # <page-json>
     + (if $e.snoozedAt != null then {snoozedAt: $e.snoozedAt} else {} end)
     + (if $e.text != null then {recheckText: $e.text} else {} end)
     + (if $e.recheckRequestedAt != null then {recheckRequestedAt: $e.recheckRequestedAt} else {} end)
+    | select(.status != "closed")
   ' <<<"$1" 2>/dev/null
 }
 
@@ -161,7 +163,6 @@ poll_triggers() {  # <page-json> <home-id>
     [ -f "$file" ] || continue
     event_trigger=$(jq -r '._eventTrigger // empty' <<<"$item")
     status=$(jq -r '.status // empty' <<<"$item")
-    [ "$status" != closed ] || continue
     trigger=''
     is_recheck=0
     case "$event_trigger" in
@@ -275,7 +276,7 @@ cmd_poll() {
       if [ "$has_wait" = 0 ] && fm_run_timed 20 "$cli" wait --help >/dev/null 2>&1; then
         has_wait=1
       fi
-      json=$(fm_run_timed 30 "$cli" list --session "$home_id" --status open,snoozed,answered --json 2>/dev/null) || json=''
+      json=$(fm_run_timed 30 "$cli" list --session "$home_id" --status all --json 2>/dev/null) || json=''
       found=$(poll_triggers "$json" "$home_id")
       remaining=$((deadline - SECONDS))
       if [ -z "$found" ] && [ "$has_wait" = 1 ] && [ "$remaining" -gt 0 ]; then
