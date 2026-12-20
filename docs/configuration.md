@@ -1372,6 +1372,7 @@ It is independent of a worker's own background-job completion, which this notice
 
 With the flag absent the watcher spends no current-state read for it, writes no record, and queues no notification.
 The flag is a home-local supervision preference and is not inherited by secondmate homes.
+Idle local `pi` and `pi-signed` ship workers get a separate always-on no-mistakes gate and passed signal that needs no flag; [`architecture.md`](architecture.md) owns that mechanism.
 `bin/fm-watch.sh`'s `parked_gate_tick` owns the exact derivation and `bin/fm-classify-lib.sh`'s `crew_parked_human_gate` owns which verdicts count.
 
 ## Wedge evidence guards (config/wedge-evidence-guards)
