@@ -2970,18 +2970,17 @@ crew_parked_human_gate() {  # <id> <read-budget-seconds> -> "<run>\t<step>\t<che
 # verdict has reached either:
 #   - awaiting-approval: state: parked · source: run-step · parked at <step>...
 #     -> "awaiting-approval\037<run>\037<step>\037<findings-count>\037<ask-user-0|1>\037<checksum>"
-#   - passed: state: done · source: run-step · ... (excluding already-merged or
-#     closed PRs)
-#     -> "passed\037<run>\037<pr-url>"
+#   - passed: state: done · source: run-step · ...
+#     -> "passed\037<run>\037<pr-url>\037<merged-or-closed-0|1>"
 #
 # Returns 2 when the attributed run-step verdict is state: working so the
 # caller can clear a prior parked-gate wake marker once the run resumes.
-# Returns 1 for every other state (no run, failed, unknown, merged/closed PR,
-# timeout, or malformed verdict).
+# Returns 1 for every other state (no run, failed, unknown, timeout, or
+# malformed verdict).
 # Same cost and caveat as crew_absorb_class: one bounded fm-crew-state.sh read.
 crew_local_nm_signal() {  # <id> <read-budget-seconds>
   local id=$1 budget=$2 line state src rest part
-  local run='' step='' fcount='' ask_user=0 checksum='' pr='' detail=''
+  local run='' step='' fcount='' ask_user=0 checksum='' pr='' detail='' settled=0
   local idx=0
   [ -n "$id" ] || return 1
   line=$(fm_run_timed "$budget" "$FM_CREW_STATE_BIN" "$id" 2>/dev/null) || return 1
@@ -3029,7 +3028,7 @@ crew_local_nm_signal() {  # <id> <read-budget-seconds>
     return 0
   fi
   case "$detail" in
-    *"PR merged"*|*"PR closed"*) return 1 ;;
+    *"PR merged"*|*"PR closed"*) settled=1 ;;
   esac
   if [ -z "$pr" ]; then
     case "$detail" in
@@ -3037,7 +3036,7 @@ crew_local_nm_signal() {  # <id> <read-budget-seconds>
     esac
   fi
   case "$pr" in *[[:space:]]*) pr='' ;; esac
-  printf 'passed\037%s\037%s\n' "$run" "$pr"
+  printf 'passed\037%s\037%s\037%s\n' "$run" "$pr" "$settled"
   return 0
 }
 

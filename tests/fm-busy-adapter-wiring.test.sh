@@ -275,13 +275,12 @@ import { pathToFileURL } from "node:url";
 const { default: extension } = await import(pathToFileURL(process.env.EXT_PATH).href);
 const handlers = {};
 const sent = [];
-let throwOnSend = false;
+let dropSend = false;
 extension({
   on: (name, fn) => { handlers[name] = fn; },
   events: { on() {} },
-  sendUserMessage: async (content, options) => {
-    if (throwOnSend) throw new Error("synthetic send failure");
-    sent.push({ content, options });
+  sendUserMessage: (content, options) => {
+    if (!dropSend) sent.push({ content, options });
   },
 });
 
@@ -419,7 +418,25 @@ await handlers.agent_settled({ aborted: false }, ctx);
 assert.equal(sent.length, 2, "an edit drafted in thinking must not reprompt an answered turn");
 assert.equal(await waitForTouch(), true, "answered turn must touch turn-ended");
 
-// 5. Aborted settlement or sendUserMessage failure restores turn-ended and settles idle.
+// 5. Edit calls or markup quoted inside a sentence are ordinary answers.
+for (const text of [
+  "Done. Added `await write({ path: out, data })` to export.ts; tests pass.",
+  "The parser now rejects <function=edit> and <invoke name=\"edit\"> markup.",
+  'Done. The log line is now {"path": "a.ts", "oldText": "x", "newText": "y"} as requested.',
+]) {
+  rmSync(turnEnd, { force: true });
+  await handlers.before_agent_start?.();
+  await handlers.agent_start();
+  await handlers.turn_end({
+    message: { role: "assistant", stopReason: "stop", content: [{ type: "text", text }] },
+    toolResults: [],
+  });
+  await handlers.agent_settled({ aborted: false }, ctx);
+  assert.equal(sent.length, 2, `quoted markup must not reprompt: ${text}`);
+  assert.equal(await waitForTouch(), true, "quoted markup must touch turn-ended");
+}
+
+// 6. Aborted settlement or a reprompt that never starts restores turn-ended and settles idle.
 rmSync(turnEnd, { force: true });
 await handlers.before_agent_start?.();
 await handlers.agent_start();
@@ -437,7 +454,10 @@ assert.equal(await waitForTouch(), true, "aborted settlement must restore turn-e
 assert.match(busyState(), /state=idle source=pi-ext/);
 
 rmSync(turnEnd, { force: true });
-throwOnSend = true;
+dropSend = true;
+const realSetTimeout = globalThis.setTimeout;
+let expireReprompt;
+globalThis.setTimeout = (fn) => { expireReprompt = fn; return realSetTimeout(() => {}, 0); };
 await handlers.before_agent_start?.();
 await handlers.agent_start();
 await handlers.turn_end({
@@ -449,8 +469,12 @@ await handlers.turn_end({
   toolResults: [],
 });
 await handlers.agent_settled({ aborted: false }, ctx);
-assert.equal(await waitForTouch(), true, "sendUserMessage failure must restore turn-ended touch");
-assert.match(busyState(), /state=idle source=pi-ext/, "sendUserMessage failure must settle idle");
+globalThis.setTimeout = realSetTimeout;
+assert.equal(existsSync(turnEnd), false, "an unstarted reprompt must not wake before its start deadline");
+expireReprompt();
+assert.equal(await waitForTouch(), true, "an unstarted reprompt must restore turn-ended touch");
+for (let i = 0; i < 40 && !/state=idle/.test(busyState()); i += 1) await setTimeout(15);
+assert.match(busyState(), /state=idle source=pi-ext/, "an unstarted reprompt must settle idle");
 JS
 
   # Secondmates must not auto-reprompt on text-only edits.

@@ -1907,7 +1907,7 @@ EOF
 # to working, which is also read while the worker is busy.
 local_gate_tick() {
   local meta task harness mode busy_rec sig rc kind run step_or_pr fcount ask_user checksum
-  local step pr statusf last note marker marker_tmp sig_val reason notify_key queued status
+  local step pr statusf last note marker marker_tmp sig_val reason notify_key queued status no_forge settled
   local deadline remaining count start offset index deferred=0
   local -a ships=()
   for meta in "$STATE"/*.meta; do
@@ -1942,7 +1942,11 @@ local_gate_tick() {
     task=${task%.meta}
     marker="$STATE/.local-gate-wake-$task"
     rc=0
-    sig=$(crew_local_nm_signal "$task" "$remaining") || rc=$?
+    no_forge=${FM_CREW_STATE_NO_FORGE:-0}
+    busy_rec=$(fm_busy_record_read "$STATE" "$task" 2>/dev/null || true)
+    case "$busy_rec" in busy\ *) no_forge=1 ;; esac
+    case "$(cat "$marker" 2>/dev/null || true)" in passed\|*) no_forge=1 ;; esac
+    sig=$(FM_CREW_STATE_NO_FORGE=$no_forge crew_local_nm_signal "$task" "$remaining") || rc=$?
     if [ "$rc" -eq 2 ]; then
       rm -f -- "$marker"
       continue
@@ -1989,11 +1993,17 @@ EOF
           reason=
         fi
       fi
+      settled=$fcount
+      [ "$settled" != 1 ] || reason=
     fi
     [ "$(cat "$marker" 2>/dev/null || true)" = "$sig_val" ] && continue
     if [ -n "$reason" ]; then
       busy_rec=$(fm_busy_record_read "$STATE" "$task" 2>/dev/null || true)
       case "$busy_rec" in busy\ *) continue ;; esac
+      if [ "$kind" = passed ] && [ "$no_forge" = 1 ] && [ "${FM_CREW_STATE_NO_FORGE:-0}" != 1 ]; then
+        rm -f -- "$marker"
+        continue
+      fi
     fi
     fm_lock_acquire_wait "$FM_WAKE_QUEUE_LOCK" || continue
     status=0

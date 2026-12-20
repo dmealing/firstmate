@@ -7568,24 +7568,25 @@ EOF
 const TEXT_EDIT_REPROMPT =
   "Your previous turn ended without executing a tool call, with an edit written as text instead of invoking a tool. " +
   "Invoke the edit or write tool directly to apply your change now, or continue without writing raw tool-call markup as text.";
+const TEXT_EDIT_REPROMPT_START_MS = 30000;
 const isTextOnlyEditPayload = (text: string): boolean => {
   if (!text || !text.trim()) return false;
-  if (/<tool_call>\s*[\s\S]*?(?:<function=(?:edit|write|apply_patch)\b|"(?:name|tool)"\s*:\s*"(?:edit|write|apply_patch)")/i.test(text)) {
+  if (/^[ \t]*<tool_call>\s*[\s\S]*?(?:<function=(?:edit|write|apply_patch)\b|"(?:name|tool)"\s*:\s*"(?:edit|write|apply_patch)")/im.test(text)) {
     return true;
   }
-  if (/<function=(?:edit|write|apply_patch)\b/i.test(text)) return true;
-  if (/<invoke\s+name=["']?(?:edit|write|apply_patch)["']?/i.test(text)) return true;
-  if (/<parameter=(?:oldText|newText|old_string|new_string|edits)>/i.test(text)) return true;
-  if (/"(?:name|tool)"\s*:\s*"(?:edit|write|apply_patch)"/i.test(text) && /"(?:arguments|input|params)"\s*:\s*\{/i.test(text)) {
+  if (/^[ \t]*<function=(?:edit|write|apply_patch)\b/im.test(text)) return true;
+  if (/^[ \t]*<invoke\s+name=["']?(?:edit|write|apply_patch)["']?/im.test(text)) return true;
+  if (/^[ \t]*<parameter=(?:oldText|newText|old_string|new_string|edits)>/im.test(text)) return true;
+  if (/^[ \t]*(?:\{\s*)?"(?:name|tool)"\s*:\s*"(?:edit|write|apply_patch)"/im.test(text) && /"(?:arguments|input|params)"\s*:\s*\{/i.test(text)) {
     return true;
   }
-  if (/"path"\s*:\s*"[^"]+"/.test(text) && (
+  if (/^[ \t]*(?:\{\s*)?"(?:path|edits|oldText|old_string)"\s*:/m.test(text) && /"path"\s*:\s*"[^"]+"/.test(text) && (
     (/"oldText"\s*:/.test(text) && /"newText"\s*:/.test(text)) ||
     (/"old_string"\s*:/.test(text) && /"new_string"\s*:/.test(text))
   )) {
     return true;
   }
-  if (/\b(?:edit|write)\s*\(\s*(?:path\s*=|\{[\s\S]*?(?:oldText|old_string|path)\s*:)/.test(text)) return true;
+  if (/^[ \t]*(?:edit|write)\s*\(\s*(?:path\s*=|\{[\s\S]*?(?:oldText|old_string|path)\s*:)/m.test(text)) return true;
   if (/^\*\*\* Begin Patch\b[\s\S]*?^\*\*\* (?:Update|Add|Delete) File:/m.test(text)) return true;
   if (/^<{7}\s*SEARCH\b[\s\S]*?^={7}\s*$[\s\S]*?^>{7}\s*REPLACE\b/m.test(text)) return true;
   return false;
@@ -7623,7 +7624,7 @@ export default function (pi: any) {
   let checkedExclusions = false;
   let textEditRepromptConsumed = false;
   let pendingTextEditReprompt = false;
-  let sendingTextEditReprompt = false;
+  let textEditRepromptTimer: ReturnType<typeof setTimeout> | undefined;
   let request = 0;
   let activeRequest = 0;
   let lastStreamProgress = -Infinity;
@@ -7682,8 +7683,9 @@ export default function (pi: any) {
     pi.on("tool_execution_start", closeStream);
   }
   pi.on("before_agent_start", () => {
-    if (sendingTextEditReprompt) {
-      sendingTextEditReprompt = false;
+    if (textEditRepromptTimer) {
+      clearTimeout(textEditRepromptTimer);
+      textEditRepromptTimer = undefined;
     } else {
       textEditRepromptConsumed = false;
     }
@@ -7712,13 +7714,13 @@ export default function (pi: any) {
       pendingTextEditReprompt = false;
       if (!event?.aborted && !textEditRepromptConsumed && typeof pi.sendUserMessage === "function") {
         textEditRepromptConsumed = true;
-        sendingTextEditReprompt = true;
-        try {
-          await pi.sendUserMessage(TEXT_EDIT_REPROMPT, { deliverAs: "followUp" });
-          return;
-        } catch {
-          sendingTextEditReprompt = false;
-        }
+        textEditRepromptTimer = setTimeout(() => {
+          textEditRepromptTimer = undefined;
+          execFile("touch", [turnEndFile]);
+          void busyEvent("idle", "agent-settled");
+        }, TEXT_EDIT_REPROMPT_START_MS);
+        pi.sendUserMessage(TEXT_EDIT_REPROMPT, { deliverAs: "followUp" });
+        return;
       }
       if (notifyTurnEnd) execFile("touch", [turnEndFile]);
     }

@@ -4197,6 +4197,7 @@ test_local_gate_passed_wakes_unless_ci_ready_reported() {
   [ -z "$out" ] || fail "closed PR should not wake: $out"
 
   # Once the worker reports CI-ready done:, stay quiet.
+  rm -f "$dir/state/.local-gate-wake-local-task"
   printf 'done [at=1700000100]: PR https://github.com/org/repo/pull/42 checks green\n' >> "$dir/state/local-task.status"
   out=$(run_local_gate_tick "$dir" "$passed_verdict") \
     || fail "reported-done local_gate_tick failed"
@@ -4221,11 +4222,41 @@ test_local_gate_passed_wakes_unless_ci_ready_reported() {
     || fail "no-PR local_gate_tick failed"
   [ "$out" = "check: local worker no-mistakes passed: task=local-task run=01RUNN" ] \
     || fail "unexpected passed wake without a PR: $out"
+  rm -f "$dir/state/.local-gate-wake-local-task"
   out=$(run_local_gate_tick "$dir" 'state: done · source: run-step · checks green: PR ready for review: https://github.com/org/repo/pull/43') \
     || fail "no-run local_gate_tick failed"
   [ "$out" = "check: local worker no-mistakes passed: task=local-task pr=https://github.com/org/repo/pull/43" ] \
     || fail "unexpected passed wake without a run id: $out"
   pass "local_gate_tick signals passed runs once unless already merged, closed, or reported CI-ready"
+}
+
+test_local_gate_passed_reads_forge_once_per_run() {
+  local dir out
+  dir=$(local_gate_case local-gate-forge pi no-mistakes ship 'working: validating')
+  cat > "$dir/fakebin/fm-crew-state.sh" <<'SH'
+#!/usr/bin/env bash
+detail='run passed: PR state unknown (forge read skipped)'
+if [ "${FM_CREW_STATE_NO_FORGE:-0}" != 1 ]; then
+  echo read >> "$FM_STATE_OVERRIDE/forge-reads"
+  detail="run passed: PR $FM_FAKE_CREW_STATE"
+fi
+printf 'state: done · source: run-step · %s · run: %s · pr=https://github.com/org/repo/pull/42\n' \
+  "$detail" "$(cat "$FM_STATE_OVERRIDE/run-id")"
+SH
+  printf '01RUNF\n' > "$dir/state/run-id"
+
+  out=$(run_local_gate_tick "$dir" merged; run_local_gate_tick "$dir" merged; run_local_gate_tick "$dir" merged) \
+    || fail "merged forge ticks failed"
+  [ -z "$out" ] || fail "merged PR woke: $out"
+  [ "$(wc -l < "$dir/state/forge-reads")" -eq 1 ] || fail "a settled run was re-read from the forge"
+
+  printf '01RUNG\n' > "$dir/state/run-id"
+  out=$(run_local_gate_tick "$dir" open; run_local_gate_tick "$dir" open; run_local_gate_tick "$dir" open) \
+    || fail "new-run forge ticks failed"
+  [ "$out" = "check: local worker no-mistakes passed: task=local-task run=01RUNG pr=https://github.com/org/repo/pull/42" ] \
+    || fail "a new passed run did not wake exactly once: $out"
+  [ "$(wc -l < "$dir/state/forge-reads")" -eq 2 ] || fail "a new passed run needs exactly one forge read"
+  pass "local_gate_tick reads the forge once per passed run"
 }
 
 test_local_gate_new_park_after_resolved_escalation_wakes() {
@@ -4423,6 +4454,7 @@ fm_test_run \
   test_parked_gate_wake_skips_running_crewmate_owed_and_scout \
   test_local_gate_awaiting_approval_wakes_once_and_rearms_after_working \
   test_local_gate_passed_wakes_unless_ci_ready_reported \
+  test_local_gate_passed_reads_forge_once_per_run \
   test_local_gate_new_park_after_resolved_escalation_wakes \
   test_local_gate_skips_busy_non_pi_direct_pr_and_reported_decisions
 
