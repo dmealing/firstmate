@@ -21,7 +21,7 @@
 # DIVERGENCE, no captain BRANCH OUTCOMES, and every queued row for main is
 # provably non-actionable; a <task>.turn-ended row passes only when the same
 # batch holds that task's status row ending in a declared wait (paused:,
-# captain-held:) or an auto-mergeable done: line), it commits the inspected presentation cursors, runs
+# captain-held:; under --auto-merge-if-ready also an auto-mergeable done: line), it commits the inspected presentation cursors, runs
 # the exact --ack-through acknowledgement, appends one tab-separated line
 # (<utc-iso>\t<primary|secondmate>\t<wake-reason>\t<why>\tseq=<seq>) to
 # state/skipped-wakes.log without consuming pending no-decision steering notes
