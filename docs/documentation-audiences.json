@@ -438,6 +438,10 @@
       "audience": "maintainer-verification"
     },
     {
+      "path": "docs/attention-ledger.md",
+      "audience": "operator-current"
+    },
+    {
       "path": "docs/fleet-ledger.md",
       "audience": "operator-current"
     },

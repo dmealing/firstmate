@@ -65,7 +65,10 @@
 #                       data/captain-shared.md, data/learnings.md: read-only,
 #                       always safe, always runs. With config/pr-follow
 #                       present, one line then points to the follow rules
-#                       in docs/configuration.md.
+#                       in docs/configuration.md. With
+#                       config/attention-ledger present, one line prints the
+#                       attention page link; a full locked start also runs
+#                       bin/fm-attention.sh start detached at step 1.
 #   9. closing reminder - prints the context-specific watcher next step; this
 #                       script points back to the emitted harness supervision
 #                       block and deliberately never arms the watcher itself.
@@ -755,6 +758,13 @@ if [ "$READ_ONLY" -eq 0 ]; then
   if [ "$REEMIT" -eq 0 ]; then
     "$SCRIPT_DIR/fm-home-summary-refresh.sh" --best-effort || true
   fi
+  # Opt-in attention page (docs/attention-ledger.md): make sure its server is
+  # up, its answer listener is registered, and its items are current, detached
+  # so the digest never waits on it. Off costs one file test.
+  if [ "$REEMIT" -eq 0 ] && [ -e "$CONFIG/attention-ledger" ]; then
+    FM_HOME="$FM_HOME" FM_STATE_OVERRIDE="$STATE" FM_CONFIG_OVERRIDE="$CONFIG" \
+      "$SCRIPT_DIR/fm-attention.sh" start </dev/null >/dev/null 2>&1 &
+  fi
   # Every network call and the potentially slow inactive-outcome startup scan
   # are launched HERE, detached and bounded, so they run concurrently with the
   # whole digest below instead of in front of it. Step 7 harvests whatever has
@@ -1099,6 +1109,10 @@ print_file_or_absent "$DATA/captain-shared.md" "data/captain-shared.md (shared, 
 print_file_or_absent "$DATA/learnings.md" "data/learnings.md"
 if [ -e "$CONFIG/pr-follow" ]; then
   printf 'PR following is enabled: for follow or unfollow requests, read %s/docs/configuration.md (Explicit PR follows).\n' "$FM_ROOT"
+fi
+if [ -e "$CONFIG/attention-ledger" ]; then
+  printf 'Attention page: %s (captain calls publish there; contract in %s/docs/attention-ledger.md).\n' \
+    "$(FM_HOME="$FM_HOME" FM_STATE_OVERRIDE="$STATE" FM_CONFIG_OVERRIDE="$CONFIG" "$SCRIPT_DIR/fm-attention.sh" url 2>/dev/null || true)" "$FM_ROOT"
 fi
 
 # --- 9. closing reminder -----------------------------------------------
