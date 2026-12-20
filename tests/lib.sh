@@ -475,6 +475,9 @@ trap 'fm_test_cleanup; exit 131' QUIT
 # its own directory, and a case needing a separate one sets FM_GH_STATE_DIR.
 unset FM_GH_POLL_HOURLY FM_GH_POLL_RESERVE FM_GH_BACKOFF
 FM_GH_STATE_DIR=$(fm_test_tmproot fm-gh-state) && export FM_GH_STATE_DIR
+# Keep the shared local-worker run ledger (bin/fm-local-run-log-lib.sh) out of
+# the operator's real XDG state dir: each suite gets its own XDG state home.
+XDG_STATE_HOME=$(fm_test_tmproot fm-xdg-state) && export XDG_STATE_HOME
 TREEHOUSE_ROOT=$(fm_test_tmproot fm-treehouse-pool)
 export TREEHOUSE_ROOT
 
