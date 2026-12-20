@@ -344,6 +344,8 @@ test_check_divergent_origin_requires_both_authorized() {
   assert_contains "$out" "github.com/kunchenguid/firstmate" "the refusal must name the origin target"
   assert_contains "$out" "launch from a checkout whose origin is the authorized repository" \
     "the refusal must name the checkout remedy"
+  assert_contains "$out" "--upstream-consent github.com/kunchenguid/firstmate" \
+    "a single missing repository under a covering scope may be offered task consent"
 
   # User role on the same divergent checkout -> refused with user/operator and both repos.
   out=$(check_as "$root" "$user_home" "$fork_co"); rc=$?
@@ -351,6 +353,7 @@ test_check_divergent_origin_requires_both_authorized() {
   assert_contains "$out" "user/operator" "a user refusal must still name user/operator"
   assert_contains "$out" "github.com/dmealing/firstmate" "the user refusal must name the selected target"
   assert_contains "$out" "github.com/kunchenguid/firstmate" "the user refusal must name origin"
+  assert_not_contains "$out" "--upstream-consent" "one consent cannot cover two missing repositories"
 
   # Consent covering origin (while maintainer scope covers fork base) -> allowed.
   out=$(check_as "$root" "$fork_home" "$fork_co" upstream-consent github.com/kunchenguid/firstmate); rc=$?
@@ -365,6 +368,7 @@ test_check_divergent_origin_requires_both_authorized() {
   expect_code 1 "$rc" "consent for origin alone must not authorize an unauthorized fork base (got: $out)"
   assert_contains "$out" "github.com/dmealing/firstmate" "the refusal must name the unauthorized fork base"
   assert_contains "$out" "github.com/kunchenguid/firstmate" "the refusal must name the consented origin"
+  assert_not_contains "$out" "--upstream-consent" "replacing a needed consent must not be offered"
 
   # Origin equals scope (single remote, or equivalent URL spelling) -> allowed.
   orig_co=$(clone_with_origin "$root" div-origin-eq https://github.com/dmealing/firstmate.git)
@@ -384,6 +388,8 @@ test_check_divergent_origin_requires_both_authorized() {
   expect_code 1 "$rc" "an unresolvable origin URL must fail closed (got: $out)"
   assert_contains "$out" "cannot be resolved to a repository identity" \
     "an unresolvable origin must report the narrow reason"
+  out=$(check_as "$root" "$fork_home" "$fork_co" mode direct-PR); rc=$?
+  expect_code 0 "$rc" "direct-PR must not depend on origin (got: $out)"
 
   # End-to-end dispatch against a real-lineage clone of ROOT: fm-spawn.sh
   # refuses at dispatch (and suggests consent for origin, not the already-
@@ -404,6 +410,8 @@ test_check_divergent_origin_requires_both_authorized() {
     "the spawn refusal must name the remedy"
   assert_contains "$out" "--upstream-consent github.com/kunchenguid/firstmate" \
     "the spawn refusal hint must name the unauthorized origin repository"
+  assert_not_contains "$out" "write 'maintainer" \
+    "the incident refusal must not suggest writing or replacing the maintainer scope"
   assert_absent "$fork_home/state/spawn-div-refuse.meta" "a refused spawn must write no metadata"
 
   write_ship_brief "$fork_home" spawn-div-allow " upstream-consent=github.com/kunchenguid/firstmate"
@@ -415,6 +423,31 @@ test_check_divergent_origin_requires_both_authorized() {
     "$BRIEF" brief-div-local firstmate --mode local-only --project "$spawn_co" 2>&1); rc=$?
   expect_code 0 "$rc" "local-only on a divergent-origin checkout must remain allowed (got: $out)"
   pass "fm-role.sh check: divergent origin requires both targets authorized and refuses at dispatch"
+}
+
+# direct-PR publishes to the selected target and only pushes to origin, so the
+# usual fork layout needs authority for the parent alone.
+test_direct_pr_fork_layout_needs_target_authority_only() {
+  local fork_co parent_home user_home out rc
+  fork_co=$(clone_with_origin "$ROOT" dpr-fork-co https://github.com/someone/firstmate-fork)
+  git -C "$fork_co" remote add upstream https://github.com/kunchenguid/firstmate
+  parent_home=$(make_role_home dpr-maint 'maintainer github.com/kunchenguid/firstmate')
+  user_home=$(make_role_home dpr-user)
+
+  out=$(check_as "$ROOT" "$parent_home" "$fork_co" mode direct-PR); rc=$?
+  expect_code 0 "$rc" "direct-PR with the parent in scope must be authorized (got: $out)"
+  out=$(FM_HOME="$parent_home" FM_CONFIG_OVERRIDE="$parent_home/config" FM_DATA_OVERRIDE="$parent_home/data" \
+    "$BRIEF" brief-dpr-ok firstmate --mode direct-PR --project "$fork_co" 2>&1); rc=$?
+  expect_code 0 "$rc" "a direct-PR brief from the fork layout must be allowed (got: $out)"
+  out=$(FM_HOME="$parent_home" FM_CONFIG_OVERRIDE="$parent_home/config" FM_DATA_OVERRIDE="$parent_home/data" \
+    "$BRIEF" brief-dpr-gate firstmate --mode no-mistakes --project "$fork_co" 2>&1); rc=$?
+  expect_code 1 "$rc" "a no-mistakes brief from the fork layout must be refused (got: $out)"
+  out=$(FM_HOME="$user_home" FM_CONFIG_OVERRIDE="$user_home/config" FM_DATA_OVERRIDE="$user_home/data" \
+    "$BRIEF" brief-dpr-user firstmate --mode direct-PR --project "$fork_co" 2>&1); rc=$?
+  expect_code 1 "$rc" "a user home must still be refused on direct-PR (got: $out)"
+  assert_contains "$out" "write 'maintainer github.com/kunchenguid/firstmate'" \
+    "a single-target refusal must keep the grant hint"
+  pass "fm-brief.sh: direct-PR from a fork layout needs authority for the publication target only"
 }
 
 # Lineage that cannot be determined refuses, and a firstmate-lineage project
@@ -852,6 +885,7 @@ test_check_equivalent_remote_spellings_are_one_repo
 test_check_fork_lineage_reaches_the_gate
 test_check_gh_resolved_base_selects_fork
 test_check_divergent_origin_requires_both_authorized
+test_direct_pr_fork_layout_needs_target_authority_only
 test_check_undeterminable_lineage_and_target_refuse
 test_check_task_consent_authorizes_one_task
 test_secondmate_cannot_self_grant
