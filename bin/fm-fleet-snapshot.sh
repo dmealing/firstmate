@@ -22,7 +22,15 @@
 #     hold_reason, and hold_until when tasks-axi emits it. They also carry
 #     normalized current_role, requires_child_metadata, blocked_by_ids,
 #     unresolved_blocker_ids, captain_actionable, hold_set, hold_age_days,
-#     and hold_bucket fields.
+#     and hold_bucket fields, plus hold_needs (decision, action, or null) and
+#     hold_options (a list of strings) and hold_option_consequences (a list
+#     parallel to hold_options, possibly empty) read from the `Captain hold
+#     needs:`, `Captain hold options:`, and `Captain hold consequences:` body
+#     lines bin/fm-captain-hold.sh writes, plus hold_note (the first other body
+#     line, or null) and hold_recommendation (the first `Recommendation:` line,
+#     or null). All look only above the body's first resolution record so an
+#     earlier lifecycle's values never leak into a new hold, and the last two
+#     also stop at the first reconcile note.
 #     Repeated blocker tokens remain ordered; a blocker resolves only when its
 #     structured record is Done, and missing ids stay open.
 #     There is no separate decision type: any captain-held task is the same
@@ -509,6 +517,9 @@ backlog_json() (  # [<backlog-path>] - defaults to this home's $BACKLOG
              hold_kind:metadata($rest; "hold-kind"),
              hold_until:metadata($rest; "hold-until"),
              hold_set:null,
+             hold_needs:null,
+             hold_options:[],
+             hold_option_consequences:[],
              blocked_by:cap($rest; ".*blocked-by:[[:space:]]*(?<v>[^[:space:])]+).*"),
              blocked_by_ids:blocked_by_ids($rest),
              blocked_reason:blocked_reason($rest),
@@ -545,6 +556,30 @@ backlog_json() (  # [<backlog-path>] - defaults to this home's $BACKLOG
     | .records |= map(
         if (.body_lines | length) > 0 then
           .hold_set = cap(.body_lines[0]; "^Captain hold set:[[:space:]]*(?<v>[0-9]{4}-[0-9]{2}-[0-9]{2}(?:T[0-9]{2}:[0-9]{2}:[0-9]{2}Z)?)$")
+          | (.body_lines as $lines
+             | ([range(0; $lines | length) as $i
+                 | select($lines[$i] | test("^Resolution recorded by fm-(captain|decision)-hold\\.$")) | $i][0]
+                // ($lines | length)) as $stop
+             | $lines[:$stop]) as $current
+          | .hold_needs = ([$current[] | cap(.; "^Captain hold needs:[[:space:]]*(?<v>decision|action)$")
+                            | select(. != null)] | .[0] // null)
+          | .hold_options = (([$current[] | cap(.; "^Captain hold options:[[:space:]]*(?<v>\\[.*\\])$")
+                               | select(. != null)] | .[0]) as $options
+              | if $options == null then []
+                else ((try ($options | fromjson) catch []) as $parsed
+                  | if ($parsed | type) == "array" then [$parsed[] | select(type == "string")] else [] end)
+                end)
+          | .hold_option_consequences = (([$current[] | cap(.; "^Captain hold consequences:[[:space:]]*(?<v>\\[.*\\])$")
+                               | select(. != null)] | .[0]) as $consequences
+              | if $consequences == null then []
+                else ((try ($consequences | fromjson) catch []) as $parsed
+                  | if ($parsed | type) == "array" then [$parsed[] | if type == "string" then . else "" end] else [] end)
+                end)
+          | ($current[:([range(0; $current | length) as $i
+                | select($current[$i] | test("^Captain hold reconciled: ")) | $i][0]
+              // ($current | length))]) as $question
+          | .hold_note = ([$question[] | select(test("^(Captain hold [a-z]+:|Origin:|Recommendation:)") | not)] | .[0] // null)
+          | .hold_recommendation = ([$question[] | select(test("^Recommendation: "))] | .[0] // null)
           | .local_note = (.local_note
               // (if any(.body_lines[];
                     test("^Resolution recorded by fm-(captain|decision)-hold\\.$"))

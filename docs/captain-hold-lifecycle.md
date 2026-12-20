@@ -35,6 +35,8 @@ It never reads report bodies, review artifacts, terminal output, or chat.
 | --- | --- | --- |
 | `hold` | Creates or reuses a task and holds it for the captain. | [Creating a hold](#creating-a-hold-hold) |
 | `answer` | Records the captain's exact words and resolves the call. | [Answering a call](#answering-a-call-answer) |
+| `defer` | Moves only the date of an open captain call. | [Creating a hold](#creating-a-hold-hold) |
+| `park` | Records "not sure I ever want this" and parks the task instead of closing it. | [Parking a call](#parking-a-call-park) |
 | `complete` | Records the reviewed captain-held task ids in the originating task's metadata. | [Recording a reviewed inventory](#recording-a-reviewed-inventory-complete) |
 | `verify` | Read-only check that scout teardown runs before removing source state. | [Checking before scout teardown](#checking-before-scout-teardown-verify) |
 | `open` | Read-only check of whether a row is still an open captain call. | [Cleanup never closes a captain call](#cleanup-never-closes-a-captain-call) |
@@ -65,6 +67,9 @@ Repeat and edge cases:
 - Re-holding released work starts a new timestamped lifecycle.
 - A closed task is refused rather than reopened.
 - `--until` stores the captain's own deferral date through tasks-axi's date gate.
+- `defer <task-id> --until <date>` changes only that date on an open captain call, so its stamp, body, reason, and PR settlement policy stay.
+- `--needs decision|action` and repeatable `--option` record what the call asks of the captain on structured body lines beside the stamp; `bin/fm-captain-hold.sh --help` owns their format and repeat rules, and the [fleet snapshot](#fleet-snapshot-buckets) exposes them.
+- With the [attention page](attention-ledger.md) on, holding a task that is not already held for the captain but already records a captain resolution is refused, printing the newest recorded answer, unless `--new-question` says the question is genuinely new.
 - `--origin` resolves the backend origin identity before writing the hold-set stamp.
   The association lives on its own `Captain hold origin:` body line; [completion inventory checks](#recording-a-reviewed-inventory-complete) own how it is verified.
   The ordering above prevents an interrupted or refused backend hold from publishing the new association, even when an old captain hold is still active or date-expired.
@@ -104,6 +109,14 @@ It then works in this order:
 
 If the close is interrupted, the still-held task therefore keeps its original age basis.
 A matching retry also completes any resolution-first normalization left unfinished after the close itself succeeded.
+
+### Parking a call (`park`)
+
+`park` is the "not sure I ever want this" answer.
+It records the captain's words in a resolution block with mode `parked`, through the same writer as `answer`, then replaces the captain hold with a `parked` hold whose reason names the date.
+The task stays in the backlog and is not dispatched, but it is no longer a captain call, so a [settled](#answer-time-resolution) page item or parent line follows.
+It is not attended-only, because no work resumes.
+An exact retry on an already parked task is an idempotent no-op.
 
 ### Answer retries and tasks closed elsewhere
 
@@ -264,6 +277,8 @@ Two channels feed that one intake today, and both are ordinary callers rather th
 `bin/fm-procevent-lavish.sh answers` is one such built-in adapter command.
 It reads only rows tagged `choice` and relays a card's declared close mode.
 It can never let freeform captain prose forge a task id or a mode.
+
+`bin/fm-procevent-attention.sh answers` is another: it relays answers from the [attention page](attention-ledger.md), taking the task from the item's key and the close mode from the record that published it, never from the captain's text.
 
 Trusted external process-event adapters intentionally expose no answer operation and cannot feed this authority-bearing intake; [`extension-bindings.md`](extension-bindings.md#trust-boundary) owns that boundary.
 
