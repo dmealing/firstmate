@@ -55,7 +55,7 @@ A registered project's delivery mode and merge posture are `project.<name>.mode`
 
 `validate` and `set` also refuse content that the firstmate reader of the file rejects, and a change that leaves two files firstmate refuses together.
 That reader check includes an account pin naming a directory that does not exist, a `crew-dispatch.json` the session-start validator (`bin/fm-crew-dispatch-lib.sh`) reports invalid, and a `secondmate-harness` naming a harness that cannot run a secondmate.
-The `read-repetition.json` reader is TypeScript and needs a `node` that strips types by default (22.18 or later, or 23.6 or later); without one, `validate` and `set` skip that check and say so in a `reader_note` field rather than refusing the content.
+The `read-repetition.json` reader is TypeScript and needs a `node` that strips types by default (22.18 or a later 22 release, or 23.6 or later); without one, `validate` and `set` skip that check and say so in a `reader_note` field rather than refusing the content.
 
 A setting whose own section says it is written by hand, such as `firstmate-role`, is listed with `settable` false and is never written either.
 
