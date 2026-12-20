@@ -85,7 +85,7 @@ A summary of the checks on the task's recorded PR (`pr=` in its record), read wi
 | `pr`         | The PR's URL |
 | `state`      | `passing`, `failing`, `pending`, `none` (no checks configured), or `unknown` |
 | `total`      | Number of checks |
-| `counts`     | Checks per conclusion, as gh-axi reports it (such as `pass`, `fail`, `pending`, `skipping`) |
+| `counts`     | Checks per conclusion, as gh-axi reports it (such as `pass`, `fail`, `pending`, `skip`) |
 | `checks[]`   | `name`, `conclusion` |
 | `fetched_at` | When the answer was read from the forge |
 | `cached`     | `true` when it came from the cache |
