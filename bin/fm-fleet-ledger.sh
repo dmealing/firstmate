@@ -18,6 +18,7 @@
 #   bin/fm-merge-outcome-lib.sh  merged ... pr (a recorded PR merge)
 #   bin/fm-merge-local.sh        merged ... local (a local-only landing)
 #   bin/fm-teardown.sh           cleaned_up
+#   bin/fm-router.sh             router_verdicts (log-only router verdicts)
 #
 # Usage:
 #   fm-fleet-ledger.sh dispatched <task> <kind> <project> <harness> <model>
@@ -27,6 +28,10 @@
 #   fm-fleet-ledger.sh cleaned_up <task>
 #   fm-fleet-ledger.sh capture
 #   fm-fleet-ledger.sh appended <config> <state>/<task>.status
+#   fm-fleet-ledger.sh router_verdicts < <seq TAB task TAB kind TAB class TAB rule TAB actor lines>
+#
+# router_verdicts appends one router.verdict record per well-formed stdin line;
+# a task of `-` becomes null and a malformed line is skipped.
 #
 # capture appends one task.status record for every complete (newline-ended)
 # line added to a state/<task>.status log since that task's byte offset in
@@ -65,7 +70,7 @@ LOCK="$STATE/.fleet-ledger.lock"
 TEXT_MAX_CHARS=2000
 
 usage() {
-  echo "usage: fm-fleet-ledger.sh dispatched <task> <kind> <project> <harness> <model> | pr_ready <task> <url> | merged <task> pr <url> | merged <task> local | cleaned_up <task> | capture | appended <config> <state>/<task>.status" >&2
+  echo "usage: fm-fleet-ledger.sh dispatched <task> <kind> <project> <harness> <model> | pr_ready <task> <url> | merged <task> pr <url> | merged <task> local | cleaned_up <task> | capture | appended <config> <state>/<task>.status | router_verdicts < <lines>" >&2
   exit 2
 }
 
@@ -82,7 +87,7 @@ case "$cmd" in
     case "$#:${3:-}" in 4:pr) [ -n "$4" ] || usage ;; 3:local) ;; *) usage ;; esac
     ;;
   cleaned_up) { [ "$#" -eq 2 ] && task_ok "$2"; } || usage ;;
-  capture) [ "$#" -eq 1 ] || usage ;;
+  capture|router_verdicts) [ "$#" -eq 1 ] || usage ;;
   appended)
     [ "$#" -eq 3 ] && [ -n "$2" ] || usage
     case "$3" in /*/*.status) ;; *) usage ;; esac
@@ -191,6 +196,10 @@ if [ "$cmd" = capture ]; then
   grown=$(grown_logs) || exit 1
   [ -n "$grown" ] || exit 0
 fi
+if [ "$cmd" = router_verdicts ]; then
+  VERDICTS=$(cat) || exit 1
+  [ -n "$VERDICTS" ] || exit 0
+fi
 
 load_libs || exit 1
 fm_lock_acquire_wait "$LOCK" || exit 1
@@ -223,6 +232,17 @@ case "$cmd" in
     else
       append task.merged "$2" '{via: "local"}' || rc=1
     fi
+    ;;
+  router_verdicts)
+    while IFS=$'\t' read -r seq task kind class rule actor; do
+      case "$seq" in ''|*[!0-9]*) continue ;; esac
+      [ "$task" != - ] || task=''
+      [ -z "$task" ] || task_ok "$task" || continue
+      case "$kind:$class:$rule:$actor" in *[!a-z0-9:_-]*) continue ;; esac
+      append router.verdict "$task" \
+        '{task: ($task | n), seq: ($seq | tonumber), kind: $kind, class: $class, rule: $rule, actor: $actor}' \
+        --arg seq "$seq" --arg kind "$kind" --arg class "$class" --arg rule "$rule" --arg actor "$actor" || rc=1
+    done <<< "$VERDICTS"
     ;;
   cleaned_up)
     capture_task "$2" || rc=1

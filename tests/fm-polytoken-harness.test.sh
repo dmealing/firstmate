@@ -1125,7 +1125,7 @@ test_polytoken_readiness_failure_fails_loudly_and_cleans_up() {
     "the failure must name the unstarted brief"
   assert_contains "$out" "license dialog" \
     "the failure must name the one known first-start blocker"
-  status=$(sed -E 's/ \[at=[0-9]+\]//' "$HOME_DIR/state/$id.status" 2>/dev/null || true)
+  status=$(sed -E 's/ \[at=[0-9]+\]( \[for=[a-z]+\])?( \[class=[a-z]+\])?//' "$HOME_DIR/state/$id.status" 2>/dev/null || true)
   assert_contains "$status" "failed: polytoken did not start processing its brief" \
     "the failed readiness gate must record the failure in the task status"
   tmux_calls=$(cat "$CASE_DIR/tmux-calls.log")

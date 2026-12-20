@@ -614,12 +614,28 @@ EOF
   if [ "$omitted" -gt 0 ]; then
     printf 'OPEN DECISIONS: %d more omitted (byte cap)\n' "$omitted" || return 1
   fi
-  # Answerer-closes hint, printed at exactly the moment an answer gets written:
+  # Answerer-closes hint, printed with the first listing a main session sees:
   # the send that answers a listed decision also closes it, so closure never
   # depends on the busy worker writing a matching resolved line (contract:
   # bin/fm-send.sh header).
+  drain_hint_once open-decisions || return 0
   printf "OPEN DECISIONS: close one by answering it: bin/fm-send.sh <task> --resolve-key <key> '<answer>'\n" || return 1
   printf 'OPEN DECISIONS: <key> is the [key=...] printed before the verb; a token inside a note is prose, not a key.\n' || return 1
+}
+
+# drain_hint_once <name>: whether to print the named how-to footer. Always for
+# the branch actor and whenever the main-session key is unknown; otherwise
+# once per main session, remembered in state/.drain-hints (current key only).
+drain_hint_once() {
+  local key file="$STATE/.drain-hints"
+  [ "$ACTOR" = main ] || return 0
+  key=$(fm_supervision_host_main_key "$STATE" 2>/dev/null) || return 0
+  ! grep -qxF "$key $1" "$file" 2>/dev/null || return 1
+  if ! { grep -F "$key " "$file" 2>/dev/null; printf '%s %s\n' "$key" "$1"; } > "$file.$$" 2>/dev/null \
+    || ! mv -f "$file.$$" "$file" 2>/dev/null; then
+    rm -f "$file.$$" 2>/dev/null
+  fi
+  return 0
 }
 
 # Print the RECORD DIVERGENCE section: every captain call whose two records
@@ -678,6 +694,7 @@ EOF
   # captain ruled: a call can dissolve, or turn out to have been a question of
   # fact. Reconcile with what actually happened - never by closing on the
   # strength of this line.
+  drain_hint_once record-divergence || return 0
   printf 'RECORD DIVERGENCE: reconcile each one - record the captain'"'"'s own words with bin/fm-captain-hold.sh answer <task> --decision-file <path>, or re-open the status decision when that resolution was not the captain'"'"'s word.\n' || return 1
 }
 
@@ -1507,6 +1524,11 @@ if [ "$CLOSE_IF_DRAIN_ONLY" -eq 1 ] || [ "$AUTO_MERGE_IF_READY" -eq 1 ]; then
   close_if_drain_only
   exit $?
 fi
+
+# Log-only router verdicts (bin/fm-router.sh owns the rule table); never
+# changes this drain, and costs one file test while the fleet ledger is off.
+[ -n "$ACK_THROUGH" ] || [ ! -e "${FM_CONFIG_OVERRIDE:-$FM_HOME/config}/fleet-ledger" ] \
+  || "$SCRIPT_DIR/fm-router.sh" log-queue >/dev/null 2>&1 || true
 
 if [ -n "$ACK_THROUGH" ]; then
   fm_lock_acquire_wait "$FM_WAKE_QUEUE_LOCK"

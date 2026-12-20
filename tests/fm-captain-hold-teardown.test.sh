@@ -1761,7 +1761,7 @@ SH
           until_field=''
           [ "$timing" != dated ] || until_field=' [until=2099-01-01]'
           assert_grep "needs-decision [key=captain-hold-$id-$occurrence]$until_field: captain hold $id: Choose for B" \
-            <(sed -E 's/ \[at=[0-9]+\]//' "$home/parent-before-origin-write") \
+            <(sed -E 's/ \[at=[0-9]+\]( \[for=[a-z]+\])?( \[class=[a-z]+\])?//' "$home/parent-before-origin-write") \
             "the origin-write failure stranded the hold without its parent event"
           assert_equals 1 "$(grep -Fc "needs-decision [key=captain-hold-$id-$occurrence]" "$channel")" \
             "the failed origin write did not publish exactly one parent decision"

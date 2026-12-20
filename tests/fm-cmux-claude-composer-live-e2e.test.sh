@@ -18,7 +18,7 @@ pass() { printf 'ok - %s\n' "$1"; }
 # The scout brief instructs the optional `[at=<epoch>]` stamp on every append,
 # and a live worker may place it before or after a key. Match these events with
 # the stamp removed instead of pinning one spelling.
-untimed_status() { sed -E 's/ \[at=[0-9]+\]//g' "$1" 2>/dev/null; }
+untimed_status() { sed -E 's/ \[at=[0-9]+\]( \[for=[a-z]+\])?( \[class=[a-z]+\])?//g' "$1" 2>/dev/null; }
 
 cleanup() {
   [ "$SPAWNED" -eq 0 ] || {

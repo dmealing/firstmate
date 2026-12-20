@@ -21,8 +21,8 @@ Every record carries these members:
 | ------- | --------------------------------------------------------- |
 | `v`     | Record format version, currently `1`                      |
 | `ts`    | Unix time in seconds when the record was written          |
-| `event` | One of the five event names below                         |
-| `task`  | The firstmate task id the record is about                 |
+| `event` | One of the event names below                              |
+| `task`  | The firstmate task id the record is about, or `null` when it is about no task |
 
 Readers must ignore members and events they do not recognize, so later versions can add them without breaking existing readers.
 
@@ -35,6 +35,7 @@ Readers must ignore members and events they do not recognize, so later versions 
 | `task.pr_ready`    | `pr`                                           | Firstmate records the task's PR as ready for review. |
 | `task.merged`      | `via` (`"pr"` or `"local"`), plus `pr` when `via` is `"pr"` | The task's PR merge is recorded, or its local-only branch landed. |
 | `task.cleaned_up`  | none                                           | The task's worker and local copy were removed. |
+| `router.verdict`   | `seq`, `kind`, `class`, `rule`, `actor`        | The model-free router classed a queued notification, before firstmate read it. |
 
 `task.dispatched` members: `kind` is `ship`, `scout`, or `secondmate`; `project` is the project directory name, or `null` for a remote second mate; `harness` names the agent tool; `model` is the requested model, or `null` for the tool's default.
 
@@ -44,6 +45,11 @@ It is written each time firstmate records a PR for the task, so registering a re
 `task.status` members: `state` is the status line's leading word, such as `working`, `needs-decision`, `blocked`, `paused`, `done`, `failed`, or `resolved`, or `null` when the line has none.
 `key` is the line's `[key=...]` decision key, or `null`.
 `text` is the status line after its first colon, verbatim, capped at 2000 characters; if the line has no colon, it is the whole line.
+
+`router.verdict` members: `seq` is the notification's queue sequence number; `kind` is `signal`, `stale`, `check`, or `heartbeat`; `class` is `record`, `script`, `show`, or `model`; `rule` names the rule that decided it; `actor` is `main` or `branch`, the supervisor about to read it.
+`task` is the task the notification names, or `null` for a check or heartbeat.
+The router only logs: nothing it decides changes what firstmate does, so a reader compares each verdict with that task's later records to see what firstmate actually did.
+`bin/fm-router.sh` owns the rule table, and each queue sequence is logged once.
 
 Example:
 

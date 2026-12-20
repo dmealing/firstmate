@@ -1,0 +1,136 @@
+#!/usr/bin/env bash
+# Behavioral coverage for bin/fm-state-card.sh: byte-identical output while the
+# records are unchanged, the per-section and whole-card caps, the 14-day rule,
+# and newest-first ordering of the captain's waiting list.
+set -u
+
+# shellcheck source=tests/lib.sh
+# shellcheck disable=SC1091
+. "$(dirname "${BASH_SOURCE[0]}")/lib.sh"
+
+CARD="$ROOT/bin/fm-state-card.sh"
+TMP_ROOT=$(fm_test_tmproot fm-state-card)
+trap fm_test_cleanup EXIT
+command -v jq >/dev/null 2>&1 || { echo "skip: jq not found"; exit 0; }
+
+NOW=1800000000
+DAY=86400
+
+# make_home <dir> <live> <asks> <holds> <queued> <rules> <outcomes>
+make_home() {
+  local dir=$1 live=$2 asks=$3 holds=$4 queued=$5 rules=$6 outcomes=$7 long i
+  mkdir -p "$dir/state" "$dir/config"
+  long=$(printf 'word %.0s' $(seq 1 80))
+  jq -n --argjson now "$NOW" --argjson day "$DAY" --arg long "$long" \
+    --argjson live "$live" --argjson asks "$asks" --argjson holds "$holds" --argjson queued "$queued" '
+    {schema:"fm-secondmate-home-summary.v1",hold_classifier_schema:"fm-captain-hold-buckets.v1",
+     generated:"2027-01-15T08:00:00Z",generated_epoch:$now,home:"/srv/homes/estate-a",
+     valid:true,reason:null,invalidity:{kind:null,ids:[]},state:"captain_decision",
+     active_children:[range(0;$live) | {id:("w\(.)"),kind:"ship",state:"working",doing:("doing \(.) " + $long)}],
+     decisions_open:[range(0;$asks) | {id:"estate-a",key:("ask-\(.)"),verb:"needs-decision",
+       summary:("question \(.) " + $long),reason:null,opened_epoch:($now - (. * 3600)),source:"status"}],
+     holds:[range(0;$holds) | {id:("h\(.)"),title:"held",reason:("held \(.) " + $long),source:"backlog"}],
+     queued:[range(0;$queued) | {id:("q\(.)"),title:("queued \(.) " + $long),hold_kind:null,unresolved_blocker_ids:[]}],
+     landed:[],endpoints:[],
+     counts:{active_children:$live,decisions_open:$asks,holds:$holds,queued:$queued,landed:0,endpoints:0},
+     omitted:[]}' > "$dir/summary.json"
+  : > "$dir/config/branch-prompt-include.md"
+  for i in $(seq 1 "$rules"); do printf 'Rule %s: %s\n\n' "$i" "$long" >> "$dir/config/branch-prompt-include.md"; done
+  : > "$dir/state/branch-outcomes.jsonl"
+  for i in $(seq 1 "$outcomes"); do
+    jq -cn --argjson i "$i" --arg long "$long" \
+      '{seq:$i,epoch:$i,task:"estate-a",wake:"w",verdict:"routine",summary:("outcome \($i) " + $long),silent:false}' \
+      >> "$dir/state/branch-outcomes.jsonl"
+  done
+}
+
+card() {  # <home-dir> [extra args...]
+  local dir=$1
+  shift
+  FM_STATE_OVERRIDE="$dir/state" FM_CONFIG_OVERRIDE="$dir/config" \
+    bash "$CARD" --summary "$dir/summary.json" --now "$NOW" "$@"
+}
+
+# section_lines <card-file> <heading-prefix>: lines of one section, heading included.
+section_lines() {
+  awk -v h="$2" 'index($0, h) == 1 { on = 1 } on && $0 == "" { exit } on { n++ } END { print n + 0 }' "$1"
+}
+
+test_byte_identical_while_records_unchanged() {
+  local home="$TMP_ROOT/same" a b c
+  make_home "$home" 3 4 2 2 3 6
+  a=$(card "$home" | od -c) || fail "card failed"
+  b=$(TZ=Pacific/Kiritimati LC_ALL=C card "$home" | od -c) || fail "card failed under another zone"
+  [ "$a" = "$b" ] || fail "the card changed between runs over unchanged records"
+  touch "$home/summary.json" "$home/state/branch-outcomes.jsonl"
+  c=$(card "$home" | od -c)
+  [ "$a" = "$c" ] || fail "touching the records without changing them changed the card"
+  jq '.active_children[0].doing = "something else"' "$home/summary.json" > "$home/next.json"
+  mv "$home/next.json" "$home/summary.json"
+  c=$(card "$home" | od -c)
+  [ "$a" != "$c" ] || fail "a changed record left the card unchanged"
+  pass "the card is byte-identical while its records are unchanged and changes when they do"
+}
+
+test_section_and_card_caps() {
+  local home="$TMP_ROOT/big" out="$TMP_ROOT/big.card" n
+  make_home "$home" 30 40 30 20 15 20
+  card "$home" > "$out" || fail "card failed on a large home"
+  n=$(wc -m < "$out")
+  [ "$n" -le 6000 ] || fail "card is $n characters, over the 6,000 cap"
+  awk 'length($0) > 150 { exit 1 }' "$out" || fail "a card line exceeds 150 characters"
+  [ "$(head -n 3 "$out" | grep -c .)" -eq 3 ] || fail "the header is not three lines"
+  [ "$(sed -n 4p "$out")" = "" ] || fail "the header runs past three lines"
+  [ "$(section_lines "$out" 'Standing rules')" -le 10 ] || fail "standing rules exceed 10 lines"
+  [ "$(section_lines "$out" 'Live workers')" -le 8 ] || fail "live workers exceed 8 lines"
+  [ "$(section_lines "$out" 'Waiting on the captain')" -le 6 ] || fail "waiting list exceeds 6 lines"
+  [ "$(section_lines "$out" 'Blocked or waiting')" -le 5 ] || fail "blocked section exceeds 5 lines"
+  [ "$(section_lines "$out" 'Queue head')" -le 3 ] || fail "queue head exceeds 3 lines"
+  [ "$(section_lines "$out" 'Last decisions')" -le 5 ] || fail "last decisions exceed 5 lines"
+  assert_contains "$(cat "$out")" "Waiting on the captain (40):" "waiting count is the full count"
+  assert_contains "$(cat "$out")" "Live workers (30):" "live count is the full count"
+  pass "every section and the whole card stay within their caps on a large home"
+}
+
+test_fourteen_day_rule_and_newest_first() {
+  local home="$TMP_ROOT/aged" out waiting
+  make_home "$home" 0 0 0 0 0 0
+  jq --argjson now "$NOW" --argjson day "$DAY" '.decisions_open = [
+      {id:"estate-a",key:"old-status",verb:"needs-decision",summary:"old status ask",opened_epoch:($now - 20 * $day),source:"status"},
+      {id:"estate-a",key:"new-status",verb:"needs-decision",summary:"new status ask",opened_epoch:($now - 1 * $day),source:"status"},
+      {id:"estate-a",key:"unknown-age",verb:"needs-decision",summary:"undated status ask",opened_epoch:null,source:"status"},
+      {id:"hold-old",key:"hold-old",verb:"captain-hold",summary:"old backlog hold",hold_until:null,hold_age_days:30,source:"backlog"},
+      {id:"hold-dated",key:"hold-dated",verb:"captain-hold",summary:"dated backlog hold",hold_until:"2027-02-01",hold_age_days:30,source:"backlog"},
+      {id:"hold-mid",key:"hold-mid",verb:"captain-hold",summary:"mid backlog hold",hold_until:null,hold_age_days:5,source:"backlog"}]' \
+    "$home/summary.json" > "$home/next.json"
+  mv "$home/next.json" "$home/summary.json"
+  out=$(card "$home") || fail "card failed"
+  assert_not_contains "$out" "old status ask" "an undated status decision older than 14 days leaves the card"
+  assert_not_contains "$out" "old backlog hold" "an undated hold older than 14 days leaves the card"
+  assert_contains "$out" "dated backlog hold" "a decision with a hold-until date stays"
+  assert_contains "$out" "undated status ask" "a decision of unknown age stays"
+  assert_contains "$out" "Waiting on the captain (4):" "the waiting count excludes aged decisions"
+  assert_contains "$out" "(2 older than 14 days left off)" "the header discloses aged decisions"
+  waiting=$(printf '%s\n' "$out" | awk '/^Waiting on the captain/ { on = 1; next } on && $0 == "" { exit } on')
+  assert_equals "new-status hold-mid hold-dated unknown-age" \
+    "$(printf '%s\n' "$waiting" | sed -E 's/^- \[([^]]*)\].*/\1/' | tr '\n' ' ' | sed 's/ $//')" \
+    "the waiting list is newest first with unknown ages last"
+  pass "the 14-day rule removes old undated decisions and the waiting list is newest first"
+}
+
+test_posture_and_rejects_foreign_input() {
+  local home="$TMP_ROOT/posture" out
+  make_home "$home" 0 0 0 0 0 0
+  printf 'quiet\n' > "$home/state/.afk"
+  out=$(card "$home" --pace "pace: steady") || fail "card failed"
+  assert_contains "$out" "Posture: quiet. Pace: pace: steady." "posture and pace reach the header"
+  printf '{"schema":"other"}' > "$home/summary.json"
+  if card "$home" >/dev/null 2>&1; then fail "a non-summary document was accepted"; fi
+  pass "posture and pace reach the header and a foreign document is refused"
+}
+
+fm_test_run \
+  test_byte_identical_while_records_unchanged \
+  test_section_and_card_caps \
+  test_fourteen_day_rule_and_newest_first \
+  test_posture_and_rejects_foreign_input
