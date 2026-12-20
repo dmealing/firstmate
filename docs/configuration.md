@@ -2850,7 +2850,7 @@ After the answer, code applies all remaining checks and ranking:
 - Each candidate's `provider`, `quota_scope`, and `floor`.
 - Every applicable account-wide and model/product row from one `quota-axi --json` snapshot.
 - The optional `preferred_provider` restriction under the [profile-array procedure](../.agents/skills/quota-array-dispatch/SKILL.md#rank-by-spendpriority).
-- A matched rule's optional `selector` ("Crew dispatch profiles"), run once and bounded before ranking: its answer picks the matching eligible candidate in that pool - ranked, or unranked only when the candidate declares no floor - `wait` resolves to the `wait` outcome, and a missing, failing, late, or unusable answer falls back to the existing ranking with the reason disclosed on the `selector:` line.
+- A matched rule's optional `selector` ("Crew dispatch profiles"), run once and bounded before ranking: its answer picks the matching eligible candidate in that pool - ranked or not, unless it declares a floor its quota data cannot verify - `wait` resolves to the `wait` outcome, and a missing, failing, late, or unusable answer falls back to the existing ranking with the reason disclosed on the `selector:` line.
 - The numeric `spendPriority` argmax within that candidate pool, using each candidate's limiting row.
 - With the home's `shared_quota: true` declaration ("Crew dispatch profiles"), the quota snapshot, floors, runway gates, and `spendPriority` argmax are skipped entirely; resolution is the matched rule's declared profile order (`preferred_provider` still narrows the pool; declared order then picks within it).
 

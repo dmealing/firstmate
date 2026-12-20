@@ -2228,7 +2228,17 @@ assert_contains "$out" '  status: clear' "the floored match does not block the r
 assert_contains "$out" 'selector: fake-selector -> sonnet; every candidate matching that answer declares a floor its quota data cannot verify; treated as unmatched; fell back to the existing selection' "the floored-unverifiable match is disclosed as unmatched"
 assert_not_contains "$out" "  profile: --harness 'claude' --model 'claude-sonnet-5-5'" "the floored-unverifiable candidate is not chosen"
 assert_contains "$out" "  profile: --harness 'cursor' --model 'cursor-grok-4.6-medium'" "the fallback is the existing spendPriority argmax"
-pass "rule selector: an unranked match that declares a floor is treated as unmatched and falls back"
+pass "rule selector: an unranked match with an unverifiable floor is treated as unmatched and falls back"
+
+jq '.rules[3].use |= map(if .model == "claude-sonnet-5-5" then . + {floor: {scope: "all_models", min_percent: 20}} else . end)' "$FLEX_RULES" > "$RULES"
+jq '.providers |= map(if .provider == "claude" then .quotaSemantics.effectiveAvailability |= map(if .scope == "all_models" then .effectivePercentRemaining = 80 | del(.selection.spendPriority) else . end) else . end)' "$QUOTA" > "$TMP_ROOT/unranked-claude-quota.json"
+reset_log
+write_response "$RESPONSE" rule_4 0.9
+TYPESAFE_API_KEY=$KEY FAKE_SELECTOR_OUT="$SEL_ANSWER_FILE" QUOTA_AXI_FIXTURE="$TMP_ROOT/unranked-claude-quota.json" run code out err "$BRIEF"
+expect_code 0 "$code" "an unranked match with a verified floor resolves"
+assert_contains "$out" 'claude:claude-sonnet-5-5  provider=claude  scope=all_models  remaining=80%  spendPriority=-' "the answered candidate is unranked at a verified floor"
+assert_contains "$out" "  profile: --harness 'claude' --model 'claude-sonnet-5-5' --effort 'medium'" "a verified floor does not skip the answered candidate"
+pass "rule selector: an unranked match with a verified floor is still selected"
 printf '%s\n' '{"answer": "gemini"}' > "$SEL_ANSWER_FILE"
 
 jq '.preferred_provider = "claude" | del(.rules[3].use[2])' "$FLEX_RULES" > "$RULES"

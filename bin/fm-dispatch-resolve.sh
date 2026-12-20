@@ -76,9 +76,9 @@
 #   replaces the spendPriority ranking across the matched rule's candidates: the
 #   eligible matches within the pool the existing gates and preferred_provider
 #   narrowing produced are selected, ranked or not, so a missing quota row never
-#   skips one. An unranked match is selected only when it declares no floor; a
-#   match whose declared floor the quota data cannot verify counts as unmatched
-#   and falls back with the disclosed reason. Among several matches the existing
+#   skips one. An unranked match is selected unless it declares a floor its
+#   quota data cannot verify; such a match counts as unmatched and falls back
+#   with the disclosed reason. Among several matches the existing
 #   ranking picks from the rankable ones, and declared order picks when none is
 #   rankable or under the shared-quota opt-out. "wait" resolves to the wait
 #   outcome below: the item
@@ -727,7 +727,7 @@ run_resolution() {
       {profile: $c, provider: $p, eligible: true, sq: true, reason: "ok"}
     elif $p == null then {profile: $c, eligible: false, reason: "no provider family for harness \($c.harness); declare provider on the profile"}
     elif prov($p; $lane) == null then
-      {profile: $c, provider: $p, eligible: true, unranked: true,
+      {profile: $c, provider: $p, eligible: true, unranked: true, floor_unverified: ($c.floor != null),
        reason: (if any($q.providers[]; .provider == $p)
                 then "provider \($p) has no quota row for account \(if $lane == "" then "default" else $lane end)"
                 else "provider \($p) not in the quota snapshot" end)}
@@ -735,7 +735,7 @@ run_resolution() {
       (applicable($p; $lane; ($c.model // ""); ($c.quota_scope // null))) as $rows |
       (evidence($rows)) as $bounds |
       (floor_state($c.floor; $p; $lane)) as $profile_floor_state |
-      if any($rows[]; (.runway.status // "") == "exhausted_now") then
+      (if any($rows[]; (.runway.status // "") == "exhausted_now") then
         ($rows | map(select((.runway.status // "") == "exhausted_now")) | first) as $bad |
         {profile: $c, provider: $p, bounds: $bounds, scope: $bad.scope, pct: ($bad.effectivePercentRemaining // null), runway: $bad.runway.status, eligible: false, reason: "runway exhausted_now at \($bad.scope)"}
       elif any($rows[]; .status == "known" and (.effectivePercentRemaining | type) == "number" and .effectivePercentRemaining <= 0) then
@@ -767,7 +767,7 @@ run_resolution() {
         ($rows | min_by(.selection.spendPriority)) as $limiting |
         {profile: $c, provider: $p, bounds: $bounds, scope: $limiting.scope, pct: $limiting.effectivePercentRemaining,
          spendPriority: $limiting.selection.spendPriority, runway: $limiting.runway.status, eligible: true, reason: "ok"}
-      end
+      end) + {floor_unverified: ($profile_floor_state == "unknown")}
     end;
   def rule_at($c):
     if ($c | test("^rule_[1-9][0-9]*$")) then
@@ -867,15 +867,14 @@ run_resolution() {
     elif $sel_argv != null and $selector_answer != "" then
       ([$pool[] | select(.eligible and answers_to(.profile) == $selector_answer)]) as $matched |
       ([$matched[] | select((.unranked // false) | not)]) as $ranked |
-      # An answer selects an unranked match only when that candidate declares
-      # no floor: a declared floor the quota data cannot verify is not proof
-      # the candidate clears it, so such a match counts as unmatched and falls
-      # back with the disclosed reason.
-      ([$matched[] | select((.unranked // false) and (.profile.floor // null) == null)]) as $unfloored |
+      # A declared floor the quota data cannot verify is not proof the
+      # candidate clears it, so such an unranked match counts as unmatched and
+      # falls back with the disclosed reason.
+      ([$matched[] | select((.unranked // false) and (.floor_unverified | not))]) as $selectable |
       if ($ranked | length) > 0 then
         rank($ranked; $ev + {selector: "\($sel_argv | join(" ")) -> \($selector_answer)"})
-      elif ($unfloored | length) > 0 then
-        cleared($ev + {selector: "\($sel_argv | join(" ")) -> \($selector_answer)"}; $unfloored | first)
+      elif ($selectable | length) > 0 then
+        cleared($ev + {selector: "\($sel_argv | join(" ")) -> \($selector_answer)"}; $selectable | first)
       elif ($matched | length) == 0 then
         rank($pool; $ev + {selector: "\($sel_argv | join(" ")) -> \($selector_answer); no eligible candidate in the pool matches that answer; fell back to the existing selection"})
       else
