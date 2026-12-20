@@ -25,17 +25,20 @@
 #            and polls again; with config/attention-ledger gone it prints
 #            {"items":[],"off":true} and exits 0, which `silent` and `terminal`
 #            turn into a quiet retirement of the source. It uses the page command's
-#            `wait --session` when the command offers it, otherwise it lists this
-#            home's open and answered items every FM_ATTENTION_POLL_SECONDS
-#            (default 10). It reports an item only when this home published that
-#            exact key and still records it, and only for an answered item not
-#            yet acknowledged, or a snooze date that differs from the one this
-#            home recorded. An answer or snooze that could not be applied is
-#            reported again after FM_ATTENTION_RETRY_SECONDS (default 1800), or
-#            at once when the captain changes it. Each printed item carries its
-#            key, task, occurrence,
-#            trigger (answer or snooze), close mode, answer text, structured
-#            answer action, and snooze date, so the capture is self-contained.
+#            `wait --session` when the command offers it (reading its `events`
+#            payload where each event carries `item` plus event-level trigger
+#            fields), otherwise it lists this home's open and answered items
+#            every FM_ATTENTION_POLL_SECONDS (default 10), and still accepts
+#            `.items` or a bare array. It reports an item only when this home
+#            published that exact key and still records it, and only for an
+#            unacknowledged answer or re-check request, or a snooze date that
+#            differs from the one this home recorded. An answer or snooze that
+#            could not be applied is reported again after
+#            FM_ATTENTION_RETRY_SECONDS (default 1800), or at once when the
+#            captain changes it. Each printed item carries its key, task,
+#            occurrence, trigger (answer or snooze), close mode, answer text,
+#            structured answer action, and snooze date, so the capture is
+#            self-contained.
 # answers    Keyed answers for bin/fm-captain-hold.sh's one intake: a plain
 #            answer (an option, typed text, or Done) with the recorded close
 #            mode, and the Backlog answer as a release whose text says to queue
@@ -111,8 +114,40 @@ deferred_since() {  # <rec-file> <field>
   printf '%s\n' "$at"
 }
 
+# Normalize wait --json (`{events:[{trigger,...,item:{...}}]}`), list --json
+# (`{items:[...]}`), or a bare array into one JSON item per line, letting event
+# fields take precedence over nested item fields when present.
+poll_entries() {  # <page-json>
+  jq -c '
+    (if type == "object" and (.events | type) == "array" then .events
+     elif type == "object" and (.items | type) == "array" then .items
+     elif type == "array" then .
+     else [] end)[]
+    | select(type == "object")
+    | . as $e
+    | (if ($e.item | type) == "object" then $e.item else $e end)
+    + (if $e.key != null then {key: $e.key} else {} end)
+    + (if ($e.trigger | type) == "string" then {_eventTrigger: $e.trigger} else {} end)
+    + (if $e.responseId != null then {responseId: $e.responseId} else {} end)
+    + (if $e.answer != null then {answer: $e.answer}
+       elif $e.trigger == "recheck" and $e.text != null then {answer: $e.text}
+       else {} end)
+    + (if $e.action != null then {answerAction: $e.action} else {} end)
+    + (if $e.answeredAt != null then {answeredAt: $e.answeredAt}
+       elif $e.trigger == "recheck" and $e.recheckRequestedAt != null then {answeredAt: $e.recheckRequestedAt}
+       else {} end)
+    + (if $e.snoozedUntil != null then {snoozedUntil: $e.snoozedUntil}
+       elif $e.until != null then {snoozedUntil: $e.until}
+       else {} end)
+    + (if $e.snoozedAt != null then {snoozedAt: $e.snoozedAt} else {} end)
+    + (if $e.text != null then {recheckText: $e.text} else {} end)
+    + (if $e.recheckRequestedAt != null then {recheckRequestedAt: $e.recheckRequestedAt} else {} end)
+  ' <<<"$1" 2>/dev/null
+}
+
 poll_triggers() {  # <page-json> <home-id>
-  local json=$1 home_id=$2 now retry item key file trigger answered_at snoozed rec_snoozed
+  local json=$1 home_id=$2 now retry item key file event_trigger status trigger
+  local answered_at recheck_at snoozed rec_snoozed is_recheck
   now=$(date +%s)
   retry=${FM_ATTENTION_RETRY_SECONDS:-1800}
   while IFS= read -r item; do
@@ -122,34 +157,96 @@ poll_triggers() {  # <page-json> <home-id>
     [ "$FM_ATTENTION_KEY_HOME" = "$home_id" ] || continue
     file=$(fm_attention_rec_path "$STATE" "$key")
     [ -f "$file" ] || continue
+    event_trigger=$(jq -r '._eventTrigger // empty' <<<"$item")
+    status=$(jq -r '.status // empty' <<<"$item")
+    [ "$status" != closed ] || continue
     trigger=''
-    if [ "$(jq -r '.status // empty' <<<"$item")" = answered ]; then
-      answered_at=$(jq -r '.answeredAt // ""' <<<"$item")
-      if [ "$(jq -r '.acknowledged // false' <<<"$item")" != true ]; then
-        trigger=answer
-      elif [ -n "$answered_at" ] && [ "$(fm_attention_rec_get "$file" deferred)" = "$answered_at" ] \
-        && [ $((now - $(deferred_since "$file" deferred_at))) -ge "$retry" ]; then
-        trigger=answer
-      fi
-    fi
-    if [ -z "$trigger" ] && jq -e 'has("snoozedUntil") and (.snoozedUntil | type) == "string"' <<<"$item" >/dev/null; then
-      snoozed=$(jq -r '.snoozedUntil' <<<"$item")
-      snoozed=${snoozed%%T*}
-      rec_snoozed=$(fm_attention_rec_get "$file" snoozed)
-      [ "$snoozed" = "$rec_snoozed" ] \
-        || { [ "$(fm_attention_rec_get "$file" snooze_deferred)" = "$snoozed" ] \
-          && [ $((now - $(deferred_since "$file" snooze_deferred_at))) -lt "$retry" ]; } \
-        || trigger=snooze
-    fi
+    is_recheck=0
+    case "$event_trigger" in
+      answer)
+        answered_at=$(jq -r '.answeredAt // ""' <<<"$item")
+        if [ "$(jq -r '.acknowledged // false' <<<"$item")" != true ]; then
+          trigger=answer
+        elif [ -n "$answered_at" ] && [ "$(fm_attention_rec_get "$file" deferred)" = "$answered_at" ] \
+          && [ $((now - $(deferred_since "$file" deferred_at))) -ge "$retry" ]; then
+          trigger=answer
+        fi
+        ;;
+      recheck)
+        recheck_at=$(jq -r '.answeredAt // .recheckRequestedAt // ""' <<<"$item")
+        if [ "$(jq -r '.recheckAcknowledged // false' <<<"$item")" != true ]; then
+          trigger=answer
+          is_recheck=1
+        elif [ -n "$recheck_at" ] && [ "$(fm_attention_rec_get "$file" deferred)" = "$recheck_at" ] \
+          && [ $((now - $(deferred_since "$file" deferred_at))) -ge "$retry" ]; then
+          trigger=answer
+          is_recheck=1
+        fi
+        ;;
+      snooze)
+        if jq -e '(.snoozedUntil | type) == "string" and (.snoozedUntil | length) > 0' <<<"$item" >/dev/null; then
+          snoozed=$(jq -r '.snoozedUntil' <<<"$item")
+          snoozed=${snoozed%%T*}
+          rec_snoozed=$(fm_attention_rec_get "$file" snoozed)
+          [ "$snoozed" = "$rec_snoozed" ] \
+            || { [ "$(fm_attention_rec_get "$file" snooze_deferred)" = "$snoozed" ] \
+              && [ $((now - $(deferred_since "$file" snooze_deferred_at))) -lt "$retry" ]; } \
+            || trigger=snooze
+        fi
+        ;;
+      '')
+        if [ "$status" = answered ]; then
+          answered_at=$(jq -r '.answeredAt // ""' <<<"$item")
+          if [ "$(jq -r '.acknowledged // false' <<<"$item")" != true ]; then
+            trigger=answer
+          elif [ -n "$answered_at" ] && [ "$(fm_attention_rec_get "$file" deferred)" = "$answered_at" ] \
+            && [ $((now - $(deferred_since "$file" deferred_at))) -ge "$retry" ]; then
+            trigger=answer
+          fi
+        fi
+        if [ -z "$trigger" ] && jq -e '(.recheckRequestedAt | type) == "string" and (.recheckRequestedAt | length) > 0' <<<"$item" >/dev/null; then
+          recheck_at=$(jq -r '.recheckRequestedAt' <<<"$item")
+          if [ "$(jq -r '.recheckAcknowledged // false' <<<"$item")" != true ]; then
+            trigger=answer
+            is_recheck=1
+          elif [ "$(fm_attention_rec_get "$file" deferred)" = "$recheck_at" ] \
+            && [ $((now - $(deferred_since "$file" deferred_at))) -ge "$retry" ]; then
+            trigger=answer
+            is_recheck=1
+          fi
+        fi
+        if [ -z "$trigger" ] && jq -e '(.snoozedUntil | type) == "string" and (.snoozedUntil | length) > 0' <<<"$item" >/dev/null; then
+          snoozed=$(jq -r '.snoozedUntil' <<<"$item")
+          snoozed=${snoozed%%T*}
+          rec_snoozed=$(fm_attention_rec_get "$file" snoozed)
+          [ "$snoozed" = "$rec_snoozed" ] \
+            || { [ "$(fm_attention_rec_get "$file" snooze_deferred)" = "$snoozed" ] \
+              && [ $((now - $(deferred_since "$file" snooze_deferred_at))) -lt "$retry" ]; } \
+            || trigger=snooze
+        fi
+        ;;
+      *) continue ;;
+    esac
     [ -n "$trigger" ] || continue
     jq -c --arg task "$FM_ATTENTION_KEY_TASK" --arg occ "$FM_ATTENTION_KEY_OCCURRENCE" \
-      --arg trigger "$trigger" --arg mode "$(fm_attention_rec_get "$file" mode)" '
+      --arg trigger "$trigger" --arg mode "$(fm_attention_rec_get "$file" mode)" \
+      --argjson recheck "$is_recheck" '
       {key, task:$task, occurrence:($occ | tonumber), trigger:$trigger,
        mode:(if $mode == "release" then "release" else "done" end),
-       answer:(.answer // ""), action:(.answerAction // .action // ""),
-       answeredAt:(.answeredAt // ""), snoozedUntil:((.snoozedUntil // "") | sub("T.*$"; "")),
-       responseId:((.responseId // .response.id // "") | tostring)}' <<<"$item"
-  done < <(jq -c '(.items // .)[]?' <<<"$json" 2>/dev/null)
+       answer:(if $trigger == "snooze" then ""
+               elif $recheck == 1 then (.answer // .recheckText // .text // "")
+               else (.answer // "") end),
+       action:(if $trigger == "snooze" then ""
+               elif $recheck == 1 then "recheck"
+               else (.answerAction // .action // "") end),
+       answeredAt:(if $trigger == "snooze" then ""
+                   elif $recheck == 1 then (.answeredAt // .recheckRequestedAt // "")
+                   else (.answeredAt // "") end),
+       snoozedUntil:(if $trigger == "snooze" then ((.snoozedUntil // "") | sub("T.*$"; "")) else "" end),
+       responseId:(if $recheck == 1 then ((.responseId // .response.id // .recheckRequestedAt // "") | tostring)
+                   elif $trigger == "snooze" then ((.responseId // .response.id // .snoozedAt // "") | tostring)
+                   else ((.responseId // .response.id // "") | tostring) end)}' <<<"$item"
+  done < <(poll_entries "$json")
 }
 
 cmd_poll() {
