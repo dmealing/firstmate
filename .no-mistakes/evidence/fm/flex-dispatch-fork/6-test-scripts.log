@@ -1,0 +1,26 @@
+# tests/fm-dispatch-resolve.test.sh (after fix): rule selector cases
+ok - rule selector: an answer picks the matching candidate instead of the spendPriority argmax
+ok - rule selector: wait keeps the item queued, records wait, and authorizes no profile
+ok - rule selector: a failing command falls back to the existing selection
+ok - rule selector: a missing command falls back and discloses
+ok - rule selector: a command that never answers is bounded and falls back
+ok - rule selector: a child left holding stdout does not outlast the bound
+ok - rule selector: an answer outside the contract falls back and discloses
+ok - rule selector: an answer matching no candidate falls back and discloses
+ok - rule selector: local, gemini, and sonnet map to candidates by harness and model
+ok - rule selector: an answered candidate with no quota row is still selected
+ok - rule selector: an unranked match with an unverifiable floor is treated as unmatched and falls back
+ok - rule selector: an unranked match with a verified floor is still selected
+ok - rule selector: preferred_provider narrows the pool before the answer picks
+ok - rule selector: the selector runs only for the matched rule
+ok - rule selector: an approval-gated rule escalates before any selector runs
+ok - rule selector: the answer applies under the shared-quota opt-out
+ok - rule selector: a malformed field is an actionable configuration error
+# same new test against the unfixed resolver
+not ok - a lingering selector child held the resolver for 30s
+# tests/fm-spawn-dispatch-profile.test.sh: wait cases
+ok - a recorded wait refuses the spawn until the selector can answer
+ok - a recorded wait proceeds under a recorded dispatch override
+# exit codes: bootstrap / spawn-dispatch-profile
+0
+0

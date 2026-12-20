@@ -1,0 +1,148 @@
+
+=== unranked match, no floor (no claude quota row)
+  status: clear
+  note: rule matched
+  selector: flex-selector --mode two words $(touch PWNED); echo x -> sonnet
+  note: 3 eligible candidate(s) unranked (claude, google, strata)
+  profile: --harness 'claude' --model 'Claude-Sonnet-5'
+  [exit=0 selector_runs=1]
+
+=== unranked match, floor VERIFIED (row known 80%, spendPriority missing)
+  status: clear
+  note: rule matched
+  selector: flex-selector --mode two words $(touch PWNED); echo x -> sonnet
+  note: 3 eligible candidate(s) unranked (claude, google, strata)
+  profile: --harness 'claude' --model 'Claude-Sonnet-5'
+  [exit=0 selector_runs=1]
+
+=== unranked match, floor UNVERIFIABLE (no claude quota row)
+  status: clear
+  note: rule matched
+  selector: flex-selector --mode two words $(touch PWNED); echo x -> sonnet; every candidate matching that answer declares a floor its quota data cannot verify; treated as unmatched; fell back to the existing selection
+  note: 3 eligible candidate(s) unranked (claude, google, strata)
+  profile: --harness 'codex' --model 'gpt-6'
+  [exit=0 selector_runs=1]
+
+=== unranked match, floor scope absent from quota
+  status: clear
+  note: rule matched
+  selector: flex-selector --mode two words $(touch PWNED); echo x -> sonnet; every candidate matching that answer declares a floor its quota data cannot verify; treated as unmatched; fell back to the existing selection
+  note: 3 eligible candidate(s) unranked (claude, google, strata)
+  profile: --harness 'codex' --model 'gpt-6'
+  [exit=0 selector_runs=1]
+
+=== matched candidate below its floor
+  status: clear
+  note: rule matched
+  selector: flex-selector --mode two words $(touch PWNED); echo x -> sonnet; no eligible candidate in the pool matches that answer; fell back to the existing selection
+  note: 2 eligible candidate(s) unranked (google, strata)
+  profile: --harness 'codex' --model 'gpt-6'
+  [exit=0 selector_runs=1]
+
+=== matched candidate runway exhausted
+  status: clear
+  note: rule matched
+  selector: flex-selector --mode two words $(touch PWNED); echo x -> sonnet; no eligible candidate in the pool matches that answer; fell back to the existing selection
+  note: 2 eligible candidate(s) unranked (google, strata)
+  profile: --harness 'codex' --model 'gpt-6'
+  [exit=0 selector_runs=1]
+
+=== two sonnet matches: ranking picks the higher
+  status: clear
+  note: rule matched
+  selector: flex-selector --mode two words $(touch PWNED); echo x -> sonnet
+  note: 2 eligible candidate(s) unranked (google, strata)
+  profile: --harness 'claude' --model 'sonnet-b'
+  [exit=0 selector_runs=1]
+
+=== two unrankable sonnet matches: declared order
+  status: clear
+  note: rule matched
+  selector: flex-selector --mode two words $(touch PWNED); echo x -> sonnet
+  note: 4 eligible candidate(s) unranked (claude, google, strata)
+  profile: --harness 'claude' --model 'Claude-Sonnet-5'
+  [exit=0 selector_runs=1]
+
+=== shared_quota: declared order among sonnet matches
+  status: clear
+  note: rule matched
+  selector: flex-selector --mode two words $(touch PWNED); echo x -> sonnet
+  profile: --harness 'claude' --model 'Claude-Sonnet-5'
+  [exit=0 selector_runs=1]
+
+=== preferred_provider=codex, answer sonnet (outside pool)
+  status: clear
+  note: rule matched
+  preferred_provider: codex: prefer eligible family candidates
+  selector: flex-selector --mode two words $(touch PWNED); echo x -> sonnet; no eligible candidate in the pool matches that answer; fell back to the existing selection
+  note: 2 eligible candidate(s) unranked (google, strata)
+  profile: --harness 'codex' --model 'gpt-6'
+  [exit=0 selector_runs=1]
+
+=== preferred_provider=claude, answer gemini (outside pool)
+  status: clear
+  note: rule matched
+  preferred_provider: claude: prefer eligible family candidates
+  selector: flex-selector --mode two words $(touch PWNED); echo x -> gemini; no eligible candidate in the pool matches that answer; fell back to the existing selection
+  note: 2 eligible candidate(s) unranked (google, strata)
+  profile: --harness 'claude' --model 'Claude-Sonnet-5'
+  [exit=0 selector_runs=1]
+
+=== preferred_provider=codex, answer wait
+  status: wait
+  reason: selector flex-selector --mode two words $(touch PWNED); echo x answered wait; the item stays queued
+  note: rule matched
+  preferred_provider: codex: prefer eligible family candidates
+  [exit=0 selector_runs=1]
+
+=== approval rule with selector
+  status: escalate
+  reason: rule requires the captain's explicit approval before dispatch
+  [exit=0 selector_runs=0]
+
+=== rule floor falls through to default
+  status: clear
+  note: rule rule_3 floor all_models below 99%: fall through to default
+  profile: --harness 'codex' --model 'gpt-6'
+  [exit=0 selector_runs=0]
+
+=== fixed rule without selector
+  status: clear
+  note: rule matched
+  profile: --harness 'codex' --model 'gpt-6'
+  [exit=0 selector_runs=0]
+
+=== no rule matched (default)
+  status: clear
+  note: no rule matched
+  profile: --harness 'codex' --model 'gpt-6'
+  [exit=0 selector_runs=0]
+
+=== low confidence (ambiguous)
+  status: ambiguous
+  reason: confidence 0.2 below floor 0.6
+  [exit=0 selector_runs=0]
+
+=== resolver: malformed selector "flex-selector"
+error: malformed rules file: /mnt/scratch/fmsel-drive/lab/config/crew-dispatch.json - rule selector must be a non-empty array of non-empty strings when present
+  [exit=2 selector_runs=0]
+
+=== resolver: malformed selector []
+error: malformed rules file: /mnt/scratch/fmsel-drive/lab/config/crew-dispatch.json - rule selector must be a non-empty array of non-empty strings when present
+  [exit=2 selector_runs=0]
+
+=== resolver: malformed selector [""]
+error: malformed rules file: /mnt/scratch/fmsel-drive/lab/config/crew-dispatch.json - rule selector must be a non-empty array of non-empty strings when present
+  [exit=2 selector_runs=0]
+
+=== resolver: malformed selector [42]
+error: malformed rules file: /mnt/scratch/fmsel-drive/lab/config/crew-dispatch.json - rule selector must be a non-empty array of non-empty strings when present
+  [exit=2 selector_runs=0]
+
+=== resolver: malformed selector null
+error: malformed rules file: /mnt/scratch/fmsel-drive/lab/config/crew-dispatch.json - rule selector must be a non-empty array of non-empty strings when present
+  [exit=2 selector_runs=0]
+
+=== resolver: malformed selector {}
+error: malformed rules file: /mnt/scratch/fmsel-drive/lab/config/crew-dispatch.json - rule selector must be a non-empty array of non-empty strings when present
+  [exit=2 selector_runs=0]

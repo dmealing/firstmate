@@ -1,0 +1,32 @@
+
+=== background child holding stdout
+  status: clear
+  note: rule matched
+  selector: bash -c sleep 20 & echo {\"answer\":\"sonnet\"} -> sonnet
+  note: 2 eligible candidate(s) unranked (google, strata)
+  profile: --harness 'claude' --model 'Claude-Sonnet-5'
+  [exit=0 selector_runs=0 elapsed_ms=368]
+
+=== detached (setsid) child holding stdout
+  status: clear
+  note: rule matched
+  selector: bash -c setsid sleep 20 & echo {\"answer\":\"gemini\"} -> gemini
+  note: 2 eligible candidate(s) unranked (google, strata)
+  profile: --harness 'agy' --model 'Gemini-3-pro'
+  [exit=0 selector_runs=0 elapsed_ms=371]
+
+=== hang with detached child holding stdout
+  status: clear
+  note: rule matched
+  selector: bash -c setsid sleep 20 & sleep 30 unavailable (did not answer within 5s); fell back to the existing selection
+  note: 2 eligible candidate(s) unranked (google, strata)
+  profile: --harness 'codex' --model 'gpt-6'
+  [exit=0 selector_runs=0 elapsed_ms=5339]
+
+=== sleeps 30s
+  status: clear
+  note: rule matched
+  selector: sleep 30 unavailable (did not answer within 5s); fell back to the existing selection
+  note: 2 eligible candidate(s) unranked (google, strata)
+  profile: --harness 'codex' --model 'gpt-6'
+  [exit=0 selector_runs=0 elapsed_ms=5311]

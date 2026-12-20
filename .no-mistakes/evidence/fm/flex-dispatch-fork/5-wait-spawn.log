@@ -1,0 +1,15 @@
+=== resolve
+  status: wait
+  reason: selector flex-selector --mode two words $(touch PWNED); echo x answered wait; the item stays queued
+{"task":"t1","status":"wait","profile":null}
+=== spawn with wait record
+fm-gate-refuse: gate agent lifecycle permitted only against lab home /mnt/scratch/fmsel-drive/lab
+error: dispatch resolution for task t1 recorded wait; the item stays queued - rerun bin/fm-dispatch-resolve.sh /mnt/scratch/fmsel-drive/lab/data/t1/brief.md --project <name> once the rule selector no longer answers wait, or record the captain-approved dispatch with --dispatch-override <reason>
+  [spawn exit=1]
+=== spawn with wait record and --dispatch-override
+fm-gate-refuse: gate agent lifecycle permitted only against lab home /mnt/scratch/fmsel-drive/lab
+error: could not resolve the shared Treehouse project lock for /mnt/scratch/fmsel-drive/plain-project
+  [spawn exit=1]
+=== tmux windows on private socket
+error connecting to /tmp/fml.miyLwN/tmux-1000/default (No such file or directory)
+lab-tmux-dir-removed

@@ -1,0 +1,254 @@
+
+=== answer=local (no-selector winner would be codex, spendPriority 0.9)
+  status: clear
+  note: rule matched
+  selector: flex-selector --mode two words $(touch PWNED); echo x -> local
+  note: 2 eligible candidate(s) unranked (google, strata)
+  candidate: codex:gpt-6  provider=codex  scope=all_models  remaining=90%  spendPriority=0.9  runway=through_reset  -> eligible
+  candidate: cursor:claude-sonnet-decoy  provider=cursor  scope=all_models  remaining=90%  spendPriority=0.5  runway=through_reset  -> eligible
+  candidate: pi:google/gemini-decoy  provider=google  -> eligible, unranked: provider google not in the quota snapshot: disclosed uncertainty
+  candidate: claude:Claude-Sonnet-5  provider=claude  scope=all_models  remaining=80%  spendPriority=0.1  runway=through_reset  -> eligible
+  candidate: agy:Gemini-3-pro  provider=agy  scope=all_models  remaining=60%  spendPriority=0.2  runway=through_reset  -> eligible
+  candidate: pi:strata/qwen  provider=strata  -> eligible, unranked: provider strata not in the quota snapshot: disclosed uncertainty
+  profile: --harness 'pi' --model 'strata/qwen'
+  [exit=0 selector_runs=1 elapsed_ms=502 record={"task":"t1","status":"clear","profile":{"harness":"pi","model":"strata/qwen","effort":null}}]
+
+=== answer=gemini (no-selector winner would be codex, spendPriority 0.9)
+  status: clear
+  note: rule matched
+  selector: flex-selector --mode two words $(touch PWNED); echo x -> gemini
+  note: 2 eligible candidate(s) unranked (google, strata)
+  candidate: codex:gpt-6  provider=codex  scope=all_models  remaining=90%  spendPriority=0.9  runway=through_reset  -> eligible
+  candidate: cursor:claude-sonnet-decoy  provider=cursor  scope=all_models  remaining=90%  spendPriority=0.5  runway=through_reset  -> eligible
+  candidate: pi:google/gemini-decoy  provider=google  -> eligible, unranked: provider google not in the quota snapshot: disclosed uncertainty
+  candidate: claude:Claude-Sonnet-5  provider=claude  scope=all_models  remaining=80%  spendPriority=0.1  runway=through_reset  -> eligible
+  candidate: agy:Gemini-3-pro  provider=agy  scope=all_models  remaining=60%  spendPriority=0.2  runway=through_reset  -> eligible
+  candidate: pi:strata/qwen  provider=strata  -> eligible, unranked: provider strata not in the quota snapshot: disclosed uncertainty
+  profile: --harness 'agy' --model 'Gemini-3-pro'
+  [exit=0 selector_runs=1 elapsed_ms=521 record={"task":"t1","status":"clear","profile":{"harness":"agy","model":"Gemini-3-pro","effort":null}}]
+
+=== answer=sonnet (no-selector winner would be codex, spendPriority 0.9)
+  status: clear
+  note: rule matched
+  selector: flex-selector --mode two words $(touch PWNED); echo x -> sonnet
+  note: 2 eligible candidate(s) unranked (google, strata)
+  candidate: codex:gpt-6  provider=codex  scope=all_models  remaining=90%  spendPriority=0.9  runway=through_reset  -> eligible
+  candidate: cursor:claude-sonnet-decoy  provider=cursor  scope=all_models  remaining=90%  spendPriority=0.5  runway=through_reset  -> eligible
+  candidate: pi:google/gemini-decoy  provider=google  -> eligible, unranked: provider google not in the quota snapshot: disclosed uncertainty
+  candidate: claude:Claude-Sonnet-5  provider=claude  scope=all_models  remaining=80%  spendPriority=0.1  runway=through_reset  -> eligible
+  candidate: agy:Gemini-3-pro  provider=agy  scope=all_models  remaining=60%  spendPriority=0.2  runway=through_reset  -> eligible
+  candidate: pi:strata/qwen  provider=strata  -> eligible, unranked: provider strata not in the quota snapshot: disclosed uncertainty
+  profile: --harness 'claude' --model 'Claude-Sonnet-5'
+  [exit=0 selector_runs=1 elapsed_ms=426 record={"task":"t1","status":"clear","profile":{"harness":"claude","model":"Claude-Sonnet-5","effort":null}}]
+
+=== answer=wait (no-selector winner would be codex, spendPriority 0.9)
+  status: wait
+  reason: selector flex-selector --mode two words $(touch PWNED); echo x answered wait; the item stays queued
+  note: rule matched
+  candidate: codex:gpt-6  provider=codex  scope=all_models  remaining=90%  spendPriority=0.9  runway=through_reset  -> eligible
+  candidate: cursor:claude-sonnet-decoy  provider=cursor  scope=all_models  remaining=90%  spendPriority=0.5  runway=through_reset  -> eligible
+  candidate: pi:google/gemini-decoy  provider=google  -> eligible, unranked: provider google not in the quota snapshot: disclosed uncertainty
+  candidate: claude:Claude-Sonnet-5  provider=claude  scope=all_models  remaining=80%  spendPriority=0.1  runway=through_reset  -> eligible
+  candidate: agy:Gemini-3-pro  provider=agy  scope=all_models  remaining=60%  spendPriority=0.2  runway=through_reset  -> eligible
+  candidate: pi:strata/qwen  provider=strata  -> eligible, unranked: provider strata not in the quota snapshot: disclosed uncertainty
+  [exit=0 selector_runs=1 elapsed_ms=352 record={"task":"t1","status":"wait","profile":null}]
+
+=== argv passed literally, one run per resolve
+argc=3 argv=[--mode][two\ words][\$\(touch\ PWNED\)\;\ echo\ x]
+ls: cannot access 'PWNED': No such file or directory
+ls: cannot access '/mnt/scratch/fmsel-drive/PWNED': No such file or directory
+
+=== same rules without selector
+  status: clear
+  note: rule matched
+  note: 2 eligible candidate(s) unranked (google, strata)
+  candidate: codex:gpt-6  provider=codex  scope=all_models  remaining=90%  spendPriority=0.9  runway=through_reset  -> eligible
+  candidate: cursor:claude-sonnet-decoy  provider=cursor  scope=all_models  remaining=90%  spendPriority=0.5  runway=through_reset  -> eligible
+  candidate: pi:google/gemini-decoy  provider=google  -> eligible, unranked: provider google not in the quota snapshot: disclosed uncertainty
+  candidate: claude:Claude-Sonnet-5  provider=claude  scope=all_models  remaining=80%  spendPriority=0.1  runway=through_reset  -> eligible
+  candidate: agy:Gemini-3-pro  provider=agy  scope=all_models  remaining=60%  spendPriority=0.2  runway=through_reset  -> eligible
+  candidate: pi:strata/qwen  provider=strata  -> eligible, unranked: provider strata not in the quota snapshot: disclosed uncertainty
+  profile: --harness 'codex' --model 'gpt-6'
+  [exit=0 selector_runs=0 elapsed_ms=318 record={"task":"t1","status":"clear","profile":{"harness":"codex","model":"gpt-6","effort":null}}]
+
+=== unusable output garbage: not json
+  status: clear
+  note: rule matched
+  selector: flex-selector --mode two words $(touch PWNED); echo x unavailable (output is not a JSON object with an answer of local, gemini, sonnet, or wait); fell back to the existing selection
+  note: 2 eligible candidate(s) unranked (google, strata)
+  candidate: codex:gpt-6  provider=codex  scope=all_models  remaining=90%  spendPriority=0.9  runway=through_reset  -> eligible
+  candidate: cursor:claude-sonnet-decoy  provider=cursor  scope=all_models  remaining=90%  spendPriority=0.5  runway=through_reset  -> eligible
+  candidate: pi:google/gemini-decoy  provider=google  -> eligible, unranked: provider google not in the quota snapshot: disclosed uncertainty
+  candidate: claude:Claude-Sonnet-5  provider=claude  scope=all_models  remaining=80%  spendPriority=0.1  runway=through_reset  -> eligible
+  candidate: agy:Gemini-3-pro  provider=agy  scope=all_models  remaining=60%  spendPriority=0.2  runway=through_reset  -> eligible
+  candidate: pi:strata/qwen  provider=strata  -> eligible, unranked: provider strata not in the quota snapshot: disclosed uncertainty
+  profile: --harness 'codex' --model 'gpt-6'
+  [exit=0 selector_runs=1 elapsed_ms=406 record={"task":"t1","status":"clear","profile":{"harness":"codex","model":"gpt-6","effort":null}}]
+
+=== unusable output vocab: {"answer":"opus"}
+  status: clear
+  note: rule matched
+  selector: flex-selector --mode two words $(touch PWNED); echo x unavailable (output is not a JSON object with an answer of local, gemini, sonnet, or wait); fell back to the existing selection
+  note: 2 eligible candidate(s) unranked (google, strata)
+  candidate: codex:gpt-6  provider=codex  scope=all_models  remaining=90%  spendPriority=0.9  runway=through_reset  -> eligible
+  candidate: cursor:claude-sonnet-decoy  provider=cursor  scope=all_models  remaining=90%  spendPriority=0.5  runway=through_reset  -> eligible
+  candidate: pi:google/gemini-decoy  provider=google  -> eligible, unranked: provider google not in the quota snapshot: disclosed uncertainty
+  candidate: claude:Claude-Sonnet-5  provider=claude  scope=all_models  remaining=80%  spendPriority=0.1  runway=through_reset  -> eligible
+  candidate: agy:Gemini-3-pro  provider=agy  scope=all_models  remaining=60%  spendPriority=0.2  runway=through_reset  -> eligible
+  candidate: pi:strata/qwen  provider=strata  -> eligible, unranked: provider strata not in the quota snapshot: disclosed uncertainty
+  profile: --harness 'codex' --model 'gpt-6'
+  [exit=0 selector_runs=1 elapsed_ms=342 record={"task":"t1","status":"clear","profile":{"harness":"codex","model":"gpt-6","effort":null}}]
+
+=== unusable output case: {"answer":"Sonnet"}
+  status: clear
+  note: rule matched
+  selector: flex-selector --mode two words $(touch PWNED); echo x unavailable (output is not a JSON object with an answer of local, gemini, sonnet, or wait); fell back to the existing selection
+  note: 2 eligible candidate(s) unranked (google, strata)
+  candidate: codex:gpt-6  provider=codex  scope=all_models  remaining=90%  spendPriority=0.9  runway=through_reset  -> eligible
+  candidate: cursor:claude-sonnet-decoy  provider=cursor  scope=all_models  remaining=90%  spendPriority=0.5  runway=through_reset  -> eligible
+  candidate: pi:google/gemini-decoy  provider=google  -> eligible, unranked: provider google not in the quota snapshot: disclosed uncertainty
+  candidate: claude:Claude-Sonnet-5  provider=claude  scope=all_models  remaining=80%  spendPriority=0.1  runway=through_reset  -> eligible
+  candidate: agy:Gemini-3-pro  provider=agy  scope=all_models  remaining=60%  spendPriority=0.2  runway=through_reset  -> eligible
+  candidate: pi:strata/qwen  provider=strata  -> eligible, unranked: provider strata not in the quota snapshot: disclosed uncertainty
+  profile: --harness 'codex' --model 'gpt-6'
+  [exit=0 selector_runs=1 elapsed_ms=336 record={"task":"t1","status":"clear","profile":{"harness":"codex","model":"gpt-6","effort":null}}]
+
+=== unusable output array: ["sonnet"]
+  status: clear
+  note: rule matched
+  selector: flex-selector --mode two words $(touch PWNED); echo x unavailable (output is not a JSON object with an answer of local, gemini, sonnet, or wait); fell back to the existing selection
+  note: 2 eligible candidate(s) unranked (google, strata)
+  candidate: codex:gpt-6  provider=codex  scope=all_models  remaining=90%  spendPriority=0.9  runway=through_reset  -> eligible
+  candidate: cursor:claude-sonnet-decoy  provider=cursor  scope=all_models  remaining=90%  spendPriority=0.5  runway=through_reset  -> eligible
+  candidate: pi:google/gemini-decoy  provider=google  -> eligible, unranked: provider google not in the quota snapshot: disclosed uncertainty
+  candidate: claude:Claude-Sonnet-5  provider=claude  scope=all_models  remaining=80%  spendPriority=0.1  runway=through_reset  -> eligible
+  candidate: agy:Gemini-3-pro  provider=agy  scope=all_models  remaining=60%  spendPriority=0.2  runway=through_reset  -> eligible
+  candidate: pi:strata/qwen  provider=strata  -> eligible, unranked: provider strata not in the quota snapshot: disclosed uncertainty
+  profile: --harness 'codex' --model 'gpt-6'
+  [exit=0 selector_runs=1 elapsed_ms=339 record={"task":"t1","status":"clear","profile":{"harness":"codex","model":"gpt-6","effort":null}}]
+
+=== unusable output empty: 
+  status: clear
+  note: rule matched
+  selector: flex-selector --mode two words $(touch PWNED); echo x unavailable (output is not a JSON object with an answer of local, gemini, sonnet, or wait); fell back to the existing selection
+  note: 2 eligible candidate(s) unranked (google, strata)
+  candidate: codex:gpt-6  provider=codex  scope=all_models  remaining=90%  spendPriority=0.9  runway=through_reset  -> eligible
+  candidate: cursor:claude-sonnet-decoy  provider=cursor  scope=all_models  remaining=90%  spendPriority=0.5  runway=through_reset  -> eligible
+  candidate: pi:google/gemini-decoy  provider=google  -> eligible, unranked: provider google not in the quota snapshot: disclosed uncertainty
+  candidate: claude:Claude-Sonnet-5  provider=claude  scope=all_models  remaining=80%  spendPriority=0.1  runway=through_reset  -> eligible
+  candidate: agy:Gemini-3-pro  provider=agy  scope=all_models  remaining=60%  spendPriority=0.2  runway=through_reset  -> eligible
+  candidate: pi:strata/qwen  provider=strata  -> eligible, unranked: provider strata not in the quota snapshot: disclosed uncertainty
+  profile: --harness 'codex' --model 'gpt-6'
+  [exit=0 selector_runs=1 elapsed_ms=348 record={"task":"t1","status":"clear","profile":{"harness":"codex","model":"gpt-6","effort":null}}]
+
+=== unusable output multidoc: {"answer":"wait"}{"answer":"sonnet"}
+  status: clear
+  note: rule matched
+  selector: flex-selector --mode two words $(touch PWNED); echo x -> wait sonnet; no eligible candidate in the pool matches that answer; fell back to the existing selection
+  note: 2 eligible candidate(s) unranked (google, strata)
+  candidate: codex:gpt-6  provider=codex  scope=all_models  remaining=90%  spendPriority=0.9  runway=through_reset  -> eligible
+  candidate: cursor:claude-sonnet-decoy  provider=cursor  scope=all_models  remaining=90%  spendPriority=0.5  runway=through_reset  -> eligible
+  candidate: pi:google/gemini-decoy  provider=google  -> eligible, unranked: provider google not in the quota snapshot: disclosed uncertainty
+  candidate: claude:Claude-Sonnet-5  provider=claude  scope=all_models  remaining=80%  spendPriority=0.1  runway=through_reset  -> eligible
+  candidate: agy:Gemini-3-pro  provider=agy  scope=all_models  remaining=60%  spendPriority=0.2  runway=through_reset  -> eligible
+  candidate: pi:strata/qwen  provider=strata  -> eligible, unranked: provider strata not in the quota snapshot: disclosed uncertainty
+  profile: --harness 'codex' --model 'gpt-6'
+  [exit=0 selector_runs=1 elapsed_ms=348 record={"task":"t1","status":"clear","profile":{"harness":"codex","model":"gpt-6","effort":null}}]
+
+=== unusable output trailing-junk: {"answer":"sonnet"} oops
+  status: clear
+  note: rule matched
+  selector: flex-selector --mode two words $(touch PWNED); echo x unavailable (output is not a JSON object with an answer of local, gemini, sonnet, or wait); fell back to the existing selection
+  note: 2 eligible candidate(s) unranked (google, strata)
+  candidate: codex:gpt-6  provider=codex  scope=all_models  remaining=90%  spendPriority=0.9  runway=through_reset  -> eligible
+  candidate: cursor:claude-sonnet-decoy  provider=cursor  scope=all_models  remaining=90%  spendPriority=0.5  runway=through_reset  -> eligible
+  candidate: pi:google/gemini-decoy  provider=google  -> eligible, unranked: provider google not in the quota snapshot: disclosed uncertainty
+  candidate: claude:Claude-Sonnet-5  provider=claude  scope=all_models  remaining=80%  spendPriority=0.1  runway=through_reset  -> eligible
+  candidate: agy:Gemini-3-pro  provider=agy  scope=all_models  remaining=60%  spendPriority=0.2  runway=through_reset  -> eligible
+  candidate: pi:strata/qwen  provider=strata  -> eligible, unranked: provider strata not in the quota snapshot: disclosed uncertainty
+  profile: --harness 'codex' --model 'gpt-6'
+  [exit=0 selector_runs=1 elapsed_ms=374 record={"task":"t1","status":"clear","profile":{"harness":"codex","model":"gpt-6","effort":null}}]
+
+=== missing command
+  status: clear
+  note: rule matched
+  selector: no-such-selector-cmd unavailable (command not found); fell back to the existing selection
+  note: 2 eligible candidate(s) unranked (google, strata)
+  candidate: codex:gpt-6  provider=codex  scope=all_models  remaining=90%  spendPriority=0.9  runway=through_reset  -> eligible
+  candidate: cursor:claude-sonnet-decoy  provider=cursor  scope=all_models  remaining=90%  spendPriority=0.5  runway=through_reset  -> eligible
+  candidate: pi:google/gemini-decoy  provider=google  -> eligible, unranked: provider google not in the quota snapshot: disclosed uncertainty
+  candidate: claude:Claude-Sonnet-5  provider=claude  scope=all_models  remaining=80%  spendPriority=0.1  runway=through_reset  -> eligible
+  candidate: agy:Gemini-3-pro  provider=agy  scope=all_models  remaining=60%  spendPriority=0.2  runway=through_reset  -> eligible
+  candidate: pi:strata/qwen  provider=strata  -> eligible, unranked: provider strata not in the quota snapshot: disclosed uncertainty
+  profile: --harness 'codex' --model 'gpt-6'
+  [exit=0 selector_runs=0 elapsed_ms=341 record={"task":"t1","status":"clear","profile":{"harness":"codex","model":"gpt-6","effort":null}}]
+
+=== exit 3 after printing a valid answer
+  status: clear
+  note: rule matched
+  selector: bash -c echo {\"answer\":\"sonnet\"}; exit 3 unavailable (failed with exit 3); fell back to the existing selection
+  note: 2 eligible candidate(s) unranked (google, strata)
+  candidate: codex:gpt-6  provider=codex  scope=all_models  remaining=90%  spendPriority=0.9  runway=through_reset  -> eligible
+  candidate: cursor:claude-sonnet-decoy  provider=cursor  scope=all_models  remaining=90%  spendPriority=0.5  runway=through_reset  -> eligible
+  candidate: pi:google/gemini-decoy  provider=google  -> eligible, unranked: provider google not in the quota snapshot: disclosed uncertainty
+  candidate: claude:Claude-Sonnet-5  provider=claude  scope=all_models  remaining=80%  spendPriority=0.1  runway=through_reset  -> eligible
+  candidate: agy:Gemini-3-pro  provider=agy  scope=all_models  remaining=60%  spendPriority=0.2  runway=through_reset  -> eligible
+  candidate: pi:strata/qwen  provider=strata  -> eligible, unranked: provider strata not in the quota snapshot: disclosed uncertainty
+  profile: --harness 'codex' --model 'gpt-6'
+  [exit=0 selector_runs=0 elapsed_ms=342 record={"task":"t1","status":"clear","profile":{"harness":"codex","model":"gpt-6","effort":null}}]
+
+=== sleeps 30s
+  status: clear
+  note: rule matched
+  selector: sleep 30 unavailable (did not answer within 5s); fell back to the existing selection
+  note: 2 eligible candidate(s) unranked (google, strata)
+  candidate: codex:gpt-6  provider=codex  scope=all_models  remaining=90%  spendPriority=0.9  runway=through_reset  -> eligible
+  candidate: cursor:claude-sonnet-decoy  provider=cursor  scope=all_models  remaining=90%  spendPriority=0.5  runway=through_reset  -> eligible
+  candidate: pi:google/gemini-decoy  provider=google  -> eligible, unranked: provider google not in the quota snapshot: disclosed uncertainty
+  candidate: claude:Claude-Sonnet-5  provider=claude  scope=all_models  remaining=80%  spendPriority=0.1  runway=through_reset  -> eligible
+  candidate: agy:Gemini-3-pro  provider=agy  scope=all_models  remaining=60%  spendPriority=0.2  runway=through_reset  -> eligible
+  candidate: pi:strata/qwen  provider=strata  -> eligible, unranked: provider strata not in the quota snapshot: disclosed uncertainty
+  profile: --harness 'codex' --model 'gpt-6'
+  [exit=0 selector_runs=0 elapsed_ms=5338 record={"task":"t1","status":"clear","profile":{"harness":"codex","model":"gpt-6","effort":null}}]
+
+=== ignores TERM, sleeps 30s
+  status: clear
+  note: rule matched
+  selector: bash -c trap "" TERM; sleep 30 unavailable (did not answer within 5s); fell back to the existing selection
+  note: 2 eligible candidate(s) unranked (google, strata)
+  candidate: codex:gpt-6  provider=codex  scope=all_models  remaining=90%  spendPriority=0.9  runway=through_reset  -> eligible
+  candidate: cursor:claude-sonnet-decoy  provider=cursor  scope=all_models  remaining=90%  spendPriority=0.5  runway=through_reset  -> eligible
+  candidate: pi:google/gemini-decoy  provider=google  -> eligible, unranked: provider google not in the quota snapshot: disclosed uncertainty
+  candidate: claude:Claude-Sonnet-5  provider=claude  scope=all_models  remaining=80%  spendPriority=0.1  runway=through_reset  -> eligible
+  candidate: agy:Gemini-3-pro  provider=agy  scope=all_models  remaining=60%  spendPriority=0.2  runway=through_reset  -> eligible
+  candidate: pi:strata/qwen  provider=strata  -> eligible, unranked: provider strata not in the quota snapshot: disclosed uncertainty
+  profile: --harness 'codex' --model 'gpt-6'
+  [exit=0 selector_runs=0 elapsed_ms=5352 record={"task":"t1","status":"clear","profile":{"harness":"codex","model":"gpt-6","effort":null}}]
+
+=== reads stdin while the resolver's own stdin is an open pipe
+  status: clear
+  note: rule matched
+  selector: bash -c n=$(wc -c); [ $n = 0 ] && echo {\"answer\":\"sonnet\"} -> sonnet
+  note: 2 eligible candidate(s) unranked (google, strata)
+  candidate: codex:gpt-6  provider=codex  scope=all_models  remaining=90%  spendPriority=0.9  runway=through_reset  -> eligible
+  candidate: cursor:claude-sonnet-decoy  provider=cursor  scope=all_models  remaining=90%  spendPriority=0.5  runway=through_reset  -> eligible
+  candidate: pi:google/gemini-decoy  provider=google  -> eligible, unranked: provider google not in the quota snapshot: disclosed uncertainty
+  candidate: claude:Claude-Sonnet-5  provider=claude  scope=all_models  remaining=80%  spendPriority=0.1  runway=through_reset  -> eligible
+  candidate: agy:Gemini-3-pro  provider=agy  scope=all_models  remaining=60%  spendPriority=0.2  runway=through_reset  -> eligible
+  candidate: pi:strata/qwen  provider=strata  -> eligible, unranked: provider strata not in the quota snapshot: disclosed uncertainty
+  profile: --harness 'claude' --model 'Claude-Sonnet-5'
+  [exit=0 selector_runs=0 elapsed_ms=391 record={"task":"t1","status":"clear","profile":{"harness":"claude","model":"Claude-Sonnet-5","effort":null}}]
+
+=== answers, exits 0, but leaves a background child holding stdout (20s)
+  status: clear
+  note: rule matched
+  selector: bash -c sleep 20 & echo {\"answer\":\"sonnet\"} -> sonnet
+  note: 2 eligible candidate(s) unranked (google, strata)
+  candidate: codex:gpt-6  provider=codex  scope=all_models  remaining=90%  spendPriority=0.9  runway=through_reset  -> eligible
+  candidate: cursor:claude-sonnet-decoy  provider=cursor  scope=all_models  remaining=90%  spendPriority=0.5  runway=through_reset  -> eligible
+  candidate: pi:google/gemini-decoy  provider=google  -> eligible, unranked: provider google not in the quota snapshot: disclosed uncertainty
+  candidate: claude:Claude-Sonnet-5  provider=claude  scope=all_models  remaining=80%  spendPriority=0.1  runway=through_reset  -> eligible
+  candidate: agy:Gemini-3-pro  provider=agy  scope=all_models  remaining=60%  spendPriority=0.2  runway=through_reset  -> eligible
+  candidate: pi:strata/qwen  provider=strata  -> eligible, unranked: provider strata not in the quota snapshot: disclosed uncertainty
+  profile: --harness 'claude' --model 'Claude-Sonnet-5'
+  [exit=0 selector_runs=0 elapsed_ms=20424 record={"task":"t1","status":"clear","profile":{"harness":"claude","model":"Claude-Sonnet-5","effort":null}}]
