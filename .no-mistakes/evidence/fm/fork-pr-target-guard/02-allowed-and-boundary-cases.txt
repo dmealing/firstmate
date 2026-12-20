@@ -1,0 +1,86 @@
+## healthy layout: origin = authorized fork, fork marked base
+origin	git@github.com:dmealing/firstmate (fetch)
+origin	git@github.com:dmealing/firstmate (push)
+upstream	git@github.com:kunchenguid/firstmate (fetch)
+upstream	git@github.com:kunchenguid/firstmate (push)
+$ <repo-root>/bin/fm-brief.sh t-ok firstmate --mode no-mistakes --project <scratch>/ok
+scaffolded: <scratch>/maint2/data/t-ok/brief.md (ship, mode=no-mistakes; replace {TASK} and {FIRSTMATE_SPEC})
+[exit 0]
+$ <repo-root>/bin/fm-spawn.sh t-ok <scratch>/ok --mode no-mistakes --yolo off --harness sh -c 'echo crew-launched; sleep 60'
+fm-gate-refuse: gate agent lifecycle permitted only against lab home <scratch>/maint2
+spawned t-ok harness=sh kind=ship mode=no-mistakes yolo=off window=firstmate:fm-t-ok worktree=<scratch>/maint2/userhome/.treehouse/ok-2585c8/1/ok
+[exit 0]
+state: home-summary.json
+t-ok.git-hooks
+t-ok.meta
+window=firstmate:fm-t-ok
+endpoint_task_id=t-ok
+worktree=<scratch>/maint2/userhome/.treehouse/ok-2585c8/1/ok
+project=<scratch>/ok
+harness=sh
+kind=ship
+mode=no-mistakes
+yolo=off
+branch=fm/t-ok
+tasktmp=/tmp/fm-t-ok
+model=default
+effort=default
+spawn_gen=s1797790188.1979936.7726
+tmux_socket=<scratch>/maint2/tmux/tmux-1000/default
+$ tmux list-windows -a
+firstmate:0: bash* (1 panes) [80x24] 
+firstmate:1: fm-t-ok (1 panes) [80x24] 
+[exit 0]
+$ tmux capture-pane -p -t fm-t-ok
+(pane excerpt)
+🌳 Entered worktree at ~/.treehouse/ok-2585c8/1/ok. Type 'exit' to return.
+crew-launched
+[exit 0]
+
+## fork layout without marker: origin = own fork, upstream = parent (parent in scope)
+$ <repo-root>/bin/fm-brief.sh t-dpr firstmate --mode direct-PR --project <scratch>/dpr
+scaffolded: <scratch>/parent/data/t-dpr/brief.md (ship, mode=direct-PR; replace {TASK} and {FIRSTMATE_SPEC})
+[exit 0]
+$ <repo-root>/bin/fm-brief.sh t-nm firstmate --mode no-mistakes --project <scratch>/dpr
+error: publication target github.com/kunchenguid/firstmate is authorized (maintainer scope github.com/kunchenguid/firstmate), but origin resolves to github.com/someone/firstmate-fork and this home holds no publication authority for github.com/someone/firstmate-fork; launch from a checkout whose origin is the authorized repository, or pass --upstream-consent github.com/someone/firstmate-fork for this one task with the captain's explicit approval
+[exit 1]
+$ <repo-root>/bin/fm-brief.sh t-dpru firstmate --mode direct-PR --project <scratch>/dpr
+error: this home runs as firstmate user/operator and holds no publication authority for github.com/kunchenguid/firstmate
+error: to let this home publish to github.com/kunchenguid/firstmate, write 'maintainer github.com/kunchenguid/firstmate' into <scratch>/user2/config/firstmate-role (docs/configuration.md "Firstmate role"), or pass --upstream-consent github.com/kunchenguid/firstmate for this one task with the captain's explicit approval
+[exit 1]
+
+## adversarial: 'github' remote name (no marker) points at authorized fork, origin at parent
+$ <repo-root>/bin/fm-role.sh check <scratch>/gh
+refused: publication target github.com/dmealing/firstmate is authorized (maintainer scope github.com/dmealing/firstmate), but origin resolves to github.com/kunchenguid/firstmate and this home holds no publication authority for github.com/kunchenguid/firstmate; launch from a checkout whose origin is the authorized repository, or pass --upstream-consent github.com/kunchenguid/firstmate for this one task with the captain's explicit approval
+[exit 1]
+
+## adversarial: origin is a local path to a clone of the parent (one hop)
+$ <repo-root>/bin/fm-role.sh check <scratch>/lp
+refused: publication target github.com/dmealing/firstmate is authorized (maintainer scope github.com/dmealing/firstmate), but origin resolves to github.com/kunchenguid/firstmate and this home holds no publication authority for github.com/kunchenguid/firstmate; launch from a checkout whose origin is the authorized repository, or pass --upstream-consent github.com/kunchenguid/firstmate for this one task with the captain's explicit approval
+[exit 1]
+
+## adversarial: origin URL rewritten to the parent by url.insteadOf
+$ <repo-root>/bin/fm-role.sh check <scratch>/io
+refused: publication target github.com/dmealing/firstmate is authorized (maintainer scope github.com/dmealing/firstmate), but origin resolves to github.com/kunchenguid/firstmate and this home holds no publication authority for github.com/kunchenguid/firstmate; launch from a checkout whose origin is the authorized repository, or pass --upstream-consent github.com/kunchenguid/firstmate for this one task with the captain's explicit approval
+[exit 1]
+
+## adversarial: origin URL unresolvable
+$ <repo-root>/bin/fm-role.sh check <scratch>/bad
+refused: this task targets firstmate's own repository (github.com/dmealing/firstmate), but the origin remote on <scratch>/bad cannot be resolved to a repository identity; launch from a checkout whose origin is the authorized repository
+[exit 1]
+$ <repo-root>/bin/fm-role.sh check <scratch>/bad upstream-consent github.com/dmealing/firstmate
+refused: this task targets firstmate's own repository (github.com/dmealing/firstmate), but the origin remote on <scratch>/bad cannot be resolved to a repository identity; launch from a checkout whose origin is the authorized repository
+[exit 1]
+$ <repo-root>/bin/fm-brief.sh t-bad firstmate --mode no-mistakes --project <scratch>/bad
+error: this task targets firstmate's own repository (github.com/dmealing/firstmate), but the origin remote on <scratch>/bad cannot be resolved to a repository identity; launch from a checkout whose origin is the authorized repository
+[exit 1]
+
+## same authorized repo, different URL spellings
+$ <repo-root>/bin/fm-role.sh check <scratch>/sp
+authorized: maintainer scope github.com/dmealing/firstmate
+[exit 0]
+
+## local-only on incident layout publishes nothing
+$ <repo-root>/bin/fm-brief.sh t-local firstmate --mode local-only --project <scratch>/inc
+scaffolded: <scratch>/user2/data/t-local/brief.md (ship, mode=local-only; replace {TASK} and {FIRSTMATE_SPEC})
+[exit 0]

@@ -1,0 +1,61 @@
+## fixture remotes (incident layout)
+fork	git@github.com:dmealing/firstmate (fetch)
+fork	git@github.com:dmealing/firstmate (push)
+origin	git@github.com:kunchenguid/firstmate (fetch)
+origin	git@github.com:kunchenguid/firstmate (push)
+remote.fork.gh-resolved base
+
+## BASE commit reproduction
+$ <scratch>/base/bin/fm-role.sh check <scratch>/inc
+authorized: maintainer scope github.com/dmealing/firstmate
+[exit 0]
+
+## TARGET: fm-brief.sh
+$ <repo-root>/bin/fm-brief.sh t-brief firstmate --mode no-mistakes --project <scratch>/inc
+error: publication target github.com/dmealing/firstmate is authorized (maintainer scope github.com/dmealing/firstmate), but origin resolves to github.com/kunchenguid/firstmate and this home holds no publication authority for github.com/kunchenguid/firstmate; launch from a checkout whose origin is the authorized repository, or pass --upstream-consent github.com/kunchenguid/firstmate for this one task with the captain's explicit approval
+[exit 1]
+ls: cannot access '<scratch>/maint/data/t-brief': No such file or directory
+
+## TARGET: fm-spawn.sh (brief scaffolded without --project, so spawn is the gate)
+$ <repo-root>/bin/fm-spawn.sh t-spawn <scratch>/inc --mode no-mistakes --yolo off --harness sh -c 'sleep 30'
+fm-gate-refuse: gate agent lifecycle permitted only against lab home <scratch>/maint
+error: spawn refused for t-spawn: publication target github.com/dmealing/firstmate is authorized (maintainer scope github.com/dmealing/firstmate), but origin resolves to github.com/kunchenguid/firstmate and this home holds no publication authority for github.com/kunchenguid/firstmate; launch from a checkout whose origin is the authorized repository, or pass --upstream-consent github.com/kunchenguid/firstmate for this one task with the captain's explicit approval
+[exit 1]
+state dir: 
+$ tmux ls
+error connecting to <scratch>/maint/tmux/tmux-1000/default (No such file or directory)
+[exit 1]
+<scratch>/inc c2ac1b0e [main]
+
+## TARGET: fm-promote.sh (scout on incident checkout)
+$ <repo-root>/bin/fm-promote.sh t-prom --mode no-mistakes --yolo off
+●━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
+●  WATCHER DOWN - SUPERVISION IS OFF
+●  1 task(s) in flight, but no watcher has a fresh beacon (last beat: never, grace 300s).
+●  Trust the emitted supervision protocol for this harness; do not use shell & for watcher repair.
+●  This is a supervision warning only; the guarded operation WILL still run.
+●  watcher supervision needs Stop-owned automatic recovery; inspect the hook registration and startup status before ending the turn.
+●━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
+warn: no registry at <scratch>/maint/data/projects.md; defaulting inc to no-mistakes off
+warn: no registry at <scratch>/maint/data/projects.md; defaulting inc to no-mistakes off
+error: promotion refused for t-prom: publication target github.com/dmealing/firstmate is authorized (maintainer scope github.com/dmealing/firstmate), but origin resolves to github.com/kunchenguid/firstmate and this home holds no publication authority for github.com/kunchenguid/firstmate; launch from a checkout whose origin is the authorized repository, or pass --upstream-consent github.com/kunchenguid/firstmate for this one task with the captain's explicit approval
+[exit 1]
+kind=scout
+project=<scratch>/inc
+window=fm-t-prom
+worktree=<scratch>/inc
+brief.md
+
+## consent variants
+$ <repo-root>/bin/fm-role.sh check <scratch>/inc upstream-consent github.com/kunchenguid/firstmate
+authorized: maintainer scope github.com/dmealing/firstmate and task consent for github.com/kunchenguid/firstmate
+[exit 0]
+$ <repo-root>/bin/fm-role.sh check <scratch>/inc upstream-consent github.com/dmealing/firstmate
+refused: publication target github.com/dmealing/firstmate is authorized (task consent for github.com/dmealing/firstmate), but origin resolves to github.com/kunchenguid/firstmate and this home holds no publication authority for github.com/kunchenguid/firstmate; launch from a checkout whose origin is the authorized repository, or pass --upstream-consent github.com/kunchenguid/firstmate for this one task with the captain's explicit approval
+[exit 1]
+$ <repo-root>/bin/fm-role.sh check <scratch>/inc upstream-consent github.com/kunchenguid/firstmate
+refused: this home holds no publication authority for github.com/dmealing/firstmate (while origin resolves to github.com/kunchenguid/firstmate under task consent for github.com/kunchenguid/firstmate); launch from a checkout whose origin is the authorized repository
+[exit 1]
+$ <repo-root>/bin/fm-role.sh check <scratch>/inc
+refused: this home runs as firstmate user/operator and holds no publication authority for github.com/dmealing/firstmate or origin github.com/kunchenguid/firstmate; launch from a checkout whose origin is the authorized repository
+[exit 1]
