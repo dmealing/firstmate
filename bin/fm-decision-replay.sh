@@ -20,25 +20,29 @@
 #   the source home; every output goes under --out, which must lie outside it.
 #   The window defaults to the three days ending at the newest outcome.
 #
-#   An event is one recorded wake: outcome rows that share a wake text, one per
-#   task, are one event, its verdict captain when any row's is; notice rows are
-#   not wakes. Each event is classed by bin/fm-router.sh under its recorded
-#   wake kind (signal, stale, check, heartbeat; anything else is unknown), a
-#   signal by every status file it names and the most severe verdict; the
-#   router share needs no model.
+#   An event is one recorded wake: consecutive outcome rows that share a wake
+#   text, one per task, recorded within five minutes of the first, are one
+#   event, its verdict captain when any row's is; notice rows are not wakes.
+#   Each event is classed by bin/fm-router.sh under its recorded wake kind
+#   (signal, stale, check, heartbeat; anything else is unknown), a signal by
+#   every status file it names and the most severe verdict, a check by the
+#   queue key its payload shape was queued under; the router share counts
+#   events and needs no model.
 #   The record holds no wake time, so it is estimated per event: 30 seconds
-#   after the first status line, among those of its tasks since their previous
-#   outcome, that is not working, resolved, or captain-held (else the last
-#   working line), and never after the outcome's own time. With no such line no
-#   status line newer than the previous outcome is used. An event's status
-#   lines are those after its task's previous event up to that bound (the
-#   latest one when none), read by their [at=] stamp; unstamped lines are
-#   skipped.
+#   after the first status line of its tasks since their previous outcome that
+#   firstmate did not write itself (resolved, captain-held), and never after the
+#   outcome's own time. With no such line no status line newer than the
+#   previous outcome is used. An event's status lines, and its task card, see
+#   only lines up to that bound, so lines written while the supervisor handled
+#   the wake are never shown; they are read by their [at=] stamp, and unstamped
+#   lines are skipped.
 #   Events the router classes as needing a model are then sampled evenly, up
 #   to --max-decisions (default 200), and each runs as one fresh decision
 #   conversation: the bin/fm-branch-prompt.sh --decision prompt, and a first
 #   message holding the home rules, the state card (bin/fm-state-card.sh), the
-#   event, and a task card. The turn runs through
+#   event, and a task card per task (title, brief path, the newest 8 open
+#   questions with a count of any left off, and the last 5 status lines). The
+#   turn runs through
 #   fm_supervision_engine_turn (bin/fm-supervision-engine-lib.sh) in
 #   record-only mode, so each Bash call is refused unrun and kept from the
 #   result's permission_denials. Spend is measured from each result's own
@@ -216,6 +220,7 @@ jq -cn --argjson s "$((SINCE - 86400))" --argjson u "$UNTIL" '
     (last // null) as $p
     | ($r.task // "") as $task
     | if $p != null and ($r.wake // "") != "" and $p.wake == $r.wake and ($p.tasks | index([$task])) == null
+         and (($r.epoch // 0) - $p.epoch) <= 300
       then .[-1] |= (.tasks += [$task]
         | .verdict = (if $r.verdict == "captain" then "captain" else .verdict end)
         | .silent = (.silent and $r.silent == true)
@@ -248,15 +253,34 @@ meta_field() {  # <task> <field>
   [ -f "$meta" ] && sed -n "s/^$2=//p" "$meta" | head -n 1
 }
 
-# trigger <task> <after> <record-epoch>: the time of the line that raised the wake.
+# trigger <task> <after> <record-epoch>: the time of the line that raised the
+# wake - the first one in that span that firstmate itself did not write.
 trigger() {
   awk -F'\t' -v p="$2" -v r="$3" '
     $1 > p && $1 <= r {
       v = $2; sub(/[ :[].*/, "", v)
-      if (v == "working") w = $1
-      else if (v != "resolved" && v != "captain-held") { found = 1; print $1; exit }
-    }
-    END { if (!found && w != "") print w }' "$OUT/status/$1"
+      if (v != "resolved" && v != "captain-held") { print $1; exit }
+    }' "$OUT/status/$1"
+}
+
+# check_key <payload>: the wake-queue key a recorded check payload was queued
+# under, for the payload shapes whose key differs from their text.
+check_key() {
+  local p=${1#check: } w
+  case "$p" in
+    "merge landed: "*) w=${p#merge landed: }; printf 'merged-%s-%s' "${w%% *}" "$(printf '%s' "$w" | awk '{ print $2 }')" ;;
+    "captain hold "*" recheck due "*) w=${p#captain hold }; printf 'captain-hold-due:%s:%s' "${w%% *}" "${p##* recheck due }" ;;
+    "followed PR needs action for "*) w=${p#followed PR needs action for }; printf 'pr-follow:%s' "${w%%:*}" ;;
+    "attention-priority "*) w=${p#attention-priority }; printf 'attention-priority:%s' "${w%%:*}" ;;
+    "contributions "*) printf 'contribution-%s' "${p#contributions }" ;;
+    "captain inbox note "*) w=${p#captain inbox note }; printf 'inbox:%s' "${w%% *}" ;;
+    "mail "*) w=${p#mail }; printf 'mail:%s' "${w%% *}" ;;
+    "supervision-host outcome "*) w=${p#supervision-host outcome }; printf 'supervision-host-return:%s' "${w%% *}" ;;
+    "supervision-handoff"*) printf 'supervision-handoff:replay' ;;
+    "pr-register: "*) printf 'pr-register' ;;
+    "park-on-review: "*) printf 'park-on-review' ;;
+    *) printf '%s' "$p" ;;
+  esac
 }
 
 # lines_between <task> <after> <upto>: the lines in that span, else the latest one.
@@ -281,12 +305,12 @@ while IFS=$'\t' read -r seq epoch kind verdict silent tasks files wake <&3; do
   tasks=${tasks#-} files=${files#-} wake=${wake#-}
   IFS=, read -ra task_list <<< "$tasks"
   IFS=, read -ra file_list <<< "$files"
-  bound=0 found=0
+  bound=0
   for t in ${task_list[@]+"${task_list[@]}"}; do
     before=${prev_record[$t]:-$((epoch - 3600))}
     at=$(trigger "$t" "$before" "$epoch")
     if [ -n "$at" ]; then
-      found=1 at=$((at + 30))
+      at=$((at + 30))
       [ "$at" -le "$epoch" ] || at=$epoch
     else
       at=$before
@@ -294,8 +318,7 @@ while IFS=$'\t' read -r seq epoch kind verdict silent tasks files wake <&3; do
     [ "$at" -le "$bound" ] || bound=$at
   done
   [ "${#task_list[@]}" -gt 0 ] || bound=$epoch
-  at=$epoch
-  [ "$found" -eq 0 ] || at=$bound
+  at=$bound
   : > "$OUT/lines/$seq"
   verdict_line=''
   for t in ${task_list[@]+"${task_list[@]}"}; do
@@ -318,7 +341,7 @@ while IFS=$'\t' read -r seq epoch kind verdict silent tasks files wake <&3; do
   if [ -z "$verdict_line" ]; then
     case "$kind" in
       signal) verdict_line=$(route signal '') ;;
-      check) verdict_line=$(route check "${wake#check: }") ;;
+      check) verdict_line=$(route check "$(check_key "$wake")") ;;
       *) verdict_line=$(route "$kind" "$kind") ;;
     esac
   fi
@@ -348,7 +371,7 @@ fi
 . "$SCRIPT_DIR/fm-classify-lib.sh"
 
 task_card() {  # <task> <upto>
-  local task=$1 upto=$2 kind project pr title open
+  local task=$1 upto=$2 kind project pr title open n
   kind=$(meta_field "$task" kind); project=$(meta_field "$task" project); pr=$(meta_field "$task" pr)
   printf '\n# TASK CARD\n\ntask=%s kind=%s project=%s pr=%s\n' "$task" "${kind:-unknown}" "${project:-unknown}" "${pr:-none}"
   title=$(jq -r --arg id "$task" '[(.queued // [])[], (.active_children // [])[] | select(.id == $id) | .title // .name // empty] | first // empty' \
@@ -361,7 +384,9 @@ task_card() {  # <task> <upto>
   if [ -z "$open" ]; then
     printf -- '- none\n'
   else
-    printf '%s\n' "$open" | awk -F'\t' '{ print "- [" $1 "] " $2 ": " $3 }' | cut -c1-400
+    printf '%s\n' "$open" | tail -n 8 | awk -F'\t' '{ print "- [" $1 "] " $2 ": " $3 }' | cut -c1-240
+    n=$(printf '%s\n' "$open" | awk 'END { print NR }')
+    [ "$n" -le 8 ] || printf -- '- (%s older open questions left off)\n' "$((n - 8))"
   fi
   printf 'Recent status lines, oldest first:\n'
   tail -n 5 "$OUT/.upto" | cut -c1-400 | sed 's/^/- /'

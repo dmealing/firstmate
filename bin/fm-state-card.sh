@@ -26,13 +26,14 @@
 #     Last decisions                                      5 lines
 #   Every line is cut to 150 characters and the whole card to 6,000. No
 #   question bodies, report text, or history beyond those lines.
-#   A captain-held row is listed only under Waiting on the captain, and a
-#   worker with a blocked decision only by that decision.
-#   14-day rule: an open decision whose age is at least 14 days
-#   and that has no hold-until date leaves the card and is counted
-#   as left off; it stays on Quarterdeck's Waiting list. A backlog hold ages
-#   by hold_age_days, a status decision by its opened_epoch; an unknown age
-#   stays on the card.
+#   Each item counts once: a captain-held row is listed only under Waiting on
+#   the captain, and a worker with an open status decision (needs-decision or
+#   blocked) only by that decision, never again as a parked or blocked worker.
+#   14-day rule, in every section: an open decision or hold whose age is at
+#   least 14 days and that has no hold-until date leaves the card and is
+#   counted as left off; it stays on Quarterdeck's Waiting list. A backlog
+#   hold ages by hold_age_days, a status decision by its opened_epoch; an
+#   unknown age stays on the card.
 #   Determinism: the card is a pure function of its inputs and --now (default
 #   the current time), and prints only the UTC date, never the time of day, so
 #   it is byte-identical while the records are unchanged.
@@ -120,16 +121,20 @@ printf '%s' "$summary" | jq -r \
   | [ $decisions[] | select(.verb != "needs-decision" and .verb != "captain-hold") ] as $other_decisions
   | [ $other_decisions[] | select(aged_out | not) ] as $other_kept
   | ($s.active_children // []) as $live
-  | [ $decisions[] | select(.verb == "captain-hold") | .id ] as $captain_ids
-  | [ $decisions[] | select(.verb == "blocked") | .id ] as $blocked_ids
+  | [ $decisions[] | select(.source != "status") | .id ] as $captain_ids
+  | [ $decisions[] | select(.source == "status") | .id ] as $status_ids
+  | ([ ($s.queued // [])[] | {key: .id, value: {hold_until: (.hold_until // null), hold_age_days: (.hold_age_days // null)}} ] | from_entries) as $hold_ages
   | [ ($s.holds // [])[]
       | .id as $id
       | select(($captain_ids | index($id)) == null)
-      | select(.source != "child-state" or ($blocked_ids | index($id)) == null) ] as $holds
+      | select(.source != "child-state" or ($status_ids | index($id)) == null)
+      | if .source == "backlog" then . + ($hold_ages[$id] // {}) else . end ] as $holds_all
+  | [ $holds_all[] | select(aged_out | not) ] as $holds
   | [ ($s.queued // [])[]
       | select((.hold_kind // null) == null and ((.unresolved_blocker_ids // []) | length) == 0) ] as $ready
   | ($s.omitted // [] | map(select(.surface == "decisions_open") | .count) | add // 0) as $decisions_omitted
   | (($asks | length) - ($asks_kept | length)) as $asks_aged
+  | (($other_decisions | length) - ($other_kept | length) + ($holds_all | length) - ($holds | length)) as $blocked_aged
   | [ $rules | splits("\n") | select(length > 0) ] as $rule_lines
   | [ $outcomes | splits("\n") | select(length > 0) | (fromjson? // empty)
       | select(type == "object" and .verb != "notice" and .verdict != "notice") ] as $outcome_rows
@@ -142,6 +147,7 @@ printf '%s' "$summary" | jq -r \
         + (if $asks_aged > 0 then " (" + ($asks_aged | tostring) + " older than " + ($max_age | tostring) + " days left off)" else "" end)
         + (if $decisions_omitted > 0 then " (" + ($decisions_omitted | tostring) + " more not in this summary)" else "" end)
         + ", blocked " + (($other_kept | length) + ($holds | length) | tostring)
+        + (if $blocked_aged > 0 then " (" + ($blocked_aged | tostring) + " older than " + ($max_age | tostring) + " days left off)" else "" end)
         + ", queued " + ($s.counts.queued // ($s.queued | length) | tostring) + "."),
       "",
       ("Standing rules (" + ($rule_lines | length | tostring) + " lines in the home prompt additions):"),

@@ -136,16 +136,23 @@ test_blocked_counts_once_and_workers_show_age() {
   printf 'working [at=%s]: start\nworking [at=%s]: more\n' "$((NOW - 3 * DAY))" "$NOW" > "$home/state/w0.status"
   jq '.decisions_open = [
         {id:"w1",key:"cred",verb:"blocked",summary:"credential missing",source:"status"},
+        {id:"w2",key:"pick",verb:"needs-decision",summary:"which way",opened_epoch:'"$NOW"',source:"status"},
         {id:"held",key:"held",verb:"captain-hold",summary:"pick one",hold_until:null,hold_age_days:1,source:"backlog"}]
       | .holds = [
         {id:"w1",title:"held",reason:"worker blocked",source:"child-state"},
+        {id:"w2",title:"held",reason:"worker parked on a question",source:"child-state"},
         {id:"held",title:"held",reason:"captain hold",source:"backlog"},
-        {id:"other",title:"held",reason:"waiting on a release",source:"backlog"}]' \
+        {id:"other",title:"held",reason:"waiting on a release",source:"backlog"},
+        {id:"stale",title:"held",reason:"an old wait",source:"backlog"}]
+      | .queued = [
+        {id:"stale",title:"held",hold_kind:"captain",hold_until:null,hold_age_days:30,unresolved_blocker_ids:[]}]' \
     "$home/summary.json" > "$home/next.json"
   mv "$home/next.json" "$home/summary.json"
   out=$(card "$home") || fail "card failed"
-  assert_contains "$out" "waiting on captain 1, blocked 2," "a captain hold and a blocked worker count once"
+  assert_contains "$out" "waiting on captain 2, blocked 2 (1 older than 14 days left off)," "holds, blocked and parked workers count once; an aged hold leaves every section"
   assert_contains "$out" "Blocked or waiting on something else (2):" "the blocked section lists each once"
+  assert_not_contains "$out" "worker parked on a question" "a worker with an open question is listed only by that question"
+  assert_not_contains "$out" "an old wait" "a hold older than 14 days leaves the blocked section too"
   assert_contains "$out" "(3d)" "a live worker shows its age from its first stamped line"
   pass "blocked work counts once and live workers show their age"
 }

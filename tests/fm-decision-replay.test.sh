@@ -115,14 +115,22 @@ test_events_are_recorded_wakes() {
     {seq: 1, epoch: $e, task: "a", wake: $wake, verdict: "routine", summary: "answered a", silent: false},
     {seq: 2, epoch: ($e + 1), task: "b", wake: $wake, verdict: "captain", summary: "b needs you", silent: false},
     {seq: 3, epoch: ($e + 2), task: "a", wake: $wake, verdict: "notice", summary: "a notice", silent: false},
-    {seq: 4, epoch: ($e + 3), task: "fleet", wake: "heartbeat", verdict: "routine", summary: "quiet", silent: true}' \
+    {seq: 4, epoch: ($e + 3), task: "fleet", wake: "heartbeat", verdict: "routine", summary: "quiet", silent: true},
+    {seq: 5, epoch: ($e + 4), task: "a", wake: "check: merge landed: a https://example.test/pr/1", verdict: "routine", summary: "landed", silent: true},
+    {seq: 6, epoch: ($e + 5), task: "a", wake: "check: captain hold a recheck due 2026-12-01", verdict: "captain", summary: "due", silent: false},
+    {seq: 7, epoch: ($e + 6), task: "a", wake: "stale: w:p (idle)", verdict: "routine", summary: "fine", silent: true},
+    {seq: 8, epoch: ($e + 900), task: "b", wake: "stale: w:p (idle)", verdict: "routine", summary: "fine", silent: true}' \
     > "$home/state/branch-outcomes.jsonl"
   bash "$REPLAY" --home "$home" --out "$out" --dry-run > "$TMP_ROOT/wakes/log" 2>&1 \
     || fail "dry run failed: $(cat "$TMP_ROOT/wakes/log")"
   assert_equals '1 a,b captain model blocked
-4 fleet routine script heartbeat-reconcile' \
+4 fleet routine script heartbeat-reconcile
+5 a routine script merged-refresh
+6 a captain show hold-due
+7 a routine script stale-peek
+8 b routine script stale-peek' \
     "$(awk -F '\t' '{ print $1, $3, $4, $6, $7 }' "$out/events.tsv")" \
-    "rows sharing a wake are one event, a notice is none, and each is classed by its wake kind"
+    "rows sharing a wake close in time are one event, a notice is none, each is classed by its wake kind, and a check by its queue key"
   message=$(cat "$out/messages/1.txt")
   assert_contains "$message" "credential missing" "the message carries the line that raised the wake"
   assert_not_contains "$message" "answered: sent it" "the supervisor's own later answer is not shown to the decision"
@@ -131,6 +139,31 @@ test_events_are_recorded_wakes() {
   assert_contains "$message" "brief=$(cd "$home" && pwd -P)/data/a/brief.md" "the task card points at the brief"
   assert_contains "$message" "State card: estate-a" "the message carries the state card"
   pass "events are recorded wakes, bounded by the wake time, with a full task card"
+}
+
+test_task_card_caps_open_questions() {
+  local home=$TMP_ROOT/cap/home out=$TMP_ROOT/cap/out message i
+  mkdir -p "$home/state" "$home/config"
+  printf 'kind=secondmate\n' > "$home/state/c.meta"
+  : > "$home/state/c.status"
+  for i in 01 02 03 04 05 06 07 08 09 10; do
+    printf 'needs-decision [at=%s] [key=q%s]: question %s\n' "$((BASE - 200 + 10#$i))" "$i" "$i" >> "$home/state/c.status"
+  done
+  jq -cn --argjson e "$((BASE - 100))" --arg wake "signal: $home/state/c.status" \
+    '{seq: 1, epoch: $e, task: "c", wake: $wake, verdict: "captain", summary: "asked", silent: false}' \
+    > "$home/state/branch-outcomes.jsonl"
+  printf 'done [at=%s] [key=child-x]: child x done: PR https://example.test/pr/9 checks green\n' "$BASE" >> "$home/state/c.status"
+  jq -cn --argjson e "$((BASE + 10))" --arg wake "signal: $home/state/c.status" \
+    '{seq: 2, epoch: $e, task: "c", wake: $wake, verdict: "captain", summary: "ready", silent: false}' \
+    >> "$home/state/branch-outcomes.jsonl"
+  bash "$REPLAY" --home "$home" --out "$out" --dry-run > "$TMP_ROOT/cap/log" 2>&1 \
+    || fail "dry run failed: $(cat "$TMP_ROOT/cap/log")"
+  message=$(cat "$out/messages/2.txt")
+  assert_contains "$message" "- [q10] needs-decision: question 10" "the newest open question is on the card"
+  assert_contains "$message" "- [q03] needs-decision: question 03" "the eighth newest open question is on the card"
+  assert_not_contains "$message" "question 02" "an older open question is left off"
+  assert_contains "$message" "- (2 older open questions left off)" "the card counts what it left off"
+  pass "the task card shows the newest open questions and counts the rest"
 }
 
 test_failed_decisions_are_charged_the_reserve() {
@@ -149,5 +182,6 @@ test_failed_decisions_are_charged_the_reserve() {
 
 fm_test_run test_dry_run_reads_the_home_without_writing
 fm_test_run test_events_are_recorded_wakes
+fm_test_run test_task_card_caps_open_questions
 fm_test_run test_failed_decisions_are_charged_the_reserve
 fm_test_run test_decisions_record_commands_and_stop_before_the_budget
