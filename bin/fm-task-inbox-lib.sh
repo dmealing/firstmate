@@ -25,6 +25,10 @@
 # Layout under <state-dir>:
 #   <task>.inbox/NNN.msg       one durable steer, numeric sequence, atomic rename
 #   <task>.inbox/handled/      the worker's `mv` here IS the acknowledgement
+#   <task>.inbox/handled/receipts.log
+#                              one receipt line per record bin/fm-task-inbox-ack.sh
+#                              moved, written by that script rather than a model
+#                              turn (fm_task_inbox_ack below)
 #   <task>.inbox/.seq.lock     serializes sequence allocation across writers
 #                              (the session and the away daemon)
 #   <task>.inbox/.ring-state   watcher re-ring ladder: "<msg>\t<count>\t<epoch>"
@@ -177,6 +181,43 @@ fm_task_inbox_delivery_lock_path() {  # <state-dir> <task-id>
 
 fm_task_inbox_handled_dir() {  # <state-dir> <task-id>
   printf '%s/%s.inbox/handled' "$1" "$2"
+}
+
+# Acknowledge records by moving each into handled/ and writing its receipt line,
+# "received [at=<epoch>]: <NNN.msg> handled", to handled/receipts.log. The script
+# writes the receipt, so a worker spends no turn and no status line on one. The
+# receipt deliberately stays out of the task's status file: there every line is
+# either a supervisor wake or a change to the worker's recorded state, and a
+# receipt is neither. A record already in handled/ is a quiet success with no
+# second receipt. Returns 0 when every name was acknowledged, 1 when any name
+# was not a record of this inbox or could not be moved.
+fm_task_inbox_ack() {  # <inbox-dir> <NNN.msg>...
+  local dir=$1 name handled rc=0
+  shift
+  handled="$dir/handled"
+  [ -d "$dir" ] && [ ! -L "$dir" ] || { echo "error: not a steering inbox: $dir" >&2; return 1; }
+  mkdir -p "$handled" 2>/dev/null || { echo "error: cannot create $handled" >&2; return 1; }
+  for name in "$@"; do
+    name=${name##*/}
+    if ! fm_task_inbox_seq_of "$name" >/dev/null; then
+      echo "error: not a steering record name: $name" >&2
+      rc=1
+      continue
+    fi
+    if [ ! -f "$dir/$name" ] || [ -L "$dir/$name" ]; then
+      [ -f "$handled/$name" ] && continue
+      echo "error: no such steering record: $dir/$name" >&2
+      rc=1
+      continue
+    fi
+    if ! mv -- "$dir/$name" "$handled/$name"; then
+      rc=1
+      continue
+    fi
+    printf 'received [at=%s]: %s handled\n' "$(date +%s)" "$name" >> "$handled/receipts.log" \
+      || echo "warning: $name acknowledged but its receipt was not written" >&2
+  done
+  return "$rc"
 }
 
 # Numeric sequence of one record basename, or fail for a non-record name.

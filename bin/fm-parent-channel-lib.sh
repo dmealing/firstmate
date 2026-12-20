@@ -60,6 +60,8 @@ _FM_PARENT_CHANNEL_LIB_DIR="$(d=${BASH_SOURCE[0]%/*}; [ "$d" != "${BASH_SOURCE[0
 . "$_FM_PARENT_CHANNEL_LIB_DIR/fm-secondmate-parent-lib.sh"
 # shellcheck source=bin/fm-classify-lib.sh
 . "$_FM_PARENT_CHANNEL_LIB_DIR/fm-classify-lib.sh"
+# shellcheck source=bin/fm-line-cap-lib.sh
+. "$_FM_PARENT_CHANNEL_LIB_DIR/fm-line-cap-lib.sh"
 
 # shellcheck disable=SC2034 # Output globals read by sourcing callers.
 FM_PARENT_CHANNEL_ID=
@@ -189,9 +191,13 @@ _fm_parent_channel_latest_for_key() {  # <path> <key> <out-var>
 # With <key>, the line is a keyed state update: it is suppressed only when it
 # repeats that key's latest line, so a state that returns to an earlier value
 # (a hold re-dated A -> B -> A) is still delivered.
+# The line is capped as written (fm_status_cap_line_var in bin/fm-line-cap-lib.sh),
+# its full text kept under this home's data/status-refs/. The cut is a pure
+# function of the line, so a retried report still deduplicates.
 fm_parent_channel_report() {  # <home> <state> <line> [key]
   local home=$1 state=$2 line=$3 key=${4:-} destination rc=0
   destination=$(fm_parent_channel_destination "$home" "$state") || rc=$?
   [ "$rc" -eq 0 ] || return "$rc"
-  fm_parent_channel_append_once "$destination" "$(status_stamp_line "$line")" "$key" || return 4
+  fm_status_cap_line_var "$line" "${FM_DATA_OVERRIDE:-$home/data}/status-refs"
+  fm_parent_channel_append_once "$destination" "$(status_stamp_line "$FM_STATUS_CAP_LINE")" "$key" || return 4
 }
