@@ -2358,7 +2358,8 @@ Any other value or an unreadable file refuses every spawn from that home before 
 Claude auto-compaction triggers roughly 33,000 tokens below the configured window, so a window set too close to the post-compaction context floor thrashes compaction on every turn.
 Before any endpoint, worktree, or task record exists, `bin/fm-spawn.sh` refuses to launch whenever the effective numeric compact window is below 150000 (a fixed 90000 post-compaction floor plus 60000 headroom), naming the rule, the floor, and the minimum in its diagnostic.
 `inherit` omits `autoCompactWindow` and is unaffected by the floor check.
-Size the window at least 100,000 tokens above the post-compaction floor, and never below 180,000 while that floor is above 80,000; 200000 is the standing choice.
+`bin/fm-spawn.sh` refuses below 150000, but the recommended size is 180,000 or more.
+Size the window at least 100,000 tokens above the post-compaction floor while that floor is above 80,000; 200000 is the standing choice.
 
 `bin/fm-spawn.sh` reads the file on every spawn and relaunch, so a change reaches the next launch without a restart.
 The file is inherited into secondmate homes, so a secondmate's own Claude crewmates use the same window.
