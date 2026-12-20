@@ -26,8 +26,8 @@
 #            {"items":[],"off":true} and exits 0, which `silent` and `terminal`
 #            turn into a quiet retirement of the source. It lists this home's
 #            items with `--status all` (`.items` or a bare array), dropping
-#            closed ones, which is where a due retry is found, then, when the
-#            page command offers
+#            closed ones; that list is where a due retry is found. Then, when
+#            the page command offers
 #            `wait --session`, blocks on it for at most 60 seconds (reading its
 #            `events` payload where each event carries `item` plus event-level
 #            trigger fields). It pauses FM_ATTENTION_POLL_SECONDS (default 10)
