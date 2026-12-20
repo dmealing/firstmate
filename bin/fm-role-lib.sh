@@ -41,7 +41,10 @@
 # whose remote.<name>.gh-resolved is base, otherwise the first remote named
 # upstream, github, or origin, reduced to lowercase host/owner/repo; a local-path remote
 # is resolved one hop through that repository's own origin, and left as
-# path:<abs> when unreadable. An unknown target never permits.
+# path:<abs> when unreadable. Because a no-mistakes gate opens pull requests
+# against the checkout's origin remote, fm_role_gate_self_publish also resolves
+# origin and requires both repositories to be authorized whenever origin differs
+# from the selected target. An unknown target never permits.
 #
 # Public functions:
 #   fm_role_file <config-dir>            - the role file path
@@ -222,7 +225,7 @@ fm_role_git_common_dir() {
 }
 
 # fm_role_publication_target <git-dir> - the repository a default publication
-# (gh pr/issue, a no-mistakes PR) would reach: the first remote whose
+# (such as gh pr/issue) would reach: the first remote whose
 # remote.<name>.gh-resolved is base, otherwise the first configured upstream,
 # github, or origin, normalized to host/owner/repo or path:<abs>. Empty when
 # the selected remote is unreadable or the repo has no such remote. Resolution
@@ -490,15 +493,34 @@ fm_role_inherit_payload() (
   printf 'maintainer %s\n' "$FM_ROLE_SCOPE" >"$3"
 )
 
+# fm_role_target_auth <target> <consent> - print the authority phrase and
+# return 0 when <target> is authorized by <consent> or the resolved FM_ROLE
+# maintainer scope; return 1 otherwise.
+fm_role_target_auth() {
+  local target=$1 consent=${2:-}
+  if [ -n "$consent" ] && [ "$consent" = "$target" ]; then
+    printf 'task consent for %s\n' "$consent"
+    return 0
+  fi
+  if [ "$FM_ROLE" = maintainer ] && [ "$FM_ROLE_SCOPE" = "$target" ]; then
+    printf 'maintainer scope %s\n' "$target"
+    return 0
+  fi
+  return 1
+}
+
 # fm_role_gate_self_publish <home> <config-dir> <project-dir> <code-root> [consent]
 # Evaluate whether this home may run a publication contract for a task on
 # firstmate's own repository. rc 0 authorized (FM_ROLE_PUB_AUTHORITY names the
 # source: maintainer scope or task consent); rc 1 refused (FM_ROLE_PUB_DENIAL
 # names the narrow reason); rc 2 the task is not on this firstmate repository
-# and the boundary does not apply. FM_ROLE_PUB_TARGET is the normalized
-# publication target when determinable.
+# and the boundary does not apply. When the project's origin remote resolves to
+# a different repository than fm_role_publication_target, both repositories must
+# be authorized. FM_ROLE_PUB_TARGET is the normalized publication target (or the
+# unauthorized origin target on a divergent-origin refusal) when determinable.
 fm_role_gate_self_publish() {
   local home=$1 config=$2 proj=$3 root=$4 consent=${5:-} lineage=0
+  local pub_auth='' origin_url='' origin_target='' origin_auth=''
   FM_ROLE_PUB_TARGET=
   # shellcheck disable=SC2034 # Output global, read by the sourcing caller.
   FM_ROLE_PUB_AUTHORITY=
@@ -528,17 +550,44 @@ fm_role_gate_self_publish() {
     FM_ROLE_PUB_DENIAL="this task targets firstmate's own repository but no publication target can be determined (no upstream, github, or origin remote on $proj)"
     return 1
   fi
-  if [ -n "$consent" ] && [ "$consent" = "$FM_ROLE_PUB_TARGET" ]; then
+  if origin_url=$(git -C "$proj" remote get-url origin 2>/dev/null) && [ -n "$origin_url" ]; then
+    origin_target=$(fm_role_remote_identity "$origin_url" "$proj")
+    if [ -z "$origin_target" ]; then
+      # shellcheck disable=SC2034 # Output global, read by the sourcing caller.
+      FM_ROLE_PUB_DENIAL="this task targets firstmate's own repository ($FM_ROLE_PUB_TARGET), but the origin remote on $proj cannot be resolved to a repository identity; launch from a checkout whose origin is the authorized repository"
+      FM_ROLE_PUB_TARGET=
+      return 1
+    fi
+  fi
+  pub_auth=$(fm_role_target_auth "$FM_ROLE_PUB_TARGET" "$consent") || pub_auth=
+  if [ -z "$origin_target" ] || [ "$origin_target" = "$FM_ROLE_PUB_TARGET" ]; then
+    if [ -n "$pub_auth" ]; then
+      # shellcheck disable=SC2034 # Output global, read by the sourcing caller.
+      FM_ROLE_PUB_AUTHORITY=$pub_auth
+      return 0
+    fi
     # shellcheck disable=SC2034 # Output global, read by the sourcing caller.
-    FM_ROLE_PUB_AUTHORITY="task consent for $consent"
+    FM_ROLE_PUB_DENIAL="this home runs as firstmate user/operator and holds no publication authority for $FM_ROLE_PUB_TARGET"
+    return 1
+  fi
+  origin_auth=$(fm_role_target_auth "$origin_target" "$consent") || origin_auth=
+  if [ -n "$pub_auth" ] && [ -n "$origin_auth" ]; then
+    # shellcheck disable=SC2034 # Output global, read by the sourcing caller.
+    FM_ROLE_PUB_AUTHORITY="$pub_auth and $origin_auth"
     return 0
   fi
-  if [ "$FM_ROLE" = maintainer ] && [ "$FM_ROLE_SCOPE" = "$FM_ROLE_PUB_TARGET" ]; then
+  if [ -n "$pub_auth" ]; then
     # shellcheck disable=SC2034 # Output global, read by the sourcing caller.
-    FM_ROLE_PUB_AUTHORITY="maintainer scope $FM_ROLE_PUB_TARGET"
-    return 0
+    FM_ROLE_PUB_DENIAL="publication target $FM_ROLE_PUB_TARGET is authorized ($pub_auth), but origin resolves to $origin_target and this home holds no publication authority for $origin_target; launch from a checkout whose origin is the authorized repository"
+    FM_ROLE_PUB_TARGET=$origin_target
+    return 1
+  fi
+  if [ -n "$origin_auth" ]; then
+    # shellcheck disable=SC2034 # Output global, read by the sourcing caller.
+    FM_ROLE_PUB_DENIAL="this home holds no publication authority for $FM_ROLE_PUB_TARGET (while origin resolves to $origin_target under $origin_auth); launch from a checkout whose origin is the authorized repository"
+    return 1
   fi
   # shellcheck disable=SC2034 # Output global, read by the sourcing caller.
-  FM_ROLE_PUB_DENIAL="this home runs as firstmate user/operator and holds no publication authority for $FM_ROLE_PUB_TARGET"
+  FM_ROLE_PUB_DENIAL="this home runs as firstmate user/operator and holds no publication authority for $FM_ROLE_PUB_TARGET or origin $origin_target; launch from a checkout whose origin is the authorized repository"
   return 1
 }

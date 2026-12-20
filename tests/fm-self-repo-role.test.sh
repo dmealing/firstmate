@@ -291,7 +291,11 @@ test_check_gh_resolved_base_selects_fork() {
   assert_contains "$out" "no publication authority for github.com/kunchenguid/firstmate" \
     "without a marker upstream must remain the publication target"
   out=$(check_as "$fork" "$user_home" "$fork" upstream-consent github.com/kunchenguid/firstmate); rc=$?
-  expect_code 0 "$rc" "without a marker consent for upstream must authorize (got: $out)"
+  expect_code 1 "$rc" "without a marker consent for upstream alone must not cover unauthorized origin (got: $out)"
+  assert_contains "$out" "github.com/kunchenguid/firstmate" "the refusal must name the selected target"
+  assert_contains "$out" "github.com/someone/firstmate-fork" "the refusal must name the unauthorized origin"
+  out=$(check_as "$fork" "$fork_home" "$fork" upstream-consent github.com/kunchenguid/firstmate); rc=$?
+  expect_code 0 "$rc" "without a marker fork scope plus upstream consent must authorize both targets (got: $out)"
 
   git -C "$fork" config remote.origin.gh-resolved base
   out=$(check_as "$fork" "$fork_home" "$fork"); rc=$?
@@ -318,6 +322,99 @@ test_check_gh_resolved_base_selects_fork() {
   out=$(check_as "$fork" "$user_home" "$fork" upstream-consent github.com/kunchenguid/firstmate); rc=$?
   expect_code 1 "$rc" "a selected remote without a URL must not fall back to authorized upstream (got: $out)"
   pass "fm-role.sh check: gh-resolved base selects the exact fork target, otherwise legacy precedence holds"
+}
+
+# A checkout whose origin differs from its gh-resolved=base (or upstream/github)
+# target must authorize both repositories: no-mistakes opens pull requests
+# against origin even when another remote is marked gh-resolved=base.
+test_check_divergent_origin_requires_both_authorized() {
+  local root fork_co orig_co spawn_co user_home fork_home out rc
+  root=$(make_lineage_root div-root https://github.com/kunchenguid/firstmate)
+  fork_co=$(clone_with_origin "$root" div-fork-base https://github.com/kunchenguid/firstmate)
+  git -C "$fork_co" remote add fork https://github.com/dmealing/firstmate
+  git -C "$fork_co" config remote.fork.gh-resolved base
+
+  user_home=$(make_role_home div-user)
+  fork_home=$(make_role_home div-maint 'maintainer github.com/dmealing/firstmate')
+
+  # Origin upstream + fork base in scope -> refused, naming both repos and remedy.
+  out=$(check_as "$root" "$fork_home" "$fork_co"); rc=$?
+  expect_code 1 "$rc" "origin upstream with fork base in scope must be refused (got: $out)"
+  assert_contains "$out" "github.com/dmealing/firstmate" "the refusal must name the selected fork target"
+  assert_contains "$out" "github.com/kunchenguid/firstmate" "the refusal must name the origin target"
+  assert_contains "$out" "launch from a checkout whose origin is the authorized repository" \
+    "the refusal must name the checkout remedy"
+
+  # User role on the same divergent checkout -> refused with user/operator and both repos.
+  out=$(check_as "$root" "$user_home" "$fork_co"); rc=$?
+  expect_code 1 "$rc" "a user home on a divergent checkout must be refused (got: $out)"
+  assert_contains "$out" "user/operator" "a user refusal must still name user/operator"
+  assert_contains "$out" "github.com/dmealing/firstmate" "the user refusal must name the selected target"
+  assert_contains "$out" "github.com/kunchenguid/firstmate" "the user refusal must name origin"
+
+  # Consent covering origin (while maintainer scope covers fork base) -> allowed.
+  out=$(check_as "$root" "$fork_home" "$fork_co" upstream-consent github.com/kunchenguid/firstmate); rc=$?
+  expect_code 0 "$rc" "maintainer scope on fork base plus consent covering origin must authorize (got: $out)"
+  assert_contains "$out" "maintainer scope github.com/dmealing/firstmate" \
+    "the authority must record the maintainer scope"
+  assert_contains "$out" "task consent for github.com/kunchenguid/firstmate" \
+    "the authority must record the origin task consent"
+
+  # Consent covering origin alone on a user home does not authorize the fork base.
+  out=$(check_as "$root" "$user_home" "$fork_co" upstream-consent github.com/kunchenguid/firstmate); rc=$?
+  expect_code 1 "$rc" "consent for origin alone must not authorize an unauthorized fork base (got: $out)"
+  assert_contains "$out" "github.com/dmealing/firstmate" "the refusal must name the unauthorized fork base"
+  assert_contains "$out" "github.com/kunchenguid/firstmate" "the refusal must name the consented origin"
+
+  # Origin equals scope (single remote, or equivalent URL spelling) -> allowed.
+  orig_co=$(clone_with_origin "$root" div-origin-eq https://github.com/dmealing/firstmate.git)
+  out=$(check_as "$root" "$fork_home" "$orig_co"); rc=$?
+  expect_code 0 "$rc" "a checkout whose origin equals the maintainer scope must authorize (got: $out)"
+  assert_contains "$out" "authorized: maintainer scope github.com/dmealing/firstmate" \
+    "single-target authorization must preserve its authority format"
+
+  git -C "$orig_co" remote add fork git@github.com:dmealing/firstmate
+  git -C "$orig_co" config remote.fork.gh-resolved base
+  out=$(check_as "$root" "$fork_home" "$orig_co"); rc=$?
+  expect_code 0 "$rc" "equivalent URL spellings for origin and fork base must authorize (got: $out)"
+
+  # Unresolvable origin URL fails closed even when fork base is in scope.
+  git -C "$fork_co" remote set-url origin https://github.com
+  out=$(check_as "$root" "$fork_home" "$fork_co"); rc=$?
+  expect_code 1 "$rc" "an unresolvable origin URL must fail closed (got: $out)"
+  assert_contains "$out" "cannot be resolved to a repository identity" \
+    "an unresolvable origin must report the narrow reason"
+
+  # End-to-end dispatch against a real-lineage clone of ROOT: fm-spawn.sh
+  # refuses at dispatch (and suggests consent for origin, not the already-
+  # authorized fork), passes the gate once consent covers origin, and
+  # local-only stays unaffected.
+  spawn_co=$(clone_with_origin "$ROOT" div-spawn-co https://github.com/kunchenguid/firstmate)
+  git -C "$spawn_co" remote add fork https://github.com/dmealing/firstmate
+  git -C "$spawn_co" config remote.fork.gh-resolved base
+
+  write_ship_brief "$fork_home" spawn-div-refuse
+  rc=0
+  out=$(run_spawn "$fork_home" spawn-div-refuse "$spawn_co" claude --mode no-mistakes --yolo off) || rc=$?
+  [ "$rc" -ne 0 ] || fail "fm-spawn.sh must refuse a ship launched from a divergent-origin checkout"
+  assert_contains "$out" "spawn refused for spawn-div-refuse" "the spawn refusal must name the task"
+  assert_contains "$out" "github.com/dmealing/firstmate" "the spawn refusal must name the fork base"
+  assert_contains "$out" "github.com/kunchenguid/firstmate" "the spawn refusal must name the origin"
+  assert_contains "$out" "launch from a checkout whose origin is the authorized repository" \
+    "the spawn refusal must name the remedy"
+  assert_contains "$out" "--upstream-consent github.com/kunchenguid/firstmate" \
+    "the spawn refusal hint must name the unauthorized origin repository"
+  assert_absent "$fork_home/state/spawn-div-refuse.meta" "a refused spawn must write no metadata"
+
+  write_ship_brief "$fork_home" spawn-div-allow " upstream-consent=github.com/kunchenguid/firstmate"
+  out=$(run_spawn "$fork_home" spawn-div-allow "$spawn_co" claude --mode no-mistakes --yolo off \
+    --upstream-consent github.com/kunchenguid/firstmate)
+  assert_not_contains "$out" "spawn refused" "consent covering origin must pass the spawn gate"
+
+  out=$(FM_HOME="$fork_home" FM_CONFIG_OVERRIDE="$fork_home/config" FM_DATA_OVERRIDE="$fork_home/data" \
+    "$BRIEF" brief-div-local firstmate --mode local-only --project "$spawn_co" 2>&1); rc=$?
+  expect_code 0 "$rc" "local-only on a divergent-origin checkout must remain allowed (got: $out)"
+  pass "fm-role.sh check: divergent origin requires both targets authorized and refuses at dispatch"
 }
 
 # Lineage that cannot be determined refuses, and a firstmate-lineage project
@@ -754,6 +851,7 @@ test_check_wrong_scope_and_remote_presence_do_not_authorize
 test_check_equivalent_remote_spellings_are_one_repo
 test_check_fork_lineage_reaches_the_gate
 test_check_gh_resolved_base_selects_fork
+test_check_divergent_origin_requires_both_authorized
 test_check_undeterminable_lineage_and_target_refuse
 test_check_task_consent_authorizes_one_task
 test_secondmate_cannot_self_grant
