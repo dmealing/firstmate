@@ -47,8 +47,8 @@
 # silent     Exit 0 only for a capture that carries no items.
 # relisten   Exit 0: the runner keeps polling after a capture.
 # autohandle Apply what the intake does not own, then acknowledge the capture.
-#            Every captured answer is first acknowledged on the page (received),
-#            with no model turn. A plain or Backlog answer is then replayed
+#            Every captured answer or snooze is first acknowledged on the page
+#            (received), with no model turn. A plain or Backlog answer is then replayed
 #            through the intake with the runner's own provenance (an exact
 #            replay of an applied answer is a no-op that reports it closed); one
 #            that closed retires its item, and one that was skipped or refused
@@ -326,14 +326,15 @@ set_deferral() {  # <key> <field> <value> <epoch>
   fm_attention_unlock "$STATE"
 }
 
-# Received: acknowledge the answer on the page the moment the capture holds
-# it, with no model turn. The deferral stamped first makes the answer due
-# again at once if this process dies before it is applied, because an
+# Received: acknowledge the answer or snooze on the page the moment the capture
+# holds it, with no model turn. For an answer the deferral stamped first makes it
+# due again at once if this process dies before it is applied, because an
 # acknowledged answer is otherwise not reported again.
 mark_received() {  # <item-json>
   local key
   key=$(jq -r '.key' <<<"$1")
-  set_deferral "$key" deferred "$(jq -r '.answeredAt' <<<"$1")" 0 || true
+  [ "$(jq -r '.trigger' <<<"$1")" != answer ] \
+    || set_deferral "$key" deferred "$(jq -r '.answeredAt' <<<"$1")" 0 || true
   page_ack "$key" || true
 }
 
@@ -456,9 +457,9 @@ apply_snooze() {  # <item-json>
     file=$(fm_attention_rec_path "$STATE" "$key")
     if [ -f "$file" ] && rec_lock; then
       fm_attention_rec_set "$file" snoozed "$until"
+      fm_attention_rec_set "$file" snooze_deferred ''
       fm_attention_unlock "$STATE"
     fi
-    page_ack "$key" || true
     record_result "$key" "re-held until $until"
   else
     record_failure "$item" "$(refusal_reason "$err")"
@@ -475,7 +476,7 @@ cmd_autohandle() {
     key=$(jq -r '.key' <<<"$item")
     fm_attention_slug_valid "$(jq -r '.task' <<<"$item")" || continue
     RESPONSE_ID=$(jq -r '.responseId // ""' <<<"$item")
-    [ "$trigger" != answer ] || mark_received "$item"
+    mark_received "$item"
     rc=0
     superseded "$key" || rc=$?
     if [ "$rc" -eq 2 ]; then

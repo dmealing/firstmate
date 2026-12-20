@@ -42,7 +42,8 @@
 #          an earlier hold or of a task that is no longer an open captain call
 #          (an undecidable check leaves it alone), and, with
 #          `auto-recheck-days=N`, file one re-check request per aged call at
-#          most every N days.
+#          most every N days, raising one `check: reconcile-request <id>`
+#          notification for each newly filed request.
 # serve    Make sure exactly one machine-wide page server is up: adopt an
 #          active user service, start an installed one, reuse a healthy
 #          listener on the port, otherwise start the web command detached under
@@ -275,7 +276,8 @@ publish_record() {  # <record-json>
   fi
   printf '%s\n' "$body" | axi "${args[@]}" >/dev/null 2>&1 || return 1
   rec_set "$file" key "$key" && rec_set "$file" mode "$mode" \
-    && { [ "$CAP_SNOOZE" = 0 ] || [ "$keep_snooze" = 1 ] || rec_set "$file" snoozed "$sent"; } \
+    && { [ "$CAP_SNOOZE" = 0 ] || [ "$keep_snooze" = 1 ] \
+      || { { [ "$sent" = "$recorded" ] || rec_set "$file" snooze_deferred ''; } && rec_set "$file" snoozed "$sent"; }; } \
     && rec_set "$file" digest "$digest"
 }
 
@@ -318,11 +320,11 @@ publish_task() {  # <task-id> [note]
   fm_attention_slug_valid "$id" || die "invalid task id: $id"
   home_identity
   need_cli
-  load_records || die "cannot read this home's backlog"
+  lock_items
+  load_records || { unlock_items; die "cannot read this home's backlog"; }
   records=$(captain_records)
   record=$(jq -c --arg id "$id" '[.[] | select(.id == $id)][0] // empty' <<<"$records")
-  [ -n "$record" ] || return 0
-  lock_items
+  [ -n "$record" ] || { unlock_items; return 0; }
   if [ "${2:-}" = note ]; then
     result=$(note_result "$record")
     key=$(fm_attention_key "$HOME_ID" "$id" "$(fm_attention_call_generation "$STATE" "$record")")
@@ -364,16 +366,16 @@ cmd_settle() {
 }
 
 cmd_sync() {
-  local records record file id key current_keys open_rc rc=0 days stamp now due generation json entry line
+  local records record file id key current_keys open_rc rc=0 days stamp now due generation json entry fresh=' '
   local -a recheck=() pending=()
   home_identity
   # Before anything that needs the page, so answers are heard even when the flag
   # was turned on mid-session or an earlier registration failed.
   ( cmd_listen ) >/dev/null || rc=1
   need_cli
-  load_records || die "cannot read this home's backlog"
-  records=$(captain_records)
   lock_items
+  load_records || { unlock_items; die "cannot read this home's backlog"; }
+  records=$(captain_records)
   if json=$(axi list --session "$HOME_ID" --status all --json 2>/dev/null) \
     && PAGE_KEYS=$(jq -r '.items[].key' <<<"$json" 2>/dev/null); then
     PAGE_LISTED=1
@@ -424,6 +426,7 @@ cmd_sync() {
       due=$((stamp + days * 86400))
       [ "$now" -ge "$due" ] || continue
       recheck+=("$id")
+      [ -e "$STATE/reconcile-requests/$id.request" ] || fresh+="$id "
       pending+=("$id $file")
     done < <(jq -r '.[] | select(.hold_bucket == "aged") | .id' <<<"$records")
   fi
@@ -438,8 +441,15 @@ cmd_sync() {
     for entry in "${pending[@]}"; do
       id=${entry%% *}
       file=${entry#* }
-      line="reconcile: $id"
-      [ ! -f "$file" ] || ! grep -Fxq -- "$line" <<<"$json" || rec_set "$file" rechecked_at "$now" || rc=1
+      grep -Fxq -- "reconcile: $id" <<<"$json" || continue
+      case "$fresh" in
+        *" $id "*)
+          fm_wake_append check "reconcile-request:$id" \
+            "check: reconcile-request $id: this aged captain call has a new re-check request; re-check whether it is still open" \
+            >/dev/null || rc=1
+          ;;
+      esac
+      [ ! -f "$file" ] || rec_set "$file" rechecked_at "$now" || rc=1
     done
     unlock_items
   fi

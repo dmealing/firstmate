@@ -23,7 +23,7 @@ Optional `key=value` lines tune it; blank lines and `#` comments are ignored, an
 | `url` | the tailnet address, else `127.0.0.1`, with the port | The link firstmate prints. |
 | `home-id` | the second mate identity, else `main` | This home's id in item keys and as the page session. |
 | `label` | the home id | The plain name the page shows for this home. |
-| `auto-recheck-days` | off | File one re-check request per aged call at most every N days. |
+| `auto-recheck-days` | off | File one re-check request per aged call at most every N days. Each newly filed request raises one `check: reconcile-request <id>` notification. |
 
 ## How firstmate talks to the page
 
@@ -99,7 +99,7 @@ A Later that is not applied yet keeps the captain's date on the page while it wa
 
 The listener writes back onto the item twice, with no model turn, so the page can show that an answer is in flight and what became of it:
 
-1. **Received.** As soon as the listener holds the answer, it acknowledges the item through the page command's `ack`, which sets the item's `acknowledged` flag.
+1. **Received.** As soon as the listener holds an answer or a Later, it acknowledges the item through the page command's `ack`, which sets the item's `acknowledged` flag.
 2. **Result.** When the home has acted, it writes one line saying so: closed, released, released to the backlog, parked, re-held until a date, re-checking, or not applied with the reason.
    A page command that offers a `result` command takes the line there.
    Today's page command has none, so `bin/fm-attention.sh result` writes it as the item body's final `Result: <line>` line through `add`, replacing any earlier one, which also works on a resolved item.

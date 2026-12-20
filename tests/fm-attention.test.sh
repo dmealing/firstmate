@@ -639,7 +639,13 @@ auto-recheck-days=7')
   rm -f "$home/state/reconcile-requests"
   attention "$home" sync || fail "second sync failed"
   [ -f "$home/state/reconcile-requests/old-call.request" ] || fail "the failed re-check was not retried"
-  pass "an automatic re-check that was not filed is retried by the next sync"
+  [ "$(grep -c 'check: reconcile-request old-call' "$home/state/.wake-queue")" = 1 ] \
+    || fail "the new re-check request did not raise one wake: $(cat "$home/state/.wake-queue" 2>/dev/null)"
+  sed -i.bak 's/^rechecked_at=.*/rechecked_at=0/' "$home"/state/attention/items/old-call.*.rec
+  attention "$home" sync || fail "third sync failed"
+  [ "$(grep -c 'check: reconcile-request old-call' "$home/state/.wake-queue")" = 1 ] \
+    || fail "an already-filed re-check raised another wake: $(cat "$home/state/.wake-queue")"
+  pass "an automatic re-check that was not filed is retried, and a new request wakes once"
 }
 
 # A tasks-axi that fails the first call whose arguments contain the text in
@@ -730,6 +736,37 @@ test_a_failed_later_keeps_the_captains_date() {
   pass "a Later that failed keeps the captain's date on the page until its retry applies it"
 }
 
+test_a_failed_later_never_outlives_a_new_date() {
+  local home key next today
+  today=$(date -u +%Y-%m-%d)
+  for next in redated later; do
+    home=$(page_home "later-overtaken-$next")
+    key=fm:testhome:dated:1:$STAMP
+    FAKE_ATTENTION_CAPS=snooze captain "$home" hold dated --title "Dated" --reason "captain must decide" --repo sample \
+      --until 2099-01-01 >/dev/null || fail "hold failed"
+    page_cli "$home" snooze "$key" --until 2099-02-03
+    arm_listener "$home"
+    fail_tasks_once "$home" "2099-02-03"
+    FAKE_ATTENTION_CAPS=snooze run_listener_once "$home" attention-testhome >/dev/null
+    [ ! -e "$home/fail-once" ] || fail "the injected re-hold failure never fired"
+    [ "$(jq -r '.acknowledged' <<<"$(page_item "$home" "$key")")" = true ] \
+      || fail "a refused Later was never marked received"
+    if [ "$next" = redated ]; then
+      FAKE_ATTENTION_CAPS=snooze captain "$home" hold dated --reason "captain must decide" --until 2099-03-04 >/dev/null \
+        || fail "re-dating hold failed"
+    else
+      page_cli "$home" snooze "$key" --until 2099-03-04
+      rm -f "$home/once.done"
+      FAKE_ATTENTION_CAPS=snooze run_listener_once "$home" attention-testhome >/dev/null
+    fi
+    FAKE_ATTENTION_CAPS=snooze captain "$home" hold dated --reason "captain decides now" >/dev/null \
+      || fail "undated hold failed"
+    [ "$(jq -r '.snoozedUntil' <<<"$(page_item "$home" "$key")")" = "$today" ] \
+      || fail "an overtaken Later ($next) kept a live call snoozed: $(page_item "$home" "$key")"
+  done
+  pass "a re-date or a newer Later ends a failed Later, and a refused one is acknowledged"
+}
+
 test_response_ids_reach_ack_and_result_when_offered() {
   local home key item body
   home=$(page_home response-ids)
@@ -788,4 +825,5 @@ test_removing_the_flag_retires_the_listener
 test_an_interrupted_park_is_finished_not_asked_again
 test_an_interrupted_answer_close_is_finished
 test_a_failed_later_keeps_the_captains_date
+test_a_failed_later_never_outlives_a_new_date
 test_response_ids_reach_ack_and_result_when_offered
