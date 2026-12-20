@@ -1,0 +1,11 @@
+$ fm-dispatch-resolve.sh (fixed-class rule_1 brief; flex selector present on rule_2; quota-gate flex answer=gemini)
+dispatch-resolve:
+  status: clear
+  model: jev-1.13.0   latency_ms: 3   tokens: 812/60
+  rule: rule_1 (Genuinely hard feature work on the app.)   confidence: 0.9
+  probabilities: rule_1=0.96 rule_2=0.02 default=0.02
+  note: rule rule_1 floor model:fable below 20%: fall through to default
+  candidate: claude:opus  provider=claude  scope=all_models  remaining=79%  spendPriority=-0.4627  runway=projected_exhaustion  -> eligible
+  profile: --harness 'claude' --model 'opus'
+[stderr] 
+[exit] 0

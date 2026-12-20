@@ -1,0 +1,6 @@
+$ fm-dispatch-resolve.sh brief.md  (rules=rules.base.json, quota-gate answer=sonnet, mode=answer)
+dispatch-resolve:
+  status: error
+  reason: response is not a rule Choice answer
+[stderr] dispatch-resolve: error (response is not a rule Choice answer)
+[exit] 0

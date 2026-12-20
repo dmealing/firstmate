@@ -1,0 +1,16 @@
+$ fm-dispatch-resolve.sh (rules=rules.floored.json, quota-gate flex answer=sonnet, mode=answer)
+dispatch-resolve:
+  status: clear
+  model: jev-1.13.0   latency_ms: 3   tokens: 812/60
+  rule: rule_2 (A flexible worker task.)   confidence: 0.9
+  probabilities: rule_1=0.02 rule_2=0.96 default=0.02
+  note: rule matched
+  selector: quota-gate flex --json -> sonnet; every candidate matching that answer is unranked and its declared floor cannot be verified; treated as unmatched; fell back to the existing selection
+  note: 2 eligible candidate(s) unranked (claude, local)
+  candidate: pi:strata/qwen  provider=local  -> eligible, unranked: provider local not in the quota snapshot: disclosed uncertainty
+  candidate: agy:Gemini 3.8 Flash (High)  provider=agy  scope=all_models  remaining=64%  spendPriority=0.4  runway=through_reset  -> eligible
+  candidate: claude:claude-sonnet-5-5  provider=claude  scope=model:missing-floor  remaining=-%  spendPriority=-  runway=-  -> eligible, unranked: profile floor model:missing-floor is unverifiable: not rankable: disclosed uncertainty
+  candidate: cursor:cursor-grok-4.6-medium  provider=cursor  scope=all_models  remaining=91%  spendPriority=0.7597  runway=through_reset  -> eligible
+  profile: --harness 'cursor' --model 'cursor-grok-4.6-medium'
+[stderr] 
+[exit] 0
