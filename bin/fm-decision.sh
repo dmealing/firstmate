@@ -29,10 +29,15 @@
 #   every answer (fm_decision_tell_tagged in bin/fm-decision-lib.sh).
 #
 # SETTLE, in this order, each step safe to repeat after a crash:
-#   follow-ups, news for the captain, the outcome store, the journal line
-#   (`decision.made` in the fleet ledger), the task's status cursor, the queue
-#   acknowledgement, and last the removal of the record. The acknowledgement is
-#   never reached without the journal line.
+#   follow-ups, the answer to each captain inbox note, news for the captain, the
+#   outcome store, the journal line (`decision.made` in the fleet ledger), the
+#   task's status cursor, the queue acknowledgement, and last the removal of the
+#   record. The acknowledgement is never reached without the journal line.
+#   A note's answer is the decision's `captain` words, or its summary when it has
+#   none, published with `fm-inbox.sh reply`; then the note is acknowledged. A
+#   reply the decision published itself stands. A note that cannot be answered
+#   keeps its event, which is tried again. Words a reply already carries to the
+#   captain are not sent as news too.
 #
 # flush  Send the news Quarterdeck has not taken yet (state/dispatch/outbox/).
 #
@@ -157,6 +162,9 @@ capture_lines() {
   status_new_lines_since_cursor "$STATUS_FILE" "$end" > "$DIR/lines" 2>/dev/null || tail -n 1 "$STATUS_FILE" > "$DIR/lines"
 }
 
+# The captain inbox notes this event is about.
+note_ids() { cut -f4 "$DIR/queue" | sed -n 's/^inbox:\([A-Za-z0-9-]*\)$/\1/p' | sort -u; }
+
 event_text() {
   local id
   cut -f3- "$DIR/queue" | awk -F '\t' '{ print "- " $1 " " $2 ": " $3 }' | fm_decision_lines 2000 "$DIR/queue"
@@ -164,9 +172,9 @@ event_text() {
   # A captain note's wake carries only its first words.
   while IFS= read -r id; do
     [ -f "$STATE/inbox/$id.note" ] || continue
-    printf 'Captain inbox note %s, in full. Once handled: bin/fm-inbox.sh drain --ack %s\n' "$id" "$id"
+    printf 'Captain inbox note %s, in full. Your DECISION line is published as the reply to it, and the note is then acknowledged for you.\n' "$id"
     awk 'found { print; next } /^--$/ { found = 1 }' "$STATE/inbox/$id.note" | fm_decision_lines 2000 "$STATE/inbox/$id.note" '  '
-  done < <(cut -f4 "$DIR/queue" | sed -n 's/^inbox:\([A-Za-z0-9-]*\)$/\1/p')
+  done < <(note_ids)
   while IFS= read -r id; do
     printf 'Follow-up left by an earlier decision, now due: %s\n' "$("$SCRIPT_DIR/fm-followup.sh" text "$id")"
   done < "$DIR/follow-ups"
@@ -328,8 +336,50 @@ if ! done_step follow-ups; then
   mark_step follow-ups
 fi
 
+note_file() {  # <note-id>
+  local file
+  for file in "$STATE/inbox/$1.note" "$STATE/inbox/handled/$1.note"; do
+    [ ! -f "$file" ] || { printf '%s\n' "$file"; return 0; }
+  done
+  return 1
+}
+
+answer_notes() {
+  local id error
+  while IFS= read -r id; do
+    note_file "$id" >/dev/null || continue
+    if [ ! -f "$STATE/inbox/.replies/$id" ]; then
+      error=$(outcome 'if .captain != "" then .captain elif .summary != "" then .summary else "Handled; nothing to report." end' \
+        | "$SCRIPT_DIR/fm-inbox.sh" reply "$id" - 2>&1 >/dev/null) || { echo "fm-decision: note $id was not answered: $error" >&2; return 1; }
+      crash_point replied
+    fi
+    error=$("$SCRIPT_DIR/fm-inbox.sh" drain --ack "$id" 2>&1 >/dev/null) \
+      || { echo "fm-decision: note $id was not acknowledged: $error" >&2; return 1; }
+  done < <(note_ids)
+}
+
+# Whether replies already bring the captain's words to the captain: every row is
+# a note, and its reply holds them. A note an automatic sender left under its own
+# request id has no reader for its reply.
+replies_tell_captain() {
+  local id file request words
+  ! cut -f4 "$DIR/queue" | grep -qv '^inbox:[A-Za-z0-9-]*$' || return 1
+  words=$(outcome .captain)
+  while IFS= read -r id; do
+    file=$(note_file "$id") && [ -f "$STATE/inbox/.replies/$id" ] || return 1
+    request=$(sed -n '/^--$/q; s/^request_id=//p' "$file")
+    case "$request" in ''|answer.*|notice.*|topic.*) ;; *) return 1 ;; esac
+    case "$(sed '1,/^--$/d' "$STATE/inbox/.replies/$id")" in *"$words"*) ;; *) return 1 ;; esac
+  done < <(note_ids)
+}
+
+if ! done_step reply; then
+  answer_notes || { fm_dispatch_put "$DIR/not-before" "$(( $(date +%s) + ${FM_DECISION_RETRY_SECS:-30} ))"; exit 1; }
+  mark_step reply
+fi
+
 if ! done_step news; then
-  if [ -n "$(outcome .captain)" ]; then
+  if [ -n "$(outcome .captain)" ] && ! replies_tell_captain; then
     fm_dispatch_news "$STATE" "$ID" "$(outcome '.title // .summary')" "$(outcome .captain)" || exit 1
   fi
   mark_step news

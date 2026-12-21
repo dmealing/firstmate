@@ -49,6 +49,7 @@ The stamp names the call: an answer or park writes its resolution record before 
 | title | The task title. |
 | options | The hold's `--option` choices, without their consequences. |
 | links | The task's `http(s)` links. |
+| documents | The hold's `--document` pictures and files, when the command offers `--document`. |
 | actions | `backlog`, `someday`, and `recheck`, when the command offers standard answers; `now`, `next`, `drop`, and `already_done` too when the `--action` line of its `add --help` names them. |
 | snoozed until | A dated hold's `--until` date, when the command offers snoozing. |
 | raised at | The hold's own recorded `Captain hold set:` timestamp (`--raised-at`), when the command offers it and the hold recorded one; omitted when unknown. |

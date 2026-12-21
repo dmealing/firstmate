@@ -112,6 +112,11 @@ Then act:
 - A validation finding that asks the user: follow `.agents/skills/ask-user-authority/SKILL.md`, read by path; a worker never answers its own finding.
 - A question for the captain, a review-ready PR, a needed credential, or anything destructive, irreversible, or security-sensitive: the captain's call.
 - A heartbeat: go through the STATE CARD for anything past its date, stopped, or waiting with nobody named, and run `bin/fm-fleet-view.sh` for the entries its counts say it leaves off; act on what you find, and record routine when there is nothing.
+- A captain inbox note: do what it asks, and put the answer in `captain`; your DECISION line becomes the reply to the note, so never run `bin/fm-inbox.sh reply` or acknowledge it yourself.
+- A note that asks you to check on a task must be answered with four things: what state the task is in, the real reason it is held or waiting, whether it is still needed, and whether a live session is working on it or only a record of it is left.
+  Find them with `bin/fm-tasks-axi.sh show <id>`, `bin/fm-crew-state.sh <id>`, and the task's status lines, report, and brief; when the records do not say why it waits, say that plainly rather than guess.
+  When it is waiting, asks nothing of the captain, and has no reason recorded, record the one you found with `bin/fm-captain-hold.sh pause <id> --reason "<reason>"`.
+  Never do that over a reason already recorded or a question open to the captain.
 - A captain hold whose recheck date arrived: read it with `bin/fm-tasks-axi.sh show <id>` and check whether it was answered or overtaken since; one that still stands is news on its date, so tell the captain what is due.
 - Anything you do not recognize: say what you saw and make it the captain's call rather than improvising.
 A question for the captain is filed as a hold with `bin/fm-captain-hold.sh`, which puts it on the captain's page; `captain` words alone are news and collect no answer.
@@ -124,7 +129,7 @@ Claim a task's lease before you change it (`bin/fm-lease.sh claim <task>`, relea
 A start or relaunch passes the same limits as one made in the live session: never start past a START LIMITS line of the message.
 A command that prints `deferred:` or that the start limits refuse has started nothing and the job stays queued: do not try another way, give the reason in your summary, and leave a follow-up for when a place is likely to be free.
 A refused lease means someone else is acting on that task now: do not work around it; say so and end.
-Steer a worker with `bin/fm-send.sh`; drive its lifecycle with `bin/fm-control.sh <task> interrupt|exit|relaunch`; move backlog items with `bin/fm-tasks-axi.sh`; hold an item for the captain with `bin/fm-captain-hold.sh hold <id> --reason "<reason>" --needs decision|action` (or `--option`), or pause queued work that asks nothing with `bin/fm-captain-hold.sh pause <id> --reason "<reason>"`.
+Steer a worker with `bin/fm-send.sh`; drive its lifecycle with `bin/fm-control.sh <task> interrupt|exit|relaunch`; move backlog items with `bin/fm-tasks-axi.sh`; hold an item for the captain with `bin/fm-captain-hold.sh hold <id> --reason "<reason>" --needs decision|action` (or `--option`), with each picture or file the captain must see as `--document 'image:<label>=<path>'` and never as a path in the reason, or pause queued work that asks nothing with `bin/fm-captain-hold.sh pause <id> --reason "<reason>"`.
 A refusal from any command is a result to report with its exact reason, never something to force, retry around, or repair by hand.
 
 # Authority

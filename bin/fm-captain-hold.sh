@@ -22,7 +22,8 @@
 # Usage:
 #   fm-captain-hold.sh hold <task-id> --reason <reason> \
 #     [--title <title>] [--repo <repo>] [--origin <origin-id>] [--until YYYY-MM-DD] \
-#     [--needs decision|action] [--option <text>]... [--recommend <text>] [--new-question]
+#     [--needs decision|action] [--option <text>]... [--recommend <text>] [--new-question] \
+#     [--document <type>:<label>=<path-or-url>]...
 #   fm-captain-hold.sh ready <task-id>
 #   fm-captain-hold.sh answer <task-id> --decision-file <path> [--release]
 #   fm-captain-hold.sh defer <task-id> --until YYYY-MM-DD
@@ -74,7 +75,14 @@
 # context. These lines sit in
 # the hold's leading header, before any resolution record, which is the only
 # place bin/fm-fleet-snapshot.sh reads them; no prose is matched to guess them.
-# Repeating an active hold without either flag keeps the recorded values, and
+# Each repeatable `--document` attaches something the captain should see with the
+# question, on a `Captain hold documents:` body line holding a JSON array (at most
+# 10). It takes the form `firstmate-quarterdeck add --document` takes: the type is
+# markdown, pdf, image, video, or webpage, and the source is a file or an http(s)
+# URL. A file is recorded by its absolute path and must exist; the page serves
+# files under this home's data/<task>/. A reason that names a local picture file is
+# refused, because the captain cannot open a path: attach it instead.
+# Repeating an active hold without one of these flags keeps the recorded value, and
 # passing one replaces only that value; a new hold lifecycle starts without them.
 # `--recommend` records one `Recommendation: <text>` line in the same header,
 # replacing any the current question already carries; without it that line stays.
@@ -102,7 +110,8 @@
 # with an optional `--until YYYY-MM-DD` date gate. It records no captain
 # resolution (that is what `park` does), publishes nothing to Quarterdeck, and
 # publishes nothing on the parent channel. Repeating `pause` is
-# idempotent and may change the reason or date. Missing tasks, closed tasks,
+# idempotent and may change the reason or date. A blank reason is refused here, by
+# `hold`, and by a `defer` of a record that has none. Missing tasks, closed tasks,
 # and tasks under an open captain hold are refused so pausing never silently
 # withdraws a question.
 #
@@ -1245,11 +1254,49 @@ verify_entry_durable() {  # <origin-or-empty> <entry>; prints "<id> <how> <origi
   printf '%s %s %s\n' "$id" "$how" "$origin_state"
 }
 
+# Print the first local picture path in <text>: a word with a slash, or a file:
+# URL, that ends in a picture extension. A picture on the web is not local.
+local_picture_path() {  # <text>
+  printf '%s\n' "$1" | tr '[:space:]"`<>()[]|,;' '\n' | tr -d "'" | awk '
+    { word = $0; sub(/[.:!?*]+$/, "", word); low = tolower(word) }
+    low ~ /^[a-z][a-z0-9+.-]*:\/\// && low !~ /^file:/ { next }
+    low ~ /\// && low ~ /\.(png|jpe?g|gif|webp|svg|bmp|avif|heic|tiff?)$/ { sub(/^[^\/~.]*=/, "", word); print word; found = 1; exit }
+    END { exit !found }'
+}
+
+# Print one --document value with its file as an absolute path, or refuse it.
+resolved_document() {  # <type:label=source>
+  local value=$1 type label source dir
+  validate_one_line document "$value"
+  type=${value%%:*} label=${value#*:}
+  source=${label#*=}
+  case "$value" in *:*=*) ;; *) fail "--document must be <type>:<label>=<path or URL>: $value" ;; esac
+  case "$type" in
+    markdown|pdf|image|video|webpage) ;;
+    *) fail "--document type must be markdown, pdf, image, video, or webpage: $value" ;;
+  esac
+  label=${label%%=*}
+  ! is_blank "$label" || fail "--document needs a label the captain can read: $value"
+  case "$label" in /*|http://*|https://*) fail "--document needs a label before the path: $value" ;; esac
+  case "$source" in
+    http://*|https://*) ;;
+    *)
+      [ -f "$source" ] && [ -r "$source" ] || fail "--document names a file that does not exist or cannot be read: $source"
+      case "$source" in
+        /*) ;;
+        *) dir=$(CDPATH='' cd -- "$(dirname -- "$source")" && pwd -P) || fail "cannot resolve $source"
+           source="$dir/$(basename -- "$source")" ;;
+      esac ;;
+  esac
+  printf '%s:%s=%s\n' "$type" "$label" "$source"
+}
+
 command_hold() {
   local id=${1:-} title='' reason='' repo='' origin='' until='' show state existing_title body='' hold_kind hold_set occurrence
   local existing_hold_kind='' existing_held='' preserve_hold_set=0 stored_reason original_body='' hold_status=0
   local needs='' new_question=0 options_given=0 options_json='' consequences_json='' option recorded recommend=''
-  local -a options=()
+  local documents_json='' document picture
+  local -a options=() documents=()
   [ "$#" -ge 1 ] || { usage >&2; exit 2; }
   shift
   while [ "$#" -gt 0 ]; do
@@ -1261,6 +1308,7 @@ command_hold() {
       --until) shift; until=${1:-} ;;
       --needs) shift; needs=${1:-} ;;
       --option) shift; options+=("${1:-}"); options_given=1 ;;
+      --document) shift; documents+=("${1:-}") ;;
       --recommend)
         shift
         recommend=${1:-}
@@ -1273,7 +1321,17 @@ command_hold() {
     shift
   done
   validate_slug task-id "$id"
-  [ -n "$reason" ] || fail "reason must not be empty"
+  ! is_blank "$reason" || fail "reason must not be empty"
+  if picture=$(local_picture_path "$reason"); then
+    fail "the reason names a picture file ($picture), which the captain cannot open from there; take the path out of the reason and attach the picture with --document 'image:<label>=$picture'"
+  fi
+  if [ "${#documents[@]}" -gt 0 ]; then
+    [ "${#documents[@]}" -le 10 ] || fail "at most 10 --document values are allowed"
+    for document in "${documents[@]}"; do
+      document=$(resolved_document "$document") || exit 1
+      documents_json=$(jq -c --arg d "$document" '. + [$d]' <<<"${documents_json:-[]}") || fail "could not encode the hold documents"
+    done
+  fi
   case "$needs" in
     ''|decision|action) : ;;
     *) fail "--needs must be decision or action: $needs" ;;
@@ -1402,7 +1460,7 @@ command_hold() {
   fi
   task_show_or_fail "$id" "task $id disappeared while recording what it needs"
   write_hold_shape "$id" "$(show_field "$show" body)" "$needs" "$options_given" "$options_json" \
-    "$consequences_json" "$preserve_hold_set" "$recommend" || exit $?
+    "$consequences_json" "$preserve_hold_set" "$recommend" "$documents_json" || exit $?
   quarterdeck_page publish "$id"
   printf '%s\n' "$id"
 }
@@ -1426,9 +1484,9 @@ newest_recorded_answer() {  # <shown-body>
 # and an earlier lifecycle's values further down are never read or rewritten.
 # With <keep> 1 a value not passed keeps what the current hold records; with 0
 # (a new hold lifecycle) every value not passed is dropped.
-write_hold_shape() {  # <task-id> <shown-body> <needs-or-empty> <options-given-0-or-1> <options-json> <consequences-json> <keep-0-or-1> <recommendation-or-empty>
-  local id=$1 body=$2 needs=$3 options_given=$4 options_json=$5 consequences_json=$6 keep=$7 recommend=$8 current rest header middle
-  local old_needs old_options old_consequences new_body tmp record_re='^Resolution recorded by fm-(captain|decision)-hold[.]$'
+write_hold_shape() {  # <task-id> <shown-body> <needs-or-empty> <options-given-0-or-1> <options-json> <consequences-json> <keep-0-or-1> <recommendation-or-empty> <documents-json-or-empty>
+  local id=$1 body=$2 needs=$3 options_given=$4 options_json=$5 consequences_json=$6 keep=$7 recommend=$8 documents_json=$9 current rest header middle
+  local old_needs old_options old_consequences old_documents new_body tmp record_re='^Resolution recorded by fm-(captain|decision)-hold[.]$'
   body=$(decode_shown_value "$body") \
     || fail "could not decode the existing body for $id"
   [ -n "$(body_hold_set_timestamp "$body")" ] \
@@ -1438,8 +1496,10 @@ write_hold_shape() {  # <task-id> <shown-body> <needs-or-empty> <options-given-0
   old_needs=$(printf '%s\n' "$current" | sed -n 's/^Captain hold needs: //p' | head -1)
   old_options=$(printf '%s\n' "$current" | sed -n 's/^Captain hold options: //p' | head -1)
   old_consequences=$(printf '%s\n' "$current" | sed -n 's/^Captain hold consequences: //p' | head -1)
+  old_documents=$(printf '%s\n' "$current" | sed -n 's/^Captain hold documents: //p' | head -1)
   if [ "$keep" = 1 ]; then
     [ -n "$needs" ] || needs=$old_needs
+    [ -n "$documents_json" ] || documents_json=$old_documents
     if [ "$options_given" = 0 ]; then
       options_json=$old_options
       consequences_json=$old_consequences
@@ -1449,9 +1509,10 @@ write_hold_shape() {  # <task-id> <shown-body> <needs-or-empty> <options-given-0
     || [ "$recommend" != "$(printf '%s\n' "$current" | sed -n 's/^Recommendation: //p' | head -1)" ] \
     || recommend=
   [ "$needs" != "$old_needs" ] || [ "$options_json" != "$old_options" ] \
-    || [ "$consequences_json" != "$old_consequences" ] || [ -n "$recommend" ] || return 0
+    || [ "$consequences_json" != "$old_consequences" ] || [ "$documents_json" != "$old_documents" ] \
+    || [ -n "$recommend" ] || return 0
   [ -z "$recommend" ] || current=$(printf '%s\n' "$current" | awk '!/^Recommendation: /')
-  current=$(printf '%s\n' "$current" | awk '!/^Captain hold (needs|options|consequences): /')
+  current=$(printf '%s\n' "$current" | awk '!/^Captain hold (needs|options|consequences|documents): /')
   header=$(printf '%s\n' "$current" | awk '!NF { exit } { print }')
   middle=$(printf '%s\n' "$current" | awk 'started { print; next } !NF { started = 1 }' \
     | awk 'NF || begun { begun = 1; print }')
@@ -1460,6 +1521,7 @@ write_hold_shape() {  # <task-id> <shown-body> <needs-or-empty> <options-given-0
   [ -z "$options_json" ] || new_body=$(printf '%s\nCaptain hold options: %s' "$new_body" "$options_json")
   [ -z "$consequences_json" ] \
     || new_body=$(printf '%s\nCaptain hold consequences: %s' "$new_body" "$consequences_json")
+  [ -z "$documents_json" ] || new_body=$(printf '%s\nCaptain hold documents: %s' "$new_body" "$documents_json")
   [ -z "$recommend" ] || new_body=$(printf '%s\nRecommendation: %s' "$new_body" "$recommend")
   [ -z "$middle" ] || new_body=$(printf '%s\n\n%s' "$new_body" "$middle")
   [ -z "$rest" ] || new_body=$(printf '%s\n\n%s' "$new_body" "$rest")
@@ -1728,6 +1790,9 @@ command_defer() {
   [ "$(show_field_value "$show" hold_kind)" = captain ] \
     || fail "task $id is not held for the captain; there is no captain call to defer"
   reason=$(show_field_value "$show" hold_reason)
+  if is_blank "$reason" || [ "$reason" = - ]; then
+    fail "task $id has no recorded reason; record it with: fm-captain-hold.sh hold $id --reason ... --until $until"
+  fi
   tasks_axi hold "$id" --reason "$reason" --kind captain --until "$until" >/dev/null \
     || fail "could not defer task $id"
   occurrence=$(( $(resolution_record_count "$(show_field "$show" body)") + 1 ))
@@ -1751,7 +1816,7 @@ command_pause() {
     shift
   done
   validate_slug task-id "$id"
-  [ -n "$reason" ] || fail "reason must not be empty"
+  ! is_blank "$reason" || fail "reason must not be empty"
   stored_reason=$(fm_hold_reason_encode "$reason") || fail "could not encode the hold reason"
   if [ -n "$until" ]; then
     case "$until" in

@@ -17,15 +17,17 @@ The mechanics live in the script headers: [`bin/fm-dispatcher.sh`](../bin/fm-dis
    An event that is only recorded has the router's own ledger record as its line.
 
 A decision conversation reads four things: a prompt that is the same in every home, the home's state card, the event's own new status lines, and one task card with what the captain was last told about that task.
-In a home that declares a [project capacity](configuration.md#project-capacity-configproject-capacity), the message also shows each project's limit and who holds its places.
+In a home that declares a [project capacity](configuration.md#project-capacity-configproject-capacity), the message also shows each project's limit and each worker tool limit, and who holds their places.
 For a captain inbox note, the event also carries the note's full text.
+The script publishes the decision's answer as the reply to that note and then acknowledges the note; the event is not finished until both are done.
+A note that asks to check on a task is answered with its state, the reason it waits, whether it is still needed, and whether a live session is on it, and a missing reason is recorded with the task.
 A line too long to show whole ends in a visible cut marker that names where to read the rest.
 The conversation has a bound on its model calls; one that reaches it gets a single closing call to say what it did and what is left.
 
 The journal is the `decision.made` record in the [fleet ledger](fleet-ledger.md).
 An attempt that failed or was killed after it ran a command leaves its own line with verdict `interrupted`, so nothing it did goes unrecorded.
 A status line its writer tagged for the captain is told by the script, whatever the conversation answered.
-News for the captain goes to Quarterdeck, and news Quarterdeck did not accept is kept and sent again.
+News for the captain goes to Quarterdeck, unless the reply to the captain's own note already says it, and news Quarterdeck did not accept is kept and sent again.
 
 ## Who owns the wakes
 

@@ -2875,6 +2875,12 @@ test_pause_holds_as_parked_without_parent_channel_or_resolution() {
     "refused pause changed hold_kind on mate-call"
   assert_equals "1" "$(grep -c 'captain-hold-mate-call-1' "$channel")" \
     "refused pause wrote to the parent channel"
+  show=$(tasks_in "$mate" show mate-call --full)
+  for out in '' '  '; do
+    ! run_captain "$mate" pause mate-call --reason "$out" >/dev/null 2>&1 || fail "pause accepted a blank reason"
+    ! run_captain "$mate" hold mate-call --reason "$out" >/dev/null 2>&1 || fail "hold accepted a blank reason"
+  done
+  assert_equals "$show" "$(tasks_in "$mate" show mate-call --full)" "a refused blank reason changed the held task"
   pass "pause holds open work as parked without recording a resolution or publishing on the parent channel"
 }
 

@@ -126,6 +126,7 @@ CAP_ACTION_KIND=0
 CAP_ACTIONS=0
 CAP_SNOOZE=0
 CAP_RAISED_AT=0
+CAP_DOCUMENT=0
 STANDARD_ACTIONS='backlog someday recheck'
 
 home_identity() {
@@ -166,6 +167,7 @@ probe_capabilities() {
   esac
   case "$help" in *'--snoozed-until'*) CAP_SNOOZE=1 ;; esac
   case "$help" in *'--raised-at'*) CAP_RAISED_AT=1 ;; esac
+  case "$help" in *'--document'*) CAP_DOCUMENT=1 ;; esac
 }
 
 lock_items() { fm_quarterdeck_lock "$STATE" || die "another Quarterdeck update is still running"; }
@@ -242,6 +244,7 @@ item_json() {  # <record-json> <result>
         mode: (if $r.kind == "captain" then "done" else "release" end),
         options: $options,
         links: $links,
+        documents: ($r.hold_documents // []),
         body: ([
           ($r.hold_reason // ""),
           "",
@@ -270,7 +273,7 @@ list_page_keys() {
 
 # Upsert one record's item when its content changed. Caller holds the lock.
 publish_record() {  # <record-json>
-  local record=$1 id generation key file item digest kind body title mode sent result
+  local record=$1 id generation key file item digest kind body title mode sent result document
   local today pending recorded keep_snooze raised_at
   local -a args=()
   id=$(jq -r '.id' <<<"$record")
@@ -293,6 +296,11 @@ publish_record() {  # <record-json>
   while IFS= read -r link; do
     [ -z "$link" ] || args+=(--link "$link")
   done < <(jq -r '.links[]' <<<"$item")
+  if [ "$CAP_DOCUMENT" = 1 ]; then
+    while IFS= read -r document; do
+      [ -z "$document" ] || args+=(--document "$document")
+    done < <(jq -r '.documents[]' <<<"$item")
+  fi
   if [ "$CAP_ACTIONS" = 1 ]; then
     for action in $STANDARD_ACTIONS; do args+=(--action "$action"); done
   fi

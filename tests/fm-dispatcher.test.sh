@@ -229,10 +229,11 @@ pass "a decision that merges does the go-live step or leaves it as a follow-up"
 new_home limits
 mkdir -p "$FM_HOME/projects/demo"
 git -C "$FM_HOME/projects/demo" init -q
-printf 'demo 2\n' > "$FM_HOME/config/project-capacity"
+printf 'demo 2\nharness/gemini+agy 3\n' > "$FM_HOME/config/project-capacity"
 say_status alpha 'done [at=1]: built it'
 dispatcher once || fail "a pass with a declared limit failed"
 assert_contains "$(sed -n '/^# START LIMITS/,/^# /p' "$FM_HOME/engine/1")" 'demo: 0 of 2 places held' "the decision is shown the project's cap"
+assert_contains "$(cat "$FM_HOME/engine/1")" 'Workers on gemini or agy, all projects and homes together: 0 of 3 places held' "and the worker tool limit"
 new_home no-limits
 say_status alpha 'done [at=1]: built it'
 dispatcher once || fail "a pass with no declared limit failed"
@@ -263,8 +264,52 @@ note=$(basename "$S"/inbox/*.note .note)
 dispatcher once || fail "a pass with a captain note failed"
 is "$(engine_calls) $(queued)" '1 0' "a captain note is one conversation"
 assert_contains "$(cat "$FM_HOME/engine/1")" 'xxx and tell me' "the conversation reads the captain's whole note, not its first words"
-assert_contains "$(cat "$FM_HOME/engine/1")" "drain --ack $note" "and is told how to mark it handled"
-pass "a decision reads a captain note in full"
+assert_contains "$(cat "$S/inbox/.replies/$note")" 'nothing to do yet' "the decision's answer is the note's reply"
+[ -f "$S/inbox/handled/$note.note" ] || fail "an answered note was left waiting"
+pass "a decision reads a captain note in full, and its answer closes the note"
+
+leave_note() {  # [<note args>...]: sets $note
+  bash "$ROOT/bin/fm-inbox.sh" note "$@" 'Please check on task alpha' >/dev/null || fail "could not leave a note"
+  note=$(basename "$S"/inbox/*.note .note)
+}
+new_home note-told
+echo captain > "$FM_HOME/stub-mode"
+leave_note
+dispatcher once || fail "a pass with a captain note failed"
+assert_contains "$(cat "$S/inbox/.replies/$note")" 'The fix is ready for review' "the reply holds the captain's words"
+[ ! -s "$FM_HOME/page.log" ] || fail "an answer the reply already gives was sent as news too"
+pass "an answered note is not repeated as news"
+
+new_home note-automatic
+echo captain > "$FM_HOME/stub-mode"
+leave_note --request-id watcher.1
+dispatcher once || fail "a pass with an automatic note failed"
+[ -f "$S/inbox/.replies/$note" ] && [ -f "$S/inbox/handled/$note.note" ] || fail "an automatic note was not settled"
+assert_contains "$(cat "$FM_HOME/page.log")" 'The fix is ready for review' "its news still reaches the captain"
+pass "an automatic sender's note keeps its news"
+
+new_home note-replied
+echo captain > "$FM_HOME/stub-mode"
+leave_note
+bash "$ROOT/bin/fm-inbox.sh" reply "$note" 'I answered this myself' >/dev/null || fail "could not reply"
+dispatcher once || fail "a pass with an answered note failed"
+assert_contains "$(cat "$S/inbox/.replies/$note")" 'I answered this myself' "a reply already published stands"
+[ -f "$S/inbox/handled/$note.note" ] || fail "a note with a reply was not acknowledged"
+assert_contains "$(cat "$FM_HOME/page.log")" 'The fix is ready for review' "words the reply lacks are still sent"
+pass "a note that already has its reply is not answered twice"
+
+new_home note-failed
+leave_note
+mkdir -p "$S/inbox"
+: > "$S/inbox/.replies"
+dispatcher once 2>/dev/null
+is "$(engine_calls) $(queued) $(journal_count)" '1 1 0' "a reply that failed leaves its event open"
+[ -f "$S/inbox/$note.note" ] || fail "a note without a reply was acknowledged"
+rm -f "${S:?}/inbox/.replies" "$S"/dispatch/events/*/not-before
+dispatcher once || fail "the pass after a failed reply failed"
+is "$(engine_calls) $(queued) $(journal_count)" '1 0 1' "it is answered later with no second conversation"
+[ -f "$S/inbox/.replies/$note" ] && [ -f "$S/inbox/handled/$note.note" ] || fail "the retry did not settle the note"
+pass "a reply that failed is tried again"
 
 new_home leased
 task alpha

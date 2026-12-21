@@ -103,6 +103,7 @@ case "$cmd ${1:-}" in
     case "$caps" in *" action "*) printf '  --kind <v>  question, action, or info\n' ;; *) printf '  --kind <v>  question or info\n' ;; esac
     case "$caps" in *" actions "*) printf '  --action <v>  a structured action button (%s); repeat for several\n' "$offered" ;; esac
     case "$caps" in *" snooze "*) printf '  --snoozed-until <v>  date\n' ;; esac
+    case "$caps" in *" documents "*) printf '  --document <v>  <type>:<label>=<path or URL>\n' ;; esac
     case "$caps" in *" raised-at "*) printf '  --raised-at <v>  ISO-8601 timestamp\n' ;; esac
     exit 0 ;;
   "wait --help") case "$caps" in *" wait "*) exit 0 ;; *) exit 2 ;; esac ;;
@@ -125,7 +126,7 @@ case "$cmd" in
     while [ "$#" -gt 0 ]; do
       # A repeated flag replaces the field; an omitted one is kept.
       case "$1" in
-        --option|--link|--action)
+        --option|--link|--action|--document)
           case "$seen" in *" $1 "*) ;; *) seen="$seen$1 "; item=$(jq -c --arg f "${1#--}s" '.[$f] = []' <<<"$item") ;; esac ;;
       esac
       case "$1" in
@@ -135,6 +136,9 @@ case "$cmd" in
         --action)
           case ", $offered," in *", $2,"*) ;; *) echo "bad --action \"$2\": use $offered" >&2; exit 2 ;; esac
           item=$(jq -c --arg v "$2" '.actions += [$v]' <<<"$item"); shift 2 ;;
+        --document)
+          case "$caps" in *" documents "*) ;; *) echo "unknown flag --document" >&2; exit 2 ;; esac
+          item=$(jq -c --arg v "$2" '.documents += [$v]' <<<"$item"); shift 2 ;;
         --snoozed-until) item=$(jq -c --arg v "$2" '.snoozedUntil = $v | .snoozedBy = "session" | .snoozeAcknowledged = true' <<<"$item"); shift 2 ;;
         --raised-at)
           case "$caps" in *" raised-at "*) ;; *) echo "unknown flag --raised-at" >&2; exit 2 ;; esac
@@ -387,6 +391,47 @@ test_hold_publishes_an_item_with_context() {
   assert_contains "$body" "Waiting since: " "the context lost the waiting date"
   assert_contains "$body" "- later-step (Ship the widget)" "the context does not name the task this call blocks"
   pass "a hold publishes one keyed item with options and a structured context block"
+}
+
+test_documents_reach_the_page_and_stay() {
+  local home key picture out
+  home=$(page_home documents)
+  key="fm:testhome:pick-look:1:$STAMP"
+  mkdir -p "$home/data/pick-look"
+  picture="$home/data/pick-look/a.png"
+  : > "$picture"
+  export FAKE_QUARTERDECK_CAPS="documents"
+  captain "$home" hold pick-look --title "Pick a look" --reason "Which look?" --option A --option B \
+    --document "image:Look A=$picture" --document "webpage:Live=https://example.test/b.png" >/dev/null || fail "hold failed"
+  out=$(jq -c .documents <<<"$(page_item "$home" "$key")")
+  assert_equals "[\"image:Look A=$picture\",\"webpage:Live=https://example.test/b.png\"]" "$out" "the documents did not reach the item"
+  captain "$home" hold pick-look --reason "Which look is best?" >/dev/null || fail "repeating the hold failed"
+  assert_equals "$out" "$(jq -c .documents <<<"$(page_item "$home" "$key")")" "a repeated hold lost its documents"
+  printf '[]\n' > "$home/page.json"
+  quarterdeck "$home" sync || fail "sync failed"
+  assert_equals "$out" "$(jq -c .documents <<<"$(page_item "$home" "$key")")" "a republished item lost its documents"
+  export FAKE_QUARTERDECK_CAPS=""
+  printf '[]\n' > "$home/page.json"
+  quarterdeck "$home" sync || fail "sync failed for a page without documents"
+  [ -n "$(page_item "$home" "$key")" ] || fail "a page without documents lost the question"
+  pass "a hold's documents reach the page and survive a republish"
+}
+
+test_picture_paths_and_missing_documents_are_refused() {
+  local home out
+  home=$(page_home document-refusals)
+  if out=$(captain "$home" hold pick-look --title "Pick a look" --needs decision \
+    --reason "Which look, data/pick-look/a.png or b?" 2>&1); then fail "a picture path in the reason was accepted"; fi
+  assert_contains "$out" "--document" "the refusal does not name --document"
+  if out=$(captain "$home" hold pick-look --title "Pick a look" --needs decision --reason "Which look?" \
+    --document "image:Look A=$home/data/absent.png" 2>&1); then fail "a missing document was accepted"; fi
+  assert_contains "$out" "does not exist" "the refusal does not say the file is missing"
+  if captain "$home" hold pick-look --title "Pick a look" --needs decision --reason "Which look?" \
+    --document "$home/data/absent.png" >/dev/null 2>&1; then fail "a document with no type or label was accepted"; fi
+  ! (cd "$home" && tasks-axi show pick-look) >/dev/null 2>&1 || fail "a refused hold left a task behind"
+  captain "$home" hold pick-look --title "Pick a look" --needs decision \
+    --reason "Is https://example.test/a.png the right look, yes/no?" >/dev/null || fail "a picture on the web was refused"
+  pass "a picture path in a reason and a missing document are refused"
 }
 
 # A home with a large backlog holds more records than one command-line
@@ -2397,6 +2442,8 @@ test_suite_wrote_nothing_outside_temp_quarterdeck_home() {
 
 test_flag_absent_touches_nothing
 test_hold_publishes_an_item_with_context
+test_documents_reach_the_page_and_stay
+test_picture_paths_and_missing_documents_are_refused
 test_large_backlog_still_publishes
 test_sparse_call_says_no_more_context
 test_action_kind_and_capabilities

@@ -4919,6 +4919,28 @@ if [ "$RELAUNCH" -eq 0 ] && [ "$KIND" != secondmate ] && [ -e "$CONFIG/lane-capa
       ;;
   esac
 fi
+# Worker tool limit (bin/fm-project-capacity-lib.sh): counted under the same
+# machine-wide lock, held until the record is published, so two homes cannot both
+# take the last place. bin/fm-control.sh relaunch asked it before it stopped the
+# old agent.
+if [ "$KIND" != secondmate ] && [ "$SPAWN_CONTROL_PARENT" -ne 1 ] && fm_harness_limit_for "$HARNESS"; then
+  if [ "$SPAWN_LANE_ADMISSION_LOCK_HELD" -ne 1 ]; then
+    fm_start_gate_lock "$FM_HOME" \
+      || spawn_defer "deferred: another start on this machine held the lane admission lock too long; task $ID was not launched and stays as it was - dispatch it again"
+    SPAWN_LANE_ADMISSION_LOCK=$FM_START_GATE_LOCK
+    SPAWN_LANE_ADMISSION_LOCK_HELD=1
+  fi
+  SPAWN_HARNESS_LIMIT_RC=0
+  fm_harness_limit_admits "$STATE" "$ID" || SPAWN_HARNESS_LIMIT_RC=$?
+  case "$SPAWN_HARNESS_LIMIT_RC" in
+    0) ;;
+    1) spawn_defer "deferred: $FM_HARNESS_LIMIT_REASON; task $ID was not launched and stays as it was - dispatch it again once one of them exits or is cleaned up" ;;
+    *)
+      echo "error: spawn refused: the workers on $HARNESS cannot all be counted for their limit ($FM_PROJECT_CAPACITY_ERROR)" >&2
+      exit 1
+      ;;
+  esac
+fi
 # A dispatcher decision passes the home's own start gate here
 # (bin/fm-start-gate-lib.sh). bin/fm-control.sh relaunch asked it before it
 # stopped the old agent, and holds the lock until this script returns.

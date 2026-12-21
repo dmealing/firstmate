@@ -35,8 +35,21 @@
 # ship or scout spawn from this machine's homes rather than guessing which limit
 # was meant.
 #
-# Occupancy: a place is held by every task record, in any local Firstmate home on
-# this machine (fm_local_firstmate_state_dirs in bin/fm-wake-lib.sh), that
+# Worker tool limit: a line whose name is `harness/` and one or more recorded
+# harness names joined by `+` limits how many workers run on those tools at once,
+# counted together across every project and every local home on this machine:
+#   harness/gemini+agy <limit>
+# A clone directory's name cannot hold a slash, so such a line never names a
+# project. A harness named in two of these lines makes the declaration unreadable,
+# and a home with no such line has no such limit. A place in it is held by a
+# worker whose agent is live, by the liveness rule under Occupancy below; a
+# recorded PR handoff does not free it, because the limit is on live agents and
+# not on local resources. It is separate from the project limits: it covers the
+# harnesses exempt from those, and a worker on another harness must fit both.
+#
+# Occupancy: a project's place is held by every task record, in any local
+# Firstmate home on this machine (fm_local_firstmate_state_dirs in
+# bin/fm-wake-lib.sh), that
 #   - is not a secondmate, which is a persistent home rather than a worker,
 #   - names the same project identity, meaning its project resolves to the same
 #     shared project lock path (fm_treehouse_project_lock_path), which is keyed
@@ -71,12 +84,15 @@
 # worker caps by the captain's standing rule, so a lane whose recorded harness is
 # gemini or agy neither holds a place nor is refused by this cap. Only the
 # recorded harness= counts, never a model or provider name. This exempts nothing
-# else: lane capacity (bin/fm-capacity.sh) and every other cap are unchanged.
+# else: a worker tool limit, lane capacity (bin/fm-capacity.sh) and every other
+# cap still apply to them.
 #
 # A relaunch of a lane that was already parked is admitted like a fresh spawn,
 # against the live lanes other than itself. A relaunch of a lane whose agent was
 # alive until bin/fm-control.sh stopped it to replace it keeps the place it
-# held, so it is not refused after its agent was stopped.
+# held, so it is not refused after its agent was stopped. The worker tool limit is
+# asked by bin/fm-control.sh itself before it stops anything, because a relaunch
+# can move a live worker onto a limited tool.
 #
 # Race safety: bin/fm-spawn.sh evaluates admission while holding the shared
 # project lock and keeps holding it until the new task record is published, so
@@ -86,6 +102,9 @@
 # caps any project; Orca, which otherwise never takes it, is included. Freeing a
 # place needs no lock, because removing a record or adding pr= only ever lowers
 # the count.
+# A worker tool limit spans projects, so it is evaluated under the machine-wide
+# lane-admission lock in the local root home (state/.lane-admission.lock), which
+# is also held until the record is published.
 #
 # Requires bin/fm-wake-lib.sh (root home, local homes, project lock path, lock holder),
 # bin/fm-secondmate-registry-lib.sh (which the local-homes walk reads), and
@@ -126,14 +145,16 @@ fm_project_capacity_config_dir() {  # <spawning-home> <spawning-config-dir>
 # Sets FM_PROJECT_CAPACITY_FILE to the declaration path, FM_PROJECT_CAPACITY
 # to the project's capacity, or to empty when the project declares none, and
 # FM_PROJECT_CAPACITY_ANY to 1 when the declaration caps any project at all, and
-# FM_PROJECT_CAPACITY_DECLARED to the names read.
+# FM_PROJECT_CAPACITY_DECLARED to the names read. FM_HARNESS_LIMITS gets one
+# `<harness>[+<harness>...] <limit>` entry for each worker tool limit.
 # Returns 1 with FM_PROJECT_CAPACITY_ERROR when the declaration is unreadable.
 fm_project_capacity_lookup() {  # <config-dir> <project-name>
-  local name=$2 line lineno=0 pname pcap seen='|'
+  local name=$2 line lineno=0 pname pcap seen='|' tools='+' group tool
   FM_PROJECT_CAPACITY_FILE="$1/project-capacity"
   FM_PROJECT_CAPACITY=
   FM_PROJECT_CAPACITY_ANY=
   FM_PROJECT_CAPACITY_DECLARED=()
+  FM_HARNESS_LIMITS=()
   FM_PROJECT_CAPACITY_ERROR=
   if [ ! -e "$FM_PROJECT_CAPACITY_FILE" ] && [ ! -L "$FM_PROJECT_CAPACITY_FILE" ]; then
     return 0
@@ -180,6 +201,30 @@ fm_project_capacity_lookup() {  # <config-dir> <project-name>
       FM_PROJECT_CAPACITY=
       return 1
     fi
+    case "$pname" in
+      harness/*)
+        group=${pname#harness/}
+        case "+$group+" in
+          *[!a-z0-9+-]* | *++*)
+            FM_PROJECT_CAPACITY_ERROR="$FM_PROJECT_CAPACITY_FILE line $lineno is not 'harness/<name>[+<name>...] <limit>'"
+            FM_PROJECT_CAPACITY=
+            return 1
+            ;;
+        esac
+        while IFS= read -r tool; do
+          case "$tools" in
+            *"+$tool+"*)
+              FM_PROJECT_CAPACITY_ERROR="$FM_PROJECT_CAPACITY_FILE line $lineno limits $tool a second time"
+              FM_PROJECT_CAPACITY=
+              return 1
+              ;;
+          esac
+          tools="$tools$tool+"
+        done <<< "${group//+/$'\n'}"
+        FM_HARNESS_LIMITS+=("$group $pcap")
+        continue
+        ;;
+    esac
     case "$seen" in
       *"|$pname|"*)
         FM_PROJECT_CAPACITY_ERROR="$FM_PROJECT_CAPACITY_FILE line $lineno names $pname a second time"
@@ -193,6 +238,39 @@ fm_project_capacity_lookup() {  # <config-dir> <project-name>
   done < "$FM_PROJECT_CAPACITY_FILE"
   [ "$seen" = '|' ] || FM_PROJECT_CAPACITY_ANY=1
   return 0
+}
+
+# Find the worker tool limit that covers <harness> in the declaration last read.
+# Sets FM_HARNESS_LIMIT and FM_HARNESS_LIMIT_GROUP (names joined by `+`), or
+# returns 1 when none does.
+fm_harness_limit_for() {  # <harness>
+  local entry
+  FM_HARNESS_LIMIT=
+  FM_HARNESS_LIMIT_GROUP=
+  [ -n "$1" ] || return 1
+  for entry in "${FM_HARNESS_LIMITS[@]+"${FM_HARNESS_LIMITS[@]}"}"; do
+    case "+${entry% *}+" in
+      *"+$1+"*)
+        FM_HARNESS_LIMIT=${entry##* }
+        FM_HARNESS_LIMIT_GROUP=${entry% *}
+        return 0
+        ;;
+    esac
+  done
+  return 1
+}
+
+# Whether one more worker fits the limit fm_harness_limit_for found. The caller
+# holds the lane-admission lock. Returns 1 with FM_HARNESS_LIMIT_REASON when the
+# places are taken, and 2 with FM_PROJECT_CAPACITY_ERROR when they cannot be
+# counted.
+fm_harness_limit_admits() {  # <first-state> <own-id>
+  FM_HARNESS_LIMIT_REASON=
+  fm_harness_limit_occupants "$FM_HARNESS_LIMIT_GROUP" "$1" "$2" || return 2
+  [ "$FM_PROJECT_CAPACITY_OCCUPANTS" -ge "$FM_HARNESS_LIMIT" ] || return 0
+  # shellcheck disable=SC2034 # Read by the sourcing callers.
+  FM_HARNESS_LIMIT_REASON="this machine admits $FM_HARNESS_LIMIT worker(s) at once on ${FM_HARNESS_LIMIT_GROUP//+/ and } together ($FM_PROJECT_CAPACITY_FILE) and $FM_PROJECT_CAPACITY_OCCUPANTS live ones already hold a place ($FM_PROJECT_CAPACITY_OCCUPANT_IDS)"
+  return 1
 }
 
 # Whether a live process holds <lockdir>: the per-task record lock a spawn holds
@@ -247,7 +325,17 @@ fm_project_capacity_lane_parked() {  # <backend> <target>
 # a state directory or task record in them cannot be read, since skipping it
 # could undercount the holders.
 fm_project_capacity_occupants() {  # <project-lock> <project-dir> <first-state> <own-id>
-  local want=$1 own=$2 first=$3 self=$4 state meta kind project lock id label i
+  fm_capacity_count '' "$@"
+}
+
+# The same count for a worker tool limit: every live worker of any project whose
+# recorded harness is in <group>.
+fm_harness_limit_occupants() {  # <group> <first-state> <own-id>
+  fm_capacity_count "$1" '' '' "$2" "$3"
+}
+
+fm_capacity_count() {  # <group-or-empty> <project-lock> <project-dir> <first-state> <own-id>
+  local group=$1 want=$2 own=$3 first=$4 self=$5 harness state meta kind project lock id label i
   local backend target
   local -a cache_dirs cache_locks
   FM_PROJECT_CAPACITY_OCCUPANTS=0
@@ -273,25 +361,31 @@ fm_project_capacity_occupants() {  # <project-lock> <project-dir> <first-state> 
       }
       kind=$(fm_meta_get "$meta" kind)
       [ "$kind" != secondmate ] || continue
-      [ -z "$(fm_meta_get "$meta" pr)" ] || continue
-      ! fm_project_capacity_harness_exempt "$(fm_meta_get "$meta" harness)" || continue
-      project=$(fm_meta_get "$meta" project)
-      [ -n "$project" ] || continue
-      lock=
-      i=0
-      while [ "$i" -lt "${#cache_dirs[@]}" ]; do
-        if [ "${cache_dirs[$i]}" = "$project" ]; then
-          lock=${cache_locks[$i]}
-          break
+      harness=$(fm_meta_get "$meta" harness)
+      if [ -n "$group" ]; then
+        [ -n "$harness" ] || continue
+        case "+$group+" in *"+$harness+"*) ;; *) continue ;; esac
+      else
+        [ -z "$(fm_meta_get "$meta" pr)" ] || continue
+        ! fm_project_capacity_harness_exempt "$harness" || continue
+        project=$(fm_meta_get "$meta" project)
+        [ -n "$project" ] || continue
+        lock=
+        i=0
+        while [ "$i" -lt "${#cache_dirs[@]}" ]; do
+          if [ "${cache_dirs[$i]}" = "$project" ]; then
+            lock=${cache_locks[$i]}
+            break
+          fi
+          i=$((i + 1))
+        done
+        if [ "$i" -ge "${#cache_dirs[@]}" ]; then
+          lock=$(fm_treehouse_project_lock_path "$project" 2>/dev/null) || lock=
+          cache_dirs+=("$project")
+          cache_locks+=("$lock")
         fi
-        i=$((i + 1))
-      done
-      if [ "$i" -ge "${#cache_dirs[@]}" ]; then
-        lock=$(fm_treehouse_project_lock_path "$project" 2>/dev/null) || lock=
-        cache_dirs+=("$project")
-        cache_locks+=("$lock")
+        [ -n "$lock" ] && [ "$lock" = "$want" ] || continue
       fi
-      [ -n "$lock" ] && [ "$lock" = "$want" ] || continue
       # Only a live session loads the machine. A record with no endpoint, or one
       # whose liveness is unknown, still holds its place.
       backend=$(fm_backend_of_meta "$meta")
@@ -317,10 +411,11 @@ fm_project_capacity_occupants() {  # <project-lock> <project-dir> <first-state> 
   return 0
 }
 
-# One line per declared project: its cap and who holds a place now, for a
-# supervisor that is about to start work. The spawn itself counts again.
+# One line per declared project and worker tool limit: its cap and who holds a
+# place now, for a supervisor that is about to start work. The spawn itself counts
+# again.
 fm_project_capacity_report() {  # <home> <config-dir> <state-dir> <projects-dir>
-  local config name lock
+  local config name lock limit held
   local -a names
   if ! config=$(fm_project_capacity_config_dir "$1" "$2") || ! fm_project_capacity_lookup "$config" ''; then
     printf 'The declared project limits cannot be read, so every start is refused: %s\n' "${FM_PROJECT_CAPACITY_ERROR:-no root home}"
@@ -336,5 +431,14 @@ fm_project_capacity_report() {  # <home> <config-dir> <state-dir> <projects-dir>
       printf '%s: at most %s at once; who holds a place could not be counted\n' "$name" "$FM_PROJECT_CAPACITY"
     fi
   done
-  [ "${#names[@]}" -eq 0 ] || printf 'Workers on %s hold no place and are not limited by this.\n' "${FM_PROJECT_CAPACITY_EXEMPT_HARNESSES// / or }"
+  [ "${#names[@]}" -eq 0 ] || printf 'Workers on %s hold no place in a project limit.\n' "${FM_PROJECT_CAPACITY_EXEMPT_HARNESSES// / or }"
+  for name in "${FM_HARNESS_LIMITS[@]+"${FM_HARNESS_LIMITS[@]}"}"; do
+    limit=${name##* } name=${name% *}
+    if fm_harness_limit_occupants "$name" "$3" ''; then
+      held=${FM_PROJECT_CAPACITY_OCCUPANT_IDS:+ ($FM_PROJECT_CAPACITY_OCCUPANT_IDS)}
+      printf 'Workers on %s, all projects and homes together: %s of %s places held%s\n' "${name//+/ or }" "$FM_PROJECT_CAPACITY_OCCUPANTS" "$limit" "$held"
+    else
+      printf 'Workers on %s, all projects and homes together: at most %s at once; who holds a place could not be counted\n' "${name//+/ or }" "$limit"
+    fi
+  done
 }
