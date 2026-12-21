@@ -995,6 +995,8 @@ test_spawn_bare_harness_no_model_effort_flag() {
     "bare-tokens: Claude secondmate launch did not disable feedback drafts"
   assert_not_contains "$launch" "--model" "bare-tokens: launch must not carry a --model flag"
   assert_not_contains "$launch" "--effort" "bare-tokens: launch must not carry an --effort flag"
+  assert_contains "$launch" "FM_SUPERVISOR_SESSION=1" \
+    "bare-tokens: a secondmate launch must carry the supervisor session marker so personal hooks can step aside"
   pass "C2 spawn: a bare harness-only secondmate-harness file launches with no model/effort flag (backward-compat)"
 }
 
@@ -1284,6 +1286,10 @@ EOF
   launch=$(cat "$launchlog")
   assert_not_contains "$launch" "--model" "crew-unaffected: crew launch must not carry a --model flag"
   assert_not_contains "$launch" "--effort" "crew-unaffected: crew launch must not carry an --effort flag"
+  assert_contains "$launch" "unset FM_SUPERVISOR_SESSION" \
+    "crew-unaffected: a crew launch must clear the supervisor session marker it could inherit"
+  assert_not_contains "$launch" "FM_SUPERVISOR_SESSION=1" \
+    "crew-unaffected: a crew launch must never carry the supervisor session marker"
   pass "C9 spawn: the harness fallback chain still resolves with no tokens; crew/scout launches are unaffected by this feature"
 }
 

@@ -179,7 +179,8 @@
 # appends the closing resolved line to that status file, so the captain-facing
 # OPEN DECISIONS record closes at answer time and never depends on the busy
 # worker writing a matching resolved line. For ordinary keys the payload is
-# "resolved [key=<key>]: answered: <capped excerpt>" before the emission-time
+# "resolved [key=<key>]: answered by firstmate steer" - one clause that never
+# restates the answer (fm_send_resolve_close_note) - before the emission-time
 # handling owned by bin/fm-classify-lib.sh. A reserved key
 # (pending-reply-* today; bin/fm-classify-lib.sh's reserved-key guard) is
 # closed with the owning library's vocabulary note
@@ -704,16 +705,20 @@ fm_send_resend_exe() {
   printf '%q' "$SCRIPT_DIR/fm-send.sh"
 }
 
-# Close-note body for --resolve-key. Ordinary keys keep answered: <excerpt>.
-# A pending-reply-* key uses the owning library's vocabulary so the reserved-key
-# fold actually closes it (fm_pending_reply_close_note_for_key).
-fm_send_resolve_close_note() { # <key> <excerpt>
-  local k=$1 excerpt=$2 owned
-  if owned=$(fm_pending_reply_close_note_for_key "$k" "$RESOLVE_TASK_ID" operator-resolve-key "$excerpt"); then
+# Close-note body for --resolve-key: one clause that says how the decision
+# closed and never restates the answer, which the worker already has in its
+# inbox and a held decision keeps in its hold record. Ordinary keys get
+# FM_SEND_RESOLVE_CLOSE_CLAUSE. A pending-reply-* key uses the owning library's
+# vocabulary so the reserved-key fold actually closes it
+# (fm_pending_reply_close_note_for_key).
+FM_SEND_RESOLVE_CLOSE_CLAUSE='answered by firstmate steer'
+fm_send_resolve_close_note() { # <key>
+  local k=$1 owned
+  if owned=$(fm_pending_reply_close_note_for_key "$k" "$RESOLVE_TASK_ID" operator-resolve-key); then
     printf '%s' "$owned"
     return 0
   fi
-  printf 'answered: %s' "$excerpt"
+  printf '%s' "$FM_SEND_RESOLVE_CLOSE_CLAUSE"
 }
 
 if [ "$NO_DECISION" = 1 ]; then
@@ -843,9 +848,8 @@ if [ -n "$RESOLVE_KEYS" ]; then
   # the close record stays inside the cap this refusal cites.
   RESOLVE_CLOSE_MAX=$((FM_LINE_CAP_DEFAULT - $(status_stamp_width)))
   [ "$RESOLVE_CLOSE_MAX" -ge 0 ] || RESOLVE_CLOSE_MAX=0
-  resolve_excerpt=$(printf '%s' "$*" | tr '\n\r\t' '   ' | LC_ALL=C tr -d '\000-\037\177')
   for k in $RESOLVE_STATUS_KEYS; do
-    probe=$(fm_send_resolve_close_note "$k" "$resolve_excerpt")
+    probe=$(fm_send_resolve_close_note "$k")
     if ! _fm_decision_key_transition_allowed "$k" "$probe"; then
       echo "error: --resolve-key '$k' cannot take effect: this key is reserved for its owning library, and this send cannot produce a close note that library's fold will accept. Refusing rather than writing a silent no-op; nothing was sent." >&2
       exit 1
@@ -872,11 +876,10 @@ fi
 # without a matching watcher seen marker; any concurrent foreign status bytes,
 # or a worker line the fold read but never listed, leave the watcher's wake
 # path untouched.
-fm_send_close_resolved_keys() { # <answer-text>
-  local note=$1 k close_note append_rc still manual_close_cmd close_lines=() i=0
-  note=$(printf '%s' "$note" | tr '\n\r\t' '   ' | LC_ALL=C tr -d '\000-\037\177')
+fm_send_close_resolved_keys() {
+  local k close_note append_rc still manual_close_cmd close_lines=() i=0
   for k in $RESOLVE_STATUS_KEYS; do
-    close_note=$(fm_send_resolve_close_note "$k" "$note")
+    close_note=$(fm_send_resolve_close_note "$k")
     fm_cap_line_var "resolved [key=$k]: $close_note" "$RESOLVE_CLOSE_MAX"
     close_lines+=("$FM_LINE_CAP_LINE")
   done
@@ -1188,7 +1191,7 @@ else
       fi
     fi
     if [ -n "$RESOLVE_KEYS" ]; then
-      fm_send_close_resolved_keys "$RESOLVE_ANSWER_TEXT" || exit 1
+      fm_send_close_resolved_keys || exit 1
       fm_send_feed_resolved_holds "$RESOLVE_ANSWER_TEXT" || exit 1
     fi
     exit 0
@@ -1286,7 +1289,7 @@ else
     # The answer is durably sent: close each answered decision at enqueue time
     # (answerer-closes; see the header contract).
     if [ -n "$RESOLVE_KEYS" ]; then
-      fm_send_close_resolved_keys "$RESOLVE_ANSWER_TEXT" || exit 1
+      fm_send_close_resolved_keys || exit 1
       fm_send_feed_resolved_holds "$RESOLVE_ANSWER_TEXT" || exit 1
     fi
     if [ "$NO_DECISION" = 1 ]; then
@@ -1464,7 +1467,7 @@ else
   # Delivery is fully confirmed: close each answered decision in this home's
   # ledger (answerer-closes; see the header contract).
   if [ -n "$RESOLVE_KEYS" ]; then
-    fm_send_close_resolved_keys "$RESOLVE_ANSWER_TEXT" || exit 1
+    fm_send_close_resolved_keys || exit 1
     fm_send_feed_resolved_holds "$RESOLVE_ANSWER_TEXT" || exit 1
   fi
   # Submit landed with exact empty. Confirmation only proves the text was

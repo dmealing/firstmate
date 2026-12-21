@@ -234,6 +234,14 @@
 #             characters) instead of spilling to a saved file whose whole read
 #             would spend the room the compaction just freed. A short RE-EMIT
 #             CUE prints first and says to read pointed files only as needed.
+#             It also prints only what changed since the last completed
+#             digest: the home role, bootstrap diagnostics, backlog, each
+#             task (meta, endpoint, last status line), each orphan log, the
+#             away posture, and each CONTEXT file whose checksum matches the
+#             one state/.session-start-digest-sums recorded collapses into one
+#             "unchanged since the last digest" line, and a changed task shows
+#             its new last status line. Every digest that completes with the
+#             lock, full or re-emit, rewrites that file.
 #
 #   --source  The native session-open source, supplied only by
 #             fm-sessionstart-run.sh. A genuine `startup` that owns the active
@@ -432,10 +440,13 @@ print_reemit_pointer() {  # <path> <what to read it for>
 # AGENTS.md section 3) and must never be confused with an empty-but-present
 # file, so the two cases print differently.
 print_file_or_absent() {
-  local path=$1 label=$2
+  local path=$1 label=$2 unchanged=0
   subsection "$label"
+  digest_note "file:$path" "$([ -f "$path" ] && printf 'present\n' && cat "$path" 2>/dev/null)" && unchanged=1
   if [ -f "$path" ]; then
-    if [ -s "$path" ] && [ "$REEMIT" -eq 1 ]; then
+    if [ -s "$path" ] && [ "$unchanged" -eq 1 ]; then
+      printf '%s; read %s before work it governs\n' "$DIGEST_UNCHANGED_NOTE" "$path"
+    elif [ -s "$path" ] && [ "$REEMIT" -eq 1 ]; then
       print_reemit_pointer "$path" "before work it governs"
     elif [ -s "$path" ]; then
       cat "$path"
@@ -570,10 +581,13 @@ print_backlog_tasks_axi_compact() {
 }
 
 print_backlog_compact() {
-  local path=$1 label=$2
+  local path=$1 label=$2 unchanged=0
   subsection "$label"
+  digest_note "backlog:$path" "$([ -f "$path" ] && printf 'present\n' && cat "$path" 2>/dev/null)" && unchanged=1
   if [ -f "$path" ]; then
-    if [ -s "$path" ] && [ "$REEMIT" -eq 1 ]; then
+    if [ -s "$path" ] && [ "$unchanged" -eq 1 ]; then
+      printf '%s; read %s (or bin/fm-tasks-axi.sh list) when this turn needs the backlog\n' "$DIGEST_UNCHANGED_NOTE" "$path"
+    elif [ -s "$path" ] && [ "$REEMIT" -eq 1 ]; then
       print_reemit_pointer "$path" "(or bin/fm-tasks-axi.sh list) when this turn needs the backlog"
     elif [ -s "$path" ]; then
       if fm_tasks_axi_backend_available "$CONFIG"; then
@@ -638,6 +652,44 @@ hash_file_sha256() {
       END { if (!found) exit 1 }
     ') && [ -n "$digest" ] && { printf '%s\n' "$digest"; return 0; }
   fi
+  return 1
+}
+
+# Re-emit delta. Every digest that runs to completion with the lock records one
+# checksum per section source in DIGEST_SUMS_FILE, and a context re-emit
+# collapses each section whose source still matches into one "unchanged since
+# the last digest" line that keeps the source's path, so a re-emit prints only
+# what changed. A missing or older sums file simply prints every section.
+DIGEST_SUMS_FILE="$STATE/.session-start-digest-sums"
+DIGEST_SUMS_PREV=
+if [ "$REEMIT" -eq 1 ] && [ -f "$DIGEST_SUMS_FILE" ] && [ ! -L "$DIGEST_SUMS_FILE" ]; then
+  DIGEST_SUMS_PREV=$(cat "$DIGEST_SUMS_FILE" 2>/dev/null || true)
+fi
+DIGEST_SUMS_NEW=
+DIGEST_UNCHANGED_NOTE='unchanged since the last digest'
+
+# digest_note <key> <source-text>: record the section's checksum, and succeed
+# only in a re-emit whose previous digest recorded the same checksum.
+digest_note() {
+  local key=$1 sum line
+  sum=$(printf '%s' "$2" | cksum | awk '{ print $1 "-" $2 }')
+  line=$(printf '%s\t%s' "$key" "$sum")
+  DIGEST_SUMS_NEW="$DIGEST_SUMS_NEW$line"$'\n'
+  [ "$REEMIT" -eq 1 ] || return 1
+  case $'\n'"$DIGEST_SUMS_PREV"$'\n' in
+    *$'\n'"$line"$'\n'*) return 0 ;;
+  esac
+  return 1
+}
+
+# Publish this digest's checksums for the next re-emit to compare against.
+digest_sums_write() {
+  local tmp
+  tmp=$(mktemp "$STATE/.session-start-digest-sums.XXXXXX" 2>/dev/null) || return 1
+  if printf '%s' "$DIGEST_SUMS_NEW" > "$tmp" 2>/dev/null && mv -f "$tmp" "$DIGEST_SUMS_FILE" 2>/dev/null; then
+    return 0
+  fi
+  rm -f "$tmp" 2>/dev/null || true
   return 1
 }
 
@@ -714,6 +766,7 @@ if [ "$REEMIT" -eq 1 ]; then
   printf 'secondmate convergence and liveness, pending remote handoff\n'
   printf 'retry, X-mode artifact writes, and stale Herdr child cleanup - are NOT repeated.\n'
   printf 'Queued wakes ARE still drained: they arrived after startup and are this turn work.\n'
+  printf 'A section marked "%s" matches what the previous digest printed.\n' "$DIGEST_UNCHANGED_NOTE"
 else
   section "SESSION START - $FM_HOME"
 fi
@@ -749,8 +802,13 @@ print_agents_refresh_if_required "$REBUILDING_SESSION_PID"
 # Purely local resolution - no network, no gh call.
 stage role
 subsection "HOME ROLE"
-FM_HOME="$FM_HOME" FM_CONFIG_OVERRIDE="$CONFIG" "$SCRIPT_DIR/fm-role.sh" report 2>/dev/null \
-  || printf 'fm-role: unknown (bin/fm-role.sh report failed)\n'
+ROLE_OUT=$(FM_HOME="$FM_HOME" FM_CONFIG_OVERRIDE="$CONFIG" "$SCRIPT_DIR/fm-role.sh" report 2>/dev/null) \
+  || ROLE_OUT='fm-role: unknown (bin/fm-role.sh report failed)'
+if digest_note role "$ROLE_OUT"; then
+  printf '%s; bin/fm-role.sh report prints it\n' "$DIGEST_UNCHANGED_NOTE"
+else
+  printf '%s\n' "$ROLE_OUT"
+fi
 
 if [ "$READ_ONLY" -eq 0 ]; then
   if [ "$REEMIT" -eq 0 ]; then
@@ -807,7 +865,9 @@ else
       "$SCRIPT_DIR/fm-bootstrap.sh" 2>&1
   )
 fi
-if [ -n "$BOOT_OUT" ]; then
+if digest_note bootstrap "$BOOT_OUT"; then
+  printf '%s\n' "$DIGEST_UNCHANGED_NOTE"
+elif [ -n "$BOOT_OUT" ]; then
   printf '%s\n' "$BOOT_OUT"
 else
   printf '(silent - all good)\n'
@@ -979,14 +1039,11 @@ if [ "$REEMIT" -eq 1 ]; then
   printf 'owns current state); read one only when this turn needs it.\n'
 fi
 META_FOUND=0
+UNCHANGED_TASKS=
 for meta in "$STATE"/*.meta; do
   [ -f "$meta" ] || continue
   META_FOUND=1
   id=$(basename "$meta" .meta)
-  printf '\n--- %s ---\n' "$id"
-  # A launch_env= value (bin/fm-spawn.sh --launch-env) may be a secret, so the
-  # digest names the variable but never prints its value.
-  [ "$REEMIT" -eq 1 ] || sed 's/^\(launch_env=[^=]*\)=.*/\1=<redacted>/' "$meta"
 
   window=$(fm_meta_get "$meta" window)
   target=$(fm_backend_target_of_meta "$meta")
@@ -998,69 +1055,99 @@ for meta in "$STATE"/*.meta; do
     # the bound firing and >=128 is a signal death. Every other nonzero status
     # is the probe's own verdict that the endpoint is gone.
     if [ "$endpoint_rc" -eq 0 ]; then
-      printf 'endpoint: alive (backend=%s window=%s)\n' "$backend" "$window"
+      endpoint_line=$(printf 'endpoint: alive (backend=%s window=%s)' "$backend" "$window")
     elif [ "$endpoint_rc" -eq 124 ] || [ "$endpoint_rc" -ge 128 ]; then
-      printf 'endpoint: error (backend=%s window=%s - the endpoint read died or hit its %ss bound; the digest continued past it)\n' \
-        "$backend" "$window" "$ENDPOINT_TIMEOUT"
+      endpoint_line=$(printf 'endpoint: error (backend=%s window=%s - the endpoint read died or hit its %ss bound; the digest continued past it)' \
+        "$backend" "$window" "$ENDPOINT_TIMEOUT")
     else
-      printf 'endpoint: dead (backend=%s window=%s)\n' "$backend" "$window"
+      endpoint_line=$(printf 'endpoint: dead (backend=%s window=%s)' "$backend" "$window")
     fi
   else
-    printf 'endpoint: unknown (no window recorded)\n'
+    endpoint_line='endpoint: unknown (no window recorded)'
   fi
 
   status="$STATE/$id.status"
-  if [ -f "$status" ]; then
+  if digest_note "task:$id" "$(cat "$meta" 2>/dev/null)
+$endpoint_line
+$(tail -n 1 "$status" 2>/dev/null)"; then
+    UNCHANGED_TASKS="$UNCHANGED_TASKS $id"
+    continue
+  fi
+  printf '\n--- %s ---\n' "$id"
+  # A launch_env= value (bin/fm-spawn.sh --launch-env) may be a secret, so the
+  # digest names the variable but never prints its value.
+  [ "$REEMIT" -eq 1 ] || sed 's/^\(launch_env=[^=]*\)=.*/\1=<redacted>/' "$meta"
+  printf '%s\n' "$endpoint_line"
+
+  if [ -f "$status" ] && [ "$REEMIT" -eq 1 ]; then
+    printf 'last status (changed since the last digest): '
+    fm_cap_line "$(tail -n 1 "$status")"
+  elif [ -f "$status" ]; then
     print_status_tail "$status"
   elif [ "$REEMIT" -eq 0 ]; then
     printf 'status tail: (no status file yet: %s)\n' "$status"
   fi
 done
 [ "$META_FOUND" -eq 1 ] || printf '(none)\n'
+[ -z "$UNCHANGED_TASKS" ] || printf '\n%s (meta, endpoint, and last status line):%s\n' "$DIGEST_UNCHANGED_NOTE" "$UNCHANGED_TASKS"
 
 subsection "Orphan status logs (state/*.status without matching .meta)"
 [ "$REEMIT" -eq 0 ] || printf 'Only ids are reprinted in a context re-emit; each log is %s/<id>.status.\n' "$STATE"
 ORPHAN_STATUS_FOUND=0
+UNCHANGED_ORPHANS=
 for status in "$STATE"/*.status; do
   [ -f "$status" ] || continue
   id=$(basename "$status" .status)
   [ -f "$STATE/$id.meta" ] && continue
   ORPHAN_STATUS_FOUND=1
+  if digest_note "orphan:$id" "$(tail -n 1 "$status" 2>/dev/null)"; then
+    UNCHANGED_ORPHANS="$UNCHANGED_ORPHANS $id"
+    continue
+  fi
   printf '\n--- %s ---\n' "$id"
   print_status_tail "$status"
 done
 [ "$ORPHAN_STATUS_FOUND" -eq 1 ] || printf '(none)\n'
+[ -z "$UNCHANGED_ORPHANS" ] || printf '\n%s (last status line):%s\n' "$DIGEST_UNCHANGED_NOTE" "$UNCHANGED_ORPHANS"
 
 subsection "AFK"
 # The away posture is the record (bin/fm-afk-contract.sh); the legacy flag
 # still marks a running daemon on the harnesses that launch one.
 # A quiet record (bin/fm-afk-contract.sh mode) is a present captain: it holds
 # nothing for a return.
-if [ -f "$STATE/.afk-contract" ]; then
-  if [ "$("$SCRIPT_DIR/fm-afk-contract.sh" mode 2>/dev/null)" = quiet ]; then
-    printf 'present - quiet mode recorded at %s (the captain is present and nothing is held for a return: requested actions proceed under ordinary attended authority; only an explicit /quiet off exits it)' \
-      "$("$SCRIPT_DIR/fm-afk-contract.sh" field entered 2>/dev/null || printf unknown)"
-  else
-    printf 'present - away posture recorded at %s (hold-for-return only; bin/fm-afk-contract.sh readback for the mandate)' \
-      "$("$SCRIPT_DIR/fm-afk-contract.sh" field entered 2>/dev/null || printf unknown)"
-  fi
-  if [ -e "$STATE/.afk" ]; then
-    if [ "$AFK_MODE" = quiet ]; then
-      printf '; the quiet daemon owns the watcher.\n'
+print_afk_section() {
+  if [ -f "$STATE/.afk-contract" ]; then
+    if [ "$("$SCRIPT_DIR/fm-afk-contract.sh" mode 2>/dev/null)" = quiet ]; then
+      printf 'present - quiet mode recorded at %s (the captain is present and nothing is held for a return: requested actions proceed under ordinary attended authority; only an explicit /quiet off exits it)' \
+        "$("$SCRIPT_DIR/fm-afk-contract.sh" field entered 2>/dev/null || printf unknown)"
     else
-      printf '; the away daemon owns the watcher.\n'
+      printf 'present - away posture recorded at %s (hold-for-return only; bin/fm-afk-contract.sh readback for the mandate)' \
+        "$("$SCRIPT_DIR/fm-afk-contract.sh" field entered 2>/dev/null || printf unknown)"
+    fi
+    if [ -e "$STATE/.afk" ]; then
+      if [ "$AFK_MODE" = quiet ]; then
+        printf '; the quiet daemon owns the watcher.\n'
+      else
+        printf '; the away daemon owns the watcher.\n'
+      fi
+    else
+      printf '; no daemon runs, the ordinary supervision session continues.\n'
+    fi
+  elif [ -e "$STATE/.afk" ]; then
+    if [ "$AFK_MODE" = quiet ]; then
+      printf 'present - quiet-mode supervision is active; the daemon owns the watcher, only an explicit /quiet off exits it (legacy flag with no posture record).\n'
+    else
+      printf 'present - away-mode supervision is active; the daemon owns the watcher (legacy flag with no posture record).\n'
     fi
   else
-    printf '; no daemon runs, the ordinary supervision session continues.\n'
+    printf 'absent\n'
   fi
-elif [ -e "$STATE/.afk" ]; then
-  if [ "$AFK_MODE" = quiet ]; then
-    printf 'present - quiet-mode supervision is active; the daemon owns the watcher, only an explicit /quiet off exits it (legacy flag with no posture record).\n'
-  else
-    printf 'present - away-mode supervision is active; the daemon owns the watcher (legacy flag with no posture record).\n'
-  fi
+}
+AFK_OUT=$(print_afk_section)
+if digest_note afk "$AFK_OUT"; then
+  printf '%s\n' "$DIGEST_UNCHANGED_NOTE"
 else
-  printf 'absent\n'
+  printf '%s\n' "$AFK_OUT"
 fi
 
 # Public commitments made through the myfirstmate relay. A promise to reply in a
@@ -1166,6 +1253,10 @@ cat <<'EOF'
 The digest above is complete for this session start. The READ-ONCE CONTRACT
 section near the top of it governs what may still be read from disk.
 EOF
+
+if [ "$READ_ONLY" -eq 0 ]; then
+  digest_sums_write || printf '\nSESSION_START_DIGEST_SUMS: not recorded - the next context re-emit prints every section.\n'
+fi
 
 if [ "$READ_ONLY" -eq 0 ] && [ "$REEMIT" -eq 0 ]; then
   COMPLETION_RECORDED=0
