@@ -3,11 +3,12 @@
 # composition for portable CI shards, local --jobs for proven-concurrent work,
 # timing markers, and the complete-regression coverage guard.
 #
-# Selection modes (exactly one of: --all, --family, --changed, --lane,
+# Selection modes (exactly one of: --all, --family, --changed, --touched, --lane,
 # --proven-isolated, or script paths):
 #   fm-test-run.sh --all
 #   fm-test-run.sh --family <name>
 #   fm-test-run.sh --changed [--base <git-ref>]
+#   fm-test-run.sh --touched [--base <git-ref>]
 #   fm-test-run.sh --lane portable-parallel-1|portable-parallel-2|portable-serial
 #   fm-test-run.sh --lane portable-serial-<k>of<n>   (one CI serial shard)
 #   fm-test-run.sh --proven-isolated
@@ -41,7 +42,8 @@
 #                   parallel hints, falling back to serial weights if missing.
 #                   Every other selection uses serial weights alone.
 #                   Equal weights are ordered by path under LC_ALL=C.
-#   --base <ref>    with --changed, compare against this ref (default: origin/main)
+#   --base <ref>    with --changed or --touched, compare against this ref
+#                   (default: origin/main)
 #   --exclude-family <name>
 #                   drop scripts whose primary family matches <name> after selection
 #                   (repeatable; portable CI lanes exclude real-herdr-gated so the
@@ -52,7 +54,7 @@
 #                   The required Herdr CI lane uses this so a missing pin cannot
 #                   silently pass as a gate skip.
 #   --jobs N        run the selected scripts with up to N concurrent workers.
-#                   Plain --changed and a plain list of script paths use
+#                   Plain --changed, --touched, and a plain list of script paths use
 #                   min(4, cpus) workers when multiple selected scripts are
 #                   admissible; --lane, --family, and --all stay serial unless
 #                   asked for concurrency explicitly.
@@ -66,12 +68,12 @@
 #                   proof run in a separate phase for each family. Concurrent
 #                   phases use serial weights, longest-hint-first. Unproven stateful
 #                   scripts run serially after all concurrent phases. Default is
-#                   1 (serial) except for plain --changed and a plain list of
-#                   script paths, which use the bounded automatic scheduler.
+#                   1 (serial) except for plain --changed, --touched, and a plain
+#                   list of script paths, which use the bounded automatic scheduler.
 #   --per-script-timeout-secs N
 #                   terminate a script that runs longer than N seconds and
 #                   record it as exit 124 (0 disables, the default). The
-#                   --changed applies 1500s automatically, above the current
+#                   --changed and --touched apply 1500s automatically, above the current
 #                   slowest CI hint with margin; exceeding it becomes a bounded
 #                   failure, not proof of a hang. --max-wall-ms is checked
 #                   after the run and so cannot catch a hang on its own.
@@ -150,6 +152,13 @@
 # tests/fixtures/<dir>/ or a recorded capture under tests/captures/<dir>/ is
 # mapped by that directory instead. Curated family arms above those also name
 # individual tests/ files explicitly.
+#
+# --touched is the narrow counterpart, and the no-mistakes Test command: it
+# selects the tests/*.test.sh scripts the change adds or edits, plus the
+# existing tests/<name>.test.sh for each changed bin/<name>.<ext>, and never
+# expands to a family. A change with neither selects nothing and passes; CI owns
+# everything wider. A base that shares no history with HEAD is an error, so a
+# selection that could not be computed never passes as an empty one.
 set -eu
 
 now_ms() {
@@ -186,7 +195,7 @@ JOBS_EXPLICIT=0
 JOBS_MAX=8
 MAX_WALL_MS=
 PER_SCRIPT_TIMEOUT_SECS=0
-# Bound applied automatically on the automatic --changed path, derived from
+# Bound applied automatically on the --changed and --touched paths, derived from
 # measured healthy runtimes with margin rather than picked: the slowest measured
 # script is tests/fm-watch-triage.test.sh at about 900s under CI load (the
 # committed timings file records that loaded figure). 1500s keeps every
@@ -1737,6 +1746,32 @@ families_for_changed_path() {
   esac
 }
 
+# Print every path changed since <base>: committed, uncommitted, and untracked.
+changed_paths() {  # <base>
+  git -C "$ROOT" diff --name-only "$1...HEAD" 2>/dev/null
+  git -C "$ROOT" diff --name-only HEAD 2>/dev/null
+  git -C "$ROOT" ls-files --others --exclude-standard 2>/dev/null
+}
+
+select_touched() {  # <base>
+  local base=$1 path name
+  git -C "$ROOT" merge-base "$base" HEAD >/dev/null 2>&1 \
+    || die "no common history between HEAD and base ref: $base (pass --base <ref>)"
+  while IFS= read -r path; do
+    case "$path" in
+      tests/*/*) continue ;;
+      tests/*.test.sh) ;;
+      bin/*)
+        name=${path##*/}
+        path="tests/${name%.*}.test.sh"
+        ;;
+      *) continue ;;
+    esac
+    [ ! -f "$path" ] || add_script "$path"
+  done < <(changed_paths "$base")
+  [ "${#SCRIPTS[@]}" -gt 0 ] || log "the change since $base touches no test script"
+}
+
 select_changed() {
   local base=$1 path entry fam script_name s
   local -a wanted_families=()
@@ -1763,9 +1798,7 @@ select_changed() {
           ;;
       esac
     done < <(families_for_changed_path "$path")
-  done < <(git -C "$ROOT" diff --name-only "${base}...HEAD" 2>/dev/null; \
-           git -C "$ROOT" diff --name-only HEAD 2>/dev/null; \
-           git -C "$ROOT" ls-files --others --exclude-standard 2>/dev/null)
+  done < <(changed_paths "$base")
 
   # Dedup families
   local f seen_f
@@ -1958,6 +1991,11 @@ while [ "$#" -gt 0 ]; do
     --changed)
       [ -z "$MODE" ] || die "only one selection mode is allowed"
       MODE=changed
+      shift
+      ;;
+    --touched)
+      [ -z "$MODE" ] || die "only one selection mode is allowed"
+      MODE=touched
       shift
       ;;
     --base)
@@ -2172,6 +2210,10 @@ case "${MODE:-}" in
     select_changed "$BASE_REF"
     SELECTION_DESC="changed:base=$BASE_REF"
     ;;
+  touched)
+    select_touched "$BASE_REF"
+    SELECTION_DESC="touched:base=$BASE_REF"
+    ;;
   scripts)
     # Normalize and re-add through add_script for consistent paths.
     raw=("${SCRIPTS[@]+"${SCRIPTS[@]}"}")
@@ -2182,7 +2224,7 @@ case "${MODE:-}" in
     SELECTION_DESC="scripts"
     ;;
   *)
-    die "select with --all, --family <name>, --lane <name>, --proven-isolated, --changed, or one or more script paths (see --help)"
+    die "select with --all, --family <name>, --lane <name>, --proven-isolated, --changed, --touched, or one or more script paths (see --help)"
     ;;
 esac
 
@@ -2256,7 +2298,7 @@ for s in "${SCRIPTS[@]}"; do
   [ -x "$s" ] || [ -r "$s" ] || die "test script not readable: $s"
 done
 
-# Plain --changed and a plain list of script paths both use the bounded
+# Plain --changed, --touched, and a plain list of script paths all use the bounded
 # representative-suite scheduler; numeric --jobs retains the strict all-script
 # admission rule below. Naming scripts is how a local verification round asks
 # for exactly those subjects, so it gets bounded concurrency rather than a
@@ -2265,8 +2307,10 @@ done
 # lane must stay strictly serial, --family is what the required Herdr lane runs,
 # and --all is a deliberate complete regression.
 AUTO_CONCURRENCY=0
-if { [ "$MODE" = changed ] || [ "$MODE" = scripts ]; } && [ "$JOBS_EXPLICIT" -eq 0 ]; then
-  if [ "$MODE" = changed ] && [ "${#SCRIPTS[@]}" -gt 0 ] && [ "$PER_SCRIPT_TIMEOUT_SECS" -eq 0 ]; then
+AUTO_MODE=0
+case "$MODE" in changed|touched|scripts) AUTO_MODE=1 ;; esac
+if [ "$AUTO_MODE" -eq 1 ] && [ "$JOBS_EXPLICIT" -eq 0 ]; then
+  if [ "$MODE" != scripts ] && [ "${#SCRIPTS[@]}" -gt 0 ] && [ "$PER_SCRIPT_TIMEOUT_SECS" -eq 0 ]; then
     PER_SCRIPT_TIMEOUT_SECS=$CHANGED_DEFAULT_TIMEOUT_SECS
   fi
   auto_admissible=0
@@ -2280,7 +2324,7 @@ if { [ "$MODE" = changed ] || [ "$MODE" = scripts ]; } && [ "$JOBS_EXPLICIT" -eq
     [ "$JOBS" -eq 1 ] || AUTO_CONCURRENCY=1
   fi
 fi
-if [ "$JOBS" -gt 1 ] || [ "$MODE" = changed ] || [ "$MODE" = scripts ]; then
+if [ "$JOBS" -gt 1 ] || [ "$AUTO_MODE" -eq 1 ]; then
   SELECTION_DESC="${SELECTION_DESC};jobs=$JOBS"
 fi
 

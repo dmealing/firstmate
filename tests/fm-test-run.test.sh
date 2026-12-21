@@ -292,6 +292,45 @@ test_changed_runner_surfaces_select_their_family() {
   pass "runner and its documentation surfaces select their curated family, not just their contract owners"
 }
 
+test_touched_selects_only_the_changed_scripts_and_their_named_subjects() {
+  local tmp repo listed rc
+  tmp=$(mktemp -d "${TMPDIR:-/tmp}/fm-test-run-touched.XXXXXX")
+  repo="$tmp/repo"
+  init_changed_fixture_repo "$repo"
+
+  # No test script and no bin/ file with a test of its own: nothing to run.
+  printf '\n' >>"$repo/CONTRIBUTING.md"
+  printf '\n' >>"$repo/bin/fm-control-lib.sh"
+  printf '\n' >>"$repo/tests/lib.sh"
+  (cd "$repo" && bin/fm-test-run.sh --touched --base HEAD) >"$tmp/out" 2>"$tmp/err" \
+    || fail "a change that touches no test must pass: $(cat "$tmp/err")"
+  grep -Eq '^FM_TEST_SUMMARY total=0 failed=0 ' "$tmp/out" \
+    || fail "a change that touches no test must run nothing: $(cat "$tmp/out")"
+
+  # Committed, uncommitted, and untracked scripts all count, a deleted one does
+  # not, and the runner's own change selects its test without its family.
+  git -C "$repo" update-ref refs/remotes/origin/main HEAD
+  printf '\n' >>"$repo/tests/fm-daemon.test.sh"
+  git -C "$repo" rm -q tests/fm-backend-cmux.test.sh
+  git -C "$repo" -c user.name=test -c user.email=test@example.invalid commit -qam change
+  printf '\n' >>"$repo/bin/fm-test-run.sh"
+  cp "$repo/tests/fm-daemon.test.sh" "$repo/tests/fm-brand-new.test.sh"
+  listed=$(cd "$repo" && bin/fm-test-run.sh --list --touched | LC_ALL=C sort)
+  [ "$listed" = "tests/fm-brand-new.test.sh
+tests/fm-daemon.test.sh
+tests/fm-test-run.test.sh" ] || fail "--touched selected: $listed"
+
+  # A base that cannot be compared is an error, never an empty pass.
+  git -C "$repo" update-ref refs/remotes/origin/main "$(git -C "$repo" \
+    -c user.name=test -c user.email=test@example.invalid commit-tree -m unrelated 'HEAD^{tree}')"
+  rc=0
+  (cd "$repo" && bin/fm-test-run.sh --touched) >"$tmp/out" 2>"$tmp/err" || rc=$?
+  [ "$rc" -eq 2 ] || fail "--touched with an unrelated base must be refused, got $rc"
+
+  rm -rf "$tmp"
+  pass "touched selects the changed scripts and their named subjects only"
+}
+
 test_shell_line_ending_policy_selects_runner_contract() {
   local tmp repo listed
   tmp=$(mktemp -d "${TMPDIR:-/tmp}/fm-test-run-attributes.XXXXXX")
@@ -2002,6 +2041,7 @@ test_single_script_selection
 test_changed_file_selection_is_conservative
 test_task_marker_refuses_the_primary_checkout
 test_changed_runner_surfaces_select_their_family
+test_touched_selects_only_the_changed_scripts_and_their_named_subjects
 test_shell_line_ending_policy_selects_runner_contract
 test_changed_remote_inheritance_selects_generation_contract
 test_changed_dependency_selection_and_unmapped_failure
