@@ -17,7 +17,7 @@ export FM_DISPATCHER_SETTLE_SECS=0 FM_DISPATCHER_TICK=0.2 FM_DECISION_RETRY_SECS
 export FM_TEST_SEAM=1 FM_TEST_HARNESS=claude
 
 # Quarterdeck: every item it takes is a line of page.log; page-down makes it fail.
-cat > "$FAKEBIN/attention-axi" <<'SH'
+cat > "$FAKEBIN/firstmate-quarterdeck" <<'SH'
 #!/usr/bin/env bash
 [ "${2:-}" != --help ] || { echo 'flags: --kind --label --action --wait'; exit 0; }
 [ ! -e "$FM_HOME/page-down" ] || exit 1
@@ -57,7 +57,7 @@ case "$mode" in
 esac
 jq -cn --arg t "$text" '{type: "result", is_error: false, num_turns: 1, total_cost_usd: 0, result: $t}'
 SH
-chmod +x "$FAKEBIN/attention-axi" "$FAKEBIN/claude"
+chmod +x "$FAKEBIN/firstmate-quarterdeck" "$FAKEBIN/claude"
 export PATH="$FAKEBIN:$PATH" FM_SUPERVISION_ENGINE_CLAUDE_BIN="$FAKEBIN/claude"
 
 new_home() {  # <name>: sets and exports FM_HOME for one opted-in home
@@ -68,7 +68,7 @@ new_home() {  # <name>: sets and exports FM_HOME for one opted-in home
   mkdir -p "$S" "$FM_HOME/config" "$FM_HOME/data"
   touch "$FM_HOME/config/dispatcher" "$FM_HOME/config/fleet-ledger"
   # Named first: a real Quarterdeck on this machine must never be found.
-  printf 'cli=attention-axi\nhome-id=fixture\n' > "$FM_HOME/config/attention-ledger"
+  printf 'cli=firstmate-quarterdeck\nhome-id=fixture\n' > "$FM_HOME/config/quarterdeck"
 }
 
 task() {  # <task> [<status line>...]: record a ship task and its lines
