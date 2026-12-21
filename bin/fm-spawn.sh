@@ -2692,10 +2692,9 @@ spawn_refuse_if_away_spend_cap() {
 # lock so two fresh spawns cannot both publish from a stale count.
 spawn_refuse_if_away_spend_cap
 spawn_require_relocated_queued_work() {
-  local actor
   [ "$RELAUNCH" -ne 1 ] || return 0
-  actor=$(fm_lease_actor) || exit "$FM_LEASE_REFUSE_EXIT"
-  [ "$actor" = branch ] || return 0
+  fm_lease_actor >/dev/null || exit "$FM_LEASE_REFUSE_EXIT"
+  fm_lease_follows_branch_rules || return 0
   if [ "$KIND" = secondmate ]; then
     fm_lease_forbid_branch "new-task spawn (fm-spawn)"
   fi
@@ -2710,11 +2709,11 @@ if [ "$RELAUNCH" -eq 1 ]; then
   control_owner=$(cat "$SPAWN_CONTROL_LOCK/pid" 2>/dev/null || true)
   if [ "$control_owner" = "$PPID" ] && fm_pid_alive "$control_owner"; then
     SPAWN_CONTROL_PARENT=1
-  elif [ "$(fm_lease_actor)" = branch ]; then
-    # Role partition refinement: branch recovery relaunches only through the
+  elif [ "$(fm_lease_actor)" != main ]; then
+    # Role partition refinement: branch or decision recovery relaunches only through the
     # fm-control transaction that owns the control lock, never by invoking
     # this entrypoint directly (contract: bin/fm-lease-lib.sh).
-    echo "error: relaunch (fm-spawn) refused - the supervision branch must relaunch through fm-control" >&2
+    echo "error: relaunch (fm-spawn) refused - the $(fm_lease_actor) supervision actor must relaunch through fm-control" >&2
     exit "$FM_LEASE_REFUSE_EXIT"
   elif fm_lock_try_acquire "$SPAWN_CONTROL_LOCK"; then
     SPAWN_CONTROL_LOCK_HELD=1
@@ -5541,8 +5540,8 @@ if fm_backlog_transition_applies "$CONFIG" "$DATA" "$KIND"; then
     echo "error: task $ID's backlog item could not be read before dispatch ($FM_BACKLOG_ROW_ERROR)" >&2
     exit 1
   fi
-  spawn_preflight_actor=$(fm_lease_actor) || exit "$FM_LEASE_REFUSE_EXIT"
-  if [ "$RELAUNCH" -ne 1 ] && [ "$spawn_preflight_actor" = branch ] && fm_lease_away_relocated; then
+  fm_lease_actor >/dev/null || exit "$FM_LEASE_REFUSE_EXIT"
+  if [ "$RELAUNCH" -ne 1 ] && fm_lease_follows_branch_rules && fm_lease_away_relocated; then
     if [ "$BACKLOG_ROW_STATE" != "queued no no" ]; then
       echo "error: spawn refused - the supervision branch under the away-posture record may dispatch only queued unblocked work (already queued, or filed by the branch from the captain's away words); task $ID has no dispatchable backlog item in this home" >&2
       exit 1

@@ -123,15 +123,16 @@ test_events_are_recorded_wakes() {
     > "$home/state/branch-outcomes.jsonl"
   bash "$REPLAY" --home "$home" --out "$out" --dry-run > "$TMP_ROOT/wakes/log" 2>&1 \
     || fail "dry run failed: $(cat "$TMP_ROOT/wakes/log")"
-  assert_equals '1 a,b captain model blocked
-4 fleet routine script heartbeat-reconcile
-5 a routine script merged-refresh
-6 a captain show hold-due
-7 a routine script stale-peek
-8 b routine script stale-peek' \
+  assert_equals '1.1 a captain model blocked
+1.2 b captain record progress
+4 - routine model heartbeat-review
+5 a routine model merged-refresh
+6 a captain model hold-due
+7 a routine model stale-peek
+8 b routine model stale-peek' \
     "$(awk -F '\t' '{ print $1, $3, $4, $6, $7 }' "$out/events.tsv")" \
-    "rows sharing a wake close in time are one event, a notice is none, each is classed by its wake kind, and a check by its queue key"
-  message=$(cat "$out/messages/1.txt")
+    "a wake of two tasks is an event for each, a notice is none, and each is classed as the dispatcher would act on it"
+  message=$(cat "$out/messages/1.1.txt")
   assert_contains "$message" "credential missing" "the message carries the line that raised the wake"
   assert_not_contains "$message" "answered: sent it" "the supervisor's own later answer is not shown to the decision"
   assert_contains "$message" "- [cred] blocked: credential missing" "the task card lists the open question"
@@ -197,9 +198,68 @@ test_failed_decisions_are_charged_the_reserve() {
   pass "failed decisions count against the budget"
 }
 
+test_a_wake_splits_into_bursts_at_the_queue_time() {
+  local home=$TMP_ROOT/bursts/home out=$TMP_ROOT/bursts/out
+  mkdir -p "$home/state" "$home/config"
+  printf 'kind=ship\n' > "$home/state/a.meta"
+  printf 'blocked [at=%s] [key=k]: no credential\nworking [at=%s]: another way\ndone [at=%s]: built it\n' \
+    "$((BASE - 400))" "$((BASE - 340))" "$((BASE - 100))" > "$home/state/a.status"
+  jq -cn --argjson e "$BASE" --arg wake "signal: $home/state/a.status" \
+    '{seq: 1, epoch: $e, task: "a", wake: $wake, verdict: "captain", summary: "both", silent: false}' \
+    > "$home/state/branch-outcomes.jsonl"
+  bash "$REPLAY" --home "$home" --out "$out" --dry-run > "$TMP_ROOT/bursts/log" 2>&1 \
+    || fail "dry run failed: $(cat "$TMP_ROOT/bursts/log")"
+  assert_equals '1.1 1.2' "$(cut -f1 "$out/events.tsv" | paste -sd ' ' -)" "two lines far apart are two events"
+  assert_not_contains "$(cat "$out/messages/1.1.txt")" 'another way' "a line written after the first burst closed is not in its event"
+  assert_not_contains "$(cat "$out/messages/1.1.txt")" 'built it' "nor is the later news"
+  assert_contains "$(cat "$out/messages/1.2.txt")" 'built it' "which the second event carries"
+  # The ledger says the first wake was queued a minute after its line.
+  jq -cn --argjson w "$((BASE - 340))" '{ts: $w, event: "router.verdict", task: "a", woke: $w}' > "$home/state/fleet-ledger.jsonl"
+  bash "$REPLAY" --home "$home" --out "$out-woke" --dry-run > "$TMP_ROOT/bursts/log" 2>&1 \
+    || fail "dry run with queue times failed: $(cat "$TMP_ROOT/bursts/log")"
+  assert_contains "$(cat "$out-woke/messages/1.1.txt")" 'another way' "a recorded queue time decides what the event saw"
+  assert_contains "$(cat "$out-woke/replay-report.md")" '1 queue times came from the ledger' "the report says where its times are from"
+  pass "a recorded wake is split into bursts, timed by the ledger when it can be"
+}
+
+test_named_events_and_the_judge_sheet() {
+  local dir=$TMP_ROOT/judge home=$TMP_ROOT/judge/home out=$TMP_ROOT/judge/out stub=$TMP_ROOT/judge/claude sheet
+  make_home "$home"
+  # Stops at its bound on model calls until resumed, then says nothing to the captain.
+  cat > "$stub" <<'STUB'
+#!/usr/bin/env bash
+case "$*" in
+  *--resume*) jq -cn '{type: "result", is_error: false, num_turns: 1, usage: {input_tokens: 100, output_tokens: 0},
+    result: "DECISION {\"verdict\":\"routine\",\"summary\":\"left it\"}"}' ;;
+  *) jq -cn '{type: "result", subtype: "error_max_turns", is_error: true, num_turns: 12, usage: {input_tokens: 1000, output_tokens: 0},
+       permission_denials: [{tool_name: "Bash", tool_input: {command: "touch asked"}}]}'
+     exit 1 ;;
+esac
+STUB
+  chmod +x "$stub"
+  FM_SUPERVISION_ENGINE_CLAUDE_BIN=$stub bash "$REPLAY" --home "$home" --out "$out" --max-decisions 1 --events 3 > "$dir/log" 2>&1 \
+    || fail "replay failed: $(cat "$dir/log")"
+  assert_equals '3 1100 routine 0' "$(cut -f1,2,9,11 "$out/decisions.tsv" | tr '\t' ' ')" \
+    "the named wake is the one replayed, and its closing call decides and is counted"
+  grep -Fx 'touch asked' "$out/commands/3.txt" >/dev/null || fail "a command from before the closing call was lost"
+  sheet=$(cat "$out/judge-sheet.md")
+  assert_contains "$sheet" '### Wake 3' "a silence where the supervisor told the captain is put to the judge"
+  assert_contains "$sheet" 'Supervisor: task t3 PR is ready' "with the supervisor's words"
+  assert_contains "$sheet" 'Decision: routine - left it' "and the decision's"
+  if bash "$REPLAY" --home "$home" --out "$out-none" --events 99 --dry-run > "$dir/log" 2>&1; then
+    fail "a wake outside the window was accepted"
+  fi
+  if bash "$REPLAY" --home "$home" --out "$out-many" --max-decisions 1 --events 1,2 --dry-run > "$dir/log" 2>&1; then
+    fail "more named wakes than decisions were accepted"
+  fi
+  pass "named wakes are replayed, a capped decision closes, and possible silences go to a judge"
+}
+
 fm_test_run test_dry_run_reads_the_home_without_writing
 fm_test_run test_events_are_recorded_wakes
 fm_test_run test_wake_time_skips_absorbed_lines
 fm_test_run test_task_card_caps_open_questions
 fm_test_run test_failed_decisions_are_charged_the_reserve
 fm_test_run test_decisions_record_commands_and_stop_before_the_budget
+fm_test_run test_a_wake_splits_into_bursts_at_the_queue_time
+fm_test_run test_named_events_and_the_judge_sheet

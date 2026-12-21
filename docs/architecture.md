@@ -182,6 +182,7 @@ The branch handles those rows, stores the outcome durably, and merges it back in
 A captain-facing outcome persists as one exact, sequence-keyed visible transcript entry and then opens one sequence-keyed processing turn on main, which only main's sequence-bound acknowledgement closes.
 [docs/pi-supervision-branch.md](pi-supervision-branch.md) owns row eligibility, dispatch architecture, deterministic outcome delivery, and processing re-presentation, while the generated [Pi supervision protocol](supervision-protocols/pi.md) owns MAIN's merged-event handling and acknowledgement duty.
 For the supervision host that runs the same branch contract beside a non-Pi primary (by default on Claude), away and on Claude and Cursor also attended, see [supervision-host.md](supervision-host.md).
+For the opt-in dispatcher that hands each wake to a script or one fresh decision conversation instead of any lasting session, see [dispatcher.md](dispatcher.md).
 
 ### Registered secondmate current state
 

@@ -76,6 +76,8 @@ SCRIPT_DIR="$(d=${BASH_SOURCE[0]%/*}; [ "$d" != "${BASH_SOURCE[0]}" ] || d=.; cd
 . "$SCRIPT_DIR/fm-task-inbox-lib.sh"
 # shellcheck source=bin/fm-pr-lib.sh
 . "$SCRIPT_DIR/fm-pr-lib.sh"
+# shellcheck source=bin/fm-dispatcher-lib.sh
+. "$SCRIPT_DIR/fm-dispatcher-lib.sh"
 
 DRAIN_TMP=
 DRAIN_VIEW_TMP=
@@ -122,6 +124,17 @@ case "$PRESENTATION_LOCK_TIMEOUT" in ''|*[!0-9]*|0) PRESENTATION_LOCK_TIMEOUT=10
 # safe to split: the branch's ack can never remove a row it was not granted,
 # so it can never swallow a main-owned row still waiting for main.
 ACTOR=$(fm_lease_actor) || exit 2
+# A decision worker of the opt-in dispatcher (bin/fm-decision.sh) consumes the
+# same way as a branch: exactly the rows its own event record names, passed in
+# FM_DECISION_ROWS_FILE. GRANTED marks both exact-row actors. Its drain prints
+# only those rows and their acknowledgement line. Main's claim leaves out rows
+# a live decision worker holds, and while the dispatcher owns the queue
+# (bin/fm-dispatcher-lib.sh) main's drain presents nothing at all.
+# A decision that outlives its dispatcher consumes its own rows only: once the
+# home is handed back, the recovery episode is the live session's, and its Stop
+# hook wakes nobody when it finds that episode already being handled.
+GRANTED=false
+[ "$ACTOR" = main ] || GRANTED=true
 ELIGIBLE_ROWS_FILE="$STATE/.branch-eligible-rows"
 ELIGIBLE_OWNER_FILE="$STATE/.branch-eligible-owner"
 MAIN_ROWS_FILE="$STATE/.main-eligible-rows"
@@ -131,6 +144,16 @@ MAIN_PRESENTED_FILE="$STATE/.main-presented-rows"
 # The session those rows were shown to; fm_wake_main_presented_count ignores the
 # record once the session lock names another session.
 MAIN_PRESENTED_SESSION_FILE="$STATE/.main-presented-session"
+# Asked under the queue lock, which the hand-back also holds.
+episode_is_not_ours() { [ "$ACTOR" = decision ] && [ ! -e "$STATE/dispatch/running" ]; }
+DECISION_HELD_ROWS=
+if [ "$ACTOR" = decision ]; then
+  ELIGIBLE_ROWS_FILE=${FM_DECISION_ROWS_FILE:-}
+  case "$ELIGIBLE_ROWS_FILE" in
+    "$STATE"/dispatch/events/*/rows) ;;
+    *) echo "wake drain: a decision must name its event's rows in FM_DECISION_ROWS_FILE" >&2; exit 2 ;;
+  esac
+fi
 
 rows_file_valid() { fm_wake_grant_rows_valid "$1"; }
 
@@ -223,8 +246,10 @@ write_rows_file_locked() { # <target> <source>
 # owns stay owned either way.
 claim_main_rows_locked() {
   DRAIN_TMP=$(mktemp "$STATE/.main-eligible-rows.tmp.XXXXXX") || return 1
-  awk -F '\t' -v branch="$ELIGIBLE_ROWS_FILE" -v main="$MAIN_ROWS_FILE" -v cutoff="${1:-}" '
+  DECISION_HELD_ROWS=$(fm_dispatch_held_rows "$STATE")
+  awk -F '\t' -v branch="$ELIGIBLE_ROWS_FILE" -v main="$MAIN_ROWS_FILE" -v cutoff="${1:-}" -v held="$DECISION_HELD_ROWS" '
     BEGIN {
+      n = split(held, list, " "); for (i = 1; i <= n; i++) reserved[list[i]]=1
       while ((getline line < branch) > 0) reserved[line]=1
       while ((getline line < main) > 0) owned[line]=1
     }
@@ -334,7 +359,13 @@ case "${1:-}" in
   *) echo "usage: fm-wake-drain.sh [--ack-through SEQUENCE --recovery-generation GENERATION | --close-if-drain-only [--reason REASON] | --auto-merge-if-ready [--reason REASON]]" >&2; exit 2 ;;
 esac
 
-[ "$ACTOR" != branch ] || require_branch_eligible_rows || exit 1
+[ "$GRANTED" = false ] || require_branch_eligible_rows || exit 1
+
+if [ "$ACTOR" = main ] && [ -z "$ACK_THROUGH" ] && fm_dispatcher_owns "$STATE" "${FM_CONFIG_OVERRIDE:-$FM_HOME/config}"; then
+  [ "$CLOSE_IF_DRAIN_ONLY" -eq 0 ] && [ "$AUTO_MERGE_IF_READY" -eq 0 ] || exit 1
+  echo "WAKES HANDLED BY THE DISPATCHER: this home's queued wakes go to fresh decisions, so there is nothing to drain or acknowledge here (bin/fm-dispatcher.sh status; bin/fm-catch-up.sh)."
+  exit 0
+fi
 
 # Defense in depth for the supervision chain: this script runs at the top of
 # every wake-handling and recovery turn, so assert supervision health here too. A
@@ -1551,12 +1582,12 @@ else
 fi
 DRAIN_LOCK_HELD=true
 rotate_scratch_locked
-[ "$ACTOR" = branch ] || reclaim_stale_branch_grant_locked || exit 1
+[ "$GRANTED" = true ] || reclaim_stale_branch_grant_locked || exit 1
 [ "$ACTOR" != main ] || retire_unconsumable_rows_locked
-[ "$ACTOR" != branch ] || require_branch_eligible_rows || exit 1
+[ "$GRANTED" = false ] || require_branch_eligible_rows || exit 1
 
 if [ -n "$ACK_THROUGH" ]; then
-  if [ "$ACTOR" = branch ]; then
+  if [ "$GRANTED" = true ]; then
     PRESENTED_MAX=$(presented_max_row "$ELIGIBLE_ROWS_FILE") || exit 1
   else
     PRESENTED_MAX=$(presented_max_row "$MAIN_ROWS_FILE") || exit 1
@@ -1572,7 +1603,7 @@ if [ -n "$ACK_THROUGH" ]; then
     # grant remains excluded by claim_main_rows_locked.
     claim_main_rows_locked "$ACK_THROUGH" || exit 1
   fi
-  if [ "$ACTOR" = branch ]; then
+  if [ "$GRANTED" = true ]; then
     # An away-posture grant can name check-kind rows - the attended
     # partition's check/decision exclusions lift under the away record
     # (docs/pi-supervision-branch.md "Postures") - so a branch ack must retire
@@ -1602,7 +1633,7 @@ if [ -n "$ACK_THROUGH" ]; then
   DRAIN_LOCK_HELD=true
   DRAIN_TMP=$(mktemp "$STATE/.wake-queue.ack.XXXXXX") || exit 1
   chmod 0600 "$DRAIN_TMP" || exit 1
-  if [ "$ACTOR" = branch ]; then
+  if [ "$GRANTED" = true ]; then
     require_branch_eligible_rows || exit 1
     # Delete a row only when its sequence is <= cutoff AND it is named in the
     # extension's eligible snapshot; every other row - including one whose
@@ -1626,7 +1657,7 @@ if [ -n "$ACK_THROUGH" ]; then
     }
   fi
   HANDOFF_ACK=
-  if [ "$ACTOR" = main ] && [ -f "$STATE/.supervision-handoff-pending" ]; then
+  if [ "$ACTOR" != branch ] && [ -f "$STATE/.supervision-handoff-pending" ]; then
     HANDOFF_TOKEN=$(cat "$STATE/.supervision-handoff-pending") || exit 1
     if awk -F '\t' -v key="supervision-handoff:$HANDOFF_TOKEN" '$3 == "check" && $4 == key { found=1 } END { exit !found }' "$FM_WAKE_QUEUE" \
       && ! awk -F '\t' -v key="supervision-handoff:$HANDOFF_TOKEN" '$3 == "check" && $4 == key { found=1 } END { exit !found }' "$DRAIN_TMP"; then
@@ -1634,7 +1665,9 @@ if [ -n "$ACK_THROUGH" ]; then
     fi
   fi
   ACK_REMOVED=$(( $(awk 'END { print NR }' "$FM_WAKE_QUEUE") - $(awk 'END { print NR }' "$DRAIN_TMP") ))
-  if [ ! -s "$DRAIN_TMP" ]; then
+  if episode_is_not_ours; then
+    :
+  elif [ ! -s "$DRAIN_TMP" ]; then
     fm_recovery_marker_ack "$RECOVERY_MARKER" "$ACK_GENERATION"
     RECOVERY_ACK_STATUS=$?
     case "$RECOVERY_ACK_STATUS" in
@@ -1660,7 +1693,7 @@ if [ -n "$ACK_THROUGH" ]; then
   if [ -n "$HANDOFF_ACK" ] && [ "$(cat "$STATE/.supervision-handoff-pending" 2>/dev/null)" = "$HANDOFF_ACK" ]; then
     rm -f "$STATE/.supervision-handoff-pending" || exit 1
   fi
-  if [ "$ACTOR" = branch ]; then
+  if [ "$GRANTED" = true ]; then
     consume_actor_rows_locked "$ELIGIBLE_ROWS_FILE" "$ACK_THROUGH" || exit 1
   else
     consume_actor_rows_locked "$MAIN_ROWS_FILE" "$ACK_THROUGH" || exit 1
@@ -1694,6 +1727,7 @@ if [ -n "$ACK_THROUGH" ]; then
 fi
 
 if [ ! -s "$FM_WAKE_QUEUE" ]; then
+  [ "$ACTOR" != decision ] || exit 0
   : > "$FM_WAKE_QUEUE"
   fm_recovery_marker_snapshot "$RECOVERY_MARKER" || true
   RECOVERY_MARKER_TOKEN=$FM_RECOVERY_MARKER_TOKEN
@@ -1758,14 +1792,14 @@ elif [ "${RECOVERY_MARKER_TOKEN%%:*}" = acked ]; then
     exit 1
   }
 fi
-fm_recovery_marker_begin_handling "$RECOVERY_MARKER" || {
+episode_is_not_ours || fm_recovery_marker_begin_handling "$RECOVERY_MARKER" || {
   echo "wake drain: durable wakes could not begin handling safely" >&2
   exit 1
 }
 RECOVERY_MARKER_TOKEN=$FM_RECOVERY_MARKER_TOKEN
 
 DRAIN_VIEW_TMP=$(mktemp "$STATE/.wake-queue.actor-view.XXXXXX") || exit 1
-if [ "$ACTOR" = branch ]; then
+if [ "$GRANTED" = true ]; then
   ACTOR_ROWS_FILE=$ELIGIBLE_ROWS_FILE
 else
   ACTOR_ROWS_FILE=$MAIN_ROWS_FILE
@@ -1800,6 +1834,7 @@ if printf 'WAKE_ACK_REQUIRED: after handling completes run bin/fm-wake-drain.sh 
 fi
 fm_lock_release "$FM_WAKE_QUEUE_LOCK"
 DRAIN_LOCK_HELD=false
+[ "$ACTOR" != decision ] || exit 0
 
 (print_status_presentation "$RAW_ROWS") || true
 print_branch_outcomes_section || BRANCH_OUTCOMES_RC=1

@@ -3,7 +3,7 @@
 # projection of its home summary that a fresh decision conversation reads in
 # place of a long supervisor transcript.
 #
-# Usage: fm-state-card.sh [--summary <file>] [--now <epoch>]
+# Usage: fm-state-card.sh [--summary <file>] [--now <epoch>] [--told]
 #
 # CONTRACT (this header is the one owner of the card's format).
 #   Source: the `fm-fleet-snapshot.sh --secondmate-home-summary` document. With
@@ -18,20 +18,32 @@
 #   of its age. Posture comes from state/.afk (attended when absent).
 #   Sections and caps, each cap counting the section's own heading line:
 #     header (estate, UTC date, posture, pace, counts)  3 lines
+#     Waiting on the captain (count, newest with keys)    6 lines, see below
 #     Standing rules                                     10 lines
 #     Live workers (id, kind, state, doing, age)          8 lines
-#     Waiting on the captain (count, newest with keys)    6 lines
 #     Blocked or waiting on something else                5 lines
 #     Queue head                                          3 lines
 #     Last decisions                                      5 lines
+#   --told, which the decision worker and the replay pass, takes the last
+#   decisions from the decision journal as well as the outcome store and says
+#   of each whether the captain was told (fm_decision_history in
+#   bin/fm-decision-lib.sh); decisions after --now are left out.
 #   Every line is cut to 150 characters and the whole card to 6,000. No
-#   question bodies, report text, or history beyond those lines.
+#   question bodies, report text, or history beyond those lines. A section
+#   heading says how many of its items are not listed.
+#   Past-due rule: a captain-held item whose recorded hold-until date has
+#   arrived is always named, oldest date first and ahead of the other waiting
+#   items: the first five with their question, the rest by name in extra lines.
+#   Then at least two other waiting items follow. Only that date field counts; a
+#   date in an item's prose is never read. The section comes first so that the
+#   cut at 6,000 falls on the others.
 #   Each item counts once: a captain-held row is listed only under Waiting on
 #   the captain, and a worker with an open status decision (needs-decision or
 #   blocked) only by that decision, never again as a parked or blocked worker.
 #   14-day rule, in every section: an open decision or hold whose age is at
 #   least 14 days and that has no hold-until date leaves the card and is
-#   counted as left off; it stays on Quarterdeck's Waiting list. A backlog
+#   counted as left off; it stays on Quarterdeck's Waiting list. A status
+#   decision put off to a later date leaves too, until that date. A backlog
 #   hold ages by hold_age_days, a status decision by its opened_epoch; an
 #   unknown age stays on the card.
 #   Determinism: the card is a pure function of its inputs and --now (default
@@ -53,11 +65,12 @@ usage() {
 
 die() { printf 'fm-state-card.sh: %s\n' "$*" >&2; exit 2; }
 
-SUMMARY_FILE='' NOW=''
+SUMMARY_FILE='' NOW='' TOLD=0
 while [ $# -gt 0 ]; do
   case "$1" in
     --summary) [ $# -ge 2 ] || die '--summary needs a file'; SUMMARY_FILE=$2; shift 2 ;;
     --now) [ $# -ge 2 ] || die '--now needs an epoch'; NOW=$2; shift 2 ;;
+    --told) TOLD=1; shift ;;
     -h|--help) usage; exit 0 ;;
     *) die "unknown argument: $1" ;;
   esac
@@ -85,6 +98,12 @@ rules=''
 [ -f "$CONFIG/branch-prompt-include.md" ] && rules=$(grep -v '^[[:space:]]*$' "$CONFIG/branch-prompt-include.md" 2>/dev/null)
 outcomes=''
 [ -f "$STATE/branch-outcomes.jsonl" ] && outcomes=$(tail -n 50 "$STATE/branch-outcomes.jsonl" 2>/dev/null)
+history=''
+if [ "$TOLD" = 1 ]; then
+  # shellcheck source=bin/fm-decision-lib.sh
+  . "$SCRIPT_DIR/fm-decision-lib.sh"
+  history=$(fm_decision_history "$STATE" "$((NOW + 1))" | tail -n 4)
+fi
 pace=''
 [ -f "$STATE/pace-line" ] && pace=$(head -n 1 "$STATE/pace-line" 2>/dev/null)
 born=$(printf '%s' "$summary" | jq -r '.active_children[]?.id' | while IFS= read -r id; do
@@ -98,7 +117,7 @@ done)
 printf '%s' "$summary" | jq -r \
   --argjson now "$NOW" --argjson max_age "$MAX_AGE_DAYS" \
   --arg posture "$posture" --arg pace "$pace" --arg born "$born" \
-  --arg rules "$rules" --arg outcomes "$outcomes" '
+  --arg rules "$rules" --arg outcomes "$outcomes" --arg told "$TOLD" --arg history "$history" '
   def one: tostring | gsub("[[:space:]]+"; " ") | sub("^ "; "") | sub(" $"; "");
   def cut: if length > 150 then .[:149] + "~" else . end;
   def take($n): .[:$n];
@@ -110,7 +129,14 @@ printf '%s' "$summary" | jq -r \
   def opened: if .source == "status" then (.opened_epoch // null)
               elif (.hold_age_days | type) == "number" then $now - (.hold_age_days * 86400)
               else null end;
-  def aged_out: (.hold_until // null) == null and (age_days | type) == "number" and age_days >= $max_age;
+  ($now | strftime("%Y-%m-%d")) as $today
+  | def past_due: (.hold_until // "") as $d | $d != "" and $d <= $today;
+  def aged_out: ((.hold_until // null) == null or (.source == "status" and (past_due | not)))
+    and (age_days | type) == "number" and age_days >= $max_age;
+  def unlisted($total; $shown): if $total > $shown then " \($total - $shown) not listed here" else "" end;
+  def days: if (age_days | type) == "number" then " (\(age_days)d)" else "" end;
+  # Names joined into as few 150-character lines as they need.
+  def packed($lead): reduce .[] as $n ([]; if length > 0 and (.[-1] + ", " + $n | length) <= 150 then .[-1] += ", " + $n else . + [$lead + $n] end);
   def newest_first: sort_by((opened) as $o | [(if $o == null then 1 else 0 end), -($o // 0), (.key // .id)]);
   . as $s
   | ($s.home // "home" | tostring | split("/") | map(select(. != "")) | last // "home") as $name
@@ -118,6 +144,8 @@ printf '%s' "$summary" | jq -r \
   | ($s.decisions_open // []) as $decisions
   | [ $decisions[] | select(.verb == "needs-decision" or .verb == "captain-hold") ] as $asks
   | [ $asks[] | select(aged_out | not) ] as $asks_kept
+  | ([ $asks_kept[] | select(past_due) ] | sort_by(.hold_until, .key // .id)) as $due
+  | ([ $asks_kept[] | select(past_due | not) ] | newest_first | take([5 - ($due | length), 2] | max)) as $asks_shown
   | [ $decisions[] | select(.verb != "needs-decision" and .verb != "captain-hold") ] as $other_decisions
   | [ $other_decisions[] | select(aged_out | not) ] as $other_kept
   | ($s.active_children // []) as $live
@@ -150,23 +178,26 @@ printf '%s' "$summary" | jq -r \
         + (if $blocked_aged > 0 then " (" + ($blocked_aged | tostring) + " older than " + ($max_age | tostring) + " days left off)" else "" end)
         + ", queued " + ($s.counts.queued // ($s.queued | length) | tostring) + "."),
       "",
+      ("Waiting on the captain (" + ($asks_kept | length | tostring) + "):"
+        + (if ($due | length) > 0 then " \($due | length) due, listed first;" else "" end)
+        + unlisted(($asks | length) + $decisions_omitted; ($due | length) + ($asks_shown | length))),
+      (if ($asks_kept | length) == 0 then "- none" else
+        ($due | take(5)[] | "- due " + .hold_until + " [" + (.key // .id | tostring) + "] " + .id + ": " + (.summary // "" | one) + days),
+        ($due[5:] | map(.id + (if (.key // .id) == .id then "" else "/" + .key end)) | packed("- also due: ")[]),
+        ($asks_shown[] | "- [" + (.key // .id | tostring) + "] " + .id + ": " + (.summary // "" | one) + days) end),
+      "",
       ("Standing rules (" + ($rule_lines | length | tostring) + " lines in the home prompt additions):"),
       (if ($rule_lines | length) == 0 then "- none" else ($rule_lines | take(9)[] | "- " + one) end),
       "",
-      ("Live workers (" + ($live | length | tostring) + "):"),
+      ("Live workers (" + ($live | length | tostring) + "):" + unlisted($live | length; 7)),
       (if ($live | length) == 0 then "- none" else
         ($live | sort_by(.id) | take(7)[]
          | "- " + .id + " " + (.kind // "task" | tostring) + " " + (.state // "unknown" | tostring)
            + (if (.doing // "") == "" then "" else ": " + (.doing | one | if length > 100 then .[:99] + "~" else . end) end)
            + ($first_seen[.id] as $at | if $at == null then "" else " (" + (($now - $at) / 86400 | floor | tostring) + "d)" end)) end),
       "",
-      ("Waiting on the captain (" + ($asks_kept | length | tostring) + "):"),
-      (if ($asks_kept | length) == 0 then "- none" else
-        ($asks_kept | newest_first | take(5)[]
-         | "- [" + (.key // .id | tostring) + "] " + .id + ": " + (.summary // "" | one)
-           + (if (age_days | type) == "number" then " (" + (age_days | tostring) + "d)" else "" end)) end),
-      "",
-      ("Blocked or waiting on something else (" + (($other_kept | length) + ($holds | length) | tostring) + "):"),
+      ("Blocked or waiting on something else (" + (($other_kept | length) + ($holds | length) | tostring) + "):"
+        + unlisted(($other_kept | length) + ($holds | length); 4)),
       (if (($other_kept | length) + ($holds | length)) == 0 then "- none" else
         (([ $other_kept | newest_first[] | "- [" + (.key // .id | tostring) + "] " + .id + " " + .verb + ": " + (.summary // "" | one) ]
           + [ $holds[] | "- " + .id + ": " + (.reason // "held" | one) ]) | take(4)[]) end),
@@ -175,7 +206,11 @@ printf '%s' "$summary" | jq -r \
       (if ($ready | length) == 0 then "- none" else ($ready | take(2)[] | "- " + .id + ": " + (.title // "" | one)) end),
       "",
       "Last decisions:",
-      (if ($outcome_rows | length) == 0 then "- none recorded" else
+      (if $told == "1" then
+        ([ $history | splits("\n") | select(length > 0) | (fromjson? // empty) ]
+         | if length == 0 then "- none recorded" else reverse[]
+             | "- " + .task + " (captain " + (if .told == "yes" then "told" elif .told == "pending" then "not told yet" else "not told" end) + "): " + (.summary | one) end)
+       elif ($outcome_rows | length) == 0 then "- none recorded" else
         ($outcome_rows | .[-4:] | reverse[]
          | "- " + (.task // "fleet" | tostring) + " " + (.verdict // "?" | tostring) + ": " + (.summary // "" | one)) end)
     ]

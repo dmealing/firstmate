@@ -21,7 +21,7 @@ expect() {  # <expected class/rule> <classify args...>
 }
 
 test_rule_table() {
-  expect 'class=script rule=heartbeat-reconcile' heartbeat heartbeat
+  expect 'class=model rule=heartbeat-review' heartbeat heartbeat
   expect 'class=script rule=stale-peek' stale task.status
   expect 'class=model rule=captain-message' check inbox:12
   expect 'class=model rule=contribution-signal' check contribution-issue-7
@@ -38,6 +38,14 @@ test_rule_table() {
   expect 'class=model rule=unreadable-signal' signal task.status ''
   expect 'class=record rule=progress' signal task.status 'working: building'
   expect 'class=record rule=progress' signal task.status 'paused [wait=job]: tests'
+  # A second mate reports its own fleet, so its progress line can hold a finding.
+  expect 'class=model rule=mate-progress' signal mate.status 'working [at=5]: the audit found a gap, say the word and I fix it' secondmate
+  expect 'class=model rule=mate-progress' signal mate.status 'paused [at=5]: waiting on the renewal' secondmate
+  expect 'class=record rule=progress' signal mate.status 'working [at=5] [for=none] [class=progress]: step 2 of 4' secondmate
+  expect 'class=model rule=mate-progress' signal mate.status 'working [at=5]: they said [for=none] is fine' secondmate
+  expect 'class=record rule=progress' signal mate.status 'done [key=child-pr-x] [for=none] [class=progress] [at=5]: child x PR ready: u' secondmate
+  expect 'class=model rule=done-review' signal mate.status 'done [key=child-outcome-x] [at=5]: child x done: PR u checks green, one gap left' secondmate
+  expect 'class=model rule=done-review' signal task.status 'done [for=none] [at=5]: nothing to review' ship
   expect 'class=record rule=held-receipt' signal task.status 'captain-held [key=k]: parked'
   expect 'class=script rule=resolved-key' signal task.status 'resolved [key=k]: answered'
   expect 'class=model rule=done-review' signal task.status 'done [corr=0123456789abcdef]: reply ready'
@@ -108,8 +116,8 @@ test_log_queue_is_once_per_sequence_and_opt_in() {
   FM_HOME=$home FM_SUPERVISION_ACTOR=branch bash "$ROUTER" log-queue || fail "log-queue exited non-zero"
   count=$(jq -s '[.[] | select(.event == "router.verdict")] | length' "$ledger")
   assert_equals 2 "$count" "one verdict per queued row"
-  assert_equals 'script heartbeat-reconcile null branch' \
-    "$(jq -rs '.[0] | "\(.class) \(.rule) \(.task) \(.actor)"' "$ledger")" "heartbeat verdict"
+  assert_equals 'model heartbeat-review null branch 100' \
+    "$(jq -rs '.[0] | "\(.class) \(.rule) \(.task) \(.actor) \(.woke)"' "$ledger")" "heartbeat verdict, with the time its row was queued"
   assert_equals 'record progress task 2' \
     "$(jq -rs '.[1] | "\(.class) \(.rule) \(.task) \(.seq)"' "$ledger")" "signal verdict"
   FM_HOME=$home bash "$ROUTER" log-queue
