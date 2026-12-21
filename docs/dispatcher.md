@@ -12,7 +12,7 @@ The mechanics live in the script headers: [`bin/fm-dispatcher.sh`](../bin/fm-dis
 1. The watcher, which the dispatcher runs as its child, queues the wake as it does today.
 2. The dispatcher groups the queued rows of one task into one event.
 3. The router ([`bin/fm-router.sh`](../bin/fm-router.sh)) classes the event by fixed rules, and anything it does not know goes to a model.
-4. The event is recorded, shown on the [attention page](attention-ledger.md), or given to one fresh conversation.
+4. The event is recorded, shown on [Quarterdeck](quarterdeck.md), or given to one fresh conversation.
 5. The result is written to the journal, and only then is the wake acknowledged.
    An event that is only recorded has the router's own ledger record as its line.
 
@@ -22,7 +22,7 @@ The conversation has a bound on its model calls; one that reaches it gets a sing
 
 The journal is the `decision.made` record in the [fleet ledger](fleet-ledger.md).
 A status line its writer tagged for the captain is told by the script, whatever the conversation answered.
-News for the captain goes to the attention page, and news the page did not accept is kept and sent again.
+News for the captain goes to Quarterdeck, and news Quarterdeck did not accept is kept and sent again.
 
 ## Who owns the wakes
 
@@ -52,7 +52,7 @@ The session records a promise it makes to the captain with `bin/fm-followup.sh a
 ## If the dispatcher dies
 
 The service unit restarts it, and every restart continues from files: an event with a recorded outcome is finished without another conversation.
-Five starts within ten minutes end the restarts and post an item on the attention page.
+Five starts within ten minutes end the restarts and post an item on Quarterdeck.
 
 The session's Stop hook waits beside a healthy dispatcher at no model cost.
 When the dispatcher is lost, that hook posts an item and arms ordinary supervision, which wakes the session with the queued rows.
@@ -60,13 +60,13 @@ The hook can wait about eight hours; after that a detached lookout takes over, w
 In that case, type anything in the session.
 
 When three conversations in a row fail to answer, the dispatcher treats the engine as down, keeps the events queued, and tries one now and then.
-`status` says so, and an event that has waited half an hour becomes an item on the attention page.
+`status` says so, and an event that has waited half an hour becomes an item on Quarterdeck.
 
 ## Requirements
 
 - A Claude primary, because the Stop and prompt hooks above are Claude's.
 - `config/fleet-ledger`, which holds the journal.
-- `config/attention-ledger`, with a page command that accepts `info` items.
+- `config/quarterdeck` (or legacy `config/attention-ledger`), with a Quarterdeck command that accepts `info` items.
 
 The service refuses to start without either file.
 
@@ -80,7 +80,7 @@ Do this for one home at a time, from that home's directory, with `FM_HOME` set t
 2. Create the two required files if they are absent, then opt in:
 
    ```sh
-   touch "$FM_HOME/config/fleet-ledger" "$FM_HOME/config/attention-ledger"
+   touch "$FM_HOME/config/fleet-ledger" "$FM_HOME/config/quarterdeck"
    touch "$FM_HOME/config/dispatcher"
    ```
 
