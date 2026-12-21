@@ -7,6 +7,7 @@ This page is the contract between firstmate and Quarterdeck.
 ## Turning it on and off
 
 Create `config/quarterdeck` in a firstmate home to turn Quarterdeck on for that home, and delete it to turn it off.
+If the home has `config/attention-ledger`, run `mv config/attention-ledger config/quarterdeck` instead of creating a new file; an empty `config/quarterdeck` shadows the old file and drops its settings, including the home id.
 For one release, `config/attention-ledger` remains accepted as a compatibility alias when `config/quarterdeck` is absent so existing homes keep publishing without interruption; when both exist, `config/quarterdeck` takes precedence.
 The flag is local, gitignored, per home, and not inherited by second mate homes, so each home that should publish needs its own flag.
 While both files are absent, each producer performs one file-existence test and nothing else.

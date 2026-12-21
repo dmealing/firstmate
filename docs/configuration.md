@@ -932,6 +932,7 @@ See [`fleet-ledger.md`](fleet-ledger.md) for the opt-in setup, record contract, 
 The presence of `config/quarterdeck` publishes this home's captain calls to Quarterdeck, carries the captain's answers from it back into the backlog, and has firstmate keep the page's server running.
 Its optional `key=value` lines tune the page command, server, link, home identity, and automatic re-check; see [`quarterdeck.md`](quarterdeck.md) for the settings, the contract, and its limits.
 `config/attention-ledger` remains accepted as a compatibility alias for one release when `config/quarterdeck` is absent.
+Move it with `mv config/attention-ledger config/quarterdeck` rather than creating an empty `config/quarterdeck`, which shadows the old file and drops its settings.
 Absent both files, each producer performs one file test and nothing else.
 
 ## Firstmate role (config/firstmate-role)

@@ -80,9 +80,15 @@ Do this for one home at a time, from that home's directory, with `FM_HOME` set t
 2. Create the two required files if they are absent, then opt in:
 
    ```sh
-   touch "$FM_HOME/config/fleet-ledger" "$FM_HOME/config/quarterdeck"
+   touch "$FM_HOME/config/fleet-ledger"
+   [ -e "$FM_HOME/config/attention-ledger" ] && [ ! -e "$FM_HOME/config/quarterdeck" ] \
+     && mv "$FM_HOME/config/attention-ledger" "$FM_HOME/config/quarterdeck"
+   touch "$FM_HOME/config/quarterdeck"
    touch "$FM_HOME/config/dispatcher"
    ```
+
+   If `config/attention-ledger` exists, the `mv` keeps its settings.
+   A new empty `config/quarterdeck` beside it would shadow it and change the home id.
 
    [`configuration.md`](configuration.md#dispatcher-configdispatcher) describes what the file may hold.
 3. Restart the home's primary session, so it runs the current hooks.
