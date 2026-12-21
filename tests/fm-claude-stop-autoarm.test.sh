@@ -2436,6 +2436,54 @@ test_fm_lock_status_still_works_with_shared_lib() {
   pass "fm-lock: shared session-lock lib preserves the status path"
 }
 
+test_host_off_skips_drain_only_wake_logs_and_rearms() {
+  local dir out status calls
+  dir=$(make_primary_dir "$TMP_ROOT/host-off-drain-only")
+  cp "$ROOT/bin/fm-wake-drain.sh" "$ROOT/bin/fm-line-cap-lib.sh" "$ROOT/bin/fm-task-inbox-lib.sh" \
+    "$ROOT/bin/fm-backend.sh" "$ROOT/bin/fm-composer-lib.sh" "$ROOT/bin/fm-captain-hold.sh" \
+    "$ROOT/bin/fm-branch-outcome.sh" "$ROOT/bin/fm-guard.sh" "$ROOT/bin/fm-inactive-reconcile.sh" \
+    "$dir/bin/"
+  chmod +x "$dir/bin/fm-wake-drain.sh" "$dir/bin/fm-captain-hold.sh" \
+    "$dir/bin/fm-branch-outcome.sh" "$dir/bin/fm-guard.sh" "$dir/bin/fm-inactive-reconcile.sh"
+  : > "$dir/state/task.meta"
+  printf 'working [at=1700000020]: still compiling\n' > "$dir/state/task.status"
+  # Two-shot arm stub: first call queues a drain-only working: signal and exits
+  # with that signal; second call emits a real stale wake so the hook rewakes.
+  cat > "$dir/bin/fm-watch-arm.sh" <<'SH'
+#!/usr/bin/env bash
+set -eu
+STATE="${FM_STATE_OVERRIDE:-$FM_HOME/state}"
+n=0
+[ ! -f "$STATE/arm-call-count" ] || n=$(cat "$STATE/arm-call-count")
+n=$((n + 1))
+printf '%s\n' "$n" > "$STATE/arm-call-count"
+if [ "$n" -eq 1 ]; then
+  . "$(dirname "${BASH_SOURCE[0]}")/fm-wake-lib.sh"
+  fm_wake_append signal task.status "signal: $STATE/task.status"
+  printf 'watcher: started pid=99991 (beacon fresh)\n'
+  printf 'signal: %s/task.status\n' "$STATE"
+  exit 0
+fi
+. "$(dirname "${BASH_SOURCE[0]}")/fm-wake-lib.sh"
+fm_wake_append stale task-win "stale: task-win actionable"
+printf 'watcher: started pid=99992 (beacon fresh)\n'
+printf 'stale: task-win actionable\n'
+exit 0
+SH
+  chmod +x "$dir/bin/fm-watch-arm.sh"
+  out=$(run_autoarm "$dir" 2>/dev/null); status=$?
+  expect_code 2 "$status" "hook must rewake once the real stale wake arrives"
+  calls=$(cat "$dir/state/arm-call-count" 2>/dev/null || echo 0)
+  [ "$calls" -ge 2 ] || fail "host-off hook should have re-armed after closing the drain-only wake (calls=$calls)"
+  assert_contains "$out" "stale: task-win actionable" "rewake must deliver the later real stale wake"
+  assert_not_contains "$out" "signal: $dir/state/task.status" "skipped drain-only wake must not reach the rewake banner"
+  assert_contains "$(cat "$dir/state/skipped-wakes.log" 2>/dev/null || true)" "signal-non-actionable(working)" \
+    "skipped-wakes.log must record the mechanically closed drain-only wake"
+  ! grep -q 'task.status' "$dir/state/.wake-queue" || fail "drain-only wake row must be acknowledged out of the queue"
+  grep -q 'stale: task-win actionable' "$dir/state/.wake-queue" || fail "the later actionable stale wake must stay queued for Claude"
+  pass "auto-arm: host-off Stop hook closes a drain-only wake mechanically, logs it, and re-arms without waking Claude"
+}
+
 test_inert_in_child_worktree
 test_inert_without_session_lock
 test_reclaims_stale_session_lock_before_arming
@@ -2509,3 +2557,4 @@ test_host_crash_is_retried_then_reported
 test_arguments_never_arm
 test_fm_lock_status_still_works_with_shared_lib
 test_stands_down_only_on_pi_code_transcript_path
+test_host_off_skips_drain_only_wake_logs_and_rearms

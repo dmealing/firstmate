@@ -683,7 +683,7 @@ dismiss_exit_picker() {  # <id>
 }
 
 inbox_pending() {  # <id>
-  find "$STATE/$1.inbox" -maxdepth 1 -name '*.msg' 2>/dev/null | grep -q .
+  fm_task_inbox_has_waking_pending "$STATE" "$1"
 }
 
 # An agent that is alive, exactly idle, has nothing waiting in its inbox, and
@@ -835,7 +835,7 @@ sm_child_parked() {  # <home> <cid>
     *) echo "child $cid kind $kind is not a worker"; return 1 ;;
   esac
   [ -z "$(fm_meta_get "$meta" remote_host)" ] || { echo "child $cid runs remotely"; return 1; }
-  if find "$cstate/$cid.inbox" -maxdepth 1 -name '*.msg' 2>/dev/null | grep -q .; then
+  if fm_task_inbox_has_waking_pending "$cstate" "$cid"; then
     echo "child $cid has an unread instruction"
     return 1
   fi

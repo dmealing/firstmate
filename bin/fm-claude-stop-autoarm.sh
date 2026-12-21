@@ -90,7 +90,11 @@
 #     hand-back needs main, above) and AFK remains inactive,
 #     an actionable arm close (signal:/stale:/check:/heartbeat) prints one
 #     rewake banner to stderr and exits 2, which wakes Claude even while idle
-#     ("Stop hook feedback"). The irrevocable commit point is the EXIT STATUS:
+#     ("Stop hook feedback"). On the host-off path, before waking Claude the
+#     hook asks bin/fm-wake-drain.sh --close-if-drain-only whether the wake is
+#     provably drain-only; when closed mechanically (logged to
+#     state/skipped-wakes.log) and still within the hook's park bound, it
+#     re-arms without waking the model. The irrevocable commit point is the EXIT STATUS:
 #     the harness delivers the collected stderr only on exit 2, so an owned
 #     terminal commit decides the exit. Markerless outcomes commit with the
 #     ledger write; the failure notice additionally requires its marker write.
@@ -643,6 +647,10 @@ ACTIONABLE=0
 HEALTHY=0
 HOST_MODE=0
 HOST_RC=0
+AUTOARM_STARTED_SECONDS=$SECONDS
+AUTOARM_DRAIN_ONLY_BOUND=${FM_SUPERVISION_HOST_PARK_SECONDS:-27000}
+case "$AUTOARM_DRAIN_ONLY_BOUND" in ''|0*|*[!0-9]*) AUTOARM_DRAIN_ONLY_BOUND=27000 ;; esac
+[ "$AUTOARM_DRAIN_ONLY_BOUND" -lt 28800 ] 2>/dev/null || AUTOARM_DRAIN_ONLY_BOUND=27000
 ACTIONABLE_RE='^(signal:|stale:|check:|heartbeat($|:))'
 # The home gate's owner decides (docs/configuration.md "Supervision host").
 if fm_supervision_host_enabled "$CONFIG" claude; then
@@ -682,7 +690,29 @@ while [ "$attempt" -lt "$AUTOARM_ATTEMPTS" ]; do
   if [ -n "$OUT" ]; then
     grep -Eq "$ACTIONABLE_RE" "$OUT" 2>/dev/null && ACTIONABLE=1
   fi
-  [ "$ACTIONABLE" -eq 1 ] && break
+  if [ "$ACTIONABLE" -eq 1 ]; then
+    if [ "$HOST_MODE" -eq 0 ] \
+      && [ $((SECONDS - AUTOARM_STARTED_SECONDS)) -lt "$AUTOARM_DRAIN_ONLY_BOUND" ] \
+      && [ -x "$SCRIPT_DIR/fm-wake-drain.sh" ] \
+      && fm_autoarm_still_owner "$STATE" "$MY_GEN"; then
+      DRAIN_ONLY_REASON=$(grep -E '^(signal:|stale:|check:|heartbeat($|:))' "$OUT" 2>/dev/null | head -n 1 || true)
+      if FM_HOME="$FM_HOME" FM_STATE_OVERRIDE="$STATE" FM_CONFIG_OVERRIDE="$CONFIG" \
+        "$SCRIPT_DIR/fm-wake-drain.sh" --auto-merge-if-ready --reason "$DRAIN_ONLY_REASON" >/dev/null 2>&1 \
+        || FM_HOME="$FM_HOME" FM_STATE_OVERRIDE="$STATE" FM_CONFIG_OVERRIDE="$CONFIG" \
+          "$SCRIPT_DIR/fm-wake-drain.sh" --close-if-drain-only --reason "$DRAIN_ONLY_REASON" >/dev/null 2>&1; then
+        rm -f "$OUT" 2>/dev/null || true
+        OUT=
+        ACTIONABLE=0
+        if ! need_supervision; then
+          autoarm_record clean
+          exit 0
+        fi
+        attempt=0
+        continue
+      fi
+    fi
+    break
+  fi
   if [ "$HOST_MODE" -eq 1 ]; then
     # The host stood down because this session or generation no longer owns
     # supervision: whoever does owns continuity now.

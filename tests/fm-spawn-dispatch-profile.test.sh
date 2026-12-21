@@ -2541,6 +2541,56 @@ test_claude_compact_window_invalid_refuses_before_endpoint_or_metadata() {
   pass "an out-of-range or malformed config/claude-compact-window refuses before any endpoint or metadata"
 }
 
+test_claude_compact_window_floor_guard_refuses_too_low_and_accepts_200000() {
+  local rec id out status launch value
+  # The post-compaction floor (90000) requires at least 150000 (floor + 60000).
+  for value in 120000 149999; do
+    id="compact-floor-refuse-$value-z33a"
+    rec=$(make_spawn_case "compact-floor-refuse-$value" claude "$id")
+    read_case_record "$rec"
+    printf '%s\n' "$value" > "$HOME_DIR/config/claude-compact-window"
+    out=$(run_ship_spawn "$HOME_DIR" "$WT_DIR" "$FAKEBIN_DIR" "$LAUNCH_LOG" "$id" "$PROJ_DIR")
+    status=$?
+    expect_code 1 "$status" "claude-compact-window=$value below default floor+60000 must refuse"
+    assert_contains "$out" "below the minimum 150000" "refusal must name the floor+60000 minimum"
+    assert_contains "$out" "post-compaction floor 90000 + 60000" "refusal must name the floor rule"
+    [ ! -s "$LAUNCH_LOG" ] || fail "floor refusal must launch nothing (got: $(cat "$LAUNCH_LOG"))"
+    assert_absent "$HOME_DIR/state/$id.meta" "floor refusal must happen before meta is written"
+  done
+
+  # Secondmate Claude launches go through the same floor guard.
+  rec=$(make_spawn_case "compact-floor-secondmate-refuse" claude "compact-floor-sm-z33b")
+  read_case_record "$rec"
+  printf '120000\n' > "$HOME_DIR/config/claude-compact-window"
+  mkdir -p "$WT_DIR/secondmate-home/config" "$WT_DIR/secondmate-home/state" "$WT_DIR/secondmate-home/data"
+  printf 'compact-floor-sm-z33b\n' > "$WT_DIR/secondmate-home/.fm-secondmate-home"
+  : > "$WT_DIR/secondmate-home/AGENTS.md"
+  out=$(FM_HOME="$HOME_DIR" FM_STATE_OVERRIDE="$HOME_DIR/state" FM_DATA_OVERRIDE="$HOME_DIR/data" \
+    FM_CONFIG_OVERRIDE="$HOME_DIR/config" FM_SKIP_SECONDMATE_SYNC=1 FM_SKIP_SECONDMATE_INHERIT=1 \
+    PATH="$FAKEBIN_DIR:$PATH" FM_FAKE_LAUNCH_LOG="$LAUNCH_LOG" \
+    "$ROOT/bin/fm-spawn.sh" compact-floor-sm-z33b "$WT_DIR/secondmate-home" --secondmate --harness claude 2>&1)
+  status=$?
+  expect_code 1 "$status" "secondmate claude launch with 120000 window must refuse"
+  assert_contains "$out" "below the minimum 150000" "secondmate refusal must name the floor+60000 minimum"
+  [ ! -s "$LAUNCH_LOG" ] || fail "secondmate floor refusal must launch nothing"
+
+  # Acceptance at the 150000 boundary and the chosen 200000 value.
+  for value in 150000 200000; do
+    id="compact-floor-accept-$value-z33c"
+    rec=$(make_spawn_case "compact-floor-accept-$value" claude "$id")
+    read_case_record "$rec"
+    printf '%s\n' "$value" > "$HOME_DIR/config/claude-compact-window"
+    out=$(run_ship_spawn "$HOME_DIR" "$WT_DIR" "$FAKEBIN_DIR" "$LAUNCH_LOG" "$id" "$PROJ_DIR")
+    status=$?
+    expect_code 0 "$status" "claude-compact-window=$value should succeed"$'\n'"$out"
+    launch=$(cat "$LAUNCH_LOG")
+    [ "$(compact_window_of "$launch")" = "$value" ] \
+      || fail "claude-compact-window=$value gave settings $(launch_settings_json "$launch")"
+  done
+
+  pass "config/claude-compact-window refuses below floor+60000 and accepts 200000"
+}
+
 # Ship and scout workers start with a smaller skill listing and drop the
 # plugins config/claude-worker-plugins-off names; secondmates keep both.
 worker_trim_of() {  # <launch-command>
@@ -3591,6 +3641,7 @@ test_claude_secondmate_launch_carries_the_attribution_policy
 test_claude_compact_window_reaches_workers_and_secondmates
 test_claude_compact_window_config_overrides_or_inherits
 test_claude_compact_window_invalid_refuses_before_endpoint_or_metadata
+test_claude_compact_window_floor_guard_refuses_too_low_and_accepts_200000
 test_claude_worker_start_prompt_trim_reaches_workers_not_secondmates
 test_claude_worker_plugins_off_invalid_refuses_before_endpoint_or_metadata
 test_claude_lean_worker_profile_is_opt_in_and_worker_only
