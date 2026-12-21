@@ -2573,6 +2573,41 @@ EOF
   pass "a status resolution over a still-open captain-held task is signalled, not closed"
 }
 
+# The drain-only probe the Stop hook and the supervision host run must not use
+# up the once-per-session RECORD DIVERGENCE how-to: the divergence keeps the
+# probe from closing the wake, and the drain main then runs must still carry it.
+test_drain_only_probe_keeps_the_divergence_howto_for_the_real_drain() {
+  local home id drain
+  home=$(make_home divergence-probe-hint)
+  id=sample-probe-review
+  tasks_in "$home" add "$id" "Investigate sample probe" --kind scout --repo sample --start >/dev/null \
+    || fail "could not create the investigation fixture"
+  write_origin_meta "$home" "$id"
+  run_captain "$home" hold sample-probe-call \
+    --title "Choose probe route" --reason "captain route choice pending" \
+    --repo sample --origin "$id" >/dev/null \
+    || fail "could not register the captain call"
+  cat > "$home/state/$id.status" <<'EOF'
+needs-decision [key=sample-probe-call]: north or south
+resolved [key=sample-probe-call]: answered: north
+EOF
+  printf '%s\n' "$$" > "$home/state/.lock"
+  printf 'probe-session\n' > "$home/state/.lock-session"
+
+  (
+    export PATH="$home/fakebin:$PATH" REAL_TASKS_AXI="$TASKS_AXI_BIN" \
+      FM_ROOT_OVERRIDE="$ROOT" FM_HOME="$home" FM_STATE_OVERRIDE="$home/state" \
+      FM_DATA_OVERRIDE="$home/data" FM_CONFIG_OVERRIDE="$home/config"
+    "$ROOT/bin/fm-wake-drain.sh" --close-if-drain-only --reason heartbeat >/dev/null 2>&1
+  )
+  drain=$(run_drain "$home") || fail "the drain failed after the probe"
+  printf '%s\n' "$drain" | grep -F 'RECORD DIVERGENCE' >/dev/null \
+    || fail "the divergence never reached the drain: $drain"
+  printf '%s\n' "$drain" | grep -F 're-open the status decision' >/dev/null \
+    || fail "the probe consumed the divergence how-to before the real drain: $drain"
+  pass "the drain-only probe leaves the divergence how-to for the real drain"
+}
+
 # The false-signal boundary, driven by the shapes that are genuinely fine. A
 # captain call whose deliverable IS the decision has no routed work item at all,
 # and that is legitimate: routed work must never be part of the test. Nor may a
@@ -2792,6 +2827,7 @@ SH
   pass "marked hold reasons round-trip through public reads, fleet, startup, and return without changing other fields"
 }
 
+test_drain_only_probe_keeps_the_divergence_howto_for_the_real_drain
 test_answer_words_are_opt_in
 test_hold_reason_round_trips_awkward_characters
 test_uninventoried_report_decision_refuses_completion

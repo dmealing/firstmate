@@ -630,6 +630,7 @@ EOF
 drain_hint_once() {
   local key file="$STATE/.drain-hints"
   [ "$ACTOR" = main ] || return 0
+  [ -z "${DRAIN_HINT_PROBE:-}" ] || return 0
   key=$(fm_supervision_host_main_key "$STATE" 2>/dev/null) || return 0
   ! grep -qxF "$key $1" "$file" 2>/dev/null || return 1
   if ! { grep -F "$key " "$file" 2>/dev/null; printf '%s %s\n' "$key" "$1"; } > "$file.$$" 2>/dev/null \
@@ -1255,7 +1256,7 @@ close_if_drain_only() {
   unread=$(scan_unread_surface_snapshot "$STATE" "$snapshot") || return 1
   [ -z "$unread" ] || return 1
   backstop=$(print_status_outcome_backstop_section "$snapshot") || return 1
-  divergence=$(print_record_divergence_section) || return 1
+  divergence=$(DRAIN_HINT_PROBE=1 print_record_divergence_section) || return 1
   [ -z "$divergence" ] || return 1
 
   config_dir=${FM_CONFIG_OVERRIDE:-$FM_HOME/config}
