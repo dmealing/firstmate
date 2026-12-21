@@ -118,6 +118,36 @@ test_fourteen_day_rule_and_newest_first() {
   pass "the 14-day rule removes old undated decisions and the waiting list is newest first"
 }
 
+test_past_due_items_are_always_named_first() {
+  local home="$TMP_ROOT/due" out waiting i
+  # Twelve holds a month old whose date has come, behind forty fresher questions.
+  make_home "$home" 30 40 30 20 15 20
+  jq --argjson now "$NOW" --argjson day "$DAY" '.decisions_open += (
+      [range(1;13) | {id:"due-item-\(.)",key:"due-item-\(.)",verb:"captain-hold",summary:"renew credential \(.)",
+        hold_until:"2027-01-\(if . < 10 then "0" else "" end)\(.)",hold_age_days:36,source:"backlog"}]
+      + [{id:"mate",key:"captain-hold-relay-1",verb:"needs-decision",summary:"relayed hold",hold_until:"2027-01-15",opened_epoch:($now - 40 * $day),source:"status"},
+         {id:"mate",key:"captain-hold-later-1",verb:"needs-decision",summary:"put off",hold_until:"2027-01-16",opened_epoch:($now - 40 * $day),source:"status"},
+         {id:"prose",key:"prose",verb:"captain-hold",summary:"key expires 2027-01-02",hold_until:null,hold_age_days:36,source:"backlog"}])' \
+    "$home/summary.json" > "$home/next.json"
+  mv "$home/next.json" "$home/summary.json"
+  out=$(card "$home") || fail "card failed"
+  waiting=$(printf '%s\n' "$out" | awk '/^Waiting on the captain/ { on = 1 } on && $0 == "" { exit } on')
+  for i in 1 2 3 4 5 6 7 8 9 10 11 12; do
+    printf '%s\n' "$waiting" | grep -qE "due-item-$i(\]|,|\$)" || fail "past-due item $i is not named: $waiting"
+  done
+  assert_contains "$waiting" "mate/captain-hold-relay-1" "a relayed hold whose date is today is named"
+  assert_equals "- due 2027-01-01 [due-item-1] due-item-1: renew credential 1 (36d)" "$(printf '%s\n' "$waiting" | sed -n 2p)" "the oldest date is first"
+  assert_contains "$waiting" "[ask-0]" "the newest other question still follows"
+  assert_equals "Waiting on the captain (53): 13 due, listed first; 40 not listed here" "$(printf '%s\n' "$waiting" | head -n 1)" \
+    "the heading says how many are due and how many are left off"
+  assert_not_contains "$out" "put off" "a relayed hold put off to a later date waits for that date"
+  assert_not_contains "$out" "key expires 2027-01-02" "a date in prose does not make an item due"
+  [ "${#out}" -le 6000 ] || fail "the card is over its cap"
+  out=$(FM_STATE_OVERRIDE="$home/state" FM_CONFIG_OVERRIDE="$home/config" bash "$CARD" --summary "$home/summary.json" --now "$((NOW - 13 * DAY))")
+  assert_contains "$out" "): 2 due, listed first" "an item is due from its date on, not before"
+  pass "every past-due captain item is named, first, whatever else is waiting"
+}
+
 test_posture_and_rejects_foreign_input() {
   local home="$TMP_ROOT/posture" out
   make_home "$home" 0 0 0 0 0 0
@@ -174,6 +204,7 @@ test_told_reads_the_journal_and_says_what_was_delivered() {
 }
 
 fm_test_run \
+  test_past_due_items_are_always_named_first \
   test_blocked_counts_once_and_workers_show_age \
   test_byte_identical_while_records_unchanged \
   test_section_and_card_caps \

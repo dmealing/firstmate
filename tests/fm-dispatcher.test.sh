@@ -50,6 +50,40 @@ dispatcher once || fail "a pass with a question failed"
 is "$(engine_calls)" 1 "a question goes to a conversation, which files it as a hold"
 pass "events the router can settle spend no conversation"
 
+# --- a line written for the captain ---------------------------------------------
+merged='done [key=merged-alpha] [at=5] [for=captain] [class=outcome]: merged alpha https://example.test/pull/7 yolo'
+new_home tagged
+task alpha "$merged"
+say_status alpha 'done [at=6]: child gamma done: tidied up'
+dispatcher once || fail "a pass with a tagged merge line failed"
+is "$(engine_calls)" 1 "the untagged line beside it still takes a conversation"
+assert_contains "$(cat "$FM_HOME/page.log")" 'merged alpha https://example.test/pull/7' "a routine answer cannot keep the merge from the captain"
+is "$(journal | jq -r '.verdict + ": " + .summary + " / " + .captain')" \
+  'captain: nothing to do yet / merged alpha https://example.test/pull/7 yolo' "the journal has the decision and the words told"
+echo captain > "$FM_HOME/stub-mode"
+task alpha "${merged//7/8}"
+say_status alpha 'done [at=8]: child gamma done: tidied up'
+dispatcher once || fail "a pass with other news failed"
+assert_contains "$(tail -n 1 "$FM_HOME/page.log")" 'The fix is ready for review' "the answer's own words are told"
+assert_contains "$(tail -n 1 "$FM_HOME/page.log")" 'pull/8' "and so is the merge they left out"
+echo fail > "$FM_HOME/stub-mode"
+task alpha "${merged//7/9}"
+say_status alpha 'done [at=9]: child gamma done: tidied up'
+for _ in 1 2 3 4 5 6; do dispatcher once || true; done
+echo silent > "$FM_HOME/stub-mode"
+rm -f "$S/dispatch/engine-failures"
+for _ in 1 2 3; do dispatcher once || true; done
+is "$(journal | tail -n 1 | jq -r .verdict)" failed "two tries without a decision are a failed handling"
+assert_contains "$(tail -n 1 "$FM_HOME/page.log")" 'pull/9' "which tells the merge as well"
+rm -f "$FM_HOME/page.log"
+say_status alpha 'working [at=10] [for=captain] [class=progress]: The import is running'
+dispatcher once || fail "a pass with tagged progress failed"
+assert_contains "$(cat "$FM_HOME/page.log")" 'The import is running' "a tagged line of a record-only event is told too"
+say_status alpha 'working [at=11]: quoting [for=captain] in the note'
+dispatcher once || fail "a pass with a quoted tag failed"
+is "$(grep -c . "$FM_HOME/page.log")" 1 "a tag quoted in a note is not a tag"
+pass "a line tagged for the captain is told whatever the model answers"
+
 new_home settle
 say_status alpha 'done [at=1]: built it'
 FM_DISPATCHER_SETTLE_SECS=600 dispatcher once || fail "a pass inside the settle time failed"

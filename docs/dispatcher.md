@@ -21,6 +21,7 @@ A line too long to show whole ends in a visible cut marker that names where to r
 The conversation has a bound on its model calls; one that reaches it gets a single closing call to say what it did and what is left.
 
 The journal is the `decision.made` record in the [fleet ledger](fleet-ledger.md).
+A status line its writer tagged for the captain is told by the script, whatever the conversation answered.
 News for the captain goes to the attention page, and news the page did not accept is kept and sent again.
 
 ## Who owns the wakes

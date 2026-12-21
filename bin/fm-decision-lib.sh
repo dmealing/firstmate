@@ -149,3 +149,23 @@ fm_decision_parse() {  # <engine-result-file>
     | select(.summary != "")
     | if .captain != "" then .verdict = "captain" elif .verdict == "captain" then .captain = .summary else . end' 2>/dev/null
 }
+
+# The words of the event's lines whose writer tagged them [for=captain].
+fm_decision_captain_lines() {  # <lines-file>
+  awk '{ i = index($0, ":"); if (!i || !index(substr($0, 1, i), "[for=captain]")) next
+         text = substr($0, i + 1); sub(/^[ \t]+/, "", text); print (text == "" ? $0 : text) }' "$1" 2>/dev/null
+}
+
+# Add to the outcome on stdin every such line its captain words do not already
+# hold, so no answer can keep a line written for the captain from being told.
+# `title` heads the news when the decision had nothing for the captain itself.
+fm_decision_tell_tagged() {  # <lines-file>
+  jq -c --arg lines "$(fm_decision_captain_lines "$1")" '
+    .captain as $said
+    | ([$lines | splits("\n") | select(. != "") | select(. as $line | $said | contains($line) | not)] | join("\n")) as $unsaid
+    | if $unsaid == "" then . else
+        .captain = (if $said == "" then $unsaid else $said + "\n\n" + $unsaid end)
+        | (if $said == "" then .title = ($unsaid | gsub("\n"; "; ")) else . end)
+        | (if .verdict == "routine" then .verdict = "captain" else . end)
+      end'
+}

@@ -20,6 +20,8 @@
 #   say what it did and what is left.
 #   An event the router can settle needs no conversation: `record` changes
 #   nothing beyond the acknowledgement, and `show` puts the line on Quarterdeck.
+#   A line tagged [for=captain] is told by this script in every class and after
+#   every answer (fm_decision_tell_tagged in bin/fm-decision-lib.sh).
 #
 # SETTLE, in this order, each step safe to repeat after a crash:
 #   follow-ups, news for the captain, the outcome store, the journal line
@@ -188,7 +190,7 @@ decide() {
     { cat "$DIR/lines"; cut -f5- "$DIR/queue"; } | grep . | tail -n 1 | cut -c1-300 | jq -Rc --arg task "$TASK" '
       {verdict: "failed", summary: ("Not handled after two tries: " + .)[0:200], started: [], follow_ups: [],
        captain: ("Firstmate tried twice to handle this and got no decision" + (if $task == "-" then "" else " on " + $task end)
-         + ": " + . + "\n\nNothing further happens on its own. Ask firstmate in chat to look at it.")}' | write_outcome
+         + ": " + . + "\n\nNothing further happens on its own. Ask firstmate in chat to look at it.")}' | fm_decision_tell_tagged "$DIR/lines" | write_outcome
     return
   fi
   take_slot || later 5
@@ -216,7 +218,7 @@ decide() {
       "${FM_DECISION_TIMEOUT:-1200}" "$DIR/result.json" "$DIR/errors"
     rc=$?
   fi
-  if fm_decision_parse "$DIR/result.json" | write_outcome; then
+  if fm_decision_parse "$DIR/result.json" | fm_decision_tell_tagged "$DIR/lines" | write_outcome; then
     rm -f "$STATE/dispatch/engine-failures"
     log_turn handled "$rc"
     return 0
@@ -235,27 +237,21 @@ decide() {
 }
 
 show() {
-  capture_lines || exit 1
-  { status_lines_for_captain; awk -F '\t' '$3 == "check" { sub(/^check: */, "", $5); print $5 }' "$DIR/queue"; } \
-    | jq -Rsc --arg task "$TASK" '(split("\n") | map(select(. != "")) | join("\n")) as $t
-      | {verdict: "captain", summary: $t[0:200] | gsub("[\\n\\t]+"; " "), captain: $t[0:2000], started: [], follow_ups: []}' | write_outcome
+  { fm_decision_captain_lines "$DIR/lines"; [ "$CLASS" != show ] || awk -F '\t' '$3 == "check" { sub(/^check: */, "", $5); print $5 }' "$DIR/queue"; } \
+    | jq -Rsc '(split("\n") | map(select(. != "")) | join("\n")) as $t
+      | {verdict: "captain", summary: $t[0:200] | gsub("[\\n\\t]+"; " "), captain: $t, started: [], follow_ups: []}' | write_outcome
 }
 
-# The words of the outcome lines meant for the captain, without their tags.
-status_lines_for_captain() {
-  grep -F '[for=captain]' "$DIR/lines" | sed 's/^[^:]*: *//'
-}
-
-record_only() {
+without_model() {
   capture_lines || exit 1
+  if [ "$CLASS" = show ] || [ -n "$(fm_decision_captain_lines "$DIR/lines")" ]; then show; return; fi
   printf '{"verdict":"recorded","summary":"nothing to decide","captain":"","started":[],"follow_ups":[]}\n' | write_outcome
 }
 
 if [ ! -s "$DIR/outcome.json" ]; then
   if [ -z "$(rows_queued)" ]; then rm -rf "$DIR"; exit 0; fi
   case "$CLASS" in
-    record) record_only ;;
-    show) show ;;
+    record|show) without_model ;;
     *) decide ;;
   esac || exit 1
   crash_point outcome
@@ -274,7 +270,7 @@ fi
 
 if ! done_step news; then
   if [ -n "$(outcome .captain)" ]; then
-    fm_dispatch_news "$STATE" "$ID" "$(outcome .summary)" "$(outcome .captain)" || exit 1
+    fm_dispatch_news "$STATE" "$ID" "$(outcome '.title // .summary')" "$(outcome .captain)" || exit 1
   fi
   mark_step news
 fi

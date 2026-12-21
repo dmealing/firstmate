@@ -564,7 +564,7 @@ decide() {  # <event>
     w2=$(weigh "$closing")
     w=$(printf '%s\n%s\n' "$w" "${w2:-0 0 0 0 0 0 0}" | awk '{ for (i = 1; i <= 7; i++) s[i] += $i } END { print s[1], s[2], s[3], s[4], s[5], s[6], s[7] }')
   fi
-  fm_decision_parse "$OUT/results/$id.final" > "$OUT/results/$id.decision"
+  fm_decision_parse "$OUT/results/$id.final" | fm_decision_tell_tagged "$OUT/lines/$id" > "$OUT/results/$id.decision"
   verdict=$(jq -r '.verdict // empty' "$OUT/results/$id.decision" 2>/dev/null)
   : > "$OUT/commands/$id.txt"
   for f in "$result" "$closing"; do
