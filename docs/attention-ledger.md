@@ -87,6 +87,19 @@ It is how the opt-in [dispatcher](dispatcher.md) tells the captain something; `s
 
 When a task is cleaned up, `bin/fm-teardown.sh` raises one `check: hold-sibling <id>` notification for each open captain call whose recorded origin is that task, so a call its finished work left behind is re-checked instead of lingering.
 
+## Questions a turn ends on
+
+A question asked only in chat is easy to miss, so in a flagged home the session says at the end of every turn what it waits on from the captain.
+`bin/fm-turn-wait.sh on <task-id>` names the held calls, and `bin/fm-turn-wait.sh nothing` says there are none; the script header owns the exact rules.
+A question is an ordinary captain call, so it has one item however often it is asked, and an answer from the page or from chat closes that item.
+A named call must be complete: a decision needs at least two options and a recommendation, and an action needs neither.
+A session cannot move on while a call it named is still open, so an answer given in chat has to be recorded first.
+
+Every supported harness checks this at its turn end and sends an undeclared turn back with instructions, at most twice in a row; [turn-end guard](turnend-guard.md#harness-integrations) lists the hooks.
+Nothing reads the session's words to guess whether it asked something.
+A flagged second mate home is asked the same way; an unflagged one keeps reporting its captain calls to its parent home.
+When a session relays a question that a second mate's own page item already carries, it names `<second-mate>/<task-id>` instead of holding the question again.
+
 ## Answers coming back
 
 Each flagged home binds and registers one process-event source, `attention-<home-id>`, run by `bin/fm-procevent-attention.sh`.

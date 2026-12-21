@@ -22,7 +22,8 @@
 # Usage:
 #   fm-captain-hold.sh hold <task-id> --reason <reason> \
 #     [--title <title>] [--repo <repo>] [--origin <origin-id>] [--until YYYY-MM-DD] \
-#     [--needs decision|action] [--option <text>]... [--new-question]
+#     [--needs decision|action] [--option <text>]... [--recommend <text>] [--new-question]
+#   fm-captain-hold.sh ready <task-id>
 #   fm-captain-hold.sh answer <task-id> --decision-file <path> [--release]
 #   fm-captain-hold.sh defer <task-id> --until YYYY-MM-DD
 #   fm-captain-hold.sh pause <task-id> --reason <reason> [--until YYYY-MM-DD]
@@ -75,6 +76,11 @@
 # place bin/fm-fleet-snapshot.sh reads them; no prose is matched to guess them.
 # Repeating an active hold without either flag keeps the recorded values, and
 # passing one replaces only that value; a new hold lifecycle starts without them.
+# `--recommend` records one `Recommendation: <text>` line in the same header,
+# replacing any the current question already carries; without it that line stays.
+# `ready` succeeds only for an open captain hold that can be put to the captain
+# as it stands: an action, or a decision with at least two options and a
+# recommendation. It names what is missing and changes nothing.
 # With config/attention-ledger present, a new captain hold requires `--needs
 # decision|action` or at least one `--option` (which already means a decision),
 # refusing before writing anything and pointing at `pause` for work that asks
@@ -1238,7 +1244,7 @@ verify_entry_durable() {  # <origin-or-empty> <entry>; prints "<id> <how> <origi
 command_hold() {
   local id=${1:-} title='' reason='' repo='' origin='' until='' show state existing_title body='' hold_kind hold_set occurrence
   local existing_hold_kind='' existing_held='' preserve_hold_set=0 stored_reason original_body='' hold_status=0
-  local needs='' new_question=0 options_given=0 options_json='' consequences_json='' option recorded
+  local needs='' new_question=0 options_given=0 options_json='' consequences_json='' option recorded recommend=''
   local -a options=()
   [ "$#" -ge 1 ] || { usage >&2; exit 2; }
   shift
@@ -1251,6 +1257,12 @@ command_hold() {
       --until) shift; until=${1:-} ;;
       --needs) shift; needs=${1:-} ;;
       --option) shift; options+=("${1:-}"); options_given=1 ;;
+      --recommend)
+        shift
+        recommend=${1:-}
+        validate_one_line recommendation "$recommend"
+        ! is_blank "$recommend" || fail "--recommend must not be blank"
+        ;;
       --new-question) new_question=1 ;;
       *) usage >&2; exit 2 ;;
     esac
@@ -1386,7 +1398,7 @@ command_hold() {
   fi
   task_show_or_fail "$id" "task $id disappeared while recording what it needs"
   write_hold_shape "$id" "$(show_field "$show" body)" "$needs" "$options_given" "$options_json" \
-    "$consequences_json" "$preserve_hold_set" || exit $?
+    "$consequences_json" "$preserve_hold_set" "$recommend" || exit $?
   attention_page publish "$id"
   printf '%s\n' "$id"
 }
@@ -1410,8 +1422,8 @@ newest_recorded_answer() {  # <shown-body>
 # and an earlier lifecycle's values further down are never read or rewritten.
 # With <keep> 1 a value not passed keeps what the current hold records; with 0
 # (a new hold lifecycle) every value not passed is dropped.
-write_hold_shape() {  # <task-id> <shown-body> <needs-or-empty> <options-given-0-or-1> <options-json> <consequences-json> <keep-0-or-1>
-  local id=$1 body=$2 needs=$3 options_given=$4 options_json=$5 consequences_json=$6 keep=$7 current rest header middle
+write_hold_shape() {  # <task-id> <shown-body> <needs-or-empty> <options-given-0-or-1> <options-json> <consequences-json> <keep-0-or-1> <recommendation-or-empty>
+  local id=$1 body=$2 needs=$3 options_given=$4 options_json=$5 consequences_json=$6 keep=$7 recommend=$8 current rest header middle
   local old_needs old_options old_consequences new_body tmp record_re='^Resolution recorded by fm-(captain|decision)-hold[.]$'
   body=$(decode_shown_value "$body") \
     || fail "could not decode the existing body for $id"
@@ -1429,8 +1441,12 @@ write_hold_shape() {  # <task-id> <shown-body> <needs-or-empty> <options-given-0
       consequences_json=$old_consequences
     fi
   fi
+  [ -z "$recommend" ] \
+    || [ "$recommend" != "$(printf '%s\n' "$current" | sed -n 's/^Recommendation: //p' | head -1)" ] \
+    || recommend=
   [ "$needs" != "$old_needs" ] || [ "$options_json" != "$old_options" ] \
-    || [ "$consequences_json" != "$old_consequences" ] || return 0
+    || [ "$consequences_json" != "$old_consequences" ] || [ -n "$recommend" ] || return 0
+  [ -z "$recommend" ] || current=$(printf '%s\n' "$current" | awk '!/^Recommendation: /')
   current=$(printf '%s\n' "$current" | awk '!/^Captain hold (needs|options|consequences): /')
   header=$(printf '%s\n' "$current" | awk '!NF { exit } { print }')
   middle=$(printf '%s\n' "$current" | awk 'started { print; next } !NF { started = 1 }' \
@@ -1440,6 +1456,7 @@ write_hold_shape() {  # <task-id> <shown-body> <needs-or-empty> <options-given-0
   [ -z "$options_json" ] || new_body=$(printf '%s\nCaptain hold options: %s' "$new_body" "$options_json")
   [ -z "$consequences_json" ] \
     || new_body=$(printf '%s\nCaptain hold consequences: %s' "$new_body" "$consequences_json")
+  [ -z "$recommend" ] || new_body=$(printf '%s\nRecommendation: %s' "$new_body" "$recommend")
   [ -z "$middle" ] || new_body=$(printf '%s\n\n%s' "$new_body" "$middle")
   [ -z "$rest" ] || new_body=$(printf '%s\n\n%s' "$new_body" "$rest")
   tmp=$(umask 077; mktemp "${TMPDIR:-/tmp}/fm-captain-hold-shape.XXXXXX") \
@@ -2780,8 +2797,29 @@ command_open() {  # <task-id> [--identity] [--distinguish-absent]
   exit 2
 }
 
+command_ready() {  # <task-id>
+  local id=${1:-} show body needs options missing=''
+  [ "$#" -eq 1 ] || { usage >&2; exit 2; }
+  validate_slug task-id "$id"
+  require_tasks_axi
+  task_show_or_fail "$id" "there is no task $id; record the question first with hold"
+  [ "$(show_field "$show" state)" != "done" ] && [ "$(show_field_value "$show" hold_kind)" = captain ] \
+    && [ "$(show_field_value "$show" held)" = yes ] \
+    || fail "task $id is not an open captain call; record the question first with hold"
+  body=$(show_field_value "$show" body \
+    | awk '/^Resolution recorded by fm-(captain|decision)-hold[.]$/ { exit } { print }')
+  needs=$(printf '%s\n' "$body" | sed -n 's/^Captain hold needs: //p' | head -1)
+  [ "$needs" != action ] || return 0
+  options=$(printf '%s\n' "$body" | sed -n 's/^Captain hold options: //p' | head -1)
+  jq -e 'length >= 2' <<<"${options:-[]}" >/dev/null 2>&1 || missing='at least two --option values'
+  printf '%s\n' "$body" | grep -q '^Recommendation: .' \
+    || missing="${missing:+$missing and }a --recommend value"
+  [ -z "$missing" ] || fail "captain call $id needs $missing; repeat its hold with them"
+}
+
 case "${1:-}" in
   hold) shift; command_hold "$@" ;;
+  ready) shift; command_ready "$@" ;;
   answer) shift; command_answer "$@" ;;
   defer) shift; command_defer "$@" ;;
   pause) shift; command_pause "$@" ;;

@@ -1386,6 +1386,81 @@ test_what_the_captain_does_on_a_notice_reaches_firstmate() {
   pass "a reply, snooze, or re-check on a notice reaches firstmate with the notice, and the notice closes"
 }
 
+turn_wait() {  # <home> <args...>
+  local home=$1
+  shift
+  page_env "$home" env PATH="$home/fakebin:$PATH" REAL_TASKS_AXI="$TASKS_AXI_BIN" FM_HOME="$home" \
+    FM_STATE_OVERRIDE="$home/state" FM_DATA_OVERRIDE="$home/data" FM_CONFIG_OVERRIDE="$home/config" \
+    "$ROOT/bin/fm-turn-wait.sh" "$@" 2>&1
+}
+
+open_items() {  # <home>
+  jq '[.[] | select(.status != "closed" and .status != "resolved")] | length' "$1/page.json"
+}
+
+test_a_question_a_turn_ends_on_is_one_item() {
+  local home out item
+  home=$(page_home turn-wait)
+  out=$(turn_wait "$home" on ask-route) && fail "a question nobody recorded was accepted"
+  assert_contains "$out" "record the question first with hold" "the refusal does not say how to record it: $out"
+  captain "$home" hold ask-route --title "Pick a route" --reason "North or south?" --repo sample \
+    --option "north => faster" >/dev/null || fail "hold failed"
+  out=$(turn_wait "$home" on ask-route) && fail "a question without options and a recommendation was accepted"
+  assert_contains "$out" "at least two --option values and a --recommend value" "the refusal does not name what is missing: $out"
+  captain "$home" hold ask-route --reason "North or south?" --option "north => faster" --option "south => cheaper" \
+    --recommend "north, because time matters more" >/dev/null || fail "completing the question failed"
+  turn_wait "$home" on ask-route >/dev/null || fail "a complete question was refused"
+  # Asking it again on a later turn, even after the page lost it.
+  turn_wait "$home" on ask-route >/dev/null || fail "the question could not be declared again"
+  [ "$(open_items "$home")" = 1 ] || fail "one question made more than one item: $(cat "$home/page.json")"
+  rm -f "$home/page.json"
+  turn_wait "$home" on ask-route >/dev/null || fail "the question could not be declared after the page lost it"
+  item=$(page_item "$home" "fm:testhome:ask-route:1:$STAMP")
+  [ "$(jq -c .options <<<"$item")" = '["north","south"]' ] || fail "the item lost its options: $item"
+  assert_contains "$(jq -r .body <<<"$item")" "north, because time matters more" "the item lost its recommendation: $item"
+
+  # An answer in chat has to be recorded before the session moves on.
+  out=$(turn_wait "$home" nothing) && fail "an open question was dropped without its answer"
+  assert_contains "$out" "still waiting on the captain: ask-route" "the refusal does not name the question: $out"
+  printf 'north\n' > "$home/answer.txt"
+  captain "$home" answer ask-route --decision-file "$home/answer.txt" >/dev/null || fail "recording the chat answer failed"
+  [ "$(open_items "$home")" = 0 ] || fail "the chat answer left the item open: $(cat "$home/page.json")"
+  turn_wait "$home" nothing >/dev/null || fail "an answered question still held the session"
+  pass "a question a turn ends on is one complete item, and a chat answer closes it"
+}
+
+test_a_declared_question_answered_on_the_page_reaches_the_session() {
+  local home show
+  home=$(page_home turn-wait-page)
+  captain "$home" hold ask-route --title "Pick a route" --reason "North or south?" --repo sample \
+    --option north --option south --recommend north >/dev/null || fail "hold failed"
+  turn_wait "$home" on ask-route >/dev/null || fail "a complete question was refused"
+  page_cli "$home" answer "fm:testhome:ask-route:1:$STAMP" south
+  arm_listener "$home"
+  run_listener_once "$home" attention-testhome >/dev/null
+  show=$(tasks_in "$home" show ask-route --full)
+  assert_contains "$show" "Answer: south" "the page answer was not recorded: $show"
+  assert_contains "$(cat "$home/state/.wake-queue" 2>/dev/null)" "procevent attention attention-testhome" \
+    "the page answer did not wake the session"
+  turn_wait "$home" nothing >/dev/null || fail "a question answered on the page still held the session"
+  pass "a declared question answered on the page reaches the session and stops being asked"
+}
+
+test_a_relayed_secondmate_question_stays_one_item() {
+  local home mate out
+  home=$(page_home turn-wait-main)
+  mate=$(page_home turn-wait-mate 'home-id=matehome')
+  printf 'home=%s\n' "$mate" > "$home/state/mate.meta"
+  captain "$mate" hold ask-mate --title "Mate asks" --reason "Yes or no?" --repo sample \
+    --option yes --option no --recommend yes >/dev/null || fail "hold failed"
+  turn_wait "$home" on mate/ask-mate >/dev/null || fail "a question the secondmate published was refused"
+  [ ! -s "$home/page.json" ] || [ "$(open_items "$home")" = 0 ] || fail "relaying the question made a second item"
+  rm -f "$mate/config/attention-ledger"
+  out=$(turn_wait "$home" on mate/ask-mate) && fail "a question on no page was accepted"
+  assert_contains "$out" "hold its question in this home" "the refusal does not say where to ask it: $out"
+  pass "a question relayed from a secondmate's own page stays one item"
+}
+
 test_a_notice_reply_is_kept_until_it_is_handed_over() {
   local home caps="wait response result-text" key=fm-news:testhome:crash
   home=$(page_home notice-retry)
@@ -1946,6 +2021,9 @@ test_result_passes_the_line_as_text_when_the_page_command_requires_it
 test_wait_events_shape_handles_answer_snooze_and_recheck
 test_what_the_captain_does_on_a_notice_reaches_firstmate
 test_a_notice_reply_is_kept_until_it_is_handed_over
+test_a_question_a_turn_ends_on_is_one_item
+test_a_declared_question_answered_on_the_page_reaches_the_session
+test_a_relayed_secondmate_question_stays_one_item
 test_wait_event_fields_take_precedence_and_bare_array_still_works
 test_list_read_recheck_and_later_use_per_response_ids
 test_raised_at_is_passed_when_supported_and_omitted_when_unsupported_or_unknown

@@ -21,6 +21,8 @@ Prefer holding the work item the question gates over minting a new row; create a
 The originating investigation or review is never its own inventory entry, so hold a separate task for the call and pass `--origin <origin-id>` so `complete` can check it.
 Put the question and its options in the hold reason, and keep one held task per genuine gate: a multi-question review is one held task pointing at its report, not a row per question. Represent that task with exactly one board card that consolidates its questions and options; never fan one task id into duplicate same-key cards.
 Register or re-hold through `bin/fm-captain-hold.sh hold`, which is idempotent per task id and declares what a new hold asks (`--needs decision|action` or `--option`) when the attention page is on; paused or queued work that asks nothing of the captain uses `bin/fm-captain-hold.sh pause`, never a captain hold.
+With the attention page on, a question asked in chat follows the same rule: hold it with at least two `--option` values and `--recommend`, then declare it with `bin/fm-turn-wait.sh on <task-id>` before the turn ends, or run `bin/fm-turn-wait.sh nothing` when the turn waits on nothing.
+When the captain answers such a question in chat, record it with `answer` in that turn.
 After inventorying the whole report and review surface, firstmate runs `bin/fm-captain-hold.sh complete` with every captain-held task id, or with `--none` when nothing waits on the captain.
 A scout may attest its own empty inventory only through the narrow command exception in its generated brief's Definition of done.
 For a non-empty inventory or a refused command, the scout reports to firstmate rather than writing metadata or backlog records.

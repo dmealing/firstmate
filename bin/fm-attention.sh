@@ -249,10 +249,18 @@ item_json() {  # <record-json> <result>
       }' <<<"$1"
 }
 
-# The keys the page holds for this home, read once by sync so an item the page
-# lost is published again although its content did not change.
+# The keys the page holds for this home, so an item the page lost is published
+# again although its content did not change.
 PAGE_KEYS=
 PAGE_LISTED=0
+
+list_page_keys() {
+  local json
+  if json=$(axi list --session "$HOME_ID" --status all --json 2>/dev/null) \
+    && PAGE_KEYS=$(jq -r '.items[].key' <<<"$json" 2>/dev/null); then
+    PAGE_LISTED=1
+  fi
+}
 
 # Upsert one record's item when its content changed. Caller holds the lock.
 publish_record() {  # <record-json>
@@ -370,6 +378,7 @@ publish_task() {  # <task-id> [note]
     [ -z "$result" ] || rec_set "$file" result "$result" \
       || { unlock_items; die "cannot record the re-check result for $id"; }
   fi
+  list_page_keys
   publish_record "$record" || { unlock_items; die "the attention page did not accept $id"; }
   unlock_items
 }
@@ -404,7 +413,7 @@ cmd_settle() {
 }
 
 cmd_sync() {
-  local records record file id key current_keys open_rc rc=0 days stamp now due generation json entry fresh=' '
+  local records record file id key current_keys open_rc rc=0 days stamp now due generation entry fresh=' '
   local -a recheck=() pending=()
   home_identity
   # Before anything that needs the page, so answers are heard even when the flag
@@ -414,10 +423,7 @@ cmd_sync() {
   lock_items
   load_records || { unlock_items; die "cannot read this home's backlog"; }
   records=$(captain_records)
-  if json=$(axi list --session "$HOME_ID" --status all --json 2>/dev/null) \
-    && PAGE_KEYS=$(jq -r '.items[].key' <<<"$json" 2>/dev/null); then
-    PAGE_LISTED=1
-  fi
+  list_page_keys
   current_keys=$(jq -r '.[] | .id' <<<"$records")
   while IFS= read -r record; do
     [ -n "$record" ] || continue

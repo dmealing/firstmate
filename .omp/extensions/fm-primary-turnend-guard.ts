@@ -601,18 +601,18 @@ export default function (pi: ExtensionAPI) {
     const stopHookActive = Boolean(event && (event as { stop_hook_active?: unknown }).stop_hook_active === true);
     const result = await runGuard(stopHookActive);
     if (result.code !== 2) return undefined;
-    let content: string;
-    try {
-      content = encodeFirstmateOperationalInput(
-        "turn-end-guard",
-        "TURN WOULD END BLIND - supervision is off. " +
-          "The watcher cycle is missing, failed, or unhealthy. Follow the harness recovery instruction below before ending the turn.\n\n" +
-          result.stderr,
-      );
-    } catch {
-      content = "TURN WOULD END BLIND - supervision is off. " +
+    // A turn that only missed its declaration (bin/fm-turn-wait.sh) has healthy
+    // supervision, so its message goes out without the supervision lead-in.
+    const text = result.stderr.startsWith("TURN NOT DECLARED")
+      ? result.stderr
+      : "TURN WOULD END BLIND - supervision is off. " +
         "The watcher cycle is missing, failed, or unhealthy. Follow the harness recovery instruction below before ending the turn.\n\n" +
         result.stderr;
+    let content: string;
+    try {
+      content = encodeFirstmateOperationalInput("turn-end-guard", text);
+    } catch {
+      content = text;
     }
     return { continue: true, additionalContext: content };
   });

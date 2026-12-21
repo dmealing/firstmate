@@ -288,6 +288,15 @@ if [ "$LOOP_COUNT" -ge "$LOOP_CEILING" ]; then
   emit_followup turn-end-guard "FIRSTMATE SUPERVISION FOLLOW-UP CEILING REACHED - this session has taken $LOOP_COUNT consecutive hook-driven turns without a captain message, so automatic wake delivery stops here to bound the loop. Queued wakes stay durable: run bin/fm-wake-drain.sh, handle them, and run its exact WAKE_ACK_REQUIRED command. Supervision resumes automatically at the next turn end after the captain's next message."
 fi
 
+# A turn must say what it waits on from the captain before the park starts.
+# Away mode takes no follow-up, so there the declaration is only used up.
+if [ -e "$STATE/.afk" ]; then
+  "$SCRIPT_DIR/fm-turn-wait.sh" check --continued </dev/null >/dev/null 2>&1
+else
+  TURN_WAIT_MISS=$("$SCRIPT_DIR/fm-turn-wait.sh" check </dev/null 2>&1 >/dev/null)
+  [ "$?" -ne 2 ] || emit_followup turn-end-guard "$TURN_WAIT_MISS"
+fi
+
 # Away mode owns the watcher and its own triage; never park and never wake.
 [ -e "$STATE/.afk" ] && exit 0
 
