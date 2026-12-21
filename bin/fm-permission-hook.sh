@@ -247,7 +247,7 @@ decide() {
 }
 
 publish() {
-  local key="fm-permission:$HOME_ID:$ID" title question= unkeyed
+  local key="fm-permission:$HOME_ID:$ID" title question="" unkeyed
   local -a options=() declared=()
   fm_quarterdeck_enabled "$CONFIG" && PAGE_CLI=$(fm_quarterdeck_cli "$CONFIG") || return 0
   if [ "$KIND" = permission ]; then
