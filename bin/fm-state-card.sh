@@ -88,7 +88,7 @@ outcomes=''
 pace=''
 [ -f "$STATE/pace-line" ] && pace=$(head -n 1 "$STATE/pace-line" 2>/dev/null)
 born=$(printf '%s' "$summary" | jq -r '.active_children[]?.id' | while IFS= read -r id; do
-  case "$id" in ''|.*|*/*) continue ;; esac
+  case "$id" in (''|.*|*/*) continue ;; esac
   [ -f "$STATE/$id.status" ] || continue
   at=$(grep -m 1 -o '\[at=[0-9]*[0-9]\]' "$STATE/$id.status" 2>/dev/null | head -n 1)
   at=${at#\[at=}
