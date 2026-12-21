@@ -639,12 +639,12 @@ cmd_result() {
   [ "$#" -eq 2 ] || usage
   key=$1
   line=$2
-  fm_attention_parse_key "$key" || die "invalid item key: $key"
+  fm_attention_parse_key "$key" || fm_attention_parse_notice "$key" || die "invalid item key: $key"
   line=$(printf '%s' "$line" | tr '\t\r\n' '   ')
   [ -n "$line" ] || die "empty result line"
   home_identity
   need_cli
-  file=$(rec_path "$key")
+  file=$(rec_path "$key") || file=''
   if help=$(axi result --help 2>/dev/null); then
     # The page shows the result itself; the body stays the question. Pass the
     # line as --text where the command declares it - the current page command

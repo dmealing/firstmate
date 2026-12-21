@@ -11,6 +11,13 @@
 #   fm-dispatcher.sh lookout      wait until a running dispatcher is lost, then
 #                                 tell the captain
 #   fm-dispatcher.sh notice-lost  tell the captain that it is lost
+#   fm-dispatcher.sh planned-test <minutes>|off
+#                                 say a planned test is running
+#
+# planned-test: run it before stopping, killing, or starving a dispatcher on
+# purpose. Until the time is up (1 to 240 minutes), or `off`, every notice this
+# script raises about its own health has a title that starts "Planned test:".
+# The time limit keeps a forgotten test from mislabelling a real failure.
 #
 # docs/dispatcher.md owns the design and the switch-on, check, and switch-back
 # steps; bin/fm-dispatcher-lib.sh owns the opt-in, the ownership rule, and the
@@ -67,6 +74,27 @@ number() { case "$1" in ''|*[!0-9]*) printf '%s\n' "$2" ;; *) printf '%s\n' "$1"
 beat() {
   [ -e "$DISPATCH/running" ] || : > "$DISPATCH/running"
   fm_dispatch_put "$DISPATCH/beat" "$(now)"
+}
+
+# A notice about the dispatcher's own health, marked when a test caused it.
+own_news() {  # <id> <title> <body>
+  local until title=$2 body=$3
+  until=$(number "$(cat "$DISPATCH/planned-test" 2>/dev/null)" 0)
+  if [ "$until" -gt "$(now)" ]; then
+    title="Planned test: $title"
+    body="A planned test of the dispatcher was running when this was raised, so it probably needs nothing from you. $body"
+  fi
+  fm_dispatch_news "$STATE" "$1" "$title" "$body"
+}
+
+planned_test() {  # <minutes>|off
+  if [ "$1" = off ]; then
+    rm -f "$DISPATCH/planned-test"
+    return
+  fi
+  case "$1" in ''|*[!0-9]*|0*|????*) usage >&2; exit 2 ;; esac
+  [ "$1" -le 240 ] || { usage >&2; exit 2; }
+  mkdir -p "$DISPATCH" && fm_dispatch_put "$DISPATCH/planned-test" "$(($(now) + $1 * 60))"
 }
 
 missing_setting() {
@@ -268,7 +296,7 @@ start_events() {
   if [ "$waited" = 0 ]; then
     rm -f "$DISPATCH/stalled"
   elif [ ! -e "$DISPATCH/stalled" ]; then
-    fm_dispatch_news "$STATE" "stalled-$(now)" "Firstmate has not looked at $waited events for over half an hour" \
+    own_news "stalled-$(now)" "Firstmate has not looked at $waited events for over half an hour" \
       "Decision conversations are not running to the end. The usual cause is that the model's usage limit is reached. They start again on their own once it works." \
       && : > "$DISPATCH/stalled"
   fi
@@ -335,7 +363,7 @@ run() {
   starts=$(wc -l < "$DISPATCH/starts")
   if [ "$starts" -ge 5 ]; then
     rm -f "$DISPATCH/starts"
-    fm_dispatch_news "$STATE" "crash-loop-$(now)" "The dispatcher keeps failing and has stopped" \
+    own_news "crash-loop-$(now)" "The dispatcher keeps failing and has stopped" \
       "It started five times in ten minutes, so it will not start again on its own. Supervision goes back to the live session." || true
     "$SCRIPT_DIR/fm-followup.sh" queue-all || say "some follow-ups could not be queued; see fm-followup.sh list"
     "$SCRIPT_DIR/fm-decision.sh" flush 2>/dev/null || true
@@ -408,7 +436,7 @@ status() {
 notice_lost() {
   fm_dispatcher_enabled "$CONFIG" && [ ! -e "$STATE/.afk" ] || return 0
   mkdir -p "$DISPATCH" || return 1
-  fm_dispatch_news "$STATE" "lost-$(date -u +%Y%m%d%H)" "The dispatcher has stopped" \
+  own_news "lost-$(date -u +%Y%m%d%H)" "The dispatcher has stopped" \
     "The live session takes supervision back when it next ends a turn. If that session is idle, type anything in it." || return 1
   "$SCRIPT_DIR/fm-decision.sh" flush 2>/dev/null || true
 }
@@ -435,8 +463,9 @@ WantedBy=default.target
 UNIT
 }
 
-[ "$#" -eq 1 ] || { usage >&2; exit 2; }
+[ "$#" -eq 1 ] || { [ "$#" -eq 2 ] && [ "$1" = planned-test ]; } || { usage >&2; exit 2; }
 case "$1" in
+  planned-test) [ "$#" -eq 2 ] || { usage >&2; exit 2; }; planned_test "$2" ;;
   run) run ;;
   once) once ;;
   status) status ;;

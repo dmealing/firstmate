@@ -1342,6 +1342,72 @@ test_wait_events_shape_handles_answer_snooze_and_recheck() {
   pass "wait --json events carry answer, snooze, and recheck triggers back through the listener"
 }
 
+inbox_notes() {  # <home>: every note body, handled or not
+  PATH="$1/fakebin:$PATH" FM_HOME="$1" FM_STATE_OVERRIDE="$1/state" FM_CONFIG_OVERRIDE="$1/config" \
+    "$ROOT/bin/fm-inbox.sh" list
+}
+
+# What the captain does on one of this home's own notices reaches firstmate as
+# one instruction that carries the notice, and the notice closes.
+test_what_the_captain_does_on_a_notice_reaches_firstmate() {
+  local home caps arrives notes id item
+  for arrives in '' 1; do
+    caps="wait response result-text"
+    home=$(page_home "notices${arrives:-0}")
+    for id in crash later check other; do
+      printf 'Body of %s.\n' "$id" | FAKE_ATTENTION_CAPS=$caps attention "$home" news "$id" "Title of $id" \
+        || fail "could not post the notice $id"
+    done
+    printf 'Not ours.\n' | page_env "$home" "$home/fakebin/attention-axi" add fm-news:otherhome:x \
+      --session testhome --kind info --title "Someone else's" --body -
+    FAKE_ATTENTION_CAPS=$caps page_cli "$home" answer fm-news:testhome:crash "You need to fix this problem!"
+    FAKE_ATTENTION_CAPS=$caps page_cli "$home" snooze fm-news:testhome:later --until 2099-02-03
+    FAKE_ATTENTION_CAPS=$caps page_cli "$home" answer fm-news:testhome:check "Check if this is still open" --action recheck
+    FAKE_ATTENTION_CAPS=$caps page_cli "$home" answer fm-news:otherhome:x "hello"
+    : > "$home/page.log"
+    arm_listener "$home"
+    FAKE_ATTENTION_ARRIVES_IN_WAIT=$arrives FAKE_ATTENTION_CAPS=$caps run_listener_once "$home" attention-testhome >/dev/null
+    notes=$(inbox_notes "$home")
+    [ "$(find "$home/state/inbox" -maxdepth 1 -name '*.note' | wc -l)" -eq 3 ] || fail "three replies did not make three notes: $notes"
+    assert_contains "$notes" "The captain's words: You need to fix this problem!" "the reply on a notice never reached firstmate: $notes"
+    assert_contains "$notes" "Title of crash" "the instruction does not name its notice: $notes"
+    assert_contains "$notes" "Body of crash." "the instruction lost the notice's body: $notes"
+    assert_contains "$notes" "until 2099-02-03" "the snooze on a notice never reached firstmate: $notes"
+    assert_contains "$notes" "asked on Quarterdeck for this notice to be checked again" "the re-check on a notice never reached firstmate: $notes"
+    [ "$(grep -c "$(printf '\tcheck\tinbox:')" "$home/state/.wake-queue")" -eq 3 ] || fail "the notes did not wake firstmate once each"
+    for id in crash later check; do
+      item=$(page_item "$home" "fm-news:testhome:$id")
+      jq -e '.status == "closed" and (.result | length) > 0 and .ackedResponse == .responseId' <<<"$item" >/dev/null \
+        || fail "the notice $id was not acknowledged, given a result, and closed: $item"
+    done
+    [ "$(jq -r .status <<<"$(page_item "$home" fm-news:testhome:other)")" = open ] || fail "a notice nobody touched was closed"
+    [ "$(jq -r .status <<<"$(page_item "$home" fm-news:otherhome:x)")" = answered ] || fail "another home's notice was taken"
+  done
+  pass "a reply, snooze, or re-check on a notice reaches firstmate with the notice, and the notice closes"
+}
+
+test_a_notice_reply_is_kept_until_it_is_handed_over() {
+  local home caps="wait response result-text" key=fm-news:testhome:crash
+  home=$(page_home notice-retry)
+  printf 'Body.\n' | FAKE_ATTENTION_CAPS=$caps attention "$home" news crash "Title" || fail "could not post the notice"
+  FAKE_ATTENTION_CAPS=$caps page_cli "$home" answer "$key" "Fix it"
+  # A file where the inbox directory belongs: the note cannot be written.
+  : > "$home/state/inbox"
+  arm_listener "$home"
+  FAKE_ATTENTION_CAPS=$caps run_listener_once "$home" attention-testhome >/dev/null
+  [ "$(jq -r '"\(.status) \(.acknowledged)"' <<<"$(page_item "$home" "$key")")" = "answered false" ] \
+    || fail "a reply that was not handed over was acknowledged or closed"
+  rm -f -- "$home/state/inbox"
+  rm -f -- "$home/once.done"
+  FAKE_ATTENTION_CAPS=$caps run_listener_once "$home" attention-testhome >/dev/null
+  [ ! -d "$home/state/inbox" ] || fail "a failed hand-over was retried before the retry time"
+  rm -f -- "$home/once.done"
+  FM_ATTENTION_RETRY_SECONDS=0 FAKE_ATTENTION_CAPS=$caps run_listener_once "$home" attention-testhome >/dev/null
+  assert_contains "$(inbox_notes "$home")" "Fix it" "the retry did not hand the reply over"
+  [ "$(jq -r .status <<<"$(page_item "$home" "$key")")" = closed ] || fail "the retried reply left its notice open"
+  pass "a notice reply that could not be handed over stays on the page and is retried"
+}
+
 test_wait_event_fields_take_precedence_and_bare_array_still_works() {
   local home key_ans key_snz out
   home=$(page_home wait-precedence)
@@ -1878,6 +1944,8 @@ test_a_failed_later_never_outlives_a_new_date
 test_response_ids_reach_ack_and_result_when_offered
 test_result_passes_the_line_as_text_when_the_page_command_requires_it
 test_wait_events_shape_handles_answer_snooze_and_recheck
+test_what_the_captain_does_on_a_notice_reaches_firstmate
+test_a_notice_reply_is_kept_until_it_is_handed_over
 test_wait_event_fields_take_precedence_and_bare_array_still_works
 test_list_read_recheck_and_later_use_per_response_ids
 test_raised_at_is_passed_when_supported_and_omitted_when_unsupported_or_unknown

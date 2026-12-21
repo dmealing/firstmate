@@ -31,8 +31,10 @@
 #            `wait --session`, blocks on it for at most 60 seconds (reading its
 #            `events` payload where each event carries `item` plus event-level
 #            trigger fields). It pauses FM_ATTENTION_POLL_SECONDS (default 10)
-#            before the next round. It reports an item only when this home
-#            published that exact key and still records it, and only for an
+#            before the next round. It reports this home's own notices
+#            (`fm-news:` keys) and captain calls. A call is reported only when
+#            this home published that exact key and still records it; a notice
+#            has no such record. Either is reported only for an
 #            unacknowledged answer or re-check request, or a snooze date that
 #            differs from the one this home recorded. An answer or snooze that
 #            could not be applied is reported again after
@@ -40,7 +42,8 @@
 #            captain changes it. Each printed item carries its key, task,
 #            occurrence, trigger (answer or snooze), close mode, answer text,
 #            structured answer action, and snooze date, so the capture is
-#            self-contained.
+#            self-contained. A notice carries its notice id, title, and body
+#            instead of a task and occurrence, so the intakes below skip it.
 # answers    Keyed answers for bin/fm-captain-hold.sh's one intake: a plain
 #            answer (an option, typed text, or Done) with the recorded close
 #            mode; the Backlog, Do it now, and Next answers as a release whose
@@ -89,6 +92,13 @@
 #            --response wherever the installed page command declares that flag,
 #            and otherwise use the forms above. Finally `fm-procevent.sh
 #            handled` records the capture.
+#            A reply, re-check, or snooze on a notice settles no task: it is
+#            handed to firstmate as one inbox note (`fm-inbox.sh note`) that
+#            carries what the captain did and the notice's title and body, then
+#            acknowledged, given a result line, and closed. One that did
+#            not get that far is reported again after
+#            FM_ATTENTION_RETRY_SECONDS, and handing the same one over twice
+#            makes one note.
 #            A release stays refused while the away record exists; the answer
 #            waits on the page until the captain is back.
 # retire     Retire this home's source registration.
@@ -184,6 +194,44 @@ poll_entries() {  # <page-json>
   ' <<<"$1" 2>/dev/null
 }
 
+notice_retry_file() { printf '%s/attention/notice-retry/%s\n' "$STATE" "$1"; }
+
+# Print one captured item for a notice the captain replied to, asked to have
+# re-checked, or snoozed. Anything already acknowledged is done with, unless a
+# retry is on file because the notice did not get as far as being closed.
+poll_notice() {  # <item-json> <notice-id>
+  local item=$1 out cli shown file retry=''
+  file=$(notice_retry_file "$2")
+  [ ! -f "$file" ] || retry=$(sed -n 2p "$file")
+  out=$(jq -c --arg notice "$2" --arg retry "$retry" '
+    def text: if type == "string" then . else "" end;
+    (._eventTrigger // "") as $event
+    | (if $event != "" then $event
+       elif .status == "answered" and (.acknowledged != true or $retry != "") then "answer"
+       elif (.recheckRequestedAt | text) != "" and (.recheckAcknowledged != true or $retry != "") then "recheck"
+       elif (.snoozedUntil | text) != "" and .snoozedBy != "session" then "snooze"
+       else "" end) as $did
+    | select($did == "snooze" or ($did == "answer" and (.acknowledged != true or $retry != ""))
+        or ($did == "recheck" and (.recheckAcknowledged != true or $retry != "")))
+    | {key, notice: $notice, task: "", title: (.title | text), body: (.body | text),
+       trigger: (if $did == "snooze" then "snooze" else "answer" end),
+       answer: (if $did == "answer" then (.answer // "") elif $did == "recheck" then (.answer // .recheckText // "") else "" end),
+       action: (if $did == "answer" then (.answerAction // "") elif $did == "recheck" then "recheck" else "" end),
+       snoozedUntil: (if $did == "snooze" then (.snoozedUntil | text | sub("T.*$"; "")) else "" end),
+       responseId: ((._eventResponseId
+         // (if $did == "recheck" then .recheckRequestedAt elif $did == "snooze" then .snoozedAt else null end)
+         // .responseId // .answeredAt // "") | tostring)}' <<<"$item") || return 0
+  [ -n "$out" ] || return 0
+  if [ -n "$retry" ]; then
+    [ "$retry" != "$(jq -r '.responseId' <<<"$out")" ] \
+      || [ $(($(date +%s) - $(head -n 1 "$file"))) -ge "${FM_ATTENTION_RETRY_SECONDS:-1800}" ] || return 0
+  fi
+  if cli=$(fm_attention_cli "$CONFIG") && shown=$(fm_run_timed 20 "$cli" show "$(jq -r '.key' <<<"$out")" --full --json 2>/dev/null); then
+    out=$(jq -c --argjson shown "$shown" '.title = ($shown.item.title // .title) | .body = ($shown.item.body // .body)' <<<"$out" 2>/dev/null) || return 0
+  fi
+  printf '%s\n' "$out"
+}
+
 poll_triggers() {  # <page-json> <home-id>
   local json=$1 home_id=$2 now retry item key file event_trigger status trigger
   local answered_at recheck_at snoozed rec_snoozed is_recheck
@@ -192,6 +240,10 @@ poll_triggers() {  # <page-json> <home-id>
   while IFS= read -r item; do
     [ -n "$item" ] || continue
     key=$(jq -r '.key // empty' <<<"$item")
+    if fm_attention_parse_notice "$key"; then
+      [ "$FM_ATTENTION_KEY_HOME" != "$home_id" ] || poll_notice "$item" "$FM_ATTENTION_NOTICE_ID"
+      continue
+    fi
     fm_attention_parse_key "$key" || continue
     [ "$FM_ATTENTION_KEY_HOME" = "$home_id" ] || continue
     file=$(fm_attention_rec_path "$STATE" "$key")
@@ -431,7 +483,8 @@ cmd_read() {
   [ -n "$result" ] || usage
   count=$(jq -r '(.items // []) | length' "$result" 2>/dev/null) || die "unreadable attention capture: $result"
   printf 'items: %s\n' "$count"
-  jq -r '.items[]? | "- task \(.task) (occurrence \(.occurrence)): \(.trigger)"
+  jq -r '.items[]? | (if .notice then "- notice \(.notice) (handed over as an inbox note; act on that note, not on this summary): \(.trigger)"
+      else "- task \(.task) (occurrence \(.occurrence)): \(.trigger)" end)
     + (if .action != "" then ", action \(.action)" else "" end)
     + (if .snoozedUntil != "" and .trigger == "snooze" then ", until \(.snoozedUntil)" else "" end)
     + (if .answer != "" then "\n  CAPTAIN ANSWER: \(.answer | gsub("[\\r\\n]+"; " "))" else "" end)' "$result"
@@ -695,6 +748,37 @@ apply_snooze() {  # <item-json>
   fi
 }
 
+# Hand what the captain did on a notice to firstmate, then close the notice.
+apply_notice() {  # <item-json>
+  local item=$1 key notice request text line file
+  key=$(jq -r '.key' <<<"$item")
+  notice=$(jq -r '.notice' <<<"$item")
+  file=$(notice_retry_file "$notice")
+  case "$(jq -r '.trigger + ":" + .action' <<<"$item")" in
+    snooze:*)
+      line="set aside until $(jq -r '.snoozedUntil' <<<"$item"); firstmate has been told to look at it again then"
+      text=$(jq -r '"The captain set this notice aside on Quarterdeck until \(.snoozedUntil). Do nothing about it before then. Look at it again on that date, and post it again only if it is still true."' <<<"$item") ;;
+    *:recheck)
+      line="passed to firstmate to check whether this is still true"
+      text=$(jq -r '"The captain asked on Quarterdeck for this notice to be checked again. Find out whether it is still true, act on what you find, and tell the captain.\n\nThe captain'"'"'s words: \(.answer)"' <<<"$item") ;;
+    *)
+      line="passed to firstmate to act on"
+      text=$(jq -r '"The captain replied on Quarterdeck to this notice. The reply is an instruction: act on it.\n\nThe captain'"'"'s words: \(if .answer == "" then .action else .answer end)"' <<<"$item") ;;
+  esac
+  text=$(jq -r --arg text "$text" '$text + "\n\nThe notice, now closed on the page (\(.key)): \(.title)\n\(.body)"' <<<"$item")
+  request=$(printf 'notice.%s.%s' "$RESPONSE_ID" "$notice" | tr -c 'A-Za-z0-9._:-' '-' | cut -c1-128)
+  if printf '%s\n' "$text" | home_env "$SCRIPT_DIR/fm-inbox.sh" note --request-id "$request" - >/dev/null 2>&1 \
+    && page_ack "$key"; then
+    record_result "$key" "$line"
+    if page resolve "$key"; then
+      rm -f -- "$file"
+      return 0
+    fi
+  fi
+  (umask 077; mkdir -p "${file%/*}") && printf '%s\n%s\n' "$(date +%s)" "${RESPONSE_ID:-none}" > "$file"
+  printf 'fm-procevent-attention: the reply on %s was not handed over, acknowledged, and closed; it will be retried\n' "$key" >&2
+}
+
 cmd_autohandle() {
   local sid=${1:-} seq=${2:-} result=${3:-} item trigger action key rc
   [ "$#" -eq 3 ] || usage
@@ -703,8 +787,12 @@ cmd_autohandle() {
     trigger=$(jq -r '.trigger' <<<"$item")
     action=$(jq -r '.action' <<<"$item")
     key=$(jq -r '.key' <<<"$item")
-    fm_attention_slug_valid "$(jq -r '.task' <<<"$item")" || continue
     RESPONSE_ID=$(jq -r '.responseId // ""' <<<"$item")
+    if fm_attention_parse_notice "$key"; then
+      apply_notice "$item"
+      continue
+    fi
+    fm_attention_slug_valid "$(jq -r '.task' <<<"$item")" || continue
     mark_received "$item"
     rc=0
     superseded "$key" || rc=$?

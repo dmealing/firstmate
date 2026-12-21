@@ -109,6 +109,9 @@ A watcher the session had already armed may still deliver one last wake to the s
 
 Expect a `decision.made` record within a few minutes of the next worker event, and no wake in the live session.
 
+Before you stop or kill the dispatcher on purpose, run `bin/fm-dispatcher.sh planned-test <minutes>`, and `planned-test off` afterwards.
+The notices it raises about itself in that time say "Planned test:" in their titles, so nobody mistakes them for a real failure.
+
 ## Switch back
 
 1. Remove the opt-in:

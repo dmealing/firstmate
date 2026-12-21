@@ -90,7 +90,11 @@ When a task is cleaned up, `bin/fm-teardown.sh` raises one `check: hold-sibling 
 ## Answers coming back
 
 Each flagged home binds and registers one process-event source, `attention-<home-id>`, run by `bin/fm-procevent-attention.sh`.
-It reports only answers to keys this home published and still records, so each home feeds only its own backlog.
+For a captain call it reports only answers to keys this home published and still records, so each home feeds only its own backlog.
+A notice the home posted with `news` belongs to no task, so what the captain does on one goes to firstmate instead: a reply, a snooze, or a re-check becomes one inbox note (`bin/fm-inbox.sh`) that holds the captain's words and the notice's title and body.
+The note wakes the live session, or the dispatcher when it owns the wakes, and the notice then gets a result line and closes.
+A reply that could not be handed over stays on the page and is tried again.
+The table below is about captain calls.
 
 | On the page | What happens in the holding home |
 | --- | --- |
