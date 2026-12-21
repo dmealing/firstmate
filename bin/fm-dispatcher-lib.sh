@@ -171,9 +171,15 @@ fm_dispatcher_hand_back() {  # <state-dir> <config-dir>
   fm_dispatch_stop_watcher "$1"
   # Nothing watches follow-ups once the home is switched off.
   fm_dispatcher_enabled "$2" || FM_STATE_OVERRIDE=$1 FM_CONFIG_OVERRIDE=$2 "$_FM_DISPATCHER_LIB_DIR/fm-followup.sh" queue-all >/dev/null 2>&1 || true
+  # Under the queue lock, so that a decision's drain falls wholly before this,
+  # and is undone by it, or wholly after, and leaves the marker alone.
   # Gone before the marker is set: a decision that ends after this does the same.
+  local rc=0
+  fm_lock_acquire_wait "$FM_WAKE_QUEUE_LOCK" || return 1
   rm -f "$1/dispatch/running"
-  fm_dispatch_reopen_rows "$1" || { : > "$1/dispatch/running"; return 1; }
+  fm_dispatch_reopen_rows "$1" || { : > "$1/dispatch/running"; rc=1; }
+  fm_lock_release "$FM_WAKE_QUEUE_LOCK"
+  return "$rc"
 }
 
 # Have the next look at the queue surface the rows in it, unless a dispatcher

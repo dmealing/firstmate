@@ -130,6 +130,9 @@ ACTOR=$(fm_lease_actor) || exit 2
 # only those rows and their acknowledgement line. Main's claim leaves out rows
 # a live decision worker holds, and while the dispatcher owns the queue
 # (bin/fm-dispatcher-lib.sh) main's drain presents nothing at all.
+# A decision that outlives its dispatcher consumes its own rows only: once the
+# home is handed back, the recovery episode is the live session's, and its Stop
+# hook wakes nobody when it finds that episode already being handled.
 GRANTED=false
 [ "$ACTOR" = main ] || GRANTED=true
 ELIGIBLE_ROWS_FILE="$STATE/.branch-eligible-rows"
@@ -141,6 +144,8 @@ MAIN_PRESENTED_FILE="$STATE/.main-presented-rows"
 # The session those rows were shown to; fm_wake_main_presented_count ignores the
 # record once the session lock names another session.
 MAIN_PRESENTED_SESSION_FILE="$STATE/.main-presented-session"
+# Asked under the queue lock, which the hand-back also holds.
+episode_is_not_ours() { [ "$ACTOR" = decision ] && [ ! -e "$STATE/dispatch/running" ]; }
 DECISION_HELD_ROWS=
 if [ "$ACTOR" = decision ]; then
   ELIGIBLE_ROWS_FILE=${FM_DECISION_ROWS_FILE:-}
@@ -1660,7 +1665,9 @@ if [ -n "$ACK_THROUGH" ]; then
     fi
   fi
   ACK_REMOVED=$(( $(awk 'END { print NR }' "$FM_WAKE_QUEUE") - $(awk 'END { print NR }' "$DRAIN_TMP") ))
-  if [ ! -s "$DRAIN_TMP" ]; then
+  if episode_is_not_ours; then
+    :
+  elif [ ! -s "$DRAIN_TMP" ]; then
     fm_recovery_marker_ack "$RECOVERY_MARKER" "$ACK_GENERATION"
     RECOVERY_ACK_STATUS=$?
     case "$RECOVERY_ACK_STATUS" in
@@ -1785,7 +1792,7 @@ elif [ "${RECOVERY_MARKER_TOKEN%%:*}" = acked ]; then
     exit 1
   }
 fi
-fm_recovery_marker_begin_handling "$RECOVERY_MARKER" || {
+episode_is_not_ours || fm_recovery_marker_begin_handling "$RECOVERY_MARKER" || {
   echo "wake drain: durable wakes could not begin handling safely" >&2
   exit 1
 }

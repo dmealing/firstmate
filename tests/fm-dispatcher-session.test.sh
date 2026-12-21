@@ -124,6 +124,37 @@ assert_contains "$(cat "$FM_HOME/page.log")" 'The dispatcher has stopped' "the c
 is "$(engine_calls)" 1 "nothing was decided after the dispatcher died"
 pass "a dead dispatcher hands the queue back to the live session"
 
+# A decision may outlive its dispatcher and finish at any moment, even between
+# the hook's watcher ending on a new wake and the hook waking the session. The
+# hook looks through the queue once in between, so this copy lets the decision
+# take its own row off the queue there, and die before it can do any more.
+new_home late-decision
+: > "$FM_HOME/config/supervision-host-off"
+mv "$CHECKOUT/bin/fm-wake-drain.sh" "$CHECKOUT/bin/fm-wake-drain-real.sh"
+cat > "$CHECKOUT/bin/fm-wake-drain.sh" <<'SH'
+#!/usr/bin/env bash
+if [ "${1:-}" = --auto-merge-if-ready ] && [ ! -e "$FM_HOME/release" ] && grep -q 'beta.status' "$FM_HOME/state/.wake-queue"; then
+  touch "$FM_HOME/release"
+  i=0; while grep -q 'alpha.status' "$FM_HOME/state/.wake-queue" && [ "$i" -lt 200 ]; do sleep 0.1; i=$((i + 1)); done
+fi
+exec "${BASH_SOURCE[0]%.sh}-real.sh" "$@"
+SH
+chmod +x "$CHECKOUT/bin/fm-wake-drain.sh"
+echo held > "$FM_HOME/stub-mode"
+export FM_DECISION_CRASH_AFTER=ack
+start_service
+unset FM_DECISION_CRASH_AFTER
+say_status alpha 'done [at=1]: built it'
+wait_until "a decision to start" test -e "$FM_HOME/engine/1.d/started"
+kill -9 "$service"
+wait "$service" 2>/dev/null
+say_status beta 'blocked [at=2]: the build broke'
+stop_hook
+is "$(cat "$FM_HOME/hook.rc")" 2 "the hook wakes the session"
+assert_not_contains "$(cat "$S/.wake-queue")" 'alpha.status' "the decision settled its own row in that moment"
+assert_contains "$(bash "$ROOT/bin/fm-wake-drain.sh" 2>&1)" 'the build broke' "the session is given the queued line"
+pass "a decision that ends while the live session takes over cannot silence its wake"
+
 # --- switching off ----------------------------------------------------------------
 new_home switch-off-midway
 echo held > "$FM_HOME/stub-mode"
