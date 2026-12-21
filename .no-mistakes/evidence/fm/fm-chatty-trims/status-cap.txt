@@ -1,0 +1,14 @@
+rc=0
+rc=0
+rc=0
+--- status file
+done [corr=c44897ee2db4326b] [at=1797820000]: short note (via-helper)
+done [corr=c44897ee2db4326b] [at=1797820000]: detail-00 detail-01 detail-02 detail-03 detail-04 detail-05 detail-06 detail-07 detail-08 detail-09 detail-10 detail-11 detail-12 detail-13 detail-14 detai [truncated] ref=/mnt/scratch/fm-cap.Estmha/mate/data/status-refs/71cea6c05e89ae78.txt (via-helper)
+done [corr=c44897ee2db4326b] [at=1797820000]: detail-00 detail-01 detail-02 detail-03 detail-04 detail-05 detail-06 detail-07 detail-08 detail-09 detail-10 detail-11 detail-12 detail-13 detail-14 detai [truncated] ref=/mnt/scratch/fm-cap.Estmha/mate/data/status-refs/71cea6c05e89ae78.txt (via-helper)
+--- lengths
+69
+300
+300
+--- refs
+71cea6c05e89ae78.txt
+l-76 detail-77 detail-78 detail-79 END-OF-NOTE (via-helper)

@@ -1,0 +1,21 @@
+== ack 001+002
+rc=0
+== receipts
+received [at=1797819990]: 001.msg handled
+received [at=1797819990]: 002.msg handled
+/mnt/scratch/fm-ack.6WtnUG/t.inbox:
+handled
+
+/mnt/scratch/fm-ack.6WtnUG/t.inbox/handled:
+001.msg
+002.msg
+receipts.log
+== repeat
+rc=0
+2
+== bogus name
+error: not a steering record name: x.msg
+rc=1
+== usage
+usage: fm-task-inbox-ack.sh <inbox-dir> <NNN.msg>...
+rc=2
