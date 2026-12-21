@@ -136,9 +136,17 @@ printf '%s\n' "$REQUEST" | fm_permission_put "$OPEN/request.json"
 DONE=0 ANSWER='' FROM_PAGE=0 PAGE_CLI=''
 finish() {  # <answer> <by> <reason> [<answered on the page: 0|1>] [<result>] [<status>]
   DONE=1
+  jq -cn --arg answered "${4:-0}" --arg result "${5:-}" --arg status "${6:-done}" \
+    '{answered: ($answered | tonumber), result: $result, status: $status}' | fm_permission_put "$OPEN/settled"
   fm_permission_log "$REQUEST" "$1" "$2" "$3"
-  rm -rf "${OPEN:?}"
-  fm_permission_page_close "$REQUEST" "${4:-0}" "${5:-}" "${6:-done}"
+}
+# On the way out, after the decision is printed: take the item off the page. A
+# page that does not take it leaves the record, marked settled, for the next sweep.
+# Invoked by the trap below.
+# shellcheck disable=SC2329
+leave() {
+  exec >&-
+  fm_permission_settled "$OPEN"
 }
 # Invoked by the trap below.
 # shellcheck disable=SC2329
@@ -150,6 +158,7 @@ interrupted() {
   exit 0
 }
 trap interrupted HUP INT TERM
+trap leave EXIT
 
 allow() {  # [<updatedInput json>]
   jq -cn --argjson input "${1:-null}" '{hookSpecificOutput: {hookEventName: "PermissionRequest",
@@ -238,8 +247,8 @@ decide() {
 }
 
 publish() {
-  local key="fm-permission:$HOME_ID:$ID" title context question=
-  local -a options=()
+  local key="fm-permission:$HOME_ID:$ID" title question= unkeyed
+  local -a options=() declared=()
   fm_quarterdeck_enabled "$CONFIG" && PAGE_CLI=$(fm_quarterdeck_cli "$CONFIG") || return 0
   if [ "$KIND" = permission ]; then
     title="${TASK:-$LABEL} asks to run: $(jq -r '.text | gsub("\\s+"; " ") | .[0:100]' <<<"$REQUEST")"
@@ -252,17 +261,25 @@ publish() {
       [ -z "$option" ] || options+=(--option "$option")
     done < <(question_options)
   fi
-  context=$(jq -c --arg question "$question" '{question: $question, askedBy: .session, askedAt: .askedAt,
-    blocks: "The session is stopped until this is answered."}' <<<"$REQUEST")
+  if fm_permission_page_declares "$PAGE_CLI" add --context; then
+    declared+=(--context "$(jq -c --arg question "$question" '{question: $question, askedBy: .session, askedAt: .askedAt,
+      blocks: "The session is stopped until this is answered."}' <<<"$REQUEST")")
+  fi
+  if fm_permission_page_declares "$PAGE_CLI" add --raised-at; then
+    declared+=(--raised-at "$(jq -r .askedAt <<<"$REQUEST")")
+  fi
+  unkeyed=$REQUEST
+  REQUEST=$(jq -c --arg key "$key" '. + {pageKey: $key}' <<<"$REQUEST")
+  printf '%s\n' "$REQUEST" | fm_permission_put "$OPEN/request.json"
   if jq -r '
       .text, (if .purpose != "" then "\nStated purpose: \(.purpose)" else empty end), "\nFolder: \(.cwd)",
       (if .answerable then empty else "\nAnswer this one in the session itself." end)' <<<"$REQUEST" \
-    | "$PAGE_CLI" add "$key" --session "$HOME_ID.permissions" --label "$LABEL" --kind question --title "$title" \
-      --body - --context "$context" --raised-at "$(jq -r .askedAt <<<"$REQUEST")" ${options[@]+"${options[@]}"} >/dev/null 2>&1; then
-    REQUEST=$(jq -c --arg key "$key" '. + {pageKey: $key}' <<<"$REQUEST")
-    printf '%s\n' "$REQUEST" | fm_permission_put "$OPEN/request.json"
+    | fm_permission_page "$PAGE_CLI" add "$key" --session "$HOME_ID.permissions" --label "$LABEL" --kind question --title "$title" \
+      --body - ${declared[@]+"${declared[@]}"} ${options[@]+"${options[@]}"} >/dev/null 2>&1; then
     return 0
   fi
+  REQUEST=$unkeyed
+  printf '%s\n' "$REQUEST" | fm_permission_put "$OPEN/request.json"
   return 1
 }
 
@@ -280,7 +297,7 @@ read_answer() {
   fi
   key=$(jq -r '.pageKey // empty' <<<"$REQUEST")
   [ -n "$key" ] || return 1
-  item=$("$PAGE_CLI" show "$key" --json 2>/dev/null) || return 1
+  item=$(fm_permission_page "$PAGE_CLI" show "$key" --json 2>/dev/null) || return 1
   ANSWER=$(jq -r 'select(.item.status == "answered") | .item.answer // empty' <<<"$item" 2>/dev/null)
   [ -n "$ANSWER" ] || return 1
   FROM_PAGE=1

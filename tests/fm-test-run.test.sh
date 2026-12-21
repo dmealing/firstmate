@@ -298,9 +298,9 @@ test_touched_selects_only_the_changed_scripts_and_their_named_subjects() {
   repo="$tmp/repo"
   init_changed_fixture_repo "$repo"
 
-  # No test script and no bin/ file with a test of its own: nothing to run.
+  # No test script and no bin/ file with a test of its own or an exact mapping: nothing to run.
   printf '\n' >>"$repo/CONTRIBUTING.md"
-  printf '\n' >>"$repo/bin/fm-control-lib.sh"
+  printf '\n' >>"$repo/bin/fm-supervisor-target-lib.sh"
   printf '\n' >>"$repo/tests/lib.sh"
   (cd "$repo" && bin/fm-test-run.sh --touched --base HEAD) >"$tmp/out" 2>"$tmp/err" \
     || fail "a change that touches no test must pass: $(cat "$tmp/err")"
@@ -318,6 +318,7 @@ test_touched_selects_only_the_changed_scripts_and_their_named_subjects() {
   listed=$(cd "$repo" && bin/fm-test-run.sh --list --touched | LC_ALL=C sort)
   [ "$listed" = "tests/fm-brand-new.test.sh
 tests/fm-daemon.test.sh
+tests/fm-test-fixtures.test.sh
 tests/fm-test-run.test.sh" ] || fail "--touched selected: $listed"
 
   # A base that cannot be compared is an error, never an empty pass.
@@ -329,6 +330,41 @@ tests/fm-test-run.test.sh" ] || fail "--touched selected: $listed"
 
   rm -rf "$tmp"
   pass "touched selects the changed scripts and their named subjects only"
+}
+
+test_touched_uses_exact_mappings_and_names_unmapped_bin_files() {
+  local tmp repo listed script
+  tmp=$(mktemp -d "${TMPDIR:-/tmp}/fm-test-run-touched-exact.XXXXXX")
+  repo="$tmp/repo"
+  init_changed_fixture_repo "$repo"
+  printf '#!/usr/bin/env bash\n' >"$repo/bin/fm-permission-hook.sh"
+  printf '#!/usr/bin/env bash\n' >"$repo/bin/fm-permission-lib.sh"
+  mkdir -p "$repo/bin/backends"
+  printf '#!/usr/bin/env bash\n' >"$repo/bin/backends/tmux.sh"
+  printf '#!/usr/bin/env bash\n' >"$repo/bin/fm-unmapped-thing.sh"
+  for script in fm-permission fm-permission-prompt-live-e2e fm-backend-tmux-smoke; do
+    printf '#!/usr/bin/env bash\n' >"$repo/tests/$script.test.sh"
+    chmod +x "$repo/tests/$script.test.sh"
+  done
+  git -C "$repo" add -A
+  git -C "$repo" -c user.name=test -c user.email=test@example.invalid commit -qm base
+  git -C "$repo" update-ref refs/remotes/origin/main HEAD
+  printf '\n' >>"$repo/bin/fm-permission-hook.sh"
+  printf '\n' >>"$repo/bin/fm-permission-lib.sh"
+  printf '\n' >>"$repo/bin/backends/tmux.sh"
+  printf '\n' >>"$repo/bin/fm-unmapped-thing.sh"
+  listed=$(cd "$repo" && bin/fm-test-run.sh --list --touched 2>"$tmp/err" | LC_ALL=C sort)
+  [ "$listed" = "tests/fm-backend-tmux-smoke.test.sh
+tests/fm-backend.test.sh
+tests/fm-permission-prompt-live-e2e.test.sh
+tests/fm-permission.test.sh" ] || fail "--touched selected: $listed"
+  assert_contains "$(cat "$tmp/err")" 'no test is mapped to bin/fm-unmapped-thing.sh' "an unmapped bin file was not named"
+  git -C "$repo" checkout -q -- bin/fm-permission-hook.sh bin/fm-permission-lib.sh bin/backends/tmux.sh
+  (cd "$repo" && bin/fm-test-run.sh --touched --base HEAD) >"$tmp/out" 2>/dev/null \
+    || fail "a touched bin file with no test must pass"
+  grep -Eq '^FM_TEST_SUMMARY total=0 failed=0 ' "$tmp/out" || fail "a bin file with no test must run nothing: $(cat "$tmp/out")"
+  rm -rf "$tmp"
+  pass "touched runs the exact scripts a bin file maps to, and names one that maps to no test"
 }
 
 test_shell_line_ending_policy_selects_runner_contract() {
@@ -2042,6 +2078,7 @@ test_changed_file_selection_is_conservative
 test_task_marker_refuses_the_primary_checkout
 test_changed_runner_surfaces_select_their_family
 test_touched_selects_only_the_changed_scripts_and_their_named_subjects
+test_touched_uses_exact_mappings_and_names_unmapped_bin_files
 test_shell_line_ending_policy_selects_runner_contract
 test_changed_remote_inheritance_selects_generation_contract
 test_changed_dependency_selection_and_unmapped_failure

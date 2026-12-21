@@ -155,9 +155,10 @@
 #
 # --touched is the narrow counterpart, and the no-mistakes Test command: it
 # selects the tests/*.test.sh scripts the change adds or edits, plus the
-# existing tests/<name>.test.sh for each changed bin/<name>.<ext>, and never
-# expands to a family. A change with neither selects nothing and passes; CI owns
-# everything wider. A base that shares no history with HEAD is an error, so a
+# existing tests/<name>.test.sh for each changed bin/<name>.<ext>, plus the exact
+# scripts families_for_changed_path names for a changed path, and never expands
+# to a family. A changed bin/ file that
+# maps to no test is named in the log and passes; CI owns everything wider. A base that shares no history with HEAD is an error, so a
 # selection that could not be computed never passes as an empty one.
 set -eu
 
@@ -1242,6 +1243,7 @@ bin_consumers_of() {
 BIN_FALLBACK_DEPTH=0
 families_for_unmapped_bin() {
   local path=$1 needle consumer out found=0
+  [ "${TOUCHED_EXACT_ONLY:-0}" = 0 ] || return 1
   needle=$(basename "$path")
   if out=$(scripts_for_test_reference "$needle"); then
     printf '%s\n' "$out"
@@ -1347,6 +1349,12 @@ families_for_changed_path() {
     bin/backends/orca*|bin/backends/tmux.sh)
       printf '%s\n' backend-dispatch
       printf '%s\n' orca
+      case "$path" in
+        bin/backends/tmux.sh)
+          printf '%s\n' "__script__:fm-backend-tmux-smoke.test.sh"
+          printf '%s\n' "__script__:fm-backend.test.sh"
+          ;;
+      esac
       ;;
     bin/backends/t3code*|bin/fm-t3-mcp.mjs)
       printf '%s\n' backend-dispatch
@@ -1754,20 +1762,41 @@ changed_paths() {  # <base>
 }
 
 select_touched() {  # <base>
-  local base=$1 path name
+  local base=$1 path name entry script mapped
   git -C "$ROOT" merge-base "$base" HEAD >/dev/null 2>&1 \
     || die "no common history between HEAD and base ref: $base (pass --base <ref>)"
   while IFS= read -r path; do
+    mapped=0
     case "$path" in
-      tests/*/*) continue ;;
-      tests/*.test.sh) ;;
+      tests/*/*) ;;
+      tests/*.test.sh)
+        if [ -f "$path" ]; then add_script "$path"; fi
+        continue
+        ;;
       bin/*)
         name=${path##*/}
-        path="tests/${name%.*}.test.sh"
+        if [ -f "tests/${name%.*}.test.sh" ]; then
+          add_script "tests/${name%.*}.test.sh"
+          mapped=1
+        fi
         ;;
-      *) continue ;;
     esac
-    [ ! -f "$path" ] || add_script "$path"
+    while IFS= read -r entry; do
+      case "$entry" in
+        __script__:*)
+          script=tests/${entry#__script__:}
+          if [ -f "$script" ]; then
+            add_script "$script"
+            mapped=1
+          fi
+          ;;
+      esac
+    done < <(TOUCHED_EXACT_ONLY=1 families_for_changed_path "$path")
+    case "$path" in
+      bin/*)
+        [ "$mapped" = 1 ] || [ ! -e "$path" ] || log "no test is mapped to $path"
+        ;;
+    esac
   done < <(changed_paths "$base")
   [ "${#SCRIPTS[@]}" -gt 0 ] || log "the change since $base touches no test script"
 }

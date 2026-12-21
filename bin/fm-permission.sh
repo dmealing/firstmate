@@ -59,7 +59,7 @@ cmd_list() {
   local dir open
   while IFS= read -r dir; do
     for open in "$dir"/permission-prompts/open/*/; do
-      [ -f "$open/request.json" ] && fm_permission_live "$open" && cat "$open/request.json"
+      [ -f "$open/request.json" ] && [ ! -f "$open/settled" ] && fm_permission_live "$open" && cat "$open/request.json"
     done
   done < <(state_dirs) | jq -cs --arg mode "$(fm_permission_mode)" '{mode: $mode, prompts: sort_by(.askedAt)}'
 }
@@ -74,7 +74,7 @@ cmd_log() {  # <limit>
 cmd_answer() {  # <id> <kind> <text>
   local open="$FM_PERMISSION_DIR/open/$1" i=0 entry gone='that prompt is no longer showing, so nothing was sent'
   fm_permission_id_valid "$1" || usage
-  if [ ! -f "$open/request.json" ] || ! fm_permission_live "$open"; then refuse "$gone"; fi
+  if [ ! -f "$open/request.json" ] || [ -f "$open/settled" ] || ! fm_permission_live "$open"; then refuse "$gone"; fi
   [ "$(jq -r .kind "$open/request.json")" = "$2" ] || refuse "that is not a waiting $2"
   [ "$(jq -r .answerable "$open/request.json")" = true ] || refuse 'that one can only be answered in the session itself'
   jq -cn --arg answer "$3" '{answer: $answer}' | fm_permission_put "$open/answer.json" 2>/dev/null || refuse "$gone"
@@ -96,11 +96,13 @@ cmd_sweep() {
   local open request closed=0
   for open in "$FM_PERMISSION_DIR"/open/*/; do
     if [ ! -f "$open/request.json" ] || fm_permission_live "$open"; then continue; fi
-    request=$(cat "$open/request.json")
-    rm -rf "${open:?}"
-    fm_permission_log "$request" ended session 'the session ended with the prompt unanswered'
-    fm_permission_page_close "$request"
-    closed=$((closed + 1))
+    if [ ! -f "$open/settled" ]; then
+      request=$(cat "$open/request.json")
+      printf '{"answered":0,"result":"","status":"done"}\n' | fm_permission_put "$open/settled"
+      fm_permission_log "$request" ended session 'the session ended with the prompt unanswered'
+    fi
+    fm_permission_settled "$open"
+    [ -e "$open" ] || closed=$((closed + 1))
   done
   jq -cn --argjson closed "$closed" '{closed: $closed}'
 }

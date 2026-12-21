@@ -14,6 +14,7 @@
 #   open/<id>/payload.json  what Claude Code gave the hook
 #   open/<id>/hook          pid and identity of the hook process holding it
 #   open/<id>/answer.json   an answer left by bin/fm-permission.sh
+#   open/<id>/settled       the prompt is over; what its page item is still owed
 #   log.jsonl               one line per finished prompt, newest last
 #
 #   fm_permission_mode
@@ -25,9 +26,23 @@
 #   fm_permission_log <request-json> <answer> <by> <reason>
 #       Append the finished prompt to the log. <answer> is allowed, refused,
 #       answered, or ended; <by> is firstmate, setting, captain, or session.
+#   fm_permission_page <command...>
+#       Run one page command with a time limit, FM_PERMISSION_CLI_TIMEOUT
+#       seconds (default 20), so a hung page never holds a decision back.
+#   fm_permission_page_declares <cli> <command> <flag>
+#       0 when the page command declares that flag, so only declared flags are
+#       passed to whichever page command is installed.
 #   fm_permission_page_close <request-json> [<answered: 0|1>] [<result>] [<status>]
 #       Take the prompt's item off the page, saying what came of the answer
-#       when there was one.
+#       when there was one. Returns 1 when the page did not take it.
+#   fm_permission_settled <open-dir>
+#       Close the page item of a prompt that was answered or ended, whose
+#       settled file holds what to say, and forget the record once the page has
+#       taken it. A record whose close failed stays, marked settled, and the
+#       next sweep retries it. A settled record is never listed or answerable.
+
+# shellcheck source=bin/fm-timeout-lib.sh
+. "${BASH_SOURCE[0]%/*}/fm-timeout-lib.sh"
 
 FM_PERMISSION_DIR="$STATE/permission-prompts"
 FM_PERMISSION_LOG="$FM_PERMISSION_DIR/log.jsonl"
@@ -68,13 +83,43 @@ fm_permission_log() {  # <request-json> <answer> <by> <reason>
     || tail -n "$FM_PERMISSION_LOG_KEEP" "$FM_PERMISSION_LOG" | fm_permission_put "$FM_PERMISSION_LOG"
 }
 
+fm_permission_page() { fm_run_timed "${FM_PERMISSION_CLI_TIMEOUT:-20}" "$@"; }
+
+fm_permission_page_declares() {  # <cli> <command> <flag>
+  local help
+  help=$(fm_permission_page "$1" "$2" --help 2>/dev/null) || return 1
+  case "$help" in *"$3"*) return 0 ;; esac
+  return 1
+}
+
 fm_permission_page_close() {  # <request-json> [<answered>] [<result>] [<status>]
-  local key cli
+  local key cli show
+  local -a text=()
   key=$(jq -r '.pageKey // empty' <<<"$1")
   [ -n "$key" ] && cli=$(fm_quarterdeck_cli "$CONFIG") || return 0
   if [ "${2:-0}" = 1 ]; then
-    "$cli" ack "$key"
-    "$cli" result "$key" --text "$3" --status "${4:-done}"
-  fi >/dev/null 2>&1
-  "$cli" resolve "$key" >/dev/null 2>&1
+    fm_permission_page "$cli" ack "$key" >/dev/null 2>&1
+    if fm_permission_page_declares "$cli" result --text; then
+      text=(--text "$3")
+      ! fm_permission_page_declares "$cli" result --status || text+=(--status "${4:-done}")
+      fm_permission_page "$cli" result "$key" "${text[@]}" >/dev/null 2>&1
+    fi
+  fi
+  fm_permission_page "$cli" resolve "$key" >/dev/null 2>&1 && return 0
+  # An item the page no longer knows needs no closing.
+  show=$(fm_permission_page "$cli" show "$key" --json 2>&1) && return 1
+  case "$show" in *"no item with key"*) return 0 ;; esac
+  return 1
+}
+
+fm_permission_settled() {  # <open-dir>
+  local dir=$1 request answered result status
+  [ -f "$dir/settled" ] && [ -f "$dir/request.json" ] || return 0
+  request=$(cat "$dir/request.json")
+  answered=$(jq -r '.answered // 0' "$dir/settled" 2>/dev/null)
+  result=$(jq -r '.result // ""' "$dir/settled" 2>/dev/null)
+  status=$(jq -r '.status // "done"' "$dir/settled" 2>/dev/null)
+  if fm_permission_page_close "$request" "$answered" "$result" "$status"; then
+    rm -rf "${dir:?}"
+  fi
 }

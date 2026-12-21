@@ -20,17 +20,28 @@ TMP_ROOT=$(fm_test_tmproot fm-permission)
 FAKEBIN="$TMP_ROOT/fakebin"
 mkdir -p "$FAKEBIN"
 
-# The page: add, show, ack, result, resolve, with one file per item.
+# The page: add, show, ack, result, resolve, with one file per item. Its --help
+# declares the flags the current page command does, or none with FAKE_PAGE_FLAGS=none.
+# A resolve fails once while $FAKE_RESOLVE_FAIL exists, and hangs while $FAKE_RESOLVE_HANG does.
 cat >"$FAKEBIN/fake-page" <<'EOF'
 #!/usr/bin/env bash
 set -eu
+if [ "${2:-}" = --help ]; then
+  if [ "${FAKE_PAGE_FLAGS:-}" != none ]; then
+    case "$1" in
+      add) echo '  --context <v>  JSON object'; echo '  --raised-at <v>  timestamp' ;;
+      result) echo '  --text <v>  reply'; echo '  --status <v>  done or failed' ;;
+    esac
+  fi
+  exit 0
+fi
 cmd=$1 key=$2
 shift 2
 file="$FAKE_PAGE/$(printf '%s' "$key" | tr ':' '_').json"
 edit() { jq "$@" "$file" >"$file.tmp.$$" && mv "$file.tmp.$$" "$file"; }
 case "$cmd" in
   add)
-    body=$(cat) options='[]'
+    body=$(cat) options='[]' context=null
     while [ "$#" -gt 0 ]; do
       case "$1" in
         --title) title=$2 ;;
@@ -47,7 +58,11 @@ case "$cmd" in
   show) cat "$file" ;;
   ack) edit '.item.acknowledged = true' ;;
   result) edit --arg text "$2" --arg status "$4" '.item.result = $text | .item.resultStatus = $status' ;;
-  resolve) edit '.item.status = "closed"' ;;
+  resolve)
+    [ ! -e "${FAKE_RESOLVE_HANG:-/nonexistent}" ] || sleep 30
+    if [ -e "${FAKE_RESOLVE_FAIL:-/nonexistent}" ]; then rm -f "$FAKE_RESOLVE_FAIL"; exit 1; fi
+    edit '.item.status = "closed"'
+    ;;
 esac
 EOF
 
@@ -71,6 +86,7 @@ COMMAND='rm -rf $S/cache'
 new_case() {
   CASE="$TMP_ROOT/$1"
   export FAKE_PAGE="$CASE/page" FAKE_ENGINE_ASKED="$CASE/asked"
+  export FAKE_RESOLVE_FAIL="$CASE/resolve-fails" FAKE_RESOLVE_HANG="$CASE/resolve-hangs"
   mkdir -p "$CASE/home/state" "$CASE/home/config" "$FAKE_PAGE"
   printf 'cli=fake-page\nhome-id=test-home\nlabel=Test home\n' >"$CASE/home"/config/quarterdeck
   [ -z "${2:-}" ] || printf '%s\n' "$2" >"$CASE/home/config/permission-prompts"
@@ -334,6 +350,39 @@ test_sweep_and_waiting_period() {
   pass "an item appears only after the waiting period, and sweep closes one whose session is gone"
 }
 
+test_a_page_that_fails_or_hangs() {
+  new_case page-flags ask
+  FAKE_PAGE_FLAGS=none start_hook
+  wait_for 'the item' on_page
+  [ "$(item .context)" = null ] || fail "a flag the page does not declare was passed: $(item .context)"
+  FAKE_PAGE_FLAGS=none answer_on_page Approve
+  wait "$HOOK"
+  [ "$(decision behavior) $(item .status) $(item .result)" = 'allow closed null' ] || fail "a page with no flags: $(item '')"
+
+  new_case page-resolve-fails ask
+  start_hook
+  wait_for 'the item' on_page
+  : >"$FAKE_RESOLVE_FAIL"
+  answer_on_page Approve
+  wait "$HOOK"
+  [ "$(decision behavior)" = allow ] || fail "a page that failed to close held back the decision: $(cat "$CASE/out")"
+  [ "$(item .status)" != closed ] || fail "the failed resolve was not left open"
+  waiting 0 || fail "a settled prompt is still listed as waiting"
+  if command_run approve "$(basename "$CASE"/home/state/permission-prompts/open/*)" >/dev/null; then fail "a settled prompt took an answer"; fi
+  [ "$(command_run sweep | jq .closed)" = 1 ] || fail "sweep did not retry the close"
+  [ "$(item .status) $(command_run log | jq '.entries | length')" = 'closed 1' ] || fail "after the retry: $(item .status), $(command_run log)"
+  [ "$(command_run sweep | jq .closed)" = 0 ] || fail "a closed item was closed twice"
+
+  new_case page-hangs ask
+  FM_PERMISSION_CLI_TIMEOUT=1 start_hook
+  wait_for 'the item' on_page
+  : >"$FAKE_RESOLVE_HANG"
+  answer_on_page Approve
+  wait "$HOOK"
+  [ "$(decision behavior)" = allow ] || fail "a hung page held back the decision: $(cat "$CASE/out")"
+  pass "a page without the flags, that fails to close, or that hangs, neither loses nor delays the decision"
+}
+
 test_no_page_and_no_home() {
   local id
   new_case no-page ask
@@ -381,5 +430,6 @@ test_a_large_edit_is_shown_and_followed
 test_setting_change_applies_to_a_waiting_prompt
 test_questions_wait_for_the_captain
 test_sweep_and_waiting_period
+test_a_page_that_fails_or_hangs
 test_no_page_and_no_home
 test_fleet_view
