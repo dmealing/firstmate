@@ -75,6 +75,8 @@ STALE_BANNER_MARKER="$STATE/.guard-watcher-stale-banner"
 . "$SCRIPT_DIR/fm-supervision-lib.sh"
 # shellcheck source=bin/fm-lease-lib.sh
 . "$SCRIPT_DIR/fm-lease-lib.sh"
+# shellcheck source=bin/fm-dispatcher-lib.sh
+. "$SCRIPT_DIR/fm-dispatcher-lib.sh"
 
 # The current actor (fm_lease_actor is the one owner of that identity); a
 # malformed value is a wiring bug elsewhere, so the guard just warns as main.
@@ -192,6 +194,14 @@ if [ "$needed" = false ]; then
   # work or X-mode need + stale combination is a fresh episode even if the
   # beacon is still absent with the same key string.
   [ "$READ_ONLY" -eq 1 ] || fm_guard_clear_stale_banner
+  exit 0
+fi
+
+# A running dispatcher owns the watcher and the queue (bin/fm-dispatcher-lib.sh),
+# and a decision conversation answers for its own event only: neither has a
+# watcher to restore or a queue to drain.
+if [ "$GUARD_ACTOR" = decision ] \
+  || fm_dispatcher_owns "$STATE" "${FM_CONFIG_OVERRIDE:-$FM_HOME/config}"; then
   exit 0
 fi
 

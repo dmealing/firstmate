@@ -2683,12 +2683,16 @@ test_teardown_keeps_tracked_claude_local_md() {
 
 # The watcher accepts a fractional poll interval, so the T3 event wait does too.
 test_fractional_poll_event_wait() {
-  local state rec rc
+  local state rec rc budget
   t3_case push-fractional running
   state="$CASE_DIR/state"; mkdir -p "$state"
   rec=$(t3_run '. "$0/bin/fm-transition-lib.sh"; fm_backend_t3code_wait_transition sess 0.5 "$1" thread-live' "$state" 2>&1); rc=$?
   expect_code 1 "$rc" "a fractional poll must run a full event wait, got '$rec'"
-  assert_equals 500 "$(field_of_last_wait_call)" "the wait budget is the poll in milliseconds"
+  # The call is sent what is left of the 500 ms, so a slow machine sends less.
+  # Seconds sent as milliseconds would be 1 at most, and scaled twice 500000.
+  budget=$(field_of_last_wait_call)
+  { [ "$budget" -gt 100 ] && [ "$budget" -le 500 ]; } 2>/dev/null \
+    || fail "the wait budget is the poll in milliseconds: expected 101 to 500, got '$budget'"
   t3_world_set 'w.threads["thread-live"].runtimeRequests = [{ id: "req-q1", kind: "user_input", status: "pending", questions: [] }]'
   rec=$(t3_run '. "$0/bin/fm-transition-lib.sh"; fm_backend_t3code_wait_transition sess 0.5 "$1" thread-live' "$state" 2>&1); rc=$?
   expect_code 0 "$rc" "a fractional poll must still escalate a pending request, got '$rec'"

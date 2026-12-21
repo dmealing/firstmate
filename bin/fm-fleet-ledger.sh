@@ -18,7 +18,8 @@
 #   bin/fm-merge-outcome-lib.sh  merged ... pr (a recorded PR merge)
 #   bin/fm-merge-local.sh        merged ... local (a local-only landing)
 #   bin/fm-teardown.sh           cleaned_up
-#   bin/fm-router.sh             router_verdicts (log-only router verdicts)
+#   bin/fm-router.sh             router_verdicts
+#   bin/fm-decision.sh           decision_made (the dispatcher's journal)
 #
 # Usage:
 #   fm-fleet-ledger.sh dispatched <task> <kind> <project> <harness> <model>
@@ -28,10 +29,15 @@
 #   fm-fleet-ledger.sh cleaned_up <task>
 #   fm-fleet-ledger.sh capture
 #   fm-fleet-ledger.sh appended <config> <state>/<task>.status
-#   fm-fleet-ledger.sh router_verdicts < <seq TAB task TAB kind TAB class TAB rule TAB actor lines>
+#   fm-fleet-ledger.sh router_verdicts < <seq TAB task TAB kind TAB class TAB rule TAB actor TAB woke lines>
+#   fm-fleet-ledger.sh decision_made <task>|- < <one JSON object>
+#
+# decision_made appends one decision.made record holding the object's fields; a
+# task of `-` becomes null. It refuses anything but an object with an `event`.
 #
 # router_verdicts appends one router.verdict record per well-formed stdin line;
-# a task of `-` becomes null and a malformed line is skipped.
+# a task of `-` becomes null and a malformed line is skipped. `woke` is the epoch
+# the notification was queued, null when the line does not give one.
 #
 # capture appends one task.status record for every complete (newline-ended)
 # line added to a state/<task>.status log since that task's byte offset in
@@ -70,7 +76,7 @@ LOCK="$STATE/.fleet-ledger.lock"
 TEXT_MAX_CHARS=2000
 
 usage() {
-  echo "usage: fm-fleet-ledger.sh dispatched <task> <kind> <project> <harness> <model> | pr_ready <task> <url> | merged <task> pr <url> | merged <task> local | cleaned_up <task> | capture | appended <config> <state>/<task>.status | router_verdicts < <lines>" >&2
+  echo "usage: fm-fleet-ledger.sh dispatched <task> <kind> <project> <harness> <model> | pr_ready <task> <url> | merged <task> pr <url> | merged <task> local | cleaned_up <task> | capture | appended <config> <state>/<task>.status | router_verdicts < <lines> | decision_made <task>|- < <json>" >&2
   exit 2
 }
 
@@ -87,6 +93,7 @@ case "$cmd" in
     case "$#:${3:-}" in 4:pr) [ -n "$4" ] || usage ;; 3:local) ;; *) usage ;; esac
     ;;
   cleaned_up) { [ "$#" -eq 2 ] && task_ok "$2"; } || usage ;;
+  decision_made) { [ "$#" -eq 2 ] && { [ "$2" = - ] || task_ok "$2"; }; } || usage ;;
   capture|router_verdicts) [ "$#" -eq 1 ] || usage ;;
   appended)
     [ "$#" -eq 3 ] && [ -n "$2" ] || usage
@@ -201,6 +208,11 @@ if [ "$cmd" = router_verdicts ]; then
   [ -n "$VERDICTS" ] || exit 0
 fi
 
+if [ "$cmd" = decision_made ]; then
+  DECISION=$(jq -ce 'select(type == "object" and (.event | type) == "string")' 2>/dev/null) \
+    || { echo "fm-fleet-ledger: decision_made needs one JSON object with an event id on stdin" >&2; exit 2; }
+fi
+
 load_libs || exit 1
 fm_lock_acquire_wait "$LOCK" || exit 1
 trap 'fm_lock_release "$LOCK"' EXIT
@@ -234,15 +246,22 @@ case "$cmd" in
     fi
     ;;
   router_verdicts)
-    while IFS=$'\t' read -r seq task kind class rule actor; do
+    while IFS=$'\t' read -r seq task kind class rule actor woke; do
       case "$seq" in ''|*[!0-9]*) continue ;; esac
       [ "$task" != - ] || task=''
       [ -z "$task" ] || task_ok "$task" || continue
       case "$kind:$class:$rule:$actor" in *[!a-z0-9:_-]*) continue ;; esac
+      case "$woke" in ''|*[!0-9]*) woke=null ;; esac
       append router.verdict "$task" \
-        '{task: ($task | n), seq: ($seq | tonumber), kind: $kind, class: $class, rule: $rule, actor: $actor}' \
-        --arg seq "$seq" --arg kind "$kind" --arg class "$class" --arg rule "$rule" --arg actor "$actor" || rc=1
+        '{task: ($task | n), seq: ($seq | tonumber), kind: $kind, class: $class, rule: $rule, actor: $actor, woke: $woke}' \
+        --arg seq "$seq" --arg kind "$kind" --arg class "$class" --arg rule "$rule" --arg actor "$actor" --argjson woke "$woke" || rc=1
     done <<< "$VERDICTS"
+    ;;
+  decision_made)
+    task=$2
+    [ "$task" != - ] || task=''
+    append decision.made "$task" '{task: ($task | n)} + ($decision | {decision: .event} + del(.event, .v, .ts, .task))' \
+      --argjson decision "$DECISION" || rc=1
     ;;
   cleaned_up)
     capture_task "$2" || rc=1

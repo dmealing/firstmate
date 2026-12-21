@@ -496,6 +496,16 @@ The command's closing message reports both choices as they will take effect.
 
 Both choices are local to each Firstmate home and are not part of secondmate inherited configuration, the same as the Calm preference; a secondmate home pins its own supervision model and effort with its own `/supervision-model`.
 
+## Dispatcher (config/dispatcher)
+
+The optional, local, gitignored `config/dispatcher` file opts this home in to the [dispatcher](dispatcher.md), which gives each wake to a script or to one fresh decision conversation instead of the live session.
+The file may be empty or hold one line with the Claude model name or alias for the decisions; an empty file means `opus`.
+It takes effect only while the dispatcher service runs, and it needs `config/fleet-ledger` and `config/attention-ledger`.
+The model is read at each decision, and removing the file makes the service hand the wakes back and stop.
+Absent, supervision is unchanged.
+It is not inherited by secondmate homes, because each home is switched on by itself.
+Follow the [switch-on steps](dispatcher.md#switch-on) rather than creating the file alone.
+
 ## Supervision host (config/supervision-host)
 
 Two optional local, gitignored files control the supervision host for this home: `config/supervision-host-off` opts the home out, and `config/supervision-host` opts a home in and selects its engine.

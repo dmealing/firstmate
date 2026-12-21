@@ -5,6 +5,7 @@
 #   fm-attention.sh publish <task-id>
 #   fm-attention.sh settle <task-id> <occurrence>
 #   fm-attention.sh note <task-id>
+#   fm-attention.sh news <id> <title> < <body>
 #   fm-attention.sh sync
 #   fm-attention.sh serve
 #   fm-attention.sh listen
@@ -36,6 +37,10 @@
 #          calls this whenever it publishes a `resolved` parent line.
 # note     Refresh one task's item after a reconcile note, replacing its result
 #          line with `still open (checked <date>): <note>`.
+# news     Post one item that asks nothing, keyed fm-news:<home-id>:<id>, so a
+#          repeat of the same id updates it. It has no backlog record behind it,
+#          so sync never touches it. bin/fm-decision.sh calls this and keeps the
+#          words until this exits 0.
 # sync     The completeness guarantee, run by the supervision cycle: make sure
 #          the answer listener is registered, publish every open captain call
 #          whose item changed or is missing from the page, resolve every item of
@@ -88,7 +93,7 @@ die() { printf 'fm-attention: %s\n' "$1" >&2; exit 1; }
 usage() { sed -n '2,/^set -u$/p' "${BASH_SOURCE[0]}" | sed '$d; s/^# \{0,1\}//'; exit 2; }
 
 case "${1:-}" in
-  publish|settle|note|sync|serve|listen|start|siblings|result|url) ;;
+  publish|settle|note|news|sync|serve|listen|start|siblings|result|url) ;;
   -h|--help|help) usage ;;
   *) usage ;;
 esac
@@ -671,7 +676,17 @@ cmd_result() {
   unlock_items
 }
 
+cmd_news() {  # <id> <title>, body on stdin
+  case "$1" in ''|*[!A-Za-z0-9._-]*) usage ;; esac
+  [ -n "$2" ] || usage
+  home_identity
+  need_cli
+  axi add "fm-news:$HOME_ID:$1" --session "$HOME_ID" --label "$LABEL" --kind info --title "$2" --body - >/dev/null 2>&1 \
+    || die "the attention page did not take the news item $1"
+}
+
 case "$COMMAND" in
+  news) [ "$#" -eq 2 ] || usage; cmd_news "$1" "$2" ;;
   result) cmd_result "$@" ;;
   siblings) [ "$#" -eq 1 ] || usage; cmd_siblings "$1" ;;
   publish) [ "$#" -eq 1 ] || usage; publish_task "$1" ;;

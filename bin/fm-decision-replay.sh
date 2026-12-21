@@ -1,49 +1,49 @@
 #!/usr/bin/env bash
 # fm-decision-replay.sh - replay a home's recorded wake events through the
-# log-only router and through fresh one-shot decision conversations, with
-# every command the engine asks to run recorded instead of run.
+# router and through fresh one-shot decision conversations, with every command
+# the engine asks to run recorded instead of run.
 #
 # Usage:
 #   fm-decision-replay.sh --home <dir> --out <dir> [--since <epoch>] [--until <epoch>]
-#       [--max-decisions <n>] [--budget <weighted-tokens>] [--reserve <weighted-tokens>]
-#       [--parallel <n>] [--model <model>] [--timeout <seconds>] [--dry-run]
+#       [--max-decisions <n>] [--events <seq,...>] [--budget <weighted-tokens>]
+#       [--reserve <weighted-tokens>] [--parallel <n>] [--model <model>]
+#       [--timeout <seconds>] [--dry-run]
 #   fm-decision-replay.sh --report --out <dir>
 #
 # CONTRACT (this header is the one owner).
 #   Input is read-only: the source home's state/branch-outcomes.jsonl (the
 #   wakes its supervisor handled, with the verdict and summary it gave),
-#   state/<task>.status (for the status lines each event carried),
-#   state/home-summary.json (for the state card),
-#   state/<task>.meta (task kind and merge posture), data/<task>/brief.md
-#   (named on the task card), and
+#   state/fleet-ledger.jsonl when present (when each wake was queued, and
+#   earlier decisions), state/<task>.status, state/<task>.meta,
+#   state/home-summary.json, data/<task>/brief.md, and
 #   config/branch-prompt-include.md (the home rules). Nothing is written under
 #   the source home; every output goes under --out, which must lie outside it.
 #   The window defaults to the three days ending at the newest outcome.
 #
-#   An event is one recorded wake: consecutive outcome rows that share a wake
-#   text, one per task, recorded within five minutes of the first, are one
-#   event, its verdict captain when any row's is; notice rows are not wakes.
-#   Each event is classed by bin/fm-router.sh under its recorded wake kind
-#   (signal, stale, check, heartbeat; anything else is unknown), a signal by
-#   every status file it names and the most severe verdict, a check by the
-#   queue key its payload shape was queued under; the router share counts
-#   events and needs no model.
-#   The record holds no wake time, so it is estimated per event: 30 seconds
-#   after the first status line of its tasks since their previous outcome that
-#   firstmate did not write itself (resolved, captain-held), and never after the
-#   outcome's own time. With no such line no status line newer than the
-#   previous outcome is used. An event's status lines, and its task card, see
-#   only lines up to that bound, so lines written while the supervisor handled
-#   the wake are never shown; they are read by their [at=] stamp, and unstamped
-#   lines are skipped.
-#   Events the router classes as needing a model are then sampled evenly, up
-#   to --max-decisions (default 200), and each runs as one fresh decision
-#   conversation: the bin/fm-branch-prompt.sh --decision prompt, and a first
-#   message holding the home rules, the state card (bin/fm-state-card.sh), the
-#   event, and a task card per task (title, brief path, the newest 8 open
-#   questions with a count of any left off, and the last 5 status lines). The
-#   turn runs through
-#   fm_supervision_engine_turn (bin/fm-supervision-engine-lib.sh) in
+#   A recorded wake is what the supervisor handled in one go: consecutive
+#   outcome rows that share a wake text, one per task, recorded within five
+#   minutes of the first. Its verdict is captain when any row's is; notice rows
+#   are not wakes. The dispatcher would not have handled it in one go, so it is
+#   split into the events the dispatcher would have made: one per task, and one
+#   per burst of that task's status lines. An event is numbered <seq>, or
+#   <seq>.<n> when its wake gave several.
+#   A burst opens at a line that raises a wake (needs-decision, blocked, failed
+#   or done, and for a second mate any line firstmate did not write itself),
+#   and closes 30 seconds after the wake was queued. That time is read from the
+#   ledger's router verdicts when they carry it, else the line's own time
+#   stands in for it. With no such line the first other line opens it. An event
+#   and its task card see only lines up to that close, so lines written while
+#   the supervisor handled the wake are never shown; they are read by their
+#   [at=] stamp, and unstamped lines are skipped.
+#   Each event is classed by bin/fm-router.sh and then by the dispatcher's own
+#   mapping (fm_dispatch_class_awk in bin/fm-dispatcher-lib.sh).
+#
+#   Recorded wakes with an event that needs a model are sampled evenly and
+#   whole, so that at most --max-decisions (default 200) decisions run;
+#   --events names wakes that must be in the sample. Each such event runs as one
+#   fresh conversation with the prompt, message, and limits a live decision
+#   gets (bin/fm-branch-prompt.sh --decision and bin/fm-decision-lib.sh),
+#   through fm_supervision_engine_turn (bin/fm-supervision-engine-lib.sh) in
 #   record-only mode, so each Bash call is refused unrun and kept from the
 #   result's permission_denials. Spend is measured from each result's own
 #   usage as weighted tokens: input + 1.25 x five-minute cache writes + 2 x
@@ -52,18 +52,17 @@
 #   while the spend so far plus --reserve for it and for every decision still
 #   running stays within --budget (default 8,500,000), so the run stops before
 #   the budget is spent. --dry-run builds every message and the router share
-#   but starts no engine.
+#   but starts no engine. A second run with the same --out continues the first.
 #
-#   Outputs under --out: events.tsv (one row per event: seq, epoch, tasks,
-#   actual verdict, silent, router class, router rule), card.txt,
-#   messages/<seq>.txt, results/<seq>.json and decisions.tsv (per decision:
-#   seq, weighted, input, cache_read, write_5m, write_1h, output, turns,
+#   Outputs under --out: events.tsv (one row per event: event, epoch, task,
+#   the wake's verdict, silent, class, rule), card.txt,
+#   messages/<event>.txt, results/<event>.json and decisions.tsv (per decision:
+#   event, weighted, input, cache_read, write_5m, write_1h, output, turns,
 #   engine verdict, recorded commands, rc; a failed decision that reports no
-#   usage is charged --reserve), commands/<seq>.txt, and
-#   replay-report.md, which --report regenerates from those files.
-#   The card each decision sees is today's published summary aged to the
-#   event's estimated time, with last decisions taken only from outcomes
-#   recorded before it; Read calls see the home as it is now. The report says so.
+#   usage is charged --reserve), commands/<event>.txt, replay-report.md, and
+#   judge-sheet.md, which puts the supervisor's words beside each decision that
+#   differs, for a person or a model that did not build this to rule on.
+#   --report regenerates both from those files.
 set -u
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 CODE_ROOT="$(cd "$SCRIPT_DIR/.." && pwd)"
@@ -72,7 +71,7 @@ die() { printf 'fm-decision-replay: %s\n' "$*" >&2; exit 2; }
 usage() { sed -n '2,${/^#/!q;p;}' "$0" | sed 's/^# \{0,1\}//'; }
 
 HOME_DIR='' OUT='' SINCE='' UNTIL='' MAX=200 BUDGET=8500000 RESERVE=60000 PARALLEL=4
-MODEL=opus TIMEOUT=600 DRY=0 REPORT_ONLY=0
+EVENTS='' MODEL=opus TIMEOUT=600 DRY=0 REPORT_ONLY=0
 while [ $# -gt 0 ]; do
   case "$1" in
     --home) HOME_DIR=${2:-}; shift 2 ;;
@@ -80,6 +79,7 @@ while [ $# -gt 0 ]; do
     --since) SINCE=${2:-}; shift 2 ;;
     --until) UNTIL=${2:-}; shift 2 ;;
     --max-decisions) MAX=${2:-}; shift 2 ;;
+    --events) EVENTS=${2:-}; shift 2 ;;
     --budget) BUDGET=${2:-}; shift 2 ;;
     --reserve) RESERVE=${2:-}; shift 2 ;;
     --parallel) PARALLEL=${2:-}; shift 2 ;;
@@ -94,11 +94,64 @@ done
 for n in "$MAX" "$BUDGET" "$RESERVE" "$PARALLEL" "$TIMEOUT" ${SINCE:+"$SINCE"} ${UNTIL:+"$UNTIL"}; do
   case "$n" in ''|*[!0-9]*) die "numeric options take whole numbers" ;; esac
 done
+case "$EVENTS" in *[!0-9,]*) die "--events takes sequence numbers separated by commas" ;; esac
 [ "$PARALLEL" -ge 1 ] || die "--parallel must be at least 1"
 [ -n "$OUT" ] || die "--out is required"
 command -v jq >/dev/null 2>&1 || die "jq is required"
+# shellcheck source=bin/fm-classify-lib.sh
+. "$SCRIPT_DIR/fm-classify-lib.sh"
+# shellcheck source=bin/fm-dispatcher-lib.sh
+. "$SCRIPT_DIR/fm-dispatcher-lib.sh"
+# shellcheck source=bin/fm-decision-lib.sh
+. "$SCRIPT_DIR/fm-decision-lib.sh"
 
 # ---- report -----------------------------------------------------------------
+
+# "<seq> TAB <supervisor verdict> TAB <decisions' verdict>" for each recorded wake
+# whose sampled events all finished.
+wake_verdicts() {  # <out>
+  awk -F'\t' '
+    { split($1, p, "."); s = p[1] }
+    FNR == 1 { file++ }
+    file == 1 { if ($11 == 0) said[$1] = $9; next }
+    { actual[s] = $4; if ($6 == "show") shown[s] = 1
+      if ($6 != "model") next
+      if (!($1 in said)) { open[s] = 1; next }
+      ran[s] = 1
+      if (said[$1] == "captain") told[s] = 1; else if (said[$1] != "routine") odd[s] = 1 }
+    END { for (s in ran) if (!(s in open)) print s "\t" actual[s] "\t" ((s in told) || (s in shown) ? "captain" : (s in odd) ? "-" : "routine") }' \
+    "$1/decisions.tsv" "$1/events.tsv" | sort -n
+}
+
+judge_wake() {  # <out> <seq>
+  local out=$1 id class rule
+  printf '\n### Wake %s\n\n' "$2"
+  printf 'Supervisor: %s\n' "$(jq -r --argjson s "$2" 'select(.seq == $s) | .summary | gsub("[\\n\\t]+"; " ")' "$out/events.jsonl")"
+  while IFS=$'\t' read -r id class rule; do
+    printf '\nEvent %s (%s, %s):\n\n' "$id" "$class" "$rule"
+    sed 's/^/> /' "$out/lines/$id" 2>/dev/null
+    [ "$class" = model ] || continue
+    jq -r '"\nDecision: \(.verdict) - \(.summary)", (if .captain != "" then "Words for the captain: \(.captain)" else empty end),
+      (if (.follow_ups | length) > 0 then "Follow-ups: \(.follow_ups | tojson)" else empty end)' "$out/results/$id.decision" 2>/dev/null \
+      || printf '\nDecision: none could be read\n'
+    [ ! -s "$out/commands/$id.txt" ] || { printf 'Commands it asked for:\n'; sed 's/^/- /' "$out/commands/$id.txt"; }
+  done < <(awk -F'\t' -v s="$2" '{ split($1, p, ".") } p[1] == s { print $1 "\t" $6 "\t" $7 }' "$out/events.tsv")
+  printf '\nRuling:\n'
+}
+
+judge_sheet() {  # <out>
+  local out=$1 seq
+  printf '# Judge sheet\n\n'
+  printf 'For each wake below, read the supervisor'"'"'s words, the status lines, and the decision.\n'
+  printf 'In the first list the supervisor told the captain and the decisions did not.\n'
+  printf 'Rule each one harmful (the captain needed to know and nothing told them), harmless (already known, not worth telling, or put on their page by a command listed there), or unclear, with one sentence of why.\n'
+  printf 'The bar is zero harmful.\n'
+  printf 'messages/<event>.txt holds everything the decision was given.\n'
+  printf '\n## Possible harmful silences\n'
+  while IFS= read -r seq; do judge_wake "$out" "$seq"; done < <(awk -F'\t' '$2 == "captain" && $3 != "captain" { print $1 }' "$out/wakes.tsv")
+  printf '\n## Told where the supervisor was silent\n\nRule each one worth telling or noise.\n'
+  while IFS= read -r seq; do judge_wake "$out" "$seq"; done < <(awk -F'\t' '$2 != "captain" && $3 == "captain" { print $1 }' "$out/wakes.tsv")
+}
 
 report() {
   local out=$1 events=$1/events.tsv decisions=$1/decisions.tsv
@@ -117,17 +170,17 @@ report() {
         printf "| Class | Rule | Events |\n| --- | --- | --- |\n"
         for (x in r) { split(x, p, "\t"); printf "| %s | %s | %d |\n", p[1], p[2], r[x] | "sort -t\"|\" -k4 -rn" }
         close("sort -t\"|\" -k4 -rn")
-        printf "\nAgainst what the supervisor actually reported (router class by actual verdict):\n\n| Class | routine | captain | other |\n| --- | --- | --- | --- |\n"
+        printf "\nAgainst what the supervisor reported for the whole wake (class by its verdict):\n\n| Class | routine | captain | other |\n| --- | --- | --- | --- |\n"
         for (i = 1; i <= 4; i++) {
           o = c[k[i]] - v[k[i] "\troutine"] - v[k[i] "\tcaptain"]
           printf "| %s | %d | %d | %d |\n", k[i], v[k[i] "\troutine"], v[k[i] "\tcaptain"], o
         }
       }' "$events"
-    printf '\nA record or script class on an event the supervisor reported to the captain is a router miss to inspect.\n'
+    printf '\nA record class on a wake the supervisor reported to the captain is a miss to inspect, unless another event of that wake carried the news.\n'
     awk -F'\t' '($6 == "record" || $6 == "script") && $4 == "captain" { print $1 "\t" $7 }' "$events" | head -n 8 \
       | while IFS=$'\t' read -r seq rule; do
           printf -- '- Event %s (%s): supervisor told the captain: %s\n' "$seq" "$rule" \
-            "$(jq -r --argjson s "$seq" 'select(.seq == $s) | .summary[0:240]' "$out/events.jsonl" 2>/dev/null | head -n 1)"
+            "$(jq -r --argjson s "${seq%%.*}" 'select(.seq == $s) | .summary[0:240]' "$out/events.jsonl" 2>/dev/null | head -n 1)"
         done
     printf '\n'
     printf '## State card\n\n'
@@ -149,41 +202,35 @@ report() {
           if (ok) {
             printf "| Measure | Per decision (mean) |\n| --- | --- |\n"
             printf "| Weighted tokens | %.0f (min %d, max %d) |\n", w / ok, min, max
-            printf "| Input | %.0f |\n| Cache read | %.0f |\n| Cache write, 5 minute | %.0f |\n| Cache write, 1 hour | %.0f |\n| Output | %.0f |\n| Model calls | %.1f |\n| Commands recorded | %.1f |\n", i / ok, cr / ok, c5 / ok, c1 / ok, o / ok, t / ok, cmds / ok
+            printf "| Input | %.0f |\n| Cache read | %.0f |\n| Cache write, 5 minute | %.0f |\n| Cache write, 1 hour | %.0f |\n| Output | %.0f |\n| Turns the engine counted | %.1f |\n| Commands recorded | %.1f |\n", i / ok, cr / ok, c5 / ok, c1 / ok, o / ok, t / ok, cmds / ok
           }
           if (w + fw) printf "\nTotal weighted tokens: %d (%.2f weekly points at 9.0M weighted a point).\n", w + fw, (w + fw) / 9000000
         }' "$decisions"
-      printf '\n## Quality: decision verdict against the supervisor'"'"'s verdict\n\n'
-      awk -F'\t' 'NR == FNR { actual[$1] = $4; next } $11 == 0 { m[actual[$1] "\t" $9]++; n++ }
+      printf '\n## Quality: decisions against the supervisor'"'"'s verdict\n\n'
+      wake_verdicts "$out" > "$out/wakes.tsv"
+      awk -F'\t' '{ m[$2 "\t" $3]++; n++ }
         END {
-          printf "| Supervisor | Decision routine | Decision captain | Decision unparsed |\n| --- | --- | --- | --- |\n"
+          printf "One recorded wake can be several events; it counts as captain when any of them told the captain or was shown on the page without a model.\nA wake with an unfinished event is left out.\n\n"
+          printf "| Supervisor | Decisions routine | Decisions captain | Unparsed |\n| --- | --- | --- | --- |\n"
           split("routine captain", a, " ")
           for (i = 1; i <= 2; i++) printf "| %s | %d | %d | %d |\n", a[i], m[a[i] "\troutine"], m[a[i] "\tcaptain"], m[a[i] "\t-"]
           agree = m["routine\troutine"] + m["captain\tcaptain"]
-          if (n) printf "\nAgreement: %d of %d (%.1f%%).\n", agree, n, 100 * agree / n
-        }' "$events" "$decisions"
-      printf '\n### Examples\n\n'
-      local seq actual dverdict ssum dsum shown=0 kind
-      for kind in disagree agree; do
-        while IFS=$'\t' read -r seq actual dverdict; do
-          [ "$shown" -lt 12 ] || break
-          ssum=$(jq -r --argjson s "$seq" 'select(.seq == $s) | .summary' "$out/events.jsonl" 2>/dev/null | head -n 1)
-          dsum=$(sed -n 's/^DECISION //p' "$out/results/$seq.decision" 2>/dev/null | jq -r '.summary // empty' 2>/dev/null)
-          printf -- '- Event %s (%s): supervisor %s - %s\n  Decision %s - %s\n' "$seq" "$kind" "$actual" "${ssum:0:300}" "$dverdict" "${dsum:0:300}"
-          if [ -s "$out/commands/$seq.txt" ]; then
-            printf '  Commands it would have run: %s\n' "$(head -c 300 "$out/commands/$seq.txt" | tr '\n' ';')"
-          fi
-          shown=$((shown + 1))
-        done < <(awk -F'\t' -v want="$kind" 'NR == FNR { actual[$1] = $4; next }
-          $11 == 0 && ((want == "disagree") == (actual[$1] != $9)) { print $1 "\t" actual[$1] "\t" $9 }' \
-          "$events" "$decisions" | head -n 8)
-      done
+          if (n) printf "\nAgreement: %d of %d wakes (%.1f%%).\n", agree, n, 100 * agree / n
+        }' "$out/wakes.tsv"
+      printf '\nAgreement is not the bar: silence where the captain needed to know is.\n'
+      printf 'judge-sheet.md lists every wake where that could have happened, for someone who did not build this to rule on.\n'
+      judge_sheet "$out" > "$out/judge-sheet.md"
     fi
     printf '\n## Limits\n\n'
     printf -- '- Events are the wakes the supervision session reported an outcome for; wakes main handled itself are not in this record.\n'
-    printf -- '- Wake times are not recorded, so each is estimated from the status lines; a replayed event may see fewer lines than the supervisor did.\n'
+    if [ -s "$out/.woke" ]; then
+      printf -- '- %s queue times came from the ledger; a wake it does not cover is timed by the status line that raised it.\n' "$(wc -l < "$out/.woke" | tr -d ' ')"
+    else
+      printf -- '- This home has no recorded queue times, so each wake is timed by the status line that raised it.\n'
+    fi
     printf -- '- The state card is built from the home'"'"'s current published summary, aged to each event'"'"'s time, not the summary of that moment.\n'
-    printf -- '- Read calls see the home as it is now, and commands were recorded, not run, so a decision never saw a command'"'"'s output.\n'
+    printf -- '- Each event is replayed as it was written. Lines from before the status tags carry none, so the model-free share is lower than the current writers give, and an untagged line cannot show how a tagged one is handled.\n'
+    printf -- '- Read calls see the home as it is now, and commands were recorded, not run, so a decision never saw a command'"'"'s output or the task'"'"'s live state.\n'
   } > "$out/replay-report.md"
   printf '%s\n' "$out/replay-report.md"
 }
@@ -236,34 +283,55 @@ jq -cn --argjson s "$((SINCE - 86400))" --argjson u "$UNTIL" '
   ' "$OUTCOMES" > "$OUT/events-all.jsonl" || die "cannot read the outcomes"
 jq -c --argjson s "$SINCE" 'select(.epoch >= $s)' "$OUT/events-all.jsonl" > "$OUT/events.jsonl"
 
-# Status lines by task, "<epoch> TAB <line>" in file order.
+# Status lines by task, "<epoch> TAB <line number> TAB <line>" in file order.
 jq -r '.tasks[]' "$OUT/events-all.jsonl" | sort -u | while IFS= read -r t; do
   : > "$OUT/status/$t"
   [ -f "$HOME_DIR/state/$t.status" ] || continue
   awk -v u="$UNTIL" '
     match($0, /\[at=[0-9]+\]/) {
       ts = substr($0, RSTART + 4, RLENGTH - 5) + 0
-      if (ts <= u) { gsub(/\t/, " "); print ts "\t" $0 }
+      if (ts <= u) { gsub(/\t/, " "); print ts "\t" NR "\t" $0 }
     }' "$HOME_DIR/state/$t.status" > "$OUT/status/$t"
 done
 
+# When wakes were queued, "<task> TAB <epoch>", for ledgers that recorded it.
+: > "$OUT/.woke"
+[ ! -f "$HOME_DIR/state/fleet-ledger.jsonl" ] \
+  || grep -F '"event":"router.verdict"' "$HOME_DIR/state/fleet-ledger.jsonl" \
+  | jq -Rr 'fromjson? | select(.task != null and (.woke | type) == "number") | "\(.task)\t\(.woke)"' > "$OUT/.woke"
+
 meta_field() {  # <task> <field>
-  local meta="$HOME_DIR/state/$1.meta"
-  case "$1" in ''|*/*|.*) return 0 ;; esac
-  [ -f "$meta" ] && sed -n "s/^$2=//p" "$meta" | head -n 1
+  fm_decision_meta "$HOME_DIR/state" "$1" "$2"
 }
 
-# trigger <task> <after> <record-epoch>: the time of the line that raised the
-# wake - the first line in that span with a wake-raising verb, else the first
-# one that firstmate itself did not write.
-trigger() {
-  awk -F'\t' -v p="$2" -v r="$3" '
-    $1 > p && $1 <= r {
-      v = $2; sub(/[ :[].*/, "", v)
-      if (v == "needs-decision" || v == "blocked" || v == "failed" || v == "done") { print $1; found = 1; exit }
-      if (!any && v != "resolved" && v != "captain-held") { any = $1 }
+# bursts <task> <after> <record-epoch> <kind>: "<wake time> TAB <close>" for each
+# burst of lines the task wrote in that span.
+bursts() {
+  awk -F'\t' -v task="$1" -v p="$2" -v r="$3" -v mate="$([ "$4" = secondmate ] && echo 1)" '
+    function burst(first,   i, w) {
+      w = first
+      for (i = 1; i <= wakes; i++) if (woke[i] >= first && woke[i] <= r && woke[i] <= first + 300) { w = woke[i]; break }
+      close_at = (w + 30 < r ? w + 30 : r)
+      print w "\t" close_at
+      found = 1
     }
-    END { if (!found && any != "") print any }' "$OUT/status/$1"
+    FILENAME == ARGV[1] { if ($1 == task) woke[++wakes] = $2; next }
+    $1 > p && $1 <= r {
+      v = $3; sub(/[ :[].*/, "", v)
+      if (v == "resolved" || v == "captain-held") next
+      if (!any) any = $1
+      if (!mate && v != "needs-decision" && v != "blocked" && v != "failed" && v != "done") next
+      if (!found || $1 > close_at) burst($1)
+    }
+    END { if (!found && any) burst(any) }' "$OUT/.woke" "$OUT/status/$1"
+}
+
+# last_before_answer <task> <record-epoch>: the newest time whose lines were
+# there before the supervisor began to answer a wake no status line raised.
+last_before_answer() {
+  awk -F'\t' -v r="$2" '
+    $1 > r - 900 && $1 <= r && $3 ~ /^(resolved|captain-held)[ :[]/ { print $1 - 1; found = 1; exit }
+    END { if (!found) print r }' "$OUT/status/$1"
 }
 
 # check_key <payload>: the wake-queue key a recorded check payload was queued
@@ -289,69 +357,73 @@ check_key() {
 # lines_between <task> <after> <upto>: the lines in that span, else the latest one.
 lines_between() {
   awk -F'\t' -v a="$2" -v b="$3" '
-    $1 <= b { last = $2; if ($1 > a) { print $2; n++ } }
+    $1 <= b { last = $3; if ($1 > a) { print $3; n++ } }
     END { if (!n && last != "") print last }' "$OUT/status/$1"
 }
 
-route() {  # <classify args...>
-  FM_HOME="$OUT/engine-state" "$SCRIPT_DIR/fm-router.sh" classify "$@"
+route() {  # <classify args...>: "<class> TAB <rule>" as the dispatcher acts on it
+  local v class
+  v=$(FM_HOME="$OUT/engine-state" "$SCRIPT_DIR/fm-router.sh" classify "$@")
+  class=${v#class=}
+  # shellcheck disable=SC2154 # Set by fm-dispatcher-lib.sh.
+  printf -- '-\t-\t-\t-\t%s\t%s\n' "${class%% *}" "${v##*rule=}" \
+    | awk -F '\t' -v OFS='\t' "$fm_dispatch_class_awk"' { print $5, $6 }'
 }
 
-severity() {  # <verdict-line>
-  case "$1" in "class=model "*) echo 4 ;; "class=show "*) echo 3 ;; "class=script "*) echo 2 ;; "class=record "*) echo 1 ;; *) echo 0 ;; esac
-}
-
-declare -A prev_record=() prev_bound=()
+declare -A prev_bound=()
 : > "$OUT/events.tsv"
 : > "$OUT/.plan"
 while IFS=$'\t' read -r seq epoch kind verdict silent tasks files wake <&3; do
   tasks=${tasks#-} files=${files#-} wake=${wake#-}
   IFS=, read -ra task_list <<< "$tasks"
-  IFS=, read -ra file_list <<< "$files"
-  bound=0
-  for t in ${task_list[@]+"${task_list[@]}"}; do
-    before=${prev_record[$t]:-$((epoch - 3600))}
-    at=$(trigger "$t" "$before" "$epoch")
-    if [ -n "$at" ]; then
-      at=$((at + 30))
-      [ "$at" -le "$epoch" ] || at=$epoch
-    else
-      at=$before
-    fi
-    [ "$at" -le "$bound" ] || bound=$at
-  done
-  [ "${#task_list[@]}" -gt 0 ] || bound=$epoch
-  at=$bound
-  : > "$OUT/lines/$seq"
-  verdict_line=''
-  for t in ${task_list[@]+"${task_list[@]}"}; do
-    since=${prev_bound[$t]:-${prev_record[$t]:-$((epoch - 3600))}}
-    prev_record[$t]=$epoch prev_bound[$t]=$bound
-    [ "$epoch" -ge "$SINCE" ] || continue
-    [ "$kind" = signal ] || continue
-    case ",$files," in *",$t.status,"*) lines_between "$t" "$since" "$bound" >> "$OUT/lines/$seq" ;; esac
-    task_kind=$(meta_field "$t" kind); yolo=$(meta_field "$t" yolo)
-    for f in ${file_list[@]+"${file_list[@]}"}; do
-      case "$f" in
-        "$t.status") v=$(route signal "$f" "$(lines_between "$t" "$since" "$bound")" "${task_kind:-ship}" "$yolo" "$wake") ;;
-        "$t.turn-ended") v=$(route signal "$f") ;;
-        *) continue ;;
+  # This wake's events: "<task> TAB <file kind> TAB <time> TAB <after> TAB <upto>".
+  parts=''
+  if [ "$kind" = signal ]; then
+    for t in ${task_list[@]+"${task_list[@]}"}; do
+      since=${prev_bound[$t]:-$((epoch - 3600))}
+      found=''
+      case ",$files," in
+        *",$t.status,"*)
+          after=$since
+          while IFS=$'\t' read -r at upto; do
+            parts="$parts$t"$'\tstatus\t'"$at"$'\t'"$after"$'\t'"$upto"$'\n'
+            after=$upto found=1
+          done < <(bursts "$t" "$since" "$epoch" "$(meta_field "$t" kind)")
+          prev_bound[$t]=$after
+          ;;
       esac
-      [ "$(severity "$v")" -lt "$(severity "$verdict_line")" ] || verdict_line=$v
+      [ -z "$found" ] || continue
+      case ",$files," in
+        *",$t.turn-ended,"*) parts="$parts$t"$'\tturn-ended\t'"$epoch"$'\t'"$since"$'\t'"$since"$'\n' ;;
+        *",$t.status,"*) parts="$parts$t"$'\tstatus\t'"$epoch"$'\t'"$since"$'\t'"$since"$'\n' ;;
+      esac
     done
-  done
-  [ "$epoch" -ge "$SINCE" ] || continue
-  if [ -z "$verdict_line" ]; then
-    case "$kind" in
-      signal) verdict_line=$(route signal '') ;;
-      check) verdict_line=$(route check "$(check_key "$wake")") ;;
-      *) verdict_line=$(route "$kind" "$kind") ;;
-    esac
+  elif [ "$kind" != heartbeat ] && [ -n "$tasks" ] && [ "${task_list[0]}" != fleet ]; then
+    t=${task_list[0]}
+    upto=$(last_before_answer "$t" "$epoch")
+    parts="$t"$'\tnone\t'"$epoch"$'\t'"$upto"$'\t'"$upto"$'\n'
+    prev_bound[$t]=$upto
   fi
-  class=${verdict_line#class=}; class=${class%% *}
-  rule=${verdict_line##*rule=}
-  printf '%s\t%s\t%s\t%s\t%s\t%s\t%s\n' "$seq" "$epoch" "${tasks:--}" "$verdict" "$silent" "$class" "$rule" >> "$OUT/events.tsv"
-  printf '%s\t%s\t%s\t%s\t%s\t%s\t%s\n' "$seq" "$at" "$bound" "$kind" "${tasks:--}" "${files:--}" "${wake:--}" >> "$OUT/.plan"
+  [ "$epoch" -ge "$SINCE" ] || continue
+  [ -n "$parts" ] || parts=$'-\tnone\t'"$epoch"$'\t'"$epoch"$'\t'"$epoch"$'\n'
+  count=$(printf '%s' "$parts" | awk 'END { print NR }')
+  n=0
+  while IFS=$'\t' read -r t source at after upto <&4; do
+    n=$((n + 1)); id=$seq
+    [ "$count" -eq 1 ] || id=$seq.$n
+    : > "$OUT/lines/$id"
+    case "$kind:$source" in
+      signal:status)
+        lines_between "$t" "$after" "$upto" > "$OUT/lines/$id"
+        routed=$(route signal "$t.status" "$(cat "$OUT/lines/$id")" "$(meta_field "$t" kind)" "$(meta_field "$t" yolo)" "$wake") ;;
+      signal:turn-ended) routed=$(route signal "$t.turn-ended") ;;
+      signal:*) routed=$(route signal '') ;;
+      check:*) routed=$(route check "$(check_key "$wake")") ;;
+      *) routed=$(route "$kind" "$kind") ;;
+    esac
+    printf '%s\t%s\t%s\t%s\t%s\t%s\n' "$id" "$epoch" "$t" "$verdict" "$silent" "$routed" >> "$OUT/events.tsv"
+    printf '%s\t%s\t%s\t%s\t%s\t%s\n' "$id" "$at" "$upto" "$kind" "$t" "${wake:--}" >> "$OUT/.plan"
+  done 4<<< "${parts%$'\n'}"
 done 3< <(jq -r '[.seq, .epoch, (.kind | if . == "" then "-" else . end), .verdict, (.silent | tostring),
     (.tasks | join(",") | if . == "" then "-" else . end),
     (.files | join(",") | if . == "" then "-" else . end),
@@ -360,6 +432,9 @@ done 3< <(jq -r '[.seq, .epoch, (.kind | if . == "" then "-" else . end), .verdi
 # Outcomes from a day before the window, for each event's card view.
 jq -c --argjson s "$((SINCE - 86400))" --argjson u "$UNTIL" \
   'select((.epoch // 0) >= $s and (.epoch // 0) <= $u)' "$OUTCOMES" > "$OUT/.outcomes-before"
+: > "$OUT/.decisions-before"
+[ ! -f "$HOME_DIR/state/fleet-ledger.jsonl" ] \
+  || grep -F '"event":"decision.made"' "$HOME_DIR/state/fleet-ledger.jsonl" > "$OUT/.decisions-before"
 if [ -s "$HOME_DIR/state/home-summary.json" ]; then
   FM_STATE_OVERRIDE="$HOME_DIR/state" FM_CONFIG_OVERRIDE="$HOME_DIR/config" "$SCRIPT_DIR/fm-state-card.sh" \
     --summary "$HOME_DIR/state/home-summary.json" --now "$UNTIL" > "$OUT/card.txt" 2>/dev/null || : > "$OUT/card.txt"
@@ -370,72 +445,77 @@ fi
 
 # ---- messages ---------------------------------------------------------------
 
-# shellcheck source=bin/fm-classify-lib.sh
-. "$SCRIPT_DIR/fm-classify-lib.sh"
-
-task_card() {  # <task> <upto>
-  local task=$1 upto=$2 kind project pr title open n
-  kind=$(meta_field "$task" kind); project=$(meta_field "$task" project); pr=$(meta_field "$task" pr)
-  printf '\n# TASK CARD\n\ntask=%s kind=%s project=%s pr=%s\n' "$task" "${kind:-unknown}" "${project:-unknown}" "${pr:-none}"
-  title=$(jq -r --arg id "$task" '[(.queued // [])[], (.active_children // [])[] | select(.id == $id) | .title // .name // empty] | first // empty' \
-    "$HOME_DIR/state/home-summary.json" 2>/dev/null)
-  [ -z "$title" ] || printf 'title=%s\n' "$title"
-  [ ! -f "$HOME_DIR/data/$task/brief.md" ] || printf 'brief=%s\n' "$HOME_DIR/data/$task/brief.md"
-  awk -F'\t' -v b="$upto" '$1 <= b { print $2 }' "$OUT/status/$task" > "$OUT/.upto"
-  open=$(status_open_decisions "$OUT/.upto" "${kind:-ship}")
-  printf 'Open questions:\n'
-  if [ -z "$open" ]; then
-    printf -- '- none\n'
-  else
-    printf '%s\n' "$open" | tail -n 8 | awk -F'\t' '{ print "- [" $1 "] " $2 ": " $3 }' | cut -c1-240
-    n=$(printf '%s\n' "$open" | awk 'END { print NR }')
-    [ "$n" -le 8 ] || printf -- '- (%s older open questions left off)\n' "$((n - 8))"
+# A state directory as it was when the event was decided: the task's status file
+# up to then, and only the outcomes recorded before it. The rest is today's, by
+# link; the task's own file is never a link, so nothing here writes to the home.
+view_of() {  # <event> <time> <upto> <task> -> path
+  local view="$OUT/engine-state/views/$1" at=$2 upto=$3 task=$4 last f
+  local -a links=()
+  mkdir -p "$view" || return 1
+  for f in "$HOME_DIR"/state/*.status "$HOME_DIR"/state/home-summary.json; do
+    [ ! -f "$f" ] || [ "${f##*/}" = "$task.status" ] || links+=("$f")
+  done
+  [ "${#links[@]}" -eq 0 ] || ln -sf "${links[@]}" "$view/" || return 1
+  [ ! -f "$HOME_DIR/state/$task.meta" ] || cp "$HOME_DIR/state/$task.meta" "$view/" || return 1
+  jq -c --argjson e "$at" 'select((.epoch // 0) < $e)' "$OUT/.outcomes-before" > "$view/branch-outcomes.jsonl" 2>/dev/null
+  jq -Rc --argjson e "$at" 'fromjson? | select((.ts // 0) < $e)' "$OUT/.decisions-before" > "$view/fleet-ledger.jsonl" 2>/dev/null
+  if [ -s "$OUT/status/$task" ]; then
+    last=$(awk -F'\t' -v b="$upto" '$1 <= b && $2 > n { n = $2 } END { print n + 0 }' "$OUT/status/$task")
+    head -n "$last" "$HOME_DIR/state/$task.status" > "$view/.cut" && mv -f "$view/.cut" "$view/$task.status"
   fi
-  printf 'Recent status lines, oldest first:\n'
-  tail -n 5 "$OUT/.upto" | cut -c1-400 | sed 's/^/- /'
+  printf '%s\n' "$view"
 }
 
-build_message() {  # <seq> <time> <upto> <kind> <tasks> <files> <wake> -> stdout
-  local seq=$1 at=$2 upto=$3 kind=$4 tasks=${5#-} files=${6#-} wake=${7#-} card key t view="$OUT/card-views/$1"
-  local -a task_list
-  # The card's last decisions come only from outcomes recorded before the event.
-  mkdir -p "$view"
-  ln -sf "$HOME_DIR/state/"*.status "$view/" 2>/dev/null
-  jq -c --argjson e "$at" 'select((.epoch // 0) < $e)' "$OUT/.outcomes-before" 2>/dev/null | tail -n 50 > "$view/branch-outcomes.jsonl"
+build_message() {  # <event> <time> <upto> <kind> <task> <wake> -> stdout
+  local id=$1 at=$2 upto=$3 kind=$4 task=$5 wake=${6#-} card key view
+  view=$(view_of "$id" "$at" "$upto" "$task") || return 1
   card=$(FM_STATE_OVERRIDE="$view" FM_CONFIG_OVERRIDE="$HOME_DIR/config" "$SCRIPT_DIR/fm-state-card.sh" \
-    --summary "$HOME_DIR/state/home-summary.json" --now "$at" 2>/dev/null) || card='(no state card)'
-  printf 'REPLAY: this is a replay of a past event. Commands are recorded, not run: a refused Bash call has been recorded, so do not retry it - decide as if it ran, and end with the DECISION line.\n\n'
-  printf '# HOME RULES\n\n'
-  if [ -s "$HOME_DIR/config/branch-prompt-include.md" ]; then cat "$HOME_DIR/config/branch-prompt-include.md"; else printf '(none)\n'; fi
-  printf '\n# STATE CARD\n\n%s\n\n' "$card"
-  key=$kind
-  [ "$kind" != signal ] || key=${files//,/ }
-  printf '# EVENT\n\nseq=%s kind=%s key=%s time=%s\n' "$seq" "$kind" "$key" \
-    "$(date -u -d "@$at" '+%Y-%m-%dT%H:%M:%SZ' 2>/dev/null || printf '%s' "$at")"
-  if [ "$kind" != signal ]; then
-    printf '%s\n' "${wake:-(no wake text recorded)}"
-  elif [ -s "$OUT/lines/$seq" ]; then
-    cut -c1-400 "$OUT/lines/$seq"
-  else
-    printf '(no status line recorded)\n'
-  fi
-  IFS=, read -ra task_list <<< "$tasks"
-  for t in ${task_list[@]+"${task_list[@]}"}; do task_card "$t" "$upto"; done
+    --told --summary "$HOME_DIR/state/home-summary.json" --now "$((at - 1))" 2>/dev/null) || card='(no state card)'
+  printf 'REPLAY: this is a replay of a past event. Commands are recorded, not run: a refused Bash call has been recorded, so do not retry it - decide as if it ran and succeeded, and end with the DECISION line. Files you read show today, not then.\n\n'
+  fm_decision_home_rules "$HOME_DIR/config"
+  printf '\n# STATE CARD\n\n%s\n' "$card"
+  case "$kind" in signal) key=$task.status ;; check) key=$(check_key "$wake") ;; *) key=$kind ;; esac
+  {
+    printf -- '- %s %s: %s\n' "$kind" "$key" "${wake:-(no wake text recorded)}" | fm_decision_lines 2000 "$OUT/events.jsonl"
+    fm_decision_event_lines "$OUT/lines/$id" "$view/$task.status"
+    [ "$task" = - ] || printf 'Current state: (not recorded for a past event)\n'
+  } | fm_decision_event "${id%%.*}" "$kind" "$key" "$at"
+  [ "$task" = - ] || fm_decision_task_card "$HOME_DIR" "$view" "$task" "$view/$task.status" "$at" "$OUT/lines/$id"
 }
 
-awk -F'\t' '$6 == "model" { print $1 }' "$OUT/events.tsv" > "$OUT/.model-seqs"
-total=$(wc -l < "$OUT/.model-seqs" | tr -d ' ')
-# An even sample across the window, at most MAX.
-if [ "$total" -le "$MAX" ]; then
-  cp "$OUT/.model-seqs" "$OUT/sample"
-else
-  awk -v n="$total" -v m="$MAX" '{ a[NR] = $1 } END { for (i = 0; i < m; i++) print a[int(i * n / m) + 1] }' \
-    "$OUT/.model-seqs" > "$OUT/sample"
-fi
-while IFS= read -r seq; do
-  IFS=$'\t' read -r _ at upto kind tasks files wake < <(awk -F'\t' -v s="$seq" '$1 == s' "$OUT/.plan")
-  build_message "$seq" "$at" "$upto" "$kind" "$tasks" "$files" "$wake" > "$OUT/messages/$seq.txt"
+for seq in ${EVENTS//,/ }; do
+  awk -F'\t' -v s="$seq" '{ split($1, p, ".") } p[1] == s { found = 1 } END { exit !found }' "$OUT/events.tsv" \
+    || die "wake $seq is not in the window"
+done
+# Whole recorded wakes: the named ones, then as many evenly spaced others as fit.
+awk -F'\t' -v max="$MAX" -v named="$EVENTS" '
+  BEGIN { n = split(named, x, ","); for (i = 1; i <= n; i++) must[x[i]] = 1 }
+  $6 == "model" {
+    split($1, p, "."); s = p[1]
+    if (!(s in size)) { if (s in must) forced[++f] = s; else other[++o] = s }
+    ids[s] = ids[s] $1 "\n"; size[s]++
+  }
+  END {
+    for (i = 1; i <= f; i++) { used += size[forced[i]]; pick[forced[i]] = 1 }
+    if (used > max) exit 3
+    for (k = o; k > 0; k--) {
+      total = used
+      for (i = 0; i < k; i++) total += size[other[int(i * o / k) + 1]]
+      if (total <= max) break
+    }
+    for (i = 0; i < k; i++) pick[other[int(i * o / k) + 1]] = 1
+    for (s in pick) printf "%s", ids[s]
+  }' "$OUT/events.tsv" > "$OUT/.sample" || die "--events names more decisions than --max-decisions allows"
+sort -t. -k1,1n -k2,2n "$OUT/.sample" > "$OUT/sample"
+# Children still running, read from the shell: `wait -n` also returns for a
+# finished process substitution, so counting its returns starts too many.
+running() { jobs -pr | awk 'END { print NR }'; }
+while IFS= read -r id; do
+  IFS=$'\t' read -r _ at upto kind task wake < <(awk -F'\t' -v s="$id" '$1 "" == s ""' "$OUT/.plan")
+  while [ "$(running)" -ge 8 ]; do wait -n; done
+  build_message "$id" "$at" "$upto" "$kind" "$task" "$wake" > "$OUT/messages/$id.txt" &
 done < "$OUT/sample"
+wait
 
 if [ "$DRY" = 1 ]; then
   report "$OUT"
@@ -466,38 +546,54 @@ weigh() {
     | [($v[0] + 1.25 * $v[2] + 2 * $v[3] + 0.1 * $v[1] + 5 * $v[4] | floor)] + $v | map(tostring) | join(" ")' "$1" 2>/dev/null
 }
 
-decide() {  # <seq>
-  local seq=$1 result="$OUT/results/$1.json" rc w verdict cmds
-  FM_SUPERVISION_ENGINE_RECORD_ONLY=1 fm_supervision_engine_turn claude "$MODEL" "$OUT/decision-prompt.md" \
-    "$OUT/messages/$seq.txt" "$(cat /proc/sys/kernel/random/uuid 2>/dev/null || uuidgen)" new "$TIMEOUT" \
-    "$result" "$OUT/results/$seq.err"
+decide() {  # <event>
+  local id=$1 result="$OUT/results/$1.json" closing="$OUT/results/$1.closing.json" session rc w w2 verdict cmds
+  export FM_SUPERVISION_ENGINE_RECORD_ONLY=1
+  fm_decision_engine_limits
+  session=$(cat /proc/sys/kernel/random/uuid 2>/dev/null || uuidgen)
+  fm_supervision_engine_turn claude "$MODEL" "$OUT/decision-prompt.md" "$OUT/messages/$id.txt" "$session" new "$TIMEOUT" \
+    "$result" "$OUT/results/$id.err"
   rc=$?
   w=$(weigh "$result"); [ -n "$w" ] || w='0 0 0 0 0 0 0'
-  jq -r '.result // ""' "$result" 2>/dev/null | grep '^DECISION ' | tail -n 1 > "$OUT/results/$seq.decision"
-  verdict=$(sed -n 's/^DECISION //p' "$OUT/results/$seq.decision" | jq -r '.verdict // empty' 2>/dev/null)
-  case "$verdict" in routine|captain) ;; *) verdict=- ;; esac
-  jq -r '.permission_denials[]? | (.tool_input.command // (.tool_input | tostring)) | gsub("\n"; " ")' \
-    "$result" > "$OUT/commands/$seq.txt" 2>/dev/null || : > "$OUT/commands/$seq.txt"
-  cmds=$(wc -l < "$OUT/commands/$seq.txt" | tr -d ' ')
-  [ "$rc" -ne 0 ] || [ "$(jq -r '.is_error' "$result" 2>/dev/null)" = false ] || rc=1
+  cp "$result" "$OUT/results/$id.final" 2>/dev/null || : > "$OUT/results/$id.final"
+  if fm_decision_hit_limit "$result"; then
+    FM_SUPERVISION_ENGINE_MAX_TURNS=1 fm_supervision_engine_turn claude "$MODEL" "$OUT/decision-prompt.md" "$OUT/closing-message" \
+      "$session" resume "$TIMEOUT" "$closing" "$OUT/results/$id.err"
+    rc=$?
+    cp "$closing" "$OUT/results/$id.final" 2>/dev/null
+    w2=$(weigh "$closing")
+    w=$(printf '%s\n%s\n' "$w" "${w2:-0 0 0 0 0 0 0}" | awk '{ for (i = 1; i <= 7; i++) s[i] += $i } END { print s[1], s[2], s[3], s[4], s[5], s[6], s[7] }')
+  fi
+  fm_decision_parse "$OUT/results/$id.final" | fm_decision_tell_tagged "$OUT/lines/$id" > "$OUT/results/$id.decision"
+  verdict=$(jq -r '.verdict // empty' "$OUT/results/$id.decision" 2>/dev/null)
+  : > "$OUT/commands/$id.txt"
+  for f in "$result" "$closing"; do
+    [ ! -s "$f" ] || jq -r '.permission_denials[]? | (.tool_input.command // (.tool_input | tostring)) | gsub("\n"; " ")' \
+      "$f" >> "$OUT/commands/$id.txt" 2>/dev/null
+  done
+  cmds=$(wc -l < "$OUT/commands/$id.txt" | tr -d ' ')
+  [ "$rc" -ne 0 ] || [ "$(jq -r '.is_error' "$OUT/results/$id.final" 2>/dev/null)" = false ] || rc=1
   [ "$rc" -eq 0 ] || [ "${w%% *}" != 0 ] || w="$RESERVE 0 0 0 0 0 0"
-  printf '%s\t%s\t%s\t%s\t%s\n' "$seq" "$(printf '%s' "$w" | tr ' ' '\t')" "$verdict" "$cmds" "$rc" > "$OUT/results/$seq.row"
+  printf '%s\t%s\t%s\t%s\t%s\n' "$id" "$(printf '%s' "$w" | tr ' ' '\t')" "${verdict:--}" "$cmds" "$rc" > "$OUT/results/$id.row"
 }
 
 spent() { cat "$OUT"/results/*.row 2>/dev/null | awk -F'\t' '{ s += $2 } END { print s + 0 }'; }
 
-running=0 launched=0 stopped=''
-while IFS= read -r seq; do
-  [ ! -s "$OUT/results/$seq.row" ] || continue
-  while [ "$running" -ge "$PARALLEL" ]; do wait -n; running=$((running - 1)); done
-  if [ $(( $(spent) + (running + 1) * RESERVE )) -gt "$BUDGET" ]; then
-    stopped="stopped before decision $seq: the spend so far and the reserve for running decisions would pass the budget"
+# shellcheck disable=SC2154 # Set by fm-decision-lib.sh.
+printf '%s\n' "$fm_decision_closing_message" > "$OUT/closing-message"
+stopped=''
+while IFS= read -r id; do
+  [ ! -s "$OUT/results/$id.row" ] || continue
+  while [ "$(running)" -ge "$PARALLEL" ]; do wait -n; done
+  # Counted before the spend is read, so a decision ending between is counted twice, not missed.
+  busy=$(running)
+  if [ $(( $(spent) + (busy + 1) * RESERVE )) -gt "$BUDGET" ]; then
+    stopped="stopped before decision $id: the spend so far and the reserve for running decisions would pass the budget"
     break
   fi
-  decide "$seq" &
-  running=$((running + 1)) launched=$((launched + 1))
+  decide "$id" &
 done < "$OUT/sample"
 wait
-cat "$OUT"/results/*.row 2>/dev/null | sort -n > "$OUT/decisions.tsv"
+cat "$OUT"/results/*.row 2>/dev/null | sort -t. -k1,1n -k2,2n > "$OUT/decisions.tsv"
 [ -z "$stopped" ] || printf '%s\n' "$stopped" > "$OUT/stopped"
 report "$OUT"

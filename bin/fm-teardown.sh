@@ -600,9 +600,11 @@ fm_backlog_directory_present "$STATE" "state directory" || {
 # Role partition: forced teardown discards work, and the supervision branch
 # never discards anything - only an ordinary landed-work teardown is branch
 # territory (contract: bin/fm-lease-lib.sh).
-if [ "$FORCE" = --force ] && [ "$(fm_lease_actor)" = branch ]; then
-  echo "error: forced teardown refused - the supervision branch cannot discard work" >&2
-  exit "$FM_LEASE_REFUSE_EXIT"
+if [ "$FORCE" = --force ]; then
+  case "$(fm_lease_actor)" in
+    branch) echo "error: forced teardown refused - the supervision branch cannot discard work" >&2; exit "$FM_LEASE_REFUSE_EXIT" ;;
+    decision) echo "error: forced teardown refused - a supervision decision cannot discard work" >&2; exit "$FM_LEASE_REFUSE_EXIT" ;;
+  esac
 fi
 fm_lease_guard "$ID" "teardown (fm-teardown)"
 

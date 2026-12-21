@@ -569,6 +569,28 @@ assert_child_report() { # <child> <expected line after the key> <failure>
     || fail "$3: $(cat "$MAIN/state/mate.status")"
 }
 
+# A child this home lands itself: its bare ready line asks nothing of the parent
+# and says so, while any extra word keeps the line for the parent to read.
+test_ready_report_is_tagged_progress_when_this_home_lands_it() {
+  local url=https://example.test/owner/repo/pull/1 id
+  make_world yolo-tags; bind_secondmate local
+  write_child "$MATE" bare "done: PR $url checks green"
+  write_child "$MATE" finding "done: PR $url checks green, but the importer drops rows"
+  write_child "$MATE" asks "done: PR $url checks green"
+  for id in bare finding; do
+    sed 's/^yolo=off$/yolo=on/' "$MATE/state/$id.meta" > "$MATE/state/$id.meta.new"
+    mv "$MATE/state/$id.meta.new" "$MATE/state/$id.meta"
+    age "$MATE/state/$id.meta"
+  done
+  FM_FAKE_CREW_STATE='unknown' run_reconcile "$MATE"
+  grep -E '^done \[key=child-outcome-bare-[^]]*\].* \[for=none\] \[class=progress\].*: child bare ' "$MAIN/state/mate.status" >/dev/null \
+    || fail "a bare ready report was not tagged as progress: $(cat "$MAIN/state/mate.status")"
+  ! grep -E 'child (finding|asks) ' "$MAIN/state/mate.status" | grep -q 'for=none' \
+    || fail "a report the parent must read was tagged as progress: $(cat "$MAIN/state/mate.status")"
+  [ "$(grep -cE 'child (finding|asks) ' "$MAIN/state/mate.status")" = 2 ] || fail "a report went missing"
+  pass "only a bare ready report this home lands itself is tagged as progress"
+}
+
 # With config/pr-register-scan, the child's report names the PR its newest
 # ready line delivered once the log shows that line replacing the recorded PR,
 # including a GitLab ready line; a recorded PR the log never named is the
@@ -1507,6 +1529,7 @@ test_unpushed_ci_ready_done_is_not_published
 test_local_done_head_is_pinned_before_parent_delivery
 test_delivered_ledger_done_skips_git_gate
 test_local_secondmate_delivers_terminal_ledger_line
+test_ready_report_is_tagged_progress_when_this_home_lands_it
 test_secondmate_multiline_terminal_outcome_is_delivered_once
 test_secondmate_unterminated_prose_reports_run_outcome
 test_inactive_receipt_ignores_later_status_prose

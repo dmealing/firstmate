@@ -121,6 +121,17 @@
       "section": "Supervision host (config/supervision-host)"
     },
     {
+      "name": "dispatcher",
+      "file": "config/dispatcher",
+      "group": "supervision",
+      "type": "text",
+      "default": null,
+      "applies": "next-use",
+      "captain": false,
+      "description": "Opts the home in to the dispatcher and names the model for its decisions",
+      "section": "Dispatcher (config/dispatcher)"
+    },
+    {
       "name": "supervision-host",
       "file": "config/supervision-host",
       "group": "supervision",
