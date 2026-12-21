@@ -425,7 +425,8 @@ SH
   chmod +x "$dir/fakebin/sleep"
   run_send "$dir" "$err" FM_TASK_INBOX_LOCK_WAIT_SECS=10 FM_TEST_DELIVERY_LOCK_WAITING="$waiting" -- t1 "arrived during parking" &
   sender=$!
-  while [ ! -e "$waiting" ] && [ "$i" -lt 200 ]; do
+  # fm-send startup time varies with load: wait for the signal while it runs.
+  while [ ! -e "$waiting" ] && kill -0 "$sender" 2>/dev/null && [ "$i" -lt 6000 ]; do
     /bin/sleep 0.01
     i=$((i + 1))
   done
@@ -542,6 +543,118 @@ test_empty_message_refused() {
   pass "fm-send: an empty or whitespace-only text steer refuses before marking, recording, or typing"
 }
 
+test_no_decision_note_records_without_doorbell_and_batches_at_drain() {
+  local dir err rc drained drained2 due waking_rc sm_home
+  dir=$(setup_case no-decision-sm)
+  err="$dir/send.err"
+  rm -f "$dir/home/state/t1.meta"
+  fm_write_secondmate_meta "$dir/home/state/domain.meta" "$dir/home" "sess:fm-t1" alpha claude
+
+  # Send two quiet no-decision notes to the secondmate: neither rings, neither
+  # creates a pending-reply expectation, and both are marked from-firstmate.
+  run_send "$dir" "$err" -- fm-domain --no-decision "throttle notice: pause new spawns for 10m"
+  rc=$?
+  expect_code 0 "$rc" "first --no-decision send should succeed: $(cat "$err")"
+  [ ! -s "$dir/send.log" ] || fail "--no-decision must not ring the doorbell: $(cat "$dir/send.log")"
+
+  run_send "$dir" "$err" -- fm-domain --no-decision $'config note line 1\nconfig note line 2'
+  rc=$?
+  expect_code 0 "$rc" "second --no-decision send should succeed: $(cat "$err")"
+  [ ! -s "$dir/send.log" ] || fail "second --no-decision must not ring the doorbell: $(cat "$dir/send.log")"
+
+  [ -f "$dir/home/state/domain.inbox/001.msg" ] && [ -f "$dir/home/state/domain.inbox/002.msg" ] \
+    || fail "both --no-decision notes must be durably recorded"
+  grep -qx 'delivery=no-decision' "$dir/home/state/domain.inbox/001.msg" \
+    || fail "001.msg missing delivery=no-decision header"
+  grep -qx 'delivery=no-decision' "$dir/home/state/domain.inbox/002.msg" \
+    || fail "002.msg missing delivery=no-decision header"
+  [ -z "$(find "$dir/home/state/pending-replies" -type f -not -name '.*' 2>/dev/null)" ] \
+    || fail "--no-decision must not create a pending-reply expectation"
+  assert_contains "$(record_body _ "$dir/home/state/domain.inbox/001.msg")" "[fm-from-firstmate]" \
+    "secondmate --no-decision note must still carry from-firstmate marker"
+  assert_not_contains "$(record_body _ "$dir/home/state/domain.inbox/001.msg")" "corr=" \
+    "secondmate --no-decision note must not carry a reply correlation token"
+
+  # Watcher re-ring ladder and idle-exit waking check must both ignore no-decision notes.
+  due=$(FM_HOME="$dir/home" FM_STATE_OVERRIDE="$dir/home/state" FM_TASK_INBOX_GRACE_SECS=0 \
+    bash -c '. "$1"; fm_task_inbox_due_action "$2" "$3"' _ "$ROOT/bin/fm-task-inbox-lib.sh" "$dir/home/state" domain)
+  assert_equals "quiet" "$due" "re-ring ladder must ignore delivery=no-decision records"
+  waking_rc=0
+  FM_HOME="$dir/home" FM_STATE_OVERRIDE="$dir/home/state" \
+    bash -c '. "$1"; fm_task_inbox_has_waking_pending "$2" "$3"' _ "$ROOT/bin/fm-task-inbox-lib.sh" "$dir/home/state" domain || waking_rc=$?
+  expect_code 1 "$waking_rc" "no-decision notes alone must not count as waking pending inbox items"
+
+  # An ordinary steer still rings the doorbell and stays pending for its own handling.
+  run_send "$dir" "$err" -- fm-domain "ordinary steer requiring action"
+  rc=$?
+  expect_code 0 "$rc" "ordinary steer should still succeed: $(cat "$err")"
+  assert_contains "$(cat "$dir/send.log")" "Firstmate instruction waiting" \
+    "ordinary steer must keep ringing the doorbell"
+  [ -f "$dir/home/state/domain.inbox/003.msg" ] || fail "ordinary steer must take sequence 003"
+
+  # Receiving home's next natural drain presents BOTH no-decision notes batched
+  # once in numeric order and moves only them to handled/, leaving 003.msg untouched.
+  sm_home="$dir/sm-home"
+  mkdir -p "$sm_home/state" "$sm_home/config"
+  printf 'domain\n' > "$sm_home/.fm-secondmate-home"
+  drained=$(FM_HOME="$sm_home" FM_TASK_INBOX="$dir/home/state/domain.inbox" \
+    "$ROOT/bin/fm-wake-drain.sh" 2>/dev/null)
+  assert_contains "$drained" "STEERING NOTES (batched no-decision notes" \
+    "drain must present batched STEERING NOTES header"
+  assert_contains "$drained" "throttle notice: pause new spawns for 10m" \
+    "drain must present first no-decision note"
+  assert_contains "$drained" $'config note line 1\nconfig note line 2' \
+    "drain must preserve multi-line second no-decision note"
+  assert_not_contains "$drained" "ordinary steer requiring action" \
+    "drain must not consume ordinary waking steers"
+  [ ! -e "$dir/home/state/domain.inbox/001.msg" ] && [ -f "$dir/home/state/domain.inbox/handled/001.msg" ] \
+    || fail "001.msg must move to handled/ after presentation"
+  [ ! -e "$dir/home/state/domain.inbox/002.msg" ] && [ -f "$dir/home/state/domain.inbox/handled/002.msg" ] \
+    || fail "002.msg must move to handled/ after presentation"
+  [ -f "$dir/home/state/domain.inbox/003.msg" ] \
+    || fail "ordinary 003.msg must stay pending for its own doorbell acknowledgement"
+
+  # A second drain does not repeat the already-presented no-decision notes.
+  drained2=$(FM_HOME="$sm_home" FM_TASK_INBOX="$dir/home/state/domain.inbox" \
+    "$ROOT/bin/fm-wake-drain.sh" 2>/dev/null)
+  assert_not_contains "$drained2" "STEERING NOTES" \
+    "presented no-decision notes must not repeat on a second drain"
+
+  # Refusals: incompatible with --key, --resolve-key, --fire-and-forget, explicit target.
+  run_send "$dir" "$err" -- fm-domain --no-decision --key Enter; rc=$?
+  [ "$rc" -ne 0 ] || fail "--no-decision with --key must refuse"
+  assert_contains "$(cat "$err")" "--no-decision cannot accompany --key" "must explain --key refusal"
+
+  run_send "$dir" "$err" -- fm-domain --no-decision --fire-and-forget 0123456789abcdef "hi"; rc=$?
+  [ "$rc" -ne 0 ] || fail "--no-decision with --fire-and-forget must refuse"
+  assert_contains "$(cat "$err")" "--no-decision cannot accompany --fire-and-forget" "must explain --fire-and-forget refusal"
+
+  run_send "$dir" "$err" -- fm-domain --resolve-key k1 --no-decision "hi"; rc=$?
+  [ "$rc" -ne 0 ] || fail "--no-decision with --resolve-key must refuse"
+  assert_contains "$(cat "$err")" "--no-decision cannot accompany --resolve-key" "must explain --resolve-key refusal"
+
+  run_send "$dir" "$err" -- sess:fm-t1 --no-decision "hi"; rc=$?
+  [ "$rc" -ne 0 ] || fail "--no-decision on explicit backend target must refuse"
+  assert_contains "$(cat "$err")" "--no-decision requires a recorded secondmate task selector" "must explain explicit target refusal"
+
+  # A crewmate drains no steering notes, so a quiet note to one is refused.
+  fm_write_meta "$dir/home/state/crew.meta" "window=sess:fm-crew" "kind=ship"
+  run_send "$dir" "$err" -- fm-crew --no-decision "hi"; rc=$?
+  [ "$rc" -ne 0 ] || fail "--no-decision to a crewmate must refuse"
+  assert_contains "$(cat "$err")" "--no-decision requires a recorded secondmate task selector" "must explain crewmate refusal"
+  [ -z "$(find "$dir/home/state/crew.inbox" -name '*.msg' 2>/dev/null)" ] \
+    || fail "a refused crewmate --no-decision must record nothing"
+
+  # An idle-exited target is NOT relaunched by --no-decision.
+  printf 'kind=secondmate\nexited_at=100\n' > "$dir/home/state/domain.idle-exit"
+  run_send "$dir" "$err" -- fm-domain --no-decision "quiet note while idle-exited"; rc=$?
+  expect_code 0 "$rc" "--no-decision to an idle-exited target should still succeed"
+  [ -f "$dir/home/state/domain.idle-exit" ] || fail "--no-decision must not relaunch an idle-exited target"
+  [ ! -s "$dir/send.log" ] || fail "--no-decision to idle-exited target must not ring"
+
+  pass "fm-send --no-decision: records quietly without doorbell, skips ladder/relaunch, batches once on drain, and refuses invalid combinations"
+}
+
 test_text_steer_rides_inbox
 test_deep_home_doorbell_stays_short
 test_multiline_steer_is_legal
@@ -559,3 +672,4 @@ test_meta_lock_contention_fails_bounded
 test_delivery_lock_serializes_enqueue
 test_unwritable_inbox_fails_loudly
 test_empty_message_refused
+test_no_decision_note_records_without_doorbell_and_batches_at_drain

@@ -1183,9 +1183,9 @@
       "default": "300000",
       "applies": "next-spawn",
       "captain": false,
-      "description": "Claude worker auto-compact window in tokens (100000-1000000) or 'inherit'.",
+      "description": "Claude worker auto-compact window in tokens (150000-1000000) or 'inherit'. Numeric windows below 150000 are refused at spawn (post-compaction floor 90000 plus 60000 headroom).",
       "section": "Claude worker compact window (config/claude-compact-window)",
-      "pattern": "^(inherit|[1-9][0-9]{5}|1000000)$"
+      "pattern": "^(inherit|1[5-9][0-9]{4}|[2-9][0-9]{5}|1000000)$"
     },
     {
       "name": "claude-worker-plugins-off",
@@ -1210,6 +1210,18 @@
       "captain": false,
       "description": "Start Claude ship workers and scouts with a smaller context profile.",
       "section": "Claude lean worker profile (config/claude-worker-lean)"
+    },
+    {
+      "name": "claude-secondmate-lean",
+      "file": "config/claude-secondmate-lean",
+      "group": "workers",
+      "type": "flag",
+      "on_value": "",
+      "default": "off",
+      "applies": "next-spawn",
+      "captain": false,
+      "description": "Start Claude secondmates with a smaller context profile.",
+      "section": "Claude lean secondmate profile (config/claude-secondmate-lean)"
     },
     {
       "name": "worker-remote-control",

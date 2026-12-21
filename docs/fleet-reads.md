@@ -55,7 +55,7 @@ The task's newest no-mistakes run on its branch, read from no-mistakes' local st
 | `run`                  | `id`, `branch`, `status` (`pending`, `running`, `completed`, `failed`, `cancelled`), `head_sha`, `base_sha`, `pr_url`, `error`, `created_at`, `updated_at` |
 | `awaiting_step`        | The step waiting at an approval gate, or `null` |
 | `runs_on_branch`       | How many runs the branch has had |
-| `steps[]`              | In pipeline order: `name`, `order`, `status` (such as `pending`, `completed`, `failed`, `skipped`, `awaiting_approval`, `fix_review`), `exit_code`, `duration_ms`, `started_at`, `completed_at`, `error`, `skip_reason`, `finding_count` |
+| `steps[]`              | In pipeline order: `name`, `order`, `status` (such as `pending`, `completed`, `failed`, `skipped`, `awaiting_approval`, `fix_review`), `exit_code`, `duration_ms`, `started_at`, `completed_at`, `error`, `skip_reason`, `finding_count`, `risk_level` (the level the step recorded, such as `low`, `medium`, or `high`, or `null`) |
 | `findings[]`           | Every step's current findings: `step`, `id`, `severity` (`error`, `warning`, `info`), `file`, `line`, `description`, `action` |
 | `findings_by_severity` | Count of findings per severity |
 

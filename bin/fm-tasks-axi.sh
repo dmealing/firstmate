@@ -17,6 +17,9 @@
 # `show` (including `view`) and `list` decode stored captain-hold reasons
 # through bin/fm-hold-reason-lib.sh, which owns the field-only decoding contract.
 # Decoded reasons use quoted strings so embedded line breaks remain intact.
+# `ready` lists dispatchable work highest priority first, the order firstmate
+# dispatches it in (fm_tasks_axi_ready_by_priority in bin/fm-tasks-axi-lib.sh
+# owns it); when the priorities cannot be read it prints tasks-axi's own order.
 #
 # Why it exists: a bare `tasks-axi` resolves the tracked `.tasks.toml` paths
 # against its working directory, so from the code root it forks the queue
@@ -149,6 +152,15 @@ case "${1:-}" in
     set -o pipefail
     tasks-axi ${ARGS[@]+"${ARGS[@]}"} | fm_hold_reason_decode_stream
     exit $?
+    ;;
+  ready)
+    ready_rc=0
+    ready_out=$(tasks-axi ${ARGS[@]+"${ARGS[@]}"}) || ready_rc=$?
+    if [ "$ready_rc" -eq 0 ] && priorities=$(tasks-axi list --state queued --fields priority 2>/dev/null); then
+      ready_out=$(fm_tasks_axi_ready_by_priority "$ready_out" "$priorities")
+    fi
+    [ -z "$ready_out" ] || printf '%s\n' "$ready_out"
+    exit "$ready_rc"
     ;;
 esac
 exec tasks-axi ${ARGS[@]+"${ARGS[@]}"}

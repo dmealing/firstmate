@@ -45,7 +45,7 @@ The stamp names the call: an answer or park writes its resolution record before 
 | title | The task title. |
 | options | The hold's `--option` choices, without their consequences. |
 | links | The task's `http(s)` links. |
-| actions | `backlog`, `someday`, and `recheck`, when the command offers standard answers. |
+| actions | `backlog`, `someday`, and `recheck`, when the command offers standard answers; `now`, `next`, and `drop` too when the `--action` line of its `add --help` names them. |
 | snoozed until | A dated hold's `--until` date, when the command offers snoozing. |
 | body | The question, then a context block, described below. |
 
@@ -90,9 +90,20 @@ It reports only answers to keys this home published and still records, so each h
 | --- | --- |
 | An option, typed text, or Done | A keyed answer through the intake, with the close mode recorded at publish time: `done` for a decision-only task, `release` for a work item held for the captain. |
 | Backlog | A keyed answer with mode `release` and the text "Backlog: queue it; ask me only if it cannot proceed without a choice". |
+| Do it now | A keyed answer with mode `release` and the text "Do it now: start it next, ahead of everything else queued", with backlog priority 0, which firstmate's ready list and dispatch order put first. |
+| Next | A keyed answer with mode `release` and the text "Next: queue it at the top, ahead of other queued work", with backlog priority 1, listed and dispatched right after Do it now work and ahead of unprioritized queued work. |
+| Drop | A keyed answer with mode `done` and the text "Drop: close it; this will not be done", which closes the task as will not do, unless Drop is refused as described below. |
 | Not sure I ever want this | `fm-captain-hold.sh park`. |
 | Check if still open | A binding-verified re-check request; the item stays answerable. |
 | Later | `fm-captain-hold.sh defer` moves only the hold date, so the reason, the hold's shape, its age, and any PR settlement policy stay. |
+
+Words the captain types alongside Do it now, Next, or Drop, other than the button's own label, are kept on the recorded answer as a trailing `Captain note:`.
+The listener sets that priority through `bin/fm-tasks-axi.sh update --priority` only after the intake has recorded the release, so a refused, superseded, or skipped answer never leaves a priority behind.
+Recording the release retires the item, so a priority that could not be set is not retried; the result line says so, and a check wake names the task and the owed priority for firstmate to set by hand.
+
+Drop records the call as finished work, so it never closes work another task depends on or work that is still live.
+It is refused while another open task is blocked by this one, while the task is in flight, or while it has a pull request: a PR link on its backlog row, or a `pr=` in its task record.
+A refused Drop leaves the task held and is not retried; the result line names the reason, for example "Another task depends on this (b-task); park it instead", and the captain can answer again.
 
 An answer or snooze on an item whose task now carries a newer captain call is not applied, and the next sync retires that item.
 A Later that is not applied yet keeps the captain's date on the page while it waits for its retry, unless firstmate has since re-dated the hold itself.
@@ -100,7 +111,7 @@ A Later that is not applied yet keeps the captain's date on the page while it wa
 The listener writes back onto the item twice, with no model turn, so the page can show that an answer is in flight and what became of it:
 
 1. **Received.** As soon as the listener holds an answer or a Later, it acknowledges the item through the page command's `ack`, which sets the item's `acknowledged` flag.
-2. **Result.** When the home has acted, it writes one line saying so: closed, released, released to the backlog, parked, re-held until a date, re-checking, or not applied with the reason.
+2. **Result.** When the home has acted, it writes one line saying so: closed, released, released to the backlog, released to start now, released to go next, dropped, parked, re-held until a date, re-checking, or not applied with the reason.
    A page command that offers a `result` command takes the line there.
    Today's page command has none, so `bin/fm-attention.sh result` writes it as the item body's final `Result: <line>` line through `add`, replacing any earlier one, which also works on a resolved item.
 

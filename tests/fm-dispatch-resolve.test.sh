@@ -239,8 +239,27 @@ printf '%s\n' "${FAKE_UNAME:-Darwin}"
 SH
 chmod +x "$FAKEBIN/uname"
 
+cat > "$FAKEBIN/fake-selector" <<'SH'
+#!/usr/bin/env bash
+# Fake rule selector: records its argv, then prints the file FAKE_SELECTOR_OUT
+# names and exits FAKE_SELECTOR_EXIT, so a case can serve an answer,
+# a wait, a malformed answer, or a failing command.
+set -u
+printf '%s\n' "$*" >> "${FAKE_SELECTOR_LOG:?}"
+[ -n "${FAKE_SELECTOR_OUT:-}" ] && cat "$FAKE_SELECTOR_OUT"
+exit "${FAKE_SELECTOR_EXIT:-0}"
+SH
+chmod +x "$FAKEBIN/fake-selector"
+
+cat > "$FAKEBIN/hanging-selector" <<'SH'
+#!/usr/bin/env bash
+# Fake selector that never answers: only the bound ends it.
+exec sleep 30
+SH
+chmod +x "$FAKEBIN/hanging-selector"
+
 RESPONSE="$TMP_ROOT/response.json"
-export FAKE_CURL_LOG="$LOG" FAKE_CURL_RESPONSE="$RESPONSE" QUOTA_AXI_CALLS="$LOG/quota-axi.calls" QUOTA_AXI_FIXTURE="$QUOTA" CHILD_ENV_LOG="$LOG/child-env" FAKE_SECURITY_LOG="$LOG/security.argv"
+export FAKE_CURL_LOG="$LOG" FAKE_CURL_RESPONSE="$RESPONSE" QUOTA_AXI_CALLS="$LOG/quota-axi.calls" QUOTA_AXI_FIXTURE="$QUOTA" CHILD_ENV_LOG="$LOG/child-env" FAKE_SECURITY_LOG="$LOG/security.argv" FAKE_SELECTOR_LOG="$LOG/selector.argv"
 
 reset_log() {
   rm -rf "$LOG"
@@ -2075,6 +2094,223 @@ assert_not_contains "$out" 'quota ranking off' "shared_quota false prints no opt
 [ -f "$LOG/quota-axi.calls" ] || fail "shared_quota false still reads quota-axi"
 assert_contains "$out" 'spendPriority=' "shared_quota false prints quota evidence"
 pass "shared_quota false keeps the unchanged quota-ranked behavior"
+cp "$BASE_RULES" "$RULES"
+
+# --- rule selector: an opt-in per-rule answer ----------------------------------
+# rule_4 without a selector resolves to the spendPriority argmax (cursor);
+# every selector case below keeps that fixture so the selector's effect is
+# observable against the unchanged ranking.
+SEL_RULES="$TMP_ROOT/selector-rules.json"
+SEL_ANSWER_FILE="$TMP_ROOT/selector-answer.json"
+jq '.rules[3].selector = ["fake-selector", "flex", "--json"]' "$BASE_RULES" > "$SEL_RULES"
+printf '%s\n' '{"answer": "sonnet", "why": "gate reading"}' > "$SEL_ANSWER_FILE"
+
+cp "$SEL_RULES" "$RULES"
+reset_log
+write_response "$RESPONSE" rule_4 0.9
+TYPESAFE_API_KEY=$KEY FAKE_SELECTOR_OUT="$SEL_ANSWER_FILE" run code out err "$BRIEF"
+expect_code 0 "$code" "selector answer resolves"
+assert_contains "$out" '  status: clear' "selector answer status"
+assert_contains "$out" "  profile: --harness 'claude' --model 'sonnet' --effort 'high'" "the answered candidate wins over the spendPriority argmax"
+assert_contains "$out" '  selector: fake-selector flex --json -> sonnet' "the selector answer is disclosed"
+assert_contains "$out" 'candidate: cursor:cursor-grok-4.6-medium' "every candidate is still accounted for"
+assert_equals 'flex --json' "$(cat "$LOG/selector.argv")" "the selector command ran once with its declared arguments"
+pass "rule selector: an answer picks the matching candidate instead of the spendPriority argmax"
+
+printf '%s\n' '{"answer": "wait"}' > "$SEL_ANSWER_FILE"
+reset_log
+write_response "$RESPONSE" rule_4 0.9
+TYPESAFE_API_KEY=$KEY FAKE_SELECTOR_OUT="$SEL_ANSWER_FILE" run code out err "$BRIEF"
+expect_code 0 "$code" "selector wait exits 0"
+assert_contains "$out" '  status: wait' "selector wait status"
+assert_not_contains "$out" '  profile:' "a wait result authorizes no profile"
+assert_contains "$out" 'reason: selector fake-selector flex --json answered wait; the item stays queued' "the wait reason names the selector answer"
+assert_equals 'flex --json' "$(cat "$LOG/selector.argv")" "the wait run asked the selector once"
+SEL_TASK_DIR="$HOME_DIR/data/sel-wait"
+mkdir -p "$SEL_TASK_DIR"
+cp "$BRIEF" "$SEL_TASK_DIR/brief.md"
+TYPESAFE_API_KEY=$KEY FAKE_SELECTOR_OUT="$SEL_ANSWER_FILE" run code out err "$SEL_TASK_DIR/brief.md" --project pager
+assert_equals 'sel-wait wait null' "$(jq -r '"\(.task) \(.status) \(.profile)"' "$SEL_TASK_DIR/dispatch-resolution.json")" "a wait run records wait with a null profile for fm-spawn"
+pass "rule selector: wait keeps the item queued, records wait, and authorizes no profile"
+
+: > "$SEL_ANSWER_FILE"
+reset_log
+write_response "$RESPONSE" rule_4 0.9
+TYPESAFE_API_KEY=$KEY FAKE_SELECTOR_OUT="$SEL_ANSWER_FILE" FAKE_SELECTOR_EXIT=3 run code out err "$BRIEF"
+expect_code 0 "$code" "a failing selector still resolves"
+assert_contains "$out" '  status: clear' "the fallback keeps a clear result"
+assert_contains "$out" "  profile: --harness 'cursor' --model 'cursor-grok-4.6-medium'" "the fallback is the existing spendPriority argmax"
+assert_contains "$out" 'selector: fake-selector flex --json unavailable (failed with exit 3); fell back to the existing selection' "the failure is disclosed in the dispatch account"
+pass "rule selector: a failing command falls back to the existing selection"
+
+jq '.rules[3].selector = ["no-such-selector-command-xyz"]' "$BASE_RULES" > "$RULES"
+reset_log
+write_response "$RESPONSE" rule_4 0.9
+TYPESAFE_API_KEY=$KEY run code out err "$BRIEF"
+expect_code 0 "$code" "a missing selector still resolves"
+assert_contains "$out" 'selector: no-such-selector-command-xyz unavailable (command not found); fell back to the existing selection' "the missing command is disclosed"
+assert_contains "$out" "  profile: --harness 'cursor' --model 'cursor-grok-4.6-medium'" "the missing selector falls back to the argmax"
+pass "rule selector: a missing command falls back and discloses"
+
+jq '.rules[3].selector = ["hanging-selector"]' "$BASE_RULES" > "$RULES"
+reset_log
+write_response "$RESPONSE" rule_4 0.9
+TYPESAFE_API_KEY=$KEY run code out err "$BRIEF"
+expect_code 0 "$code" "a hanging selector is bounded"
+assert_contains "$out" 'selector: hanging-selector unavailable (did not answer within 5s); fell back to the existing selection' "the bound is disclosed"
+assert_contains "$out" "  profile: --harness 'cursor' --model 'cursor-grok-4.6-medium'" "the bound falls back to the argmax"
+pass "rule selector: a command that never answers is bounded and falls back"
+
+# The 5s bound covers the whole selector run: a child it leaves holding stdout
+# must not keep the resolver waiting after the command itself has answered.
+jq '.rules[3].selector = ["bash", "-c", "sleep 30 & echo $! > \"$0\"; echo \"{\\\"answer\\\":\\\"sonnet\\\"}\"", $pidfile]' \
+  --arg pidfile "$TMP_ROOT/selector-child.pid" "$BASE_RULES" > "$RULES"
+reset_log
+write_response "$RESPONSE" rule_4 0.9
+started=$SECONDS
+TYPESAFE_API_KEY=$KEY run code out err "$BRIEF"
+elapsed=$((SECONDS - started))
+kill "$(cat "$TMP_ROOT/selector-child.pid")" 2>/dev/null || true
+expect_code 0 "$code" "a selector with a lingering child resolves"
+[ "$elapsed" -lt 20 ] || fail "a lingering selector child held the resolver for ${elapsed}s"
+assert_contains "$out" ' -> sonnet' "the answer of an exited selector is honoured"
+pass "rule selector: a child left holding stdout does not outlast the bound"
+
+for malformed in 'not json' '{"answer": 42}' '{"answer": ""}' '{"answer": "claude"}' '{"provider": "claude"}' '[]' ''; do
+  printf '%s\n' "$malformed" > "$SEL_ANSWER_FILE"
+  reset_log
+  write_response "$RESPONSE" rule_4 0.9
+  cp "$SEL_RULES" "$RULES"
+  TYPESAFE_API_KEY=$KEY FAKE_SELECTOR_OUT="$SEL_ANSWER_FILE" run code out err "$BRIEF"
+  expect_code 0 "$code" "a malformed selector answer still resolves"
+  assert_contains "$out" 'unavailable (output is not a JSON object with an answer of local, gemini, sonnet, or wait); fell back' "the malformed answer is disclosed"
+  assert_contains "$out" "  profile: --harness 'cursor' --model 'cursor-grok-4.6-medium'" "the malformed answer falls back to the argmax"
+done
+pass "rule selector: an answer outside the contract falls back and discloses"
+
+printf '%s\n' '{"answer": "local"}' > "$SEL_ANSWER_FILE"
+cp "$SEL_RULES" "$RULES"
+reset_log
+write_response "$RESPONSE" rule_4 0.9
+TYPESAFE_API_KEY=$KEY FAKE_SELECTOR_OUT="$SEL_ANSWER_FILE" run code out err "$BRIEF"
+expect_code 0 "$code" "an unmatched answer still resolves"
+assert_contains "$out" 'selector: fake-selector flex --json -> local; no eligible candidate in the pool matches that answer; fell back to the existing selection' "the unmatched answer is disclosed"
+assert_contains "$out" "  profile: --harness 'cursor' --model 'cursor-grok-4.6-medium'" "the unmatched answer falls back to the argmax"
+pass "rule selector: an answer matching no candidate falls back and discloses"
+
+FLEX_RULES="$TMP_ROOT/flex-rules.json"
+jq '.rules[3].selector = ["fake-selector"] | .rules[3].use = [
+  {harness:"cursor",model:"cursor-grok-4.6-medium"},
+  {harness:"claude",model:"opus"},
+  {harness:"claude",model:"claude-sonnet-5-5",effort:"medium"},
+  {harness:"agy",model:"Gemini 3.8 Flash (High)"},
+  {harness:"pi",model:"strata/qwen",provider:"local"}]' "$BASE_RULES" > "$FLEX_RULES"
+
+while IFS='|' read -r answer expected; do
+  printf '{"answer": "%s"}\n' "$answer" > "$SEL_ANSWER_FILE"
+  cp "$FLEX_RULES" "$RULES"
+  reset_log
+  write_response "$RESPONSE" rule_4 0.9
+  TYPESAFE_API_KEY=$KEY FAKE_SELECTOR_OUT="$SEL_ANSWER_FILE" run code out err "$BRIEF"
+  expect_code 0 "$code" "answer $answer resolves"
+  assert_contains "$out" '  status: clear' "answer $answer status"
+  assert_contains "$out" "  profile: $expected" "answer $answer maps by harness and model"
+done <<'CASES'
+local|--harness 'pi' --model 'strata/qwen'
+gemini|--harness 'agy' --model 'Gemini 3.8 Flash (High)'
+sonnet|--harness 'claude' --model 'claude-sonnet-5-5' --effort 'medium'
+CASES
+pass "rule selector: local, gemini, and sonnet map to candidates by harness and model"
+
+jq '.providers |= map(select(.provider != "agy"))' "$QUOTA" > "$TMP_ROOT/no-agy-quota.json"
+printf '%s\n' '{"answer": "gemini"}' > "$SEL_ANSWER_FILE"
+cp "$FLEX_RULES" "$RULES"
+reset_log
+write_response "$RESPONSE" rule_4 0.9
+TYPESAFE_API_KEY=$KEY FAKE_SELECTOR_OUT="$SEL_ANSWER_FILE" QUOTA_AXI_FIXTURE="$TMP_ROOT/no-agy-quota.json" run code out err "$BRIEF"
+assert_contains "$out" '  status: clear' "an answered candidate without a quota row stays clear"
+assert_contains "$out" "  profile: --harness 'agy' --model 'Gemini 3.8 Flash (High)'" "a missing quota row does not skip the answered candidate"
+pass "rule selector: an answered candidate with no quota row is still selected"
+
+jq '.rules[3].use |= map(if .model == "claude-sonnet-5-5" then . + {floor: {scope: "model:missing-floor", min_percent: 50}} else . end)' "$FLEX_RULES" > "$TMP_ROOT/floored-sonnet-rules.json"
+printf '%s\n' '{"answer": "sonnet"}' > "$SEL_ANSWER_FILE"
+cp "$TMP_ROOT/floored-sonnet-rules.json" "$RULES"
+reset_log
+write_response "$RESPONSE" rule_4 0.9
+TYPESAFE_API_KEY=$KEY FAKE_SELECTOR_OUT="$SEL_ANSWER_FILE" run code out err "$BRIEF"
+expect_code 0 "$code" "a floored unranked match still resolves"
+assert_contains "$out" '  status: clear' "the floored match does not block the run"
+assert_contains "$out" 'selector: fake-selector -> sonnet; every candidate matching that answer declares a floor its quota data cannot verify; treated as unmatched; fell back to the existing selection' "the floored-unverifiable match is disclosed as unmatched"
+assert_not_contains "$out" "  profile: --harness 'claude' --model 'claude-sonnet-5-5'" "the floored-unverifiable candidate is not chosen"
+assert_contains "$out" "  profile: --harness 'cursor' --model 'cursor-grok-4.6-medium'" "the fallback is the existing spendPriority argmax"
+pass "rule selector: an unranked match with an unverifiable floor is treated as unmatched and falls back"
+
+jq '.rules[3].use |= map(if .model == "claude-sonnet-5-5" then . + {floor: {scope: "all_models", min_percent: 20}} else . end)' "$FLEX_RULES" > "$RULES"
+jq '.providers |= map(if .provider == "claude" then .quotaSemantics.effectiveAvailability |= map(if .scope == "all_models" then .effectivePercentRemaining = 80 | del(.selection.spendPriority) else . end) else . end)' "$QUOTA" > "$TMP_ROOT/unranked-claude-quota.json"
+reset_log
+write_response "$RESPONSE" rule_4 0.9
+TYPESAFE_API_KEY=$KEY FAKE_SELECTOR_OUT="$SEL_ANSWER_FILE" QUOTA_AXI_FIXTURE="$TMP_ROOT/unranked-claude-quota.json" run code out err "$BRIEF"
+expect_code 0 "$code" "an unranked match with a verified floor resolves"
+assert_contains "$out" 'claude:claude-sonnet-5-5  provider=claude  scope=all_models  remaining=80%  spendPriority=-' "the answered candidate is unranked at a verified floor"
+assert_contains "$out" "  profile: --harness 'claude' --model 'claude-sonnet-5-5' --effort 'medium'" "a verified floor does not skip the answered candidate"
+pass "rule selector: an unranked match with a verified floor is still selected"
+printf '%s\n' '{"answer": "gemini"}' > "$SEL_ANSWER_FILE"
+
+jq '.preferred_provider = "claude" | del(.rules[3].use[2])' "$FLEX_RULES" > "$RULES"
+reset_log
+write_response "$RESPONSE" rule_4 0.9
+TYPESAFE_API_KEY=$KEY FAKE_SELECTOR_OUT="$SEL_ANSWER_FILE" run code out err "$BRIEF"
+assert_contains "$out" 'selector: fake-selector -> gemini; no eligible candidate in the pool matches that answer; fell back to the existing selection' "an answer outside the preferred pool is disclosed"
+assert_contains "$out" "  profile: --harness 'claude' --model 'opus'" "the fallback stays in the preferred pool"
+printf '%s\n' '{"answer": "sonnet"}' > "$SEL_ANSWER_FILE"
+jq '.preferred_provider = "claude"' "$FLEX_RULES" > "$RULES"
+reset_log
+write_response "$RESPONSE" rule_4 0.9
+TYPESAFE_API_KEY=$KEY FAKE_SELECTOR_OUT="$SEL_ANSWER_FILE" run code out err "$BRIEF"
+assert_contains "$out" "  profile: --harness 'claude' --model 'claude-sonnet-5-5'" "the answer picks within the preferred pool"
+pass "rule selector: preferred_provider narrows the pool before the answer picks"
+
+jq '.rules[0].selector = ["fake-selector"]' "$BASE_RULES" > "$RULES"
+reset_log
+write_response "$RESPONSE" rule_4 0.9
+TYPESAFE_API_KEY=$KEY run code out err "$BRIEF"
+expect_code 0 "$code" "an unmatched rule selector does not block"
+assert_contains "$out" '  status: clear' "the run resolves without touching the selector"
+assert_not_contains "$out" '  selector:' "no selector line appears for an unmatched rule"
+assert_absent "$LOG/selector.argv" "the selector command never ran for an unmatched rule"
+pass "rule selector: the selector runs only for the matched rule"
+
+jq '.rules[2].selector = ["fake-selector"]' "$BASE_RULES" > "$RULES"
+reset_log
+write_response "$RESPONSE" rule_3 0.9
+TYPESAFE_API_KEY=$KEY run code out err "$BRIEF"
+expect_code 0 "$code" "an approval rule with a selector resolves to an escalation"
+assert_contains "$out" '  status: escalate' "the approval rule still escalates"
+assert_absent "$LOG/selector.argv" "the selector never runs for an approval rule"
+pass "rule selector: an approval-gated rule escalates before any selector runs"
+
+jq '.shared_quota = true | .rules[3].selector = ["fake-selector"]' "$BASE_RULES" > "$RULES"
+printf '%s\n' '{"answer": "sonnet"}' > "$SEL_ANSWER_FILE"
+reset_log
+write_response "$RESPONSE" rule_4 0.9
+TYPESAFE_API_KEY=$KEY FAKE_SELECTOR_OUT="$SEL_ANSWER_FILE" run code out err "$BRIEF"
+expect_code 0 "$code" "shared quota with a selector resolves"
+assert_contains "$out" '  status: clear' "shared quota keeps a clear result"
+assert_contains "$out" "  profile: --harness 'claude' --model 'sonnet'" "the answer applies without quota ranking"
+assert_absent "$LOG/quota-axi.calls" "the shared-quota home still makes no quota call"
+pass "rule selector: the answer applies under the shared-quota opt-out"
+
+for bad in '"fake-selector"' '[]' '[""]' '[42]' 'null' '{}' '["ok", 5]'; do
+  jq --argjson bad "$bad" '.rules[3].selector = $bad' "$BASE_RULES" > "$RULES"
+  reset_log
+  write_response "$RESPONSE" rule_4 0.9
+  TYPESAFE_API_KEY=$KEY run code out err "$BRIEF"
+  expect_code 2 "$code" "a malformed selector field is refused"
+  assert_contains "$err" 'rule selector must be a non-empty array of non-empty strings' "the malformed selector names the field"
+  assert_absent "$LOG/argv" "the malformed selector never reaches the rule matcher"
+  assert_absent "$LOG/quota-axi.calls" "the malformed selector reads no quota"
+done
+pass "rule selector: a malformed field is an actionable configuration error"
 cp "$BASE_RULES" "$RULES"
 
 printf '# all fm-dispatch-resolve tests passed\n'

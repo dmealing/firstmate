@@ -585,6 +585,196 @@ test_branch_outcomes_keep_a_drain_presented_outcome_across_an_index_repair() {
   pass "drain: an outcome the host drain presented but main never acknowledged survives an outcome index repair"
 }
 
+test_close_if_drain_only_closes_non_actionable_and_logs() {
+  local home rc drained inbox
+  home="$TMP_ROOT/drain-only-primary"
+  mkdir -p "$home/state" "$home/config"
+  : > "$home/config/supervision-host"
+  inbox="$home/parent-inbox"
+  mkdir -p "$inbox"
+
+  # Seed a pending no-decision steering note and a visible routine branch outcome:
+  # a mechanical skip must NOT consume either of them.
+  FM_HOME="$home" bash -c '. "$1"; fm_task_inbox_write "$2" mate "quiet throttle notice" no-decision >/dev/null' \
+    _ "$ROOT/bin/fm-task-inbox-lib.sh" "$inbox"
+  FM_HOME="$home" "$ROOT/bin/fm-branch-outcome.sh" append --task demo --verdict routine --summary 'routine awareness note' >/dev/null
+
+  # Case 1: primary working: signal -> provably drain-only, closed mechanically and logged.
+  printf 'working [at=1700000001]: running unit tests\n' > "$home/state/demo.status"
+  FM_HOME="$home" bash -c '. "$1"; fm_wake_append signal demo.status "signal: $2/state/demo.status"' \
+    _ "$ROOT/bin/fm-wake-lib.sh" "$home"
+  FM_HOME="$home" FM_TASK_INBOX="$inbox/mate.inbox" "$ROOT/bin/fm-wake-drain.sh" \
+    --close-if-drain-only --reason "signal: $home/state/demo.status"
+  rc=$?
+  expect_code 0 "$rc" "working: signal with no open decisions/unread/outcomes must close mechanically"
+  [ ! -s "$home/state/.wake-queue" ] || fail "drain-only close must consume the queued wake row"
+  assert_re '^acked:' "$home/state/.watcher-down" "drain-only close must retire the recovery marker"
+  assert_re '^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}Z	primary	signal: .*demo\.status	signal-non-actionable\(working\)	seq=1$' \
+    "$home/state/skipped-wakes.log" "skipped-wakes.log must record time, home kind, wake reason, why, and seq"
+  [ -f "$inbox/mate.inbox/001.msg" ] \
+    || fail "mechanical skip must NOT consume pending no-decision steering notes"
+
+  # Case 2: heartbeat with nothing actionable -> closed mechanically and logged.
+  FM_HOME="$home" bash -c '. "$1"; fm_wake_append heartbeat heartbeat heartbeat' \
+    _ "$ROOT/bin/fm-wake-lib.sh"
+  FM_HOME="$home" "$ROOT/bin/fm-wake-drain.sh" --close-if-drain-only --reason heartbeat
+  rc=$?
+  expect_code 0 "$rc" "no-action heartbeat must close mechanically"
+  [ ! -s "$home/state/.wake-queue" ] || fail "heartbeat close must consume the heartbeat row"
+  assert_re '	primary	heartbeat	heartbeat-no-actionable	seq=2$' "$home/state/skipped-wakes.log" \
+    "skipped-wakes.log must record skipped heartbeat"
+
+  # Next real drain still sees BOTH the quiet steering note and the routine outcome.
+  drained=$(FM_HOME="$home" FM_TASK_INBOX="$inbox/mate.inbox" "$FAKE_CLAUDE" -c '"$0" 2>&1' "$ROOT/bin/fm-wake-drain.sh")
+  assert_contains "$drained" "quiet throttle notice" "quiet steering note must survive mechanical skip until a real drain"
+  assert_contains "$drained" "routine awareness note" "routine branch outcome must survive mechanical skip until a real drain"
+  pass "drain: --close-if-drain-only closes non-actionable primary wakes, logs to skipped-wakes.log, and preserves quiet notes and routine outcomes"
+}
+
+test_close_if_drain_only_conservatively_wakes_on_actionable_or_uncertain() {
+  local home rc log_lines_before
+  home="$TMP_ROOT/drain-only-refuse"
+  mkdir -p "$home/state" "$home/config"
+  : > "$home/config/supervision-host"
+
+  # 1. done: status signal must wake the model and mutate nothing.
+  printf 'done [at=1700000010]: PR https://example.test/o/r/pull/1 checks green\n' > "$home/state/t1.status"
+  FM_HOME="$home" bash -c '. "$1"; fm_wake_append signal t1.status "signal: $2/state/t1.status"' \
+    _ "$ROOT/bin/fm-wake-lib.sh" "$home"
+  rc=0
+  FM_HOME="$home" "$ROOT/bin/fm-wake-drain.sh" --close-if-drain-only --reason "signal: $home/state/t1.status" || rc=$?
+  expect_code 1 "$rc" "done: signal must NOT be skipped"
+  assert_grep 't1.status' "$home/state/.wake-queue" "refused done: wake must remain queued"
+  assert_absent "$home/state/skipped-wakes.log" "refused wake must not append to skipped-wakes.log"
+  : > "$home/state/.wake-queue"
+  rm -f "$home/state/t1.status"
+
+  # 2. UNREAD STATUS (note:) must wake even if current wake is a working: signal on another task.
+  printf 'note [at=1700000011]: answered your question\n' > "$home/state/t2.status"
+  printf 'working [at=1700000012]: still going\n' > "$home/state/t3.status"
+  FM_HOME="$home" bash -c '. "$1"; fm_wake_append signal t3.status "signal: $2/state/t3.status"' \
+    _ "$ROOT/bin/fm-wake-lib.sh" "$home"
+  rc=0
+  FM_HOME="$home" "$ROOT/bin/fm-wake-drain.sh" --close-if-drain-only --reason "signal: $home/state/t3.status" || rc=$?
+  expect_code 1 "$rc" "UNREAD STATUS note: must prevent skipping"
+  assert_grep 't3.status' "$home/state/.wake-queue" "refused wake with UNREAD STATUS must stay queued"
+  rm -f "$home/state/t2.status" "$home/state/t3.status"
+  : > "$home/state/.wake-queue"
+
+  # 3. OPEN DECISIONS on another task must prevent skipping a working: signal.
+  printf 'needs-decision [key=pick]: choose A or B\n' > "$home/state/t4.status"
+  printf 'working [at=1700000013]: coding\n' > "$home/state/t5.status"
+  FM_HOME="$home" bash -c '. "$1"; fm_wake_append signal t5.status "signal: $2/state/t5.status"' \
+    _ "$ROOT/bin/fm-wake-lib.sh" "$home"
+  rc=0
+  FM_HOME="$home" "$ROOT/bin/fm-wake-drain.sh" --close-if-drain-only --reason "signal: $home/state/t5.status" || rc=$?
+  expect_code 1 "$rc" "OPEN DECISIONS must prevent skipping"
+  rm -f "$home/state/t4.status" "$home/state/t5.status"
+  : > "$home/state/.wake-queue"
+
+  # 4. Unprocessed captain BRANCH OUTCOMES must prevent skipping on primary.
+  FM_HOME="$home" "$ROOT/bin/fm-branch-outcome.sh" append --task t6 --verdict captain --summary 'needs captain approval' >/dev/null
+  FM_HOME="$home" bash -c '. "$1"; fm_wake_append heartbeat heartbeat heartbeat' _ "$ROOT/bin/fm-wake-lib.sh"
+  rc=0
+  FM_HOME="$home" "$ROOT/bin/fm-wake-drain.sh" --close-if-drain-only --reason heartbeat || rc=$?
+  expect_code 1 "$rc" "unprocessed captain BRANCH OUTCOMES must prevent skipping"
+  rm -f "$home/state/branch-outcomes.jsonl"
+  : > "$home/state/.wake-queue"
+
+  # 5. Primary home must NOT skip check wakes (such as park-on-review captain notices).
+  FM_HOME="$home" bash -c '. "$1"; fm_wake_append check park-on-review "check: park-on-review: parked t1: PR https://example.test/o/r/pull/1 clean at abc1234;  agent stopped"' \
+    _ "$ROOT/bin/fm-wake-lib.sh"
+  rc=0
+  FM_HOME="$home" "$ROOT/bin/fm-wake-drain.sh" --close-if-drain-only --reason 'check: park-on-review: parked t1' || rc=$?
+  expect_code 1 "$rc" "primary home must keep park-on-review captain notices waking"
+  : > "$home/state/.wake-queue"
+
+  # 6. stale: wake must NEVER be skipped.
+  FM_HOME="$home" bash -c '. "$1"; fm_wake_append stale win1 "stale: win1 unchanged"' _ "$ROOT/bin/fm-wake-lib.sh"
+  rc=0
+  FM_HOME="$home" "$ROOT/bin/fm-wake-drain.sh" --close-if-drain-only --reason "stale: win1 unchanged" || rc=$?
+  expect_code 1 "$rc" "stale: wake must never be skipped"
+  : > "$home/state/.wake-queue"
+
+  log_lines_before=0
+  [ ! -f "$home/state/skipped-wakes.log" ] || log_lines_before=$(wc -l < "$home/state/skipped-wakes.log" | tr -d ' ')
+  [ "${log_lines_before:-0}" -eq 0 ] || fail "no refused wake should have logged to skipped-wakes.log"
+  pass "drain: --close-if-drain-only refuses every actionable, captain-facing, or uncertain wake with zero mutations"
+}
+
+test_close_if_drain_only_pairs_turn_end_with_declared_wait() {
+  local home rc verb case_no=0
+  for verb in paused captain-held working lone; do
+    case_no=$((case_no + 1))
+    home="$TMP_ROOT/drain-only-turn-end-$case_no"
+    mkdir -p "$home/state" "$home/config"
+    : > "$home/config/supervision-host"
+    : > "$home/state/t1.turn-ended"
+    if [ "$verb" != lone ]; then
+      printf '%s [at=1700000001]: waiting on the release window\n' "$verb" > "$home/state/t1.status"
+      FM_HOME="$home" bash -c '. "$1"; fm_wake_append signal t1.status "signal: $2/state/t1.status $2/state/t1.turn-ended"' \
+        _ "$ROOT/bin/fm-wake-lib.sh" "$home"
+    fi
+    FM_HOME="$home" bash -c '. "$1"; fm_wake_append signal t1.turn-ended "signal: $2/state/t1.status $2/state/t1.turn-ended"' \
+      _ "$ROOT/bin/fm-wake-lib.sh" "$home"
+    rc=0
+    FM_HOME="$home" "$ROOT/bin/fm-wake-drain.sh" --close-if-drain-only --reason "signal: $home/state/t1.turn-ended" || rc=$?
+    case "$verb" in
+      paused|captain-held)
+        expect_code 0 "$rc" "$verb: status plus turn-end must close mechanically"
+        [ ! -s "$home/state/.wake-queue" ] || fail "$verb: both rows of the batch must be acknowledged"
+        ;;
+      *)
+        expect_code 1 "$rc" "$verb turn-end must wake the supervisor"
+        assert_grep 't1.turn-ended' "$home/state/.wake-queue" "$verb: the turn-end row must stay queued"
+        ;;
+    esac
+  done
+  pass "drain: a turn-end row closes only beside its task's declared wait"
+}
+
+test_close_if_drain_only_secondmate_info_checks_vs_action_checks() {
+  local sm rc
+  sm="$TMP_ROOT/drain-only-secondmate"
+  mkdir -p "$sm/state" "$sm/config"
+  printf 'worker-mate\n' > "$sm/.fm-secondmate-home"
+
+  # Informational park-on-review confirmation on a secondmate (no captain to notify) closes mechanically.
+  FM_HOME="$sm" bash -c '. "$1"; fm_wake_append check park-on-review "check: park-on-review: parked t1: PR https://example.test/o/r/pull/9 clean at abc1234;  agent stopped; cleaned up t2: PR https://example.test/o/r/pull/10 merged;  lane torn down and its working copy returned"' \
+    _ "$ROOT/bin/fm-wake-lib.sh"
+  FM_HOME="$sm" "$ROOT/bin/fm-wake-drain.sh" --close-if-drain-only --reason "check: park-on-review: parked t1"
+  rc=$?
+  expect_code 0 "$rc" "secondmate informational park-on-review must close mechanically"
+  [ ! -s "$sm/state/.wake-queue" ] || fail "secondmate park-on-review row must be consumed"
+  assert_re '	secondmate	check: park-on-review: parked t1	check-park-on-review-info-secondmate	seq=1$' \
+    "$sm/state/skipped-wakes.log" "skipped-wakes.log must record secondmate park-on-review skip"
+
+  # Actionable park-on-review (closed / cleanup-refused / lost pool slot) MUST wake the secondmate!
+  FM_HOME="$sm" bash -c '. "$1"; fm_wake_append check park-on-review "check: park-on-review: closed t3: PR https://example.test/o/r/pull/11 was closed without merging; the lane needs a decision"' \
+    _ "$ROOT/bin/fm-wake-lib.sh"
+  rc=0
+  FM_HOME="$sm" "$ROOT/bin/fm-wake-drain.sh" --close-if-drain-only --reason "check: park-on-review: closed t3" || rc=$?
+  expect_code 1 "$rc" "actionable park-on-review (closed PR) must wake the secondmate"
+  : > "$sm/state/.wake-queue"
+
+  # merged-* on a secondmate whose task meta is already gone closes mechanically;
+  # merged-* whose task meta still exists (cleanup still needed) MUST wake!
+  : > "$sm/state/t4.meta"
+  FM_HOME="$sm" bash -c '. "$1"; fm_wake_append check merged-t4-url "check: merge landed: t4 https://example.test/o/r/pull/12"' \
+    _ "$ROOT/bin/fm-wake-lib.sh"
+  rc=0
+  FM_HOME="$sm" "$ROOT/bin/fm-wake-drain.sh" --close-if-drain-only --reason "check: merge landed: t4" || rc=$?
+  expect_code 1 "$rc" "secondmate merged-* with live t4.meta must wake for cleanup"
+
+  rm -f "$sm/state/t4.meta"
+  FM_HOME="$sm" "$ROOT/bin/fm-wake-drain.sh" --close-if-drain-only --reason "check: merge landed: t4"
+  rc=$?
+  expect_code 0 "$rc" "secondmate merged-* after cleanup must close mechanically"
+  assert_re '	secondmate	check: merge landed: t4	check-merged-cleaned-secondmate	seq=3$' \
+    "$sm/state/skipped-wakes.log" "skipped-wakes.log must record secondmate merged skip"
+  pass "drain: secondmate closes strictly informational park-on-review and post-cleanup merged checks while waking on action checks"
+}
+
 fm_test_run \
   test_report_surface_enforces_actor_turn_and_scope \
   test_report_after_the_return_is_queued_for_main \
@@ -602,4 +792,8 @@ fm_test_run \
   test_branch_outcomes_date_an_outcome_carried_across_a_switch_off_pi \
   test_branch_outcomes_keep_an_unshown_outcome_until_acknowledged \
   test_branch_outcomes_keep_a_drain_presented_outcome_across_a_switch_to_pi \
-  test_branch_outcomes_keep_a_drain_presented_outcome_across_an_index_repair
+  test_branch_outcomes_keep_a_drain_presented_outcome_across_an_index_repair \
+  test_close_if_drain_only_closes_non_actionable_and_logs \
+  test_close_if_drain_only_conservatively_wakes_on_actionable_or_uncertain \
+  test_close_if_drain_only_pairs_turn_end_with_declared_wait \
+  test_close_if_drain_only_secondmate_info_checks_vs_action_checks
