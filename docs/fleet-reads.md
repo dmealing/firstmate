@@ -142,8 +142,8 @@ Every change digest in this home written in a window: the last `--days N` days (
 | ----------- | ------- |
 | `since`, `until` | The window, in Unix seconds |
 | `count`     | Digests in the window |
-| `flagged`   | How many of them record a tripped focus rule |
-| `digests[]` | Newest first: `task`, `written_at`, `valid`, `live` (the task still has a record), `pr_url`, `forge`, `summary`, `types`, `groups` (count), `flags` (count), `flagged`, `size` and `risk` (the largest across groups), `harness`, `model`, `effort`, `lines` |
+| `flagged`   | How many of them record a tripped focus rule or have a `flags` that is not a list |
+| `digests[]` | Newest first: `task`, `written_at`, `valid` (the digest names the schema this firstmate knows), `live` (the task still has a record), `pr_url`, `forge`, `summary`, `types`, `groups` (count), `flags` (count), `flagged`, `size` and `risk` (the largest across groups), `harness`, `model`, `effort`, `lines` |
 
 A digest that is not a JSON object is listed with only `task`, `written_at`, and `valid` false.
 `harness`, `model`, and `effort` come from the recorded provenance, else the task's live record; `lines` comes only from the recorded provenance.
