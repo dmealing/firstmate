@@ -234,6 +234,8 @@ claude-compact-window|200
 claude-compact-window|100000
 claude-compact-window|149999
 claude-compact-window|1000001
+claude-compact-window|100000
+claude-compact-window|149999
 crew-dispatch.json|
 crew-dispatch.json|{} {}
 lavish-axi-host|a b

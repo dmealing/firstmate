@@ -34,12 +34,11 @@
 # Primary config/supervision-host-off is the fleet's supervision-host opt-out,
 # so a primary that opts out opts every secondmate home out too, while each
 # home's config/supervision-host engine line stays its own.
-# Primary config/claude-compact-window is the fleet's Claude context window,
-# so a secondmate's own claude crewmates compact at the same size, and primary
-# config/claude-worker-plugins-off keeps the same plugins out of them, and
-# primary config/claude-worker-lean gives them the same lean start profile,
-# and primary config/claude-secondmate-lean gives their own secondmates the
-# lean secondmate profile.
+# Primary config/claude-compact-window is the fleet's Claude context window, so
+# a secondmate's own claude crewmates compact at the same size, and primary config/claude-worker-plugins-off keeps the same
+# plugins out of them, and primary config/claude-worker-lean gives them the
+# same lean start profile, and primary config/claude-secondmate-lean gives
+# their own secondmates the lean secondmate profile.
 # It also pushes
 # the one primary-authoritative shared captain-preference file,
 # data/captain-shared.md, into each secondmate home's data/ as a read-only copy.

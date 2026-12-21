@@ -584,7 +584,7 @@ EOF
     printf 'STEERING NOTES (batched no-decision notes from your steering inbox; acknowledged on presentation, no reply required):\n'
     for rec in "${records[@]}"; do
       at=$(awk '$0 == "--" { exit } /^at=/ { sub(/^at=/, ""); print; exit }' "$rec" 2>/dev/null || true)
-      body=$(fm_task_inbox_body "$rec") || exit 1
+      body=$(fm_task_inbox_body "$rec") || continue
       printf -- '--- [%s%s] ---\n' "${rec##*/}" "${at:+ at=$at}"
       printf '%s' "$body"
       case "$body" in

@@ -3,7 +3,7 @@
 #
 # Usage:
 #   bin/fm-role.sh report
-#   bin/fm-role.sh check <project-dir> [upstream-consent <scope>]
+#   bin/fm-role.sh check <project-dir> [mode <mode>] [upstream-consent <scope>]
 #
 #   report   prints one line: fm-role: <user|maintainer> [<scope>] (<source>)
 #            and, when a malformed or unverified input forced a closed result,
@@ -17,8 +17,10 @@
 #            contract there, exits 1 and prints "refused: <reason>" when it may
 #            not, and exits 2 with "not a self-repository task" when the task
 #            project is not firstmate's own repository (the boundary does not
-#            apply). The optional `upstream-consent <scope>` argument is the
-#            recorded per-task consent a dispatcher captured.
+#            apply). The optional `mode <mode>` argument is the task's delivery
+#            mode; omitted, the check assumes no-mistakes. The optional
+#            `upstream-consent <scope>` argument is the recorded per-task consent
+#            a dispatcher captured.
 #
 # bin/fm-role-lib.sh owns the schema summary and mechanics;
 # docs/configuration.md "Firstmate role" owns the operator-facing schema.
@@ -52,14 +54,19 @@ report)
 check)
   proj=${2:-}
   [ -n "$proj" ] || {
-    echo "usage: bin/fm-role.sh check <project-dir> [upstream-consent <scope>]" >&2
+    echo "usage: bin/fm-role.sh check <project-dir> [mode <mode>] [upstream-consent <scope>]" >&2
     exit 1
   }
+  mode=no-mistakes
+  if [ "${3:-}" = mode ]; then
+    mode=${4:-}
+    set -- "$1" "$2" "${@:5}"
+  fi
   consent=
   if [ "${3:-}" = upstream-consent ]; then
     consent=${4:-}
   fi
-  if fm_role_gate_self_publish "$FM_HOME" "$CONFIG" "$proj" "$FM_ROOT" "$consent"; then
+  if fm_role_gate_self_publish "$FM_HOME" "$CONFIG" "$proj" "$FM_ROOT" "$consent" "$mode"; then
     printf 'authorized: %s\n' "$FM_ROLE_PUB_AUTHORITY"
     exit 0
   else
@@ -73,10 +80,10 @@ check)
   exit 1
   ;;
 -h | --help | help)
-  sed -n '3,25p' "$0"
+  sed -n '3,27p' "$0"
   ;;
 *)
-  sed -n '3,25p' "$0" >&2
+  sed -n '3,27p' "$0" >&2
   exit 1
   ;;
 esac
