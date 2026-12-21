@@ -667,9 +667,11 @@
 #   Launch templates live in launch_template() below; placeholders replaced before launch:
 #     __BRIEF__    absolute path to data/<task-id>/brief.md
 #     __CLAUDERESUME__ optional relaunch-only `--resume <session-id> ` that keeps a
-#                  Claude replacement on the conversation recorded in the task
-#                  record's claude_session_id (relaunch_claude_resume_args below
-#                  owns it; empty on every fresh spawn and every other harness)
+#                  Claude replacement on its recorded conversation: a second
+#                  mate's from its own home's session lock, a Rex worker's from
+#                  the task record's claude_session_id
+#                  (secondmate_claude_resume_id and relaunch_claude_resume_args
+#                  below own it; empty on every fresh spawn and other harness)
 #     __CLAUDEPERMFLAG__ the claude permission flag selected by config/claude-permission-mode
 #     __CLAUDEADDDIRS__ quoted --add-dir flags granting exactly this task's
 #                  Firstmate channel directories (claude_add_dirs_flag below;
@@ -4243,6 +4245,41 @@ relaunch_claude_resume_args() {  # <harness> <backend> <prior-harness> <prior-se
   rex_claude_resume_enabled || return 0
   id=$(fm_control_claude_resumable_session "$(claude_config_root)" "$prior" "${4-}") || return 0
   printf -- '--resume %s ' "$(shell_quote "$id")"
+}
+
+# secondmate_claude_resume_id: the conversation a relaunched Claude second mate
+# reopens, on every backend and whichever account the replacement runs on: the
+# session id bin/fm-lock.sh recorded in that mate's own home, whose transcript
+# started in that home. Prints nothing, and says why on stderr, when the
+# replacement has to start fresh.
+secondmate_claude_resume_id() {  # <id> <home> <prior-harness>
+  local task=$1 home=$2 prior=$3 recorded id
+  home=$(cd -P -- "$home" 2>/dev/null && pwd -P) || home=$2
+  _fm_wake_require_session_lock
+  if [ "$prior" != claude ]; then
+    echo "notice: second mate $task starts a fresh conversation: it last ran on ${prior:-an unrecorded harness}, not claude" >&2
+  elif ! recorded=$(fm_session_lock_recorded_session_id "$home/state"); then
+    echo "notice: second mate $task starts a fresh conversation: its home records no Claude session id" >&2
+  elif ! id=$(fm_control_claude_resumable_session "$(claude_config_root)" "$prior" "$recorded" "$home"); then
+    echo "notice: second mate $task starts a fresh conversation: Claude holds no transcript of recorded session $recorded for its home" >&2
+  else
+    printf '%s' "$id"
+  fi
+}
+
+# secondmate_relaunch_note: what a relaunched Claude second mate reads after its
+# charter. A resumed session gets no startup digest from its session-start hook,
+# so it is told to run session start itself, which also takes the session lock.
+secondmate_relaunch_note() {  # <resumed-session-id>
+  [ -n "$1" ] || [ -n "${FM_CONTROL_RELAUNCH_NOTE:-}" ] || return 0
+  printf '\n## Relaunch note\n\n'
+  if [ -n "$1" ]; then
+    printf '%s\n' \
+      "You were stopped and relaunched, and this is your previous conversation, resumed." \
+      "Time has passed and records may have changed since its last message, so run \`bin/fm-session-start.sh\` once now, before anything else: it takes your session lock and prints your current durable records." \
+      "Then continue the work you had under way."
+  fi
+  [ -z "${FM_CONTROL_RELAUNCH_NOTE:-}" ] || printf '\n%s\n' "$FM_CONTROL_RELAUNCH_NOTE"
 }
 
 # record_claude_session_id: store the session id of the Claude worker now
@@ -8389,7 +8426,18 @@ if [ "$RELAUNCH" -eq 1 ]; then
 fi
 LAUNCH=${LAUNCH//__PIRESUME__/$RESUME_ARGS}
 CLAUDE_RESUME_ARGS=
-if [ "$RELAUNCH" -eq 1 ]; then
+SECONDMATE_RESUME_ID=
+if [ "$RELAUNCH" -eq 1 ] && [ "$KIND" = secondmate ]; then
+  if [ "$HARNESS" = claude ]; then
+    SECONDMATE_RESUME_ID=$(secondmate_claude_resume_id "$ID" "$WT" "$RELAUNCH_PRIOR_HARNESS") || SECONDMATE_RESUME_ID=
+  fi
+  if [ -n "$SECONDMATE_RESUME_ID" ]; then
+    CLAUDE_RESUME_ARGS="--resume $(shell_quote "$SECONDMATE_RESUME_ID") "
+    # Claude otherwise stops a conversation that another account started at a
+    # "This session belongs to another account" dialog whose default is exit.
+    LAUNCH="CLAUDE_CODE_DISABLE_ACCOUNT_DIALOG=1 $LAUNCH"
+  fi
+elif [ "$RELAUNCH" -eq 1 ]; then
   CLAUDE_RESUME_ARGS=$(relaunch_claude_resume_args "$HARNESS" "$BACKEND" "$RELAUNCH_PRIOR_HARNESS" "$RELAUNCH_PRIOR_CLAUDE_SESSION") || CLAUDE_RESUME_ARGS=
 fi
 LAUNCH=${LAUNCH//__CLAUDERESUME__/$CLAUDE_RESUME_ARGS}
@@ -8536,7 +8584,12 @@ case "$LAUNCH" in
     secondmate) brief_opstate="$PROJ_ABS/state" ;;
     *) brief_opstate=$STATE ;;
   esac
-  brief_doorbell=$(FM_STATE_OVERRIDE="$brief_opstate" "$FM_ROOT/bin/fm-operational-input.sh" record launch-brief <"$BRIEF") || {
+  brief_note=
+  if [ "$RELAUNCH" -eq 1 ] && [ "$KIND" = secondmate ]; then
+    brief_note=$(secondmate_relaunch_note "$SECONDMATE_RESUME_ID")
+  fi
+  brief_doorbell=$({ cat -- "$BRIEF" && { [ -z "$brief_note" ] || printf '\n%s\n' "$brief_note"; }; } \
+    | FM_STATE_OVERRIDE="$brief_opstate" "$FM_ROOT/bin/fm-operational-input.sh" record launch-brief) || {
     echo "error: could not publish the launch brief for $ID as an operational-inbox record under $brief_opstate; $HARNESS strips the typed operational marker, so the worker was not launched" >&2
     exit 1
   }

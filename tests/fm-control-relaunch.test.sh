@@ -3373,6 +3373,93 @@ test_herdr_rebind_stays_in_the_recorded_session() {
   pass "reclaim: a herdr rebind is created in the session the record names, never the ambient one"
 }
 
+# sm_claude_case: a Claude second mate last run on account folder a and now
+# pinned to b, where both folders link one session store.
+SM_CLAUDE_SESSION=0a1b2c3d-1111-4222-8333-444455557777
+sm_claude_case() {  # <name> <id>
+  local dir id=$2 acct
+  dir=$(new_case "$1" "$id")
+  add_ship_task "$dir" "$id" claude
+  make_claude_auth_stub "$dir"
+  printf 'claude' > "$dir/fake/command"
+  printf 'claude' > "$dir/fake/becomes"
+  mkdir -p "$dir/wt/state" "$dir/wt/data" "$dir/wt/bin" "$dir/store/p" \
+    "$dir/home/config/secondmate-accounts/$id" "$dir/a" "$dir/b"
+  printf '%s\n' "$id" > "$dir/wt/.fm-secondmate-home"
+  printf '# agents\n' > "$dir/wt/AGENTS.md"
+  printf '# charter\n' > "$dir/wt/data/charter.md"
+  printf 'claude\n' > "$dir/home/config/secondmate-harness"
+  {
+    printf 'window=fmses:fm-%s\nendpoint_task_id=%s\n' "$id" "$id"
+    printf 'worktree=%s\nproject=%s\nhome=%s\n' "$dir/wt" "$dir/wt" "$dir/wt"
+    printf 'harness=claude\nkind=secondmate\nmode=secondmate\nyolo=off\nmodel=default\neffort=default\n'
+    printf 'account=%s\n' "$dir/a"
+  } > "$dir/home/state/$id.meta"
+  for acct in a b; do
+    : > "$dir/$acct/.credentials.json"
+    ln -s "$dir/store" "$dir/$acct/projects"
+  done
+  printf '%s\n' "$dir/b" > "$dir/home/config/secondmate-accounts/$id/claude-account"
+  printf '%s\n' "$SM_CLAUDE_SESSION" > "$dir/wt/state/.lock-session"
+  {
+    printf '{"type":"mode","sessionId":"%s"}\n' "$SM_CLAUDE_SESSION"
+    printf '{"type":"user","cwd":"%s","sessionId":"%s"}\n' "$(cd -P "$dir/wt" && pwd -P)" "$SM_CLAUDE_SESSION"
+  } > "$dir/store/p/$SM_CLAUDE_SESSION.jsonl"
+  printf '%s' "$dir"
+}
+
+test_claude_secondmate_relaunch_resumes_across_accounts() {
+  local dir out rc=0 id=rl-sm-res launched message
+  dir=$(sm_claude_case sm-resume "$id")
+  out=$(run_control "$dir" "$id" relaunch --note "Moved to the second account.") || rc=$?
+  expect_code 0 "$rc" "a Claude second mate should relaunch onto its new account: $out"
+  launched=$(cat "$dir/fake/literal")
+  assert_contains "$launched" "CLAUDE_CONFIG_DIR='$dir/b'" "the replacement must run on the new account"
+  assert_contains "$launched" "claude --resume '$SM_CLAUDE_SESSION' " \
+    "the replacement must reopen the session the mate's own home recorded"
+  assert_contains "$launched" "CLAUDE_CODE_DISABLE_ACCOUNT_DIALOG=1" \
+    "a resume under another account must not stop at Claude's account dialog"
+  assert_not_contains "$out" "starts a fresh conversation" "a resume must not report a fresh start"
+  message=$(cat "$dir/wt/state/operational-inbox/"*.msg)
+  assert_contains "$message" "# charter" "the resumed mate must still receive its charter"
+  assert_contains "$message" "bin/fm-session-start.sh" \
+    "the resumed mate must be told to re-read its records and take its lock"
+  assert_contains "$message" "Moved to the second account." "the resumed mate must receive the relaunch note"
+  [ "$(cat "$dir/wt/data/charter.md")" = "# charter" ] || fail "the standing charter must stay untouched"
+  pass "fm-control relaunch: a Claude second mate resumes its own conversation on another account"
+}
+
+test_claude_secondmate_relaunch_starts_fresh_without_its_own_conversation() {
+  local dir out rc id shape reason launched
+  for shape in unrecorded missing foreign other-harness; do
+    id="rl-sm-$shape"
+    dir=$(sm_claude_case "sm-fresh-$shape" "$id")
+    case "$shape" in
+      unrecorded) rm "$dir/wt/state/.lock-session"; reason="records no Claude session id" ;;
+      missing) rm "$dir/store/p/$SM_CLAUDE_SESSION.jsonl"; reason="holds no transcript" ;;
+      foreign)
+        printf '{"type":"user","cwd":"%s"}\n' "$dir/other-mate" > "$dir/store/p/$SM_CLAUDE_SESSION.jsonl"
+        reason="holds no transcript" ;;
+      other-harness)
+        sed -i.bak 's/^harness=claude$/harness=codex/; /^account=/d' "$dir/home/state/$id.meta"
+        printf 'codex' > "$dir/fake/command"
+        reason="last ran on codex" ;;
+    esac
+    rc=0
+    out=$(run_control "$dir" "$id" relaunch) || rc=$?
+    expect_code 0 "$rc" "$shape: the second mate should still relaunch: $out"
+    launched=$(cat "$dir/fake/literal")
+    assert_contains "$launched" "claude --dangerously-skip-permissions" "$shape: a fresh Claude must launch"
+    assert_not_contains "$launched" "--resume" "$shape: no conversation may be resumed"
+    assert_not_contains "$launched" "CLAUDE_CODE_DISABLE_ACCOUNT_DIALOG" "$shape: a fresh launch keeps the account dialog"
+    assert_contains "$out" "second mate $id starts a fresh conversation" "$shape: the fresh start must be reported"
+    assert_contains "$out" "$reason" "$shape: the report must say why"
+    assert_not_contains "$(cat "$dir/wt/state/operational-inbox/"*.msg)" "Relaunch note" \
+      "$shape: a fresh mate must not be told it was resumed"
+  done
+  pass "fm-control relaunch: a Claude second mate without its own conversation starts fresh and says why"
+}
+
 # A Rex Server stop discards the session, so the recorded block reads gone and
 # the relaunch rebinds into a fresh block. Runs against the shared stateful rex
 # fake (tests/rex-fake-fixture.sh); the real rex CLI is never called.
@@ -3867,6 +3954,8 @@ test_herdr_reclaim_adopts_a_pane_that_outlived_its_server
 test_herdr_exit_reports_already_stopped_when_the_pane_outlived_its_server
 test_herdr_rebind_stays_in_the_recorded_session
 test_herdr_reclaim_refuses_an_agent_that_came_back
+test_claude_secondmate_relaunch_resumes_across_accounts
+test_claude_secondmate_relaunch_starts_fresh_without_its_own_conversation
 test_rex_claude_relaunch_resumes_the_recorded_conversation
 test_rex_claude_relaunch_keeps_the_recorded_pr_identity
 test_rex_pi_to_claude_relaunch_does_not_resume_an_old_claude_session
