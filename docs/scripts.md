@@ -17,9 +17,18 @@ The shared no-mistakes gate lifecycle boundary is summarized in [architecture.md
 | `fm-fleet-snapshot.sh`   | Print structured fleet snapshot JSON and refresh only its parent-side remote-ledger cache (schema `fm-fleet-snapshot.v1`) |
 | `fm-home-summary-refresh.sh` | Atomically publish this home's structured summary ledger                         |
 | `fm-fleet-ledger.sh`     | Append the opt-in fleet activity ledger's records ([contract](fleet-ledger.md))      |
-| `fm-fleet-read.sh`       | Print read-only JSON of a task's screen, validation, commits, or PR checks, or a home's gate runs or queue order ([contract](fleet-reads.md)) |
+| `fm-fleet-read.sh`       | Print read-only JSON of a task's screen, validation, commits, PR checks, or change digest, or a home's gate runs, change digests, or queue order ([contract](fleet-reads.md)) |
 | `fm-settings.sh`         | List, read, validate, and change one home's documented settings as JSON or TOON ([contract](configuration.md#settings-command-binfm-settingssh)) |
 | `fm-fleet-view.sh`       | Render the fleet snapshot as a human Markdown view                                   |
+| `fm-state-card.sh`       | Print the bounded, byte-stable state card a fresh decision conversation reads, projected from the fleet snapshot's home summary |
+| `fm-router.sh`           | Class a wake event by a fixed rule table with no model, and log the verdict; only the opt-in dispatcher acts on it |
+| `fm-dispatcher.sh`       | Run the opt-in, model-free service that gives each wake to a script or to one fresh decision conversation ([contract](dispatcher.md)) |
+| `fm-dispatcher-lib.sh`   | One owner of the rule for who owns a home's wakes, and of the dispatcher's records    |
+| `fm-decision.sh`         | Decide one dispatched event, then journal and acknowledge it                          |
+| `fm-decision-lib.sh`     | Build a decision's message and read its result, shared by the live path and the replay |
+| `fm-followup.sh`         | Record, list, and fire what to look at again on a task's state or at a time           |
+| `fm-catch-up.sh`         | Tell the live session, when the captain types, what was decided since                 |
+| `fm-decision-replay.sh`  | Replay a home's recorded wake events through fresh read-only decision conversations, logging commands instead of running them, within a spend budget |
 | `fm-bearings-snapshot.sh` | Project the bounded remote-ledger fleet snapshot to compact TOON; `--include-prs` adds live GitHub enrichment |
 | `fm-bearings-board.sh`   | Build and arm the stable interactive `/bearings lavish` fleet board                  |
 | `fm-lavish-url.sh`       | Capture a website into an armed Lavish review and route its feedback to a project backlog |
@@ -39,6 +48,7 @@ The shared no-mistakes gate lifecycle boundary is summarized in [architecture.md
 | `fm-notes-audit.sh`      | Run the report-only notes audit on the home's local pi model, refusing without one, and say when the biweekly Sunday run is due |
 | `fm-ask-freshness.sh`    | Check, when the opt-in freshness gate is enabled, that every triage-report row's timestamp is within the allowed age before the row becomes a captain ask |
 | `fm-brief.sh`            | Scaffold ship (explicit `--mode`, plus the project's registered `--forge` and `--pr`), scout, secondmate-charter, and Herdr-lab briefs, with Captain's intent and Firstmate spec subsections on ship/scout |
+| [`fm-change-digest-lib.sh`](../bin/fm-change-digest-lib.sh) | Own the ship worker's change digest instruction, the default change types, the merge-time flag read, and firstmate-measured provenance ([meaning](change-digest.md)) |
 | [`fm-dod-lib.sh`](../bin/fm-dod-lib.sh) | Own ship/scout worker role scope, ship definitions of done, the named-head reachability gate on ship `done:` acceptance, and the no-mistakes `--intent` contract |
 | `fm-brief-heading-lib.sh` | Single owner of reading a brief's sections, shared by the `--intent` contract, spawn and promotion validation, and `fm-dispatch-resolve.sh` |
 | `fm-herdr-lab.sh`        | Provision and guardedly operate an isolated, never-default Herdr lab session         |
@@ -72,6 +82,11 @@ The shared no-mistakes gate lifecycle boundary is summarized in [architecture.md
 | `fm-kimi-turnend-hook.sh` | Surgically install or remove Kimi's guarded global crew turn-end hook                |
 | `fm-arm-pretool-check.sh` | Stable PreToolUse transport for the watcher-arm command policy (docs/arm-pretool-check.md) |
 | `fm-arm-command-policy.mjs` | Semantic owner of the watcher-arm PreToolUse policy (docs/arm-pretool-check.md)   |
+| `fm-permission-hook.sh`  | PermissionRequest hook that settles a permission prompt by `config/permission-prompts` ([contract](permission-prompts.md)) |
+| `fm-permission.sh`       | List and answer the permission prompts sessions are stopped at, and read the record of past ones ([contract](permission-prompts.md)) |
+| `fm-permission-lib.sh`   | Shared records of waiting and finished permission prompts, sourced by both scripts above |
+| `fm-rm-pretool-check.sh` | PreToolUse hook that refuses a possibly-empty-variable `rm` before Claude Code prompts for it (docs/rm-guard.md) |
+| `fm-rm-command-policy.mjs` | Semantic owner of the rm-guard policy and its rewrite (docs/rm-guard.md) |
 | `fm-subagent-pretool-check.sh` | Primary-home delegation-shape PreToolUse guard (docs/subagent-guard.md) |
 | `fm-supervision-instructions.sh` | Render the session-start primary-harness supervision block or the one-line repair instruction |
 | `fm-home-seed.sh`        | Transactionally provision a local secondmate home and maintain `data/secondmates.md` |
@@ -105,6 +120,7 @@ The shared no-mistakes gate lifecycle boundary is summarized in [architecture.md
 | `fm-review-diff.sh`      | Review a crewmate branch or resolved PR head against the authoritative base          |
 | `fm-marker-lib.sh`       | Compatibility entry point for the from-firstmate carrier owned by `fm-operational-input.sh` |
 | `fm-task-inbox-lib.sh`   | Single owner of durable steering-inbox records, acknowledgement, doorbells, and the delivery-attempt ladder |
+| `fm-task-inbox-ack.sh`   | Acknowledge steering-inbox records by moving them into `handled/` and writing their receipt, so no model turn is spent on it (`fm-task-inbox-lib.sh` owns the layout) |
 | `fm-pending-reply-lib.sh` | Parent-owned secondmate pending-reply expectations, recovery, and keyed escalation lifecycle |
 | `fm-secondmate-report.sh` | Optional helper that resolves the parent channel itself and appends a correlated status or document-pointer report, with opt-in child results ([configuration](configuration.md#correlated-reply-child-state-configreply-child-state)) |
 | `fm-extension.mjs`       | Bind, inspect, verify, and strictly invoke trusted external process-event adapter packages |
@@ -117,9 +133,12 @@ The shared no-mistakes gate lifecycle boundary is summarized in [architecture.md
 | `fm-procevent-remote-reply.sh` | Relay the remote-secondmate status stream through non-destructive process-event deltas |
 | `fm-procevent-quota.sh`  | Wake Firstmate when tracked quota drops below a threshold, is exhausted, or cannot be polled |
 | `fm-procevent-when.sh`   | Fire a trust-bound deterministic action at most once when its registered condition holds, then wake with the outcome |
-| `fm-procevent-attention.sh` | Run the per-home answer listener for the opt-in attention page: relay captain answers into the keyed intake and write results back ([contract](attention-ledger.md)) |
-| `fm-attention.sh`        | Publish this home's captain calls to the opt-in attention page, serve its page server, and re-check aged calls ([contract](attention-ledger.md)) |
-| `fm-attention-lib.sh`    | Shared helpers for the attention page's flag reading, home identity, CLI name, and item keys, sourced by `fm-attention.sh` and `fm-procevent-attention.sh` |
+| `fm-procevent-quarterdeck.sh` | Run the per-home answer listener for opt-in Quarterdeck: relay captain answers into the keyed intake and write results back ([contract](quarterdeck.md)) |
+| `fm-quarterdeck.sh`      | Publish this home's captain calls to opt-in Quarterdeck, serve its server, and re-check aged calls ([contract](quarterdeck.md)) |
+| `fm-quarterdeck-lib.sh`  | Shared helpers for Quarterdeck flag reading, home identity, CLI name, and item keys, sourced by `fm-quarterdeck.sh` and `fm-procevent-quarterdeck.sh` |
+| `fm-procevent-attention.sh` | One-release compatibility wrapper delegating to `fm-procevent-quarterdeck.sh` ([contract](quarterdeck.md)) |
+| `fm-attention.sh`        | One-release compatibility wrapper delegating to `fm-quarterdeck.sh` ([contract](quarterdeck.md)) |
+| `fm-attention-lib.sh`    | One-release compatibility wrapper exposing legacy `fm_attention_*` helpers backed by `fm-quarterdeck-lib.sh` ([contract](quarterdeck.md)) |
 | `fm-gate-refuse-lib.sh`  | Shared gate-context lifecycle boundary for real and lab homes                      |
 | `fm-watch-arm.sh`        | Verified home-scoped watcher arm wrapper with loud cycle endings and bounded lifecycle ledger |
 | `fm-codex-stop-park.sh`  | Register native Codex sessions under the [Stop park configuration](configuration.md#codex-native-stop-park-configcodex-stop-park) and park supervision in the asynchronous Stop hook, delivering wakes through the native thread queue |
@@ -154,13 +173,13 @@ The shared no-mistakes gate lifecycle boundary is summarized in [architecture.md
 | `fm-credential-source-lib.sh` | Single owner of the declared credential-source schema and its adapters, read by `fm-dispatch-resolve.sh` and checked by `fm-bootstrap.sh` |
 | `fm-quota-choose.sh`     | Choose the first candidate with known positive quota from an ordered harness:model list |
 | `fm-vendor-auth-probe.sh`| Run one hard-bounded, non-destructive authentication probe of a named vendor CLI and report the fact |
-| `fm-wake-drain.sh`       | Present and acknowledge the current actor's claimed wake rows alongside status, outcome-backstop, decision, divergence, supervision-host outcome, recovery, and supervision checks |
+| `fm-wake-drain.sh`       | Present and acknowledge the current actor's claimed wake rows alongside status, outcome-backstop, decision, divergence, supervision-host outcome, recovery, and supervision checks; `--close-if-drain-only` and `--auto-merge-if-ready` close provably drain-only attended wakes and merge eligible green PRs without a model turn ([supervision host](supervision-host.md#attended)) |
 | `fm-wake-grant.sh`       | Serialize Pi supervision-branch wake-row claim activation, publication, release, and deactivation |
 | `fm-wake-lib.sh`         | Shared durable wake queue, recovery generations, portable locks, and watcher identity/health helpers |
 | `fm-path-lib.sh`         | Fork-free `dirname`/`basename` equivalents with no source-time side effects             |
 | `fm-classify-lib.sh`     | Shared wake classification, durable keyed-decision folds and scans, unread status selection, home-owned status-append ranges, and bounded latest-event snapshots |
-| `fm-send.sh`             | Steer a task via a durable inbox record plus doorbell, or send a supported key or typed harness invocation through the recorded backend |
-| `fm-branch-prompt.sh`    | Emit the shared supervision branch's byte-stable system prompt ([pi-supervision-branch.md](pi-supervision-branch.md), [supervision-host.md](supervision-host.md)) |
+| `fm-send.sh`             | Steer a task via a durable inbox record plus doorbell (`--no-decision` records a quiet note with no doorbell), or send a supported key or typed harness invocation through the recorded backend |
+| `fm-branch-prompt.sh`    | Emit the shared supervision branch's byte-stable system prompt, or with `--decision` the fixed prompt of a fresh decision conversation ([pi-supervision-branch.md](pi-supervision-branch.md), [supervision-host.md](supervision-host.md)) |
 | `fm-branch-outcome.sh`   | Own the supervision branch's append-only outcome store, cursors, bounded status-coverage indexes, and session-start replay |
 | `fm-lease.sh`            | Claim, release, inspect, and sweep per-task supervision leases                       |
 | `fm-lease-lib.sh`        | One owner of the supervision lease contract and the main-only role-partition guards  |

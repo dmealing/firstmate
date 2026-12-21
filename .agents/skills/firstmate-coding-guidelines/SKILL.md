@@ -112,9 +112,12 @@ Run `bin/fm-doc-audience-check.sh`; it enforces classification, README setup rou
 
 ## No-mistakes test configuration
 
-Never configure a deterministic suite-walk `commands.test` in any repository's no-mistakes config, whether it selects the full suite, changed tests, a family, or a fixed script list.
-Targeted validation belongs to the no-mistakes evidence path, while CI owns broad deterministic regression coverage.
-A pinned suite walk makes every validation round many times slower than the targeted path (measured at 32.7 against 3.6 minutes per validation).
+Validation uses only a repository's own existing tests, in every repository.
+Configure `commands.test` in its no-mistakes config to run only the existing test scripts the change touches, and set `test.live_evidence: false` so a passing run starts no Test agent.
+Never point `commands.test` at the full suite or a test family: CI owns broad deterministic regression coverage, and a suite walk was measured at 32.7 against 3.6 minutes per validation.
+The command must finish inside the gate's time limit, leave nothing running, and fail when any touched test fails.
+`test.instructions` then reach an agent only after that command fails, so keep them to repairing the failure and to safety bounds.
+In this repository the command is `bin/fm-test-run.sh --touched`, whose header owns the selection.
 
 ## Repo style rules
 

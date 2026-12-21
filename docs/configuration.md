@@ -9,10 +9,10 @@ Start with the directory layout, then use the setting reference for the behavior
 | --- | --- |
 | Firstmate's code, private files, or project location | [FM_HOME](#fm_home) and [operational home layout](#operational-home-layout-and-state) |
 | Task windows and worker tools | [Runtime backend](#runtime-backend-configbackend--fm_backend) and [harness support](#harness-support) |
-| Worker permissions, accounts, or environment | [Codex approval review](#codex-automatic-approval-review), [Claude permission mode](#claude-permission-mode-configclaude-permission-mode), [Codex permission mode](#codex-permission-mode-configcodex-permission-mode), [persistent managed-policy failover](#persistent-managed-policy-failover), [Claude worker compact window](#claude-worker-compact-window-configclaude-compact-window), [Claude worker start-prompt trim](#claude-worker-start-prompt-trim-configclaude-worker-plugins-off), [Claude lean worker profile](#claude-lean-worker-profile-configclaude-worker-lean), [Claude worker Remote Control](#claude-worker-remote-control-configworker-remote-control), [worker account pin](#worker-account-pin-configclaude-account-configpi-account), [several Claude accounts](#several-claude-accounts-configclaude-accounts), [several Codex accounts](#several-codex-accounts-configcodex-accounts), [worker tool exclusions](#worker-tool-exclusions-configcrew-exclude-tools), [worker launch environment](#worker-launch-environment-configlaunch-env-allowlist), and its [Orca environment source](#orca-environment-source-configlaunch-env-tmux-session) |
+| Worker permissions, accounts, or environment | [Codex approval review](#codex-automatic-approval-review), [Claude permission mode](#claude-permission-mode-configclaude-permission-mode), [permission prompts](#permission-prompts-configpermission-prompts), [Codex permission mode](#codex-permission-mode-configcodex-permission-mode), [persistent managed-policy failover](#persistent-managed-policy-failover), [Claude worker compact window](#claude-worker-compact-window-configclaude-compact-window), [Claude worker start-prompt trim](#claude-worker-start-prompt-trim-configclaude-worker-plugins-off), [Claude lean worker profile](#claude-lean-worker-profile-configclaude-worker-lean), [Claude worker Remote Control](#claude-worker-remote-control-configworker-remote-control), [worker account pin](#worker-account-pin-configclaude-account-configpi-account), [several Claude accounts](#several-claude-accounts-configclaude-accounts), [several Codex accounts](#several-codex-accounts-configcodex-accounts), [worker tool exclusions](#worker-tool-exclusions-configcrew-exclude-tools), [worker launch environment](#worker-launch-environment-configlaunch-env-allowlist), and its [Orca environment source](#orca-environment-source-configlaunch-env-tmux-session) |
 | Backlog, preferences, and memory | [Backlog backend](#backlog-backend-taskstoml--configbacklog-backend), [captain preferences](#captain-preferences-datacaptainmd--datacaptain-sharedmd), [external memory tiers](#external-memory-tiers-memory-layering-section), [record export](#record-export-configrecord-export-root), [local worker run log](#local-worker-run-log), [startup memory budget](#startup-memory-budget-configstartup-memory-budget), [stow guard](#stow-guard-configstow-guard), and [notes audit](#notes-audit-confignotes-auditjson) |
-| Supervision and presentation | [Pi supervision branch](#pi-supervision-branch), [supervision host](#supervision-host-configsupervision-host), [Codex native Stop park](#codex-native-stop-park-configcodex-stop-park), [warm-cache compaction](#warm-cache-compaction-configwarm-compact), [freshness gate](#freshness-gate-configfm-ask-freshness), and [Calm preference](#calm-preference-configcalm) |
-| Persistent secondmates | [Secondmate routes](#secondmate-routes-datasecondmatesmd) |
+| Supervision and presentation | [Pi supervision branch](#pi-supervision-branch), [supervisor session marker](#supervisor-session-marker-fm_supervisor_session), [supervision host](#supervision-host-configsupervision-host), [Codex native Stop park](#codex-native-stop-park-configcodex-stop-park), [warm-cache compaction](#warm-cache-compaction-configwarm-compact), [freshness gate](#freshness-gate-configfm-ask-freshness), and [Calm preference](#calm-preference-configcalm) |
+| Persistent secondmates | [Secondmate routes](#secondmate-routes-datasecondmatesmd) and [Claude lean secondmate profile](#claude-lean-secondmate-profile-configclaude-secondmate-lean) |
 | Review bots on owned GitHub pull requests | [Contribution review bots](#contribution-review-bots-configcontribution-review-bots) |
 | Stopping idle workers and secondmates to free memory | [Idle session exit](#idle-session-exit-configidle-exit) |
 | Replies on GitHub issues the home opened | Enable [`config/contribution-issue-replies`](#issue-replies-configcontribution-issue-replies) only if you accept the prompt injection risk of letting anyone, including untrusted non-maintainers, wake the agent with a reply. |
@@ -92,7 +92,7 @@ These settings are captain-only:
 - Account pins and account lists: `claude-account`, `pi-account`, `claude-accounts`, `codex-accounts`, `secondmate-accounts/<id>/*`, and `t3code-instances`.
 - Merge posture: `project.<name>.yolo`.
 - Settings that run a command: `watch.env`, `wedge-alarm`, `nm-home-resolver`, `self-update-source`, and `watched-tools.json`.
-- Settings that loosen a safety boundary: `wedge-evidence-guards`, `claude-permission-mode`, `codex-permission-mode`, `codex-approval-mode`, `launch-env-allowlist`, `dispatch-never-send`, `voice-read-deny`, `voice-read-scope`, `external-review-backup`, `crew-exclude-tools`, `claude-worker-plugins-off`, `herdr-lifecycle-spawn-guard`, and `contribution-issue-replies`.
+- Settings that loosen a safety boundary: `wedge-evidence-guards`, `claude-permission-mode`, `permission-prompts`, `codex-permission-mode`, `codex-approval-mode`, `launch-env-allowlist`, `dispatch-never-send`, `voice-read-deny`, `voice-read-scope`, `external-review-backup`, `crew-exclude-tools`, `claude-worker-plugins-off`, `herdr-lifecycle-spawn-guard`, and `contribution-issue-replies`.
 
 `set` refuses them without an explicit `--captain` flag, which a caller passes only on the captain's own instruction, as the captain's own settings page does.
 This list and the catalog's `captain` field must agree; `tests/fm-settings.test.sh` fails when a setting is in one and not the other.
@@ -497,6 +497,16 @@ The command's closing message reports both choices as they will take effect.
 
 Both choices are local to each Firstmate home and are not part of secondmate inherited configuration, the same as the Calm preference; a secondmate home pins its own supervision model and effort with its own `/supervision-model`.
 
+## Dispatcher (config/dispatcher)
+
+The optional, local, gitignored `config/dispatcher` file opts this home in to the [dispatcher](dispatcher.md), which gives each wake to a script or to one fresh decision conversation instead of the live session.
+The file may be empty or hold one line with the Claude model name or alias for the decisions; an empty file means `opus`.
+It takes effect only while the dispatcher service runs, and it needs `config/fleet-ledger` and `config/quarterdeck` (or legacy `config/attention-ledger`).
+The model is read at each decision, and removing the file makes the service hand the wakes back and stop.
+Absent, supervision is unchanged.
+It is not inherited by secondmate homes, because each home is switched on by itself.
+Follow the [switch-on steps](dispatcher.md#switch-on) rather than creating the file alone.
+
 ## Supervision host (config/supervision-host)
 
 Two optional local, gitignored files control the supervision host for this home: `config/supervision-host-off` opts the home out, and `config/supervision-host` opts a home in and selects its engine.
@@ -640,7 +650,7 @@ Completion refuses to report success until the item is closed, and session start
 
 Firstmate dispatches ready work in the order `bin/fm-tasks-axi.sh ready` lists it: this home's explicit queue order (`data/queue-order`) first, then highest backlog priority first (0, then 1, through 4), with an item that has no priority counted as normal (2) and backlog order kept within one priority.
 `tasks-axi ready` itself lists backlog order, so the wrapper and the session-start digest's ready and held groups apply that order ([`bin/fm-tasks-axi-lib.sh`](../bin/fm-tasks-axi-lib.sh) `fm_tasks_axi_ready_by_priority` and `fm_tasks_axi_order_task_list`).
-The attention page answers that set a priority and update the queue order are owned by the [attention ledger](attention-ledger.md).
+The Quarterdeck answers that set a priority and update the queue order are owned by [Quarterdeck](quarterdeck.md).
 
 ### Queue order (data/queue-order)
 
@@ -649,7 +659,7 @@ On read, blank lines and `#` comments are ignored, duplicate ids keep their firs
 Items listed in `data/queue-order` come first in that exact order, ahead of any unlisted items regardless of backlog priority.
 Unlisted items keep their current order after the listed ones: highest backlog priority first (0 through 4, normal 2) and backlog order within a priority for ready work, or existing order for held work.
 
-When the attention page applies a `Do it now` or `Next` release, it sets the backlog priority (0 or 1) and updates `data/queue-order` atomically under the shared queue-order lock (`bin/fm-queue-order-lib.sh`): `Do it now` moves the task to position 1, and `Next` places it right after any leading priority-0 tasks (or, when `data/queue-order` is currently empty, after any existing queued priority-0 tasks in backlog order).
+When Quarterdeck applies a `Do it now` or `Next` release, it sets the backlog priority (0 or 1) and updates `data/queue-order` atomically under the shared queue-order lock (`bin/fm-queue-order-lib.sh`): `Do it now` moves the task to position 1, and `Next` places it right after any leading priority-0 tasks (or, when `data/queue-order` is currently empty, after any existing queued priority-0 tasks in backlog order).
 A later explicit reorder through `bin/fm-settings.sh set queue-order` replaces the whole order atomically, so moving a task ahead of an earlier `Do it now` or `Next` item takes effect without changing its backlog priority.
 
 Read the active order with `FM_HOME=<home> bin/fm-settings.sh get queue-order`, `FM_HOME=<home> bin/fm-fleet-read.sh queue-order`, or the `backlog.queue_order` member of `bin/fm-fleet-snapshot.sh` (and `queue_order` in `state/home-summary.json`).
@@ -886,6 +896,16 @@ Target detection uses `FM_SUPERVISOR_TARGET`, then `$TMUX_PANE`, then `"${HERDR_
 
 Selecting or discovering any other supervisor backend, including `hc`, `zellij`, `orca`, `cmux`, or `tern`, refuses at daemon startup instead of trying tmux injection primitives against a non-tmux pane.
 
+## Supervisor session marker (FM_SUPERVISOR_SESSION)
+
+`FM_SUPERVISOR_SESSION=1` in a session's environment marks it as a supervisor: a primary firstmate or a persistent secondmate.
+It exists so personal hooks that live outside this repository, such as SessionStart hooks that print tool summaries or a prompt hook that injects a usage block, can step aside in supervisor sessions, where every printed line is re-read on every later turn.
+`bin/fm-spawn.sh` sets it in every secondmate launch, on every runtime backend.
+A ship or scout launch clears it, so a worker never carries it even when launched from a supervisor's environment; such hooks can still test `FM_TASK_ID` for workers.
+The primary is launched by whatever starts your firstmate session, outside this repository, so export `FM_SUPERVISOR_SESSION=1` there to give the primary the same marker.
+A hook honours it by exiting before it prints, for example by starting with `[ "${FM_SUPERVISOR_SESSION:-}" = 1 ] && exit 0`.
+Firstmate's own hooks and scripts never read it, so leaving it unset changes nothing but what those personal hooks print.
+
 ## Away-mode wedge alarm channels (config/wedge-alarm)
 
 When away-mode injection wedges past `FM_MAX_DEFER_SECS`, the sub-supervisor raises a rate-limited alarm.
@@ -923,11 +943,13 @@ See [`trace-context.md`](trace-context.md) for carrier semantics, supported rout
 
 See [`fleet-ledger.md`](fleet-ledger.md) for the opt-in setup, record contract, and limits.
 
-## Attention page (config/attention-ledger)
+## Quarterdeck (config/quarterdeck)
 
-The presence of `config/attention-ledger` publishes this home's captain calls to the attention page, carries the captain's answers from it back into the backlog, and has firstmate keep the page's server running.
-Its optional `key=value` lines tune the page command, server, link, home identity, and automatic re-check; see [`attention-ledger.md`](attention-ledger.md) for the settings, the contract, and its limits.
-Absent, each producer performs one file test and nothing else.
+The presence of `config/quarterdeck` publishes this home's captain calls to Quarterdeck, carries the captain's answers from it back into the backlog, and has firstmate keep the page's server running.
+Its optional `key=value` lines tune the page command, server, link, home identity, and automatic re-check; see [`quarterdeck.md`](quarterdeck.md) for the settings, the contract, and its limits.
+`config/attention-ledger` remains accepted as a compatibility alias for one release when `config/quarterdeck` is absent.
+Move it with `mv config/attention-ledger config/quarterdeck` rather than creating an empty `config/quarterdeck`, which shadows the old file and drops its settings.
+Absent both files, each producer performs one file test and nothing else.
 
 ## Firstmate role (config/firstmate-role)
 
@@ -954,7 +976,10 @@ Role is never inferred from GitHub identity, forge permissions, remotes, reposit
 
 `bin/fm-role-lib.sh` owns the fail-closed parser, self-repository detection, and the gate that `bin/fm-brief.sh`, `bin/fm-spawn.sh`, and `bin/fm-promote.sh` apply.
 The publication target is selected from the first configured remote whose `remote.<name>.gh-resolved` value is exactly `base`, including custom remote names, otherwise from the first configured remote in the order `upstream`, `github`, `origin`; selection is offline, and `bin/fm-role-lib.sh` owns URL and local-path normalization.
-An unreadable or URL-less marked remote is not replaced by a fallback remote, and an undeterminable target never authorizes a task, even under task consent.
+For `no-mistakes` delivery, when the checkout's `origin` remote resolves to a different repository than that selected target, both repositories must be authorized by maintainer scope or task consent, because the gate opens pull requests against `origin` even when another remote is marked `gh-resolved=base` or named `upstream` or `github`.
+That refusal directs launching from a checkout whose `origin` is the authorized repository, and offers task consent only for a single missing repository when the maintainer scope covers the other.
+`direct-PR` delivery is judged on the selected target alone.
+An unreadable or URL-less marked remote is not replaced by a fallback remote, and an undeterminable target never authorizes a task, and neither does an unresolvable `origin` under `no-mistakes`, even under task consent.
 A task's project counts as the firstmate repository when it shares the code root's lineage - the same git common dir, or a root commit of the code root's history, which every fork, the parent, and any clone of either share - computed offline; undeterminable lineage (for example a shallow clone sharing no root commit) is refused, even under task consent.
 Secondmate homes inherit the primary's resolved role, never its raw file: a primary file that resolves to user for any reason propagates as revocation.
 In a secondmate home the file is honored only while the inheritance receipt `config/.fm-inherit-firstmate-role.generation` proves the exact bytes the primary last published (`bin/fm-config-inherit-lib.sh`); a role file with no matching receipt or a stale grant authorizes nothing.
@@ -1240,6 +1265,27 @@ The section is copied verbatim up to the next level-two heading, which leaves ou
 A PR body without that section, a PR whose text cannot be read, a merge method other than squash, and GitLab and Forgejo merges keep the repository's own squash text.
 Only while the flag is present does it override the repository's own squash commit message setting; it is off by default, and with the file absent `bin/fm-pr-merge.sh` reads no PR text and sends the same merge command as before.
 The flag is a home-local preference, is not inherited by secondmate homes, and takes effect on the next merge.
+
+## Change focus (config/change-focus.md)
+
+The optional local, gitignored `config/change-focus.md` file tells ship workers which kinds of change this home cares about when they write a [change digest](change-digest.md).
+It is plain markdown in two parts: the home's change types, each with a one-line definition, and red-flag rules written in plain words.
+
+```md
+## Change types
+- prompt: instructions or prompt text a model reads.
+- mechanics: engine, rules, or game logic code.
+- metadata/schema: data shapes and recorded metadata.
+
+## Red flags
+- A mechanical or engine change where the task is about model behavior, with no prompt change, is a flag.
+```
+
+The worker reads the file when it writes the digest, groups its changes by these types, and records each rule its change trips in the digest's flags.
+A flag pauses an unattended merge for the captain, as [the change digest page](change-digest.md#focus-rules-and-the-merge-pause) describes.
+Without the file, workers use a generic default list of change types (prompt, mechanics, metadata/schema, config, tests, docs, UI) and no red-flag rules apply; `bin/fm-change-digest-lib.sh` owns that list.
+Firstmate never parses the file: the worker applies it, so a change takes effect for the next digest a worker writes.
+The file is a home-local choice and is not inherited by secondmate homes.
 
 ## No-mistakes pipeline spend (config/pipeline-spend)
 
@@ -1640,11 +1686,12 @@ The [`fm-spawn.sh` header](../bin/fm-spawn.sh) owns the exact base rule, and the
 ## Gate defaults (.no-mistakes.yaml)
 
 The tracked [`.no-mistakes.yaml`](../.no-mistakes.yaml) sets `test.evidence.store_in_repo: true` and runs the canonical [shell/workflow lint](../bin/fm-lint.sh) followed by the [Pi production-consumer typecheck](../tests/fm-pi-primary-types.test.sh) in the compiler-owning lint phase.
-Its `test.instructions` keep the gate's Test step on the specific scripts a change touches and off full-suite or family walks, which CI owns, and tell it to stop and report any command expected to run longer than about ten minutes.
+Its `commands.test` runs only the existing test scripts a change touches, through `bin/fm-test-run.sh --touched`, and `test.live_evidence: false` ends the Test step there when they pass, with no agent.
+Its `test.instructions` reach an agent only when that command fails, and keep it to repairing the failed script and off full-suite or family walks, which CI owns.
 Storing evidence in the repo publishes each run's test artifacts to the orphan `no-mistakes/evidence` branch and links them from the PR body, instead of keeping them on local disk under the no-mistakes home.
 
 That branch shares no history with code branches, so evidence never enters a pushed feature branch or the default branch; the worktree's `.no-mistakes/` stays local and CI rejects tracked entries under that path.
-The [`firstmate-coding-guidelines` skill](../.agents/skills/firstmate-coding-guidelines/SKILL.md#no-mistakes-test-configuration) owns why `commands.test` stays absent and targeted validation belongs to the evidence path.
+The [`firstmate-coding-guidelines` skill](../.agents/skills/firstmate-coding-guidelines/SKILL.md#no-mistakes-test-configuration) owns why `commands.test` stays this narrow.
 
 `commands.test` executes code, so no-mistakes honors it only from the default-branch copy of `.no-mistakes.yaml`; a pushed branch cannot change what the gate runs.
 See [CONTRIBUTING.md](../CONTRIBUTING.md) for the firstmate-specific local test policy and entry points.
@@ -2010,6 +2057,7 @@ Both paths are under `FM_DATA_OVERRIDE` instead of `data/` when it is set.
 When the record is `clear`, the spawn must match its harness, and its model and effort where the record sets them, with no raw launch command, unless `--dispatch-override <reason>` records a task override in `state/<id>.meta` as `dispatch_override=<reason>`.
 A model or effort the record leaves empty is not bound, so the documented effort fallback still applies.
 When the record is `ambiguous`, `escalate`, `error`, or `off`, the explicit flags from the manual intake are enough.
+When the record is `wait`, the spawn is refused and the item stays queued; `--dispatch-override <reason>` records the captain-approved dispatch and proceeds.
 An `fm-spawn.sh --relaunch` skips this check.
 
 The inherited-local-material contract is owned by [`secondmate-provisioning`](../.agents/skills/secondmate-provisioning/SKILL.md); its harness-relevant consequence is that a secondmate's own crewmates use the primary's dispatch profiles and static harness value.
@@ -2087,6 +2135,15 @@ Both approval-mode files follow the primary-authoritative [`secondmate-provision
 T3 Code owns its provider command and always uses `full-access`, so `backend=t3code` accepts the default `bypass` posture and refuses `auto` before mutation; [`t3code-backend.md`](t3code-backend.md#active-limits) owns that backend limit.
 
 The [Claude adapter reference](../.agents/skills/harness-adapters/references/harness/claude.md) records the permission-mode observations and the distinct startup dialogs.
+
+## Permission prompts (config/permission-prompts)
+
+The optional local, gitignored `config/permission-prompts` says who settles a permission prompt that stops a Claude Code session: `decide` (the default), `approve`, or `ask`.
+[`permission-prompts.md`](permission-prompts.md) owns what each value does.
+
+An absent file, or any other content, means `decide`.
+The file is read each time a prompt appears, so a change needs no restart.
+It follows the primary-authoritative [`secondmate-provisioning`](../.agents/skills/secondmate-provisioning/SKILL.md) inherited-local-material contract, so it is changed in the primary home for the whole fleet.
 
 ## Codex permission mode (config/codex-permission-mode)
 
@@ -2367,9 +2424,15 @@ The default exists because context size drives most quota use: every call re-rea
 A secondmate's supervision state lives in durable files, so compaction loses little there.
 
 The optional local, gitignored `config/claude-compact-window` changes the window.
-Its whitespace-trimmed token is either a token count from 100000 to 1000000, which replaces the default, or `inherit`, which omits the key so every launch follows the captain's own Claude settings.
+Its whitespace-trimmed token is either a token count from 150000 to 1000000, which replaces the default, or `inherit`, which omits the key so every launch follows the captain's own Claude settings.
 Use `inherit` to turn the cap off.
 Any other value or an unreadable file refuses every spawn from that home before any endpoint, worktree, or task record exists, and the diagnostic names the accepted values.
+
+Claude auto-compaction triggers roughly 33,000 tokens below the configured window, so a window set too close to the post-compaction context floor thrashes compaction on every turn.
+Before any endpoint, worktree, or task record exists, `bin/fm-spawn.sh` refuses to launch whenever the effective numeric compact window is below 150000 (a fixed 90000 post-compaction floor plus 60000 headroom), naming the rule, the floor, and the minimum in its diagnostic.
+`inherit` omits `autoCompactWindow` and is unaffected by the floor check.
+`bin/fm-spawn.sh` refuses below 150000, but the recommended size is 180,000 or more.
+Size the window at least 100,000 tokens above the post-compaction floor while that floor is above 80,000; 200000 is the standing choice.
 
 `bin/fm-spawn.sh` reads the file on every spawn and relaunch, so a change reaches the next launch without a restart.
 The file is inherited into secondmate homes, so a secondmate's own Claude crewmates use the same window.
@@ -2379,11 +2442,11 @@ The file is inherited into secondmate homes, so a secondmate's own Claude crewma
 
 Claude ship workers and scouts start with a smaller skill listing: their inline `--settings` JSON sets `skillListingBudgetFraction` to 0.004, against Claude Code's 0.01 default.
 Every skill name stays listed and invocable; only the least-used skill descriptions are dropped from the listing that every call re-reads.
-Secondmates keep the full listing, because supervision relies on skill descriptions as load triggers.
+Secondmates keep the full listing unless the [Claude lean secondmate profile](#claude-lean-secondmate-profile-configclaude-secondmate-lean) is on.
 
 The optional local, gitignored `config/claude-worker-plugins-off` names Claude plugins to turn off in ship and scout sessions, one `<plugin>@<marketplace>` per line, such as `superpowers@claude-plugins-official`.
 Blank lines and `#` comments are ignored.
-Each named plugin becomes a `false` entry under `enabledPlugins` in the same JSON, so its skills, agents, and SessionStart or prompt hook injections stay out of the worker and its helper subagents while the captain's own sessions and secondmates keep it.
+Each named plugin becomes a `false` entry under `enabledPlugins` in the same JSON, so its skills, agents, and SessionStart or prompt hook injections stay out of the worker and its helper subagents while the captain's own sessions keep it, and secondmates keep it unless the lean secondmate profile is on.
 Absent or empty means no plugin changes.
 Any other line or an unreadable file refuses every spawn from that home before any endpoint, worktree, or task record exists, and the diagnostic names the offending line.
 
@@ -2411,6 +2474,25 @@ User-scope SessionStart hooks still print into workers, because removing them wo
 Secondmates never get the profile, because supervision relies on the full tool and skill surface.
 
 `bin/fm-spawn.sh` reads the file on every spawn and relaunch, and the file is inherited into secondmate homes, so a secondmate's own Claude crewmates use the same profile.
+[`bin/fm-spawn.sh`](../bin/fm-spawn.sh)'s header owns the launch mechanics.
+
+## Claude lean secondmate profile (config/claude-secondmate-lean)
+
+The optional local, gitignored `config/claude-secondmate-lean` is a switch: when the file exists, Claude secondmates start with a smaller context, and when it is absent nothing changes.
+A persistent supervisor re-reads its start context on every call and after every compaction, so a smaller start saves quota on every turn and lowers the floor each compaction returns to.
+With the switch on, each Claude secondmate launch and relaunch:
+
+- turns off claude.ai connectors (`ENABLE_CLAUDEAI_MCP_SERVERS=false`); MCP servers a project or the user declares still load;
+- denies tools and MCP servers a supervisor never calls - the Workflow, scheduled-wakeup, findings-report, notification-read, and agent-list tools, the Artifact tools, and the artifact-publishing, chart, and platform-docs MCP servers - through `permissions.deny` in the mate's settings file, which removes them from the session's context;
+- lowers `skillListingBudgetFraction` to 0.004, against Claude Code's 0.01 default, so fewer skill descriptions are re-read on every call while every skill name stays listed and invocable, and `AGENTS.md` names the skills a supervisor loads;
+- turns off the plugins [`config/claude-worker-plugins-off`](#claude-worker-start-prompt-trim-configclaude-worker-plugins-off) names, exactly as for workers.
+
+The file holds no values: any line other than a blank line or a `#` comment, or an unreadable file, refuses every spawn from that home before any endpoint, worktree, or task record exists, and the diagnostic names the offending line.
+The profile keeps every tool supervision uses, such as Bash, Read, Edit, Write, Skill, Agent, SendMessage, Monitor, TaskStop, and AskUserQuestion, plus the mate's `AGENTS.md`, the captain's own `CLAUDE.md`, hooks, and user settings.
+It never edits the captain's Claude files; every change rides the launch command and the mate's firstmate-owned settings file.
+Auto-memory stays on, and ship and scout launches are unaffected.
+
+`bin/fm-spawn.sh` reads the file on every spawn and relaunch, so a change reaches a running secondmate at its next relaunch, and the file is inherited into secondmate homes, so a secondmate's own Claude secondmates use the same profile.
 [`bin/fm-spawn.sh`](../bin/fm-spawn.sh)'s header owns the launch mechanics.
 
 ## Claude worker Remote Control (config/worker-remote-control)
@@ -2626,6 +2708,7 @@ This section is the single owner of the canonical schema and its per-field seman
       "approval": "captain",
       "min_confidence": 0.85,
       "floor": { "scope": "<quota-axi scope>", "min_percent": 20, "provider": "<quota-axi provider>" },
+      "selector": [ "<local command>", "<argument>", "<optional further arguments>" ],
       "use": [
         { "harness": "<adapter>", "model": "<optional model>", "effort": "<low|medium|high|xhigh|max|ultra, optional>", "provider": "<optional quota-axi provider>", "quota_scope": "<optional quota-axi scope>", "floor": { "scope": "<quota-axi scope>", "min_percent": 50 } }
       ],
@@ -2649,6 +2732,7 @@ This section is the single owner of the canonical schema and its per-field seman
 | Profile `model` and `effort`; rule `why` | Optional. |
 | Top-level `preferred_provider` | Optional provider-family preference, applied after eligibility checks under `quota-array-dispatch`. |
 | Top-level `shared_quota` | Optional; see "Shared-quota opt-out" below. |
+| Rule `selector` | Optional; a non-empty array of non-empty strings; see "Rule selector" below. |
 
 **Preferred provider**
 
@@ -2667,6 +2751,31 @@ With it set, typed dispatch resolution makes no `quota-axi` call, applies no quo
 Firstmate's own `quota-array-dispatch` intake honors the same declaration.
 Without the setting, or with `"shared_quota": false`, behavior is unchanged.
 The declared value must be a boolean; anything else is an actionable configuration error reported like any other malformed rule.
+
+**Rule selector**
+
+An optional rule-level `selector` is a non-empty array of non-empty strings: an argv array of a local command, where the first element is the command and the rest are arguments.
+The field is opt-in per rule: a rule without it behaves exactly as before, it never applies to the default profile set, and a selector is never applied to a rule that does not declare one.
+When the matched rule declares it, firstmate runs the command once at intake, bounded, with its stdin closed, and reads one answer from its stdout.
+The answer contract is minimal: the command prints one JSON object with an `answer` field whose value is `local`, `gemini`, `sonnet`, or `wait`; other fields are ignored.
+An answer names candidates by `harness` and `model`, never by `provider`, with model names matched case-insensitively:
+
+| Answer | Matching profile |
+|---|---|
+| `local` | `pi` or `pi-signed` with a `strata/` model |
+| `gemini` | `agy` with a model containing `gemini` |
+| `sonnet` | `claude` with a model containing `sonnet` |
+
+The answer replaces the `spendPriority` ranking across the matched rule's candidates.
+The optional `preferred_provider` narrows the pool first, and the answer then picks among the eligible matches within that pool.
+A match needs no quota row: an unranked candidate is still selected, unless it declares a floor its quota data cannot verify; such a match counts as unmatched and falls back with the disclosed reason.
+Among several matches the existing ranking picks from the rankable ones; declared order picks when none is rankable, and under the shared-quota opt-out.
+`wait` keeps the item queued: the task is neither dispatched, blocked, nor escalated, never falls back, and the queue's next re-evaluation considers it again.
+A selector command that is missing, fails, times out, or prints anything other than that contract falls back to the existing selection procedure and says so in the dispatch account; an answer that matches no eligible candidate in the pool, or whose every match declares a floor its quota data cannot verify, falls back the same way.
+A selector failure never blocks dispatch, and a rule whose floor fell through to `default` does not apply its selector to the default profiles.
+Approval-gated rules escalate before any selector runs, so a selector never redirects an approval rule.
+Fixed-class work - captain-requested models, supervisor work, and any rule the captain pins to a provider - must never carry a selector; the schema cannot tell a fixed rule from a flex one, so that stays a declaration discipline.
+The typed resolver applies this contract in code, and firstmate's own [quota-array-dispatch](../.agents/skills/quota-array-dispatch/SKILL.md) intake applies it too.
 
 **Fields applied only by typed resolution**
 
@@ -2730,7 +2839,7 @@ See [`docs/examples/crew-dispatch.json`](examples/crew-dispatch.json) for a star
 
 - When the file exists, bootstrap validates it with `jq`.
 - Valid files stay silent by default; with `FM_BOOTSTRAP_VERBOSE_FACTS=1`, bootstrap emits `BOOTSTRAP_INFO: crew dispatch active config/crew-dispatch.json`, one `BOOTSTRAP_INFO:` fact per rule, and one fact for the optional default profile set.
-- Malformed JSON, malformed rules, an empty or malformed profile array, a malformed `preferred_provider`, an unverified harness, or an effort value unsupported by that harness is reported as `CREW_DISPATCH: invalid config/crew-dispatch.json - ...`.
+- Malformed JSON, malformed rules, an empty or malformed profile array, a malformed `preferred_provider`, a malformed rule `selector`, an unverified harness, or an effort value unsupported by that harness is reported as `CREW_DISPATCH: invalid config/crew-dispatch.json - ...`.
 - Bootstrap enables resolver-only checks for `approval`, `min_confidence`, `floor`, and present `provider` declarations when `TYPESAFE_API_KEY` is non-empty in the environment or the home's `.env`, or when the home's valid `config/dispatch-credential-sources.json` names a `typesafe` source, regardless of `FM_DISPATCH_PROVIDER`.
   Bootstrap only checks that declaration; it never reads the key or runs the source's tool.
   An OpenRouter key or OpenRouter declaration alone does not enable these bootstrap checks; the resolver validates those declarations itself before any request.
@@ -2819,6 +2928,7 @@ After the answer, code applies all remaining checks and ranking:
 - Each candidate's `provider`, `quota_scope`, and `floor`.
 - Every applicable account-wide and model/product row from one `quota-axi --json` snapshot.
 - The optional `preferred_provider` restriction under the [profile-array procedure](../.agents/skills/quota-array-dispatch/SKILL.md#rank-by-spendpriority).
+- A matched rule's optional `selector` ("Crew dispatch profiles"), run once and bounded before ranking: its answer picks the matching eligible candidate in that pool - ranked or not, unless it declares a floor its quota data cannot verify - `wait` resolves to the `wait` outcome, and a missing, failing, late, or unusable answer falls back to the existing ranking with the reason disclosed on the `selector:` line.
 - The numeric `spendPriority` argmax within that candidate pool, using each candidate's limiting row.
 - With the home's `shared_quota: true` declaration ("Crew dispatch profiles"), the quota snapshot, floors, runway gates, and `spendPriority` argmax are skipped entirely; resolution is the matched rule's declared profile order (`preferred_provider` still narrows the pool; declared order then picks within it).
 
@@ -2856,12 +2966,13 @@ No qualifying option, or two equally probable qualifying options, produces `ambi
 | `clear` | A `profile:` line ready for `fm-spawn.sh`. |
 | `ambiguous` | Confidence below the floor with no runner-up taken. |
 | `escalate` | An approval-gated rule, unverifiable rule floor, nothing rankable, or a genuine tie. |
+| `wait` | The matched rule's selector answered `wait`; the item stays queued. |
 | `error` | API, network, malformed response metadata, rendering, quota-axi failure, or a declared credential source that cannot supply its key. |
 
 Every result above exits 0.
 
 - Response probabilities must contain exactly every offered choice, use numeric values from 0 through 1, and sum to approximately 1 within 0.01.
-- Only a usage or configuration error exits 2: an unreadable brief, an existing but unreadable or malformed canonical rules file, an unreadable or invalid credential source declaration, a missing `jq`, an unknown provider, a non-typesafe provider without a model, an invalid `TYPESAFE_BASE` for TypeSafe, or `systemone` without a valid base URL, each reported and never selected around.
+- Only a usage or configuration error exits 2: an unreadable brief, an existing but unreadable or malformed canonical rules file, a malformed rule `selector`, an unreadable or invalid credential source declaration, a missing `jq`, an unknown provider, a non-typesafe provider without a model, an invalid `TYPESAFE_BASE` for TypeSafe, or `systemone` without a valid base URL, each reported and never selected around.
 - Missing `curl` is a normal structured `error` outcome with exit 0 so firstmate uses today's routing.
 
 **Firstmate retains the dispatch decision**
@@ -2871,12 +2982,13 @@ By accepted design, a `clear` result does not enforce catalog/authentication, re
 Firstmate still applies those gates before dispatch, including when `preferred_provider` is present.
 Explicit captain overrides retain precedence over the resolver's suggestion.
 
-Firstmate passes its profile line unless it states a reason to override, such as the brief's reasoning class or an eligible-unranked-candidate note; every non-clear result returns to the full existing intake.
+Firstmate passes its profile line unless it states a reason to override, such as the brief's reasoning class or an eligible-unranked-candidate note; every non-clear result returns to the full existing intake, except `wait`, which the outcomes table above owns.
 
 **Task record (data/<id>/dispatch-resolution.json)**
 
 For a brief at `data/<id>/brief.md`, or `<FM_DATA_OVERRIDE>/<id>/brief.md` when that override is set, each run first removes that task's `dispatch-resolution.json`, so a decision never outlives a later run.
-Every outcome that exits 0, including off, then writes one JSON object there: `task` (the `<id>`), `status` (`clear`, `ambiguous`, `escalate`, `error`, or `off`), and `profile`.
+Every outcome that exits 0, including off, then writes one JSON object there: `task` (the `<id>`), `status` (`clear`, `ambiguous`, `escalate`, `wait`, `error`, or `off`), and `profile`.
+A `wait` record refuses `fm-spawn.sh` unless the launch carries `--dispatch-override <reason>`.
 On `clear`, `profile` holds `harness`, `model`, and `effort`, each `null` when the chosen profile leaves it unset; otherwise `profile` is `null`.
 A usage or configuration error (exit 2) writes no record.
 `fm-spawn.sh` reads this record as the task's decision, as "Per-launch overrides and inherited defaults" describes.
@@ -4170,6 +4282,7 @@ FM_BACKEND=             # optional runtime backend override for new spawns; tmux
 FM_T3CODE_ORIGIN=       # optional T3 Code server origin for bin/fm-t3-mcp.mjs login; the default is read from ~/.t3/userdata/server-runtime.json
 FM_TRACE_CONTEXT=       # optional trace-context override; see "Trace context propagation"
 FM_TASK_ID=             # internal task-worker marker fm-spawn.sh delivers to ship and scout environments, never set by hand; inherited primary hooks stand down, and bin/fm-test-run.sh refuses to execute in the repository primary checkout, while it is set
+FM_SUPERVISOR_SESSION=  # supervisor-session marker: fm-spawn.sh sets 1 for secondmates and clears it for ships and scouts, the operator's own launcher sets it for the primary; personal hooks outside this repository read it (see "Supervisor session marker")
 FM_TASK_INBOX=          # internal: absolute path of the task's steering inbox (state/<id>.inbox) that fm-spawn.sh exports into every ship, scout, and secondmate launch, never set by hand; the steering doorbell names "$FM_TASK_INBOX"
 HERDR_SESSION=default  # herdr-only: named session for normal backend ops; not enough for destructive cleanup (docs/herdr-backend.md)
 FM_BACKEND_HERDR_SUBMIT_POLLS=6  # herdr-only: agent-state samples spread across each Enter attempt's budget when confirming a submit (docs/herdr-backend.md "Current transport behavior")

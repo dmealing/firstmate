@@ -1527,6 +1527,20 @@ fm_backend_capture() {  # <backend> <target> <lines> [expected-label]
   esac
 }
 
+# fm_backend_capture_ansi: optional bounded ANSI-styled session capture for
+# backends that expose one (tmux and herdr). Returns non-zero when a backend
+# cannot supply formatted capture or the capture fails.
+fm_backend_capture_ansi() {  # <backend> <target> <lines> [expected-label]
+  local backend=$1
+  shift
+  fm_backend_source "$backend" || return 1
+  case "$backend" in
+    tmux) fm_backend_tmux_capture_ansi "$@" ;;
+    herdr) fm_backend_herdr_capture_ansi "$@" ;;
+    *) return 1 ;;
+  esac
+}
+
 # Capture for callers that depend on rendered rows, such as agy's pinned
 # footer. Orca's default read is the output stream; use its screen mode here.
 fm_backend_rendered_capture() {  # <backend> <target> <lines> [expected-label]

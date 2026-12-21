@@ -73,7 +73,9 @@
 #     hints.open_decisions is the keyed open-decision set returned by
 #     fm-classify-lib.sh's authoritative status_open_decisions fold and reconciled
 #     against current_state; hints.pending_decision and hints.blocked_event are
-#     booleans derived from that set.
+#     booleans derived from that set. Each open decision carries opened_epoch,
+#     the [at=] epoch of its key's latest stamped opening line, or null, and
+#     hold_until when the key's latest opening line states an [until=] date.
 #     endpoint.exists is the cheap local backend endpoint-presence read.
 #     endpoint.agent_alive is populated for local secondmates only, where it is
 #     useful return-channel supervision data; remote secondmates use "unknown"
@@ -739,6 +741,17 @@ prefetch_task_observations() {  # <meta> <id>
   # status history, so it runs here while the bounded current-state read is
   # still outstanding rather than after every read has finished.
   status_open_decisions "$status_capture" "$kind" > "$open_file" || current_rc=1
+  # The epoch of each key's latest stamped opening line, so a consumer such as
+  # bin/fm-state-card.sh can age a status-sourced decision; an unkeyed opening
+  # is recorded as `default`, and an unstamped one has an empty epoch. A relayed
+  # captain hold's [until=] date, from the line's head only, is the third field.
+  awk '/^(needs-decision|blocked|captain-held)[ :[]/ {
+         k = match($0, /\[key=[^]]*\]/) ? substr($0, RSTART + 5, RLENGTH - 6) : "default"
+         if (match($0, /\[at=[0-9]+\]/)) e[k] = substr($0, RSTART + 4, RLENGTH - 5)
+         head = $0; sub(/:.*/, "", head)
+         u[k] = match(head, /\[until=[0-9][0-9][0-9][0-9]-[0-9][0-9]-[0-9][0-9]\]/) ? substr(head, RSTART + 7, RLENGTH - 8) : ""
+       } END { for (k in u) print k "\t" e[k] "\t" u[k] }' "$status_capture" \
+    > "$SNAPSHOT_TASK_DIR/$id.open-epochs" 2>/dev/null || : > "$SNAPSHOT_TASK_DIR/$id.open-epochs"
   [ -z "$current_pid" ] || wait "$current_pid" || current_rc=1
   # All mutable observations must belong to the metadata generation captured in
   # the manifest. If teardown/relaunch raced any read, discard the whole sample.
@@ -820,7 +833,7 @@ task_json_row() {  # <captured-meta> <id>
   local remote_host remote_root current_file endpoint_file observation_line
   local pr pr_source event_json current_json endpoint_exists agent_alive meta_json status_json report_json worktree_json home_json
   local last_event_raw current_state current_source pending_decision blocked_event report_present=0 pr_from_status
-  local open_decisions_tsv open_decisions_json
+  local open_decisions_tsv open_decisions_json open_epochs_tsv
 
   original_meta="$STATE/$id.meta"
   kind=$(meta_value "$meta" kind)
@@ -889,10 +902,15 @@ task_json_row() {  # <captured-meta> <id>
        || { [ "$current_state" = "done" ] || [ "$current_state" = "failed" ]; }; }; then
     open_decisions_tsv=""
   fi
-  open_decisions_json=$(printf '%s' "$open_decisions_tsv" | jq -R -s '
-    [ splits("\n") | select(length > 0)
+  open_epochs_tsv=$(cat "$SNAPSHOT_TASK_DIR/$id.open-epochs" 2>/dev/null) || open_epochs_tsv=""
+  open_decisions_json=$(printf '%s' "$open_decisions_tsv" | jq -R -s --arg epochs "$open_epochs_tsv" '
+    ([ $epochs | splits("\n") | select(length > 0) | split("\t")
+       | select(length == 3) | {key:.[0], value:{opened_epoch:(.[1] | tonumber? // null),hold_until:.[2]}} ] | from_entries) as $opened
+    | [ splits("\n") | select(length > 0)
       | (capture("^(?<key>[^\t]*)\t(?<verb>[^\t]*)\t(?<summary>.*)$")?)
-      | select(. != null) ]')
+      | select(. != null)
+      | . + {opened_epoch:($opened[.key].opened_epoch // null)}
+      | if ($opened[.key].hold_until // "") == "" then . else .hold_until = $opened[.key].hold_until end ]')
   pending_decision=$(printf '%s' "$open_decisions_json" | jq 'if any(.[]; .verb == "needs-decision") then 1 else 0 end')
   blocked_event=$(printf '%s' "$open_decisions_json" | jq 'if any(.[]; .verb == "blocked") then 1 else 0 end')
 
@@ -1152,7 +1170,9 @@ secondmate_home_summary_json() {  # <backlog-json-file> <tasks-json-file>
             doing:((.current_state.detail // "") | trunc(120))} ]) as $active_all
     | ($captain_holds_all
        + ([ $tasks[] as $t | ($t.hints.open_decisions // [])[]
-            | {id:$t.id,key,verb,summary:(.summary | trunc(160)),reason:null,source:"status"} ])) as $decisions_all
+            | {id:$t.id,key,verb,summary:(.summary | trunc(160)),reason:null,
+               opened_epoch:(.opened_epoch // null),source:"status"}
+              + (if .hold_until then {hold_until} else {} end) ])) as $decisions_all
     | ([ $queued_all[]
          | select((.unresolved_blocker_ids | length) > 0 or (.hold_reason != null and .hold_kind != null))
          | {id:(.id | trunc(120)),title:(.title | trunc(90)),

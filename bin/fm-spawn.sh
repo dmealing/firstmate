@@ -585,10 +585,15 @@
 #   project, and local settings, and the key is never exported, so a validation
 #   gate or other separately launched claude keeps its own window. Absent file:
 #   FM_CLAUDE_COMPACT_WINDOW_DEFAULT (300000). The file's whitespace-trimmed
-#   token is either an integer from 100000 to 1000000, which replaces the
+#   token is either an integer from 150000 to 1000000, which replaces the
 #   default, or `inherit`, which omits the key so every launch follows the
-#   captain's own settings. Any other value refuses the spawn before any
-#   mutation. Read on every spawn and relaunch; inherited into secondmate homes.
+#   captain's own settings. Any numeric window must also be at least the
+#   post-compaction floor FM_CLAUDE_COMPACT_FLOOR (90000) plus
+#   FM_CLAUDE_COMPACT_MIN_HEADROOM (60000), a 150000 minimum window, so
+#   compaction cannot thrash against the floor. `inherit` omits
+#   autoCompactWindow and is unaffected by that guard. Any other value or
+#   violation refuses the spawn before any mutation. The file is read on every
+#   spawn and relaunch and inherited into secondmate homes.
 # Claude worker start-prompt trim (config/claude-worker-plugins-off):
 #   Claude ship and scout launches also carry "skillListingBudgetFraction"
 #   FM_CLAUDE_SKILL_LISTING_FRACTION (0.004, against Claude Code's 0.01
@@ -601,9 +606,9 @@
 #   which also drops those plugins' skills, agents, and SessionStart and
 #   prompt hook injections from the worker and its helper subagents. Absent or
 #   empty: no enabledPlugins key. Any other line refuses the spawn before any
-#   mutation. Secondmate launches carry neither key, because supervision
-#   relies on full skill descriptions. Read on every spawn and relaunch;
-#   inherited into secondmate homes.
+#   mutation. Secondmate launches carry neither key unless the lean secondmate
+#   profile below is on. Read on every spawn and relaunch; inherited into
+#   secondmate homes.
 # Claude lean worker profile (config/claude-worker-lean):
 #   Opt-in; absent changes nothing. When the file exists, Claude ship and
 #   scout launches also carry, through __CLAUDELEANENV__, __CLAUDEEXCLUDE__,
@@ -620,6 +625,20 @@
 #   name refuses the spawn before any mutation. Secondmate launches never
 #   carry the profile. Read on every spawn and relaunch; inherited into
 #   secondmate homes.
+# Claude lean secondmate profile (config/claude-secondmate-lean):
+#   Opt-in; absent changes nothing. When the file exists, a Claude secondmate
+#   launch also carries ENABLE_CLAUDEAI_MCP_SERVERS=false (no claude.ai
+#   connectors) through __CLAUDELEANENV__, and its
+#   state/<id>.claude-settings.json also carries a "permissions" "deny" list of
+#   $FM_CLAUDE_MATE_LEAN_TOOLS_OFF (tools and MCP servers a supervisor never
+#   calls; a whole-tool deny rule removes the tool from the session's context,
+#   as --disallowedTools does), a skillListingBudgetFraction of
+#   $FM_CLAUDE_MATE_SKILL_LISTING_FRACTION, and the start-prompt trim's
+#   config/claude-worker-plugins-off list as "enabledPlugins" false values.
+#   Skill names all stay listed and invocable, and AGENTS.md names the skills
+#   a mate loads. The file holds no values: any line other than a blank line or
+#   a `#` comment refuses the spawn before any mutation. Read on every spawn
+#   and relaunch; inherited into secondmate homes.
 # Claude worker Remote Control (config/worker-remote-control):
 #   Opt-in; absent, empty, or `off` keeps Claude ship and scout launches at
 #   "remoteControlAtStartup":false. The whitespace-trimmed token `on` sets it
@@ -661,10 +680,14 @@
 #                  turns Remote Control on for a secondmate, or off unless
 #                  config/worker-remote-control is on (with the matching
 #                  defaultMode and the start-prompt trim either way) for a
-#                  ship or scout; both carry the autoCompactWindow
-#     __CLAUDELEANENV__ the lean worker profile's leading environment
-#                  assignments (header "Claude lean worker profile"; supplies
-#                  its own trailing space, empty unless that profile is on)
+#                  ship or scout; both carry the autoCompactWindow, and a
+#                  secondmate's file also carries the lean secondmate
+#                  profile's keys when that profile is on
+#     __CLAUDELEANENV__ the lean worker or, for a secondmate, lean secondmate
+#                  profile's leading environment assignments (headers "Claude
+#                  lean worker profile" and "Claude lean secondmate profile";
+#                  supplies its own trailing space, empty unless that profile
+#                  is on)
 #     __CLAUDENAME__ quoted claude --name display name for the launch kind
 #                  (`2nd mate · <id>`, `worker · <id>`, `scout · <id>`)
 #     __CLAUDESTATEMOD__ quoted path of the tracked firstmate-herdr-state mod
@@ -996,6 +1019,12 @@ case "$CLAUDE_PERMISSION_MODE" in
 auto) CLAUDE_PERM_FLAG='--permission-mode auto' CLAUDE_PERM_DEFAULT_MODE=auto ;;
 *) CLAUDE_PERM_FLAG='--dangerously-skip-permissions' CLAUDE_PERM_DEFAULT_MODE=bypassPermissions ;;
 esac
+# Claude Code gives up on a removal prompt after two minutes. When the captain
+# answers prompts (docs/permission-prompts.md) it has to keep waiting.
+# shellcheck source=bin/fm-permission-lib.sh
+. "$SCRIPT_DIR/fm-permission-lib.sh"
+CLAUDE_PROMPT_ENV=
+[ "$(fm_permission_mode)" != ask ] || CLAUDE_PROMPT_ENV='CLAUDE_CODE_DISABLE_DANGEROUS_RM_TIMEOUT=1 '
 if ! CODEX_APPROVAL_PRESENT=$(fm_config_source_present "$CONFIG/codex-approval-mode"); then
   exit 1
 fi
@@ -1073,26 +1102,38 @@ fi
 EXTERNAL_REVIEW=0
 EXTERNAL_BACKUP_REMOTE=
 EXTERNAL_BACKUP_PREFIX=
-# config/claude-compact-window (header above): resolved before any mutation so
-# a malformed file refuses instead of launching on an unchosen window.
+# config/claude-compact-window (header above):
+# resolved before any mutation so a malformed file or a window too close to the
+# post-compaction floor refuses instead of launching a thrashing session.
 FM_CLAUDE_COMPACT_WINDOW_DEFAULT=300000
+FM_CLAUDE_COMPACT_FLOOR=90000
+FM_CLAUDE_COMPACT_MIN_HEADROOM=60000
+CLAUDE_COMPACT_MIN=$((FM_CLAUDE_COMPACT_FLOOR + FM_CLAUDE_COMPACT_MIN_HEADROOM))
 if ! CLAUDE_COMPACT_PRESENT=$(fm_config_source_present "$CONFIG/claude-compact-window"); then
   exit 1
 fi
 CLAUDE_COMPACT_WINDOW=$FM_CLAUDE_COMPACT_WINDOW_DEFAULT
 if [ "$CLAUDE_COMPACT_PRESENT" = 1 ]; then
   if [ ! -f "$CONFIG/claude-compact-window" ] || [ ! -r "$CONFIG/claude-compact-window" ]; then
-    echo "error: config/claude-compact-window must be a readable regular file holding a token count (100000 to 1000000) or inherit" >&2
+    echo "error: config/claude-compact-window must be a readable regular file holding a token count (150000 to 1000000) or inherit" >&2
     exit 1
   fi
   CLAUDE_COMPACT_WINDOW=$(tr -d '[:space:]' <"$CONFIG/claude-compact-window" || true)
   case "$CLAUDE_COMPACT_WINDOW" in
   inherit | [1-9][0-9][0-9][0-9][0-9][0-9] | 1000000) ;;
   *)
-    echo "error: config/claude-compact-window holds '$CLAUDE_COMPACT_WINDOW'; accepted values are: a token count from 100000 to 1000000, or inherit (follow the captain's own Claude settings); absent means $FM_CLAUDE_COMPACT_WINDOW_DEFAULT" >&2
+    echo "error: config/claude-compact-window holds '$CLAUDE_COMPACT_WINDOW'; accepted values are: a token count from 150000 to 1000000, or inherit (follow the captain's own Claude settings); absent means $FM_CLAUDE_COMPACT_WINDOW_DEFAULT" >&2
     exit 1
     ;;
   esac
+fi
+if [ "$CLAUDE_COMPACT_WINDOW" != inherit ] && [ "$CLAUDE_COMPACT_WINDOW" -lt "$CLAUDE_COMPACT_MIN" ]; then
+  if [ "$CLAUDE_COMPACT_PRESENT" = 1 ]; then
+    echo "error: config/claude-compact-window holds '$CLAUDE_COMPACT_WINDOW', which is below the minimum $CLAUDE_COMPACT_MIN (post-compaction floor $FM_CLAUDE_COMPACT_FLOOR + $FM_CLAUDE_COMPACT_MIN_HEADROOM); a window too close to the post-compaction floor thrashes compaction (set config/claude-compact-window to at least $CLAUDE_COMPACT_MIN or inherit)" >&2
+  else
+    echo "error: the default Claude compact window ($CLAUDE_COMPACT_WINDOW) is below the minimum $CLAUDE_COMPACT_MIN (post-compaction floor $FM_CLAUDE_COMPACT_FLOOR + $FM_CLAUDE_COMPACT_MIN_HEADROOM); set config/claude-compact-window to at least $CLAUDE_COMPACT_MIN or inherit" >&2
+  fi
+  exit 1
 fi
 CLAUDE_COMPACT_SETTING=
 [ "$CLAUDE_COMPACT_WINDOW" = inherit ] || CLAUDE_COMPACT_SETTING=",\"autoCompactWindow\":$CLAUDE_COMPACT_WINDOW"
@@ -1155,6 +1196,37 @@ if [ "$CLAUDE_LEAN_PRESENT" = 1 ]; then
   CLAUDE_LEAN_TOOLS=$FM_CLAUDE_LEAN_TOOLS_OFF
   CLAUDE_LEAN_SETTING=",\"skillOverrides\":{$lean_overrides}"
   FM_CLAUDE_SKILL_LISTING_FRACTION=$FM_CLAUDE_LEAN_SKILL_LISTING_FRACTION
+fi
+# Claude lean secondmate profile (header above): config/claude-secondmate-lean
+# is resolved before any mutation for the same reason.
+FM_CLAUDE_MATE_SKILL_LISTING_FRACTION=0.004
+FM_CLAUDE_MATE_LEAN_TOOLS_OFF=Workflow,ScheduleWakeup,ReportFindings,ReadNotifications,ListAgents,Artifact,ArtifactComments,ArtifactData,ArtifactCheck,mcp__claude-artifacts,mcp__easel,mcp__plugin_claude-platform_docs
+if ! CLAUDE_MATE_LEAN_PRESENT=$(fm_config_source_present "$CONFIG/claude-secondmate-lean"); then
+  exit 1
+fi
+CLAUDE_MATE_LEAN_ENV=
+CLAUDE_MATE_LEAN_SETTING=
+if [ "$CLAUDE_MATE_LEAN_PRESENT" = 1 ]; then
+  if [ ! -f "$CONFIG/claude-secondmate-lean" ] || [ ! -r "$CONFIG/claude-secondmate-lean" ]; then
+    echo "error: config/claude-secondmate-lean must be a readable regular file; it is a switch and holds only blank lines or # comments" >&2
+    exit 1
+  fi
+  while IFS= read -r mate_lean_line || [ -n "$mate_lean_line" ]; do
+    mate_lean_line=${mate_lean_line%%#*}
+    mate_lean_line=$(printf '%s' "$mate_lean_line" | tr -d '[:space:]')
+    [ -z "$mate_lean_line" ] || {
+      echo "error: config/claude-secondmate-lean holds '$mate_lean_line'; the file is a switch: its presence turns the lean secondmate profile on, and it may hold only blank lines or # comments" >&2
+      exit 1
+    }
+  done <"$CONFIG/claude-secondmate-lean"
+  mate_lean_deny=
+  for mate_lean_tool in ${FM_CLAUDE_MATE_LEAN_TOOLS_OFF//,/ }; do
+    mate_lean_deny="$mate_lean_deny${mate_lean_deny:+,}\"$mate_lean_tool\""
+  done
+  CLAUDE_MATE_LEAN_ENV='ENABLE_CLAUDEAI_MCP_SERVERS=false '
+  CLAUDE_MATE_LEAN_SETTING=",\"skillListingBudgetFraction\":$FM_CLAUDE_MATE_SKILL_LISTING_FRACTION"
+  [ -z "$CLAUDE_PLUGINS_OFF_JSON" ] || CLAUDE_MATE_LEAN_SETTING="$CLAUDE_MATE_LEAN_SETTING,\"enabledPlugins\":{$CLAUDE_PLUGINS_OFF_JSON}"
+  CLAUDE_MATE_LEAN_SETTING="$CLAUDE_MATE_LEAN_SETTING,\"permissions\":{\"deny\":[$mate_lean_deny]}"
 fi
 CLAUDE_WORKER_TRIM_SETTING=",\"skillListingBudgetFraction\":$FM_CLAUDE_SKILL_LISTING_FRACTION"
 [ -z "$CLAUDE_PLUGINS_OFF_JSON" ] || CLAUDE_WORKER_TRIM_SETTING="$CLAUDE_WORKER_TRIM_SETTING,\"enabledPlugins\":{$CLAUDE_PLUGINS_OFF_JSON}"
@@ -2626,10 +2698,9 @@ spawn_refuse_if_away_spend_cap() {
 # lock so two fresh spawns cannot both publish from a stale count.
 spawn_refuse_if_away_spend_cap
 spawn_require_relocated_queued_work() {
-  local actor
   [ "$RELAUNCH" -ne 1 ] || return 0
-  actor=$(fm_lease_actor) || exit "$FM_LEASE_REFUSE_EXIT"
-  [ "$actor" = branch ] || return 0
+  fm_lease_actor >/dev/null || exit "$FM_LEASE_REFUSE_EXIT"
+  fm_lease_follows_branch_rules || return 0
   if [ "$KIND" = secondmate ]; then
     fm_lease_forbid_branch "new-task spawn (fm-spawn)"
   fi
@@ -2644,11 +2715,11 @@ if [ "$RELAUNCH" -eq 1 ]; then
   control_owner=$(cat "$SPAWN_CONTROL_LOCK/pid" 2>/dev/null || true)
   if [ "$control_owner" = "$PPID" ] && fm_pid_alive "$control_owner"; then
     SPAWN_CONTROL_PARENT=1
-  elif [ "$(fm_lease_actor)" = branch ]; then
-    # Role partition refinement: branch recovery relaunches only through the
+  elif [ "$(fm_lease_actor)" != main ]; then
+    # Role partition refinement: branch or decision recovery relaunches only through the
     # fm-control transaction that owns the control lock, never by invoking
     # this entrypoint directly (contract: bin/fm-lease-lib.sh).
-    echo "error: relaunch (fm-spawn) refused - the supervision branch must relaunch through fm-control" >&2
+    echo "error: relaunch (fm-spawn) refused - the $(fm_lease_actor) supervision actor must relaunch through fm-control" >&2
     exit "$FM_LEASE_REFUSE_EXIT"
   elif fm_lock_try_acquire "$SPAWN_CONTROL_LOCK"; then
     SPAWN_CONTROL_LOCK_HELD=1
@@ -3642,12 +3713,16 @@ if [ "$KIND" != secondmate ] && [ "$RELAUNCH" -eq 0 ] && [ -f "$CONFIG/crew-disp
     exit 1
   fi
   dispatch_fields=$(jq -r --arg id "$ID" '
-    select(.task == $id and (.status | IN("clear", "ambiguous", "escalate", "error", "off"))
+    select(.task == $id and (.status | IN("clear", "ambiguous", "escalate", "error", "off", "wait"))
       and (if .status == "clear" then (.profile.harness | type) == "string" and .profile.harness != "" else true end))
     | .status, (.profile.harness // ""), (.profile.model // ""), (.profile.effort // "")' "$DISPATCH_RECORD" 2>/dev/null) || dispatch_fields=
   { read -r dispatch_status; read -r selected_harness; read -r selected_model; read -r selected_effort; } <<<"$dispatch_fields" || true
   if [ -z "$dispatch_status" ]; then
     echo "error: malformed dispatch resolution $DISPATCH_RECORD for task $ID; rerun bin/fm-dispatch-resolve.sh $DATA/$ID/brief.md --project <name>" >&2
+    exit 1
+  fi
+  if [ "$dispatch_status" = wait ] && [ -z "$DISPATCH_OVERRIDE" ]; then
+    echo "error: dispatch resolution for task $ID recorded wait; the item stays queued - rerun bin/fm-dispatch-resolve.sh $DATA/$ID/brief.md --project <name> once the rule selector no longer answers wait, or record the captain-approved dispatch with --dispatch-override <reason>" >&2
     exit 1
   fi
   if [ "$dispatch_status" = clear ] && [ -z "$DISPATCH_OVERRIDE" ] \
@@ -5074,12 +5149,12 @@ if [ "$KIND" = ship ]; then
   # never reaches this gate.
   if [ "$MODE" != local-only ]; then
     gate_rc=0
-    fm_role_gate_self_publish "$FM_HOME" "$CONFIG" "$PROJ_ABS" "$FM_ROOT" "$UPSTREAM_CONSENT" || gate_rc=$?
+    fm_role_gate_self_publish "$FM_HOME" "$CONFIG" "$PROJ_ABS" "$FM_ROOT" "$UPSTREAM_CONSENT" "$MODE" || gate_rc=$?
     case $gate_rc in
     0 | 2) ;;
     *)
       echo "error: spawn refused for $ID: $FM_ROLE_PUB_DENIAL" >&2
-      echo "error: to let this home publish to ${FM_ROLE_PUB_TARGET:-that repository}, write 'maintainer ${FM_ROLE_PUB_TARGET:-<host>/<owner>/<repo>}' into $CONFIG/firstmate-role (docs/configuration.md \"Firstmate role\"), or pass --upstream-consent ${FM_ROLE_PUB_TARGET:-<host>/<owner>/<repo>} for this one task with the captain's explicit approval" >&2
+      [ -z "$FM_ROLE_PUB_HINT" ] || echo "error: $FM_ROLE_PUB_HINT" >&2
       exit 1
       ;;
     esac
@@ -5471,8 +5546,8 @@ if fm_backlog_transition_applies "$CONFIG" "$DATA" "$KIND"; then
     echo "error: task $ID's backlog item could not be read before dispatch ($FM_BACKLOG_ROW_ERROR)" >&2
     exit 1
   fi
-  spawn_preflight_actor=$(fm_lease_actor) || exit "$FM_LEASE_REFUSE_EXIT"
-  if [ "$RELAUNCH" -ne 1 ] && [ "$spawn_preflight_actor" = branch ] && fm_lease_away_relocated; then
+  fm_lease_actor >/dev/null || exit "$FM_LEASE_REFUSE_EXIT"
+  if [ "$RELAUNCH" -ne 1 ] && fm_lease_follows_branch_rules && fm_lease_away_relocated; then
     if [ "$BACKLOG_ROW_STATE" != "queued no no" ]; then
       echo "error: spawn refused - the supervision branch under the away-posture record may dispatch only queued unblocked work (already queued, or filed by the branch from the captain's away words); task $ID has no dispatchable backlog item in this home" >&2
       exit 1
@@ -7197,14 +7272,26 @@ BUSY_GEN=
       stop_entry="\"Stop\":[{\"hooks\":[{\"type\":\"command\",\"command\":\"$j_stop\"}]}],"
     fi
     hooks_json="\"hooks\":{\"UserPromptSubmit\":[{\"hooks\":[{\"type\":\"command\",\"command\":\"$j_submit\"}]}],${stop_entry}\"StopFailure\":[{\"hooks\":[{\"type\":\"command\",\"command\":\"$j_stopfail\"}]}],\"SessionEnd\":[{\"hooks\":[{\"type\":\"command\",\"command\":\"$j_sessionend\"}]}]}"
+    # A crewmate also gets the rm-guard (docs/rm-guard.md) and the permission
+    # prompt hook (docs/permission-prompts.md): the tracked hooks stand down
+    # under FM_TASK_ID, and most projects have none. A secondmate's own home
+    # registers both in the tracked .claude/settings.json.
+    if [ "$KIND" != secondmate ]; then
+      j_rm_guard=$(json_escape "$(shell_quote "$FM_ROOT/bin/fm-rm-pretool-check.sh")")
+      j_permission=$(json_escape "FM_HOME=$(shell_quote "$FM_HOME") FM_STATE_OVERRIDE=$(shell_quote "$STATE_REAL") FM_CONFIG_OVERRIDE=$(shell_quote "$CONFIG") exec $(shell_quote "$FM_ROOT/bin/fm-permission-hook.sh") --task $(shell_quote "$ID")")
+      hooks_json="${hooks_json%\}},\"PreToolUse\":[{\"matcher\":\"Bash\",\"hooks\":[{\"type\":\"command\",\"command\":\"$j_rm_guard\"}]}]"
+      hooks_json="$hooks_json,\"PermissionRequest\":[{\"hooks\":[{\"type\":\"command\",\"command\":\"$j_permission\",\"timeout\":86400}]}]}"
+    fi
     if [ "$KIND" = secondmate ]; then
       session_keys='"feedbackDrafts":"off","remoteControlAtStartup":true,'
       if [ "$KEEP_AI_TRAILERS" != 1 ]; then
         session_keys='"feedbackDrafts":"off","remoteControlAtStartup":true,"attribution":{"commit":"","pr":"","sessionUrl":false},'
       fi
       # The compact window (header "Claude worker compact window") caps the
-      # mate's context too; the start-prompt trim stays worker-only.
+      # mate's context too; the start-prompt trim reaches a mate only through
+      # the lean secondmate profile (header "Claude lean secondmate profile").
       session_keys="${session_keys}${CLAUDE_COMPACT_SETTING#,}${CLAUDE_COMPACT_SETTING:+,}"
+      session_keys="${session_keys}${CLAUDE_MATE_LEAN_SETTING#,}${CLAUDE_MATE_LEAN_SETTING:+,}"
       printf '{%s%s}\n' "$session_keys" "$hooks_json" >"$STATE_REAL/$ID.claude-settings.json"
     else
       mkdir -p "$WT/.claude"
@@ -8340,11 +8427,13 @@ case "$LAUNCH" in
 *__CLAUDESETTINGS__*)
   if [ "$KIND" = secondmate ]; then
     LAUNCH=${LAUNCH//__CLAUDESETTINGS__/$(shell_quote "$STATE_REAL/$ID.claude-settings.json")}
-    LAUNCH=${LAUNCH//__CLAUDELEANENV__/}
+    # Empty unless config/claude-secondmate-lean exists (header "Claude lean
+    # secondmate profile").
+    LAUNCH=${LAUNCH//__CLAUDELEANENV__/$CLAUDE_PROMPT_ENV$CLAUDE_MATE_LEAN_ENV}
   else
     # The lean worker profile (header "Claude lean worker profile") is empty
     # unless config/claude-worker-lean exists.
-    LAUNCH=${LAUNCH//__CLAUDELEANENV__/$CLAUDE_LEAN_ENV}
+    LAUNCH=${LAUNCH//__CLAUDELEANENV__/$CLAUDE_PROMPT_ENV$CLAUDE_LEAN_ENV}
     # Remote Control off unless config/worker-remote-control is on, and the
     # matching defaultMode either way (launch_template() above owns the
     # reason), plus the worker compact window and start-prompt trim (headers
@@ -8551,11 +8640,15 @@ if [ "$KIND" = secondmate ]; then
   # home. They are unset rather than assigned empty: a script that tells an
   # unset override from an explicitly empty one (bin/fm-check-unregister.sh)
   # would otherwise refuse in every secondmate session.
-  LAUNCH="unset FM_ROOT_OVERRIDE FM_STATE_OVERRIDE FM_DATA_OVERRIDE FM_PROJECTS_OVERRIDE FM_CONFIG_OVERRIDE; FM_PUBLIC_FOLLOWUP_PRIMARY_HOME=$sq_primary_home FM_HOME=$sq_home FM_TRACE_CONTEXT=$SPAWN_TRACE_EFFECTIVE FM_SUPERVISION_MODEL=$supervision_model $LAUNCH"
+  # FM_SUPERVISOR_SESSION=1 marks a supervisor session so personal hooks outside
+  # this repository can step aside for it (docs/configuration.md "Supervisor
+  # session marker"); a ship or scout below never carries it.
+  LAUNCH="unset FM_ROOT_OVERRIDE FM_STATE_OVERRIDE FM_DATA_OVERRIDE FM_PROJECTS_OVERRIDE FM_CONFIG_OVERRIDE; FM_PUBLIC_FOLLOWUP_PRIMARY_HOME=$sq_primary_home FM_HOME=$sq_home FM_TRACE_CONTEXT=$SPAWN_TRACE_EFFECTIVE FM_SUPERVISION_MODEL=$supervision_model FM_SUPERVISOR_SESSION=1 $LAUNCH"
 else
   SPAWN_WORKER_FM_HOME=$FM_HOME
-  # A ship or scout works for the active home itself.
-  LAUNCH="export FM_HOME=$(shell_quote "$FM_HOME"); $LAUNCH"
+  # A ship or scout works for the active home itself, and is never a supervisor
+  # even when launched from a supervisor's environment.
+  LAUNCH="unset FM_SUPERVISOR_SESSION; export FM_HOME=$(shell_quote "$FM_HOME"); $LAUNCH"
 fi
 # Implement the launch-delivery contract in this script's header. The full
 # home-identity hash isolates equal task ids across homes, and the spawn token in
@@ -8724,7 +8817,7 @@ if [ "$BACKEND" = t3code ]; then
     T3CODE_ENV+=("LAVISH_AXI_HOST=$LAVISH_AXI_HOST")
   fi
   if [ "$KIND" = ship ] || [ "$KIND" = scout ]; then
-    T3CODE_ENV+=("FM_TASK_ID=$ID" "FM_HOME=$FM_HOME")
+    T3CODE_ENV+=("FM_TASK_ID=$ID" "FM_HOME=$FM_HOME" FM_SUPERVISOR_SESSION=)
   fi
   if [ -n "$SPAWN_TRACEPARENT" ] && spawn_record_traceparent; then
     T3CODE_ENV+=("TRACEPARENT=$SPAWN_TRACEPARENT")
@@ -8734,7 +8827,7 @@ if [ "$BACKEND" = t3code ]; then
     # identity its own away daemon cannot discover from inside a T3 thread.
     T3CODE_ENV+=(FM_ROOT_OVERRIDE= FM_STATE_OVERRIDE= FM_DATA_OVERRIDE= FM_PROJECTS_OVERRIDE= FM_CONFIG_OVERRIDE= \
       "FM_PUBLIC_FOLLOWUP_PRIMARY_HOME=$FM_HOME" "FM_HOME=$PROJ_ABS" "FM_TRACE_CONTEXT=$SPAWN_TRACE_EFFECTIVE" \
-      "FM_SUPERVISION_MODEL=$supervision_model" FM_SUPERVISOR_BACKEND=t3code "FM_SUPERVISOR_TARGET=$T")
+      "FM_SUPERVISION_MODEL=$supervision_model" FM_SUPERVISOR_SESSION=1 FM_SUPERVISOR_BACKEND=t3code "FM_SUPERVISOR_TARGET=$T")
   fi
   spawn_t3code_env_install "$HARNESS" "${T3CODE_ENV[@]}" || {
     echo "error: could not write the $HARNESS environment config for $ID into $WT" >&2

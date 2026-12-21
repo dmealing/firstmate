@@ -341,6 +341,7 @@ It allows the stop when any of these holds:
 - The watcher is healthy.
 - The auto-arm's generation claim is open.
 - `state/.claude-autoarm-epoch` contains a fresh actionable rewake owned by this event epoch.
+- A running [dispatcher](dispatcher.md#who-owns-the-wakes) owns the home's wakes.
 
 #### Auto-arm generation claim
 

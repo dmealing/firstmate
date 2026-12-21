@@ -438,7 +438,11 @@
       "audience": "maintainer-verification"
     },
     {
-      "path": "docs/attention-ledger.md",
+      "path": "docs/quarterdeck.md",
+      "audience": "operator-current"
+    },
+    {
+      "path": "docs/dispatcher.md",
       "audience": "operator-current"
     },
     {
@@ -447,6 +451,10 @@
     },
     {
       "path": "docs/fleet-reads.md",
+      "audience": "operator-current"
+    },
+    {
+      "path": "docs/change-digest.md",
       "audience": "operator-current"
     },
     {
@@ -483,6 +491,14 @@
     },
     {
       "path": "docs/secondmate-parent-channel.md",
+      "audience": "maintainer-architecture"
+    },
+    {
+      "path": "docs/permission-prompts.md",
+      "audience": "operator-current"
+    },
+    {
+      "path": "docs/rm-guard.md",
       "audience": "maintainer-architecture"
     },
     {

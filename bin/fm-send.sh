@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # Steer a task by durable record: write the message into the task's steering
 # inbox and ring a constant doorbell through its backend endpoint, best-effort.
-# Usage: fm-send.sh <target> [--resolve-key <key>]... [--fire-and-forget <delivery-id>] <text...>
+# Usage: fm-send.sh <target> [--resolve-key <key>]... [--fire-and-forget <delivery-id> | --no-decision] <text...>
 #   <target> may be an exact task id, a legacy fm-<id> task label resolved
 #   through this home's state/<id>.meta, or an explicit well-formed backend
 #   target. fm-send refuses unresolved guesses rather than falling back to a
@@ -34,7 +34,8 @@
 # is idempotent: the remote leg deduplicates an exact re-run of the same
 # request onto the existing record (bin/fm-task-inbox-lib.sh), so after a lost
 # transport (ssh exit 255, completion unknown) fm-send retries the same leg
-# once itself. For an ordinary reply-bearing request, a later re-run is
+# once itself. A --no-decision note is the exception: it is never deduplicated,
+# so that retry can record it twice. For an ordinary reply-bearing request, a later re-run is
 # idempotent only through the printed FM_PENDING_REPLY_EXISTING_CORR=<corr>
 # command: it preserves the same correlation, body, and record, while a plain
 # re-run mints a new correlation and delivers a separate record. An explicit
@@ -126,6 +127,20 @@
 # without creating a reply expectation; its delivery id makes uncertain retries
 # idempotent while allowing a later identical instruction to be distinct.
 #
+# Quiet no-decision notes: pass --no-decision (before the message) when sending
+# an informational note between homes (such as a throttle notice or config
+# update note) that needs no decision and no immediate turn. The note is
+# recorded in the target's steering inbox with delivery=no-decision and NO
+# doorbell is rung, NO idle-exited session is relaunched, NO pending-reply
+# expectation is created, and the watcher's re-ring ladder ignores it. The
+# receiving home reads all pending no-decision notes batched in one STEERING
+# NOTES section at its next natural wake via bin/fm-wake-drain.sh (or via
+# fm_task_inbox_drain_no_decision in bin/fm-task-inbox-lib.sh), which moves
+# each presented record into handled/ so it is shown once. Ordinary notes
+# without --no-decision keep ringing exactly as before. --no-decision requires
+# a recorded secondmate task selector and is refused with --key, --resolve-key, or
+# --fire-and-forget.
+#
 # Remote secondmate delivery: the send crosses fm-on.sh to a host-local leg
 # (bin/fm-remote-secondmate-control.sh cmd_send_stdin) that writes the message as a
 # durable record into the remote home's steering inbox and rings the remote
@@ -164,7 +179,8 @@
 # appends the closing resolved line to that status file, so the captain-facing
 # OPEN DECISIONS record closes at answer time and never depends on the busy
 # worker writing a matching resolved line. For ordinary keys the payload is
-# "resolved [key=<key>]: answered: <capped excerpt>" before the emission-time
+# "resolved [key=<key>]: answered by firstmate steer" - one clause that never
+# restates the answer (fm_send_resolve_close_note) - before the emission-time
 # handling owned by bin/fm-classify-lib.sh. A reserved key
 # (pending-reply-* today; bin/fm-classify-lib.sh's reserved-key guard) is
 # closed with the owning library's vocabulary note
@@ -516,11 +532,13 @@ if [ -n "$TARGET_META" ]; then
   fi
 fi
 
-# Collect --resolve-key flags (answerer-closes; see the header contract). They
-# must precede --key or the message text; everything after the last flag is the
-# message exactly as before, so ordinary sends are byte-identical.
+# Collect --resolve-key, --fire-and-forget, and --no-decision flags (see the
+# header contract). They must precede --key or the message text; everything
+# after the last flag is the message exactly as before, so ordinary sends are
+# byte-identical.
 RESOLVE_KEYS=
 FIRE_AND_FORGET_ID=
+NO_DECISION=0
 fm_send_add_resolve_key() { # <key>
   local k=$1
   case "$k" in
@@ -569,6 +587,10 @@ while :; do
       exit 1
     }
     FIRE_AND_FORGET_ID=${1#--fire-and-forget=}
+    shift
+    ;;
+  --no-decision)
+    NO_DECISION=1
     shift
     ;;
   *) break ;;
@@ -683,17 +705,39 @@ fm_send_resend_exe() {
   printf '%q' "$SCRIPT_DIR/fm-send.sh"
 }
 
-# Close-note body for --resolve-key. Ordinary keys keep answered: <excerpt>.
-# A pending-reply-* key uses the owning library's vocabulary so the reserved-key
-# fold actually closes it (fm_pending_reply_close_note_for_key).
-fm_send_resolve_close_note() { # <key> <excerpt>
-  local k=$1 excerpt=$2 owned
-  if owned=$(fm_pending_reply_close_note_for_key "$k" "$RESOLVE_TASK_ID" operator-resolve-key "$excerpt"); then
+# Close-note body for --resolve-key: one clause that says how the decision
+# closed and never restates the answer, which the worker already has in its
+# inbox and a held decision keeps in its hold record. Ordinary keys get
+# FM_SEND_RESOLVE_CLOSE_CLAUSE. A pending-reply-* key uses the owning library's
+# vocabulary so the reserved-key fold actually closes it
+# (fm_pending_reply_close_note_for_key).
+FM_SEND_RESOLVE_CLOSE_CLAUSE='answered by firstmate steer'
+fm_send_resolve_close_note() { # <key>
+  local k=$1 owned
+  if owned=$(fm_pending_reply_close_note_for_key "$k" "$RESOLVE_TASK_ID" operator-resolve-key); then
     printf '%s' "$owned"
     return 0
   fi
-  printf 'answered: %s' "$excerpt"
+  printf '%s' "$FM_SEND_RESOLVE_CLOSE_CLAUSE"
 }
+
+if [ "$NO_DECISION" = 1 ]; then
+  [ "$MARK_FROM_FIRSTMATE" = 1 ] ||
+    {
+      echo "error: --no-decision requires a recorded secondmate task selector" >&2
+      exit 1
+    }
+  [ -z "$FIRE_AND_FORGET_ID" ] ||
+    {
+      echo "error: --no-decision cannot accompany --fire-and-forget" >&2
+      exit 1
+    }
+  [ -z "$RESOLVE_KEYS" ] ||
+    {
+      echo "error: --no-decision cannot accompany --resolve-key" >&2
+      exit 1
+    }
+fi
 
 if [ -n "$FIRE_AND_FORGET_ID" ]; then
   printf '%s' "$FIRE_AND_FORGET_ID" | grep -Eq '^[a-f0-9]{16}$' ||
@@ -804,9 +848,8 @@ if [ -n "$RESOLVE_KEYS" ]; then
   # the close record stays inside the cap this refusal cites.
   RESOLVE_CLOSE_MAX=$((FM_LINE_CAP_DEFAULT - $(status_stamp_width)))
   [ "$RESOLVE_CLOSE_MAX" -ge 0 ] || RESOLVE_CLOSE_MAX=0
-  resolve_excerpt=$(printf '%s' "$*" | tr '\n\r\t' '   ' | LC_ALL=C tr -d '\000-\037\177')
   for k in $RESOLVE_STATUS_KEYS; do
-    probe=$(fm_send_resolve_close_note "$k" "$resolve_excerpt")
+    probe=$(fm_send_resolve_close_note "$k")
     if ! _fm_decision_key_transition_allowed "$k" "$probe"; then
       echo "error: --resolve-key '$k' cannot take effect: this key is reserved for its owning library, and this send cannot produce a close note that library's fold will accept. Refusing rather than writing a silent no-op; nothing was sent." >&2
       exit 1
@@ -833,11 +876,10 @@ fi
 # without a matching watcher seen marker; any concurrent foreign status bytes,
 # or a worker line the fold read but never listed, leave the watcher's wake
 # path untouched.
-fm_send_close_resolved_keys() { # <answer-text>
-  local note=$1 k close_note append_rc still manual_close_cmd close_lines=() i=0
-  note=$(printf '%s' "$note" | tr '\n\r\t' '   ' | LC_ALL=C tr -d '\000-\037\177')
+fm_send_close_resolved_keys() {
+  local k close_note append_rc still manual_close_cmd close_lines=() i=0
   for k in $RESOLVE_STATUS_KEYS; do
-    close_note=$(fm_send_resolve_close_note "$k" "$note")
+    close_note=$(fm_send_resolve_close_note "$k")
     fm_cap_line_var "resolved [key=$k]: $close_note" "$RESOLVE_CLOSE_MAX"
     close_lines+=("$FM_LINE_CAP_LINE")
   done
@@ -901,6 +943,11 @@ if [ "${1:-}" = "--key" ]; then
       echo "error: --fire-and-forget cannot accompany --key" >&2
       exit 1
     }
+  [ "$NO_DECISION" != 1 ] ||
+    {
+      echo "error: --no-decision cannot accompany --key" >&2
+      exit 1
+    }
   case "$*" in
   *--resolve-key*)
     echo "error: --resolve-key cannot accompany --key; answering a decision requires a text answer" >&2
@@ -946,7 +993,9 @@ else
   # The pre-marker answer text, kept for the closing resolved note so the
   # durable ledger records the plain answer without marker or corr bytes.
   RESOLVE_ANSWER_TEXT=$MESSAGE
-  if [ "$MARK_FROM_FIRSTMATE" = 1 ] && [ -n "$FIRE_AND_FORGET_ID" ]; then
+  if [ "$NO_DECISION" = 1 ]; then
+    fm_message_mark_from_firstmate "$MESSAGE" MESSAGE
+  elif [ "$MARK_FROM_FIRSTMATE" = 1 ] && [ -n "$FIRE_AND_FORGET_ID" ]; then
     fm_message_mark_from_firstmate "$MESSAGE" MESSAGE
     MESSAGE="${FM_FROMFIRST_MARK}delivery=${FIRE_AND_FORGET_ID} ${MESSAGE#"$FM_FROMFIRST_MARK"}"
     FM_SEND_IDEMPOTENT=1
@@ -1016,7 +1065,7 @@ else
   # command: the pre-existing marker-first wire bytes are retained in stage 1.
   INBOX_PLANE=0
   if [ -n "$TARGET_SELECTOR" ]; then
-    if [ -n "$FIRE_AND_FORGET_ID" ] || [ "$TARGET_BACKEND" = remote ]; then
+    if [ "$NO_DECISION" = 1 ] || [ -n "$FIRE_AND_FORGET_ID" ] || [ "$TARGET_BACKEND" = remote ]; then
       INBOX_PLANE=1
     else
       case "$RESOLVE_ANSWER_TEXT" in
@@ -1070,14 +1119,19 @@ else
     remote_rc=0
     remote_completion_unknown=0
     REMOTE_SEND_ARGS=("$TARGET_REMOTE_ID")
-    [ -z "$FIRE_AND_FORGET_ID" ] || REMOTE_SEND_ARGS+=(fire-and-forget)
+    if [ "$NO_DECISION" = 1 ]; then
+      REMOTE_SEND_ARGS+=(no-decision)
+    elif [ -n "$FIRE_AND_FORGET_ID" ]; then
+      REMOTE_SEND_ARGS+=(fire-and-forget)
+    fi
     # Each transport attempt is bounded by FM_SEND_REMOTE_BUDGET seconds.
     # fm_run_timed's 124 means the attempt was killed at the bound with remote
     # completion unknown - the enqueue may have landed - so it exits through
     # the same unconfirmed-delivery contract as a lost transport, without a
     # retry that would only wait out the same busy remote queue again. (A
     # remote job's own timeout also relays as 124; treating it as unconfirmed
-    # stays safe because the remote enqueue deduplicates.)
+    # stays safe because the remote enqueue deduplicates, except for a
+    # --no-decision note, where a repeat only records a second quiet note.)
     printf '%s' "$MESSAGE" | fm_run_timed "$FM_SEND_REMOTE_BUDGET" "$SCRIPT_DIR/fm-on.sh" --stdin \
       "$TARGET_REMOTE_ID" fm-remote-secondmate-control.sh send-stdin "${REMOTE_SEND_ARGS[@]}" || remote_rc=$?
     if [ "$remote_rc" -eq 124 ]; then
@@ -1090,6 +1144,10 @@ else
     fi
     fm_lock_release "$REMOTE_META_LOCK"
     if [ "$remote_rc" -ne 0 ] && [ "$remote_completion_unknown" -eq 1 ]; then
+      if [ "$NO_DECISION" = 1 ]; then
+        echo "error: --no-decision note to remote secondmate $TARGET_REMOTE_ID is unconfirmed (remote completion unknown); re-running the send may record a duplicate note" >&2
+        exit 3
+      fi
       if [ -n "$FIRE_AND_FORGET_ID" ]; then
         echo "error: fire-and-forget steer to remote secondmate $TARGET_REMOTE_ID is unconfirmed (delivery-id=$FIRE_AND_FORGET_ID); retry only with the same delivery id" >&2
         exit 3
@@ -1133,7 +1191,7 @@ else
       fi
     fi
     if [ -n "$RESOLVE_KEYS" ]; then
-      fm_send_close_resolved_keys "$RESOLVE_ANSWER_TEXT" || exit 1
+      fm_send_close_resolved_keys || exit 1
       fm_send_feed_resolved_holds "$RESOLVE_ANSWER_TEXT" || exit 1
     fi
     exit 0
@@ -1181,12 +1239,18 @@ else
       echo "error: steer not sent to $INBOX_TASK_ID: the task retired or changed endpoint during target resolution" >&2
       exit 1
     fi
+    INBOX_DELIVERY_MODE=
+    if [ "$NO_DECISION" = 1 ]; then
+      INBOX_DELIVERY_MODE=no-decision
+    elif [ -n "$FIRE_AND_FORGET_ID" ]; then
+      INBOX_DELIVERY_MODE=fire-and-forget
+    fi
     if [ "${FM_SEND_IDEMPOTENT:-0}" = 1 ]; then
       INBOX_RECORD=$(fm_task_inbox_write_idempotent "$STATE" "$INBOX_TASK_ID" "$MESSAGE" \
-        "${FIRE_AND_FORGET_ID:+fire-and-forget}") || inbox_write_rc=$?
+        "$INBOX_DELIVERY_MODE") || inbox_write_rc=$?
     else
       INBOX_RECORD=$(fm_task_inbox_write "$STATE" "$INBOX_TASK_ID" "$MESSAGE" \
-        "${FIRE_AND_FORGET_ID:+fire-and-forget}") || inbox_write_rc=$?
+        "$INBOX_DELIVERY_MODE") || inbox_write_rc=$?
     fi
     if [ "${inbox_write_rc:-0}" -ne 0 ]; then
       fm_lock_release "$INBOX_META_LOCK"
@@ -1225,8 +1289,11 @@ else
     # The answer is durably sent: close each answered decision at enqueue time
     # (answerer-closes; see the header contract).
     if [ -n "$RESOLVE_KEYS" ]; then
-      fm_send_close_resolved_keys "$RESOLVE_ANSWER_TEXT" || exit 1
+      fm_send_close_resolved_keys || exit 1
       fm_send_feed_resolved_holds "$RESOLVE_ANSWER_TEXT" || exit 1
+    fi
+    if [ "$NO_DECISION" = 1 ]; then
+      exit 0
     fi
     # A session stopped while idle is relaunched before the ring, so the steer
     # just recorded reaches a live agent (bin/fm-idle-exit.sh owns the record
@@ -1400,7 +1467,7 @@ else
   # Delivery is fully confirmed: close each answered decision in this home's
   # ledger (answerer-closes; see the header contract).
   if [ -n "$RESOLVE_KEYS" ]; then
-    fm_send_close_resolved_keys "$RESOLVE_ANSWER_TEXT" || exit 1
+    fm_send_close_resolved_keys || exit 1
     fm_send_feed_resolved_holds "$RESOLVE_ANSWER_TEXT" || exit 1
   fi
   # Submit landed with exact empty. Confirmation only proves the text was

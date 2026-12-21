@@ -30,6 +30,7 @@ install_autoarm_scripts() {
   cp "$ROOT/bin/fm-primary-scope-lib.sh" "$dir/bin/fm-primary-scope-lib.sh"
   cp "$ROOT/bin/fm-supervision-lib.sh" "$dir/bin/fm-supervision-lib.sh"
   cp "$ROOT/bin/fm-wake-lib.sh" "$dir/bin/fm-wake-lib.sh"
+  cp "$ROOT/bin/fm-dispatcher-lib.sh" "$dir/bin/fm-dispatcher-lib.sh"
   cp "$ROOT/bin/fm-path-lib.sh" "$dir/bin/fm-path-lib.sh"
   cp "$ROOT/bin/fm-session-lock-lib.sh" "$dir/bin/fm-session-lock-lib.sh"
   cp "$ROOT/bin/fm-omp-process-lib.sh" "$dir/bin/fm-omp-process-lib.sh"
@@ -454,8 +455,7 @@ test_actionable_close_rewakes_with_reason() {
   expect_code 2 "$status" "an actionable arm close must exit 2 so Claude rewakes"
   assert_contains "$out" "firstmate watcher wake" "rewake must carry the wake banner"
   assert_contains "$out" "stale: fixture-win actionable" "rewake must carry the arm's reason line"
-  assert_contains "$out" "bin/fm-wake-drain.sh" "rewake must direct the drain-first protocol"
-  assert_contains "$out" "do NOT run bin/fm-watch-arm.sh" "rewake must forbid a duplicate model re-arm"
+  assert_not_contains "$out" "bin/fm-wake-drain.sh" "rewake must not repeat the standing wake instructions"
   [ "$(epoch_outcome "$dir")" = rewake ] || fail "epoch must record outcome=rewake, got: $(epoch_outcome "$dir")"
   [ "$(epoch_field "$dir" session_pid)" = "$(cat "$dir/state/.lock")" ] \
     || fail "rewake epoch must bind the lock-owning Claude session"
@@ -2238,12 +2238,11 @@ test_plain_arm_banner_keeps_its_wake_line_cap() {
   write_arm_fixture "$dir" actionable-many
   out=$(run_autoarm "$dir" 2>/dev/null)
   expected=$(
-    printf 'firstmate watcher wake - one supervision event needs a handling turn now.\n'
+    printf 'firstmate watcher wake\n'
     for i in 1 2 3 4 5 6 7 8; do printf 'stale: fixture-%s actionable\n' "$i"; done
-    printf 'Run bin/fm-wake-drain.sh first, handle the wake, then run its exact WAKE_ACK_REQUIRED --ack-through command. Until that post-handling acknowledgement, interruption leaves the wake durable for idempotent re-handling. This Stop hook owns watcher continuity: when the handling turn ends, the next needed cycle arms automatically - do NOT run bin/fm-watch-arm.sh after an ordinary wake.\n'
   )
   [ "$out" = "$expected" ] || fail "the plain-arm rewake banner changed:"$'\n'"$out"
-  pass "auto-arm: without the host the rewake banner is unchanged, eight wake lines at most"
+  pass "auto-arm: without the host the rewake banner is one wake line and eight wake reasons at most"
 }
 
 test_host_handback_carries_every_host_line() {
@@ -2436,6 +2435,54 @@ test_fm_lock_status_still_works_with_shared_lib() {
   pass "fm-lock: shared session-lock lib preserves the status path"
 }
 
+test_host_off_skips_drain_only_wake_logs_and_rearms() {
+  local dir out status calls
+  dir=$(make_primary_dir "$TMP_ROOT/host-off-drain-only")
+  cp "$ROOT/bin/fm-wake-drain.sh" "$ROOT/bin/fm-line-cap-lib.sh" "$ROOT/bin/fm-task-inbox-lib.sh" \
+    "$ROOT/bin/fm-backend.sh" "$ROOT/bin/fm-composer-lib.sh" "$ROOT/bin/fm-captain-hold.sh" \
+    "$ROOT/bin/fm-branch-outcome.sh" "$ROOT/bin/fm-guard.sh" "$ROOT/bin/fm-inactive-reconcile.sh" \
+    "$dir/bin/"
+  chmod +x "$dir/bin/fm-wake-drain.sh" "$dir/bin/fm-captain-hold.sh" \
+    "$dir/bin/fm-branch-outcome.sh" "$dir/bin/fm-guard.sh" "$dir/bin/fm-inactive-reconcile.sh"
+  : > "$dir/state/task.meta"
+  printf 'working [at=1700000020]: still compiling\n' > "$dir/state/task.status"
+  # Two-shot arm stub: first call queues a drain-only working: signal and exits
+  # with that signal; second call emits a real stale wake so the hook rewakes.
+  cat > "$dir/bin/fm-watch-arm.sh" <<'SH'
+#!/usr/bin/env bash
+set -eu
+STATE="${FM_STATE_OVERRIDE:-$FM_HOME/state}"
+n=0
+[ ! -f "$STATE/arm-call-count" ] || n=$(cat "$STATE/arm-call-count")
+n=$((n + 1))
+printf '%s\n' "$n" > "$STATE/arm-call-count"
+if [ "$n" -eq 1 ]; then
+  . "$(dirname "${BASH_SOURCE[0]}")/fm-wake-lib.sh"
+  fm_wake_append signal task.status "signal: $STATE/task.status"
+  printf 'watcher: started pid=99991 (beacon fresh)\n'
+  printf 'signal: %s/task.status\n' "$STATE"
+  exit 0
+fi
+. "$(dirname "${BASH_SOURCE[0]}")/fm-wake-lib.sh"
+fm_wake_append stale task-win "stale: task-win actionable"
+printf 'watcher: started pid=99992 (beacon fresh)\n'
+printf 'stale: task-win actionable\n'
+exit 0
+SH
+  chmod +x "$dir/bin/fm-watch-arm.sh"
+  out=$(run_autoarm "$dir" 2>/dev/null); status=$?
+  expect_code 2 "$status" "hook must rewake once the real stale wake arrives"
+  calls=$(cat "$dir/state/arm-call-count" 2>/dev/null || echo 0)
+  [ "$calls" -ge 2 ] || fail "host-off hook should have re-armed after closing the drain-only wake (calls=$calls)"
+  assert_contains "$out" "stale: task-win actionable" "rewake must deliver the later real stale wake"
+  assert_not_contains "$out" "signal: $dir/state/task.status" "skipped drain-only wake must not reach the rewake banner"
+  assert_contains "$(cat "$dir/state/skipped-wakes.log" 2>/dev/null || true)" "signal-non-actionable(working)" \
+    "skipped-wakes.log must record the mechanically closed drain-only wake"
+  ! grep -q 'task.status' "$dir/state/.wake-queue" || fail "drain-only wake row must be acknowledged out of the queue"
+  grep -q 'stale: task-win actionable' "$dir/state/.wake-queue" || fail "the later actionable stale wake must stay queued for Claude"
+  pass "auto-arm: host-off Stop hook closes a drain-only wake mechanically, logs it, and re-arms without waking Claude"
+}
+
 test_inert_in_child_worktree
 test_inert_without_session_lock
 test_reclaims_stale_session_lock_before_arming
@@ -2509,3 +2556,4 @@ test_host_crash_is_retried_then_reported
 test_arguments_never_arm
 test_fm_lock_status_still_works_with_shared_lib
 test_stands_down_only_on_pi_code_transcript_path
+test_host_off_skips_drain_only_wake_logs_and_rearms

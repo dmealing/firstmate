@@ -121,6 +121,17 @@
       "section": "Supervision host (config/supervision-host)"
     },
     {
+      "name": "dispatcher",
+      "file": "config/dispatcher",
+      "group": "supervision",
+      "type": "text",
+      "default": null,
+      "applies": "next-use",
+      "captain": false,
+      "description": "Opts the home in to the dispatcher and names the model for its decisions",
+      "section": "Dispatcher (config/dispatcher)"
+    },
+    {
       "name": "supervision-host",
       "file": "config/supervision-host",
       "group": "supervision",
@@ -348,15 +359,26 @@
       "section": "Fleet activity ledger (config/fleet-ledger)"
     },
     {
-      "name": "attention-ledger",
-      "file": "config/attention-ledger",
-      "group": "attention",
+      "name": "quarterdeck",
+      "file": "config/quarterdeck",
+      "group": "quarterdeck",
       "type": "lines",
       "default": null,
       "applies": "next-use",
       "captain": false,
-      "description": "Publishes captain calls to the attention page and takes answers back; optional key=value tuning",
-      "section": "Attention page (config/attention-ledger)"
+      "description": "Publishes captain calls to Quarterdeck and takes answers back; optional key=value tuning",
+      "section": "Quarterdeck (config/quarterdeck)"
+    },
+    {
+      "name": "attention-ledger",
+      "file": "config/attention-ledger",
+      "group": "quarterdeck",
+      "type": "lines",
+      "default": null,
+      "applies": "next-use",
+      "captain": false,
+      "description": "Legacy compatibility alias for config/quarterdeck (accepted for one release when config/quarterdeck is absent)",
+      "section": "Quarterdeck (config/quarterdeck)"
     },
     {
       "name": "firstmate-role",
@@ -562,7 +584,7 @@
     {
       "name": "hold-answer-words",
       "file": "config/hold-answer-words",
-      "group": "attention",
+      "group": "quarterdeck",
       "type": "flag",
       "on_value": "",
       "default": "off",
@@ -574,7 +596,7 @@
     {
       "name": "hold-pr-settle",
       "file": "config/hold-pr-settle",
-      "group": "attention",
+      "group": "quarterdeck",
       "type": "flag",
       "on_value": "",
       "default": "off",
@@ -858,7 +880,7 @@
     {
       "name": "open-decision-reminders",
       "file": "config/open-decision-reminders",
-      "group": "attention",
+      "group": "quarterdeck",
       "type": "flag",
       "on_value": "",
       "default": "off",
@@ -1049,6 +1071,22 @@
       "section": "Claude permission mode (config/claude-permission-mode)"
     },
     {
+      "name": "permission-prompts",
+      "file": "config/permission-prompts",
+      "group": "workers",
+      "type": "enum",
+      "values": [
+        "decide",
+        "approve",
+        "ask"
+      ],
+      "default": "decide",
+      "applies": "next-use",
+      "captain": true,
+      "description": "Who settles a permission prompt that stops a Claude session: decide (firstmate reviews it), approve (allow everything), or ask (wait for the captain).",
+      "section": "Permission prompts (config/permission-prompts)"
+    },
+    {
       "name": "codex-permission-mode",
       "file": "config/codex-permission-mode",
       "group": "workers",
@@ -1195,9 +1233,9 @@
       "default": "300000",
       "applies": "next-spawn",
       "captain": false,
-      "description": "Claude worker auto-compact window in tokens (100000-1000000) or 'inherit'.",
+      "description": "Claude worker auto-compact window in tokens (150000-1000000) or 'inherit'. Numeric windows below 150000 are refused at spawn (post-compaction floor 90000 plus 60000 headroom).",
       "section": "Claude worker compact window (config/claude-compact-window)",
-      "pattern": "^(inherit|[1-9][0-9]{5}|1000000)$"
+      "pattern": "^(inherit|1[5-9][0-9]{4}|[2-9][0-9]{5}|1000000)$"
     },
     {
       "name": "claude-worker-plugins-off",
@@ -1222,6 +1260,18 @@
       "captain": false,
       "description": "Start Claude ship workers and scouts with a smaller context profile.",
       "section": "Claude lean worker profile (config/claude-worker-lean)"
+    },
+    {
+      "name": "claude-secondmate-lean",
+      "file": "config/claude-secondmate-lean",
+      "group": "workers",
+      "type": "flag",
+      "on_value": "",
+      "default": "off",
+      "applies": "next-spawn",
+      "captain": false,
+      "description": "Start Claude secondmates with a smaller context profile.",
+      "section": "Claude lean secondmate profile (config/claude-secondmate-lean)"
     },
     {
       "name": "worker-remote-control",
@@ -1352,6 +1402,17 @@
       "captain": false,
       "description": "GitHub Enterprise hostnames whose PR URLs this home accepts.",
       "section": "GitHub Enterprise hosts (config/github-hosts)"
+    },
+    {
+      "name": "change-focus.md",
+      "file": "config/change-focus.md",
+      "group": "pull-requests",
+      "type": "markdown",
+      "default": null,
+      "applies": "next-use",
+      "captain": false,
+      "description": "Change types and red-flag rules ship workers apply when they write a change digest.",
+      "section": "Change focus (config/change-focus.md)"
     },
     {
       "name": "external-review.md",

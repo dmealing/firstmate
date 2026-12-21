@@ -150,6 +150,8 @@ if [ "${FM_GATE_REFUSE_BYPASS:-}" != 1 ]; then
 fi
 # shellcheck source=bin/fm-wake-lib.sh
 . "$SCRIPT_DIR/fm-wake-lib.sh"
+# shellcheck source=bin/fm-dispatcher-lib.sh
+. "$SCRIPT_DIR/fm-dispatcher-lib.sh"
 
 # Home-local watcher tuning is independent of Relay's generated cadence
 # artifact. Relay, when active, is sourced second so its required 30s cadence
@@ -608,6 +610,16 @@ case "${1:-}" in
     [ "$#" -eq 4 ] || { echo "watcher: unexpected handling delivery arguments" >&2; exit 2; }
     ;;
   *) echo "usage: $(basename "$0") [--restart | --stop | --take-over ARM_PID | --handling-delivered GENERATION --watcher-pid PID]" >&2; exit 2 ;;
+esac
+
+case "$mode" in
+  arm|restart|take-over)
+    if fm_dispatcher_owns "$STATE" "$CONFIG"; then
+      echo "watcher: the dispatcher runs this home's watcher; nothing to arm"
+      exit 0
+    fi
+    fm_dispatcher_hand_back "$STATE" "$CONFIG" || true
+    ;;
 esac
 
 if [ "$mode" = handling-delivered ]; then

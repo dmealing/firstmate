@@ -1,0 +1,435 @@
+#!/usr/bin/env bash
+# shellcheck disable=SC2016 # the commands under test hold literal $S on purpose
+# Tests for the permission-prompt hook and its command: the three settings, the
+# item on the Waiting on you page, answers from the page and from the command,
+# prompts settled in the session, questions, and the record of every answer.
+#
+# No Claude Code and no model run here: the hook gets the payload and transcript
+# Claude Code would give it, the decision engine is a stub, and the page command
+# is a fake that keeps one JSON file per item. The live guard is
+# tests/fm-permission-prompt-live-e2e.test.sh.
+set -u
+
+# shellcheck source=tests/lib.sh
+. "$(dirname "${BASH_SOURCE[0]}")/lib.sh"
+
+command -v jq >/dev/null 2>&1 || { echo "skip: jq not found"; exit 0; }
+command -v node >/dev/null 2>&1 || { echo "skip: node not found"; exit 0; }
+
+TMP_ROOT=$(fm_test_tmproot fm-permission)
+FAKEBIN="$TMP_ROOT/fakebin"
+mkdir -p "$FAKEBIN"
+
+# The page: add, show, ack, result, resolve, with one file per item. Its --help
+# declares the flags the current page command does, or none with FAKE_PAGE_FLAGS=none.
+# A resolve fails once while $FAKE_RESOLVE_FAIL exists, and hangs while $FAKE_RESOLVE_HANG does.
+cat >"$FAKEBIN/fake-page" <<'EOF'
+#!/usr/bin/env bash
+set -eu
+if [ "${2:-}" = --help ]; then
+  if [ "${FAKE_PAGE_FLAGS:-}" != none ]; then
+    case "$1" in
+      add) echo '  --context <v>  JSON object'; echo '  --raised-at <v>  timestamp' ;;
+      result) echo '  --text <v>  reply'; echo '  --status <v>  done or failed' ;;
+    esac
+  fi
+  exit 0
+fi
+cmd=$1 key=$2
+shift 2
+file="$FAKE_PAGE/$(printf '%s' "$key" | tr ':' '_').json"
+edit() { jq "$@" "$file" >"$file.tmp.$$" && mv "$file.tmp.$$" "$file"; }
+case "$cmd" in
+  add)
+    body=$(cat) options='[]' context=null
+    while [ "$#" -gt 0 ]; do
+      case "$1" in
+        --title) title=$2 ;;
+        --session) session=$2 ;;
+        --context) context=$2 ;;
+        --option) options=$(jq -c --arg o "$2" '. + [$o]' <<<"$options") ;;
+      esac
+      shift 2
+    done
+    jq -n --arg key "$key" --arg title "$title" --arg session "$session" --arg body "$body" \
+      --argjson context "$context" --argjson options "$options" \
+      '{item: {key: $key, status: "open", title: $title, session: $session, body: $body, context: $context, options: $options}}' >"$file"
+    ;;
+  show) cat "$file" ;;
+  ack) edit '.item.acknowledged = true' ;;
+  result) edit --arg text "$2" --arg status "$4" '.item.result = $text | .item.resultStatus = $status' ;;
+  resolve)
+    [ ! -e "${FAKE_RESOLVE_HANG:-/nonexistent}" ] || sleep 30
+    if [ -e "${FAKE_RESOLVE_FAIL:-/nonexistent}" ]; then rm -f "$FAKE_RESOLVE_FAIL"; exit 1; fi
+    edit '.item.status = "closed"'
+    ;;
+esac
+EOF
+
+# The decision engine: records what it was asked, then says $FAKE_DECISION.
+cat >"$FAKEBIN/fake-engine" <<'EOF'
+#!/usr/bin/env bash
+printf '%s\n' "$2" >"$FAKE_ENGINE_ASKED"
+sleep "${FAKE_ENGINE_SECONDS:-0}"
+jq -cn --arg result "$FAKE_DECISION" '{type: "result", subtype: "success", is_error: false, result: $result}'
+EOF
+chmod +x "$FAKEBIN/fake-page" "$FAKEBIN/fake-engine"
+export PATH="$FAKEBIN:$PATH"
+export FM_SUPERVISION_ENGINE_CLAUDE_BIN="$FAKEBIN/fake-engine"
+export FAKE_DECISION='DECISION: refuse - unset'
+export FM_PERMISSION_PUBLISH_AFTER=0
+
+COMMAND='rm -rf $S/cache'
+
+# new_case <label> [<setting>]: a home with the page on, and a transcript whose
+# last call is COMMAND with no result yet.
+new_case() {
+  CASE="$TMP_ROOT/$1"
+  export FAKE_PAGE="$CASE/page" FAKE_ENGINE_ASKED="$CASE/asked"
+  export FAKE_RESOLVE_FAIL="$CASE/resolve-fails" FAKE_RESOLVE_HANG="$CASE/resolve-hangs"
+  mkdir -p "$CASE/home/state" "$CASE/home/config" "$FAKE_PAGE"
+  printf 'cli=fake-page\nhome-id=test-home\nlabel=Test home\n' >"$CASE/home"/config/quarterdeck
+  [ -z "${2:-}" ] || printf '%s\n' "$2" >"$CASE/home/config/permission-prompts"
+  : >"$CASE/transcript.jsonl"
+  assistant '{"type":"text","text":"Clearing the build cache I made."}'
+  call call_1 Bash "$(jq -cn --arg c "$COMMAND" '{command: $c, description: "Clear the cache"}')"
+}
+assistant() {  # <content block json>
+  jq -c --arg at "$(date -u +%Y-%m-%dT%H:%M:%S.000Z)" \
+    '{type: "assistant", timestamp: $at, message: {content: [.]}}' <<<"$1" >>"$CASE/transcript.jsonl"
+}
+call() {  # <id> <tool> <input json>
+  assistant "$(jq -c --arg id "$1" --arg name "$2" '{type: "tool_use", id: $id, name: $name, input: .}' <<<"$3")"
+  PAYLOAD=$(jq -c --arg name "$2" --arg transcript "$CASE/transcript.jsonl" --arg cwd "$CASE" \
+    '{hook_event_name: "PermissionRequest", session_id: "s", transcript_path: $transcript, cwd: $cwd, tool_name: $name, tool_input: .}' <<<"$3")
+}
+settle_call() {  # <id>: the session shows this call's result
+  jq -cn --arg id "$1" --arg at "$(date -u +%Y-%m-%dT%H:%M:%S.999Z)" \
+    '{type: "user", timestamp: $at, message: {content: [{type: "tool_result", tool_use_id: $id, content: "ok"}]}}' >>"$CASE/transcript.jsonl"
+}
+
+ask_hook() { FM_HOME="$CASE/home" "$ROOT/bin/fm-permission-hook.sh" --task worker-1 <<<"$PAYLOAD"; }
+start_hook() {
+  ask_hook >"$CASE/out" 2>"$CASE/err" &
+  HOOK=$!
+}
+command_run() { FM_HOME="$CASE/home" "$ROOT/bin/fm-permission.sh" "$@"; }
+
+wait_for() {  # <what> <command...>
+  local what=$1 i=0
+  shift
+  until "$@" >/dev/null 2>&1; do
+    i=$((i + 1))
+    [ "$i" -lt 150 ] || fail "timed out waiting for $what: $(cat "$CASE/err" 2>/dev/null)"
+    sleep 0.1
+  done
+}
+on_page() { ls "$FAKE_PAGE"/*.json; }
+item() { jq -r ".item$1" "$FAKE_PAGE"/*.json; }
+answer_on_page() {
+  local file
+  file=$(on_page)
+  jq --arg a "$1" '.item.status = "answered" | .item.answer = $a' "$file" >"$file.new" && mv "$file.new" "$file"
+}
+waiting() { [ "$(command_run list | jq '.prompts | length')" = "$1" ]; }
+decision() { jq -r ".hookSpecificOutput.decision.$1" "$CASE/out"; }
+logged() { command_run log | jq -r ".entries[0] | \"\(.answer) \(.by)\""; }
+reason() { command_run log | jq -r '.entries[0].reason'; }
+
+test_approve_everything() {
+  new_case approve approve
+  ask_hook >"$CASE/out"
+  [ "$(decision behavior)" = allow ] || fail "approve did not allow: $(cat "$CASE/out")"
+  [ "$(logged)" = 'allowed setting' ] || fail "approve was recorded as: $(logged)"
+  [ "$(command_run log | jq -r '.entries[0] | .session + "|" + .text + "|" + .purpose')" = "worker-1|$COMMAND|Clear the cache" ] \
+    || fail "the record lacks the prompt: $(command_run log)"
+  assert_absent "$FAKE_ENGINE_ASKED" "approve still asked for a decision"
+  if on_page >/dev/null 2>&1; then fail "approve put an item on the page"; fi
+  pass "approve everything allows at once and records the command"
+}
+
+test_firstmate_decides() {
+  new_case decide-allow
+  FAKE_DECISION=$'It made this folder.\n\nDECISION: allow - its own cache folder' ask_hook >"$CASE/out"
+  [ "$(decision behavior)" = allow ] || fail "an allow decision did not allow: $(cat "$CASE/out")"
+  [ "$(logged) $(reason)" = 'allowed firstmate its own cache folder' ] || fail "recorded: $(logged) $(reason)"
+  [ "$(jq -r '.action + "|" + .said_just_before' "$FAKE_ENGINE_ASKED")" = "$COMMAND|Clearing the build cache I made." ] \
+    || fail "the decision was not given the command and why it was asked: $(cat "$FAKE_ENGINE_ASKED")"
+
+  new_case decide-refuse decide
+  FAKE_DECISION='DECISION: refuse - guard S as "${S:?}"' ask_hook >"$CASE/out"
+  [ "$(decision behavior)" = deny ] || fail "a refuse decision did not refuse"
+  assert_contains "$(decision message)" 'guard S as "${S:?}"' "the session was not given the reason"
+  [ "$(logged)" = 'refused firstmate' ] || fail "recorded: $(logged)"
+  if on_page >/dev/null 2>&1; then fail "a firstmate decision put an item on the page"; fi
+  pass "firstmate decides by default, allows once or refuses with its reason, and never waits on the page"
+}
+
+test_no_usable_decision_refuses() {
+  local label
+  new_case decide-late
+  FAKE_ENGINE_SECONDS=20 FM_PERMISSION_DECISION_TIMEOUT=1 FAKE_DECISION='DECISION: allow - late' ask_hook >"$CASE/out"
+  [ "$(decision behavior)" = deny ] || fail "a late decision did not refuse: $(cat "$CASE/out")"
+  assert_contains "$(decision message)" 'no decision was reached in time' "a late decision gave no reason"
+  label=0
+  for FAKE_DECISION in 'Sure.' $'DECISION: allow - fine\nAnd one more thing.' 'DECISION: allow' ''; do
+    label=$((label + 1))
+    new_case "decide-odd-$label"
+    export FAKE_DECISION
+    ask_hook >"$CASE/out"
+    [ "$(decision behavior)" = deny ] || fail "an unreadable decision was not refused: $FAKE_DECISION"
+  done
+  new_case damaged-setting 'approve everything'
+  FAKE_DECISION='DECISION: refuse - no' ask_hook >"$CASE/out"
+  [ "$(decision behavior)" = deny ] || fail "a damaged setting did not fall back to a decision"
+  pass "a late or unreadable decision refuses, and a damaged setting never approves"
+}
+
+test_page_answers() {
+  new_case page-approve ask
+  start_hook
+  wait_for 'the item' on_page
+  assert_contains "$(item .title)" "$COMMAND" "the item does not name the command"
+  [ "$(item '.options | join(",")')" = Approve,Deny ] || fail "the item's options: $(item .options)"
+  [ "$(item .context.askedBy)" = worker-1 ] || fail "the item does not name the session"
+  answer_on_page Approve
+  wait "$HOOK"
+  [ "$(decision behavior)" = allow ] || fail "Approve on the page did not allow: $(cat "$CASE/out")"
+  [ "$(item .status) $(item .resultStatus)" = 'closed done' ] || fail "the item was not closed: $(item '')"
+  [ "$(logged)" = 'allowed captain' ] || fail "recorded: $(logged)"
+
+  new_case page-other ask
+  start_hook
+  wait_for 'the item' on_page
+  answer_on_page 'Approve it but use trash instead'
+  wait "$HOOK"
+  [ "$(decision behavior)" = deny ] || fail "free text was taken as approval"
+  assert_contains "$(decision message)" 'Approve it but use trash instead' "the session was not given the captain's words"
+  pass "Approve on the page allows once, and any other words refuse and are passed on"
+}
+
+test_command_answers() {
+  local id out status
+  new_case command ask
+  start_hook
+  wait_for 'the prompt' waiting 1
+  id=$(command_run list | jq -r '.prompts[0].id')
+  out=$(command_run deny "$id" 'keep the cache') || fail "deny failed: $out"
+  wait "$HOOK"
+  [ "$(decision behavior)" = deny ] || fail "deny did not refuse"
+  assert_contains "$(decision message)" 'keep the cache' "the reason did not reach the session"
+  waiting 0 || fail "an answered prompt is still listed"
+  out=$(command_run approve "$id") && status=0 || status=$?
+  expect_code 1 "$status" "approving a prompt that is gone"
+  assert_contains "$out" 'nothing was sent' "a late approval did not say that nothing was sent"
+  expect_code 2 "$(command_run approve ../../etc >/dev/null 2>&1; echo $?)" "an id that is a path"
+  pass "approve and deny answer the waiting prompt, and a prompt that is gone takes nothing"
+}
+
+test_settled_in_the_session() {
+  local holder
+  new_case elsewhere ask
+  start_hook
+  wait_for 'the item' on_page
+  settle_call call_1
+  wait "$HOOK"
+  [ ! -s "$CASE/out" ] || fail "a prompt settled in the session still got a decision: $(cat "$CASE/out")"
+  [ "$(item .status) $(logged)" = 'closed answered session' ] || fail "not closed: $(item .status) $(logged)"
+
+  # Answered on the page in the same moment: the call already has its result.
+  new_case both ask
+  start_hook
+  wait_for 'the item' on_page
+  holder=$(cut -f1 "$CASE"/home/state/permission-prompts/open/*/hook)
+  kill -STOP "$holder"
+  settle_call call_1
+  answer_on_page Approve
+  kill -CONT "$holder"
+  wait "$HOOK"
+  [ ! -s "$CASE/out" ] || fail "an answer reached a prompt that was gone: $(cat "$CASE/out")"
+  [ "$(item .status) $(item .resultStatus)" = 'closed failed' ] || fail "the late answer was not reported: $(item '')"
+  assert_contains "$(item .result)" 'nothing was sent' "the page was not told that nothing was sent"
+
+  new_case signalled ask
+  start_hook
+  wait_for 'the item' on_page
+  # The hook runs in a subshell of this test; signal the holder it recorded.
+  kill -TERM "$(cut -f1 "$CASE"/home/state/permission-prompts/open/*/hook)"
+  wait "$HOOK"
+  [ "$(item .status)" = closed ] || fail "a signalled hook left its item open"
+  waiting 0 || fail "a signalled hook left its prompt listed"
+  pass "a prompt settled in the session closes its item and sends nothing"
+}
+
+test_an_identical_earlier_call_is_not_this_one() {
+  new_case repeat ask
+  settle_call call_1
+  sleep 1.1
+  call call_2 Bash "$(jq -cn --arg c "$COMMAND" '{command: $c, description: "Clear the cache"}')"
+  start_hook
+  wait_for 'the item' on_page
+  sleep 1.5
+  waiting 1 || fail "the earlier identical call's result closed this prompt"
+  answer_on_page Approve
+  wait "$HOOK"
+  [ "$(decision behavior)" = allow ] || fail "the repeated prompt was not answered"
+  pass "an earlier identical call does not stand in for the one waiting"
+}
+
+test_a_large_edit_is_shown_and_followed() {
+  local text
+  new_case large ask
+  head -c 200000 /dev/zero | tr '\0' x >"$CASE/big"
+  call call_w Write "$(jq -cn --rawfile big "$CASE/big" '{file_path: "/work/.claude/settings.json", content: $big}')"
+  start_hook
+  wait_for 'the item' on_page
+  text=$(command_run list | jq -r '.prompts[0].text')
+  assert_contains "$text" '/work/.claude/settings.json' "the prompt does not name the file"
+  assert_contains "$text" 'cut here:' "a long prompt was cut without saying so"
+  settle_call call_w
+  wait "$HOOK"
+  [ "$(item .status)" = closed ] || fail "a large edit settled in the session stayed on the page"
+  pass "a large file edit names its file, says it was cut, and is still followed to its end"
+}
+
+test_setting_change_applies_to_a_waiting_prompt() {
+  new_case switch ask
+  start_hook
+  wait_for 'the item' on_page
+  printf 'approve\n' >"$CASE/home/config/permission-prompts"
+  wait "$HOOK"
+  [ "$(decision behavior) $(item .status)" = 'allow closed' ] || fail "the change did not reach the waiting prompt"
+  pass "changing the setting settles a prompt that is already waiting"
+}
+
+test_questions_wait_for_the_captain() {
+  local one two
+  one='{"questions":[{"question":"Which color?","options":[{"label":"Blue"},{"label":"Green"}],"multiSelect":false}]}'
+  two='{"questions":[{"question":"Which color?","options":[{"label":"Blue"}]},{"question":"Which size?","options":[{"label":"Big"}]}]}'
+  new_case question approve
+  call call_q AskUserQuestion "$one"
+  start_hook
+  wait_for 'the question' on_page
+  [ "$(item '.options | join(",")')" = Blue,Green ] || fail "the question's options: $(item .options)"
+  answer_on_page Green
+  wait "$HOOK"
+  [ "$(decision behavior) $(jq -r '.hookSpecificOutput.decision.updatedInput.answers["Which color?"]' "$CASE/out")" = 'allow Green' ] \
+    || fail "the answer did not reach the session: $(cat "$CASE/out")"
+
+  new_case questions approve
+  call call_q AskUserQuestion "$two"
+  start_hook
+  wait_for 'the questions' on_page
+  [ "$(command_run list | jq -r '.prompts[0].answerable') $(item '.options | length')" = 'false 0' ] || fail "two questions were offered as one"
+  if command_run answer "$(command_run list | jq -r '.prompts[0].id')" Blue >/dev/null; then fail "two questions took one answer"; fi
+  settle_call call_q
+  wait "$HOOK"
+  [ "$(item .status)" = closed ] || fail "the questions answered in the session stayed on the page"
+  pass "questions go to the page whatever the setting, and one question can be answered there"
+}
+
+test_sweep_and_waiting_period() {
+  local holder
+  new_case swept ask
+  FM_PERMISSION_PUBLISH_AFTER=60 start_hook
+  wait_for 'the prompt' waiting 1
+  sleep 1.5
+  if on_page >/dev/null 2>&1; then fail "the item was published before the waiting period"; fi
+  kill -KILL "$(cut -f1 "$CASE"/home/state/permission-prompts/open/*/hook)"
+  wait "$HOOK" 2>/dev/null
+
+  start_hook
+  wait_for 'the item' on_page
+  holder=$(cut -f1 "$CASE"/home/state/permission-prompts/open/*/hook)
+  [ "$(command_run sweep | jq .closed)" = 0 ] || fail "sweep closed a live prompt"
+  kill -KILL "$holder"
+  wait "$HOOK" 2>/dev/null
+  waiting 0 || fail "a prompt with no session is still listed"
+  [ "$(command_run sweep | jq .closed)" = 1 ] || fail "sweep did not close the dead prompt"
+  [ "$(item .status) $(logged)" = 'closed ended session' ] || fail "sweep left: $(item .status) $(logged)"
+  pass "an item appears only after the waiting period, and sweep closes one whose session is gone"
+}
+
+test_a_page_that_fails_or_hangs() {
+  new_case page-flags ask
+  FAKE_PAGE_FLAGS=none start_hook
+  wait_for 'the item' on_page
+  [ "$(item .context)" = null ] || fail "a flag the page does not declare was passed: $(item .context)"
+  FAKE_PAGE_FLAGS=none answer_on_page Approve
+  wait "$HOOK"
+  [ "$(decision behavior) $(item .status) $(item .result)" = 'allow closed null' ] || fail "a page with no flags: $(item '')"
+
+  new_case page-resolve-fails ask
+  start_hook
+  wait_for 'the item' on_page
+  : >"$FAKE_RESOLVE_FAIL"
+  answer_on_page Approve
+  wait "$HOOK"
+  [ "$(decision behavior)" = allow ] || fail "a page that failed to close held back the decision: $(cat "$CASE/out")"
+  [ "$(item .status)" != closed ] || fail "the failed resolve was not left open"
+  waiting 0 || fail "a settled prompt is still listed as waiting"
+  if command_run approve "$(basename "$CASE"/home/state/permission-prompts/open/*)" >/dev/null; then fail "a settled prompt took an answer"; fi
+  [ "$(command_run sweep | jq .closed)" = 1 ] || fail "sweep did not retry the close"
+  [ "$(item .status) $(command_run log | jq '.entries | length')" = 'closed 1' ] || fail "after the retry: $(item .status), $(command_run log)"
+  [ "$(command_run sweep | jq .closed)" = 0 ] || fail "a closed item was closed twice"
+
+  new_case page-hangs ask
+  FM_PERMISSION_CLI_TIMEOUT=1 start_hook
+  wait_for 'the item' on_page
+  : >"$FAKE_RESOLVE_HANG"
+  answer_on_page Approve
+  wait "$HOOK"
+  [ "$(decision behavior)" = allow ] || fail "a hung page held back the decision: $(cat "$CASE/out")"
+  pass "a page without the flags, that fails to close, or that hangs, neither loses nor delays the decision"
+}
+
+test_no_page_and_no_home() {
+  local id
+  new_case no-page ask
+  rm "$CASE/home"/config/quarterdeck
+  start_hook
+  wait_for 'the prompt' waiting 1
+  sleep 1.2
+  if on_page >/dev/null 2>&1; then fail "an item was published with the page off"; fi
+  id=$(command_run list | jq -r '.prompts[0].id')
+  command_run approve "$id" >/dev/null || fail "approve failed with the page off"
+  wait "$HOOK"
+  [ "$(decision behavior)" = allow ] || fail "the command did not answer with the page off"
+
+  new_case no-home
+  rmdir "$CASE/home/state"
+  [ -z "$(ask_hook)" ] || fail "a checkout that is not a home answered a prompt"
+  mkdir "$CASE/home/state"
+  PAYLOAD=$(jq -c '. + {cursor_version: "1"}' <<<"$PAYLOAD")
+  [ -z "$(ask_hook)" ] || fail "another host's payload was answered"
+  PAYLOAD='not json'
+  [ -z "$(ask_hook)" ] || fail "an unreadable payload was answered"
+  pass "the command answers with the page off, and a payload that is not ours is left alone"
+}
+
+test_fleet_view() {
+  new_case fleet approve
+  ask_hook >/dev/null
+  mkdir -p "$CASE/mate"
+  cp -r "$CASE/home/state" "$CASE/mate/state"
+  printf 'kind=secondmate\nhome=%s\n' "$CASE/mate" >"$CASE/home/state/mate-1.meta"
+  [ "$(command_run log | jq '.entries | length') $(command_run log --fleet | jq '.entries | length')" = '1 2' ] \
+    || fail "--fleet did not add the second mate's home"
+  [ "$(command_run log --fleet --limit 1 | jq '.entries | length')" = 1 ] || fail "--limit was ignored"
+  pass "the fleet view adds the local second mates' homes"
+}
+
+test_approve_everything
+test_firstmate_decides
+test_no_usable_decision_refuses
+test_page_answers
+test_command_answers
+test_settled_in_the_session
+test_an_identical_earlier_call_is_not_this_one
+test_a_large_edit_is_shown_and_followed
+test_setting_change_applies_to_a_waiting_prompt
+test_questions_wait_for_the_captain
+test_sweep_and_waiting_period
+test_a_page_that_fails_or_hangs
+test_no_page_and_no_home
+test_fleet_view

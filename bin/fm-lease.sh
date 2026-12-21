@@ -2,26 +2,26 @@
 # fm-lease.sh - claim, release, inspect, and sweep per-task supervision leases.
 #
 # The lease contract itself (file format, actors, staleness, guard semantics)
-# is owned by bin/fm-lease-lib.sh; this is the command surface the two
+# is owned by bin/fm-lease-lib.sh; this is the command surface the
 # supervision actors use around the overlap set (steering, stopping, cleanup,
 # backlog status, stuck-worker recovery). "backlog" is the reserved resource
 # the branch prompt claims around its own backlog writes; main's tasks-axi path
 # is deliberately unguarded in this scope.
 #
 # Usage:
-#   fm-lease.sh claim <task> [--actor main|branch]
+#   fm-lease.sh claim <task> [--actor main|branch|decision]
 #       Take the lease for the calling actor. Idempotent for the holder (the
 #       claim refreshes its own lease). Refuses with exit 6 while the other
 #       actor holds a live lease. A stale lease (dead pid, or a torn record)
 #       is cleared and re-claimed.
-#   fm-lease.sh release <task> [--actor main|branch]
+#   fm-lease.sh release <task> [--actor main|branch|decision]
 #       Drop the calling actor's lease. Releasing a lease the actor does not
 #       hold is a silent no-op, so a retry after a partial failure is safe.
 #       Naming the other actor is refused loudly.
 #   fm-lease.sh check <task>
 #       Print "<actor> <pid> <epoch> <live|stale>" for a held lease, or
 #       nothing (exit 1) when the task is unleased.
-#   fm-lease.sh release-actor --actor main|branch
+#   fm-lease.sh release-actor --actor main|branch|decision
 #       Drop every lease the named actor holds; the Pi branch extension runs
 #       this at generation activation so a replaced branch conversation's
 #       leases never outlive it.
@@ -33,6 +33,7 @@
 # The default actor is $FM_SUPERVISION_ACTOR (else main); when --actor is
 # supplied for a mutation, it must name that calling actor. Exit codes: 0 ok,
 # 1 check-miss, 2 usage, 6 refused (other actor holds or actor mismatch).
+# A decision claims with FM_LEASE_HOLDER_PID naming its own live worker process.
 set -eu
 
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
@@ -50,7 +51,7 @@ fm_lock_acquire_wait "$LEASE_COMMAND_LOCK"
 trap 'fm_lock_release "$LEASE_COMMAND_LOCK"' EXIT
 
 usage() {
-  echo "usage: fm-lease.sh claim|release <task> [--actor main|branch] | release-actor --actor main|branch | check <task> | sweep" >&2
+  echo "usage: fm-lease.sh claim|release <task> [--actor main|branch|decision] | release-actor --actor main|branch|decision | check <task> | sweep" >&2
   exit 2
 }
 
@@ -75,7 +76,7 @@ case "$CMD" in
     if [ -z "$ACTOR" ]; then
       ACTOR=$(fm_lease_actor) || exit 2
     fi
-    case "$ACTOR" in main|branch) ;; *) usage ;; esac
+    case "$ACTOR" in main|branch|decision) ;; *) usage ;; esac
     ;;
   check)
     TASK=${1:-}
@@ -93,7 +94,7 @@ case "$CMD" in
         *) usage ;;
       esac
     done
-    case "$ACTOR" in main|branch) ;; *) usage ;; esac
+    case "$ACTOR" in main|branch|decision) ;; *) usage ;; esac
     ;;
   sweep)
     [ "$#" -eq 0 ] || usage
@@ -112,7 +113,7 @@ case "$CMD" in
       exit "$FM_LEASE_REFUSE_EXIT"
     fi
     LEASE=$(fm_lease_path "$TASK")
-    if fm_lease_live "$TASK" && [ "$FM_LEASE_ACTOR" != "$ACTOR" ]; then
+    if fm_lease_live "$TASK" && ! fm_lease_mine "$ACTOR"; then
       echo "error: claim refused - task '$TASK' is leased to the $FM_LEASE_ACTOR supervision actor (state/.lease-$TASK)" >&2
       exit "$FM_LEASE_REFUSE_EXIT"
     fi
@@ -149,20 +150,27 @@ case "$CMD" in
       HOLDER_PID=$LOCK_PID
     fi
     [ -n "$HOLDER_PID" ] || HOLDER_PID=$$
+    if [ "$ACTOR" = decision ]; then
+      # A decision's lease lives with its worker, whoever holds the session.
+      HOLDER_PID=${FM_LEASE_HOLDER_PID:-}
+      IDENTITY=$(fm_pid_identity "$HOLDER_PID" 2>/dev/null) || IDENTITY=
+      [ -n "$IDENTITY" ] || { echo "error: claim refused - a decision lease needs FM_LEASE_HOLDER_PID to name its live worker" >&2; exit 1; }
+      EXTRA=$'\t'$IDENTITY
+    fi
     TMP=$(mktemp "$STATE/.fm-lease-tmp.XXXXXX")
-    printf '%s\t%s\t%s\n' "$ACTOR" "$HOLDER_PID" "$(date +%s)" > "$TMP"
+    printf '%s\t%s\t%s%s\n' "$ACTOR" "$HOLDER_PID" "$(date +%s)" "${EXTRA:-}" > "$TMP"
     if [ -e "$LEASE" ]; then
       # Same-actor refresh, or a stale/torn record: replace atomically.
       mv -f -- "$TMP" "$LEASE"
     elif ! ln -- "$TMP" "$LEASE" 2>/dev/null; then
       # Lost the create race to the sibling actor; re-check who won.
       rm -f -- "$TMP"
-      if fm_lease_live "$TASK" && [ "$FM_LEASE_ACTOR" != "$ACTOR" ]; then
+      if fm_lease_live "$TASK" && ! fm_lease_mine "$ACTOR"; then
         echo "error: claim refused - task '$TASK' was just leased to the $FM_LEASE_ACTOR supervision actor" >&2
         exit "$FM_LEASE_REFUSE_EXIT"
       fi
       TMP=$(mktemp "$STATE/.fm-lease-tmp.XXXXXX")
-      printf '%s\t%s\t%s\n' "$ACTOR" "$HOLDER_PID" "$(date +%s)" > "$TMP"
+      printf '%s\t%s\t%s%s\n' "$ACTOR" "$HOLDER_PID" "$(date +%s)" "${EXTRA:-}" > "$TMP"
       mv -f -- "$TMP" "$LEASE"
     else
       rm -f -- "$TMP"
@@ -174,7 +182,7 @@ case "$CMD" in
       echo "error: release refused - the $CALLER supervision actor cannot release a lease as $ACTOR on '$TASK'" >&2
       exit "$FM_LEASE_REFUSE_EXIT"
     fi
-    if fm_lease_read "$TASK" && { [ "$FM_LEASE_ACTOR" = "$ACTOR" ] || [ -z "$FM_LEASE_ACTOR" ]; }; then
+    if fm_lease_read "$TASK" && { fm_lease_mine "$ACTOR" || [ -z "$FM_LEASE_ACTOR" ]; }; then
       rm -f -- "$(fm_lease_path "$TASK")"
     fi
     ;;
@@ -194,7 +202,7 @@ case "$CMD" in
       case "$LEASE" in *.lock) continue ;; esac
       TASK=${LEASE##*/.lease-}
       fm_lease_valid_id "$TASK" || continue
-      if fm_lease_read "$TASK" && [ "$FM_LEASE_ACTOR" = "$ACTOR" ]; then
+      if fm_lease_read "$TASK" && fm_lease_mine "$ACTOR"; then
         rm -f -- "$LEASE"
       fi
     done

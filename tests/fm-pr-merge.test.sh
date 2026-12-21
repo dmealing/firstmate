@@ -876,6 +876,124 @@ test_verified_merge_records_pr_and_head() {
   pass "fm-pr-merge records pr= and pr_head= for a verified GitHub merge"
 }
 
+# write_change_digest <case-dir> <pr-url> <flags-json>: the ship worker's change
+# digest for task-x1, naming <pr-url> and carrying <flags-json>.
+# digest_dir <case-dir>: the task's data directory in the case's home.
+digest_dir() { printf '%s/data/task-x1' "$1/home"; }
+
+write_change_digest() {
+  mkdir -p "$(digest_dir "$1")"
+  printf '{"schema":"fm-change-digest.v1","task":"task-x1","pr_url":"%s","forge":"github","summary":["a","b"],"groups":[],"absent_expected":[],"flags":%s}\n' \
+    "$2" "$3" > "$(digest_dir "$1")/change-digest.json"
+}
+
+# A worker's change digest that records a tripped focus rule pauses an
+# unattended merge - standing yolo or the away posture - and names the flag; an
+# explicit captain merge still lands, yolo off never pauses, and a missing
+# digest or one naming another PR never blocks.
+test_flagged_change_digest_pauses_unattended_merge() {
+  local case_dir rc url head flag
+  head=d16e5700d16e5700d16e5700d16e5700d16e5700
+  url=https://github.com/example/repo/pull/71
+  flag='[{"rule":"Mechanics without a prompt change","reason":"engine fix for a model-behavior task"}]'
+
+  case_dir=$(make_case digest-yolo-flagged)
+  add_gh_mocks "$case_dir" "$head"
+  printf 'yolo=on\n' >> "$case_dir/state/task-x1.meta"
+  write_change_digest "$case_dir" "$url" "$flag"
+  set +e
+  run_pr_merge "$case_dir" task-x1 "$url" > "$case_dir/stdout" 2> "$case_dir/stderr"
+  rc=$?
+  set -e
+  expect_code 1 "$rc" "digest-yolo-flagged: a flagged digest must pause a yolo merge"
+  assert_grep 'error: merge paused for the captain' "$case_dir/stderr" "digest-yolo-flagged: the refusal does not say why"
+  assert_grep '  - Mechanics without a prompt change: engine fix for a model-behavior task' "$case_dir/stderr" \
+    "digest-yolo-flagged: the refusal does not name the flag"
+  assert_grep 'with --captain-merge' "$case_dir/stderr" "digest-yolo-flagged: the refusal does not name the captain path"
+  assert_no_grep 'pr merge' "$case_dir/gh.log" "digest-yolo-flagged: gh pr merge ran on a flagged digest"
+  assert_present "$(digest_dir "$case_dir")/change-digest.provenance.json" \
+    "digest-yolo-flagged: recording the PR did not stamp the provenance"
+  [ "$(jq -r .task "$(digest_dir "$case_dir")/change-digest.provenance.json")" = task-x1 ] \
+    || fail "digest-yolo-flagged: the stamped provenance names the wrong task"
+
+  case_dir=$(make_case digest-captain-merge)
+  add_gh_mocks "$case_dir" "$head"
+  printf 'yolo=on\n' >> "$case_dir/state/task-x1.meta"
+  write_change_digest "$case_dir" "$url" "$flag"
+  run_pr_merge "$case_dir" task-x1 "$url" --captain-merge > "$case_dir/stdout" 2> "$case_dir/stderr" \
+    || fail "digest-captain-merge: an explicit captain merge should land: $(cat "$case_dir/stderr")"
+  assert_logged_gh_merge "$case_dir" 71 example/repo --squash
+  assert_grep "on the captain's explicit word" "$case_dir/stderr" "digest-captain-merge: the override was not noted"
+
+  case_dir=$(make_case digest-yolo-off)
+  add_gh_mocks "$case_dir" "$head"
+  write_change_digest "$case_dir" "$url" "$flag"
+  run_pr_merge "$case_dir" task-x1 "$url" > "$case_dir/stdout" 2> "$case_dir/stderr" \
+    || fail "digest-yolo-off: with yolo off the merge is the captain's call and must land: $(cat "$case_dir/stderr")"
+  assert_logged_gh_merge "$case_dir" 71 example/repo --squash
+
+  for label in missing other-pr no-flags; do
+    case_dir=$(make_case "digest-yolo-$label")
+    add_gh_mocks "$case_dir" "$head"
+    printf 'yolo=on\n' >> "$case_dir/state/task-x1.meta"
+    case "$label" in
+      other-pr) write_change_digest "$case_dir" https://github.com/example/repo/pull/70 "$flag" ;;
+      no-flags) write_change_digest "$case_dir" "$url" '[]' ;;
+    esac
+    run_pr_merge "$case_dir" task-x1 "$url" > "$case_dir/stdout" 2> "$case_dir/stderr" \
+      || fail "digest-yolo-$label: the digest must not block this merge: $(cat "$case_dir/stderr")"
+    assert_logged_gh_merge "$case_dir" 71 example/repo --squash
+  done
+
+  case_dir=$(make_case digest-yolo-unreadable)
+  add_gh_mocks "$case_dir" "$head"
+  printf 'yolo=on\n' >> "$case_dir/state/task-x1.meta"
+  mkdir -p "$(digest_dir "$case_dir")"
+  printf 'not json\n' > "$(digest_dir "$case_dir")/change-digest.json"
+  set +e
+  run_pr_merge "$case_dir" task-x1 "$url" > "$case_dir/stdout" 2> "$case_dir/stderr"
+  rc=$?
+  set -e
+  expect_code 1 "$rc" "digest-yolo-unreadable: an unreadable digest must pause a yolo merge"
+  assert_grep 'cannot be checked for flags' "$case_dir/stderr" "digest-yolo-unreadable: the refusal does not say why"
+  assert_no_grep 'pr merge' "$case_dir/gh.log" "digest-yolo-unreadable: gh pr merge ran"
+
+  # An interrupted write leaves an empty file, and a PR URL the worker misspelled
+  # still names no other PR: both must pause.
+  for label in empty trailing-slash owner-case; do
+    case_dir=$(make_case "digest-yolo-$label")
+    add_gh_mocks "$case_dir" "$head"
+    printf 'yolo=on\n' >> "$case_dir/state/task-x1.meta"
+    case "$label" in
+      empty) mkdir -p "$(digest_dir "$case_dir")"; : > "$(digest_dir "$case_dir")/change-digest.json" ;;
+      trailing-slash) write_change_digest "$case_dir" "$url/" "$flag" ;;
+      owner-case) write_change_digest "$case_dir" https://github.com/Example/Repo/pull/71 "$flag" ;;
+    esac
+    set +e
+    run_pr_merge "$case_dir" task-x1 "$url" > "$case_dir/stdout" 2> "$case_dir/stderr"
+    rc=$?
+    set -e
+    expect_code 1 "$rc" "digest-yolo-$label: the digest must pause a yolo merge"
+    assert_no_grep 'pr merge' "$case_dir/gh.log" "digest-yolo-$label: gh pr merge ran"
+  done
+
+  case_dir=$(make_case digest-away-flagged)
+  add_gh_mocks "$case_dir" "$head"
+  write_change_digest "$case_dir" "$url" "$flag"
+  write_away_record "$case_dir" --words 'merge task-x1 when green'
+  for flag_arg in '' --captain-merge; do
+    set +e
+    run_pr_merge "$case_dir" task-x1 "$url" ${flag_arg:+"$flag_arg"} > "$case_dir/stdout" 2> "$case_dir/stderr"
+    rc=$?
+    set -e
+    [ "$rc" -ne 0 ] || fail "digest-away-flagged${flag_arg:+ $flag_arg}: a flagged digest must pause an away merge"
+    assert_no_grep 'pr merge' "$case_dir/gh.log" "digest-away-flagged${flag_arg:+ $flag_arg}: gh pr merge ran"
+  done
+  assert_grep '--captain-merge is attended-only' "$case_dir/stderr" \
+    "digest-away-flagged: --captain-merge was not refused while away"
+  pass "fm-pr-merge pauses an unattended merge on a flagged change digest and merges on the captain's word"
+}
+
 # The forge call is the point of no return: once gh-axi has merged, nothing this
 # script does afterwards can un-merge it. Proving pr= is already in the task's
 # meta at that moment is what makes a later failure unable to lose the merge.
@@ -2390,6 +2508,7 @@ test_gitlab_missing_tool_refuses_before_recording() {
       || fail "gitlab-no-$tool: the $tool-free search path lost the $other mock as well"
 
     set +e
+    FM_HOME="${FM_TEST_HOME:-$case_dir/home}" \
     FM_ROOT_OVERRIDE="$ROOT" \
     FM_STATE_OVERRIDE="$case_dir/state" \
     FM_TEST_GH_AXI_LOG="$case_dir/gh-axi.log" \
@@ -2415,6 +2534,25 @@ test_gitlab_missing_tool_refuses_before_recording() {
 # against a .../pulls/<n>/merge endpoint, or empty if none.
 tea_merge_line() {
   grep -F '/merge' "$1" 2>/dev/null | tail -1
+}
+
+# Forgejo/Gitea resolve owner and repository without regard to case, so a digest
+# that spells them differently names this PR and its flags must still pause.
+test_forgejo_digest_owner_case_still_pauses() {
+  local case_dir rc
+  case_dir=$(make_forgejo_case forgejo-digest-owner-case)
+  printf 'yolo=on\n' >> "$case_dir/state/task-x1.meta"
+  write_change_digest "$case_dir" "https://$FJ_HOST/Fixture/Fixture-Repo/pulls/9" \
+    '[{"rule":"Mechanics without a prompt change","reason":"engine fix"}]'
+  set +e
+  run_pr_merge "$case_dir" task-x1 "$FJ_URL" > "$case_dir/stdout" 2> "$case_dir/stderr"
+  rc=$?
+  set -e
+  expect_code 1 "$rc" "forgejo-digest-owner-case: the flagged digest must pause a yolo merge"
+  assert_grep 'error: merge paused for the captain' "$case_dir/stderr" \
+    "forgejo-digest-owner-case: the refusal does not say why"
+  [ -z "$(tea_merge_line "$case_dir/tea.log")" ] || fail "forgejo-digest-owner-case: the merge request was sent"
+  pass "fm-pr-merge pauses on a flagged Forgejo digest that differs only in owner and repo case"
 }
 
 test_forgejo_url_resolves_and_merges() {
@@ -2634,6 +2772,7 @@ test_forgejo_missing_tool_refuses_before_recording() {
       || fail "forgejo-no-$tool: the $tool-free search path lost the $other mock as well"
 
     set +e
+    FM_HOME="${FM_TEST_HOME:-$case_dir/home}" \
     FM_ROOT_OVERRIDE="$ROOT" \
     FM_STATE_OVERRIDE="$case_dir/state" \
     FM_TEST_GH_AXI_LOG="$case_dir/gh-axi.log" \
@@ -3482,13 +3621,13 @@ test_secondmate_merge_reports_upward_once() {
   FM_TEST_HOME="$case_dir/home" run_pr_merge "$case_dir" task-x1 "$url" \
     >"$case_dir/stdout" 2>"$case_dir/stderr" || fail "secondmate-merge-reports: merge failed"
 
-  assert_grep "done [key=merged-task-x1]: merged task-x1 $url" <(sed -E 's/ \[at=[0-9]+\]//' "$replies") \
+  assert_grep "done [key=merged-task-x1] [for=captain] [class=outcome]: merged task-x1 $url" <(sed -E 's/ \[at=[0-9]+\]( \[for=[a-z]+\])?( \[class=[a-z]+\])?//' "$replies") \
     "secondmate-merge-reports: the landed PR was not reported upward"
   [ "$(grep -c 'merged-task-x1' "$replies")" -eq 1 ] \
     || fail "secondmate-merge-reports: one merge produced more than one upward merge line"
   # The merge path registers the PR first, and that registration publishes the
   # child's ready line on the same channel from fm-pr-check itself.
-  assert_grep "done [key=child-pr-task-x1]: child task-x1 PR ready: $url" <(sed -E 's/ \[at=[0-9]+\]//' "$replies") \
+  assert_grep "done [key=child-pr-task-x1]: child task-x1 PR ready: $url" <(sed -E 's/ \[at=[0-9]+\]( \[for=[a-z]+\])?( \[class=[a-z]+\])?//' "$replies") \
     "secondmate-merge-reports: the registration's ready line was not reported upward"
 
   # The same merge again: the forge accepts it in this fixture, so only the
@@ -3514,7 +3653,7 @@ test_secondmate_merge_reports_on_the_local_route() {
   FM_TEST_HOME="$case_dir/home" run_pr_merge "$case_dir" task-x1 "$url" \
     >"$case_dir/stdout" 2>"$case_dir/stderr" || fail "secondmate-merge-local: merge failed"
 
-  assert_grep "done [key=merged-task-x1]: merged task-x1 $url" <(sed -E 's/ \[at=[0-9]+\]//' "$parent_status") \
+  assert_grep "done [key=merged-task-x1] [for=captain] [class=outcome]: merged task-x1 $url" <(sed -E 's/ \[at=[0-9]+\]( \[for=[a-z]+\])?( \[class=[a-z]+\])?//' "$parent_status") \
     "secondmate-merge-local: the landed PR did not reach the parent home's channel"
   [ ! -e "$case_dir/state/parent-replies.status" ] \
     || fail "secondmate-merge-local: a local-route report also wrote the remote reply channel"
@@ -3573,8 +3712,8 @@ test_gitlab_merge_reports_upward() {
   FM_TEST_HOME="$case_dir/home" run_pr_merge "$case_dir" task-x1 "$url" \
     >"$case_dir/stdout" 2>"$case_dir/stderr" || fail "gitlab-merge-reports: merge failed"
 
-  assert_grep "done [key=merged-task-x1]: merged task-x1 $url" \
-    <(sed -E 's/ \[at=[0-9]+\]//' "$case_dir/state/parent-replies.status") \
+  assert_grep "done [key=merged-task-x1] [for=captain] [class=outcome]: merged task-x1 $url" \
+    <(sed -E 's/ \[at=[0-9]+\]( \[for=[a-z]+\])?( \[class=[a-z]+\])?//' "$case_dir/state/parent-replies.status") \
     "gitlab-merge-reports: a landed merge request was not reported upward"
   pass "a landed GitLab merge request is reported upward on the same channel"
 }
@@ -3664,7 +3803,7 @@ test_distinct_merged_prs_keep_distinct_wakes() {
     || fail "distinct-merge-wakes: first merge wake was missing or duplicated"
   [ "$(grep -c -F "$second_url" "$case_dir/state/.wake-queue")" -eq 1 ] \
     || fail "distinct-merge-wakes: second merge wake was missing or duplicated"
-  FM_STATE_OVERRIDE="$case_dir/state" "$ROOT/bin/fm-wake-drain.sh" \
+  FM_HOME="$case_dir/home" FM_STATE_OVERRIDE="$case_dir/state" "$ROOT/bin/fm-wake-drain.sh" \
     >"$case_dir/drain.out" 2>"$case_dir/drain.err" \
     || fail "distinct-merge-wakes: wake drain failed"
   assert_grep "$first_url" "$case_dir/drain.out" \
@@ -3852,6 +3991,7 @@ test_github_closed_unqueued_outcome_omits_retry_flags
 test_github_agreeing_queue_rules_keep_retry_guidance
 test_github_conflicting_queue_rules_report_ambiguity
 test_verified_merge_records_pr_and_head
+test_flagged_change_digest_pauses_unattended_merge
 test_pr_metadata_is_recorded_before_the_forge_call
 test_merge_failure_propagates_after_recording
 test_github_open_unqueued_outcome_refuses
@@ -3903,6 +4043,7 @@ test_gitlab_stale_recorded_head_is_reported
 test_gitlab_unreadable_state_refuses
 test_gitlab_invalid_head_refuses
 test_gitlab_missing_tool_refuses_before_recording
+test_forgejo_digest_owner_case_still_pauses
 test_forgejo_url_resolves_and_merges
 test_forgejo_login_resolves_from_the_host
 test_forgejo_refuses_when_login_is_ambiguous
@@ -6340,9 +6481,228 @@ test_squash_summary_ignores_headings_inside_code_fences() {
   pass "fm-pr-merge ignores headings inside fenced code, and treats a backtick run holding a backtick as inline code, when reading the What Changed section"
 }
 
+run_auto_merge_drain() {
+  local case_dir=$1; shift
+  FM_ROOT_OVERRIDE="$ROOT" \
+  FM_HOME="${FM_TEST_HOME:-$case_dir/home}" \
+  FM_STATE_OVERRIDE="$case_dir/state" \
+  FM_CONFIG_OVERRIDE="$case_dir/home/config" \
+  NM_HOME="$case_dir/nm" \
+  FM_TEST_GH_AXI_LOG="$case_dir/gh-axi.log" \
+  FM_TEST_GH_LOG="$case_dir/gh.log" \
+  FM_TEST_GH_OUTCOME="$case_dir/github-outcome" \
+  FM_TEST_GH_RULES="$case_dir/github-rules" \
+  FM_TEST_GH_VIEW_JSON="$case_dir/github-view.json" \
+  FM_TEST_GH_MERGEABLE_SEQUENCE="" \
+  FM_TEST_GH_MERGEABLE_CALLS="$case_dir/mergeable-calls" \
+  FM_TEST_GH_UPDATE_VIEW="$case_dir/github-view-after-update.json" \
+  FM_TEST_GH_UPDATE_FINAL_VIEW="$case_dir/github-view-after-update-final.json" \
+  FM_TEST_GH_UPDATE_DONE="$case_dir/github-update-done" \
+  FM_TEST_GH_UPDATE_HEAD="$case_dir/github-head-after-update" \
+  FM_TEST_GH_HEAD="$case_dir/github-head" \
+  FM_TEST_GH_TEXT_JSON="$case_dir/github-text.json" \
+  FM_TEST_GH_MERGE_ARGS="$case_dir/github-merge-args" \
+  FM_TEST_GH_RUNS="$case_dir/github-runs.json" \
+  FM_TEST_GH_MERGE_RC_FILE="$case_dir/github-merge-rc" \
+  FM_TEST_GH_MERGE_OUTPUT="" \
+  FM_TEST_GH_GRAPHQL_FAIL="$case_dir/github-graphql-fail" \
+  FM_TEST_GH_RULES_FAIL="$case_dir/github-rules-fail" \
+  FM_TEST_GH_RULES_FAIL_BODY="$case_dir/github-rules-fail-body" \
+  FM_TEST_GH_BRANCH="$case_dir/github-branch.json" \
+  FM_TEST_GH_COMPARE="$case_dir/github-compare.json" \
+  FM_TEST_GH_COMPARE_FAIL="$case_dir/github-compare-fail" \
+  FM_TEST_GH_BRANCH_FAIL="$case_dir/github-branch-fail" \
+  FM_TEST_GH_REQUIRED_RULES="$case_dir/github-required-rules.json" \
+  FM_TEST_GH_REQUIRED_RULES_FAIL="$case_dir/github-required-rules-fail" \
+  FM_TEST_META_AT_MERGE="$case_dir/meta-at-merge" \
+  FM_TEST_AWAY_RECORD_AFTER_VIEW="$case_dir/away-record-after-view" \
+  FM_TEST_ROOT="$ROOT" \
+  FM_TEST_REAL_MV="$REAL_MV" \
+  HOME="${FM_TEST_USER_HOME:-$case_dir/user-home}" \
+  PATH="$case_dir/fakebin:$PATH" \
+    "$ROOT/bin/fm-wake-drain.sh" --auto-merge-if-ready "$@"
+}
+
+# Record the task branch and its validation run, as a validated ship task has.
+seed_validation() {  # <case-dir> <head> <url> [risk-level]
+  printf 'branch=fm/task-x1\n' >> "$1/state/task-x1.meta"
+  fm_test_seed_nm_run "$1/nm" "$1/project" fm/task-x1 "$2" "$3" "${4-low}"
+}
+
+test_auto_merge_if_ready_merges_green_yolo_on_and_logs() {
+  local case_dir rc url parent_dir
+  url="https://github.com/example/repo/pull/70"
+
+  # 1. Primary home with yolo=on and a green PR merges via real fm-pr-merge.sh,
+  # publishes check: merge landed:, acknowledges the original signal row, and
+  # logs to state/skipped-wakes.log.
+  case_dir=$(make_case auto-merge-primary)
+  printf 'yolo=on\n' >> "$case_dir/state/task-x1.meta"
+  add_gh_mocks "$case_dir" 7070707070707070707070707070707070707070
+  seed_validation "$case_dir" 7070707070707070707070707070707070707070 "$url"
+  printf 'done [at=1700000100]: PR %s checks green\n' "$url" > "$case_dir/state/task-x1.status"
+  FM_HOME="$case_dir/home" FM_STATE_OVERRIDE="$case_dir/state" \
+    bash -c '. "$1"; fm_wake_append signal task-x1.status "signal: $2/state/task-x1.status"
+      fm_wake_append signal task-x1.turn-ended "signal: $2/state/task-x1.turn-ended"' \
+    _ "$ROOT/bin/fm-wake-lib.sh" "$case_dir"
+  rc=0
+  run_auto_merge_drain "$case_dir" --reason "signal: $case_dir/state/task-x1.status" || rc=$?
+  expect_code 0 "$rc" "green yolo=on PR must auto-merge cleanly"
+  assert_not_contains "$(cat "$case_dir/state/.wake-queue")" "task-x1.turn-ended" \
+    "the turn-end row of the same batch must be acknowledged after auto-merge"
+  assert_logged_gh_merge "$case_dir" 70 example/repo --squash
+  assert_not_contains "$(cat "$case_dir/state/.wake-queue")" "task-x1.status" \
+    "original signal row must be acknowledged after auto-merge"
+  assert_contains "$(cat "$case_dir/state/.wake-queue")" "check: merge landed: task-x1 $url" \
+    "fm-pr-merge outcome must publish check: merge landed: on a primary home"
+  assert_contains "$(cat "$case_dir/state/skipped-wakes.log")" "auto-merged(task-x1 $url)" \
+    "skipped-wakes.log must record the automatic merge"
+
+  # 2. Secondmate home with yolo=on and config/auto-land merges and reports on parent channel.
+  case_dir=$(make_case auto-merge-secondmate)
+  parent_dir="$case_dir/parent"
+  mkdir -p "$parent_dir/state"
+  printf 'mate-am\n' > "$case_dir/home/.fm-secondmate-home"
+  printf 'schema=fm-secondmate-parent.v1\nroute=local\nparent_home=%s\n' "$parent_dir" > "$case_dir/home/.fm-secondmate-parent"
+  : > "$case_dir/home/config/auto-land"
+  printf 'yolo=on\n' >> "$case_dir/state/task-x1.meta"
+  add_gh_mocks "$case_dir" 7171717171717171717171717171717171717171
+  url="https://github.com/example/repo/pull/71"
+  seed_validation "$case_dir" 7171717171717171717171717171717171717171 "$url"
+  printf 'done [at=1700000101]: PR %s checks green\n' "$url" > "$case_dir/state/task-x1.status"
+  FM_HOME="$case_dir/home" FM_STATE_OVERRIDE="$case_dir/state" \
+    bash -c '. "$1"; fm_wake_append signal task-x1.status "signal: $2/state/task-x1.status"' \
+    _ "$ROOT/bin/fm-wake-lib.sh" "$case_dir"
+  rc=0
+  run_auto_merge_drain "$case_dir" --reason "signal: $case_dir/state/task-x1.status" || rc=$?
+  expect_code 0 "$rc" "secondmate green yolo=on PR must auto-merge cleanly"
+  assert_logged_gh_merge "$case_dir" 71 example/repo --squash
+  assert_contains "$(cat "$parent_dir/state/mate-am.status" 2>/dev/null || true)" "merged task-x1 $url" \
+    "secondmate auto-merge must publish the merge outcome to its parent channel"
+  assert_contains "$(cat "$case_dir/state/skipped-wakes.log")" "	secondmate	" \
+    "skipped-wakes.log must record secondmate home kind"
+  assert_contains "$(cat "$case_dir/state/skipped-wakes.log")" "auto-merged(task-x1 $url)" \
+    "skipped-wakes.log must record the secondmate automatic merge"
+  pass "auto-merge-if-ready merges green yolo=on PRs via fm-pr-merge.sh, publishes outcomes, and logs to skipped-wakes.log"
+}
+
+test_auto_merge_if_ready_refuses_yolo_off_draft_red_or_pending_checks() {
+  local case_dir rc url head
+  url="https://github.com/example/repo/pull/72"
+  head="7272727272727272727272727272727272727272"
+
+  # 1. yolo=off must never call gh or auto-merge.
+  case_dir=$(make_case auto-merge-yolo-off)
+  printf 'yolo=off\n' >> "$case_dir/state/task-x1.meta"
+  add_gh_mocks "$case_dir" "$head"
+  seed_validation "$case_dir" "$head" "$url"
+  printf 'done [at=1700000110]: PR %s checks green\n' "$url" > "$case_dir/state/task-x1.status"
+  FM_HOME="$case_dir/home" FM_STATE_OVERRIDE="$case_dir/state" \
+    bash -c '. "$1"; fm_wake_append signal task-x1.status "signal: $2/state/task-x1.status"' \
+    _ "$ROOT/bin/fm-wake-lib.sh" "$case_dir"
+  rc=0
+  run_auto_merge_drain "$case_dir" --reason "signal: $case_dir/state/task-x1.status" || rc=$?
+  expect_code 1 "$rc" "yolo=off must refuse auto-merge"
+  [ ! -s "$case_dir/gh.log" ] || fail "yolo=off must not invoke gh at all: $(cat "$case_dir/gh.log")"
+  assert_contains "$(cat "$case_dir/state/.wake-queue")" "task-x1.status" "yolo=off wake must remain queued"
+  assert_absent "$case_dir/state/skipped-wakes.log" "yolo=off refusal must not log a merge"
+
+  # 2. Draft PR on forge must refuse even with yolo=on.
+  case_dir=$(make_case auto-merge-draft)
+  printf 'yolo=on\n' >> "$case_dir/state/task-x1.meta"
+  add_gh_mocks "$case_dir" "$head"
+  seed_validation "$case_dir" "$head" "$url"
+  jq '.isDraft = true' "$case_dir/github-view.json" > "$case_dir/github-view.tmp" \
+    && mv "$case_dir/github-view.tmp" "$case_dir/github-view.json"
+  printf 'done [at=1700000111]: PR %s checks green\n' "$url" > "$case_dir/state/task-x1.status"
+  FM_HOME="$case_dir/home" FM_STATE_OVERRIDE="$case_dir/state" \
+    bash -c '. "$1"; fm_wake_append signal task-x1.status "signal: $2/state/task-x1.status"' \
+    _ "$ROOT/bin/fm-wake-lib.sh" "$case_dir"
+  rc=0
+  run_auto_merge_drain "$case_dir" --reason "signal: $case_dir/state/task-x1.status" || rc=$?
+  expect_code 1 "$rc" "draft PR must refuse auto-merge"
+  assert_not_contains "$(cat "$case_dir/gh.log")" "pr merge" "draft PR must never run gh pr merge"
+  assert_contains "$(cat "$case_dir/state/.wake-queue")" "task-x1.status" "draft PR wake must remain queued"
+
+  # 3. Red check on forge must refuse even with yolo=on.
+  case_dir=$(make_case auto-merge-red)
+  printf 'yolo=on\n' >> "$case_dir/state/task-x1.meta"
+  add_gh_mocks "$case_dir" "$head"
+  seed_validation "$case_dir" "$head" "$url"
+  write_github_red_json "$case_dir" "$head" ci
+  printf 'done [at=1700000112]: PR %s checks green\n' "$url" > "$case_dir/state/task-x1.status"
+  FM_HOME="$case_dir/home" FM_STATE_OVERRIDE="$case_dir/state" \
+    bash -c '. "$1"; fm_wake_append signal task-x1.status "signal: $2/state/task-x1.status"' \
+    _ "$ROOT/bin/fm-wake-lib.sh" "$case_dir"
+  rc=0
+  run_auto_merge_drain "$case_dir" --reason "signal: $case_dir/state/task-x1.status" || rc=$?
+  expect_code 1 "$rc" "red check must refuse auto-merge"
+  assert_not_contains "$(cat "$case_dir/gh.log")" "pr merge" "red check must never run gh pr merge"
+  assert_contains "$(cat "$case_dir/state/.wake-queue")" "task-x1.status" "red check wake must remain queued"
+
+  # 4. Pending check on forge must refuse even with yolo=on.
+  case_dir=$(make_case auto-merge-pending)
+  printf 'yolo=on\n' >> "$case_dir/state/task-x1.meta"
+  add_gh_mocks "$case_dir" "$head"
+  seed_validation "$case_dir" "$head" "$url"
+  write_github_rollup_json "$case_dir" "$head" "$(check_run ci IN_PROGRESS -)"
+  printf 'done [at=1700000113]: PR %s checks green\n' "$url" > "$case_dir/state/task-x1.status"
+  FM_HOME="$case_dir/home" FM_STATE_OVERRIDE="$case_dir/state" \
+    bash -c '. "$1"; fm_wake_append signal task-x1.status "signal: $2/state/task-x1.status"' \
+    _ "$ROOT/bin/fm-wake-lib.sh" "$case_dir"
+  rc=0
+  run_auto_merge_drain "$case_dir" --reason "signal: $case_dir/state/task-x1.status" || rc=$?
+  expect_code 1 "$rc" "pending check must refuse auto-merge"
+  assert_not_contains "$(cat "$case_dir/gh.log")" "pr merge" "pending check must never run gh pr merge"
+  assert_contains "$(cat "$case_dir/state/.wake-queue")" "task-x1.status" "pending check wake must remain queued"
+  pass "auto-merge-if-ready refuses yolo=off, draft PRs, red checks, and pending checks and leaves the wake queued"
+}
+
+test_auto_merge_if_ready_keeps_the_model_turn_without_a_confirmed_low_risk_merge() {
+  local case_dir rc url head label risk note
+  url="https://github.com/example/repo/pull/73"
+  head="7373737373737373737373737373737373737373"
+
+  # A high, unknown, or unrecorded validation risk, and a done: line without
+  # the checks-green claim, never reach gh pr merge. A queued merge does, but
+  # is not confirmed, so its wake stays queued too.
+  for label in high unknown no-run bare queued; do
+    case_dir=$(make_case "auto-merge-$label")
+    printf 'yolo=on\n' >> "$case_dir/state/task-x1.meta"
+    add_gh_mocks "$case_dir" "$head"
+    risk=low
+    note="PR $url checks green"
+    case "$label" in
+      high) risk=high ;;
+      unknown) risk='' ;;
+      bare) note="PR $url" ;;
+      queued) printf '%s\n' 'state=OPEN' 'merged=false' 'queued=true' 'base=main' > "$case_dir/github-outcome" ;;
+    esac
+    [ "$label" = no-run ] || seed_validation "$case_dir" "$head" "$url" "$risk"
+    printf 'done [at=1700000120]: %s\n' "$note" > "$case_dir/state/task-x1.status"
+    FM_HOME="$case_dir/home" FM_STATE_OVERRIDE="$case_dir/state" \
+      bash -c '. "$1"; fm_wake_append signal task-x1.status "signal: $2/state/task-x1.status"' \
+      _ "$ROOT/bin/fm-wake-lib.sh" "$case_dir"
+    rc=0
+    run_auto_merge_drain "$case_dir" --reason "signal: $case_dir/state/task-x1.status" || rc=$?
+    expect_code 1 "$rc" "$label: the wake must keep its model turn"
+    if [ "$label" = queued ]; then
+      assert_logged_gh_merge "$case_dir" 73 example/repo --squash
+    else
+      assert_not_contains "$(cat "$case_dir/gh.log")" "pr merge" "$label: must never run gh pr merge"
+    fi
+    assert_contains "$(cat "$case_dir/state/.wake-queue")" "task-x1.status" "$label: wake must remain queued"
+    assert_absent "$case_dir/state/skipped-wakes.log" "$label: must not log a merge"
+  done
+  pass "auto-merge-if-ready leaves high-risk, unvalidated, bare done:, and queued merges to the supervisor turn"
+}
+
 test_squash_summary_uses_title_and_what_changed
 test_squash_summary_reads_crlf_bodies
 test_squash_summary_falls_back_to_repository_default
 test_squash_summary_caller_commit_text_wins
 test_squash_summary_leaves_gitlab_and_forgejo_untouched
 test_squash_summary_ignores_headings_inside_code_fences
+test_auto_merge_if_ready_merges_green_yolo_on_and_logs
+test_auto_merge_if_ready_refuses_yolo_off_draft_red_or_pending_checks
+test_auto_merge_if_ready_keeps_the_model_turn_without_a_confirmed_low_risk_merge

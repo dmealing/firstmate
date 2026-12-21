@@ -606,6 +606,40 @@ test_active_dispatch_without_task_record_is_refused() {
   pass "active dispatch refuses a spawn whose task has no recorded resolution"
 }
 
+test_recorded_dispatch_wait_refuses_spawn_without_override() {
+  local rec id out status
+  id=profile-wait-z13
+  rec=$(make_spawn_case profile-wait claude "$id")
+  read_case_record "$rec"
+  enable_dispatch_profile "$HOME_DIR"
+  record_dispatch "$HOME_DIR" "$id" wait
+
+  out=$(run_ship_spawn "$HOME_DIR" "$WT_DIR" "$FAKEBIN_DIR" "$LAUNCH_LOG" \
+    "$id" "$PROJ_DIR" --harness codex --model gpt-5 --effort high)
+  status=$?
+  expect_code 1 "$status" "a wait dispatch record should refuse the spawn"
+  assert_contains "$out" "recorded wait; the item stays queued" "refusal did not name the wait record"
+  assert_absent "$HOME_DIR/state/$id.meta" "a wait refusal should happen before task publication"
+  assert_equals '' "$(cat "$LAUNCH_LOG")" "a wait refusal must not create a worker"
+  pass "a recorded wait refuses the spawn until the selector can answer"
+}
+
+test_recorded_dispatch_wait_allows_dispatch_override() {
+  local rec id out status
+  id=profile-wait-override-z13
+  rec=$(make_spawn_case profile-wait-override claude "$id")
+  read_case_record "$rec"
+  enable_dispatch_profile "$HOME_DIR"
+  record_dispatch "$HOME_DIR" "$id" wait
+
+  out=$(run_ship_spawn "$HOME_DIR" "$WT_DIR" "$FAKEBIN_DIR" "$LAUNCH_LOG" \
+    "$id" "$PROJ_DIR" --harness codex --model gpt-5 --effort high --dispatch-override "the captain ordered this dispatch")
+  status=$?
+  expect_code 0 "$status" "a wait record with a dispatch override should launch: $out"
+  assert_contains "$out" "spawned $id harness=codex" "spawn did not report the override launch"
+  pass "a recorded wait proceeds under a recorded dispatch override"
+}
+
 test_batch_checks_each_task_against_its_own_record() {
   local rec id1 id2 out status
   id1=profile-batch-own-a-z13
@@ -747,7 +781,7 @@ test_active_dispatch_profile_allows_raw_launch_command() {
   # The unverified-adapter escape hatch is still an agent this fleet launched,
   # so it carries the compact-adviser floor and the AI-trailer strip; nothing
   # else may rewrite the captain's own command.
-  [ "$launch" = "export COMPACT_ADVISER_DISABLE=1; $(task_inbox_export "$HOME_DIR" "$id")$(fm_test_launch_git_prefix "$launch")export FM_HOME='$HOME_DIR'; custom-agent --flag" ] || fail "raw launch command changed"$'\n'"actual: $launch"
+  [ "$launch" = "export COMPACT_ADVISER_DISABLE=1; $(task_inbox_export "$HOME_DIR" "$id")$(fm_test_launch_git_prefix "$launch")unset FM_SUPERVISOR_SESSION; export FM_HOME='$HOME_DIR'; custom-agent --flag" ] || fail "raw launch command changed"$'\n'"actual: $launch"
   pass "active crew-dispatch profile allows the raw launch-command escape hatch"
 }
 
@@ -2418,14 +2452,18 @@ compact_window_of() {  # <launch-command>
 }
 
 # Spawns one secondmate in a fresh case and leaves its launch in LAUNCH_LOG.
-spawn_claude_secondmate_case() {  # <case-name> <id> [home-config-file value]
-  local rec out status sm
-  rec=$(make_spawn_case "$1" claude "$2")
+spawn_claude_secondmate_case() {  # <case-name> <id> [home-config-file value]...
+  local rec out status sm id=$2
+  rec=$(make_spawn_case "$1" claude "$id")
   read_case_record "$rec"
-  [ "$#" -lt 4 ] || printf '%s\n' "$4" > "$HOME_DIR/config/$3"
+  shift 2
+  while [ "$#" -ge 2 ]; do
+    printf '%s\n' "$2" > "$HOME_DIR/config/$1"
+    shift 2
+  done
   sm="$CASE_DIR/secondmate-home"
-  make_seeded_secondmate_home "$sm" "$2"
-  out=$(run_spawn "$HOME_DIR" "$WT_DIR" "$FAKEBIN_DIR" "$LAUNCH_LOG" "$2" "$sm" --secondmate)
+  make_seeded_secondmate_home "$sm" "$id"
+  out=$(run_spawn "$HOME_DIR" "$WT_DIR" "$FAKEBIN_DIR" "$LAUNCH_LOG" "$id" "$sm" --secondmate)
   status=$?
   expect_code 0 "$status" "secondmate claude spawn should succeed"$'\n'"$out"
   [ -n "$(launch_settings_json "$(cat "$LAUNCH_LOG")")" ] \
@@ -2501,6 +2539,56 @@ test_claude_compact_window_invalid_refuses_before_endpoint_or_metadata() {
     assert_absent "$HOME_DIR/state/$id.meta" "refusal must happen before meta is written"
   done
   pass "an out-of-range or malformed config/claude-compact-window refuses before any endpoint or metadata"
+}
+
+test_claude_compact_window_floor_guard_refuses_too_low_and_accepts_200000() {
+  local rec id out status launch value
+  # The post-compaction floor (90000) requires at least 150000 (floor + 60000).
+  for value in 120000 149999; do
+    id="compact-floor-refuse-$value-z33a"
+    rec=$(make_spawn_case "compact-floor-refuse-$value" claude "$id")
+    read_case_record "$rec"
+    printf '%s\n' "$value" > "$HOME_DIR/config/claude-compact-window"
+    out=$(run_ship_spawn "$HOME_DIR" "$WT_DIR" "$FAKEBIN_DIR" "$LAUNCH_LOG" "$id" "$PROJ_DIR")
+    status=$?
+    expect_code 1 "$status" "claude-compact-window=$value below default floor+60000 must refuse"
+    assert_contains "$out" "below the minimum 150000" "refusal must name the floor+60000 minimum"
+    assert_contains "$out" "post-compaction floor 90000 + 60000" "refusal must name the floor rule"
+    [ ! -s "$LAUNCH_LOG" ] || fail "floor refusal must launch nothing (got: $(cat "$LAUNCH_LOG"))"
+    assert_absent "$HOME_DIR/state/$id.meta" "floor refusal must happen before meta is written"
+  done
+
+  # Secondmate Claude launches go through the same floor guard.
+  rec=$(make_spawn_case "compact-floor-secondmate-refuse" claude "compact-floor-sm-z33b")
+  read_case_record "$rec"
+  printf '120000\n' > "$HOME_DIR/config/claude-compact-window"
+  mkdir -p "$WT_DIR/secondmate-home/config" "$WT_DIR/secondmate-home/state" "$WT_DIR/secondmate-home/data"
+  printf 'compact-floor-sm-z33b\n' > "$WT_DIR/secondmate-home/.fm-secondmate-home"
+  : > "$WT_DIR/secondmate-home/AGENTS.md"
+  out=$(FM_HOME="$HOME_DIR" FM_STATE_OVERRIDE="$HOME_DIR/state" FM_DATA_OVERRIDE="$HOME_DIR/data" \
+    FM_CONFIG_OVERRIDE="$HOME_DIR/config" FM_SKIP_SECONDMATE_SYNC=1 FM_SKIP_SECONDMATE_INHERIT=1 \
+    PATH="$FAKEBIN_DIR:$PATH" FM_FAKE_LAUNCH_LOG="$LAUNCH_LOG" \
+    "$ROOT/bin/fm-spawn.sh" compact-floor-sm-z33b "$WT_DIR/secondmate-home" --secondmate --harness claude 2>&1)
+  status=$?
+  expect_code 1 "$status" "secondmate claude launch with 120000 window must refuse"
+  assert_contains "$out" "below the minimum 150000" "secondmate refusal must name the floor+60000 minimum"
+  [ ! -s "$LAUNCH_LOG" ] || fail "secondmate floor refusal must launch nothing"
+
+  # Acceptance at the 150000 boundary and the chosen 200000 value.
+  for value in 150000 200000; do
+    id="compact-floor-accept-$value-z33c"
+    rec=$(make_spawn_case "compact-floor-accept-$value" claude "$id")
+    read_case_record "$rec"
+    printf '%s\n' "$value" > "$HOME_DIR/config/claude-compact-window"
+    out=$(run_ship_spawn "$HOME_DIR" "$WT_DIR" "$FAKEBIN_DIR" "$LAUNCH_LOG" "$id" "$PROJ_DIR")
+    status=$?
+    expect_code 0 "$status" "claude-compact-window=$value should succeed"$'\n'"$out"
+    launch=$(cat "$LAUNCH_LOG")
+    [ "$(compact_window_of "$launch")" = "$value" ] \
+      || fail "claude-compact-window=$value gave settings $(launch_settings_json "$launch")"
+  done
+
+  pass "config/claude-compact-window refuses below floor+60000 and accepts 200000"
 }
 
 # Ship and scout workers start with a smaller skill listing and drop the
@@ -2646,6 +2734,82 @@ test_claude_lean_worker_profile_invalid_refuses_before_endpoint_or_metadata() {
     assert_absent "$HOME_DIR/state/$id.meta" "refusal must happen before meta is written"
   done
   pass "a malformed config/claude-worker-lean line refuses before any endpoint or metadata"
+}
+
+# config/claude-secondmate-lean: present turns on the lean secondmate profile
+# (claude.ai connectors off on the launch, plus a deny list, the skill-listing
+# cap, and the plugins-off list in the mate's settings file); absent changes
+# nothing, and ship and scout launches never carry it.
+mate_lean_profile_of() {  # <launch-command>
+  local words
+  words=$(launch_words "$1")
+  jq -nc --arg w "$words" --argjson s "$(launch_settings_json "$1")" '
+    ($w | split("\n")) as $words
+    | {connectors_off: ($words | index("ENABLE_CLAUDEAI_MCP_SERVERS=false") != null),
+       disallowed_flag: ($words | index("--disallowedTools") != null),
+       fraction: $s.skillListingBudgetFraction,
+       plugins: $s.enabledPlugins,
+       deny: $s.permissions.deny}'
+}
+
+test_claude_lean_secondmate_profile_is_opt_in_and_secondmate_only() {
+  local rec id out status launch mate_profile want_deny
+  spawn_claude_secondmate_case mate-lean-absent mate-lean-absent-z61 claude-worker-plugins-off superpowers@claude-plugins-official
+  [ "$(mate_lean_profile_of "$(cat "$LAUNCH_LOG")")" = '{"connectors_off":false,"disallowed_flag":false,"fraction":null,"plugins":null,"deny":null}' ] \
+    || fail "an absent config/claude-secondmate-lean must leave the secondmate launch unchanged: $(mate_lean_profile_of "$(cat "$LAUNCH_LOG")")"
+
+  spawn_claude_secondmate_case mate-lean-on mate-lean-on-z62 \
+    claude-secondmate-lean "$(printf '%s\n' '# lean supervisor start' '' '   # indented note')" \
+    claude-worker-plugins-off superpowers@claude-plugins-official
+  launch=$(cat "$LAUNCH_LOG")
+  mate_profile=$(mate_lean_profile_of "$launch")
+  want_deny='["Workflow","ScheduleWakeup","ReportFindings","ReadNotifications","ListAgents","Artifact","ArtifactComments","ArtifactData","ArtifactCheck","mcp__claude-artifacts","mcp__easel","mcp__plugin_claude-platform_docs"]'
+  printf '%s' "$mate_profile" | jq -e --argjson want "$want_deny" '
+    .connectors_off and (.disallowed_flag | not) and .fraction == 0.004
+    and .plugins == {"superpowers@claude-plugins-official": false}
+    and .deny == $want' >/dev/null \
+    || fail "a secondmate launch with the switch did not carry the lean secondmate profile: $mate_profile"
+  printf '%s' "$mate_profile" | jq -e '[.deny[] | select(IN("Bash", "Read", "Edit", "Write", "Skill", "Agent", "Task", "SendMessage", "Monitor", "TaskStop", "AskUserQuestion", "ToolSearch"))] == []' >/dev/null \
+    || fail "the lean secondmate profile must keep every supervision tool: $mate_profile"
+  launch_settings_json "$launch" | jq -e '.remoteControlAtStartup == true and .autoCompactWindow == 300000 and (.hooks.UserPromptSubmit | length) == 1' >/dev/null \
+    || fail "the lean secondmate profile lost the mate's session keys or busy hooks: $(launch_settings_json "$launch")"
+  [ -e "$CASE_DIR/secondmate-home/config/claude-secondmate-lean" ] \
+    || fail "the secondmate home did not inherit config/claude-secondmate-lean"
+
+  spawn_claude_secondmate_case mate-lean-noplugins mate-lean-noplugins-z63 claude-secondmate-lean ''
+  [ "$(mate_lean_profile_of "$(cat "$LAUNCH_LOG")" | jq -c '{connectors_off, fraction, plugins}')" = '{"connectors_off":true,"fraction":0.004,"plugins":null}' ] \
+    || fail "an empty switch without a plugin file must turn the profile on with no enabledPlugins key: $(mate_lean_profile_of "$(cat "$LAUNCH_LOG")")"
+
+  id=mate-lean-ship-z64
+  rec=$(make_spawn_case mate-lean-ship claude "$id")
+  read_case_record "$rec"
+  : > "$HOME_DIR/config/claude-secondmate-lean"
+  out=$(run_ship_spawn "$HOME_DIR" "$WT_DIR" "$FAKEBIN_DIR" "$LAUNCH_LOG" "$id" "$PROJ_DIR")
+  status=$?
+  expect_code 0 "$status" "claude ship spawn with the secondmate switch should succeed"$'\n'"$out"
+  [ "$(mate_lean_profile_of "$(cat "$LAUNCH_LOG")")" = '{"connectors_off":false,"disallowed_flag":false,"fraction":0.004,"plugins":null,"deny":null}' ] \
+    || fail "a ship launch must not carry the lean secondmate profile: $(mate_lean_profile_of "$(cat "$LAUNCH_LOG")")"
+  pass "config/claude-secondmate-lean gives secondmate launches the lean profile; absent changes nothing and ship launches never carry it"
+}
+
+test_claude_lean_secondmate_profile_invalid_refuses_before_endpoint_or_metadata() {
+  local rec id out status value sm n=0
+  for value in on 'Workflow' 'yes # please'; do
+    n=$((n + 1))
+    id="mate-lean-invalid-$n-z65"
+    rec=$(make_spawn_case "mate-lean-invalid-$n" claude "$id")
+    read_case_record "$rec"
+    printf '%s\n' "$value" > "$HOME_DIR/config/claude-secondmate-lean"
+    sm="$CASE_DIR/secondmate-home"
+    make_seeded_secondmate_home "$sm" "$id"
+    out=$(run_spawn "$HOME_DIR" "$WT_DIR" "$FAKEBIN_DIR" "$LAUNCH_LOG" "$id" "$sm" --secondmate)
+    status=$?
+    expect_code 1 "$status" "claude-secondmate-lean line '$value' must refuse the spawn"
+    assert_contains "$out" "config/claude-secondmate-lean holds '" "refusal must name the file and the offending line"
+    [ ! -s "$LAUNCH_LOG" ] || fail "an invalid switch line must launch nothing (got: $(cat "$LAUNCH_LOG"))"
+    assert_absent "$HOME_DIR/state/$id.meta" "refusal must happen before meta is written"
+  done
+  pass "a config/claude-secondmate-lean line with a value refuses before any endpoint or metadata"
 }
 
 # config/worker-remote-control: absent, empty, or off keeps ship and scout
@@ -3114,7 +3278,7 @@ claude_expected_launch() {  # <launch> <home> <id> <permission-flag>
   [ "$(printf '%s' "$doorbell" | "$ROOT/bin/fm-operational-input.sh" doorbell-kind)" = launch-brief ] \
     || doorbell="not a launch-brief doorbell"
   quoted="'$(printf '%s' "$doorbell" | sed "s/'/'\\\\''/g")'"
-  printf '%s' "export COMPACT_ADVISER_DISABLE=1; $(task_inbox_export "$2" "$3")$(fm_test_launch_git_prefix "$1")export FM_HOME='$2'; env -u CURSOR_AGENT -u CURSOR_INVOKED_AS -u GEMINI_CLI CLAUDE_CODE_ENABLE_PROMPT_SUGGESTION=false CLAUDE_CODE_SEND_FEEDBACK=0 claude $4 $(claude_worker_add_dirs "$2" "$3")--settings '{\"feedbackDrafts\":\"off\",\"attribution\":{\"commit\":\"\",\"pr\":\"\",\"sessionUrl\":false},\"remoteControlAtStartup\":false,\"permissions\":{\"defaultMode\":\"$mode\"},\"autoCompactWindow\":300000,\"skillListingBudgetFraction\":0.004}' --name 'worker · $3' --plugin-dir '$ROOT/.claude/mods/firstmate-herdr-state' $CLAUDE_CONTROL_CHANNEL_FLAG $quoted"
+  printf '%s' "export COMPACT_ADVISER_DISABLE=1; $(task_inbox_export "$2" "$3")$(fm_test_launch_git_prefix "$1")unset FM_SUPERVISOR_SESSION; export FM_HOME='$2'; env -u CURSOR_AGENT -u CURSOR_INVOKED_AS -u GEMINI_CLI CLAUDE_CODE_ENABLE_PROMPT_SUGGESTION=false CLAUDE_CODE_SEND_FEEDBACK=0 claude $4 $(claude_worker_add_dirs "$2" "$3")--settings '{\"feedbackDrafts\":\"off\",\"attribution\":{\"commit\":\"\",\"pr\":\"\",\"sessionUrl\":false},\"remoteControlAtStartup\":false,\"permissions\":{\"defaultMode\":\"$mode\"},\"autoCompactWindow\":300000,\"skillListingBudgetFraction\":0.004}' --name 'worker · $3' --plugin-dir '$ROOT/.claude/mods/firstmate-herdr-state' $CLAUDE_CONTROL_CHANNEL_FLAG $quoted"
 }
 
 test_claude_permission_mode_absent_defaults_to_bypass() {
@@ -3146,6 +3310,27 @@ test_claude_permission_mode_auto_opts_into_model_reviewed_launch() {
   expected=$(claude_expected_launch "$launch" "$HOME_DIR" "$id" '--permission-mode auto')
   [ "$launch" = "$expected" ] || fail "explicit auto did not produce the model-reviewed launch"$'\n'"expected: $expected"$'\n'"actual:   $launch"
   pass "config/claude-permission-mode=auto opts into the model-reviewed launch"
+}
+
+# config/permission-prompts=ask keeps Claude Code from giving up on a prompt the
+# captain has not answered yet; the other values leave its own limit in place.
+test_permission_prompts_ask_keeps_the_prompt_waiting() {
+  local rec id status setting want got n=0
+  for setting in ask approve decide; do
+    n=$((n + 1))
+    id="permprompts-$n-z47"
+    rec=$(make_spawn_case "permprompts-$n" claude "$id")
+    read_case_record "$rec"
+    printf '%s\n' "$setting" > "$HOME_DIR/config/permission-prompts"
+    run_ship_spawn "$HOME_DIR" "$WT_DIR" "$FAKEBIN_DIR" "$LAUNCH_LOG" "$id" "$PROJ_DIR" >/dev/null
+    status=$?
+    expect_code 0 "$status" "claude spawn with permission-prompts=$setting should succeed"
+    want=0
+    [ "$setting" != ask ] || want=1
+    got=$(grep -c 'CLAUDE_CODE_DISABLE_DANGEROUS_RM_TIMEOUT=1 .*claude ' "$LAUNCH_LOG" || true)
+    [ "$got" = "$want" ] || fail "permission-prompts=$setting launched: $(cat "$LAUNCH_LOG")"
+  done
+  pass "config/permission-prompts=ask launches Claude without its own time limit on prompts"
 }
 
 test_claude_permission_mode_bypass_swaps_only_the_permission_flag() {
@@ -3397,6 +3582,8 @@ test_recorded_dispatch_selection_allows_recorded_override
 test_recorded_dispatch_selection_leaves_unset_effort_unbound
 test_recorded_dispatch_selection_refuses_raw_launch_without_override
 test_active_dispatch_without_task_record_is_refused
+test_recorded_dispatch_wait_refuses_spawn_without_override
+test_recorded_dispatch_wait_allows_dispatch_override
 test_batch_checks_each_task_against_its_own_record
 test_active_dispatch_profile_allows_positional_harness
 test_active_dispatch_profile_allows_raw_launch_command
@@ -3459,6 +3646,7 @@ test_lavish_absent_config_preserves_destination_ambient
 test_claude_omits_config_dir_prefix_when_unset
 test_claude_permission_mode_absent_defaults_to_bypass
 test_claude_permission_mode_auto_opts_into_model_reviewed_launch
+test_permission_prompts_ask_keeps_the_prompt_waiting
 test_claude_permission_mode_bypass_swaps_only_the_permission_flag
 test_claude_permission_mode_auto_reaches_scout_launch
 test_claude_worker_launch_covers_task_channel_dirs
@@ -3475,11 +3663,14 @@ test_claude_secondmate_launch_carries_the_attribution_policy
 test_claude_compact_window_reaches_workers_and_secondmates
 test_claude_compact_window_config_overrides_or_inherits
 test_claude_compact_window_invalid_refuses_before_endpoint_or_metadata
+test_claude_compact_window_floor_guard_refuses_too_low_and_accepts_200000
 test_claude_worker_start_prompt_trim_reaches_workers_not_secondmates
 test_claude_worker_plugins_off_invalid_refuses_before_endpoint_or_metadata
 test_claude_lean_worker_profile_is_opt_in_and_worker_only
 test_claude_lean_worker_profile_invalid_refuses_before_endpoint_or_metadata
 test_claude_lean_worker_profile_merges_with_tool_exclusions
+test_claude_lean_secondmate_profile_is_opt_in_and_secondmate_only
+test_claude_lean_secondmate_profile_invalid_refuses_before_endpoint_or_metadata
 test_claude_worker_remote_control_switch
 test_claude_worker_remote_control_invalid_refuses_before_endpoint_or_metadata
 test_active_dispatch_profile_does_not_block_secondmate_launch

@@ -19,13 +19,21 @@
 #     Written atomically (temp + ln for claim, temp + mv for a same-actor
 #     refresh), with inspection and mutation serialized by the home-local
 #     lease-command lock; leases never coordinate across firstmate homes.
-#   - Actors: exactly "main" and "branch". The current actor is
+#   - Actors: exactly "main", "branch", and "decision" (one decision worker of
+#     the opt-in dispatcher, bin/fm-decision.sh). The current actor is
 #     $FM_SUPERVISION_ACTOR when set, else "main". The branch's shell gets
 #     FM_SUPERVISION_ACTOR=branch injected deterministically by the process
 #     hosting it (on Pi, the branch extension's bash tool; elsewhere, the
 #     supervision host's engine environment), not by agent memory. Any other
-#     value is refused loudly - an unknown actor is a wiring bug, not a third
+#     value is refused loudly - an unknown actor is a wiring bug, not another
 #     role.
+#   - A decision lease belongs to its worker process, not to the session: its
+#     recorded pid is the worker's, a fourth field holds that process's
+#     identity, and it is live while that same process runs. Two decision
+#     workers are kept apart by comparing FM_LEASE_HOLDER_PID as well as actor.
+#   - A decision has main's standing authority and none of its captain-only
+#     paths. Under a live away record it follows the branch actor's relocated
+#     rules instead (fm_lease_follows_branch_rules).
 #   - Staleness: the recorded pid is the long-lived supervising process (the
 #     session-lock holder, or FM_LEASE_HOLDER_PID - see bin/fm-lease.sh), so a
 #     dead recorded pid means the supervising session died; the lease is
@@ -150,9 +158,9 @@ fm_lease_home_runs_host() {
 fm_lease_actor() {
   local actor=${FM_SUPERVISION_ACTOR:-main}
   case "$actor" in
-    main|branch) printf '%s\n' "$actor" ;;
+    main|branch|decision) printf '%s\n' "$actor" ;;
     *)
-      echo "error: unknown FM_SUPERVISION_ACTOR '$actor' (expected main or branch)" >&2
+      echo "error: unknown FM_SUPERVISION_ACTOR '$actor' (expected main, branch, or decision)" >&2
       return 1
       ;;
   esac
@@ -181,14 +189,16 @@ fm_lease_read() {
   FM_LEASE_ACTOR=
   FM_LEASE_PID=
   FM_LEASE_EPOCH=
+  FM_LEASE_IDENTITY=
   [ -e "$file" ] || return 1
   IFS= read -r line < "$file" 2>/dev/null || line=
   FM_LEASE_ACTOR=$(printf '%s' "$line" | cut -f1)
   FM_LEASE_PID=$(printf '%s' "$line" | cut -f2)
   # shellcheck disable=SC2034 # Consumed by sourcing callers (bin/fm-lease.sh check).
   FM_LEASE_EPOCH=$(printf '%s' "$line" | cut -f3)
+  FM_LEASE_IDENTITY=$(printf '%s' "$line" | cut -f4-)
   case "$FM_LEASE_ACTOR" in
-    main|branch) ;;
+    main|branch|decision) ;;
     *) FM_LEASE_ACTOR= ;;
   esac
   case "$FM_LEASE_PID" in
@@ -210,6 +220,12 @@ fm_lease_live() {
   fm_lease_read "$1" || return 1
   [ -n "$FM_LEASE_ACTOR" ] || return 1
   [ -n "$FM_LEASE_PID" ] || return 1
+  if [ "$FM_LEASE_ACTOR" = decision ]; then
+    fm_lease_lock_helpers
+    kill -0 "$FM_LEASE_PID" 2>/dev/null && [ -n "$FM_LEASE_IDENTITY" ] \
+      && [ "$(fm_pid_identity "$FM_LEASE_PID" 2>/dev/null)" = "$FM_LEASE_IDENTITY" ]
+    return
+  fi
   lock_pid=$(head -n 1 "$STATE/.lock" 2>/dev/null || true)
   # A Windows-tagged holder is outside this process table, so kill -0 cannot
   # see it; the lease is live while it is still the lock holder and that
@@ -239,6 +255,7 @@ fm_lease_rekey_holder() {
     fm_lease_valid_id "$task" || continue
     fm_lease_read "$task" || continue
     [ -n "$FM_LEASE_ACTOR" ] && [ "$FM_LEASE_PID" = "$old" ] || continue
+    [ "$FM_LEASE_ACTOR" != decision ] || continue
     tmp=$(mktemp "$STATE/.fm-lease-tmp.XXXXXX" 2>/dev/null) || { rc=1; continue; }
     if ! { printf '%s\t%s\t%s\n' "$FM_LEASE_ACTOR" "$new" "$FM_LEASE_EPOCH" > "$tmp" && mv -f -- "$tmp" "$lease"; } 2>/dev/null; then
       rm -f -- "$tmp"
@@ -268,7 +285,7 @@ fm_lease_guard() {
   fm_lease_valid_id "$task" || return 0
   actor=$(fm_lease_actor) || exit "$FM_LEASE_REFUSE_EXIT"
   case "${PI_CODING_AGENT:-}:${FM_SUPERVISION_ACTOR:-}" in
-    true:*|*:main|*:branch) ;;
+    true:*|*:main|*:branch|*:decision) ;;
     *)
       [ -e "$(fm_lease_path "$task")" ] || fm_lease_home_runs_host || return 0
       ;;
@@ -286,11 +303,30 @@ fm_lease_guard() {
     return 0
   fi
   lease_actor=$FM_LEASE_ACTOR
-  if [ "$lease_actor" != "$actor" ]; then
+  if ! fm_lease_mine "$actor"; then
     fm_lease_guard_release
     echo "error: $action refused - task '$task' is leased to the $lease_actor supervision actor (state/.lease-$task), which is handling that task right now; leave the lease alone (never remove or clear it) and retry after that actor releases it, which it does when its handling ends" >&2
     exit "$FM_LEASE_REFUSE_EXIT"
   fi
+}
+
+# fm_lease_mine <actor>: 0 iff the lease last read belongs to this caller. Main
+# and branch are one process each; decisions run side by side, so theirs must
+# also name the same worker.
+fm_lease_mine() {
+  [ "$FM_LEASE_ACTOR" = "$1" ] || return 1
+  [ "$1" != decision ] || [ "$FM_LEASE_PID" = "${FM_LEASE_HOLDER_PID:-}" ]
+}
+
+# fm_lease_follows_branch_rules: 0 iff the current actor is bound by the branch
+# actor's role partition: the branch always, and a decision while main's
+# standing authority is relocated by a live away record.
+fm_lease_follows_branch_rules() {
+  case "$(fm_lease_actor 2>/dev/null)" in
+    branch) return 0 ;;
+    decision) fm_lease_away_relocated ;;
+    *) return 1 ;;
+  esac
 }
 
 # Release the claim/guard serialization lock retained by fm_lease_guard.
@@ -323,7 +359,9 @@ fm_lease_away_relocated() {
 fm_lease_forbid_branch() {
   local action=$1 relocatable=${2:-} actor
   actor=$(fm_lease_actor) || exit "$FM_LEASE_REFUSE_EXIT"
-  [ "$actor" = branch ] || return 0
+  if [ "$actor" != branch ]; then
+    fm_lease_follows_branch_rules || return 0
+  fi
   if [ "$relocatable" = --away-relocated ] && fm_lease_away_relocated; then
     echo "note: $action proceeds for the supervision branch under the away-posture record: main is parked and its standing authority is relocated; this script's own gate still applies (docs/pi-supervision-branch.md \"Postures\")" >&2
     return 0

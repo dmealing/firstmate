@@ -25,6 +25,8 @@
 #     guarded recovery to bin/fm-lock.sh and then re-verifies ownership.
 #     A missing lock, a malformed record, or unresolved ancestry stays inert too,
 #     so a competing session never arms or rewakes.
+#   - Dispatcher: while the home's dispatcher runs (bin/fm-dispatcher-lib.sh)
+#     this hook waits without arming, and arms only once it is gone.
 #   - AFK: while state/.afk exists the away daemon owns the watcher and triage;
 #     this hook exits 0 and NEVER rewakes the primary (checked again at
 #     translation time so a mid-cycle AFK transition is honored).
@@ -90,7 +92,11 @@
 #     hand-back needs main, above) and AFK remains inactive,
 #     an actionable arm close (signal:/stale:/check:/heartbeat) prints one
 #     rewake banner to stderr and exits 2, which wakes Claude even while idle
-#     ("Stop hook feedback"). The irrevocable commit point is the EXIT STATUS:
+#     ("Stop hook feedback"). On the host-off path, before waking Claude the
+#     hook asks bin/fm-wake-drain.sh --close-if-drain-only whether the wake is
+#     provably drain-only; when closed mechanically (logged to
+#     state/skipped-wakes.log) and still within the hook's park bound, it
+#     re-arms without waking the model. The irrevocable commit point is the EXIT STATUS:
 #     the harness delivers the collected stderr only on exit 2, so an owned
 #     terminal commit decides the exit. Markerless outcomes commit with the
 #     ledger write; the failure notice additionally requires its marker write.
@@ -204,6 +210,8 @@ esac
 . "$SCRIPT_DIR/fm-supervision-lib.sh"
 # shellcheck source=bin/fm-wake-lib.sh
 . "$SCRIPT_DIR/fm-wake-lib.sh"
+# shellcheck source=bin/fm-dispatcher-lib.sh
+. "$SCRIPT_DIR/fm-dispatcher-lib.sh"
 # shellcheck source=bin/fm-session-lock-lib.sh
 . "$SCRIPT_DIR/fm-session-lock-lib.sh"
 # shellcheck source=bin/fm-hook-host-lib.sh
@@ -269,6 +277,30 @@ fi
 
 # --- AFK: the away daemon owns the watcher and triage; never rewake ----------
 [ -e "$STATE/.afk" ] && exit 0
+
+# --- dispatcher: it owns the wakes, so wait here only for its loss -----------
+# The wait costs no model turn. fm_dispatcher_park (bin/fm-dispatcher-lib.sh)
+# returns 0 once the dispatcher no longer owns this home, and this hook then
+# arms today's supervision below; any other result means a newer hook or the
+# detached lookout has taken over the wait.
+DISPATCHER_CONFIG=${FM_CONFIG_OVERRIDE:-$FM_HOME/config}
+if fm_dispatcher_owns "$STATE" "$DISPATCHER_CONFIG"; then
+  fm_dispatcher_park "$STATE" "$DISPATCHER_CONFIG" "${FM_DISPATCHER_PARK_SECS:-28000}"
+  case $? in
+    0) ;;
+    2)
+      # Its own process group, so the end of this hook does not take it along.
+      set -m 2>/dev/null || true
+      nohup "$SCRIPT_DIR/fm-dispatcher.sh" lookout >/dev/null 2>&1 </dev/null &
+      exit 0
+      ;;
+    *) exit 0 ;;
+  esac
+  [ -e "$STATE/.afk" ] && exit 0
+  "$SCRIPT_DIR/fm-dispatcher.sh" notice-lost >/dev/null 2>&1 || true
+fi
+# Before anything below looks for a healthy watcher.
+fm_dispatcher_hand_back "$STATE" "$DISPATCHER_CONFIG" || true
 
 # --- need: whatever bin/fm-supervision-lib.sh counts as supervision need ------
 need_supervision() {
@@ -643,6 +675,10 @@ ACTIONABLE=0
 HEALTHY=0
 HOST_MODE=0
 HOST_RC=0
+AUTOARM_STARTED_SECONDS=$SECONDS
+AUTOARM_DRAIN_ONLY_BOUND=${FM_SUPERVISION_HOST_PARK_SECONDS:-27000}
+case "$AUTOARM_DRAIN_ONLY_BOUND" in ''|0*|*[!0-9]*) AUTOARM_DRAIN_ONLY_BOUND=27000 ;; esac
+[ "$AUTOARM_DRAIN_ONLY_BOUND" -lt 28800 ] 2>/dev/null || AUTOARM_DRAIN_ONLY_BOUND=27000
 ACTIONABLE_RE='^(signal:|stale:|check:|heartbeat($|:))'
 # The home gate's owner decides (docs/configuration.md "Supervision host").
 if fm_supervision_host_enabled "$CONFIG" claude; then
@@ -682,7 +718,29 @@ while [ "$attempt" -lt "$AUTOARM_ATTEMPTS" ]; do
   if [ -n "$OUT" ]; then
     grep -Eq "$ACTIONABLE_RE" "$OUT" 2>/dev/null && ACTIONABLE=1
   fi
-  [ "$ACTIONABLE" -eq 1 ] && break
+  if [ "$ACTIONABLE" -eq 1 ]; then
+    if [ "$HOST_MODE" -eq 0 ] \
+      && [ $((SECONDS - AUTOARM_STARTED_SECONDS)) -lt "$AUTOARM_DRAIN_ONLY_BOUND" ] \
+      && [ -x "$SCRIPT_DIR/fm-wake-drain.sh" ] \
+      && fm_autoarm_still_owner "$STATE" "$MY_GEN"; then
+      DRAIN_ONLY_REASON=$(grep -E '^(signal:|stale:|check:|heartbeat($|:))' "$OUT" 2>/dev/null | head -n 1 || true)
+      if FM_HOME="$FM_HOME" FM_STATE_OVERRIDE="$STATE" FM_CONFIG_OVERRIDE="$CONFIG" \
+        "$SCRIPT_DIR/fm-wake-drain.sh" --auto-merge-if-ready --reason "$DRAIN_ONLY_REASON" >/dev/null 2>&1 \
+        || FM_HOME="$FM_HOME" FM_STATE_OVERRIDE="$STATE" FM_CONFIG_OVERRIDE="$CONFIG" \
+          "$SCRIPT_DIR/fm-wake-drain.sh" --close-if-drain-only --reason "$DRAIN_ONLY_REASON" >/dev/null 2>&1; then
+        rm -f "$OUT" 2>/dev/null || true
+        OUT=
+        ACTIONABLE=0
+        if ! need_supervision; then
+          autoarm_record clean
+          exit 0
+        fi
+        attempt=0
+        continue
+      fi
+    fi
+    break
+  fi
   if [ "$HOST_MODE" -eq 1 ]; then
     # The host stood down because this session or generation no longer owns
     # supervision: whoever does owns continuity now.
@@ -760,7 +818,9 @@ if [ "$ACTIONABLE" -eq 1 ]; then
     start_handling_successor "$CLOSED_ARM_PID" || true
   fi
   {
-    printf 'firstmate watcher wake - one supervision event needs a handling turn now.\n'
+    # The ordinary-wake steps live in the session's supervision instructions
+    # (docs/supervision-protocols/claude.md), so this carries only the wake.
+    printf 'firstmate watcher wake\n'
     if [ "$HOST_MODE" -eq 1 ]; then
       [ -n "$OUT" ] && awk '/^supervision-host:/ { print; next } /^(signal:|stale:|check:|heartbeat)/ && shown++ < 8' "$OUT" 2>/dev/null
     else
@@ -771,7 +831,6 @@ if [ "$ACTIONABLE" -eq 1 ]; then
       printf 'This wake comes from automatic supervision under the away-posture record, not from the captain: it is not a return, so handle it under the away posture.\n'
     fi
     [ -z "$SUCCESSOR_FAILURE" ] || printf '%s\n' "$SUCCESSOR_FAILURE"
-    printf 'Run bin/fm-wake-drain.sh first, handle the wake, then run its exact WAKE_ACK_REQUIRED --ack-through command. Until that post-handling acknowledgement, interruption leaves the wake durable for idempotent re-handling. This Stop hook owns watcher continuity: when the handling turn ends, the next needed cycle arms automatically - do NOT run bin/fm-watch-arm.sh after an ordinary wake.\n'
   } >&2
   if autoarm_commit rewake; then
     [ -z "$OUT" ] || rm -f "$OUT" 2>/dev/null || true

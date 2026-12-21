@@ -36,6 +36,10 @@
 # makes no forge read the merge's own live reads would duplicate.
 # The recorded pr= also frees the task's place in a declared project capacity
 # (bin/fm-project-capacity-lib.sh).
+# Every successful registration of a ship task, the merge-time re-record
+# included, also refreshes the firstmate-measured provenance beside the task's
+# change digest (fm_change_digest_stamp in bin/fm-change-digest-lib.sh), best
+# effort: a provenance that cannot be written never refuses the registration.
 #
 # A GitHub PR into a repository the authenticated gh user does not own is held
 # to a body guard before anything is recorded: the live body is read with plain
@@ -109,6 +113,8 @@ DEGRADED_WATCH_ENABLED=0
 . "$SCRIPT_DIR/fm-dod-lib.sh"
 # shellcheck source=bin/fm-timeout-lib.sh
 . "$SCRIPT_DIR/fm-timeout-lib.sh"
+# shellcheck source=bin/fm-change-digest-lib.sh
+. "$SCRIPT_DIR/fm-change-digest-lib.sh"
 
 pr_check_reported_url() (  # <status-file>
   local line url rest='' n wait word edge named words waits=()
@@ -713,6 +719,8 @@ fi
 # The merge-time re-record is not a new review-ready PR, so it writes nothing.
 [ ! -e "${FM_CONFIG_OVERRIDE:-$FM_HOME/config}/fleet-ledger" ] || [ "${FM_PR_CHECK_MERGE:-}" = 1 ] \
   || FM_HOME=$FM_HOME FM_STATE_OVERRIDE=$STATE "$SCRIPT_DIR/fm-fleet-ledger.sh" pr_ready "$ID" "$URL" || true
+fm_change_digest_stamp "${FM_DATA_OVERRIDE:-$FM_HOME/data}" "$ID" "$META" \
+  "${FM_CONFIG_OVERRIDE:-$FM_HOME/config}" 2>/dev/null || true
 # The contribution observer uses the same authenticated check mechanism and
 # owns verdict freshness, required actors and external feedback separately from
 # the exact merged-state poll. Registration is local and performs no forge read.
@@ -752,14 +760,19 @@ fm_pr_check_ready_line_waits_for_green() {
 # silent no-op there. The poll is armed either way; a channel that cannot be
 # written is reported as actionable, and bin/fm-inactive-reconcile.sh still
 # delivers the child's own ready line on the next supervision poll.
-READY_LINE="done [key=child-pr-$ID]: child $ID PR ready: $URL"
 PR_MODE=$(grep '^mode=' "$META" | tail -1 | cut -d= -f2- || true)
 PR_YOLO=$(grep '^yolo=' "$META" | tail -1 | cut -d= -f2- || true)
-[ -z "$PR_MODE" ] || READY_LINE="$READY_LINE mode=$(fm_parent_channel_clean_note "$PR_MODE")"
-[ -z "$PR_YOLO" ] || READY_LINE="$READY_LINE yolo=$(fm_parent_channel_clean_note "$PR_YOLO")"
+# A child under a standing merge grant is landed by this home, so its ready PR
+# asks nothing of the parent; the landed line reports it.
+READY_TAGS=''
+[ "$PR_YOLO" != on ] || READY_TAGS=' [for=none] [class=progress]'
+READY_LINE="done [key=child-pr-$ID]$READY_TAGS: child $ID PR ready: $URL"
+READY_SUFFIX=
+[ -z "$PR_MODE" ] || READY_SUFFIX="$READY_SUFFIX mode=$(fm_parent_channel_clean_note "$PR_MODE")"
+[ -z "$PR_YOLO" ] || READY_SUFFIX="$READY_SUFFIX yolo=$(fm_parent_channel_clean_note "$PR_YOLO")"
 READY_RC=0
 if ! fm_pr_check_ready_line_waits_for_green; then
-  fm_parent_channel_report "$FM_HOME" "$STATE" "$READY_LINE" || READY_RC=$?
+  fm_parent_channel_report "$FM_HOME" "$STATE" "$READY_LINE" '' "$READY_SUFFIX" || READY_RC=$?
 fi
 case "$READY_RC" in
   0|1) ;;

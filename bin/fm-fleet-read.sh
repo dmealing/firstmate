@@ -3,8 +3,8 @@
 # shellcheck disable=SC2016
 # fm-fleet-read.sh - zero-token, read-only JSON reads of one firstmate home for
 # outside tools: a worker's recent screen, a task's validation state, its
-# commits, its PR checks, the home's gate runs over a window, and the home's
-# explicit queue order.
+# commits, its PR checks, its change digest, the home's gate runs and change
+# digests over a window, and the home's explicit queue order.
 #
 # Usage (FM_HOME must be set explicitly; there is no default home):
 #   fm-fleet-read.sh screen <task> [--lines N]       N: 1-200, default 40
@@ -12,6 +12,8 @@
 #   fm-fleet-read.sh commits <task> [--limit N]      N: 1-500, default 50
 #   fm-fleet-read.sh checks <task> [--max-age SECS]  default 60; 0 skips the cache
 #   fm-fleet-read.sh gate-runs [--days N | --since EPOCH]   default 7 days
+#   fm-fleet-read.sh digest <task>
+#   fm-fleet-read.sh digests [--days N | --since EPOCH]     default 30 days
 #   fm-fleet-read.sh queue-order
 #
 # docs/fleet-reads.md is the contract: every subcommand's output members,
@@ -24,8 +26,9 @@
 #
 # Read-only guarantee. Nothing here writes to the home or to a task's local
 # copy, starts or steers a worker, or sends keystrokes:
-#   - screen calls only the runtime backend's capture adapter
-#     (fm_backend_capture in bin/fm-backend.sh), never bin/fm-peek.sh, whose
+#   - screen calls only the runtime backend's capture adapters
+#     (fm_backend_capture and optional fm_backend_capture_ansi in
+#     bin/fm-backend.sh), never bin/fm-peek.sh, whose
 #     supervision guard keeps episode state under state/. A remote second mate
 #     reports available false rather than reaching over the network, and so
 #     does a herdr task whose server is not running, since herdr's capture
@@ -35,6 +38,11 @@
 #     never call the no-mistakes CLI or its daemon. validation locates it from
 #     the task's local copy; gate-runs locates one database from FM_HOME.
 #   - commits runs `git --no-optional-locks log` in the task's local copy.
+#   - digest and digests read the change digest files under data/<task>/
+#     (bin/fm-change-digest-lib.sh owns them). digest accepts a task whose
+#     metadata is gone; for a live task it measures provenance and line counts
+#     read-only from task metadata and the local copy, and uses the recorded file
+#     instead when that measurement finds no changed file.
 #   - checks calls `gh-axi pr checks` for the task's recorded pr=. Its brief
 #     cache is the one write, kept outside every home under
 #     FM_FLEET_READ_CACHE (default ${XDG_CACHE_HOME:-~/.cache}/firstmate/fleet-read).
@@ -53,7 +61,7 @@ die() { printf 'fm-fleet-read: %s\n' "$1" >&2; exit 1; }
 
 case "${1:-}" in
   -h|--help) usage; exit 0 ;;
-  screen|validation|commits|checks|gate-runs|queue-order) SUB=$1; shift ;;
+  screen|validation|commits|checks|gate-runs|digest|digests|queue-order) SUB=$1; shift ;;
   '') die_usage "missing subcommand" ;;
   *) die_usage "unknown subcommand '$1'" ;;
 esac
@@ -61,7 +69,8 @@ esac
 [ -n "${FM_HOME:-}" ] || die "FM_HOME must be set explicitly to the home to read"
 [ -d "$FM_HOME" ] || die "FM_HOME is not a directory: $FM_HOME"
 command -v jq >/dev/null 2>&1 || die "jq not found"
-STATE="$FM_HOME/state"
+STATE="${FM_STATE_OVERRIDE:-$FM_HOME/state}"
+DATA="$FM_HOME/data"
 
 # shellcheck source=bin/fm-backend.sh
 . "$SCRIPT_DIR/fm-backend.sh"
@@ -69,6 +78,8 @@ STATE="$FM_HOME/state"
 . "$SCRIPT_DIR/fm-nm-run-lib.sh"
 # shellcheck source=bin/fm-pr-lib.sh
 . "$SCRIPT_DIR/fm-pr-lib.sh"
+# shellcheck source=bin/fm-change-digest-lib.sh
+. "$SCRIPT_DIR/fm-change-digest-lib.sh"
 # shellcheck source=bin/fm-queue-order-lib.sh
 . "$SCRIPT_DIR/fm-queue-order-lib.sh"
 
@@ -76,7 +87,7 @@ TASK=
 OPT_N=
 OPT_SINCE=
 OPT_DAYS=
-if [ "$SUB" != gate-runs ] && [ "$SUB" != queue-order ]; then
+if [ "$SUB" != gate-runs ] && [ "$SUB" != digests ] && [ "$SUB" != queue-order ]; then
   [ $# -gt 0 ] || die_usage "$SUB needs a task id"
   TASK=$1
   shift
@@ -86,8 +97,8 @@ while [ $# -gt 0 ]; do
     screen:--lines|commits:--limit|checks:--max-age)
       [ $# -ge 2 ] || die_usage "$1 needs a value"
       OPT_N=$2; shift 2 ;;
-    gate-runs:--days) [ $# -ge 2 ] || die_usage "$1 needs a value"; OPT_DAYS=$2; shift 2 ;;
-    gate-runs:--since) [ $# -ge 2 ] || die_usage "$1 needs a value"; OPT_SINCE=$2; shift 2 ;;
+    gate-runs:--days|digests:--days) [ $# -ge 2 ] || die_usage "$1 needs a value"; OPT_DAYS=$2; shift 2 ;;
+    gate-runs:--since|digests:--since) [ $# -ge 2 ] || die_usage "$1 needs a value"; OPT_SINCE=$2; shift 2 ;;
     *) die_usage "unknown argument '$1' for $SUB" ;;
   esac
 done
@@ -100,7 +111,11 @@ META=
 if [ -n "$TASK" ]; then
   fm_task_id_path_safe "$TASK" || die "unsafe task id: $TASK"
   META="$STATE/$TASK.meta"
-  [ -f "$META" ] || die "no task '$TASK' in $STATE"
+  # A change digest outlives its task's metadata, so digest also accepts a
+  # task that has only a data directory left.
+  if [ ! -f "$META" ] && { [ "$SUB" != digest ] || [ ! -d "$DATA/$TASK" ]; }; then
+    die "no task '$TASK' in $STATE"
+  fi
 fi
 meta() { fm_meta_get "$META" "$1"; }
 
@@ -121,7 +136,7 @@ need_python() { command -v python3 >/dev/null 2>&1 || die "python3 not found"; }
 
 # --- screen ---------------------------------------------------------------
 read_screen() {
-  local lines=${OPT_N:-40} backend target text
+  local lines=${OPT_N:-40} backend target text ansi_text has_ansi=0
   num_or_die "$lines" 1 200 --lines
   [ -z "$(meta remote_host)" ] || unavailable remote "the pane lives on $(meta remote_host)"
   backend=$(fm_backend_of_meta "$META")
@@ -135,15 +150,28 @@ read_screen() {
     unavailable capture-failed "the $backend endpoint could not be read"
   fi
   text=$(printf '%s\n' "$text" | tail -n "$lines")
-  printf '%s' "$text" | emit -Rs --arg backend "$backend" --argjson requested "$lines" \
-    'input as $text | {schema:$schema, task:$task, generated:$now, available:true, backend:$backend,
-      lines_requested:$requested,
-      lines:($text | split("\n")), text:$text}'
+  ansi_text=
+  if ansi_text=$(fm_backend_on_meta_socket "$META" fm_backend_capture_ansi "$backend" "$target" "$lines" "fm-$TASK" 2>/dev/null); then
+    ansi_text=$(printf '%s\n' "$ansi_text" | tail -n "$lines")
+    has_ansi=1
+  fi
+  if [ "$has_ansi" -eq 1 ]; then
+    printf '%s\0%s' "$text" "$ansi_text" | emit -Rs --arg backend "$backend" --argjson requested "$lines" \
+      'input | split("\u0000") | .[0] as $text | .[1] as $ansi
+       | {schema:$schema, task:$task, generated:$now, available:true, backend:$backend,
+          lines_requested:$requested,
+          lines:($text | split("\n")), ansi_lines:($ansi | split("\n")), text:$text}'
+  else
+    printf '%s' "$text" | emit -Rs --arg backend "$backend" --argjson requested "$lines" \
+      'input as $text | {schema:$schema, task:$task, generated:$now, available:true, backend:$backend,
+        lines_requested:$requested,
+        lines:($text | split("\n")), text:$text}'
+  fi
 }
 
 # --- commits --------------------------------------------------------------
 read_commits() {
-  local limit=${OPT_N:-50} wt branch base default base_ref head log total
+  local limit=${OPT_N:-50} wt branch base_ref head log total
   num_or_die "$limit" 1 500 --limit
   wt=$(meta worktree)
   [ -n "$wt" ] && [ -d "$wt" ] || unavailable no-worktree "the task has no local copy on this machine"
@@ -153,20 +181,8 @@ read_commits() {
   if [ -n "$branch" ] && g show-ref --verify --quiet "refs/heads/$branch"; then
     head="refs/heads/$branch"
   fi
-  # shellcheck source=bin/fm-dod-lib.sh
-  . "$SCRIPT_DIR/fm-dod-lib.sh"
-  # shellcheck source=bin/fm-tangle-lib.sh
-  . "$SCRIPT_DIR/fm-tangle-lib.sh"
-  base=$(meta base_branch)
-  default=$base
-  [ -n "$default" ] || default=$(fm_default_branch "$wt") || unavailable no-base "no base branch found in the local copy"
-  base_ref=
-  if g rev-parse --verify --quiet "refs/remotes/origin/$default^{commit}" >/dev/null 2>&1; then
-    base_ref=$(fm_review_base "$wt" "$default" "$head" "$(meta mode)" "$base" "$FM_HOME/config" 2>/dev/null)
-  elif g rev-parse --verify --quiet "refs/heads/$default^{commit}" >/dev/null 2>&1; then
-    base_ref="refs/heads/$default"
-  fi
-  [ -n "$base_ref" ] || unavailable no-base "no base branch found in the local copy"
+  base_ref=$(fm_task_base_ref "$META" "$wt" "$head" "$FM_HOME/config") \
+    || unavailable no-base "no base branch found in the local copy"
   log=$(g log --no-color --max-count="$limit" \
     --format='%H%x1f%an%x1f%at%x1f%ct%x1f%s%x1e' "$base_ref..$head" 2>/dev/null) \
     || unavailable git-failed "git log failed in the local copy"
@@ -204,12 +220,14 @@ from contextlib import closing
 from pathlib import Path
 db_path, project, branch = sys.argv[1:]
 paths = {project, os.path.realpath(project)}
-def findings(raw):
+def document(raw):
     try:
         doc = json.loads(raw) if raw else None
     except ValueError:
-        return []
-    items = doc.get("findings") if isinstance(doc, dict) else None
+        return {}
+    return doc if isinstance(doc, dict) else {}
+def findings(doc):
+    items = doc.get("findings")
     out = []
     for f in items or []:
         if isinstance(f, dict):
@@ -237,8 +255,10 @@ try:
                     "exit_code": s["exit_code"], "duration_ms": s["duration_ms"],
                     "started_at": s["started_at"], "completed_at": s["completed_at"],
                     "error": s["error"], "skip_reason": s["skip_reason"] if "skip_reason" in keys else None}
-            fs = findings(s["findings_json"])
+            doc = document(s["findings_json"])
+            fs = findings(doc)
             step["finding_count"] = len(fs)
+            step["risk_level"] = doc.get("risk_level") or None
             steps.append(step)
             for f in fs:
                 all_findings.append(dict(step=s["step_name"], **f))
@@ -343,6 +363,135 @@ except sqlite3.Error as e:
     print(json.dumps({"available": False, "reason": "state-unreadable", "detail": str(e)}))
 PY
 ) || { emit --argjson since "$since" '{schema:$schema, generated:$now, since:$since, available:false, reason:"state-unreadable"}'; return 0; }
+  printf '%s' "$out" | emit --argjson since "$since" '{schema:$schema, generated:$now, since:$since, until:$now} + input'
+}
+
+# --- digest and digests (change digests, read-only) -----------------------
+read_digest() {
+  local path prov=null live=null recorded=null source=null
+  path=$(fm_change_digest_path "$DATA" "$TASK")
+  [ -f "$path" ] && [ ! -L "$path" ] || unavailable no-digest "the task has no change digest"
+  jq -es 'length == 1 and (.[0] | type == "object")' "$path" >/dev/null 2>&1 \
+    || unavailable digest-unreadable "the change digest is not a JSON object"
+  if [ -f "$META" ]; then
+    live=$(fm_change_digest_provenance "$META" "$FM_HOME/config" 2>/dev/null) || live=null
+  fi
+  path=$(fm_change_digest_provenance_path "$DATA" "$TASK")
+  if [ -f "$path" ] && [ ! -L "$path" ]; then
+    recorded=$(jq -cs 'if length == 1 and (.[0] | type) == "object" then .[0] else null end' "$path" 2>/dev/null) \
+      || recorded=null
+  fi
+  if printf '%s' "$live" | jq -e '(.files // []) | length > 0' >/dev/null 2>&1; then
+    prov=$live source='"live"'
+  elif [ "$recorded" != null ]; then
+    prov=$recorded source='"recorded"'
+  elif [ "$live" != null ]; then
+    prov=$live source='"live"'
+  fi
+  emit --slurpfile d "$(fm_change_digest_path "$DATA" "$TASK")" \
+    --argjson prov "$prov" --argjson source "$source" \
+    --arg want "$FM_CHANGE_DIGEST_SCHEMA" '
+    $d[0] as $dg
+    | (($prov.files // null) | if . == null then null else map({key: .path, value: .}) | from_entries end) as $byfile
+    | def paths: [(.files // [])[]? | strings];
+      ([$dg.groups // [] | .[]? | select(type == "object") | paths[]]) as $listed
+    | {schema:$schema, task:$task, generated:$now, available:true,
+       schema_ok: ($dg.schema == $want),
+       flagged: (($dg.flags // []) | if type == "array" then length > 0 else true end),
+       digest: $dg,
+       provenance: $prov, provenance_source: $source,
+       group_lines: (if $byfile == null then null else
+         [$dg.groups // [] | .[]? | select(type == "object")
+          | {type, files: paths,
+             added: ([paths[] | $byfile[.].added // 0] | add // 0),
+             removed: ([paths[] | $byfile[.].removed // 0] | add // 0)}] end),
+       unlisted_files: (if $byfile == null then null else
+         [($byfile | keys[]) | select(. as $f | $listed | index($f) | not)] end)}'
+}
+
+read_digests() {
+  local since out
+  need_python
+  if [ -n "$OPT_SINCE" ]; then
+    num_or_die "$OPT_SINCE" 0 99999999999 --since
+    since=$OPT_SINCE
+  else
+    num_or_die "${OPT_DAYS:-30}" 1 3650 --days
+    since=$((NOW - ${OPT_DAYS:-30} * 86400))
+  fi
+  out=$(python3 - "$FM_HOME" "$since" "$FM_CHANGE_DIGEST_SCHEMA" <<'PY'
+import glob, json, os, sys
+home, since, want = sys.argv[1], int(sys.argv[2]), sys.argv[3]
+rank = {"low": 0, "small": 0, "medium": 1, "high": 2, "large": 2}
+def meta(path):
+    d = {}
+    try:
+        with open(path, encoding="utf-8", errors="replace") as fh:
+            for line in fh:
+                k, sep, v = line.rstrip("\n").partition("=")
+                if sep:
+                    d[k] = v
+    except OSError:
+        pass
+    return d
+def highest(groups, key):
+    vals = [g[key] for g in groups if isinstance(g, dict) and isinstance(g.get(key), str) and g[key] in rank]
+    return max(vals, key=lambda v: rank[v]) if vals else None
+rows = []
+for path in glob.glob(os.path.join(home, "data", "*", "change-digest.json")):
+    if os.path.islink(path) or not os.path.isfile(path):
+        continue
+    mtime = int(os.path.getmtime(path))
+    if mtime < since:
+        continue
+    task = os.path.basename(os.path.dirname(path))
+    row = {"task": task, "written_at": mtime}
+    try:
+        with open(path, encoding="utf-8") as fh:
+            d = json.load(fh)
+        if not isinstance(d, dict):
+            raise ValueError("not an object")
+    except (OSError, ValueError):
+        row["valid"] = False
+        rows.append(row)
+        continue
+    groups = d.get("groups") if isinstance(d.get("groups"), list) else []
+    raw = d.get("flags")
+    flags = raw if isinstance(raw, list) else []
+    unchecked = not (raw is None or raw is False or isinstance(raw, list))
+    prov = {}
+    ppath = os.path.join(os.path.dirname(path), "change-digest.provenance.json")
+    try:
+        with open(ppath, encoding="utf-8") as fh:
+            p = json.load(fh)
+        if isinstance(p, dict):
+            prov = p
+    except (OSError, ValueError):
+        pass
+    m = meta(os.path.join(home, "state", task + ".meta"))
+    row.update({
+        "valid": d.get("schema") == want,
+        "live": bool(m),
+        "pr_url": d.get("pr_url"),
+        "forge": d.get("forge"),
+        "summary": d.get("summary"),
+        "types": sorted({g.get("type") for g in groups if isinstance(g, dict) and isinstance(g.get("type"), str)}),
+        "groups": len(groups),
+        "flags": len(flags),
+        "flagged": unchecked or len(flags) > 0,
+        "size": highest(groups, "size"),
+        "risk": highest(groups, "risk"),
+        "harness": prov.get("harness") or m.get("harness") or None,
+        "model": prov.get("model") or m.get("model") or None,
+        "effort": prov.get("effort") or m.get("effort") or None,
+        "lines": prov.get("lines"),
+    })
+    rows.append(row)
+rows.sort(key=lambda r: (-r["written_at"], r["task"]))
+print(json.dumps({"available": True, "count": len(rows),
+                  "flagged": sum(1 for r in rows if r.get("flagged")), "digests": rows}))
+PY
+) || { emit --argjson since "$since" '{schema:$schema, generated:$now, since:$since, available:false, reason:"read-failed"}'; return 0; }
   printf '%s' "$out" | emit --argjson since "$since" '{schema:$schema, generated:$now, since:$since, until:$now} + input'
 }
 
@@ -464,4 +613,6 @@ case "$SUB" in
   gate-runs) read_gate_runs ;;
   checks) read_checks ;;
   queue-order) read_queue_order ;;
+  digest) read_digest ;;
+  digests) read_digests ;;
 esac

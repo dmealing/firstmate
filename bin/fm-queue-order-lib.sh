@@ -329,7 +329,7 @@ fm_queue_order_validate() {  # <home-dir> <data-dir> <config-dir> <candidate-tex
 }
 
 # Home-local lock for data/queue-order writers (fm-settings.sh and
-# fm-procevent-attention.sh). Stale pid directories are reclaimed.
+# fm-procevent-quarterdeck.sh). Stale pid directories are reclaimed.
 fm_queue_order_lock() {  # <data-dir>
   local dir="$1/.queue-order.lock" waited=0 pid
   mkdir -p "$1" 2>/dev/null || return 1
@@ -391,7 +391,7 @@ fm_queue_order_write_atomic() {  # <data-dir> <content>
   return 1
 }
 
-# Place <task-id> into <data-dir>/queue-order for an Attention-page release:
+# Place <task-id> into <data-dir>/queue-order for a Quarterdeck release:
 #   - `now` (Do it now): position 1 (front of the explicit order).
 #   - `next` (Next): right after any leading priority-0 (Do it now) items in
 #     the explicit order (and when the explicit order is currently empty, after

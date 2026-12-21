@@ -494,7 +494,7 @@ EOF
   open=$(bash -c '. "$1"; status_open_decisions "$2"' _ \
     "$ROOT/bin/fm-classify-lib.sh" "$home/state/$id.status")
   [ -z "$open" ] || fail "captain-held transfer did not close the live status decisions: $open"
-  sed -E 's/ \[at=[0-9]+\]//' "$home/state/$id.status" | grep -F 'captain-held [key=route]: tracked by sample-route-call' >/dev/null \
+  sed -E 's/ \[at=[0-9]+\]( \[for=[a-z]+\])?( \[class=[a-z]+\])?//' "$home/state/$id.status" | grep -F 'captain-held [key=route]: tracked by sample-route-call' >/dev/null \
     || fail "the transfer line does not name the tracking inventory"
 
   before=$(shasum -a 256 "$home/data/backlog.md" | awk '{print $1}')
@@ -1392,7 +1392,7 @@ EOF
   run_teardown "$mate" "$origin" >/dev/null 2> "$mate/teardown.err" \
     || fail "secondmate investigation teardown failed: $(cat "$mate/teardown.err")"
   tasks_in "$mate" "done" "$origin" --report "data/$origin/report.md" --keep 0 >/dev/null
-  grep -Eq "^done \\[key=child-outcome-$origin-done-[0-9a-f]{8}\\] \\[at=[0-9]+\\]: child $origin done: report and visual review complete mode=scout report=data/$origin/report.md$" \
+  grep -Eq "^done \\[key=child-outcome-$origin-done-[0-9a-f]{8}\\] \\[at=[0-9]+\\]( \\[for=[a-z]+\\])?( \\[class=[a-z]+\\])?: child $origin done: report and visual review complete mode=scout report=data/$origin/report.md$" \
     "$parent/state/sample-mate.status" \
     || fail "the scout's final line did not reach the parent at teardown"
 
@@ -1437,14 +1437,14 @@ EOF
     || fail "could not create quoted-record captain call"
   run_captain "$mate" hold quoted-record-call --reason "quoted record choice pending" \
     --origin quoted-origin >/dev/null || fail "quoted-record hold failed"
-  assert_grep 'needs-decision [key=captain-hold-quoted-record-call-1]: captain hold quoted-record-call: quoted record choice pending' \
-    <(sed -E 's/ \[at=[0-9]+\]//' "$channel") "body prose was incorrectly counted as a resolution record"
+  assert_grep 'needs-decision [key=captain-hold-quoted-record-call-1] [for=captain]: captain hold quoted-record-call: quoted record choice pending' \
+    <(sed -E 's/ \[at=[0-9]+\]( \[for=[a-z]+\])?( \[class=[a-z]+\])?//' "$channel") "body prose was incorrectly counted as a resolution record"
 
   run_captain "$mate" hold dated-call --title "Choose the dated release" \
     --reason "dated choice pending" --repo sample --until 2099-01-01 >/dev/null \
     || fail "dated mate hold failed"
-  assert_grep 'needs-decision [key=captain-hold-dated-call-1] [until=2099-01-01]: captain hold dated-call: dated choice pending' \
-    <(sed -E 's/ \[at=[0-9]+\]//' "$channel") "a dated hold did not publish its structured deferral date"
+  assert_grep 'needs-decision [key=captain-hold-dated-call-1] [until=2099-01-01] [for=captain]: captain hold dated-call: dated choice pending' \
+    <(sed -E 's/ \[at=[0-9]+\]( \[for=[a-z]+\])?( \[class=[a-z]+\])?//' "$channel") "a dated hold did not publish its structured deferral date"
   # Re-holding A -> B -> A keeps one key, and the parent fold reads that key's
   # latest line, so the final A must reach the channel; an exact retry of the
   # latest state stays suppressed.
@@ -1452,8 +1452,8 @@ EOF
     || fail "re-dated mate hold failed"
   run_captain "$mate" hold dated-call --reason "dated choice pending" --until 2099-01-01 >/dev/null \
     || fail "restored-date mate hold failed"
-  assert_equals 'needs-decision [key=captain-hold-dated-call-1] [until=2099-01-01]: captain hold dated-call: dated choice pending' \
-    "$(grep -F 'captain-hold-dated-call-1' "$channel" | tail -n 1 | sed -E 's/ \[at=[0-9]+\]//')" \
+  assert_equals 'needs-decision [key=captain-hold-dated-call-1] [until=2099-01-01] [for=captain]: captain hold dated-call: dated choice pending' \
+    "$(grep -F 'captain-hold-dated-call-1' "$channel" | tail -n 1 | sed -E 's/ \[at=[0-9]+\]( \[for=[a-z]+\])?( \[class=[a-z]+\])?//')" \
     "a hold restored to an earlier date did not reach the parent channel"
   run_captain "$mate" hold dated-call --reason "dated choice pending" --until 2099-01-01 >/dev/null \
     || fail "retried dated mate hold failed"
@@ -1463,8 +1463,8 @@ EOF
   run_captain "$mate" hold mate-call --title "Choose the mate release" \
     --reason "release choice pending" --repo sample >/dev/null \
     || fail "mate hold failed"
-  assert_grep 'needs-decision [key=captain-hold-mate-call-1]: captain hold mate-call: release choice pending' \
-    <(sed -E 's/ \[at=[0-9]+\]//' "$channel") "the mate's hold did not reach the parent channel"
+  assert_grep 'needs-decision [key=captain-hold-mate-call-1] [for=captain]: captain hold mate-call: release choice pending' \
+    <(sed -E 's/ \[at=[0-9]+\]( \[for=[a-z]+\])?( \[class=[a-z]+\])?//' "$channel") "the mate's hold did not reach the parent channel"
   run_captain "$mate" hold mate-call --reason "release choice pending" >/dev/null \
     || fail "repeated mate hold failed"
   [ "$(grep -c 'captain-hold-mate-call-1' "$channel")" = 1 ] \
@@ -1474,17 +1474,17 @@ EOF
   run_captain "$mate" answer mate-call --decision-file "$decision" --release >/dev/null \
     || fail "mate release answer failed"
   assert_grep 'resolved [key=captain-hold-mate-call-1]: captain hold mate-call: released' \
-    <(sed -E 's/ \[at=[0-9]+\]//' "$channel") "the released answer did not close the parent decision"
+    <(sed -E 's/ \[at=[0-9]+\]( \[for=[a-z]+\])?( \[class=[a-z]+\])?//' "$channel") "the released answer did not close the parent decision"
 
   run_captain "$mate" hold mate-call --reason "second release choice" >/dev/null \
     || fail "re-hold after release failed"
-  assert_grep 'needs-decision [key=captain-hold-mate-call-2]: captain hold mate-call: second release choice' \
-    <(sed -E 's/ \[at=[0-9]+\]//' "$channel") "a re-held task did not open a distinct parent decision"
+  assert_grep 'needs-decision [key=captain-hold-mate-call-2] [for=captain]: captain hold mate-call: second release choice' \
+    <(sed -E 's/ \[at=[0-9]+\]( \[for=[a-z]+\])?( \[class=[a-z]+\])?//' "$channel") "a re-held task did not open a distinct parent decision"
   printf 'ship it\n' > "$decision"
   run_captain "$mate" answer mate-call --decision-file "$decision" >/dev/null \
     || fail "mate close answer failed"
   assert_grep 'resolved [key=captain-hold-mate-call-2]: captain hold mate-call: answered' \
-    <(sed -E 's/ \[at=[0-9]+\]//' "$channel") "the closing answer did not close the second parent decision"
+    <(sed -E 's/ \[at=[0-9]+\]( \[for=[a-z]+\])?( \[class=[a-z]+\])?//' "$channel") "the closing answer did not close the second parent decision"
   run_captain "$mate" answer mate-call --decision-file "$decision" >/dev/null \
     || fail "idempotent answer retry failed"
   [ "$(grep -c 'captain-hold-mate-call-2' "$channel")" = 2 ] \
@@ -1552,14 +1552,14 @@ test_secondmate_reconcile_publishes_before_request_retirement() {
     "request retirement failure lost the reconciled resolution mode"
   [ -f "$request" ] || fail "the request retired despite its forced retirement failure"
   [ "$(grep -c 'resolved \[key=captain-hold-reconcile-channel-call-1\]: captain hold reconcile-channel-call: reconciled' \
-    <(sed -E 's/ \[at=[0-9]+\]//' "$channel"))" -eq 1 ] \
+    <(sed -E 's/ \[at=[0-9]+\]( \[for=[a-z]+\])?( \[class=[a-z]+\])?//' "$channel"))" -eq 1 ] \
     || fail "the parent resolution was not published before retirement failed: $(cat "$channel")"
 
   run_captain "$mate" reconcile close reconcile-channel-call --evidence-file "$evidence" >/dev/null \
     || fail "the closed reconciliation could not finish publication and retirement"
   [ ! -e "$request" ] || fail "the retry did not retire the published reconcile request"
   [ "$(grep -c 'resolved \[key=captain-hold-reconcile-channel-call-1\]: captain hold reconcile-channel-call: reconciled' \
-    <(sed -E 's/ \[at=[0-9]+\]//' "$channel"))" -eq 1 ] \
+    <(sed -E 's/ \[at=[0-9]+\]( \[for=[a-z]+\])?( \[class=[a-z]+\])?//' "$channel"))" -eq 1 ] \
     || fail "the reconciliation retry duplicated or changed its parent resolution: $(cat "$channel")"
   tasks_in "$mate" add answer-channel-call "Answer the mate call" --kind ship --repo sample >/dev/null \
     || fail "could not create the normal-answer channel call"
@@ -1580,13 +1580,13 @@ test_secondmate_reconcile_publishes_before_request_retirement() {
   assert_contains "$show" "state: done" "request retirement failure reversed the captain answer"
   [ -f "$request" ] || fail "the normal-answer retry trigger retired after its forced failure"
   [ "$(grep -c 'resolved \[key=captain-hold-answer-channel-call-1\]: captain hold answer-channel-call: answered' \
-    <(sed -E 's/ \[at=[0-9]+\]//' "$channel"))" -eq 1 ] \
+    <(sed -E 's/ \[at=[0-9]+\]( \[for=[a-z]+\])?( \[class=[a-z]+\])?//' "$channel"))" -eq 1 ] \
     || fail "the normal answer did not publish before retirement failed: $(cat "$channel")"
   run_captain "$mate" answer answer-channel-call --decision-file "$mate/answer.txt" >/dev/null \
     || fail "the normal-answer retry could not finish request retirement"
   [ ! -e "$request" ] || fail "the normal-answer retry left its request pending"
   [ "$(grep -c 'resolved \[key=captain-hold-answer-channel-call-1\]: captain hold answer-channel-call: answered' \
-    <(sed -E 's/ \[at=[0-9]+\]//' "$channel"))" -eq 1 ] \
+    <(sed -E 's/ \[at=[0-9]+\]( \[for=[a-z]+\])?( \[class=[a-z]+\])?//' "$channel"))" -eq 1 ] \
     || fail "the normal-answer retry duplicated its parent resolution: $(cat "$channel")"
   pass "secondmate resolutions publish before retiring durable retry triggers"
 }
@@ -2573,6 +2573,39 @@ EOF
   pass "a status resolution over a still-open captain-held task is signalled, not closed"
 }
 
+# The drain-only probe the Stop hook and the supervision host run must not use
+# up the once-per-session RECORD DIVERGENCE how-to: the divergence keeps the
+# probe from closing the wake, and the drain main then runs must still carry it.
+test_drain_only_probe_keeps_the_divergence_howto_for_the_real_drain() {
+  local home id drain
+  home=$(make_home divergence-probe-hint)
+  id=sample-probe-review
+  tasks_in "$home" add "$id" "Investigate sample probe" --kind scout --repo sample --start >/dev/null \
+    || fail "could not create the investigation fixture"
+  write_origin_meta "$home" "$id"
+  run_captain "$home" hold sample-probe-call \
+    --title "Choose probe route" --reason "captain route choice pending" \
+    --repo sample --origin "$id" >/dev/null \
+    || fail "could not register the captain call"
+  cat > "$home/state/$id.status" <<'EOF'
+needs-decision [key=sample-probe-call]: north or south
+resolved [key=sample-probe-call]: answered: north
+EOF
+  printf '%s\n' "$$" > "$home/state/.lock"
+  printf 'probe-session\n' > "$home/state/.lock-session"
+
+  PATH="$home/fakebin:$PATH" REAL_TASKS_AXI="$TASKS_AXI_BIN" \
+    FM_ROOT_OVERRIDE="$ROOT" FM_HOME="$home" FM_STATE_OVERRIDE="$home/state" \
+    FM_DATA_OVERRIDE="$home/data" FM_CONFIG_OVERRIDE="$home/config" \
+    "$ROOT/bin/fm-wake-drain.sh" --close-if-drain-only --reason heartbeat >/dev/null 2>&1
+  drain=$(run_drain "$home") || fail "the drain failed after the probe"
+  printf '%s\n' "$drain" | grep -F 'RECORD DIVERGENCE' >/dev/null \
+    || fail "the divergence never reached the drain: $drain"
+  printf '%s\n' "$drain" | grep -F 're-open the status decision' >/dev/null \
+    || fail "the probe consumed the divergence how-to before the real drain: $drain"
+  pass "the drain-only probe leaves the divergence how-to for the real drain"
+}
+
 # The false-signal boundary, driven by the shapes that are genuinely fine. A
 # captain call whose deliverable IS the decision has no routed work item at all,
 # and that is legitimate: routed work must never be part of the test. Nor may a
@@ -2792,6 +2825,60 @@ SH
   pass "marked hold reasons round-trip through public reads, fleet, startup, and return without changing other fields"
 }
 
+test_pause_holds_as_parked_without_parent_channel_or_resolution() {
+  local parent mate fakebin channel out show
+  parent=$(make_home pause-parent)
+  mate=$(make_home pause-mate)
+  printf 'pause-mate\n' > "$mate/.fm-secondmate-home"
+  printf 'schema=fm-secondmate-parent.v1\nroute=local\nparent_home=%s\n' "$parent" \
+    > "$mate/.fm-secondmate-parent"
+  fakebin=$(fm_fakebin "$mate")
+  fm_fake_exit0 "$fakebin" tmux treehouse no-mistakes gh gh-axi
+  channel="$parent/state/pause-mate.status"
+
+  tasks_in "$mate" add mate-work "Queued mate work" --kind ship --repo sample --body "Mate task body." >/dev/null \
+    || fail "could not create mate-work"
+  out=$(run_captain "$mate" pause mate-work --reason "paused (waiting on upstream)" --until 2099-07-01) \
+    || fail "mate pause failed: $out"
+  assert_equals "paused: mate-work" "$out" "mate pause did not report paused: mate-work"
+  show=$(tasks_in "$mate" show mate-work --full)
+  assert_contains "$show" "hold_kind: parked" "mate pause did not set hold_kind: parked: $show"
+  assert_contains "$show" "hold_until: 2099-07-01" "mate pause did not set hold_until: $show"
+  assert_contains "$show" "body: Mate task body." "mate pause altered task body: $show"
+  assert_not_contains "$show" "Resolution recorded by" "mate pause recorded a resolution: $show"
+  [ ! -e "$channel" ] || fail "pause published onto the secondmate parent channel: $(cat "$channel")"
+  if run_captain "$mate" open mate-work >/dev/null 2>&1; then
+    fail "a paused task reported open as a captain hold"
+  fi
+
+  # Repeat pause updates reason and removes the date, still publishing nothing.
+  run_captain "$mate" pause mate-work --reason "paused indefinitely" >/dev/null \
+    || fail "repeat mate pause failed"
+  show=$(FM_ROOT_OVERRIDE="$ROOT" FM_HOME="$mate" FM_DATA_OVERRIDE="$mate/data" \
+    "$ROOT/bin/fm-tasks-axi.sh" show mate-work --full)
+  assert_contains "$show" "hold_kind: parked" "repeat mate pause lost hold_kind: parked: $show"
+  assert_contains "$show" 'hold_until: "-"' "repeat mate pause kept old hold_until: $show"
+  assert_contains "$show" 'hold_reason: "paused indefinitely"' "repeat mate pause did not update reason: $show"
+  [ ! -e "$channel" ] || fail "repeat pause published onto the secondmate parent channel: $(cat "$channel")"
+
+  # Refuses pausing an open captain hold and leaves both the hold and parent channel intact.
+  run_captain "$mate" hold mate-call --title "Choose mate route" --reason "mate route choice" --repo sample >/dev/null \
+    || fail "mate captain hold failed without quarterdeck"
+  assert_equals "1" "$(grep -c 'captain-hold-mate-call-1' "$channel")" \
+    "captain hold did not publish once on parent channel"
+  if out=$(run_captain "$mate" pause mate-call --reason "trying to pause captain call" 2>&1); then
+    fail "pause silently withdrew a mate captain hold: $out"
+  fi
+  assert_contains "$out" "answer" "refusal did not mention answer: $out"
+  assert_contains "$out" "park" "refusal did not mention park: $out"
+  assert_contains "$(tasks_in "$mate" show mate-call --full)" "hold_kind: captain" \
+    "refused pause changed hold_kind on mate-call"
+  assert_equals "1" "$(grep -c 'captain-hold-mate-call-1' "$channel")" \
+    "refused pause wrote to the parent channel"
+  pass "pause holds open work as parked without recording a resolution or publishing on the parent channel"
+}
+
+test_drain_only_probe_keeps_the_divergence_howto_for_the_real_drain
 test_answer_words_are_opt_in
 test_hold_reason_round_trips_awkward_characters
 test_uninventoried_report_decision_refuses_completion
@@ -2812,6 +2899,7 @@ test_completion_replaces_a_pair_recorded_after_pr
 test_terminal_single_owner_status_decision_does_not_block_empty_inventory
 test_secondmate_hold_stays_in_authoritative_home
 test_secondmate_home_publishes_holds_and_answers
+test_pause_holds_as_parked_without_parent_channel_or_resolution
 test_secondmate_reconcile_publishes_before_request_retirement
 test_bound_channel_answers_close_at_answer_time
 test_reconcile_never_closes_through_the_keyed_answer_intake

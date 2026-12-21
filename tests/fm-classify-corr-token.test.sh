@@ -38,7 +38,7 @@ CORR2=7ab3e5dd13c9a993
 # (which decisions are open) rather than about the section's layout.
 drain_open() {  # <state> <out>
   local state=$1 out=$2
-  FM_STATE_OVERRIDE="$state" "$DRAIN" > "$out" || fail "drain failed over $state"
+  FM_HOME="$(dirname "$state")" FM_STATE_OVERRIDE="$state" "$DRAIN" > "$out" || fail "drain failed over $state"
   grep -F 'OPEN DECISIONS' "$out" >/dev/null || return 0
   cat "$out"
 }
@@ -545,6 +545,62 @@ EOF
   pass "both real correlation-token writers produce lines this classifier reads through"
 }
 
+# The status-line cap (bin/fm-line-cap-lib.sh): both firstmate writers of a
+# parent status line keep it at or under 300 characters, stamp included, cut
+# only the note, keep the verb and correlation token readable, and name a ref=
+# file holding the full line. A short line is written unchanged.
+test_writers_cap_long_lines_and_ref_the_detail() {
+  local dir parent mate state line ref long verb
+  dir=$(make_case status-line-cap)
+  state="$dir/state"
+  parent="$dir"
+  mate="$dir/mate"
+  mkdir -p "$mate/state"
+  printf 'capped\n' > "$mate/.fm-secondmate-home"
+  cat > "$mate/.fm-secondmate-parent" <<EOF
+schema=fm-secondmate-parent.v1
+route=local
+parent_home=$parent
+EOF
+  long=$(awk 'BEGIN { for (i = 0; i < 60; i++) printf "detail-%02d ", i; printf "END-OF-NOTE" }')
+
+  FM_HOME="$mate" "$REPORT" "done" "$CORR" "short note" || fail "short report failed"
+  line=$(tail -1 "$state/capped.status")
+  assert_contains "$line" "short note (via-helper)" "a short report line was changed"
+  assert_not_contains "$line" "ref=" "a short report line named a ref file"
+
+  FM_HOME="$mate" "$REPORT" "done" "$CORR" "$long" || fail "long report failed"
+  line=$(tail -1 "$state/capped.status")
+  [ "${#line}" -le 300 ] || fail "a capped report line is ${#line} characters: $line"
+  verb=$(status_line_verb "$line")
+  [ "$verb" = "done" ] || fail "the capped line lost its verb through the token (verb=[$verb])"
+  assert_contains "$line" "corr=$CORR" "the capped line lost its correlation token"
+  assert_contains "$line" "[truncated] ref=" "the capped line does not name its ref file"
+  ref=${line##*ref=}
+  ref=${ref%% *}
+  [ -f "$ref" ] || fail "the named ref file does not exist: $ref"
+  assert_contains "$(cat "$ref")" "END-OF-NOTE" "the ref file does not hold the full note"
+  case "$ref" in
+    "$mate/data/status-refs/"*) : ;;
+    *) fail "the ref file is not under the writing home's data/status-refs: $ref" ;;
+  esac
+  FM_HOME="$mate" "$REPORT" "done" "$CORR" "$long" || fail "repeated long report failed"
+  [ "$(tail -1 "$state/capped.status" | sed 's/.*ref=//')" = "$(printf '%s' "$line" | sed 's/.*ref=//')" ] \
+    || fail "the same long note did not reuse the same ref file"
+
+  bash -c '. "$1"; fm_parent_channel_report "$2" "$2/state" "$3"' _ \
+    "$ROOT/bin/fm-parent-channel-lib.sh" "$mate" "needs-decision [key=capkey]: $long" \
+    || fail "parent channel report of a long line failed"
+  line=$(tail -1 "$state/capped.status")
+  [ "${#line}" -le 300 ] || fail "a capped parent-channel line is ${#line} characters: $line"
+  [ "$(_fm_decision_key "$line")" = capkey ] || fail "the capped parent-channel line lost its key"
+  assert_contains "$line" "[truncated] ref=" "the capped parent-channel line does not name its ref file"
+  ref=${line##*ref=}
+  assert_contains "$(cat "$ref")" "END-OF-NOTE" "the parent-channel ref file does not hold the full line"
+
+  pass "status-line writers cap long lines at 300 characters and name a ref file with the full line"
+}
+
 test_optional_event_time() {
   local line stamped epoch before after dir
   before=$(date +%s)
@@ -804,3 +860,4 @@ test_pending_reply_escalation_matching_is_unaffected
 test_incremental_and_whole_file_folds_agree_over_correlated_lines
 test_a_cursor_written_before_this_change_is_rebuilt
 test_the_real_writers_produce_tokens_this_library_reads
+test_writers_cap_long_lines_and_ref_the_detail

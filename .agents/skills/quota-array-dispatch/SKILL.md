@@ -39,7 +39,7 @@ Use it only when the brief already fixed the candidate order and every candidate
 It does not replace the reasoning-class, runway-feasibility, or authentication gates above.
 Firstmate can optionally arm `bin/fm-procevent-quota.sh` for a recurring mid-task check that wakes when the tracked provider drops below its configured threshold or its runway becomes `exhausted_now`.
 The opt-in [typed resolver](../../../docs/configuration.md#typed-dispatch-resolution-env-fm_dispatch_provider-fm_dispatch_model) has its own documented gates.
-It never removes this skill's authority, and its `ambiguous`, `escalate`, and `error` outcomes return here.
+It never removes this skill's authority, and its `ambiguous`, `escalate`, and `error` outcomes return here; `wait` keeps the item queued instead.
 
 ## Declared account lists
 
@@ -127,8 +127,23 @@ A high `spendPriority` on a nearly empty window that will exhaust soon must not 
 Unknown or unmeasurable runway stays eligible with disclosed uncertainty and is never assumed to pass.
 Do not invent a generic percentage floor, and honor an explicit captain floor for a candidate when one exists.
 
+## Rule selector precedence
+
+When the matched rule declares a `selector` (schema and answer contract: [Crew dispatch profiles](../../../docs/configuration.md#crew-dispatch-profiles-configcrew-dispatchjson)), run that command once at intake, bounded, and let its answer replace the cross-provider ranking.
+The answer is one JSON object whose `answer` string is `local`, `gemini`, `sonnet`, or `wait`.
+An answer names candidates by harness and model, never by provider: `local` is `pi` or `pi-signed` on a `strata/` model, `gemini` is `agy` on a model containing `gemini`, and `sonnet` is `claude` on a model containing `sonnet`, with model names matched case-insensitively.
+First apply the three gates and the `preferred_provider` narrowing below, then take the eligible matches of the answer within that pool.
+A match needs no quota row: an unranked candidate is still selected, unless it declares a floor its quota data cannot verify; such a match counts as unmatched and falls back with the disclosed reason.
+Among several matches the ranking below picks from the rankable ones; declared order picks when none is rankable, and under the shared-quota opt-out.
+`wait` keeps the item queued: dispatch nothing, escalate nothing, never fall back, and let the queue's next re-evaluation consider the item again.
+A selector command that is missing, fails, times out, or answers outside that contract - including an answer that matches no eligible candidate in the pool - falls back to the `spendPriority` procedure below and says so in the dispatch account; a selector failure never blocks dispatch.
+A rule without the field behaves exactly as before; a selector never applies to the default profile set, and approval-gated rules escalate before any selector runs.
+Fixed classes - captain-requested models, supervisor work, and any rule the captain pins - must never carry a selector.
+The typed resolver applies the same contract in code.
+
 ## Rank by spendPriority
 
+When the matched rule declares a `selector`, its answer ranks before this section; see [Rule selector precedence](#rule-selector-precedence).
 Among candidates that pass all three gates, first apply the optional top-level `preferred_provider` from `config/crew-dispatch.json`.
 Its schema is owned by [Crew dispatch profiles](../../../docs/configuration.md#crew-dispatch-profiles-configcrew-dispatchjson).
 Within the already matched rule or default, restrict ranking to eligible candidates of that family when any remain.

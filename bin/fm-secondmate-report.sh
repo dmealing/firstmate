@@ -25,6 +25,8 @@
 # Without config/reply-child-state, the helper emits its original line with no child marker
 # and accepts only the original arguments. The parent opts in separately to
 # recording the result (docs/configuration.md).
+# The written line obeys the status-line cap (fm_status_cap_note_var in
+# bin/fm-line-cap-lib.sh); a cut note's full line lands in data/status-refs/.
 #
 # Usage:
 #   fm-secondmate-report.sh [--task <child>] <verb> <corr_id> <note...>
@@ -42,6 +44,8 @@ SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 . "$SCRIPT_DIR/fm-pending-reply-lib.sh"
 # shellcheck source=bin/fm-parent-channel-lib.sh
 . "$SCRIPT_DIR/fm-parent-channel-lib.sh"
+# shellcheck source=bin/fm-line-cap-lib.sh
+. "$SCRIPT_DIR/fm-line-cap-lib.sh"
 
 CHILD_RESULTS=0
 TASK_USAGE=
@@ -133,17 +137,21 @@ if fm_pending_reply_child_id_valid "$CHILD"; then
 fi
 
 token=$(fm_pending_reply_corr_token "$CORR")
+# The written line is capped (bin/fm-line-cap-lib.sh): a longer note is cut and
+# its full line kept in a detail file under this home's data/status-refs/ that
+# the line names with ref=. The head and the trailing helper marker stay whole.
+REF_DIR="${FM_DATA_OVERRIDE:-$HOME_DIR/data}/status-refs"
 if [ "$DOC_MODE" = 1 ]; then
   DOC_PATH=$1
   shift
   NOTE=$*
   if [ -n "$NOTE" ]; then
-    printf -v line '%s [%s]: %s (%s via-helper%s)' "$VERB" "$token" "$NOTE" "$DOC_PATH" "$CHILD_MARKER"
+    fm_status_cap_note_var "$VERB [$token]: " "$NOTE" " ($DOC_PATH via-helper$CHILD_MARKER)" "$REF_DIR"
   else
-    printf -v line '%s [%s]: %s (via-helper%s)' "$VERB" "$token" "$DOC_PATH" "$CHILD_MARKER"
+    fm_status_cap_note_var "$VERB [$token]: $DOC_PATH" '' " (via-helper$CHILD_MARKER)" "$REF_DIR"
   fi
 else
   NOTE=$*
-  printf -v line '%s [%s]: %s (via-helper%s)' "$VERB" "$token" "$NOTE" "$CHILD_MARKER"
+  fm_status_cap_note_var "$VERB [$token]: " "$NOTE" " (via-helper$CHILD_MARKER)" "$REF_DIR"
 fi
-printf '%s\n' "$(status_stamp_line "$line")" >> "$DESTINATION"
+printf '%s\n' "$(status_stamp_line "$FM_STATUS_CAP_LINE")" >> "$DESTINATION"

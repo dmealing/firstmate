@@ -25,6 +25,10 @@
 # Layout under <state-dir>:
 #   <task>.inbox/NNN.msg       one durable steer, numeric sequence, atomic rename
 #   <task>.inbox/handled/      the worker's `mv` here IS the acknowledgement
+#   <task>.inbox/handled/receipts.log
+#                              one receipt line per record bin/fm-task-inbox-ack.sh
+#                              moved, written by that script rather than a model
+#                              turn (fm_task_inbox_ack below)
 #   <task>.inbox/.seq.lock     serializes sequence allocation across writers
 #                              (the session and the away daemon)
 #   <task>.inbox/.ring-state   watcher re-ring ladder: "<msg>\t<count>\t<epoch>"
@@ -40,6 +44,9 @@
 #   body-terminator=1          present on records written with a synthetic final newline
 #   delivery=fire-and-forget   present only when the re-ring ladder must ignore it
 #                              (it still gets one retry ring; see below)
+#   delivery=no-decision       present only for quiet notes recorded without a
+#                              doorbell; ignored by the re-ring ladder and
+#                              presented batched on the next natural drain
 #   --
 #   <exact message text; newlines are legal; a marked secondmate request keeps
 #    its from-firstmate marker and corr token verbatim in this body>
@@ -179,6 +186,43 @@ fm_task_inbox_handled_dir() {  # <state-dir> <task-id>
   printf '%s/%s.inbox/handled' "$1" "$2"
 }
 
+# Acknowledge records by moving each into handled/ and writing its receipt line,
+# "received [at=<epoch>]: <NNN.msg> handled", to handled/receipts.log. The script
+# writes the receipt, so a worker spends no turn and no status line on one. The
+# receipt deliberately stays out of the task's status file: there every line is
+# either a supervisor wake or a change to the worker's recorded state, and a
+# receipt is neither. A record already in handled/ is a quiet success with no
+# second receipt. Returns 0 when every name was acknowledged, 1 when any name
+# was not a record of this inbox or could not be moved.
+fm_task_inbox_ack() {  # <inbox-dir> <NNN.msg>...
+  local dir=$1 name handled rc=0
+  shift
+  handled="$dir/handled"
+  [ -d "$dir" ] && [ ! -L "$dir" ] || { echo "error: not a steering inbox: $dir" >&2; return 1; }
+  mkdir -p "$handled" 2>/dev/null || { echo "error: cannot create $handled" >&2; return 1; }
+  for name in "$@"; do
+    name=${name##*/}
+    if ! fm_task_inbox_seq_of "$name" >/dev/null; then
+      echo "error: not a steering record name: $name" >&2
+      rc=1
+      continue
+    fi
+    if [ ! -f "$dir/$name" ] || [ -L "$dir/$name" ]; then
+      [ -f "$handled/$name" ] && continue
+      echo "error: no such steering record: $dir/$name" >&2
+      rc=1
+      continue
+    fi
+    if ! mv -- "$dir/$name" "$handled/$name"; then
+      rc=1
+      continue
+    fi
+    printf 'received [at=%s]: %s handled\n' "$(date +%s)" "$name" >> "$handled/receipts.log" \
+      || echo "warning: $name acknowledged but its receipt was not written" >&2
+  done
+  return "$rc"
+}
+
 # Numeric sequence of one record basename, or fail for a non-record name.
 fm_task_inbox_seq_of() {  # <basename>
   local n=${1%.msg}
@@ -231,7 +275,10 @@ _fm_task_inbox_write_record_locked() {  # <inbox-dir> <text> [delivery-mode]
       *$'\n') : ;;
       *) printf 'body-terminator=1\n' ;;
     esac
-    [ "$delivery_mode" != fire-and-forget ] || printf 'delivery=fire-and-forget\n'
+    case "$delivery_mode" in
+      fire-and-forget) printf 'delivery=fire-and-forget\n' ;;
+      no-decision) printf 'delivery=no-decision\n' ;;
+    esac
     printf -- '--\n'
     case "$text" in
       *$'\n') printf '%s' "$text" ;;
@@ -269,7 +316,7 @@ fm_task_inbox_write() {  # <state-dir> <task-id> <text> [delivery-mode]
 # a repeated identical local steer is a deliberate new instruction.
 fm_task_inbox_write_idempotent() {  # <state-dir> <task-id> <text> [delivery-mode]
   local state=$1 task=$2 text=$3 delivery_mode=${4:-} dir lock want have f rec='' status=0
-  local first_line=${3%%$'\n'*} scan_dir
+  local first_line=${3%%$'\n'*} scan_dir want_mode have_mode
   dir=$(fm_task_inbox_dir "$state" "$task")
   mkdir -p "$dir/handled" || return 1
   lock="$dir/.seq.lock"
@@ -290,11 +337,9 @@ fm_task_inbox_write_idempotent() {  # <state-dir> <task-id> <text> [delivery-mod
             *) continue ;;
           esac
         fi
-        if [ "$delivery_mode" = fire-and-forget ]; then
-          fm_task_inbox_is_fire_and_forget "$f" || continue
-        elif fm_task_inbox_is_fire_and_forget "$f"; then
-          continue
-        fi
+        want_mode=${delivery_mode:-ordinary}
+        have_mode=$(fm_task_inbox_delivery_mode "$f")
+        [ "$have_mode" = "$want_mode" ] || continue
         if ! fm_task_inbox_body "$f" > "$have" 2>/dev/null; then
           case "$f" in
             "$dir"/*.msg)
@@ -473,17 +518,94 @@ fm_task_inbox_composer_holds() {  # <backend> <target> <line> [expected-label]
   [ -n "$held" ] && [ "$(printf '%s' "$held" | tr -d '[:space:]')" = "$(printf '%s' "$3" | tr -d '[:space:]')" ]
 }
 
-fm_task_inbox_is_fire_and_forget() {  # <record-path>
-  local rec=$1
+fm_task_inbox_delivery_mode() {  # <record-path>
+  local rec=$1 mode
   if [ ! -f "$rec" ]; then
     rec="${rec%/*}/handled/${rec##*/}"
-    [ -f "$rec" ] || return 1
+    [ -f "$rec" ] || { printf 'ordinary\n'; return 0; }
   fi
-  awk '
+  mode=$(awk '
     $0 == "--" { exit }
-    $0 == "delivery=fire-and-forget" { found=1 }
-    END { exit(found ? 0 : 1) }
-  ' "$rec"
+    $0 == "delivery=fire-and-forget" { mode="fire-and-forget"; exit }
+    $0 == "delivery=no-decision" { mode="no-decision"; exit }
+    END { print (mode == "" ? "ordinary" : mode) }
+  ' "$rec")
+  printf '%s\n' "${mode:-ordinary}"
+}
+
+fm_task_inbox_is_fire_and_forget() {  # <record-path>
+  [ "$(fm_task_inbox_delivery_mode "$1")" = fire-and-forget ]
+}
+
+fm_task_inbox_is_no_decision() {  # <record-path>
+  [ "$(fm_task_inbox_delivery_mode "$1")" = no-decision ]
+}
+
+# Succeed when the task's inbox holds at least one unhandled record that must
+# wake the task (anything other than delivery=no-decision). Used by idle-exit
+# so quiet notes never block parking or trigger a relaunch on their own.
+fm_task_inbox_has_waking_pending() {  # <state-dir> <task-id>
+  local dir f
+  dir=$(fm_task_inbox_dir "$1" "$2")
+  for f in "$dir"/*.msg; do
+    [ -e "$f" ] || continue
+    fm_task_inbox_seq_of "${f##*/}" >/dev/null || continue
+    fm_task_inbox_is_no_decision "$f" && continue
+    return 0
+  done
+  return 1
+}
+
+# Present every pending delivery=no-decision record in <inbox-dir> in one
+# batched STEERING NOTES section, in numeric sequence order, and move each
+# presented record into handled/ so it is shown once. Prints nothing when none
+# are pending. Ordinary and fire-and-forget records are left untouched.
+fm_task_inbox_drain_no_decision() {  # <inbox-dir>
+  local dir=$1 f n pairs='' seqs='' rec at body prepared
+  local -a records=()
+  [ -d "$dir" ] || return 0
+  for f in "$dir"/*.msg; do
+    [ -f "$f" ] || continue
+    n=$(fm_task_inbox_seq_of "${f##*/}") || continue
+    fm_task_inbox_is_no_decision "$f" || continue
+    pairs="${pairs}${n}"$'\t'"${f}"$'\n'
+  done
+  [ -n "$pairs" ] || return 0
+  seqs=$(printf '%s' "$pairs" | LC_ALL=C sort -t "$(printf '\t')" -k1,1n) || return 1
+  while IFS=$(printf '\t') read -r n f; do
+    [ -n "$f" ] || continue
+    records+=("$f")
+  done <<EOF
+$seqs
+EOF
+  [ "${#records[@]}" -gt 0 ] || return 0
+  prepared=$(mktemp "$dir/.quiet-drain.XXXXXX") || return 1
+  if ! {
+    printf 'STEERING NOTES (batched no-decision notes from your steering inbox; acknowledged on presentation, no reply required):\n'
+    for rec in "${records[@]}"; do
+      at=$(awk '$0 == "--" { exit } /^at=/ { sub(/^at=/, ""); print; exit }' "$rec" 2>/dev/null || true)
+      body=$(fm_task_inbox_body "$rec") || continue
+      printf -- '--- [%s%s] ---\n' "${rec##*/}" "${at:+ at=$at}"
+      printf '%s' "$body"
+      case "$body" in
+        *$'\n') ;;
+        *) printf '\n' ;;
+      esac
+    done
+  } > "$prepared"; then
+    rm -f -- "$prepared"
+    return 1
+  fi
+  if ! command cat "$prepared"; then
+    rm -f -- "$prepared"
+    return 1
+  fi
+  rm -f -- "$prepared"
+  mkdir -p "$dir/handled" || return 1
+  for rec in "${records[@]}"; do
+    [ -f "$rec" ] || continue
+    mv -f -- "$rec" "$dir/handled/${rec##*/}" || return 1
+  done
 }
 
 # Oldest escalation-tracked unhandled record, or fail when none is due.
@@ -493,6 +615,7 @@ fm_task_inbox_oldest_unhandled() {  # <state-dir> <task-id>
   for f in "$dir"/*.msg; do
     [ -e "$f" ] || continue
     fm_task_inbox_is_fire_and_forget "$f" && continue
+    fm_task_inbox_is_no_decision "$f" && continue
     n=$(fm_task_inbox_seq_of "${f##*/}") || continue
     if [ -z "$best" ] || [ "$n" -lt "$best_n" ]; then
       best=$f
