@@ -1,0 +1,26 @@
+# fm-router.sh classify probes (disposable FM_STATE_OVERRIDE), run in this run
+heartbeat hb -> class=script rule=heartbeat-reconcile
+check inbox:x -> class=model rule=captain-message
+check merged-42 -> class=script rule=merged-refresh
+signal t1 needs-decision [for=captain] [key=k1]: Approve deploy of build 7? -> class=show rule=captain-question
+signal t1 needs-decision [for=captain] [key=k1]: (blank question) -> class=model rule=captain-question-malformed
+signal t1 needs-decision [for=firstmate] [key=k2]: which branch? -> class=model rule=firstmate-question
+signal t1 done [for=captain] [class=outcome]: shipped -> class=show rule=captain-outcome
+signal t1 working [class=progress]: tagged -> class=record rule=progress
+signal t1 captain-held [for=none]: note -> class=record rule=held-receipt
+signal t1 resolved [key=k1]: answered -> class=script rule=resolved-key
+weird x -> class=model rule=unknown-kind
+signal t1 done: finished (scout) -> class=model rule=scout-done
+signal t1 done: finished (ship) -> class=model rule=done-review
+signal t1 done: finished + working: continuing (two lines) -> class=model rule=done-review
+signal t1 needs-decision [for=captain] [key=a] + working: continuing (two lines, same arg) -> class=show rule=captain-question
+signal t1 working: ok + failed [key=f]: crashed (two lines) -> class=model rule=failed
+
+# fm-router.sh log-queue on fixture home (state/t1.status = working + needs-decision[for=captain]; queue rows signal t1, stale session:fm-x, check merged-9)
+ledger rows: router.verdict seq1 signal t1 show captain-question actor=main
+             router.verdict seq2 stale null script stale-peek actor=main
+             router.verdict seq3 check 9 script merged-refresh actor=main
+mark after run: 3 ; second run adds no rows (ledger stays 3 lines)
+
+# fm-state-card.sh on fixture summary, --now 1800000000
+card bytes: 2452 chars (cap 6000); two runs byte-identical (cmp); 15-day-old decision left off, counted as left off

@@ -1,0 +1,32 @@
+State card: estate-a on 2027-01-15 UTC
+Posture: attended. Pace: not recorded.
+Summary: captain_decision; live 12, waiting on captain 3 (1 older than 14 days left off), blocked 3, queued 30.
+
+Standing rules (0 lines in the home prompt additions):
+- none
+
+Live workers (12):
+- w0 ship working: doing 0 word word word word word word word word word word word word word word word word word word w~
+- w1 ship working: doing 1 word word word word word word word word word word word word word word word word word word w~
+- w10 ship working: doing 10 word word word word word word word word word word word word word word word word word word ~
+- w11 ship working: doing 11 word word word word word word word word word word word word word word word word word word ~
+- w2 ship working: doing 2 word word word word word word word word word word word word word word word word word word w~
+- w3 ship working: doing 3 word word word word word word word word word word word word word word word word word word w~
+- w4 ship working: doing 4 word word word word word word word word word word word word word word word word word word w~
+
+Waiting on the captain (3):
+- [ask-0] estate-a: question 0 word word word word word word word word word word word word word word word word word word word word word word word wor~
+- [ask-1] estate-a: question 1 word word word word word word word word word word word word word word word word word word word word word word word wor~
+- [ask-2] estate-a: question 2 word word word word word word word word word word word word word word word word word word word word word word word wor~
+
+Blocked or waiting on something else (3):
+- h0: held 0 word word word word word word word word word word word word word word word word word word word word word word word word word word word w~
+- h1: held 1 word word word word word word word word word word word word word word word word word word word word word word word word word word word w~
+- h2: held 2 word word word word word word word word word word word word word word word word word word word word word word word word word word word w~
+
+Queue head (30 ready):
+- q0: queued 0 word word word word word word word word word word word word word word word word word word word word word word word word word word word~
+- q1: queued 1 word word word word word word word word word word word word word word word word word word word word word word word word word word word~
+
+Last decisions:
+- none recorded
