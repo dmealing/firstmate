@@ -4277,6 +4277,7 @@ secondmate_relaunch_note() {  # <resumed-session-id>
     printf '%s\n' \
       "You were stopped and relaunched, and this is your previous conversation, resumed." \
       "Time has passed and records may have changed since its last message, so run \`bin/fm-session-start.sh\` once now, before anything else: it takes your session lock and prints your current durable records." \
+      "Your current AGENTS.md and skill files replace any copy earlier in this conversation, so load a skill again before you next rely on it." \
       "Then continue the work you had under way."
   fi
   [ -z "${FM_CONTROL_RELAUNCH_NOTE:-}" ] || printf '\n%s\n' "$FM_CONTROL_RELAUNCH_NOTE"
