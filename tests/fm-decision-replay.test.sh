@@ -141,6 +141,23 @@ test_events_are_recorded_wakes() {
   pass "events are recorded wakes, bounded by the wake time, with a full task card"
 }
 
+test_wake_time_skips_absorbed_lines() {
+  local home=$TMP_ROOT/absorbed/home out=$TMP_ROOT/absorbed/out
+  mkdir -p "$home/state" "$home/config"
+  printf 'kind=ship\n' > "$home/state/a.meta"
+  printf 'working [at=%s]: building\nneeds-decision [at=%s] [key=k]: which way?\n' \
+    "$((BASE - 3000))" "$((BASE - 100))" > "$home/state/a.status"
+  jq -cn --argjson e "$BASE" --arg wake "signal: $home/state/a.status" \
+    '{seq: 1, epoch: $e, task: "a", wake: $wake, verdict: "captain", summary: "asked", silent: false}' \
+    > "$home/state/branch-outcomes.jsonl"
+  bash "$REPLAY" --home "$home" --out "$out" --dry-run > "$TMP_ROOT/absorbed/log" 2>&1 \
+    || fail "dry run failed: $(cat "$TMP_ROOT/absorbed/log")"
+  assert_equals "1 a captain model" "$(awk -F '\t' '{ print $1, $3, $4, $6 }' "$out/events.tsv")" \
+    "an absorbed working line far before the question does not hide the question from the router"
+  assert_contains "$(cat "$out/messages/1.txt")" "which way?" "the message carries the question"
+  pass "the wake time is the first wake-raising line, not an absorbed one"
+}
+
 test_task_card_caps_open_questions() {
   local home=$TMP_ROOT/cap/home out=$TMP_ROOT/cap/out message i
   mkdir -p "$home/state" "$home/config"
@@ -182,6 +199,7 @@ test_failed_decisions_are_charged_the_reserve() {
 
 fm_test_run test_dry_run_reads_the_home_without_writing
 fm_test_run test_events_are_recorded_wakes
+fm_test_run test_wake_time_skips_absorbed_lines
 fm_test_run test_task_card_caps_open_questions
 fm_test_run test_failed_decisions_are_charged_the_reserve
 fm_test_run test_decisions_record_commands_and_stop_before_the_budget

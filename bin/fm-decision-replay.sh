@@ -254,13 +254,16 @@ meta_field() {  # <task> <field>
 }
 
 # trigger <task> <after> <record-epoch>: the time of the line that raised the
-# wake - the first one in that span that firstmate itself did not write.
+# wake - the first line in that span with a wake-raising verb, else the first
+# one that firstmate itself did not write.
 trigger() {
   awk -F'\t' -v p="$2" -v r="$3" '
     $1 > p && $1 <= r {
       v = $2; sub(/[ :[].*/, "", v)
-      if (v != "resolved" && v != "captain-held") { print $1; exit }
-    }' "$OUT/status/$1"
+      if (v == "needs-decision" || v == "blocked" || v == "failed" || v == "done") { print $1; found = 1; exit }
+      if (!any && v != "resolved" && v != "captain-held") { any = $1 }
+    }
+    END { if (!found && any != "") print any }' "$OUT/status/$1"
 }
 
 # check_key <payload>: the wake-queue key a recorded check payload was queued
