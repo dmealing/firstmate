@@ -2870,7 +2870,7 @@ test_pause_holds_as_parked_without_parent_channel_or_resolution() {
     fail "pause silently withdrew a mate captain hold: $out"
   fi
   assert_contains "$out" "answer" "refusal did not mention answer: $out"
-  assert_contains "$out" "defer" "refusal did not mention defer: $out"
+  assert_contains "$out" "park" "refusal did not mention park: $out"
   assert_contains "$(tasks_in "$mate" show mate-call --full)" "hold_kind: captain" \
     "refused pause changed hold_kind on mate-call"
   assert_equals "1" "$(grep -c 'captain-hold-mate-call-1' "$channel")" \

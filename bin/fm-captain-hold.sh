@@ -1745,7 +1745,7 @@ command_pause() {
   [ "$state" != "done" ] || fail "task $id is already closed; there is nothing to pause"
   hold_kind=$(show_field_value "$show" hold_kind)
   [ "$hold_kind" != captain ] \
-    || fail "task $id is under an open captain hold; answer it, or defer it, first so pausing does not silently withdraw a question"
+    || fail "task $id is under an open captain hold; answer it or park it first so pausing does not silently withdraw a question"
   if [ -n "$until" ]; then
     tasks_axi hold "$id" --reason "$stored_reason" --kind parked --until "$until" >/dev/null \
       || fail "could not pause task $id"
