@@ -90,11 +90,14 @@ cp -R "$ROOT/bin" "$ROOT/docs" "$CHECKOUT/"
 mkdir -p "$TMP_ROOT/harness"
 ln -s "$(command -v bash)" "$TMP_ROOT/harness/claude"
 : > "$FM_HOME/config/supervision-host-off"
+# The closing exit keeps the claude process alive as the hook's parent. Without
+# it bash replaces itself with the hook, and the hook then finds no session.
 # shellcheck disable=SC2016 # The inner shell expands these.
 stop_hook() {
   printf '%s\n' '{"session_id":"s1","stop_hook_active":false}' | FM_ROOT_OVERRIDE="$CHECKOUT" "$TMP_ROOT/harness/claude" -c '
     printf "%s\n" "$$" > "$FM_HOME/state/.lock"
-    "$1/bin/fm-claude-stop-autoarm.sh"' _ "$CHECKOUT" > "$FM_HOME/hook.out" 2>&1
+    "$1/bin/fm-claude-stop-autoarm.sh"
+    exit $?' _ "$CHECKOUT" > "$FM_HOME/hook.out" 2>&1
   echo "$?" > "$FM_HOME/hook.rc"
 }
 task alpha
