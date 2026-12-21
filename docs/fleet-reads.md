@@ -42,7 +42,8 @@ The last `N` lines (1-200, default 40) of the worker's terminal, read through th
 | `backend`         | The runtime backend the capture used            |
 | `lines_requested` | `N`                                             |
 | `lines`           | The captured lines, oldest first                |
-| `text`            | The same lines joined with newlines             |
+| `ansi_lines`      | Optional; the same captured lines with ANSI colour codes from the runtime's formatted capture (`herdr pane read --format ansi`, `tmux capture-pane -e`), omitted when the runtime cannot supply it or that capture fails |
+| `text`            | The same plain lines joined with newlines       |
 
 Reasons when unavailable: `remote` (a remote second mate, whose pane lives on another machine), `no-endpoint`, `capture-failed` (including a herdr server that is not running, which `screen` never starts).
 

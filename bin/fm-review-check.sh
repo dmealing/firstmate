@@ -122,9 +122,10 @@ fm_change_digest_stamp "${FM_DATA_OVERRIDE:-$FM_HOME/data}" "$ID" "$META" \
   "${FM_CONFIG_OVERRIDE:-$FM_HOME/config}" 2>/dev/null || true
 
 READY_LINE="done [key=child-review-$ID]: child $ID review ready: $URL"
-[ -z "$MODE" ] || READY_LINE="$READY_LINE mode=$(fm_parent_channel_clean_note "$MODE")"
+READY_SUFFIX=
+[ -z "$MODE" ] || READY_SUFFIX=" mode=$(fm_parent_channel_clean_note "$MODE")"
 READY_RC=0
-fm_parent_channel_report "$FM_HOME" "$STATE" "$READY_LINE" || READY_RC=$?
+fm_parent_channel_report "$FM_HOME" "$STATE" "$READY_LINE" '' "$READY_SUFFIX" || READY_RC=$?
 case "$READY_RC" in
   0|1) ;;
   *) printf 'actionable: review %s is recorded but its ready line did not reach the parent channel (rc=%s)\n' "$URL" "$READY_RC" >&2 ;;

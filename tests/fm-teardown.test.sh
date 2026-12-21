@@ -112,7 +112,7 @@ make_case() {
   local name=$1 case_dir fakebin
   case_dir="$TMP_ROOT/$name"
   fakebin="$case_dir/fakebin"
-  mkdir -p "$case_dir/state" "$case_dir/config" "$case_dir/data" "$fakebin"
+  mkdir -p "$case_dir/home/state" "$case_dir/state" "$case_dir/config" "$case_dir/data" "$fakebin"
 
   # Mocks for the post-check teardown steps. Refuse logic exits before these
   # run; the ALLOW cases need them so the script can complete cleanly.
@@ -667,9 +667,12 @@ SH
 # Run teardown with PATH mocking. Args: case_dir [extra args...]
 run_teardown() {
   local case_dir=$1; shift
-  # FM_DATA_OVERRIDE is pinned to the case dir because teardown closes this
-  # home's backlog item itself; without it $DATA would resolve to the real
-  # repo's own home and a test could mutate live records.
+  # FM_HOME and FM_DATA_OVERRIDE are pinned to the case dir because teardown
+  # closes this home's backlog item and reports on a secondmate's parent
+  # channel; without FM_HOME, teardown falls back to the checkout it runs from
+  # and follows that checkout's .fm-secondmate-parent record. Callers that set
+  # FM_HOME explicitly keep theirs.
+  FM_HOME="${FM_HOME:-$case_dir/home}" \
   FM_ROOT_OVERRIDE="$ROOT" \
   FM_STATE_OVERRIDE="$case_dir/state" \
   FM_DATA_OVERRIDE="$case_dir/data" \
@@ -732,7 +735,7 @@ test_local_only_fork_remote_allows() {
   # The supervision branch reports the teardown it just performed AFTER the
   # task's records are gone (bin/fm-branch-prompt.sh); that report must be
   # stored, must publish its ready sequence, and must not recreate the index.
-  post_seq=$(FM_STATE_OVERRIDE="$case_dir/state" "$ROOT/bin/fm-branch-outcome.sh" append \
+  post_seq=$(FM_HOME="$case_dir/home" FM_STATE_OVERRIDE="$case_dir/state" "$ROOT/bin/fm-branch-outcome.sh" append \
     --task task-x1 --verdict captain --summary 'PR merged and cleaned up') \
     || fail "fork-allow: post-teardown branch report was refused"
   [ "$post_seq" = 1 ] || fail "fork-allow: post-teardown branch report got seq $post_seq, expected 1"
@@ -1714,6 +1717,7 @@ test_pr_check_does_not_refresh_stale_pr_head() {
   pr_head=$(git -C "$case_dir/wt" rev-parse HEAD)
   add_gh_pr_merged_for_head "$case_dir" "$pr_head"
 
+  FM_HOME="$case_dir/home" \
   FM_ROOT_OVERRIDE="$ROOT" \
   FM_STATE_OVERRIDE="$case_dir/state" \
   PATH="$case_dir/fakebin:$PATH" \
@@ -1722,6 +1726,7 @@ test_pr_check_does_not_refresh_stale_pr_head() {
   wt_commit_file "$case_dir" later.txt local-only "local follow-up"
   new_head=$(git -C "$case_dir/wt" rev-parse HEAD)
 
+  FM_HOME="$case_dir/home" \
   FM_ROOT_OVERRIDE="$ROOT" \
   FM_STATE_OVERRIDE="$case_dir/state" \
   PATH="$case_dir/fakebin:$PATH" \
@@ -1751,6 +1756,7 @@ test_pr_check_records_remote_head_when_local_lags() {
   pr_head=$(commit_tree_from_wt_head "$case_dir" "$local_head" "no-mistakes follow-up")
   add_gh_pr_merged_for_head "$case_dir" "$pr_head"
 
+  FM_HOME="$case_dir/home" \
   FM_ROOT_OVERRIDE="$ROOT" \
   FM_STATE_OVERRIDE="$case_dir/state" \
   PATH="$case_dir/fakebin:$PATH" \
@@ -3468,7 +3474,7 @@ test_secondmate_pr_registration_publishes_ready_line() {
     PATH="$case_dir/fakebin:$PATH" "$PR_CHECK" task-x1 "$url" > "$case_dir/pr-check.out" 2> "$case_dir/pr-check.err" \
     || fail "mate-pr-ready: fm-pr-check failed: $(cat "$case_dir/pr-check.err")"
   grep -q '^armed:' "$case_dir/pr-check.out" || fail "mate-pr-ready: poll was not armed"
-  assert_grep "done [key=child-pr-task-x1]: child task-x1 PR ready: $url mode=no-mistakes" <(sed -E 's/ \[at=[0-9]+\]//' "$channel") \
+  assert_grep "done [key=child-pr-task-x1]: child task-x1 PR ready: $url mode=no-mistakes" <(sed -E 's/ \[at=[0-9]+\]( \[for=[a-z]+\])?( \[class=[a-z]+\])?//' "$channel") \
     "mate-pr-ready: the ready line did not reach the parent channel"
   ! grep -q '^actionable:' "$case_dir/pr-check.err" \
     || fail "mate-pr-ready: registration reported a channel problem: $(cat "$case_dir/pr-check.err")"
@@ -3530,14 +3536,23 @@ test_secondmate_pr_ready_line_waits_for_green_when_opted_in() {
 
   printf 'done [at=3]: PR %s checks green\n' "$url" >> "$case_dir/state/task-x1.status"
   run
-  assert_grep "done [key=child-pr-task-x1]: child task-x1 PR ready: $url mode=no-mistakes" <(sed -E 's/ \[at=[0-9]+\]//' "$channel") \
+  assert_grep "done [key=child-pr-task-x1]: child task-x1 PR ready: $url mode=no-mistakes" <(sed -E 's/ \[at=[0-9]+\]( \[for=[a-z]+\])?( \[class=[a-z]+\])?//' "$channel") \
     "mate-pr-ready-green: the ready line did not follow the checks-green report"
 
   rm -f "$channel" "$case_dir/home/config/ready-after-green"
   printf 'working [at=4]: waiting for CI on %s\n' "$url" > "$case_dir/state/task-x1.status"
   run
-  assert_grep "done [key=child-pr-task-x1]: child task-x1 PR ready: $url mode=no-mistakes" <(sed -E 's/ \[at=[0-9]+\]//' "$channel") \
+  assert_grep "done [key=child-pr-task-x1]: child task-x1 PR ready: $url mode=no-mistakes" <(sed -E 's/ \[at=[0-9]+\]( \[for=[a-z]+\])?( \[class=[a-z]+\])?//' "$channel") \
     "mate-pr-ready-green: without the flag the ready line left its registration-time behavior"
+  ! grep -q 'for=none' "$channel" || fail "mate-pr-ready-green: a PR the parent's captain must approve was tagged as progress"
+
+  rm -f "$channel"
+  sed 's/^yolo=.*/yolo=on/' "$case_dir/state/task-x1.meta" > "$case_dir/meta.new"
+  grep -q '^yolo=on$' "$case_dir/meta.new" || printf 'yolo=on\n' >> "$case_dir/meta.new"
+  mv "$case_dir/meta.new" "$case_dir/state/task-x1.meta"
+  run
+  assert_grep "done [key=child-pr-task-x1] [for=none] [class=progress]" "$channel" \
+    "mate-pr-ready-green: a PR this home lands itself was not tagged as progress"
   pass "fm-pr-check withholds the PR-ready line until checks are green when config/ready-after-green is present"
 }
 
@@ -3570,7 +3585,7 @@ test_secondmate_pr_ready_line_follows_green_report_with_trailing_text() {
 
   printf 'done [at=2]: PR %s checks green, held for captain merge.\n' "$url" >> "$case_dir/state/task-x1.status"
   run
-  assert_grep "done [key=child-pr-task-x1]: child task-x1 PR ready: $url mode=no-mistakes" <(sed -E 's/ \[at=[0-9]+\]//' "$channel") \
+  assert_grep "done [key=child-pr-task-x1]: child task-x1 PR ready: $url mode=no-mistakes" <(sed -E 's/ \[at=[0-9]+\]( \[for=[a-z]+\])?( \[class=[a-z]+\])?//' "$channel") \
     "mate-pr-ready-green-text: a checks-green report with trailing text did not release the ready line"
   ! grep -q '^actionable:' "$case_dir/pr-check.err" \
     || fail "mate-pr-ready-green-text: the released ready line was reported as a channel problem"
@@ -3599,7 +3614,7 @@ test_secondmate_home_teardown_delivers_final_line_or_refuses() {
   rc=$?
   set -e
   expect_code 0 "$rc" "mate-teardown-delivers: teardown should succeed: $(cat "$case_dir/stderr")"
-  sed -E 's/ \[at=[0-9]+\]//' "$channel" | grep -Eq '^done \[key=child-outcome-task-x1-done-[0-9a-f]{8}\]: child task-x1 done: PR https://github.com/example/repo/pull/9 checks green pr=https://github.com/example/repo/pull/9 mode=local-only$' \
+  sed -E 's/ \[at=[0-9]+\]( \[for=[a-z]+\])?( \[class=[a-z]+\])?//' "$channel" | grep -Eq '^done \[key=child-outcome-task-x1-done-[0-9a-f]{8}\]: child task-x1 done: PR https://github.com/example/repo/pull/9 checks green pr=https://github.com/example/repo/pull/9 mode=local-only$' \
     || fail "mate-teardown-delivers: the final ledger line did not reach the parent: $(cat "$channel" 2>/dev/null)"
   [ ! -e "$case_dir/state/task-x1.meta" ] || fail "mate-teardown-delivers: teardown left the task record"
 
@@ -3642,7 +3657,7 @@ test_secondmate_home_teardown_delivers_final_line_or_refuses() {
   rc=$?
   set -e
   expect_code 0 "$rc" "mate-teardown-refuses: rerun after repair should succeed: $(cat "$case_dir/stderr2")"
-  sed -E 's/ \[at=[0-9]+\]//' "$channel" | grep -Eq '^done \[key=child-outcome-task-x1-done-[0-9a-f]{8}\]: child task-x1 done: PR https://github.com/example/repo/pull/9 checks green' \
+  sed -E 's/ \[at=[0-9]+\]( \[for=[a-z]+\])?( \[class=[a-z]+\])?//' "$channel" | grep -Eq '^done \[key=child-outcome-task-x1-done-[0-9a-f]{8}\]: child task-x1 done: PR https://github.com/example/repo/pull/9 checks green' \
     || fail "mate-teardown-refuses: the rerun did not deliver the final line"
   [ ! -e "$case_dir/state/task-x1.meta" ] || fail "mate-teardown-refuses: rerun left the task record"
   pass "a secondmate home's teardown delivers the child's final line or refuses until it can"
@@ -6289,6 +6304,7 @@ SH
 run_copied_teardown() {  # <case-dir> [args...]
   local case_dir=$1
   shift
+  FM_HOME="${FM_HOME:-$case_dir/home}" \
   FM_ROOT_OVERRIDE="$ROOT" \
   FM_STATE_OVERRIDE="$case_dir/state" \
   FM_DATA_OVERRIDE="$case_dir/data" \
@@ -6420,6 +6436,7 @@ test_retained_sources_still_reach_the_ordinary_refusal() {
   case_dir=$(make_case retained-sources)
   prepare_teardown_source_copy "$case_dir"
   rc=0
+  FM_HOME="$case_dir/home" \
   FM_ROOT_OVERRIDE="$ROOT" \
   FM_STATE_OVERRIDE="$case_dir/state" \
   FM_DATA_OVERRIDE="$case_dir/data" \
@@ -6532,7 +6549,7 @@ test_record_export_archives_before_teardown_or_preserves_sources_on_failure() {
   for mode in success failure inaccessible-config; do
     case_dir=$(make_case "record-export-$mode")
     write_meta "$case_dir" local-only ship
-    export_root="$case_dir/export"
+    export_root="$TMP_ROOT/record-export-$mode-out"
     printf '%s\n' "$export_root" > "$case_dir/config/record-export-root"
     mkdir -p "$case_dir/state/task-x1.inbox/handled"
     printf 'working: export me\ndone: complete\n' > "$case_dir/state/task-x1.status"
@@ -6579,7 +6596,7 @@ test_record_export_captures_forced_secondmate_sub_state() {
   case_dir=$(make_case record-export-secondmate-child)
   write_meta "$case_dir" local-only secondmate
   home="$case_dir/secondmate-home"
-  export_root="$case_dir/export"
+  export_root="$TMP_ROOT/record-export-secondmate-child-out"
   mkdir -p "$home/state/child.inbox/handled" "$home/data" "$home/config" "$home/projects"
   printf 'task-x1\n' > "$home/.fm-secondmate-home"
   printf 'home=%s\n' "$home" >> "$case_dir/state/task-x1.meta"
@@ -6610,7 +6627,7 @@ test_record_export_waits_for_endpoint_quiescence_before_archiving() {
   local case_dir export_root archive rc=0
   case_dir=$(make_case record-export-close-retry)
   write_meta "$case_dir" local-only ship
-  export_root="$case_dir/export"
+  export_root="$TMP_ROOT/record-export-close-retry-out"
   printf '%s\n' "$export_root" > "$case_dir/config/record-export-root"
   mkdir -p "$case_dir/state/task-x1.inbox/handled"
   printf 'done: before refusal\n' > "$case_dir/state/task-x1.status"
@@ -6723,7 +6740,7 @@ prepare_status_archive_presentation() {
   write_meta "$case_dir" local-only ship
   touch "$case_dir/config/status-archive" "$case_dir/config/supervision-host-off"
   printf 'note: archived note\ndone: archived outcome\n' > "$case_dir/state/task-x1.status"
-  FM_STATE_OVERRIDE="$case_dir/state" FM_CONFIG_OVERRIDE="$case_dir/config" FM_DATA_OVERRIDE="$case_dir/data" \
+  FM_HOME="$case_dir/home" FM_STATE_OVERRIDE="$case_dir/state" FM_CONFIG_OVERRIDE="$case_dir/config" FM_DATA_OVERRIDE="$case_dir/data" \
     bash "$ROOT/bin/fm-wake-drain.sh" > "$case_dir/before" 2> "$case_dir/drain.err" || fail "initial presentation failed"
   assert_grep 'archived note' "$case_dir/before" "fixture never presented the live note"
   FM_STATE_OVERRIDE="$case_dir/state" bash -c '
@@ -6775,7 +6792,7 @@ test_status_archive_failed_publish_preserves_presentation() {
   assert_present "$case_dir/state/.task-x1.home-appends" "failed archive cleared home append ledger"
   assert_present "$case_dir/state/task-x1.status" "failed archive lost live history"
   assert_present "$case_dir/state/task-x1.meta" "failed archive removed task metadata"
-  FM_STATE_OVERRIDE="$case_dir/state" FM_CONFIG_OVERRIDE="$case_dir/config" FM_DATA_OVERRIDE="$case_dir/data" \
+  FM_HOME="$case_dir/home" FM_STATE_OVERRIDE="$case_dir/state" FM_CONFIG_OVERRIDE="$case_dir/config" FM_DATA_OVERRIDE="$case_dir/data" \
     bash "$ROOT/bin/fm-wake-drain.sh" > "$case_dir/after" 2>> "$case_dir/drain.err" || fail "retry presentation failed"
   assert_no_grep 'archived note' "$case_dir/after" "failed archive re-presented note"
   assert_no_grep 'archived outcome' "$case_dir/after" "failed archive re-presented outcome"
@@ -6825,7 +6842,7 @@ test_status_archive_publish_and_cold_log_stay_inert() {
   done
   assert_no_grep 'task-x1' "$case_dir/state/.status-presentation-cursor" "retirement left presentation cursor"
   printf 'blocked: archive must stay cold\n' >> "$case_dir/data/task-x1/status.log"
-  FM_STATE_OVERRIDE="$case_dir/state" FM_CONFIG_OVERRIDE="$case_dir/config" FM_DATA_OVERRIDE="$case_dir/data" \
+  FM_HOME="$case_dir/home" FM_STATE_OVERRIDE="$case_dir/state" FM_CONFIG_OVERRIDE="$case_dir/config" FM_DATA_OVERRIDE="$case_dir/data" \
     bash "$ROOT/bin/fm-wake-drain.sh" > "$case_dir/after" 2>> "$case_dir/drain.err" || fail "post-retirement presentation failed"
   for text in task-x1 'archive must stay cold' 'archived note'; do
     assert_no_grep "$text" "$case_dir/after" "archive re-presented"
@@ -6880,7 +6897,7 @@ test_status_archive_missing_status_noop() {
   # A regression must fail within a bound, not wait forever on our live lock.
   . "$ROOT/bin/fm-timeout-lib.sh"
   rc=0
-  FM_ROOT_OVERRIDE="$ROOT" FM_STATE_OVERRIDE="$case_dir/state" FM_DATA_OVERRIDE="$case_dir/data" \
+  FM_HOME="$case_dir/home" FM_ROOT_OVERRIDE="$ROOT" FM_STATE_OVERRIDE="$case_dir/state" FM_DATA_OVERRIDE="$case_dir/data" \
     FM_CONFIG_OVERRIDE="$case_dir/config" PATH="$case_dir/fakebin:$PATH" \
     fm_run_timed 20 "$TEARDOWN" task-x1 > "$case_dir/stdout" 2> "$case_dir/stderr" || rc=$?
   expect_code 0 "$rc" "local missing-status retirement"
@@ -7113,6 +7130,7 @@ mark_merge_confirmed() {
 
 run_pr_merge() {
   local case_dir=$1
+  FM_HOME="${FM_HOME:-$case_dir/home}" \
   FM_ROOT_OVERRIDE="$ROOT" \
   FM_STATE_OVERRIDE="$case_dir/state" \
   FM_DATA_OVERRIDE="$case_dir/data" \
@@ -7431,5 +7449,101 @@ test_reused_pid_identity_is_not_force_killed
 test_exec_changed_process_is_still_reaped
 test_process_spawned_during_grace_is_reaped_on_later_pass
 test_persistent_scan_refuses_after_bounded_retries
+test_secondmate_checkout_isolation_leaves_parent_untouched() {
+  local case_dir scratch_checkout scratch_parent control_parent pr_head rc lib_env
+  case_dir=$(make_case secondmate-checkout-isolation)
+  scratch_checkout="$case_dir/secondmate-checkout"
+  scratch_parent="$case_dir/scratch-parent"
+  control_parent="$case_dir/control-parent"
+  mkdir -p "$scratch_checkout" "$scratch_parent/state" "$control_parent/state"
+  ln -s "$ROOT/bin" "$scratch_checkout/bin"
+  ln -s "$ROOT/tests" "$scratch_checkout/tests"
+  printf 'scratch-mate\n' > "$scratch_checkout/.fm-secondmate-home"
+  printf 'schema=fm-secondmate-parent.v1\nroute=local\nparent_home=%s\n' "$control_parent" \
+    > "$scratch_checkout/.fm-secondmate-parent"
+
+  # Non-vacuous control: prove the scratch checkout's secondmate markers really
+  # publish child-pr-task-x1 to the recorded parent when FM_HOME is NOT pinned.
+  write_meta "$case_dir" no-mistakes ship
+  wt_commit_file "$case_dir" feature.txt hello "add feature"
+  pr_head=$(git -C "$case_dir/wt" rev-parse HEAD)
+  add_gh_pr_merged_for_head "$case_dir" "$pr_head"
+  FM_ROOT_OVERRIDE="$scratch_checkout" \
+  FM_STATE_OVERRIDE="$case_dir/state" \
+  PATH="$case_dir/fakebin:$PATH" \
+    "$scratch_checkout/bin/fm-pr-check.sh" task-x1 https://github.com/example/repo/pull/7 >/dev/null
+  assert_present "$control_parent/state/scratch-mate.status" \
+    "control check did not publish through the scratch checkout's secondmate markers"
+  assert_grep 'child-pr-task-x1' "$control_parent/state/scratch-mate.status" \
+    "control check did not emit the child-pr-task-x1 parent line"
+
+  # Now point the scratch checkout at scratch_parent and run with polluted
+  # inherited FM_* home/inbox/parent env through tests/lib.sh + pinned helpers.
+  printf 'schema=fm-secondmate-parent.v1\nroute=local\nparent_home=%s\n' "$scratch_parent" \
+    > "$scratch_checkout/.fm-secondmate-parent"
+
+  lib_env=$(FM_HOME="$scratch_parent" FM_TASK_INBOX="$scratch_parent/state/leaked.inbox" \
+    FM_SECONDMATE_PARENT_HOME="$scratch_parent" FM_PARENT_CHANNEL_ID="leaked" \
+    bash -c '. "$1" && printf "%s|%s|%s|%s\n" "${FM_HOME:-}" "${FM_TASK_INBOX:-}" "${FM_SECONDMATE_PARENT_HOME:-}" "${FM_PARENT_CHANNEL_ID:-}"' \
+    _ "$scratch_checkout/tests/lib.sh") || fail "scratch tests/lib.sh failed to scrub inherited FM_* vars"
+  assert_equals '|||' "$lib_env" "tests/lib.sh leaked inherited FM_* home/inbox/parent env: $lib_env"
+
+  # Fresh task under the scratch secondmate checkout: PR check + teardown with
+  # ROOT pointed at the scratch checkout must leave scratch_parent untouched.
+  local isolated_case
+  isolated_case=$(make_case secondmate-checkout-isolated-run)
+  write_meta "$isolated_case" no-mistakes ship
+  wt_commit_file "$isolated_case" feature.txt hello "add feature"
+  pr_head=$(git -C "$isolated_case/wt" rev-parse HEAD)
+  add_gh_pr_merged_for_head "$isolated_case" "$pr_head"
+  fm_test_mark_merge_confirmed "$isolated_case/state" task-x1 https://github.com/example/repo/pull/7
+  printf 'done: finished task-x1\n' > "$isolated_case/state/task-x1.status"
+
+  (
+    ROOT="$scratch_checkout"
+    TEARDOWN="$scratch_checkout/bin/fm-teardown.sh"
+    PR_CHECK="$scratch_checkout/bin/fm-pr-check.sh"
+    FM_HOME="$isolated_case/home" \
+    FM_ROOT_OVERRIDE="$ROOT" \
+    FM_STATE_OVERRIDE="$isolated_case/state" \
+    PATH="$isolated_case/fakebin:$PATH" \
+      "$PR_CHECK" task-x1 https://github.com/example/repo/pull/7 >/dev/null
+    run_teardown "$isolated_case" > "$isolated_case/stdout" 2> "$isolated_case/stderr"
+  ) || fail "isolated run against scratch secondmate checkout failed: $(cat "$isolated_case/stderr" 2>/dev/null || true)"
+
+  assert_absent "$scratch_parent/state/scratch-mate.status" \
+    "isolated run from scratch secondmate checkout wrote to scratch parent status log"
+  [ -z "$(find "$scratch_parent/state" -mindepth 1 -print 2>/dev/null)" ] \
+    || fail "isolated run wrote unexpected files under scratch parent state: $(find "$scratch_parent/state" -mindepth 1)"
+
+  # Callers that explicitly pass FM_HOME to run_teardown still keep theirs.
+  local explicit_case explicit_home
+  explicit_case=$(make_case secondmate-checkout-explicit-fm-home)
+  explicit_home="$explicit_case/explicit-mate"
+  mkdir -p "$explicit_home/state" "$explicit_home/data" "$explicit_home/config" \
+    "$explicit_case/explicit-parent/state" "$explicit_case/explicit-parent/data"
+  printf 'explicit-mate\n' > "$explicit_home/.fm-secondmate-home"
+  printf 'schema=fm-secondmate-parent.v1\nroute=local\nparent_home=%s\n' "$explicit_case/explicit-parent" \
+    > "$explicit_home/.fm-secondmate-parent"
+  fm_write_meta "$explicit_case/explicit-parent/state/explicit-mate.meta" \
+    "kind=secondmate" "home=$explicit_home"
+  printf -- '- explicit-mate - fixture scope (home: %s; scope: fixture; projects: alpha; added 2026-07-14)\n' \
+    "$explicit_home" > "$explicit_case/explicit-parent/data/secondmates.md"
+  write_meta "$explicit_case" local-only ship
+  wt_commit_file "$explicit_case" feature.txt hello "add feature"
+  add_fork_with_pushed_branch "$explicit_case"
+  printf 'done: finished task-x1\n' > "$explicit_case/state/task-x1.status"
+  rc=0
+  FM_HOME="$explicit_home" run_teardown "$explicit_case" > "$explicit_case/stdout" 2> "$explicit_case/stderr" || rc=$?
+  expect_code 0 "$rc" "explicit FM_HOME caller teardown failed: $(cat "$explicit_case/stderr")"
+  assert_present "$explicit_case/explicit-parent/state/explicit-mate.status" \
+    "run_teardown overwrote an explicit caller FM_HOME instead of keeping it"
+  assert_absent "$scratch_parent/state/scratch-mate.status" \
+    "explicit FM_HOME teardown leaked into scratch parent"
+
+  pass "tests run from a scratch secondmate checkout leave its scratch parent untouched while preserving explicit FM_HOME"
+}
+
 test_process_exit_during_identity_lookup_does_not_refuse
 test_run_abort_precedes_process_reap_precedes_worktree_removal
+test_secondmate_checkout_isolation_leaves_parent_untouched

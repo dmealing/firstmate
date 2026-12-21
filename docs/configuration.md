@@ -11,7 +11,7 @@ Start with the directory layout, then use the setting reference for the behavior
 | Task windows and worker tools | [Runtime backend](#runtime-backend-configbackend--fm_backend) and [harness support](#harness-support) |
 | Worker permissions, accounts, or environment | [Codex approval review](#codex-automatic-approval-review), [Claude permission mode](#claude-permission-mode-configclaude-permission-mode), [Codex permission mode](#codex-permission-mode-configcodex-permission-mode), [persistent managed-policy failover](#persistent-managed-policy-failover), [Claude worker compact window](#claude-worker-compact-window-configclaude-compact-window), [Claude worker start-prompt trim](#claude-worker-start-prompt-trim-configclaude-worker-plugins-off), [Claude lean worker profile](#claude-lean-worker-profile-configclaude-worker-lean), [Claude worker Remote Control](#claude-worker-remote-control-configworker-remote-control), [worker account pin](#worker-account-pin-configclaude-account-configpi-account), [several Claude accounts](#several-claude-accounts-configclaude-accounts), [several Codex accounts](#several-codex-accounts-configcodex-accounts), [worker tool exclusions](#worker-tool-exclusions-configcrew-exclude-tools), [worker launch environment](#worker-launch-environment-configlaunch-env-allowlist), and its [Orca environment source](#orca-environment-source-configlaunch-env-tmux-session) |
 | Backlog, preferences, and memory | [Backlog backend](#backlog-backend-taskstoml--configbacklog-backend), [captain preferences](#captain-preferences-datacaptainmd--datacaptain-sharedmd), [external memory tiers](#external-memory-tiers-memory-layering-section), [record export](#record-export-configrecord-export-root), [local worker run log](#local-worker-run-log), [startup memory budget](#startup-memory-budget-configstartup-memory-budget), [stow guard](#stow-guard-configstow-guard), and [notes audit](#notes-audit-confignotes-auditjson) |
-| Supervision and presentation | [Pi supervision branch](#pi-supervision-branch), [supervision host](#supervision-host-configsupervision-host), [Codex native Stop park](#codex-native-stop-park-configcodex-stop-park), [warm-cache compaction](#warm-cache-compaction-configwarm-compact), [freshness gate](#freshness-gate-configfm-ask-freshness), and [Calm preference](#calm-preference-configcalm) |
+| Supervision and presentation | [Pi supervision branch](#pi-supervision-branch), [supervisor session marker](#supervisor-session-marker-fm_supervisor_session), [supervision host](#supervision-host-configsupervision-host), [Codex native Stop park](#codex-native-stop-park-configcodex-stop-park), [warm-cache compaction](#warm-cache-compaction-configwarm-compact), [freshness gate](#freshness-gate-configfm-ask-freshness), and [Calm preference](#calm-preference-configcalm) |
 | Persistent secondmates | [Secondmate routes](#secondmate-routes-datasecondmatesmd) and [Claude lean secondmate profile](#claude-lean-secondmate-profile-configclaude-secondmate-lean) |
 | Review bots on owned GitHub pull requests | [Contribution review bots](#contribution-review-bots-configcontribution-review-bots) |
 | Stopping idle workers and secondmates to free memory | [Idle session exit](#idle-session-exit-configidle-exit) |
@@ -496,6 +496,16 @@ The command's closing message reports both choices as they will take effect.
 
 Both choices are local to each Firstmate home and are not part of secondmate inherited configuration, the same as the Calm preference; a secondmate home pins its own supervision model and effort with its own `/supervision-model`.
 
+## Dispatcher (config/dispatcher)
+
+The optional, local, gitignored `config/dispatcher` file opts this home in to the [dispatcher](dispatcher.md), which gives each wake to a script or to one fresh decision conversation instead of the live session.
+The file may be empty or hold one line with the Claude model name or alias for the decisions; an empty file means `opus`.
+It takes effect only while the dispatcher service runs, and it needs `config/fleet-ledger` and `config/quarterdeck` (or legacy `config/attention-ledger`).
+The model is read at each decision, and removing the file makes the service hand the wakes back and stop.
+Absent, supervision is unchanged.
+It is not inherited by secondmate homes, because each home is switched on by itself.
+Follow the [switch-on steps](dispatcher.md#switch-on) rather than creating the file alone.
+
 ## Supervision host (config/supervision-host)
 
 Two optional local, gitignored files control the supervision host for this home: `config/supervision-host-off` opts the home out, and `config/supervision-host` opts a home in and selects its engine.
@@ -639,7 +649,7 @@ Completion refuses to report success until the item is closed, and session start
 
 Firstmate dispatches ready work in the order `bin/fm-tasks-axi.sh ready` lists it: highest backlog priority first (0, then 1, through 4), with an item that has no priority counted as normal (2) and backlog order kept within one priority.
 `tasks-axi ready` itself lists backlog order, so the wrapper and the session-start digest's ready group apply that order ([`bin/fm-tasks-axi-lib.sh`](../bin/fm-tasks-axi-lib.sh) `fm_tasks_axi_ready_by_priority`).
-The attention page answers that set a priority, and the priority each one sets, are owned by the [attention ledger](attention-ledger.md).
+The Quarterdeck answers that set a priority, and the priority each one sets, are owned by [Quarterdeck](quarterdeck.md).
 
 When a spawn is interrupted after launch delivery began, its exit path re-reads the paired task record and the backlog row under the same per-task lock as the commit, repairs a row the commit believed it had moved, and reports only what was verified or honestly attempted, never intent phrased as outcome ([`bin/fm-spawn.sh`](../bin/fm-spawn.sh); [`tests/fm-backlog-atomicity.test.sh`](../tests/fm-backlog-atomicity.test.sh)).
 
@@ -870,6 +880,16 @@ Target detection uses `FM_SUPERVISOR_TARGET`, then `$TMUX_PANE`, then `"${HERDR_
 
 Selecting or discovering any other supervisor backend, including `hc`, `zellij`, `orca`, `cmux`, or `tern`, refuses at daemon startup instead of trying tmux injection primitives against a non-tmux pane.
 
+## Supervisor session marker (FM_SUPERVISOR_SESSION)
+
+`FM_SUPERVISOR_SESSION=1` in a session's environment marks it as a supervisor: a primary firstmate or a persistent secondmate.
+It exists so personal hooks that live outside this repository, such as SessionStart hooks that print tool summaries or a prompt hook that injects a usage block, can step aside in supervisor sessions, where every printed line is re-read on every later turn.
+`bin/fm-spawn.sh` sets it in every secondmate launch, on every runtime backend.
+A ship or scout launch clears it, so a worker never carries it even when launched from a supervisor's environment; such hooks can still test `FM_TASK_ID` for workers.
+The primary is launched by whatever starts your firstmate session, outside this repository, so export `FM_SUPERVISOR_SESSION=1` there to give the primary the same marker.
+A hook honours it by exiting before it prints, for example by starting with `[ "${FM_SUPERVISOR_SESSION:-}" = 1 ] && exit 0`.
+Firstmate's own hooks and scripts never read it, so leaving it unset changes nothing but what those personal hooks print.
+
 ## Away-mode wedge alarm channels (config/wedge-alarm)
 
 When away-mode injection wedges past `FM_MAX_DEFER_SECS`, the sub-supervisor raises a rate-limited alarm.
@@ -907,11 +927,13 @@ See [`trace-context.md`](trace-context.md) for carrier semantics, supported rout
 
 See [`fleet-ledger.md`](fleet-ledger.md) for the opt-in setup, record contract, and limits.
 
-## Attention page (config/attention-ledger)
+## Quarterdeck (config/quarterdeck)
 
-The presence of `config/attention-ledger` publishes this home's captain calls to the attention page, carries the captain's answers from it back into the backlog, and has firstmate keep the page's server running.
-Its optional `key=value` lines tune the page command, server, link, home identity, and automatic re-check; see [`attention-ledger.md`](attention-ledger.md) for the settings, the contract, and its limits.
-Absent, each producer performs one file test and nothing else.
+The presence of `config/quarterdeck` publishes this home's captain calls to Quarterdeck, carries the captain's answers from it back into the backlog, and has firstmate keep the page's server running.
+Its optional `key=value` lines tune the page command, server, link, home identity, and automatic re-check; see [`quarterdeck.md`](quarterdeck.md) for the settings, the contract, and its limits.
+`config/attention-ledger` remains accepted as a compatibility alias for one release when `config/quarterdeck` is absent.
+Move it with `mv config/attention-ledger config/quarterdeck` rather than creating an empty `config/quarterdeck`, which shadows the old file and drops its settings.
+Absent both files, each producer performs one file test and nothing else.
 
 ## Firstmate role (config/firstmate-role)
 
@@ -4234,6 +4256,7 @@ FM_BACKEND=             # optional runtime backend override for new spawns; tmux
 FM_T3CODE_ORIGIN=       # optional T3 Code server origin for bin/fm-t3-mcp.mjs login; the default is read from ~/.t3/userdata/server-runtime.json
 FM_TRACE_CONTEXT=       # optional trace-context override; see "Trace context propagation"
 FM_TASK_ID=             # internal task-worker marker fm-spawn.sh delivers to ship and scout environments, never set by hand; inherited primary hooks stand down, and bin/fm-test-run.sh refuses to execute in the repository primary checkout, while it is set
+FM_SUPERVISOR_SESSION=  # supervisor-session marker: fm-spawn.sh sets 1 for secondmates and clears it for ships and scouts, the operator's own launcher sets it for the primary; personal hooks outside this repository read it (see "Supervisor session marker")
 FM_TASK_INBOX=          # internal: absolute path of the task's steering inbox (state/<id>.inbox) that fm-spawn.sh exports into every ship, scout, and secondmate launch, never set by hand; the steering doorbell names "$FM_TASK_INBOX"
 HERDR_SESSION=default  # herdr-only: named session for normal backend ops; not enough for destructive cleanup (docs/herdr-backend.md)
 FM_BACKEND_HERDR_SUBMIT_POLLS=6  # herdr-only: agent-state samples spread across each Enter attempt's budget when confirming a submit (docs/herdr-backend.md "Current transport behavior")

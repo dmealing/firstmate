@@ -77,7 +77,8 @@ fm_merge_outcome_report() {  # <home> <state> <task-id> <pr-url> <origin> [autho
   [ -d "$state" ] && [ ! -L "$state" ] || return 1
 
   if destination=$(fm_parent_channel_destination "$home" "$state"); then
-    line="done [key=merged-$id]: merged $id $FM_PR_URL$suffix"
+    # A landed change is news for the captain and asks nothing of the parent.
+    line="done [key=merged-$id] [for=captain] [class=outcome]: merged $id $FM_PR_URL$suffix"
   else
     self_rc=$?
     [ "$self_rc" -eq 1 ] || return 3

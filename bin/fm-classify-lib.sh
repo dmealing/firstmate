@@ -549,38 +549,72 @@ status_line_at_epoch() {  # <status-line> -> epoch; nonzero when unknown
   printf '%s' "$epoch"
 }
 
-# Stamp only a newly emitted event. Preserve an existing tag, even malformed,
-# and preserve the event itself if the clock cannot be read. Never use this to
-# timestamp a copied historical line.
+# --- routing tags on firstmate-written lines ----------------------------------
+# A line firstmate's own commands append carries two routing tags right after
+# its time tag, both added by status_stamp_line:
+#   resolved [key=api-shape] [at=1788576000] [for=none] [class=receipt]: answered: use REST
+# [for=captain|firstmate|none] names who must read the line, and
+# [class=receipt|progress|outcome|question] names what kind of event it is.
+# The router (bin/fm-router.sh) reads them, and derives the same values with
+# status_line_route_tags for an untagged line, such as one a worker wrote.
+# A tag the writer already put in the head is kept, so a writer that knows
+# better (a captain question it relays) states it before stamping.
+# Default by verb: needs-decision and blocked are for firstmate, a question, so
+# a captain question is one whose writer says [for=captain]; done and failed are for firstmate, an outcome;
+# resolved and captain-held are for no one, a receipt; every other verb is for
+# no one, progress. The tags are part of the stamp: _fm_status_untimed removes
+# them with the time tag, so a stamped line's identity is still its bytes
+# before stamping.
+status_line_route_tags() {  # <status-line> <out-var> -> " [for=..] [class=..]" not yet in the head
+  local __fm_route_head __fm_route_verb __fm_route_for __fm_route_class __fm_route_out=''
+  __fm_route_head=${1%%:*}
+  status_line_verb "$1" __fm_route_verb
+  case "$__fm_route_verb" in
+    needs-decision|blocked) __fm_route_for=firstmate __fm_route_class=question ;;
+    done|failed) __fm_route_for=firstmate __fm_route_class=outcome ;;
+    resolved|captain-held) __fm_route_for=none __fm_route_class=receipt ;;
+    *) __fm_route_for=none __fm_route_class=progress ;;
+  esac
+  case "$__fm_route_head" in *\[for=*) ;; *) __fm_route_out=" [for=$__fm_route_for]" ;; esac
+  case "$__fm_route_head" in *\[class=*) ;; *) __fm_route_out="$__fm_route_out [class=$__fm_route_class]" ;; esac
+  printf -v "$2" '%s' "$__fm_route_out"
+}
+
+# Stamp only a newly emitted event with its time and routing tags. Preserve an
+# existing time tag, even malformed, and the event itself if the clock cannot
+# be read. Never use this to timestamp a copied historical line.
 status_stamp_line() {  # <new-status-line> -> line (without newline)
-  local head epoch
+  local head epoch tags
   case "$1" in
     *:*) head=${1%%:*} ;;
     *) printf '%s' "$1"; return 0 ;;
   esac
   case "$head" in *\[at=*) printf '%s' "$1"; return 0 ;; esac
   if epoch=$(date +%s); then
-    printf '%s [at=%s]:%s' "$head" "$epoch" "${1#*:}"
+    status_line_route_tags "$1" tags
+    printf '%s [at=%s]%s:%s' "$head" "$epoch" "$tags" "${1#*:}"
   else
     printf '%s' "$1"
   fi
 }
 
-# Characters status_stamp_line would insert into a line it stamps: the space,
-# the "[at=" and "]" delimiters, and the clock's own digit width. A writer that
-# caps a status line BEFORE the append stamps it must subtract this from its
-# cap, or the bytes actually appended overrun the cap that writer enforces and
-# every capped rendering downstream loses that much real note text. Zero when
-# the clock cannot be read, because then nothing is stamped either.
-status_stamp_width() {  # -> characters a stamp adds to a line
+# Characters status_stamp_line would insert into a line it stamps: the time
+# tag (space, "[at=", the clock's digits, "]") and the widest pair of routing
+# tags. A writer that caps a status line BEFORE the append stamps it must
+# subtract this from its cap, or the bytes actually appended overrun the cap
+# that writer enforces and every capped rendering downstream loses that much
+# real note text. Zero when the clock cannot be read, because then nothing is
+# stamped either.
+status_stamp_width() {  # -> characters a stamp adds to a line, at most
   local epoch tag
   epoch=$(date +%s) || { printf 0; return 0; }
   case "$epoch" in ''|*[!0-9]*) printf 0; return 0 ;; esac
-  tag=" [at=$epoch]"
+  tag=" [at=$epoch] [for=firstmate] [class=question]"
   printf '%s' "${#tag}"
 }
 
-# Strip the one well-formed time tag _fm_status_at_epoch accepts, for readers
+# Strip the one well-formed time tag _fm_status_at_epoch accepts, with the routing
+# tags status_stamp_line stamps right after it, for readers
 # that need a stamped line as the exact bytes it carried before stamping:
 # retry-dedup identity here, and the pending-reply escalation match in
 # bin/fm-pending-reply-lib.sh, which compares against its own literal spellings.
@@ -597,8 +631,12 @@ _fm_status_untimed() {  # <status-line> <out-var> -> line without a time tag
     __fm_untimed_head=${1%%:*}
     __fm_untimed_tag="[at=$__fm_untimed_epoch]"
     __fm_untimed_before=${__fm_untimed_head%%"$__fm_untimed_tag"*}
+    __fm_untimed_head=${__fm_untimed_head#*"$__fm_untimed_tag"}
+    # The routing tags status_stamp_line adds right after the time tag.
+    case "$__fm_untimed_head" in " [for="[a-z]*"]"*) __fm_untimed_head=${__fm_untimed_head#" [for="*"]"} ;; esac
+    case "$__fm_untimed_head" in " [class="[a-z]*"]"*) __fm_untimed_head=${__fm_untimed_head#" [class="*"]"} ;; esac
     printf -v "$2" '%s%s:%s' "${__fm_untimed_before% }" \
-      "${__fm_untimed_head#*"$__fm_untimed_tag"}" "${1#*:}"
+      "$__fm_untimed_head" "${1#*:}"
     return 0
   fi
   printf -v "$2" '%s' "$1"

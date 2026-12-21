@@ -90,6 +90,7 @@ Claude's `.claude/settings.json` Stop/StopFailure `asyncRewake` hook (`bin/fm-cl
 Do not run the hook as a manual arm from a tool turn: a short-lived tool process cannot own its park; its header and help own the invocation contract.
 The hook fires on every Stop and StopFailure, covering API-error turn ends that skip Stop entirely, except when `FM_TASK_ID` marks the pane a task worker.
 On either event, an eligible primary with supervision need admits one home-scoped owner, which foregrounds `bin/fm-watch-arm.sh` inside the hook-owned process tree.
+While a running [dispatcher](dispatcher.md#who-owns-the-wakes) owns the home's wakes, the hook parks on it and arms only after that ownership ends.
 If a session exits mid-cycle and leaves an orphaned auto-arm hook, the replacement session's first eligible Stop or StopFailure supersedes its claim, attaches to the running watcher through `bin/fm-watch-arm.sh`, and delivers the cycle's close.
 [`turnend-guard.md`](turnend-guard.md#auto-arm-generation-claim) owns the open-claim definition.
 While supervision is still needed, or the [supervision host](supervision-host.md#captain-outcomes) hands back captain outcomes, and away mode remains inactive, an actionable close wakes the idle session through exit 2.

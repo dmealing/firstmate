@@ -20,7 +20,7 @@ For a Lavish board-backed handoff, pass the reply through `bin/fm-procevent-lavi
 Prefer holding the work item the question gates over minting a new row; create a new task only when no work item exists to hold.
 The originating investigation or review is never its own inventory entry, so hold a separate task for the call and pass `--origin <origin-id>` so `complete` can check it.
 Put the question and its options in the hold reason, and keep one held task per genuine gate: a multi-question review is one held task pointing at its report, not a row per question. Represent that task with exactly one board card that consolidates its questions and options; never fan one task id into duplicate same-key cards.
-Register or re-hold through `bin/fm-captain-hold.sh hold`, which is idempotent per task id.
+Register or re-hold through `bin/fm-captain-hold.sh hold`, which is idempotent per task id and declares what a new hold asks (`--needs decision|action` or `--option`) when Quarterdeck is on; paused or queued work that asks nothing of the captain uses `bin/fm-captain-hold.sh pause`, never a captain hold.
 After inventorying the whole report and review surface, firstmate runs `bin/fm-captain-hold.sh complete` with every captain-held task id, or with `--none` when nothing waits on the captain.
 A scout may attest its own empty inventory only through the narrow command exception in its generated brief's Definition of done.
 For a non-empty inventory or a refused command, the scout reports to firstmate rather than writing metadata or backlog records.
@@ -77,6 +77,7 @@ The absence of a routed work item is not a divergence and the guard never requir
 
    ```sh
    bin/fm-captain-hold.sh hold sample-start-state --title "Choose the start state" \
+     --needs decision \
      --reason "Should the feature start enabled? A: Off until checks pass. B: On now."
    printf 'sample-start-state\tA\tOff until checks pass.\n' \
      | bin/fm-captain-hold.sh answers --source "captain interview"

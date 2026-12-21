@@ -40,6 +40,14 @@
 # process group of its own. docs/supervision-host.md "Engines" owns the
 # verified engine facts each argument list below is built from.
 #
+# Record-only turns: with FM_SUPERVISION_ENGINE_RECORD_ONLY=1 the turn still
+# offers the same tools, but loads no user, project, or local settings, allows
+# only Read, and denies every Bash command, including the read-only ones the
+# CLI would otherwise run unasked, so each command the engine asks to run is
+# refused unrun and listed in the result's permission_denials. The deny rule is
+# Bash(**): a bare Bash deny withholds the tool, leaving nothing to record. The
+# decision replay (bin/fm-decision-replay.sh) uses it; the host never sets it.
+#
 # Test seams: FM_SUPERVISION_ENGINE_CLAUDE_BIN names the claude executable
 # (default: claude on PATH), so a hermetic test can run a stub engine through
 # the real argument construction. FM_TEST_HARNESS pins the primary harness
@@ -338,6 +346,10 @@ _fm_engine_reap() {
 # <error-file> its diagnostics. While the turn runs, <pid-file> (when given)
 # holds the bounded process's pid and identity, so a restarted host can stop
 # an engine its crashed predecessor left running.
+# FM_SUPERVISION_ENGINE_MAX_TURNS bounds the turn's model calls: a turn stopped
+# there exits non-zero with result subtype "error_max_turns" and can be resumed.
+# FM_SUPERVISION_ENGINE_DENY names permission rules, one a line, that the turn may
+# never use.
 fm_supervision_engine_turn() {
   local engine=$1 model=$2 prompt=$3 message=$4 session=$5 mode=$6 timeout=$7 result=$8 errors=$9
   local pid_file=${10:-} bin grace i ledger watched rc home_phys root_phys state_phys identity recorded
@@ -350,10 +362,21 @@ fm_supervision_engine_turn() {
     claude)
       # The prompt is the first positional argument, ahead of the variadic
       # tool and directory options that would otherwise absorb it.
+      local permissions=(--allowedTools Bash Read)
+      [ "${FM_SUPERVISION_ENGINE_RECORD_ONLY:-}" != 1 ] \
+        || permissions=(--allowedTools Read --setting-sources '' --settings '{"permissions":{"deny":["Bash(**)"]}}')
+      if [ "${FM_SUPERVISION_ENGINE_RECORD_ONLY:-}" != 1 ] && [ -n "${FM_SUPERVISION_ENGINE_DENY:-}" ]; then
+        permissions+=(--settings "$(printf '%s\n' "$FM_SUPERVISION_ENGINE_DENY" \
+          | jq -Rsc '{permissions: {deny: (split("\n") | map(select(. != "")))}}')")
+      fi
       # shellcheck disable=SC2054 # Bash,Read is one --tools value.
       args=(-p "$(cat "$message")" --safe-mode --system-prompt-file "$prompt"
-        --tools Bash,Read --permission-mode dontAsk --allowedTools Bash Read
+        --tools Bash,Read --permission-mode dontAsk "${permissions[@]}"
         --model "$model" --output-format json)
+      case "${FM_SUPERVISION_ENGINE_MAX_TURNS:-}" in
+        ''|0*|*[!0-9]*) ;;
+        *) args+=(--max-turns "$FM_SUPERVISION_ENGINE_MAX_TURNS") ;;
+      esac
       root_phys=$(cd "$FM_ROOT" 2>/dev/null && pwd -P) || root_phys=$FM_ROOT
       home_phys=$(cd "$FM_HOME" 2>/dev/null && pwd -P) || home_phys=$FM_HOME
       state_phys=$(cd "$STATE" 2>/dev/null && pwd -P) || state_phys=$STATE

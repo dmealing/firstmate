@@ -1790,7 +1790,7 @@ fm_backend_herdr_server_ensure() {  # <session>
   fi
   (
     unset FM_HOME FM_ROOT_OVERRIDE FM_STATE_OVERRIDE FM_DATA_OVERRIDE FM_PROJECTS_OVERRIDE FM_CONFIG_OVERRIDE \
-      CURSOR_AGENT CURSOR_INVOKED_AS CLAUDECODE PI_CODING_AGENT FM_PI_HARNESS GROK_AGENT FM_SUPERVISION_MODEL
+      CURSOR_AGENT CURSOR_INVOKED_AS CLAUDECODE PI_CODING_AGENT FM_PI_HARNESS GROK_AGENT FM_SUPERVISION_MODEL FM_SUPERVISOR_SESSION
     HERDR_SESSION="$session" fm_backend_herdr_session_leader \
       "$(fm_backend_herdr_cli_client "$session")" server --session "$session" </dev/null >/dev/null 2>&1 &
   ) || return 1
@@ -3345,6 +3345,25 @@ fm_backend_herdr_capture() {  # <target> <lines>
   fi
   if [ -z "$out" ]; then
     out=$(fm_backend_herdr_cli "$FM_BACKEND_HERDR_SESSION" pane read "$FM_BACKEND_HERDR_PANE" --source visible 2>/dev/null) || return 1
+  fi
+  printf '%s' "$out" | tail -n "$lines"
+}
+
+# fm_backend_herdr_capture_ansi: bounded ANSI-styled pane capture
+# (`--format ansi`), matching fm_backend_herdr_capture's range and
+# sparse-viewport workaround without auto-starting a stopped server.
+fm_backend_herdr_capture_ansi() {  # <target> <lines>
+  fm_backend_herdr_target_observable "$1" || return 1
+  local lines=${2:-200} fetch out
+  case "$lines" in ''|*[!0-9]*) lines=200 ;; esac
+  fetch=$(fm_backend_herdr_viewport_rows "$FM_BACKEND_HERDR_SESSION" "$FM_BACKEND_HERDR_PANE" 2>/dev/null || true)
+  if [ -n "$fetch" ]; then
+    out=$(fm_backend_herdr_cli "$FM_BACKEND_HERDR_SESSION" pane read "$FM_BACKEND_HERDR_PANE" --source recent --lines "$fetch" --format ansi 2>/dev/null) || return 1
+  else
+    out=
+  fi
+  if [ -z "$out" ]; then
+    out=$(fm_backend_herdr_cli "$FM_BACKEND_HERDR_SESSION" pane read "$FM_BACKEND_HERDR_PANE" --source visible --format ansi 2>/dev/null) || return 1
   fi
   printf '%s' "$out" | tail -n "$lines"
 }

@@ -25,6 +25,7 @@
 #     [--needs decision|action] [--option <text>]... [--new-question]
 #   fm-captain-hold.sh answer <task-id> --decision-file <path> [--release]
 #   fm-captain-hold.sh defer <task-id> --until YYYY-MM-DD
+#   fm-captain-hold.sh pause <task-id> --reason <reason> [--until YYYY-MM-DD]
 #   fm-captain-hold.sh park <task-id> --decision-file <path>
 #   fm-captain-hold.sh pr-policy <task-id> <PR-url> <merged|closed|terminal> <close|release>
 #   fm-captain-hold.sh settle-pr <task-id> <PR-url>
@@ -68,21 +69,36 @@
 # of strings (at most 10, each one line of at most 200 bytes). An option written
 # `<choice> => <consequence>` records only <choice> as the clickable answer and
 # keeps <consequence> in a parallel `Captain hold consequences:` JSON array (an
-# empty string where an option has none), which the attention page shows as
+# empty string where an option has none), which Quarterdeck shows as
 # context. These lines sit in
 # the hold's leading header, before any resolution record, which is the only
 # place bin/fm-fleet-snapshot.sh reads them; no prose is matched to guess them.
 # Repeating an active hold without either flag keeps the recorded values, and
 # passing one replaces only that value; a new hold lifecycle starts without them.
-# With config/attention-ledger present, holding a task that is not already held
-# for the captain but already records a captain resolution is refused, printing
-# the newest recorded answer, unless `--new-question` says this is a genuinely
-# new question; this keeps a sweep from re-marking an answered call. The same
-# flag publishes the hold to the attention page after it is recorded
-# (docs/attention-ledger.md owns that contract).
+# With config/quarterdeck (or legacy config/attention-ledger) present, a new
+# captain hold requires `--needs decision|action` or at least one `--option`
+# (which already means a decision), refusing before writing anything and
+# pointing at `pause` for work that asks nothing of the captain; repeating an
+# already-open captain hold keeps working without those flags, and with neither
+# flag file present behaviour is unchanged.
+# With config/quarterdeck (or legacy config/attention-ledger) present, holding
+# a task that is not already held for the captain but already records a captain
+# resolution is refused, printing the newest recorded answer, unless
+# `--new-question` says this is a genuinely new question; this keeps a sweep
+# from re-marking an answered call. The same flag publishes the hold to
+# Quarterdeck after it is recorded (docs/quarterdeck.md owns that contract).
 #
 # `defer` moves only the date of an open captain call: the hold-set stamp, the
 # body, the reason, and any PR settlement policy stay as they are.
+#
+# `pause` holds existing open work with `tasks-axi hold --kind parked`,
+# encoding the reason through bin/fm-hold-reason-lib.sh like the other writers,
+# with an optional `--until YYYY-MM-DD` date gate. It records no captain
+# resolution (that is what `park` does), publishes nothing to Quarterdeck, and
+# publishes nothing on the parent channel. Repeating `pause` is
+# idempotent and may change the reason or date. Missing tasks, closed tasks,
+# and tasks under an open captain hold are refused so pausing never silently
+# withdraws a question.
 #
 # `park` is the "not sure I ever want this" answer. It records the captain's
 # words in a resolution block with mode `parked`, through the same writer as
@@ -283,7 +299,7 @@
 #
 # Parent channel: inside a secondmate home a task held for the captain, and its
 # answer, are captain-facing facts the moment they are recorded, so `hold`
-# publishes `needs-decision [key=captain-hold-<task>-<n>]` and `answer` (and
+# publishes `needs-decision [key=captain-hold-<task>-<n>] [for=captain]` and `answer` (and
 # `answers`) the matching `resolved` line on the parent channel through
 # bin/fm-parent-channel-lib.sh, whether or not the mate model appends anything.
 # <n> is the count of resolution records the body already carries plus one, so
@@ -299,14 +315,15 @@
 # cannot be written is reported as `actionable:` on stderr rather than undoing
 # the record; bin/fm-inactive-reconcile.sh's diagnostics name a broken binding.
 #
-# Attention page: with config/attention-ledger present, every resolution that
-# publishes a `resolved` parent line (answer, answers, park, PR settlement, and
-# both reconcile outcomes that close) also settles the call's attention-page
-# item, `reconcile note` refreshes it, and `hold` publishes it, all through
-# bin/fm-attention.sh. Like the parent channel, that page is a view of a record
-# already durable here, so a page that cannot be updated is reported as
-# `actionable:` on stderr and never undoes the backlog change. With the flag
-# absent each hook is one file test.
+# Quarterdeck: with config/quarterdeck (or legacy config/attention-ledger)
+# present, every resolution that publishes a `resolved` parent line (answer,
+# answers, park, PR settlement, and both reconcile outcomes that close) also
+# settles the call's Quarterdeck item, `reconcile note` refreshes it, and
+# `hold` publishes it, all through bin/fm-quarterdeck.sh. Like the parent
+# channel, Quarterdeck is a view of a record already durable here, so a page
+# that cannot be updated is reported as `actionable:` on stderr and never
+# undoes the backlog change. With neither flag present each hook is one file
+# test.
 set -eu
 
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
@@ -344,6 +361,7 @@ publish_parent_hold() {  # <task-id> <occurrence> <verb> <note> [until-date]
   PARENT_HOLD_PUBLISHED=0
   head="$verb [key=captain-hold-$id-$occurrence]"
   [ -z "$until" ] || head="$head [until=$until]"
+  [ "$verb" != needs-decision ] || head="$head [for=captain]"
   fm_parent_channel_report "$FM_HOME" "$STATE" \
     "$head: captain hold $id: $(fm_parent_channel_clean_note "$note")" \
     "captain-hold-$id-$occurrence" || rc=$?
@@ -351,16 +369,18 @@ publish_parent_hold() {  # <task-id> <occurrence> <verb> <note> [until-date]
     0|1) PARENT_HOLD_PUBLISHED=1 ;;
     *) printf 'actionable: task %s is held for the captain in this home but that did not reach the parent channel (rc=%s)\n' "$id" "$rc" >&2 ;;
   esac
-  [ "$verb" != resolved ] || attention_page settle "$id" "$occurrence"
+  [ "$verb" != resolved ] || quarterdeck_page settle "$id" "$occurrence"
 }
 
-# The opt-in attention page (docs/attention-ledger.md) is a view rebuilt from
+quarterdeck_enabled() { [ -e "$CONFIG/quarterdeck" ] || [ -e "$CONFIG/attention-ledger" ]; }
+
+# Opt-in Quarterdeck (docs/quarterdeck.md) is a view rebuilt from
 # this backlog, so a failure to update it is reported and never fatal.
-attention_page() {  # <subcommand> <args...>
-  [ -e "$CONFIG/attention-ledger" ] || return 0
+quarterdeck_page() {  # <subcommand> <args...>
+  quarterdeck_enabled || return 0
   FM_HOME="$FM_HOME" FM_STATE_OVERRIDE="$STATE" FM_DATA_OVERRIDE="$DATA" \
-    FM_CONFIG_OVERRIDE="$CONFIG" "$SCRIPT_DIR/fm-attention.sh" "$@" </dev/null >/dev/null \
-    || printf 'actionable: the attention page was not updated for %s %s; the next supervision sync retries it\n' \
+    FM_CONFIG_OVERRIDE="$CONFIG" "$SCRIPT_DIR/fm-quarterdeck.sh" "$@" </dev/null >/dev/null \
+    || printf 'actionable: Quarterdeck was not updated for %s %s; the next supervision sync retries it\n' \
       "$1" "${2:-}" >&2
 }
 
@@ -1290,16 +1310,23 @@ command_hold() {
     if [ "$existing_hold_kind" = captain ] && [ "$existing_held" = yes ]; then
       preserve_hold_set=1
     fi
-    if [ "$existing_hold_kind" != captain ] && [ "$new_question" = 0 ] && [ -e "$CONFIG/attention-ledger" ] \
+    if [ "$existing_hold_kind" != captain ] && [ "$new_question" = 0 ] && quarterdeck_enabled \
       && body_has_resolution_record "$(show_field "$show" body)"; then
       recorded=$(newest_recorded_answer "$(show_field "$show" body)")
       fail "task $id already records a captain resolution (mode $(recorded_resolution_mode "$(show_field "$show" body)" || printf unknown)): ${recorded:-no answer text}; pass --new-question to ask a genuinely new question"
+    fi
+    if [ "$existing_hold_kind" != captain ] && quarterdeck_enabled \
+      && [ -z "$needs" ] && [ "$options_given" = 0 ]; then
+      fail "new captain hold on $id must declare what it asks with --needs decision|action or at least one --option; to pause work that asks nothing of the captain, use: fm-captain-hold.sh pause $id --reason ..."
     fi
     if [ -n "$title" ]; then
       existing_title=$(show_field_value "$show" title)
       [ "$existing_title" = "$title" ] || fail "existing task $id has a different title"
     fi
   else
+    if quarterdeck_enabled && [ -z "$needs" ] && [ "$options_given" = 0 ]; then
+      fail "new captain hold on $id must declare what it asks with --needs decision|action or at least one --option; to pause work that asks nothing of the captain, use: fm-captain-hold.sh pause $id --reason ..."
+    fi
     [ -n "$title" ] || fail "--title is required to create task $id"
     validate_one_line title "$title"
     if [ -z "$repo" ] && [ -n "$origin" ] && [ -f "$STATE/$origin.meta" ]; then
@@ -1364,7 +1391,7 @@ command_hold() {
   task_show_or_fail "$id" "task $id disappeared while recording what it needs"
   write_hold_shape "$id" "$(show_field "$show" body)" "$needs" "$options_given" "$options_json" \
     "$consequences_json" "$preserve_hold_set" || exit $?
-  attention_page publish "$id"
+  quarterdeck_page publish "$id"
   printf '%s\n' "$id"
 }
 
@@ -1690,8 +1717,49 @@ command_defer() {
   plain=$(jq -cn --arg r "$reason" '{records:[{hold_reason:$r}]}' | fm_hold_reason_decode_stream json \
     | jq -r '.records[0].hold_reason') || plain=$reason
   publish_parent_hold "$id" "$occurrence" needs-decision "$plain" "$until"
-  attention_page publish "$id"
+  quarterdeck_page publish "$id"
   printf '%s\n' "$id"
+}
+
+command_pause() {
+  local id=${1:-} reason='' until='' show state hold_kind stored_reason
+  [ "$#" -ge 1 ] || { usage >&2; exit 2; }
+  shift
+  while [ "$#" -gt 0 ]; do
+    case "$1" in
+      --reason) [ "$#" -ge 2 ] || { usage >&2; exit 2; }; shift; reason=${1:-} ;;
+      --until) [ "$#" -ge 2 ] || { usage >&2; exit 2; }; shift; until=${1:-} ;;
+      *) usage >&2; exit 2 ;;
+    esac
+    shift
+  done
+  validate_slug task-id "$id"
+  [ -n "$reason" ] || fail "reason must not be empty"
+  stored_reason=$(fm_hold_reason_encode "$reason") || fail "could not encode the hold reason"
+  if [ -n "$until" ]; then
+    case "$until" in
+      [0-9][0-9][0-9][0-9]-[0-9][0-9]-[0-9][0-9]) : ;;
+      *) fail "--until must be a YYYY-MM-DD date: $until" ;;
+    esac
+  fi
+  acquire_task_control_lock "$id"
+  require_tasks_axi
+  task_show_or_fail "$id" "task $id is absent from this home's configured backlog (data directory $DATA)"
+  state=$(show_field "$show" state)
+  [ "$state" != "done" ] || fail "task $id is already closed; there is nothing to pause"
+  hold_kind=$(show_field_value "$show" hold_kind)
+  [ "$hold_kind" != captain ] \
+    || fail "task $id is under an open captain hold; answer it or park it first so pausing does not silently withdraw a question"
+  if [ -n "$until" ]; then
+    tasks_axi hold "$id" --reason "$stored_reason" --kind parked --until "$until" >/dev/null \
+      || fail "could not pause task $id"
+  else
+    tasks_axi hold "$id" --reason "$stored_reason" --kind parked >/dev/null \
+      || fail "could not pause task $id"
+  fi
+  task_show_or_fail "$id" "task $id disappeared while pausing it"
+  [ "$(show_field_value "$show" hold_kind)" = parked ] || fail "task $id did not retain its parked hold"
+  printf 'paused: %s\n' "$id"
 }
 
 # "Not sure I ever want this": record the captain's words, then trade the
@@ -2373,7 +2441,7 @@ reconcile_note() {
       reconcile_request_retire "$id" \
         || fail "could not retire the applied reconcile request for $id"
       command_open "$id" || fail "recording the reconcile note released captain-held task $id"
-      attention_page note "$id"
+      quarterdeck_page note "$id"
       printf 'still-open: %s\n' "$id"
       return 0
       ;;
@@ -2393,7 +2461,7 @@ reconcile_note() {
   reconcile_request_retire "$id" \
     || fail "could not retire the applied reconcile request for $id"
   command_open "$id" || fail "recording the reconcile note released captain-held task $id"
-  attention_page note "$id"
+  quarterdeck_page note "$id"
   printf 'still-open: %s\n' "$id"
 }
 
@@ -2720,6 +2788,7 @@ case "${1:-}" in
   hold) shift; command_hold "$@" ;;
   answer) shift; command_answer "$@" ;;
   defer) shift; command_defer "$@" ;;
+  pause) shift; command_pause "$@" ;;
   park) shift; command_park "$@" ;;
   answers) shift; command_answers "$@" ;;
   reconcile-requests) shift; command_reconcile_requests "$@" ;;

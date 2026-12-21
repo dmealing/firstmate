@@ -156,6 +156,34 @@ test_sweep_paused_held_blocked_rows_have_reasons() {
   pass "sweep: a paused, a held, and a blocked row each carry a typed reason"
 }
 
+test_sweep_parked_hold_is_typed_reason_and_not_ready() {
+  local home out ready_out
+  home=$(make_home pred-parked)
+  add_inflight "$home" inflight-paused %96 "working [at=$OLD]: waiting"
+  FM_HOME="$home" FM_STATE_OVERRIDE="$home/state" FM_DATA_OVERRIDE="$home/data" FM_CONFIG_OVERRIDE="$home/config" \
+    "$ROOT/bin/fm-captain-hold.sh" pause inflight-paused --reason "paused mid-flight" >/dev/null \
+    || fail "pause inflight-paused failed"
+  axi "$home" add queued-paused "Paused queued work" --kind ship --repo demo
+  FM_HOME="$home" FM_STATE_OVERRIDE="$home/state" FM_DATA_OVERRIDE="$home/data" FM_CONFIG_OVERRIDE="$home/config" \
+    "$ROOT/bin/fm-captain-hold.sh" pause queued-paused --reason "paused in queue" >/dev/null \
+    || fail "pause queued-paused failed"
+  axi "$home" add queued-dated-paused "Dated paused queued work" --kind ship --repo demo
+  FM_HOME="$home" FM_STATE_OVERRIDE="$home/state" FM_DATA_OVERRIDE="$home/data" FM_CONFIG_OVERRIDE="$home/config" \
+    "$ROOT/bin/fm-captain-hold.sh" pause queued-dated-paused --reason "paused until later" --until 2099-01-01 >/dev/null \
+    || fail "pause queued-dated-paused failed"
+  ready_out=$(FM_HOME="$home" FM_DATA_OVERRIDE="$home/data" "$ROOT/bin/fm-tasks-axi.sh" ready) \
+    || fail "ready failed"
+  assert_not_contains "$ready_out" "queued-paused" "a paused queued task must not appear in ready"
+  assert_not_contains "$ready_out" "queued-dated-paused" "a dated paused queued task must not appear in ready"
+  out=$(run_sweep "$home") || fail "sweep failed: $out"
+  assert_equals "progressing hold-parked" "$(row_of "$out" inflight-paused)" \
+    "a paused In-flight row must carry the typed reason hold-parked"
+  assert_equals "" "$(row_of "$out" queued-paused)" "a paused Queued row must not be reported as an orphan"
+  assert_equals "" "$(row_of "$out" queued-dated-paused)" "a dated paused Queued row must not be reported as an orphan"
+  assert_not_contains "$out" "orphan" "no paused row may be reported as an orphan"
+  pass "sweep: a parked hold carries the typed reason hold-parked and is not dispatched as ready work"
+}
+
 test_sweep_grace_and_live_worker_reasons() {
   local home out
   home=$(make_home pred-grace)
@@ -615,6 +643,7 @@ test_heartbeat_sweep_is_off_without_the_switch() {
 fm_test_run \
   test_sweep_flags_oct31_dead_worker_and_unlanded_work \
   test_sweep_paused_held_blocked_rows_have_reasons \
+  test_sweep_parked_hold_is_typed_reason_and_not_ready \
   test_sweep_grace_and_live_worker_reasons \
   test_sweep_finished_and_unanswered_live_workers \
   test_sweep_worker_exited_to_shell_is_an_orphan \

@@ -1,0 +1,140 @@
+# Dispatcher
+
+The dispatcher is an opt-in, always-on process with no model in it.
+It gives each of a home's wakes to a script or to one fresh decision conversation, so the long primary conversation is no longer re-read for every event.
+A home without `config/dispatcher` supervises exactly as it does today.
+
+This page owns the design, its limits, and the switch-on, check, and switch-back steps.
+The mechanics live in the script headers: [`bin/fm-dispatcher.sh`](../bin/fm-dispatcher.sh) for one pass and the service's exit codes, [`bin/fm-dispatcher-lib.sh`](../bin/fm-dispatcher-lib.sh) for the ownership rule and the records, [`bin/fm-decision.sh`](../bin/fm-decision.sh) for one event from decision to acknowledgement, [`bin/fm-followup.sh`](../bin/fm-followup.sh) for follow-ups, and [`bin/fm-catch-up.sh`](../bin/fm-catch-up.sh) for the catch-up.
+
+## What happens to a wake
+
+1. The watcher, which the dispatcher runs as its child, queues the wake as it does today.
+2. The dispatcher groups the queued rows of one task into one event.
+3. The router ([`bin/fm-router.sh`](../bin/fm-router.sh)) classes the event by fixed rules, and anything it does not know goes to a model.
+4. The event is recorded, shown on [Quarterdeck](quarterdeck.md), or given to one fresh conversation.
+5. The result is written to the journal, and only then is the wake acknowledged.
+   An event that is only recorded has the router's own ledger record as its line.
+
+A decision conversation reads four things: a prompt that is the same in every home, the home's state card, the event's own new status lines, and one task card with what the captain was last told about that task.
+A line too long to show whole ends in a visible cut marker that names where to read the rest.
+The conversation has a bound on its model calls; one that reaches it gets a single closing call to say what it did and what is left.
+
+The journal is the `decision.made` record in the [fleet ledger](fleet-ledger.md).
+A status line its writer tagged for the captain is told by the script, whatever the conversation answered.
+News for the captain goes to Quarterdeck, and news Quarterdeck did not accept is kept and sent again.
+
+## Who owns the wakes
+
+The dispatcher owns the queue only while it is running, its heartbeat is fresh, the home is opted in, and no away or quiet record exists.
+In every other state the ordinary supervision of the live session applies, with nobody having to tell the session.
+
+- While the dispatcher owns the queue, the session's drain, watcher arm, turn-end check, and guard warnings step aside.
+- Rows the session had already drained stay with it until it acknowledges them or the claim ages out.
+- A decision holds its task's supervision lease, so the session and a decision never act on one task at the same time.
+- After a dispatcher dies, a decision that is still running keeps its own rows and the session takes the rest.
+
+## What a decision may do
+
+A decision acts only through firstmate's commands and gains no authority from the dispatcher.
+The merge, teardown, discard, and captain-hold rules that bind firstmate bind it, and it cannot waive a check, force, or discard.
+A question for the captain becomes a captain hold; plain news asks nothing.
+It cannot override a quota limit, run `bin/fm-update.sh`, or restart a live second mate (or schedule a follow-up to do either): the engine is started with quota-override, update, and second-mate restart/relaunch commands denied, and the prompt also bars `bin/fm-control.sh` `relaunch` or `exit` on a second mate, leaving updates to report and restarts to the captain's word in the live session.
+A decision steers only the home or task its event concerns and never messages several homes; anything wider belongs in its summary or for the captain.
+While the captain is away or in quiet mode, the dispatcher stands down and today's supervision for that mode runs.
+
+## The live session
+
+The session gets no wakes.
+When the captain types, a prompt hook adds a catch-up of at most 1,500 characters, which is under 500 tokens, listing the decisions made since the last one.
+The session records a promise it makes to the captain with `bin/fm-followup.sh add` or `note` before its turn ends, so that later decisions see it.
+
+## If the dispatcher dies
+
+The service unit restarts it, and every restart continues from files: an event with a recorded outcome is finished without another conversation.
+Five starts within ten minutes end the restarts and post an item on Quarterdeck.
+
+The session's Stop hook waits beside a healthy dispatcher at no model cost.
+When the dispatcher is lost, that hook posts an item and arms ordinary supervision, which wakes the session with the queued rows.
+The hook can wait about eight hours; after that a detached lookout takes over, which can post the item but cannot wake an idle session.
+In that case, type anything in the session.
+
+When three conversations in a row fail to answer, the dispatcher treats the engine as down, keeps the events queued, and tries one now and then.
+`status` says so, and an event that has waited half an hour becomes an item on Quarterdeck.
+
+## Requirements
+
+- A Claude primary, because the Stop and prompt hooks above are Claude's.
+- `config/fleet-ledger`, which holds the journal.
+- `config/quarterdeck` (or legacy `config/attention-ledger`), with a Quarterdeck command that accepts `info` items.
+
+The service refuses to start without either file.
+
+## Switch on
+
+Do this for one home at a time, from that home's directory, with `FM_HOME` set to it.
+
+1. Read the replay for this home first.
+   `bin/fm-decision-replay.sh --help` explains how to replay recorded wakes without running any command, and the judge sheet it writes is for someone who did not build the change.
+   Do not switch on while a judged replay shows an event the captain needed and was not told about.
+2. Create the two required files if they are absent, then opt in:
+
+   ```sh
+   touch "$FM_HOME/config/fleet-ledger"
+   [ -e "$FM_HOME/config/attention-ledger" ] && [ ! -e "$FM_HOME/config/quarterdeck" ] \
+     && mv "$FM_HOME/config/attention-ledger" "$FM_HOME/config/quarterdeck"
+   touch "$FM_HOME/config/quarterdeck"
+   touch "$FM_HOME/config/dispatcher"
+   ```
+
+   If `config/attention-ledger` exists, the `mv` keeps its settings.
+   A new empty `config/quarterdeck` beside it would shadow it and change the home id.
+
+   [`configuration.md`](configuration.md#dispatcher-configdispatcher) describes what the file may hold.
+3. Restart the home's primary session, so it runs the current hooks.
+4. Install the service, with one unit name per home:
+
+   ```sh
+   bin/fm-dispatcher.sh unit > ~/.config/systemd/user/fm-dispatcher-<home>.service
+   systemctl --user daemon-reload
+   systemctl --user enable --now fm-dispatcher-<home>.service
+   ```
+
+   The unit records the current `PATH` and, when set, `CLAUDE_CONFIG_DIR`, so print it from a shell in which `claude` is logged in.
+   User services stop at logout unless `loginctl enable-linger` is on.
+   Without systemd, run `bin/fm-dispatcher.sh run` under any supervisor that does not restart it after exit 78.
+
+A watcher the session had already armed may still deliver one last wake to the session.
+
+## Check
+
+- `bin/fm-dispatcher.sh status` prints who owns the wakes, the running decisions, and any news still waiting, and exits 0 while the dispatcher owns them.
+- `bin/fm-followup.sh list` prints the waiting follow-ups.
+- `grep '"decision.made"' "$FM_HOME/state/fleet-ledger.jsonl" | tail` shows the latest decisions.
+- `systemctl --user status fm-dispatcher-<home>.service` and `journalctl --user -u fm-dispatcher-<home>.service` show the service.
+
+Expect a `decision.made` record within a few minutes of the next worker event, and no wake in the live session.
+
+## Switch back
+
+1. Remove the opt-in:
+
+   ```sh
+   rm "$FM_HOME/config/dispatcher"
+   ```
+
+   The dispatcher queues every waiting follow-up as an ordinary wake, stops its watcher, and exits without being restarted.
+   Rows that were not finished stay in the queue.
+2. Disable the unit: `systemctl --user disable --now fm-dispatcher-<home>.service`.
+3. Type anything in the live session.
+   Its next turn end arms ordinary supervision, which presents the queued rows.
+4. Confirm that `bin/fm-dispatcher.sh status` says it is off.
+
+A decision that was already running finishes its own event.
+
+## Limits
+
+- Several homes share one machine-wide cap on concurrent decisions, and nothing shares it between machines.
+- A home's decisions use the login the service was started with, and do not move to another account when that one runs out of quota.
+- A decision cannot see the live session's conversation, only what was journaled or recorded as a hold, so a promise that was never recorded is unknown to it.
+- A captain hold raises a wake on its date only while [`config/open-decision-reminders`](configuration.md#open-decision-reminders-configopen-decision-reminders) exists, and only from its recorded `--until` date; a deadline written only in the hold's text is not covered.

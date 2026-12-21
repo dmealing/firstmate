@@ -15,7 +15,10 @@
 # bin/fm-parent-channel-lib.sh from this unstamped payload:
 #   <state> [key=child-outcome-<child>-<state>-<fp8>]: child <child> <state>: <note> [pr=<url>] [mode=<mode>] [yolo=<posture>] [report=data/<child>/report.md]
 # carrying the child's recorded PR, delivery mode, merge posture, and scout
-# report pointer, without consulting fm-crew-state.sh. A ship `done:` is
+# report pointer, without consulting fm-crew-state.sh. A done whose note is only
+# `PR <url> checks green`, on a child whose merge posture is on, is tagged
+# [for=none] [class=progress] (fm-classify-lib.sh owns the tags): this home lands
+# that PR itself. A ship `done:` is
 # published only when bin/fm-dod-lib.sh accepts the named head, so an
 # unpushed copy is not reported upstream as ready. The cadence path uses
 # fm-crew-state.sh, which applies the same gate: a no-mistakes
@@ -470,10 +473,10 @@ home_secondmate_id() {
 }
 
 report_to_parent() { # <task> <state> <outcome-key> <fingerprint> <pr>
-  local task=$1 state=$2 outcome_key=$3 fingerprint=$4 pr=$5 line
+  local task=$1 state=$2 outcome_key=$3 fingerprint=$4 pr=$5 line suffix=
   line="$state [key=$outcome_key]: inactive terminal child=$task fingerprint=$fingerprint"
-  [ -z "$pr" ] || line="$line pr=$pr"
-  fm_parent_channel_report "$FM_HOME" "$STATE" "$line"
+  [ -z "$pr" ] || suffix=" pr=$pr"
+  fm_parent_channel_report "$FM_HOME" "$STATE" "$line" '' "$suffix"
 }
 
 # Queue the once-per-record notice that a parent report could not be written.
@@ -538,7 +541,7 @@ claim_inactive_report_for_ledger() { # <task> <incarnation> <state> <ledger-fing
 # delivered, or nothing is owed, and 1 when it is owed but the parent channel
 # could not be written (the notice is queued once per record).
 report_child_ledger_locked() { # <id> <meta>
-  local id=$1 meta=$2 status last previous state note pr mode yolo data incarnation fingerprint predecessor_head outcome_key line
+  local id=$1 meta=$2 status last previous state note pr mode yolo data incarnation fingerprint predecessor_head outcome_key line suffix='' tags=''
   status="$STATE/$id.status"
   last=$(child_terminal_ledger_line "$status") || return 0
   state=$(status_line_verb "$last")
@@ -569,14 +572,21 @@ report_child_ledger_locked() { # <id> <meta>
   mode=$(clean_field "$(meta_field "$meta" mode)")
   yolo=$(clean_field "$(meta_field "$meta" yolo)")
   data="${FM_DATA_OVERRIDE:-$FM_HOME/data}"
-  line="$state [key=$outcome_key]: child $id $state: $note"
-  [ -z "$pr" ] || line="$line pr=$pr"
-  [ -z "$mode" ] || line="$line mode=$mode"
-  [ -z "$yolo" ] || line="$line yolo=$yolo"
-  if [ -f "$data/$id/report.md" ] && [ ! -L "$data/$id/report.md" ]; then
-    line="$line report=data/$id/report.md"
+  # A green PR this home lands itself asks nothing of the parent, but only when
+  # the child's note says nothing else: extra words may hold a finding.
+  if [ "$state" = "done" ] && [ "$yolo" = on ] && [ -n "$pr" ]; then
+    case "$note" in
+      "PR $pr checks green"|"PR $pr checks green.") tags=' [for=none] [class=progress]' ;;
+    esac
   fi
-  if fm_parent_channel_report "$FM_HOME" "$STATE" "$line"; then
+  line="$state [key=$outcome_key]$tags: child $id $state: $note"
+  [ -z "$pr" ] || suffix=" pr=$pr"
+  [ -z "$mode" ] || suffix="$suffix mode=$mode"
+  [ -z "$yolo" ] || suffix="$suffix yolo=$yolo"
+  if [ -f "$data/$id/report.md" ] && [ ! -L "$data/$id/report.md" ]; then
+    suffix="$suffix report=data/$id/report.md"
+  fi
+  if fm_parent_channel_report "$FM_HOME" "$STATE" "$line" '' "$suffix"; then
     mark_reported "$RECORD_PENDING" || return 1
     return 0
   fi

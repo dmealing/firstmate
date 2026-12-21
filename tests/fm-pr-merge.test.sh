@@ -2508,6 +2508,7 @@ test_gitlab_missing_tool_refuses_before_recording() {
       || fail "gitlab-no-$tool: the $tool-free search path lost the $other mock as well"
 
     set +e
+    FM_HOME="${FM_TEST_HOME:-$case_dir/home}" \
     FM_ROOT_OVERRIDE="$ROOT" \
     FM_STATE_OVERRIDE="$case_dir/state" \
     FM_TEST_GH_AXI_LOG="$case_dir/gh-axi.log" \
@@ -2771,6 +2772,7 @@ test_forgejo_missing_tool_refuses_before_recording() {
       || fail "forgejo-no-$tool: the $tool-free search path lost the $other mock as well"
 
     set +e
+    FM_HOME="${FM_TEST_HOME:-$case_dir/home}" \
     FM_ROOT_OVERRIDE="$ROOT" \
     FM_STATE_OVERRIDE="$case_dir/state" \
     FM_TEST_GH_AXI_LOG="$case_dir/gh-axi.log" \
@@ -3619,13 +3621,13 @@ test_secondmate_merge_reports_upward_once() {
   FM_TEST_HOME="$case_dir/home" run_pr_merge "$case_dir" task-x1 "$url" \
     >"$case_dir/stdout" 2>"$case_dir/stderr" || fail "secondmate-merge-reports: merge failed"
 
-  assert_grep "done [key=merged-task-x1]: merged task-x1 $url" <(sed -E 's/ \[at=[0-9]+\]//' "$replies") \
+  assert_grep "done [key=merged-task-x1] [for=captain] [class=outcome]: merged task-x1 $url" <(sed -E 's/ \[at=[0-9]+\]( \[for=[a-z]+\])?( \[class=[a-z]+\])?//' "$replies") \
     "secondmate-merge-reports: the landed PR was not reported upward"
   [ "$(grep -c 'merged-task-x1' "$replies")" -eq 1 ] \
     || fail "secondmate-merge-reports: one merge produced more than one upward merge line"
   # The merge path registers the PR first, and that registration publishes the
   # child's ready line on the same channel from fm-pr-check itself.
-  assert_grep "done [key=child-pr-task-x1]: child task-x1 PR ready: $url" <(sed -E 's/ \[at=[0-9]+\]//' "$replies") \
+  assert_grep "done [key=child-pr-task-x1]: child task-x1 PR ready: $url" <(sed -E 's/ \[at=[0-9]+\]( \[for=[a-z]+\])?( \[class=[a-z]+\])?//' "$replies") \
     "secondmate-merge-reports: the registration's ready line was not reported upward"
 
   # The same merge again: the forge accepts it in this fixture, so only the
@@ -3651,7 +3653,7 @@ test_secondmate_merge_reports_on_the_local_route() {
   FM_TEST_HOME="$case_dir/home" run_pr_merge "$case_dir" task-x1 "$url" \
     >"$case_dir/stdout" 2>"$case_dir/stderr" || fail "secondmate-merge-local: merge failed"
 
-  assert_grep "done [key=merged-task-x1]: merged task-x1 $url" <(sed -E 's/ \[at=[0-9]+\]//' "$parent_status") \
+  assert_grep "done [key=merged-task-x1] [for=captain] [class=outcome]: merged task-x1 $url" <(sed -E 's/ \[at=[0-9]+\]( \[for=[a-z]+\])?( \[class=[a-z]+\])?//' "$parent_status") \
     "secondmate-merge-local: the landed PR did not reach the parent home's channel"
   [ ! -e "$case_dir/state/parent-replies.status" ] \
     || fail "secondmate-merge-local: a local-route report also wrote the remote reply channel"
@@ -3710,8 +3712,8 @@ test_gitlab_merge_reports_upward() {
   FM_TEST_HOME="$case_dir/home" run_pr_merge "$case_dir" task-x1 "$url" \
     >"$case_dir/stdout" 2>"$case_dir/stderr" || fail "gitlab-merge-reports: merge failed"
 
-  assert_grep "done [key=merged-task-x1]: merged task-x1 $url" \
-    <(sed -E 's/ \[at=[0-9]+\]//' "$case_dir/state/parent-replies.status") \
+  assert_grep "done [key=merged-task-x1] [for=captain] [class=outcome]: merged task-x1 $url" \
+    <(sed -E 's/ \[at=[0-9]+\]( \[for=[a-z]+\])?( \[class=[a-z]+\])?//' "$case_dir/state/parent-replies.status") \
     "gitlab-merge-reports: a landed merge request was not reported upward"
   pass "a landed GitLab merge request is reported upward on the same channel"
 }
@@ -3801,7 +3803,7 @@ test_distinct_merged_prs_keep_distinct_wakes() {
     || fail "distinct-merge-wakes: first merge wake was missing or duplicated"
   [ "$(grep -c -F "$second_url" "$case_dir/state/.wake-queue")" -eq 1 ] \
     || fail "distinct-merge-wakes: second merge wake was missing or duplicated"
-  FM_STATE_OVERRIDE="$case_dir/state" "$ROOT/bin/fm-wake-drain.sh" \
+  FM_HOME="$case_dir/home" FM_STATE_OVERRIDE="$case_dir/state" "$ROOT/bin/fm-wake-drain.sh" \
     >"$case_dir/drain.out" 2>"$case_dir/drain.err" \
     || fail "distinct-merge-wakes: wake drain failed"
   assert_grep "$first_url" "$case_dir/drain.out" \

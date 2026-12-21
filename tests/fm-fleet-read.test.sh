@@ -42,7 +42,17 @@ make_case() {
 printf '%s\n' "$*" >> "$FAKE_LOG"
 [ "$1" != -S ] || shift 2
 case "$1" in
-  capture-pane) for i in 1 2 3 4 5 6; do printf 'screen line %s\n' "$i"; done ;;
+  capture-pane)
+    case " $* " in
+      *" -e "*)
+        [ "${FAKE_TMUX_ANSI_FAIL:-0}" != 1 ] || exit 1
+        for i in 1 2 3 4 5 6; do printf '\033[32mscreen line %s\033[0m\n' "$i"; done
+        ;;
+      *)
+        for i in 1 2 3 4 5 6; do printf 'screen line %s\n' "$i"; done
+        ;;
+    esac
+    ;;
   *) exit 1 ;;
 esac
 SH
@@ -109,23 +119,28 @@ PY
 field() { printf '%s\n' "$1" | jq -cS "$2"; }
 
 test_screen_reads_the_backend_capture_and_sends_no_keys() {
-  local d out before
+  local d out before expected_log
   d=$(make_case screen)
   before=$(home_digest "$d")
   out=$(rd "$d" screen task --lines 4)
   assert_equals '"fm-fleet-read.screen.v1"' "$(field "$out" .schema)" 'schema'
   assert_equals '["screen line 3","screen line 4","screen line 5","screen line 6"]' "$(field "$out" .lines)" 'last N lines'
+  assert_equals '"screen line 3\nscreen line 4\nscreen line 5\nscreen line 6"' "$(field "$out" .text)" 'plain text unchanged'
+  assert_equals '["\u001b[32mscreen line 3\u001b[0m","\u001b[32mscreen line 4\u001b[0m","\u001b[32mscreen line 5\u001b[0m","\u001b[32mscreen line 6\u001b[0m"]' \
+    "$(field "$out" .ansi_lines)" 'tmux ANSI lines'
   assert_equals '4' "$(field "$out" .lines_requested)" 'requested lines'
-  assert_equals 'capture-pane -p -t fmsess:fm-task -S -4' "$(cat "$d/log")" 'only a capture reached tmux'
+  expected_log=$(printf '%s\n%s' 'capture-pane -p -t fmsess:fm-task -S -4' 'capture-pane -p -e -t fmsess:fm-task -S -4')
+  assert_equals "$expected_log" "$(cat "$d/log")" 'only plain and ansi captures reached tmux'
   assert_equals "$before" "$(home_digest "$d")" 'screen wrote to the home or task copy'
   fm_write_meta "$d/fmhome/state/mate.meta" "kind=secondmate" "remote_host=elsewhere" "window=x:y"
   out=$(rd "$d" screen mate)
   assert_equals '{"available":false,"reason":"remote"}' "$(field "$out" '{available,reason}')" 'remote mate'
-  assert_equals 'capture-pane -p -t fmsess:fm-task -S -4' "$(cat "$d/log")" 'a remote mate was captured locally'
+  assert_equals "$expected_log" "$(cat "$d/log")" 'a remote mate was captured locally'
   : > "$d/log"
   printf 'tmux_socket=%s\n' "$d/sock" >> "$d/fmhome/state/task.meta"
   rd "$d" screen task --lines 4 >/dev/null
-  assert_equals "-S $d/sock capture-pane -p -t fmsess:fm-task -S -4" "$(cat "$d/log")" 'capture used the recorded tmux server'
+  expected_log=$(printf '%s\n%s' "-S $d/sock capture-pane -p -t fmsess:fm-task -S -4" "-S $d/sock capture-pane -p -e -t fmsess:fm-task -S -4")
+  assert_equals "$expected_log" "$(cat "$d/log")" 'captures used the recorded tmux server'
   cat > "$d/fakebin/herdr" <<'SH'
 #!/usr/bin/env bash
 printf 'herdr %s\n' "$*" >> "$FAKE_LOG"
@@ -137,7 +152,86 @@ SH
   out=$(rd "$d" screen herd)
   assert_equals '{"available":false,"reason":"capture-failed"}' "$(field "$out" '{available,reason}')" 'stopped herdr'
   assert_equals 'herdr status --json --session sess' "$(cat "$d/log")" 'a stopped herdr server was only queried'
-  pass 'screen returns bounded capture text and never steers'
+  pass 'screen returns bounded capture text and ansi_lines without steering'
+}
+
+test_screen_ansi_lines_for_herdr_failure_and_unsupported_runtime() {
+  local d out before htag
+  d=$(make_case screen-ansi)
+  fm_write_meta "$d/fmhome/state/herd.meta" "backend=herdr" "window=sess:w1:p2"
+  fm_write_meta "$d/fmhome/state/hctask.meta" "backend=hc" "window=hcsess:t1"
+  before=$(home_digest "$d")
+
+  # 1. tmux ANSI capture failure omits ansi_lines while keeping lines and text intact.
+  out=$(FAKE_TMUX_ANSI_FAIL=1 rd "$d" screen task --lines 3)
+  assert_equals 'true' "$(field "$out" .available)" 'tmux fallback available'
+  assert_equals '["screen line 4","screen line 5","screen line 6"]' "$(field "$out" .lines)" 'tmux fallback lines'
+  assert_equals '"screen line 4\nscreen line 5\nscreen line 6"' "$(field "$out" .text)" 'tmux fallback text'
+  assert_equals 'false' "$(field "$out" 'has("ansi_lines")')" 'ansi_lines omitted when tmux -e fails'
+
+  # 2. Stub herdr returns ansi_lines via `pane read ... --format ansi` and keeps lines/text plain.
+  cat > "$d/fakebin/herdr" <<'SH'
+#!/usr/bin/env bash
+printf 'herdr %s\n' "$*" >> "$FAKE_LOG"
+case "$1 ${2:-}" in
+  "status --json")
+    printf '{"client":{"protocol":19},"server":{"running":true,"compatible":true,"protocol":19}}\n'
+    ;;
+  "pane get")
+    printf '{"result":{"pane":{"scroll":{"viewport_rows":10}}}}\n'
+    ;;
+  "pane read")
+    case " $* " in
+      *" --format ansi "*)
+        [ "${FAKE_HERDR_ANSI_FAIL:-0}" != 1 ] || exit 1
+        printf '\033[31mherdr 1\033[0m\n\033[33mherdr 2\033[0m\n\033[34mherdr 3\033[0m\n'
+        ;;
+      *)
+        printf 'herdr 1\nherdr 2\nherdr 3\n'
+        ;;
+    esac
+    ;;
+  *) exit 1 ;;
+esac
+SH
+  chmod +x "$d/fakebin/herdr"
+  : > "$d/log"
+  out=$(rd "$d" screen herd --lines 2)
+  assert_equals 'true' "$(field "$out" .available)" 'herdr screen available'
+  assert_equals '["herdr 2","herdr 3"]' "$(field "$out" .lines)" 'herdr plain lines'
+  assert_equals '"herdr 2\nherdr 3"' "$(field "$out" .text)" 'herdr plain text'
+  assert_equals '["\u001b[33mherdr 2\u001b[0m","\u001b[34mherdr 3\u001b[0m"]' \
+    "$(field "$out" .ansi_lines)" 'herdr ansi_lines'
+  assert_grep 'herdr pane read w1:p2 --source recent --lines 10 --format ansi' "$d/log" \
+    'herdr ansi capture did not request --format ansi'
+
+  # 3. Stub herdr ANSI capture failure omits ansi_lines while keeping lines and text intact.
+  out=$(FAKE_HERDR_ANSI_FAIL=1 rd "$d" screen herd --lines 2)
+  assert_equals 'true' "$(field "$out" .available)" 'herdr fallback available'
+  assert_equals '["herdr 2","herdr 3"]' "$(field "$out" .lines)" 'herdr fallback lines'
+  assert_equals '"herdr 2\nherdr 3"' "$(field "$out" .text)" 'herdr fallback text'
+  assert_equals 'false' "$(field "$out" 'has("ansi_lines")')" 'ansi_lines omitted when herdr --format ansi fails'
+
+  # 4. Runtime backend without formatted capture support omits ansi_lines.
+  htag=$(FM_HOME="$d/fmhome" bash -c '. "$1/bin/fm-backend-hometag-lib.sh"; fm_backend_hometag' _ "$ROOT")
+  cat > "$d/fakebin/hc" <<SH
+#!/usr/bin/env bash
+case "\$1" in
+  get) printf '{"state":"live","labels":{"firstmate.task":"fm-hctask","firstmate.home":"%s"}}\n' "$htag" ;;
+  read) printf 'hc line 1\nhc line 2\n' ;;
+  *) exit 1 ;;
+esac
+SH
+  chmod +x "$d/fakebin/hc"
+  ln -sf hc "$d/fakebin/herdr-core"
+  out=$(FM_HC_BIN="$d/fakebin/hc" rd "$d" screen hctask --lines 2)
+  assert_equals 'true' "$(field "$out" .available)" 'hc screen available'
+  assert_equals '["hc line 1","hc line 2"]' "$(field "$out" .lines)" 'hc plain lines'
+  assert_equals '"hc line 1\nhc line 2"' "$(field "$out" .text)" 'hc plain text'
+  assert_equals 'false' "$(field "$out" 'has("ansi_lines")')" 'ansi_lines omitted for unsupported runtime'
+
+  assert_equals "$before" "$(home_digest "$d")" 'ansi screen reads wrote to the home or task copy'
+  pass 'screen supplies ansi_lines for herdr and omits it on failure or unsupported runtimes'
 }
 
 test_commits_lists_the_task_branch_since_its_base() {
@@ -388,6 +482,7 @@ test_refusals() {
 
 fm_test_run \
   test_screen_reads_the_backend_capture_and_sends_no_keys \
+  test_screen_ansi_lines_for_herdr_failure_and_unsupported_runtime \
   test_commits_lists_the_task_branch_since_its_base \
   test_validation_reports_the_newest_run_steps_and_findings \
   test_checks_summarize_and_cache_the_recorded_pr \

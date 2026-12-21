@@ -120,7 +120,7 @@ SH
 watch_bg() {  # <state> <fakebin> <out> [extra env assignments...]
   local state=$1 fakebin=$2 out=$3
   shift 3
-  PATH="$fakebin:$PATH" FM_STATE_OVERRIDE="$state" \
+  PATH="$fakebin:$PATH" FM_HOME="$(dirname "$state")" FM_STATE_OVERRIDE="$state" \
     FM_CREW_STATE_BIN="$fakebin/fm-crew-state.sh" \
     FM_FAKE_CREW_STATE='state: working · source: run-step · validating (running)' \
     FM_POLL=1 FM_SIGNAL_GRACE=1 FM_CHECK_INTERVAL=999999 FM_HEARTBEAT=999999 \
@@ -199,6 +199,33 @@ test_write_is_durable_and_exact() {
   [ "$doorbell3" = "$doorbell" ] \
     || fail "a record already acknowledged into handled/ must still ring its own inbox, got: $doorbell3"
   pass "inbox: a steer is written durably and round-trips byte-exact with a self-describing doorbell"
+}
+
+# The acknowledgement script moves a handled record and writes its receipt
+# itself, so no model turn spends a status line on it: the receipt lands in
+# handled/receipts.log, the task's status log stays untouched, a repeat is a
+# quiet no-op, and a non-record name is refused.
+test_ack_script_writes_the_receipt() {
+  local state rec rec2 inbox out
+  state="$TMP_ROOT/ack/state"; mkdir -p "$state"
+  rec=$(inbox_lib "$state" fm_task_inbox_write "$state" t1 "first") || fail "inbox write failed"
+  rec2=$(inbox_lib "$state" fm_task_inbox_write "$state" t1 "second") || fail "second inbox write failed"
+  inbox="$state/t1.inbox"
+  "$ROOT/bin/fm-task-inbox-ack.sh" "$inbox" "${rec##*/}" "${rec2##*/}" \
+    || fail "the acknowledgement script failed"
+  [ -f "$inbox/handled/001.msg" ] && [ -f "$inbox/handled/002.msg" ] \
+    || fail "the acknowledgement script did not move both records into handled/"
+  [ ! -e "$rec" ] && [ ! -e "$rec2" ] || fail "an acknowledged record stayed in the inbox"
+  [ "$(grep -c '^received \[at=[0-9][0-9]*\]: 00[12]\.msg handled$' "$inbox/handled/receipts.log")" -eq 2 ] \
+    || fail "the receipt log does not hold one receipt per record: $(cat "$inbox/handled/receipts.log" 2>/dev/null)"
+  [ ! -e "$state/t1.status" ] || fail "the acknowledgement wrote a status line"
+  "$ROOT/bin/fm-task-inbox-ack.sh" "$inbox" 001.msg || fail "a repeat acknowledgement failed"
+  [ "$(wc -l < "$inbox/handled/receipts.log")" -eq 2 ] || fail "a repeat acknowledgement wrote a second receipt"
+  rec=$(inbox_lib "$state" fm_task_inbox_write "$state" t1 "third") || fail "third inbox write failed"
+  [ "${rec##*/}" = 003.msg ] || fail "the receipt log disturbed sequencing, got ${rec##*/}"
+  out=$("$ROOT/bin/fm-task-inbox-ack.sh" "$inbox" notes.txt 2>&1) && fail "a non-record name was accepted"
+  assert_contains "$out" "not a steering record name" "a non-record name was not refused by name"
+  pass "inbox: the acknowledgement script moves the record and writes its receipt without a status line"
 }
 
 # The doorbell may land in a pane whose agent has exited, where it is a shell
@@ -961,7 +988,7 @@ test_watcher_rerings_idle_pane_quietly() {
 
 # A fresh process for each check proves the busy budget survives watcher restarts.
 busy_steer_check() {  # <case-dir> [capture] [busy-max] [busy-turn-max-secs]
-  PATH="$1/fakebin:$PATH" FM_STATE_OVERRIDE="$1/state" FM_SEND_LOG="$1/send.log" \
+  PATH="$1/fakebin:$PATH" FM_HOME="$1" FM_STATE_OVERRIDE="$1/state" FM_SEND_LOG="$1/send.log" \
     FM_CONFIG_OVERRIDE="$1/config" \
     FM_FAKE_TMUX_CAPTURE="${2:-$1/busy.capture}" FM_BUSY_REGEX=BUSYTOKEN \
     FM_TASK_INBOX_GRACE_SECS=0 FM_TASK_INBOX_BUSY_MAX="${3-2}" \
@@ -1417,7 +1444,7 @@ test_watcher_pays_fire_and_forget_retry_once() {
 # One watcher inbox check against an idle pane, through the production watcher
 # functions, so a status log the case writes is not also read as a wake.
 steer_check_once() {  # <case-dir>
-  PATH="$1/fakebin:$PATH" FM_STATE_OVERRIDE="$1/state" FM_SEND_LOG="$1/send.log" \
+  PATH="$1/fakebin:$PATH" FM_HOME="$1" FM_STATE_OVERRIDE="$1/state" FM_SEND_LOG="$1/send.log" \
     FM_FAKE_TMUX_CAPTURE="$(idle_capture "$1")" FM_TASK_INBOX_GRACE_SECS=1 \
     bash -c '. "$1" && inbox_steer_check sess:fm-t1 t1' _ "$WATCH" >/dev/null 2>&1
 }
@@ -1551,6 +1578,7 @@ test_watcher_dead_pane_ignores_stale_busy_state() {
 }
 
 test_write_is_durable_and_exact
+test_ack_script_writes_the_receipt
 test_doorbell_is_a_shell_noop
 test_doorbell_rejects_terminal_controls
 test_ring_skips_dead_agent

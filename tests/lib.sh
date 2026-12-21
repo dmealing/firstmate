@@ -79,7 +79,15 @@ unset FM_TASK_ID
 unset HERDR_ENV HERDR_PANE_ID HERDR_TAB_ID HERDR_WORKSPACE_ID HERDR_SOCKET_PATH \
   HERDR_SESSION HERDR_BIN_PATH TERM_PROGRAM \
   FM_BACKEND FM_HOME FM_ROOT FM_ROOT_OVERRIDE FM_STATE_OVERRIDE FM_DATA_OVERRIDE \
-  FM_CONFIG_OVERRIDE FM_PROJECTS_OVERRIDE
+  FM_CONFIG_OVERRIDE FM_PROJECTS_OVERRIDE \
+  FM_TASK_INBOX \
+  FM_SECONDMATE_PARENT_HOME FM_SECONDMATE_PARENT_HOST FM_SECONDMATE_PARENT_ROUTE \
+  FM_PARENT_CHANNEL_ID FM_PARENT_CHANNEL_ROUTE \
+  FM_TOPIC_HOME FM_TOPIC_HOME_FILE \
+  FM_PUBLIC_FOLLOWUP_PRIMARY_HOME FM_TREEHOUSE_SLOT_OWNER_HOME \
+  FM_PROCEVENT_CLAIM_HOME FM_PROCEVENT_CLAIM_ROOT \
+  FM_REMOTE_HERDR_OWNER_ROOT FM_REMOTE_JOB_STATE_ROOT \
+  FM_TRACKED_ROOT FM_DEFAULT_ROOT FM_WAKE_DEFAULT_ROOT
 
 # Clear the tasks-axi env overrides. An operator shell exports TASKS_AXI_FILE
 # (and may export TASKS_AXI_BACKEND) at its real home's backlog, and tasks-axi
@@ -102,6 +110,12 @@ unset REX_SESSION REX_BLOCK
 # positive value adds a read to the contributions poll and changes the poll
 # cases' results. tests/fm-contributions.test.sh sets it in the cases that need it.
 unset FM_CONTRIBUTIONS_REPLY_AGE
+
+# Clear Quarterdeck session and web-server overrides an operator shell may
+# export so fixtures never inherit a live session label, host binding, or inbox.
+unset QUARTERDECK_SESSION QUARTERDECK_SESSION_LABEL \
+  QUARTERDECK_WEB_HOST QUARTERDECK_WEB_ALLOWED_HOSTS QUARTERDECK_WEB_PROXY_BIND \
+  QUARTERDECK_INBOX_HOME QUARTERDECK_INBOX_CMD
 
 # Write the tracked default backlog configuration into a fixture home. Never copy
 # "$ROOT/.tasks.toml": an operator's primary checkout keeps a gitignored override
@@ -478,6 +492,17 @@ FM_GH_STATE_DIR=$(fm_test_tmproot fm-gh-state) && export FM_GH_STATE_DIR
 # Keep the shared local-worker run ledger (bin/fm-local-run-log-lib.sh) out of
 # the operator's real XDG state dir: each suite gets its own XDG state home.
 XDG_STATE_HOME=$(fm_test_tmproot fm-xdg-state) && export XDG_STATE_HOME
+# Keep the Quarterdeck ledgers (firstmate-quarterdeck and legacy attention-axi)
+# and server lock directory out of the operator's real ledger and port 4380 server.
+_fm_test_quarterdeck_env=$(fm_test_tmproot fm-quarterdeck-env) || return 1
+QUARTERDECK_HOME="$_fm_test_quarterdeck_env/quarterdeck" && export QUARTERDECK_HOME
+ATTENTION_AXI_HOME="$_fm_test_quarterdeck_env/attention-axi" && export ATTENTION_AXI_HOME
+FM_QUARTERDECK_RUNTIME_DIR="$_fm_test_quarterdeck_env/runtime" && export FM_QUARTERDECK_RUNTIME_DIR
+FM_ATTENTION_RUNTIME_DIR="$_fm_test_quarterdeck_env/runtime" && export FM_ATTENTION_RUNTIME_DIR
+ATTENTION_AXI_WEB_PORT=1 && export ATTENTION_AXI_WEB_PORT
+QUARTERDECK_WEB_PORT=1 && export QUARTERDECK_WEB_PORT
+mkdir -p "$FM_QUARTERDECK_RUNTIME_DIR"
+unset _fm_test_quarterdeck_env
 TREEHOUSE_ROOT=$(fm_test_tmproot fm-treehouse-pool)
 export TREEHOUSE_ROOT
 

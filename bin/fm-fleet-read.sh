@@ -25,8 +25,9 @@
 #
 # Read-only guarantee. Nothing here writes to the home or to a task's local
 # copy, starts or steers a worker, or sends keystrokes:
-#   - screen calls only the runtime backend's capture adapter
-#     (fm_backend_capture in bin/fm-backend.sh), never bin/fm-peek.sh, whose
+#   - screen calls only the runtime backend's capture adapters
+#     (fm_backend_capture and optional fm_backend_capture_ansi in
+#     bin/fm-backend.sh), never bin/fm-peek.sh, whose
 #     supervision guard keeps episode state under state/. A remote second mate
 #     reports available false rather than reaching over the network, and so
 #     does a herdr task whose server is not running, since herdr's capture
@@ -130,7 +131,7 @@ need_python() { command -v python3 >/dev/null 2>&1 || die "python3 not found"; }
 
 # --- screen ---------------------------------------------------------------
 read_screen() {
-  local lines=${OPT_N:-40} backend target text
+  local lines=${OPT_N:-40} backend target text ansi_text has_ansi=0
   num_or_die "$lines" 1 200 --lines
   [ -z "$(meta remote_host)" ] || unavailable remote "the pane lives on $(meta remote_host)"
   backend=$(fm_backend_of_meta "$META")
@@ -144,10 +145,23 @@ read_screen() {
     unavailable capture-failed "the $backend endpoint could not be read"
   fi
   text=$(printf '%s\n' "$text" | tail -n "$lines")
-  printf '%s' "$text" | emit -Rs --arg backend "$backend" --argjson requested "$lines" \
-    'input as $text | {schema:$schema, task:$task, generated:$now, available:true, backend:$backend,
-      lines_requested:$requested,
-      lines:($text | split("\n")), text:$text}'
+  ansi_text=
+  if ansi_text=$(fm_backend_on_meta_socket "$META" fm_backend_capture_ansi "$backend" "$target" "$lines" "fm-$TASK" 2>/dev/null); then
+    ansi_text=$(printf '%s\n' "$ansi_text" | tail -n "$lines")
+    has_ansi=1
+  fi
+  if [ "$has_ansi" -eq 1 ]; then
+    printf '%s\0%s' "$text" "$ansi_text" | emit -Rs --arg backend "$backend" --argjson requested "$lines" \
+      'input | split("\u0000") | .[0] as $text | .[1] as $ansi
+       | {schema:$schema, task:$task, generated:$now, available:true, backend:$backend,
+          lines_requested:$requested,
+          lines:($text | split("\n")), ansi_lines:($ansi | split("\n")), text:$text}'
+  else
+    printf '%s' "$text" | emit -Rs --arg backend "$backend" --argjson requested "$lines" \
+      'input as $text | {schema:$schema, task:$task, generated:$now, available:true, backend:$backend,
+        lines_requested:$requested,
+        lines:($text | split("\n")), text:$text}'
+  fi
 }
 
 # --- commits --------------------------------------------------------------

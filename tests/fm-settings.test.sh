@@ -231,6 +231,8 @@ brief-include.md|bell \a
 calm|o\001n
 startup-memory-budget|0100
 claude-compact-window|200
+claude-compact-window|100000
+claude-compact-window|149999
 claude-compact-window|1000001
 claude-compact-window|100000
 claude-compact-window|149999

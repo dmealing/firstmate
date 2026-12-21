@@ -2545,11 +2545,13 @@ FIXTURE
   assert_contains "$reemit" "LOCK" "the re-emit dropped the lock result"
   assert_contains "$reemit" "done: queued before the re-emit" "the re-emit dropped the queued wake"
   assert_contains "$reemit" "WAKE_ACK_REQUIRED:" "the re-emit dropped the wake acknowledgement instruction"
+  # Nothing changed since the full start, so every task and orphan collapses
+  # into the one unchanged line that still names each id.
   for i in $(seq -w 1 20); do
-    assert_contains "$reemit" "--- task-0$i ---" "the re-emit dropped the work-under-way identity task-0$i"
+    assert_contains "$reemit" " task-0$i" "the re-emit dropped the work-under-way identity task-0$i"
   done
   for i in $(seq -w 1 5); do
-    assert_contains "$reemit" "--- orphan-0$i ---" "the re-emit dropped the orphan status log orphan-0$i"
+    assert_contains "$reemit" " orphan-0$i" "the re-emit dropped the orphan status log orphan-0$i"
   done
   assert_not_contains "$reemit" "Follow the supervision operating instructions block above" \
     "the re-emit NEXT STEP points at a supervision block it did not print"
@@ -2592,7 +2594,7 @@ EOF
   generation=$(printf '%s\n' "$reemit" | sed -n 's/^WAKE_ACK_REQUIRED:.*--ack-through [0-9][0-9]* --recovery-generation \([A-Za-z0-9._-][A-Za-z0-9._-]*\)$/\1/p' | tail -1)
   [ -n "$sequence" ] && [ -n "$generation" ] \
     || fail "--reemit omitted the generation-bound wake acknowledgement"
-  FM_STATE_OVERRIDE="$home/state" "$ROOT/bin/fm-wake-drain.sh" --ack-through "$sequence" \
+  FM_HOME="$home" FM_STATE_OVERRIDE="$home/state" "$ROOT/bin/fm-wake-drain.sh" --ack-through "$sequence" \
     --recovery-generation "$generation" || fail "--reemit wake acknowledgement failed"
   [ ! -s "$home/state/.wake-queue" ] || fail "--reemit acknowledgement left queued wakes behind"
   assert_contains "$reemit" "CONTEXT" "--reemit dropped the context digest"
@@ -2808,6 +2810,64 @@ SH
     "startup recorded an instruction baseline after completion publication failed"
 
   pass "instruction baselines require SHA-256 and successful startup completion"
+}
+
+test_reemit_prints_only_what_changed_since_the_last_digest() {
+  local rec root home fakebin full reemit again
+  rec=$(new_world reemit-delta)
+  IFS='|' read -r root home fakebin <<FIXTURE
+$rec
+FIXTURE
+  make_fake_toolchain "$fakebin"
+  make_fake_ps_claude "$fakebin"
+  printf 'captain preference kept\n' > "$home/data/captain.md"
+  printf 'learning before\n' > "$home/data/learnings.md"
+  printf 'kind=ship\nwindow=fm-task-a\n' > "$home/state/task-a.meta"
+  printf 'working [at=1700000000]: task a started\n' > "$home/state/task-a.status"
+  printf 'kind=ship\nwindow=fm-task-b\n' > "$home/state/task-b.meta"
+  printf 'working [at=1700000000]: task b started\n' > "$home/state/task-b.status"
+
+  full=$(FM_FAKE_HARNESS_PID=$$ run_session_start "$home" "$root" "$fakebin:$BASE_PATH")
+  assert_contains "$full" "captain preference kept" "the full start stopped printing context files in full"
+  assert_contains "$full" "--- task-a ---" "the full start stopped printing each task"
+  assert_not_contains "$full" "unchanged since the last digest" "the full start collapsed a section"
+  [ -s "$home/state/.session-start-digest-sums" ] || fail "the full start recorded no digest checksums"
+
+  printf 'needs-decision [key=q1 at=1700000100]: task b needs a choice\n' >> "$home/state/task-b.status"
+  printf 'learning after\n' >> "$home/data/learnings.md"
+  printf 'kind=scout\nwindow=fm-task-c\n' > "$home/state/task-c.meta"
+
+  reemit=$(FM_HOME="$home" FM_ROOT_OVERRIDE="$root" FM_FAKE_HARNESS_PID=$$ PATH="$fakebin:$BASE_PATH" \
+    env -u CLAUDECODE -u PI_CODING_AGENT -u FM_PI_HARNESS -u GROK_AGENT \
+    "$SESSION_START" --reemit)
+  assert_not_contains "$reemit" "--- task-a ---" "the re-emit reprinted a task that did not change"
+  assert_contains "$reemit" "unchanged since the last digest (meta, endpoint, and last status line): task-a" \
+    "the re-emit did not name the unchanged task"
+  assert_contains "$reemit" "--- task-b ---" "the re-emit dropped a task whose status changed"
+  assert_contains "$reemit" "task b needs a choice" "the re-emit did not show the changed task's new status line"
+  assert_contains "$reemit" "--- task-c ---" "the re-emit dropped a task new since the last digest"
+  assert_contains "$reemit" "unchanged since the last digest; read $home/data/captain.md" \
+    "the re-emit did not collapse an unchanged context file"
+  assert_not_contains "$reemit" "unchanged since the last digest; read $home/data/learnings.md" \
+    "the re-emit called a changed context file unchanged"
+  assert_contains "$reemit" "not reprinted in a context re-emit; read $home/data/learnings.md" \
+    "the re-emit dropped the pointer to a changed context file"
+  assert_contains "$reemit" "LOCK" "the re-emit dropped the lock result"
+  assert_contains "$reemit" "NETWORK CHECKS" "the re-emit dropped the network checks"
+
+  again=$(FM_HOME="$home" FM_ROOT_OVERRIDE="$root" FM_FAKE_HARNESS_PID=$$ PATH="$fakebin:$BASE_PATH" \
+    env -u CLAUDECODE -u PI_CODING_AGENT -u FM_PI_HARNESS -u GROK_AGENT \
+    "$SESSION_START" --reemit)
+  assert_not_contains "$again" "--- task-b ---" "a second re-emit compared against the full start, not the last digest"
+  assert_contains "$again" "unchanged since the last digest; read $home/data/learnings.md" \
+    "a second re-emit did not compare against the previous re-emit"
+
+  full=$(FM_FAKE_HARNESS_PID=$$ run_session_start "$home" "$root" "$fakebin:$BASE_PATH")
+  assert_contains "$full" "learning after" "a later full start stopped printing context files in full"
+  assert_contains "$full" "--- task-a ---" "a later full start collapsed an unchanged task"
+  assert_not_contains "$full" "unchanged since the last digest" "a later full start collapsed a section"
+
+  pass "--reemit prints only what changed since the last digest and a full start stays complete"
 }
 
 test_reemit_keeps_repair_ownership_with_the_lock_holder() {
@@ -3307,6 +3367,7 @@ test_runtime_bound_leaves_harness_ancestry_headroom
 test_codex_sessionstart_hook_chain_selects_the_codex_protocol
 test_reemit_skips_startup_sweeps_but_keeps_the_wake_drain
 test_reemit_fits_the_hook_output_cap_and_points_to_bulky_sections
+test_reemit_prints_only_what_changed_since_the_last_digest
 test_reemit_supervision_command_runs_from_a_home_path_with_a_space
 test_agents_baseline_stays_at_true_start_and_reemits_on_every_drifted_pi_compact
 test_read_only_pi_compact_refreshes_against_its_own_session_identity
