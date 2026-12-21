@@ -104,6 +104,9 @@ leave() {
   [ "$LEASED" = 0 ] || "$SCRIPT_DIR/fm-lease.sh" release "$TASK" >/dev/null 2>&1 || true
   [ -z "$SLOT" ] || fm_lock_release "$SLOT"
   [ ! -d "$DIR" ] || rm -f "$DIR/worker"
+  # A dispatcher standing down leaves a running event to its worker, so one that
+  # ends undecided then is forgotten here. Its rows are still queued.
+  if [ ! -s "$DIR/outcome.json" ] && { ! fm_dispatcher_enabled "$CONFIG" || [ -e "$STATE/.afk" ]; }; then rm -rf "$DIR"; fi
   # A dispatcher that died meanwhile has already handed the queue back.
   fm_dispatch_reopen_rows "$STATE" || true
 }

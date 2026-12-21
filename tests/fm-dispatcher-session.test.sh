@@ -9,6 +9,7 @@ set -u
 . "$(dirname "${BASH_SOURCE[0]}")/dispatcher-helpers.sh"
 
 at_least() { [ "$("$2")" -ge "$1" ]; }
+no_events() { [ "$(event_count)" = 0 ]; }
 retry_waiting() { compgen -G "$S/dispatch/events/*/not-before" > /dev/null; }
 catch_up() { bash "$ROOT/bin/fm-catch-up.sh" hook < /dev/null; }
 
@@ -116,6 +117,20 @@ is "$(engine_calls)" 1 "nothing was decided after the dispatcher died"
 pass "a dead dispatcher hands the queue back to the live session"
 
 # --- switching off ----------------------------------------------------------------
+new_home switch-off-midway
+echo held > "$FM_HOME/stub-mode"
+start_service
+say_status alpha 'done [at=1]: built it'
+wait_until "a decision to start" test -e "$FM_HOME/engine/1.d/started"
+rm "$FM_HOME/config/dispatcher"
+wait "$service"
+is "$? $(event_count)" '78 1' "the service ends and leaves the running decision its event"
+echo silent > "$FM_HOME/release.new"
+mv "$FM_HOME/release.new" "$FM_HOME/release"
+wait_until "the undecided event to be forgotten" no_events
+assert_contains "$(bash "$ROOT/bin/fm-wake-drain.sh" 2>&1)" 'built it' "the live session is given the line"
+pass "a decision that ends undecided after the switch-off leaves nothing claimed"
+
 new_home switch-off
 followup add --when alpha merged --consider 'tell the captain' > /dev/null || fail "a follow-up was not recorded"
 echo silent > "$FM_HOME/stub-mode"
@@ -129,7 +144,7 @@ rm "$FM_HOME/config/dispatcher"
 wait "$service"
 is $? 78 "the service ends for good"
 is "$(queued)" 2 "the undecided row and the follow-up are in the queue"
-is "$(event_count)" 0 "nothing is left claimed"
+wait_until "nothing to be left claimed" no_events
 drained=$(bash "$ROOT/bin/fm-wake-drain.sh" 2>&1)
 assert_contains "$drained" 'built it' "the live session sees the line"
 assert_contains "$drained" 'tell the captain' "and the follow-up"

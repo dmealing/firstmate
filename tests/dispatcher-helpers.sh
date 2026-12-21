@@ -28,7 +28,7 @@ SH
 
 # The engine. $FM_HOME/stub-mode: decide (default), captain, follow (leaves two
 # follow-ups), silent (no DECISION line), fail (exit 1), held (wait for
-# $FM_HOME/release first), capped (stop at the bound on model calls until
+# $FM_HOME/release first, then do what it names), capped (stop at the bound on model calls until
 # resumed). Each call saves its message as engine/<n> and its arguments beside it.
 cat > "$FAKEBIN/claude" <<'SH'
 #!/usr/bin/env bash
@@ -43,7 +43,7 @@ mode=$(cat "$FM_HOME/stub-mode" 2>/dev/null || echo decide)
 if [ "$mode" = held ]; then
   : > "$FM_HOME/engine/$n.d/started"
   i=0; while [ ! -e "$FM_HOME/release" ] && [ "$i" -lt 300 ]; do sleep 0.1; i=$((i + 1)); done
-  mode=decide
+  mode=$(cat "$FM_HOME/release" 2>/dev/null)
 fi
 case "$mode" in
   capped)
