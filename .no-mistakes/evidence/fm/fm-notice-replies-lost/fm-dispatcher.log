@@ -1,0 +1,20 @@
+FM_TEST_BEGIN 2026-12-21T17:23:36Z tests/fm-dispatcher.test.sh family=unclassified expected_gate_skip=none
+ok - one wake becomes one conversation, one journal line, and an acknowledgement
+ok - all rows of one task are one event, and so are the heartbeats
+ok - events the router can settle spend no conversation
+ok - a line tagged for the captain is told whatever the model answers
+ok - a captain hold that comes due is checked by a decision, never closed by script
+ok - a burst settles before its event is made
+ok - a second mate's lines go to a conversation unless tagged as progress
+ok - a decision sees whole lines, marked cuts, and what the captain was told
+ok - a conversation that uses up its calls still ends in one decision
+ok - news reaches Quarterdeck, and waits while the page is down
+ok - a row belongs to the live session or to the dispatcher, never both
+ok - one decision a task, two a home, and no row handled twice
+ok - decisions across homes share the machine's slots
+ok - a decision reads a captain note in full
+ok - a decision respects the task's lease
+FM_TEST_END 2026-12-21T17:24:40Z tests/fm-dispatcher.test.sh exit=0 duration_ms=64113 gate_skip=false
+FM_TEST_SUMMARY total=1 failed=0 skipped_gate=0 duration_ms=64162
+FM_TEST_SUMMARY_FAMILY family=unclassified count=1 duration_ms=64113 failed=0
+FM_TEST_SLOWEST rank=1 script=tests/fm-dispatcher.test.sh duration_ms=64113

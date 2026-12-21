@@ -1,0 +1,43 @@
+FM_TEST_BEGIN 2026-12-21T17:21:36Z tests/fm-idle-exit.test.sh family=backend-dispatch expected_gate_skip=none
+ok - worker: a decision wait stops its worker only past 75 minutes
+ok - worker: a captain hold stops its worker only past 75 minutes
+ok - worker: a dated pause stops at once only when it ends more than 75 minutes away
+ok - worker: undated, blocked, working, busy, and unread lanes keep running; settings apply
+ok - settings: a malformed value turns its behavior off and reports once
+ok - cycle: an unchanged wait keeps the worker stopped
+ok - cycle: an answered decision relaunches the worker once, with a note
+ok - cycle: a dated pause relaunches its worker when its time arrives, and only a new pause stops it again
+ok - cycle: a failed relaunch is reported once, held, and recoverable by hand
+ok - cycle: a relaunch deferred at project capacity is held silently, leaves no temp notes, and is retried by a later tick
+ok - crew state: a stopped worker reads as a deliberate pause, not a dead pane
+ok - steer: a steer to a stopped worker relaunches it and keeps the message
+ok - steer: fm-send reports relaunch non-occurrence for both outcomes and promises a watcher retry only for exit 75
+ok - steer: a send whose lease guard engaged relaunches a stopped worker without deadlocking on its own lock
+ok - secondmate: an idle mate stops only past 75 minutes
+ok - secondmate: child work, a recent report, and the off switch keep a mate running
+ok - liveness: a deliberate idle stop survives the probe while a crash still relaunches
+ok - secondmate: a routed message relaunches a stopped mate
+ok - secondmate: a stopped mate keeps hearing page answers without its session
+ok - secondmate: a failed relaunch hands the mate back to the liveness guarantee
+fm-idle-exit: not stopping lane: something it started is still running under its agent (1074990 sleep)
+ok - worker: a background child under the agent keeps a long wait from stopping it
+ok - worker: a long wait with nothing under the agent still stops it
+ok - worker: a long-lived helper started with the session does not count as work
+ok - worker: a process tree that cannot be read or classified reads as busy
+ok - worker: the background-work exit picker is dismissed without choosing exit
+ok - secondmate: its own background job under the agent keeps it running
+ok - worker: review-park refuses idle-exit in preflight and under the task meta lock
+ok - secondmate: identity-verified watcher and supervision helpers sleep; unverified processes, sibling jobs, and active host turns stay awake
+ok - secondmate: a mate with parked child lanes sleeps and preserves every lane, branch, and record
+ok - secondmate: any live busy child lane keeps the mate awake
+ok - secondmate: secondmate_exempt keeps named mates always on, wakes sleeping ones, and fails safe when malformed
+ok - secondmate: routed work via fm-send wakes a sleeping mate without deadlocking on the liveness lock
+ok - secondmate: a sleeping mate wakes when a parked child's wait clears (resolved, until, merged PR, park trigger, or new report)
+ok - secondmate: a wait with no signal for a sleeping mate keeps it awake
+ok - secondmate: per-lane reads share a tick budget and resume where it ran out
+ok - secondmate: awake mates' child reads share the tick budget without starving a mate
+ok - secondmate: real fm-pr-check.sh and standing home observers allow sleep while truly custom checks still keep it awake
+FM_TEST_END 2026-12-21T17:23:36Z tests/fm-idle-exit.test.sh exit=0 duration_ms=119643 gate_skip=false
+FM_TEST_SUMMARY total=1 failed=0 skipped_gate=0 duration_ms=119682
+FM_TEST_SUMMARY_FAMILY family=backend-dispatch count=1 duration_ms=119643 failed=0
+FM_TEST_SLOWEST rank=1 script=tests/fm-idle-exit.test.sh duration_ms=119643

@@ -1,0 +1,64 @@
+FM_TEST_BEGIN 2026-12-21T17:11:15Z tests/fm-quarterdeck.test.sh family=unclassified expected_gate_skip=none
+ok - with the flag absent the hold path never reaches the page
+ok - a hold publishes one keyed item with options and a structured context block
+ok - a backlog larger than one command-line argument still publishes
+ok - a call with little recorded context says so
+ok - an action call publishes as an action item only when the page command offers it
+ok - an answer settles the item, and re-asking an answered call needs --new-question
+ok - a repeat hold keeps what it needs and a new lifecycle starts without it
+ok - sync resolves calls closed elsewhere, snoozes dated holds, and skips unchanged items
+ok - park records the answer, parks the task, retires the item, and replays cleanly
+ok - the listener applies plain, Backlog, someday, and re-check answers from the page
+ok - the listener applies Do it now, Next, and Drop, and an exact replay of each is a no-op
+ok - Already done closes a held work item as done, with the captain's note, and never releases or drops it
+ok - an answer this home does not know, or one with no text, stays held and says it was not applied
+ok - Already done on a notice settles it and asks nobody for work
+ok - the page's own button text is never recorded as a captain note
+ok - a Do it now whose priority could not be set after the release says so on the page and wakes firstmate
+ok - a refused Do it now never touches the priority, and a later Backlog answer releases the task without it
+ok - Drop is refused, left held, and not retried while a task depends on it, it is in flight, or it has a PR
+ok - a refused Drop writes its not-applied result line through the page command
+ok - a release stays refused while away, the page shows why, and a later retry applies it with or without wait
+ok - a Later snooze on the page defers the hold with the same reason
+ok - cleanup asks for a re-check of each open call its task originated
+ok - serve adopts an active page service and prints the link
+ok - a call held again after being unheld appears as a new open item
+ok - sync republishes an item the page lost and registers the listener
+ok - start still syncs and listens when the page server cannot start
+ok - a date set by the home is not read back, and removing it unsnoozes the item
+ok - Later moves only the date, and a refused one says why and waits before retrying
+ok - an answer to a replaced question is never applied to the newer one
+ok - a reconcile note replaces the pending re-check line
+ok - an automatic re-check that was not filed is retried, and a new request wakes once
+ok - removing the flag retires the listener quietly
+ok - an interrupted park is finished by its retry, never asked again
+ok - an answer whose close was interrupted is finished by the listener's replay
+ok - a Later that failed keeps the captain's date on the page until its retry applies it, with or without wait
+ok - a re-date or a newer Later ends a failed Later, and a refused one is acknowledged
+ok - response ids reach ack and result when the page command offers them
+ok - the result command passes its line as --text to a page command that requires it
+ok - wait --json events carry answer, snooze, and recheck triggers back through the listener
+ok - a reply, snooze, or re-check on a notice reaches firstmate with the notice, and the notice closes
+ok - a notice reply that could not be handed over stays on the page and is retried
+ok - an answer to a closed home is applied once, without its session, and work reaches the main home
+ok - a listener started for a closed home applies a later answer by itself
+ok - an answer the main home cannot be told about opens the closed home instead
+ok - a notice reply taken while a home is closed is not handed over again when it opens
+ok - a question a turn ends on is one complete item, and a chat answer closes it
+ok - a declared question answered on the page reaches the session and stops being asked
+ok - a question relayed from a secondmate's own page stays one item
+ok - wait event fields take precedence over item fields, and bare arrays still work
+ok - list-read re-check and Later on the same item each acknowledge their own response id
+ok - publish and sync pass --raised-at when supported and known, and omit it when unsupported or unknown
+ok - with config/quarterdeck new captain holds require --needs or --option, repeats stay allowed, and flag-absent is unchanged
+ok - pause holds open work as parked, repeats idempotently, never publishes, and refuses missing/closed/captain-held tasks
+ok - older undeclared captain holds stay published and repeatable while parked holds never publish
+ok - a home with only config/attention-ledger keeps publishing, guarding, flushing news, and syncing, while config/quarterdeck takes precedence when both exist
+ok - legacy fm-attention.sh, fm-attention-lib.sh, and fm-procevent-attention.sh wrappers keep working
+ok - a home whose legacy attention-<home-id> listener is still registered keeps working without duplication, migrates item state, and switches cleanly after retirement
+ok - isolation guard blocks host CLIs/server, detects writes outside QUARTERDECK_HOME, and lib.sh isolates all suites
+ok - the quarterdeck suite wrote nothing outside the temp QUARTERDECK_HOME and never reached a real CLI or server
+FM_TEST_END 2026-12-21T17:19:13Z tests/fm-quarterdeck.test.sh exit=0 duration_ms=478419 gate_skip=false
+FM_TEST_SUMMARY total=1 failed=0 skipped_gate=0 duration_ms=478456
+FM_TEST_SUMMARY_FAMILY family=unclassified count=1 duration_ms=478419 failed=0
+FM_TEST_SLOWEST rank=1 script=tests/fm-quarterdeck.test.sh duration_ms=478419
