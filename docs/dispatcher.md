@@ -39,7 +39,8 @@ In every other state the ordinary supervision of the live session applies, with 
 A decision acts only through firstmate's commands and gains no authority from the dispatcher.
 The merge, teardown, discard, and captain-hold rules that bind firstmate bind it, and it cannot waive a check, force, or discard.
 A question for the captain becomes a captain hold; plain news asks nothing.
-It cannot override a quota limit, because the engine is started with such commands denied.
+It cannot override a quota limit, run `bin/fm-update.sh`, or restart a live second mate (or schedule a follow-up to do either): the engine is started with quota-override, update, and second-mate restart/relaunch commands denied, and the prompt also bars `bin/fm-control.sh` `relaunch` or `exit` on a second mate, leaving updates to report and restarts to the captain's word in the live session.
+A decision steers only the home or task its event concerns and never messages several homes; anything wider belongs in its summary or for the captain.
 While the captain is away or in quiet mode, the dispatcher stands down and today's supervision for that mode runs.
 
 ## The live session

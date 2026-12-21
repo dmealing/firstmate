@@ -2381,7 +2381,7 @@ test_lost_send_reply_to_secondmate_names_armed_correlation() {
 # before the lock and loop) and run <n> of its event-wait cycles at a one-second
 # interval, recording each wake reason in $CASE_DIR/wakes.
 t3_watch_cycles() {
-  FM_STATE_OVERRIDE="$1" FM_CONFIG_OVERRIDE="$CONFIG" FM_ROOT_OVERRIDE="$ROOT" WAKES="$CASE_DIR/wakes" \
+  FM_HOME="$(dirname "$1")" FM_STATE_OVERRIDE="$1" FM_CONFIG_OVERRIDE="$CONFIG" FM_ROOT_OVERRIDE="$ROOT" WAKES="$CASE_DIR/wakes" \
     bash -c '. "$0/bin/fm-watch.sh"; POLL=1; wake() { printf "%s\n" "$1" >> "$WAKES"; }; for _ in $(seq "$1"); do event_wait_or_sleep; done' "$ROOT" "$2"
 }
 

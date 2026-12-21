@@ -38,7 +38,7 @@ CORR2=7ab3e5dd13c9a993
 # (which decisions are open) rather than about the section's layout.
 drain_open() {  # <state> <out>
   local state=$1 out=$2
-  FM_STATE_OVERRIDE="$state" "$DRAIN" > "$out" || fail "drain failed over $state"
+  FM_HOME="$(dirname "$state")" FM_STATE_OVERRIDE="$state" "$DRAIN" > "$out" || fail "drain failed over $state"
   grep -F 'OPEN DECISIONS' "$out" >/dev/null || return 0
   cat "$out"
 }

@@ -35,10 +35,14 @@ fm_decision_event_lines() {  # <lines-file> <status-file>
 }
 
 # The limits of one conversation: a bound on its model calls, and no way to lift
-# the fleet's quota limits, which only the captain's own chat message may do.
+# the fleet's quota limits, run a fleet update, or restart/relaunch a second
+# mate, which wait for the captain's own word to the live firstmate.
 fm_decision_engine_limits() {
   export FM_SUPERVISION_ENGINE_MAX_TURNS=${FM_DECISION_MAX_TURNS:-12}
-  export FM_SUPERVISION_ENGINE_DENY='Bash(*quota* override*)'
+  export FM_SUPERVISION_ENGINE_DENY='Bash(*quota* override*)
+Bash(*fm-update.sh*)
+Bash(*fm-secondmate-restart.sh*)
+Bash(*fm-remote-secondmate-relaunch.sh*)'
 }
 
 # Set when a turn stopped at that bound instead of ending.
