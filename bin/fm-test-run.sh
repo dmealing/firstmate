@@ -109,7 +109,8 @@
 # Exit status is non-zero if any selected script exits non-zero, a configured
 # --fail-on-gate-skip token appears, the measured duration exceeds
 # --max-wall-ms, timing-artifact finalization fails, or a concurrent worker
-# violates its isolation check. Other gate skips (first meaningful line
+# violates its isolation check. Failing to remove the run's own scratch directory
+# is only a warning. Other gate skips (first meaningful line
 # matching ^skip:) remain successful and are counted as skipped_gate; each one
 # is logged with its reason and recorded in the timing artifact.
 #
@@ -2439,7 +2440,10 @@ declare -a WORKER_SCRIPTS=()
 # Invoked indirectly by the EXIT trap below.
 # shellcheck disable=SC2329
 cleanup_run() {
-  rm -rf "$RUN_TMP"
+  rm -rf "$RUN_TMP" 2>/dev/null && return 0
+  # Tests can leave read-only directories behind, so restore write access.
+  find "$RUN_TMP" -type d ! -perm -u+rwx -exec chmod u+rwx {} \; 2>/dev/null || true
+  rm -rf "$RUN_TMP" || log "warning: could not remove the scratch directory $RUN_TMP"
 }
 
 trap cleanup_run EXIT
