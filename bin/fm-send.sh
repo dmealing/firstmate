@@ -57,10 +57,10 @@
 # that record) is relaunched after its steer is recorded and before the ring;
 # the send releases its supervision lease guard first, because the relaunch's
 # own guard (bin/fm-control.sh) waits on that same lock.
-# On pane backends, the composer pre-check before the ring is ADVISORY only: when
-# the composer visibly holds pending text the ring is skipped with a notice and
-# the watcher re-rings an ordinary record later; no composer verdict is
-# delivery proof on this plane, and a failed ring never fails the send.
+# fm_task_inbox_ring owns the pane's composer pre-check and doorbell recovery.
+# A skipped ring prints a notice, and the watcher re-rings an ordinary record
+# later. No composer verdict is delivery proof on this plane, and a failed
+# ring never fails the send.
 #
 # TYPED - the LOCAL text submitted directly instead of through the inbox. On a
 # pane backend, a harness-native invocation (a leading "/", or a leading "$" to
