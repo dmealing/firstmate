@@ -1,0 +1,14 @@
+ok - one wake becomes one conversation, one journal line, and an acknowledgement
+ok - all rows of one task are one event, and so are the heartbeats
+ok - events the router can settle spend no conversation
+ok - a line tagged for the captain is told whatever the model answers
+ok - a captain hold that comes due is checked by a decision, never closed by script
+ok - a burst settles before its event is made
+ok - a second mate's lines go to a conversation unless tagged as progress
+ok - a decision sees whole lines, marked cuts, and what the captain was told
+ok - a conversation that uses up its calls still ends in one decision
+ok - news reaches Quarterdeck, and waits while the page is down
+ok - a row belongs to the live session or to the dispatcher, never both
+ok - one decision a task, two a home, and no row handled twice
+ok - decisions across homes share the machine's slots
+ok - a decision respects the task's lease
