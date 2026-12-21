@@ -1,0 +1,4 @@
+tests/fm-task-delivery.test.sh exit=0 secs=78
+tests/fm-pr-merge.test.sh exit=0 secs=1106
+tests/fm-control-relaunch.test.sh exit=0 secs=356
+tests/fm-secondmate-restart.test.sh exit=0 secs=114
