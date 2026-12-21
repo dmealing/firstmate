@@ -25,8 +25,11 @@ STAMP=20260102030405
 . "$(dirname "${BASH_SOURCE[0]}")/captain-hold-helpers.sh"
 
 # The fake page command. FAKE_ATTENTION_CAPS lists the optional features its
-# help declares (action, actions, priority-actions, snooze, wait); every call is
-# logged. Like the real command, it refuses a standard answer its help omits.
+# help declares (action, actions, priority-actions, snooze, wait, response,
+# result-text); every call is logged. Like the real command, it refuses a
+# standard answer its help omits. A result-text command requires --text and
+# refuses a positional result line, like the current real one; a result
+# command without it takes the line positionally, like an older one.
 write_fake_page() {  # <home>
   local home=$1
   cat > "$home/fakebin/attention-axi" <<'SH'
@@ -52,7 +55,11 @@ case "$cmd ${1:-}" in
     printf 'usage: ack <key>\n'
     case "$caps" in *" response "*) printf '  --response <id>  the response being acknowledged\n' ;; esac
     exit 0 ;;
-  "result --help") case "$caps" in *" response "*) printf '  --response <id>\n'; exit 0 ;; *) exit 2 ;; esac ;;
+  "result --help")
+    case "$caps" in *" response "*) ;; *) exit 2 ;; esac
+    case "$caps" in *" result-text "*) printf '  --text <v>  the result line (required)\n' ;; esac
+    printf '  --response <id>\n'
+    exit 0 ;;
 esac
 save() { printf '%s\n' "$1" > "$store.tmp" && mv "$store.tmp" "$store"; }
 case "$cmd" in
@@ -184,9 +191,29 @@ case "$cmd" in
       else . end)' "$store")" ;;
   result)
     case "$caps" in *" response "*) ;; *) echo "unknown command result" >&2; exit 2 ;; esac
-    k=$1; shift; r=''
-    if [ "${1:-}" = --response ]; then r=$2; shift 2; fi
-    save "$(jq -c --arg k "$k" --arg r "$r" --arg l "$1" 'map(if .key == $k then .result = $l
+    k=$1; shift; r=''; t=''
+    while [ "$#" -gt 0 ]; do
+      case "$1" in
+        --response)
+          [ "$#" -ge 2 ] || { echo "error: --response requires a value" >&2; exit 2; }
+          r=$2; shift 2 ;;
+        --text)
+          case "$caps" in *" result-text "*) ;; *) echo "error: unknown flag --text for 'result'" >&2; exit 2 ;; esac
+          [ "$#" -ge 2 ] || { echo "error: --text requires a value" >&2; exit 2; }
+          t=$2; shift 2 ;;
+        --*) echo "error: unknown flag $1 for 'result'" >&2; exit 2 ;;
+        *)
+          case "$caps" in
+            *" result-text "*) echo "error: unexpected argument \"$1\" for 'result'" >&2; exit 2 ;;
+          esac
+          [ -z "$t" ] || { echo "error: unexpected argument \"$1\" for 'result'" >&2; exit 2; }
+          t=$1; shift ;;
+      esac
+    done
+    case "$caps" in
+      *" result-text "*) [ -n "$t" ] || { echo "error: --text is required for 'result'" >&2; exit 2; } ;;
+    esac
+    save "$(jq -c --arg k "$k" --arg r "$r" --arg l "$t" 'map(if .key == $k then .result = $l
       | (if $r != "" then .resultResponse = $r else . end) else . end)' "$store")" ;;
   resolve)
     save "$(jq -c --arg k "$1" 'map(if .key == $k then .status = "closed" | .closedBy = "session" else . end)' "$store")" ;;
@@ -287,6 +314,31 @@ test_hold_publishes_an_item_with_context() {
   assert_contains "$body" "Waiting since: " "the context lost the waiting date"
   assert_contains "$body" "- later-step (Ship the widget)" "the context does not name the task this call blocks"
   pass "a hold publishes one keyed item with options and a structured context block"
+}
+
+# A home with a large backlog holds more records than one command-line
+# argument can carry; the records must reach the item builder through a file,
+# not as a single argument, or every item fails to build and the home
+# publishes nothing.
+test_large_backlog_still_publishes() {
+  local home item body i
+  home=$(page_home big-backlog)
+  captain "$home" hold decision-call --title "Decide the big thing" --reason "captain must decide" >/dev/null \
+    || fail "hold failed"
+  body=$(head -c 4000 /dev/zero | tr '\0' 'x')
+  for i in $(seq 1 30); do
+    (cd "$home" && tasks-axi add "filler-$i" "filler $i" --kind ship --body "$body") >/dev/null \
+      || fail "could not add filler task $i"
+  done
+  (cd "$home" && tasks-axi add blocked-filler "Blocked by the call" --kind ship --blocked-by decision-call) >/dev/null \
+    || fail "could not add the blocked task"
+  attention "$home" sync || fail "sync failed on a backlog larger than one command-line argument"
+  item=$(page_item "$home" "fm:testhome:decision-call:1:$STAMP")
+  [ -n "$item" ] || fail "no item was published for a large backlog: $(cat "$home/page.json" 2>/dev/null)"
+  body=$(jq -r '.body' <<<"$item")
+  assert_contains "$body" "captain must decide" "the body lost the question"
+  assert_contains "$body" "- blocked-filler (Blocked by the call)" "the context does not name the task this call blocks"
+  pass "a backlog larger than one command-line argument still publishes"
 }
 
 test_sparse_call_says_no_more_context() {
@@ -568,6 +620,37 @@ test_listener_applies_now_next_and_drop() {
   pass "the listener applies Do it now, Next, and Drop, and an exact replay of each is a no-op"
 }
 
+test_page_button_text_is_never_a_captain_note() {
+  local home out show task
+  home=$(page_home page-button-text)
+  for task in work-x work-y work-d; do
+    (cd "$home" && tasks-axi add "$task" "Build $task" --kind ship --repo sample) >/dev/null \
+      || fail "could not add $task"
+    captain "$home" hold "$task" --reason "captain must say what to do with $task" >/dev/null || fail "hold failed"
+  done
+  # The page sends its own button text as the answer when the captain types
+  # nothing: the default texts and the page's current "Next up" label are the
+  # page speaking, never words the captain typed.
+  FAKE_ATTENTION_ACTION=next page_cli "$home" answer fm:testhome:work-x:1:$STAMP "Next up: do it after what is running"
+  FAKE_ATTENTION_ACTION=next page_cli "$home" answer fm:testhome:work-y:1:$STAMP "Next up"
+  FAKE_ATTENTION_ACTION=drop page_cli "$home" answer fm:testhome:work-d:1:$STAMP "Drop it: I do not want this done"
+  arm_listener "$home"
+  out=$(run_listener_once "$home" attention-testhome)
+  assert_contains "$out" "autohandled: attention-testhome" "the page answers never reached the listener: $out"
+  show=$(tasks_in "$home" show work-x --full)
+  assert_contains "$show" "Resolution mode: released" "the default-text Next did not release the work item: $show"
+  assert_contains "$show" "Next: queue it at the top" "the default-text Next did not record its answer: $show"
+  assert_not_contains "$show" "Captain note:" "the page's default Next text became a captain note: $show"
+  show=$(tasks_in "$home" show work-y --full)
+  assert_contains "$show" "Resolution mode: released" "the Next up label did not release the work item: $show"
+  assert_not_contains "$show" "Captain note:" "the page's Next up label became a captain note: $show"
+  show=$(tasks_in "$home" show work-d --full)
+  assert_contains "$show" "state: done" "the default-text Drop did not close the task: $show"
+  assert_contains "$show" "Drop: close it; this will not be done" "the default-text Drop did not record its answer: $show"
+  assert_not_contains "$show" "Captain note:" "the page's default Drop text became a captain note: $show"
+  pass "the page's own button text is never recorded as a captain note"
+}
+
 test_a_priority_that_could_not_be_set_is_reported() {
   local home key show
   home=$(page_home now-priority-fail)
@@ -658,6 +741,28 @@ test_drop_is_refused_for_dependents_and_live_work() {
     --pr https://github.com/o/r/pull/7) >/dev/null || fail "could not add drop-me"
   check_drop_refused "$home" "This has a pull request (https://github.com/o/r/pull/7); close it first, or park it instead"
   pass "Drop is refused, left held, and not retried while a task depends on it, it is in flight, or it has a PR"
+}
+
+test_a_refused_drop_writes_its_result_through_the_page_command() {
+  local home key show item
+  home=$(page_home drop-result)
+  (cd "$home" && tasks-axi add drop-me "Build base" --kind ship --repo sample \
+    && tasks-axi add needs-it "Build on top" --kind ship --repo sample --blocked-by drop-me) >/dev/null \
+    || fail "could not add the tasks"
+  captain "$home" hold drop-me --reason "captain must say whether to keep it" >/dev/null || fail "hold failed"
+  key=fm:testhome:drop-me:1:$STAMP
+  FAKE_ATTENTION_ACTION=drop FAKE_ATTENTION_CAPS="response result-text" \
+    page_cli "$home" answer "$key" "Drop it: I do not want this done"
+  arm_listener "$home"
+  FAKE_ATTENTION_CAPS="response result-text" run_listener_once "$home" attention-testhome >/dev/null
+  show=$(tasks_in "$home" show drop-me --full)
+  assert_contains "$show" "hold_kind: captain" "a refused Drop released the hold: $show"
+  assert_not_contains "$show" "state: done" "a refused Drop closed the task: $show"
+  item=$(page_item "$home" "$key")
+  [ "$(jq -r '.result' <<<"$item")" \
+    = "not applied: Another task depends on this (needs-it); park it instead; it stays held" ] \
+    || fail "the refused Drop's result line never reached the page: $item"
+  pass "a refused Drop writes its not-applied result line through the page command"
 }
 
 test_listener_keeps_a_release_refused_while_away() {
@@ -1064,6 +1169,24 @@ test_response_ids_reach_ack_and_result_when_offered() {
   pass "response ids reach ack and result when the page command offers them"
 }
 
+test_result_passes_the_line_as_text_when_the_page_command_requires_it() {
+  local home key item
+  home=$(page_home result-text)
+  captain "$home" hold pick --title "Pick" --reason "captain must pick" --repo sample --option north >/dev/null \
+    || fail "hold failed"
+  key=fm:testhome:pick:1:$STAMP
+  FAKE_ATTENTION_CAPS="response result-text" attention "$home" result "$key" "closed; your answer is recorded" \
+    || fail "the result command failed against a page command that requires --text"
+  item=$(page_item "$home" "$key")
+  [ "$(jq -r '.result' <<<"$item")" = "closed; your answer is recorded" ] \
+    || fail "the result line did not reach the page command: $item"
+  case "$(cat "$home/page.log")" in
+    *'--text '*) ;;
+    *) fail "the result line was not passed as --text: $(cat "$home/page.log")" ;;
+  esac
+  pass "the result command passes its line as --text to a page command that requires it"
+}
+
 test_removing_the_flag_retires_the_listener() {
   local home out
   home=$(page_home turned-off)
@@ -1250,6 +1373,7 @@ test_list_read_recheck_and_later_use_per_response_ids() {
 
 test_flag_absent_touches_nothing
 test_hold_publishes_an_item_with_context
+test_large_backlog_still_publishes
 test_sparse_call_says_no_more_context
 test_action_kind_and_capabilities
 test_answer_settles_and_new_question_guard
@@ -1258,9 +1382,11 @@ test_sync_resolves_closed_calls_and_snoozes_dated_ones
 test_park_records_and_replays
 test_listener_applies_page_answers
 test_listener_applies_now_next_and_drop
+test_page_button_text_is_never_a_captain_note
 test_a_priority_that_could_not_be_set_is_reported
 test_a_refused_release_keeps_the_previous_priority
 test_drop_is_refused_for_dependents_and_live_work
+test_a_refused_drop_writes_its_result_through_the_page_command
 test_listener_keeps_a_release_refused_while_away
 test_listener_applies_a_later_snooze
 test_cleanup_raises_sibling_notices
@@ -1279,6 +1405,7 @@ test_an_interrupted_answer_close_is_finished
 test_a_failed_later_keeps_the_captains_date
 test_a_failed_later_never_outlives_a_new_date
 test_response_ids_reach_ack_and_result_when_offered
+test_result_passes_the_line_as_text_when_the_page_command_requires_it
 test_wait_events_shape_handles_answer_snooze_and_recheck
 test_wait_event_fields_take_precedence_and_bare_array_still_works
 test_list_read_recheck_and_later_use_per_response_ids
