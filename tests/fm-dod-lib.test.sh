@@ -767,7 +767,7 @@ test_external_dod_renders_the_adapter() {
   local dod out
   dod=$(CONFIG=$EXT_CFG fm_dod_block direct-PR t1 fm/t1 external) || fail "external DoD did not render"
   assert_contains "$dod" "Delivery contract: mode=direct-PR forge=external" "external DoD lacks its contract line"
-  assert_contains "$dod" "done [at=<epoch>]: review {url} uploaded for review" "external DoD lacks the ready grammar"
+  assert_contains "$dod" "done \"review {url} uploaded for review\"" "external DoD lacks the ready grammar"
   assert_contains "$dod" "## Review tool instructions (home configuration)" "external DoD lacks the adapter section"
   assert_contains "$dod" "review-tool upload --draft" "external DoD lacks the adapter body"
   assert_not_contains "$dod" "push your branch and open a PR" "external DoD still asks for a pushed PR"
@@ -853,7 +853,7 @@ test_no_mistakes_dod_staggers_and_checks_before_a_new_run() {
       assert_contains "$dod" 'Never pass `--triage-override` on your own judgement' "the $forge DoD must forbid a self-granted override"
       admit_at=$(line_of "$dod" 'fm-validation-admit.sh --wait 480`')
       check_at=$(line_of "$dod" 'run `no-mistakes axi triage --conflicts`')
-      stop_at=$(line_of "$dod" '[key=nm-triage-stop]: triage stop')
+      stop_at=$(line_of "$dod" '--key nm-triage-stop "triage stop')
       [ "$admit_at" -gt 0 ] && [ "$check_at" -gt "$admit_at" ] && [ "$stop_at" -gt "$check_at" ] ||
         fail "the $forge DoD ($cfg) must wait for headroom, then check conflicts, then escalate a triage stop (lines $admit_at, $check_at, $stop_at)"
       case "$cfg" in turns) shape='as ONE foreground call' ;; *) shape='backgrounded the same way as the drive call' ;; esac
@@ -891,13 +891,13 @@ test_no_mistakes_dod_triage_verdict_rule() {
     if [ "$label" = standard ]; then
       e_at=$(line_of "$text" '- Where any workflow under `.github/workflows` uses the `require-no-mistakes` action, triage'\''s answer does not apply except `verdict: stop`: follow the existing handoff and pipeline flow below and always run a full pipeline with no skipped gate and no `--skip` flag, because that check accepts a PR only when `review`, `test`, and `document` all completed, and triage does not detect it.')
     else
-      e_at=$(line_of "$text" '- Where any workflow under `.github/workflows` uses the `require-no-mistakes` action, do not append `done:`, do not start a run, and do not skip the gate; stop and report `needs-decision [at=<epoch>] [key=nm-pr-manual-attestation]: the hand-written PR setting (pr=manual) conflicts with the required require-no-mistakes check, because the pipeline does not write the PR body`.')
+      e_at=$(line_of "$text" '- Where any workflow under `.github/workflows` uses the `require-no-mistakes` action, do not append `done:`, do not start a run, and do not skip the gate; stop and report `needs-decision --key nm-pr-manual-attestation "the hand-written PR setting (pr=manual) conflicts with the required require-no-mistakes check, because the pipeline does not write the PR body"`.')
     fi
     b_at=$(line_of "$text" '- `verdict: go`: run the project'\''s local tests for the change and have them passing before the run (the command triage prints may skip the pipeline'\''s `test`, `lint`, and `document` steps), then follow the handoff and pipeline flow below (the pre-start headroom wait, conflict check, and stop handling stay in force), except run `no-mistakes axi triage` again immediately before starting the run and execute the exact command that last call printed with its flags unchanged, replacing its `--intent "..."` placeholder with `--intent-file <the task intent file>`')
     c_at=$(line_of "$text" '- `verdict: stop`: do not append `done:` and do not start a run; stop and escalate using the `nm-triage-stop` escalation in step 3 below')
     d_at=$(line_of "$text" '- If no triage command is installed, triage errors, or it prints no recognised `verdict:` line: follow the existing handoff and pipeline flow below unchanged.')
     f_at=$(line_of "$text" '- Any other `verdict: skip`: skip the gate run and the first `done:` handoff; run the project'\''s local tests for the change, merge the current base branch first if your branch conflicts with it, push only your `fm/tv-'"$label"'` branch, and open a ready-for-review PR (not a draft) with `gh-axi`, against the task'\''s base branch when it has one (update the existing PR if one is already open for `fm/tv-'"$label"'`)')
-    g_at=$(line_of "$text" '- After a skipped-gate PR'\''s checks are green (or when the project reports no checks), confirm the PR is not a draft using the read-back check below, and confirm that `git rev-parse HEAD` equals the PR'\''s head commit on the forge (if they differ, push first and wait for the checks again); then append `done [at=<epoch>]: PR {url} checks green` and stop.')
+    g_at=$(line_of "$text" '- After a skipped-gate PR'\''s checks are green (or when the project reports no checks), confirm the PR is not a draft using the read-back check below, and confirm that `git rev-parse HEAD` equals the PR'\''s head commit on the forge (if they differ, push first and wait for the checks again); then append `done "PR {url} checks green"` and stop.')
     handoff_at=$(line_of "$text" 'That first `done:` is the handoff that starts the pipeline, which owns the push; it is not a request to push from this copy, except on the triage `verdict: skip` path above where you push `fm/tv-'"$label"'` and open the PR yourself.')
 
     [ "$a_at" -gt 0 ] && [ "$e_at" -gt "$a_at" ] && [ "$b_at" -gt "$e_at" ] \
@@ -980,7 +980,7 @@ test_no_mistakes_dod_no_publish_intent_rule() {
       "$brief" "$label must render the public-repo --no-publish-intent rule with gh-axi"
     assert_grep 'A run that opens no PR may ignore this.' \
       "$brief" "$label must allow runs with no PR to ignore --no-publish-intent"
-    assert_grep 'If the installed command refuses `--no-publish-intent` as unknown or unsupported by its daemon, stop and append `needs-decision [at=<epoch>]: {the refusal}` rather than starting the run without it.' \
+    assert_grep 'If the installed command refuses `--no-publish-intent` as unknown or unsupported by its daemon, stop and append `needs-decision "{the refusal}"` rather than starting the run without it.' \
       "$brief" "$label must stop with needs-decision when --no-publish-intent is refused"
   done
 

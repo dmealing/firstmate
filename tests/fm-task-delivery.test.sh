@@ -439,7 +439,7 @@ STUB
   assert_grep "write only the ask-user findings, verbatim and unparaphrased (id, severity, file, line, description, authority)" "$payload" \
     "promoted no-mistakes worker did not receive the ask-user-only snapshot contract"
   # shellcheck disable=SC2016  # single quotes are deliberate: the placeholders must stay literal
-  assert_grep 'needs-decision [at=<epoch>] [key=nm-<run>-<step>]: ask-user findings=<id1>,<id2>,... file='"$home/data/promote-dod-no-mistakes/nm-<run>-findings.txt" "$payload" \
+  assert_grep 'needs-decision --key nm-<run>-<step> "ask-user findings=<id1>,<id2>,... file='"$home/data/promote-dod-no-mistakes/nm-<run>-findings.txt\"" "$payload" \
     "promoted no-mistakes worker did not receive the structured escalation event"
   assert_grep "NEVER pass \`--yes\` (or \`-y\`)" "$payload" \
     "promoted no-mistakes worker did not receive the --yes prohibition"
@@ -712,7 +712,7 @@ test_pr_manual_brief_hands_the_pr_text_to_the_worker() {
   assert_grep 'Never post a comment or review' "$brief" "the worker was not kept from posting comments"
   # shellcheck disable=SC2016 # Backticks are literal generated Markdown.
   assert_grep 'gh-axi pr checks <number> --watch' "$brief" "the worker was not told how to wait for the PR's checks"
-  assert_grep 'done [at=<epoch>]: PR {url} checks green' "$brief" "the CI-green ready report was lost"
+  assert_grep 'done "PR {url} checks green"' "$brief" "the CI-green ready report was lost"
   assert_grep 'is one the /no-mistakes run pushed' "$brief" "the named-head rule was lost"
   assert_grep 'ask-user findings are never yours to answer' "$brief" "the ask-user escalation rule was lost"
   assert_no_grep 'checks-passed' "$brief" "the worker was told to wait for a return its skipped ci step never gives"
@@ -1591,13 +1591,13 @@ test_forge_gerrit_changes_what_no_mistakes_means() {
     "the worker was not told to publish through the forge tool"
   # shellcheck disable=SC2016 # Backticks are literal generated Markdown.
   assert_grep 'Never pass `--stack`' "$brief" "the worker was not kept off an unwatchable stack"
-  assert_grep 'done [at=<epoch>]: PR {change url} published for review' "$brief" \
+  assert_grep 'done "PR {change url} published for review"' "$brief" \
     "the gerrit contract did not end at a published change"
-  assert_grep 'note [at=<epoch>]: pipeline changes: {finding} - {fix it made}' "$brief" \
+  assert_grep 'note "pipeline changes: {finding} - {fix it made}' "$brief" \
     "the gerrit worker was not told to report each pipeline fix the squash hides"
   assert_grep 'pipeline changes: none' "$brief" \
     "the gerrit worker was not told what to report when the pipeline fixed nothing"
-  assert_no_grep 'done [at=<epoch>]: PR {url} checks green' "$brief" \
+  assert_no_grep 'done "PR {url} checks green"' "$brief" \
     "the gerrit contract still demands a PR with green checks this forge cannot produce"
   # shellcheck disable=SC2016 # Backticks are literal generated Markdown.
   assert_grep 'Never run `gerrit-axi submit`, never vote or review a change by any path' "$brief" \
@@ -1872,7 +1872,7 @@ STUB
     "the promoted worker was not given the skip vocabulary the forge requires"
   assert_grep 'You may not publish until you have closed that gap' "$payload" \
     "the promoted worker was not required to recover custody before publishing"
-  assert_no_grep 'done [at=<epoch>]: PR {url} checks green' "$payload" \
+  assert_no_grep 'done "PR {url} checks green"' "$payload" \
     "the promoted worker was still told to report a PR with green checks"
 
   # Both real generation paths must end in the same contract, as they do for every
@@ -1956,7 +1956,7 @@ test_forge_gerrit_direct_pr_publishes_one_change() {
   # shellcheck disable=SC2016 # Backticks are literal generated Markdown.
   assert_grep 'Run `gerrit-axi publish --squash --json`' "$brief" \
     "the direct-PR worker was not told to publish through the forge tool"
-  assert_grep 'done [at=<epoch>]: PR {change url} published for review' "$brief" \
+  assert_grep 'done "PR {change url} published for review"' "$brief" \
     "the direct-PR contract did not end at a published change"
   # shellcheck disable=SC2016 # Backticks are literal generated Markdown.
   assert_no_grep 'open a PR with `gh-axi`' "$brief" \

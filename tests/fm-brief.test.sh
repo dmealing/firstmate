@@ -701,7 +701,7 @@ test_ask_user_escalation_format() {
   assert_grep "write only the ask-user findings, verbatim and unparaphrased (id, severity, file, line, description, authority)" "$brief" \
     "ship rule 6 must limit the verbatim axi slice to ask-user findings"
   # shellcheck disable=SC2016  # single quotes are deliberate: backticks and the key/findings/file tokens must stay literal
-  assert_grep 'needs-decision [at=<epoch>] [key=nm-<run>-<step>]: ask-user findings=<id1>,<id2>,... file='"$home/data/$id/nm-<run>-findings.txt" "$brief" \
+  assert_grep 'needs-decision --key nm-<run>-<step> "ask-user findings=<id1>,<id2>,... file='"$home/data/$id/nm-<run>-findings.txt\"" "$brief" \
     "ship rule 6 must render the exact needs-decision ask-user status line"
   assert_grep "$home/data/$id/nm-<run>-findings.txt" "$brief" \
     "ship rule 6 must point the snapshot file under this task's own data directory"
@@ -960,9 +960,9 @@ test_secondmate_no_projects_charter() {
     "secondmate charter no longer says the chat is unread"
   assert_grep 'in this home it IS the captain' "$brief" \
     "secondmate charter no longer names the parent channel as the captain"
-  assert_grep 'working [key=<work-slug>]' "$brief" \
+  assert_grep 'working --key <work-slug> "{material phase}"' "$brief" \
     "secondmate charter did not key material routed-work phases"
-  assert_grep 'resolved [key=<work-slug>]' "$brief" \
+  assert_grep 'resolved --key <work-slug> "{one clause' "$brief" \
     "secondmate charter did not close a quietly ended routed-work phase"
   assert_grep 'use the same key on its later' "$brief" \
     "secondmate charter did not supersede working phases with later states"
@@ -1005,11 +1005,11 @@ test_secondmate_marked_request_reporting_contract() {
     "secondmate charter retained the unconditional working opener"
   assert_grep 'When a routed-work phase has a supervisor-actionable material change worth reporting under the rule above' "$brief" \
     "secondmate charter did not limit keyed phases to reportable material changes"
-  assert_grep "If its first reportable event is \`working [key=<work-slug>]: {material phase}\`" "$brief" \
+  assert_grep "If its first reportable event is \`working --key <work-slug> \"{material phase}\"\`" "$brief" \
     "secondmate charter lost keyed working syntax for a reportable material phase"
   assert_grep "use the same key on its later \`paused\`, \`done\`, \`failed\`, \`needs-decision\`, or \`blocked\` event" "$brief" \
     "secondmate charter lost same-key closure for a reportable material phase"
-  assert_grep 'resolved [key=<work-slug>]' "$brief" \
+  assert_grep 'resolved --key <work-slug> "{one clause' "$brief" \
     "secondmate charter lost resolved closure for a keyed material phase"
 
   assert_grep 'include that exact token in your parent status reply' "$brief" \
@@ -1162,7 +1162,7 @@ test_herdr_lab_contract_applies_to_scouts_but_not_secondmates() {
 }
 
 test_pause_verb_override_renders_all_brief_scaffolds() {
-  local home kind id brief append now after epoch templates template line signals
+  local home kind id brief append append_template status_cmd state written now after epoch templates template line signals
   home="$TMP_ROOT/pause-verb-home"
   mkdir -p "$home/data"
 
@@ -1190,6 +1190,7 @@ test_pause_verb_override_renders_all_brief_scaffolds() {
     # shellcheck disable=SC2016 # Match literal backticks in the generated interface.
     append=$(sed -n '/fm-status-append\.sh/{s/^[^`]*`//;s/`[^`]*$//;p}' "$brief" | head -1)
     [ -n "$append" ] || fail "$kind scaffold left no status-append command"
+    append_template=$append
     append=${append//\{state\}/done}
     append=${append//\{one short line\}/test event}
     case "$append" in
@@ -1203,31 +1204,36 @@ test_pause_verb_override_renders_all_brief_scaffolds() {
       "$ROOT/bin/fm-classify-lib.sh" "$home/state/$id.status")
     { [ "$epoch" -ge "$now" ] && [ "$epoch" -le "$after" ]; } \
       || fail "$kind scaffold did not record the worker's event time"
-    # Every status signal the brief instructs a worker to append is a template
-    # the worker fills in and writes verbatim, with or without a shell, not only
-    # rule 4's status command: substitute each one's named placeholders and read the stamp
-    # back. Extracting by "append" as well as by the stamp means dropping a stamp
-    # from any instruction fails here rather than shrinking the set.
-    templates=$(grep -o -e "append \`[^\`]*: [^\`]*\`" \
-      -e "\`[^\`]*\[at=<epoch>\][^\`]*\`" "$brief" \
-      | sed 's/^append //' | tr -d '`' | sort -u)
+    # Every status signal the brief instructs a worker to append is a state
+    # with its flags and a quoted note, run through the same status command as
+    # rule 4: fill each one's named placeholders and a note holding apostrophes,
+    # run it, and read the stamp and state back. No instruction may still ask
+    # the worker to hand-write a stamp.
+    # shellcheck disable=SC2016 # Match literal backticks in the generated interface.
+    templates=$(grep -o -E '`(working|needs-decision|blocked|paused|awaiting|done|failed|resolved|note)( --[a-z]+ [^ `"]+)* "[^`"]*"`' "$brief" \
+      | tr -d '`' | sort -u)
+    ! grep -q '<epoch>' "$brief" || fail "$kind brief still tells the worker to write an <epoch> stamp"
     signals=0
     while IFS= read -r template; do
       [ -n "$template" ] || continue
       case "$template" in
-        'echo "'*) template=${template#echo \"}; template=${template%%\" >>*} ;;
-      esac
-      case "$template" in
         *"\$("*) fail "$kind signal embeds an unevaluated command: $template" ;;
       esac
+      line=$(printf '%s' "$template" \
+        | sed -e "s/{[^}]*}/it doesn't help/g" -e 's/<[^>]*>/slug/g')
+      state=${line%% *}
+      : > "$home/state/$id.status"
       now=$(date +%s)
-      line=${template//\{state\}/done}
-      line=${line//<epoch>/$now}
-      line=$(printf '%s' "$line" \
-        | sed -e 's/{[^}]*}/one short line/g' -e 's/<[^>]*>/slug/g')
+      status_cmd=${append_template//\{state\} \"\{one short line\}\"/$line}
+      bash -c "$status_cmd" || fail "$kind signal command failed: $template"
+      written=$(cat "$home/state/$id.status")
       epoch=$(bash -c '. "$1"; status_line_at_epoch "$2"' _ \
-        "$ROOT/bin/fm-classify-lib.sh" "$line")
-      [ "$epoch" = "$now" ] || fail "$kind signal carries no worker-written stamp: $template"
+        "$ROOT/bin/fm-classify-lib.sh" "$written")
+      [ "$epoch" -ge "$now" ] || fail "$kind signal carries no stamp: $template -> $written"
+      case "$written" in
+        "$state "*|"$state:"*) ;;
+        *) fail "$kind signal wrote a different state: $template -> $written" ;;
+      esac
       signals=$((signals + 1))
     done <<SIGNALS
 $templates
@@ -1266,7 +1272,7 @@ test_ship_and_scout_teach_validation_round_pause() {
     brief="$home/data/$id/brief.md"
     assert_grep "your own validation round, which you declare once just before its blocking hold" "$brief" \
       "$kind brief did not teach workers to declare their validation-round wait before holding it"
-    assert_grep "append \`paused [wait=job] [at=<epoch>]:\` once just before its first blocking command, then stay in the command" "$brief" \
+    assert_grep "append \`paused --wait job \"{job and completion condition}\"\` once just before its first blocking command, then stay in the command" "$brief" \
       "$kind brief's Waiting section does not declare the validation round once and then hold it"
     assert_no_grep "is not a \`paused:\` wait" "$brief" \
       "$kind brief still tells workers never to declare a wait they hold in a command"
@@ -1809,7 +1815,7 @@ test_ship_branch_prefix_override_is_consistent_across_modes() {
   assert_grep "committed on your branch \`contrib/$id\`" "$brief" \
     "local-only: definition-of-done text did not use the configured override"
   # shellcheck disable=SC2016
-  assert_grep "\`done [at=<epoch>]: ready in branch contrib/$id\`" "$brief" \
+  assert_grep "\`done \"ready in branch contrib/$id\"\`" "$brief" \
     "local-only: status-message text did not use the configured override"
   assert_no_grep "fm/$id" "$brief" \
     "local-only: brief mixed the legacy fm/ prefix in with the configured override"
@@ -1929,7 +1935,7 @@ test_crewmate_scaffolds_forbid_pool_administration() {
     assert_grep "sibling slot" "$brief" \
       "$mode ship brief did not forbid writing into a sibling slot"
     # shellcheck disable=SC2016 # Literal backticks and braces must remain unexpanded.
-    assert_grep 'blocked [at=<epoch>]: {what you need}' "$brief" \
+    assert_grep 'blocked "{what you need}"' "$brief" \
       "$mode ship brief gave the prohibition no exit for a genuine second-checkout need"
   done
 
@@ -1938,7 +1944,7 @@ test_crewmate_scaffolds_forbid_pool_administration() {
   brief="$home/data/brief-pool-scout/brief.md"
   assert_grep "worktree pool" "$brief" "scout brief did not name the shared worktree pool"
   # shellcheck disable=SC2016 # Literal backticks and braces must remain unexpanded.
-  assert_grep 'blocked [at=<epoch>]: {what you need}' "$brief" "scout brief gave the prohibition no exit"
+  assert_grep 'blocked "{what you need}"' "$brief" "scout brief gave the prohibition no exit"
 
   # One shared string, not two copies: the emitted rule must be byte-identical
   # across the ship and scout scaffolds so a later edit cannot fix one and miss
@@ -1962,7 +1968,7 @@ test_crewmate_scaffolds_forbid_pool_administration() {
   # The daemon half of the rule survived the fold.
   assert_grep "no-mistakes" "$brief" "scout brief lost the shared no-mistakes daemon rule"
   # shellcheck disable=SC2016 # Literal backticks and braces must remain unexpanded.
-  assert_grep 'blocked [at=<epoch>]: {the daemon error}' "$brief" \
+  assert_grep 'blocked "{the daemon error}"' "$brief" \
     "scout brief lost the daemon-error reporting instruction"
 
   # A secondmate runs its own home and legitimately allocates and returns slots

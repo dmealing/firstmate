@@ -517,7 +517,7 @@ fm_ask_user_escalation_block() {  # <data-dir> <task-id>
   local data=$1 id=$2
   cat <<EOF
    For a no-mistakes ask-user gate specifically, escalate all ask-user findings as one event plus one snapshot file, using that same shape even when the gate holds only a single ask-user finding: write only the ask-user findings, verbatim and unparaphrased (id, severity, file, line, description, authority), to \`$data/$id/nm-<run>-findings.txt\`, then report the gate with
-   \`needs-decision [at=<epoch>] [key=nm-<run>-<step>]: ask-user findings=<id1>,<id2>,... file=$data/$id/nm-<run>-findings.txt\`
+   \`needs-decision --key nm-<run>-<step> "ask-user findings=<id1>,<id2>,... file=$data/$id/nm-<run>-findings.txt"\`
    naming every ask-user finding id from that gate. The status line only points at the file; it never restates or summarizes a finding's content.
 EOF
 }
@@ -562,10 +562,10 @@ Before the \`no-mistakes axi run\` that starts a NEW run - never before reattach
 1. Run \`$admit_q --wait 480\` ${admit_shape}, and go on when it returns, whatever its verdict: it waits, at most eight minutes, while the machine is too loaded for another validation run, so runs that finish together do not all start at once; it never forbids a start.
 2. Then, immediately before \`no-mistakes axi run\` and where the installed no-mistakes has \`no-mistakes axi triage\`, run \`no-mistakes axi triage --conflicts\`, so it judges the base and the branches in validation as they are after the wait.
    When it reports a conflict with the base branch, main has moved under you: merge or rebase the current base into your branch, regenerate any generated file the conflict touched with the project's own generator, rerun the project's tests, commit, and check again, so the run does not meet a conflict main already made.
-   When it reports a conflict with a branch in validation, do not start: append \`needs-decision [at=<epoch>] [key=nm-triage-stop]: {the conflicting branch and the files}\` and stop.
+   When it reports a conflict with a branch in validation, do not start: append \`needs-decision --key nm-triage-stop "{the conflicting branch and the files}"\` and stop.
    A conflict with another open pull request is advice, not a stop: name the pull request and files in your status line and go on.
    When it exits 2 because it cannot check, go on and let \`no-mistakes axi run\` judge.
-3. When \`no-mistakes axi run\` (or \`axi triage\`) stops before starting with a triage verdict, do not start it another way: append \`needs-decision [at=<epoch>] [key=nm-triage-stop]: triage stop {rules it named}; {the facts it printed}\` and stop.
+3. When \`no-mistakes axi run\` (or \`axi triage\`) stops before starting with a triage verdict, do not start it another way: append \`needs-decision --key nm-triage-stop "triage stop {rules it named}; {the facts it printed}"\` and stop.
    Never pass \`--triage-override\` on your own judgement; pass it only when firstmate's reply for this run tells you to, with the reason that reply gives.
 
 Follow the guidance no-mistakes itself provides for the mechanics: it loads when you invoke /no-mistakes, and \`no-mistakes axi run --help\` plus the \`help\` lines in each \`axi\` response are authoritative and version-matched to the installed binary.
@@ -582,13 +582,13 @@ This replaces the no-mistakes skill's advice to enrich \`--intent\` with decisio
 Before starting, compare that intent with \`git diff --stat main...HEAD\` and remove whole any item the change deliberately leaves out, without rewording the rest.
 Before starting a new run that opens a PR (including one started from the command triage printed), check whether the repository the PR targets is public with \`$forge_cli\`; when it is public or its visibility cannot be established, pass \`--no-publish-intent\` on that run as a flag this contract requires, and omit it on a private repository.
 A run that opens no PR may ignore this.
-If the installed command refuses \`--no-publish-intent\` as unknown or unsupported by its daemon, stop and append \`needs-decision [at=<epoch>]: {the refusal}\` rather than starting the run without it.
+If the installed command refuses \`--no-publish-intent\` as unknown or unsupported by its daemon, stop and append \`needs-decision "{the refusal}"\` rather than starting the run without it.
 An intent-conformance finding in the first review round is settled before any fix round and never approved around: narrow the intent with that gate's correct-intent response, whose corrected file becomes the one later runs pass, or fix the scope, escalating first when it is an ask-user finding.
 Do not hand-edit, commit, or fix findings yourself while a run is active - the pipeline applies every fix.
 Each run gets one review, at most one fix round, and one re-review:
 - At the first review gate, after any ask-user finding has gone through the escalation rule below, request the fix round with every error and warning selected except a finding firstmate or the captain decided not to fix, which goes in \`--ignore\`, since every finding must appear in \`--findings\` or \`--ignore\`; approve when only info findings exist. The changes-only run in the last item below is the one exception.
 - At the re-review after that fix round, approve whatever is left: never answer fix again to restart the loop, and do not escalate a leftover ask-user finding; every finding still open goes into the PR body's review section, which you write in yourself wherever you write the PR body.
-- If an approved leftover has severity \`error\`, the task is not done: once the run has finished and returned the branch, fix those errors by hand on your branch, commit, and run the gate once more, whose review then covers only the new changes; if that run's first review gate reports an error, append \`needs-decision [at=<epoch>]: {the open errors}\` and stop at that gate instead of requesting a fix round or fixing again.
+- If an approved leftover has severity \`error\`, the task is not done: once the run has finished and returned the branch, fix those errors by hand on your branch, commit, and run the gate once more, whose review then covers only the new changes; if that run's first review gate reports an error, append \`needs-decision "{the open errors}"\` and stop at that gate instead of requesting a fix round or fixing again.
 Never abort a run once its review step has started: answer every finding at the gate - fix, correct-intent, or approve - never by aborting, hand-fixing, and re-running.
 The one exception is a firstmate steer relaying a captain instruction that invalidates the work being validated.
 
@@ -621,7 +621,7 @@ Publish from this copy with \`gerrit-axi\`, never with \`git push\`:
    Never pass \`--stack\`: a stack of changes is not published from this fleet until it can be watched by its membership pinned when its watch is armed, and the watch follows exactly one change.
 3. Read the record it prints: \`ok\` must be \`true\`, and the one row of its \`changes\` table is your change. Its \`url\` is the change URL; when \`url\` is null, write \`https://<host>/c/<project>/+/<change>\` from your \`origin\` remote's host and that row's \`project\` and \`change\`.
    A failure prints a typed error record instead; fix what it names and publish again, which updates the same change rather than creating another.
-Then append \`done [at=<epoch>]: PR {change url} published for review\` to the status file and stop. You are finished.
+Then append \`done "PR {change url} published for review"\` to the status file and stop. You are finished.
 That \`done:\` is accepted only when the change's current patch set on the server carries this copy's HEAD tree, so commit nothing after publishing; if you must change the work, commit it and publish again before reporting done.
 A \`done:\` whose URL is not the canonical \`https://<host>/c/<project>/+/<number>\` change URL is refused.
 There is no pull request, no \`gh-axi\` call, and no forge CI result to report: a human reviewer approves and submits the change on the server, and firstmate relays that outcome.
@@ -653,7 +653,7 @@ fm_nm_triage_verdict_block() {  # <branch> <forge-cli> <pr> <base> <base-q> <clo
   if [ "$pr" = manual ]; then
     required_flags="${required_flags:+$required_flags, }\`--skip pr,ci\` (merging its steps into any \`--skip\` flag triage printed)"
     # shellcheck disable=SC2016  # literal backticks in rendered prose must stay unexpanded
-    require_nm_rule='do not append `done:`, do not start a run, and do not skip the gate; stop and report `needs-decision [at=<epoch>] [key=nm-pr-manual-attestation]: the hand-written PR setting (pr=manual) conflicts with the required require-no-mistakes check, because the pipeline does not write the PR body`.'
+    require_nm_rule='do not append `done:`, do not start a run, and do not skip the gate; stop and report `needs-decision --key nm-pr-manual-attestation "the hand-written PR setting (pr=manual) conflicts with the required require-no-mistakes check, because the pipeline does not write the PR body"`.'
   fi
   if [ -n "$required_flags" ]; then
     add_clause="$add_clause, including $required_flags"
@@ -670,7 +670,7 @@ Once the work is committed on \`$branch\` and before appending the first \`done:
 - \`verdict: stop\`: do not append \`done:\` and do not start a run; stop and escalate using the \`nm-triage-stop\` escalation in step 3 below, and never pass \`--triage-override\` on your own judgement.
 - If no triage command is installed, triage errors, or it prints no recognised \`verdict:\` line: follow the existing handoff and pipeline flow below unchanged.
 - Any other \`verdict: skip\`: skip the gate run and the first \`done:\` handoff; run the project's local tests for the change, $skip_merge_base, push only your \`$branch\` branch, and open a ready-for-review PR (not a draft) with \`$forge_cli\`${skip_pr_target}${skip_closes} (update the existing PR if one is already open for \`$branch\`); then ${checks_clause}, fix any failure with a new commit, and run \`$triage_cmd\` again, obeying its new verdict.
-- After a skipped-gate PR's checks are green (or when the project reports no checks), confirm the PR is not a draft using the read-back check below, and confirm that \`git rev-parse HEAD\` equals the PR's head commit on the forge (if they differ, push first and wait for the checks again); then append \`done [at=<epoch>]: PR {url} checks green\` and stop.
+- After a skipped-gate PR's checks are green (or when the project reports no checks), confirm the PR is not a draft using the read-back check below, and confirm that \`git rev-parse HEAD\` equals the PR's head commit on the forge (if they differ, push first and wait for the checks again); then append \`done "PR {url} checks green"\` and stop.
 EOF
 }
 
@@ -693,7 +693,7 @@ The task is complete only when committed on your branch.
 EOF
   fm_nm_triage_verdict_block "$branch" "$forge_cli" manual "$base" "$base_q" "$closes" "$pr_base"
   cat <<EOF
-When you believe it is complete and triage does not skip the gate, append \`done [at=<epoch>]: {summary}\` to the status file and stop.
+When you believe it is complete and triage does not skip the gate, append \`done "{summary}"\` to the status file and stop.
 Firstmate will then instruct you to run /no-mistakes to validate and push.
 That first \`done:\` is the handoff that starts the pipeline, which owns the push; it is not a request to push from this copy, except on the triage \`verdict: skip\` path above where you push \`$branch\` and open the PR yourself.
 ${nm_base}
@@ -708,9 +708,9 @@ When the run's outcome is passed, passed-with-skips, or passed-with-override, wr
 4. Wait for the PR's checks with \`$forge_cli pr checks <number> --watch\`, under the ten-minute command limit as the driving block bounds its waits, and run the same command again whenever it returns with checks still pending. \`$forge_cli pr checks\` exits 1 when the project reports no checks at all: that is not a failed check and needs no fix. If a check fails, commit the fix, drive a new run with the same \`--skip pr,ci\`, and update the PR text if the change affects it.
 Then read the PR back from the forge and confirm it is not a draft $draft_check
 A draft cannot be merged, so a done report on one leaves the merge unasked.
-Then append \`done [at=<epoch>]: PR {url} checks green\` and stop. You are finished.
+Then append \`done "PR {url} checks green"\` and stop. You are finished.
 That CI-ready \`done:\` is accepted only when this copy's HEAD - your latest commit - is one the /no-mistakes run pushed, so commit nothing after the last run; the check tests that commit, not merely that a branch moved.
-If you deliberately keep the PR a draft, append \`paused [at=<epoch>]: {why the draft is held}\` instead of done.
+If you deliberately keep the PR a draft, append \`paused "{why the draft is held}"\` instead of done.
 EOF
 }
 
@@ -779,7 +779,7 @@ Pass \`--skip push,pr,ci\` on every \`no-mistakes axi run\` for this task, and s
 Those three are the only steps that reach a forge, and skipping them is a supported outcome, not a degraded one.
 The task is complete only when committed on your branch.
 Run no standing \`/code-review\` or \`/simplify\` before the pipeline, whose review covers the change; where an \`nm-triage\` command is installed, follow its pre-gate line instead.
-When you believe it is complete, append \`done [at=<epoch>]: {summary}\` to the status file and stop.
+When you believe it is complete, append \`done "{summary}"\` to the status file and stop.
 Firstmate will then instruct you to run /no-mistakes to validate.
 That first \`done:\` is the handoff that starts the pipeline; it is not a request to publish.
 
@@ -798,7 +798,7 @@ Your ready report is refused while the run still holds your branch, while its ou
 
 When the run's outcome is passed, passed-with-skips, or passed-with-override and step 3 holds, publish.
 The squashed change carries only the oldest commit's message, so the pipeline's own fix commits never reach the reviewer's description; your report is how they reach the captain.
-After publishing and immediately before your ready report, append one line \`note [at=<epoch>]: pipeline changes: {finding} - {fix it made}; {finding} - {fix it made}\` to the status file, one short clause per finding the run fixed, taken from the run's \`fixes\` table and the gate findings its drive calls returned (\`no-mistakes axi logs --step <step> --full\` has the detail); write \`note [at=<epoch>]: pipeline changes: none\` when it fixed nothing.
+After publishing and immediately before your ready report, append one line \`note "pipeline changes: {finding} - {fix it made}; {finding} - {fix it made}"\` to the status file, one short clause per finding the run fixed, taken from the run's \`fixes\` table and the gate findings its drive calls returned (\`no-mistakes axi logs --step <step> --full\` has the detail); write \`note "pipeline changes: none"\` when it fixed nothing.
 EOF
       fm_gerrit_publish_block
       ;;
@@ -818,7 +818,7 @@ EOF
       cat <<EOF
 Follow the review tool instructions below to validate, upload, and bring the review to the stopping point they name.
 Write the review title and description in plain English for a reviewer who lacks your context, with no direct address.
-Then append \`done [at=<epoch>]: review {url} uploaded for review\` to the status file and stop, with the review's full URL exactly as the tool printed it.
+Then append \`done "review {url} uploaded for review"\` to the status file and stop, with the review's full URL exactly as the tool printed it.
 EOF
       if [ -n "$FM_REVIEW_BACKUP_REMOTE" ]; then
         printf '%s\n' "Commit nothing after uploading; if you must change the work, commit it, refresh the backup copy, and upload again before reporting done."
@@ -842,9 +842,9 @@ The task is complete only when committed on your branch.
 When it is implemented and committed, push your branch and open a PR with \`$forge_cli\` that is ready for review, not a draft$pr_base.
 Before you report done, read the PR back from the forge and confirm it is not a draft $draft_check
 A draft cannot be merged, so a done report on one leaves the merge unasked.
-Then append \`done [at=<epoch>]: PR {url}\` to the status file and stop.
+Then append \`done "PR {url}"\` to the status file and stop.
 That \`done:\` is accepted only when this copy's HEAD - your latest commit - is pushed to your PR branch; the check tests that commit, not merely that a branch moved.
-If you deliberately keep the PR a draft, append \`paused [at=<epoch>]: {why the draft is held}\` instead of done.
+If you deliberately keep the PR a draft, append \`paused "{why the draft is held}"\` instead of done.
 Do NOT run /no-mistakes. The configured merge authority decides whether to merge the PR; firstmate relays the outcome.
 EOF
       ;;
@@ -857,7 +857,7 @@ This task ships **local-only**: no remote, no PR, no pipeline.
 The task is complete only when committed on your branch \`$branch\`. Do NOT push, do NOT open a PR, do NOT merge.
 A \`done:\` is accepted when the named head is on this project's shared local branch, not only on a detached copy; the check tests that head, not merely that a branch moved.
 $lo_track
-When it is implemented and committed, append \`done [at=<epoch>]: ready in branch $branch\` to the status file and stop.
+When it is implemented and committed, append \`done "ready in branch $branch"\` to the status file and stop.
 $lo_land
 EOF
       ;;
@@ -877,7 +877,7 @@ Run no standing \`/code-review\` or \`/simplify\` before the pipeline, whose rev
 EOF
       fm_nm_triage_verdict_block "$branch" "$forge_cli" auto "$base" "$base_q" "$closes" "$pr_base"
       cat <<EOF
-When you believe it is complete and triage does not skip the gate, append \`done [at=<epoch>]: {summary}\` to the status file and stop.
+When you believe it is complete and triage does not skip the gate, append \`done "{summary}"\` to the status file and stop.
 Firstmate will then instruct you to run /no-mistakes to validate and ship a PR.
 That first \`done:\` is the handoff that starts the pipeline, which owns the push; it is not a request to push from this copy, except on the triage \`verdict: skip\` path above where you push \`$branch\` and open the PR yourself.
 ${nm_base}${nm_closes}
@@ -887,9 +887,9 @@ EOF
 
 After /no-mistakes reports CI green (the CI-ready return point - do not wait for it to keep monitoring in the background until merge), read the PR back from the forge and confirm it is not a draft $draft_check
 A draft cannot be merged, so a done report on one leaves the merge unasked.
-Then append \`done [at=<epoch>]: PR {url} checks green\` and stop. You are finished.
+Then append \`done "PR {url} checks green"\` and stop. You are finished.
 That CI-ready \`done:\` is accepted only when this copy's HEAD - your latest commit - is one the /no-mistakes run pushed, so commit nothing after the run; the check tests that commit, not merely that a branch moved.
-If you deliberately keep the PR a draft, append \`paused [at=<epoch>]: {why the draft is held}\` instead of done.
+If you deliberately keep the PR a draft, append \`paused "{why the draft is held}"\` instead of done.
 EOF
       ;;
     *)
