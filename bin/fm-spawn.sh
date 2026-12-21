@@ -8586,7 +8586,7 @@ case "$LAUNCH" in
     *) brief_opstate=$STATE ;;
   esac
   brief_note=
-  if [ "$RELAUNCH" -eq 1 ] && [ "$KIND" = secondmate ]; then
+  if [ "$RELAUNCH" -eq 1 ] && [ "$KIND" = secondmate ] && [ "$HARNESS" = claude ]; then
     brief_note=$(secondmate_relaunch_note "$SECONDMATE_RESUME_ID")
   fi
   brief_doorbell=$({ cat -- "$BRIEF" && { [ -z "$brief_note" ] || printf '\n%s\n' "$brief_note"; }; } \
