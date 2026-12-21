@@ -2390,6 +2390,7 @@ test_gitlab_missing_tool_refuses_before_recording() {
       || fail "gitlab-no-$tool: the $tool-free search path lost the $other mock as well"
 
     set +e
+    FM_HOME="${FM_TEST_HOME:-$case_dir/home}" \
     FM_ROOT_OVERRIDE="$ROOT" \
     FM_STATE_OVERRIDE="$case_dir/state" \
     FM_TEST_GH_AXI_LOG="$case_dir/gh-axi.log" \
@@ -2634,6 +2635,7 @@ test_forgejo_missing_tool_refuses_before_recording() {
       || fail "forgejo-no-$tool: the $tool-free search path lost the $other mock as well"
 
     set +e
+    FM_HOME="${FM_TEST_HOME:-$case_dir/home}" \
     FM_ROOT_OVERRIDE="$ROOT" \
     FM_STATE_OVERRIDE="$case_dir/state" \
     FM_TEST_GH_AXI_LOG="$case_dir/gh-axi.log" \
@@ -3664,7 +3666,7 @@ test_distinct_merged_prs_keep_distinct_wakes() {
     || fail "distinct-merge-wakes: first merge wake was missing or duplicated"
   [ "$(grep -c -F "$second_url" "$case_dir/state/.wake-queue")" -eq 1 ] \
     || fail "distinct-merge-wakes: second merge wake was missing or duplicated"
-  FM_STATE_OVERRIDE="$case_dir/state" "$ROOT/bin/fm-wake-drain.sh" \
+  FM_HOME="$case_dir/home" FM_STATE_OVERRIDE="$case_dir/state" "$ROOT/bin/fm-wake-drain.sh" \
     >"$case_dir/drain.out" 2>"$case_dir/drain.err" \
     || fail "distinct-merge-wakes: wake drain failed"
   assert_grep "$first_url" "$case_dir/drain.out" \

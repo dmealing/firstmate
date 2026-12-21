@@ -77,8 +77,8 @@ install_guard_bin "$GUARD_BIN" "$GUARD_LOG"
 export PATH="$GUARD_BIN:$PATH"
 
 # The fake page command. FAKE_ATTENTION_CAPS lists the optional features its
-# help declares (action, actions, priority-actions, snooze, wait, response,
-# result-text); every call is logged. Like the real command, it refuses a
+# help declares (action, actions, priority-actions, snooze, raised-at, wait,
+# response, result-text); every call is logged. Like the real command, it refuses a
 # standard answer its help omits. A result-text command requires --text and
 # refuses a positional result line, like the current real one; a result
 # command without it takes the line positionally, like an older one.
@@ -101,6 +101,7 @@ case "$cmd ${1:-}" in
     case "$caps" in *" action "*) printf '  --kind <v>  question, action, or info\n' ;; *) printf '  --kind <v>  question or info\n' ;; esac
     case "$caps" in *" actions "*) printf '  --action <v>  a structured action button (%s); repeat for several\n' "$offered" ;; esac
     case "$caps" in *" snooze "*) printf '  --snoozed-until <v>  date\n' ;; esac
+    case "$caps" in *" raised-at "*) printf '  --raised-at <v>  ISO-8601 timestamp\n' ;; esac
     exit 0 ;;
   "wait --help") case "$caps" in *" wait "*) exit 0 ;; *) exit 2 ;; esac ;;
   "ack --help")
@@ -133,6 +134,9 @@ case "$cmd" in
           case ", $offered," in *", $2,"*) ;; *) echo "bad --action \"$2\": use $offered" >&2; exit 2 ;; esac
           item=$(jq -c --arg v "$2" '.actions += [$v]' <<<"$item"); shift 2 ;;
         --snoozed-until) item=$(jq -c --arg v "$2" '.snoozedUntil = $v | .snoozedBy = "session" | .snoozeAcknowledged = true' <<<"$item"); shift 2 ;;
+        --raised-at)
+          case "$caps" in *" raised-at "*) ;; *) echo "unknown flag --raised-at" >&2; exit 2 ;; esac
+          item=$(jq -c --arg v "$2" '.raisedAt = $v' <<<"$item"); shift 2 ;;
         --kind|--session|--label|--title)
           f=${1#--}; [ "$f" = label ] && f=sessionLabel
           item=$(jq -c --arg f "$f" --arg v "$2" '.[$f] = $v' <<<"$item"); shift 2 ;;
@@ -1528,6 +1532,59 @@ test_isolation_blocks_real_ledger_and_detects_outside_writes() {
   pass "isolation guard blocks host CLIs/server, detects writes outside QUARTERDECK_HOME, and lib.sh isolates all suites"
 }
 
+test_raised_at_is_passed_when_supported_and_omitted_when_unsupported_or_unknown() {
+  local home key item
+  home=$(page_home raised-at-supported)
+  key="fm:testhome:pick-route:1:$STAMP"
+
+  # 1. Command declares --raised-at: every post passes the hold's own recorded time.
+  FAKE_ATTENTION_CAPS='action actions snooze raised-at' \
+    captain "$home" hold pick-route --title "Pick a route" --repo demo --reason "Which way?" --option north >/dev/null \
+    || fail "hold failed when command supports --raised-at"
+  item=$(page_item "$home" "$key")
+  assert_equals "$FM_CAPTAIN_HOLD_NOW" "$(jq -r '.raisedAt // empty' <<<"$item")" \
+    "publish did not send the hold's recorded timestamp via --raised-at: $item"
+  grep -F -- "--raised-at $FM_CAPTAIN_HOLD_NOW" "$home/page.log" >/dev/null \
+    || fail "add invocation did not pass --raised-at $FM_CAPTAIN_HOLD_NOW"
+
+  # 2. Command does NOT declare --raised-at: posts cleanly without the flag.
+  home=$(page_home raised-at-unsupported)
+  FAKE_ATTENTION_CAPS='action actions snooze' \
+    captain "$home" hold pick-route --title "Pick a route" --repo demo --reason "Which way?" --option north >/dev/null \
+    || fail "hold failed when command does not support --raised-at"
+  item=$(page_item "$home" "$key")
+  assert_equals "Pick a route" "$(jq -r '.title // empty' <<<"$item")" \
+    "item was not posted when --raised-at is unsupported"
+  assert_equals "" "$(jq -r '.raisedAt // empty' <<<"$item")" \
+    "raisedAt was set although the command does not support --raised-at"
+  ! grep -F -- '--raised-at' "$home/page.log" >/dev/null \
+    || fail "add passed --raised-at to a command that does not declare it"
+
+  # 3. Command declares --raised-at, but the hold recorded no timestamp: omit --raised-at; never invent one.
+  home=$(page_home raised-at-unknown)
+  cat > "$home/data/backlog.md" <<'EOF'
+# Backlog
+
+## In flight
+
+## Queued
+- [ ] legacy-hold - Legacy hold without timestamp (kind: captain, repo: demo, hold: "Needs a choice", hold-kind: captain)
+
+## Done
+EOF
+  FAKE_ATTENTION_CAPS='action actions snooze raised-at' attention "$home" sync >/dev/null \
+    || fail "sync failed for a hold with unknown raised time"
+  item=$(page_item "$home" "fm:testhome:legacy-hold:1:0")
+  assert_equals "Legacy hold without timestamp" "$(jq -r '.title // empty' <<<"$item")" \
+    "legacy hold without timestamp was not published"
+  assert_equals "" "$(jq -r '.raisedAt // empty' <<<"$item")" \
+    "raisedAt was invented when the hold recorded no timestamp: $item"
+  ! grep -F -- '--raised-at' "$home/page.log" >/dev/null \
+    || fail "add passed --raised-at when the hold's raised time was unknown"
+
+  pass "publish and sync pass --raised-at when supported and known, and omit it when unsupported or unknown"
+}
+
 test_suite_wrote_nothing_outside_temp_quarterdeck_home() {
   local err qd_files
   if ! err=$(check_no_writes_outside_quarterdeck_home "$QUARTERDECK_HOME" "$GUARD_LOG" \
@@ -1579,5 +1636,6 @@ test_result_passes_the_line_as_text_when_the_page_command_requires_it
 test_wait_events_shape_handles_answer_snooze_and_recheck
 test_wait_event_fields_take_precedence_and_bare_array_still_works
 test_list_read_recheck_and_later_use_per_response_ids
+test_raised_at_is_passed_when_supported_and_omitted_when_unsupported_or_unknown
 test_isolation_blocks_real_ledger_and_detects_outside_writes
 test_suite_wrote_nothing_outside_temp_quarterdeck_home

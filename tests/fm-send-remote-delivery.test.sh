@@ -207,7 +207,7 @@ pending_record() {  # <home>
 }
 
 drain_out() {  # <home>
-  FM_STATE_OVERRIDE="$1/state" "$DRAIN" 2>/dev/null
+  FM_HOME="$1" FM_STATE_OVERRIDE="$1/state" "$DRAIN" 2>/dev/null
 }
 
 send_env() {  # <fakebin> <parent-home> <ssh-log> [extra env...] -- <cmd...>

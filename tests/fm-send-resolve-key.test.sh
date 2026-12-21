@@ -118,7 +118,7 @@ setup_home() {  # <name> -> echoes a fresh home dir with an empty state/
 }
 
 drain_out() {  # <home>
-  FM_STATE_OVERRIDE="$1/state" "$DRAIN" 2>/dev/null
+  FM_HOME="$1" FM_STATE_OVERRIDE="$1/state" "$DRAIN" 2>/dev/null
 }
 
 test_answer_send_closes_open_decision() {

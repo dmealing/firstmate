@@ -119,6 +119,7 @@ CAP_PROBED=0
 CAP_ACTION_KIND=0
 CAP_ACTIONS=0
 CAP_SNOOZE=0
+CAP_RAISED_AT=0
 STANDARD_ACTIONS='backlog someday recheck'
 
 home_identity() {
@@ -158,6 +159,7 @@ probe_capabilities() {
       ;;
   esac
   case "$help" in *'--snoozed-until'*) CAP_SNOOZE=1 ;; esac
+  case "$help" in *'--raised-at'*) CAP_RAISED_AT=1 ;; esac
 }
 
 lock_items() { fm_attention_lock "$STATE" || die "another attention update is still running"; }
@@ -255,7 +257,7 @@ PAGE_LISTED=0
 # Upsert one record's item when its content changed. Caller holds the lock.
 publish_record() {  # <record-json>
   local record=$1 id generation key file item digest kind body title mode sent result
-  local today pending recorded keep_snooze
+  local today pending recorded keep_snooze raised_at
   local -a args=()
   id=$(jq -r '.id' <<<"$record")
   fm_attention_slug_valid "$id" || return 0
@@ -299,6 +301,11 @@ publish_record() {  # <record-json>
       [[ -z "$sent" || ! "$sent" > "$today" ]] || sent=$today
     fi
     [ -z "$sent" ] || args+=(--snoozed-until "$sent")
+  fi
+  raised_at=''
+  if [ "$CAP_RAISED_AT" = 1 ]; then
+    raised_at=$(jq -r '.hold_set // ""' <<<"$record")
+    [ -z "$raised_at" ] || args+=(--raised-at "$raised_at")
   fi
   digest=$(printf '%s\n' "${args[@]}" "$body" | cksum | tr -d ' ')
   if [ "$(rec_get "$file" digest)" = "$digest" ] \

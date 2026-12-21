@@ -42,6 +42,12 @@ fm_backend_tmux_capture() {  # <target> <lines>
   tmux capture-pane -p -t "$1" -S -"$2"
 }
 
+# fm_backend_tmux_capture_ansi: bounded ANSI-styled pane capture (`-e`),
+# matching fm_backend_tmux_capture's range.
+fm_backend_tmux_capture_ansi() {  # <target> <lines>
+  tmux capture-pane -p -e -t "$1" -S -"$2"
+}
+
 # fm_backend_tmux_visible_capture: the visible viewport only. `-S -0` starts at
 # the first line of the pane rather than in its history, so nothing scrolled out
 # of view can appear in the result - the guarantee a trust-dialog predicate

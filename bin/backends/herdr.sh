@@ -3349,6 +3349,25 @@ fm_backend_herdr_capture() {  # <target> <lines>
   printf '%s' "$out" | tail -n "$lines"
 }
 
+# fm_backend_herdr_capture_ansi: bounded ANSI-styled pane capture
+# (`--format ansi`), matching fm_backend_herdr_capture's range and
+# sparse-viewport workaround without auto-starting a stopped server.
+fm_backend_herdr_capture_ansi() {  # <target> <lines>
+  fm_backend_herdr_target_observable "$1" || return 1
+  local lines=${2:-200} fetch out
+  case "$lines" in ''|*[!0-9]*) lines=200 ;; esac
+  fetch=$(fm_backend_herdr_viewport_rows "$FM_BACKEND_HERDR_SESSION" "$FM_BACKEND_HERDR_PANE" 2>/dev/null || true)
+  if [ -n "$fetch" ]; then
+    out=$(fm_backend_herdr_cli "$FM_BACKEND_HERDR_SESSION" pane read "$FM_BACKEND_HERDR_PANE" --source recent --lines "$fetch" --format ansi 2>/dev/null) || return 1
+  else
+    out=
+  fi
+  if [ -z "$out" ]; then
+    out=$(fm_backend_herdr_cli "$FM_BACKEND_HERDR_SESSION" pane read "$FM_BACKEND_HERDR_PANE" --source visible --format ansi 2>/dev/null) || return 1
+  fi
+  printf '%s' "$out" | tail -n "$lines"
+}
+
 # fm_backend_herdr_visible_capture: the visible viewport only. `--source
 # visible` is herdr's viewport-bounded read, so it needs none of the --lines
 # workaround above - the bound is the pane itself, and asking for a line count
