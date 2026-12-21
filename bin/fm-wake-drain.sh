@@ -358,7 +358,7 @@ esac
 
 if [ "$ACTOR" = main ] && [ -z "$ACK_THROUGH" ] && fm_dispatcher_owns "$STATE" "${FM_CONFIG_OVERRIDE:-$FM_HOME/config}"; then
   [ "$CLOSE_IF_DRAIN_ONLY" -eq 0 ] && [ "$AUTO_MERGE_IF_READY" -eq 0 ] || exit 1
-  echo "WAKES HANDLED BY THE DISPATCHER: this home's queued wakes go to fresh decisions, so there is nothing to drain or acknowledge here (bin/fm-dispatcher.sh status; bin/fm-catch-up.sh print)."
+  echo "WAKES HANDLED BY THE DISPATCHER: this home's queued wakes go to fresh decisions, so there is nothing to drain or acknowledge here (bin/fm-dispatcher.sh status; bin/fm-catch-up.sh)."
   exit 0
 fi
 

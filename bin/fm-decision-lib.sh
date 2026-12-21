@@ -77,8 +77,6 @@ fm_decision_history() {  # <state-dir> [<before-epoch>]
     | select($before == 0 or .epoch < $before)' 2>/dev/null | jq -sc 'sort_by(.epoch)[]'
 }
 
-fm_decision_told_words='(if .told == "yes" then "the captain was told" elif .told == "pending" then "written for the captain, not delivered yet" else "the captain was not told" end)'
-
 # <status-file> may be a cut copy, so a replay shows the task as it was.
 # Lines of <event-lines-file> are in the event already, so the card leaves them out.
 fm_decision_task_card() {  # <home-dir> <state-dir> <task> <status-file> [<before-epoch>] [<event-lines-file>]
