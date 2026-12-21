@@ -30,8 +30,11 @@ Retire a custom check only through `bin/fm-check-unregister.sh <id>` (or `bin/fm
 The watcher owns teardown of a merged lane whose merge poll is armed, including a PR merged through `bin/fm-pr-merge.sh`, when the lane is parked or its home has `config/auto-land` ([`docs/configuration.md`](../../../docs/configuration.md#park-on-review)). Otherwise, firstmate tears it down after landing is confirmed.
 A lane parked on review (`bin/fm-park.sh`) has no agent and relaunches itself on review activity; `bin/fm-park.sh park <id>` parks one clean lane on request and `bin/fm-park.sh resume <id> --trigger <text>` relaunches one by hand.
 
-Tear down any other ship task only after landing is confirmed.
-Run `bin/fm-pr-merge.sh` on its own and act on its exit status before any cleanup; teardown refuses a PR-based ship whose recorded PR the forge reports as not merged (`bin/fm-teardown.sh` header).
+Tear down any other ship task only after landing is confirmed, except for a finished ship job whose unmerged work is only being kept.
+For a finished ship job whose work is unmerged and only being kept - not awaiting PR review, validation, an open decision, or a planned next step - stop any live worker first with `bin/fm-control.sh <id> exit` and retire the copy and card through `bin/fm-teardown.sh <id> --keep-branch --reason "<plain reason>"`.
+That explicit path proves every commit is reachable from a retained branch that survives copy removal, keeps the branch, removes the local working copy and task record, and parks the backlog item with its plain reason; it refuses on uncommitted or untracked work, a detached or unretained head, a live worker, a running validation, or an open decision, and is safe to rerun after an interruption.
+Follow up future finished kept jobs through this path rather than leaving them idle on the Work page; jobs still awaiting PR review, validation, or a planned next step are not only being kept and stay on their existing paths.
+Run `bin/fm-pr-merge.sh` on its own and act on its exit status before any cleanup; ordinary teardown refuses a PR-based ship whose recorded PR the forge reports as not merged (`bin/fm-teardown.sh` header).
 A teardown refusal for uncommitted or unlanded work is a stop-and-investigate result, never an obstacle to bypass.
 Never force teardown without explicit discard authority.
 After successful teardown, record completion, retain only the configured recent Done history, and re-evaluate queued work whose blockers and time gates have cleared.

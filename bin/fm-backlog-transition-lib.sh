@@ -15,7 +15,9 @@
 #   bin/fm-teardown.sh   meta removed => `tasks-axi done`, or `tasks-axi reopen`
 #                        with the deliverable recorded when the row is still an
 #                        open captain call (bin/fm-captain-hold.sh `open`), so
-#                        cleanup never retires the captain's own question
+#                        cleanup never retires the captain's own question, or
+#                        `tasks-axi reopen` plus `tasks-axi hold --kind parked`
+#                        with the retained branch recorded on `--keep-branch`
 #   bin/fm-bootstrap.sh  replays whatever a crash left behind, THIS HOME ONLY.
 # bin/fm-fleet-snapshot.sh's classifier and bin/fm-secondmate-reconcile.sh's
 # cross-home nudge stay defense in depth, not the primary mechanism.
@@ -55,6 +57,11 @@
 # closes a row that reads as an open captain call. An answer that closes the row
 # first applies any supported retained artifact from the validated record, then
 # replay simply retires the record.
+# A keep-branch retirement uses the same record with a `mode=park` line carrying
+# the retained branch, proved commit head, encoded plain reason, and whether the
+# copy has already been released (`copy_released=0|1`): replay records the
+# retained branch, reopens the row, and holds it as `parked` with that reason,
+# never reopening a Done row and never overwriting an open captain hold.
 
 # Set by fm_backlog_transition_applies for a return-1 exemption.
 # shellcheck disable=SC2034 # Output global, read by the sourcing caller.
@@ -69,7 +76,7 @@ FM_BACKLOG_ROW_ERROR=
 # shellcheck disable=SC2034 # Output global, read by the sourcing caller.
 FM_BACKLOG_ROW_HOLD_KIND=
 # Set by fm_backlog_close_marker_replay: closed | closed_incomplete | retained |
-# retained_incomplete | answered | stale | noop.
+# retained_incomplete | parked | parked_incomplete | answered | stale | noop.
 # shellcheck disable=SC2034 # Output global, read by the sourcing caller.
 FM_BACKLOG_CLOSE_REPLAY_RESULT=
 
@@ -554,6 +561,61 @@ fm_backlog_row_artifact_supported() {
   esac
 }
 
+# Append one line to a backlog row's body when not already present, preserving
+# existing UTF-8 bytes verbatim. Shared by fm_backlog_retain and fm_backlog_park.
+fm_backlog_body_append_line() {  # <resolved-data-dir> <authorized-data-dir> <id> <line>
+  local data=$1 authorized_data=$2 id=$3 line=$4 out command_status body new_body tmp
+  out=$(fm_backlog_row_show "$data" "$id" --full)
+  command_status=$?
+  [ "$command_status" -ne 124 ] || FM_BACKLOG_ROW_SHOW_WEDGED=1
+  if [ "$command_status" -ne 0 ]; then
+    FM_BACKLOG_TRANSITION_ERROR=$(printf '%s\n' "$out" | sed -n '1p')
+    [ -n "$FM_BACKLOG_TRANSITION_ERROR" ] \
+      || FM_BACKLOG_TRANSITION_ERROR="tasks-axi show $id failed with no output"
+    return "$command_status"
+  fi
+  # The leading quote selects a JSON-encoded bare string, which is exactly the
+  # value an older JSON::PP rejects unless allow_nonref is asked for, so the
+  # decoder below requests it rather than inheriting the local default. It then
+  # writes bytes, because printing the decoded characters to a stream with no
+  # :raw layer emits a codepoint at or below U+00FF as one latin-1 byte and
+  # silently corrupts the body this rewrites.
+  body=$(printf '%s\n' "$out" | sed -n 's/^  body: //p' | head -1 \
+    | LC_ALL=C perl -MJSON::PP -e '
+      local $/;
+      my $shown = <STDIN>;
+      $shown =~ s/\s+\z//;
+      exit 0 if $shown eq "" || $shown eq "-";
+      my $value = $shown =~ /\A"/
+        ? JSON::PP->new->utf8->allow_nonref->decode($shown) : $shown;
+      binmode STDOUT, ":raw";
+      utf8::encode($value) if utf8::is_utf8($value);
+      print $value unless $value eq "-";
+    ') || {
+    FM_BACKLOG_TRANSITION_ERROR="could not decode the task body of $id"
+    return 1
+  }
+  case $'\n'"$body"$'\n' in
+    *$'\n'"$line"$'\n'*) return 0 ;;
+  esac
+  new_body=$line
+  [ -z "$body" ] || new_body=$(printf '%s\n\n%s' "$body" "$line")
+  tmp=$(umask 077; mktemp "${TMPDIR:-/tmp}/fm-backlog-retain-body.XXXXXX") || {
+    FM_BACKLOG_TRANSITION_ERROR="cannot stage the body update for $id"
+    return 1
+  }
+  if ! printf '%s\n' "$new_body" > "$tmp"; then
+    rm -f -- "$tmp"
+    FM_BACKLOG_TRANSITION_ERROR="cannot stage the body update for $id"
+    return 1
+  fi
+  if ! fm_backlog_mutate "$authorized_data" update "$id" --body-file "$tmp"; then
+    rm -f -- "$tmp"
+    return 1
+  fi
+  rm -f -- "$tmp"
+}
+
 # Keep a captain-held row open across the removal of the work record that
 # discovered it: record the finished work's deliverable as one line at the end
 # of the task body (a line already present is left alone), preserve supported
@@ -562,8 +624,8 @@ fm_backlog_row_artifact_supported() {
 # bin/fm-fleet-snapshot.sh classifies that retained hold from its structured
 # fields; only bin/fm-captain-hold.sh answer resolves the call.
 fm_backlog_retain() {  # <data-dir> <id> [flag...]
-  local data authorized_data=$1 id=$2 out command_status previous_arg=''
-  local arg deliverable='' line body new_body tmp
+  local data authorized_data=$1 id=$2 previous_arg=''
+  local arg deliverable=''
   local -a row_args=()
   if ! data=$(fm_backlog_data_absolute "$1"); then
     FM_BACKLOG_TRANSITION_ERROR="data directory cannot be resolved: $1"
@@ -592,63 +654,49 @@ fm_backlog_retain() {  # <data-dir> <id> [flag...]
     previous_arg=$arg
   done
   if [ -n "$deliverable" ]; then
-    out=$(fm_backlog_row_show "$data" "$id" --full)
-    command_status=$?
-    [ "$command_status" -ne 124 ] || FM_BACKLOG_ROW_SHOW_WEDGED=1
-    if [ "$command_status" -ne 0 ]; then
-      FM_BACKLOG_TRANSITION_ERROR=$(printf '%s\n' "$out" | sed -n '1p')
-      [ -n "$FM_BACKLOG_TRANSITION_ERROR" ] \
-        || FM_BACKLOG_TRANSITION_ERROR="tasks-axi show $id failed with no output"
-      return "$command_status"
-    fi
-    # The leading quote selects a JSON-encoded bare string, which is exactly the
-    # value an older JSON::PP rejects unless allow_nonref is asked for, so the
-    # decoder below requests it rather than inheriting the local default. It then
-    # writes bytes, because printing the decoded characters to a stream with no
-    # :raw layer emits a codepoint at or below U+00FF as one latin-1 byte and
-    # silently corrupts the body this rewrites.
-    body=$(printf '%s\n' "$out" | sed -n 's/^  body: //p' | head -1 \
-      | LC_ALL=C perl -MJSON::PP -e '
-        local $/;
-        my $shown = <STDIN>;
-        $shown =~ s/\s+\z//;
-        exit 0 if $shown eq "" || $shown eq "-";
-        my $value = $shown =~ /\A"/
-          ? JSON::PP->new->utf8->allow_nonref->decode($shown) : $shown;
-        binmode STDOUT, ":raw";
-        utf8::encode($value) if utf8::is_utf8($value);
-        print $value unless $value eq "-";
-      ') || {
-      FM_BACKLOG_TRANSITION_ERROR="could not decode the task body of $id"
-      return 1
-    }
-    line="Deliverable of the finished work: $deliverable"
-    case $'\n'"$body"$'\n' in
-      *$'\n'"$line"$'\n'*) ;;
-      *)
-        new_body=$line
-        [ -z "$body" ] || new_body=$(printf '%s\n\n%s' "$body" "$line")
-        tmp=$(umask 077; mktemp "${TMPDIR:-/tmp}/fm-backlog-retain-body.XXXXXX") || {
-          FM_BACKLOG_TRANSITION_ERROR="cannot stage the deliverable for $id"
-          return 1
-        }
-        if ! printf '%s\n' "$new_body" > "$tmp"; then
-          rm -f -- "$tmp"
-          FM_BACKLOG_TRANSITION_ERROR="cannot stage the deliverable for $id"
-          return 1
-        fi
-        if ! fm_backlog_mutate "$authorized_data" update "$id" --body-file "$tmp"; then
-          rm -f -- "$tmp"
-          return 1
-        fi
-        rm -f -- "$tmp"
-        ;;
-    esac
+    fm_backlog_body_append_line "$data" "$authorized_data" "$id" \
+      "Deliverable of the finished work: $deliverable" || return $?
   fi
   if [ "${#row_args[@]}" -gt 0 ]; then
     fm_backlog_mutate "$authorized_data" update "$id" "${row_args[@]}" || return 1
   fi
   fm_backlog_mutate "$authorized_data" reopen "$id"
+}
+
+# Park a finished unmerged ship row on the Plan after its copy is retired while
+# keeping its branch: record the retained branch (and any PR URL) in the body,
+# preserve a supported PR link on the row, return the row to Queued, and hold
+# it as `parked` with the encoded plain reason (fm-hold-reason-lib.sh).
+fm_backlog_park() {  # <data-dir> <id> <branch> <stored-reason> [flag...]
+  local data authorized_data=$1 id=$2 branch=$3 stored_reason=$4
+  local previous_arg='' arg line
+  local -a row_args=()
+  if ! data=$(fm_backlog_data_absolute "$1"); then
+    FM_BACKLOG_TRANSITION_ERROR="data directory cannot be resolved: $1"
+    return 1
+  fi
+  shift 4
+  FM_BACKLOG_TRANSITION_ERROR=
+  line="Retained branch: $branch"
+  for arg in "$@"; do
+    case "$previous_arg" in
+      --pr)
+        if fm_backlog_row_artifact_supported "$id" --pr "$arg"; then
+          line="$line; PR $arg"
+          row_args=(--pr "$arg")
+        else
+          line="$line; $(fm_backlog_pr_note_label "$arg") $arg"
+        fi
+        ;;
+    esac
+    previous_arg=$arg
+  done
+  fm_backlog_body_append_line "$data" "$authorized_data" "$id" "$line" || return $?
+  if [ "${#row_args[@]}" -gt 0 ]; then
+    fm_backlog_mutate "$authorized_data" update "$id" "${row_args[@]}" || return 1
+  fi
+  fm_backlog_mutate "$authorized_data" reopen "$id" || return 1
+  fm_backlog_mutate "$authorized_data" hold "$id" --reason "$stored_reason" --kind parked
 }
 
 fm_backlog_canonical_existing() {
@@ -865,6 +913,16 @@ fm_backlog_retain_transition() {
   fm_backlog_record_remove "$marker" "pending-close record" "$state"
 }
 
+# The keep-branch twin of the close transition: same record, same ordering,
+# `reopen` plus `hold --kind parked` with the retained branch recorded.
+fm_backlog_park_transition() {
+  local meta=$1 marker=$2 data=$3 id=$4 state=$5 branch=$6 stored_reason=$7
+  shift 7
+  [ -z "$meta" ] || fm_backlog_record_remove "$meta" "task record" "$state" || return 1
+  fm_backlog_park "$data" "$id" "$branch" "$stored_reason" "$@" || return 1
+  fm_backlog_record_remove "$marker" "pending-close record" "$state"
+}
+
 fm_backlog_atomic_transition() {
   local operation=$1
   shift
@@ -875,6 +933,7 @@ fm_backlog_atomic_transition() {
     rollback) fm_backlog_dispatch_rollback "$@" ;;
     close) fm_backlog_close_transition "$@" ;;
     retain) fm_backlog_retain_transition "$@" ;;
+    park) fm_backlog_park_transition "$@" ;;
     *) FM_BACKLOG_TRANSITION_ERROR="unknown backlog atomic transition $operation"; return 2 ;;
   esac
 }
@@ -886,15 +945,25 @@ fm_backlog_close_marker_path() {  # <state-dir> <id>
 fm_backlog_close_marker_validate() {  # <marker-path> <authorized-data-dir> <expected-id> <state-dir>
   local marker=$1 authorized_data data_resolved expected_id=$3 state=$4
   local id='' data='' marker_spawn_gen='' cleanup_incomplete=0 mode=close line raw_bytes arg_value
+  local branch='' head='' reason='' copy_released=0
   local url_tail url_authority url_path url_host url_port host_rest host_label host_valid
   local percent_tail percent_valid
   local id_count=0 data_count=0 spawn_gen_count=0 cleanup_incomplete_count=0 mode_count=0
+  local branch_count=0 head_count=0 reason_count=0 copy_released_count=0
   local args=()
   FM_BACKLOG_CLOSE_VALIDATED_ID=
   FM_BACKLOG_CLOSE_VALIDATED_DATA=
   FM_BACKLOG_CLOSE_VALIDATED_SPAWN_GEN=
   FM_BACKLOG_CLOSE_VALIDATED_CLEANUP_INCOMPLETE=0
   FM_BACKLOG_CLOSE_VALIDATED_MODE=close
+  # shellcheck disable=SC2034 # Output globals, read by sourcing callers.
+  FM_BACKLOG_CLOSE_VALIDATED_BRANCH=
+  # shellcheck disable=SC2034 # Output globals, read by sourcing callers.
+  FM_BACKLOG_CLOSE_VALIDATED_HEAD=
+  # shellcheck disable=SC2034 # Output globals, read by sourcing callers.
+  FM_BACKLOG_CLOSE_VALIDATED_REASON=
+  # shellcheck disable=SC2034 # Output globals, read by sourcing callers.
+  FM_BACKLOG_CLOSE_VALIDATED_COPY_RELEASED=0
   FM_BACKLOG_CLOSE_VALIDATED_ARGS=()
   fm_backlog_record_present "$marker" "pending-close record" "$state" || return 1
   raw_bytes=$(fm_backlog_bytes_of_file "$marker" 2>/dev/null) || {
@@ -912,6 +981,10 @@ fm_backlog_close_marker_validate() {  # <marker-path> <authorized-data-dir> <exp
       spawn_gen=*) marker_spawn_gen=${line#spawn_gen=}; spawn_gen_count=$((spawn_gen_count + 1)) ;;
       cleanup_incomplete=*) cleanup_incomplete=${line#cleanup_incomplete=}; cleanup_incomplete_count=$((cleanup_incomplete_count + 1)) ;;
       mode=*) mode=${line#mode=}; mode_count=$((mode_count + 1)) ;;
+      branch=*) branch=${line#branch=}; branch_count=$((branch_count + 1)) ;;
+      head=*) head=${line#head=}; head_count=$((head_count + 1)) ;;
+      reason=*) reason=${line#reason=}; reason_count=$((reason_count + 1)) ;;
+      copy_released=*) copy_released=${line#copy_released=}; copy_released_count=$((copy_released_count + 1)) ;;
       arg=*) args+=("${line#arg=}") ;;
       *) FM_BACKLOG_TRANSITION_ERROR="unreadable pending-close record $marker"; return 1 ;;
     esac
@@ -921,12 +994,45 @@ fm_backlog_close_marker_validate() {  # <marker-path> <authorized-data-dir> <exp
     return 1
   fi
   case "$mode" in
-    close|retain) ;;
+    close|retain|park) ;;
     *)
       FM_BACKLOG_TRANSITION_ERROR="invalid transition mode in pending-close record $marker"
       return 1
       ;;
   esac
+  if [ "$mode" = park ]; then
+    if [ "$branch_count" -ne 1 ] || [ "$head_count" -ne 1 ] \
+       || [ "$reason_count" -ne 1 ] || [ "$copy_released_count" -gt 1 ]; then
+      FM_BACKLOG_TRANSITION_ERROR="unreadable pending-close record $marker"
+      return 1
+    fi
+    if [ -z "$branch" ] || [ "${#branch}" -gt 255 ] \
+       || case "$branch" in -*|*[[:space:]]*) true ;; *) false ;; esac \
+       || ! git check-ref-format --branch "$branch" >/dev/null 2>&1; then
+      FM_BACKLOG_TRANSITION_ERROR="invalid retained branch in pending-close record $marker"
+      return 1
+    fi
+    if ! printf '%s' "$head" | grep -Eq '^[0-9a-fA-F]{40}$'; then
+      FM_BACKLOG_TRANSITION_ERROR="invalid retained commit head in pending-close record $marker"
+      return 1
+    fi
+    if [ "${#reason}" -gt 16384 ] \
+       || ! printf '%s' "$reason" | grep -Eq '^fm-hold-v1:[A-Za-z0-9+/]+={0,2}$'; then
+      FM_BACKLOG_TRANSITION_ERROR="invalid park reason in pending-close record $marker"
+      return 1
+    fi
+    case "$copy_released" in
+      0|1) ;;
+      *)
+        FM_BACKLOG_TRANSITION_ERROR="invalid copy-released state in pending-close record $marker"
+        return 1
+        ;;
+    esac
+  elif [ "$branch_count" -ne 0 ] || [ "$head_count" -ne 0 ] \
+     || [ "$reason_count" -ne 0 ] || [ "$copy_released_count" -ne 0 ]; then
+    FM_BACKLOG_TRANSITION_ERROR="unexpected park field in non-park pending-close record $marker"
+    return 1
+  fi
   case "$id" in
     ''|.*|*[!A-Za-z0-9._-]*)
       FM_BACKLOG_TRANSITION_ERROR="invalid task identity in pending-close record $marker"
@@ -1050,20 +1156,33 @@ fm_backlog_close_marker_validate() {  # <marker-path> <authorized-data-dir> <exp
       ;;
     *) FM_BACKLOG_TRANSITION_ERROR="invalid pending-close arguments in $marker"; return 1 ;;
   esac
+  if [ "$mode" = park ] && [ "${#args[@]}" -gt 0 ] && [ "${args[0]}" != --pr ]; then
+    FM_BACKLOG_TRANSITION_ERROR="invalid pending-close arguments in $marker"
+    return 1
+  fi
   FM_BACKLOG_CLOSE_VALIDATED_ID=$id
   FM_BACKLOG_CLOSE_VALIDATED_DATA=$data_resolved
   FM_BACKLOG_CLOSE_VALIDATED_SPAWN_GEN=$marker_spawn_gen
   FM_BACKLOG_CLOSE_VALIDATED_CLEANUP_INCOMPLETE=$cleanup_incomplete
   FM_BACKLOG_CLOSE_VALIDATED_MODE=$mode
+  # shellcheck disable=SC2034 # Output globals, read by sourcing callers.
+  FM_BACKLOG_CLOSE_VALIDATED_BRANCH=$branch
+  # shellcheck disable=SC2034 # Output globals, read by sourcing callers.
+  FM_BACKLOG_CLOSE_VALIDATED_HEAD=$head
+  # shellcheck disable=SC2034 # Output globals, read by sourcing callers.
+  FM_BACKLOG_CLOSE_VALIDATED_REASON=$reason
+  # shellcheck disable=SC2034 # Output globals, read by sourcing callers.
+  FM_BACKLOG_CLOSE_VALIDATED_COPY_RELEASED=$copy_released
   FM_BACKLOG_CLOSE_VALIDATED_ARGS=("${args[@]+"${args[@]}"}")
 }
 
 # A leading `--retain` flag records the captain-held transition (`mode=retain`)
-# instead of a close; the remaining flags are the same completion links either
-# transition records.
-fm_backlog_close_marker_stage() {  # <temporary-path> <id> <data-dir> <spawn-gen> <state-dir> <cleanup-incomplete: 0|1> [--retain] [flag...]
+# instead of a close; a leading `--park <branch> <head> <stored-reason>
+# <copy-released:0|1>` records a keep-branch park transition (`mode=park`); the
+# remaining flags are the completion links the transition records.
+fm_backlog_close_marker_stage() {  # <temporary-path> <id> <data-dir> <spawn-gen> <state-dir> <cleanup-incomplete: 0|1> [--retain | --park <branch> <head> <stored-reason> <copy-released>] [flag...]
   local tmp=$1 id=$2 data spawn_gen=$4 state=$5 cleanup_incomplete=$6 arg previous_arg=''
-  local mode=close serialized_args=()
+  local mode=close branch='' head='' stored_reason='' copy_released=0 serialized_args=()
   data=$(fm_backlog_data_absolute "$3") || {
     FM_BACKLOG_TRANSITION_ERROR="data directory cannot be resolved: $3"
     return 1
@@ -1081,6 +1200,14 @@ fm_backlog_close_marker_stage() {  # <temporary-path> <id> <data-dir> <spawn-gen
   if [ "${1:-}" = --retain ]; then
     mode=retain
     shift
+  elif [ "${1:-}" = --park ]; then
+    [ "$#" -ge 5 ] || { FM_BACKLOG_TRANSITION_ERROR="missing park fields for pending-close record"; return 1; }
+    mode=park
+    branch=$2
+    head=$3
+    stored_reason=$4
+    copy_released=$5
+    shift 5
   fi
   for arg in "$@"; do
     if [ "$previous_arg" = --note ] && [ "$arg" = "local main" ]; then
@@ -1096,6 +1223,12 @@ fm_backlog_close_marker_stage() {  # <temporary-path> <id> <data-dir> <spawn-gen
     printf 'spawn_gen=%s\n' "$spawn_gen"
     printf 'cleanup_incomplete=%s\n' "$cleanup_incomplete"
     [ "$mode" = close ] || printf 'mode=%s\n' "$mode"
+    if [ "$mode" = park ]; then
+      printf 'branch=%s\n' "$branch"
+      printf 'head=%s\n' "$head"
+      printf 'reason=%s\n' "$stored_reason"
+      printf 'copy_released=%s\n' "$copy_released"
+    fi
     for arg in "${serialized_args[@]+"${serialized_args[@]}"}"; do
       printf 'arg=%s\n' "$arg"
     done
@@ -1125,6 +1258,16 @@ fm_backlog_close_marker_mark_cleanup_incomplete() {  # <state-dir> <marker-path>
     || { rm -f "$tmp"; return 1; }
 }
 
+fm_backlog_close_marker_mark_copy_released() {  # <state-dir> <marker-path> <id> <data-dir> <spawn-gen> <branch> <head> <stored-reason> [flag...]
+  local state=$1 marker=$2 id=$3 data=$4 spawn_gen=$5 branch=$6 head=$7 stored_reason=$8 tmp
+  shift 8
+  tmp="$state/.$id.backlog-close.${BASHPID:-$$}"
+  fm_backlog_close_marker_stage "$tmp" "$id" "$data" "$spawn_gen" "$state" 0 \
+    --park "$branch" "$head" "$stored_reason" 1 "$@" || return 1
+  fm_backlog_atomic_transition publish "$tmp" "$marker" "pending-close record" "$state" \
+    || { rm -f "$tmp"; return 1; }
+}
+
 fm_backlog_close_marker_remove() {  # <marker-path> <state-dir>
   fm_backlog_atomic_transition remove "$1" "pending-close record" "$2"
 }
@@ -1135,13 +1278,14 @@ fm_backlog_close_marker_clear() {  # <state-dir> <id>
   fm_backlog_close_marker_remove "$marker" "$1"
 }
 
-# Replay one recorded close or retention. Returns 0 when the row is closed (or
-# retained), the marker is stale, or an answer already closed a retained row,
-# and 1 when marker validation or recovery fails. Validation completes before
-# any meta or backlog mutation.
+# Replay one recorded close, retention, or keep-branch park. Returns 0 when the
+# row is closed (or retained/parked), the marker is stale, or an answer already
+# closed a retained row, and 1 when marker validation or recovery fails.
+# Validation completes before any meta or backlog mutation.
 fm_backlog_close_marker_replay() {  # <state-dir> <marker-path> <authorized-data-dir>
   local state=$1 marker=$2 marker_name expected_id
   local id data marker_spawn_gen meta meta_spawn_gen row_state cleanup_incomplete mode
+  local branch='' head='' stored_reason='' copy_released=0
   local args=() mode_flags=()
   FM_BACKLOG_CLOSE_REPLAY_RESULT=noop
   fm_backlog_directory_present "$state" "state directory" || return 1
@@ -1157,7 +1301,14 @@ fm_backlog_close_marker_replay() {  # <state-dir> <marker-path> <authorized-data
   marker_spawn_gen=$FM_BACKLOG_CLOSE_VALIDATED_SPAWN_GEN
   cleanup_incomplete=$FM_BACKLOG_CLOSE_VALIDATED_CLEANUP_INCOMPLETE
   mode=$FM_BACKLOG_CLOSE_VALIDATED_MODE
-  [ "$mode" = close ] || mode_flags=(--retain)
+  branch=$FM_BACKLOG_CLOSE_VALIDATED_BRANCH
+  head=$FM_BACKLOG_CLOSE_VALIDATED_HEAD
+  stored_reason=$FM_BACKLOG_CLOSE_VALIDATED_REASON
+  copy_released=$FM_BACKLOG_CLOSE_VALIDATED_COPY_RELEASED
+  case "$mode" in
+    retain) mode_flags=(--retain) ;;
+    park) mode_flags=(--park "$branch" "$head" "$stored_reason" "$copy_released") ;;
+  esac
   args=("${FM_BACKLOG_CLOSE_VALIDATED_ARGS[@]+"${FM_BACKLOG_CLOSE_VALIDATED_ARGS[@]}"}")
   if [ "${args[0]-}" = --note ] && [ "${args[1]-}" = "local%20main" ]; then
     args[1]="local main"
@@ -1185,6 +1336,9 @@ fm_backlog_close_marker_replay() {  # <state-dir> <marker-path> <authorized-data
   if fm_backlog_row_probe "$data" "$id"; then
     row_state=$FM_BACKLOG_ROW_STATE
     if [ "${row_state%% *}" != "done" ] && [ "$FM_BACKLOG_ROW_HOLD_KIND" = captain ]; then
+      if [ "$mode" = park ] && [ -n "$branch" ]; then
+        args+=(--note "kept branch $branch")
+      fi
       mode=retain
     fi
   else
@@ -1201,6 +1355,12 @@ fm_backlog_close_marker_replay() {  # <state-dir> <marker-path> <authorized-data
         # transition owes it nothing more than retiring the record.
         fm_backlog_close_marker_remove "$marker" "$state" || return 1
         FM_BACKLOG_CLOSE_REPLAY_RESULT=answered
+        return 0
+      fi
+      if [ "$mode" = park ]; then
+        # Never reopen an already-closed row when replaying a park record.
+        fm_backlog_close_marker_remove "$marker" "$state" || return 1
+        FM_BACKLOG_CLOSE_REPLAY_RESULT=stale
         return 0
       fi
       if fm_backlog_atomic_transition close '' "$marker" "$data" "$id" "$state" \
@@ -1220,6 +1380,18 @@ fm_backlog_close_marker_replay() {  # <state-dir> <marker-path> <authorized-data
       return 0
       ;;
   esac
+  if [ "$mode" = park ]; then
+    if fm_backlog_atomic_transition park '' "$marker" "$data" "$id" "$state" \
+        "$branch" "$stored_reason" "${args[@]+"${args[@]}"}"; then
+      if [ "$cleanup_incomplete" = 1 ]; then
+        FM_BACKLOG_CLOSE_REPLAY_RESULT=parked_incomplete
+      else
+        FM_BACKLOG_CLOSE_REPLAY_RESULT=parked
+      fi
+      return 0
+    fi
+    return 1
+  fi
   if fm_backlog_atomic_transition "$mode" '' "$marker" "$data" "$id" "$state" \
       "${args[@]+"${args[@]}"}"; then
     if [ "$mode" = retain ]; then

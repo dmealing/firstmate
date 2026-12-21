@@ -23,8 +23,10 @@
 # repository (the firstmate checkout) and be synced under that directory's label.
 # Anything else is reported as "skipped: not a clone root" naming the repository
 # that would have been touched.
-# Pruning never deletes the checked-out branch or a branch that still has a
-# worktree, so it cannot discard unlanded work; set FM_FLEET_PRUNE=0 to disable it.
+# Pruning never deletes the checked-out branch, a branch that still has a
+# worktree, or a branch marked kept (`branch.<name>.firstmate-keep = true`, set
+# by `bin/fm-teardown.sh --keep-branch`), so it cannot discard unlanded work;
+# set FM_FLEET_PRUNE=0 to disable it.
 # When the fetch fails on an orphaned .git/packed-refs.lock (left by a ref rewrite
 # killed mid-write - e.g. a timed-out bootstrap sync or a teardown process kill),
 # it is retried with a bounded wait and removed only when provably stale; see
@@ -248,6 +250,9 @@ prune_gone_branches() {
     [ -n "$branch" ] || continue
     [ "$branch" != "$current" ] || continue
     if printf '%s\n' "$worktree_branches" | grep -Fxq -- "$branch"; then
+      continue
+    fi
+    if [ "$(git -C "$PROJ" config --bool --get "branch.$branch.firstmate-keep" 2>/dev/null || true)" = true ]; then
       continue
     fi
     if git -C "$PROJ" branch -D -- "$branch" >/dev/null 2>&1; then

@@ -177,6 +177,10 @@ case "${1:-}" in
         printf '%s\n' "${FM_FAKE_AXI_OVERVIEW:-}" ;;
       status)
         shift
+        if [ "${FM_FAKE_NM_STATUS_RC:-0}" != 0 ]; then
+          [ -z "${FM_FAKE_AXI_STATUS:-}" ] || printf '%s\n' "${FM_FAKE_AXI_STATUS:-}" >&2
+          exit "$FM_FAKE_NM_STATUS_RC"
+        fi
         run_id=""
         if [ "${1:-}" = --run ]; then run_id=${2:-}; fi
         if [ -n "${FM_FAKE_NM_ABORT_LOG:-}" ] \
@@ -196,6 +200,11 @@ case "${1:-}" in
           printf '%s\n' "${FM_FAKE_AXI_STATUS:-}"
         fi
         ;;
+      sync)
+        shift
+        [ -z "${FM_FAKE_NM_SYNC_LOG:-}" ] || printf 'sync %s\n' "$*" >> "$FM_FAKE_NM_SYNC_LOG"
+        [ -z "${FM_FAKE_AXI_SYNC:-}" ] || printf '%s\n' "$FM_FAKE_AXI_SYNC"
+        exit "${FM_FAKE_NM_SYNC_RC:-0}" ;;
       abort)
         shift
         [ -z "${FM_FAKE_NM_ABORT_LOG:-}" ] || printf 'abort %s\n' "$*" >> "$FM_FAKE_NM_ABORT_LOG"
@@ -7449,6 +7458,728 @@ test_reused_pid_identity_is_not_force_killed
 test_exec_changed_process_is_still_reaped
 test_process_spawned_during_grace_is_reaped_on_later_pass
 test_persistent_scan_refuses_after_bounded_retries
+# --- Keep-branch retirement of finished unmerged ship jobs --------------------
+
+setup_keep_branch_backlog() {  # <case-dir> [id]
+  local case_dir=$1 id=${2:-task-x1}
+  cp "$ROOT/.tasks.toml" "$case_dir/.tasks.toml"
+  printf '# Backlog\n\n## In flight\n\n## Queued\n\n## Done\n' > "$case_dir/data/backlog.md"
+  FM_HOME="$case_dir" FM_DATA_OVERRIDE="$case_dir/data" \
+    "$ROOT/bin/fm-tasks-axi.sh" add "$id" "Keep branch fixture $id" --kind ship --repo project >/dev/null \
+    || fail "could not add $id to fixture backlog"
+  FM_HOME="$case_dir" FM_DATA_OVERRIDE="$case_dir/data" \
+    "$ROOT/bin/fm-tasks-axi.sh" start "$id" >/dev/null \
+    || fail "could not start $id in fixture backlog"
+}
+
+run_keep_branch_teardown() {  # <case-dir> <args...>
+  local case_dir=$1
+  shift
+  FM_HOME="$case_dir" run_teardown "$case_dir" "$@"
+}
+
+test_keep_branch_retires_unmerged_ship_and_parks_backlog() {
+  local case_dir head_sha show ready_out rc=0
+  case_dir=$(make_case keep-branch-success)
+  setup_keep_branch_backlog "$case_dir"
+  write_meta "$case_dir" local-only ship
+  wt_commit_file "$case_dir" kept.txt "unmerged work" "keep this commit"
+  head_sha=$(git -C "$case_dir/wt" rev-parse HEAD)
+  printf 'done [at=1700000000]: finished unmerged work\n' > "$case_dir/state/task-x1.status"
+
+  # Make fake treehouse simulate real pool return: detach & reset wt to main,
+  # leaving refs/heads/fm/task-x1 in project untouched.
+  cat > "$case_dir/fakebin/treehouse" <<SH
+#!/usr/bin/env bash
+if [ "\${1:-}" = return ]; then
+  wt="\${@: -1}"
+  "$REAL_GIT_FOR_TEST" -C "\$wt" checkout --detach -q main
+  "$REAL_GIT_FOR_TEST" -C "\$wt" reset --hard -q main
+  printf 'returned %s\n' "\$wt" >> "$case_dir/treehouse.log"
+fi
+exit 0
+SH
+  chmod +x "$case_dir/fakebin/treehouse"
+
+  # Ordinary teardown still refuses unmerged work and leaves everything intact.
+  run_keep_branch_teardown "$case_dir" > "$case_dir/plain.out" 2> "$case_dir/plain.err" || rc=$?
+  expect_code 1 "$rc" "ordinary teardown must still refuse unmerged ship work"
+  assert_grep "REFUSED:" "$case_dir/plain.err" "ordinary teardown refusal text missing"
+  assert_contains "$(cat "$case_dir/plain.err")" "--keep-branch" "ordinary teardown refusal should name --keep-branch"
+  assert_present "$case_dir/state/task-x1.meta" "ordinary refusal must preserve meta"
+
+  # Explicit keep-branch path retires copy + card, keeps branch, parks backlog.
+  rc=0
+  run_keep_branch_teardown "$case_dir" --keep-branch \
+    --reason "kept for later (waiting on upstream)" \
+    > "$case_dir/stdout" 2> "$case_dir/stderr" || rc=$?
+  expect_code 0 "$rc" "keep-branch teardown failed: $(cat "$case_dir/stderr")"
+  assert_absent "$case_dir/state/task-x1.meta" "keep-branch did not remove task meta"
+  assert_absent "$case_dir/state/task-x1.status" "keep-branch did not retire task status"
+  assert_absent "$case_dir/state/task-x1.backlog-close" "keep-branch left pending close marker behind"
+  assert_grep "returned $case_dir/wt" "$case_dir/treehouse.log" "keep-branch did not return the worktree copy"
+  assert_equals "$head_sha" "$(git -C "$case_dir/project" rev-parse refs/heads/fm/task-x1)" \
+    "retained branch in project did not keep the exact commit"
+  assert_equals "true" "$(git -C "$case_dir/project" config --bool --get branch.fm/task-x1.firstmate-keep)" \
+    "retained branch was not marked firstmate-keep"
+  assert_grep "kept branch fm/task-x1" "$case_dir/stdout" "stdout did not report kept branch"
+
+  show=$(FM_HOME="$case_dir" FM_DATA_OVERRIDE="$case_dir/data" \
+    "$ROOT/bin/fm-tasks-axi.sh" show task-x1 --full) || fail "could not read parked backlog row"
+  assert_contains "$show" "state: queued" "keep-branch did not return row to Queued"
+  assert_contains "$show" "held: yes" "keep-branch did not hold row"
+  assert_contains "$show" "hold_kind: parked" "keep-branch did not park row"
+  assert_contains "$show" "kept for later (waiting on upstream)" \
+    "keep-branch did not preserve plain hold reason"
+  assert_contains "$show" "Retained branch: fm/task-x1" \
+    "keep-branch did not record retained branch in task body"
+
+  ready_out=$(FM_HOME="$case_dir" FM_DATA_OVERRIDE="$case_dir/data" \
+    "$ROOT/bin/fm-tasks-axi.sh" ready) || fail "ready failed"
+  assert_not_contains "$ready_out" "task-x1" "parked task must not appear in ready"
+
+  pass "keep-branch retires unmerged ship, keeps branch, removes copy/card, and parks backlog with plain reason"
+}
+
+test_keep_branch_refuses_dirty_and_untracked_work() {
+  local case_dir head_sha rc=0
+  case_dir=$(make_case keep-branch-dirty)
+  setup_keep_branch_backlog "$case_dir"
+  write_meta "$case_dir" no-mistakes ship
+  wt_commit_file "$case_dir" tracked.txt v1 "base work"
+  head_sha=$(git -C "$case_dir/wt" rev-parse HEAD)
+
+  # Tracked uncommitted edit refuses, changing nothing.
+  printf 'edited\n' > "$case_dir/wt/tracked.txt"
+  run_keep_branch_teardown "$case_dir" --keep-branch --reason "keep for review" \
+    > "$case_dir/stdout" 2> "$case_dir/stderr" || rc=$?
+  expect_code 1 "$rc" "keep-branch must refuse uncommitted tracked edit"
+  assert_grep "uncommitted or untracked" "$case_dir/stderr" "dirty refusal did not explain why"
+  assert_present "$case_dir/state/task-x1.meta" "dirty refusal removed meta"
+  assert_equals "edited" "$(cat "$case_dir/wt/tracked.txt")" "dirty refusal modified uncommitted file"
+  assert_equals "fm/task-x1" "$(git -C "$case_dir/wt" symbolic-ref --short HEAD)" "dirty refusal detached branch"
+  assert_equals "" "$(git -C "$case_dir/project" config --get branch.fm/task-x1.firstmate-keep 2>/dev/null || true)" \
+    "dirty refusal mutated project git config"
+
+  # Restore tracked file, add untracked file (with status.showUntrackedFiles=no): still refuses.
+  git -C "$case_dir/wt" checkout -- tracked.txt
+  git -C "$case_dir/wt" config status.showUntrackedFiles no
+  printf 'scratch\n' > "$case_dir/wt/untracked-note.txt"
+  rc=0
+  run_keep_branch_teardown "$case_dir" --keep-branch --reason "keep for review" \
+    > "$case_dir/stdout2" 2> "$case_dir/stderr2" || rc=$?
+  expect_code 1 "$rc" "keep-branch must refuse hidden untracked file"
+  assert_grep "untracked-note.txt" "$case_dir/stderr2" "untracked refusal did not name file"
+  assert_present "$case_dir/wt/untracked-note.txt" "untracked refusal discarded file"
+  assert_present "$case_dir/state/task-x1.meta" "untracked refusal removed meta"
+  assert_equals "$head_sha" "$(git -C "$case_dir/wt" rev-parse HEAD)" "untracked refusal moved HEAD"
+
+  pass "keep-branch refuses tracked edits and hidden untracked files without changing anything"
+}
+
+test_keep_branch_refuses_detached_and_unretained_heads() {
+  local case_dir standalone_case standalone_wt rc=0
+  case_dir=$(make_case keep-branch-detached)
+  setup_keep_branch_backlog "$case_dir"
+  write_meta "$case_dir" no-mistakes ship
+  wt_commit_file "$case_dir" detached.txt v1 "detached commit"
+  git -C "$case_dir/wt" checkout --detach -q HEAD
+
+  run_keep_branch_teardown "$case_dir" --keep-branch --reason "keep work" \
+    > "$case_dir/stdout" 2> "$case_dir/stderr" || rc=$?
+  expect_code 1 "$rc" "keep-branch must refuse detached HEAD"
+  assert_grep "detached HEAD" "$case_dir/stderr" "detached HEAD refusal message missing"
+  assert_present "$case_dir/state/task-x1.meta" "detached HEAD refusal removed meta"
+
+  # Standalone clone whose local branch does not exist in surviving project repo.
+  standalone_case=$(make_case keep-branch-unretained)
+  setup_keep_branch_backlog "$standalone_case"
+  standalone_wt="$standalone_case/standalone-wt"
+  git clone -q "$standalone_case/origin.git" "$standalone_wt"
+  git -C "$standalone_wt" checkout -q -b fm/standalone-only
+  printf 'only here\n' > "$standalone_wt/local.txt"
+  git -C "$standalone_wt" add local.txt
+  git -C "$standalone_wt" -c user.email=t@t -c user.name=t commit -q -m "standalone commit"
+  write_meta "$standalone_case" local-only ship "$standalone_wt"
+
+  rc=0
+  run_keep_branch_teardown "$standalone_case" --keep-branch --reason "keep standalone" \
+    > "$standalone_case/stdout" 2> "$standalone_case/stderr" || rc=$?
+  expect_code 1 "$rc" "keep-branch must refuse unretained standalone branch"
+  assert_grep "not retained in surviving repository" "$standalone_case/stderr" \
+    "unretained branch refusal message missing"
+  assert_present "$standalone_case/state/task-x1.meta" "unretained refusal removed meta"
+
+  # Even when project has a same-named branch at an older commit, missing newer commits refuse.
+  git -C "$standalone_case/project" branch fm/standalone-only main
+  rc=0
+  run_keep_branch_teardown "$standalone_case" --keep-branch --reason "keep standalone" \
+    > "$standalone_case/stdout2" 2> "$standalone_case/stderr2" || rc=$?
+  expect_code 1 "$rc" "keep-branch must refuse when project branch lacks worktree commits"
+  assert_grep "not present in surviving repository" "$standalone_case/stderr2" \
+    "missing commit refusal message missing"
+  assert_present "$standalone_case/state/task-x1.meta" "missing commit refusal removed meta"
+
+  pass "keep-branch refuses detached HEAD and unretained branches whose commits would not survive"
+}
+
+test_keep_branch_refuses_live_worker_and_allows_exited_shell() {
+  local case_dir rc=0
+  case_dir=$(make_case keep-branch-live-worker)
+  setup_keep_branch_backlog "$case_dir"
+  write_meta "$case_dir" local-only ship
+  wt_commit_file "$case_dir" work.txt v1 "finished commit"
+
+  cat > "$case_dir/fakebin/tmux" <<'SH'
+#!/usr/bin/env bash
+case "${1:-}" in
+  list-windows)
+    printf 'fm-task-x1\n'
+    exit 0
+    ;;
+  list-panes)
+    case "${*: -1}" in
+      '#{pane_current_command}') printf '%s\n' "${FM_TEST_PANE_CMD:-claude}"; exit 0 ;;
+      '#{pane_pid}') printf '999999\n'; exit 0 ;;
+    esac
+    ;;
+  display-message)
+    case "${*: -1}" in
+      '#{pane_current_command}') printf '%s\n' "${FM_TEST_PANE_CMD:-claude}"; exit 0 ;;
+    esac
+    ;;
+  kill-window) exit 0 ;;
+esac
+exit 0
+SH
+  chmod +x "$case_dir/fakebin/tmux"
+
+  # Live agent running in pane -> REFUSE, changing nothing.
+  FM_TEST_PANE_CMD=claude run_keep_branch_teardown "$case_dir" --keep-branch --reason "keep work" \
+    > "$case_dir/stdout" 2> "$case_dir/stderr" || rc=$?
+  expect_code 1 "$rc" "keep-branch must refuse a live worker"
+  assert_grep "live worker" "$case_dir/stderr" "live worker refusal text missing"
+  assert_present "$case_dir/state/task-x1.meta" "live worker refusal removed meta"
+  assert_equals "fm/task-x1" "$(git -C "$case_dir/wt" symbolic-ref --short HEAD)" "live worker refusal detached branch"
+
+  # Same pane at a plain shell (agent exited -> dead) -> ALLOW.
+  rc=0
+  FM_TEST_PANE_CMD=zsh run_keep_branch_teardown "$case_dir" --keep-branch --reason "keep work" \
+    > "$case_dir/stdout2" 2> "$case_dir/stderr2" || rc=$?
+  expect_code 0 "$rc" "keep-branch should allow an exited worker pane: $(cat "$case_dir/stderr2")"
+  assert_absent "$case_dir/state/task-x1.meta" "keep-branch did not remove meta once worker exited"
+
+  pass "keep-branch refuses a live worker and succeeds once the worker has exited"
+}
+
+test_keep_branch_refuses_running_or_parked_validation() {
+  local case_dir head_sha short_sha abort_log rc=0
+  case_dir=$(make_case keep-branch-validation)
+  setup_keep_branch_backlog "$case_dir"
+  write_meta "$case_dir" no-mistakes ship
+  wt_commit_file "$case_dir" val.txt v1 "under validation"
+  head_sha=$(git -C "$case_dir/wt" rev-parse HEAD)
+  short_sha=$(git -C "$case_dir/wt" rev-parse --short HEAD)
+  abort_log="$case_dir/nm-abort.log"
+
+  # Executing validation run -> REFUSE without aborting.
+  FM_FAKE_NM_ABORT_LOG="$abort_log" \
+  FM_FAKE_AXI_OVERVIEW="$(printf 'repo: %s\ncount: 1 of 1 total\nruns[1]{id,branch,status,head,pr}:\n  01JTESTRUN0000000000000001,fm/task-x1,running,%s,""\n' "$case_dir/project" "$short_sha")" \
+  FM_FAKE_AXI_STATUS="$(printf 'run:\n  id: "01JTESTRUN0000000000000001"\n  branch: "fm/task-x1"\n  head: "%s"\n  status: running\n' "$head_sha")" \
+    run_keep_branch_teardown "$case_dir" --keep-branch --reason "keep branch" \
+    > "$case_dir/stdout" 2> "$case_dir/stderr" || rc=$?
+  expect_code 1 "$rc" "keep-branch must refuse a running validation"
+  assert_grep "running no-mistakes validation" "$case_dir/stderr" "running validation refusal missing"
+  assert_absent "$abort_log" "keep-branch must never abort a running validation"
+  assert_present "$case_dir/state/task-x1.meta" "running validation refusal removed meta"
+
+  # Gate-parked validation run -> REFUSE without aborting.
+  rc=0
+  FM_FAKE_NM_ABORT_LOG="$abort_log" \
+  FM_FAKE_AXI_OVERVIEW="$(printf 'repo: %s\ncount: 1 of 1 total\nruns[1]{id,branch,status,head,pr}:\n  01JTESTRUN0000000000000002,fm/task-x1,running,%s,""\n' "$case_dir/project" "$short_sha")" \
+  FM_FAKE_AXI_STATUS="$(printf 'run:\n  id: "01JTESTRUN0000000000000002"\n  branch: "fm/task-x1"\n  head: "%s"\n  status: awaiting_approval\n  gate: review\n' "$head_sha")" \
+    run_keep_branch_teardown "$case_dir" --keep-branch --reason "keep branch" \
+    > "$case_dir/stdout2" 2> "$case_dir/stderr2" || rc=$?
+  expect_code 1 "$rc" "keep-branch must refuse a gate-parked validation"
+  assert_grep "parked at a gate" "$case_dir/stderr2" "gate-parked validation refusal missing"
+  assert_absent "$abort_log" "keep-branch must never abort a gate-parked validation"
+  assert_present "$case_dir/state/task-x1.meta" "gate-parked refusal removed meta"
+
+  pass "keep-branch refuses running and gate-parked validations without aborting them"
+}
+
+test_keep_branch_refuses_open_decisions_and_invalid_requests() {
+  local case_dir case_status rc=0
+  # Open backlog captain hold -> REFUSE, changing nothing.
+  case_dir=$(make_case keep-branch-open-captain)
+  setup_keep_branch_backlog "$case_dir"
+  write_meta "$case_dir" local-only ship
+  wt_commit_file "$case_dir" held.txt v1 "waiting on call"
+  FM_HOME="$case_dir" FM_STATE_OVERRIDE="$case_dir/state" \
+    FM_DATA_OVERRIDE="$case_dir/data" FM_CONFIG_OVERRIDE="$case_dir/config" \
+    "$ROOT/bin/fm-captain-hold.sh" hold task-x1 --reason "choose option A or B" >/dev/null \
+    || fail "could not place captain hold"
+
+  run_keep_branch_teardown "$case_dir" --keep-branch --reason "keep branch" \
+    > "$case_dir/stdout" 2> "$case_dir/stderr" || rc=$?
+  expect_code 1 "$rc" "keep-branch must refuse an open captain hold"
+  assert_grep "open captain decision" "$case_dir/stderr" "open captain decision refusal missing"
+  assert_present "$case_dir/state/task-x1.meta" "open captain hold refusal removed meta"
+
+  # Open status-log needs-decision -> REFUSE, changing nothing.
+  case_status=$(make_case keep-branch-open-status)
+  setup_keep_branch_backlog "$case_status"
+  write_meta "$case_status" local-only ship
+  wt_commit_file "$case_status" q.txt v1 "needs choice"
+  printf 'needs-decision [at=1700000000] [key=q1]: pick direction\n' > "$case_status/state/task-x1.status"
+
+  rc=0
+  run_keep_branch_teardown "$case_status" --keep-branch --reason "keep branch" \
+    > "$case_status/stdout" 2> "$case_status/stderr" || rc=$?
+  expect_code 1 "$rc" "keep-branch must refuse an open status decision"
+  assert_grep "open decision" "$case_status/stderr" "open status decision refusal missing"
+  assert_present "$case_status/state/task-x1.meta" "open status decision refusal removed meta"
+
+  # Invalid flag combinations: --force, missing --reason, --reason alone, non-ship scout.
+  rc=0
+  run_keep_branch_teardown "$case_status" --keep-branch --force --reason "nope" \
+    >/dev/null 2>"$case_status/bad1.err" || rc=$?
+  expect_code 2 "$rc" "--keep-branch --force must exit 2"
+
+  rc=0
+  run_keep_branch_teardown "$case_status" --keep-branch \
+    >/dev/null 2>"$case_status/bad2.err" || rc=$?
+  expect_code 2 "$rc" "--keep-branch without --reason must exit 2"
+
+  rc=0
+  run_keep_branch_teardown "$case_status" --reason "orphan reason" \
+    >/dev/null 2>"$case_status/bad3.err" || rc=$?
+  expect_code 2 "$rc" "--reason without --keep-branch must exit 2"
+
+  write_meta "$case_status" local-only scout
+  rc=0
+  run_keep_branch_teardown "$case_status" --keep-branch --reason "not a ship" \
+    >/dev/null 2>"$case_status/bad4.err" || rc=$?
+  expect_code 1 "$rc" "--keep-branch must refuse kind=scout"
+  assert_grep "applies only to a finished ship job" "$case_status/bad4.err" "scout refusal message missing"
+
+  pass "keep-branch refuses open captain/status decisions, invalid flag combos, and non-ship tasks"
+}
+
+test_keep_branch_interrupted_reruns_converge_safely() {
+  local case_dir case_detach head_sha show stored_reason rc=0
+
+  # Interruption 0: mid-detach (HEAD already detached at kept commit, copy not yet returned).
+  case_detach=$(make_case keep-branch-interrupted-mid-detach)
+  setup_keep_branch_backlog "$case_detach"
+  write_meta "$case_detach" local-only ship
+  wt_commit_file "$case_detach" detach.txt "mid detach" "mid detach commit"
+  head_sha=$(git -C "$case_detach/wt" rev-parse HEAD)
+  git -C "$case_detach/wt" checkout --detach -q HEAD
+  stored_reason=$(bash -c '. "$1" && fm_hold_reason_encode "resumed mid detach"' _ "$ROOT/bin/fm-hold-reason-lib.sh")
+  cat > "$case_detach/state/task-x1.backlog-close" <<EOF
+id=task-x1
+data=$case_detach/data
+spawn_gen=teardown-test-task-x1
+cleanup_incomplete=0
+mode=park
+branch=fm/task-x1
+head=$head_sha
+reason=$stored_reason
+copy_released=0
+EOF
+  run_keep_branch_teardown "$case_detach" --keep-branch --reason "resumed mid detach" \
+    > "$case_detach/out" 2> "$case_detach/err" || rc=$?
+  expect_code 0 "$rc" "mid-detach rerun failed: $(cat "$case_detach/err")"
+  assert_absent "$case_detach/state/task-x1.meta" "mid-detach rerun did not remove meta"
+  assert_equals "$head_sha" "$(git -C "$case_detach/project" rev-parse refs/heads/fm/task-x1)" \
+    "mid-detach rerun lost retained branch"
+
+  # Interruption 1: copy already returned and detached, endpoint close failed before meta removal.
+  case_dir=$(make_case keep-branch-interrupted-post-return)
+  setup_keep_branch_backlog "$case_dir"
+  write_meta "$case_dir" local-only ship
+  wt_commit_file "$case_dir" retry.txt "kept commit" "interrupted commit"
+  head_sha=$(git -C "$case_dir/wt" rev-parse HEAD)
+
+  cat > "$case_dir/fakebin/treehouse" <<SH
+#!/usr/bin/env bash
+if [ "\${1:-}" = return ]; then
+  wt="\${@: -1}"
+  "$REAL_GIT_FOR_TEST" -C "\$wt" checkout --detach -q main
+  "$REAL_GIT_FOR_TEST" -C "\$wt" reset --hard -q main
+  printf 'returned %s\n' "\$wt" >> "$case_dir/treehouse.log"
+fi
+exit 0
+SH
+  cat > "$case_dir/fakebin/tmux" <<SH
+#!/usr/bin/env bash
+case "\${1:-}" in
+  list-windows)
+    [ ! -e "$case_dir/tmux-killed" ] && printf 'fm-task-x1\n'
+    exit 0
+    ;;
+  list-panes)
+    case "\${*: -1}" in
+      '#{pane_current_command}') printf 'zsh\n'; exit 0 ;;
+      '#{pane_pid}') printf '999999\n'; exit 0 ;;
+    esac
+    ;;
+  display-message)
+    case "\${*: -1}" in
+      '#{pane_current_command}') printf 'zsh\n'; exit 0 ;;
+    esac
+    ;;
+  kill-window)
+    if [ "\${FM_TEST_KILL_FAIL:-0}" = 1 ]; then
+      echo "simulated kill failure" >&2
+      exit 1
+    fi
+    : > "$case_dir/tmux-killed"
+    exit 0
+    ;;
+esac
+exit 0
+SH
+  chmod +x "$case_dir/fakebin/treehouse" "$case_dir/fakebin/tmux"
+
+  rc=0
+  FM_TEST_KILL_FAIL=1 run_keep_branch_teardown "$case_dir" --keep-branch --reason "kept after crash" \
+    > "$case_dir/run1.out" 2> "$case_dir/run1.err" || rc=$?
+  expect_code 1 "$rc" "simulated endpoint-close failure should fail first run"
+  assert_present "$case_dir/state/task-x1.meta" "failed endpoint close must preserve meta"
+  assert_present "$case_dir/state/task-x1.backlog-close" "pending park marker must survive interruption"
+  assert_grep "copy_released=1" "$case_dir/state/task-x1.backlog-close" \
+    "marker must record copy_released=1 after worktree return"
+  assert_equals "$head_sha" "$(git -C "$case_dir/project" rev-parse refs/heads/fm/task-x1)" \
+    "interrupted run must preserve retained branch"
+
+  # Rerun after endpoint close clears: must succeed without re-returning the already-detached worktree.
+  rc=0
+  FM_TEST_KILL_FAIL=0 run_keep_branch_teardown "$case_dir" --keep-branch --reason "kept after crash" \
+    > "$case_dir/run2.out" 2> "$case_dir/run2.err" || rc=$?
+  expect_code 0 "$rc" "rerun after post-return interruption failed: $(cat "$case_dir/run2.err")"
+  assert_equals "1" "$(wc -l < "$case_dir/treehouse.log" | tr -d ' ')" \
+    "rerun must not return an already-released worktree a second time"
+  assert_absent "$case_dir/state/task-x1.meta" "rerun did not remove meta"
+  assert_absent "$case_dir/state/task-x1.backlog-close" "rerun left pending marker behind"
+  assert_equals "$head_sha" "$(git -C "$case_dir/project" rev-parse refs/heads/fm/task-x1)" \
+    "rerun lost retained branch"
+  show=$(FM_HOME="$case_dir" FM_DATA_OVERRIDE="$case_dir/data" \
+    "$ROOT/bin/fm-tasks-axi.sh" show task-x1 --full) || fail "show failed after rerun"
+  assert_contains "$show" "state: queued" "rerun did not reopen row"
+  assert_contains "$show" "hold_kind: parked" "rerun did not park row"
+  assert_contains "$show" "kept after crash" "rerun lost park reason"
+
+  # Interruption 2: meta already removed, pending mode=park marker still present;
+  # rerunning fm-teardown --keep-branch completes the backlog park cleanly.
+  local case_post_meta
+  case_post_meta=$(make_case keep-branch-interrupted-post-meta)
+  setup_keep_branch_backlog "$case_post_meta"
+  stored_reason=$(bash -c '. "$1" && fm_hold_reason_encode "parked on rerun"' _ "$ROOT/bin/fm-hold-reason-lib.sh")
+  cat > "$case_post_meta/state/task-x1.backlog-close" <<EOF
+id=task-x1
+data=$case_post_meta/data
+spawn_gen=teardown-test-task-x1
+cleanup_incomplete=0
+mode=park
+branch=fm/task-x1
+head=$head_sha
+reason=$stored_reason
+copy_released=1
+EOF
+  rc=0
+  run_keep_branch_teardown "$case_post_meta" --keep-branch --reason "parked on rerun" \
+    > "$case_post_meta/out" 2> "$case_post_meta/err" || rc=$?
+  expect_code 0 "$rc" "post-meta rerun failed: $(cat "$case_post_meta/err")"
+  assert_absent "$case_post_meta/state/task-x1.backlog-close" "post-meta rerun left marker behind"
+  show=$(FM_HOME="$case_post_meta" FM_DATA_OVERRIDE="$case_post_meta/data" \
+    "$ROOT/bin/fm-tasks-axi.sh" show task-x1 --full) || fail "show failed after post-meta rerun"
+  assert_contains "$show" "state: queued" "post-meta rerun did not reopen row"
+  assert_contains "$show" "hold_kind: parked" "post-meta rerun did not park row"
+  assert_contains "$show" "parked on rerun" "post-meta rerun did not record reason"
+  assert_contains "$show" "Retained branch: fm/task-x1" "post-meta rerun did not record branch"
+
+  # Interruption 3: session-start replay (fm_backlog_close_marker_replay) also parks cleanly.
+  local case_replay replay_result
+  case_replay=$(make_case keep-branch-replay)
+  setup_keep_branch_backlog "$case_replay"
+  cat > "$case_replay/state/task-x1.backlog-close" <<EOF
+id=task-x1
+data=$case_replay/data
+spawn_gen=teardown-test-task-x1
+cleanup_incomplete=0
+mode=park
+branch=fm/task-x1
+head=$head_sha
+reason=$stored_reason
+copy_released=1
+EOF
+  replay_result=$(FM_HOME="$case_replay" FM_DATA_OVERRIDE="$case_replay/data" \
+    bash -c '. "$1" && . "$2" && fm_backlog_close_marker_replay "$3/state" "$3/state/task-x1.backlog-close" "$3/data" && printf "%s\n" "$FM_BACKLOG_CLOSE_REPLAY_RESULT"' \
+    _ "$ROOT/bin/fm-tasks-axi-lib.sh" "$ROOT/bin/fm-backlog-transition-lib.sh" "$case_replay") \
+    || fail "fm_backlog_close_marker_replay failed for mode=park"
+  assert_equals "parked" "$replay_result" "replay result must be parked"
+  assert_absent "$case_replay/state/task-x1.backlog-close" "replay left marker behind"
+  show=$(FM_HOME="$case_replay" FM_DATA_OVERRIDE="$case_replay/data" \
+    "$ROOT/bin/fm-tasks-axi.sh" show task-x1 --full) || fail "show failed after replay"
+  assert_contains "$show" "state: queued" "replay did not reopen row"
+  assert_contains "$show" "hold_kind: parked" "replay did not park row"
+
+  pass "keep-branch interrupted reruns (mid-detach, post-return, post-meta, and replay) converge safely"
+}
+
+# --- Validated-PR diverged-copy landed-work test ------------------------------
+
+# Build a clean PR-based ship copy whose local HEAD diverged from the merged PR
+# head because validation rebased and edited files (so neither normal `axi sync`,
+# ancestor/patch-id PR containment, nor content-in-default passes).
+# Prints "<submitted_head> <pushed_head>".
+setup_validated_pr_diverged_case() {  # <case-dir> [pr-state] [pr-head-override]
+  local case_dir=$1 pr_state=${2:-MERGED} pr_head_override=${3:-}
+  local submitted_head pushed_head pr_url="https://github.com/example/repo/pull/34" reported_head
+  write_meta "$case_dir" no-mistakes ship
+  printf 'pr=%s\n' "$pr_url" >> "$case_dir/state/task-x1.meta"
+  wt_commit_file "$case_dir" app.txt "local-v1" "initial task work"
+  submitted_head=$(git -C "$case_dir/wt" rev-parse HEAD)
+
+  # Advance origin/main and simulate a pipeline rebase + fix commit that edits
+  # the same file, then merge it to origin/main and expose refs/pull/34/head.
+  git clone -q "$case_dir/origin.git" "$case_dir/pipeline-sim"
+  git -C "$case_dir/pipeline-sim" checkout -q main
+  printf 'upstream-change\n' > "$case_dir/pipeline-sim/upstream.txt"
+  git -C "$case_dir/pipeline-sim" add upstream.txt
+  git -C "$case_dir/pipeline-sim" -c user.email=t@t -c user.name=t commit -q -m "main moved"
+  git -C "$case_dir/pipeline-sim" push -q origin main
+  git -C "$case_dir/pipeline-sim" checkout -q -b pr-34
+  printf 'pipeline-fixed-v2\n' > "$case_dir/pipeline-sim/app.txt"
+  printf 'fix-note\n' > "$case_dir/pipeline-sim/extra.txt"
+  git -C "$case_dir/pipeline-sim" add app.txt extra.txt
+  git -C "$case_dir/pipeline-sim" -c user.email=t@t -c user.name=t commit -q -m "rebased and fixed in validation"
+  pushed_head=$(git -C "$case_dir/pipeline-sim" rev-parse HEAD)
+  git -C "$case_dir/pipeline-sim" push -q origin "HEAD:refs/pull/34/head"
+  git -C "$case_dir/pipeline-sim" checkout -q main
+  git -C "$case_dir/pipeline-sim" merge -q --ff-only pr-34
+  git -C "$case_dir/pipeline-sim" push -q origin main
+
+  reported_head=${pr_head_override:-$pushed_head}
+  cat > "$case_dir/fakebin/gh" <<SH
+#!/usr/bin/env bash
+if [ "\${1:-}" = pr ] && [ "\${2:-}" = view ]; then
+  if [ "\${FM_TEST_GH_FAIL:-0}" = 1 ]; then
+    echo "gh api error" >&2
+    exit 1
+  fi
+  printf '%s\t%s\t%s\n' "$pr_state" "$reported_head" "$pr_url"
+  exit 0
+fi
+exit 0
+SH
+  chmod +x "$case_dir/fakebin/gh"
+  printf '%s %s\n' "$submitted_head" "$pushed_head"
+}
+
+format_validated_pr_status() {  # <run-id> <branch> <status> <outcome> <submitted> <pushed>
+  local run_id=$1 branch=$2 status=$3 outcome=$4 submitted=$5 pushed=$6
+  printf 'run:\n  id: "%s"\n  branch: %s\n  status: %s\n  head: %s\n  head_sha: %s\n' \
+    "$run_id" "$branch" "$status" "${pushed:0:8}" "$pushed"
+  [ -z "$outcome" ] || printf 'outcome: %s\n' "$outcome"
+  printf 'branch_sync:\n  state: blocked_diverged\n  local:\n    branch: %s\n    head: %s\n  pipeline:\n    run: "%s"\n    status: %s\n    submitted_head: %s\n    current_head: %s\n    pushed_head: %s\n  safety: blocked_diverged\n' \
+    "$branch" "$submitted" "$run_id" "$status" "$submitted" "$pushed" "$pushed"
+}
+
+format_validated_pr_sync_refusal() {  # <run-id> <branch> <status> <submitted> <pushed>
+  local run_id=$1 branch=$2 status=$3 submitted=$4 pushed=$5
+  printf 'branch_sync:\n  state: blocked_diverged\n  changed: false\n  local:\n    branch: %s\n    head: %s\n    clean: true\n  pipeline:\n    run: "%s"\n    status: %s\n    submitted_head: %s\n    current_head: %s\n    pushed_head: %s\n  safety: blocked_diverged\nerror: local branch diverged from pipeline head\n' \
+    "$branch" "$submitted" "$run_id" "$status" "$submitted" "$pushed" "$pushed"
+}
+
+test_validated_pr_diverged_copy_passes_after_sync_refusal() {
+  local case_dir shas submitted_head pushed_head rc=0
+  case_dir=$(make_case validated-pr-pass)
+  shas=$(setup_validated_pr_diverged_case "$case_dir" MERGED)
+  submitted_head=${shas%% *}
+  pushed_head=${shas#* }
+
+  FM_FAKE_NM_SYNC_LOG="$case_dir/nm-sync.log" \
+  FM_FAKE_NM_SYNC_RC=1 \
+  FM_FAKE_AXI_SYNC="$(format_validated_pr_sync_refusal 01VALPASS00000000000000001 fm/task-x1 completed "$submitted_head" "$pushed_head")" \
+  FM_FAKE_AXI_STATUS="$(format_validated_pr_status 01VALPASS00000000000000001 fm/task-x1 completed passed "$submitted_head" "$pushed_head")" \
+    run_teardown "$case_dir" > "$case_dir/stdout" 2> "$case_dir/stderr" || rc=$?
+
+  expect_code 0 "$rc" "validated-PR pass case failed: $(cat "$case_dir/stderr")"
+  assert_present "$case_dir/nm-sync.log" "teardown did not run normal no-mistakes axi sync before the validated-PR test"
+  assert_grep "sync" "$case_dir/nm-sync.log" "sync log did not record axi sync invocation"
+  assert_absent "$case_dir/state/task-x1.meta" "validated-PR pass case did not remove task meta"
+  pass "validated-PR diverged clean copy counts as landed after sync refusal when submitted_head, pushed_head, and merged PR all match"
+}
+
+test_validated_pr_refuses_later_local_commit() {
+  local case_dir shas submitted_head pushed_head later_head rc=0
+  case_dir=$(make_case validated-pr-later-commit)
+  shas=$(setup_validated_pr_diverged_case "$case_dir" MERGED)
+  submitted_head=${shas%% *}
+  pushed_head=${shas#* }
+  wt_commit_file "$case_dir" followup.txt "after validation" "later local commit"
+  later_head=$(git -C "$case_dir/wt" rev-parse HEAD)
+
+  FM_FAKE_NM_SYNC_LOG="$case_dir/nm-sync.log" \
+  FM_FAKE_NM_SYNC_RC=1 \
+  FM_FAKE_AXI_SYNC="$(format_validated_pr_sync_refusal 01VALLATER0000000000000001 fm/task-x1 completed "$submitted_head" "$pushed_head")" \
+  FM_FAKE_AXI_STATUS="$(format_validated_pr_status 01VALLATER0000000000000001 fm/task-x1 completed passed "$submitted_head" "$pushed_head")" \
+    run_teardown "$case_dir" > "$case_dir/stdout" 2> "$case_dir/stderr" || rc=$?
+
+  expect_code 1 "$rc" "later local commit must be refused"
+  assert_grep "later local commits" "$case_dir/stderr" "refusal did not report later local commits"
+  assert_grep "$submitted_head" "$case_dir/stderr" "refusal did not name submitted_head"
+  assert_present "$case_dir/state/task-x1.meta" "refusal must preserve task meta"
+  assert_equals "$later_head" "$(git -C "$case_dir/wt" rev-parse HEAD)" "refusal must never reset or move HEAD"
+  pass "validated-PR landed check refuses a later local commit beyond submitted_head"
+}
+
+test_validated_pr_refuses_dirty_copy() {
+  local case_dir shas submitted_head pushed_head rc=0
+  case_dir=$(make_case validated-pr-dirty)
+  shas=$(setup_validated_pr_diverged_case "$case_dir" MERGED)
+  submitted_head=${shas%% *}
+  pushed_head=${shas#* }
+  printf 'dirty edit\n' > "$case_dir/wt/app.txt"
+
+  FM_FAKE_NM_SYNC_LOG="$case_dir/nm-sync.log" \
+  FM_FAKE_NM_SYNC_RC=1 \
+  FM_FAKE_AXI_SYNC="$(format_validated_pr_sync_refusal 01VALDIRTY0000000000000001 fm/task-x1 completed "$submitted_head" "$pushed_head")" \
+  FM_FAKE_AXI_STATUS="$(format_validated_pr_status 01VALDIRTY0000000000000001 fm/task-x1 completed passed "$submitted_head" "$pushed_head")" \
+    run_teardown "$case_dir" > "$case_dir/stdout" 2> "$case_dir/stderr" || rc=$?
+
+  expect_code 1 "$rc" "dirty copy must be refused even when validation heads and PR match"
+  assert_grep "uncommitted changes" "$case_dir/stderr" "dirty refusal did not report uncommitted changes"
+  assert_absent "$case_dir/nm-sync.log" "dirty copy must refuse before running axi sync"
+  assert_present "$case_dir/state/task-x1.meta" "dirty refusal must preserve task meta"
+  assert_equals "dirty edit" "$(cat "$case_dir/wt/app.txt")" "dirty refusal must never reset uncommitted edits"
+  pass "validated-PR landed check refuses a dirty copy without running sync or resetting edits"
+}
+
+test_validated_pr_refuses_pushed_head_mismatch() {
+  local case_dir shas submitted_head pushed_head wrong_pushed rc=0
+  case_dir=$(make_case validated-pr-pushed-mismatch)
+  shas=$(setup_validated_pr_diverged_case "$case_dir" MERGED)
+  submitted_head=${shas%% *}
+  pushed_head=${shas#* }
+  wrong_pushed="aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+
+  FM_FAKE_NM_SYNC_LOG="$case_dir/nm-sync.log" \
+  FM_FAKE_NM_SYNC_RC=1 \
+  FM_FAKE_AXI_SYNC="$(format_validated_pr_sync_refusal 01VALMISMATCH0000000000001 fm/task-x1 completed "$submitted_head" "$wrong_pushed")" \
+  FM_FAKE_AXI_STATUS="$(format_validated_pr_status 01VALMISMATCH0000000000001 fm/task-x1 completed passed "$submitted_head" "$wrong_pushed")" \
+    run_teardown "$case_dir" > "$case_dir/stdout" 2> "$case_dir/stderr" || rc=$?
+
+  expect_code 1 "$rc" "pushed_head mismatch must be refused"
+  assert_grep "pushed_head ($wrong_pushed) does not match recorded PR" "$case_dir/stderr" \
+    "refusal did not explain pushed_head vs PR head mismatch"
+  assert_present "$case_dir/state/task-x1.meta" "pushed_head refusal must preserve task meta"
+  assert_equals "$submitted_head" "$(git -C "$case_dir/wt" rev-parse HEAD)" "refusal must not change HEAD"
+  pass "validated-PR landed check refuses when run pushed_head differs from the recorded PR head"
+}
+
+test_validated_pr_refuses_incomplete_run() {
+  local case_dir shas submitted_head pushed_head rc=0
+  case_dir=$(make_case validated-pr-incomplete)
+  shas=$(setup_validated_pr_diverged_case "$case_dir" MERGED)
+  submitted_head=${shas%% *}
+  pushed_head=${shas#* }
+
+  FM_FAKE_NM_SYNC_LOG="$case_dir/nm-sync.log" \
+  FM_FAKE_NM_SYNC_RC=1 \
+  FM_FAKE_AXI_SYNC="$(format_validated_pr_sync_refusal 01VALFAIL00000000000000001 fm/task-x1 failed "$submitted_head" "$pushed_head")" \
+  FM_FAKE_AXI_STATUS="$(format_validated_pr_status 01VALFAIL00000000000000001 fm/task-x1 failed failed "$submitted_head" "$pushed_head")" \
+    run_teardown "$case_dir" > "$case_dir/stdout" 2> "$case_dir/stderr" || rc=$?
+
+  expect_code 1 "$rc" "incomplete validation run must be refused"
+  assert_grep "did not complete" "$case_dir/stderr" "refusal did not report that the validation run did not complete"
+  assert_present "$case_dir/state/task-x1.meta" "incomplete run refusal must preserve task meta"
+  assert_equals "$submitted_head" "$(git -C "$case_dir/wt" rev-parse HEAD)" "refusal must not change HEAD"
+  pass "validated-PR landed check refuses a validation run that did not complete"
+}
+
+test_validated_pr_refuses_unmerged_pr() {
+  local case_dir shas submitted_head pushed_head rc=0
+  case_dir=$(make_case validated-pr-unmerged)
+  shas=$(setup_validated_pr_diverged_case "$case_dir" OPEN)
+  submitted_head=${shas%% *}
+  pushed_head=${shas#* }
+
+  FM_FAKE_NM_SYNC_LOG="$case_dir/nm-sync.log" \
+  FM_FAKE_NM_SYNC_RC=1 \
+  FM_FAKE_AXI_SYNC="$(format_validated_pr_sync_refusal 01VALOPEN00000000000000001 fm/task-x1 completed "$submitted_head" "$pushed_head")" \
+  FM_FAKE_AXI_STATUS="$(format_validated_pr_status 01VALOPEN00000000000000001 fm/task-x1 completed passed "$submitted_head" "$pushed_head")" \
+    run_teardown "$case_dir" > "$case_dir/stdout" 2> "$case_dir/stderr" || rc=$?
+
+  expect_code 1 "$rc" "unmerged PR must be refused"
+  assert_grep "not verified merged" "$case_dir/stderr" "unmerged PR refusal did not name PR merge state"
+  assert_present "$case_dir/state/task-x1.meta" "unmerged PR refusal must preserve task meta"
+
+  # Even if a stale merge-notified marker bypassed require_recorded_pr_merged,
+  # validated_pr_is_landed itself re-reads the forge and still refuses OPEN.
+  fm_test_mark_merge_confirmed "$case_dir/state" task-x1 "https://github.com/example/repo/pull/34"
+  rc=0
+  FM_FAKE_NM_SYNC_LOG="$case_dir/nm-sync2.log" \
+  FM_FAKE_NM_SYNC_RC=1 \
+  FM_FAKE_AXI_SYNC="$(format_validated_pr_sync_refusal 01VALOPEN00000000000000001 fm/task-x1 completed "$submitted_head" "$pushed_head")" \
+  FM_FAKE_AXI_STATUS="$(format_validated_pr_status 01VALOPEN00000000000000001 fm/task-x1 completed passed "$submitted_head" "$pushed_head")" \
+    run_teardown "$case_dir" > "$case_dir/stdout2" 2> "$case_dir/stderr2" || rc=$?
+
+  expect_code 1 "$rc" "validated-PR check must still refuse OPEN PR even with stale merge marker"
+  assert_grep "is not merged (state: OPEN)" "$case_dir/stderr2" "validated-PR check did not cite live forge state"
+  assert_present "$case_dir/state/task-x1.meta" "live forge refusal must preserve task meta"
+  pass "validated-PR landed check refuses an unmerged PR on both merge-chain and live forge checks"
+}
+
+test_validated_pr_refuses_unreadable_record_and_forge_failure() {
+  local case_dir shas submitted_head pushed_head rc=0
+  case_dir=$(make_case validated-pr-unreadable)
+  shas=$(setup_validated_pr_diverged_case "$case_dir" MERGED)
+  submitted_head=${shas%% *}
+  pushed_head=${shas#* }
+
+  # Subcase 1: no-mistakes axi status fails (unreadable validation record).
+  FM_FAKE_NM_SYNC_LOG="$case_dir/nm-sync1.log" \
+  FM_FAKE_NM_SYNC_RC=1 \
+  FM_FAKE_NM_STATUS_RC=1 \
+  FM_FAKE_AXI_STATUS="error: database unreadable" \
+    run_teardown "$case_dir" > "$case_dir/stdout1" 2> "$case_dir/stderr1" || rc=$?
+  expect_code 1 "$rc" "unreadable validation status must be refused"
+  assert_grep "validation run record is unreadable" "$case_dir/stderr1" \
+    "refusal did not report unreadable validation record"
+  assert_present "$case_dir/state/task-x1.meta" "unreadable status refusal must preserve task meta"
+
+  # Subcase 2: validation record missing submitted_head.
+  rc=0
+  FM_FAKE_NM_SYNC_LOG="$case_dir/nm-sync2.log" \
+  FM_FAKE_NM_SYNC_RC=1 \
+  FM_FAKE_AXI_STATUS="$(format_validated_pr_status 01VALBAD000000000000000001 fm/task-x1 completed passed "" "$pushed_head")" \
+    run_teardown "$case_dir" > "$case_dir/stdout2" 2> "$case_dir/stderr2" || rc=$?
+  expect_code 1 "$rc" "missing submitted_head must be refused"
+  assert_grep "missing or has an invalid submitted_head" "$case_dir/stderr2" \
+    "refusal did not report missing submitted_head"
+  assert_present "$case_dir/state/task-x1.meta" "missing submitted_head refusal must preserve task meta"
+
+  # Subcase 3: forge read fails while checking recorded PR.
+  rc=0
+  FM_TEST_GH_FAIL=1 \
+  FM_FAKE_NM_SYNC_LOG="$case_dir/nm-sync3.log" \
+  FM_FAKE_NM_SYNC_RC=1 \
+  FM_FAKE_AXI_SYNC="$(format_validated_pr_sync_refusal 01VALGHFAIL000000000000001 fm/task-x1 completed "$submitted_head" "$pushed_head")" \
+  FM_FAKE_AXI_STATUS="$(format_validated_pr_status 01VALGHFAIL000000000000001 fm/task-x1 completed passed "$submitted_head" "$pushed_head")" \
+    run_teardown "$case_dir" > "$case_dir/stdout3" 2> "$case_dir/stderr3" || rc=$?
+  expect_code 1 "$rc" "failed forge read must be refused"
+  assert_grep "failed to read recorded PR" "$case_dir/stderr3" \
+    "refusal did not report failed forge read"
+  assert_present "$case_dir/state/task-x1.meta" "failed forge read refusal must preserve task meta"
+  assert_equals "$submitted_head" "$(git -C "$case_dir/wt" rev-parse HEAD)" "refusal must not change HEAD"
+
+  pass "validated-PR landed check refuses unreadable validation records, missing heads, and failed forge reads"
+}
+
 test_secondmate_checkout_isolation_leaves_parent_untouched() {
   local case_dir scratch_checkout scratch_parent control_parent pr_head rc lib_env
   case_dir=$(make_case secondmate-checkout-isolation)
@@ -7547,3 +8278,17 @@ test_secondmate_checkout_isolation_leaves_parent_untouched() {
 test_process_exit_during_identity_lookup_does_not_refuse
 test_run_abort_precedes_process_reap_precedes_worktree_removal
 test_secondmate_checkout_isolation_leaves_parent_untouched
+test_keep_branch_retires_unmerged_ship_and_parks_backlog
+test_keep_branch_refuses_dirty_and_untracked_work
+test_keep_branch_refuses_detached_and_unretained_heads
+test_keep_branch_refuses_live_worker_and_allows_exited_shell
+test_keep_branch_refuses_running_or_parked_validation
+test_keep_branch_refuses_open_decisions_and_invalid_requests
+test_keep_branch_interrupted_reruns_converge_safely
+test_validated_pr_diverged_copy_passes_after_sync_refusal
+test_validated_pr_refuses_later_local_commit
+test_validated_pr_refuses_dirty_copy
+test_validated_pr_refuses_pushed_head_mismatch
+test_validated_pr_refuses_incomplete_run
+test_validated_pr_refuses_unmerged_pr
+test_validated_pr_refuses_unreadable_record_and_forge_failure
