@@ -84,6 +84,25 @@ dispatcher once || fail "a pass with a quoted tag failed"
 is "$(grep -c . "$FM_HOME/page.log")" 1 "a tag quoted in a note is not a tag"
 pass "a line tagged for the captain is told whatever the model answers"
 
+# --- a captain hold whose date arrived ---------------------------------------------
+new_home due
+wake check captain-hold-due:renewal:2026-12-01 'check: captain hold renewal recheck due 2026-12-01'
+dispatcher once || fail "a pass with a due hold failed"
+is "$(engine_calls) $(queued) $(journal_count)" '1 0 1' "a due hold takes one conversation, which is journaled"
+assert_contains "$(cat "$FM_HOME/engine/1")" 'captain hold renewal recheck due 2026-12-01' "the conversation is told which hold and date"
+is "$(journal | jq -r '.task + " " + .verdict')" 'renewal routine' "the decision is recorded on the held task"
+[ ! -e "$FM_HOME/page.log" ] || fail "a hold found settled was announced: $(cat "$FM_HOME/page.log")"
+echo captain > "$FM_HOME/stub-mode"
+wake check captain-hold-due:renewal:2026-12-08 'check: captain hold renewal recheck due 2026-12-08'
+dispatcher once || fail "a pass with a hold due again failed"
+is "$(engine_calls) $(grep -c 'ready for review' "$FM_HOME/page.log")" '2 1' "a hold that still stands reaches the captain by the decision"
+echo silent > "$FM_HOME/stub-mode"
+wake check captain-hold-due:renewal:2026-12-15 'check: captain hold renewal recheck due 2026-12-15'
+for _ in 1 2 3; do dispatcher once || true; done
+is "$(journal | tail -n 1 | jq -r .verdict)" failed "a due hold nobody decided is a failed handling"
+assert_contains "$(tail -n 1 "$FM_HOME/page.log")" 'recheck due 2026-12-15' "which is shown, never closed in silence"
+pass "a captain hold that comes due is checked by a decision, never closed by script"
+
 new_home settle
 say_status alpha 'done [at=1]: built it'
 FM_DISPATCHER_SETTLE_SECS=600 dispatcher once || fail "a pass inside the settle time failed"

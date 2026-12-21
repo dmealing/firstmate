@@ -45,12 +45,13 @@
 # What a decision worker does with a router verdict, as awk rules over the class
 # in $5 and the rule in $6. The router names a command for a `script` verdict but
 # nothing runs it on its own, so a conversation does; a hold answered or parked is
-# already recorded by the command that did it; and a question for the captain goes
-# to a conversation, which checks what already waits before it adds one.
+# already recorded by the command that did it; a question for the captain goes to
+# a conversation, which checks what already waits before it adds one; and so does a
+# hold whose date arrived, because the captain may have settled it since.
 # shellcheck disable=SC2034,SC2016 # Read by sourcing callers; the $ are awk's.
 fm_dispatch_class_awk='
   $6 == "resolved-key" { $5 = "record" }
-  $6 == "captain-question" { $5 = "model" }
+  $6 == "captain-question" || $6 == "hold-due" { $5 = "model" }
   $5 == "script" { $5 = "model" }'
 
 fm_dispatcher_enabled() {  # <config-dir>

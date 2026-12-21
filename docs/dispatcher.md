@@ -130,3 +130,4 @@ A decision that was already running finishes its own event.
 - Several homes share one machine-wide cap on concurrent decisions, and nothing shares it between machines.
 - A home's decisions use the login the service was started with, and do not move to another account when that one runs out of quota.
 - A decision cannot see the live session's conversation, only what was journaled or recorded as a hold, so a promise that was never recorded is unknown to it.
+- A captain hold raises a wake on its date only while [`config/open-decision-reminders`](configuration.md#open-decision-reminders-configopen-decision-reminders) exists, and only from its recorded `--until` date; a deadline written only in the hold's text is not covered.

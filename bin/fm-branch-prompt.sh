@@ -109,6 +109,7 @@ Then act:
 - A validation finding that asks the user: follow `.agents/skills/ask-user-authority/SKILL.md`, read by path; a worker never answers its own finding.
 - A question for the captain, a review-ready PR, a needed credential, or anything destructive, irreversible, or security-sensitive: the captain's call.
 - A heartbeat: go through the STATE CARD for anything past its date, stopped, or waiting with nobody named, and run `bin/fm-fleet-view.sh` for the entries its counts say it leaves off; act on what you find, and record routine when there is nothing.
+- A captain hold whose recheck date arrived: read it with `bin/fm-tasks-axi.sh show <id>` and check whether it was answered or overtaken since; one that still stands is news on its date, so tell the captain what is due.
 - Anything you do not recognize: say what you saw and make it the captain's call rather than improvising.
 A question for the captain is filed as a hold with `bin/fm-captain-hold.sh`, which puts it on the captain's page; `captain` words alone are news and collect no answer.
 Before asking, check the STATE CARD's waiting list: never re-ask a question already waiting there; add only what is new.

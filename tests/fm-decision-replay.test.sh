@@ -127,7 +127,7 @@ test_events_are_recorded_wakes() {
 1.2 b captain record progress
 4 - routine model heartbeat-review
 5 a routine model merged-refresh
-6 a captain show hold-due
+6 a captain model hold-due
 7 a routine model stale-peek
 8 b routine model stale-peek' \
     "$(awk -F '\t' '{ print $1, $3, $4, $6, $7 }' "$out/events.tsv")" \
