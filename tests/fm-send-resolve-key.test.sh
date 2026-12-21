@@ -676,7 +676,7 @@ test_reserved_pending_reply_key_closes_through_resolve_key() {
   grep -F "pending-reply-resolved: task=mate pending-reply-id=$corr via=operator-resolve-key" \
     "$home/state/mate.status" >/dev/null \
     || fail "the operator close did not write the owning library's close note:"$'\n'"$(cat "$home/state/mate.status")"
-  if grep -E "resolved \[key=$key\]( \[at=[0-9]+\])?( \[for=[a-z]+\])?( \[class=[a-z]+\])?: answered:" "$home/state/mate.status" >/dev/null; then
+  if grep -E "resolved \[key=$key\]( \[at=[0-9]+\])?( \[for=[a-z]+\])?( \[class=[a-z]+\])?: answered( by|:)" "$home/state/mate.status" >/dev/null; then
     fail "the operator close still wrote a bare answered: note that the fold ignores:"$'\n'"$(cat "$home/state/mate.status")"
   fi
 
@@ -801,7 +801,7 @@ test_stamped_close_line_stays_within_the_status_line_cap() {
   case "$line" in
     *xxxxxxxx*) fail "the close restates the answer instead of one clause: $line" ;;
   esac
-  [ "$(printf '%s' "$line" | sed -E 's/ \[at=[0-9]+\]//')" = 'resolved [key=api-shape]: answered by firstmate steer' ] \
+  [ "$(printf '%s' "$line" | sed -E 's/ \[at=[0-9]+\]( \[for=[a-z]+\])?( \[class=[a-z]+\])?//')" = 'resolved [key=api-shape]: answered by firstmate steer' ] \
     || fail "the close is not the one-clause form: $line"
   pass "fm-send --resolve-key: a stamped close line is one clause inside the status-line cap and never restates the answer"
 }
