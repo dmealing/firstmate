@@ -56,7 +56,7 @@ In a home without the dispatcher the router only logs: nothing it decides change
 `class` and `rule` are the router's, and `attempts` counts the conversations started, `0` when none was needed.
 `verdict` is `routine`, `captain`, or `failed`; `captain` and `failed` mean the captain was told, and the `captain` member holds up to 600 characters of what was said.
 `summary` is at most 200 characters, and `started` lists what the decision set going.
-A promise noted with `bin/fm-followup.sh note` is a `decision.made` record too.
+A promise noted with `bin/fm-followup.sh note` is a `decision.made` record too, with class `note` and verdict `promise`.
 An event the router only files writes no `decision.made`, because its `router.verdict` record already says so.
 
 Example:
