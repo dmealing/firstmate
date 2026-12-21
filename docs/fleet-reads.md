@@ -126,7 +126,7 @@ One task's [change digest](change-digest.md), as its worker wrote it, with the p
 | `schema_ok`         | `true` when the digest names the schema this firstmate knows |
 | `flagged`           | `true` when the digest records at least one tripped focus rule, or its `flags` is not a list and so cannot be checked |
 | `provenance`        | Firstmate's measured harness, model, effort, base, head, line counts, and per-file counts, or `null` |
-| `provenance_source` | `live` when measured now from the task's record and local copy and that measurement lists at least one changed file, `recorded` when read from the provenance file because the live measurement lists none (including a cleaned-up task) and the file exists, or `null` |
+| `provenance_source` | `live` when measured now from the task's record and local copy and that measurement lists at least one changed file, `recorded` when read from the provenance file because the live measurement lists none (including a cleaned-up task) and the file exists, `live` also when neither source lists a changed file and the task still has a record, or `null` when there is no task record and no recorded file |
 | `group_lines[]`     | Per digest group: `type`, `files`, and the `added` and `removed` lines firstmate measured for those files, or `null` without provenance |
 | `unlisted_files`    | Changed files firstmate measured that no group lists, or `null` without provenance |
 
