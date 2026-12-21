@@ -283,7 +283,7 @@
 #
 # Parent channel: inside a secondmate home a task held for the captain, and its
 # answer, are captain-facing facts the moment they are recorded, so `hold`
-# publishes `needs-decision [key=captain-hold-<task>-<n>]` and `answer` (and
+# publishes `needs-decision [key=captain-hold-<task>-<n>] [for=captain]` and `answer` (and
 # `answers`) the matching `resolved` line on the parent channel through
 # bin/fm-parent-channel-lib.sh, whether or not the mate model appends anything.
 # <n> is the count of resolution records the body already carries plus one, so
@@ -344,6 +344,7 @@ publish_parent_hold() {  # <task-id> <occurrence> <verb> <note> [until-date]
   PARENT_HOLD_PUBLISHED=0
   head="$verb [key=captain-hold-$id-$occurrence]"
   [ -z "$until" ] || head="$head [until=$until]"
+  [ "$verb" != needs-decision ] || head="$head [for=captain]"
   fm_parent_channel_report "$FM_HOME" "$STATE" \
     "$head: captain hold $id: $(fm_parent_channel_clean_note "$note")" \
     "captain-hold-$id-$occurrence" || rc=$?

@@ -116,6 +116,31 @@ test_branch_prompt_home_include_is_appended_last() {
   pass "fm-branch-prompt.sh: the home prompt include lands last, verbatim, and refuses an unusable path"
 }
 
+test_decision_prompt_is_one_prefix_for_every_home() {
+  local home_a="$TMP_ROOT/decision-a" home_b="$TMP_ROOT/decision-b" out_a out_b chars
+  mkdir -p "$home_a/config" "$home_a/state" "$home_b/config"
+  printf 'Always ask before touching the billing project.\n' > "$home_a/config/branch-prompt-include.md"
+  printf 'signal: task-1 done\n' > "$home_a/state/task-1.status"
+  out_a=$(cd "$TMP_ROOT" && FM_HOME="$home_a" TZ=UTC "$ROOT/bin/fm-branch-prompt.sh" --decision) \
+    || fail "decision prompt failed for home A"
+  # An unusable include does not matter to the decision prompt: it reads no home input.
+  mkdir "$home_b/config/branch-prompt-include.md"
+  out_b=$(cd / && FM_HOME="$home_b" TZ=Australia/Eucla "$ROOT/bin/fm-branch-prompt.sh" --decision) \
+    || fail "decision prompt failed for home B"
+  [ "$out_a" = "$out_b" ] || fail "decision prompt differs across homes: the shared prefix is broken"
+  assert_not_contains "$out_a" "billing project" "a home rule leaked into the decision prompt"
+  chars=${#out_a}
+  # Above the provider's caching minimum, within the 15k-token core-rule budget.
+  [ "$chars" -ge 5000 ] && [ "$chars" -le 60000 ] || fail "decision prompt is $chars characters"
+  case "$out_a" in
+    *"Never run \`bin/fm-wake-drain.sh\`, never acknowledge"*"# PR identity: copy or abstain"*"DECISION {"*) ;;
+    *) fail "decision prompt lost the no-drain rule, the PR identity rule, or the DECISION line" ;;
+  esac
+  [ "$(FM_HOME="$home_a" "$ROOT/bin/fm-branch-prompt.sh" --decision)" = "$out_a" ] || fail "decision prompt is not byte-stable"
+  "$ROOT/bin/fm-branch-prompt.sh" --decision extra >/dev/null 2>&1 && fail "decision prompt accepted an extra argument"
+  pass "fm-branch-prompt.sh --decision: one byte-identical prefix for every home, with no home input"
+}
+
 test_branch_prompt_routes_completed_scouts_through_guarded_cleanup() {
   local prompt skill
   prompt=$(bash "$ROOT/bin/fm-branch-prompt.sh") || fail "branch prompt generator failed"
@@ -1657,6 +1682,7 @@ WRAPPER
 
 test_branch_prompt_is_byte_stable_and_above_cache_floor
 test_branch_prompt_home_include_is_appended_last
+test_decision_prompt_is_one_prefix_for_every_home
 test_branch_prompt_routes_completed_scouts_through_guarded_cleanup
 test_outcome_store_is_append_only_with_cursor_reads
 test_outcome_append_keeps_a_bounded_display_tail

@@ -849,19 +849,25 @@ test_open_decision_survives_later_unrelated_event() {
     "home=$home/secondmate-home" \
     "projects=alpha"
   # needs-decision opened, then two LATER unrelated events (no resolution).
-  printf 'needs-decision [key=race]: fix the reconcile-before-subscribe race\n' > "$home/state/masked-decision.status"
-  printf 'working: implementing an unrelated subsystem\n' >> "$home/state/masked-decision.status"
-  printf 'done: an unrelated subtask finished\n' >> "$home/state/masked-decision.status"
+  {
+    printf 'needs-decision [key=race] [at=1700000000]: fix the reconcile-before-subscribe race\n'
+    printf 'working: implementing an unrelated subsystem\n'
+    printf 'done: an unrelated subtask finished\n'
+    printf 'blocked [key=unstamped]: waiting on an unstamped dependency\n'
+  } > "$home/state/masked-decision.status"
   fakebin=$(make_fakebin "$home")
   out=$(PATH="$fakebin:$PATH" FM_HOME="$home" "$SNAPSHOT" --json)
   printf '%s' "$out" | jq -e '
     .tasks[] | select(.id == "masked-decision")
     | .hints.pending_decision == true
-      and (.hints.open_decisions | length) == 1
+      and (.hints.open_decisions | length) == 2
       and .hints.open_decisions[0].key == "race"
       and .hints.open_decisions[0].verb == "needs-decision"
+      and .hints.open_decisions[0].opened_epoch == 1700000000
+      and .hints.open_decisions[1].key == "unstamped"
+      and .hints.open_decisions[1].opened_epoch == null
   ' >/dev/null || fail "later unrelated done must not mask an open needs-decision: $out"
-  pass "durable fold keeps an open decision past a later unrelated event"
+  pass "durable fold keeps an open decision past a later unrelated event and carries its opening time"
 }
 
 test_secondmate_open_decision_survives_live_endpoint() {

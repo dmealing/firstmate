@@ -215,7 +215,31 @@ test_over_long_decision_note_is_capped_with_a_marker() {
   pass "an over-long open decision is cut to its per-item budget with the shared truncation marker"
 }
 
+test_answer_hint_prints_once_per_main_session() {
+  local dir state hint="close one by answering it: bin/fm-send.sh <task> --resolve-key <key>"
+  dir=$(make_case hint-once)
+  state="$dir/state"
+  printf 'needs-decision [key=api-shape]: pick REST or RPC\n' > "$state/task1.status"
+  # A live session owner: this test's own shell.
+  printf '%s\n' "$$" > "$state/.lock"
+  printf '%s\n' first-session > "$state/.lock-session"
+
+  FM_STATE_OVERRIDE="$state" "$DRAIN" > "$dir/one.out" || fail "first drain failed"
+  FM_STATE_OVERRIDE="$state" "$DRAIN" > "$dir/two.out" || fail "second drain failed"
+  grep -F "$hint" "$dir/one.out" >/dev/null || fail "the session's first listing lost the answer hint"
+  grep -F '[key=api-shape]' "$dir/two.out" >/dev/null || fail "the second drain lost the open decision itself"
+  if grep -F "$hint" "$dir/two.out" >/dev/null; then
+    fail "the same main session was shown the answer hint twice"
+  fi
+
+  printf '%s\n' second-session > "$state/.lock-session"
+  FM_STATE_OVERRIDE="$state" "$DRAIN" > "$dir/three.out" || fail "new-session drain failed"
+  grep -F "$hint" "$dir/three.out" >/dev/null || fail "a new main session was never shown the answer hint"
+  pass "the answer hint prints once per main session and again for a new session"
+}
+
 test_buried_decision_still_surfaces
+test_answer_hint_prints_once_per_main_session
 test_over_long_decision_note_is_capped_with_a_marker
 test_explicit_resolution_closes_it
 test_later_unrelated_terminal_line_does_not_close_it
