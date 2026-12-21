@@ -496,6 +496,25 @@ test_busy_child_does_not_starve_later_ledger_outcomes() {
   pass "busy child locks do not starve later ledger outcomes"
 }
 
+# A long note is cut and sent to a ref= file, but the structured trailing
+# fields the parent parses (pr=, mode=, yolo=, report=) stay whole.
+test_secondmate_long_note_keeps_trailing_fields() {
+  local long key line
+  make_world long-note; bind_secondmate local
+  long=$(printf 'finding %.0s' $(seq 60))
+  write_child "$MATE" wide "done: $long"
+  mkdir -p "$MATE/data/wide"
+  printf '# findings\n' > "$MATE/data/wide/report.md"
+  FM_FAKE_CREW_STATE='unknown' run_reconcile "$MATE"
+  key=$(reported_outcome_key "$MATE" wide 'done') || fail "long-note receipt key missing"
+  line=$(sed -E 's/ \[at=[0-9]+\]//' "$MAIN/state/mate.status" | grep -F "[key=$key]")
+  case "$line" in
+    *'[truncated] ref='*' pr=https://example.test/owner/repo/pull/1 mode=no-mistakes yolo=off report=data/wide/report.md') ;;
+    *) fail "long note cut the trailing fields: $line" ;;
+  esac
+  pass "a long ledger note is cut while pr, mode, yolo and report fields stay intact"
+}
+
 # A scout's done line carries its report pointer, a failed line is delivered
 # under the failed verb, and a later terminal line after recovery is a new
 # delivery rather than a suppressed duplicate.
@@ -1492,6 +1511,7 @@ test_secondmate_multiline_terminal_outcome_is_delivered_once
 test_secondmate_unterminated_prose_reports_run_outcome
 test_inactive_receipt_ignores_later_status_prose
 test_busy_child_does_not_starve_later_ledger_outcomes
+test_secondmate_long_note_keeps_trailing_fields
 test_secondmate_ledger_delivery_carries_report_and_failure
 test_pr_field_requires_recorded_pr_or_ready_signal_line
 test_terminal_line_during_state_read_yields_to_ledger_delivery
