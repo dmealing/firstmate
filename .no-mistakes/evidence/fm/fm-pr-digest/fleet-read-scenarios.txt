@@ -1,0 +1,8 @@
+--- empty digest
+{"schema":"fm-fleet-read.digest.v1","task":"t1","generated":1797819586,"available":false,"reason":"digest-unreadable","detail":"the change digest is not a JSON object"}
+--- bad types
+{"available":true,"flagged":true,"reason":null}
+{"schema":"fm-fleet-read.digests.v1","generated":1797819586,"since":1795227586,"until":1797819586,"available":true,"count":1,"flagged":1,"digests":[{"task":"t1","written_at":1797819586,"valid":true,"live":false,"pr_url":null,"forge":null,"summary":null,"types":["mechanics","prompt"],"groups":2,"flags":0,"flagged":true,"size":"large","risk":"high","harness":null,"model":null,"effort":null,"lines":null}]}
+--- provenance fallback: recorded file used when no live meta
+{"available":true,"flagged":false,"provenance_source":"recorded","model":"opus","lines":{"files":2,"added":5,"removed":1},"unlisted_files":["b"]}
+{"schema":"fm-fleet-read.digest.v1","task":"t1","generated":1797819586,"available":true,"schema_ok":true,"flagged":false,"digest":{"schema":"fm-change-digest.v1","pr_url":null,"groups":[{"type":"prompt","files":["a"]}],"flags":[]},"provenance":{"schema":"fm-change-digest-provenance.v1","task":"t1","harness":"claude","model":"opus","effort":"high","lines":{"files":2,"added":5,"removed":1},"files":[{"path":"a","added":3,"removed":1,"binary":false},{"path":"b","added":2,"removed":0,"binary":false}]},"provenance_source":"recorded","group_lines":[{"type":"prompt","files":["a"],"added":3,"removed":1}],"unlisted_files":["b"]}
