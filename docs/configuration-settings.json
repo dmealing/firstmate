@@ -347,15 +347,26 @@
       "section": "Fleet activity ledger (config/fleet-ledger)"
     },
     {
-      "name": "attention-ledger",
-      "file": "config/attention-ledger",
-      "group": "attention",
+      "name": "quarterdeck",
+      "file": "config/quarterdeck",
+      "group": "quarterdeck",
       "type": "lines",
       "default": null,
       "applies": "next-use",
       "captain": false,
-      "description": "Publishes captain calls to the attention page and takes answers back; optional key=value tuning",
-      "section": "Attention page (config/attention-ledger)"
+      "description": "Publishes captain calls to Quarterdeck and takes answers back; optional key=value tuning",
+      "section": "Quarterdeck (config/quarterdeck)"
+    },
+    {
+      "name": "attention-ledger",
+      "file": "config/attention-ledger",
+      "group": "quarterdeck",
+      "type": "lines",
+      "default": null,
+      "applies": "next-use",
+      "captain": false,
+      "description": "Legacy compatibility alias for config/quarterdeck (accepted for one release when config/quarterdeck is absent)",
+      "section": "Quarterdeck (config/quarterdeck)"
     },
     {
       "name": "firstmate-role",
@@ -561,7 +572,7 @@
     {
       "name": "hold-answer-words",
       "file": "config/hold-answer-words",
-      "group": "attention",
+      "group": "quarterdeck",
       "type": "flag",
       "on_value": "",
       "default": "off",
@@ -573,7 +584,7 @@
     {
       "name": "hold-pr-settle",
       "file": "config/hold-pr-settle",
-      "group": "attention",
+      "group": "quarterdeck",
       "type": "flag",
       "on_value": "",
       "default": "off",
@@ -857,7 +868,7 @@
     {
       "name": "open-decision-reminders",
       "file": "config/open-decision-reminders",
-      "group": "attention",
+      "group": "quarterdeck",
       "type": "flag",
       "on_value": "",
       "default": "off",

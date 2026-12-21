@@ -72,7 +72,7 @@ new_case() {
   CASE="$TMP_ROOT/$1"
   export FAKE_PAGE="$CASE/page" FAKE_ENGINE_ASKED="$CASE/asked"
   mkdir -p "$CASE/home/state" "$CASE/home/config" "$FAKE_PAGE"
-  printf 'cli=fake-page\nhome-id=test-home\nlabel=Test home\n' >"$CASE/home/config/attention-ledger"
+  printf 'cli=fake-page\nhome-id=test-home\nlabel=Test home\n' >"$CASE/home"/config/quarterdeck
   [ -z "${2:-}" ] || printf '%s\n' "$2" >"$CASE/home/config/permission-prompts"
   : >"$CASE/transcript.jsonl"
   assistant '{"type":"text","text":"Clearing the build cache I made."}'
@@ -337,7 +337,7 @@ test_sweep_and_waiting_period() {
 test_no_page_and_no_home() {
   local id
   new_case no-page ask
-  rm "$CASE/home/config/attention-ledger"
+  rm "$CASE/home"/config/quarterdeck
   start_hook
   wait_for 'the prompt' waiting 1
   sleep 1.2

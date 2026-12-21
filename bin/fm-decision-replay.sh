@@ -342,6 +342,7 @@ check_key() {
     "merge landed: "*) w=${p#merge landed: }; printf 'merged-%s-%s' "${w%% *}" "$(printf '%s' "$w" | awk '{ print $2 }')" ;;
     "captain hold "*" recheck due "*) w=${p#captain hold }; printf 'captain-hold-due:%s:%s' "${w%% *}" "${p##* recheck due }" ;;
     "followed PR needs action for "*) w=${p#followed PR needs action for }; printf 'pr-follow:%s' "${w%%:*}" ;;
+    "quarterdeck-priority "*) w=${p#quarterdeck-priority }; printf 'quarterdeck-priority:%s' "${w%%:*}" ;;
     "attention-priority "*) w=${p#attention-priority }; printf 'attention-priority:%s' "${w%%:*}" ;;
     "contributions "*) printf 'contribution-%s' "${p#contributions }" ;;
     "captain inbox note "*) w=${p#captain inbox note }; printf 'inbox:%s' "${w%% *}" ;;

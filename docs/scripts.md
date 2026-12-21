@@ -132,9 +132,12 @@ The shared no-mistakes gate lifecycle boundary is summarized in [architecture.md
 | `fm-procevent-remote-reply.sh` | Relay the remote-secondmate status stream through non-destructive process-event deltas |
 | `fm-procevent-quota.sh`  | Wake Firstmate when tracked quota drops below a threshold, is exhausted, or cannot be polled |
 | `fm-procevent-when.sh`   | Fire a trust-bound deterministic action at most once when its registered condition holds, then wake with the outcome |
-| `fm-procevent-attention.sh` | Run the per-home answer listener for the opt-in attention page: relay captain answers into the keyed intake and write results back ([contract](attention-ledger.md)) |
-| `fm-attention.sh`        | Publish this home's captain calls to the opt-in attention page, serve its page server, and re-check aged calls ([contract](attention-ledger.md)) |
-| `fm-attention-lib.sh`    | Shared helpers for the attention page's flag reading, home identity, CLI name, and item keys, sourced by `fm-attention.sh` and `fm-procevent-attention.sh` |
+| `fm-procevent-quarterdeck.sh` | Run the per-home answer listener for opt-in Quarterdeck: relay captain answers into the keyed intake and write results back ([contract](quarterdeck.md)) |
+| `fm-quarterdeck.sh`      | Publish this home's captain calls to opt-in Quarterdeck, serve its server, and re-check aged calls ([contract](quarterdeck.md)) |
+| `fm-quarterdeck-lib.sh`  | Shared helpers for Quarterdeck flag reading, home identity, CLI name, and item keys, sourced by `fm-quarterdeck.sh` and `fm-procevent-quarterdeck.sh` |
+| `fm-procevent-attention.sh` | One-release compatibility wrapper delegating to `fm-procevent-quarterdeck.sh` ([contract](quarterdeck.md)) |
+| `fm-attention.sh`        | One-release compatibility wrapper delegating to `fm-quarterdeck.sh` ([contract](quarterdeck.md)) |
+| `fm-attention-lib.sh`    | One-release compatibility wrapper exposing legacy `fm_attention_*` helpers backed by `fm-quarterdeck-lib.sh` ([contract](quarterdeck.md)) |
 | `fm-gate-refuse-lib.sh`  | Shared gate-context lifecycle boundary for real and lab homes                      |
 | `fm-watch-arm.sh`        | Verified home-scoped watcher arm wrapper with loud cycle endings and bounded lifecycle ledger |
 | `fm-codex-stop-park.sh`  | Register native Codex sessions under the [Stop park configuration](configuration.md#codex-native-stop-park-configcodex-stop-park) and park supervision in the asynchronous Stop hook, delivering wakes through the native thread queue |

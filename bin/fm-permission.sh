@@ -30,8 +30,8 @@ STATE="${FM_STATE_OVERRIDE:-$FM_HOME/state}"
 CONFIG="${FM_CONFIG_OVERRIDE:-$FM_HOME/config}"
 # shellcheck source=bin/fm-wake-lib.sh
 . "$SCRIPT_DIR/fm-wake-lib.sh"
-# shellcheck source=bin/fm-attention-lib.sh
-. "$SCRIPT_DIR/fm-attention-lib.sh"
+# shellcheck source=bin/fm-quarterdeck-lib.sh
+. "$SCRIPT_DIR/fm-quarterdeck-lib.sh"
 # shellcheck source=bin/fm-permission-lib.sh
 . "$SCRIPT_DIR/fm-permission-lib.sh"
 umask 077

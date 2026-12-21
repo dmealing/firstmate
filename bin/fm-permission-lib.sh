@@ -3,7 +3,7 @@
 # (bin/fm-permission-hook.sh) and its command (bin/fm-permission.sh).
 #
 # Sourced, never executed. The caller sets STATE and CONFIG and sources
-# bin/fm-wake-lib.sh (process identity) and bin/fm-attention-lib.sh (the page's
+# bin/fm-wake-lib.sh (process identity) and bin/fm-quarterdeck-lib.sh (the page's
 # command and this home's id). docs/permission-prompts.md owns the contract.
 #
 # Files, all under state/permission-prompts/ and readable by the owner only:
@@ -71,7 +71,7 @@ fm_permission_log() {  # <request-json> <answer> <by> <reason>
 fm_permission_page_close() {  # <request-json> [<answered>] [<result>] [<status>]
   local key cli
   key=$(jq -r '.pageKey // empty' <<<"$1")
-  [ -n "$key" ] && cli=$(fm_attention_cli "$CONFIG") || return 0
+  [ -n "$key" ] && cli=$(fm_quarterdeck_cli "$CONFIG") || return 0
   if [ "${2:-0}" = 1 ]; then
     "$cli" ack "$key"
     "$cli" result "$key" --text "$3" --status "${4:-done}"

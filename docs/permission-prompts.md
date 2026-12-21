@@ -29,9 +29,9 @@ A question (`AskUserQuestion`, or approval of a plan) always waits for the capta
 
 ## Waiting for the captain
 
-A prompt or question that has waited about 30 seconds gets one item on the page, when the [attention page](attention-ledger.md) is on.
+A prompt or question that has waited about 30 seconds gets one item on the page, when [Quarterdeck](quarterdeck.md) is on.
 The item names the session, the action or question, the stated purpose, and when it was asked.
-It is published under the ledger session `<home-id>.permissions` with the key `fm-permission:<home-id>:<prompt-id>`, so the answer listener for captain calls never takes it.
+It is published under the Quarterdeck session `<home-id>.permissions` with the key `fm-permission:<home-id>:<prompt-id>`, so the answer listener for captain calls never takes it.
 
 `Approve` allows that prompt once and never "always".
 Any other answer refuses it, and the words are passed to the session.

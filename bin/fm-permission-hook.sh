@@ -55,8 +55,8 @@ fm_hook_payload_is_foreign_host "$PAYLOAD" && exit 0
 
 # shellcheck source=bin/fm-wake-lib.sh
 . "$SCRIPT_DIR/fm-wake-lib.sh"
-# shellcheck source=bin/fm-attention-lib.sh
-. "$SCRIPT_DIR/fm-attention-lib.sh"
+# shellcheck source=bin/fm-quarterdeck-lib.sh
+. "$SCRIPT_DIR/fm-quarterdeck-lib.sh"
 # shellcheck source=bin/fm-permission-lib.sh
 . "$SCRIPT_DIR/fm-permission-lib.sh"
 
@@ -65,8 +65,8 @@ SESSION_PID=$PPID
 SESSION_IDENTITY=$(fm_pid_identity "$SESSION_PID" || true)
 STARTED=$SECONDS
 SINCE=$(date -u +%Y-%m-%dT%H:%M:%S)
-HOME_ID=$(fm_attention_home_id "$FM_HOME" "$CONFIG") || HOME_ID=main
-LABEL=$(fm_attention_label "$FM_HOME" "$CONFIG") || LABEL=$HOME_ID
+HOME_ID=$(fm_quarterdeck_home_id "$FM_HOME" "$CONFIG") || HOME_ID=main
+LABEL=$(fm_quarterdeck_label "$FM_HOME" "$CONFIG") || LABEL=$HOME_ID
 case "$TOOL" in
   AskUserQuestion | ExitPlanMode) KIND=question ;;
   *) KIND=permission ;;
@@ -240,7 +240,7 @@ decide() {
 publish() {
   local key="fm-permission:$HOME_ID:$ID" title context question=
   local -a options=()
-  [ -e "$CONFIG/attention-ledger" ] && PAGE_CLI=$(fm_attention_cli "$CONFIG") || return 0
+  fm_quarterdeck_enabled "$CONFIG" && PAGE_CLI=$(fm_quarterdeck_cli "$CONFIG") || return 0
   if [ "$KIND" = permission ]; then
     title="${TASK:-$LABEL} asks to run: $(jq -r '.text | gsub("\\s+"; " ") | .[0:100]' <<<"$REQUEST")"
     question="Let ${TASK:-$LABEL} do this once?"

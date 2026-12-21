@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Tests for the opt-in attention page: publishing captain calls from the hold
+# Tests for opt-in Quarterdeck: publishing captain calls from the hold
 # tool, settling and syncing them, the hold tool's --needs/--option/park and
 # re-ask guard, and the answer listener's return path through the keyed intake.
 # The page command is a fake on PATH that keeps its items in one JSON file.
@@ -11,14 +11,15 @@ set -u
 # shellcheck source=bin/fm-timeout-lib.sh
 . "$ROOT/bin/fm-timeout-lib.sh"
 
-TMP_ROOT=$(fm_test_tmproot fm-attention)
+TMP_ROOT=$(fm_test_tmproot fm-quarterdeck)
 export QUARTERDECK_HOME="$TMP_ROOT/quarterdeck"
 export ATTENTION_AXI_HOME="$TMP_ROOT/attention-axi"
 export XDG_DATA_HOME="$TMP_ROOT/xdg-data"
+export FM_QUARTERDECK_RUNTIME_DIR="$TMP_ROOT/runtime"
 export FM_ATTENTION_RUNTIME_DIR="$TMP_ROOT/runtime"
 export ATTENTION_AXI_WEB_PORT=1
 export QUARTERDECK_WEB_PORT=1
-mkdir -p "$XDG_DATA_HOME" "$FM_ATTENTION_RUNTIME_DIR" "$TMP_ROOT/user-home"
+mkdir -p "$XDG_DATA_HOME" "$FM_QUARTERDECK_RUNTIME_DIR" "$TMP_ROOT/user-home"
 TASKS_AXI_BIN=$(command -v tasks-axi || true)
 
 command -v jq >/dev/null 2>&1 || { echo "skip: jq not found"; exit 0; }
@@ -31,7 +32,7 @@ STAMP=20260102030405
 . "$(dirname "${BASH_SOURCE[0]}")/captain-hold-helpers.sh"
 
 # Install fail-closed tripwires ahead of real system binaries so no code path
-# can escape a fixture fakebin to the real attention CLIs, shared page server,
+# can escape a fixture fakebin to the real Quarterdeck CLIs, shared page server,
 # systemd user units, or tailscale. Set HOME after captain-hold-helpers.sh so
 # its one-time bd capability probe stays unaffected.
 install_guard_bin() {  # <dir> <log-file>
@@ -42,7 +43,7 @@ install_guard_bin() {  # <dir> <log-file>
     {
       printf '#!/usr/bin/env bash\n'
       printf 'printf '\''%%s %%s\\n'\'' %q "$*" >> %q\n' "$cmd" "$log"
-      printf 'printf '\''attention test isolation guard: blocked real %%s %%s\\n'\'' %q "$*" >&2\n' "$cmd"
+      printf 'printf '\''quarterdeck test isolation guard: blocked real %%s %%s\\n'\'' %q "$*" >&2\n' "$cmd"
       printf 'exit 99\n'
     } > "$dir/$cmd"
     chmod +x "$dir/$cmd"
@@ -56,7 +57,7 @@ check_no_writes_outside_quarterdeck_home() {  # <qd-home> <guard-log> <outside-d
   local qd_home=$1 guard_log=$2 dir found
   shift 2
   if [ -s "$guard_log" ]; then
-    printf 'real attention/server command reached outside fakebin:\n%s\n' "$(cat "$guard_log")" >&2
+    printf 'real quarterdeck/server command reached outside fakebin:\n%s\n' "$(cat "$guard_log")" >&2
     return 1
   fi
   for dir in "$@"; do
@@ -76,7 +77,7 @@ GUARD_LOG="$TMP_ROOT/guard-hits.log"
 install_guard_bin "$GUARD_BIN" "$GUARD_LOG"
 export PATH="$GUARD_BIN:$PATH"
 
-# The fake page command. FAKE_ATTENTION_CAPS lists the optional features its
+# The fake page command. FAKE_QUARTERDECK_CAPS lists the optional features its
 # help declares (action, actions, priority-actions, snooze, raised-at, wait,
 # response, result-text); every call is logged. Like the real command, it refuses a
 # standard answer its help omits. A result-text command requires --text and
@@ -84,13 +85,13 @@ export PATH="$GUARD_BIN:$PATH"
 # command without it takes the line positionally, like an older one.
 write_fake_page() {  # <home>
   local home=$1
-  cat > "$home/fakebin/attention-axi" <<'SH'
+  cat > "$home/fakebin/firstmate-quarterdeck" <<'SH'
 #!/usr/bin/env bash
-store=${FAKE_ATTENTION_STORE:?}
-log=${FAKE_ATTENTION_LOG:?}
+store=${FAKE_QUARTERDECK_STORE:?}
+log=${FAKE_QUARTERDECK_LOG:?}
 printf '%s\n' "$*" >> "$log"
 [ -f "$store" ] || printf '[]\n' > "$store"
-caps=" ${FAKE_ATTENTION_CAPS:-} "
+caps=" ${FAKE_QUARTERDECK_CAPS:-} "
 cmd=${1:-}
 shift || true
 offered='backlog, someday, recheck'
@@ -159,7 +160,7 @@ case "$cmd" in
       *" snooze "*) ;;
       *,snoozed,*) echo 'bad --status "snoozed": use open, answered, closed or all' >&2; exit 2 ;;
     esac
-    if [ -n "${FAKE_ATTENTION_ARRIVES_IN_WAIT:-}" ] && ! grep -q '^wait --session ' "$log"; then
+    if [ -n "${FAKE_QUARTERDECK_ARRIVES_IN_WAIT:-}" ] && ! grep -q '^wait --session ' "$log"; then
       printf '{"count":0,"total":0,"items":[]}\n'
       exit 0
     fi
@@ -199,7 +200,7 @@ case "$cmd" in
       | {session:$s, timedOut:(length == 0), events:.}' "$store" ;;
   answer)
     k=$1; a=$2; shift 2
-    act=${FAKE_ATTENTION_ACTION:-}
+    act=${FAKE_QUARTERDECK_ACTION:-}
     while [ "$#" -gt 0 ]; do
       case "$1" in --action) act=$2; shift 2 ;; --json) shift ;; *) shift ;; esac
     done
@@ -207,7 +208,7 @@ case "$cmd" in
     has_wait=0
     case "$caps" in *" response "*) resp="resp-$RANDOM" ;; esac
     case "$caps" in *" wait "*) has_wait=1 ;; esac
-    save "$(jq -c --arg k "$k" --arg a "$a" --arg resp "$resp" --arg act "$act" --arg now_override "${FAKE_ATTENTION_NOW:-}" --argjson has_wait "$has_wait" '
+    save "$(jq -c --arg k "$k" --arg a "$a" --arg resp "$resp" --arg act "$act" --arg now_override "${FAKE_QUARTERDECK_NOW:-}" --argjson has_wait "$has_wait" '
       map(if .key == $k then
             (if $now_override != "" then $now_override else (now | todate) end) as $ts
             | if $act == "recheck" and $has_wait == 1 then
@@ -228,7 +229,7 @@ case "$cmd" in
     has_wait=0
     case "$caps" in *" response "*) resp="resp-$RANDOM" ;; esac
     case "$caps" in *" wait "*) has_wait=1 ;; esac
-    save "$(jq -c --arg k "$1" --arg u "$3" --arg resp "$resp" --arg now_override "${FAKE_ATTENTION_NOW:-}" --argjson has_wait "$has_wait" '
+    save "$(jq -c --arg k "$1" --arg u "$3" --arg resp "$resp" --arg now_override "${FAKE_QUARTERDECK_NOW:-}" --argjson has_wait "$has_wait" '
       map(if .key == $k then
             (if $now_override != "" then $now_override else (now | todate) end) as $ts
             | .snoozedUntil = $u | .snoozedBy = "human" | .snoozedAt = $ts | .snoozeAcknowledged = false
@@ -276,8 +277,8 @@ case "$cmd" in
   *) echo "unknown command $cmd" >&2; exit 2 ;;
 esac
 SH
-  chmod +x "$home/fakebin/attention-axi"
-  ln -sf attention-axi "$home/fakebin/firstmate-quarterdeck"
+  chmod +x "$home/fakebin/firstmate-quarterdeck"
+  ln -sf firstmate-quarterdeck "$home/fakebin/attention-axi"
   cat > "$home/fakebin/systemctl" <<'SH'
 #!/usr/bin/env bash
 exit 3
@@ -300,9 +301,9 @@ page_home() {  # <name> [flag-file-lines]
   home=$(make_home "$1")
   write_fake_page "$home"
   if [ "$#" -ge 2 ]; then
-    printf '%s\n' "$2" > "$home/config/attention-ledger"
+    printf '%s\n' "$2" > "$home/config/quarterdeck"
   else
-    printf 'home-id=testhome\nlabel=Test home\nport=1\nurl=http://127.0.0.1:4999/\n' > "$home/config/attention-ledger"
+    printf 'home-id=testhome\nlabel=Test home\nport=1\nurl=http://127.0.0.1:4999/\n' > "$home/config/quarterdeck"
   fi
   printf '%s\n' "$home"
 }
@@ -310,8 +311,8 @@ page_home() {  # <name> [flag-file-lines]
 page_env() {  # <home> <cmd...>
   local home=$1
   shift
-  FAKE_ATTENTION_STORE="$home/page.json" FAKE_ATTENTION_LOG="$home/page.log" \
-    FM_ATTENTION_CLI_TIMEOUT=10 "$@"
+  FAKE_QUARTERDECK_STORE="$home/page.json" FAKE_QUARTERDECK_LOG="$home/page.log" \
+    FM_QUARTERDECK_CLI_TIMEOUT=10 "$@"
 }
 
 captain() {  # <home> <args...>
@@ -320,12 +321,12 @@ captain() {  # <home> <args...>
   page_env "$home" run_captain "$home" "$@"
 }
 
-attention() {  # <home> <args...>
+quarterdeck() {  # <home> <args...>
   local home=$1
   shift
   page_env "$home" env PATH="$home/fakebin:$PATH" FM_HOME="$home" FM_STATE_OVERRIDE="$home/state" \
     FM_DATA_OVERRIDE="$home/data" FM_CONFIG_OVERRIDE="$home/config" \
-    FM_PROCEVENT_CLAIM_ROOT="$home/procevent-claims" "$ROOT/bin/fm-attention.sh" "$@"
+    FM_PROCEVENT_CLAIM_ROOT="$home/procevent-claims" "$ROOT/bin/fm-quarterdeck.sh" "$@"
 }
 
 # The item's body ends with exactly one result line, the given one.
@@ -347,7 +348,7 @@ page_item() {  # <home> <key>
 page_cli() {  # <home> <args...>
   local home=$1
   shift
-  page_env "$home" "$home/fakebin/attention-axi" "$@" >/dev/null
+  page_env "$home" "$home/fakebin/firstmate-quarterdeck" "$@" >/dev/null
 }
 
 test_flag_absent_touches_nothing() {
@@ -357,8 +358,8 @@ test_flag_absent_touches_nothing() {
   captain "$home" hold off-call --title "Off call" --reason "captain must decide" --repo sample \
     --needs action --option yes >/dev/null || fail "hold failed with the page off"
   [ ! -e "$home/page.log" ] || fail "the page command ran with the flag absent: $(cat "$home/page.log")"
-  [ ! -e "$home/state/attention" ] || fail "attention state was written with the flag absent"
-  [ -z "$(attention "$home" url)" ] || fail "url printed a link with the flag absent"
+  [ ! -e "$home/state/quarterdeck" ] || fail "quarterdeck state was written with the flag absent"
+  [ -z "$(quarterdeck "$home" url)" ] || fail "url printed a link with the flag absent"
   pass "with the flag absent the hold path never reaches the page"
 }
 
@@ -369,7 +370,7 @@ test_hold_publishes_an_item_with_context() {
     --repo sample --option "north => faster, costs more" --option south >/dev/null || fail "hold failed"
   (cd "$home" && tasks-axi add later-step "Ship the widget" --kind ship --repo sample --blocked-by pick-route) >/dev/null \
     || fail "could not add the blocked task"
-  attention "$home" sync || fail "sync failed"
+  quarterdeck "$home" sync || fail "sync failed"
   item=$(page_item "$home" fm:testhome:pick-route:1:$STAMP)
   [ -n "$item" ] || fail "no item was published: $(cat "$home/page.json" 2>/dev/null)"
   [ "$(jq -r '.session' <<<"$item")" = testhome ] || fail "wrong session: $item"
@@ -404,7 +405,7 @@ test_large_backlog_still_publishes() {
   done
   (cd "$home" && tasks-axi add blocked-filler "Blocked by the call" --kind ship --blocked-by decision-call) >/dev/null \
     || fail "could not add the blocked task"
-  attention "$home" sync || fail "sync failed on a backlog larger than one command-line argument"
+  quarterdeck "$home" sync || fail "sync failed on a backlog larger than one command-line argument"
   item=$(page_item "$home" "fm:testhome:decision-call:1:$STAMP")
   [ -n "$item" ] || fail "no item was published for a large backlog: $(cat "$home/page.json" 2>/dev/null)"
   body=$(jq -r '.body' <<<"$item")
@@ -432,7 +433,7 @@ test_action_kind_and_capabilities() {
   item=$(page_item "$home" fm:testhome:plug-in:1:$STAMP)
   [ "$(jq -r '.kind' <<<"$item")" = question ] \
     || fail "an action item was sent although the page command does not offer the kind: $item"
-  FAKE_ATTENTION_CAPS="action actions" captain "$home" hold plug-in --reason "captain must plug in the drive now" \
+  FAKE_QUARTERDECK_CAPS="action actions" captain "$home" hold plug-in --reason "captain must plug in the drive now" \
     >/dev/null || fail "repeat hold failed"
   item=$(page_item "$home" fm:testhome:plug-in:1:$STAMP)
   [ "$(jq -r '.kind' <<<"$item")" = action ] || fail "the action kind was not used once offered: $item"
@@ -440,15 +441,15 @@ test_action_kind_and_capabilities() {
     || fail "a page command without the new answers was not sent the three it offers: $item"
   # That page refuses now, next, and drop outright, so a publish or sync that
   # sent them would fail; both must still succeed and keep the item current.
-  FAKE_ATTENTION_CAPS="action actions" captain "$home" hold plug-in --reason "captain must plug in the spare drive" \
+  FAKE_QUARTERDECK_CAPS="action actions" captain "$home" hold plug-in --reason "captain must plug in the spare drive" \
     >/dev/null || fail "a publish to a page without the new answers failed"
   assert_contains "$(jq -r '.body' <<<"$(page_item "$home" fm:testhome:plug-in:1:$STAMP)")" "the spare drive" \
     "a page without the new answers never received the refreshed call"
-  rm -rf "$home/state/attention/items"
-  FAKE_ATTENTION_CAPS="action actions" attention "$home" sync \
+  rm -rf "$home/state/quarterdeck/items"
+  FAKE_QUARTERDECK_CAPS="action actions" quarterdeck "$home" sync \
     || fail "a sync to a page without the new answers failed"
   assert_not_contains "$(cat "$home/page.log")" "--action now" "a page without the new answers was sent one"
-  FAKE_ATTENTION_CAPS="action actions priority-actions" captain "$home" hold plug-in \
+  FAKE_QUARTERDECK_CAPS="action actions priority-actions" captain "$home" hold plug-in \
     --reason "captain must plug in the other drive" >/dev/null || fail "third hold failed"
   item=$(page_item "$home" fm:testhome:plug-in:1:$STAMP)
   [ "$(jq -c '.actions' <<<"$item")" = '["backlog","someday","recheck","now","next","drop"]' ] \
@@ -467,7 +468,7 @@ test_answer_settles_and_new_question_guard() {
   captain "$home" answer one-call --decision-file "$decision" --release >/dev/null || fail "answer failed"
   item=$(page_item "$home" fm:testhome:one-call:1:$STAMP)
   [ "$(jq -r '.status' <<<"$item")" = closed ] || fail "the answer did not resolve the item: $item"
-  [ ! -e "$home/state/attention/items/one-call.1.$STAMP.rec" ] || fail "the settled record was kept"
+  [ ! -e "$home/state/quarterdeck/items/one-call.1.$STAMP.rec" ] || fail "the settled record was kept"
   if out=$(captain "$home" hold one-call --reason "captain must choose again" --needs decision 2>&1); then
     fail "a re-hold of an answered call was accepted without --new-question: $out"
   fi
@@ -493,7 +494,7 @@ test_shape_is_kept_on_repeat_and_dropped_on_new_lifecycle() {
     | jq -c '.backlog.records[] | select(.id == "shaped") | {hold_needs, hold_options}')
   [ "$rec" = '{"hold_needs":"decision","hold_options":[]}' ] || fail "a new hold lifecycle kept the old shape: $rec"
   (cd "$home" && tasks-axi unhold shaped) >/dev/null || fail "could not unhold"
-  rm -f "$home/config/attention-ledger"
+  rm -f "$home/config/quarterdeck"
   captain "$home" hold shaped --reason "captain must pick without flag" >/dev/null || fail "flag-absent new hold failed"
   rec=$(page_env "$home" env PATH="$home/fakebin:$PATH" FM_HOME="$home" "$ROOT/bin/fm-fleet-snapshot.sh" --contribution-input \
     | jq -c '.backlog.records[] | select(.id == "shaped") | {hold_needs, hold_options}')
@@ -507,15 +508,15 @@ test_sync_resolves_closed_calls_and_snoozes_dated_ones() {
   captain "$home" hold gone-call --title "Gone" --reason "captain must decide" --repo sample \
     --needs decision >/dev/null || fail "hold failed"
   (cd "$home" && tasks-axi "done" gone-call) >/dev/null || fail "could not close the task directly"
-  attention "$home" sync || fail "sync failed"
+  quarterdeck "$home" sync || fail "sync failed"
   [ "$(jq -r '.status' <<<"$(page_item "$home" fm:testhome:gone-call:1:$STAMP)")" = closed ] \
     || fail "sync did not resolve a call closed outside the hold tool"
-  FAKE_ATTENTION_CAPS=snooze captain "$home" hold dated-call --title "Dated" --reason "captain revisits" \
+  FAKE_QUARTERDECK_CAPS=snooze captain "$home" hold dated-call --title "Dated" --reason "captain revisits" \
     --repo sample --needs decision --until 2099-01-01 >/dev/null || fail "dated hold failed"
   item=$(page_item "$home" fm:testhome:dated-call:1:$STAMP)
   [ "$(jq -r '.snoozedUntil' <<<"$item")" = 2099-01-01 ] || fail "a dated hold was not published snoozed: $item"
   : > "$home/page.log"
-  FAKE_ATTENTION_CAPS=snooze attention "$home" sync || fail "second sync failed"
+  FAKE_QUARTERDECK_CAPS=snooze quarterdeck "$home" sync || fail "second sync failed"
   if grep -q '^add fm:' "$home/page.log"; then
     fail "an unchanged call was published again: $(cat "$home/page.log")"
   fi
@@ -562,7 +563,7 @@ write_once_source() {  # <home>
 #!/usr/bin/env bash
 if [ ! -e "$home/once.done" ]; then
   : > "$home/once.done"
-  FM_ATTENTION_WAIT_SECONDS=2 FM_ATTENTION_POLL_SECONDS=1 exec "$ROOT/bin/fm-procevent-attention.sh" poll \\
+  FM_QUARTERDECK_WAIT_SECONDS=2 FM_QUARTERDECK_POLL_SECONDS=1 exec "$ROOT/bin/fm-procevent-quarterdeck.sh" poll \\
     --home "$home" --state "$home/state" --config "$home/config"
 fi
 exit 3
@@ -571,11 +572,11 @@ SH
 }
 
 arm_listener() {  # <home>
-  local home=$1 sid=attention-testhome
+  local home=$1 sid=quarterdeck-testhome
   fm_test_track_procevent_home "$home" "$home/procevent-claims"
   captain "$home" bind "$sid" >/dev/null || fail "could not bind the listener"
   write_once_source "$home"
-  run_procevent "$home" register attention "$sid" -- "$home/once-source.sh" >/dev/null \
+  run_procevent "$home" register quarterdeck "$sid" -- "$home/once-source.sh" >/dev/null \
     || fail "could not register the listener"
 }
 
@@ -593,13 +594,13 @@ test_listener_applies_page_answers() {
     --needs decision >/dev/null \
     || fail "hold failed"
   page_cli "$home" answer fm:testhome:pick-route:1:$STAMP north
-  FAKE_ATTENTION_ACTION=backlog page_cli "$home" answer fm:testhome:work-a:1:$STAMP "queue it"
-  FAKE_ATTENTION_ACTION=someday page_cli "$home" answer fm:testhome:idea-b:1:$STAMP "never mind"
-  FAKE_ATTENTION_ACTION=recheck page_cli "$home" answer fm:testhome:check-c:1:$STAMP "is this still open?"
+  FAKE_QUARTERDECK_ACTION=backlog page_cli "$home" answer fm:testhome:work-a:1:$STAMP "queue it"
+  FAKE_QUARTERDECK_ACTION=someday page_cli "$home" answer fm:testhome:idea-b:1:$STAMP "never mind"
+  FAKE_QUARTERDECK_ACTION=recheck page_cli "$home" answer fm:testhome:check-c:1:$STAMP "is this still open?"
   arm_listener "$home"
-  out=$(run_listener_once "$home" attention-testhome)
-  assert_contains "$out" "answers-fed: attention-testhome" "the page answers never reached the intake: $out"
-  assert_contains "$out" "autohandled: attention-testhome" "the listener did not apply its capture: $out"
+  out=$(run_listener_once "$home" quarterdeck-testhome)
+  assert_contains "$out" "answers-fed: quarterdeck-testhome" "the page answers never reached the intake: $out"
+  assert_contains "$out" "autohandled: quarterdeck-testhome" "the listener did not apply its capture: $out"
   show=$(tasks_in "$home" show pick-route --full)
   assert_contains "$show" "state: done" "the plain answer did not close the decision"
   assert_contains "$show" "Answer: north" "the plain answer lost the captain's choice"
@@ -622,7 +623,7 @@ test_listener_applies_page_answers() {
   assert_result "$home" idea-b "parked; it stays in the backlog and is not asked again"
   assert_result "$home" check-c "re-checking whether this is still open"
   queue=$(cat "$home/state/.wake-queue" 2>/dev/null || true)
-  assert_contains "$queue" "check: procevent attention attention-testhome 1" "the page answers produced no wake: $queue"
+  assert_contains "$queue" "check: procevent quarterdeck quarterdeck-testhome 1" "the page answers produced no wake: $queue"
   pass "the listener applies plain, Backlog, someday, and re-check answers from the page"
 }
 
@@ -634,7 +635,7 @@ replay_capture() {  # <home> <capture-json>
   page_env "$home" env PATH="$home/fakebin:$PATH" REAL_TASKS_AXI="$TASKS_AXI_BIN" FM_ROOT_OVERRIDE="$ROOT" \
     FM_HOME="$home" FM_STATE_OVERRIDE="$home/state" FM_DATA_OVERRIDE="$home/data" FM_CONFIG_OVERRIDE="$home/config" \
     FM_PROCEVENT_CLAIM_ROOT="$home/procevent-claims" \
-    "$ROOT/bin/fm-procevent-attention.sh" autohandle attention-testhome 1 "$home/replay.json"
+    "$ROOT/bin/fm-procevent-quarterdeck.sh" autohandle quarterdeck-testhome 1 "$home/replay.json"
 }
 
 test_listener_applies_now_next_and_drop() {
@@ -647,13 +648,13 @@ test_listener_applies_now_next_and_drop() {
       || fail "could not add $task"
     captain "$home" hold "$task" --reason "captain must say what to do with $task" --needs decision >/dev/null || fail "hold failed"
   done
-  FAKE_ATTENTION_ACTION=now page_cli "$home" answer fm:testhome:work-n:1:$STAMP "Do it now"
-  FAKE_ATTENTION_ACTION=next page_cli "$home" answer fm:testhome:work-x:1:$STAMP "after the release"
-  FAKE_ATTENTION_ACTION=drop page_cli "$home" answer fm:testhome:work-d:1:$STAMP "superseded by the new design"
+  FAKE_QUARTERDECK_ACTION=now page_cli "$home" answer fm:testhome:work-n:1:$STAMP "Do it now"
+  FAKE_QUARTERDECK_ACTION=next page_cli "$home" answer fm:testhome:work-x:1:$STAMP "after the release"
+  FAKE_QUARTERDECK_ACTION=drop page_cli "$home" answer fm:testhome:work-d:1:$STAMP "superseded by the new design"
   arm_listener "$home"
-  out=$(run_listener_once "$home" attention-testhome)
-  assert_contains "$out" "answers-fed: attention-testhome" "the page answers never reached the intake: $out"
-  assert_contains "$out" "autohandled: attention-testhome" "the listener did not apply its capture: $out"
+  out=$(run_listener_once "$home" quarterdeck-testhome)
+  assert_contains "$out" "answers-fed: quarterdeck-testhome" "the page answers never reached the intake: $out"
+  assert_contains "$out" "autohandled: quarterdeck-testhome" "the listener did not apply its capture: $out"
   show=$(tasks_in "$home" show work-n --full)
   assert_contains "$show" "Resolution mode: released" "Do it now did not release the work item: $show"
   assert_contains "$show" "Do it now: start it next" "Do it now did not record its answer: $show"
@@ -687,7 +688,7 @@ test_listener_applies_now_next_and_drop() {
            answer:.[2], action:.[1], answeredAt:"", snoozedUntil:"", responseId:""}]}')
   # A stale result on each item proves the replay ran to a recorded close.
   for task in work-n work-x work-d; do
-    attention "$home" result "fm:testhome:$task:1:$STAMP" "stale" || fail "could not stage a stale result for $task"
+    quarterdeck "$home" result "fm:testhome:$task:1:$STAMP" "stale" || fail "could not stage a stale result for $task"
   done
   replay_capture "$home" "$capture" >/dev/null 2>&1 || true
   for task in work-n work-x work-d; do
@@ -714,12 +715,12 @@ test_page_button_text_is_never_a_captain_note() {
   # The page sends its own button text as the answer when the captain types
   # nothing: the default texts and the page's current "Next up" label are the
   # page speaking, never words the captain typed.
-  FAKE_ATTENTION_ACTION=next page_cli "$home" answer fm:testhome:work-x:1:$STAMP "Next up: do it after what is running"
-  FAKE_ATTENTION_ACTION=next page_cli "$home" answer fm:testhome:work-y:1:$STAMP "Next up"
-  FAKE_ATTENTION_ACTION=drop page_cli "$home" answer fm:testhome:work-d:1:$STAMP "Drop it: I do not want this done"
+  FAKE_QUARTERDECK_ACTION=next page_cli "$home" answer fm:testhome:work-x:1:$STAMP "Next up: do it after what is running"
+  FAKE_QUARTERDECK_ACTION=next page_cli "$home" answer fm:testhome:work-y:1:$STAMP "Next up"
+  FAKE_QUARTERDECK_ACTION=drop page_cli "$home" answer fm:testhome:work-d:1:$STAMP "Drop it: I do not want this done"
   arm_listener "$home"
-  out=$(run_listener_once "$home" attention-testhome)
-  assert_contains "$out" "autohandled: attention-testhome" "the page answers never reached the listener: $out"
+  out=$(run_listener_once "$home" quarterdeck-testhome)
+  assert_contains "$out" "autohandled: quarterdeck-testhome" "the page answers never reached the listener: $out"
   show=$(tasks_in "$home" show work-x --full)
   assert_contains "$show" "Resolution mode: released" "the default-text Next did not release the work item: $show"
   assert_contains "$show" "Next: queue it at the top" "the default-text Next did not record its answer: $show"
@@ -740,10 +741,10 @@ test_a_priority_that_could_not_be_set_is_reported() {
   key=fm:testhome:work-n:1:$STAMP
   (cd "$home" && tasks-axi add work-n "Build it" --kind ship --repo sample) >/dev/null || fail "could not add work-n"
   captain "$home" hold work-n --reason "captain must say when to build it" --needs decision >/dev/null || fail "hold failed"
-  FAKE_ATTENTION_ACTION=now page_cli "$home" answer "$key" "Do it now"
+  FAKE_QUARTERDECK_ACTION=now page_cli "$home" answer "$key" "Do it now"
   arm_listener "$home"
   fail_tasks_once "$home" "--priority"
-  run_listener_once "$home" attention-testhome >/dev/null
+  run_listener_once "$home" quarterdeck-testhome >/dev/null
   [ ! -e "$home/fail-once" ] || fail "the injected priority failure never fired"
   show=$(tasks_in "$home" show work-n --full)
   assert_contains "$show" "Resolution mode: released" "the recorded release was undone by the priority failure: $show"
@@ -751,6 +752,8 @@ test_a_priority_that_could_not_be_set_is_reported() {
   [ "$(item_status "$home" "$key")" = closed ] || fail "the released Do it now left its item open"
   assert_contains "$(jq -r '.body' <<<"$(page_item "$home" "$key")")" \
     "released, but its queue priority could not be set" "the page does not say the priority is still owed"
+  assert_contains "$(cat "$home/state/.wake-queue" 2>/dev/null)" "check: quarterdeck-priority work-n:" \
+    "firstmate was not told with the quarterdeck-priority check wake"
   assert_contains "$(cat "$home/state/.wake-queue" 2>/dev/null)" "update work-n --priority 0" \
     "firstmate was not told which priority is still owed"
   pass "a Do it now whose priority could not be set after the release says so on the page and wakes firstmate"
@@ -765,19 +768,19 @@ test_a_refused_release_keeps_the_previous_priority() {
     [ "$before" = none ] || (cd "$home" && tasks-axi update work-n --priority "$before") >/dev/null \
       || fail "could not set the starting priority"
     captain "$home" hold work-n --reason "captain must say when to build it" --needs decision >/dev/null || fail "hold failed"
-    FAKE_ATTENTION_ACTION=now page_cli "$home" answer "$key" "Do it now"
+    FAKE_QUARTERDECK_ACTION=now page_cli "$home" answer "$key" "Do it now"
     printf 'away\n%s\n' "$(date +%s)" > "$home/state/.afk"
     arm_listener "$home"
-    run_listener_once "$home" attention-testhome >/dev/null
+    run_listener_once "$home" quarterdeck-testhome >/dev/null
     show=$(tasks_in "$home" show work-n --full)
     assert_contains "$show" "hold_kind: captain" "a release was applied while away: $show"
     [ "$before" != none ] || before='"-"'
     assert_contains "$show" "priority: $before" "the refused Do it now changed the queue priority: $show"
     # Still away, the captain changes the answer to Backlog; back, it applies
     # with the priority the task had before Do it now was ever pressed.
-    FAKE_ATTENTION_NOW=2026-01-02T09:00:00Z FAKE_ATTENTION_ACTION=backlog page_cli "$home" answer "$key" "queue it"
+    FAKE_QUARTERDECK_NOW=2026-01-02T09:00:00Z FAKE_QUARTERDECK_ACTION=backlog page_cli "$home" answer "$key" "queue it"
     rm -f "$home/state/.afk" "$home/once.done"
-    run_listener_once "$home" attention-testhome >/dev/null
+    run_listener_once "$home" quarterdeck-testhome >/dev/null
     show=$(tasks_in "$home" show work-n --full)
     assert_contains "$show" "Backlog: queue it" "the changed Backlog answer was not applied: $show"
     assert_contains "$show" "priority: $before" "the refused Do it now left a priority behind on the Backlog release: $show"
@@ -791,9 +794,9 @@ test_a_refused_release_keeps_the_previous_priority() {
 check_drop_refused() {  # <home> <reason>
   local home=$1 key=fm:testhome:drop-me:1:$STAMP show
   captain "$home" hold drop-me --reason "captain must say whether to keep it" --needs decision >/dev/null || fail "hold failed"
-  FAKE_ATTENTION_ACTION=drop page_cli "$home" answer "$key" "not needed"
+  FAKE_QUARTERDECK_ACTION=drop page_cli "$home" answer "$key" "not needed"
   arm_listener "$home"
-  run_listener_once "$home" attention-testhome >/dev/null
+  run_listener_once "$home" quarterdeck-testhome >/dev/null
   show=$(tasks_in "$home" show drop-me --full)
   assert_contains "$show" "hold_kind: captain" "a refused Drop released the hold: $show"
   assert_not_contains "$show" "state: done" "a refused Drop closed the task: $show"
@@ -801,7 +804,7 @@ check_drop_refused() {  # <home> <reason>
   assert_result_key "$home" "$key" "not applied: $2; it stays held"
   [ "$(item_status "$home" "$key")" = answered ] || fail "a refused Drop retired its item"
   rm -f "$home/once.done"
-  FM_ATTENTION_RETRY_SECONDS=0 run_listener_once "$home" attention-testhome >/dev/null
+  FM_QUARTERDECK_RETRY_SECONDS=0 run_listener_once "$home" quarterdeck-testhome >/dev/null
   assert_not_contains "$(tasks_in "$home" show drop-me --full)" "state: done" "a refused Drop was applied on a retry"
 }
 
@@ -834,10 +837,10 @@ test_a_refused_drop_writes_its_result_through_the_page_command() {
     || fail "could not add the tasks"
   captain "$home" hold drop-me --reason "captain must say whether to keep it" --needs decision >/dev/null || fail "hold failed"
   key=fm:testhome:drop-me:1:$STAMP
-  FAKE_ATTENTION_ACTION=drop FAKE_ATTENTION_CAPS="response result-text" \
+  FAKE_QUARTERDECK_ACTION=drop FAKE_QUARTERDECK_CAPS="response result-text" \
     page_cli "$home" answer "$key" "Drop it: I do not want this done"
   arm_listener "$home"
-  FAKE_ATTENTION_CAPS="response result-text" run_listener_once "$home" attention-testhome >/dev/null
+  FAKE_QUARTERDECK_CAPS="response result-text" run_listener_once "$home" quarterdeck-testhome >/dev/null
   show=$(tasks_in "$home" show drop-me --full)
   assert_contains "$show" "hold_kind: captain" "a refused Drop released the hold: $show"
   assert_not_contains "$show" "state: done" "a refused Drop closed the task: $show"
@@ -851,7 +854,7 @@ test_a_refused_drop_writes_its_result_through_the_page_command() {
 test_listener_keeps_a_release_refused_while_away() {
   local caps
   for caps in '' wait; do
-    FAKE_ATTENTION_CAPS=$caps check_refused_release_is_retried "away-${caps:-list}"
+    FAKE_QUARTERDECK_CAPS=$caps check_refused_release_is_retried "away-${caps:-list}"
   done
   pass "a release stays refused while away, the page shows why, and a later retry applies it with or without wait"
 }
@@ -864,7 +867,7 @@ check_refused_release_is_retried() {  # <name>
   page_cli "$home" answer fm:testhome:work-a:1:$STAMP "go ahead"
   printf 'away\n%s\n' "$(date +%s)" > "$home/state/.afk"
   arm_listener "$home"
-  out=$(run_listener_once "$home" attention-testhome)
+  out=$(run_listener_once "$home" quarterdeck-testhome)
   show=$(tasks_in "$home" show work-a --full)
   assert_contains "$show" "hold_kind: captain" "a release was applied while away: $show $out"
   body=$(jq -r '.body' <<<"$(page_item "$home" fm:testhome:work-a:1:$STAMP)")
@@ -876,7 +879,7 @@ check_refused_release_is_retried() {  # <name>
     || fail "the refused answer was never marked received"
   # Back from away, a due retry applies the same acknowledged answer.
   rm -f "$home/state/.afk" "$home/once.done"
-  FM_ATTENTION_RETRY_SECONDS=0 run_listener_once "$home" attention-testhome >/dev/null
+  FM_QUARTERDECK_RETRY_SECONDS=0 run_listener_once "$home" quarterdeck-testhome >/dev/null
   show=$(tasks_in "$home" show work-a --full)
   assert_contains "$show" "Resolution mode: released" "the retried answer was not applied: $show"
   assert_result "$home" work-a "released; the held work can go ahead"
@@ -885,11 +888,11 @@ check_refused_release_is_retried() {  # <name>
 test_listener_applies_a_later_snooze() {
   local home show
   home=$(page_home snooze)
-  FAKE_ATTENTION_CAPS=snooze captain "$home" hold later-call --title "Later" --reason "captain must decide later" \
+  FAKE_QUARTERDECK_CAPS=snooze captain "$home" hold later-call --title "Later" --reason "captain must decide later" \
     --repo sample --needs decision >/dev/null || fail "hold failed"
   page_cli "$home" snooze fm:testhome:later-call:1:$STAMP --until 2099-02-03
   arm_listener "$home"
-  FAKE_ATTENTION_CAPS=snooze run_listener_once "$home" attention-testhome >/dev/null
+  FAKE_QUARTERDECK_CAPS=snooze run_listener_once "$home" quarterdeck-testhome >/dev/null
   show=$(tasks_in "$home" show later-call --full)
   assert_contains "$show" "hold_until: 2099-02-03" "the Later answer did not defer the hold: $show"
   assert_contains "$show" "hold_kind: captain" "the Later answer changed the hold kind: $show"
@@ -906,7 +909,7 @@ test_cleanup_raises_sibling_notices() {
   captain "$home" hold other-call --title "Other call" --reason "captain must decide" --repo sample \
     --needs decision >/dev/null \
     || fail "hold failed"
-  attention "$home" siblings origin-task || fail "siblings failed"
+  quarterdeck "$home" siblings origin-task || fail "siblings failed"
   queue=$(cat "$home/state/.wake-queue" 2>/dev/null || true)
   assert_contains "$queue" "check: hold-sibling side-call" "no notice for the call this task originated: $queue"
   case "$queue" in *other-call*) fail "an unrelated call was flagged: $queue" ;; esac
@@ -925,7 +928,7 @@ case "\$*" in
 esac
 SH
   chmod +x "$home/fakebin/systemctl"
-  out=$(attention "$home" serve) || fail "serve failed: $out"
+  out=$(quarterdeck "$home" serve) || fail "serve failed: $out"
   assert_contains "$out" "page: http://127.0.0.1:4999/" "serve did not print the page link: $out"
   if grep -q ' start ' "$home/systemctl.log"; then
     fail "serve started a service although one was active"
@@ -944,7 +947,7 @@ test_a_new_hold_lifecycle_gets_a_new_item() {
     --needs decision >/dev/null || fail "hold failed"
   first=fm:testhome:again:1:$STAMP
   (cd "$home" && tasks-axi unhold again) >/dev/null || fail "could not unhold"
-  attention "$home" sync || fail "sync failed"
+  quarterdeck "$home" sync || fail "sync failed"
   [ "$(item_status "$home" "$first")" = closed ] || fail "sync left the unheld call open"
   FM_CAPTAIN_HOLD_NOW=2026-02-03T04:05:06Z captain "$home" hold again --reason "captain must decide again" \
     --needs decision >/dev/null \
@@ -961,10 +964,10 @@ test_sync_rebuilds_a_lost_page_and_registers_the_listener() {
   captain "$home" hold lost --title "Lost" --reason "captain must decide" --repo sample \
     --needs decision >/dev/null || fail "hold failed"
   rm -f "$home/page.json"
-  attention "$home" sync || fail "sync failed"
+  quarterdeck "$home" sync || fail "sync failed"
   [ "$(item_status "$home" "fm:testhome:lost:1:$STAMP")" = open ] || fail "sync did not republish a lost item"
   list=$(run_procevent "$home" list)
-  assert_contains "$list" "attention-testhome" "sync did not register the answer listener: $list"
+  assert_contains "$list" "quarterdeck-testhome" "sync did not register the answer listener: $list"
   pass "sync republishes an item the page lost and registers the listener"
 }
 
@@ -985,11 +988,11 @@ SH
   printf '#!/usr/bin/env bash\nexit 127\n' > "$home/fakebin/firstmate-quarterdeck-web"
   cp "$home/fakebin/firstmate-quarterdeck-web" "$home/fakebin/attention-axi-web"
   chmod +x "$home/fakebin/firstmate-quarterdeck-web" "$home/fakebin/attention-axi-web"
-  if FM_ATTENTION_RUNTIME_DIR="$home" attention "$home" start >/dev/null 2>&1; then
+  if FM_QUARTERDECK_RUNTIME_DIR="$home" quarterdeck "$home" start >/dev/null 2>&1; then
     fail "start reported success although the server cannot start"
   fi
   [ "$(item_status "$home" "fm:testhome:waiting:1:$STAMP")" = open ] || fail "a server failure stopped the sync"
-  assert_contains "$(run_procevent "$home" list)" "attention-testhome" "a server failure lost the listener"
+  assert_contains "$(run_procevent "$home" list)" "quarterdeck-testhome" "a server failure lost the listener"
   pass "start still syncs and listens when the page server cannot start"
 }
 
@@ -997,17 +1000,17 @@ test_a_removed_date_clears_the_page_snooze() {
   local home key today
   home=$(page_home unsnooze)
   key=fm:testhome:dated:1:$STAMP
-  FAKE_ATTENTION_CAPS=snooze captain "$home" hold dated --title "Dated" --reason "captain revisits" \
+  FAKE_QUARTERDECK_CAPS=snooze captain "$home" hold dated --title "Dated" --reason "captain revisits" \
     --repo sample --needs decision >/dev/null || fail "hold failed"
-  FAKE_ATTENTION_CAPS=snooze captain "$home" hold dated --reason "captain revisits" --until 2099-01-01 >/dev/null \
+  FAKE_QUARTERDECK_CAPS=snooze captain "$home" hold dated --reason "captain revisits" --until 2099-01-01 >/dev/null \
     || fail "dated repeat hold failed"
   : > "$home/page.log"
   arm_listener "$home"
-  FAKE_ATTENTION_CAPS=snooze run_listener_once "$home" attention-testhome >/dev/null
+  FAKE_QUARTERDECK_CAPS=snooze run_listener_once "$home" quarterdeck-testhome >/dev/null
   if grep -q "^ack $key" "$home/page.log"; then
     fail "the home's own date was read back as a captain snooze: $(cat "$home/page.log")"
   fi
-  FAKE_ATTENTION_CAPS=snooze captain "$home" hold dated --reason "captain decides now" >/dev/null \
+  FAKE_QUARTERDECK_CAPS=snooze captain "$home" hold dated --reason "captain decides now" >/dev/null \
     || fail "undated repeat hold failed"
   today=$(date -u +%Y-%m-%d)
   [ "$(jq -r '.snoozedUntil' <<<"$(page_item "$home" "$key")")" = "$today" ] \
@@ -1019,14 +1022,14 @@ test_later_keeps_the_hold_and_reports_a_refusal_once() {
   local home key body policy
   home=$(page_home later-keeps)
   key=fm:testhome:expired:1:$STAMP
-  FAKE_ATTENTION_CAPS=snooze captain "$home" hold expired --title "Expired" --reason "captain must decide (soon)" \
+  FAKE_QUARTERDECK_CAPS=snooze captain "$home" hold expired --title "Expired" --reason "captain must decide (soon)" \
     --repo sample --option north --until 2000-01-01 >/dev/null || fail "hold failed"
   mkdir -p "$home/data/expired"
   policy="$home/data/expired/hold-pr-policy.json"
   printf '{}\n' > "$policy"
   page_cli "$home" snooze "$key" --until 2099-02-03
   arm_listener "$home"
-  FAKE_ATTENTION_CAPS=snooze run_listener_once "$home" attention-testhome >/dev/null
+  FAKE_QUARTERDECK_CAPS=snooze run_listener_once "$home" quarterdeck-testhome >/dev/null
   assert_contains "$(tasks_in "$home" show expired --full)" "hold_until: 2099-02-03" "Later did not move the date"
   [ -f "$policy" ] || fail "Later dropped the PR settlement policy"
   [ "$(jq -c '.options' <<<"$(page_item "$home" "$key")")" = '["north"]' ] || fail "Later dropped the options"
@@ -1035,13 +1038,13 @@ test_later_keeps_the_hold_and_reports_a_refusal_once() {
   (cd "$home" && tasks-axi unhold expired) >/dev/null || fail "could not unhold"
   page_cli "$home" snooze "$key" --until 2099-03-04
   rm -f "$home/once.done"
-  FAKE_ATTENTION_CAPS=snooze run_listener_once "$home" attention-testhome >/dev/null
+  FAKE_QUARTERDECK_CAPS=snooze run_listener_once "$home" quarterdeck-testhome >/dev/null
   body=$(jq -r '.body' <<<"$(page_item "$home" "$key")")
   assert_contains "$body" "Result: not applied: task expired is not held for the captain" \
     "the refused Later does not say why: $body"
   : > "$home/page.log"
   rm -f "$home/once.done"
-  FAKE_ATTENTION_CAPS=snooze run_listener_once "$home" attention-testhome >/dev/null
+  FAKE_QUARTERDECK_CAPS=snooze run_listener_once "$home" quarterdeck-testhome >/dev/null
   if grep -q '^add fm:' "$home/page.log"; then
     fail "a refused Later was retried at once: $(cat "$home/page.log")"
   fi
@@ -1057,12 +1060,12 @@ test_an_old_answer_never_reaches_a_newer_question() {
     || fail "hold failed"
   page_cli "$home" answer "$old" "yes to the first"
   (cd "$home" && tasks-axi unhold asked) >/dev/null || fail "could not unhold"
-  mv "$home/config/attention-ledger" "$home/flag"
+  mv "$home/config/quarterdeck" "$home/flag"
   FM_CAPTAIN_HOLD_NOW=2026-02-03T04:05:06Z captain "$home" hold asked --reason "captain must decide the second thing" \
     >/dev/null || fail "second hold failed"
-  mv "$home/flag" "$home/config/attention-ledger"
+  mv "$home/flag" "$home/config/quarterdeck"
   arm_listener "$home"
-  run_listener_once "$home" attention-testhome >/dev/null
+  run_listener_once "$home" quarterdeck-testhome >/dev/null
   show=$(tasks_in "$home" show asked --full)
   assert_contains "$show" "hold_kind: captain" "an old answer resolved a newer question: $show"
   case "$show" in *"yes to the first"*) fail "an old answer was recorded on a newer question: $show" ;; esac
@@ -1077,9 +1080,9 @@ test_reconcile_note_replaces_the_recheck_result() {
   key=fm:testhome:check:1:$STAMP
   captain "$home" hold check --title "Check" --reason "captain must confirm" --repo sample \
     --needs decision >/dev/null || fail "hold failed"
-  FAKE_ATTENTION_ACTION=recheck page_cli "$home" answer "$key" "still open?"
+  FAKE_QUARTERDECK_ACTION=recheck page_cli "$home" answer "$key" "still open?"
   arm_listener "$home"
-  run_listener_once "$home" attention-testhome >/dev/null
+  run_listener_once "$home" quarterdeck-testhome >/dev/null
   note="$home/note.txt"
   printf 'The question still stands.\n' > "$note"
   captain "$home" reconcile note check --note-file "$note" >/dev/null || fail "reconcile note failed"
@@ -1097,16 +1100,16 @@ auto-recheck-days=7')
   FM_CAPTAIN_HOLD_NOW=2020-01-01T00:00:00Z captain "$home" hold old-call --title "Old" --reason "captain must decide" \
     --repo sample --needs decision >/dev/null || fail "hold failed"
   : > "$home/state/reconcile-requests"
-  if attention "$home" sync >/dev/null 2>&1; then
+  if quarterdeck "$home" sync >/dev/null 2>&1; then
     fail "sync reported success although the request was not filed"
   fi
   rm -f "$home/state/reconcile-requests"
-  attention "$home" sync || fail "second sync failed"
+  quarterdeck "$home" sync || fail "second sync failed"
   [ -f "$home/state/reconcile-requests/old-call.request" ] || fail "the failed re-check was not retried"
   [ "$(grep -c 'check: reconcile-request old-call' "$home/state/.wake-queue")" = 1 ] \
     || fail "the new re-check request did not raise one wake: $(cat "$home/state/.wake-queue" 2>/dev/null)"
-  sed -i.bak 's/^rechecked_at=.*/rechecked_at=0/' "$home"/state/attention/items/old-call.*.rec
-  attention "$home" sync || fail "third sync failed"
+  sed -i.bak 's/^rechecked_at=.*/rechecked_at=0/' "$home"/state/quarterdeck/items/old-call.*.rec
+  quarterdeck "$home" sync || fail "third sync failed"
   [ "$(grep -c 'check: reconcile-request old-call' "$home/state/.wake-queue")" = 1 ] \
     || fail "an already-filed re-check raised another wake: $(cat "$home/state/.wake-queue")"
   pass "an automatic re-check that was not filed is retried, and a new request wakes once"
@@ -1137,21 +1140,21 @@ test_an_interrupted_park_is_finished_not_asked_again() {
   captain "$home" hold idea --title "Idea" --reason "captain must decide on the idea" --repo sample \
     --needs decision >/dev/null \
     || fail "hold failed"
-  FAKE_ATTENTION_ACTION=someday page_cli "$home" answer "$key" "never mind"
+  FAKE_QUARTERDECK_ACTION=someday page_cli "$home" answer "$key" "never mind"
   arm_listener "$home"
   fail_tasks_once "$home" "--kind parked"
-  run_listener_once "$home" attention-testhome >/dev/null
+  run_listener_once "$home" quarterdeck-testhome >/dev/null
   [ ! -e "$home/fail-once" ] || fail "the injected park failure never fired"
   show=$(tasks_in "$home" show idea --full)
   assert_contains "$show" "hold_kind: captain" "the park was not interrupted: $show"
   assert_contains "$show" "Resolution mode: parked" "the interrupted park left no resolution record: $show"
-  attention "$home" sync || fail "sync failed"
+  quarterdeck "$home" sync || fail "sync failed"
   [ "$(item_status "$home" "$key")" = answered ] || fail "sync retired the interrupted call's item"
   if jq -e '.[] | select(.key | startswith("fm:testhome:idea:2:"))' "$home/page.json" >/dev/null; then
     fail "sync asked the interrupted call again under a new key: $(cat "$home/page.json")"
   fi
   rm -f "$home/once.done"
-  FM_ATTENTION_RETRY_SECONDS=0 run_listener_once "$home" attention-testhome >/dev/null
+  FM_QUARTERDECK_RETRY_SECONDS=0 run_listener_once "$home" quarterdeck-testhome >/dev/null
   show=$(tasks_in "$home" show idea --full)
   assert_contains "$show" "hold_kind: parked" "the retry did not finish the park: $show"
   [ "$(grep -o 'Resolution recorded by fm-captain-hold[.]' <<<"$show" | wc -l | tr -d ' ')" = 1 ] \
@@ -1170,7 +1173,7 @@ test_an_interrupted_answer_close_is_finished() {
   page_cli "$home" answer "$key" north
   arm_listener "$home"
   fail_tasks_once "$home" "done pick"
-  run_listener_once "$home" attention-testhome >/dev/null
+  run_listener_once "$home" quarterdeck-testhome >/dev/null
   [ ! -e "$home/fail-once" ] || fail "the injected close failure never fired"
   show=$(tasks_in "$home" show pick --full)
   assert_contains "$show" "state: done" "the listener did not finish the interrupted close: $show"
@@ -1191,20 +1194,20 @@ check_failed_later_is_retried() {  # <name> <caps>
   local home key caps=$2
   home=$(page_home "$1")
   key=fm:testhome:dated:1:$STAMP
-  FAKE_ATTENTION_CAPS=$caps captain "$home" hold dated --title "Dated" --reason "captain must decide" --repo sample \
+  FAKE_QUARTERDECK_CAPS=$caps captain "$home" hold dated --title "Dated" --reason "captain must decide" --repo sample \
     --needs decision --until 2099-01-01 >/dev/null || fail "hold failed"
   page_cli "$home" snooze "$key" --until 2099-02-03
   arm_listener "$home"
   fail_tasks_once "$home" "2099-02-03"
-  FAKE_ATTENTION_CAPS=$caps run_listener_once "$home" attention-testhome >/dev/null
+  FAKE_QUARTERDECK_CAPS=$caps run_listener_once "$home" quarterdeck-testhome >/dev/null
   [ ! -e "$home/fail-once" ] || fail "the injected re-hold failure never fired"
   assert_contains "$(jq -r '.body' <<<"$(page_item "$home" "$key")")" "Result: not applied:" \
     "the failed Later does not say so"
-  FAKE_ATTENTION_CAPS=$caps attention "$home" sync || fail "sync failed"
+  FAKE_QUARTERDECK_CAPS=$caps quarterdeck "$home" sync || fail "sync failed"
   [ "$(jq -r '.snoozedUntil' <<<"$(page_item "$home" "$key")")" = 2099-02-03 ] \
     || fail "sync overwrote the captain's pending date: $(page_item "$home" "$key")"
   rm -f "$home/once.done"
-  FAKE_ATTENTION_CAPS=$caps FM_ATTENTION_RETRY_SECONDS=0 run_listener_once "$home" attention-testhome >/dev/null
+  FAKE_QUARTERDECK_CAPS=$caps FM_QUARTERDECK_RETRY_SECONDS=0 run_listener_once "$home" quarterdeck-testhome >/dev/null
   assert_contains "$(tasks_in "$home" show dated --full)" "hold_until: 2099-02-03" "the retried Later was not applied"
 }
 
@@ -1214,24 +1217,24 @@ test_a_failed_later_never_outlives_a_new_date() {
   for next in redated later; do
     home=$(page_home "later-overtaken-$next")
     key=fm:testhome:dated:1:$STAMP
-    FAKE_ATTENTION_CAPS=snooze captain "$home" hold dated --title "Dated" --reason "captain must decide" --repo sample \
+    FAKE_QUARTERDECK_CAPS=snooze captain "$home" hold dated --title "Dated" --reason "captain must decide" --repo sample \
       --needs decision --until 2099-01-01 >/dev/null || fail "hold failed"
     page_cli "$home" snooze "$key" --until 2099-02-03
     arm_listener "$home"
     fail_tasks_once "$home" "2099-02-03"
-    FAKE_ATTENTION_CAPS=snooze run_listener_once "$home" attention-testhome >/dev/null
+    FAKE_QUARTERDECK_CAPS=snooze run_listener_once "$home" quarterdeck-testhome >/dev/null
     [ ! -e "$home/fail-once" ] || fail "the injected re-hold failure never fired"
     [ "$(jq -r '.acknowledged' <<<"$(page_item "$home" "$key")")" = true ] \
       || fail "a refused Later was never marked received"
     if [ "$next" = redated ]; then
-      FAKE_ATTENTION_CAPS=snooze captain "$home" hold dated --reason "captain must decide" --until 2099-03-04 >/dev/null \
+      FAKE_QUARTERDECK_CAPS=snooze captain "$home" hold dated --reason "captain must decide" --until 2099-03-04 >/dev/null \
         || fail "re-dating hold failed"
     else
       page_cli "$home" snooze "$key" --until 2099-03-04
       rm -f "$home/once.done"
-      FAKE_ATTENTION_CAPS=snooze run_listener_once "$home" attention-testhome >/dev/null
+      FAKE_QUARTERDECK_CAPS=snooze run_listener_once "$home" quarterdeck-testhome >/dev/null
     fi
-    FAKE_ATTENTION_CAPS=snooze captain "$home" hold dated --reason "captain decides now" >/dev/null \
+    FAKE_QUARTERDECK_CAPS=snooze captain "$home" hold dated --reason "captain decides now" >/dev/null \
       || fail "undated hold failed"
     [ "$(jq -r '.snoozedUntil' <<<"$(page_item "$home" "$key")")" = "$today" ] \
       || fail "an overtaken Later ($next) kept a live call snoozed: $(page_item "$home" "$key")"
@@ -1245,9 +1248,9 @@ test_response_ids_reach_ack_and_result_when_offered() {
   key=fm:testhome:pick:1:$STAMP
   captain "$home" hold pick --title "Pick" --reason "captain must pick" --repo sample --option north >/dev/null \
     || fail "hold failed"
-  FAKE_ATTENTION_CAPS=response page_cli "$home" answer "$key" north
+  FAKE_QUARTERDECK_CAPS=response page_cli "$home" answer "$key" north
   arm_listener "$home"
-  FAKE_ATTENTION_CAPS=response run_listener_once "$home" attention-testhome >/dev/null
+  FAKE_QUARTERDECK_CAPS=response run_listener_once "$home" quarterdeck-testhome >/dev/null
   item=$(page_item "$home" "$key")
   [ -n "$(jq -r '.responseId // empty' <<<"$item")" ] || fail "the fake page sent no response id: $item"
   [ "$(jq -r '.ackedResponse' <<<"$item")" = "$(jq -r '.responseId' <<<"$item")" ] \
@@ -1266,7 +1269,7 @@ test_result_passes_the_line_as_text_when_the_page_command_requires_it() {
   captain "$home" hold pick --title "Pick" --reason "captain must pick" --repo sample --option north >/dev/null \
     || fail "hold failed"
   key=fm:testhome:pick:1:$STAMP
-  FAKE_ATTENTION_CAPS="response result-text" attention "$home" result "$key" "closed; your answer is recorded" \
+  FAKE_QUARTERDECK_CAPS="response result-text" quarterdeck "$home" result "$key" "closed; your answer is recorded" \
     || fail "the result command failed against a page command that requires --text"
   item=$(page_item "$home" "$key")
   [ "$(jq -r '.result' <<<"$item")" = "closed; your answer is recorded" ] \
@@ -1281,11 +1284,11 @@ test_result_passes_the_line_as_text_when_the_page_command_requires_it() {
 test_removing_the_flag_retires_the_listener() {
   local home out
   home=$(page_home turned-off)
-  attention "$home" listen >/dev/null || fail "listen failed"
-  rm -f "$home/config/attention-ledger"
+  quarterdeck "$home" listen >/dev/null || fail "listen failed"
+  rm -f "$home/config/quarterdeck"
   fm_test_track_procevent_home "$home" "$home/procevent-claims"
-  out=$(run_listener_once "$home" attention-testhome)
-  assert_contains "$out" "retired: attention-testhome" "the listener stayed registered: $out"
+  out=$(run_listener_once "$home" quarterdeck-testhome)
+  assert_contains "$out" "retired: quarterdeck-testhome" "the listener stayed registered: $out"
   [ ! -s "$home/state/.wake-queue" ] || fail "turning the page off raised a wake: $(cat "$home/state/.wake-queue")"
   pass "removing the flag retires the listener quietly"
 }
@@ -1295,25 +1298,25 @@ test_wait_events_shape_handles_answer_snooze_and_recheck() {
   caps="action actions snooze wait response"
   home=$(page_home wait-events)
   (cd "$home" && tasks-axi add work-a "Build widget" --kind ship --repo sample) >/dev/null || fail "could not add work-a"
-  FAKE_ATTENTION_CAPS=$caps captain "$home" hold pick-route --title "Pick a route" --reason "captain must pick" \
+  FAKE_QUARTERDECK_CAPS=$caps captain "$home" hold pick-route --title "Pick a route" --reason "captain must pick" \
     --repo sample --option A --option B >/dev/null || fail "hold pick-route failed"
-  FAKE_ATTENTION_CAPS=$caps captain "$home" hold work-a --reason "captain must say whether to build it" \
+  FAKE_QUARTERDECK_CAPS=$caps captain "$home" hold work-a --reason "captain must say whether to build it" \
     --needs decision >/dev/null || fail "hold work-a failed"
-  FAKE_ATTENTION_CAPS=$caps captain "$home" hold later-call --title "Later" --reason "captain must decide later" \
+  FAKE_QUARTERDECK_CAPS=$caps captain "$home" hold later-call --title "Later" --reason "captain must decide later" \
     --repo sample --needs decision >/dev/null || fail "hold later-call failed"
-  FAKE_ATTENTION_CAPS=$caps captain "$home" hold check-c --title "Check" --reason "captain must confirm" \
+  FAKE_QUARTERDECK_CAPS=$caps captain "$home" hold check-c --title "Check" --reason "captain must confirm" \
     --repo sample --needs decision >/dev/null || fail "hold check-c failed"
-  FAKE_ATTENTION_CAPS=$caps page_cli "$home" answer "fm:testhome:pick-route:1:$STAMP" "A"
-  FAKE_ATTENTION_CAPS=$caps page_cli "$home" answer "fm:testhome:work-a:1:$STAMP" "queue it" --action backlog
-  FAKE_ATTENTION_CAPS=$caps page_cli "$home" snooze "fm:testhome:later-call:1:$STAMP" --until 2099-02-03
-  FAKE_ATTENTION_CAPS=$caps page_cli "$home" answer "fm:testhome:check-c:1:$STAMP" "is this still open?" --action recheck
+  FAKE_QUARTERDECK_CAPS=$caps page_cli "$home" answer "fm:testhome:pick-route:1:$STAMP" "A"
+  FAKE_QUARTERDECK_CAPS=$caps page_cli "$home" answer "fm:testhome:work-a:1:$STAMP" "queue it" --action backlog
+  FAKE_QUARTERDECK_CAPS=$caps page_cli "$home" snooze "fm:testhome:later-call:1:$STAMP" --until 2099-02-03
+  FAKE_QUARTERDECK_CAPS=$caps page_cli "$home" answer "fm:testhome:check-c:1:$STAMP" "is this still open?" --action recheck
   : > "$home/page.log"
   arm_listener "$home"
-  out=$(FAKE_ATTENTION_ARRIVES_IN_WAIT=1 FAKE_ATTENTION_CAPS=$caps run_listener_once "$home" attention-testhome)
+  out=$(FAKE_QUARTERDECK_ARRIVES_IN_WAIT=1 FAKE_QUARTERDECK_CAPS=$caps run_listener_once "$home" quarterdeck-testhome)
   grep -q '^wait --session testhome ' "$home/page.log" \
     || fail "the listener did not use wait --json: $(cat "$home/page.log")"
-  assert_contains "$out" "answers-fed: attention-testhome" "wait events never reached the answers intake: $out"
-  assert_contains "$out" "autohandled: attention-testhome" "wait events were not autohandled: $out"
+  assert_contains "$out" "answers-fed: quarterdeck-testhome" "wait events never reached the answers intake: $out"
+  assert_contains "$out" "autohandled: quarterdeck-testhome" "wait events were not autohandled: $out"
   show=$(tasks_in "$home" show pick-route --full)
   assert_contains "$show" "state: done" "wait answer did not close the decision: $show"
   assert_contains "$show" "Answer: A" "wait answer lost the selected answer: $show"
@@ -1355,7 +1358,7 @@ test_wait_event_fields_take_precedence_and_bare_array_still_works() {
 
   # Event-level trigger, responseId, answer, answeredAt, and snoozedUntil take
   # precedence over the nested item's fields.
-  cat > "$home/fakebin/attention-axi" <<SH
+  cat > "$home/fakebin/firstmate-quarterdeck" <<SH
 #!/usr/bin/env bash
 case "\$1 \${2:-}" in
   "wait --help") exit 0 ;;
@@ -1370,9 +1373,9 @@ cat <<'JSON'
 ]}
 JSON
 SH
-  chmod +x "$home/fakebin/attention-axi"
-  out=$(PATH="$home/fakebin:$PATH" FM_ATTENTION_WAIT_SECONDS=2 FM_ATTENTION_POLL_SECONDS=1 \
-    "$ROOT/bin/fm-procevent-attention.sh" poll --home "$home" --state "$home/state" --config "$home/config") \
+  chmod +x "$home/fakebin/firstmate-quarterdeck"
+  out=$(PATH="$home/fakebin:$PATH" FM_QUARTERDECK_WAIT_SECONDS=2 FM_QUARTERDECK_POLL_SECONDS=1 \
+    "$ROOT/bin/fm-procevent-quarterdeck.sh" poll --home "$home" --state "$home/state" --config "$home/config") \
     || fail "poll failed on wait events with precedence overrides: $out"
   [ "$(jq -r '.items | length' <<<"$out")" = 2 ] || fail "expected 2 items from wait events: $out"
   [ "$(jq -r '.items[0] | [.trigger,.answer,.answeredAt,.responseId] | join("|")' <<<"$out")" \
@@ -1383,7 +1386,7 @@ SH
     || fail "event fields did not take precedence on snooze event: $out"
 
   # Bare JSON array from list --json is still accepted.
-  cat > "$home/fakebin/attention-axi" <<SH
+  cat > "$home/fakebin/firstmate-quarterdeck" <<SH
 #!/usr/bin/env bash
 case "\$1 \${2:-}" in
   "wait --help") exit 2 ;;
@@ -1392,9 +1395,9 @@ cat <<'JSON'
 [{"key":"$key_ans","status":"answered","answer":"bare-choice","answeredAt":"2026-01-02T06:00:00Z","acknowledged":false,"responseId":"bare-resp"}]
 JSON
 SH
-  chmod +x "$home/fakebin/attention-axi"
-  out=$(PATH="$home/fakebin:$PATH" FM_ATTENTION_WAIT_SECONDS=2 FM_ATTENTION_POLL_SECONDS=1 \
-    "$ROOT/bin/fm-procevent-attention.sh" poll --home "$home" --state "$home/state" --config "$home/config") \
+  chmod +x "$home/fakebin/firstmate-quarterdeck"
+  out=$(PATH="$home/fakebin:$PATH" FM_QUARTERDECK_WAIT_SECONDS=2 FM_QUARTERDECK_POLL_SECONDS=1 \
+    "$ROOT/bin/fm-procevent-quarterdeck.sh" poll --home "$home" --state "$home/state" --config "$home/config") \
     || fail "poll failed on bare array: $out"
   [ "$(jq -r '.items[0] | [.trigger,.answer,.answeredAt,.responseId] | join("|")' <<<"$out")" \
     = "answer|bare-choice|2026-01-02T06:00:00Z|bare-resp" ] \
@@ -1410,14 +1413,14 @@ test_list_read_recheck_and_later_use_per_response_ids() {
   # item.responseId is T2, so recheck must ack T1 and leave Later for the next pass.
   home=$(page_home recheck-then-later)
   key="fm:testhome:both-a:1:$STAMP"
-  FAKE_ATTENTION_CAPS=$caps captain "$home" hold both-a --title "Both A" --reason "captain must decide" \
+  FAKE_QUARTERDECK_CAPS=$caps captain "$home" hold both-a --title "Both A" --reason "captain must decide" \
     --repo sample --needs decision >/dev/null || fail "hold both-a failed"
-  FAKE_ATTENTION_CAPS=$caps FAKE_ATTENTION_NOW=2026-01-02T04:00:01Z \
+  FAKE_QUARTERDECK_CAPS=$caps FAKE_QUARTERDECK_NOW=2026-01-02T04:00:01Z \
     page_cli "$home" answer "$key" "still open?" --action recheck
-  FAKE_ATTENTION_CAPS=$caps FAKE_ATTENTION_NOW=2026-01-02T04:00:02Z \
+  FAKE_QUARTERDECK_CAPS=$caps FAKE_QUARTERDECK_NOW=2026-01-02T04:00:02Z \
     page_cli "$home" snooze "$key" --until 2099-02-03
   arm_listener "$home"
-  FAKE_ATTENTION_CAPS=$caps run_listener_once "$home" attention-testhome >/dev/null
+  FAKE_QUARTERDECK_CAPS=$caps run_listener_once "$home" quarterdeck-testhome >/dev/null
   [ -f "$home/state/reconcile-requests/both-a.request" ] || fail "recheck-then-Later lost the re-check request"
   item=$(page_item "$home" "$key")
   [ "$(jq -r '.recheckAcknowledged' <<<"$item")" = true ] \
@@ -1425,12 +1428,12 @@ test_list_read_recheck_and_later_use_per_response_ids() {
   [ "$(jq -r '.snoozeAcknowledged' <<<"$item")" = false ] \
     || fail "recheck-then-Later prematurely acked the snooze: $item"
   rm -f "$home/once.done"
-  FAKE_ATTENTION_CAPS=$caps run_listener_once "$home" attention-testhome >/dev/null
+  FAKE_QUARTERDECK_CAPS=$caps run_listener_once "$home" quarterdeck-testhome >/dev/null
   show=$(tasks_in "$home" show both-a --full)
   assert_contains "$show" "hold_until: 2099-02-03" "recheck-then-Later never applied the Later snooze: $show"
   item=$(page_item "$home" "$key")
   [ "$(jq -r '.snoozeAcknowledged' <<<"$item")" = true ] || fail "Later was not acknowledged on pass 2: $item"
-  wait_out=$(FAKE_ATTENTION_CAPS=$caps page_env "$home" "$home/fakebin/attention-axi" wait --session testhome --json)
+  wait_out=$(FAKE_QUARTERDECK_CAPS=$caps page_env "$home" "$home/fakebin/firstmate-quarterdeck" wait --session testhome --json)
   [ "$(jq -r '.events | length' <<<"$wait_out")" = 0 ] \
     || fail "recheck-then-Later left pending wait events: $wait_out"
 
@@ -1438,26 +1441,26 @@ test_list_read_recheck_and_later_use_per_response_ids() {
   # recheck acks T2 first, then Later must ack T1 (not item.responseId T2).
   home=$(page_home later-then-recheck)
   key="fm:testhome:both-b:1:$STAMP"
-  FAKE_ATTENTION_CAPS=$caps captain "$home" hold both-b --title "Both B" --reason "captain must decide" \
+  FAKE_QUARTERDECK_CAPS=$caps captain "$home" hold both-b --title "Both B" --reason "captain must decide" \
     --repo sample --needs decision >/dev/null || fail "hold both-b failed"
-  FAKE_ATTENTION_CAPS=$caps FAKE_ATTENTION_NOW=2026-01-02T05:00:01Z \
+  FAKE_QUARTERDECK_CAPS=$caps FAKE_QUARTERDECK_NOW=2026-01-02T05:00:01Z \
     page_cli "$home" snooze "$key" --until 2099-03-04
-  FAKE_ATTENTION_CAPS=$caps FAKE_ATTENTION_NOW=2026-01-02T05:00:02Z \
+  FAKE_QUARTERDECK_CAPS=$caps FAKE_QUARTERDECK_NOW=2026-01-02T05:00:02Z \
     page_cli "$home" answer "$key" "still open?" --action recheck
   arm_listener "$home"
-  FAKE_ATTENTION_CAPS=$caps run_listener_once "$home" attention-testhome >/dev/null
+  FAKE_QUARTERDECK_CAPS=$caps run_listener_once "$home" quarterdeck-testhome >/dev/null
   [ -f "$home/state/reconcile-requests/both-b.request" ] || fail "Later-then-recheck lost the re-check request"
   item=$(page_item "$home" "$key")
   [ "$(jq -r '.recheckAcknowledged' <<<"$item")" = true ] || fail "Later-then-recheck did not ack recheck: $item"
   [ "$(jq -r '.snoozeAcknowledged' <<<"$item")" = false ] || fail "Later-then-recheck prematurely acked snooze: $item"
   rm -f "$home/once.done"
-  FAKE_ATTENTION_CAPS=$caps run_listener_once "$home" attention-testhome >/dev/null
+  FAKE_QUARTERDECK_CAPS=$caps run_listener_once "$home" quarterdeck-testhome >/dev/null
   show=$(tasks_in "$home" show both-b --full)
   assert_contains "$show" "hold_until: 2099-03-04" "Later-then-recheck never applied the Later snooze: $show"
   item=$(page_item "$home" "$key")
   [ "$(jq -r '.snoozeAcknowledged' <<<"$item")" = true ] \
     || fail "Later-then-recheck acked the wrong response id; snooze stayed unacked: $item"
-  wait_out=$(FAKE_ATTENTION_CAPS=$caps page_env "$home" "$home/fakebin/attention-axi" wait --session testhome --json)
+  wait_out=$(FAKE_QUARTERDECK_CAPS=$caps page_env "$home" "$home/fakebin/firstmate-quarterdeck" wait --session testhome --json)
   [ "$(jq -r '.events | length' <<<"$wait_out")" = 0 ] \
     || fail "Later-then-recheck left pending wait events: $wait_out"
   pass "list-read re-check and Later on the same item each acknowledge their own response id"
@@ -1476,13 +1479,13 @@ test_isolation_blocks_real_ledger_and_detects_outside_writes() {
     --needs decision >/dev/null \
     || fail "hold failed for isolation guard check"
   for cli in firstmate-quarterdeck attention-axi; do
-    printf 'home-id=testhome\ncli=%s\nport=1\n' "$cli" > "$home/config/attention-ledger"
-    rm -rf "$home/state/attention/items"
+    printf 'home-id=testhome\ncli=%s\nport=1\n' "$cli" > "$home/config/quarterdeck"
+    rm -rf "$home/state/quarterdeck/items"
     : > "$sub_log"
     if out=$(PATH="$sub_guard:$PATH" FM_HOME="$home" FM_STATE_OVERRIDE="$home/state" \
       FM_DATA_OVERRIDE="$home/data" FM_CONFIG_OVERRIDE="$home/config" \
       FM_PROCEVENT_CLAIM_ROOT="$home/procevent-claims" \
-      "$ROOT/bin/fm-attention.sh" publish guard-call 2>&1); then
+      "$ROOT/bin/fm-quarterdeck.sh" publish guard-call 2>&1); then
       fail "publish without fakebin should have been blocked by the isolation guard ($cli): $out"
     fi
     assert_contains "$(cat "$sub_log")" "$cli " \
@@ -1493,7 +1496,7 @@ test_isolation_blocks_real_ledger_and_detects_outside_writes() {
   if out=$(PATH="$sub_guard:$PATH" FM_HOME="$home" FM_STATE_OVERRIDE="$home/state" \
     FM_DATA_OVERRIDE="$home/data" FM_CONFIG_OVERRIDE="$home/config" \
     FM_PROCEVENT_CLAIM_ROOT="$home/procevent-claims" \
-    "$ROOT/bin/fm-attention.sh" serve 2>&1); then
+    "$ROOT/bin/fm-quarterdeck.sh" serve 2>&1); then
     fail "serve without fakebin should have been blocked by the isolation guard: $out"
   fi
   assert_contains "$(cat "$sub_log")" "systemctl " \
@@ -1502,7 +1505,7 @@ test_isolation_blocks_real_ledger_and_detects_outside_writes() {
   # A default page_home running serve uses its fakebin stubs and port=1, never
   # reaching the shared port 4380 server or the host guard.
   home=$(page_home isolation-serve)
-  if attention "$home" serve >/dev/null 2>&1; then
+  if quarterdeck "$home" serve >/dev/null 2>&1; then
     fail "default page_home serve unexpectedly succeeded against a live server"
   fi
 
@@ -1545,11 +1548,12 @@ test_isolation_blocks_real_ledger_and_detects_outside_writes() {
   # Every test suite sourcing tests/lib.sh overrides ambient ledger env vars to
   # temporary paths so no suite can write to an operator's real ledger.
   lib_env=$(QUARTERDECK_HOME=/host/real/qd ATTENTION_AXI_HOME=/host/real/aa \
-    FM_ATTENTION_RUNTIME_DIR=/host/real/rt ATTENTION_AXI_WEB_PORT=4380 QUARTERDECK_WEB_PORT=4380 \
-    bash -c '. "$1" && printf "%s\n%s\n%s\n%s\n%s\n" "$QUARTERDECK_HOME" "$ATTENTION_AXI_HOME" "$FM_ATTENTION_RUNTIME_DIR" "$ATTENTION_AXI_WEB_PORT" "$QUARTERDECK_WEB_PORT"' \
-    _ "$ROOT/tests/lib.sh") || fail "tests/lib.sh failed to isolate attention env vars"
+    FM_QUARTERDECK_RUNTIME_DIR=/host/real/rt FM_ATTENTION_RUNTIME_DIR=/host/real/rt \
+    ATTENTION_AXI_WEB_PORT=4380 QUARTERDECK_WEB_PORT=4380 \
+    bash -c '. "$1" && printf "%s\n%s\n%s\n%s\n%s\n%s\n" "$QUARTERDECK_HOME" "$ATTENTION_AXI_HOME" "$FM_QUARTERDECK_RUNTIME_DIR" "$FM_ATTENTION_RUNTIME_DIR" "$ATTENTION_AXI_WEB_PORT" "$QUARTERDECK_WEB_PORT"' \
+    _ "$ROOT/tests/lib.sh") || fail "tests/lib.sh failed to isolate quarterdeck env vars"
   case "$lib_env" in
-    */host/real/*|*4380*) fail "tests/lib.sh leaked ambient attention ledger/server env: $lib_env" ;;
+    */host/real/*|*4380*) fail "tests/lib.sh leaked ambient quarterdeck ledger/server env: $lib_env" ;;
   esac
   pass "isolation guard blocks host CLIs/server, detects writes outside QUARTERDECK_HOME, and lib.sh isolates all suites"
 }
@@ -1560,7 +1564,7 @@ test_raised_at_is_passed_when_supported_and_omitted_when_unsupported_or_unknown(
   key="fm:testhome:pick-route:1:$STAMP"
 
   # 1. Command declares --raised-at: every post passes the hold's own recorded time.
-  FAKE_ATTENTION_CAPS='action actions snooze raised-at' \
+  FAKE_QUARTERDECK_CAPS='action actions snooze raised-at' \
     captain "$home" hold pick-route --title "Pick a route" --repo demo --reason "Which way?" --option north >/dev/null \
     || fail "hold failed when command supports --raised-at"
   item=$(page_item "$home" "$key")
@@ -1571,7 +1575,7 @@ test_raised_at_is_passed_when_supported_and_omitted_when_unsupported_or_unknown(
 
   # 2. Command does NOT declare --raised-at: posts cleanly without the flag.
   home=$(page_home raised-at-unsupported)
-  FAKE_ATTENTION_CAPS='action actions snooze' \
+  FAKE_QUARTERDECK_CAPS='action actions snooze' \
     captain "$home" hold pick-route --title "Pick a route" --repo demo --reason "Which way?" --option north >/dev/null \
     || fail "hold failed when command does not support --raised-at"
   item=$(page_item "$home" "$key")
@@ -1594,7 +1598,7 @@ test_raised_at_is_passed_when_supported_and_omitted_when_unsupported_or_unknown(
 
 ## Done
 EOF
-  FAKE_ATTENTION_CAPS='action actions snooze raised-at' attention "$home" sync >/dev/null \
+  FAKE_QUARTERDECK_CAPS='action actions snooze raised-at' quarterdeck "$home" sync >/dev/null \
     || fail "sync failed for a hold with unknown raised time"
   item=$(page_item "$home" "fm:testhome:legacy-hold:1:0")
   assert_equals "Legacy hold without timestamp" "$(jq -r '.title // empty' <<<"$item")" \
@@ -1607,13 +1611,13 @@ EOF
   pass "publish and sync pass --raised-at when supported and known, and omit it when unsupported or unknown"
 }
 
-test_new_hold_requires_declaration_when_attention_flag_present() {
+test_new_hold_requires_declaration_when_quarterdeck_flag_present() {
   local home out show item
   home=$(page_home require-declaration)
 
   # 1. Missing task without --needs or --option: refused before creating the row.
   if out=$(captain "$home" hold brand-new --title "Paused thing" --reason "waiting until next week" --repo sample 2>&1); then
-    fail "undeclared new hold on missing task succeeded with attention-ledger present: $out"
+    fail "undeclared new hold on missing task succeeded with quarterdeck present: $out"
   fi
   assert_contains "$out" "--needs decision|action" "refusal did not name --needs: $out"
   assert_contains "$out" "--option" "refusal did not name --option: $out"
@@ -1628,7 +1632,7 @@ test_new_hold_requires_declaration_when_attention_flag_present() {
   (cd "$home" && tasks-axi add existing-work "Existing work" --kind ship --repo sample --body "Original work body.") >/dev/null \
     || fail "could not add existing-work"
   if out=$(captain "$home" hold existing-work --reason "waiting on another PR" 2>&1); then
-    fail "undeclared new hold on existing task succeeded with attention-ledger present: $out"
+    fail "undeclared new hold on existing task succeeded with quarterdeck present: $out"
   fi
   assert_contains "$out" "--needs decision|action" "refusal on existing task did not name --needs: $out"
   assert_contains "$out" "fm-captain-hold.sh pause" "refusal on existing task did not point to pause: $out"
@@ -1656,7 +1660,7 @@ test_new_hold_requires_declaration_when_attention_flag_present() {
   [ "$(jq -r '.kind' <<<"$(page_item "$home" "fm:testhome:ask-dec:1:$STAMP")")" = question ] \
     || fail "ask-dec did not publish as kind question"
 
-  FAKE_ATTENTION_CAPS="action" captain "$home" hold ask-act --title "Ask action" --reason "plug in the key" \
+  FAKE_QUARTERDECK_CAPS="action" captain "$home" hold ask-act --title "Ask action" --reason "plug in the key" \
     --repo sample --needs action >/dev/null || fail "hold with --needs action failed"
   show=$(tasks_in "$home" show ask-act --full)
   assert_contains "$show" "Captain hold needs: action" "ask-act lost Captain hold needs: $show"
@@ -1685,20 +1689,20 @@ test_new_hold_requires_declaration_when_attention_flag_present() {
     "$ROOT/bin/fm-tasks-axi.sh" show exp-call --full)" 'hold_reason: "refreshed expired question"' \
     "repeating a date-expired captain hold did not update its reason"
 
-  # 6. With config/attention-ledger absent, behaviour is unchanged (no flags required).
-  rm -f "$home/config/attention-ledger"
+  # 6. With config/quarterdeck absent, behaviour is unchanged (no flags required).
+  rm -f "$home/config/quarterdeck"
   captain "$home" hold no-flag-new --title "No flag" --reason "plain captain hold" --repo sample >/dev/null \
-    || fail "new captain hold without --needs/--option failed when config/attention-ledger is absent"
+    || fail "new captain hold without --needs/--option failed when config/quarterdeck is absent"
   assert_contains "$(tasks_in "$home" show no-flag-new --full)" "hold_kind: captain" \
     "flag-absent hold did not set hold_kind: captain"
   (cd "$home" && tasks-axi add no-flag-existing "No flag existing" --kind ship --repo sample) >/dev/null \
     || fail "could not add no-flag-existing"
   captain "$home" hold no-flag-existing --reason "plain existing hold" >/dev/null \
-    || fail "existing task hold without --needs/--option failed when config/attention-ledger is absent"
+    || fail "existing task hold without --needs/--option failed when config/quarterdeck is absent"
   assert_contains "$(tasks_in "$home" show no-flag-existing --full)" "hold_kind: captain" \
     "flag-absent hold on existing task did not set hold_kind: captain"
 
-  pass "with config/attention-ledger new captain holds require --needs or --option, repeats stay allowed, and flag-absent is unchanged"
+  pass "with config/quarterdeck new captain holds require --needs or --option, repeats stay allowed, and flag-absent is unchanged"
 }
 
 test_pause_uses_parked_hold_and_never_publishes() {
@@ -1722,8 +1726,8 @@ test_pause_uses_parked_hold_and_never_publishes() {
     "$ROOT/bin/fm-tasks-axi.sh" show pause-me --full)
   assert_contains "$decoded" 'hold_reason: "Paused (waiting on dep); check later"' \
     "pause did not encode/decode the reason cleanly: $decoded"
-  [ ! -e "$home/page.log" ] || fail "pause talked to the attention page: $(cat "$home/page.log")"
-  [ ! -e "$home/page.json" ] || fail "pause wrote an item to the attention page: $(cat "$home/page.json")"
+  [ ! -e "$home/page.log" ] || fail "pause talked to Quarterdeck: $(cat "$home/page.log")"
+  [ ! -e "$home/page.json" ] || fail "pause wrote an item to Quarterdeck: $(cat "$home/page.json")"
 
   # 2. Repeat pause is idempotent and updates reason and --until, and later clears --until.
   out=$(captain "$home" pause pause-me --reason "Paused until June" --until 2099-06-15) || fail "dated repeat pause failed: $out"
@@ -1795,7 +1799,7 @@ test_undeclared_older_captain_holds_stay_published_while_parked_never_do() {
   home=$(make_home legacy-vs-parked)
   write_fake_page "$home"
 
-  # Create an older undeclared captain hold (no --needs, no --option) before attention-ledger is enabled,
+  # Create an older undeclared captain hold (no --needs, no --option) before quarterdeck is enabled,
   # and a paused task in the same home.
   captain "$home" hold legacy-q --title "Legacy question" --reason "Should we ship v2?" --repo sample >/dev/null \
     || fail "flag-absent legacy hold failed"
@@ -1803,9 +1807,9 @@ test_undeclared_older_captain_holds_stay_published_while_parked_never_do() {
     || fail "could not add queued-p"
   captain "$home" pause queued-p --reason "waiting for bandwidth" >/dev/null || fail "pause queued-p failed"
 
-  # Now turn on the attention page and sync.
-  printf 'home-id=testhome\nlabel=Test home\nport=1\nurl=http://127.0.0.1:4999/\n' > "$home/config/attention-ledger"
-  attention "$home" sync || fail "sync failed"
+  # Now turn on Quarterdeck and sync.
+  printf 'home-id=testhome\nlabel=Test home\nport=1\nurl=http://127.0.0.1:4999/\n' > "$home/config/quarterdeck"
+  quarterdeck "$home" sync || fail "sync failed"
 
   item=$(page_item "$home" "fm:testhome:legacy-q:1:$STAMP")
   [ -n "$item" ] || fail "older undeclared captain hold disappeared from the page: $(cat "$home/page.json" 2>/dev/null)"
@@ -1816,7 +1820,7 @@ test_undeclared_older_captain_holds_stay_published_while_parked_never_do() {
   parked_count=$(jq '[.[] | select(.key | contains(":queued-p:"))] | length' "$home/page.json")
   assert_equals "0" "$parked_count" "parked hold was published by sync: $(cat "$home/page.json")"
 
-  attention "$home" publish queued-p || fail "publish on parked hold exited nonzero"
+  quarterdeck "$home" publish queued-p || fail "publish on parked hold exited nonzero"
   parked_count=$(jq '[.[] | select(.key | contains(":queued-p:"))] | length' "$home/page.json")
   assert_equals "0" "$parked_count" "parked hold was published by direct publish: $(cat "$home/page.json")"
 
@@ -1829,6 +1833,186 @@ test_undeclared_older_captain_holds_stay_published_while_parked_never_do() {
   pass "older undeclared captain holds stay published and repeatable while parked holds never publish"
 }
 
+test_legacy_config_only_publishes_guards_syncs_and_precedence() {
+  local home out item decision list
+  home=$(make_home legacy-config-only)
+  write_fake_page "$home"
+  printf 'home-id=testhome\nlabel=Legacy home\nport=1\nurl=http://127.0.0.1:4888/\n' \
+    > "$home/config/attention-ledger"
+  [ ! -e "$home/config/quarterdeck" ] || fail "fixture should have only config/attention-ledger"
+
+  # 1. Declaration guard, publish, url, sync, and settle all work with only config/attention-ledger.
+  if out=$(captain "$home" hold undeclared --title "Undeclared" --reason "missing ask" --repo sample 2>&1); then
+    fail "undeclared new hold succeeded with only config/attention-ledger: $out"
+  fi
+  assert_contains "$out" "--needs decision|action" "legacy config guard did not require --needs/--option: $out"
+
+  captain "$home" hold legacy-call --title "Legacy call" --reason "captain must decide" --repo sample \
+    --needs decision >/dev/null || fail "hold failed with only config/attention-ledger"
+  item=$(page_item "$home" "fm:testhome:legacy-call:1:$STAMP")
+  [ -n "$item" ] || fail "hold did not publish with only config/attention-ledger"
+  assert_equals "Legacy home" "$(jq -r '.sessionLabel' <<<"$item")" "legacy config label was not read"
+  assert_equals "http://127.0.0.1:4888/" "$(quarterdeck "$home" url)" "legacy config url was not read"
+
+  quarterdeck "$home" sync || fail "sync failed with only config/attention-ledger"
+  list=$(run_procevent "$home" list)
+  assert_contains "$list" "quarterdeck-testhome" "sync with legacy config did not register listener: $list"
+
+  # 2. Dispatcher news outbox flush accepts config/attention-ledger alone.
+  mkdir -p "$home/state/dispatch/outbox"
+  jq -cn '{title:"Legacy news", body:"News from legacy-only home."}' \
+    > "$home/state/dispatch/outbox/legacy-item.json"
+  page_env "$home" env PATH="$home/fakebin:$PATH" FM_HOME="$home" FM_STATE_OVERRIDE="$home/state" \
+    FM_DATA_OVERRIDE="$home/data" FM_CONFIG_OVERRIDE="$home/config" \
+    "$ROOT/bin/fm-decision.sh" flush || fail "fm-decision.sh flush failed with only config/attention-ledger"
+  [ ! -e "$home/state/dispatch/outbox/legacy-item.json" ] || fail "flush did not remove delivered outbox item"
+  assert_equals "Legacy news" "$(jq -r '.title' <<<"$(page_item "$home" "fm-news:testhome:legacy-item")")" \
+    "flush did not deliver news with only config/attention-ledger"
+
+  # 3. Answer settles the item cleanly.
+  decision="$home/decision.txt"
+  printf 'Go ahead.\n' > "$decision"
+  captain "$home" answer legacy-call --decision-file "$decision" >/dev/null || fail "answer failed"
+  assert_equals "closed" "$(item_status "$home" "fm:testhome:legacy-call:1:$STAMP")" \
+    "answer did not settle item under legacy config"
+
+  # 4. When both config/quarterdeck and config/attention-ledger exist, config/quarterdeck wins.
+  printf 'home-id=testhome\nlabel=New home\nport=1\nurl=http://127.0.0.1:4999/\n' \
+    > "$home/config/quarterdeck"
+  assert_equals "http://127.0.0.1:4999/" "$(quarterdeck "$home" url)" \
+    "config/quarterdeck did not take precedence over config/attention-ledger"
+  captain "$home" hold new-call --title "New call" --reason "captain must decide" --repo sample \
+    --needs decision >/dev/null || fail "hold failed with both configs"
+  assert_equals "New home" "$(jq -r '.sessionLabel' <<<"$(page_item "$home" "fm:testhome:new-call:1:$STAMP")")" \
+    "config/quarterdeck label did not take precedence over config/attention-ledger"
+
+  pass "a home with only config/attention-ledger keeps publishing, guarding, flushing news, and syncing, while config/quarterdeck takes precedence when both exist"
+}
+
+test_legacy_command_and_library_wrappers() {
+  local home out lib_out key
+  home=$(page_home legacy-wrappers)
+  captain "$home" hold wrap-call --title "Wrap call" --reason "captain must decide" --repo sample \
+    --needs decision >/dev/null || fail "hold failed"
+  key="fm:testhome:wrap-call:1:$STAMP"
+
+  # 1. bin/fm-attention.sh delegates to bin/fm-quarterdeck.sh.
+  out=$(page_env "$home" env PATH="$home/fakebin:$PATH" FM_HOME="$home" FM_STATE_OVERRIDE="$home/state" \
+    FM_DATA_OVERRIDE="$home/data" FM_CONFIG_OVERRIDE="$home/config" \
+    FM_PROCEVENT_CLAIM_ROOT="$home/procevent-claims" "$ROOT/bin/fm-attention.sh" url) \
+    || fail "fm-attention.sh url failed"
+  assert_equals "http://127.0.0.1:4999/" "$out" "fm-attention.sh url returned wrong value: $out"
+  printf 'Wrapper news body.\n' | page_env "$home" env PATH="$home/fakebin:$PATH" FM_HOME="$home" \
+    FM_STATE_OVERRIDE="$home/state" FM_DATA_OVERRIDE="$home/data" FM_CONFIG_OVERRIDE="$home/config" \
+    "$ROOT/bin/fm-attention.sh" news wrap-news "Wrap news" || fail "fm-attention.sh news failed"
+  assert_equals "Wrap news" "$(jq -r '.title' <<<"$(page_item "$home" "fm-news:testhome:wrap-news")")" \
+    "fm-attention.sh news did not publish"
+  page_env "$home" env PATH="$home/fakebin:$PATH" FM_HOME="$home" FM_STATE_OVERRIDE="$home/state" \
+    FM_DATA_OVERRIDE="$home/data" FM_CONFIG_OVERRIDE="$home/config" \
+    "$ROOT/bin/fm-attention.sh" result "$key" "checked via wrapper" || fail "fm-attention.sh result failed"
+  assert_result_key "$home" "$key" "checked via wrapper"
+
+  # 2. bin/fm-attention-lib.sh keeps legacy fm_attention_* helpers and FM_ATTENTION_KEY_* variables working.
+  lib_out=$(bash -c '
+    . "$1"
+    fm_attention_parse_key "$2" || exit 1
+    printf "%s|%s|%s|%s|%s|%s\n" \
+      "$FM_ATTENTION_KEY_HOME" "$FM_ATTENTION_KEY_TASK" "$FM_ATTENTION_KEY_OCCURRENCE" "$FM_ATTENTION_KEY_STAMP" \
+      "$(fm_attention_home_id "$3" "$3/config")" "$(fm_attention_items_dir "$3/state")"
+  ' _ "$ROOT/bin/fm-attention-lib.sh" "$key" "$home") || fail "fm-attention-lib.sh failed"
+  assert_equals "testhome|wrap-call|1|$STAMP|testhome|$home/state/quarterdeck/items" "$lib_out" \
+    "fm-attention-lib.sh returned unexpected values: $lib_out"
+
+  # 3. bin/fm-procevent-attention.sh delegates to bin/fm-procevent-quarterdeck.sh.
+  "$ROOT/bin/fm-procevent-attention.sh" relisten || fail "fm-procevent-attention.sh relisten failed"
+  printf '{"items":[],"off":true}\n' > "$home/off.json"
+  "$ROOT/bin/fm-procevent-attention.sh" terminal "$home/off.json" || fail "fm-procevent-attention.sh terminal failed"
+  "$ROOT/bin/fm-procevent-attention.sh" silent "$home/off.json" || fail "fm-procevent-attention.sh silent failed"
+  out=$("$ROOT/bin/fm-procevent-attention.sh" read "$home/off.json") || fail "fm-procevent-attention.sh read failed"
+  assert_equals "items: 0" "$out" "fm-procevent-attention.sh read returned wrong output: $out"
+
+  pass "legacy fm-attention.sh, fm-attention-lib.sh, and fm-procevent-attention.sh wrappers keep working"
+}
+
+test_legacy_registered_listener_keeps_working_and_migrates_state() {
+  local home key aged_key list out show queue
+  home=$(make_home legacy-listener)
+  write_fake_page "$home"
+  printf 'home-id=testhome\nlabel=Test home\nport=1\nurl=http://127.0.0.1:4999/\nauto-recheck-days=7\n' \
+    > "$home/config/attention-ledger"
+  fm_test_track_procevent_home "$home" "$home/procevent-claims"
+
+  # Simulate a home upgraded mid-flight: old attention-testhome listener is still
+  # bound and registered using bin/fm-procevent-attention.sh, and its published
+  # item record still lives under legacy state/attention/items/.
+  captain "$home" hold live-call --title "Live call" --reason "captain must pick" --repo sample \
+    --option north >/dev/null || fail "hold live-call failed"
+  FM_CAPTAIN_HOLD_NOW=2020-01-01T00:00:00Z captain "$home" hold old-call --title "Old call" \
+    --reason "captain must decide" --repo sample --needs decision >/dev/null || fail "hold old-call failed"
+  key="fm:testhome:live-call:1:$STAMP"
+  aged_key="fm:testhome:old-call:1:20200101000000"
+  mkdir -p "$home/state/attention/items"
+  mv "$home/state/quarterdeck/items/"*.rec "$home/state/attention/items/"
+  rm -rf "$home/state/quarterdeck"
+
+  captain "$home" bind attention-testhome >/dev/null || fail "could not bind legacy listener"
+  cat > "$home/legacy-once.sh" <<SH
+#!/usr/bin/env bash
+if [ ! -e "$home/legacy-once.done" ]; then
+  : > "$home/legacy-once.done"
+  FM_ATTENTION_WAIT_SECONDS=2 FM_ATTENTION_POLL_SECONDS=1 exec "$ROOT/bin/fm-procevent-attention.sh" poll \\
+    --home "$home" --state "$home/state" --config "$home/config"
+fi
+exit 3
+SH
+  chmod +x "$home/legacy-once.sh"
+  run_procevent "$home" register attention attention-testhome -- "$home/legacy-once.sh" >/dev/null \
+    || fail "could not register legacy listener"
+
+  # 1. listen and sync keep the existing attention-testhome listener without
+  # registering a duplicate quarterdeck-testhome, migrate legacy state/attention/items,
+  # and auto-recheck uses the bound attention-testhome source id.
+  quarterdeck "$home" listen || fail "listen failed with legacy listener registered"
+  quarterdeck "$home" sync || fail "sync failed with legacy listener registered"
+  list=$(run_procevent "$home" list)
+  assert_contains "$list" "attention-testhome" "legacy listener disappeared after sync: $list"
+  assert_not_contains "$list" "quarterdeck-testhome" "sync registered a duplicate quarterdeck listener beside legacy attention listener: $list"
+  [ -f "$home/state/quarterdeck/items/live-call.1.$STAMP.rec" ] \
+    || fail "legacy item record was not migrated to state/quarterdeck/items"
+  [ ! -d "$home/state/attention/items" ] \
+    || fail "legacy state/attention/items directory was left behind after migration"
+  [ -f "$home/state/reconcile-requests/old-call.request" ] \
+    || fail "auto-recheck failed to use the bound legacy attention-testhome listener"
+  [ -n "$(page_item "$home" "$aged_key")" ] || fail "aged item disappeared during sync"
+
+  # 2. An answer arriving on Quarterdeck is collected, fed, autohandled, and settled
+  # by the still-registered attention-testhome listener.
+  page_cli "$home" answer "$key" north
+  out=$(run_listener_once "$home" attention-testhome)
+  assert_contains "$out" "answers-fed: attention-testhome" "legacy listener did not feed answers: $out"
+  assert_contains "$out" "autohandled: attention-testhome" "legacy listener did not autohandle capture: $out"
+  show=$(tasks_in "$home" show live-call --full)
+  assert_contains "$show" "state: done" "legacy listener answer did not close task: $show"
+  assert_contains "$show" "Answer: north" "legacy listener answer lost choice: $show"
+  assert_equals "closed" "$(item_status "$home" "$key")" "legacy listener did not settle item"
+  assert_result_key "$home" "$key" "closed; your answer is recorded"
+  queue=$(cat "$home/state/.wake-queue" 2>/dev/null || true)
+  assert_contains "$queue" "check: procevent attention attention-testhome 1" \
+    "legacy listener did not publish its wake: $queue"
+
+  # 3. Removing config/attention-ledger retires attention-testhome cleanly; then
+  # enabling config/quarterdeck registers the new quarterdeck-testhome listener.
+  rm -f "$home/config/attention-ledger" "$home/legacy-once.done"
+  out=$(run_listener_once "$home" attention-testhome)
+  assert_contains "$out" "retired: attention-testhome" "legacy listener did not retire when flag was removed: $out"
+  printf 'home-id=testhome\nlabel=Test home\nport=1\nurl=http://127.0.0.1:4999/\n' > "$home/config/quarterdeck"
+  quarterdeck "$home" listen >/dev/null || fail "listen failed after legacy listener retired"
+  list=$(run_procevent "$home" list)
+  assert_contains "$list" "quarterdeck-testhome" "listen did not register quarterdeck-testhome after legacy retirement: $list"
+
+  pass "a home whose legacy attention-<home-id> listener is still registered keeps working without duplication, migrates item state, and switches cleanly after retirement"
+}
+
 test_suite_wrote_nothing_outside_temp_quarterdeck_home() {
   local err qd_files
   if ! err=$(check_no_writes_outside_quarterdeck_home "$QUARTERDECK_HOME" "$GUARD_LOG" \
@@ -1839,7 +2023,7 @@ test_suite_wrote_nothing_outside_temp_quarterdeck_home() {
     qd_files=$(find "$QUARTERDECK_HOME" -mindepth 1 -print 2>/dev/null)
     [ -z "$qd_files" ] || fail "fake-page tests unexpectedly wrote into QUARTERDECK_HOME: $qd_files"
   fi
-  pass "the attention suite wrote nothing outside the temp QUARTERDECK_HOME and never reached a real CLI or server"
+  pass "the quarterdeck suite wrote nothing outside the temp QUARTERDECK_HOME and never reached a real CLI or server"
 }
 
 test_flag_absent_touches_nothing
@@ -1881,8 +2065,11 @@ test_wait_events_shape_handles_answer_snooze_and_recheck
 test_wait_event_fields_take_precedence_and_bare_array_still_works
 test_list_read_recheck_and_later_use_per_response_ids
 test_raised_at_is_passed_when_supported_and_omitted_when_unsupported_or_unknown
-test_new_hold_requires_declaration_when_attention_flag_present
+test_new_hold_requires_declaration_when_quarterdeck_flag_present
 test_pause_uses_parked_hold_and_never_publishes
 test_undeclared_older_captain_holds_stay_published_while_parked_never_do
+test_legacy_config_only_publishes_guards_syncs_and_precedence
+test_legacy_command_and_library_wrappers
+test_legacy_registered_listener_keeps_working_and_migrates_state
 test_isolation_blocks_real_ledger_and_detects_outside_writes
 test_suite_wrote_nothing_outside_temp_quarterdeck_home

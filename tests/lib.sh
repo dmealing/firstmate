@@ -111,7 +111,7 @@ unset REX_SESSION REX_BLOCK
 # cases' results. tests/fm-contributions.test.sh sets it in the cases that need it.
 unset FM_CONTRIBUTIONS_REPLY_AGE
 
-# Clear attention-ledger session and web-server overrides an operator shell may
+# Clear Quarterdeck session and web-server overrides an operator shell may
 # export so fixtures never inherit a live session label, host binding, or inbox.
 unset QUARTERDECK_SESSION QUARTERDECK_SESSION_LABEL \
   QUARTERDECK_WEB_HOST QUARTERDECK_WEB_ALLOWED_HOSTS QUARTERDECK_WEB_PROXY_BIND \
@@ -492,16 +492,17 @@ FM_GH_STATE_DIR=$(fm_test_tmproot fm-gh-state) && export FM_GH_STATE_DIR
 # Keep the shared local-worker run ledger (bin/fm-local-run-log-lib.sh) out of
 # the operator's real XDG state dir: each suite gets its own XDG state home.
 XDG_STATE_HOME=$(fm_test_tmproot fm-xdg-state) && export XDG_STATE_HOME
-# Keep the attention page ledgers (firstmate-quarterdeck and attention-axi) and
-# server lock directory out of the operator's real ledger and port 4380 server.
-_fm_test_attention_env=$(fm_test_tmproot fm-attention-env) || return 1
-QUARTERDECK_HOME="$_fm_test_attention_env/quarterdeck" && export QUARTERDECK_HOME
-ATTENTION_AXI_HOME="$_fm_test_attention_env/attention-axi" && export ATTENTION_AXI_HOME
-FM_ATTENTION_RUNTIME_DIR="$_fm_test_attention_env/runtime" && export FM_ATTENTION_RUNTIME_DIR
+# Keep the Quarterdeck ledgers (firstmate-quarterdeck and legacy attention-axi)
+# and server lock directory out of the operator's real ledger and port 4380 server.
+_fm_test_quarterdeck_env=$(fm_test_tmproot fm-quarterdeck-env) || return 1
+QUARTERDECK_HOME="$_fm_test_quarterdeck_env/quarterdeck" && export QUARTERDECK_HOME
+ATTENTION_AXI_HOME="$_fm_test_quarterdeck_env/attention-axi" && export ATTENTION_AXI_HOME
+FM_QUARTERDECK_RUNTIME_DIR="$_fm_test_quarterdeck_env/runtime" && export FM_QUARTERDECK_RUNTIME_DIR
+FM_ATTENTION_RUNTIME_DIR="$_fm_test_quarterdeck_env/runtime" && export FM_ATTENTION_RUNTIME_DIR
 ATTENTION_AXI_WEB_PORT=1 && export ATTENTION_AXI_WEB_PORT
 QUARTERDECK_WEB_PORT=1 && export QUARTERDECK_WEB_PORT
-mkdir -p "$FM_ATTENTION_RUNTIME_DIR"
-unset _fm_test_attention_env
+mkdir -p "$FM_QUARTERDECK_RUNTIME_DIR"
+unset _fm_test_quarterdeck_env
 TREEHOUSE_ROOT=$(fm_test_tmproot fm-treehouse-pool)
 export TREEHOUSE_ROOT
 

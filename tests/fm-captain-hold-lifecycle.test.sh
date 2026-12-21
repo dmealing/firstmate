@@ -2863,7 +2863,7 @@ test_pause_holds_as_parked_without_parent_channel_or_resolution() {
 
   # Refuses pausing an open captain hold and leaves both the hold and parent channel intact.
   run_captain "$mate" hold mate-call --title "Choose mate route" --reason "mate route choice" --repo sample >/dev/null \
-    || fail "mate captain hold failed without attention-ledger"
+    || fail "mate captain hold failed without quarterdeck"
   assert_equals "1" "$(grep -c 'captain-hold-mate-call-1' "$channel")" \
     "captain hold did not publish once on parent channel"
   if out=$(run_captain "$mate" pause mate-call --reason "trying to pause captain call" 2>&1); then
