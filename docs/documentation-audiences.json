@@ -490,6 +490,14 @@
       "audience": "maintainer-architecture"
     },
     {
+      "path": "docs/permission-prompts.md",
+      "audience": "operator-current"
+    },
+    {
+      "path": "docs/rm-guard.md",
+      "audience": "maintainer-architecture"
+    },
+    {
       "path": "docs/scripts.md",
       "audience": "operator-current"
     },

@@ -1059,6 +1059,22 @@
       "section": "Claude permission mode (config/claude-permission-mode)"
     },
     {
+      "name": "permission-prompts",
+      "file": "config/permission-prompts",
+      "group": "workers",
+      "type": "enum",
+      "values": [
+        "decide",
+        "approve",
+        "ask"
+      ],
+      "default": "decide",
+      "applies": "next-use",
+      "captain": true,
+      "description": "Who settles a permission prompt that stops a Claude session: decide (firstmate reviews it), approve (allow everything), or ask (wait for the captain).",
+      "section": "Permission prompts (config/permission-prompts)"
+    },
+    {
       "name": "codex-permission-mode",
       "file": "config/codex-permission-mode",
       "group": "workers",

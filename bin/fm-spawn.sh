@@ -1019,6 +1019,12 @@ case "$CLAUDE_PERMISSION_MODE" in
 auto) CLAUDE_PERM_FLAG='--permission-mode auto' CLAUDE_PERM_DEFAULT_MODE=auto ;;
 *) CLAUDE_PERM_FLAG='--dangerously-skip-permissions' CLAUDE_PERM_DEFAULT_MODE=bypassPermissions ;;
 esac
+# Claude Code gives up on a removal prompt after two minutes. When the captain
+# answers prompts (docs/permission-prompts.md) it has to keep waiting.
+# shellcheck source=bin/fm-permission-lib.sh
+. "$SCRIPT_DIR/fm-permission-lib.sh"
+CLAUDE_PROMPT_ENV=
+[ "$(fm_permission_mode)" != ask ] || CLAUDE_PROMPT_ENV='CLAUDE_CODE_DISABLE_DANGEROUS_RM_TIMEOUT=1 '
 if ! CODEX_APPROVAL_PRESENT=$(fm_config_source_present "$CONFIG/codex-approval-mode"); then
   exit 1
 fi
@@ -7266,6 +7272,16 @@ BUSY_GEN=
       stop_entry="\"Stop\":[{\"hooks\":[{\"type\":\"command\",\"command\":\"$j_stop\"}]}],"
     fi
     hooks_json="\"hooks\":{\"UserPromptSubmit\":[{\"hooks\":[{\"type\":\"command\",\"command\":\"$j_submit\"}]}],${stop_entry}\"StopFailure\":[{\"hooks\":[{\"type\":\"command\",\"command\":\"$j_stopfail\"}]}],\"SessionEnd\":[{\"hooks\":[{\"type\":\"command\",\"command\":\"$j_sessionend\"}]}]}"
+    # A crewmate also gets the rm-guard (docs/rm-guard.md) and the permission
+    # prompt hook (docs/permission-prompts.md): the tracked hooks stand down
+    # under FM_TASK_ID, and most projects have none. A secondmate's own home
+    # registers both in the tracked .claude/settings.json.
+    if [ "$KIND" != secondmate ]; then
+      j_rm_guard=$(json_escape "$(shell_quote "$FM_ROOT/bin/fm-rm-pretool-check.sh")")
+      j_permission=$(json_escape "FM_HOME=$(shell_quote "$FM_HOME") FM_STATE_OVERRIDE=$(shell_quote "$STATE_REAL") FM_CONFIG_OVERRIDE=$(shell_quote "$CONFIG") exec $(shell_quote "$FM_ROOT/bin/fm-permission-hook.sh") --task $(shell_quote "$ID")")
+      hooks_json="${hooks_json%\}},\"PreToolUse\":[{\"matcher\":\"Bash\",\"hooks\":[{\"type\":\"command\",\"command\":\"$j_rm_guard\"}]}]"
+      hooks_json="$hooks_json,\"PermissionRequest\":[{\"hooks\":[{\"type\":\"command\",\"command\":\"$j_permission\",\"timeout\":86400}]}]}"
+    fi
     if [ "$KIND" = secondmate ]; then
       session_keys='"feedbackDrafts":"off","remoteControlAtStartup":true,'
       if [ "$KEEP_AI_TRAILERS" != 1 ]; then
@@ -8413,11 +8429,11 @@ case "$LAUNCH" in
     LAUNCH=${LAUNCH//__CLAUDESETTINGS__/$(shell_quote "$STATE_REAL/$ID.claude-settings.json")}
     # Empty unless config/claude-secondmate-lean exists (header "Claude lean
     # secondmate profile").
-    LAUNCH=${LAUNCH//__CLAUDELEANENV__/$CLAUDE_MATE_LEAN_ENV}
+    LAUNCH=${LAUNCH//__CLAUDELEANENV__/$CLAUDE_PROMPT_ENV$CLAUDE_MATE_LEAN_ENV}
   else
     # The lean worker profile (header "Claude lean worker profile") is empty
     # unless config/claude-worker-lean exists.
-    LAUNCH=${LAUNCH//__CLAUDELEANENV__/$CLAUDE_LEAN_ENV}
+    LAUNCH=${LAUNCH//__CLAUDELEANENV__/$CLAUDE_PROMPT_ENV$CLAUDE_LEAN_ENV}
     # Remote Control off unless config/worker-remote-control is on, and the
     # matching defaultMode either way (launch_template() above owns the
     # reason), plus the worker compact window and start-prompt trim (headers

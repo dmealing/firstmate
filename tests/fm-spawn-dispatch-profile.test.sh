@@ -3312,6 +3312,27 @@ test_claude_permission_mode_auto_opts_into_model_reviewed_launch() {
   pass "config/claude-permission-mode=auto opts into the model-reviewed launch"
 }
 
+# config/permission-prompts=ask keeps Claude Code from giving up on a prompt the
+# captain has not answered yet; the other values leave its own limit in place.
+test_permission_prompts_ask_keeps_the_prompt_waiting() {
+  local rec id status setting want got n=0
+  for setting in ask approve decide; do
+    n=$((n + 1))
+    id="permprompts-$n-z47"
+    rec=$(make_spawn_case "permprompts-$n" claude "$id")
+    read_case_record "$rec"
+    printf '%s\n' "$setting" > "$HOME_DIR/config/permission-prompts"
+    run_ship_spawn "$HOME_DIR" "$WT_DIR" "$FAKEBIN_DIR" "$LAUNCH_LOG" "$id" "$PROJ_DIR" >/dev/null
+    status=$?
+    expect_code 0 "$status" "claude spawn with permission-prompts=$setting should succeed"
+    want=0
+    [ "$setting" != ask ] || want=1
+    got=$(grep -c 'CLAUDE_CODE_DISABLE_DANGEROUS_RM_TIMEOUT=1 .*claude ' "$LAUNCH_LOG" || true)
+    [ "$got" = "$want" ] || fail "permission-prompts=$setting launched: $(cat "$LAUNCH_LOG")"
+  done
+  pass "config/permission-prompts=ask launches Claude without its own time limit on prompts"
+}
+
 test_claude_permission_mode_bypass_swaps_only_the_permission_flag() {
   local rec id out status launch expected
   id=permmode-bypass-z20
@@ -3625,6 +3646,7 @@ test_lavish_absent_config_preserves_destination_ambient
 test_claude_omits_config_dir_prefix_when_unset
 test_claude_permission_mode_absent_defaults_to_bypass
 test_claude_permission_mode_auto_opts_into_model_reviewed_launch
+test_permission_prompts_ask_keeps_the_prompt_waiting
 test_claude_permission_mode_bypass_swaps_only_the_permission_flag
 test_claude_permission_mode_auto_reaches_scout_launch
 test_claude_worker_launch_covers_task_channel_dirs

@@ -431,6 +431,7 @@ cmd_sync() {
   # flag was turned on mid-session or an earlier registration failed.
   ( cmd_listen ) >/dev/null || rc=1
   need_cli
+  "$SCRIPT_DIR/fm-permission.sh" sweep >/dev/null || rc=1
   lock_items
   load_records || { unlock_items; die "cannot read this home's backlog"; }
   records=$(captain_records)
