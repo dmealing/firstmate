@@ -1,0 +1,11 @@
+# live lab drive (fixed vs base)
+## result line via real firstmate-quarterdeck
+  resultText: "not applied: Another task depends on this (later-step); park it instead; it stays held"
+## base result:
+fm-attention: the attention page did not take the result (base, positional arg)
+## large backlog sync
+base: /usr/bin/jq: Argument list too long
+fixed: exit 0; body lists blocked-filler; backlog 122304 bytes
+## answer intake (fm-procevent-attention.sh answers)
+pagebtn 'Next up: do it after what is running' -> no Captain note
+typed 'Next up: ... Also check the lab' -> 'Captain note: Next up: do it after what is running. Also check the lab'
