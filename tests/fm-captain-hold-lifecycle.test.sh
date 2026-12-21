@@ -2594,12 +2594,10 @@ EOF
   printf '%s\n' "$$" > "$home/state/.lock"
   printf 'probe-session\n' > "$home/state/.lock-session"
 
-  (
-    export PATH="$home/fakebin:$PATH" REAL_TASKS_AXI="$TASKS_AXI_BIN" \
-      FM_ROOT_OVERRIDE="$ROOT" FM_HOME="$home" FM_STATE_OVERRIDE="$home/state" \
-      FM_DATA_OVERRIDE="$home/data" FM_CONFIG_OVERRIDE="$home/config"
+  PATH="$home/fakebin:$PATH" REAL_TASKS_AXI="$TASKS_AXI_BIN" \
+    FM_ROOT_OVERRIDE="$ROOT" FM_HOME="$home" FM_STATE_OVERRIDE="$home/state" \
+    FM_DATA_OVERRIDE="$home/data" FM_CONFIG_OVERRIDE="$home/config" \
     "$ROOT/bin/fm-wake-drain.sh" --close-if-drain-only --reason heartbeat >/dev/null 2>&1
-  )
   drain=$(run_drain "$home") || fail "the drain failed after the probe"
   printf '%s\n' "$drain" | grep -F 'RECORD DIVERGENCE' >/dev/null \
     || fail "the divergence never reached the drain: $drain"
