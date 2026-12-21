@@ -37,7 +37,7 @@ pass "follow-ups fire on their time or on their task's state, once"
 
 new_home follow-reached
 task beta 'done [at=1]: tested it'
-followup add --when beta done --consider 'merge alpha' --id reached > /dev/null || fail "a follow-up was not recorded"
+followup add --when beta 'done' --consider 'merge alpha' --id reached > /dev/null || fail "a follow-up was not recorded"
 case "$(followup list)" in 'reached  at '*) ;; *) fail "a follow-up whose state is already reached waits for an event that has passed: $(followup list)" ;; esac
 followup add --when beta stopped --consider 'look' --id later > /dev/null || fail "a follow-up was not recorded"
 case "$(followup list | grep '^later')" in *'when beta is stopped'*) ;; *) fail "a state that does not last was treated as reached" ;; esac
