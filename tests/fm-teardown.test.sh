@@ -3538,6 +3538,15 @@ test_secondmate_pr_ready_line_waits_for_green_when_opted_in() {
   run
   assert_grep "done [key=child-pr-task-x1]: child task-x1 PR ready: $url mode=no-mistakes" <(sed -E 's/ \[at=[0-9]+\]( \[for=[a-z]+\])?( \[class=[a-z]+\])?//' "$channel") \
     "mate-pr-ready-green: without the flag the ready line left its registration-time behavior"
+  ! grep -q 'for=none' "$channel" || fail "mate-pr-ready-green: a PR the parent's captain must approve was tagged as progress"
+
+  rm -f "$channel"
+  sed 's/^yolo=.*/yolo=on/' "$case_dir/state/task-x1.meta" > "$case_dir/meta.new"
+  grep -q '^yolo=on$' "$case_dir/meta.new" || printf 'yolo=on\n' >> "$case_dir/meta.new"
+  mv "$case_dir/meta.new" "$case_dir/state/task-x1.meta"
+  run
+  assert_grep "done [key=child-pr-task-x1] [for=none] [class=progress]" "$channel" \
+    "mate-pr-ready-green: a PR this home lands itself was not tagged as progress"
   pass "fm-pr-check withholds the PR-ready line until checks are green when config/ready-after-green is present"
 }
 

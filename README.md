@@ -225,6 +225,7 @@ Firstmate's skills live in two separate places with different audiences:
 - [docs/calm.md](docs/calm.md) - current `/calm` behavior on Pi and Claude Code and its supported presentation limits.
 - [docs/topic-sessions.md](docs/topic-sessions.md) - topic sessions: a clean chat that hands requests to firstmate through the captain inbox and reads the answer back, with the trust rule for relayed requests.
 - [docs/voice-relay.md](docs/voice-relay.md) - the optional spoken interface: setup on both machines, measured round-trip cost, what a spoken answer may read, and what this build does not do yet.
+- [docs/dispatcher.md](docs/dispatcher.md) - the opt-in dispatcher that gives each wake to a script or one fresh decision conversation, with its switch-on, check, and switch-back steps.
 - [docs/fleet-ledger.md](docs/fleet-ledger.md) - the opt-in activity ledger outside tools can read to follow a home's tasks, and its record contract.
 - [docs/fleet-reads.md](docs/fleet-reads.md) - read-only JSON of a worker's screen, a task's validation, commits, PR checks, and a home's gate runs, for outside tools.
 - [docs/wedge-alarm.md](docs/wedge-alarm.md) - configure the active alert for an away-mode escalation delivery that gets stuck.

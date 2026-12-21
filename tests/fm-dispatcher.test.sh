@@ -56,6 +56,46 @@ FM_DISPATCHER_SETTLE_SECS=600 dispatcher once || fail "a pass inside the settle 
 is "$(engine_calls) $(queued)" '0 1' "a fresh row waits for the rest of its burst"
 pass "a burst settles before its event is made"
 
+new_home progress
+printf 'kind=secondmate\n' > "$S/mate.meta"
+say_status mate 'working [at=1]: the importer fails on every file since Tuesday'
+dispatcher once || fail "a pass with a second mate's line failed"
+is "$(engine_calls)" 1 "a second mate's untagged progress may hold news, so a conversation reads it"
+say_status mate 'done [key=child-pr-x] [for=none] [class=progress] [at=2]: child x PR ready: https://example.test/pull/1'
+dispatcher once || fail "a pass with a tagged second-mate line failed"
+is "$(engine_calls) $(queued)" '1 0' "a line its writer tagged as pure progress needs none"
+pass "a second mate's lines go to a conversation unless tagged as progress"
+
+# --- what a decision is told, and its bound ---------------------------------------
+new_home told
+long=$(printf 'word %.0s' $(seq 1 100))
+echo captain > "$FM_HOME/stub-mode"
+say_status alpha "done [at=1]: $long and the last words"
+dispatcher once || fail "the first pass failed"
+assert_contains "$(cat "$FM_HOME/engine/1")" 'and the last words' "a 500-character status line reaches the conversation whole"
+say_status alpha "blocked [at=2]: $(printf 'word %.0s' $(seq 1 500))hidden words"
+dispatcher once || fail "the second pass failed"
+message=$(cat "$FM_HOME/engine/2")
+assert_not_contains "$message" 'hidden words' "a line past the limit is cut"
+assert_contains "$message" "more characters, in line 2 of $S/alpha.status]" "the cut says how much is missing and where it is"
+assert_contains "$message" 'What the captain was last told on this task' "the card has the told section"
+assert_contains "$message" 'The fix is ready for review: https://example.test/pull/1' "with the words the captain got"
+assert_contains "$message" 'alpha (captain told): The fix is ready' "and the state card says so too"
+pass "a decision sees whole lines, marked cuts, and what the captain was told"
+
+new_home capped
+echo capped > "$FM_HOME/stub-mode"
+say_status alpha 'done [at=1]: built it'
+FM_DECISION_MAX_TURNS=7 dispatcher once || fail "a pass with a capped conversation failed"
+assert_contains "$(cat "$FM_HOME/engine/1.d/args")" '--max-turns 7' "the conversation is started with its bound"
+assert_contains "$(cat "$FM_HOME/engine/1.d/args")" 'Bash(*quota* override*)' "and may not lift a quota limit"
+assert_contains "$(cat "$FM_HOME/engine/2.d/args")" '--max-turns 1' "a capped conversation gets one closing call"
+is "$(engine_calls) $(queued)" '2 0' "and the event is finished by it"
+is "$(journal | jq -r '.verdict + " " + .started[0] + " " + (.attempts | tostring) + " " + (.woke | type)')" 'captain asked for a rebuild 1 number' \
+  "the journal has what it did, in one try, and the wake time"
+assert_contains "$(cat "$FM_HOME/page.log")" 'The import is half done.' "the captain hears what was left"
+pass "a conversation that uses up its calls still ends in one decision"
+
 # --- news ---------------------------------------------------------------------
 new_home news
 echo captain > "$FM_HOME/stub-mode"
@@ -111,7 +151,7 @@ bash -c '. "$1/bin/fm-wake-lib.sh"; fm_lock_try_acquire "$2/slot-1" && : > "$2/r
 wait_until "the slot to be taken" test -e "$TMP_ROOT/busy-slots/ready"
 FM_DISPATCHER_SLOTS=1 FM_DISPATCHER_SLOT_DIR="$TMP_ROOT/busy-slots" dispatcher once || fail "a pass with no free slot failed"
 is "$(engine_calls) $(queued)" '0 1' "no decision starts while the machine's slots are taken"
-[ ! -e "$S/dispatch/events"/*/attempts ] || fail "waiting for a slot used up a try"
+is "$(find "$S/dispatch/events" -name attempts)" '' "waiting for a slot uses up no try"
 touch "$TMP_ROOT/busy-slots/go"
 wait "$holder"
 rm -f "$S"/dispatch/events/*/not-before

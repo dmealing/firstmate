@@ -43,7 +43,7 @@ followup add --at 'next week' --consider 'x' > /dev/null 2>&1 && fail "a time no
 dispatcher once || fail "a pass failed"
 is "$(engine_calls)" 1 "a follow-up with no task gets its own conversation"
 rm "$FM_HOME/config/dispatcher"
-followup add --when alpha done --consider 'x' > /dev/null 2>&1 && fail "a home with no dispatcher recorded a follow-up nobody will read"
+followup add --when alpha 'done' --consider 'x' > /dev/null 2>&1 && fail "a home with no dispatcher recorded a follow-up nobody will read"
 pass "follow-ups are recorded once, readable, and only where something fires them"
 
 # --- catch-up -------------------------------------------------------------------
@@ -81,6 +81,7 @@ cp -R "$ROOT/bin" "$ROOT/docs" "$CHECKOUT/"
 mkdir -p "$TMP_ROOT/harness"
 ln -s "$(command -v bash)" "$TMP_ROOT/harness/claude"
 : > "$FM_HOME/config/supervision-host-off"
+# shellcheck disable=SC2016 # The inner shell expands these.
 stop_hook() {
   printf '%s\n' '{"session_id":"s1","stop_hook_active":false}' | FM_ROOT_OVERRIDE="$CHECKOUT" "$TMP_ROOT/harness/claude" -c '
     printf "%s\n" "$$" > "$FM_HOME/state/.lock"
@@ -97,6 +98,7 @@ pass "while the dispatcher runs, the live session's hook only waits"
 echo held > "$FM_HOME/stub-mode"
 say_status alpha 'done [at=1]: built it'
 wait_until "a decision to start" test -e "$FM_HOME/engine/1.d/started"
+# shellcheck disable=SC2154 # Set by start_service.
 kill -9 "$service"
 wait "$service" 2>/dev/null
 touch "$FM_HOME/release"

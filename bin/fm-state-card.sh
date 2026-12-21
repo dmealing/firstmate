@@ -3,7 +3,7 @@
 # projection of its home summary that a fresh decision conversation reads in
 # place of a long supervisor transcript.
 #
-# Usage: fm-state-card.sh [--summary <file>] [--now <epoch>]
+# Usage: fm-state-card.sh [--summary <file>] [--now <epoch>] [--told]
 #
 # CONTRACT (this header is the one owner of the card's format).
 #   Source: the `fm-fleet-snapshot.sh --secondmate-home-summary` document. With
@@ -24,6 +24,10 @@
 #     Blocked or waiting on something else                5 lines
 #     Queue head                                          3 lines
 #     Last decisions                                      5 lines
+#   --told, which the decision worker and the replay pass, takes the last
+#   decisions from the decision journal as well as the outcome store and says
+#   of each whether the captain was told (fm_decision_history in
+#   bin/fm-decision-lib.sh); decisions after --now are left out.
 #   Every line is cut to 150 characters and the whole card to 6,000. No
 #   question bodies, report text, or history beyond those lines.
 #   Each item counts once: a captain-held row is listed only under Waiting on
@@ -53,11 +57,12 @@ usage() {
 
 die() { printf 'fm-state-card.sh: %s\n' "$*" >&2; exit 2; }
 
-SUMMARY_FILE='' NOW=''
+SUMMARY_FILE='' NOW='' TOLD=0
 while [ $# -gt 0 ]; do
   case "$1" in
     --summary) [ $# -ge 2 ] || die '--summary needs a file'; SUMMARY_FILE=$2; shift 2 ;;
     --now) [ $# -ge 2 ] || die '--now needs an epoch'; NOW=$2; shift 2 ;;
+    --told) TOLD=1; shift ;;
     -h|--help) usage; exit 0 ;;
     *) die "unknown argument: $1" ;;
   esac
@@ -85,6 +90,12 @@ rules=''
 [ -f "$CONFIG/branch-prompt-include.md" ] && rules=$(grep -v '^[[:space:]]*$' "$CONFIG/branch-prompt-include.md" 2>/dev/null)
 outcomes=''
 [ -f "$STATE/branch-outcomes.jsonl" ] && outcomes=$(tail -n 50 "$STATE/branch-outcomes.jsonl" 2>/dev/null)
+history=''
+if [ "$TOLD" = 1 ]; then
+  # shellcheck source=bin/fm-decision-lib.sh
+  . "$SCRIPT_DIR/fm-decision-lib.sh"
+  history=$(fm_decision_history "$STATE" "$((NOW + 1))" | tail -n 4)
+fi
 pace=''
 [ -f "$STATE/pace-line" ] && pace=$(head -n 1 "$STATE/pace-line" 2>/dev/null)
 born=$(printf '%s' "$summary" | jq -r '.active_children[]?.id' | while IFS= read -r id; do
@@ -98,7 +109,7 @@ done)
 printf '%s' "$summary" | jq -r \
   --argjson now "$NOW" --argjson max_age "$MAX_AGE_DAYS" \
   --arg posture "$posture" --arg pace "$pace" --arg born "$born" \
-  --arg rules "$rules" --arg outcomes "$outcomes" '
+  --arg rules "$rules" --arg outcomes "$outcomes" --arg told "$TOLD" --arg history "$history" '
   def one: tostring | gsub("[[:space:]]+"; " ") | sub("^ "; "") | sub(" $"; "");
   def cut: if length > 150 then .[:149] + "~" else . end;
   def take($n): .[:$n];
@@ -175,7 +186,11 @@ printf '%s' "$summary" | jq -r \
       (if ($ready | length) == 0 then "- none" else ($ready | take(2)[] | "- " + .id + ": " + (.title // "" | one)) end),
       "",
       "Last decisions:",
-      (if ($outcome_rows | length) == 0 then "- none recorded" else
+      (if $told == "1" then
+        ([ $history | splits("\n") | select(length > 0) | (fromjson? // empty) ]
+         | if length == 0 then "- none recorded" else reverse[]
+             | "- " + .task + " (captain " + (if .told == "yes" then "told" elif .told == "pending" then "not told yet" else "not told" end) + "): " + (.summary | one) end)
+       elif ($outcome_rows | length) == 0 then "- none recorded" else
         ($outcome_rows | .[-4:] | reverse[]
          | "- " + (.task // "fleet" | tostring) + " " + (.verdict // "?" | tostring) + ": " + (.summary // "" | one)) end)
     ]

@@ -28,14 +28,17 @@ SH
 
 # The engine. $FM_HOME/stub-mode: decide (default), captain, follow (leaves two
 # follow-ups), silent (no DECISION line), fail (exit 1), held (wait for
-# $FM_HOME/release first). Each call saves its message as engine/<n>.
+# $FM_HOME/release first), capped (stop at the bound on model calls until
+# resumed). Each call saves its message as engine/<n> and its arguments beside it.
 cat > "$FAKEBIN/claude" <<'SH'
 #!/usr/bin/env bash
 mkdir -p "$FM_HOME/engine"
+args=$*
 while [ "$#" -gt 0 ]; do [ "$1" != -p ] || msg=$2; shift; done
 n=1; while ! mkdir "$FM_HOME/engine/$n.d" 2>/dev/null; do n=$((n + 1)); done
 printf '%s\n' "$msg" > "$FM_HOME/engine/$n"
 printf '%s %s\n' "$FM_SUPERVISION_ACTOR" "$FM_LEASE_HOLDER_PID" > "$FM_HOME/engine/$n.d/actor"
+printf '%s\n' "$args" > "$FM_HOME/engine/$n.d/args"
 mode=$(cat "$FM_HOME/stub-mode" 2>/dev/null || echo decide)
 if [ "$mode" = held ]; then
   : > "$FM_HOME/engine/$n.d/started"
@@ -43,6 +46,9 @@ if [ "$mode" = held ]; then
   mode=decide
 fi
 case "$mode" in
+  capped)
+    case "$args" in *--resume*) ;; *) echo '{"type":"result","subtype":"error_max_turns","is_error":true,"num_turns":13}'; exit 1 ;; esac
+    text='DECISION {"verdict":"captain","summary":"stopped half way","captain":"The import is half done.","started":["asked for a rebuild"],"follow_ups":[]}' ;;
   fail) echo "usage limit reached" >&2; exit 1 ;;
   silent) text='I looked at it.' ;;
   captain) text='DECISION {"verdict":"captain","summary":"the fix is ready","captain":"The fix is ready for review: https://example.test/pull/1","started":[],"follow_ups":[]}' ;;

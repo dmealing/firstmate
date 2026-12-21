@@ -18,7 +18,7 @@
 #   runs it, and everywhere else nothing a supervisor does depends on them.
 #
 #   Rule table (first match wins):
-#     heartbeat                                   script  heartbeat-reconcile
+#     heartbeat                                   model   heartbeat-review
 #     stale                                       script  stale-peek
 #     check inbox:* | mail*                       model   captain-message
 #     check contribution-*                        model   contribution-signal
@@ -36,7 +36,10 @@
 #     signal payload marked needs-decision: with no needs-decision line, unless
 #       another line already needs a model        model   needs-decision-marker
 #     signal, by each line's verb:
-#       working | paused                          record  progress
+#       working | paused from a second mate, unless tagged [for=none]
+#         (its own words may hold a finding or a request)
+#                                                 model   mate-progress
+#       working | paused otherwise                record  progress
 #       captain-held                              record  held-receipt
 #       resolved                                  script  resolved-key
 #       any line tagged [for=captain] [class=outcome]
@@ -47,6 +50,8 @@
 #       needs-decision [for=firstmate]            model   firstmate-question
 #       blocked                                   model   blocked
 #       failed                                    model   failed
+#       done from a second mate, tagged [for=none]
+#         (its own home lands that work)          record  progress
 #       done on a scout                           model   scout-done
 #       done on a ship with yolo on whose line reports checks green
 #                                                 script  ship-done-green-approved
@@ -72,7 +77,7 @@
 #   config/fleet-ledger exists, and it always exits 0 so a caller's result never
 #   depends on it. bin/fm-wake-drain.sh calls it before every presentation, so
 #   the actor that drains a row (FM_SUPERVISION_ACTOR, main when unset) is
-#   recorded beside the verdict.
+#   recorded beside the verdict, as is the time the row was queued.
 #   list-queue prints one `<epoch> TAB <seq> TAB <task or -> TAB <kind> TAB
 #   <class> TAB <rule>` line for every row now in the queue and records nothing.
 #   A signal row's lines are those the drain has not yet presented from the
@@ -111,7 +116,14 @@ route_signal_line() {
   text=${text# }
   case "$line" in *:*) ;; *) text='' ;; esac
   case "$verb" in
-    working|paused) verdict record progress; return ;;
+    working|paused)
+      # Only a tag the line itself carries counts, never the verb's default.
+      case "$task_kind:$head" in
+        secondmate:*\[for=none\]*) verdict record progress ;;
+        secondmate:*) verdict model mate-progress ;;
+        *) verdict record progress ;;
+      esac
+      return ;;
     captain-held) verdict record held-receipt; return ;;
   esac
   if [ "$verb" = resolved ]; then verdict script resolved-key; return; fi
@@ -132,6 +144,7 @@ route_signal_line() {
     blocked) verdict model blocked; return ;;
     failed) verdict model failed; return ;;
     done)
+      case "$task_kind:$head" in secondmate:*\[for=none\]*) verdict record progress; return ;; esac
       if [ "$task_kind" = scout ]; then verdict model scout-done; return; fi
       if [ "$task_kind" = ship ] && [ "$yolo" = on ]; then
         case "$text" in *"checks green"*) verdict script ship-done-green-approved; return ;; esac
@@ -170,7 +183,7 @@ route_signal_lines() {
 route() {
   local kind=$1 key=$2 lines=$3 task_kind=$4 yolo=$5 payload=$6
   case "$kind" in
-    heartbeat) verdict script heartbeat-reconcile ;;
+    heartbeat) verdict model heartbeat-review ;;
     stale) verdict script stale-peek ;;
     check)
       case "$key" in
@@ -276,7 +289,7 @@ log_queue() {
     case "$seq" in ''|*[!0-9]*) continue ;; esac
     [ "$seq" -gt "$high" ] || continue
     classify_row "$row"
-    batch="$batch$ROUTER_SEQ"$'\t'"${ROUTER_TASK:--}"$'\t'"$ROUTER_KIND"$'\t'"$ROUTER_CLASS"$'\t'"$ROUTER_RULE"$'\t'"$actor"$'\n'
+    batch="$batch$ROUTER_SEQ"$'\t'"${ROUTER_TASK:--}"$'\t'"$ROUTER_KIND"$'\t'"$ROUTER_CLASS"$'\t'"$ROUTER_RULE"$'\t'"$actor"$'\t'"${row%%$'\t'*}"$'\n'
     [ "$seq" -le "$top" ] || top=$seq
   done < "$queue"
   if [ -n "$batch" ] \

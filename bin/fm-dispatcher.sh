@@ -112,9 +112,7 @@ $(fm_pid_identity "$WATCHER" 2>/dev/null)"
 
 # --- events -------------------------------------------------------------------
 # epoch seq task kind class rule, one row a line, for every row free to take.
-# The router's `script` verdicts name work a script could do; a rule with no
-# such script yet goes to a model, as does a question for the captain, which has
-# to be filed as a hold before the page can show it.
+# fm_dispatch_class_awk owns what a decision worker does with each verdict.
 free_rows() {
   local taken="$DISPATCH/taken" age limit mark
   cat "$EVENTS"/*/rows > "$taken" 2>/dev/null
@@ -126,14 +124,13 @@ free_rows() {
   grep -F '"event":"decision.made"' "$STATE/fleet-ledger.jsonl" 2>/dev/null \
     | jq -r '.wakes[]? // empty' 2>/dev/null > "$DISPATCH/journaled"
   mark=$(number "$(cat "$STATE/.router-verdict-seq" 2>/dev/null)" 0)
+  # shellcheck disable=SC2154 # Set by fm-dispatcher-lib.sh.
   awk -F '\t' -v OFS='\t' -v taken="$taken" -v journaled="$DISPATCH/journaled" -v mark="$mark" '
     BEGIN { while ((getline line < taken) > 0) busy[line] = 1; while ((getline line < journaled) > 0) told[line] = 1 }
     ($2 in busy) { next }
     # Queued again after its decision was journaled: acknowledge it, no more.
     (($1 "-" $2) in told) { $5 = "record"; $6 = "journaled" }
-    $6 == "resolved-key" { $5 = "record" }
-    $6 == "captain-question" { $5 = "model" }
-    $5 == "script" { $5 = "model" }
+    '"$fm_dispatch_class_awk"'
     # A row that leaves no journal line leaves once its verdict is in the ledger.
     $5 == "record" && $6 != "journaled" && $2 > mark { next }
     { print }
@@ -412,6 +409,9 @@ notice_lost() {
 }
 
 unit() {
+  local login=''
+  # A login kept outside the default directory is found only by its variable.
+  [ -z "${CLAUDE_CONFIG_DIR:-}" ] || login=" \"CLAUDE_CONFIG_DIR=$CLAUDE_CONFIG_DIR\""
   cat <<UNIT
 [Unit]
 Description=Firstmate dispatcher
@@ -419,7 +419,7 @@ StartLimitIntervalSec=0
 
 [Service]
 ExecStart="$SCRIPT_DIR/fm-dispatcher.sh" run
-Environment="FM_HOME=$FM_HOME" "PATH=$PATH"
+Environment="FM_HOME=$FM_HOME" "PATH=$PATH"$login
 Restart=always
 RestartSec=5
 RestartPreventExitStatus=78

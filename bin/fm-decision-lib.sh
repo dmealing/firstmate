@@ -12,13 +12,51 @@ fm_decision_home_rules() {  # <config-dir>
   if [ -s "$1/branch-prompt-include.md" ]; then cat "$1/branch-prompt-include.md"; else printf '(none)\n'; fi
 }
 
+# Print each line of stdin whole, or cut at <limit> characters with a marker that
+# says how much is missing and where the rest is: a silent cut once hid the one
+# sentence the captain needed. With <first-line-number>, the marker names the line.
+fm_decision_lines() {  # <limit> <where> [<prefix>] [<first-line-number>]
+  jq -Rr --argjson max "$1" --arg where "$2" --arg prefix "${3:-}" --argjson first "${4:-0}" '
+    $prefix + (if length > $max then .[:$max] + " [cut here: \(length - $max) more characters, in "
+      + (if $first > 0 then "line \($first + input_line_number - 1) of " else "" end) + $where + "]" else . end)'
+}
+
+# The new status lines an event is about, whole up to 2,000 characters each.
+fm_decision_event_lines() {  # <lines-file> <status-file>
+  local n first at
+  [ -s "$1" ] || return 0
+  n=$(awk 'END { print NR }' "$1")
+  first=1
+  if [ "$n" -gt 20 ]; then first=$((n - 19)); fi
+  at=$(grep -nxF -- "$(sed -n "${first}p" "$1")" "$2" 2>/dev/null | tail -n 1 | cut -d: -f1)
+  printf 'New status lines, oldest first:\n'
+  [ "$first" = 1 ] || printf -- '- (%s older new lines left off, just before line %s of %s: read them)\n' "$((first - 1))" "${at:-?}" "$2"
+  tail -n "+$first" "$1" | fm_decision_lines 2000 "$2" '- ' "${at:-0}"
+}
+
+# The limits of one conversation: a bound on its model calls, and no way to lift
+# the fleet's quota limits, which only the captain's own chat message may do.
+fm_decision_engine_limits() {
+  export FM_SUPERVISION_ENGINE_MAX_TURNS=${FM_DECISION_MAX_TURNS:-12}
+  export FM_SUPERVISION_ENGINE_DENY='Bash(*quota* override*)'
+}
+
+# Set when a turn stopped at that bound instead of ending.
+fm_decision_hit_limit() {  # <engine-result-file>
+  # Compared as text: jq -e succeeds on the empty file a dead engine leaves.
+  [ "$(jq -r '.subtype? // empty' "$1" 2>/dev/null)" = error_max_turns ]
+}
+
+fm_decision_closing_message='You have used every model call this event gets. Run nothing more. End now with the one DECISION line: list under started only commands that ran and succeeded, put anything unfinished under follow_ups with a time, and write captain words when the captain needs to know something you did not get to.'
+
 fm_decision_meta() {  # <state-dir> <task> <field>
   [ -f "$1/$2.meta" ] && [ ! -L "$1/$2.meta" ] || return 0
   sed -n "s/^$3=//p" "$1/$2.meta" | head -n 1
 }
 
 # The journal and the older outcome store as one list of decisions, oldest
-# first: {epoch, task, verdict, summary, told}. `told` states delivery as a
+# first: {epoch, task, verdict, summary, told}. `summary` is the words the captain
+# got when there are any, else the journal's summary. `told` states delivery as a
 # fact: yes, no, or pending while Quarterdeck has not taken the words.
 fm_decision_history() {  # <state-dir> [<before-epoch>]
   local state=$1 before=${2:-} pending='' f
@@ -33,7 +71,7 @@ fm_decision_history() {  # <state-dir> [<before-epoch>]
     ($pending | split(" ")) as $waiting
     | fromjson? | select(type == "object")
     | select((.silent // false) != true and .verdict != "notice")
-    | {epoch: (.ts // .epoch // 0), task: (.task // "fleet"), verdict: (.verdict // "?"), summary: (.summary // ""),
+    | {epoch: (.ts // .epoch // 0), task: (.task // "fleet"), verdict: (.verdict // "?"), summary: ((if (.captain // "") != "" then .captain else .summary // "" end) | gsub("[[:space:]]+"; " ")),
        told: (if .decision and (.decision as $d | $waiting | index($d)) then "pending"
               elif .verdict == "captain" or .verdict == "failed" then "yes" else "no" end)}
     | select($before == 0 or .epoch < $before)' 2>/dev/null | jq -sc 'sort_by(.epoch)[]'
@@ -42,8 +80,9 @@ fm_decision_history() {  # <state-dir> [<before-epoch>]
 fm_decision_told_words='(if .told == "yes" then "the captain was told" elif .told == "pending" then "written for the captain, not delivered yet" else "the captain was not told" end)'
 
 # <status-file> may be a cut copy, so a replay shows the task as it was.
-fm_decision_task_card() {  # <home-dir> <state-dir> <task> <status-file> [<before-epoch>]
-  local home=$1 state=$2 task=$3 status=$4 before=${5:-} kind project pr yolo title open n brief intent
+# Lines of <event-lines-file> are in the event already, so the card leaves them out.
+fm_decision_task_card() {  # <home-dir> <state-dir> <task> <status-file> [<before-epoch>] [<event-lines-file>]
+  local home=$1 state=$2 task=$3 status=$4 before=${5:-} event=${6:-/dev/null} kind project pr yolo title open n brief intent history urls line
   kind=$(fm_decision_meta "$state" "$task" kind)
   project=$(fm_decision_meta "$state" "$task" project)
   pr=$(fm_decision_meta "$state" "$task" pr)
@@ -55,7 +94,8 @@ fm_decision_task_card() {  # <home-dir> <state-dir> <task> <status-file> [<befor
   brief="$home/data/$task/brief.md"
   if [ -f "$brief" ] && [ "$kind" != secondmate ]; then
     printf 'brief=%s\n' "$brief"
-    intent=$(awk '/^## Captain.s intent/ { on = 1; next } on && /^#/ { exit } on && NF { printf "%s%s", sep, $0; sep = " " }' "$brief" | cut -c1-600)
+    intent=$(awk '/^## Captain.s intent/ { on = 1; next } on && /^#/ { exit } on && NF { printf "%s%s", sep, $0; sep = " " }' "$brief" \
+      | fm_decision_lines 1200 "$brief")
     [ -z "$intent" ] || printf 'The captain asked for: %s\n' "$intent"
   fi
   open=$(status_open_decisions "$status" "${kind:-ship}" 2>/dev/null)
@@ -63,15 +103,31 @@ fm_decision_task_card() {  # <home-dir> <state-dir> <task> <status-file> [<befor
   if [ -z "$open" ]; then
     printf -- '- none\n'
   else
-    printf '%s\n' "$open" | tail -n 8 | awk -F'\t' '{ print "- [" $1 "] " $2 ": " $3 }' | cut -c1-240
+    printf '%s\n' "$open" | tail -n 8 | awk -F'\t' '{ print "- [" $1 "] " $2 ": " $3 }' | fm_decision_lines 400 "$status"
     n=$(printf '%s\n' "$open" | awk 'END { print NR }')
     [ "$n" -le 8 ] || printf -- '- (%s older open questions left off)\n' "$((n - 8))"
   fi
-  printf 'Recent status lines, oldest first:\n'
-  tail -n 5 "$status" 2>/dev/null | cut -c1-400 | sed 's/^/- /'
-  printf 'Earlier decisions on this task, oldest first:\n'
-  n=$(fm_decision_history "$state" "$before" | jq -r --arg t "$task" "
-    select(.task == \$t) | \"- \" + (.epoch | strftime(\"%m-%d %H:%MZ\")) + \" (\" + $fm_decision_told_words + \"): \" + .summary[0:200]" 2>/dev/null | tail -n 5)
+  printf 'Status lines before this event, oldest first:\n'
+  n=$(tail -n 40 "$status" 2>/dev/null | { if [ -s "$event" ]; then grep -vxF -f "$event"; else cat; fi; } | tail -n 5)
+  if [ -z "$n" ]; then
+    printf -- '- none\n'
+  else
+    printf '%s\n' "$n" | while IFS= read -r line; do
+      printf '%s\n' "$line" | fm_decision_lines 600 "$status" '- ' "$(grep -nxF -- "$line" "$status" | tail -n 1 | cut -d: -f1)"
+    done
+  fi
+  history=$(fm_decision_history "$state" "$before")
+  # Another task's message counts when it was about the same change.
+  urls=$(grep -oE 'https?://[^][ )>",;]+' "$event" 2>/dev/null | sed 's/[.:]*$//' | sort -u)
+  printf 'What the captain was last told on this task, oldest first:\n'
+  n=$(printf '%s\n' "$history" | jq -r --arg t "$task" --arg urls "$urls" "
+    (\$urls | split(\"\n\") | map(select(. != \"\"))) as \$u | .summary as \$s
+    | select(.told != \"no\" and (.task == \$t or any(\$u[]; . as \$one | \$s | contains(\$one))))
+    | \"- \" + (.epoch | strftime(\"%m-%d %H:%MZ\")) + (if .told == \"pending\" then \" (not delivered yet)\" else \"\" end) + \": \" + \$s" 2>/dev/null | tail -n 4)
+  printf '%s\n' "${n:-- nothing recorded}" | fm_decision_lines 500 "$state/fleet-ledger.jsonl or $state/branch-outcomes.jsonl"
+  printf 'Decisions on this task the captain was not told about, oldest first:\n'
+  n=$(printf '%s\n' "$history" | jq -r --arg t "$task" '
+    select(.told == "no" and .task == $t) | "- " + (.epoch | strftime("%m-%d %H:%MZ")) + ": " + .summary[0:200]' 2>/dev/null | tail -n 3)
   printf '%s\n' "${n:-- none recorded}"
 }
 

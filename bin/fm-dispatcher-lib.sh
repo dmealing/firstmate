@@ -16,24 +16,42 @@
 #
 # RECORDS, all under state/dispatch/:
 #   beat                 the epoch of the last tick
+#   running              the dispatcher took the queue; gone after the hand-back
 #   watcher              the watcher child's pid and process identity
 #   starts               one epoch per service start (the crash-loop check)
 #   events/<id>/         one event being handled:
 #     rows               its wake sequence numbers, one a line
 #     queue              those queue rows, verbatim
 #     task class rule    single values ("-" when the event names no task)
+#     group              what later rows must match to join this event
 #     follow-ups         ids of the follow-ups this event fires
 #     worker             the decision worker's pid and process identity
 #     attempts           engine attempts started
 #     not-before         epoch before which no worker is started
 #     cursor lines       the status span the decision was shown
 #     outcome.json       what was decided; from here on no model is needed
+#     message prompt closing result.json errors
+#                        the conversation, rewritten by each try
 #     done-<step>        a settle step already finished
 #   outbox/<id>.json     news Quarterdeck has not accepted yet
 #   followups/<id>.json  waiting follow-ups (bin/fm-followup.sh)
 #   engine-failures      one byte per engine failure since the last success
 #   stalled              news of a stuck event is out; gone once none is stuck
 #   catch-up-seen        how much of the journal the session has been shown
+#   parked               the session's Stop hook is waiting beside the dispatcher
+#   list taken journaled snapshot, watcher.out, watcher.err, worker.log
+#                        scratch and logs, rewritten or appended as it runs
+
+# What a decision worker does with a router verdict, as awk rules over the class
+# in $5 and the rule in $6. The router names a command for a `script` verdict but
+# nothing runs it on its own, so a conversation does; a hold answered or parked is
+# already recorded by the command that did it; and a question for the captain goes
+# to a conversation, which checks what already waits before it adds one.
+# shellcheck disable=SC2034,SC2016 # Read by sourcing callers; the $ are awk's.
+fm_dispatch_class_awk='
+  $6 == "resolved-key" { $5 = "record" }
+  $6 == "captain-question" { $5 = "model" }
+  $5 == "script" { $5 = "model" }'
 
 fm_dispatcher_enabled() {  # <config-dir>
   [ -f "$1/dispatcher" ]
@@ -91,7 +109,8 @@ fm_dispatch_held_rows() {  # <state-dir>
   local dir
   [ -d "$1/dispatch/events" ] || return 0
   for dir in "$1/dispatch/events"/*/; do
-    [ -f "${dir}rows" ] && fm_dispatch_worker_live "${dir%/}" || continue
+    [ -f "${dir}rows" ] || continue
+    fm_dispatch_worker_live "${dir%/}" || continue
     tr '\n' ' ' < "${dir}rows"
   done
 }

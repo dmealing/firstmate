@@ -16,6 +16,8 @@
 #   conversation; and writes outcome.json. A conversation that ends without a
 #   usable DECISION line is started once more, and told so, on the next run.
 #   After the second the outcome is `failed`, which the captain is shown.
+#   A conversation stopped at its bound on model calls gets one more call, to
+#   say what it did and what is left.
 #   An event the router can settle needs no conversation: `record` changes
 #   nothing beyond the acknowledgement, and `show` puts the line on Quarterdeck.
 #
@@ -29,7 +31,8 @@
 #
 # Settings: FM_DISPATCHER_SLOTS (default 4) decisions at once on this machine,
 # counted in FM_DISPATCHER_SLOT_DIR (default: this user's runtime directory);
-# FM_DECISION_TIMEOUT seconds per conversation (default 1200).
+# FM_DECISION_TIMEOUT seconds per conversation (default 1200);
+# FM_DECISION_MAX_TURNS model calls per conversation (default 12).
 #
 # Exit: 0 the event is finished, 75 not started because a slot or the lease was
 # taken, 1 anything else; the dispatcher starts it again.
@@ -146,11 +149,8 @@ capture_lines() {
 
 event_text() {
   local id
-  cut -f3- "$DIR/queue" | awk -F '\t' '{ print "- " $1 " " $2 ": " $3 }' | cut -c1-600
-  if [ -s "$DIR/lines" ]; then
-    printf 'New status lines, oldest first:\n'
-    tail -n 12 "$DIR/lines" | cut -c1-600 | sed 's/^/- /'
-  fi
+  cut -f3- "$DIR/queue" | awk -F '\t' '{ print "- " $1 " " $2 ": " $3 }' | fm_decision_lines 2000 "$DIR/queue"
+  fm_decision_event_lines "$DIR/lines" "$STATUS_FILE"
   while IFS= read -r id; do
     printf 'Follow-up left by an earlier decision, now due: %s\n' "$("$SCRIPT_DIR/fm-followup.sh" text "$id")"
   done < "$DIR/follow-ups"
@@ -159,7 +159,7 @@ event_text() {
   fi
   # One read a decision would otherwise spend a turn on.
   if [ "$TASK" != - ] && [ -f "$STATE/$TASK.meta" ]; then
-    printf 'Current state: %s\n' "$("$SCRIPT_DIR/fm-crew-state.sh" "$TASK" 2>/dev/null | head -n 1 | cut -c1-600)"
+    printf 'Current state: %s\n' "$("$SCRIPT_DIR/fm-crew-state.sh" "$TASK" 2>/dev/null | head -n 1 | fm_decision_lines 600 "the output of bin/fm-crew-state.sh $TASK")"
   fi
 }
 
@@ -167,9 +167,9 @@ build_message() {
   local seq kind key epoch
   IFS=$'\t' read -r epoch seq kind key _ < "$DIR/queue"
   fm_decision_home_rules "$CONFIG"
-  printf '\n# STATE CARD\n\n%s\n' "$("$SCRIPT_DIR/fm-state-card.sh" 2>/dev/null || printf '(no state card)')"
+  printf '\n# STATE CARD\n\n%s\n' "$("$SCRIPT_DIR/fm-state-card.sh" --told 2>/dev/null || printf '(no state card)')"
   event_text | fm_decision_event "$seq" "$kind" "$key" "$epoch"
-  [ "$TASK" = - ] || fm_decision_task_card "$FM_HOME" "$STATE" "$TASK" "${STATUS_FILE:-/dev/null}"
+  [ "$TASK" = - ] || fm_decision_task_card "$FM_HOME" "$STATE" "$TASK" "${STATUS_FILE:-/dev/null}" '' "$DIR/lines"
 }
 
 log_turn() {  # <verdict> <rc>
@@ -180,7 +180,7 @@ log_turn() {  # <verdict> <rc>
 }
 
 decide() {
-  local rc session
+  local rc session model
   ATTEMPT=$(cat "$DIR/attempts" 2>/dev/null) || ATTEMPT=0
   case "$ATTEMPT" in ''|*[!0-9]*) ATTEMPT=0 ;; esac
   if [ "$ATTEMPT" -ge "$MAX_ATTEMPTS" ]; then
@@ -203,9 +203,19 @@ decide() {
   build_message > "$DIR/message" || exit 1
   "$SCRIPT_DIR/fm-branch-prompt.sh" --decision > "$DIR/prompt" || exit 1
   session=$(cat /proc/sys/kernel/random/uuid 2>/dev/null || uuidgen) || exit 1
-  fm_supervision_engine_turn claude "$(fm_dispatcher_model "$CONFIG")" "$DIR/prompt" "$DIR/message" "$session" new \
+  model=$(fm_dispatcher_model "$CONFIG")
+  fm_decision_engine_limits
+  fm_supervision_engine_turn claude "$model" "$DIR/prompt" "$DIR/message" "$session" new \
     "${FM_DECISION_TIMEOUT:-1200}" "$DIR/result.json" "$DIR/errors"
   rc=$?
+  if fm_decision_hit_limit "$DIR/result.json"; then
+    log_turn capped "$rc"
+    # shellcheck disable=SC2154 # Set by fm-decision-lib.sh.
+    printf '%s\n' "$fm_decision_closing_message" > "$DIR/closing"
+    FM_SUPERVISION_ENGINE_MAX_TURNS=1 fm_supervision_engine_turn claude "$model" "$DIR/prompt" "$DIR/closing" "$session" resume \
+      "${FM_DECISION_TIMEOUT:-1200}" "$DIR/result.json" "$DIR/errors"
+    rc=$?
+  fi
   if fm_decision_parse "$DIR/result.json" | write_outcome; then
     rm -f "$STATE/dispatch/engine-failures"
     log_turn handled "$rc"
@@ -281,7 +291,9 @@ if [ "$VERDICT" != recorded ]; then
     if ! fm_dispatch_journaled "$STATE" "$ID"; then
       jq -c --arg id "$ID" --arg class "$CLASS" --arg rule "$RULE" --argjson attempts "$(cat "$DIR/attempts" 2>/dev/null || echo 0)" \
         --arg wakes "$(cut -f1,2 "$DIR/queue" | tr '\t' '-' | tr '\n' ' ')" \
-        '{event: $id, wakes: ($wakes | split(" ") | map(select(. != ""))), class: $class, rule: $rule, attempts: $attempts, verdict, summary, started}' \
+        --argjson woke "$(head -n 1 "$DIR/queue" | cut -f1)" \
+        '{event: $id, woke: $woke, wakes: ($wakes | split(" ") | map(select(. != ""))), class: $class, rule: $rule, attempts: $attempts, verdict, summary, started}
+          + (if .captain == "" then {} else {captain: .captain[0:600]} end)' \
         "$DIR/outcome.json" | "$SCRIPT_DIR/fm-fleet-ledger.sh" decision_made "$TASK" || exit 1
       fm_dispatch_journaled "$STATE" "$ID" || exit 1
     fi

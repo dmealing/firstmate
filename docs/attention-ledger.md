@@ -79,6 +79,9 @@ It lists this home's page keys once, publishes every open captain call whose ite
 A failure to reach the page is reported and never changes the backlog; the next sync retries it.
 Per-key records live under `state/attention/items/`.
 
+`bin/fm-attention.sh news` posts an item of kind `info` that asks nothing, keyed `fm-news:<home-id>:<id>`.
+It is how the opt-in [dispatcher](dispatcher.md) tells the captain something; `sync` leaves these items alone, and posting the same id again changes the item instead of adding one.
+
 When a task is cleaned up, `bin/fm-teardown.sh` raises one `check: hold-sibling <id>` notification for each open captain call whose recorded origin is that task, so a call its finished work left behind is re-checked instead of lingering.
 
 ## Answers coming back

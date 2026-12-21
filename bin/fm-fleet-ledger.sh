@@ -29,14 +29,15 @@
 #   fm-fleet-ledger.sh cleaned_up <task>
 #   fm-fleet-ledger.sh capture
 #   fm-fleet-ledger.sh appended <config> <state>/<task>.status
-#   fm-fleet-ledger.sh router_verdicts < <seq TAB task TAB kind TAB class TAB rule TAB actor lines>
+#   fm-fleet-ledger.sh router_verdicts < <seq TAB task TAB kind TAB class TAB rule TAB actor TAB woke lines>
 #   fm-fleet-ledger.sh decision_made <task>|- < <one JSON object>
 #
 # decision_made appends one decision.made record holding the object's fields; a
 # task of `-` becomes null. It refuses anything but an object with an `event`.
 #
 # router_verdicts appends one router.verdict record per well-formed stdin line;
-# a task of `-` becomes null and a malformed line is skipped.
+# a task of `-` becomes null and a malformed line is skipped. `woke` is the epoch
+# the notification was queued, null when the line does not give one.
 #
 # capture appends one task.status record for every complete (newline-ended)
 # line added to a state/<task>.status log since that task's byte offset in
@@ -245,14 +246,15 @@ case "$cmd" in
     fi
     ;;
   router_verdicts)
-    while IFS=$'\t' read -r seq task kind class rule actor; do
+    while IFS=$'\t' read -r seq task kind class rule actor woke; do
       case "$seq" in ''|*[!0-9]*) continue ;; esac
       [ "$task" != - ] || task=''
       [ -z "$task" ] || task_ok "$task" || continue
       case "$kind:$class:$rule:$actor" in *[!a-z0-9:_-]*) continue ;; esac
+      case "$woke" in ''|*[!0-9]*) woke=null ;; esac
       append router.verdict "$task" \
-        '{task: ($task | n), seq: ($seq | tonumber), kind: $kind, class: $class, rule: $rule, actor: $actor}' \
-        --arg seq "$seq" --arg kind "$kind" --arg class "$class" --arg rule "$rule" --arg actor "$actor" || rc=1
+        '{task: ($task | n), seq: ($seq | tonumber), kind: $kind, class: $class, rule: $rule, actor: $actor, woke: $woke}' \
+        --arg seq "$seq" --arg kind "$kind" --arg class "$class" --arg rule "$rule" --arg actor "$actor" --argjson woke "$woke" || rc=1
     done <<< "$VERDICTS"
     ;;
   decision_made)

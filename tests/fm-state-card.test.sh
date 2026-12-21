@@ -157,9 +157,26 @@ test_blocked_counts_once_and_workers_show_age() {
   pass "blocked work counts once and live workers show their age"
 }
 
+test_told_reads_the_journal_and_says_what_was_delivered() {
+  local home="$TMP_ROOT/told" out
+  make_home "$home" 1 0 0 0 0 1
+  jq -cn --argjson now "$NOW" '
+    {ts: ($now - 60), event: "decision.made", task: "w0", decision: "e1", verdict: "captain", summary: "asked", captain: "Blue or green?"},
+    {ts: ($now - 30), event: "decision.made", task: "w0", decision: "e2", verdict: "routine", summary: "still building"},
+    {ts: ($now + 30), event: "decision.made", task: "w0", decision: "e3", verdict: "routine", summary: "from the future"}' \
+    > "$home/state/fleet-ledger.jsonl"
+  out=$(card "$home" --told)
+  assert_contains "$out" '- w0 (captain told): Blue or green?' "the words the captain got are on the card"
+  assert_contains "$out" '- w0 (captain not told): still building' "a silent decision says so"
+  assert_not_contains "$out" 'from the future' "a decision after --now is left out"
+  assert_not_contains "$(card "$home")" 'Blue or green?' "without --told the card is the outcome store's"
+  pass "--told adds the journal and states what reached the captain"
+}
+
 fm_test_run \
   test_blocked_counts_once_and_workers_show_age \
   test_byte_identical_while_records_unchanged \
   test_section_and_card_caps \
   test_fourteen_day_rule_and_newest_first \
-  test_posture_and_rejects_foreign_input
+  test_posture_and_rejects_foreign_input \
+  test_told_reads_the_journal_and_says_what_was_delivered
