@@ -25,7 +25,9 @@
 # list    One line per waiting follow-up.
 # match   Print the ids that <task> reaching any of <state>... fires.
 # queue-due  Queue a `check followup:<task>:<id>` notification for each follow-up
-#         whose time has come. A queued one is kept until its event is handled
+#         whose time has come or whose task is already in its state (the last
+#         status line says so, or the journal holds its merge). Adding such a
+#         follow-up queues it the same way. A queued one is kept until its event is handled
 #         (`drop`), or until its notification is gone from the queue.
 # queue-all  Queue every follow-up at once. Used when the dispatcher is switched
 #         off, since nothing else watches for them.
@@ -44,6 +46,8 @@ CONFIG="${FM_CONFIG_OVERRIDE:-$FM_HOME/config}"
 DIR="$STATE/dispatch/followups"
 # shellcheck source=bin/fm-wake-lib.sh
 . "$SCRIPT_DIR/fm-wake-lib.sh"
+# shellcheck source=bin/fm-classify-lib.sh
+. "$SCRIPT_DIR/fm-classify-lib.sh"
 # shellcheck source=bin/fm-dispatcher-lib.sh
 . "$SCRIPT_DIR/fm-dispatcher-lib.sh"
 
@@ -60,10 +64,29 @@ epoch_of() {  # <UTC time or epoch>
   esac
 }
 
+# Whether <task> is in <state> now: its last status line says so, or the journal
+# holds its merge (a PR or a local landing). Neither `any` nor `stopped` is a
+# state that lasts, so only an event can fire those.
+reached_now() {  # <task> <state>
+  local line verb
+  case "$2" in
+    ''|any|stopped) return 1 ;;
+    merged) grep -F '"event":"task.merged"' "$STATE/fleet-ledger.jsonl" 2>/dev/null | grep -qF "\"task\":\"$1\"" ;;
+    *)
+      [ -f "$STATE/$1.status" ] || return 1
+      line=$(tail -n 1 "$STATE/$1.status")
+      status_line_verb "$line" verb
+      [ "$verb" = "$2" ]
+      ;;
+  esac
+}
+
 store() {  # <id> <task> <state> <at-epoch> <consider>
+  local state=$3 at=$4
   [ ! -e "$DIR/$1.json" ] || return 0
   mkdir -p "$DIR" || return 1
-  jq -cn --arg id "$1" --arg task "$2" --arg state "$3" --arg at "$4" --arg consider "$5" \
+  if [ -n "$state" ] && reached_now "$2" "$state"; then state='' at=$(date +%s); fi
+  jq -cn --arg id "$1" --arg task "$2" --arg state "$state" --arg at "$at" --arg consider "$5" \
     '{id: $id, task: $task, state: $state, at: ($at | if . == "" then null else tonumber end), consider: $consider[0:500], created: (now | floor)}' \
     > "$DIR/$1.tmp.$$" && mv -f "$DIR/$1.tmp.$$" "$DIR/$1.json"
 }
@@ -161,7 +184,8 @@ case "$cmd" in
         # Its notification was handled elsewhere once no queue row or event names it.
         grep -qF ":$id	" "$STATE/.wake-queue" "$STATE"/dispatch/events/*/queue 2>/dev/null \
           || grep -qxF "$id" "$STATE"/dispatch/events/*/follow-ups 2>/dev/null || rm -f "$f"
-      elif [ "$cmd" = queue-all ] || [ "$(jq -r --argjson now "$now" '.at != null and .at <= $now' "$f")" = true ]; then
+      elif [ "$cmd" = queue-all ] || [ "$(jq -r --argjson now "$now" '.at != null and .at <= $now' "$f")" = true ] \
+        || { reached_now "$(jq -r .task "$f")" "$(jq -r '.state // ""' "$f")" && ! grep -qxF "$id" "$STATE"/dispatch/events/*/follow-ups 2>/dev/null; }; then
         queue_one "$f" || rc=1
       fi
     done

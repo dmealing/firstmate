@@ -27,6 +27,7 @@
 #     follow-ups         ids of the follow-ups this event fires
 #     worker             the decision worker's pid and process identity
 #     attempts           engine attempts started
+#     engine-pid         the running engine's pid and identity; stopped before a retry
 #     not-before         epoch before which no worker is started
 #     cursor lines       the status span the decision was shown
 #     outcome.json       what was decided; from here on no model is needed
@@ -53,6 +54,8 @@ fm_dispatch_class_awk='
   $6 == "resolved-key" { $5 = "record" }
   $6 == "captain-question" || $6 == "hold-due" { $5 = "model" }
   $5 == "script" { $5 = "model" }'
+
+_FM_DISPATCHER_LIB_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 
 fm_dispatcher_enabled() {  # <config-dir>
   [ -f "$1/dispatcher" ]
@@ -89,6 +92,29 @@ fm_dispatch_process_live() {  # <file>
 
 fm_dispatch_worker_live() {  # <event-dir>
   fm_dispatch_process_live "$1/worker"
+}
+
+# Stop the engine a dead worker left running for an event, while it still
+# answers to the identity bin/fm-supervision-engine-lib.sh recorded in
+# <event-dir>/engine-pid.
+fm_dispatch_stop_engine() {  # <event-dir>
+  local pid='' identity='' tries=0
+  IFS=$'\t' read -r pid identity < "$1/engine-pid" 2>/dev/null || true
+  rm -f "$1/engine-pid"
+  [ -n "$pid" ] && [ -n "$identity" ] || return 0
+  while [ "$tries" -lt 100 ]; do
+    fm_pid_alive "$pid" && [ "$(fm_pid_identity "$pid" 2>/dev/null | tr '\t\n' '  ' | sed 's/ *$//')" = "$identity" ] || return 0
+    [ "$tries" -gt 0 ] || kill -TERM "$pid" 2>/dev/null || return 0
+    sleep 0.1
+    tries=$((tries + 1))
+  done
+  kill -KILL "$pid" 2>/dev/null || true
+}
+
+# Remove an event's record, and its engine first.
+fm_dispatch_forget() {  # <event-dir>
+  fm_dispatch_stop_engine "$1"
+  rm -rf "$1"
 }
 
 # Three engine failures in a row: the engine, not the event, is the trouble.
@@ -143,6 +169,8 @@ fm_dispatcher_hand_back() {  # <state-dir> <config-dir>
   [ -e "$1/dispatch/running" ] || return 0
   ! fm_dispatcher_owns "$1" "$2" || return 0
   fm_dispatch_stop_watcher "$1"
+  # Nothing watches follow-ups once the home is switched off.
+  fm_dispatcher_enabled "$2" || FM_STATE_OVERRIDE=$1 FM_CONFIG_OVERRIDE=$2 "$_FM_DISPATCHER_LIB_DIR/fm-followup.sh" queue-all >/dev/null 2>&1 || true
   # Gone before the marker is set: a decision that ends after this does the same.
   rm -f "$1/dispatch/running"
   fm_dispatch_reopen_rows "$1" || { : > "$1/dispatch/running"; return 1; }

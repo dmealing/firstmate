@@ -121,6 +121,9 @@ free_rows() {
     age=$(( $(now) - $(fm_path_mtime "$STATE/.main-eligible-rows") ))
     [ "$age" -ge "$limit" ] || cat "$STATE/.main-eligible-rows" >> "$taken"
   fi
+  if fm_wake_branch_grant_live "$STATE/.branch-eligible-rows" "$STATE/.branch-eligible-owner"; then
+    cat "$STATE/.branch-eligible-rows" >> "$taken"
+  fi
   grep -F '"event":"decision.made"' "$STATE/fleet-ledger.jsonl" 2>/dev/null \
     | jq -r '.wakes[]? // empty' 2>/dev/null > "$DISPATCH/journaled"
   mark=$(number "$(cat "$STATE/.router-verdict-seq" 2>/dev/null)" 0)
@@ -297,7 +300,7 @@ stand_down() {
     if [ -s "$dir/outcome.json" ]; then
       "$SCRIPT_DIR/fm-decision.sh" run "${dir##*/}" >> "$DISPATCH/worker.log" 2>&1 || log "event ${dir##*/} is not finished yet"
     else
-      rm -rf "$dir"
+      fm_dispatch_forget "$dir"
     fi
   done
 }
@@ -334,6 +337,7 @@ run() {
     rm -f "$DISPATCH/starts"
     fm_dispatch_news "$STATE" "crash-loop-$(now)" "The dispatcher keeps failing and has stopped" \
       "It started five times in ten minutes, so it will not start again on its own. Supervision goes back to the live session." || true
+    "$SCRIPT_DIR/fm-followup.sh" queue-all || say "some follow-ups could not be queued; see fm-followup.sh list"
     "$SCRIPT_DIR/fm-decision.sh" flush 2>/dev/null || true
     say "started five times in ten minutes; giving up"
     exit 78
@@ -349,6 +353,7 @@ run() {
     fi
     if [ -e "$STATE/.afk" ]; then
       if [ "$away" = 0 ]; then log "standing down for the away record"; stand_down; away=1; fi
+      "$SCRIPT_DIR/fm-followup.sh" queue-due 2>> "$DISPATCH/worker.log" || log "a due follow-up could not be queued"
     else
       [ "$away" = 0 ] || log "resuming"
       away=0

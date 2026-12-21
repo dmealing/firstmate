@@ -31,6 +31,16 @@ is "$(journal | jq -r .verdict)" failed "the journal says it was not handled"
 assert_contains "$(cat "$FM_HOME/page.log")" 'tried twice' "the captain is shown the failed handling"
 pass "a second failure is shown to the captain"
 
+new_home undecided
+echo silent > "$FM_HOME/stub-mode"
+say_status alpha 'done [at=1]: built it'
+for _ in 1 2 3; do dispatcher once; done
+say_status beta 'done [at=1]: tested it'
+for _ in 1 2 3; do dispatcher once; done
+is "$(journal | jq -r .verdict | tr '\n' ' ')" 'failed failed ' "an answered engine without a decision does not count as an outage, so each event fails after its two tries"
+[ ! -e "$S/dispatch/engine-failures" ] || fail "answers without a decision were counted as engine failures"
+pass "undecided answers are not an outage"
+
 new_home outage
 echo fail > "$FM_HOME/stub-mode"
 for t in alpha beta gamma delta; do say_status "$t" "done [at=1]: $t"; done

@@ -106,7 +106,7 @@ leave() {
   [ ! -d "$DIR" ] || rm -f "$DIR/worker"
   # A dispatcher standing down leaves a running event to its worker, so one that
   # ends undecided then is forgotten here. Its rows are still queued.
-  if [ ! -s "$DIR/outcome.json" ] && { ! fm_dispatcher_enabled "$CONFIG" || [ -e "$STATE/.afk" ]; }; then rm -rf "$DIR"; fi
+  if [ ! -s "$DIR/outcome.json" ] && { ! fm_dispatcher_enabled "$CONFIG" || [ -e "$STATE/.afk" ]; }; then fm_dispatch_forget "$DIR"; fi
   # A dispatcher that died meanwhile has already handed the queue back.
   fm_dispatch_reopen_rows "$STATE" || true
 }
@@ -201,8 +201,8 @@ decide() {
     "$SCRIPT_DIR/fm-lease.sh" claim "$TASK" >/dev/null 2>&1 || later 20
     LEASED=1
   fi
+  fm_dispatch_stop_engine "$DIR"
   ATTEMPT=$((ATTEMPT + 1))
-  fm_dispatch_put "$DIR/attempts" "$ATTEMPT" || exit 1
   "$SCRIPT_DIR/fm-wake-drain.sh" > "$DIR/drain" 2>&1 || exit 1
   capture_lines || exit 1
   build_message > "$DIR/message" || exit 1
@@ -210,15 +210,16 @@ decide() {
   session=$(cat /proc/sys/kernel/random/uuid 2>/dev/null || uuidgen) || exit 1
   model=$(fm_dispatcher_model "$CONFIG")
   fm_decision_engine_limits
+  fm_dispatch_put "$DIR/attempts" "$ATTEMPT" || exit 1
   fm_supervision_engine_turn claude "$model" "$DIR/prompt" "$DIR/message" "$session" new \
-    "${FM_DECISION_TIMEOUT:-1200}" "$DIR/result.json" "$DIR/errors"
+    "${FM_DECISION_TIMEOUT:-1200}" "$DIR/result.json" "$DIR/errors" "$DIR/engine-pid"
   rc=$?
   if fm_decision_hit_limit "$DIR/result.json"; then
     log_turn capped "$rc"
     # shellcheck disable=SC2154 # Set by fm-decision-lib.sh.
     printf '%s\n' "$fm_decision_closing_message" > "$DIR/closing"
     FM_SUPERVISION_ENGINE_MAX_TURNS=1 fm_supervision_engine_turn claude "$model" "$DIR/prompt" "$DIR/closing" "$session" resume \
-      "${FM_DECISION_TIMEOUT:-1200}" "$DIR/result.json" "$DIR/errors"
+      "${FM_DECISION_TIMEOUT:-1200}" "$DIR/result.json" "$DIR/errors" "$DIR/engine-pid"
     rc=$?
   fi
   if fm_decision_parse "$DIR/result.json" | fm_decision_tell_tagged "$DIR/lines" | write_outcome; then
@@ -226,9 +227,15 @@ decide() {
     log_turn handled "$rc"
     return 0
   fi
-  printf '.' >> "$STATE/dispatch/engine-failures"
   log_turn failed "$rc"
   fm_dispatch_put "$DIR/not-before" "$(( $(date +%s) + ${FM_DECISION_RETRY_SECS:-30} ))"
+  # An engine that answered is up: only this event is the trouble, and it keeps
+  # its try.
+  if [ "$rc" = 0 ] && jq -e '.type == "result" and .is_error == false' "$DIR/result.json" >/dev/null 2>&1; then
+    rm -f "$STATE/dispatch/engine-failures"
+    exit 1
+  fi
+  printf '.' >> "$STATE/dispatch/engine-failures"
   # Failures in a row mean the engine is down, so this try is given back rather
   # than spending every queued event's two on an outage. A timed-out turn may
   # have acted, so it always counts.
@@ -252,7 +259,7 @@ without_model() {
 }
 
 if [ ! -s "$DIR/outcome.json" ]; then
-  if [ -z "$(rows_queued)" ]; then rm -rf "$DIR"; exit 0; fi
+  if [ -z "$(rows_queued)" ]; then fm_dispatch_forget "$DIR"; exit 0; fi
   case "$CLASS" in
     record|show) without_model ;;
     *) decide ;;
@@ -268,6 +275,7 @@ if ! done_step follow-ups; then
   outcome '.follow_ups' | "$SCRIPT_DIR/fm-followup.sh" import "$ID" "$own" || exit 1
   # shellcheck disable=SC2046 # Ids are one word each.
   "$SCRIPT_DIR/fm-followup.sh" drop $(cat "$DIR/follow-ups" 2>/dev/null)
+  fm_dispatcher_enabled "$CONFIG" || "$SCRIPT_DIR/fm-followup.sh" queue-all || exit 1
   mark_step follow-ups
 fi
 
