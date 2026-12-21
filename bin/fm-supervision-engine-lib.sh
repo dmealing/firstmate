@@ -350,10 +350,16 @@ _fm_engine_reap() {
 # there exits non-zero with result subtype "error_max_turns" and can be resumed.
 # FM_SUPERVISION_ENGINE_DENY names permission rules, one a line, that the turn may
 # never use.
+# FM_SUPERVISION_ENGINE_STREAM names a file that gets the turn's events as they
+# happen, one JSON object a line, after what it already holds; <result-file> is
+# then the turn's last result event. A turn killed at any moment has left there
+# every command it started (fm_supervision_engine_commands).
 fm_supervision_engine_turn() {
   local engine=$1 model=$2 prompt=$3 message=$4 session=$5 mode=$6 timeout=$7 result=$8 errors=$9
   local pid_file=${10:-} bin grace i ledger watched rc home_phys root_phys state_phys identity recorded
-  local -a args
+  local stream=${FM_SUPERVISION_ENGINE_STREAM:-} before=0 output
+  local -a args format=(--output-format json)
+  [ -z "$stream" ] || format=(--output-format stream-json --verbose)
   bin=$(fm_supervision_engine_bin "$engine" 2>"$errors") || return 127
   case "$timeout" in ''|0*|*[!0-9]*) timeout=1200 ;; esac
   grace=${FM_SUPERVISION_ENGINE_GRACE:-30}
@@ -372,7 +378,7 @@ fm_supervision_engine_turn() {
       # shellcheck disable=SC2054 # Bash,Read is one --tools value.
       args=(-p "$(cat "$message")" --safe-mode --system-prompt-file "$prompt"
         --tools Bash,Read --permission-mode dontAsk "${permissions[@]}"
-        --model "$model" --output-format json)
+        --model "$model" "${format[@]}")
       case "${FM_SUPERVISION_ENGINE_MAX_TURNS:-}" in
         ''|0*|*[!0-9]*) ;;
         *) args+=(--max-turns "$FM_SUPERVISION_ENGINE_MAX_TURNS") ;;
@@ -398,11 +404,20 @@ fm_supervision_engine_turn() {
       return 127
       ;;
   esac
+  output=$result
+  if [ -n "$stream" ]; then
+    # A line a killed turn left unfinished is closed, so the next one is whole.
+    [ ! -s "$stream" ] || [ -z "$(tail -c 1 "$stream")" ] || echo >> "$stream"
+    : >> "$stream" || return 127
+    before=$(wc -l < "$stream")
+    : > "$result"
+    output=$stream
+  fi
   ledger=$(mktemp "$STATE/.supervision-host-descendants.XXXXXX") || return 127
   (
     cd "$FM_ROOT" || exit 127
     fm_exec_timed "$timeout" "$grace" "$bin" "${args[@]}"
-  ) </dev/null >"$result" 2>"$errors" &
+  ) </dev/null >>"$output" 2>"$errors" &
   watched=$!
   recorded=
   while fm_pid_alive "$watched"; do
@@ -431,7 +446,34 @@ fm_supervision_engine_turn() {
   [ -z "$pid_file" ] || rm -f "$pid_file" 2>/dev/null || true
   _fm_engine_reap "$ledger"
   rm -f "$ledger" 2>/dev/null || true
+  [ -z "$stream" ] || tail -n "+$((before + 1))" "$stream" \
+    | jq -Rc 'fromjson? | select(type == "object" and .type == "result")' | tail -n 1 > "$result"
   return "$rc"
+}
+
+# fm_supervision_engine_commands <stream-file>: a JSON array of the shell
+# commands the turns in a FM_SUPERVISION_ENGINE_STREAM file started and that may
+# have changed something, oldest first, each marked when it ended with an error
+# or was cut off. Only a command made up entirely of known reads is left out.
+fm_supervision_engine_commands() {
+  jq -Rnc '
+    def read_only:
+      (gsub("[0-9]?>>? ?/dev/null|2>&1"; "") | test("[>`]|\\$\\(|<\\(") | not)
+      and ([splits("&&|[|][|]|[;|&\n]") | gsub("^[ \t]+|[ \t]+$"; "") | select(. != "")
+            | sub("^([A-Za-z_][A-Za-z0-9_]*=[^ ]* +)+"; "") | sub("^bash +"; "") | sub("^[^ ]*/"; "")
+            | test("^(cat|head|tail|grep|ls|jq|wc|cut|echo|printf|stat|date|true|cd)( |$)")
+              or test("^sed -n [\"\u0027]?[0-9,$]+p[\"\u0027]?( |$)")
+              or test("^fm-(crew-state|fleet-view|state-card)[.]sh( |$)")
+              or test("^fm-tasks-axi[.]sh +(show|list|ready)( |$)")
+              or test("^fm-followup[.]sh +(list|text|match)( |$)")] | all);
+    [inputs | fromjson? | select(type == "object")] as $events
+    | (reduce ($events[] | select(.type == "user") | .message.content? | arrays | .[] | objects
+        | select(.type == "tool_result")) as $r ({}; .[$r.tool_use_id // ""] = ($r.is_error == true))) as $ended
+    | [$events[] | select(.type == "assistant") | .message.content? | arrays | .[] | objects
+        | select(.type == "tool_use" and .name == "Bash") | (.id // "") as $id | (.input.command? // empty | strings) as $c
+        | select($c | read_only | not)
+        | $c + (if $ended | has($id) | not then " (cut off, may have acted)"
+                elif $ended[$id] then " (ended with an error)" else "" end)]' "$1" 2>/dev/null
 }
 
 # fm_supervision_engine_result <engine> <result-file> [<prior-conversation-cost>]:

@@ -4213,3 +4213,16 @@ Real Herdr.app exercise on 2026-11-02: the official herdr-app 0.1.11 bundle (sha
 - A spawn with a real harness rather than the stand-in.
 - `send --wait`'s `started`/`working` proof against a real status-reporting harness; the lab run covered a non-reporting shell, whose verdict falls to the composer screen.
 - Native `status.state` reported by a real harness launched through `bin/fm-spawn.sh`.
+
+## Decision command stream
+
+This evidence supports the `interrupted` journal line of a killed [dispatcher](../dispatcher.md) decision, which is read from the events Claude Code writes with `--output-format stream-json --verbose`.
+It was measured on 2026-12-21 on Linux with Claude Code 2.1.353 and model `haiku`; no other engine runs decisions.
+Run the guard again after a Claude Code upgrade:
+
+```text
+$ FM_DECISION_STREAM_LIVE_E2E=1 tests/fm-decision-stream-live-e2e.test.sh
+# a turn that ended: ["touch <lab>/made"]
+# a turn that was killed: ["touch <lab>/second","touch <lab>/third && sleep 50 (cut off, may have acted)"]
+ok - decision stream live (2.1.353 (Claude Code)): an ended and a killed turn both leave the commands they ran
+```

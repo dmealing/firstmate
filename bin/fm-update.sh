@@ -48,6 +48,7 @@
 # tmux actions the skill performs. The script's job is the safe git mechanics
 # plus a parseable summary telling the caller what to do next:
 #   - one status line per target (updated/already current/skipped)
+#   - dispatcher[ of secondmate <id>]: ... (one line per switched-on home)
 #   - reread-firstmate: yes|no    (did the running firstmate's instructions change)
 #   - restart-secondmates: fm-<id>...|none (every live secondmate this pass left
 #     on the update target's tip - advanced OR already there - whose recorded
@@ -83,6 +84,11 @@
 # local secondmate), this script best-effort runs that home's own
 # fm-procevent-when.sh rebind-all to republish those bindings against the new
 # bytes; a failure there is swallowed rather than failing the update.
+#
+# A home's dispatcher (docs/dispatcher.md) also keeps the code it started with,
+# so after the pass this script has every local home that is switched on run its
+# own `fm-dispatcher.sh restart-if-changed`, whose header owns when that restarts
+# the service. A failure there is one `dispatcher` line, never a failed update.
 #
 # Usage: fm-update.sh [--help]
 set -eu
@@ -290,6 +296,7 @@ if [ -f "$SECONDMATES_MD" ]; then
     if [ "$SECONDMATE_REGISTRY_REMOTE" -eq 1 ]; then
       if remote_out=$("$SCRIPT_DIR/fm-on.sh" "$id" fm-remote-secondmate-control.sh update "$id" < /dev/null 2>&1); then
         remote_result=$(printf '%s\n' "$remote_out" | tail -1)
+        printf '%s\n' "$remote_out" | sed -n "s/^dispatcher: /dispatcher of remote secondmate $id: /p"
         case "$remote_result" in
           synced:*)
             remote_detail=${remote_result#synced: }
@@ -332,6 +339,29 @@ if [ -f "$SECONDMATES_MD" ]; then
     fi
   done < "$SECONDMATES_MD"
 fi
+
+# --- dispatchers -----------------------------------------------------------
+# Every home the pass looked at, with or without a live window: the dispatcher is
+# a service of its own. A skipped home is on its old code, but a setting of its
+# may have changed.
+
+# <home> <code-root> <label>
+restart_dispatcher() {
+  local out rc=0
+  [ -f "$1/config/dispatcher" ] || return 0
+  [ -x "$2/bin/fm-dispatcher.sh" ] || return 0
+  out=$(env -u FM_STATE_OVERRIDE -u FM_CONFIG_OVERRIDE FM_HOME="$1" FM_ROOT_OVERRIDE="$2" \
+    "$2/bin/fm-dispatcher.sh" restart-if-changed </dev/null 2>&1) || rc=$?
+  case "$out" in
+    'dispatcher: '*) printf '%s: %s\n' "$3" "${out#dispatcher: }" ;;
+    *) [ "$rc" = 0 ] || printf '%s: not restarted: its copy of fm-dispatcher.sh failed or is too old; restart it by hand\n' "$3" ;;
+  esac
+}
+
+restart_dispatcher "$FM_HOME" "$FM_ROOT" dispatcher
+for home in $FF_SEEN_HOMES; do
+  restart_dispatcher "$home" "$home" "dispatcher of secondmate $(cat "$home/.fm-secondmate-home" 2>/dev/null)"
+done
 
 # --- caller action summary -------------------------------------------------
 

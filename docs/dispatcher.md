@@ -5,7 +5,7 @@ It gives each of a home's wakes to a script or to one fresh decision conversatio
 A home without `config/dispatcher` supervises exactly as it does today.
 
 This page owns the design, its limits, and the switch-on, check, and switch-back steps.
-The mechanics live in the script headers: [`bin/fm-dispatcher.sh`](../bin/fm-dispatcher.sh) for one pass and the service's exit codes, [`bin/fm-dispatcher-lib.sh`](../bin/fm-dispatcher-lib.sh) for the ownership rule and the records, [`bin/fm-decision.sh`](../bin/fm-decision.sh) for one event from decision to acknowledgement, [`bin/fm-followup.sh`](../bin/fm-followup.sh) for follow-ups, and [`bin/fm-catch-up.sh`](../bin/fm-catch-up.sh) for the catch-up.
+The mechanics live in the script headers: [`bin/fm-dispatcher.sh`](../bin/fm-dispatcher.sh) for one pass and the service's exit codes, [`bin/fm-dispatcher-lib.sh`](../bin/fm-dispatcher-lib.sh) for the ownership rule and the records, [`bin/fm-decision.sh`](../bin/fm-decision.sh) for one event from decision to acknowledgement, [`bin/fm-followup.sh`](../bin/fm-followup.sh) for follow-ups, [`bin/fm-start-gate-lib.sh`](../bin/fm-start-gate-lib.sh) for the gate on worker starts, and [`bin/fm-catch-up.sh`](../bin/fm-catch-up.sh) for the catch-up.
 
 ## What happens to a wake
 
@@ -17,11 +17,13 @@ The mechanics live in the script headers: [`bin/fm-dispatcher.sh`](../bin/fm-dis
    An event that is only recorded has the router's own ledger record as its line.
 
 A decision conversation reads four things: a prompt that is the same in every home, the home's state card, the event's own new status lines, and one task card with what the captain was last told about that task.
+In a home that declares a [project capacity](configuration.md#project-capacity-configproject-capacity), the message also shows each project's limit and who holds its places.
 For a captain inbox note, the event also carries the note's full text.
 A line too long to show whole ends in a visible cut marker that names where to read the rest.
 The conversation has a bound on its model calls; one that reaches it gets a single closing call to say what it did and what is left.
 
 The journal is the `decision.made` record in the [fleet ledger](fleet-ledger.md).
+An attempt that failed or was killed after it ran a command leaves its own line with verdict `interrupted`, so nothing it did goes unrecorded.
 A status line its writer tagged for the captain is told by the script, whatever the conversation answered.
 News for the captain goes to Quarterdeck, and news Quarterdeck did not accept is kept and sent again.
 
@@ -41,6 +43,11 @@ A decision acts only through firstmate's commands and gains no authority from th
 The merge, teardown, discard, and captain-hold rules that bind firstmate bind it, and it cannot waive a check, force, or discard.
 A question for the captain becomes a captain hold; plain news asks nothing.
 It cannot override a quota limit, run `bin/fm-update.sh`, or restart a live second mate (or schedule a follow-up to do either): the engine is started with quota-override, update, and second-mate restart/relaunch commands denied, and the prompt also bars `bin/fm-control.sh` `relaunch` or `exit` on a second mate, leaving updates to report and restarts to the captain's word in the live session.
+A decision that merges a change also does that project's go-live step, such as install, restart, and check, and the journal says how.
+When it does not say, the script records a follow-up for it.
+Every worker start or relaunch by a decision passes the same home-local Claude Code hook on Bash that a live session's does, and a refusal leaves the job queued with the reason in the journal.
+A cap that is only written in a preference file is not enforced: put it in [`config/project-capacity`](configuration.md#project-capacity-configproject-capacity).
+Follow-ups with the same task and trigger become one, and one its task has overtaken is dropped without a decision.
 A decision steers only the home or task its event concerns and never messages several homes; anything wider belongs in its summary or for the captain.
 While the captain is away or in quiet mode, the dispatcher stands down and today's supervision for that mode runs.
 
@@ -55,6 +62,11 @@ The session records a promise it makes to the captain with `bin/fm-followup.sh a
 
 The service unit restarts it, and every restart continues from files: an event with a recorded outcome is finished without another conversation.
 Five starts within ten minutes end the restarts and post an item on Quarterdeck.
+
+A self-update restarts the service of every switched-on home on which the code or a setting changed, and starts one that is not running.
+`bin/fm-dispatcher.sh restart-if-changed` does the same for one home by hand.
+Queued events and running decisions survive that restart, and no live session is restarted.
+The first update to a release with this step is run by the older release, so restart a running service once by hand after it.
 
 The session's Stop hook waits beside a healthy dispatcher at no model cost.
 When the dispatcher is lost, that hook posts an item and arms ordinary supervision, which wakes the session with the queued rows.
