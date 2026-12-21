@@ -125,13 +125,15 @@ fm_project_capacity_config_dir() {  # <spawning-home> <spawning-config-dir>
 # Read the declared capacity for one project.
 # Sets FM_PROJECT_CAPACITY_FILE to the declaration path, FM_PROJECT_CAPACITY
 # to the project's capacity, or to empty when the project declares none, and
-# FM_PROJECT_CAPACITY_ANY to 1 when the declaration caps any project at all.
+# FM_PROJECT_CAPACITY_ANY to 1 when the declaration caps any project at all, and
+# FM_PROJECT_CAPACITY_DECLARED to the names read.
 # Returns 1 with FM_PROJECT_CAPACITY_ERROR when the declaration is unreadable.
 fm_project_capacity_lookup() {  # <config-dir> <project-name>
   local name=$2 line lineno=0 pname pcap seen='|'
   FM_PROJECT_CAPACITY_FILE="$1/project-capacity"
   FM_PROJECT_CAPACITY=
   FM_PROJECT_CAPACITY_ANY=
+  FM_PROJECT_CAPACITY_DECLARED=()
   FM_PROJECT_CAPACITY_ERROR=
   if [ ! -e "$FM_PROJECT_CAPACITY_FILE" ] && [ ! -L "$FM_PROJECT_CAPACITY_FILE" ]; then
     return 0
@@ -186,6 +188,7 @@ fm_project_capacity_lookup() {  # <config-dir> <project-name>
         ;;
     esac
     seen="$seen$pname|"
+    FM_PROJECT_CAPACITY_DECLARED+=("$pname")
     [ "$pname" != "$name" ] || FM_PROJECT_CAPACITY=$pcap
   done < "$FM_PROJECT_CAPACITY_FILE"
   [ "$seen" = '|' ] || FM_PROJECT_CAPACITY_ANY=1
@@ -312,4 +315,26 @@ fm_project_capacity_occupants() {  # <project-lock> <project-dir> <first-state> 
     done
   done
   return 0
+}
+
+# One line per declared project: its cap and who holds a place now, for a
+# supervisor that is about to start work. The spawn itself counts again.
+fm_project_capacity_report() {  # <home> <config-dir> <state-dir> <projects-dir>
+  local config name lock
+  local -a names
+  if ! config=$(fm_project_capacity_config_dir "$1" "$2") || ! fm_project_capacity_lookup "$config" ''; then
+    printf 'The declared project limits cannot be read, so every start is refused: %s\n' "${FM_PROJECT_CAPACITY_ERROR:-no root home}"
+    return 0
+  fi
+  names=("${FM_PROJECT_CAPACITY_DECLARED[@]+"${FM_PROJECT_CAPACITY_DECLARED[@]}"}")
+  for name in "${names[@]+"${names[@]}"}"; do
+    fm_project_capacity_lookup "$config" "$name" || continue
+    if [ -d "$4/$name" ] && lock=$(fm_treehouse_project_lock_path "$4/$name" 2>/dev/null) \
+      && fm_project_capacity_occupants "$lock" "$4/$name" "$3" ''; then
+      printf '%s: %s of %s places held%s\n' "$name" "$FM_PROJECT_CAPACITY_OCCUPANTS" "$FM_PROJECT_CAPACITY" "${FM_PROJECT_CAPACITY_OCCUPANT_IDS:+ ($FM_PROJECT_CAPACITY_OCCUPANT_IDS)}"
+    else
+      printf '%s: at most %s at once; who holds a place could not be counted\n' "$name" "$FM_PROJECT_CAPACITY"
+    fi
+  done
+  [ "${#names[@]}" -eq 0 ] || printf 'Workers on %s hold no place and are not limited by this.\n' "${FM_PROJECT_CAPACITY_EXEMPT_HARNESSES// / or }"
 }

@@ -520,7 +520,7 @@ cmd_sync() {
 }
 
 cmd_update() {
-  local id=$1 update_out root_status
+  local id=$1 update_out root_status result
   validate_id "$id"
   validate_home "$id"
   if ! update_out=$(FM_HOME="$FM_ROOT" FM_ROOT_OVERRIDE="$FM_ROOT" \
@@ -536,7 +536,13 @@ cmd_update() {
       die "remote code root did not complete a safe origin update"
       ;;
   esac
-  cmd_sync "$id"
+  result=$(cmd_sync "$id") || exit $?
+  # The parent reads the last line as the result, so this comes before it.
+  if [ -f "$TARGET_HOME/config/dispatcher" ] && [ -x "$TARGET_HOME/bin/fm-dispatcher.sh" ]; then
+    env -u FM_STATE_OVERRIDE -u FM_CONFIG_OVERRIDE FM_HOME="$TARGET_HOME" FM_ROOT_OVERRIDE="$TARGET_HOME" \
+      "$TARGET_HOME/bin/fm-dispatcher.sh" restart-if-changed </dev/null 2>&1 | grep '^dispatcher: ' || true
+  fi
+  printf '%s\n' "$result"
 }
 
 cmd_retire() {
