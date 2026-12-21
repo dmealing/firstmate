@@ -895,7 +895,7 @@ run_claude_hook() {  # <settings.json> <hook-event>
 }
 
 test_claude_hooks_semantic_lifecycle() {
-  local rec id=busy-cl-1 out state settings
+  local rec id=busy-cl-1 out state settings guard
   rec=$(make_spawn_case claude-lifecycle claude "$id")
   read_case_record "$rec"
   out=$(run_spawn "$HOME_DIR" "$WT_DIR" "$FAKEBIN_DIR" "$id" "$PROJ_DIR")
@@ -907,6 +907,9 @@ test_claude_hooks_semantic_lifecycle() {
   for ev in UserPromptSubmit Stop StopFailure SessionEnd; do
     jq -e ".hooks[\"$ev\"]" "$settings" >/dev/null || fail "claude hook settings lack $ev"
   done
+  # The rm-guard (docs/rm-guard.md) rides the same file, and its command runs.
+  guard=$(jq -r '.hooks.PreToolUse[] | select(.matcher == "Bash") | .hooks[].command' "$settings")
+  printf '%s' '{"tool_input":{"command":"ls"}}' | bash -c "$guard" || fail "the worker's rm-guard hook command does not run: $guard"
 
   out=$(classify claude "$id" "$state")
   [ "$out" = "busy fm-spawn" ] || fail "seed after spawn must be 'busy fm-spawn', got '$out'"

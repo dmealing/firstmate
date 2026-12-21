@@ -7,9 +7,10 @@
 //
 // This file is the sole owner of firstmate's shell command classification.
 // The tokenizer and command-position analysis (Lexer, splitProgram,
-// commandPosition) are exported so the sibling cd-guard policy
-// (bin/fm-cd-command-policy.mjs) reuses the same proven parser instead of
-// duplicating shell lexing; see docs/cd-guard.md. The watcher-arm decision
+// commandPosition, shellInvocation) are exported so the sibling cd-guard policy
+// (bin/fm-cd-command-policy.mjs, docs/cd-guard.md) and rm-guard policy
+// (bin/fm-rm-command-policy.mjs, docs/rm-guard.md) reuse the same proven parser
+// instead of duplicating shell lexing. The watcher-arm decision
 // procedure below stays private to this file. The CLI entry point at the bottom
 // runs only when this module is invoked directly, never on import.
 
@@ -227,11 +228,15 @@ export class Lexer {
         this.index = balanced.next;
         continue;
       }
+      const start = this.index;
       const word = this.readWord();
       if (!word) {
         this.error = `unsupported token at byte ${this.index}`;
         break;
       }
+      // The raw source span, for a policy that must show a word back unchanged.
+      word.start = start;
+      word.end = this.index;
       this.tokens.push(word);
       if (this.expectHeredoc) {
         this.pendingHeredocs.push({ delimiter: word.value, stripTabs: this.expectHeredoc.stripTabs, token: this.expectHeredoc.token });
@@ -614,7 +619,7 @@ function hasUnclassifiableProtectedExpansion(word, root) {
   return /(?:^|\/)fm-watch/.test(word.value);
 }
 
-function shellInvocation(position) {
+export function shellInvocation(position) {
   if (!position.command) return null;
   const name = basename(position.command.value);
   if (!["sh", "bash", "zsh"].includes(name)) return null;

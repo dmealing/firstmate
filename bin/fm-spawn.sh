@@ -7266,6 +7266,13 @@ BUSY_GEN=
       stop_entry="\"Stop\":[{\"hooks\":[{\"type\":\"command\",\"command\":\"$j_stop\"}]}],"
     fi
     hooks_json="\"hooks\":{\"UserPromptSubmit\":[{\"hooks\":[{\"type\":\"command\",\"command\":\"$j_submit\"}]}],${stop_entry}\"StopFailure\":[{\"hooks\":[{\"type\":\"command\",\"command\":\"$j_stopfail\"}]}],\"SessionEnd\":[{\"hooks\":[{\"type\":\"command\",\"command\":\"$j_sessionend\"}]}]}"
+    # A crewmate also gets the rm-guard (docs/rm-guard.md): the tracked hooks
+    # stand down under FM_TASK_ID, and most projects have none. A secondmate's
+    # own home registers it in the tracked .claude/settings.json.
+    if [ "$KIND" != secondmate ]; then
+      j_rm_guard=$(json_escape "$(shell_quote "$FM_ROOT/bin/fm-rm-pretool-check.sh")")
+      hooks_json="${hooks_json%\}},\"PreToolUse\":[{\"matcher\":\"Bash\",\"hooks\":[{\"type\":\"command\",\"command\":\"$j_rm_guard\"}]}]}"
+    fi
     if [ "$KIND" = secondmate ]; then
       session_keys='"feedbackDrafts":"off","remoteControlAtStartup":true,'
       if [ "$KEEP_AI_TRAILERS" != 1 ]; then

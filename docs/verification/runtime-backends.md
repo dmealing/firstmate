@@ -761,6 +761,22 @@ The token-free live guard refreshes the per-version evidence and fails naming th
 bin/fm-test-run.sh tests/fm-claude-tool-exclude-live.test.sh
 ```
 
+## Permission prompts under bypass mode
+
+Verified 2026-12-21 with Claude Code 2.1.353 on Linux, interactive launches with `--dangerously-skip-permissions` in a private tmux server, against a scripted local endpoint, so no model is called.
+[docs/rm-guard.md](../rm-guard.md) owns the guard contract; this record owns the measurement.
+
+The token-free live guard refreshes it and fails naming the Claude Code version when the prompt, the refusal, or the rewrite stops behaving this way:
+
+```sh
+bin/fm-test-run.sh tests/fm-permission-prompt-live-e2e.test.sh
+```
+
+```text
+ok - Claude Code 2.1.353 (Claude Code): the rm-guard refuses a possibly-empty-variable removal before the prompt
+ok - Claude Code 2.1.353 (Claude Code): the rewrite and a literal path run with no prompt
+```
+
 ## Secondmate busy contract
 
 Verified 2026-09-22 on this host with Claude Code 2.1.278, OpenCode 1.18.31, Pi 0.86.1, and Grok 1.0.40.
