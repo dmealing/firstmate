@@ -194,11 +194,11 @@ esac
 PAUSED_VERB=${FM_CLASSIFY_PAUSED_VERB:-$FM_CLASSIFY_PAUSED_VERB_DEFAULT}
 IFS= read -r -d '' CREWMATE_PAUSE_INSTRUCTIONS <<EOF || true
    Use \`$PAUSED_VERB: {why}\` - distinct from \`blocked:\` - when deliberately waiting for work or an external condition expected to clear on its own.
-   Before ending your turn with your own background shell or monitor still running, or before waiting on your own pipeline run, a long foreground command, or your own validation round, append \`$PAUSED_VERB [wait=job] [at=<epoch>]: {job and completion condition}\` to the status file.
+   Before ending your turn with your own background shell or monitor still running, or before waiting on your own pipeline run, a long foreground command, or your own validation round, declare the wait with the rule 4 status helper as \`$PAUSED_VERB --wait job '{job and completion condition}'\` (the status file is its first argument).
    Name what you are waiting for and what will let you resume; do not repeat the declaration on every poll.
    Do not declare active implementation or reasoning as a wait.
    Firstmate may still raise one first-sight alert; the declared wait then uses the existing long recheck cadence instead of repeated possible-wedge alarms.
-   When you know when the wait clears, include \`until <YYYY-MM-DDTHH:MMZ>\` (UTC) for a recheck at that time; for your own background job or command with a timeout, that time is its start plus its timeout, rounded up to the minute.
+   When you know when the wait clears, pass \`--until <YYYY-MM-DDTHH:MMZ>\` (UTC) for a recheck at that time; for your own background job or command with a timeout, that time is its start plus its timeout, rounded up to the minute.
    Follow the resolution rule below when the wait clears, then resume the task.
    Use \`blocked:\` when you are stuck and need help.
 EOF
@@ -492,11 +492,13 @@ shell_quote() {
 }
 
 STATUS_FILE=$(shell_quote "$STATE/$ID.status")
-# The worker's status command: the plain append always carries the line, then
-# the opt-in fleet ledger (docs/fleet-ledger.md) records it at once, costing one
-# file test when the flag is absent. A host without that flag, such as a remote
-# second mate's, runs only the append; the watcher capture is the backstop.
-STATUS_APPEND="echo \"{state} [at=<epoch>]: {one short line}\" >> $STATUS_FILE && { [ ! -e $(shell_quote "$CONFIG/fleet-ledger") ] || $(shell_quote "$FM_ROOT/bin/fm-fleet-ledger.sh") appended $(shell_quote "$CONFIG") $STATUS_FILE >/dev/null 2>&1 || true; }"
+# The worker's status command: the status helper (bin/fm-status-append.sh)
+# always carries the line - it stamps the time, applies the written status-line
+# cap, and keeps the structured fields outside the cut - then the opt-in fleet
+# ledger (docs/fleet-ledger.md) records it at once, costing one file test when
+# the flag is absent. A host without that flag, such as a remote second mate's,
+# runs only the helper; the watcher capture is the backstop.
+STATUS_APPEND="$(shell_quote "$FM_ROOT/bin/fm-status-append.sh") $STATUS_FILE {state} '{one short line}' && { [ ! -e $(shell_quote "$CONFIG/fleet-ledger") ] || $(shell_quote "$FM_ROOT/bin/fm-fleet-ledger.sh") appended $(shell_quote "$CONFIG") $STATUS_FILE >/dev/null 2>&1 || true; }"
 INBOX_DIR=$(shell_quote "$STATE/$ID.inbox")
 
 # config/brief-status-first (docs/configuration.md) opts this home into the
@@ -639,12 +641,11 @@ $INBOX_SECTION
 
 # Escalation to main firstmate
 Handle routine work yourself.
-Report only true captain-relevant outcomes or a declared external wait by appending one line:
+Report only true captain-relevant outcomes or a declared external wait by appending one line with the status helper - it stamps the time, caps the line at 300 characters including the stamp (a longer note is cut, and its full text is kept in a \`ref=\` file the line names), and keeps the structured fields whole:
    \`$STATUS_APPEND\`
 States: working, needs-decision, blocked, $PAUSED_VERB, done, failed.
-Substitute \`<epoch>\` with the current Unix time in seconds - run \`date +%s\` and write the number it printed; a stamp that is not plain digits records no time at all.
-Keep each line at or under 300 characters, stamp included; put longer detail in a doc under your home's \`data/\` and name it on the line as \`ref=<path>\` (the firstmate scripts that write status lines apply the same cap themselves).
-Use \`$PAUSED_VERB: {why}\` (distinct from \`blocked:\`) only when your domain is deliberately idling on a known external wait you expect to clear on its own, naming when it clears with \`until <YYYY-MM-DDTHH:MMZ>\` (UTC) when you know; use \`blocked:\` when you are stuck and need firstmate to act.
+Add \`--key <slug>\` on a keyed decision or blocker, \`--wait job\` on a declared wait, \`--until <YYYY-MM-DDTHH:MMZ>\` when you know when the wait clears, and \`--pr <url>\` when the line names a pull request; these fields and the stamp stay outside the cut.
+Use \`$PAUSED_VERB: {why}\` (distinct from \`blocked:\`) only when your domain is deliberately idling on a known external wait you expect to clear on its own, naming when it clears with \`--until <YYYY-MM-DDTHH:MMZ>\` (UTC) when you know; use \`blocked:\` when you are stuck and need firstmate to act.
 Use this only for material phase changes, a captain decision, a real blocker, a failure, work ready for review, or work you landed.
 Work you landed includes a merge you performed yourself under standing merge authority and one the captain merged on the forge: under that authority nothing is ever \"ready for review\", so a landed merge that goes unreported reaches the captain as silence.
 This is also how you return the answer to a marked from-firstmate request above.
@@ -786,12 +787,17 @@ The report is the only thing that survives, so anything worth keeping must be in
 1. Never push to any remote and never open a PR.
 2. Stay inside this worktree; outside it, write only the report and status file below, except for the task's empty-inventory attestation through \`fm-captain-hold.sh complete --none\`, exactly as specified under Definition of done.
 3. Use gh-axi for GitHub operations and chrome-devtools-axi for browser operations.
-4. Report status by appending one line:
+4. Report status by appending one line with the status helper - it stamps the
+   time, caps the line at 300 characters including the stamp (a longer note is
+   cut, and its full text is kept in a \`ref=\` file the line names), and keeps
+   the structured fields whole:
    \`$STATUS_APPEND\`
    States: working, needs-decision, blocked, $PAUSED_VERB, done, failed.
-   Substitute \`<epoch>\` with the current Unix time in seconds - run \`date +%s\` and write the number it printed; a stamp that is not plain digits records no time at all.
-   Keep each line at or under 300 characters, stamp included; put longer detail in a file under \`$DATA/$ID/\` and name it on the line as \`ref=<path>\` (the firstmate scripts that write status lines apply the same cap themselves).
-   Append a status line in the same shell command as the action it reports, such as \`git commit ... && echo ...\`, not in a separate call.
+   Add \`--key <slug>\` on a keyed decision or blocker, \`--wait job\` on a declared
+   wait, \`--until <YYYY-MM-DDTHH:MMZ>\` when you know when the wait clears, and
+   \`--pr <url>\` when the line names a pull request; these fields and the stamp
+   stay outside the cut.
+   Append a status line in the same shell command as the action it reports, such as \`git commit ... && <the status command above>\`, not in a separate call.
    Each append wakes firstmate, so report sparingly: only phase changes a supervisor
    would act on and the needs-decision/blocked/paused/done/failed states. No step-by-step
    FYI progress lines; firstmate reads your pane for that.
@@ -870,12 +876,17 @@ $RULE1
    Outside the worktree, write only that task material and the status and steering-inbox records authorized below.
    Leave the worktree clean before reporting done.
 3. $FORGE_RULE_LINE
-4. Report status by appending one line:
+4. Report status by appending one line with the status helper - it stamps the
+   time, caps the line at 300 characters including the stamp (a longer note is
+   cut, and its full text is kept in a \`ref=\` file the line names), and keeps
+   the structured fields whole:
    \`$STATUS_APPEND\`
    States: working, needs-decision, blocked, $PAUSED_VERB, done, failed.
-   Substitute \`<epoch>\` with the current Unix time in seconds - run \`date +%s\` and write the number it printed; a stamp that is not plain digits records no time at all.
-   Keep each line at or under 300 characters, stamp included; put longer detail in a file under \`$DATA/$ID/\` and name it on the line as \`ref=<path>\` (the firstmate scripts that write status lines apply the same cap themselves).
-   Append a status line in the same shell command as the action it reports, such as \`git commit ... && echo ...\`, not in a separate call.
+   Add \`--key <slug>\` on a keyed decision or blocker, \`--wait job\` on a declared
+   wait, \`--until <YYYY-MM-DDTHH:MMZ>\` when you know when the wait clears, and
+   \`--pr <url>\` when the line names a pull request; these fields and the stamp
+   stay outside the cut.
+   Append a status line in the same shell command as the action it reports, such as \`git commit ... && <the status command above>\`, not in a separate call.
    Each append wakes firstmate, so report sparingly: only phase changes a supervisor
    would act on (setup done, bug reproduced, fix implemented, validation passed) and the
    needs-decision/blocked/paused/done/failed states. No step-by-step FYI progress lines;

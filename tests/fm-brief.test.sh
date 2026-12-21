@@ -862,7 +862,7 @@ test_crewmate_scaffolds_open_with_status_then_work() {
     esac
     count=$(grep -ci 'first action' "$brief")
     [ "$count" = 1 ] || fail "$kind scaffold names $count first actions, want only the opening line"
-    assert_grep "4. Report status by appending one line:" "$brief" \
+    assert_grep "4. Report status by appending one line with the status helper" "$brief" \
       "$kind scaffold lost the rule 4 status protocol the opening points to"
   done
   pass "fm-brief.sh: ship and scout scaffolds open with status-then-work"
@@ -1079,7 +1079,7 @@ test_secondmate_directory_paths_are_absolute_and_output_is_stable() {
   )
   cmp -s "$baseline" "$brief" \
     || fail "relative FM_HOME changed charter bytes compared with the same absolute home"
-  assert_grep ">> '$home/state/relative-home.status'" "$brief" \
+  assert_grep "'$home/state/relative-home.status' {state}" "$brief" \
     "relative FM_HOME did not render an absolute secondmate status path"
 
   brief="$home/data/relative-state/brief.md"
@@ -1095,7 +1095,7 @@ test_secondmate_directory_paths_are_absolute_and_output_is_stable() {
   )
   cmp -s "$baseline" "$brief" \
     || fail "relative FM_STATE_OVERRIDE changed charter bytes compared with the same absolute state directory"
-  assert_grep ">> '$state_override/relative-state.status'" "$brief" \
+  assert_grep "'$state_override/relative-state.status' {state}" "$brief" \
     "relative FM_STATE_OVERRIDE did not render an absolute secondmate status path"
 
   brief="$data_override/relative-data/brief.md"
@@ -1111,7 +1111,7 @@ test_secondmate_directory_paths_are_absolute_and_output_is_stable() {
   )
   cmp -s "$baseline" "$brief" \
     || fail "relative FM_DATA_OVERRIDE changed charter bytes compared with the same absolute data directory"
-  assert_grep ">> '$home/state/relative-data.status'" "$brief" \
+  assert_grep "'$home/state/relative-data.status' {state}" "$brief" \
     "relative FM_DATA_OVERRIDE changed the absolute default status path"
 
   err="$root/unresolved.err"
@@ -1162,7 +1162,7 @@ test_herdr_lab_contract_applies_to_scouts_but_not_secondmates() {
 }
 
 test_pause_verb_override_renders_all_brief_scaffolds() {
-  local home kind id brief append now epoch templates template line signals
+  local home kind id brief append now after epoch templates template line signals
   home="$TMP_ROOT/pause-verb-home"
   mkdir -p "$home/data"
 
@@ -1184,26 +1184,28 @@ test_pause_verb_override_renders_all_brief_scaffolds() {
     esac
     brief="$home/data/$id/brief.md"
     # Fill the scaffold's generated status-append command the way a worker does
-    # and run it. The stamp must be a value the worker supplies, so the command
-    # may not carry an unevaluated substitution that a file-write tool would
-    # copy through verbatim.
+    # and run it. The status helper stamps the time itself, so the command
+    # carries no worker-supplied stamp and may not carry an unevaluated
+    # substitution that a file-write tool would copy through verbatim.
     # shellcheck disable=SC2016 # Match literal backticks in the generated interface.
-    append=$(sed -n '/`echo "{state}/s/.*`\(echo .*\)`.*/\1/p' "$brief")
-    now=$(date +%s)
+    append=$(sed -n '/fm-status-append\.sh/{s/^[^`]*`//;s/`[^`]*$//;p}' "$brief" | head -1)
+    [ -n "$append" ] || fail "$kind scaffold left no status-append command"
     append=${append//\{state\}/done}
     append=${append//\{one short line\}/test event}
-    append=${append//<epoch>/$now}
     case "$append" in
       *"\$("*) fail "$kind scaffold left an unevaluated command in its status-append line" ;;
     esac
     mkdir -p "$home/state"
+    now=$(date +%s)
     bash -c "$append" || fail "generated status command failed"
+    after=$(date +%s)
     epoch=$(bash -c '. "$1"; status_line_at_epoch "$(cat "$2")"' _ \
       "$ROOT/bin/fm-classify-lib.sh" "$home/state/$id.status")
-    [ "$epoch" = "$now" ] || fail "$kind scaffold did not record the worker's event time"
+    { [ "$epoch" -ge "$now" ] && [ "$epoch" -le "$after" ]; } \
+      || fail "$kind scaffold did not record the worker's event time"
     # Every status signal the brief instructs a worker to append is a template
     # the worker fills in and writes verbatim, with or without a shell, not only
-    # rule 4's echo: substitute each one's named placeholders and read the stamp
+    # rule 4's status command: substitute each one's named placeholders and read the stamp
     # back. Extracting by "append" as well as by the stamp means dropping a stamp
     # from any instruction fails here rather than shrinking the set.
     templates=$(grep -o -e "append \`[^\`]*: [^\`]*\`" \

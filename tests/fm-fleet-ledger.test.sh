@@ -177,6 +177,8 @@ EOF
 
 # Scaffold a real brief for TASK and print its status command, filled the way a
 # worker fills it.
+# The status helper stamps the line's time itself, so the command carries no
+# worker-supplied stamp and the filled command keeps the helper's own epoch.
 # Optional arguments are the scaffold's state and config overrides; the
 # scaffold runs from the home, so a relative config override names its config/.
 worker_status_command() {  # <state> <note> [<state-dir> [<config-dir>]]
@@ -187,10 +189,9 @@ worker_status_command() {  # <state> <note> [<state-dir> [<config-dir>]]
     "$ROOT/bin/fm-brief.sh" "$TASK" sample --mode no-mistakes >/dev/null) \
     || fail "brief scaffold failed"
   # shellcheck disable=SC2016 # Match literal backticks in the generated brief.
-  cmd=$(sed -n '/`echo "{state}/s/.*`\(echo .*\)`.*/\1/p' "$HOME_DIR/data/$TASK/brief.md" | head -1)
+  cmd=$(sed -n '/fm-status-append\.sh/{s/^[^`]*`//;s/`[^`]*$//;p}' "$HOME_DIR/data/$TASK/brief.md" | head -1)
   [ -n "$cmd" ] || fail "the brief carries no status command"
   cmd=${cmd//\{state\}/$1}
-  cmd=${cmd//<epoch>/1790000000}
   printf '%s\n' "${cmd//\{one short line\}/$2}"
 }
 
@@ -200,14 +201,33 @@ run_worker_command() {  # <command>
   env -i PATH="$PATH" HOME="$HOME_DIR/user-home" bash -c "$1"
 }
 
+# Assert a worker status line landed in the worker status shape the readers
+# parse: the state, a plain-digit time stamp the helper wrote, and the note.
+# The stamp is the helper's own current time, so its value is not fixed here;
+# bin/fm-classify-lib.sh owns the grammar the shape belongs to.
+assert_worker_line() {  # <file> <state> <note> <msg>
+  local file=$1 state=$2 note=$3 msg=$4 line rest epoch prefix suffix
+  line=$(cat "$file")
+  prefix="$state [at="
+  suffix="]: $note"
+  case "$line" in
+    "$prefix"*"$suffix") ;;
+    *) fail "$msg: unexpected status line: $line" ;;
+  esac
+  rest=${line#"$prefix"}
+  epoch=${rest%%]*}
+  case "$epoch" in
+    ''|*[!0-9]*) fail "$msg: the stamp is not plain digits: $line" ;;
+  esac
+}
+
 test_worker_status_line_is_recorded_when_written() {
   local out
   make_case on-immediate on
   mkdir -p "$HOME_DIR/data"
   out=$(run_worker_command "$(worker_status_command needs-decision 'pick a lamp colour')" 2>&1) \
     || fail "the worker status command failed: $out"
-  assert_equals "needs-decision [at=1790000000]: pick a lamp colour" \
-    "$(cat "$HOME_DIR/state/$TASK.status")" "status log"
+  assert_worker_line "$HOME_DIR/state/$TASK.status" needs-decision "pick a lamp colour" "status log"
   assert_equals '["task.status","needs-decision"," pick a lamp colour"]' \
     "$(ledger_rows '[.event, .state, .text]')" "ledger rows right after the append"
   out=$(in_home "$ROOT/bin/fm-fleet-ledger.sh" capture 2>&1) || fail "backstop capture failed: $out"
@@ -223,7 +243,7 @@ test_worker_status_line_is_recorded_under_a_state_override() {
   mkdir -p "$HOME_DIR/data" "$state_dir"
   out=$(run_worker_command "$(worker_status_command blocked 'need a token' "$state_dir")" 2>&1) \
     || fail "the worker status command failed: $out"
-  assert_equals "blocked [at=1790000000]: need a token" "$(cat "$state_dir/$TASK.status")" "status log"
+  assert_worker_line "$state_dir/$TASK.status" blocked "need a token" "status log"
   assert_equals '["task.status","blocked"]' \
     "$(jq -c '[.event, .state]' "$state_dir/fleet-ledger.jsonl" 2>/dev/null)" \
     "ledger rows right after the append"
@@ -259,8 +279,7 @@ test_worker_status_line_lands_when_the_ledger_fails() {
   out=$(run_worker_command "$(worker_status_command failed 'tests broke')" 2>&1) \
     || fail "a ledger failure changed the worker status command's result: $out"
   assert_equals "" "$out" "worker status command output"
-  assert_equals "failed [at=1790000000]: tests broke" \
-    "$(cat "$HOME_DIR/state/$TASK.status")" "status log"
+  assert_worker_line "$HOME_DIR/state/$TASK.status" failed "tests broke" "status log"
   rmdir "$HOME_DIR/state/fleet-ledger.jsonl"
   out=$(in_home "$ROOT/bin/fm-fleet-ledger.sh" capture 2>&1) || fail "backstop capture failed: $out"
   assert_equals '["task.status","failed"]' "$(ledger_rows '[.event, .state]')" \
@@ -275,10 +294,10 @@ test_worker_status_line_with_the_flag_absent() {
   out=$(run_worker_command "$(worker_status_command 'done' 'ready')" 2>&1) \
     || fail "the worker status command failed: $out"
   assert_equals "" "$out" "worker status command output"
-  assert_equals "done [at=1790000000]: ready" "$(cat "$HOME_DIR/state/$TASK.status")" "status log"
+  assert_worker_line "$HOME_DIR/state/$TASK.status" "done" ready "status log"
   leftovers=$(cd "$HOME_DIR/state" && find . -name '*fleet-ledger*')
   assert_equals "" "$leftovers" "ledger files with the flag absent"
-  pass "flag off: the worker's status command is a plain append and leaves no ledger file, offset, or lock"
+  pass "flag off: the worker's status command appends its line and leaves no ledger file, offset, or lock"
 }
 
 test_flag_off_writes_nothing() {

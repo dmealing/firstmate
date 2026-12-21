@@ -10,7 +10,7 @@
 #
 # Producers:
 #   bin/fm-brief.sh              appended (in every worker's status command,
-#                                right after its unchanged plain append)
+#                                right after the worker's status append)
 #   bin/fm-spawn.sh              dispatched (fresh spawns only, never relaunch)
 #   bin/fm-watch.sh              capture, once per poll cycle
 #   bin/fm-pr-check.sh           pr_ready (a PR registered for review, not the
