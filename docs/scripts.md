@@ -17,7 +17,7 @@ The shared no-mistakes gate lifecycle boundary is summarized in [architecture.md
 | `fm-fleet-snapshot.sh`   | Print structured fleet snapshot JSON and refresh only its parent-side remote-ledger cache (schema `fm-fleet-snapshot.v1`) |
 | `fm-home-summary-refresh.sh` | Atomically publish this home's structured summary ledger                         |
 | `fm-fleet-ledger.sh`     | Append the opt-in fleet activity ledger's records ([contract](fleet-ledger.md))      |
-| `fm-fleet-read.sh`       | Print read-only JSON of a task's screen, validation, commits, or PR checks, or a home's gate runs ([contract](fleet-reads.md)) |
+| `fm-fleet-read.sh`       | Print read-only JSON of a task's screen, validation, commits, PR checks, or change digest, or a home's gate runs or change digests ([contract](fleet-reads.md)) |
 | `fm-settings.sh`         | List, read, validate, and change one home's documented settings as JSON or TOON ([contract](configuration.md#settings-command-binfm-settingssh)) |
 | `fm-fleet-view.sh`       | Render the fleet snapshot as a human Markdown view                                   |
 | `fm-state-card.sh`       | Print the bounded, byte-stable state card a fresh decision conversation reads, projected from the fleet snapshot's home summary |
@@ -49,6 +49,7 @@ The shared no-mistakes gate lifecycle boundary is summarized in [architecture.md
 | `fm-notes-audit.sh`      | Run the report-only notes audit on the home's local pi model, refusing without one, and say when the biweekly Sunday run is due |
 | `fm-ask-freshness.sh`    | Check, when the opt-in freshness gate is enabled, that every triage-report row's timestamp is within the allowed age before the row becomes a captain ask |
 | `fm-brief.sh`            | Scaffold ship (explicit `--mode`, plus the project's registered `--forge` and `--pr`), scout, secondmate-charter, and Herdr-lab briefs, with Captain's intent and Firstmate spec subsections on ship/scout |
+| [`fm-change-digest-lib.sh`](../bin/fm-change-digest-lib.sh) | Own the ship worker's change digest instruction, the default change types, the merge-time flag read, and firstmate-measured provenance ([meaning](change-digest.md)) |
 | [`fm-dod-lib.sh`](../bin/fm-dod-lib.sh) | Own ship/scout worker role scope, ship definitions of done, the named-head reachability gate on ship `done:` acceptance, and the no-mistakes `--intent` contract |
 | `fm-brief-heading-lib.sh` | Single owner of reading a brief's sections, shared by the `--intent` contract, spawn and promotion validation, and `fm-dispatch-resolve.sh` |
 | `fm-herdr-lab.sh`        | Provision and guardedly operate an isolated, never-default Herdr lab session         |
@@ -76,12 +77,18 @@ The shared no-mistakes gate lifecycle boundary is summarized in [architecture.md
 | `fm-session-lock-lib.sh` | Shared session-lock ownership from harness ancestry, a trusted Claude session id, on Windows/Git Bash a published harness pid, or an agy rewaker's secret-bound delegate in a `config/agy-async` home, for fm-lock.sh and the Claude Stop auto-arm, plus the reclaim verdict recovery callers apply, the ps-free identity fallback behind it, and the read-only lock inspection behind `fm-lock.sh status` and `fm-inbox.sh ready` |
 | `fm-procinfo.py`         | Read one pid's ppid, comm, and args through macOS kernel syscalls when the `ps` binary cannot execute |
 | `fm-claude-stop-autoarm.sh` | Claude Stop/StopFailure `asyncRewake` hook; see [watcher continuity](watcher-continuity.md#claude-stop-hook) |
+| `fm-turn-wait.sh`        | Declare what a turn waits on from the captain, and check it when the turn ends        |
 | `fm-turnend-guard.sh`    | Shared primary turn-end guard predicate so no turn ends blind (docs/turnend-guard.md) |
 | `fm-turnend-guard-grok.sh` | Grok Stop-hook adapter for the primary turn-end guard                              |
 | `fm-progress-sweep.sh`   | Read-only predicate naming this home's backlog items that are idle with no typed reason, for the heartbeat's `progress-orphan` wakes in a home with `config/progress-sweep` |
 | `fm-kimi-turnend-hook.sh` | Surgically install or remove Kimi's guarded global crew turn-end hook                |
 | `fm-arm-pretool-check.sh` | Stable PreToolUse transport for the watcher-arm command policy (docs/arm-pretool-check.md) |
 | `fm-arm-command-policy.mjs` | Semantic owner of the watcher-arm PreToolUse policy (docs/arm-pretool-check.md)   |
+| `fm-permission-hook.sh`  | PermissionRequest hook that settles a permission prompt by `config/permission-prompts` ([contract](permission-prompts.md)) |
+| `fm-permission.sh`       | List and answer the permission prompts sessions are stopped at, and read the record of past ones ([contract](permission-prompts.md)) |
+| `fm-permission-lib.sh`   | Shared records of waiting and finished permission prompts, sourced by both scripts above |
+| `fm-rm-pretool-check.sh` | PreToolUse hook that refuses a possibly-empty-variable `rm` before Claude Code prompts for it (docs/rm-guard.md) |
+| `fm-rm-command-policy.mjs` | Semantic owner of the rm-guard policy and its rewrite (docs/rm-guard.md) |
 | `fm-subagent-pretool-check.sh` | Primary-home delegation-shape PreToolUse guard (docs/subagent-guard.md) |
 | `fm-supervision-instructions.sh` | Render the session-start primary-harness supervision block or the one-line repair instruction |
 | `fm-home-seed.sh`        | Transactionally provision a local secondmate home and maintain `data/secondmates.md` |
@@ -172,7 +179,7 @@ The shared no-mistakes gate lifecycle boundary is summarized in [architecture.md
 | `fm-wake-lib.sh`         | Shared durable wake queue, recovery generations, portable locks, and watcher identity/health helpers |
 | `fm-path-lib.sh`         | Fork-free `dirname`/`basename` equivalents with no source-time side effects             |
 | `fm-classify-lib.sh`     | Shared wake classification, durable keyed-decision folds and scans, unread status selection, home-owned status-append ranges, and bounded latest-event snapshots |
-| `fm-send.sh`             | Steer a task via a durable inbox record plus doorbell (`--no-decision` records a quiet note with no doorbell), or send a supported key or typed harness invocation through the recorded backend |
+| `fm-send.sh`             | Steer a task via a durable inbox record plus doorbell (`--no-decision` records a quiet note with no doorbell until it is overdue), or send a supported key or typed harness invocation through the recorded backend |
 | `fm-branch-prompt.sh`    | Emit the shared supervision branch's byte-stable system prompt, or with `--decision` the fixed prompt of a fresh decision conversation ([pi-supervision-branch.md](pi-supervision-branch.md), [supervision-host.md](supervision-host.md)) |
 | `fm-branch-outcome.sh`   | Own the supervision branch's append-only outcome store, cursors, bounded status-coverage indexes, and session-start replay |
 | `fm-lease.sh`            | Claim, release, inspect, and sweep per-task supervision leases                       |

@@ -8,7 +8,7 @@
 #   fm-quarterdeck.sh news <id> <title> < <body>
 #   fm-quarterdeck.sh sync
 #   fm-quarterdeck.sh serve
-#   fm-quarterdeck.sh listen
+#   fm-quarterdeck.sh listen [--start]
 #   fm-quarterdeck.sh start
 #   fm-quarterdeck.sh siblings <origin-task-id>
 #   fm-quarterdeck.sh result [--response <id>] <key> <line>
@@ -57,7 +57,10 @@
 # listen   Bind and register this home's answer listener
 #          (bin/fm-procevent-quarterdeck.sh, source `quarterdeck-<home-id>`)
 #          when neither it nor a legacy `attention-<home-id>` listener is
-#          registered yet; the supervision cycle starts it.
+#          registered yet; the supervision cycle starts it. With --start it
+#          also starts that listener when it is not running and keeps it
+#          running, for a home whose own supervision cycle is stopped
+#          (bin/fm-idle-exit.sh).
 # start    Session start: serve, then sync. Each step is best-effort.
 # siblings Raise one `check: hold-sibling <id>` notification for each open
 #          captain call whose recorded origin is <origin-task-id>, so a call
@@ -156,7 +159,7 @@ probe_capabilities() {
       offered=${offered#*\(}
       offered=${offered%%\)*}
       offered=" ${offered//,/ } "
-      for action in now next drop; do
+      for action in now next drop already_done; do
         case "$offered" in *" $action "*) STANDARD_ACTIONS="$STANDARD_ACTIONS $action" ;; esac
       done
       ;;
@@ -252,10 +255,18 @@ item_json() {  # <record-json> <result>
       }' <<<"$1"
 }
 
-# The keys Quarterdeck holds for this home, read once by sync so an item the
-# page lost is published again although its content did not change.
+# The keys Quarterdeck holds for this home, so an item the page lost is published
+# again although its content did not change.
 PAGE_KEYS=
 PAGE_LISTED=0
+
+list_page_keys() {
+  local json
+  if json=$(axi list --session "$HOME_ID" --status all --json 2>/dev/null) \
+    && PAGE_KEYS=$(jq -r '.items[].key' <<<"$json" 2>/dev/null); then
+    PAGE_LISTED=1
+  fi
+}
 
 # Upsert one record's item when its content changed. Caller holds the lock.
 publish_record() {  # <record-json>
@@ -373,6 +384,7 @@ publish_task() {  # <task-id> [note]
     [ -z "$result" ] || rec_set "$file" result "$result" \
       || { unlock_items; die "cannot record the re-check result for $id"; }
   fi
+  list_page_keys
   publish_record "$record" || { unlock_items; die "Quarterdeck did not accept $id"; }
   unlock_items
 }
@@ -424,20 +436,18 @@ active_source_id() {
 }
 
 cmd_sync() {
-  local records record file id key current_keys open_rc rc=0 days stamp now due generation json entry fresh=' '
+  local records record file id key current_keys open_rc rc=0 days stamp now due generation entry fresh=' '
   local -a recheck=() pending=()
   home_identity
   # Before anything that needs Quarterdeck, so answers are heard even when the
   # flag was turned on mid-session or an earlier registration failed.
   ( cmd_listen ) >/dev/null || rc=1
   need_cli
+  "$SCRIPT_DIR/fm-permission.sh" sweep >/dev/null || rc=1
   lock_items
   load_records || { unlock_items; die "cannot read this home's backlog"; }
   records=$(captain_records)
-  if json=$(axi list --session "$HOME_ID" --status all --json 2>/dev/null) \
-    && PAGE_KEYS=$(jq -r '.items[].key' <<<"$json" 2>/dev/null); then
-    PAGE_LISTED=1
-  fi
+  list_page_keys
   current_keys=$(jq -r '.[] | .id' <<<"$records")
   while IFS= read -r record; do
     [ -n "$record" ] || continue
@@ -612,14 +622,28 @@ cmd_serve() {
 }
 
 cmd_listen() {
-  local source_id legacy_id home
+  local source_id legacy_id registered home start='' rc=0
+  [ "${1:-}" != --start ] || { start=1; shift; }
+  [ "$#" -eq 0 ] || usage
   home_identity
   source_id=$(fm_quarterdeck_source_id "$HOME_ID")
   legacy_id=$(fm_quarterdeck_legacy_source_id "$HOME_ID")
-  if FM_HOME="$FM_HOME" FM_STATE_OVERRIDE="$STATE" "$SCRIPT_DIR/fm-procevent.sh" list 2>/dev/null \
-    | awk -v id="$source_id" -v leg="$legacy_id" '$1 == id || $1 == leg { found = 1 } END { exit !found }'; then
-    return 0
+  # `list` also renews the owner lease the running listener depends on.
+  registered=$(FM_HOME="$FM_HOME" FM_STATE_OVERRIDE="$STATE" "$SCRIPT_DIR/fm-procevent.sh" list 2>/dev/null \
+    | awk -v id="$source_id" -v leg="$legacy_id" '$1 == id || $1 == leg { print $1; exit }')
+  if [ -z "$registered" ]; then
+    register_listener "$source_id"
+    registered=$source_id
   fi
+  [ -n "$start" ] || return 0
+  # 3 is a listener that is already up for an earlier registration.
+  FM_HOME="$FM_HOME" FM_STATE_OVERRIDE="$STATE" FM_DATA_OVERRIDE="$DATA" FM_CONFIG_OVERRIDE="$CONFIG" \
+    "$SCRIPT_DIR/fm-procevent.sh" ensure-listening "$registered" >/dev/null || rc=$?
+  [ "$rc" -eq 0 ] || [ "$rc" -eq 3 ] || die "the answer listener $registered did not start"
+}
+
+register_listener() {  # <source-id>
+  local source_id=$1 home
   FM_HOME="$FM_HOME" FM_STATE_OVERRIDE="$STATE" FM_DATA_OVERRIDE="$DATA" FM_CONFIG_OVERRIDE="$CONFIG" \
     "$SCRIPT_DIR/fm-captain-hold.sh" bind "$source_id" >/dev/null \
     || die "cannot bind the answer listener $source_id"
@@ -660,12 +684,12 @@ cmd_result() {
   [ "$#" -eq 2 ] || usage
   key=$1
   line=$2
-  fm_quarterdeck_parse_key "$key" || die "invalid item key: $key"
+  fm_quarterdeck_parse_key "$key" || fm_quarterdeck_parse_notice "$key" || die "invalid item key: $key"
   line=$(printf '%s' "$line" | tr '\t\r\n' '   ')
   [ -n "$line" ] || die "empty result line"
   home_identity
   need_cli
-  file=$(rec_path "$key")
+  file=$(rec_path "$key") || file=''
   if help=$(axi result --help 2>/dev/null); then
     # Quarterdeck shows the result itself; the body stays the question. Pass the
     # line as --text where the command declares it - the current page command
@@ -722,7 +746,7 @@ case "$COMMAND" in
   settle) cmd_settle "$@" ;;
   sync) [ "$#" -eq 0 ] || usage; cmd_sync ;;
   serve) [ "$#" -eq 0 ] || usage; cmd_serve ;;
-  listen) [ "$#" -eq 0 ] || usage; cmd_listen ;;
+  listen) cmd_listen "$@" ;;
   start) [ "$#" -eq 0 ] || usage; cmd_start ;;
   url) [ "$#" -eq 0 ] || usage; page_url ;;
 esac

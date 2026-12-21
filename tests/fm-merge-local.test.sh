@@ -37,9 +37,9 @@ record_done() {
 
 land() {
   local task=local-task
-  [ "$#" -eq 0 ] || task=$1
+  [ "$#" -eq 0 ] || { task=$1; shift; }
   FM_ROOT_OVERRIDE="$HOME_DIR" FM_HOME="$HOME_DIR" FM_STATE_OVERRIDE="$HOME_DIR/state" \
-    bash "${MERGE_SCRIPT:-$ROOT/bin/fm-merge-local.sh}" "$task"
+    bash "${MERGE_SCRIPT:-$ROOT/bin/fm-merge-local.sh}" "$task" "$@"
 }
 
 assert_refused() {
@@ -422,7 +422,30 @@ test_recorded_base_shadowed_by_a_tag_lands_on_the_branch() {
   pass 'a same-named tag does not displace the recorded base branch it lands on'
 }
 
-fm_test_run test_two_tasks_cannot_undo_a_same_tree_landing test_branch_advance_does_not_change_approval \
+test_flagged_change_digest_pauses_yolo_landing() {
+  local out rc data
+  make_case digest-flagged
+  record_done || fail 'digest fixture done was not accepted'
+  printf 'yolo=on\n' >> "$META"
+  data="$HOME_DIR/data/local-task"
+  mkdir -p "$data"
+  : > "$data/change-digest.json"
+  assert_refused
+  printf '{"schema":"fm-change-digest.v1","pr_url":null,"flags":[{"rule":"Mechanics only","reason":"engine fix"}]}\n' \
+    > "$data/change-digest.json"
+  rc=0
+  out=$(land 2>&1) || rc=$?
+  [ "$rc" -eq 1 ] || fail "a flagged digest must pause a yolo landing (exit $rc): $out"
+  assert_contains "$out" '  - Mechanics only: engine fix' 'the refusal does not name the flag'
+  [ "$(git -C "$PROJ" rev-parse HEAD)" = "$BASE" ] || fail 'a flagged digest moved main'
+  out=$(land local-task --captain-merge 2>&1) || fail "an explicit captain landing should land: $out"
+  [ "$(git -C "$PROJ" rev-parse HEAD)" = "$X" ] || fail 'the captain landing did not land X'
+  [ "$(jq -c '[.task,.lines.files,.lines.added]' "$data/change-digest.provenance.json")" = '["local-task",1,1]' ] \
+    || fail 'the local landing did not record the measured provenance'
+  pass 'a flagged change digest pauses a yolo local landing until the captain says to merge'
+}
+
+fm_test_run test_flagged_change_digest_pauses_yolo_landing test_two_tasks_cannot_undo_a_same_tree_landing test_branch_advance_does_not_change_approval \
   test_missing_and_malformed_head_refuse test_change_after_hold_check_refuses \
   test_diverged_default_refuses test_change_during_approval_check_refuses \
   test_snapshot_cannot_pin_a_replacement_task test_done_recording_preserves_caller_locks \

@@ -132,7 +132,8 @@
 # update note) that needs no decision and no immediate turn. The note is
 # recorded in the target's steering inbox with delivery=no-decision and NO
 # doorbell is rung, NO idle-exited session is relaunched, NO pending-reply
-# expectation is created, and the watcher's re-ring ladder ignores it. The
+# expectation is created, and the watcher leaves it alone until it is overdue
+# (bin/fm-task-inbox-lib.sh "Overdue quiet notes"). The
 # receiving home reads all pending no-decision notes batched in one STEERING
 # NOTES section at its next natural wake via bin/fm-wake-drain.sh (or via
 # fm_task_inbox_drain_no_decision in bin/fm-task-inbox-lib.sh), which moves

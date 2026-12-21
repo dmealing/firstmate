@@ -14,7 +14,7 @@
 #
 # Usage:
 #   fm-pr-merge.sh <task-id> <pr-url> [--attended-override] [--update-branch]
-#     [--expected-head <full-sha>]
+#     [--expected-head <full-sha>] [--captain-merge]
 #     [--allow-red <check>] [--allow-missing <check>] [--allow-no-pipeline]
 #     [--allow-stale-base]
 #     [-- <forge merge flags>]
@@ -235,6 +235,18 @@
 # retains the lock until the accepted merge authority is persisted against the
 # still-matching task metadata.
 #
+# A ship worker's change digest (bin/fm-change-digest-lib.sh, meaning in
+# docs/change-digest.md) can record tripped focus rules in its flags. After the
+# captain-hold check, a merge of a task whose digest for this PR has flags, or
+# whose digest exists but cannot be read, is refused when it is unattended: the
+# task's yolo=on merge authority, or any merge while the away-posture record
+# exists. The refusal names each flag so the supervisor can hold the task for
+# the captain with that reason. With yolo off every merge is already the
+# captain's word, so the flags never refuse. An attended --captain-merge, passed
+# only for a current explicit captain instruction to merge this PR, merges
+# through the flags; it is refused while the away-posture record exists. A
+# missing digest, or one naming a different PR, never refuses.
+#
 # Extra args must not include --repo or -R in any form, including a bundled
 # short-option cluster such as -yR, because the repository comes only from the
 # URL, nor --sha or --match-head-commit. The head match is the live read, or
@@ -251,7 +263,7 @@
 # explicit captain instruction and never skips the live green check, the
 # away-record read, or a captain hold.
 #
-# Usage: fm-pr-merge.sh <task-id> <pr-url> [--attended-override] [--update-branch] [--expected-head <full-sha>] [--allow-red <check-name>] [--allow-missing <check-name>] [--allow-no-pipeline] [--allow-stale-base] [-- <extra forge merge args>]
+# Usage: fm-pr-merge.sh <task-id> <pr-url> [--attended-override] [--update-branch] [--expected-head <full-sha>] [--captain-merge] [--allow-red <check-name>] [--allow-missing <check-name>] [--allow-no-pipeline] [--allow-stale-base] [-- <extra forge merge args>]
 #
 # On GitLab, this script confirms the MR is actually merged before reporting it;
 # an auto-merge-queued or unconfirmed request leaves the poll armed and records
@@ -292,6 +304,9 @@ STATE="${FM_STATE_OVERRIDE:-$FM_HOME/state}"
 . "$SCRIPT_DIR/fm-merge-authority-lib.sh"
 # shellcheck source=bin/fm-afk-contract.sh
 . "$SCRIPT_DIR/fm-afk-contract.sh"
+# shellcheck source=bin/fm-change-digest-lib.sh
+. "$SCRIPT_DIR/fm-change-digest-lib.sh"
+DATA="${FM_DATA_OVERRIDE:-$FM_HOME/data}"
 
 if [ "$#" -lt 2 ]; then
   echo "error: invalid PR merge request" >&2
@@ -334,6 +349,7 @@ if [ "$PROVIDER" = gerrit ]; then
 fi
 shift 2
 ATTENDED_OVERRIDE=false
+CAPTAIN_MERGE=false
 UPDATE_BRANCH=false
 ALLOW_NO_PIPELINE=false
 ALLOW_STALE_BASE=false
@@ -349,6 +365,14 @@ while [ "$#" -gt 0 ]; do
     --update-branch)
       UPDATE_BRANCH=true
       shift
+      ;;
+    --captain-merge)
+      CAPTAIN_MERGE=true
+      shift
+      ;;
+    --captain-merge=*)
+      echo "error: --captain-merge takes no value" >&2
+      exit 2
       ;;
     --update-branch=*)
       echo "error: --update-branch takes no value" >&2
@@ -1730,6 +1754,10 @@ require_current_away_authority() {
     echo "error: --allow-no-pipeline is attended-only; while the away-posture record exists a merge requires a successful head pipeline or commit status" >&2
     return 2
   fi
+  if [ "$FM_PR_AWAY_POSTURE" = true ] && [ "$CAPTAIN_MERGE" = true ]; then
+    echo "error: --captain-merge is attended-only; while the away-posture record exists a flagged change digest pauses the merge for the captain" >&2
+    return 2
+  fi
 }
 
 persist_accepted_merge_authority() {
@@ -1944,6 +1972,7 @@ require_current_away_authority || away_status=$?
 require_recorded_pr_identity || exit 1
 record_pr_metadata || exit 1
 require_released_captain_hold || exit 1
+fm_change_digest_gate "$DATA" "$ID" "$META" "$URL" "$FM_PR_AWAY_POSTURE" "$CAPTAIN_MERGE" || exit 1
 
 # Accepted confused-agent-grade limitation, as in bin/fm-lease-lib.sh, not an
 # oversight: if this lock-owning shell dies while its gh or glab child lives,

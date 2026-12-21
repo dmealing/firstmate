@@ -28,7 +28,9 @@ case "${1:-hook}" in
   -h|--help) sed -n '2,/^set -u$/p' "${BASH_SOURCE[0]}" | sed '$d; s/^# \{0,1\}//'; exit 0 ;;
   *) echo "usage: fm-catch-up.sh [hook]" >&2; exit 2 ;;
 esac
-# Before anything is sourced, so a home without the dispatcher pays nothing.
+# A new prompt voids a turn declaration no turn end used up.
+"$SCRIPT_DIR/fm-turn-wait.sh" reset </dev/null >/dev/null 2>&1 || true
+# Before anything is sourced, so a home without the dispatcher pays nothing more.
 [ -f "$CONFIG/dispatcher" ] && [ -d "$STATE/dispatch" ] || exit 0
 
 # shellcheck source=bin/fm-wake-lib.sh

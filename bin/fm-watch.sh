@@ -671,6 +671,25 @@ inbox_steer_busy() {  # <window> <backend> <task> <tail40>
   fi
 }
 
+# A quiet note never opens a session stopped on purpose, so this home's
+# firstmate is told about it once instead.
+inbox_quiet_closed_check() {  # <task>
+  local task=$1 rec last='' count=0 reason
+  while IFS= read -r rec; do
+    [ -n "$rec" ] || continue
+    last=$rec
+    count=$((count + 1))
+  done < <(fm_task_inbox_quiet_untold "$STATE" "$task")
+  [ -n "$last" ] || return 0
+  reason="check: quiet-note $task: $count note(s) sent without a doorbell are unread because its session is closed while idle; newest $last. It stays closed. Decide whether to open it: bin/fm-idle-exit.sh wake $task --trigger \"unread notes\"; otherwise they are read when it next opens"
+  fm_wake_append check "quiet-note:$task" "$reason" || exit 1
+  if ! fm_task_inbox_record_quiet_told "$STATE" "$task" "$last" && [ -f "$last" ]; then
+    echo "error: a wake was queued for $task but its quiet-note marker could not be written" >&2
+    exit 1
+  fi
+  wake "$reason"
+}
+
 # Steering-inbox loss detection, one cheap check per recorded window per poll.
 # bin/fm-task-inbox-lib.sh owns delivery, busy-deferral, retry, and escalation policy.
 # Endpoint and busy checks precede delivery so recovery never types into a busy,
@@ -701,7 +720,10 @@ inbox_steer_check() {  # <window> <task>
     dead|missing)
       # A session stopped while idle is relaunched by bin/fm-idle-exit.sh's
       # tick because this message is waiting; the ladder resumes once it is up.
-      [ ! -e "$STATE/$task.idle-exit" ] || return 0
+      if [ -e "$STATE/$task.idle-exit" ]; then
+        ! fm_task_inbox_is_no_decision "$rec" || inbox_quiet_closed_check "$task"
+        return 0
+      fi
       if [ "$verb" = retry ]; then
         fm_task_inbox_clear_retry "$STATE" "$task" "$rec" || true
       else
@@ -713,7 +735,8 @@ inbox_steer_check() {  # <window> <task>
   watcher_capture "$backend" "$w" 40 "$(window_label "$w")" || WATCHER_CAPTURE=
   tail40=$WATCHER_CAPTURE
   if inbox_steer_busy "$w" "$backend" "$task" "$tail40"; then
-    [ "$verb" != retry ] || return 0
+    # A one-time retry, or a quiet note, waits for the session to be idle.
+    [ "$verb" != retry ] && ! fm_task_inbox_is_no_decision "$rec" || return 0
     if ! busy_record=$(fm_task_inbox_record_busy "$STATE" "$task" "$rec"); then
       [ -f "$rec" ] || return 0
       reason="stale: $w (steering-inbox busy bookkeeping unwritable: ${rec%/*}/.busy-state cannot be written while $rec stays unhandled; inspect the inbox directory)"

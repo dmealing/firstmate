@@ -9,6 +9,7 @@
 #   fm-procevent-quarterdeck.sh terminal <result-file>
 #   fm-procevent-quarterdeck.sh silent <result-file>
 #   fm-procevent-quarterdeck.sh relisten
+#   fm-procevent-quarterdeck.sh self-announcing
 #   fm-procevent-quarterdeck.sh autohandle <source-id> <sequence> <result-file>
 #   fm-procevent-quarterdeck.sh retire
 #
@@ -33,23 +34,28 @@
 #            event carries `item` plus event-level trigger fields). It pauses
 #            FM_QUARTERDECK_POLL_SECONDS (default 10; legacy
 #            FM_ATTENTION_POLL_SECONDS also accepted) before the next round. It
-#            reports an item only when this home published that exact key and
-#            still records it, and only for an unacknowledged answer or
-#            re-check request, or a snooze date that differs from the one this
+#            reports this home's own notices (`fm-news:` keys) and captain
+#            calls. A call is reported only when this home published that exact
+#            key and still records it; a notice has no such record. Either is
+#            reported only for an unacknowledged answer or re-check request, or
+#            a snooze date that differs from the one this
 #            home recorded. An answer or snooze that could not be applied is
 #            reported again after FM_QUARTERDECK_RETRY_SECONDS (default 1800;
 #            legacy FM_ATTENTION_RETRY_SECONDS also accepted), or at once when
 #            the captain changes it. Each printed item carries its key, task,
 #            occurrence, trigger (answer or snooze), close mode, answer text,
 #            structured answer action, and snooze date, so the capture is
-#            self-contained.
+#            self-contained. A notice carries its notice id, title, and body
+#            instead of a task and occurrence, so the intakes below skip it.
 # answers    Keyed answers for bin/fm-captain-hold.sh's one intake: a plain
 #            answer (an option, typed text, or Done) with the recorded close
 #            mode; the Backlog, Do it now, and Next answers as a release whose
 #            text says how to queue it. Drop is left to autohandle, which must
-#            first check that dropping it is allowed. Do it now, Next, and Drop
-#            keep any words the captain typed with them, other than the
-#            button's own label or default text, as a trailing `Captain note:`;
+#            first check that dropping it is allowed. Already done always
+#            closes the task as done, whatever its recorded close mode. Do it
+#            now, Next, Drop, and Already done keep any words the captain typed
+#            with them, other than the button's own label or default text, as a
+#            trailing `Captain note:`;
 #            the page's own button text is never kept as a note. Tabs and line
 #            breaks in the captain's text become spaces.
 # reconciles One task id per "check if still open" answer, for the
@@ -58,6 +64,11 @@
 # terminal   Exit 0 only for the capture `poll` prints once the flag is gone.
 # silent     Exit 0 only for a capture that carries no items.
 # relisten   Exit 0: the runner keeps polling after a capture.
+# self-announcing
+#            Exit 0 only while this home's session is closed on purpose
+#            (fm_parent_channel_session_closed). The runner then applies a
+#            capture before it announces one, and an applied capture queues no
+#            wake here, because a queued wake would start the session again.
 # autohandle Apply what the intake does not own, then acknowledge the capture.
 #            Every captured answer or snooze is first acknowledged on
 #            Quarterdeck (received), with no model turn. A plain or Backlog
@@ -79,20 +90,42 @@
 #            request (a PR link on its backlog row or a `pr=` in its task
 #            record); the result line names the reason. "Not sure I ever want
 #            this" runs `fm-captain-hold.sh park`. "Check if still open"
-#            succeeds once the runner's re-check request is on file. A snooze
+#            succeeds once the runner's re-check request is on file. An answer
+#            this home does not know, or one with no text, records nothing: the
+#            call stays held, the result line says so, and it is not retried
+#            until the captain answers again. A snooze
 #            moves only the hold date, through `fm-captain-hold.sh defer`. An
 #            item whose task now carries a newer captain call is never applied,
 #            here or through `answers` and `reconciles`. Each outcome writes
 #            one result line onto the item through `fm-quarterdeck.sh result`:
-#            closed, released, released to the backlog, released to start now,
-#            released to go next, dropped, parked, re-held until a date,
-#            re-checking, or not applied with the reason. When Quarterdeck
-#            sends a response id with an answer or snooze, ack and result pass
+#            closed, closed as already done, released, released to the backlog,
+#            released to start now, released to go next, dropped, parked,
+#            re-held until a date, re-checking, or not applied with the
+#            reason. When Quarterdeck sends a response id with an answer or snooze, ack and result pass
 #            it as --response wherever the installed page command declares that
 #            flag, and otherwise use the forms above. Finally `fm-procevent.sh
 #            handled` records the capture.
+#            A reply, re-check, or snooze on a notice settles no task: it is
+#            handed to firstmate as one inbox note (`fm-inbox.sh note`) that
+#            carries what the captain did and the notice's title and body, then
+#            acknowledged, given a result line, and closed. Already done asks
+#            for nothing, so its note says so, and a home whose session is
+#            closed on purpose hands none over. One that did
+#            not get that far is reported again after
+#            FM_QUARTERDECK_RETRY_SECONDS, and handing the same one over twice
+#            makes one note.
 #            A release stays refused while the away record exists; the answer
 #            waits on Quarterdeck until the captain is back.
+#            While this home's session is closed on purpose, the records are
+#            applied exactly as above, and an answer that needs work done also
+#            becomes one inbox note in the main home, which decides whether to
+#            open this one: Do it now, Next, an option or typed text other than
+#            Done, a re-check, an answer this home does not know, and anything
+#            but Already done on a notice. Backlog, Drop, "Not sure I ever want
+#            this", Done, Already done, and a snoozed call need nobody.
+#            The note is keyed by the response, so a replay adds no second one.
+#            An answer the main home could not be told about leaves the capture
+#            unacknowledged, and its ordinary wake then opens this home.
 # retire     Retire this home's source registration (both `quarterdeck-<home-id>`
 #            and any legacy `attention-<home-id>` registration).
 #
@@ -114,12 +147,15 @@ usage() { sed -n '2,/^set -u$/p' "${BASH_SOURCE[0]}" | sed '$d; s/^# \{0,1\}//';
 . "$SCRIPT_DIR/fm-quarterdeck-lib.sh"
 # shellcheck source=bin/fm-timeout-lib.sh
 . "$SCRIPT_DIR/fm-timeout-lib.sh"
+# shellcheck source=bin/fm-parent-channel-lib.sh
+. "$SCRIPT_DIR/fm-parent-channel-lib.sh"
 
 BACKLOG_ANSWER='Backlog: queue it; ask me only if it cannot proceed without a choice'
 SOMEDAY_ANSWER='Not sure I ever want this'
 NOW_ANSWER='Do it now: start it next, ahead of everything else queued'
 NEXT_ANSWER='Next: queue it at the top, ahead of other queued work'
 DROP_ANSWER='Drop: close it; this will not be done'
+ALREADY_DONE_ANSWER='Already done: close it as finished'
 
 # Quarterdeck's own answer text for each keyed action: the button's label and
 # the default text the page sends as the answer when the captain types nothing.
@@ -133,6 +169,8 @@ Next up
 Next up: do it after what is running'
 DROP_PAGE_TEXTS='Drop
 Drop it: I do not want this done'
+ALREADY_DONE_PAGE_TEXTS='Already done
+Already done: this work is already finished'
 
 home_env() {
   env FM_HOME="$FM_HOME" FM_STATE_OVERRIDE="$STATE" FM_DATA_OVERRIDE="$DATA" FM_CONFIG_OVERRIDE="$CONFIG" "$@"
@@ -187,6 +225,49 @@ poll_entries() {  # <page-json>
   ' <<<"$1" 2>/dev/null
 }
 
+# A notice that is not closed yet: when it was last tried, the response, and
+# `told` once its inbox note was delivered.
+notice_retry_file() { printf '%s/quarterdeck/notice-retry/%s\n' "$STATE" "$1"; }
+notice_retry_write() {  # <file> <epoch> <response-id> <told>
+  (umask 077; mkdir -p "${1%/*}") && printf '%s\n%s\n%s\n' "$2" "$3" "$4" > "$1"
+}
+
+# Print one captured item for a notice the captain replied to, asked to have
+# re-checked, or snoozed. Anything already acknowledged is done with, unless a
+# retry is on file because the notice did not get as far as being closed.
+poll_notice() {  # <item-json> <notice-id>
+  local item=$1 out cli shown file retry=''
+  file=$(notice_retry_file "$2")
+  [ ! -f "$file" ] || retry=$(sed -n 2p "$file")
+  out=$(jq -c --arg notice "$2" --arg retry "$retry" '
+    def text: if type == "string" then . else "" end;
+    (._eventTrigger // "") as $event
+    | (if $event != "" then $event
+       elif .status == "answered" and (.acknowledged != true or $retry != "") then "answer"
+       elif (.recheckRequestedAt | text) != "" and (.recheckAcknowledged != true or $retry != "") then "recheck"
+       elif (.snoozedUntil | text) != "" and .snoozedBy != "session" then "snooze"
+       else "" end) as $did
+    | select($did == "snooze" or ($did == "answer" and (.acknowledged != true or $retry != ""))
+        or ($did == "recheck" and (.recheckAcknowledged != true or $retry != "")))
+    | {key, notice: $notice, task: "", title: (.title | text), body: (.body | text),
+       trigger: (if $did == "snooze" then "snooze" else "answer" end),
+       answer: (if $did == "answer" then (.answer // "") elif $did == "recheck" then (.answer // .recheckText // "") else "" end),
+       action: (if $did == "answer" then (.answerAction // "") elif $did == "recheck" then "recheck" else "" end),
+       snoozedUntil: (if $did == "snooze" then (.snoozedUntil | text | sub("T.*$"; "")) else "" end),
+       responseId: ((._eventResponseId
+         // (if $did == "recheck" then .recheckRequestedAt elif $did == "snooze" then .snoozedAt else null end)
+         // .responseId // .answeredAt // "") | tostring)}' <<<"$item") || return 0
+  [ -n "$out" ] || return 0
+  if [ -n "$retry" ]; then
+    [ "$retry" != "$(jq -r '.responseId' <<<"$out")" ] \
+      || [ $(($(date +%s) - $(head -n 1 "$file"))) -ge "${FM_QUARTERDECK_RETRY_SECONDS:-${FM_ATTENTION_RETRY_SECONDS:-1800}}" ] || return 0
+  fi
+  if cli=$(fm_quarterdeck_cli "$CONFIG") && shown=$(fm_run_timed 20 "$cli" show "$(jq -r '.key' <<<"$out")" --full --json 2>/dev/null); then
+    out=$(jq -c --argjson shown "$shown" '.title = ($shown.item.title // .title) | .body = ($shown.item.body // .body)' <<<"$out" 2>/dev/null) || return 0
+  fi
+  printf '%s\n' "$out"
+}
+
 poll_triggers() {  # <page-json> <home-id>
   local json=$1 home_id=$2 now retry item key file event_trigger status trigger
   local answered_at recheck_at snoozed rec_snoozed is_recheck
@@ -195,6 +276,10 @@ poll_triggers() {  # <page-json> <home-id>
   while IFS= read -r item; do
     [ -n "$item" ] || continue
     key=$(jq -r '.key // empty' <<<"$item")
+    if fm_quarterdeck_parse_notice "$key"; then
+      [ "$FM_QUARTERDECK_KEY_HOME" != "$home_id" ] || poll_notice "$item" "$FM_QUARTERDECK_NOTICE_ID"
+      continue
+    fi
     fm_quarterdeck_parse_key "$key" || continue
     [ "$FM_QUARTERDECK_KEY_HOME" = "$home_id" ] || continue
     file=$(fm_quarterdeck_rec_path "$STATE" "$key")
@@ -272,7 +357,7 @@ poll_triggers() {  # <page-json> <home-id>
     jq -c --arg task "$FM_QUARTERDECK_KEY_TASK" --arg occ "$FM_QUARTERDECK_KEY_OCCURRENCE" \
       --arg trigger "$trigger" --arg mode "$(fm_quarterdeck_rec_get "$file" mode)" \
       --argjson recheck "$is_recheck" '
-      {key, task:$task, occurrence:($occ | tonumber), trigger:$trigger,
+      {key, task:$task, title:(.title // ""), occurrence:($occ | tonumber), trigger:$trigger,
        mode:(if $mode == "release" then "release" else "done" end),
        answer:(if $trigger == "snooze" then ""
                elif $recheck == 1 then (.answer // .recheckText // .text // "")
@@ -390,6 +475,7 @@ keyed_answer() {  # <item-json>
     now) fixed=$NOW_ANSWER; page_texts=$NOW_PAGE_TEXTS; KEYED_MODE=release ;;
     next) fixed=$NEXT_ANSWER; page_texts=$NEXT_PAGE_TEXTS; KEYED_MODE=release ;;
     drop) fixed=$DROP_ANSWER; page_texts=$DROP_PAGE_TEXTS; KEYED_MODE='done' ;;
+    already_done) fixed=$ALREADY_DONE_ANSWER; page_texts=$ALREADY_DONE_PAGE_TEXTS; KEYED_MODE='done' ;;
     *) return 1 ;;
   esac
   if [ -n "$fixed" ]; then
@@ -398,6 +484,8 @@ keyed_answer() {  # <item-json>
     # that is the page speaking, not words the captain typed, so only the
     # captain's own words are kept as a note.
     if [ -n "$typed" ] && [ "$typed" != "$fixed" ] && ! is_page_text "$typed" "$page_texts"; then
+      # The page puts this label in front of a typed Already done note.
+      [ "$fixed" != "$ALREADY_DONE_ANSWER" ] || typed=${typed#'Already done: '}
       KEYED_ANSWER="$fixed. Captain note: $typed"
     fi
   fi
@@ -437,7 +525,8 @@ cmd_read() {
   [ -n "$result" ] || usage
   count=$(jq -r '(.items // []) | length' "$result" 2>/dev/null) || die "unreadable Quarterdeck capture: $result"
   printf 'items: %s\n' "$count"
-  jq -r '.items[]? | "- task \(.task) (occurrence \(.occurrence)): \(.trigger)"
+  jq -r '.items[]? | (if .notice then "- notice \(.notice) (handed over as an inbox note; act on that note, not on this summary): \(.trigger)"
+      else "- task \(.task) (occurrence \(.occurrence)): \(.trigger)" end)
     + (if .action != "" then ", action \(.action)" else "" end)
     + (if .snoozedUntil != "" and .trigger == "snooze" then ", until \(.snoozedUntil)" else "" end)
     + (if .answer != "" then "\n  CAPTAIN ANSWER: \(.answer | gsub("[\\r\\n]+"; " "))" else "" end)' "$result"
@@ -574,13 +663,70 @@ drop_refusal() {  # <task>
   fi
 }
 
+# Hand one inbox note to the session that can act on it: this home's own, or the
+# main home's while this one is closed.
+inbox_note() {  # <request-id> <text>
+  local request
+  local -a target=(home_env)
+  request=$(printf '%s' "$1" | tr -c 'A-Za-z0-9._:-' '-' | cut -c1-128)
+  if fm_parent_channel_session_closed "$FM_HOME"; then
+    target=(env FM_HOME="$FM_PARENT_CHANNEL_HOME" FM_STATE_OVERRIDE="$FM_PARENT_CHANNEL_HOME/state"
+      FM_DATA_OVERRIDE="$FM_PARENT_CHANNEL_HOME/data" FM_CONFIG_OVERRIDE="$FM_PARENT_CHANNEL_HOME/config")
+    set -- "$1" "This is for the second mate $FM_PARENT_CHANNEL_ID ($FM_HOME), whose session is closed because it was idle. Its session has not been started: decide whether to open it. A steer that carries the captain's words (bin/fm-send.sh fm-$FM_PARENT_CHANNEL_ID ...) opens it and hands it the work. If nothing needs doing now, leave it closed.
+
+$2"
+  fi
+  printf '%s\n' "$2" | "${target[@]}" "$SCRIPT_DIR/fm-inbox.sh" note --request-id "$request" - >/dev/null 2>&1
+}
+
+# Tell the main home about an applied answer that needs work, when this home is
+# closed and so cannot take it up itself.
+MAIN_UNTOLD=''
+tell_main() {  # <item-json> <what-the-captain-did> [<extra-line>]
+  local task title
+  fm_parent_channel_session_closed "$FM_HOME" || return 0
+  task=$(jq -r '.task' <<<"$1")
+  title=$(one_line "$(jq -r '.title // ""' <<<"$1")")
+  inbox_note "answer.$RESPONSE_ID.$FM_PARENT_CHANNEL_ID.$task" "$2
+
+Task: $task${title:+ - $title}${3:+
+$3}" || MAIN_UNTOLD=1
+}
+
+# True for an answer that leaves work to do once it is recorded.
+answer_needs_work() {  # <action> <answer-text>
+  case "$1" in
+    now|next) return 0 ;;
+    ''|none) [ "$(printf '%s' "$2" | tr '[:upper:]' '[:lower:]')" != 'done' ] ;;
+    *) return 1 ;;
+  esac
+}
+
+# An answer that maps to nothing this home can record: say so on the item and
+# leave the call held. Not retried, until the captain answers again.
+refuse_answer() {  # <item-json>
+  local key action reason
+  key=$(jq -r '.key' <<<"$1")
+  action=$(one_line "$(jq -r '.action' <<<"$1")" | cut -c1-40)
+  case "$action" in
+    ''|none) reason='the answer has no text' ;;
+    *) reason="this home does not know the answer \"$action\"" ;;
+  esac
+  set_deferral "$key" deferred '' '' || true
+  tell_main "$1" "The captain answered on Quarterdeck, but nothing was recorded and the question is still held: $reason. The captain's words: $(one_line "$(jq -r '.answer' <<<"$1")")"
+  record_result "$key" "not applied: $reason; it stays held"
+}
+
 apply_answer() {  # <source-id> <sequence> <item-json>
   local sid=$1 seq=$2 item=$3 task occ key mode action answer origin outcome reason done_line priority='' err='' refusal rc
   task=$(jq -r '.task' <<<"$item")
   occ=$(jq -r '.occurrence' <<<"$item")
   key=$(jq -r '.key' <<<"$item")
   action=$(jq -r '.action' <<<"$item")
-  keyed_answer "$item" || return 0
+  if ! keyed_answer "$item"; then
+    refuse_answer "$item"
+    return 0
+  fi
   answer=$KEYED_ANSWER
   mode=$KEYED_MODE
   case "$action" in
@@ -616,19 +762,27 @@ apply_answer() {  # <source-id> <sequence> <item-json>
       # never leaves a priority behind.
       if [ -n "$priority" ] \
         && ! err=$(home_env "$SCRIPT_DIR/fm-tasks-axi.sh" update "$task" --priority "$priority" 2>&1 >/dev/null); then
-        wake_lib
-        fm_wake_append check "quarterdeck-priority:$task" \
-          "check: quarterdeck-priority $task: the captain's release is recorded but its queue priority is not set; run fm-tasks-axi.sh update $task --priority $priority" \
-          >/dev/null || die "cannot queue the priority notice for $task"
+        if fm_parent_channel_session_closed "$FM_HOME"; then
+          tell_main "$item" "The captain answered on Quarterdeck, and the answer is recorded: $answer" \
+            "Its queue priority is not set. That home sets it with: fm-tasks-axi.sh update $task --priority $priority"
+        else
+          wake_lib
+          fm_wake_append check "quarterdeck-priority:$task" \
+            "check: quarterdeck-priority $task: the captain's release is recorded but its queue priority is not set; run fm-tasks-axi.sh update $task --priority $priority" \
+            >/dev/null || die "cannot queue the priority notice for $task"
+        fi
         record_result "$key" "released, but its queue priority could not be set ($(refusal_reason "$err")); firstmate will set it"
         home_env "$SCRIPT_DIR/fm-quarterdeck.sh" settle "$task" "$occ" >/dev/null 2>&1 || true
         return 0
       fi
+      ! answer_needs_work "$action" "$answer" \
+        || tell_main "$item" "The captain answered on Quarterdeck, and the answer is recorded: $answer"
       case "$action:$mode" in
         backlog:*) done_line='released to the backlog; it goes ahead when there is room' ;;
         now:*) done_line='released to start now; it is first in the queue' ;;
         next:*) done_line='released to go next; it is at the top of the queue' ;;
         drop:*) done_line='dropped; closed as will not do, with your words recorded' ;;
+        already_done:*) done_line='closed as already done; your answer is recorded' ;;
         *:release) done_line='released; the held work can go ahead' ;;
         *) done_line='closed; your answer is recorded' ;;
       esac
@@ -678,6 +832,7 @@ apply_recheck() {  # <item-json>
     return 0
   fi
   set_deferral "$key" deferred '' '' || true
+  tell_main "$item" "The captain asked on Quarterdeck whether this is still open; the re-check request is on file. The captain's words: $(one_line "$(jq -r '.answer' <<<"$item")")"
   record_result "$key" "re-checking whether this is still open"
 }
 
@@ -705,6 +860,47 @@ apply_snooze() {  # <item-json>
   fi
 }
 
+# Hand what the captain did on a notice to firstmate, then close the notice.
+apply_notice() {  # <item-json>
+  local item=$1 key notice response text line file told='' needs_nobody=''
+  key=$(jq -r '.key' <<<"$item")
+  notice=$(jq -r '.notice' <<<"$item")
+  file=$(notice_retry_file "$notice")
+  case "$(jq -r '.trigger + ":" + .action' <<<"$item")" in
+    snooze:*)
+      line="set aside until $(jq -r '.snoozedUntil' <<<"$item"); firstmate has been told to look at it again then"
+      text=$(jq -r '"The captain set this notice aside on Quarterdeck until \(.snoozedUntil). Do nothing about it before then. Look at it again on that date, and post it again only if it is still true."' <<<"$item") ;;
+    *:recheck)
+      line="passed to firstmate to check whether this is still true"
+      text=$(jq -r '"The captain asked on Quarterdeck for this notice to be checked again. Find out whether it is still true, act on what you find, and tell the captain.\n\nThe captain'"'"'s words: \(.answer)"' <<<"$item") ;;
+    *:already_done)
+      line="closed as already done"
+      ! fm_parent_channel_session_closed "$FM_HOME" || needs_nobody=1
+      text=$(jq -r '"The captain marked this notice as already done on Quarterdeck. Nothing is asked for: do not start work on it.\n\nThe captain'"'"'s words: \(.answer)"' <<<"$item") ;;
+    *)
+      line="passed to firstmate to act on"
+      text=$(jq -r '"The captain replied on Quarterdeck to this notice. The reply is an instruction: act on it.\n\nThe captain'"'"'s words: \(if .answer == "" then .action else .answer end)"' <<<"$item") ;;
+  esac
+  text=$(jq -r --arg text "$text" '$text + "\n\nThe notice, now closed on the page (\(.key)): \(.title)\n\(.body)"' <<<"$item")
+  # Once handed over, a retry only closes the notice: this home may have been
+  # closed or opened since, and the note would go to the other session as well.
+  response=${RESPONSE_ID:-none}
+  [ "$(sed -n 2,3p "$file" 2>/dev/null)" != "$response"$'\n'told ] || told=told
+  if [ -z "$told" ] && { [ -n "$needs_nobody" ] || inbox_note "notice.$RESPONSE_ID.$notice" "$text"; }; then
+    told=told
+    notice_retry_write "$file" 0 "$response" "$told" || true
+  fi
+  if [ -n "$told" ] && page_ack "$key"; then
+    record_result "$key" "$line"
+    if page resolve "$key"; then
+      rm -f -- "$file"
+      return 0
+    fi
+  fi
+  notice_retry_write "$file" "$(date +%s)" "$response" "$told"
+  printf 'fm-procevent-quarterdeck: the reply on %s was not handed over, acknowledged, and closed; it will be retried\n' "$key" >&2
+}
+
 cmd_autohandle() {
   local sid=${1:-} seq=${2:-} result=${3:-} item trigger action key rc
   [ "$#" -eq 3 ] || usage
@@ -713,8 +909,12 @@ cmd_autohandle() {
     trigger=$(jq -r '.trigger' <<<"$item")
     action=$(jq -r '.action' <<<"$item")
     key=$(jq -r '.key' <<<"$item")
-    fm_quarterdeck_slug_valid "$(jq -r '.task' <<<"$item")" || continue
     RESPONSE_ID=$(jq -r '.responseId // ""' <<<"$item")
+    if fm_quarterdeck_parse_notice "$key"; then
+      apply_notice "$item"
+      continue
+    fi
+    fm_quarterdeck_slug_valid "$(jq -r '.task' <<<"$item")" || continue
     mark_received "$item"
     rc=0
     superseded "$key" || rc=$?
@@ -739,6 +939,7 @@ cmd_autohandle() {
       answer:*) apply_answer "$sid" "$seq" "$item" ;;
     esac
   done < <(result_items "$result")
+  [ -z "$MAIN_UNTOLD" ] || die "the answer is recorded, but the main home could not be told; this capture stays unacknowledged"
   home_env "$SCRIPT_DIR/fm-procevent.sh" handled "$sid" "$seq" >/dev/null
 }
 
@@ -762,6 +963,7 @@ case "${1:-}" in
   terminal) jq -e '.off == true' "${2:-}" >/dev/null 2>&1; exit $? ;;
   silent) shift; cmd_silent "$@" ;;
   relisten) exit 0 ;;
+  self-announcing) fm_parent_channel_session_closed "$FM_HOME"; exit $? ;;
   autohandle) shift; cmd_autohandle "$@" ;;
   retire) shift; cmd_retire ;;
   *) usage ;;
