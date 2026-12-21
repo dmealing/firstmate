@@ -104,12 +104,14 @@ fm_status_cap_note_var() {
   FM_STATUS_CAP_LINE="$head${note:0:$keep}$marker$suffix"
 }
 
-# fm_status_cap_line_var <line> <ref-dir>: the same cap for a whole status line,
-# splitting its head at the first ": " so only the note after it can be cut.
+# fm_status_cap_line_var <line> <ref-dir> [<suffix>]: the same cap for a whole
+# status line, splitting its head at the first ": " so only the note after it
+# can be cut. <line> excludes <suffix>, the structured trailing fields (pr=,
+# mode=, report=), which stay byte-exact after the note.
 fm_status_cap_line_var() {
-  local line=$1
+  local line=$1 suffix=${3:-}
   case "$line" in
-    *': '*) fm_status_cap_note_var "${line%%: *}: " "${line#*: }" '' "$2" ;;
-    *) fm_status_cap_note_var '' "$line" '' "$2" ;;
+    *': '*) fm_status_cap_note_var "${line%%: *}: " "${line#*: }" "$suffix" "$2" ;;
+    *) fm_status_cap_note_var '' "$line" "$suffix" "$2" ;;
   esac
 }

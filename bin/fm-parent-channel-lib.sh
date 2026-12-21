@@ -194,10 +194,12 @@ _fm_parent_channel_latest_for_key() {  # <path> <key> <out-var>
 # The line is capped as written (fm_status_cap_line_var in bin/fm-line-cap-lib.sh),
 # its full text kept under this home's data/status-refs/. The cut is a pure
 # function of the line, so a retried report still deduplicates.
-fm_parent_channel_report() {  # <home> <state> <line> [key]
-  local home=$1 state=$2 line=$3 key=${4:-} destination rc=0
+# An optional <suffix> (structured trailing fields such as " pr=<url>") is
+# appended after the capped note and is never cut.
+fm_parent_channel_report() {  # <home> <state> <line> [key] [suffix]
+  local home=$1 state=$2 line=$3 key=${4:-} suffix=${5:-} destination rc=0
   destination=$(fm_parent_channel_destination "$home" "$state") || rc=$?
   [ "$rc" -eq 0 ] || return "$rc"
-  fm_status_cap_line_var "$line" "${FM_DATA_OVERRIDE:-$home/data}/status-refs"
+  fm_status_cap_line_var "$line" "${FM_DATA_OVERRIDE:-$home/data}/status-refs" "$suffix"
   fm_parent_channel_append_once "$destination" "$(status_stamp_line "$FM_STATUS_CAP_LINE")" "$key" || return 4
 }

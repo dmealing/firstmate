@@ -470,10 +470,10 @@ home_secondmate_id() {
 }
 
 report_to_parent() { # <task> <state> <outcome-key> <fingerprint> <pr>
-  local task=$1 state=$2 outcome_key=$3 fingerprint=$4 pr=$5 line
+  local task=$1 state=$2 outcome_key=$3 fingerprint=$4 pr=$5 line suffix=
   line="$state [key=$outcome_key]: inactive terminal child=$task fingerprint=$fingerprint"
-  [ -z "$pr" ] || line="$line pr=$pr"
-  fm_parent_channel_report "$FM_HOME" "$STATE" "$line"
+  [ -z "$pr" ] || suffix=" pr=$pr"
+  fm_parent_channel_report "$FM_HOME" "$STATE" "$line" '' "$suffix"
 }
 
 # Queue the once-per-record notice that a parent report could not be written.
@@ -538,7 +538,7 @@ claim_inactive_report_for_ledger() { # <task> <incarnation> <state> <ledger-fing
 # delivered, or nothing is owed, and 1 when it is owed but the parent channel
 # could not be written (the notice is queued once per record).
 report_child_ledger_locked() { # <id> <meta>
-  local id=$1 meta=$2 status last previous state note pr mode yolo data incarnation fingerprint predecessor_head outcome_key line
+  local id=$1 meta=$2 status last previous state note pr mode yolo data incarnation fingerprint predecessor_head outcome_key line suffix=
   status="$STATE/$id.status"
   last=$(child_terminal_ledger_line "$status") || return 0
   state=$(status_line_verb "$last")
@@ -570,13 +570,13 @@ report_child_ledger_locked() { # <id> <meta>
   yolo=$(clean_field "$(meta_field "$meta" yolo)")
   data="${FM_DATA_OVERRIDE:-$FM_HOME/data}"
   line="$state [key=$outcome_key]: child $id $state: $note"
-  [ -z "$pr" ] || line="$line pr=$pr"
-  [ -z "$mode" ] || line="$line mode=$mode"
-  [ -z "$yolo" ] || line="$line yolo=$yolo"
+  [ -z "$pr" ] || suffix=" pr=$pr"
+  [ -z "$mode" ] || suffix="$suffix mode=$mode"
+  [ -z "$yolo" ] || suffix="$suffix yolo=$yolo"
   if [ -f "$data/$id/report.md" ] && [ ! -L "$data/$id/report.md" ]; then
-    line="$line report=data/$id/report.md"
+    suffix="$suffix report=data/$id/report.md"
   fi
-  if fm_parent_channel_report "$FM_HOME" "$STATE" "$line"; then
+  if fm_parent_channel_report "$FM_HOME" "$STATE" "$line" '' "$suffix"; then
     mark_reported "$RECORD_PENDING" || return 1
     return 0
   fi
