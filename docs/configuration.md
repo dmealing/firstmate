@@ -1157,6 +1157,7 @@ A wait that a sleeping mate could not observe keeps it awake: a child paused wit
 A stop keeps every local copy, branch, uncommitted change, instructions, and task record intact, and a relaunch starts a fresh agent in the same place (with a progress note for a worker, and with its charter untouched for a secondmate).
 A steer sent to a stopped session relaunches it before the doorbell rings, and the watcher relaunches a stopped worker when its wait time arrives or its wait is answered or released, and a stopped secondmate when work is routed to it, when it is exempted by `secondmate_exempt`, when its wake queue gains a row, or when a parked child lane's wait clears (status change, elapsed wait time, merged or degraded PR poll, or a review-park relaunch trigger or close without merge).
 Each watcher sweep spends about 30 seconds on secondmate checks (awake mates and parked child lanes) and leaves the rest for the next sweep; a mate whose checks cannot finish within one sweep stays awake.
+A stopped secondmate with [Quarterdeck](quarterdeck.md) on keeps its answer listener, so an answer given on the page is still applied to its records without starting its session.
 A stopped secondmate is left down by the secondmate liveness check, while a secondmate that crashes is still relaunched exactly as before.
 A config push or session start writes changed inherited config into a stopped secondmate's home without waking it for a reread, because it reads its current config when it relaunches.
 
@@ -3979,6 +3980,7 @@ The built-in `bin/fm-procevent-<adapter>.sh self-announcing` command declares an
 | Any other response | Keep strict publish-before-apply ordering; autohandle runs only after this capture's own wake was successfully appended to the durable queue. |
 
 The remote-secondmate reply adapter declares itself self-announcing: a captured reply reaches its local status mirror and settles its correlated pending-reply expectation without any handler step, the mirrored status bytes are the single wake for one remote note through the same signal classification a local secondmate's append gets, and only a capture the adapter could not fully apply is published as a `check` wake, whose adapter handling remains idempotent.
+The Quarterdeck answer adapter declares itself self-announcing only while its home's session is closed on purpose, so an applied answer queues no wake that would open it.
 The [remote-secondmate channel contract](remote-secondmates.md#normal-operation) owns replay suppression and its bounded upgrade exception; a replay that adds no mirror bytes stays quiet.
 
 **Feed keyed captain answers**
@@ -4326,6 +4328,7 @@ FM_INACTIVE_RECONCILE_BUDGET_SECS=10  # 1..30-second scan deadline; wedged-scan 
 FM_CHECK_INTERVAL=300   # seconds between slow checks (authenticated merge polls, custom checks, or Relay dispatch)
 FM_TASK_INBOX_GRACE_SECS=90   # seconds an unhandled steering-inbox message may sit before the watcher attempts doorbell delivery on an idle endpoint; also the minimum spacing between attempts
 FM_TASK_INBOX_RING_MAX=3      # watcher delivery attempts without an acknowledgement before the task surfaces as a stale wake for recovery
+FM_TASK_INBOX_QUIET_MAX_SECS=1800  # seconds a --no-decision note may wait unread before an idle session is rung for it, or firstmate is told when that session is closed; policy: bin/fm-task-inbox-lib.sh
 FM_TASK_INBOX_BUSY_MAX=2      # consecutive busy-deferred due polls before a stuck-busy stale wake unless config/task-inbox-busy-bound selects the time bound above; 1..999999999, at most 9 decimal digits, otherwise 2; policy: bin/fm-task-inbox-lib.sh
 FM_CHECK_TIMEOUT=30     # seconds allowed per slow check script; a cut check wakes with its output so far plus `timed out after <seconds>s`
 FM_GH_STATE_DIR=        # machine-wide GitHub poll budget, back-off and ETag cache; default $XDG_STATE_HOME/firstmate/github; give homes on different GitHub accounts different directories

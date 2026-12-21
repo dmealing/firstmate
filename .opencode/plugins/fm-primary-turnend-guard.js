@@ -49,11 +49,33 @@ function runGuard(root) {
   return runProcess(`${root}/bin/fm-turnend-guard.sh`, [], '{"stop_hook_active":false}');
 }
 
+function runTurnWait(root, args = []) {
+  if (!root) return Promise.resolve({ code: 0, stderr: "" });
+  return runProcess(`${root}/bin/fm-turn-wait.sh`, ["check", ...args]);
+}
+
 async function letWatchArmRun(sessionID, client) {
   const coordinator = globalThis[COORDINATOR_KEY];
-  if (!coordinator?.ensureArmed) return false;
-  const status = await coordinator.ensureArmed(sessionID, client);
-  return status === "armed" || status === "wake" || status === "failed";
+  if (!coordinator?.ensureArmed) return "";
+  return await coordinator.ensureArmed(sessionID, client);
+}
+
+// Judge one turn end. An armed watcher already proves supervision, so only what
+// the turn waits on is left to ask (bin/fm-turn-wait.sh); "wake" and "failed"
+// mean the arm plugin is already prompting this session, so nothing is added.
+async function judgeTurnEnd(root, sessionID, client) {
+  const status = await letWatchArmRun(sessionID, client);
+  if (status === "armed") return await runTurnWait(root);
+  if (status !== "wake" && status !== "failed") return await runGuard(root);
+  await runTurnWait(root, ["--continued"]);
+  return { code: 0, stderr: "" };
+}
+
+function followupText(stderr) {
+  if (stderr.startsWith("TURN NOT DECLARED")) return stderr;
+  return "TURN WOULD END BLIND - supervision is off. " +
+    "The watcher cycle is missing, failed, or unhealthy. Follow the harness recovery instruction below before ending the turn.\n\n" +
+    stderr;
 }
 
 export const FmPrimaryTurnendGuard = async ({ client, directory, worktree }) => {
@@ -68,20 +90,19 @@ export const FmPrimaryTurnendGuard = async ({ client, directory, worktree }) => 
       const sessionID = event.properties?.sessionID;
       if (!sessionID) return;
 
-      if (latch.consume(sessionID)) return;
+      if (latch.consume(sessionID)) {
+        await runTurnWait(root, ["--continued"]);
+        return;
+      }
 
-      if (await letWatchArmRun(sessionID, client)) return;
-
-      const result = await runGuard(root);
+      const result = await judgeTurnEnd(root, sessionID, client);
       if (result.code !== 2) return;
 
       try {
         const text = await encodeFirstmateOperationalInput(
           root,
           "turn-end-guard",
-          "TURN WOULD END BLIND - supervision is off. " +
-            "The watcher cycle is missing, failed, or unhealthy. Follow the harness recovery instruction below before ending the turn.\n\n" +
-            result.stderr,
+          followupText(result.stderr),
         );
         await client.session.promptAsync({
           path: { id: sessionID },
@@ -107,21 +128,20 @@ function installTurnendGuard(ctx) {
     const sessionID = latch(event);
     if (!sessionID) return;
 
-    if (latch.consume(sessionID)) return;
-
-    if (await letWatchArmRun(sessionID, null)) return;
-
     const root = await getRoot();
-    const result = await runGuard(root);
+    if (latch.consume(sessionID)) {
+      await runTurnWait(root, ["--continued"]);
+      return;
+    }
+
+    const result = await judgeTurnEnd(root, sessionID, null);
     if (result.code !== 2) return;
 
     try {
       const text = await encodeFirstmateOperationalInput(
         root,
         "turn-end-guard",
-        "TURN WOULD END BLIND - supervision is off. " +
-          "The watcher cycle is missing, failed, or unhealthy. Follow the harness recovery instruction below before ending the turn.\n\n" +
-          result.stderr,
+        followupText(result.stderr),
       );
       await promptSession(ctx, null, sessionID, text);
       latch.exempt(sessionID);

@@ -106,3 +106,23 @@ dispatcher run 2>/dev/null
 is $? 78 "the fifth start in ten minutes is the last"
 assert_contains "$(cat "$FM_HOME/page.log")" 'keeps failing' "the captain is told"
 pass "a crash loop ends and is reported"
+
+new_home planned-test
+dispatcher planned-test 30
+is $? 0 "a planned test can be announced"
+dispatcher notice-lost
+assert_contains "$(cat "$FM_HOME/page.log")" 'Planned test: The dispatcher has stopped' "a planned test says so in the title"
+: > "$FM_HOME/page.log"
+printf '%s\n' "$(($(date +%s) - 1))" > "$S/dispatch/planned-test"
+dispatcher notice-lost
+assert_not_contains "$(cat "$FM_HOME/page.log")" 'Planned test' "a test whose time is up marks nothing"
+dispatcher planned-test 30
+dispatcher planned-test off
+: > "$FM_HOME/page.log"
+dispatcher notice-lost
+assert_not_contains "$(cat "$FM_HOME/page.log")" 'Planned test' "a test that is over marks nothing"
+for minutes in 0 241 5x ''; do
+  dispatcher planned-test "$minutes" 2>/dev/null
+  is $? 2 "a planned test of '$minutes' minutes is refused"
+done
+pass "a planned test marks the notices it causes, and only those"

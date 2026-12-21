@@ -98,6 +98,10 @@ if ! fm_session_lock_owned_by_self "$STATE"; then
   fm_session_lock_owned_by_self "$STATE" || allow_stop
 fi
 
+# A turn must say what it waits on from the captain before the park starts.
+TURN_WAIT_MISS=$("$SCRIPT_DIR/fm-turn-wait.sh" check </dev/null 2>&1 >/dev/null)
+[ "$?" -ne 2 ] || continue_turn "$TURN_WAIT_MISS"
+
 # Away mode owns the watcher and its own triage; never park and never wake.
 [ -e "$STATE/.afk" ] && allow_stop
 

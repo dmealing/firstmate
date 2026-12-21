@@ -96,6 +96,7 @@ cmd=${1:-}
 shift || true
 offered='backlog, someday, recheck'
 case "$caps" in *" priority-actions "*) offered="$offered, now, next, drop" ;; esac
+case "$caps" in *" already-done "*) offered="$offered, already_done" ;; esac
 case "$cmd ${1:-}" in
   "add --help")
     printf 'flags:\n'
@@ -535,6 +536,11 @@ test_action_kind_and_capabilities() {
   item=$(page_item "$home" fm:testhome:plug-in:1:$STAMP)
   [ "$(jq -c '.actions' <<<"$item")" = '["backlog","someday","recheck","now","next","drop"]' ] \
     || fail "the new standard answers were not offered: $item"
+  FAKE_QUARTERDECK_CAPS="action actions priority-actions already-done" captain "$home" hold plug-in \
+    --reason "captain must plug in the last drive" >/dev/null || fail "fourth hold failed"
+  item=$(page_item "$home" fm:testhome:plug-in:1:$STAMP)
+  [ "$(jq -c '.actions' <<<"$item")" = '["backlog","someday","recheck","now","next","drop","already_done"]' ] \
+    || fail "Already done was not offered: $item"
   pass "an action call publishes as an action item only when the page command offers it"
 }
 
@@ -872,6 +878,98 @@ test_a_refused_release_keeps_the_previous_priority() {
 
 # Answers Drop on drop-me, held for the captain, and asserts it is refused with
 # the given reason, left held, and not retried.
+# The answer texts are the ones Quarterdeck's formatAlreadyDoneText writes: its
+# default sentence, or its label in front of what the captain typed. Every task
+# is a held work item, whose recorded close mode would release it to start.
+test_listener_closes_already_done_as_done() {
+  local home show capture task before
+  home=$(page_home already-done)
+  for task in work-a work-b work-c; do
+    (cd "$home" && tasks-axi add "$task" "Build $task" --kind ship --repo sample) >/dev/null \
+      || fail "could not add $task"
+    captain "$home" hold "$task" --reason "captain must say what to do with $task" --needs decision >/dev/null || fail "hold failed"
+  done
+  FAKE_QUARTERDECK_ACTION=already_done page_cli "$home" answer fm:testhome:work-a:1:$STAMP "Already done: this work is already finished"
+  FAKE_QUARTERDECK_ACTION=already_done page_cli "$home" answer fm:testhome:work-b:1:$STAMP "Already done: merged last night"
+  FAKE_QUARTERDECK_ACTION=already_done page_cli "$home" answer fm:testhome:work-c:1:$STAMP "already done in the spring release"
+  arm_listener "$home"
+  run_listener_once "$home" quarterdeck-testhome >/dev/null
+  for task in work-a work-b work-c; do
+    show=$(tasks_in "$home" show "$task" --full)
+    assert_contains "$show" "state: done" "Already done did not close $task: $show"
+    assert_contains "$show" "Already done: close it as finished" "Already done did not record its answer: $show"
+    assert_not_contains "$show" "Resolution mode: released" "Already done released $task to start: $show"
+    assert_not_contains "$show" "will not be done" "Already done was recorded as a drop: $show"
+    [ "$(item_status "$home" "fm:testhome:$task:1:$STAMP")" = closed ] || fail "the applied answer for $task left its item open"
+    assert_result "$home" "$task" "closed as already done; your answer is recorded"
+  done
+  assert_not_contains "$(tasks_in "$home" show work-a --full)" "Captain note:" "the page's default text became a captain note"
+  assert_contains "$(tasks_in "$home" show work-b --full)" "Captain note: merged last night" "the captain's note was lost"
+  assert_contains "$(tasks_in "$home" show work-c --full)" "Captain note: already done in the spring release" "the captain's own wording was lost"
+  capture=$(find "$home/state" -type f -name '*.result' -exec grep -l 'merged last night' {} + | head -n 1)
+  [ -n "$capture" ] || fail "no capture was kept to replay"
+  before=$(tasks_in "$home" show work-b --full)
+  replay_capture "$home" "$(cat "$capture")" >/dev/null 2>&1 || true
+  assert_equals "$before" "$(tasks_in "$home" show work-b --full)" "a replay applied Already done again"
+  assert_result "$home" work-b "closed as already done; your answer is recorded"
+  pass "Already done closes a held work item as done, with the captain's note, and never releases or drops it"
+}
+
+# An answer action newer than this home, and an answer that carries no text.
+test_an_answer_this_home_does_not_know_stays_held_and_says_so() {
+  local home main show notes
+  home=$(page_home unknown-answer)
+  main=$(close_home "$home")
+  captain "$home" hold pick-a --title "Pick a" --reason "captain must decide a" --repo sample --needs decision >/dev/null \
+    || fail "hold failed"
+  FAKE_QUARTERDECK_ACTION=teleport page_cli "$home" answer fm:testhome:pick-a:1:$STAMP "Move it to the other yard"
+  arm_listener "$home"
+  run_listener_once "$home" quarterdeck-testhome >/dev/null
+  show=$(tasks_in "$home" show pick-a --full)
+  assert_contains "$show" "hold_kind: captain" "an unknown answer released the hold: $show"
+  assert_not_contains "$show" "Resolution mode:" "an unknown answer was recorded as applied: $show"
+  assert_result "$home" pick-a 'not applied: this home does not know the answer "teleport"; it stays held'
+  [ "$(item_status "$home" "fm:testhome:pick-a:1:$STAMP")" = answered ] || fail "an unknown answer retired its item"
+  notes=$(inbox_notes "$main")
+  assert_contains "$notes" "Move it to the other yard" "the main home never heard of an answer nobody applied: $notes"
+  rm -f "$home/once.done"
+  FM_QUARTERDECK_RETRY_SECONDS=0 run_listener_once "$home" quarterdeck-testhome >/dev/null
+  assert_equals "$notes" "$(inbox_notes "$main")" "an unknown answer was handed over again on a retry"
+  replay_capture "$home" "$(jq -cn --arg st "$STAMP" '{items: [{key:"fm:testhome:pick-a:1:\($st)", task:"pick-a",
+    occurrence:1, trigger:"answer", mode:"done", answer:"", action:"", answeredAt:"", snoozedUntil:"", responseId:""}]}')" \
+    >/dev/null 2>&1 || true
+  assert_result "$home" pick-a "not applied: the answer has no text; it stays held"
+  assert_contains "$(tasks_in "$home" show pick-a --full)" "hold_kind: captain" "an empty answer released the hold"
+  pass "an answer this home does not know, or one with no text, stays held and says it was not applied"
+}
+
+# Already done on a notice closes it. An open home is told, with nothing to do;
+# a home closed on purpose needs nobody.
+test_already_done_on_a_notice_asks_for_nothing() {
+  local home main="" where caps="wait response result-text" key=fm-news:testhome:crash notes
+  for where in open closed; do
+    home=$(page_home "notice-done-$where")
+    [ "$where" = open ] || main=$(close_home "$home")
+    printf 'Body.\n' | FAKE_QUARTERDECK_CAPS=$caps quarterdeck "$home" news crash "Title" || fail "could not post the notice"
+    FAKE_QUARTERDECK_CAPS=$caps page_cli "$home" answer "$key" "Already done: restarted it" --action already_done
+    rm -f -- "$home/state/.wake-queue"
+    arm_listener "$home"
+    FAKE_QUARTERDECK_CAPS=$caps run_listener_once "$home" quarterdeck-testhome >/dev/null
+    jq -e '.status == "closed" and .result == "closed as already done" and .ackedResponse == .responseId' \
+      <<<"$(page_item "$home" "$key")" >/dev/null || fail "the notice was not settled: $(page_item "$home" "$key")"
+    notes=$(inbox_notes "$home")
+    if [ "$where" = open ]; then
+      assert_contains "$notes" "restarted it" "the captain's words on the notice were lost: $notes"
+      assert_not_contains "$notes" "act on it" "Already done was handed over as work: $notes"
+    else
+      assert_not_contains "$notes" "restarted it" "a closed home was handed a settled notice: $notes"
+      assert_not_contains "$(inbox_notes "$main")" "restarted it" "the main home was told of a settled notice"
+      [ ! -s "$home/state/.wake-queue" ] || fail "a settled notice woke the closed home: $(cat "$home/state/.wake-queue")"
+    fi
+  done
+  pass "Already done on a notice settles it and asks nobody for work"
+}
+
 check_drop_refused() {  # <home> <reason>
   local home=$1 key=fm:testhome:drop-me:1:$STAMP show
   captain "$home" hold drop-me --reason "captain must say whether to keep it" --needs decision >/dev/null || fail "hold failed"
@@ -1424,6 +1522,277 @@ test_wait_events_shape_handles_answer_snooze_and_recheck() {
   [ "$(jq -r '.ackedResponse' <<<"$item")" = "$(jq -r '.responseId' <<<"$item")" ] \
     || fail "wait recheck ack lost the responseId: $item"
   pass "wait --json events carry answer, snooze, and recheck triggers back through the listener"
+}
+
+inbox_notes() {  # <home>: every note body, handled or not
+  PATH="$1/fakebin:$PATH" FM_HOME="$1" FM_STATE_OVERRIDE="$1/state" FM_CONFIG_OVERRIDE="$1/config" \
+    "$ROOT/bin/fm-inbox.sh" list
+}
+
+# Make <home> a second mate named mate whose main home closed its session.
+close_home() {  # <home>: prints the main home
+  local main
+  main=$(make_home "$(basename "$1")-main")
+  printf 'mate\n' > "$1/.fm-secondmate-home"
+  printf 'schema=fm-secondmate-parent.v1\nroute=local\nparent_home=%s\n' "$main" > "$1/.fm-secondmate-parent"
+  printf 'kind=secondmate\nexited_at=100\n' > "$main/state/mate.idle-exit"
+  printf '%s\n' "$main"
+}
+
+# Answers to a closed home are recorded there, queue nothing that would start
+# its session, and reach the main home only when they leave work to do.
+test_answers_to_a_closed_home_are_applied_without_its_session() {
+  local home main task notes capture before
+  home=$(page_home closed-home)
+  main=$(close_home "$home")
+  for task in now-a text-b later-c done-d; do
+    captain "$home" hold "$task" --title "Title of $task" --reason "captain must decide $task" --repo sample \
+      --needs decision >/dev/null || fail "hold failed"
+  done
+  FAKE_QUARTERDECK_ACTION=now page_cli "$home" answer "fm:testhome:now-a:1:$STAMP" "Do it now"
+  page_cli "$home" answer "fm:testhome:text-b:1:$STAMP" "use the blue one"
+  FAKE_QUARTERDECK_ACTION=backlog page_cli "$home" answer "fm:testhome:later-c:1:$STAMP" "queue it"
+  page_cli "$home" answer "fm:testhome:done-d:1:$STAMP" "Done"
+  rm -f -- "$home/state/.wake-queue"
+  arm_listener "$home"
+  run_listener_once "$home" quarterdeck-testhome >/dev/null
+  for task in now-a text-b later-c done-d; do
+    [ "$(item_status "$home" "fm:testhome:$task:1:$STAMP")" = closed ] || fail "the answer to $task was not applied"
+  done
+  assert_contains "$(tasks_in "$home" show text-b --full)" "Answer: use the blue one" "the closed home's record lacks the answer"
+  [ ! -s "$home/state/.wake-queue" ] || fail "the closed home was woken: $(cat "$home/state/.wake-queue")"
+  assert_not_contains "$(inbox_notes "$home")" "Quarterdeck" "the closed home's own inbox took the answer"
+  notes=$(inbox_notes "$main")
+  assert_contains "$notes" "second mate mate" "the main home is not told whose answer it is: $notes"
+  assert_contains "$notes" "now-a - Title of now-a" "Do it now never reached the main home: $notes"
+  assert_contains "$notes" "use the blue one" "free text never reached the main home: $notes"
+  assert_not_contains "$notes" later-c "a backlog answer needs nobody: $notes"
+  assert_not_contains "$notes" done-d "Done needs nobody: $notes"
+  [ -f "$main/state/mate.idle-exit" ] || fail "applying an answer opened the closed home"
+
+  # The session comes back and another listener sees the same capture.
+  capture=$(find "$home/state" -type f -name '*.result' -exec grep -l 'use the blue one' {} + | head -n 1)
+  [ -n "$capture" ] || fail "no capture was kept to replay"
+  before=$(tasks_in "$home" show text-b --full)
+  replay_capture "$home" "$(cat "$capture")" >/dev/null 2>&1 || true
+  assert_equals "$notes" "$(inbox_notes "$main")" "a replay in the closed home told the main home twice"
+  rm -f -- "$main/state/mate.idle-exit"
+  replay_capture "$home" "$(cat "$capture")" >/dev/null 2>&1 || true
+  assert_equals "$before" "$(tasks_in "$home" show text-b --full)" "the returning session applied the answer again"
+  assert_equals "$notes" "$(inbox_notes "$main")" "the returning session told the main home again"
+  assert_not_contains "$(inbox_notes "$home")" "blue one" "the returning session was handed the answer again"
+  pass "an answer to a closed home is applied once, without its session, and work reaches the main home"
+}
+
+# The call the main home's idle tick makes: the listener outlives its bounded
+# caller, a second call adds no second listener, and an answer given later is
+# applied with nothing else running in the home.
+test_a_started_listener_serves_a_closed_home() {
+  local home key i=0
+  home=$(page_home closed-listen)
+  key=fm:testhome:pick-route:1:$STAMP
+  close_home "$home" >/dev/null
+  fm_test_track_procevent_home "$home" "$home/procevent-claims"
+  captain "$home" hold pick-route --title "Pick a route" --reason "North or south?" --repo sample --option north >/dev/null \
+    || fail "hold failed"
+  export FM_QUARTERDECK_WAIT_SECONDS=2 FM_QUARTERDECK_POLL_SECONDS=1
+  rm -f -- "$home/state/.wake-queue"
+  for _ in 1 2; do
+    page_env "$home" fm_run_timed 15 env PATH="$home/fakebin:$PATH" REAL_TASKS_AXI="$TASKS_AXI_BIN" FM_ROOT_OVERRIDE="$ROOT" \
+      FM_HOME="$home" FM_STATE_OVERRIDE="$home/state" FM_DATA_OVERRIDE="$home/data" FM_CONFIG_OVERRIDE="$home/config" \
+      FM_PROCEVENT_CLAIM_ROOT="$home/procevent-claims" "$ROOT/bin/fm-quarterdeck.sh" listen --start >/dev/null \
+      || fail "the listener did not start"
+  done
+  unset FM_QUARTERDECK_WAIT_SECONDS FM_QUARTERDECK_POLL_SECONDS
+  page_cli "$home" answer "$key" north
+  while [ "$(item_status "$home" "$key")" != closed ] && [ "$i" -lt 300 ]; do sleep 0.1; i=$((i + 1)); done
+  assert_contains "$(tasks_in "$home" show pick-route --full)" "Answer: north" "the started listener did not apply the answer"
+  [ ! -s "$home/state/.wake-queue" ] || fail "the closed home was woken: $(cat "$home/state/.wake-queue")"
+  pass "a listener started for a closed home applies a later answer by itself"
+}
+
+test_a_closed_home_whose_main_home_cannot_be_told_falls_back() {
+  local home main
+  home=$(page_home closed-untold)
+  main=$(close_home "$home")
+  captain "$home" hold pick-route --title "Pick a route" --reason "North or south?" --repo sample --option north >/dev/null \
+    || fail "hold failed"
+  page_cli "$home" answer "fm:testhome:pick-route:1:$STAMP" north
+  : > "$main/state/inbox"
+  rm -f -- "$home/state/.wake-queue"
+  arm_listener "$home"
+  run_listener_once "$home" quarterdeck-testhome >/dev/null
+  assert_contains "$(tasks_in "$home" show pick-route --full)" "Answer: north" "the answer was not recorded"
+  assert_contains "$(cat "$home/state/.wake-queue" 2>/dev/null)" "procevent quarterdeck quarterdeck-testhome" \
+    "an answer nobody was told about did not fall back to this home's own wake"
+  pass "an answer the main home cannot be told about opens the closed home instead"
+}
+
+# A notice reply already handed to the main home is not handed over again by
+# the session that comes back before the notice is closed.
+test_a_closed_homes_notice_reply_is_handed_over_once() {
+  local home main caps="wait response result-text" key=fm-news:testhome:crash
+  home=$(page_home closed-notice)
+  main=$(close_home "$home")
+  printf 'Body.\n' | FAKE_QUARTERDECK_CAPS=$caps quarterdeck "$home" news crash "Title" || fail "could not post the notice"
+  FAKE_QUARTERDECK_CAPS=$caps page_cli "$home" answer "$key" "Fix it"
+  cp "$home/fakebin/firstmate-quarterdeck" "$home/page-command"
+  cat > "$home/fakebin/firstmate-quarterdeck" <<SH
+#!/usr/bin/env bash
+case "\${1:-}" in ack) [ "\${2:-}" = --help ] || exit 1 ;; esac
+exec "$home/page-command" "\$@"
+SH
+  chmod +x "$home/fakebin/firstmate-quarterdeck"
+  arm_listener "$home"
+  FAKE_QUARTERDECK_CAPS=$caps run_listener_once "$home" quarterdeck-testhome >/dev/null
+  assert_contains "$(inbox_notes "$main")" "Fix it" "the reply never reached the main home"
+  [ "$(item_status "$home" "$key")" = answered ] || fail "the fixture did not leave the notice unacknowledged"
+  rm -f -- "$main/state/mate.idle-exit" "$home/once.done"
+  mv -- "$home/page-command" "$home/fakebin/firstmate-quarterdeck"
+  FM_QUARTERDECK_RETRY_SECONDS=0 FAKE_QUARTERDECK_CAPS=$caps run_listener_once "$home" quarterdeck-testhome >/dev/null
+  [ "$(item_status "$home" "$key")" = closed ] || fail "the returning session did not close the notice"
+  assert_not_contains "$(inbox_notes "$home")" "Fix it" "the returning session was handed the same reply"
+  pass "a notice reply taken while a home is closed is not handed over again when it opens"
+}
+
+# What the captain does on one of this home's own notices reaches firstmate as
+# one instruction that carries the notice, and the notice closes.
+test_what_the_captain_does_on_a_notice_reaches_firstmate() {
+  local home caps arrives notes id item
+  for arrives in '' 1; do
+    caps="wait response result-text"
+    home=$(page_home "notices${arrives:-0}")
+    for id in crash later check other; do
+      printf 'Body of %s.\n' "$id" | FAKE_QUARTERDECK_CAPS=$caps quarterdeck "$home" news "$id" "Title of $id" \
+        || fail "could not post the notice $id"
+    done
+    printf 'Not ours.\n' | page_env "$home" "$home/fakebin/firstmate-quarterdeck" add fm-news:otherhome:x \
+      --session testhome --kind info --title "Someone else's" --body -
+    FAKE_QUARTERDECK_CAPS=$caps page_cli "$home" answer fm-news:testhome:crash "You need to fix this problem!"
+    FAKE_QUARTERDECK_CAPS=$caps page_cli "$home" snooze fm-news:testhome:later --until 2099-02-03
+    FAKE_QUARTERDECK_CAPS=$caps page_cli "$home" answer fm-news:testhome:check "Check if this is still open" --action recheck
+    FAKE_QUARTERDECK_CAPS=$caps page_cli "$home" answer fm-news:otherhome:x "hello"
+    : > "$home/page.log"
+    arm_listener "$home"
+    FAKE_QUARTERDECK_ARRIVES_IN_WAIT=$arrives FAKE_QUARTERDECK_CAPS=$caps run_listener_once "$home" quarterdeck-testhome >/dev/null
+    notes=$(inbox_notes "$home")
+    [ "$(find "$home/state/inbox" -maxdepth 1 -name '*.note' | wc -l)" -eq 3 ] || fail "three replies did not make three notes: $notes"
+    assert_contains "$notes" "The captain's words: You need to fix this problem!" "the reply on a notice never reached firstmate: $notes"
+    assert_contains "$notes" "Title of crash" "the instruction does not name its notice: $notes"
+    assert_contains "$notes" "Body of crash." "the instruction lost the notice's body: $notes"
+    assert_contains "$notes" "until 2099-02-03" "the snooze on a notice never reached firstmate: $notes"
+    assert_contains "$notes" "asked on Quarterdeck for this notice to be checked again" "the re-check on a notice never reached firstmate: $notes"
+    [ "$(grep -c "$(printf '\tcheck\tinbox:')" "$home/state/.wake-queue")" -eq 3 ] || fail "the notes did not wake firstmate once each"
+    for id in crash later check; do
+      item=$(page_item "$home" "fm-news:testhome:$id")
+      jq -e '.status == "closed" and (.result | length) > 0 and .ackedResponse == .responseId' <<<"$item" >/dev/null \
+        || fail "the notice $id was not acknowledged, given a result, and closed: $item"
+    done
+    [ "$(jq -r .status <<<"$(page_item "$home" fm-news:testhome:other)")" = open ] || fail "a notice nobody touched was closed"
+    [ "$(jq -r .status <<<"$(page_item "$home" fm-news:otherhome:x)")" = answered ] || fail "another home's notice was taken"
+  done
+  pass "a reply, snooze, or re-check on a notice reaches firstmate with the notice, and the notice closes"
+}
+
+turn_wait() {  # <home> <args...>
+  local home=$1
+  shift
+  page_env "$home" env PATH="$home/fakebin:$PATH" REAL_TASKS_AXI="$TASKS_AXI_BIN" FM_HOME="$home" \
+    FM_STATE_OVERRIDE="$home/state" FM_DATA_OVERRIDE="$home/data" FM_CONFIG_OVERRIDE="$home/config" \
+    FM_PROCEVENT_CLAIM_ROOT="$home/procevent-claims" "$ROOT/bin/fm-turn-wait.sh" "$@" 2>&1
+}
+
+open_items() {  # <home>
+  jq '[.[] | select(.status != "closed" and .status != "resolved")] | length' "$1/page.json"
+}
+
+test_a_question_a_turn_ends_on_is_one_item() {
+  local home out item
+  home=$(page_home turn-wait)
+  out=$(turn_wait "$home" on ask-route) && fail "a question nobody recorded was accepted"
+  assert_contains "$out" "record the question first with hold" "the refusal does not say how to record it: $out"
+  captain "$home" hold ask-route --title "Pick a route" --reason "North or south?" --repo sample \
+    --option "north => faster" >/dev/null || fail "hold failed"
+  out=$(turn_wait "$home" on ask-route) && fail "a question without options and a recommendation was accepted"
+  assert_contains "$out" "at least two --option values and a --recommend value" "the refusal does not name what is missing: $out"
+  captain "$home" hold ask-route --reason "North or south?" --option "north => faster" --option "south => cheaper" \
+    --recommend "north, because time matters more" >/dev/null || fail "completing the question failed"
+  turn_wait "$home" on ask-route >/dev/null || fail "a complete question was refused"
+  # Asking it again on a later turn, even after the page lost it.
+  turn_wait "$home" on ask-route >/dev/null || fail "the question could not be declared again"
+  [ "$(open_items "$home")" = 1 ] || fail "one question made more than one item: $(cat "$home/page.json")"
+  rm -f "$home/page.json"
+  turn_wait "$home" on ask-route >/dev/null || fail "the question could not be declared after the page lost it"
+  item=$(page_item "$home" "fm:testhome:ask-route:1:$STAMP")
+  [ "$(jq -c .options <<<"$item")" = '["north","south"]' ] || fail "the item lost its options: $item"
+  assert_contains "$(jq -r .body <<<"$item")" "north, because time matters more" "the item lost its recommendation: $item"
+
+  # An answer in chat has to be recorded before the session moves on.
+  out=$(turn_wait "$home" nothing) && fail "an open question was dropped without its answer"
+  assert_contains "$out" "still waiting on the captain: ask-route" "the refusal does not name the question: $out"
+  printf 'north\n' > "$home/answer.txt"
+  captain "$home" answer ask-route --decision-file "$home/answer.txt" >/dev/null || fail "recording the chat answer failed"
+  [ "$(open_items "$home")" = 0 ] || fail "the chat answer left the item open: $(cat "$home/page.json")"
+  turn_wait "$home" nothing >/dev/null || fail "an answered question still held the session"
+  pass "a question a turn ends on is one complete item, and a chat answer closes it"
+}
+
+test_a_declared_question_answered_on_the_page_reaches_the_session() {
+  local home show
+  home=$(page_home turn-wait-page)
+  captain "$home" hold ask-route --title "Pick a route" --reason "North or south?" --repo sample \
+    --option north --option south --recommend north >/dev/null || fail "hold failed"
+  ! bash -c '. "$1/bin/fm-supervision-lib.sh"; fm_supervision_needed "$2"' _ "$ROOT" "$home/state" \
+    || fail "the fixture home already needs a watcher"
+  turn_wait "$home" on ask-route >/dev/null || fail "a complete question was refused"
+  bash -c '. "$1/bin/fm-supervision-lib.sh"; fm_supervision_needed "$2"' _ "$ROOT" "$home/state" \
+    || fail "an idle home that asked a question has nothing listening for its answer"
+  page_cli "$home" answer "fm:testhome:ask-route:1:$STAMP" south
+  arm_listener "$home"
+  run_listener_once "$home" quarterdeck-testhome >/dev/null
+  show=$(tasks_in "$home" show ask-route --full)
+  assert_contains "$show" "Answer: south" "the page answer was not recorded: $show"
+  assert_contains "$(cat "$home/state/.wake-queue" 2>/dev/null)" "procevent quarterdeck quarterdeck-testhome" \
+    "the page answer did not wake the session"
+  turn_wait "$home" nothing >/dev/null || fail "a question answered on the page still held the session"
+  pass "a declared question answered on the page reaches the session and stops being asked"
+}
+
+test_a_relayed_secondmate_question_stays_one_item() {
+  local home mate out
+  home=$(page_home turn-wait-main)
+  mate=$(page_home turn-wait-mate 'home-id=matehome')
+  printf 'home=%s\n' "$mate" > "$home/state/mate.meta"
+  captain "$mate" hold ask-mate --title "Mate asks" --reason "Yes or no?" --repo sample \
+    --option yes --option no --recommend yes >/dev/null || fail "hold failed"
+  turn_wait "$home" on mate/ask-mate >/dev/null || fail "a question the secondmate published was refused"
+  [ ! -s "$home/page.json" ] || [ "$(open_items "$home")" = 0 ] || fail "relaying the question made a second item"
+  rm -f "$mate/config/quarterdeck"
+  out=$(turn_wait "$home" on mate/ask-mate) && fail "a question on no page was accepted"
+  assert_contains "$out" "hold its question in this home" "the refusal does not say where to ask it: $out"
+  pass "a question relayed from a secondmate's own page stays one item"
+}
+
+test_a_notice_reply_is_kept_until_it_is_handed_over() {
+  local home caps="wait response result-text" key=fm-news:testhome:crash
+  home=$(page_home notice-retry)
+  printf 'Body.\n' | FAKE_QUARTERDECK_CAPS=$caps quarterdeck "$home" news crash "Title" || fail "could not post the notice"
+  FAKE_QUARTERDECK_CAPS=$caps page_cli "$home" answer "$key" "Fix it"
+  # A file where the inbox directory belongs: the note cannot be written.
+  : > "$home/state/inbox"
+  arm_listener "$home"
+  FAKE_QUARTERDECK_CAPS=$caps run_listener_once "$home" quarterdeck-testhome >/dev/null
+  [ "$(jq -r '"\(.status) \(.acknowledged)"' <<<"$(page_item "$home" "$key")")" = "answered false" ] \
+    || fail "a reply that was not handed over was acknowledged or closed"
+  rm -f -- "$home/state/inbox"
+  rm -f -- "$home/once.done"
+  FAKE_QUARTERDECK_CAPS=$caps run_listener_once "$home" quarterdeck-testhome >/dev/null
+  [ ! -d "$home/state/inbox" ] || fail "a failed hand-over was retried before the retry time"
+  rm -f -- "$home/once.done"
+  FM_QUARTERDECK_RETRY_SECONDS=0 FAKE_QUARTERDECK_CAPS=$caps run_listener_once "$home" quarterdeck-testhome >/dev/null
+  assert_contains "$(inbox_notes "$home")" "Fix it" "the retry did not hand the reply over"
+  [ "$(jq -r .status <<<"$(page_item "$home" "$key")")" = closed ] || fail "the retried reply left its notice open"
+  pass "a notice reply that could not be handed over stays on the page and is retried"
 }
 
 test_wait_event_fields_take_precedence_and_bare_array_still_works() {
@@ -2118,6 +2487,9 @@ test_sync_resolves_closed_calls_and_snoozes_dated_ones
 test_park_records_and_replays
 test_listener_applies_page_answers
 test_listener_applies_now_next_and_drop
+test_listener_closes_already_done_as_done
+test_an_answer_this_home_does_not_know_stays_held_and_says_so
+test_already_done_on_a_notice_asks_for_nothing
 test_page_button_text_is_never_a_captain_note
 test_a_priority_that_could_not_be_set_is_reported
 test_a_refused_release_keeps_the_previous_priority
@@ -2143,6 +2515,15 @@ test_a_failed_later_never_outlives_a_new_date
 test_response_ids_reach_ack_and_result_when_offered
 test_result_passes_the_line_as_text_when_the_page_command_requires_it
 test_wait_events_shape_handles_answer_snooze_and_recheck
+test_what_the_captain_does_on_a_notice_reaches_firstmate
+test_a_notice_reply_is_kept_until_it_is_handed_over
+test_answers_to_a_closed_home_are_applied_without_its_session
+test_a_started_listener_serves_a_closed_home
+test_a_closed_home_whose_main_home_cannot_be_told_falls_back
+test_a_closed_homes_notice_reply_is_handed_over_once
+test_a_question_a_turn_ends_on_is_one_item
+test_a_declared_question_answered_on_the_page_reaches_the_session
+test_a_relayed_secondmate_question_stays_one_item
 test_wait_event_fields_take_precedence_and_bare_array_still_works
 test_list_read_recheck_and_later_use_per_response_ids
 test_raised_at_is_passed_when_supported_and_omitted_when_unsupported_or_unknown
