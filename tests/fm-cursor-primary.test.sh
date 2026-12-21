@@ -76,7 +76,7 @@ install_scripts() {
            fm-session-lock-lib.sh fm-omp-process-lib.sh fm-agy-process-lib.sh fm-cursor-lib.sh fm-operational-input.sh \
            fm-supervision-instructions.sh fm-harness.sh fm-lock.sh \
            fm-gate-refuse-lib.sh fm-afk-contract.sh fm-classify-lib.sh fm-timeout-lib.sh \
-           fm-supervision-engine-lib.sh fm-lease-lib.sh; do
+           fm-supervision-engine-lib.sh fm-lease-lib.sh fm-turn-wait.sh; do
     cp "$ROOT/bin/$f" "$dir/bin/$f"
   done
   cp "$ROOT/bin/fm-arm-command-policy.mjs" "$dir/bin/fm-arm-command-policy.mjs"
@@ -275,6 +275,31 @@ test_park_silent_when_nothing_in_flight() {
   [ -z "$out" ] || fail "the park emitted a follow-up with nothing in flight: $out"
   [ ! -e "$dir/state/arm-ran" ] || fail "the park armed with nothing to supervise"
   pass "cursor park: silent no-op when no supervision is needed"
+}
+
+# With the captain's page on, an undeclared turn is sent back before the park.
+test_park_asks_what_an_undeclared_turn_waits_on() {
+  local dir out
+  dir=$(make_primary_dir "$TMP_ROOT/park-turn-wait")
+  mkdir -p "$dir/config" "$dir/state/turn-wait"
+  : > "$dir/config/quarterdeck"
+  : > "$dir/state/task1.meta"
+  write_arm_fixture "$dir" actionable
+  out=$(run_park "$dir")
+  assert_contains "$(followup_of "$out")" "TURN NOT DECLARED" "an undeclared turn was not sent back: $out"
+  [ "$(kind_of_followup "$out")" = turn-end-guard ] || fail "the follow-up is not typed as the turn-end guard's"
+  [ ! -e "$dir/state/arm-ran" ] || fail "the park armed before the turn was declared"
+  printf 'nothing\n' > "$dir/state/turn-wait/declared"
+  out=$(run_park "$dir" 1)
+  [ -e "$dir/state/arm-ran" ] || fail "a declared turn did not reach the park: $out"
+  [ ! -e "$dir/state/turn-wait/declared" ] || fail "the turn end did not use up its declaration"
+
+  # Away mode takes no follow-up.
+  rm -f "$dir/state/arm-ran"
+  : > "$dir/state/.afk"
+  out=$(run_park "$dir")
+  [ -z "$out" ] || fail "away mode was sent a follow-up: $out"
+  pass "cursor park: an undeclared turn is asked first, a declared one parks"
 }
 
 test_park_delivers_actionable_wake_as_followup() {
@@ -900,6 +925,7 @@ test_sessionstart_run_stands_down_on_cursor_payload
 test_pretool_guards_deduplicate_and_render_cursor_deny
 test_cd_guard_renders_cursor_deny
 test_park_silent_when_nothing_in_flight
+test_park_asks_what_an_undeclared_turn_waits_on
 test_park_delivers_actionable_wake_as_followup
 test_park_never_exits_two
 test_park_repair_nag_is_bounded

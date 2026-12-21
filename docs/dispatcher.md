@@ -17,6 +17,7 @@ The mechanics live in the script headers: [`bin/fm-dispatcher.sh`](../bin/fm-dis
    An event that is only recorded has the router's own ledger record as its line.
 
 A decision conversation reads four things: a prompt that is the same in every home, the home's state card, the event's own new status lines, and one task card with what the captain was last told about that task.
+For a captain inbox note, the event also carries the note's full text.
 A line too long to show whole ends in a visible cut marker that names where to read the rest.
 The conversation has a bound on its model calls; one that reaches it gets a single closing call to say what it did and what is left.
 
@@ -46,6 +47,7 @@ While the captain is away or in quiet mode, the dispatcher stands down and today
 ## The live session
 
 The session gets no wakes.
+A `--no-decision` note from the parent home still reaches it: once the note is overdue, the parent's watcher rings the session while it is idle (`bin/fm-task-inbox-lib.sh`).
 When the captain types, a prompt hook adds a catch-up of at most 1,500 characters, which is under 500 tokens, listing the decisions made since the last one.
 The session records a promise it makes to the captain with `bin/fm-followup.sh add` or `note` before its turn ends, so that later decisions see it.
 
@@ -114,6 +116,9 @@ A watcher the session had already armed may still deliver one last wake to the s
 - `systemctl --user status fm-dispatcher-<home>.service` and `journalctl --user -u fm-dispatcher-<home>.service` show the service.
 
 Expect a `decision.made` record within a few minutes of the next worker event, and no wake in the live session.
+
+Before you stop or kill the dispatcher on purpose, run `bin/fm-dispatcher.sh planned-test <minutes>`, and `planned-test off` afterwards.
+The notices it raises about itself in that time say "Planned test:" in their titles, so nobody mistakes them for a real failure.
 
 ## Switch back
 
