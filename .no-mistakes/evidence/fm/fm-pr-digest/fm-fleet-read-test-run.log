@@ -1,0 +1,12 @@
+1..9
+ok - screen returns bounded capture text and ansi_lines without steering
+ok - screen supplies ansi_lines for herdr and omits it on failure or unsupported runtimes
+ok - commits reads the branch range without touching the copy
+ok - validation reads structured run state read-only
+ok - checks summarize the PR through gh-axi with a brief outside cache
+ok - gate runs count this home only, attributed to tasks
+ok - digest shows the worker digest with firstmate-measured provenance and line counts
+ok - digests lists recent change digests across the home
+ok - bad input is refused and missing sources report unavailable
+FM_TEST_COMPLETE
+exit=0
