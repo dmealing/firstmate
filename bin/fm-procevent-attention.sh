@@ -47,7 +47,8 @@
 #            text says how to queue it. Drop is left to autohandle, which must
 #            first check that dropping it is allowed. Do it now, Next, and Drop
 #            keep any words the captain typed with them, other than the
-#            button's own label, as a trailing `Captain note:`. Tabs and line
+#            button's own label or default text, as a trailing `Captain note:`;
+#            the page's own button text is never kept as a note. Tabs and line
 #            breaks in the captain's text become spaces.
 # reconciles One task id per "check if still open" answer, for the
 #            binding-verified reconcile-requests intake.
@@ -116,6 +117,19 @@ SOMEDAY_ANSWER='Not sure I ever want this'
 NOW_ANSWER='Do it now: start it next, ahead of everything else queued'
 NEXT_ANSWER='Next: queue it at the top, ahead of other queued work'
 DROP_ANSWER='Drop: close it; this will not be done'
+
+# The attention page's own answer text for each keyed action: the button's
+# label and the default text the page sends as the answer when the captain
+# types nothing. Answer text from this set is the page speaking, never words
+# the captain typed, so it is never kept as a captain note. The page's current
+# label for the Next button is "Next up"; "Next" is the older label, kept so
+# its text stays suppressed too.
+NOW_PAGE_TEXTS='Do it now'
+NEXT_PAGE_TEXTS='Next
+Next up
+Next up: do it after what is running'
+DROP_PAGE_TEXTS='Drop
+Drop it: I do not want this done'
 
 home_env() {
   env FM_HOME="$FM_HOME" FM_STATE_OVERRIDE="$STATE" FM_DATA_OVERRIDE="$DATA" FM_CONFIG_OVERRIDE="$CONFIG" "$@"
@@ -346,26 +360,40 @@ current_item() {  # <item-json>
 
 # --- result readers -----------------------------------------------------------
 
+# True when <text> is exactly one of the newline-separated <texts>: the page's
+# own button label or default answer text, never words the captain typed.
+is_page_text() {  # <text> <newline-separated page texts>
+  local want=$1 line
+  while IFS= read -r line; do
+    [ "$line" = "$want" ] && return 0
+  done <<<"$2"
+  return 1
+}
+
 # The keyed answer text and close mode an answer item feeds the intake, in
 # KEYED_ANSWER and KEYED_MODE. Returns 1 for an action the intake does not own
 # (someday, recheck, or one this home does not know) or an empty answer. The
 # same item always maps to the same line, so a replay matches the record.
 keyed_answer() {  # <item-json>
-  local typed fixed='' label=''
+  local typed fixed='' page_texts=''
   typed=$(one_line "$(jq -r '.answer' <<<"$1")")
   KEYED_MODE=$(jq -r '.mode' <<<"$1")
   case "$(jq -r '.action' <<<"$1")" in
     ''|none) KEYED_ANSWER=$typed ;;
     backlog) KEYED_ANSWER=$BACKLOG_ANSWER; KEYED_MODE=release ;;
-    now) fixed=$NOW_ANSWER; label='Do it now'; KEYED_MODE=release ;;
-    next) fixed=$NEXT_ANSWER; label='Next'; KEYED_MODE=release ;;
-    drop) fixed=$DROP_ANSWER; label='Drop'; KEYED_MODE='done' ;;
+    now) fixed=$NOW_ANSWER; page_texts=$NOW_PAGE_TEXTS; KEYED_MODE=release ;;
+    next) fixed=$NEXT_ANSWER; page_texts=$NEXT_PAGE_TEXTS; KEYED_MODE=release ;;
+    drop) fixed=$DROP_ANSWER; page_texts=$DROP_PAGE_TEXTS; KEYED_MODE='done' ;;
     *) return 1 ;;
   esac
   if [ -n "$fixed" ]; then
     KEYED_ANSWER=$fixed
-    # The page may send the button's own label as the answer: that is not a note.
-    case "$typed" in ''|"$fixed"|"$label") ;; *) KEYED_ANSWER="$fixed. Captain note: $typed" ;; esac
+    # The page may send its own button label or default text as the answer:
+    # that is the page speaking, not words the captain typed, so only the
+    # captain's own words are kept as a note.
+    if [ -n "$typed" ] && [ "$typed" != "$fixed" ] && ! is_page_text "$typed" "$page_texts"; then
+      KEYED_ANSWER="$fixed. Captain note: $typed"
+    fi
   fi
   [ -n "$KEYED_ANSWER" ]
 }
@@ -479,13 +507,22 @@ mark_received() {  # <item-json>
   page_ack "$key" || true
 }
 
-# The one-line result of acting on the answer, written onto the item.
+# The one-line result of acting on the answer, written onto the item. Best
+# effort by design: the answer is already applied, so a result the page does
+# not take is reported on stderr and never fails the capture, but it is never
+# swallowed either, so a future break stays visible where the write is rerun.
 record_result() {  # <key> <line>
+  local err rc=0
   if [ -n "$RESPONSE_ID" ]; then
-    home_env "$SCRIPT_DIR/fm-attention.sh" result --response "$RESPONSE_ID" "$1" "$2" >/dev/null 2>&1 || true
+    err=$(home_env "$SCRIPT_DIR/fm-attention.sh" result --response "$RESPONSE_ID" "$1" "$2" 2>&1 >/dev/null) || rc=$?
   else
-    home_env "$SCRIPT_DIR/fm-attention.sh" result "$1" "$2" >/dev/null 2>&1 || true
+    err=$(home_env "$SCRIPT_DIR/fm-attention.sh" result "$1" "$2" 2>&1 >/dev/null) || rc=$?
   fi
+  if [ "$rc" -ne 0 ]; then
+    printf 'fm-procevent-attention: the result line for %s did not reach the page: %s\n' \
+      "$1" "${err:-the page command failed (exit $rc)}" >&2
+  fi
+  return 0
 }
 
 # A result that leaves the answer or snooze unapplied, deferred for a later retry.

@@ -58,12 +58,16 @@
 #          instead of lingering. bin/fm-teardown.sh calls this at cleanup.
 # result   Write one line saying what this home did with the captain's answer
 #          onto the item at <key>. When the page command offers a `result`
-#          command, the line goes there, with `--response <id>` when that
-#          command declares it. Otherwise it becomes the body's final
-#          `Result: <line>` line, replacing any earlier one: written directly,
-#          so it also works after the item was resolved, and kept on the record
-#          of a still-open item so a later publish keeps it.
-#          bin/fm-procevent-attention.sh calls this.
+#          command, the line goes there as `--text <line>` where that command
+#          declares the flag - the current page command requires it and refuses
+#          a positional line - and positionally where it does not, with
+#          `--response <id>` when that command declares it. Otherwise it
+#          becomes the body's final `Result: <line>` line, replacing any
+#          earlier one: written directly, so it also works after the item was
+#          resolved, and kept on the record of a still-open item so a later
+#          publish keeps it. bin/fm-procevent-attention.sh calls this; a result
+#          the page does not take is reported on stderr with the page command's
+#          own error, and the caller stays non-fatal.
 # url      Print the page link when the flag is on; print nothing otherwise.
 #
 # Item state lives under state/attention/: one record per published key with
@@ -160,13 +164,23 @@ rec_set() { fm_attention_rec_set "$@"; }
 
 # Every structured backlog record goes into ALL_RECORDS, so an item can name
 # the tasks its call blocks; the open captain calls are the selection publish
-# and sync act on.
+# and sync act on. The records also live in ALL_RECORDS_FILE for the duration
+# of the command: a home with a large backlog holds more records than one
+# command-line argument can carry, so item_json reads them through --slurpfile
+# instead of passing them as a single --argjson argument.
 ALL_RECORDS='[]'
+ALL_RECORDS_FILE=
 load_records() {
   ALL_RECORDS=$(FM_HOME="$FM_HOME" FM_STATE_OVERRIDE="$STATE" FM_DATA_OVERRIDE="$DATA" FM_CONFIG_OVERRIDE="$CONFIG" \
     "$SCRIPT_DIR/fm-fleet-snapshot.sh" --contribution-input 2>/dev/null \
     | jq -c '[.backlog.records[]? | select(.structured == true)]') || return 1
   [ -n "$ALL_RECORDS" ] || return 1
+  local items_dir
+  items_dir=$(fm_attention_items_dir "$STATE")
+  mkdir -p "$items_dir" || return 1
+  ALL_RECORDS_FILE=$(mktemp "$items_dir/all-records.XXXXXX") || return 1
+  printf '%s\n' "$ALL_RECORDS" > "$ALL_RECORDS_FILE" || return 1
+  trap 'rm -f -- "$ALL_RECORDS_FILE"' EXIT
 }
 captain_records() {
   jq -c '[.[] | select(.hold_kind == "captain" and .state != "done")]' <<<"$ALL_RECORDS"
@@ -178,14 +192,14 @@ captain_records() {
 # a call with nothing more recorded says so.
 item_json() {  # <record-json> <result>
   jq -c --arg result "$2" --arg home_label "$LABEL" \
-    --argjson all "$ALL_RECORDS" '
+    --slurpfile all "$ALL_RECORDS_FILE" '
     . as $r
     | ([.body_lines[]?] | to_entries
         | map(select((.value | test("^Captain hold reconciled: "))
             and (.value | sub("^Captain hold reconciled: "; "")) >= ($r.hold_set // ""))) | last) as $note
     | ($r.hold_options // []) as $options
     | ($r.hold_option_consequences // []) as $consequences
-    | ([$all[] | select((.blocked_by_ids // []) | index($r.id)) | select(.state != "done")
+    | ([$all[0][] | select((.blocked_by_ids // []) | index($r.id)) | select(.state != "done")
         | "- " + .id + (if .title then " (" + .title + ")" else "" end)]) as $blocks
     | ([$r.links[]? | select(test("^https?://"))] | unique) as $links
     | ([
@@ -604,8 +618,8 @@ cmd_siblings() {
 }
 
 cmd_result() {
-  local response='' key line file show body help
-  local -a extra=()
+  local response='' key line file show body help err
+  local -a extra=() line_arg=()
   if [ "${1:-}" = --response ]; then
     response=${2:-}
     shift 2 || usage
@@ -620,10 +634,18 @@ cmd_result() {
   need_cli
   file=$(rec_path "$key")
   if help=$(axi result --help 2>/dev/null); then
-    # The page shows the result itself; the body stays the question.
+    # The page shows the result itself; the body stays the question. Pass the
+    # line as --text where the command declares it - the current page command
+    # requires it and refuses a positional one - and positionally where it does
+    # not, so an older command still takes the line.
     case "$help" in *'--response'*) [ -z "$response" ] || extra=(--response "$response") ;; esac
-    axi result "$key" "${extra[@]+"${extra[@]}"}" "$line" >/dev/null 2>&1 \
-      || die "the attention page did not take the result for $key"
+    case "$help" in
+      *'--text'*) line_arg=(--text "$line") ;;
+      *) line_arg=("$line") ;;
+    esac
+    if ! err=$(axi result "$key" "${extra[@]+"${extra[@]}"}" "${line_arg[@]}" 2>&1 >/dev/null); then
+      die "the attention page did not take the result for $key: ${err:-the page command failed}"
+    fi
     return 0
   fi
   lock_items
@@ -641,10 +663,10 @@ cmd_result() {
       if (n > 0 && lines[n] ~ /^Result: /) { n--; if (n > 0 && lines[n] == "") n-- }
       for (i = 1; i <= n; i++) print lines[i]
     }')
-  if ! printf '%s\n\nResult: %s\n' "$body" "$line" \
-    | axi add "$key" --session "$HOME_ID" --label "$LABEL" --body - >/dev/null 2>&1; then
+  if ! err=$(printf '%s\n\nResult: %s\n' "$body" "$line" \
+    | axi add "$key" --session "$HOME_ID" --label "$LABEL" --body - 2>&1 >/dev/null); then
     unlock_items
-    die "the attention page did not take the result for $key"
+    die "the attention page did not take the result for $key: ${err:-the page command failed}"
   fi
   unlock_items
 }

@@ -97,7 +97,8 @@ It reports only answers to keys this home published and still records, so each h
 | Check if still open | A binding-verified re-check request; the item stays answerable. |
 | Later | `fm-captain-hold.sh defer` moves only the hold date, so the reason, the hold's shape, its age, and any PR settlement policy stay. |
 
-Words the captain types alongside Do it now, Next, or Drop, other than the button's own label, are kept on the recorded answer as a trailing `Captain note:`.
+Words the captain types alongside Do it now, Next, or Drop, other than the page's own button text for that answer, are kept on the recorded answer as a trailing `Captain note:`.
+The page's own button text - the button labels, including the page's current "Next up" label, and the default texts the page sends when the captain types nothing - is the page speaking and is never recorded as a captain note.
 The listener sets that priority through `bin/fm-tasks-axi.sh update --priority` only after the intake has recorded the release, so a refused, superseded, or skipped answer never leaves a priority behind.
 Recording the release retires the item, so a priority that could not be set is not retried; the result line says so, and a check wake names the task and the owed priority for firstmate to set by hand.
 
@@ -112,8 +113,9 @@ The listener writes back onto the item twice, with no model turn, so the page ca
 
 1. **Received.** As soon as the listener holds an answer or a Later, it acknowledges the item through the page command's `ack`, which sets the item's `acknowledged` flag.
 2. **Result.** When the home has acted, it writes one line saying so: closed, released, released to the backlog, released to start now, released to go next, dropped, parked, re-held until a date, re-checking, or not applied with the reason.
-   A page command that offers a `result` command takes the line there.
-   Today's page command has none, so `bin/fm-attention.sh result` writes it as the item body's final `Result: <line>` line through `add`, replacing any earlier one, which also works on a resolved item.
+   A page command that offers a `result` command takes the line there, as `--text <line>` where the command declares that flag - the current page command requires it and refuses a positional line - and positionally where it does not.
+   A page command with no `result` command gets the line as the item body's final `Result: <line>` line through `add`, replacing any earlier one, which also works on a resolved item.
+   A result the page does not take never fails the capture: the answer stays applied, and the failure is reported on stderr where the write is rerun, so a break in the page command stays visible.
 
 When the page sends a response id with an answer or snooze, both writes name that response with `--response <id>` wherever the installed page command declares the flag, and use the forms above otherwise.
 

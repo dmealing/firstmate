@@ -728,7 +728,7 @@ test_legacy_escalation_closes_default_decision() {
   printf 'done [corr=%s]: delayed legacy reply\n' "$corr" >> "$state/hibit.status"
 
   fm_pending_reply_try_resolve "$state" "$corr" || fail "legacy reply should resolve its record"
-  [ "$(sed -E 's/ \[at=[0-9]+\]//' "$state/hibit.status" | grep -Fxc "resolved [key=default]: pending-reply-resolved: task=hibit pending-reply-id=$corr via=status")" -eq 1 ] \
+  [ "$(sed -E 's/ \[at=[0-9]+\]( \[for=[a-z]+\])?( \[class=[a-z]+\])?//' "$state/hibit.status" | grep -Fxc "resolved [key=default]: pending-reply-resolved: task=hibit pending-reply-id=$corr via=status")" -eq 1 ] \
     || fail "legacy escalation did not append one guarded default-key resolution"
   open=$(status_open_decisions "$state/hibit.status")
   [ -z "$open" ] || fail "resolved legacy escalation remained open: $open"
@@ -2276,7 +2276,7 @@ test_missing_child_result_reads_unknown() {
   out=$(received_result "$fb" "$mate" "$home" kid "" "")
   [ "$out" = "- unknown unknown" ] \
     || fail "a reply without a child must resolve and record unknown, not finished: $out"
-  out=$(tail -1 "$home/state/kid.status" | sed -E 's/ \[at=[0-9]+\]//; s/corr=[0-9a-f]{16}/corr=X/')
+  out=$(tail -1 "$home/state/kid.status" | sed -E 's/ \[at=[0-9]+\]( \[for=[a-z]+\])?( \[class=[a-z]+\])?//; s/corr=[0-9a-f]{16}/corr=X/')
   [ "$out" = "done [corr=X]: narrow fix done (via-helper)" ] \
     || fail "an opted-in helper line without --task must carry no marker: $out"
   out=$(received_result "$fb" "$mate" "$home" kid no-such-child "")
@@ -2380,15 +2380,15 @@ test_child_results_are_off_by_default() {
     [ "$out" = "error: corr_id must be 16 hex characters (got 'repack')" ] \
       || fail "default argument parsing changed ($setting): $out"
     FM_HOME="$mate" "$REPORT" "done" "$corr" answered || fail "default helper failed"
-    out=$(tail -1 "$state/kid.status" | sed -E 's/ \[at=[0-9]+\]//')
+    out=$(tail -1 "$state/kid.status" | sed -E 's/ \[at=[0-9]+\]( \[for=[a-z]+\])?( \[class=[a-z]+\])?//')
     [ "$out" = "done [corr=$corr]: answered (via-helper)" ] \
       || fail "default helper output changed ($setting): $out"
     FM_HOME="$mate" "$REPORT" --doc "done" "$corr" data/report.md answered || fail "default document helper failed"
-    out=$(tail -1 "$state/kid.status" | sed -E 's/ \[at=[0-9]+\]//')
+    out=$(tail -1 "$state/kid.status" | sed -E 's/ \[at=[0-9]+\]( \[for=[a-z]+\])?( \[class=[a-z]+\])?//')
     [ "$out" = "done [corr=$corr]: answered (data/report.md via-helper)" ] \
       || fail "default document output changed ($setting): $out"
     FM_HOME="$mate" "$REPORT" --doc "done" "$corr" data/report.md || fail "default bare document helper failed"
-    out=$(tail -1 "$state/kid.status" | sed -E 's/ \[at=[0-9]+\]//')
+    out=$(tail -1 "$state/kid.status" | sed -E 's/ \[at=[0-9]+\]( \[for=[a-z]+\])?( \[class=[a-z]+\])?//')
     [ "$out" = "done [corr=$corr]: data/report.md (via-helper)" ] \
       || fail "default bare document output changed ($setting): $out"
     fm_pending_reply_try_resolve "$state" "$corr" || fail "default reply did not resolve"
@@ -2405,7 +2405,7 @@ test_child_results_are_off_by_default() {
     fm_pending_reply_try_resolve "$state" "$corr" || fail "marked reply did not resolve with recording disabled"
     rec=$(fm_pending_reply_path "$state" "$corr")
     assert_no_grep 'reply_child_' "$rec" "default resolution recorded an opted-in sender ($setting)"
-    close=$(tail -1 "$state/kid.status" | sed -E 's/ \[at=[0-9]+\]//')
+    close=$(tail -1 "$state/kid.status" | sed -E 's/ \[at=[0-9]+\]( \[for=[a-z]+\])?( \[class=[a-z]+\])?//')
     expected="resolved [key=pending-reply-$corr]: pending-reply-resolved: task=kid pending-reply-id=$corr via=helper"
     [ "$close" = "$expected" ] || fail "default escalation close changed ($setting): $close"
   done

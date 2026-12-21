@@ -207,7 +207,7 @@ test_self_announced_pending_reply_close_still_surfaces() {
 
   run_pending_reply fm_pending_reply_try_resolve "$state" "$corr" \
     || fail "the delayed reply did not resolve the pending-reply record"
-  sed -E 's/ \[at=[0-9]+\]//' "$status" \
+  sed -E 's/ \[at=[0-9]+\]( \[for=[a-z]+\])?( \[class=[a-z]+\])?//' "$status" \
     | grep -F "resolved [key=pending-reply-$corr]: pending-reply-resolved:" >/dev/null \
     || fail "the resolve did not append the escalation close: $(cat "$status")"
   [ -s "$state/.task6.home-appends" ] \
@@ -216,7 +216,7 @@ test_self_announced_pending_reply_close_still_surfaces() {
     || fail "the self-announced escalation close was left to re-wake this home"
 
   FM_STATE_OVERRIDE="$state" "$DRAIN" > "$out" || fail "drain after the escalation close failed"
-  sed -E 's/ \[at=[0-9]+\]//' "$out" \
+  sed -E 's/ \[at=[0-9]+\]( \[for=[a-z]+\])?( \[class=[a-z]+\])?//' "$out" \
     | grep -F "task6 resolved [key=pending-reply-$corr]: pending-reply-resolved: task=task6 pending-reply-id=$corr" >/dev/null \
     || fail "the self-announced pending-reply resolution was hidden from UNREAD STATUS: $(cat "$out")"
 

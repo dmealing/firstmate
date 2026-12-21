@@ -57,7 +57,7 @@ esac
 [ -n "${FM_HOME:-}" ] || die "FM_HOME must be set explicitly to the home to read"
 [ -d "$FM_HOME" ] || die "FM_HOME is not a directory: $FM_HOME"
 command -v jq >/dev/null 2>&1 || die "jq not found"
-STATE="$FM_HOME/state"
+STATE="${FM_STATE_OVERRIDE:-$FM_HOME/state}"
 
 # shellcheck source=bin/fm-backend.sh
 . "$SCRIPT_DIR/fm-backend.sh"
@@ -198,12 +198,14 @@ from contextlib import closing
 from pathlib import Path
 db_path, project, branch = sys.argv[1:]
 paths = {project, os.path.realpath(project)}
-def findings(raw):
+def document(raw):
     try:
         doc = json.loads(raw) if raw else None
     except ValueError:
-        return []
-    items = doc.get("findings") if isinstance(doc, dict) else None
+        return {}
+    return doc if isinstance(doc, dict) else {}
+def findings(doc):
+    items = doc.get("findings")
     out = []
     for f in items or []:
         if isinstance(f, dict):
@@ -231,8 +233,10 @@ try:
                     "exit_code": s["exit_code"], "duration_ms": s["duration_ms"],
                     "started_at": s["started_at"], "completed_at": s["completed_at"],
                     "error": s["error"], "skip_reason": s["skip_reason"] if "skip_reason" in keys else None}
-            fs = findings(s["findings_json"])
+            doc = document(s["findings_json"])
+            fs = findings(doc)
             step["finding_count"] = len(fs)
+            step["risk_level"] = doc.get("risk_level") or None
             steps.append(step)
             for f in fs:
                 all_findings.append(dict(step=s["step_name"], **f))

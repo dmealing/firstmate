@@ -1201,14 +1201,8 @@ remote_env "$ROOT/bin/fm-config-push.sh" > "$TMP_ROOT/config-push-retry.out" \
   || fail "unchanged remote config push did not retry its pending reread"
 assert_absent "$NUDGE_MARKER" "successful remote config reread left its retry marker"
 assert_grep 'config-reread: sent' "$TMP_ROOT/config-push-retry.out" "remote config reread retry was not reported"
-CONFIG_CORR=$(newest_remote_inbox_corr)
-[ -n "$CONFIG_CORR" ] || fail "remote config reread did not carry a correlation token"
-printf 'done [corr=%s]: inherited config re-read\n' "$CONFIG_CORR" >> "$REMOTE_HOME/state/parent-replies.status"
-await_reply_result "$PARENT/state/procevent-inbox/$SID.3.result" \
-  || fail "remote reply source did not capture the config reread acknowledgement"
-CONFIG_RESULT="$PARENT/state/procevent-inbox/$SID.3.result"
-remote_env "$ROOT/bin/fm-procevent-remote-reply.sh" handle ios 3 "$CONFIG_RESULT" >/dev/null \
-  || fail "remote config reread acknowledgement was not ingested"
+CONFIG_NOTE=$(grep -lx 'delivery=no-decision' "$PARENT_ROUTE_INBOX"/*.msg | tail -1)
+[ -n "$CONFIG_NOTE" ] || fail "remote config reread was not recorded as a quiet no-decision note"
 pass "remote inherited config retains and retries a failed live reread nudge"
 
 resolve_ios_pending() {
