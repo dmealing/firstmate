@@ -41,7 +41,10 @@
 # when a turn starts: only an away record is away, and no record or quiet
 # mode's record (fm_afk_contract_away_present, bin/fm-afk-contract.sh AWAY OR
 # QUIET) is a present captain. On each actionable close:
-#   - attended (no away record): the close reaches main exactly as the arm printed
+#   - attended (no away record): a close that needs no model turn is first closed
+#     mechanically (bin/fm-wake-drain.sh --auto-merge-if-ready, then
+#     --close-if-drain-only) on a home that runs the host, with an identified
+#     main session and no cooldown. Any other close reaches main exactly as the arm printed
 #     it, as without the host, unless the supervision session may take it: the
 #     home names a usable engine, its turns have every tool they need, this
 #     primary has a verified dialog mirror (bin/fm-host-mirror.sh verified;
@@ -1321,11 +1324,39 @@ while :; do
     emit
     exit 0
   fi
-  # Attended: the close reaches main exactly as the plain arm delivers it,
-  # unless the supervision session may take it (attended_acceptor).
+  # Attended: first close the wake without a model turn when it is a green
+  # yolo=on PR to merge (bin/fm-wake-drain.sh --auto-merge-if-ready) or provably
+  # drain-only (--close-if-drain-only), unless the home opted out, the
+  # broken-session latch is cooling down, or the main session is unidentified.
+  # Otherwise the close reaches main as the plain arm delivers it unless the
+  # supervision session may take it (attended_acceptor).
   if ! fm_afk_contract_away_present "$STATE"; then
-    if ! attended_acceptor "$(printf '%s\n' "$REASON" | head -n 1)"; then
-      log_line "pass-through	attended	$ATTENDED_WHY	$(printf '%s\n' "$REASON" | head -n 1)"
+    FIRST_REASON=$(printf '%s\n' "$REASON" | head -n 1)
+    if fm_supervision_host_config "$CONFIG" "$PRIMARY" && ! health_cooling \
+      && fm_supervision_host_main_key "$STATE" >/dev/null; then
+      host_still_owner || stand_down "this session no longer owns supervision"
+      CLOSED_BY=
+      if FM_HOME="$FM_HOME" FM_STATE_OVERRIDE="$STATE" FM_CONFIG_OVERRIDE="$CONFIG" \
+        "$SCRIPT_DIR/fm-wake-drain.sh" --auto-merge-if-ready --reason "$FIRST_REASON" >/dev/null 2>&1; then
+        CLOSED_BY=auto-merge
+      elif FM_HOME="$FM_HOME" FM_STATE_OVERRIDE="$STATE" FM_CONFIG_OVERRIDE="$CONFIG" \
+        "$SCRIPT_DIR/fm-wake-drain.sh" --close-if-drain-only --reason "$FIRST_REASON" >/dev/null 2>&1; then
+        CLOSED_BY=drain-only-skip
+      fi
+      if [ -n "$CLOSED_BY" ]; then
+        log_line "$CLOSED_BY	attended	$FIRST_REASON"
+        if ! start_arm "$CLOSED_ARM_PID"; then
+          echo "watcher: FAILED - the supervision host could not start a watcher cycle"
+          exit 1
+        fi
+        ARM_PID=$STARTED_ARM_PID
+        ARM_OUT=$STARTED_ARM_OUT
+        ARM_TEXT=
+        continue
+      fi
+    fi
+    if ! attended_acceptor "$FIRST_REASON"; then
+      log_line "pass-through	attended	$ATTENDED_WHY	$FIRST_REASON"
       acknowledged_handback
       if [ "$ATTENDED_WHY" = main-only ]; then
         midturn_sweep publish

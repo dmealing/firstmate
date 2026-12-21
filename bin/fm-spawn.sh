@@ -585,10 +585,15 @@
 #   project, and local settings, and the key is never exported, so a validation
 #   gate or other separately launched claude keeps its own window. Absent file:
 #   FM_CLAUDE_COMPACT_WINDOW_DEFAULT (300000). The file's whitespace-trimmed
-#   token is either an integer from 100000 to 1000000, which replaces the
+#   token is either an integer from 150000 to 1000000, which replaces the
 #   default, or `inherit`, which omits the key so every launch follows the
-#   captain's own settings. Any other value refuses the spawn before any
-#   mutation. Read on every spawn and relaunch; inherited into secondmate homes.
+#   captain's own settings. Any numeric window must also be at least the
+#   post-compaction floor FM_CLAUDE_COMPACT_FLOOR (90000) plus
+#   FM_CLAUDE_COMPACT_MIN_HEADROOM (60000), a 150000 minimum window, so
+#   compaction cannot thrash against the floor. `inherit` omits
+#   autoCompactWindow and is unaffected by that guard. Any other value or
+#   violation refuses the spawn before any mutation. The file is read on every
+#   spawn and relaunch and inherited into secondmate homes.
 # Claude worker start-prompt trim (config/claude-worker-plugins-off):
 #   Claude ship and scout launches also carry "skillListingBudgetFraction"
 #   FM_CLAUDE_SKILL_LISTING_FRACTION (0.004, against Claude Code's 0.01
@@ -1091,26 +1096,38 @@ fi
 EXTERNAL_REVIEW=0
 EXTERNAL_BACKUP_REMOTE=
 EXTERNAL_BACKUP_PREFIX=
-# config/claude-compact-window (header above): resolved before any mutation so
-# a malformed file refuses instead of launching on an unchosen window.
+# config/claude-compact-window (header above):
+# resolved before any mutation so a malformed file or a window too close to the
+# post-compaction floor refuses instead of launching a thrashing session.
 FM_CLAUDE_COMPACT_WINDOW_DEFAULT=300000
+FM_CLAUDE_COMPACT_FLOOR=90000
+FM_CLAUDE_COMPACT_MIN_HEADROOM=60000
+CLAUDE_COMPACT_MIN=$((FM_CLAUDE_COMPACT_FLOOR + FM_CLAUDE_COMPACT_MIN_HEADROOM))
 if ! CLAUDE_COMPACT_PRESENT=$(fm_config_source_present "$CONFIG/claude-compact-window"); then
   exit 1
 fi
 CLAUDE_COMPACT_WINDOW=$FM_CLAUDE_COMPACT_WINDOW_DEFAULT
 if [ "$CLAUDE_COMPACT_PRESENT" = 1 ]; then
   if [ ! -f "$CONFIG/claude-compact-window" ] || [ ! -r "$CONFIG/claude-compact-window" ]; then
-    echo "error: config/claude-compact-window must be a readable regular file holding a token count (100000 to 1000000) or inherit" >&2
+    echo "error: config/claude-compact-window must be a readable regular file holding a token count (150000 to 1000000) or inherit" >&2
     exit 1
   fi
   CLAUDE_COMPACT_WINDOW=$(tr -d '[:space:]' <"$CONFIG/claude-compact-window" || true)
   case "$CLAUDE_COMPACT_WINDOW" in
   inherit | [1-9][0-9][0-9][0-9][0-9][0-9] | 1000000) ;;
   *)
-    echo "error: config/claude-compact-window holds '$CLAUDE_COMPACT_WINDOW'; accepted values are: a token count from 100000 to 1000000, or inherit (follow the captain's own Claude settings); absent means $FM_CLAUDE_COMPACT_WINDOW_DEFAULT" >&2
+    echo "error: config/claude-compact-window holds '$CLAUDE_COMPACT_WINDOW'; accepted values are: a token count from 150000 to 1000000, or inherit (follow the captain's own Claude settings); absent means $FM_CLAUDE_COMPACT_WINDOW_DEFAULT" >&2
     exit 1
     ;;
   esac
+fi
+if [ "$CLAUDE_COMPACT_WINDOW" != inherit ] && [ "$CLAUDE_COMPACT_WINDOW" -lt "$CLAUDE_COMPACT_MIN" ]; then
+  if [ "$CLAUDE_COMPACT_PRESENT" = 1 ]; then
+    echo "error: config/claude-compact-window holds '$CLAUDE_COMPACT_WINDOW', which is below the minimum $CLAUDE_COMPACT_MIN (post-compaction floor $FM_CLAUDE_COMPACT_FLOOR + $FM_CLAUDE_COMPACT_MIN_HEADROOM); a window too close to the post-compaction floor thrashes compaction (set config/claude-compact-window to at least $CLAUDE_COMPACT_MIN or inherit)" >&2
+  else
+    echo "error: the default Claude compact window ($CLAUDE_COMPACT_WINDOW) is below the minimum $CLAUDE_COMPACT_MIN (post-compaction floor $FM_CLAUDE_COMPACT_FLOOR + $FM_CLAUDE_COMPACT_MIN_HEADROOM); set config/claude-compact-window to at least $CLAUDE_COMPACT_MIN or inherit" >&2
+  fi
+  exit 1
 fi
 CLAUDE_COMPACT_SETTING=
 [ "$CLAUDE_COMPACT_WINDOW" = inherit ] || CLAUDE_COMPACT_SETTING=",\"autoCompactWindow\":$CLAUDE_COMPACT_WINDOW"

@@ -1,11 +1,47 @@
 #!/usr/bin/env bash
 # Present durable watcher wake records, retire rows no actor could ever consume,
-# optionally acknowledge handled records,
+# optionally acknowledge handled records, or mechanically close provably
+# drain-only attended wakes (--close-if-drain-only),
 # annotate every unread line for validated signal status keys, surface unread
 # informational status lines, latest captain-facing statuses not covered by a
-# newer branch outcome, OPEN DECISIONS, captain-call record divergence, and on
+# newer branch outcome, OPEN DECISIONS, captain-call record divergence, batched
+# no-decision steering notes (STEERING NOTES), and on
 # a supervision-host home the supervision session's new and unprocessed
 # outcomes (BRANCH OUTCOMES), then assert liveness.
+#
+# Usage:
+#   fm-wake-drain.sh [--ack-through SEQUENCE --recovery-generation GENERATION]
+#   fm-wake-drain.sh --close-if-drain-only [--reason REASON]
+#   fm-wake-drain.sh --auto-merge-if-ready [--reason REASON]
+#
+# --close-if-drain-only is the single owner of conservative drain-only wake
+# classification and mechanical closure for attended main/secondmate wakes:
+# when a wake provably needs only drain plus acknowledgement (no OPEN
+# DECISIONS, no UNREAD STATUS, no STATUS OUTCOME BACKSTOP, no RECORD
+# DIVERGENCE, no captain BRANCH OUTCOMES, and every queued row for main is
+# provably non-actionable; a <task>.turn-ended row passes only when the same
+# batch holds that task's status row ending in a declared wait (paused:,
+# captain-held:; under --auto-merge-if-ready also an auto-mergeable done: line), it commits the inspected presentation cursors, runs
+# the exact --ack-through acknowledgement, appends one tab-separated line
+# (<utc-iso>\t<primary|secondmate>\t<wake-reason>\t<why>\tseq=<seq>) to
+# state/skipped-wakes.log without consuming pending no-decision steering notes
+# or routine branch outcomes, and exits 0. On any actionable item or
+# uncertainty it mutates nothing and exits 1 so the caller wakes the model.
+#
+# --auto-merge-if-ready runs that same gate, classification, and acknowledgement
+# path for green, yolo=on ship PRs without a supervisor model turn. It adds one
+# eligible row, a `done: PR <url> checks green` line from a no-mistakes-mode task
+# whose validation run for that PR recorded a review risk level of low or medium
+# and no high level (bin/fm-fleet-read.sh validation; high or unknown wakes the
+# supervisor), and one call: bin/fm-pr-merge.sh pinned to the validated head.
+# bin/fm-pr-merge.sh enforces live green checks, non-draft, mergeability,
+# base-tip, and captain-hold guards and publishes the merge outcome (parent
+# channel / wake queue / merge-notified / fleet-ledger). Only a merge recorded
+# as notified counts as confirmed; a queued or unconfirmed merge leaves the wake
+# queued. A confirmed merge logs one line in state/skipped-wakes.log (and queues
+# a local merge-landed check on a secondmate without auto-land/review-park so
+# teardown still runs) before the original wake rows are acknowledged. Any
+# refusal or non-yolo PR wakes the supervisor as usual.
 #
 # Keep sequence-bound row consumption independent from generation-bound episode
 # retirement; docs/watcher-continuity.md owns the recovery contract.
@@ -34,10 +70,17 @@ SCRIPT_DIR="$(d=${BASH_SOURCE[0]%/*}; [ "$d" != "${BASH_SOURCE[0]}" ] || d=.; cd
 . "$SCRIPT_DIR/fm-supervision-engine-lib.sh"
 # shellcheck source=bin/fm-afk-contract.sh
 . "$SCRIPT_DIR/fm-afk-contract.sh"
+# shellcheck source=bin/fm-primary-scope-lib.sh
+. "$SCRIPT_DIR/fm-primary-scope-lib.sh"
+# shellcheck source=bin/fm-task-inbox-lib.sh
+. "$SCRIPT_DIR/fm-task-inbox-lib.sh"
+# shellcheck source=bin/fm-pr-lib.sh
+. "$SCRIPT_DIR/fm-pr-lib.sh"
 
 DRAIN_TMP=
 DRAIN_VIEW_TMP=
 DRAIN_LOCK_HELD=false
+PRES_LOCK_HELD=false
 RAW_ROWS=
 RECOVERY_MARKER="$STATE/.watcher-down"
 RECOVERY_MARKER_TOKEN=
@@ -49,6 +92,9 @@ ACK_REMOVED=0
 PRESENTED_MAX=0
 ACK_FINGERPRINTS=
 ACK_NOTICE_FINGERPRINTS=
+CLOSE_IF_DRAIN_ONLY=0
+AUTO_MERGE_IF_READY=0
+SKIP_WAKE_REASON=
 PRESENTATION_LOCK_TIMEOUT=${FM_STATUS_PRESENTATION_LOCK_TIMEOUT:-10}
 BRANCH_OUTCOMES_RC=0
 case "$PRESENTATION_LOCK_TIMEOUT" in ''|*[!0-9]*|0) PRESENTATION_LOCK_TIMEOUT=10 ;; esac
@@ -261,7 +307,31 @@ case "${1:-}" in
     case "$ACK_GENERATION" in ''|*[!A-Za-z0-9._-]*) echo "wake drain: invalid recovery generation" >&2; exit 2 ;; esac
     [ "$#" -eq 4 ] || { echo "wake drain: unexpected acknowledgement arguments" >&2; exit 2; }
     ;;
-  *) echo "usage: fm-wake-drain.sh [--ack-through SEQUENCE --recovery-generation GENERATION]" >&2; exit 2 ;;
+  --close-if-drain-only)
+    CLOSE_IF_DRAIN_ONLY=1
+    shift
+    if [ "$#" -gt 0 ]; then
+      if [ "${1:-}" = --reason ] && [ "$#" -eq 2 ]; then
+        SKIP_WAKE_REASON=$2
+      else
+        echo "usage: fm-wake-drain.sh --close-if-drain-only [--reason REASON]" >&2
+        exit 2
+      fi
+    fi
+    ;;
+  --auto-merge-if-ready)
+    AUTO_MERGE_IF_READY=1
+    shift
+    if [ "$#" -gt 0 ]; then
+      if [ "${1:-}" = --reason ] && [ "$#" -eq 2 ]; then
+        SKIP_WAKE_REASON=$2
+      else
+        echo "usage: fm-wake-drain.sh --auto-merge-if-ready [--reason REASON]" >&2
+        exit 2
+      fi
+    fi
+    ;;
+  *) echo "usage: fm-wake-drain.sh [--ack-through SEQUENCE --recovery-generation GENERATION | --close-if-drain-only [--reason REASON] | --auto-merge-if-ready [--reason REASON]]" >&2; exit 2 ;;
 esac
 
 [ "$ACTOR" != branch ] || require_branch_eligible_rows || exit 1
@@ -848,11 +918,581 @@ print_status_presentation() {  # [<deduped-raw-rows>]
   return "$rc"
 }
 
+resolve_steering_inbox_dir() {
+  local id
+  if [ -n "${FM_TASK_INBOX:-}" ] && [ -d "$FM_TASK_INBOX" ]; then
+    printf '%s\n' "$FM_TASK_INBOX"
+    return 0
+  fi
+  if fm_root_is_secondmate_home "$FM_HOME"; then
+    IFS= read -r id < "$FM_HOME/.fm-secondmate-home" 2>/dev/null || return 1
+    id=${id//[[:space:]]/}
+    [ -n "$id" ] && [ -d "$STATE/parent-route/$id.inbox" ] || return 1
+    printf '%s\n' "$STATE/parent-route/$id.inbox"
+    return 0
+  fi
+  return 1
+}
+
+# Present batched delivery=no-decision steering notes once on main's natural
+# drains (bin/fm-task-inbox-lib.sh owns the record format and handled/ move).
+print_steering_notes_section() {
+  local inbox_dir
+  [ "$ACTOR" = main ] || return 0
+  [ "${FM_WAKE_DRAIN_NO_QUIET_CONSUME:-0}" != 1 ] || return 0
+  inbox_dir=$(resolve_steering_inbox_dir) || return 0
+  fm_task_inbox_drain_no_decision "$inbox_dir" || true
+}
+
+# --- conservative drain-only wake classification and mechanical closure -------
+
+drain_only_add_why() {  # <why-token>
+  case ",$DRAIN_ONLY_WHY," in
+    *",$1,"*) ;;
+    *) DRAIN_ONLY_WHY="${DRAIN_ONLY_WHY}${DRAIN_ONLY_WHY:+,}$1" ;;
+  esac
+}
+
+drain_only_clean_field() {  # <text>
+  printf '%s' "$1" | tr '\t\r\n' '   ' | sed 's/  */ /g; s/^ //; s/ $//'
+}
+
+# True iff a check: park-on-review: payload contains ONLY safe informational
+# confirmations (parked, relaunched, cleaned up without lost pool slot) and
+# zero failures, refusals, closes, or unknown items.
+park_on_review_payload_is_info_only() {  # <payload>
+  local body
+  case "$1" in
+    'check: park-on-review: '?*) body=${1#'check: park-on-review: '} ;;
+    *) return 1 ;;
+  esac
+  printf '%s\n' "$body" | awk '
+    {
+      s = $0
+      gsub(/;[ ]+agent stopped/, "::agent-stopped", s)
+      gsub(/;[ ]+lane torn down and its working copy returned/, "::lane-torn-down", s)
+      n = split(s, parts, /;[ ]*/)
+      if (n < 1) exit 1
+      for (i = 1; i <= n; i++) {
+        p = parts[i]
+        if (p ~ /^parked [A-Za-z0-9._-]+: PR [^ ]+ clean at [0-9a-f]+::agent-stopped$/) continue
+        if (p ~ /^relaunched [A-Za-z0-9._-]+: PR [^ ]+ - .+$/) continue
+        if (p ~ /^cleaned up [A-Za-z0-9._-]+: PR [^ ]+ merged::lane-torn-down$/) continue
+        exit 1
+      }
+      exit 0
+    }
+  '
+}
+
+# True iff a check: merge landed: payload on a secondmate home names an already
+# torn-down task with no warning or refusal suffix.
+merged_check_payload_is_cleaned_secondmate() {  # <key> <payload>
+  local key=$1 payload=$2 rest task url extra
+  case "$key" in
+    merged-?*) ;;
+    *) return 1 ;;
+  esac
+  case "$payload" in
+    'check: merge landed: '?*) rest=${payload#'check: merge landed: '} ;;
+    *) return 1 ;;
+  esac
+  read -r task url extra <<EOF
+$rest
+EOF
+  [ -n "$task" ] && [ -n "$url" ] && [ -z "$extra" ] || return 1
+  case "$task" in *[!A-Za-z0-9._-]*) return 1 ;; esac
+  case "$url" in http://*|https://*) ;; *) return 1 ;; esac
+  [ ! -e "$STATE/$task.meta" ]
+}
+
+# True iff no task in <snapshot> has any unread captain-relevant or
+# unread-surface status line.
+snapshot_has_no_unread_actionable() {  # <snapshot>
+  local snapshot=$1 task endpoint ident f lines line
+  [ -n "$snapshot" ] || return 0
+  while IFS=$(printf '\t') read -r task endpoint ident; do
+    [ -n "$task" ] || continue
+    f="$STATE/$task.status"
+    lines=$(status_new_lines_since_cursor "$f" "$endpoint") || return 1
+    [ -n "$lines" ] || continue
+    while IFS= read -r line; do
+      case "$line" in *[![:space:]]*) ;; *) continue ;; esac
+      status_is_captain_relevant "$line" && return 1
+      status_line_is_unread_surface "$line" && return 1
+    done <<EOF
+$lines
+EOF
+  done <<EOF
+$snapshot
+EOF
+  return 0
+}
+
+# True iff no task in <snapshot> has any open decision, without writing any
+# cursor or fold cache files (so a refused probe leaves zero disk side effects).
+snapshot_has_no_open_decisions() {  # <snapshot>
+  local snapshot=$1 task endpoint ident f open
+  [ -n "$snapshot" ] || return 0
+  while IFS=$(printf '\t') read -r task endpoint ident; do
+    [ -n "$task" ] || continue
+    f="$STATE/$task.status"
+    [ -f "$f" ] && [ -r "$f" ] && [ ! -L "$f" ] || return 1
+    open=$(status_open_decisions "$f") || return 1
+    [ -z "$open" ] || return 1
+  done <<EOF
+$snapshot
+EOF
+  return 0
+}
+
+drain_only_log_skip() {  # <home-kind> <reason> <why> <acked-seq>
+  local home_kind=$1 reason=$2 why=$3 seq=$4
+  printf '%s\t%s\t%s\t%s\tseq=%s\n' \
+    "$(date -u +%Y-%m-%dT%H:%M:%SZ)" \
+    "$home_kind" \
+    "$(drain_only_clean_field "$reason")" \
+    "$(drain_only_clean_field "$why")" \
+    "$seq" >> "$STATE/skipped-wakes.log"
+}
+
+# Extract a canonical, non-gerrit PR URL from a done: status note matching
+# "PR <url> checks green". Prints the canonical URL.
+auto_merge_ready_pr_url_from_line() {  # <status-line>
+  local note url
+  note=$(status_line_note "$1")
+  case "$note" in
+    'PR '*) url=${note#'PR '} ;;
+    *) return 1 ;;
+  esac
+  case "$url" in
+    *' checks green') url=${url%' checks green'} ;;
+    *) return 1 ;;
+  esac
+  case "$url" in ''|*[[:space:]]*) return 1 ;; esac
+  fm_pr_url_parse "$url" || return 1
+  [ "$FM_PR_PROVIDER" != gerrit ] || return 1
+  printf '%s\n' "$FM_PR_URL"
+}
+
+# True iff <task> has ship metadata with yolo=on, no-mistakes delivery mode,
+# non-gerrit/non-external forge, and <canonical-url> is not already recorded
+# merged.
+auto_merge_task_eligible() {  # <task> <canonical-url>
+  local task=$1 url=$2 meta kind yolo mode forge
+  meta="$STATE/$task.meta"
+  [ -f "$meta" ] && [ -r "$meta" ] && [ ! -L "$meta" ] || return 1
+  kind=$(fm_meta_get "$meta" kind)
+  case "${kind:-ship}" in ship) ;; *) return 1 ;; esac
+  yolo=$(fm_meta_get "$meta" yolo)
+  [ "$yolo" = on ] || return 1
+  mode=$(fm_meta_get "$meta" mode)
+  [ "$mode" = no-mistakes ] || return 1
+  forge=$(fm_meta_get "$meta" forge)
+  case "$forge" in gerrit|external) return 1 ;; esac
+  fm_pr_url_parse "$url" || return 1
+  ! fm_pr_poll_merge_already_notified "$STATE" "$task" \
+    "$FM_PR_PROVIDER" "$FM_PR_HOST" "$FM_PR_PATH" "$FM_PR_NUMBER"
+}
+
+# Print the validated head of <task>'s latest run for <canonical-url> only when
+# its review recorded a risk level of low or medium and no step recorded high.
+auto_merge_validated_head() {  # <task> <canonical-url>
+  local head
+  head=$(FM_HOME="$FM_HOME" FM_STATE_OVERRIDE="$STATE" \
+    "$SCRIPT_DIR/fm-fleet-read.sh" validation "$1" 2>/dev/null \
+    | jq -r --arg url "$2" '
+        select(.run.pr_url == $url and (.run.status == "running" or .run.status == "completed"))
+        | select(all(.steps[]; .risk_level != "high"))
+        | select(any(.steps[]; .name == "review" and (.risk_level == "low" or .risk_level == "medium")))
+        | .run.head_sha' 2>/dev/null) || return 1
+  [ -n "$head" ] || return 1
+  printf '%s\n' "$head"
+}
+
+# True iff every line printed by print_status_outcome_backstop_section belongs
+# strictly to one of the newline-separated <allowed-tasks> (no SKIPPED warning,
+# no omitted overflow, and no unrelated task).
+backstop_covered_by_tasks() {  # <backstop-text> <allowed-tasks>
+  local text=$1 allowed=$2 line t
+  [ -n "$text" ] || return 0
+  while IFS= read -r line; do
+    [ -n "$line" ] || continue
+    case "$line" in
+      'STATUS OUTCOME BACKSTOP ('*) continue ;;
+      'STATUS OUTCOME BACKSTOP'* ) return 1 ;;
+    esac
+    t=${line%% *}
+    case "
+$allowed
+" in
+      *$'\n'"$t"$'\n'*) ;;
+      *) return 1 ;;
+    esac
+  done <<EOF
+$text
+EOF
+  return 0
+}
+
+close_if_drain_only() {
+  local home_kind=primary branch_live=0 branch_held=0 has_corrupt=0
+  local candidate_rows='' candidate_seqs='' candidate_max=0 candidate_recovery=''
+  local pres_lock="$STATE/.status-presentation-lock" snapshot='' unread=''
+  local backstop='' divergence='' config_dir bo_rows='' bo_captain=0
+  local epoch seq kind key payload task endpoint lines line verb saw_line last
+  local _st_task _st_ep _st_id candidate_seqs_sp=''
+  local signal_tasks='' acknowledged='' ack_gen='' acked_seq=none log_reason=''
+  local turn_tasks='' settled_tasks=''
+  local verify_bad=0 found_url line_url
+  local merge_items='' merge_tasks='' merge_failed=0 m_task m_url m_head m_seq m_reason
+  DRAIN_ONLY_WHY=
+
+  [ "$ACTOR" = main ] || return 1
+  [ ! -e "$STATE/.afk" ] || return 1
+  ! fm_afk_contract_away_present "$STATE" || return 1
+  [ -d "$STATE" ] && [ -w "$STATE" ] || return 1
+  case "$SKIP_WAKE_REASON" in
+    stale:*|supervision-host:*|needs-decision:*|'check: rearm-resurface'*) return 1 ;;
+  esac
+  if fm_root_is_secondmate_home "$FM_HOME"; then
+    home_kind=secondmate
+  fi
+
+  # Step A: read-only snapshot of the queue and recovery marker under the queue lock.
+  if ! fm_lock_acquire_wait_bounded "$FM_WAKE_QUEUE_LOCK" "$PRESENTATION_LOCK_TIMEOUT"; then
+    return 1
+  fi
+  DRAIN_LOCK_HELD=true
+  if [ -e "$ELIGIBLE_ROWS_FILE" ] || [ -L "$ELIGIBLE_ROWS_FILE" ]; then
+    if fm_wake_branch_grant_live "$ELIGIBLE_ROWS_FILE" "$ELIGIBLE_OWNER_FILE"; then
+      if ! rows_file_valid "$ELIGIBLE_ROWS_FILE"; then
+        fm_lock_release "$FM_WAKE_QUEUE_LOCK"
+        DRAIN_LOCK_HELD=false
+        return 1
+      fi
+      branch_live=1
+    fi
+  fi
+  if [ -s "$FM_WAKE_QUEUE" ]; then
+    if awk -F '\t' 'NF < 5 || $2 !~ /^[0-9]+$/ { found=1; exit } END { exit !found }' "$FM_WAKE_QUEUE"; then
+      has_corrupt=1
+    fi
+    if [ "$has_corrupt" -eq 1 ]; then
+      fm_lock_release "$FM_WAKE_QUEUE_LOCK"
+      DRAIN_LOCK_HELD=false
+      return 1
+    fi
+    if [ "$branch_live" -eq 1 ]; then
+      branch_held=$(awk -F '\t' -v br="$ELIGIBLE_ROWS_FILE" '
+        BEGIN { while ((getline l < br) > 0) reserved[l]=1 }
+        $2 in reserved { n++ }
+        END { print n + 0 }
+      ' "$FM_WAKE_QUEUE") || { fm_lock_release "$FM_WAKE_QUEUE_LOCK"; DRAIN_LOCK_HELD=false; return 1; }
+      candidate_rows=$(awk -F '\t' -v br="$ELIGIBLE_ROWS_FILE" '
+        BEGIN { while ((getline l < br) > 0) reserved[l]=1 }
+        !($2 in reserved) { print }
+      ' "$FM_WAKE_QUEUE") || { fm_lock_release "$FM_WAKE_QUEUE_LOCK"; DRAIN_LOCK_HELD=false; return 1; }
+    else
+      candidate_rows=$(command cat "$FM_WAKE_QUEUE") || { fm_lock_release "$FM_WAKE_QUEUE_LOCK"; DRAIN_LOCK_HELD=false; return 1; }
+    fi
+  fi
+  fm_recovery_marker_snapshot "$RECOVERY_MARKER" || true
+  candidate_recovery=$FM_RECOVERY_MARKER_TOKEN
+  fm_lock_release "$FM_WAKE_QUEUE_LOCK"
+  DRAIN_LOCK_HELD=false
+
+  if [ -z "$candidate_rows" ]; then
+    if [ "$branch_held" -gt 0 ]; then
+      drain_only_add_why branch-held-only
+    else
+      case "$SKIP_WAKE_REASON" in
+        ''|heartbeat|heartbeat:*) ;;
+        *) return 1 ;;
+      esac
+      case "$candidate_recovery" in
+        pending:downtime:*|announced:downtime:*|pending:handling:*|announced:handling:*)
+          drain_only_add_why empty-queue-recovery
+          ;;
+        *)
+          drain_only_add_why empty-queue
+          ;;
+      esac
+    fi
+  else
+    candidate_seqs=$(printf '%s\n' "$candidate_rows" | awk -F '\t' '$2 ~ /^[0-9]+$/ { print $2 }') || return 1
+    candidate_max=$(printf '%s\n' "$candidate_seqs" | awk '$1 > max { max=$1 } END { print (max == "" ? 0 : max) }') || return 1
+  fi
+
+  # Step B: read-only fleet inspection under the presentation lock (zero cursor writes).
+  if ! fm_lock_acquire_wait_bounded "$pres_lock" "$PRESENTATION_LOCK_TIMEOUT"; then
+    return 1
+  fi
+  PRES_LOCK_HELD=true
+  snapshot=$(status_presentation_snapshot "$STATE") || return 1
+  snapshot_has_no_open_decisions "$snapshot" || return 1
+  unread=$(scan_unread_surface_snapshot "$STATE" "$snapshot") || return 1
+  [ -z "$unread" ] || return 1
+  backstop=$(print_status_outcome_backstop_section "$snapshot") || return 1
+  divergence=$(print_record_divergence_section) || return 1
+  [ -z "$divergence" ] || return 1
+
+  config_dir=${FM_CONFIG_OVERRIDE:-$FM_HOME/config}
+  if fm_supervision_host_outcomes_drained "$config_dir" && [ -s "$STATE/branch-outcomes.jsonl" ]; then
+    command -v jq >/dev/null 2>&1 || return 1
+    bo_rows=$("$SCRIPT_DIR/fm-branch-outcome.sh" present 2>/dev/null) || return 1
+    if [ -n "$bo_rows" ]; then
+      bo_captain=$(printf '%s\n' "$bo_rows" | jq -s 'map(select(.verdict == "captain")) | length' 2>/dev/null) || return 1
+      [ "$bo_captain" -eq 0 ] || return 1
+    fi
+  fi
+
+  # Gate 6: every queued row for main must individually pass the conservative classifier.
+  if [ -n "$candidate_rows" ]; then
+    while IFS=$(printf '\t') read -r epoch seq kind key payload; do
+      [ -n "$seq" ] || continue
+      case "$kind" in
+        heartbeat)
+          snapshot_has_no_unread_actionable "$snapshot" || return 1
+          drain_only_add_why heartbeat-no-actionable
+          ;;
+        signal)
+          case "$payload" in
+            needs-decision:*) return 1 ;;
+          esac
+          case "$key" in
+            *.status) ;;
+            *.turn-ended)
+              turn_tasks="${turn_tasks}${turn_tasks:+$'\n'}${key%.turn-ended}"
+              continue
+              ;;
+            *) return 1 ;;
+          esac
+          task=${key%.status}
+          case "$task" in ''|*[!A-Za-z0-9._-]*) return 1 ;; esac
+          [ -f "$STATE/$key" ] && [ -r "$STATE/$key" ] && [ ! -L "$STATE/$key" ] || return 1
+          endpoint=
+          while IFS=$(printf '\t') read -r _st_task _st_ep _st_id; do
+            if [ "$_st_task" = "$task" ]; then endpoint=$_st_ep; break; fi
+          done <<EOF
+$snapshot
+EOF
+          [ -n "$endpoint" ] || return 1
+          lines=$(status_new_lines_since_cursor "$STATE/$key" "$endpoint") || return 1
+          saw_line=0
+          found_url=
+          while IFS= read -r line; do
+            case "$line" in *[![:space:]]*) ;; *) continue ;; esac
+            saw_line=1
+            status_line_is_unread_surface "$line" && return 1
+            status_line_verb "$line" verb
+            if [ "$verb" = "done" ] && [ "$AUTO_MERGE_IF_READY" -eq 1 ]; then
+              line_url=$(auto_merge_ready_pr_url_from_line "$line") || return 1
+              [ -z "$found_url" ] || [ "$found_url" = "$line_url" ] || return 1
+              found_url=$line_url
+              continue
+            fi
+            status_is_captain_relevant "$line" && return 1
+            case "$verb" in
+              working|paused|resolved|captain-held) ;;
+              *) return 1 ;;
+            esac
+            drain_only_add_why "signal-non-actionable($verb)"
+          done <<EOF
+$lines
+EOF
+          if [ -n "$found_url" ]; then
+            case $'\n'"$merge_tasks"$'\n' in
+              *$'\n'"$task"$'\n'*) ;;
+              *)
+                auto_merge_task_eligible "$task" "$found_url" || return 1
+                m_head=$(auto_merge_validated_head "$task" "$found_url") || return 1
+                merge_tasks="${merge_tasks}${merge_tasks:+$'\n'}$task"
+                merge_items="${merge_items}${task}"$'\t'"${found_url}"$'\t'"${m_head}"$'\t'"${seq}"$'\t'"${payload}"$'\n'
+                ;;
+            esac
+          fi
+          if [ "$saw_line" -eq 0 ]; then
+            last=$(last_status_line "$STATE/$key")
+            status_is_captain_relevant "$last" && return 1
+            drain_only_add_why signal-already-presented
+          fi
+          status_line_verb "$(last_status_line "$STATE/$key")" verb
+          if [ "$verb" = paused ] || [ "$verb" = captain-held ] \
+            || { [ "$verb" = "done" ] && [ -n "$found_url" ]; }; then
+            settled_tasks="${settled_tasks}${settled_tasks:+$'\n'}$task"
+          fi
+          case "
+$signal_tasks
+" in
+            *$'\n'"$task"$'\n'*) ;;
+            *) signal_tasks="${signal_tasks}${signal_tasks:+$'\n'}$task" ;;
+          esac
+          ;;
+        check)
+          if [ "$home_kind" != secondmate ]; then
+            return 1
+          fi
+          case "$key" in
+            park-on-review)
+              park_on_review_payload_is_info_only "$payload" || return 1
+              drain_only_add_why check-park-on-review-info-secondmate
+              ;;
+            merged-*)
+              merged_check_payload_is_cleaned_secondmate "$key" "$payload" || return 1
+              drain_only_add_why check-merged-cleaned-secondmate
+              ;;
+            *) return 1 ;;
+          esac
+          ;;
+        *)
+          return 1
+          ;;
+      esac
+    done <<EOF
+$candidate_rows
+EOF
+  fi
+
+  while IFS= read -r task; do
+    [ -n "$task" ] || continue
+    case $'\n'"$settled_tasks"$'\n' in
+      *$'\n'"$task"$'\n'*) drain_only_add_why turn-ended-settled ;;
+      *) return 1 ;;
+    esac
+  done <<EOF
+$turn_tasks
+EOF
+
+  backstop_covered_by_tasks "$backstop" "$merge_tasks" || return 1
+
+  if [ "$AUTO_MERGE_IF_READY" -eq 1 ]; then
+    [ -n "$merge_items" ] || return 1
+    # Release the presentation lock while fm-pr-merge.sh runs: it takes the task
+    # control lock and may append to the wake queue on a primary home.
+    fm_lock_release "$pres_lock"
+    PRES_LOCK_HELD=false
+    while IFS=$(printf '\t') read -r m_task m_url m_head m_seq m_reason; do
+      [ -n "$m_task" ] || continue
+      if FM_HOME="$FM_HOME" FM_STATE_OVERRIDE="$STATE" FM_CONFIG_OVERRIDE="$config_dir" \
+        "$SCRIPT_DIR/fm-pr-merge.sh" "$m_task" "$m_url" --expected-head "$m_head" >/dev/null 2>&1 \
+        && fm_pr_url_parse "$m_url" \
+        && fm_pr_poll_merge_already_notified "$STATE" "$m_task" \
+          "$FM_PR_PROVIDER" "$FM_PR_HOST" "$FM_PR_PATH" "$FM_PR_NUMBER"; then
+        drain_only_log_skip "$home_kind" "${SKIP_WAKE_REASON:-$m_reason}" "auto-merged($m_task $m_url)" "$m_seq"
+        # On a secondmate without auto-land or review-park, fm_merge_outcome_report
+        # reported to the parent channel and marked pr-poll-merge-notified without
+        # a local wake; queue one local merge-landed check so existing-path
+        # teardown and backlog closure still run.
+        if [ "$home_kind" = secondmate ] \
+          && [ ! -e "$STATE/$m_task.review-park" ] && [ ! -e "$config_dir/auto-land" ] \
+          && [ -f "$STATE/$m_task.meta" ]; then
+          fm_wake_append check "merged-$m_task-$m_url" "check: merge landed: $m_task $m_url" >/dev/null 2>&1 || true
+        fi
+      else
+        merge_failed=1
+      fi
+    done <<EOF
+$merge_items
+EOF
+    # Any refused, queued, or unconfirmed merge leaves the wake queued.
+    [ "$merge_failed" -eq 0 ] || return 1
+    fm_lock_acquire_wait_bounded "$pres_lock" "$PRESENTATION_LOCK_TIMEOUT" || return 1
+    PRES_LOCK_HELD=true
+  fi
+
+  # Step C: all gates passed. Commit exact inspected presentation cursors,
+  # mechanically acknowledge only the classified rows/generation, and log.
+  if [ -n "$snapshot" ] && [ -n "$signal_tasks" ]; then
+    acknowledged=$(status_acknowledge_presented_snapshot "$STATE" "$snapshot" "$signal_tasks") || return 1
+    status_commit_presentation_snapshot "$STATE" "$acknowledged" || return 1
+  fi
+  fm_lock_release "$pres_lock"
+  PRES_LOCK_HELD=false
+
+  if [ -n "$candidate_rows" ]; then
+    fm_lock_acquire_wait "$FM_WAKE_QUEUE_LOCK"
+    DRAIN_LOCK_HELD=true
+    rotate_scratch_locked
+    reclaim_stale_branch_grant_locked || return 1
+    if [ -e "$ELIGIBLE_ROWS_FILE" ] || [ -L "$ELIGIBLE_ROWS_FILE" ]; then
+      require_branch_eligible_rows || return 1
+    fi
+    # Verify every unreserved row <= candidate_max is from our exact classified set.
+    candidate_seqs_sp=$(printf '%s\n' "$candidate_seqs" | tr '\n' ' ')
+    verify_bad=$(awk -F '\t' -v cutoff="$candidate_max" -v br="$ELIGIBLE_ROWS_FILE" -v allowed="$candidate_seqs_sp" '
+      BEGIN {
+        while ((getline l < br) > 0) reserved[l]=1
+        n = split(allowed, a, /[[:space:]]+/)
+        for (i = 1; i <= n; i++) if (a[i] != "") ok[a[i]]=1
+      }
+      NF >= 5 && $2 ~ /^[0-9]+$/ && ($2 + 0) <= (cutoff + 0) && !($2 in reserved) && !($2 in ok) { bad=1; exit }
+      END { print bad + 0 }
+    ' "$FM_WAKE_QUEUE") || return 1
+    [ "$verify_bad" -eq 0 ] || return 1
+    claim_main_rows_locked "$candidate_max" || return 1
+    fm_recovery_marker_snapshot "$RECOVERY_MARKER" || true
+    if [ -z "$FM_RECOVERY_MARKER_TOKEN" ]; then
+      [ ! -e "$RECOVERY_MARKER" ] && [ ! -L "$RECOVERY_MARKER" ] || return 1
+      fm_recovery_marker_publish "$RECOVERY_MARKER" downtime || return 1
+    elif [ "${FM_RECOVERY_MARKER_TOKEN%%:*}" = acked ]; then
+      fm_recovery_marker_publish "$RECOVERY_MARKER" downtime || return 1
+    fi
+    fm_recovery_marker_begin_handling "$RECOVERY_MARKER" || return 1
+    ack_gen=${FM_RECOVERY_MARKER_TOKEN##*:}
+    fm_lock_release "$FM_WAKE_QUEUE_LOCK"
+    DRAIN_LOCK_HELD=false
+    FM_WAKE_DRAIN_NO_QUIET_CONSUME=1 "$SCRIPT_DIR/fm-wake-drain.sh" \
+      --ack-through "$candidate_max" --recovery-generation "$ack_gen" >/dev/null 2>&1 || return 1
+    acked_seq=$candidate_max
+  elif [ "$DRAIN_ONLY_WHY" = empty-queue-recovery ]; then
+    fm_lock_acquire_wait "$FM_WAKE_QUEUE_LOCK"
+    DRAIN_LOCK_HELD=true
+    if [ -s "$FM_WAKE_QUEUE" ]; then
+      fm_lock_release "$FM_WAKE_QUEUE_LOCK"
+      DRAIN_LOCK_HELD=false
+      return 1
+    fi
+    fm_recovery_marker_snapshot "$RECOVERY_MARKER" || true
+    case "$FM_RECOVERY_MARKER_TOKEN" in
+      pending:downtime:*|announced:downtime:*)
+        fm_recovery_marker_begin_handling "$RECOVERY_MARKER" || return 1
+        ;;
+      pending:handling:*|announced:handling:*) ;;
+      *)
+        fm_lock_release "$FM_WAKE_QUEUE_LOCK"
+        DRAIN_LOCK_HELD=false
+        return 1
+        ;;
+    esac
+    ack_gen=${FM_RECOVERY_MARKER_TOKEN##*:}
+    fm_lock_release "$FM_WAKE_QUEUE_LOCK"
+    DRAIN_LOCK_HELD=false
+    FM_WAKE_DRAIN_NO_QUIET_CONSUME=1 "$SCRIPT_DIR/fm-wake-drain.sh" \
+      --ack-through 0 --recovery-generation "$ack_gen" >/dev/null 2>&1 || return 1
+    acked_seq=0
+  fi
+
+  # Auto-merge already logged one line per confirmed merge.
+  [ "$AUTO_MERGE_IF_READY" -eq 0 ] || return 0
+
+  log_reason=$SKIP_WAKE_REASON
+  if [ -z "$log_reason" ]; then
+    log_reason=$(printf '%s\n' "$candidate_rows" | head -n 1 | cut -f5)
+  fi
+  [ -n "$log_reason" ] || log_reason="$DRAIN_ONLY_WHY"
+  drain_only_log_skip "$home_kind" "$log_reason" "$DRAIN_ONLY_WHY" "$acked_seq"
+  return 0
+}
+
 # shellcheck disable=SC2317,SC2329 # Invoked by trap handlers below.
 cleanup() {
   local status=$?
   [ -z "$DRAIN_TMP" ] || rm -f -- "$DRAIN_TMP" 2>/dev/null || true
   [ -z "$DRAIN_VIEW_TMP" ] || rm -f -- "$DRAIN_VIEW_TMP" 2>/dev/null || true
+  if [ "$PRES_LOCK_HELD" = true ]; then
+    fm_lock_release "$STATE/.status-presentation-lock"
+  fi
   if [ "$DRAIN_LOCK_HELD" = true ]; then
     fm_lock_release "$FM_WAKE_QUEUE_LOCK"
   fi
@@ -862,6 +1502,11 @@ cleanup() {
 trap cleanup EXIT
 trap 'exit 130' INT
 trap 'exit 143' TERM
+
+if [ "$CLOSE_IF_DRAIN_ONLY" -eq 1 ] || [ "$AUTO_MERGE_IF_READY" -eq 1 ]; then
+  close_if_drain_only
+  exit $?
+fi
 
 if [ -n "$ACK_THROUGH" ]; then
   fm_lock_acquire_wait "$FM_WAKE_QUEUE_LOCK"
@@ -1040,6 +1685,7 @@ if [ ! -s "$FM_WAKE_QUEUE" ]; then
   DRAIN_LOCK_HELD=false
   (print_status_presentation) || true
   print_branch_outcomes_section || BRANCH_OUTCOMES_RC=1
+  print_steering_notes_section
   if [ "$RECOVERY_ACK_REQUIRED" = true ]; then
     printf 'WAKE_ACK_REQUIRED: after handling completes run bin/fm-wake-drain.sh --ack-through 0 --recovery-generation %s\n' "${RECOVERY_MARKER_TOKEN##*:}" >&2
   fi
@@ -1062,6 +1708,7 @@ if [ "$ACTOR" = main ]; then
     DRAIN_LOCK_HELD=false
     (print_status_presentation) || true
     print_branch_outcomes_section || BRANCH_OUTCOMES_RC=1
+    print_steering_notes_section
     assert_watcher_liveness
     exit "$BRANCH_OUTCOMES_RC"
   fi
@@ -1129,5 +1776,6 @@ DRAIN_LOCK_HELD=false
 
 (print_status_presentation "$RAW_ROWS") || true
 print_branch_outcomes_section || BRANCH_OUTCOMES_RC=1
+print_steering_notes_section
 assert_watcher_liveness
 exit "$BRANCH_OUTCOMES_RC"

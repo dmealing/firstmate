@@ -1069,6 +1069,32 @@ fm_git_worktree() {
   git -C "$repo" worktree add --quiet -b "$branch" "$worktree"
 }
 
+# fm_test_seed_nm_run <nm_home> <project> <branch> <head> <pr_url> <risk_level>:
+# record one no-mistakes run for <branch>, with a review step carrying
+# <risk_level>, in <nm_home>/state.sqlite. Point NM_HOME at <nm_home> to read it.
+fm_test_seed_nm_run() {
+  mkdir -p "$1"
+  python3 - "$1/state.sqlite" "$2" "$3" "$4" "$5" "$6" <<'PY'
+import json, sqlite3, sys
+db_path, project, branch, head, pr_url, risk = sys.argv[1:]
+db = sqlite3.connect(db_path)
+db.executescript("""
+CREATE TABLE repos (id TEXT PRIMARY KEY, working_path TEXT NOT NULL UNIQUE);
+CREATE TABLE runs (id TEXT PRIMARY KEY, repo_id TEXT, branch TEXT, head_sha TEXT, base_sha TEXT,
+  status TEXT, pr_url TEXT, error TEXT, created_at INTEGER, updated_at INTEGER);
+CREATE TABLE step_results (id TEXT PRIMARY KEY, run_id TEXT, step_name TEXT, step_order INTEGER,
+  status TEXT, exit_code INTEGER, duration_ms INTEGER, log_path TEXT, findings_json TEXT, error TEXT,
+  started_at INTEGER, completed_at INTEGER, skip_reason TEXT);
+""")
+db.execute("INSERT INTO repos VALUES ('r1', ?)", (project,))
+db.execute("INSERT INTO runs VALUES ('run1','r1',?,?,?,'completed',?,NULL,1,1)",
+           (branch, head, "b" * 40, pr_url))
+db.execute("INSERT INTO step_results VALUES ('s1','run1','review',1,'completed',0,1,NULL,?,NULL,1,1,NULL)",
+           (json.dumps({"findings": [], "risk_level": risk}),))
+db.commit()
+PY
+}
+
 # --- state/<id>.meta writers ------------------------------------------------
 
 # fm_write_meta <file> <key=val> ...: write the given key=val lines to a meta

@@ -6340,9 +6340,228 @@ test_squash_summary_ignores_headings_inside_code_fences() {
   pass "fm-pr-merge ignores headings inside fenced code, and treats a backtick run holding a backtick as inline code, when reading the What Changed section"
 }
 
+run_auto_merge_drain() {
+  local case_dir=$1; shift
+  FM_ROOT_OVERRIDE="$ROOT" \
+  FM_HOME="${FM_TEST_HOME:-$case_dir/home}" \
+  FM_STATE_OVERRIDE="$case_dir/state" \
+  FM_CONFIG_OVERRIDE="$case_dir/home/config" \
+  NM_HOME="$case_dir/nm" \
+  FM_TEST_GH_AXI_LOG="$case_dir/gh-axi.log" \
+  FM_TEST_GH_LOG="$case_dir/gh.log" \
+  FM_TEST_GH_OUTCOME="$case_dir/github-outcome" \
+  FM_TEST_GH_RULES="$case_dir/github-rules" \
+  FM_TEST_GH_VIEW_JSON="$case_dir/github-view.json" \
+  FM_TEST_GH_MERGEABLE_SEQUENCE="" \
+  FM_TEST_GH_MERGEABLE_CALLS="$case_dir/mergeable-calls" \
+  FM_TEST_GH_UPDATE_VIEW="$case_dir/github-view-after-update.json" \
+  FM_TEST_GH_UPDATE_FINAL_VIEW="$case_dir/github-view-after-update-final.json" \
+  FM_TEST_GH_UPDATE_DONE="$case_dir/github-update-done" \
+  FM_TEST_GH_UPDATE_HEAD="$case_dir/github-head-after-update" \
+  FM_TEST_GH_HEAD="$case_dir/github-head" \
+  FM_TEST_GH_TEXT_JSON="$case_dir/github-text.json" \
+  FM_TEST_GH_MERGE_ARGS="$case_dir/github-merge-args" \
+  FM_TEST_GH_RUNS="$case_dir/github-runs.json" \
+  FM_TEST_GH_MERGE_RC_FILE="$case_dir/github-merge-rc" \
+  FM_TEST_GH_MERGE_OUTPUT="" \
+  FM_TEST_GH_GRAPHQL_FAIL="$case_dir/github-graphql-fail" \
+  FM_TEST_GH_RULES_FAIL="$case_dir/github-rules-fail" \
+  FM_TEST_GH_RULES_FAIL_BODY="$case_dir/github-rules-fail-body" \
+  FM_TEST_GH_BRANCH="$case_dir/github-branch.json" \
+  FM_TEST_GH_COMPARE="$case_dir/github-compare.json" \
+  FM_TEST_GH_COMPARE_FAIL="$case_dir/github-compare-fail" \
+  FM_TEST_GH_BRANCH_FAIL="$case_dir/github-branch-fail" \
+  FM_TEST_GH_REQUIRED_RULES="$case_dir/github-required-rules.json" \
+  FM_TEST_GH_REQUIRED_RULES_FAIL="$case_dir/github-required-rules-fail" \
+  FM_TEST_META_AT_MERGE="$case_dir/meta-at-merge" \
+  FM_TEST_AWAY_RECORD_AFTER_VIEW="$case_dir/away-record-after-view" \
+  FM_TEST_ROOT="$ROOT" \
+  FM_TEST_REAL_MV="$REAL_MV" \
+  HOME="${FM_TEST_USER_HOME:-$case_dir/user-home}" \
+  PATH="$case_dir/fakebin:$PATH" \
+    "$ROOT/bin/fm-wake-drain.sh" --auto-merge-if-ready "$@"
+}
+
+# Record the task branch and its validation run, as a validated ship task has.
+seed_validation() {  # <case-dir> <head> <url> [risk-level]
+  printf 'branch=fm/task-x1\n' >> "$1/state/task-x1.meta"
+  fm_test_seed_nm_run "$1/nm" "$1/project" fm/task-x1 "$2" "$3" "${4-low}"
+}
+
+test_auto_merge_if_ready_merges_green_yolo_on_and_logs() {
+  local case_dir rc url parent_dir
+  url="https://github.com/example/repo/pull/70"
+
+  # 1. Primary home with yolo=on and a green PR merges via real fm-pr-merge.sh,
+  # publishes check: merge landed:, acknowledges the original signal row, and
+  # logs to state/skipped-wakes.log.
+  case_dir=$(make_case auto-merge-primary)
+  printf 'yolo=on\n' >> "$case_dir/state/task-x1.meta"
+  add_gh_mocks "$case_dir" 7070707070707070707070707070707070707070
+  seed_validation "$case_dir" 7070707070707070707070707070707070707070 "$url"
+  printf 'done [at=1700000100]: PR %s checks green\n' "$url" > "$case_dir/state/task-x1.status"
+  FM_HOME="$case_dir/home" FM_STATE_OVERRIDE="$case_dir/state" \
+    bash -c '. "$1"; fm_wake_append signal task-x1.status "signal: $2/state/task-x1.status"
+      fm_wake_append signal task-x1.turn-ended "signal: $2/state/task-x1.turn-ended"' \
+    _ "$ROOT/bin/fm-wake-lib.sh" "$case_dir"
+  rc=0
+  run_auto_merge_drain "$case_dir" --reason "signal: $case_dir/state/task-x1.status" || rc=$?
+  expect_code 0 "$rc" "green yolo=on PR must auto-merge cleanly"
+  assert_not_contains "$(cat "$case_dir/state/.wake-queue")" "task-x1.turn-ended" \
+    "the turn-end row of the same batch must be acknowledged after auto-merge"
+  assert_logged_gh_merge "$case_dir" 70 example/repo --squash
+  assert_not_contains "$(cat "$case_dir/state/.wake-queue")" "task-x1.status" \
+    "original signal row must be acknowledged after auto-merge"
+  assert_contains "$(cat "$case_dir/state/.wake-queue")" "check: merge landed: task-x1 $url" \
+    "fm-pr-merge outcome must publish check: merge landed: on a primary home"
+  assert_contains "$(cat "$case_dir/state/skipped-wakes.log")" "auto-merged(task-x1 $url)" \
+    "skipped-wakes.log must record the automatic merge"
+
+  # 2. Secondmate home with yolo=on and config/auto-land merges and reports on parent channel.
+  case_dir=$(make_case auto-merge-secondmate)
+  parent_dir="$case_dir/parent"
+  mkdir -p "$parent_dir/state"
+  printf 'mate-am\n' > "$case_dir/home/.fm-secondmate-home"
+  printf 'schema=fm-secondmate-parent.v1\nroute=local\nparent_home=%s\n' "$parent_dir" > "$case_dir/home/.fm-secondmate-parent"
+  : > "$case_dir/home/config/auto-land"
+  printf 'yolo=on\n' >> "$case_dir/state/task-x1.meta"
+  add_gh_mocks "$case_dir" 7171717171717171717171717171717171717171
+  url="https://github.com/example/repo/pull/71"
+  seed_validation "$case_dir" 7171717171717171717171717171717171717171 "$url"
+  printf 'done [at=1700000101]: PR %s checks green\n' "$url" > "$case_dir/state/task-x1.status"
+  FM_HOME="$case_dir/home" FM_STATE_OVERRIDE="$case_dir/state" \
+    bash -c '. "$1"; fm_wake_append signal task-x1.status "signal: $2/state/task-x1.status"' \
+    _ "$ROOT/bin/fm-wake-lib.sh" "$case_dir"
+  rc=0
+  run_auto_merge_drain "$case_dir" --reason "signal: $case_dir/state/task-x1.status" || rc=$?
+  expect_code 0 "$rc" "secondmate green yolo=on PR must auto-merge cleanly"
+  assert_logged_gh_merge "$case_dir" 71 example/repo --squash
+  assert_contains "$(cat "$parent_dir/state/mate-am.status" 2>/dev/null || true)" "merged task-x1 $url" \
+    "secondmate auto-merge must publish the merge outcome to its parent channel"
+  assert_contains "$(cat "$case_dir/state/skipped-wakes.log")" "	secondmate	" \
+    "skipped-wakes.log must record secondmate home kind"
+  assert_contains "$(cat "$case_dir/state/skipped-wakes.log")" "auto-merged(task-x1 $url)" \
+    "skipped-wakes.log must record the secondmate automatic merge"
+  pass "auto-merge-if-ready merges green yolo=on PRs via fm-pr-merge.sh, publishes outcomes, and logs to skipped-wakes.log"
+}
+
+test_auto_merge_if_ready_refuses_yolo_off_draft_red_or_pending_checks() {
+  local case_dir rc url head
+  url="https://github.com/example/repo/pull/72"
+  head="7272727272727272727272727272727272727272"
+
+  # 1. yolo=off must never call gh or auto-merge.
+  case_dir=$(make_case auto-merge-yolo-off)
+  printf 'yolo=off\n' >> "$case_dir/state/task-x1.meta"
+  add_gh_mocks "$case_dir" "$head"
+  seed_validation "$case_dir" "$head" "$url"
+  printf 'done [at=1700000110]: PR %s checks green\n' "$url" > "$case_dir/state/task-x1.status"
+  FM_HOME="$case_dir/home" FM_STATE_OVERRIDE="$case_dir/state" \
+    bash -c '. "$1"; fm_wake_append signal task-x1.status "signal: $2/state/task-x1.status"' \
+    _ "$ROOT/bin/fm-wake-lib.sh" "$case_dir"
+  rc=0
+  run_auto_merge_drain "$case_dir" --reason "signal: $case_dir/state/task-x1.status" || rc=$?
+  expect_code 1 "$rc" "yolo=off must refuse auto-merge"
+  [ ! -s "$case_dir/gh.log" ] || fail "yolo=off must not invoke gh at all: $(cat "$case_dir/gh.log")"
+  assert_contains "$(cat "$case_dir/state/.wake-queue")" "task-x1.status" "yolo=off wake must remain queued"
+  assert_absent "$case_dir/state/skipped-wakes.log" "yolo=off refusal must not log a merge"
+
+  # 2. Draft PR on forge must refuse even with yolo=on.
+  case_dir=$(make_case auto-merge-draft)
+  printf 'yolo=on\n' >> "$case_dir/state/task-x1.meta"
+  add_gh_mocks "$case_dir" "$head"
+  seed_validation "$case_dir" "$head" "$url"
+  jq '.isDraft = true' "$case_dir/github-view.json" > "$case_dir/github-view.tmp" \
+    && mv "$case_dir/github-view.tmp" "$case_dir/github-view.json"
+  printf 'done [at=1700000111]: PR %s checks green\n' "$url" > "$case_dir/state/task-x1.status"
+  FM_HOME="$case_dir/home" FM_STATE_OVERRIDE="$case_dir/state" \
+    bash -c '. "$1"; fm_wake_append signal task-x1.status "signal: $2/state/task-x1.status"' \
+    _ "$ROOT/bin/fm-wake-lib.sh" "$case_dir"
+  rc=0
+  run_auto_merge_drain "$case_dir" --reason "signal: $case_dir/state/task-x1.status" || rc=$?
+  expect_code 1 "$rc" "draft PR must refuse auto-merge"
+  assert_not_contains "$(cat "$case_dir/gh.log")" "pr merge" "draft PR must never run gh pr merge"
+  assert_contains "$(cat "$case_dir/state/.wake-queue")" "task-x1.status" "draft PR wake must remain queued"
+
+  # 3. Red check on forge must refuse even with yolo=on.
+  case_dir=$(make_case auto-merge-red)
+  printf 'yolo=on\n' >> "$case_dir/state/task-x1.meta"
+  add_gh_mocks "$case_dir" "$head"
+  seed_validation "$case_dir" "$head" "$url"
+  write_github_red_json "$case_dir" "$head" ci
+  printf 'done [at=1700000112]: PR %s checks green\n' "$url" > "$case_dir/state/task-x1.status"
+  FM_HOME="$case_dir/home" FM_STATE_OVERRIDE="$case_dir/state" \
+    bash -c '. "$1"; fm_wake_append signal task-x1.status "signal: $2/state/task-x1.status"' \
+    _ "$ROOT/bin/fm-wake-lib.sh" "$case_dir"
+  rc=0
+  run_auto_merge_drain "$case_dir" --reason "signal: $case_dir/state/task-x1.status" || rc=$?
+  expect_code 1 "$rc" "red check must refuse auto-merge"
+  assert_not_contains "$(cat "$case_dir/gh.log")" "pr merge" "red check must never run gh pr merge"
+  assert_contains "$(cat "$case_dir/state/.wake-queue")" "task-x1.status" "red check wake must remain queued"
+
+  # 4. Pending check on forge must refuse even with yolo=on.
+  case_dir=$(make_case auto-merge-pending)
+  printf 'yolo=on\n' >> "$case_dir/state/task-x1.meta"
+  add_gh_mocks "$case_dir" "$head"
+  seed_validation "$case_dir" "$head" "$url"
+  write_github_rollup_json "$case_dir" "$head" "$(check_run ci IN_PROGRESS -)"
+  printf 'done [at=1700000113]: PR %s checks green\n' "$url" > "$case_dir/state/task-x1.status"
+  FM_HOME="$case_dir/home" FM_STATE_OVERRIDE="$case_dir/state" \
+    bash -c '. "$1"; fm_wake_append signal task-x1.status "signal: $2/state/task-x1.status"' \
+    _ "$ROOT/bin/fm-wake-lib.sh" "$case_dir"
+  rc=0
+  run_auto_merge_drain "$case_dir" --reason "signal: $case_dir/state/task-x1.status" || rc=$?
+  expect_code 1 "$rc" "pending check must refuse auto-merge"
+  assert_not_contains "$(cat "$case_dir/gh.log")" "pr merge" "pending check must never run gh pr merge"
+  assert_contains "$(cat "$case_dir/state/.wake-queue")" "task-x1.status" "pending check wake must remain queued"
+  pass "auto-merge-if-ready refuses yolo=off, draft PRs, red checks, and pending checks and leaves the wake queued"
+}
+
+test_auto_merge_if_ready_keeps_the_model_turn_without_a_confirmed_low_risk_merge() {
+  local case_dir rc url head label risk note
+  url="https://github.com/example/repo/pull/73"
+  head="7373737373737373737373737373737373737373"
+
+  # A high, unknown, or unrecorded validation risk, and a done: line without
+  # the checks-green claim, never reach gh pr merge. A queued merge does, but
+  # is not confirmed, so its wake stays queued too.
+  for label in high unknown no-run bare queued; do
+    case_dir=$(make_case "auto-merge-$label")
+    printf 'yolo=on\n' >> "$case_dir/state/task-x1.meta"
+    add_gh_mocks "$case_dir" "$head"
+    risk=low
+    note="PR $url checks green"
+    case "$label" in
+      high) risk=high ;;
+      unknown) risk='' ;;
+      bare) note="PR $url" ;;
+      queued) printf '%s\n' 'state=OPEN' 'merged=false' 'queued=true' 'base=main' > "$case_dir/github-outcome" ;;
+    esac
+    [ "$label" = no-run ] || seed_validation "$case_dir" "$head" "$url" "$risk"
+    printf 'done [at=1700000120]: %s\n' "$note" > "$case_dir/state/task-x1.status"
+    FM_HOME="$case_dir/home" FM_STATE_OVERRIDE="$case_dir/state" \
+      bash -c '. "$1"; fm_wake_append signal task-x1.status "signal: $2/state/task-x1.status"' \
+      _ "$ROOT/bin/fm-wake-lib.sh" "$case_dir"
+    rc=0
+    run_auto_merge_drain "$case_dir" --reason "signal: $case_dir/state/task-x1.status" || rc=$?
+    expect_code 1 "$rc" "$label: the wake must keep its model turn"
+    if [ "$label" = queued ]; then
+      assert_logged_gh_merge "$case_dir" 73 example/repo --squash
+    else
+      assert_not_contains "$(cat "$case_dir/gh.log")" "pr merge" "$label: must never run gh pr merge"
+    fi
+    assert_contains "$(cat "$case_dir/state/.wake-queue")" "task-x1.status" "$label: wake must remain queued"
+    assert_absent "$case_dir/state/skipped-wakes.log" "$label: must not log a merge"
+  done
+  pass "auto-merge-if-ready leaves high-risk, unvalidated, bare done:, and queued merges to the supervisor turn"
+}
+
 test_squash_summary_uses_title_and_what_changed
 test_squash_summary_reads_crlf_bodies
 test_squash_summary_falls_back_to_repository_default
 test_squash_summary_caller_commit_text_wins
 test_squash_summary_leaves_gitlab_and_forgejo_untouched
 test_squash_summary_ignores_headings_inside_code_fences
+test_auto_merge_if_ready_merges_green_yolo_on_and_logs
+test_auto_merge_if_ready_refuses_yolo_off_draft_red_or_pending_checks
+test_auto_merge_if_ready_keeps_the_model_turn_without_a_confirmed_low_risk_merge

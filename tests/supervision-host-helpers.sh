@@ -395,7 +395,7 @@ engine_calls() { find "$1" -maxdepth 1 -name 'engine-call.*' 2>/dev/null | wc -l
 handled_count() { local n; n=$(grep -c '	handled	' "$1/state/.supervision-host.log" 2>/dev/null); printf '%s\n' "${n:-0}"; }
 handled_at_least() { [ "$(handled_count "$1")" -ge "$2" ]; }
 append_status() {  # <home> <text>
-  printf '%s [at=%s]: %s\n' "${3:-working}" "$(date +%s)" "$2" >> "$1/state/demo.status"
+  printf '%s [at=%s]: %s\n' "${3:-done}" "$(date +%s)" "$2" >> "$1/state/demo.status"
 }
 
 # One store row exactly as bin/fm-branch-outcome.sh append writes it, at a
@@ -571,7 +571,7 @@ SH
   FM_TEST_ENGINE_ORIGINAL="$STUB" FM_SUPERVISION_ENGINE_CLAUDE_BIN="$home/engine-delayed" start_hook_session "$home"
   turn_end "$home"
   wait_until 150 watcher_live "$home" || fail "inherited handling: no watcher started"
-  append_status "$home" 'measurement driver running' paused
+  append_status "$home" 'measurement driver running'
   wait_until 250 test -e "$home/before-drain.ready" || fail "inherited handling: the first turn never started"
   successor=$(cat "$home/state/.watch.lock/pid")
   printf 'project=demo\nwindow=fm-beta\nharness=claude\n' > "$home/state/beta.meta"
@@ -607,10 +607,10 @@ SH
 
 
 # A handled stale event for the idle worker, in the given posture, after the
-# handled paused and resolved signals
+# handled or mechanically closed paused and resolved signals
 stale_handled_after_resolved() {  # <home> <posture>
   awk -F '\t' -v posture="posture=$2" '
-    $2 != "handled" { next }
+    $2 != "handled" && $2 != "drain-only-skip" { next }
     /signal: .*\/demo\.status$/ { signals++; next }
     signals >= 2 && index($0, posture) && /stale: firstmate:fm-demo$/ { found = 1 }
     END { exit !found }
@@ -631,7 +631,8 @@ assert_returned_driver_is_caught() {  # <attended|away>
   turn_end "$home"
   wait_until 150 watcher_live "$home" || fail "returned driver: no watcher started"
   append_status "$home" 'measurement driver running' paused
-  wait_until 250 handled_at_least "$home" 1 || fail "returned driver: the paused signal was not handled"
+  wait_until 250 grep -qE '	(handled|drain-only-skip)	.*demo\.status$' "$home/state/.supervision-host.log" \
+    || fail "returned driver: the paused signal was not handled"
   cat > "$home/fakebin/tmux" <<'SH'
 #!/usr/bin/env bash
 case "${1:-}" in

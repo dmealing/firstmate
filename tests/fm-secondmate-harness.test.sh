@@ -2546,8 +2546,9 @@ SH
 }
 
 test_config_reread_serializes_concurrent_pushes() {
-  local w head fakebin marker entered log first_out second_out first_pid first_status second_status
+  local w head fakebin log first_out second_out first_pid first_status second_status
   local first_instr second_instr first_line second_line
+  local lock second_pid
   w=$(new_world config-reread-serialized-pushes)
   head=$(git -C "$w/main" rev-parse HEAD)
   add_sm_worktree "$w" sm "$head"
@@ -2555,48 +2556,38 @@ test_config_reread_serializes_concurrent_pushes() {
   printf 'old\n' > "$w/sm/config/crew-harness"
   printf 'one\n' > "$w/home/config/crew-harness"
 
+  # A config reread rings no doorbell, so hold the home's inbox delivery lock to
+  # keep the first push inside its send while the second push starts.
+  # shellcheck source=bin/fm-task-inbox-lib.sh
+  . "$ROOT/bin/fm-task-inbox-lib.sh"
+  lock=$(fm_task_inbox_delivery_lock_path "$w/home/state" sm)
+  fm_task_inbox_lock_acquire "$lock" || fail "could not hold the inbox delivery lock"
   fakebin=$(make_fake_toolchain "$w")
-  mv "$fakebin/tmux" "$fakebin/tmux.real"
-  marker="$w/first-send.marker"
-  entered="$w/first-send.entered"
   log="$w/config-reread-serialized.tmux.log"
-  cat > "$fakebin/tmux" <<SH
-#!/usr/bin/env bash
-case "\$*" in
-  *send-keys*)
-    if (set -o noclobber; : > "$marker") 2>/dev/null; then
-      : > "$entered"
-      sleep 1
-    fi
-    ;;
-esac
-exec "$fakebin/tmux.real" "\$@"
-SH
-  chmod +x "$fakebin/tmux"
 
   first_out="$w/first-push.out"
-  (
-    PATH="$fakebin:$BASE_PATH" FM_HOME="$w/home" FM_ROOT_OVERRIDE="$w/main" \
-      FM_SEND_SETTLE=0 FM_FAKE_TMUX_LOG="$log" \
-      "$ROOT/bin/fm-config-push.sh" > "$first_out" 2>&1
-  ) &
+  PATH="$fakebin:$BASE_PATH" FM_HOME="$w/home" FM_ROOT_OVERRIDE="$w/main" \
+    FM_SEND_SETTLE=0 FM_TASK_INBOX_LOCK_WAIT_SECS=60 FM_FAKE_TMUX_LOG="$log" \
+    "$ROOT/bin/fm-config-push.sh" > "$first_out" 2>&1 &
   first_pid=$!
-  # The loop leaves as soon as the push reaches its first send, so a generous
+  # The loop leaves as soon as the push publishes its generation, so a generous
   # bound costs nothing on a fast host; a slow one needs several seconds.
+  first_instr=
   for _ in $(seq 1 1500); do
-    [ -e "$entered" ] && break
+    first_instr=$(reread_instruction_path "$w/sm") && break
     sleep 0.02
   done
-  [ -e "$entered" ] || fail "first config push did not reach pointer delivery"
-  first_instr=$(reread_instruction_path "$w/sm") \
-    || fail "first concurrent push did not publish its generation"
+  [ -n "$first_instr" ] || fail "first concurrent push did not publish its generation"
   printf 'two\n' > "$w/home/config/crew-harness"
   second_out="$w/second-push.out"
   PATH="$fakebin:$BASE_PATH" FM_HOME="$w/home" FM_ROOT_OVERRIDE="$w/main" \
-    FM_SEND_SETTLE=0 FM_FAKE_TMUX_LOG="$log" \
-    "$ROOT/bin/fm-config-push.sh" > "$second_out" 2>&1
-  second_status=$?
+    FM_SEND_SETTLE=0 FM_TASK_INBOX_LOCK_WAIT_SECS=60 FM_FAKE_TMUX_LOG="$log" \
+    "$ROOT/bin/fm-config-push.sh" > "$second_out" 2>&1 &
+  second_pid=$!
+  sleep 1
+  fm_lock_release "$lock"
   wait "$first_pid"; first_status=$?
+  wait "$second_pid"; second_status=$?
   expect_code 0 "$first_status" "first serialized config push failed"
   expect_code 0 "$second_status" "second serialized config push failed"
   second_instr=$(reread_instruction_path "$w/sm") \
@@ -2700,7 +2691,7 @@ SH
 }
 
 test_config_reread_stops_after_failed_generation() {
-  local w fakebin state_real old new report log out status
+  local w stubbin state_real old new report log out status
   w=$(new_world config-reread-order)
   mkdir -p "$w/sm/state"
   state_real=$(cd "$w/sm/state" && pwd -P)
@@ -2713,22 +2704,24 @@ test_config_reread_stops_after_failed_generation() {
     || fail "could not mark older generation pending"
   fm_config_reread_mark_pending "$new" "$new.pending" \
     || fail "could not mark newer generation pending"
-  fakebin=$(make_fake_toolchain "$w")
-  mv "$fakebin/tmux" "$fakebin/tmux.real"
-  cat > "$fakebin/tmux" <<SH
+  # A config reread rings no doorbell, so fail the older generation at the send
+  # command the library resolves beside itself.
+  stubbin="$w/stubbin"
+  mkdir -p "$stubbin"
+  ln -s "$ROOT"/bin/* "$stubbin/"
+  rm "$stubbin/fm-send.sh"
+  log="$w/config-reread-order.send.log"
+  cat > "$stubbin/fm-send.sh" <<SH
 #!/usr/bin/env bash
-case "\$*" in
-  *send-keys*'.0000-fail'*) exit 1 ;;
-esac
-exec "$fakebin/tmux.real" "\$@"
+printf '%s\n' "\$*" >> '$log'
+case "\$*" in *.0000-fail*) exit 1 ;; esac
 SH
-  chmod +x "$fakebin/tmux"
+  chmod +x "$stubbin/fm-send.sh"
   report="$w/empty-reread.report"
   : > "$report"
-  log="$w/config-reread-order.tmux.log"
-  out=$(PATH="$fakebin:$BASE_PATH" FM_HOME="$w/home" FM_ROOT_OVERRIDE="$ROOT" \
-    FM_SEND_SETTLE=0 FM_FAKE_TMUX_LOG="$log" \
-    fm_config_send_reread_nudge sm "$w/sm" "$report" 2>&1); status=$?
+  out=$(FM_HOME="$w/home" FM_ROOT_OVERRIDE="$ROOT" \
+    bash -c '. "$1"; fm_config_send_reread_nudge sm "$2" "$3"' _ \
+    "$stubbin/fm-config-inherit-lib.sh" "$w/sm" "$report" 2>&1); status=$?
   expect_code 1 "$status" "an older failed generation should remain diagnostic"
   assert_contains "$out" "CONFIG_REREAD: secondmate sm: send failed" \
     "older generation failure diagnostic missing"
@@ -2943,7 +2936,8 @@ test_spawn_quarantines_pending_rereads_on_cleanup_failure() {
     printf 'hidden-quarantine-%s\n' "$n" > "$dir/.hidden-snapshot"
   done
   fakebin=$(make_launch_capturing_tmux "$w/tmux-spawn-quarantine")
-  real_rm=$(command -v rm)
+  # Delegate to the system rm, not a wrapper an agent shell may put first on PATH.
+  real_rm=$(PATH="$BASE_PATH" command -v rm)
   cat > "$fakebin/rm" <<SH
 #!/usr/bin/env bash
 case "\$*" in
