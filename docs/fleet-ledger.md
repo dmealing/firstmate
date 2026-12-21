@@ -47,7 +47,7 @@ It is written each time firstmate records a PR for the task, so registering a re
 `text` is the status line after its first colon, verbatim, capped at 2000 characters; if the line has no colon, it is the whole line.
 
 `router.verdict` members: `seq` is the notification's queue sequence number; `kind` is `signal`, `stale`, `check`, or `heartbeat`; `class` is `record`, `script`, `show`, or `model`; `rule` names the rule that decided it; `actor` is `main` or `branch`, the supervisor about to read it.
-`task` is the task the queue row names, or `null` when it names none. Today a stale row records `task: null`, because its window-target key is not a task name; mapping stale rows to their task is not yet implemented.
+`task` is the task the queue row names, or `null` when it names none. A stale row's key is a window target; it names the task whose metadata records that window, and `null` when no metadata does.
 The router only logs: nothing it decides changes what firstmate does, so a reader compares each verdict with that task's later records to see what firstmate actually did.
 `bin/fm-router.sh` owns the rule table, and each queue sequence is logged once.
 
