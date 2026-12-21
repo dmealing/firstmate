@@ -7766,6 +7766,116 @@ test_keep_branch_refuses_open_decisions_and_invalid_requests() {
   pass "keep-branch refuses open captain/status decisions, invalid flag combos, and non-ship tasks"
 }
 
+add_gh_pr_state_for_keep_branch() {  # <case-dir> <state>
+  local case_dir=$1 state=$2
+  fm_gh_body_guard_prelude "$case_dir/fakebin/gh"
+  cat >> "$case_dir/fakebin/gh" <<SH
+case "\${1:-} \${2:-}" in
+  "pr view")
+    case " \$* " in
+      *"state,headRefOid,url"*) printf '%s\t%s\t%s\n' '$state' '0000000000000000000000000000000000000000' 'https://github.com/example/repo/pull/7' ; exit 0 ;;
+    esac
+    ;;
+esac
+echo "error: pull request not found" >&2
+exit 1
+SH
+  chmod +x "$case_dir/fakebin/gh"
+}
+
+keep_branch_fixture_with_pr() {  # <case-id> <gh-state|unreadable>
+  local case_dir
+  case_dir=$(make_case "$1")
+  setup_keep_branch_backlog "$case_dir"
+  write_meta "$case_dir" no-mistakes ship
+  wt_commit_file "$case_dir" kept.txt "unmerged work" "keep this commit"
+  append_pr_meta_url "$case_dir"
+  printf 'done [at=1700000000]: finished\n' > "$case_dir/state/task-x1.status"
+  [ "$2" = unreadable ] || add_gh_pr_state_for_keep_branch "$case_dir" "$2"
+  cat > "$case_dir/fakebin/treehouse" <<SH
+#!/usr/bin/env bash
+if [ "\${1:-}" = return ]; then
+  wt="\${@: -1}"
+  "$REAL_GIT_FOR_TEST" -C "\$wt" checkout --detach -q main
+  "$REAL_GIT_FOR_TEST" -C "\$wt" reset --hard -q main
+fi
+exit 0
+SH
+  chmod +x "$case_dir/fakebin/treehouse"
+  printf '%s\n' "$case_dir"
+}
+
+assert_keep_branch_refused_untouched() {  # <case-dir> <label> <stderr-fragment>
+  local case_dir=$1 label=$2 fragment=$3
+  assert_grep "$fragment" "$case_dir/stderr" "$label: refusal text missing"
+  assert_present "$case_dir/state/task-x1.meta" "$label: refusal removed meta"
+  assert_present "$case_dir/wt/kept.txt" "$label: refusal removed the working copy"
+  assert_equals "fm/task-x1" "$(git -C "$case_dir/wt" symbolic-ref --short HEAD)" "$label: refusal detached the branch"
+  assert_equals "" "$(git -C "$case_dir/project" config --get branch.fm/task-x1.firstmate-keep 2>/dev/null || true)" \
+    "$label: refusal mutated project git config"
+}
+
+test_keep_branch_refuses_ship_awaiting_pr_review() {
+  local case_dir rc=0 watch
+
+  case_dir=$(keep_branch_fixture_with_pr keep-branch-open-pr OPEN)
+  : > "$case_dir/state/task-x1.pr-poll"
+  run_keep_branch_teardown "$case_dir" --keep-branch --reason "keep" \
+    > "$case_dir/stdout" 2> "$case_dir/stderr" || rc=$?
+  expect_code 1 "$rc" "keep-branch must refuse an open recorded PR"
+  assert_keep_branch_refused_untouched "$case_dir" "open PR" "still awaiting review"
+  assert_present "$case_dir/state/task-x1.pr-poll" "open PR refusal removed the PR watch"
+
+  case_dir=$(keep_branch_fixture_with_pr keep-branch-unreadable-pr unreadable)
+  rc=0
+  run_keep_branch_teardown "$case_dir" --keep-branch --reason "keep" \
+    > "$case_dir/stdout" 2> "$case_dir/stderr" || rc=$?
+  expect_code 1 "$rc" "keep-branch must refuse an unreadable recorded PR"
+  assert_keep_branch_refused_untouched "$case_dir" "unreadable PR" "cannot read the forge state"
+
+  for watch in task-x1.pr-poll task-x1.check.sh task-x1.review-park; do
+    case_dir=$(make_case "keep-branch-watch-$watch")
+    setup_keep_branch_backlog "$case_dir"
+    write_meta "$case_dir" local-only ship
+    wt_commit_file "$case_dir" kept.txt "unmerged work" "keep this commit"
+    : > "$case_dir/state/$watch"
+    rc=0
+    run_keep_branch_teardown "$case_dir" --keep-branch --reason "keep" \
+      > "$case_dir/stdout" 2> "$case_dir/stderr" || rc=$?
+    expect_code 1 "$rc" "keep-branch must refuse while $watch exists"
+    assert_keep_branch_refused_untouched "$case_dir" "$watch" "active review watch or review park"
+    assert_present "$case_dir/state/$watch" "$watch refusal removed the watch"
+  done
+
+  case_dir=$(make_case keep-branch-review-meta)
+  setup_keep_branch_backlog "$case_dir"
+  write_meta "$case_dir" local-only ship
+  wt_commit_file "$case_dir" kept.txt "unmerged work" "keep this commit"
+  printf 'review=https://review.example.org/c/7\n' >> "$case_dir/state/task-x1.meta"
+  rc=0
+  run_keep_branch_teardown "$case_dir" --keep-branch --reason "keep" \
+    > "$case_dir/stdout" 2> "$case_dir/stderr" || rc=$?
+  expect_code 1 "$rc" "keep-branch must refuse a recorded review="
+  assert_keep_branch_refused_untouched "$case_dir" "review=" "active review watch or review park"
+
+  pass "keep-branch refuses a ship awaiting PR review, changing nothing"
+}
+
+test_keep_branch_allows_confirmed_closed_pr_despite_leftover_watch() {
+  local case_dir rc=0
+  case_dir=$(keep_branch_fixture_with_pr keep-branch-closed-pr CLOSED)
+  : > "$case_dir/state/task-x1.pr-poll"
+  : > "$case_dir/state/task-x1.review-park"
+  run_keep_branch_teardown "$case_dir" --keep-branch --reason "closed unmerged, kept" \
+    > "$case_dir/stdout" 2> "$case_dir/stderr" || rc=$?
+  expect_code 0 "$rc" "keep-branch must retire a ship whose PR is closed unmerged: $(cat "$case_dir/stderr")"
+  assert_absent "$case_dir/state/task-x1.meta" "closed-PR keep-branch did not remove task meta"
+  assert_equals "true" "$(git -C "$case_dir/project" config --bool --get branch.fm/task-x1.firstmate-keep)" \
+    "closed-PR keep-branch did not retain the branch"
+
+  pass "keep-branch retires a ship whose recorded PR is closed unmerged even with leftover watch files"
+}
+
 test_keep_branch_interrupted_reruns_converge_safely() {
   local case_dir case_detach head_sha show stored_reason rc=0
 
@@ -8284,6 +8394,8 @@ test_keep_branch_refuses_detached_and_unretained_heads
 test_keep_branch_refuses_live_worker_and_allows_exited_shell
 test_keep_branch_refuses_running_or_parked_validation
 test_keep_branch_refuses_open_decisions_and_invalid_requests
+test_keep_branch_refuses_ship_awaiting_pr_review
+test_keep_branch_allows_confirmed_closed_pr_despite_leftover_watch
 test_keep_branch_interrupted_reruns_converge_safely
 test_validated_pr_diverged_copy_passes_after_sync_refusal
 test_validated_pr_refuses_later_local_commit

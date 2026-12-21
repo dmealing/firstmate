@@ -261,7 +261,10 @@
 #   forces, stashes, or discards. Refuses, changing nothing, on non-ship tasks,
 #   uncommitted or untracked work, a detached or unretained head, a live worker,
 #   a running or gate-parked validation, an open decision (backlog captain hold
-#   or status-log open decision/blocker), or a missing/already-Done backlog row.
+#   or status-log open decision/blocker), a ship still awaiting PR review (its
+#   recorded PR open or unreadable, or a pr-poll/check.sh/review-park/review=
+#   watch present, unless the PR is confirmed closed unmerged), or a
+#   missing/already-Done backlog row.
 #   Safe to rerun after an interruption at any point (pre-detach, post-detach,
 #   post-copy-return, or post-meta-removal) and replayed by session start when
 #   interrupted before the backlog park completes.
@@ -2339,6 +2342,48 @@ require_recorded_pr_merged() {
   echo "If bin/fm-pr-merge.sh ran just before this cleanup, its refusal may have been masked by a pipe or ';' chain: run it on its own and act on its exit status." >&2
   echo "Land the PR and retry once the forge reports it merged, or get the captain's explicit OK to discard, then --force." >&2
   return 1
+}
+
+# --keep-branch retires only a finished job that is merely being kept, never one
+# still awaiting PR review. Refuses, changing nothing, while the recorded PR is
+# open or its forge state cannot be read, and while a review watch or review park
+# ($ID.pr-poll, $ID.check.sh, $ID.review-park, review= in the task record) still
+# exists. A recorded PR the forge confirms closed without merging is exempt from
+# the watch-file refusal, so leftover watch files do not block its retirement.
+# An interrupted retirement whose copy is already released skips the guard.
+require_no_pending_review_for_keep_branch() {
+  local verified=0 closed=0
+  if [ "$KEEP_BRANCH_RESUME" = 1 ] && [ "$KEEP_BRANCH_RESUME_COPY_RELEASED" = 1 ]; then
+    return 0
+  fi
+  if [ "$MODE" != local-only ] && [ -n "$PR_URL" ] && fm_pr_url_parse "$PR_URL"; then
+    case "$FM_PR_PROVIDER" in
+      github|gitlab|forgejo)
+        recorded_pr_merge_verified || verified=$?
+        if [ "$verified" -eq 2 ]; then
+          echo "REFUSED: cannot read the forge state of task $ID's recorded PR $PR_URL; settle its review before retiring with --keep-branch. Nothing was changed." >&2
+          return 1
+        fi
+        if [ "$verified" -eq 1 ]; then
+          case "$RECORDED_PR_FORGE_STATE" in
+            CLOSED|closed) closed=1 ;;
+            *)
+              echo "REFUSED: task $ID's recorded PR $PR_URL is still awaiting review (forge state: $RECORDED_PR_FORGE_STATE); land or close it before retiring with --keep-branch. Nothing was changed." >&2
+              return 1
+              ;;
+          esac
+        fi
+        ;;
+    esac
+  fi
+  [ "$closed" != 1 ] || return 0
+  if [ -e "$STATE/$ID.pr-poll" ] || [ -L "$STATE/$ID.pr-poll" ] \
+     || [ -e "$STATE/$ID.check.sh" ] || [ -L "$STATE/$ID.check.sh" ] \
+     || [ -e "$STATE/$ID.review-park" ] || [ -L "$STATE/$ID.review-park" ] \
+     || [ -n "$(fm_meta_get "$META" review)" ]; then
+    echo "REFUSED: task $ID still has an active review watch or review park; settle its review before retiring with --keep-branch. Nothing was changed." >&2
+    return 1
+  fi
 }
 
 # The completion links this teardown already holds locally. A retained scout
@@ -4832,6 +4877,7 @@ fi
 
 if [ "$KEEP_BRANCH" = 1 ]; then
   keep_branch_load_resume_state || exit 1
+  require_no_pending_review_for_keep_branch || exit 1
   require_no_open_decision_for_keep_branch || exit 1
   require_no_live_worker_for_keep_branch || exit 1
 fi
