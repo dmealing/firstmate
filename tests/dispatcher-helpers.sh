@@ -1,0 +1,105 @@
+#!/usr/bin/env bash
+# tests/dispatcher-helpers.sh - fixture homes for the dispatcher suites: a
+# temporary home, a stub decision engine, and a stub Quarterdeck command.
+# Source it from a test file; lib.sh comes with it.
+set -u
+
+# shellcheck source=tests/lib.sh
+# shellcheck disable=SC1091
+. "$(dirname "${BASH_SOURCE[0]}")/lib.sh"
+
+command -v jq >/dev/null 2>&1 || { echo "skip: jq not found"; exit 0; }
+
+TMP_ROOT=$(fm_test_tmproot fm-dispatcher)
+FAKEBIN=$(fm_fakebin "$TMP_ROOT/fakebin")
+export FM_DISPATCHER_SLOT_DIR="$TMP_ROOT/slots"
+export FM_DISPATCHER_SETTLE_SECS=0 FM_DISPATCHER_TICK=0.2 FM_DECISION_RETRY_SECS=0 FM_DISPATCHER_PARK_POLL=0.1
+export FM_TEST_SEAM=1 FM_TEST_HARNESS=claude
+
+# Quarterdeck: every item it takes is a line of page.log; page-down makes it fail.
+cat > "$FAKEBIN/attention-axi" <<'SH'
+#!/usr/bin/env bash
+[ "${2:-}" != --help ] || { echo 'flags: --kind --label --action --wait'; exit 0; }
+[ ! -e "$FM_HOME/page-down" ] || exit 1
+[ "${1:-}" != add ] || printf '%s\t%s\n' "$*" "$(cat)" | tr '\n' ' ' >> "$FM_HOME/page.log"
+[ "${1:-}" != add ] || echo >> "$FM_HOME/page.log"
+exit 0
+SH
+
+# The engine. $FM_HOME/stub-mode: decide (default), captain, follow (leaves two
+# follow-ups), silent (no DECISION line), fail (exit 1), held (wait for
+# $FM_HOME/release first). Each call saves its message as engine/<n>.
+cat > "$FAKEBIN/claude" <<'SH'
+#!/usr/bin/env bash
+mkdir -p "$FM_HOME/engine"
+while [ "$#" -gt 0 ]; do [ "$1" != -p ] || msg=$2; shift; done
+n=1; while ! mkdir "$FM_HOME/engine/$n.d" 2>/dev/null; do n=$((n + 1)); done
+printf '%s\n' "$msg" > "$FM_HOME/engine/$n"
+printf '%s %s\n' "$FM_SUPERVISION_ACTOR" "$FM_LEASE_HOLDER_PID" > "$FM_HOME/engine/$n.d/actor"
+mode=$(cat "$FM_HOME/stub-mode" 2>/dev/null || echo decide)
+if [ "$mode" = held ]; then
+  : > "$FM_HOME/engine/$n.d/started"
+  i=0; while [ ! -e "$FM_HOME/release" ] && [ "$i" -lt 300 ]; do sleep 0.1; i=$((i + 1)); done
+  mode=decide
+fi
+case "$mode" in
+  fail) echo "usage limit reached" >&2; exit 1 ;;
+  silent) text='I looked at it.' ;;
+  captain) text='DECISION {"verdict":"captain","summary":"the fix is ready","captain":"The fix is ready for review: https://example.test/pull/1","started":[],"follow_ups":[]}' ;;
+  follow) text='DECISION {"verdict":"routine","summary":"waiting for the rebuild","captain":"","started":["asked for a rebuild"],"follow_ups":[{"task":"beta","state":"done","consider":"merge alpha after beta"},{"at":"2001-01-01T00:00Z","task":"alpha","consider":"check the rebuild"}]}' ;;
+  *) text='DECISION {"verdict":"routine","summary":"nothing to do yet","captain":"","started":[],"follow_ups":[]}' ;;
+esac
+jq -cn --arg t "$text" '{type: "result", is_error: false, num_turns: 1, total_cost_usd: 0, result: $t}'
+SH
+chmod +x "$FAKEBIN/attention-axi" "$FAKEBIN/claude"
+export PATH="$FAKEBIN:$PATH" FM_SUPERVISION_ENGINE_CLAUDE_BIN="$FAKEBIN/claude"
+
+new_home() {  # <name>: sets and exports FM_HOME for one opted-in home
+  FM_HOME="$TMP_ROOT/$1"
+  export FM_HOME
+  export FM_STATE_OVERRIDE="$FM_HOME/state" FM_CONFIG_OVERRIDE="$FM_HOME/config"
+  S="$FM_HOME/state"
+  mkdir -p "$S" "$FM_HOME/config" "$FM_HOME/data"
+  touch "$FM_HOME/config/dispatcher" "$FM_HOME/config/fleet-ledger"
+  # Named first: a real Quarterdeck on this machine must never be found.
+  printf 'cli=attention-axi\nhome-id=fixture\n' > "$FM_HOME/config/attention-ledger"
+}
+
+task() {  # <task> [<status line>...]: record a ship task and its lines
+  local id=$1
+  shift
+  [ -f "$S/$id.meta" ] || printf 'kind=ship\nproject=demo\n' > "$S/$id.meta"
+  [ "$#" -eq 0 ] || printf '%s\n' "$@" >> "$S/$id.status"
+}
+
+wake() {  # <kind> <key> <payload>
+  FM_STATE_OVERRIDE="$S" bash -c '. "$1/bin/fm-wake-lib.sh"; fm_wake_append "$2" "$3" "$4"' _ "$ROOT" "$1" "$2" "$3" \
+    || fail "could not queue a wake"
+}
+
+say_status() {  # <task> <status line>: one line and the wake it raises
+  task "$1" "$2"
+  wake signal "$1.status" "signal: $1.status"
+}
+
+dispatcher() { bash "$ROOT/bin/fm-dispatcher.sh" "$@"; }
+# In the background as itself, so $service is the dispatcher's own pid.
+start_service() { bash "$ROOT/bin/fm-dispatcher.sh" run 2>/dev/null & service=$!; }
+decision() { bash "$ROOT/bin/fm-decision.sh" "$@"; }
+followup() { bash "$ROOT/bin/fm-followup.sh" "$@"; }
+engine_calls() { find "$FM_HOME/engine" -name '*.d' 2>/dev/null | wc -l | tr -d ' '; }
+queued() { grep -c . "$S/.wake-queue" 2>/dev/null || true; }
+journal() { grep -F '"event":"decision.made"' "$S/fleet-ledger.jsonl" 2>/dev/null; }
+journal_count() { journal | wc -l | tr -d ' '; }
+event_count() { find "$S/dispatch/events" -mindepth 1 -maxdepth 1 -type d 2>/dev/null | wc -l | tr -d ' '; }
+is() { [ "$1" = "$2" ] || fail "$3: expected '$2', got '$1'"; }
+
+wait_until() {  # <what> <command...>
+  local what=$1 i=0
+  shift
+  until "$@"; do
+    i=$((i + 1))
+    [ "$i" -lt 200 ] || fail "timed out waiting for $what"
+    sleep 0.1
+  done
+}

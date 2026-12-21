@@ -4,6 +4,8 @@ set -u
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 # shellcheck source=bin/fm-wake-lib.sh
 . "$SCRIPT_DIR/fm-wake-lib.sh"
+# shellcheck source=bin/fm-dispatcher-lib.sh
+. "$SCRIPT_DIR/fm-dispatcher-lib.sh"
 
 BRANCH_ROWS="$STATE/.branch-eligible-rows"
 BRANCH_OWNER="$STATE/.branch-eligible-owner"
@@ -65,8 +67,9 @@ case "${1:-}" in
       rows_valid "$BRANCH_ROWS" && cmp -s "$TMP" "$BRANCH_ROWS" || exit 1
       replace=0
     fi
-    awk -F '\t' -v requested="$TMP" -v main="$MAIN_ROWS" '
+    awk -F '\t' -v requested="$TMP" -v main="$MAIN_ROWS" -v held="$(fm_dispatch_held_rows "$STATE")" '
       BEGIN {
+        n = split(held, list, " "); for (i = 1; i <= n; i++) owned[list[i]]=1
         while ((getline line < requested) > 0) wanted[line]=1
         while ((getline line < main) > 0) owned[line]=1
       }

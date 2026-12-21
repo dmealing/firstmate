@@ -1,0 +1,142 @@
+#!/usr/bin/env bash
+# Behavior tests for the live session beside a dispatcher: follow-ups, the
+# catch-up it gets when the captain types, the fallback when the dispatcher
+# dies, and the way back when the home is switched off.
+set -u
+
+# shellcheck source=tests/dispatcher-helpers.sh
+# shellcheck disable=SC1091
+. "$(dirname "${BASH_SOURCE[0]}")/dispatcher-helpers.sh"
+
+at_least() { [ "$("$2")" -ge "$1" ]; }
+retry_waiting() { compgen -G "$S/dispatch/events/*/not-before" > /dev/null; }
+catch_up() { bash "$ROOT/bin/fm-catch-up.sh" hook < /dev/null; }
+
+# --- follow-ups ---------------------------------------------------------------
+new_home follow
+echo follow > "$FM_HOME/stub-mode"
+task beta
+say_status alpha 'done [at=1]: built it'
+dispatcher once || fail "the first pass failed"
+is "$(followup list | wc -l | tr -d ' ')" 2 "a decision leaves its follow-ups"
+echo decide > "$FM_HOME/stub-mode"
+dispatcher once || fail "the pass with a due follow-up failed"
+is "$(engine_calls)" 2 "a follow-up whose time has come starts a conversation"
+assert_contains "$(cat "$FM_HOME/engine/2")" 'check the rebuild' "which is told what to look at"
+is "$(followup list | wc -l | tr -d ' ')" 1 "a handled follow-up is gone"
+say_status beta 'working [at=2]: half way'
+dispatcher once || fail "the pass before the state failed"
+is "$(engine_calls)" 2 "another state of the task does not fire it"
+say_status beta 'done [at=3]: tested it'
+dispatcher once || fail "the pass at the state failed"
+is "$(engine_calls)" 3 "the task reaching the state does"
+assert_contains "$(cat "$FM_HOME/engine/3")" 'merge alpha after beta' "with its text"
+is "$(followup list)" '' "and only once"
+pass "follow-ups fire on their time or on their task's state, once"
+
+new_home follow-free
+followup add --when alpha merged --consider 'tell the captain' > /dev/null || fail "a follow-up was not recorded"
+followup add --at 2001-01-01T00:00Z --consider 'check the disk' --id disk > /dev/null || fail "a timed follow-up was not recorded"
+followup add --at 2001-01-01T00:00Z --consider 'check the disk' --id disk > /dev/null || fail "recording it again failed"
+is "$(followup list | wc -l | tr -d ' ')" 2 "the same id is recorded once"
+followup add --at 'next week' --consider 'x' > /dev/null 2>&1 && fail "a time nothing can read was accepted"
+dispatcher once || fail "a pass failed"
+is "$(engine_calls)" 1 "a follow-up with no task gets its own conversation"
+rm "$FM_HOME/config/dispatcher"
+followup add --when alpha done --consider 'x' > /dev/null 2>&1 && fail "a home with no dispatcher recorded a follow-up nobody will read"
+pass "follow-ups are recorded once, readable, and only where something fires them"
+
+# --- catch-up -------------------------------------------------------------------
+new_home catch
+long=$(printf 'word %.0s' $(seq 1 40))
+mkdir -p "$S/dispatch"
+for n in $(seq 1 30); do
+  jq -cn --arg id "e$n" --arg s "$n $long" --arg v "$([ "$n" = 2 ] && echo captain || echo routine)" \
+    '{event: $id, wakes: [$id], class: "model", rule: "r", attempts: 1, verdict: $v, summary: $s, started: []}' \
+    | bash "$ROOT/bin/fm-fleet-ledger.sh" decision_made alpha || fail "could not journal"
+done
+start_service
+wait_until "the dispatcher to own the home" dispatcher status > /dev/null
+out=$(catch_up)
+[ "${#out}" -le 1500 ] || fail "the catch-up is ${#out} characters"
+assert_contains "$out" '30 events' "it says how much happened"
+assert_contains "$out" '2 word' "what the captain was told keeps its place"
+assert_contains "$out" 'more in the journal' "it says what it left out"
+assert_contains "$out" 'fm-followup.sh' "it says how to record a promise"
+out=$(catch_up)
+assert_not_contains "$out" 'events were handled' "a second message repeats nothing"
+followup note 'tell the captain when the build is green' > /dev/null || fail "a promise was not recorded"
+is "$(journal | tail -n 1 | jq -r .verdict)" promise "a promise is a journal line"
+pass "the catch-up is short, shown once, and says how to keep a promise"
+
+# --- the live session while the dispatcher runs, and after it dies ----------------
+# The hook runs from a primary checkout, so give it one: a copy of bin/ in its
+# own repository, under a process named claude.
+CHECKOUT="$TMP_ROOT/checkout"
+git init -q "$CHECKOUT"
+fm_git_identity fmtest fmtest@example.invalid
+git -C "$CHECKOUT" commit -q --allow-empty -m init
+: > "$CHECKOUT/AGENTS.md"
+cp -R "$ROOT/bin" "$ROOT/docs" "$CHECKOUT/"
+mkdir -p "$TMP_ROOT/harness"
+ln -s "$(command -v bash)" "$TMP_ROOT/harness/claude"
+: > "$FM_HOME/config/supervision-host-off"
+stop_hook() {
+  printf '%s\n' '{"session_id":"s1","stop_hook_active":false}' | FM_ROOT_OVERRIDE="$CHECKOUT" "$TMP_ROOT/harness/claude" -c '
+    printf "%s\n" "$$" > "$FM_HOME/state/.lock"
+    "$1/bin/fm-claude-stop-autoarm.sh"' _ "$CHECKOUT" > "$FM_HOME/hook.out" 2>&1
+  echo "$?" > "$FM_HOME/hook.rc"
+}
+task alpha
+stop_hook & hook=$!
+sleep 2
+[ ! -e "$FM_HOME/hook.rc" ] || fail "the hook did not wait: $(cat "$FM_HOME/hook.out")"
+is "$(cat "$FM_HOME/hook.out")" '' "the waiting hook says nothing"
+pass "while the dispatcher runs, the live session's hook only waits"
+
+echo held > "$FM_HOME/stub-mode"
+say_status alpha 'done [at=1]: built it'
+wait_until "a decision to start" test -e "$FM_HOME/engine/1.d/started"
+kill -9 "$service"
+wait "$service" 2>/dev/null
+touch "$FM_HOME/release"
+wait_until "the running decision to finish" at_least 32 journal_count
+echo decide > "$FM_HOME/stub-mode"
+say_status alpha 'blocked [at=2]: the build broke'
+wait_until "the hook to take over" test -e "$FM_HOME/hook.rc"
+wait "$hook" 2>/dev/null
+is "$(cat "$FM_HOME/hook.rc")" 2 "the hook wakes the session"
+drained=$(bash "$ROOT/bin/fm-wake-drain.sh" 2>&1)
+assert_contains "$drained" 'the build broke' "the session is given the queued line"
+assert_contains "$drained" 'WAKE_ACK_REQUIRED' "to acknowledge itself"
+assert_contains "$(cat "$FM_HOME/page.log")" 'The dispatcher has stopped' "the captain is told"
+is "$(engine_calls)" 1 "nothing was decided after the dispatcher died"
+pass "a dead dispatcher hands the queue back to the live session"
+
+# --- switching off ----------------------------------------------------------------
+new_home switch-off
+followup add --when alpha merged --consider 'tell the captain' > /dev/null || fail "a follow-up was not recorded"
+echo silent > "$FM_HOME/stub-mode"
+export FM_DECISION_RETRY_SECS=600
+start_service
+export FM_DECISION_RETRY_SECS=0
+say_status alpha 'done [at=1]: built it'
+wait_until "a first try" at_least 1 engine_calls
+wait_until "the try to end" retry_waiting
+rm "$FM_HOME/config/dispatcher"
+wait "$service"
+is $? 78 "the service ends for good"
+is "$(queued)" 2 "the undecided row and the follow-up are in the queue"
+is "$(event_count)" 0 "nothing is left claimed"
+drained=$(bash "$ROOT/bin/fm-wake-drain.sh" 2>&1)
+assert_contains "$drained" 'built it' "the live session sees the line"
+assert_contains "$drained" 'tell the captain' "and the follow-up"
+is "$(catch_up)" '' "and no catch-up"
+pass "switching off returns every wake and follow-up to the live session"
+
+new_home away
+say_status alpha 'done [at=1]: built it'
+: > "$S/.afk"
+dispatcher once 2>/dev/null && fail "the dispatcher worked while the captain is marked away"
+is "$(engine_calls) $(queued)" '0 1' "the away rules keep the queue"
+pass "the dispatcher stands down for the away record"

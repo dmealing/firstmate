@@ -1,0 +1,325 @@
+#!/usr/bin/env bash
+# fm-decision.sh - handle one dispatched event: decide it with one fresh
+# conversation when it needs a decision, then settle what was decided.
+#
+# Usage:
+#   fm-decision.sh run <event-id>
+#   fm-decision.sh flush
+#
+# bin/fm-dispatcher.sh creates the event record and starts `run` for it;
+# bin/fm-dispatcher-lib.sh owns the record's files. Nothing here is a loop or a
+# service: every run either finishes the event or leaves it for the next start.
+#
+# DECIDE. Runs only while the record has no outcome.json. It takes one of the
+#   machine's decision slots and the task's lease, or leaves with nothing
+#   changed; counts the attempt; drains the event's own rows; runs one engine
+#   conversation; and writes outcome.json. A conversation that ends without a
+#   usable DECISION line is started once more, and told so, on the next run.
+#   After the second the outcome is `failed`, which the captain is shown.
+#   An event the router can settle needs no conversation: `record` changes
+#   nothing beyond the acknowledgement, and `show` puts the line on Quarterdeck.
+#
+# SETTLE, in this order, each step safe to repeat after a crash:
+#   follow-ups, news for the captain, the outcome store, the journal line
+#   (`decision.made` in the fleet ledger), the task's status cursor, the queue
+#   acknowledgement, and last the removal of the record. The acknowledgement is
+#   never reached without the journal line.
+#
+# flush  Send the news Quarterdeck has not taken yet (state/dispatch/outbox/).
+#
+# Settings: FM_DISPATCHER_SLOTS (default 4) decisions at once on this machine,
+# counted in FM_DISPATCHER_SLOT_DIR (default: this user's runtime directory);
+# FM_DECISION_TIMEOUT seconds per conversation (default 1200).
+#
+# Exit: 0 the event is finished, 75 not started because a slot or the lease was
+# taken, 1 anything else; the dispatcher starts it again.
+set -u
+
+SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+FM_ROOT="${FM_ROOT_OVERRIDE:-$(cd "$SCRIPT_DIR/.." && pwd)}"
+FM_HOME="${FM_HOME:-${FM_ROOT_OVERRIDE:-$FM_ROOT}}"
+STATE="${FM_STATE_OVERRIDE:-$FM_HOME/state}"
+CONFIG="${FM_CONFIG_OVERRIDE:-$FM_HOME/config}"
+# shellcheck source=bin/fm-wake-lib.sh
+. "$SCRIPT_DIR/fm-wake-lib.sh"
+# shellcheck source=bin/fm-classify-lib.sh
+. "$SCRIPT_DIR/fm-classify-lib.sh"
+# shellcheck source=bin/fm-dispatcher-lib.sh
+. "$SCRIPT_DIR/fm-dispatcher-lib.sh"
+# shellcheck source=bin/fm-decision-lib.sh
+. "$SCRIPT_DIR/fm-decision-lib.sh"
+# shellcheck source=bin/fm-supervision-engine-lib.sh
+. "$SCRIPT_DIR/fm-supervision-engine-lib.sh"
+
+MAX_ATTEMPTS=2
+OUTBOX="$STATE/dispatch/outbox"
+usage() { sed -n '2,/^set -u$/p' "${BASH_SOURCE[0]}" | sed '$d; s/^# \{0,1\}//'; }
+
+send_news() {  # <outbox-file>
+  local id title
+  [ -e "$CONFIG/attention-ledger" ] || return 1
+  id=${1##*/}; id=${id%.json}
+  title=$(jq -r '.title' "$1") && [ -n "$title" ] || return 1
+  jq -r '.body' "$1" | "$SCRIPT_DIR/fm-attention.sh" news "$id" "$title" >/dev/null 2>&1 && rm -f "$1"
+}
+
+case "${1:-}:$#" in
+  flush:1)
+    for f in "$OUTBOX"/*.json; do [ ! -f "$f" ] || send_news "$f" || exit 1; done
+    exit 0
+    ;;
+  run:2) case "$2" in ''|.*|*[!A-Za-z0-9._-]*) usage >&2; exit 2 ;; esac ;;
+  -h:*|--help:*) usage; exit 0 ;;
+  *) usage >&2; exit 2 ;;
+esac
+
+ID=$2
+DIR="$STATE/dispatch/events/$ID"
+[ -d "$DIR" ] || exit 0
+ME="${BASHPID:-$$}"
+fm_dispatch_worker_live "$DIR" && exit 75
+fm_dispatch_put "$DIR/worker" "$ME
+$(fm_pid_identity "$ME")" || exit 1
+
+export FM_HOME STATE
+export FM_SUPERVISION_ACTOR=decision FM_LEASE_HOLDER_PID="$ME" FM_DECISION_ROWS_FILE="$DIR/rows"
+# A service has no harness ancestry to detect; docs/dispatcher.md names the
+# primaries a dispatcher home may run.
+export FM_SUPERVISION_PRIMARY_HARNESS=claude
+
+TASK=$(cat "$DIR/task" 2>/dev/null)
+CLASS=$(cat "$DIR/class" 2>/dev/null)
+RULE=$(cat "$DIR/rule" 2>/dev/null)
+STATUS_FILE="$STATE/$TASK.status"
+[ "$TASK" != - ] && [ -f "$STATUS_FILE" ] && [ ! -L "$STATUS_FILE" ] || STATUS_FILE=
+LEASED=0 SLOT=
+# Invoked by the trap below.
+# shellcheck disable=SC2329
+leave() {
+  [ "$LEASED" = 0 ] || "$SCRIPT_DIR/fm-lease.sh" release "$TASK" >/dev/null 2>&1 || true
+  [ -z "$SLOT" ] || fm_lock_release "$SLOT"
+  [ ! -d "$DIR" ] || rm -f "$DIR/worker"
+  # A dispatcher that died meanwhile has already handed the queue back.
+  fm_dispatch_reopen_rows "$STATE" || true
+}
+trap leave EXIT
+trap 'exit 1' HUP INT TERM
+
+done_step() { [ -e "$DIR/done-$1" ]; }
+# FM_DECISION_CRASH_AFTER is a test seam: die, uncleaned, once a step is done.
+crash_point() { [ "${FM_DECISION_CRASH_AFTER:-}" != "$1" ] || [ "${FM_TEST_SEAM:-}" != 1 ] || kill -KILL "$ME"; }
+mark_step() { : > "$DIR/done-$1" || exit 1; crash_point "$1"; }
+later() { fm_dispatch_put "$DIR/not-before" "$(( $(date +%s) + $1 ))"; exit 75; }
+write_outcome() {  # one JSON object on stdin
+  jq -c . > "$DIR/outcome.json.tmp" && [ -s "$DIR/outcome.json.tmp" ] && mv -f "$DIR/outcome.json.tmp" "$DIR/outcome.json"
+}
+outcome() { jq -r "$1" "$DIR/outcome.json"; }
+# The acknowledgement removes the rows file with the rows.
+rows_queued() { [ ! -f "$DIR/rows" ] || fm_wake_rows_queued "$(tr '\n' ' ' < "$DIR/rows")"; }
+
+take_slot() {
+  local dir=${FM_DISPATCHER_SLOT_DIR:-${XDG_RUNTIME_DIR:-/tmp}/firstmate-decisions-$(id -u)} n=1 max=${FM_DISPATCHER_SLOTS:-4}
+  mkdir -p "$dir" 2>/dev/null && chmod 700 "$dir" 2>/dev/null || return 1
+  case "$max" in ''|*[!0-9]*) max=4 ;; esac
+  while [ "$n" -le "$max" ]; do
+    if fm_lock_try_acquire "$dir/slot-$n"; then SLOT="$dir/slot-$n"; return 0; fi
+    n=$((n + 1))
+  done
+  return 1
+}
+
+# The status span this event answers for: from the presented cursor to the
+# file's size now. A line written later raises its own event.
+# A model event takes the end afresh, since its message shows every line up to
+# there; the others keep the end the router classed them at.
+capture_lines() {
+  local end
+  : > "$DIR/lines"
+  [ -n "$STATUS_FILE" ] || return 0
+  if [ "$CLASS" = model ] || [ ! -s "$DIR/cursor" ]; then
+    status_presentation_snapshot "$STATE" | awk -F '\t' -v t="$TASK" '$1 == t' > "$DIR/cursor" || return 1
+  fi
+  end=$(cut -f2 "$DIR/cursor")
+  [ -n "$end" ] || return 1
+  status_new_lines_since_cursor "$STATUS_FILE" "$end" > "$DIR/lines" 2>/dev/null || tail -n 1 "$STATUS_FILE" > "$DIR/lines"
+}
+
+event_text() {
+  local id
+  cut -f3- "$DIR/queue" | awk -F '\t' '{ print "- " $1 " " $2 ": " $3 }' | cut -c1-600
+  if [ -s "$DIR/lines" ]; then
+    printf 'New status lines, oldest first:\n'
+    tail -n 12 "$DIR/lines" | cut -c1-600 | sed 's/^/- /'
+  fi
+  while IFS= read -r id; do
+    printf 'Follow-up left by an earlier decision, now due: %s\n' "$("$SCRIPT_DIR/fm-followup.sh" text "$id")"
+  done < "$DIR/follow-ups"
+  if [ "$ATTEMPT" -gt 1 ]; then
+    printf 'This event was started once before and that conversation ended without a decision. It may already have acted: check before you repeat anything.\n'
+  fi
+  # One read a decision would otherwise spend a turn on.
+  if [ "$TASK" != - ] && [ -f "$STATE/$TASK.meta" ]; then
+    printf 'Current state: %s\n' "$("$SCRIPT_DIR/fm-crew-state.sh" "$TASK" 2>/dev/null | head -n 1 | cut -c1-600)"
+  fi
+}
+
+build_message() {
+  local seq kind key epoch
+  IFS=$'\t' read -r epoch seq kind key _ < "$DIR/queue"
+  fm_decision_home_rules "$CONFIG"
+  printf '\n# STATE CARD\n\n%s\n' "$("$SCRIPT_DIR/fm-state-card.sh" 2>/dev/null || printf '(no state card)')"
+  event_text | fm_decision_event "$seq" "$kind" "$key" "$epoch"
+  [ "$TASK" = - ] || fm_decision_task_card "$FM_HOME" "$STATE" "$TASK" "${STATUS_FILE:-/dev/null}"
+}
+
+log_turn() {  # <verdict> <rc>
+  local usage
+  usage=$(fm_supervision_engine_result claude "$DIR/result.json" 0 2>/dev/null) || usage=no-result
+  printf '%s\t%s\tturn=%s-%s\tposture=dispatched\trc=%s\treports=1\t%s\n' "$(date +%s)" "$1" "$ID" "$ATTEMPT" "$2" "$usage" \
+    >> "$STATE/.supervision-host.log" 2>/dev/null || true
+}
+
+decide() {
+  local rc session
+  ATTEMPT=$(cat "$DIR/attempts" 2>/dev/null) || ATTEMPT=0
+  case "$ATTEMPT" in ''|*[!0-9]*) ATTEMPT=0 ;; esac
+  if [ "$ATTEMPT" -ge "$MAX_ATTEMPTS" ]; then
+    capture_lines || true
+    { cat "$DIR/lines"; cut -f5- "$DIR/queue"; } | grep . | tail -n 1 | cut -c1-300 | jq -Rc --arg task "$TASK" '
+      {verdict: "failed", summary: ("Not handled after two tries: " + .)[0:200], started: [], follow_ups: [],
+       captain: ("Firstmate tried twice to handle this and got no decision" + (if $task == "-" then "" else " on " + $task end)
+         + ": " + . + "\n\nNothing further happens on its own. Ask firstmate in chat to look at it.")}' | write_outcome
+    return
+  fi
+  take_slot || later 5
+  if [ "$TASK" != - ]; then
+    "$SCRIPT_DIR/fm-lease.sh" claim "$TASK" >/dev/null 2>&1 || later 20
+    LEASED=1
+  fi
+  ATTEMPT=$((ATTEMPT + 1))
+  fm_dispatch_put "$DIR/attempts" "$ATTEMPT" || exit 1
+  "$SCRIPT_DIR/fm-wake-drain.sh" > "$DIR/drain" 2>&1 || exit 1
+  capture_lines || exit 1
+  build_message > "$DIR/message" || exit 1
+  "$SCRIPT_DIR/fm-branch-prompt.sh" --decision > "$DIR/prompt" || exit 1
+  session=$(cat /proc/sys/kernel/random/uuid 2>/dev/null || uuidgen) || exit 1
+  fm_supervision_engine_turn claude "$(fm_dispatcher_model "$CONFIG")" "$DIR/prompt" "$DIR/message" "$session" new \
+    "${FM_DECISION_TIMEOUT:-1200}" "$DIR/result.json" "$DIR/errors"
+  rc=$?
+  if fm_decision_parse "$DIR/result.json" | write_outcome; then
+    rm -f "$STATE/dispatch/engine-failures"
+    log_turn handled "$rc"
+    return 0
+  fi
+  printf '.' >> "$STATE/dispatch/engine-failures"
+  log_turn failed "$rc"
+  fm_dispatch_put "$DIR/not-before" "$(( $(date +%s) + ${FM_DECISION_RETRY_SECS:-30} ))"
+  # Failures in a row mean the engine is down, so this try is given back rather
+  # than spending every queued event's two on an outage. A timed-out turn may
+  # have acted, so it always counts.
+  case "$rc" in
+    124|137) ;;
+    *) ! fm_dispatch_engine_down "$STATE" || fm_dispatch_put "$DIR/attempts" "$((ATTEMPT - 1))" ;;
+  esac
+  exit 1
+}
+
+show() {
+  capture_lines || exit 1
+  { status_lines_for_captain; awk -F '\t' '$3 == "check" { sub(/^check: */, "", $5); print $5 }' "$DIR/queue"; } \
+    | jq -Rsc --arg task "$TASK" '(split("\n") | map(select(. != "")) | join("\n")) as $t
+      | {verdict: "captain", summary: $t[0:200] | gsub("[\\n\\t]+"; " "), captain: $t[0:2000], started: [], follow_ups: []}' | write_outcome
+}
+
+# The words of the outcome lines meant for the captain, without their tags.
+status_lines_for_captain() {
+  grep -F '[for=captain]' "$DIR/lines" | sed 's/^[^:]*: *//'
+}
+
+record_only() {
+  capture_lines || exit 1
+  printf '{"verdict":"recorded","summary":"nothing to decide","captain":"","started":[],"follow_ups":[]}\n' | write_outcome
+}
+
+if [ ! -s "$DIR/outcome.json" ]; then
+  if [ -z "$(rows_queued)" ]; then rm -rf "$DIR"; exit 0; fi
+  case "$CLASS" in
+    record) record_only ;;
+    show) show ;;
+    *) decide ;;
+  esac || exit 1
+  crash_point outcome
+fi
+
+# --- settle -------------------------------------------------------------------
+VERDICT=$(outcome .verdict)
+
+if ! done_step follow-ups; then
+  own=$TASK; [ "$own" != - ] || own=
+  outcome '.follow_ups' | "$SCRIPT_DIR/fm-followup.sh" import "$ID" "$own" || exit 1
+  # shellcheck disable=SC2046 # Ids are one word each.
+  "$SCRIPT_DIR/fm-followup.sh" drop $(cat "$DIR/follow-ups" 2>/dev/null)
+  mark_step follow-ups
+fi
+
+if ! done_step news; then
+  if [ -n "$(outcome .captain)" ]; then
+    fm_dispatch_news "$STATE" "$ID" "$(outcome .summary)" "$(outcome .captain)" || exit 1
+  fi
+  mark_step news
+fi
+[ ! -f "$OUTBOX/$ID.json" ] || send_news "$OUTBOX/$ID.json" || true
+
+if [ "$VERDICT" != recorded ]; then
+  if ! done_step store; then
+    # Silent: main is told through the journal, never through this store.
+    [ "$TASK" = - ] || "$SCRIPT_DIR/fm-branch-outcome.sh" append --task "$TASK" --verdict routine --silent true \
+      --wake "$ID" --summary "$(outcome .summary)" >/dev/null 2>&1 || true
+    mark_step store
+  fi
+  if ! done_step journal; then
+    if ! fm_dispatch_journaled "$STATE" "$ID"; then
+      jq -c --arg id "$ID" --arg class "$CLASS" --arg rule "$RULE" --argjson attempts "$(cat "$DIR/attempts" 2>/dev/null || echo 0)" \
+        --arg wakes "$(cut -f1,2 "$DIR/queue" | tr '\t' '-' | tr '\n' ' ')" \
+        '{event: $id, wakes: ($wakes | split(" ") | map(select(. != ""))), class: $class, rule: $rule, attempts: $attempts, verdict, summary, started}' \
+        "$DIR/outcome.json" | "$SCRIPT_DIR/fm-fleet-ledger.sh" decision_made "$TASK" || exit 1
+      fm_dispatch_journaled "$STATE" "$ID" || exit 1
+    fi
+    mark_step journal
+  fi
+fi
+
+# Move only this task's cursor: every other task keeps the one it has.
+commit_cursor() {
+  local lock="$STATE/.status-presentation-lock" snapshot task size ident end rc=0
+  [ -s "$DIR/cursor" ] || return 0
+  end=$(cut -f2 "$DIR/cursor")
+  fm_lock_acquire_wait_bounded "$lock" 10 || return 1
+  snapshot=$(status_presentation_snapshot "$STATE" | while IFS=$'\t' read -r task size ident; do
+    if [ "$task" = "$TASK" ]; then
+      [ "$(cut -f3 "$DIR/cursor")" != "$ident" ] || size=$end
+    else
+      size=$(status_presentation_cursor_offset "$STATE/$task.status") || size=0
+    fi
+    printf '%s\t%s\t%s\n' "$task" "$size" "$ident"
+  done)
+  status_commit_presentation_snapshot "$STATE" "$snapshot" || rc=1
+  fm_lock_release "$lock"
+  return "$rc"
+}
+if ! done_step cursor; then
+  # A cursor that cannot move only means the next event shows the lines again.
+  commit_cursor || true
+  mark_step cursor
+fi
+
+if [ -n "$(rows_queued)" ]; then
+  # Drained again for the recovery episode current now, not when it started.
+  "$SCRIPT_DIR/fm-wake-drain.sh" > "$DIR/drain" 2>&1 || exit 1
+  ack=$(sed -n 's/.*WAKE_ACK_REQUIRED: .*--ack-through \([0-9]*\) --recovery-generation \([A-Za-z0-9._-]*\).*/\1 \2/p' "$DIR/drain" | tail -n 1)
+  [ -n "$ack" ] || exit 1
+  "$SCRIPT_DIR/fm-wake-drain.sh" --ack-through "${ack% *}" --recovery-generation "${ack#* }" >> "$DIR/drain" 2>&1 || true
+  [ -z "$(rows_queued)" ] || exit 1
+  crash_point ack
+fi
+rm -rf "$DIR"

@@ -1,0 +1,136 @@
+#!/usr/bin/env bash
+# Behavior tests for the dispatcher service and its decision worker: which rows
+# become which events, who owns a row, the caps, the per-task lock, and news.
+# fm-dispatcher-recovery.test.sh covers retries and crashes.
+set -u
+
+# shellcheck source=tests/dispatcher-helpers.sh
+# shellcheck disable=SC1091
+. "$(dirname "${BASH_SOURCE[0]}")/dispatcher-helpers.sh"
+
+# --- one event ----------------------------------------------------------------
+new_home one
+say_status alpha 'done [at=1]: built it'
+dispatcher once || fail "a pass with one event failed"
+is "$(engine_calls)" 1 "one event is one conversation"
+is "$(queued)" 0 "the decided row is acknowledged"
+is "$(event_count)" 0 "the finished event leaves no record"
+is "$(journal | jq -r '.task + " " + .verdict + " " + .summary')" 'alpha routine nothing to do yet' "the journal holds the decision"
+assert_contains "$(cat "$FM_HOME/engine/1")" 'built it' "the message carries the new status line"
+assert_contains "$(cat "$FM_HOME/engine/1.d/actor")" 'decision ' "the conversation runs as the decision actor"
+[ ! -e "$FM_HOME/page.log" ] || fail "a routine decision told the captain"
+dispatcher once || fail "an empty pass failed"
+is "$(engine_calls)" 1 "nothing queued starts nothing"
+pass "one wake becomes one conversation, one journal line, and an acknowledgement"
+
+new_home burst
+say_status alpha 'working [at=1]: half way'
+say_status alpha 'done [at=2]: built it'
+say_status beta 'done [at=2]: tested it'
+wake heartbeat fleet 'heartbeat'
+wake heartbeat fleet 'heartbeat'
+dispatcher once || fail "a burst pass failed"
+dispatcher once || fail "the second burst pass failed"
+is "$(engine_calls)" 3 "two tasks and the heartbeats are three conversations"
+is "$(queued)" 0 "every row of the burst is acknowledged"
+is "$(journal | jq -s '[.[] | select(.task == "alpha") | .wakes[]] | length')" 2 "one decision answers for both rows of its task"
+pass "all rows of one task are one event, and so are the heartbeats"
+
+new_home free
+say_status alpha 'working [at=1]: half way'
+dispatcher once || fail "a pass with progress only failed"
+is "$(engine_calls)$(queued)$(journal_count)" 000 "progress is acknowledged with no conversation and no journal line"
+say_status alpha 'done [at=2] [for=captain] [class=outcome]: The report is ready'
+dispatcher once || fail "a pass with a captain outcome failed"
+is "$(engine_calls)" 0 "a tagged captain outcome needs no conversation"
+assert_contains "$(cat "$FM_HOME/page.log")" 'The report is ready' "the outcome is on Quarterdeck"
+is "$(journal | jq -r .verdict)" captain "and in the journal"
+say_status alpha 'needs-decision [key=color] [at=3] [for=captain]: Blue or green?'
+dispatcher once || fail "a pass with a question failed"
+is "$(engine_calls)" 1 "a question goes to a conversation, which files it as a hold"
+pass "events the router can settle spend no conversation"
+
+new_home settle
+say_status alpha 'done [at=1]: built it'
+FM_DISPATCHER_SETTLE_SECS=600 dispatcher once || fail "a pass inside the settle time failed"
+is "$(engine_calls) $(queued)" '0 1' "a fresh row waits for the rest of its burst"
+pass "a burst settles before its event is made"
+
+# --- news ---------------------------------------------------------------------
+new_home news
+echo captain > "$FM_HOME/stub-mode"
+touch "$FM_HOME/page-down"
+say_status alpha 'done [at=1]: fixed'
+dispatcher once || fail "a pass with the page down failed"
+is "$(queued) $(journal_count)" '0 1' "an unreachable page does not hold up the event"
+[ -n "$(ls "$S/dispatch/outbox")" ] || fail "undelivered news was not kept"
+rm "$FM_HOME/page-down"
+dispatcher once || fail "the pass after the page came back failed"
+is "$(grep -c 'ready for review' "$FM_HOME/page.log")" 1 "the news is delivered once"
+is "$(ls "$S/dispatch/outbox")" '' "delivered news leaves the outbox"
+pass "news reaches Quarterdeck, and waits while the page is down"
+
+# --- ownership of a row ---------------------------------------------------------
+new_home claimed
+say_status alpha 'done [at=1]: built it'
+bash "$ROOT/bin/fm-wake-drain.sh" > /dev/null 2>&1 || fail "the live session could not drain"
+dispatcher once || fail "a pass beside a claimed row failed"
+is "$(engine_calls) $(queued)" '0 1' "a row the live session drained is left to it"
+FM_DISPATCHER_CLAIM_SECS=0 dispatcher once || fail "the pass after the claim lapsed failed"
+is "$(engine_calls) $(queued)" '1 0' "a claim that was never acknowledged lapses"
+pass "a row belongs to the live session or to the dispatcher, never both"
+
+new_home held
+echo held > "$FM_HOME/stub-mode"
+for t in alpha beta gamma; do say_status "$t" "done [at=1]: $t"; done
+dispatcher once & runner=$!
+wait_until "two decisions" test -e "$FM_HOME/engine/2.d/started"
+sleep 1
+is "$(engine_calls)" 2 "a home runs two decisions at once"
+drained=$(bash "$ROOT/bin/fm-wake-drain.sh" 2>&1)
+assert_not_contains "$drained" 'WAKE_ACK_REQUIRED' "the live session is handed nothing while the dispatcher runs"
+decision run "$(basename "$(dirname "$(grep -lx alpha "$S"/dispatch/events/*/task)")")"
+is $? 75 "a second worker leaves a running event alone"
+say_status alpha 'blocked [at=2]: the build broke'
+bash "$ROOT/bin/fm-dispatcher.sh" once 2>/dev/null
+is $? 1 "a home has one dispatcher"
+touch "$FM_HOME/release"
+wait "$runner"
+is "$(queued)" 2 "a line written during a decision, and the third task, are still queued"
+dispatcher once || fail "the follow-on pass failed"
+is "$(engine_calls) $(queued)" '4 0' "each then gets its own conversation"
+assert_contains "$(cat "$FM_HOME"/engine/[34])" 'the build broke' "the later line is shown to the later conversation"
+pass "one decision a task, two a home, and no row handled twice"
+
+new_home slots
+say_status alpha 'done [at=1]: built it'
+mkdir -p "$TMP_ROOT/busy-slots"
+# A slot is held by a live process, so hold the only one from this shell.
+bash -c '. "$1/bin/fm-wake-lib.sh"; fm_lock_try_acquire "$2/slot-1" && : > "$2/ready" && while [ ! -e "$2/go" ]; do sleep 0.1; done; fm_lock_release "$2/slot-1"' \
+  _ "$ROOT" "$TMP_ROOT/busy-slots" & holder=$!
+wait_until "the slot to be taken" test -e "$TMP_ROOT/busy-slots/ready"
+FM_DISPATCHER_SLOTS=1 FM_DISPATCHER_SLOT_DIR="$TMP_ROOT/busy-slots" dispatcher once || fail "a pass with no free slot failed"
+is "$(engine_calls) $(queued)" '0 1' "no decision starts while the machine's slots are taken"
+[ ! -e "$S/dispatch/events"/*/attempts ] || fail "waiting for a slot used up a try"
+touch "$TMP_ROOT/busy-slots/go"
+wait "$holder"
+rm -f "$S"/dispatch/events/*/not-before
+FM_DISPATCHER_SLOTS=1 FM_DISPATCHER_SLOT_DIR="$TMP_ROOT/busy-slots" dispatcher once || fail "the pass with a free slot failed"
+is "$(engine_calls) $(queued)" '1 0' "it starts once a slot is free"
+pass "decisions across homes share the machine's slots"
+
+new_home leased
+task alpha
+sleep 60 & holder=$!
+echo "$holder" > "$S/.lock"
+FM_SUPERVISION_ACTOR=main FM_LEASE_HOLDER_PID=$holder bash "$ROOT/bin/fm-lease.sh" claim alpha >/dev/null 2>&1 || fail "main could not lease the task"
+say_status alpha 'done [at=1]: built it'
+dispatcher once || fail "a pass beside a leased task failed"
+is "$(engine_calls) $(queued)" '0 1' "a task another actor holds is not decided"
+FM_SUPERVISION_ACTOR=main FM_LEASE_HOLDER_PID=$holder bash "$ROOT/bin/fm-lease.sh" release alpha >/dev/null 2>&1
+kill "$holder" 2>/dev/null
+rm -f "$S/.lock"
+rm -f "$S"/dispatch/events/*/not-before
+dispatcher once || fail "the pass after the lease failed"
+is "$(engine_calls) $(queued)" '1 0' "it is decided once the lease is gone"
+pass "a decision respects the task's lease"

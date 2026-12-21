@@ -695,6 +695,14 @@ META="$STATE/$ID.meta"
 # shellcheck source=bin/fm-lease-lib.sh
 . "$SCRIPT_DIR/fm-lease-lib.sh"
 fm_lease_forbid_branch "PR merge (fm-pr-merge)" --away-relocated
+# Every waiver needs the captain's current explicit word, which a decision
+# conversation never holds.
+if [ "$(fm_lease_actor 2>/dev/null)" = decision ] \
+  && { [ "${#ALLOW_RED[@]}" -gt 0 ] || [ "${#ALLOW_MISSING[@]}" -gt 0 ] \
+    || [ "$ALLOW_NO_PIPELINE" = true ] || [ "$ALLOW_STALE_BASE" = true ]; }; then
+  echo "error: a decision conversation cannot waive a merge check; hold the item for the captain instead" >&2
+  exit 2
+fi
 
 if [ ! -f "$META" ] || [ -L "$META" ]; then
   echo "error: task metadata is unavailable" >&2

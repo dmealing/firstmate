@@ -1,9 +1,10 @@
 #!/usr/bin/env bash
-# fm-router.sh - the model-free wake router, in log-only mode.
+# fm-router.sh - the model-free wake router.
 #
 # Usage:
 #   fm-router.sh classify <kind> <key> [<status-lines> [<task-kind> [<yolo> [<payload>]]]]
 #   fm-router.sh log-queue
+#   fm-router.sh list-queue
 #
 # CONTRACT (this header is the one owner of the rule table).
 #   The router classes every wake event into exactly one of:
@@ -13,7 +14,8 @@
 #     model   a model decision is needed
 #   and names the rule that decided it. Unknown always means model: an event
 #   the table does not name is never dropped or downgraded.
-#   It is log-only: nothing it decides changes what any supervisor does.
+#   It only classes: bin/fm-dispatcher.sh acts on the verdicts in a home that
+#   runs it, and everywhere else nothing a supervisor does depends on them.
 #
 #   Rule table (first match wins):
 #     heartbeat                                   script  heartbeat-reconcile
@@ -27,6 +29,7 @@
 #     check supervision-handoff:*                 script  host-handoff
 #     check captain-hold-due:*                    show    hold-due
 #     check attention-priority:*                  script  priority-reorder
+#     check followup:*                            model   follow-up-due
 #     check any other key                         model   unknown-check
 #     signal *.turn-ended                         script  turn-ended-peek
 #     signal, no readable status line             model   unreadable-signal
@@ -70,6 +73,8 @@
 #   depends on it. bin/fm-wake-drain.sh calls it before every presentation, so
 #   the actor that drains a row (FM_SUPERVISION_ACTOR, main when unset) is
 #   recorded beside the verdict.
+#   list-queue prints one `<epoch> TAB <seq> TAB <task or -> TAB <kind> TAB
+#   <class> TAB <rule>` line for every row now in the queue and records nothing.
 #   A signal row's lines are those the drain has not yet presented from the
 #   task's status log, or its latest line when none is unread. A row's task is
 #   the status file's (signal), the one whose metadata records the endpoint
@@ -178,6 +183,7 @@ route() {
         supervision-handoff:*) verdict script host-handoff ;;
         captain-hold-due:*) verdict show hold-due ;;
         attention-priority:*) verdict script priority-reorder ;;
+        followup:*) verdict model follow-up-due ;;
         *) verdict model unknown-check ;;
       esac ;;
     signal)
@@ -202,7 +208,7 @@ check_task() {  # <key>
   case "$key" in
     merged-*) task=${key#merged-}; task=${task%%-http*} ;;
     pr-follow:*|attention-priority:*|reconcile-request:*|progress-orphan:*) task=${key#*:} ;;
-    captain-hold-due:*|hold-sibling:*|open-decision:*) task=${key#*:}; task=${task%%:*} ;;
+    captain-hold-due:*|hold-sibling:*|open-decision:*|followup:*) task=${key#*:}; task=${task%%:*} ;;
     */*.check.sh)
       task=${key##*/}; task=${task%.check.sh}
       [ -f "$STATE/$task.meta" ] || task='' ;;
@@ -281,6 +287,16 @@ log_queue() {
   return 0
 }
 
+list_queue() {
+  local row
+  [ -f "$STATE/.wake-queue" ] && [ ! -L "$STATE/.wake-queue" ] || return 0
+  while IFS= read -r row || [ -n "$row" ]; do
+    case "$row" in [0-9]*$'\t'[0-9]*$'\t'*) ;; *) continue ;; esac
+    classify_row "$row"
+    printf '%s\t%s\t%s\t%s\t%s\t%s\n' "${row%%$'\t'*}" "$ROUTER_SEQ" "${ROUTER_TASK:--}" "$ROUTER_KIND" "$ROUTER_CLASS" "$ROUTER_RULE"
+  done < "$STATE/.wake-queue"
+}
+
 case "${1:-}" in
   classify)
     [ $# -ge 3 ] || { usage >&2; exit 2; }
@@ -291,6 +307,7 @@ case "${1:-}" in
     log_queue
     exit 0
     ;;
+  list-queue) list_queue ;;
   -h|--help) usage ;;
   *) usage >&2; exit 2 ;;
 esac

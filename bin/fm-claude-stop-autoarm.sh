@@ -25,6 +25,8 @@
 #     guarded recovery to bin/fm-lock.sh and then re-verifies ownership.
 #     A missing lock, a malformed record, or unresolved ancestry stays inert too,
 #     so a competing session never arms or rewakes.
+#   - Dispatcher: while the home's dispatcher runs (bin/fm-dispatcher-lib.sh)
+#     this hook waits without arming, and arms only once it is gone.
 #   - AFK: while state/.afk exists the away daemon owns the watcher and triage;
 #     this hook exits 0 and NEVER rewakes the primary (checked again at
 #     translation time so a mid-cycle AFK transition is honored).
@@ -208,6 +210,8 @@ esac
 . "$SCRIPT_DIR/fm-supervision-lib.sh"
 # shellcheck source=bin/fm-wake-lib.sh
 . "$SCRIPT_DIR/fm-wake-lib.sh"
+# shellcheck source=bin/fm-dispatcher-lib.sh
+. "$SCRIPT_DIR/fm-dispatcher-lib.sh"
 # shellcheck source=bin/fm-session-lock-lib.sh
 . "$SCRIPT_DIR/fm-session-lock-lib.sh"
 # shellcheck source=bin/fm-hook-host-lib.sh
@@ -273,6 +277,30 @@ fi
 
 # --- AFK: the away daemon owns the watcher and triage; never rewake ----------
 [ -e "$STATE/.afk" ] && exit 0
+
+# --- dispatcher: it owns the wakes, so wait here only for its loss -----------
+# The wait costs no model turn. fm_dispatcher_park (bin/fm-dispatcher-lib.sh)
+# returns 0 once the dispatcher no longer owns this home, and this hook then
+# arms today's supervision below; any other result means a newer hook or the
+# detached lookout has taken over the wait.
+DISPATCHER_CONFIG=${FM_CONFIG_OVERRIDE:-$FM_HOME/config}
+if fm_dispatcher_owns "$STATE" "$DISPATCHER_CONFIG"; then
+  fm_dispatcher_park "$STATE" "$DISPATCHER_CONFIG" "${FM_DISPATCHER_PARK_SECS:-28000}"
+  case $? in
+    0) ;;
+    2)
+      # Its own process group, so the end of this hook does not take it along.
+      set -m 2>/dev/null || true
+      nohup "$SCRIPT_DIR/fm-dispatcher.sh" lookout >/dev/null 2>&1 </dev/null &
+      exit 0
+      ;;
+    *) exit 0 ;;
+  esac
+  [ -e "$STATE/.afk" ] && exit 0
+  "$SCRIPT_DIR/fm-dispatcher.sh" notice-lost >/dev/null 2>&1 || true
+fi
+# Before anything below looks for a healthy watcher.
+fm_dispatcher_hand_back "$STATE" "$DISPATCHER_CONFIG" || true
 
 # --- need: whatever bin/fm-supervision-lib.sh counts as supervision need ------
 need_supervision() {
