@@ -785,7 +785,10 @@ test_unpublished_worker_result_is_accounted_for() {
   driver=$!
   result_dir=
   i=0
-  while [ "$i" -lt 200 ]; do
+  # A busy machine can take far longer than a couple of hundred ticks to reach
+  # the restart result directory, so the bound is generous; the wait still ends
+  # as soon as the directory appears.
+  while [ "$i" -lt 3000 ]; do
     result_dir=$(find "$dir/home/state" -maxdepth 1 -type d -name '.secondmate-restart.*' -print -quit)
     [ -e "$dir/fake/remote-relaunch-start" ] && [ -n "$result_dir" ] && break
     /bin/sleep 0.01

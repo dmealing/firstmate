@@ -211,11 +211,15 @@ EOF
 }
 
 # Promotion is where a scout's ship contract is finally decided, so it requires the
-# same explicit values and writes them into the task's durable record.
+# same explicit values and writes them into the task's durable record. A refused
+# promotion writes no status line; a successful one records the design-to-build
+# transition in the task's status log and publishes it through the opt-in fleet
+# ledger, so the status view stops showing the finished design step.
 test_promote_requires_and_records_the_delivery_contract() {
   local home meta out status blocked_data instructions_path
   home="$TMP_ROOT/promote/home"
-  mkdir -p "$home/state"
+  mkdir -p "$home/state" "$home/config"
+  : > "$home/config/fleet-ledger"
   meta="$home/state/promote-d1.meta"
   write_brief "$home" promote-d1
 
@@ -263,6 +267,9 @@ test_promote_requires_and_records_the_delivery_contract() {
   assert_no_regex '^yolo=' "$meta" "invalid instruction destination recorded a merge posture"
   rmdir "$instructions_path"
 
+  assert_absent "$home/state/promote-d1.status" "a refused promotion wrote a status line"
+  assert_absent "$home/state/fleet-ledger.jsonl" "a refused promotion wrote a fleet ledger record"
+
   out=$(FM_HOME="$home" FM_STATE_OVERRIDE="$home/state" "$PROMOTE" promote-d1 --mode direct-PR --yolo on 2>&1)
   status=$?
   expect_code 0 "$status" "a promotion carrying both flags should succeed"
@@ -271,6 +278,14 @@ test_promote_requires_and_records_the_delivery_contract() {
   assert_grep 'yolo=on' "$meta" "promotion did not record the decided merge posture"
   assert_contains "$out" "ship instructions for mode=direct-PR" "promotion hint did not carry the decided mode"
   [ "$(grep -c '^mode=' "$meta")" = 1 ] || fail "promotion left more than one mode= line in the task record"
+  grep -Eq '^working \[at=[0-9]+\]:' "$home/state/promote-d1.status" \
+    || fail "promotion did not append a stamped working status line: $(cat "$home/state/promote-d1.status" 2>/dev/null)"
+  assert_grep 'design step finished; build started' "$home/state/promote-d1.status" \
+    "the promotion status line did not describe the design-to-build transition"
+  assert_grep '"event":"task.status"' "$home/state/fleet-ledger.jsonl" \
+    "the promotion status line was not published to the fleet ledger"
+  assert_grep '"state":"working"' "$home/state/fleet-ledger.jsonl" \
+    "the fleet ledger did not record the promotion status verb"
   pass "fm-promote: promotion requires the delivery contract and records it exactly once"
 }
 
