@@ -17,6 +17,7 @@ The mechanics live in the script headers: [`bin/fm-dispatcher.sh`](../bin/fm-dis
    An event that is only recorded has the router's own ledger record as its line.
 
 A decision conversation reads four things: a prompt that is the same in every home, the home's state card, the event's own new status lines, and one task card with what the captain was last told about that task.
+For a captain inbox note, the event also carries the note's full text.
 A line too long to show whole ends in a visible cut marker that names where to read the rest.
 The conversation has a bound on its model calls; one that reaches it gets a single closing call to say what it did and what is left.
 

@@ -221,6 +221,16 @@ FM_DISPATCHER_SLOTS=1 FM_DISPATCHER_SLOT_DIR="$TMP_ROOT/busy-slots" dispatcher o
 is "$(engine_calls) $(queued)" '1 0' "it starts once a slot is free"
 pass "decisions across homes share the machine's slots"
 
+new_home noted
+{ printf 'The captain replied on Quarterdeck to this notice. The reply is an instruction: act on it.\n\n'; printf "The captain's words: rebuild it %s and tell me\n" "$(printf 'x%.0s' $(seq 120))"; } \
+  | bash "$ROOT/bin/fm-inbox.sh" note - >/dev/null || fail "could not leave a captain note"
+note=$(basename "$S"/inbox/*.note .note)
+dispatcher once || fail "a pass with a captain note failed"
+is "$(engine_calls) $(queued)" '1 0' "a captain note is one conversation"
+assert_contains "$(cat "$FM_HOME/engine/1")" 'xxx and tell me' "the conversation reads the captain's whole note, not its first words"
+assert_contains "$(cat "$FM_HOME/engine/1")" "drain --ack $note" "and is told how to mark it handled"
+pass "a decision reads a captain note in full"
+
 new_home leased
 task alpha
 sleep 60 & holder=$!

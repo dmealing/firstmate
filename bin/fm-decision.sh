@@ -156,6 +156,12 @@ event_text() {
   local id
   cut -f3- "$DIR/queue" | awk -F '\t' '{ print "- " $1 " " $2 ": " $3 }' | fm_decision_lines 2000 "$DIR/queue"
   fm_decision_event_lines "$DIR/lines" "$STATUS_FILE"
+  # A captain note's wake carries only its first words.
+  while IFS= read -r id; do
+    [ -f "$STATE/inbox/$id.note" ] || continue
+    printf 'Captain inbox note %s, in full. Once handled: bin/fm-inbox.sh drain --ack %s\n' "$id" "$id"
+    awk 'found { print; next } /^--$/ { found = 1 }' "$STATE/inbox/$id.note" | fm_decision_lines 2000 "$STATE/inbox/$id.note" '  '
+  done < <(cut -f4 "$DIR/queue" | sed -n 's/^inbox:\([A-Za-z0-9-]*\)$/\1/p')
   while IFS= read -r id; do
     printf 'Follow-up left by an earlier decision, now due: %s\n' "$("$SCRIPT_DIR/fm-followup.sh" text "$id")"
   done < "$DIR/follow-ups"
