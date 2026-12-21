@@ -36,6 +36,7 @@ It never reads report bodies, review artifacts, terminal output, or chat.
 | `hold` | Creates or reuses a task and holds it for the captain. | [Creating a hold](#creating-a-hold-hold) |
 | `answer` | Records the captain's exact words and resolves the call. | [Answering a call](#answering-a-call-answer) |
 | `defer` | Moves only the date of an open captain call. | [Creating a hold](#creating-a-hold-hold) |
+| `pause` | Holds open work as `parked` without a captain resolution, page item, or parent-channel line. | [Pausing work](#pausing-work-pause) |
 | `park` | Records "not sure I ever want this" and parks the task instead of closing it. | [Parking a call](#parking-a-call-park) |
 | `complete` | Records the reviewed captain-held task ids in the originating task's metadata. | [Recording a reviewed inventory](#recording-a-reviewed-inventory-complete) |
 | `verify` | Read-only check that scout teardown runs before removing source state. | [Checking before scout teardown](#checking-before-scout-teardown-verify) |
@@ -69,6 +70,8 @@ Repeat and edge cases:
 - `--until` stores the captain's own deferral date through tasks-axi's date gate.
 - `defer <task-id> --until <date>` changes only that date on an open captain call, so its stamp, body, reason, and PR settlement policy stay.
 - `--needs decision|action` and repeatable `--option` record what the call asks of the captain on structured body lines beside the stamp; `bin/fm-captain-hold.sh --help` owns their format and repeat rules, and the [fleet snapshot](#fleet-snapshot-buckets) exposes them.
+- With the [attention page](attention-ledger.md) on, a new captain hold requires `--needs decision|action` or at least one `--option` and refuses before writing anything otherwise, pointing at `pause` for paused or queued work that asks nothing of the captain.
+  Repeating an already-open captain hold keeps working without those flags, and older undeclared captain holds still publish.
 - With the [attention page](attention-ledger.md) on, holding a task that is not already held for the captain but already records a captain resolution is refused, printing the newest recorded answer, unless `--new-question` says the question is genuinely new.
 - `--origin` resolves the backend origin identity before writing the hold-set stamp.
   The association lives on its own `Captain hold origin:` body line; [completion inventory checks](#recording-a-reviewed-inventory-complete) own how it is verified.
@@ -109,6 +112,13 @@ It then works in this order:
 
 If the close is interrupted, the still-held task therefore keeps its original age basis.
 A matching retry also completes any resolution-first normalization left unfinished after the close itself succeeded.
+
+### Pausing work (`pause`)
+
+`pause` holds existing open work with `tasks-axi hold --kind parked` and an optional `--until YYYY-MM-DD` date gate, encoding the reason through `bin/fm-hold-reason-lib.sh` like the other writers.
+Unlike `park`, it records no captain resolution, publishes nothing to the attention page, and publishes nothing on the parent channel.
+Repeating `pause` is idempotent and may update the reason or date.
+It refuses missing tasks, closed tasks, and tasks under an open captain hold, so pausing never silently withdraws an open question.
 
 ### Parking a call (`park`)
 

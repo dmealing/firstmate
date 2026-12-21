@@ -70,6 +70,8 @@ The page command has no separate context field yet, so the block lives in the bo
 `bin/fm-captain-hold.sh` calls `bin/fm-attention.sh` itself, so nothing depends on an agent remembering:
 
 - `hold` publishes the item after the hold is recorded.
+  With `config/attention-ledger` present, a new captain hold must declare what it asks with `--needs decision|action` or at least one `--option`, refusing before writing anything otherwise; repeating an already-open captain hold keeps working without those flags, and older undeclared captain holds stay on the page.
+  Paused or queued work that asks nothing of the captain uses `bin/fm-captain-hold.sh pause`, which holds it as `parked` and never publishes to the page.
 - Every resolution that publishes a `resolved` parent line settles the item: an answer from any channel, `park`, PR settlement, and both reconcile outcomes that close the call.
   Settling acknowledges an answered item first, then resolves it.
 - `reconcile note` refreshes the item so the re-check shows, and replaces its result line with `still open (checked <date>): <note>`.

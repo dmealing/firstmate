@@ -25,6 +25,7 @@
 #     [--needs decision|action] [--option <text>]... [--new-question]
 #   fm-captain-hold.sh answer <task-id> --decision-file <path> [--release]
 #   fm-captain-hold.sh defer <task-id> --until YYYY-MM-DD
+#   fm-captain-hold.sh pause <task-id> --reason <reason> [--until YYYY-MM-DD]
 #   fm-captain-hold.sh park <task-id> --decision-file <path>
 #   fm-captain-hold.sh pr-policy <task-id> <PR-url> <merged|closed|terminal> <close|release>
 #   fm-captain-hold.sh settle-pr <task-id> <PR-url>
@@ -74,6 +75,11 @@
 # place bin/fm-fleet-snapshot.sh reads them; no prose is matched to guess them.
 # Repeating an active hold without either flag keeps the recorded values, and
 # passing one replaces only that value; a new hold lifecycle starts without them.
+# With config/attention-ledger present, a new captain hold requires `--needs
+# decision|action` or at least one `--option` (which already means a decision),
+# refusing before writing anything and pointing at `pause` for work that asks
+# nothing of the captain; repeating an already-open captain hold keeps working
+# without those flags, and with the flag file absent behaviour is unchanged.
 # With config/attention-ledger present, holding a task that is not already held
 # for the captain but already records a captain resolution is refused, printing
 # the newest recorded answer, unless `--new-question` says this is a genuinely
@@ -83,6 +89,15 @@
 #
 # `defer` moves only the date of an open captain call: the hold-set stamp, the
 # body, the reason, and any PR settlement policy stay as they are.
+#
+# `pause` holds existing open work with `tasks-axi hold --kind parked`,
+# encoding the reason through bin/fm-hold-reason-lib.sh like the other writers,
+# with an optional `--until YYYY-MM-DD` date gate. It records no captain
+# resolution (that is what `park` does), publishes nothing to the attention
+# page, and publishes nothing on the parent channel. Repeating `pause` is
+# idempotent and may change the reason or date. Missing tasks, closed tasks,
+# and tasks under an open captain hold are refused so pausing never silently
+# withdraws a question.
 #
 # `park` is the "not sure I ever want this" answer. It records the captain's
 # words in a resolution block with mode `parked`, through the same writer as
@@ -1296,11 +1311,18 @@ command_hold() {
       recorded=$(newest_recorded_answer "$(show_field "$show" body)")
       fail "task $id already records a captain resolution (mode $(recorded_resolution_mode "$(show_field "$show" body)" || printf unknown)): ${recorded:-no answer text}; pass --new-question to ask a genuinely new question"
     fi
+    if [ "$existing_hold_kind" != captain ] && [ -e "$CONFIG/attention-ledger" ] \
+      && [ -z "$needs" ] && [ "$options_given" = 0 ]; then
+      fail "new captain hold on $id must declare what it asks with --needs decision|action or at least one --option; to pause work that asks nothing of the captain, use: fm-captain-hold.sh pause $id --reason ..."
+    fi
     if [ -n "$title" ]; then
       existing_title=$(show_field_value "$show" title)
       [ "$existing_title" = "$title" ] || fail "existing task $id has a different title"
     fi
   else
+    if [ -e "$CONFIG/attention-ledger" ] && [ -z "$needs" ] && [ "$options_given" = 0 ]; then
+      fail "new captain hold on $id must declare what it asks with --needs decision|action or at least one --option; to pause work that asks nothing of the captain, use: fm-captain-hold.sh pause $id --reason ..."
+    fi
     [ -n "$title" ] || fail "--title is required to create task $id"
     validate_one_line title "$title"
     if [ -z "$repo" ] && [ -n "$origin" ] && [ -f "$STATE/$origin.meta" ]; then
@@ -1693,6 +1715,47 @@ command_defer() {
   publish_parent_hold "$id" "$occurrence" needs-decision "$plain" "$until"
   attention_page publish "$id"
   printf '%s\n' "$id"
+}
+
+command_pause() {
+  local id=${1:-} reason='' until='' show state hold_kind stored_reason
+  [ "$#" -ge 1 ] || { usage >&2; exit 2; }
+  shift
+  while [ "$#" -gt 0 ]; do
+    case "$1" in
+      --reason) [ "$#" -ge 2 ] || { usage >&2; exit 2; }; shift; reason=${1:-} ;;
+      --until) [ "$#" -ge 2 ] || { usage >&2; exit 2; }; shift; until=${1:-} ;;
+      *) usage >&2; exit 2 ;;
+    esac
+    shift
+  done
+  validate_slug task-id "$id"
+  [ -n "$reason" ] || fail "reason must not be empty"
+  stored_reason=$(fm_hold_reason_encode "$reason") || fail "could not encode the hold reason"
+  if [ -n "$until" ]; then
+    case "$until" in
+      [0-9][0-9][0-9][0-9]-[0-9][0-9]-[0-9][0-9]) : ;;
+      *) fail "--until must be a YYYY-MM-DD date: $until" ;;
+    esac
+  fi
+  acquire_task_control_lock "$id"
+  require_tasks_axi
+  task_show_or_fail "$id" "task $id is absent from this home's configured backlog (data directory $DATA)"
+  state=$(show_field "$show" state)
+  [ "$state" != "done" ] || fail "task $id is already closed; there is nothing to pause"
+  hold_kind=$(show_field_value "$show" hold_kind)
+  [ "$hold_kind" != captain ] \
+    || fail "task $id is under an open captain hold; answer it, or defer it, first so pausing does not silently withdraw a question"
+  if [ -n "$until" ]; then
+    tasks_axi hold "$id" --reason "$stored_reason" --kind parked --until "$until" >/dev/null \
+      || fail "could not pause task $id"
+  else
+    tasks_axi hold "$id" --reason "$stored_reason" --kind parked >/dev/null \
+      || fail "could not pause task $id"
+  fi
+  task_show_or_fail "$id" "task $id disappeared while pausing it"
+  [ "$(show_field_value "$show" hold_kind)" = parked ] || fail "task $id did not retain its parked hold"
+  printf 'paused: %s\n' "$id"
 }
 
 # "Not sure I ever want this": record the captain's words, then trade the
@@ -2721,6 +2784,7 @@ case "${1:-}" in
   hold) shift; command_hold "$@" ;;
   answer) shift; command_answer "$@" ;;
   defer) shift; command_defer "$@" ;;
+  pause) shift; command_pause "$@" ;;
   park) shift; command_park "$@" ;;
   answers) shift; command_answers "$@" ;;
   reconcile-requests) shift; command_reconcile_requests "$@" ;;
