@@ -148,8 +148,8 @@ assert_contains "$(cat "$FM_HOME/engine/1.d/args")" 'Bash(*fm-remote-secondmate-
 decision_authority=$(bash "$ROOT/bin/fm-branch-prompt.sh" --decision | awk '/^# Authority$/{on=1;next} /^# /{if(on)exit} on')
 assert_contains "$decision_authority" 'bin/fm-update.sh' "decision Authority section bars fleet updates"
 assert_contains "$decision_authority" 'bin/fm-control.sh' "decision Authority section bars second-mate control relaunch/exit"
-assert_contains "$decision_authority" 'follow-up' "decision Authority section bars scheduling follow-ups for updates or restarts"
-assert_contains "$decision_authority" 'never' "decision Authority section states the prohibitions"
+assert_contains "$decision_authority" 'report that an update is available' "decision Authority section states the report-an-update rule"
+assert_contains "$decision_authority" 'steer any home or task other than the one this event concerns' "decision Authority section states the steer-only-this-event rule"
 assert_contains "$decision_authority" 'several homes' "decision Authority section bars messaging several homes"
 assert_contains "$(cat "$FM_HOME/engine/2.d/args")" '--max-turns 1' "a capped conversation gets one closing call"
 is "$(engine_calls) $(queued)" '2 0' "and the event is finished by it"
