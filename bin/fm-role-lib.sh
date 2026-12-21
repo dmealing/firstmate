@@ -41,7 +41,11 @@
 # whose remote.<name>.gh-resolved is base, otherwise the first remote named
 # upstream, github, or origin, reduced to lowercase host/owner/repo; a local-path remote
 # is resolved one hop through that repository's own origin, and left as
-# path:<abs> when unreadable. An unknown target never permits.
+# path:<abs> when unreadable. Because a no-mistakes gate opens pull requests
+# against the checkout's origin remote, fm_role_gate_self_publish also resolves
+# origin for every delivery mode except direct-PR, and requires both repositories
+# to be authorized whenever origin differs from the selected target. An unknown
+# target never permits.
 #
 # Public functions:
 #   fm_role_file <config-dir>            - the role file path
@@ -54,13 +58,13 @@
 #   fm_role_resolve <home> <config-dir>  - effective role; adds FM_ROLE_SOURCE
 #   fm_role_inherit_payload <home> <config-dir> <out-file>
 #                                        - stage the resolved role a parent publishes
-#   fm_role_gate_self_publish <home> <config> <project> <root> [consent]
+#   fm_role_gate_self_publish <home> <config> <project> <root> [consent] [mode]
 #                                        - 0 authorized, 1 refused, 2 not self-repo
 #
 # Global outputs: FM_ROLE (user|maintainer), FM_ROLE_SCOPE (maintainer scope),
 # FM_ROLE_SOURCE (absent|local|inherited), FM_ROLE_DIAG (narrow refusal or
-# malformed-input reason), FM_ROLE_PUB_TARGET, FM_ROLE_PUB_AUTHORITY,
-# FM_ROLE_PUB_DENIAL.
+# malformed-input reason), FM_ROLE_PUB_AUTHORITY,
+# FM_ROLE_PUB_DENIAL, FM_ROLE_PUB_HINT.
 
 # fm_role_file <config-dir>
 fm_role_file() {
@@ -222,7 +226,7 @@ fm_role_git_common_dir() {
 }
 
 # fm_role_publication_target <git-dir> - the repository a default publication
-# (gh pr/issue, a no-mistakes PR) would reach: the first remote whose
+# (such as gh pr/issue) would reach: the first remote whose
 # remote.<name>.gh-resolved is base, otherwise the first configured upstream,
 # github, or origin, normalized to host/owner/repo or path:<abs>. Empty when
 # the selected remote is unreadable or the repo has no such remote. Resolution
@@ -490,25 +494,48 @@ fm_role_inherit_payload() (
   printf 'maintainer %s\n' "$FM_ROLE_SCOPE" >"$3"
 )
 
-# fm_role_gate_self_publish <home> <config-dir> <project-dir> <code-root> [consent]
+# fm_role_target_auth <target> <consent> - print the authority phrase and
+# return 0 when <target> is authorized by <consent> or the resolved FM_ROLE
+# maintainer scope; return 1 otherwise.
+fm_role_target_auth() {
+  local target=$1 consent=${2:-}
+  if [ -n "$consent" ] && [ "$consent" = "$target" ]; then
+    printf 'task consent for %s\n' "$consent"
+    return 0
+  fi
+  if [ "$FM_ROLE" = maintainer ] && [ "$FM_ROLE_SCOPE" = "$target" ]; then
+    printf 'maintainer scope %s\n' "$target"
+    return 0
+  fi
+  return 1
+}
+
+# fm_role_gate_self_publish <home> <config-dir> <project-dir> <code-root> [consent] [mode]
 # Evaluate whether this home may run a publication contract for a task on
 # firstmate's own repository. rc 0 authorized (FM_ROLE_PUB_AUTHORITY names the
 # source: maintainer scope or task consent); rc 1 refused (FM_ROLE_PUB_DENIAL
-# names the narrow reason); rc 2 the task is not on this firstmate repository
-# and the boundary does not apply. FM_ROLE_PUB_TARGET is the normalized
-# publication target when determinable.
+# names the narrow reason, and FM_ROLE_PUB_HINT names the grant that would lift
+# it, empty on an origin refusal); rc 2 the task is not on this firstmate
+# repository and the boundary does not apply. Unless [mode] is direct-PR, an
+# origin remote that resolves to a different repository than
+# fm_role_publication_target requires both repositories to be authorized.
 fm_role_gate_self_publish() {
-  local home=$1 config=$2 proj=$3 root=$4 consent=${5:-} lineage=0
-  FM_ROLE_PUB_TARGET=
+  local home=$1 config=$2 proj=$3 root=$4 consent=${5:-} mode=${6:-} lineage=0
+  local target='' pub_auth='' origin_url='' origin_target='' origin_auth=''
+  local remedy='launch from a checkout whose origin is the authorized repository' offer=''
   # shellcheck disable=SC2034 # Output global, read by the sourcing caller.
   FM_ROLE_PUB_AUTHORITY=
   # shellcheck disable=SC2034 # Output global, read by the sourcing caller.
   FM_ROLE_PUB_DENIAL=
+  # shellcheck disable=SC2034 # Output global, read by the sourcing caller.
+  FM_ROLE_PUB_HINT=
   fm_role_self_repo "$proj" "$root" || lineage=$?
   if [ "$lineage" -eq 1 ]; then
     return 2
   fi
-  FM_ROLE_PUB_TARGET=$(fm_role_publication_target "$proj")
+  target=$(fm_role_publication_target "$proj")
+  # shellcheck disable=SC2034 # Output global, read by the sourcing caller.
+  FM_ROLE_PUB_HINT="to let this home publish to ${target:-that repository}, write 'maintainer ${target:-<host>/<owner>/<repo>}' into $config/firstmate-role (docs/configuration.md \"Firstmate role\"), or pass --upstream-consent ${target:-<host>/<owner>/<repo>} for this one task with the captain's explicit approval"
   if [ "$lineage" -eq 2 ]; then
     # shellcheck disable=SC2034 # Output global, read by the sourcing caller.
     FM_ROLE_PUB_DENIAL="cannot determine whether $proj shares firstmate's history (the code root $root has no readable history, or a shallow clone shares no root commit); fetch full history (git fetch --unshallow) before dispatching publishing work"
@@ -523,22 +550,49 @@ fm_role_gate_self_publish() {
       return 1
     fi
   fi
-  if [ -z "$FM_ROLE_PUB_TARGET" ]; then
+  if [ -z "$target" ]; then
     # shellcheck disable=SC2034 # Output global, read by the sourcing caller.
     FM_ROLE_PUB_DENIAL="this task targets firstmate's own repository but no publication target can be determined (no upstream, github, or origin remote on $proj)"
     return 1
   fi
-  if [ -n "$consent" ] && [ "$consent" = "$FM_ROLE_PUB_TARGET" ]; then
-    # shellcheck disable=SC2034 # Output global, read by the sourcing caller.
-    FM_ROLE_PUB_AUTHORITY="task consent for $consent"
-    return 0
+  if [ "$mode" != direct-PR ] && origin_url=$(git -C "$proj" remote get-url origin 2>/dev/null) && [ -n "$origin_url" ]; then
+    origin_target=$(fm_role_remote_identity "$origin_url" "$proj")
+    if [ -z "$origin_target" ]; then
+      # shellcheck disable=SC2034 # Output global, read by the sourcing caller.
+      FM_ROLE_PUB_HINT=
+      # shellcheck disable=SC2034 # Output global, read by the sourcing caller.
+      FM_ROLE_PUB_DENIAL="this task targets firstmate's own repository ($target), but the origin remote on $proj cannot be resolved to a repository identity; $remedy"
+      return 1
+    fi
   fi
-  if [ "$FM_ROLE" = maintainer ] && [ "$FM_ROLE_SCOPE" = "$FM_ROLE_PUB_TARGET" ]; then
+  pub_auth=$(fm_role_target_auth "$target" "$consent") || pub_auth=
+  if [ -z "$origin_target" ] || [ "$origin_target" = "$target" ]; then
+    if [ -n "$pub_auth" ]; then
+      # shellcheck disable=SC2034 # Output global, read by the sourcing caller.
+      FM_ROLE_PUB_AUTHORITY=$pub_auth
+      return 0
+    fi
     # shellcheck disable=SC2034 # Output global, read by the sourcing caller.
-    FM_ROLE_PUB_AUTHORITY="maintainer scope $FM_ROLE_PUB_TARGET"
-    return 0
+    FM_ROLE_PUB_DENIAL="this home runs as firstmate user/operator and holds no publication authority for $target"
+    return 1
   fi
   # shellcheck disable=SC2034 # Output global, read by the sourcing caller.
-  FM_ROLE_PUB_DENIAL="this home runs as firstmate user/operator and holds no publication authority for $FM_ROLE_PUB_TARGET"
+  FM_ROLE_PUB_HINT=
+  origin_auth=$(fm_role_target_auth "$origin_target" "$consent") || origin_auth=
+  if [ -n "$pub_auth" ] && [ -n "$origin_auth" ]; then
+    # shellcheck disable=SC2034 # Output global, read by the sourcing caller.
+    FM_ROLE_PUB_AUTHORITY="$pub_auth and $origin_auth"
+    return 0
+  fi
+  if [ -n "$pub_auth" ]; then
+    ! fm_role_target_auth "$target" '' >/dev/null || offer=$origin_target
+    FM_ROLE_PUB_DENIAL="publication target $target is authorized ($pub_auth), but origin resolves to $origin_target and this home holds no publication authority for $origin_target; $remedy"
+  elif [ -n "$origin_auth" ]; then
+    ! fm_role_target_auth "$origin_target" '' >/dev/null || offer=$target
+    FM_ROLE_PUB_DENIAL="this home holds no publication authority for $target (while origin resolves to $origin_target under $origin_auth); $remedy"
+  else
+    FM_ROLE_PUB_DENIAL="this home runs as firstmate user/operator and holds no publication authority for $target or origin $origin_target; $remedy"
+  fi
+  [ -z "$offer" ] || FM_ROLE_PUB_DENIAL="$FM_ROLE_PUB_DENIAL, or pass --upstream-consent $offer for this one task with the captain's explicit approval"
   return 1
 }
