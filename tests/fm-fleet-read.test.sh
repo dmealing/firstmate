@@ -371,6 +371,90 @@ EOF
   pass 'gate runs count this home only, attributed to tasks'
 }
 
+# write_digest <case-dir> <task> <flags-json>: a worker's change digest naming
+# one.txt in a mechanics group and leaving two.txt unlisted.
+write_digest() {
+  mkdir -p "$1/fmhome/data/$2"
+  cat > "$1/fmhome/data/$2/change-digest.json" <<JSON
+{"schema":"fm-change-digest.v1","task":"$2","pr_url":"https://gitea.example/team/app/pulls/4","forge":"gitea",
+ "summary":["Adds one file.","Adds another."],
+ "groups":[{"type":"mechanics","why":"engine change","files":["one.txt"],"size":"small","risk":"high","confidence":"medium"}],
+ "absent_expected":["prompt"],"flags":$3}
+JSON
+}
+
+test_digest_shows_one_task_with_measured_lines() {
+  local d out before
+  d=$(make_case digest)
+  printf '%s\n' harness=claude model=opus effort=high >> "$d/fmhome/state/task.meta"
+  out=$(rd "$d" digest task)
+  assert_equals '{"available":false,"reason":"no-digest"}' "$(field "$out" '{available,reason}')" 'no digest yet'
+  write_digest "$d" task '[{"rule":"Mechanics without a prompt change","reason":"engine only"}]'
+  before=$(home_digest "$d")
+  out=$(rd "$d" digest task)
+  assert_equals '"fm-fleet-read.digest.v1"' "$(field "$out" .schema)" 'schema'
+  assert_equals '{"flagged":true,"schema_ok":true,"source":"live"}' \
+    "$(field "$out" '{flagged,schema_ok,source:.provenance_source}')" 'flagged digest with live provenance'
+  assert_equals '"https://gitea.example/team/app/pulls/4"' "$(field "$out" .digest.pr_url)" 'forge URL as given'
+  assert_equals '{"effort":"high","harness":"claude","model":"opus"}' \
+    "$(field "$out" '.provenance | {harness,model,effort}')" 'provenance from the task record'
+  assert_equals '{"added":2,"files":2,"removed":0}' "$(field "$out" .provenance.lines)" 'measured branch lines'
+  assert_equals '[{"added":1,"removed":0,"type":"mechanics"}]' \
+    "$(field "$out" '[.group_lines[] | {type,added,removed}]')" 'lines per group'
+  assert_equals '["two.txt"]' "$(field "$out" .unlisted_files)" 'a changed file no group lists'
+  assert_equals "$before" "$(home_digest "$d")" 'digest wrote to the home or task copy'
+  # After cleanup only the data directory is left: the recorded provenance answers.
+  rm -f "$d/fmhome/state/task.meta"
+  printf '%s\n' '{"task":"task","model":"sonnet","lines":{"files":1,"added":1,"removed":0},"files":[{"path":"one.txt","added":1,"removed":0,"binary":false}]}' \
+    > "$d/fmhome/data/task/change-digest.provenance.json"
+  out=$(rd "$d" digest task)
+  assert_equals '{"model":"sonnet","source":"recorded"}' \
+    "$(field "$out" '{model:.provenance.model,source:.provenance_source}')" 'recorded provenance after cleanup'
+  # A live task whose local copy is gone falls back to the recorded counts.
+  printf '%s\n' kind=ship "worktree=$d/gone" > "$d/fmhome/state/task.meta"
+  out=$(rd "$d" digest task)
+  assert_equals '{"files":1,"source":"recorded"}' \
+    "$(field "$out" '{files:.provenance.lines.files,source:.provenance_source}')" 'unmeasurable live task'
+  rm -f "$d/fmhome/state/task.meta"
+  # Worker-written members of the wrong type are ignored, and unreadable flags show as flagged.
+  printf '%s\n' '{"schema":"fm-change-digest.v1","groups":[{"type":"mechanics","files":["one.txt",7,{}],"size":["small"],"risk":{}}],"flags":"oops"}' \
+    > "$d/fmhome/data/task/change-digest.json"
+  out=$(rd "$d" digest task)
+  assert_equals '{"added":1,"flagged":true}' "$(field "$out" '{flagged,added:.group_lines[0].added}')" 'mistyped members'
+  out=$(rd "$d" digests)
+  assert_equals '{"flagged":true,"risk":null,"size":null}' \
+    "$(field "$out" '.digests[0] | {flagged,size,risk}')" 'mistyped members in the listing'
+  : > "$d/fmhome/data/task/change-digest.json"
+  out=$(rd "$d" digest task)
+  assert_equals '{"available":false,"reason":"digest-unreadable"}' "$(field "$out" '{available,reason}')" 'empty digest'
+  printf 'not json\n' > "$d/fmhome/data/task/change-digest.json"
+  out=$(rd "$d" digest task)
+  assert_equals '{"available":false,"reason":"digest-unreadable"}' "$(field "$out" '{available,reason}')" 'unreadable digest'
+  pass 'digest shows the worker digest with firstmate-measured provenance and line counts'
+}
+
+test_digests_list_recent_digests() {
+  local d out before
+  d=$(make_case digests)
+  printf '%s\n' model=opus >> "$d/fmhome/state/task.meta"
+  write_digest "$d" task '[{"rule":"r","reason":"q"}]'
+  write_digest "$d" quiet '[]'
+  touch -d '@'$((NOW - 40 * 86400)) "$d/fmhome/data/quiet/change-digest.json" 2>/dev/null \
+    || touch -t "$(date -r $((NOW - 40 * 86400)) +%Y%m%d%H%M.%S)" "$d/fmhome/data/quiet/change-digest.json"
+  mkdir -p "$d/fmhome/data/broken" && printf '[1]\n' > "$d/fmhome/data/broken/change-digest.json"
+  before=$(home_digest "$d")
+  out=$(rd "$d" digests)
+  assert_equals '"fm-fleet-read.digests.v1"' "$(field "$out" .schema)" 'schema'
+  assert_equals '{"count":2,"flagged":1}' "$(field "$out" '{count,flagged}')" 'default window skips the old digest'
+  assert_equals '{"flagged":true,"forge":"gitea","live":true,"model":"opus","risk":"high","types":["mechanics"]}' \
+    "$(field "$out" '.digests[] | select(.task == "task") | {flagged,forge,live,model,risk,types}')" 'one listed digest'
+  assert_equals '{"valid":false}' "$(field "$out" '.digests[] | select(.task == "broken") | {valid}')" 'a broken digest is listed as invalid'
+  out=$(rd "$d" digests --days 60)
+  assert_equals '3' "$(field "$out" .count)" 'a wider window'
+  assert_equals "$before" "$(home_digest "$d")" 'digests wrote to the home'
+  pass 'digests lists recent change digests across the home'
+}
+
 test_refusals() {
   local d rc
   d=$(make_case refusals)
@@ -403,4 +487,6 @@ fm_test_run \
   test_validation_reports_the_newest_run_steps_and_findings \
   test_checks_summarize_and_cache_the_recorded_pr \
   test_gate_runs_cover_this_home_within_the_window \
+  test_digest_shows_one_task_with_measured_lines \
+  test_digests_list_recent_digests \
   test_refusals

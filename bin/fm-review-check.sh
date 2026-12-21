@@ -15,6 +15,8 @@
 # config/external-review-url pattern, and when spawn recorded a personal backup
 # remote, the worker copy's HEAD must already be on that remote's backup
 # namespace.
+# It also refreshes the firstmate-measured provenance beside the task's change
+# digest (fm_change_digest_stamp in bin/fm-change-digest-lib.sh), best effort.
 # In a secondmate home it publishes the child's review-ready line to the parent
 # channel (bin/fm-parent-channel-lib.sh); a main home has no channel and this is
 # a silent no-op there.
@@ -32,6 +34,8 @@ STATE="${FM_STATE_OVERRIDE:-$FM_HOME/state}"
 . "$SCRIPT_DIR/fm-parent-channel-lib.sh"
 # shellcheck source=bin/fm-dod-lib.sh
 . "$SCRIPT_DIR/fm-dod-lib.sh"
+# shellcheck source=bin/fm-change-digest-lib.sh
+. "$SCRIPT_DIR/fm-change-digest-lib.sh"
 
 if [ "$#" -ne 2 ]; then
   echo "usage: fm-review-check.sh <task-id> <review-url>" >&2
@@ -114,6 +118,8 @@ mv -f -- "$META_TMP" "$META" || exit 1
 META_TMP=
 fm_lock_release "$META_LOCK"
 META_LOCK_HELD=0
+fm_change_digest_stamp "${FM_DATA_OVERRIDE:-$FM_HOME/data}" "$ID" "$META" \
+  "${FM_CONFIG_OVERRIDE:-$FM_HOME/config}" 2>/dev/null || true
 
 READY_LINE="done [key=child-review-$ID]: child $ID review ready: $URL"
 READY_SUFFIX=

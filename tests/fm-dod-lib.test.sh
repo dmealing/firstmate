@@ -682,6 +682,25 @@ EOF
   pass "promotion keeps a scout's recorded base branch for a PR target and a local-only landing alike"
 }
 
+# A promoted scout ships like any other ship, so its instructions carry the same
+# change digest section an ordinary ship brief does.
+test_promotion_asks_for_a_change_digest() {
+  local home id meta out
+  home="$TMP_ROOT/promote-digest-home"
+  id=promote-digest
+  meta="$home/state/$id.meta"
+  mkdir -p "$home/state" "$home/data/$id"
+  printf 'window=fm-%s\nkind=scout\nworktree=/tmp/wt\n' "$id" > "$meta"
+  printf '%s\n' '# Task' "## Captain's intent" 'Fix the bug.' '' '## Firstmate spec' 'Reproduce it.' > "$home/data/$id/brief.md"
+  out=$(FM_HOME="$home" FM_STATE_OVERRIDE="$home/state" "$ROOT/bin/fm-promote.sh" "$id" --mode direct-PR --yolo off 2>&1) \
+    || fail "promoting the scout failed"$'\n'"$out"
+  grep -qx '# Change digest' "$home/data/$id/ship-instructions.md" || fail "promotion dropped the change digest section"
+  # shellcheck disable=SC2016 # Backticks are literal generated text.
+  assert_grep "write a change digest at \`$home/data/$id/change-digest.json\`" "$home/data/$id/ship-instructions.md" \
+    "promotion's change digest does not name the task data path"
+  pass "promotion asks the promoted ship for a change digest"
+}
+
 test_scout_done_is_not_gated
 test_unpushed_ship_done_is_refused
 test_no_mistakes_prevalidation_done_is_not_gated
@@ -710,6 +729,7 @@ test_non_done_lines_are_not_gated
 test_fenced_and_indented_captain_lines_are_not_intent
 test_pr_based_dod_draft_check_uses_gh_axi
 test_promotion_keeps_the_recorded_base_branch
+test_promotion_asks_for_a_change_digest
 
 # The launch role is the generated text a worker receives. It must keep the
 # skill name, so a session that registers the skill loads it by name, and must

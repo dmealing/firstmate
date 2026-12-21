@@ -1250,6 +1250,27 @@ A PR body without that section, a PR whose text cannot be read, a merge method o
 Only while the flag is present does it override the repository's own squash commit message setting; it is off by default, and with the file absent `bin/fm-pr-merge.sh` reads no PR text and sends the same merge command as before.
 The flag is a home-local preference, is not inherited by secondmate homes, and takes effect on the next merge.
 
+## Change focus (config/change-focus.md)
+
+The optional local, gitignored `config/change-focus.md` file tells ship workers which kinds of change this home cares about when they write a [change digest](change-digest.md).
+It is plain markdown in two parts: the home's change types, each with a one-line definition, and red-flag rules written in plain words.
+
+```md
+## Change types
+- prompt: instructions or prompt text a model reads.
+- mechanics: engine, rules, or game logic code.
+- metadata/schema: data shapes and recorded metadata.
+
+## Red flags
+- A mechanical or engine change where the task is about model behavior, with no prompt change, is a flag.
+```
+
+The worker reads the file when it writes the digest, groups its changes by these types, and records each rule its change trips in the digest's flags.
+A flag pauses an unattended merge for the captain, as [the change digest page](change-digest.md#focus-rules-and-the-merge-pause) describes.
+Without the file, workers use a generic default list of change types (prompt, mechanics, metadata/schema, config, tests, docs, UI) and no red-flag rules apply; `bin/fm-change-digest-lib.sh` owns that list.
+Firstmate never parses the file: the worker applies it, so a change takes effect for the next digest a worker writes.
+The file is a home-local choice and is not inherited by secondmate homes.
+
 ## No-mistakes pipeline spend (config/pipeline-spend)
 
 The optional local, gitignored `config/pipeline-spend` presence flag opts this home into recording per-task no-mistakes pipeline spend in `data/pipeline-spend.jsonl` during teardown.

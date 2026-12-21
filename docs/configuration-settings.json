@@ -1392,6 +1392,17 @@
       "section": "GitHub Enterprise hosts (config/github-hosts)"
     },
     {
+      "name": "change-focus.md",
+      "file": "config/change-focus.md",
+      "group": "pull-requests",
+      "type": "markdown",
+      "default": null,
+      "applies": "next-use",
+      "captain": false,
+      "description": "Change types and red-flag rules ship workers apply when they write a change digest.",
+      "section": "Change focus (config/change-focus.md)"
+    },
+    {
       "name": "external-review.md",
       "file": "config/external-review.md",
       "group": "pull-requests",
