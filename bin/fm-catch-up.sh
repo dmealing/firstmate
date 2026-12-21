@@ -45,7 +45,7 @@ seen=$(cat "$SEEN" 2>/dev/null) || seen=
 out=$(tail -n 20000 "$STATE/fleet-ledger.jsonl" 2>/dev/null | grep -F '"event":"decision.made"' | tail -n 500 \
   | jq -Rsr --arg seen "$seen" --arg owns "$owns" '
     def line: "- " + ((.ts // 0) | strftime("%H:%MZ")) + " " + (.task // "fleet") + ": " + (.summary // "")[0:170]
-      + (if .verdict == "failed" then " [not handled]" elif .verdict == "captain" then " [told]" else "" end);
+      + (if .verdict == "failed" then " [not handled]" elif .verdict == "interrupted" then " [cut off]" elif .verdict == "captain" then " [told]" else "" end);
     [split("\n")[] | fromjson? | select(.class != "note")] as $all
     | (if $seen == "" then [$all[] | select(.ts >= now - 86400)]
        else ([$all | to_entries[] | select(.value.decision == $seen) | .key] | last) as $at

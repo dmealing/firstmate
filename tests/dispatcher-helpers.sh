@@ -29,7 +29,9 @@ SH
 # The engine. $FM_HOME/stub-mode: decide (default), captain, follow (leaves two
 # follow-ups), silent (no DECISION line), fail (exit 1), held (wait for
 # $FM_HOME/release first, then do what it names), capped (stop at the bound on model calls until
-# resumed). Each call saves its message as engine/<n> and its arguments beside it.
+# resumed), merge (records alpha's landing), or live (the same, with its go-live
+# step). Every line of $FM_HOME/stub-ran is a command the call ran first; one
+# that starts with ! was still running at the end. Each call saves its message as engine/<n> and its arguments beside it.
 cat > "$FAKEBIN/claude" <<'SH'
 #!/usr/bin/env bash
 mkdir -p "$FM_HOME/engine"
@@ -40,6 +42,11 @@ printf '%s\n' "$msg" > "$FM_HOME/engine/$n"
 printf '%s %s\n' "$FM_SUPERVISION_ACTOR" "$FM_LEASE_HOLDER_PID" > "$FM_HOME/engine/$n.d/actor"
 printf '%s\n' "$args" > "$FM_HOME/engine/$n.d/args"
 mode=$(cat "$FM_HOME/stub-mode" 2>/dev/null || echo decide)
+while IFS= read -r ran; do
+  id="t$RANDOM$RANDOM"
+  jq -cn --arg id "$id" --arg c "${ran#!}" '{type: "assistant", message: {content: [{type: "tool_use", id: $id, name: "Bash", input: {command: $c}}]}}'
+  case "$ran" in !*) ;; *) jq -cn --arg id "$id" '{type: "user", message: {content: [{type: "tool_result", tool_use_id: $id, content: "ok"}]}}' ;; esac
+done < <(cat "$FM_HOME/stub-ran" 2>/dev/null)
 if [ "$mode" = held ]; then
   : > "$FM_HOME/engine/$n.d/started"
   i=0; while [ ! -e "$FM_HOME/release" ] && [ "$i" -lt 300 ]; do sleep 0.1; i=$((i + 1)); done
@@ -53,6 +60,11 @@ case "$mode" in
   silent) text='I looked at it.' ;;
   captain) text='DECISION {"verdict":"captain","summary":"the fix is ready","captain":"The fix is ready for review: https://example.test/pull/1","started":[],"follow_ups":[]}' ;;
   follow) text='DECISION {"verdict":"routine","summary":"waiting for the rebuild","captain":"","started":["asked for a rebuild"],"follow_ups":[{"task":"beta","state":"done","consider":"merge alpha after beta"},{"at":"2001-01-01T00:00Z","task":"alpha","consider":"check the rebuild"}]}' ;;
+  merge|live)
+    printf '{"ts":%s,"event":"task.merged","task":"alpha","via":"local"}\n' "$(date +%s)" >> "$FM_HOME/state/fleet-ledger.jsonl"
+    text='DECISION {"verdict":"routine","summary":"merged","captain":"","started":["merged it"],"follow_ups":[]'
+    [ "$mode" = merge ] || text="$text"',"go_live":"installed, restarted and checked"'
+    text="$text}" ;;
   *) text='DECISION {"verdict":"routine","summary":"nothing to do yet","captain":"","started":[],"follow_ups":[]}' ;;
 esac
 jq -cn --arg t "$text" '{type: "result", is_error: false, num_turns: 1, total_cost_usd: 0, result: $t}'
@@ -95,7 +107,7 @@ start_service() { bash "$ROOT/bin/fm-dispatcher.sh" run 2>/dev/null & service=$!
 decision() { bash "$ROOT/bin/fm-decision.sh" "$@"; }
 followup() { bash "$ROOT/bin/fm-followup.sh" "$@"; }
 engine_calls() { find "$FM_HOME/engine" -name '*.d' 2>/dev/null | wc -l | tr -d ' '; }
-queued() { grep -c . "$S/.wake-queue" 2>/dev/null || true; }
+queued() { cat "$S/.wake-queue" 2>/dev/null | grep -c . || true; }
 journal() { grep -F '"event":"decision.made"' "$S/fleet-ledger.jsonl" 2>/dev/null; }
 journal_count() { journal | wc -l | tr -d ' '; }
 event_count() { find "$S/dispatch/events" -mindepth 1 -maxdepth 1 -type d 2>/dev/null | wc -l | tr -d ' '; }

@@ -1079,6 +1079,121 @@ test_spawn_records_only_a_non_default_socket() {
   pass "a spawn records its tmux socket only when it is not the default one"
 }
 
+# --- the home's own start gate, for a dispatcher decision ---------------------
+
+# A home-local Claude Code hook on Bash, as a live session would run it.
+write_gate() {  # <home> <shell body>
+  mkdir -p "$1/.claude"
+  # shellcheck disable=SC2016 # The hook expands these.
+  printf '#!/usr/bin/env bash\ninput=$(cat)\nprintf "%%s\\n" "$input" >> "$CLAUDE_PROJECT_DIR/gate.log"\n%s\n' "$2" > "$1/gate.sh"
+  jq -n --arg run "bash \"\$CLAUDE_PROJECT_DIR/gate.sh\"" '{hooks: {PreToolUse: [
+    {matcher: "Read", hooks: [{type: "command", command: "exit 2"}]},
+    {matcher: "Bash", hooks: [{type: "command", command: $run, timeout: 2}]}]}}' > "$1/.claude/settings.local.json"
+}
+
+# Refuses while any worker has a record.
+# shellcheck disable=SC2016 # The hook expands these.
+ONE_AT_A_TIME='set -- "$CLAUDE_PROJECT_DIR"/state/*.meta
+[ ! -e "$1" ] || printf "%s" "{\"hookSpecificOutput\":{\"hookEventName\":\"PreToolUse\",\"permissionDecision\":\"deny\",\"permissionDecisionReason\":\"1 of 1 taken\"}}"'
+
+decision_spawn() {  # <case-dir> <id> [pane]
+  mkdir -p "$1/event"
+  FM_SUPERVISION_ACTOR=decision FM_LEASE_HOLDER_PID=$$ FM_DECISION_ROWS_FILE="$1/event/rows" spawn_ship "$@"
+}
+
+test_start_gate_binds_a_decision() {
+  local case_dir home out rc=0 before worktrees
+  case_dir=$(make_case gate task-a task-b task-c)
+  home="$case_dir/home"
+  write_gate "$home" "$ONE_AT_A_TIME"
+  out=$(decision_spawn "$case_dir" task-a) || rc=$?
+  expect_code 0 "$rc" "a start the gate admits was refused: $out"
+  assert_contains "$(jq -r '.tool_name + " " + .tool_input.command' "$home/gate.log")" "Bash bin/fm-spawn.sh task-a " "the gate was not given the start as a Bash call"
+  before=$(call_count "$case_dir")
+  worktrees=$(worktree_list "$case_dir")
+  out=$(decision_spawn "$case_dir" task-b "$case_dir/unused") || rc=$?
+  expect_code "$DEFER_EXIT" "$rc" "a start the gate refuses was not deferred: $out"
+  assert_contains "$out" "1 of 1 taken" "the refusal lost the gate's reason"
+  assert_nothing_created "$case_dir" "$home" task-b "$before" "$worktrees"
+  assert_contains "$(jq -r '.task + ": " + .reason' "$case_dir/event/refused")" "task-b: " "the refusal was not kept with the event"
+  before=$(wc -l < "$home/gate.log")
+  rc=0
+  out=$(spawn_ship "$case_dir" task-c) || rc=$?
+  expect_code 0 "$rc" "a live session's start changed: $out"
+  assert_equals "$before" "$(wc -l < "$home/gate.log")" "the gate ran a second time for a live session, whose own tool already ran it"
+  pass "a decision's start passes the home's own gate, and a refusal leaves the job queued"
+}
+
+test_start_gate_that_cannot_answer_refuses() {
+  local case_dir home out rc name
+  case_dir=$(make_case gate-broken task-a)
+  home="$case_dir/home"
+  for name in exit2 crash slow unreadable; do
+    case "$name" in
+      exit2) write_gate "$home" 'echo "not now" >&2; exit 2' ;;
+      crash) write_gate "$home" 'echo "bad gate" >&2; exit 1' ;;
+      slow) write_gate "$home" 'sleep 20' ;;
+      unreadable) printf '{' > "$home/.claude/settings.local.json" ;;
+    esac
+    rc=0
+    out=$(decision_spawn "$case_dir" task-a "$case_dir/unused") || rc=$?
+    expect_code "$DEFER_EXIT" "$rc" "a gate with the answer '$name' let the start through: $out"
+    assert_absent "$home/state/task-a.meta" "a gate with the answer '$name' left a record"
+  done
+  printf '{"disableAllHooks":true,"hooks":{"PreToolUse":[{"matcher":"Bash","hooks":[{"type":"command","command":"exit 2"}]}]}}' > "$home/.claude/settings.local.json"
+  rc=0
+  out=$(decision_spawn "$case_dir" task-a) || rc=$?
+  expect_code 0 "$rc" "hooks a live session would not run bound a decision: $out"
+  pass "a gate that gives no verdict refuses a decision's start"
+}
+
+decision_other() {  # <case-dir> <id>
+  FM_SUPERVISION_ACTOR=decision FM_LEASE_HOLDER_PID=$$ run_spawn "$1" "$1/home" "$1/unused" "$2" "$1/other-project" --mode no-mistakes --yolo off
+}
+
+# A relaunch is not held back by a start under way, so only the lock the gate is
+# asked under keeps the two from counting the same free place.
+test_the_gate_is_asked_under_the_machine_wide_lock() {
+  local case_dir home out rc=0 lock
+  case_dir=$(make_case gate-lock task-a)
+  home="$case_dir/home"
+  # shellcheck disable=SC2016 # The hook expands these.
+  write_gate "$home" 'set -- "$CLAUDE_PROJECT_DIR"/state/.lane-admission.lock; [ -e "$1" ] || { echo unlocked >&2; exit 2; }'
+  lock="$home/state/.lane-admission.lock"
+  out=$(decision_spawn "$case_dir" task-a) || rc=$?
+  expect_code 0 "$rc" "the gate was asked without the lock: $out"
+  assert_absent "$lock" "the lock was kept after the start"
+  pass "the gate is asked under the machine-wide lock"
+}
+
+test_two_decisions_cannot_both_pass_the_gate() {
+  local case_dir home out rc=0 hold i wt
+  case_dir=$(make_case gate-race task-a task-b)
+  home="$case_dir/home"
+  write_gate "$home" "$ONE_AT_A_TIME"
+  hold="$case_dir/hold"
+  wt=$(new_worktree "$case_dir" task-a)
+  FM_FAKE_HOLD="$hold" decision_spawn "$case_dir" task-a "$wt" > "$case_dir/a.out" 2>&1 &
+  i=0
+  while [ ! -f "$hold.reached" ]; do
+    i=$((i + 1))
+    [ "$i" -lt 400 ] || fail "the first spawn never reached its launch: $(cat "$case_dir/a.out")"
+    sleep 0.05
+  done
+  # Another project, so its own cap does not stand between them.
+  out=$(decision_other "$case_dir" task-b) || rc=$?
+  [ "$rc" -ne 0 ] || fail "a second decision started a worker while the last place was being taken: $out"
+  assert_absent "$home/state/task-b.meta" "the second decision published past the gate"
+  : > "$hold.release"
+  wait || true
+  assert_contains "$(cat "$case_dir/a.out")" "spawned task-a" "the first decision's start did not finish"
+  rc=0
+  out=$(decision_other "$case_dir" task-b) || rc=$?
+  expect_code "$DEFER_EXIT" "$rc" "the retried start took a place that was gone: $out"
+  assert_absent "$home/state/task-b.meta" "the retried start published past the gate"
+  pass "two decisions cannot both take the last place"
+}
+
 test_undeclared_capacity_keeps_dispatch_uncapped
 test_available_capacity_admits_the_worker
 test_exhausted_capacity_defers_without_leaving_anything_behind
@@ -1109,3 +1224,7 @@ test_place_held_claim_from_a_direct_relaunch_is_ignored
 test_lane_capacity_gate_is_opt_in
 test_lane_capacity_gate_defers_without_leaving_anything_behind
 test_lane_capacity_gate_refuses_an_unreadable_opt_in
+test_start_gate_binds_a_decision
+test_start_gate_that_cannot_answer_refuses
+test_the_gate_is_asked_under_the_machine_wide_lock
+test_two_decisions_cannot_both_pass_the_gate

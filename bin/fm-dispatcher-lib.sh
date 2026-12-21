@@ -18,6 +18,7 @@
 #   beat                 the epoch of the last tick
 #   running              the dispatcher took the queue; gone after the hand-back
 #   watcher              the watcher child's pid and process identity
+#   started-as           checksum of the code and settings the service runs with
 #   starts               one epoch per service start (the crash-loop check)
 #   events/<id>/         one event being handled:
 #     rows               its wake sequence numbers, one a line
@@ -33,6 +34,11 @@
 #     outcome.json       what was decided; from here on no model is needed
 #     message prompt closing result.json errors
 #                        the conversation, rewritten by each try
+#     try                the running or cut-off try's session id; gone once
+#                        what it did is in the journal
+#     stream             that try's events as they happened
+#     tried              what earlier tries that decided nothing ran
+#     refused            starts the home's start limits refused, one JSON a line
 #     done-<step>        a settle step already finished
 #   outbox/<id>.json     news Quarterdeck has not accepted yet
 #   followups/<id>.json  waiting follow-ups (bin/fm-followup.sh)
@@ -111,9 +117,37 @@ fm_dispatch_stop_engine() {  # <event-dir>
   kill -KILL "$pid" 2>/dev/null || true
 }
 
-# Remove an event's record, and its engine first.
+# Journal what a try that decided nothing had already done: whatever ended it,
+# each effect then has a line. The line's event is `<event>.<session>` and its
+# verdict `interrupted`; it lists no wakes, which stay with the event. A try that
+# ran nothing but reads leaves none. Nothing is removed until the line is written.
+fm_dispatch_journal_try() {  # <event-dir>
+  local dir=$1 state id try did line rc=0
+  fm_dispatch_stop_engine "$dir"
+  [ -s "$dir/try" ] || return 0
+  # What was decided gets the event's own line.
+  [ ! -s "$dir/outcome.json" ] || return 0
+  state=${dir%/dispatch/events/*} id=${dir##*/} try=$(cat "$dir/try")
+  # shellcheck source=bin/fm-supervision-engine-lib.sh
+  did=$( . "$_FM_DISPATCHER_LIB_DIR/fm-supervision-engine-lib.sh"; fm_supervision_engine_commands "$dir/stream") && [ -n "$did" ] || did=null
+  if [ "$did" != '[]' ] && ! fm_dispatch_journaled "$state" "$id.$try"; then
+    line=$(jq -cn --arg id "$id.$try" --arg class "$(cat "$dir/class" 2>/dev/null)" --arg rule "$(cat "$dir/rule" 2>/dev/null)" \
+      --argjson attempts "$(cat "$dir/attempts" 2>/dev/null || echo 0)" --argjson did "$did" '
+      {event: $id, class: $class, rule: $rule, attempts: $attempts, verdict: "interrupted",
+       summary: (if $did == null then "A decision was cut off and left no record of what it ran; it may have acted"
+         else "A decision was cut off after it ran: " + ($did | join("; ") | gsub("[\\n\\t]+"; " ")) end)[0:200],
+       started: [$did // [] | .[] | .[0:300]]}') || return 1
+    printf '%s\n' "$line" | FM_STATE_OVERRIDE=$state "$_FM_DISPATCHER_LIB_DIR/fm-fleet-ledger.sh" decision_made "$(cat "$dir/task" 2>/dev/null || echo -)" || return 1
+  fi
+  if [ "$did" = null ]; then echo '(no record of what it ran)' >> "$dir/tried"
+  else jq -r '.[] | gsub("[\\n\\t]+"; " ")[0:300]' <<< "$did" >> "$dir/tried"; fi || rc=1
+  [ "$rc" != 0 ] || rm -f "$dir/try"
+  return "$rc"
+}
+
+# Remove an undecided event's record, once what its last try did is journaled.
 fm_dispatch_forget() {  # <event-dir>
-  fm_dispatch_stop_engine "$1"
+  fm_dispatch_journal_try "$1" || return 1
   rm -rf "$1"
 }
 
@@ -171,6 +205,13 @@ fm_dispatcher_hand_back() {  # <state-dir> <config-dir>
   fm_dispatch_stop_watcher "$1"
   # Nothing watches follow-ups once the home is switched off.
   fm_dispatcher_enabled "$2" || FM_STATE_OVERRIDE=$1 FM_CONFIG_OVERRIDE=$2 "$_FM_DISPATCHER_LIB_DIR/fm-followup.sh" queue-all >/dev/null 2>&1 || true
+  # The session that takes over must see what a killed decision already did.
+  local dir
+  for dir in "$1/dispatch/events"/*/; do
+    if [ -s "${dir}try" ] && ! fm_dispatch_worker_live "${dir%/}"; then
+      FM_CONFIG_OVERRIDE=$2 fm_dispatch_journal_try "${dir%/}" || true
+    fi
+  done
   # Under the queue lock, so that a decision's drain falls wholly before this,
   # and is undone by it, or wholly after, and leaves the marker alone.
   # Gone before the marker is set: a decision that ends after this does the same.

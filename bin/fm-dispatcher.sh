@@ -8,6 +8,9 @@
 #   fm-dispatcher.sh status       say what it is doing; exit 0 while it owns the
 #                                 home's wakes, 1 otherwise
 #   fm-dispatcher.sh unit         print a systemd user unit for this home
+#   fm-dispatcher.sh restart-if-changed
+#                                 restart its service when the code or a setting
+#                                 changed since it started, or it is not running
 #   fm-dispatcher.sh lookout      wait until a running dispatcher is lost, then
 #                                 tell the captain
 #   fm-dispatcher.sh notice-lost  tell the captain that it is lost
@@ -44,6 +47,15 @@
 #
 # `run` exits 78 when it must not be restarted: a setting is missing, the home
 # was switched off, or it has started five times in ten minutes.
+#
+# `restart-if-changed` is what the self-update runs for each home. A running
+# dispatcher keeps the code and settings it started with, so it records a
+# checksum of both; this compares that with what is on disk. It restarts only the
+# systemd user unit that runs this home's dispatcher, never a session. The queue
+# and the events are files, and a decision under way outlives the restart, so
+# nothing is lost. Silent in a home that is not switched on; otherwise one
+# `dispatcher: ...` line. Exit 1 when a restart was due and did not happen. It
+# waits FM_DISPATCHER_RESTART_WAIT seconds (default 120) for the new one.
 set -u
 
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
@@ -57,6 +69,8 @@ CONFIG="${FM_CONFIG_OVERRIDE:-$FM_HOME/config}"
 . "$SCRIPT_DIR/fm-classify-lib.sh"
 # shellcheck source=bin/fm-dispatcher-lib.sh
 . "$SCRIPT_DIR/fm-dispatcher-lib.sh"
+# shellcheck source=bin/fm-timeout-lib.sh
+. "$SCRIPT_DIR/fm-timeout-lib.sh"
 
 DISPATCH="$STATE/dispatch"
 EVENTS="$DISPATCH/events"
@@ -75,6 +89,18 @@ number() { case "$1" in ''|*[!0-9]*) printf '%s\n' "$2" ;; *) printf '%s\n' "$1"
 beat() {
   [ -e "$DISPATCH/running" ] || : > "$DISPATCH/running"
   fm_dispatch_put "$DISPATCH/beat" "$(now)"
+}
+
+# What a running dispatcher cannot pick up by itself: the scripts it and its
+# watcher loaded, and the settings that switch it on.
+fingerprint() {
+  local name
+  {
+    cat "$SCRIPT_DIR"/*.sh "$SCRIPT_DIR"/backends/*.sh 2>/dev/null
+    for name in dispatcher fleet-ledger quarterdeck attention-ledger; do
+      [ ! -e "$CONFIG/$name" ] || { printf '%s\n' "$name"; cat "$CONFIG/$name" 2>/dev/null; }
+    done
+  } | cksum
 }
 
 # A notice about the dispatcher's own health, marked when a test caused it.
@@ -186,7 +212,7 @@ reached() {  # <task> <kinds and rules>
 
 # Make, or add to, the event for one group of rows.
 take_group() {  # <group> <task> <rows: epoch seq class rule kind lines>
-  local group=$1 task=$2 rows=$3 dir='' d first class rule words fired
+  local group=$1 task=$2 rows=$3 dir='' d first class rule words fired early
   for d in "$EVENTS"/*/; do
     [ -d "$d" ] && [ "$(cat "${d}group" 2>/dev/null)" = "$group" ] || continue
     dir=${d%/}
@@ -216,6 +242,13 @@ take_group() {  # <group> <task> <rows: epoch seq class rule kind lines>
   fi
   fired="${fired:-}
 $(awk -F '\t' '$4 ~ /^followup:/ { n = split($4, part, ":"); print part[n] }' "$d/queue")"
+  # Notifications queued before their time, as switching off does, and nothing
+  # else: put the follow-ups back to wait, and spend no conversation.
+  if [ -z "${words:-}" ] && ! awk -F '\t' '$4 !~ /^followup:/ { found = 1 } END { exit !found }' "$d/queue"; then
+    early=$(grep . <<< "$fired")
+    # shellcheck disable=SC2086 # Ids are one word each.
+    if [ -n "$early" ] && "$SCRIPT_DIR/fm-followup.sh" early $early; then fired='' class=record rule=follow-up-early; fi
+  fi
   if [ -n "${fired//$'\n'/}" ]; then
     printf '%s\n' "$fired" | cat - "$d/follow-ups" | grep . | sort -u > "$d/follow-ups.new"
     mv -f "$d/follow-ups.new" "$d/follow-ups"
@@ -356,8 +389,9 @@ take_lock() {
 }
 
 run() {
-  local reason starts away=0
+  local reason starts as away=0
   if reason=$(missing_setting); then say "$reason; not starting"; exit 78; fi
+  as=$(fingerprint)
   take_lock
   { cat "$DISPATCH/starts" 2>/dev/null; now; } | awk -v since="$(( $(now) - 600 ))" '$1 >= since' > "$DISPATCH/starts.new"
   mv -f "$DISPATCH/starts.new" "$DISPATCH/starts"
@@ -371,6 +405,7 @@ run() {
     say "started five times in ten minutes; giving up"
     exit 78
   fi
+  fm_dispatch_put "$DISPATCH/started-as" "$as"
   log "started"
   while :; do
     if reason=$(missing_setting); then
@@ -442,6 +477,69 @@ notice_lost() {
   "$SCRIPT_DIR/fm-decision.sh" flush 2>/dev/null || true
 }
 
+# The user unit that runs this home's dispatcher, whatever it is named.
+own_unit() {
+  local file home
+  for file in "${XDG_CONFIG_HOME:-$HOME/.config}"/systemd/user/*.service; do
+    grep -Eq '^ExecStart=.*fm-dispatcher\.sh"? run *$' "$file" 2>/dev/null || continue
+    home=$(sed -n 's/^Environment=\(.* \)\{0,1\}"\{0,1\}FM_HOME=\([^"]*\).*/\2/p' "$file" | tail -1)
+    [ -n "$home" ] && [ "$home" -ef "$FM_HOME" ] || continue
+    printf '%s\n' "${file##*/}"
+    return 0
+  done
+  return 1
+}
+
+service_live() {
+  local pid
+  pid=$(cat "$LOCK/pid" 2>/dev/null) && fm_pid_alive "$pid" \
+    && [ "$(cat "$LOCK/pid-identity" 2>/dev/null)" = "$(fm_pid_identity "$pid" 2>/dev/null)" ]
+}
+
+restart_if_changed() {
+  local reason name as deadline
+  fm_dispatcher_enabled "$CONFIG" || return 0
+  if reason=$(missing_setting); then
+    printf 'dispatcher: not restarted: %s\n' "$reason"
+    return 1
+  fi
+  as=$(fingerprint)
+  if service_live && [ "$(cat "$DISPATCH/started-as" 2>/dev/null)" = "$as" ]; then
+    printf 'dispatcher: already current\n'
+    return 0
+  fi
+  if ! name=$(own_unit); then
+    printf 'dispatcher: not restarted: no user service runs it; restart it by hand\n'
+    return 1
+  fi
+  if ! command -v systemctl >/dev/null 2>&1; then
+    printf 'dispatcher: not restarted: systemctl is not installed; restart %s by hand\n' "$name"
+    return 1
+  fi
+  mkdir -p "$DISPATCH" || return 1
+  # A restart on purpose is not a crash, and the new one must say it started.
+  rm -f "$DISPATCH/starts" "$DISPATCH/started-as"
+  # Over ssh the variable that finds the user's service manager can be unset.
+  export XDG_RUNTIME_DIR="${XDG_RUNTIME_DIR:-/run/user/$(id -u)}"
+  fm_run_timed 5 systemctl --user daemon-reload >/dev/null 2>&1 || true
+  # --no-block: the old one ends after the pass it is in.
+  if ! fm_run_timed 10 systemctl --user --no-block restart "$name" >/dev/null 2>&1; then
+    printf 'dispatcher: not restarted: systemctl refused to restart %s; restart it by hand\n' "$name"
+    return 1
+  fi
+  deadline=$(( $(now) + $(number "${FM_DISPATCHER_RESTART_WAIT:-}" 120) ))
+  while :; do
+    if [ -s "$DISPATCH/started-as" ] && service_live; then
+      printf 'dispatcher: restarted (%s)\n' "$name"
+      return 0
+    fi
+    [ "$(now)" -lt "$deadline" ] || break
+    sleep 0.5
+  done
+  printf 'dispatcher: not running after a restart of %s; look at it with systemctl --user status\n' "$name"
+  return 1
+}
+
 unit() {
   local login=''
   # A login kept outside the default directory is found only by its variable.
@@ -471,6 +569,7 @@ case "$1" in
   once) once ;;
   status) status ;;
   unit) unit ;;
+  restart-if-changed) restart_if_changed ;;
   notice-lost) notice_lost ;;
   lookout)
     # The newest waiter takes over, so a session's next hook ends this one.

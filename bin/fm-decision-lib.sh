@@ -149,6 +149,7 @@ fm_decision_parse() {  # <engine-result-file>
     select(type == "object" and (.verdict == "routine" or .verdict == "captain"))
     | {verdict, summary: (.summary | text)[0:200], captain: (.captain | if type == "string" then . else "" end),
        started: [.started | list[] | text | select(. != "") | .[0:300]], follow_ups: (.follow_ups | list)}
+      + (.go_live | text | if test("[^ ]") then {go_live: .[0:300]} else {} end)
     | select(.summary != "")
     | if .captain != "" then .verdict = "captain" elif .verdict == "captain" then .captain = .summary else . end' 2>/dev/null
 }

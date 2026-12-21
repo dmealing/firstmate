@@ -2337,6 +2337,28 @@ test_relaunch_refuses_the_primary_checkout_under_inherited_git_overrides() {
   pass "fm-spawn --relaunch: inherited Git overrides do not hide the project primary checkout"
 }
 
+test_decision_relaunch_passes_the_home_start_gate() {
+  local dir out rc before
+  dir=$(new_case startgate rlg1)
+  add_ship_task "$dir" rlg1 claude
+  mkdir -p "$dir/home/.claude" "$dir/event"
+  jq -n '{hooks: {PreToolUse: [{matcher: "Bash", hooks: [{type: "command",
+    command: "cat >> \"$CLAUDE_PROJECT_DIR/gate.log\"; [ -e \"$CLAUDE_PROJECT_DIR/open\" ] || { echo no place left >&2; exit 2; }"}]}]}}' \
+    > "$dir/home/.claude/settings.local.json"
+  before=$(cksum < "$dir/home/state/rlg1.meta")
+  out=$(FM_SUPERVISION_ACTOR=decision FM_LEASE_HOLDER_PID=$$ FM_DECISION_ROWS_FILE="$dir/event/rows" run_control "$dir" rlg1 relaunch --note "again"); rc=$?
+  expect_code 75 "$rc" "a relaunch the gate refuses should be deferred: $out"
+  assert_contains "$out" "no place left" "the refusal lost the gate's reason"
+  [ "$(cat "$dir/fake/command")" = claude ] || fail "a refused relaunch stopped the agent"
+  [ "$(cksum < "$dir/home/state/rlg1.meta")" = "$before" ] || fail "a refused relaunch changed the record"
+  assert_contains "$(cat "$dir/event/refused")" "no place left" "the refusal was not kept with the event"
+  touch "$dir/home/open"
+  out=$(FM_SUPERVISION_ACTOR=decision FM_LEASE_HOLDER_PID=$$ FM_DECISION_ROWS_FILE="$dir/event/rows" run_control "$dir" rlg1 relaunch --note "again"); rc=$?
+  expect_code 0 "$rc" "a relaunch the gate admits should go through: $out"
+  assert_equals 2 "$(jq -s length "$dir/home/gate.log")" "one relaunch should ask the gate once"
+  pass "fm-control relaunch: a decision's relaunch passes the home's start gate before the old agent stops"
+}
+
 test_missing_instructions_refuse_before_stopping_anything() {
   local dir out rc
   dir=$(new_case nobrief rl11)
@@ -3764,6 +3786,7 @@ SH
 }
 
 test_relaunch_off_opencode_removes_tracked_wiring
+test_decision_relaunch_passes_the_home_start_gate
 test_exit_and_relaunch_remove_the_dialog_file
 test_exit_removes_the_dialog_file_before_releasing_the_lock
 test_same_harness_relaunch_keeps_identity_and_reuses_the_endpoint

@@ -170,6 +170,8 @@
 #   FM_CONTROL_LAUNCH_WAIT       dead->alive wait after a relaunch (90)
 #   FM_CONTROL_EXIT_RETRIES      Enter retries for the exit command (3)
 set -eu
+# As given, for the start gate (bin/fm-start-gate-lib.sh).
+CONTROL_ARGV=("$@")
 
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 FM_ROOT="${FM_ROOT_OVERRIDE:-$(cd "$SCRIPT_DIR/.." && pwd)}"
@@ -247,6 +249,13 @@ SM_LIVENESS_LOCK=
 RELAUNCH_ACTIVE=0
 RELAUNCH_PHASE=start
 
+START_GATE_LOCK=
+release_start_gate() {
+  [ -n "$START_GATE_LOCK" ] || return 0
+  fm_lock_release "$START_GATE_LOCK" || true
+  START_GATE_LOCK=
+}
+
 control_cleanup() {
   local status=$?
   if [ "$RELAUNCH_ACTIVE" = 1 ] \
@@ -257,6 +266,7 @@ control_cleanup() {
     fm_lock_release "$SM_LIVENESS_LOCK" || true
     SM_LIVENESS_LOCK=
   fi
+  release_start_gate
   # Remove the dialog file while the lock is still held: once it is released,
   # the next lifecycle command for this task writes the same path.
   if [ -n "${FM_COMPOSER_DIALOG_SINK:-}" ]; then
@@ -375,6 +385,8 @@ ID=$RAW_ID
 # live lease (contract: bin/fm-lease-lib.sh; no-op in homes without leases).
 # shellcheck source=bin/fm-lease-lib.sh
 . "$SCRIPT_DIR/fm-lease-lib.sh"
+# shellcheck source=bin/fm-start-gate-lib.sh
+. "$SCRIPT_DIR/fm-start-gate-lib.sh"
 fm_lease_guard "$ID" "lifecycle control (fm-control)"
 CONTROL_LOCK="$STATE/.control-$ID.lock"
 trap control_cleanup EXIT
@@ -1339,6 +1351,12 @@ record_note() {
   esac
 }
 
+defer_start() {  # <reason>
+  echo "deferred: $ID was not relaunched and nothing was changed: $1" >&2
+  fm_start_gate_note "$ID" "$1"
+  exit "$FM_PROJECT_CAPACITY_DEFER_EXIT"
+}
+
 do_relaunch() {
   local exit_result state note_line spawn_status relaunch_place_held
   local -a spawn_args
@@ -1383,6 +1401,16 @@ do_relaunch() {
     note_line="note=none"
   fi
   safe_checkpoint
+  # A dispatcher decision passes the home's own start gate before anything
+  # changes, and keeps the lock until the new record is published.
+  if fm_start_gate_applies; then
+    if fm_start_gate_lock "$FM_HOME"; then
+      START_GATE_LOCK=$FM_START_GATE_LOCK
+      fm_start_gate_check "$SCRIPT_DIR/.." "$FM_HOME" fm-control.sh "${CONTROL_ARGV[@]}" || defer_start "this home's start gate refused it: $FM_START_GATE_REASON"
+    else
+      defer_start "another start on this machine held the lane admission lock too long"
+    fi
+  fi
   cp -p "$META" "$META_PRIOR" || die "could not preserve task $ID's durable record before relaunching"
   RELAUNCH_ACTIVE=1
   journal_write checkpoint "${CHECKPOINT_LINES[@]}" "$note_line"
@@ -1418,6 +1446,7 @@ do_relaunch() {
   if FM_CONTROL_RELAUNCH_TX="$RELAUNCH_TX" FM_CONTROL_RELAUNCH_PLACE_HELD="$relaunch_place_held" \
       "$SCRIPT_DIR/fm-spawn.sh" "${spawn_args[@]}" >/dev/null; then
     RELAUNCH_META_PUBLISHED=1
+    release_start_gate
     # $T was resolved from the record before the launch. When the recorded
     # endpoint was gone, the launch owner created a fresh one and republished
     # the record pointing at it, so every postcondition below must be read from
