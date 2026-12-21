@@ -2825,6 +2825,59 @@ SH
   pass "marked hold reasons round-trip through public reads, fleet, startup, and return without changing other fields"
 }
 
+test_pause_holds_as_parked_without_parent_channel_or_resolution() {
+  local parent mate fakebin channel out show
+  parent=$(make_home pause-parent)
+  mate=$(make_home pause-mate)
+  printf 'pause-mate\n' > "$mate/.fm-secondmate-home"
+  printf 'schema=fm-secondmate-parent.v1\nroute=local\nparent_home=%s\n' "$parent" \
+    > "$mate/.fm-secondmate-parent"
+  fakebin=$(fm_fakebin "$mate")
+  fm_fake_exit0 "$fakebin" tmux treehouse no-mistakes gh gh-axi
+  channel="$parent/state/pause-mate.status"
+
+  tasks_in "$mate" add mate-work "Queued mate work" --kind ship --repo sample --body "Mate task body." >/dev/null \
+    || fail "could not create mate-work"
+  out=$(run_captain "$mate" pause mate-work --reason "paused (waiting on upstream)" --until 2099-07-01) \
+    || fail "mate pause failed: $out"
+  assert_equals "paused: mate-work" "$out" "mate pause did not report paused: mate-work"
+  show=$(tasks_in "$mate" show mate-work --full)
+  assert_contains "$show" "hold_kind: parked" "mate pause did not set hold_kind: parked: $show"
+  assert_contains "$show" "hold_until: 2099-07-01" "mate pause did not set hold_until: $show"
+  assert_contains "$show" "body: Mate task body." "mate pause altered task body: $show"
+  assert_not_contains "$show" "Resolution recorded by" "mate pause recorded a resolution: $show"
+  [ ! -e "$channel" ] || fail "pause published onto the secondmate parent channel: $(cat "$channel")"
+  if run_captain "$mate" open mate-work >/dev/null 2>&1; then
+    fail "a paused task reported open as a captain hold"
+  fi
+
+  # Repeat pause updates reason and removes the date, still publishing nothing.
+  run_captain "$mate" pause mate-work --reason "paused indefinitely" >/dev/null \
+    || fail "repeat mate pause failed"
+  show=$(FM_ROOT_OVERRIDE="$ROOT" FM_HOME="$mate" FM_DATA_OVERRIDE="$mate/data" \
+    "$ROOT/bin/fm-tasks-axi.sh" show mate-work --full)
+  assert_contains "$show" "hold_kind: parked" "repeat mate pause lost hold_kind: parked: $show"
+  assert_contains "$show" 'hold_until: "-"' "repeat mate pause kept old hold_until: $show"
+  assert_contains "$show" 'hold_reason: "paused indefinitely"' "repeat mate pause did not update reason: $show"
+  [ ! -e "$channel" ] || fail "repeat pause published onto the secondmate parent channel: $(cat "$channel")"
+
+  # Refuses pausing an open captain hold and leaves both the hold and parent channel intact.
+  run_captain "$mate" hold mate-call --title "Choose mate route" --reason "mate route choice" --repo sample >/dev/null \
+    || fail "mate captain hold failed without attention-ledger"
+  assert_equals "1" "$(grep -c 'captain-hold-mate-call-1' "$channel")" \
+    "captain hold did not publish once on parent channel"
+  if out=$(run_captain "$mate" pause mate-call --reason "trying to pause captain call" 2>&1); then
+    fail "pause silently withdrew a mate captain hold: $out"
+  fi
+  assert_contains "$out" "answer" "refusal did not mention answer: $out"
+  assert_contains "$out" "park" "refusal did not mention park: $out"
+  assert_contains "$(tasks_in "$mate" show mate-call --full)" "hold_kind: captain" \
+    "refused pause changed hold_kind on mate-call"
+  assert_equals "1" "$(grep -c 'captain-hold-mate-call-1' "$channel")" \
+    "refused pause wrote to the parent channel"
+  pass "pause holds open work as parked without recording a resolution or publishing on the parent channel"
+}
+
 test_drain_only_probe_keeps_the_divergence_howto_for_the_real_drain
 test_answer_words_are_opt_in
 test_hold_reason_round_trips_awkward_characters
@@ -2846,6 +2899,7 @@ test_completion_replaces_a_pair_recorded_after_pr
 test_terminal_single_owner_status_decision_does_not_block_empty_inventory
 test_secondmate_hold_stays_in_authoritative_home
 test_secondmate_home_publishes_holds_and_answers
+test_pause_holds_as_parked_without_parent_channel_or_resolution
 test_secondmate_reconcile_publishes_before_request_retirement
 test_bound_channel_answers_close_at_answer_time
 test_reconcile_never_closes_through_the_keyed_answer_intake

@@ -119,7 +119,7 @@ Before asking, check the STATE CARD's waiting list: never re-ask a question alre
 Act only through firstmate's commands, each in its own tool call, and use that call's exit status and output for the outcome.
 Claim a task's lease before you change it (`bin/fm-lease.sh claim <task>`, release after) and the `backlog` lease around backlog writes.
 A refused lease means someone else is acting on that task now: do not work around it; say so and end.
-Steer a worker with `bin/fm-send.sh`; drive its lifecycle with `bin/fm-control.sh <task> interrupt|exit|relaunch`; move backlog items with `bin/fm-tasks-axi.sh`; hold an item for the captain with `bin/fm-captain-hold.sh hold <id> --reason "<reason>"`.
+Steer a worker with `bin/fm-send.sh`; drive its lifecycle with `bin/fm-control.sh <task> interrupt|exit|relaunch`; move backlog items with `bin/fm-tasks-axi.sh`; hold an item for the captain with `bin/fm-captain-hold.sh hold <id> --reason "<reason>" --needs decision|action` (or `--option`), or pause queued work that asks nothing with `bin/fm-captain-hold.sh pause <id> --reason "<reason>"`.
 A refusal from any command is a result to report with its exact reason, never something to force, retry around, or repair by hand.
 
 # Authority
