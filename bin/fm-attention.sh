@@ -164,13 +164,23 @@ rec_set() { fm_attention_rec_set "$@"; }
 
 # Every structured backlog record goes into ALL_RECORDS, so an item can name
 # the tasks its call blocks; the open captain calls are the selection publish
-# and sync act on.
+# and sync act on. The records also live in ALL_RECORDS_FILE for the duration
+# of the command: a home with a large backlog holds more records than one
+# command-line argument can carry, so item_json reads them through --slurpfile
+# instead of passing them as a single --argjson argument.
 ALL_RECORDS='[]'
+ALL_RECORDS_FILE=
 load_records() {
   ALL_RECORDS=$(FM_HOME="$FM_HOME" FM_STATE_OVERRIDE="$STATE" FM_DATA_OVERRIDE="$DATA" FM_CONFIG_OVERRIDE="$CONFIG" \
     "$SCRIPT_DIR/fm-fleet-snapshot.sh" --contribution-input 2>/dev/null \
     | jq -c '[.backlog.records[]? | select(.structured == true)]') || return 1
   [ -n "$ALL_RECORDS" ] || return 1
+  local items_dir
+  items_dir=$(fm_attention_items_dir "$STATE")
+  mkdir -p "$items_dir" || return 1
+  ALL_RECORDS_FILE=$(mktemp "$items_dir/all-records.XXXXXX") || return 1
+  printf '%s\n' "$ALL_RECORDS" > "$ALL_RECORDS_FILE" || return 1
+  trap 'rm -f -- "$ALL_RECORDS_FILE"' EXIT
 }
 captain_records() {
   jq -c '[.[] | select(.hold_kind == "captain" and .state != "done")]' <<<"$ALL_RECORDS"
@@ -182,14 +192,14 @@ captain_records() {
 # a call with nothing more recorded says so.
 item_json() {  # <record-json> <result>
   jq -c --arg result "$2" --arg home_label "$LABEL" \
-    --argjson all "$ALL_RECORDS" '
+    --slurpfile all "$ALL_RECORDS_FILE" '
     . as $r
     | ([.body_lines[]?] | to_entries
         | map(select((.value | test("^Captain hold reconciled: "))
             and (.value | sub("^Captain hold reconciled: "; "")) >= ($r.hold_set // ""))) | last) as $note
     | ($r.hold_options // []) as $options
     | ($r.hold_option_consequences // []) as $consequences
-    | ([$all[] | select((.blocked_by_ids // []) | index($r.id)) | select(.state != "done")
+    | ([$all[0][] | select((.blocked_by_ids // []) | index($r.id)) | select(.state != "done")
         | "- " + .id + (if .title then " (" + .title + ")" else "" end)]) as $blocks
     | ([$r.links[]? | select(test("^https?://"))] | unique) as $links
     | ([

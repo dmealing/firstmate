@@ -316,6 +316,31 @@ test_hold_publishes_an_item_with_context() {
   pass "a hold publishes one keyed item with options and a structured context block"
 }
 
+# A home with a large backlog holds more records than one command-line
+# argument can carry; the records must reach the item builder through a file,
+# not as a single argument, or every item fails to build and the home
+# publishes nothing.
+test_large_backlog_still_publishes() {
+  local home item body i
+  home=$(page_home big-backlog)
+  captain "$home" hold decision-call --title "Decide the big thing" --reason "captain must decide" >/dev/null \
+    || fail "hold failed"
+  body=$(head -c 4000 /dev/zero | tr '\0' 'x')
+  for i in $(seq 1 30); do
+    (cd "$home" && tasks-axi add "filler-$i" "filler $i" --kind ship --body "$body") >/dev/null \
+      || fail "could not add filler task $i"
+  done
+  (cd "$home" && tasks-axi add blocked-filler "Blocked by the call" --kind ship --blocked-by decision-call) >/dev/null \
+    || fail "could not add the blocked task"
+  attention "$home" sync || fail "sync failed on a backlog larger than one command-line argument"
+  item=$(page_item "$home" "fm:testhome:decision-call:1:$STAMP")
+  [ -n "$item" ] || fail "no item was published for a large backlog: $(cat "$home/page.json" 2>/dev/null)"
+  body=$(jq -r '.body' <<<"$item")
+  assert_contains "$body" "captain must decide" "the body lost the question"
+  assert_contains "$body" "- blocked-filler (Blocked by the call)" "the context does not name the task this call blocks"
+  pass "a backlog larger than one command-line argument still publishes"
+}
+
 test_sparse_call_says_no_more_context() {
   local home body
   home=$(page_home sparse)
@@ -1348,6 +1373,7 @@ test_list_read_recheck_and_later_use_per_response_ids() {
 
 test_flag_absent_touches_nothing
 test_hold_publishes_an_item_with_context
+test_large_backlog_still_publishes
 test_sparse_call_says_no_more_context
 test_action_kind_and_capabilities
 test_answer_settles_and_new_question_guard
