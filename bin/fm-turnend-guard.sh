@@ -22,6 +22,11 @@
 # See docs/turnend-guard.md for the per-harness mechanics, validation evidence,
 # and fail-open tradeoffs.
 #
+# Every stop this guard judges is also asked, by bin/fm-turn-wait.sh check, what
+# the turn waits on from the captain. A miss blocks like missing supervision
+# does, and both messages are printed when both apply. The Cursor and agy
+# adapters ask before they park, so --cursor and --agy skip it here.
+#
 # Ships with TRACKED harness hook files at the repo root, so this file is
 # checked out into every worktree of this repo: the primary checkout, every
 # secondmate home (treehouse-leased or git-cloned), and any crewmate/scout task
@@ -101,6 +106,9 @@ WATCH="$SCRIPT_DIR/fm-watch.sh"
 CLAUDE_MODE=0
 CURSOR_MODE=0
 AGY_MODE=0
+# How the EXIT trap asks bin/fm-turn-wait.sh: empty until this stop is known to
+# be this guard's to judge, then `first`, or `continued` when it cannot block.
+TURN_WAIT=
 SYNC_WAIT_MS=${FM_CLAUDE_AUTOARM_SYNC_WAIT_MS:-800}
 EPOCH_FRESH=${FM_CLAUDE_AUTOARM_EPOCH_FRESH:-15}
 BLOCK_BUDGET=${FM_CLAUDE_TURNEND_BLOCK_BUDGET:-3}
@@ -128,8 +136,8 @@ allow_exit() {
 # continuation and idle otherwise. Claude runs Stop hooks in parallel, so a
 # second Stop writer could land after this one and flip the verdict.
 # shellcheck disable=SC2329 # Invoked by the EXIT trap below.
-record_parent_stop_state() {
-  local status=$? pointer="$FM_ROOT/.fm-busy-stop" key value writer='' state='' id='' gen='' verdict=idle event=stop
+record_parent_stop_state() {  # <status>
+  local status=$1 pointer="$FM_ROOT/.fm-busy-stop" key value writer='' state='' id='' gen='' verdict=idle event=stop
   [ "$CLAUDE_MODE" -eq 1 ] || return 0
   [ -f "$pointer" ] && [ ! -L "$pointer" ] || return 0
   while IFS='=' read -r key value; do
@@ -147,7 +155,20 @@ record_parent_stop_state() {
   fi
   "$writer" apply "$state" "$id" "$verdict" --gen "$gen" --source claude-hook --event "$event" >/dev/null 2>&1 || true
 }
-trap record_parent_stop_state EXIT
+
+# shellcheck disable=SC2329 # Invoked by the EXIT trap below.
+finish_stop() {
+  local status=$? turn_wait_status=0
+  trap - EXIT
+  case "$TURN_WAIT" in
+    first) "$SCRIPT_DIR/fm-turn-wait.sh" check </dev/null >/dev/null || turn_wait_status=$? ;;
+    continued) "$SCRIPT_DIR/fm-turn-wait.sh" check --continued </dev/null >/dev/null 2>&1 || true ;;
+  esac
+  [ "$turn_wait_status" -ne 2 ] || status=2
+  record_parent_stop_state "$status"
+  exit "$status"
+}
+trap finish_stop EXIT
 
 # shellcheck source=bin/fm-supervision-lib.sh
 . "$SCRIPT_DIR/fm-supervision-lib.sh"
@@ -184,7 +205,9 @@ STOP_HOOK_ACTIVE=$(printf '%s' "$PAYLOAD" | jq -r '
   else false
   end
 ' 2>/dev/null) || allow_exit
+[ "$CURSOR_MODE" -eq 1 ] || [ "$AGY_MODE" -eq 1 ] || TURN_WAIT=first
 if [ "$CLAUDE_MODE" -eq 0 ] && [ "$AGY_MODE" -eq 0 ] && [ "$STOP_HOOK_ACTIVE" = "true" ]; then
+  [ -z "$TURN_WAIT" ] || TURN_WAIT=continued
   allow_exit
 fi
 
@@ -575,6 +598,8 @@ budget_account_current_epoch block || block_stop
 terminal_fail_open
 terminal_status=$?
 if [ "$terminal_status" -eq 0 ]; then
+  # Exit 2 would drop the systemMessage below, which matters more.
+  TURN_WAIT=continued
   if [ "$FM_SUP_IN_FLIGHT" -gt 0 ]; then
     NEED_DESC="$FM_SUP_IN_FLIGHT task(s) in flight"
   elif [ "$FM_SUP_SOURCES" -gt 0 ]; then

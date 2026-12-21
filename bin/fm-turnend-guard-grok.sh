@@ -59,7 +59,11 @@ if [ "$CAPABILITY" = native ]; then
 fi
 
 # Only a genuine pre-native payload reaches this bounded compatibility path.
-[ -n "${GROK_TURNEND_GUARD_ACTIVE:-}" ] && exit 0
+if [ -n "${GROK_TURNEND_GUARD_ACTIVE:-}" ]; then
+  # Uses up what the resumed turn declared.
+  "$ROOT/bin/fm-turn-wait.sh" check --continued </dev/null >/dev/null 2>&1 || true
+  exit 0
+fi
 SESSION_ID=$(printf '%s' "$PAYLOAD" | jq -er '
   .sessionId | select(type == "string" and length > 0)
 ' 2>/dev/null) || exit 0
@@ -76,10 +80,13 @@ REASON=$(cat "$ERR" 2>/dev/null || true)
 [ -n "$REASON" ] || REASON='tasks in flight, no live watcher - repair missing watcher supervision according to the session-start operating block before ending the turn'
 # shellcheck source=bin/fm-operational-input.sh
 . "$ROOT/bin/fm-operational-input.sh"
-fm_operational_input_encode turn-end-guard \
-  "TURN WOULD END BLIND - supervision is off. Repair missing watcher supervision according to the session-start operating block before ending the turn.
+case "$REASON" in
+  'TURN NOT DECLARED'*) : ;;
+  *) REASON="TURN WOULD END BLIND - supervision is off. Repair missing watcher supervision according to the session-start operating block before ending the turn.
 
-$REASON" \
+$REASON" ;;
+esac
+fm_operational_input_encode turn-end-guard "$REASON" \
   PROMPT || exit 0
 
 GROK_TURNEND_GUARD_ACTIVE=1 \

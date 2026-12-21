@@ -59,6 +59,11 @@
 #       FM_QUARTERDECK_KEY_OCCURRENCE, and FM_QUARTERDECK_KEY_STAMP; returns 1
 #       for anything else.
 #
+#   fm_quarterdeck_parse_notice <key>
+#       Splits a notice's key, `fm-news:<home-id>:<id>`, into
+#       FM_QUARTERDECK_KEY_HOME and FM_QUARTERDECK_NOTICE_ID; returns 1 for
+#       anything else. A notice has no per-key record.
+#
 #   fm_quarterdeck_source_id <home-id>
 #       Prints the answer listener's process-event source id,
 #       `quarterdeck-<home-id>`.
@@ -91,6 +96,8 @@ FM_QUARTERDECK_KEY_TASK=
 FM_QUARTERDECK_KEY_OCCURRENCE=
 # shellcheck disable=SC2034
 FM_QUARTERDECK_KEY_STAMP=
+# shellcheck disable=SC2034
+FM_QUARTERDECK_NOTICE_ID=
 
 fm_quarterdeck_slug_valid() {  # <value>
   case "${1-}" in
@@ -234,6 +241,20 @@ fm_quarterdeck_parse_key() {  # <key>
   FM_QUARTERDECK_KEY_OCCURRENCE=$occurrence
   # shellcheck disable=SC2034
   FM_QUARTERDECK_KEY_STAMP=$stamp
+}
+
+fm_quarterdeck_parse_notice() {  # <key>
+  local rest
+  FM_QUARTERDECK_KEY_HOME=
+  FM_QUARTERDECK_NOTICE_ID=
+  case "${1-}" in fm-news:*:*) ;; *) return 1 ;; esac
+  rest=${1#fm-news:}
+  fm_quarterdeck_slug_valid "${rest%%:*}" || return 1
+  fm_quarterdeck_slug_valid "${rest#*:}" || return 1
+  # shellcheck disable=SC2034  # Read by the scripts that source this library.
+  FM_QUARTERDECK_KEY_HOME=${rest%%:*}
+  # shellcheck disable=SC2034
+  FM_QUARTERDECK_NOTICE_ID=${rest#*:}
 }
 
 fm_quarterdeck_source_id() {  # <home-id>

@@ -482,6 +482,30 @@ async function claimSessionstartMessage(
   return sessionstartMessage(generation, result);
 }
 
+// A turn that only missed its declaration (bin/fm-turn-wait.sh) has healthy
+// supervision, so its message goes out without the supervision lead-in.
+function guardFollowupText(stderr: string): string {
+  if (stderr.startsWith("TURN NOT DECLARED")) return stderr;
+  return "TURN WOULD END BLIND - supervision is off. " +
+    "The watcher cycle is missing, failed, or unhealthy. Follow the harness recovery instruction below before ending the turn.\n\n" +
+    stderr;
+}
+
+// The follow-up turn is never held again, so what it declared is used up here
+// and cannot stand in for the next turn's declaration.
+function useUpDeclaration(): Promise<void> {
+  return new Promise((done) => {
+    const invocation = firstmateShellInvocation(`${root}/bin/fm-turn-wait.sh`, ["check", "--continued"]);
+    try {
+      const child = spawn(invocation.command, invocation.args, { stdio: "ignore" });
+      child.on("error", () => done());
+      child.on("close", () => done());
+    } catch {
+      done();
+    }
+  });
+}
+
 function runGuard(): Promise<{ code: number; stderr: string }> {
   return new Promise((resolveResult) => {
     const invocation = firstmateShellInvocation(`${root}/bin/fm-turnend-guard.sh`, []);
@@ -650,6 +674,7 @@ export default function (pi: ExtensionAPI) {
   pi.on("agent_settled", async () => {
     if (guardFollowupActive) {
       guardFollowupActive = false;
+      await useUpDeclaration();
       return;
     }
 
@@ -660,9 +685,7 @@ export default function (pi: ExtensionAPI) {
     try {
       const content = encodeFirstmateOperationalInput(
         "turn-end-guard",
-        "TURN WOULD END BLIND - supervision is off. " +
-          "The watcher cycle is missing, failed, or unhealthy. Follow the harness recovery instruction below before ending the turn.\n\n" +
-          result.stderr,
+        guardFollowupText(result.stderr),
       );
       await pi.sendUserMessage(content, { deliverAs: "followUp" });
     } catch {
