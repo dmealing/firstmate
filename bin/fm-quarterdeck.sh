@@ -159,7 +159,7 @@ probe_capabilities() {
       offered=${offered#*\(}
       offered=${offered%%\)*}
       offered=" ${offered//,/ } "
-      for action in now next drop; do
+      for action in now next drop already_done; do
         case "$offered" in *" $action "*) STANDARD_ACTIONS="$STANDARD_ACTIONS $action" ;; esac
       done
       ;;

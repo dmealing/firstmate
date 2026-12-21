@@ -96,6 +96,7 @@ cmd=${1:-}
 shift || true
 offered='backlog, someday, recheck'
 case "$caps" in *" priority-actions "*) offered="$offered, now, next, drop" ;; esac
+case "$caps" in *" already-done "*) offered="$offered, already_done" ;; esac
 case "$cmd ${1:-}" in
   "add --help")
     printf 'flags:\n'
@@ -454,6 +455,11 @@ test_action_kind_and_capabilities() {
   item=$(page_item "$home" fm:testhome:plug-in:1:$STAMP)
   [ "$(jq -c '.actions' <<<"$item")" = '["backlog","someday","recheck","now","next","drop"]' ] \
     || fail "the new standard answers were not offered: $item"
+  FAKE_QUARTERDECK_CAPS="action actions priority-actions already-done" captain "$home" hold plug-in \
+    --reason "captain must plug in the last drive" >/dev/null || fail "fourth hold failed"
+  item=$(page_item "$home" fm:testhome:plug-in:1:$STAMP)
+  [ "$(jq -c '.actions' <<<"$item")" = '["backlog","someday","recheck","now","next","drop","already_done"]' ] \
+    || fail "Already done was not offered: $item"
   pass "an action call publishes as an action item only when the page command offers it"
 }
 
@@ -791,6 +797,98 @@ test_a_refused_release_keeps_the_previous_priority() {
 
 # Answers Drop on drop-me, held for the captain, and asserts it is refused with
 # the given reason, left held, and not retried.
+# The answer texts are the ones Quarterdeck's formatAlreadyDoneText writes: its
+# default sentence, or its label in front of what the captain typed. Every task
+# is a held work item, whose recorded close mode would release it to start.
+test_listener_closes_already_done_as_done() {
+  local home show capture task before
+  home=$(page_home already-done)
+  for task in work-a work-b work-c; do
+    (cd "$home" && tasks-axi add "$task" "Build $task" --kind ship --repo sample) >/dev/null \
+      || fail "could not add $task"
+    captain "$home" hold "$task" --reason "captain must say what to do with $task" --needs decision >/dev/null || fail "hold failed"
+  done
+  FAKE_QUARTERDECK_ACTION=already_done page_cli "$home" answer fm:testhome:work-a:1:$STAMP "Already done: this work is already finished"
+  FAKE_QUARTERDECK_ACTION=already_done page_cli "$home" answer fm:testhome:work-b:1:$STAMP "Already done: merged last night"
+  FAKE_QUARTERDECK_ACTION=already_done page_cli "$home" answer fm:testhome:work-c:1:$STAMP "already done in the spring release"
+  arm_listener "$home"
+  run_listener_once "$home" quarterdeck-testhome >/dev/null
+  for task in work-a work-b work-c; do
+    show=$(tasks_in "$home" show "$task" --full)
+    assert_contains "$show" "state: done" "Already done did not close $task: $show"
+    assert_contains "$show" "Already done: close it as finished" "Already done did not record its answer: $show"
+    assert_not_contains "$show" "Resolution mode: released" "Already done released $task to start: $show"
+    assert_not_contains "$show" "will not be done" "Already done was recorded as a drop: $show"
+    [ "$(item_status "$home" "fm:testhome:$task:1:$STAMP")" = closed ] || fail "the applied answer for $task left its item open"
+    assert_result "$home" "$task" "closed as already done; your answer is recorded"
+  done
+  assert_not_contains "$(tasks_in "$home" show work-a --full)" "Captain note:" "the page's default text became a captain note"
+  assert_contains "$(tasks_in "$home" show work-b --full)" "Captain note: merged last night" "the captain's note was lost"
+  assert_contains "$(tasks_in "$home" show work-c --full)" "Captain note: already done in the spring release" "the captain's own wording was lost"
+  capture=$(find "$home/state" -type f -name '*.result' -exec grep -l 'merged last night' {} + | head -n 1)
+  [ -n "$capture" ] || fail "no capture was kept to replay"
+  before=$(tasks_in "$home" show work-b --full)
+  replay_capture "$home" "$(cat "$capture")" >/dev/null 2>&1 || true
+  assert_equals "$before" "$(tasks_in "$home" show work-b --full)" "a replay applied Already done again"
+  assert_result "$home" work-b "closed as already done; your answer is recorded"
+  pass "Already done closes a held work item as done, with the captain's note, and never releases or drops it"
+}
+
+# An answer action newer than this home, and an answer that carries no text.
+test_an_answer_this_home_does_not_know_stays_held_and_says_so() {
+  local home main show notes
+  home=$(page_home unknown-answer)
+  main=$(close_home "$home")
+  captain "$home" hold pick-a --title "Pick a" --reason "captain must decide a" --repo sample --needs decision >/dev/null \
+    || fail "hold failed"
+  FAKE_QUARTERDECK_ACTION=teleport page_cli "$home" answer fm:testhome:pick-a:1:$STAMP "Move it to the other yard"
+  arm_listener "$home"
+  run_listener_once "$home" quarterdeck-testhome >/dev/null
+  show=$(tasks_in "$home" show pick-a --full)
+  assert_contains "$show" "hold_kind: captain" "an unknown answer released the hold: $show"
+  assert_not_contains "$show" "Resolution mode:" "an unknown answer was recorded as applied: $show"
+  assert_result "$home" pick-a 'not applied: this home does not know the answer "teleport"; it stays held'
+  [ "$(item_status "$home" "fm:testhome:pick-a:1:$STAMP")" = answered ] || fail "an unknown answer retired its item"
+  notes=$(inbox_notes "$main")
+  assert_contains "$notes" "Move it to the other yard" "the main home never heard of an answer nobody applied: $notes"
+  rm -f "$home/once.done"
+  FM_QUARTERDECK_RETRY_SECONDS=0 run_listener_once "$home" quarterdeck-testhome >/dev/null
+  assert_equals "$notes" "$(inbox_notes "$main")" "an unknown answer was handed over again on a retry"
+  replay_capture "$home" "$(jq -cn --arg st "$STAMP" '{items: [{key:"fm:testhome:pick-a:1:\($st)", task:"pick-a",
+    occurrence:1, trigger:"answer", mode:"done", answer:"", action:"", answeredAt:"", snoozedUntil:"", responseId:""}]}')" \
+    >/dev/null 2>&1 || true
+  assert_result "$home" pick-a "not applied: the answer has no text; it stays held"
+  assert_contains "$(tasks_in "$home" show pick-a --full)" "hold_kind: captain" "an empty answer released the hold"
+  pass "an answer this home does not know, or one with no text, stays held and says it was not applied"
+}
+
+# Already done on a notice closes it. An open home is told, with nothing to do;
+# a home closed on purpose needs nobody.
+test_already_done_on_a_notice_asks_for_nothing() {
+  local home main="" where caps="wait response result-text" key=fm-news:testhome:crash notes
+  for where in open closed; do
+    home=$(page_home "notice-done-$where")
+    [ "$where" = open ] || main=$(close_home "$home")
+    printf 'Body.\n' | FAKE_QUARTERDECK_CAPS=$caps quarterdeck "$home" news crash "Title" || fail "could not post the notice"
+    FAKE_QUARTERDECK_CAPS=$caps page_cli "$home" answer "$key" "Already done: restarted it" --action already_done
+    rm -f -- "$home/state/.wake-queue"
+    arm_listener "$home"
+    FAKE_QUARTERDECK_CAPS=$caps run_listener_once "$home" quarterdeck-testhome >/dev/null
+    jq -e '.status == "closed" and .result == "closed as already done" and .ackedResponse == .responseId' \
+      <<<"$(page_item "$home" "$key")" >/dev/null || fail "the notice was not settled: $(page_item "$home" "$key")"
+    notes=$(inbox_notes "$home")
+    if [ "$where" = open ]; then
+      assert_contains "$notes" "restarted it" "the captain's words on the notice were lost: $notes"
+      assert_not_contains "$notes" "act on it" "Already done was handed over as work: $notes"
+    else
+      assert_not_contains "$notes" "restarted it" "a closed home was handed a settled notice: $notes"
+      assert_not_contains "$(inbox_notes "$main")" "restarted it" "the main home was told of a settled notice"
+      [ ! -s "$home/state/.wake-queue" ] || fail "a settled notice woke the closed home: $(cat "$home/state/.wake-queue")"
+    fi
+  done
+  pass "Already done on a notice settles it and asks nobody for work"
+}
+
 check_drop_refused() {  # <home> <reason>
   local home=$1 key=fm:testhome:drop-me:1:$STAMP show
   captain "$home" hold drop-me --reason "captain must say whether to keep it" --needs decision >/dev/null || fail "hold failed"
@@ -2308,6 +2406,9 @@ test_sync_resolves_closed_calls_and_snoozes_dated_ones
 test_park_records_and_replays
 test_listener_applies_page_answers
 test_listener_applies_now_next_and_drop
+test_listener_closes_already_done_as_done
+test_an_answer_this_home_does_not_know_stays_held_and_says_so
+test_already_done_on_a_notice_asks_for_nothing
 test_page_button_text_is_never_a_captain_note
 test_a_priority_that_could_not_be_set_is_reported
 test_a_refused_release_keeps_the_previous_priority
