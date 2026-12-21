@@ -910,6 +910,12 @@ test_claude_hooks_semantic_lifecycle() {
   # The rm-guard (docs/rm-guard.md) rides the same file, and its command runs.
   guard=$(jq -r '.hooks.PreToolUse[] | select(.matcher == "Bash") | .hooks[].command' "$settings")
   printf '%s' '{"tool_input":{"command":"ls"}}' | bash -c "$guard" || fail "the worker's rm-guard hook command does not run: $guard"
+  # The permission-prompt hook (docs/permission-prompts.md) answers for this home and task.
+  guard=$(jq -r '.hooks.PermissionRequest[].hooks[].command' "$settings")
+  printf 'approve\n' >"$HOME_DIR/config/permission-prompts"
+  printf '%s' '{"hook_event_name":"PermissionRequest","tool_name":"Bash","tool_input":{"command":"ls"}}' | bash -c "$guard" \
+    | jq -e '.hookSpecificOutput.decision.behavior == "allow"' >/dev/null || fail "the worker's permission hook command does not run: $guard"
+  [ "$(jq -r .session "$state/permission-prompts/log.jsonl")" = "$id" ] || fail "the worker's permission hook did not record its task"
 
   out=$(classify claude "$id" "$state")
   [ "$out" = "busy fm-spawn" ] || fail "seed after spawn must be 'busy fm-spawn', got '$out'"

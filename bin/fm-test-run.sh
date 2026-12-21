@@ -296,7 +296,7 @@ family_for_basename() {
     fm-arm-pretool-check.test.sh|fm-ask-user-authority.test.sh|\
     fm-bearings-board.test.sh|\
     fm-brief.test.sh|fm-dod-lib.test.sh|fm-merge-local.test.sh|fm-vendor-auth-probe.test.sh|\
-    fm-calm-pi-extension.test.sh|fm-cd-pretool-check.test.sh|fm-rm-pretool-check.test.sh|\
+    fm-calm-pi-extension.test.sh|fm-cd-pretool-check.test.sh|fm-rm-pretool-check.test.sh|fm-permission.test.sh|\
     fm-classify-decision-key.test.sh|\
     fm-composer-ghost.test.sh|fm-composer-lib.test.sh|\
     fm-crew-state.test.sh|fm-captain-hold-lifecycle.test.sh|\
@@ -1463,6 +1463,10 @@ families_for_changed_path() {
       ;;
     bin/fm-rm-command-policy.mjs|bin/fm-rm-pretool-check.sh)
       printf '%s\n' __script__:fm-rm-pretool-check.test.sh
+      printf '%s\n' __script__:fm-permission-prompt-live-e2e.test.sh
+      ;;
+    bin/fm-permission-hook.sh|bin/fm-permission.sh|bin/fm-permission-lib.sh)
+      printf '%s\n' __script__:fm-permission.test.sh
       printf '%s\n' __script__:fm-permission-prompt-live-e2e.test.sh
       ;;
     tests/fixtures/fm-claude-request-capture.py)

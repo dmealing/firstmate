@@ -81,6 +81,9 @@ The shared no-mistakes gate lifecycle boundary is summarized in [architecture.md
 | `fm-kimi-turnend-hook.sh` | Surgically install or remove Kimi's guarded global crew turn-end hook                |
 | `fm-arm-pretool-check.sh` | Stable PreToolUse transport for the watcher-arm command policy (docs/arm-pretool-check.md) |
 | `fm-arm-command-policy.mjs` | Semantic owner of the watcher-arm PreToolUse policy (docs/arm-pretool-check.md)   |
+| `fm-permission-hook.sh`  | PermissionRequest hook that settles a permission prompt by `config/permission-prompts` ([contract](permission-prompts.md)) |
+| `fm-permission.sh`       | List and answer the permission prompts sessions are stopped at, and read the record of past ones ([contract](permission-prompts.md)) |
+| `fm-permission-lib.sh`   | Shared records of waiting and finished permission prompts, sourced by both scripts above |
 | `fm-rm-pretool-check.sh` | PreToolUse hook that refuses a possibly-empty-variable `rm` before Claude Code prompts for it (docs/rm-guard.md) |
 | `fm-rm-command-policy.mjs` | Semantic owner of the rm-guard policy and its rewrite (docs/rm-guard.md) |
 | `fm-subagent-pretool-check.sh` | Primary-home delegation-shape PreToolUse guard (docs/subagent-guard.md) |

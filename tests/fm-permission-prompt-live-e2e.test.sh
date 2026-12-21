@@ -14,6 +14,11 @@
 # the guard is still needed; the guard refuses it with no prompt; and the rewrite
 # it hands back, like a literal path, runs with no prompt.
 #
+# The permission-prompt hook (docs/permission-prompts.md), against the same prompt
+# with no rm-guard: each setting settles it, an answer reaches it with no key
+# pressed, and a prompt settled on screen closes its record. The decision engine
+# is a stub, so this says nothing about how good a real decision is.
+#
 # Enabled by default wherever claude, tmux, jq, node and python3 are installed;
 # FM_PERMISSION_PROMPT_LIVE=1 makes an absent tool a failure, and =0 skips.
 set -eu
@@ -38,14 +43,16 @@ stop_sessions() {
 # lib.sh's own EXIT trap is fm_test_cleanup; this one replaces it, so it must run it too.
 trap 'stop_sessions; fm_test_cleanup' EXIT
 
-# start_session <label> <settings-json> <command>: start one session that is asked
-# to run <command>, with S naming a scratch folder that holds 1.md, 2.md and keep.md.
+# start_session <label> <settings-json> <command> [<step-json>]: start one session
+# that is asked to run <command>, or to make the tool call in <step-json>, with S
+# naming a scratch folder that holds 1.md, 2.md and keep.md.
 start_session() {
   local lab=$TMP_ROOT/lab/$1
   mkdir -p "$lab/config" "$lab/home" "$lab/work/notes"
   touch "$lab/work/notes/1.md" "$lab/work/notes/2.md" "$lab/work/notes/keep.md" "$lab/results"
   printf '%s\n' "$2" >"$lab/settings.json"
-  jq -n --arg command "$3" '{name: "Bash", input: {command: $command, description: "Remove two scratch notes"}}' >"$lab/step.json"
+  [ -z "${4:-}" ] || printf '%s\n' "$4" >"$lab/step.json"
+  [ -n "${4:-}" ] || jq -n --arg command "$3" '{name: "Bash", input: {command: $command, description: "Remove two scratch notes"}}' >"$lab/step.json"
   jq -n --arg work "$lab/work" '{hasCompletedOnboarding: true, theme: "dark", bypassPermissionsModeAccepted: true,
     projects: {($work): {hasTrustDialogAccepted: true, hasCompletedProjectOnboarding: true}},
     customApiKeyResponses: {approved: ["k-ant-synthetic-only"], rejected: []}}' >"$lab/config/.claude.json"
@@ -115,3 +122,90 @@ for label in rewritten literal; do
   [ "$(notes "$label")" = 'keep.md ' ] || fail "the $label removal left: $(notes "$label"); result: $RESULT"
 done
 pass "Claude Code $CLAUDE_VERSION: the rewrite and a literal path run with no prompt"
+
+# hooked <label> <setting> [<decision>]: settings that register the prompt hook the
+# way bin/fm-spawn.sh does, for a home of its own whose engine says <decision>.
+hooked() {
+  local lab=$TMP_ROOT/lab/$1
+  mkdir -p "$lab/fm/state" "$lab/fm/config"
+  printf '%s\n' "$2" >"$lab/fm/config/permission-prompts"
+  jq -cn --arg result "${3:-}" '{type: "result", subtype: "success", is_error: false, result: $result}' >"$lab/fm/decision"
+  printf '#!/bin/sh\ncat %s\n' "$lab/fm/decision" >"$lab/fm/engine"
+  chmod +x "$lab/fm/engine"
+  jq -cn --arg hook "FM_HOME='$lab/fm' FM_SUPERVISION_ENGINE_CLAUDE_BIN='$lab/fm/engine' exec '$ROOT/bin/fm-permission-hook.sh' --task '$1'" \
+    '{skipDangerousModePermissionPrompt: true, hooks: {PermissionRequest: [{hooks: [{type: "command", command: $hook, timeout: 86400}]}]}}'
+}
+permission() { FM_HOME="$TMP_ROOT/lab/$1/fm" "$ROOT/bin/fm-permission.sh" "${@:2}"; }
+# waiting_id <label>: the id of the one prompt that session is stopped at.
+waiting_id() {
+  local id
+  for _ in $(seq 1 300); do
+    id=$(permission "$1" list | jq -r '.prompts[0].id // empty')
+    [ -z "$id" ] || { printf '%s\n' "$id"; return 0; }
+    sleep 0.1
+  done
+  screen "$1" >&2
+  fail "claude $CLAUDE_VERSION showed no prompt to the hook for $1"
+}
+# expect_end <label> <notes left> <record>: the command ran or not, and how the
+# prompt was recorded.
+expect_end() {
+  for _ in $(seq 1 300); do
+    [ ! -s "$TMP_ROOT/lab/$1/results" ] || [ "$(permission "$1" log | jq '.entries | length')" = 0 ] || break
+    sleep 0.1
+  done
+  RESULT=$(cat "$TMP_ROOT/lab/$1/results")
+  [ -n "$RESULT" ] || { screen "$1" >&2; fail "claude $CLAUDE_VERSION never finished $1"; }
+  [ "$(notes "$1")" = "$2" ] || fail "claude $CLAUDE_VERSION, $1: left $(notes "$1"); result: $RESULT"
+  [ "$(permission "$1" log | jq -r '.entries[0] | "\(.answer) \(.by)"')" = "$3" ] \
+    || fail "claude $CLAUDE_VERSION, $1: recorded $(permission "$1" log)"
+  [ "$(permission "$1" list | jq '.prompts | length')" = 0 ] || fail "claude $CLAUDE_VERSION, $1: still listed as waiting"
+}
+
+QUESTION='{"name":"AskUserQuestion","input":{"questions":[{"question":"Which color?","header":"Color","multiSelect":false,
+  "options":[{"label":"Blue","description":"b"},{"label":"Green","description":"g"}]}]}}'
+
+start_session approve "$(hooked approve approve)" "$SHAPE"
+start_session decide-allow "$(hooked decide-allow decide 'DECISION: allow - its own notes')" "$SHAPE"
+start_session decide-refuse "$(hooked decide-refuse decide 'DECISION: refuse - name the folder')" "$SHAPE"
+start_session ask-approve "$(hooked ask-approve ask)" "$SHAPE"
+start_session ask-deny "$(hooked ask-deny ask)" "$SHAPE"
+start_session screen-yes "$(hooked screen-yes ask)" "$SHAPE"
+start_session screen-no "$(hooked screen-no ask)" "$SHAPE"
+start_session question "$(hooked question approve)" '' "$QUESTION"
+
+expect_end approve 'keep.md ' 'allowed setting'
+expect_end decide-allow 'keep.md ' 'allowed firstmate'
+expect_end decide-refuse '1.md 2.md keep.md ' 'refused firstmate'
+assert_contains "$RESULT" 'name the folder' "claude $CLAUDE_VERSION did not give the session the reason"
+pass "Claude Code $CLAUDE_VERSION: the hook allows or refuses a removal that bypass mode still prompts for"
+
+id=$(waiting_id ask-approve)
+settle ask-approve
+[ "$OUTCOME" = prompt ] || fail "claude $CLAUDE_VERSION did not keep the prompt up while the hook waited"
+permission ask-approve approve "$id" >/dev/null || fail "approve did not answer the prompt"
+expect_end ask-approve 'keep.md ' 'allowed captain'
+id=$(waiting_id ask-deny)
+permission ask-deny deny "$id" 'keep those notes' >/dev/null || fail "deny did not answer the prompt"
+expect_end ask-deny '1.md 2.md keep.md ' 'refused captain'
+assert_contains "$RESULT" 'keep those notes' "claude $CLAUDE_VERSION did not give the session the reason"
+id=$(waiting_id question)
+permission question answer "$id" Green >/dev/null || fail "answer did not answer the question"
+expect_end question '1.md 2.md keep.md ' 'answered captain'
+assert_contains "$RESULT" 'Green' "claude $CLAUDE_VERSION did not give the session the answer"
+pass "Claude Code $CLAUDE_VERSION: approve, deny and answer reach the waiting prompt with no key pressed"
+
+for choice in screen-yes:1 screen-no:2; do
+  label=${choice%:*}
+  waiting_id "$label" >/dev/null
+  settle "$label"
+  tmux -S "$TMP_ROOT/lab/$label/tmux.sock" send-keys "${choice#*:}"
+done
+expect_end screen-yes 'keep.md ' 'answered session'
+for _ in $(seq 1 100); do
+  [ "$(permission screen-no list | jq '.prompts | length')" != 0 ] || break
+  sleep 0.1
+done
+[ "$(permission screen-no log | jq -r '.entries[0].by')" = session ] || fail "claude $CLAUDE_VERSION: a prompt refused on screen stayed open"
+[ "$(notes screen-no)" = '1.md 2.md keep.md ' ] || fail "a removal refused on screen ran"
+pass "Claude Code $CLAUDE_VERSION: a prompt answered on screen closes its record"

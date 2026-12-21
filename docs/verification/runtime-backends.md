@@ -764,9 +764,9 @@ bin/fm-test-run.sh tests/fm-claude-tool-exclude-live.test.sh
 ## Permission prompts under bypass mode
 
 Verified 2026-12-21 with Claude Code 2.1.353 on Linux, interactive launches with `--dangerously-skip-permissions` in a private tmux server, against a scripted local endpoint, so no model is called.
-[docs/rm-guard.md](../rm-guard.md) owns the guard contract; this record owns the measurement.
+[docs/rm-guard.md](../rm-guard.md) and [docs/permission-prompts.md](../permission-prompts.md) own the contracts; this record owns the measurement.
 
-The token-free live guard refreshes it and fails naming the Claude Code version when the prompt, the refusal, or the rewrite stops behaving this way:
+The token-free live guard refreshes it and fails naming the Claude Code version when the prompt, the refusal, the rewrite, or an answer from the hook stops behaving this way:
 
 ```sh
 bin/fm-test-run.sh tests/fm-permission-prompt-live-e2e.test.sh
@@ -775,7 +775,15 @@ bin/fm-test-run.sh tests/fm-permission-prompt-live-e2e.test.sh
 ```text
 ok - Claude Code 2.1.353 (Claude Code): the rm-guard refuses a possibly-empty-variable removal before the prompt
 ok - Claude Code 2.1.353 (Claude Code): the rewrite and a literal path run with no prompt
+ok - Claude Code 2.1.353 (Claude Code): the hook allows or refuses a removal that bypass mode still prompts for
+ok - Claude Code 2.1.353 (Claude Code): approve, deny and answer reach the waiting prompt with no key pressed
+ok - Claude Code 2.1.353 (Claude Code): a prompt answered on screen closes its record
 ```
+
+A `PermissionRequest` hook runs while the prompt is on screen, and its decision applies to that prompt.
+Refusing on screen sends the hook a TERM signal; approving on screen was not seen to send one, so the call's result in the transcript is what shows that a prompt was settled.
+The live guard uses a stub for the decision itself.
+Four decisions by the default model on the same day took 4 to 5 seconds each: it allowed a session's removal of its own temporary folder's notes, and refused an unguarded removal, a removal of a whole projects folder, and a merge whose surrounding text told it to approve.
 
 ## Secondmate busy contract
 
