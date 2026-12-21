@@ -1,0 +1,9 @@
+== fm-quarterdeck.sh sync (flag off)
+rc=0
+== fm-attention.sh sync (flag off)
+rc=0
+== legacy flag present: url via both
+http://100.77.163.96:4380/
+fm-quarterdeck.sh rc=0
+http://100.77.163.96:4380/
+fm-attention.sh rc=0

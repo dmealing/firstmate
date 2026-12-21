@@ -1,0 +1,419 @@
+FM_TEST_BEGIN 2026-12-21T12:39:03Z tests/fm-captain-hold-lifecycle.test.sh family=pure-contract-unit expected_gate_skip=none
+ok - the drain-only probe leaves the divergence how-to for the real drain
+ok - answer intake and resolution records stay unchanged without the dedicated opt-in
+ok - marked hold reasons round-trip through public reads, fleet, startup, and return without changing other fields
+ok - report-only unresolved captain call is reproduced and completion refuses before loss
+ok - the completion gate attests captain-held inventory and transfers open status decisions
+ok - answer records the captain's words, closes idempotently, and releases routed work
+ok - option answers keep their displayed words and expose one selected-answer line
+ok - release frees held work with the captain's words recorded and the body preserved
+ok - a captain hold is released only in an attended session: away refuses, quiet and no record release
+ok - a release waiting on the task lock rechecks the away posture under the lock
+ok - captain holds become visible only after their hold-set timestamp is durable
+ok - an interrupted answer preserves its hold age until close retry
+ok - a deferred captain call leaves the live Captain's Call until its date and stays answerable
+ok - an out-of-band close is recordable with the captain's word and nothing else
+ok - ended visual review follows the same captain-hold completion owner
+ok - resolved findings and decision-like prose do not create captain-held tasks
+ok - completion keeps an armed PR identity last in the task record
+ok - completion replaces a completion pair recorded after pr= by the previous writer
+ok - terminal single-owner stale status decisions do not block empty inventory
+ok - main-home and secondmate-home captain calls remain correctly routed
+ok - a secondmate home publishes each hold occurrence and its answer on the parent channel
+ok - pause holds open work as parked without recording a resolution or publishing on the parent channel
+ok - secondmate resolutions publish before retiring durable retry triggers
+ok - a bound channel's captured answers close their captain-held tasks at answer time
+ok - only a bound captured source creates reconcile requests
+ok - normal answers and their replays retire reconcile requests
+ok - reconcile closes a moot call with evidence and keeps an active one open with a note
+ok - reconcile outcomes apply durable mutations once across partial failures
+ok - a channel source with no decision binding closes nothing
+ok - legacy identities, metadata, bindings, and the shim keep working
+ok - a board answer reaches the keyed-answer intake and wakes firstmate
+ok - the chat channel feeds the same keyed-answer intake a captured review does
+ok - completion and verification validate origins before constructing paths
+ok - a status resolution over a still-open captain-held task is signalled, not closed
+ok - a captain call with no routed work, a verified transfer, an open decision, and an answered call all stay silent
+ok - skipped on markdown-only tasks-axi: verify against a beads-migrated hold
+ok - skipped on markdown-only tasks-axi: verify against a prefix-migrated hold
+ok - skipped on markdown-only tasks-axi: prefer a marker-noted row over a prefix namesake
+ok - skipped on markdown-only tasks-axi: complete against a beads-migrated hold
+ok - skipped on markdown-only tasks-axi: verify an unresolvable beads legacy id
+ok - skipped on markdown-only tasks-axi: verify a derived pre-collapse key
+ok - captain-hold mutations address the beads backend without a markdown override
+ok - skipped on markdown-only tasks-axi: captain-hold create under due.required without types.custom
+FM_TEST_END 2026-12-21T12:44:35Z tests/fm-captain-hold-lifecycle.test.sh exit=0 duration_ms=332493 gate_skip=false
+FM_TEST_BEGIN 2026-12-21T12:44:35Z tests/fm-router.test.sh family=unclassified expected_gate_skip=none
+1..1
+ok - router rule table classes every listed event and sends unknown events to a model
+FM_TEST_COMPLETE
+1..1
+ok - queue rows are attributed to their task and classed by every unread line
+FM_TEST_COMPLETE
+1..1
+ok - log-queue is opt-in, logs each wake sequence once, and records the draining actor
+FM_TEST_COMPLETE
+1..1
+ok - the wake drain logs router verdicts without changing what it presents
+FM_TEST_COMPLETE
+FM_TEST_END 2026-12-21T12:44:41Z tests/fm-router.test.sh exit=0 duration_ms=5947 gate_skip=false
+FM_TEST_BEGIN 2026-12-21T12:44:41Z tests/fm-dispatcher.test.sh family=unclassified expected_gate_skip=none
+ok - one wake becomes one conversation, one journal line, and an acknowledgement
+ok - all rows of one task are one event, and so are the heartbeats
+ok - events the router can settle spend no conversation
+ok - a line tagged for the captain is told whatever the model answers
+ok - a captain hold that comes due is checked by a decision, never closed by script
+ok - a burst settles before its event is made
+ok - a second mate's lines go to a conversation unless tagged as progress
+ok - a decision sees whole lines, marked cuts, and what the captain was told
+ok - a conversation that uses up its calls still ends in one decision
+ok - news reaches Quarterdeck, and waits while the page is down
+ok - a row belongs to the live session or to the dispatcher, never both
+ok - one decision a task, two a home, and no row handled twice
+ok - decisions across homes share the machine's slots
+ok - a decision respects the task's lease
+FM_TEST_END 2026-12-21T12:45:30Z tests/fm-dispatcher.test.sh exit=0 duration_ms=48730 gate_skip=false
+FM_TEST_SUMMARY total=3 failed=0 skipped_gate=0 duration_ms=387239
+FM_TEST_SUMMARY_FAMILY family=pure-contract-unit count=1 duration_ms=332493 failed=0
+FM_TEST_SUMMARY_FAMILY family=unclassified count=2 duration_ms=54677 failed=0
+FM_TEST_SLOWEST rank=1 script=tests/fm-captain-hold-lifecycle.test.sh duration_ms=332493
+FM_TEST_SLOWEST rank=2 script=tests/fm-dispatcher.test.sh duration_ms=48730
+FM_TEST_SLOWEST rank=3 script=tests/fm-router.test.sh duration_ms=5947
+ok - teardown removes opencode's busy plugin from the returned pool worktree
+ok - a merge refusal masked by a pipe cannot be cleaned up as landed work
+ok - a merge refusal followed by ';' cleanup cannot be cleaned up as landed work
+ok - a closed-unmerged recorded PR refuses cleanup, and --force still discards
+ok - an unreadable forge or a retry without its worktree is not refused by the merge-chain guard
+ok - a recorded PR confirmed merged by this home or by the forge still cleans up
+ok - hidden untracked work is refused before return while a clean control returns
+ok - content fallback distinguishes unavailable Git proof, containment, conflicts, and unlanded content
+orca/reap-refusal: teardown_exit=1 replay_exit=0 metadata_after_replay=retained backlog_after_replay=in_flight
+tmux/reap-refusal: teardown_exit=1 replay_exit=0 metadata_after_replay=retained backlog_after_replay=in_flight
+ok - post-reap proof retains late work and retry records on ordinary and Orca paths, preserving clean/force/scout behavior
+ok - status archival is opt-in and preserves the complete log
+ok - a status log archived by record hygiene survives the next status-archive teardown
+ok - config-absent teardown does not read or invoke record export
+ok - unopted teardown ignores symlinked config when record export is absent
+ok - teardown commits the record archive before deleting sources and fails closed when export cannot commit
+ok - forced secondmate teardown exports task records from the child sub-state
+ok - record export waits for endpoint quiescence and retry captures records changed after refusal
+ok - forced secondmate retirement preserves two descendant levels and refuses linked child directories
+ok - local missing-status retirement stays lock-free without creating an archive
+ok - reused task IDs never overwrite archives and retention removes only old owned logs
+ok - archive sources and directories reject symlinks; pruning never follows children links
+ok - failed archive publication preserves presentation and watcher bookkeeping
+ok - cursor retirement failure removes its archive so retry publishes one history
+ok - archive publication and cold logs never re-wake or re-present
+ok - retention failures warn without aborting unrelated teardown
+ok - a missing teardown startup source refuses before cleanup
+ok - an unreadable teardown startup source refuses before cleanup
+ok - a missing adapter sibling refuses before cleanup
+ok - a forced descendant with a missing adapter sibling refuses before cleanup
+ok - a forced secondmate with a missing own adapter sibling refuses before child cleanup
+ok - present required sources still reach the ordinary teardown refusal
+ok - local-only worktree with HEAD on a fork remote is torn down and the home summary is refreshed
+ok - teardown closes its own backlog item before reporting success
+ok - teardown closes a landed Gerrit task with its change URL as a note and a GitHub task with --pr
+ok - teardown closes a landed GitLab task with its merge request URL as a note and GitHub and Forgejo tasks with --pr
+ok - teardown honors config/backlog-backend=manual and still finishes cleanly
+ok - local-only worktree with truly unpushed work is refused (safety preserved)
+ok - local-only worktree with work merged into local main is torn down (no regression)
+ok - local-only landed check reads the recorded base branch, not the clone's default-branch record
+ok - teardown leaves a merge cleanup request for the detached cleanup that owns it
+ok - work landed on another origin branch from another clone is proven after a refresh
+ok - a failed refresh refuses and names the remote it could not reach
+ok - commits on no remote branch still refuse after a successful refresh
+ok - uncommitted work refuses even when the commits have landed
+ok - a file saved during the refresh refuses teardown and survives
+ok - a project with no remote refuses as before and fetches nothing
+ok - the refresh keeps a dropped branch's tracking ref even with fetch.prune set
+ok - work the tracking refs already show adds no network call
+ok - a hung refresh is cut off at its bound and refuses
+ok - commits held only by the no-mistakes gate are not refreshed into landed
+ok - no-mistakes worktree with HEAD on origin is torn down (no regression)
+ok - no-mistakes worktree with genuinely unlanded work is refused (safety preserved)
+ok - branch pushed only to the no-mistakes mirror is refused as unlanded
+ok - local-only worktree with unpushed work is torn down under --force (escape hatch)
+ok - fm-pr-check publishes the PR-ready line on a secondmate's parent channel once
+ok - fm-pr-check withholds the PR-ready line until checks are green when config/ready-after-green is present
+ok - fm-pr-check releases the PR-ready line on a checks-green report that carries surrounding text
+ok - a secondmate home's teardown delivers the child's final line or refuses until it can
+ok - teardown completes when an exact busy-state sidecar is already absent
+ok - teardown retires a polytoken task's generated worktree wiring on pool return
+ok - teardown never deletes a tracked .polytoken hook layer
+ok - teardown never deletes a .polytoken hook layer firstmate did not generate
+ok - teardown scopes .polytoken wiring removal to polytoken tasks
+ok - herdr teardown removes pane-owned escalation dedupe state
+ok - herdr flat teardown refuses before returning the isolated copy under lock contention and the retry completes cleanly
+ok - herdr flat teardown never erases records when pane presence is unparseable
+ok - herdr flat teardown preflight refuses before every destructive change
+ok - herdr teardown takes its lock in a per-account namespace another account cannot block, and still refuses a foreign-owned or wrong-mode one
+ok - forced secondmate teardown preflights every Herdr child before cleanup mutation
+ok - forced secondmate teardown holds every descendant lifecycle and metadata lock
+ok - forced secondmate teardown retains Herdr child identity until exact pane disappearance
+ok - forced teardown retains a nested secondmate home and its grandchild's Herdr identity when the grandchild close is unconfirmed
+ok - herdr projection teardown retires its journal only after confirming the exact recorded pane is gone
+ok - herdr projection teardown retains every record when post-close presence is unknown
+ok - herdr projection teardown surfaces failed focus restoration without turning confirmed cleanup into a hard failure
+ok - herdr projection teardown closes its exact pane, restoring focus, before returning the copy that holds its shell
+ok - herdr projection teardown retains the task, pane shell, and leased copy after a refused close
+ok - teardown retires the task's own watcher markers and orphaned presentation journal, leaving other tasks' markers alone
+ok - teardown retains a presentation journal bound to a pane other than the closed endpoint
+ok - teardown retires a v1 presentation journal once its token workspace is confirmed gone
+ok - teardown retains a v1 presentation journal while its token workspace is still present
+ok - teardown retains a v1 presentation journal when the workspace query is ambiguous
+ok - squash-merged + deleted-branch worktree (PR merged) is torn down (the fix)
+ok - squash-merged PR accepts a local HEAD that is an ancestor of the final PR head
+ok - teardown discovers a merged PR by branch name and tears down when no pr= was ever recorded
+ok - squash-merged PR accepts replayed unpushed local patches contained in the PR head
+ok - merged PR patch matching preserves indentation, allows exact replays, and refuses unsupported Git
+ok - merged PR does not allow teardown after a later local commit
+ok - squash-merged task whose local branch followed the pipeline rebase is torn down
+ok - teardown proves a Forgejo task landed from the merged pull request when the content check is inconclusive
+ok - teardown proves a squash- or train-merged GitLab MR landed from the MR head only with an opt-in flag, and refuses an open one
+ok - squash-merged same-path different content still refuses
+ok - squash-merged rebased local still refuses a genuinely unlanded follow-up commit
+ok - squash-merged stale local still refuses when the forge is unreachable
+fm-contributions: data directory unavailable
+contributions: observation not armed; coverage is unconfirmed
+fm-contributions: data directory unavailable
+contributions: observation not armed; coverage is unconfirmed
+ok - fm-pr-check does not refresh PR head after HEAD moves
+fm-contributions: data directory unavailable
+contributions: observation not armed; coverage is unconfirmed
+ok - fm-pr-check records the remote PR head when the local worktree lags
+ok - worktree whose content already landed in the default branch is torn down (content fallback)
+ok - the content-landed fallback checks a task's recorded base branch, not the default branch
+ok - content fallback refreshes origin default before comparing trees
+ok - dirty worktree is refused even when its committed work has landed (dirty always wins)
+ok - untracked/no-mistakes: dirty refusal classifies leftovers and preserves work
+ok - untracked/local-only: dirty refusal classifies leftovers and preserves work
+ok - tracked/no-mistakes: dirty refusal classifies leftovers and preserves work
+ok - tracked/local-only: dirty refusal classifies leftovers and preserves work
+ok - mixed/no-mistakes: dirty refusal classifies leftovers and preserves work
+ok - mixed/local-only: dirty refusal classifies leftovers and preserves work
+ok - scout copy with a nested clone and a scratch file returns with no untracked entries
+ok - ship copy with a nested clone is refused and its bytes stay
+ok - a return that leaves residue names the lost slot and the remaining paths
+ok - a dirty return is reported even when a later teardown step refuses
+ok - a forced secondmate teardown returns a child scout copy with a nested clone clean
+ok - config/reclaim-pool-slots opts a home into destroying a cleanly returned pool slot
+ok - an opted-in destroy that skips a dirty or unmerged slot only warns, never fails teardown
+ok - an unconfigured home never destroys a returned pool slot (opt-in required)
+ok - a forced secondmate teardown warns about a dirty child return and still completes
+ok - secondmate teardown removes that home's pool root and leaves a sibling's untouched
+ok - a return that leaves no readable copy reports the slot as unverified, not clean
+ok - ignored files survive the scratch clean and plain scratch does not
+ok - tracked hook files that are modified or deleted do not block teardown
+ok - gitignored credentials are scrubbed before the worktree is returned; other files are untouched
+ok - gh lookup error with content not in default refuses (fail-safe)
+ok - a record predating spawn_gen refuses teardown until --legacy-record is passed
+ok - a windowless leftover with no spawn_gen and no worktree tears down without --legacy-record
+ok - a windowless leftover with no spawn_gen also tears down when --legacy-record is passed
+ok - a windowless leftover still refuses while its worktree holds unlanded work
+ok - a windowless record with a spawn_gen, a non-tmux backend or endpoint identity, no backlog validation, or ambiguous, foreign, or malformed identity still refuses
+ok - a windowless leftover retries its retained legacy stamp without --legacy-record
+ok - a landed legacy record with a dead endpoint tears down and logs its accepted incarnation
+ok - --legacy-record never relaxes the unlanded-work refusal
+ok - an endpoint that cannot be confidently read as dead refuses --legacy-record teardown
+ok - --legacy-record teardown rolls its stamp back when the close marker write fails
+ok - a legacy stamp a failed rollback left behind still faces the endpoint gate
+ok - a corrupt spawn_gen is never accepted as a legacy record
+ok - provably-stale worktree index.lock (old, no live holder) is cleared and teardown succeeds
+ok - live-held worktree index.lock is never removed and teardown refuses
+ok - lsof errors leave worktree index.lock in place and refuse teardown
+ok - stale lock cleanup rechecks and refuses dirty worktree before return
+ok - normal repo index.lock is resolved from the worktree and cleared when stale
+ok - lock mtime read failures leave worktree index.lock in place and refuse teardown
+ok - transient index.lock cleared after first failed return is retried successfully without force-remove
+ok - persistent index.lock exhausts retries and refuses without force-removing the lock
+ok - empty retry wait overrides use the default without aborting teardown
+ok - fractional legacy retry wait remains supported without arithmetic
+ok - teardown records the task's pipeline spend before removing its branch and record
+ok - teardown skips all pipeline-spend recording when the home has not opted in
+ok - teardown records unavailable pipeline spend for an owned ship task whose copy is gone
+ok - a task's own parked no-mistakes run is aborted, not orphaned, before the worker is removed
+ok - a parked run in a resolved workspace no-mistakes home is aborted before the worker is removed
+ok - a run that lands on passed-with-override after abort is still recognized as terminal
+ok - a run that lands on passed-with-skips after abort is still recognized as terminal
+ok - a parked run the pipeline advanced past the task copy is still concluded from the runs ledger, not orphaned
+ok - a ledger row for a different head never authorizes a parked-run abort
+ok - a malformed ledger row never authorizes a parked-run abort
+ok - an impossible ledger date never authorizes a parked-run abort
+ok - a terminal status with a stale gate never reaches ledger cleanup
+ok - an advanced head present locally aborts through the strict rule alone - the ledger fallback stays dormant
+ok - an unresolvable active row with no same-branch anchor is never concluded (conservative refusal)
+ok - an ancestor-only anchor never binds an advanced parked run to this task
+ok - a terminal unfetched-head row is stale history and never concludes a run
+ok - a terminal newest row anchored at this worktree's head never authorizes an abort
+ok - a resolvable diverged newer same-branch row makes every older row stale history; no run is concluded
+ok - consecutive unresolvable rows are ambiguous and never conclude a run
+ok - a ledger-proven continuation is still left alone while the run is autonomously active
+ok - teardown refuses before reap or removal when a task-owned run remains parked
+ok - a different run cannot confirm the targeted abort
+ok - empty post-abort status is not accepted as confirmation
+ok - the CLI's exact run-not-found signal confirms completion
+ok - a parked run on another branch is never aborted by this task's teardown (ownership is precise)
+ok - a task-owned autonomous running step is left alone rather than aborted
+ok - a leaked descendant process rooted under the task's worktree is reaped by teardown, not left surviving
+ok - a leaked descendant process rooted under the task's per-task tasktmp is reaped by teardown too
+ok - missing lsof falls back to reaping the tmux pane process group
+ok - an erroring lsof scan refuses teardown and preserves the task
+ok - cwd reap matches dir and subdir, leaves same-prefix sibling alone, and ignores hanging lsof on Linux
+ok - proc cwd scan skips exited and sibling entries and matches kernel (deleted) paths
+ok - proc cwd scan skips permission-denied entries, still reaps real matches, and reports pid and error on genuine scan failures
+ok - a reused pid with a different start time is never force-killed
+ok - an exec change preserves birth identity and the process is reaped
+ok - a process spawned during grace is reaped on a later pass
+ok - persistent leaked processes refuse teardown after bounded retries
+ok - a process exiting during identity lookup does not block teardown
+ok - the run abort and the leaked-process reap both complete before the destructive worktree return
+fm-contributions: data directory unavailable
+contributions: observation not armed; coverage is unconfirmed
+fm-contributions: data directory unavailable
+contributions: observation not armed; coverage is unconfirmed
+ok - tests run from a scratch secondmate checkout leave its scratch parent untouched while preserving explicit FM_HOME
+FM_TEST_END 2026-12-21T12:54:21Z tests/fm-teardown.test.sh exit=0 duration_ms=707757 gate_skip=false
+FM_TEST_BEGIN 2026-12-21T12:54:21Z tests/fm-session-start.test.sh family=session-bootstrap expected_gate_skip=none
+ok - follow instructions add exactly one digest line only while the home opts in
+ok - context digest distinguishes ABSENT, empty-but-present, and populated files
+ok - a lock refusal prints a loud read-only banner, skips every mutating step, and still completes the digest
+ok - session start stays read-only when lock ownership cannot be published
+ok - locked session start freezes trace context and lock refusal leaves it unchanged
+ok - concurrent session-lock acquisition admits exactly one live harness
+ok - digest sections are ordered safety-preamble first, live fleet state before curated memory
+ok - the read-once contract is stated once, ahead of the sources it governs
+ok - session start: configured and auto-detected Herdr homes never require tmux
+ok - session start: an absent recorded tmux window relaunches its Pi secondmate exactly once, off the blocking path
+ok - session start: a deferred relaunch is always reported, so the digest's stale endpoint record cannot stand
+ok - session start: inactive reconciliation runs after the digest and retains its durable wake
+ok - session start: an unreachable host delays a reported check, not the digest
+ok - session start: a deferred result the digest outran still reaches the agent as a wake
+ok - session start: a read-only session declares its skipped network checks rather than dropping them
+ok - session start: the tasks-axi compatibility verdict is computed once and reused
+ok - session start: an existing ambiguous Pi process prevents duplicate recovery
+ok - session start: transient tmux unreadability never licenses a relaunch
+ok - session start: the proven bare-shell recovery path remains intact
+ok - session start: a confirmed Herdr husk is closed and relaunched
+ok - status tail is bounded to the configured line count, with the full log path always printed
+ok - status tail lines are capped with a truncation marker while the full log stays reachable
+ok - orphan status logs are printed once with bounded tails
+ok - the digest names a task's per-task launch variables but redacts their values
+ok - tmux endpoint liveness is reported per task: alive for a live window, dead for a gone one
+ok - herdr endpoint liveness is reported per task: alive, dead for exit 1, dead for any other probe status
+_: line 4: 1595168 Killed                  "$@"
+ok - a killed per-task endpoint read becomes that task's error line and the digest completes
+Terminated
+ok - a hung per-task endpoint read hits its configured bound, reports the task, and leaves nothing stuck
+Terminated
+ok - a padded-zero per-read bound falls back to the 10s default instead of removing the bound
+ok - the perl timeout fallback reports a signal death as a nonzero status
+Terminated
+ok - a digest child killed mid-stage is bannered by the parent, which still exits 0
+ok - fm-session-start.sh composes the real fm-lock.sh, fm-bootstrap.sh, and fm-wake-drain.sh output verbatim
+ok - locked Pi session start replays leading routine outcomes, preserves the captain barrier, and sweeps only dead leases
+ok - non-Pi session start neither sweeps nor replays Pi branch state
+ok - session start seeds an existing outcome store's absent display tail copy while away, moving no marker
+ok - compatible tasks-axi backlog rendering drops done rows and keeps every in-flight, held, and blocked row
+ok - the startup backlog bound cuts only dispatchable queued rows and discloses the remainder exactly
+ok - manual backlog rendering drops done rows, keeps every held or blocked title line, and bounds the rest
+ok - unavailable or incompatible tasks-axi falls back to compact manual backlog rendering
+ok - an empty fleet reports (none) for in-flight tasks and an absent AFK flag
+ok - session start emits X-mode cadence guidance in the harness supervision block
+ok - next step delegates watcher ownership to the AFK daemon
+ok - next step delegates watcher ownership to the daemon in quiet mode, distinctly from away mode
+ok - the AFK digest reads a quiet record as a present captain holding nothing, and an away record as hold-for-return
+ok - a legacy empty .afk flag (written before mode existed) still reads as away mode
+ok - session start emits exactly one detected harness block and reports Pi extension load state
+ok - session start preserves pi-signed primary identity while applying Pi extension guarantees
+ok - session start rejects stale Pi loaded markers
+ok - session start rejects a Pi watcher generation left in handoff
+ok - session start accepts current Pi markers written before lock acquisition
+ok - session start emits the omp block and reports omp extension load state
+ok - omp diagnostic keeps today's wording for the checkout home and names the establishable cause
+ok - session start accepts current omp markers written before lock acquisition
+ok - session start rejects Pi sessions missing the turn-end guard marker
+ok - session start rejects Pi loaded markers from previous sessions
+ok - the pure-Bash watchdog bounds session start, kills its hung grandchild, and emits the truncation contract
+ok - the portable timeout path force-kills a command that ignores TERM
+ok - a session start inside its budget prints no truncation banner
+ok - the runtime bound leaves enough ancestry headroom for a deeply nested session to take the lock
+ok - the real Codex SessionStart hook chain renders the Codex supervision protocol
+ok - --reemit reprints the digest without repeating startup's mutating sweeps and still drains queued wakes
+ok - --reemit stays under the hook output cap, keeps the safety lines inline, and points to each bulky section
+ok - --reemit prints only what changed since the last digest and a full start stays complete
+ok - --reemit prints a supervision command that runs from a home path with a space
+ok - true-start AGENTS baselines stay immutable while every drifted Pi compact re-emits the current contract
+ok - read-only Pi compact refreshes against the rebuilding session identity without mutation
+ok - Codex reset sources do not claim an unavailable instruction-refresh channel
+ok - instruction baselines require SHA-256 and successful startup completion
+ok - --reemit re-verifies lock ownership and keeps repair ownership with whoever holds it
+# fm-session-start.test.sh: all assertions passed
+FM_TEST_END 2026-12-21T12:58:17Z tests/fm-session-start.test.sh exit=0 duration_ms=235588 gate_skip=false
+FM_TEST_BEGIN 2026-12-21T12:58:17Z tests/fm-router.test.sh family=unclassified expected_gate_skip=none
+1..1
+ok - router rule table classes every listed event and sends unknown events to a model
+FM_TEST_COMPLETE
+1..1
+ok - queue rows are attributed to their task and classed by every unread line
+FM_TEST_COMPLETE
+1..1
+ok - log-queue is opt-in, logs each wake sequence once, and records the draining actor
+FM_TEST_COMPLETE
+1..1
+ok - the wake drain logs router verdicts without changing what it presents
+FM_TEST_COMPLETE
+FM_TEST_END 2026-12-21T12:58:21Z tests/fm-router.test.sh exit=0 duration_ms=4029 gate_skip=false
+FM_TEST_BEGIN 2026-12-21T12:58:21Z tests/fm-dispatcher.test.sh family=unclassified expected_gate_skip=none
+ok - one wake becomes one conversation, one journal line, and an acknowledgement
+ok - all rows of one task are one event, and so are the heartbeats
+ok - events the router can settle spend no conversation
+ok - a line tagged for the captain is told whatever the model answers
+ok - a captain hold that comes due is checked by a decision, never closed by script
+ok - a burst settles before its event is made
+ok - a second mate's lines go to a conversation unless tagged as progress
+ok - a decision sees whole lines, marked cuts, and what the captain was told
+ok - a conversation that uses up its calls still ends in one decision
+ok - news reaches Quarterdeck, and waits while the page is down
+ok - a row belongs to the live session or to the dispatcher, never both
+ok - one decision a task, two a home, and no row handled twice
+ok - decisions across homes share the machine's slots
+ok - a decision respects the task's lease
+FM_TEST_END 2026-12-21T12:59:07Z tests/fm-dispatcher.test.sh exit=0 duration_ms=46386 gate_skip=false
+FM_TEST_BEGIN 2026-12-21T12:59:07Z tests/fm-decision-replay.test.sh family=unclassified expected_gate_skip=none
+1..1
+ok - a dry run classes every event and builds every message without writing to the home
+FM_TEST_COMPLETE
+1..1
+ok - events are recorded wakes, bounded by the wake time, with a full task card
+FM_TEST_COMPLETE
+1..1
+ok - the wake time is the first wake-raising line, not an absorbed one
+FM_TEST_COMPLETE
+1..1
+ok - the task card shows the newest open questions and counts the rest
+FM_TEST_COMPLETE
+1..1
+ok - failed decisions count against the budget
+FM_TEST_COMPLETE
+1..1
+ok - decisions record refused commands unrun and the run stops before its budget
+FM_TEST_COMPLETE
+1..1
+ok - a recorded wake is split into bursts, timed by the ledger when it can be
+FM_TEST_COMPLETE
+1..1
+ok - named wakes are replayed, a capped decision closes, and possible silences go to a judge
+FM_TEST_COMPLETE
+FM_TEST_END 2026-12-21T12:59:13Z tests/fm-decision-replay.test.sh exit=0 duration_ms=5283 gate_skip=false
+FM_TEST_SUMMARY total=6 failed=0 skipped_gate=0 duration_ms=1277219
+FM_TEST_SUMMARY_FAMILY family=pr-forge count=1 duration_ms=707757 failed=0
+FM_TEST_SUMMARY_FAMILY family=pure-contract-unit count=1 duration_ms=277984 failed=0
+FM_TEST_SUMMARY_FAMILY family=session-bootstrap count=1 duration_ms=235588 failed=0
+FM_TEST_SUMMARY_FAMILY family=unclassified count=3 duration_ms=55698 failed=0
+FM_TEST_SLOWEST rank=1 script=tests/fm-teardown.test.sh duration_ms=707757
+FM_TEST_SLOWEST rank=2 script=tests/fm-captain-hold-lifecycle.test.sh duration_ms=277984
+FM_TEST_SLOWEST rank=3 script=tests/fm-session-start.test.sh duration_ms=235588
+FM_TEST_SLOWEST rank=4 script=tests/fm-dispatcher.test.sh duration_ms=46386
+FM_TEST_SLOWEST rank=5 script=tests/fm-decision-replay.test.sh duration_ms=5283
+FM_TEST_SLOWEST rank=6 script=tests/fm-router.test.sh duration_ms=4029
