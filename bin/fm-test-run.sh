@@ -1656,7 +1656,7 @@ families_for_changed_path() {
     bin/fm-queue-order-lib.sh)
       printf '%s\n' pure-contract-unit
       printf '%s\n' snapshot-bearings
-      printf '%s\n' "__script__:fm-attention.test.sh"
+      printf '%s\n' "__script__:fm-quarterdeck.test.sh"
       ;;
     .agents/skills/quota-array-dispatch/SKILL.md)
       printf '%s\n' pure-contract-unit
