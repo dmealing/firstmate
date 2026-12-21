@@ -500,7 +500,7 @@ Both choices are local to each Firstmate home and are not part of secondmate inh
 
 The optional, local, gitignored `config/dispatcher` file opts this home in to the [dispatcher](dispatcher.md), which gives each wake to a script or to one fresh decision conversation instead of the live session.
 The file may be empty or hold one line with the Claude model name or alias for the decisions; an empty file means `opus`.
-It takes effect only while the dispatcher service runs, and it needs `config/fleet-ledger` and `config/attention-ledger`.
+It takes effect only while the dispatcher service runs, and it needs `config/fleet-ledger` and `config/quarterdeck` (or legacy `config/attention-ledger`).
 The model is read at each decision, and removing the file makes the service hand the wakes back and stop.
 Absent, supervision is unchanged.
 It is not inherited by secondmate homes, because each home is switched on by itself.
@@ -649,7 +649,7 @@ Completion refuses to report success until the item is closed, and session start
 
 Firstmate dispatches ready work in the order `bin/fm-tasks-axi.sh ready` lists it: highest backlog priority first (0, then 1, through 4), with an item that has no priority counted as normal (2) and backlog order kept within one priority.
 `tasks-axi ready` itself lists backlog order, so the wrapper and the session-start digest's ready group apply that order ([`bin/fm-tasks-axi-lib.sh`](../bin/fm-tasks-axi-lib.sh) `fm_tasks_axi_ready_by_priority`).
-The attention page answers that set a priority, and the priority each one sets, are owned by the [attention ledger](attention-ledger.md).
+The Quarterdeck answers that set a priority, and the priority each one sets, are owned by [Quarterdeck](quarterdeck.md).
 
 When a spawn is interrupted after launch delivery began, its exit path re-reads the paired task record and the backlog row under the same per-task lock as the commit, repairs a row the commit believed it had moved, and reports only what was verified or honestly attempted, never intent phrased as outcome ([`bin/fm-spawn.sh`](../bin/fm-spawn.sh); [`tests/fm-backlog-atomicity.test.sh`](../tests/fm-backlog-atomicity.test.sh)).
 
@@ -927,11 +927,13 @@ See [`trace-context.md`](trace-context.md) for carrier semantics, supported rout
 
 See [`fleet-ledger.md`](fleet-ledger.md) for the opt-in setup, record contract, and limits.
 
-## Attention page (config/attention-ledger)
+## Quarterdeck (config/quarterdeck)
 
-The presence of `config/attention-ledger` publishes this home's captain calls to the attention page, carries the captain's answers from it back into the backlog, and has firstmate keep the page's server running.
-Its optional `key=value` lines tune the page command, server, link, home identity, and automatic re-check; see [`attention-ledger.md`](attention-ledger.md) for the settings, the contract, and its limits.
-Absent, each producer performs one file test and nothing else.
+The presence of `config/quarterdeck` publishes this home's captain calls to Quarterdeck, carries the captain's answers from it back into the backlog, and has firstmate keep the page's server running.
+Its optional `key=value` lines tune the page command, server, link, home identity, and automatic re-check; see [`quarterdeck.md`](quarterdeck.md) for the settings, the contract, and its limits.
+`config/attention-ledger` remains accepted as a compatibility alias for one release when `config/quarterdeck` is absent.
+Move it with `mv config/attention-ledger config/quarterdeck` rather than creating an empty `config/quarterdeck`, which shadows the old file and drops its settings.
+Absent both files, each producer performs one file test and nothing else.
 
 ## Firstmate role (config/firstmate-role)
 

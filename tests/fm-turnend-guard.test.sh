@@ -321,7 +321,7 @@ test_hook_asks_what_an_undeclared_turn_waits_on() {
     out=$(run_hook "$dir" false); status=$?
     expect_code 0 "$status" "a $shape home without the captain's page must not be asked"
     mkdir -p "$dir/config"
-    : > "$dir/config/attention-ledger"
+    : > "$dir/config/quarterdeck"
     out=$(run_hook "$dir" false); status=$?
     expect_code 2 "$status" "an undeclared $shape turn must not end"
     case "$out" in 'TURN NOT DECLARED'*) ;; *) fail "the $shape hook did not say what to do: $out" ;; esac
@@ -344,6 +344,7 @@ test_hook_declaration_check_is_bounded_and_leaves_others_alone() {
   local dir out status i
   dir=$(make_primary_dir "$TMP_ROOT/turn-wait-bounds")
   mkdir -p "$dir/config"
+  # The older flag name still counts.
   : > "$dir/config/attention-ledger"
   for i in 1 2; do
     run_hook "$dir" false >/dev/null; status=$?
@@ -1306,7 +1307,7 @@ test_passive_plugins_ask_what_an_undeclared_turn_waits_on() {
   for kind in pi opencode; do
     dir=$(make_primary_dir "$TMP_ROOT/turn-wait-plugin-$kind")
     mkdir -p "$dir/config" "$dir/.pi/extensions" "$dir/.opencode"
-    : > "$dir/config/attention-ledger"
+    : > "$dir/config/quarterdeck"
     cp "$ROOT/.pi/extensions/fm-primary-turnend-guard.ts" "$dir/.pi/extensions/"
     cp -R "$ROOT/.pi/extensions/lib" "$dir/.pi/extensions/lib"
     cp -R "$ROOT/.opencode/plugins" "$dir/.opencode/plugins"

@@ -398,7 +398,7 @@ test_turnend_guard_agy_asks_what_an_undeclared_turn_waits_on() {
   payload='{"sessionId":"s-1","conversationId":"c-1","executionNum":1,"terminationReason":"NO_TOOL_CALL"}'
   dir=$(make_primary_dir "$TMP_ROOT/stop-turn-wait")
   mkdir -p "$dir/state/turn-wait"
-  : > "$dir/config/attention-ledger"
+  : > "$dir/config/quarterdeck"
   out=$(run_agy_stop "$dir" "$payload")
   assert_contains "$out" "TURN NOT DECLARED" "an undeclared turn was not sent back: $out"
   printf 'nothing\n' > "$dir/state/turn-wait/declared"

@@ -50,7 +50,7 @@ Away and quiet mode are the one place the turn-end guard accepts a different sup
 While `state/.afk` exists, in either mode (`bin/fm-wake-lib.sh`'s `fm_afk_mode`), the daemon owns supervision.
 A live identity-matched daemon with a fresh beacon then satisfies that boundary in place of a watcher process holding the lock.
 
-In a home that publishes to the [attention page](attention-ledger.md#questions-a-turn-ends-on), the same boundary also asks what the turn waits on from the captain.
+In a home that publishes to [Quarterdeck](quarterdeck.md#questions-a-turn-ends-on), the same boundary also asks what the turn waits on from the captain.
 `bin/fm-turn-wait.sh check` owns that question, its scope, and its bound; each integration delivers a miss the way it delivers missing supervision.
 
 The guard remains a backstop.

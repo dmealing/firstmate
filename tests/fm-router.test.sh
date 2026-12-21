@@ -31,6 +31,7 @@ test_rule_table() {
   expect 'class=show rule=host-return' check supervision-host-return:9
   expect 'class=script rule=host-handoff' check supervision-handoff:3
   expect 'class=show rule=hold-due' check captain-hold-due:task:2027-01-01
+  expect 'class=script rule=priority-reorder' check quarterdeck-priority:task
   expect 'class=script rule=priority-reorder' check attention-priority:task
   expect 'class=model rule=unknown-check' check something-new
   expect 'class=model rule=unknown-kind' surprise key

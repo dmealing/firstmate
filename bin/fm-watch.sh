@@ -4498,15 +4498,15 @@ lane_capacity_publish_detached() {
   LANE_CAPACITY_PID=$!
 }
 
-# Opt-in attention page (docs/attention-ledger.md): sync this home's captain
-# calls to the page, and at each heartbeat make sure its machine-wide server is
-# up, detached for the same beacon-freshness reason as the home summary above.
-# bin/fm-attention.sh's header owns both commands.
+# Opt-in Quarterdeck (docs/quarterdeck.md): sync this home's captain
+# calls to Quarterdeck, and at each heartbeat make sure its machine-wide server
+# is up, detached for the same beacon-freshness reason as the home summary
+# above. bin/fm-quarterdeck.sh's header owns both commands.
 # shellcheck disable=SC2034  # Read indirectly by name.
-ATTENTION_SYNC_PID=
+QUARTERDECK_SYNC_PID=
 # shellcheck disable=SC2034  # Read indirectly by name.
-ATTENTION_SERVE_PID=
-attention_detached() {  # <sync|serve> <pid-variable>
+QUARTERDECK_SERVE_PID=
+quarterdeck_detached() {  # <sync|serve> <pid-variable>
   local pid=${!2}
   if [ -n "$pid" ]; then
     if kill -0 "$pid" 2>/dev/null; then
@@ -4514,9 +4514,9 @@ attention_detached() {  # <sync|serve> <pid-variable>
     fi
     wait "$pid" 2>/dev/null || true
   fi
-  [ "$1" != sync ] || touch "$STATE/.attention-sync"
+  [ "$1" != sync ] || touch "$STATE/.quarterdeck-sync"
   FM_HOME=$FM_HOME FM_STATE_OVERRIDE=$STATE FM_CONFIG_OVERRIDE=$CONFIG \
-    "$SCRIPT_DIR/fm-attention.sh" "$1" </dev/null >/dev/null 2>&1 &
+    "$SCRIPT_DIR/fm-quarterdeck.sh" "$1" </dev/null >/dev/null 2>&1 &
   printf -v "$2" '%s' "$!"
 }
 
@@ -4673,10 +4673,10 @@ while :; do
   if [ -e "$CONFIG/lane-capacity" ] && [ "$(age_of "$STATE/lane-capacity.json")" -ge 30 ]; then
     lane_capacity_publish_detached
   fi
-  # Opt-in attention page: off costs one file test.
-  if [ -e "$CONFIG/attention-ledger" ] \
-    && [ "$(age_of "$STATE/.attention-sync")" -ge "${FM_ATTENTION_SYNC_SECONDS:-60}" ]; then
-    attention_detached sync ATTENTION_SYNC_PID
+  # Opt-in Quarterdeck: off costs one file test.
+  if { [ -e "$CONFIG/quarterdeck" ] || [ -e "$CONFIG/attention-ledger" ]; } \
+    && [ "$(age_of "$STATE/.quarterdeck-sync")" -ge "${FM_QUARTERDECK_SYNC_SECONDS:-${FM_ATTENTION_SYNC_SECONDS:-60}}" ]; then
+    quarterdeck_detached sync QUARTERDECK_SYNC_PID
   fi
 
   # Bearings publishes reconcile asks as local one-shot request files and
@@ -5444,8 +5444,10 @@ EOF
   hb=$(( HEARTBEAT * (1 << streak) ))
   [ "$hb" -gt "$HEARTBEAT_MAX" ] && hb=$HEARTBEAT_MAX
   if [ "$(age_of "$STATE/.last-heartbeat")" -ge "$hb" ]; then
-    # Opt-in attention page: restart its server if it died. Off costs one file test.
-    [ ! -e "$CONFIG/attention-ledger" ] || attention_detached serve ATTENTION_SERVE_PID
+    # Opt-in Quarterdeck: restart its server if it died. Off costs one file test.
+    if [ -e "$CONFIG/quarterdeck" ] || [ -e "$CONFIG/attention-ledger" ]; then
+      quarterdeck_detached serve QUARTERDECK_SERVE_PID
+    fi
     if [ "$hygiene_enabled" = 1 ] && [ -e "$hygiene_running" ]; then
       hygiene_owner=$(cat "$hygiene_running" 2>/dev/null || true)
       IFS=$'\t' read -r hygiene_pid hygiene_started <<< "$hygiene_owner"

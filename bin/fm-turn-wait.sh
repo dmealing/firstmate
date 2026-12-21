@@ -2,7 +2,7 @@
 # What a supervisor session waits on from the captain when its turn ends.
 #
 # A question asked only in chat is easy to miss, so in a home that publishes to
-# the captain's page (config/attention-ledger) the session says at the end of
+# Quarterdeck (docs/quarterdeck.md) the session says at the end of
 # each turn what it waits on, or that it waits on nothing. Nothing here reads
 # the session's words to guess whether it asked something.
 #
@@ -60,7 +60,7 @@ case "$MAX_BLOCKS" in ''|*[!0-9]*) MAX_BLOCKS=2 ;; esac
 die() { printf 'fm-turn-wait: %s\n' "$1" >&2; exit 1; }
 usage() { sed -n '2,/^set -u$/p' "${BASH_SOURCE[0]}" | sed '$d; s/^# \{0,1\}//'; exit "${1:-2}"; }
 
-publishes() { [ -e "$1/attention-ledger" ]; }  # <config-dir>
+publishes() { [ -e "$1/quarterdeck" ] || [ -e "$1/attention-ledger" ]; }  # <config-dir>
 
 # Only the home's own main session is asked, whichever hook runs this.
 applies() {
@@ -128,13 +128,13 @@ cmd_on() {
   for call in "$@"; do
     case "$call" in */*) continue ;; esac
     FM_HOME="$FM_HOME" FM_STATE_OVERRIDE="$STATE" FM_DATA_OVERRIDE="$DATA" FM_CONFIG_OVERRIDE="$CONFIG" \
-      "$SCRIPT_DIR/fm-attention.sh" publish "$call" </dev/null >/dev/null \
+      "$SCRIPT_DIR/fm-quarterdeck.sh" publish "$call" </dev/null >/dev/null \
       || printf 'fm-turn-wait: the page did not take %s yet; the next supervision sync retries it\n' "$call" >&2
   done
   # Listening is also what makes an otherwise idle home need a watcher.
   FM_HOME="$FM_HOME" FM_STATE_OVERRIDE="$STATE" FM_DATA_OVERRIDE="$DATA" FM_CONFIG_OVERRIDE="$CONFIG" \
-    "$SCRIPT_DIR/fm-attention.sh" listen </dev/null >/dev/null \
-    || printf 'fm-turn-wait: nothing listens for page answers yet; run bin/fm-attention.sh listen\n' >&2
+    "$SCRIPT_DIR/fm-quarterdeck.sh" listen </dev/null >/dev/null \
+    || printf 'fm-turn-wait: nothing listens for page answers yet; run bin/fm-quarterdeck.sh listen\n' >&2
   printf '%s\n' "$@" | write_record asked || die "cannot record the declaration"
   printf '%s\n' "$@" | write_record declared || die "cannot record the declaration"
   printf 'This turn waits on: %s\n' "$*"

@@ -282,7 +282,7 @@ test_park_asks_what_an_undeclared_turn_waits_on() {
   local dir out
   dir=$(make_primary_dir "$TMP_ROOT/park-turn-wait")
   mkdir -p "$dir/config" "$dir/state/turn-wait"
-  : > "$dir/config/attention-ledger"
+  : > "$dir/config/quarterdeck"
   : > "$dir/state/task1.meta"
   write_arm_fixture "$dir" actionable
   out=$(run_park "$dir")

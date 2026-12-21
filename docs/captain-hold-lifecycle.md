@@ -41,7 +41,7 @@ It never reads report bodies, review artifacts, terminal output, or chat.
 | `complete` | Records the reviewed captain-held task ids in the originating task's metadata. | [Recording a reviewed inventory](#recording-a-reviewed-inventory-complete) |
 | `verify` | Read-only check that scout teardown runs before removing source state. | [Checking before scout teardown](#checking-before-scout-teardown-verify) |
 | `open` | Read-only check of whether a row is still an open captain call. | [Cleanup never closes a captain call](#cleanup-never-closes-a-captain-call) |
-| `ready` | Read-only check that an open captain call has what the captain needs to answer it. | [Questions a turn ends on](attention-ledger.md#questions-a-turn-ends-on) |
+| `ready` | Read-only check that an open captain call has what the captain needs to answer it. | [Questions a turn ends on](quarterdeck.md#questions-a-turn-ends-on) |
 | `answers` | Channel-agnostic entry point for keyed answers. | [Answer-time resolution](#answer-time-resolution) |
 | `bind`, `unbind`, `binding` | Record that a captured-answer source feeds the keyed-answer intake. | [Source bindings](#source-bindings) |
 | `reconcile-requests` | Internal intake that records a reconcile request from a board selection. | [Reconcile](#reconcile-re-check-reality-never-a-blind-close) |
@@ -71,9 +71,9 @@ Repeat and edge cases:
 - `--until` stores the captain's own deferral date through tasks-axi's date gate.
 - `defer <task-id> --until <date>` changes only that date on an open captain call, so its stamp, body, reason, and PR settlement policy stay.
 - `--needs decision|action`, repeatable `--option`, and `--recommend` record what the call asks of the captain on structured body lines beside the stamp; `bin/fm-captain-hold.sh --help` owns their format and repeat rules, and the [fleet snapshot](#fleet-snapshot-buckets) exposes them.
-- With the [attention page](attention-ledger.md) on, a new captain hold requires `--needs decision|action` or at least one `--option` and refuses before writing anything otherwise, pointing at `pause` for paused or queued work that asks nothing of the captain.
+- With [Quarterdeck](quarterdeck.md) on, a new captain hold requires `--needs decision|action` or at least one `--option` and refuses before writing anything otherwise, pointing at `pause` for paused or queued work that asks nothing of the captain.
   Repeating an already-open captain hold keeps working without those flags, and older undeclared captain holds still publish.
-- With the [attention page](attention-ledger.md) on, holding a task that is not already held for the captain but already records a captain resolution is refused, printing the newest recorded answer, unless `--new-question` says the question is genuinely new.
+- With [Quarterdeck](quarterdeck.md) on, holding a task that is not already held for the captain but already records a captain resolution is refused, printing the newest recorded answer, unless `--new-question` says the question is genuinely new.
 - `--origin` resolves the backend origin identity before writing the hold-set stamp.
   The association lives on its own `Captain hold origin:` body line; [completion inventory checks](#recording-a-reviewed-inventory-complete) own how it is verified.
   The ordering above prevents an interrupted or refused backend hold from publishing the new association, even when an old captain hold is still active or date-expired.
@@ -117,7 +117,7 @@ A matching retry also completes any resolution-first normalization left unfinish
 ### Pausing work (`pause`)
 
 `pause` holds existing open work with `tasks-axi hold --kind parked` and an optional `--until YYYY-MM-DD` date gate, encoding the reason through `bin/fm-hold-reason-lib.sh` like the other writers.
-Unlike `park`, it records no captain resolution, publishes nothing to the attention page, and publishes nothing on the parent channel.
+Unlike `park`, it records no captain resolution, publishes nothing to Quarterdeck, and publishes nothing on the parent channel.
 Repeating `pause` is idempotent and may update the reason or date.
 It refuses missing tasks, closed tasks, and tasks under an open captain hold, so pausing never silently withdraws an open question.
 
@@ -289,7 +289,7 @@ Two channels feed that one intake today, and both are ordinary callers rather th
 It reads only rows tagged `choice` and relays a card's declared close mode.
 It can never let freeform captain prose forge a task id or a mode.
 
-`bin/fm-procevent-attention.sh answers` is another: it relays answers from the [attention page](attention-ledger.md), taking the task from the item's key and the close mode from the record that published it, never from the captain's text.
+`bin/fm-procevent-quarterdeck.sh answers` is another: it relays answers from [Quarterdeck](quarterdeck.md), taking the task from the item's key and the close mode from the record that published it, never from the captain's text.
 
 Trusted external process-event adapters intentionally expose no answer operation and cannot feed this authority-bearing intake; [`extension-bindings.md`](extension-bindings.md#trust-boundary) owns that boundary.
 
