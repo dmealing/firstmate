@@ -1,0 +1,160 @@
+FM_TEST_BEGIN 2026-12-21T17:03:14Z tests/fm-secondmate-restart.test.sh family=secondmate expected_gate_skip=none
+ok - T1 persist is a gate, and asks for open records and task status only
+ok - T2 the mate persists before anything is stopped
+ok - T2b an arrived persist answer is resolved before timeout
+ok - T2c a reply between the preliminary scan and timeout decision wins
+ok - T3 a runtime that cannot prove a restart falls back to the re-read message
+ok - T4 every named mate is accounted for, including one this home does not know
+ok - T5 a refused restart leaves the mate running and reports an unknown outcome
+ok - T8 a local restart re-resolves this home's pin and reports the runtime that came up
+ok - native Ultra survives local restart and the remote restart transport
+ok - T6 a remote mate restarts through the host-local control plane over the fm-on hop
+ok - T6a a remote mate with a per-mate override restarts onto that override, not the default pin
+ok - T6b a remote mate with no override line still restarts onto the default pin
+ok - T6d a legacy pin file still restarts the mate onto its first line
+ok - T6c an unreadable per-mate pin falls back to the re-read path with its agent left running
+ok - T7 an unreachable host is reported honestly instead of claimed as reloaded
+ok - T9 the persist gate retains its explicitly allocated correlation
+ok - T10 pending persist answers are polled as one fleet
+ok - T11 post-stop restart failure is never misreported as a nudge
+ok - T12 relaunch waits do not block fleet persistence polling
+not ok - restart result directory never appeared
+rm: cannot remove '/tmp/fm-secondmate-restart.aiGNEY/order-16736/home/state/sm1.git-hooks/commit-msg': Permission denied
+rm: cannot remove '/tmp/fm-secondmate-restart.aiGNEY/order-16736/home/state/sm1.git-hooks/applypatch-msg': Permission denied
+rm: cannot remove '/tmp/fm-secondmate-restart.aiGNEY/order-16736/home/state/sm1.git-hooks/pre-applypatch': Permission denied
+rm: cannot remove '/tmp/fm-secondmate-restart.aiGNEY/order-16736/home/state/sm1.git-hooks/post-applypatch': Permission denied
+rm: cannot remove '/tmp/fm-secondmate-restart.aiGNEY/order-16736/home/state/sm1.git-hooks/pre-commit': Permission denied
+rm: cannot remove '/tmp/fm-secondmate-restart.aiGNEY/order-16736/home/state/sm1.git-hooks/pre-merge-commit': Permission denied
+rm: cannot remove '/tmp/fm-secondmate-restart.aiGNEY/order-16736/home/state/sm1.git-hooks/prepare-commit-msg': Permission denied
+rm: cannot remove '/tmp/fm-secondmate-restart.aiGNEY/order-16736/home/state/sm1.git-hooks/post-commit': Permission denied
+rm: cannot remove '/tmp/fm-secondmate-restart.aiGNEY/order-16736/home/state/sm1.git-hooks/pre-rebase': Permission denied
+rm: cannot remove '/tmp/fm-secondmate-restart.aiGNEY/order-16736/home/state/sm1.git-hooks/post-checkout': Permission denied
+rm: cannot remove '/tmp/fm-secondmate-restart.aiGNEY/order-16736/home/state/sm1.git-hooks/post-merge': Permission denied
+rm: cannot remove '/tmp/fm-secondmate-restart.aiGNEY/order-16736/home/state/sm1.git-hooks/pre-push': Permission denied
+rm: cannot remove '/tmp/fm-secondmate-restart.aiGNEY/order-16736/home/state/sm1.git-hooks/post-rewrite': Permission denied
+rm: cannot remove '/tmp/fm-secondmate-restart.aiGNEY/order-16736/home/state/sm1.git-hooks/pre-auto-gc': Permission denied
+rm: cannot remove '/tmp/fm-secondmate-restart.aiGNEY/order-16736/home/state/sm1.git-hooks/sendemail-validate': Permission denied
+rm: cannot remove '/tmp/fm-secondmate-restart.aiGNEY/arrived-at-bound-10063/home/state/sm1.git-hooks/commit-msg': Permission denied
+rm: cannot remove '/tmp/fm-secondmate-restart.aiGNEY/arrived-at-bound-10063/home/state/sm1.git-hooks/applypatch-msg': Permission denied
+rm: cannot remove '/tmp/fm-secondmate-restart.aiGNEY/arrived-at-bound-10063/home/state/sm1.git-hooks/pre-applypatch': Permission denied
+rm: cannot remove '/tmp/fm-secondmate-restart.aiGNEY/arrived-at-bound-10063/home/state/sm1.git-hooks/post-applypatch': Permission denied
+rm: cannot remove '/tmp/fm-secondmate-restart.aiGNEY/arrived-at-bound-10063/home/state/sm1.git-hooks/pre-commit': Permission denied
+rm: cannot remove '/tmp/fm-secondmate-restart.aiGNEY/arrived-at-bound-10063/home/state/sm1.git-hooks/pre-merge-commit': Permission denied
+rm: cannot remove '/tmp/fm-secondmate-restart.aiGNEY/arrived-at-bound-10063/home/state/sm1.git-hooks/prepare-commit-msg': Permission denied
+rm: cannot remove '/tmp/fm-secondmate-restart.aiGNEY/arrived-at-bound-10063/home/state/sm1.git-hooks/post-commit': Permission denied
+rm: cannot remove '/tmp/fm-secondmate-restart.aiGNEY/arrived-at-bound-10063/home/state/sm1.git-hooks/pre-rebase': Permission denied
+rm: cannot remove '/tmp/fm-secondmate-restart.aiGNEY/arrived-at-bound-10063/home/state/sm1.git-hooks/post-checkout': Permission denied
+rm: cannot remove '/tmp/fm-secondmate-restart.aiGNEY/arrived-at-bound-10063/home/state/sm1.git-hooks/post-merge': Permission denied
+rm: cannot remove '/tmp/fm-secondmate-restart.aiGNEY/arrived-at-bound-10063/home/state/sm1.git-hooks/pre-push': Permission denied
+rm: cannot remove '/tmp/fm-secondmate-restart.aiGNEY/arrived-at-bound-10063/home/state/sm1.git-hooks/post-rewrite': Permission denied
+rm: cannot remove '/tmp/fm-secondmate-restart.aiGNEY/arrived-at-bound-10063/home/state/sm1.git-hooks/pre-auto-gc': Permission denied
+rm: cannot remove '/tmp/fm-secondmate-restart.aiGNEY/arrived-at-bound-10063/home/state/sm1.git-hooks/sendemail-validate': Permission denied
+rm: cannot remove '/tmp/fm-secondmate-restart.aiGNEY/answer-at-timeout-decision-29979/home/state/sm1.git-hooks/commit-msg': Permission denied
+rm: cannot remove '/tmp/fm-secondmate-restart.aiGNEY/answer-at-timeout-decision-29979/home/state/sm1.git-hooks/applypatch-msg': Permission denied
+rm: cannot remove '/tmp/fm-secondmate-restart.aiGNEY/answer-at-timeout-decision-29979/home/state/sm1.git-hooks/pre-applypatch': Permission denied
+rm: cannot remove '/tmp/fm-secondmate-restart.aiGNEY/answer-at-timeout-decision-29979/home/state/sm1.git-hooks/post-applypatch': Permission denied
+rm: cannot remove '/tmp/fm-secondmate-restart.aiGNEY/answer-at-timeout-decision-29979/home/state/sm1.git-hooks/pre-commit': Permission denied
+rm: cannot remove '/tmp/fm-secondmate-restart.aiGNEY/answer-at-timeout-decision-29979/home/state/sm1.git-hooks/pre-merge-commit': Permission denied
+rm: cannot remove '/tmp/fm-secondmate-restart.aiGNEY/answer-at-timeout-decision-29979/home/state/sm1.git-hooks/prepare-commit-msg': Permission denied
+rm: cannot remove '/tmp/fm-secondmate-restart.aiGNEY/answer-at-timeout-decision-29979/home/state/sm1.git-hooks/post-commit': Permission denied
+rm: cannot remove '/tmp/fm-secondmate-restart.aiGNEY/answer-at-timeout-decision-29979/home/state/sm1.git-hooks/pre-rebase': Permission denied
+rm: cannot remove '/tmp/fm-secondmate-restart.aiGNEY/answer-at-timeout-decision-29979/home/state/sm1.git-hooks/post-checkout': Permission denied
+rm: cannot remove '/tmp/fm-secondmate-restart.aiGNEY/answer-at-timeout-decision-29979/home/state/sm1.git-hooks/post-merge': Permission denied
+rm: cannot remove '/tmp/fm-secondmate-restart.aiGNEY/answer-at-timeout-decision-29979/home/state/sm1.git-hooks/pre-push': Permission denied
+rm: cannot remove '/tmp/fm-secondmate-restart.aiGNEY/answer-at-timeout-decision-29979/home/state/sm1.git-hooks/post-rewrite': Permission denied
+rm: cannot remove '/tmp/fm-secondmate-restart.aiGNEY/answer-at-timeout-decision-29979/home/state/sm1.git-hooks/pre-auto-gc': Permission denied
+rm: cannot remove '/tmp/fm-secondmate-restart.aiGNEY/answer-at-timeout-decision-29979/home/state/sm1.git-hooks/sendemail-validate': Permission denied
+rm: cannot remove '/tmp/fm-secondmate-restart.aiGNEY/unknown-16877/home/state/sm1.git-hooks/commit-msg': Permission denied
+rm: cannot remove '/tmp/fm-secondmate-restart.aiGNEY/unknown-16877/home/state/sm1.git-hooks/applypatch-msg': Permission denied
+rm: cannot remove '/tmp/fm-secondmate-restart.aiGNEY/unknown-16877/home/state/sm1.git-hooks/pre-applypatch': Permission denied
+rm: cannot remove '/tmp/fm-secondmate-restart.aiGNEY/unknown-16877/home/state/sm1.git-hooks/post-applypatch': Permission denied
+rm: cannot remove '/tmp/fm-secondmate-restart.aiGNEY/unknown-16877/home/state/sm1.git-hooks/pre-commit': Permission denied
+rm: cannot remove '/tmp/fm-secondmate-restart.aiGNEY/unknown-16877/home/state/sm1.git-hooks/pre-merge-commit': Permission denied
+rm: cannot remove '/tmp/fm-secondmate-restart.aiGNEY/unknown-16877/home/state/sm1.git-hooks/prepare-commit-msg': Permission denied
+rm: cannot remove '/tmp/fm-secondmate-restart.aiGNEY/unknown-16877/home/state/sm1.git-hooks/post-commit': Permission denied
+rm: cannot remove '/tmp/fm-secondmate-restart.aiGNEY/unknown-16877/home/state/sm1.git-hooks/pre-rebase': Permission denied
+rm: cannot remove '/tmp/fm-secondmate-restart.aiGNEY/unknown-16877/home/state/sm1.git-hooks/post-checkout': Permission denied
+rm: cannot remove '/tmp/fm-secondmate-restart.aiGNEY/unknown-16877/home/state/sm1.git-hooks/post-merge': Permission denied
+rm: cannot remove '/tmp/fm-secondmate-restart.aiGNEY/unknown-16877/home/state/sm1.git-hooks/pre-push': Permission denied
+rm: cannot remove '/tmp/fm-secondmate-restart.aiGNEY/unknown-16877/home/state/sm1.git-hooks/post-rewrite': Permission denied
+rm: cannot remove '/tmp/fm-secondmate-restart.aiGNEY/unknown-16877/home/state/sm1.git-hooks/pre-auto-gc': Permission denied
+rm: cannot remove '/tmp/fm-secondmate-restart.aiGNEY/unknown-16877/home/state/sm1.git-hooks/sendemail-validate': Permission denied
+rm: cannot remove '/tmp/fm-secondmate-restart.aiGNEY/pin-14319/home/state/sm1.git-hooks/commit-msg': Permission denied
+rm: cannot remove '/tmp/fm-secondmate-restart.aiGNEY/pin-14319/home/state/sm1.git-hooks/applypatch-msg': Permission denied
+rm: cannot remove '/tmp/fm-secondmate-restart.aiGNEY/pin-14319/home/state/sm1.git-hooks/pre-applypatch': Permission denied
+rm: cannot remove '/tmp/fm-secondmate-restart.aiGNEY/pin-14319/home/state/sm1.git-hooks/post-applypatch': Permission denied
+rm: cannot remove '/tmp/fm-secondmate-restart.aiGNEY/pin-14319/home/state/sm1.git-hooks/pre-commit': Permission denied
+rm: cannot remove '/tmp/fm-secondmate-restart.aiGNEY/pin-14319/home/state/sm1.git-hooks/pre-merge-commit': Permission denied
+rm: cannot remove '/tmp/fm-secondmate-restart.aiGNEY/pin-14319/home/state/sm1.git-hooks/prepare-commit-msg': Permission denied
+rm: cannot remove '/tmp/fm-secondmate-restart.aiGNEY/pin-14319/home/state/sm1.git-hooks/post-commit': Permission denied
+rm: cannot remove '/tmp/fm-secondmate-restart.aiGNEY/pin-14319/home/state/sm1.git-hooks/pre-rebase': Permission denied
+rm: cannot remove '/tmp/fm-secondmate-restart.aiGNEY/pin-14319/home/state/sm1.git-hooks/post-checkout': Permission denied
+rm: cannot remove '/tmp/fm-secondmate-restart.aiGNEY/pin-14319/home/state/sm1.git-hooks/post-merge': Permission denied
+rm: cannot remove '/tmp/fm-secondmate-restart.aiGNEY/pin-14319/home/state/sm1.git-hooks/pre-push': Permission denied
+rm: cannot remove '/tmp/fm-secondmate-restart.aiGNEY/pin-14319/home/state/sm1.git-hooks/post-rewrite': Permission denied
+rm: cannot remove '/tmp/fm-secondmate-restart.aiGNEY/pin-14319/home/state/sm1.git-hooks/pre-auto-gc': Permission denied
+rm: cannot remove '/tmp/fm-secondmate-restart.aiGNEY/pin-14319/home/state/sm1.git-hooks/sendemail-validate': Permission denied
+rm: cannot remove '/tmp/fm-secondmate-restart.aiGNEY/native-local-24007/home/state/sm1.git-hooks/commit-msg': Permission denied
+rm: cannot remove '/tmp/fm-secondmate-restart.aiGNEY/native-local-24007/home/state/sm1.git-hooks/applypatch-msg': Permission denied
+rm: cannot remove '/tmp/fm-secondmate-restart.aiGNEY/native-local-24007/home/state/sm1.git-hooks/pre-applypatch': Permission denied
+rm: cannot remove '/tmp/fm-secondmate-restart.aiGNEY/native-local-24007/home/state/sm1.git-hooks/post-applypatch': Permission denied
+rm: cannot remove '/tmp/fm-secondmate-restart.aiGNEY/native-local-24007/home/state/sm1.git-hooks/pre-commit': Permission denied
+rm: cannot remove '/tmp/fm-secondmate-restart.aiGNEY/native-local-24007/home/state/sm1.git-hooks/pre-merge-commit': Permission denied
+rm: cannot remove '/tmp/fm-secondmate-restart.aiGNEY/native-local-24007/home/state/sm1.git-hooks/prepare-commit-msg': Permission denied
+rm: cannot remove '/tmp/fm-secondmate-restart.aiGNEY/native-local-24007/home/state/sm1.git-hooks/post-commit': Permission denied
+rm: cannot remove '/tmp/fm-secondmate-restart.aiGNEY/native-local-24007/home/state/sm1.git-hooks/pre-rebase': Permission denied
+rm: cannot remove '/tmp/fm-secondmate-restart.aiGNEY/native-local-24007/home/state/sm1.git-hooks/post-checkout': Permission denied
+rm: cannot remove '/tmp/fm-secondmate-restart.aiGNEY/native-local-24007/home/state/sm1.git-hooks/post-merge': Permission denied
+rm: cannot remove '/tmp/fm-secondmate-restart.aiGNEY/native-local-24007/home/state/sm1.git-hooks/pre-push': Permission denied
+rm: cannot remove '/tmp/fm-secondmate-restart.aiGNEY/native-local-24007/home/state/sm1.git-hooks/post-rewrite': Permission denied
+rm: cannot remove '/tmp/fm-secondmate-restart.aiGNEY/native-local-24007/home/state/sm1.git-hooks/pre-auto-gc': Permission denied
+rm: cannot remove '/tmp/fm-secondmate-restart.aiGNEY/native-local-24007/home/state/sm1.git-hooks/sendemail-validate': Permission denied
+rm: cannot remove '/tmp/fm-secondmate-restart.aiGNEY/concurrent-waits-3105/home/state/sm2.git-hooks/commit-msg': Permission denied
+rm: cannot remove '/tmp/fm-secondmate-restart.aiGNEY/concurrent-waits-3105/home/state/sm2.git-hooks/applypatch-msg': Permission denied
+rm: cannot remove '/tmp/fm-secondmate-restart.aiGNEY/concurrent-waits-3105/home/state/sm2.git-hooks/pre-applypatch': Permission denied
+rm: cannot remove '/tmp/fm-secondmate-restart.aiGNEY/concurrent-waits-3105/home/state/sm2.git-hooks/post-applypatch': Permission denied
+rm: cannot remove '/tmp/fm-secondmate-restart.aiGNEY/concurrent-waits-3105/home/state/sm2.git-hooks/pre-commit': Permission denied
+rm: cannot remove '/tmp/fm-secondmate-restart.aiGNEY/concurrent-waits-3105/home/state/sm2.git-hooks/pre-merge-commit': Permission denied
+rm: cannot remove '/tmp/fm-secondmate-restart.aiGNEY/concurrent-waits-3105/home/state/sm2.git-hooks/prepare-commit-msg': Permission denied
+rm: cannot remove '/tmp/fm-secondmate-restart.aiGNEY/concurrent-waits-3105/home/state/sm2.git-hooks/post-commit': Permission denied
+rm: cannot remove '/tmp/fm-secondmate-restart.aiGNEY/concurrent-waits-3105/home/state/sm2.git-hooks/pre-rebase': Permission denied
+rm: cannot remove '/tmp/fm-secondmate-restart.aiGNEY/concurrent-waits-3105/home/state/sm2.git-hooks/post-checkout': Permission denied
+rm: cannot remove '/tmp/fm-secondmate-restart.aiGNEY/concurrent-waits-3105/home/state/sm2.git-hooks/post-merge': Permission denied
+rm: cannot remove '/tmp/fm-secondmate-restart.aiGNEY/concurrent-waits-3105/home/state/sm2.git-hooks/pre-push': Permission denied
+rm: cannot remove '/tmp/fm-secondmate-restart.aiGNEY/concurrent-waits-3105/home/state/sm2.git-hooks/post-rewrite': Permission denied
+rm: cannot remove '/tmp/fm-secondmate-restart.aiGNEY/concurrent-waits-3105/home/state/sm2.git-hooks/pre-auto-gc': Permission denied
+rm: cannot remove '/tmp/fm-secondmate-restart.aiGNEY/concurrent-waits-3105/home/state/sm2.git-hooks/sendemail-validate': Permission denied
+rm: cannot remove '/tmp/fm-secondmate-restart.aiGNEY/post-stop-20722/home/state/sm1.git-hooks/commit-msg': Permission denied
+rm: cannot remove '/tmp/fm-secondmate-restart.aiGNEY/post-stop-20722/home/state/sm1.git-hooks/applypatch-msg': Permission denied
+rm: cannot remove '/tmp/fm-secondmate-restart.aiGNEY/post-stop-20722/home/state/sm1.git-hooks/pre-applypatch': Permission denied
+rm: cannot remove '/tmp/fm-secondmate-restart.aiGNEY/post-stop-20722/home/state/sm1.git-hooks/post-applypatch': Permission denied
+rm: cannot remove '/tmp/fm-secondmate-restart.aiGNEY/post-stop-20722/home/state/sm1.git-hooks/pre-commit': Permission denied
+rm: cannot remove '/tmp/fm-secondmate-restart.aiGNEY/post-stop-20722/home/state/sm1.git-hooks/pre-merge-commit': Permission denied
+rm: cannot remove '/tmp/fm-secondmate-restart.aiGNEY/post-stop-20722/home/state/sm1.git-hooks/prepare-commit-msg': Permission denied
+rm: cannot remove '/tmp/fm-secondmate-restart.aiGNEY/post-stop-20722/home/state/sm1.git-hooks/post-commit': Permission denied
+rm: cannot remove '/tmp/fm-secondmate-restart.aiGNEY/post-stop-20722/home/state/sm1.git-hooks/pre-rebase': Permission denied
+rm: cannot remove '/tmp/fm-secondmate-restart.aiGNEY/post-stop-20722/home/state/sm1.git-hooks/post-checkout': Permission denied
+rm: cannot remove '/tmp/fm-secondmate-restart.aiGNEY/post-stop-20722/home/state/sm1.git-hooks/post-merge': Permission denied
+rm: cannot remove '/tmp/fm-secondmate-restart.aiGNEY/post-stop-20722/home/state/sm1.git-hooks/pre-push': Permission denied
+rm: cannot remove '/tmp/fm-secondmate-restart.aiGNEY/post-stop-20722/home/state/sm1.git-hooks/post-rewrite': Permission denied
+rm: cannot remove '/tmp/fm-secondmate-restart.aiGNEY/post-stop-20722/home/state/sm1.git-hooks/pre-auto-gc': Permission denied
+rm: cannot remove '/tmp/fm-secondmate-restart.aiGNEY/post-stop-20722/home/state/sm1.git-hooks/sendemail-validate': Permission denied
+rm: cannot remove '/tmp/fm-secondmate-restart.aiGNEY/relaunch-polling-1024/home/state/sm2.git-hooks/commit-msg': Permission denied
+rm: cannot remove '/tmp/fm-secondmate-restart.aiGNEY/relaunch-polling-1024/home/state/sm2.git-hooks/applypatch-msg': Permission denied
+rm: cannot remove '/tmp/fm-secondmate-restart.aiGNEY/relaunch-polling-1024/home/state/sm2.git-hooks/pre-applypatch': Permission denied
+rm: cannot remove '/tmp/fm-secondmate-restart.aiGNEY/relaunch-polling-1024/home/state/sm2.git-hooks/post-applypatch': Permission denied
+rm: cannot remove '/tmp/fm-secondmate-restart.aiGNEY/relaunch-polling-1024/home/state/sm2.git-hooks/pre-commit': Permission denied
+rm: cannot remove '/tmp/fm-secondmate-restart.aiGNEY/relaunch-polling-1024/home/state/sm2.git-hooks/pre-merge-commit': Permission denied
+rm: cannot remove '/tmp/fm-secondmate-restart.aiGNEY/relaunch-polling-1024/home/state/sm2.git-hooks/prepare-commit-msg': Permission denied
+rm: cannot remove '/tmp/fm-secondmate-restart.aiGNEY/relaunch-polling-1024/home/state/sm2.git-hooks/post-commit': Permission denied
+rm: cannot remove '/tmp/fm-secondmate-restart.aiGNEY/relaunch-polling-1024/home/state/sm2.git-hooks/pre-rebase': Permission denied
+rm: cannot remove '/tmp/fm-secondmate-restart.aiGNEY/relaunch-polling-1024/home/state/sm2.git-hooks/post-checkout': Permission denied
+rm: cannot remove '/tmp/fm-secondmate-restart.aiGNEY/relaunch-polling-1024/home/state/sm2.git-hooks/post-merge': Permission denied
+rm: cannot remove '/tmp/fm-secondmate-restart.aiGNEY/relaunch-polling-1024/home/state/sm2.git-hooks/pre-push': Permission denied
+rm: cannot remove '/tmp/fm-secondmate-restart.aiGNEY/relaunch-polling-1024/home/state/sm2.git-hooks/post-rewrite': Permission denied
+rm: cannot remove '/tmp/fm-secondmate-restart.aiGNEY/relaunch-polling-1024/home/state/sm2.git-hooks/pre-auto-gc': Permission denied
+rm: cannot remove '/tmp/fm-secondmate-restart.aiGNEY/relaunch-polling-1024/home/state/sm2.git-hooks/sendemail-validate': Permission denied
+FM_TEST_END 2026-12-21T17:04:57Z tests/fm-secondmate-restart.test.sh exit=1 duration_ms=102915 gate_skip=false
+FM_TEST_SUMMARY total=1 failed=1 skipped_gate=0 duration_ms=102955
+FM_TEST_SUMMARY_FAMILY family=secondmate count=1 duration_ms=102915 failed=1
+FM_TEST_SLOWEST rank=1 script=tests/fm-secondmate-restart.test.sh duration_ms=102915

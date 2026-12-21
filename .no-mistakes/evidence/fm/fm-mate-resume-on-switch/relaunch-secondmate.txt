@@ -1,0 +1,2 @@
+107:ok - fm-control relaunch: a Claude second mate resumes its own conversation on another account
+108:ok - fm-control relaunch: a Claude second mate without its own conversation starts fresh and says why
