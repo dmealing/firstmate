@@ -1769,7 +1769,7 @@ test_pause_uses_parked_hold_and_never_publishes() {
     fail "pause silently withdrew an open captain hold: $out"
   fi
   assert_contains "$out" "answer" "open-captain-hold refusal did not mention answering: $out"
-  assert_contains "$out" "defer" "open-captain-hold refusal did not mention deferring: $out"
+  assert_contains "$out" "park" "open-captain-hold refusal did not mention parking: $out"
   show=$(FM_ROOT_OVERRIDE="$ROOT" FM_HOME="$home" FM_DATA_OVERRIDE="$home/data" \
     "$ROOT/bin/fm-tasks-axi.sh" show open-call --full)
   assert_contains "$show" "hold_kind: captain" "refused pause overwrote open captain hold: $show"
@@ -1783,7 +1783,7 @@ test_pause_uses_parked_hold_and_never_publishes() {
     fail "pause silently withdrew a date-expired open captain hold: $out"
   fi
   assert_contains "$out" "answer" "expired-captain-hold refusal did not mention answering: $out"
-  assert_contains "$out" "defer" "expired-captain-hold refusal did not mention deferring: $out"
+  assert_contains "$out" "park" "expired-captain-hold refusal did not mention parking: $out"
   assert_contains "$(tasks_in "$home" show expired-call --full)" "hold_kind: captain" \
     "refused pause overwrote date-expired captain hold"
 
