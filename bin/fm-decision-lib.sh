@@ -47,6 +47,7 @@ fm_decision_hit_limit() {  # <engine-result-file>
   [ "$(jq -r '.subtype? // empty' "$1" 2>/dev/null)" = error_max_turns ]
 }
 
+# shellcheck disable=SC2034 # Read by bin/fm-decision.sh, which sources this file.
 fm_decision_closing_message='You have used every model call this event gets. Run nothing more. End now with the one DECISION line: list under started only commands that ran and succeeded, put anything unfinished under follow_ups with a time, and write captain words when the captain needs to know something you did not get to.'
 
 fm_decision_meta() {  # <state-dir> <task> <field>

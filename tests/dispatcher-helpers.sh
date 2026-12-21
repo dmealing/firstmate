@@ -90,6 +90,7 @@ say_status() {  # <task> <status line>: one line and the wake it raises
 
 dispatcher() { bash "$ROOT/bin/fm-dispatcher.sh" "$@"; }
 # In the background as itself, so $service is the dispatcher's own pid.
+# shellcheck disable=SC2034 # Read by the tests that source this file.
 start_service() { bash "$ROOT/bin/fm-dispatcher.sh" run 2>/dev/null & service=$!; }
 decision() { bash "$ROOT/bin/fm-decision.sh" "$@"; }
 followup() { bash "$ROOT/bin/fm-followup.sh" "$@"; }
