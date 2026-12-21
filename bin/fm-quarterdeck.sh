@@ -8,7 +8,7 @@
 #   fm-quarterdeck.sh news <id> <title> < <body>
 #   fm-quarterdeck.sh sync
 #   fm-quarterdeck.sh serve
-#   fm-quarterdeck.sh listen
+#   fm-quarterdeck.sh listen [--start]
 #   fm-quarterdeck.sh start
 #   fm-quarterdeck.sh siblings <origin-task-id>
 #   fm-quarterdeck.sh result [--response <id>] <key> <line>
@@ -57,7 +57,10 @@
 # listen   Bind and register this home's answer listener
 #          (bin/fm-procevent-quarterdeck.sh, source `quarterdeck-<home-id>`)
 #          when neither it nor a legacy `attention-<home-id>` listener is
-#          registered yet; the supervision cycle starts it.
+#          registered yet; the supervision cycle starts it. With --start it
+#          also starts that listener when it is not running and keeps it
+#          running, for a home whose own supervision cycle is stopped
+#          (bin/fm-idle-exit.sh).
 # start    Session start: serve, then sync. Each step is best-effort.
 # siblings Raise one `check: hold-sibling <id>` notification for each open
 #          captain call whose recorded origin is <origin-task-id>, so a call
@@ -618,14 +621,28 @@ cmd_serve() {
 }
 
 cmd_listen() {
-  local source_id legacy_id home
+  local source_id legacy_id registered home start='' rc=0
+  [ "${1:-}" != --start ] || { start=1; shift; }
+  [ "$#" -eq 0 ] || usage
   home_identity
   source_id=$(fm_quarterdeck_source_id "$HOME_ID")
   legacy_id=$(fm_quarterdeck_legacy_source_id "$HOME_ID")
-  if FM_HOME="$FM_HOME" FM_STATE_OVERRIDE="$STATE" "$SCRIPT_DIR/fm-procevent.sh" list 2>/dev/null \
-    | awk -v id="$source_id" -v leg="$legacy_id" '$1 == id || $1 == leg { found = 1 } END { exit !found }'; then
-    return 0
+  # `list` also renews the owner lease the running listener depends on.
+  registered=$(FM_HOME="$FM_HOME" FM_STATE_OVERRIDE="$STATE" "$SCRIPT_DIR/fm-procevent.sh" list 2>/dev/null \
+    | awk -v id="$source_id" -v leg="$legacy_id" '$1 == id || $1 == leg { print $1; exit }')
+  if [ -z "$registered" ]; then
+    register_listener "$source_id"
+    registered=$source_id
   fi
+  [ -n "$start" ] || return 0
+  # 3 is a listener that is already up for an earlier registration.
+  FM_HOME="$FM_HOME" FM_STATE_OVERRIDE="$STATE" FM_DATA_OVERRIDE="$DATA" FM_CONFIG_OVERRIDE="$CONFIG" \
+    "$SCRIPT_DIR/fm-procevent.sh" ensure-listening "$registered" >/dev/null || rc=$?
+  [ "$rc" -eq 0 ] || [ "$rc" -eq 3 ] || die "the answer listener $registered did not start"
+}
+
+register_listener() {  # <source-id>
+  local source_id=$1 home
   FM_HOME="$FM_HOME" FM_STATE_OVERRIDE="$STATE" FM_DATA_OVERRIDE="$DATA" FM_CONFIG_OVERRIDE="$CONFIG" \
     "$SCRIPT_DIR/fm-captain-hold.sh" bind "$source_id" >/dev/null \
     || die "cannot bind the answer listener $source_id"
@@ -728,7 +745,7 @@ case "$COMMAND" in
   settle) cmd_settle "$@" ;;
   sync) [ "$#" -eq 0 ] || usage; cmd_sync ;;
   serve) [ "$#" -eq 0 ] || usage; cmd_serve ;;
-  listen) [ "$#" -eq 0 ] || usage; cmd_listen ;;
+  listen) cmd_listen "$@" ;;
   start) [ "$#" -eq 0 ] || usage; cmd_start ;;
   url) [ "$#" -eq 0 ] || usage; page_url ;;
 esac

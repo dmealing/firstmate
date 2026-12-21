@@ -1350,6 +1350,132 @@ inbox_notes() {  # <home>: every note body, handled or not
     "$ROOT/bin/fm-inbox.sh" list
 }
 
+# Make <home> a second mate named mate whose main home closed its session.
+close_home() {  # <home>: prints the main home
+  local main
+  main=$(make_home "$(basename "$1")-main")
+  printf 'mate\n' > "$1/.fm-secondmate-home"
+  printf 'schema=fm-secondmate-parent.v1\nroute=local\nparent_home=%s\n' "$main" > "$1/.fm-secondmate-parent"
+  printf 'kind=secondmate\nexited_at=100\n' > "$main/state/mate.idle-exit"
+  printf '%s\n' "$main"
+}
+
+# Answers to a closed home are recorded there, queue nothing that would start
+# its session, and reach the main home only when they leave work to do.
+test_answers_to_a_closed_home_are_applied_without_its_session() {
+  local home main task notes capture before
+  home=$(page_home closed-home)
+  main=$(close_home "$home")
+  for task in now-a text-b later-c done-d; do
+    captain "$home" hold "$task" --title "Title of $task" --reason "captain must decide $task" --repo sample \
+      --needs decision >/dev/null || fail "hold failed"
+  done
+  FAKE_QUARTERDECK_ACTION=now page_cli "$home" answer "fm:testhome:now-a:1:$STAMP" "Do it now"
+  page_cli "$home" answer "fm:testhome:text-b:1:$STAMP" "use the blue one"
+  FAKE_QUARTERDECK_ACTION=backlog page_cli "$home" answer "fm:testhome:later-c:1:$STAMP" "queue it"
+  page_cli "$home" answer "fm:testhome:done-d:1:$STAMP" "Done"
+  rm -f -- "$home/state/.wake-queue"
+  arm_listener "$home"
+  run_listener_once "$home" quarterdeck-testhome >/dev/null
+  for task in now-a text-b later-c done-d; do
+    [ "$(item_status "$home" "fm:testhome:$task:1:$STAMP")" = closed ] || fail "the answer to $task was not applied"
+  done
+  assert_contains "$(tasks_in "$home" show text-b --full)" "Answer: use the blue one" "the closed home's record lacks the answer"
+  [ ! -s "$home/state/.wake-queue" ] || fail "the closed home was woken: $(cat "$home/state/.wake-queue")"
+  assert_not_contains "$(inbox_notes "$home")" "Quarterdeck" "the closed home's own inbox took the answer"
+  notes=$(inbox_notes "$main")
+  assert_contains "$notes" "second mate mate" "the main home is not told whose answer it is: $notes"
+  assert_contains "$notes" "now-a - Title of now-a" "Do it now never reached the main home: $notes"
+  assert_contains "$notes" "use the blue one" "free text never reached the main home: $notes"
+  assert_not_contains "$notes" later-c "a backlog answer needs nobody: $notes"
+  assert_not_contains "$notes" done-d "Done needs nobody: $notes"
+  [ -f "$main/state/mate.idle-exit" ] || fail "applying an answer opened the closed home"
+
+  # The session comes back and another listener sees the same capture.
+  capture=$(find "$home/state" -type f -name '*.result' -exec grep -l 'use the blue one' {} + | head -n 1)
+  [ -n "$capture" ] || fail "no capture was kept to replay"
+  before=$(tasks_in "$home" show text-b --full)
+  replay_capture "$home" "$(cat "$capture")" >/dev/null 2>&1 || true
+  assert_equals "$notes" "$(inbox_notes "$main")" "a replay in the closed home told the main home twice"
+  rm -f -- "$main/state/mate.idle-exit"
+  replay_capture "$home" "$(cat "$capture")" >/dev/null 2>&1 || true
+  assert_equals "$before" "$(tasks_in "$home" show text-b --full)" "the returning session applied the answer again"
+  assert_equals "$notes" "$(inbox_notes "$main")" "the returning session told the main home again"
+  assert_not_contains "$(inbox_notes "$home")" "blue one" "the returning session was handed the answer again"
+  pass "an answer to a closed home is applied once, without its session, and work reaches the main home"
+}
+
+# The call the main home's idle tick makes: the listener outlives its bounded
+# caller, a second call adds no second listener, and an answer given later is
+# applied with nothing else running in the home.
+test_a_started_listener_serves_a_closed_home() {
+  local home key i=0
+  home=$(page_home closed-listen)
+  key=fm:testhome:pick-route:1:$STAMP
+  close_home "$home" >/dev/null
+  fm_test_track_procevent_home "$home" "$home/procevent-claims"
+  captain "$home" hold pick-route --title "Pick a route" --reason "North or south?" --repo sample --option north >/dev/null \
+    || fail "hold failed"
+  export FM_QUARTERDECK_WAIT_SECONDS=2 FM_QUARTERDECK_POLL_SECONDS=1
+  rm -f -- "$home/state/.wake-queue"
+  for _ in 1 2; do
+    page_env "$home" fm_run_timed 15 env PATH="$home/fakebin:$PATH" REAL_TASKS_AXI="$TASKS_AXI_BIN" FM_ROOT_OVERRIDE="$ROOT" \
+      FM_HOME="$home" FM_STATE_OVERRIDE="$home/state" FM_DATA_OVERRIDE="$home/data" FM_CONFIG_OVERRIDE="$home/config" \
+      FM_PROCEVENT_CLAIM_ROOT="$home/procevent-claims" "$ROOT/bin/fm-quarterdeck.sh" listen --start >/dev/null \
+      || fail "the listener did not start"
+  done
+  unset FM_QUARTERDECK_WAIT_SECONDS FM_QUARTERDECK_POLL_SECONDS
+  page_cli "$home" answer "$key" north
+  while [ "$(item_status "$home" "$key")" != closed ] && [ "$i" -lt 300 ]; do sleep 0.1; i=$((i + 1)); done
+  assert_contains "$(tasks_in "$home" show pick-route --full)" "Answer: north" "the started listener did not apply the answer"
+  [ ! -s "$home/state/.wake-queue" ] || fail "the closed home was woken: $(cat "$home/state/.wake-queue")"
+  pass "a listener started for a closed home applies a later answer by itself"
+}
+
+test_a_closed_home_whose_main_home_cannot_be_told_falls_back() {
+  local home main
+  home=$(page_home closed-untold)
+  main=$(close_home "$home")
+  captain "$home" hold pick-route --title "Pick a route" --reason "North or south?" --repo sample --option north >/dev/null \
+    || fail "hold failed"
+  page_cli "$home" answer "fm:testhome:pick-route:1:$STAMP" north
+  : > "$main/state/inbox"
+  rm -f -- "$home/state/.wake-queue"
+  arm_listener "$home"
+  run_listener_once "$home" quarterdeck-testhome >/dev/null
+  assert_contains "$(tasks_in "$home" show pick-route --full)" "Answer: north" "the answer was not recorded"
+  assert_contains "$(cat "$home/state/.wake-queue" 2>/dev/null)" "procevent quarterdeck quarterdeck-testhome" \
+    "an answer nobody was told about did not fall back to this home's own wake"
+  pass "an answer the main home cannot be told about opens the closed home instead"
+}
+
+# A notice reply already handed to the main home is not handed over again by
+# the session that comes back before the notice is closed.
+test_a_closed_homes_notice_reply_is_handed_over_once() {
+  local home main caps="wait response result-text" key=fm-news:testhome:crash
+  home=$(page_home closed-notice)
+  main=$(close_home "$home")
+  printf 'Body.\n' | FAKE_QUARTERDECK_CAPS=$caps quarterdeck "$home" news crash "Title" || fail "could not post the notice"
+  FAKE_QUARTERDECK_CAPS=$caps page_cli "$home" answer "$key" "Fix it"
+  cp "$home/fakebin/firstmate-quarterdeck" "$home/page-command"
+  cat > "$home/fakebin/firstmate-quarterdeck" <<SH
+#!/usr/bin/env bash
+case "\${1:-}" in ack) [ "\${2:-}" = --help ] || exit 1 ;; esac
+exec "$home/page-command" "\$@"
+SH
+  chmod +x "$home/fakebin/firstmate-quarterdeck"
+  arm_listener "$home"
+  FAKE_QUARTERDECK_CAPS=$caps run_listener_once "$home" quarterdeck-testhome >/dev/null
+  assert_contains "$(inbox_notes "$main")" "Fix it" "the reply never reached the main home"
+  [ "$(item_status "$home" "$key")" = answered ] || fail "the fixture did not leave the notice unacknowledged"
+  rm -f -- "$main/state/mate.idle-exit" "$home/once.done"
+  mv -- "$home/page-command" "$home/fakebin/firstmate-quarterdeck"
+  FM_QUARTERDECK_RETRY_SECONDS=0 FAKE_QUARTERDECK_CAPS=$caps run_listener_once "$home" quarterdeck-testhome >/dev/null
+  [ "$(item_status "$home" "$key")" = closed ] || fail "the returning session did not close the notice"
+  assert_not_contains "$(inbox_notes "$home")" "Fix it" "the returning session was handed the same reply"
+  pass "a notice reply taken while a home is closed is not handed over again when it opens"
+}
+
 # What the captain does on one of this home's own notices reaches firstmate as
 # one instruction that carries the notice, and the notice closes.
 test_what_the_captain_does_on_a_notice_reaches_firstmate() {
@@ -2209,6 +2335,10 @@ test_result_passes_the_line_as_text_when_the_page_command_requires_it
 test_wait_events_shape_handles_answer_snooze_and_recheck
 test_what_the_captain_does_on_a_notice_reaches_firstmate
 test_a_notice_reply_is_kept_until_it_is_handed_over
+test_answers_to_a_closed_home_are_applied_without_its_session
+test_a_started_listener_serves_a_closed_home
+test_a_closed_home_whose_main_home_cannot_be_told_falls_back
+test_a_closed_homes_notice_reply_is_handed_over_once
 test_a_question_a_turn_ends_on_is_one_item
 test_a_declared_question_answered_on_the_page_reaches_the_session
 test_a_relayed_secondmate_question_stays_one_item

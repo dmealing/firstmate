@@ -35,6 +35,8 @@
 #   <task>.inbox/.busy-state   consecutive busy deferrals: "<msg>\t<count>\t<since-epoch>"
 #   <task>.inbox/.escalated    oldest-message name already surfaced as stale,
 #                              so later polls suppress another escalation
+#   <task>.inbox/.quiet-told   newest no-decision record already reported to
+#                              firstmate because its session is closed
 #   <task>.inbox/.retry-ring   name of a fire-and-forget record still owed its
 #                              one retry ring (fm_task_inbox_mark_retry)
 #
@@ -45,8 +47,8 @@
 #   delivery=fire-and-forget   present only when the re-ring ladder must ignore it
 #                              (it still gets one retry ring; see below)
 #   delivery=no-decision       present only for quiet notes recorded without a
-#                              doorbell; ignored by the re-ring ladder and
-#                              presented batched on the next natural drain
+#                              doorbell; presented batched on the next
+#                              natural drain, or rung once it is overdue
 #   --
 #   <exact message text; newlines are legal; a marked secondmate request keeps
 #    its from-firstmate marker and corr token verbatim in this body>
@@ -93,6 +95,16 @@
 # acknowledged record drops its mark. The remote steer leg has no watcher
 # ladder and owes no retry.
 #
+# Overdue quiet notes: a home with no wakes (an idle session, or one whose
+# dispatcher owns the queue) may never drain, so once a no-decision record is
+# older than FM_TASK_INBOX_QUIET_MAX_SECS and no ordinary record is pending, it
+# enters the ladder above and is rung like any other message. A busy session is
+# left alone, since it is rung as soon as it is idle. A quiet note never opens
+# a session stopped on purpose (bin/fm-idle-exit.sh): the watcher tells its own
+# firstmate once per note instead (fm_task_inbox_record_quiet_told), and the
+# note is presented when that session next opens. A remote mate's notes have no
+# watcher ladder and still wait for its next drain.
+#
 # Inbox names containing bytes outside printable ASCII are unsupported. The
 # doorbell refuses them rather than sending terminal control bytes to a pane.
 #
@@ -105,6 +117,7 @@
 #   FM_TASK_INBOX_GRACE_SECS   default 90; delivery-attempt grace and spacing
 #   FM_TASK_INBOX_RING_MAX     default 3; delivery attempts before escalation
 #   FM_TASK_INBOX_BUSY_MAX     default 2; consecutive busy-deferred due polls before escalation
+#   FM_TASK_INBOX_QUIET_MAX_SECS  default 1800; how long a no-decision note may wait unread
 
 _FM_TASK_INBOX_LIB_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 # Both dependencies are canonical lint roots in their own right. Keep them as
@@ -120,11 +133,18 @@ FM_TASK_INBOX_GRACE_DEFAULT=90
 FM_TASK_INBOX_RING_MAX_DEFAULT=3
 FM_TASK_INBOX_BUSY_MAX_DEFAULT=2
 FM_TASK_INBOX_LOCK_WAIT_DEFAULT=5
+FM_TASK_INBOX_QUIET_MAX_DEFAULT=1800
 
 fm_task_inbox_grace_secs() {
   local g=${FM_TASK_INBOX_GRACE_SECS:-$FM_TASK_INBOX_GRACE_DEFAULT}
   case "$g" in ''|*[!0-9]*) g=$FM_TASK_INBOX_GRACE_DEFAULT ;; esac
   printf '%s' "$g"
+}
+
+fm_task_inbox_quiet_max_secs() {
+  local q=${FM_TASK_INBOX_QUIET_MAX_SECS:-$FM_TASK_INBOX_QUIET_MAX_DEFAULT}
+  case "$q" in ''|*[!0-9]*) q=$FM_TASK_INBOX_QUIET_MAX_DEFAULT ;; esac
+  printf '%s' "$q"
 }
 
 fm_task_inbox_ring_max() {
@@ -608,22 +628,52 @@ EOF
   done
 }
 
-# Oldest escalation-tracked unhandled record, or fail when none is due.
+# Oldest escalation-tracked unhandled record, or fail when none is due. An
+# overdue no-decision record counts only when nothing else is pending.
 fm_task_inbox_oldest_unhandled() {  # <state-dir> <task-id>
-  local dir best='' best_n=0 f n
+  local dir best='' best_n=0 quiet='' quiet_n=0 f n
   dir=$(fm_task_inbox_dir "$1" "$2")
   for f in "$dir"/*.msg; do
     [ -e "$f" ] || continue
     fm_task_inbox_is_fire_and_forget "$f" && continue
-    fm_task_inbox_is_no_decision "$f" && continue
     n=$(fm_task_inbox_seq_of "${f##*/}") || continue
+    if fm_task_inbox_is_no_decision "$f"; then
+      [ "$(fm_path_age "$f")" -ge "$(fm_task_inbox_quiet_max_secs)" ] || continue
+      if [ -z "$quiet" ] || [ "$n" -lt "$quiet_n" ]; then
+        quiet=$f
+        quiet_n=$n
+      fi
+      continue
+    fi
     if [ -z "$best" ] || [ "$n" -lt "$best_n" ]; then
       best=$f
       best_n=$n
     fi
   done
+  best=${best:-$quiet}
   [ -n "$best" ] || return 1
   printf '%s' "$best"
+}
+
+# Overdue no-decision records not yet reported by fm_task_inbox_record_quiet_told,
+# one path per line in numeric order.
+fm_task_inbox_quiet_untold() {  # <state-dir> <task-id>
+  local dir told f n
+  dir=$(fm_task_inbox_dir "$1" "$2")
+  told=$(fm_task_inbox_seq_of "$(cat "$dir/.quiet-told" 2>/dev/null)") || told=0
+  for f in "$dir"/*.msg; do
+    [ -f "$f" ] || continue
+    n=$(fm_task_inbox_seq_of "${f##*/}") || continue
+    [ "$n" -gt "$told" ] || continue
+    fm_task_inbox_is_no_decision "$f" || continue
+    [ "$(fm_path_age "$f")" -ge "$(fm_task_inbox_quiet_max_secs)" ] || continue
+    printf '%s\t%s\n' "$n" "$f"
+  done | LC_ALL=C sort -n | cut -f2-
+}
+
+# Written after the wake is queued, like the escalation marker below.
+fm_task_inbox_record_quiet_told() {  # <state-dir> <task-id> <record-path>
+  { printf '%s\n' "${3##*/}" > "$(fm_task_inbox_dir "$1" "$2")/.quiet-told"; } 2>/dev/null
 }
 
 # Owe a fire-and-forget record its one retry ring (see the header). A newer
@@ -657,7 +707,7 @@ fm_task_inbox_due_action() {  # <state-dir> <task-id>
   dir=$(fm_task_inbox_dir "$1" "$2")
   if ! oldest=$(fm_task_inbox_oldest_unhandled "$1" "$2"); then
     # Normally all absent; test first so an idle poll forks no rm per task.
-    for mark in "$dir/.ring-state" "$dir/.escalated" "$dir/.busy-state"; do
+    for mark in "$dir/.ring-state" "$dir/.escalated" "$dir/.busy-state" "$dir/.quiet-told"; do
       if [ -e "$mark" ] || [ -L "$mark" ]; then rm -f "$mark" 2>/dev/null || true; fi
     done
     # The one retry ring exists only while config/wait-no-turns is present.

@@ -151,14 +151,16 @@ When Quarterdeck sends a response id with an answer or snooze, both writes name 
 An answer that closes the call retires its item.
 An answer or snooze that is refused keeps its `not applied` result on Quarterdeck and is retried after half an hour, or at once when the captain changes it; the listener keeps that retry on its own per-key record because the answer is already acknowledged.
 A release is refused while the away-posture record exists, exactly as in every other channel, so such an answer waits on Quarterdeck until the captain is back; whether a Quarterdeck answer should count as attended is an open security decision, because the tailnet is Quarterdeck's only login.
-Every captured answer also reaches firstmate as an ordinary process-event notification, because recording the captain's answer is transcription while acting on it is firstmate's judgement.
+While the home's session is open, every captured answer also reaches firstmate as an ordinary process-event notification, because recording the captain's answer is transcription while acting on it is firstmate's judgement.
 
-## A sleeping second mate does not hear answers
+## Answers to a second mate whose session is closed
 
-The listener runs under the process-event runner, whose owner lease is refreshed by that home's supervision cycle.
-When a second mate's session sleeps, its cycle stops, the lease expires, and the listener stops with it.
-An answer given meanwhile is not lost: it stays answered and unacknowledged on Quarterdeck, and the home's next session start registers the listener again and applies it.
-Nothing on Quarterdeck wakes a sleeping second mate.
+When a second mate's session stops because it is idle, the main home's watcher keeps that home's listener running ([Idle session exit](configuration.md#idle-session-exit-configidle-exit)).
+An answer is applied to the second mate's own records at once, and its session is not started.
+An answer that leaves work to do, such as "Do it now", typed text, a re-check, or anything done on a notice, also becomes one inbox note in the main home, which decides whether to open the second mate.
+When the main home cannot be told, the answer opens the second mate instead.
+Each answer is applied and handed over once, including when the session comes back.
+`bin/fm-procevent-quarterdeck.sh` owns which answers need work.
 
 ## The server
 

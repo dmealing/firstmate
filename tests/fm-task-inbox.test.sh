@@ -1449,6 +1449,95 @@ steer_check_once() {  # <case-dir>
     bash -c '. "$1" && inbox_steer_check sess:fm-t1 t1' _ "$WATCH" >/dev/null 2>&1
 }
 
+# A quiet note is left alone until it is overdue, then rung like a message, in
+# a home whose session is idle and in one whose dispatcher owns the queue.
+test_watcher_rings_an_overdue_quiet_note() {
+  local mode dir state log rec
+  for mode in idle dispatcher; do
+    dir=$(setup_watch_case "quiet-$mode")
+    state="$dir/state"; log="$dir/send.log"; : > "$log"
+    mkdir -p "$dir/mate/state" "$dir/mate/config"
+    printf 't1\n' > "$dir/mate/.fm-secondmate-home"
+    fm_write_meta "$state/t1.meta" "window=sess:fm-t1" "kind=secondmate" "harness=grok" "home=$dir/mate" "worktree=$dir/mate"
+    rec=$(inbox_lib "$state" fm_task_inbox_write "$state" t1 "config note" no-decision)
+    steer_check_once "$dir"
+    [ ! -s "$log" ] || fail "$mode: a fresh quiet note rang"
+    age_path "$rec"
+    if [ "$mode" = dispatcher ]; then
+      # The dispatcher's own drain runs without the session's inbox, so it must
+      # not take a note the session has not seen.
+      : > "$dir/mate/config/dispatcher"
+      env -u FM_TASK_INBOX FM_HOME="$dir/mate" FM_STATE_OVERRIDE="$dir/mate/state" FM_CONFIG_OVERRIDE="$dir/mate/config" \
+        "$ROOT/bin/fm-wake-drain.sh" >/dev/null 2>&1
+      [ -f "$rec" ] || fail "the dispatcher's drain took the session's note"
+    fi
+    steer_check_once "$dir"
+    steer_check_once "$dir"
+    [ "$(grep -cF 'Firstmate instruction waiting' "$log")" = 1 ] \
+      || fail "$mode: an overdue quiet note should ring once per spacing:"$'\n'"$(cat "$log")"
+    [ ! -s "$state/.wake-queue" ] || fail "$mode: a rung quiet note also woke firstmate: $(cat "$state/.wake-queue")"
+  done
+  pass "watcher: an overdue quiet note rings an idle home and a dispatcher-run home"
+}
+
+test_overdue_quiet_note_yields_to_messages_and_busy_sessions() {
+  local dir state log rec msg n
+  dir=$(setup_watch_case quiet-order)
+  state="$dir/state"; log="$dir/send.log"; : > "$log"
+  rec=$(inbox_lib "$state" fm_task_inbox_write "$state" t1 "config note" no-decision)
+  age_path "$rec"
+  printf 'some output\nBUSYTOKEN active\n' > "$dir/busy.capture"
+  for n in 1 2 3 4; do
+    PATH="$dir/fakebin:$PATH" FM_HOME="$dir" FM_STATE_OVERRIDE="$state" FM_SEND_LOG="$log" \
+      FM_FAKE_TMUX_CAPTURE="$dir/busy.capture" FM_BUSY_REGEX=BUSYTOKEN FM_TASK_INBOX_GRACE_SECS=0 \
+      bash -c '. "$1" && inbox_steer_check sess:fm-t1 t1' _ "$WATCH" >/dev/null 2>&1 || fail "busy check $n failed"
+  done
+  [ ! -s "$log" ] || fail "a quiet note was typed into a busy session"
+  [ ! -s "$state/.wake-queue" ] || fail "a quiet note to a busy session was reported stuck: $(cat "$state/.wake-queue")"
+  msg=$(inbox_lib "$state" fm_task_inbox_write "$state" t1 "please continue")
+  age_path "$msg"
+  assert_equals "ring $msg" "$(inbox_lib "$state" fm_task_inbox_due_action "$state" t1)" "a waiting message goes before an older quiet note"
+  rm -f -- "$msg"
+  assert_equals quiet "$(FM_TASK_INBOX_QUIET_MAX_SECS=9999999999 inbox_lib "$state" fm_task_inbox_due_action "$state" t1)" \
+    "the limit is configurable"
+  assert_equals "ring $rec" "$(FM_TASK_INBOX_QUIET_MAX_SECS=soon inbox_lib "$state" fm_task_inbox_due_action "$state" t1)" \
+    "an unusable limit falls back to the default"
+  pass "inbox: an overdue quiet note waits for messages and for a busy session"
+}
+
+# A session closed on purpose stays closed: firstmate is told once per note.
+test_watcher_reports_an_overdue_quiet_note_to_a_closed_home() {
+  local dir state log rec rec2
+  dir=$(setup_watch_case quiet-closed)
+  state="$dir/state"; log="$dir/send.log"; : > "$log"
+  fm_write_meta "$state/t1.meta" "window=sess:fm-t1" "kind=secondmate" "harness=grok"
+  printf 'kind=secondmate\nexited_at=100\n' > "$state/t1.idle-exit"
+  rec=$(inbox_lib "$state" fm_task_inbox_write "$state" t1 "config note" no-decision)
+  export FM_FAKE_TMUX_AGENT=zsh
+  steer_check_once "$dir"
+  [ ! -s "$state/.wake-queue" ] || fail "a fresh quiet note to a closed home was reported"
+  age_path "$rec"
+  steer_check_once "$dir"
+  steer_check_once "$dir"
+  [ "$(grep -cF 'check: quiet-note t1:' "$state/.wake-queue")" = 1 ] \
+    || fail "the unread note should be reported exactly once: $(cat "$state/.wake-queue" 2>/dev/null)"
+  assert_contains "$(cat "$state/.wake-queue")" "$rec" "the report names the note"
+  rec2=$(inbox_lib "$state" fm_task_inbox_write "$state" t1 "second note" no-decision)
+  age_path "$rec2"
+  steer_check_once "$dir"
+  steer_check_once "$dir"
+  [ "$(grep -cF 'check: quiet-note t1:' "$state/.wake-queue")" = 2 ] || fail "a later note should be reported once too"
+  [ ! -s "$log" ] || fail "a closed home was typed into"
+  [ -f "$state/t1.idle-exit" ] && [ -f "$rec" ] && [ -f "$rec2" ] || fail "the notes or the closed record were touched"
+  ! inbox_lib "$state" fm_task_inbox_has_waking_pending "$state" t1 || fail "an overdue quiet note would relaunch the closed session"
+  unset FM_FAKE_TMUX_AGENT
+  # Reopened by something else: the unread notes ring like any other.
+  rm -f -- "$state/t1.idle-exit"
+  steer_check_once "$dir"
+  grep -qF 'Firstmate instruction waiting' "$log" || fail "the reopened session was not told about its unread note"
+  pass "watcher: an overdue quiet note to a closed home is reported once and never opens it"
+}
+
 test_watcher_holds_retry_while_the_worker_decides() {
   local dir state log fire rings
   dir=$(setup_watch_case faf-retry-decision)
@@ -1633,6 +1722,9 @@ test_watcher_surfaces_unwritable_ladder
 test_watcher_pays_fire_and_forget_retry_once
 test_watcher_holds_retry_while_the_worker_decides
 test_watcher_retry_keeps_a_newer_mark
+test_watcher_rings_an_overdue_quiet_note
+test_overdue_quiet_note_yields_to_messages_and_busy_sessions
+test_watcher_reports_an_overdue_quiet_note_to_a_closed_home
 test_watcher_escalates_once_after_budget
 test_watcher_dead_pane_escalates_once_without_ringing
 test_watcher_dead_pane_ignores_stale_busy_state

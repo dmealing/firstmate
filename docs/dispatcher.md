@@ -47,6 +47,7 @@ While the captain is away or in quiet mode, the dispatcher stands down and today
 ## The live session
 
 The session gets no wakes.
+A `--no-decision` note from the parent home still reaches it: once the note is overdue, the parent's watcher rings the session while it is idle (`bin/fm-task-inbox-lib.sh`).
 When the captain types, a prompt hook adds a catch-up of at most 1,500 characters, which is under 500 tokens, listing the decisions made since the last one.
 The session records a promise it makes to the captain with `bin/fm-followup.sh add` or `note` before its turn ends, so that later decisions see it.
 

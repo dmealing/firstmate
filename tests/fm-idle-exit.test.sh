@@ -578,6 +578,37 @@ test_secondmate_routed_message_relaunches() {
   pass "secondmate: a routed message relaunches a stopped mate"
 }
 
+# A closed home still hears page answers: each tick keeps its listener running
+# without starting its session, and says once when it cannot.
+test_closed_secondmate_keeps_its_answer_listener() {
+  local w out
+  w=$(make_world sm-listen)
+  add_secondmate "$w"
+  cat > "$w/fakebin/listen" <<SH
+#!/usr/bin/env bash
+printf '%s %s\n' "\$FM_HOME" "\$*" >> "$w/listen.log"
+[ ! -e "$w/listen.fail" ] || { echo "no page command" >&2; exit 1; }
+SH
+  chmod +x "$w/fakebin/listen"
+  export FM_IDLE_EXIT_LISTEN_BIN="$w/fakebin/listen"
+  stop_secondmate "$w"
+  run_idle "$w" tick
+  assert_absent "$w/listen.log" "a home without the page has no listener to keep"
+  : > "$w/sm1home/config/quarterdeck"
+  run_idle "$w" tick
+  assert_equals "$w/sm1home listen --start" "$(cat "$w/listen.log")" "the tick keeps the closed home listening as that home"
+  : > "$w/listen.fail"
+  out=$(run_idle "$w" tick)
+  assert_contains "$out" "no page command" "a listener that cannot run is reported"
+  assert_equals '' "$(run_idle "$w" tick)" "and only once"
+  rm -f -- "$w/listen.fail"
+  run_idle "$w" tick
+  assert_no_grep listen_error "$w/state/sm1.idle-exit" "a listener that runs again clears the failure"
+  assert_not_contains "$(control_log "$w")" relaunch "keeping the listener must not start the session"
+  unset FM_IDLE_EXIT_LISTEN_BIN
+  pass "secondmate: a stopped mate keeps hearing page answers without its session"
+}
+
 test_secondmate_failed_relaunch_hands_back_to_liveness() {
   local w out
   w=$(make_world sm-wake-fail)
@@ -1352,6 +1383,7 @@ test_secondmate_idle_threshold_both_sides
 test_secondmate_with_work_keeps_running
 test_liveness_leaves_deliberate_stop_down_and_relaunches_crash
 test_secondmate_routed_message_relaunches
+test_closed_secondmate_keeps_its_answer_listener
 test_secondmate_failed_relaunch_hands_back_to_liveness
 test_worker_with_background_child_is_not_stopped
 test_worker_without_child_is_stopped
