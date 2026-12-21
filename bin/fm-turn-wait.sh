@@ -15,7 +15,8 @@
 #   fm-turn-wait.sh on <call>...
 #       This turn ends waiting on these captain calls. Each must be open and
 #       ready to ask (`fm-captain-hold.sh ready`), and is published again if the
-#       page does not have it. A call is a task id in this home, or
+#       page does not have it. The home's answer listener is registered if it
+#       was not, so an idle home hears the answer too. A call is a task id in this home, or
 #       <secondmate>/<task-id> for a question a local secondmate's own page
 #       already carries, so relaying it never makes a second item.
 #   fm-turn-wait.sh nothing
@@ -130,6 +131,10 @@ cmd_on() {
       "$SCRIPT_DIR/fm-attention.sh" publish "$call" </dev/null >/dev/null \
       || printf 'fm-turn-wait: the page did not take %s yet; the next supervision sync retries it\n' "$call" >&2
   done
+  # Listening is also what makes an otherwise idle home need a watcher.
+  FM_HOME="$FM_HOME" FM_STATE_OVERRIDE="$STATE" FM_DATA_OVERRIDE="$DATA" FM_CONFIG_OVERRIDE="$CONFIG" \
+    "$SCRIPT_DIR/fm-attention.sh" listen </dev/null >/dev/null \
+    || printf 'fm-turn-wait: nothing listens for page answers yet; run bin/fm-attention.sh listen\n' >&2
   printf '%s\n' "$@" | write_record asked || die "cannot record the declaration"
   printf '%s\n' "$@" | write_record declared || die "cannot record the declaration"
   printf 'This turn waits on: %s\n' "$*"

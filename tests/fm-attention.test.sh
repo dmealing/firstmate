@@ -1391,7 +1391,7 @@ turn_wait() {  # <home> <args...>
   shift
   page_env "$home" env PATH="$home/fakebin:$PATH" REAL_TASKS_AXI="$TASKS_AXI_BIN" FM_HOME="$home" \
     FM_STATE_OVERRIDE="$home/state" FM_DATA_OVERRIDE="$home/data" FM_CONFIG_OVERRIDE="$home/config" \
-    "$ROOT/bin/fm-turn-wait.sh" "$@" 2>&1
+    FM_PROCEVENT_CLAIM_ROOT="$home/procevent-claims" "$ROOT/bin/fm-turn-wait.sh" "$@" 2>&1
 }
 
 open_items() {  # <home>
@@ -1434,7 +1434,11 @@ test_a_declared_question_answered_on_the_page_reaches_the_session() {
   home=$(page_home turn-wait-page)
   captain "$home" hold ask-route --title "Pick a route" --reason "North or south?" --repo sample \
     --option north --option south --recommend north >/dev/null || fail "hold failed"
+  ! bash -c '. "$1/bin/fm-supervision-lib.sh"; fm_supervision_needed "$2"' _ "$ROOT" "$home/state" \
+    || fail "the fixture home already needs a watcher"
   turn_wait "$home" on ask-route >/dev/null || fail "a complete question was refused"
+  bash -c '. "$1/bin/fm-supervision-lib.sh"; fm_supervision_needed "$2"' _ "$ROOT" "$home/state" \
+    || fail "an idle home that asked a question has nothing listening for its answer"
   page_cli "$home" answer "fm:testhome:ask-route:1:$STAMP" south
   arm_listener "$home"
   run_listener_once "$home" attention-testhome >/dev/null

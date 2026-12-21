@@ -93,6 +93,7 @@ A question asked only in chat is easy to miss, so in a flagged home the session 
 `bin/fm-turn-wait.sh on <task-id>` names the held calls, and `bin/fm-turn-wait.sh nothing` says there are none; the script header owns the exact rules.
 A question is an ordinary captain call, so it has one item however often it is asked, and an answer from the page or from chat closes that item.
 A named call must be complete: a decision needs at least two options and a recommendation, and an action needs neither.
+Naming a call also starts the home listening for page answers, so a home with nothing else under way still hears the reply.
 A session cannot move on while a call it named is still open, so an answer given in chat has to be recorded first.
 
 Every supported harness checks this at its turn end and sends an undeclared turn back with instructions, at most twice in a row; [turn-end guard](turnend-guard.md#harness-integrations) lists the hooks.
