@@ -13,6 +13,12 @@ set -u
 
 TMP_ROOT=$(fm_test_tmproot fm-attention)
 export QUARTERDECK_HOME="$TMP_ROOT/quarterdeck"
+export ATTENTION_AXI_HOME="$TMP_ROOT/attention-axi"
+export XDG_DATA_HOME="$TMP_ROOT/xdg-data"
+export FM_ATTENTION_RUNTIME_DIR="$TMP_ROOT/runtime"
+export ATTENTION_AXI_WEB_PORT=1
+export QUARTERDECK_WEB_PORT=1
+mkdir -p "$XDG_DATA_HOME" "$FM_ATTENTION_RUNTIME_DIR" "$TMP_ROOT/user-home"
 TASKS_AXI_BIN=$(command -v tasks-axi || true)
 
 command -v jq >/dev/null 2>&1 || { echo "skip: jq not found"; exit 0; }
@@ -23,6 +29,52 @@ STAMP=20260102030405
 
 # shellcheck source=tests/captain-hold-helpers.sh
 . "$(dirname "${BASH_SOURCE[0]}")/captain-hold-helpers.sh"
+
+# Install fail-closed tripwires ahead of real system binaries so no code path
+# can escape a fixture fakebin to the real attention CLIs, shared page server,
+# systemd user units, or tailscale. Set HOME after captain-hold-helpers.sh so
+# its one-time bd capability probe stays unaffected.
+install_guard_bin() {  # <dir> <log-file>
+  local dir=$1 log=$2 cmd
+  mkdir -p "$dir"
+  for cmd in firstmate-quarterdeck attention-axi firstmate-quarterdeck-web \
+    attention-axi-web systemctl tailscale; do
+    {
+      printf '#!/usr/bin/env bash\n'
+      printf 'printf '\''%%s %%s\\n'\'' %q "$*" >> %q\n' "$cmd" "$log"
+      printf 'printf '\''attention test isolation guard: blocked real %%s %%s\\n'\'' %q "$*" >&2\n' "$cmd"
+      printf 'exit 99\n'
+    } > "$dir/$cmd"
+    chmod +x "$dir/$cmd"
+  done
+}
+
+# Fail when any guard tripwire fired or anything was written to any external
+# sink outside <quarterdeck-home> (such as ATTENTION_AXI_HOME, XDG_DATA_HOME,
+# or HOME).
+check_no_writes_outside_quarterdeck_home() {  # <qd-home> <guard-log> <outside-dir>...
+  local qd_home=$1 guard_log=$2 dir found
+  shift 2
+  if [ -s "$guard_log" ]; then
+    printf 'real attention/server command reached outside fakebin:\n%s\n' "$(cat "$guard_log")" >&2
+    return 1
+  fi
+  for dir in "$@"; do
+    [ -e "$dir" ] || continue
+    found=$(find "$dir" -mindepth 1 ! -path "$qd_home" ! -path "$qd_home/*" -print 2>/dev/null)
+    if [ -n "$found" ]; then
+      printf 'unexpected write outside QUARTERDECK_HOME (%s):\n%s\n' "$qd_home" "$found" >&2
+      return 1
+    fi
+  done
+  return 0
+}
+
+export HOME="$TMP_ROOT/user-home"
+GUARD_BIN="$TMP_ROOT/guardbin"
+GUARD_LOG="$TMP_ROOT/guard-hits.log"
+install_guard_bin "$GUARD_BIN" "$GUARD_LOG"
+export PATH="$GUARD_BIN:$PATH"
 
 # The fake page command. FAKE_ATTENTION_CAPS lists the optional features its
 # help declares (action, actions, priority-actions, snooze, wait); every call is
@@ -195,6 +247,21 @@ esac
 SH
   chmod +x "$home/fakebin/attention-axi"
   ln -sf attention-axi "$home/fakebin/firstmate-quarterdeck"
+  cat > "$home/fakebin/systemctl" <<'SH'
+#!/usr/bin/env bash
+exit 3
+SH
+  cat > "$home/fakebin/firstmate-quarterdeck-web" <<'SH'
+#!/usr/bin/env bash
+exit 127
+SH
+  cp "$home/fakebin/firstmate-quarterdeck-web" "$home/fakebin/attention-axi-web"
+  cat > "$home/fakebin/tailscale" <<'SH'
+#!/usr/bin/env bash
+exit 1
+SH
+  chmod +x "$home/fakebin/systemctl" "$home/fakebin/firstmate-quarterdeck-web" \
+    "$home/fakebin/attention-axi-web" "$home/fakebin/tailscale"
 }
 
 page_home() {  # <name> [flag-file-lines]
@@ -204,7 +271,7 @@ page_home() {  # <name> [flag-file-lines]
   if [ "$#" -ge 2 ]; then
     printf '%s\n' "$2" > "$home/config/attention-ledger"
   else
-    printf 'home-id=testhome\nlabel=Test home\nurl=http://127.0.0.1:4999/\n' > "$home/config/attention-ledger"
+    printf 'home-id=testhome\nlabel=Test home\nport=1\nurl=http://127.0.0.1:4999/\n' > "$home/config/attention-ledger"
   fi
   printf '%s\n' "$home"
 }
@@ -1248,6 +1315,109 @@ test_list_read_recheck_and_later_use_per_response_ids() {
   pass "list-read re-check and Later on the same item each acknowledge their own response id"
 }
 
+test_isolation_blocks_real_ledger_and_detects_outside_writes() {
+  local home sub_guard sub_log cli out probe qd aa xdg fake_home err lib_env
+  home=$(page_home isolation)
+  sub_guard="$TMP_ROOT/sub-guardbin"
+  sub_log="$TMP_ROOT/sub-guard.log"
+  install_guard_bin "$sub_guard" "$sub_log"
+
+  # Without the fixture fakebin on PATH, both CLI names and serve hit the
+  # fail-closed guard rather than reaching any real host binary or port 4380.
+  captain "$home" hold guard-call --title "Guard call" --reason "captain must decide" --repo sample >/dev/null \
+    || fail "hold failed for isolation guard check"
+  for cli in firstmate-quarterdeck attention-axi; do
+    printf 'home-id=testhome\ncli=%s\nport=1\n' "$cli" > "$home/config/attention-ledger"
+    rm -rf "$home/state/attention/items"
+    : > "$sub_log"
+    if out=$(PATH="$sub_guard:$PATH" FM_HOME="$home" FM_STATE_OVERRIDE="$home/state" \
+      FM_DATA_OVERRIDE="$home/data" FM_CONFIG_OVERRIDE="$home/config" \
+      FM_PROCEVENT_CLAIM_ROOT="$home/procevent-claims" \
+      "$ROOT/bin/fm-attention.sh" publish guard-call 2>&1); then
+      fail "publish without fakebin should have been blocked by the isolation guard ($cli): $out"
+    fi
+    assert_contains "$(cat "$sub_log")" "$cli " \
+      "isolation guard did not intercept $cli when fakebin was omitted from PATH"
+  done
+
+  : > "$sub_log"
+  if out=$(PATH="$sub_guard:$PATH" FM_HOME="$home" FM_STATE_OVERRIDE="$home/state" \
+    FM_DATA_OVERRIDE="$home/data" FM_CONFIG_OVERRIDE="$home/config" \
+    FM_PROCEVENT_CLAIM_ROOT="$home/procevent-claims" \
+    "$ROOT/bin/fm-attention.sh" serve 2>&1); then
+    fail "serve without fakebin should have been blocked by the isolation guard: $out"
+  fi
+  assert_contains "$(cat "$sub_log")" "systemctl " \
+    "isolation guard did not intercept serve when fakebin was omitted from PATH"
+
+  # A default page_home running serve uses its fakebin stubs and port=1, never
+  # reaching the shared port 4380 server or the host guard.
+  home=$(page_home isolation-serve)
+  if attention "$home" serve >/dev/null 2>&1; then
+    fail "default page_home serve unexpectedly succeeded against a live server"
+  fi
+
+  # Prove the outside-write check passes for writes inside QUARTERDECK_HOME and
+  # fails when anything lands in ATTENTION_AXI_HOME, XDG_DATA_HOME, or HOME.
+  probe="$TMP_ROOT/leak-probe"
+  qd="$probe/quarterdeck"
+  aa="$probe/attention-axi"
+  xdg="$probe/xdg-data"
+  fake_home="$probe/user-home"
+  mkdir -p "$qd" "$xdg" "$fake_home"
+  : > "$qd/ledger.db"
+  check_no_writes_outside_quarterdeck_home "$qd" "$probe/empty.log" "$aa" "$xdg" "$fake_home" \
+    || fail "check rejected a write inside QUARTERDECK_HOME"
+
+  mkdir -p "$aa"
+  : > "$aa/events.jsonl"
+  if err=$(check_no_writes_outside_quarterdeck_home "$qd" "$probe/empty.log" "$aa" "$xdg" "$fake_home" 2>&1); then
+    fail "check did not fail on a write to ATTENTION_AXI_HOME outside QUARTERDECK_HOME"
+  fi
+  assert_contains "$err" "$aa/events.jsonl" "check failure did not name the ATTENTION_AXI_HOME leak: $err"
+  rm -rf "$aa"
+
+  mkdir -p "$xdg/firstmate-quarterdeck"
+  : > "$xdg/firstmate-quarterdeck/ledger.db"
+  if err=$(check_no_writes_outside_quarterdeck_home "$qd" "$probe/empty.log" "$aa" "$xdg" "$fake_home" 2>&1); then
+    fail "check did not fail on a write to XDG_DATA_HOME outside QUARTERDECK_HOME"
+  fi
+  assert_contains "$err" "$xdg/firstmate-quarterdeck/ledger.db" "check failure did not name the XDG_DATA_HOME leak: $err"
+  rm -rf "$xdg/firstmate-quarterdeck"
+
+  mkdir -p "$fake_home/.local/share/firstmate-quarterdeck"
+  : > "$fake_home/.local/share/firstmate-quarterdeck/ledger.db"
+  if err=$(check_no_writes_outside_quarterdeck_home "$qd" "$probe/empty.log" "$aa" "$xdg" "$fake_home" 2>&1); then
+    fail "check did not fail on a write to HOME outside QUARTERDECK_HOME"
+  fi
+  assert_contains "$err" "$fake_home/.local/share/firstmate-quarterdeck/ledger.db" \
+    "check failure did not name the HOME leak: $err"
+
+  # Every test suite sourcing tests/lib.sh overrides ambient ledger env vars to
+  # temporary paths so no suite can write to an operator's real ledger.
+  lib_env=$(QUARTERDECK_HOME=/host/real/qd ATTENTION_AXI_HOME=/host/real/aa \
+    FM_ATTENTION_RUNTIME_DIR=/host/real/rt ATTENTION_AXI_WEB_PORT=4380 QUARTERDECK_WEB_PORT=4380 \
+    bash -c '. "$1" && printf "%s\n%s\n%s\n%s\n%s\n" "$QUARTERDECK_HOME" "$ATTENTION_AXI_HOME" "$FM_ATTENTION_RUNTIME_DIR" "$ATTENTION_AXI_WEB_PORT" "$QUARTERDECK_WEB_PORT"' \
+    _ "$ROOT/tests/lib.sh") || fail "tests/lib.sh failed to isolate attention env vars"
+  case "$lib_env" in
+    */host/real/*|*4380*) fail "tests/lib.sh leaked ambient attention ledger/server env: $lib_env" ;;
+  esac
+  pass "isolation guard blocks host CLIs/server, detects writes outside QUARTERDECK_HOME, and lib.sh isolates all suites"
+}
+
+test_suite_wrote_nothing_outside_temp_quarterdeck_home() {
+  local err qd_files
+  if ! err=$(check_no_writes_outside_quarterdeck_home "$QUARTERDECK_HOME" "$GUARD_LOG" \
+    "$ATTENTION_AXI_HOME" "$XDG_DATA_HOME" "$HOME" 2>&1); then
+    fail "$err"
+  fi
+  if [ -e "$QUARTERDECK_HOME" ]; then
+    qd_files=$(find "$QUARTERDECK_HOME" -mindepth 1 -print 2>/dev/null)
+    [ -z "$qd_files" ] || fail "fake-page tests unexpectedly wrote into QUARTERDECK_HOME: $qd_files"
+  fi
+  pass "the attention suite wrote nothing outside the temp QUARTERDECK_HOME and never reached a real CLI or server"
+}
+
 test_flag_absent_touches_nothing
 test_hold_publishes_an_item_with_context
 test_sparse_call_says_no_more_context
@@ -1282,3 +1452,5 @@ test_response_ids_reach_ack_and_result_when_offered
 test_wait_events_shape_handles_answer_snooze_and_recheck
 test_wait_event_fields_take_precedence_and_bare_array_still_works
 test_list_read_recheck_and_later_use_per_response_ids
+test_isolation_blocks_real_ledger_and_detects_outside_writes
+test_suite_wrote_nothing_outside_temp_quarterdeck_home
