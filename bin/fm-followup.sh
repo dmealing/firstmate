@@ -3,13 +3,14 @@
 # has to stay open to remember it.
 #
 # Usage:
-#   fm-followup.sh add --consider <text> (--when <task> <state> | --at <UTC time> [--task <task>]) [--id <id>]
-#   fm-followup.sh import <id-prefix> [<task>] < <JSON array>
+#   fm-followup.sh add --consider <text> (--when <task> <state> | --at <UTC time> [--task <task> [--unless <state>]]) [--id <id>]
+#   fm-followup.sh import <id-prefix> [<task> [<status bytes>]] < <JSON array>
 #   fm-followup.sh note <text> [--task <task>]
 #   fm-followup.sh list
 #   fm-followup.sh match <task> <state>...
 #   fm-followup.sh text <id>
 #   fm-followup.sh drop <id>...
+#   fm-followup.sh early <id>...
 #   fm-followup.sh queue-due | queue-all
 #
 # add     "When <task> reaches <state>, consider <text>", or "at <UTC time>,
@@ -17,11 +18,16 @@
 #         needs-decision, ...), `merged`, `stopped` (its endpoint went quiet or
 #         its turn ended), or `any`. The time is 2030-01-31T09:00Z or epoch
 #         seconds. Prints the id; adding the same --id again changes nothing.
+#         --unless <state> makes a timed follow-up lapse once its task has
+#         reached that state (done, failed, blocked, needs-decision, merged).
 # note    Record a promise made to the captain that has no time or trigger, as a
 #         line in the home's journal, so later decisions and catch-ups see it.
 # import  Add what a decision asked for: each entry is {"task","state","consider"}
-#         or {"at","task","consider"}. An entry that is neither, such as a bare
-#         sentence, is kept and comes back four hours later.
+#         or {"at","task","unless","consider"}. An entry that is neither, such as
+#         a bare sentence, is kept and comes back four hours later.
+#         <status bytes> is how much of <task>'s status log the decision was
+#         shown: a state it was looking at when it asked is not what it waits
+#         for, so only a later line fires that entry.
 # list    One line per waiting follow-up.
 # match   Print the ids that <task> reaching any of <state>... fires.
 # queue-due  Queue a `check followup:<task>:<id>` notification for each follow-up
@@ -29,8 +35,21 @@
 #         status line says so, or the journal holds its merge). Adding such a
 #         follow-up queues it the same way. A queued one is kept until its event is handled
 #         (`drop`), or until its notification is gone from the queue.
+# early   Put back a follow-up whose notification was queued before its time, as
+#         queue-all does. Succeeds only when every id named was early.
 # queue-all  Queue every follow-up at once. Used when the dispatcher is switched
 #         off, since nothing else watches for them.
+#
+# SAME AND OVERTAKEN. Both queue commands first tidy what waits, from the records
+# alone and never from the words:
+#   Follow-ups with the same task and the same trigger (state, or time and
+#   `unless`) become one that holds every text.
+#   A timed one is dropped once its task reached its `unless` state after the
+#   follow-up was made: a later status line says so, or the journal holds the
+#   merge, which also ends the wait for `done`.
+#   One that waits for a state comes due when its task is cleaned up, because
+#   nothing can fire it after that.
+#   Anything else is kept.
 #
 # One JSON file per follow-up under state/dispatch/followups/. The dispatcher
 # (bin/fm-dispatcher.sh) attaches a follow-up to the event that fires it.
@@ -64,16 +83,27 @@ epoch_of() {  # <UTC time or epoch>
   esac
 }
 
+# Whether the journal holds <event> for <task>, at or after <epoch> when given.
+journal_has() {  # <event> <task> [<epoch>]
+  grep -F "\"event\":\"$1\"" "$STATE/fleet-ledger.jsonl" 2>/dev/null | grep -F "\"task\":\"$2\"" \
+    | jq -Rne --argjson since "${3:-0}" '[inputs | fromjson? | select(.ts >= $since)] | length > 0' >/dev/null
+}
+
+status_size() {  # <task>
+  { wc -c < "$STATE/$1.status"; } 2>/dev/null | tr -d ' ' | grep . || echo 0
+}
+
 # Whether <task> is in <state> now: its last status line says so, or the journal
 # holds its merge (a PR or a local landing). Neither `any` nor `stopped` is a
-# state that lasts, so only an event can fire those.
-reached_now() {  # <task> <state>
+# state that lasts, so only an event can fire those. A log still <seen> bytes
+# long says nothing new.
+reached_now() {  # <task> <state> [<seen>]
   local line verb
   case "$2" in
     ''|any|stopped) return 1 ;;
-    merged) grep -F '"event":"task.merged"' "$STATE/fleet-ledger.jsonl" 2>/dev/null | grep -qF "\"task\":\"$1\"" ;;
+    merged) journal_has task.merged "$1" ;;
     *)
-      [ -f "$STATE/$1.status" ] || return 1
+      [ -f "$STATE/$1.status" ] && [ "$(status_size "$1")" != "${3:-}" ] || return 1
       line=$(tail -n 1 "$STATE/$1.status")
       status_line_verb "$line" verb
       [ "$verb" = "$2" ]
@@ -81,19 +111,74 @@ reached_now() {  # <task> <state>
   esac
 }
 
-store() {  # <id> <task> <state> <at-epoch> <consider>
-  local state=$3 at=$4
+# Whether <task> came to <state> since a follow-up made at <epoch> with <seen>
+# bytes of status log behind it. A log shorter than that is another one, and
+# says nothing.
+passed_since() {  # <task> <state> <epoch> <seen>
+  local line verb
+  case "$2" in merged|done) ! journal_has task.merged "$1" "$3" || return 0 ;; esac
+  [ "$(status_size "$1")" -gt "$4" ] || return 1
+  while IFS= read -r line; do
+    status_line_verb "$line" verb
+    [ "$verb" != "$2" ] || return 0
+  done < <(tail -c "+$(($4 + 1))" "$STATE/$1.status")
+  return 1
+}
+
+store() {  # <id> <task> <state> <at-epoch> <consider> [<unless> [<seen>]]
+  local state=$3 at=$4 seen=${7:-}
   [ ! -e "$DIR/$1.json" ] || return 0
   mkdir -p "$DIR" || return 1
-  if [ -n "$state" ] && reached_now "$2" "$state"; then state='' at=$(date +%s); fi
-  jq -cn --arg id "$1" --arg task "$2" --arg state "$state" --arg at "$at" --arg consider "$5" \
-    '{id: $id, task: $task, state: $state, at: ($at | if . == "" then null else tonumber end), consider: $consider[0:500], created: (now | floor)}' \
+  if [ -n "$state" ] && reached_now "$2" "$state" "$seen"; then state='' at=$(date +%s); fi
+  [ -n "$seen" ] || [ -z "$2" ] || seen=$(status_size "$2")
+  jq -cn --arg id "$1" --arg task "$2" --arg state "$state" --arg at "$at" --arg consider "$5" --arg unless "${6:-}" --arg seen "$seen" \
+    '{id: $id, task: $task, state: $state, at: ($at | if . == "" then null else tonumber end), consider: $consider[0:500], created: (now | floor)}
+      + (if $unless == "" then {} else {unless: $unless} end) + (if $seen == "" then {} else {seen: ($seen | tonumber)} end)' \
     > "$DIR/$1.tmp.$$" && mv -f "$DIR/$1.tmp.$$" "$DIR/$1.json"
 }
 
+attached() { grep -qxF "$1" "$STATE"/dispatch/events/*/follow-ups 2>/dev/null; }
+
+# One line per follow-up file: file, queued, task, state, at, unless, created,
+# seen, and last what makes two of them the same; "-" for an absent one. One
+# process for all of them, because the dispatcher asks every few seconds.
+records() {  # <file>...
+  jq -Rr 'fromjson? | select(type == "object")
+    | [input_filename, .queued // false, (.task, .state, .at, .unless, .created, .seen | if . == null or . == "" then "-" else . end),
+       ([.task, .state, .at, .unless // ""] | tojson)] | @tsv' "$@" /dev/null 2>/dev/null
+}
+
+# Whether its time has come, its task is in its state, or its task is gone.
+is_due() {  # <task> <state> <at> <created> <seen>
+  if [ "$3" != - ]; then [ "$3" -le "$(date +%s)" ]; return; fi
+  reached_now "$1" "$2" "$5" || journal_has task.cleaned_up "$1" "$4"
+}
+
+# See SAME AND OVERTAKEN above. Only follow-ups no notification and no event
+# holds yet are touched. The one kept has every text before the others go.
+tidy() {
+  local f queued task state at unless created seen key last='' first=''
+  while IFS=$'\t' read -r f queued task state at unless created seen key; do
+    [ "$queued" != true ] && [ "$task" != - ] || continue
+    id=${f##*/}
+    ! attached "${id%.json}" || continue
+    if [ "$unless" != - ] && [ "$seen" != - ] && passed_since "$task" "$unless" "$created" "$seen"; then
+      rm -f "$f"
+    elif [ "$key" != "$last" ]; then
+      last=$key first=$f
+    else
+      # The earlier start of the wait stands, so nothing reached since is missed.
+      jq -cs '.[0] + {also: ([(.[0].also // [])[], .[1].consider, (.[1].also // [])[]] - [.[0].consider] | unique)}' "$first" "$f" > "$first.tmp.$$" \
+        && mv -f "$first.tmp.$$" "$first" && rm -f "$f"
+    fi
+  done < <(records "$DIR"/*.json | LC_ALL=C sort -t "$(printf '\t')" -k9,9 -k7,7n)
+}
+
+all_text() { jq -r '[.consider, (.also // [])[]] | join(" Also: ") | gsub("[\\t\\n\\r]+"; " ")' "$1"; }
+
 queue_one() {  # <file>
   local id task consider
-  id=$(jq -r .id "$1") task=$(jq -r .task "$1") consider=$(jq -r '.consider | gsub("[\\t\\n\\r]+"; " ")' "$1")
+  id=$(jq -r .id "$1") task=$(jq -r .task "$1") consider=$(all_text "$1")
   [ -n "$id" ] || return 1
   # Queue first, then mark: a crash between them repeats the notice, never loses it.
   fm_wake_append check "followup:$task:$id" "follow-up due: $consider" \
@@ -105,13 +190,14 @@ cmd=${1:-}
 case "$cmd" in
   add)
     need_enabled
-    id='' task='' state='' at='' consider=''
+    id='' task='' state='' at='' consider='' unless=''
     while [ "$#" -gt 0 ]; do
       case "$1" in
         --consider) consider=${2:-}; shift 2 || bad "--consider needs text" ;;
         --when) task=${2:-} state=${3:-}; shift 3 || bad "--when needs a task and a state" ;;
         --at) at=$(epoch_of "${2:-}") && [ -n "$at" ] || bad "--at needs a UTC time such as 2030-01-31T09:00Z"; shift 2 ;;
         --task) task=${2:-}; shift 2 || bad "--task needs a task" ;;
+        --unless) unless=${2:-}; shift 2 || bad "--unless needs a state" ;;
         --id) id=${2:-}; shift 2 || bad "--id needs an id" ;;
         *) bad "unknown option $1" ;;
       esac
@@ -120,10 +206,11 @@ case "$cmd" in
     [ -z "$task" ] || id_ok "$task" || bad "invalid task $task"
     if [ -n "$at" ]; then [ -z "$state" ] || bad "use --when or --at, not both"
     else [ -n "$task" ] && [ -n "$state" ] || bad "--when <task> <state> or --at <time> is required"; fi
-    case "$state" in *[!a-z-]*) bad "invalid state $state" ;; esac
+    case "$state$unless" in *[!a-z-]*) bad "invalid state $state$unless" ;; esac
+    [ -z "$unless" ] || { [ -n "$at" ] && [ -n "$task" ]; } || bad "--unless goes with --at and --task"
     [ -n "$id" ] || id="f$(date +%s)-$$"
     id_ok "$id" || bad "invalid id $id"
-    store "$id" "$task" "$state" "$at" "$consider" || fail "could not record the follow-up"
+    store "$id" "$task" "$state" "$at" "$consider" "$unless" || fail "could not record the follow-up"
     printf '%s\n' "$id"
     ;;
   note)
@@ -136,7 +223,8 @@ case "$cmd" in
       | "$SCRIPT_DIR/fm-fleet-ledger.sh" decision_made "$task" || fail "could not record the note"
     ;;
   import)
-    prefix=${1:-} own=${2:-}
+    prefix=${1:-} own=${2:-} shown=${3:-}
+    case "$shown" in *[!0-9]*) shown='' ;; esac
     id_ok "$prefix" || bad "import needs an id prefix"
     n=0
     while IFS= read -r entry; do
@@ -146,17 +234,21 @@ case "$cmd" in
       state=$(jq -r 'if type == "object" then .state // "" | tostring else "" end' <<< "$entry")
       at=$(epoch_of "$(jq -r 'if type == "object" then .at // "" | tostring else "" end' <<< "$entry")") || at=''
       consider=$(jq -r 'if type == "object" then (.consider // tojson) | tostring else tostring end' <<< "$entry")
+      unless=$(jq -r 'if type == "object" then .unless // "" | tostring else "" end' <<< "$entry")
       id_ok "$task" || task=''
       case "$state" in *[!a-z-]*) state='' ;; esac
+      case "$unless" in *[!a-z-]*) unless='' ;; esac
       if [ -n "$at" ]; then state=''
       elif [ -z "$task" ] || [ -z "$state" ]; then state='' at=$(( $(date +%s) + 14400 )); fi
-      store "$prefix-$n" "${task:-$own}" "$state" "$at" "$consider" || fail "could not record follow-up $n"
+      seen='' task=${task:-$own}
+      [ -z "$task" ] || [ "$task" != "$own" ] || seen=$shown
+      store "$prefix-$n" "$task" "$state" "$at" "$consider" "$unless" "$seen" || fail "could not record follow-up $n"
     done < <(jq -c 'if type == "array" then .[] else empty end' 2>/dev/null)
     ;;
   list)
     for f in "$DIR"/*.json; do
       [ -f "$f" ] || continue
-      jq -r '.id + "  " + (if .at then "at " + (.at | todateiso8601) + (if .task == "" then "" else " (" + .task + ")" end) else "when " + .task + " is " + .state end) + ": " + .consider' "$f"
+      jq -r '.id + "  " + (if .at then "at " + (.at | todateiso8601) + (if .task == "" then "" else " (" + .task + (if .unless then " unless " + .unless else "" end) + ")" end) else "when " + .task + " is " + .state end) + ": " + ([.consider, (.also // [])[]] | join(" Also: "))' "$f"
     done
     ;;
   match)
@@ -170,25 +262,34 @@ case "$cmd" in
     ;;
   text)
     id_ok "${1:-}" || bad "text needs an id"
-    jq -r .consider "$DIR/$1.json" 2>/dev/null
+    all_text "$DIR/$1.json" 2>/dev/null
     ;;
   drop)
     for id in "$@"; do id_ok "$id" || bad "invalid id $id"; rm -f "$DIR/$id.json"; done
     ;;
+  early)
+    rc=0
+    for id in "$@"; do
+      id_ok "$id" || bad "invalid id $id"
+      f="$DIR/$id.json"
+      IFS=$'\t' read -r _ _ task state at _ created seen _ < <(records "$f") || { rc=1; continue; }
+      # A crash after this queues it again at its time, so nothing is lost.
+      ! is_due "$task" "$state" "$at" "$created" "$seen" && jq -c 'del(.queued)' "$f" > "$f.tmp.$$" && mv -f "$f.tmp.$$" "$f" || rc=1
+    done
+    exit "$rc"
+    ;;
   queue-due|queue-all)
-    now=$(date +%s) rc=0
-    for f in "$DIR"/*.json; do
-      [ -f "$f" ] || continue
+    rc=0
+    tidy
+    while IFS=$'\t' read -r f queued task state at _ created seen _; do
       id=${f##*/}; id=${id%.json}
-      if [ "$(jq -r '.queued // false' "$f")" = true ]; then
+      if [ "$queued" = true ]; then
         # Its notification was handled elsewhere once no queue row or event names it.
-        grep -qF ":$id	" "$STATE/.wake-queue" "$STATE"/dispatch/events/*/queue 2>/dev/null \
-          || grep -qxF "$id" "$STATE"/dispatch/events/*/follow-ups 2>/dev/null || rm -f "$f"
-      elif [ "$cmd" = queue-all ] || [ "$(jq -r --argjson now "$now" '.at != null and .at <= $now' "$f")" = true ] \
-        || { reached_now "$(jq -r .task "$f")" "$(jq -r '.state // ""' "$f")" && ! grep -qxF "$id" "$STATE"/dispatch/events/*/follow-ups 2>/dev/null; }; then
+        grep -qF ":$id	" "$STATE/.wake-queue" "$STATE"/dispatch/events/*/queue 2>/dev/null || attached "$id" || rm -f "$f"
+      elif [ "$cmd" = queue-all ] || { ! attached "$id" && is_due "$task" "$state" "$at" "$created" "$seen"; }; then
         queue_one "$f" || rc=1
       fi
-    done
+    done < <(records "$DIR"/*.json)
     exit "$rc"
     ;;
   -h|--help) usage ;;

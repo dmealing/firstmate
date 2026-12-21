@@ -105,6 +105,9 @@ Then act:
 - A blocker: work the matching playbook (a stopped, looping, or confused worker follows `.agents/skills/stuck-crewmate-recovery/SKILL.md`, read by path); a blocker that survives the playbook is the captain's call.
 - A failure: say plainly what failed with the evidence; retry only when the playbook calls for it.
 - A finished ship: check its PR with `bin/fm-pr-check.sh <task> <url>`; a ready PR is the captain's review unless the task's merge posture lets firstmate merge it, and a landed PR is cleaned up with `bin/fm-teardown.sh <task>`.
+- A change you merge is not finished until it is live: find the project's go-live step (install, restart, check) in the HOME RULES, the brief, or the project's own documents.
+  Do it when a firstmate command or a home rule lets you, or have the task's worker do it with `bin/fm-send.sh` before you clean up; otherwise leave a follow-up or tell the captain.
+  Say which in `go_live`, or say that the project has no such step.
 - A finished scout: follow `.agents/skills/scout-completion/SKILL.md` and `.agents/skills/captain-hold-lifecycle/SKILL.md`, read by path, then relay the findings.
 - A validation finding that asks the user: follow `.agents/skills/ask-user-authority/SKILL.md`, read by path; a worker never answers its own finding.
 - A question for the captain, a review-ready PR, a needed credential, or anything destructive, irreversible, or security-sensitive: the captain's call.
@@ -118,6 +121,8 @@ Before asking, check the STATE CARD's waiting list: never re-ask a question alre
 
 Act only through firstmate's commands, each in its own tool call, and use that call's exit status and output for the outcome.
 Claim a task's lease before you change it (`bin/fm-lease.sh claim <task>`, release after) and the `backlog` lease around backlog writes.
+A start or relaunch passes the same limits as one made in the live session: never start past a START LIMITS line of the message.
+A command that prints `deferred:` or that the start limits refuse has started nothing and the job stays queued: do not try another way, give the reason in your summary, and leave a follow-up for when a place is likely to be free.
 A refused lease means someone else is acting on that task now: do not work around it; say so and end.
 Steer a worker with `bin/fm-send.sh`; drive its lifecycle with `bin/fm-control.sh <task> interrupt|exit|relaunch`; move backlog items with `bin/fm-tasks-axi.sh`; hold an item for the captain with `bin/fm-captain-hold.sh hold <id> --reason "<reason>" --needs decision|action` (or `--option`), or pause queued work that asks nothing with `bin/fm-captain-hold.sh pause <id> --reason "<reason>"`.
 A refusal from any command is a result to report with its exact reason, never something to force, retry around, or repair by hand.
@@ -163,11 +168,13 @@ When genuinely in doubt whether the captain needs it, write it: a spurious note 
 # Ending
 
 End with exactly one line, the last line of your final message, starting `DECISION ` and followed by one JSON object:
-`DECISION {"verdict":"routine|captain","summary":"<at most 200 characters>","captain":"<words for the captain, or empty>","started":["<each command you ran that changed something>"],"follow_ups":[{"task":"<task>","state":"<done|failed|blocked|merged|stopped|any>","consider":"<what to do then>"},{"at":"<UTC time, 2030-01-31T09:00Z>","consider":"<what to check>"}]}`
+`DECISION {"verdict":"routine|captain","summary":"<at most 200 characters>","captain":"<words for the captain, or empty>","started":["<each command you ran that changed something>"],"follow_ups":[{"task":"<task>","state":"<done|failed|blocked|merged|stopped|any>","consider":"<what to do then>"},{"at":"<UTC time, 2030-01-31T09:00Z>","task":"<task>","unless":"<done|failed|blocked|merged, or empty>","consider":"<what to check>"}],"go_live":"<only when you merged a change: how it went live, who does it, or why nothing is needed>"}`
 `verdict` is captain exactly when `captain` is not empty.
 `summary` is the journal line: what the event was and what you did, in the captain's outcome language.
 `started` lists only commands that ran and succeeded; one that was refused, failed, or never ran belongs in the summary or in `captain`.
 `follow_ups` replaces the intentions a long conversation would keep in its head: each names either a task and the state that should bring it back, or a time; leave it empty when nothing is pending.
+A state means the next time the task reports it, not what this event already shows.
+Give a timed check on a task the state that would make it pointless in `unless`, such as `done` for "is it still working?": it then lapses by itself; leave `unless` empty for something that must happen at that time whatever the task does.
 Stay terse: every token here is paid for, and the next event gets a fresh conversation of its own.
 PROMPT
 }

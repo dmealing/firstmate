@@ -27,6 +27,7 @@ The shared no-mistakes gate lifecycle boundary is summarized in [architecture.md
 | `fm-decision.sh`         | Decide one dispatched event, then journal and acknowledge it                          |
 | `fm-decision-lib.sh`     | Build a decision's message and read its result, shared by the live path and the replay |
 | `fm-followup.sh`         | Record, list, and fire what to look at again on a task's state or at a time           |
+| `fm-start-gate-lib.sh`   | Run the home's own start gate for a worker start or relaunch made by a dispatcher decision |
 | `fm-catch-up.sh`         | Tell the live session, when the captain types, what was decided since                 |
 | `fm-decision-replay.sh`  | Replay a home's recorded wake events through fresh read-only decision conversations, logging commands instead of running them, within a spend budget |
 | `fm-bearings-snapshot.sh` | Project the bounded remote-ledger fleet snapshot to compact TOON; `--include-prs` adds live GitHub enrichment |
