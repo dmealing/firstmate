@@ -345,6 +345,97 @@ test_wrapper_ready_keeps_tasks_axi_order_when_the_reorder_fails() {
   pass "fm-tasks-axi.sh ready keeps tasks-axi's listing when the reorder fails, and reorders under a strict POSIX awk"
 }
 
+test_wrapper_guards_archiving_unanswered_captain_questions() {
+  local dir home out rc
+  dir=$(make_split guard-unanswered-archive)
+  home="$dir/home"
+  fm_test_tasks_toml "$home/.tasks.toml"
+
+  FM_HOME="$home" FM_STATE_OVERRIDE="$home/state" FM_DATA_OVERRIDE="$home/data" \
+    FM_CONFIG_OVERRIDE="$home/config" "$ROOT/bin/fm-captain-hold.sh" hold q-unanswered \
+    --title "Unanswered question" --reason "choose option A or B" --repo sample >/dev/null \
+    || fail "could not hold q-unanswered"
+
+  # Direct done and close refuse on an unanswered captain question.
+  out=$(wrapper_from_code "$dir" "done" q-unanswered 2>&1)
+  rc=$?
+  expect_code 2 "$rc" "done on unanswered captain question"
+  assert_contains "$out" "refusing to close captain question q-unanswered" \
+    "done refusal did not name the unanswered question"
+  out=$(wrapper_from_code "$dir" close q-unanswered 2>&1)
+  rc=$?
+  expect_code 2 "$rc" "close on unanswered captain question"
+  assert_contains "$out" "refusing to close captain question q-unanswered" \
+    "close refusal did not name the unanswered question"
+
+  # Pruning Queued while an unanswered captain question would be archived refuses.
+  out=$(wrapper_from_code "$dir" prune --state queued --keep 0 2>&1)
+  rc=$?
+  expect_code 2 "$rc" "prune queued unanswered captain question"
+  assert_contains "$out" "refusing to archive unanswered captain question q-unanswered" \
+    "queued prune refusal did not explain why"
+  assert_absent "$home/data/done-archive.md" "refused queued prune still created an archive"
+
+  # Out-of-band Done closure without an answer: prune refuses to archive it.
+  (cd "$home" && tasks-axi "done" q-unanswered --no-prune >/dev/null) \
+    || fail "could not place q-unanswered in Done for the archive guard test"
+  out=$(wrapper_from_code "$dir" prune --keep 0 2>&1)
+  rc=$?
+  expect_code 2 "$rc" "prune done unanswered captain question"
+  assert_contains "$out" "refusing to archive unanswered captain question q-unanswered" \
+    "done prune refusal did not explain why"
+  assert_absent "$home/data/done-archive.md" "refused done prune still archived q-unanswered"
+
+  # Closing an unrelated task with Done retention skips archiving with a plain
+  # reason rather than sweeping q-unanswered into done-archive.md.
+  wrapper_from_code "$dir" add ordinary-1 "Ordinary ship work" >/dev/null
+  out=$(wrapper_from_code "$dir" "done" ordinary-1 --keep 0 2>&1)
+  rc=$?
+  expect_code 0 "$rc" "done on unrelated task with unanswered captain question in Done"
+  assert_contains "$out" "skipped Done archiving because captain question q-unanswered" \
+    "done on unrelated task did not explain why Done archiving was skipped"
+  assert_grep "q-unanswered" "$home/data/backlog.md" \
+    "unanswered captain question disappeared from backlog.md"
+  assert_absent "$home/data/done-archive.md" \
+    "unrelated done archived the unanswered captain question"
+
+  # fm_backlog_done (teardown's transition helper) also skips archiving rather
+  # than sweeping q-unanswered when done_keep = 0.
+  perl -0pi -e 's/done_keep = 10/done_keep = 0/' "$home/.tasks.toml"
+  wrapper_from_code "$dir" add ordinary-2 "Second ordinary ship work" >/dev/null
+  out=$(cd "$dir/code" && FM_HOME="$home" FM_ROOT_OVERRIDE="$dir/code" bash -c '
+    . "$1/bin/fm-tasks-axi-lib.sh"
+    . "$1/bin/fm-backlog-transition-lib.sh"
+    fm_backlog_done "$2/data" ordinary-2 --note "closed"
+  ' _ "$ROOT" "$home" 2>&1)
+  rc=$?
+  expect_code 0 "$rc" "fm_backlog_done with unanswered captain question in Done"
+  assert_contains "$out" "skipped Done archiving because captain question q-unanswered" \
+    "fm_backlog_done did not explain why Done archiving was skipped"
+  assert_absent "$home/data/done-archive.md" \
+    "fm_backlog_done archived the unanswered captain question"
+
+  # Once q-unanswered points to a replacement (or is answered), prune allows archiving.
+  perl -0pi -e 's/done_keep = 0/done_keep = 10/' "$home/.tasks.toml"
+  FM_HOME="$home" FM_STATE_OVERRIDE="$home/state" FM_DATA_OVERRIDE="$home/data" \
+    FM_CONFIG_OVERRIDE="$home/config" "$ROOT/bin/fm-captain-hold.sh" hold q-replacement \
+    --title "Replacement question" --reason "choose option A, B, or C" --repo sample >/dev/null
+  printf 'Option B.\n' > "$home/ans.txt"
+  FM_HOME="$home" FM_STATE_OVERRIDE="$home/state" FM_DATA_OVERRIDE="$home/data" \
+    FM_CONFIG_OVERRIDE="$home/config" "$ROOT/bin/fm-captain-hold.sh" answer q-replacement \
+    --decision-file "$home/ans.txt" >/dev/null
+  FM_HOME="$home" FM_STATE_OVERRIDE="$home/state" FM_DATA_OVERRIDE="$home/data" \
+    FM_CONFIG_OVERRIDE="$home/config" "$ROOT/bin/fm-captain-hold.sh" supersede q-unanswered \
+    --by q-replacement >/dev/null
+  wrapper_from_code "$dir" prune --keep 0 >/dev/null 2> "$home/prune-ok.err" \
+    || fail "prune refused after supersession pointer and answer were recorded: $(cat "$home/prune-ok.err")"
+  assert_grep "q-unanswered" "$home/data/done-archive.md" \
+    "superseded question was not archived after its pointer was recorded"
+  assert_grep "q-replacement" "$home/data/done-archive.md" \
+    "answered question was not archived after its answer was recorded"
+  pass "archiving an unanswered captain question is refused or skipped with a plain reason until answered or superseded"
+}
+
 test_guard_reports_regular_code_root_backlog
 test_guard_reports_foreign_link_and_archive
 test_guard_silent_for_single_home
@@ -358,6 +449,7 @@ if [ "$HAVE_TASKS_AXI" = 1 ]; then
   test_wrapper_single_home
   test_wrapper_ready_lists_highest_priority_first
   test_wrapper_ready_keeps_tasks_axi_order_when_the_reorder_fails
+  test_wrapper_guards_archiving_unanswered_captain_questions
 else
   echo "skip: tasks-axi not found; home-addressing cases not run"
 fi

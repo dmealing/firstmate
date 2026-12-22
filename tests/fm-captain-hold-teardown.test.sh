@@ -2220,6 +2220,280 @@ EOF
 }
 
 
+# A design job asked a question, a later question replaced it and received the
+# captain's answer, and the first question was archived with no recorded answer.
+# Before repair, verify, answer, complete, and teardown all refuse; after
+# recording the replacement pointer with `supersede --by`, verify, complete,
+# and teardown all succeed without disturbing other archived rows.
+test_archived_replaced_question_passes_after_supersede() {
+  local home job archive other_job
+  home=$(make_home archived-replaced-question)
+  job=sample-design
+  archive="$home/data/done-archive.md"
+  mkdir -p "$home/data/$job"
+  tasks_in "$home" add "$job" "Design the sample layout" --kind scout --repo sample --start >/dev/null \
+    || fail "could not create the design origin"
+  write_origin_meta "$home" "$job"
+  printf 'done: report complete\n' > "$home/state/$job.status"
+  printf '# Design report\n\nOne captain choice remains.\n' > "$home/data/$job/report.md"
+
+  run_captain "$home" hold "$job-pick-2" --title "First layout question" \
+    --reason "choose option A or B" --repo sample --origin "$job" >/dev/null \
+    || fail "could not hold the first question"
+  run_captain "$home" complete "$job" "$job-pick-2" >/dev/null \
+    || fail "could not complete the initial inventory"
+
+  run_captain "$home" hold "$job-pick-3" --title "Replacement layout question" \
+    --reason "choose option A, B, or C" --repo sample --origin "$job" >/dev/null \
+    || fail "could not hold the replacement question"
+  printf 'Choose option C.\n' > "$home/pick-3-answer.txt"
+  run_captain "$home" answer "$job-pick-3" --decision-file "$home/pick-3-answer.txt" >/dev/null \
+    || fail "could not answer the replacement question"
+
+  # Close and archive an unrelated row alongside the unanswered pick-2 so the
+  # archived edit must preserve neighboring archive records intact.
+  tasks_in "$home" add sample-neighbor-done "Unrelated finished task" --kind ship --repo sample >/dev/null
+  tasks_in "$home" "done" sample-neighbor-done >/dev/null
+  perl -0pi -e 's/done_keep = 10/done_keep = 0/' "$home/.tasks.toml"
+  tasks_in "$home" "done" "$job-pick-2" >/dev/null \
+    || fail "could not close and archive pick-2 out of band"
+  assert_grep "$job-pick-2" "$archive" "Done retention did not archive pick-2"
+  assert_grep "sample-neighbor-done" "$archive" "Done retention did not archive the neighbor row"
+  if tasks_in "$home" show "$job-pick-2" >/dev/null 2>&1; then
+    fail "pick-2 is still in the live backlog, so the archived case is not reproduced"
+  fi
+
+  # Seen failure before repair: verify, answer, complete, and teardown all refuse.
+  if run_captain "$home" verify "$job" > "$home/before-verify.out" 2> "$home/before-verify.err"; then
+    fail "verify accepted an archived unanswered question before repair"
+  fi
+  assert_grep "captain-held task $job-pick-2 is neither held for the captain nor closed with a recorded captain answer" \
+    "$home/before-verify.err" "verify did not print the expected refusal before repair"
+  if run_captain "$home" answer "$job-pick-2" --decision-file "$home/pick-3-answer.txt" \
+    > "$home/before-answer.out" 2> "$home/before-answer.err"; then
+    fail "answer succeeded on an absent archived row"
+  fi
+  assert_grep "is absent" "$home/before-answer.err" "answer refusal did not report absence"
+  if run_captain "$home" complete "$job" "$job-pick-3" \
+    > "$home/before-complete.out" 2> "$home/before-complete.err"; then
+    fail "complete succeeded while archived pick-2 had no recorded answer or pointer"
+  fi
+  if run_teardown "$home" "$job" > "$home/before-teardown.out" 2> "$home/before-teardown.err"; then
+    fail "teardown proceeded before pick-2 was repaired"
+  fi
+  assert_present "$home/state/$job.meta" "refused teardown removed origin metadata"
+
+  # Record the replacement pointer on the already-archived row.
+  run_captain "$home" supersede "$job-pick-2" --by "$job-pick-3" \
+    > "$home/supersede.out" 2> "$home/supersede.err" \
+    || fail "supersede failed on archived pick-2: $(cat "$home/supersede.err")"
+  assert_grep "superseded: $job-pick-2 -> $job-pick-3" "$home/supersede.out" \
+    "supersede did not report the recorded pointer"
+  assert_grep "sample-neighbor-done" "$archive" \
+    "updating the archived row damaged a neighboring archived row"
+
+  # Exact retry is idempotent; pointing to another target is refused.
+  run_captain "$home" supersede "$job-pick-2" --by "$job-pick-3" >/dev/null 2> "$home/supersede-retry.err" \
+    || fail "idempotent supersede retry failed: $(cat "$home/supersede-retry.err")"
+  run_captain "$home" hold sample-other-pick --title "Another question" \
+    --reason "another choice" --repo sample >/dev/null
+  if run_captain "$home" supersede "$job-pick-2" --by sample-other-pick \
+    > "$home/supersede-drift.out" 2> "$home/supersede-drift.err"; then
+    fail "supersede allowed repointing an already-superseded row to a different target"
+  fi
+  assert_grep "already superseded by $job-pick-3" "$home/supersede-drift.err" \
+    "repointing refusal did not name the existing target"
+
+  # After repair, verify, complete, and teardown all pass (even with both rows archived).
+  run_captain "$home" verify "$job" >/dev/null 2> "$home/after-verify.err" \
+    || fail "verify still refused after supersede: $(cat "$home/after-verify.err")"
+  run_captain "$home" complete "$job" "$job-pick-3" >/dev/null 2> "$home/after-complete.err" \
+    || fail "complete still refused after supersede: $(cat "$home/after-complete.err")"
+  run_teardown "$home" "$job" >/dev/null 2> "$home/after-teardown.err" \
+    || fail "teardown still refused after supersede: $(cat "$home/after-teardown.err")"
+  assert_absent "$home/state/$job.meta" "teardown did not clean up metadata after repair"
+
+  # A second case where the answered replacement is still live (not yet archived).
+  perl -0pi -e 's/done_keep = 0/done_keep = 10/' "$home/.tasks.toml"
+  other_job=sample-live-target
+  mkdir -p "$home/data/$other_job"
+  tasks_in "$home" add "$other_job" "Design live target case" --kind scout --repo sample --start >/dev/null
+  write_origin_meta "$home" "$other_job"
+  printf 'done: report complete\n' > "$home/state/$other_job.status"
+  printf '# Report\n\nReplaced by a live answered question.\n' > "$home/data/$other_job/report.md"
+  run_captain "$home" hold "$other_job-q1" --title "Old question" \
+    --reason "old choice" --repo sample --origin "$other_job" >/dev/null
+  run_captain "$home" complete "$other_job" "$other_job-q1" >/dev/null
+  tasks_in "$home" "done" "$other_job-q1" --keep 0 >/dev/null
+  run_captain "$home" hold "$other_job-q2" --title "New question" \
+    --reason "new choice" --repo sample --origin "$other_job" >/dev/null
+  run_captain "$home" answer "$other_job-q2" --decision-file "$home/pick-3-answer.txt" >/dev/null
+  run_captain "$home" supersede "$other_job-q1" --by "$other_job-q2" >/dev/null \
+    || fail "supersede failed when the answered replacement was still in the live backlog"
+  run_captain "$home" verify "$other_job" >/dev/null \
+    || fail "verify refused an archived row pointing to a live answered replacement"
+  run_teardown "$home" "$other_job" >/dev/null \
+    || fail "teardown refused an archived row pointing to a live answered replacement"
+  pass "an archived replaced question passes verify, complete, and teardown once superseded by an answered question"
+}
+
+# verify accepts a replaced question only when its target is closed with a
+# recorded captain answer. Still open, unanswered, missing, and circular targets
+# all refuse, and a never-answered question keeps blocking cleanup.
+test_superseded_question_target_refusals() {
+  local home job
+  home=$(make_home superseded-refusals)
+
+  # 1. Still open target: supersede closes the old open hold and points to the
+  #    new open hold, but verify and teardown still refuse until the new hold is
+  #    answered and closed.
+  job=sample-open-target
+  mkdir -p "$home/data/$job"
+  tasks_in "$home" add "$job" "Design with open replacement" --kind scout --repo sample --start >/dev/null
+  write_origin_meta "$home" "$job"
+  printf 'done: report complete\n' > "$home/state/$job.status"
+  printf '# Report\n\nOpen replacement.\n' > "$home/data/$job/report.md"
+  run_captain "$home" hold "$job-q1" --title "First open question" \
+    --reason "choose one" --repo sample --origin "$job" >/dev/null
+  run_captain "$home" complete "$job" "$job-q1" >/dev/null
+  run_captain "$home" hold "$job-q2" --title "Replacement open question" \
+    --reason "choose updated" --repo sample --origin "$job" >/dev/null
+  run_captain "$home" supersede "$job-q1" --by "$job-q2" >/dev/null \
+    || fail "supersede refused an open captain-held replacement"
+
+  if run_captain "$home" verify "$job" > "$home/open-verify.out" 2> "$home/open-verify.err"; then
+    fail "verify accepted a replaced question whose replacement is still open"
+  fi
+  assert_grep "is still open" "$home/open-verify.err" \
+    "verify refusal for an open replacement did not explain why"
+  if run_teardown "$home" "$job" > "$home/open-teardown.out" 2> "$home/open-teardown.err"; then
+    fail "teardown proceeded while the replacement question was still open"
+  fi
+  printf 'Captain chose updated option.\n' > "$home/open-answer.txt"
+  if run_captain "$home" answer "$job-q1" --decision-file "$home/open-answer.txt" \
+    > "$home/answer-superseded.out" 2> "$home/answer-superseded.err"; then
+    fail "answer succeeded on an already-superseded task"
+  fi
+  assert_grep "already superseded by $job-q2" "$home/answer-superseded.err" \
+    "answer refusal on a superseded task did not name its replacement"
+  run_captain "$home" answer "$job-q2" --decision-file "$home/open-answer.txt" >/dev/null \
+    || fail "could not answer the open replacement"
+  run_captain "$home" verify "$job" >/dev/null \
+    || fail "verify still refused after the replacement was answered"
+  run_teardown "$home" "$job" >/dev/null \
+    || fail "teardown still refused after the replacement was answered"
+
+  # 2. Unanswered target: replacement closed out of band with no answer.
+  job=sample-unanswered-target
+  mkdir -p "$home/data/$job"
+  tasks_in "$home" add "$job" "Design with unanswered replacement" --kind scout --repo sample --start >/dev/null
+  write_origin_meta "$home" "$job"
+  printf 'done: report complete\n' > "$home/state/$job.status"
+  printf '# Report\n\nUnanswered replacement.\n' > "$home/data/$job/report.md"
+  run_captain "$home" hold "$job-q1" --title "First question" \
+    --reason "choose one" --repo sample --origin "$job" >/dev/null
+  run_captain "$home" complete "$job" "$job-q1" >/dev/null
+  run_captain "$home" hold "$job-q2" --title "Replacement question" \
+    --reason "choose two" --repo sample --origin "$job" >/dev/null
+  run_captain "$home" supersede "$job-q1" --by "$job-q2" >/dev/null
+  tasks_in "$home" "done" "$job-q2" >/dev/null
+  if run_captain "$home" verify "$job" > "$home/unans-verify.out" 2> "$home/unans-verify.err"; then
+    fail "verify accepted a replaced question pointing to an unanswered closed target"
+  fi
+  assert_grep "closed without a recorded captain answer" "$home/unans-verify.err" \
+    "verify refusal for an unanswered target did not explain why"
+  if run_teardown "$home" "$job" > "$home/unans-teardown.out" 2> "$home/unans-teardown.err"; then
+    fail "teardown proceeded with an unanswered replacement target"
+  fi
+
+  # 3. Missing target: replacement removed out of band.
+  job=sample-missing-target
+  mkdir -p "$home/data/$job"
+  tasks_in "$home" add "$job" "Design with missing replacement" --kind scout --repo sample --start >/dev/null
+  write_origin_meta "$home" "$job"
+  printf 'done: report complete\n' > "$home/state/$job.status"
+  printf '# Report\n\nMissing replacement.\n' > "$home/data/$job/report.md"
+  run_captain "$home" hold "$job-q1" --title "First question" \
+    --reason "choose one" --repo sample --origin "$job" >/dev/null
+  run_captain "$home" complete "$job" "$job-q1" >/dev/null
+  run_captain "$home" hold "$job-q2" --title "Replacement question" \
+    --reason "choose two" --repo sample --origin "$job" >/dev/null
+  run_captain "$home" supersede "$job-q1" --by "$job-q2" >/dev/null
+  tasks_in "$home" rm "$job-q2" >/dev/null
+  if run_captain "$home" verify "$job" > "$home/miss-verify.out" 2> "$home/miss-verify.err"; then
+    fail "verify accepted a replaced question pointing to a missing target"
+  fi
+  assert_grep "is absent" "$home/miss-verify.err" \
+    "verify refusal for a missing target did not explain why"
+  if run_teardown "$home" "$job" > "$home/miss-teardown.out" 2> "$home/miss-teardown.err"; then
+    fail "teardown proceeded with a missing replacement target"
+  fi
+
+  # 4. Circular target: supersede itself refuses self and 2-node cycles, and
+  #    verify refuses a cycle present in the stored records.
+  job=sample-circular-target
+  mkdir -p "$home/data/$job"
+  tasks_in "$home" add "$job" "Design with circular replacement" --kind scout --repo sample --start >/dev/null
+  write_origin_meta "$home" "$job"
+  printf 'done: report complete\n' > "$home/state/$job.status"
+  printf '# Report\n\nCircular replacement.\n' > "$home/data/$job/report.md"
+  run_captain "$home" hold "$job-q1" --title "Cycle question 1" \
+    --reason "choose one" --repo sample --origin "$job" >/dev/null
+  run_captain "$home" hold "$job-q2" --title "Cycle question 2" \
+    --reason "choose two" --repo sample --origin "$job" >/dev/null
+  run_captain "$home" complete "$job" "$job-q1" >/dev/null
+  if run_captain "$home" supersede "$job-q1" --by "$job-q1" \
+    > "$home/self-sup.out" 2> "$home/self-sup.err"; then
+    fail "supersede accepted a self-referential pointer"
+  fi
+  run_captain "$home" supersede "$job-q1" --by "$job-q2" >/dev/null
+  if run_captain "$home" supersede "$job-q2" --by "$job-q1" \
+    > "$home/cycle-sup.out" 2> "$home/cycle-sup.err"; then
+    fail "supersede allowed creating a 2-node cycle"
+  fi
+  assert_grep "cycle" "$home/cycle-sup.err" "cycle refusal on supersede did not mention a cycle"
+  # Inject a cycle directly in the backlog to verify verify's own cycle guard.
+  cat > "$home/cycle-q2-body.txt" <<EOF
+Resolution recorded by fm-captain-hold.
+Resolution mode: superseded
+Superseded by: $job-q1
+
+Captain hold origin: $job
+EOF
+  tasks_in "$home" update "$job-q2" --body-file "$home/cycle-q2-body.txt" >/dev/null
+  tasks_in "$home" "done" "$job-q2" >/dev/null
+  if run_captain "$home" verify "$job" > "$home/cycle-verify.out" 2> "$home/cycle-verify.err"; then
+    fail "verify accepted a circular supersession pointer"
+  fi
+  assert_grep "circular supersession pointer" "$home/cycle-verify.err" \
+    "verify refusal for a circular target did not report a cycle"
+  if run_teardown "$home" "$job" > "$home/cycle-teardown.out" 2> "$home/cycle-teardown.err"; then
+    fail "teardown proceeded with a circular supersession pointer"
+  fi
+
+  # 5. Never-answered question still blocks cleanup (both live Done and archived).
+  job=sample-never-answered
+  mkdir -p "$home/data/$job"
+  tasks_in "$home" add "$job" "Design never answered" --kind scout --repo sample --start >/dev/null
+  write_origin_meta "$home" "$job"
+  printf 'done: report complete\n' > "$home/state/$job.status"
+  printf '# Report\n\nNever answered.\n' > "$home/data/$job/report.md"
+  run_captain "$home" hold "$job-q1" --title "Never answered question" \
+    --reason "still unanswered" --repo sample --origin "$job" >/dev/null
+  run_captain "$home" complete "$job" "$job-q1" >/dev/null
+  tasks_in "$home" "done" "$job-q1" --no-prune >/dev/null
+  if run_captain "$home" verify "$job" > "$home/never-verify.out" 2> "$home/never-verify.err"; then
+    fail "verify accepted a never-answered closed question"
+  fi
+  if run_teardown "$home" "$job" > "$home/never-teardown.out" 2> "$home/never-teardown.err"; then
+    fail "teardown proceeded for a never-answered question"
+  fi
+  assert_present "$home/state/$job.meta" "refused teardown removed never-answered origin metadata"
+
+  pass "verify and teardown refuse still-open, unanswered, missing, and circular supersession targets, and never-answered questions"
+}
+
+
 test_hold_origins_follow_backend_holds
 test_interrupted_origin_move_does_not_inherit_the_previous_answer
 test_historical_self_inventory_has_workable_repair
@@ -2249,3 +2523,5 @@ test_released_merge_passes_the_entrypoint_and_lands
 test_teardown_refuses_a_ship_when_the_captain_hold_cannot_be_read
 test_archived_answered_hold_still_satisfies_the_gate
 test_archived_answer_in_a_user_configured_archive_satisfies_the_gate
+test_archived_replaced_question_passes_after_supersede
+test_superseded_question_target_refusals
