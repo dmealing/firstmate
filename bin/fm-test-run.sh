@@ -73,7 +73,7 @@
 #   --per-script-timeout-secs N
 #                   terminate a script that runs longer than N seconds and
 #                   record it as exit 124 (0 disables, the default). The
-#                   --changed and --touched apply 1500s automatically, above the current
+#                   --changed and --touched apply 2100s automatically, above the current
 #                   slowest CI hint with margin; exceeding it becomes a bounded
 #                   failure, not proof of a hang. --max-wall-ms is checked
 #                   after the run and so cannot catch a hang on its own.
@@ -200,14 +200,15 @@ PER_SCRIPT_TIMEOUT_SECS=0
 # Bound applied automatically on the --changed and --touched paths, derived from
 # measured healthy runtimes with margin rather than picked: the slowest measured
 # script is tests/fm-watch-triage.test.sh at about 900s under CI load (the
-# committed timings file records that loaded figure). 1500s keeps every
-# measured script under the bound with headroom, and it stays under the
+# committed timings file records that loaded figure). A busy machine stretches
+# runtimes further: tests/fm-pr-merge.test.sh, hinted near 590s, has exceeded
+# 1500s beside other work. 2100s leaves headroom for that and stays under the
 # 40-minute normal CI tier so a wedged script fails here,
 # with its output, before the job cap
 # cancels the lane. It is a guard, not a speed control: a HUNG script becomes a
 # bounded failure instead of an unbounded suite, which is the shape that
 # silently outruns a caller's invocation budget.
-CHANGED_DEFAULT_TIMEOUT_SECS=1500
+CHANGED_DEFAULT_TIMEOUT_SECS=2100
 
 # How many separate-runner shards the portable serial remainder splits into.
 # One owner: CI lane names carry this count and are refused when they disagree.
