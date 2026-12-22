@@ -1398,7 +1398,7 @@ The script's header owns the verdict line, the spacing, wait, and jitter rules, 
 The optional local, gitignored `config/gate-skip-projects` file lists registered project names, one per line, where `bin/fm-gate-skip.sh` may allow a small, safe change to skip the `no-mistakes` pipeline gate after running the default branch's configured test and lint commands.
 When the file is absent, no project may skip the gate through `bin/fm-gate-skip.sh`.
 The file is home-local, captain-only, and not inherited by secondmate homes; real project names belong only in this private file, never in tracked files.
-Every allowed skip appends one JSON line to `state/gate-skips.jsonl`, inspectable with `bin/fm-gate-skip.sh list`; `bin/fm-gate-skip.sh` owns all seven safety checks, log fields, and exit codes.
+Every allowed skip appends one JSON line to `state/gate-skips.jsonl`, inspectable with `bin/fm-gate-skip.sh list`; `bin/fm-gate-skip.sh` owns the safety checks, log fields, and exit codes.
 
 ## PR-ready line after green (config/ready-after-green)
 
