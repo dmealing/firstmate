@@ -712,6 +712,17 @@
       "section": "Lane capacity (config/lane-capacity)"
     },
     {
+      "name": "validation-admit",
+      "file": "config/validation-admit",
+      "group": "capacity",
+      "type": "lines",
+      "default": null,
+      "applies": "next-use",
+      "captain": false,
+      "description": "Overrides validation-start headroom limits: optional max-load1 and min-avail-gb",
+      "section": "Validation start spacing (config/validation-admit)"
+    },
+    {
       "name": "reply-child-state",
       "file": "config/reply-child-state",
       "group": "workers",
