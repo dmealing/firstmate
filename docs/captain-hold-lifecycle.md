@@ -100,9 +100,9 @@ The `answer` subcommand records the captain's exact words and resolves the call 
 | `answer` | Closes a question-shaped call. |
 | `answer --release` | Frees a captain-gated work item to proceed without completing it. |
 
-It requires a non-empty captain decision file of at most 8192 bytes, and accepts an optional `--source <provenance>` recording where the captain's words came from (`Answer source:`).
-`bin/fm-tasks-axi.sh` refuses `unhold`, `done`, and `close` while a captain hold is open, leaving everything unchanged and printing the `answer` and `reconcile close` commands to use; pause holds (`hold_kind = parked`) are unaffected.
-`bin/fm-send.sh --resolve-key` refuses with that same message while a captain card or hold for that same key is open.
+It requires a non-empty captain decision file of at most 8192 bytes, and takes `--source <provenance>` recording where the captain's words came from (`Answer source:`); while the captain call is open, `answer` and `park` refuse without it.
+`bin/fm-tasks-axi.sh` refuses `unhold`, `done`, `close`, `rm`, `delete`, and a `hold` without `--kind captain` while a captain hold is open, leaving everything unchanged and printing the `answer` and `reconcile close` commands to use; pause holds (`hold_kind = parked`) are unaffected.
+`bin/fm-send.sh --resolve-key` refuses with that same message while a captain card for that same key is open.
 With [answer words enabled](configuration.md#answer-words-confighold-answer-words), it also refuses a file containing only an option selection, such as `A`.
 `bin/fm-captain-hold.sh --help` owns the exact selection shapes it refuses.
 `answer --release` is attended-only: while the away-posture record exists it is refused before anything is written, and the keyed-answer intake refuses a `release` line the same way, because only the captain in an attended session releases a captain hold.
@@ -678,7 +678,7 @@ It also proves the two verification outcomes:
 Around those outcomes, it proves:
 
 - `reconcile note` and bare `reconcile close` refuse without a pending board request, while supervisor-initiated `reconcile close --by <supervisor>` closes on evidence under that supervisor's name (never `captain`) without a prior request.
-- `bin/fm-tasks-axi.sh` refuses `unhold`, `done`, and `close` on an open captain hold while leaving pause holds unaffected, and `bin/fm-send.sh --resolve-key` refuses with the same message while a captain card for that key is open.
+- `bin/fm-tasks-axi.sh` refuses `unhold`, `done`, `close`, `rm`, `delete`, and a `hold` without `--kind captain` on an open captain hold while leaving pause holds unaffected, and `bin/fm-send.sh --resolve-key` refuses with the same message while a captain card for that key is open.
 - Each durable mutation applies only once across close, probe, and request-retirement failures.
 - A later distinct request with the same note still appends its own dated record.
 - Every failed retirement is surfaced with its pending request retained.

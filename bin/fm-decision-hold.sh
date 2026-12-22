@@ -13,14 +13,16 @@
 #                                          -> hold <origin>-decision-<key> --origin <origin> ...
 #   complete <origin> (--none | <key>...)  -> complete <origin> (--none | <origin>-decision-<key>...)
 #   verify <origin>                        -> verify <origin>
-#   resolve <origin> <key> --decision-file <f> --routed-to <id>...
+#   resolve <origin> <key> --decision-file <f> --routed-to <id>... [--source <p>]
 #                                          -> answer <origin>-decision-<key> with the routed ids
 #                                             appended to the decision text, then clear the
 #                                             recorded blocked-by edges through tasks-axi; an
 #                                             exact replay of a pre-collapse routed record reuses
 #                                             its historical digest and text before clearing edges
-#   answer|decline|repair <origin> <key> --decision-file <f>
-#                                          -> answer <origin>-decision-<key> --decision-file <f>
+#   answer|decline|repair <origin> <key> --decision-file <f> [--source <p>]
+#                                          -> answer <origin>-decision-<key> --decision-file <f>,
+#                                             forwarding --source, which answer requires while
+#                                             the captain call is open
 #   answers (<origin> | --any-origin) --source <p>
 #                                          -> answers with the same positional (the intake resolves
 #                                             task ids first and legacy identities second)
@@ -105,13 +107,14 @@ recorded_field() {
 }
 
 command_resolve() {
-  local origin=${1:-} key=${2:-} decision_file='' routed='' routed_csv id dep tmp answer_file show state blocked hold_show hold_body
+  local origin=${1:-} key=${2:-} decision_file='' answer_source='' routed='' routed_csv id dep tmp answer_file show state blocked hold_show hold_body
   local resolution_recorded=0 legacy_replay=0 decision_text decision_digest recorded_digest recorded_routes
   [ "$#" -ge 2 ] || { usage >&2; exit 2; }
   shift 2
   while [ "$#" -gt 0 ]; do
     case "$1" in
       --decision-file) shift; decision_file=${1:-} ;;
+      --source) shift; answer_source=${1:-} ;;
       --routed-to) shift; validate_slug routed-task "${1:-}"; routed="${routed}${routed:+ }${1:-}" ;;
       *) usage >&2; exit 2 ;;
     esac
@@ -161,7 +164,7 @@ command_resolve() {
   fi
   answer_file=$tmp
   [ "$legacy_replay" = 0 ] || answer_file=$decision_file
-  if ! "$CAPTAIN_HOLD" answer "$id" --decision-file "$answer_file"; then
+  if ! "$CAPTAIN_HOLD" answer "$id" --decision-file "$answer_file" --source "$answer_source"; then
     rm -f -- "$tmp"
     exit 1
   fi
@@ -197,15 +200,16 @@ command_close() {  # <origin> <key> <flag-args...>
   [ "$#" -ge 2 ] || { usage >&2; exit 2; }
   id=$(compose "$origin" "$key")
   shift 2
-  local decision_file=''
+  local decision_file='' answer_source=''
   while [ "$#" -gt 0 ]; do
     case "$1" in
       --decision-file) shift; decision_file=${1:-} ;;
+      --source) shift; answer_source=${1:-} ;;
       *) usage >&2; exit 2 ;;
     esac
     shift
   done
-  exec "$CAPTAIN_HOLD" answer "$id" --decision-file "$decision_file"
+  exec "$CAPTAIN_HOLD" answer "$id" --decision-file "$decision_file" --source "$answer_source"
 }
 
 command_hold() {

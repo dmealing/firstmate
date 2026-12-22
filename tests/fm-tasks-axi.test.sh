@@ -378,11 +378,28 @@ test_wrapper_refuses_unhold_and_done_on_open_captain_hold() {
     assert_equals "$before" "$(cat "$dir/home/data/backlog.md")" "refused $cmd modified the backlog"
   done
 
+  for cmd in "rm cap-1" "delete cap-1" "hold cap-1 --reason x" "hold cap-1 --reason x --kind parked" \
+    "hold cap-1 --kind=parked --reason x"; do
+    # shellcheck disable=SC2086 # Intentional word splitting for subcommand and flags.
+    out=$(wrapper_from_code "$dir" $cmd 2>&1)
+    rc=$?
+    expect_code 2 "$rc" "$cmd on open captain hold"
+    assert_contains "$out" "bin/fm-captain-hold.sh answer cap-1" "$cmd refusal did not print the answer command: $out"
+    assert_equals "$before" "$(cat "$dir/home/data/backlog.md")" "refused $cmd modified the backlog"
+  done
+  wrapper_from_code "$dir" hold cap-1 --reason "pick A or B, restated" --kind captain >/dev/null \
+    || fail "hold refused a repeat captain hold"
+  wrapper_from_code "$dir" hold cap-1 --reason "pick A or B" --kind=captain >/dev/null \
+    || fail "hold refused a repeat --kind=captain hold"
+
   # Pause holds (hold_kind=parked), plain holds, and --help are unaffected.
   wrapper_from_code "$dir" unhold pause-1 >/dev/null || fail "unhold refused a parked pause hold"
   wrapper_from_code "$dir" hold pause-1 --reason "paused again" --kind parked >/dev/null || fail "re-pause failed"
   wrapper_from_code "$dir" "done" pause-1 >/dev/null || fail "done refused a parked pause hold"
   wrapper_from_code "$dir" unhold plain-1 >/dev/null || fail "unhold refused an untyped hold"
+  wrapper_from_code "$dir" add drop-1 "Droppable" >/dev/null || fail "add drop-1 failed"
+  wrapper_from_code "$dir" hold drop-1 --reason "waiting" --kind parked >/dev/null || fail "hold drop-1 failed"
+  wrapper_from_code "$dir" rm drop-1 >/dev/null || fail "rm refused a parked pause hold"
   wrapper_from_code "$dir" "done" plain-1 >/dev/null || fail "done refused an unheld task"
   wrapper_from_code "$dir" unhold --help >/dev/null || fail "unhold --help was blocked"
   wrapper_from_code "$dir" "done" --help >/dev/null || fail "done --help was blocked"
@@ -391,7 +408,7 @@ test_wrapper_refuses_unhold_and_done_on_open_captain_hold() {
   (cd "$dir/home" && tasks-axi "done" cap-1 >/dev/null) || fail "direct done for backfill fixture failed"
   wrapper_from_code "$dir" "done" cap-1 --note "backfill note" >/dev/null \
     || fail "done backfill on an already-closed captain task was refused"
-  pass "fm-tasks-axi.sh refuses unhold and done on open captain holds while leaving pause holds unaffected"
+  pass "fm-tasks-axi.sh refuses unhold, done, rm, and kind-changing holds on open captain holds while leaving pause holds unaffected"
 }
 
 test_guard_reports_regular_code_root_backlog

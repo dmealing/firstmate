@@ -864,9 +864,7 @@ if [ -n "$RESOLVE_KEYS" ]; then
     # Quarterdeck card is open; while a card is open, refuse with the same
     # captain-hold message so a supervisor never closes it silently.
     if resolved_hold_id=$(fm_send_hold_resolved_id "$RESOLVE_TASK_ID" "$k"); then
-      if fm_send_quarterdeck_card_open "$resolved_hold_id" \
-        || [ -e "${FM_CONFIG_OVERRIDE:-$FM_HOME/config}/quarterdeck" ] \
-        || [ -e "${FM_CONFIG_OVERRIDE:-$FM_HOME/config}/attention-ledger" ]; then
+      if fm_send_quarterdeck_card_open "$resolved_hold_id"; then
         resolve_captain_card_ids="${resolve_captain_card_ids}${resolve_captain_card_ids:+ }$resolved_hold_id"
         continue
       fi
@@ -1023,7 +1021,7 @@ fm_send_feed_resolved_holds() { # <answer-text>
   done
   if ! printf '%s' "$lines" | "$SCRIPT_DIR/fm-captain-hold.sh" answers \
     --source "a firstmate answer sent to $RESOLVE_TASK_ID" >/dev/null 2>&1; then
-    echo "error: the answer was delivered to $T, but this captain-held task could not be closed: ${RESOLVE_HOLD_KEYS}. Close it with fm-captain-hold.sh answer - do not resend the answer." >&2
+    echo "error: the answer was delivered to $T, but this captain-held task could not be closed: ${RESOLVE_HOLD_KEYS}. Close it with fm-captain-hold.sh answer --source \"<where>\" - do not resend the answer." >&2
     return 1
   fi
 }

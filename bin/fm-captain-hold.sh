@@ -146,9 +146,10 @@
 #
 # `answer` records the captain's exact words and resolves the call in the same
 # act. It requires a non-empty captain decision file of at most 8192 bytes, and
-# accepts an optional `--source <provenance>` recording where the captain's
-# words came from (`Answer source:` in the resolution block and the cause passed
-# to Quarterdeck).
+# takes `--source <provenance>` recording where the captain's words came from
+# (`Answer source:` in the resolution block and the cause passed to
+# Quarterdeck). While the captain call is open, `answer` and `park` refuse
+# without it.
 # With config/hold-answer-words present, it also refuses a file holding only
 # an option selection (one letter or digit, bare, in parentheses, or followed
 # by `.` or `)`, with any surrounding blanks), because the displayed option
@@ -439,18 +440,9 @@ publish_parent_hold() {  # <task-id> <occurrence> <verb> <note> [until-date] [se
 }
 
 default_supervisor_actor() {
-  local id=''
-  if [ "${FM_SUPERVISION_ACTOR:-}" = decision ]; then
-    printf 'dispatcher\n'
-    return 0
-  fi
-  if [ -f "$FM_HOME/.fm-secondmate-home" ] && [ ! -L "$FM_HOME/.fm-secondmate-home" ]; then
-    id=$(head -1 "$FM_HOME/.fm-secondmate-home" 2>/dev/null || true)
-  fi
-  case "$id" in
-    ''|*[!A-Za-z0-9._-]*) printf 'firstmate\n' ;;
-    *) printf '%s\n' "$id" ;;
-  esac
+  # shellcheck disable=SC1091 # Linted on its own; sourced in a subshell like the other Quarterdeck helper reads.
+  ( . "$SCRIPT_DIR/fm-quarterdeck-lib.sh"
+    fm_quarterdeck_actor "$FM_HOME" )
 }
 
 quarterdeck_enabled() { [ -e "$CONFIG/quarterdeck" ] || [ -e "$CONFIG/attention-ledger" ]; }
@@ -2325,6 +2317,11 @@ remove_interrupted_answer_stamp() {  # <task-id>
   rm -f -- "$tmp"
 }
 
+require_answer_source() {  # <task-id> <source-or-empty>
+  [ -n "$2" ] \
+    || fail "task $1 has an open captain call; pass --source \"<where>\" so the captain's words say where they came from; nothing was changed"
+}
+
 command_answer() {
   local id=${1:-} decision_file='' answer_source='' release=0 show state hold_kind body outcome recorded_mode occurrence
   local settle_reason=''
@@ -2398,6 +2395,7 @@ command_answer() {
     # this really was the captain's item rather than ordinary finished work.
     [ "$hold_kind" = captain ] \
       || fail "task $id was never held for the captain; nothing to record an answer on"
+    require_answer_source "$id" "$answer_source"
     write_resolution_record "$id" repaired "$body"
     remove_interrupted_answer_stamp "$id"
     task_show "$id" || fail "task $id disappeared while recording the answer"
@@ -2412,6 +2410,7 @@ command_answer() {
   fi
 
   if [ "$hold_kind" = captain ]; then
+    require_answer_source "$id" "$answer_source"
     # Actively the captain's item (a date-expired hold keeps its annotations
     # and stays answerable). A matching record means an interrupted close to
     # finish; a different digest is a NEW answer on a re-held task and gets
@@ -2466,7 +2465,7 @@ command_answer() {
 }
 
 command_supersede() {
-  local id=${1:-} target='' archived=0 archived_status=0 show backend_id state kind hold_kind body decoded source_origin occurrence existing_superseded
+  local id=${1:-} target='' archived=0 archived_status=0 show backend_id state kind hold_kind body decoded source_origin occurrence existing_superseded settle_by
   [ "$#" -ge 1 ] || { usage >&2; exit 2; }
   shift
   while [ "$#" -gt 0 ]; do
@@ -2510,6 +2509,7 @@ command_supersede() {
 
   walk_supersede_chain supersede "$id" "$backend_id" "$target" "$source_origin"
   target=$RESOLVED_TARGET_ID
+  settle_by=$(default_supervisor_actor)
 
   existing_superseded=$(recorded_superseded_by "$body" || true)
   if [ -n "$existing_superseded" ]; then
@@ -2517,7 +2517,7 @@ command_supersede() {
       || fail "task $id is already superseded by $existing_superseded; it cannot be pointed to $target"
     if [ "$archived" = 1 ]; then
       rm -f -- "$DATA/$id/hold-pr-policy.json"
-      publish_parent_resolution_then_retire "$id" $((occurrence - 1)) "superseded by $target"
+      publish_parent_resolution_then_retire "$id" $((occurrence - 1)) "superseded by $target" "superseded by $target" "$settle_by"
       printf 'superseded: %s -> %s\n' "$id" "$target"
       return 0
     fi
@@ -2526,7 +2526,7 @@ command_supersede() {
     fi
     remove_interrupted_answer_stamp "$id"
     rm -f -- "$DATA/$id/hold-pr-policy.json"
-    publish_parent_resolution_then_retire "$id" $((occurrence - 1)) "superseded by $target"
+    publish_parent_resolution_then_retire "$id" $((occurrence - 1)) "superseded by $target" "superseded by $target" "$settle_by"
     printf 'superseded: %s -> %s\n' "$id" "$target"
     return 0
   fi
@@ -2553,7 +2553,7 @@ command_supersede() {
         || fail "captain-held task $id did not retain its supersession pointer"
     fi
     rm -f -- "$DATA/$id/hold-pr-policy.json"
-    publish_parent_resolution_then_retire "$id" "$occurrence" "superseded by $target"
+    publish_parent_resolution_then_retire "$id" "$occurrence" "superseded by $target" "superseded by $target" "$settle_by"
     printf 'superseded: %s -> %s\n' "$id" "$target"
     return 0
   fi
@@ -2567,7 +2567,7 @@ command_supersede() {
   [ "$(recorded_superseded_by "$(show_field "$TASK_SHOW_OUTPUT" body)" || true)" = "$target" ] \
     || fail "captain-held task $id did not retain its supersession pointer"
   rm -f -- "$DATA/$id/hold-pr-policy.json"
-  publish_parent_resolution_then_retire "$id" "$occurrence" "superseded by $target"
+  publish_parent_resolution_then_retire "$id" "$occurrence" "superseded by $target" "superseded by $target" "$settle_by"
   printf 'superseded: %s -> %s\n' "$id" "$target"
 }
 
@@ -2680,6 +2680,7 @@ command_park() {
   hold_kind=$(show_field_value "$show" hold_kind)
   body=$(show_field "$show" body)
   [ "$state" != "done" ] || fail "task $id is already closed; there is nothing to park"
+  [ "$hold_kind" != captain ] || require_answer_source "$id" "$park_source"
   occurrence=$(( $(resolution_record_count "$body") + 1 ))
   if body_has_resolution_record "$body" \
     && [ "$(recorded_decision_digest "$body" || true)" = "$DECISION_DIGEST" ]; then

@@ -49,9 +49,11 @@
 #          with or without --asks-nothing and names `fyi` and `fm-captain-hold`.
 # sync     The completeness guarantee, run by the supervision cycle: make sure
 #          the answer listener is registered, publish every open captain call
-#          whose item changed or is missing from Quarterdeck, resolve every
-#          item of an earlier hold or of a task that is no longer an open
-#          captain call (an undecidable check leaves it alone), and, with
+#          whose item changed or is missing from Quarterdeck, resolve an item
+#          of an earlier hold or of a task that is no longer an open captain
+#          call only when a resolution is recorded for that item's occurrence
+#          (without one the item stays up and one `check: card-unrecorded <id>`
+#          notification reports it; an undecidable check leaves it alone), and, with
 #          `auto-recheck-days=N`, file one re-check request per aged call at
 #          most every N days, raising one `check: reconcile-request <id>`
 #          notification for each newly filed request.
@@ -136,9 +138,6 @@ CAP_ACTIONS=0
 CAP_SNOOZE=0
 CAP_RAISED_AT=0
 CAP_DOCUMENT=0
-CAP_RESOLVE_PROBED=0
-CAP_RESOLVE_REASON=0
-CAP_RESOLVE_BY=0
 STANDARD_ACTIONS='backlog someday recheck'
 
 home_identity() {
@@ -184,23 +183,6 @@ probe_capabilities() {
   case "$help" in *'--snoozed-until'*) CAP_SNOOZE=1 ;; esac
   case "$help" in *'--raised-at'*) CAP_RAISED_AT=1 ;; esac
   case "$help" in *'--document'*) CAP_DOCUMENT=1 ;; esac
-}
-
-probe_resolve_capabilities() {
-  local help
-  [ "$CAP_RESOLVE_PROBED" = 1 ] && return 0
-  CAP_RESOLVE_PROBED=1
-  help=$(axi resolve --help 2>/dev/null) || return 0
-  case "$help" in *'--reason'*) CAP_RESOLVE_REASON=1 ;; esac
-  case "$help" in *'--by'*) CAP_RESOLVE_BY=1 ;; esac
-}
-
-default_actor() {
-  if [ "${FM_SUPERVISION_ACTOR:-}" = decision ]; then
-    printf 'dispatcher\n'
-  else
-    printf '%s\n' "$HOME_ID"
-  fi
 }
 
 lock_items() { fm_quarterdeck_lock "$STATE" || die "another Quarterdeck update is still running"; }
@@ -377,7 +359,6 @@ publish_record() {  # <record-json>
 # Retire one published key and forget it. Caller holds the lock.
 retire_key() {  # <rec-file> [<reason>] [<by>]
   local file=$1 reason=${2:-} by=${3:-} key status acknowledged show
-  local -a resolve_args=()
   key=$(rec_get "$file" key)
   [ -n "$key" ] || { rm -f -- "$file"; return 0; }
   if ! show=$(axi show "$key" --json 2>&1); then
@@ -394,65 +375,55 @@ retire_key() {  # <rec-file> [<reason>] [<by>]
     axi ack "$key" >/dev/null 2>&1 || return 1
   fi
   if [ "$status" != closed ]; then
-    probe_resolve_capabilities
-    resolve_args=(resolve "$key")
-    if [ "$CAP_RESOLVE_REASON" = 1 ] && [ -n "$reason" ]; then
-      reason=$(printf '%s' "$reason" | tr '\t\r\n' '   ' | cut -c1-300)
-      resolve_args+=(--reason "$reason")
-    fi
-    if [ "$CAP_RESOLVE_BY" = 1 ] && [ -n "$by" ]; then
-      by=$(printf '%s' "$by" | tr '\t\r\n' '   ' | cut -c1-128)
-      resolve_args+=(--by "$by")
-    fi
-    axi "${resolve_args[@]}" >/dev/null 2>&1 || return 1
+    fm_quarterdeck_resolve "$CLI" "$CLI_TIMEOUT" "$key" "$reason" "$by" || return 1
   fi
   rm -f -- "$file"
 }
 
-# Derive "<by>\t<reason>" for a task that is no longer an open captain call
-# from its newest recorded resolution block in ALL_RECORDS_FILE, or an honest
-# fallback when the hold ended outside fm-captain-hold.sh.
-retire_cause_from_records() {  # <task-id>
-  local id=$1 actor
-  actor=$(default_actor)
-  jq -rn --arg id "$id" --arg actor "$actor" --slurpfile all "$ALL_RECORDS_FILE" '
-    [$all[0][] | select(.id == $id)][0] as $r
-    | if $r == null then
-        $actor + "\ttask absent from backlog"
+# Derive "<by>\t<reason>" from the task's newest resolution block in
+# ALL_RECORDS_FILE, and print nothing when no resolution is recorded for
+# <occurrence>.
+retire_cause_from_records() {  # <task-id> <occurrence>
+  local actor
+  actor=$(fm_quarterdeck_actor "$FM_HOME")
+  jq -rn --arg id "$1" --argjson occurrence "$2" --arg actor "$actor" --slurpfile all "$ALL_RECORDS_FILE" '
+    ([$all[0][] | select(.id == $id)][0].body_lines // []) as $lines
+    | [range(0; $lines | length)
+        | select($lines[.] | test("^Resolution recorded by fm-(captain|decision)-hold\\.$"))] as $starts
+    | if ($starts | length) < $occurrence then empty
       else
-        ($r.body_lines // []) as $lines
-        | ([range(0; $lines | length)
-            | select($lines[.] | test("^Resolution recorded by fm-(captain|decision)-hold\\.$"))] | first) as $start
-        | if $start == null then
-            $actor + "\t" + (if $r.state == "done" then "task closed without a captain-hold resolution"
-                             else "captain hold cleared outside captain-hold" end)
+        $lines[$starts[0] + 1 : ($starts[1] // ($lines | length))] as $blk
+        | ([$blk[] | select(startswith("Resolution mode: ")) | sub("^Resolution mode: "; "")][0] // "") as $mode
+        | ([$blk[] | select(startswith("Answer source: ")) | sub("^Answer source: "; "")][0] // "") as $src
+        | ([$blk[] | select(startswith("Reconciled by: ")) | sub("^Reconciled by: "; "")][0] // "") as $rby
+        | ([$blk[] | select(startswith("Superseded by: ")) | sub("^Superseded by: "; "")][0] // "") as $sby
+        | ([range(0; $blk | length) | select($blk[.] == "Reconciliation evidence:")][0]) as $ev_i
+        | (if $ev_i != null then ($blk[$ev_i + 1] // "") else "" end) as $ev
+        | if $mode == "reconciled" then
+            (if $rby != "" then $rby else $actor end) + "\treconciled" + (if $ev != "" then ": " + $ev else "" end)
+          elif $mode == "superseded" then
+            $actor + "\tsuperseded" + (if $sby != "" then " by " + $sby else "" end)
+          elif $mode == "forge-closed" or $mode == "forge-released" then
+            "pr-settlement\t" + (if $ev != "" then $ev else $mode end)
+          elif $mode == "parked" then
+            "captain\tparked by captain" + (if $src != "" then " (" + $src + ")" else "" end)
+          elif $mode == "released" then
+            "captain\tcaptain released" + (if $src != "" then " (" + $src + ")" else "" end)
+          elif $mode == "repaired" then
+            "captain\tcaptain answered (repaired" + (if $src != "" then "; " + $src else "" end) + ")"
           else
-            $lines[$start + 1:] as $tail
-            | ([range(0; $tail | length)
-                | select($tail[.] | test("^Resolution recorded by fm-(captain|decision)-hold\\.$"))]
-                | first // ($tail | length)) as $stop
-            | $tail[0:$stop] as $blk
-            | ([$blk[] | select(startswith("Resolution mode: ")) | sub("^Resolution mode: "; "")][0] // "") as $mode
-            | ([$blk[] | select(startswith("Answer source: ")) | sub("^Answer source: "; "")][0] // "") as $src
-            | ([$blk[] | select(startswith("Reconciled by: ")) | sub("^Reconciled by: "; "")][0] // "") as $rby
-            | ([range(0; $blk | length) | select($blk[.] == "Reconciliation evidence:")][0]) as $ev_i
-            | (if $ev_i != null then ($blk[$ev_i + 1] // "") else "" end) as $ev
-            | if $mode == "reconciled" then
-                (if $rby != "" then $rby else $actor end) + "\treconciled" + (if $ev != "" then ": " + $ev else "" end)
-              elif $mode == "forge-closed" or $mode == "forge-released" then
-                "pr-settlement\t" + (if $ev != "" then $ev else $mode end)
-              elif $mode == "parked" then
-                "captain\tparked by captain" + (if $src != "" then " (" + $src + ")" else "" end)
-              elif $mode == "released" then
-                "captain\tcaptain released" + (if $src != "" then " (" + $src + ")" else "" end)
-              elif $mode == "repaired" then
-                "captain\tcaptain answered (repaired" + (if $src != "" then "; " + $src else "" end) + ")"
-              else
-                "captain\tcaptain answered" + (if $src != "" then " (" + $src + ")" else "" end)
-              end
+            "captain\tcaptain answered" + (if $src != "" then " (" + $src + ")" else "" end)
           end
       end
   '
+}
+
+# Keep a card that no resolution covers, and report it once.
+report_unrecorded() {  # <rec-file> <task-id>
+  [ -z "$(rec_get "$1" unrecorded_reported)" ] || return 0
+  fm_wake_append check "card-unrecorded:$(rec_get "$1" key)" \
+    "check: card-unrecorded $2: its captain card stays up because the live backlog records no resolution for it; record the captain's answer (bin/fm-captain-hold.sh answer $2 --decision-file <path> --source \"<where>\") or a reconcile close, reopening and holding the task again first if it was closed or unheld; if the Done archive already shows its resolution, run bin/fm-quarterdeck.sh settle $2 $REC_OCCURRENCE" \
+    >/dev/null && rec_set "$1" unrecorded_reported 1
 }
 
 # The result line a reconcile note leaves behind: what the re-check found.
@@ -548,8 +519,7 @@ active_source_id() {
 }
 
 cmd_sync() {
-  local records record file id key new_key current_keys open_rc rc=0 days stamp now due generation entry fresh=' '
-  local cause='' retire_by='' retire_reason=''
+  local records record file id key current_keys open_rc rc=0 days stamp now due generation entry fresh=' ' cause
   local -a recheck=() pending=()
   home_identity
   # Before anything that needs Quarterdeck, so answers are heard even when the
@@ -581,21 +551,20 @@ cmd_sync() {
       [ "$REC_STAMP" -lt "${generation#*:}" ] \
         || { [ "${generation#*:}" = 0 ] && [ "$REC_OCCURRENCE" -lt "${generation%:*}" ]; } \
         || continue
-      new_key=$(fm_quarterdeck_key "$HOME_ID" "$id" "$(fm_quarterdeck_call_generation "$STATE" "$record")")
-      retire_key "$file" "superseded by $new_key" "$(default_actor)" || rc=1
+    else
+      open_rc=0
+      FM_HOME="$FM_HOME" FM_STATE_OVERRIDE="$STATE" FM_DATA_OVERRIDE="$DATA" FM_CONFIG_OVERRIDE="$CONFIG" \
+        "$SCRIPT_DIR/fm-captain-hold.sh" open "$id" >/dev/null 2>&1 || open_rc=$?
+      # 0 is still an open call the snapshot did not list (another backend
+      # shape): leave it. 2 cannot tell: leave it. Only 1 may retire.
+      [ "$open_rc" -eq 1 ] || continue
+    fi
+    cause=$(retire_cause_from_records "$id" "$REC_OCCURRENCE") || { rc=1; continue; }
+    if [ -z "$cause" ] && [ -n "$(rec_get "$file" key)" ]; then
+      report_unrecorded "$file" "$id" || rc=1
       continue
     fi
-    open_rc=0
-    FM_HOME="$FM_HOME" FM_STATE_OVERRIDE="$STATE" FM_DATA_OVERRIDE="$DATA" FM_CONFIG_OVERRIDE="$CONFIG" \
-      "$SCRIPT_DIR/fm-captain-hold.sh" open "$id" >/dev/null 2>&1 || open_rc=$?
-    # 0 is still an open call the snapshot did not list (another backend
-    # shape): leave it. 2 cannot tell: leave it. Only 1 retires.
-    [ "$open_rc" -eq 1 ] || continue
-    cause=$(retire_cause_from_records "$id") || cause=''
-    retire_by=${cause%%$'\t'*}
-    retire_reason=${cause#*$'\t'}
-    [ "$retire_reason" != "$cause" ] || retire_reason=''
-    retire_key "$file" "$retire_reason" "$retire_by" || rc=1
+    retire_key "$file" "${cause#*$'\t'}" "${cause%%$'\t'*}" || rc=1
   done
   days=$(fm_quarterdeck_conf "$CONFIG" auto-recheck-days)
   case "$days" in ''|*[!0-9]*|0) days='' ;; esac
@@ -869,7 +838,11 @@ cmd_fyi() {  # [--author <author>] <id> <title>, body on stdin
   home_identity
   need_cli
   if [ -z "$author" ]; then
-    author=$(default_actor)
+    if [ "${FM_SUPERVISION_ACTOR:-}" = decision ]; then
+      author=dispatcher
+    else
+      author=$HOME_ID
+    fi
   fi
   key="fm-news:$HOME_ID:$1"
   axi add "$key" --session "$HOME_ID" --label "$LABEL" --kind info --title "$2" --body - >/dev/null 2>&1 \

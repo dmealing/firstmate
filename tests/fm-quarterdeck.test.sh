@@ -622,7 +622,7 @@ test_answer_settles_and_new_question_guard() {
     || fail "hold failed"
   decision="$home/decision.txt"
   printf 'Captain chose the first path.\n' > "$decision"
-  captain "$home" answer one-call --decision-file "$decision" --release >/dev/null || fail "answer failed"
+  captain "$home" answer one-call --decision-file "$decision" --source "captain chat" --release >/dev/null || fail "answer failed"
   item=$(page_item "$home" fm:testhome:one-call:1:$STAMP)
   [ "$(jq -r '.status' <<<"$item")" = closed ] || fail "the answer did not resolve the item: $item"
   [ ! -e "$home/state/quarterdeck/items/one-call.1.$STAMP.rec" ] || fail "the settled record was kept"
@@ -666,8 +666,16 @@ test_sync_resolves_closed_calls_and_snoozes_dated_ones() {
     --needs decision --option yes --option no --recommend yes >/dev/null || fail "hold failed"
   (cd "$home" && tasks-axi "done" gone-call) >/dev/null || fail "could not close the task directly"
   quarterdeck "$home" sync || fail "sync failed"
-  [ "$(jq -r '.status' <<<"$(page_item "$home" fm:testhome:gone-call:1:$STAMP)")" = closed ] \
-    || fail "sync did not resolve a call closed outside the hold tool"
+  quarterdeck "$home" sync || fail "repeat sync failed"
+  [ "$(item_status "$home" fm:testhome:gone-call:1:$STAMP)" = open ] \
+    || fail "sync closed a card that no recorded resolution covers"
+  assert_equals 1 "$(grep -c 'card-unrecorded gone-call' "$home/state/.wake-queue")" \
+    "sync did not report the uncovered card exactly once"
+  printf 'Keep it.\n' > "$home/gone-answer.txt"
+  captain "$home" answer gone-call --decision-file "$home/gone-answer.txt" --source "captain chat" >/dev/null \
+    || fail "could not record the answer on the closed call"
+  [ "$(item_status "$home" fm:testhome:gone-call:1:$STAMP)" = closed ] \
+    || fail "a recorded answer did not close the card"
   FAKE_QUARTERDECK_CAPS=snooze captain "$home" hold dated-call --title "Dated" --reason "captain revisits" \
     --repo sample --needs decision --option yes --option no --recommend yes --until 2099-01-01 >/dev/null || fail "dated hold failed"
   item=$(page_item "$home" fm:testhome:dated-call:1:$STAMP)
@@ -677,7 +685,7 @@ test_sync_resolves_closed_calls_and_snoozes_dated_ones() {
   if grep -q '^add fm:' "$home/page.log"; then
     fail "an unchanged call was published again: $(cat "$home/page.log")"
   fi
-  pass "sync resolves calls closed elsewhere, snoozes dated holds, and skips unchanged items"
+  pass "sync keeps and reports a card closed without a resolution, snoozes dated holds, and skips unchanged items"
 }
 
 test_park_records_and_replays() {
@@ -687,7 +695,7 @@ test_park_records_and_replays() {
     --needs decision --option yes --option no --recommend yes >/dev/null || fail "hold failed"
   decision="$home/park.txt"
   printf 'Not sure I ever want this.\n' > "$decision"
-  out=$(captain "$home" park maybe-idea --decision-file "$decision") || fail "park failed: $out"
+  out=$(captain "$home" park maybe-idea --decision-file "$decision" --source "captain chat") || fail "park failed: $out"
   assert_contains "$out" "parked: maybe-idea" "park did not report the park"
   show=$(tasks_in "$home" show maybe-idea --full)
   assert_contains "$show" "hold_kind: parked" "the task was not parked: $show"
@@ -698,7 +706,7 @@ test_park_records_and_replays() {
     "not sure I ever want this" "the parked reason is missing"
   [ "$(jq -r '.status' <<<"$(page_item "$home" fm:testhome:maybe-idea:1:$STAMP)")" = closed ] \
     || fail "park did not retire the page item"
-  out=$(captain "$home" park maybe-idea --decision-file "$decision") || fail "an exact park replay failed: $out"
+  out=$(captain "$home" park maybe-idea --decision-file "$decision" --source "captain chat") || fail "an exact park replay failed: $out"
   assert_contains "$out" "parked: maybe-idea" "a park replay did not report the park"
   pass "park records the answer, parks the task, retires the item, and replays cleanly"
 }
@@ -1210,14 +1218,21 @@ test_a_new_hold_lifecycle_gets_a_new_item() {
   first=fm:testhome:again:1:$STAMP
   (cd "$home" && tasks-axi unhold again) >/dev/null || fail "could not unhold"
   quarterdeck "$home" sync || fail "sync failed"
-  [ "$(item_status "$home" "$first")" = closed ] || fail "sync left the unheld call open"
+  [ "$(item_status "$home" "$first")" = open ] || fail "sync closed an unanswered card after a bare unhold"
   FM_CAPTAIN_HOLD_NOW=2026-02-03T04:05:06Z captain "$home" hold again --reason "captain must decide again" \
     --needs decision --option yes --option no --recommend yes >/dev/null \
     || fail "second hold failed"
   second=fm:testhome:again:1:20260203040506
   [ "$(item_status "$home" "$second")" = open ] \
     || fail "a call held again is invisible on the page: $(cat "$home/page.json")"
-  pass "a call held again after being unheld appears as a new open item"
+  quarterdeck "$home" sync || fail "sync after the second hold failed"
+  [ "$(item_status "$home" "$first")" = open ] || fail "a newer card silently replaced an unanswered one"
+  printf 'Yes.\n' > "$home/again-answer.txt"
+  captain "$home" answer again --decision-file "$home/again-answer.txt" --source "captain chat" >/dev/null \
+    || fail "answer failed"
+  [ "$(item_status "$home" "$first")" = closed ] && [ "$(item_status "$home" "$second")" = closed ] \
+    || fail "a recorded answer left a card open: $(cat "$home/page.json")"
+  pass "a call held again after being unheld appears as a new open item and the unanswered one stays"
 }
 
 test_sync_rebuilds_a_lost_page_and_registers_the_listener() {
@@ -1817,7 +1832,7 @@ test_a_question_a_turn_ends_on_is_one_item() {
   out=$(turn_wait "$home" nothing) && fail "an open question was dropped without its answer"
   assert_contains "$out" "still waiting on the captain: ask-route" "the refusal does not name the question: $out"
   printf 'north\n' > "$home/answer.txt"
-  captain "$home" answer ask-route --decision-file "$home/answer.txt" >/dev/null || fail "recording the chat answer failed"
+  captain "$home" answer ask-route --decision-file "$home/answer.txt" --source "captain chat" >/dev/null || fail "recording the chat answer failed"
   [ "$(open_items "$home")" = 0 ] || fail "the chat answer left the item open: $(cat "$home/page.json")"
   turn_wait "$home" nothing >/dev/null || fail "an answered question still held the session"
   pass "a question a turn ends on is one complete item, and a chat answer closes it"
@@ -2472,7 +2487,7 @@ test_legacy_config_only_publishes_guards_syncs_and_precedence() {
   # 3. Answer settles the item cleanly.
   decision="$home/decision.txt"
   printf 'Go ahead.\n' > "$decision"
-  captain "$home" answer legacy-call --decision-file "$decision" >/dev/null || fail "answer failed"
+  captain "$home" answer legacy-call --decision-file "$decision" --source "captain chat" >/dev/null || fail "answer failed"
   assert_equals "closed" "$(item_status "$home" "fm:testhome:legacy-call:1:$STAMP")" \
     "answer did not settle item under legacy config"
 
@@ -2943,7 +2958,22 @@ test_retire_passes_reason_and_by_when_supported_and_falls_back_otherwise() {
   assert_contains "$(jq -r '.closeReason // ""' <<<"$item")" "PR merged: $pr_url (close)" \
     "PR settlement did not pass PR cause in --reason: $item"
 
-  # 5. Supersede via sync passes "superseded by <new-key>" and probes resolve --help once.
+  # 5. `fm-captain-hold.sh supersede` passes the replacement id as --reason and supervisor as --by.
+  FAKE_QUARTERDECK_CAPS="resolve-reason" captain "$home" hold old-q --title "Old question" \
+    --reason "old choice?" --repo sample --needs decision --option A --option B --recommend A >/dev/null \
+    || fail "hold old-q failed"
+  FAKE_QUARTERDECK_CAPS="resolve-reason" captain "$home" hold new-q --title "New question" \
+    --reason "replacement choice?" --repo sample --needs decision --option C --option D --recommend C >/dev/null \
+    || fail "hold new-q failed"
+  FAKE_QUARTERDECK_CAPS="resolve-reason" captain "$home" supersede old-q --by new-q >/dev/null \
+    || fail "supersede old-q failed"
+  item=$(page_item "$home" "fm:testhome:old-q:1:$STAMP")
+  assert_equals "closed" "$(jq -r '.status' <<<"$item")" "supersede did not close old-q card"
+  assert_equals "firstmate" "$(jq -r '.closedBy' <<<"$item")" "supersede did not pass supervisor in --by"
+  assert_contains "$(jq -r '.closeReason // ""' <<<"$item")" "superseded by new-q" \
+    "supersede did not pass replacement id in --reason: $item"
+
+  # 6. Sync retires two missed settles from their record and probes resolve --help once.
   FAKE_QUARTERDECK_CAPS="resolve-reason" captain "$home" hold super-call --title "Super call" \
     --reason "old question?" --repo sample --needs decision --option A --option B --recommend A >/dev/null \
     || fail "hold super-call failed"
@@ -2951,18 +2981,29 @@ test_retire_passes_reason_and_by_when_supported_and_falls_back_otherwise() {
   FM_CAPTAIN_HOLD_NOW=2026-01-03T03:04:05Z FAKE_QUARTERDECK_CAPS="resolve-reason" \
     captain "$home" hold super-call --reason "new question?" --needs decision --option C --option D --recommend C >/dev/null \
     || fail "re-hold super-call failed"
+  local first_key second_key
+  first_key="fm:testhome:super-call:1:$STAMP"
+  second_key="fm:testhome:super-call:1:20260103030405"
+  cp "$home/state/quarterdeck/items/super-call.1.$STAMP.rec" "$home/saved-super-first.rec"
+  cp "$home/state/quarterdeck/items/super-call.1.20260103030405.rec" "$home/saved-super-second.rec"
+  FAKE_QUARTERDECK_CAPS="resolve-reason" captain "$home" answer super-call --decision-file "$decision" --source "captain chat" >/dev/null \
+    || fail "answer super-call failed"
+  jq -c --arg a "$first_key" --arg b "$second_key" \
+    'map(if .key == $a or .key == $b then .status = "open" | del(.closeReason, .closedBy) else . end)' \
+    "$home/page.json" > "$home/page.json.tmp" && mv "$home/page.json.tmp" "$home/page.json"
+  cp "$home/saved-super-first.rec" "$home/state/quarterdeck/items/super-call.1.$STAMP.rec"
+  cp "$home/saved-super-second.rec" "$home/state/quarterdeck/items/super-call.1.20260103030405.rec"
   : > "$home/page.log"
-  FAKE_QUARTERDECK_CAPS="resolve-reason" quarterdeck "$home" sync || fail "sync for supersede failed"
-  key="fm:testhome:super-call:1:$STAMP"
-  item=$(page_item "$home" "$key")
-  assert_equals "closed" "$(jq -r '.status' <<<"$item")" "sync did not retire superseded card"
-  assert_equals "testhome" "$(jq -r '.closedBy' <<<"$item")" "supersede did not pass home id in --by"
-  assert_contains "$(jq -r '.closeReason // ""' <<<"$item")" "superseded by fm:testhome:super-call:1:20260103030405" \
-    "supersede did not pass new key in --reason: $item"
+  FAKE_QUARTERDECK_CAPS="resolve-reason" quarterdeck "$home" sync || fail "sync for two missed settles failed"
+  for key in "$first_key" "$second_key"; do
+    item=$(page_item "$home" "$key")
+    assert_equals "closed" "$(jq -r '.status' <<<"$item")" "sync did not retire $key"
+    assert_equals "captain" "$(jq -r '.closedBy' <<<"$item")" "sync did not attribute $key to the recorded answer"
+  done
   assert_equals "1" "$(grep -c '^resolve --help$' "$home/page.log")" \
     "sync probed resolve --help more than once: $(cat "$home/page.log")"
 
-  # 6. Sync fallback after a missed settle reads the recorded resolution block.
+  # 7. Sync fallback after a missed settle reads the recorded resolution block.
   FAKE_QUARTERDECK_CAPS="resolve-reason" captain "$home" hold sync-rec --title "Sync rec" \
     --reason "still open?" --repo sample --needs decision --option Yes --option No --recommend No >/dev/null \
     || fail "hold sync-rec failed"
@@ -2983,6 +3024,38 @@ test_retire_passes_reason_and_by_when_supported_and_falls_back_otherwise() {
     "sync fallback did not preserve reconciliation evidence: $item"
 
   pass "retire passes --reason and --by for answer, reconcile, PR settlement, supersede, and sync fallback, and falls back when unsupported"
+}
+
+test_only_a_resolution_for_this_question_closes_its_card() {
+  local home decision first second before out verb
+  home=$(page_home own-resolution)
+  decision="$home/decision.txt"
+  printf 'Go.\n' > "$decision"
+  captain "$home" hold reask --title "Reask" --reason "first question?" --repo sample \
+    --needs decision --option yes --option no --recommend yes >/dev/null || fail "hold failed"
+  first=fm:testhome:reask:1:$STAMP
+  before=$(cat "$home/data/backlog.md")
+  for verb in "answer --release" answer park; do
+    # shellcheck disable=SC2086 # Intentional word splitting for subcommand and flag.
+    out=$(captain "$home" ${verb%% *} reask --decision-file "$decision" ${verb#"${verb%% *}"} 2>&1) \
+      && fail "$verb without --source settled an open captain call: $out"
+    assert_contains "$out" "--source" "$verb refusal did not ask for --source: $out"
+    assert_equals "$before" "$(cat "$home/data/backlog.md")" "refused $verb changed the backlog"
+    [ "$(item_status "$home" "$first")" = open ] || fail "refused $verb closed the card"
+  done
+  captain "$home" answer reask --decision-file "$decision" --source "captain chat" --release >/dev/null \
+    || fail "release answer failed"
+  FM_CAPTAIN_HOLD_NOW=2026-02-03T04:05:06Z captain "$home" hold reask --new-question --reason "second question?" \
+    --needs decision --option yes --option no --recommend yes >/dev/null || fail "second hold failed"
+  second=fm:testhome:reask:2:20260203040506
+  [ "$(item_status "$home" "$second")" = open ] || fail "the second question was not published: $(cat "$home/page.json")"
+  (cd "$home" && tasks-axi unhold reask) >/dev/null || fail "could not unhold"
+  quarterdeck "$home" sync || fail "sync failed"
+  [ "$(item_status "$home" "$second")" = open ] \
+    || fail "the answer to the first question closed the second card: $(cat "$home/page.json")"
+  assert_equals 1 "$(grep -c 'card-unrecorded reask' "$home/state/.wake-queue")" \
+    "sync did not report the uncovered second card"
+  pass "a card closes only on a resolution recorded for its own question, and settling needs --source"
 }
 
 test_suite_wrote_nothing_outside_temp_quarterdeck_home() {
@@ -3069,4 +3142,5 @@ test_a_separate_ledger_isolates_every_page_command
 test_needs_answer_button_converts_notice_once
 test_needs_answer_conversion_is_not_run_by_the_dispatcher
 test_retire_passes_reason_and_by_when_supported_and_falls_back_otherwise
+test_only_a_resolution_for_this_question_closes_its_card
 test_suite_wrote_nothing_outside_temp_quarterdeck_home

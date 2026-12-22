@@ -1301,14 +1301,22 @@ test_resolve_key_refuses_while_captain_card_is_open() {
     "legacy refusal did not name the captain-held task"
   [ ! -d "$home/state/t16.inbox" ] || fail "a refused legacy captain-card send still enqueued an inbox record"
 
-  # Transferred key (captain-held in status) with Quarterdeck enabled refuses too.
+  # Transferred key (captain-held in status) with a published captain card refuses too.
   : > "$home/config/quarterdeck"
+  mkdir -p "$home/state/quarterdeck/items"
+  : > "$home/state/quarterdeck/items/qd-pick.1.20260101000000.rec"
   env PATH="$fb:$PATH" FM_ROOT_OVERRIDE="$ROOT" FM_HOME="$home" FM_SEND_LOG="$log" FM_SEND_SETTLE=0 \
     "$SEND" t16 --resolve-key qd-pick "supervisor answer" >/dev/null 2>"$err"; rc=$?
   [ "$rc" -ne 0 ] || fail "fm-send closed a transferred Quarterdeck captain card through a steer"
   assert_contains "$(cat "$err")" "task qd-pick has an open captain hold" \
     "Quarterdeck card refusal did not state the open captain hold rule"
   [ ! -d "$home/state/t16.inbox" ] || fail "a refused Quarterdeck card send still enqueued an inbox record"
+  rm -f "$home/state/quarterdeck/items/qd-pick.1.20260101000000.rec"
+
+  # With no card up, the same Quarterdeck home accepts the chat answer.
+  env PATH="$fb:$PATH" FM_ROOT_OVERRIDE="$ROOT" FM_HOME="$home" FM_SEND_LOG="$log" FM_SEND_SETTLE=0 \
+    "$SEND" t16 --resolve-key qd-pick "supervisor answer" >/dev/null 2>"$err" \
+    || fail "fm-send refused a transferred key with no captain card up: $(cat "$err")"
   rm -f "$home/config/quarterdeck"
 
   # A pause hold (hold_kind=parked) does not block answering.

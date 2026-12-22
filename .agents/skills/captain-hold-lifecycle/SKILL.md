@@ -45,7 +45,7 @@ An unmatched unmerged closure remains an open question and arrives as a contribu
 Read that fact before presenting the remaining choice, rather than asking whether to merge the closed PR.
 The script's help owns policy registration, supported events, and retry mechanics.
 
-When recording a captain answer, preserve what he actually said: `bin/fm-captain-hold.sh answer` writes his exact words into the task and closes a question-shaped call, while `--release` frees a captain-gated work item to proceed.
+When recording a captain answer, preserve what he actually said: `bin/fm-captain-hold.sh answer` writes his exact words into the task, names where they came from with `--source` (required while the call is open), and closes a question-shaped call, while `--release` frees a captain-gated work item to proceed.
 A merge approval uses that existing release path because approval permits the merge to proceed; cleanup closes the work only after it lands and records what shipped.
 Closing a held row at merge approval instead records completion before landing, so the backlog claims completion before the work actually ships.
 When the answer changes what a task must build, follow `AGENTS.md` section 7's mid-task ask rule to preserve the captain's words in the brief and steer the worker.
@@ -58,7 +58,7 @@ A bound captured source uses a separate seam: its adapter omits reconcile from k
 A remote-secondmate card whose task is absent from the main backlog therefore remains announced but cannot create a main-home request; owner-aware request and mutation routing to the authoritative secondmate home is a separate follow-up.
 That board-created request is yours to work off in the turn that receives it: `bin/fm-captain-hold.sh reconcile close <id> --evidence-file <path>` records the EVIDENCE and closes a moot call, while `reconcile note <id> --note-file <path>` annotates a genuinely active call and leaves it held.
 `reconcile note` and bare `reconcile close` require that pending board-created request, while `reconcile close <id> --evidence-file <path> --by <supervisor>` also lets a supervisor start an evidence-backed reconcile directly under the supervisor's name (never `captain`).
-An open captain card ends only by the captain's own recorded answer (with `--source`) or a recorded reconcile, PR settlement, or superseding hold; `bin/fm-tasks-axi.sh unhold|done` and `bin/fm-send.sh --resolve-key` refuse while such a card is open.
+An open captain card ends only by the captain's own recorded answer (with `--source`) or a recorded reconcile, PR settlement, or recorded `supersede`; `bin/fm-tasks-axi.sh unhold|done|rm`, a `hold` there without `--kind captain`, and `bin/fm-send.sh --resolve-key` refuse while such a card is open.
 A normal captain answer also retires any pending request because the call is settled, including close, release, and idempotent replay paths.
 A retirement failure makes the command fail without reversing the already-durable answer, close, or note, and `reconcile list` keeps the surviving request visible for retry.
 `reconcile list` names every request still outstanding.

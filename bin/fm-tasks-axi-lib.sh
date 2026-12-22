@@ -309,7 +309,7 @@ fm_tasks_axi_ready_by_priority() {  # <ready-output> <priority-list-output>
   fi
 }
 
-# Shared refusal text when a shortcut (fm-tasks-axi.sh unhold/done or
+# Shared refusal text when a shortcut (fm-tasks-axi.sh or
 # fm-send.sh --resolve-key) targets a task whose captain hold/card is open.
 # One owner keeps every blocked path stating the same rule and exact commands.
 fm_captain_hold_open_refusal() {  # <task-id> [<release-flag>]

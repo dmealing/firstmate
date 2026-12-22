@@ -48,7 +48,8 @@
 #     the task record, status file, and inbox that go with the row - which such
 #     a row would lack, counting as live work nobody is doing that nothing
 #     later would notice (`start <id>` stays a documented direct transition);
-#   - `unhold` or `done` (or its `close` alias) on a task under an open captain
+#   - `unhold`, `done` (or its `close` alias), `rm` (or its `delete` alias),
+#     or a `hold` without `--kind captain`, on a task under an open captain
 #     hold (`state != done` and `hold_kind = captain`), leaving everything
 #     unchanged and printing the exact `bin/fm-captain-hold.sh` answer or
 #     reconcile command to use; a pause hold (`hold_kind = parked`) that asks
@@ -148,20 +149,26 @@ if [ -n "$FM_BACKLOG_AXI_FILE" ]; then
   fi
 fi
 
-# Guard unhold and done (and its close alias) against silently ending an open
-# captain hold. Pause holds (hold_kind = parked) and already-closed tasks pass
+# Guard every command that would silently end an open captain hold. Pause holds (hold_kind = parked) and already-closed tasks pass
 # through unchanged.
 case "${1:-}" in
-  unhold|done|close)
+  unhold|done|close|rm|delete|hold)
     guard_cmd=$1
     guard_help=0
     guard_id=''
+    guard_kind=''
+    guard_kind_next=0
     guard_skip_next=0
     guard_after_dash=0
     guard_idx=0
     for arg in "${ARGS[@]+"${ARGS[@]}"}"; do
       guard_idx=$((guard_idx + 1))
       [ "$guard_idx" -gt 1 ] || continue
+      if [ "$guard_kind_next" = 1 ]; then
+        guard_kind_next=0
+        guard_kind=$arg
+        continue
+      fi
       if [ "$guard_skip_next" = 1 ]; then
         guard_skip_next=0
         continue
@@ -178,7 +185,13 @@ case "${1:-}" in
         --)
           guard_after_dash=1
           ;;
-        --pr|--report|--note|--keep|--backend)
+        --kind)
+          guard_kind_next=1
+          ;;
+        --kind=*)
+          guard_kind=${arg#*=}
+          ;;
+        --pr|--report|--note|--keep|--backend|--reason|--until)
           guard_skip_next=1
           ;;
         -*)
@@ -188,7 +201,8 @@ case "${1:-}" in
           ;;
       esac
     done
-    if [ "$guard_help" = 0 ] && [ -n "$guard_id" ]; then
+    if [ "$guard_help" = 0 ] && [ -n "$guard_id" ] \
+      && { [ "$guard_cmd" != hold ] || [ "$guard_kind" != captain ]; }; then
       guard_open=0
       if fm_backlog_row_probe "$DATA" "$guard_id"; then
         guard_state=${FM_BACKLOG_ROW_STATE%% *}

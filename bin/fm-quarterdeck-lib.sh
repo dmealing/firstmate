@@ -50,6 +50,16 @@
 #       PATH, else the first of `firstmate-quarterdeck` and `attention-axi` on
 #       PATH. Returns 1 when none is installed.
 #
+#   fm_quarterdeck_actor <home>
+#       Prints who is closing a card when the captain is not: `dispatcher` for
+#       the unattended dispatcher, else the second mate identity in
+#       <home>/.fm-secondmate-home, else `firstmate`.
+#
+#   fm_quarterdeck_resolve <cli> <seconds> <key> [<reason>] [<by>]
+#       Runs `<cli> resolve <key>`, adding `--reason` and `--by` only when
+#       `resolve --help` declares them, probed once per process. The caller
+#       must have sourced bin/fm-timeout-lib.sh.
+#
 #   fm_quarterdeck_generation <record-json>
 #       Prints `<occurrence>:<stamp>` for one fleet-snapshot backlog record: the
 #       count of its resolution records plus one (bin/fm-captain-hold.sh's
@@ -178,6 +188,41 @@ fm_quarterdeck_home_id() {  # <home> <config-dir>
   fm_quarterdeck_slug_valid "$id" || return 1
   [ "${#id}" -le 54 ] || return 1
   printf '%s\n' "$id"
+}
+
+fm_quarterdeck_actor() {  # <home>
+  local id=''
+  if [ "${FM_SUPERVISION_ACTOR:-}" = decision ]; then
+    printf 'dispatcher\n'
+    return 0
+  fi
+  if [ -f "$1/.fm-secondmate-home" ] && [ ! -L "$1/.fm-secondmate-home" ]; then
+    id=$(head -1 "$1/.fm-secondmate-home" 2>/dev/null || true)
+  fi
+  case "$id" in
+    ''|*[!A-Za-z0-9._-]*) printf 'firstmate\n' ;;
+    *) printf '%s\n' "$id" ;;
+  esac
+}
+
+FM_QUARTERDECK_RESOLVE_HELP_PROBED=0
+FM_QUARTERDECK_RESOLVE_HELP=''
+
+fm_quarterdeck_resolve() {  # <cli> <seconds> <key> [<reason>] [<by>]
+  local cli=$1 seconds=$2 reason=${4:-} by=${5:-}
+  local -a args=(resolve "$3")
+  if [ "$FM_QUARTERDECK_RESOLVE_HELP_PROBED" = 0 ]; then
+    FM_QUARTERDECK_RESOLVE_HELP_PROBED=1
+    FM_QUARTERDECK_RESOLVE_HELP=$(fm_run_timed "$seconds" "$cli" resolve --help 2>/dev/null) \
+      || FM_QUARTERDECK_RESOLVE_HELP=''
+  fi
+  case "$FM_QUARTERDECK_RESOLVE_HELP" in
+    *'--reason'*) [ -z "$reason" ] || args+=(--reason "$(printf '%s' "$reason" | tr '\t\r\n' '   ' | cut -c1-300)") ;;
+  esac
+  case "$FM_QUARTERDECK_RESOLVE_HELP" in
+    *'--by'*) [ -z "$by" ] || args+=(--by "$(printf '%s' "$by" | tr '\t\r\n' '   ' | cut -c1-128)") ;;
+  esac
+  fm_run_timed "$seconds" "$cli" "${args[@]}" >/dev/null 2>&1
 }
 
 fm_quarterdeck_real_dir() { (CDPATH='' cd -P -- "$1" 2>/dev/null && pwd -P); }

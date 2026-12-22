@@ -566,24 +566,10 @@ page() {  # <args...>
 # --response.
 RESPONSE_ID=''
 ACK_TAKES_RESPONSE=''
-RESOLVE_CAPS_PROBED=0
-RESOLVE_TAKES_REASON=0
-RESOLVE_TAKES_BY=0
-
 page_resolve() {  # <key> [<reason>] [<by>]
-  local key=$1 reason=${2:-} by=${3:-} cli help
-  local -a args=(resolve "$key")
-  if [ "$RESOLVE_CAPS_PROBED" = 0 ]; then
-    RESOLVE_CAPS_PROBED=1
-    if cli=$(fm_quarterdeck_cli "$CONFIG"); then
-      help=$(fm_run_timed 20 "$cli" resolve --help 2>/dev/null) || help=''
-      case "$help" in *'--reason'*) RESOLVE_TAKES_REASON=1 ;; esac
-      case "$help" in *'--by'*) RESOLVE_TAKES_BY=1 ;; esac
-    fi
-  fi
-  [ "$RESOLVE_TAKES_REASON" != 1 ] || [ -z "$reason" ] || args+=(--reason "$(one_line "$reason" | cut -c1-300)")
-  [ "$RESOLVE_TAKES_BY" != 1 ] || [ -z "$by" ] || args+=(--by "$(one_line "$by" | cut -c1-128)")
-  page "${args[@]}"
+  local cli
+  cli=$(fm_quarterdeck_cli "$CONFIG") || return 1
+  fm_quarterdeck_resolve "$cli" 20 "$@"
 }
 
 page_ack() {  # <key>
