@@ -1260,6 +1260,12 @@ backlog_record_reconcile() {
         retained_incomplete)
           echo "BOOTSTRAP_INFO: kept the captain call for $label open with its deliverable recorded after interrupted cleanup; its endpoint or local copy may remain and should be reconciled"
           ;;
+        parked)
+          echo "BOOTSTRAP_INFO: parked the backlog item for $label with its retained branch after an interrupted cleanup"
+          ;;
+        parked_incomplete)
+          echo "BOOTSTRAP_INFO: parked the backlog item for $label with its retained branch after interrupted cleanup; its endpoint or local copy may remain and should be reconciled"
+          ;;
         answered)
           echo "BOOTSTRAP_INFO: finished the interrupted cleanup for $label; the captain had already answered its call"
           ;;
