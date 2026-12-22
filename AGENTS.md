@@ -169,7 +169,7 @@ For projects listed in `config/gate-skip-projects`, `bin/fm-gate-skip.sh` decide
 An unregistered project or absent registry resolves to `no-mistakes` with yolo off, and the registration gap goes to the captain.
 Record the mode, `yolo` posture, and the reason for any deviation in the backlog item note.
 
-Treat file or subsystem overlap as a risk signal, not a reason to wait: dispatch independently implementable and validatable work at once, with no concurrency cap beyond a project's declared machine capacity (`config/project-capacity`), where a spawn over capacity exits 75 and its item stays queued.
+Treat file or subsystem overlap as a risk signal, not a reason to wait: dispatch independently implementable and validatable work at once, with no concurrency cap beyond a project's declared machine capacity or a worker tool limit (`config/project-capacity`), where a spawn over capacity exits 75 and its item stays queued.
 Serialize only for a true semantic dependency, shared mutable external state, incompatible concurrent migration, or another concrete condition that makes independent progress or reconciliation unsafe; same-file editing alone is not one.
 Write the task-specific brief under section 11 before spawning.
 
