@@ -61,7 +61,7 @@ assert_contains "$(cat "$FM_HOME/data/backlog.md")" 'ask-q1' "the retry dropped 
 pass "a run killed during a hold repeats it as the same separate question"
 
 new_home burst
-say_status alpha 'working [at=1]: half way\'
+say_status alpha "working [at=1]: half way\\"
 say_status alpha 'done [at=2]: built it'
 say_status beta 'done [at=2]: tested it'
 wake heartbeat fleet 'heartbeat'
