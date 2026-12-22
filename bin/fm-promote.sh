@@ -446,14 +446,15 @@ META_LOCK_HELD=0
 
 # The task record now says ship, but the task's status log still ends at the
 # scout's last line, so a status view keeps showing the finished design step
-# while the build is under way. Record the transition the way a worker records
-# its own states - one `working` line in the normal stamped format - and
-# publish it through the opt-in fleet ledger. A refused promotion never reaches
-# here, so nothing is written for one.
+# while the build is under way. Record the transition as one stamped `working`
+# line, self-announced because firstmate wrote it, and publish it through the
+# opt-in fleet ledger. A refused promotion never reaches here, so nothing is
+# written for one.
 PROMOTE_STATUS_FILE="$STATE/$ID.status"
-PROMOTE_STATUS_EPOCH=$(date +%s)
-if ! echo "working [at=$PROMOTE_STATUS_EPOCH]: design step finished; build started (ship task, mode=$MODE)" \
-    >> "$PROMOTE_STATUS_FILE"; then
+PROMOTE_STATUS_RC=0
+fm_wake_status_append_self_announced "$STATE" "$PROMOTE_STATUS_FILE" \
+  "working: design step finished; build started (ship task, mode=$MODE)" || PROMOTE_STATUS_RC=$?
+if [ "$PROMOTE_STATUS_RC" -eq 2 ]; then
   echo "warning: could not append the promotion status line to $PROMOTE_STATUS_FILE" >&2
 fi
 [ ! -e "$CONFIG/fleet-ledger" ] \
