@@ -561,6 +561,40 @@ test_primary_update_rebinds_local_watch() {
   pass "T12 a self-update rebinds a locally armed watch on the primary"
 }
 
+# --- T12b: a self-update has every switched-on home restart its dispatcher ----
+# The restart itself is tests/fm-dispatcher-recovery.test.sh's subject; here each
+# home's own copy of the script must be asked, with that home's own state.
+test_update_restarts_switched_on_dispatchers() {
+  local w out
+  w=$(new_world t12b)
+  add_sm "$w" live
+  add_sm "$w" off
+  add_sm "$w" idle
+  rm "$w/home/state/idle.meta"
+  printf -- '- idle - fixture (home: %s/idle; scope: x; projects: none; added 2026-01-01)\n' "$w" > "$w/home/data/secondmates.md"
+  cat > "$w/seed/bin/fm-dispatcher.sh" <<'SH'
+#!/usr/bin/env bash
+printf '%s %s %s\n' "$1" "$FM_HOME" "${FM_STATE_OVERRIDE:-none}" >> "$FM_HOME/asked"
+[ ! -e "$FM_HOME/config/broken" ] || { echo 'usage: old copy'; exit 2; }
+echo 'dispatcher: restarted (unit)'
+SH
+  chmod +x "$w/seed/bin/fm-dispatcher.sh"
+  printf 'asked\nconfig/\n' >> "$w/main/.git/info/exclude"
+  bump_origin "$w" readme
+  mkdir -p "$w/home/config" "$w/live/config" "$w/idle/config"
+  touch "$w/home/config/dispatcher" "$w/live/config/dispatcher" "$w/idle/config/dispatcher" "$w/idle/config/broken"
+
+  out=$(FM_STATE_OVERRIDE="$w/home/state" run_update "$w") || fail "the update failed: $out"
+
+  assert_contains "$out" "dispatcher: restarted (unit)" "the primary's dispatcher was not restarted"
+  assert_contains "$out" "dispatcher of secondmate live: restarted (unit)" "a live secondmate's dispatcher was not restarted"
+  assert_contains "$out" "dispatcher of secondmate idle: not restarted" "a home with no live window was skipped, or its failure was hidden"
+  assert_equals "restart-if-changed $w/live none" "$(cat "$w/live/asked")" "a secondmate's script ran with another home's state"
+  assert_absent "$w/off/asked" "a home that is not switched on was asked"
+  assert_equals "nudge-secondmates: none" "$(printf '%s\n' "$out" | tail -n 1)" "the action lines no longer end the output"
+  pass "T12b a self-update restarts the dispatcher of every switched-on home"
+}
+
 # --- self-update source helpers -------------------------------------------
 
 # Add a standalone-clone secondmate home (its own object store, unlike add_sm's
@@ -707,6 +741,7 @@ test_firstmate_wrong_branch_skipped
 test_firstmate_detached_head_skipped
 test_unsafe_secondmate_home_skipped_before_git_update
 test_primary_update_rebinds_local_watch
+test_update_restarts_switched_on_dispatchers
 test_self_update_source_follows_branch
 test_self_update_source_refuses_unusable_config
 test_self_update_source_rewrite_is_skipped

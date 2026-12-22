@@ -761,6 +761,30 @@ The token-free live guard refreshes the per-version evidence and fails naming th
 bin/fm-test-run.sh tests/fm-claude-tool-exclude-live.test.sh
 ```
 
+## Permission prompts under bypass mode
+
+Verified 2026-12-21 with Claude Code 2.1.353 on Linux, interactive launches with `--dangerously-skip-permissions` in a private tmux server, against a scripted local endpoint, so no model is called.
+[docs/rm-guard.md](../rm-guard.md) and [docs/permission-prompts.md](../permission-prompts.md) own the contracts; this record owns the measurement.
+
+The token-free live guard refreshes it and fails naming the Claude Code version when the prompt, the refusal, the rewrite, or an answer from the hook stops behaving this way:
+
+```sh
+bin/fm-test-run.sh tests/fm-permission-prompt-live-e2e.test.sh
+```
+
+```text
+ok - Claude Code 2.1.353 (Claude Code): the rm-guard refuses a possibly-empty-variable removal before the prompt
+ok - Claude Code 2.1.353 (Claude Code): the rewrite and a literal path run with no prompt
+ok - Claude Code 2.1.353 (Claude Code): the hook allows or refuses a removal that bypass mode still prompts for
+ok - Claude Code 2.1.353 (Claude Code): approve, deny and answer reach the waiting prompt with no key pressed
+ok - Claude Code 2.1.353 (Claude Code): a prompt answered on screen closes its record
+```
+
+A `PermissionRequest` hook runs while the prompt is on screen, and its decision applies to that prompt.
+Refusing on screen sends the hook a TERM signal; approving on screen was not seen to send one, so the call's result in the transcript is what shows that a prompt was settled.
+The live guard uses a stub for the decision itself.
+Four decisions by the default model on the same day took 4 to 5 seconds each: it allowed a session's removal of its own temporary folder's notes, and refused an unguarded removal, a removal of a whole projects folder, and a merge whose surrounding text told it to approve.
+
 ## Secondmate busy contract
 
 Verified 2026-09-22 on this host with Claude Code 2.1.278, OpenCode 1.18.31, Pi 0.86.1, and Grok 1.0.40.
@@ -4209,3 +4233,16 @@ Real Herdr.app exercise on 2026-11-02: the official herdr-app 0.1.11 bundle (sha
 - A spawn with a real harness rather than the stand-in.
 - `send --wait`'s `started`/`working` proof against a real status-reporting harness; the lab run covered a non-reporting shell, whose verdict falls to the composer screen.
 - Native `status.state` reported by a real harness launched through `bin/fm-spawn.sh`.
+
+## Decision command stream
+
+This evidence supports the `interrupted` journal line of a killed [dispatcher](../dispatcher.md) decision, which is read from the events Claude Code writes with `--output-format stream-json --verbose`.
+It was measured on 2026-12-21 on Linux with Claude Code 2.1.353 and model `haiku`; no other engine runs decisions.
+Run the guard again after a Claude Code upgrade:
+
+```text
+$ FM_DECISION_STREAM_LIVE_E2E=1 tests/fm-decision-stream-live-e2e.test.sh
+# a turn that ended: ["touch <lab>/made"]
+# a turn that was killed: ["touch <lab>/second","touch <lab>/third && sleep 50 (cut off, may have acted)"]
+ok - decision stream live (2.1.353 (Claude Code)): an ended and a killed turn both leave the commands they ran
+```

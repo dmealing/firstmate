@@ -62,7 +62,7 @@ install_scripts() {
            fm-session-lock-lib.sh fm-omp-process-lib.sh fm-agy-process-lib.sh fm-cursor-lib.sh fm-gemini-lib.sh fm-hermes-process-lib.sh fm-operational-input.sh \
            fm-supervision-instructions.sh fm-harness.sh fm-lock.sh \
            fm-gate-refuse-lib.sh fm-afk-contract.sh fm-classify-lib.sh fm-timeout-lib.sh \
-           fm-supervision-engine-lib.sh fm-lease-lib.sh; do
+           fm-supervision-engine-lib.sh fm-lease-lib.sh fm-turn-wait.sh; do
     if [ -f "$ROOT/bin/$f" ]; then
       cp "$ROOT/bin/$f" "$dir/bin/$f"
       chmod +x "$dir/bin/$f"
@@ -390,6 +390,22 @@ test_turnend_guard_agy_fleet_empty_and_healthy_close() {
   assert_equals "{}" "$out" "a non-actionable close beside a healthy watcher must return {}"
   [ ! -e "$dir/state/.turnend-blocks" ] || fail "a healthy close must reset state/.turnend-blocks"
   pass "fm-turnend-guard-agy: returns {} when the fleet is empty or a healthy watcher owns the home"
+}
+
+# With the captain's page on, an undeclared turn is sent back before the park.
+test_turnend_guard_agy_asks_what_an_undeclared_turn_waits_on() {
+  local dir payload out
+  payload='{"sessionId":"s-1","conversationId":"c-1","executionNum":1,"terminationReason":"NO_TOOL_CALL"}'
+  dir=$(make_primary_dir "$TMP_ROOT/stop-turn-wait")
+  mkdir -p "$dir/state/turn-wait"
+  : > "$dir/config/quarterdeck"
+  out=$(run_agy_stop "$dir" "$payload")
+  assert_contains "$out" "TURN NOT DECLARED" "an undeclared turn was not sent back: $out"
+  printf 'nothing\n' > "$dir/state/turn-wait/declared"
+  out=$(run_agy_stop "$dir" "$payload")
+  assert_equals "{}" "$out" "a declared turn must end"
+  [ ! -e "$dir/state/turn-wait/declared" ] || fail "the turn end did not use up its declaration"
+  pass "fm-turnend-guard-agy: an undeclared turn is asked first, a declared one ends"
 }
 
 test_turnend_guard_agy_non_normal_termination_reasons() {
@@ -974,6 +990,7 @@ fm_test_run \
   test_turnend_guard_agy_supervision_host_park \
   test_turnend_guard_agy_park_timeout_rearms \
   test_turnend_guard_agy_fleet_empty_and_healthy_close \
+  test_turnend_guard_agy_asks_what_an_undeclared_turn_waits_on \
   test_turnend_guard_agy_non_normal_termination_reasons \
   test_turnend_guard_agy_loop_ceiling \
   test_turnend_guard_agy_supersession \

@@ -1059,6 +1059,22 @@
       "section": "Claude permission mode (config/claude-permission-mode)"
     },
     {
+      "name": "permission-prompts",
+      "file": "config/permission-prompts",
+      "group": "workers",
+      "type": "enum",
+      "values": [
+        "decide",
+        "approve",
+        "ask"
+      ],
+      "default": "decide",
+      "applies": "next-use",
+      "captain": true,
+      "description": "Who settles a permission prompt that stops a Claude session: decide (firstmate reviews it), approve (allow everything), or ask (wait for the captain).",
+      "section": "Permission prompts (config/permission-prompts)"
+    },
+    {
       "name": "codex-permission-mode",
       "file": "config/codex-permission-mode",
       "group": "workers",
@@ -1374,6 +1390,17 @@
       "captain": false,
       "description": "GitHub Enterprise hostnames whose PR URLs this home accepts.",
       "section": "GitHub Enterprise hosts (config/github-hosts)"
+    },
+    {
+      "name": "change-focus.md",
+      "file": "config/change-focus.md",
+      "group": "pull-requests",
+      "type": "markdown",
+      "default": null,
+      "applies": "next-use",
+      "captain": false,
+      "description": "Change types and red-flag rules ship workers apply when they write a change digest.",
+      "section": "Change focus (config/change-focus.md)"
     },
     {
       "name": "external-review.md",

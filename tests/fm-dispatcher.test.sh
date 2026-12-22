@@ -204,6 +204,41 @@ is "$(engine_calls) $(queued)" '4 0' "each then gets its own conversation"
 assert_contains "$(cat "$FM_HOME"/engine/[34])" 'the build broke' "the later line is shown to the later conversation"
 pass "one decision a task, two a home, and no row handled twice"
 
+new_home go-live
+echo merge > "$FM_HOME/stub-mode"
+echo 'bin/fm-merge-local.sh alpha' > "$FM_HOME/stub-ran"
+say_status alpha 'done [at=1]: built it'
+FM_DISPATCHER_MAX=0 dispatcher once
+dispatcher once || fail "a pass that merges failed"
+assert_contains "$(followup list)" '(alpha): The change of alpha was merged and no go-live step was recorded' "a merge with no go-live step leaves a follow-up"
+is "$(journal | jq -r '.go_live // "none"')" none "and the journal claims none"
+echo live > "$FM_HOME/stub-mode"
+new_home go-live-done
+echo live > "$FM_HOME/stub-mode"
+echo 'bin/fm-merge-local.sh alpha' > "$FM_HOME/stub-ran"
+say_status alpha 'done [at=1]: built it'
+dispatcher once || fail "a pass that merges and goes live failed"
+is "$(followup list)$(journal | jq -r .go_live)" 'installed, restarted and checked' "a recorded go-live step is journaled and needs no follow-up"
+new_home go-live-other
+echo merge > "$FM_HOME/stub-mode"
+say_status alpha 'done [at=1]: built it'
+dispatcher once || fail "a pass beside another actor's merge failed"
+is "$(followup list)" '' "a landing this decision did not make is not its to finish"
+pass "a decision that merges does the go-live step or leaves it as a follow-up"
+
+new_home limits
+mkdir -p "$FM_HOME/projects/demo"
+git -C "$FM_HOME/projects/demo" init -q
+printf 'demo 2\n' > "$FM_HOME/config/project-capacity"
+say_status alpha 'done [at=1]: built it'
+dispatcher once || fail "a pass with a declared limit failed"
+assert_contains "$(sed -n '/^# START LIMITS/,/^# /p' "$FM_HOME/engine/1")" 'demo: 0 of 2 places held' "the decision is shown the project's cap"
+new_home no-limits
+say_status alpha 'done [at=1]: built it'
+dispatcher once || fail "a pass with no declared limit failed"
+case "$(cat "$FM_HOME/engine/1")" in *'# START LIMITS'*) fail "limits were shown where none are declared" ;; esac
+pass "a declared project cap is shown before the decision"
+
 new_home slots
 say_status alpha 'done [at=1]: built it'
 mkdir -p "$TMP_ROOT/busy-slots"
@@ -220,6 +255,16 @@ rm -f "$S"/dispatch/events/*/not-before
 FM_DISPATCHER_SLOTS=1 FM_DISPATCHER_SLOT_DIR="$TMP_ROOT/busy-slots" dispatcher once || fail "the pass with a free slot failed"
 is "$(engine_calls) $(queued)" '1 0' "it starts once a slot is free"
 pass "decisions across homes share the machine's slots"
+
+new_home noted
+{ printf 'The captain replied on Quarterdeck to this notice. The reply is an instruction: act on it.\n\n'; printf "The captain's words: rebuild it %s and tell me\n" "$(printf 'x%.0s' $(seq 120))"; } \
+  | bash "$ROOT/bin/fm-inbox.sh" note - >/dev/null || fail "could not leave a captain note"
+note=$(basename "$S"/inbox/*.note .note)
+dispatcher once || fail "a pass with a captain note failed"
+is "$(engine_calls) $(queued)" '1 0' "a captain note is one conversation"
+assert_contains "$(cat "$FM_HOME/engine/1")" 'xxx and tell me' "the conversation reads the captain's whole note, not its first words"
+assert_contains "$(cat "$FM_HOME/engine/1")" "drain --ack $note" "and is told how to mark it handled"
+pass "a decision reads a captain note in full"
 
 new_home leased
 task alpha

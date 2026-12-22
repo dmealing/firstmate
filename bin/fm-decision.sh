@@ -18,6 +18,11 @@
 #   After the second the outcome is `failed`, which the captain is shown.
 #   A conversation stopped at its bound on model calls gets one more call, to
 #   say what it did and what is left.
+#   What a try did before it ended without a decision, or was killed, is
+#   journaled from the engine's own event stream (fm_dispatch_journal_try in
+#   bin/fm-dispatcher-lib.sh), by this worker or by whoever finds the record.
+#   A decision that merged a change and did not say how it went live leaves a
+#   follow-up to do so.
 #   An event the router can settle needs no conversation: `record` changes
 #   nothing beyond the acknowledgement, and `show` puts the line on Quarterdeck.
 #   A line tagged [for=captain] is told by this script in every class and after
@@ -103,7 +108,7 @@ LEASED=0 SLOT=
 leave() {
   [ "$LEASED" = 0 ] || "$SCRIPT_DIR/fm-lease.sh" release "$TASK" >/dev/null 2>&1 || true
   [ -z "$SLOT" ] || fm_lock_release "$SLOT"
-  [ ! -d "$DIR" ] || rm -f "$DIR/worker"
+  if [ -d "$DIR" ]; then fm_dispatch_journal_try "$DIR" || true; rm -f "$DIR/worker"; fi
   # A dispatcher standing down leaves a running event to its worker, so one that
   # ends undecided then is forgotten here. Its rows are still queued.
   if [ ! -s "$DIR/outcome.json" ] && { ! fm_dispatcher_enabled "$CONFIG" || [ -e "$STATE/.afk" ]; }; then fm_dispatch_forget "$DIR"; fi
@@ -156,11 +161,21 @@ event_text() {
   local id
   cut -f3- "$DIR/queue" | awk -F '\t' '{ print "- " $1 " " $2 ": " $3 }' | fm_decision_lines 2000 "$DIR/queue"
   fm_decision_event_lines "$DIR/lines" "$STATUS_FILE"
+  # A captain note's wake carries only its first words.
+  while IFS= read -r id; do
+    [ -f "$STATE/inbox/$id.note" ] || continue
+    printf 'Captain inbox note %s, in full. Once handled: bin/fm-inbox.sh drain --ack %s\n' "$id" "$id"
+    awk 'found { print; next } /^--$/ { found = 1 }' "$STATE/inbox/$id.note" | fm_decision_lines 2000 "$STATE/inbox/$id.note" '  '
+  done < <(cut -f4 "$DIR/queue" | sed -n 's/^inbox:\([A-Za-z0-9-]*\)$/\1/p')
   while IFS= read -r id; do
     printf 'Follow-up left by an earlier decision, now due: %s\n' "$("$SCRIPT_DIR/fm-followup.sh" text "$id")"
   done < "$DIR/follow-ups"
   if [ "$ATTEMPT" -gt 1 ]; then
     printf 'This event was started once before and that conversation ended without a decision. It may already have acted: check before you repeat anything.\n'
+  fi
+  if [ -s "$DIR/tried" ]; then
+    printf 'An earlier conversation on this event ran these commands and then ended without a decision. The journal has them; say in your summary what they left done:\n'
+    tail -n 20 "$DIR/tried" | sed 's/^/- /'
   fi
   # One read a decision would otherwise spend a turn on.
   if [ "$TASK" != - ] && [ -f "$STATE/$TASK.meta" ]; then
@@ -168,11 +183,22 @@ event_text() {
   fi
 }
 
+# The declared caps, read in their own shell because they need these libraries.
+# shellcheck disable=SC1091 # Linted on their own.
+start_limits() (
+  . "$SCRIPT_DIR/fm-secondmate-registry-lib.sh"
+  . "$SCRIPT_DIR/fm-backend.sh"
+  . "$SCRIPT_DIR/fm-project-capacity-lib.sh"
+  fm_project_capacity_report "$FM_HOME" "$CONFIG" "$STATE" "${FM_PROJECTS_OVERRIDE:-$FM_HOME/projects}"
+)
+
 build_message() {
-  local seq kind key epoch
+  local seq kind key epoch limits
   IFS=$'\t' read -r epoch seq kind key _ < "$DIR/queue"
   fm_decision_home_rules "$CONFIG"
   printf '\n# STATE CARD\n\n%s\n' "$("$SCRIPT_DIR/fm-state-card.sh" --told 2>/dev/null || printf '(no state card)')"
+  limits=$(start_limits 2>/dev/null) || limits='The declared project limits could not be read.'
+  [ -z "$limits" ] || printf '\n# START LIMITS\n\n%s\n' "$limits"
   event_text | fm_decision_event "$seq" "$kind" "$key" "$epoch"
   [ "$TASK" = - ] || fm_decision_task_card "$FM_HOME" "$STATE" "$TASK" "${STATUS_FILE:-/dev/null}" '' "$DIR/lines"
 }
@@ -184,8 +210,30 @@ log_turn() {  # <verdict> <rc>
     >> "$STATE/.supervision-host.log" 2>/dev/null || true
 }
 
+# Pass a decision on. When it merged a change (a merge command in one of this
+# event's tries, and the landing in the ledger since) and says nothing of its
+# go-live step, add a follow-up for that step.
+add_go_live() {
+  local out ran merged since
+  out=$(cat)
+  [ -n "$out" ] || return 0
+  if [ "$(jq -r '.go_live // ""' <<< "$out")" = "" ]; then
+    ran=$({ cat "$DIR/tried" 2>/dev/null; fm_supervision_engine_commands "$DIR/stream" | jq -r '.[]'; } | grep -E 'fm-(pr-merge|merge-local)\.sh')
+    since=$(head -n 1 "$DIR/queue" | cut -f1)
+    if [ -n "$ran" ]; then
+      merged=$(grep -F '"event":"task.merged"' "$STATE/fleet-ledger.jsonl" 2>/dev/null \
+        | jq -Rrn --argjson since "$since" --arg ran "$ran" '[inputs | fromjson? | select(.ts >= $since) | .task // empty] | unique[]
+            | select(. as $t | $ran | [splits("[^A-Za-z0-9._-]+")] | index($t))')
+      out=$(jq -c --arg merged "$merged" --argjson now "$(date +%s)" '.follow_ups += [$merged | split("\n")[] | select(. != "")
+        | {at: $now, task: ., consider: "The change of \(.) was merged and no go-live step was recorded. Find how its project goes live (install, restart, check), do it or have it done, and check that it is live; if nothing is needed, say so."}]' <<< "$out") || return 1
+    fi
+  fi
+  printf '%s\n' "$out"
+}
+
 decide() {
   local rc session model
+  fm_dispatch_journal_try "$DIR" || exit 1
   ATTEMPT=$(cat "$DIR/attempts" 2>/dev/null) || ATTEMPT=0
   case "$ATTEMPT" in ''|*[!0-9]*) ATTEMPT=0 ;; esac
   if [ "$ATTEMPT" -ge "$MAX_ATTEMPTS" ]; then
@@ -193,7 +241,7 @@ decide() {
     { cat "$DIR/lines"; cut -f5- "$DIR/queue"; } | grep . | tail -n 1 | cut -c1-300 | jq -Rc --arg task "$TASK" '
       {verdict: "failed", summary: ("Not handled after two tries: " + .)[0:200], started: [], follow_ups: [],
        captain: ("Firstmate tried twice to handle this and got no decision" + (if $task == "-" then "" else " on " + $task end)
-         + ": " + . + "\n\nNothing further happens on its own. Ask firstmate in chat to look at it.")}' | fm_decision_tell_tagged "$DIR/lines" | write_outcome
+         + ": " + . + "\n\nNothing further happens on its own. Ask firstmate in chat to look at it.")}' | fm_decision_tell_tagged "$DIR/lines" | add_go_live | write_outcome
     return
   fi
   take_slot || later 5
@@ -201,7 +249,6 @@ decide() {
     "$SCRIPT_DIR/fm-lease.sh" claim "$TASK" >/dev/null 2>&1 || later 20
     LEASED=1
   fi
-  fm_dispatch_stop_engine "$DIR"
   ATTEMPT=$((ATTEMPT + 1))
   "$SCRIPT_DIR/fm-wake-drain.sh" > "$DIR/drain" 2>&1 || exit 1
   capture_lines || exit 1
@@ -211,6 +258,8 @@ decide() {
   model=$(fm_dispatcher_model "$CONFIG")
   fm_decision_engine_limits
   fm_dispatch_put "$DIR/attempts" "$ATTEMPT" || exit 1
+  export FM_SUPERVISION_ENGINE_STREAM="$DIR/stream"
+  : > "$DIR/stream" && fm_dispatch_put "$DIR/try" "$session" || exit 1
   fm_supervision_engine_turn claude "$model" "$DIR/prompt" "$DIR/message" "$session" new \
     "${FM_DECISION_TIMEOUT:-1200}" "$DIR/result.json" "$DIR/errors" "$DIR/engine-pid"
   rc=$?
@@ -222,7 +271,7 @@ decide() {
       "${FM_DECISION_TIMEOUT:-1200}" "$DIR/result.json" "$DIR/errors" "$DIR/engine-pid"
     rc=$?
   fi
-  if fm_decision_parse "$DIR/result.json" | fm_decision_tell_tagged "$DIR/lines" | write_outcome; then
+  if fm_decision_parse "$DIR/result.json" | fm_decision_tell_tagged "$DIR/lines" | add_go_live | write_outcome; then
     rm -f "$STATE/dispatch/engine-failures"
     log_turn handled "$rc"
     return 0
@@ -272,7 +321,7 @@ VERDICT=$(outcome .verdict)
 
 if ! done_step follow-ups; then
   own=$TASK; [ "$own" != - ] || own=
-  outcome '.follow_ups' | "$SCRIPT_DIR/fm-followup.sh" import "$ID" "$own" || exit 1
+  outcome '.follow_ups' | "$SCRIPT_DIR/fm-followup.sh" import "$ID" "$own" "$(cut -f2 "$DIR/cursor" 2>/dev/null)" || exit 1
   # shellcheck disable=SC2046 # Ids are one word each.
   "$SCRIPT_DIR/fm-followup.sh" drop $(cat "$DIR/follow-ups" 2>/dev/null)
   fm_dispatcher_enabled "$CONFIG" || "$SCRIPT_DIR/fm-followup.sh" queue-all || exit 1
@@ -299,7 +348,10 @@ if [ "$VERDICT" != recorded ]; then
       jq -c --arg id "$ID" --arg class "$CLASS" --arg rule "$RULE" --argjson attempts "$(cat "$DIR/attempts" 2>/dev/null || echo 0)" \
         --arg wakes "$(cut -f1,2 "$DIR/queue" | tr '\t' '-' | tr '\n' ' ')" \
         --argjson woke "$(head -n 1 "$DIR/queue" | cut -f1)" \
+        --argjson refused "$(cat "$DIR/refused" 2>/dev/null | jq -Rnc '[inputs | fromjson?]')" \
         '{event: $id, woke: $woke, wakes: ($wakes | split(" ") | map(select(. != ""))), class: $class, rule: $rule, attempts: $attempts, verdict, summary, started}
+          + (if (.go_live // "") == "" then {} else {go_live} end)
+          + ($refused | if . == [] then {} else {refused: .} end)
           + (if .captain == "" then {} else {captain: .captain[0:600]} end)' \
         "$DIR/outcome.json" | "$SCRIPT_DIR/fm-fleet-ledger.sh" decision_made "$TASK" || exit 1
       fm_dispatch_journaled "$STATE" "$ID" || exit 1

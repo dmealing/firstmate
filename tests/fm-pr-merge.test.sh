@@ -876,6 +876,124 @@ test_verified_merge_records_pr_and_head() {
   pass "fm-pr-merge records pr= and pr_head= for a verified GitHub merge"
 }
 
+# write_change_digest <case-dir> <pr-url> <flags-json>: the ship worker's change
+# digest for task-x1, naming <pr-url> and carrying <flags-json>.
+# digest_dir <case-dir>: the task's data directory in the case's home.
+digest_dir() { printf '%s/data/task-x1' "$1/home"; }
+
+write_change_digest() {
+  mkdir -p "$(digest_dir "$1")"
+  printf '{"schema":"fm-change-digest.v1","task":"task-x1","pr_url":"%s","forge":"github","summary":["a","b"],"groups":[],"absent_expected":[],"flags":%s}\n' \
+    "$2" "$3" > "$(digest_dir "$1")/change-digest.json"
+}
+
+# A worker's change digest that records a tripped focus rule pauses an
+# unattended merge - standing yolo or the away posture - and names the flag; an
+# explicit captain merge still lands, yolo off never pauses, and a missing
+# digest or one naming another PR never blocks.
+test_flagged_change_digest_pauses_unattended_merge() {
+  local case_dir rc url head flag
+  head=d16e5700d16e5700d16e5700d16e5700d16e5700
+  url=https://github.com/example/repo/pull/71
+  flag='[{"rule":"Mechanics without a prompt change","reason":"engine fix for a model-behavior task"}]'
+
+  case_dir=$(make_case digest-yolo-flagged)
+  add_gh_mocks "$case_dir" "$head"
+  printf 'yolo=on\n' >> "$case_dir/state/task-x1.meta"
+  write_change_digest "$case_dir" "$url" "$flag"
+  set +e
+  run_pr_merge "$case_dir" task-x1 "$url" > "$case_dir/stdout" 2> "$case_dir/stderr"
+  rc=$?
+  set -e
+  expect_code 1 "$rc" "digest-yolo-flagged: a flagged digest must pause a yolo merge"
+  assert_grep 'error: merge paused for the captain' "$case_dir/stderr" "digest-yolo-flagged: the refusal does not say why"
+  assert_grep '  - Mechanics without a prompt change: engine fix for a model-behavior task' "$case_dir/stderr" \
+    "digest-yolo-flagged: the refusal does not name the flag"
+  assert_grep 'with --captain-merge' "$case_dir/stderr" "digest-yolo-flagged: the refusal does not name the captain path"
+  assert_no_grep 'pr merge' "$case_dir/gh.log" "digest-yolo-flagged: gh pr merge ran on a flagged digest"
+  assert_present "$(digest_dir "$case_dir")/change-digest.provenance.json" \
+    "digest-yolo-flagged: recording the PR did not stamp the provenance"
+  [ "$(jq -r .task "$(digest_dir "$case_dir")/change-digest.provenance.json")" = task-x1 ] \
+    || fail "digest-yolo-flagged: the stamped provenance names the wrong task"
+
+  case_dir=$(make_case digest-captain-merge)
+  add_gh_mocks "$case_dir" "$head"
+  printf 'yolo=on\n' >> "$case_dir/state/task-x1.meta"
+  write_change_digest "$case_dir" "$url" "$flag"
+  run_pr_merge "$case_dir" task-x1 "$url" --captain-merge > "$case_dir/stdout" 2> "$case_dir/stderr" \
+    || fail "digest-captain-merge: an explicit captain merge should land: $(cat "$case_dir/stderr")"
+  assert_logged_gh_merge "$case_dir" 71 example/repo --squash
+  assert_grep "on the captain's explicit word" "$case_dir/stderr" "digest-captain-merge: the override was not noted"
+
+  case_dir=$(make_case digest-yolo-off)
+  add_gh_mocks "$case_dir" "$head"
+  write_change_digest "$case_dir" "$url" "$flag"
+  run_pr_merge "$case_dir" task-x1 "$url" > "$case_dir/stdout" 2> "$case_dir/stderr" \
+    || fail "digest-yolo-off: with yolo off the merge is the captain's call and must land: $(cat "$case_dir/stderr")"
+  assert_logged_gh_merge "$case_dir" 71 example/repo --squash
+
+  for label in missing other-pr no-flags; do
+    case_dir=$(make_case "digest-yolo-$label")
+    add_gh_mocks "$case_dir" "$head"
+    printf 'yolo=on\n' >> "$case_dir/state/task-x1.meta"
+    case "$label" in
+      other-pr) write_change_digest "$case_dir" https://github.com/example/repo/pull/70 "$flag" ;;
+      no-flags) write_change_digest "$case_dir" "$url" '[]' ;;
+    esac
+    run_pr_merge "$case_dir" task-x1 "$url" > "$case_dir/stdout" 2> "$case_dir/stderr" \
+      || fail "digest-yolo-$label: the digest must not block this merge: $(cat "$case_dir/stderr")"
+    assert_logged_gh_merge "$case_dir" 71 example/repo --squash
+  done
+
+  case_dir=$(make_case digest-yolo-unreadable)
+  add_gh_mocks "$case_dir" "$head"
+  printf 'yolo=on\n' >> "$case_dir/state/task-x1.meta"
+  mkdir -p "$(digest_dir "$case_dir")"
+  printf 'not json\n' > "$(digest_dir "$case_dir")/change-digest.json"
+  set +e
+  run_pr_merge "$case_dir" task-x1 "$url" > "$case_dir/stdout" 2> "$case_dir/stderr"
+  rc=$?
+  set -e
+  expect_code 1 "$rc" "digest-yolo-unreadable: an unreadable digest must pause a yolo merge"
+  assert_grep 'cannot be checked for flags' "$case_dir/stderr" "digest-yolo-unreadable: the refusal does not say why"
+  assert_no_grep 'pr merge' "$case_dir/gh.log" "digest-yolo-unreadable: gh pr merge ran"
+
+  # An interrupted write leaves an empty file, and a PR URL the worker misspelled
+  # still names no other PR: both must pause.
+  for label in empty trailing-slash owner-case; do
+    case_dir=$(make_case "digest-yolo-$label")
+    add_gh_mocks "$case_dir" "$head"
+    printf 'yolo=on\n' >> "$case_dir/state/task-x1.meta"
+    case "$label" in
+      empty) mkdir -p "$(digest_dir "$case_dir")"; : > "$(digest_dir "$case_dir")/change-digest.json" ;;
+      trailing-slash) write_change_digest "$case_dir" "$url/" "$flag" ;;
+      owner-case) write_change_digest "$case_dir" https://github.com/Example/Repo/pull/71 "$flag" ;;
+    esac
+    set +e
+    run_pr_merge "$case_dir" task-x1 "$url" > "$case_dir/stdout" 2> "$case_dir/stderr"
+    rc=$?
+    set -e
+    expect_code 1 "$rc" "digest-yolo-$label: the digest must pause a yolo merge"
+    assert_no_grep 'pr merge' "$case_dir/gh.log" "digest-yolo-$label: gh pr merge ran"
+  done
+
+  case_dir=$(make_case digest-away-flagged)
+  add_gh_mocks "$case_dir" "$head"
+  write_change_digest "$case_dir" "$url" "$flag"
+  write_away_record "$case_dir" --words 'merge task-x1 when green'
+  for flag_arg in '' --captain-merge; do
+    set +e
+    run_pr_merge "$case_dir" task-x1 "$url" ${flag_arg:+"$flag_arg"} > "$case_dir/stdout" 2> "$case_dir/stderr"
+    rc=$?
+    set -e
+    [ "$rc" -ne 0 ] || fail "digest-away-flagged${flag_arg:+ $flag_arg}: a flagged digest must pause an away merge"
+    assert_no_grep 'pr merge' "$case_dir/gh.log" "digest-away-flagged${flag_arg:+ $flag_arg}: gh pr merge ran"
+  done
+  assert_grep '--captain-merge is attended-only' "$case_dir/stderr" \
+    "digest-away-flagged: --captain-merge was not refused while away"
+  pass "fm-pr-merge pauses an unattended merge on a flagged change digest and merges on the captain's word"
+}
+
 # The forge call is the point of no return: once gh-axi has merged, nothing this
 # script does afterwards can un-merge it. Proving pr= is already in the task's
 # meta at that moment is what makes a later failure unable to lose the merge.
@@ -2418,6 +2536,25 @@ tea_merge_line() {
   grep -F '/merge' "$1" 2>/dev/null | tail -1
 }
 
+# Forgejo/Gitea resolve owner and repository without regard to case, so a digest
+# that spells them differently names this PR and its flags must still pause.
+test_forgejo_digest_owner_case_still_pauses() {
+  local case_dir rc
+  case_dir=$(make_forgejo_case forgejo-digest-owner-case)
+  printf 'yolo=on\n' >> "$case_dir/state/task-x1.meta"
+  write_change_digest "$case_dir" "https://$FJ_HOST/Fixture/Fixture-Repo/pulls/9" \
+    '[{"rule":"Mechanics without a prompt change","reason":"engine fix"}]'
+  set +e
+  run_pr_merge "$case_dir" task-x1 "$FJ_URL" > "$case_dir/stdout" 2> "$case_dir/stderr"
+  rc=$?
+  set -e
+  expect_code 1 "$rc" "forgejo-digest-owner-case: the flagged digest must pause a yolo merge"
+  assert_grep 'error: merge paused for the captain' "$case_dir/stderr" \
+    "forgejo-digest-owner-case: the refusal does not say why"
+  [ -z "$(tea_merge_line "$case_dir/tea.log")" ] || fail "forgejo-digest-owner-case: the merge request was sent"
+  pass "fm-pr-merge pauses on a flagged Forgejo digest that differs only in owner and repo case"
+}
+
 test_forgejo_url_resolves_and_merges() {
   local case_dir rc merge_line
   case_dir=$(make_forgejo_case forgejo-merges)
@@ -3854,6 +3991,7 @@ test_github_closed_unqueued_outcome_omits_retry_flags
 test_github_agreeing_queue_rules_keep_retry_guidance
 test_github_conflicting_queue_rules_report_ambiguity
 test_verified_merge_records_pr_and_head
+test_flagged_change_digest_pauses_unattended_merge
 test_pr_metadata_is_recorded_before_the_forge_call
 test_merge_failure_propagates_after_recording
 test_github_open_unqueued_outcome_refuses
@@ -3905,6 +4043,7 @@ test_gitlab_stale_recorded_head_is_reported
 test_gitlab_unreadable_state_refuses
 test_gitlab_invalid_head_refuses
 test_gitlab_missing_tool_refuses_before_recording
+test_forgejo_digest_owner_case_still_pauses
 test_forgejo_url_resolves_and_merges
 test_forgejo_login_resolves_from_the_host
 test_forgejo_refuses_when_login_is_ambiguous

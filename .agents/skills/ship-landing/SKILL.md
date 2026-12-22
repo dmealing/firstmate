@@ -22,14 +22,19 @@ A no-mistakes worker re-validates it with /no-mistakes so the pipeline stays the
 In no-mistakes mode the earlier `done [at=<epoch>]: {summary}` is the pipeline handoff and is not gated.
 Tell the captain the PR's full `https://...` URL copied from the worker's ready line, the resolved checks-green crew-state line, or the task's `pr=` metadata, a concise outcome summary, and the no-mistakes risk level when applicable.
 A captain instruction to merge is explicit authority; `yolo` is the only standing routine merge authority.
+When the worker's change digest names tripped focus rules, say so in that summary.
+If `bin/fm-pr-merge.sh` or `bin/fm-merge-local.sh` refuses because the change digest is flagged or cannot be checked, hold the task for the captain through `bin/fm-captain-hold.sh hold <id>` with the reasons it printed, and merge only on the captain's explicit word, after recording the answer, with `--captain-merge` ([`docs/change-digest.md`](../../../docs/change-digest.md#focus-rules-and-the-merge-pause)).
 For any custom `state/<id>.check.sh` you write yourself, keep it an ordinary single-link mode-`0700` file, print one line only when firstmate should wake, print nothing otherwise, finish before `FM_CHECK_TIMEOUT`, then bind its current bytes with `bin/fm-check-register.sh <id>` before the watcher may execute it.
 Retire a custom check only through `bin/fm-check-unregister.sh <id>` (or `bin/fm-teardown.sh` for a spawned task); never hand-compose an `rm` with `$STATE`/`$ID`.
 
 The watcher owns teardown of a merged lane whose merge poll is armed, including a PR merged through `bin/fm-pr-merge.sh`, when the lane is parked or its home has `config/auto-land` ([`docs/configuration.md`](../../../docs/configuration.md#park-on-review)). Otherwise, firstmate tears it down after landing is confirmed.
 A lane parked on review (`bin/fm-park.sh`) has no agent and relaunches itself on review activity; `bin/fm-park.sh park <id>` parks one clean lane on request and `bin/fm-park.sh resume <id> --trigger <text>` relaunches one by hand.
 
-Tear down any other ship task only after landing is confirmed.
-Run `bin/fm-pr-merge.sh` on its own and act on its exit status before any cleanup; teardown refuses a PR-based ship whose recorded PR the forge reports as not merged (`bin/fm-teardown.sh` header).
+Tear down any other ship task only after landing is confirmed, except for a finished ship job whose unmerged work is only being kept.
+For a finished ship job whose work is unmerged and only being kept - not awaiting PR review, validation, an open decision, or a planned next step - stop any live worker first with `bin/fm-control.sh <id> exit` and retire the copy and card through `bin/fm-teardown.sh <id> --keep-branch --reason "<plain reason>"`.
+That explicit path proves every commit is reachable from a retained branch that survives copy removal, keeps the branch, removes the local working copy and task record, and parks the backlog item with its plain reason; it refuses on uncommitted or untracked work, a detached or unretained head, a live worker, a running validation, or an open decision, and is safe to rerun after an interruption.
+Follow up future finished kept jobs through this path rather than leaving them idle on the Work page; jobs still awaiting PR review, validation, or a planned next step are not only being kept and stay on their existing paths.
+Run `bin/fm-pr-merge.sh` on its own and act on its exit status before any cleanup; ordinary teardown refuses a PR-based ship whose recorded PR the forge reports as not merged (`bin/fm-teardown.sh` header).
 A teardown refusal for uncommitted or unlanded work is a stop-and-investigate result, never an obstacle to bypass.
 Never force teardown without explicit discard authority.
 After successful teardown, record completion, retain only the configured recent Done history, and re-evaluate queued work whose blockers and time gates have cleared.

@@ -185,6 +185,7 @@ install_guard_scripts() {
   mkdir -p "$dir/bin"
   cp "$ROOT/bin/fm-turnend-guard.sh" "$dir/bin/fm-turnend-guard.sh"
   cp "$ROOT/bin/fm-turnend-guard-grok.sh" "$dir/bin/fm-turnend-guard-grok.sh"
+  cp "$ROOT/bin/fm-turn-wait.sh" "$dir/bin/fm-turn-wait.sh"
   cp "$ROOT/bin/fm-operational-input.sh" "$dir/bin/fm-operational-input.sh"
   cp "$ROOT/bin/fm-supervision-instructions.sh" "$dir/bin/fm-supervision-instructions.sh"
   cp "$ROOT/bin/fm-harness.sh" "$dir/bin/fm-harness.sh"
@@ -304,6 +305,68 @@ record_watcher_lock() {
   printf '%s\n' "$root" > "$dir/state/.watch.lock/fm-home"
   printf '%s\n' "$bin_dir/fm-watch.sh" > "$dir/state/.watch.lock/watcher-path"
   printf '%s\n' "$identity" > "$dir/state/.watch.lock/pid-identity"
+}
+
+# --- What the turn waits on (bin/fm-turn-wait.sh) ----------------------------
+
+declare_turn() {  # <dir>
+  mkdir -p "$1/state/turn-wait"
+  printf 'nothing\n' > "$1/state/turn-wait/declared"
+}
+
+test_hook_asks_what_an_undeclared_turn_waits_on() {
+  local shape dir out status
+  for shape in primary secondmate; do
+    dir=$("make_${shape}_dir" "$TMP_ROOT/turn-wait-$shape")
+    out=$(run_hook "$dir" false); status=$?
+    expect_code 0 "$status" "a $shape home without the captain's page must not be asked"
+    mkdir -p "$dir/config"
+    : > "$dir/config/quarterdeck"
+    out=$(run_hook "$dir" false); status=$?
+    expect_code 2 "$status" "an undeclared $shape turn must not end"
+    case "$out" in 'TURN NOT DECLARED'*) ;; *) fail "the $shape hook did not say what to do: $out" ;; esac
+    assert_not_contains "$out" "TURN WOULD END BLIND" "a healthy $shape home was told supervision is off"
+    declare_turn "$dir"
+    out=$(run_hook "$dir" false); status=$?
+    expect_code 0 "$status" "a declared $shape turn must end: $out"
+    out=$(run_hook "$dir" false); status=$?
+    expect_code 2 "$status" "one declaration must not cover the next $shape turn"
+    # The retry after a block ends the turn and uses up what it declared.
+    declare_turn "$dir"
+    out=$(run_hook "$dir" true); status=$?
+    expect_code 0 "$status" "the retried $shape turn must end: $out"
+    [ ! -e "$dir/state/turn-wait/declared" ] || fail "the retried $shape turn left its declaration behind"
+  done
+  pass "fm-turnend-guard: with the captain's page on, each turn declares what it waits on"
+}
+
+test_hook_declaration_check_is_bounded_and_leaves_others_alone() {
+  local dir out status i
+  dir=$(make_primary_dir "$TMP_ROOT/turn-wait-bounds")
+  mkdir -p "$dir/config"
+  # The older flag name still counts.
+  : > "$dir/config/attention-ledger"
+  for i in 1 2; do
+    run_hook "$dir" false >/dev/null; status=$?
+    expect_code 2 "$status" "miss $i must hold the turn"
+  done
+  out=$(run_hook "$dir" false); status=$?
+  expect_code 0 "$status" "a session must always be able to end: $out"
+  out=$(FM_SUPERVISION_ACTOR=branch run_hook "$dir" false); status=$?
+  expect_code 0 "$status" "a supervision branch must not be asked: $out"
+  out=$(FM_TASK_ID=task1 run_hook "$dir" false); status=$?
+  expect_code 0 "$status" "a task worker must not be asked: $out"
+  # Claude's own entry holds the turn the same way.
+  out=$(printf '{"stop_hook_active":false}' | CLAUDECODE=1 FM_HOME="$dir" bash "$dir/bin/fm-turnend-guard.sh" --claude 2>&1); status=$?
+  expect_code 2 "$status" "the Claude entry must hold an undeclared turn"
+  assert_contains "$out" "TURN NOT DECLARED" "the Claude entry did not say what to do"
+  # Missing supervision and a missing declaration are both reported.
+  : > "$dir/state/task1.meta"
+  out=$(run_hook "$dir" false); status=$?
+  expect_code 2 "$status" "missing supervision must still block"
+  assert_contains "$out" "TURN WOULD END BLIND" "the declaration check hid missing supervision"
+  assert_contains "$out" "TURN NOT DECLARED" "missing supervision hid the declaration check"
+  pass "fm-turnend-guard: the declaration check is bounded, asks only the main session, and hides nothing"
 }
 
 test_hook_silent_when_no_work_in_flight() {
@@ -900,7 +963,7 @@ test_tracked_claude_entries_inert_under_grok() {
   mkdir -p "$dir/bin"
   for script in fm-turnend-guard.sh fm-claude-stop-autoarm.sh fm-sessionstart-run.sh \
     fm-arm-pretool-check.sh fm-cd-pretool-check.sh fm-subagent-pretool-check.sh fm-host-mirror.sh \
-    fm-stow-guard.sh fm-catch-up.sh; do
+    fm-stow-guard.sh fm-catch-up.sh fm-rm-pretool-check.sh fm-permission-hook.sh; do
     printf '#!/usr/bin/env bash\nprintf ran >> %q\n' "$dir/invoked" > "$dir/bin/$script"
     chmod +x "$dir/bin/$script"
   done
@@ -941,7 +1004,7 @@ test_tracked_claude_entries_inert_under_grok() {
       || fail "tracked entry for $target ran under a legacy GROK_AGENT environment"
   done < <(jq -r '.hooks[][].hooks[].command' "$ROOT/.claude/settings.json")
 
-  [ "$guarded" -eq 10 ] || fail "expected 10 grok-guarded tracked entries, saw $guarded"
+  [ "$guarded" -eq 12 ] || fail "expected 12 grok-guarded tracked entries, saw $guarded"
   [ "$unguarded" -eq 1 ] || fail "expected 1 documented unguarded tracked entry, saw $unguarded"
   pass "tracked .claude/settings.json entries: $guarded inert under grok, the documented subagent exception still armed, all live under Claude"
 }
@@ -1234,6 +1297,72 @@ EOF
   expect_code 0 "$status" "Pi guard must inject once for no-tool and multi-tool logical runs"
   [ -z "$out" ] || fail "Pi logical-run guard test printed output: $out"
   pass ".pi primary extension: no-tool and multi-tool runs each inject exactly one guard follow-up"
+}
+
+# The real scripts behind each passive plugin: an undeclared turn gets one
+# follow-up without the supervision lead-in, and the follow-up turn uses up what
+# it declared.
+test_passive_plugins_ask_what_an_undeclared_turn_waits_on() {
+  local dir out status kind plugin
+  for kind in pi opencode; do
+    dir=$(make_primary_dir "$TMP_ROOT/turn-wait-plugin-$kind")
+    mkdir -p "$dir/config" "$dir/.pi/extensions" "$dir/.opencode"
+    : > "$dir/config/quarterdeck"
+    cp "$ROOT/.pi/extensions/fm-primary-turnend-guard.ts" "$dir/.pi/extensions/"
+    cp -R "$ROOT/.pi/extensions/lib" "$dir/.pi/extensions/lib"
+    cp -R "$ROOT/.opencode/plugins" "$dir/.opencode/plugins"
+    printf '{"type":"module"}\n' > "$dir/.opencode/package.json"
+    printf '#!/usr/bin/env bash\nexit 0\n' > "$dir/bin/fm-arm-pretool-check.sh"
+    chmod +x "$dir/bin/fm-arm-pretool-check.sh"
+    case "$kind" in
+      pi) plugin="$dir/.pi/extensions/fm-primary-turnend-guard.ts" ;;
+      *) plugin="$dir/.opencode/plugins/fm-primary-turnend-guard.js" ;;
+    esac
+    out=$(KIND=$kind PLUGIN="$plugin" DIR="$dir" FM_HOME="$dir" NODE_NO_WARNINGS=1 node --input-type=module 2>&1 <<'EOF_NODE'
+import { existsSync, mkdirSync, writeFileSync } from "node:fs";
+import { pathToFileURL } from "node:url";
+
+const { KIND, PLUGIN, DIR } = process.env;
+const declared = `${DIR}/state/turn-wait/declared`;
+const prompts = [];
+const mod = await import(pathToFileURL(PLUGIN).href);
+let settle;
+if (KIND === "pi") {
+  const handlers = new Map();
+  mod.default({
+    on: (event, handler) => handlers.set(event, handler),
+    sendUserMessage: async (message) => { prompts.push(message); },
+  });
+  settle = () => handlers.get("agent_settled")({ type: "agent_settled" }, {});
+} else {
+  const client = { session: { promptAsync: async (request) => { prompts.push(request.body.parts[0].text); } } };
+  const hooks = await mod.FmPrimaryTurnendGuard({ client, directory: DIR, worktree: DIR });
+  settle = () => hooks.event({ event: { type: "session.idle", properties: { sessionID: "s" } } });
+}
+const declare = () => {
+  mkdirSync(`${DIR}/state/turn-wait`, { recursive: true });
+  writeFileSync(declared, "nothing\n");
+};
+
+await settle();
+if (prompts.length !== 1) throw new Error(`an undeclared turn sent ${prompts.length} follow-ups`);
+if (!prompts[0].includes("TURN NOT DECLARED")) throw new Error(`the follow-up does not ask: ${prompts[0]}`);
+if (prompts[0].includes("TURN WOULD END BLIND")) throw new Error(`a healthy home was told supervision is off: ${prompts[0]}`);
+declare();
+await settle();
+if (prompts.length !== 1) throw new Error("the follow-up turn was sent back again");
+if (existsSync(declared)) throw new Error("the follow-up turn left its declaration behind");
+declare();
+await settle();
+if (prompts.length !== 1) throw new Error("a declared turn was sent back");
+await settle();
+if (prompts.length !== 2) throw new Error("one declaration covered two turns");
+EOF_NODE
+)
+    status=$?
+    expect_code 0 "$status" "the $kind plugin must ask what an undeclared turn waits on: $out"
+  done
+  pass "Pi and OpenCode plugins ask once what an undeclared turn waits on"
 }
 
 test_pi_extension_retries_after_followup_delivery_failure() {
@@ -2679,6 +2808,8 @@ test_predicate_registered_check_survives_rebinding_drift
 test_predicate_unregistered_check_needs_nothing
 test_predicate_task_pr_poll_is_not_a_custom_check
 test_predicate_relay_shim_is_not_a_custom_check
+test_hook_asks_what_an_undeclared_turn_waits_on
+test_hook_declaration_check_is_bounded_and_leaves_others_alone
 test_hook_silent_when_no_work_in_flight
 test_hook_blocks_when_fresh_beacon_has_no_live_lock
 test_hook_blocks_source_only_home
@@ -2719,6 +2850,7 @@ test_codex_hook_ignores_nested_git_root_guard
 test_codex_hook_preserves_streams_without_login_logout_output
 test_opencode_plugin_anchors_guard_to_worktree
 test_pi_extension_injects_once_per_logical_agent_run
+test_passive_plugins_ask_what_an_undeclared_turn_waits_on
 test_pi_extension_retries_after_followup_delivery_failure
 test_pi_extension_keeps_marker_of_live_ancestor_session
 test_pi_extension_reads_a_windows_tagged_session_lock

@@ -184,6 +184,65 @@ test_sweep_parked_hold_is_typed_reason_and_not_ready() {
   pass "sweep: a parked hold carries the typed reason hold-parked and is not dispatched as ready work"
 }
 
+test_sweep_flags_finished_kept_ship_and_skips_active_waits() {
+  local home out
+  home=$(make_home pred-finished-kept)
+
+  # Finished kept ship (parked with no date gate, done, no PR review / validation / open decision) -> orphan.
+  add_inflight "$home" kept-done %40 "done [at=$OLD]: finished unmerged work"
+  FM_HOME="$home" FM_STATE_OVERRIDE="$home/state" FM_DATA_OVERRIDE="$home/data" FM_CONFIG_OVERRIDE="$home/config" \
+    "$ROOT/bin/fm-captain-hold.sh" pause kept-done --reason "keeping branch for later" >/dev/null \
+    || fail "pause kept-done failed"
+
+  # Finished ship awaiting PR review (armed PR poll) -> progressing hold-parked, NOT finished-kept.
+  add_inflight "$home" awaiting-pr %41 "done [at=$OLD]: PR https://github.com/example/demo/pull/9 checks green"
+  : > "$home/state/awaiting-pr.pr-poll"
+  FM_HOME="$home" FM_STATE_OVERRIDE="$home/state" FM_DATA_OVERRIDE="$home/data" FM_CONFIG_OVERRIDE="$home/config" \
+    "$ROOT/bin/fm-captain-hold.sh" pause awaiting-pr --reason "awaiting PR review" >/dev/null \
+    || fail "pause awaiting-pr failed"
+
+  # Finished ship awaiting validation (crew-state working from run-step) -> progressing hold-parked.
+  add_inflight "$home" awaiting-val %42 "done [at=$OLD]: ready for validation"
+  FM_HOME="$home" FM_STATE_OVERRIDE="$home/state" FM_DATA_OVERRIDE="$home/data" FM_CONFIG_OVERRIDE="$home/config" \
+    "$ROOT/bin/fm-captain-hold.sh" pause awaiting-val --reason "validation running" >/dev/null \
+    || fail "pause awaiting-val failed"
+
+  # Finished ship with a planned next step date (--until) -> progressing hold-parked.
+  add_inflight "$home" planned-next %43 "done [at=$OLD]: ready for scheduled follow-up"
+  FM_HOME="$home" FM_STATE_OVERRIDE="$home/state" FM_DATA_OVERRIDE="$home/data" FM_CONFIG_OVERRIDE="$home/config" \
+    "$ROOT/bin/fm-captain-hold.sh" pause planned-next --reason "revisit after release" --until 2099-01-01 >/dev/null \
+    || fail "pause planned-next failed"
+
+  # Finished ship with an open status decision after done -> progressing hold-parked.
+  add_inflight "$home" open-call %44 "done [at=$OLD]: built"
+  printf 'needs-decision [at=%s] [key=k1]: ship or keep\n' "$OLD" >> "$home/state/open-call.status"
+  age_anchors "$home" open-call
+  FM_HOME="$home" FM_STATE_OVERRIDE="$home/state" FM_DATA_OVERRIDE="$home/data" FM_CONFIG_OVERRIDE="$home/config" \
+    "$ROOT/bin/fm-captain-hold.sh" pause open-call --reason "kept while deciding" >/dev/null \
+    || fail "pause open-call failed"
+
+  out=$(run_sweep "$home" \
+    "FM_FAKE_CREW_STATE_kept_done=state: done · source: status-log · finished" \
+    "FM_FAKE_CREW_STATE_awaiting_pr=state: done · source: status-log · PR ready" \
+    "FM_FAKE_CREW_STATE_awaiting_val=state: working · source: run-step · validating" \
+    "FM_FAKE_CREW_STATE_planned_next=state: done · source: status-log · planned" \
+    "FM_FAKE_CREW_STATE_open_call=state: parked · source: status-log · open decision") \
+    || fail "sweep failed: $out"
+
+  assert_equals "orphan finished-kept" "$(row_of "$out" kept-done)" \
+    "a finished kept ship still on the Work page must be surfaced as orphan finished-kept"
+  assert_equals "progressing hold-parked" "$(row_of "$out" awaiting-pr)" \
+    "a ship awaiting PR review must stay progressing hold-parked"
+  assert_equals "progressing hold-parked" "$(row_of "$out" awaiting-val)" \
+    "a ship awaiting validation must stay progressing hold-parked"
+  assert_equals "progressing hold-parked" "$(row_of "$out" planned-next)" \
+    "a ship with a dated planned next step must stay progressing hold-parked"
+  assert_equals "progressing hold-parked" "$(row_of "$out" open-call)" \
+    "a ship with an open decision must stay progressing hold-parked"
+
+  pass "sweep: finished kept ships are flagged for retirement while PR review, validation, planned next steps, and open decisions stay progressing"
+}
+
 test_sweep_grace_and_live_worker_reasons() {
   local home out
   home=$(make_home pred-grace)
@@ -644,6 +703,7 @@ fm_test_run \
   test_sweep_flags_oct31_dead_worker_and_unlanded_work \
   test_sweep_paused_held_blocked_rows_have_reasons \
   test_sweep_parked_hold_is_typed_reason_and_not_ready \
+  test_sweep_flags_finished_kept_ship_and_skips_active_waits \
   test_sweep_grace_and_live_worker_reasons \
   test_sweep_finished_and_unanswered_live_workers \
   test_sweep_worker_exited_to_shell_is_an_orphan \

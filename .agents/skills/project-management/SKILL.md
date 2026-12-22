@@ -92,6 +92,8 @@ Run no-mistakes initialization only for `no-mistakes` and `no-mistakes-prod-only
 ```
 
 Initialization configures the local gate and does not vendor a no-mistakes skill into the project.
+A project's `.no-mistakes.yaml` on its default branch needs `commands.test` set to its own existing tests and `test.live_evidence: false`, so a passing run starts no Test agent.
+The `firstmate-coding-guidelines` skill owns that rule under "No-mistakes test configuration".
 Do not create a commit merely because initialization ran.
 If doctor reports an environment, authentication, or daemon problem, resolve that blocker before dispatching work and never restart the shared daemon from a project operation.
 

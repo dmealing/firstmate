@@ -1,6 +1,6 @@
 # Fleet reads
 
-`bin/fm-fleet-read.sh` gives outside tools a documented way to look inside a firstmate home without spending model tokens: a worker's recent screen, a task's validation steps and findings, the commits on its branch, its PR checks, and the home's gate runs over a window.
+`bin/fm-fleet-read.sh` gives outside tools a documented way to look inside a firstmate home without spending model tokens: a worker's recent screen, a task's validation steps and findings, the commits on its branch, its PR checks, its change digest, and the home's gate runs and change digests over a window.
 It complements the append-only [fleet activity ledger](fleet-ledger.md), which records what happened; these commands answer what a task looks like right now.
 This page is their contract.
 
@@ -12,10 +12,12 @@ FM_HOME=/path/to/home bin/fm-fleet-read.sh validation <task>
 FM_HOME=/path/to/home bin/fm-fleet-read.sh commits <task> [--limit N]
 FM_HOME=/path/to/home bin/fm-fleet-read.sh checks <task> [--max-age SECS]
 FM_HOME=/path/to/home bin/fm-fleet-read.sh gate-runs [--days N | --since EPOCH]
+FM_HOME=/path/to/home bin/fm-fleet-read.sh digest <task>
+FM_HOME=/path/to/home bin/fm-fleet-read.sh digests [--days N | --since EPOCH]
 ```
 
 `FM_HOME` must be set explicitly; there is no default home.
-`<task>` is a task id with a `state/<task>.meta` record in that home.
+`<task>` is a task id with a `state/<task>.meta` record in that home; `digest` also accepts a cleaned-up task that has only its `data/<task>/` directory left.
 
 Each command prints exactly one JSON object on one line.
 Every object carries `schema` (`fm-fleet-read.<command>.v1`) and `generated` (Unix seconds); task commands also carry `task`.
@@ -114,6 +116,38 @@ It reads one state database: the one `NM_HOME` names, else the one [`config/nm-h
 On a home that runs one daemon per workspace, runs in the other databases are not listed.
 `task` names a live task whose record has that branch, else a cleaned-up task whose run the opt-in `data/pipeline-spend.jsonl` ledger lists, else `null`.
 Reasons when unavailable: `no-state`, `state-unreadable`.
+
+### digest
+
+One task's [change digest](change-digest.md), as its worker wrote it, with the provenance firstmate measured.
+
+| Member              | Meaning |
+| ------------------- | ------- |
+| `digest`            | The worker's `change-digest.json`, verbatim |
+| `schema_ok`         | `true` when the digest names the schema this firstmate knows |
+| `flagged`           | `true` when the digest records at least one tripped focus rule, or its `flags` is not a list and so cannot be checked |
+| `provenance`        | Firstmate's measured harness, model, effort, base, head, line counts, and per-file counts, or `null` |
+| `provenance_source` | `live` when measured now from the task's record and local copy and that measurement lists at least one changed file, `recorded` when read from the provenance file because the live measurement lists none (including a cleaned-up task) and the file exists, `live` also when neither source lists a changed file and the task still has a record, or `null` when there is no task record and no recorded file |
+| `group_lines[]`     | Per digest group: `type`, `files`, and the `added` and `removed` lines firstmate measured for those files, or `null` without provenance |
+| `unlisted_files`    | Changed files firstmate measured that no group lists, or `null` without provenance |
+
+Line counts cover the branch's committed diff against its base, by the same base rule `commits` uses.
+Reasons when unavailable: `no-digest`, `digest-unreadable`.
+
+### digests
+
+Every change digest in this home written in a window: the last `--days N` days (default 30), or since `--since EPOCH`, by the digest file's modification time.
+
+| Member      | Meaning |
+| ----------- | ------- |
+| `since`, `until` | The window, in Unix seconds |
+| `count`     | Digests in the window |
+| `flagged`   | How many of them record a tripped focus rule or have a `flags` that is not a list |
+| `digests[]` | Newest first: `task`, `written_at`, `valid` (the digest names the schema this firstmate knows), `live` (the task still has a record), `pr_url`, `forge`, `summary`, `types`, `groups` (count), `flags` (count), `flagged`, `size` and `risk` (the largest across groups), `harness`, `model`, `effort`, `lines` |
+
+A digest that is not a JSON object is listed with only `task`, `written_at`, and `valid` false.
+`harness`, `model`, and `effort` come from the recorded provenance, else the task's live record; `lines` comes only from the recorded provenance.
+Reasons when unavailable: `read-failed`.
 
 ## Limits
 

@@ -30,7 +30,13 @@
 # A per-checkout lock in the project's Git directory serializes different
 # tasks across the checks, checkout update, ref transaction, and rollback.
 # tests/fm-merge-local.test.sh covers pinned-head landing and race refusals.
-# Usage: fm-merge-local.sh <task-id>
+# Before the fast-forward it refreshes the task's measured provenance and applies
+# the change-digest pause (fm_change_digest_gate in
+# bin/fm-change-digest-lib.sh): under yolo=on or an away-posture record, a
+# flagged or unreadable digest refuses. --captain-merge, passed only for a
+# current explicit captain instruction to land this task, lands through it and
+# is refused while the away-posture record exists.
+# Usage: fm-merge-local.sh <task-id> [--captain-merge]
 set -eu
 
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
@@ -43,6 +49,15 @@ STATE="${FM_STATE_OVERRIDE:-$FM_HOME/state}"
 . "$SCRIPT_DIR/fm-backlog-transition-lib.sh"
 # shellcheck source=bin/fm-dod-lib.sh
 . "$SCRIPT_DIR/fm-dod-lib.sh"
+# shellcheck source=bin/fm-afk-contract.sh
+. "$SCRIPT_DIR/fm-afk-contract.sh"
+# shellcheck source=bin/fm-change-digest-lib.sh
+. "$SCRIPT_DIR/fm-change-digest-lib.sh"
+CAPTAIN_MERGE=false
+if [ "$#" -eq 2 ] && [ "$2" = --captain-merge ]; then
+  CAPTAIN_MERGE=true
+  set -- "$1"
+fi
 if [ "$#" -ne 1 ] || ! fm_pr_task_id_valid "$1"; then
   echo "error: invalid local merge request" >&2
   exit 2
@@ -199,6 +214,15 @@ case "$hold_status" in
     exit 1
     ;;
 esac
+DATA="${FM_DATA_OVERRIDE:-$FM_HOME/data}"
+fm_change_digest_stamp "$DATA" "$ID" "$META" "${FM_CONFIG_OVERRIDE:-$FM_HOME/config}" 2>/dev/null || true
+away=false
+! fm_afk_contract_away_present "$STATE" || away=true
+if [ "$away" = true ] && [ "$CAPTAIN_MERGE" = true ]; then
+  echo "error: --captain-merge is attended-only; while the away-posture record exists a flagged change digest pauses the merge for the captain" >&2
+  exit 2
+fi
+fm_change_digest_gate "$DATA" "$ID" "$META" "" "$away" "$CAPTAIN_MERGE" || exit 1
 # Recheck after the approval read. Git's ref transaction below verifies and
 # locks the worker head together with the landing-branch update.
 if [ "$(fm_dod_local_done_head "$META")" != "$MERGE_HEAD" ] || ! local_head_matches; then

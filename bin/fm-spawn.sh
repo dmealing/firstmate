@@ -261,6 +261,8 @@
 #   it) and keeps holding it through metadata publication; a verdict that does
 #   not admit prints `deferred:` and exits 75 with the task exactly as queued,
 #   and an unreadable declaration refuses with exit 1.
+#   Start gate: a start made by a dispatcher decision also passes the home's own
+#   start gate (bin/fm-start-gate-lib.sh), and is deferred the same way.
 #   A batch reports such a pair as `batch: DEFERRED` and exits 75 when nothing
 #   else failed. A --relaunch of a parked lane takes a project-capacity place
 #   again when it goes live, so it passes the same project admission and is
@@ -915,6 +917,8 @@
 #   pane export happens on the remote host (bin/fm-remote-secondmate-control.sh).
 #   Local spawns never pass it and resolve their own carrier exactly as before.
 set -eu
+# As given, for the start gate (bin/fm-start-gate-lib.sh).
+SPAWN_ARGV=("$@")
 
 # Template replacements must stay literal on Bash 5.2+ and stock macOS Bash.
 shopt -u patsub_replacement 2>/dev/null || true
@@ -1021,6 +1025,12 @@ case "$CLAUDE_PERMISSION_MODE" in
 auto) CLAUDE_PERM_FLAG='--permission-mode auto' CLAUDE_PERM_DEFAULT_MODE=auto ;;
 *) CLAUDE_PERM_FLAG='--dangerously-skip-permissions' CLAUDE_PERM_DEFAULT_MODE=bypassPermissions ;;
 esac
+# Claude Code gives up on a removal prompt after two minutes. When the captain
+# answers prompts (docs/permission-prompts.md) it has to keep waiting.
+# shellcheck source=bin/fm-permission-lib.sh
+. "$SCRIPT_DIR/fm-permission-lib.sh"
+CLAUDE_PROMPT_ENV=
+[ "$(fm_permission_mode)" != ask ] || CLAUDE_PROMPT_ENV='CLAUDE_CODE_DISABLE_DANGEROUS_RM_TIMEOUT=1 '
 if ! CODEX_APPROVAL_PRESENT=$(fm_config_source_present "$CONFIG/codex-approval-mode"); then
   exit 1
 fi
@@ -2656,6 +2666,8 @@ fi
 # the words); filing the item the captain asked for is not inventing work.
 # shellcheck source=bin/fm-lease-lib.sh
 . "$SCRIPT_DIR/fm-lease-lib.sh"
+# shellcheck source=bin/fm-start-gate-lib.sh
+. "$SCRIPT_DIR/fm-start-gate-lib.sh"
 if [ "$RELAUNCH" -ne 1 ]; then
   fm_lease_forbid_branch "new-task spawn (fm-spawn)" --away-relocated
 fi
@@ -4829,6 +4841,13 @@ if [ "$RELAUNCH" -eq 0 ] && [ "$KIND" != secondmate ] &&
   echo "error: spawn refused: project $PROJ_ABS has no commit yet (unborn HEAD), so there is nothing to branch a worktree from; make one commit in the project, for example 'git -C $PROJ_ABS commit --allow-empty -m \"chore: initial commit\"', then spawn again" >&2
   exit 1
 fi
+# Say why this start waits, keep the reason with a decision's event, and exit
+# with the task exactly as it was.
+spawn_defer() {  # <message>
+  echo "$1" >&2
+  fm_start_gate_note "$ID" "${1#deferred: }"
+  exit "$FM_PROJECT_CAPACITY_DEFER_EXIT"
+}
 # Project capacity admission (bin/fm-project-capacity-lib.sh owns the
 # declaration, what holds a place, and why this is race-safe). A fresh worker
 # for a project whose declared capacity is already held is deferred here, before
@@ -4876,8 +4895,7 @@ if [ "$SPAWN_CAPACITY_ADMIT" -eq 1 ] &&
   }
   if ! fm_lock_try_acquire "$SPAWN_TREEHOUSE_PROJECT_LOCK"; then
     if [ "$RELAUNCH" -eq 1 ]; then
-      echo "deferred: another spawn or Treehouse slot allocation or return holds the shared project lock for $PROJ_ABS; task $ID stays parked and was not relaunched - relaunch it again once that finishes" >&2
-      exit "$FM_PROJECT_CAPACITY_DEFER_EXIT"
+      spawn_defer "deferred: another spawn or Treehouse slot allocation or return holds the shared project lock for $PROJ_ABS; task $ID stays parked and was not relaunched - relaunch it again once that finishes"
     fi
     if [ "$BACKEND" = orca ]; then
       echo "error: another spawn or cleanup holds the shared project lock for $PROJ_ABS; refusing to race its capacity admission" >&2
@@ -4901,11 +4919,10 @@ if [ -n "$SPAWN_PROJECT_CAPACITY" ]; then
   fi
   if [ "$FM_PROJECT_CAPACITY_OCCUPANTS" -ge "$SPAWN_PROJECT_CAPACITY" ]; then
     if [ "$RELAUNCH" -eq 1 ]; then
-      echo "deferred: project $(basename "$PROJ_ABS") admits $SPAWN_PROJECT_CAPACITY worker(s) at once on this machine ($FM_PROJECT_CAPACITY_FILE) and $FM_PROJECT_CAPACITY_OCCUPANTS live ones already hold a place ($FM_PROJECT_CAPACITY_OCCUPANT_IDS); task $ID stays parked and was not relaunched - relaunch it again once one of them records its ready PR, exits, or is cleaned up" >&2
+      spawn_defer "deferred: project $(basename "$PROJ_ABS") admits $SPAWN_PROJECT_CAPACITY worker(s) at once on this machine ($FM_PROJECT_CAPACITY_FILE) and $FM_PROJECT_CAPACITY_OCCUPANTS live ones already hold a place ($FM_PROJECT_CAPACITY_OCCUPANT_IDS); task $ID stays parked and was not relaunched - relaunch it again once one of them records its ready PR, exits, or is cleaned up"
     else
-      echo "deferred: project $(basename "$PROJ_ABS") admits $SPAWN_PROJECT_CAPACITY worker(s) at once on this machine ($FM_PROJECT_CAPACITY_FILE) and $FM_PROJECT_CAPACITY_OCCUPANTS already hold a place ($FM_PROJECT_CAPACITY_OCCUPANT_IDS); task $ID was not launched and its backlog item stays queued - dispatch it again once one of them records its ready PR, exits, or is cleaned up" >&2
+      spawn_defer "deferred: project $(basename "$PROJ_ABS") admits $SPAWN_PROJECT_CAPACITY worker(s) at once on this machine ($FM_PROJECT_CAPACITY_FILE) and $FM_PROJECT_CAPACITY_OCCUPANTS already hold a place ($FM_PROJECT_CAPACITY_OCCUPANT_IDS); task $ID was not launched and its backlog item stays queued - dispatch it again once one of them records its ready PR, exits, or is cleaned up"
     fi
-    exit "$FM_PROJECT_CAPACITY_DEFER_EXIT"
   fi
 fi
 # Lane capacity admission (opt-in; bin/fm-capacity.sh owns the verdict and
@@ -4923,8 +4940,7 @@ if [ "$RELAUNCH" -eq 0 ] && [ "$KIND" != secondmate ] && [ -e "$CONFIG/lane-capa
   }
   SPAWN_LANE_ADMISSION_LOCK="$SPAWN_LANE_ROOT/state/.lane-admission.lock"
   if ! fm_lock_acquire_wait_max "$SPAWN_LANE_ADMISSION_LOCK" 120; then
-    echo "deferred: another spawn on this machine held the lane admission lock for 120 s; task $ID was not launched and its backlog item stays queued - dispatch it again" >&2
-    exit "$FM_PROJECT_CAPACITY_DEFER_EXIT"
+    spawn_defer "deferred: another spawn on this machine held the lane admission lock for 120 s; task $ID was not launched and its backlog item stays queued - dispatch it again"
   fi
   SPAWN_LANE_ADMISSION_LOCK_HELD=1
   SPAWN_LANE_RC=0
@@ -4933,14 +4949,26 @@ if [ "$RELAUNCH" -eq 0 ] && [ "$KIND" != secondmate ] && [ -e "$CONFIG/lane-capa
   case "$SPAWN_LANE_RC" in
     0) ;;
     75)
-      echo "deferred: task $ID was not launched and its backlog item stays queued - dispatch it again once this machine's lane capacity admits another lane" >&2
-      exit "$FM_PROJECT_CAPACITY_DEFER_EXIT"
+      spawn_defer "deferred: task $ID was not launched and its backlog item stays queued - dispatch it again once this machine's lane capacity admits another lane"
       ;;
     *)
       echo "error: spawn refused: this home's lane capacity cannot be read (bin/fm-capacity.sh --spawn-gate exited $SPAWN_LANE_RC); fix config/lane-capacity so the captain's limits are known (docs/configuration.md \"Lane capacity\")" >&2
       exit 1
       ;;
   esac
+fi
+# A dispatcher decision passes the home's own start gate here
+# (bin/fm-start-gate-lib.sh). bin/fm-control.sh relaunch asked it before it
+# stopped the old agent, and holds the lock until this script returns.
+if fm_start_gate_applies && [ "$SPAWN_CONTROL_PARENT" -ne 1 ]; then
+  if [ "$SPAWN_LANE_ADMISSION_LOCK_HELD" -ne 1 ]; then
+    fm_start_gate_lock "$FM_HOME" \
+      || spawn_defer "deferred: another start on this machine held the lane admission lock too long; task $ID was not launched and its backlog item stays queued - dispatch it again"
+    SPAWN_LANE_ADMISSION_LOCK=$FM_START_GATE_LOCK
+    SPAWN_LANE_ADMISSION_LOCK_HELD=1
+  fi
+  fm_start_gate_check "$FM_ROOT" "$FM_HOME" fm-spawn.sh "${SPAWN_ARGV[@]}" \
+    || spawn_defer "deferred: this home's start gate refused task $ID, which was not launched and stays queued: $FM_START_GATE_REASON"
 fi
 [ -f "$BRIEF" ] || {
   echo "error: task $ID has no brief at inaccessible data path $BRIEF" >&2
@@ -7304,6 +7332,16 @@ BUSY_GEN=
       stop_entry="\"Stop\":[{\"hooks\":[{\"type\":\"command\",\"command\":\"$j_stop\"}]}],"
     fi
     hooks_json="\"hooks\":{\"UserPromptSubmit\":[{\"hooks\":[{\"type\":\"command\",\"command\":\"$j_submit\"}]}],${stop_entry}\"StopFailure\":[{\"hooks\":[{\"type\":\"command\",\"command\":\"$j_stopfail\"}]}],\"SessionEnd\":[{\"hooks\":[{\"type\":\"command\",\"command\":\"$j_sessionend\"}]}]}"
+    # A crewmate also gets the rm-guard (docs/rm-guard.md) and the permission
+    # prompt hook (docs/permission-prompts.md): the tracked hooks stand down
+    # under FM_TASK_ID, and most projects have none. A secondmate's own home
+    # registers both in the tracked .claude/settings.json.
+    if [ "$KIND" != secondmate ]; then
+      j_rm_guard=$(json_escape "$(shell_quote "$FM_ROOT/bin/fm-rm-pretool-check.sh")")
+      j_permission=$(json_escape "FM_HOME=$(shell_quote "$FM_HOME") FM_STATE_OVERRIDE=$(shell_quote "$STATE_REAL") FM_CONFIG_OVERRIDE=$(shell_quote "$CONFIG") exec $(shell_quote "$FM_ROOT/bin/fm-permission-hook.sh") --task $(shell_quote "$ID")")
+      hooks_json="${hooks_json%\}},\"PreToolUse\":[{\"matcher\":\"Bash\",\"hooks\":[{\"type\":\"command\",\"command\":\"$j_rm_guard\"}]}]"
+      hooks_json="$hooks_json,\"PermissionRequest\":[{\"hooks\":[{\"type\":\"command\",\"command\":\"$j_permission\",\"timeout\":86400}]}]}"
+    fi
     if [ "$KIND" = secondmate ]; then
       session_keys='"feedbackDrafts":"off","remoteControlAtStartup":true,'
       if [ "$KEEP_AI_TRAILERS" != 1 ]; then
@@ -8462,11 +8500,11 @@ case "$LAUNCH" in
     LAUNCH=${LAUNCH//__CLAUDESETTINGS__/$(shell_quote "$STATE_REAL/$ID.claude-settings.json")}
     # Empty unless config/claude-secondmate-lean exists (header "Claude lean
     # secondmate profile").
-    LAUNCH=${LAUNCH//__CLAUDELEANENV__/$CLAUDE_MATE_LEAN_ENV}
+    LAUNCH=${LAUNCH//__CLAUDELEANENV__/$CLAUDE_PROMPT_ENV$CLAUDE_MATE_LEAN_ENV}
   else
     # The lean worker profile (header "Claude lean worker profile") is empty
     # unless config/claude-worker-lean exists.
-    LAUNCH=${LAUNCH//__CLAUDELEANENV__/$CLAUDE_LEAN_ENV}
+    LAUNCH=${LAUNCH//__CLAUDELEANENV__/$CLAUDE_PROMPT_ENV$CLAUDE_LEAN_ENV}
     # Remote Control off unless config/worker-remote-control is on, and the
     # matching defaultMode either way (launch_template() above owns the
     # reason), plus the worker compact window and start-prompt trim (headers

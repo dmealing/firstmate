@@ -55,6 +55,72 @@ rm "$FM_HOME/config/dispatcher"
 followup add --when alpha 'done' --consider 'x' > /dev/null 2>&1 && fail "a home with no dispatcher recorded a follow-up nobody will read"
 pass "follow-ups are recorded once, readable, and only where something fires them"
 
+ids() { followup list | sed 's/ .*//' | sort | tr '\n' ' '; }
+count_lines() { followup list | grep -c . || true; }
+
+new_home same
+task alpha 'working: started'
+task beta 'working: started'
+followup add --when alpha 'done' --consider 'merge it' --id a1 > /dev/null
+followup add --when alpha 'done' --consider 'tell beta' --id a2 > /dev/null
+followup add --when alpha 'done' --consider 'merge it' --id a3 > /dev/null
+followup add --when alpha failed --consider 'merge it' --id a4 > /dev/null
+followup add --when beta 'done' --consider 'merge it' --id b1 > /dev/null
+followup add --at 2099-01-01T00:00Z --consider 'merge it' --id t1 > /dev/null
+followup add --at 2099-01-01T00:00Z --consider 'merge it' --id t2 > /dev/null
+followup add --at 2099-01-01T00:00Z --task alpha --consider 'merge it' --id t3 > /dev/null
+followup queue-due || fail "tidying failed"
+is "$(count_lines)" 6 "only those with one task and one trigger are merged: $(followup list)"
+assert_contains "$(followup list | grep 'when alpha is done')" 'merge it Also: tell beta' "the one kept holds each text once"
+say_status alpha 'done [at=1]: built it'
+dispatcher once || fail "the pass over merged follow-ups failed"
+is "$(engine_calls)" 1 "they cost one decision"
+assert_contains "$(cat "$FM_HOME/engine/1")" 'tell beta' "which is shown every text"
+pass "follow-ups with one task and one trigger become one"
+
+new_home overtaken
+task alpha 'working: started'
+followup add --at 2001-01-01T00:00Z --task alpha --unless 'done' --consider 'is it stuck' --id lapses > /dev/null
+followup add --at 2001-01-01T00:00Z --task alpha --consider 'is it stuck' --id stays > /dev/null
+followup add --at 2099-01-01T00:00Z --task beta --unless 'done' --consider 'is it stuck' --id unsure > /dev/null
+task alpha 'done [at=1]: built it'
+followup queue-due || fail "tidying failed"
+is "$(ids)" 'stays unsure ' "one whose task reached its lapse state is dropped, any other is kept"
+is "$(queued)" 1 "and only a kept one that is due is queued"
+followup add --at 2099-01-01T00:00Z --task alpha --unless 'done' --consider 'the second round' --id next-round > /dev/null
+followup queue-due
+assert_contains "$(ids)" 'next-round' "a state reached before the follow-up was made does not end it"
+printf '{"ts":%s,"event":"task.merged","task":"alpha","via":"local"}\n' "$(date +%s)" >> "$S/fleet-ledger.jsonl"
+followup queue-due
+case "$(ids)" in *next-round*) fail "a merged task's check for done was kept" ;; esac
+pass "a timed follow-up its task has overtaken costs no decision"
+
+new_home cleaned-up
+task alpha 'working: started'
+followup add --when alpha 'done' --consider 'merge it' --id orphan > /dev/null
+printf '{"ts":%s,"event":"task.cleaned_up","task":"alpha"}\n' "$(date +%s)" >> "$S/fleet-ledger.jsonl"
+followup queue-due
+is "$(queued) $(ids)" '1 orphan ' "a state follow-up of a task that is gone comes back, and is not lost"
+pass "a follow-up nothing can fire any more comes due"
+
+new_home own-state
+task alpha 'done [at=1]: built it'
+printf '[{"task":"alpha","state":"done","consider":"after the rework"}]' | followup import e1 alpha "$(wc -c < "$S/alpha.status" | tr -d ' ')" || fail "import failed"
+followup queue-due
+is "$(queued)" 0 "the line a decision was looking at does not fire what it asked for"
+task alpha 'working: again' 'done [at=2]: reworked'
+followup queue-due
+is "$(queued)" 1 "a later one does"
+pass "a decision's own event does not refire its follow-up"
+
+new_home early
+followup add --at 2099-01-01T00:00Z --consider 'check the disk' --id disk > /dev/null
+followup queue-all || fail "queueing all failed"
+is "$(queued)" 1 "switching off queues it before its time"
+dispatcher once || fail "the pass after switching on again failed"
+is "$(engine_calls) $(queued) $(ids)" '0 0 disk ' "switching on again puts it back, with no decision"
+pass "a follow-up queued before its time goes back to wait"
+
 # --- catch-up -------------------------------------------------------------------
 new_home catch
 long=$(printf 'word %.0s' $(seq 1 40))

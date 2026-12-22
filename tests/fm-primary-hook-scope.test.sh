@@ -37,7 +37,7 @@ install_command_hook_fixture() { # <root> <registration>
   mkdir -p "$root/bin" "$root/$(dirname "$registration")"
   printf '# Firstmate hook fixture\n' > "$root/AGENTS.md"
   cp "$ROOT/$registration" "$root/$registration"
-  for script in fm-sessionstart-run.sh fm-arm-pretool-check.sh fm-cd-pretool-check.sh \
+  for script in fm-sessionstart-run.sh fm-arm-pretool-check.sh fm-cd-pretool-check.sh fm-rm-pretool-check.sh fm-permission-hook.sh \
     fm-subagent-pretool-check.sh fm-turnend-guard.sh fm-claude-stop-autoarm.sh \
     fm-sessionstart-cursor.sh fm-turnend-guard-cursor.sh fm-sessionstart-nudge.sh \
     fm-turnend-guard-grok.sh fm-host-mirror.sh fm-stow-guard.sh fm-codex-stop-park.sh fm-catch-up.sh; do

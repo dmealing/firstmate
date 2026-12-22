@@ -58,6 +58,17 @@ test_records_one_review_and_no_watch() {
   pass "fm-review-check: records one review= and review_head=, arms no watch, and a re-record replaces both"
 }
 
+test_records_provenance() {
+  local file
+  fixture provenance forge=external model=opus
+  run_check t1 "$URL"
+  expect_code 0 "$RC" "recording a review failed: $OUT"
+  file="$HOME_DIR/data/t1/change-digest.provenance.json"
+  [ "$(jq -c '[.task,.model,.head]' "$file")" = "[\"t1\",\"opus\",\"$(git -C "$WT" rev-parse HEAD)\"]" ] \
+    || fail "the review record did not stamp the measured provenance: $(cat "$file" 2>&1)"
+  pass "fm-review-check: records the measured change-digest provenance"
+}
+
 test_refusals() {
   fixture refusals forge=external
   run_check t1 'https://github.com/o/r/pull/1'
@@ -106,6 +117,7 @@ test_secondmate_home_publishes_the_ready_line() {
 }
 
 test_records_one_review_and_no_watch
+test_records_provenance
 test_refusals
 test_secondmate_home_publishes_the_ready_line
 

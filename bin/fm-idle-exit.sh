@@ -148,6 +148,12 @@
 # it did not reach, or an awake mate it cut short after others had used part of
 # the budget. A mate whose checks cannot finish within one budget stays awake.
 #
+# A stopped secondmate whose home uses Quarterdeck keeps listening for the
+# captain's answers: each tick runs `fm-quarterdeck.sh listen --start` in that
+# home, and bin/fm-procevent-quarterdeck.sh applies an answer without a wake
+# there, so an answer never starts the session by itself. A listener that cannot
+# be started is reported once.
+#
 # tick is what bin/fm-watch.sh runs on each check sweep. With both behaviors on
 # by default it evaluates every local task record in this home; it holds
 # state/.idle-exit-tick.lock (a held lock exits silently), settles pending
@@ -165,11 +171,12 @@
 # The record, state/<id>.idle-exit, is key=value lines (kind=worker|secondmate,
 # exited_at, wait (the declared wait line), until (epoch, dated pause only),
 # pending=1 until the stop is confirmed, relaunch_error after a failed worker
-# relaunch), mode 0600, published by rename. Teardown removes it and the
+# relaunch, listen_error while a stopped secondmate's answer listener cannot be
+# started), mode 0600, published by rename. Teardown removes it and the
 # stamps above.
 #
 # Overrides for tests: FM_IDLE_EXIT_CONTROL_BIN, FM_IDLE_EXIT_CREW_STATE_BIN,
-# FM_IDLE_EXIT_PR_POLL_BIN, FM_IDLE_EXIT_PARK_BIN,
+# FM_IDLE_EXIT_PR_POLL_BIN, FM_IDLE_EXIT_PARK_BIN, FM_IDLE_EXIT_LISTEN_BIN,
 # FM_IDLE_EXIT_ACTION_SECS (default 900, the bound on each lifecycle call and on
 # lock waits), FM_IDLE_EXIT_HELPER_GRACE_SECS (default 180, the grace window
 # above), FM_IDLE_EXIT_TICK_SECS (default 30, the secondmate read budget above),
@@ -211,6 +218,7 @@ CONTROL_BIN="${FM_IDLE_EXIT_CONTROL_BIN:-$SCRIPT_DIR/fm-control.sh}"
 CREW_STATE_BIN="${FM_IDLE_EXIT_CREW_STATE_BIN:-$SCRIPT_DIR/fm-crew-state.sh}"
 PR_POLL_BIN="${FM_IDLE_EXIT_PR_POLL_BIN:-$SCRIPT_DIR/fm-pr-poll.sh}"
 PARK_BIN="${FM_IDLE_EXIT_PARK_BIN:-$SCRIPT_DIR/fm-park.sh}"
+LISTEN_BIN="${FM_IDLE_EXIT_LISTEN_BIN:-$SCRIPT_DIR/fm-quarterdeck.sh}"
 TICK_SECS=${FM_IDLE_EXIT_TICK_SECS:-30}
 case "$TICK_SECS" in ''|*[!0-9]*) printf 'fm-idle-exit: FM_IDLE_EXIT_TICK_SECS must be whole seconds\n' >&2; exit 2 ;; esac
 DEADLINE=
@@ -1281,6 +1289,23 @@ recorded_trigger() {  # <id>
   fi
 }
 
+# A stopped secondmate's supervision cycle is what kept its Quarterdeck answer
+# listener running, so the tick does that instead. A failure is printed once and
+# kept in the record until a later tick succeeds.
+keep_listening() {  # <id> <home>
+  local id=$1 home=$2 out
+  [ -e "$home/config/quarterdeck" ] || [ -e "$home/config/attention-ledger" ] || return 0
+  if out=$(FM_HOME="$home" FM_STATE_OVERRIDE="$home/state" FM_CONFIG_OVERRIDE="$home/config" \
+    FM_DATA_OVERRIDE="$home/data" fm_run_timed 15 "$LISTEN_BIN" listen --start 2>&1 >/dev/null); then
+    [ -z "$(record_get "$id" listen_error)" ] || record_rewrite_without "$id" listen_error || true
+    return 0
+  fi
+  [ -z "$(record_get "$id" listen_error)" ] || return 0
+  record_rewrite_without "$id" listen_error "listen_error=$(date +%s)" || true
+  printf 'the closed home %s is not listening for Quarterdeck answers: %s\n' "$id" \
+    "$(printf '%s\n' "${out:-no answer in time}" | tail -n 1)"
+}
+
 tick_recorded() {  # <id>
   local id=$1 state exited trigger home m
   lane_busy "$id" && return 0
@@ -1305,6 +1330,7 @@ tick_recorded() {  # <id>
     action_start "$id" wake --trigger "$trigger"
   elif [ "$(record_get "$id" kind)" = secondmate ]; then
     home=$(sm_home "$id")
+    keep_listening "$id" "$home"
     for m in "$home/state"/*.meta; do
       [ -e "$m" ] || [ -L "$m" ] || continue
       m=${m##*/}

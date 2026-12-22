@@ -28,7 +28,9 @@ case "${1:-hook}" in
   -h|--help) sed -n '2,/^set -u$/p' "${BASH_SOURCE[0]}" | sed '$d; s/^# \{0,1\}//'; exit 0 ;;
   *) echo "usage: fm-catch-up.sh [hook]" >&2; exit 2 ;;
 esac
-# Before anything is sourced, so a home without the dispatcher pays nothing.
+# A new prompt voids a turn declaration no turn end used up.
+"$SCRIPT_DIR/fm-turn-wait.sh" reset </dev/null >/dev/null 2>&1 || true
+# Before anything is sourced, so a home without the dispatcher pays nothing more.
 [ -f "$CONFIG/dispatcher" ] && [ -d "$STATE/dispatch" ] || exit 0
 
 # shellcheck source=bin/fm-wake-lib.sh
@@ -43,7 +45,7 @@ seen=$(cat "$SEEN" 2>/dev/null) || seen=
 out=$(tail -n 20000 "$STATE/fleet-ledger.jsonl" 2>/dev/null | grep -F '"event":"decision.made"' | tail -n 500 \
   | jq -Rsr --arg seen "$seen" --arg owns "$owns" '
     def line: "- " + ((.ts // 0) | strftime("%H:%MZ")) + " " + (.task // "fleet") + ": " + (.summary // "")[0:170]
-      + (if .verdict == "failed" then " [not handled]" elif .verdict == "captain" then " [told]" else "" end);
+      + (if .verdict == "failed" then " [not handled]" elif .verdict == "interrupted" then " [cut off]" elif .verdict == "captain" then " [told]" else "" end);
     [split("\n")[] | fromjson? | select(.class != "note")] as $all
     | (if $seen == "" then [$all[] | select(.ts >= now - 86400)]
        else ([$all | to_entries[] | select(.value.decision == $seen) | .key] | last) as $at

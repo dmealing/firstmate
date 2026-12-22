@@ -71,17 +71,18 @@ fm_nm_home_resolver_home() {  # <worktree>
   printf '%s\n' "$out"
 }
 
-# 0 when the `no-mistakes` arguments are a host read or a run-targeted abort,
-# the only calls the home resolver above may redirect: the bare `axi`
-# overview, `axi status`, `axi logs`, `runs`, `daemon status`, and
-# `axi abort --run <id>`. Anything else, such as starting or driving a run,
-# keeps the ambient home.
+# 0 when the `no-mistakes` arguments are a host read, bare `axi sync`, or a
+# run-targeted abort, the only calls the home resolver above may redirect: the
+# bare `axi` overview, `axi status`, `axi logs`, bare `axi sync`, `runs`,
+# `daemon status`, and `axi abort --run <id>`. Anything else, such as starting
+# or driving a run, keeps the ambient home.
 fm_nm_home_resolver_applies() {  # <no-mistakes args...>
   case "${1:-}" in
     axi)
       [ "$#" -eq 1 ] && return 0
       case "${2:-}" in
         status|logs) return 0 ;;
+        sync) [ "$#" -eq 2 ] && return 0 ;;
         abort) [ "${3:-}" = --run ] && [ -n "${4:-}" ] && return 0 ;;
       esac ;;
     runs) return 0 ;;

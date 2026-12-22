@@ -84,6 +84,41 @@ dispatcher once || fail "the pass over a journaled row failed"
 is "$(engine_calls) $(queued) $(journal_count)" '1 0 1' "a row the journal already answers for is only acknowledged"
 pass "a duplicate of a journaled event is harmless"
 
+# --- a killed try ---------------------------------------------------------------
+new_home killed
+echo held > "$FM_HOME/stub-mode"
+printf '%s\n' 'cat data/notes.md' 'bin/fm-send.sh alpha go' '!bin/fm-spawn.sh beta demo' > "$FM_HOME/stub-ran"
+say_status alpha 'done [at=1]: built it'
+start_service
+wait_until "the conversation to start" test -e "$FM_HOME/engine/1.d/started"
+# shellcheck disable=SC2154 # Set by start_service.
+kill -KILL "$service" "$(head -n 1 "$S"/dispatch/events/*/worker)"
+wait "$service" 2>/dev/null
+is "$(journal_count)" 0 "nothing could be journaled by the killed worker"
+rm "$FM_HOME/stub-ran" "$S"/dispatch/events/*/not-before
+echo decide > "$FM_HOME/stub-mode"
+dispatcher once || fail "the pass after a killed worker failed"
+is "$(journal | jq -r .verdict | tr '\n' ' ')" 'interrupted routine ' "the killed try has a line before the decision's own"
+is "$(journal | head -n 1 | jq -c .started)" '["bin/fm-send.sh alpha go","bin/fm-spawn.sh beta demo (cut off, may have acted)"]' "it names what the try ran, and what was cut off, and leaves reads out"
+is "$(journal | head -n 1 | jq -r '.wakes // "none"')" none "it answers for no wake"
+assert_contains "$(cat "$FM_HOME/engine/2")" 'bin/fm-send.sh alpha go' "the next try is shown what ran"
+is "$(engine_calls) $(queued)" '2 0' "and settles the event"
+pass "what a killed try did is journaled and shown to the next"
+
+new_home killed-away
+echo held > "$FM_HOME/stub-mode"
+echo 'bin/fm-send.sh alpha go' > "$FM_HOME/stub-ran"
+say_status alpha 'done [at=1]: built it'
+start_service
+wait_until "the conversation to start" test -e "$FM_HOME/engine/1.d/started"
+kill -KILL "$service" "$(head -n 1 "$S"/dispatch/events/*/worker)"
+wait "$service" 2>/dev/null
+rm "$FM_HOME/config/dispatcher"
+bash -c '. "$1/bin/fm-wake-lib.sh"; . "$1/bin/fm-dispatcher-lib.sh"; fm_dispatcher_hand_back "$2" "$3"' _ "$ROOT" "$S" "$FM_HOME/config" >/dev/null 2>&1
+is "$(journal | jq -r '.verdict + " " + .started[0]')" 'interrupted bin/fm-send.sh alpha go' "a session that takes over finds the line"
+is "$(queued)" 1 "with the wake still queued"
+pass "a killed try is journaled when the home is handed back"
+
 # --- service --------------------------------------------------------------------
 new_home off
 rm "$FM_HOME/config/dispatcher"
@@ -98,6 +133,71 @@ dispatcher run 2>/dev/null
 is $? 78 "without a journal it refuses too"
 pass "the service starts only in a home that opted in"
 
+new_home restart
+export XDG_CONFIG_HOME="$FM_HOME/xdg" FM_DISPATCHER_RESTART_WAIT=15
+units="$XDG_CONFIG_HOME/systemd/user"
+mkdir -p "$units"
+# The user's service manager: it ends the running service and starts another.
+cat > "$FAKEBIN/systemctl" <<'SH'
+#!/usr/bin/env bash
+printf '%s\n' "$*" >> "$FM_HOME/systemctl.log"
+case "$*" in *" restart "*) ;; *) exit 0 ;; esac
+[ ! -e "$FM_HOME/refuse" ] || exit 1
+old=$(cat "$FM_HOME/state/.dispatcher.lock/pid" 2>/dev/null)
+[ -z "$old" ] || kill -TERM "$old" 2>/dev/null
+[ -e "$FM_HOME/broken" ] || { while [ -n "$old" ] && kill -0 "$old" 2>/dev/null; do sleep 0.1; done; setsid bash "$FM_TEST_DISPATCHER" run; } >/dev/null 2>&1 &
+SH
+chmod +x "$FAKEBIN/systemctl"
+export FM_TEST_DISPATCHER="$ROOT/bin/fm-dispatcher.sh"
+restarts() { cat "$FM_HOME/systemctl.log" 2>/dev/null | grep -c ' restart ' || true; }
+restart() { dispatcher restart-if-changed 2>&1; }
+started() { [ -s "$S/dispatch/started-as" ]; }
+queue_empty() { [ "$(queued)" -eq 0 ]; }
+start_service
+wait_until "the service to start" started
+is "$(restart)" 'dispatcher: already current' "nothing changed, nothing restarted"
+is "$(restarts)" 0 "and the service manager is not asked"
+echo sonnet > "$FM_HOME/config/dispatcher"
+out=$(restart); rc=$?
+is "$rc" 1 "a due restart with no unit is a failure"
+assert_contains "$out" 'no user service runs it' "which says what is missing"
+env FM_HOME="$TMP_ROOT/other-home" bash "$ROOT/bin/fm-dispatcher.sh" unit > "$units/a-other.service"
+printf '[Service]\nExecStart=/bin/sleep 9\nEnvironment="FM_HOME=%s"\n' "$FM_HOME" > "$units/b-session.service"
+dispatcher unit > "$units/fm-dispatcher-mine.service"
+printf '%s\n' 1 2 3 > "$S/dispatch/starts"
+echo held > "$FM_HOME/stub-mode"
+say_status alpha 'done [at=1]: built it'
+wait_until "a decision under way" test -e "$FM_HOME/engine/1.d/started"
+wake check beta 'check: beta'
+is "$(restart)" 'dispatcher: restarted (fm-dispatcher-mine.service)' "a changed setting restarts this home's own unit"
+wait "$service" 2>/dev/null
+is "$(grep ' restart ' "$FM_HOME/systemctl.log")" '--user --no-block restart fm-dispatcher-mine.service' "and no other unit"
+is "$(wc -l < "$S/dispatch/starts" | tr -d ' ')" 1 "a restart on purpose is not counted as a crash"
+is "$(engine_calls)" 1 "the decision under way was left alone"
+echo decide > "$FM_HOME/release"
+wait_until "every queued wake to be handled" queue_empty
+is "$(journal_count)" 2 "each wake was decided once"
+is "$(restart)" 'dispatcher: already current' "the new one runs with what is on disk"
+kill -KILL "$(cat "$S/.dispatcher.lock/pid")"
+is "$(restart)" 'dispatcher: restarted (fm-dispatcher-mine.service)' "one that died is started"
+touch "$FM_HOME/refuse"
+rm "$S/dispatch/started-as"
+out=$(restart) && fail "a refused restart was reported as done"
+assert_contains "$out" 'by hand' "a refused restart says so"
+rm "$FM_HOME/refuse"
+touch "$FM_HOME/broken"
+out=$(FM_DISPATCHER_RESTART_WAIT=1 restart) && fail "a service that did not come back was reported as restarted"
+assert_contains "$out" 'not running after a restart' "one that does not come back says so"
+rm "$FM_HOME/config/fleet-ledger"
+out=$(restart) && fail "a home with a missing setting was restarted"
+assert_contains "$out" 'config/fleet-ledger is absent' "a missing setting is named"
+before=$(restarts)
+rm "$FM_HOME/config/dispatcher"
+is "$(restart)$(restarts)" "$before" "a home that is not switched on is left alone, in silence"
+rm "$FAKEBIN/systemctl"
+unset XDG_CONFIG_HOME FM_DISPATCHER_RESTART_WAIT
+pass "a changed or stopped dispatcher is restarted, and nothing else"
+
 new_home crashloop
 now=$(date +%s)
 mkdir -p "$S/dispatch"
@@ -106,3 +206,23 @@ dispatcher run 2>/dev/null
 is $? 78 "the fifth start in ten minutes is the last"
 assert_contains "$(cat "$FM_HOME/page.log")" 'keeps failing' "the captain is told"
 pass "a crash loop ends and is reported"
+
+new_home planned-test
+dispatcher planned-test 30
+is $? 0 "a planned test can be announced"
+dispatcher notice-lost
+assert_contains "$(cat "$FM_HOME/page.log")" 'Planned test: The dispatcher has stopped' "a planned test says so in the title"
+: > "$FM_HOME/page.log"
+printf '%s\n' "$(($(date +%s) - 1))" > "$S/dispatch/planned-test"
+dispatcher notice-lost
+assert_not_contains "$(cat "$FM_HOME/page.log")" 'Planned test' "a test whose time is up marks nothing"
+dispatcher planned-test 30
+dispatcher planned-test off
+: > "$FM_HOME/page.log"
+dispatcher notice-lost
+assert_not_contains "$(cat "$FM_HOME/page.log")" 'Planned test' "a test that is over marks nothing"
+for minutes in 0 241 5x ''; do
+  dispatcher planned-test "$minutes" 2>/dev/null
+  is $? 2 "a planned test of '$minutes' minutes is refused"
+done
+pass "a planned test marks the notices it causes, and only those"
