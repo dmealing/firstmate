@@ -88,6 +88,7 @@ new_case() {
   export FAKE_PAGE="$CASE/page" FAKE_ENGINE_ASKED="$CASE/asked"
   export FAKE_RESOLVE_FAIL="$CASE/resolve-fails" FAKE_RESOLVE_HANG="$CASE/resolve-hangs"
   mkdir -p "$CASE/home/state" "$CASE/home/config" "$FAKE_PAGE"
+  export QUARTERDECK_HOME="$CASE/ledger"
   printf 'cli=fake-page\nhome-id=test-home\nlabel=Test home\n' >"$CASE/home"/config/quarterdeck
   [ -z "${2:-}" ] || printf '%s\n' "$2" >"$CASE/home/config/permission-prompts"
   : >"$CASE/transcript.jsonl"
@@ -383,6 +384,27 @@ test_a_page_that_fails_or_hangs() {
   pass "a page without the flags, that fails to close, or that hangs, neither loses nor delays the decision"
 }
 
+test_a_home_without_the_id_never_reaches_the_page() {
+  local owner id
+  new_case id-owner
+  owner=$CASE/home
+  new_case id-refused ask
+  export QUARTERDECK_HOME="$TMP_ROOT/id-owner/ledger"
+  bash -c '. "$1/bin/fm-wake-lib.sh"; . "$1/bin/fm-quarterdeck-lib.sh"; fm_quarterdeck_claim "$2" test-home' _ "$ROOT" "$owner" \
+    || fail "the owner could not claim its id"
+  start_hook
+  wait_for 'the prompt' waiting 1
+  wait_for 'the refusal' grep -q 'belongs to another home' "$CASE/err"
+  sleep 2.2
+  if on_page >/dev/null 2>&1; then fail "a prompt went on the page under another home's id"; fi
+  [ "$(grep -c 'belongs to another home' "$CASE/err")" = 1 ] || fail "the refusal was repeated: $(cat "$CASE/err")"
+  id=$(command_run list | jq -r '.prompts[0].id')
+  command_run approve "$id" >/dev/null || fail "approve failed in a refused home"
+  wait "$HOOK"
+  [ "$(decision behavior)" = allow ] || fail "a refused home's prompt could not be answered"
+  pass "a home whose id another home owns keeps its prompts off the page and still answerable"
+}
+
 test_no_page_and_no_home() {
   local id
   new_case no-page ask
@@ -431,5 +453,6 @@ test_setting_change_applies_to_a_waiting_prompt
 test_questions_wait_for_the_captain
 test_sweep_and_waiting_period
 test_a_page_that_fails_or_hangs
+test_a_home_without_the_id_never_reaches_the_page
 test_no_page_and_no_home
 test_fleet_view

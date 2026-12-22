@@ -77,6 +77,7 @@ new_home() {  # <name>: sets and exports FM_HOME for one opted-in home
   export FM_HOME
   export FM_STATE_OVERRIDE="$FM_HOME/state" FM_CONFIG_OVERRIDE="$FM_HOME/config"
   S="$FM_HOME/state"
+  export QUARTERDECK_HOME="$FM_HOME/ledger"
   mkdir -p "$S" "$FM_HOME/config" "$FM_HOME/data"
   touch "$FM_HOME/config/dispatcher" "$FM_HOME/config/fleet-ledger"
   # Named first: a real Quarterdeck on this machine must never be found.

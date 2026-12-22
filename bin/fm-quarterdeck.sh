@@ -81,6 +81,10 @@
 # url      Print the Quarterdeck link when the flag is on; print nothing
 #          otherwise.
 #
+# Every command that writes to the page or listens first claims this home's id on
+# the ledger (fm_quarterdeck_claim); a home whose id another home owns does
+# neither and exits 1 with one error.
+#
 # Item state lives under state/quarterdeck/: one record per published key with
 # its digest, close mode (done for a decision-only task, release for a work
 # item held for the captain), and the result line the listener attached. Exit
@@ -129,8 +133,12 @@ CAP_RAISED_AT=0
 STANDARD_ACTIONS='backlog someday recheck'
 
 home_identity() {
+  local rc=0
   HOME_ID=$(fm_quarterdeck_home_id "$FM_HOME" "$CONFIG") \
     || die "cannot determine this home's id; set home-id= in config/quarterdeck"
+  fm_quarterdeck_claim "$FM_HOME" "$HOME_ID" || rc=$?
+  [ "$rc" -ne 1 ] || exit 1
+  [ "$rc" -eq 0 ] || die "cannot check which home owns the id $HOME_ID in $(fm_quarterdeck_ledger).homes; nothing was published"
   LABEL=$(fm_quarterdeck_label "$FM_HOME" "$CONFIG") || LABEL=$HOME_ID
 }
 
@@ -577,8 +585,14 @@ ensure_server() {
   local port unit units web runtime lock state waited
   local -a detach=()
   port=$(page_port)
-  units=$(fm_quarterdeck_conf "$CONFIG" unit)
-  [ -n "$units" ] || units='firstmate-quarterdeck-web.service attention-axi-web.service'
+  if fm_quarterdeck_ledger_is_default; then
+    units=$(fm_quarterdeck_conf "$CONFIG" unit)
+    [ -n "$units" ] || units='firstmate-quarterdeck-web.service attention-axi-web.service'
+  else
+    # The user units and the shared port serve the default ledger.
+    units=''
+    [ "$port" != 4380 ] || die "a separate QUARTERDECK_HOME needs its own server port; set port= in config/quarterdeck"
+  fi
   for unit in $units; do
     state=$(user_unit_state "$unit" || true)
     [ "$state" = active ] && return 0

@@ -309,10 +309,12 @@ page_home() {  # <name> [flag-file-lines]
   printf '%s\n' "$home"
 }
 
+# Each fixture home gets its own ledger, so homes that share the id testhome do
+# not refuse one another; SHARED_LEDGER puts several homes on one.
 page_env() {  # <home> <cmd...>
   local home=$1
   shift
-  FAKE_QUARTERDECK_STORE="$home/page.json" FAKE_QUARTERDECK_LOG="$home/page.log" \
+  QUARTERDECK_HOME="${SHARED_LEDGER:-$home/ledger}" FAKE_QUARTERDECK_STORE="$home/page.json" FAKE_QUARTERDECK_LOG="$home/page.log" \
     FM_QUARTERDECK_CLI_TIMEOUT=10 "$@"
 }
 
@@ -1026,7 +1028,8 @@ case "\$*" in
 esac
 SH
   chmod +x "$home/fakebin/systemctl"
-  out=$(quarterdeck "$home" serve) || fail "serve failed: $out"
+  # The default ledger, which here is under the temporary XDG_DATA_HOME.
+  out=$(SHARED_LEDGER="$XDG_DATA_HOME/firstmate-quarterdeck" quarterdeck "$home" serve) || fail "serve failed: $out"
   assert_contains "$out" "page: http://127.0.0.1:4999/" "serve did not print the page link: $out"
   if grep -q ' start ' "$home/systemctl.log"; then
     fail "serve started a service although one was active"
@@ -1851,7 +1854,7 @@ test_isolation_blocks_real_ledger_and_detects_outside_writes() {
     printf 'home-id=testhome\ncli=%s\nport=1\n' "$cli" > "$home/config/quarterdeck"
     rm -rf "$home/state/quarterdeck/items"
     : > "$sub_log"
-    if out=$(PATH="$sub_guard:$PATH" FM_HOME="$home" FM_STATE_OVERRIDE="$home/state" \
+    if out=$(PATH="$sub_guard:$PATH" QUARTERDECK_HOME="$home/ledger" FM_HOME="$home" FM_STATE_OVERRIDE="$home/state" \
       FM_DATA_OVERRIDE="$home/data" FM_CONFIG_OVERRIDE="$home/config" \
       FM_PROCEVENT_CLAIM_ROOT="$home/procevent-claims" \
       "$ROOT/bin/fm-quarterdeck.sh" publish guard-call 2>&1); then
@@ -1862,7 +1865,7 @@ test_isolation_blocks_real_ledger_and_detects_outside_writes() {
   done
 
   : > "$sub_log"
-  if out=$(PATH="$sub_guard:$PATH" FM_HOME="$home" FM_STATE_OVERRIDE="$home/state" \
+  if out=$(PATH="$sub_guard:$PATH" QUARTERDECK_HOME='' FM_HOME="$home" FM_STATE_OVERRIDE="$home/state" \
     FM_DATA_OVERRIDE="$home/data" FM_CONFIG_OVERRIDE="$home/config" \
     FM_PROCEVENT_CLAIM_ROOT="$home/procevent-claims" \
     "$ROOT/bin/fm-quarterdeck.sh" serve 2>&1); then
@@ -2382,6 +2385,147 @@ SH
   pass "a home whose legacy attention-<home-id> listener is still registered keeps working without duplication, migrates item state, and switches cleanly after retirement"
 }
 
+# An ordinary captain hold, its output in <home>/hold.out.
+claim_hold() {  # <home> <task>
+  captain "$1" hold "$2" --title "$2" --reason "captain must decide" --repo sample --needs decision \
+    > "$1/hold.out" 2>&1
+}
+
+poll_once() {  # <home>
+  page_env "$1" env PATH="$1/fakebin:$PATH" FM_QUARTERDECK_WAIT_SECONDS=1 FM_QUARTERDECK_POLL_SECONDS=1 \
+    "$ROOT/bin/fm-procevent-quarterdeck.sh" poll --home "$1" --state "$1/state" --config "$1/config"
+}
+
+test_a_second_home_cannot_use_a_claimed_id() {
+  local first second out key command
+  local SHARED_LEDGER="$TMP_ROOT/claims/refused"
+  first=$(page_home claim-first)
+  second=$(page_home claim-second)
+  claim_hold "$first" one || fail "the first home's hold failed: $(cat "$first/hold.out")"
+  [ "$(cat "$SHARED_LEDGER.homes/testhome")" = "$(cd -P "$first" && pwd -P)" ] || fail "the first home did not claim its id"
+
+  claim_hold "$second" two || fail "a refused publish failed the hold: $(cat "$second/hold.out")"
+  grep -q 'two' "$second/data/backlog.md" || fail "a refused publish undid the hold"
+  out=$(cat "$second/hold.out")
+  assert_contains "$out" "$first" "the refusal does not name the owner: $out"
+  assert_contains "$out" "QUARTERDECK_HOME" "the refusal does not offer a separate ledger: $out"
+  assert_contains "$out" "home-id=" "the refusal does not offer another id: $out"
+  for command in "publish two" sync listen "news note Title" "settle two 1"; do
+    # shellcheck disable=SC2086 # Each entry is a command and its arguments.
+    if out=$(printf 'Body.\n' | quarterdeck "$second" $command 2>&1); then
+      fail "a home without the id ran $command"
+    fi
+    [ "$(grep -c 'belongs to another home' <<<"$out")" = 1 ] || fail "$command did not give exactly one refusal: $out"
+  done
+  [ ! -s "$second/page.log" ] || fail "a refused home reached the page: $(cat "$second/page.log")"
+  assert_not_contains "$(run_procevent "$second" list)" "quarterdeck-testhome" "a refused home registered a listener"
+  out=$(poll_once "$second" 2>/dev/null) || fail "a refused listener did not end cleanly"
+  [ "$out" = '{"items":[],"off":true}' ] || fail "a refused listener does not retire: $out"
+
+  claim_hold "$first" three || fail "the owner's next hold failed"
+  quarterdeck "$first" sync || fail "the owner's sync failed after a refusal"
+  for key in one three; do
+    [ "$(item_status "$first" "fm:testhome:$key:1:$STAMP")" = open ] || fail "the owner's item $key is not on the page"
+  done
+  pass "a second home using a claimed id publishes nothing and listens to nothing, while the owner keeps working"
+}
+
+test_a_separate_ledger_or_id_is_allowed() {
+  local first second mate
+  first=$(page_home claim-ledger-a)
+  second=$(page_home claim-ledger-b)
+  claim_hold "$first" one || fail "the first home's hold failed"
+  claim_hold "$second" two || fail "the second home's hold failed"
+  [ "$(item_status "$second" "fm:testhome:two:1:$STAMP")" = open ] || fail "a home with its own ledger was refused"
+
+  local SHARED_LEDGER="$TMP_ROOT/claims/mates"
+  first=$(page_home claim-main 'port=1')
+  claim_hold "$first" one || fail "the main home's hold failed"
+  for mate in alpha beta; do
+    second=$(page_home "claim-$mate" 'port=1')
+    printf '%s\n' "$mate" > "$second/.fm-secondmate-home"
+    claim_hold "$second" two || fail "$mate's hold failed"
+    [ "$(item_status "$second" "fm:$mate:two:1:$STAMP")" = open ] || fail "second mate $mate was refused: $(cat "$second/hold.out")"
+  done
+  [ "$(item_status "$first" "fm:main:one:1:$STAMP")" = open ] || fail "the main home did not publish as main"
+  pass "a separate ledger, and second mates with their own identities, are unaffected"
+}
+
+test_a_claim_is_taken_over_once_its_home_is_gone() {
+  local first second
+  local SHARED_LEDGER="$TMP_ROOT/claims/takeover"
+  first=$(page_home claim-gone)
+  second=$(page_home claim-heir)
+  claim_hold "$first" one || fail "the first hold failed"
+  ! quarterdeck "$second" sync 2>/dev/null || fail "the id was taken from a home that still exists"
+  rm -rf -- "${first:?}"
+  claim_hold "$second" two || fail "the heir's hold failed"
+  [ "$(item_status "$second" "fm:testhome:two:1:$STAMP")" = open ] || fail "a deleted home still owns the id: $(cat "$second/hold.out")"
+  pass "an id whose home was deleted can be claimed by another"
+}
+
+test_a_symlink_to_the_owner_is_the_same_home() {
+  local home link out
+  local SHARED_LEDGER="$TMP_ROOT/claims/symlink"
+  home=$(page_home claim-real)
+  link="$TMP_ROOT/claim-link"
+  ln -s "$home" "$link"
+  claim_hold "$home" one || fail "the hold failed"
+  out=$(quarterdeck "$link" sync 2>&1) || fail "a symlink to the owner was refused: $out"
+  # The ledger may be reached by another path as well.
+  mkdir -p "$SHARED_LEDGER"
+  ln -s "$TMP_ROOT/claims" "$TMP_ROOT/claims-link"
+  out=$(page_home claim-other-path)
+  ! SHARED_LEDGER="$TMP_ROOT/claims-link/symlink/" quarterdeck "$out" sync 2>/dev/null \
+    || fail "another path to the same ledger hid the claim"
+  pass "a home or ledger reached through a symlink is the same one"
+}
+
+test_only_one_of_many_simultaneous_claims_wins() {
+  local i won=0 homes=() pids=()
+  local ledger="$TMP_ROOT/claims/race"
+  for i in 1 2 3 4 5 6; do
+    mkdir -p "$TMP_ROOT/race-$i/state"
+    homes+=("$TMP_ROOT/race-$i")
+  done
+  for i in "${homes[@]}"; do
+    QUARTERDECK_HOME="$ledger" FM_HOME="$i" FM_STATE_OVERRIDE="$i/state" bash -c \
+      '. "$1/bin/fm-wake-lib.sh"; . "$1/bin/fm-quarterdeck-lib.sh"; fm_quarterdeck_claim "$2" main' _ "$ROOT" "$i" 2>/dev/null &
+    pids+=("$!")
+  done
+  for i in "${pids[@]}"; do ! wait "$i" || won=$((won + 1)); done
+  [ "$won" = 1 ] || fail "$won homes claimed one id at once"
+  pass "homes that claim an id together get exactly one owner"
+}
+
+test_a_separate_ledger_isolates_every_page_command() {
+  local home out
+  home=$(page_home separate)
+  cat > "$home/fakebin/attention-axi" <<SH
+#!/usr/bin/env bash
+printf '%s|%s\n' "\$QUARTERDECK_HOME" "\$ATTENTION_AXI_HOME" >> "$home/ledgers.log"
+SH
+  rm -f "$home/fakebin/systemctl"
+  cat > "$home/fakebin/systemctl" <<SH
+#!/usr/bin/env bash
+printf '%s\n' "\$*" >> "$home/systemctl.log"
+echo active
+SH
+  chmod +x "$home/fakebin/attention-axi" "$home/fakebin/systemctl"
+  printf 'home-id=testhome\ncli=attention-axi\n' > "$home/config/quarterdeck"
+  ( cd "$home" && printf 'Body.\n' | SHARED_LEDGER=relative-ledger quarterdeck "$home" news note Title ) \
+    || fail "news on a separate ledger failed"
+  [ "$(sort -u "$home/ledgers.log")" = "$home/relative-ledger|$home/relative-ledger" ] \
+    || fail "the legacy page command was not given the separate ledger: $(cat "$home/ledgers.log")"
+
+  if out=$(QUARTERDECK_WEB_PORT=4380 quarterdeck "$home" serve 2>&1); then
+    fail "a separate ledger used the shared page server: $out"
+  fi
+  assert_contains "$out" "port=" "the refusal does not say how to serve a separate ledger: $out"
+  [ ! -e "$home/systemctl.log" ] || fail "a separate ledger touched the shared user services: $(cat "$home/systemctl.log")"
+  pass "a separate ledger reaches the legacy page command and never uses the shared server"
+}
+
 test_suite_wrote_nothing_outside_temp_quarterdeck_home() {
   local err qd_files
   if ! err=$(check_no_writes_outside_quarterdeck_home "$QUARTERDECK_HOME" "$GUARD_LOG" \
@@ -2453,4 +2597,10 @@ test_legacy_config_only_publishes_guards_syncs_and_precedence
 test_legacy_command_and_library_wrappers
 test_legacy_registered_listener_keeps_working_and_migrates_state
 test_isolation_blocks_real_ledger_and_detects_outside_writes
+test_a_second_home_cannot_use_a_claimed_id
+test_a_separate_ledger_or_id_is_allowed
+test_a_claim_is_taken_over_once_its_home_is_gone
+test_a_symlink_to_the_owner_is_the_same_home
+test_only_one_of_many_simultaneous_claims_wins
+test_a_separate_ledger_isolates_every_page_command
 test_suite_wrote_nothing_outside_temp_quarterdeck_home

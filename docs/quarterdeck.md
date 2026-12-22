@@ -29,6 +29,17 @@ Optional `key=value` lines tune it; blank lines and `#` comments are ignored, an
 
 For one release, the old command names (`bin/fm-attention.sh`, `bin/fm-attention-lib.sh`, and `bin/fm-procevent-attention.sh`), the legacy `FM_ATTENTION_*` environment overrides, and any already-registered `attention-<home-id>` listener continue working alongside the `quarterdeck` names.
 
+## One home per id
+
+On one Quarterdeck ledger, a home id belongs to one home.
+The first home to publish or listen under an id claims it, with no setup step, in `<ledger directory>.homes/<home-id>`, a one-line file beside the ledger that holds the owner's path.
+A different home using that id publishes nothing, including permission prompts, and starts no listener; it gets one error that names the owner, and the hold itself is still recorded.
+Give such a home its own ledger with `QUARTERDECK_HOME`, or its own `home-id`.
+A symbolic link to the owner is the same home, and a claim whose directory no longer exists is taken over by the next home to use the id.
+If a home moved while its old directory still exists, delete that id's file and the home claims it again.
+
+To test the hold scripts in a throwaway home, export `QUARTERDECK_HOME` as a temporary directory for every command of that home, so nothing it does can reach the live page.
+
 ## How firstmate talks to Quarterdeck
 
 Firstmate uses only the Quarterdeck command's AXI interface: its `--json` output and exit codes.
@@ -177,6 +188,9 @@ There is one server per machine, shared by every home:
 2. An installed but stopped one is started.
 3. A healthy listener on the port is reused.
 4. Otherwise the server command starts detached under a machine-wide lock, so two homes never start two servers.
+
+That server shows the default ledger.
+A home whose `QUARTERDECK_HOME` names another ledger never uses the service units or port 4380, and needs its own `port` to be served.
 
 ## Limits
 
