@@ -36,7 +36,7 @@ A home whose id [belongs to another home](quarterdeck.md#one-home-per-id) publis
 
 `Approve` allows that prompt once and never "always".
 Any other answer refuses it, and the words are passed to the session.
-A question form whose every question takes one pick gets one card per question on the page, each with that question's options; a single question keeps the one key above, and each further question of a several-question form gets `fm-permission:<home-id>:<prompt-id>:<n>`.
+A question form whose every question takes one pick gets one card per question on the page, each with that question's options; a single question keeps the one key above, and each question of a several-question form gets `fm-permission:<home-id>:<prompt-id>:<n>`, counting from 1.
 The form is answered once, when every question has its answer.
 A question that allows several picks, or an approval of a plan, says to answer it in the session.
 
