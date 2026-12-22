@@ -541,13 +541,29 @@ fm_backlog_pr_note_label() {  # <url>
 # shellcheck disable=SC2034 # Output global, read by the sourcing caller.
 FM_BACKLOG_ARCHIVE_BLOCKED_IDS=
 
-fm_backlog_body_has_captain_resolution() {  # <decoded-body>
+fm_backlog_body_has_captain_resolution() {  # <body-or-shown-body>
   case "$1" in
     *"Resolution recorded by fm-captain-hold."*"Captain decision:"*) return 0 ;;
     *"Resolution recorded by fm-decision-hold."*"Captain decision:"*) return 0 ;;
     *"Resolution recorded by fm-captain-hold."*"Reconciliation evidence:"*) return 0 ;;
   esac
   return 1
+}
+
+# True when the newest resolution block in <decoded-body> records a captain
+# answer or reconciliation evidence (and is not mode `superseded`).
+fm_backlog_body_newest_resolution_is_answer() {  # <decoded-body>
+  printf '%s\n' "$1" | LC_ALL=C awk '
+    /^Resolution recorded by fm-(captain|decision)-hold\.$/ {
+      seen++
+      if (seen > 1) exit
+      in_block = 1
+      next
+    }
+    in_block && /^Resolution mode: superseded$/ { superseded = 1; next }
+    in_block && /^(Captain decision|Reconciliation evidence):$/ { answered = 1; exit }
+    END { exit !(answered && !superseded) }
+  '
 }
 
 # Target task id when the newest resolution block records mode `superseded`.
@@ -574,19 +590,35 @@ fm_backlog_body_superseded_by() {  # <decoded-body>
   printf '%s' "$target"
 }
 
+# A shown scalar field arrives as a JSON-encoded bare string, which decode_json
+# accepts only where the installed JSON::PP defaults allow_nonref on. Older
+# libraries default it off and reject the whole value as "must be object or
+# array", so ask for it explicitly rather than inheriting the local default.
+# Writes raw UTF-8 bytes so codepoints at or below U+00FF are never emitted as
+# latin-1 bytes.
+fm_backlog_decode_shown_value() {  # <shown-field>
+  local value=$1
+  case "$value" in
+    \"*\")
+      printf '%s' "$value" | LC_ALL=C perl -MJSON::PP -e '
+        local $/;
+        my $value = JSON::PP->new->utf8->allow_nonref->decode(<STDIN>);
+        binmode STDOUT, ":raw";
+        utf8::encode($value) if utf8::is_utf8($value);
+        print $value;
+      '
+      ;;
+    *) printf '%s' "$value" ;;
+  esac
+}
+
 fm_backlog_decode_shown_body() {  # <show-output>
-  printf '%s\n' "$1" | sed -n 's/^  body: //p' | head -1 \
-    | LC_ALL=C perl -MJSON::PP -e '
-      local $/;
-      my $shown = <STDIN>;
-      $shown =~ s/\s+\z//;
-      exit 0 if $shown eq "" || $shown eq "-";
-      my $value = $shown =~ /\A"/
-        ? JSON::PP->new->utf8->allow_nonref->decode($shown) : $shown;
-      binmode STDOUT, ":raw";
-      utf8::encode($value) if utf8::is_utf8($value);
-      print $value unless $value eq "-";
-    '
+  local shown value
+  shown=$(printf '%s\n' "$1" | sed -n 's/^  body: //p' | head -1)
+  case "$shown" in ''|-) return 0 ;; esac
+  value=$(fm_backlog_decode_shown_value "$shown") || return 1
+  [ "$value" != '-' ] || return 0
+  printf '%s' "$value"
 }
 
 fm_backlog_show_is_unanswered_captain_question() {  # <show-output>
@@ -608,25 +640,32 @@ fm_backlog_show_is_unanswered_captain_question() {  # <show-output>
   return 0
 }
 
-fm_backlog_markdown_done_keep_from_toml() {  # <toml-file>
+# Section-aware extraction from a .tasks.toml: only the named keys inside the
+# named section, comments stripped. Prints "<key> <value>" lines.
+fm_backlog_toml_section_entries() {  # <toml-file> <section> <key-alternation>
   [ -f "$1" ] || return 0
-  LC_ALL=C awk '
+  LC_ALL=C awk -v section="[$2]" -v keys="^($3)[[:space:]]*=" '
     function trim(v) { sub(/^[[:space:]]+/, "", v); sub(/[[:space:]]+$/, "", v); return v }
     BEGIN { insection = 0 }
     {
       line = $0
       sub(/[[:space:]]*#.*/, "", line)
       line = trim(line)
-      if (line ~ /^\[[^]]+\]$/) { insection = (line == "[markdown]"); next }
+      if (line ~ /^\[[^]]+\]$/) { insection = (line == section); next }
       if (!insection) next
-      if (line ~ /^done_keep[[:space:]]*=/) {
+      if (line ~ keys) {
+        key = line
+        sub(/[[:space:]]*=.*/, "", key)
         sub(/^[^=]*=[[:space:]]*/, "", line)
         gsub(/^"|"$/, "", line); gsub(/^'\''|'\''$/, "", line)
-        print line
-        exit
+        printf "%s %s\n", key, line
       }
     }
   ' "$1"
+}
+
+fm_backlog_markdown_done_keep_from_toml() {  # <toml-file>
+  fm_backlog_toml_section_entries "$1" markdown done_keep | sed -n 's/^done_keep //p' | head -1
 }
 
 # Effective markdown done_keep matching tasks-axi precedence: backlog root
@@ -751,24 +790,7 @@ fm_backlog_body_append_line() {  # <resolved-data-dir> <authorized-data-dir> <id
       || FM_BACKLOG_TRANSITION_ERROR="tasks-axi show $id failed with no output"
     return "$command_status"
   fi
-  # The leading quote selects a JSON-encoded bare string, which is exactly the
-  # value an older JSON::PP rejects unless allow_nonref is asked for, so the
-  # decoder below requests it rather than inheriting the local default. It then
-  # writes bytes, because printing the decoded characters to a stream with no
-  # :raw layer emits a codepoint at or below U+00FF as one latin-1 byte and
-  # silently corrupts the body this rewrites.
-  body=$(printf '%s\n' "$out" | sed -n 's/^  body: //p' | head -1 \
-    | LC_ALL=C perl -MJSON::PP -e '
-      local $/;
-      my $shown = <STDIN>;
-      $shown =~ s/\s+\z//;
-      exit 0 if $shown eq "" || $shown eq "-";
-      my $value = $shown =~ /\A"/
-        ? JSON::PP->new->utf8->allow_nonref->decode($shown) : $shown;
-      binmode STDOUT, ":raw";
-      utf8::encode($value) if utf8::is_utf8($value);
-      print $value unless $value eq "-";
-    ') || {
+  body=$(fm_backlog_decode_shown_body "$out") || {
     FM_BACKLOG_TRANSITION_ERROR="could not decode the task body of $id"
     return 1
   }

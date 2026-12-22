@@ -2493,6 +2493,260 @@ EOF
   pass "verify and teardown refuse still-open, unanswered, missing, and circular supersession targets, and never-answered questions"
 }
 
+# A replacement answered with `answer --release` stays open with no captain hold
+# and a recorded captain answer. Both supersede and verify must accept it,
+# whether the supersession pointer was recorded before or after the release.
+test_superseded_replacement_released_with_answer_release() {
+  local home job work show
+  home=$(make_home superseded-released-replacement)
+  printf 'Proceed with the released work item.\n' > "$home/release-answer.txt"
+
+  # 1. Pointer recorded AFTER `answer --release`.
+  job=sample-rel-after
+  work=sample-rel-after-work
+  mkdir -p "$home/data/$job"
+  tasks_in "$home" add "$job" "Design released after" --kind scout --repo sample --start >/dev/null
+  write_origin_meta "$home" "$job"
+  printf 'done: report complete\n' > "$home/state/$job.status"
+  printf '# Report\n\nReplacement answered via release before supersede.\n' > "$home/data/$job/report.md"
+  run_captain "$home" hold "$job-q1" --title "First question" \
+    --reason "choose approach" --repo sample --origin "$job" >/dev/null
+  run_captain "$home" complete "$job" "$job-q1" >/dev/null
+  tasks_in "$home" add "$work" "Gated work item" --kind ship --repo sample >/dev/null
+  run_captain "$home" hold "$work" --reason "approve implementation" --origin "$job" >/dev/null
+  run_captain "$home" answer "$work" --release --decision-file "$home/release-answer.txt" >/dev/null \
+    || fail "could not release replacement work item $work"
+  run_captain "$home" supersede "$job-q1" --by "$work" >/dev/null 2> "$home/rel-after-sup.err" \
+    || fail "supersede refused an open released replacement: $(cat "$home/rel-after-sup.err")"
+  run_captain "$home" verify "$job" >/dev/null 2> "$home/rel-after-ver.err" \
+    || fail "verify refused an open released replacement: $(cat "$home/rel-after-ver.err")"
+  run_teardown "$home" "$job" >/dev/null 2> "$home/rel-after-td.err" \
+    || fail "teardown refused after released replacement: $(cat "$home/rel-after-td.err")"
+  show=$(tasks_in "$home" show "$work" --full) || fail "released work item $work disappeared"
+  assert_contains "$show" "state: queued" "released work item $work did not stay open and queued"
+  assert_not_contains "$show" "hold_kind: captain" "released work item $work remained captain-held"
+
+  # 2. Pointer recorded BEFORE `answer --release`.
+  job=sample-rel-before
+  work=sample-rel-before-work
+  mkdir -p "$home/data/$job"
+  tasks_in "$home" add "$job" "Design released before" --kind scout --repo sample --start >/dev/null
+  write_origin_meta "$home" "$job"
+  printf 'done: report complete\n' > "$home/state/$job.status"
+  printf '# Report\n\nReplacement answered via release after supersede.\n' > "$home/data/$job/report.md"
+  run_captain "$home" hold "$job-q1" --title "First question" \
+    --reason "choose approach" --repo sample --origin "$job" >/dev/null
+  run_captain "$home" complete "$job" "$job-q1" >/dev/null
+  tasks_in "$home" add "$work" "Gated work item 2" --kind ship --repo sample >/dev/null
+  run_captain "$home" hold "$work" --reason "approve implementation" --origin "$job" >/dev/null
+  run_captain "$home" supersede "$job-q1" --by "$work" >/dev/null 2> "$home/rel-before-sup.err" \
+    || fail "supersede refused an open held work-item replacement: $(cat "$home/rel-before-sup.err")"
+  if run_captain "$home" verify "$job" > "$home/rel-before-held.out" 2> "$home/rel-before-held.err"; then
+    fail "verify accepted a replacement that is still captain-held"
+  fi
+  assert_grep "still open" "$home/rel-before-held.err" \
+    "verify refusal while replacement was still held did not explain why"
+  run_captain "$home" answer "$work" --release --decision-file "$home/release-answer.txt" >/dev/null \
+    || fail "could not release replacement work item $work"
+  run_captain "$home" verify "$job" >/dev/null 2> "$home/rel-before-ver.err" \
+    || fail "verify still refused after replacement was released: $(cat "$home/rel-before-ver.err")"
+  run_teardown "$home" "$job" >/dev/null 2> "$home/rel-before-td.err" \
+    || fail "teardown still refused after replacement was released: $(cat "$home/rel-before-td.err")"
+  show=$(tasks_in "$home" show "$work" --full) || fail "released work item $work disappeared"
+  assert_contains "$show" "state: queued" "released work item $work did not stay open and queued"
+
+  # 3. An open, unheld work item with no recorded captain answer is still refused.
+  tasks_in "$home" add sample-unanswered-open "Ordinary open work" --kind ship --repo sample >/dev/null
+  run_captain "$home" hold sample-open-src --title "Question needing replacement" \
+    --reason "choose one" --repo sample >/dev/null
+  if run_captain "$home" supersede sample-open-src --by sample-unanswered-open \
+    > "$home/unans-open.out" 2> "$home/unans-open.err"; then
+    fail "supersede accepted an open unanswered non-captain work item"
+  fi
+  pass "supersede and verify accept a replacement answered with answer --release both before and after release"
+}
+
+# supersede must never mark unfinished work Done: when the replaced row is open
+# and not a decision-only captain task, supersede refuses and leaves it open and
+# queued, including in the interrupted-retry branch.
+test_supersede_refuses_open_non_decision_work_row() {
+  local home show
+  home=$(make_home supersede-non-decision)
+  tasks_in "$home" add sample-impl-work "Implement feature" --kind ship --repo sample >/dev/null
+  run_captain "$home" hold sample-impl-work --reason "confirm scope before coding" >/dev/null
+  run_captain "$home" hold sample-replacement-q2 --title "Replacement question" \
+    --reason "confirm updated scope" --repo sample >/dev/null
+
+  if run_captain "$home" supersede sample-impl-work --by sample-replacement-q2 \
+    > "$home/non-dec.out" 2> "$home/non-dec.err"; then
+    fail "supersede closed an open ship work row instead of refusing"
+  fi
+  assert_grep "not a decision-only captain task" "$home/non-dec.err" \
+    "supersede refusal on open work row did not explain why"
+  show=$(tasks_in "$home" show sample-impl-work --full) || fail "sample-impl-work disappeared"
+  assert_contains "$show" "state: queued" "refused supersede did not leave the work row queued"
+  assert_contains "$show" "hold_kind: captain" "refused supersede dropped the captain hold"
+  assert_not_contains "$show" "Superseded by:" "refused supersede mutated the work row body"
+
+  # Interrupted-retry branch: even if a supersession block already sits in an
+  # open non-decision row's body, supersede still refuses and does not close it.
+  cat > "$home/interrupted-body.txt" <<'EOF'
+Resolution recorded by fm-captain-hold.
+Resolution mode: superseded
+Superseded by: sample-replacement-q2
+EOF
+  tasks_in "$home" update sample-impl-work --body-file "$home/interrupted-body.txt" >/dev/null
+  if run_captain "$home" supersede sample-impl-work --by sample-replacement-q2 \
+    > "$home/non-dec-retry.out" 2> "$home/non-dec-retry.err"; then
+    fail "supersede closed an open non-decision work row in the interrupted-retry branch"
+  fi
+  show=$(tasks_in "$home" show sample-impl-work --full) || fail "sample-impl-work disappeared after retry"
+  assert_contains "$show" "state: queued" "interrupted-retry refusal did not keep the work row queued"
+  pass "supersede refuses open non-decision work rows and leaves them open and queued"
+}
+
+# When both the replaced row and replacement record an origin and they differ,
+# both supersede and verify refuse; when either has no recorded origin, both
+# accept as today.
+test_supersede_and_verify_check_recorded_origins() {
+  local home job_a job_b
+  home=$(make_home supersede-origins)
+  printf 'Approved choice.\n' > "$home/orig-answer.txt"
+
+  job_a=sample-origin-a
+  job_b=sample-origin-b
+  for j in "$job_a" "$job_b"; do
+    mkdir -p "$home/data/$j"
+    tasks_in "$home" add "$j" "Design $j" --kind scout --repo sample --start >/dev/null
+    write_origin_meta "$home" "$j"
+    printf 'done: report complete\n' > "$home/state/$j.status"
+    printf '# Report\n\nOrigin check %s.\n' "$j" > "$home/data/$j/report.md"
+  done
+
+  run_captain "$home" hold "$job_a-q1" --title "Question for A" \
+    --reason "choose for A" --repo sample --origin "$job_a" >/dev/null
+  run_captain "$home" complete "$job_a" "$job_a-q1" >/dev/null
+  run_captain "$home" hold "$job_b-q1" --title "Question for B" \
+    --reason "choose for B" --repo sample --origin "$job_b" >/dev/null
+  run_captain "$home" answer "$job_b-q1" --decision-file "$home/orig-answer.txt" >/dev/null
+
+  # 1. supersede refuses cross-origin replacement when both rows record an origin.
+  if run_captain "$home" supersede "$job_a-q1" --by "$job_b-q1" \
+    > "$home/orig-sup.out" 2> "$home/orig-sup.err"; then
+    fail "supersede accepted a replacement held for a different origin"
+  fi
+  assert_grep "was held for origin $job_b, not $job_a" "$home/orig-sup.err" \
+    "supersede origin-mismatch refusal did not name both origins"
+
+  # 2. verify refuses a cross-origin pointer present in stored records.
+  cat > "$home/cross-origin-body.txt" <<EOF
+Resolution recorded by fm-captain-hold.
+Resolution mode: superseded
+Superseded by: $job_b-q1
+
+Captain hold origin: $job_a
+EOF
+  tasks_in "$home" update "$job_a-q1" --body-file "$home/cross-origin-body.txt" >/dev/null
+  tasks_in "$home" "done" "$job_a-q1" --no-prune >/dev/null
+  if run_captain "$home" verify "$job_a" > "$home/orig-ver.out" 2> "$home/orig-ver.err"; then
+    fail "verify accepted a supersession pointer to a different recorded origin"
+  fi
+  assert_grep "was held for origin $job_a, but replacement $job_b-q1 was held for origin $job_b" \
+    "$home/orig-ver.err" "verify origin-mismatch refusal did not name both origins"
+  if run_teardown "$home" "$job_a" > "$home/orig-td.out" 2> "$home/orig-td.err"; then
+    fail "teardown proceeded with a cross-origin supersession pointer"
+  fi
+
+  # 3. Replacement with no recorded origin is accepted.
+  job_a=sample-origin-unrec-target
+  mkdir -p "$home/data/$job_a"
+  tasks_in "$home" add "$job_a" "Design unrecorded target" --kind scout --repo sample --start >/dev/null
+  write_origin_meta "$home" "$job_a"
+  printf 'done: report complete\n' > "$home/state/$job_a.status"
+  printf '# Report\n\nUnrecorded target origin.\n' > "$home/data/$job_a/report.md"
+  run_captain "$home" hold "$job_a-q1" --title "Question with origin" \
+    --reason "choose one" --repo sample --origin "$job_a" >/dev/null
+  run_captain "$home" complete "$job_a" "$job_a-q1" >/dev/null
+  run_captain "$home" hold sample-no-origin-target --title "Replacement without origin" \
+    --reason "choose replacement" --repo sample >/dev/null
+  run_captain "$home" answer sample-no-origin-target --decision-file "$home/orig-answer.txt" >/dev/null
+  run_captain "$home" supersede "$job_a-q1" --by sample-no-origin-target >/dev/null \
+    || fail "supersede refused a replacement with no recorded origin"
+  run_captain "$home" verify "$job_a" >/dev/null \
+    || fail "verify refused a replacement with no recorded origin"
+  run_teardown "$home" "$job_a" >/dev/null \
+    || fail "teardown refused a replacement with no recorded origin"
+
+  # 4. Replaced row with no recorded origin is accepted when pointing to a target with an origin.
+  run_captain "$home" hold sample-no-origin-src --title "Legacy question without origin" \
+    --reason "choose legacy" --repo sample >/dev/null
+  run_captain "$home" complete "$job_b" sample-no-origin-src >/dev/null
+  run_captain "$home" supersede sample-no-origin-src --by "$job_b-q1" >/dev/null \
+    || fail "supersede refused a replaced row with no recorded origin"
+  run_captain "$home" verify "$job_b" >/dev/null \
+    || fail "verify refused a replaced row with no recorded origin"
+  run_teardown "$home" "$job_b" >/dev/null \
+    || fail "teardown refused a replaced row with no recorded origin"
+  pass "supersede and verify refuse mismatched recorded origins and accept unrecorded origins"
+}
+
+# Rewriting an archived row in done-archive.md must serialize with tasks-axi's
+# `<backlog>.lock` so concurrent prunes are not lost, and preserve the archive's
+# original file mode even under umask 077.
+test_archived_supersede_serializes_backlog_lock_and_preserves_mode() {
+  local home job archive lockfile sup_pid sup_rc mode
+  home=$(make_home archive-lock-mode)
+  archive="$home/data/done-archive.md"
+  lockfile="$home/data/backlog.md.lock"
+  job=sample-arch-lock
+  mkdir -p "$home/data/$job"
+  tasks_in "$home" add "$job" "Design archived lock test" --kind scout --repo sample --start >/dev/null
+  write_origin_meta "$home" "$job"
+  printf 'done: report complete\n' > "$home/state/$job.status"
+  printf '# Report\n\nArchived lock test.\n' > "$home/data/$job/report.md"
+  run_captain "$home" hold "$job-q1" --title "Archived question" \
+    --reason "choose one" --repo sample --origin "$job" >/dev/null
+  run_captain "$home" complete "$job" "$job-q1" >/dev/null
+  run_captain "$home" hold "$job-q2" --title "Replacement question" \
+    --reason "choose two" --repo sample --origin "$job" >/dev/null
+  printf 'Option two.\n' > "$home/lock-answer.txt"
+  run_captain "$home" answer "$job-q2" --decision-file "$home/lock-answer.txt" >/dev/null
+
+  perl -0pi -e 's/done_keep = 10/done_keep = 0/' "$home/.tasks.toml"
+  tasks_in "$home" "done" "$job-q1" >/dev/null
+  chmod 0644 "$archive"
+
+  # Hold tasks-axi's backlog lock while supersede runs; simulate a concurrent
+  # prune appending another row to done-archive.md before the lock is released.
+  ( set -C; printf '%s\n' "$$" > "$lockfile" ) || fail "could not acquire fixture backlog lock"
+  ( umask 077; run_captain "$home" supersede "$job-q1" --by "$job-q2" \
+    > "$home/lock-sup.out" 2> "$home/lock-sup.err" ) &
+  sup_pid=$!
+  sleep 0.3
+  if grep -q "Superseded by: $job-q2" "$archive"; then
+    rm -f -- "$lockfile"
+    wait "$sup_pid" || true
+    fail "supersede rewrote done-archive.md while backlog.md.lock was held"
+  fi
+  printf '\n- [x] sample-concurrent-archived Concurrent pruned row (repo: sample)\n' >> "$archive"
+  rm -f -- "$lockfile"
+  sup_rc=0
+  wait "$sup_pid" || sup_rc=$?
+  [ "$sup_rc" -eq 0 ] \
+    || fail "supersede failed after backlog.md.lock was released: $(cat "$home/lock-sup.err")"
+  assert_absent "$lockfile" "supersede left backlog.md.lock behind"
+  assert_grep "Superseded by: $job-q2" "$archive" \
+    "supersede did not record its pointer after waiting for backlog.md.lock"
+  assert_grep "sample-concurrent-archived" "$archive" \
+    "supersede overwrote a row appended to done-archive.md before the lock cleared"
+  mode=$(perl -e 'my @st = stat($ARGV[0]) or exit 1; printf "%04o\n", $st[2] & 07777' "$archive")
+  [ "$mode" = "0644" ] \
+    || fail "archived supersede changed done-archive.md mode from 0644 to $mode"
+  run_captain "$home" verify "$job" >/dev/null \
+    || fail "verify failed after serialized archived supersede"
+  pass "archived supersede serializes on backlog.md.lock and preserves done-archive.md file mode"
+}
+
 
 test_hold_origins_follow_backend_holds
 test_interrupted_origin_move_does_not_inherit_the_previous_answer
@@ -2525,3 +2779,7 @@ test_archived_answered_hold_still_satisfies_the_gate
 test_archived_answer_in_a_user_configured_archive_satisfies_the_gate
 test_archived_replaced_question_passes_after_supersede
 test_superseded_question_target_refusals
+test_superseded_replacement_released_with_answer_release
+test_supersede_refuses_open_non_decision_work_row
+test_supersede_and_verify_check_recorded_origins
+test_archived_supersede_serializes_backlog_lock_and_preserves_mode

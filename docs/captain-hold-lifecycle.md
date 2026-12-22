@@ -146,8 +146,8 @@ An expired deferral therefore remains answerable.
 ### Superseding a replaced call (`supersede`)
 
 When a later captain question replaces an earlier one, `supersede <task-id> --by <replacement-id>` records `Resolution mode: superseded` and `Superseded by: <replacement-id>` on the replaced row.
-It closes an open replaced hold and settles its parent-channel decision and Quarterdeck item, and it also updates a replaced row that is already closed or already moved into the markdown Done archive.
-It refuses self-reference, cycles, missing or open non-captain targets, unanswered closed targets, non-captain source rows, already-resolved closed rows, and pointing an already-superseded row at a different target.
+It closes an open decision-only (`kind: captain`) replaced hold and settles its parent-channel decision and Quarterdeck item, and it also updates a replaced row that is already closed or already moved into the markdown Done archive.
+It refuses self-reference, cycles, missing or open non-captain/unanswered targets, unanswered closed targets, open non-decision source rows, non-captain source rows, already-resolved closed rows, mismatched recorded origins when both rows record one, and pointing an already-superseded row at a different target.
 An exact retry is idempotent.
 
 An unanswered captain question carrying neither a recorded resolution nor a `Superseded by:` pointer is blocked from archiving: `bin/fm-tasks-axi.sh done`/`close` refuses to close it, `bin/fm-tasks-axi.sh prune` refuses to archive it, and Done retention triggered by closing another task skips pruning (`--no-prune`) with a plain reason on stderr.
@@ -166,7 +166,7 @@ A durable entry is an open task with captain-hold annotations (including a date-
 For an open task without those annotations, a leading hold-set stamp above the resolution is refused: the answer alone cannot establish durability while the hold or release normalization is incomplete.
 A Done task still requires a recorded resolution, but is not subject to that stamp refusal.
 An answered entry that markdown Done retention moved into the configured Done archive still counts, while an archived close with no recorded answer does not.
-A closed entry carrying `Resolution mode: superseded` and `Superseded by: <target-id>` (live or archived) counts only when its replacement target chain ends in a row closed with a recorded captain answer; a missing, still open, unanswered, or circular target refuses.
+A closed entry carrying `Resolution mode: superseded` and `Superseded by: <target-id>` (live or archived) counts only when its replacement target chain ends in a row carrying a recorded captain answer (closed, or open and no longer captain-held, such as after `answer --release`); a missing, still held, unanswered, origin-mismatched, or circular target refuses.
 The origin is never its own inventory entry, so a hold that failed cannot be vouched for by the origin row.
 For a historical inventory that names its own origin, hold a separate captain task with `--origin`, replace only the invalid entry in the final `decision_keys=` line of the origin metadata with that task id while preserving all other entries, and re-run `complete`.
 An entry whose recorded origin differs from the one being completed is refused, comparing backend identities rather than alias spellings.
@@ -609,7 +609,7 @@ The suite does not test the accepted merge-to-cleanup re-hold window or asynchro
 - `test_hold_origins_follow_backend_holds` exercises lookup, backend-hold, and origin-write failures for new, active, and released holds, including secondmate publication and retry deduplication.
 - `test_interrupted_origin_move_does_not_inherit_the_previous_answer` exercises failed restoration, TERM interruption, active and expired holds, earlier-answer replay, and normal released-work completion against the [hold failure semantics](#creating-a-hold-hold) and inventory checks above.
 - An answered call that markdown Done retention moved into the Done archive still passes `verify`, `complete`, and scout teardown, while an archived close carrying no recorded answer still refuses teardown, and an attested call found nowhere is refused by name.
-- `tests/fm-captain-hold-teardown.test.sh` and `tests/fm-tasks-axi.test.sh` also prove superseding an archived or live replaced question with `supersede --by`, verifying that `verify`, `complete`, and teardown pass once the replacement is closed with a recorded answer while missing, still open, unanswered, and circular targets refuse, and that archiving an unanswered captain question without a pointer is refused or skipped with a plain reason.
+- `tests/fm-captain-hold-teardown.test.sh` and `tests/fm-tasks-axi.test.sh` also prove superseding an archived or live replaced question with `supersede --by`, verifying that `verify`, `complete`, and teardown pass once the replacement carries a recorded captain answer (closed or released with `answer --release`) while missing, still held, unanswered, origin-mismatched, and circular targets refuse, open non-decision work rows are refused without closing unfinished work, archived rewrites serialize on the backlog lock while preserving mode, and archiving an unanswered captain question without a pointer is refused or skipped with a plain reason.
 
 ### Answers, stamps, and deferral
 
