@@ -23,12 +23,18 @@
 #                     discards, or stashes anything: commits, uncommitted
 #                     changes, and task records stay so resume can relaunch
 #                     them. Active validation runs are reported and never
-#                     aborted. Any worker that cannot be stopped is reported by
-#                     name; the hold still stands and this command exits 1.
+#                     aborted; a run state that cannot be read is reported as
+#                     unknown. Spawns already in flight are waited for first
+#                     (FM_ESTATE_HOLD_SPAWN_WAIT seconds, default 300). Any
+#                     worker that cannot be stopped, or spawn still in flight,
+#                     is reported by name; the hold still stands and this
+#                     command exits 1.
 #
 # The second mate's own session stays up in both modes so it can still be
-# talked to. Repeating hold in the same mode, or resuming a mate that is not on
-# hold, changes nothing and says so (exit 0). Changing finish to stop works.
+# talked to. Repeating hold --mode stop retries the exit for workers still
+# running, keeping the record's actor, time, and reason. Otherwise repeating
+# hold in the same mode, or resuming a mate that is not on hold, changes
+# nothing and says so (exit 0). Changing finish to stop works.
 # resume removes the hold record and lists the workers that stop ended without
 # relaunching them.
 #
@@ -40,7 +46,8 @@
 # Exit status:
 #   0  success (including no-op repeat commands)
 #   1  operational failure (unknown/remote mate, unsafe home, corrupt record,
-#      or one or more workers failed to stop in stop mode - hold still stands)
+#      or one or more workers or in-flight spawns were not stopped in stop mode
+#      - hold still stands)
 #   2  usage error
 set -eu
 
@@ -78,8 +85,6 @@ command -v jq >/dev/null 2>&1 || die "jq not found"
 . "$SCRIPT_DIR/fm-backend.sh"
 # shellcheck source=bin/fm-wake-lib.sh
 . "$SCRIPT_DIR/fm-wake-lib.sh"
-# shellcheck source=bin/fm-nm-run-lib.sh
-. "$SCRIPT_DIR/fm-nm-run-lib.sh"
 # shellcheck source=bin/fm-estate-hold-lib.sh
 . "$SCRIPT_DIR/fm-estate-hold-lib.sh"
 
@@ -137,6 +142,26 @@ resolve_mate() {  # <mate-id>
   if [ -L "$MATE_STATE" ]; then
     die "second mate '$mate' state directory is a symlink: $MATE_STATE"
   fi
+}
+
+# fm-spawn.sh holds state/.spawn-<id>.lock from before its hold check until it
+# exits, so a free lock means that spawn either finished or will see the record.
+# Sets SPAWN_INFLIGHT to the newline-terminated ids still locked at the deadline.
+wait_for_inflight_spawns() {  # <mate-state>
+  local lock id left wait=${FM_ESTATE_HOLD_SPAWN_WAIT:-300}
+  local deadline=$((SECONDS + wait))
+  SPAWN_INFLIGHT=
+  for lock in "$1"/.spawn-*.lock; do
+    [ -e "$lock" ] || [ -L "$lock" ] || continue
+    left=$((deadline - SECONDS))
+    [ "$left" -gt 0 ] || left=0
+    if fm_lock_acquire_wait_max "$lock" "$left"; then
+      fm_lock_release "$lock" || true
+    else
+      id=${lock##*/.spawn-}
+      SPAWN_INFLIGHT="${SPAWN_INFLIGHT}${id%.lock}"$'\n'
+    fi
+  done
 }
 
 first_line_clean() {  # <text>
@@ -285,9 +310,9 @@ cmd_status() {
 cmd_hold() {
   local mate='' mode=finish actor='' reason='' has_reason=0 json=0
   local prev_rc=0 prev_mode='' prev_stopped_json='[]' changed_from=''
-  local set_at set_at_epoch meta task_id kind ctrl_out ctrl_rc err_line
+  local set_at set_at_epoch meta task_id task_ids='' kind ctrl_out ctrl_err_file ctrl_rc err_line
   local stopped_json newly_stopped_json='[]' failed_json='[]' validations_json='[]'
-  local failed_count=0 newly_stopped_count=0
+  local failed_count=0 newly_stopped_count=0 retry=0 changed=true val_rc
   while [ "$#" -gt 0 ]; do
     case "$1" in
       --mode)
@@ -333,36 +358,21 @@ cmd_hold() {
   case "$prev_rc" in
     0)
       if [ "$FM_ESTATE_HOLD_MODE" = "$mode" ]; then
-        fm_estate_hold_running_workers "$MATE_STATE"
-        release_mate_lock
-        if [ "$json" -eq 1 ]; then
-          jq -cn \
-            --arg mate "$mate" --arg mode "$FM_ESTATE_HOLD_MODE" \
-            --arg actor "$FM_ESTATE_HOLD_ACTOR" --arg set_at "$FM_ESTATE_HOLD_SET_AT" \
-            --argjson set_at_epoch "$FM_ESTATE_HOLD_SET_AT_EPOCH" \
-            --arg has_reason "$FM_ESTATE_HOLD_HAS_REASON" --arg reason "$FM_ESTATE_HOLD_REASON" \
-            --argjson running "$FM_ESTATE_HOLD_RUNNING_COUNT" \
-            --argjson running_workers "$FM_ESTATE_HOLD_RUNNING_JSON" \
-            --argjson stopped_workers "$FM_ESTATE_HOLD_STOPPED_JSON" \
-            '{schema:"fm-estate-hold.hold.v1", changed:false, mate:$mate, held:true,
-              mode:$mode, actor:$actor, set_at:$set_at, set_at_epoch:$set_at_epoch,
-              reason:(if $has_reason == "1" then $reason else null end),
-              running:$running, running_workers:$running_workers,
-              stopped_workers:$stopped_workers, newly_stopped:[], failed_workers:[], active_validations:[]}'
-        else
-          printf 'unchanged: %s is already on hold (mode=%s, actor=%s, since=%s, running=%s)\n' \
-            "$mate" "$FM_ESTATE_HOLD_MODE" "$FM_ESTATE_HOLD_ACTOR" "$FM_ESTATE_HOLD_SET_AT" "$FM_ESTATE_HOLD_RUNNING_COUNT"
-        fi
-        return 0
-      fi
-      prev_mode=$FM_ESTATE_HOLD_MODE
-      changed_from=$prev_mode
-      prev_stopped_json=$FM_ESTATE_HOLD_STOPPED_JSON
-      # Preserve existing reason when changing mode without specifying a new reason.
-      if [ "$has_reason" -eq 0 ] && [ "$FM_ESTATE_HOLD_HAS_REASON" = 1 ]; then
-        has_reason=1
+        retry=1
+        actor=$FM_ESTATE_HOLD_ACTOR
+        set_at=$FM_ESTATE_HOLD_SET_AT
+        set_at_epoch=$FM_ESTATE_HOLD_SET_AT_EPOCH
+        has_reason=$FM_ESTATE_HOLD_HAS_REASON
         reason=$FM_ESTATE_HOLD_REASON
+      else
+        changed_from=$FM_ESTATE_HOLD_MODE
+        # Preserve existing reason when changing mode without specifying a new reason.
+        if [ "$has_reason" -eq 0 ] && [ "$FM_ESTATE_HOLD_HAS_REASON" = 1 ]; then
+          has_reason=1
+          reason=$FM_ESTATE_HOLD_REASON
+        fi
       fi
+      prev_stopped_json=$FM_ESTATE_HOLD_STOPPED_JSON
       ;;
     1) ;;
     *)
@@ -371,84 +381,127 @@ cmd_hold() {
       ;;
   esac
 
-  set_at=$(date -u +%Y-%m-%dT%H:%M:%SZ)
-  set_at_epoch=$(date +%s)
   stopped_json=$prev_stopped_json
 
-  # Write the hold record FIRST so no new ship/scout spawns or stop-mode
-  # relaunches can race while stop is exiting running workers.
-  if ! fm_estate_hold_write "$MATE_STATE" "$mode" "$actor" "$set_at" "$set_at_epoch" \
-    "$has_reason" "$reason" "$stopped_json"; then
-    release_mate_lock
-    die "$FM_ESTATE_HOLD_ERROR"
+  # Write the hold record FIRST so every spawn or relaunch that checks it from
+  # here on is deferred; stop mode then waits out the ones already past it.
+  if [ "$retry" -eq 0 ]; then
+    set_at=$(date -u +%Y-%m-%dT%H:%M:%SZ)
+    set_at_epoch=$(date +%s)
+    if ! fm_estate_hold_write "$MATE_STATE" "$mode" "$actor" "$set_at" "$set_at_epoch" \
+      "$has_reason" "$reason" "$stopped_json"; then
+      release_mate_lock
+      die "$FM_ESTATE_HOLD_ERROR"
+    fi
   fi
 
   if [ "$mode" = stop ]; then
-    for meta in "$MATE_STATE"/*.meta; do
-      [ -f "$meta" ] && [ ! -L "$meta" ] || continue
-      kind=$(fm_meta_get "$meta" kind)
-      [ "$kind" != secondmate ] || continue
-      task_id=$(basename "$meta" .meta)
-
-      # Report active validation runs without aborting them.
-      if fm_estate_hold_active_validation "$SCRIPT_DIR" "$MATE_HOME" "$MATE_STATE" "$task_id"; then
-        validations_json=$(jq -cn --argjson list "$validations_json" \
-          --arg task "$task_id" --arg run "$FM_ESTATE_HOLD_VAL_RUN_ID" --arg status "$FM_ESTATE_HOLD_VAL_STATUS" \
-          '$list + [{task:$task, run_id:$run, status:$status}]')
-        if [ "$json" -eq 0 ]; then
-          printf 'validation-active: %s run=%s status=%s (left running; not aborted)\n' \
-            "$task_id" "$FM_ESTATE_HOLD_VAL_RUN_ID" "$FM_ESTATE_HOLD_VAL_STATUS"
-        fi
-      fi
-
-      # Exit the worker through bin/fm-control.sh <task> exit. Never tear down,
-      # force, discard, or stash anything.
-      ctrl_rc=0
-      ctrl_out=$(env -u FM_STATE_OVERRIDE -u FM_DATA_OVERRIDE -u FM_CONFIG_OVERRIDE -u FM_PROJECTS_OVERRIDE \
-        FM_HOME="$MATE_HOME" FM_ROOT_OVERRIDE="$FM_ROOT" \
-        "$SCRIPT_DIR/fm-control.sh" "$task_id" exit 2>&1) || ctrl_rc=$?
-      if [ "$ctrl_rc" -eq 0 ]; then
-        case "$ctrl_out" in
-          "stopped $task_id"*|"stopped "*)
-            newly_stopped_count=$((newly_stopped_count + 1))
-            newly_stopped_json=$(jq -cn --argjson list "$newly_stopped_json" --arg id "$task_id" '$list + [$id]')
-            stopped_json=$(jq -cn --argjson list "$stopped_json" --arg id "$task_id" '($list + [$id]) | unique')
-            if [ "$json" -eq 0 ]; then
-              printf 'stopped: %s\n' "$task_id"
-            fi
-            ;;
-          "already-stopped "*|"endpoint-gone "*)
-            ;;
-          *)
-            newly_stopped_count=$((newly_stopped_count + 1))
-            newly_stopped_json=$(jq -cn --argjson list "$newly_stopped_json" --arg id "$task_id" '$list + [$id]')
-            stopped_json=$(jq -cn --argjson list "$stopped_json" --arg id "$task_id" '($list + [$id]) | unique')
-            if [ "$json" -eq 0 ]; then
-              printf 'stopped: %s\n' "$task_id"
-            fi
-            ;;
-        esac
-      else
-        failed_count=$((failed_count + 1))
-        err_line=$(first_line_clean "$ctrl_out")
-        [ -n "$err_line" ] || err_line="fm-control exit failed (exit $ctrl_rc)"
-        failed_json=$(jq -cn --argjson list "$failed_json" --arg id "$task_id" --arg err "$err_line" \
-          '$list + [{task:$id, error:$err}]')
-        if [ "$json" -eq 0 ]; then
-          printf 'stop-failed: %s: %s\n' "$task_id" "$err_line" >&2
-        fi
+    wait_for_inflight_spawns "$MATE_STATE"
+    for task_id in $SPAWN_INFLIGHT; do
+      failed_count=$((failed_count + 1))
+      err_line="spawn still in flight; not stopped"
+      failed_json=$(jq -cn --argjson list "$failed_json" --arg id "$task_id" --arg err "$err_line" \
+        '$list + [{task:$id, error:$err}]')
+      if [ "$json" -eq 0 ]; then
+        printf 'stop-failed: %s: %s\n' "$task_id" "$err_line" >&2
       fi
     done
-
-    # Persist accumulated stopped_workers into the hold record.
-    if [ "$newly_stopped_count" -gt 0 ]; then
-      fm_estate_hold_write "$MATE_STATE" "$mode" "$actor" "$set_at" "$set_at_epoch" \
-        "$has_reason" "$reason" "$stopped_json" || {
-        release_mate_lock
-        die "$FM_ESTATE_HOLD_ERROR"
-      }
+    if [ "$retry" -eq 1 ]; then
+      fm_estate_hold_running_workers "$MATE_STATE"
+      task_ids=$FM_ESTATE_HOLD_RUNNING_LIST
+    else
+      for meta in "$MATE_STATE"/*.meta; do
+        [ -f "$meta" ] && [ ! -L "$meta" ] || continue
+        kind=$(fm_meta_get "$meta" kind)
+        [ "$kind" != secondmate ] || continue
+        task_ids="${task_ids}$(basename "$meta" .meta)"$'\n'
+      done
     fi
   fi
+
+  if [ "$retry" -eq 1 ] && [ -z "$task_ids" ] && [ "$failed_count" -eq 0 ]; then
+    fm_estate_hold_running_workers "$MATE_STATE"
+    release_mate_lock
+    if [ "$json" -eq 1 ]; then
+      jq -cn \
+        --arg mate "$mate" --arg mode "$mode" \
+        --arg actor "$actor" --arg set_at "$set_at" \
+        --argjson set_at_epoch "$set_at_epoch" \
+        --arg has_reason "$has_reason" --arg reason "$reason" \
+        --argjson running "$FM_ESTATE_HOLD_RUNNING_COUNT" \
+        --argjson running_workers "$FM_ESTATE_HOLD_RUNNING_JSON" \
+        --argjson stopped_workers "$stopped_json" \
+        '{schema:"fm-estate-hold.hold.v1", changed:false, mate:$mate, held:true,
+          mode:$mode, actor:$actor, set_at:$set_at, set_at_epoch:$set_at_epoch,
+          reason:(if $has_reason == "1" then $reason else null end),
+          running:$running, running_workers:$running_workers,
+          stopped_workers:$stopped_workers, newly_stopped:[], failed_workers:[], active_validations:[]}'
+    else
+      printf 'unchanged: %s is already on hold (mode=%s, actor=%s, since=%s, running=%s)\n' \
+        "$mate" "$mode" "$actor" "$set_at" "$FM_ESTATE_HOLD_RUNNING_COUNT"
+    fi
+    return 0
+  fi
+
+  for task_id in $task_ids; do
+    case $'\n'"${SPAWN_INFLIGHT:-}" in *$'\n'"$task_id"$'\n'*) continue ;; esac
+
+    # Report active validation runs without aborting them.
+    val_rc=0
+    fm_estate_hold_active_validation "$SCRIPT_DIR" "$MATE_HOME" "$MATE_STATE" "$task_id" || val_rc=$?
+    if [ "$val_rc" -eq 0 ]; then
+      validations_json=$(jq -cn --argjson list "$validations_json" \
+        --arg task "$task_id" --arg run "$FM_ESTATE_HOLD_VAL_RUN_ID" --arg status "$FM_ESTATE_HOLD_VAL_STATUS" \
+        '$list + [{task:$task, run_id:$run, status:$status}]')
+      if [ "$json" -eq 0 ]; then
+        printf 'validation-active: %s run=%s status=%s (left running; not aborted)\n' \
+          "$task_id" "$FM_ESTATE_HOLD_VAL_RUN_ID" "$FM_ESTATE_HOLD_VAL_STATUS"
+      fi
+    elif [ "$val_rc" -eq 2 ]; then
+      validations_json=$(jq -cn --argjson list "$validations_json" --arg task "$task_id" \
+        '$list + [{task:$task, run_id:null, status:"unknown"}]')
+      if [ "$json" -eq 0 ]; then
+        printf 'validation-unknown: %s (validation state could not be read; nothing aborted)\n' "$task_id"
+      fi
+    fi
+
+    # Exit the worker through bin/fm-control.sh <task> exit. Never tear down,
+    # force, discard, or stash anything.
+    ctrl_rc=0
+    ctrl_err_file=$(mktemp "$MATE_STATE/.estate-hold-exit.XXXXXX") \
+      || die "cannot create temporary file in $MATE_STATE"
+    ctrl_out=$(env -u FM_STATE_OVERRIDE -u FM_DATA_OVERRIDE -u FM_CONFIG_OVERRIDE -u FM_PROJECTS_OVERRIDE \
+      FM_HOME="$MATE_HOME" FM_ROOT_OVERRIDE="$FM_ROOT" \
+      "$SCRIPT_DIR/fm-control.sh" "$task_id" exit 2>"$ctrl_err_file") || ctrl_rc=$?
+    err_line=$(first_line_clean "$(cat "$ctrl_err_file")")
+    rm -f -- "$ctrl_err_file"
+    if [ "$ctrl_rc" -eq 0 ]; then
+      case "$ctrl_out" in
+        "stopped "*)
+          newly_stopped_count=$((newly_stopped_count + 1))
+          newly_stopped_json=$(jq -cn --argjson list "$newly_stopped_json" --arg id "$task_id" '$list + [$id]')
+          stopped_json=$(jq -cn --argjson list "$stopped_json" --arg id "$task_id" '($list + [$id]) | unique')
+          fm_estate_hold_write "$MATE_STATE" "$mode" "$actor" "$set_at" "$set_at_epoch" \
+            "$has_reason" "$reason" "$stopped_json" || {
+            release_mate_lock
+            die "$FM_ESTATE_HOLD_ERROR"
+          }
+          if [ "$json" -eq 0 ]; then
+            printf 'stopped: %s\n' "$task_id"
+          fi
+          ;;
+      esac
+    else
+      failed_count=$((failed_count + 1))
+      [ -n "$err_line" ] || err_line="fm-control exit failed (exit $ctrl_rc)"
+      failed_json=$(jq -cn --argjson list "$failed_json" --arg id "$task_id" --arg err "$err_line" \
+        '$list + [{task:$id, error:$err}]')
+      if [ "$json" -eq 0 ]; then
+        printf 'stop-failed: %s: %s\n' "$task_id" "$err_line" >&2
+      fi
+    fi
+  done
+  [ "$retry" -eq 0 ] || [ "$newly_stopped_count" -gt 0 ] || changed=false
 
   fm_estate_hold_running_workers "$MATE_STATE"
   release_mate_lock
@@ -464,7 +517,8 @@ cmd_hold() {
       --argjson newly_stopped "$newly_stopped_json" \
       --argjson failed_workers "$failed_json" \
       --argjson active_validations "$validations_json" \
-      '{schema:"fm-estate-hold.hold.v1", changed:true, mate:$mate, held:true,
+      --argjson changed "$changed" \
+      '{schema:"fm-estate-hold.hold.v1", changed:$changed, mate:$mate, held:true,
         mode:$mode, changed_from:(if $changed_from == "" then null else $changed_from end),
         actor:$actor, set_at:$set_at, set_at_epoch:$set_at_epoch,
         reason:(if $has_reason == "1" then $reason else null end),

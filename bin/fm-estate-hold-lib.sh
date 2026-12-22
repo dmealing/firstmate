@@ -26,7 +26,6 @@
 # Requires bin/fm-backend.sh (for fm_meta_get, fm_backend_of_meta,
 # fm_backend_target_of_meta, fm_backend_on_meta_socket, fm_backend_agent_state,
 # fm_backend_target_exists) when calling fm_estate_hold_running_workers.
-# Requires bin/fm-nm-run-lib.sh when calling fm_estate_hold_active_validation.
 # No side effects on source. set -u / set -e safe. Bash 3.2 compatible.
 
 # shellcheck disable=SC2034 # Globals are read by sourcing callers.
@@ -260,15 +259,14 @@ fm_estate_hold_running_workers() {  # <state-dir>
 }
 
 # Read-only check for an active no-mistakes validation run on one task.
-# Never aborts, mutates, or starts a daemon.
+# Never aborts, mutates, or calls no-mistakes or its daemon.
 # Returns 0 when an active validation run is found, setting:
 #   FM_ESTATE_HOLD_VAL_RUN_ID
 #   FM_ESTATE_HOLD_VAL_STATUS
-# Returns 1 otherwise.
+# Returns 1 when there is none, and 2 when the state cannot be read.
 fm_estate_hold_active_validation() {  # <script-dir> <mate-home> <mate-state> <task-id>
   local script_dir=$1 mate_home=$2 mate_state=$3 task_id=$4
-  local meta="$mate_state/$task_id.meta" kind branch wt val_json avail status awaiting run_id
-  local nm_out nm_branch nm_status nm_id
+  local meta="$mate_state/$task_id.meta" kind branch val_json reading status awaiting run_id
   FM_ESTATE_HOLD_VAL_RUN_ID=
   FM_ESTATE_HOLD_VAL_STATUS=
   [ -f "$meta" ] && [ ! -L "$meta" ] || return 1
@@ -277,48 +275,26 @@ fm_estate_hold_active_validation() {  # <script-dir> <mate-home> <mate-state> <t
   branch=$(fm_meta_get "$meta" branch)
   [ -n "$branch" ] || return 1
 
-  # Path 1: read-only SQLite via fm-fleet-read.sh validation (zero daemon calls).
-  if [ -x "$script_dir/fm-fleet-read.sh" ] && command -v jq >/dev/null 2>&1; then
-    if val_json=$(FM_HOME="$mate_home" FM_STATE_OVERRIDE="$mate_state" \
-      "$script_dir/fm-fleet-read.sh" validation "$task_id" 2>/dev/null); then
-      avail=$(printf '%s\n' "$val_json" | jq -r '.available // false' 2>/dev/null || printf 'false')
-      if [ "$avail" = true ]; then
-        status=$(printf '%s\n' "$val_json" | jq -r '.run.status // ""' 2>/dev/null || true)
-        awaiting=$(printf '%s\n' "$val_json" | jq -r '.awaiting_step // ""' 2>/dev/null || true)
-        run_id=$(printf '%s\n' "$val_json" | jq -r '.run.id // ""' 2>/dev/null || true)
-        case "$status" in
-          pending|running|fixing|ci|awaiting_approval|fix_review)
-            FM_ESTATE_HOLD_VAL_RUN_ID=${run_id:-unknown}
-            FM_ESTATE_HOLD_VAL_STATUS=$status
-            return 0
-            ;;
-        esac
-        if [ -n "$awaiting" ]; then
-          FM_ESTATE_HOLD_VAL_RUN_ID=${run_id:-unknown}
-          FM_ESTATE_HOLD_VAL_STATUS="awaiting:$awaiting"
-          return 0
-        fi
-        return 1
-      fi
-    fi
-  fi
-
-  # Path 2: bounded read-only CLI check when SQLite state is absent or unreadable.
-  wt=$(fm_meta_get "$meta" worktree)
-  if [ -n "$wt" ] && [ -d "$wt" ] && command -v no-mistakes >/dev/null 2>&1 \
-    && declare -F fm_nm_run_checked >/dev/null 2>&1; then
-    nm_out=$(FM_HOME="$mate_home" FM_CONFIG_OVERRIDE="$mate_home/config" \
-      fm_nm_run_checked "$wt" 5 axi status) || nm_out=
-    if [ -n "$nm_out" ] && fm_nm_run_is_active "$nm_out"; then
-      nm_branch=$(fm_nm_strip_quotes "$(fm_nm_field "$nm_out" branch)")
-      if [ -z "$nm_branch" ] || [ "$nm_branch" = "$branch" ]; then
-        nm_id=$(fm_nm_strip_quotes "$(fm_nm_field "$nm_out" id)")
-        nm_status=$(fm_nm_strip_quotes "$(fm_nm_field "$nm_out" status)")
-        FM_ESTATE_HOLD_VAL_RUN_ID=${nm_id:-unknown}
-        FM_ESTATE_HOLD_VAL_STATUS=${nm_status:-active}
-        return 0
-      fi
-    fi
-  fi
-  return 1
+  val_json=$(FM_HOME="$mate_home" FM_STATE_OVERRIDE="$mate_state" \
+    "$script_dir/fm-fleet-read.sh" validation "$task_id" 2>/dev/null) || return 2
+  reading=$(printf '%s\n' "$val_json" | jq -r 'if .available then "available" else .reason end' 2>/dev/null) || return 2
+  case "$reading" in
+    available) ;;
+    no-runs|no-state) return 1 ;;
+    *) return 2 ;;
+  esac
+  status=$(printf '%s\n' "$val_json" | jq -r '.run.status // ""' 2>/dev/null || true)
+  awaiting=$(printf '%s\n' "$val_json" | jq -r '.awaiting_step // ""' 2>/dev/null || true)
+  run_id=$(printf '%s\n' "$val_json" | jq -r '.run.id // ""' 2>/dev/null || true)
+  case "$status" in
+    pending|running|fixing|ci|awaiting_approval|fix_review)
+      FM_ESTATE_HOLD_VAL_RUN_ID=${run_id:-unknown}
+      FM_ESTATE_HOLD_VAL_STATUS=$status
+      return 0
+      ;;
+  esac
+  [ -n "$awaiting" ] || return 1
+  FM_ESTATE_HOLD_VAL_RUN_ID=${run_id:-unknown}
+  FM_ESTATE_HOLD_VAL_STATUS="awaiting:$awaiting"
+  return 0
 }

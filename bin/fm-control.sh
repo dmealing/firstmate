@@ -1589,9 +1589,9 @@ do_relaunch() {
       if [ -n "$RELAUNCH_BRIEF" ] && [ -f "$BRIEF_PRIOR" ]; then
         cp -p "$BRIEF_PRIOR" "$RELAUNCH_BRIEF" 2>/dev/null || true
       fi
-      journal_write "failed:$RELAUNCH_PHASE" "${CHECKPOINT_LINES[@]}" "$note_line" "rollback=deferred-at-capacity" || true
+      journal_write "failed:$RELAUNCH_PHASE" "${CHECKPOINT_LINES[@]}" "$note_line" "rollback=deferred" || true
       RELAUNCH_ACTIVE=0
-      echo "deferred: relaunch of $ID waits for its project's capacity admission; no agent is running, its work is preserved at $WT, and its instructions were restored unchanged" >&2
+      echo "deferred: relaunch of $ID was deferred, for the reason in the deferred: line above; no agent is running, its work is preserved at $WT, and its instructions were restored unchanged" >&2
       exit "$FM_PROJECT_CAPACITY_DEFER_EXIT"
     fi
     die "the replacement agent for $ID could not be launched on $TARGET_HARNESS"

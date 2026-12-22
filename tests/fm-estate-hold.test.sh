@@ -375,7 +375,66 @@ test_stop_partial_failure_keeps_hold_and_exits_nonzero() {
   assert_equals '["good1"]' "$(jq -c '.stopped_workers' <<< "$json")" "stopped worker recorded"
   assert_equals '["stubborn1"]' "$(jq -c '.running_workers' <<< "$json")" "stubborn worker still counted as running"
 
-  pass "one worker failing to stop is reported by name, hold stands, and command exits non-zero"
+  local set_at
+  set_at=$(jq -r '.set_at' "$d/alpha/state/estate-hold.json")
+  rm "$d/tmux-state/never_dies.fm-stubborn1"
+  sleep 1
+  out=$(run_hold "$d" hold alpha --mode stop --actor other)
+  assert_contains "$out" "stopped: stubborn1" "repeat stop retries the worker still running"
+  assert_equals '["good1","stubborn1"]' "$(jq -c '.stopped_workers' "$d/alpha/state/estate-hold.json")" "retry records both stopped workers"
+  assert_equals "$set_at captain" "$(jq -r '.set_at + " " + .actor' "$d/alpha/state/estate-hold.json")" "retry keeps the original hold"
+  out=$(run_hold "$d" hold alpha --mode stop --actor captain)
+  assert_contains "$out" "unchanged: alpha is already on hold (mode=stop" "nothing left running says unchanged"
+
+  pass "one worker failing to stop is reported by name, hold stands, and a repeated stop retries it"
+}
+
+# Hold one task's spawn lock the way an in-flight fm-spawn.sh does, then launch.
+start_inflight_spawn() {  # <world-dir> <task-id> <seconds>
+  local d=$1 id=$2 seconds=$3
+  add_stub_worker "$d" "$id" ship zsh
+  mv "$d/alpha/state/$id.meta" "$d/pending-$id.meta"
+  FM_STATE_OVERRIDE="$d/alpha/state" bash -c '
+    . "$1/bin/fm-wake-lib.sh"
+    fm_lock_try_acquire "$2/alpha/state/.spawn-$3.lock" || exit 1
+    : > "$2/locked-$3"
+    sleep "$4"
+    mv "$2/pending-$3.meta" "$2/alpha/state/$3.meta"
+    printf codex > "$2/tmux-state/cmd.fm-$3"
+    fm_lock_release "$2/alpha/state/.spawn-$3.lock"
+  ' _ "$ROOT" "$d" "$id" "$seconds" &
+  while [ ! -e "$d/locked-$id" ]; do sleep 0.05; done
+}
+
+test_stop_waits_for_inflight_spawn() {
+  local d out rc=0
+  d=$(make_world inflight)
+  start_inflight_spawn "$d" late1 2
+  out=$(run_hold "$d" hold alpha --mode stop --actor captain)
+  wait
+  assert_contains "$out" "stopped: late1" "spawn in flight at hold time is stopped"
+  assert_equals "zsh" "$(cat "$d/tmux-state/cmd.fm-late1")" "late worker agent stopped"
+
+  d=$(make_world inflight-timeout)
+  start_inflight_spawn "$d" slow1 4
+  out=$(FM_ESTATE_HOLD_SPAWN_WAIT=1 run_hold "$d" hold alpha --mode stop --actor captain 2>&1) || rc=$?
+  wait
+  [ "$rc" -ne 0 ] || fail "expected non-zero exit when a spawn outlasts the wait"
+  assert_contains "$out" "stop-failed: slow1: spawn still in flight" "in-flight spawn reported by name"
+
+  pass "stop hold waits for in-flight spawns and reports one that outlasts the wait"
+}
+
+test_stop_reports_unreadable_validation_as_unknown() {
+  local d out
+  d=$(make_world val-unknown)
+  add_stub_worker "$d" w1 ship codex
+  printf 'not a database\n' > "$d/nm/state.sqlite"
+  out=$(run_hold "$d" hold alpha --mode stop --actor captain)
+  assert_contains "$out" "validation-unknown: w1" "unreadable validation state is reported as unknown"
+  assert_contains "$out" "stopped: w1" "worker still stopped"
+
+  pass "stop hold reports an unreadable validation state as unknown"
 }
 
 # 4. Remote mate refused clearly on hold, resume, single-mate status
@@ -506,6 +565,8 @@ fm_test_run \
   test_finish_hold_repeat_status_and_fleet_read \
   test_finish_to_stop_keeps_changes_reports_validation_and_resume \
   test_stop_partial_failure_keeps_hold_and_exits_nonzero \
+  test_stop_waits_for_inflight_spawn \
+  test_stop_reports_unreadable_validation_as_unknown \
   test_remote_mate_refused \
   test_session_start_surfaces_hold \
   test_hold_survives_updatefirstmate \

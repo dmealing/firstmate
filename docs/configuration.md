@@ -2011,7 +2011,10 @@ The record stores `mode` (`finish` or `stop`), `actor`, `set_at` (UTC ISO-8601),
 - **`finish` (default):** `bin/fm-spawn.sh` defers every new ship or scout spawn in that home with one `deferred:` line and exit 75, leaving the backlog item queued, while running workers, their validation runs, merges, and relaunches continue undisturbed.
 - **`stop`:** `bin/fm-spawn.sh` and `bin/fm-control.sh relaunch` defer new ship/scout spawns and relaunches with exit 75, and `bin/fm-estate-hold.sh hold --mode stop` exits each running ship or scout worker through `bin/fm-control.sh <task> exit`.
   Nothing is torn down, forced, discarded, or stashed: commits, uncommitted changes, and task records remain so the mate can relaunch them after resume.
-  Active `no-mistakes` validation runs are reported and never aborted; any worker that cannot be stopped is reported by name, the hold remains in place, and the command exits non-zero.
+  It first waits for spawns already in flight in that home, up to `FM_ESTATE_HOLD_SPAWN_WAIT` seconds (default 300).
+  Active `no-mistakes` validation runs are reported and never aborted, and a run state that cannot be read is reported as unknown.
+  Any worker that cannot be stopped, or spawn still in flight, is reported by name, the hold remains in place, and the command exits non-zero.
+  Repeating `hold --mode stop` retries the exit for workers still running without lifting the hold; with none running it changes nothing.
 
 In both modes, the secondmate's own session stays running so it can still be talked to.
 `bin/fm-estate-hold.sh resume` removes the record and lists the workers that `stop` ended without relaunching them automatically.
