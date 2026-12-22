@@ -1237,14 +1237,14 @@ test_worker_tool_limit_spans_homes_and_projects() {
 }
 
 test_worker_tool_limit_is_opt_in() {
-  local case_dir home out
+  local case_dir home out rc=0
   case_dir=$(make_case tool-undeclared task-c)
   home="$case_dir/home"
   declare_capacity "$home" "project 1"
   write_live "$home" live-a "$case_dir/project" "harness=gemini"
   write_live "$home" live-b "$case_dir/project" "harness=agy"
-  out=$(spawn_tool "$case_dir" task-c gemini) || true
-  assert_not_contains "$out" "deferred:" "an undeclared worker tool limit deferred a spawn"
+  out=$(spawn_tool "$case_dir" task-c gemini) || rc=$?
+  expect_code 0 "$rc" "an undeclared worker tool limit stopped a spawn: $out"
   pass "without a declaration no worker tool limit applies"
 }
 

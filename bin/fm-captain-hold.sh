@@ -79,8 +79,8 @@
 # question, on a `Captain hold documents:` body line holding a JSON array (at most
 # 10). It takes the form `firstmate-quarterdeck add --document` takes: the type is
 # markdown, pdf, image, video, or webpage, and the source is a file or an http(s)
-# URL. A file is recorded by its absolute path and must exist; the page serves
-# files under this home's data/<task>/. A hold whose
+# URL. A file is recorded by its absolute path and must exist under this home's
+# data/, the only place the page serves files from. A hold whose
 # reason, options, consequences, or recommendation name a local picture file, by
 # path or by bare name, is refused unless it carries an image document, because the
 # captain cannot open a file name; the refusal prints the command to run.
@@ -1289,16 +1289,15 @@ refuse_unattached_pictures() {  # <pictures> <hold args...>
   shift
   for word in "$@"; do command="$command $(shell_word "$word")"; done
   while IFS= read -r picture; do
-    label=${picture##*/} source=$picture
-    case "$picture" in */*) ;; *) source="<path to $picture>" ;; esac
-    command="$command --document $(shell_word "image:${label%.*}=$source")"
+    label=${picture##*/}
+    command="$command --document $(shell_word "image:${label%.*}=$DATA/$id/$label")"
   done <<<"$pictures"
-  fail "the question names pictures the captain cannot open from a file name (${pictures//$'\n'/, }) and attaches none; attach each one with --document \"image:<label>=<path>\" by running: $command"
+  fail "the question names pictures the captain cannot open from a file name (${pictures//$'\n'/, }) and attaches none; copy each one to $DATA/$id/, then run: $command"
 }
 
 # Print one --document value with its file as an absolute path, or refuse it.
 resolved_document() {  # <type:label=source>
-  local value=$1 type label source dir
+  local value=$1 type label source dir data
   validate_one_line document "$value"
   type=${value%%:*} label=${value#*:}
   source=${label#*=}
@@ -1314,11 +1313,14 @@ resolved_document() {  # <type:label=source>
     http://*|https://*) ;;
     *)
       [ -f "$source" ] && [ -r "$source" ] || fail "--document names a file that does not exist or cannot be read: $source"
-      case "$source" in
-        /*) ;;
-        *) dir=$(CDPATH='' cd -- "$(dirname -- "$source")" && pwd -P) || fail "cannot resolve $source"
-           source="$dir/$(basename -- "$source")" ;;
-      esac ;;
+      [ ! -L "$source" ] || fail "--document must name the file itself, not a link to it: $source"
+      dir=$(CDPATH='' cd -- "$(dirname -- "$source")" && pwd -P) || fail "cannot resolve $source"
+      data=$(CDPATH='' cd -- "$DATA" && pwd -P) || fail "cannot resolve $DATA"
+      case "$dir/" in
+        "$data"/*) ;;
+        *) fail "the page cannot serve a file outside $DATA; copy it to $DATA/$id/ and attach that copy: $source" ;;
+      esac
+      source="$dir/$(basename -- "$source")" ;;
   esac
   printf '%s:%s=%s\n' "$type" "$label" "$source"
 }
