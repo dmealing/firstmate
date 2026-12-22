@@ -1,8 +1,9 @@
 #!/usr/bin/env bash
 # tests/teardown-helpers.sh - shared fixtures for the bin/fm-teardown.sh suites,
-# tests/fm-teardown.test.sh and tests/fm-teardown-keep-branch.test.sh. They build
-# the sandbox, fake tools, and runners for teardown, so they live here rather
-# than in the generic tests/lib.sh.
+# tests/fm-teardown.test.sh, tests/fm-teardown-herdr-archive.test.sh,
+# tests/fm-teardown-locks-slots.test.sh, and
+# tests/fm-teardown-keep-branch.test.sh. They build the sandbox, fake tools, and
+# runners for teardown, so they live here rather than in the generic tests/lib.sh.
 #
 # Source this from a teardown test file:
 #   # shellcheck source=tests/teardown-helpers.sh

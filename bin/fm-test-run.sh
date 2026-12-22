@@ -602,10 +602,6 @@ portable_ci_weight_hints() {
   ' "$f"
 }
 
-portable_parallel_weight_hints() {
-  portable_ci_weight_hints
-}
-
 # Sum the hints above for the scripts read on stdin, and report how many of
 # them had no hint at all, as "<summed_ms> <unhinted_count>".
 portable_parallel_lane_weight() {
@@ -801,27 +797,6 @@ portable_serial_lane_weight() {
     NF { total += ($1 in hint) ? hint[$1] : fallback }
     END { printf "%d\n", total + 0 }
   '
-}
-
-portable_parallel_weight_for() {
-  local want=$1 ms
-  ms=$(portable_parallel_weight_hints | awk -v want="$want" '$1 == want { print $2; exit }')
-  if [ -n "$ms" ]; then
-    printf '%s\n' "$ms"
-    return 0
-  fi
-  portable_serial_weight_for "$want"
-}
-
-portable_serial_weight_for() {
-  local want=$1 path ms
-  while read -r path ms; do
-    if [ "$path" = "$want" ]; then
-      printf '%s\n' "$ms"
-      return 0
-    fi
-  done < <(portable_serial_weight_hints)
-  printf '%s\n' "$PORTABLE_SERIAL_DEFAULT_WEIGHT_MS"
 }
 
 # Longest-processing-time assignment of the serial remainder to
