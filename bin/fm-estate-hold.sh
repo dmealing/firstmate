@@ -309,7 +309,7 @@ cmd_status() {
 
 cmd_hold() {
   local mate='' mode=finish actor='' reason='' has_reason=0 json=0
-  local prev_rc=0 prev_mode='' prev_stopped_json='[]' changed_from=''
+  local prev_rc=0 prev_stopped_json='[]' changed_from=''
   local set_at set_at_epoch meta task_id task_ids='' kind ctrl_out ctrl_err_file ctrl_rc err_line
   local stopped_json newly_stopped_json='[]' failed_json='[]' validations_json='[]'
   local failed_count=0 newly_stopped_count=0 retry=0 changed=true val_rc
