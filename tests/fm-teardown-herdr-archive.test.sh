@@ -9,7 +9,6 @@ set -u
 
 # shellcheck source=tests/teardown-helpers.sh
 . "$(dirname "${BASH_SOURCE[0]}")/teardown-helpers.sh"
-PR_CHECK="$ROOT/bin/fm-pr-check.sh"
 
 test_teardown_missing_busy_sidecar_completes() {
   local case_dir gen rc
