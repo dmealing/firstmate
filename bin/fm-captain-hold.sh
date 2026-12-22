@@ -27,6 +27,7 @@
 #   fm-captain-hold.sh mask   (text on stdin; unattachable local paths and pictures replaced)
 #   fm-captain-hold.sh ready <task-id>
 #   fm-captain-hold.sh answer <task-id> --decision-file <path> [--release]
+#   fm-captain-hold.sh supersede <task-id> --by <replacement-id>
 #   fm-captain-hold.sh defer <task-id> --until YYYY-MM-DD
 #   fm-captain-hold.sh pause <task-id> --reason <reason> [--until YYYY-MM-DD]
 #   fm-captain-hold.sh park <task-id> --decision-file <path>
@@ -170,6 +171,18 @@
 # still answerable: the surviving hold annotations, not tasks-axi's live
 # `held:` bit, prove the captain owned it.
 #
+# `supersede` records that a captain question was replaced by another question
+# (<replacement-id>) carrying or awaiting the captain's answer. It writes a
+# `Resolution mode: superseded` block with `Superseded by: <replacement-id>`,
+# closes an open decision-only (`kind: captain`) hold (settling the parent
+# channel and Quarterdeck), and also works when the replaced row is already
+# closed or already in the markdown Done archive. It refuses self-reference,
+# cycles, missing or open non-captain/unanswered targets, unanswered closed
+# targets, open non-decision source rows (so unfinished work is never closed),
+# non-captain source rows, already-resolved closed rows, mismatched recorded
+# origins when both rows record one, and pointing an already-superseded row at
+# a different target; an exact retry is idempotent.
+#
 # ONE KEYED-ANSWER INTAKE, FED BY EVERY CHANNEL.
 # "A keyed answer resolves its matching captain-held task" is a single
 # capability, owned here and nowhere else. `answers` reads
@@ -260,7 +273,11 @@
 # and no keyed status decision may be open.
 # `complete` and `verify` also read an entry that markdown Done retention moved
 # into the configured Done archive, where it counts only through a recorded
-# resolution; no other subcommand reads the archive.
+# resolution or a `Superseded by:` pointer whose target chain ends in a row
+# with a recorded captain answer (closed, or open and no longer captain-held);
+# missing, still held, unanswered, origin-mismatched, or circular targets
+# refuse; `supersede` is the only mutating subcommand that updates an archived
+# row.
 # Metadata compatibility: the attestation keeps the historical
 # `decisions_reviewed=1` and `decision_keys=` keys, and an inventory entry that
 # names no existing task resolves through the legacy `<origin>-decision-<entry>`
@@ -326,8 +343,10 @@
 # Removing the presence flag disables policy registration and settlement.
 #
 # Resolution records: the block written into the body names this script, the
-# decision digest, and a `Resolution mode:` of answered, released, repaired,
-# parked, reconciled, forge-closed, or forge-released.
+# decision digest (in every mode except superseded), and a `Resolution
+# mode:` of answered, released, repaired, parked, reconciled, forge-closed,
+# forge-released, or superseded (which carries `Superseded by: <task-id>`
+# instead of captain words or evidence).
 # Records written by the retired fm-decision-hold.sh (routed,
 # declined, answered, repaired) are recognized everywhere a record is read, so
 # nothing already closed needs rewriting.
@@ -423,8 +442,15 @@ CAPTAIN_META_LOCK=
 CAPTAIN_META_LOCK_HELD=0
 CAPTAIN_CONTROL_LOCK=
 CAPTAIN_CONTROL_LOCK_HELD=0
+CAPTAIN_ARCHIVE_LOCK=
+CAPTAIN_ARCHIVE_LOCK_HELD=0
 CAPTAIN_ORIGIN_LOCK=
 captain_hold_cleanup() {
+  if [ "$CAPTAIN_ARCHIVE_LOCK_HELD" = 1 ]; then
+    rm -f -- "$CAPTAIN_ARCHIVE_LOCK" || true
+    CAPTAIN_ARCHIVE_LOCK_HELD=0
+    CAPTAIN_ARCHIVE_LOCK=
+  fi
   release_origin_lock
   if [ "$CAPTAIN_META_LOCK_HELD" = 1 ]; then
     fm_lock_release "$CAPTAIN_META_LOCK" || true
@@ -741,14 +767,182 @@ resolution_block() {  # <mode>
   is_blank "$selected" || printf 'Selected answer: %s\n' "$selected"
 }
 
+# True when the newest resolution block in <decoded-body> records a captain
+# answer or reconciliation evidence (and is not mode `superseded`).
+body_newest_resolution_is_answer() {  # <decoded-body>
+  printf '%s\n' "$1" | LC_ALL=C awk '
+    /^Resolution recorded by fm-(captain|decision)-hold\.$/ {
+      seen++
+      if (seen > 1) exit
+      in_block = 1
+      next
+    }
+    in_block && /^Resolution mode: superseded$/ { superseded = 1; next }
+    in_block && /^(Captain decision|Reconciliation evidence):$/ { answered = 1; exit }
+    END { exit !(answered && !superseded) }
+  '
+}
+
+# Target task id when the newest resolution block in <decoded-body> records
+# mode `superseded`. Stops at the first blank line so prose below cannot spoof.
+body_superseded_by() {  # <decoded-body>
+  local target
+  target=$(printf '%s\n' "$1" | LC_ALL=C awk '
+    /^Resolution recorded by fm-(captain|decision)-hold\.$/ {
+      seen++
+      if (seen > 1) exit
+      in_block = 1
+      next
+    }
+    in_block && /^$/ { exit }
+    in_block && /^Resolution mode: / { mode = substr($0, 18); next }
+    in_block && /^Superseded by: / { target = substr($0, 16); next }
+    END {
+      if (mode == "superseded" && target != "") print target
+    }
+  ')
+  case "$target" in
+    ''|*[!A-Za-z0-9._-]*) return 1 ;;
+  esac
+  printf '%s' "$target"
+}
+
+# The target task id when the newest resolution block records mode `superseded`.
+recorded_superseded_by() {  # <shown-body>
+  local body
+  body=$(decode_shown_value "$1") || return 1
+  body_superseded_by "$body"
+}
+
+superseded_block() {  # <target-id>
+  printf 'Resolution recorded by fm-captain-hold.\nResolution mode: superseded\nSuperseded by: %s\n' "$1"
+}
+
+# Walk a `Superseded by:` chain for `verify` or `supersede`.
+# In `supersede` mode, sets RESOLVED_TARGET_ID on the first hop and also
+# accepts an open captain-held target. In `verify` mode, the chain must end in
+# a row whose newest resolution is a recorded captain answer (closed, or open
+# and no longer captain-held, such as after `answer --release`). Missing,
+# unanswered, origin-mismatched, and circular targets refuse in both modes.
+RESOLVED_TARGET_ID=
+walk_supersede_chain() {  # <verify|supersede> <id> <backend-id> <target> [source-origin]
+  local mode=$1 id=$2 backend_id=$3 target=$4 expected_origin=${5:-} expected_origin_id=''
+  local cur=$4 visited first=1 cur_show cur_id cur_state cur_hold_kind cur_body cur_decoded
+  local cur_origin cur_origin_id next archived_status
+  [ "$mode" != supersede ] || RESOLVED_TARGET_ID=
+  if [ -n "$expected_origin" ]; then
+    expected_origin_id=$(task_identity "$expected_origin") || exit $?
+  fi
+  visited=",$id,"
+  if [ -n "$backend_id" ] && [ "$backend_id" != "$id" ]; then
+    visited="${visited}${backend_id},"
+  fi
+  while [ -n "$cur" ]; do
+    case "$visited" in
+      *",$cur,"*)
+        if [ "$mode" = verify ]; then
+          fail "captain-held task $id has a circular supersession pointer involving $cur"
+        fi
+        fail "superseding $id by $target would create a cycle involving $cur"
+        ;;
+    esac
+    task_show "$cur" || {
+      [ "$?" -ne 124 ] || fail "the backlog backend exceeded its read bound reading $cur"
+      task_show_archived "$cur" || {
+        archived_status=$?
+        [ "$archived_status" -ne 124 ] || exit 124
+        if [ "$mode" = verify ]; then
+          fail "captain-held task $id is superseded by $cur, which is absent from this home's configured backlog and Done archive (data directory $DATA)"
+        fi
+        fail "replacement task $cur is absent from this home's configured backlog and Done archive (data directory $DATA)"
+      }
+    }
+    cur_show=$TASK_SHOW_OUTPUT
+    cur_id=$(show_field_value "$cur_show" id)
+    if [ -n "$cur_id" ] && [ "$cur_id" != "$cur" ]; then
+      case "$visited" in
+        *",$cur_id,"*)
+          if [ "$mode" = verify ]; then
+            fail "captain-held task $id has a circular supersession pointer involving $cur_id"
+          fi
+          fail "superseding $id by $target would create a cycle involving $cur_id"
+          ;;
+      esac
+    fi
+    if [ "$mode" = supersede ] && [ "$first" = 1 ]; then
+      RESOLVED_TARGET_ID=${cur_id:-$target}
+      validate_slug replacement-id "$RESOLVED_TARGET_ID"
+      first=0
+    fi
+    cur_state=$(show_field "$cur_show" state)
+    cur_hold_kind=$(show_field_value "$cur_show" hold_kind)
+    cur_body=$(show_field "$cur_show" body)
+    cur_decoded=$(decode_shown_value "$cur_body") \
+      || fail "could not decode the body of replacement task $cur"
+    cur_origin=$(body_hold_origin "$cur_decoded")
+    if [ -n "$cur_origin" ]; then
+      cur_origin_id=$(task_identity "$cur_origin") || exit $?
+      if [ -n "$expected_origin_id" ]; then
+        if [ "$cur_origin_id" != "$expected_origin_id" ]; then
+          if [ "$mode" = verify ]; then
+            fail "captain-held task $id was held for origin $expected_origin, but replacement $cur was held for origin $cur_origin"
+          fi
+          fail "replacement task $cur was held for origin $cur_origin, not $expected_origin"
+        fi
+      else
+        expected_origin=$cur_origin
+        expected_origin_id=$cur_origin_id
+      fi
+    fi
+    if [ "$cur_state" != "done" ]; then
+      if [ "$cur_hold_kind" = captain ]; then
+        [ "$mode" = supersede ] && return 0
+        fail "captain-held task $id is superseded by $cur, which is still open and held for the captain"
+      fi
+      if body_newest_resolution_is_answer "$cur_decoded" \
+        && [ -z "$(body_hold_set_timestamp "$cur_decoded")" ]; then
+        return 0
+      fi
+      if [ "$mode" = verify ]; then
+        fail "captain-held task $id is superseded by $cur, which is still open without a recorded captain answer"
+      fi
+      fail "replacement task $cur is open and neither held for the captain nor carrying a recorded captain answer"
+    fi
+    if [ -z "$(body_hold_set_timestamp "$cur_decoded")" ]; then
+      next=$(body_superseded_by "$cur_decoded" || true)
+      if [ -n "$next" ]; then
+        visited="${visited}${cur},"
+        if [ -n "$cur_id" ] && [ "$cur_id" != "$cur" ]; then
+          visited="${visited}${cur_id},"
+        fi
+        cur=$next
+        continue
+      fi
+      if body_newest_resolution_is_answer "$cur_decoded"; then
+        return 0
+      fi
+    fi
+    if [ "$mode" = verify ]; then
+      fail "captain-held task $id is superseded by $cur, which is closed without a recorded captain answer"
+    fi
+    fail "replacement task $cur is closed without a recorded captain answer"
+  done
+  if [ "$mode" = verify ]; then
+    fail "captain-held task $id has an invalid supersession pointer"
+  fi
+  fail "replacement task $target is invalid"
+}
+
 # Durable state of one captain call: an active captain hold (annotations
-# surviving even when a date gate has expired) or a recorded captain answer.
-# Without captain annotations, an open task's leading stamp can signal an
-# incomplete re-hold or unfinished release normalization; the old record alone
-# cannot vouch for that state. Done tasks retain their recorded resolution as
-# evidence, and verify_entry_durable separately checks the stored origin.
+# surviving even when a date gate has expired), a recorded captain answer, or a
+# closed supersession pointer whose target chain ends in a row carrying a
+# recorded captain answer (closed, or open and no longer captain-held). Without
+# captain annotations, an open task's leading stamp can signal an incomplete
+# re-hold or unfinished release normalization; the old record alone cannot vouch
+# for that state. Done tasks retain their recorded resolution as evidence, and
+# verify_entry_durable separately checks the stored origin.
 verify_hold_durable() {  # <task-id>
-  local id=$1 show state hold_kind body archived_status
+  local id=$1 show state hold_kind body decoded backend_id superseded_by source_origin archived_status
   task_show "$id" || {
     [ "$?" -ne 124 ] || fail "the backlog backend exceeded its read bound reading $id"
     task_show_archived "$id" || {
@@ -762,6 +956,19 @@ verify_hold_durable() {  # <task-id>
   hold_kind=$(show_field_value "$show" hold_kind)
   body=$(show_field "$show" body)
   if [ "$state" != "done" ] && [ "$hold_kind" = captain ]; then
+    return 0
+  fi
+  superseded_by=$(recorded_superseded_by "$body" || true)
+  if [ -n "$superseded_by" ]; then
+    if [ "$state" != "done" ]; then
+      fail "captain-held task $id carries a supersession pointer to $superseded_by, but it is still open; re-run supersede"
+    fi
+    backend_id=$(show_field_value "$show" id)
+    decoded=$(decode_shown_value "$body") \
+      || fail "could not decode the body of captain-held task $id"
+    source_origin=$(body_hold_origin "$decoded")
+    walk_supersede_chain verify "$id" "$backend_id" "$superseded_by" "$source_origin"
+    TASK_SHOW_OUTPUT=$show
     return 0
   fi
   if body_has_resolution_record "$body"; then
@@ -1116,9 +1323,10 @@ refuse_self_inventory() {
 #
 # Done retention moves closed markdown rows into the configured archive, which
 # tasks-axi show never reads, so an answered call a scout attested would read as
-# absent once retention ran. Only the completion gate consults the archive: an
-# archived row is closed, so it can satisfy the gate solely through a recorded
-# resolution, and every mutating path keeps seeing it as absent.
+# absent once retention ran. The completion gate (`complete` and `verify`) reads
+# the archive, and `supersede` can also record a `Superseded by:` pointer onto
+# an already-archived row; every other mutating path keeps seeing archived rows
+# as absent.
 
 # The [markdown] archive key tasks-axi would honour, resolved with tasks-axi's
 # own source precedence: the backlog root's .tasks.toml first, then the
@@ -1201,6 +1409,143 @@ task_show_archived() {  # <id>; sets TASK_SHOW_OUTPUT
   rm -f -- "$dir/backlog.md" "$dir/.tasks.toml"
   rmdir -- "$dir" 2>/dev/null || true
   return "$status"
+}
+
+# Serialize markdown Done-archive rewrites with tasks-axi's `<backlog>.lock`
+# file lock (`O_CREAT|O_EXCL`) so a concurrent prune or close cannot append
+# between read and rename and be lost.
+acquire_backlog_archive_lock() {  # <backlog-file> <timeout-secs>
+  local lock="${1}.lock" secs=$2 deadline
+  deadline=$((SECONDS + secs))
+  while ! ( set -C; printf '%s\n' "$$" > "$lock" ) 2>/dev/null; do
+    if [ "$SECONDS" -ge "$deadline" ]; then
+      fail "could not acquire backlog lock $lock within ${secs}s"
+    fi
+    sleep 0.1
+  done
+  CAPTAIN_ARCHIVE_LOCK=$lock
+  CAPTAIN_ARCHIVE_LOCK_HELD=1
+}
+
+release_backlog_archive_lock() {
+  [ "$CAPTAIN_ARCHIVE_LOCK_HELD" = 1 ] || return 0
+  rm -f -- "$CAPTAIN_ARCHIVE_LOCK"
+  CAPTAIN_ARCHIVE_LOCK_HELD=0
+  CAPTAIN_ARCHIVE_LOCK=
+}
+
+# Record a `Superseded by:` block on the newest archived block for <id> in the
+# markdown Done archive, formatting the row through tasks-axi update on a
+# scratch backlog and atomically splicing only that block back in place under
+# tasks-axi's `<backlog>.lock` while preserving the archive's original mode.
+write_archived_superseded_record() {  # <task-id> <target-id> <shown-body>
+  local id=$1 target=$2 body=$3 abs_data backlog_file archive archive_dir range start end hold_set new_body dir tmp_archive status=0
+  local secs=${FM_BACKLOG_ROW_TIMEOUT_SECS:-10}
+  case "$secs" in ''|*[!0-9]*) secs=10 ;; esac
+  [ "$secs" -gt 0 ] 2>/dev/null || secs=10
+  abs_data=$(fm_backlog_data_absolute "$DATA") \
+    || fail "data directory cannot be resolved: $DATA"
+  backlog_file=$(fm_backlog_file "$abs_data") \
+    || fail "${FM_BACKLOG_TRANSITION_ERROR:-cannot resolve the backlog path for $id}"
+  archive=$(captain_markdown_archive_path) \
+    || fail "cannot resolve the Done archive path for $id"
+  body=$(decode_shown_value "$body") \
+    || fail "could not decode the archived body for $id"
+  hold_set=$(body_hold_set_timestamp "$body")
+  if [ -n "$hold_set" ]; then
+    body=${body#"Captain hold set: $hold_set"}
+    case "$body" in
+      $'\n\n'*) body=${body#$'\n\n'} ;;
+      $'\n'*) body=${body#$'\n'} ;;
+    esac
+  fi
+  new_body=$(superseded_block "$target")
+  if [ -n "$body" ]; then
+    new_body=$(printf '%s\n\n%s' "$new_body" "$body")
+  fi
+  acquire_backlog_archive_lock "$backlog_file" "$secs"
+  [ -f "$archive" ] && [ ! -L "$archive" ] \
+    || fail "Done archive is absent or unsafe: $archive"
+  archive_dir=${archive%/*}
+  [ -d "$archive_dir" ] && [ ! -L "$archive_dir" ] \
+    || fail "Done archive directory is unsafe: $archive_dir"
+  range=$(LC_ALL=C awk -v id="$id" '
+    /^- \[.\] / {
+      rest = substr($0, 7)
+      inrow = (rest == id || index(rest, id " ") == 1)
+      if (inrow) { start = NR; end = NR }
+      next
+    }
+    inrow && ($0 == "" || $0 ~ /^[[:space:]]/) {
+      if ($0 != "") end = NR
+      next
+    }
+    { inrow = 0 }
+    END { if (start > 0) printf "%d %d\n", start, end }
+  ' "$archive")
+  [ -n "$range" ] || fail "archived task $id disappeared from $archive"
+  start=${range%% *}
+  end=${range##* }
+  dir=$(umask 077; mktemp -d "${TMPDIR:-/tmp}/fm-captain-hold-archive-edit.XXXXXX") \
+    || fail "cannot stage the Done archive update for $id"
+  printf 'backend = "markdown"\n' > "$dir/.tasks.toml"
+  {
+    printf '## Done\n'
+    LC_ALL=C awk -v s="$start" -v e="$end" 'NR >= s && NR <= e { print }' "$archive"
+  } > "$dir/backlog.md" || status=1
+  if [ "$status" -eq 0 ] && ! printf '%s\n' "$new_body" > "$dir/body.txt"; then
+    status=1
+  fi
+  if [ "$status" -eq 0 ]; then
+    # shellcheck disable=SC2016  # Expansion is deliberately deferred to the child shell.
+    fm_run_timed "$secs" bash -c \
+      'cd "$1" 2>/dev/null || exit 1; shift; exec tasks-axi update "$@"' \
+      _ "$dir" "$id" --body-file "$dir/body.txt" --file "$dir/backlog.md" >/dev/null 2>&1 || status=$?
+  fi
+  if [ "$status" -eq 124 ]; then
+    rm -rf -- "$dir"
+    fail "tasks-axi update $id exceeded its ${secs}s Done-archive update bound"
+  fi
+  if [ "$status" -ne 0 ]; then
+    rm -rf -- "$dir"
+    fail "could not format the archived supersession record for $id"
+  fi
+  LC_ALL=C awk '
+    NR == 1 && $0 == "## Done" { next }
+    { lines[++n] = $0 }
+    END {
+      while (n > 0 && lines[n] == "") n--
+      for (i = 1; i <= n; i++) print lines[i]
+    }
+  ' "$dir/backlog.md" > "$dir/updated-block.md" || {
+    rm -rf -- "$dir"
+    fail "could not stage the updated archived block for $id"
+  }
+  [ -s "$dir/updated-block.md" ] || {
+    rm -rf -- "$dir"
+    fail "archived supersession update for $id produced an empty block"
+  }
+  tmp_archive=$(umask 077; mktemp "$archive_dir/.done-archive.XXXXXX") || {
+    rm -rf -- "$dir"
+    fail "cannot stage the updated Done archive for $id"
+  }
+  if ! LC_ALL=C awk -v start="$start" -v end="$end" -v repl="$dir/updated-block.md" '
+    NR < start { print; next }
+    NR == start {
+      while ((getline line < repl) > 0) print line
+      close(repl)
+      next
+    }
+    NR > end { print }
+  ' "$archive" > "$tmp_archive" \
+    || ! perl -e 'my @st = stat($ARGV[0]) or exit 1; chmod($st[2] & 07777, $ARGV[1]) or exit 1' "$archive" "$tmp_archive" \
+    || ! mv -f -- "$tmp_archive" "$archive"; then
+    rm -f -- "$tmp_archive"
+    rm -rf -- "$dir"
+    fail "could not write the updated Done archive for $id"
+  fi
+  release_backlog_archive_lock
+  rm -rf -- "$dir"
 }
 
 # The archived row an entry names, under its exact id or its legacy identity.
@@ -1818,6 +2163,36 @@ write_resolution_record() {  # <task-id> <mode> <shown-body>
   rm -f -- "$tmp"
 }
 
+write_superseded_record() {  # <task-id> <target-id> <shown-body>
+  local id=$1 target=$2 body=$3 new_body tmp hold_set
+  new_body=$(superseded_block "$target")
+  body=$(decode_shown_value "$body") \
+    || fail "could not decode the existing body for $id"
+  hold_set=$(body_hold_set_timestamp "$body")
+  if [ -n "$hold_set" ]; then
+    body=${body#"Captain hold set: $hold_set"}
+    case "$body" in
+      $'\n\n'*) body=${body#$'\n\n'} ;;
+      $'\n'*) body=${body#$'\n'} ;;
+    esac
+    new_body=$(printf 'Captain hold set: %s\n\n%s' "$hold_set" "$new_body")
+  fi
+  if [ -n "$body" ]; then
+    new_body=$(printf '%s\n\n%s' "$new_body" "$body")
+  fi
+  tmp=$(umask 077; mktemp "${TMPDIR:-/tmp}/fm-captain-hold-superseded.XXXXXX") \
+    || fail "cannot stage the supersession record"
+  if ! printf '%s\n' "$new_body" > "$tmp"; then
+    rm -f -- "$tmp"
+    fail "cannot stage the supersession record for $id"
+  fi
+  if ! tasks_axi update "$id" --body-file "$tmp" --archive-body >/dev/null; then
+    rm -f -- "$tmp"
+    fail "could not record the supersession pointer on $id"
+  fi
+  rm -f -- "$tmp"
+}
+
 report_retained_artifact_failure() {  # <task-id> <marker-path>
   printf 'fm-captain-hold: cannot apply the artifact recorded for %s in %s: %s\n' \
     "$1" "$2" "${FM_BACKLOG_TRANSITION_ERROR:-no reason reported}" >&2
@@ -1925,6 +2300,10 @@ command_answer() {
   occurrence=$(( $(resolution_record_count "$body") + 1 ))
 
   if [ "$state" = "done" ]; then
+    local superseded_by
+    superseded_by=$(recorded_superseded_by "$body" || true)
+    [ -z "$superseded_by" ] \
+      || fail "task $id is already superseded by $superseded_by; record the captain's answer on $superseded_by instead"
     if body_has_resolution_record "$body"; then
       # An exact compatible retry is an idempotent no-op; drift is rejected.
       [ "$(recorded_decision_digest "$body" || true)" = "$DECISION_DIGEST" ] \
@@ -2011,6 +2390,112 @@ command_answer() {
     return 0
   fi
   fail "task $id is not held for the captain; hold it first or name the right task"
+}
+
+command_supersede() {
+  local id=${1:-} target='' archived=0 archived_status=0 show backend_id state kind hold_kind body decoded source_origin occurrence existing_superseded
+  [ "$#" -ge 1 ] || { usage >&2; exit 2; }
+  shift
+  while [ "$#" -gt 0 ]; do
+    case "$1" in
+      --by) [ "$#" -ge 2 ] || { usage >&2; exit 2; }; shift; target=${1:-} ;;
+      *) usage >&2; exit 2 ;;
+    esac
+    shift
+  done
+  validate_slug task-id "$id"
+  validate_slug replacement-id "$target"
+  [ "$id" != "$target" ] || fail "task $id cannot supersede itself"
+  acquire_task_control_lock "$id"
+  require_tasks_axi
+  if task_show "$id"; then
+    archived=0
+  else
+    [ "$?" -ne 124 ] || fail "the backlog backend exceeded its read bound reading $id"
+    if task_show_archived "$id"; then
+      archived=1
+    else
+      archived_status=$?
+      [ "$archived_status" -ne 124 ] || exit 124
+      fail "captain-held task $id is absent from this home's configured backlog and Done archive (data directory $DATA)"
+    fi
+  fi
+  show=$TASK_SHOW_OUTPUT
+  backend_id=$(show_field_value "$show" id)
+  state=$(show_field "$show" state)
+  kind=$(show_field_value "$show" kind)
+  hold_kind=$(show_field_value "$show" hold_kind)
+  body=$(show_field "$show" body)
+  decoded=$(decode_shown_value "$body") \
+    || fail "could not decode the body for $id"
+  source_origin=$(body_hold_origin "$decoded")
+  occurrence=$(( $(resolution_record_count "$body") + 1 ))
+
+  if [ "$state" != "done" ] && [ "$kind" != captain ]; then
+    fail "task $id is open and not a decision-only captain task (kind ${kind:-unspecified}); supersede refuses to close unfinished work"
+  fi
+
+  walk_supersede_chain supersede "$id" "$backend_id" "$target" "$source_origin"
+  target=$RESOLVED_TARGET_ID
+
+  existing_superseded=$(recorded_superseded_by "$body" || true)
+  if [ -n "$existing_superseded" ]; then
+    [ "$existing_superseded" = "$target" ] \
+      || fail "task $id is already superseded by $existing_superseded; it cannot be pointed to $target"
+    if [ "$archived" = 1 ]; then
+      rm -f -- "$DATA/$id/hold-pr-policy.json"
+      publish_parent_resolution_then_retire "$id" $((occurrence - 1)) "superseded by $target"
+      printf 'superseded: %s -> %s\n' "$id" "$target"
+      return 0
+    fi
+    if [ "$state" != "done" ]; then
+      close_answered "$id" 0 || fail "could not close superseded captain-held task $id"
+    fi
+    remove_interrupted_answer_stamp "$id"
+    rm -f -- "$DATA/$id/hold-pr-policy.json"
+    publish_parent_resolution_then_retire "$id" $((occurrence - 1)) "superseded by $target"
+    printf 'superseded: %s -> %s\n' "$id" "$target"
+    return 0
+  fi
+
+  if [ "$state" = "done" ]; then
+    if body_has_resolution_record "$body"; then
+      fail "task $id already records a captain resolution; a resolved call cannot be marked superseded"
+    fi
+    [ "$hold_kind" = captain ] || [ "$kind" = captain ] \
+      || fail "task $id was never held for the captain; nothing to supersede"
+    if [ "$archived" = 1 ]; then
+      write_archived_superseded_record "$id" "$target" "$body"
+      task_show_archived "$id" \
+        || fail "archived task $id could not be read back after recording its supersession pointer"
+      [ "$(recorded_superseded_by "$(show_field "$TASK_SHOW_OUTPUT" body)" || true)" = "$target" ] \
+        || fail "archived task $id did not retain its supersession pointer"
+    else
+      write_superseded_record "$id" "$target" "$body"
+      remove_interrupted_answer_stamp "$id"
+      task_show "$id" || fail "task $id disappeared while recording its supersession pointer"
+      [ "$(show_field "$TASK_SHOW_OUTPUT" state)" = "done" ] \
+        || fail "recording the supersession pointer reopened closed task $id"
+      [ "$(recorded_superseded_by "$(show_field "$TASK_SHOW_OUTPUT" body)" || true)" = "$target" ] \
+        || fail "captain-held task $id did not retain its supersession pointer"
+    fi
+    rm -f -- "$DATA/$id/hold-pr-policy.json"
+    publish_parent_resolution_then_retire "$id" "$occurrence" "superseded by $target"
+    printf 'superseded: %s -> %s\n' "$id" "$target"
+    return 0
+  fi
+
+  [ "$hold_kind" = captain ] \
+    || fail "task $id is not held for the captain; hold it first or name the right task"
+  write_superseded_record "$id" "$target" "$body"
+  close_answered "$id" 0 || fail "could not close superseded captain-held task $id"
+  remove_interrupted_answer_stamp "$id"
+  task_show "$id" || fail "task $id disappeared after closing"
+  [ "$(recorded_superseded_by "$(show_field "$TASK_SHOW_OUTPUT" body)" || true)" = "$target" ] \
+    || fail "captain-held task $id did not retain its supersession pointer"
+  rm -f -- "$DATA/$id/hold-pr-policy.json"
+  publish_parent_resolution_then_retire "$id" "$occurrence" "superseded by $target"
+  printf 'superseded: %s -> %s\n' "$id" "$target"
 }
 
 command_defer() {
@@ -3135,6 +3620,7 @@ case "${1:-}" in
   mask) command_mask ;;
   ready) shift; command_ready "$@" ;;
   answer) shift; command_answer "$@" ;;
+  supersede) shift; command_supersede "$@" ;;
   defer) shift; command_defer "$@" ;;
   pause) shift; command_pause "$@" ;;
   park) shift; command_park "$@" ;;
