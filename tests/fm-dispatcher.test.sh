@@ -281,3 +281,76 @@ rm -f "$S"/dispatch/events/*/not-before
 dispatcher once || fail "the pass after the lease failed"
 is "$(engine_calls) $(queued)" '1 0' "it is decided once the lease is gone"
 pass "a decision respects the task's lease"
+
+# --- stalled notice -----------------------------------------------------------
+new_home stalled-mid-pass
+say_status beta 'working [at=1]: half way'
+bash "$ROOT/bin/fm-wake-drain.sh" > /dev/null 2>&1 || fail "the live session could not drain beta"
+task beta 'done [at=2] [for=captain] [class=outcome]: beta done'
+say_status alpha 'done [at=1]: built it'
+FM_DISPATCHER_MAX=0 dispatcher once || fail "could not create alpha event"
+alpha_dir=$(dirname "$(grep -lx alpha "$S"/dispatch/events/*/task)")
+alpha_id=$(basename "$alpha_dir")
+echo held > "$FM_HOME/stub-mode"
+decision run "$alpha_id" >/dev/null 2>&1 & alpha_pid=$!
+wait_until "alpha decision to start" test -e "$FM_HOME/engine/1.d/started"
+mkdir -p "$FM_HOME/hookbin"
+cat > "$FM_HOME/hookbin/firstmate-quarterdeck" <<SH
+#!/usr/bin/env bash
+if [ "\${1:-}" = add ] && [ -d "$alpha_dir" ]; then
+  echo decide > "$FM_HOME/release"
+  i=0
+  while [ -d "$alpha_dir" ] && [ "\$i" -lt 200 ]; do
+    sleep 0.05
+    i=\$((i + 1))
+  done
+  [ ! -d "$alpha_dir" ] && : > "$FM_HOME/removed-mid-pass"
+fi
+exec "$FAKEBIN/firstmate-quarterdeck" "\$@"
+SH
+chmod +x "$FM_HOME/hookbin/firstmate-quarterdeck"
+PATH="$FM_HOME/hookbin:$PATH" FM_DISPATCHER_CLAIM_SECS=0 dispatcher once || fail "pass with mid-pass folder removal failed"
+wait "$alpha_pid" || fail "alpha decision failed"
+[ -e "$FM_HOME/removed-mid-pass" ] || fail "alpha folder was not removed mid-pass"
+decision flush || fail "flush failed"
+[ ! -e "$S/dispatch/stalled" ] || fail "a folder removed mid-pass raised the stalled marker"
+assert_not_contains "$(cat "$FM_HOME/page.log")" 'not looked at' "a folder removed mid-pass raised a false stalled notice"
+
+new_home stalled-bad-queue
+say_status alpha 'done [at=1]: built it'
+FM_DISPATCHER_MAX=0 dispatcher once || fail "could not create event"
+ev_dir=$(dirname "$(grep -lx alpha "$S"/dispatch/events/*/task)")
+rm -f "$ev_dir/queue"
+FM_DISPATCHER_MAX=0 dispatcher once || fail "pass with missing queue file failed"
+[ ! -e "$S/dispatch/stalled" ] || fail "a missing queue file counted as waiting since epoch 0"
+: > "$ev_dir/queue"
+FM_DISPATCHER_MAX=0 dispatcher once || fail "pass with empty queue file failed"
+[ ! -e "$S/dispatch/stalled" ] || fail "an empty queue file counted as waiting since epoch 0"
+printf 'not-an-epoch\t1\tsignal\talpha.status\tsignal: alpha.status\n' > "$ev_dir/queue"
+FM_DISPATCHER_MAX=0 dispatcher once || fail "pass with non-numeric queue time failed"
+[ ! -e "$S/dispatch/stalled" ] || fail "a non-numeric queue time counted as waiting since epoch 0"
+printf '0\t1\tsignal\talpha.status\tsignal: alpha.status\n' > "$ev_dir/queue"
+FM_DISPATCHER_MAX=0 dispatcher once || fail "pass with zero queue time failed"
+[ ! -e "$S/dispatch/stalled" ] || fail "a zero queue time counted as waiting since epoch 0"
+printf '1\t1\tsignal\talpha.status\tsignal: alpha.status\n' > "$ev_dir/queue"
+chmod 000 "$ev_dir/queue"
+if [ ! -r "$ev_dir/queue" ]; then
+  FM_DISPATCHER_MAX=0 dispatcher once || fail "pass with unreadable queue file failed"
+  [ ! -e "$S/dispatch/stalled" ] || fail "an unreadable queue file counted as waiting since epoch 0"
+fi
+chmod 600 "$ev_dir/queue"
+decision flush || fail "flush failed"
+[ ! -e "$FM_HOME/page.log" ] || fail "missing or unreadable queue times raised a notice: $(cat "$FM_HOME/page.log")"
+
+new_home stalled-real-wait
+say_status alpha 'done [at=1]: built it'
+FM_DISPATCHER_MAX=0 dispatcher once || fail "could not create event"
+ev_dir=$(dirname "$(grep -lx alpha "$S"/dispatch/events/*/task)")
+old_epoch=$(($(date +%s) - 1801))
+awk -F '\t' -v OFS='\t' -v ts="$old_epoch" 'NR == 1 { $1 = ts } { print }' "$ev_dir/queue" > "$ev_dir/queue.tmp"
+mv -f "$ev_dir/queue.tmp" "$ev_dir/queue"
+FM_DISPATCHER_MAX=0 dispatcher once || fail "pass with real stalled wait failed"
+decision flush || fail "flush failed"
+[ -e "$S/dispatch/stalled" ] || fail "a real wait over 30 minutes did not set the stalled marker"
+assert_contains "$(cat "$FM_HOME/page.log")" 'Firstmate has not looked at 1 events for over half an hour' "a real wait over 30 minutes did not raise the stalled notice"
+pass "a removed folder or missing queue time never raises a stalled notice, while a real wait over 30 minutes does"

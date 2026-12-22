@@ -281,16 +281,17 @@ make_events() {
 
 # Event ids in the order to start them: a message from the captain, then oldest.
 event_order() {
-  local d
+  local d rule
   for d in "$EVENTS"/*/; do
     [ -f "${d}rule" ] || continue
     d=${d%/}
-    if [ "$(cat "$d/rule")" = captain-message ]; then printf '0 %s\n' "${d##*/}"; else printf '1 %s\n' "${d##*/}"; fi
+    rule=$(cat "$d/rule" 2>/dev/null) || continue
+    if [ "$rule" = captain-message ]; then printf '0 %s\n' "${d##*/}"; else printf '1 %s\n' "${d##*/}"; fi
   done | sort -k1,1n -k2,2V | cut -d' ' -f2
 }
 
 start_events() {
-  local id dir live=0 max tries pid down=0 waited=0
+  local id dir live=0 max tries pid down=0 waited=0 queued_at class
   max=$(number "${FM_DISPATCHER_MAX:-}" 2)
   for dir in "$EVENTS"/*/; do
     [ -d "$dir" ] || continue
@@ -302,18 +303,27 @@ start_events() {
   fi
   for id in $(event_order); do
     dir="$EVENTS/$id"
+    [ -d "$dir" ] || continue
     fm_dispatch_worker_live "$dir" && continue
-    if [ ! -s "$dir/outcome.json" ] && [ $(( $(now) - $(number "$(head -n 1 "$dir/queue" | cut -f1)" 0) )) -ge 1800 ]; then waited=$((waited + 1)); fi
+    [ -d "$dir" ] || continue
+    if [ ! -s "$dir/outcome.json" ]; then
+      queued_at=$(number "$(head -n 1 "$dir/queue" 2>/dev/null | cut -f1)" 0)
+      if [ "$queued_at" -gt 0 ] && [ $(( $(now) - 10#$queued_at )) -ge 1800 ]; then
+        waited=$((waited + 1))
+      fi
+    fi
     [ "$(now)" -ge "$(number "$(cat "$dir/not-before" 2>/dev/null)" 0)" ] || continue
-    if [ -s "$dir/outcome.json" ] || [ "$(cat "$dir/class")" != model ]; then
+    class=$(cat "$dir/class" 2>/dev/null)
+    if [ -s "$dir/outcome.json" ] || [ "$class" != model ]; then
+      [ -d "$dir" ] || continue
       # No conversation to wait for: finish it here.
       beat
-      fm_dispatch_put "$dir/not-before" "$(( $(now) + 30 ))"
+      fm_dispatch_put "$dir/not-before" "$(( $(now) + 30 ))" 2>/dev/null || continue
       "$SCRIPT_DIR/fm-decision.sh" run "$id" >> "$DISPATCH/worker.log" 2>&1 || log "event $id is not finished yet"
       continue
     fi
     [ "$live" -lt "$max" ] || continue
-    fm_dispatch_put "$dir/not-before" "$(( $(now) + 30 ))"
+    fm_dispatch_put "$dir/not-before" "$(( $(now) + 30 ))" 2>/dev/null || continue
     # Its own process group: a decision outlives a restart of this service.
     set -m 2>/dev/null || true
     nohup "$SCRIPT_DIR/fm-decision.sh" run "$id" >> "$DISPATCH/worker.log" 2>&1 < /dev/null &
