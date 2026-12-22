@@ -48,11 +48,6 @@
 #     the task record, status file, and inbox that go with the row - which such
 #     a row would lack, counting as live work nobody is doing that nothing
 #     later would notice (`start <id>` stays a documented direct transition);
-#   - `done` (or its `close` alias) on a captain question carrying neither a
-#     recorded captain answer nor a supersession pointer, and `prune` when any
-#     row it would archive is such a question; when `done`/`close` on another
-#     task would archive one through Done retention, archiving is skipped with
-#     `--no-prune` and a plain reason on stderr;
 #   - a data directory that cannot be resolved, or whose backend configuration
 #     cannot be read (bin/fm-tasks-axi-lib.sh owns that diagnostic);
 #   - a markdown `<data>/backlog.md` that is itself a symlink, because the
@@ -152,101 +147,7 @@ else
 fi
 
 cd "$FM_BACKLOG_AXI_ROOT" || fail "cannot enter the backlog root $FM_BACKLOG_AXI_ROOT"
-
-has_help_arg() {
-  local a
-  for a in "$@"; do
-    case "$a" in -h|--help) return 0 ;; esac
-  done
-  return 1
-}
-
-guard_archive_args() {
-  local sub=${1:-} abs_data a next_opt='' target_id='' no_prune=0 keep='' state='done' show rc
-  shift || return 0
-  has_help_arg "$@" && return 0
-  abs_data=$(fm_backlog_data_absolute "$DATA") || return 0
-  case "$sub" in
-    done|close)
-      for a in "$@"; do
-        if [ -n "$next_opt" ]; then
-          [ "$next_opt" != keep ] || keep=$a
-          next_opt=''
-          continue
-        fi
-        case "$a" in
-          --no-prune) no_prune=1 ;;
-          --keep) next_opt=keep ;;
-          --keep=*) keep=${a#--keep=} ;;
-          --pr|--report|--note|--backend) next_opt=skip ;;
-          --*) ;;
-          *)
-            [ -n "$target_id" ] || target_id=$a
-            ;;
-        esac
-      done
-      if [ -n "$target_id" ]; then
-        rc=0
-        show=$(fm_backlog_row_show "$abs_data" "$target_id" --full) || rc=$?
-        if [ "$rc" -eq 0 ]; then
-          if fm_backlog_show_is_unanswered_captain_question "$show"; then
-            fail "refusing to close captain question $target_id with neither a recorded captain answer nor a replacement pointer; use bin/fm-captain-hold.sh answer $target_id --decision-file <path> or bin/fm-captain-hold.sh supersede $target_id --by <replacement-id>"
-          fi
-        elif ! printf '%s\n' "$show" | grep -q '^code: NOT_FOUND$'; then
-          fail "could not read $target_id before closing: $(printf '%s\n' "$show" | sed -n '1p')"
-        fi
-      fi
-      if [ "$no_prune" = 0 ] && [ -n "$FM_BACKLOG_AXI_FILE" ]; then
-        [ -n "$keep" ] || keep=$(fm_backlog_markdown_done_keep "$FM_BACKLOG_AXI_ROOT")
-        case "$keep" in
-          ''|*[!0-9]*) ;;
-          *)
-            if ! fm_backlog_unanswered_archive_candidates "$abs_data" "done" "$keep" "$target_id"; then
-              ARGS+=(--no-prune)
-              printf 'fm-tasks-axi: skipped Done archiving because captain question %s has neither a recorded answer nor a replacement pointer\n' \
-                "$FM_BACKLOG_ARCHIVE_BLOCKED_IDS" >&2
-            fi
-            ;;
-        esac
-      fi
-      ;;
-    prune)
-      for a in "$@"; do
-        if [ -n "$next_opt" ]; then
-          case "$next_opt" in
-            keep) keep=$a ;;
-            state) state=$a ;;
-          esac
-          next_opt=''
-          continue
-        fi
-        case "$a" in
-          --keep) next_opt=keep ;;
-          --keep=*) keep=${a#--keep=} ;;
-          --state) next_opt=state ;;
-          --state=*) state=${a#--state=} ;;
-          --backend) next_opt=skip ;;
-        esac
-      done
-      if [ -n "$FM_BACKLOG_AXI_FILE" ]; then
-        [ -n "$keep" ] || keep=$(fm_backlog_markdown_done_keep "$FM_BACKLOG_AXI_ROOT")
-        case "$keep" in
-          ''|*[!0-9]*) ;;
-          *)
-            if ! fm_backlog_unanswered_archive_candidates "$abs_data" "$state" "$keep"; then
-              fail "refusing to archive unanswered captain question $FM_BACKLOG_ARCHIVE_BLOCKED_IDS (no recorded answer or replacement pointer); record the answer with bin/fm-captain-hold.sh answer or point to its replacement with bin/fm-captain-hold.sh supersede"
-            fi
-            ;;
-        esac
-      fi
-      ;;
-  esac
-}
-
 case "${1:-}" in
-  done|close|prune)
-    guard_archive_args "${ARGS[@]+"${ARGS[@]}"}"
-    ;;
   show|view|list)
     set -o pipefail
     tasks-axi ${ARGS[@]+"${ARGS[@]}"} | fm_hold_reason_decode_stream

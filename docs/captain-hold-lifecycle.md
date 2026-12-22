@@ -152,8 +152,6 @@ It closes an open decision-only (`kind: captain`) replaced hold and settles its 
 It refuses self-reference, cycles, missing or open non-captain/unanswered targets, unanswered closed targets, open non-decision source rows, non-captain source rows, already-resolved closed rows, mismatched recorded origins when both rows record one, and pointing an already-superseded row at a different target.
 An exact retry is idempotent.
 
-An unanswered captain question carrying neither a recorded resolution nor a `Superseded by:` pointer is blocked from archiving: `bin/fm-tasks-axi.sh done`/`close` refuses to close it, `bin/fm-tasks-axi.sh prune` refuses to archive it, and Done retention triggered by closing another task skips pruning (`--no-prune`) with a plain reason on stderr.
-
 ### Recording a reviewed inventory (`complete`)
 
 While originating task metadata is live, the `complete` subcommand unions the reviewed captain-held task ids, called the reviewed inventory, into `decision_keys=` and records `decisions_reviewed=1`, replacing any earlier pair and writing it once ahead of any armed `pr=` merge-poll identity lines, because the metadata identity parse refuses these keys after `pr=`.
@@ -611,7 +609,7 @@ The suite does not test the accepted merge-to-cleanup re-hold window or asynchro
 - `test_hold_origins_follow_backend_holds` exercises lookup, backend-hold, and origin-write failures for new, active, and released holds, including secondmate publication and retry deduplication.
 - `test_interrupted_origin_move_does_not_inherit_the_previous_answer` exercises failed restoration, TERM interruption, active and expired holds, earlier-answer replay, and normal released-work completion against the [hold failure semantics](#creating-a-hold-hold) and inventory checks above.
 - An answered call that markdown Done retention moved into the Done archive still passes `verify`, `complete`, and scout teardown, while an archived close carrying no recorded answer still refuses teardown, and an attested call found nowhere is refused by name.
-- `tests/fm-captain-hold-teardown.test.sh` and `tests/fm-tasks-axi.test.sh` also prove superseding an archived or live replaced question with `supersede --by`, verifying that `verify`, `complete`, and teardown pass once the replacement carries a recorded captain answer (closed or released with `answer --release`) while missing, still held, unanswered, origin-mismatched, and circular targets refuse, open non-decision work rows are refused without closing unfinished work, archived rewrites serialize on the backlog lock while preserving mode, and archiving an unanswered captain question without a pointer is refused or skipped with a plain reason.
+- `tests/fm-captain-hold-teardown.test.sh` also proves superseding an archived or live replaced question with `supersede --by`, verifying that `verify`, `complete`, and teardown pass once the replacement carries a recorded captain answer (closed or released with `answer --release`) while missing, still held, unanswered, origin-mismatched, and circular targets refuse, open non-decision work rows are refused without closing unfinished work, and archived rewrites serialize on the backlog lock while preserving mode.
 
 ### Answers, stamps, and deferral
 

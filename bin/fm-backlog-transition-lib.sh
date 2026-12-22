@@ -553,208 +553,8 @@ fm_backlog_pr_note_label() {  # <url>
     esac )
 }
 
-# Set by fm_backlog_unanswered_archive_candidates when Done retention or prune
-# would archive an unanswered captain question.
-# shellcheck disable=SC2034 # Output global, read by the sourcing caller.
-FM_BACKLOG_ARCHIVE_BLOCKED_IDS=
-
-fm_backlog_body_has_captain_resolution() {  # <body-or-shown-body>
-  case "$1" in
-    *"Resolution recorded by fm-captain-hold."*"Captain decision:"*) return 0 ;;
-    *"Resolution recorded by fm-decision-hold."*"Captain decision:"*) return 0 ;;
-    *"Resolution recorded by fm-captain-hold."*"Reconciliation evidence:"*) return 0 ;;
-  esac
-  return 1
-}
-
-# True when the newest resolution block in <decoded-body> records a captain
-# answer or reconciliation evidence (and is not mode `superseded`).
-fm_backlog_body_newest_resolution_is_answer() {  # <decoded-body>
-  printf '%s\n' "$1" | LC_ALL=C awk '
-    /^Resolution recorded by fm-(captain|decision)-hold\.$/ {
-      seen++
-      if (seen > 1) exit
-      in_block = 1
-      next
-    }
-    in_block && /^Resolution mode: superseded$/ { superseded = 1; next }
-    in_block && /^(Captain decision|Reconciliation evidence):$/ { answered = 1; exit }
-    END { exit !(answered && !superseded) }
-  '
-}
-
-# Target task id when the newest resolution block records mode `superseded`.
-# Stops at the first blank line of that block so prose below cannot spoof it.
-fm_backlog_body_superseded_by() {  # <decoded-body>
-  local target
-  target=$(printf '%s\n' "$1" | LC_ALL=C awk '
-    /^Resolution recorded by fm-(captain|decision)-hold\.$/ {
-      seen++
-      if (seen > 1) exit
-      in_block = 1
-      next
-    }
-    in_block && /^$/ { exit }
-    in_block && /^Resolution mode: / { mode = substr($0, 18); next }
-    in_block && /^Superseded by: / { target = substr($0, 16); next }
-    END {
-      if (mode == "superseded" && target != "") print target
-    }
-  ')
-  case "$target" in
-    ''|*[!A-Za-z0-9._-]*) return 1 ;;
-  esac
-  printf '%s' "$target"
-}
-
-# A shown scalar field arrives as a JSON-encoded bare string, which decode_json
-# accepts only where the installed JSON::PP defaults allow_nonref on. Older
-# libraries default it off and reject the whole value as "must be object or
-# array", so ask for it explicitly rather than inheriting the local default.
-# Writes raw UTF-8 bytes so codepoints at or below U+00FF are never emitted as
-# latin-1 bytes.
-fm_backlog_decode_shown_value() {  # <shown-field>
-  local value=$1
-  case "$value" in
-    \"*\")
-      printf '%s' "$value" | LC_ALL=C perl -MJSON::PP -e '
-        local $/;
-        my $value = JSON::PP->new->utf8->allow_nonref->decode(<STDIN>);
-        binmode STDOUT, ":raw";
-        utf8::encode($value) if utf8::is_utf8($value);
-        print $value;
-      '
-      ;;
-    *) printf '%s' "$value" ;;
-  esac
-}
-
-fm_backlog_decode_shown_body() {  # <show-output>
-  local shown value
-  shown=$(printf '%s\n' "$1" | sed -n 's/^  body: //p' | head -1)
-  case "$shown" in ''|-) return 0 ;; esac
-  value=$(fm_backlog_decode_shown_value "$shown") || return 1
-  [ "$value" != '-' ] || return 0
-  printf '%s' "$value"
-}
-
-fm_backlog_show_is_unanswered_captain_question() {  # <show-output>
-  local show=$1 state kind hold_kind body
-  state=$(printf '%s\n' "$show" | sed -n 's/^  state: *//p' | head -1)
-  kind=$(printf '%s\n' "$show" | sed -n 's/^  kind: *//p' | head -1)
-  hold_kind=$(printf '%s\n' "$show" | sed -n 's/^  hold_kind: *//p' | head -1)
-  case "$kind" in ''|'"-"'|-) kind='' ;; esac
-  case "$hold_kind" in ''|'"-"'|-) hold_kind='' ;; esac
-  [ "$hold_kind" = captain ] || [ "$kind" = captain ] || return 1
-  if [ "$state" != "done" ] && [ "$hold_kind" = captain ]; then
-    return 0
-  fi
-  body=$(fm_backlog_decode_shown_body "$show") || return 0
-  if fm_backlog_body_has_captain_resolution "$body" \
-    || fm_backlog_body_superseded_by "$body" >/dev/null; then
-    return 1
-  fi
-  return 0
-}
-
-# Section-aware extraction from a .tasks.toml: only the named keys inside the
-# named section, comments stripped. Prints "<key> <value>" lines.
-fm_backlog_toml_section_entries() {  # <toml-file> <section> <key-alternation>
-  [ -f "$1" ] || return 0
-  LC_ALL=C awk -v section="[$2]" -v keys="^($3)[[:space:]]*=" '
-    function trim(v) { sub(/^[[:space:]]+/, "", v); sub(/[[:space:]]+$/, "", v); return v }
-    BEGIN { insection = 0 }
-    {
-      line = $0
-      sub(/[[:space:]]*#.*/, "", line)
-      line = trim(line)
-      if (line ~ /^\[[^]]+\]$/) { insection = (line == section); next }
-      if (!insection) next
-      if (line ~ keys) {
-        key = line
-        sub(/[[:space:]]*=.*/, "", key)
-        sub(/^[^=]*=[[:space:]]*/, "", line)
-        gsub(/^"|"$/, "", line); gsub(/^'\''|'\''$/, "", line)
-        printf "%s %s\n", key, line
-      }
-    }
-  ' "$1"
-}
-
-fm_backlog_markdown_done_keep_from_toml() {  # <toml-file>
-  fm_backlog_toml_section_entries "$1" markdown done_keep | sed -n 's/^done_keep //p' | head -1
-}
-
-# Effective markdown done_keep matching tasks-axi precedence: backlog root
-# .tasks.toml first, then $HOME/.tasks-axi/config.toml, else 10.
-fm_backlog_markdown_done_keep() {  # <backlog-root>
-  local root=$1 keep=''
-  keep=$(fm_backlog_markdown_done_keep_from_toml "$root/.tasks.toml")
-  if [ -z "$keep" ] && [ -n "${HOME:-}" ]; then
-    keep=$(fm_backlog_markdown_done_keep_from_toml "$HOME/.tasks-axi/config.toml")
-  fi
-  case "$keep" in
-    ''|*[!0-9]*) keep=10 ;;
-  esac
-  printf '%s' "$keep"
-}
-
-# Check whether archiving rows beyond <keep> in markdown <section>
-# (done|queued|in_flight) would archive any captain question carrying neither a
-# recorded answer nor a supersession pointer. Sets FM_BACKLOG_ARCHIVE_BLOCKED_IDS
-# and returns 1 when blocked, 0 when clear.
-fm_backlog_unanswered_archive_candidates() {  # <data-dir> <section> <keep> [inserting-id]
-  local data=$1 section=$2 keep=$3 inserting_id=${4:-} heading candidates cand show rc
-  FM_BACKLOG_ARCHIVE_BLOCKED_IDS=
-  case "$keep" in ''|*[!0-9]*) return 0 ;; esac
-  case "$section" in
-    done) heading='## Done' ;;
-    queued) heading='## Queued' ;;
-    in_flight) heading='## In flight' ;;
-    *) return 0 ;;
-  esac
-  fm_backlog_tasks_axi_addressing "$data" || return 0
-  [ -n "$FM_BACKLOG_AXI_FILE" ] && [ -f "$FM_BACKLOG_AXI_FILE" ] || return 0
-  candidates=$(LC_ALL=C awk -v heading="$heading" -v section="$section" \
-    -v keep="$keep" -v ins="$inserting_id" '
-    /^## / { in_sec = ($0 == heading); next }
-    in_sec && /^- \[.\] / {
-      rest = substr($0, 7)
-      sub(/[[:space:]].*/, "", rest)
-      n++
-      ids[n] = rest
-      lines[n] = $0
-      if (ins != "" && rest == ins) already_in = 1
-    }
-    END {
-      if (ins != "" && !already_in && section == "done") {
-        cutoff = (keep > 0 ? keep : 1)
-      } else {
-        cutoff = keep + 1
-      }
-      for (i = cutoff; i <= n; i++) {
-        if (lines[i] ~ /\(hold[-_]kind:[[:space:]]*captain\)|\(kind:[[:space:]]*captain\)/) {
-          print ids[i]
-        }
-      }
-    }
-  ' "$FM_BACKLOG_AXI_FILE")
-  [ -n "$candidates" ] || return 0
-  while IFS= read -r cand; do
-    [ -n "$cand" ] || continue
-    rc=0
-    show=$(fm_backlog_row_show "$data" "$cand" --full) || rc=$?
-    if [ "$rc" -ne 0 ] || fm_backlog_show_is_unanswered_captain_question "$show"; then
-      FM_BACKLOG_ARCHIVE_BLOCKED_IDS="${FM_BACKLOG_ARCHIVE_BLOCKED_IDS}${FM_BACKLOG_ARCHIVE_BLOCKED_IDS:+ }$cand"
-    fi
-  done <<EOF
-$candidates
-EOF
-  [ -z "$FM_BACKLOG_ARCHIVE_BLOCKED_IDS" ]
-}
-
 fm_backlog_done() {  # <data-dir> <id> [flag...]
-  local data=$1 id=$2 arg label previous_arg='' no_prune=0 keep='' abs_data
+  local data=$1 id=$2 arg label previous_arg=''
   local -a done_args=()
   shift 2
   for arg in "$@"; do
@@ -764,24 +564,8 @@ fm_backlog_done() {  # <data-dir> <id> [flag...]
     else
       done_args+=("$arg")
     fi
-    case "$arg" in
-      --no-prune) no_prune=1 ;;
-      --keep=*) keep=${arg#--keep=} ;;
-    esac
-    if [ "$previous_arg" = --keep ]; then
-      keep=$arg
-    fi
     previous_arg=$arg
   done
-  if [ "$no_prune" = 0 ] && abs_data=$(fm_backlog_data_absolute "$data") \
-    && fm_backlog_tasks_axi_addressing "$abs_data" && [ -n "$FM_BACKLOG_AXI_FILE" ]; then
-    [ -n "$keep" ] || keep=$(fm_backlog_markdown_done_keep "$FM_BACKLOG_AXI_ROOT")
-    if ! fm_backlog_unanswered_archive_candidates "$abs_data" "done" "$keep" "$id"; then
-      done_args+=(--no-prune)
-      printf 'fm-backlog: skipped Done archiving because captain question %s has neither a recorded answer nor a replacement pointer\n' \
-        "$FM_BACKLOG_ARCHIVE_BLOCKED_IDS" >&2
-    fi
-  fi
   fm_backlog_mutate "$data" "done" "$id" "${done_args[@]+"${done_args[@]}"}"
 }
 
@@ -807,7 +591,24 @@ fm_backlog_body_append_line() {  # <resolved-data-dir> <authorized-data-dir> <id
       || FM_BACKLOG_TRANSITION_ERROR="tasks-axi show $id failed with no output"
     return "$command_status"
   fi
-  body=$(fm_backlog_decode_shown_body "$out") || {
+  # The leading quote selects a JSON-encoded bare string, which is exactly the
+  # value an older JSON::PP rejects unless allow_nonref is asked for, so the
+  # decoder below requests it rather than inheriting the local default. It then
+  # writes bytes, because printing the decoded characters to a stream with no
+  # :raw layer emits a codepoint at or below U+00FF as one latin-1 byte and
+  # silently corrupts the body this rewrites.
+  body=$(printf '%s\n' "$out" | sed -n 's/^  body: //p' | head -1 \
+    | LC_ALL=C perl -MJSON::PP -e '
+      local $/;
+      my $shown = <STDIN>;
+      $shown =~ s/\s+\z//;
+      exit 0 if $shown eq "" || $shown eq "-";
+      my $value = $shown =~ /\A"/
+        ? JSON::PP->new->utf8->allow_nonref->decode($shown) : $shown;
+      binmode STDOUT, ":raw";
+      utf8::encode($value) if utf8::is_utf8($value);
+      print $value unless $value eq "-";
+    ') || {
     FM_BACKLOG_TRANSITION_ERROR="could not decode the task body of $id"
     return 1
   }
