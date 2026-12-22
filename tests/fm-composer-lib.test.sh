@@ -1834,7 +1834,7 @@ test_composer_widening_is_kiro_only() {
 # agy draws `>`, a shell glyph, between two rules. Only a caller naming the
 # harness reads it as a composer, and only with agy's own footer under it.
 test_agy_composer_is_read_only_under_the_agy_scope() {
-  local FM_COMPOSER_HARNESS=agy screen tmux_screen
+  local FM_COMPOSER_HARNESS=agy screen tmux_screen held='' printed
   screen=$(agy_screen "$(agy_composer_row)")
   assert_screen 'agy idle placeholder' empty "$CAPS_STYLED_NOID" "$screen"
   tmux_screen=${screen//38;5;8m/90m}
@@ -1856,6 +1856,15 @@ test_agy_composer_is_read_only_under_the_agy_scope() {
   assert_screen 'a dialog below a stale agy draft' unknown "$CAPS_STYLED_NOID" \
     "$(agy_screen "$(agy_composer_row '/quit')")"$'\n  Do you want to proceed?'
   assert_screen 'a bare shell prompt' unknown "$CAPS_STYLED_NOID" '>'
+  printed=$(fm_composer_extract_selected_content styled=0 "$(agy_screen '> held draft' '')" held) \
+    || fail 'agy draft: reading the content into a variable failed'
+  [ "$printed" = '' ] || fail "agy draft: a read into a variable must print nothing, got '$printed'"
+  fm_composer_extract_selected_content styled=0 "$(agy_screen '> held draft' '')" held \
+    || fail 'agy draft: reading the content into a variable failed'
+  [ "$held" = 'held draft' ] || fail "agy draft: expected 'held draft' in the variable, got '$held'"
+  if fm_composer_extract_selected_content styled=0 '>' held; then
+    fail 'an unproven agy screen must fail a read into a variable'
+  fi
   FM_COMPOSER_HARNESS=
   assert_screen 'the same screen with no harness named' unknown "$CAPS_STYLED_NOID" "$screen"
   pass 'agy composer: empty, pending, and unproven under the agy scope only'

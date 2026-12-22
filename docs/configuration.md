@@ -92,7 +92,7 @@ These settings are captain-only:
 - Account pins and account lists: `claude-account`, `pi-account`, `claude-accounts`, `codex-accounts`, `secondmate-accounts/<id>/*`, and `t3code-instances`.
 - Merge posture: `project.<name>.yolo`.
 - Settings that run a command: `watch.env`, `wedge-alarm`, `nm-home-resolver`, `self-update-source`, and `watched-tools.json`.
-- Settings that loosen a safety boundary: `wedge-evidence-guards`, `claude-permission-mode`, `permission-prompts`, `codex-permission-mode`, `codex-approval-mode`, `launch-env-allowlist`, `dispatch-never-send`, `voice-read-deny`, `voice-read-scope`, `external-review-backup`, `crew-exclude-tools`, `claude-worker-plugins-off`, `herdr-lifecycle-spawn-guard`, and `contribution-issue-replies`.
+- Settings that loosen a safety boundary: `wedge-evidence-guards`, `claude-permission-mode`, `permission-prompts`, `codex-permission-mode`, `codex-approval-mode`, `launch-env-allowlist`, `dispatch-never-send`, `voice-read-deny`, `voice-read-scope`, `external-review-backup`, `crew-exclude-tools`, `claude-worker-plugins-off`, `herdr-lifecycle-spawn-guard`, `contribution-issue-replies`, and `away-standing-dispatch`.
 
 `set` refuses them without an explicit `--captain` flag, which a caller passes only on the captain's own instruction, as the captain's own settings page does.
 This list and the catalog's `captain` field must agree; `tests/fm-settings.test.sh` fails when a setting is in one and not the other.

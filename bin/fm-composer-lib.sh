@@ -2293,6 +2293,11 @@ fm_composer_extract_selected_content() {  # <caps> <screen> [out-var]
 $caps
 EOF
   if [ "${FM_COMPOSER_HARNESS:-}" = agy ]; then
+    if [ "$#" -ge 3 ]; then
+      content=$(_fm_composer_agy_state "$screen" "$styled" content) || return 1
+      printf -v "$3" '%s' "$content"
+      return
+    fi
     _fm_composer_agy_state "$screen" "$styled" content
     return
   fi
