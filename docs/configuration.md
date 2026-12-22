@@ -13,7 +13,7 @@ Start with the directory layout, then use the setting reference for the behavior
 | Launching a primary session or using a built-in skill | [Requirements](#requirements) and [built-in skills](#built-in-skills) |
 | Backlog, preferences, and memory | [Backlog backend](#backlog-backend-taskstoml--configbacklog-backend), [captain preferences](#captain-preferences-datacaptainmd--datacaptain-sharedmd), [external memory tiers](#external-memory-tiers-memory-layering-section), [record export](#record-export-configrecord-export-root), [local worker run log](#local-worker-run-log), [startup memory budget](#startup-memory-budget-configstartup-memory-budget), [stow guard](#stow-guard-configstow-guard), and [notes audit](#notes-audit-confignotes-auditjson) |
 | Supervision and presentation | [Pi supervision branch](#pi-supervision-branch), [supervisor session marker](#supervisor-session-marker-fm_supervisor_session), [supervision host](#supervision-host-configsupervision-host), [Codex native Stop park](#codex-native-stop-park-configcodex-stop-park), [away standing-order dispatch](#away-standing-order-dispatch-configaway-standing-dispatch), [warm-cache compaction](#warm-cache-compaction-configwarm-compact), [freshness gate](#freshness-gate-configfm-ask-freshness), and [Calm preference](#calm-preference-configcalm) |
-| Persistent secondmates | [Secondmate routes](#secondmate-routes-datasecondmatesmd) and [Claude lean secondmate profile](#claude-lean-secondmate-profile-configclaude-secondmate-lean) |
+| Persistent secondmates | [Secondmate routes](#secondmate-routes-datasecondmatesmd), [secondmate estate hold](#secondmate-estate-hold-stateestate-holdjson), and [Claude lean secondmate profile](#claude-lean-secondmate-profile-configclaude-secondmate-lean) |
 | Review bots on owned GitHub pull requests | [Contribution review bots](#contribution-review-bots-configcontribution-review-bots) |
 | Stopping idle workers and secondmates to free memory | [Idle session exit](#idle-session-exit-configidle-exit) |
 | Replies on GitHub issues the home opened | Enable [`config/contribution-issue-replies`](#issue-replies-configcontribution-issue-replies) only if you accept the prompt injection risk of letting anyone, including untrusted non-maintainers, wake the agent with a reply. |
@@ -213,6 +213,7 @@ Each effective `FM_HOME` contains private operational directories.
 - Private secondmate config-reread generations with their retry and quarantine state.
 - Per-task steering-inbox records under `state/<id>.inbox/` (`bin/fm-task-inbox-lib.sh`).
 - Parent-owned secondmate pending-reply records under `state/pending-replies/` (`bin/fm-pending-reply-lib.sh`).
+- Optional per-secondmate estate hold record at `state/estate-hold.json` (`bin/fm-estate-hold-lib.sh`).
 
 `config/` holds local gitignored operating choices, including explicit extension bindings under `config/extensions.d/`.
 
@@ -1997,6 +1998,25 @@ This does not relax protection for any other untracked file.
 An existing linked-worktree home that predates this rule advances through its marker-only state during its next bootstrap or spawn local sync, after which Git ignores the marker normally.
 
 A local standalone-clone home cannot receive a primary-local commit through that no-fetch sync, so it receives the rule through `/updatefirstmate` instead.
+
+## Secondmate estate hold (state/estate-hold.json)
+
+A local secondmate home can be placed on hold and later resumed through [`bin/fm-estate-hold.sh`](../bin/fm-estate-hold.sh).
+The hold record lives inside the secondmate's own home at `state/estate-hold.json` (schema `fm-estate-hold.v1`; [`bin/fm-estate-hold-lib.sh`](../bin/fm-estate-hold-lib.sh) owns its exact format and read/write contract), so the mate's own scripts read it without asking another home.
+Because it lives under gitignored `state/`, the hold survives session restarts and `/updatefirstmate`.
+When the file is absent, the mate is not on hold and behaves identically to a home without one; an unreadable, symlinked, or malformed file fails closed and refuses spawns and relaunches until repaired or removed.
+
+The record stores `mode` (`finish` or `stop`), `actor`, `set_at` (UTC ISO-8601), `set_at_epoch`, optional `reason`, and `stopped_workers` (the task ids stopped by `stop` mode).
+
+- **`finish` (default):** `bin/fm-spawn.sh` defers every new ship or scout spawn in that home with one `deferred:` line and exit 75, leaving the backlog item queued, while running workers, their validation runs, merges, and relaunches continue undisturbed.
+- **`stop`:** `bin/fm-spawn.sh` and `bin/fm-control.sh relaunch` defer new ship/scout spawns and relaunches with exit 75, and `bin/fm-estate-hold.sh hold --mode stop` exits each running ship or scout worker through `bin/fm-control.sh <task> exit`.
+  Nothing is torn down, forced, discarded, or stashed: commits, uncommitted changes, and task records remain so the mate can relaunch them after resume.
+  Active `no-mistakes` validation runs are reported and never aborted; any worker that cannot be stopped is reported by name, the hold remains in place, and the command exits non-zero.
+
+In both modes, the secondmate's own session stays running so it can still be talked to.
+`bin/fm-estate-hold.sh resume` removes the record and lists the workers that `stop` ended without relaunching them automatically.
+The mate sees an active hold in its session-start digest (`bin/fm-session-start.sh`), and external dashboards read it alongside the running worker count through `bin/fm-fleet-read.sh hold` ([fleet reads](fleet-reads.md#hold)) or `bin/fm-estate-hold.sh status`.
+Remote secondmates on another host are refused with a clear message on `hold`, `resume`, and single-mate `status`.
 
 ## Harness support
 

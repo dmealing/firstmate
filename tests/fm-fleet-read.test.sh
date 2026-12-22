@@ -480,6 +480,49 @@ test_refusals() {
   pass 'bad input is refused and missing sources report unavailable'
 }
 
+test_hold_reads_estate_hold_record_and_running_count() {
+  local d out before
+  d=$(make_case hold)
+  # Extend fake tmux so hold's read-only liveness probe sees task running.
+  cat > "$d/fakebin/tmux" <<'SH'
+#!/usr/bin/env bash
+printf '%s\n' "$*" >> "$FAKE_LOG"
+[ "$1" != -S ] || shift 2
+case "$1" in
+  display-message)
+    case "$*" in
+      *"#{pane_current_command}"*) printf 'codex\n' ;;
+      *) printf 'fmsess\n' ;;
+    esac
+    ;;
+  list-windows) printf 'fm-task\n' ;;
+  *) exit 1 ;;
+esac
+SH
+  chmod +x "$d/fakebin/tmux"
+  before=$(home_digest "$d")
+  out=$(rd "$d" hold)
+  assert_equals '"fm-fleet-read.hold.v1"' "$(field "$out" .schema)" 'hold schema'
+  assert_equals '{"available":true,"held":false,"mode":null,"running":1,"running_workers":["task"],"stopped_workers":[]}' \
+    "$(field "$out" '{available,held,mode,running,running_workers,stopped_workers}')" 'no hold record'
+  assert_equals "$before" "$(home_digest "$d")" 'hold read wrote to the home'
+
+  cat > "$d/fmhome/state/estate-hold.json" <<'EOF'
+{"schema":"fm-estate-hold.v1","mode":"finish","actor":"captain","set_at":"2026-12-22T18:00:00Z","set_at_epoch":1797962400,"reason":"pause queue","stopped_workers":["old-task"]}
+EOF
+  before=$(home_digest "$d")
+  out=$(rd "$d" hold)
+  assert_equals '{"actor":"captain","available":true,"held":true,"mode":"finish","reason":"pause queue","running":1,"running_workers":["task"],"set_at":"2026-12-22T18:00:00Z","stopped_workers":["old-task"]}' \
+    "$(field "$out" '{actor,available,held,mode,reason,running,running_workers,set_at,stopped_workers}')" 'active hold record'
+  assert_equals "$before" "$(home_digest "$d")" 'active hold read wrote to the home'
+
+  printf 'not json\n' > "$d/fmhome/state/estate-hold.json"
+  out=$(rd "$d" hold)
+  assert_equals '{"available":false,"reason":"hold-unreadable"}' \
+    "$(field "$out" '{available,reason}')" 'malformed hold record'
+  pass 'hold reports estate hold state, running count, and unreadable records without writing'
+}
+
 fm_test_run \
   test_screen_reads_the_backend_capture_and_sends_no_keys \
   test_screen_ansi_lines_for_herdr_failure_and_unsupported_runtime \
@@ -489,4 +532,5 @@ fm_test_run \
   test_gate_runs_cover_this_home_within_the_window \
   test_digest_shows_one_task_with_measured_lines \
   test_digests_list_recent_digests \
+  test_hold_reads_estate_hold_record_and_running_count \
   test_refusals

@@ -1,6 +1,6 @@
 # Fleet reads
 
-`bin/fm-fleet-read.sh` gives outside tools a documented way to look inside a firstmate home without spending model tokens: a worker's recent screen, a task's validation steps and findings, the commits on its branch, its PR checks, its change digest, and the home's gate runs and change digests over a window.
+`bin/fm-fleet-read.sh` gives outside tools a documented way to look inside a firstmate home without spending model tokens: a worker's recent screen, a task's validation steps and findings, the commits on its branch, its PR checks, its change digest, the home's gate runs and change digests over a window, and the home's estate hold status.
 It complements the append-only [fleet activity ledger](fleet-ledger.md), which records what happened; these commands answer what a task looks like right now.
 This page is their contract.
 
@@ -14,6 +14,7 @@ FM_HOME=/path/to/home bin/fm-fleet-read.sh checks <task> [--max-age SECS]
 FM_HOME=/path/to/home bin/fm-fleet-read.sh gate-runs [--days N | --since EPOCH]
 FM_HOME=/path/to/home bin/fm-fleet-read.sh digest <task>
 FM_HOME=/path/to/home bin/fm-fleet-read.sh digests [--days N | --since EPOCH]
+FM_HOME=/path/to/home bin/fm-fleet-read.sh hold
 ```
 
 `FM_HOME` must be set explicitly; there is no default home.
@@ -148,6 +149,24 @@ Every change digest in this home written in a window: the last `--days N` days (
 A digest that is not a JSON object is listed with only `task`, `written_at`, and `valid` false.
 `harness`, `model`, and `effort` come from the recorded provenance, else the task's live record; `lines` comes only from the recorded provenance.
 Reasons when unavailable: `read-failed`.
+
+### hold
+
+This home's [secondmate estate hold](configuration.md#secondmate-estate-hold-stateestate-holdjson) record (`state/estate-hold.json`) and the count of ship or scout workers still running in this home.
+
+| Member | Meaning |
+| --- | --- |
+| `held` | `true` when `state/estate-hold.json` is present and valid, `false` when absent |
+| `mode` | `"finish"` or `"stop"`, or `null` when not held |
+| `actor` | Who set the hold, or `null` |
+| `set_at` | UTC ISO-8601 time the hold was set, or `null` |
+| `set_at_epoch` | Unix seconds when the hold was set, or `null` |
+| `reason` | Optional hold reason, or `null` |
+| `running` | Number of ship or scout workers currently running in this home |
+| `running_workers` | Task ids of those running workers |
+| `stopped_workers` | Task ids ended by `stop` mode on the active hold, or `[]` |
+
+Reasons when unavailable: `hold-unreadable` (the record exists or is a symlink, and is unreadable or malformed).
 
 ## Limits
 

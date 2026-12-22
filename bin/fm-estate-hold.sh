@@ -1,0 +1,570 @@
+#!/usr/bin/env bash
+# fm-estate-hold.sh - put a registered local second mate on hold, resume it,
+# or inspect its hold status.
+#
+# Usage:
+#   fm-estate-hold.sh hold <mate> [--mode finish|stop] [--reason <text>] --actor <who> [--json]
+#   fm-estate-hold.sh resume <mate> --actor <who> [--json]
+#   fm-estate-hold.sh status [<mate>] [--json]
+#
+# Records live inside each second mate's own home at state/estate-hold.json
+# (schema fm-estate-hold.v1; bin/fm-estate-hold-lib.sh is the single owner of
+# the record format and reads), so the mate's own scripts (fm-spawn.sh,
+# fm-control.sh, fm-session-start.sh, fm-fleet-read.sh) read it directly
+# without asking another home. Absence of the record means not on hold.
+#
+# Modes:
+#   finish (default)  Block new ship and scout spawns (exit 75). Leave running
+#                     workers, their validation runs, merges, and relaunches
+#                     alone.
+#   stop              Block new ship and scout spawns and relaunches (exit 75),
+#                     then exit each running ship/scout worker through
+#                     bin/fm-control.sh <task> exit. Never tears down, forces,
+#                     discards, or stashes anything: commits, uncommitted
+#                     changes, and task records stay so resume can relaunch
+#                     them. Active validation runs are reported and never
+#                     aborted. Any worker that cannot be stopped is reported by
+#                     name; the hold still stands and this command exits 1.
+#
+# The second mate's own session stays up in both modes so it can still be
+# talked to. Repeating hold in the same mode, or resuming a mate that is not on
+# hold, changes nothing and says so (exit 0). Changing finish to stop works.
+# resume removes the hold record and lists the workers that stop ended without
+# relaunching them.
+#
+# Second mates are resolved through data/secondmates.md via
+# bin/fm-secondmate-registry-lib.sh. Remote second mates (on another host) are
+# refused with a clear message on hold, resume, and single-mate status, and
+# reported as remote/unavailable in all-mates status.
+#
+# Exit status:
+#   0  success (including no-op repeat commands)
+#   1  operational failure (unknown/remote mate, unsafe home, corrupt record,
+#      or one or more workers failed to stop in stop mode - hold still stands)
+#   2  usage error
+set -eu
+
+SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+FM_ROOT="${FM_ROOT_OVERRIDE:-$(cd "$SCRIPT_DIR/.." && pwd)}"
+FM_HOME="${FM_HOME:-${FM_ROOT_OVERRIDE:-$FM_ROOT}}"
+DATA="${FM_DATA_OVERRIDE:-$FM_HOME/data}"
+REG="$DATA/secondmates.md"
+
+usage() {
+  sed -n '2,/^set -eu$/p' "${BASH_SOURCE[0]}" | sed '$d; s/^# \{0,1\}//'
+}
+
+die() { printf 'error: %s\n' "$1" >&2; exit 1; }
+die_usage() { printf 'fm-estate-hold: %s\n' "$1" >&2; usage >&2; exit 2; }
+
+case "${1:-}" in
+  -h|--help) usage; exit 0 ;;
+  hold|resume|status) SUB=$1; shift ;;
+  '') die_usage "missing subcommand" ;;
+  *) die_usage "unknown subcommand '$1'" ;;
+esac
+
+# shellcheck source=bin/fm-gate-refuse-lib.sh
+. "$SCRIPT_DIR/fm-gate-refuse-lib.sh"
+if [ "$SUB" = hold ] || [ "$SUB" = resume ]; then
+  fm_refuse_if_gate_agent
+fi
+
+command -v jq >/dev/null 2>&1 || die "jq not found"
+
+# shellcheck source=bin/fm-secondmate-registry-lib.sh
+. "$SCRIPT_DIR/fm-secondmate-registry-lib.sh"
+# shellcheck source=bin/fm-backend.sh
+. "$SCRIPT_DIR/fm-backend.sh"
+# shellcheck source=bin/fm-wake-lib.sh
+. "$SCRIPT_DIR/fm-wake-lib.sh"
+# shellcheck source=bin/fm-nm-run-lib.sh
+. "$SCRIPT_DIR/fm-nm-run-lib.sh"
+# shellcheck source=bin/fm-estate-hold-lib.sh
+. "$SCRIPT_DIR/fm-estate-hold-lib.sh"
+
+HOLD_LOCK_HELD=0
+HOLD_LOCK_PATH=
+
+# Invoked by EXIT trap.
+# shellcheck disable=SC2329
+cleanup_lock() {
+  if [ "$HOLD_LOCK_HELD" -eq 1 ] && [ -n "$HOLD_LOCK_PATH" ]; then
+    fm_lock_release "$HOLD_LOCK_PATH" || true
+    HOLD_LOCK_HELD=0
+  fi
+}
+trap cleanup_lock EXIT
+
+acquire_mate_lock() {  # <mate-state>
+  mkdir -p "$1" || die "cannot create state directory: $1"
+  HOLD_LOCK_PATH=$(fm_estate_hold_lock_path "$1")
+  fm_lock_acquire_wait "$HOLD_LOCK_PATH" || die "could not acquire estate hold lock at $HOLD_LOCK_PATH"
+  HOLD_LOCK_HELD=1
+}
+
+release_mate_lock() {
+  if [ "$HOLD_LOCK_HELD" -eq 1 ] && [ -n "$HOLD_LOCK_PATH" ]; then
+    fm_lock_release "$HOLD_LOCK_PATH" || true
+    HOLD_LOCK_HELD=0
+  fi
+}
+
+# Resolve one registered mate through bin/fm-secondmate-registry-lib.sh.
+# Sets MATE_HOME, MATE_STATE, MATE_REMOTE, MATE_HOST.
+resolve_mate() {  # <mate-id>
+  local mate=$1 marker
+  case "$mate" in ''|*[!A-Za-z0-9._-]*) die_usage "invalid second mate id: $mate" ;; esac
+  if ! secondmate_registry_validate_bindings "$REG" secondmate_registry_path_key "$mate"; then
+    die "$SECONDMATE_REGISTRY_ERROR"
+  fi
+  MATE_HOME=$SECONDMATE_REGISTRY_MATCH_HOME
+  MATE_REMOTE=$SECONDMATE_REGISTRY_MATCH_REMOTE
+  MATE_HOST=$SECONDMATE_REGISTRY_MATCH_HOST
+  if [ "$MATE_REMOTE" -eq 1 ]; then
+    die "second mate '$mate' is on remote host '$MATE_HOST'; estate hold commands are only supported for local second mates"
+  fi
+  [ -d "$MATE_HOME" ] && [ ! -L "$MATE_HOME" ] \
+    || die "second mate '$mate' home directory is unavailable or unsafe: $MATE_HOME"
+  if [ -e "$MATE_HOME/.fm-secondmate-home" ] || [ -L "$MATE_HOME/.fm-secondmate-home" ]; then
+    [ -f "$MATE_HOME/.fm-secondmate-home" ] && [ ! -L "$MATE_HOME/.fm-secondmate-home" ] \
+      || die "second mate '$mate' home marker is unsafe: $MATE_HOME/.fm-secondmate-home"
+    marker=$(cat "$MATE_HOME/.fm-secondmate-home" 2>/dev/null || true)
+    [ "$marker" = "$mate" ] \
+      || die "home $MATE_HOME belongs to second mate '${marker:-unknown}', not '$mate'"
+  fi
+  MATE_STATE="$MATE_HOME/state"
+  if [ -L "$MATE_STATE" ]; then
+    die "second mate '$mate' state directory is a symlink: $MATE_STATE"
+  fi
+}
+
+first_line_clean() {  # <text>
+  printf '%s\n' "$1" | sed -n '/./{s/^error: //;s/[[:space:]]\{1,\}/ /g;p;q;}'
+}
+
+# Build one status JSON object for a single registered mate.
+status_object_for_mate() {  # <mate-id> <home> <remote> <host> <now>
+  local mate=$1 home=$2 remote=$3 host=$4 now=$5 state rc=0
+  if [ "$remote" -eq 1 ]; then
+    jq -cn --arg mate "$mate" --arg home "$home" --arg host "$host" \
+      '{mate:$mate, home:$home, remote:true, host:$host, available:false, reason:"remote", detail:("second mate is hosted on remote host " + $host)}'
+    return 0
+  fi
+  if [ ! -d "$home" ] || [ -L "$home" ]; then
+    jq -cn --arg mate "$mate" --arg home "$home" \
+      '{mate:$mate, home:$home, remote:false, available:false, reason:"home-unavailable", detail:"second mate home directory is missing or unsafe"}'
+    return 0
+  fi
+  state="$home/state"
+  fm_estate_hold_read "$state" || rc=$?
+  case "$rc" in
+    0)
+      fm_estate_hold_running_workers "$state"
+      jq -cn \
+        --arg mate "$mate" \
+        --arg home "$home" \
+        --arg mode "$FM_ESTATE_HOLD_MODE" \
+        --arg actor "$FM_ESTATE_HOLD_ACTOR" \
+        --arg set_at "$FM_ESTATE_HOLD_SET_AT" \
+        --argjson set_at_epoch "$FM_ESTATE_HOLD_SET_AT_EPOCH" \
+        --arg has_reason "$FM_ESTATE_HOLD_HAS_REASON" \
+        --arg reason "$FM_ESTATE_HOLD_REASON" \
+        --argjson running "$FM_ESTATE_HOLD_RUNNING_COUNT" \
+        --argjson running_workers "$FM_ESTATE_HOLD_RUNNING_JSON" \
+        --argjson stopped_workers "$FM_ESTATE_HOLD_STOPPED_JSON" \
+        '{mate:$mate, home:$home, remote:false, available:true, held:true,
+          mode:$mode, actor:$actor, set_at:$set_at, set_at_epoch:$set_at_epoch,
+          reason:(if $has_reason == "1" then $reason else null end),
+          running:$running, running_workers:$running_workers, stopped_workers:$stopped_workers}'
+      ;;
+    1)
+      fm_estate_hold_running_workers "$state"
+      jq -cn \
+        --arg mate "$mate" \
+        --arg home "$home" \
+        --argjson running "$FM_ESTATE_HOLD_RUNNING_COUNT" \
+        --argjson running_workers "$FM_ESTATE_HOLD_RUNNING_JSON" \
+        '{mate:$mate, home:$home, remote:false, available:true, held:false,
+          mode:null, actor:null, set_at:null, set_at_epoch:null, reason:null,
+          running:$running, running_workers:$running_workers, stopped_workers:[]}'
+      ;;
+    *)
+      jq -cn --arg mate "$mate" --arg home "$home" --arg detail "$FM_ESTATE_HOLD_ERROR" \
+        '{mate:$mate, home:$home, remote:false, available:false, reason:"hold-unreadable", detail:$detail}'
+      ;;
+  esac
+}
+
+print_human_status() {  # <status-object-json>
+  jq -r '
+    if .available == false then
+      if .remote then
+        .mate + ": remote (host=" + .host + "; estate hold unsupported for remote mates)"
+      else
+        .mate + ": error (" + (.reason // "unavailable") + (if .detail then ": " + .detail else "" end) + ")"
+      end
+    elif .held then
+      .mate + ": held (mode=" + .mode + ", actor=" + .actor + ", since=" + .set_at
+        + ", running=" + (.running | tostring)
+        + (if .reason != null and .reason != "" then ", reason=" + .reason else "" end)
+        + (if (.stopped_workers | length) > 0 then ", stopped=" + (.stopped_workers | join(",")) else "" end)
+        + ")"
+    else
+      .mate + ": active (not on hold, running=" + (.running | tostring) + ")"
+    end
+  ' <<< "$1"
+}
+
+cmd_status() {
+  local mate='' json=0 now obj objs='' line
+  while [ "$#" -gt 0 ]; do
+    case "$1" in
+      --json) json=1; shift ;;
+      -h|--help) usage; exit 0 ;;
+      -*) die_usage "unknown option for status: $1" ;;
+      *)
+        [ -z "$mate" ] || die_usage "unexpected extra argument: $1"
+        mate=$1
+        shift
+        ;;
+    esac
+  done
+  now=$(date +%s)
+  if [ -n "$mate" ]; then
+    resolve_mate "$mate"
+    obj=$(status_object_for_mate "$mate" "$MATE_HOME" "$MATE_REMOTE" "$MATE_HOST" "$now")
+    if [ "$json" -eq 1 ]; then
+      jq -cn --argjson now "$now" --argjson obj "$obj" \
+        '{schema:"fm-estate-hold.status.v1", generated:$now} + $obj'
+    else
+      print_human_status "$obj"
+    fi
+    [ "$(jq -r '.available' <<< "$obj")" = true ] || exit 1
+    return 0
+  fi
+
+  # All registered second mates.
+  if [ ! -e "$REG" ] && [ ! -L "$REG" ]; then
+    if [ "$json" -eq 1 ]; then
+      jq -cn --argjson now "$now" '{schema:"fm-estate-hold.status.v1", generated:$now, mates:[]}'
+    else
+      printf '(no second mates registered)\n'
+    fi
+    return 0
+  fi
+  if ! secondmate_registry_validate_bindings "$REG" secondmate_registry_path_key; then
+    die "$SECONDMATE_REGISTRY_ERROR"
+  fi
+  while IFS= read -r line || [ -n "$line" ]; do
+    case "$line" in '- '*) ;; *) continue ;; esac
+    secondmate_registry_parse_line "$line" || continue
+    obj=$(status_object_for_mate "$SECONDMATE_REGISTRY_ID" "$SECONDMATE_REGISTRY_HOME" \
+      "$SECONDMATE_REGISTRY_REMOTE" "$SECONDMATE_REGISTRY_HOST" "$now")
+    objs="${objs}${obj}"$'\n'
+  done < "$REG"
+  if [ "$json" -eq 1 ]; then
+    if [ -z "$objs" ]; then
+      jq -cn --argjson now "$now" '{schema:"fm-estate-hold.status.v1", generated:$now, mates:[]}'
+    else
+      printf '%s' "$objs" | jq -cs --argjson now "$now" \
+        '{schema:"fm-estate-hold.status.v1", generated:$now, mates:.}'
+    fi
+  else
+    if [ -z "$objs" ]; then
+      printf '(no second mates registered)\n'
+    else
+      while IFS= read -r obj; do
+        [ -n "$obj" ] || continue
+        print_human_status "$obj"
+      done <<< "$objs"
+    fi
+  fi
+}
+
+cmd_hold() {
+  local mate='' mode=finish actor='' reason='' has_reason=0 json=0
+  local prev_rc=0 prev_mode='' prev_stopped_json='[]' changed_from=''
+  local set_at set_at_epoch meta task_id kind ctrl_out ctrl_rc err_line
+  local stopped_json newly_stopped_json='[]' failed_json='[]' validations_json='[]'
+  local failed_count=0 newly_stopped_count=0
+  while [ "$#" -gt 0 ]; do
+    case "$1" in
+      --mode)
+        [ "$#" -ge 2 ] || die_usage "--mode requires a value"
+        mode=$2; shift 2 ;;
+      --mode=*)
+        mode=${1#--mode=}; shift ;;
+      --reason)
+        [ "$#" -ge 2 ] || die_usage "--reason requires a value"
+        reason=$2; has_reason=1; shift 2 ;;
+      --reason=*)
+        reason=${1#--reason=}; has_reason=1; shift ;;
+      --actor)
+        [ "$#" -ge 2 ] || die_usage "--actor requires a value"
+        actor=$2; shift 2 ;;
+      --actor=*)
+        actor=${1#--actor=}; shift ;;
+      --json)
+        json=1; shift ;;
+      -h|--help)
+        usage; exit 0 ;;
+      -*)
+        die_usage "unknown option for hold: $1" ;;
+      *)
+        [ -z "$mate" ] || die_usage "unexpected extra argument: $1"
+        mate=$1; shift ;;
+    esac
+  done
+  [ -n "$mate" ] || die_usage "hold requires <mate>"
+  [ -n "$actor" ] || die_usage "hold requires --actor <who>"
+  case "$mode" in
+    finish|stop) ;;
+    *) die_usage "--mode must be 'finish' or 'stop', got '$mode'" ;;
+  esac
+  if [ "$has_reason" -eq 1 ] && [ -z "$reason" ]; then
+    has_reason=0
+  fi
+
+  resolve_mate "$mate"
+  acquire_mate_lock "$MATE_STATE"
+
+  fm_estate_hold_read "$MATE_STATE" || prev_rc=$?
+  case "$prev_rc" in
+    0)
+      if [ "$FM_ESTATE_HOLD_MODE" = "$mode" ]; then
+        fm_estate_hold_running_workers "$MATE_STATE"
+        release_mate_lock
+        if [ "$json" -eq 1 ]; then
+          jq -cn \
+            --arg mate "$mate" --arg mode "$FM_ESTATE_HOLD_MODE" \
+            --arg actor "$FM_ESTATE_HOLD_ACTOR" --arg set_at "$FM_ESTATE_HOLD_SET_AT" \
+            --argjson set_at_epoch "$FM_ESTATE_HOLD_SET_AT_EPOCH" \
+            --arg has_reason "$FM_ESTATE_HOLD_HAS_REASON" --arg reason "$FM_ESTATE_HOLD_REASON" \
+            --argjson running "$FM_ESTATE_HOLD_RUNNING_COUNT" \
+            --argjson running_workers "$FM_ESTATE_HOLD_RUNNING_JSON" \
+            --argjson stopped_workers "$FM_ESTATE_HOLD_STOPPED_JSON" \
+            '{schema:"fm-estate-hold.hold.v1", changed:false, mate:$mate, held:true,
+              mode:$mode, actor:$actor, set_at:$set_at, set_at_epoch:$set_at_epoch,
+              reason:(if $has_reason == "1" then $reason else null end),
+              running:$running, running_workers:$running_workers,
+              stopped_workers:$stopped_workers, newly_stopped:[], failed_workers:[], active_validations:[]}'
+        else
+          printf 'unchanged: %s is already on hold (mode=%s, actor=%s, since=%s, running=%s)\n' \
+            "$mate" "$FM_ESTATE_HOLD_MODE" "$FM_ESTATE_HOLD_ACTOR" "$FM_ESTATE_HOLD_SET_AT" "$FM_ESTATE_HOLD_RUNNING_COUNT"
+        fi
+        return 0
+      fi
+      prev_mode=$FM_ESTATE_HOLD_MODE
+      changed_from=$prev_mode
+      prev_stopped_json=$FM_ESTATE_HOLD_STOPPED_JSON
+      # Preserve existing reason when changing mode without specifying a new reason.
+      if [ "$has_reason" -eq 0 ] && [ "$FM_ESTATE_HOLD_HAS_REASON" = 1 ]; then
+        has_reason=1
+        reason=$FM_ESTATE_HOLD_REASON
+      fi
+      ;;
+    1) ;;
+    *)
+      release_mate_lock
+      die "existing estate hold record for '$mate' is unreadable or malformed: $FM_ESTATE_HOLD_ERROR"
+      ;;
+  esac
+
+  set_at=$(date -u +%Y-%m-%dT%H:%M:%SZ)
+  set_at_epoch=$(date +%s)
+  stopped_json=$prev_stopped_json
+
+  # Write the hold record FIRST so no new ship/scout spawns or stop-mode
+  # relaunches can race while stop is exiting running workers.
+  if ! fm_estate_hold_write "$MATE_STATE" "$mode" "$actor" "$set_at" "$set_at_epoch" \
+    "$has_reason" "$reason" "$stopped_json"; then
+    release_mate_lock
+    die "$FM_ESTATE_HOLD_ERROR"
+  fi
+
+  if [ "$mode" = stop ]; then
+    for meta in "$MATE_STATE"/*.meta; do
+      [ -f "$meta" ] && [ ! -L "$meta" ] || continue
+      kind=$(fm_meta_get "$meta" kind)
+      [ "$kind" != secondmate ] || continue
+      task_id=$(basename "$meta" .meta)
+
+      # Report active validation runs without aborting them.
+      if fm_estate_hold_active_validation "$SCRIPT_DIR" "$MATE_HOME" "$MATE_STATE" "$task_id"; then
+        validations_json=$(jq -cn --argjson list "$validations_json" \
+          --arg task "$task_id" --arg run "$FM_ESTATE_HOLD_VAL_RUN_ID" --arg status "$FM_ESTATE_HOLD_VAL_STATUS" \
+          '$list + [{task:$task, run_id:$run, status:$status}]')
+        if [ "$json" -eq 0 ]; then
+          printf 'validation-active: %s run=%s status=%s (left running; not aborted)\n' \
+            "$task_id" "$FM_ESTATE_HOLD_VAL_RUN_ID" "$FM_ESTATE_HOLD_VAL_STATUS"
+        fi
+      fi
+
+      # Exit the worker through bin/fm-control.sh <task> exit. Never tear down,
+      # force, discard, or stash anything.
+      ctrl_rc=0
+      ctrl_out=$(env -u FM_STATE_OVERRIDE -u FM_DATA_OVERRIDE -u FM_CONFIG_OVERRIDE -u FM_PROJECTS_OVERRIDE \
+        FM_HOME="$MATE_HOME" FM_ROOT_OVERRIDE="$FM_ROOT" \
+        "$SCRIPT_DIR/fm-control.sh" "$task_id" exit 2>&1) || ctrl_rc=$?
+      if [ "$ctrl_rc" -eq 0 ]; then
+        case "$ctrl_out" in
+          "stopped $task_id"*|"stopped "*)
+            newly_stopped_count=$((newly_stopped_count + 1))
+            newly_stopped_json=$(jq -cn --argjson list "$newly_stopped_json" --arg id "$task_id" '$list + [$id]')
+            stopped_json=$(jq -cn --argjson list "$stopped_json" --arg id "$task_id" '($list + [$id]) | unique')
+            if [ "$json" -eq 0 ]; then
+              printf 'stopped: %s\n' "$task_id"
+            fi
+            ;;
+          "already-stopped "*|"endpoint-gone "*)
+            ;;
+          *)
+            newly_stopped_count=$((newly_stopped_count + 1))
+            newly_stopped_json=$(jq -cn --argjson list "$newly_stopped_json" --arg id "$task_id" '$list + [$id]')
+            stopped_json=$(jq -cn --argjson list "$stopped_json" --arg id "$task_id" '($list + [$id]) | unique')
+            if [ "$json" -eq 0 ]; then
+              printf 'stopped: %s\n' "$task_id"
+            fi
+            ;;
+        esac
+      else
+        failed_count=$((failed_count + 1))
+        err_line=$(first_line_clean "$ctrl_out")
+        [ -n "$err_line" ] || err_line="fm-control exit failed (exit $ctrl_rc)"
+        failed_json=$(jq -cn --argjson list "$failed_json" --arg id "$task_id" --arg err "$err_line" \
+          '$list + [{task:$id, error:$err}]')
+        if [ "$json" -eq 0 ]; then
+          printf 'stop-failed: %s: %s\n' "$task_id" "$err_line" >&2
+        fi
+      fi
+    done
+
+    # Persist accumulated stopped_workers into the hold record.
+    if [ "$newly_stopped_count" -gt 0 ]; then
+      fm_estate_hold_write "$MATE_STATE" "$mode" "$actor" "$set_at" "$set_at_epoch" \
+        "$has_reason" "$reason" "$stopped_json" || {
+        release_mate_lock
+        die "$FM_ESTATE_HOLD_ERROR"
+      }
+    fi
+  fi
+
+  fm_estate_hold_running_workers "$MATE_STATE"
+  release_mate_lock
+
+  if [ "$json" -eq 1 ]; then
+    jq -cn \
+      --arg mate "$mate" --arg mode "$mode" --arg changed_from "$changed_from" \
+      --arg actor "$actor" --arg set_at "$set_at" --argjson set_at_epoch "$set_at_epoch" \
+      --arg has_reason "$has_reason" --arg reason "$reason" \
+      --argjson running "$FM_ESTATE_HOLD_RUNNING_COUNT" \
+      --argjson running_workers "$FM_ESTATE_HOLD_RUNNING_JSON" \
+      --argjson stopped_workers "$stopped_json" \
+      --argjson newly_stopped "$newly_stopped_json" \
+      --argjson failed_workers "$failed_json" \
+      --argjson active_validations "$validations_json" \
+      '{schema:"fm-estate-hold.hold.v1", changed:true, mate:$mate, held:true,
+        mode:$mode, changed_from:(if $changed_from == "" then null else $changed_from end),
+        actor:$actor, set_at:$set_at, set_at_epoch:$set_at_epoch,
+        reason:(if $has_reason == "1" then $reason else null end),
+        running:$running, running_workers:$running_workers,
+        stopped_workers:$stopped_workers, newly_stopped:$newly_stopped,
+        failed_workers:$failed_workers, active_validations:$active_validations}'
+  else
+    local mode_desc=$mode reason_part=''
+    [ -z "$changed_from" ] || mode_desc="$mode (changed from $changed_from)"
+    [ "$has_reason" -eq 0 ] || reason_part=" reason=$reason"
+    if [ "$mode" = stop ]; then
+      printf 'held: %s mode=%s actor=%s at=%s stopped=%s failed=%s running=%s%s\n' \
+        "$mate" "$mode_desc" "$actor" "$set_at" "$newly_stopped_count" "$failed_count" \
+        "$FM_ESTATE_HOLD_RUNNING_COUNT" "$reason_part"
+    else
+      printf 'held: %s mode=%s actor=%s at=%s running=%s%s\n' \
+        "$mate" "$mode_desc" "$actor" "$set_at" "$FM_ESTATE_HOLD_RUNNING_COUNT" "$reason_part"
+    fi
+  fi
+
+  [ "$failed_count" -eq 0 ] || exit 1
+}
+
+cmd_resume() {
+  local mate='' actor='' json=0 rc=0 prev_mode prev_actor prev_set_at prev_stopped_json prev_stopped_csv
+  while [ "$#" -gt 0 ]; do
+    case "$1" in
+      --actor)
+        [ "$#" -ge 2 ] || die_usage "--actor requires a value"
+        actor=$2; shift 2 ;;
+      --actor=*)
+        actor=${1#--actor=}; shift ;;
+      --json)
+        json=1; shift ;;
+      -h|--help)
+        usage; exit 0 ;;
+      -*)
+        die_usage "unknown option for resume: $1" ;;
+      *)
+        [ -z "$mate" ] || die_usage "unexpected extra argument: $1"
+        mate=$1; shift ;;
+    esac
+  done
+  [ -n "$mate" ] || die_usage "resume requires <mate>"
+  [ -n "$actor" ] || die_usage "resume requires --actor <who>"
+
+  resolve_mate "$mate"
+  acquire_mate_lock "$MATE_STATE"
+
+  fm_estate_hold_read "$MATE_STATE" || rc=$?
+  case "$rc" in
+    1)
+      release_mate_lock
+      if [ "$json" -eq 1 ]; then
+        jq -cn --arg mate "$mate" --arg actor "$actor" \
+          '{schema:"fm-estate-hold.resume.v1", changed:false, mate:$mate, held:false, actor:$actor, stopped_workers:[]}'
+      else
+        printf 'unchanged: %s is not on hold\n' "$mate"
+      fi
+      return 0
+      ;;
+    0)
+      prev_mode=$FM_ESTATE_HOLD_MODE
+      prev_actor=$FM_ESTATE_HOLD_ACTOR
+      prev_set_at=$FM_ESTATE_HOLD_SET_AT
+      prev_stopped_json=$FM_ESTATE_HOLD_STOPPED_JSON
+      ;;
+    *)
+      release_mate_lock
+      die "existing estate hold record for '$mate' is unreadable or malformed: $FM_ESTATE_HOLD_ERROR"
+      ;;
+  esac
+
+  if ! fm_estate_hold_remove "$MATE_STATE"; then
+    release_mate_lock
+    die "$FM_ESTATE_HOLD_ERROR"
+  fi
+  release_mate_lock
+
+  if [ "$json" -eq 1 ]; then
+    jq -cn --arg mate "$mate" --arg actor "$actor" \
+      --arg prev_mode "$prev_mode" --arg prev_actor "$prev_actor" --arg prev_set_at "$prev_set_at" \
+      --argjson stopped "$prev_stopped_json" \
+      '{schema:"fm-estate-hold.resume.v1", changed:true, mate:$mate, held:false, actor:$actor,
+        previous_mode:$prev_mode, previous_actor:$prev_actor, previous_set_at:$prev_set_at,
+        stopped_workers:$stopped}'
+  else
+    printf 'resumed: %s actor=%s (was mode=%s, set by %s at %s)\n' \
+      "$mate" "$actor" "$prev_mode" "$prev_actor" "$prev_set_at"
+    prev_stopped_csv=$(printf '%s\n' "$prev_stopped_json" | jq -r 'if length == 0 then "" else join(", ") end')
+    if [ -n "$prev_stopped_csv" ]; then
+      printf 'stopped-workers: %s\n' "$prev_stopped_csv"
+    else
+      printf 'stopped-workers: none\n'
+    fi
+  fi
+}
+
+case "$SUB" in
+  hold) cmd_hold "$@" ;;
+  resume) cmd_resume "$@" ;;
+  status) cmd_status "$@" ;;
+esac

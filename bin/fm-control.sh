@@ -227,6 +227,8 @@ DATA="${FM_DATA_OVERRIDE:-$FM_HOME/data}"
 . "$SCRIPT_DIR/fm-wake-lib.sh"
 # shellcheck source=bin/fm-project-capacity-lib.sh
 . "$SCRIPT_DIR/fm-project-capacity-lib.sh"
+# shellcheck source=bin/fm-estate-hold-lib.sh
+. "$SCRIPT_DIR/fm-estate-hold-lib.sh"
 # shellcheck source=bin/fm-worker-account-lib.sh
 . "$SCRIPT_DIR/fm-worker-account-lib.sh"
 # shellcheck source=bin/fm-omp-profile-lib.sh
@@ -1456,8 +1458,23 @@ ask_harness_limit() {
 }
 
 do_relaunch() {
-  local exit_result state note_line spawn_status relaunch_place_held
+  local exit_result state note_line spawn_status relaunch_place_held estate_hold_rc=0
   local -a spawn_args
+
+  if [ "$KIND" != secondmate ]; then
+    fm_estate_hold_read "$STATE" || estate_hold_rc=$?
+    case "$estate_hold_rc" in
+      0)
+        if [ "$FM_ESTATE_HOLD_MODE" = stop ]; then
+          defer_start "$(fm_estate_hold_defer_reason)"
+        fi
+        ;;
+      1) ;;
+      *)
+        die "this home's estate hold record is unreadable or malformed ($FM_ESTATE_HOLD_ERROR); nothing was changed"
+        ;;
+    esac
+  fi
 
   require_state_verified_backend relaunch
   fm_control_backend_relaunch_supported "$BACKEND" \
