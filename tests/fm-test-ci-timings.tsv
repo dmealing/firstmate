@@ -184,7 +184,7 @@ tests/fm-merge-local.test.sh	7893
 tests/fm-muse-harness.test.sh	55220
 tests/fm-muse-signals-live-e2e.test.sh	169
 tests/fm-nm-test-contract.test.sh	1214
-tests/fm-no-mistakes-required.test.sh	499
+tests/fm-no-require-no-mistakes.test.sh	200
 tests/fm-notes-audit.test.sh	759
 tests/fm-omp-harness.test.sh	82154
 tests/fm-omp-primary-live-e2e.test.sh	137
