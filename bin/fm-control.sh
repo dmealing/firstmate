@@ -1320,8 +1320,8 @@ safe_checkpoint() {
 # ship or scout, whose only record of the interrupted reasoning is the
 # conversation about to be discarded - into the instructions the replacement
 # actually reads. A secondmate's charter is a durable standing document and is
-# never rewritten: a secondmate reconciles its own home's records at startup,
-# so the note stays parent-side audit evidence.
+# never rewritten: its note goes to bin/fm-spawn.sh, which adds it to the launch
+# message of a Claude replacement; on any other harness it stays parent-side.
 record_note() {
   local stamp inbox_q
   [ -n "$NOTE" ] || return 0
@@ -1443,7 +1443,7 @@ do_relaunch() {
   if fm_project_capacity_harness_exempt "$(fm_meta_get "$META_PRIOR" harness)"; then
     relaunch_place_held=0
   fi
-  if FM_CONTROL_RELAUNCH_TX="$RELAUNCH_TX" FM_CONTROL_RELAUNCH_PLACE_HELD="$relaunch_place_held" \
+  if FM_CONTROL_RELAUNCH_NOTE="$NOTE" FM_CONTROL_RELAUNCH_TX="$RELAUNCH_TX" FM_CONTROL_RELAUNCH_PLACE_HELD="$relaunch_place_held" \
       "$SCRIPT_DIR/fm-spawn.sh" "${spawn_args[@]}" >/dev/null; then
     RELAUNCH_META_PUBLISHED=1
     release_start_gate
