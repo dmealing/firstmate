@@ -182,7 +182,13 @@
 # worker writing a matching resolved line. For ordinary keys the payload is
 # "resolved [key=<key>]: answered by firstmate steer" - one clause that never
 # restates the answer (fm_send_resolve_close_note) - before the emission-time
-# handling owned by bin/fm-classify-lib.sh. A reserved key
+# handling owned by bin/fm-classify-lib.sh. On a local target the same line
+# also carries an optional "[answer=<file>]" head field naming where the answer
+# text was saved (data/<id>/answers/<key>.txt under this home, written
+# atomically by fm_send_save_answer), so a reader can show the answer; a failed
+# save, a remote target, or a line that would not fit the close cap writes the
+# close WITHOUT the field and still delivers the answer. The field grammar and
+# its no-regression guarantee are owned by bin/fm-classify-lib.sh. A reserved key
 # (pending-reply-* today; bin/fm-classify-lib.sh's reserved-key guard) is
 # closed with the owning library's vocabulary note
 # (fm_pending_reply_close_note_for_key / fm_pending_reply_resolved_note), so
@@ -279,6 +285,7 @@ if [ -z "${FM_HOME+x}" ] || [ -z "${FM_HOME:-}" ]; then
 fi
 
 STATE="${FM_STATE_OVERRIDE:-$FM_HOME/state}"
+DATA="${FM_DATA_OVERRIDE:-$FM_HOME/data}"
 if [ ! -d "$FM_HOME" ]; then
   echo "error: FM_HOME '$FM_HOME' is not a directory; fm-send cannot resolve this home's state" >&2
   exit 1
@@ -713,6 +720,37 @@ fm_send_resend_exe() {
 # vocabulary so the reserved-key fold actually closes it
 # (fm_pending_reply_close_note_for_key).
 FM_SEND_RESOLVE_CLOSE_CLAUSE='answered by firstmate steer'
+
+# Save the sent answer text where a reader can show it: this home's
+# data/<task-id>/answers/<key>.txt, written atomically (temp file in the same
+# directory, then rename). The key is already validated as a decision slug, so
+# "<key>.txt" is a safe file name. Prints the saved file's path on success.
+# Every failure path - a remote target, an unusable task id, an unwritable data
+# path, or a path too exotic to carry on a status line - returns 1 without
+# printing: the answer is still sent and the close line is written without the
+# [answer=...] field. The field grammar is owned by bin/fm-classify-lib.sh.
+fm_send_save_answer() { # <key> -> prints the saved answer file's path
+  local k=$1 dir tmp
+  [ "${TARGET_BACKEND:-}" != remote ] || return 1
+  case "$RESOLVE_TASK_ID" in '' | *[!A-Za-z0-9._-]*) return 1 ;; esac
+  [ -n "${RESOLVE_ANSWER_TEXT:-}" ] || return 1
+  dir="$DATA/$RESOLVE_TASK_ID/answers"
+  mkdir -p "$dir" 2>/dev/null || return 1
+  tmp=$(mktemp "$dir/.answer-$k.txt.XXXXXX" 2>/dev/null) || return 1
+  if ! printf '%s\n' "$RESOLVE_ANSWER_TEXT" > "$tmp" 2>/dev/null; then
+    rm -f "$tmp" 2>/dev/null || true
+    return 1
+  fi
+  if ! mv -f "$tmp" "$dir/$k.txt" 2>/dev/null; then
+    rm -f "$tmp" 2>/dev/null || true
+    return 1
+  fi
+  # Carry the path on the status line only when its character set keeps the
+  # head grammar safe: no whitespace, colon, or bracket can appear in it.
+  case "$dir/$k.txt" in *[!A-Za-z0-9./_-]*) return 1 ;; esac
+  printf '%s' "$dir/$k.txt"
+}
+
 fm_send_resolve_close_note() { # <key>
   local k=$1 owned
   if owned=$(fm_pending_reply_close_note_for_key "$k" "$RESOLVE_TASK_ID" operator-resolve-key); then
@@ -879,9 +917,21 @@ fi
 # path untouched.
 fm_send_close_resolved_keys() {
   local k close_note append_rc still manual_close_cmd close_lines=() i=0
+  local answer_path answer_field candidate
   for k in $RESOLVE_STATUS_KEYS; do
     close_note=$(fm_send_resolve_close_note "$k")
-    fm_cap_line_var "resolved [key=$k]: $close_note" "$RESOLVE_CLOSE_MAX"
+    answer_path=$(fm_send_save_answer "$k") || answer_path=
+    answer_field=
+    if [ -n "$answer_path" ]; then
+      candidate="resolved [key=$k] [answer=$answer_path]: $close_note"
+      # Carry the field only when the WHOLE line still fits the close cap:
+      # truncation could eat the structural key delimiter, and a close without
+      # the field is still a correct close.
+      if [ "${#candidate}" -le "$RESOLVE_CLOSE_MAX" ]; then
+        answer_field=" [answer=$answer_path]"
+      fi
+    fi
+    fm_cap_line_var "resolved [key=$k]$answer_field: $close_note" "$RESOLVE_CLOSE_MAX"
     close_lines+=("$FM_LINE_CAP_LINE")
   done
   [ "${#close_lines[@]}" -gt 0 ] || return 0
