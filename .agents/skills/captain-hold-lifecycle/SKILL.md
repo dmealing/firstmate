@@ -87,7 +87,7 @@ The absence of a routed work item is not a divergence and the guard never requir
    ```
 
    The last command must print `state: done` and `Selected answer: Off until checks pass.`.
-6. Relay the choices to the captain as decisions from Bearings' Captain's Call section under `AGENTS.md` section 9; do not use the word hold in captain chat.
+6. Relay the choices to the captain as decisions from Bearings' Captain's Call section, phrased in the captain-facing terms of `AGENTS.md` section 9; do not use the word hold in captain chat.
 7. Resolve each call through `answer`, board-requested reconciliation, or the declared PR settlement policy above, and use `--until` when the captain defers it.
 8. Confirm Bearings reflects the outcome: answered or reconciled-moot calls leave Captain's Call, released work resumes, active reconciliations remain held, and deferred calls sit in Charted Next with their date.
 
