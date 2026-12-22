@@ -346,9 +346,15 @@ SH
 exit 0
 SH
   chmod +x "$CASE_BIN/uname" "$CASE_BIN/launchctl" "$CASE_BIN/dscl" "$CASE_BIN/tasks-axi" "$CASE_BIN/treehouse" "$CASE_BIN/claude"
+  # The fake sleep must really sleep. The code under test expresses bounded
+  # waits (fm_backend_herdr_server_ensure, wait_for_herdr_server) as a fixed
+  # number of polls with a sleep between them, so a no-op sleep silently
+  # collapses those windows to the polls' own runtime. An asynchronously
+  # started server can then still be starting when the last poll runs, and
+  # the doctor reports the start failed instead of waiting it out.
   cat > "$CASE_BIN/sleep" <<'SH'
 #!/usr/bin/env bash
-exit 0
+exec /bin/sleep "$@"
 SH
   chmod +x "$CASE_BIN/sleep"
 }
