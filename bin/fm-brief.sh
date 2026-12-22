@@ -653,7 +653,7 @@ Report only true captain-relevant outcomes or a declared external wait by append
    \`$STATUS_APPEND\`
 States: working, needs-decision, blocked, $PAUSED_VERB, done, failed.
 Substitute \`<epoch>\` with the current Unix time in seconds - run \`date +%s\` and write the number it printed; a stamp that is not plain digits records no time at all.
-Keep each line at or under 300 characters, stamp included; put longer detail in a doc under your home's \`data/\` and name it on the line as \`ref=<path>\` (the firstmate scripts that write status lines apply the same cap themselves).
+Keep each line at or under 300 characters, stamp included; write it as one plain sentence, not a string of internal labels; put longer detail in a doc under your home's \`data/\` and name it on the line as \`ref=<path>\` (the firstmate scripts that write status lines apply the same cap themselves).
 Use \`$PAUSED_VERB: {why}\` (distinct from \`blocked:\`) only when your domain is deliberately idling on a known external wait you expect to clear on its own, naming when it clears with \`until <YYYY-MM-DDTHH:MMZ>\` (UTC) when you know; use \`blocked:\` when you are stuck and need firstmate to act.
 Use this only for material phase changes, a captain decision, a real blocker, a failure, work ready for review, or work you landed.
 Work you landed includes a merge you performed yourself under standing merge authority and one the captain merged on the forge: under that authority nothing is ever \"ready for review\", so a landed merge that goes unreported reaches the captain as silence.
@@ -814,7 +814,7 @@ The report is the only thing that survives, so anything worth keeping must be in
    \`$STATUS_APPEND\`
    States: working, needs-decision, blocked, $PAUSED_VERB, done, failed.
    Substitute \`<epoch>\` with the current Unix time in seconds - run \`date +%s\` and write the number it printed; a stamp that is not plain digits records no time at all.
-   Keep each line at or under 300 characters, stamp included; put longer detail in a file under \`$DATA/$ID/\` and name it on the line as \`ref=<path>\` (the firstmate scripts that write status lines apply the same cap themselves).
+   Keep each line at or under 300 characters, stamp included; write it as one plain sentence, not a string of internal labels; put longer detail in a file under \`$DATA/$ID/\` and name it on the line as \`ref=<path>\` (the firstmate scripts that write status lines apply the same cap themselves).
    Append a status line in the same shell command as the action it reports, such as \`git commit ... && echo ...\`, not in a separate call.
    Each append wakes firstmate, so report sparingly: only phase changes a supervisor
    would act on and the needs-decision/blocked/paused/done/failed states. No step-by-step
@@ -903,7 +903,7 @@ $RULE1
    \`$STATUS_APPEND\`
    States: working, needs-decision, blocked, $PAUSED_VERB, done, failed.
    Substitute \`<epoch>\` with the current Unix time in seconds - run \`date +%s\` and write the number it printed; a stamp that is not plain digits records no time at all.
-   Keep each line at or under 300 characters, stamp included; put longer detail in a file under \`$DATA/$ID/\` and name it on the line as \`ref=<path>\` (the firstmate scripts that write status lines apply the same cap themselves).
+   Keep each line at or under 300 characters, stamp included; write it as one plain sentence, not a string of internal labels; put longer detail in a file under \`$DATA/$ID/\` and name it on the line as \`ref=<path>\` (the firstmate scripts that write status lines apply the same cap themselves).
    Append a status line in the same shell command as the action it reports, such as \`git commit ... && echo ...\`, not in a separate call.
    Each append wakes firstmate, so report sparingly: only phase changes a supervisor
    would act on (setup done, bug reproduced, fix implemented, validation passed) and the

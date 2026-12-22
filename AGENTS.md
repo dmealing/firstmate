@@ -327,6 +327,7 @@ Where the automatic transition gate applies, `bin/fm-spawn.sh` and `bin/fm-teard
 Re-evaluate queued work after every teardown and heartbeat, and after a recorded PR-ready handoff when `config/project-capacity` caps that project, dispatching only when dependencies, time gates, and capacity have cleared, in the highest-priority-first order `bin/fm-tasks-axi.sh ready` lists; `bin/fm-capacity.sh` reports open lanes and host headroom when `config/lane-capacity` exists.
 `secondmate-provisioning` and `bin/fm-backlog-handoff.sh` own cross-home handoff safety.
 
+File every item's title as a plain job title of 70 characters or fewer, with detail in the body.
 Keep notes free of temporary paths, moving versions, ephemeral identifiers, and copied state that will rot.
 Inspect a note before replacing its considered body, archiving the old body when recoverability matters rather than appending by default.
 Verify volatile details against their authoritative source before acting, and correct or delete stale prose immediately.
