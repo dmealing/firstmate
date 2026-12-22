@@ -29,6 +29,17 @@ Optional `key=value` lines tune it; blank lines and `#` comments are ignored, an
 
 For one release, the old command names (`bin/fm-attention.sh`, `bin/fm-attention-lib.sh`, and `bin/fm-procevent-attention.sh`), the legacy `FM_ATTENTION_*` environment overrides, and any already-registered `attention-<home-id>` listener continue working alongside the `quarterdeck` names.
 
+## One home per id
+
+On one Quarterdeck ledger, a home id belongs to one home.
+The first home to publish or listen under an id claims it, with no setup step, in `<ledger directory>.homes/<home-id>`, a one-line file beside the ledger that holds the owner's path.
+A different home using that id publishes nothing, including permission prompts, and starts no listener; it gets one error that names the owner, and the hold itself is still recorded.
+Give such a home its own ledger with `QUARTERDECK_HOME`, or its own `home-id`.
+A symbolic link to the owner is the same home, and a claim whose directory no longer exists is taken over by the next home to use the id.
+If a home moved while its old directory still exists, delete that id's file and the home claims it again.
+
+To test the hold scripts in a throwaway home, export `QUARTERDECK_HOME` as a temporary directory for every command of that home, so nothing it does can reach the live page.
+
 ## How firstmate talks to Quarterdeck
 
 Firstmate uses only the Quarterdeck command's AXI interface: its `--json` output and exit codes.
@@ -49,6 +60,7 @@ The stamp names the call: an answer or park writes its resolution record before 
 | title | The task title. |
 | options | The hold's `--option` choices, without their consequences. |
 | links | The task's `http(s)` links. |
+| documents | The hold's `--document` pictures and files, when the command offers `--document`. |
 | actions | `backlog`, `someday`, and `recheck`, when the command offers standard answers; `now`, `next`, `drop`, and `already_done` too when the `--action` line of its `add --help` names them. |
 | snoozed until | A dated hold's `--until` date, when the command offers snoozing. |
 | raised at | The hold's own recorded `Captain hold set:` timestamp (`--raised-at`), when the command offers it and the hold recorded one; omitted when unknown. |
@@ -74,7 +86,9 @@ The Quarterdeck command has no separate context field yet, so the block lives in
 `bin/fm-captain-hold.sh` calls `bin/fm-quarterdeck.sh` itself, so nothing depends on an agent remembering:
 
 - `hold` publishes the item after the hold is recorded.
-  With `config/quarterdeck` (or legacy `config/attention-ledger`) present, a new captain hold must declare what it asks with `--needs decision|action` or at least one `--option`, refusing before writing anything otherwise; repeating an already-open captain hold keeps working without those flags, and older undeclared captain holds stay on Quarterdeck.
+  With `config/quarterdeck` (or legacy `config/attention-ledger`) present, a new captain hold must declare what it asks before anything is written: a decision needs at least two `--option` values and `--recommend`, `--needs action` needs neither, and any local file under this home's `data/` named in the reason, options, consequences, or recommendation must be attached with `--document` (folders cannot be attached and are always refused).
+  Put the question itself in `--reason`, and when there are several questions run `hold` once per question with its own task id, options, and recommendation, passing `--separate-question` when they share an origin.
+  Repeating an already-open captain hold keeps working without those flags, and older undeclared captain holds stay on Quarterdeck.
   Paused or queued work that asks nothing of the captain uses `bin/fm-captain-hold.sh pause`, which holds it as `parked` and never publishes to Quarterdeck.
 - Every resolution that publishes a `resolved` parent line settles the item: an answer from any channel, `park`, PR settlement, and both reconcile outcomes that close the call.
   Settling acknowledges an answered item first, then resolves it.
@@ -86,8 +100,11 @@ It lists this home's Quarterdeck keys once, publishes every open captain call wh
 A failure to reach Quarterdeck is reported and never changes the backlog; the next sync retries it.
 Per-key records live under `state/quarterdeck/items/`; any legacy records under `state/attention/items/` are moved there automatically under lock.
 
-`bin/fm-quarterdeck.sh news` posts an item of kind `info` that asks nothing, keyed `fm-news:<home-id>:<id>`.
-It is how the opt-in [dispatcher](dispatcher.md) tells the captain something; `sync` leaves these items alone, and posting the same id again changes the item instead of adding one.
+`bin/fm-quarterdeck.sh fyi <id> <title>` is the only way to post an item of kind `info`, which has no answer buttons, keyed `fm-news:<home-id>:<id>`, and records its author in the fleet ledger when enabled.
+`bin/fm-quarterdeck.sh news` (with or without `--asks-nothing`) is retired: it posts nothing, exits nonzero, and names both `bin/fm-quarterdeck.sh fyi` and `bin/fm-captain-hold.sh hold`.
+If an item recommends, offers, gives two ways forward, or wants anything done, it is never `fyi`; hold it with `bin/fm-captain-hold.sh hold` instead.
+An engineering choice the records or rules settle is decided and done, not posted, and words meant for another home go in the status report to it, never in a captain card.
+`sync` leaves FYI items alone, and posting the same id again changes the item instead of adding one.
 
 When a task is cleaned up, `bin/fm-teardown.sh` raises one `check: hold-sibling <id>` notification for each open captain call whose recorded origin is that task, so a call its finished work left behind is re-checked instead of lingering.
 
@@ -110,7 +127,8 @@ When a session relays a question that a second mate's own page item already carr
 Each flagged home binds and registers one process-event source, `quarterdeck-<home-id>`, run by `bin/fm-procevent-quarterdeck.sh`.
 If a home still has the pre-rename `attention-<home-id>` listener registered, `listen` and `sync` leave it in place rather than registering a duplicate, and `bin/fm-procevent-attention.sh` delegates to `bin/fm-procevent-quarterdeck.sh` until that listener is retired and replaced by `quarterdeck-<home-id>`.
 For a captain call it reports only answers to keys this home published and still records, so each home feeds only its own backlog.
-A notice the home posted with `news` belongs to no task, so what the captain does on one goes to firstmate instead: a reply, a snooze, or a re-check becomes one inbox note (`bin/fm-inbox.sh`) that holds the captain's words and the notice's title and body.
+A notice the home posted with `fyi` belongs to no task, so what the captain does on one goes to firstmate instead: a reply, a snooze, or a re-check becomes one inbox note (`bin/fm-inbox.sh`) that holds the captain's words and the notice's title and body.
+When the captain presses "This needs my answer", Quarterdeck delivers an ordinary answer with the structured field `action: "needs-answer"`; the listener acts on that field only, logs one `notice.missed` event in the fleet ledger with key, title, and author, runs a decision on that notice with `fyi` disallowed to hold a question with real options, and resolves the old notice once the new question is held, making repeated deliveries idempotent.
 Already done asks for nothing, so its note says that and the notice closes.
 The note wakes the live session, or the dispatcher when it owns the wakes, and the notice then gets a result line and closes.
 A reply that could not be handed over stays on the page and is tried again.
@@ -135,7 +153,7 @@ The listener sets that priority through `bin/fm-tasks-axi.sh update --priority` 
 Recording the release retires the item, so a priority that could not be set is not retried; the result line says so, and a `quarterdeck-priority` check wake names the task and the owed priority for firstmate to set by hand.
 
 Drop records the call as finished work, so it never closes work another task depends on or work that is still live.
-It is refused while another open task is blocked by this one, while the task is in flight, or while it has a pull request: a PR link on its backlog row, or a `pr=` in its task record.
+It is refused while another open task is blocked by this one, while the task is in flight with a worker record, or while it has a pull request: a PR link on its backlog row, or a `pr=` in its task record.
 A refused Drop leaves the task held and is not retried; the result line names the reason, for example "Another task depends on this (b-task); park it instead", and the captain can answer again.
 
 An answer or snooze on an item whose task now carries a newer captain call is not applied, and the next sync retires that item.
@@ -177,6 +195,9 @@ There is one server per machine, shared by every home:
 2. An installed but stopped one is started.
 3. A healthy listener on the port is reused.
 4. Otherwise the server command starts detached under a machine-wide lock, so two homes never start two servers.
+
+That server shows the default ledger.
+A home whose `QUARTERDECK_HOME` names another ledger never uses the service units or port 4380, and needs its own `port` to be served.
 
 ## Limits
 

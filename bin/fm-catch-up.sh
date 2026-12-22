@@ -45,13 +45,14 @@ seen=$(cat "$SEEN" 2>/dev/null) || seen=
 out=$(tail -n 20000 "$STATE/fleet-ledger.jsonl" 2>/dev/null | grep -F '"event":"decision.made"' | tail -n 500 \
   | jq -Rsr --arg seen "$seen" --arg owns "$owns" '
     def line: "- " + ((.ts // 0) | strftime("%H:%MZ")) + " " + (.task // "fleet") + ": " + (.summary // "")[0:170]
-      + (if .verdict == "failed" then " [not handled]" elif .verdict == "interrupted" then " [cut off]" elif .verdict == "captain" then " [told]" else "" end);
+      + (if (.hand_to_live // "") != "" then " [for live firstmate: " + .hand_to_live[0:180] + "]"
+         elif .verdict == "failed" then " [not handled]" elif .verdict == "interrupted" then " [cut off]" elif .verdict == "captain" then " [told]" else "" end);
     [split("\n")[] | fromjson? | select(.class != "note")] as $all
     | (if $seen == "" then [$all[] | select(.ts >= now - 86400)]
        else ([$all | to_entries[] | select(.value.decision == $seen) | .key] | last) as $at
          | if $at == null then [$all[] | select(.ts >= now - 86400)] else $all[$at + 1:] end end) as $new
     | [$new | to_entries[] | .value + {n: .key}] as $rows
-    | (([$rows[] | select(.verdict != "routine")] | reverse) + ([$rows[] | select(.verdict == "routine")] | reverse)) as $order
+    | (([$rows[] | select(.verdict != "routine" or (.hand_to_live // "") != "")] | reverse) + ([$rows[] | select(.verdict == "routine" and (.hand_to_live // "") == "")] | reverse)) as $order
     | (reduce $order[] as $r ({room: 950, keep: []};
         ($r | line | length + 1) as $size
         | if $size <= .room then .room -= $size | .keep += [$r] else . end) | .keep | sort_by(.n)) as $keep
