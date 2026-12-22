@@ -127,6 +127,24 @@ wait_for() {  # <what> <command...>
 }
 on_page() { ls "$FAKE_PAGE"/*.json; }
 item() { jq -r ".item$1" "$FAKE_PAGE"/*.json; }
+card_file() { printf '%s' "$FAKE_PAGE/$(tr ':' '_' <<<"$1").json"; }
+card() { jq -r ".item$2" "$(card_file "$1")"; }
+answer_card() {  # <key> <answer>
+  local file
+  file=$(card_file "$1")
+  jq --arg a "$2" '.item.status = "answered" | .item.answer = $a' "$file" >"$file.new" && mv "$file.new" "$file"
+}
+card_keys() { jq -r '.pageKeys[]' "$CASE"/home/state/permission-prompts/open/*/request.json; }
+wait_cards() {  # <count>: the form's cards are up and their keys recorded
+  local got i=0
+  while :; do
+    got=$(jq -r '.pageKeys | length' "$CASE"/home/state/permission-prompts/open/*/request.json 2>/dev/null || printf 0)
+    [ "$got" -ge "$1" ] && return 0
+    i=$((i + 1))
+    [ "$i" -lt 150 ] || fail "timed out waiting for $1 cards: $(cat "$CASE/err" 2>/dev/null)"
+    sleep 0.1
+  done
+}
 answer_on_page() {
   local file
   file=$(on_page)
@@ -304,9 +322,10 @@ test_setting_change_applies_to_a_waiting_prompt() {
 }
 
 test_questions_wait_for_the_captain() {
-  local one two
+  local one two k1 k2
+  local -a keys=()
   one='{"questions":[{"question":"Which color?","options":[{"label":"Blue"},{"label":"Green"}],"multiSelect":false}]}'
-  two='{"questions":[{"question":"Which color?","options":[{"label":"Blue"}]},{"question":"Which size?","options":[{"label":"Big"}]}]}'
+  two='{"questions":[{"question":"Which color?\nPick one.","options":[{"label":"Blue"},{"label":"Green"}]},{"question":"Which size?","options":[{"label":"Big\nand tall"}]}]}'
   new_case question approve
   call call_q AskUserQuestion "$one"
   start_hook
@@ -320,13 +339,82 @@ test_questions_wait_for_the_captain() {
   new_case questions approve
   call call_q AskUserQuestion "$two"
   start_hook
-  wait_for 'the questions' on_page
-  [ "$(command_run list | jq -r '.prompts[0].answerable') $(item '.options | length')" = 'false 0' ] || fail "two questions were offered as one"
+  wait_cards 2
+  [ "$(command_run list | jq -r '.prompts[0].answerable')" = true ] || fail "a two-question form was not offered to the page"
+  [ "$(on_page | wc -l)" = 2 ] || fail "the form did not get one card per question: $(on_page)"
+  keys=()
+  while IFS= read -r k; do keys+=("$k"); done < <(card_keys)
+  k1=${keys[0]} k2=${keys[1]}
+  [ "$(card "$k1" '.options | join(",")')" = Blue,Green ] || fail "the first card's options: $(card "$k1" .options)"
+  [ "$(card "$k2" '.options | join(",")')" = $'Big\nand tall' ] || fail "the second card's options: $(card "$k2" .options)"
+  assert_contains "$(card "$k2" .title)" '2 of 2' "the cards do not say which question each is"
   if command_run answer "$(command_run list | jq -r '.prompts[0].id')" Blue >/dev/null; then fail "two questions took one answer"; fi
+  answer_card "$k1" Green
+  sleep 1.5
+  [ ! -s "$CASE/out" ] || fail "the form was answered with a question still open: $(cat "$CASE/out")"
+  answer_card "$k2" Big
+  wait "$HOOK"
+  [ "$(decision behavior)" = allow ] || fail "the form's answers did not reach the session: $(cat "$CASE/out")"
+  [ "$(jq -c '.hookSpecificOutput.decision.updatedInput.answers' "$CASE/out")" = '{"Which color?\nPick one.":"Green","Which size?":"Big"}' ] \
+    || fail "the structured answers: $(cat "$CASE/out")"
+  [ "$(card "$k1" .status)$(card "$k2" .status)" = 'closedclosed' ] \
+    || fail "the cards stayed open: $(card "$k1" .status) $(card "$k2" .status)"
+  pass "questions go to the page whatever the setting, one card per question, and the form is answered once"
+}
+
+test_a_several_pick_form_keeps_its_text() {
+  local form mixed id
+  form='{"questions":[{"question":"Which color?","options":[{"label":"Blue"},{"label":"Green"}],"multiSelect":true}]}'
+  mixed='{"questions":[{"question":"Which color?","options":[{"label":"Blue"}]},{"question":"Pick toppings?","options":[{"label":"X"}],"multiSelect":true}]}'
+  new_case multiselect approve
+  call call_q AskUserQuestion "$form"
+  start_hook
+  wait_for 'the form' on_page
+  [ "$(command_run list | jq -r '.prompts[0].answerable')" = false ] || fail "a several-pick form was offered as answerable"
+  [ "$(item '.options | length')" = 0 ] || fail "the several-pick form's card offered options: $(item .options)"
+  assert_contains "$(item .body)" 'Answer this one in the session itself.' "the several-pick form did not say to answer in the session"
+  id=$(command_run list | jq -r '.prompts[0].id')
+  if command_run answer "$id" Blue >/dev/null; then fail "a several-pick form took a one-text answer"; fi
   settle_call call_q
   wait "$HOOK"
-  [ "$(item .status)" = closed ] || fail "the questions answered in the session stayed on the page"
-  pass "questions go to the page whatever the setting, and one question can be answered there"
+  [ "$(item .status)" = closed ] || fail "the several-pick form answered in the session stayed on the page"
+
+  new_case mixed approve
+  call call_q AskUserQuestion "$mixed"
+  start_hook
+  wait_for 'the mixed form' on_page
+  [ "$(command_run list | jq -r '.prompts[0].answerable')" = false ] || fail "a form with a several-pick question was offered as answerable"
+  [ "$(on_page | wc -l)" = 1 ] || fail "a form with a several-pick question got more than the one text card"
+  settle_call call_q
+  wait "$HOOK"
+  [ "$(item .status)" = closed ] || fail "the mixed form answered in the session stayed on the page"
+  pass "a question that allows several picks keeps today's text card for the session"
+}
+
+test_a_form_answered_in_the_session_closes_its_cards() {
+  local two k1 k2
+  local -a keys=()
+  two='{"questions":[{"question":"Which color?","options":[{"label":"Blue"}]},{"question":"Which size?","options":[{"label":"Big"}]}]}'
+  new_case form-elsewhere approve
+  call call_q AskUserQuestion "$two"
+  start_hook
+  wait_cards 2
+  keys=()
+  while IFS= read -r k; do keys+=("$k"); done < <(card_keys)
+  k1=${keys[0]} k2=${keys[1]}
+  answer_card "$k1" Blue
+  settle_call call_q
+  wait "$HOOK"
+  [ ! -s "$CASE/out" ] || fail "a form settled in the session still got a decision: $(cat "$CASE/out")"
+  [ "$(card "$k1" .status)$(card "$k2" .status)" = 'closedclosed' ] \
+    || fail "the cards stayed open: $(card "$k1" .status) $(card "$k2" .status)"
+  [ "$(card "$k1" .acknowledged) $(card "$k1" .resultStatus)" = 'true failed' ] \
+    || fail "the answered card was not told: $(card "$k1" '')"
+  assert_contains "$(card "$k1" .result)" 'nothing was sent' "the answered card was not told that nothing was sent"
+  [ "$(card "$k2" .acknowledged) $(card "$k2" .result)" = 'null null' ] \
+    || fail "the unanswered card was given a result: $(card "$k2" '')"
+  [ "$(logged)" = 'answered session' ] || fail "recorded: $(logged)"
+  pass "a form answered in the session sends nothing, closes its cards, and tells the answered one"
 }
 
 test_sweep_and_waiting_period() {
@@ -451,6 +539,8 @@ test_an_identical_earlier_call_is_not_this_one
 test_a_large_edit_is_shown_and_followed
 test_setting_change_applies_to_a_waiting_prompt
 test_questions_wait_for_the_captain
+test_a_several_pick_form_keeps_its_text
+test_a_form_answered_in_the_session_closes_its_cards
 test_sweep_and_waiting_period
 test_a_page_that_fails_or_hangs
 test_a_home_without_the_id_never_reaches_the_page
