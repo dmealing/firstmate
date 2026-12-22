@@ -26,7 +26,8 @@
 #            and exits 75, which the runner treats as no result and polls again;
 #            with config/quarterdeck (and legacy config/attention-ledger) gone
 #            it prints {"items":[],"off":true} and exits 0, which `silent` and
-#            `terminal` turn into a quiet retirement of the source. It lists
+#            `terminal` turn into a quiet retirement of the source, as does an
+#            id that another home owns on this ledger (fm_quarterdeck_claim). It lists
 #            this home's items with `--status all` (`.items` or a bare array),
 #            dropping closed ones; that list is where a due retry is found.
 #            Then, when the page command offers `wait --session`, blocks on it
@@ -376,7 +377,7 @@ poll_triggers() {  # <page-json> <home-id>
 }
 
 cmd_poll() {
-  local home_id cli has_wait=0 deadline wait_secs wait_for pace json found remaining
+  local home_id claimed cli has_wait=0 deadline wait_secs wait_for pace json found remaining
   while [ "$#" -gt 0 ]; do
     case "$1" in
       --home) FM_HOME=${2:-}; shift 2 ;;
@@ -398,7 +399,13 @@ cmd_poll() {
       rec_lock && fm_quarterdeck_unlock "$STATE" || true
     fi
     home_id=$(fm_quarterdeck_home_id "$FM_HOME" "$CONFIG") || return 1
-    if cli=$(fm_quarterdeck_cli "$CONFIG"); then
+    claimed=0
+    ( wake_lib; fm_quarterdeck_claim "$FM_HOME" "$home_id" ) || claimed=$?
+    if [ "$claimed" -eq 1 ]; then
+      printf '{"items":[],"off":true}\n'
+      return 0
+    fi
+    if [ "$claimed" -eq 0 ] && cli=$(fm_quarterdeck_cli "$CONFIG"); then
       if [ "$has_wait" = 0 ] && fm_run_timed 20 "$cli" wait --help >/dev/null 2>&1; then
         has_wait=1
       fi
