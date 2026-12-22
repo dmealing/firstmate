@@ -3687,9 +3687,9 @@ surface_nonterminal_stale() {  # <window> <hash> [dialog-name]
 # an answer, not an idle prompt, and the ordinary stale handling keeps it.
 #
 # One nudge per idle episode: the Enter is sent once and recorded in
-# state/.agy-nudge-<key>, so a watcher restart does not repeat it. The record
-# is episode-scoped like the model-stream episode marker - cleared wherever the
-# pane leaves the stale path - so the next idle episode earns a fresh nudge. If
+# state/.agy-nudge-<key>, so a watcher restart does not repeat it. The episode
+# ends only when the pane reads busy or the worker writes a newer status record,
+# so an idle pane that merely redraws earns no second nudge. If
 # the worker is still idle AGY_IDLE_NUDGE_GRACE_SECS after the nudge, the tick
 # escalates once through the same stale wake every stale pane escalates through
 # and records that in state/.agy-nudge-escalated-<key>; later polls stay owned
@@ -3712,7 +3712,7 @@ agy_idle_stall_tick() {  # <window> <task> <kind> <dialog> -> 0 owned, 1 stands 
   marker="$STATE/.agy-nudge-$key"
   escalated="$STATE/.agy-nudge-escalated-$key"
   fm_epoch_seconds_to now
-  if [ ! -e "$marker" ]; then
+  if [ ! -e "$marker" ] || [ "$STATE/$task.status" -nt "$marker" ]; then
     # First idle spell of this episode: send the one automatic nudge. A send
     # that fails stands the tick down so the ordinary stale handling reports
     # the pane this poll instead of losing it behind a nudge that never landed.
@@ -5345,6 +5345,7 @@ EOF
     # content cannot suppress stale detection. Read once per window per poll and
     # reused below so a busy verdict is consistent within one cycle.
     if window_is_busy "$w" "$tail40"; then busy_now=0; else busy_now=1; fi
+    [ "$busy_now" -ne 0 ] || fm_rm_present "$STATE/.agy-nudge-$key" "$STATE/.agy-nudge-escalated-$key"
     if [ "$h" = "$prev" ]; then
       n=$(( $(cat "$cf" 2>/dev/null || echo 0) + 1 ))
       echo "$n" > "$cf"
@@ -5531,7 +5532,6 @@ EOF
         else
           wedge_episode_end "$key"
           fm_rm_present "$STATE/.model-stream-episode-$key"
-          fm_rm_present "$STATE/.agy-nudge-$key" "$STATE/.agy-nudge-escalated-$key"
           clear_write_tracking "$key"
         fi
         # A busy pane normally means real work resumed, so stale pause bookkeeping
@@ -5553,7 +5553,6 @@ EOF
       else
         wedge_episode_end "$key"
         fm_rm_present "$STATE/.model-stream-episode-$key"
-        fm_rm_present "$STATE/.agy-nudge-$key" "$STATE/.agy-nudge-escalated-$key"
         clear_write_tracking "$key"
       fi
       task=$(window_to_task "$w" "$STATE")

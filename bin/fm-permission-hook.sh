@@ -140,29 +140,21 @@ BASE_REQUEST=$REQUEST
 # One page card per question of an answerable form, in order; a single question,
 # a form only the session can take, and every permission prompt are one card
 # under the one plain key.
-CARD_KEYS=() QUESTION_TEXTS=()
-if [ "$KIND" = question ]; then
-  while IFS= read -r qtext; do QUESTION_TEXTS+=("$qtext"); done \
-    < <(jq -r '.tool_input.questions[]? | (.question // "")' <<<"$PAYLOAD")
-  if [ "$ANSWERABLE" = true ]; then
-    n=${#QUESTION_TEXTS[@]} i=0
-    while [ "$i" -lt "$n" ]; do
-      if [ "$n" -eq 1 ]; then CARD_KEYS+=("fm-permission:$HOME_ID:$ID"); else CARD_KEYS+=("fm-permission:$HOME_ID:$ID:$((i + 1))"); fi
-      i=$((i + 1))
-    done
-  else
-    CARD_KEYS=("fm-permission:$HOME_ID:$ID")
+CARD_KEYS=("fm-permission:$HOME_ID:$ID")
+if [ "$KIND" = question ] && [ "$ANSWERABLE" = true ]; then
+  n=$(jq '.tool_input.questions | length' <<<"$PAYLOAD")
+  if [ "$n" -gt 1 ]; then
+    CARD_KEYS=()
+    for ((i = 1; i <= n; i++)); do CARD_KEYS+=("fm-permission:$HOME_ID:$ID:$i"); done
   fi
-else
-  CARD_KEYS=("fm-permission:$HOME_ID:$ID")
 fi
 PUBLISHED=0
 
-DONE=0 ANSWER='' FROM_PAGE=0 PAGE_CLI=''
-finish() {  # <answer> <by> <reason> [<answered on the page: 0|1>] [<result>] [<status>]
+DONE=0 ANSWER='' PAGE_CLI=''
+finish() {  # <answer> <by> <reason> [<result>] [<status>]: the last two go to each card answered on the page
   DONE=1
-  jq -cn --arg answered "${4:-0}" --arg result "${5:-}" --arg status "${6:-done}" \
-    '{answered: ($answered | tonumber), result: $result, status: $status}' | fm_permission_put "$OPEN/settled"
+  jq -cn --arg result "${4:-That prompt is no longer showing, so nothing was sent.}" --arg status "${5:-failed}" \
+    '{result: $result, status: $status}' | fm_permission_put "$OPEN/settled"
   fm_permission_log "$REQUEST" "$1" "$2" "$3"
 }
 # On the way out, after the decision is printed: take the item off the page. A
@@ -194,12 +186,9 @@ deny() {  # <message>
     decision: {behavior: "deny", message: $message}}}'
 }
 
-# prompt_gone: close the record of a prompt settled in the session. An answer
-# that came too late is told so on the page.
+# prompt_gone: close the record of a prompt settled in the session.
 prompt_gone() {
-  [ -n "$ANSWER" ] || read_answer || true
-  finish answered session 'the prompt was settled in the session' "$FROM_PAGE" \
-    'That prompt is no longer showing, so nothing was sent.' failed
+  finish answered session 'the prompt was settled in the session'
 }
 
 # settled_elsewhere: 0, with the record closed, when nothing is waiting any more.
@@ -286,7 +275,7 @@ fm_permission_record_keys() {
 publish() {
   local title question="" body rc=0
   local -a options=() declared=() keys=("${CARD_KEYS[@]}")
-  local has_context=0 has_raised=0 i
+  local has_context=0 has_raised=0 i j count option
   fm_quarterdeck_enabled "$CONFIG" && PAGE_CLI=$(fm_quarterdeck_cli "$CONFIG") || return 0
   fm_quarterdeck_claim "$FM_HOME" "$HOME_ID" || rc=$?
   # Another home owns this id: say so once and leave the prompt to the session.
@@ -305,7 +294,7 @@ publish() {
         .text, (if .purpose != "" then "\nStated purpose: \(.purpose)" else empty end), "\nFolder: \(.cwd)",
         (if .answerable then empty else "\nAnswer this one in the session itself." end)' <<<"$BASE_REQUEST")
     elif [ "$ANSWERABLE" = true ]; then
-      question="${QUESTION_TEXTS[$i]}"
+      question=$(jq -r ".tool_input.questions[$i].question" <<<"$PAYLOAD")
       if [ "${#keys[@]}" -eq 1 ]; then
         title="${TASK:-$LABEL} asks: $(jq -r '.text | gsub("\\s+"; " ") | .[0:120]' <<<"$BASE_REQUEST")"
       else
@@ -313,9 +302,11 @@ publish() {
       fi
       body=$(jq -rn --arg q "$question" --argjson request "$BASE_REQUEST" '
         $q, (if $request.purpose != "" then "\nStated purpose: \($request.purpose)" else empty end), "\nFolder: \($request.cwd)"')
-      while IFS= read -r option; do
+      count=$(jq ".tool_input.questions[$i].options | length" <<<"$PAYLOAD")
+      for ((j = 0; j < count; j++)); do
+        option=$(jq -r ".tool_input.questions[$i].options[$j].label // empty" <<<"$PAYLOAD")
         [ -z "$option" ] || options+=(--option "$option")
-      done < <(question_options "$i")
+      done
     else
       title="${TASK:-$LABEL} asks: $(jq -r '.text | gsub("\\s+"; " ") | .[0:120]' <<<"$BASE_REQUEST")"
       question=$(jq -r '.text' <<<"$BASE_REQUEST")
@@ -346,28 +337,22 @@ publish() {
   return 0
 }
 
-question_options() {  # <question index>
-  jq -r ".tool_input.questions[$1].options[]?.label" <<<"$PAYLOAD"
-}
-
 # read_card_answers: ANSWER, the structured answers map, when every question's
 # card has been answered on the page.
 read_card_answers() {
-  local key item answer answers='{}'
-  local i
+  local key item answer answers='{}' i
   for i in "${!CARD_KEYS[@]}"; do
     key=${CARD_KEYS[$i]}
     item=$(fm_permission_page "$PAGE_CLI" show "$key" --json 2>/dev/null) || return 1
     answer=$(jq -r 'select(.item.status == "answered") | .item.answer // empty' <<<"$item" 2>/dev/null)
     [ -n "$answer" ] || return 1
-    answers=$(jq -c --arg q "${QUESTION_TEXTS[$i]}" --arg a "$answer" '. + {($q): $a}' <<<"$answers")
+    answers=$(jq -c --argjson i "$i" --arg a "$answer" --argjson answers "$answers" \
+      '$answers + {(.tool_input.questions[$i].question): $a}' <<<"$PAYLOAD")
   done
   ANSWER=$answers
-  FROM_PAGE=1
-  return 0
 }
 
-# read_answer: ANSWER and FROM_PAGE when the captain has answered.
+# read_answer: ANSWER when the captain has answered.
 read_answer() {
   local key item
   if [ "${#CARD_KEYS[@]}" -gt 1 ]; then
@@ -383,8 +368,7 @@ read_answer() {
   [ -n "$key" ] || return 1
   item=$(fm_permission_page "$PAGE_CLI" show "$key" --json 2>/dev/null) || return 1
   ANSWER=$(jq -r 'select(.item.status == "answered") | .item.answer // empty' <<<"$item" 2>/dev/null)
-  [ -n "$ANSWER" ] || return 1
-  FROM_PAGE=1
+  [ -n "$ANSWER" ]
 }
 
 # use_answer: turn ANSWER into the decision. Only the word Approve approves;
@@ -392,7 +376,7 @@ read_answer() {
 use_answer() {
   local reason
   if [ "$KIND" = question ]; then
-    finish answered captain "$ANSWER" "$FROM_PAGE" 'Passed to the session.'
+    finish answered captain "$ANSWER" 'Passed to the session.' 'done'
     if [ "${#CARD_KEYS[@]}" -gt 1 ]; then
       allow "$(jq -c --argjson answers "$ANSWER" '.tool_input + {answers: $answers}' <<<"$PAYLOAD")"
     else
@@ -402,14 +386,14 @@ use_answer() {
   fi
   case "$ANSWER" in
     [Aa]pprove)
-      finish allowed captain 'approved once' "$FROM_PAGE" 'Approved once. The session carried on.'
+      finish allowed captain 'approved once' 'Approved once. The session carried on.' 'done'
       allow
       ;;
     *)
       reason=${ANSWER#[Dd]eny}
       reason=${reason#:}
       reason=${reason# }
-      finish refused captain "${reason:-refused with no reason given}" "$FROM_PAGE" 'Refused. The session was told.'
+      finish refused captain "${reason:-refused with no reason given}" 'Refused. The session was told.' 'done'
       deny "The person in charge refused this${reason:+: $reason}. Do not run it another way; carry on without it, or say what you need."
       ;;
   esac

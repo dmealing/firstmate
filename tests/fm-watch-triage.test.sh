@@ -4568,6 +4568,47 @@ test_agy_idle_nudge_record_dies_with_the_episode() {
   pass "the agy nudge record is episode-scoped and dies with the episode"
 }
 
+test_agy_idle_redraw_does_not_start_a_new_episode() {
+  local dir state out pid
+  dir=$(agy_idle_fixture agy-nudge-redraw 'working: running the background build')
+  state="$dir/state"; out="$dir/watch.out"
+
+  FM_TEST_AGY_GRACE=999 agy_idle_watch "$dir" "$out"
+  pid=$!
+  wait_poll_cycle "$state" "$pid" \
+    || { reap "$pid"; fail "watcher exited before nudging: $(cat "$out")"; }
+  printf 'idle at the prompt with a redrawn task panel\n' > "$dir/pane.txt"
+  for _ in 1 2 3; do
+    wait_poll_cycle "$state" "$pid" \
+      || { reap "$pid"; fail "watcher exited on an idle redraw: $(cat "$out")"; }
+  done
+  [ "$(grep -c '^Enter$' "$dir/sent.log")" -eq 1 ] \
+    || fail "an idle redraw earned a second nudge: $(cat "$dir/sent.log")"
+  reap "$pid"
+  ack_stopped_cycle "$state" || fail "could not acknowledge the redraw watcher stop"
+  pass "an idle pane that redraws stays in the same nudge episode"
+}
+
+test_agy_idle_newer_status_record_starts_a_new_episode() {
+  local dir state out key pid
+  dir=$(agy_idle_fixture agy-nudge-new-record 'working: running the background build')
+  state="$dir/state"; out="$dir/watch.out"
+  key=$(watch_window_key "test:fm-agy")
+  printf '%s\n' "$(( $(date +%s) - 200 ))" > "$state/.agy-nudge-$key"
+  touch -t 200001010000 "$state/.agy-nudge-$key"
+
+  agy_idle_watch "$dir" "$out"
+  pid=$!
+  wait_poll_cycle "$state" "$pid" \
+    || { reap "$pid"; fail "a newer status record inherited the old episode: $(cat "$out")"; }
+  [ "$(grep -c '^Enter$' "$dir/sent.log")" -eq 1 ] \
+    || fail "a newer status record did not earn a fresh nudge: $(cat "$dir/sent.log")"
+  [ ! -s "$state/.wake-queue" ] || fail "a newer status record escalated the old episode"
+  reap "$pid"
+  ack_stopped_cycle "$state" || fail "could not acknowledge the new-record watcher stop"
+  pass "a newer status record starts a fresh nudge episode"
+}
+
 # CI's stock macOS Bash lane sets FM_TEST_STOCK_BASH=1 to run just the bash-3.2
 # churn-deferral regression. The rest of this file is not a 3.2 snapshot suite.
 # Adding another stock-bash case means adding it to this list, not to ci.yml.
@@ -4696,5 +4737,7 @@ fm_test_run \
   test_agy_idle_nudge_escalates_once_when_the_worker_stays_idle \
   test_agy_idle_nudge_skips_purposeful_last_records \
   test_agy_idle_nudge_is_scoped_to_the_agy_harness \
-  test_agy_idle_nudge_record_dies_with_the_episode
+  test_agy_idle_nudge_record_dies_with_the_episode \
+  test_agy_idle_redraw_does_not_start_a_new_episode \
+  test_agy_idle_newer_status_record_starts_a_new_episode
 

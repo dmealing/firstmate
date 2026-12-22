@@ -325,7 +325,7 @@ test_questions_wait_for_the_captain() {
   local one two k1 k2
   local -a keys=()
   one='{"questions":[{"question":"Which color?","options":[{"label":"Blue"},{"label":"Green"}],"multiSelect":false}]}'
-  two='{"questions":[{"question":"Which color?","options":[{"label":"Blue"},{"label":"Green"}]},{"question":"Which size?","options":[{"label":"Big"}]}]}'
+  two='{"questions":[{"question":"Which color?\nPick one.","options":[{"label":"Blue"},{"label":"Green"}]},{"question":"Which size?","options":[{"label":"Big\nand tall"}]}]}'
   new_case question approve
   call call_q AskUserQuestion "$one"
   start_hook
@@ -346,7 +346,7 @@ test_questions_wait_for_the_captain() {
   while IFS= read -r k; do keys+=("$k"); done < <(card_keys)
   k1=${keys[0]} k2=${keys[1]}
   [ "$(card "$k1" '.options | join(",")')" = Blue,Green ] || fail "the first card's options: $(card "$k1" .options)"
-  [ "$(card "$k2" '.options | join(",")')" = Big ] || fail "the second card's options: $(card "$k2" .options)"
+  [ "$(card "$k2" '.options | join(",")')" = $'Big\nand tall' ] || fail "the second card's options: $(card "$k2" .options)"
   assert_contains "$(card "$k2" .title)" '2 of 2' "the cards do not say which question each is"
   if command_run answer "$(command_run list | jq -r '.prompts[0].id')" Blue >/dev/null; then fail "two questions took one answer"; fi
   answer_card "$k1" Green
@@ -355,7 +355,7 @@ test_questions_wait_for_the_captain() {
   answer_card "$k2" Big
   wait "$HOOK"
   [ "$(decision behavior)" = allow ] || fail "the form's answers did not reach the session: $(cat "$CASE/out")"
-  [ "$(jq -c '.hookSpecificOutput.decision.updatedInput.answers' "$CASE/out")" = '{"Which color?":"Green","Which size?":"Big"}' ] \
+  [ "$(jq -c '.hookSpecificOutput.decision.updatedInput.answers' "$CASE/out")" = '{"Which color?\nPick one.":"Green","Which size?":"Big"}' ] \
     || fail "the structured answers: $(cat "$CASE/out")"
   [ "$(card "$k1" .status)$(card "$k2" .status)" = 'closedclosed' ] \
     || fail "the cards stayed open: $(card "$k1" .status) $(card "$k2" .status)"
@@ -408,8 +408,13 @@ test_a_form_answered_in_the_session_closes_its_cards() {
   [ ! -s "$CASE/out" ] || fail "a form settled in the session still got a decision: $(cat "$CASE/out")"
   [ "$(card "$k1" .status)$(card "$k2" .status)" = 'closedclosed' ] \
     || fail "the cards stayed open: $(card "$k1" .status) $(card "$k2" .status)"
+  [ "$(card "$k1" .acknowledged) $(card "$k1" .resultStatus)" = 'true failed' ] \
+    || fail "the answered card was not told: $(card "$k1" '')"
+  assert_contains "$(card "$k1" .result)" 'nothing was sent' "the answered card was not told that nothing was sent"
+  [ "$(card "$k2" .acknowledged) $(card "$k2" .result)" = 'null null' ] \
+    || fail "the unanswered card was given a result: $(card "$k2" '')"
   [ "$(logged)" = 'answered session' ] || fail "recorded: $(logged)"
-  pass "a form answered in the session sends nothing and closes its remaining card"
+  pass "a form answered in the session sends nothing, closes its cards, and tells the answered one"
 }
 
 test_sweep_and_waiting_period() {

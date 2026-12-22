@@ -34,10 +34,10 @@
 #   fm_permission_page_declares <cli> <command> <flag>
 #       0 when the page command declares that flag, so only declared flags are
 #       passed to whichever page command is installed.
-#   fm_permission_page_close <request-json> [<answered: 0|1>] [<result>] [<status>]
+#   fm_permission_page_close <request-json> <result> <status>
 #       Take the prompt's item, or each of a question form's cards, off the page,
-#       saying what came of the answer when there was one. Returns 1 when the
-#       page did not take one of them.
+#       saying what came of the answer on each card that was answered there.
+#       Returns 1 when the page did not take one of them.
 #   fm_permission_settled <open-dir>
 #       Close the page item of a prompt that was answered or ended, whose
 #       settled file holds what to say, and forget the record once the page has
@@ -95,20 +95,21 @@ fm_permission_page_declares() {  # <cli> <command> <flag>
   return 1
 }
 
-fm_permission_page_close() {  # <request-json> [<answered>] [<result>] [<status>]
+fm_permission_page_close() {  # <request-json> <result> <status>
   local key cli show rc=0 do_result=0
   local -a text=()
   cli=$(fm_quarterdeck_cli "$CONFIG") || return 0
   key=$(jq -r '.pageKey // empty' <<<"$1")
   [ -n "$key" ] || return 0
-  if [ "${2:-0}" = 1 ] && fm_permission_page_declares "$cli" result --text; then
+  if fm_permission_page_declares "$cli" result --text; then
     do_result=1
-    text=(--text "$3")
-    ! fm_permission_page_declares "$cli" result --status || text+=(--status "${4:-done}")
+    text=(--text "$2")
+    ! fm_permission_page_declares "$cli" result --status || text+=(--status "$3")
   fi
   while IFS= read -r key; do
     [ -n "$key" ] || continue
-    if [ "${2:-0}" = 1 ]; then
+    show=$(fm_permission_page "$cli" show "$key" --json 2>/dev/null)
+    if [ "$(jq -r '.item.status // empty' <<<"$show" 2>/dev/null)" = answered ]; then
       fm_permission_page "$cli" ack "$key" >/dev/null 2>&1
       [ "$do_result" = 1 ] && fm_permission_page "$cli" result "$key" "${text[@]}" >/dev/null 2>&1
     fi
@@ -122,13 +123,12 @@ fm_permission_page_close() {  # <request-json> [<answered>] [<result>] [<status>
 }
 
 fm_permission_settled() {  # <open-dir>
-  local dir=$1 request answered result status
+  local dir=$1 request result status
   [ -f "$dir/settled" ] && [ -f "$dir/request.json" ] || return 0
   request=$(cat "$dir/request.json")
-  answered=$(jq -r '.answered // 0' "$dir/settled" 2>/dev/null)
   result=$(jq -r '.result // ""' "$dir/settled" 2>/dev/null)
   status=$(jq -r '.status // "done"' "$dir/settled" 2>/dev/null)
-  if fm_permission_page_close "$request" "$answered" "$result" "$status"; then
+  if fm_permission_page_close "$request" "$result" "$status"; then
     rm -rf "${dir:?}"
   fi
 }
