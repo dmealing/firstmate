@@ -350,6 +350,9 @@ The portable suite now also carries a tern metadata fixture with full 64-bit ses
 ```sh
 tests/fm-teardown-endpoint-safety.test.sh
 tests/fm-teardown.test.sh
+tests/fm-teardown-herdr-archive.test.sh
+tests/fm-teardown-locks-slots.test.sh
+tests/fm-teardown-keep-branch.test.sh
 tests/fm-backend-herdr.test.sh
 tests/fm-backend-zellij.test.sh
 tests/fm-backend-orca.test.sh
@@ -2305,7 +2308,7 @@ The full projection and restored-shell suites were re-run on 2026-07-28 on Herdr
 The teardown-level record-retention gate was verified on 2026-07-28 with metadata fixtures and a live contending lock holder:
 
 ```sh
-tests/fm-teardown.test.sh
+tests/fm-teardown-herdr-archive.test.sh
 tests/fm-backend-herdr.test.sh
 ```
 
