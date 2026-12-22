@@ -52,7 +52,7 @@ fm_decision_hit_limit() {  # <engine-result-file>
 }
 
 # shellcheck disable=SC2016,SC2034 # Literal backticks; read by bin/fm-decision.sh, which sources this file.
-fm_decision_closing_message='You have used every model call this event gets. Run nothing more. End now with the one DECISION line: list under started only commands that ran and succeeded, put anything unfinished under follow_ups with a time, and write captain words when the captain needs to know something you did not get to. Words for the captain need `asks`.'
+fm_decision_closing_message='You have used every model call this event gets. Run nothing more. End now with the one DECISION line: list under started only commands that ran and succeeded, put anything unfinished under follow_ups with a time, put already-approved live-session-only work in `hand_to_live` with empty `captain`, and write captain words with `asks` when the captain needs to know or decide something.'
 
 fm_decision_meta() {  # <state-dir> <task> <field>
   [ -f "$1/$2.meta" ] && [ ! -L "$1/$2.meta" ] || return 0
@@ -154,6 +154,7 @@ _fm_decision_jq='
   def decision: {verdict, summary: (.summary | text)[0:200], captain: (.captain | if type == "string" then . else "" end),
        started: [.started | list[] | text | select(. != "") | .[0:300]], follow_ups: (.follow_ups | list)}
       + (.go_live | text | if . != "" then {go_live: .[0:300]} else {} end)
+      + (.hand_to_live | text | if . != "" then {hand_to_live: .[0:500]} else {} end)
       + (if .asks == null then {} else {asks: (.asks | asks)} end)
     | if .captain != "" then .verdict = "captain"
       elif (.asks | type) == "object" and .asks.question != "" then .captain = .asks.question | .verdict = "captain"
@@ -161,6 +162,7 @@ _fm_decision_jq='
   def problem:
     if (.verdict == "routine" or .verdict == "captain") | not then "`verdict` must be routine or captain"
     elif .summary == "" then "`summary` is empty"
+    elif (.hand_to_live // "") != "" and .captain != "" and (.asks | type) != "object" then "`hand_to_live` is for already-approved live-session work with empty `captain` (no card to the captain); if it needs the captain'\''s word, ask in `asks` with options instead"
     elif .captain == "" or .asks == "nothing" then ""
     elif .asks == null then "`captain` has words and `asks` is missing: say \"nothing\", or give the question with its options"
     elif (.asks | type) != "object" then "`asks` must be \"nothing\" or an object with question, options, and recommend"

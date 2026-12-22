@@ -17,7 +17,11 @@
 #   usable DECISION line is started once more, and told what was wrong, on the
 #   next run. Words for the captain that do not say what they ask (`asks`) are
 #   unusable, and so is a question the hold tool would refuse.
-#   After the second the outcome is `failed`, which the captain is shown.
+#   After the second the outcome is `failed`, held as a captain question with a
+#   "Look at it now" button so the captain never has to type an instruction.
+#   Already-approved work that only the live session can run goes in
+#   `hand_to_live` (with empty `captain`) and is handed to the live firstmate
+#   through the journal catch-up and outcome store with no card to the captain.
 #   A conversation stopped at its bound on model calls gets one more call, to
 #   say what it did and what is left.
 #   What a try did before it ended without a decision, or was killed, is
@@ -347,8 +351,17 @@ decide() {
     capture_lines || true
     { cat "$DIR/lines"; cut -f5- "$DIR/queue"; } | grep . | tail -n 1 | cut -c1-300 | jq -Rc --arg task "$TASK" '
       {verdict: "failed", summary: ("Not handled after two tries: " + .)[0:200], started: [], follow_ups: [],
-       captain: ("Firstmate tried twice to handle this and got no decision" + (if $task == "-" then "" else " on " + $task end)
-         + ": " + . + "\n\nNothing further happens on its own. Ask firstmate in chat to look at it.")}' | fm_decision_tell_tagged "$DIR/lines" | add_go_live | write_outcome
+       captain: ("Firstmate tried twice to handle this and got no decision" + (if $task == "-" then "" else " on " + $task end) + ": " + .),
+       asks: {
+         question: ("Firstmate tried twice to handle this and got no decision" + (if $task == "-" then "" else " on " + $task end) + ". Have the live firstmate look at it now?"),
+         options: [
+           {choice: "Look at it now", consequence: "Hands this item to the live firstmate to look at"},
+           {choice: "Not now", consequence: "Leaves it as is for now"}
+         ],
+         recommend: "Look at it now",
+         task: (if $task == "-" then "" else $task end),
+         documents: []
+       }}' | fm_decision_tell_tagged "$DIR/lines" | add_go_live | write_outcome
     return
   fi
   take_slot || later 5
@@ -508,9 +521,15 @@ fi
 
 if [ "$VERDICT" != recorded ]; then
   if ! done_step store; then
-    # Silent: main is told through the journal, never through this store.
-    [ "$TASK" = - ] || "$SCRIPT_DIR/fm-branch-outcome.sh" append --task "$TASK" --verdict routine --silent true \
-      --wake "$ID" --summary "$(outcome .summary)" >/dev/null 2>&1 || true
+    hand_live=$(outcome '.hand_to_live // ""')
+    if [ -n "$hand_live" ]; then
+      "$SCRIPT_DIR/fm-branch-outcome.sh" append --task "${TASK/#-/fleet}" --verdict captain --silent false \
+        --wake "$ID" --summary "Handed to live firstmate: $hand_live" >/dev/null 2>&1 || true
+    elif [ "$TASK" != - ]; then
+      # Silent: main is told through the journal, never through this store.
+      "$SCRIPT_DIR/fm-branch-outcome.sh" append --task "$TASK" --verdict routine --silent true \
+        --wake "$ID" --summary "$(outcome .summary)" >/dev/null 2>&1 || true
+    fi
     mark_step store
   fi
   if ! done_step journal; then
@@ -521,6 +540,7 @@ if [ "$VERDICT" != recorded ]; then
         --argjson refused "$(cat "$DIR/refused" 2>/dev/null | jq -Rnc '[inputs | fromjson?]')" \
         '{event: $id, woke: $woke, wakes: ($wakes | split(" ") | map(select(. != ""))), class: $class, rule: $rule, attempts: $attempts, verdict, summary, started}
           + (if (.go_live // "") == "" then {} else {go_live} end)
+          + (if (.hand_to_live // "") == "" then {} else {hand_to_live} end)
           + ($refused | if . == [] then {} else {refused: .} end)
           + (if .captain == "" then {} else {captain: .captain[0:600]} end)' \
         "$DIR/outcome.json" | "$SCRIPT_DIR/fm-fleet-ledger.sh" decision_made "$TASK" || exit 1

@@ -494,3 +494,44 @@ decision flush || fail "the retry failed"
 asked_once alpha
 is "$(engine_calls)" 1 "holding it later needs no second conversation"
 pass "a question that could not be held is tried again"
+
+# --- hand_to_live and instruction buttons -------------------------------------
+decision_prompt_full=$(bash "$ROOT/bin/fm-branch-prompt.sh" --decision)
+assert_contains "$decision_prompt_full" 'Never tell the captain to type, paste, or say anything to firstmate' "decision prompt forbids telling the captain to type an instruction"
+assert_contains "$decision_prompt_full" 'hand_to_live' "decision prompt documents hand_to_live"
+
+new_home hand-live
+echo text > "$FM_HOME/stub-mode"
+echo 'DECISION {"verdict":"routine","summary":"relaunch approved; handed to live firstmate","captain":"","hand_to_live":"Restart the worker mate","started":[],"follow_ups":[]}' > "$FM_HOME/stub-text"
+say_status alpha 'done [at=1]: update ready'
+dispatcher once || fail "a pass with hand_to_live failed"
+[ ! -s "$FM_HOME/page.log" ] || fail "already-approved live-session work sent a card to the captain: $(cat "$FM_HOME/page.log")"
+is "$(journal | jq -r '.hand_to_live')" 'Restart the worker mate' "journal records hand_to_live"
+assert_contains "$(cat "$S/branch-outcomes.jsonl")" 'Handed to live firstmate: Restart the worker mate' "outcome store hands the instruction to live firstmate"
+catch_out=$(bash "$ROOT/bin/fm-catch-up.sh" hook < /dev/null)
+assert_contains "$catch_out" '[for live firstmate: Restart the worker mate]' "catch-up surfaces hand_to_live to the live session"
+
+new_home hand-live-refused
+echo text > "$FM_HOME/stub-mode"
+echo 'DECISION {"verdict":"captain","summary":"needs live restart","captain":"Tell firstmate to restart the worker mate.","asks":"nothing","hand_to_live":"Restart the worker mate","started":[],"follow_ups":[]}' > "$FM_HOME/stub-text"
+say_status alpha 'done [at=1]: update ready'
+dispatcher once 2>/dev/null
+[ ! -s "$FM_HOME/page.log" ] || fail "a hand_to_live notice card was not refused"
+echo 'DECISION {"verdict":"routine","summary":"handed to live firstmate","captain":"","hand_to_live":"Restart the worker mate","started":[],"follow_ups":[]}' > "$FM_HOME/stub-text"
+rm -f "$S"/dispatch/events/*/not-before
+dispatcher once || fail "second try after hand_to_live refusal failed"
+assert_contains "$(cat "$FM_HOME/engine/2")" 'hand_to_live' "the retry explains why hand_to_live with a notice was refused"
+[ ! -s "$FM_HOME/page.log" ] || fail "the retry still sent a card to the captain"
+
+new_home ask-instruction-button
+rows add alpha "Clean up upstream PR" --kind ship --repo demo >/dev/null || fail "could not add alpha"
+echo text > "$FM_HOME/stub-mode"
+echo 'DECISION {"verdict":"captain","summary":"needs approval to close PR 12","captain":"PR 12 is superseded upstream.","asks":{"question":"Close PR 12 upstream?","options":[{"choice":"Close PR 12 upstream","consequence":"closes PR 12 upstream"},{"choice":"Not now","consequence":"leaves PR 12 open"}],"recommend":"Close PR 12 upstream","task":"alpha"},"started":[],"follow_ups":[]}' > "$FM_HOME/stub-text"
+say_status alpha 'needs-decision [at=1]: close PR 12?'
+dispatcher once || fail "instruction-button hold failed"
+asked_once alpha
+shown=$(rows show alpha --full)
+assert_contains "$shown" 'Close PR 12 upstream' "recommended button carries the exact instruction"
+assert_contains "$shown" 'Not now' "Not now option is present"
+assert_contains "$shown" 'Recommendation: Close PR 12 upstream' "recommendation matches instruction button"
+pass "already-approved live work uses hand_to_live with no card; captain instructions use hold buttons"

@@ -76,10 +76,12 @@ export PATH="$FAKEBIN:$PATH" FM_SUPERVISION_ENGINE_CLAUDE_BIN="$FAKEBIN/claude"
 new_home() {  # <name>: sets and exports FM_HOME for one opted-in home
   FM_HOME="$TMP_ROOT/$1"
   export FM_HOME
-  export FM_STATE_OVERRIDE="$FM_HOME/state" FM_CONFIG_OVERRIDE="$FM_HOME/config"
+  export FM_STATE_OVERRIDE="$FM_HOME/state" FM_CONFIG_OVERRIDE="$FM_HOME/config" FM_DATA_OVERRIDE="$FM_HOME/data"
   S="$FM_HOME/state"
   export QUARTERDECK_HOME="$FM_HOME/ledger"
   mkdir -p "$S" "$FM_HOME/config" "$FM_HOME/data"
+  cp "$ROOT/.tasks.toml" "$FM_HOME/.tasks.toml"
+  printf '## In flight\n\n## Queued\n\n## Done\n' > "$FM_HOME/data/backlog.md"
   touch "$FM_HOME/config/dispatcher" "$FM_HOME/config/fleet-ledger"
   # Named first: a real Quarterdeck on this machine must never be found.
   printf 'cli=firstmate-quarterdeck\nhome-id=fixture\n' > "$FM_HOME/config/quarterdeck"

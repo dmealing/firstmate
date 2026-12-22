@@ -29,7 +29,10 @@ dispatcher once
 is "$(engine_calls) $(queued)" '2 0' "no third conversation"
 is "$(journal | jq -r .verdict)" failed "the journal says it was not handled"
 assert_contains "$(cat "$FM_HOME/page.log")" 'tried twice' "the captain is shown the failed handling"
-pass "a second failure is shown to the captain"
+assert_contains "$(cat "$FM_HOME/page.log")" 'Look at it now' "the fallback holds a question with a Look at it now button"
+assert_not_contains "$(cat "$FM_HOME/page.log")" 'Ask firstmate in chat' "the fallback never tells the captain to type in chat"
+case "$(cat "$FM_HOME/page.log")" in *fm-news:*) fail "the fallback was sent as plain news instead of a question" ;; esac
+pass "a second failure becomes a question with a Look at it now button, never a plain chat-instruction notice"
 
 new_home undecided
 echo silent > "$FM_HOME/stub-mode"
