@@ -60,12 +60,22 @@
 # is judged landed against that local base branch (the one bin/fm-merge-local.sh
 # fast-forwards) instead of the branch the clone's origin/HEAD record names.
 # Squash merges collapse the branch's commits, so per-commit patch ids against main
-# no longer match, and a pipeline rebase can leave the local worktree diverged from
-# the PR head. A diverged copy is not treated as landed: path-set coverage, git
-# cherry, and merge-tree containment each fail to prove content landed without also
-# accepting unlanded edits to the same paths. Teardown still accepts a merged PR
-# whose head contains the current local work (ancestor or whitespace-exact patch ids),
-# or a clean content-in-default tree match. Anything else refuses.
+# no longer match, and a pipeline rebase or fix round can leave the local worktree
+# diverged from the PR head. A diverged copy is not treated as landed by heuristic
+# guessing: path-set coverage, git cherry, and merge-tree containment each fail to
+# prove content landed without also accepting unlanded edits to the same paths.
+# Teardown accepts a merged PR whose head contains the current local work (ancestor
+# or whitespace-exact patch ids), a clean content-in-default tree match, OR - for
+# a PR-based ship with a recorded pr= when those do not match - runs the normal
+# `no-mistakes axi sync` in the copy first (treating its refusal as non-fatal, not
+# an error) and then also accepts the copy as landed without --force only when all
+# three hold: (1) the copy is clean and its HEAD is exactly the `submitted_head`
+# of the task's completed validation run, (2) that run's `pushed_head` is exactly
+# the head of the task's recorded PR, and (3) the forge reports that PR merged.
+# A later local commit, any mismatch, a missing or unreadable validation record, or
+# a failed forge read still refuses naming which condition failed, and teardown
+# never resets, checks out, or pushes anything to make a copy fit. Anything else
+# refuses.
 # The PR itself is resolved from the task's recorded pr= when present, or - when
 # no pr= was ever recorded (e.g. a yolo-authorized merge on a repo with no PR CI,
 # where the usual "checks green" fm-pr-check.sh trigger never fires) - by looking
@@ -235,10 +245,29 @@
 # never left leased forever. If the treehouse return fails, teardown leaves the
 # leased home and state in place instead of hiding a still-held lease.
 # Usage: fm-teardown.sh <task-id> [--force] [--legacy-record]
+#        fm-teardown.sh <task-id> --keep-branch --reason <reason> [--legacy-record]
 #   --force skips ordinary-task dirty and landed-work checks, skips scout report
 #   checks and closes the scout as discarded with no report recorded, and
 #   discards secondmate child work for kind=secondmate. Only use it when the
 #   captain has explicitly said to discard the work.
+#   --keep-branch --reason <reason> is the separate explicit non-discarding path
+#   for retiring a finished ship task whose work is unmerged: it proves every
+#   commit at HEAD is reachable from a retained local branch in the surviving
+#   project repository, marks that branch kept (`branch.<name>.firstmate-keep`),
+#   detaches and returns/removes the worker copy without deleting the branch,
+#   removes volatile task state and metadata, and parks the backlog item on the
+#   Plan (`tasks-axi reopen` + `tasks-axi hold --kind parked`) with the plain
+#   reason and retained branch recorded. Mutually exclusive with --force; never
+#   forces, stashes, or discards. Refuses, changing nothing, on non-ship tasks,
+#   uncommitted or untracked work, a detached or unretained head, a live worker,
+#   a running or gate-parked validation, an open decision (backlog captain hold
+#   or status-log open decision/blocker), a ship still awaiting PR review (its
+#   recorded PR open or unreadable, or a pr-poll/check.sh/review-park/review=
+#   watch present, unless the PR is confirmed closed unmerged), or a
+#   missing/already-Done backlog row.
+#   Safe to rerun after an interruption at any point (pre-detach, post-detach,
+#   post-copy-return, or post-meta-removal) and replayed by session start when
+#   interrupted before the backlog park completes.
 #   --legacy-record accepts a task record that predates the spawn_gen field:
 #   teardown then proceeds only when the recorded endpoint is confirmed dead or
 #   agent-less (bin/fm-backend.sh's recovery-grade classifier), and without
@@ -411,6 +440,7 @@ t3code_secondmate_lsof_check() {  # <task-id> <home>
 }
 for _teardown_source in \
   fm-tasks-axi-lib.sh \
+  fm-hold-reason-lib.sh \
   fm-backlog-transition-lib.sh \
   fm-timeout-lib.sh \
   fm-backend.sh \
@@ -442,6 +472,8 @@ done
 unset _teardown_source
 # shellcheck source=bin/fm-tasks-axi-lib.sh
 . "$SCRIPT_DIR/fm-tasks-axi-lib.sh"
+# shellcheck source=bin/fm-hold-reason-lib.sh
+. "$SCRIPT_DIR/fm-hold-reason-lib.sh"
 # shellcheck source=bin/fm-backlog-transition-lib.sh
 . "$SCRIPT_DIR/fm-backlog-transition-lib.sh"
 # Pending replies load the shared backend dispatcher and status classifier.
@@ -571,11 +603,32 @@ ID=$1
 TEARDOWN_LOST_SLOT_EXIT=4
 FORCE=
 LEGACY_RECORD_GIVEN=0
+KEEP_BRANCH=0
+KEEP_BRANCH_REASON=
+KEEP_BRANCH_REASON_GIVEN=0
+KEEP_BRANCH_STORED_REASON=
+KEEP_BRANCH_NAME=
+KEEP_BRANCH_HEAD=
+KEEP_BRANCH_RESUME=0
+KEEP_BRANCH_RESUME_BRANCH=
+KEEP_BRANCH_RESUME_HEAD=
+KEEP_BRANCH_RESUME_COPY_RELEASED=0
+KEEP_BRANCH_SKIP_WORKTREE_RETURN=0
 shift
 while [ "$#" -gt 0 ]; do
   case "$1" in
     --force) FORCE=--force ;;
     --legacy-record) LEGACY_RECORD_GIVEN=1 ;;
+    --keep-branch) KEEP_BRANCH=1 ;;
+    --reason)
+      if [ "$#" -lt 2 ]; then
+        echo "error: --reason requires a plain reason" >&2
+        exit 2
+      fi
+      shift
+      KEEP_BRANCH_REASON=$1
+      KEEP_BRANCH_REASON_GIVEN=1
+      ;;
     *)
       echo "error: invalid teardown request" >&2
       exit 2
@@ -583,6 +636,28 @@ while [ "$#" -gt 0 ]; do
   esac
   shift
 done
+if [ "$KEEP_BRANCH" = 1 ]; then
+  if [ "$FORCE" = --force ]; then
+    echo "error: --keep-branch cannot be combined with --force; --keep-branch never forces or discards work" >&2
+    exit 2
+  fi
+  if [ "$KEEP_BRANCH_REASON_GIVEN" != 1 ] \
+     || [ -z "$(printf '%s' "$KEEP_BRANCH_REASON" | tr -d '[:space:]')" ]; then
+    echo "error: --keep-branch requires a non-empty --reason <plain reason>" >&2
+    exit 2
+  fi
+  if [ "${#KEEP_BRANCH_REASON}" -gt 2000 ]; then
+    echo "error: --reason must be at most 2000 bytes" >&2
+    exit 2
+  fi
+  KEEP_BRANCH_STORED_REASON=$(fm_hold_reason_encode "$KEEP_BRANCH_REASON") || {
+    echo "error: could not encode --reason for $ID" >&2
+    exit 2
+  }
+elif [ "$KEEP_BRANCH_REASON_GIVEN" = 1 ]; then
+  echo "error: --reason is valid only with --keep-branch" >&2
+  exit 2
+fi
 fm_backlog_directory_present "$STATE" "state directory" || {
   echo "error: teardown refused: $FM_BACKLOG_TRANSITION_ERROR" >&2
   exit 1
@@ -696,6 +771,43 @@ CONTROL_LOCK_HELD=1
 fm_refuse_if_gate_agent
 FM_LOCK_LOG_PREFIX=teardown
 
+if [ "$KEEP_BRANCH" = 1 ] && [ ! -e "$META" ] && [ ! -L "$META" ]; then
+  META_LOCK=$(fm_meta_lock_path "$META") || exit 1
+  fm_lock_acquire_wait "$META_LOCK"
+  META_LOCK_HELD=1
+  if [ ! -e "$META" ] && [ ! -L "$META" ]; then
+    KEEP_BRANCH_MARKER=$(fm_backlog_close_marker_path "$STATE" "$ID") || exit 1
+    if [ -e "$KEEP_BRANCH_MARKER" ] || [ -L "$KEEP_BRANCH_MARKER" ]; then
+      if ! fm_backlog_transition_applies "$CONFIG" "$DATA" ship; then
+        echo "error: teardown refused: pending keep-branch park for $ID cannot be replayed (${FM_BACKLOG_TRANSITION_ERROR:-${FM_BACKLOG_TRANSITION_SKIP:-backlog transition unavailable}})" >&2
+        exit 1
+      fi
+      if ! fm_backlog_close_marker_validate "$KEEP_BRANCH_MARKER" "$DATA" "$ID" "$STATE"; then
+        echo "error: teardown refused: $FM_BACKLOG_TRANSITION_ERROR" >&2
+        exit 1
+      fi
+      if [ "$FM_BACKLOG_CLOSE_VALIDATED_MODE" != park ]; then
+        echo "error: teardown refused: $ID has a non-park pending backlog transition ($FM_BACKLOG_CLOSE_VALIDATED_MODE); finish that transition instead of --keep-branch" >&2
+        exit 1
+      fi
+      KEEP_BRANCH_NAME=$FM_BACKLOG_CLOSE_VALIDATED_BRANCH
+      if ! fm_backlog_close_marker_replay "$STATE" "$KEEP_BRANCH_MARKER" "$DATA"; then
+        echo "error: $ID's pending backlog park could not be completed ($FM_BACKLOG_TRANSITION_ERROR); the pending record remains for retry" >&2
+        exit 1
+      fi
+      fm_lock_release "$META_LOCK"
+      META_LOCK_HELD=0
+      if [ -d "$STATE" ]; then
+        "$SCRIPT_DIR/fm-home-summary-refresh.sh" --best-effort || true
+      fi
+      echo "teardown $ID complete (kept branch $KEEP_BRANCH_NAME; finished interrupted backlog park)"
+      exit 0
+    fi
+  fi
+  fm_lock_release "$META_LOCK"
+  META_LOCK_HELD=0
+fi
+
 fm_backlog_record_present "$META" "task record" "$STATE" || {
   echo "error: teardown refused: $FM_BACKLOG_TRANSITION_ERROR" >&2
   exit 1
@@ -709,6 +821,16 @@ fm_backlog_record_present "$META" "task record" "$STATE" || {
 }
 TEARDOWN_META_KIND=$(fm_meta_get "$META" kind)
 [ -n "$TEARDOWN_META_KIND" ] || TEARDOWN_META_KIND=ship
+if [ "$KEEP_BRANCH" = 1 ]; then
+  if [ "$TEARDOWN_META_KIND" != ship ]; then
+    echo "REFUSED: --keep-branch applies only to a finished ship job (task $ID has kind $TEARDOWN_META_KIND); nothing was changed." >&2
+    exit 1
+  fi
+  if [ -n "$(fm_meta_get "$META" remote_host)" ]; then
+    echo "REFUSED: --keep-branch does not apply to a remote task record ($ID); nothing was changed." >&2
+    exit 1
+  fi
+fi
 # Retiring a persistent secondmate is main's alone in both postures; the kind
 # is read under the metadata lock (role partition: bin/fm-lease-lib.sh).
 [ "$TEARDOWN_META_KIND" != secondmate ] || fm_lease_forbid_branch "secondmate retirement (fm-teardown)"
@@ -724,6 +846,10 @@ if [ "$TEARDOWN_META_KIND" = secondmate ]; then
   SM_LIVENESS_LOCK="$STATE/.secondmate-liveness-$ID.lock"
 fi
 TEARDOWN_CLEANUP_RECOVERY=$(fm_meta_get "$META" cleanup_recovery)
+if [ "$KEEP_BRANCH" = 1 ] && [ "$TEARDOWN_CLEANUP_RECOVERY" = orca ]; then
+  echo "REFUSED: --keep-branch does not apply to an Orca cleanup-recovery record ($ID); nothing was changed." >&2
+  exit 1
+fi
 TEARDOWN_META_SPAWN_GEN=
 TEARDOWN_LEGACY_PENDING=0
 TEARDOWN_LEGACY_ACCEPTED=0
@@ -818,14 +944,23 @@ if [ "$TEARDOWN_BACKLOG_APPLIES" = 1 ]; then
 fi
 # Cleanup never closes a captain call (see the header). Asked here, before any
 # destructive step, so "cannot tell" can refuse while everything is intact.
+# Under --keep-branch, an open captain decision refuses outright instead of
+# switching to a retain transition, and the backlog item must exist and be open.
 TEARDOWN_BACKLOG_TRANSITION=close
+[ "$KEEP_BRANCH" != 1 ] || TEARDOWN_BACKLOG_TRANSITION=park
 if [ "$TEARDOWN_BACKLOG_APPLIES" = 1 ]; then
   TEARDOWN_CAPTAIN_OPEN_STATUS=0
   TEARDOWN_CAPTAIN_OPEN_OUT=$(FM_HOME="$FM_HOME" FM_STATE_OVERRIDE="$STATE" \
     FM_DATA_OVERRIDE="$DATA" FM_CONFIG_OVERRIDE="$CONFIG" \
     "$SCRIPT_DIR/fm-captain-hold.sh" open "$ID" 2>&1) || TEARDOWN_CAPTAIN_OPEN_STATUS=$?
   case "$TEARDOWN_CAPTAIN_OPEN_STATUS" in
-    0) TEARDOWN_BACKLOG_TRANSITION=retain ;;
+    0)
+      if [ "$KEEP_BRANCH" = 1 ]; then
+        echo "REFUSED: task $ID has an open captain decision on its backlog item; answer or resolve it before retiring with --keep-branch. Nothing was changed." >&2
+        exit 1
+      fi
+      TEARDOWN_BACKLOG_TRANSITION=retain
+      ;;
     1) ;;
     *)
       echo "error: task $ID cannot be torn down because whether its backlog item is still held for the captain could not be read; fix that read and retry rather than risk closing a captain call with no recorded answer" >&2
@@ -833,6 +968,24 @@ if [ "$TEARDOWN_BACKLOG_APPLIES" = 1 ]; then
       exit 1
       ;;
   esac
+  if [ "$KEEP_BRANCH" = 1 ]; then
+    if ! fm_backlog_row_probe "$DATA" "$ID"; then
+      if [ "$FM_BACKLOG_ROW_RESULT" = not_found ]; then
+        echo "REFUSED: backlog item $ID was not found; cannot park a missing backlog item with --keep-branch. Nothing was changed." >&2
+      else
+        echo "REFUSED: could not read backlog item $ID ($FM_BACKLOG_ROW_ERROR); nothing was changed." >&2
+      fi
+      exit 1
+    fi
+    if [ "${FM_BACKLOG_ROW_STATE%% *}" = "done" ]; then
+      echo "REFUSED: backlog item $ID is already Done; cannot park a closed item with --keep-branch. Nothing was changed." >&2
+      exit 1
+    fi
+    if [ "$FM_BACKLOG_ROW_HOLD_KIND" = captain ]; then
+      echo "REFUSED: task $ID has an open captain decision on its backlog item; answer or resolve it before retiring with --keep-branch. Nothing was changed." >&2
+      exit 1
+    fi
+  fi
 fi
 
 REMOTE_HANDOFF_DIR_PRESENT=0
@@ -1866,15 +2019,260 @@ content_in_default() {
   [ "$merged_tree" = "$default_tree" ]
 }
 
+# Scalar directly under the top-level `run:` block in `axi status` TOON $1.
+nm_run_block_field() {  # <toon-output> <key>
+  local s
+  s=$(printf '%s\n' "$1" | awk -v key="$2" '
+    /^[^[:space:]]/ { in_run = ($0 ~ /^run:[[:space:]]*$/); next }
+    in_run && $0 ~ ("^  " key ":[[:space:]]*") {
+      sub(("^  " key ":[[:space:]]*"), "")
+      print
+      exit
+    }')
+  fm_nm_strip_quotes "$s"
+}
+
+# Top-level scalar in `axi status` TOON $1.
+nm_top_level_field() {  # <toon-output> <key>
+  local s
+  s=$(printf '%s\n' "$1" | awk -v key="$2" '
+    $0 ~ ("^" key ":[[:space:]]*") {
+      sub(("^" key ":[[:space:]]*"), "")
+      print
+      exit
+    }')
+  fm_nm_strip_quotes "$s"
+}
+
+# Validated-PR landed-work proof (see script header): for a clean PR-based ship
+# with a recorded pr=, run the normal `no-mistakes axi sync` first (its refusal
+# is not an error) and then accept the copy as landed without --force only when:
+#   1. The copy is clean and HEAD is exactly the completed validation run's
+#      `submitted_head`.
+#   2. That run's `pushed_head` is exactly the head of the task's recorded PR.
+#   3. The forge reports that PR merged.
+# Never resets, checks out, or pushes anything to make a copy fit. Sets
+# VALIDATED_PR_REFUSAL_REASON naming which condition failed when returning 1.
+VALIDATED_PR_REFUSAL_REASON=
+NM_SYNC_ATTEMPTED_HEAD=
+NM_SYNC_LAST_OUT=
+validated_pr_is_landed() {  # <branch>
+  local sym_branch local_head new_head timeout_secs sync_out status_out sync_block
+  local dirty_after post_sync_unpushed
+  local run_id run_branch run_status run_outcome sync_run_id sync_status sync_local_branch
+  local submitted_head pushed_head pr_state pr_head view remainder
+  VALIDATED_PR_REFUSAL_REASON=
+  [ "$KIND" = ship ] || return 1
+  [ "$MODE" != local-only ] || return 1
+  [ -n "$PR_URL" ] || return 1
+
+  sym_branch=$(git -C "$WT" symbolic-ref --quiet --short HEAD 2>/dev/null || true)
+  if [ -z "$sym_branch" ]; then
+    VALIDATED_PR_REFUSAL_REASON="worktree HEAD is detached, not on a branch with a completed validation run"
+    return 1
+  fi
+  local_head=$(git -C "$WT" rev-parse --verify --quiet 'HEAD^{commit}' 2>/dev/null || true)
+  if ! fm_pr_head_valid "$local_head"; then
+    VALIDATED_PR_REFUSAL_REASON="cannot read a valid local HEAD commit in $WT"
+    return 1
+  fi
+  if ! command -v no-mistakes >/dev/null 2>&1; then
+    VALIDATED_PR_REFUSAL_REASON="no-mistakes CLI is unavailable; cannot read the task's validation run record"
+    return 1
+  fi
+  timeout_secs=${NM_TEARDOWN_TIMEOUT:-10}
+
+  # Run normal `no-mistakes axi sync` before the 3-condition check; its refusal
+  # is not an error. If it succeeds and brings HEAD onto a remote (or into the
+  # merged PR), re-check cleanliness and reachability first.
+  sync_out=
+  if [ "${NM_SYNC_ATTEMPTED_HEAD:-}" != "$local_head" ]; then
+    NM_SYNC_ATTEMPTED_HEAD=$local_head
+    sync_out=$(fm_nm_run_bounded "$WT" "$timeout_secs" axi sync 2>&1) || true
+    NM_SYNC_LAST_OUT=$sync_out
+    dirty_after=$(git -C "$WT" status --porcelain --untracked-files=all 2>/dev/null \
+      | grep -vE '^(\?\? (\.claude/|\.fm-(grok|kimi)-turnend$)|.. (\.claude/settings\.local\.json|\.opencode/plugins/fm-(turn-end|busy-state)\.js)$)' \
+      || true)
+    if [ -n "$dirty_after" ]; then
+      VALIDATED_PR_REFUSAL_REASON="worktree became dirty after no-mistakes axi sync"
+      return 1
+    fi
+    if post_sync_unpushed=$(git -C "$WT" log --oneline HEAD --not --exclude='no-mistakes/*' --remotes -- 2>/dev/null) \
+       && [ -z "$post_sync_unpushed" ]; then
+      return 0
+    fi
+    new_head=$(git -C "$WT" rev-parse --verify --quiet 'HEAD^{commit}' 2>/dev/null || true)
+    if ! fm_pr_head_valid "$new_head"; then
+      VALIDATED_PR_REFUSAL_REASON="cannot read a valid local HEAD commit in $WT after no-mistakes axi sync"
+      return 1
+    fi
+    if [ "$new_head" != "$local_head" ]; then
+      local_head=$new_head
+      pr_is_merged "$sym_branch" && return 0
+    fi
+  else
+    sync_out=${NM_SYNC_LAST_OUT:-}
+  fi
+
+  if ! status_out=$(fm_nm_run_bounded "$WT" "$timeout_secs" axi status 2>&1); then
+    VALIDATED_PR_REFUSAL_REASON="the task's validation run record is unreadable (no-mistakes axi status failed)"
+    return 1
+  fi
+  if ! printf '%s\n' "$status_out" | grep -Eq '^run:[[:space:]]*$'; then
+    VALIDATED_PR_REFUSAL_REASON="the task's validation run record is missing or unreadable for branch $sym_branch"
+    return 1
+  fi
+  if printf '%s\n' "$status_out" | grep -Eq '^branch_sync:[[:space:]]*$'; then
+    sync_block=$status_out
+  elif printf '%s\n' "$sync_out" | grep -Eq '^branch_sync:[[:space:]]*$'; then
+    sync_block=$sync_out
+  else
+    VALIDATED_PR_REFUSAL_REASON="the task's validation run record is missing or unreadable (no branch_sync metadata)"
+    return 1
+  fi
+
+  run_id=$(nm_run_block_field "$status_out" id)
+  run_branch=$(nm_run_block_field "$status_out" branch)
+  run_status=$(nm_run_block_field "$status_out" status)
+  run_outcome=$(nm_top_level_field "$status_out" outcome)
+  sync_run_id=$(fm_nm_branch_sync_nested "$sync_block" pipeline run)
+  sync_status=$(fm_nm_branch_sync_nested "$sync_block" pipeline status)
+  sync_local_branch=$(fm_nm_branch_sync_nested "$sync_block" local branch)
+  submitted_head=$(fm_nm_branch_sync_nested "$sync_block" pipeline submitted_head)
+  pushed_head=$(fm_nm_branch_sync_nested "$sync_block" pipeline pushed_head)
+
+  if [ -z "$run_id" ]; then
+    VALIDATED_PR_REFUSAL_REASON="the task's validation run record is unreadable (missing run id)"
+    return 1
+  fi
+  if [ -n "$sync_run_id" ] && [ "$sync_run_id" != "$run_id" ]; then
+    VALIDATED_PR_REFUSAL_REASON="validation run mismatch (status run $run_id does not match branch_sync run $sync_run_id)"
+    return 1
+  fi
+  if [ -z "$run_branch" ] || [ "$run_branch" != "$sym_branch" ]; then
+    VALIDATED_PR_REFUSAL_REASON="validation run $run_id belongs to branch '${run_branch:-<missing>}', not '$sym_branch'"
+    return 1
+  fi
+  if [ -n "$sync_local_branch" ] && [ "$sync_local_branch" != "$sym_branch" ]; then
+    VALIDATED_PR_REFUSAL_REASON="validation sync record belongs to branch '$sync_local_branch', not '$sym_branch'"
+    return 1
+  fi
+  if fm_nm_run_is_active "$status_out" || fm_nm_run_is_parked "$status_out"; then
+    VALIDATED_PR_REFUSAL_REASON="validation run $run_id did not complete (status: ${run_status:-unknown})"
+    return 1
+  fi
+  if [ "$run_status" != completed ]; then
+    VALIDATED_PR_REFUSAL_REASON="validation run $run_id did not complete (status: ${run_status:-<missing>})"
+    return 1
+  fi
+  if [ -n "$sync_status" ] && [ "$sync_status" != completed ]; then
+    VALIDATED_PR_REFUSAL_REASON="validation run $run_id did not complete (branch_sync status: $sync_status)"
+    return 1
+  fi
+  if [ -n "$run_outcome" ]; then
+    case "$run_outcome" in
+      passed|passed-with-skips|passed-with-override|checks-passed) ;;
+      *)
+        VALIDATED_PR_REFUSAL_REASON="validation run $run_id did not complete with a passing outcome (outcome: $run_outcome)"
+        return 1
+        ;;
+    esac
+  fi
+
+  if ! fm_pr_head_valid "$submitted_head"; then
+    VALIDATED_PR_REFUSAL_REASON="validation run $run_id record is missing or has an invalid submitted_head"
+    return 1
+  fi
+  if [ "$local_head" != "$submitted_head" ]; then
+    if git -C "$WT" merge-base --is-ancestor "$submitted_head" "$local_head" 2>/dev/null; then
+      VALIDATED_PR_REFUSAL_REASON="worktree HEAD ($local_head) has later local commits beyond validation run $run_id's submitted_head ($submitted_head)"
+    else
+      VALIDATED_PR_REFUSAL_REASON="worktree HEAD ($local_head) does not match validation run $run_id's submitted_head ($submitted_head)"
+    fi
+    return 1
+  fi
+
+  if ! fm_pr_head_valid "$pushed_head"; then
+    VALIDATED_PR_REFUSAL_REASON="validation run $run_id record is missing or has an invalid pushed_head"
+    return 1
+  fi
+
+  pr_state=
+  pr_head=
+  if fm_pr_url_parse "$PR_URL" && [ "$FM_PR_PROVIDER" = forgejo ]; then
+    if ! fm_pr_forgejo_read_record "$FM_PR_HOST" "$FM_PR_PATH" "$FM_PR_NUMBER"; then
+      VALIDATED_PR_REFUSAL_REASON="failed to read recorded PR $PR_URL from forge"
+      return 1
+    fi
+    if [ "$FM_PR_RECORD_MERGED" != true ]; then
+      VALIDATED_PR_REFUSAL_REASON="forge reports recorded PR $PR_URL is not merged (state: ${FM_PR_RECORD_STATE:-unknown})"
+      return 1
+    fi
+    pr_head=$FM_PR_RECORD_HEAD
+  elif fm_pr_url_parse "$PR_URL" && [ "$FM_PR_PROVIDER" = gitlab ]; then
+    if ! gitlab_mr_landing_opted_in; then
+      VALIDATED_PR_REFUSAL_REASON="failed to read recorded PR $PR_URL from forge (GitLab merge-request landing is not opted in)"
+      return 1
+    fi
+    if ! fm_pr_gitlab_read_record "$FM_PR_HOST" "$FM_PR_PATH" "$FM_PR_NUMBER"; then
+      VALIDATED_PR_REFUSAL_REASON="failed to read recorded PR $PR_URL from forge"
+      return 1
+    fi
+    if [ "$FM_PR_RECORD_MERGED" != true ]; then
+      VALIDATED_PR_REFUSAL_REASON="forge reports recorded PR $PR_URL is not merged (state: ${FM_PR_RECORD_STATE:-unknown})"
+      return 1
+    fi
+    pr_head=$FM_PR_RECORD_HEAD
+  else
+    if ! view=$(cd "$WT" && gh pr view "$PR_URL" --json state,headRefOid,url -q '.state + "\t" + .headRefOid + "\t" + .url' 2>/dev/null) \
+       || [ -z "$view" ]; then
+      VALIDATED_PR_REFUSAL_REASON="failed to read recorded PR $PR_URL from forge"
+      return 1
+    fi
+    pr_state=${view%%$'\t'*}
+    remainder=${view#*$'\t'}
+    if [ "$pr_state" = "$view" ]; then
+      VALIDATED_PR_REFUSAL_REASON="failed to parse recorded PR $PR_URL from forge"
+      return 1
+    fi
+    pr_head=${remainder%%$'\t'*}
+    if [ "$pr_head" = "$remainder" ]; then
+      VALIDATED_PR_REFUSAL_REASON="failed to parse head commit for recorded PR $PR_URL from forge"
+      return 1
+    fi
+    case "$pr_state" in
+      MERGED|merged) ;;
+      *)
+        VALIDATED_PR_REFUSAL_REASON="forge reports recorded PR $PR_URL is not merged (state: $pr_state)"
+        return 1
+        ;;
+    esac
+  fi
+  if ! fm_pr_head_valid "$pr_head"; then
+    VALIDATED_PR_REFUSAL_REASON="failed to read a valid head commit for recorded PR $PR_URL from forge"
+    return 1
+  fi
+  if [ "$pushed_head" != "$pr_head" ]; then
+    VALIDATED_PR_REFUSAL_REASON="validation run $run_id's pushed_head ($pushed_head) does not match recorded PR $PR_URL head ($pr_head)"
+    return 1
+  fi
+  PR_MERGE_VERIFIED=1
+  return 0
+}
+
 # Has the worktree's committed work actually LANDED, though its commits are not
 # reachable from any remote-tracking branch? True when a merged PR proves the
 # current local work is contained in the PR head, OR the content is already in the
-# default branch (fallback, which also covers the no-PR and gh-error paths). False
-# when neither proof establishes that the work landed.
+# default branch (fallback, which also covers the no-PR and gh-error paths), OR
+# (for a PR-based ship with a recorded pr=) normal `no-mistakes axi sync` followed
+# by the exact completed-validation-run / pushed-head / merged-PR proof passes.
+# False when none of those proofs establish that the work landed.
 work_is_landed() {
   local branch=$1
+  VALIDATED_PR_REFUSAL_REASON=
   pr_is_merged "$branch" && return 0
-  content_in_default
+  content_in_default && return 0
+  validated_pr_is_landed "$branch"
 }
 
 # Merge-chain guard (see header): what does the recorded pr= say? Returns 0 when
@@ -1925,6 +2323,7 @@ recorded_pr_merge_verified() {
 require_recorded_pr_merged() {
   local verified=0
   [ "$FORCE" != "--force" ] || return 0
+  [ "$KEEP_BRANCH" != 1 ] || return 0
   case "$KIND" in
     scout|secondmate) return 0 ;;
   esac
@@ -1943,6 +2342,48 @@ require_recorded_pr_merged() {
   echo "If bin/fm-pr-merge.sh ran just before this cleanup, its refusal may have been masked by a pipe or ';' chain: run it on its own and act on its exit status." >&2
   echo "Land the PR and retry once the forge reports it merged, or get the captain's explicit OK to discard, then --force." >&2
   return 1
+}
+
+# --keep-branch retires only a finished job that is merely being kept, never one
+# still awaiting PR review. Refuses, changing nothing, while the recorded PR is
+# open or its forge state cannot be read, and while a review watch or review park
+# ($ID.pr-poll, $ID.check.sh, $ID.review-park, review= in the task record) still
+# exists. A recorded PR the forge confirms closed without merging is exempt from
+# the watch-file refusal, so leftover watch files do not block its retirement.
+# An interrupted retirement whose copy is already released skips the guard.
+require_no_pending_review_for_keep_branch() {
+  local verified=0 closed=0
+  if [ "$KEEP_BRANCH_RESUME" = 1 ] && [ "$KEEP_BRANCH_RESUME_COPY_RELEASED" = 1 ]; then
+    return 0
+  fi
+  if [ "$MODE" != local-only ] && [ -n "$PR_URL" ] && fm_pr_url_parse "$PR_URL"; then
+    case "$FM_PR_PROVIDER" in
+      github|gitlab|forgejo)
+        recorded_pr_merge_verified || verified=$?
+        if [ "$verified" -eq 2 ]; then
+          echo "REFUSED: cannot read the forge state of task $ID's recorded PR $PR_URL; settle its review before retiring with --keep-branch. Nothing was changed." >&2
+          return 1
+        fi
+        if [ "$verified" -eq 1 ]; then
+          case "$RECORDED_PR_FORGE_STATE" in
+            CLOSED|closed) closed=1 ;;
+            *)
+              echo "REFUSED: task $ID's recorded PR $PR_URL is still awaiting review (forge state: $RECORDED_PR_FORGE_STATE); land or close it before retiring with --keep-branch. Nothing was changed." >&2
+              return 1
+              ;;
+          esac
+        fi
+        ;;
+    esac
+  fi
+  [ "$closed" != 1 ] || return 0
+  if [ -e "$STATE/$ID.pr-poll" ] || [ -L "$STATE/$ID.pr-poll" ] \
+     || [ -e "$STATE/$ID.check.sh" ] || [ -L "$STATE/$ID.check.sh" ] \
+     || [ -e "$STATE/$ID.review-park" ] || [ -L "$STATE/$ID.review-park" ] \
+     || [ -n "$(fm_meta_get "$META" review)" ]; then
+    echo "REFUSED: task $ID still has an active review watch or review park; settle its review before retiring with --keep-branch. Nothing was changed." >&2
+    return 1
+  fi
 }
 
 # The completion links this teardown already holds locally. A retained scout
@@ -1969,7 +2410,11 @@ backlog_done_args() {
       fi
       ;;
     *)
-      if [ "$MODE" = local-only ]; then
+      if [ "$BACKLOG_TRANSITION" = park ]; then
+        if [ -n "$PR_URL" ]; then
+          BACKLOG_DONE_ARGS=(--pr "$PR_URL")
+        fi
+      elif [ "$MODE" = local-only ]; then
         BACKLOG_DONE_ARGS=(--note "local main")
       elif [ -n "$PR_URL" ]; then
         BACKLOG_DONE_ARGS=(--pr "$PR_URL")
@@ -1998,8 +2443,12 @@ backlog_refresh_reminder() {
   fi
   if [ "$BACKLOG_CLOSED" = 1 ] && [ "$BACKLOG_TRANSITION" = retain ]; then
     printf '%s\n' "Backlog: $ID stays open in $backlog_display, still held for the captain with its deliverable recorded. Relay the question and close it only with bin/fm-captain-hold.sh answer."
+  elif [ "$BACKLOG_CLOSED" = 1 ] && [ "$BACKLOG_TRANSITION" = park ]; then
+    printf '%s\n' "Backlog: $ID is parked in $backlog_display (kept branch $KEEP_BRANCH_NAME)."
   elif [ "$BACKLOG_CLOSED" = 1 ]; then
     printf '%s\n' "Backlog: $ID is closed in $backlog_display. Run bin/fm-tasks-axi.sh ready for dependency-cleared candidates, check date gates, and dispatch only work whose blockers are gone and date is due."
+  elif [ "$KEEP_BRANCH" = 1 ]; then
+    printf '%s\n' "Backlog: $ID kept branch $KEEP_BRANCH_NAME ($BACKLOG_SKIP_REASON). Reopen and park $ID in $backlog_display with its reason."
   else
     printf '%s\n' "Backlog: $ID just finished ($BACKLOG_SKIP_REASON). Update $backlog_display - move $ID to Done, keep Done to the 10 most recent, then re-scan Queued and dispatch only work whose blockers are gone and date is due."
   fi
@@ -2430,7 +2879,7 @@ validate_worktree_teardown_safety() {
       [ -n "$dirty" ] && report_worktree_dirt "$dirty"
       [ -n "$unmerged" ] && printf 'commits not yet on %s:\n%s\n' "$DEFAULT" "$unmerged" >&2
       report_remote_refresh_failure
-      echo "Merge the branch into local $DEFAULT first (bin/fm-merge-local.sh after the captain approves), or push to a fork/remote, or get the captain's explicit OK to discard, then --force." >&2
+      echo "Merge the branch into local $DEFAULT first (bin/fm-merge-local.sh after the captain approves), push to a fork/remote, retire while keeping the branch (bin/fm-teardown.sh $ID --keep-branch --reason \"<why>\"), or get the captain's explicit OK to discard, then --force." >&2
       return 1
     fi
   elif [ -n "$dirty" ]; then
@@ -2451,12 +2900,337 @@ validate_worktree_teardown_safety() {
       else
         echo "REFUSED: worktree $WT has work not on any remote and not landed." >&2
       fi
+      [ -z "${VALIDATED_PR_REFUSAL_REASON:-}" ] || printf 'validated-PR landed check: %s\n' "$VALIDATED_PR_REFUSAL_REASON" >&2
       printf 'unpushed commits:\n%s\n' "$unpushed" >&2
       report_remote_refresh_failure
-      echo "Push the branch, land its PR, or get the captain's explicit OK to discard, then --force." >&2
+      echo "Push the branch, land its PR, retire while keeping the branch (bin/fm-teardown.sh $ID --keep-branch --reason \"<why>\"), or get the captain's explicit OK to discard, then --force." >&2
       return 1
     fi
   fi
+}
+
+# Portable canonical path to a git repository's common directory.
+git_common_dir_abs() {  # <git-dir-or-worktree>
+  local dir=$1 common
+  [ -n "$dir" ] && [ -d "$dir" ] || return 1
+  common=$(git -C "$dir" rev-parse --git-common-dir 2>/dev/null) || return 1
+  [ -n "$common" ] || return 1
+  case "$common" in
+    /*) ( CDPATH='' cd -- "$common" 2>/dev/null && pwd -P ) ;;
+    *) ( CDPATH='' cd -- "$dir/$common" 2>/dev/null && pwd -P ) ;;
+  esac
+}
+
+# Prove that <branch> exists as a local branch in $PROJ, that $PROJ's git
+# common directory survives removing $WT, and that every commit reachable from
+# <head-sha> is reachable from refs/heads/<branch> in $PROJ.
+keep_branch_survives_in_proj() {  # <branch> <head-sha>
+  local branch=$1 head_sha=$2 proj_common wt_abs unreached
+  [ -n "$branch" ] && [ -n "$head_sha" ] || return 1
+  if [ -z "$PROJ" ] || [ ! -d "$PROJ" ] || ! git -C "$PROJ" rev-parse --git-dir >/dev/null 2>&1; then
+    echo "REFUSED: project repository ${PROJ:-<missing>} is not an inspectable git repository; cannot prove branch '$branch' survives removal of $WT. Nothing was changed." >&2
+    return 1
+  fi
+  proj_common=$(git_common_dir_abs "$PROJ") || {
+    echo "REFUSED: cannot resolve git common directory for project $PROJ; nothing was changed." >&2
+    return 1
+  }
+  if [ -n "$WT" ] && [ -d "$WT" ]; then
+    wt_abs=$(canonical_existing_dir "$WT") || {
+      echo "REFUSED: cannot resolve worktree directory $WT; nothing was changed." >&2
+      return 1
+    }
+    if [ "$proj_common" = "$wt_abs" ] || path_is_ancestor_of "$wt_abs" "$proj_common"; then
+      echo "REFUSED: branch '$branch' lives inside worktree $WT ($proj_common) and would not survive removal of that copy. Nothing was changed." >&2
+      return 1
+    fi
+  fi
+  if ! git -C "$PROJ" show-ref --verify --quiet "refs/heads/$branch" 2>/dev/null; then
+    echo "REFUSED: branch '$branch' is not retained in surviving repository $PROJ; removing $WT would lose unmerged work. Nothing was changed." >&2
+    return 1
+  fi
+  if ! git -C "$PROJ" cat-file -e "${head_sha}^{commit}" 2>/dev/null; then
+    echo "REFUSED: commit $head_sha from $WT is not present in surviving repository $PROJ; removing $WT would lose commits. Nothing was changed." >&2
+    return 1
+  fi
+  if ! git -C "$PROJ" merge-base --is-ancestor "$head_sha" "refs/heads/$branch" 2>/dev/null; then
+    echo "REFUSED: commit $head_sha from $WT is not reachable from retained branch 'refs/heads/$branch' in $PROJ; removing $WT would lose commits. Nothing was changed." >&2
+    return 1
+  fi
+  unreached=$(git -C "$PROJ" rev-list --count "$head_sha" --not "refs/heads/$branch" 2>/dev/null) || {
+    echo "REFUSED: could not verify commit reachability from 'refs/heads/$branch' in $PROJ; nothing was changed." >&2
+    return 1
+  }
+  if [ "$unreached" != 0 ]; then
+    echo "REFUSED: $unreached commit(s) from $WT are not reachable from retained branch 'refs/heads/$branch' in $PROJ; nothing was changed." >&2
+    return 1
+  fi
+  return 0
+}
+
+keep_branch_resume_file() {
+  printf '%s/%s.keep-branch-resume\n' "$STATE" "$ID"
+}
+
+keep_branch_load_resume_state() {
+  local marker resume_file expected_gen=${TEARDOWN_META_SPAWN_GEN:-}
+  local r_gen='' r_branch='' r_head='' r_released='' line
+  [ -n "$expected_gen" ] || expected_gen=$(fm_meta_get "$META" spawn_gen)
+  KEEP_BRANCH_RESUME=0
+  KEEP_BRANCH_RESUME_BRANCH=
+  KEEP_BRANCH_RESUME_HEAD=
+  KEEP_BRANCH_RESUME_COPY_RELEASED=0
+  if [ "$TEARDOWN_BACKLOG_APPLIES" = 1 ]; then
+    marker=$(fm_backlog_close_marker_path "$STATE" "$ID") || return 1
+    if [ -e "$marker" ] || [ -L "$marker" ]; then
+      if ! fm_backlog_close_marker_validate "$marker" "$DATA" "$ID" "$STATE"; then
+        echo "REFUSED: $ID has an invalid pending backlog record at $marker ($FM_BACKLOG_TRANSITION_ERROR); repair it before retrying --keep-branch. Nothing was changed." >&2
+        return 1
+      fi
+      if [ "$FM_BACKLOG_CLOSE_VALIDATED_SPAWN_GEN" = "$expected_gen" ]; then
+        if [ "$FM_BACKLOG_CLOSE_VALIDATED_MODE" != park ]; then
+          echo "REFUSED: $ID already has a pending $FM_BACKLOG_CLOSE_VALIDATED_MODE transition for this incarnation; finish that transition instead of --keep-branch. Nothing was changed." >&2
+          return 1
+        fi
+        KEEP_BRANCH_RESUME=1
+        KEEP_BRANCH_RESUME_BRANCH=$FM_BACKLOG_CLOSE_VALIDATED_BRANCH
+        KEEP_BRANCH_RESUME_HEAD=$FM_BACKLOG_CLOSE_VALIDATED_HEAD
+        KEEP_BRANCH_RESUME_COPY_RELEASED=$FM_BACKLOG_CLOSE_VALIDATED_COPY_RELEASED
+      fi
+    fi
+    return 0
+  fi
+  resume_file=$(keep_branch_resume_file)
+  if [ -e "$resume_file" ] || [ -L "$resume_file" ]; then
+    if [ ! -f "$resume_file" ] || [ -L "$resume_file" ]; then
+      echo "REFUSED: unsafe keep-branch resume record at $resume_file; nothing was changed." >&2
+      return 1
+    fi
+    while IFS= read -r line || [ -n "$line" ]; do
+      case "$line" in
+        spawn_gen=*) r_gen=${line#spawn_gen=} ;;
+        branch=*) r_branch=${line#branch=} ;;
+        head=*) r_head=${line#head=} ;;
+        copy_released=*) r_released=${line#copy_released=} ;;
+      esac
+    done < "$resume_file"
+    if [ -n "$r_branch" ] && [ -n "$r_head" ] \
+       && [ "$r_gen" = "$expected_gen" ] \
+       && { [ "$r_released" = 0 ] || [ "$r_released" = 1 ]; }; then
+      KEEP_BRANCH_RESUME=1
+      KEEP_BRANCH_RESUME_BRANCH=$r_branch
+      KEEP_BRANCH_RESUME_HEAD=$r_head
+      KEEP_BRANCH_RESUME_COPY_RELEASED=$r_released
+    fi
+  fi
+}
+
+keep_branch_write_resume_state() {  # <copy-released:0|1>
+  local released=$1 resume_file tmp gen=${TEARDOWN_META_SPAWN_GEN:-}
+  [ -n "$gen" ] || gen=$(fm_meta_get "$META" spawn_gen)
+  resume_file=$(keep_branch_resume_file)
+  tmp="$STATE/.$ID.keep-branch-resume.${BASHPID:-$$}"
+  {
+    printf 'spawn_gen=%s\n' "$gen"
+    printf 'branch=%s\n' "$KEEP_BRANCH_NAME"
+    printf 'head=%s\n' "$KEEP_BRANCH_HEAD"
+    printf 'copy_released=%s\n' "$released"
+  } > "$tmp" || { rm -f -- "$tmp"; return 1; }
+  fm_backlog_atomic_transition publish "$tmp" "$resume_file" "keep-branch resume record" "$STATE" \
+    || { rm -f -- "$tmp"; return 1; }
+}
+
+require_no_open_decision_for_keep_branch() {
+  local status_file="$STATE/$ID.status" open_decisions
+  if [ -L "$status_file" ]; then
+    echo "REFUSED: task $ID has an unsafe symlink status file at $status_file; nothing was changed." >&2
+    return 1
+  fi
+  [ -f "$status_file" ] || return 0
+  if [ ! -r "$status_file" ]; then
+    echo "REFUSED: task $ID's status file at $status_file is unreadable; cannot verify there is no open decision. Nothing was changed." >&2
+    return 1
+  fi
+  open_decisions=$(status_open_decisions "$status_file" "$KIND")
+  if [ -n "$open_decisions" ]; then
+    echo "REFUSED: task $ID still has an open decision or blocker in $status_file; resolve it before retiring with --keep-branch. Nothing was changed." >&2
+    printf '%s\n' "$open_decisions" >&2
+    return 1
+  fi
+  return 0
+}
+
+require_no_live_worker_for_keep_branch() {
+  local agent_state
+  if [ "$TEARDOWN_WINDOWLESS" = 1 ] || [ -z "$T" ]; then
+    return 0
+  fi
+  agent_state=$(fm_backend_agent_state "$BACKEND" "$T")
+  case "$agent_state" in
+    dead|missing) return 0 ;;
+    alive)
+      echo "REFUSED: task $ID still has a live worker at $BACKEND endpoint $T; stop the worker first (bin/fm-control.sh $ID exit) once finished, then retry --keep-branch. Nothing was changed." >&2
+      return 1
+      ;;
+    unverified)
+      if fm_backend_target_exists "$BACKEND" "$T" "fm-$ID" >/dev/null 2>&1; then
+        echo "REFUSED: task $ID's $BACKEND endpoint $T is still present and cannot be proved agent-less; stop or close the worker first, then retry --keep-branch. Nothing was changed." >&2
+        return 1
+      fi
+      return 0
+      ;;
+    *)
+      echo "REFUSED: task $ID's $BACKEND endpoint $T reads '$agent_state' and cannot be proved to have no live worker; reconcile the endpoint first (bin/fm-crew-state.sh $ID), then retry --keep-branch. Nothing was changed." >&2
+      return 1
+      ;;
+  esac
+}
+
+validate_keep_branch_worktree_safety() {
+  local dirty head_sha full_ref branch
+  if [ "$KEEP_BRANCH_RESUME" = 1 ] \
+     && { [ "$KEEP_BRANCH_RESUME_COPY_RELEASED" = 1 ] \
+          || [ ! -d "$WT" ] \
+          || ! teardown_owns_worktree; }; then
+    keep_branch_survives_in_proj "$KEEP_BRANCH_RESUME_BRANCH" "$KEEP_BRANCH_RESUME_HEAD" || return 1
+    KEEP_BRANCH_NAME=$KEEP_BRANCH_RESUME_BRANCH
+    KEEP_BRANCH_HEAD=$KEEP_BRANCH_RESUME_HEAD
+    KEEP_BRANCH_SKIP_WORKTREE_RETURN=1
+    return 0
+  fi
+  if ! teardown_owns_worktree; then
+    echo "REFUSED: task $ID's recorded worktree $WT was reassigned to another task and no prior keep-branch record proves its branch survived; nothing was changed." >&2
+    return 1
+  fi
+  if ! inspectable_git_worktree "$WT"; then
+    echo "REFUSED: worktree ${WT:-<missing>} is missing or not an inspectable git worktree; cannot prove a retained branch for --keep-branch. Nothing was changed." >&2
+    return 1
+  fi
+  read_worktree_dirt || return
+  if [ -n "$dirty" ]; then
+    echo "REFUSED: worktree $WT has uncommitted or untracked work; --keep-branch never forces, stashes, or discards." >&2
+    report_worktree_dirt "$dirty"
+    echo "Commit or remove those changes yourself, then retry --keep-branch. Nothing was changed." >&2
+    return 1
+  fi
+  head_sha=$(git -C "$WT" rev-parse --verify --quiet 'HEAD^{commit}' 2>/dev/null || true)
+  if [ -z "$head_sha" ]; then
+    echo "REFUSED: worktree $WT has no valid HEAD commit; nothing was changed." >&2
+    return 1
+  fi
+  full_ref=$(git -C "$WT" symbolic-ref --quiet HEAD 2>/dev/null || true)
+  if [ -z "$full_ref" ]; then
+    if [ "$KEEP_BRANCH_RESUME" = 1 ] \
+       && [ "$head_sha" = "$KEEP_BRANCH_RESUME_HEAD" ]; then
+      branch=$KEEP_BRANCH_RESUME_BRANCH
+    else
+      echo "REFUSED: worktree $WT is on a detached HEAD ($head_sha), not a retained branch; check out or create a branch before retiring with --keep-branch. Nothing was changed." >&2
+      return 1
+    fi
+  else
+    case "$full_ref" in
+      refs/heads/*) branch=${full_ref#refs/heads/} ;;
+      *)
+        echo "REFUSED: worktree $WT HEAD points to '$full_ref', not a local branch under refs/heads/; nothing was changed." >&2
+        return 1
+        ;;
+    esac
+  fi
+  keep_branch_survives_in_proj "$branch" "$head_sha" || return 1
+  KEEP_BRANCH_NAME=$branch
+  KEEP_BRANCH_HEAD=$head_sha
+  return 0
+}
+
+validate_keep_branch_post_lock_safety() {
+  local dirty head_sha
+  read_worktree_dirt || return
+  if [ -n "$dirty" ]; then
+    echo "REFUSED: worktree $WT gained uncommitted or untracked work after lock cleanup; nothing was changed." >&2
+    report_worktree_dirt "$dirty"
+    return 1
+  fi
+  head_sha=$(git -C "$WT" rev-parse --verify --quiet 'HEAD^{commit}' 2>/dev/null || true)
+  [ -n "$head_sha" ] || return 1
+  keep_branch_survives_in_proj "$KEEP_BRANCH_NAME" "$head_sha"
+}
+
+require_no_running_validation_for_keep_branch() {
+  local overview sel sel_rest sel_id sel_status run_out run_branch run_id run_head ledger ledger_st
+  [ "$KEEP_BRANCH_SKIP_WORKTREE_RETURN" != 1 ] || return 0
+  [ -d "$WT" ] || return 0
+  [ -n "$KEEP_BRANCH_NAME" ] || return 0
+  command -v no-mistakes >/dev/null 2>&1 || return 0
+  overview=$(fm_nm_run "$WT" "$NM_TEARDOWN_TIMEOUT" axi)
+  sel=$(fm_nm_select_run "$KEEP_BRANCH_NAME" "$overview" "$WT" "$NM_TEARDOWN_TIMEOUT")
+  case "$sel" in
+    selected\|*)
+      sel_rest=${sel#selected|}
+      sel_id=${sel_rest%%|*}
+      sel_rest=${sel_rest#*|}
+      sel_status=${sel_rest%%|*}
+      case "$sel_status" in
+        running|pending)
+          run_out=$(fm_nm_run "$WT" "$NM_TEARDOWN_TIMEOUT" axi status --run "$sel_id")
+          if [ -z "$run_out" ]; then
+            echo "REFUSED: task $ID has active no-mistakes validation run $sel_id ($sel_status) on branch $KEEP_BRANCH_NAME whose status could not be read; let validation finish before retiring with --keep-branch. Nothing was changed." >&2
+            return 1
+          fi
+          if fm_nm_run_is_active "$run_out"; then
+            if fm_nm_run_is_parked "$run_out"; then
+              echo "REFUSED: task $ID has no-mistakes validation run $sel_id parked at a gate on branch $KEEP_BRANCH_NAME; settle the validation gate before retiring with --keep-branch. Nothing was changed." >&2
+            else
+              echo "REFUSED: task $ID has a running no-mistakes validation ($sel_id) on branch $KEEP_BRANCH_NAME; let validation finish before retiring with --keep-branch. Nothing was changed." >&2
+            fi
+            return 1
+          fi
+          ;;
+      esac
+      return 0
+      ;;
+    unknown\|*)
+      echo "REFUSED: cannot confirm no running validation for task $ID on branch $KEEP_BRANCH_NAME (${sel#unknown|}); reconcile validation state before retiring with --keep-branch. Nothing was changed." >&2
+      return 1
+      ;;
+    absent)
+      return 0
+      ;;
+  esac
+  # Fallback when the installed CLI or fixture has no `axi` overview table.
+  run_out=$(fm_nm_run "$WT" "$NM_TEARDOWN_TIMEOUT" axi status)
+  if [ -n "$run_out" ]; then
+    run_branch=$(fm_nm_strip_quotes "$(fm_nm_field "$run_out" branch)")
+    run_id=$(fm_nm_strip_quotes "$(fm_nm_field "$run_out" id)")
+    run_head=$(fm_nm_strip_quotes "$(fm_nm_field "$run_out" head)")
+    if [ "$run_branch" = "$KEEP_BRANCH_NAME" ] && fm_nm_run_is_active "$run_out"; then
+      if fm_nm_run_is_executing "$run_out" || fm_nm_run_is_pipeline_owned_active "$run_out"; then
+        echo "REFUSED: task $ID has a running no-mistakes validation (${run_id:-unknown}) on branch $KEEP_BRANCH_NAME; let validation finish before retiring with --keep-branch. Nothing was changed." >&2
+        return 1
+      fi
+      if fm_nm_run_is_parked "$run_out"; then
+        if fm_nm_head_matches_worktree "$WT" "$run_head"; then
+          echo "REFUSED: task $ID has no-mistakes validation (${run_id:-unknown}) parked at a gate on branch $KEEP_BRANCH_NAME; settle the validation gate before retiring with --keep-branch. Nothing was changed." >&2
+          return 1
+        fi
+        if [ -n "$run_head" ] && [ -z "$(fm_nm_resolve_commit "$WT" "$run_head")" ]; then
+          ledger=$(fm_nm_run "$WT" "$NM_TEARDOWN_TIMEOUT" runs --limit "$NM_TEARDOWN_RUNS_LIMIT")
+          if [ "$(fm_nm_runs_status_for_worktree "$WT" "$KEEP_BRANCH_NAME" "$ledger" "$run_head")" = running ]; then
+            echo "REFUSED: task $ID has no-mistakes validation (${run_id:-unknown}) parked at a gate on branch $KEEP_BRANCH_NAME; settle the validation gate before retiring with --keep-branch. Nothing was changed." >&2
+            return 1
+          fi
+        fi
+      fi
+    fi
+  fi
+  ledger=$(fm_nm_run "$WT" "$NM_TEARDOWN_TIMEOUT" runs --limit "$NM_TEARDOWN_RUNS_LIMIT")
+  ledger_st=$(fm_nm_runs_status_for_worktree "$WT" "$KEEP_BRANCH_NAME" "$ledger")
+  case "$ledger_st" in
+    running|pending)
+      echo "REFUSED: task $ID has a running no-mistakes validation ($ledger_st) on branch $KEEP_BRANCH_NAME; let validation finish before retiring with --keep-branch. Nothing was changed." >&2
+      return 1
+      ;;
+  esac
+  return 0
 }
 
 # Fix 1 (see script header): does the active-or-most-recent no-mistakes run in
@@ -4101,17 +4875,42 @@ if [ -n "$X_REQUEST" ]; then
   echo "warning: task $ID still carries an unreconciled Relay request link ($X_REQUEST) on its task record." >&2
 fi
 
-if [ "$BACKEND" = orca ] && [ "$KIND" != scout ] && [ "$KIND" != secondmate ] && [ "$FORCE" != "--force" ]; then
-  if ! inspectable_git_worktree "$WT"; then
-    echo "REFUSED: Orca ship task $ID has no inspectable git worktree at ${WT:-<missing>}." >&2
-    echo "Cannot verify dirty or unlanded work; restore the worktree path or get explicit OK to discard, then --force." >&2
-    exit 1
-  fi
-  require_orca_worktree_path_match "$ORCA_WORKTREE_ID" "$WT" || exit 1
-  ORCA_PATH_MATCH_VERIFIED=1
+if [ "$KEEP_BRANCH" = 1 ]; then
+  keep_branch_load_resume_state || exit 1
+  require_no_pending_review_for_keep_branch || exit 1
+  require_no_open_decision_for_keep_branch || exit 1
+  require_no_live_worker_for_keep_branch || exit 1
 fi
 
-if teardown_owns_worktree && [ -d "$WT" ] && [ "$FORCE" != "--force" ]; then
+if [ "$BACKEND" = orca ] && [ "$KIND" != scout ] && [ "$KIND" != secondmate ] && [ "$FORCE" != "--force" ]; then
+  if [ "$KEEP_BRANCH" = 1 ] && [ "$KEEP_BRANCH_RESUME" = 1 ] \
+     && { [ "$KEEP_BRANCH_RESUME_COPY_RELEASED" = 1 ] || [ ! -d "$WT" ]; }; then
+    :
+  else
+    if ! inspectable_git_worktree "$WT"; then
+      echo "REFUSED: Orca ship task $ID has no inspectable git worktree at ${WT:-<missing>}." >&2
+      echo "Cannot verify dirty or unlanded work; restore the worktree path or get explicit OK to discard, then --force." >&2
+      exit 1
+    fi
+    require_orca_worktree_path_match "$ORCA_WORKTREE_ID" "$WT" || exit 1
+    ORCA_PATH_MATCH_VERIFIED=1
+  fi
+fi
+
+if [ "$KEEP_BRANCH" = 1 ]; then
+  if validate_keep_branch_worktree_safety; then
+    :
+  else
+    safety_rc=$?
+    if [ "$safety_rc" -eq "$TEARDOWN_WORKTREE_SAFETY_LOCK_BLOCKED" ]; then
+      cleanup_stale_lock_for_safety_check "$WT" || exit 1
+      validate_keep_branch_worktree_safety || exit 1
+    else
+      exit 1
+    fi
+  fi
+  require_no_running_validation_for_keep_branch || exit 1
+elif teardown_owns_worktree && [ -d "$WT" ] && [ "$FORCE" != "--force" ]; then
   if validate_worktree_teardown_safety; then
     :
   else
@@ -4144,7 +4943,10 @@ fi
 BACKLOG_CLOSED=0
 BACKLOG_TRANSITION=$TEARDOWN_BACKLOG_TRANSITION
 BACKLOG_TRANSITION_FLAGS=()
-[ "$BACKLOG_TRANSITION" = close ] || BACKLOG_TRANSITION_FLAGS=(--retain)
+case "$BACKLOG_TRANSITION" in
+  retain) BACKLOG_TRANSITION_FLAGS=(--retain) ;;
+  park) BACKLOG_TRANSITION_FLAGS=(--park "$KEEP_BRANCH_NAME" "$KEEP_BRANCH_HEAD" "$KEEP_BRANCH_STORED_REASON" "$KEEP_BRANCH_SKIP_WORKTREE_RETURN") ;;
+esac
 BACKLOG_SKIP_REASON=
 if [ "$TEARDOWN_BACKLOG_APPLIES" = 1 ]; then
   backlog_done_args || {
@@ -4159,8 +4961,9 @@ fi
 # leaked process can own live work in this exact worktree. Not for
 # kind=secondmate: a secondmate home's own runtime lifecycle is owned by the
 # dedicated process-event and firstmate-home removal machinery further below,
-# not by task-worktree cleanup.
-if [ "$KIND" != secondmate ] && teardown_owns_worktree; then
+# not by task-worktree cleanup. Under --keep-branch, any active or gate-parked
+# validation has already caused a refusal above and is never aborted here.
+if [ "$KIND" != secondmate ] && [ "$KEEP_BRANCH" != 1 ] && teardown_owns_worktree; then
   conclude_task_no_mistakes_run "$WT"
 fi
 
@@ -4267,7 +5070,7 @@ if [ "$BACKEND" = hc ] && [ "$TEARDOWN_WINDOWLESS" != 1 ] &&
   HC_KEEP_CLOSED=1
 fi
 
-if [ "$KIND" != secondmate ] && teardown_owns_worktree; then
+if [ "$KIND" != secondmate ] && [ "$KEEP_BRANCH_SKIP_WORKTREE_RETURN" != 1 ] && teardown_owns_worktree; then
   reap_task_worktree_processes worktree "$WT" "$TASK_TMP"
 elif [ "$KIND" != secondmate ]; then
   reap_task_worktree_processes tasktmp "$TASK_TMP"
@@ -4276,7 +5079,15 @@ fi
 # A worker can write after the first proof, including while its run is concluded
 # or its processes exit. Inspect the stopped copy before dropping its branch or
 # returning it on either backend path.
-if teardown_owns_worktree && [ -d "$WT" ] && [ "$FORCE" != "--force" ]; then
+if [ "$KEEP_BRANCH" = 1 ]; then
+  validate_keep_branch_worktree_safety || exit 1
+  require_no_running_validation_for_keep_branch || exit 1
+  git -C "$PROJ" config "branch.$KEEP_BRANCH_NAME.firstmate-keep" true || {
+    echo "error: could not mark retained branch $KEEP_BRANCH_NAME in $PROJ; nothing was changed" >&2
+    exit 1
+  }
+  BACKLOG_TRANSITION_FLAGS=(--park "$KEEP_BRANCH_NAME" "$KEEP_BRANCH_HEAD" "$KEEP_BRANCH_STORED_REASON" "$KEEP_BRANCH_SKIP_WORKTREE_RETURN")
+elif teardown_owns_worktree && [ -d "$WT" ] && [ "$FORCE" != "--force" ]; then
   validate_worktree_teardown_safety || exit 1
 fi
 
@@ -4342,6 +5153,12 @@ teardown_legacy_stamp_rollback() {
     exit 1
   fi
 else
+  if [ "$KEEP_BRANCH" = 1 ]; then
+    keep_branch_write_resume_state "$KEEP_BRANCH_SKIP_WORKTREE_RETURN" || {
+      echo "error: could not record keep-branch resume state for $ID; retaining every durable task record" >&2
+      exit 1
+    }
+  fi
   if [ "$CLEANUP_RECOVERY" = orca ]; then
     BACKLOG_SKIP_REASON="Orca cleanup recovery is not a launched backlog worker"
   else
@@ -4375,34 +5192,70 @@ if [ "$BACKEND" = t3code ]; then
     endpoint_close_refusal "$ID" t3code "$T" 0 || exit 1
   }
 fi
-# Best-effort: drop the local task branch so the shared repo does not accumulate refs.
+# Best-effort: drop the local task branch so the shared repo does not accumulate
+# refs, except under --keep-branch where the proved branch is retained and HEAD
+# is detached without deleting it.
 if [ "$BACKEND" = orca ] && [ "$KIND" != secondmate ]; then
-  if [ "$ORCA_PATH_MATCH_VERIFIED" != 1 ]; then
-    require_orca_worktree_path_match_if_present "$ORCA_WORKTREE_ID" "$WT" || exit 1
-    ORCA_PATH_MATCH_VERIFIED=1
-  fi
-  if [ -d "$WT" ]; then
-    branch=$(git -C "$WT" rev-parse --abbrev-ref HEAD 2>/dev/null || echo HEAD)
-    if [ "$branch" != "HEAD" ]; then
-      if git -C "$WT" checkout --detach -q 2>/dev/null; then
-        git -C "$WT" branch -D "$branch" >/dev/null 2>&1 || true
-      fi
+  if [ "$KEEP_BRANCH_SKIP_WORKTREE_RETURN" != 1 ]; then
+    if [ "$ORCA_PATH_MATCH_VERIFIED" != 1 ]; then
+      require_orca_worktree_path_match_if_present "$ORCA_WORKTREE_ID" "$WT" || exit 1
+      ORCA_PATH_MATCH_VERIFIED=1
     fi
-    rm -f "$WT/.claude/settings.local.json" "$WT/.opencode/plugins/fm-turn-end.js" \
-      "$WT/.opencode/plugins/fm-busy-state.js" \
-      "$WT/.fm-grok-turnend" "$WT/.fm-kimi-turnend"
-    remove_harness_worktree_wiring "$WT"
+    if [ -d "$WT" ]; then
+      branch=$(git -C "$WT" rev-parse --abbrev-ref HEAD 2>/dev/null || echo HEAD)
+      if [ "$KEEP_BRANCH" = 1 ]; then
+        if [ "$branch" != "HEAD" ]; then
+          git -C "$WT" checkout --detach -q 2>/dev/null || {
+            echo "error: could not detach worktree $WT before removal; preserving branch $KEEP_BRANCH_NAME and task records" >&2
+            exit 1
+          }
+        fi
+      elif [ "$branch" != "HEAD" ]; then
+        if git -C "$WT" checkout --detach -q 2>/dev/null; then
+          git -C "$WT" branch -D "$branch" >/dev/null 2>&1 || true
+        fi
+      fi
+      rm -f "$WT/.claude/settings.local.json" "$WT/.opencode/plugins/fm-turn-end.js" \
+        "$WT/.opencode/plugins/fm-busy-state.js" \
+        "$WT/.fm-grok-turnend" "$WT/.fm-kimi-turnend"
+      remove_harness_worktree_wiring "$WT"
+    fi
   fi
   if [ -n "$T_ORCA" ]; then
     fm_backend_kill "$BACKEND" "$T" "$(meta_value "$META" zellij_tab_id)" "fm-$ID" \
       || { endpoint_close_refusal "$ID" "$BACKEND" "$T" 0; exit 1; }
   fi
-  fm_backend_remove_worktree "$BACKEND" "$ORCA_WORKTREE_ID"
+  if [ "$KEEP_BRANCH_SKIP_WORKTREE_RETURN" != 1 ]; then
+    fm_backend_remove_worktree "$BACKEND" "$ORCA_WORKTREE_ID"
+    if [ "$KEEP_BRANCH" = 1 ]; then
+      keep_branch_survives_in_proj "$KEEP_BRANCH_NAME" "$KEEP_BRANCH_HEAD" || {
+        echo "error: retained branch $KEEP_BRANCH_NAME could not be re-verified in $PROJ after Orca worktree removal" >&2
+        exit 1
+      }
+      if [ "$BACKLOG_CLOSED" = 1 ]; then
+        BACKLOG_CLOSE_MARKER=$(fm_backlog_close_marker_path "$STATE" "$ID") || exit 1
+        fm_backlog_close_marker_mark_copy_released "$STATE" "$BACKLOG_CLOSE_MARKER" \
+          "$ID" "$DATA" "$META_SPAWN_GEN" "$KEEP_BRANCH_NAME" "$KEEP_BRANCH_HEAD" \
+          "$KEEP_BRANCH_STORED_REASON" "${BACKLOG_DONE_ARGS[@]+"${BACKLOG_DONE_ARGS[@]}"}" || exit 1
+      else
+        keep_branch_write_resume_state 1 || exit 1
+      fi
+    fi
+  fi
+elif [ "$KIND" != secondmate ] && [ "$KEEP_BRANCH_SKIP_WORKTREE_RETURN" = 1 ]; then
+  :
 elif [ "$KIND" != secondmate ] && ! teardown_owns_worktree; then
   :
 elif [ -d "$WT" ] && [ "$KIND" != secondmate ]; then
   branch=$(git -C "$WT" rev-parse --abbrev-ref HEAD 2>/dev/null || echo HEAD)
-  if [ "$branch" != "HEAD" ]; then
+  if [ "$KEEP_BRANCH" = 1 ]; then
+    if [ "$branch" != "HEAD" ]; then
+      git -C "$WT" checkout --detach -q 2>/dev/null || {
+        echo "error: could not detach worktree $WT before return; preserving branch $KEEP_BRANCH_NAME and task records" >&2
+        exit 1
+      }
+    fi
+  elif [ "$branch" != "HEAD" ]; then
     if git -C "$WT" checkout --detach -q 2>/dev/null; then
       git -C "$WT" branch -D "$branch" >/dev/null 2>&1 || true
     fi
@@ -4423,7 +5276,9 @@ elif [ -d "$WT" ] && [ "$KIND" != secondmate ]; then
   # the project. teardown_treehouse_return tolerates transient and stale git locks
   # left by a killed crew process; see the script header for retry and stale-lock proof.
   post_lock_cleanup_check=
-  if [ "$FORCE" != "--force" ] && [ "$KIND" != scout ] && [ "$KIND" != secondmate ]; then
+  if [ "$KEEP_BRANCH" = 1 ]; then
+    post_lock_cleanup_check=validate_keep_branch_post_lock_safety
+  elif [ "$FORCE" != "--force" ] && [ "$KIND" != scout ] && [ "$KIND" != secondmate ]; then
     post_lock_cleanup_check=validate_worktree_teardown_safety
   fi
   if [ "$KIND" = scout ] || [ "$FORCE" = "--force" ]; then
@@ -4435,6 +5290,20 @@ elif [ -d "$WT" ] && [ "$KIND" != secondmate ]; then
     echo "error: treehouse return failed for worktree $WT; teardown aborted" >&2
     exit 1
   }
+  if [ "$KEEP_BRANCH" = 1 ]; then
+    keep_branch_survives_in_proj "$KEEP_BRANCH_NAME" "$KEEP_BRANCH_HEAD" || {
+      echo "error: retained branch $KEEP_BRANCH_NAME could not be re-verified in $PROJ after worktree return" >&2
+      exit 1
+    }
+    if [ "$BACKLOG_CLOSED" = 1 ]; then
+      BACKLOG_CLOSE_MARKER=$(fm_backlog_close_marker_path "$STATE" "$ID") || exit 1
+      fm_backlog_close_marker_mark_copy_released "$STATE" "$BACKLOG_CLOSE_MARKER" \
+        "$ID" "$DATA" "$META_SPAWN_GEN" "$KEEP_BRANCH_NAME" "$KEEP_BRANCH_HEAD" \
+        "$KEEP_BRANCH_STORED_REASON" "${BACKLOG_DONE_ARGS[@]+"${BACKLOG_DONE_ARGS[@]}"}" || exit 1
+    else
+      keep_branch_write_resume_state 1 || exit 1
+    fi
+  fi
   # The slot is back in the pool, so this task's claim on it is spent. Dropping
   # it here - and only after a return that succeeded - keeps a returned slot
   # unclaimed until its next holder claims it, and leaves the claim in place
@@ -4545,7 +5414,8 @@ rm -f "$STATE/$ID.turn-ended" "$STATE/$ID.progress" \
   "$STATE/$ID.review-park" "$STATE/.review-park-closed-$ID" \
   "$STATE/$ID.pr-register-timed-out" \
   "$STATE/.$ID.branch-outcome-index" "$STATE/.parked-gate-wake-$ID" "$STATE/.local-gate-wake-$ID" \
-  "$STATE/.secondmate-relaunch-$ID" "$STATE/.secondmate-relaunch-bound-$ID"
+  "$STATE/.secondmate-relaunch-$ID" "$STATE/.secondmate-relaunch-bound-$ID" \
+  "$STATE/$ID.keep-branch-resume"
 # kiro's per-task home is a directory (its relocated KIRO_HOME holds the hook
 # agent config, the trust setting, and this task's sessions), so it needs a
 # recursive removal rather than the file rm above.
@@ -4569,6 +5439,8 @@ chmod u+w "$STATE/$ID.git-hooks" 2>/dev/null || true
 if [ "$KIND" != secondmate ]; then
   if [ "$FORCE" = "--force" ]; then
     TEARDOWN_LOCAL_RUN_OUTCOME=discarded
+  elif [ "$KEEP_BRANCH" = 1 ]; then
+    TEARDOWN_LOCAL_RUN_OUTCOME=parked
   elif [ "$KIND" = scout ]; then
     TEARDOWN_LOCAL_RUN_OUTCOME=completed
   elif [ "${MODE:-}" = local-only ]; then
@@ -4604,7 +5476,16 @@ fi
 # ordering, the row returns to Queued with its deliverable recorded.
 if [ "$BACKLOG_CLOSED" = 1 ]; then
   BACKLOG_CLOSE_MARKER=$(fm_backlog_close_marker_path "$STATE" "$ID") || exit 1
-  if ! fm_backlog_atomic_transition "$BACKLOG_TRANSITION" "$STATE/$ID.meta" "$BACKLOG_CLOSE_MARKER" \
+  if [ "$BACKLOG_TRANSITION" = park ]; then
+    if ! fm_backlog_atomic_transition park "$STATE/$ID.meta" "$BACKLOG_CLOSE_MARKER" \
+        "$DATA" "$ID" "$STATE" "$KEEP_BRANCH_NAME" "$KEEP_BRANCH_STORED_REASON" \
+        "${BACKLOG_DONE_ARGS[@]+"${BACKLOG_DONE_ARGS[@]}"}"; then
+      fm_lock_release "$META_LOCK"
+      META_LOCK_HELD=0
+      echo "error: $ID's endpoint and local copy are cleaned up (branch $KEEP_BRANCH_NAME kept), but its backlog item could not be parked atomically ($FM_BACKLOG_TRANSITION_ERROR); the pending park is recorded and rerunning --keep-branch or the next session start retries it" >&2
+      exit 1
+    fi
+  elif ! fm_backlog_atomic_transition "$BACKLOG_TRANSITION" "$STATE/$ID.meta" "$BACKLOG_CLOSE_MARKER" \
       "$DATA" "$ID" "$STATE" "${BACKLOG_DONE_ARGS[@]+"${BACKLOG_DONE_ARGS[@]}"}"; then
     fm_lock_release "$META_LOCK"
     META_LOCK_HELD=0
@@ -4640,6 +5521,8 @@ if [ -d "$STATE" ]; then
 fi
 if [ "$TEARDOWN_POOL_SLOT_LOST" = 1 ]; then
   echo "teardown $ID finished its cleanup and removed its task record, but a returned pool slot did not come back clean (see the warning above); clear those paths so the pool can reuse the slot" >&2
+elif [ "$KEEP_BRANCH" = 1 ]; then
+  echo "teardown $ID complete (kept branch $KEEP_BRANCH_NAME, window ${T:-none}, worktree $WT)"
 elif [ "$TEARDOWN_LEGACY_ACCEPTED" = 1 ]; then
   echo "teardown $ID complete (window ${T:-none}, worktree $WT, legacy record accepted without spawn_gen: endpoint $TEARDOWN_LEGACY_ENDPOINT, incarnation $TEARDOWN_META_SPAWN_GEN)"
 elif teardown_owns_worktree; then

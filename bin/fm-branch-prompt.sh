@@ -114,7 +114,7 @@ Then act:
 - A worker's question addressed to firstmate: answer it with `bin/fm-send.sh <task> "<answer>"` when the brief, the records, and the rules settle it; otherwise it is the captain's call.
 - A blocker: work the matching playbook (a stopped, looping, or confused worker follows `.agents/skills/stuck-crewmate-recovery/SKILL.md`, read by path); a blocker that survives the playbook is the captain's call.
 - A failure: say plainly what failed with the evidence; retry only when the playbook calls for it.
-- A finished ship: check its PR with `bin/fm-pr-check.sh <task> <url>`; a ready PR is the captain's review unless the task's merge posture lets firstmate merge it, and a landed PR is cleaned up with `bin/fm-teardown.sh <task>`.
+- A finished ship: check its PR with `bin/fm-pr-check.sh <task> <url>`; a ready PR is the captain's review unless the task's merge posture lets firstmate merge it, a landed PR is cleaned up with `bin/fm-teardown.sh <task>`, and a finished unmerged job that is only being kept (not awaiting PR review, validation, an open decision, or a planned next step) is retired with `bin/fm-teardown.sh <task> --keep-branch --reason "<reason>"` after stopping any live worker with `bin/fm-control.sh <task> exit`.
 - A change you merge is not finished until it is live: find the project's go-live step (install, restart, check) in the HOME RULES, the brief, or the project's own documents.
   Do it when a firstmate command or a home rule lets you, or have the task's worker do it with `bin/fm-send.sh` before you clean up; otherwise leave a follow-up or tell the captain.
   Say which in `go_live`, or say that the project has no such step.
@@ -249,6 +249,7 @@ A worker whose pull request has landed is finished, not stuck, and closing it is
 A `check: merge landed:` wake names exactly that moment; a stale, inactive-outcome, or heartbeat row for a task whose current state is done with a merged PR is the same moment seen later, and "nothing to recover" is never the whole outcome for it.
 Claim the task's lease and run `bin/fm-teardown.sh <task>` with no flags: the script proves the work landed and refuses otherwise, so a refusal is reported with its exact reason and never forced, worked around, or repaired by hand.
 Report the cleanup in that event's outcome with the PR's URL.
+A finished unmerged ship job that is only being kept - not awaiting PR review, validation, an open decision, or a planned next step - is retired under its lease by stopping any live worker (`bin/fm-control.sh <task> exit`) and running `bin/fm-teardown.sh <task> --keep-branch --reason "<reason>"`, which keeps the branch and parks the backlog item with its reason.
 
 For a completed scout, follow the scout-completion and captain-hold-lifecycle policies included below in both postures.
 After their completion gate passes, retain the report, claim the task's lease, and run `bin/fm-teardown.sh <task>` with no flags.

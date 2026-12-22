@@ -391,13 +391,20 @@ fm_control_claude_session_id() {  # <claude-root> <worktree> <pid>...
 # The recorded session id of a claude task (<harness> and <id> as the task
 # record holds them), printed only when Claude still holds that session's
 # transcript under <claude-root>; fails otherwise so the caller keeps the
-# fresh-session relaunch.
-fm_control_claude_resumable_session() {  # <claude-root> <recorded-harness> <recorded-id>
-  local root=${1-} id=${3-} dir
+# fresh-session relaunch. With <cwd>, the conversation must also have started
+# in that directory, so an id copied from another home is never resumed.
+fm_control_claude_resumable_session() {  # <claude-root> <recorded-harness> <recorded-id> [<cwd>]
+  local root=${1-} id=${3-} cwd=${4-} dir started
   [ "${2-}" = claude ] || return 1
   fm_control_claude_session_id_valid "$id" || return 1
   for dir in "$root"/projects/*/; do
-    [ -e "$dir$id.jsonl" ] && { printf '%s' "$id"; return 0; }
+    [ -e "$dir$id.jsonl" ] || continue
+    if [ -n "$cwd" ]; then
+      started=$(jq -nr 'first(inputs | .cwd // empty)' "$dir$id.jsonl" 2>/dev/null) || continue
+      [ "$started" = "$cwd" ] || continue
+    fi
+    printf '%s' "$id"
+    return 0
   done
   return 1
 }

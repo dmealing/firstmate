@@ -843,6 +843,26 @@ ok - secondmate busy contract live guard checked every installed harness
 Pi's real parked pane classified `unknown launch-prompt`.
 That is the launch-prompt backstop: the same spawn's record classified `busy fm-spawn` for a non-prompt mid-turn tail, which is what the active-turn gate reads while a turn is in progress.
 
+## Claude second-mate resume across accounts
+
+`bin/fm-control.sh <id> relaunch` resumes a Claude second mate's own conversation, including on another account folder that links the same `projects` store ([`docs/agent-control.md`](../agent-control.md#verbs) owns the behavior).
+On 2026-12-21, on Linux x86_64 with Claude Code 2.1.353, a disposable `bin/fm-live-lab.sh up --harness claude --mate --supervision-host off` lab moved its mate between two account folders by changing `config/secondmate-accounts/<id>/claude-account` and relaunching:
+
+- The replacement ran on the pinned account, kept the same session id in the mate's `state/.lock-session`, and held `state/.lock` under its new process.
+- It repeated a codeword from before the switch, the word given in `--note`, and a line added to its `AGENTS.md` just before the relaunch.
+- Without `CLAUDE_CODE_DISABLE_ACCOUNT_DIALOG=1`, the same resume stopped at "This session belongs to another account" with exit as the default answer; with it, no dialog appeared.
+- Conversations of about 202,000 tokens, last used six hours earlier, resumed with no "Resume from summary" question.
+- A 130,855-token conversation relaunched under a 150,000-token compact window compacted itself to 18,329 tokens before its first reply, then still knew the codeword and the new note.
+
+The transcript records that compaction as:
+
+```text
+"subtype":"compact_boundary" ... "trigger":"auto","preTokens":130855,"postTokens":18329
+```
+
+`tests/fm-control-relaunch.test.sh` pins the launch line, the note, and every fresh-start fallback without a harness.
+No automated live guard covers the account dialog, because it needs two signed-in accounts; repeat the lab steps above after a Claude Code upgrade.
+
 ## Worker session name and Remote Control
 
 Verified 2026-10-03 on Linux against Claude Code 2.1.288, with the operator's user settings holding `remoteControlAtStartup: true` and `permissions.defaultMode: "bypassPermissions"`.
