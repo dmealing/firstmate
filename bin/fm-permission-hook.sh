@@ -284,10 +284,14 @@ fm_permission_record_keys() {
 }
 
 publish() {
-  local title question="" body
+  local title question="" body rc=0
   local -a options=() declared=() keys=("${CARD_KEYS[@]}")
   local has_context=0 has_raised=0 i
   fm_quarterdeck_enabled "$CONFIG" && PAGE_CLI=$(fm_quarterdeck_cli "$CONFIG") || return 0
+  fm_quarterdeck_claim "$FM_HOME" "$HOME_ID" || rc=$?
+  # Another home owns this id: say so once and leave the prompt to the session.
+  [ "$rc" -ne 1 ] || PUBLISH_AFTER=$((SECONDS + 31536000))
+  [ "$rc" -eq 0 ] || return 1
   fm_permission_page_declares "$PAGE_CLI" add --context && has_context=1
   fm_permission_page_declares "$PAGE_CLI" add --raised-at && has_raised=1
   while [ "$PUBLISHED" -lt "${#keys[@]}" ]; do

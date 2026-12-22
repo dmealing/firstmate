@@ -2963,9 +2963,13 @@ test_forgejo_mergeable_persistent_false_refuses_after_bound() {
 }
 
 # Any other refusal alongside mergeable=false must refuse at once with a single
-# PR read and no sleep, even when the retry delay is non-zero.
+# PR read and no retry sleep, even when the retry delay is non-zero. The
+# no-retry proof is a recording sleep, not a wall clock: a busy machine makes
+# elapsed time lie in both directions, while a sleep that records every call
+# proves the retry never slept on any machine, and still fails when a retry
+# really happens because the recorded call shows up.
 test_forgejo_other_refusals_do_not_wait_for_mergeable() {
-  local case_dir rc name needle start_s elapsed
+  local case_dir rc name needle
   for name in closed draft red-checks missing-checks changed-head stale-base; do
     set --
     case "$name" in
@@ -2999,20 +3003,26 @@ test_forgejo_other_refusals_do_not_wait_for_mergeable() {
         ;;
     esac
 
-    start_s=$SECONDS
+    mkdir -p "$case_dir/sleepbin"
+    cat > "$case_dir/sleepbin/sleep" <<SH
+#!/usr/bin/env bash
+printf '%s\n' "\$*" >> "$case_dir/sleep.log"
+SH
+    chmod +x "$case_dir/sleepbin/sleep"
+
     set +e
     FM_PR_FORGEJO_MERGEABLE_RETRY_DELAY=10 \
+      PATH="$case_dir/sleepbin:$PATH" \
       run_pr_merge "$case_dir" task-x1 "$FJ_URL" "$@" \
       > "$case_dir/stdout" 2> "$case_dir/stderr"
     rc=$?
     set -e
-    elapsed=$((SECONDS - start_s))
 
     expect_code 1 "$rc" "forgejo-nowait-$name: fm-pr-merge should refuse"
     [ "$(grep -c '/pulls/9$' "$case_dir/tea.log")" -eq 1 ] \
       || fail "forgejo-nowait-$name: expected 1 PR read with no retry, got $(grep -c '/pulls/9$' "$case_dir/tea.log")"
-    [ "$elapsed" -lt 5 ] \
-      || fail "forgejo-nowait-$name: waited ${elapsed}s instead of refusing at once"
+    [ ! -e "$case_dir/sleep.log" ] \
+      || fail "forgejo-nowait-$name: slept $(tr '\n' ' ' < "$case_dir/sleep.log") instead of refusing at once"
     assert_grep "$needle" "$case_dir/stderr" \
       "forgejo-nowait-$name: refusal did not name the other failing condition"
     assert_grep 'mergeable is "false", not true' "$case_dir/stderr" \

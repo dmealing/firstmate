@@ -25,9 +25,18 @@
 # run had started. When the lock cannot be taken within 5 seconds the run
 # skips spacing and judges load at once.
 #
-# Headroom is this host's own 1-minute load average (bin/fm-host-probe-lib.sh):
-# the run defers while it is at or over the logical core count. A probe that
-# cannot be read is not judged, so an unprobeable host admits.
+# Headroom is this host's own 1-minute load average and available memory
+# (bin/fm-host-probe-lib.sh): the run defers while load1 is over the load
+# limit (default 2.5 times the logical core count) or available memory
+# (MemAvailable on Linux) is under the memory floor (default 8 GB). A probe
+# that cannot be read is not judged, so an unprobeable host admits.
+#
+# Settings: optional home-local config/validation-admit (under
+# FM_CONFIG_OVERRIDE or FM_HOME/config) with optional key=value lines:
+#   max-load1=<number>      override the 1-minute load limit
+#   min-avail-gb=<number>   override the minimum available memory in GB
+# Blank lines and # comments are ignored; an absent, unreadable, or unusable
+# value keeps its default so a broken file never blocks a start.
 #
 # Without --wait it judges once. With --wait it first sleeps a random 0 to
 # interval/2 seconds, then waits out the start spacing, then judges; while
@@ -36,12 +45,14 @@
 # --interval defaults to 60 and may be 0.
 #
 # Output: one line on stdout:
-#   validation-admit: <admit|defer> reason=<ok|load> load1=<X|unknown>
-#     cores=<N|unknown> max_load1=<X|unknown> waited_s=<N>
+#   validation-admit: <admit|defer> reason=<ok|load|memory|load,memory>
+#     load1=<X|unknown> cores=<N|unknown> max_load1=<X|unknown>
+#     avail_gb=<X|unknown> min_avail_gb=<X> waited_s=<N>
 # (one physical line).
 #
-# Environment: FM_VALIDATION_START_FILE and FM_VALIDATION_START_SPACING set the
-# start-spacing file and window.
+# Environment: FM_HOME, FM_ROOT_OVERRIDE, and FM_CONFIG_OVERRIDE resolve
+# config/validation-admit; FM_VALIDATION_START_FILE and
+# FM_VALIDATION_START_SPACING set the start-spacing file and window.
 #
 # Exit status: 0 admit, 75 defer (still deferred when --wait ran out), 2 a
 # usage error.
@@ -52,7 +63,46 @@ SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 # shellcheck source=bin/fm-host-probe-lib.sh
 . "$SCRIPT_DIR/fm-host-probe-lib.sh"
 
+FM_ROOT="${FM_ROOT_OVERRIDE:-$(cd "$SCRIPT_DIR/.." && pwd)}"
+FM_HOME="${FM_HOME:-${FM_ROOT_OVERRIDE:-$FM_ROOT}}"
+CONFIG="${FM_CONFIG_OVERRIDE:-$FM_HOME/config}"
+ADMIT_CONFIG="$CONFIG/validation-admit"
+
+DEFAULT_LOAD_PER_CORE=2.5
+DEFAULT_MIN_AVAIL_GB=8
+
 usage() { echo "usage: fm-validation-admit.sh [--wait <seconds>] [--interval <seconds>]" >&2; exit 2; }
+
+is_num() {  # non-negative decimal
+  case "${1:-}" in ''|*[!0-9.]*|*.*.*|.*|*.) return 1 ;; esac
+}
+
+trim() {
+  local s=$1
+  s=${s#"${s%%[![:space:]]*}"}
+  s=${s%"${s##*[![:space:]]}"}
+  printf '%s' "$s"
+}
+
+load_config() {
+  local line key val
+  cfg_max_load1=''
+  cfg_min_avail_gb=$DEFAULT_MIN_AVAIL_GB
+  [ -f "$ADMIT_CONFIG" ] && [ -r "$ADMIT_CONFIG" ] || return 0
+  while IFS= read -r line || [ -n "$line" ]; do
+    line=${line%%#*}
+    line=$(trim "$line")
+    [ -n "$line" ] || continue
+    case "$line" in *=*) ;; *) continue ;; esac
+    key=$(trim "${line%%=*}")
+    val=$(trim "${line#*=}")
+    is_num "$val" || continue
+    case "$key" in
+      max-load1) cfg_max_load1=$val ;;
+      min-avail-gb) cfg_min_avail_gb=$val ;;
+    esac
+  done < "$ADMIT_CONFIG"
+}
 
 wait_s=
 interval=60
@@ -67,16 +117,29 @@ done
 if [ -n "$wait_s" ]; then fm_host_probe_uint "$wait_s" || usage; fi
 fm_host_probe_uint "$interval" || usage
 
-# judge: sets verdict, reason, max_load1 from a fresh probe.
+# judge: sets verdict, reason, max_load1, avail_gb, min_avail_gb from a fresh probe.
 judge() {
-  load1='' cores=''
+  local reasons=''
+  load1='' cores='' probe_avail_gb=''
   fm_host_probe
-  max_load1=unknown verdict=admit reason=ok
-  if [ "$cores" != unknown ]; then
-    max_load1=$(awk -v c="$cores" 'BEGIN{printf "%.2f", c}')
-    if [ "$load1" != unknown ] && awk -v a="$load1" -v b="$max_load1" 'BEGIN{exit !(a >= b)}'; then
-      verdict=defer reason=load
-    fi
+  avail_gb=${probe_avail_gb:-unknown}
+  min_avail_gb=$(awk -v m="$cfg_min_avail_gb" 'BEGIN{printf "%.2f", m}')
+  max_load1=unknown
+  if [ -n "$cfg_max_load1" ]; then
+    max_load1=$(awk -v m="$cfg_max_load1" 'BEGIN{printf "%.2f", m}')
+  elif [ "$cores" != unknown ]; then
+    max_load1=$(awk -v c="$cores" -v f="$DEFAULT_LOAD_PER_CORE" 'BEGIN{printf "%.2f", c * f}')
+  fi
+  if [ "$load1" != unknown ] && [ "$max_load1" != unknown ] && awk -v a="$load1" -v b="$max_load1" 'BEGIN{exit !(a > b)}'; then
+    reasons=load
+  fi
+  if [ "$avail_gb" != unknown ] && awk -v a="$avail_gb" -v b="$min_avail_gb" 'BEGIN{exit !(a < b)}'; then
+    reasons="${reasons:+$reasons,}memory"
+  fi
+  if [ -n "$reasons" ]; then
+    verdict=defer reason=$reasons
+  else
+    verdict=admit reason=ok
   fi
 }
 
@@ -112,6 +175,7 @@ space_start() {
 START_FILE="${FM_VALIDATION_START_FILE:-${XDG_STATE_HOME:-$HOME/.local/state}/firstmate/validation-start}"
 spacing=${FM_VALIDATION_START_SPACING:-90}
 fm_host_probe_uint "$spacing" || spacing=90
+load_config
 
 waited=0
 if [ -n "$wait_s" ]; then
@@ -124,7 +188,7 @@ while [ "$verdict" = defer ] && [ -n "$wait_s" ] && [ "$waited" -lt "$wait_s" ];
   judge
 done
 
-printf 'validation-admit: %s reason=%s load1=%s cores=%s max_load1=%s waited_s=%s\n' \
-  "$verdict" "$reason" "$load1" "$cores" "$max_load1" "$waited"
+printf 'validation-admit: %s reason=%s load1=%s cores=%s max_load1=%s avail_gb=%s min_avail_gb=%s waited_s=%s\n' \
+  "$verdict" "$reason" "$load1" "$cores" "$max_load1" "$avail_gb" "$min_avail_gb" "$waited"
 [ "$verdict" = admit ] || exit 75
 exit 0

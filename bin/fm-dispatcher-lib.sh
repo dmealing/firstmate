@@ -38,9 +38,12 @@
 #                        what it did is in the journal
 #     stream             that try's events as they happened
 #     tried              what earlier tries that decided nothing ran
+#     unusable           what was wrong with the last try's DECISION line
 #     refused            starts the home's start limits refused, one JSON a line
 #     done-<step>        a settle step already finished
-#   outbox/<id>.json     news Quarterdeck has not accepted yet
+#   outbox/<id>.json     news Quarterdeck has not accepted yet, or a question not
+#                        filed yet: {title, body} with, for a question, asks,
+#                        task (the event's) and, while it is being filed, target
 #   followups/<id>.json  waiting follow-ups (bin/fm-followup.sh)
 #   engine-failures      one byte per engine failure since the last success
 #   stalled              news of a stuck event is out; gone once none is stuck
@@ -157,11 +160,11 @@ fm_dispatch_engine_down() {  # <state-dir>
 }
 
 # Queue one item for Quarterdeck; `fm-decision.sh flush` delivers it.
-fm_dispatch_news() {  # <state-dir> <id> <title> <body>
+fm_dispatch_news() {  # <state-dir> <id> <title> <body> [<question-fields-json>]
   local out="$1/dispatch/outbox"
   mkdir -p "$out" || return 1
-  jq -cn --arg title "$3" --arg body "$4" \
-    '{title: ($title | if length > 120 then .[:117] + "..." else . end), body: $body}' > "$out/$2.tmp" \
+  jq -cn --arg title "$3" --arg body "$4" --argjson more "${5:-{\}}" \
+    '{title: ($title | if length > 120 then .[:117] + "..." else . end), body: $body} + $more' > "$out/$2.tmp" \
     && mv -f "$out/$2.tmp" "$out/$2.json"
 }
 

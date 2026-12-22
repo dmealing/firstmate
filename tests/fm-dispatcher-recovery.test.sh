@@ -29,7 +29,10 @@ dispatcher once
 is "$(engine_calls) $(queued)" '2 0' "no third conversation"
 is "$(journal | jq -r .verdict)" failed "the journal says it was not handled"
 assert_contains "$(cat "$FM_HOME/page.log")" 'tried twice' "the captain is shown the failed handling"
-pass "a second failure is shown to the captain"
+assert_contains "$(cat "$FM_HOME/page.log")" 'Look at it now' "the fallback holds a question with a Look at it now button"
+assert_not_contains "$(cat "$FM_HOME/page.log")" 'Ask firstmate in chat' "the fallback never tells the captain to type in chat"
+case "$(cat "$FM_HOME/page.log")" in *fm-news:*) fail "the fallback was sent as plain news instead of a question" ;; esac
+pass "a second failure becomes a question with a Look at it now button, never a plain chat-instruction notice"
 
 new_home undecided
 echo silent > "$FM_HOME/stub-mode"
@@ -62,12 +65,12 @@ crash_after() {  # <step> [<home>]: a home whose event was decided, then cut off
   say_status alpha 'done [at=1]: built it'
   FM_DECISION_CRASH_AFTER=$1 dispatcher once 2>/dev/null
 }
-for step in outcome follow-ups news store journal cursor ack; do
+for step in outcome follow-ups reply news store journal cursor ack; do
   crash_after "$step"
   is "$(engine_calls)" 1 "crash after $step: one conversation so far"
   [ "$(journal_count)" -le 1 ] || fail "crash after $step journaled twice"
   case "$step" in
-    outcome|follow-ups|news|store) is "$(queued) $(journal_count)" '1 0' "crash after $step: nothing acknowledged before the journal line" ;;
+    outcome|follow-ups|reply|news|store) is "$(queued) $(journal_count)" '1 0' "crash after $step: nothing acknowledged before the journal line" ;;
     journal|cursor) is "$(queued) $(journal_count)" '1 1' "crash after $step: journaled, still queued" ;;
     ack) is "$(queued) $(journal_count)" '0 1' "crash after $step: acknowledged" ;;
   esac
@@ -77,6 +80,20 @@ for step in outcome follow-ups news store journal cursor ack; do
   is "$(sed 's/.*add \([^ ]*\) .*/\1/' "$FM_HOME/page.log" | sort -u | wc -l | tr -d ' ')" 1 "crash after $step: one item on the page"
 done
 pass "a crash at any step is finished later, with one conversation and one journal line"
+
+new_home crash-replied
+echo captain > "$FM_HOME/stub-mode"
+bash "$ROOT/bin/fm-inbox.sh" note 'Please check on task alpha' >/dev/null || fail "could not leave a note"
+note=$(basename "$S"/inbox/*.note .note)
+FM_DECISION_CRASH_AFTER=replied dispatcher once 2>/dev/null
+[ -f "$S/inbox/.replies/$note" ] && [ -f "$S/inbox/$note.note" ] || fail "the crash was not between the reply and the acknowledgement"
+reply=$(cat "$S/inbox/.replies/$note")
+rm -f "$S"/dispatch/events/*/not-before
+dispatcher once || fail "the pass after a crash between reply and acknowledgement failed"
+is "$(engine_calls) $(queued) $(event_count)" '1 0 0' "the note's event is finished with no second conversation"
+is "$(cat "$S/inbox/.replies/$note")" "$reply" "the reply is not published twice"
+[ -f "$S/inbox/handled/$note.note" ] || fail "the note was not acknowledged after the crash"
+pass "a crash between a note's reply and its acknowledgement is finished later"
 
 crash_after journal duplicate
 rm -rf "$S/dispatch/events"
