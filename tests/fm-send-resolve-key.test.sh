@@ -1246,6 +1246,86 @@ test_answer_save_failure_still_closes_without_field() {
   pass "fm-send --resolve-key: a failed answer save still delivers and closes, without the field"
 }
 
+# A supervisor must not answer a worker's needs-decision while a captain card
+# (captain hold or open Quarterdeck card) for that same key is open: fm-send
+# refuses before sending with the same message bin/fm-tasks-axi.sh prints,
+# leaves inbox/status/backlog untouched, and permits the send once the hold is
+# closed. A pause hold (hold_kind=parked) does not block answering.
+test_resolve_key_refuses_while_captain_card_is_open() {
+  local dir fb log home err rc status_before ev
+  command -v tasks-axi >/dev/null 2>&1 || { echo "skip: tasks-axi not found (captain card guard)"; return 0; }
+  dir="$TMP_ROOT/captain-card-guard"; mkdir -p "$dir"
+  fb=$(make_stubs "$dir"); log="$dir/send.log"; err="$dir/send.err"
+  home=$(setup_home captain-card-guard)
+  mkdir -p "$home/data" "$home/config"
+  fm_test_tasks_toml "$home/.tasks.toml"
+  printf '## In flight\n\n## Queued\n\n## Done\n' > "$home/data/backlog.md"
+  fm_write_meta "$home/state/t16.meta" "window=sess:fm-t16" "kind=ship"
+  {
+    printf 'needs-decision [key=api-pick]: pick REST or gRPC\n'
+    printf 'needs-decision [key=legacy-pick]: pick A or B\n'
+    printf 'needs-decision [key=parked-pick]: pick C or D\n'
+    printf 'needs-decision [key=qd-pick]: pick E or F\n'
+    printf 'captain-held [key=qd-pick]: tracked by qd-pick\n'
+  } > "$home/state/t16.status"
+
+  (cd "$home" && tasks-axi add api-pick "Pick API" --kind captain >/dev/null \
+    && tasks-axi hold api-pick --reason "pick REST or gRPC" --kind captain >/dev/null \
+    && tasks-axi add t16-decision-legacy-pick "Pick legacy" --kind captain >/dev/null \
+    && tasks-axi hold t16-decision-legacy-pick --reason "pick A or B" --kind captain >/dev/null \
+    && tasks-axi add parked-pick "Paused item" --kind ship >/dev/null \
+    && tasks-axi hold parked-pick --reason "paused" --kind parked >/dev/null \
+    && tasks-axi add qd-pick "Quarterdeck pick" --kind captain >/dev/null \
+    && tasks-axi hold qd-pick --reason "pick E or F" --kind captain >/dev/null) \
+    || fail "could not seed backlog holds"
+  status_before=$(cat "$home/state/t16.status")
+
+  # Collapsed key: open needs-decision + open captain hold -> refuse before send.
+  : > "$log"
+  env PATH="$fb:$PATH" FM_ROOT_OVERRIDE="$ROOT" FM_HOME="$home" FM_SEND_LOG="$log" FM_SEND_SETTLE=0 \
+    "$SEND" t16 --resolve-key api-pick "go with REST" >/dev/null 2>"$err"; rc=$?
+  [ "$rc" -ne 0 ] || fail "fm-send answered a worker needs-decision while its captain card was open"
+  assert_contains "$(cat "$err")" "task api-pick has an open captain hold" "refusal did not state the open captain hold rule"
+  assert_contains "$(cat "$err")" "bin/fm-captain-hold.sh answer api-pick" "refusal did not print the answer command"
+  assert_contains "$(cat "$err")" "bin/fm-captain-hold.sh reconcile close api-pick --evidence-file <path> --by <supervisor>" \
+    "refusal did not print the reconcile command"
+  [ ! -d "$home/state/t16.inbox" ] || fail "a refused captain-card send still enqueued an inbox record"
+  [ ! -s "$log" ] || fail "a refused captain-card send still rang the doorbell"
+  assert_equals "$status_before" "$(cat "$home/state/t16.status")" "a refused captain-card send changed the status file"
+
+  # Legacy derived key (<task>-decision-<key>) is refused the same way.
+  env PATH="$fb:$PATH" FM_ROOT_OVERRIDE="$ROOT" FM_HOME="$home" FM_SEND_LOG="$log" FM_SEND_SETTLE=0 \
+    "$SEND" t16 --resolve-key legacy-pick "pick A" >/dev/null 2>"$err"; rc=$?
+  [ "$rc" -ne 0 ] || fail "fm-send answered a worker needs-decision while its legacy captain hold was open"
+  assert_contains "$(cat "$err")" "task t16-decision-legacy-pick has an open captain hold" \
+    "legacy refusal did not name the captain-held task"
+  [ ! -d "$home/state/t16.inbox" ] || fail "a refused legacy captain-card send still enqueued an inbox record"
+
+  # Transferred key (captain-held in status) with Quarterdeck enabled refuses too.
+  : > "$home/config/quarterdeck"
+  env PATH="$fb:$PATH" FM_ROOT_OVERRIDE="$ROOT" FM_HOME="$home" FM_SEND_LOG="$log" FM_SEND_SETTLE=0 \
+    "$SEND" t16 --resolve-key qd-pick "supervisor answer" >/dev/null 2>"$err"; rc=$?
+  [ "$rc" -ne 0 ] || fail "fm-send closed a transferred Quarterdeck captain card through a steer"
+  assert_contains "$(cat "$err")" "task qd-pick has an open captain hold" \
+    "Quarterdeck card refusal did not state the open captain hold rule"
+  [ ! -d "$home/state/t16.inbox" ] || fail "a refused Quarterdeck card send still enqueued an inbox record"
+  rm -f "$home/config/quarterdeck"
+
+  # A pause hold (hold_kind=parked) does not block answering.
+  run_send "$fb" "$home" "$log" t16 --resolve-key parked-pick "pick C"; rc=$?
+  expect_code 0 "$rc" "a parked pause hold should not block fm-send --resolve-key"
+
+  # Once the captain hold is closed via reconcile, fm-send --resolve-key succeeds.
+  ev="$home/ev.txt"
+  printf 'Already decided in upstream spec.\n' > "$ev"
+  FM_HOME="$home" FM_STATE_OVERRIDE="$home/state" FM_DATA_OVERRIDE="$home/data" FM_CONFIG_OVERRIDE="$home/config" \
+    "$ROOT/bin/fm-captain-hold.sh" reconcile close api-pick --evidence-file "$ev" --by firstmate >/dev/null \
+    || fail "supervisor-initiated reconcile close failed"
+  run_send "$fb" "$home" "$log" t16 --resolve-key api-pick "reconciled; use REST"; rc=$?
+  expect_code 0 "$rc" "after the captain hold closes, fm-send --resolve-key should succeed"
+  pass "fm-send --resolve-key refuses while a captain card for that same key is open, and succeeds once closed"
+}
+
 test_answer_send_closes_open_decision
 test_answer_close_is_self_announced
 test_separate_resolve_key_answers_do_not_rewake
@@ -1277,3 +1357,4 @@ test_remote_reserved_pending_reply_key_closes_locally
 test_decision_answer_partition_relocates_under_the_record
 test_answer_send_records_where_the_answer_is
 test_answer_save_failure_still_closes_without_field
+test_resolve_key_refuses_while_captain_card_is_open

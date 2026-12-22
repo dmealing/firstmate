@@ -308,3 +308,14 @@ fm_tasks_axi_ready_by_priority() {  # <ready-output> <priority-list-output>
     printf '%s\n' "$1"
   fi
 }
+
+# Shared refusal text when a shortcut (fm-tasks-axi.sh unhold/done or
+# fm-send.sh --resolve-key) targets a task whose captain hold/card is open.
+# One owner keeps every blocked path stating the same rule and exact commands.
+fm_captain_hold_open_refusal() {  # <task-id> [<release-flag>]
+  local id=$1 release=${2:-}
+  printf 'task %s has an open captain hold; a captain question closes only by the captain'\''s answer or a recorded reconcile, nothing was changed.\n' "$id"
+  printf '  captain answered: bin/fm-captain-hold.sh answer %s --decision-file <path> --source "<where>"%s\n' \
+    "$id" "${release:+ --release}"
+  printf '  question no longer needed: bin/fm-captain-hold.sh reconcile close %s --evidence-file <path> --by <supervisor>\n' "$id"
+}

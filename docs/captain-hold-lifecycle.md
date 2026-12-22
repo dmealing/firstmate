@@ -46,7 +46,7 @@ It never reads report bodies, review artifacts, terminal output, or chat.
 | `answers` | Channel-agnostic entry point for keyed answers. | [Answer-time resolution](#answer-time-resolution) |
 | `bind`, `unbind`, `binding` | Record that a captured-answer source feeds the keyed-answer intake. | [Source bindings](#source-bindings) |
 | `reconcile-requests` | Internal intake that records a reconcile request from a board selection. | [Reconcile](#reconcile-re-check-reality-never-a-blind-close) |
-| `reconcile close`, `reconcile note`, `reconcile list` | Retire or list pending reconcile requests. | [Verifying and retiring a request](#verifying-and-retiring-a-request) |
+| `reconcile close`, `reconcile note`, `reconcile list` | Close a moot call with evidence (on a board request or supervisor-initiated with `--by`), annotate a still-open request, or list pending requests. | [Verifying and retiring a request](#verifying-and-retiring-a-request) |
 | `diverged` | Read-only report of a call whose two records disagree. | [Record divergence](#record-divergence) |
 | `pr-policy`, `settle-pr` | Declare and apply opt-in forge settlement. | [PR settlement](#pr-settlement) |
 
@@ -100,7 +100,9 @@ The `answer` subcommand records the captain's exact words and resolves the call 
 | `answer` | Closes a question-shaped call. |
 | `answer --release` | Frees a captain-gated work item to proceed without completing it. |
 
-It requires a non-empty captain decision file of at most 8192 bytes.
+It requires a non-empty captain decision file of at most 8192 bytes, and accepts an optional `--source <provenance>` recording where the captain's words came from (`Answer source:`).
+`bin/fm-tasks-axi.sh` refuses `unhold`, `done`, and `close` while a captain hold is open, leaving everything unchanged and printing the `answer` and `reconcile close` commands to use; pause holds (`hold_kind = parked`) are unaffected.
+`bin/fm-send.sh --resolve-key` refuses with that same message while a captain card or hold for that same key is open.
 With [answer words enabled](configuration.md#answer-words-confighold-answer-words), it also refuses a file containing only an option selection, such as `A`.
 `bin/fm-captain-hold.sh --help` owns the exact selection shapes it refuses.
 `answer --release` is attended-only: while the away-posture record exists it is refused before anything is written, and the keyed-answer intake refuses a `release` line the same way, because only the captain in an attended session releases a captain hold.
@@ -355,13 +357,13 @@ The binding-checked `reconcile-requests` command is that internal intake rather 
 
 ### Verifying and retiring a request
 
-Verification retires a request through one of two outcomes.
-Each outcome requires both the pending board-created request and the operator input that supports its claim:
+Verification resolves a call through one of two outcomes:
 
-- `reconcile close <task-id> --evidence-file <path>` is the moot outcome.
-  It writes a resolution record whose mode is `reconciled` and whose body is the supplied EVIDENCE under a `Reconciliation evidence:` label, then closes the task.
-  The distinct mode and label are what keep the record honest: it says the call dissolved against verified evidence, and it never claims the captain answered.
-- `reconcile note <task-id> --note-file <path>` is the still-active outcome.
+- `reconcile close <task-id> --evidence-file <path> [--by <supervisor>]` is the moot outcome.
+  It runs either against a pending board-created request or as a supervisor-initiated reconcile when `--by <supervisor>` is supplied (never `captain`).
+  It writes a resolution record whose mode is `reconciled`, carrying `Reconciled by: <supervisor>` and the supplied EVIDENCE under a `Reconciliation evidence:` label, then closes the task and retires any pending request.
+  The distinct mode, actor, and label keep the record honest: it says a supervisor closed the call against verified evidence, and it never claims the captain answered.
+- `reconcile note <task-id> --note-file <path>` is the still-active outcome, and still requires a pending board-created request.
   It appends one dated `Captain hold reconciled:` note to the task body, leaves the hold in place, and retires the request.
   The call stays the captain's, now carrying what the re-check found.
   A marker bound to the request timestamp, provenance, and note digest lets a matching retry finish retirement without appending again.
@@ -675,7 +677,8 @@ It also proves the two verification outcomes:
 
 Around those outcomes, it proves:
 
-- Both outcomes refuse without a pending board request.
+- `reconcile note` and bare `reconcile close` refuse without a pending board request, while supervisor-initiated `reconcile close --by <supervisor>` closes on evidence under that supervisor's name (never `captain`) without a prior request.
+- `bin/fm-tasks-axi.sh` refuses `unhold`, `done`, and `close` on an open captain hold while leaving pause holds unaffected, and `bin/fm-send.sh --resolve-key` refuses with the same message while a captain card for that key is open.
 - Each durable mutation applies only once across close, probe, and request-retirement failures.
 - A later distinct request with the same note still appends its own dated record.
 - Every failed retirement is surfaced with its pending request retained.

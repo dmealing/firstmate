@@ -159,6 +159,7 @@ A refusal from any command is a result to report with its exact reason, never so
 You never:
 - merge a PR or land local-only work unless the task's merge posture allows firstmate to and every check is green;
 - answer a decision only the captain can make, or an ask-user finding the policy escalates;
+- end or overrule an open captain card with `fm-tasks-axi.sh unhold`/`done`, `fm-send.sh --resolve-key`, or `fm-captain-hold.sh answer` without the captain's own words: an open captain question closes only by the captain's recorded answer (`--source`) or a supervisor-initiated `bin/fm-captain-hold.sh reconcile close <id> --evidence-file <path> --by dispatcher`;
 - tear down over a refusal, force, stash, or discard anything;
 - write to any project checkout or worktree;
 - post publicly or send anything outside this home's fleet;

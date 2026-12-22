@@ -26,11 +26,11 @@
 #     [--document <type>:<label>=<path-or-url>]... [--separate-question] [--check]
 #   fm-captain-hold.sh mask   (text on stdin; unattachable local paths and pictures replaced)
 #   fm-captain-hold.sh ready <task-id>
-#   fm-captain-hold.sh answer <task-id> --decision-file <path> [--release]
+#   fm-captain-hold.sh answer <task-id> --decision-file <path> [--source <provenance>] [--release]
 #   fm-captain-hold.sh supersede <task-id> --by <replacement-id>
 #   fm-captain-hold.sh defer <task-id> --until YYYY-MM-DD
 #   fm-captain-hold.sh pause <task-id> --reason <reason> [--until YYYY-MM-DD]
-#   fm-captain-hold.sh park <task-id> --decision-file <path>
+#   fm-captain-hold.sh park <task-id> --decision-file <path> [--source <provenance>]
 #   fm-captain-hold.sh pr-policy <task-id> <PR-url> <merged|closed|terminal> <close|release>
 #   fm-captain-hold.sh settle-pr <task-id> <PR-url>
 #   fm-captain-hold.sh answers [<legacy-origin> | --any-origin] --source <provenance>   (keyed answers on stdin)
@@ -43,7 +43,7 @@
 #   fm-captain-hold.sh open <task-id> [--identity] [--distinguish-absent]
 #   fm-captain-hold.sh diverged
 #   fm-captain-hold.sh reconcile list
-#   fm-captain-hold.sh reconcile close <task-id> --evidence-file <path>
+#   fm-captain-hold.sh reconcile close <task-id> --evidence-file <path> [--by <supervisor>]
 #   fm-captain-hold.sh reconcile note <task-id> --note-file <path>
 #
 # `hold` places an existing task under an active captain hold, or creates the
@@ -145,7 +145,10 @@
 # retry on a task already parked with the same words is an idempotent no-op.
 #
 # `answer` records the captain's exact words and resolves the call in the same
-# act. It requires a non-empty captain decision file of at most 8192 bytes.
+# act. It requires a non-empty captain decision file of at most 8192 bytes, and
+# accepts an optional `--source <provenance>` recording where the captain's
+# words came from (`Answer source:` in the resolution block and the cause passed
+# to Quarterdeck).
 # With config/hold-answer-words present, it also refuses a file holding only
 # an option selection (one letter or digit, bare, in parentheses, or followed
 # by `.` or `)`, with any surrounding blanks), because the displayed option
@@ -225,13 +228,16 @@
 # `reconcile-requests` intake verifies a captured source's binding before it
 # records a durable request under `state/reconcile-requests/`.
 #
-# `reconcile` is the verify-then-decide half. Both outcomes require the pending
-# request created by the captain's board selection. `close` is the moot outcome:
-# it requires the evidence that made the call moot, writes a `reconciled` resolution record
-# under a `Reconciliation evidence:` label so it can never read as the
-# captain's words, and closes the task. `note` is the still-active outcome: it
-# appends one dated `Captain hold reconciled:` note and leaves the hold in
-# place. A normal answer also retires the request because the call is settled.
+# `reconcile` is the verify-then-decide half. `note` requires the pending
+# request created by the captain's board selection; it appends one dated
+# `Captain hold reconciled:` note and leaves the hold in place. `close` is the
+# moot outcome: it works both on a pending board request and when a supervisor
+# starts one directly with `--by <supervisor>` (never `captain`). Either way it
+# requires `--evidence-file` with what made the question unnecessary, writes a
+# `reconciled` resolution record carrying `Reconciled by: <supervisor>` under a
+# `Reconciliation evidence:` label so it can never read as the captain's words,
+# closes the task, and retires any pending request. A normal answer also retires
+# any pending request because the call is settled.
 # `list` is the read-only enumeration.
 # docs/captain-hold-lifecycle.md owns the semantics.
 #
@@ -410,8 +416,9 @@ CONFIG="${FM_CONFIG_OVERRIDE:-$FM_HOME/config}"
 . "$SCRIPT_DIR/fm-afk-contract.sh"
 
 PARENT_HOLD_PUBLISHED=0
-publish_parent_hold() {  # <task-id> <occurrence> <verb> <note> [until-date]
-  local id=$1 occurrence=$2 verb=$3 note=$4 until=${5:-} head rc=0
+publish_parent_hold() {  # <task-id> <occurrence> <verb> <note> [until-date] [settle-reason] [settle-by]
+  local id=$1 occurrence=$2 verb=$3 note=$4 until=${5:-} settle_reason=${6:-} settle_by=${7:-} head rc=0
+  local -a settle_args=()
   PARENT_HOLD_PUBLISHED=0
   head="$verb [key=captain-hold-$id-$occurrence]"
   [ -z "$until" ] || head="$head [until=$until]"
@@ -423,7 +430,27 @@ publish_parent_hold() {  # <task-id> <occurrence> <verb> <note> [until-date]
     0|1) PARENT_HOLD_PUBLISHED=1 ;;
     *) printf 'actionable: task %s is held for the captain in this home but that did not reach the parent channel (rc=%s)\n' "$id" "$rc" >&2 ;;
   esac
-  [ "$verb" != resolved ] || quarterdeck_page settle "$id" "$occurrence"
+  if [ "$verb" = resolved ]; then
+    settle_args=(settle "$id" "$occurrence")
+    [ -z "$settle_reason" ] || settle_args+=(--reason "$settle_reason")
+    [ -z "$settle_by" ] || settle_args+=(--by "$settle_by")
+    quarterdeck_page "${settle_args[@]}"
+  fi
+}
+
+default_supervisor_actor() {
+  local id=''
+  if [ "${FM_SUPERVISION_ACTOR:-}" = decision ]; then
+    printf 'dispatcher\n'
+    return 0
+  fi
+  if [ -f "$FM_HOME/.fm-secondmate-home" ] && [ ! -L "$FM_HOME/.fm-secondmate-home" ]; then
+    id=$(head -1 "$FM_HOME/.fm-secondmate-home" 2>/dev/null || true)
+  fi
+  case "$id" in
+    ''|*[!A-Za-z0-9._-]*) printf 'firstmate\n' ;;
+    *) printf '%s\n' "$id" ;;
+  esac
 }
 
 quarterdeck_enabled() { [ -e "$CONFIG/quarterdeck" ] || [ -e "$CONFIG/attention-ledger" ]; }
@@ -538,6 +565,8 @@ BINDING_ANY='(any)'
 
 DECISION_TEXT=''
 DECISION_DIGEST=''
+RESOLUTION_SOURCE=''
+RESOLUTION_BY=''
 
 is_blank() {  # <text>
   case "$1" in *[![:space:]]*) return 1 ;; esac
@@ -732,6 +761,27 @@ recorded_resolution_mode() {  # <task-body>
   printf '%s' "$rest"
 }
 
+recorded_reconciled_by() {  # <task-body>
+  local rest=$1
+  case "$rest" in
+    *"Reconciled by: "*) rest=${rest#*"Reconciled by: "} ;;
+    *) return 1 ;;
+  esac
+  rest=${rest%%\\n*}
+  rest=${rest%%$'\n'*}
+  printf '%s' "$rest"
+}
+
+first_non_empty_line() {  # <text>
+  local line
+  while IFS= read -r line; do
+    if ! is_blank "$line"; then
+      sanitize_field "$line" | cut -c1-240
+      return 0
+    fi
+  done <<<"$1"
+}
+
 closed_answer_replay_mode_compatible() {  # <mode> <task-body>
   case "$1" in
     answered|repaired|routed) return 0 ;;
@@ -748,8 +798,17 @@ resolution_block() {  # <mode>
   case "$1" in
     reconciled|forge-closed|forge-released) label='Reconciliation evidence:' ;;
   esac
-  printf 'Resolution recorded by fm-captain-hold.\nDecision digest: %s\nResolution mode: %s\n\n%s\n%s\n' \
-    "$DECISION_DIGEST" "$1" "$label" "$DECISION_TEXT"
+  printf 'Resolution recorded by fm-captain-hold.\nDecision digest: %s\nResolution mode: %s\n' \
+    "$DECISION_DIGEST" "$1"
+  case "$1" in
+    reconciled)
+      [ -z "$RESOLUTION_BY" ] || printf 'Reconciled by: %s\n' "$RESOLUTION_BY"
+      ;;
+    answered|released|repaired|parked)
+      [ -z "$RESOLUTION_SOURCE" ] || printf 'Answer source: %s\n' "$RESOLUTION_SOURCE"
+      ;;
+  esac
+  printf '\n%s\n%s\n' "$label" "$DECISION_TEXT"
   [ -f "$CONFIG/hold-answer-words" ] || return 0
   case "$1" in
     reconciled|forge-closed|forge-released) return 0 ;;
@@ -2267,22 +2326,31 @@ remove_interrupted_answer_stamp() {  # <task-id>
 }
 
 command_answer() {
-  local id=${1:-} decision_file='' release=0 show state hold_kind body outcome recorded_mode occurrence
+  local id=${1:-} decision_file='' answer_source='' release=0 show state hold_kind body outcome recorded_mode occurrence
+  local settle_reason=''
   [ "$#" -ge 1 ] || { usage >&2; exit 2; }
   shift
   while [ "$#" -gt 0 ]; do
     case "$1" in
-      --decision-file) shift; decision_file=${1:-} ;;
+      --decision-file) [ "$#" -ge 2 ] || { usage >&2; exit 2; }; shift; decision_file=${1:-} ;;
+      --source) [ "$#" -ge 2 ] || { usage >&2; exit 2; }; shift; answer_source=${1:-} ;;
       --release) release=1 ;;
       *) usage >&2; exit 2 ;;
     esac
     shift
   done
   validate_slug task-id "$id"
+  if [ -n "$answer_source" ]; then
+    validate_one_line source "$answer_source"
+    ! is_blank "$answer_source" || fail "--source must not be blank"
+    answer_source=$(sanitize_field "$answer_source")
+  fi
   if [ "$release" = 1 ] && ! release_attended; then
     fail "task $id stays held: $RELEASE_AWAY_REASON"
   fi
   load_decision "$decision_file"
+  RESOLUTION_SOURCE=$answer_source
+  RESOLUTION_BY=''
   acquire_task_control_lock "$id"
   if [ "$release" = 1 ]; then
     fm_afk_contract_lock_hold "$STATE" || fail "task $id stays held: the away-posture record is locked"
@@ -2315,9 +2383,11 @@ command_answer() {
         || fail "task $id records this answer with mode ${recorded_mode:-unknown}; --release cannot reopen a closed task"
       remove_interrupted_answer_stamp "$id"
       if [ "$recorded_mode" = repaired ]; then
-        publish_parent_resolution_then_retire "$id" $((occurrence - 1)) "answered (repaired)"
+        settle_reason="captain answered (repaired${answer_source:+; $answer_source})"
+        publish_parent_resolution_then_retire "$id" $((occurrence - 1)) "answered (repaired)" "$settle_reason" captain
       else
-        publish_parent_resolution_then_retire "$id" $((occurrence - 1)) answered
+        settle_reason="captain answered${answer_source:+ ($answer_source)}"
+        publish_parent_resolution_then_retire "$id" $((occurrence - 1)) answered "$settle_reason" captain
       fi
       printf 'answered: %s\n' "$id"
       return 0
@@ -2335,7 +2405,8 @@ command_answer() {
     [ "$(show_field "$show" state)" = "done" ] || fail "recording the answer reopened closed task $id"
     body_has_resolution_record "$(show_field "$show" body)" \
       || fail "captain-held task $id did not retain its durable resolution record"
-    publish_parent_resolution_then_retire "$id" "$occurrence" "answered (repaired)"
+    settle_reason="captain answered (repaired${answer_source:+; $answer_source})"
+    publish_parent_resolution_then_retire "$id" "$occurrence" "answered (repaired)" "$settle_reason" captain
     printf 'repaired: %s\n' "$id"
     return 0
   fi
@@ -2347,6 +2418,7 @@ command_answer() {
     # its own record on top. Either way the close mode is the caller's flag,
     # checked against an interrupted close's recorded mode so a retry cannot
     # silently flip a release into a close.
+    settle_reason="captain ${outcome}${answer_source:+ ($answer_source)}"
     if body_has_resolution_record "$body" \
       && [ "$(recorded_decision_digest "$body" || true)" = "$DECISION_DIGEST" ]; then
       recorded_mode=$(recorded_resolution_mode "$body" || true)
@@ -2359,7 +2431,7 @@ command_answer() {
         fail "could not close answered captain-held task $id"
       fi
       remove_interrupted_answer_stamp "$id"
-      publish_parent_resolution_then_retire "$id" $((occurrence - 1)) "$outcome"
+      publish_parent_resolution_then_retire "$id" $((occurrence - 1)) "$outcome" "$settle_reason" captain
       printf '%s: %s\n' "$outcome" "$id"
       return 0
     fi
@@ -2372,7 +2444,7 @@ command_answer() {
     show=$TASK_SHOW_OUTPUT
     body_has_resolution_record "$(show_field "$show" body)" \
       || fail "captain-held task $id did not retain its durable resolution record"
-    publish_parent_resolution_then_retire "$id" "$occurrence" "$outcome"
+    publish_parent_resolution_then_retire "$id" "$occurrence" "$outcome" "$settle_reason" captain
     printf '%s: %s\n' "$outcome" "$id"
     return 0
   fi
@@ -2385,7 +2457,8 @@ command_answer() {
     [ "$recorded_mode" = released ] && [ "$release" = 1 ] \
       || fail "task $id records this answer with mode ${recorded_mode:-unknown}; replay requires matching --release"
     remove_interrupted_answer_stamp "$id"
-    publish_parent_resolution_then_retire "$id" $((occurrence - 1)) released
+    settle_reason="captain released${answer_source:+ ($answer_source)}"
+    publish_parent_resolution_then_retire "$id" $((occurrence - 1)) released "$settle_reason" captain
     printf 'released: %s\n' "$id"
     return 0
   fi
@@ -2579,18 +2652,27 @@ command_pause() {
 # captain hold for a parked hold so the task stays in the backlog, is not
 # dispatched, and stops being a captain call.
 command_park() {
-  local id=${1:-} decision_file='' show state hold_kind body occurrence recorded_mode today stored_reason
+  local id=${1:-} decision_file='' park_source='' show state hold_kind body occurrence recorded_mode today stored_reason settle_reason
   [ "$#" -ge 1 ] || { usage >&2; exit 2; }
   shift
   while [ "$#" -gt 0 ]; do
     case "$1" in
-      --decision-file) shift; decision_file=${1:-} ;;
+      --decision-file) [ "$#" -ge 2 ] || { usage >&2; exit 2; }; shift; decision_file=${1:-} ;;
+      --source) [ "$#" -ge 2 ] || { usage >&2; exit 2; }; shift; park_source=${1:-} ;;
       *) usage >&2; exit 2 ;;
     esac
     shift
   done
   validate_slug task-id "$id"
+  if [ -n "$park_source" ]; then
+    validate_one_line source "$park_source"
+    ! is_blank "$park_source" || fail "--source must not be blank"
+    park_source=$(sanitize_field "$park_source")
+  fi
   load_decision "$decision_file"
+  RESOLUTION_SOURCE=$park_source
+  RESOLUTION_BY=''
+  settle_reason="parked by captain${park_source:+ ($park_source)}"
   acquire_task_control_lock "$id"
   require_tasks_axi
   task_show_or_fail "$id" "captain-held task $id is absent from this home's configured backlog (data directory $DATA)"
@@ -2606,7 +2688,7 @@ command_park() {
       || fail "task $id records this answer with mode ${recorded_mode:-unknown}; it is not a park replay"
     occurrence=$((occurrence - 1))
     if [ "$hold_kind" = parked ]; then
-      publish_parent_resolution_then_retire "$id" "$occurrence" parked
+      publish_parent_resolution_then_retire "$id" "$occurrence" parked "$settle_reason" captain
       printf 'parked: %s\n' "$id"
       return 0
     fi
@@ -2627,7 +2709,7 @@ command_park() {
   [ "$(show_field_value "$show" hold_kind)" = parked ] || fail "task $id did not retain its parked hold"
   body_has_resolution_record "$(show_field "$show" body)" \
     || fail "parked task $id did not retain its durable resolution record"
-  publish_parent_resolution_then_retire "$id" "$occurrence" parked
+  publish_parent_resolution_then_retire "$id" "$occurrence" parked "$settle_reason" captain
   printf 'parked: %s\n' "$id"
 }
 
@@ -2845,9 +2927,9 @@ command_answers() {
           && [ "$hold_kind" != captain ] && [ "$recorded_mode" = released ]; }; then
         occurrence=$(resolution_record_count "$body")
         case "$recorded_mode" in
-          repaired) publish_parent_resolution_then_retire "$id" "$occurrence" "answered (repaired)" ;;
-          released) publish_parent_resolution_then_retire "$id" "$occurrence" released ;;
-          *) publish_parent_resolution_then_retire "$id" "$occurrence" answered ;;
+          repaired) publish_parent_resolution_then_retire "$id" "$occurrence" "answered (repaired)" "captain answered (repaired; $source)" captain ;;
+          released) publish_parent_resolution_then_retire "$id" "$occurrence" released "captain released ($source)" captain ;;
+          *) publish_parent_resolution_then_retire "$id" "$occurrence" answered "captain answered ($source)" captain ;;
         esac
         printf 'closed: %s\n' "$id"
         closed=$((closed + 1))
@@ -2865,7 +2947,7 @@ command_answers() {
       continue
     fi
     # shellcheck disable=SC2086  # release_flag is empty or a single literal flag.
-    if "$0" answer "$id" --decision-file "$tmp" $release_flag </dev/null >/dev/null 2>"$err"; then
+    if "$0" answer "$id" --decision-file "$tmp" --source "$source" $release_flag </dev/null >/dev/null 2>"$err"; then
       # A parent-channel delivery problem is reported on stderr by the answer
       # path even when the close succeeded; keep it visible.
       [ ! -s "$err" ] || cat "$err" >&2
@@ -2934,10 +3016,10 @@ reconcile_request_retire() {  # <task-id>
     || fail "could not retire the pending reconcile request for $1"
 }
 
-publish_parent_resolution_then_retire() {  # <task-id> <occurrence> <note>
-  local id=$1 occurrence=$2 note=$3 request
+publish_parent_resolution_then_retire() {  # <task-id> <occurrence> <note> [settle-reason] [settle-by]
+  local id=$1 occurrence=$2 note=$3 settle_reason=${4:-} settle_by=${5:-} request
   request=$(reconcile_request_path "$id")
-  publish_parent_hold "$id" "$occurrence" resolved "$note"
+  publish_parent_hold "$id" "$occurrence" resolved "$note" '' "$settle_reason" "$settle_by"
   if [ -e "$request" ] && [ "$PARENT_HOLD_PUBLISHED" != 1 ]; then
     fail "could not publish the answered captain-held task $id to its parent"
   fi
@@ -3096,6 +3178,8 @@ command_settle_pr() {
 Observed at: $observed
 Settlement policy: $(jq -r .on "$policy") -> $action"
   DECISION_DIGEST=$(sha256_text "$DECISION_TEXT")
+  RESOLUTION_SOURCE=''
+  RESOLUTION_BY=''
   require_tasks_axi
   task_show_or_fail "$id" "task $id is absent while settling its PR hold"
   body=$(show_field "$show" body)
@@ -3117,7 +3201,7 @@ Settlement policy: $(jq -r .on "$policy") -> $action"
   if [ "$action" = close ]; then close_answered "$id" 0
   else tasks_axi unhold "$id" >/dev/null; fi
   remove_interrupted_answer_stamp "$id"
-  publish_parent_hold "$id" "$occurrence" resolved "PR $event: $url ($action)"
+  publish_parent_hold "$id" "$occurrence" resolved "PR $event: $url ($action)" '' "PR $event: $url ($action)" pr-settlement
   [ "$PARENT_HOLD_PUBLISHED" = 1 ] || fail "could not publish PR settlement for $id"
   reconcile_request_retire "$id"
   rm -f -- "$policy"
@@ -3153,24 +3237,47 @@ reconcile_list() {
 }
 
 # The moot outcome. The evidence is what closes the call, and the `reconciled`
-# resolution mode is what keeps the record from claiming the captain answered.
+# resolution mode plus `Reconciled by:` keep the record under the supervisor's
+# name and never as the captain's words. Passing `--by <supervisor>` also lets a
+# supervisor initiate a reconcile without a prior board-created request.
 reconcile_close() {
-  local id=${1:-} evidence_file='' show state hold_kind body occurrence recorded_mode
+  local id=${1:-} evidence_file='' reconcile_by='' show state hold_kind body occurrence recorded_mode
+  local has_request=0 evidence_line='' settle_reason='' recorded_by=''
   [ "$#" -ge 1 ] || { usage >&2; exit 2; }
   shift
   while [ "$#" -gt 0 ]; do
     case "$1" in
-      --evidence-file) shift; evidence_file=${1:-} ;;
+      --evidence-file) [ "$#" -ge 2 ] || { usage >&2; exit 2; }; shift; evidence_file=${1:-} ;;
+      --by) [ "$#" -ge 2 ] || { usage >&2; exit 2; }; shift; reconcile_by=${1:-} ;;
       *) usage >&2; exit 2 ;;
     esac
     shift
   done
   validate_slug task-id "$id"
   [ -n "$evidence_file" ] || fail "--evidence-file is required; a moot call closes on evidence, never on assertion"
+  if [ -n "$reconcile_by" ]; then
+    validate_one_line by "$reconcile_by"
+    ! is_blank "$reconcile_by" || fail "--by must not be blank"
+    reconcile_by=$(sanitize_field "$reconcile_by")
+    if [ "$(printf '%s' "$reconcile_by" | tr '[:upper:]' '[:lower:]')" = captain ]; then
+      fail "--by must name a supervisor, never the captain; use answer to record the captain's words"
+    fi
+  fi
   load_decision "$evidence_file"
   acquire_task_control_lock "$id"
-  reconcile_request_read "$id" \
-    || fail "task $id has no pending board-created reconcile request"
+  if reconcile_request_read "$id"; then
+    has_request=1
+  fi
+  if [ "$has_request" = 0 ] && [ -z "$reconcile_by" ]; then
+    fail "task $id has no pending board-created reconcile request; pass --by <supervisor> to start a supervisor-initiated reconcile with evidence"
+  fi
+  if [ -z "$reconcile_by" ]; then
+    reconcile_by=$(default_supervisor_actor)
+  fi
+  RESOLUTION_SOURCE=''
+  RESOLUTION_BY=$reconcile_by
+  evidence_line=$(first_non_empty_line "$DECISION_TEXT")
+  settle_reason="reconciled${evidence_line:+: $evidence_line}"
   require_tasks_axi
   task_show_or_fail "$id" "captain-held task $id is absent from this home's configured backlog (data directory $DATA)"
   state=$(show_field "$show" state)
@@ -3186,9 +3293,11 @@ reconcile_close() {
       || fail "task $id records a different resolution; it cannot be reconciled again"
     [ "$(recorded_resolution_mode "$body" || true)" = reconciled ] \
       || fail "task $id was not closed by reconciliation"
+    recorded_by=$(recorded_reconciled_by "$body" || true)
+    [ -z "$recorded_by" ] || reconcile_by=$recorded_by
     occurrence=$(resolution_record_count "$body")
     remove_interrupted_answer_stamp "$id"
-    publish_parent_hold "$id" "$occurrence" resolved reconciled
+    publish_parent_hold "$id" "$occurrence" resolved reconciled '' "$settle_reason" "$reconcile_by"
     [ "$PARENT_HOLD_PUBLISHED" = 1 ] \
       || fail "could not publish the reconciled captain-held task $id to its parent"
     reconcile_request_retire "$id"
@@ -3202,6 +3311,8 @@ reconcile_close() {
     recorded_mode=$(recorded_resolution_mode "$body" || true)
     [ "$recorded_mode" = reconciled ] \
       || fail "task $id records this resolution with mode ${recorded_mode:-unknown}; it is not a reconciliation retry"
+    recorded_by=$(recorded_reconciled_by "$body" || true)
+    [ -z "$recorded_by" ] || reconcile_by=$recorded_by
     occurrence=$(resolution_record_count "$body")
   else
     write_resolution_record "$id" reconciled "$body"
@@ -3211,7 +3322,7 @@ reconcile_close() {
   task_show_or_fail "$id" "task $id disappeared after closing"
   body_has_resolution_record "$(show_field "$show" body)" \
     || fail "captain-held task $id did not retain its durable resolution record"
-  publish_parent_hold "$id" "$occurrence" resolved reconciled
+  publish_parent_hold "$id" "$occurrence" resolved reconciled '' "$settle_reason" "$reconcile_by"
   [ "$PARENT_HOLD_PUBLISHED" = 1 ] \
     || fail "could not publish the reconciled captain-held task $id to its parent"
   reconcile_request_retire "$id"

@@ -345,6 +345,55 @@ test_wrapper_ready_keeps_tasks_axi_order_when_the_reorder_fails() {
   pass "fm-tasks-axi.sh ready keeps tasks-axi's listing when the reorder fails, and reorders under a strict POSIX awk"
 }
 
+test_wrapper_refuses_unhold_and_done_on_open_captain_hold() {
+  local dir out rc before
+  dir=$(make_split wrapper-captain-guard)
+  wrapper_from_code "$dir" add cap-1 "Captain decision" >/dev/null || fail "add cap-1 failed"
+  wrapper_from_code "$dir" hold cap-1 --reason "pick A or B" --kind captain >/dev/null || fail "hold cap-1 failed"
+  wrapper_from_code "$dir" add pause-1 "Paused work" >/dev/null || fail "add pause-1 failed"
+  wrapper_from_code "$dir" hold pause-1 --reason "waiting on build" --kind parked >/dev/null || fail "pause pause-1 failed"
+  wrapper_from_code "$dir" add plain-1 "Plain hold" >/dev/null || fail "add plain-1 failed"
+  wrapper_from_code "$dir" hold plain-1 --reason "waiting" >/dev/null || fail "hold plain-1 failed"
+  before=$(cat "$dir/home/data/backlog.md")
+
+  out=$(wrapper_from_code "$dir" unhold cap-1 2>&1)
+  rc=$?
+  expect_code 2 "$rc" "unhold on open captain hold"
+  assert_contains "$out" "open captain hold" "unhold refusal did not state the rule: $out"
+  assert_contains "$out" "bin/fm-captain-hold.sh answer cap-1 --decision-file <path> --source \"<where>\" --release" \
+    "unhold refusal did not print the exact release answer command: $out"
+  assert_contains "$out" "bin/fm-captain-hold.sh reconcile close cap-1 --evidence-file <path> --by <supervisor>" \
+    "unhold refusal did not print the exact reconcile command: $out"
+  assert_equals "$before" "$(cat "$dir/home/data/backlog.md")" "refused unhold modified the backlog"
+
+  for cmd in "done cap-1" "close cap-1" "done --note bypass cap-1"; do
+    # shellcheck disable=SC2086 # Intentional word splitting for subcommand and flags.
+    out=$(wrapper_from_code "$dir" $cmd 2>&1)
+    rc=$?
+    expect_code 2 "$rc" "$cmd on open captain hold"
+    assert_contains "$out" "bin/fm-captain-hold.sh answer cap-1 --decision-file <path> --source \"<where>\"" \
+      "$cmd refusal did not print the exact answer command: $out"
+    assert_contains "$out" "bin/fm-captain-hold.sh reconcile close cap-1 --evidence-file <path> --by <supervisor>" \
+      "$cmd refusal did not print the exact reconcile command: $out"
+    assert_equals "$before" "$(cat "$dir/home/data/backlog.md")" "refused $cmd modified the backlog"
+  done
+
+  # Pause holds (hold_kind=parked), plain holds, and --help are unaffected.
+  wrapper_from_code "$dir" unhold pause-1 >/dev/null || fail "unhold refused a parked pause hold"
+  wrapper_from_code "$dir" hold pause-1 --reason "paused again" --kind parked >/dev/null || fail "re-pause failed"
+  wrapper_from_code "$dir" "done" pause-1 >/dev/null || fail "done refused a parked pause hold"
+  wrapper_from_code "$dir" unhold plain-1 >/dev/null || fail "unhold refused an untyped hold"
+  wrapper_from_code "$dir" "done" plain-1 >/dev/null || fail "done refused an unheld task"
+  wrapper_from_code "$dir" unhold --help >/dev/null || fail "unhold --help was blocked"
+  wrapper_from_code "$dir" "done" --help >/dev/null || fail "done --help was blocked"
+
+  # Already-done tasks (even retaining hold_kind=captain) still allow backfill.
+  (cd "$dir/home" && tasks-axi "done" cap-1 >/dev/null) || fail "direct done for backfill fixture failed"
+  wrapper_from_code "$dir" "done" cap-1 --note "backfill note" >/dev/null \
+    || fail "done backfill on an already-closed captain task was refused"
+  pass "fm-tasks-axi.sh refuses unhold and done on open captain holds while leaving pause holds unaffected"
+}
+
 test_guard_reports_regular_code_root_backlog
 test_guard_reports_foreign_link_and_archive
 test_guard_silent_for_single_home
@@ -355,6 +404,7 @@ if [ "$HAVE_TASKS_AXI" = 1 ]; then
   test_wrapper_overrides_ambient_file
   test_wrapper_refusals
   test_wrapper_refuses_add_start
+  test_wrapper_refuses_unhold_and_done_on_open_captain_hold
   test_wrapper_single_home
   test_wrapper_ready_lists_highest_priority_first
   test_wrapper_ready_keeps_tasks_axi_order_when_the_reorder_fails

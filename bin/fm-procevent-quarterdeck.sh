@@ -566,6 +566,25 @@ page() {  # <args...>
 # --response.
 RESPONSE_ID=''
 ACK_TAKES_RESPONSE=''
+RESOLVE_CAPS_PROBED=0
+RESOLVE_TAKES_REASON=0
+RESOLVE_TAKES_BY=0
+
+page_resolve() {  # <key> [<reason>] [<by>]
+  local key=$1 reason=${2:-} by=${3:-} cli help
+  local -a args=(resolve "$key")
+  if [ "$RESOLVE_CAPS_PROBED" = 0 ]; then
+    RESOLVE_CAPS_PROBED=1
+    if cli=$(fm_quarterdeck_cli "$CONFIG"); then
+      help=$(fm_run_timed 20 "$cli" resolve --help 2>/dev/null) || help=''
+      case "$help" in *'--reason'*) RESOLVE_TAKES_REASON=1 ;; esac
+      case "$help" in *'--by'*) RESOLVE_TAKES_BY=1 ;; esac
+    fi
+  fi
+  [ "$RESOLVE_TAKES_REASON" != 1 ] || [ -z "$reason" ] || args+=(--reason "$(one_line "$reason" | cut -c1-300)")
+  [ "$RESOLVE_TAKES_BY" != 1 ] || [ -z "$by" ] || args+=(--by "$(one_line "$by" | cut -c1-128)")
+  page "${args[@]}"
+}
 
 page_ack() {  # <key>
   local cli
@@ -787,7 +806,7 @@ apply_answer() {  # <source-id> <sequence> <item-json>
             >/dev/null || die "cannot queue the priority notice for $task"
         fi
         record_result "$key" "released, but its queue priority could not be set ($(refusal_reason "$err")); firstmate will set it"
-        home_env "$SCRIPT_DIR/fm-quarterdeck.sh" settle "$task" "$occ" >/dev/null 2>&1 || true
+        home_env "$SCRIPT_DIR/fm-quarterdeck.sh" settle "$task" "$occ" --reason "captain released on Quarterdeck (priority pending)" --by captain >/dev/null 2>&1 || true
         return 0
       fi
       ! answer_needs_work "$action" "$answer" \
@@ -802,7 +821,7 @@ apply_answer() {  # <source-id> <sequence> <item-json>
         *) done_line='closed; your answer is recorded' ;;
       esac
       record_result "$key" "$done_line"
-      home_env "$SCRIPT_DIR/fm-quarterdeck.sh" settle "$task" "$occ" >/dev/null 2>&1 || true
+      home_env "$SCRIPT_DIR/fm-quarterdeck.sh" settle "$task" "$occ" --reason "$done_line" --by captain >/dev/null 2>&1 || true
       ;;
     *)
       reason=${outcome#*: }
@@ -828,10 +847,10 @@ apply_someday() {  # <item-json>
     printf 'Occurrence: %s\n' "$occ"
     [ -z "$answer" ] || [ "$answer" = "$SOMEDAY_ANSWER" ] || printf 'Captain note: %s\n' "$answer"
   } > "$tmp"
-  if err=$(home_env "$SCRIPT_DIR/fm-captain-hold.sh" park "$task" --decision-file "$tmp" 2>&1 >/dev/null); then
+  if err=$(home_env "$SCRIPT_DIR/fm-captain-hold.sh" park "$task" --decision-file "$tmp" --source "Quarterdeck" 2>&1 >/dev/null); then
     set_deferral "$key" deferred '' '' || true
     record_result "$key" "parked; it stays in the backlog and is not asked again"
-    home_env "$SCRIPT_DIR/fm-quarterdeck.sh" settle "$task" "$occ" >/dev/null 2>&1 || true
+    home_env "$SCRIPT_DIR/fm-quarterdeck.sh" settle "$task" "$occ" --reason "parked by captain on Quarterdeck" --by captain >/dev/null 2>&1 || true
   else
     record_failure "$item" "$(refusal_reason "$err")"
   fi
@@ -911,7 +930,7 @@ apply_notice_needs_answer() {  # <item-json>
   # Repeated delivery after conversion: never log a second miss or create a second question.
   if [ "$state" = "done" ]; then
     page_ack "$key" || true
-    page resolve "$key" || true
+    page_resolve "$key" "converted to a held question" quarterdeck || true
     rm -f -- "$(notice_retry_file "$notice")"
     return 0
   fi
@@ -965,7 +984,7 @@ apply_notice_needs_answer() {  # <item-json>
 
   # 3. Resolve the old notice only after the new question is held.
   if page_ack "$key"; then
-    if page resolve "$key"; then
+    if page_resolve "$key" "converted to a held question" quarterdeck; then
       printf 'done\n' > "$conv_file" || true
       rm -f -- "$(notice_retry_file "$notice")"
       return 0
@@ -1012,7 +1031,7 @@ apply_notice() {  # <item-json>
   fi
   if [ -n "$told" ] && page_ack "$key"; then
     record_result "$key" "$line"
-    if page resolve "$key"; then
+    if page_resolve "$key" "$line" captain; then
       rm -f -- "$file"
       return 0
     fi

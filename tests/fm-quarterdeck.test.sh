@@ -116,6 +116,13 @@ case "$cmd ${1:-}" in
     case "$caps" in *" result-text "*) printf '  --text <v>  the result line (required)\n' ;; esac
     printf '  --response <id>\n'
     exit 0 ;;
+  "resolve --help")
+    printf 'usage: firstmate-quarterdeck resolve <key>\n'
+    case "$caps" in *" resolve-reason "*)
+      printf '  --reason <v>  why the item was closed\n'
+      printf '  --by <v>      who closed the item\n'
+    ;; esac
+    exit 0 ;;
 esac
 save() { printf '%s\n' "$1" > "$store.tmp" && mv "$store.tmp" "$store"; }
 case "$cmd" in
@@ -278,7 +285,24 @@ case "$cmd" in
     save "$(jq -c --arg k "$k" --arg r "$r" --arg l "$t" 'map(if .key == $k then .result = $l
       | (if $r != "" then .resultResponse = $r else . end) else . end)' "$store")" ;;
   resolve)
-    save "$(jq -c --arg k "$1" 'map(if .key == $k then .status = "closed" | .closedBy = "session" else . end)' "$store")" ;;
+    k=$1; shift
+    r=''; by=''
+    while [ "$#" -gt 0 ]; do
+      case "$1" in
+        --reason)
+          case "$caps" in *" resolve-reason "*) ;; *) echo "error: unknown flag --reason for 'resolve'" >&2; exit 2 ;; esac
+          r=$2; shift 2 ;;
+        --by)
+          case "$caps" in *" resolve-reason "*) ;; *) echo "error: unknown flag --by for 'resolve'" >&2; exit 2 ;; esac
+          by=$2; shift 2 ;;
+        *) echo "error: unknown flag $1 for 'resolve'" >&2; exit 2 ;;
+      esac
+    done
+    save "$(jq -c --arg k "$k" --arg r "$r" --arg b "$by" 'map(if .key == $k then
+      .status = "closed"
+      | .closedBy = (if $b != "" then $b else "session" end)
+      | (if $r != "" then .closeReason = $r else . end)
+      else . end)' "$store")" ;;
   *) echo "unknown command $cmd" >&2; exit 2 ;;
 esac
 SH
@@ -2832,6 +2856,135 @@ SH
   pass "a waiting needs-answer conversion is left to the listener"
 }
 
+test_retire_passes_reason_and_by_when_supported_and_falls_back_otherwise() {
+  local home decision ev item key pr_url
+  home=$(page_home retire-reason)
+  decision="$home/decision.txt"
+  ev="$home/evidence.txt"
+  printf 'Go with option A.\n' > "$decision"
+  printf 'Condition cleared upstream; no choice left.\n' > "$ev"
+
+  # 1. Without resolve-reason capability: falls back to plain `resolve <key>`.
+  FAKE_QUARTERDECK_CAPS="" captain "$home" hold legacy-retire --title "Legacy retire" \
+    --reason "pick A or B" --repo sample --needs decision --option A --option B --recommend A >/dev/null \
+    || fail "hold legacy-retire failed"
+  : > "$home/page.log"
+  FAKE_QUARTERDECK_CAPS="" captain "$home" answer legacy-retire --decision-file "$decision" --source "captain chat" >/dev/null \
+    || fail "answer without resolve-reason capability failed"
+  item=$(page_item "$home" "fm:testhome:legacy-retire:1:$STAMP")
+  assert_equals "closed" "$(jq -r '.status' <<<"$item")" "legacy retire did not close item"
+  assert_equals "session" "$(jq -r '.closedBy' <<<"$item")" "legacy retire passed --by unexpectedly"
+  assert_not_contains "$(cat "$home/page.log")" "--reason" "legacy resolve was passed --reason"
+  assert_not_contains "$(cat "$home/page.log")" "--by" "legacy resolve was passed --by"
+
+  # 2. With resolve-reason capability: captain answer passes --by captain and --reason with source.
+  FAKE_QUARTERDECK_CAPS="resolve-reason" captain "$home" hold chat-retire --title "Chat retire" \
+    --reason "pick A or B" --repo sample --needs decision --option A --option B --recommend A >/dev/null \
+    || fail "hold chat-retire failed"
+  FAKE_QUARTERDECK_CAPS="resolve-reason" captain "$home" answer chat-retire --decision-file "$decision" --source "captain chat" >/dev/null \
+    || fail "answer with resolve-reason failed"
+  item=$(page_item "$home" "fm:testhome:chat-retire:1:$STAMP")
+  assert_equals "closed" "$(jq -r '.status' <<<"$item")" "chat-retire did not close item"
+  assert_equals "captain" "$(jq -r '.closedBy' <<<"$item")" "captain answer did not pass --by captain"
+  assert_contains "$(jq -r '.closeReason // ""' <<<"$item")" "captain chat" "captain answer did not pass source in --reason: $item"
+
+  # 3. Supervisor-initiated reconcile close passes supervisor name and evidence, never captain.
+  FAKE_QUARTERDECK_CAPS="resolve-reason" captain "$home" hold sup-retire --title "Sup retire" \
+    --reason "still needed?" --repo sample --needs decision --option Yes --option No --recommend No >/dev/null \
+    || fail "hold sup-retire failed"
+  FAKE_QUARTERDECK_CAPS="resolve-reason" captain "$home" reconcile close sup-retire --evidence-file "$ev" --by dispatcher >/dev/null \
+    || fail "supervisor reconcile close failed"
+  item=$(page_item "$home" "fm:testhome:sup-retire:1:$STAMP")
+  assert_equals "closed" "$(jq -r '.status' <<<"$item")" "sup-retire did not close item"
+  assert_equals "dispatcher" "$(jq -r '.closedBy' <<<"$item")" "reconcile close did not pass --by dispatcher"
+  assert_contains "$(jq -r '.closeReason // ""' <<<"$item")" "Condition cleared upstream" \
+    "reconcile close did not pass evidence in --reason: $item"
+
+  # 4. PR settlement passes the PR event cause and --by pr-settlement.
+  : > "$home/config/hold-pr-settle"
+  pr_url="https://github.com/example/repo/pull/42"
+  FAKE_QUARTERDECK_CAPS="resolve-reason" captain "$home" hold pr-retire --title "PR retire" \
+    --reason "wait for PR 42?" --repo sample --needs decision --option Merge --option Drop --recommend Merge >/dev/null \
+    || fail "hold pr-retire failed"
+  FAKE_QUARTERDECK_CAPS="resolve-reason" captain "$home" pr-policy pr-retire "$pr_url" merged close >/dev/null \
+    || fail "pr-policy failed"
+  mkdir -p "$home/data/pr-retire"
+  jq -n --arg url "$pr_url" '{
+    schema: "fm-contributions.v1",
+    task: "pr-retire",
+    records: [{
+      kind: "pr",
+      url: $url,
+      checked_at: "2026-01-02T04:00:00Z",
+      error: null,
+      retired: null,
+      verdict: null,
+      seen: [],
+      pending: [],
+      notified: [],
+      observation: {
+        state: "merged",
+        head: "0123456789abcdef0123456789abcdef01234567",
+        draft: false,
+        mergeable: "mergeable",
+        can_merge: true,
+        review_decision: "APPROVED",
+        checks: [],
+        reviews: [],
+        events: []
+      }
+    }]
+  }' > "$home/data/pr-retire/contributions.json"
+  FAKE_QUARTERDECK_CAPS="resolve-reason" captain "$home" settle-pr pr-retire "$pr_url" >/dev/null \
+    || fail "settle-pr failed"
+  item=$(page_item "$home" "fm:testhome:pr-retire:1:$STAMP")
+  assert_equals "closed" "$(jq -r '.status' <<<"$item")" "pr-retire did not close item"
+  assert_equals "pr-settlement" "$(jq -r '.closedBy' <<<"$item")" "PR settlement did not pass --by pr-settlement"
+  assert_contains "$(jq -r '.closeReason // ""' <<<"$item")" "PR merged: $pr_url (close)" \
+    "PR settlement did not pass PR cause in --reason: $item"
+
+  # 5. Supersede via sync passes "superseded by <new-key>" and probes resolve --help once.
+  FAKE_QUARTERDECK_CAPS="resolve-reason" captain "$home" hold super-call --title "Super call" \
+    --reason "old question?" --repo sample --needs decision --option A --option B --recommend A >/dev/null \
+    || fail "hold super-call failed"
+  (cd "$home" && tasks-axi unhold super-call >/dev/null) || fail "unhold super-call failed"
+  FM_CAPTAIN_HOLD_NOW=2026-01-03T03:04:05Z FAKE_QUARTERDECK_CAPS="resolve-reason" \
+    captain "$home" hold super-call --reason "new question?" --needs decision --option C --option D --recommend C >/dev/null \
+    || fail "re-hold super-call failed"
+  : > "$home/page.log"
+  FAKE_QUARTERDECK_CAPS="resolve-reason" quarterdeck "$home" sync || fail "sync for supersede failed"
+  key="fm:testhome:super-call:1:$STAMP"
+  item=$(page_item "$home" "$key")
+  assert_equals "closed" "$(jq -r '.status' <<<"$item")" "sync did not retire superseded card"
+  assert_equals "testhome" "$(jq -r '.closedBy' <<<"$item")" "supersede did not pass home id in --by"
+  assert_contains "$(jq -r '.closeReason // ""' <<<"$item")" "superseded by fm:testhome:super-call:1:20260103030405" \
+    "supersede did not pass new key in --reason: $item"
+  assert_equals "1" "$(grep -c '^resolve --help$' "$home/page.log")" \
+    "sync probed resolve --help more than once: $(cat "$home/page.log")"
+
+  # 6. Sync fallback after a missed settle reads the recorded resolution block.
+  FAKE_QUARTERDECK_CAPS="resolve-reason" captain "$home" hold sync-rec --title "Sync rec" \
+    --reason "still open?" --repo sample --needs decision --option Yes --option No --recommend No >/dev/null \
+    || fail "hold sync-rec failed"
+  # Close via reconcile while temporarily keeping the .rec file so sync must retire it.
+  cp "$home/state/quarterdeck/items/sync-rec.1.$STAMP.rec" "$home/saved-sync-rec.rec"
+  FAKE_QUARTERDECK_CAPS="resolve-reason" captain "$home" reconcile close sync-rec --evidence-file "$ev" --by review-mate >/dev/null \
+    || fail "reconcile sync-rec failed"
+  # Simulate missed settle: restore open status in page store and .rec file, then run sync.
+  jq -c --arg k "fm:testhome:sync-rec:1:$STAMP" \
+    'map(if .key == $k then .status = "open" | del(.closeReason, .closedBy) else . end)' \
+    "$home/page.json" > "$home/page.json.tmp" && mv "$home/page.json.tmp" "$home/page.json"
+  cp "$home/saved-sync-rec.rec" "$home/state/quarterdeck/items/sync-rec.1.$STAMP.rec"
+  FAKE_QUARTERDECK_CAPS="resolve-reason" quarterdeck "$home" sync || fail "sync fallback failed"
+  item=$(page_item "$home" "fm:testhome:sync-rec:1:$STAMP")
+  assert_equals "closed" "$(jq -r '.status' <<<"$item")" "sync fallback did not close card"
+  assert_equals "review-mate" "$(jq -r '.closedBy' <<<"$item")" "sync fallback did not preserve Reconciled by"
+  assert_contains "$(jq -r '.closeReason // ""' <<<"$item")" "Condition cleared upstream" \
+    "sync fallback did not preserve reconciliation evidence: $item"
+
+  pass "retire passes --reason and --by for answer, reconcile, PR settlement, supersede, and sync fallback, and falls back when unsupported"
+}
+
 test_suite_wrote_nothing_outside_temp_quarterdeck_home() {
   local err qd_files
   if ! err=$(check_no_writes_outside_quarterdeck_home "$QUARTERDECK_HOME" "$GUARD_LOG" \
@@ -2915,4 +3068,5 @@ test_only_one_of_many_simultaneous_claims_wins
 test_a_separate_ledger_isolates_every_page_command
 test_needs_answer_button_converts_notice_once
 test_needs_answer_conversion_is_not_run_by_the_dispatcher
+test_retire_passes_reason_and_by_when_supported_and_falls_back_otherwise
 test_suite_wrote_nothing_outside_temp_quarterdeck_home

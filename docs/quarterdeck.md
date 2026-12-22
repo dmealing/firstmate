@@ -44,7 +44,7 @@ To test the hold scripts in a throwaway home, export `QUARTERDECK_HOME` as a tem
 
 Firstmate uses only the Quarterdeck command's AXI interface: its `--json` output and exit codes.
 It never reads or writes Quarterdeck's own files and never calls its HTTP API.
-It reads the command's `add --help` once per run and passes only the flags the command declares, so the same firstmate works with today's Quarterdeck command and starts using action items, standard answers, snoozing, and raised times as soon as the command offers them.
+It reads the command's `add --help` and `resolve --help` once per run and passes only the flags the command declares, so the same firstmate works with today's Quarterdeck command and starts using action items, standard answers, snoozing, raised times, and `--reason`/`--by` on `resolve` as soon as the command offers them.
 
 ## Items
 
@@ -90,8 +90,9 @@ The Quarterdeck command has no separate context field yet, so the block lives in
   Put the question itself in `--reason`, and when there are several questions run `hold` once per question with its own task id, options, and recommendation, passing `--separate-question` when they share an origin.
   Repeating an already-open captain hold keeps working without those flags, and older undeclared captain holds stay on Quarterdeck.
   Paused or queued work that asks nothing of the captain uses `bin/fm-captain-hold.sh pause`, which holds it as `parked` and never publishes to Quarterdeck.
-- Every resolution that publishes a `resolved` parent line settles the item: an answer from any channel, `park`, PR settlement, and both reconcile outcomes that close the call.
-  Settling acknowledges an answered item first, then resolves it.
+- Every resolution that publishes a `resolved` parent line settles the item: an answer from any channel (recorded with its source), `park`, PR settlement, and a `reconcile close` (board-requested or supervisor-initiated with `--by <supervisor>`).
+  An open captain card ends only by the captain's recorded answer or a recorded reconcile, PR settlement, or a superseding hold; `bin/fm-tasks-axi.sh unhold|done` and `bin/fm-send.sh --resolve-key` refuse while such a card is open.
+  Settling acknowledges an answered item first, then resolves it, passing `--reason` and `--by` when `resolve --help` declares them.
 - `reconcile note` refreshes the item so the re-check shows, and replaces its result line with `still open (checked <date>): <note>`.
 
 The supervision cycle runs `sync` about once a minute, detached from the cycle itself.

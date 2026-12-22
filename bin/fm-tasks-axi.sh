@@ -48,6 +48,11 @@
 #     the task record, status file, and inbox that go with the row - which such
 #     a row would lack, counting as live work nobody is doing that nothing
 #     later would notice (`start <id>` stays a documented direct transition);
+#   - `unhold` or `done` (or its `close` alias) on a task under an open captain
+#     hold (`state != done` and `hold_kind = captain`), leaving everything
+#     unchanged and printing the exact `bin/fm-captain-hold.sh` answer or
+#     reconcile command to use; a pause hold (`hold_kind = parked`) that asks
+#     nothing is unaffected;
 #   - a data directory that cannot be resolved, or whose backend configuration
 #     cannot be read (bin/fm-tasks-axi-lib.sh owns that diagnostic);
 #   - a markdown `<data>/backlog.md` that is itself a symlink, because the
@@ -141,6 +146,70 @@ if [ -n "$FM_BACKLOG_AXI_FILE" ]; then
   if [ -L "$FM_BACKLOG_AXI_FILE" ]; then
     fail "$FM_BACKLOG_AXI_FILE is a symlink; a tasks-axi write would replace it with a regular file and fork the backlog - make it this home's real file"
   fi
+fi
+
+# Guard unhold and done (and its close alias) against silently ending an open
+# captain hold. Pause holds (hold_kind = parked) and already-closed tasks pass
+# through unchanged.
+case "${1:-}" in
+  unhold|done|close)
+    guard_cmd=$1
+    guard_help=0
+    guard_id=''
+    guard_skip_next=0
+    guard_after_dash=0
+    guard_idx=0
+    for arg in "${ARGS[@]+"${ARGS[@]}"}"; do
+      guard_idx=$((guard_idx + 1))
+      [ "$guard_idx" -gt 1 ] || continue
+      if [ "$guard_skip_next" = 1 ]; then
+        guard_skip_next=0
+        continue
+      fi
+      if [ "$guard_after_dash" = 1 ]; then
+        [ -n "$guard_id" ] || guard_id=$arg
+        continue
+      fi
+      case "$arg" in
+        -h|--help)
+          guard_help=1
+          break
+          ;;
+        --)
+          guard_after_dash=1
+          ;;
+        --pr|--report|--note|--keep|--backend)
+          guard_skip_next=1
+          ;;
+        -*)
+          ;;
+        *)
+          [ -n "$guard_id" ] || guard_id=$arg
+          ;;
+      esac
+    done
+    if [ "$guard_help" = 0 ] && [ -n "$guard_id" ]; then
+      guard_open=0
+      if fm_backlog_row_probe "$DATA" "$guard_id"; then
+        guard_state=${FM_BACKLOG_ROW_STATE%% *}
+        if [ "$guard_state" != "done" ] && [ "$FM_BACKLOG_ROW_HOLD_KIND" = captain ]; then
+          guard_open=1
+        fi
+      elif [ "$FM_BACKLOG_ROW_RESULT" != not_found ]; then
+        if [ -z "$FM_BACKLOG_AXI_FILE" ] || [ -e "$FM_BACKLOG_AXI_FILE" ]; then
+          fail "cannot check whether $guard_id has an open captain hold: ${FM_BACKLOG_ROW_ERROR:-backlog probe failed}"
+        fi
+      fi
+      if [ "$guard_open" = 1 ]; then
+        guard_release=''
+        [ "$guard_cmd" != unhold ] || guard_release=1
+        fail "$(fm_captain_hold_open_refusal "$guard_id" "$guard_release")"
+      fi
+    fi
+    ;;
+esac
+
+if [ -n "$FM_BACKLOG_AXI_FILE" ]; then
   export TASKS_AXI_FILE="$FM_BACKLOG_AXI_FILE"
 else
   unset TASKS_AXI_FILE

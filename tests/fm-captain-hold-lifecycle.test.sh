@@ -2908,6 +2908,70 @@ test_pause_holds_as_parked_without_parent_channel_or_resolution() {
   pass "pause holds open work as parked without recording a resolution or publishing on the parent channel"
 }
 
+test_supervisor_initiated_reconcile_close_and_answer_source() {
+  local home ev ans out rc show
+  home=$(make_home supervisor-reconcile)
+  tasks_in "$home" add sup-moot "Captain call: moot by evidence" --repo sample >/dev/null
+  tasks_in "$home" add chat-ans "Captain call: answered in chat" --repo sample >/dev/null
+  run_captain "$home" hold sup-moot --reason "need decision on X?" >/dev/null
+  run_captain "$home" hold chat-ans --reason "pick A or B?" >/dev/null
+  ev="$home/sup-evidence.txt"
+  printf 'Upstream PR #99 already landed the change, making this choice moot.\n' > "$ev"
+  ans="$home/chat-answer.txt"
+  printf 'Go with option A.\n' > "$ans"
+
+  # Bare reconcile close without a pending request still refuses and points to --by.
+  set +e
+  out=$(run_captain "$home" reconcile close sup-moot --evidence-file "$ev" 2>&1)
+  rc=$?
+  set -e
+  [ "$rc" -ne 0 ] || fail "bare reconcile close succeeded without a pending request"
+  assert_contains "$out" "--by <supervisor>" "refusal did not mention --by <supervisor>: $out"
+
+  # --by captain is refused (case-insensitive) so a reconcile can never claim captain authority.
+  for actor in captain Captain CAPTAIN; do
+    set +e
+    out=$(run_captain "$home" reconcile close sup-moot --evidence-file "$ev" --by "$actor" 2>&1)
+    rc=$?
+    set -e
+    [ "$rc" -ne 0 ] || fail "reconcile close accepted --by $actor"
+    assert_contains "$out" "never the captain" "refusal for --by $actor did not explain the boundary: $out"
+  done
+
+  # Supervisor-initiated reconcile close works without a prior board request and
+  # records under the supervisor's name, never as the captain's words.
+  out=$(run_captain "$home" reconcile close sup-moot --evidence-file "$ev" --by firstmate) \
+    || fail "supervisor-initiated reconcile close failed: $out"
+  assert_contains "$out" "reconciled: sup-moot" "unexpected reconcile output: $out"
+  show=$(tasks_in "$home" show sup-moot --full)
+  assert_contains "$show" "state: done" "supervisor-initiated reconcile did not close the task"
+  assert_contains "$show" "Resolution mode: reconciled" "missing reconciled resolution mode"
+  assert_contains "$show" "Reconciled by: firstmate" "missing supervisor actor record: $show"
+  assert_contains "$show" "Reconciliation evidence:" "missing reconciliation evidence label"
+  assert_contains "$show" "Upstream PR #99 already landed" "missing evidence body"
+  case "$show" in
+    *"Captain decision:"*) fail "supervisor reconcile wrote a Captain decision block" ;;
+    *"Selected answer:"*) fail "supervisor reconcile wrote a Selected answer line" ;;
+  esac
+
+  # Exact replay is idempotent; changed evidence and answer-replay refuse.
+  run_captain "$home" reconcile close sup-moot --evidence-file "$ev" --by firstmate >/dev/null \
+    || fail "supervisor-initiated reconcile replay failed"
+  printf 'Different evidence.\n' > "$home/other-ev.txt"
+  ! run_captain "$home" reconcile close sup-moot --evidence-file "$home/other-ev.txt" --by firstmate >/dev/null 2>&1 \
+    || fail "changed evidence replayed on closed reconciled task"
+  ! run_captain "$home" answer sup-moot --decision-file "$ev" >/dev/null 2>&1 \
+    || fail "answer replayed on supervisor-reconciled task"
+
+  # Direct answer with --source records Answer source:.
+  run_captain "$home" answer chat-ans --decision-file "$ans" --source "captain chat" >/dev/null \
+    || fail "answer --source failed"
+  show=$(tasks_in "$home" show chat-ans --full)
+  assert_contains "$show" "Answer source: captain chat" "answer --source did not record Answer source: $show"
+  assert_contains "$show" "Captain decision:" "answer --source lost Captain decision label"
+  pass "supervisor-initiated reconcile close records evidence under supervisor name and answer --source records provenance"
+}
+
 test_drain_only_probe_keeps_the_divergence_howto_for_the_real_drain
 test_answer_words_are_opt_in
 test_hold_reason_round_trips_awkward_characters
@@ -2935,6 +2999,7 @@ test_bound_channel_answers_close_at_answer_time
 test_reconcile_never_closes_through_the_keyed_answer_intake
 test_normal_answers_retire_pending_reconcile_requests
 test_reconcile_closes_with_evidence_or_keeps_the_call_open
+test_supervisor_initiated_reconcile_close_and_answer_source
 test_reconcile_outcomes_retry_partial_failures_once
 test_unbound_source_closes_no_hold
 test_legacy_identities_keep_working
