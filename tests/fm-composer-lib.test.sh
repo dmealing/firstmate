@@ -198,7 +198,7 @@ test_matrix_claude_named_session_titled_rule() {
   # Herdr gives no cursor, so before the titled rule was recognized the
   # cursorless path saw only the lower rule, read the idle composer `unknown`,
   # and the away-mode injector deferred every escalation on a named primary.
-  local rule titled multi idle ghost typed out claude_idle pi_idle
+  local rule titled multi idle idle_multi ghost typed out claude_idle pi_idle
   claude_idle=$(printf 'claude\tidle'); pi_idle=$(printf 'pi\tidle')
   rule='────────────────────────────────'
   titled='─────────────────────── Andrew ─'
@@ -208,9 +208,13 @@ test_matrix_claude_named_session_titled_rule() {
   assert_screen "named claude idle on cmux/orca" empty "$CAPS_PLAIN" "$idle"
   assert_screen "named claude idle on tmux" empty "$CAPS_TMUX" "$idle" 2 "$claude_idle"
   # A multiword session name renders the same way, at the same width.
+  # Built in parallel with $idle rather than via "${idle/"$titled"/"$multi"}":
+  # on bash 3.2, nesting quoted pattern/replacement inside ${var/.../...}
+  # leaves the inner quote characters as literal bytes in the result.
   multi='────────────────── Andrew Chen ─'
+  idle_multi="transcript line"$'\n'"$multi"$'\n'"❯$NBSP"$'\n'"$rule"$'\n  ⏵⏵ auto mode on (shift+tab to cycle)'
   assert_screen "multiword named claude idle on herdr" empty "$CAPS_STYLED" \
-    "${idle/"$titled"/"$multi"}" '' "$claude_idle"
+    "$idle_multi" '' "$claude_idle"
   assert_screen "multiword named claude typed on herdr" pending "$CAPS_STYLED" \
     "transcript line"$'\n'"$multi"$'\n'"❯ fix the login bug"$'\n'"$rule" '' "$claude_idle"
   # Claude's prompt suggestion is dim ghost text, not input.
@@ -1830,7 +1834,7 @@ test_composer_widening_is_kiro_only() {
 # agy draws `>`, a shell glyph, between two rules. Only a caller naming the
 # harness reads it as a composer, and only with agy's own footer under it.
 test_agy_composer_is_read_only_under_the_agy_scope() {
-  local FM_COMPOSER_HARNESS=agy screen tmux_screen
+  local FM_COMPOSER_HARNESS=agy screen tmux_screen held='' printed
   screen=$(agy_screen "$(agy_composer_row)")
   assert_screen 'agy idle placeholder' empty "$CAPS_STYLED_NOID" "$screen"
   tmux_screen=${screen//38;5;8m/90m}
@@ -1852,6 +1856,15 @@ test_agy_composer_is_read_only_under_the_agy_scope() {
   assert_screen 'a dialog below a stale agy draft' unknown "$CAPS_STYLED_NOID" \
     "$(agy_screen "$(agy_composer_row '/quit')")"$'\n  Do you want to proceed?'
   assert_screen 'a bare shell prompt' unknown "$CAPS_STYLED_NOID" '>'
+  printed=$(fm_composer_extract_selected_content styled=0 "$(agy_screen '> held draft' '')" held) \
+    || fail 'agy draft: reading the content into a variable failed'
+  [ "$printed" = '' ] || fail "agy draft: a read into a variable must print nothing, got '$printed'"
+  fm_composer_extract_selected_content styled=0 "$(agy_screen '> held draft' '')" held \
+    || fail 'agy draft: reading the content into a variable failed'
+  [ "$held" = 'held draft' ] || fail "agy draft: expected 'held draft' in the variable, got '$held'"
+  if fm_composer_extract_selected_content styled=0 '>' held; then
+    fail 'an unproven agy screen must fail a read into a variable'
+  fi
   FM_COMPOSER_HARNESS=
   assert_screen 'the same screen with no harness named' unknown "$CAPS_STYLED_NOID" "$screen"
   pass 'agy composer: empty, pending, and unproven under the agy scope only'

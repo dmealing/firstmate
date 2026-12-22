@@ -953,6 +953,8 @@ FM_HOME="${FM_HOME:-${FM_ROOT_OVERRIDE:-$FM_ROOT}}"
 . "$SCRIPT_DIR/fm-tasks-axi-lib.sh"
 # shellcheck source=bin/fm-backlog-transition-lib.sh
 . "$SCRIPT_DIR/fm-backlog-transition-lib.sh"
+# shellcheck source=bin/fm-watch-doorbell.sh
+. "$SCRIPT_DIR/fm-watch-doorbell.sh"
 
 resolve_directory_input() {
   local name=$1 path=$2 resolved raw_bytes
@@ -3424,7 +3426,7 @@ launch_template() {
     if [ "$kind" = secondmate ]; then
       printf '%s' 'codex __MODELFLAG____EFFORTFLAG____CODEXAPPROVALFLAG__ "$(__OPINPUT__ encode launch-brief < __BRIEF__)"'
     else
-      printf '%s' 'codex __MODELFLAG____EFFORTFLAG____CODEXAPPROVALFLAG__ --disable hooks -c "notify=[\"bash\",\"-c\",\"touch __TURNEND__\"]" "$(__OPINPUT__ encode launch-brief < __BRIEF__)"'
+      printf '%s' 'codex __MODELFLAG____EFFORTFLAG____CODEXAPPROVALFLAG__ --disable hooks -c __CODEXNOTIFY__ "$(__OPINPUT__ encode launch-brief < __BRIEF__)"'
     fi
     ;;
   opencode) printf '%s' 'OPENCODE_CONFIG_CONTENT='\''{"permission":{"*":"allow"}__EFFORTFLAG__}'\'' __OPENCODEBIN__ __MODELFLAG__--prompt "$(__OPINPUT__ encode launch-brief < __BRIEF__)"' ;;
@@ -6134,7 +6136,7 @@ EOF
       validate_spawn_worktree "treehouse get --lease" "$WT (leased to $ID)"
       HC_CWD=$WT
     fi
-    HC_TERMINAL=$(fm_backend_hc_create_task "$HC_SES" "$W" "$HC_CWD") || exit 1
+    HC_TERMINAL=$(fm_backend_hc_create_task "$HC_SES" "$W" "$HC_CWD" "$PROJ_ABS") || exit 1
     T="$HC_SES:$HC_TERMINAL"
     ;;
   orca)
@@ -7224,6 +7226,9 @@ if [ "$RELAUNCH" -eq 1 ]; then
     echo "error: could not retire $RELAUNCH_PRIOR_HARNESS wiring for task $ID; refusing to arm the replacement" >&2
     exit 1
   }
+  # A replacement agent ends any fm-control exit park, so its own later death
+  # is reported rather than absorbed as that earlier deliberate stop.
+  rm -f "$STATE/$ID.control-parked"
 fi
 if [ "$HARNESS" = polytoken ] && [ "$RAW_LAUNCH" -eq 0 ]; then
   fm_polytoken_require_hooks_free "$WT" || exit 1
@@ -7313,6 +7318,12 @@ if [ "$KIND" = secondmate ]; then
     esac
   fi
 fi
+case "$WIRING_HARNESS" in
+  pi|pi-signed|omp|opencode)
+    turnend_hook_cmd=$(fm_watcher_doorbell_shell_cmd "$FM_ROOT/bin/fm-watch-doorbell.sh" "$STATE_REAL" "$CONFIG" "$TURNEND")
+    turnend_hook_js="\"$(json_escape "$turnend_hook_cmd")\""
+    ;;
+esac
 BUSY_GEN=
   case "$WIRING_HARNESS" in
   codex*)
@@ -7593,7 +7604,7 @@ const busyEvent = (state, event) =>
   });
 const touchTurnEnded = () =>
   new Promise((resolve) => {
-    execFile("touch", ["$TURNEND"], () => resolve());
+    execFile("/bin/sh", ["-c", $turnend_hook_js], () => resolve());
   });
 const eventType = (event) => event && (event.type || event.name) || "";
 const eventProperties = (event) => event && (event.properties || event.data) || {};
@@ -7723,7 +7734,7 @@ export const FmBusyState = async () => {
       }
       if (notifyTurnEnd) {
         await new Promise((resolve) => {
-          execFile("touch", ["$TURNEND"], () => resolve());
+          execFile("/bin/sh", ["-c", $turnend_hook_js], () => resolve());
         });
       }
     }
@@ -7780,7 +7791,8 @@ const fmRoot = $(perl -MJSON::PP -MEncode=decode_utf8 -e 'print encode_json(deco
 const stateReal = $(perl -MJSON::PP -MEncode=decode_utf8 -e 'print encode_json(decode_utf8($ARGV[0]))' -- "$STATE_REAL");
 const taskId = $(perl -MJSON::PP -MEncode=decode_utf8 -e 'print encode_json(decode_utf8($ARGV[0]))' -- "$ID");
 const busyGen = $(perl -MJSON::PP -MEncode=decode_utf8 -e 'print encode_json(decode_utf8($ARGV[0]))' -- "$BUSY_GEN");
-const turnEndFile = $(perl -MJSON::PP -MEncode=decode_utf8 -e 'print encode_json(decode_utf8($ARGV[0]))' -- "$TURNEND");
+const configDir = $(perl -MJSON::PP -MEncode=decode_utf8 -e 'print encode_json(decode_utf8($ARGV[0]))' -- "$CONFIG");
+const turnEndHook = $turnend_hook_js;
 EOF
     cat >>"$STATE/$ID.pi-ext.ts" <<'EOF'
 const TEXT_EDIT_REPROMPT =
@@ -7836,7 +7848,7 @@ const busyEvent = (state: string, event: string) =>
     execFile(fmRoot + "/bin/fm-busy-event.sh", [
       "apply", stateReal, taskId, state,
       "--gen", busyGen, "--source", "pi-ext", "--event", event,
-    ], () => resolve());
+    ], { env: { ...process.env, FM_CONFIG_OVERRIDE: configDir } }, () => resolve());
   });
 export default function (pi: any) {
   let checkedExclusions = false;
@@ -7934,13 +7946,13 @@ export default function (pi: any) {
         textEditRepromptConsumed = true;
         textEditRepromptTimer = setTimeout(() => {
           textEditRepromptTimer = undefined;
-          execFile("touch", [turnEndFile]);
+          execFile("/bin/sh", ["-c", turnEndHook]);
           void busyEvent("idle", "agent-settled");
         }, TEXT_EDIT_REPROMPT_START_MS);
         pi.sendUserMessage(TEXT_EDIT_REPROMPT, { deliverAs: "followUp" });
         return;
       }
-      if (notifyTurnEnd) execFile("touch", [turnEndFile]);
+      if (notifyTurnEnd) execFile("/bin/sh", ["-c", turnEndHook]);
     }
     return busyEvent("idle", "agent-settled");
   });
@@ -7950,7 +7962,7 @@ export default function (pi: any) {
       return;
     }
     pendingTextEditReprompt = false;
-    if (notifyTurnEnd) execFile("touch", [turnEndFile]);
+    if (notifyTurnEnd) execFile("/bin/sh", ["-c", turnEndHook]);
   });
   // A native harness can make progress inside one Pi turn. This separate
   // marker prevents false wedge alarms without fabricating a completed turn.
@@ -7992,7 +8004,7 @@ const busyEvent = (state: string, event: string) =>
     execFile("$FM_ROOT/bin/fm-busy-event.sh", [
       "apply", "$STATE_REAL", "$ID", state,
       "--gen", "$BUSY_GEN", "--source", "omp-ext", "--event", event,
-    ], () => resolve());
+    ], { env: { ...process.env, FM_CONFIG_OVERRIDE: "$(json_escape "$CONFIG")" } }, () => resolve());
   });
 export default function (pi: any) {
   pi.on("agent_start", () => busyEvent("busy", "agent-start"));
@@ -8000,7 +8012,7 @@ export default function (pi: any) {
     if (event && event.willContinue === true) return;
     return busyEvent("idle", "agent-end");
   });
-  pi.on("turn_end", () => { if (notifyTurnEnd) execFile("touch", ["$TURNEND"]); });
+  pi.on("turn_end", () => { if (notifyTurnEnd) execFile("/bin/sh", ["-c", $turnend_hook_js]); });
 }
 EOF
     ;;
@@ -8039,7 +8051,7 @@ EOF
     umask 077
     auth_file=$(mktemp "$GROK_AUTH_DIR/fm.XXXXXXXXXXXX")
     umask "$old_umask"
-    printf '%s\n' "$TURNEND" >"$auth_file"
+    printf '%s\n%s\n%s\n' "$TURNEND" "$FM_ROOT/bin/fm-watch-doorbell.sh" "$CONFIG" >"$auth_file"
     printf '%s\n' "${auth_file##*/}" >"$STATE/$ID.grok-turnend-token"
     sq_grok_auth_dir=$(shell_quote "$GROK_AUTH_DIR")
     cat >"$GROK_HOOKS_DIR/fm-turn-end.sh" <<EOF
@@ -8055,9 +8067,25 @@ IFS= read -r -n 256 first < "\$p" 2>/dev/null || [ -n "\$first" ] || exit 0
 case "\$first" in token=*) token=\${first#token=} ;; *) exit 0 ;; esac
 case "\$token" in fm.????????????) : ;; *) exit 0 ;; esac
 case "\$token" in *[!A-Za-z0-9._-]*) exit 0 ;; esac
-t=\$(cat "\$auth_dir/\$token" 2>/dev/null) || exit 0
+t=
+doorbell=
+cfg_dir=
+{
+  IFS= read -r t || [ -n "\$t" ] || exit 0
+  IFS= read -r doorbell || true
+  IFS= read -r cfg_dir || true
+} < "\$auth_dir/\$token" 2>/dev/null || exit 0
 case "\$t" in /*.turn-ended) : ;; *) exit 0 ;; esac
-touch "\$t" 2>/dev/null || true
+touch "\$t" 2>/dev/null || exit 0
+state_dir=\${t%/*}
+[ -n "\$cfg_dir" ] || exit 0
+case "\$doorbell" in
+  /*/fm-watch-doorbell.sh)
+    if [ -r "\$doorbell" ]; then
+      . "\$doorbell" >/dev/null 2>&1 && fm_watcher_ring_doorbell "\$state_dir" "\$cfg_dir" >/dev/null 2>&1 || true
+    fi
+    ;;
+esac
 exit 0
 EOF
     chmod +x "$GROK_HOOKS_DIR/fm-turn-end.sh"
@@ -8131,7 +8159,7 @@ EOF
     umask 077
     auth_file=$(mktemp "$KIMI_AUTH_DIR/fm.XXXXXXXXXXXX")
     umask "$old_umask"
-    printf '%s\n' "$TURNEND" >"$auth_file"
+    printf '%s\n%s\n%s\n' "$TURNEND" "$FM_ROOT/bin/fm-watch-doorbell.sh" "$CONFIG" >"$auth_file"
     printf '%s\n' "${auth_file##*/}" >"$STATE/$ID.kimi-turnend-token"
     printf 'token=%s\n' "${auth_file##*/}" >"$WT/.fm-kimi-turnend"
     exclude_path '.fm-kimi-turnend'
@@ -8606,6 +8634,14 @@ if [ "$HARNESS" = rovo ]; then
   }
   LAUNCH=${LAUNCH//__ROVOCONFIGOVERRIDE__/$ROVOCONFIGOVERRIDE}
 fi
+case "$LAUNCH" in
+*__CODEXNOTIFY__*)
+  codex_doorbell_cmd=$(fm_watcher_doorbell_shell_cmd "$FM_ROOT/bin/fm-watch-doorbell.sh" "$STATE_REAL" "$CONFIG" "$TURNEND")
+  codex_notify_toml="notify=[\"bash\",\"-c\",\"$(json_escape "$codex_doorbell_cmd")\"]"
+  sq_codexnotify=$(shell_quote "$codex_notify_toml")
+  LAUNCH=${LAUNCH//__CODEXNOTIFY__/$sq_codexnotify}
+  ;;
+esac
 LAUNCH=${LAUNCH//__BRIEF__/$sq_brief}
 LAUNCH=${LAUNCH//__TURNEND__/$sq_turnend}
 LAUNCH=${LAUNCH//__PIEXT__/$sq_piext}
