@@ -115,7 +115,16 @@
 #                          silent stream crossed the bound), for human
 #                          inspection only - never an automatic interrupt,
 #                          signal, or restart of the worker or its
-#                          tool process.
+#                          tool process. The one automatic exception is the
+#                          agy idle-at-prompt stall (agy_idle_stall_tick): a
+#                          worker on the agy harness idle at its prompt while
+#                          its own last status record still claims work is
+#                          going gets exactly one automatic Enter nudge per
+#                          idle episode, recorded on disk so a restart does
+#                          not repeat it, and one escalation wake through this
+#                          same stale reason if it stays idle through the
+#                          nudge's grace - still never an interrupt, signal,
+#                          or restart of the worker or its tool process.
 #                          At escalation time a T3 Code thread whose shared
 #                          classification still reads running resets the timer
 #                          while its latest turn boundary is under
@@ -456,6 +465,12 @@ TURNEND_CHURN_ABSORB_SECS=${FM_TURNEND_CHURN_ABSORB_SECS:-900}  # longest a task
 # daemon owns triage, so this watcher reverts to one-shot (enqueue + exit on every
 # wake) and never double-triages - and never runs the costly provably-working read.
 STALE_ESCALATE_SECS=${FM_STALE_ESCALATE_SECS:-240}  # idle secs before a provably-working stale escalates as a possible wedge
+# Grace between the one automatic nudge of a stalled agy worker and the single
+# escalation that follows if it is still idle: the nudge's Enter has this long
+# to visibly wake the agent before the watcher's owned episode escalates
+# (agy_idle_stall_tick below).
+AGY_IDLE_NUDGE_GRACE_SECS=${FM_AGY_IDLE_NUDGE_GRACE_SECS:-120}
+case "$AGY_IDLE_NUDGE_GRACE_SECS" in ''|*[!0-9]*|0) AGY_IDLE_NUDGE_GRACE_SECS=120 ;; esac
 # A busy pane is unconditional proof of liveness with no built-in duration bound,
 # so a hung foreground call can remain hidden even while its rendered busy
 # footer changes every poll. BUSY_TURN_MAX_SECS bounds how long any busy pane
@@ -3649,6 +3664,101 @@ surface_nonterminal_stale() {  # <window> <hash> [dialog-name]
   wake "$reason"
 }
 
+# --- agy idle-at-prompt stall: one automatic nudge, then one escalation ------
+#
+# The captain-reported shape: an Antigravity (agy) worker launched a background
+# job, fell idle at its prompt waiting on it, and its own last status record
+# still claims work is going. The pane is then exactly as quiet as a finished
+# or deliberately waiting worker, and agy exposes no hook surface at all, so
+# the busy contract has no semantic source for it - bin/fm-busy-lib.sh's
+# rendered-tail fallback is the only idle/busy signal - and the stale path's
+# ordinary deferrals can read the quiet as progress. This tick is the one
+# automatic first response the pattern gets. It decides only from structured
+# state: the stale path's own idle proof (two consecutive identical pane
+# captures with the busy contract not reporting busy), the last status record's
+# verb, and the age of the nudge record. It never matches words on the screen
+# to work out meaning.
+#
+# A worker whose last record is a declared pause, done, blocked, failed, or an
+# open question is waiting on purpose and is never nudged: those records are
+# captain-relevant or declared waits, so the stale path routes them through the
+# terminal or declared-wait handling before this tick, and a `working:` claim
+# is the only verb that arms it. A recognised blocking dialog is a prompt owed
+# an answer, not an idle prompt, and the ordinary stale handling keeps it.
+#
+# One nudge per idle episode: the Enter is sent once and recorded in
+# state/.agy-nudge-<key>, so a watcher restart does not repeat it. The record
+# is episode-scoped like the model-stream episode marker - cleared wherever the
+# pane leaves the stale path - so the next idle episode earns a fresh nudge. If
+# the worker is still idle AGY_IDLE_NUDGE_GRACE_SECS after the nudge, the tick
+# escalates once through the same stale wake every stale pane escalates through
+# and records that in state/.agy-nudge-escalated-<key>; later polls stay owned
+# by the record instead of waking again. The nudge is a wake, not an interrupt,
+# signal, or restart: it is the one automatic action this pattern ever takes.
+agy_idle_stall_tick() {  # <window> <task> <kind> <dialog> -> 0 owned, 1 stands down
+  local win=$1 task=$2 kind=$3 dialog=${4-}
+  local key backend label last verb marker escalated nudged now age reason
+  case "$kind" in ship|scout) ;; *) return 1 ;; esac
+  [ "$(window_harness "$win")" = agy ] || return 1
+  [ -n "$task" ] || return 1
+  [ -z "$dialog" ] || return 1
+  # The worker's own last record must still claim work is going; every other
+  # record - a declared pause, a terminal status, a supervisor line, or no
+  # record at all - is waiting on purpose or outside this pattern.
+  last=$(last_status_line "$STATE/$task.status")
+  status_line_verb "$last" verb
+  [ "$verb" = working ] || return 1
+  key=$(window_key "$win")
+  marker="$STATE/.agy-nudge-$key"
+  escalated="$STATE/.agy-nudge-escalated-$key"
+  fm_epoch_seconds_to now
+  if [ ! -e "$marker" ]; then
+    # First idle spell of this episode: send the one automatic nudge. A send
+    # that fails stands the tick down so the ordinary stale handling reports
+    # the pane this poll instead of losing it behind a nudge that never landed.
+    backend=$(window_backend "$win")
+    label=$(window_label "$win")
+    if ! fm_backend_send_key "$backend" "$win" Enter "$label" >/dev/null 2>&1; then
+      triage_log "agy idle-at-prompt nudge could not be sent for $win ($backend); ordinary stale handling stands in"
+      return 1
+    fi
+    if ! { printf '%s\n' "$now" > "$marker"; } 2>/dev/null; then
+      triage_log "agy idle-at-prompt nudge marker for $win could not be written; ordinary stale handling stands in"
+      return 1
+    fi
+    fm_rm_present "$escalated"
+    triage_log "agy idle-at-prompt nudge sent for $win: idle at its prompt while its last record claims work is going (task $task)"
+    return 0
+  fi
+  nudged=$(cat "$marker" 2>/dev/null || true)
+  case "$nudged" in
+    ''|*[!0-9]*)
+      # A corrupted episode record: drop it and let the ordinary stale handling
+      # own this poll, exactly as a lost counter restarts the wedge count.
+      fm_rm_present "$marker" "$escalated"
+      triage_log "agy idle-at-prompt nudge marker for $win is malformed; the episode record was dropped"
+      return 1
+      ;;
+  esac
+  age=$(( now - nudged ))
+  [ "$age" -ge 0 ] || age=0
+  if [ "$age" -lt "$AGY_IDLE_NUDGE_GRACE_SECS" ]; then
+    # Inside the nudge's grace window: the worker may be waking.
+    return 0
+  fi
+  if [ -e "$escalated" ]; then
+    # This episode's one escalation already went out; the record keeps owning
+    # the pane so neither the nudge nor the wake repeats.
+    return 0
+  fi
+  reason="stale: $win (idle ${age}s after its one automatic nudge - an agy worker sat idle at its prompt while its own last record claimed work was going, and the nudge did not resume it; recover the worker)"
+  fm_wake_append stale "$win" "$reason" || exit 1
+  if ! { printf '%s\n' "$now" > "$escalated"; } 2>/dev/null; then
+    triage_log "agy idle-at-prompt escalation marker for $win could not be written; a later poll may repeat the wake"
+  fi
+  wake "$reason"
+}
+
 # Bound repeat first-sight alarms only when the semantic busy reader cannot
 # classify the pane, the recovery-grade endpoint probe confirms its agent is
 # still alive, AND the pane shows progress evidence inside one
@@ -5339,7 +5449,14 @@ EOF
           #     (it may be done via an interactive menu that wrote no done: status,
           #     waiting on a decision, or wedged) instead of leaving the finish to
           #     wait out the timer.
-          if [ "$(cat "$sf" 2>/dev/null || true)" != "$h" ]; then
+          # An agy worker idle at its prompt while its own last record still
+          # claims work is going is stalled, not merely quiet: the tick owns
+          # this window's stale handling for the episode - one automatic nudge,
+          # one escalation if the worker stays idle - and the ordinary triage
+          # below stands down while it does.
+          if agy_idle_stall_tick "$w" "$task" "$kind" "$dialog"; then
+            :
+          elif [ "$(cat "$sf" 2>/dev/null || true)" != "$h" ]; then
             task=$(window_to_task "$w" "$STATE")
             case "$(pause_state_class "$w" "$task")" in
               working)
@@ -5389,6 +5506,7 @@ EOF
         else
           wedge_episode_end "$key"
           fm_rm_present "$STATE/.model-stream-episode-$key"
+          fm_rm_present "$STATE/.agy-nudge-$key" "$STATE/.agy-nudge-escalated-$key"
           clear_write_tracking "$key"
         fi
         # A busy pane normally means real work resumed, so stale pause bookkeeping
@@ -5410,6 +5528,7 @@ EOF
       else
         wedge_episode_end "$key"
         fm_rm_present "$STATE/.model-stream-episode-$key"
+        fm_rm_present "$STATE/.agy-nudge-$key" "$STATE/.agy-nudge-escalated-$key"
         clear_write_tracking "$key"
       fi
       task=$(window_to_task "$w" "$STATE")

@@ -4334,6 +4334,240 @@ test_local_gate_skips_busy_non_pi_direct_pr_and_reported_decisions() {
   pass "local_gate_tick skips busy, non-pi, direct-PR, scout, and escalated tasks while covering pi-signed"
 }
 
+# --- agy idle-at-prompt stall: one automatic nudge, then one escalation -------
+#
+# The captain-reported shape: an agy worker launched a background job, fell
+# idle at its prompt waiting on it, and its own last status record still
+# claimed work was going. The pane is then exactly as quiet as a finished or
+# deliberately waiting worker, and agy exposes no hook surface at all, so the
+# ordinary stale deferrals could read the quiet as progress.
+# bin/fm-watch.sh's agy_idle_stall_tick decides only from structured state -
+# the stale path's idle proof, the last status record's verb, the age of the
+# nudge record - nudges once per idle episode, and escalates once if the
+# worker stays idle. Each direction is pinned below: the nudge fires for the
+# stalled shape and for no other record verb or harness, a restart does not
+# repeat it, the episode record dies with the episode, and the escalation
+# goes out exactly once.
+
+agy_idle_fixture() {  # <name> <last-status-line> [<harness>] -> echoes <dir>
+  local name=$1 log=$2 harness=${3:-agy} dir state window key
+  local text='idle at the prompt waiting for the background job'
+  dir=$(make_case "$name"); state="$dir/state"
+  window="test:fm-agy"
+  printf '%s\n' "$text" > "$dir/pane.txt"
+  printf 'window=%s\nkind=ship\nharness=%s\nbackend=tmux\n' "$window" "$harness" \
+    > "$state/agy.meta"
+  printf '%s\n' "$log" > "$state/agy.status"
+  # Prime the signal suppressor so the status scan does not pre-empt the stale
+  # path, exactly as the wedge fixtures do.
+  printf '%s' "$(seen_sig "$state/agy.status")" > "$state/.seen-agy_status"
+  key=$(watch_window_key "$window")
+  printf '%s' "$(hash_text "$text")" > "$state/.hash-$key"
+  printf '1\n' > "$state/.count-$key"
+  # An UNCONFIGURED home: the config dir exists and is empty.
+  mkdir -p "$dir/config"
+  : > "$dir/sent.log"
+  printf '%s\n' "$dir"
+}
+
+agy_idle_watch() {  # <dir> <out> -> launches the watcher in the background
+  local dir=$1 out=$2
+  PATH="$dir/fakebin:$PATH" FM_HOME="$dir" FM_STATE_OVERRIDE="$dir/state" \
+    FM_FAKE_TMUX_WINDOW="test:fm-agy" FM_FAKE_TMUX_CAPTURE="$dir/pane.txt" \
+    FM_FAKE_TMUX_SENT="$dir/sent.log" FM_FAKE_TMUX_CURRENT_COMMAND="agy" \
+    FM_CREW_STATE_BIN="$dir/fakebin/fm-crew-state.sh" \
+    FM_AGY_IDLE_NUDGE_GRACE_SECS="${FM_TEST_AGY_GRACE:-120}" \
+    FM_POLL=1 FM_SIGNAL_GRACE=1 FM_CHECK_INTERVAL=999999 FM_HEARTBEAT=999999 \
+    FM_SECONDMATE_LIVENESS_SECS=99999999 "$ROOT/bin/fm-watch.sh" >> "$out" &
+}
+
+test_agy_idle_at_prompt_with_working_claim_is_nudged_once() {
+  local dir state out key pid
+  dir=$(agy_idle_fixture agy-nudge-once 'working: running the background build')
+  state="$dir/state"; out="$dir/watch.out"
+  key=$(watch_window_key "test:fm-agy")
+
+  # A grace far beyond the test keeps the episode inside its nudge window.
+  FM_TEST_AGY_GRACE=999 agy_idle_watch "$dir" "$out"
+  pid=$!
+  wait_poll_cycle "$state" "$pid" \
+    || { reap "$pid"; fail "watcher exited on the first idle poll of a stalled agy worker: $(cat "$out")"; }
+  [ "$(grep -c '^Enter$' "$dir/sent.log")" -eq 1 ] \
+    || fail "the stalled agy worker was not nudged exactly once: $(cat "$dir/sent.log" 2>/dev/null)"
+  [ -s "$state/.agy-nudge-$key" ] \
+    || fail "the nudge episode record was not written to disk"
+  [ ! -s "$out" ] || fail "the nudge itself printed a wake reason"
+  [ ! -s "$state/.wake-queue" ] || fail "the nudge enqueued a wake before the grace elapsed"
+  # The next poll stays inside the grace window: still no second nudge, no wake.
+  wait_poll_cycle "$state" "$pid" \
+    || { reap "$pid"; fail "watcher exited while the nudge grace was still open: $(cat "$out")"; }
+  [ "$(grep -c '^Enter$' "$dir/sent.log")" -eq 1 ] \
+    || fail "the nudge repeated inside its grace window: $(cat "$dir/sent.log")"
+  reap "$pid"
+  ack_stopped_cycle "$state" || fail "could not acknowledge the intentional watcher stop"
+  pass "an agy worker idle at its prompt while claiming work is nudged once per episode"
+}
+
+test_agy_idle_nudge_restart_does_not_repeat_it() {
+  local dir state out key pid marker_before marker_after
+  dir=$(agy_idle_fixture agy-nudge-restart 'working: running the background build')
+  state="$dir/state"; out="$dir/watch.out"
+  key=$(watch_window_key "test:fm-agy")
+
+  FM_TEST_AGY_GRACE=999 agy_idle_watch "$dir" "$out"
+  pid=$!
+  wait_poll_cycle "$state" "$pid" \
+    || { reap "$pid"; fail "watcher exited before nudging the stalled agy worker: $(cat "$out")"; }
+  [ -s "$state/.agy-nudge-$key" ] || { reap "$pid"; fail "the first watcher did not record its nudge"; }
+  marker_before=$(cat "$state/.agy-nudge-$key")
+  reap "$pid"
+  ack_stopped_cycle "$state" || fail "could not acknowledge the first watcher's stop"
+
+  # A fresh watcher over the same state reads the on-disk record and does not
+  # repeat the nudge for the same idle episode.
+  : > "$out"
+  FM_TEST_AGY_GRACE=999 agy_idle_watch "$dir" "$out"
+  pid=$!
+  wait_poll_cycle "$state" "$pid" \
+    || { reap "$pid"; fail "the restarted watcher exited on the recorded episode: $(cat "$out")"; }
+  [ "$(grep -c '^Enter$' "$dir/sent.log")" -eq 1 ] \
+    || fail "a watcher restart repeated the nudge for the same idle episode: $(cat "$dir/sent.log")"
+  marker_after=$(cat "$state/.agy-nudge-$key" 2>/dev/null || true)
+  [ "$marker_after" = "$marker_before" ] \
+    || fail "the restarted watcher rewrote the episode record ($marker_before -> $marker_after)"
+  [ ! -s "$state/.wake-queue" ] || fail "the recorded episode enqueued a wake"
+  reap "$pid"
+  ack_stopped_cycle "$state" || fail "could not acknowledge the restarted watcher's stop"
+  pass "a watcher restart does not repeat the nudge recorded on disk"
+}
+
+test_agy_idle_nudge_escalates_once_when_the_worker_stays_idle() {
+  local dir state out key pid
+  dir=$(agy_idle_fixture agy-nudge-escalate 'working: running the background build')
+  state="$dir/state"; out="$dir/watch.out"
+  key=$(watch_window_key "test:fm-agy")
+  # The episode is already nudged and the grace has elapsed: the next poll
+  # owns the single escalation.
+  printf '%s\n' "$(( $(date +%s) - 200 ))" > "$state/.agy-nudge-$key"
+
+  agy_idle_watch "$dir" "$out"
+  pid=$!
+  wait_for_exit "$pid" 100 \
+    || { reap "$pid"; fail "the stalled agy worker was not escalated past the nudge grace: $(cat "$out")"; }
+  grep -F "stale: test:fm-agy" "$out" >/dev/null \
+    || fail "the escalation did not print a stale wake: $(cat "$out")"
+  grep -F "automatic nudge" "$out" >/dev/null \
+    || fail "the escalation did not name the nudge that failed to resume it: $(cat "$out")"
+  [ "$(wedge_stale_wakes "$state" "test:fm-agy")" -eq 1 ] \
+    || fail "the escalation queued $(wedge_stale_wakes "$state" "test:fm-agy") wakes instead of one"
+  [ -s "$state/.agy-nudge-escalated-$key" ] \
+    || fail "the single escalation was not recorded on disk"
+  [ ! -s "$dir/sent.log" ] \
+    || fail "the escalation path sent another nudge: $(cat "$dir/sent.log")"
+  ack_stopped_cycle "$state" || fail "could not acknowledge the escalation stop"
+
+  # Every later poll stays owned by the record: the restarted watcher stays
+  # blocked (no wake, no exit) and the queue stays empty.
+  : > "$out"
+  agy_idle_watch "$dir" "$out"
+  pid=$!
+  wait_poll_cycle "$state" "$pid" \
+    || { reap "$pid"; fail "the escalated episode re-waked on a later poll: $(cat "$out")"; }
+  [ ! -s "$state/.wake-queue" ] \
+    || fail "the escalated episode queued another wake on a later poll"
+  [ ! -s "$dir/sent.log" ] \
+    || fail "a later poll re-nudged the escalated worker: $(cat "$dir/sent.log")"
+  reap "$pid"
+  ack_stopped_cycle "$state" || fail "could not acknowledge the later-poll watcher stop"
+  pass "an agy worker still idle after its nudge escalates exactly once"
+}
+
+test_agy_idle_nudge_skips_purposeful_last_records() {
+  local dir state out key line
+  # A declared pause, a done, a blocked, and an open question are waits on
+  # purpose: the ordinary stale handling keeps them and the nudge never arms.
+  for line in 'paused: waiting for the release build' \
+    'done: shipped the fix' 'blocked: need help with the credential' \
+    'needs-decision: pick A or B'; do
+    dir=$(agy_idle_fixture "agy-nudge-skip-$(printf '%s' "$line" | tr -cs 'A-Za-z0-9' '-')" "$line")
+    state="$dir/state"; out="$dir/watch.out"
+    key=$(watch_window_key "test:fm-agy")
+    agy_idle_watch "$dir" "$out"
+    wait_for_exit "$!" 100 \
+      || { reap "$!"; fail "the $line pane did not keep its ordinary stale handling: $(cat "$out")"; }
+    grep -F "stale: test:fm-agy" "$out" >/dev/null \
+      || fail "the $line pane did not surface its ordinary stale wake: $(cat "$out")"
+    [ ! -s "$dir/sent.log" ] \
+      || fail "the $line pane was nudged: $(cat "$dir/sent.log")"
+    [ ! -e "$state/.agy-nudge-$key" ] \
+      || fail "the $line pane armed a nudge episode record"
+    ack_stopped_cycle "$state" || fail "could not acknowledge the $line watcher stop"
+  done
+  pass "a declared pause, done, blocked, or open question is never nudged"
+}
+
+test_agy_idle_nudge_is_scoped_to_the_agy_harness() {
+  local dir state out key
+  dir=$(agy_idle_fixture agy-nudge-other-harness 'working: running the background build' pi)
+  state="$dir/state"; out="$dir/watch.out"
+  key=$(watch_window_key "test:fm-agy")
+  # The same shape on another harness keeps the existing absorb path: the
+  # crew state reads working, so the ordinary triage absorbs and starts the
+  # wedge timer, and the nudge never arms.
+  export FM_FAKE_CREW_STATE='state: working · source: run-step · ci running'
+  agy_idle_watch "$dir" "$out"
+  wait_poll_cycle "$state" "$!" \
+    || { reap "$!"; fail "the other-harness pane left its existing absorb path: $(cat "$out")"; }
+  [ ! -e "$state/.agy-nudge-$key" ] \
+    || fail "a non-agy harness armed the agy nudge record"
+  [ ! -s "$dir/sent.log" ] \
+    || fail "a non-agy harness was nudged: $(cat "$dir/sent.log")"
+  [ ! -s "$state/.wake-queue" ] || fail "the other-harness pane enqueued a wake"
+  grep -F "absorbed non-terminal stale (provably working)" "$state/.watch-triage.log" >/dev/null \
+    || fail "the other-harness pane did not keep the existing provably-working absorb"
+  reap "$!"
+  unset FM_FAKE_CREW_STATE
+  ack_stopped_cycle "$state" || fail "could not acknowledge the other-harness watcher stop"
+  pass "the idle-at-prompt nudge is scoped to the agy harness"
+}
+
+test_agy_idle_nudge_record_dies_with_the_episode() {
+  local dir state out key pid
+  dir=$(agy_idle_fixture agy-nudge-episode 'working: running the background build')
+  state="$dir/state"; out="$dir/watch.out"
+  key=$(watch_window_key "test:fm-agy")
+
+  # The stalled shape nudges once.
+  FM_TEST_AGY_GRACE=999 agy_idle_watch "$dir" "$out"
+  pid=$!
+  wait_poll_cycle "$state" "$pid" \
+    || { reap "$pid"; fail "watcher exited before nudging: $(cat "$out")"; }
+  [ -s "$state/.agy-nudge-$key" ] || { reap "$pid"; fail "the stalled worker was not nudged"; }
+
+  # The pane renders its busy footer: the episode ends and the record goes
+  # with it, exactly as the rest of the episode bookkeeping does.
+  printf 'esc to cancel\n' > "$dir/pane.txt"
+  wait_poll_cycle "$state" "$pid" \
+    || { reap "$pid"; fail "watcher exited when the pane went busy: $(cat "$out")"; }
+  [ ! -e "$state/.agy-nudge-$key" ] \
+    || fail "the episode record survived the pane leaving the stale path"
+  [ ! -e "$state/.agy-nudge-escalated-$key" ] || fail "a stale escalation record survived the episode"
+
+  # Back to the idle prompt with the claim still going: a fresh episode earns
+  # a fresh nudge.
+  printf 'idle at the prompt waiting for the background job\n' > "$dir/pane.txt"
+  wait_poll_cycle "$state" "$pid" \
+    || { reap "$pid"; fail "watcher exited when the pane went idle again: $(cat "$out")"; }
+  wait_poll_cycle "$state" "$pid" \
+    || { reap "$pid"; fail "watcher exited on the fresh idle episode: $(cat "$out")"; }
+  [ "$(grep -c '^Enter$' "$dir/sent.log")" -eq 2 ] \
+    || fail "the fresh idle episode did not earn a fresh nudge: $(cat "$dir/sent.log")"
+  [ ! -s "$state/.wake-queue" ] || fail "the fresh episode enqueued a wake"
+  reap "$pid"
+  ack_stopped_cycle "$state" || fail "could not acknowledge the episode watcher stop"
+  pass "the agy nudge record is episode-scoped and dies with the episode"
+}
+
 # CI's stock macOS Bash lane sets FM_TEST_STOCK_BASH=1 to run just the bash-3.2
 # churn-deferral regression. The rest of this file is not a 3.2 snapshot suite.
 # Adding another stock-bash case means adding it to this list, not to ci.yml.
@@ -4456,5 +4690,11 @@ fm_test_run \
   test_local_gate_passed_wakes_unless_ci_ready_reported \
   test_local_gate_passed_reads_forge_once_per_run \
   test_local_gate_new_park_after_resolved_escalation_wakes \
-  test_local_gate_skips_busy_non_pi_direct_pr_and_reported_decisions
+  test_local_gate_skips_busy_non_pi_direct_pr_and_reported_decisions \
+  test_agy_idle_at_prompt_with_working_claim_is_nudged_once \
+  test_agy_idle_nudge_restart_does_not_repeat_it \
+  test_agy_idle_nudge_escalates_once_when_the_worker_stays_idle \
+  test_agy_idle_nudge_skips_purposeful_last_records \
+  test_agy_idle_nudge_is_scoped_to_the_agy_harness \
+  test_agy_idle_nudge_record_dies_with_the_episode
 
