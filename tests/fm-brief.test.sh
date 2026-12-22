@@ -1324,6 +1324,30 @@ test_ship_and_scout_teach_validation_round_pause() {
   pass "fm-brief.sh: ship and scout scaffolds declare a validation-round pause once, then hold it"
 }
 
+# A worker that stops for a look at pictures names the picture folder on its
+# paused line with the optional [look=...] field (grammar owned by
+# bin/fm-classify-lib.sh), so the supervisor can show the worker where they are.
+test_ship_and_scout_teach_the_look_field_pause() {
+  local home kind id brief
+  home="$TMP_ROOT/look-field-home"
+  mkdir -p "$home/data"
+
+  for kind in ship scout; do
+    id="brief-look-field-$kind"
+    if [ "$kind" = scout ]; then
+      FM_HOME="$home" "$ROOT/bin/fm-brief.sh" "$id" firstmate --scout >/dev/null 2>&1
+    else
+      FM_HOME="$home" "$ROOT/bin/fm-brief.sh" "$id" firstmate --mode no-mistakes >/dev/null 2>&1
+    fi
+    brief="$home/data/$id/brief.md"
+    assert_grep "write \`paused [at=<epoch>] [look=<folder under the task's data directory that holds them>]: <reason>\`" "$brief" \
+      "$kind brief did not teach workers to name the picture folder on a look pause"
+    assert_grep "so the supervisor can show the worker where the pictures are" "$brief" \
+      "$kind brief did not say why the look field matters"
+  done
+  pass "fm-brief.sh: ship and scout scaffolds teach the [look=...] paused field"
+}
+
 test_scout_and_secondmate_load_decision_hold_policy() {
   local home scout charter
   home="$TMP_ROOT/decision-policy-home"
@@ -2114,3 +2138,4 @@ test_crewmate_scaffolds_open_with_status_then_work
 test_status_first_opening_is_off_by_default
 test_repository_positional_is_scout_optional_and_ship_required
 test_missing_task_id_is_refused
+test_ship_and_scout_teach_the_look_field_pause

@@ -5,7 +5,7 @@
 #   fm-quarterdeck.sh publish <task-id>
 #   fm-quarterdeck.sh settle <task-id> <occurrence>
 #   fm-quarterdeck.sh note <task-id>
-#   fm-quarterdeck.sh news <id> <title> < <body>
+#   fm-quarterdeck.sh fyi [--author <author>] <id> <title> < <body>
 #   fm-quarterdeck.sh sync
 #   fm-quarterdeck.sh serve
 #   fm-quarterdeck.sh listen [--start]
@@ -38,10 +38,12 @@
 #          calls this whenever it publishes a `resolved` parent line.
 # note     Refresh one task's item after a reconcile note, replacing its result
 #          line with `still open (checked <date>): <note>`.
-# news     Post one item that asks nothing, keyed fm-news:<home-id>:<id>, so a
-#          repeat of the same id updates it. It has no backlog record behind it,
-#          so sync never touches it. bin/fm-decision.sh calls this and keeps the
-#          words until this exits 0.
+# fyi      Post one FYI item that asks nothing, keyed fm-news:<home-id>:<id>,
+#          so a repeat of the same id updates it, and record its author in the
+#          fleet ledger (`fyi.posted`). It has no backlog record behind it, so
+#          sync never touches it. bin/fm-decision.sh calls this and keeps the
+#          words until this exits 0. The legacy `news` subcommand is refused
+#          with or without --asks-nothing and names `fyi` and `fm-captain-hold`.
 # sync     The completeness guarantee, run by the supervision cycle: make sure
 #          the answer listener is registered, publish every open captain call
 #          whose item changed or is missing from Quarterdeck, resolve every
@@ -81,6 +83,10 @@
 # url      Print the Quarterdeck link when the flag is on; print nothing
 #          otherwise.
 #
+# Every command that writes to the page or listens first claims this home's id on
+# the ledger (fm_quarterdeck_claim); a home whose id another home owns does
+# neither and exits 1 with one error.
+#
 # Item state lives under state/quarterdeck/: one record per published key with
 # its digest, close mode (done for a decision-only task, release for a work
 # item held for the captain), and the result line the listener attached. Exit
@@ -99,7 +105,7 @@ die() { printf 'fm-quarterdeck: %s\n' "$1" >&2; exit 1; }
 usage() { sed -n '2,/^set -u$/p' "${BASH_SOURCE[0]}" | sed '$d; s/^# \{0,1\}//'; exit 2; }
 
 case "${1:-}" in
-  publish|settle|note|news|sync|serve|listen|start|siblings|result|url) ;;
+  publish|settle|note|fyi|news|sync|serve|listen|start|siblings|result|url) ;;
   -h|--help|help) usage ;;
   *) usage ;;
 esac
@@ -126,11 +132,16 @@ CAP_ACTION_KIND=0
 CAP_ACTIONS=0
 CAP_SNOOZE=0
 CAP_RAISED_AT=0
+CAP_DOCUMENT=0
 STANDARD_ACTIONS='backlog someday recheck'
 
 home_identity() {
+  local rc=0
   HOME_ID=$(fm_quarterdeck_home_id "$FM_HOME" "$CONFIG") \
     || die "cannot determine this home's id; set home-id= in config/quarterdeck"
+  fm_quarterdeck_claim "$FM_HOME" "$HOME_ID" || rc=$?
+  [ "$rc" -ne 1 ] || exit 1
+  [ "$rc" -eq 0 ] || die "cannot check which home owns the id $HOME_ID in $(fm_quarterdeck_ledger).homes; nothing was published"
   LABEL=$(fm_quarterdeck_label "$FM_HOME" "$CONFIG") || LABEL=$HOME_ID
 }
 
@@ -166,6 +177,7 @@ probe_capabilities() {
   esac
   case "$help" in *'--snoozed-until'*) CAP_SNOOZE=1 ;; esac
   case "$help" in *'--raised-at'*) CAP_RAISED_AT=1 ;; esac
+  case "$help" in *'--document'*) CAP_DOCUMENT=1 ;; esac
 }
 
 lock_items() { fm_quarterdeck_lock "$STATE" || die "another Quarterdeck update is still running"; }
@@ -242,6 +254,7 @@ item_json() {  # <record-json> <result>
         mode: (if $r.kind == "captain" then "done" else "release" end),
         options: $options,
         links: $links,
+        documents: ($r.hold_documents // []),
         body: ([
           ($r.hold_reason // ""),
           "",
@@ -270,7 +283,7 @@ list_page_keys() {
 
 # Upsert one record's item when its content changed. Caller holds the lock.
 publish_record() {  # <record-json>
-  local record=$1 id generation key file item digest kind body title mode sent result
+  local record=$1 id generation key file item digest kind body title mode sent result document
   local today pending recorded keep_snooze raised_at
   local -a args=()
   id=$(jq -r '.id' <<<"$record")
@@ -293,6 +306,11 @@ publish_record() {  # <record-json>
   while IFS= read -r link; do
     [ -z "$link" ] || args+=(--link "$link")
   done < <(jq -r '.links[]' <<<"$item")
+  if [ "$CAP_DOCUMENT" = 1 ]; then
+    while IFS= read -r document; do
+      [ -z "$document" ] || args+=(--document "$document")
+    done < <(jq -r '.documents[]' <<<"$item")
+  fi
   if [ "$CAP_ACTIONS" = 1 ]; then
     for action in $STANDARD_ACTIONS; do args+=(--action "$action"); done
   fi
@@ -577,8 +595,14 @@ ensure_server() {
   local port unit units web runtime lock state waited
   local -a detach=()
   port=$(page_port)
-  units=$(fm_quarterdeck_conf "$CONFIG" unit)
-  [ -n "$units" ] || units='firstmate-quarterdeck-web.service attention-axi-web.service'
+  if fm_quarterdeck_ledger_is_default; then
+    units=$(fm_quarterdeck_conf "$CONFIG" unit)
+    [ -n "$units" ] || units='firstmate-quarterdeck-web.service attention-axi-web.service'
+  else
+    # The user units and the shared port serve the default ledger.
+    units=''
+    [ "$port" != 4380 ] || die "a separate QUARTERDECK_HOME needs its own server port; set port= in config/quarterdeck"
+  fi
   for unit in $units; do
     state=$(user_unit_state "$unit" || true)
     [ "$state" = active ] && return 0
@@ -728,17 +752,41 @@ cmd_result() {
   unlock_items
 }
 
-cmd_news() {  # <id> <title>, body on stdin
+cmd_news() {
+  die "fm-quarterdeck.sh news is retired and posts nothing. For an FYI that asks nothing, run: bin/fm-quarterdeck.sh fyi <id> <title>. For anything needing a decision or action, run: bin/fm-captain-hold.sh hold <task-id> --title '<title>' --reason '<question>' --needs decision|action --option '<choice> => <consequence>' --option '<choice> => <consequence>' --recommend '<choice>'"
+}
+
+cmd_fyi() {  # [--author <author>] <id> <title>, body on stdin
+  local author='' key
+  if [ "${1:-}" = --author ]; then
+    [ "$#" -ge 2 ] || usage
+    author=$2
+    shift 2
+  fi
+  [ "$#" -eq 2 ] || usage
   case "$1" in ''|*[!A-Za-z0-9._-]*) usage ;; esac
   [ -n "$2" ] || usage
   home_identity
   need_cli
-  axi add "fm-news:$HOME_ID:$1" --session "$HOME_ID" --label "$LABEL" --kind info --title "$2" --body - >/dev/null 2>&1 \
-    || die "Quarterdeck did not take the news item $1"
+  if [ -z "$author" ]; then
+    if [ "${FM_SUPERVISION_ACTOR:-}" = decision ]; then
+      author=dispatcher
+    else
+      author=$HOME_ID
+    fi
+  fi
+  key="fm-news:$HOME_ID:$1"
+  axi add "$key" --session "$HOME_ID" --label "$LABEL" --kind info --title "$2" --body - >/dev/null 2>&1 \
+    || die "Quarterdeck did not take the fyi item $1"
+  if [ -e "$CONFIG/fleet-ledger" ]; then
+    FM_HOME="$FM_HOME" FM_STATE_OVERRIDE="$STATE" FM_CONFIG_OVERRIDE="$CONFIG" \
+      "$SCRIPT_DIR/fm-fleet-ledger.sh" fyi_posted "$key" "$2" "$author" >/dev/null 2>&1 || true
+  fi
 }
 
 case "$COMMAND" in
-  news) [ "$#" -eq 2 ] || usage; cmd_news "$1" "$2" ;;
+  fyi) cmd_fyi "$@" ;;
+  news) cmd_news "$@" ;;
   result) cmd_result "$@" ;;
   siblings) [ "$#" -eq 1 ] || usage; cmd_siblings "$1" ;;
   publish) [ "$#" -eq 1 ] || usage; publish_task "$1" ;;

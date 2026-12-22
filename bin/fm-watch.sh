@@ -4200,22 +4200,27 @@ heartbeat_scan_finds_actionable() {
 }
 
 # Heartbeat orphan sweep: bin/fm-progress-sweep.sh owns which of this home's
-# backlog items are idle with no typed reason. Each orphan is queued once as
-# `check: progress-orphan <id> <reason>`, keyed so an unacknowledged row is not
-# duplicated, and re-queued on a later heartbeat once firstmate acknowledged it
-# without giving the item a reason. A sweep that cannot read its sources is
-# itself queued once, because a silent guardrail is the failure it exists to
-# stop. The whole sweep is bounded by FM_PROGRESS_SWEEP_TIMEOUT_SECS (default
-# 20s, the turn-end guard's bound and far under the watcher stall bound), so a
-# slow read cannot hold event scanning or the beacon; a timeout is a sweep
-# failure. Returns 0 with PROGRESS_ORPHAN_REASON set when the heartbeat must
-# wake, 1 when there is nothing to report, and 2 when the queue append failed.
-# The whole sweep is opt-in: only a home with config/progress-sweep runs it.
+# backlog items are idle with no typed reason and (with --clear) clears
+# eligible paused, finished-kept, and merged-retry jobs through
+# bin/fm-teardown.sh with no model call. Each newly refused auto-clear is
+# queued once as `check: auto-clear-refused <id>: <reason>` (and marked in
+# state/.auto-clear-refused-<id> only after the wake lands). Each remaining
+# orphan is queued once as `check: progress-orphan <id> <reason>`, keyed so an
+# unacknowledged row is not duplicated, and re-queued on a later heartbeat once
+# firstmate acknowledged it without giving the item a reason. A sweep that
+# cannot read its sources is itself queued once, because a silent guardrail is
+# the failure it exists to stop. The whole sweep is bounded by
+# FM_PROGRESS_SWEEP_TIMEOUT_SECS (default 60s, far under the watcher stall
+# bound), so a slow read cannot hold event scanning or the beacon; a timeout is
+# a sweep failure. Returns 0 with PROGRESS_ORPHAN_REASON set when the heartbeat
+# must wake, 1 when there is nothing to report, and 2 when the queue append
+# failed. The whole sweep is opt-in: only a home with config/progress-sweep
+# runs it.
 PROGRESS_ORPHAN_REASON=
-PROGRESS_SWEEP_TIMEOUT=${FM_PROGRESS_SWEEP_TIMEOUT_SECS:-20}
-case "$PROGRESS_SWEEP_TIMEOUT" in ''|*[!0-9]*|0) PROGRESS_SWEEP_TIMEOUT=20 ;; esac
+PROGRESS_SWEEP_TIMEOUT=${FM_PROGRESS_SWEEP_TIMEOUT_SECS:-60}
+case "$PROGRESS_SWEEP_TIMEOUT" in ''|*[!0-9]*|0) PROGRESS_SWEEP_TIMEOUT=60 ;; esac
 progress_orphans_enqueue() {
-  local out rc queued cls id reason line count=0
+  local out rc queued cls id reason line count=0 tmp marker
   PROGRESS_ORPHAN_REASON=
   # Opt-in (config/progress-sweep, docs/configuration.md): without the presence
   # flag the heartbeat never runs the sweep and behaves exactly as before.
@@ -4223,7 +4228,7 @@ progress_orphans_enqueue() {
   [ -x "$SCRIPT_DIR/fm-progress-sweep.sh" ] || return 1
   queued=$'\n'$(fm_wake_queued_keys check)$'\n'
   out=$(fm_run_timed "$PROGRESS_SWEEP_TIMEOUT" env FM_STATE_OVERRIDE="$STATE" FM_HOME="$FM_HOME" \
-    "$SCRIPT_DIR/fm-progress-sweep.sh" 2>&1); rc=$?
+    "$SCRIPT_DIR/fm-progress-sweep.sh" --clear --defer-refusal-mark 2>&1); rc=$?
   if [ "$rc" -ne 0 ]; then
     fm_timed_out "$rc" && out="timed out after ${PROGRESS_SWEEP_TIMEOUT}s"
     PROGRESS_ORPHAN_REASON="check: progress-sweep failed: $(printf '%s\n' "$out" | sed -n '1p')"
@@ -4234,18 +4239,38 @@ progress_orphans_enqueue() {
     return 0
   fi
   while IFS=$'\t' read -r cls id reason; do
-    [ "$cls" = orphan ] && [ -n "$id" ] || continue
-    line="check: progress-orphan $id $reason"
-    count=$((count + 1))
-    [ -n "$PROGRESS_ORPHAN_REASON" ] || PROGRESS_ORPHAN_REASON=$line
-    case "$queued" in *$'\n'"progress-orphan:$id"$'\n'*) continue ;; esac
-    fm_wake_append check "progress-orphan:$id" "$line" || return 2
+    [ -n "$id" ] || continue
+    case "$cls" in
+      orphan)
+        line="check: progress-orphan $id $reason"
+        count=$((count + 1))
+        [ -n "$PROGRESS_ORPHAN_REASON" ] || PROGRESS_ORPHAN_REASON=$line
+        case "$queued" in *$'\n'"progress-orphan:$id"$'\n'*) continue ;; esac
+        fm_wake_append check "progress-orphan:$id" "$line" || return 2
+        ;;
+      refused)
+        line="check: auto-clear-refused $id: $reason"
+        count=$((count + 1))
+        [ -n "$PROGRESS_ORPHAN_REASON" ] || PROGRESS_ORPHAN_REASON=$line
+        case "$queued" in
+          *$'\n'"auto-clear-refused:$id"$'\n'*) ;;
+          *) fm_wake_append check "auto-clear-refused:$id" "$line" || return 2 ;;
+        esac
+        marker="$STATE/.auto-clear-refused-$id"
+        tmp=$(mktemp "$STATE/.auto-clear-refused.XXXXXX" 2>/dev/null) || continue
+        if printf '%s\n' "$reason" > "$tmp" && mv -f -- "$tmp" "$marker"; then
+          :
+        else
+          rm -f -- "$tmp"
+        fi
+        ;;
+    esac
   done <<EOF
 $out
 EOF
   [ "$count" -gt 0 ] || return 1
   [ "$count" -eq 1 ] || PROGRESS_ORPHAN_REASON="$PROGRESS_ORPHAN_REASON (+$((count - 1)) more)"
-  triage_log "progress sweep: $count orphaned item(s)"
+  triage_log "progress sweep: $count item(s) to report"
   return 0
 }
 
