@@ -419,7 +419,7 @@ asking_home() {  # <name> [<asks.task>]: the conversation asks which look to bui
   cp "$ROOT/.tasks.toml" "$FM_HOME/.tasks.toml"
   printf '## In flight\n\n## Queued\n\n## Done\n' > "$FM_HOME/data/backlog.md"
   echo text > "$FM_HOME/stub-mode"
-  printf 'DECISION {"verdict":"captain","summary":"two looks are ready","captain":"Two looks are ready.","asks":{"question":"Which look should be built?","options":[{"choice":"The dark one","consequence":"it is built this week"},{"choice":"The light one","consequence":"it is built next week"}],"recommend":"The dark one","task":"%s"},"started":[],"follow_ups":[]}\n' "${2:-}" > "$FM_HOME/stub-text"
+  printf 'DECISION {"verdict":"captain","summary":"two looks are ready","captain":"Two looks are ready.","kind":"question","asks":{"question":"Which look should be built?","options":[{"choice":"The dark one","consequence":"it is built this week"},{"choice":"The light one","consequence":"it is built next week"}],"recommend":"The dark one","task":"%s"},"started":[],"follow_ups":[]}\n' "${2:-}" > "$FM_HOME/stub-text"
   say_status alpha 'needs-decision [at=1]: which look?'
 }
 asked_once() {  # <task>: it is the one open question, and nothing went out as news
@@ -453,7 +453,7 @@ printf '%s\n' "$question" > "$FM_HOME/stub-text"
 rm -f "$S"/dispatch/events/*/not-before
 dispatcher once || fail "the second try failed"
 # shellcheck disable=SC2016 # The backticks are part of the text the engine is given.
-assert_contains "$(cat "$FM_HOME/engine/2")" '`asks` is missing' "the second try is not told what was missing"
+assert_contains "$(cat "$FM_HOME/engine/2")" '`kind` is missing' "the second try is not told what was missing"
 is "$(engine_calls) $(queued)" '2 0' "one more try settles it"
 pass "a decision that does not say what it asks is tried again, told why"
 
@@ -513,7 +513,7 @@ assert_contains "$catch_out" '[for live firstmate: Restart the worker mate]' "ca
 
 new_home hand-live-refused
 echo text > "$FM_HOME/stub-mode"
-echo 'DECISION {"verdict":"captain","summary":"needs live restart","captain":"Tell firstmate to restart the worker mate.","asks":"nothing","hand_to_live":"Restart the worker mate","started":[],"follow_ups":[]}' > "$FM_HOME/stub-text"
+echo 'DECISION {"verdict":"captain","summary":"needs live restart","captain":"Tell firstmate to restart the worker mate.","kind":"fyi","hand_to_live":"Restart the worker mate","started":[],"follow_ups":[]}' > "$FM_HOME/stub-text"
 say_status alpha 'done [at=1]: update ready'
 dispatcher once 2>/dev/null
 [ ! -s "$FM_HOME/page.log" ] || fail "a hand_to_live notice card was not refused"
@@ -526,7 +526,7 @@ assert_contains "$(cat "$FM_HOME/engine/2")" 'hand_to_live' "the retry explains 
 new_home ask-instruction-button
 rows add alpha "Clean up upstream PR" --kind ship --repo demo >/dev/null || fail "could not add alpha"
 echo text > "$FM_HOME/stub-mode"
-echo 'DECISION {"verdict":"captain","summary":"needs approval to close PR 12","captain":"PR 12 is superseded upstream.","asks":{"question":"Close PR 12 upstream?","options":[{"choice":"Close PR 12 upstream","consequence":"closes PR 12 upstream"},{"choice":"Not now","consequence":"leaves PR 12 open"}],"recommend":"Close PR 12 upstream","task":"alpha"},"started":[],"follow_ups":[]}' > "$FM_HOME/stub-text"
+echo 'DECISION {"verdict":"captain","summary":"needs approval to close PR 12","captain":"PR 12 is superseded upstream.","kind":"question","asks":{"question":"Close PR 12 upstream?","options":[{"choice":"Close PR 12 upstream","consequence":"closes PR 12 upstream"},{"choice":"Not now","consequence":"leaves PR 12 open"}],"recommend":"Close PR 12 upstream","task":"alpha"},"started":[],"follow_ups":[]}' > "$FM_HOME/stub-text"
 say_status alpha 'needs-decision [at=1]: close PR 12?'
 dispatcher once || fail "instruction-button hold failed"
 asked_once alpha
@@ -535,3 +535,53 @@ assert_contains "$shown" 'Close PR 12 upstream' "recommended button carries the 
 assert_contains "$shown" 'Not now' "Not now option is present"
 assert_contains "$shown" 'Recommendation: Close PR 12 upstream' "recommendation matches instruction button"
 pass "already-approved live work uses hand_to_live with no card; captain instructions use hold buttons"
+
+# --- typed kinds: fyi, question, action ---------------------------------------
+new_home kind-fyi
+echo text > "$FM_HOME/stub-mode"
+echo 'DECISION {"verdict":"captain","summary":"nightly build passed","captain":"The nightly build passed.","kind":"fyi","started":[],"follow_ups":[]}' > "$FM_HOME/stub-text"
+say_status alpha 'done [at=1]: build green'
+dispatcher once || fail "fyi pass failed"
+assert_contains "$(cat "$FM_HOME/page.log")" 'fm-news:' "fyi did not post a notice"
+is "$(grep -F '"event":"fyi.posted"' "$S/fleet-ledger.jsonl" | jq -r '.author')" dispatcher "fyi.posted did not record dispatcher as author"
+pass "kind fyi posts a notice and records dispatcher as author in the ledger"
+
+new_home kind-action
+rows add alpha "Sign the release" --kind ship --repo demo >/dev/null || fail "could not add alpha"
+echo text > "$FM_HOME/stub-mode"
+echo 'DECISION {"verdict":"captain","summary":"needs captain to sign","captain":"Please sign the release key.","kind":"action","asks":{"question":"Sign the release key?","options":[{"choice":"Done signing","consequence":"publishes the release"},{"choice":"Hold release","consequence":"keeps release unpublished"}],"recommend":"Done signing","task":"alpha"},"started":[],"follow_ups":[]}' > "$FM_HOME/stub-text"
+say_status alpha 'blocked [at=1]: needs signing'
+dispatcher once || fail "action pass failed"
+asked_once alpha
+assert_contains "$(rows show alpha --full)" 'Captain hold needs: action' "kind action did not hold with --needs action"
+pass "kind action holds through fm-captain-hold with --needs action"
+
+new_home kind-two-ways
+rows add alpha "Pick an approach" --kind ship --repo demo >/dev/null || fail "could not add alpha"
+echo text > "$FM_HOME/stub-mode"
+echo 'DECISION {"verdict":"captain","summary":"two ways forward","captain":"There are two ways forward; I recommend the first.","kind":"fyi","options":["First way","Second way"],"recommend":"First way","started":[],"follow_ups":[]}' > "$FM_HOME/stub-text"
+say_status alpha 'needs-decision [at=1]: pick approach'
+dispatcher once 2>/dev/null
+[ ! -s "$FM_HOME/page.log" ] || fail "fyi with options and recommendation was not refused"
+echo 'DECISION {"verdict":"captain","summary":"two ways forward","captain":"There are two ways forward; I recommend the first.","kind":"question","asks":{"question":"Which way forward should be taken?","options":[{"choice":"First way","consequence":"ships faster"},{"choice":"Second way","consequence":"keeps legacy path"}],"recommend":"First way","task":"alpha"},"started":[],"follow_ups":[]}' > "$FM_HOME/stub-text"
+rm -f "$S"/dispatch/events/*/not-before
+dispatcher once || fail "second try as question failed"
+assert_contains "$(cat "$FM_HOME/engine/2")" 'fyi' "retry did not explain why fyi with options was refused"
+asked_once alpha
+shown=$(rows show alpha --full)
+assert_contains "$shown" 'First way' "question did not hold the first option"
+assert_contains "$shown" 'Recommendation: First way' "question did not hold the recommendation"
+pass "two ways forward with options is refused as fyi and held as question"
+
+new_home kind-missing-twice
+echo text > "$FM_HOME/stub-mode"
+echo 'DECISION {"verdict":"captain","summary":"missing kind","captain":"Something happened.","started":[],"follow_ups":[]}' > "$FM_HOME/stub-text"
+say_status alpha 'needs-decision [at=1]: missing kind'
+dispatcher once 2>/dev/null
+rm -f "$S"/dispatch/events/*/not-before
+dispatcher once 2>/dev/null
+rm -f "$S"/dispatch/events/*/not-before
+dispatcher once || fail "fallback after two unusable tries failed"
+case "$(cat "$FM_HOME/page.log" 2>/dev/null)" in *fm-news:*) fail "unusable missing-kind fallback posted as fyi" ;; esac
+assert_contains "$(cat "$FM_HOME/data/backlog.md")" 'Look at it now' "fallback did not hold a question"
+pass "missing kind still unusable after two tries falls back to a held question, never fyi"

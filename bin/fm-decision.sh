@@ -10,13 +10,15 @@
 # bin/fm-dispatcher-lib.sh owns the record's files. Nothing here is a loop or a
 # service: every run either finishes the event or leaves it for the next start.
 #
-# DECIDE. Runs only while the record has no outcome.json. It takes one of the
+#   DECIDE. Runs only while the record has no outcome.json. It takes one of the
 #   machine's decision slots and the task's lease, or leaves with nothing
 #   changed; counts the attempt; drains the event's own rows; runs one engine
 #   conversation; and writes outcome.json. A conversation that ends without a
 #   usable DECISION line is started once more, and told what was wrong, on the
-#   next run. Words for the captain that do not say what they ask (`asks`) are
-#   unusable, and so is a question the hold tool would refuse.
+#   next run. Words for the captain must declare `kind` ("question", "action",
+#   or "fyi"): question and action require `asks` with options and a
+#   recommendation, fyi must carry no options/recommendation/requested action,
+#   and a `no-fyi` event (a notice marked needs-answer) refuses fyi.
 #   After the second the outcome is `failed`, held as a captain question with a
 #   "Look at it now" button so the captain never has to type an instruction.
 #   Already-approved work that only the live session can run goes in
@@ -89,15 +91,16 @@ send_news() {  # <outbox-file>
   [ -e "$CONFIG/quarterdeck" ] || [ -e "$CONFIG/attention-ledger" ] || return 1
   id=${1##*/}; id=${id%.json}
   title=$(jq -r '.title' "$1") && [ -n "$title" ] || return 1
-  jq -r '.body' "$1" | "$SCRIPT_DIR/fm-quarterdeck.sh" news --asks-nothing "$id" "$title" >/dev/null 2>&1 && rm -f "$1"
+  jq -r '.body' "$1" | "$SCRIPT_DIR/fm-quarterdeck.sh" fyi --author dispatcher "$id" "$title" >/dev/null 2>&1 && rm -f "$1"
 }
 
 hold_tool() { "$SCRIPT_DIR/fm-captain-hold.sh" "$@"; }
 
-# Set HOLD_ARGS to what holds the question in <json>, {title, body, asks}.
+# Set HOLD_ARGS to what holds the question in <json>, {title, body, kind, asks}.
 question_args() {  # <json>
-  local line
-  HOLD_ARGS=(--needs decision --new-question
+  local line needs=decision
+  [ "$(jq -r '.kind // ""' <<< "$1")" != action ] || needs=action
+  HOLD_ARGS=(--needs "$needs" --new-question
     --reason "$(jq -r '.asks.question as $q | if .body | contains($q) then .body else .body + "\n\n" + $q end' <<< "$1")"
     --recommend "$(jq -r '.asks.recommend' <<< "$1")")
   while IFS= read -r line; do HOLD_ARGS+=(--option "$line"); done < <(jq -r '.asks.options[] | .choice + " => " + .consequence' <<< "$1")
@@ -200,8 +203,10 @@ leave() {
   [ -z "$SLOT" ] || fm_lock_release "$SLOT"
   if [ -d "$DIR" ]; then fm_dispatch_journal_try "$DIR" || true; rm -f "$DIR/worker"; fi
   # A dispatcher standing down leaves a running event to its worker, so one that
-  # ends undecided then is forgotten here. Its rows are still queued.
-  if [ ! -s "$DIR/outcome.json" ] && { ! fm_dispatcher_enabled "$CONFIG" || [ -e "$STATE/.afk" ]; }; then fm_dispatch_forget "$DIR"; fi
+  # ends undecided then is forgotten here. Its rows are still queued. A no-fyi
+  # notice-conversion event is owned by the Quarterdeck listener, not the
+  # dispatcher, so keep it across retries.
+  if [ ! -f "$DIR/no-fyi" ] && [ ! -s "$DIR/outcome.json" ] && { ! fm_dispatcher_enabled "$CONFIG" || [ -e "$STATE/.afk" ]; }; then fm_dispatch_forget "$DIR"; fi
   # A dispatcher that died meanwhile has already handed the queue back.
   fm_dispatch_reopen_rows "$STATE" || true
 }
@@ -260,6 +265,12 @@ event_text() {
     printf 'Captain inbox note %s, in full. Your DECISION line is published as the reply to it, and the note is then acknowledged for you.\n' "$id"
     awk 'found { print; next } /^--$/ { found = 1 }' "$STATE/inbox/$id.note" | fm_decision_lines 2000 "$STATE/inbox/$id.note" '  '
   done < <(note_ids)
+  if [ -s "$DIR/notice-body" ]; then
+    # shellcheck disable=SC2016 # Literal backticks in prompt text.
+    printf 'Notice marked "This needs my answer" by the captain. `fyi` is NOT allowed for this event: return `kind` "question" or "action" with real options and a recommendation in `asks`.\n'
+    # shellcheck disable=SC2094 # $DIR/notice-body is passed as a label, not written.
+    fm_decision_lines 2000 "$DIR/notice-body" '  ' < "$DIR/notice-body"
+  fi
   while IFS= read -r id; do
     printf 'Follow-up left by an earlier decision, now due: %s\n' "$("$SCRIPT_DIR/fm-followup.sh" text "$id")"
   done < "$DIR/follow-ups"
@@ -329,10 +340,11 @@ add_go_live() {
 
 # Whether the DECISION line can be used, leaving what is wrong in `unusable`.
 usable() {
-  local problem question
-  problem=$(fm_decision_problem "$DIR/result.json")
+  local problem question no_fyi=0
+  [ ! -f "$DIR/no-fyi" ] || no_fyi=1
+  problem=$(FM_DECISION_NO_FYI=$no_fyi fm_decision_problem "$DIR/result.json")
   if [ -z "$problem" ]; then
-    question=$(fm_decision_parse "$DIR/result.json" | jq -c 'select(.asks | type == "object") | {body: .captain, asks}')
+    question=$(FM_DECISION_NO_FYI=$no_fyi fm_decision_parse "$DIR/result.json" | jq -c 'select(.asks | type == "object") | {body: .captain, kind: (.kind // "question"), asks}')
     [ -n "$question" ] || return 0
     question_args "$question"
     problem=$(hold_tool hold "ask-$ID" "${HOLD_ARGS[@]}" --check 2>&1 >/dev/null) && return 0
@@ -350,7 +362,7 @@ decide() {
   if [ "$ATTEMPT" -ge "$MAX_ATTEMPTS" ]; then
     capture_lines || true
     { cat "$DIR/lines"; cut -f5- "$DIR/queue"; } | grep . | tail -n 1 | cut -c1-300 | jq -Rc --arg task "$TASK" '
-      {verdict: "failed", summary: ("Not handled after two tries: " + .)[0:200], started: [], follow_ups: [],
+      {verdict: "failed", kind: "question", summary: ("Not handled after two tries: " + .)[0:200], started: [], follow_ups: [],
        captain: ("Firstmate tried twice to handle this and got no decision" + (if $task == "-" then "" else " on " + $task end) + ": " + .),
        asks: {
          question: ("Firstmate tried twice to handle this and got no decision" + (if $task == "-" then "" else " on " + $task end) + ". Have the live firstmate look at it now?"),
@@ -370,7 +382,9 @@ decide() {
     LEASED=1
   fi
   ATTEMPT=$((ATTEMPT + 1))
-  "$SCRIPT_DIR/fm-wake-drain.sh" > "$DIR/drain" 2>&1 || exit 1
+  if [ ! -f "$DIR/no-fyi" ]; then
+    "$SCRIPT_DIR/fm-wake-drain.sh" > "$DIR/drain" 2>&1 || exit 1
+  fi
   capture_lines || exit 1
   build_message > "$DIR/message" || exit 1
   "$SCRIPT_DIR/fm-branch-prompt.sh" --decision > "$DIR/prompt" || exit 1
@@ -392,7 +406,9 @@ decide() {
       "${FM_DECISION_TIMEOUT:-1200}" "$DIR/result.json" "$DIR/errors" "$DIR/engine-pid"
     rc=$?
   fi
-  usable && if fm_decision_parse "$DIR/result.json" | fm_decision_tell_tagged "$DIR/lines" | add_go_live | write_outcome; then
+  local no_fyi=0
+  [ ! -f "$DIR/no-fyi" ] || no_fyi=1
+  usable && if FM_DECISION_NO_FYI=$no_fyi fm_decision_parse "$DIR/result.json" | fm_decision_tell_tagged "$DIR/lines" | add_go_live | write_outcome; then
     rm -f "$STATE/dispatch/engine-failures"
     log_turn handled "$rc"
     return 0
@@ -429,7 +445,7 @@ without_model() {
 }
 
 if [ ! -s "$DIR/outcome.json" ]; then
-  if [ -z "$(rows_queued)" ]; then fm_dispatch_forget "$DIR"; exit 0; fi
+  if [ ! -f "$DIR/no-fyi" ] && [ -z "$(rows_queued)" ]; then fm_dispatch_forget "$DIR"; exit 0; fi
   case "$CLASS" in
     record|show) without_model ;;
     *) decide ;;
@@ -508,7 +524,7 @@ if ! done_step news; then
   if [ "$(outcome '.asks | type')" = object ]; then
     if ! question_held; then
       fm_dispatch_news "$STATE" "$ID" "$(outcome .asks.question)" "$(outcome .captain)" \
-        "$(jq -c --arg task "$TASK" '{asks, task: $task}' "$DIR/outcome.json")" || exit 1
+        "$(jq -c --arg task "$TASK" '{kind: (.kind // "question"), asks, task: $task}' "$DIR/outcome.json")" || exit 1
     elif [ -n "$(outcome '.tagged // ""')" ]; then
       fm_dispatch_news "$STATE" "$ID" "$(outcome .summary)" "$(outcome .tagged)" || exit 1
     fi
@@ -533,18 +549,21 @@ if [ "$VERDICT" != recorded ]; then
     mark_step store
   fi
   if ! done_step journal; then
-    if ! fm_dispatch_journaled "$STATE" "$ID"; then
-      jq -c --arg id "$ID" --arg class "$CLASS" --arg rule "$RULE" --argjson attempts "$(cat "$DIR/attempts" 2>/dev/null || echo 0)" \
-        --arg wakes "$(cut -f1,2 "$DIR/queue" | tr '\t' '-' | tr '\n' ' ')" \
-        --argjson woke "$(head -n 1 "$DIR/queue" | cut -f1)" \
-        --argjson refused "$(cat "$DIR/refused" 2>/dev/null | jq -Rnc '[inputs | fromjson?]')" \
-        '{event: $id, woke: $woke, wakes: ($wakes | split(" ") | map(select(. != ""))), class: $class, rule: $rule, attempts: $attempts, verdict, summary, started}
-          + (if (.go_live // "") == "" then {} else {go_live} end)
-          + (if (.hand_to_live // "") == "" then {} else {hand_to_live} end)
-          + ($refused | if . == [] then {} else {refused: .} end)
-          + (if .captain == "" then {} else {captain: .captain[0:600]} end)' \
-        "$DIR/outcome.json" | "$SCRIPT_DIR/fm-fleet-ledger.sh" decision_made "$TASK" || exit 1
-      fm_dispatch_journaled "$STATE" "$ID" || exit 1
+    if [ ! -f "$DIR/no-fyi" ] || [ -e "$CONFIG/fleet-ledger" ]; then
+      if ! fm_dispatch_journaled "$STATE" "$ID"; then
+        jq -c --arg id "$ID" --arg class "$CLASS" --arg rule "$RULE" --argjson attempts "$(cat "$DIR/attempts" 2>/dev/null || echo 0)" \
+          --arg wakes "$(cut -f1,2 "$DIR/queue" | tr '\t' '-' | tr '\n' ' ')" \
+          --argjson woke "$(head -n 1 "$DIR/queue" | cut -f1)" \
+          --argjson refused "$(cat "$DIR/refused" 2>/dev/null | jq -Rnc '[inputs | fromjson?]')" \
+          '{event: $id, woke: $woke, wakes: ($wakes | split(" ") | map(select(. != ""))), class: $class, rule: $rule, attempts: $attempts, verdict, summary, started}
+            + (if (.kind // "") == "" then {} else {kind} end)
+            + (if (.go_live // "") == "" then {} else {go_live} end)
+            + (if (.hand_to_live // "") == "" then {} else {hand_to_live} end)
+            + ($refused | if . == [] then {} else {refused: .} end)
+            + (if .captain == "" then {} else {captain: .captain[0:600]} end)' \
+          "$DIR/outcome.json" | "$SCRIPT_DIR/fm-fleet-ledger.sh" decision_made "$TASK" || exit 1
+        fm_dispatch_journaled "$STATE" "$ID" || exit 1
+      fi
     fi
     mark_step journal
   fi

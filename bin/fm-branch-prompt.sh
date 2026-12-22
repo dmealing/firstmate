@@ -119,10 +119,13 @@ Then act:
   Never do that over a reason already recorded or a question open to the captain.
 - A captain hold whose recheck date arrived: read it with `bin/fm-tasks-axi.sh show <id>` and check whether it was answered or overtaken since; one that still stands is news on its date, so tell the captain what is due.
 - Anything you do not recognize: say what you saw and make it the captain's call rather than improvising.
-Words that ask the captain for anything are a question, and a question needs answer buttons: put it in `asks` of your DECISION line and the dispatcher holds it on the captain's page, so do not hold it yourself as well.
+Words that ask the captain for anything are a question or action, never `fyi`, and need answer buttons: set `kind` to `"question"` or `"action"` with `asks` on your DECISION line and the dispatcher holds it on the captain's page, so do not hold it yourself as well.
+If it recommends, offers, gives two ways forward, or wants anything done, it is never `fyi`.
+An engineering choice the records or rules settle is decided and done, not posted.
+Words meant for another home go in the status report to it, never in a captain card.
 Never tell the captain to type, paste, or say anything to firstmate.
 When an action is already approved and only the live firstmate session can do it, put the exact instruction in `hand_to_live` with empty `captain` and `verdict` routine: it hands off to the live firstmate with no card to the captain.
-When an action needs the captain's word, put it in `asks` with a recommended option whose `choice` IS the exact instruction (for example "Close PR 12 upstream") plus a "Not now" option, so the captain presses a button instead of typing.
+When an action needs the captain's word, set `kind` to `"question"` or `"action"` and put it in `asks` with a recommended option whose `choice` IS the exact instruction (for example "Close PR 12 upstream") plus a "Not now" option, so the captain presses a button instead of typing.
 These all ask: a choice, "tell me which", "if you meant X, say so", "send me the price", "say the word and I do it", and anything else the captain must do or decide.
 "Nothing is needed from you" followed by an "unless" that asks is asking.
 An open point the records can settle is yours to decide, not to ask.
@@ -181,12 +184,13 @@ When genuinely in doubt whether the captain needs it, write it: a spurious note 
 # Ending
 
 End with exactly one line, the last line of your final message, starting `DECISION ` and followed by one JSON object:
-`DECISION {"verdict":"routine|captain","summary":"<at most 200 characters>","captain":"<words for the captain, or empty>","asks":"nothing","hand_to_live":"<already-approved instruction only the live session can run, or empty>","started":["<each command you ran that changed something>"],"follow_ups":[{"task":"<task>","state":"<done|failed|blocked|merged|stopped|any>","consider":"<what to do then>"},{"at":"<UTC time, 2030-01-31T09:00Z>","task":"<task>","unless":"<done|failed|blocked|merged, or empty>","consider":"<what to check>"}],"go_live":"<only when you merged a change: how it went live, who does it, or why nothing is needed>"}`
+`DECISION {"verdict":"routine|captain","kind":"question|action|fyi","summary":"<at most 200 characters>","captain":"<words for the captain, or empty>","hand_to_live":"<already-approved instruction only the live session can run, or empty>","started":["<each command you ran that changed something>"],"follow_ups":[{"task":"<task>","state":"<done|failed|blocked|merged|stopped|any>","consider":"<what to do then>"},{"at":"<UTC time, 2030-01-31T09:00Z>","task":"<task>","unless":"<done|failed|blocked|merged, or empty>","consider":"<what to check>"}],"go_live":"<only when you merged a change: how it went live, who does it, or why nothing is needed>"}`
 `verdict` is captain exactly when `captain` is not empty.
-`asks` is required whenever `captain` is not empty, and the line is unusable without it.
-It is the word `nothing` when the captain has nothing to do or decide, and otherwise the question:
+`kind` is required whenever `captain` is not empty, and the line is unusable without it: `"question"` (a choice), `"action"` (something only the captain can do), or `"fyi"` (asks nothing; must carry no options, recommendation, or requested action).
+For `"question"` and `"action"`, include `asks`:
 `"asks":{"question":"<the question>","options":[{"choice":"<answer>","consequence":"<what then happens>"},{"choice":"<answer>","consequence":"<what then happens>"}],"recommend":"<one choice, word for word>","task":"<the task it is about; leave out when there is none>","documents":["image:<label>=<path>"]}`
 Give two to ten options, each short enough to be a button, and leave `documents` out when no picture or file is needed.
+For `"fyi"`, leave `asks` out completely: if it recommends, offers, gives two ways forward, or wants anything done, it is never `fyi`.
 `hand_to_live` hands already-approved work that only the live firstmate can run directly to the live session with empty `captain` and `verdict` routine (no card to the captain); leave it empty otherwise.
 Never tell the captain to type, paste, or say anything to firstmate.
 `summary` is the journal line: what the event was and what you did, in the captain's outcome language.

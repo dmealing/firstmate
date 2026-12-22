@@ -112,8 +112,13 @@
 #            carries what the captain did and the notice's title and body, then
 #            acknowledged, given a result line, and closed. Already done asks
 #            for nothing, so its note says so, and a home whose session is
-#            closed on purpose hands none over. One that did
-#            not get that far is reported again after
+#            closed on purpose hands none over. A structured `action` of
+#            `needs-answer` on a notice acts on that field only: it logs one
+#            `notice.missed` ledger event with key, title, and author, runs a
+#            decision on that notice in which `fyi` is disallowed to hold a
+#            question with real options, and resolves the old notice once the
+#            new question is held (idempotent across repeated deliveries). One
+#            that did not get that far is reported again after
 #            FM_QUARTERDECK_RETRY_SECONDS, and handing the same one over twice
 #            makes one note.
 #            A release stays refused while the away record exists; the answer
@@ -533,7 +538,8 @@ cmd_read() {
   [ -n "$result" ] || usage
   count=$(jq -r '(.items // []) | length' "$result" 2>/dev/null) || die "unreadable Quarterdeck capture: $result"
   printf 'items: %s\n' "$count"
-  jq -r '.items[]? | (if .notice then "- notice \(.notice) (handed over as an inbox note; act on that note, not on this summary): \(.trigger)"
+  jq -r '.items[]? | (if .notice and .action == "needs-answer" then "- notice \(.notice) (converting notice to a held question): \(.trigger)"
+      elif .notice then "- notice \(.notice) (handed over as an inbox note; act on that note, not on this summary): \(.trigger)"
       else "- task \(.task) (occurrence \(.occurrence)): \(.trigger)" end)
     + (if .action != "" then ", action \(.action)" else "" end)
     + (if .snoozedUntil != "" and .trigger == "snooze" then ", until \(.snoozedUntil)" else "" end)
@@ -869,11 +875,114 @@ apply_snooze() {  # <item-json>
   fi
 }
 
+notice_converted_file() { printf '%s/quarterdeck/notice-converted/%s\n' "$STATE" "$1"; }
+
+notice_author_for_key() {  # <key>
+  local key=$1 author='' home_id=''
+  if [ -f "$STATE/fleet-ledger.jsonl" ]; then
+    author=$(grep -F '"event":"fyi.posted"' "$STATE/fleet-ledger.jsonl" 2>/dev/null \
+      | jq -Rr --arg key "$key" 'fromjson? | select(.key == $key) | .author // empty' 2>/dev/null | tail -n 1)
+  fi
+  if [ -z "$author" ]; then
+    home_id=$(fm_quarterdeck_home_id "$FM_HOME" "$CONFIG" 2>/dev/null) || home_id=unknown
+    author=$home_id
+  fi
+  printf '%s\n' "$author"
+}
+
+notice_missed_already() {  # <key>
+  [ -f "$STATE/fleet-ledger.jsonl" ] \
+    && grep -F '"event":"notice.missed"' "$STATE/fleet-ledger.jsonl" 2>/dev/null \
+      | jq -Rne --arg key "$1" '[inputs | fromjson? | select(.key == $key)] | length > 0' >/dev/null 2>&1
+}
+
+# Handle the structured action="needs-answer" button on a notice: log one
+# notice.missed event, run a no-fyi decision to hold a real question with
+# options, then ack and resolve the old notice so only one card remains.
+apply_notice_needs_answer() {  # <item-json>
+  local item=$1 key notice title body conv_file state='' author ev_id ev_dir outbox_file tries
+  key=$(jq -r '.key' <<<"$item")
+  notice=$(jq -r '.notice' <<<"$item")
+  title=$(jq -r '.title // ""' <<<"$item")
+  body=$(jq -r '.body // ""' <<<"$item")
+  conv_file=$(notice_converted_file "$notice")
+  [ ! -f "$conv_file" ] || state=$(head -n 1 "$conv_file" 2>/dev/null || true)
+
+  # Repeated delivery after conversion: never log a second miss or create a second question.
+  if [ "$state" = "done" ]; then
+    page_ack "$key" || true
+    page resolve "$key" || true
+    rm -f -- "$(notice_retry_file "$notice")"
+    return 0
+  fi
+
+  # 1. Record notice.missed once (idempotent via marker and ledger check).
+  if [ -z "$state" ]; then
+    author=$(notice_author_for_key "$key")
+    if [ -e "$CONFIG/fleet-ledger" ] && ! notice_missed_already "$key"; then
+      home_env "$SCRIPT_DIR/fm-fleet-ledger.sh" notice_missed "$key" "${title:-$key}" "$author" >/dev/null 2>&1 || true
+    fi
+    (umask 077; mkdir -p "${conv_file%/*}") && printf 'missed\n' > "$conv_file" || true
+    state=missed
+  fi
+
+  # 2. Run a no-fyi decision on this notice and hold the resulting question.
+  ev_id="needs-answer-$notice"
+  ev_dir="$STATE/dispatch/events/$ev_id"
+  outbox_file="$STATE/dispatch/outbox/$ev_id.json"
+  if [ "$state" != held ]; then
+    if [ ! -d "$ev_dir" ] && [ ! -f "$outbox_file" ]; then
+      mkdir -p "$ev_dir" "$STATE/dispatch/outbox" || {
+        printf 'fm-procevent-quarterdeck: cannot create conversion event for %s\n' "$key" >&2
+        return 1
+      }
+      printf -- '-\n' > "$ev_dir/task"
+      printf 'model\n' > "$ev_dir/class"
+      printf 'needs-answer\n' > "$ev_dir/rule"
+      printf 'notice %s\n' "$notice" > "$ev_dir/group"
+      printf '1\n' > "$ev_dir/no-fyi"
+      : > "$ev_dir/rows"
+      : > "$ev_dir/follow-ups"
+      printf '%s\t0\tcheck\tneeds-answer:%s\tcheck: notice %s marked needs-answer: %s\n' \
+        "$(date +%s)" "$notice" "$key" "$title" > "$ev_dir/queue"
+      printf 'Notice key: %s\nTitle: %s\n\n%s\n' "$key" "$title" "$body" > "$ev_dir/notice-body"
+    fi
+    tries=0
+    while [ -d "$ev_dir" ] && [ "$tries" -lt 3 ]; do
+      rm -f "$ev_dir/not-before"
+      home_env "$SCRIPT_DIR/fm-decision.sh" run "$ev_id" >/dev/null 2>&1 || true
+      tries=$((tries + 1))
+    done
+    [ ! -f "$outbox_file" ] || home_env "$SCRIPT_DIR/fm-decision.sh" flush >/dev/null 2>&1 || true
+    if [ -d "$ev_dir" ] || [ -f "$outbox_file" ]; then
+      printf 'fm-procevent-quarterdeck: conversion decision for %s has not held a question yet; will retry\n' "$key" >&2
+      return 1
+    fi
+    printf 'held\n' > "$conv_file" || true
+  fi
+
+  # 3. Resolve the old notice only after the new question is held.
+  if page_ack "$key"; then
+    if page resolve "$key"; then
+      printf 'done\n' > "$conv_file" || true
+      rm -f -- "$(notice_retry_file "$notice")"
+      return 0
+    fi
+    notice_retry_write "$(notice_retry_file "$notice")" "$(date +%s)" "${RESPONSE_ID:-none}" converted || true
+  fi
+  printf 'fm-procevent-quarterdeck: converted %s but could not close the old notice; will retry\n' "$key" >&2
+  return 1
+}
+
 # Hand what the captain did on a notice to firstmate, then close the notice.
 apply_notice() {  # <item-json>
   local item=$1 key notice response text line file told='' needs_nobody=''
   key=$(jq -r '.key' <<<"$item")
   notice=$(jq -r '.notice' <<<"$item")
+  if [ "$(jq -r '.action // ""' <<<"$item")" = needs-answer ]; then
+    apply_notice_needs_answer "$item"
+    return $?
+  fi
   file=$(notice_retry_file "$notice")
   case "$(jq -r '.trigger + ":" + .action' <<<"$item")" in
     snooze:*)

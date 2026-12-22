@@ -497,10 +497,19 @@ test_same_named_pictures_get_distinct_names() {
 test_news_must_say_it_asks_nothing() {
   local home out
   home=$(page_home news-declares)
-  if out=$(printf 'Which one?\n' | quarterdeck "$home" news crash "Pick one" 2>&1); then fail "undeclared news was accepted"; fi
-  assert_contains "$out" "bin/fm-captain-hold.sh hold" "the refusal does not print the hold command"
+  : > "$home/config/fleet-ledger"
+  if out=$(printf 'Which one?\n' | quarterdeck "$home" news crash "Pick one" 2>&1); then fail "news was accepted"; fi
+  assert_contains "$out" "bin/fm-quarterdeck.sh fyi" "the refusal does not name fyi"
+  assert_contains "$out" "bin/fm-captain-hold.sh hold" "the refusal does not name hold"
   [ -z "$(page_item "$home" fm-news:testhome:crash)" ] || fail "refused news was posted"
-  pass "news that does not say it asks nothing is refused"
+  if out=$(printf 'Which one?\n' | quarterdeck "$home" news --asks-nothing crash "Pick one" 2>&1); then fail "news --asks-nothing was accepted"; fi
+  assert_contains "$out" "bin/fm-quarterdeck.sh fyi" "the refusal for --asks-nothing does not name fyi"
+  assert_contains "$out" "bin/fm-captain-hold.sh hold" "the refusal for --asks-nothing does not name hold"
+  [ -z "$(page_item "$home" fm-news:testhome:crash)" ] || fail "refused news --asks-nothing was posted"
+  printf 'All clear.\n' | quarterdeck "$home" fyi all-clear "All clear" || fail "fyi failed"
+  assert_equals "All clear" "$(jq -r '.title' <<<"$(page_item "$home" fm-news:testhome:all-clear)")" "fyi did not post"
+  assert_equals "testhome" "$(grep -F '"event":"fyi.posted"' "$home/state/fleet-ledger.jsonl" | jq -r '.author')" "fyi.posted did not record home id as author"
+  pass "retired news is refused with or without --asks-nothing while fyi posts and logs its author"
 }
 
 # A home with a large backlog holds more records than one command-line
@@ -983,7 +992,7 @@ test_already_done_on_a_notice_asks_for_nothing() {
   for where in open closed; do
     home=$(page_home "notice-done-$where")
     [ "$where" = open ] || main=$(close_home "$home")
-    printf 'Body.\n' | FAKE_QUARTERDECK_CAPS=$caps quarterdeck "$home" news --asks-nothing crash "Title" || fail "could not post the notice"
+    printf 'Body.\n' | FAKE_QUARTERDECK_CAPS=$caps quarterdeck "$home" fyi crash "Title" || fail "could not post the notice"
     FAKE_QUARTERDECK_CAPS=$caps page_cli "$home" answer "$key" "Already done: restarted it" --action already_done
     rm -f -- "$home/state/.wake-queue"
     arm_listener "$home"
@@ -1680,7 +1689,7 @@ test_a_closed_homes_notice_reply_is_handed_over_once() {
   local home main caps="wait response result-text" key=fm-news:testhome:crash
   home=$(page_home closed-notice)
   main=$(close_home "$home")
-  printf 'Body.\n' | FAKE_QUARTERDECK_CAPS=$caps quarterdeck "$home" news --asks-nothing crash "Title" || fail "could not post the notice"
+  printf 'Body.\n' | FAKE_QUARTERDECK_CAPS=$caps quarterdeck "$home" fyi crash "Title" || fail "could not post the notice"
   FAKE_QUARTERDECK_CAPS=$caps page_cli "$home" answer "$key" "Fix it"
   cp "$home/fakebin/firstmate-quarterdeck" "$home/page-command"
   cat > "$home/fakebin/firstmate-quarterdeck" <<SH
@@ -1709,7 +1718,7 @@ test_what_the_captain_does_on_a_notice_reaches_firstmate() {
     caps="wait response result-text"
     home=$(page_home "notices${arrives:-0}")
     for id in crash later check other; do
-      printf 'Body of %s.\n' "$id" | FAKE_QUARTERDECK_CAPS=$caps quarterdeck "$home" news --asks-nothing "$id" "Title of $id" \
+      printf 'Body of %s.\n' "$id" | FAKE_QUARTERDECK_CAPS=$caps quarterdeck "$home" fyi "$id" "Title of $id" \
         || fail "could not post the notice $id"
     done
     printf 'Not ours.\n' | page_env "$home" "$home/fakebin/firstmate-quarterdeck" add fm-news:otherhome:x \
@@ -1822,7 +1831,7 @@ test_a_relayed_secondmate_question_stays_one_item() {
 test_a_notice_reply_is_kept_until_it_is_handed_over() {
   local home caps="wait response result-text" key=fm-news:testhome:crash
   home=$(page_home notice-retry)
-  printf 'Body.\n' | FAKE_QUARTERDECK_CAPS=$caps quarterdeck "$home" news --asks-nothing crash "Title" || fail "could not post the notice"
+  printf 'Body.\n' | FAKE_QUARTERDECK_CAPS=$caps quarterdeck "$home" fyi crash "Title" || fail "could not post the notice"
   FAKE_QUARTERDECK_CAPS=$caps page_cli "$home" answer "$key" "Fix it"
   # A file where the inbox directory belongs: the note cannot be written.
   : > "$home/state/inbox"
@@ -2400,7 +2409,7 @@ test_legacy_command_and_library_wrappers() {
   assert_equals "http://127.0.0.1:4999/" "$out" "fm-attention.sh url returned wrong value: $out"
   printf 'Wrapper news body.\n' | page_env "$home" env PATH="$home/fakebin:$PATH" FM_HOME="$home" \
     FM_STATE_OVERRIDE="$home/state" FM_DATA_OVERRIDE="$home/data" FM_CONFIG_OVERRIDE="$home/config" \
-    "$ROOT/bin/fm-attention.sh" news --asks-nothing wrap-news "Wrap news" || fail "fm-attention.sh news failed"
+    "$ROOT/bin/fm-attention.sh" fyi wrap-news "Wrap news" || fail "fm-attention.sh fyi failed"
   assert_equals "Wrap news" "$(jq -r '.title' <<<"$(page_item "$home" "fm-news:testhome:wrap-news")")" \
     "fm-attention.sh news did not publish"
   page_env "$home" env PATH="$home/fakebin:$PATH" FM_HOME="$home" FM_STATE_OVERRIDE="$home/state" \
@@ -2534,7 +2543,7 @@ test_a_second_home_cannot_use_a_claimed_id() {
   assert_contains "$out" "$first" "the refusal does not name the owner: $out"
   assert_contains "$out" "QUARTERDECK_HOME" "the refusal does not offer a separate ledger: $out"
   assert_contains "$out" "home-id=" "the refusal does not offer another id: $out"
-  for command in "publish two" sync listen "news note Title" "settle two 1"; do
+  for command in "publish two" sync listen "fyi note Title" "settle two 1"; do
     # shellcheck disable=SC2086 # Each entry is a command and its arguments.
     if out=$(printf 'Body.\n' | quarterdeck "$second" $command 2>&1); then
       fail "a home without the id ran $command"
@@ -2637,8 +2646,8 @@ echo active
 SH
   chmod +x "$home/fakebin/attention-axi" "$home/fakebin/systemctl"
   printf 'home-id=testhome\ncli=attention-axi\n' > "$home/config/quarterdeck"
-  ( cd "$home" && printf 'Body.\n' | SHARED_LEDGER=relative-ledger quarterdeck "$home" news note Title ) \
-    || fail "news on a separate ledger failed"
+  ( cd "$home" && printf 'Body.\n' | SHARED_LEDGER=relative-ledger quarterdeck "$home" fyi note Title ) \
+    || fail "fyi on a separate ledger failed"
   [ "$(sort -u "$home/ledgers.log")" = "$home/relative-ledger|$home/relative-ledger" ] \
     || fail "the legacy page command was not given the separate ledger: $(cat "$home/ledgers.log")"
 
@@ -2648,6 +2657,75 @@ SH
   assert_contains "$out" "port=" "the refusal does not say how to serve a separate ledger: $out"
   [ ! -e "$home/systemctl.log" ] || fail "a separate ledger touched the shared user services: $(cat "$home/systemctl.log")"
   pass "a separate ledger reaches the legacy page command and never uses the shared server"
+}
+
+test_needs_answer_button_converts_notice_once() {
+  local home caps="wait response result-text" key=fm-news:testhome:two-ways plain_key=fm-news:testhome:plain-text
+  local stub misses holds held_key
+  home=$(page_home needs-answer)
+  : > "$home/config/fleet-ledger"
+  printf 'Two ways forward, I recommend the first.\n' \
+    | FAKE_QUARTERDECK_CAPS=$caps quarterdeck "$home" fyi --author dispatcher two-ways "Two ways forward" \
+    || fail "could not post fyi notice"
+  printf 'Just a status note.\n' \
+    | FAKE_QUARTERDECK_CAPS=$caps quarterdeck "$home" fyi plain-text "Plain note" \
+    || fail "could not post plain notice"
+
+  # Stub engine: first call tries to answer as fyi (must be refused), second call
+  # returns a real question with options.
+  stub="$home/fakebin/claude"
+  cat > "$stub" <<SH
+#!/usr/bin/env bash
+count_file="$home/engine-calls"
+n=\$(cat "\$count_file" 2>/dev/null || echo 0)
+n=\$((n + 1))
+printf '%s\n' "\$n" > "\$count_file"
+if [ "\$n" -eq 1 ]; then
+  text='DECISION {"verdict":"captain","summary":"still fyi","captain":"Just letting you know.","kind":"fyi","started":[],"follow_ups":[]}'
+else
+  text='DECISION {"verdict":"captain","summary":"pick a way forward","captain":"There are two ways forward; I recommend the first.","kind":"question","asks":{"question":"Which way forward?","options":[{"choice":"First way","consequence":"ships sooner"},{"choice":"Second way","consequence":"keeps old behavior"}],"recommend":"First way","task":""},"started":[],"follow_ups":[]}'
+fi
+jq -cn --arg t "\$text" '{type:"result",is_error:false,num_turns:1,total_cost_usd:0,result:\$t}'
+SH
+  chmod +x "$stub"
+
+  # Plain text "This needs my answer" without structured action must NOT trigger notice.missed.
+  FAKE_QUARTERDECK_CAPS=$caps page_cli "$home" answer "$plain_key" "This needs my answer"
+  # Structured action="needs-answer" triggers conversion.
+  FAKE_QUARTERDECK_CAPS=$caps page_cli "$home" answer "$key" "This needs my answer" --action needs-answer
+
+  arm_listener "$home"
+  FM_SUPERVISION_ENGINE_CLAUDE_BIN="$stub" FAKE_QUARTERDECK_CAPS=$caps \
+    run_listener_once "$home" quarterdeck-testhome >/dev/null
+
+  assert_equals 2 "$(cat "$home/engine-calls")" "no-fyi conversion did not refuse fyi on try 1 and succeed on try 2"
+  misses=$(grep -F '"event":"notice.missed"' "$home/state/fleet-ledger.jsonl" || true)
+  assert_equals 1 "$(printf '%s\n' "$misses" | grep -c .)" "expected exactly one notice.missed event: $misses"
+  assert_equals "fm-news:testhome:two-ways|Two ways forward|dispatcher" \
+    "$(jq -r '[.key, .title, .author] | join("|")' <<<"$misses")" \
+    "notice.missed fields wrong: $misses"
+  [ "$(jq -r .status <<<"$(page_item "$home" "$key")")" = closed ] \
+    || fail "old notice was not resolved after conversion"
+  holds=$(grep -c 'Captain hold options:' "$home/data/backlog.md" || true)
+  assert_equals 1 "$holds" "expected exactly one held question in backlog"
+  held_key=$(jq -r '[.[] | select(.status == "open" and (.key | startswith("fm:testhome:")))] | .[0].key // ""' "$home/page.json")
+  [ -n "$held_key" ] || fail "converted question was not published to Quarterdeck"
+  assert_equals 1 "$(open_items "$home")" "expected only the new question open on Quarterdeck"
+
+  # Repeated delivery of the same needs-answer event must NOT create a second miss or question.
+  FAKE_QUARTERDECK_CAPS=$caps page_cli "$home" answer "$key" "This needs my answer" --action needs-answer
+  rm -f -- "$home/once.done"
+  FM_SUPERVISION_ENGINE_CLAUDE_BIN="$stub" FAKE_QUARTERDECK_CAPS=$caps \
+    run_listener_once "$home" quarterdeck-testhome >/dev/null
+  assert_equals 1 "$(grep -Fc '"event":"notice.missed"' "$home/state/fleet-ledger.jsonl")" \
+    "repeated delivery logged a second notice.missed"
+  assert_equals 1 "$(grep -c 'Captain hold options:' "$home/data/backlog.md")" \
+    "repeated delivery created a second held question"
+  assert_equals 2 "$(cat "$home/engine-calls")" \
+    "repeated delivery ran the decision engine again"
+  [ "$(jq -r .status <<<"$(page_item "$home" "$key")")" = closed ] \
+    || fail "repeated delivery left old notice open"
+  pass "needs-answer button converts notice once with one miss and ignores plain text without action"
 }
 
 test_suite_wrote_nothing_outside_temp_quarterdeck_home() {
@@ -2731,4 +2809,5 @@ test_a_claim_is_taken_over_once_its_home_is_gone
 test_a_symlink_to_the_owner_is_the_same_home
 test_only_one_of_many_simultaneous_claims_wins
 test_a_separate_ledger_isolates_every_page_command
+test_needs_answer_button_converts_notice_once
 test_suite_wrote_nothing_outside_temp_quarterdeck_home

@@ -5,7 +5,7 @@
 #   fm-quarterdeck.sh publish <task-id>
 #   fm-quarterdeck.sh settle <task-id> <occurrence>
 #   fm-quarterdeck.sh note <task-id>
-#   fm-quarterdeck.sh news --asks-nothing <id> <title> < <body>
+#   fm-quarterdeck.sh fyi [--author <author>] <id> <title> < <body>
 #   fm-quarterdeck.sh sync
 #   fm-quarterdeck.sh serve
 #   fm-quarterdeck.sh listen [--start]
@@ -38,13 +38,12 @@
 #          calls this whenever it publishes a `resolved` parent line.
 # note     Refresh one task's item after a reconcile note, replacing its result
 #          line with `still open (checked <date>): <note>`.
-# news     Post one item that asks nothing, keyed fm-news:<home-id>:<id>, so a
-#          repeat of the same id updates it. It has no backlog record behind it,
-#          so sync never touches it. The item has no answer buttons, so words
-#          that ask the captain for anything are a captain hold instead: without
-#          --asks-nothing, which declares they do not, this posts nothing, prints
-#          the hold command, and exits 1. bin/fm-decision.sh calls this and keeps
-#          the words until this exits 0.
+# fyi      Post one FYI item that asks nothing, keyed fm-news:<home-id>:<id>,
+#          so a repeat of the same id updates it, and record its author in the
+#          fleet ledger (`fyi.posted`). It has no backlog record behind it, so
+#          sync never touches it. bin/fm-decision.sh calls this and keeps the
+#          words until this exits 0. The legacy `news` subcommand is refused
+#          with or without --asks-nothing and names `fyi` and `fm-captain-hold`.
 # sync     The completeness guarantee, run by the supervision cycle: make sure
 #          the answer listener is registered, publish every open captain call
 #          whose item changed or is missing from Quarterdeck, resolve every
@@ -106,7 +105,7 @@ die() { printf 'fm-quarterdeck: %s\n' "$1" >&2; exit 1; }
 usage() { sed -n '2,/^set -u$/p' "${BASH_SOURCE[0]}" | sed '$d; s/^# \{0,1\}//'; exit 2; }
 
 case "${1:-}" in
-  publish|settle|note|news|sync|serve|listen|start|siblings|result|url) ;;
+  publish|settle|note|fyi|news|sync|serve|listen|start|siblings|result|url) ;;
   -h|--help|help) usage ;;
   *) usage ;;
 esac
@@ -753,21 +752,40 @@ cmd_result() {
   unlock_items
 }
 
-cmd_news() {  # --asks-nothing <id> <title>, body on stdin
-  if [ "${1:-}" != --asks-nothing ]; then
-    die "a news item cannot collect an answer. If the words ask the captain for anything, run: bin/fm-captain-hold.sh hold <task-id> --title '<title>' --reason '<question>' --needs decision --option '<choice> => <consequence>' --option '<choice> => <consequence>' --recommend '<choice>'. If they ask nothing, repeat this with --asks-nothing before the id"
+cmd_news() {
+  die "fm-quarterdeck.sh news is retired and posts nothing. For an FYI that asks nothing, run: bin/fm-quarterdeck.sh fyi <id> <title>. For anything needing a decision or action, run: bin/fm-captain-hold.sh hold <task-id> --title '<title>' --reason '<question>' --needs decision|action --option '<choice> => <consequence>' --option '<choice> => <consequence>' --recommend '<choice>'"
+}
+
+cmd_fyi() {  # [--author <author>] <id> <title>, body on stdin
+  local author='' key
+  if [ "${1:-}" = --author ]; then
+    [ "$#" -ge 2 ] || usage
+    author=$2
+    shift 2
   fi
-  shift
   [ "$#" -eq 2 ] || usage
   case "$1" in ''|*[!A-Za-z0-9._-]*) usage ;; esac
   [ -n "$2" ] || usage
   home_identity
   need_cli
-  axi add "fm-news:$HOME_ID:$1" --session "$HOME_ID" --label "$LABEL" --kind info --title "$2" --body - >/dev/null 2>&1 \
-    || die "Quarterdeck did not take the news item $1"
+  if [ -z "$author" ]; then
+    if [ "${FM_SUPERVISION_ACTOR:-}" = decision ]; then
+      author=dispatcher
+    else
+      author=$HOME_ID
+    fi
+  fi
+  key="fm-news:$HOME_ID:$1"
+  axi add "$key" --session "$HOME_ID" --label "$LABEL" --kind info --title "$2" --body - >/dev/null 2>&1 \
+    || die "Quarterdeck did not take the fyi item $1"
+  if [ -e "$CONFIG/fleet-ledger" ]; then
+    FM_HOME="$FM_HOME" FM_STATE_OVERRIDE="$STATE" FM_CONFIG_OVERRIDE="$CONFIG" \
+      "$SCRIPT_DIR/fm-fleet-ledger.sh" fyi_posted "$key" "$2" "$author" >/dev/null 2>&1 || true
+  fi
 }
 
 case "$COMMAND" in
+  fyi) cmd_fyi "$@" ;;
   news) cmd_news "$@" ;;
   result) cmd_result "$@" ;;
   siblings) [ "$#" -eq 1 ] || usage; cmd_siblings "$1" ;;

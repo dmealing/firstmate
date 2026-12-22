@@ -52,7 +52,7 @@ fm_decision_hit_limit() {  # <engine-result-file>
 }
 
 # shellcheck disable=SC2016,SC2034 # Literal backticks; read by bin/fm-decision.sh, which sources this file.
-fm_decision_closing_message='You have used every model call this event gets. Run nothing more. End now with the one DECISION line: list under started only commands that ran and succeeded, put anything unfinished under follow_ups with a time, put already-approved live-session-only work in `hand_to_live` with empty `captain`, and write captain words with `asks` when the captain needs to know or decide something.'
+fm_decision_closing_message='You have used every model call this event gets. Run nothing more. End now with the one DECISION line: list under started only commands that ran and succeeded, put anything unfinished under follow_ups with a time, put already-approved live-session-only work in `hand_to_live` with empty `captain`, and whenever `captain` has words set `kind` to "question", "action", or "fyi" (question and action require `asks` with options and a recommendation).'
 
 fm_decision_meta() {  # <state-dir> <task> <field>
   [ -f "$1/$2.meta" ] && [ ! -L "$1/$2.meta" ] || return 0
@@ -141,31 +141,55 @@ fm_decision_event() {  # <seq> <kind> <key> <epoch>, event text on stdin
 }
 
 # The DECISION object, normalized, as jq definitions. Words for the captain must
-# say what they ask in `asks`: "nothing", or the question with its options.
+# declare `kind` as "question", "action", or "fyi". `question` and `action` need
+# `asks` with question, options, and a recommendation; `fyi` must carry no
+# options, recommendation, or requested action. When $no_fyi is 1, `fyi` and
+# empty captain words are refused.
 # `problem` says what makes an object unusable, or is empty.
 # shellcheck disable=SC2016 # The $ are jq's.
 _fm_decision_jq='
   def text: if type == "string" then gsub("[\\n\\r\\t]+"; " ") | gsub("^ +| +$"; "") else "" end;
   def list: if type == "array" then . else [] end;
+  def has_fyi_ask_fields:
+    (.asks != null)
+    or ((.options | type) == "array" and (.options | length) > 0)
+    or ((.options | type) == "string" and (.options | text) != "")
+    or ((.recommend | type) == "string" and (.recommend | text) != "")
+    or ((.question | type) == "string" and (.question | text) != "")
+    or ((.requested_action | type) == "string" and (.requested_action | text) != "")
+    or ((.action | type) == "string" and (.action | text) != "");
   def asks: if type != "object" then . else
       {question: (.question | text), recommend: (.recommend | text), task: (.task | text | if . == "-" then "" else . end),
        options: [.options | list[] | if type == "object" then {choice: (.choice | text), consequence: (.consequence | text)} else {choice: "", consequence: ""} end],
        documents: [.documents | list[] | text]} end;
-  def decision: {verdict, summary: (.summary | text)[0:200], captain: (.captain | if type == "string" then . else "" end),
+  def decision:
+    (has_fyi_ask_fields) as $fyi_ask_fields
+    | {verdict, summary: (.summary | text)[0:200], captain: (.captain | if type == "string" then . else "" end),
        started: [.started | list[] | text | select(. != "") | .[0:300]], follow_ups: (.follow_ups | list)}
+      + (.kind | text | if . != "" then {kind: .} else {} end)
       + (.go_live | text | if . != "" then {go_live: .[0:300]} else {} end)
       + (.hand_to_live | text | if . != "" then {hand_to_live: .[0:500]} else {} end)
       + (if .asks == null then {} else {asks: (.asks | asks)} end)
+      + (if $fyi_ask_fields then {_fyi_ask_fields: true} else {} end)
     | if .captain != "" then .verdict = "captain"
       elif (.asks | type) == "object" and .asks.question != "" then .captain = .asks.question | .verdict = "captain"
       elif .verdict == "captain" then .captain = .summary else . end;
+  def clean: del(._fyi_ask_fields);
   def problem:
     if (.verdict == "routine" or .verdict == "captain") | not then "`verdict` must be routine or captain"
     elif .summary == "" then "`summary` is empty"
-    elif (.hand_to_live // "") != "" and .captain != "" and (.asks | type) != "object" then "`hand_to_live` is for already-approved live-session work with empty `captain` (no card to the captain); if it needs the captain'\''s word, ask in `asks` with options instead"
-    elif .captain == "" or .asks == "nothing" then ""
-    elif .asks == null then "`captain` has words and `asks` is missing: say \"nothing\", or give the question with its options"
-    elif (.asks | type) != "object" then "`asks` must be \"nothing\" or an object with question, options, and recommend"
+    elif $no_fyi == 1 and (.kind != "question" and .kind != "action") then "`fyi` is not allowed here: set `kind` to \"question\" or \"action\" with real options and a recommendation in `asks`"
+    elif (.hand_to_live // "") != "" and .captain != "" and (.kind != "question" and .kind != "action") then "`hand_to_live` is for already-approved live-session work with empty `captain` (no card to the captain); if it needs the captain'\''s word, set `kind` to \"question\" or \"action\" with options in `asks` instead"
+    elif .captain == "" then
+      if (.kind // "") == "" then ""
+      elif .kind == "fyi" or .kind == "question" or .kind == "action" then "`kind` is set without `captain` words"
+      else "`kind` must be \"question\", \"action\", or \"fyi\"" end
+    elif (.kind // "") == "" then "`captain` has words and `kind` is missing: set `kind` to \"question\", \"action\", or \"fyi\""
+    elif (.kind != "question" and .kind != "action" and .kind != "fyi") then "`kind` must be \"question\", \"action\", or \"fyi\""
+    elif .kind == "fyi" then
+      if ._fyi_ask_fields == true then "`kind` is \"fyi\" but options, a recommendation, or a requested action are present: use `kind` \"question\" or \"action\" with `asks`, or remove those fields"
+      else "" end
+    elif (.asks | type) != "object" then "`kind` \"" + .kind + "\" requires an `asks` object with question, options, and recommend"
     else .asks | [.options[].choice] as $choices
       | if .question == "" then "`asks.question` is empty"
         elif ($choices | length) < 2 then "`asks.options` needs two or more options"
@@ -184,8 +208,8 @@ _fm_decision_line() {  # <engine-result-file>
 # Print the conversation's DECISION object, normalized, or fail when it ended
 # without a usable one. A `captain` text always means the verdict is captain.
 fm_decision_parse() {  # <engine-result-file>
-  _fm_decision_line "$1" | jq -ce "$_fm_decision_jq"'
-    select(type == "object") | decision | select(problem == "")' 2>/dev/null
+  _fm_decision_line "$1" | jq -ce --argjson no_fyi "${FM_DECISION_NO_FYI:-0}" "$_fm_decision_jq"'
+    select(type == "object") | decision | select(problem == "") | clean' 2>/dev/null
 }
 
 # Say what makes a DECISION line unusable; nothing when there is no such line or
@@ -194,7 +218,7 @@ fm_decision_problem() {  # <engine-result-file>
   local line
   line=$(_fm_decision_line "$1")
   [ -n "$line" ] || return 0
-  jq -r "$_fm_decision_jq"' if type == "object" then decision | problem else "it is not a JSON object" end' <<< "$line" 2>/dev/null \
+  jq -r --argjson no_fyi "${FM_DECISION_NO_FYI:-0}" "$_fm_decision_jq"' if type == "object" then decision | problem else "it is not a JSON object" end' <<< "$line" 2>/dev/null \
     || printf 'it is not valid JSON\n'
 }
 
