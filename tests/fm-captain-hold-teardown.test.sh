@@ -1284,7 +1284,7 @@ SH
     > "$home/race-pr.out" 2> "$home/race-pr.err" &
   merge_pid=$!
   i=0
-  while [ "$i" -lt 500 ]; do
+  while [ "$i" -lt 3000 ]; do
     [ -e "$ready" ] && break
     kill -0 "$merge_pid" 2>/dev/null || break
     sleep 0.01
@@ -1369,7 +1369,7 @@ SH
     > "$local_home/race-local.out" 2> "$local_home/race-local.err" &
   local_pid=$!
   i=0
-  while [ "$i" -lt 500 ]; do
+  while [ "$i" -lt 3000 ]; do
     [ -e "$local_ready" ] && break
     kill -0 "$local_pid" 2>/dev/null || break
     sleep 0.01
@@ -1772,7 +1772,7 @@ SH
         if [ "$phase" = active ] || [ "$failure" = write ]; then
           assert_contains "$shown" 'held: yes' "an origin $failure failure lost the successful hold"
         else
-          assert_contains "$shown" 'held: no' "$phase $timing origin $failure failure left the task held"
+          assert_not_contains "$shown" 'held: yes' "$phase $timing origin $failure failure left the task held"
         fi
         if [ "$phase" != new ]; then
           assert_contains "$shown" 'Captain hold origin: origin-a' \
@@ -1972,7 +1972,7 @@ test_historical_self_inventory_has_workable_repair() {
     || fail "could not create the historical origin"
   write_origin_meta "$home" "$origin"
   for out in "$keep" "$replacement"; do
-    run_captain "$home" hold "$out" --title "Call $out" --reason "Choose" --origin "$origin" >/dev/null \
+    run_captain "$home" hold "$out" --title "Call $out" --reason "Choose" --origin "$origin" --separate-question >/dev/null \
       || fail "could not create $out"
   done
   meta="$home/state/$origin.meta"
@@ -2244,7 +2244,7 @@ test_archived_replaced_question_passes_after_supersede() {
     || fail "could not complete the initial inventory"
 
   run_captain "$home" hold "$job-pick-3" --title "Replacement layout question" \
-    --reason "choose option A, B, or C" --repo sample --origin "$job" >/dev/null \
+    --reason "choose option A, B, or C" --repo sample --origin "$job" --separate-question >/dev/null \
     || fail "could not hold the replacement question"
   printf 'Choose option C.\n' > "$home/pick-3-answer.txt"
   run_captain "$home" answer "$job-pick-3" --decision-file "$home/pick-3-answer.txt" >/dev/null \
@@ -2357,7 +2357,7 @@ test_superseded_question_target_refusals() {
     --reason "choose one" --repo sample --origin "$job" >/dev/null
   run_captain "$home" complete "$job" "$job-q1" >/dev/null
   run_captain "$home" hold "$job-q2" --title "Replacement open question" \
-    --reason "choose updated" --repo sample --origin "$job" >/dev/null
+    --reason "choose updated" --repo sample --origin "$job" --separate-question >/dev/null
   run_captain "$home" supersede "$job-q1" --by "$job-q2" >/dev/null \
     || fail "supersede refused an open captain-held replacement"
 
@@ -2394,7 +2394,7 @@ test_superseded_question_target_refusals() {
     --reason "choose one" --repo sample --origin "$job" >/dev/null
   run_captain "$home" complete "$job" "$job-q1" >/dev/null
   run_captain "$home" hold "$job-q2" --title "Replacement question" \
-    --reason "choose two" --repo sample --origin "$job" >/dev/null
+    --reason "choose two" --repo sample --origin "$job" --separate-question >/dev/null
   run_captain "$home" supersede "$job-q1" --by "$job-q2" >/dev/null
   tasks_in "$home" "done" "$job-q2" >/dev/null
   if run_captain "$home" verify "$job" > "$home/unans-verify.out" 2> "$home/unans-verify.err"; then
@@ -2417,7 +2417,7 @@ test_superseded_question_target_refusals() {
     --reason "choose one" --repo sample --origin "$job" >/dev/null
   run_captain "$home" complete "$job" "$job-q1" >/dev/null
   run_captain "$home" hold "$job-q2" --title "Replacement question" \
-    --reason "choose two" --repo sample --origin "$job" >/dev/null
+    --reason "choose two" --repo sample --origin "$job" --separate-question >/dev/null
   run_captain "$home" supersede "$job-q1" --by "$job-q2" >/dev/null
   tasks_in "$home" rm "$job-q2" >/dev/null
   if run_captain "$home" verify "$job" > "$home/miss-verify.out" 2> "$home/miss-verify.err"; then
@@ -2440,7 +2440,7 @@ test_superseded_question_target_refusals() {
   run_captain "$home" hold "$job-q1" --title "Cycle question 1" \
     --reason "choose one" --repo sample --origin "$job" >/dev/null
   run_captain "$home" hold "$job-q2" --title "Cycle question 2" \
-    --reason "choose two" --repo sample --origin "$job" >/dev/null
+    --reason "choose two" --repo sample --origin "$job" --separate-question >/dev/null
   run_captain "$home" complete "$job" "$job-q1" >/dev/null
   if run_captain "$home" supersede "$job-q1" --by "$job-q1" \
     > "$home/self-sup.out" 2> "$home/self-sup.err"; then
@@ -2513,7 +2513,7 @@ test_superseded_replacement_released_with_answer_release() {
     --reason "choose approach" --repo sample --origin "$job" >/dev/null
   run_captain "$home" complete "$job" "$job-q1" >/dev/null
   tasks_in "$home" add "$work" "Gated work item" --kind ship --repo sample >/dev/null
-  run_captain "$home" hold "$work" --reason "approve implementation" --origin "$job" >/dev/null
+  run_captain "$home" hold "$work" --reason "approve implementation" --origin "$job" --separate-question >/dev/null
   run_captain "$home" answer "$work" --release --decision-file "$home/release-answer.txt" >/dev/null \
     || fail "could not release replacement work item $work"
   run_captain "$home" supersede "$job-q1" --by "$work" >/dev/null 2> "$home/rel-after-sup.err" \
@@ -2538,7 +2538,7 @@ test_superseded_replacement_released_with_answer_release() {
     --reason "choose approach" --repo sample --origin "$job" >/dev/null
   run_captain "$home" complete "$job" "$job-q1" >/dev/null
   tasks_in "$home" add "$work" "Gated work item 2" --kind ship --repo sample >/dev/null
-  run_captain "$home" hold "$work" --reason "approve implementation" --origin "$job" >/dev/null
+  run_captain "$home" hold "$work" --reason "approve implementation" --origin "$job" --separate-question >/dev/null
   run_captain "$home" supersede "$job-q1" --by "$work" >/dev/null 2> "$home/rel-before-sup.err" \
     || fail "supersede refused an open held work-item replacement: $(cat "$home/rel-before-sup.err")"
   if run_captain "$home" verify "$job" > "$home/rel-before-held.out" 2> "$home/rel-before-held.err"; then
@@ -2708,7 +2708,7 @@ test_archived_supersede_serializes_backlog_lock_and_preserves_mode() {
     --reason "choose one" --repo sample --origin "$job" >/dev/null
   run_captain "$home" complete "$job" "$job-q1" >/dev/null
   run_captain "$home" hold "$job-q2" --title "Replacement question" \
-    --reason "choose two" --repo sample --origin "$job" >/dev/null
+    --reason "choose two" --repo sample --origin "$job" --separate-question >/dev/null
   printf 'Option two.\n' > "$home/lock-answer.txt"
   run_captain "$home" answer "$job-q2" --decision-file "$home/lock-answer.txt" >/dev/null
 

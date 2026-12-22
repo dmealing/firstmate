@@ -1284,6 +1284,30 @@ test_completion_keeps_an_armed_pr_identity_last() {
   pass "completion keeps an armed PR identity last in the task record"
 }
 
+# An open captain call per origin, however close together two askers come.
+test_one_origin_opens_one_question() {
+  local home rc_a rc_b a b open=0 id out
+  home=$(make_home one-origin)
+  run_captain "$home" hold ask-a --title "Pick" --reason "Which?" --repo sample --origin same-origin >/dev/null 2>"$home/a.err" & a=$!
+  run_captain "$home" hold ask-b --title "Choose" --reason "Which one?" --repo sample --origin same-origin >/dev/null 2>"$home/b.err" & b=$!
+  rc_a=0; wait "$a" || rc_a=$?
+  rc_b=0; wait "$b" || rc_b=$?
+  case "$rc_a:$rc_b" in 0:3|3:0) ;; *) fail "expected one hold and one refusal, got $rc_a:$rc_b: $(cat "$home/a.err" "$home/b.err")" ;; esac
+  for id in ask-a ask-b; do
+    if run_captain "$home" open "$id" >/dev/null 2>&1; then open=$((open + 1)); out=$id; fi
+  done
+  assert_equals 1 "$open" "one origin opened more or fewer than one question"
+  assert_contains "$(cat "$home/a.err" "$home/b.err")" "already asked: $out " "the refusal does not name the open call"
+  run_captain "$home" hold "$out" --reason "Which, and why?" --origin same-origin >/dev/null \
+    || fail "the open call could not be added to"
+  run_captain "$home" hold ask-c --title "Other" --reason "When?" --repo sample --origin same-origin --separate-question >/dev/null \
+    || fail "a separate question was refused"
+  run_captain "$home" hold ask-d --title "Elsewhere" --reason "Which?" --repo sample --origin other-origin >/dev/null \
+    || fail "a question from another origin was refused"
+  for id in "$out" ask-c ask-d; do run_captain "$home" open "$id" >/dev/null || fail "$id is not open"; done
+  pass "one origin opens one question unless told it is a separate one"
+}
+
 test_completion_replaces_a_pair_recorded_after_pr() {
   local home id=sample-legacy-review url=https://github.com/example/sample/pull/8 meta
   home=$(make_home legacy-completion-after-pr)
@@ -1291,7 +1315,7 @@ test_completion_replaces_a_pair_recorded_after_pr() {
   tasks_in "$home" add "$id" "Review a legacy sample change" --kind scout --repo sample --start >/dev/null
   write_origin_meta "$home" "$id"
   for out in old-call new-call; do
-    run_captain "$home" hold "$out" --title "Call $out" --reason "Choose" --origin "$id" >/dev/null \
+    run_captain "$home" hold "$out" --title "Call $out" --reason "Choose" --origin "$id" --separate-question >/dev/null \
       || fail "could not create $out"
   done
   meta="$home/state/$id.meta"
@@ -1609,21 +1633,21 @@ test_bound_channel_answers_close_at_answer_time() {
   run_captain "$home" hold sample-membership-call --title "Captain call: membership" \
     --reason "captain membership choice pending" --repo sample --origin "$id" >/dev/null
   run_captain "$home" hold sample-headline-call --title "Captain call: headline" \
-    --reason "captain headline choice pending" --repo sample --origin "$id" >/dev/null
+    --reason "captain headline choice pending" --repo sample --origin "$id" --separate-question >/dev/null
   run_captain "$home" hold sample-forged-call --title "Captain call: forged" \
-    --reason "captain forged choice pending" --repo sample --origin "$id" >/dev/null
+    --reason "captain forged choice pending" --repo sample --origin "$id" --separate-question >/dev/null
   run_captain "$home" hold sample-invalid-close-call --title "Captain call: invalid close" \
-    --reason "captain close mode validation pending" --repo sample --origin "$id" >/dev/null
+    --reason "captain close mode validation pending" --repo sample --origin "$id" --separate-question >/dev/null
   run_captain "$home" hold sample-source-reconcile --title "Captain call: reconcile" \
-    --reason "captain re-check pending" --repo sample --origin "$id" >/dev/null
+    --reason "captain re-check pending" --repo sample --origin "$id" --separate-question >/dev/null
   run_captain "$home" hold sample-bare-reconcile --title "Captain call: bare reconcile" \
-    --reason "captain bare re-check pending" --repo sample --origin "$id" >/dev/null
+    --reason "captain bare re-check pending" --repo sample --origin "$id" --separate-question >/dev/null
   run_captain "$home" hold sample-old-shape --title "Captain call: old board shape" \
-    --reason "captain old board pending" --repo sample --origin "$id" >/dev/null
+    --reason "captain old board pending" --repo sample --origin "$id" --separate-question >/dev/null
   run_captain "$home" hold sample-old-reconcile --title "Captain call: old bare reconcile" \
-    --reason "captain old bare reconcile pending" --repo sample --origin "$id" >/dev/null
+    --reason "captain old bare reconcile pending" --repo sample --origin "$id" --separate-question >/dev/null
   run_captain "$home" hold sample-old-reconcile-note --title "Captain call: old annotated reconcile" \
-    --reason "captain old annotated reconcile pending" --repo sample --origin "$id" >/dev/null
+    --reason "captain old annotated reconcile pending" --repo sample --origin "$id" --separate-question >/dev/null
   tasks_in "$home" add sample-gated-work "Gated sample work" --kind ship --repo sample \
     --body 'Gated work plan.' >/dev/null
   run_captain "$home" hold sample-gated-work --reason "captain go needed" >/dev/null
@@ -2182,7 +2206,7 @@ test_legacy_identities_keep_working() {
     || fail "the shim hold path failed"
   [ "$out" = "$hold" ] || fail "the shim hold did not print the composed identity: $out"
   run_shim "$home" hold "$id" keep-two \
-    --title "Keep two" --reason "captain second choice pending" --repo sample >/dev/null \
+    --title "Keep two" --reason "captain second choice pending" --repo sample --separate-question >/dev/null \
     || fail "the shim second hold failed"
   show=$(tasks_in "$home" show "$hold" --full)
   assert_contains "$show" "hold_kind: captain" "the shim-created row is not a plain captain-held task"
@@ -2222,7 +2246,7 @@ test_legacy_identities_keep_working() {
   assert_contains "$show" "blocked: no" "the shim resolve did not release the routed work"
 
   old_hold=$(run_shim "$home" hold "$id" old-route \
-    --title "Old routed choice" --reason "captain old route pending" --repo sample)
+    --title "Old routed choice" --reason "captain old route pending" --repo sample --separate-question)
   tasks_in "$home" add sample-old-routed-work "Apply the old routed choice" \
     --kind ship --repo sample --blocked-by "$old_hold" >/dev/null
   printf 'Use the historical route.\n' > "$home/old-route.txt"
@@ -2253,7 +2277,7 @@ test_legacy_identities_keep_working() {
   # A concrete-origin binding (a pre-collapse record) makes short channel keys
   # resolve through the composed identity.
   run_shim "$home" hold "$id" third-choice \
-    --title "Third choice" --reason "captain third choice pending" --repo sample >/dev/null
+    --title "Third choice" --reason "captain third choice pending" --repo sample --separate-question >/dev/null
   run_shim "$home" bind legacy-src "$id" >/dev/null || fail "the shim bind path failed"
   [ "$(run_captain "$home" binding legacy-src)" = "$id" ] \
     || fail "the concrete-origin binding was not preserved"
@@ -2265,7 +2289,7 @@ test_legacy_identities_keep_working() {
   assert_contains "$show" "state: done" "the legacy-keyed answer did not close its row"
 
   run_shim "$home" hold "$id" fourth-choice \
-    --title "Fourth choice" --reason "captain fourth choice pending" --repo sample >/dev/null
+    --title "Fourth choice" --reason "captain fourth choice pending" --repo sample --separate-question >/dev/null
   legacy_text=$(printf 'Captain answered this decision through legacy replay.\nDecision key: fourth-choice\nAnswer: option c\n')
   if command -v shasum >/dev/null 2>&1; then
     legacy_digest=$(printf '%s' "$legacy_text" | shasum -a 256 | awk '{print $1}')
@@ -2529,7 +2553,7 @@ test_status_resolution_over_an_open_hold_is_signalled() {
     || fail "could not register the collapsed-identity captain call"
   run_captain "$home" hold "$id-decision-access" \
     --title "Open or restricted sample access" --reason "captain access choice pending" \
-    --repo sample --origin "$id" >/dev/null \
+    --repo sample --origin "$id" --separate-question >/dev/null \
     || fail "could not register the legacy-identity captain call"
   cat > "$home/state/$id.status" <<'EOF'
 working: report drafted
@@ -2875,6 +2899,12 @@ test_pause_holds_as_parked_without_parent_channel_or_resolution() {
     "refused pause changed hold_kind on mate-call"
   assert_equals "1" "$(grep -c 'captain-hold-mate-call-1' "$channel")" \
     "refused pause wrote to the parent channel"
+  show=$(tasks_in "$mate" show mate-call --full)
+  for out in '' '  '; do
+    ! run_captain "$mate" pause mate-call --reason "$out" >/dev/null 2>&1 || fail "pause accepted a blank reason"
+    ! run_captain "$mate" hold mate-call --reason "$out" >/dev/null 2>&1 || fail "hold accepted a blank reason"
+  done
+  assert_equals "$show" "$(tasks_in "$mate" show mate-call --full)" "a refused blank reason changed the held task"
   pass "pause holds open work as parked without recording a resolution or publishing on the parent channel"
 }
 
@@ -2916,6 +2946,7 @@ test_legitimate_holds_produce_no_divergence_signal
 test_verify_resolves_a_hold_migrated_to_beads_notes
 test_verify_resolves_a_hold_migrated_under_the_configured_prefix
 test_marker_noted_row_wins_over_a_prefix_namesake
+test_one_origin_opens_one_question
 test_complete_accepts_a_migrated_inventory_on_beads
 test_verify_names_the_unresolvable_legacy_id_once
 test_verify_resolves_a_pre_collapse_key_through_its_derived_marker

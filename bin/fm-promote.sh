@@ -49,6 +49,11 @@
 # no-mistakes mode only (bin/fm-project-mode.sh --pr; bin/fm-dod-lib.sh's
 # fm_pr_text_valid owns where it is accepted); the ship's Definition of done then
 # carries it.
+# A successful promotion also appends one `working` status line to the task's
+# status log, saying the design step is finished and the build has started, and
+# publishes it through the opt-in fleet ledger (docs/fleet-ledger.md) the way the
+# other state changes here do, so a status view shows the step under way instead
+# of the finished design step. A refused promotion writes nothing.
 # Usage: fm-promote.sh <task-id> --mode <no-mistakes|direct-PR|local-only> --yolo <on|off> [--branch-prefix <prefix>] [--upstream-consent <host>/<owner>/<repo>] [--closes <issue>]
 # --upstream-consent records the captain's one-off approval for this task to
 # publish to firstmate's own upstream repository; promotion applies the same
@@ -438,6 +443,23 @@ rm -f -- "$BRIEF_ORIGINAL" 2>/dev/null || true
 BRIEF_ORIGINAL=
 fm_lock_release "$META_LOCK"
 META_LOCK_HELD=0
+
+# The task record now says ship, but the task's status log still ends at the
+# scout's last line, so a status view keeps showing the finished design step
+# while the build is under way. Record the transition as one stamped `working`
+# line, self-announced because firstmate wrote it, and publish it through the
+# opt-in fleet ledger. A refused promotion never reaches here, so nothing is
+# written for one.
+PROMOTE_STATUS_FILE="$STATE/$ID.status"
+PROMOTE_STATUS_RC=0
+fm_wake_status_append_self_announced "$STATE" "$PROMOTE_STATUS_FILE" \
+  "working: design step finished; build started (ship task, mode=$MODE)" || PROMOTE_STATUS_RC=$?
+if [ "$PROMOTE_STATUS_RC" -eq 2 ]; then
+  echo "warning: could not append the promotion status line to $PROMOTE_STATUS_FILE" >&2
+fi
+[ ! -e "$CONFIG/fleet-ledger" ] \
+  || FM_HOME="$FM_HOME" FM_STATE_OVERRIDE="$STATE" FM_CONFIG_OVERRIDE="$CONFIG" \
+    "$SCRIPT_DIR/fm-fleet-ledger.sh" appended "$CONFIG" "$PROMOTE_STATUS_FILE" >/dev/null 2>&1 || true
 
 HOME_Q=$(printf '%q' "$FM_HOME")
 INSTRUCTIONS_Q=$(printf '%q' "$INSTRUCTIONS")

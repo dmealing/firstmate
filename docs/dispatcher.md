@@ -17,15 +17,17 @@ The mechanics live in the script headers: [`bin/fm-dispatcher.sh`](../bin/fm-dis
    An event that is only recorded has the router's own ledger record as its line.
 
 A decision conversation reads four things: a prompt that is the same in every home, the home's state card, the event's own new status lines, and one task card with what the captain was last told about that task.
-In a home that declares a [project capacity](configuration.md#project-capacity-configproject-capacity), the message also shows each project's limit and who holds its places.
+In a home that declares a [project capacity](configuration.md#project-capacity-configproject-capacity), the message also shows each project's limit and each worker tool limit, and who holds their places.
 For a captain inbox note, the event also carries the note's full text.
+The script publishes the decision's answer as the reply to that note and then acknowledges the note; the event is not finished until both are done.
+A note that asks to check on a task is answered with its state, the reason it waits, whether it is still needed, and whether a live session is on it, and a missing reason is recorded with the task.
 A line too long to show whole ends in a visible cut marker that names where to read the rest.
 The conversation has a bound on its model calls; one that reaches it gets a single closing call to say what it did and what is left.
 
 The journal is the `decision.made` record in the [fleet ledger](fleet-ledger.md).
 An attempt that failed or was killed after it ran a command leaves its own line with verdict `interrupted`, so nothing it did goes unrecorded.
 A status line its writer tagged for the captain is told by the script, whatever the conversation answered.
-News for the captain goes to Quarterdeck, and news Quarterdeck did not accept is kept and sent again.
+News for the captain goes to Quarterdeck, unless the reply to the captain's own note already says it, and news Quarterdeck did not accept is kept and sent again.
 
 ## Who owns the wakes
 
@@ -41,7 +43,8 @@ In every other state the ordinary supervision of the live session applies, with 
 
 A decision acts only through firstmate's commands and gains no authority from the dispatcher.
 The merge, teardown, discard, and captain-hold rules that bind firstmate bind it, and it cannot waive a check, force, or discard.
-A question for the captain becomes a captain hold; plain news asks nothing.
+A conversation declares whether its words for the captain ask anything, and a decision that does not say so is unusable.
+A question becomes a captain hold with its options, never news, and one that could not be held is kept and tried again.
 It cannot override a quota limit, run `bin/fm-update.sh`, or restart a live second mate (or schedule a follow-up to do either): the engine is started with quota-override, update, and second-mate restart/relaunch commands denied, and the prompt also bars `bin/fm-control.sh` `relaunch` or `exit` on a second mate, leaving updates to report and restarts to the captain's word in the live session.
 A decision that merges a change also does that project's go-live step, such as install, restart, and check, and the journal says how.
 When it does not say, the script records a follow-up for it.
@@ -122,7 +125,7 @@ A watcher the session had already armed may still deliver one last wake to the s
 
 ## Check
 
-- `bin/fm-dispatcher.sh status` prints who owns the wakes, the running decisions, and any news still waiting, and exits 0 while the dispatcher owns them.
+- `bin/fm-dispatcher.sh status` prints who owns the wakes, the running decisions, and any news or questions still waiting, and exits 0 while the dispatcher owns them.
 - `bin/fm-followup.sh list` prints the waiting follow-ups.
 - `grep '"decision.made"' "$FM_HOME/state/fleet-ledger.jsonl" | tail` shows the latest decisions.
 - `systemctl --user status fm-dispatcher-<home>.service` and `journalctl --user -u fm-dispatcher-<home>.service` show the service.

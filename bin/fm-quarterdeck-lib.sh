@@ -24,6 +24,24 @@
 #       Prints this home's id: the flag file's `home-id=` when set, else the
 #       second mate identity in <home>/.fm-secondmate-home, else `main`.
 #
+#   fm_quarterdeck_ledger
+#       Prints the resolved directory of the ledger this environment writes to:
+#       QUARTERDECK_HOME, else the page command's default.
+#
+#   fm_quarterdeck_ledger_is_default
+#       0 when that is the default ledger, the one the installed user units and
+#       the shared port serve.
+#
+#   fm_quarterdeck_claim <home> <home-id>
+#       Let <home> use <home-id> on the current ledger, claiming it when nobody
+#       has. One home owns one id per ledger, recorded as the owner's resolved
+#       path in <ledger>.homes/<home-id>, beside the ledger so the record can
+#       never describe a different one. A record whose directory is gone is
+#       taken over. Returns 0 when <home> owns the id, 1 when another existing
+#       home does (one error on stderr names it and the ways out), and 2, with
+#       nothing printed, when that cannot be determined. Publish and listen
+#       only on 0. The caller must have sourced bin/fm-wake-lib.sh.
+#
 #   fm_quarterdeck_label <home> <config-dir>
 #       Prints the display label: the flag file's `label=`, else the home id.
 #
@@ -99,6 +117,14 @@ FM_QUARTERDECK_KEY_STAMP=
 # shellcheck disable=SC2034
 FM_QUARTERDECK_NOTICE_ID=
 
+# A separate ledger must hold whichever page command is installed and wherever
+# it is run from: the legacy command and server read only ATTENTION_AXI_HOME,
+# and a relative path would name a new ledger in each directory.
+if [ -n "${QUARTERDECK_HOME:-}" ]; then
+  case "$QUARTERDECK_HOME" in /*) ;; *) QUARTERDECK_HOME="$PWD/$QUARTERDECK_HOME" ;; esac
+  export QUARTERDECK_HOME ATTENTION_AXI_HOME="$QUARTERDECK_HOME"
+fi
+
 fm_quarterdeck_slug_valid() {  # <value>
   case "${1-}" in
     ''|.*|*[!A-Za-z0-9._-]*) return 1 ;;
@@ -152,6 +178,59 @@ fm_quarterdeck_home_id() {  # <home> <config-dir>
   fm_quarterdeck_slug_valid "$id" || return 1
   [ "${#id}" -le 54 ] || return 1
   printf '%s\n' "$id"
+}
+
+fm_quarterdeck_real_dir() { (CDPATH='' cd -P -- "$1" 2>/dev/null && pwd -P); }
+
+fm_quarterdeck_ledger() {
+  local dir=${QUARTERDECK_HOME:-${XDG_DATA_HOME:-$HOME/.local/share}/firstmate-quarterdeck} parent
+  while [ "$dir" != "${dir%/}" ] && [ "$dir" != / ]; do dir=${dir%/}; done
+  # Before the ledger exists its parent is resolved, so the answer stays the
+  # same once the page command has created it.
+  fm_quarterdeck_real_dir "$dir" && return 0
+  parent=$(fm_quarterdeck_real_dir "${dir%/*}/") || parent=${dir%/*}
+  printf '%s/%s\n' "${parent%/}" "${dir##*/}"
+}
+
+fm_quarterdeck_ledger_is_default() {
+  [ -n "${QUARTERDECK_HOME:-}" ] || return 0
+  [ "$(fm_quarterdeck_ledger)" = "$(QUARTERDECK_HOME='' fm_quarterdeck_ledger)" ]
+}
+
+# 0 when the record lets <home> in, 1 when another existing home owns the id,
+# 2 when the record cannot be read, 3 when the id is free to take.
+fm_quarterdeck_claim_check() {  # <record> <home>
+  local owner=''
+  [ -e "$1" ] || return 3
+  [ -r "$1" ] || return 2
+  IFS= read -r owner < "$1" || true
+  [ -n "$owner" ] && [ -d "$owner" ] || return 3
+  [ "$owner" = "$2" ] || [ "$owner" -ef "$2" ] && return 0
+  printf 'fm-quarterdeck: home id "%s" on this Quarterdeck ledger belongs to another home, %s; nothing was published. Point QUARTERDECK_HOME at a separate ledger, or set a different home-id= in config/quarterdeck\n' \
+    "${1##*/}" "$owner" >&2
+  return 1
+}
+
+fm_quarterdeck_claim() {  # <home> <home-id>
+  local home ledger dir tmp rc=0
+  home=$(fm_quarterdeck_real_dir "$1") || return 2
+  ledger=$(fm_quarterdeck_ledger)
+  (umask 077; mkdir -p "${ledger%/*}/") 2>/dev/null || return 2
+  dir="$(fm_quarterdeck_ledger).homes"
+  fm_quarterdeck_claim_check "$dir/$2" "$home" || rc=$?
+  [ "$rc" -eq 3 ] || return "$rc"
+  (umask 077; mkdir -p "$dir") 2>/dev/null || return 2
+  fm_lock_acquire_wait_max "$dir/.lock" "${FM_QUARTERDECK_LOCK_SECONDS:-${FM_ATTENTION_LOCK_SECONDS:-30}}" || return 2
+  rc=0
+  fm_quarterdeck_claim_check "$dir/$2" "$home" || rc=$?
+  if [ "$rc" -eq 3 ]; then
+    rc=2
+    if tmp=$(umask 077; mktemp "$dir/.claim.XXXXXX" 2>/dev/null); then
+      if printf '%s\n' "$home" > "$tmp" && mv -f -- "$tmp" "$dir/$2"; then rc=0; else rm -f -- "$tmp"; fi
+    fi
+  fi
+  fm_lock_release "$dir/.lock" 2>/dev/null || true
+  return "$rc"
 }
 
 fm_quarterdeck_label() {  # <home> <config-dir>

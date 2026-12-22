@@ -162,7 +162,7 @@ cmd_check() {
   printf '%s\n' $((misses + 1)) | write_record misses 2>/dev/null || return 0
   cat >&2 <<MSG
 TURN NOT DECLARED - say what this turn waits on from the captain before it ends.
-If it asked the captain anything, the question must be on Waiting on you, not only in chat:
+If it asked the captain anything, each question must be its own card on Waiting on you with the question in --reason, options, recommendation, and --document for any local file it names (add --separate-question when questions share an origin):
   bin/fm-captain-hold.sh hold <task-id> --title "<title>" --reason "<the question>" --option "<choice> => <consequence>" --option "<choice> => <consequence>" --recommend "<choice, and why>"
   bin/fm-turn-wait.sh on <task-id>
 Hold the task the question is about if there is one; a question already held needs only the second command.

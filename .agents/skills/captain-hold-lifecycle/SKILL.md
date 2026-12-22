@@ -19,8 +19,13 @@ Every unresolved question that belongs to the captain and is discovered while pr
 For a Lavish board-backed handoff, pass the reply through `bin/fm-procevent-lavish.sh arm --agent-reply-file` before appending the status; the adapter owns version-specific acceptance ordering.
 Prefer holding the work item the question gates over minting a new row; create a new task only when no work item exists to hold.
 The originating investigation or review is never its own inventory entry, so hold a separate task for the call and pass `--origin <origin-id>` so `complete` can check it.
-Put the question and its options in the hold reason, and keep one held task per genuine gate: a multi-question review is one held task pointing at its report, not a row per question. Represent that task with exactly one board card that consolidates its questions and options; never fan one task id into duplicate same-key cards.
-Register or re-hold through `bin/fm-captain-hold.sh hold`, which is idempotent per task id and declares what a new hold asks (`--needs decision|action` or `--option`) when Quarterdeck is on; paused or queued work that asks nothing of the captain uses `bin/fm-captain-hold.sh pause`, never a captain hold.
+A second open call from one origin is refused: add to the call it names, or pass `--separate-question` when the question is genuinely different.
+Put the question itself in `--reason`, with one held task per question so every card carries its own question, options, and recommendation; never bundle several questions into one hold that only points at a report file.
+When a review or task has several questions, run `hold` once per question with its own task id, at least two `--option` values, and `--recommend`, passing `--separate-question` when they share an origin.
+Register or re-hold through `bin/fm-captain-hold.sh hold`, which is idempotent per task id; when Quarterdeck is on, a new decision hold requires at least two `--option` values and `--recommend`, `--needs action` needs neither, and paused or queued work that asks nothing of the captain uses `bin/fm-captain-hold.sh pause`, never a captain hold.
+Anything that recommends, offers, gives two ways forward, or wants anything done is never an FYI (`bin/fm-quarterdeck.sh fyi`); hold it with `bin/fm-captain-hold.sh hold` instead.
+An engineering choice settled by records or rules is decided and done, not posted, and words meant for another home go in the status report to it, never in a captain card.
+Attach every local file under this home's `data/` that the reason, options, consequences, or recommendation name with `--document '<type>:<label>=<path>'`; a hold that names an unattached local file or any folder under `data/` is refused, because the captain cannot open a file name or folder.
 With Quarterdeck on, a question asked in chat follows the same rule: hold it with at least two `--option` values and `--recommend`, then declare it with `bin/fm-turn-wait.sh on <task-id>` before the turn ends, or run `bin/fm-turn-wait.sh nothing` when the turn waits on nothing.
 When the captain answers such a question in chat, record it with `answer` in that turn.
 After inventorying the whole report and review surface, firstmate runs `bin/fm-captain-hold.sh complete` with every captain-held task id, or with `--none` when nothing waits on the captain.
@@ -87,7 +92,7 @@ The absence of a routed work item is not a divergence and the guard never requir
    ```
 
    The last command must print `state: done` and `Selected answer: Off until checks pass.`.
-6. Relay the choices to the captain as decisions from Bearings' Captain's Call section under `AGENTS.md` section 9; do not use the word hold in captain chat.
+6. Relay the choices to the captain as decisions from Bearings' Captain's Call section, phrased in the captain-facing terms of `AGENTS.md` section 9; do not use the word hold in captain chat.
 7. Resolve each call through `answer`, board-requested reconciliation, or the declared PR settlement policy above, and use `--until` when the captain defers it.
 8. Confirm Bearings reflects the outcome: answered or reconciled-moot calls leave Captain's Call, released work resumes, active reconciliations remain held, and deferred calls sit in Charted Next with their date.
 

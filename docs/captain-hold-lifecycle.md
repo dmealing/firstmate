@@ -72,7 +72,9 @@ Repeat and edge cases:
 - `--until` stores the captain's own deferral date through tasks-axi's date gate.
 - `defer <task-id> --until <date>` changes only that date on an open captain call, so its stamp, body, reason, and PR settlement policy stay.
 - `--needs decision|action`, repeatable `--option`, and `--recommend` record what the call asks of the captain on structured body lines beside the stamp; `bin/fm-captain-hold.sh --help` owns their format and repeat rules, and the [fleet snapshot](#fleet-snapshot-buckets) exposes them.
-- With [Quarterdeck](quarterdeck.md) on, a new captain hold requires `--needs decision|action` or at least one `--option` and refuses before writing anything otherwise, pointing at `pause` for paused or queued work that asks nothing of the captain.
+- Repeatable `--document` attaches pictures or files the captain sees with the question, recorded on a `Captain hold documents:` body line; the script header owns the accepted forms.
+  A hold that names a picture file without attaching an image is refused.
+- With [Quarterdeck](quarterdeck.md) on, a new captain hold requires `--needs action`, or a decision with at least two `--option` values and a `--recommend` value, and refuses before writing anything otherwise, pointing at `pause` for paused or queued work that asks nothing of the captain.
   Repeating an already-open captain hold keeps working without those flags, and older undeclared captain holds still publish.
 - With [Quarterdeck](quarterdeck.md) on, holding a task that is not already held for the captain but already records a captain resolution is refused, printing the newest recorded answer, unless `--new-question` says the question is genuinely new.
 - `--origin` resolves the backend origin identity before writing the hold-set stamp.
@@ -121,7 +123,7 @@ A matching retry also completes any resolution-first normalization left unfinish
 Unlike `park`, it records no captain resolution, publishes nothing to Quarterdeck, and publishes nothing on the parent channel.
 Repeating `pause` is idempotent and may update the reason or date.
 It refuses missing tasks, closed tasks, and tasks under an open captain hold, so pausing never silently withdraws an open question.
-To retire a finished unmerged ship task whose work is only being kept, use `bin/fm-teardown.sh <task-id> --keep-branch --reason "<plain reason>"` instead of leaving an in-flight copy behind: it keeps the proved branch, removes the copy and task record, and parks the backlog item with that same `parked` hold mechanism (see [`bin/fm-teardown.sh`](../bin/fm-teardown.sh) and [`bin/fm-backlog-transition-lib.sh`](../bin/fm-backlog-transition-lib.sh)).
+To retire a finished or paused unmerged ship or scout task whose work is only being kept, use `bin/fm-teardown.sh <task-id> --keep-branch --reason "<plain reason>"` (with optional `--until YYYY-MM-DD`) instead of leaving an in-flight copy behind: it saves any detached-HEAD commits onto a named kept branch, allows clean scouts with no commits of their own before a report exists, preserves `data/<id>/status.log` and `data/<id>/resume.md` so a later start continues from the kept branch, removes the copy and task record, and parks or creates the backlog item with that same `parked` hold mechanism (see [`bin/fm-teardown.sh`](../bin/fm-teardown.sh) and [`bin/fm-backlog-transition-lib.sh`](../bin/fm-backlog-transition-lib.sh)).
 
 ### Parking a call (`park`)
 

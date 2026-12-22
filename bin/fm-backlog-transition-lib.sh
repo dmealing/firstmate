@@ -58,10 +58,14 @@
 # first applies any supported retained artifact from the validated record, then
 # replay simply retires the record.
 # A keep-branch retirement uses the same record with a `mode=park` line carrying
-# the retained branch, proved commit head, encoded plain reason, and whether the
-# copy has already been released (`copy_released=0|1`): replay records the
-# retained branch, reopens the row, and holds it as `parked` with that reason,
-# never reopening a Done row and never overwriting an open captain hold.
+# the retained branch (or `-` when a clean copy held no commits of its own),
+# proved commit head (or `-`), encoded plain reason, whether the copy has
+# already been released (`copy_released=0|1`), and optional `create_kind`,
+# `create_repo`, `hold_until`, and `resume_note` fields: replay creates a
+# missing backlog item when `create_kind` is recorded, records the retained
+# branch and resume notes, reopens the row, and holds it as `parked` with that
+# reason (and any `hold_until`), never reopening a Done row and never
+# overwriting an open captain hold.
 
 # Set by fm_backlog_transition_applies for a return-1 exemption.
 # shellcheck disable=SC2034 # Output global, read by the sourcing caller.
@@ -71,10 +75,12 @@ FM_BACKLOG_TRANSITION_ERROR=
 FM_BACKLOG_ROW_RESULT=
 FM_BACKLOG_ROW_STATE=
 FM_BACKLOG_ROW_ERROR=
-# Set by fm_backlog_row_probe on a found row: the tasks-axi hold kind, empty when
-# the row is not held.
+# Set by fm_backlog_row_probe on a found row: the tasks-axi hold kind and
+# hold_until date, empty when the row has none.
 # shellcheck disable=SC2034 # Output global, read by the sourcing caller.
 FM_BACKLOG_ROW_HOLD_KIND=
+# shellcheck disable=SC2034 # Output global, read by the sourcing caller.
+FM_BACKLOG_ROW_HOLD_UNTIL=
 # Set by fm_backlog_close_marker_replay: closed | closed_incomplete | retained |
 # retained_incomplete | parked | parked_incomplete | answered | stale | noop.
 # shellcheck disable=SC2034 # Output global, read by the sourcing caller.
@@ -430,16 +436,19 @@ fm_backlog_row_list() {  # <resolved-data-dir> [flag...]
 }
 
 fm_backlog_row_probe() {  # <data-dir> <id>
-  local data authorized_data=$1 id=$2 out state held blocked hold_kind command_status source_status
+  local data authorized_data=$1 id=$2 out state held blocked hold_kind hold_until command_status source_status
   if ! data=$(fm_backlog_data_absolute "$1"); then
     FM_BACKLOG_ROW_RESULT=error
     FM_BACKLOG_ROW_STATE=
+    FM_BACKLOG_ROW_HOLD_KIND=
+    FM_BACKLOG_ROW_HOLD_UNTIL=
     FM_BACKLOG_ROW_ERROR="data directory cannot be resolved: $1"
     return 1
   fi
   FM_BACKLOG_ROW_RESULT=error
   FM_BACKLOG_ROW_STATE=
   FM_BACKLOG_ROW_HOLD_KIND=
+  FM_BACKLOG_ROW_HOLD_UNTIL=
   FM_BACKLOG_ROW_ERROR=
   fm_backlog_source_present "$data" "$authorized_data"
   source_status=$?
@@ -469,6 +478,7 @@ fm_backlog_row_probe() {  # <data-dir> <id>
   held=$(printf '%s\n' "$out" | sed -n 's/^  held: *//p' | head -1)
   blocked=$(printf '%s\n' "$out" | sed -n 's/^  blocked: *//p' | head -1)
   hold_kind=$(printf '%s\n' "$out" | sed -n 's/^  hold_kind: *//p' | head -1)
+  hold_until=$(printf '%s\n' "$out" | sed -n 's/^  hold_until: *//p' | head -1)
   if [ -z "$state" ]; then
     FM_BACKLOG_ROW_ERROR="tasks-axi show $id returned no state"
     return 1
@@ -478,6 +488,13 @@ fm_backlog_row_probe() {  # <data-dir> <id>
   case "$hold_kind" in
     ''|'"-"'|-) FM_BACKLOG_ROW_HOLD_KIND= ;;
     *) FM_BACKLOG_ROW_HOLD_KIND=$hold_kind ;;
+  esac
+  case "$hold_until" in
+    '"'*'"') hold_until=${hold_until#\"}; hold_until=${hold_until%\"} ;;
+  esac
+  case "$hold_until" in
+    [0-9][0-9][0-9][0-9]-[0-9][0-9]-[0-9][0-9]) FM_BACKLOG_ROW_HOLD_UNTIL=$hold_until ;;
+    *) FM_BACKLOG_ROW_HOLD_UNTIL= ;;
   esac
   return 0
 }
@@ -862,40 +879,75 @@ fm_backlog_retain() {  # <data-dir> <id> [flag...]
   fm_backlog_mutate "$authorized_data" reopen "$id"
 }
 
-# Park a finished unmerged ship row on the Plan after its copy is retired while
-# keeping its branch: record the retained branch (and any PR URL) in the body,
-# preserve a supported PR link on the row, return the row to Queued, and hold
-# it as `parked` with the encoded plain reason (fm-hold-reason-lib.sh).
-fm_backlog_park() {  # <data-dir> <id> <branch> <stored-reason> [flag...]
+# Park a finished or paused ship/scout row on the Plan after its copy is retired
+# while keeping any branch: create a missing row when --create-kind is passed,
+# record the retained branch (when not `-`), any PR URL, and any resume notes
+# path in the body, preserve a supported PR link on the row, return the row to
+# Queued, and hold it as `parked` with the encoded plain reason
+# (fm-hold-reason-lib.sh) and any preserved `--until` date.
+fm_backlog_park() {  # <data-dir> <id> <branch-or--> <stored-reason> [flag...]
   local data authorized_data=$1 id=$2 branch=$3 stored_reason=$4
-  local previous_arg='' arg line
-  local -a row_args=()
+  local previous_arg='' arg line='' pr_text='' create_kind='' create_repo='' hold_until='' resume_note=''
+  local -a row_args=() add_args=() hold_args=()
   if ! data=$(fm_backlog_data_absolute "$1"); then
     FM_BACKLOG_TRANSITION_ERROR="data directory cannot be resolved: $1"
     return 1
   fi
   shift 4
   FM_BACKLOG_TRANSITION_ERROR=
-  line="Retained branch: $branch"
   for arg in "$@"; do
     case "$previous_arg" in
       --pr)
         if fm_backlog_row_artifact_supported "$id" --pr "$arg"; then
-          line="$line; PR $arg"
+          pr_text="PR $arg"
           row_args=(--pr "$arg")
         else
-          line="$line; $(fm_backlog_pr_note_label "$arg") $arg"
+          pr_text="$(fm_backlog_pr_note_label "$arg") $arg"
         fi
+        previous_arg=''
+        continue
         ;;
+      --create-kind) create_kind=$arg; previous_arg=''; continue ;;
+      --create-repo) create_repo=$arg; previous_arg=''; continue ;;
+      --until) hold_until=$arg; previous_arg=''; continue ;;
+      --resume-note) resume_note=$arg; previous_arg=''; continue ;;
     esac
-    previous_arg=$arg
+    case "$arg" in
+      --pr|--create-kind|--create-repo|--until|--resume-note) previous_arg=$arg ;;
+      *) previous_arg='' ;;
+    esac
   done
-  fm_backlog_body_append_line "$data" "$authorized_data" "$id" "$line" || return $?
+  if [ -n "$create_kind" ]; then
+    if ! fm_backlog_row_probe "$authorized_data" "$id"; then
+      if [ "$FM_BACKLOG_ROW_RESULT" = not_found ]; then
+        add_args=("Parked $create_kind $id" --kind "$create_kind" --queue)
+        [ -z "$create_repo" ] || add_args+=(--repo "$create_repo")
+        BD_DUE_REQUIRED=false fm_backlog_mutate "$authorized_data" add "$id" "${add_args[@]}" || return 1
+      else
+        FM_BACKLOG_TRANSITION_ERROR=$FM_BACKLOG_ROW_ERROR
+        return 1
+      fi
+    fi
+  fi
+  if [ -n "$branch" ] && [ "$branch" != "-" ]; then
+    line="Retained branch: $branch"
+    [ -z "$pr_text" ] || line="$line; $pr_text"
+  elif [ -n "$pr_text" ]; then
+    line=$pr_text
+  fi
+  if [ -n "$line" ]; then
+    fm_backlog_body_append_line "$data" "$authorized_data" "$id" "$line" || return $?
+  fi
+  if [ -n "$resume_note" ]; then
+    fm_backlog_body_append_line "$data" "$authorized_data" "$id" "Resume notes: $resume_note" || return $?
+  fi
   if [ "${#row_args[@]}" -gt 0 ]; then
     fm_backlog_mutate "$authorized_data" update "$id" "${row_args[@]}" || return 1
   fi
   fm_backlog_mutate "$authorized_data" reopen "$id" || return 1
-  fm_backlog_mutate "$authorized_data" hold "$id" --reason "$stored_reason" --kind parked
+  hold_args=(--reason "$stored_reason" --kind parked)
+  [ -z "$hold_until" ] || hold_args+=(--until "$hold_until")
+  fm_backlog_mutate "$authorized_data" hold "$id" "${hold_args[@]}"
 }
 
 fm_backlog_canonical_existing() {
@@ -1145,10 +1197,12 @@ fm_backlog_close_marker_validate() {  # <marker-path> <authorized-data-dir> <exp
   local marker=$1 authorized_data data_resolved expected_id=$3 state=$4
   local id='' data='' marker_spawn_gen='' cleanup_incomplete=0 mode=close line raw_bytes arg_value
   local branch='' head='' reason='' copy_released=0
+  local create_kind='' create_repo='' hold_until='' resume_note=''
   local url_tail url_authority url_path url_host url_port host_rest host_label host_valid
   local percent_tail percent_valid
   local id_count=0 data_count=0 spawn_gen_count=0 cleanup_incomplete_count=0 mode_count=0
   local branch_count=0 head_count=0 reason_count=0 copy_released_count=0
+  local create_kind_count=0 create_repo_count=0 hold_until_count=0 resume_note_count=0
   local args=()
   FM_BACKLOG_CLOSE_VALIDATED_ID=
   FM_BACKLOG_CLOSE_VALIDATED_DATA=
@@ -1163,6 +1217,14 @@ fm_backlog_close_marker_validate() {  # <marker-path> <authorized-data-dir> <exp
   FM_BACKLOG_CLOSE_VALIDATED_REASON=
   # shellcheck disable=SC2034 # Output globals, read by sourcing callers.
   FM_BACKLOG_CLOSE_VALIDATED_COPY_RELEASED=0
+  # shellcheck disable=SC2034 # Output globals, read by sourcing callers.
+  FM_BACKLOG_CLOSE_VALIDATED_CREATE_KIND=
+  # shellcheck disable=SC2034 # Output globals, read by sourcing callers.
+  FM_BACKLOG_CLOSE_VALIDATED_CREATE_REPO=
+  # shellcheck disable=SC2034 # Output globals, read by sourcing callers.
+  FM_BACKLOG_CLOSE_VALIDATED_HOLD_UNTIL=
+  # shellcheck disable=SC2034 # Output globals, read by sourcing callers.
+  FM_BACKLOG_CLOSE_VALIDATED_RESUME_NOTE=
   FM_BACKLOG_CLOSE_VALIDATED_ARGS=()
   fm_backlog_record_present "$marker" "pending-close record" "$state" || return 1
   raw_bytes=$(fm_backlog_bytes_of_file "$marker" 2>/dev/null) || {
@@ -1184,6 +1246,10 @@ fm_backlog_close_marker_validate() {  # <marker-path> <authorized-data-dir> <exp
       head=*) head=${line#head=}; head_count=$((head_count + 1)) ;;
       reason=*) reason=${line#reason=}; reason_count=$((reason_count + 1)) ;;
       copy_released=*) copy_released=${line#copy_released=}; copy_released_count=$((copy_released_count + 1)) ;;
+      create_kind=*) create_kind=${line#create_kind=}; create_kind_count=$((create_kind_count + 1)) ;;
+      create_repo=*) create_repo=${line#create_repo=}; create_repo_count=$((create_repo_count + 1)) ;;
+      hold_until=*) hold_until=${line#hold_until=}; hold_until_count=$((hold_until_count + 1)) ;;
+      resume_note=*) resume_note=${line#resume_note=}; resume_note_count=$((resume_note_count + 1)) ;;
       arg=*) args+=("${line#arg=}") ;;
       *) FM_BACKLOG_TRANSITION_ERROR="unreadable pending-close record $marker"; return 1 ;;
     esac
@@ -1201,19 +1267,25 @@ fm_backlog_close_marker_validate() {  # <marker-path> <authorized-data-dir> <exp
   esac
   if [ "$mode" = park ]; then
     if [ "$branch_count" -ne 1 ] || [ "$head_count" -ne 1 ] \
-       || [ "$reason_count" -ne 1 ] || [ "$copy_released_count" -gt 1 ]; then
+       || [ "$reason_count" -ne 1 ] || [ "$copy_released_count" -gt 1 ] \
+       || [ "$create_kind_count" -gt 1 ] || [ "$create_repo_count" -gt 1 ] \
+       || [ "$hold_until_count" -gt 1 ] || [ "$resume_note_count" -gt 1 ]; then
       FM_BACKLOG_TRANSITION_ERROR="unreadable pending-close record $marker"
       return 1
     fi
-    if [ -z "$branch" ] || [ "${#branch}" -gt 255 ] \
-       || case "$branch" in -*|*[[:space:]]*) true ;; *) false ;; esac \
-       || ! git check-ref-format --branch "$branch" >/dev/null 2>&1; then
-      FM_BACKLOG_TRANSITION_ERROR="invalid retained branch in pending-close record $marker"
-      return 1
-    fi
-    if ! printf '%s' "$head" | grep -Eq '^[0-9a-fA-F]{40}$'; then
-      FM_BACKLOG_TRANSITION_ERROR="invalid retained commit head in pending-close record $marker"
-      return 1
+    if [ "$branch" = "-" ] && [ "$head" = "-" ]; then
+      :
+    else
+      if [ -z "$branch" ] || [ "${#branch}" -gt 255 ] \
+         || case "$branch" in -*|*[[:space:]]*) true ;; *) false ;; esac \
+         || ! git check-ref-format --branch "$branch" >/dev/null 2>&1; then
+        FM_BACKLOG_TRANSITION_ERROR="invalid retained branch in pending-close record $marker"
+        return 1
+      fi
+      if ! printf '%s' "$head" | grep -Eq '^[0-9a-fA-F]{40}$'; then
+        FM_BACKLOG_TRANSITION_ERROR="invalid retained commit head in pending-close record $marker"
+        return 1
+      fi
     fi
     if [ "${#reason}" -gt 16384 ] \
        || ! printf '%s' "$reason" | grep -Eq '^fm-hold-v1:[A-Za-z0-9+/]+={0,2}$'; then
@@ -1227,8 +1299,39 @@ fm_backlog_close_marker_validate() {  # <marker-path> <authorized-data-dir> <exp
         return 1
         ;;
     esac
+    if [ "$create_kind_count" -eq 1 ]; then
+      case "$create_kind" in
+        ship|scout) ;;
+        *)
+          FM_BACKLOG_TRANSITION_ERROR="invalid create kind in pending-close record $marker"
+          return 1
+          ;;
+      esac
+    fi
+    if [ "$create_repo_count" -eq 1 ]; then
+      if [ "$create_kind_count" -ne 1 ] || [ -z "$create_repo" ] || [ "${#create_repo}" -gt 255 ] \
+         || case "$create_repo" in -*|*/*|*[[:space:]]*) true ;; *) false ;; esac; then
+        FM_BACKLOG_TRANSITION_ERROR="invalid create repo in pending-close record $marker"
+        return 1
+      fi
+    fi
+    if [ "$hold_until_count" -eq 1 ]; then
+      if ! printf '%s' "$hold_until" | grep -Eq '^[0-9]{4}-[0-9]{2}-[0-9]{2}$'; then
+        FM_BACKLOG_TRANSITION_ERROR="invalid hold_until date in pending-close record $marker"
+        return 1
+      fi
+    fi
+    if [ "$resume_note_count" -eq 1 ]; then
+      if [ -z "${resume_note// /}" ] || [ "${#resume_note}" -gt 4096 ] \
+         || case "$resume_note" in .|..|-*|/*|../*|*/../*|*/..) true ;; *) false ;; esac; then
+        FM_BACKLOG_TRANSITION_ERROR="invalid resume note path in pending-close record $marker"
+        return 1
+      fi
+    fi
   elif [ "$branch_count" -ne 0 ] || [ "$head_count" -ne 0 ] \
-     || [ "$reason_count" -ne 0 ] || [ "$copy_released_count" -ne 0 ]; then
+     || [ "$reason_count" -ne 0 ] || [ "$copy_released_count" -ne 0 ] \
+     || [ "$create_kind_count" -ne 0 ] || [ "$create_repo_count" -ne 0 ] \
+     || [ "$hold_until_count" -ne 0 ] || [ "$resume_note_count" -ne 0 ]; then
     FM_BACKLOG_TRANSITION_ERROR="unexpected park field in non-park pending-close record $marker"
     return 1
   fi
@@ -1372,16 +1475,26 @@ fm_backlog_close_marker_validate() {  # <marker-path> <authorized-data-dir> <exp
   FM_BACKLOG_CLOSE_VALIDATED_REASON=$reason
   # shellcheck disable=SC2034 # Output globals, read by sourcing callers.
   FM_BACKLOG_CLOSE_VALIDATED_COPY_RELEASED=$copy_released
+  # shellcheck disable=SC2034 # Output globals, read by sourcing callers.
+  FM_BACKLOG_CLOSE_VALIDATED_CREATE_KIND=$create_kind
+  # shellcheck disable=SC2034 # Output globals, read by sourcing callers.
+  FM_BACKLOG_CLOSE_VALIDATED_CREATE_REPO=$create_repo
+  # shellcheck disable=SC2034 # Output globals, read by sourcing callers.
+  FM_BACKLOG_CLOSE_VALIDATED_HOLD_UNTIL=$hold_until
+  # shellcheck disable=SC2034 # Output globals, read by sourcing callers.
+  FM_BACKLOG_CLOSE_VALIDATED_RESUME_NOTE=$resume_note
   FM_BACKLOG_CLOSE_VALIDATED_ARGS=("${args[@]+"${args[@]}"}")
 }
 
 # A leading `--retain` flag records the captain-held transition (`mode=retain`)
-# instead of a close; a leading `--park <branch> <head> <stored-reason>
-# <copy-released:0|1>` records a keep-branch park transition (`mode=park`); the
-# remaining flags are the completion links the transition records.
-fm_backlog_close_marker_stage() {  # <temporary-path> <id> <data-dir> <spawn-gen> <state-dir> <cleanup-incomplete: 0|1> [--retain | --park <branch> <head> <stored-reason> <copy-released>] [flag...]
+# instead of a close; a leading `--park <branch-or--> <head-or--> <stored-reason>
+# <copy-released:0|1>` (followed by optional `--create-kind`, `--create-repo`,
+# `--until`, `--resume-note`) records a keep-branch park transition (`mode=park`);
+# the remaining flags are the completion links the transition records.
+fm_backlog_close_marker_stage() {  # <temporary-path> <id> <data-dir> <spawn-gen> <state-dir> <cleanup-incomplete: 0|1> [--retain | --park <branch> <head> <stored-reason> <copy-released> [--create-kind <k>] [--create-repo <r>] [--until <d>] [--resume-note <p>]] [flag...]
   local tmp=$1 id=$2 data spawn_gen=$4 state=$5 cleanup_incomplete=$6 arg previous_arg=''
   local mode=close branch='' head='' stored_reason='' copy_released=0 serialized_args=()
+  local create_kind='' create_repo='' hold_until='' resume_note=''
   data=$(fm_backlog_data_absolute "$3") || {
     FM_BACKLOG_TRANSITION_ERROR="data directory cannot be resolved: $3"
     return 1
@@ -1407,6 +1520,23 @@ fm_backlog_close_marker_stage() {  # <temporary-path> <id> <data-dir> <spawn-gen
     stored_reason=$4
     copy_released=$5
     shift 5
+    while [ "$#" -gt 0 ]; do
+      case "$1" in
+        --create-kind)
+          [ "$#" -ge 2 ] || { FM_BACKLOG_TRANSITION_ERROR="missing --create-kind value"; return 1; }
+          create_kind=$2; shift 2 ;;
+        --create-repo)
+          [ "$#" -ge 2 ] || { FM_BACKLOG_TRANSITION_ERROR="missing --create-repo value"; return 1; }
+          create_repo=$2; shift 2 ;;
+        --until)
+          [ "$#" -ge 2 ] || { FM_BACKLOG_TRANSITION_ERROR="missing --until value"; return 1; }
+          hold_until=$2; shift 2 ;;
+        --resume-note)
+          [ "$#" -ge 2 ] || { FM_BACKLOG_TRANSITION_ERROR="missing --resume-note value"; return 1; }
+          resume_note=$2; shift 2 ;;
+        *) break ;;
+      esac
+    done
   fi
   for arg in "$@"; do
     if [ "$previous_arg" = --note ] && [ "$arg" = "local main" ]; then
@@ -1427,6 +1557,10 @@ fm_backlog_close_marker_stage() {  # <temporary-path> <id> <data-dir> <spawn-gen
       printf 'head=%s\n' "$head"
       printf 'reason=%s\n' "$stored_reason"
       printf 'copy_released=%s\n' "$copy_released"
+      [ -z "$create_kind" ] || printf 'create_kind=%s\n' "$create_kind"
+      [ -z "$create_repo" ] || printf 'create_repo=%s\n' "$create_repo"
+      [ -z "$hold_until" ] || printf 'hold_until=%s\n' "$hold_until"
+      [ -z "$resume_note" ] || printf 'resume_note=%s\n' "$resume_note"
     fi
     for arg in "${serialized_args[@]+"${serialized_args[@]}"}"; do
       printf 'arg=%s\n' "$arg"
@@ -1485,7 +1619,8 @@ fm_backlog_close_marker_replay() {  # <state-dir> <marker-path> <authorized-data
   local state=$1 marker=$2 marker_name expected_id
   local id data marker_spawn_gen meta meta_spawn_gen row_state cleanup_incomplete mode
   local branch='' head='' stored_reason='' copy_released=0
-  local args=() mode_flags=()
+  local create_kind='' create_repo='' hold_until='' resume_note=''
+  local args=() mode_flags=() park_extra_args=()
   FM_BACKLOG_CLOSE_REPLAY_RESULT=noop
   fm_backlog_directory_present "$state" "state directory" || return 1
   [ -e "$marker" ] || [ -L "$marker" ] || return 0
@@ -1504,9 +1639,17 @@ fm_backlog_close_marker_replay() {  # <state-dir> <marker-path> <authorized-data
   head=$FM_BACKLOG_CLOSE_VALIDATED_HEAD
   stored_reason=$FM_BACKLOG_CLOSE_VALIDATED_REASON
   copy_released=$FM_BACKLOG_CLOSE_VALIDATED_COPY_RELEASED
+  create_kind=$FM_BACKLOG_CLOSE_VALIDATED_CREATE_KIND
+  create_repo=$FM_BACKLOG_CLOSE_VALIDATED_CREATE_REPO
+  hold_until=$FM_BACKLOG_CLOSE_VALIDATED_HOLD_UNTIL
+  resume_note=$FM_BACKLOG_CLOSE_VALIDATED_RESUME_NOTE
+  [ -z "$create_kind" ] || park_extra_args+=(--create-kind "$create_kind")
+  [ -z "$create_repo" ] || park_extra_args+=(--create-repo "$create_repo")
+  [ -z "$hold_until" ] || park_extra_args+=(--until "$hold_until")
+  [ -z "$resume_note" ] || park_extra_args+=(--resume-note "$resume_note")
   case "$mode" in
     retain) mode_flags=(--retain) ;;
-    park) mode_flags=(--park "$branch" "$head" "$stored_reason" "$copy_released") ;;
+    park) mode_flags=(--park "$branch" "$head" "$stored_reason" "$copy_released" "${park_extra_args[@]+"${park_extra_args[@]}"}") ;;
   esac
   args=("${FM_BACKLOG_CLOSE_VALIDATED_ARGS[@]+"${FM_BACKLOG_CLOSE_VALIDATED_ARGS[@]}"}")
   if [ "${args[0]-}" = --note ] && [ "${args[1]-}" = "local%20main" ]; then
@@ -1535,7 +1678,7 @@ fm_backlog_close_marker_replay() {  # <state-dir> <marker-path> <authorized-data
   if fm_backlog_row_probe "$data" "$id"; then
     row_state=$FM_BACKLOG_ROW_STATE
     if [ "${row_state%% *}" != "done" ] && [ "$FM_BACKLOG_ROW_HOLD_KIND" = captain ]; then
-      if [ "$mode" = park ] && [ -n "$branch" ]; then
+      if [ "$mode" = park ] && [ -n "$branch" ] && [ "$branch" != "-" ]; then
         args+=(--note "kept branch $branch")
       fi
       mode=retain
@@ -1574,14 +1717,17 @@ fm_backlog_close_marker_replay() {  # <state-dir> <marker-path> <authorized-data
       return 1
       ;;
     '')
-      fm_backlog_close_marker_remove "$marker" "$state" || return 1
-      FM_BACKLOG_CLOSE_REPLAY_RESULT=stale
-      return 0
+      if [ "$mode" != park ] || [ -z "$create_kind" ]; then
+        fm_backlog_close_marker_remove "$marker" "$state" || return 1
+        FM_BACKLOG_CLOSE_REPLAY_RESULT=stale
+        return 0
+      fi
       ;;
   esac
   if [ "$mode" = park ]; then
     if fm_backlog_atomic_transition park '' "$marker" "$data" "$id" "$state" \
-        "$branch" "$stored_reason" "${args[@]+"${args[@]}"}"; then
+        "$branch" "$stored_reason" "${park_extra_args[@]+"${park_extra_args[@]}"}" \
+        "${args[@]+"${args[@]}"}"; then
       if [ "$cleanup_incomplete" = 1 ]; then
         FM_BACKLOG_CLOSE_REPLAY_RESULT=parked_incomplete
       else
