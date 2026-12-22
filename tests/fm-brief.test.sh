@@ -2015,6 +2015,55 @@ test_crewmate_scaffolds_forbid_pool_administration() {
   pass "fm-brief.sh: every crewmate scaffold forbids administering the shared worktree pool"
 }
 
+# Every crewmate shares the one machine with every other lane, so the machine-load
+# rule must reach both worker scaffolds from one shared string, and must not reach
+# the secondmate charter, which is not a worker brief.
+test_crewmate_scaffolds_never_generate_shared_machine_load() {
+  local home id brief mode ship_rule scout_rule
+  home="$TMP_ROOT/machine-load-home"
+  mkdir -p "$home/data"
+
+  for mode in no-mistakes direct-PR local-only; do
+    id="brief-load-$mode"
+    FM_HOME="$home" "$ROOT/bin/fm-brief.sh" "$id" alpha --mode "$mode" >/dev/null 2>&1 \
+      || fail "fm-brief.sh --mode $mode exited non-zero"
+    brief="$home/data/$id/brief.md"
+    assert_grep "Never generate load on the shared machine" "$brief" \
+      "$mode ship brief does not tell the worker never to generate load on the shared machine"
+    # shellcheck disable=SC2016 # Literal backticks and taskset text must remain unexpanded.
+    assert_grep 'never generate load to reproduce a race: fake the slowness in the test or limit it to a few cores (`taskset -c 0-1`)' "$brief" \
+      "$mode ship brief does not give the race-reproduction alternative"
+    assert_grep "10. Never generate load on the shared machine" "$brief" \
+      "$mode ship brief does not number the machine-load rule as rule 10"
+  done
+
+  FM_HOME="$home" "$ROOT/bin/fm-brief.sh" brief-load-scout alpha --scout >/dev/null 2>&1 \
+    || fail "fm-brief.sh --scout exited non-zero"
+  brief="$home/data/brief-load-scout/brief.md"
+  assert_grep "Never generate load on the shared machine" "$brief" \
+    "scout brief does not tell the worker never to generate load on the shared machine"
+
+  # One shared string, not two copies: the emitted rule must be byte-identical
+  # across the ship and scout scaffolds so a later edit cannot fix one and
+  # miss the other.
+  ship_rule=$(awk '/^10\. Never generate load/,/^$/' "$home/data/brief-load-no-mistakes/brief.md")
+  scout_rule=$(awk '/^10\. Never generate load/,/^$/' "$brief")
+  [ -n "$ship_rule" ] || fail "ship brief emitted no machine-load rule to compare"
+  [ "$ship_rule" = "$scout_rule" ] \
+    || fail "ship and scout machine-load rules have drifted apart"
+
+  # The charter is not a worker brief: it carries no numbered crewmate rules,
+  # and the machine-load rule must not appear in it.
+  FM_SECONDMATE_CHARTER='Supervise the alpha domain.' \
+    FM_HOME="$home" "$ROOT/bin/fm-brief.sh" brief-load-mate --secondmate alpha >/dev/null 2>&1 \
+    || fail "fm-brief.sh --secondmate exited non-zero"
+  assert_no_grep "Never generate load on the shared machine" \
+    "$home/data/brief-load-mate/brief.md" \
+    "secondmate charter must not inherit the crewmate machine-load rule"
+
+  pass "fm-brief.sh: every crewmate scaffold forbids generating load on the shared machine"
+}
+
 test_script_parses
 test_no_heredoc_in_command_substitution
 test_help_includes_entire_header
@@ -2060,6 +2109,7 @@ test_branch_prefix_is_refused_where_it_does_not_apply
 test_branch_prefix_value_is_validated
 test_branch_prefix_command_is_shell_safe
 test_crewmate_scaffolds_forbid_pool_administration
+test_crewmate_scaffolds_never_generate_shared_machine_load
 test_crewmate_scaffolds_open_with_status_then_work
 test_status_first_opening_is_off_by_default
 test_repository_positional_is_scout_optional_and_ship_required

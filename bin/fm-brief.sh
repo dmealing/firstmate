@@ -758,6 +758,16 @@ IFS= read -r -d '' SHARED_NO_CD_RULE <<'EOF' || true
 EOF
 SHARED_NO_CD_RULE=${SHARED_NO_CD_RULE%$'\n'}
 
+# One shared string keeps the ship and scout machine-load rule identical.
+# Every crewmate shares the one machine with every other lane, so a worker
+# never generates load on it - and never to reproduce a race, which is the
+# shape a worker is most tempted to reach for. A secondmate charter is not a
+# worker brief and omits it, as it does the infrastructure rule.
+IFS= read -r -d '' SHARED_MACHINE_LOAD_RULE <<'EOF' || true
+10. Never generate load on the shared machine, and never generate load to reproduce a race: fake the slowness in the test or limit it to a few cores (`taskset -c 0-1`).
+EOF
+SHARED_MACHINE_LOAD_RULE=${SHARED_MACHINE_LOAD_RULE%$'\n'}
+
 if [ -n "$BASE_BRANCH" ]; then
   SETUP_BASE="You are in a disposable git worktree of ${REPO:-the task repository}, at a detached HEAD on a clean copy of its base branch.
 Base branch: $BASE_BRANCH"
@@ -809,6 +819,7 @@ $CREWMATE_PAUSE_INSTRUCTIONS
 $SHARED_INFRA_RULE
 $SHARED_NO_CD_RULE
 9. When you delegate to a helper subagent, give it one bounded deliverable and a budget of about 150 tool calls; make any loop over a harness a script that writes a results file, and have the helper return a one-page summary.
+$SHARED_MACHINE_LOAD_RULE
 
 $WAIT_BLOCK$INBOX_SECTION
 
@@ -900,6 +911,7 @@ $ASK_USER_BLOCK
 $SHARED_INFRA_RULE
 $SHARED_NO_CD_RULE
 9. When you delegate to a helper subagent, give it one bounded deliverable and a budget of about 150 tool calls; make any loop over a harness a script that writes a results file, and have the helper return a one-page summary.
+$SHARED_MACHINE_LOAD_RULE
 
 $WAIT_BLOCK$INBOX_SECTION
 
