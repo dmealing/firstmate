@@ -311,7 +311,7 @@
 # Removing the presence flag disables policy registration and settlement.
 #
 # Resolution records: the block written into the body names this script, the
-# decision digest (for answered/reconciled/parked records), and a `Resolution
+# decision digest (in every mode except superseded), and a `Resolution
 # mode:` of answered, released, repaired, parked, reconciled, forge-closed,
 # forge-released, or superseded (which carries `Superseded by: <task-id>`
 # instead of captain words or evidence).
