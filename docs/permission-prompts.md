@@ -36,19 +36,21 @@ A home whose id [belongs to another home](quarterdeck.md#one-home-per-id) publis
 
 `Approve` allows that prompt once and never "always".
 Any other answer refuses it, and the words are passed to the session.
-A question with one question and one pick can be answered on the page; any other form says to answer it in the session.
+A question form whose every question takes one pick gets one card per question on the page, each with that question's options; a single question keeps the one key above, and each further question of a several-question form gets `fm-permission:<home-id>:<prompt-id>:<n>`.
+The form is answered once, when every question has its answer.
+A question that allows several picks, or an approval of a plan, says to answer it in the session.
 
 The answer is given to the hook process holding exactly that prompt, and Claude Code applies it to that prompt only.
 Nothing types into the session, so an answer cannot reach a different prompt.
 Before using an answer the hook checks that the call still has no result; when it has one, nothing is sent and the item says so.
 
-The item closes when the prompt is answered anywhere, when Claude Code gives up on it, or when the session ends.
+An item, or every card of a question form, closes when the prompt is answered anywhere, when Claude Code gives up on it, or when the session ends.
 An action approved on the session's own screen closes its item when the action finishes.
 The hook prints its decision first and then closes the item, and each page command is held to `FM_PERMISSION_CLI_TIMEOUT` seconds (default 20).
 When the page does not take the close, the record stays, marked settled, no longer listed or answerable, and the next `bin/fm-permission.sh sweep` retries it.
 Only the page command's declared flags are passed, so the older `attention-axi` shows the item without the context fields.
 
-With the page off, a waiting prompt stays on the session's screen and `bin/fm-permission.sh` still answers it.
+With the page off, a waiting prompt stays on the session's screen and `bin/fm-permission.sh` still answers a permission prompt or a single question.
 
 ## Records
 

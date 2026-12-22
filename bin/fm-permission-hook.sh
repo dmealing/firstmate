@@ -20,11 +20,13 @@
 # A question (AskUserQuestion, ExitPlanMode) always waits for the captain.
 #
 # Waiting: after FM_PERMISSION_PUBLISH_AFTER seconds (default 30) one item goes on
-# the page. The wait ends on the first of: an answer on the page or from
+# the page, or one card per question of a question form every question of which
+# takes one pick. The wait ends on the first of: an answer on the page or from
 # bin/fm-permission.sh, the call getting its result in the session's transcript
 # (answered in the session, or given up by Claude Code), the setting changing,
-# or the session ending. Each closes the item and is logged. An answer is used
-# only after a fresh check that the call still has no result.
+# or the session ending. Each closes the item, or every card of a form, and is
+# logged. An answer is used only after a fresh check that the call still has no
+# result.
 #
 # Output: the decision JSON, or nothing when the prompt was settled elsewhere.
 # Exits 0 with no output, leaving the prompt to the screen, for an unreadable
@@ -77,11 +79,13 @@ TRANSCRIPT=$(jq -r '.transcript_path // empty' <<<"$PAYLOAD")
 AGENT=$(jq -r '.agent_id // empty' <<<"$PAYLOAD")
 [ -z "$AGENT" ] || TRANSCRIPT="${TRANSCRIPT%.jsonl}/subagents/agent-$AGENT.jsonl"
 
-# One question with one pick is answered from the page. Anything else needs the
-# session's own form.
+# A question form is answered from the page when every question takes one pick;
+# the page's answer is one text, so a question that allows several picks needs
+# the session's own form.
 ANSWERABLE=true
-[ "$KIND" = permission ] || jq -e '.tool_name == "AskUserQuestion" and (.tool_input.questions | length) == 1
-  and (.tool_input.questions[0].multiSelect // false | not)' <<<"$PAYLOAD" >/dev/null 2>&1 || ANSWERABLE=false
+[ "$KIND" = permission ] || jq -e '.tool_name == "AskUserQuestion" and (.tool_input.questions | type == "array")
+  and (.tool_input.questions | length) >= 1
+  and ([.tool_input.questions[] | .multiSelect // false] | all(. == false))' <<<"$PAYLOAD" >/dev/null 2>&1 || ANSWERABLE=false
 
 # call_state: CALL becomes pending, answered, or unknown, for the transcript's
 # call this prompt is about. CALL_ID is that call once it has been found.
@@ -132,6 +136,27 @@ REQUEST=$(jq -c --arg id "$ID" --arg kind "$KIND" --arg session "${TASK:-$HOME_I
 printf '%s\t%s\n' "$$" "$(fm_pid_identity "$$")" | fm_permission_put "$OPEN/hook"
 printf '%s\n' "$PAYLOAD" >"$OPEN/payload.json"
 printf '%s\n' "$REQUEST" | fm_permission_put "$OPEN/request.json"
+BASE_REQUEST=$REQUEST
+# One page card per question of an answerable form, in order; a single question,
+# a form only the session can take, and every permission prompt are one card
+# under the one plain key.
+CARD_KEYS=() QUESTION_TEXTS=()
+if [ "$KIND" = question ]; then
+  while IFS= read -r qtext; do QUESTION_TEXTS+=("$qtext"); done \
+    < <(jq -r '.tool_input.questions[]? | (.question // "")' <<<"$PAYLOAD")
+  if [ "$ANSWERABLE" = true ]; then
+    n=${#QUESTION_TEXTS[@]} i=0
+    while [ "$i" -lt "$n" ]; do
+      if [ "$n" -eq 1 ]; then CARD_KEYS+=("fm-permission:$HOME_ID:$ID"); else CARD_KEYS+=("fm-permission:$HOME_ID:$ID:$((i + 1))"); fi
+      i=$((i + 1))
+    done
+  else
+    CARD_KEYS=("fm-permission:$HOME_ID:$ID")
+  fi
+else
+  CARD_KEYS=("fm-permission:$HOME_ID:$ID")
+fi
+PUBLISHED=0
 
 DONE=0 ANSWER='' FROM_PAGE=0 PAGE_CLI=''
 finish() {  # <answer> <by> <reason> [<answered on the page: 0|1>] [<result>] [<status>]
@@ -246,54 +271,109 @@ decide() {
   esac
 }
 
+# fm_permission_record_keys <key...>: prints REQUEST with pageKey and pageKeys
+# set to the given keys, recording which of the prompt's cards are on the page.
+# With no keys it is the unkeyed request, so a close finds nothing to take down.
+fm_permission_record_keys() {
+  if [ "$#" -eq 0 ]; then
+    printf '%s' "$BASE_REQUEST"
+    return 0
+  fi
+  jq -c --arg key "$1" --argjson keys "$(printf '%s\n' "$@" | jq -Rsc 'split("\n") | map(select(. != ""))')" \
+    '. + {pageKey: $key, pageKeys: $keys}' <<<"$BASE_REQUEST"
+}
+
 publish() {
-  local key="fm-permission:$HOME_ID:$ID" title question="" unkeyed rc=0
-  local -a options=() declared=()
+  local title question="" body rc=0
+  local -a options=() declared=() keys=("${CARD_KEYS[@]}")
+  local has_context=0 has_raised=0 i
   fm_quarterdeck_enabled "$CONFIG" && PAGE_CLI=$(fm_quarterdeck_cli "$CONFIG") || return 0
   fm_quarterdeck_claim "$FM_HOME" "$HOME_ID" || rc=$?
   # Another home owns this id: say so once and leave the prompt to the session.
   [ "$rc" -ne 1 ] || PUBLISH_AFTER=$((SECONDS + 31536000))
   [ "$rc" -eq 0 ] || return 1
-  if [ "$KIND" = permission ]; then
-    title="${TASK:-$LABEL} asks to run: $(jq -r '.text | gsub("\\s+"; " ") | .[0:100]' <<<"$REQUEST")"
-    question="Let ${TASK:-$LABEL} do this once?"
-    options=(--option Approve --option Deny)
-  else
-    title="${TASK:-$LABEL} asks: $(jq -r '.text | gsub("\\s+"; " ") | .[0:120]' <<<"$REQUEST")"
-    question=$(jq -r '.text' <<<"$REQUEST")
-    while IFS= read -r option; do
-      [ -z "$option" ] || options+=(--option "$option")
-    done < <(question_options)
-  fi
-  if fm_permission_page_declares "$PAGE_CLI" add --context; then
-    declared+=(--context "$(jq -c --arg question "$question" '{question: $question, askedBy: .session, askedAt: .askedAt,
-      blocks: "The session is stopped until this is answered."}' <<<"$REQUEST")")
-  fi
-  if fm_permission_page_declares "$PAGE_CLI" add --raised-at; then
-    declared+=(--raised-at "$(jq -r .askedAt <<<"$REQUEST")")
-  fi
-  unkeyed=$REQUEST
-  REQUEST=$(jq -c --arg key "$key" '. + {pageKey: $key}' <<<"$REQUEST")
-  printf '%s\n' "$REQUEST" | fm_permission_put "$OPEN/request.json"
-  if jq -r '
-      .text, (if .purpose != "" then "\nStated purpose: \(.purpose)" else empty end), "\nFolder: \(.cwd)",
-      (if .answerable then empty else "\nAnswer this one in the session itself." end)' <<<"$REQUEST" \
-    | fm_permission_page "$PAGE_CLI" add "$key" --session "$HOME_ID.permissions" --label "$LABEL" --kind question --title "$title" \
+  fm_permission_page_declares "$PAGE_CLI" add --context && has_context=1
+  fm_permission_page_declares "$PAGE_CLI" add --raised-at && has_raised=1
+  while [ "$PUBLISHED" -lt "${#keys[@]}" ]; do
+    i=$PUBLISHED
+    title='' question='' body='' options=() declared=()
+    if [ "$KIND" = permission ]; then
+      title="${TASK:-$LABEL} asks to run: $(jq -r '.text | gsub("\\s+"; " ") | .[0:100]' <<<"$BASE_REQUEST")"
+      question="Let ${TASK:-$LABEL} do this once?"
+      options=(--option Approve --option Deny)
+      body=$(jq -r '
+        .text, (if .purpose != "" then "\nStated purpose: \(.purpose)" else empty end), "\nFolder: \(.cwd)",
+        (if .answerable then empty else "\nAnswer this one in the session itself." end)' <<<"$BASE_REQUEST")
+    elif [ "$ANSWERABLE" = true ]; then
+      question="${QUESTION_TEXTS[$i]}"
+      if [ "${#keys[@]}" -eq 1 ]; then
+        title="${TASK:-$LABEL} asks: $(jq -r '.text | gsub("\\s+"; " ") | .[0:120]' <<<"$BASE_REQUEST")"
+      else
+        title="${TASK:-$LABEL} asks ($((i + 1)) of ${#keys[@]}): $(jq -rn --arg q "$question" '$q | gsub("\\s+"; " ") | .[0:120]')"
+      fi
+      body=$(jq -rn --arg q "$question" --argjson request "$BASE_REQUEST" '
+        $q, (if $request.purpose != "" then "\nStated purpose: \($request.purpose)" else empty end), "\nFolder: \($request.cwd)"')
+      while IFS= read -r option; do
+        [ -z "$option" ] || options+=(--option "$option")
+      done < <(question_options "$i")
+    else
+      title="${TASK:-$LABEL} asks: $(jq -r '.text | gsub("\\s+"; " ") | .[0:120]' <<<"$BASE_REQUEST")"
+      question=$(jq -r '.text' <<<"$BASE_REQUEST")
+      body=$(jq -r '
+        .text, (if .purpose != "" then "\nStated purpose: \(.purpose)" else empty end), "\nFolder: \(.cwd)",
+        (if .answerable then empty else "\nAnswer this one in the session itself." end)' <<<"$BASE_REQUEST")
+    fi
+    if [ "$has_context" = 1 ]; then
+      declared+=(--context "$(jq -c --arg question "$question" '{question: $question, askedBy: .session, askedAt: .askedAt,
+        blocks: "The session is stopped until this is answered."}' <<<"$BASE_REQUEST")")
+    fi
+    if [ "$has_raised" = 1 ]; then
+      declared+=(--raised-at "$(jq -r .askedAt <<<"$BASE_REQUEST")")
+    fi
+    # Record this card's key before its add, so a close that races the add still
+    # finds the item; a failed add takes the key back out again.
+    REQUEST=$(fm_permission_record_keys "${keys[@]:0:$((i + 1))}")
+    printf '%s\n' "$REQUEST" | fm_permission_put "$OPEN/request.json"
+    if ! printf '%s\n' "$body" | fm_permission_page "$PAGE_CLI" add "${keys[$i]}" \
+      --session "$HOME_ID.permissions" --label "$LABEL" --kind question --title "$title" \
       --body - ${declared[@]+"${declared[@]}"} ${options[@]+"${options[@]}"} >/dev/null 2>&1; then
-    return 0
-  fi
-  REQUEST=$unkeyed
-  printf '%s\n' "$REQUEST" | fm_permission_put "$OPEN/request.json"
-  return 1
+      REQUEST=$(fm_permission_record_keys "${keys[@]:0:$i}")
+      printf '%s\n' "$REQUEST" | fm_permission_put "$OPEN/request.json"
+      return 1
+    fi
+    PUBLISHED=$((i + 1))
+  done
+  return 0
 }
 
-question_options() {
-  [ "$ANSWERABLE" = false ] || jq -r '.tool_input.questions[0].options[]?.label' <<<"$PAYLOAD"
+question_options() {  # <question index>
+  jq -r ".tool_input.questions[$1].options[]?.label" <<<"$PAYLOAD"
+}
+
+# read_card_answers: ANSWER, the structured answers map, when every question's
+# card has been answered on the page.
+read_card_answers() {
+  local key item answer answers='{}'
+  local i
+  for i in "${!CARD_KEYS[@]}"; do
+    key=${CARD_KEYS[$i]}
+    item=$(fm_permission_page "$PAGE_CLI" show "$key" --json 2>/dev/null) || return 1
+    answer=$(jq -r 'select(.item.status == "answered") | .item.answer // empty' <<<"$item" 2>/dev/null)
+    [ -n "$answer" ] || return 1
+    answers=$(jq -c --arg q "${QUESTION_TEXTS[$i]}" --arg a "$answer" '. + {($q): $a}' <<<"$answers")
+  done
+  ANSWER=$answers
+  FROM_PAGE=1
+  return 0
 }
 
 # read_answer: ANSWER and FROM_PAGE when the captain has answered.
 read_answer() {
   local key item
+  if [ "${#CARD_KEYS[@]}" -gt 1 ]; then
+    read_card_answers
+    return $?
+  fi
   if [ -f "$OPEN/answer.json" ]; then
     ANSWER=$(jq -r '.answer // empty' "$OPEN/answer.json")
     rm -f "$OPEN/answer.json"
@@ -313,7 +393,11 @@ use_answer() {
   local reason
   if [ "$KIND" = question ]; then
     finish answered captain "$ANSWER" "$FROM_PAGE" 'Passed to the session.'
-    allow "$(jq -c --arg answer "$ANSWER" '.tool_input + {answers: {(.tool_input.questions[0].question): $answer}}' <<<"$PAYLOAD")"
+    if [ "${#CARD_KEYS[@]}" -gt 1 ]; then
+      allow "$(jq -c --argjson answers "$ANSWER" '.tool_input + {answers: $answers}' <<<"$PAYLOAD")"
+    else
+      allow "$(jq -c --arg answer "$ANSWER" '.tool_input + {answers: {(.tool_input.questions[0].question): $answer}}' <<<"$PAYLOAD")"
+    fi
     return
   fi
   case "$ANSWER" in
@@ -361,7 +445,7 @@ while :; do
     settled_elsewhere || use_answer
     exit 0
   fi
-  if [ $((SECONDS - STARTED)) -ge "$PUBLISH_AFTER" ] && [ -z "$(jq -r '.pageKey // empty' <<<"$REQUEST")" ]; then
+  if [ $((SECONDS - STARTED)) -ge "$PUBLISH_AFTER" ] && [ "$PUBLISHED" -lt "${#CARD_KEYS[@]}" ]; then
     publish || true
   fi
   sleep 1
