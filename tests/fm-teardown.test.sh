@@ -93,6 +93,7 @@ set -u
 
 # shellcheck source=tests/teardown-helpers.sh
 . "$(dirname "${BASH_SOURCE[0]}")/teardown-helpers.sh"
+PR_CHECK="$ROOT/bin/fm-pr-check.sh"
 
 test_local_only_fork_remote_allows() {
   local case_dir rc
