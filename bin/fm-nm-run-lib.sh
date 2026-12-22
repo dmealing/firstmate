@@ -487,9 +487,9 @@ fm_nm_run_is_parked() {  # <toon-output>
 # rebases the branch and commits fix rounds in its own checkout, so a live run's
 # head routinely differs from the task worktree's local head, and falling back
 # to an older run that matches the local head reads a working crew as failed.
-# A run parked at a gate keeps the strict head rule, and no destructive caller
-# uses this predicate: teardown stays on fm_nm_head_matches_worktree and the
-# ledger rule below.
+# A run parked at a gate keeps the strict head rule. Teardown's abort stays on
+# fm_nm_head_matches_worktree and the ledger rule below; estate-hold stop
+# (fm_nm_status_is_own_run, scope active) does abort through this predicate.
 # This predicate reads the RECORD only; it cannot tell a live run from one whose
 # daemon died still saying `running`. The head-free route through it is the
 # caller's to license, and fm-crew-state.sh pairs it with an explicit

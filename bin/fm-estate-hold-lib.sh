@@ -31,8 +31,6 @@
 
 # shellcheck disable=SC2034 # Globals are read by sourcing callers.
 FM_ESTATE_HOLD_SCHEMA="fm-estate-hold.v1"
-# shellcheck disable=SC2034 # Matches FM_PROJECT_CAPACITY_DEFER_EXIT (EX_TEMPFAIL).
-FM_ESTATE_HOLD_DEFER_EXIT=75
 
 fm_estate_hold_file() {  # <state-dir>
   printf '%s/estate-hold.json\n' "$1"
@@ -219,13 +217,11 @@ fm_estate_hold_defer_reason() {
 # Read-only count of currently running ship/scout workers in <state-dir>.
 # Sets:
 #   FM_ESTATE_HOLD_RUNNING_COUNT  integer count
-#   FM_ESTATE_HOLD_RUNNING_LIST   newline-separated task ids
 #   FM_ESTATE_HOLD_RUNNING_JSON   JSON array of task ids
 # Never starts a herdr or rex server.
 fm_estate_hold_running_workers() {  # <state-dir>
   local state=$1 meta id kind backend target agent_state running_list="" count=0
   FM_ESTATE_HOLD_RUNNING_COUNT=0
-  FM_ESTATE_HOLD_RUNNING_LIST=
   FM_ESTATE_HOLD_RUNNING_JSON='[]'
   [ -d "$state" ] || return 0
   for meta in "$state"/*.meta; do
@@ -256,7 +252,6 @@ fm_estate_hold_running_workers() {  # <state-dir>
     esac
   done
   FM_ESTATE_HOLD_RUNNING_COUNT=$count
-  FM_ESTATE_HOLD_RUNNING_LIST=${running_list%$'\n'}
   if [ "$count" -eq 0 ]; then
     FM_ESTATE_HOLD_RUNNING_JSON='[]'
   elif command -v jq >/dev/null 2>&1; then
