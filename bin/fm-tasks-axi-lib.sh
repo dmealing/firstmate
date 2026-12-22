@@ -314,8 +314,10 @@ fm_tasks_axi_ready_by_priority() {  # <ready-output> <priority-list-output>
 # One owner keeps every blocked path stating the same rule and exact commands.
 fm_captain_hold_open_refusal() {  # <task-id> [<release-flag>]
   local id=$1 release=${2:-}
-  printf 'task %s has an open captain hold; a captain question closes only by the captain'\''s answer or a recorded reconcile, nothing was changed.\n' "$id"
-  printf '  captain answered: bin/fm-captain-hold.sh answer %s --decision-file <path> --source "<where>"%s\n' \
+  printf 'task %s has an open captain hold or card; a captain question closes only by the captain'\''s answer or a recorded reconcile, nothing was changed.\n' "$id"
+  printf '  no longer held for the captain (card still up): first bin/fm-captain-hold.sh hold %s --reason "<question>" (reopen it first if it is closed)\n' "$id"
+  printf '  task closed while held: bin/fm-captain-hold.sh answer %s --decision-file <path> --source "<where>"\n' "$id"
+  printf '  open hold, captain answered: bin/fm-captain-hold.sh answer %s --decision-file <path> --source "<where>"%s\n' \
     "$id" "${release:+ --release}"
-  printf '  question no longer needed: bin/fm-captain-hold.sh reconcile close %s --evidence-file <path> --by <supervisor>\n' "$id"
+  printf '  open hold, question no longer needed: bin/fm-captain-hold.sh reconcile close %s --evidence-file <path> --by <supervisor>\n' "$id"
 }

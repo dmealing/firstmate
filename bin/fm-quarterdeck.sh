@@ -407,7 +407,7 @@ retire_cause_from_records() {  # <task-id> <occurrence>
         | if $mode == "reconciled" then
             (if $rby != "" then $rby else $actor end) + "\treconciled" + (if $ev != "" then ": " + $ev else "" end)
           elif $mode == "superseded" then
-            $actor + "\tsuperseded" + (if $sby != "" then " by " + $sby else "" end)
+            (if $rby != "" then $rby else $actor end) + "\tsuperseded" + (if $sby != "" then " by " + $sby else "" end)
           elif $mode == "forge-closed" or $mode == "forge-released" then
             "pr-settlement\t" + (if $ev != "" then $ev else $mode end)
           elif $mode == "parked" then
@@ -425,17 +425,22 @@ retire_cause_from_records() {  # <task-id> <occurrence>
 
 # Keep a card that no resolution covers, and report it once.
 report_unrecorded() {  # <rec-file> <task-id>
+  local remedy
   [ -z "$(rec_get "$1" unrecorded_reported)" ] || return 0
+  if jq -e --arg id "$2" 'any(.[]; .id == $id and .state == "done" and .hold_kind == "captain")' \
+    <<<"$ALL_RECORDS" >/dev/null; then
+    remedy="the task is closed, so record the captain's answer with bin/fm-captain-hold.sh answer $2 --decision-file <path> --source \"<where>\""
+  else
+    remedy="the task is no longer held for the captain, so first hold it again with bin/fm-captain-hold.sh hold $2 --reason \"<question>\" (reopen it first if it is closed), which records a reconcile for this question and closes this card"
+  fi
   fm_wake_append check "card-unrecorded:$(rec_get "$1" key)" \
-    "check: card-unrecorded $2: its captain card stays up because the live backlog records no resolution for it; record the captain's answer (bin/fm-captain-hold.sh answer $2 --decision-file <path> --source \"<where>\") or a reconcile close; if it was unheld outside captain-hold, holding it again with bin/fm-captain-hold.sh hold supersedes this card; if the Done archive already shows its resolution, run bin/fm-quarterdeck.sh settle $2 $REC_OCCURRENCE --reason \"<why>\" --by <actor>" \
+    "check: card-unrecorded $2: its captain card stays up because the live backlog records no resolution for it; $remedy; if the Done archive already shows its resolution, run bin/fm-quarterdeck.sh settle $2 $REC_OCCURRENCE --reason \"<why>\" --by <actor>" \
     >/dev/null && rec_set "$1" unrecorded_reported 1
 }
 
 # Retire older item records for <record> once its current card <new-key> is
-# recorded on disk. An older occurrence with its own recorded resolution
-# retires with that cause; an older kept card without one closes through the
-# supersede path as superseded by <new-key> under the acting supervisor.
-# Caller holds the lock and has loaded ALL_RECORDS_FILE.
+# recorded on disk. An older occurrence retires only with its own recorded
+# resolution, which supplies the cause; one without it stays up. Caller holds the lock and has loaded ALL_RECORDS_FILE.
 retire_older_for_current() {  # <record-json> <new-key>
   local record=$1 new_key=$2 id generation new_file file cause rc=0
   id=$(jq -r '.id' <<<"$record")
@@ -451,11 +456,7 @@ retire_older_for_current() {  # <record-json> <new-key>
       || { [ "${generation#*:}" = 0 ] && [ "$REC_OCCURRENCE" -lt "${generation%:*}" ]; } \
       || continue
     cause=$(retire_cause_from_records "$id" "$REC_OCCURRENCE") || { rc=1; continue; }
-    if [ -n "$cause" ]; then
-      retire_key "$file" "${cause#*$'\t'}" "${cause%%$'\t'*}" || rc=1
-    else
-      retire_key "$file" "superseded by $new_key" "$(fm_quarterdeck_actor "$FM_HOME")" || rc=1
-    fi
+    [ -z "$cause" ] || retire_key "$file" "${cause#*$'\t'}" "${cause%%$'\t'*}" || rc=1
   done
   return "$rc"
 }

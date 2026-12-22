@@ -31,6 +31,7 @@ if [ "${2:-}" = --help ]; then
     case "$1" in
       add) echo '  --context <v>  JSON object'; echo '  --raised-at <v>  timestamp' ;;
       result) echo '  --text <v>  reply'; echo '  --status <v>  done or failed' ;;
+      resolve) echo '  --reason <v>  why'; echo '  --by <v>  who' ;;
     esac
   fi
   exit 0
@@ -61,7 +62,15 @@ case "$cmd" in
   resolve)
     [ ! -e "${FAKE_RESOLVE_HANG:-/nonexistent}" ] || sleep 30
     if [ -e "${FAKE_RESOLVE_FAIL:-/nonexistent}" ]; then rm -f "$FAKE_RESOLVE_FAIL"; exit 1; fi
-    edit '.item.status = "closed"'
+    reason='' by=''
+    while [ "$#" -gt 0 ]; do
+      case "$1" in --reason) reason=$2 ;; --by) by=$2 ;; esac
+      shift 2
+    done
+    if [ "${FAKE_PAGE_FLAGS:-}" != none ] && [ "$(jq -r .item.status "$file")" != answered ]; then
+      { [ -n "$reason" ] && [ -n "$by" ]; } || exit 2
+    fi
+    edit --arg reason "$reason" --arg by "$by" '.item.status = "closed" | .item.closeReason = $reason | .item.closedBy = $by'
     ;;
 esac
 EOF
@@ -436,6 +445,8 @@ test_sweep_and_waiting_period() {
   waiting 0 || fail "a prompt with no session is still listed"
   [ "$(command_run sweep | jq .closed)" = 1 ] || fail "sweep did not close the dead prompt"
   [ "$(item .status) $(logged)" = 'closed ended session' ] || fail "sweep left: $(item .status) $(logged)"
+  [ "$(item .closedBy): $(item .closeReason)" = 'session: That prompt is no longer showing, so nothing was sent.' ] \
+    || fail "sweep did not say who closed the unanswered item and why: $(item '')"
   pass "an item appears only after the waiting period, and sweep closes one whose session is gone"
 }
 

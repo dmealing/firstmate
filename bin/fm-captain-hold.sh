@@ -178,6 +178,7 @@
 # `supersede` records that a captain question was replaced by another question
 # (<replacement-id>) carrying or awaiting the captain's answer. It writes a
 # `Resolution mode: superseded` block with `Superseded by: <replacement-id>`,
+# `Reconciled by: <supervisor>`, and its reconciliation evidence,
 # closes an open decision-only (`kind: captain`) hold (settling the parent
 # channel and Quarterdeck), and also works when the replaced row is already
 # closed or already in the markdown Done archive. It refuses self-reference,
@@ -240,6 +241,8 @@
 # closes the task, and retires any pending request. A normal answer also retires
 # any pending request because the call is settled.
 # `list` is the read-only enumeration.
+# `hold` also writes a `reconciled` record before a new lifecycle replaces a
+# question whose Quarterdeck card is still open with no resolution recorded.
 # docs/captain-hold-lifecycle.md owns the semantics.
 #
 # A channel's ONLY job is to turn whatever it received into those keyed lines
@@ -353,7 +356,7 @@
 # decision digest (in every mode except superseded), and a `Resolution
 # mode:` of answered, released, repaired, parked, reconciled, forge-closed,
 # forge-released, or superseded (which carries `Superseded by: <task-id>`
-# instead of captain words or evidence).
+# beside its reconciliation evidence).
 # Records written by the retired fm-decision-hold.sh (routed,
 # declined, answered, repaired) are recognized everywhere a record is read, so
 # nothing already closed needs rewriting.
@@ -866,7 +869,9 @@ recorded_superseded_by() {  # <shown-body>
 }
 
 superseded_block() {  # <target-id>
-  printf 'Resolution recorded by fm-captain-hold.\nResolution mode: superseded\nSuperseded by: %s\n' "$1"
+  printf 'Resolution recorded by fm-captain-hold.\nResolution mode: superseded\nSuperseded by: %s\nReconciled by: %s\n' \
+    "$1" "$RESOLUTION_BY"
+  printf '\nReconciliation evidence:\nReplaced by the captain question on task %s.\n' "$1"
 }
 
 # Walk a `Superseded by:` chain for `verify` or `supersede`.
@@ -1908,7 +1913,7 @@ command_hold() {
   local id=${1:-} title='' reason='' repo='' origin='' until='' show state existing_title body='' hold_kind hold_set occurrence
   local existing_hold_kind='' existing_held='' preserve_hold_set=0 stored_reason original_body='' hold_status=0
   local needs='' new_question=0 options_given=0 options_json='' consequences_json='' option recorded recommend=''
-  local documents_json='' kept_documents='' document pictures='' all_text='' separate=0 check=0 header
+  local documents_json='' kept_documents='' document pictures='' all_text='' separate=0 check=0 header replaced=''
   local -a options=() documents=() asked=("$@")
   [ "$#" -ge 1 ] || { usage >&2; exit 2; }
   shift
@@ -2070,6 +2075,21 @@ $(local_pictures "$(sed -n 's/^Recommendation: //p' <<<"$header")")"
     origin=$(task_identity "$origin") || exit $?
   fi
   task_show_or_fail "$id" "task $id disappeared before recording its hold-set stamp"
+  # A kept card with no recorded resolution is replaced by this new lifecycle.
+  if [ "$preserve_hold_set" = 0 ]; then
+    replaced=$(( $(resolution_record_count "$(show_field "$show" body)") + 1 ))
+    # shellcheck disable=SC1091 # Linted on its own.
+    if ( . "$SCRIPT_DIR/fm-quarterdeck-lib.sh"
+      fm_quarterdeck_card_open "$STATE" "$id" "$replaced" ); then
+      DECISION_TEXT="Replaced by a new captain question on this task: $(first_non_empty_line "$reason")"
+      DECISION_DIGEST=$(sha256_text "$DECISION_TEXT")
+      RESOLUTION_BY=$(default_supervisor_actor)
+      write_resolution_record "$id" reconciled "$(show_field "$show" body)"
+      task_show_or_fail "$id" "task $id disappeared while recording its replaced question"
+    else
+      replaced=
+    fi
+  fi
   original_body=$(show_field "$show" body)
   write_hold_set_stamp "$id" "$(show_field "$show" body)" "$hold_set" "$preserve_hold_set"
   task_show_or_fail "$id" "task $id disappeared while recording its hold-set stamp"
@@ -2095,6 +2115,9 @@ $(local_pictures "$(sed -n 's/^Recommendation: //p' <<<"$header")")"
   [ -n "$(body_hold_set_timestamp "$(show_field_value "$show" body)")" ] \
     || fail "task $id lost its hold-set stamp while being held"
   occurrence=$(( $(resolution_record_count "$(show_field "$show" body)") + 1 ))
+  if [ -n "$replaced" ]; then
+    publish_parent_hold "$id" "$replaced" resolved reconciled '' "reconciled: $DECISION_TEXT" "$RESOLUTION_BY"
+  fi
   publish_parent_hold "$id" "$occurrence" needs-decision "$reason" "$until"
   if [ -n "$origin" ]; then
     write_hold_origin "$id" "$(show_field "$show" body)" "$origin" || exit $?
@@ -2510,6 +2533,7 @@ command_supersede() {
   walk_supersede_chain supersede "$id" "$backend_id" "$target" "$source_origin"
   target=$RESOLVED_TARGET_ID
   settle_by=$(default_supervisor_actor)
+  RESOLUTION_BY=$settle_by
 
   existing_superseded=$(recorded_superseded_by "$body" || true)
   if [ -n "$existing_superseded" ]; then

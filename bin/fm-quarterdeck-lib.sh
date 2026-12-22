@@ -107,9 +107,10 @@
 #       published key. Any legacy records under state/attention/items/ are
 #       migrated automatically under the home-local lock.
 #
-#   fm_quarterdeck_card_open <state> <task-id>
-#       0 when this home records an open Quarterdeck item for <task-id> under
-#       state/quarterdeck/items/ (or the legacy state/attention/items/), 1 else.
+#   fm_quarterdeck_card_open <state> <task-id> [<occurrence>]
+#       0 when this home records an open Quarterdeck item for <task-id> (and
+#       <occurrence>, when given) under state/quarterdeck/items/ (or the legacy
+#       state/attention/items/), 1 else.
 #
 #   fm_quarterdeck_rec_get <rec-file> <field>, fm_quarterdeck_rec_set <rec-file> <field> <value>
 #       Read the last value of a field, or atomically replace it (one line).
@@ -395,7 +396,7 @@ fm_quarterdeck_legacy_source_id() {  # <home-id>
 
 fm_quarterdeck_items_dir() { printf '%s/quarterdeck/items\n' "$1"; }
 
-fm_quarterdeck_card_open() {  # <state> <task-id>
+fm_quarterdeck_card_open() {  # <state> <task-id> [<occurrence>]
   local f name stamp occ
   for f in "$(fm_quarterdeck_items_dir "$1")/$2".*.*.rec "$1/attention/items/$2".*.*.rec; do
     [ -e "$f" ] || continue
@@ -406,6 +407,7 @@ fm_quarterdeck_card_open() {  # <state> <task-id>
     occ=${name##*.}
     [ "${name%.*}" = "$2" ] || continue
     case "$occ:$stamp" in *[!0-9:]*|:*|*:) continue ;; esac
+    [ -z "${3:-}" ] || [ "$occ" = "$3" ] || continue
     return 0
   done
   return 1

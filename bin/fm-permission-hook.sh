@@ -154,7 +154,7 @@ DONE=0 ANSWER='' PAGE_CLI=''
 finish() {  # <answer> <by> <reason> [<result>] [<status>]: the last two go to each card answered on the page
   DONE=1
   jq -cn --arg result "${4:-That prompt is no longer showing, so nothing was sent.}" --arg status "${5:-failed}" \
-    '{result: $result, status: $status}' | fm_permission_put "$OPEN/settled"
+    --arg by "$2" '{result: $result, status: $status, by: $by}' | fm_permission_put "$OPEN/settled"
   fm_permission_log "$REQUEST" "$1" "$2" "$3"
 }
 # On the way out, after the decision is printed: take the item off the page. A

@@ -1234,14 +1234,16 @@ test_a_new_hold_lifecycle_gets_a_new_item() {
     captain "$home" hold again --reason "captain must decide again" \
     --needs decision --option yes --option no --recommend yes >/dev/null \
     || fail "second hold failed"
-  second=fm:testhome:again:1:20260203040506
+  second=fm:testhome:again:2:20260203040506
   [ "$(item_status "$home" "$second")" = open ] \
     || fail "a call held again is invisible on the page: $(cat "$home/page.json")"
   item=$(page_item "$home" "$first")
   assert_equals "closed" "$(jq -r '.status' <<<"$item")" "re-holding through fm-captain-hold.sh left the older kept card open: $item"
   assert_equals "firstmate" "$(jq -r '.closedBy' <<<"$item")" "superseded older card did not record the acting supervisor: $item"
-  assert_equals "superseded by $second" "$(jq -r '.closeReason // ""' <<<"$item")" \
-    "superseded older card did not record the replacement key: $item"
+  assert_equals "reconciled: Replaced by a new captain question on this task: captain must decide again" \
+    "$(jq -r '.closeReason // ""' <<<"$item")" "replaced older card did not record what replaced it: $item"
+  assert_contains "$(tasks_in "$home" show again --full)" "Reconciled by: firstmate" \
+    "the replaced question has no recorded reconcile"
   [ ! -e "$home/state/quarterdeck/items/again.1.$STAMP.rec" ] \
     || fail "superseded older card left its local item record behind"
   FAKE_QUARTERDECK_CAPS="resolve-reason" quarterdeck "$home" sync || fail "sync after the second hold failed"
@@ -1252,7 +1254,7 @@ test_a_new_hold_lifecycle_gets_a_new_item() {
   item=$(page_item "$home" "$second")
   assert_equals "closed" "$(jq -r '.status' <<<"$item")" "a recorded answer left the replacement card open: $item"
   assert_equals "captain" "$(jq -r '.closedBy' <<<"$item")" "answer did not attribute close to captain: $item"
-  pass "a call held again closes its older kept card as superseded under the supervisor so only the new card is open"
+  pass "a call held again records a reconcile and closes its older kept card so only the new card is open"
 }
 
 test_sync_rebuilds_a_lost_page_and_registers_the_listener() {
@@ -1352,7 +1354,7 @@ test_an_old_answer_never_reaches_a_newer_question() {
   local home show old new item
   home=$(page_home stale)
   old=fm:testhome:asked:1:$STAMP
-  new=fm:testhome:asked:1:20260203040506
+  new=fm:testhome:asked:2:20260203040506
   captain "$home" hold asked --title "Asked" --reason "captain must decide the first thing" --repo sample \
     --needs decision --option yes --option no --recommend yes >/dev/null \
     || fail "hold failed"
@@ -1373,8 +1375,8 @@ test_an_old_answer_never_reaches_a_newer_question() {
   item=$(page_item "$home" "$old")
   assert_equals "closed" "$(jq -r '.status' <<<"$item")" "sync did not retire the superseded old card: $item"
   assert_equals "firstmate" "$(jq -r '.closedBy' <<<"$item")" "sync did not attribute supersede to the acting supervisor: $item"
-  assert_equals "superseded by $new" "$(jq -r '.closeReason // ""' <<<"$item")" \
-    "sync did not pass the replacement card key on supersede: $item"
+  assert_equals "reconciled: Replaced by a new captain question on this task: captain must decide the second thing" \
+    "$(jq -r '.closeReason // ""' <<<"$item")" "sync did not pass the recorded replacement cause: $item"
   assert_equals "open" "$(item_status "$home" "$new")" "sync did not leave the newer card open"
   pass "an answer to a replaced question is never applied to the newer one"
 }
@@ -3000,6 +3002,9 @@ test_retire_passes_reason_and_by_when_supported_and_falls_back_otherwise() {
   assert_equals "firstmate" "$(jq -r '.closedBy' <<<"$item")" "supersede did not pass supervisor in --by"
   assert_contains "$(jq -r '.closeReason // ""' <<<"$item")" "superseded by new-q" \
     "supersede did not pass replacement id in --reason: $item"
+  item=$(tasks_in "$home" show old-q --full)
+  assert_contains "$item" "Reconciled by: firstmate" "supersede left no recorded actor"
+  assert_contains "$item" "Replaced by the captain question on task new-q." "supersede left no recorded evidence"
 
   # 6. Sync retires two missed settles on different occurrences using each
   # occurrence's own resolution block, and probes resolve --help once.
@@ -3136,19 +3141,19 @@ test_only_a_resolution_for_this_question_closes_its_card() {
     || fail "the answer to the first question closed the second card: $(cat "$home/page.json")"
   assert_equals 1 "$(grep -c 'card-unrecorded reask' "$home/state/.wake-queue")" \
     "sync did not report the uncovered second card"
-  assert_contains "$(cat "$home/state/.wake-queue")" "holding it again with bin/fm-captain-hold.sh hold supersedes this card" \
-    "card-unrecorded notice did not match re-hold supersede behavior"
-  # Re-holding reask closes the kept occurrence-2 card as superseded by the new card.
+  assert_contains "$(cat "$home/state/.wake-queue")" "first hold it again with bin/fm-captain-hold.sh hold reask" \
+    "card-unrecorded notice did not put re-holding first for an unheld task"
+  # Re-holding reask records a reconcile and closes the kept occurrence-2 card.
   FM_CAPTAIN_HOLD_NOW=2026-02-04T05:06:07Z FAKE_QUARTERDECK_CAPS="resolve-reason" \
     captain "$home" hold reask --new-question --reason "third question?" \
     --needs decision --option yes --option no --recommend yes >/dev/null || fail "third hold failed"
-  third=fm:testhome:reask:2:20260204050607
+  third=fm:testhome:reask:3:20260204050607
   assert_equals "open" "$(item_status "$home" "$third")" "the replacement card was not published"
   item=$(page_item "$home" "$second")
   assert_equals "closed" "$(jq -r '.status' <<<"$item")" "re-holding did not supersede the kept occurrence-2 card: $item"
   assert_equals "firstmate" "$(jq -r '.closedBy' <<<"$item")" "superseded occurrence-2 card did not record supervisor: $item"
-  assert_equals "superseded by $third" "$(jq -r '.closeReason // ""' <<<"$item")" \
-    "superseded occurrence-2 card did not record replacement key: $item"
+  assert_equals "reconciled: Replaced by a new captain question on this task: third question?" \
+    "$(jq -r '.closeReason // ""' <<<"$item")" "replaced occurrence-2 card did not record what replaced it: $item"
   pass "a card closes only on a resolution recorded for its own question, and settling needs --source"
 }
 
