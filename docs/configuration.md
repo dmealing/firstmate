@@ -92,7 +92,7 @@ These settings are captain-only:
 - Account pins and account lists: `claude-account`, `pi-account`, `claude-accounts`, `codex-accounts`, `secondmate-accounts/<id>/*`, and `t3code-instances`.
 - Merge posture: `project.<name>.yolo`.
 - Settings that run a command: `watch.env`, `wedge-alarm`, `nm-home-resolver`, `self-update-source`, and `watched-tools.json`.
-- Settings that loosen a safety boundary: `wedge-evidence-guards`, `claude-permission-mode`, `permission-prompts`, `codex-permission-mode`, `codex-approval-mode`, `launch-env-allowlist`, `dispatch-never-send`, `voice-read-deny`, `voice-read-scope`, `external-review-backup`, `crew-exclude-tools`, `claude-worker-plugins-off`, `herdr-lifecycle-spawn-guard`, `contribution-issue-replies`, and `away-standing-dispatch`.
+- Settings that loosen a safety boundary: `wedge-evidence-guards`, `claude-permission-mode`, `permission-prompts`, `codex-permission-mode`, `codex-approval-mode`, `launch-env-allowlist`, `dispatch-never-send`, `voice-read-deny`, `voice-read-scope`, `external-review-backup`, `crew-exclude-tools`, `claude-worker-plugins-off`, `herdr-lifecycle-spawn-guard`, `contribution-issue-replies`, `away-standing-dispatch`, and `gate-skip-projects`.
 
 `set` refuses them without an explicit `--captain` flag, which a caller passes only on the captain's own instruction, as the captain's own settings page does.
 This list and the catalog's `captain` field must agree; `tests/fm-settings.test.sh` fails when a setting is in one and not the other.
@@ -1416,15 +1416,24 @@ Removing the file disables future child-state reads and recording without deleti
 The parent still resolves correlated replies regardless of either home's setting.
 Routine replies do not display the overall label, even when recording is enabled.
 
-## Validation start spacing
+## Validation start spacing (config/validation-admit)
 
 Every no-mistakes ship brief tells its worker to run `bin/fm-validation-admit.sh --wait 480` before the `no-mistakes axi run` that starts a new run, and to go on when it returns.
-The check first spaces starts, then judges load.
+The check first spaces starts, then judges host load and available memory.
 Start spacing: one machine-wide file (`FM_VALIDATION_START_FILE`, default `${XDG_STATE_HOME:-$HOME/.local/state}/firstmate/validation-start`) holds the latest reserved start slot, and a run waits until 90 seconds (`FM_VALIDATION_START_SPACING`) after it, because the 1-minute load average lags a freshly started run by about a minute and cannot see it.
 Start spacing is not a run queue: it keeps no order, no waiting list, and no per-project or per-home state, and a missing, unreadable, malformed, or out-of-range file never blocks a run.
-It then waits, with jitter, while this host's 1-minute load average is at or over its logical cores; it never forbids a start.
-There is no configuration file.
+It then waits, with jitter, while this host's 1-minute load average is over 2.5 times its logical core count or available memory (`MemAvailable` on Linux, available memory from `hw.memsize` and `kern.memorystatus_level` on macOS) is under 8 GB; an unreadable probe is not judged and admits, and it never forbids a start.
+
+The optional local, gitignored `config/validation-admit` file overrides either limit for this home and is not inherited by secondmate homes.
+The file may hold optional `key=value` lines (`max-load1=<number>` for an explicit 1-minute load limit, `min-avail-gb=<number>` for minimum available memory in GB); blank lines and `#` comments are ignored, and an unusable value keeps its default.
 The script's header owns the verdict line, the spacing, wait, and jitter rules, and the exit codes; `bin/fm-host-probe-lib.sh` owns the probes.
+
+## Small-change gate skip (config/gate-skip-projects)
+
+The optional local, gitignored `config/gate-skip-projects` file lists registered project names, one per line, where `bin/fm-gate-skip.sh` may allow a small, safe change to skip the `no-mistakes` pipeline gate after running the default branch's configured test and lint commands.
+When the file is absent, no project may skip the gate through `bin/fm-gate-skip.sh`.
+The file is home-local, captain-only, and not inherited by secondmate homes; real project names belong only in this private file, never in tracked files.
+Every allowed skip appends one JSON line to `state/gate-skips.jsonl`, inspectable with `bin/fm-gate-skip.sh list`; `bin/fm-gate-skip.sh` owns the safety checks, log fields, and exit codes.
 
 ## PR-ready line after green (config/ready-after-green)
 
@@ -2803,7 +2812,7 @@ Per-machine Cursor `cli-config.json` attribution-off is not this contract: it do
 
 The optional local, gitignored `config/project-capacity` tells Firstmate how many workers a project can run at once on this machine, for a project whose machine-local resource - a heavy test suite, a local editor stack, a device - only serves a few workers at a time.
 Without it, dispatch stays uncapped as `AGENTS.md` section 7 describes, and a surplus worker is launched only to spend full-context turns waiting for the resource.
-The file lives in the machine's root Firstmate home, so every local secondmate home reads the same limit, and it holds one line per project:
+The file lives in the machine's root Firstmate home, so every local secondmate home reads the same limit, and it holds one line per project, plus the optional worker tool lines described after the project lines:
 
 ```text
 # heavy suite serves two workers
@@ -2815,7 +2824,7 @@ A line that is only `#`, or that begins with `#` followed by whitespace, is a co
 A project name may begin with `#` when that `#` is written immediately against the rest of the name and the line ends with the project's capacity.
 A name that is `#`, or that begins with `#` and a space, cannot be declared, because that line is a comment.
 A place is held by every ship or scout with a live session on that project, other than one whose recorded harness is exempt as described below, in the root home or any local secondmate home registered under it, including one working in a separate clone of the same origin, until its ready PR is recorded or it is cleaned up; a local-only ship or a scout holds its place until cleanup.
-A worker whose recorded harness is `gemini` or `agy` runs on a separate subscription outside the worker caps, so it holds no place and its own spawn is never deferred by this cap; the exemption covers only this project cap and not lane capacity.
+A worker whose recorded harness is `gemini` or `agy` runs on a separate subscription outside the worker caps, so it holds no place and its own spawn is never deferred by this cap; the exemption covers only this project cap and not lane capacity or a worker tool limit.
 Capacity bounds live machine load, so a parked lane, whose session has exited and which keeps only its saved branch and local copy, holds no place and never blocks a new worker.
 A lane whose session cannot be proven absent still holds its place, so an uncertain read never lets the machine go over its limit.
 A lane whose task record is locked by a spawn or lifecycle action in progress, such as a launch that has not reached its session yet, and a lane that `bin/fm-control.sh relaunch` is replacing while it holds the lane's control lock also keep their place.
@@ -2830,6 +2839,20 @@ The declaration is matched by the spawning clone's directory name, so clones of 
 A clone of that origin under a different directory name finds no declaration and is not capped, though its workers are still counted as holders for a same-origin clone that is capped.
 When every place is held, `bin/fm-spawn.sh` launches nothing, creates no record, leaves the backlog item queued, prints one `deferred:` line naming the holders, and exits 75, so Firstmate dispatches the item again once a place frees.
 A malformed or unreadable file refuses every fresh ship or scout spawn until it is fixed, rather than guessing the intended limit, and so does a local home's state directory or task record that cannot be read while counting a capped project's holders.
+
+The same file can limit how many workers run at once on a group of worker tools, counted together across every project and every local home:
+
+```text
+# at most three Google workers on this machine
+harness/gemini+agy 3
+```
+
+The names after `harness/` are recorded harness names joined by `+`, and a harness may appear in only one such line.
+Without such a line there is no such limit.
+Every live ship or scout on one of those tools holds a place until its session ends, even after its PR is recorded, and a parked or uncertain lane is judged as above.
+A spawn beyond the limit is deferred with exit 75 like one beyond a project's limit.
+`bin/fm-control.sh relaunch` onto such a tool asks before it stops the old agent, so a deferral there changes nothing.
+
 Firstmate cannot see which part of a worker's life uses the resource, so the number bounds whole workers from launch to handoff, and the tightest resource every worker needs should decide it.
 [`bin/fm-project-capacity-lib.sh`](../bin/fm-project-capacity-lib.sh) owns the file format, what holds a place, and why concurrent spawns cannot both take the last one.
 
@@ -4426,12 +4449,16 @@ The flag is a home-local preference and is not inherited by secondmate homes.
 
 ## Heartbeat progress sweep (config/progress-sweep)
 
-The optional local, gitignored `config/progress-sweep` presence flag opts this home into the watcher heartbeat's orphan sweep.
+The optional local, gitignored `config/progress-sweep` presence flag opts this home into the watcher heartbeat's orphan and auto-clear sweep.
 It is off by default: with the file absent, `bin/fm-watch.sh` never runs the sweep and its heartbeat behaves exactly as before.
-With it present, each heartbeat runs `bin/fm-progress-sweep.sh`, the single owner of which backlog items are orphaned: every In-flight item, and every Queued item `tasks-axi ready` lists, must carry exactly one typed reason it is not progressing (such as a blocker, a hold, a declared wait, a live working or paused worker, the grace window, or full capacity; the script header owns the full list), and an item with none - including a finished kept ship job held as `parked` with no future date gate, PR review watch, validation, or open decision - is an orphan.
-The heartbeat queues each orphan once as `check: progress-orphan <id> <reason>` and re-queues it after firstmate acknowledged it without giving the item a reason; an orphan is never absorbed and resets the heartbeat backoff.
-A sweep that cannot read its structured sources, or that exceeds `FM_PROGRESS_SWEEP_TIMEOUT_SECS` (default 20), is itself queued once as `check: progress-sweep failed`.
-The sweep is a read-only pure read of structured state (backlog rows, task records, status-log folds, crew state, and the capacity declarations) and never parses prose.
+With it present, each heartbeat runs `bin/fm-progress-sweep.sh --clear --defer-refusal-mark` with no model call.
+`bin/fm-progress-sweep.sh` (read-only without `--clear`) is the single owner of which items are orphaned or auto-clearable: every In-flight item, and every Queued item `tasks-axi ready` lists, must carry exactly one typed reason it is not progressing (such as a blocker, a hold, a declared wait, a live working or paused worker, the grace window, or full capacity; the script header owns the full list), and an item with none is an orphan.
+Under `--clear`, the sweep automatically puts away local paused or finished ship and scout jobs that have no live session - except jobs awaiting their own validation, an open PR or review, or an open captain question - by running `bin/fm-teardown.sh <id> --keep-branch --reason "<reason>"`, and automatically retries already-merged jobs whose earlier cleanup was refused through ordinary `bin/fm-teardown.sh <id>` once the merged proof holds.
+Cleared jobs leave their kept branch (saving detached-HEAD commits onto a named kept branch first), return their working copy, park or create their Queued backlog item with its existing reason and optional `--until` date, and keep their archived status log and resume notes under `data/<id>/` so a later start continues from the kept branch; successful clears emit no wake and spend no model call.
+Uncommitted or untracked work, or another genuine teardown refusal, never forces, stashes, or discards: the watcher queues `check: auto-clear-refused <id>: <reason>` once per refusal (tracked by `state/.auto-clear-refused-<id>`), and a failed read of live sessions leaves every task untouched.
+The heartbeat queues each remaining orphan once as `check: progress-orphan <id> <reason>` and re-queues it after firstmate acknowledged it without giving the item a reason; an orphan or refusal is never absorbed and resets the heartbeat backoff.
+A sweep that cannot read its structured sources, or that exceeds `FM_PROGRESS_SWEEP_TIMEOUT_SECS` (default 60), is itself queued once as `check: progress-sweep failed`.
+The read-only sweep never parses prose and makes no network calls; `--clear` invokes only the existing `bin/fm-teardown.sh` path.
 Rows owned by secondmate homes and remote task records are out of scope.
 The flag is a home-local preference and is not inherited by secondmate homes.
 

@@ -24,6 +24,7 @@
 #     Blocked or waiting on something else                5 lines
 #     Queue head                                          3 lines
 #     Last decisions                                      5 lines
+#     Notice misses in last 7 days (omitted when 0)       4 lines
 #   --told, which the decision worker and the replay pass, takes the last
 #   decisions from the decision journal as well as the outcome store and says
 #   of each whether the captain was told (fm_decision_history in
@@ -106,6 +107,10 @@ if [ "$TOLD" = 1 ]; then
 fi
 pace=''
 [ -f "$STATE/pace-line" ] && pace=$(head -n 1 "$STATE/pace-line" 2>/dev/null)
+notice_misses=''
+if [ -f "$STATE/fleet-ledger.jsonl" ]; then
+  notice_misses=$(grep -F '"event":"notice.missed"' "$STATE/fleet-ledger.jsonl" 2>/dev/null || true)
+fi
 born=$(printf '%s' "$summary" | jq -r '.active_children[]?.id' | while IFS= read -r id; do
   case "$id" in (''|.*|*/*) continue ;; esac
   [ -f "$STATE/$id.status" ] || continue
@@ -117,7 +122,8 @@ done)
 printf '%s' "$summary" | jq -r \
   --argjson now "$NOW" --argjson max_age "$MAX_AGE_DAYS" \
   --arg posture "$posture" --arg pace "$pace" --arg born "$born" \
-  --arg rules "$rules" --arg outcomes "$outcomes" --arg told "$TOLD" --arg history "$history" '
+  --arg rules "$rules" --arg outcomes "$outcomes" --arg told "$TOLD" --arg history "$history" \
+  --arg notice_misses "$notice_misses" '
   def one: tostring | gsub("[[:space:]]+"; " ") | sub("^ "; "") | sub(" $"; "");
   def cut: if length > 150 then .[:149] + "~" else . end;
   def take($n): .[:$n];
@@ -166,6 +172,10 @@ printf '%s' "$summary" | jq -r \
   | [ $rules | splits("\n") | select(length > 0) ] as $rule_lines
   | [ $outcomes | splits("\n") | select(length > 0) | (fromjson? // empty)
       | select(type == "object" and .verb != "notice" and .verdict != "notice") ] as $outcome_rows
+  | [ $notice_misses | splits("\n") | select(length > 0) | (fromjson? // empty)
+      | select(type == "object" and .event == "notice.missed" and (.ts | type) == "number" and .ts >= ($now - 604800) and .ts <= $now) ] as $misses
+  | ($misses | group_by(.author // "unknown") | map("\(.[0].author // "unknown") \(length)") | join(", ")) as $miss_authors
+  | ($misses | sort_by(-.ts) | take(3) | map("- " + ((.title // .key // "untitled") | one))) as $miss_titles
   | [
       ("State card: " + $name + " on " + ($now | strftime("%Y-%m-%d")) + " UTC"),
       ("Posture: " + $posture + ". Pace: " + (if $pace == "" then "not recorded" else ($pace | one) end) + "."),
@@ -212,7 +222,11 @@ printf '%s' "$summary" | jq -r \
              | "- " + .task + " (captain " + (if .told == "yes" then "told" elif .told == "pending" then "not told yet" else "not told" end) + "): " + (.summary | one) end)
        elif ($outcome_rows | length) == 0 then "- none recorded" else
         ($outcome_rows | .[-4:] | reverse[]
-         | "- " + (.task // "fleet" | tostring) + " " + (.verdict // "?" | tostring) + ": " + (.summary // "" | one)) end)
+         | "- " + (.task // "fleet" | tostring) + " " + (.verdict // "?" | tostring) + ": " + (.summary // "" | one)) end),
+      (if ($misses | length) == 0 then empty else
+        "",
+        ("Notice misses in last 7 days (" + ($misses | length | tostring) + "): " + $miss_authors),
+        $miss_titles[] end)
     ]
   | map(cut) | join("\n")
   | if length > 6000 then .[:5999] + "~" else . end'

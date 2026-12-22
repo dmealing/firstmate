@@ -1428,6 +1428,33 @@ defer_start() {  # <reason>
   exit "$FM_PROJECT_CAPACITY_DEFER_EXIT"
 }
 
+# A relaunch takes a place in the target tool's limit unless the agent it
+# replaces is live on a tool of the same limit (bin/fm-project-capacity-lib.sh).
+# Asked before anything changes; the lock is kept until the record is published.
+ask_harness_limit() {
+  local config prior rc=0
+  [ "$KIND" != secondmate ] || return 0
+  config=$(fm_project_capacity_config_dir "$FM_HOME" "${FM_CONFIG_OVERRIDE:-$FM_HOME/config}") \
+    || die "could not resolve the home that declares this machine's worker limits; nothing was changed"
+  fm_project_capacity_lookup "$config" '' \
+    || die "the worker limits are unreadable ($FM_PROJECT_CAPACITY_ERROR); nothing was changed"
+  fm_harness_limit_for "$TARGET_HARNESS" || return 0
+  prior=$(fm_meta_get "$META" harness)
+  case "+$FM_HARNESS_LIMIT_GROUP+" in
+    *"+$prior+"*) case "$(agent_state)" in dead|missing) ;; *) return 0 ;; esac ;;
+  esac
+  if [ -z "$START_GATE_LOCK" ]; then
+    fm_start_gate_lock "$FM_HOME" || defer_start "another start on this machine held the lane admission lock too long"
+    START_GATE_LOCK=$FM_START_GATE_LOCK
+  fi
+  fm_harness_limit_admits "$STATE" "$ID" || rc=$?
+  case "$rc" in
+    0) ;;
+    1) defer_start "$FM_HARNESS_LIMIT_REASON" ;;
+    *) die "the workers on $TARGET_HARNESS cannot all be counted for their limit ($FM_PROJECT_CAPACITY_ERROR); nothing was changed" ;;
+  esac
+}
+
 do_relaunch() {
   local exit_result state note_line spawn_status relaunch_place_held
   local -a spawn_args
@@ -1482,6 +1509,7 @@ do_relaunch() {
       defer_start "another start on this machine held the lane admission lock too long"
     fi
   fi
+  ask_harness_limit
   cp -p "$META" "$META_PRIOR" || die "could not preserve task $ID's durable record before relaunching"
   RELAUNCH_ACTIVE=1
   journal_write checkpoint "${CHECKPOINT_LINES[@]}" "$note_line"

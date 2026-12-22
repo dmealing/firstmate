@@ -38,7 +38,11 @@ make_fakebin() {  # <dir>
 #!/usr/bin/env bash
 case "${1:-}" in
   list-panes)
+    [ "${FM_FAKE_INVENTORY_DOWN:-}" != 1 ] || exit 1
     for p in ${FM_FAKE_LIVE_PANES:-}; do printf '%s\n' "$p"; done
+    exit 0
+    ;;
+  kill-window)
     exit 0
     ;;
   list-windows)
@@ -148,12 +152,16 @@ test_sweep_paused_held_blocked_rows_have_reasons() {
   local home out
   home=$(make_home pred-quiet)
   seed_quiet "$home"
-  out=$(run_sweep "$home") || fail "sweep failed: $out"
-  assert_equals "progressing paused" "$(row_of "$out" waiting)" "a declared paused wait is a typed reason"
+  out=$(run_sweep "$home" FM_FAKE_LIVE_PANES="%93") || fail "sweep failed: $out"
+  assert_equals "progressing paused" "$(row_of "$out" waiting)" "a declared paused wait with a live session is a typed reason"
   assert_equals "progressing hold-captain" "$(row_of "$out" held)" "an active captain hold is a typed reason"
   assert_equals "progressing blocked-by" "$(row_of "$out" blocked)" "an open blocked-by edge is a typed reason"
   assert_not_contains "$out" "orphan" "no row in the quiet home may be an orphan"
-  pass "sweep: a paused, a held, and a blocked row each carry a typed reason"
+  out=$(run_sweep "$home") || fail "sweep without live panes failed: $out"
+  assert_equals "orphan paused-no-session" "$(row_of "$out" waiting)" "a declared paused wait with no live session is auto-clearable"
+  assert_equals "progressing hold-captain" "$(row_of "$out" held)" "an active captain hold stays progressing without a live session"
+  assert_equals "progressing blocked-by" "$(row_of "$out" blocked)" "an open blocked-by edge stays progressing"
+  pass "sweep: a live paused row, a held row, and a blocked row carry typed reasons while dead paused work is clearable"
 }
 
 test_sweep_parked_hold_is_typed_reason_and_not_ready() {
@@ -175,13 +183,16 @@ test_sweep_parked_hold_is_typed_reason_and_not_ready() {
     || fail "ready failed"
   assert_not_contains "$ready_out" "queued-paused" "a paused queued task must not appear in ready"
   assert_not_contains "$ready_out" "queued-dated-paused" "a dated paused queued task must not appear in ready"
-  out=$(run_sweep "$home") || fail "sweep failed: $out"
+  out=$(run_sweep "$home" FM_FAKE_LIVE_PANES="%96") || fail "sweep failed: $out"
   assert_equals "progressing hold-parked" "$(row_of "$out" inflight-paused)" \
-    "a paused In-flight row must carry the typed reason hold-parked"
+    "a paused In-flight row with a live session must carry the typed reason hold-parked"
   assert_equals "" "$(row_of "$out" queued-paused)" "a paused Queued row must not be reported as an orphan"
   assert_equals "" "$(row_of "$out" queued-dated-paused)" "a dated paused Queued row must not be reported as an orphan"
-  assert_not_contains "$out" "orphan" "no paused row may be reported as an orphan"
-  pass "sweep: a parked hold carries the typed reason hold-parked and is not dispatched as ready work"
+  assert_not_contains "$out" "orphan" "no paused row with a live session may be reported as an orphan"
+  out=$(run_sweep "$home") || fail "sweep without live session failed: $out"
+  assert_equals "orphan paused-no-session" "$(row_of "$out" inflight-paused)" \
+    "a paused In-flight row with no live session must be surfaced for automatic clearing"
+  pass "sweep: a live parked hold carries hold-parked, a dead parked hold is clearable, and queued parked rows are not ready"
 }
 
 test_sweep_flags_finished_kept_ship_and_skips_active_waits() {
@@ -207,7 +218,7 @@ test_sweep_flags_finished_kept_ship_and_skips_active_waits() {
     "$ROOT/bin/fm-captain-hold.sh" pause awaiting-val --reason "validation running" >/dev/null \
     || fail "pause awaiting-val failed"
 
-  # Finished ship with a planned next step date (--until) -> progressing hold-parked.
+  # Finished ship with a planned next step date (--until) and a live session -> progressing hold-parked.
   add_inflight "$home" planned-next %43 "done [at=$OLD]: ready for scheduled follow-up"
   FM_HOME="$home" FM_STATE_OVERRIDE="$home/state" FM_DATA_OVERRIDE="$home/data" FM_CONFIG_OVERRIDE="$home/config" \
     "$ROOT/bin/fm-captain-hold.sh" pause planned-next --reason "revisit after release" --until 2099-01-01 >/dev/null \
@@ -221,7 +232,7 @@ test_sweep_flags_finished_kept_ship_and_skips_active_waits() {
     "$ROOT/bin/fm-captain-hold.sh" pause open-call --reason "kept while deciding" >/dev/null \
     || fail "pause open-call failed"
 
-  out=$(run_sweep "$home" \
+  out=$(run_sweep "$home" FM_FAKE_LIVE_PANES="%43" \
     "FM_FAKE_CREW_STATE_kept_done=state: done · source: status-log · finished" \
     "FM_FAKE_CREW_STATE_awaiting_pr=state: done · source: status-log · PR ready" \
     "FM_FAKE_CREW_STATE_awaiting_val=state: working · source: run-step · validating" \
@@ -236,11 +247,28 @@ test_sweep_flags_finished_kept_ship_and_skips_active_waits() {
   assert_equals "progressing hold-parked" "$(row_of "$out" awaiting-val)" \
     "a ship awaiting validation must stay progressing hold-parked"
   assert_equals "progressing hold-parked" "$(row_of "$out" planned-next)" \
-    "a ship with a dated planned next step must stay progressing hold-parked"
+    "a ship with a dated planned next step and live session must stay progressing hold-parked"
   assert_equals "progressing hold-parked" "$(row_of "$out" open-call)" \
     "a ship with an open decision must stay progressing hold-parked"
 
-  pass "sweep: finished kept ships are flagged for retirement while PR review, validation, planned next steps, and open decisions stay progressing"
+  # Once planned-next loses its session, it also becomes clearable (preserving its --until).
+  out=$(run_sweep "$home" \
+    "FM_FAKE_CREW_STATE_kept_done=state: done · source: status-log · finished" \
+    "FM_FAKE_CREW_STATE_awaiting_pr=state: done · source: status-log · PR ready" \
+    "FM_FAKE_CREW_STATE_awaiting_val=state: working · source: run-step · validating" \
+    "FM_FAKE_CREW_STATE_planned_next=state: done · source: status-log · planned" \
+    "FM_FAKE_CREW_STATE_open_call=state: parked · source: status-log · open decision") \
+    || fail "sweep without live planned-next failed: $out"
+  assert_equals "orphan finished-kept" "$(row_of "$out" planned-next)" \
+    "a dated parked job with no live session must be surfaced for clearing while preserving its date"
+  assert_equals "progressing hold-parked" "$(row_of "$out" awaiting-pr)" \
+    "a ship awaiting PR review stays protected even with no live session"
+  assert_equals "progressing hold-parked" "$(row_of "$out" awaiting-val)" \
+    "a ship awaiting validation stays protected even with no live session"
+  assert_equals "progressing hold-parked" "$(row_of "$out" open-call)" \
+    "a ship with an open decision stays protected even with no live session"
+
+  pass "sweep: finished/paused dead-session ships are clearable while PR review, validation, and open decisions stay protected"
 }
 
 test_sweep_grace_and_live_worker_reasons() {
@@ -631,7 +659,7 @@ test_heartbeat_absorbs_paused_held_blocked_rows() {
   home=$(make_home hb-quiet)
   seed_quiet "$home"
   out="$home/watch.out"
-  start_heartbeat_watcher "$home" "$out"
+  FM_FAKE_LIVE_PANES="%93" start_heartbeat_watcher "$home" "$out"
   pid=$!
   i=0
   while [ "$i" -lt 300 ]; do
@@ -699,6 +727,403 @@ test_heartbeat_sweep_is_off_without_the_switch() {
   pass "without config/progress-sweep the heartbeat raises no progress-orphan wake"
 }
 
+# --- auto-clear (--clear and heartbeat) ---------------------------------------
+
+REAL_GIT_SWEEP=$(command -v git)
+
+setup_clear_home() {  # <name> -> home
+  local home proj origin
+  home=$(make_home "$1")
+  origin="$home/origin.git"
+  proj="$home/projects/demo"
+  mkdir -p "$home/projects" "$home/wts"
+  git init -q --bare "$origin"
+  git clone -q "$origin" "$proj"
+  git -C "$proj" checkout -q -b main
+  printf 'init\n' > "$proj/README.md"
+  git -C "$proj" add README.md
+  git -C "$proj" -c user.email=t@t -c user.name=t commit -q -m "initial"
+  git -C "$proj" push -q -u origin main
+  git -C "$origin" symbolic-ref HEAD refs/heads/main
+  cat > "$home/fakebin/treehouse" <<SH
+#!/usr/bin/env bash
+if [ "\${1:-}" = return ]; then
+  wt="\${@: -1}"
+  "$REAL_GIT_SWEEP" -C "\$wt" checkout --detach -q main
+  "$REAL_GIT_SWEEP" -C "\$wt" reset --hard -q main
+  printf 'returned %s\n' "\$wt" >> "$home/treehouse.log"
+fi
+exit 0
+SH
+  chmod +x "$home/fakebin/treehouse"
+  printf '%s\n' "$home"
+}
+
+add_clear_task() {  # <home> <id> <kind> <mode> <branch|DETACHED> <status-line> [skip-backlog:0|1]
+  local home=$1 id=$2 kind=$3 mode=$4 branch=$5 status_line=$6 skip_bl=${7:-0}
+  local proj="$home/projects/demo" wt="$home/wts/$id"
+  if [ "$branch" = DETACHED ]; then
+    git -C "$proj" worktree add -q --detach "$wt" main
+  else
+    git -C "$proj" worktree add -q -b "$branch" "$wt" main
+  fi
+  if [ "$skip_bl" != 1 ]; then
+    axi "$home" add "$id" "Task $id" --kind "$kind" --repo demo
+    axi "$home" start "$id"
+  fi
+  fm_write_meta "$home/state/$id.meta" \
+    "spawn_gen=sweep-test-$id" \
+    "window=firstmate:fm-$id" \
+    "endpoint_task_id=$id" \
+    "backend=tmux" \
+    "worktree=$wt" \
+    "project=$proj" \
+    "kind=$kind" \
+    "mode=$mode" \
+    "yolo=off"
+  [ "$branch" = DETACHED ] || printf 'branch=%s\n' "$branch" >> "$home/state/$id.meta"
+  [ -z "$status_line" ] || printf '%s\n' "$status_line" > "$home/state/$id.status"
+  age_anchors "$home" "$id"
+}
+
+commit_in_wt() {  # <wt> <file> <content> <msg>
+  printf '%s\n' "$3" > "$1/$2"
+  git -C "$1" add "$2"
+  git -C "$1" -c user.email=t@t -c user.name=t commit -q -m "$4"
+}
+
+run_clear_sweep() {  # <home> [env...]
+  local home=$1
+  shift
+  env PATH="$home/fakebin:$PATH" FM_HOME="$home" FM_STATE_OVERRIDE="$home/state" \
+    FM_DATA_OVERRIDE="$home/data" FM_CONFIG_OVERRIDE="$home/config" \
+    FM_CREW_STATE_BIN="$home/fakebin/fm-crew-state.sh" "$@" "$SWEEP" --clear --all
+}
+
+test_clear_paused_jobs_and_respects_exclusions() {
+  local home out show sha1 sha2 sha3
+  home=$(setup_clear_home clear-paused)
+
+  # 1. Parked ship with --until and no live session -> auto-cleared, preserving reason and date.
+  add_clear_task "$home" parked-dated ship local-only fm/parked-dated "working [at=$OLD]: paused"
+  commit_in_wt "$home/wts/parked-dated" f1.txt v1 "dated work"
+  sha1=$(git -C "$home/wts/parked-dated" rev-parse HEAD)
+  FM_HOME="$home" FM_STATE_OVERRIDE="$home/state" FM_DATA_OVERRIDE="$home/data" FM_CONFIG_OVERRIDE="$home/config" \
+    "$ROOT/bin/fm-captain-hold.sh" pause parked-dated --reason "waiting on vendor release" --until 2099-01-01 >/dev/null
+
+  # 2. Declared paused: ship with no live session -> auto-cleared with its reason.
+  add_clear_task "$home" declared-pause ship local-only fm/declared-pause "paused [at=$OLD]: waiting for test env"
+  commit_in_wt "$home/wts/declared-pause" f2.txt v2 "declared pause work"
+  sha2=$(git -C "$home/wts/declared-pause" rev-parse HEAD)
+
+  # 3. Confirmed idle-exit ship with no live session -> auto-cleared.
+  add_clear_task "$home" idle-exited ship local-only fm/idle-exited "working [at=$OLD]: resting"
+  commit_in_wt "$home/wts/idle-exited" f3.txt v3 "idle exit work"
+  sha3=$(git -C "$home/wts/idle-exited" rev-parse HEAD)
+  printf 'wait=paused: quiet after turn\n' > "$home/state/idle-exited.idle-exit"
+
+  # Exclusions that MUST stay untouched:
+  # A. Paused on its own validation ([wait=job]).
+  add_clear_task "$home" val-wait ship no-mistakes fm/val-wait "paused [wait=job] [at=$OLD]: running validation"
+  # B. Open PR about to land (armed pr-poll).
+  add_clear_task "$home" open-pr ship no-mistakes fm/open-pr "done [at=$OLD]: PR ready"
+  : > "$home/state/open-pr.pr-poll"
+  FM_HOME="$home" FM_STATE_OVERRIDE="$home/state" FM_DATA_OVERRIDE="$home/data" FM_CONFIG_OVERRIDE="$home/config" \
+    "$ROOT/bin/fm-captain-hold.sh" pause open-pr --reason "awaiting PR review" >/dev/null
+  # C. Open captain question.
+  add_clear_task "$home" cap-hold ship local-only fm/cap-hold "needs-decision [at=$OLD]: pick A or B"
+  FM_HOME="$home" FM_STATE_OVERRIDE="$home/state" FM_DATA_OVERRIDE="$home/data" FM_CONFIG_OVERRIDE="$home/config" \
+    "$ROOT/bin/fm-captain-hold.sh" hold cap-hold --reason "pick A or B" >/dev/null
+  # D. Paused ship with a LIVE session.
+  add_clear_task "$home" live-paused ship local-only fm/live-paused "paused [at=$OLD]: live session waiting"
+
+  out=$(run_clear_sweep "$home" FM_FAKE_WINDOWS="fm-live-paused" FM_FAKE_PANE_CMD="claude") || fail "clear sweep failed: $out"
+
+  assert_equals "cleared paused-no-session" "$(row_of "$out" parked-dated)" "dated parked ship with dead session must auto-clear"
+  assert_equals "cleared paused-no-session" "$(row_of "$out" declared-pause)" "declared paused ship with dead session must auto-clear"
+  assert_equals "cleared paused-no-session" "$(row_of "$out" idle-exited)" "confirmed idle-exit ship with dead session must auto-clear"
+
+  assert_absent "$home/state/parked-dated.meta" "parked-dated meta must be removed"
+  assert_absent "$home/state/declared-pause.meta" "declared-pause meta must be removed"
+  assert_absent "$home/state/idle-exited.meta" "idle-exited meta must be removed"
+  assert_equals "$sha1" "$(git -C "$home/projects/demo" rev-parse refs/heads/fm/parked-dated)" "parked-dated branch lost"
+  assert_equals "$sha2" "$(git -C "$home/projects/demo" rev-parse refs/heads/fm/declared-pause)" "declared-pause branch lost"
+  assert_equals "$sha3" "$(git -C "$home/projects/demo" rev-parse refs/heads/fm/idle-exited)" "idle-exited branch lost"
+  assert_present "$home/data/parked-dated/status.log" "parked-dated status log must be archived"
+  assert_present "$home/data/parked-dated/resume.md" "parked-dated resume notes must be written"
+  assert_grep "branch: fm/parked-dated" "$home/data/parked-dated/resume.md" "resume.md missing branch"
+  assert_grep "hold_until: 2099-01-01" "$home/data/parked-dated/resume.md" "resume.md missing hold_until"
+
+  show=$(FM_HOME="$home" FM_DATA_OVERRIDE="$home/data" "$ROOT/bin/fm-tasks-axi.sh" show parked-dated --full)
+  assert_contains "$show" "state: queued" "parked-dated must return to Queued"
+  assert_contains "$show" "hold_kind: parked" "parked-dated must stay parked"
+  assert_contains "$show" "hold_until: 2099-01-01" "parked-dated must keep its hold_until date"
+  assert_contains "$show" "waiting on vendor release" "parked-dated must keep its existing reason"
+
+  show=$(FM_HOME="$home" FM_DATA_OVERRIDE="$home/data" "$ROOT/bin/fm-tasks-axi.sh" show declared-pause --full)
+  assert_contains "$show" "state: queued" "declared-pause must return to Queued"
+  assert_contains "$show" "hold_kind: parked" "declared-pause must be parked"
+  assert_contains "$show" "waiting for test env" "declared-pause must keep its declared pause reason"
+
+  # Exclusions remain untouched.
+  assert_present "$home/state/val-wait.meta" "validation wait must not be cleared"
+  assert_present "$home/state/open-pr.meta" "open PR must not be cleared"
+  assert_present "$home/state/cap-hold.meta" "open captain hold must not be cleared"
+  assert_present "$home/state/live-paused.meta" "live paused session must not be cleared"
+  assert_not_contains "$out" "refused" "excluded jobs must not emit refusal wakes"
+
+  pass "clear: puts away dead-session paused jobs with reasons and dates while keeping validation, open PR, captain hold, and live sessions"
+}
+
+test_clear_scout_before_report_and_detached_commits() {
+  local home out show ship_sha scout_sha
+  home=$(setup_clear_home clear-scout-detached)
+
+  # Gap 2: paused scout before report exists, clean copy, no commits of its own.
+  add_clear_task "$home" scout-clean scout local-only DETACHED "paused [at=$OLD]: awaiting access"
+  mkdir -p "$home/data/scout-clean"
+  printf 'original brief\n' > "$home/data/scout-clean/brief.md"
+  printf 'working notes\n' > "$home/data/scout-clean/notes.txt"
+
+  # Gap 3a: paused ship with commits on detached HEAD.
+  add_clear_task "$home" ship-detached ship local-only DETACHED "paused [at=$OLD]: detached ship pause"
+  commit_in_wt "$home/wts/ship-detached" detached-ship.txt s1 "detached ship commit"
+  ship_sha=$(git -C "$home/wts/ship-detached" rev-parse HEAD)
+
+  # Gap 3b: paused scout before report exists with commits on detached HEAD.
+  add_clear_task "$home" scout-detached scout local-only DETACHED "paused [at=$OLD]: detached scout pause"
+  commit_in_wt "$home/wts/scout-detached" detached-scout.txt s2 "detached scout commit"
+  scout_sha=$(git -C "$home/wts/scout-detached" rev-parse HEAD)
+
+  out=$(run_clear_sweep "$home") || fail "clear sweep for scout/detached failed: $out"
+
+  assert_equals "cleared paused-no-session" "$(row_of "$out" scout-clean)" "clean paused scout before report must auto-clear"
+  assert_equals "cleared paused-no-session" "$(row_of "$out" ship-detached)" "detached ship with commits must auto-clear"
+  assert_equals "cleared paused-no-session" "$(row_of "$out" scout-detached)" "detached scout with commits must auto-clear"
+
+  assert_absent "$home/state/scout-clean.meta" "scout-clean meta must be removed"
+  assert_present "$home/data/scout-clean/brief.md" "scout-clean brief.md must stay"
+  assert_present "$home/data/scout-clean/notes.txt" "scout-clean notes.txt must stay"
+  assert_present "$home/data/scout-clean/status.log" "scout-clean status log must be archived"
+  assert_present "$home/data/scout-clean/resume.md" "scout-clean resume notes must be written"
+  show=$(FM_HOME="$home" FM_DATA_OVERRIDE="$home/data" "$ROOT/bin/fm-tasks-axi.sh" show scout-clean --full)
+  assert_contains "$show" "state: queued" "scout-clean must return to Queued"
+  assert_contains "$show" "hold_kind: parked" "scout-clean must be parked"
+  assert_contains "$show" "awaiting access" "scout-clean must preserve pause reason"
+
+  assert_equals "$ship_sha" "$(git -C "$home/projects/demo" rev-parse refs/heads/fm/ship-detached)" \
+    "detached ship commits must be saved onto fm/ship-detached"
+  assert_equals "true" "$(git -C "$home/projects/demo" config --bool --get branch.fm/ship-detached.firstmate-keep)" \
+    "saved ship branch must be marked firstmate-keep"
+  assert_equals "$scout_sha" "$(git -C "$home/projects/demo" rev-parse refs/heads/fm/scout-detached)" \
+    "detached scout commits must be saved onto fm/scout-detached"
+  assert_equals "true" "$(git -C "$home/projects/demo" config --bool --get branch.fm/scout-detached.firstmate-keep)" \
+    "saved scout branch must be marked firstmate-keep"
+
+  pass "clear: retires clean paused scouts before report and saves detached-HEAD commits on named kept branches"
+}
+
+test_clear_record_without_backlog_item_creates_parked_row() {
+  local home out show sha
+  home=$(setup_clear_home clear-no-backlog)
+  # Ensure backlog.md exists (empty home with a valid backlog file, no row for orphan-rec).
+  axi "$home" add other-row "Other item" --kind ship --repo demo
+  FM_HOME="$home" FM_STATE_OVERRIDE="$home/state" FM_DATA_OVERRIDE="$home/data" FM_CONFIG_OVERRIDE="$home/config" \
+    "$ROOT/bin/fm-captain-hold.sh" pause other-row --reason "unrelated" >/dev/null
+
+  add_clear_task "$home" orphan-rec ship local-only fm/orphan-rec "paused [at=$OLD]: parked with no card" 1
+  commit_in_wt "$home/wts/orphan-rec" orphan.txt v1 "orphan commit"
+  sha=$(git -C "$home/wts/orphan-rec" rev-parse HEAD)
+
+  out=$(run_clear_sweep "$home") || fail "clear sweep for missing-backlog record failed: $out"
+  assert_equals "cleared paused-no-session" "$(row_of "$out" orphan-rec)" "record without backlog row must auto-clear"
+  assert_absent "$home/state/orphan-rec.meta" "orphan-rec meta must be removed"
+  assert_equals "$sha" "$(git -C "$home/projects/demo" rev-parse refs/heads/fm/orphan-rec)" "orphan-rec branch must be kept"
+  assert_present "$home/data/orphan-rec/resume.md" "orphan-rec resume.md must be written"
+
+  show=$(FM_HOME="$home" FM_DATA_OVERRIDE="$home/data" "$ROOT/bin/fm-tasks-axi.sh" show orphan-rec --full) \
+    || fail "backlog item was not created for orphan-rec"
+  assert_contains "$show" "state: queued" "created backlog item must be Queued"
+  assert_contains "$show" "hold_kind: parked" "created backlog item must be parked"
+  assert_contains "$show" "parked with no card" "created backlog item must keep pause reason"
+  assert_contains "$show" "Retained branch: fm/orphan-rec" "created backlog item must record kept branch"
+  assert_contains "$show" "Resume notes:" "created backlog item must record resume notes path"
+
+  pass "clear: a dead-session record with no backlog item creates a parked backlog row instead of refusing"
+}
+
+test_clear_retries_refused_merged_job_once_proof_holds() {
+  local home out show head_sha
+  home=$(setup_clear_home clear-merged-retry)
+  add_clear_task "$home" merged-job ship no-mistakes fm/merged-job "done [at=$OLD]: PR https://github.com/example/repo/pull/7 checks green"
+  commit_in_wt "$home/wts/merged-job" shipped.txt v1 "merged feature"
+  head_sha=$(git -C "$home/wts/merged-job" rev-parse HEAD)
+  # Merge the feature onto origin/main so ordinary teardown's merged proof holds once clean.
+  git -C "$home/projects/demo" merge -q --ff-only "$head_sha"
+  git -C "$home/projects/demo" push -q origin main
+  printf 'pr=https://github.com/example/repo/pull/7\n' >> "$home/state/merged-job.meta"
+  age_anchors "$home" merged-job
+  printf '%s\n%s\n%s\n%s\n%s\n' \
+    fm-pr-poll-merge-notified-v1 github github.com example/repo 7 \
+    > "$home/state/merged-job.pr-poll-merge-notified"
+  chmod 0600 "$home/state/merged-job.pr-poll-merge-notified"
+  cat > "$home/fakebin/gh-axi" <<'SH'
+#!/usr/bin/env bash
+case "${1:-} ${2:-}" in
+  "pr list") printf '%s\n' "count: 1 (showing first 1)" "pull_requests[1]{number,state}:" "  7,merged"; exit 0 ;;
+  "pr view") printf '%s\n' "pull_request:" "  number: 7" "  state: merged" '  merged: "2026-12-21T00:00:00Z"'; exit 0 ;;
+esac
+exit 0
+SH
+  cat > "$home/fakebin/gh" <<SH
+#!/usr/bin/env bash
+case "\${1:-} \${2:-}" in
+  "pr view")
+    case " \$* " in
+      *"state,headRefOid,url"*) printf '%s\t%s\t%s\n' 'MERGED' '$head_sha' 'https://github.com/example/repo/pull/7'; exit 0 ;;
+      *"headRefOid"*) printf '%s\n' '$head_sha'; exit 0 ;;
+    esac
+    ;;
+esac
+exit 1
+SH
+  chmod +x "$home/fakebin/gh-axi" "$home/fakebin/gh"
+
+  # Initially dirty: first cleanup refuses and reports once; file is untouched.
+  printf 'untracked\n' > "$home/wts/merged-job/scratch.txt"
+  out=$(run_clear_sweep "$home") || fail "clear sweep on dirty merged job failed: $out"
+  assert_contains "$(row_of "$out" merged-job)" "refused " "dirty merged job must emit refused once"
+  assert_present "$home/wts/merged-job/scratch.txt" "refusal must not discard untracked file"
+  assert_present "$home/state/merged-job.meta" "refusal must preserve meta"
+
+  # Repeat sweep while still dirty stays silent (already reported once).
+  out=$(run_clear_sweep "$home") || fail "second clear sweep failed: $out"
+  assert_equals "" "$(row_of "$out" merged-job)" "unchanged refusal must not report a second time"
+
+  # Once the scratch file is removed and the merged proof holds, retry clears it automatically.
+  rm -f "$home/wts/merged-job/scratch.txt"
+  out=$(run_clear_sweep "$home") || fail "retry clear sweep failed: $out"
+  assert_equals "cleared merged-retry-cleanup" "$(row_of "$out" merged-job)" "merged job must auto-clear once proof holds"
+  assert_absent "$home/state/merged-job.meta" "merged retry must remove meta"
+  assert_absent "$home/state/.auto-clear-refused-merged-job" "merged retry must remove refusal marker"
+  show=$(FM_HOME="$home" FM_DATA_OVERRIDE="$home/data" "$ROOT/bin/fm-tasks-axi.sh" show merged-job --full)
+  assert_contains "$show" "state: done" "merged retry must mark backlog row Done"
+
+  pass "clear: a merged job whose first cleanup refused retries automatically once the merged proof holds"
+}
+
+test_clear_dirty_refusal_reports_once_and_failed_session_read_does_nothing() {
+  local home out reason rc=0
+  home=$(setup_clear_home clear-refuse-and-unreadable)
+
+  add_clear_task "$home" dirty-job ship local-only fm/dirty-job "paused [at=$OLD]: paused with wip"
+  commit_in_wt "$home/wts/dirty-job" tracked.txt base "base commit"
+  printf 'edited\n' > "$home/wts/dirty-job/tracked.txt"
+  printf 'untracked\n' > "$home/wts/dirty-job/extra.txt"
+
+  add_clear_task "$home" clean-job ship local-only fm/clean-job "paused [at=$OLD]: clean paused"
+  commit_in_wt "$home/wts/clean-job" ok.txt v1 "clean commit"
+
+  # Failed read of live sessions -> do NOTHING (neither clear clean-job nor refuse dirty-job).
+  out=$(run_clear_sweep "$home" FM_FAKE_INVENTORY_DOWN=1) || fail "sweep with unreadable inventory failed: $out"
+  assert_equals "progressing endpoint-unreadable" "$(row_of "$out" dirty-job)" "failed session read must leave dirty-job untouched"
+  assert_equals "progressing endpoint-unreadable" "$(row_of "$out" clean-job)" "failed session read must leave clean-job untouched"
+  assert_present "$home/state/clean-job.meta" "failed session read must not clear clean-job"
+  assert_present "$home/state/dirty-job.meta" "failed session read must not clear dirty-job"
+  assert_absent "$home/state/.auto-clear-refused-dirty-job" "failed session read must not write refusal marker"
+
+  # With live sessions readable, watcher's progress_orphans_enqueue clears clean-job silently
+  # and queues dirty-job's refusal ONCE without modifying its files.
+  reason=$(
+    export PATH="$home/fakebin:$PATH" FM_HOME="$home" FM_STATE_OVERRIDE="$home/state" \
+      FM_DATA_OVERRIDE="$home/data" FM_CONFIG_OVERRIDE="$home/config" \
+      FM_CREW_STATE_BIN="$home/fakebin/fm-crew-state.sh"
+    # shellcheck source=/dev/null
+    . "$WATCH"
+    progress_orphans_enqueue || exit $?
+    printf '%s\n' "$PROGRESS_ORPHAN_REASON"
+  ) || fail "watcher sweep should report dirty-job's refusal once"
+  assert_contains "$reason" "check: auto-clear-refused dirty-job:" "watcher must surface dirty refusal once"
+  assert_absent "$home/state/clean-job.meta" "watcher sweep must silently clear clean-job"
+  assert_present "$home/state/dirty-job.meta" "dirty refusal must keep meta"
+  assert_equals "edited" "$(cat "$home/wts/dirty-job/tracked.txt")" "dirty refusal must never discard tracked edit"
+  assert_present "$home/wts/dirty-job/extra.txt" "dirty refusal must never discard untracked file"
+  assert_present "$home/state/.auto-clear-refused-dirty-job" "watcher must record refusal marker after queueing"
+  assert_equals 1 "$(awk -F '\t' '$4 == "auto-clear-refused:dirty-job"' "$home/state/.wake-queue" | wc -l | tr -d ' ')" \
+    "dirty refusal must be queued exactly once"
+
+  # Second watcher sweep while unchanged -> returns 1 (silent, no new wake).
+  rc=0
+  (
+    export PATH="$home/fakebin:$PATH" FM_HOME="$home" FM_STATE_OVERRIDE="$home/state" \
+      FM_DATA_OVERRIDE="$home/data" FM_CONFIG_OVERRIDE="$home/config" \
+      FM_CREW_STATE_BIN="$home/fakebin/fm-crew-state.sh"
+    # shellcheck source=/dev/null
+    . "$WATCH"
+    progress_orphans_enqueue
+  ) || rc=$?
+  expect_code 1 "$rc" "repeat sweep on unchanged dirty refusal must stay silent"
+  assert_equals 1 "$(awk -F '\t' '$4 == "auto-clear-refused:dirty-job"' "$home/state/.wake-queue" | wc -l | tr -d ' ')" \
+    "repeat sweep must not queue a second refusal wake"
+
+  # Once cleaned, next sweep clears dirty-job silently with no wake.
+  git -C "$home/wts/dirty-job" checkout -- tracked.txt
+  rm -f "$home/wts/dirty-job/extra.txt"
+  rc=0
+  (
+    export PATH="$home/fakebin:$PATH" FM_HOME="$home" FM_STATE_OVERRIDE="$home/state" \
+      FM_DATA_OVERRIDE="$home/data" FM_CONFIG_OVERRIDE="$home/config" \
+      FM_CREW_STATE_BIN="$home/fakebin/fm-crew-state.sh"
+    # shellcheck source=/dev/null
+    . "$WATCH"
+    progress_orphans_enqueue
+  ) || rc=$?
+  expect_code 1 "$rc" "cleaning dirty-job must allow silent auto-clear with no wake"
+  assert_absent "$home/state/dirty-job.meta" "cleaned job must now be cleared"
+  assert_absent "$home/state/.auto-clear-refused-dirty-job" "refusal marker must clear on success"
+
+  pass "clear: dirty work refuses once without discarding and failed live-session reads do nothing"
+}
+
+test_heartbeat_clears_paused_jobs_silently_without_wake() {
+  local home out pid i sha show
+  home=$(setup_clear_home hb-auto-clear)
+  add_clear_task "$home" quiet-paused ship local-only fm/quiet-paused "paused [at=$OLD]: parked for later"
+  commit_in_wt "$home/wts/quiet-paused" work.txt v1 "saved work"
+  sha=$(git -C "$home/wts/quiet-paused" rev-parse HEAD)
+
+  out="$home/watch.out"
+  start_heartbeat_watcher "$home" "$out"
+  pid=$!
+  i=0
+  while [ "$i" -lt 300 ]; do
+    kill -0 "$pid" 2>/dev/null || break
+    if [ ! -e "$home/state/quiet-paused.meta" ] \
+       && [ "$(cat "$home/state/.heartbeat-streak" 2>/dev/null || echo 0)" -ge 4 ]; then
+      break
+    fi
+    sleep 0.1
+    i=$((i + 1))
+  done
+  kill -0 "$pid" 2>/dev/null || fail "heartbeat woke instead of clearing paused job silently: $(cat "$out")"
+  reap "$pid"
+
+  assert_absent "$home/state/quiet-paused.meta" "heartbeat must clear dead-session paused job automatically"
+  assert_equals "$sha" "$(git -C "$home/projects/demo" rev-parse refs/heads/fm/quiet-paused)" \
+    "heartbeat auto-clear must keep the branch"
+  assert_present "$home/data/quiet-paused/status.log" "heartbeat auto-clear must archive status log"
+  assert_present "$home/data/quiet-paused/resume.md" "heartbeat auto-clear must write resume notes"
+  show=$(FM_HOME="$home" FM_DATA_OVERRIDE="$home/data" "$ROOT/bin/fm-tasks-axi.sh" show quiet-paused --full)
+  assert_contains "$show" "state: queued" "heartbeat auto-clear must return item to Queued"
+  assert_contains "$show" "hold_kind: parked" "heartbeat auto-clear must park item"
+  assert_contains "$show" "parked for later" "heartbeat auto-clear must keep pause reason"
+  [ ! -s "$out" ] || fail "silent auto-clear must not print a wake reason: $(cat "$out")"
+  if [ -f "$home/state/.wake-queue" ]; then
+    assert_no_grep "quiet-paused" "$home/state/.wake-queue" "silent auto-clear must not queue any wake"
+  fi
+  pass "heartbeat: clears dead-session paused work automatically with no wake or model call"
+}
+
 fm_test_run \
   test_sweep_flags_oct31_dead_worker_and_unlanded_work \
   test_sweep_paused_held_blocked_rows_have_reasons \
@@ -720,4 +1145,10 @@ fm_test_run \
   test_heartbeat_requeue_skips_unacknowledged_orphan \
   test_heartbeat_absorbs_paused_held_blocked_rows \
   test_heartbeat_bounds_a_hung_sweep \
-  test_heartbeat_sweep_is_off_without_the_switch
+  test_heartbeat_sweep_is_off_without_the_switch \
+  test_clear_paused_jobs_and_respects_exclusions \
+  test_clear_scout_before_report_and_detached_commits \
+  test_clear_record_without_backlog_item_creates_parked_row \
+  test_clear_retries_refused_merged_job_once_proof_holds \
+  test_clear_dirty_refusal_reports_once_and_failed_session_read_does_nothing \
+  test_heartbeat_clears_paused_jobs_silently_without_wake
