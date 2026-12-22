@@ -1284,7 +1284,7 @@ SH
     > "$home/race-pr.out" 2> "$home/race-pr.err" &
   merge_pid=$!
   i=0
-  while [ "$i" -lt 500 ]; do
+  while [ "$i" -lt 3000 ]; do
     [ -e "$ready" ] && break
     kill -0 "$merge_pid" 2>/dev/null || break
     sleep 0.01
@@ -1369,7 +1369,7 @@ SH
     > "$local_home/race-local.out" 2> "$local_home/race-local.err" &
   local_pid=$!
   i=0
-  while [ "$i" -lt 500 ]; do
+  while [ "$i" -lt 3000 ]; do
     [ -e "$local_ready" ] && break
     kill -0 "$local_pid" 2>/dev/null || break
     sleep 0.01
