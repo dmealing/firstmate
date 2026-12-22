@@ -112,7 +112,7 @@ exclusion_reason() {
     fm-pr-check-security.test.sh)
       printf '%s\n' 'watcher lock / migration / poll security surface; intentional shared-lock class'
       ;;
-    fm-teardown.test.sh|fm-teardown-keep-branch.test.sh)
+    fm-teardown.test.sh|fm-teardown-herdr-archive.test.sh|fm-teardown-locks-slots.test.sh|fm-teardown-keep-branch.test.sh)
       printf '%s\n' 'landed-work + lock-race teardown matrix; keep serial with forge/git stress peers'
       ;;
     fm-herdr-session-cleanup.test.sh)
@@ -171,6 +171,7 @@ list_parallel_candidates() {
 tests/fm-arm-pretool-check.test.sh
 tests/fm-backend-herdr.test.sh
 tests/fm-backend-t3code.test.sh
+tests/fm-bootstrap.test.sh
 tests/fm-brief.test.sh
 tests/fm-captain-hold-lifecycle.test.sh
 tests/fm-cd-pretool-check.test.sh
@@ -178,6 +179,7 @@ tests/fm-composer-ghost.test.sh
 tests/fm-composer-lib.test.sh
 tests/fm-crew-state.test.sh
 tests/fm-ensure-agents-md.test.sh
+tests/fm-fleet-sync.test.sh
 tests/fm-grok-harness.test.sh
 tests/fm-herdr-lab.test.sh
 tests/fm-lint.test.sh
@@ -191,6 +193,8 @@ tests/fm-send-strict.test.sh
 tests/fm-spawn-batch.test.sh
 tests/fm-supervision-instructions.test.sh
 tests/fm-t3-mcp.test.sh
+tests/fm-test-fixtures.test.sh
+tests/fm-test-run-lanes.test.sh
 tests/fm-test-run.test.sh
 tests/fm-tmux-submit-busy.test.sh
 tests/fm-transition-lib.test.sh
@@ -215,6 +219,8 @@ fm-spawn-worktree-settle.test.sh
 fm-trace-context-spawn.test.sh
 fm-pr-check-security.test.sh
 fm-teardown.test.sh
+fm-teardown-herdr-archive.test.sh
+fm-teardown-locks-slots.test.sh
 fm-teardown-keep-branch.test.sh
 fm-watcher-lock.test.sh
 fm-wake-queue.test.sh

@@ -22,18 +22,14 @@ export REAL_PS_FOR_TEST
 REAL_LSOF_FOR_TEST=$(command -v lsof)
 export REAL_LSOF_FOR_TEST
 
-# Build a fresh sandbox for one test case. Sets up:
-#   $CASE/state/        - firstmate state dir (with a fresh watcher beacon)
-#   $CASE/fakebin/      - mocks for treehouse, tmux (PATH-prepended by caller)
-#   $CASE/origin.git/   - bare upstream repo (so the project clone has origin)
-#   $CASE/project/      - clone of origin; acts as the firstmate project dir
-#   $CASE/wt/           - a worktree of the project (the task worktree)
-# Echoes the case dir.
-make_case() {
-  local name=$1 case_dir fakebin
-  case_dir="$TMP_ROOT/$name"
-  fakebin="$case_dir/fakebin"
-  mkdir -p "$case_dir/home/state" "$case_dir/state" "$case_dir/config" "$case_dir/data" "$fakebin"
+# Build one reusable baseline template (fakebin, bare origin, project clone,
+# and task worktree) per test-file invocation so make_case clones it with plain
+# file copies instead of re-running eight git processes per test case.
+TEARDOWN_TEMPLATE_DIR="$TMP_ROOT/_template"
+init_teardown_template() {
+  local tmpl=$TEARDOWN_TEMPLATE_DIR fakebin="$TEARDOWN_TEMPLATE_DIR/fakebin"
+  [ ! -f "$tmpl/.ready" ] || return 0
+  mkdir -p "$fakebin"
 
   # Mocks for the post-check teardown steps. Refuse logic exits before these
   # run; the ALLOW cases need them so the script can complete cleanly.
@@ -141,19 +137,39 @@ SH
   chmod +x "$fakebin/treehouse" "$fakebin/tmux" "$fakebin/gh-axi" "$fakebin/gh" "$fakebin/no-mistakes"
 
   # Bare origin so the clone has an `origin` remote and origin/HEAD.
-  git init -q --bare "$case_dir/origin.git"
-  git -C "$case_dir/origin.git" symbolic-ref HEAD refs/heads/main
+  git init -q --bare "$tmpl/origin.git"
+  git -C "$tmpl/origin.git" symbolic-ref HEAD refs/heads/main
   # Seed origin with one commit BEFORE cloning so the clone is not empty.
-  git clone -q "$case_dir/origin.git" "$case_dir/_seed" 2>/dev/null
-  git -C "$case_dir/_seed" -c user.email=t@t -c user.name=t \
+  git clone -q "$tmpl/origin.git" "$tmpl/_seed" 2>/dev/null
+  git -C "$tmpl/_seed" -c user.email=t@t -c user.name=t \
     commit -q --allow-empty -m "origin baseline"
-  git -C "$case_dir/_seed" push -q origin main
-  rm -rf "$case_dir/_seed"
+  git -C "$tmpl/_seed" push -q origin main
+  rm -rf "$tmpl/_seed"
   # Clone as the project; give it a `main` branch and an origin/HEAD.
-  git clone -q "$case_dir/origin.git" "$case_dir/project"
-  git -C "$case_dir/project" remote set-head origin main 2>/dev/null || true
+  git clone -q "$tmpl/origin.git" "$tmpl/project"
+  git -C "$tmpl/project" remote set-head origin main 2>/dev/null || true
   # Add a worktree on a fresh task branch; that branch is where the crewmate commits.
-  git -C "$case_dir/project" worktree add -q -b fm/task-x1 "$case_dir/wt" main
+  git -C "$tmpl/project" worktree add -q -b fm/task-x1 "$tmpl/wt" main
+  : > "$tmpl/.ready"
+}
+init_teardown_template
+
+# Build a fresh sandbox for one test case. Sets up:
+#   $CASE/state/        - firstmate state dir (with a fresh watcher beacon)
+#   $CASE/fakebin/      - mocks for treehouse, tmux (PATH-prepended by caller)
+#   $CASE/origin.git/   - bare upstream repo (so the project clone has origin)
+#   $CASE/project/      - clone of origin; acts as the firstmate project dir
+#   $CASE/wt/           - a worktree of the project (the task worktree)
+# Echoes the case dir.
+make_case() {
+  local name=$1 case_dir tmpl=$TEARDOWN_TEMPLATE_DIR cfg
+  case_dir="$TMP_ROOT/$name"
+  mkdir -p "$case_dir/home/state" "$case_dir/state" "$case_dir/config" "$case_dir/data"
+  cp -R "$tmpl/fakebin" "$tmpl/origin.git" "$tmpl/project" "$tmpl/wt" "$case_dir/"
+  cfg=$(<"$tmpl/project/.git/config")
+  printf '%s\n' "${cfg%%"$tmpl"*}$case_dir${cfg#*"$tmpl"}" > "$case_dir/project/.git/config"
+  printf '%s/wt/.git\n' "$case_dir" > "$case_dir/project/.git/worktrees/wt/gitdir"
+  printf 'gitdir: %s/project/.git/worktrees/wt\n' "$case_dir" > "$case_dir/wt/.git"
 
   # Fresh watcher beacon so fm-guard stays quiet.
   touch "$case_dir/state/.last-watcher-beat"
@@ -595,6 +611,9 @@ SH
 }
 
 # Run teardown with PATH mocking. Args: case_dir [extra args...]
+# Defaults skip the repeated side-band guard, harness-ancestry probe, and home
+# summary snapshot refresh that do not affect the case under test; cases that
+# assert guard or home-summary behavior override these to 0.
 run_teardown() {
   local case_dir=$1; shift
   # FM_HOME and FM_DATA_OVERRIDE are pinned to the case dir because teardown
@@ -607,6 +626,11 @@ run_teardown() {
   FM_STATE_OVERRIDE="$case_dir/state" \
   FM_DATA_OVERRIDE="$case_dir/data" \
   FM_CONFIG_OVERRIDE="$case_dir/config" \
+  FM_TEST_HARNESS="${FM_TEST_HARNESS:-unknown}" \
+  FM_SUPERVISION_MODEL="${FM_SUPERVISION_MODEL:-persistent}" \
+  FM_TEARDOWN_GUARD_DONE="${FM_TEARDOWN_GUARD_DONE:-1}" \
+  FM_GUARD_DONE="${FM_GUARD_DONE:-1}" \
+  FM_TEST_SKIP_HOME_SUMMARY="${FM_TEST_SKIP_HOME_SUMMARY:-1}" \
   PATH="$case_dir/fakebin:${FM_TEARDOWN_TEST_PATH:-$PATH}" \
     "$TEARDOWN" task-x1 "$@"
 }
@@ -1564,6 +1588,11 @@ run_copied_teardown() {  # <case-dir> [args...]
   FM_STATE_OVERRIDE="$case_dir/state" \
   FM_DATA_OVERRIDE="$case_dir/data" \
   FM_CONFIG_OVERRIDE="$case_dir/config" \
+  FM_TEST_HARNESS="${FM_TEST_HARNESS:-unknown}" \
+  FM_SUPERVISION_MODEL="${FM_SUPERVISION_MODEL:-persistent}" \
+  FM_TEARDOWN_GUARD_DONE="${FM_TEARDOWN_GUARD_DONE:-1}" \
+  FM_GUARD_DONE="${FM_GUARD_DONE:-1}" \
+  FM_TEST_SKIP_HOME_SUMMARY="${FM_TEST_SKIP_HOME_SUMMARY:-1}" \
   PATH="$case_dir/fakebin:$PATH" \
     "$case_dir/test-root/bin/fm-teardown.sh" task-x1 "$@"
 }

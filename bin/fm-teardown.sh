@@ -595,6 +595,13 @@ teardown_export_records() {  # <state> <task-id>
     }
 }
 
+teardown_refresh_home_summary() {
+  if [ "${FM_TEST_SEAM:-}" = 1 ] && [ "${FM_TEST_SKIP_HOME_SUMMARY:-0}" = 1 ]; then
+    return 0
+  fi
+  "$SCRIPT_DIR/fm-home-summary-refresh.sh" --best-effort || true
+}
+
 if [ "$#" -lt 1 ] || ! fm_task_id_path_safe "$1"; then
   echo "error: invalid teardown request" >&2
   exit 2
@@ -798,7 +805,7 @@ if [ "$KEEP_BRANCH" = 1 ] && [ ! -e "$META" ] && [ ! -L "$META" ]; then
       fm_lock_release "$META_LOCK"
       META_LOCK_HELD=0
       if [ -d "$STATE" ]; then
-        "$SCRIPT_DIR/fm-home-summary-refresh.sh" --best-effort || true
+        teardown_refresh_home_summary
       fi
       echo "teardown $ID complete (kept branch $KEEP_BRANCH_NAME; finished interrupted backlog park)"
       exit 0
@@ -1449,7 +1456,7 @@ else
   remote_teardown_rc=$?
 fi
 if [ "$remote_teardown_rc" -eq 0 ] || [ "$remote_teardown_rc" -eq "$TEARDOWN_LOST_SLOT_EXIT" ]; then
-  "$SCRIPT_DIR/fm-home-summary-refresh.sh" --best-effort || true
+  teardown_refresh_home_summary
   exit "$remote_teardown_rc"
 fi
 [ "$remote_teardown_rc" -eq 3 ] || exit "$remote_teardown_rc"
@@ -5512,12 +5519,12 @@ fi
 fm_lock_release "$META_LOCK"
 META_LOCK_HELD=0
 if [ "$KIND" != scout ] && [ "$KIND" != secondmate ] && [ "$MODE" != local-only ]; then
-  "$FM_ROOT/bin/fm-fleet-sync.sh" "$PROJ" || true
+  FM_GUARD_DONE=1 "$FM_ROOT/bin/fm-fleet-sync.sh" "$PROJ" || true
 fi
 # A secondmate retirement may remove the home containing an overridden control
 # state directory. Do not let the side-band refresh recreate that retired home.
 if [ -d "$STATE" ]; then
-  "$SCRIPT_DIR/fm-home-summary-refresh.sh" --best-effort || true
+  teardown_refresh_home_summary
 fi
 if [ "$TEARDOWN_POOL_SLOT_LOST" = 1 ]; then
   echo "teardown $ID finished its cleanup and removed its task record, but a returned pool slot did not come back clean (see the warning above); clear those paths so the pool can reuse the slot" >&2
