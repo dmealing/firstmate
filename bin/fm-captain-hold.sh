@@ -24,6 +24,7 @@
 #     [--title <title>] [--repo <repo>] [--origin <origin-id>] [--until YYYY-MM-DD] \
 #     [--needs decision|action] [--option <text>]... [--recommend <text>] [--new-question] \
 #     [--document <type>:<label>=<path-or-url>]... [--separate-question] [--check]
+#   fm-captain-hold.sh mask   (text on stdin; unattachable local paths and pictures replaced)
 #   fm-captain-hold.sh ready <task-id>
 #   fm-captain-hold.sh answer <task-id> --decision-file <path> [--release]
 #   fm-captain-hold.sh defer <task-id> --until YYYY-MM-DD
@@ -1332,12 +1333,11 @@ refuse_new_hold_shape() {  # <task-id> <needs> <options-given> <options-json> <r
   [ -z "$missing" ] || fail "new captain hold on $id needs $missing. $(hold_guidance_example "$id")"
 }
 
-# Refuse any existing local file or folder under this home's data/ named in
-# <text> unless that file is attached with --document. Folders can never be
-# attached and are always refused. Tests existence on disk; never judges prose.
-refuse_unattached_data_paths() {  # <task-id> <text> <documents-json-or-empty> <kept-documents-json-or-empty>
-  local id=$1 text=$2 docs_json=${3:-$4} data_abs attached tok clean cand dir real
-  local folders='' files='' seen_real=''
+# Print each existing local file or folder under this home's data/ named in
+# <text> that no --document attaches, one "<kind>\t<path>\t<word as written>" a
+# line. Tests existence on disk; never judges prose.
+unattached_data_paths() {  # <text> <documents-json-or-empty>
+  local text=$1 docs_json=$2 data_abs attached tok clean cand dir real
   [ -n "$text" ] || return 0
   data_abs=$(CDPATH='' cd -- "$DATA" 2>/dev/null && pwd -P) || return 0
   attached=$(jq -r '.[] | split("=")[1:] | join("=") | sub("^[Ff][Ii][Ll][Ee]://(localhost)?"; "")' <<<"${docs_json:-[]}" 2>/dev/null || true)
@@ -1356,25 +1356,50 @@ refuse_unattached_data_paths() {  # <task-id> <text> <documents-json-or-empty> <
     if [ -d "$cand" ]; then
       real=$(CDPATH='' cd -- "$cand" 2>/dev/null && pwd -P) || continue
       case "$real/" in "$data_abs"/*) ;; *) continue ;; esac
-      case $'\n'"$seen_real"$'\n' in *$'\n'"$real"$'\n'*) continue ;; esac
-      seen_real="${seen_real:+$seen_real$'\n'}$real"
-      folders="${folders:+$folders, }$tok"
+      printf 'folder\t%s\t%s\n' "$real" "$tok"
     elif [ -f "$cand" ]; then
       dir=$(CDPATH='' cd -- "$(dirname -- "$cand")" 2>/dev/null && pwd -P) || continue
       real="$dir/$(basename -- "$cand")"
       case "$real" in "$data_abs"/*) ;; *) continue ;; esac
       case $'\n'"$attached"$'\n' in *$'\n'"$real"$'\n'*) continue ;; esac
-      case $'\n'"$seen_real"$'\n' in *$'\n'"$real"$'\n'*) continue ;; esac
-      seen_real="${seen_real:+$seen_real$'\n'}$real"
-      files="${files:+$files, }$tok"
+      printf 'file\t%s\t%s\n' "$real" "$tok"
     fi
   done < <(extract_path_tokens "$text")
+}
+
+# Refuse any such path named in <text>. Folders can never be attached and are
+# always refused.
+refuse_unattached_data_paths() {  # <task-id> <text> <documents-json-or-empty> <kept-documents-json-or-empty>
+  local id=$1 kind real tok folders='' files='' seen_real=''
+  while IFS=$'\t' read -r kind real tok; do
+    case $'\n'"$seen_real"$'\n' in *$'\n'"$real"$'\n'*) continue ;; esac
+    seen_real="${seen_real:+$seen_real$'\n'}$real"
+    case "$kind" in
+      folder) folders="${folders:+$folders, }$tok" ;;
+      file) files="${files:+$files, }$tok" ;;
+    esac
+  done < <(unattached_data_paths "$2" "${3:-$4}")
   if [ -n "$folders" ] || [ -n "$files" ]; then
     local detail=''
     [ -z "$folders" ] || detail="folders cannot be attached: $folders"
     [ -z "$files" ] || detail="${detail:+$detail; }unattached local files under data/: $files"
     fail "the hold names local paths under data/ that the captain cannot open ($detail). $(hold_guidance_example "$id")"
   fi
+}
+
+# Copy stdin, replacing each word a new hold would refuse for want of a
+# document, so words nobody can attach to never keep a question from being held.
+command_mask() {
+  local text words
+  text=$(cat)
+  words=$(local_pictures "$text"; unattached_data_paths "$text" '' | cut -f3)
+  printf '%s\n' "$text" | jq -Rsr --arg words "$words" '
+    ($words | split("\n") | map(select(. != "")) | unique | sort_by(-length)
+      | map(gsub("(?<c>[.^$*+?()\\[\\]{}|\\\\])"; "\\" + .c))) as $w
+    | rtrimstr("\n")
+    | if $w == [] then . else
+        gsub("(?<![^[:space:]\"\u0027`<>()\\[\\]|,;*=])(" + ($w | join("|")) + ")(?=[.:!?*]*([[:space:]\"\u0027`<>()\\[\\]|,;]|$))"; "(local file)")
+      end'
 }
 
 shell_word() {  # <text>
@@ -1586,7 +1611,7 @@ command_hold() {
         | awk '/^Resolution recorded by fm-(captain|decision)-hold[.]$/ { exit } { print }')
       [ -n "$documents_json" ] || kept_documents=$(sed -n 's/^Captain hold documents: //p' <<<"$header" | head -1)
       [ "$options_given" = 1 ] || pictures="$pictures
-$(local_pictures "$(sed -n 's/^Captain hold \(options\|consequences\): //p' <<<"$header")")"
+$(local_pictures "$(sed -nE 's/^Captain hold (options|consequences): //p' <<<"$header")")"
       [ -n "$recommend" ] || pictures="$pictures
 $(local_pictures "$(sed -n 's/^Recommendation: //p' <<<"$header")")"
     elif [ -n "$origin" ] && [ "$separate" = 0 ]; then
@@ -3107,6 +3132,7 @@ command_ready() {  # <task-id>
 
 case "${1:-}" in
   hold) shift; command_hold "$@" ;;
+  mask) command_mask ;;
   ready) shift; command_ready "$@" ;;
   answer) shift; command_answer "$@" ;;
   defer) shift; command_defer "$@" ;;

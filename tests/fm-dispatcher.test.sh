@@ -23,8 +23,45 @@ dispatcher once || fail "an empty pass failed"
 is "$(engine_calls)" 1 "nothing queued starts nothing"
 pass "one wake becomes one conversation, one journal line, and an acknowledgement"
 
+new_home tagged-data-path
+mkdir -p "$FM_HOME/data/alpha" "$FM_HOME/shots"
+printf 'Findings.\n' > "$FM_HOME/data/alpha/report.md"
+echo text > "$FM_HOME/stub-mode"
+echo 'DECISION {"verdict":"captain","summary":"pick","captain":"Pick a way.","kind":"question","asks":{"question":"Which way?","options":[{"choice":"Option A","consequence":"ships A"},{"choice":"Option B","consequence":"ships B"}],"recommend":"Option A","task":""},"started":[],"follow_ups":[]}' > "$FM_HOME/stub-text"
+say_status alpha 'needs-decision [at=1] [for=captain]: see data/alpha/report.md and shots/home.png at https://example.test/shots/home.png'
+dispatcher once || fail "a question with a tagged local path failed"
+held=$(cat "$FM_HOME/data/backlog.md")
+assert_contains "$held" 'Option A' "a tagged line naming a local file kept the question from being held"
+assert_contains "$(cat "$FM_HOME/page.log")" 'see (local file) and (local file) at https://example.test/shots/home.png' "local paths were not masked, or a web link was"
+is "$(find "$S/dispatch/outbox" -name '*.json' | wc -l | tr -d ' ')" 0 "the question is not left unheld"
+pass "a tagged line naming local files or pictures never keeps a question from being held"
+
+new_home separate-retry
+task alpha
+hold_action() { bash "$ROOT/bin/fm-captain-hold.sh" hold "$@" --needs action --repo demo >/dev/null || fail "setup hold failed"; }
+hold_action alpha --title 'Alpha' --reason 'approve alpha'
+hold_action other-call --title 'Other' --reason 'approve other' --origin alpha
+FM_STATE_OVERRIDE="$S" bash -c '. "$1/bin/fm-dispatcher-lib.sh"; fm_dispatch_news "$2" q1 "Which way?" "Which way?" "$3"' _ "$ROOT" "$S" \
+  '{"kind":"question","task":"alpha","asks":{"question":"Which way?","options":[{"choice":"A","consequence":"ships A"},{"choice":"B","consequence":"ships B"}],"recommend":"A","task":"alpha","documents":[]}}' \
+  || fail "could not queue a question"
+FM_STATE_OVERRIDE="$S" bash -c '. "$1/bin/fm-wake-lib.sh"; fm_lock_try_acquire "$2" && : > "$3" && exec sleep 60' \
+  _ "$ROOT" "$S/.control-ask-q1.lock" "$FM_HOME/locked" &
+blocker=$!
+wait_until "the blocking lock" test -e "$FM_HOME/locked"
+set -m
+decision flush >/dev/null 2>&1 &
+killed=$!
+set +m
+wait_until "the recorded target" grep -q '"target"' "$S/dispatch/outbox/q1.json"
+kill -KILL -- "-$killed"
+kill "$blocker"
+wait "$killed" "$blocker" 2>/dev/null || true
+decision flush || fail "the retry after a killed run failed"
+assert_contains "$(cat "$FM_HOME/data/backlog.md")" 'ask-q1' "the retry dropped a separate question"
+pass "a run killed during a hold repeats it as the same separate question"
+
 new_home burst
-say_status alpha 'working [at=1]: half way'
+say_status alpha 'working [at=1]: half way\'
 say_status alpha 'done [at=2]: built it'
 say_status beta 'done [at=2]: tested it'
 wake heartbeat fleet 'heartbeat'

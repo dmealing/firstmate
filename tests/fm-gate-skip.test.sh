@@ -102,7 +102,7 @@ TOON
   assert_equals 'https://example.test/pull/99' "$(printf '%s\n' "$listed" | jq -r '.pr_url')" "record-pr writes PR URL"
 
   # Also verify project lookup from state/<task>.meta when --project is omitted.
-  printf 'project=demo\n' > "$h/state/t-meta.meta"
+  printf 'project=%s/projects/demo/\n' "$h" > "$h/state/t-meta.meta"
   out=$(run_skip "$h" "$stub" check --task t-meta --repo "$r"); rc=$?
   expect_code 0 "$rc" "project lookup from task meta must skip"
   assert_contains "$out" 'gate-skip: skip project=demo task=t-meta ' "must resolve project from meta"
@@ -429,7 +429,61 @@ TOON
   pass "unwritable or symlinked audit log refuses skip"
 }
 
+test_unprovable_trees_deny() {
+  local h r stub out rc path
+  h=$(make_home gaps demo)
+  stub=$(make_triage_stub gaps 0 <<'TOON'
+triage:
+  branch: fm/t1
+  tier: CODE
+  gate: review
+  production_lines: 2
+conflicts: none
+verdict: go
+TOON
+  )
+  r=$(make_repo untracked)
+  : > "$r/stray.sh"
+  out=$(run_skip "$h" "$stub" check --project demo --task t1 --repo "$r"); rc=$?
+  expect_code 1 "$rc" "untracked file must deny"
+  assert_contains "$out" 'gate-skip: no reason=dirty-worktree' "untracked file must report dirty-worktree"
+
+  for path in go.work requirements/base.txt dev-requirements.txt gradle/libs.versions.toml pnpm-workspace.yaml Directory.Build.props; do
+    r=$(make_repo "manifest-${path//\//-}")
+    mkdir -p "$r/$(dirname "$path")"
+    printf 'x\n' > "$r/$path"
+    git -C "$r" add . && git -C "$r" commit -qm manifest
+    out=$(run_skip "$h" "$stub" check --project demo --task t1 --repo "$r"); rc=$?
+    assert_contains "$out" 'gate-skip: no reason=dependency-change' "$path must report dependency-change"
+  done
+
+  r=$(make_repo renamed)
+  git -C "$r" checkout -q main
+  printf '{"name":"demo","version":"1.0.0"}\n' > "$r/package.json"
+  git -C "$r" add . && git -C "$r" commit -qm manifest
+  git -C "$r" update-ref refs/remotes/origin/main HEAD
+  git -C "$r" checkout -qB fm/t1
+  git -C "$r" mv package.json old-manifest.txt && git -C "$r" commit -qm rename
+  out=$(run_skip "$h" "$stub" check --project demo --task t1 --repo "$r"); rc=$?
+  assert_contains "$out" 'gate-skip: no reason=dependency-change' "a renamed manifest must report dependency-change"
+
+  r=$(make_repo unreadable-wf)
+  mkdir -p "$r/.github/workflows"
+  printf 'name: ci\n' > "$r/.github/workflows/ci.yml"
+  git -C "$r" add . && git -C "$r" commit -qm workflow
+  chmod 000 "$r/.github/workflows/ci.yml"
+  if [ ! -r "$r/.github/workflows/ci.yml" ]; then
+    out=$(run_skip "$h" "$stub" check --project demo --task t1 --repo "$r"); rc=$?
+    expect_code 1 "$rc" "unreadable workflow must deny"
+    assert_contains "$out" 'gate-skip: no reason=' "unreadable workflow must give a reason"
+  fi
+  chmod 644 "$r/.github/workflows/ci.yml"
+  [ ! -e "$h/state/gate-skips.jsonl" ] || fail "a denied check logged a skip"
+  pass "untracked files, renamed or less common manifests, and unreadable workflows deny skip"
+}
+
 test_100_lines_skips_and_logs_and_records_pr
+test_unprovable_trees_deny
 test_101_lines_denies
 test_risk_path_both_forms_and_real_triage
 test_dependency_change_denies

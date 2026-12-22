@@ -133,8 +133,11 @@ hold_question() {  # <outbox-file>
         *) return 1 ;;
       esac
     fi
-    jq -c --arg t "$target" '.target = $t' <<< "$item" > "$1.tmp" && mv -f "$1.tmp" "$1" || return 1
+    item=$(jq -c --arg t "$target" --argjson separate "${#more[@]}" '.target = $t | .separate = ($separate > 0)' <<< "$item") \
+      && printf '%s\n' "$item" > "$1.tmp" && mv -f "$1.tmp" "$1" || return 1
   fi
+  more=()
+  [ "$(jq -r '.separate // false' <<< "$item")" != true ] || more=(--separate-question)
   question_args "$item"
   [ "$target" != "$own" ] || more+=(--title "$(jq -r '.title' <<< "$item")")
   [ -z "$origin" ] || more+=(--origin "$origin")
@@ -361,12 +364,10 @@ decide() {
   case "$ATTEMPT" in ''|*[!0-9]*) ATTEMPT=0 ;; esac
   if [ "$ATTEMPT" -ge "$MAX_ATTEMPTS" ]; then
     capture_lines || true
-    { cat "$DIR/lines"; cut -f5- "$DIR/queue"; } | grep . | tail -n 1 | cut -c1-300 | jq -Rc --arg task "$TASK" --arg data "${FM_DATA_OVERRIDE:-$FM_HOME/data}" '
+    local last
+    last=$({ cat "$DIR/lines"; cut -f5- "$DIR/queue"; } | grep . | tail -n 1 | cut -c1-300)
+    jq -Rc --arg task "$TASK" --arg safe "$("$SCRIPT_DIR/fm-captain-hold.sh" mask <<< "$last")" '
       . as $raw
-      | ($data | gsub("([.^$*+?()\\[\\]{}|\\\\])"; "\\\\\\1")) as $data_re
-      | ($raw
-          | gsub($data_re + "(/[^[:space:]\"<>`()\\[\\]|,;'\'']*)?"; "(local file)")
-          | gsub("(file://(localhost)?)?(\\./)?data/[^[:space:]\"<>`()\\[\\]|,;'\'']*"; "(local file)")) as $safe
       | {verdict: "failed", kind: "question", summary: ("Not handled after two tries: " + $raw)[0:200], started: [], follow_ups: [],
        captain: ("Firstmate tried twice to handle this and got no decision" + (if $task == "-" then "" else " on " + $task end) + ": " + $safe),
        asks: {
@@ -378,7 +379,7 @@ decide() {
          recommend: "Look at it now",
          task: (if $task == "-" then "" else $task end),
          documents: []
-       }}' | fm_decision_tell_tagged "$DIR/lines" | add_go_live | write_outcome
+       }}' <<< "$last" | fm_decision_tell_tagged "$DIR/lines" | add_go_live | write_outcome
     return
   fi
   take_slot || later 5

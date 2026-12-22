@@ -231,10 +231,17 @@ fm_decision_captain_lines() {  # <lines-file>
 # Add to the outcome on stdin every such line its captain words do not already
 # hold, so no answer can keep a line written for the captain from being told.
 # `title` heads the news when the decision had nothing for the captain itself.
+# What is added has its unattachable local paths and pictures masked, so it can
+# never make the question it joins unholdable.
 fm_decision_tell_tagged() {  # <lines-file>
-  jq -c --arg lines "$(fm_decision_captain_lines "$1")" '
+  local lines safe
+  lines=$(fm_decision_captain_lines "$1")
+  safe=$(printf '%s\n' "$lines" | "$(dirname "${BASH_SOURCE[0]}")/fm-captain-hold.sh" mask) || return 1
+  jq -c --arg lines "$lines" --arg safe "$safe" '
     .captain as $said
-    | ([$lines | splits("\n") | select(. != "") | select(. as $line | $said | contains($line) | not)] | join("\n")) as $unsaid
+    | ($safe | split("\n")) as $safe
+    | ([$lines | split("\n") | to_entries[] | select(.value != "") | .value as $raw | $safe[.key] as $masked
+        | select(($said | contains($raw) or contains($masked)) | not) | $masked] | join("\n")) as $unsaid
     | if $unsaid == "" then . else
         .captain = (if $said == "" then $unsaid else $said + "\n\n" + $unsaid end)
         | .tagged = $unsaid

@@ -283,7 +283,7 @@ make_events() {
 event_order() {
   local d rule
   for d in "$EVENTS"/*/; do
-    [ -f "${d}rule" ] || continue
+    [ -f "${d}rule" ] && [ ! -f "${d}no-fyi" ] || continue
     d=${d%/}
     rule=$(cat "$d/rule" 2>/dev/null) || continue
     if [ "$rule" = captain-message ]; then printf '0 %s\n' "${d##*/}"; else printf '1 %s\n' "${d##*/}"; fi
@@ -367,7 +367,7 @@ stand_down() {
   stop_watcher
   for dir in "$EVENTS"/*/; do
     dir=${dir%/}
-    [ -d "$dir" ] || continue
+    [ -d "$dir" ] && [ ! -f "$dir/no-fyi" ] || continue
     ! fm_dispatch_worker_live "$dir" || continue
     if [ -s "$dir/outcome.json" ]; then
       "$SCRIPT_DIR/fm-decision.sh" run "${dir##*/}" >> "$DISPATCH/worker.log" 2>&1 || log "event ${dir##*/} is not finished yet"

@@ -54,7 +54,11 @@ CONFIG="${FM_CONFIG_OVERRIDE:-$FM_HOME/config}"
 STATE="${FM_STATE_OVERRIDE:-$FM_HOME/state}"
 ALLOWLIST="$CONFIG/gate-skip-projects"
 LOG_FILE="$STATE/gate-skips.jsonl"
+LOG_LOCK="$STATE/.gate-skips.lock"
 MAX_PRODUCTION_LINES=100
+
+# shellcheck source=bin/fm-wake-lib.sh
+. "$SCRIPT_DIR/fm-wake-lib.sh"
 
 usage() {
   sed -n '2,/^set -u$/p' "${BASH_SOURCE[0]}" | sed '$d; s/^# \{0,1\}//'
@@ -94,19 +98,24 @@ project_from_meta() {  # <task>
   [ -n "$task" ] || return 1
   meta="$STATE/$task.meta"
   [ -f "$meta" ] && [ -r "$meta" ] && [ ! -L "$meta" ] || return 1
-  awk -F '=' '$1 == "project" { sub(/^[^=]*=/, ""); print; exit }' "$meta"
+  local project
+  project=$(awk -F '=' '$1 == "project" { sub(/^[^=]*=/, ""); print; exit }' "$meta")
+  project=${project%/}
+  printf '%s\n' "${project##*/}"
 }
 
 is_dep_file() {  # <repo-relative-path>
   local base=${1##*/}
+  case "$1" in requirements/*.txt|*/requirements/*.txt) return 0 ;; esac
   case "$base" in
     package.json|package-lock.json|npm-shrinkwrap.json|yarn.lock|pnpm-lock.yaml|bun.lock|bun.lockb|\
-    go.mod|go.sum|\
+    go.mod|go.sum|go.work|go.work.sum|\
     Cargo.toml|Cargo.lock|\
-    pyproject.toml|poetry.lock|uv.lock|Pipfile|Pipfile.lock|pdm.lock|setup.py|setup.cfg|requirements.txt|requirements-*.txt|\
+    pyproject.toml|poetry.lock|uv.lock|Pipfile|Pipfile.lock|pdm.lock|setup.py|setup.cfg|*requirements*.txt|\
     Gemfile|Gemfile.lock|\
     composer.json|composer.lock|\
-    pom.xml|build.gradle|build.gradle.kts|gradle.lockfile|\
+    pom.xml|build.gradle|build.gradle.kts|gradle.lockfile|*.versions.toml|\
+    pnpm-workspace.yaml|Directory.Build.props|\
     Podfile|Podfile.lock|Package.swift|Package.resolved|\
     mix.exs|mix.lock|\
     flake.nix|flake.lock|\
@@ -331,25 +340,30 @@ cmd_check() {
   local head branch base_ref merge_base
   head=$(git -C "$repo" rev-parse --verify HEAD 2>/dev/null) || deny no-head
   branch=$(git -C "$repo" symbolic-ref --short HEAD 2>/dev/null || true)
-  git -C "$repo" diff --quiet HEAD 2>/dev/null || deny dirty-worktree
-  git -C "$repo" diff --cached --quiet 2>/dev/null || deny dirty-worktree
+  local tree_status
+  tree_status=$(git -C "$repo" status --porcelain --untracked-files=normal 2>/dev/null) || deny dirty-worktree
+  [ -z "$tree_status" ] || deny dirty-worktree
   base_ref=$(resolve_base_ref "$repo" "$base_branch") || deny missing-base-ref
   merge_base=$(git -C "$repo" merge-base "$base_ref" HEAD 2>/dev/null) || deny missing-merge-base
 
   # 6. No workflow in the repository uses require-no-mistakes.
   local wf
   if [ -d "$repo/.github/workflows" ]; then
+    [ -r "$repo/.github/workflows" ] && [ -x "$repo/.github/workflows" ] || deny unreadable-workflow
     for wf in "$repo/.github/workflows"/*; do
       [ -f "$wf" ] || continue
-      if grep -Fq 'require-no-mistakes' "$wf" 2>/dev/null; then
-        deny require-no-mistakes
-      fi
+      grep -Fq 'require-no-mistakes' "$wf" 2>/dev/null
+      case "$?" in
+        0) deny require-no-mistakes ;;
+        1) ;;
+        *) deny unreadable-workflow ;;
+      esac
     done
   fi
 
   # 4 (file check). No dependency manifest or lockfile changed.
   local changed_files f
-  changed_files=$(git -C "$repo" diff --name-only "$merge_base...HEAD" 2>/dev/null) || deny diff-failed
+  changed_files=$(git -C "$repo" -c core.quotePath=false diff --no-renames --name-only "$merge_base...HEAD" 2>/dev/null) || deny diff-failed
   while IFS= read -r f; do
     [ -n "$f" ] || continue
     if is_dep_file "$f"; then
@@ -450,7 +464,11 @@ cmd_check() {
 
   mkdir -p "$STATE" 2>/dev/null || deny log-unwritable
   [ ! -L "$LOG_FILE" ] || deny log-unwritable
-  { printf '%s\n' "$entry" >> "$LOG_FILE"; } 2>/dev/null || deny log-unwritable
+  local appended=1
+  fm_lock_acquire_wait_bounded "$LOG_LOCK" 30 || deny log-unwritable
+  { printf '%s\n' "$entry" >> "$LOG_FILE"; } 2>/dev/null || appended=0
+  fm_lock_release "$LOG_LOCK"
+  [ "$appended" = 1 ] || deny log-unwritable
 
   printf 'gate-skip: skip project=%s task=%s head=%s production_lines=%s\n' \
     "$project" "${task:--}" "$head" "$prod_lines"
@@ -472,14 +490,17 @@ cmd_record_pr() {
   command -v jq >/dev/null 2>&1 || { printf 'fm-gate-skip: jq is required\n' >&2; exit 1; }
   [ -f "$LOG_FILE" ] && [ ! -L "$LOG_FILE" ] || { printf 'fm-gate-skip: log file missing or symlinked\n' >&2; exit 1; }
   local tmp="$LOG_FILE.tmp.$$"
+  fm_lock_acquire_wait_bounded "$LOG_LOCK" 30 || { printf 'fm-gate-skip: could not lock %s\n' "$LOG_FILE" >&2; exit 1; }
   if ! jq -c --arg head "$head" --arg task "$task" --arg pr_url "$pr_url" '
     if .head == $head and ($task == "" or .task == $task) then .pr_url = $pr_url else . end
   ' "$LOG_FILE" > "$tmp" 2>/dev/null; then
     rm -f "$tmp" 2>/dev/null || true
+    fm_lock_release "$LOG_LOCK"
     printf 'fm-gate-skip: could not update %s\n' "$LOG_FILE" >&2
     exit 1
   fi
-  mv -f "$tmp" "$LOG_FILE" 2>/dev/null || { rm -f "$tmp" 2>/dev/null || true; exit 1; }
+  mv -f "$tmp" "$LOG_FILE" 2>/dev/null || { rm -f "$tmp" 2>/dev/null || true; fm_lock_release "$LOG_LOCK"; exit 1; }
+  fm_lock_release "$LOG_LOCK"
 }
 
 cmd_list() {

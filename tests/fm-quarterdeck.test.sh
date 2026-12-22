@@ -2799,6 +2799,39 @@ SH
   pass "needs-answer button converts notice once with one miss and ignores plain text without action"
 }
 
+test_needs_answer_conversion_is_not_run_by_the_dispatcher() {
+  local home caps="wait response result-text" key=fm-news:testhome:busy stub holder
+  home=$(page_home needs-answer-busy)
+  : > "$home/config/dispatcher"
+  printf 'Pick one.\n' | FAKE_QUARTERDECK_CAPS=$caps quarterdeck "$home" fyi --author dispatcher busy "Busy slots" \
+    || fail "could not post fyi notice"
+  stub="$home/fakebin/claude"
+  cat > "$stub" <<SH
+#!/usr/bin/env bash
+echo call >> "$home/engine-calls"
+jq -cn --arg t 'DECISION {"verdict":"captain","summary":"pick","captain":"Pick one.","kind":"question","asks":{"question":"Which?","options":[{"choice":"A","consequence":"ships A"},{"choice":"B","consequence":"ships B"}],"recommend":"A","task":""},"started":[],"follow_ups":[]}' '{type:"result",is_error:false,num_turns:1,total_cost_usd:0,result:\$t}'
+SH
+  chmod +x "$stub"
+  FAKE_QUARTERDECK_CAPS=$caps page_cli "$home" answer "$key" "This needs my answer" --action needs-answer
+  arm_listener "$home"
+
+  FM_STATE_OVERRIDE="$home/state" bash -c '. "$1/bin/fm-wake-lib.sh"; mkdir -p "$2" && chmod 700 "$2" && fm_lock_try_acquire "$2/slot-1" && : > "$3" && exec sleep 60' \
+    _ "$ROOT" "$home/slots" "$home/locked" &
+  holder=$!
+  until [ -e "$home/locked" ]; do kill -0 "$holder" 2>/dev/null || fail "could not take the slot"; sleep 0.1; done
+  FM_DISPATCHER_SLOTS=1 FM_DISPATCHER_SLOT_DIR="$home/slots" FM_SUPERVISION_ENGINE_CLAUDE_BIN="$stub" FAKE_QUARTERDECK_CAPS=$caps \
+    run_listener_once "$home" quarterdeck-testhome >/dev/null
+  kill "$holder"; wait "$holder" 2>/dev/null || true
+  [ -d "$home/state/dispatch/events" ] || fail "no conversion event was left to retry"
+  [ ! -e "$home/engine-calls" ] || fail "a conversation ran with every slot taken"
+
+  PATH="$home/fakebin:$PATH" FM_HOME="$home" FM_STATE_OVERRIDE="$home/state" FM_DATA_OVERRIDE="$home/data" \
+    FM_CONFIG_OVERRIDE="$home/config" FM_DISPATCHER_SLOT_DIR="$home/slots" FM_SUPERVISION_ENGINE_CLAUDE_BIN="$stub" \
+    FM_TEST_HARNESS=claude page_env "$home" bash "$ROOT/bin/fm-dispatcher.sh" once >/dev/null 2>&1 || true
+  [ ! -e "$home/engine-calls" ] || fail "the dispatcher ran the listener's conversion event"
+  pass "a waiting needs-answer conversion is left to the listener"
+}
+
 test_suite_wrote_nothing_outside_temp_quarterdeck_home() {
   local err qd_files
   if ! err=$(check_no_writes_outside_quarterdeck_home "$QUARTERDECK_HOME" "$GUARD_LOG" \
@@ -2881,4 +2914,5 @@ test_a_symlink_to_the_owner_is_the_same_home
 test_only_one_of_many_simultaneous_claims_wins
 test_a_separate_ledger_isolates_every_page_command
 test_needs_answer_button_converts_notice_once
+test_needs_answer_conversion_is_not_run_by_the_dispatcher
 test_suite_wrote_nothing_outside_temp_quarterdeck_home

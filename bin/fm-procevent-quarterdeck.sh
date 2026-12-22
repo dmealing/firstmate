@@ -931,16 +931,16 @@ apply_notice_needs_answer() {  # <item-json>
   ev_dir="$STATE/dispatch/events/$ev_id"
   outbox_file="$STATE/dispatch/outbox/$ev_id.json"
   if [ "$state" != held ]; then
-    if [ ! -d "$ev_dir" ] && [ ! -f "$outbox_file" ]; then
+    if [ "$state" != asked ] && [ ! -d "$ev_dir" ] && [ ! -f "$outbox_file" ]; then
       mkdir -p "$ev_dir" "$STATE/dispatch/outbox" || {
         printf 'fm-procevent-quarterdeck: cannot create conversion event for %s\n' "$key" >&2
         return 1
       }
       printf -- '-\n' > "$ev_dir/task"
       printf 'model\n' > "$ev_dir/class"
+      printf '1\n' > "$ev_dir/no-fyi"
       printf 'needs-answer\n' > "$ev_dir/rule"
       printf 'notice %s\n' "$notice" > "$ev_dir/group"
-      printf '1\n' > "$ev_dir/no-fyi"
       : > "$ev_dir/rows"
       : > "$ev_dir/follow-ups"
       printf '%s\t0\tcheck\tneeds-answer:%s\tcheck: notice %s marked needs-answer: %s\n' \
@@ -953,6 +953,8 @@ apply_notice_needs_answer() {  # <item-json>
       home_env "$SCRIPT_DIR/fm-decision.sh" run "$ev_id" >/dev/null 2>&1 || true
       tries=$((tries + 1))
     done
+    # A decided event is never run again, even if another flush holds its question.
+    [ -d "$ev_dir" ] || printf 'asked\n' > "$conv_file" || true
     [ ! -f "$outbox_file" ] || home_env "$SCRIPT_DIR/fm-decision.sh" flush >/dev/null 2>&1 || true
     if [ -d "$ev_dir" ] || [ -f "$outbox_file" ]; then
       printf 'fm-procevent-quarterdeck: conversion decision for %s has not held a question yet; will retry\n' "$key" >&2
