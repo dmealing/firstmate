@@ -30,7 +30,7 @@ SH
 # follow-ups), silent (no DECISION line), fail (exit 1), held (wait for
 # $FM_HOME/release first, then do what it names), capped (stop at the bound on model calls until
 # resumed), merge (records alpha's landing), or live (the same, with its go-live
-# step). Every line of $FM_HOME/stub-ran is a command the call ran first; one
+# step), or text (ends with the words of $FM_HOME/stub-text). Every line of $FM_HOME/stub-ran is a command the call ran first; one
 # that starts with ! was still running at the end. Each call saves its message as engine/<n> and its arguments beside it.
 cat > "$FAKEBIN/claude" <<'SH'
 #!/usr/bin/env bash
@@ -55,10 +55,11 @@ fi
 case "$mode" in
   capped)
     case "$args" in *--resume*) ;; *) echo '{"type":"result","subtype":"error_max_turns","is_error":true,"num_turns":13}'; exit 1 ;; esac
-    text='DECISION {"verdict":"captain","summary":"stopped half way","captain":"The import is half done.","started":["asked for a rebuild"],"follow_ups":[]}' ;;
+    text='DECISION {"verdict":"captain","summary":"stopped half way","captain":"The import is half done.","asks":"nothing","started":["asked for a rebuild"],"follow_ups":[]}' ;;
   fail) echo "usage limit reached" >&2; exit 1 ;;
+  text) text=$(cat "$FM_HOME/stub-text") ;;
   silent) text='I looked at it.' ;;
-  captain) text='DECISION {"verdict":"captain","summary":"the fix is ready","captain":"The fix is ready for review: https://example.test/pull/1","started":[],"follow_ups":[]}' ;;
+  captain) text='DECISION {"verdict":"captain","summary":"the fix is ready","captain":"The fix is ready for review: https://example.test/pull/1","asks":"nothing","started":[],"follow_ups":[]}' ;;
   follow) text='DECISION {"verdict":"routine","summary":"waiting for the rebuild","captain":"","started":["asked for a rebuild"],"follow_ups":[{"task":"beta","state":"done","consider":"merge alpha after beta"},{"at":"2001-01-01T00:00Z","task":"alpha","consider":"check the rebuild"}]}' ;;
   merge|live)
     printf '{"ts":%s,"event":"task.merged","task":"alpha","via":"local"}\n' "$(date +%s)" >> "$FM_HOME/state/fleet-ledger.jsonl"

@@ -103,6 +103,7 @@ case "$cmd ${1:-}" in
     case "$caps" in *" action "*) printf '  --kind <v>  question, action, or info\n' ;; *) printf '  --kind <v>  question or info\n' ;; esac
     case "$caps" in *" actions "*) printf '  --action <v>  a structured action button (%s); repeat for several\n' "$offered" ;; esac
     case "$caps" in *" snooze "*) printf '  --snoozed-until <v>  date\n' ;; esac
+    case "$caps" in *" documents "*) printf '  --document <v>  <type>:<label>=<path or URL>\n' ;; esac
     case "$caps" in *" raised-at "*) printf '  --raised-at <v>  ISO-8601 timestamp\n' ;; esac
     exit 0 ;;
   "wait --help") case "$caps" in *" wait "*) exit 0 ;; *) exit 2 ;; esac ;;
@@ -125,7 +126,7 @@ case "$cmd" in
     while [ "$#" -gt 0 ]; do
       # A repeated flag replaces the field; an omitted one is kept.
       case "$1" in
-        --option|--link|--action)
+        --option|--link|--action|--document)
           case "$seen" in *" $1 "*) ;; *) seen="$seen$1 "; item=$(jq -c --arg f "${1#--}s" '.[$f] = []' <<<"$item") ;; esac ;;
       esac
       case "$1" in
@@ -135,6 +136,9 @@ case "$cmd" in
         --action)
           case ", $offered," in *", $2,"*) ;; *) echo "bad --action \"$2\": use $offered" >&2; exit 2 ;; esac
           item=$(jq -c --arg v "$2" '.actions += [$v]' <<<"$item"); shift 2 ;;
+        --document)
+          case "$caps" in *" documents "*) ;; *) echo "unknown flag --document" >&2; exit 2 ;; esac
+          item=$(jq -c --arg v "$2" '.documents += [$v]' <<<"$item"); shift 2 ;;
         --snoozed-until) item=$(jq -c --arg v "$2" '.snoozedUntil = $v | .snoozedBy = "session" | .snoozeAcknowledged = true' <<<"$item"); shift 2 ;;
         --raised-at)
           case "$caps" in *" raised-at "*) ;; *) echo "unknown flag --raised-at" >&2; exit 2 ;; esac
@@ -389,6 +393,114 @@ test_hold_publishes_an_item_with_context() {
   assert_contains "$body" "Waiting since: " "the context lost the waiting date"
   assert_contains "$body" "- later-step (Ship the widget)" "the context does not name the task this call blocks"
   pass "a hold publishes one keyed item with options and a structured context block"
+}
+
+test_documents_reach_the_page_and_stay() {
+  local home key picture out
+  home=$(page_home documents)
+  key="fm:testhome:pick-look:1:$STAMP"
+  mkdir -p "$home/data/pick-look"
+  picture="$home/data/pick-look/a.png"
+  : > "$picture"
+  export FAKE_QUARTERDECK_CAPS="documents"
+  captain "$home" hold pick-look --title "Pick a look" --reason "Which look?" --option A --option B \
+    --document "image:Look A=$picture" --document "webpage:Live=https://example.test/b.png" >/dev/null || fail "hold failed"
+  out=$(jq -c .documents <<<"$(page_item "$home" "$key")")
+  assert_equals "[\"image:Look A=$picture\",\"webpage:Live=https://example.test/b.png\"]" "$out" "the documents did not reach the item"
+  captain "$home" hold pick-look --reason "Which look is best?" >/dev/null || fail "repeating the hold failed"
+  assert_equals "$out" "$(jq -c .documents <<<"$(page_item "$home" "$key")")" "a repeated hold lost its documents"
+  printf '[]\n' > "$home/page.json"
+  quarterdeck "$home" sync || fail "sync failed"
+  assert_equals "$out" "$(jq -c .documents <<<"$(page_item "$home" "$key")")" "a republished item lost its documents"
+  export FAKE_QUARTERDECK_CAPS=""
+  printf '[]\n' > "$home/page.json"
+  quarterdeck "$home" sync || fail "sync failed for a page without documents"
+  [ -n "$(page_item "$home" "$key")" ] || fail "a page without documents lost the question"
+  pass "a hold's documents reach the page and survive a republish"
+}
+
+test_picture_paths_and_missing_documents_are_refused() {
+  local home out named name
+  home=$(page_home document-refusals)
+  if out=$(captain "$home" hold pick-look --title "Pick a look" --needs decision \
+    --reason "Which look, data/pick-look/a.png or b?" 2>&1); then fail "a picture path in the reason was accepted"; fi
+  assert_contains "$out" "--document image:a=$home/data/pick-look/a.png" "the refusal does not say what to run"
+  named='Pictures and report: data/qd-second-mates-design (option-1-desktop.png, option-1-phone.png, option-2-desktop.png, option-2-phone.png, report.md)'
+  if out=$(captain "$home" hold pick-look --title "Pick a look" --needs decision --reason "$named" 2>&1); then
+    fail "bare picture names in the reason were accepted"
+  fi
+  assert_contains "$out" "bin/fm-captain-hold.sh hold pick-look --title 'Pick a look' --needs decision --reason '$named'" \
+    "the refusal does not repeat the command"
+  for name in option-1-desktop option-1-phone option-2-desktop option-2-phone; do
+    assert_contains "$out" "--document image:$name=$home/data/pick-look/$name.png" "the refusal does not name $name"
+  done
+  assert_not_contains "$out" "image:report" "the refusal takes the report for a picture"
+  for name in "--option=The first, a.png" "--option=First => looks like a.png" "--recommend=Take a.png"; do
+    if captain "$home" hold pick-look --title "Pick a look" --needs decision --reason "Which look?" \
+      "${name%%=*}" "${name#*=}" >/dev/null 2>&1; then fail "a picture name was accepted in $name"; fi
+  done
+  if out=$(captain "$home" hold pick-look --title "Pick a look" --needs decision --reason "Which look?" \
+    --document "image:Look A=$home/data/absent.png" 2>&1); then fail "a missing document was accepted"; fi
+  assert_contains "$out" "does not exist" "the refusal does not say the file is missing"
+  if captain "$home" hold pick-look --title "Pick a look" --needs decision --reason "Which look?" \
+    --document "$home/data/absent.png" >/dev/null 2>&1; then fail "a document with no type or label was accepted"; fi
+  : > "$home/outside.png"
+  if out=$(captain "$home" hold pick-look --title "Pick a look" --needs decision --reason "Which look?" \
+    --document "image:Look A=$home/outside.png" 2>&1); then fail "a document outside data/ was accepted"; fi
+  assert_contains "$out" "copy it to $home/data/pick-look/" "the refusal does not say where to copy the file"
+  ! (cd "$home" && tasks-axi show pick-look) >/dev/null 2>&1 || fail "a refused hold left a task behind"
+  captain "$home" hold pick-look --title "Pick a look" --needs decision \
+    --reason "Is https://example.test/a,b.png the right look, yes/no?" >/dev/null || fail "a picture on the web was refused"
+  mkdir -p "$home/data/pick-shot"
+  : > "$home/data/pick-shot/option-1-desktop.png"
+  for name in option-1-phone option-2-desktop option-2-phone; do : > "$home/data/pick-shot/$name.png"; done
+  if out=$(captain "$home" hold pick-shot --title "Pick a shot" --needs decision --reason "$named" \
+    --document "image:Option 1=$home/data/pick-shot/option-1-desktop.png" 2>&1); then
+    fail "a question with one of its four pictures attached was accepted"
+  fi
+  assert_contains "$out" "file name: option-1-phone.png, option-2-desktop.png, option-2-phone.png." "the refusal does not name the pictures left out"
+  assert_contains "$out" "reword the question without the file name" "the refusal does not say what to do when only the name is meant"
+  captain "$home" hold pick-shot --title "Pick a shot" --needs decision --reason "$named" \
+    --document "image:Option 1=$home/data/pick-shot/option-1-desktop.png" \
+    --document "image:option-1-phone=$home/data/pick-shot/option-1-phone.png" \
+    --document "image:option-2-desktop=$home/data/pick-shot/option-2-desktop.png" \
+    --document "image:Option-2-Phone.png=$home/data/pick-shot/option-2-desktop.png" >/dev/null \
+    || fail "a question with every picture attached, by file name or by label, was refused"
+  captain "$home" hold pick-shot --reason "Is option-1-desktop.png the one?" >/dev/null \
+    || fail "a repeated question that keeps its picture was refused"
+  if out=$(captain "$home" hold pick-shot --reason "Is option-1-desktop.png or option-3.png the one?" 2>&1); then
+    fail "a reworded question that names a new picture was accepted"
+  fi
+  assert_contains "$out" "file name: option-3.png." "the refusal does not name only the new picture"
+  assert_contains "$out" "--document 'image:Option 1=" "the suggested command drops the pictures the question keeps"
+  pass "a picture a question names but does not attach, and a missing document, are refused"
+}
+
+# Two pictures with one file name are two pictures, and the command a refusal
+# prints must be accepted once the files are where it says.
+test_same_named_pictures_get_distinct_names() {
+  local home out names
+  home=$(page_home document-same-name)
+  if out=$(captain "$home" hold pick-page --title "Pick a page" --needs decision \
+    --reason "Is after/home.png better than before/home.png?" 2>&1); then fail "same-named pictures were accepted"; fi
+  names=$(printf '%s\n' "$out" | grep -oE "$home/data/pick-page/[A-Za-z0-9._-]+[.]png" | sort -u)
+  assert_equals 2 "$(printf '%s\n' "$names" | wc -l | tr -d ' ')" "the two pictures were given one name"
+  mkdir -p "$home/data/pick-page"
+  while IFS= read -r out; do : > "$out"; done <<<"$names"
+  out=$(captain "$home" hold pick-page --title "Pick a page" --needs decision \
+    --reason "Is after/home.png better than before/home.png?" 2>&1) && fail "same-named pictures were accepted unattached"
+  out=$(printf '%s\n' "$out" | sed -n 's/.*then run: bin\/fm-captain-hold.sh //p')
+  eval "captain \"\$home\" $out" >/dev/null || fail "the suggested command was refused"
+  pass "same-named pictures are told apart in the suggested command"
+}
+
+test_news_must_say_it_asks_nothing() {
+  local home out
+  home=$(page_home news-declares)
+  if out=$(printf 'Which one?\n' | quarterdeck "$home" news crash "Pick one" 2>&1); then fail "undeclared news was accepted"; fi
+  assert_contains "$out" "bin/fm-captain-hold.sh hold" "the refusal does not print the hold command"
+  [ -z "$(page_item "$home" fm-news:testhome:crash)" ] || fail "refused news was posted"
+  pass "news that does not say it asks nothing is refused"
 }
 
 # A home with a large backlog holds more records than one command-line
@@ -871,7 +983,7 @@ test_already_done_on_a_notice_asks_for_nothing() {
   for where in open closed; do
     home=$(page_home "notice-done-$where")
     [ "$where" = open ] || main=$(close_home "$home")
-    printf 'Body.\n' | FAKE_QUARTERDECK_CAPS=$caps quarterdeck "$home" news crash "Title" || fail "could not post the notice"
+    printf 'Body.\n' | FAKE_QUARTERDECK_CAPS=$caps quarterdeck "$home" news --asks-nothing crash "Title" || fail "could not post the notice"
     FAKE_QUARTERDECK_CAPS=$caps page_cli "$home" answer "$key" "Already done: restarted it" --action already_done
     rm -f -- "$home/state/.wake-queue"
     arm_listener "$home"
@@ -909,7 +1021,7 @@ check_drop_refused() {  # <home> <reason>
 }
 
 test_drop_is_refused_for_dependents_and_live_work() {
-  local home
+  local home key
   home=$(page_home drop-dependents)
   (cd "$home" && tasks-axi add drop-me "Build base" --kind ship --repo sample \
     && tasks-axi add needs-it "Build on top" --kind ship --repo sample --blocked-by drop-me) >/dev/null \
@@ -920,7 +1032,19 @@ test_drop_is_refused_for_dependents_and_live_work() {
   home=$(page_home drop-in-flight)
   (cd "$home" && tasks-axi add drop-me "Build it" --kind ship --repo sample && tasks-axi start drop-me) >/dev/null \
     || fail "could not start drop-me"
+  printf 'kind=ship\nproject=sample\n' > "$home/state/drop-me.meta"
   check_drop_refused "$home" "This work is in flight; stop it first, or park it instead"
+
+  # Marked in flight, but no worker was ever recorded: nothing to stop.
+  home=$(page_home drop-no-worker)
+  (cd "$home" && tasks-axi add drop-me "Build it" --kind ship --repo sample && tasks-axi start drop-me) >/dev/null \
+    || fail "could not start drop-me"
+  captain "$home" hold drop-me --reason "captain must say whether to keep it" --needs decision >/dev/null || fail "hold failed"
+  key=fm:testhome:drop-me:1:$STAMP
+  FAKE_QUARTERDECK_ACTION=drop page_cli "$home" answer "$key" "not needed"
+  arm_listener "$home"
+  run_listener_once "$home" quarterdeck-testhome >/dev/null
+  assert_contains "$(tasks_in "$home" show drop-me --full)" "state: done" "Drop did not close an item with no worker record"
 
   home=$(page_home drop-pr)
   (cd "$home" && tasks-axi add drop-me "Build it" --kind ship --repo sample \
@@ -1556,7 +1680,7 @@ test_a_closed_homes_notice_reply_is_handed_over_once() {
   local home main caps="wait response result-text" key=fm-news:testhome:crash
   home=$(page_home closed-notice)
   main=$(close_home "$home")
-  printf 'Body.\n' | FAKE_QUARTERDECK_CAPS=$caps quarterdeck "$home" news crash "Title" || fail "could not post the notice"
+  printf 'Body.\n' | FAKE_QUARTERDECK_CAPS=$caps quarterdeck "$home" news --asks-nothing crash "Title" || fail "could not post the notice"
   FAKE_QUARTERDECK_CAPS=$caps page_cli "$home" answer "$key" "Fix it"
   cp "$home/fakebin/firstmate-quarterdeck" "$home/page-command"
   cat > "$home/fakebin/firstmate-quarterdeck" <<SH
@@ -1585,7 +1709,7 @@ test_what_the_captain_does_on_a_notice_reaches_firstmate() {
     caps="wait response result-text"
     home=$(page_home "notices${arrives:-0}")
     for id in crash later check other; do
-      printf 'Body of %s.\n' "$id" | FAKE_QUARTERDECK_CAPS=$caps quarterdeck "$home" news "$id" "Title of $id" \
+      printf 'Body of %s.\n' "$id" | FAKE_QUARTERDECK_CAPS=$caps quarterdeck "$home" news --asks-nothing "$id" "Title of $id" \
         || fail "could not post the notice $id"
     done
     printf 'Not ours.\n' | page_env "$home" "$home/fakebin/firstmate-quarterdeck" add fm-news:otherhome:x \
@@ -1698,7 +1822,7 @@ test_a_relayed_secondmate_question_stays_one_item() {
 test_a_notice_reply_is_kept_until_it_is_handed_over() {
   local home caps="wait response result-text" key=fm-news:testhome:crash
   home=$(page_home notice-retry)
-  printf 'Body.\n' | FAKE_QUARTERDECK_CAPS=$caps quarterdeck "$home" news crash "Title" || fail "could not post the notice"
+  printf 'Body.\n' | FAKE_QUARTERDECK_CAPS=$caps quarterdeck "$home" news --asks-nothing crash "Title" || fail "could not post the notice"
   FAKE_QUARTERDECK_CAPS=$caps page_cli "$home" answer "$key" "Fix it"
   # A file where the inbox directory belongs: the note cannot be written.
   : > "$home/state/inbox"
@@ -2276,7 +2400,7 @@ test_legacy_command_and_library_wrappers() {
   assert_equals "http://127.0.0.1:4999/" "$out" "fm-attention.sh url returned wrong value: $out"
   printf 'Wrapper news body.\n' | page_env "$home" env PATH="$home/fakebin:$PATH" FM_HOME="$home" \
     FM_STATE_OVERRIDE="$home/state" FM_DATA_OVERRIDE="$home/data" FM_CONFIG_OVERRIDE="$home/config" \
-    "$ROOT/bin/fm-attention.sh" news wrap-news "Wrap news" || fail "fm-attention.sh news failed"
+    "$ROOT/bin/fm-attention.sh" news --asks-nothing wrap-news "Wrap news" || fail "fm-attention.sh news failed"
   assert_equals "Wrap news" "$(jq -r '.title' <<<"$(page_item "$home" "fm-news:testhome:wrap-news")")" \
     "fm-attention.sh news did not publish"
   page_env "$home" env PATH="$home/fakebin:$PATH" FM_HOME="$home" FM_STATE_OVERRIDE="$home/state" \
@@ -2541,6 +2665,10 @@ test_suite_wrote_nothing_outside_temp_quarterdeck_home() {
 
 test_flag_absent_touches_nothing
 test_hold_publishes_an_item_with_context
+test_documents_reach_the_page_and_stay
+test_picture_paths_and_missing_documents_are_refused
+test_same_named_pictures_get_distinct_names
+test_news_must_say_it_asks_nothing
 test_large_backlog_still_publishes
 test_sparse_call_says_no_more_context
 test_action_kind_and_capabilities

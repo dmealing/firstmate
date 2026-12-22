@@ -970,6 +970,27 @@ test_relaunch_of_an_exempt_lane_onto_a_counted_harness_is_deferred_at_capacity()
   pass "fm-control relaunch: an exempt-harness lane relaunched onto a counted harness at capacity is deferred"
 }
 
+# The limit on a group of worker tools is asked before the old agent is stopped,
+# so a live lane that would move onto a full tool keeps running.
+test_relaunch_onto_a_full_worker_tool_changes_nothing() {
+  local dir out rc
+  dir=$(new_case tool-cap rl-tool)
+  add_ship_task "$dir" rl-tool claude
+  mkdir -p "$dir/home/config"
+  printf 'harness/codex+agy 1\n' > "$dir/home/config/project-capacity"
+  printf 'project=%s\nkind=ship\nharness=agy\n' "$dir/other" > "$dir/home/state/holder.meta"
+  cp -p "$dir/home/data/rl-tool/brief.md" "$dir/brief.before"
+  out=$(run_control "$dir" rl-tool relaunch --harness codex --note "switching runtime"); rc=$?
+  expect_code 75 "$rc" "a relaunch onto a full worker tool was admitted"$'\n'"$out"
+  assert_contains "$out" "holder" "the deferral does not name who holds the place"
+  [ "$(cat "$dir/fake/command")" = claude ] || fail "a deferred relaunch stopped the live agent"
+  cmp -s "$dir/brief.before" "$dir/home/data/rl-tool/brief.md" || fail "a deferred relaunch changed the instructions"
+  printf 'harness/claude+agy 1\n' > "$dir/home/config/project-capacity"
+  out=$(run_control "$dir" rl-tool relaunch --note "resume the live work"); rc=$?
+  expect_code 0 "$rc" "a live lane lost the worker tool place it already held"$'\n'"$out"
+  pass "fm-control relaunch: a full worker tool limit is refused before the old agent is stopped"
+}
+
 test_relaunch_requires_a_note_for_a_ship_task() {
   local dir out rc before
   dir=$(new_case nonote rl3)
@@ -3810,6 +3831,7 @@ test_relaunch_of_a_parked_lane_is_deferred_at_capacity
 test_relaunch_of_a_parked_lane_is_deferred_while_the_project_lock_is_held
 test_relaunch_of_a_live_lane_keeps_its_place_at_capacity
 test_relaunch_of_an_exempt_lane_onto_a_counted_harness_is_deferred_at_capacity
+test_relaunch_onto_a_full_worker_tool_changes_nothing
 test_harness_switch_moves_the_record_and_clears_prior_wiring
 test_refused_relaunch_onto_polytoken_keeps_the_project_hook_layer
 test_refused_polytoken_profile_leaves_the_running_agent

@@ -2638,7 +2638,7 @@ Per-machine Cursor `cli-config.json` attribution-off is not this contract: it do
 
 The optional local, gitignored `config/project-capacity` tells Firstmate how many workers a project can run at once on this machine, for a project whose machine-local resource - a heavy test suite, a local editor stack, a device - only serves a few workers at a time.
 Without it, dispatch stays uncapped as `AGENTS.md` section 7 describes, and a surplus worker is launched only to spend full-context turns waiting for the resource.
-The file lives in the machine's root Firstmate home, so every local secondmate home reads the same limit, and it holds one line per project:
+The file lives in the machine's root Firstmate home, so every local secondmate home reads the same limit, and it holds one line per project, plus the optional worker tool lines described after the project lines:
 
 ```text
 # heavy suite serves two workers
@@ -2650,7 +2650,7 @@ A line that is only `#`, or that begins with `#` followed by whitespace, is a co
 A project name may begin with `#` when that `#` is written immediately against the rest of the name and the line ends with the project's capacity.
 A name that is `#`, or that begins with `#` and a space, cannot be declared, because that line is a comment.
 A place is held by every ship or scout with a live session on that project, other than one whose recorded harness is exempt as described below, in the root home or any local secondmate home registered under it, including one working in a separate clone of the same origin, until its ready PR is recorded or it is cleaned up; a local-only ship or a scout holds its place until cleanup.
-A worker whose recorded harness is `gemini` or `agy` runs on a separate subscription outside the worker caps, so it holds no place and its own spawn is never deferred by this cap; the exemption covers only this project cap and not lane capacity.
+A worker whose recorded harness is `gemini` or `agy` runs on a separate subscription outside the worker caps, so it holds no place and its own spawn is never deferred by this cap; the exemption covers only this project cap and not lane capacity or a worker tool limit.
 Capacity bounds live machine load, so a parked lane, whose session has exited and which keeps only its saved branch and local copy, holds no place and never blocks a new worker.
 A lane whose session cannot be proven absent still holds its place, so an uncertain read never lets the machine go over its limit.
 A lane whose task record is locked by a spawn or lifecycle action in progress, such as a launch that has not reached its session yet, and a lane that `bin/fm-control.sh relaunch` is replacing while it holds the lane's control lock also keep their place.
@@ -2665,6 +2665,20 @@ The declaration is matched by the spawning clone's directory name, so clones of 
 A clone of that origin under a different directory name finds no declaration and is not capped, though its workers are still counted as holders for a same-origin clone that is capped.
 When every place is held, `bin/fm-spawn.sh` launches nothing, creates no record, leaves the backlog item queued, prints one `deferred:` line naming the holders, and exits 75, so Firstmate dispatches the item again once a place frees.
 A malformed or unreadable file refuses every fresh ship or scout spawn until it is fixed, rather than guessing the intended limit, and so does a local home's state directory or task record that cannot be read while counting a capped project's holders.
+
+The same file can limit how many workers run at once on a group of worker tools, counted together across every project and every local home:
+
+```text
+# at most three Google workers on this machine
+harness/gemini+agy 3
+```
+
+The names after `harness/` are recorded harness names joined by `+`, and a harness may appear in only one such line.
+Without such a line there is no such limit.
+Every live ship or scout on one of those tools holds a place until its session ends, even after its PR is recorded, and a parked or uncertain lane is judged as above.
+A spawn beyond the limit is deferred with exit 75 like one beyond a project's limit.
+`bin/fm-control.sh relaunch` onto such a tool asks before it stops the old agent, so a deferral there changes nothing.
+
 Firstmate cannot see which part of a worker's life uses the resource, so the number bounds whole workers from launch to handoff, and the tightest resource every worker needs should decide it.
 [`bin/fm-project-capacity-lib.sh`](../bin/fm-project-capacity-lib.sh) owns the file format, what holds a place, and why concurrent spawns cannot both take the last one.
 

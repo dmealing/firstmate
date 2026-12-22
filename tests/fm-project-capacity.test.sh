@@ -1194,7 +1194,107 @@ test_two_decisions_cannot_both_pass_the_gate() {
   pass "two decisions cannot both take the last place"
 }
 
+register_mate() {  # <root-home> <mate-home>
+  printf '%s\n' schema=fm-secondmate-parent.v1 route=local "parent_home=$1" > "$2/.fm-secondmate-parent"
+  printf -- '- mate - a local mate (home: %s; scope: project work; projects: project; added 2026-09-01)\n' "$2" \
+    > "$1/data/secondmates.md"
+}
+
+# The machine-wide limit on a group of worker tools.
+spawn_tool() {  # <case-dir> <id> <harness> [home]
+  local pane
+  pane=$(new_worktree "$1" "$2")
+  run_spawn "$1" "${4:-$1/home}" "$pane" "$2" "$1/project" --mode no-mistakes --yolo off --harness "$3"
+}
+
+test_worker_tool_limit_spans_homes_and_projects() {
+  local case_dir home mate out rc=0 before worktrees
+  case_dir=$(make_case tool-limit task-c task-d)
+  home="$case_dir/home"
+  mate="$case_dir/mate-home"
+  make_home "$mate"
+  register_mate "$home" "$mate"
+  declare_capacity "$home" "project 1" "harness/gemini+agy 3"
+  write_live "$home" live-a "$case_dir/project" "harness=gemini"
+  write_live "$mate" live-b "$case_dir/other-project" "harness=agy" "pr=https://example.test/pull/1"
+  write_live "$mate" live-c "$case_dir/project" "harness=gemini"
+  before=$(call_count "$case_dir")
+  new_worktree "$case_dir" task-c >/dev/null
+  worktrees=$(worktree_list "$case_dir")
+  out=$(run_spawn "$case_dir" "$home" "$case_dir/wt-task-c" task-c "$case_dir/project" --mode no-mistakes --yolo off --harness gemini) || rc=$?
+  expect_code "$DEFER_EXIT" "$rc" "a fourth Google worker was not deferred: $out"
+  assert_contains "$out" "deferred:" "the refusal is not a deferral"
+  assert_contains "$out" "live-b" "the refusal does not name a holder in another home"
+  assert_nothing_created "$case_dir" "$home" task-c "$before" "$worktrees"
+  rc=0
+  out=$(spawn_tool "$case_dir" task-d codex) || rc=$?
+  expect_code 0 "$rc" "the limit bound a worker on another tool: $out"
+  park_shell "$case_dir" live-c
+  rc=0
+  out=$(run_spawn "$case_dir" "$home" "$case_dir/wt-task-c" task-c "$case_dir/project" --mode no-mistakes --yolo off --harness gemini) || rc=$?
+  assert_not_contains "$out" "deferred:" "a worker whose session ended still held a place"
+  pass "a worker tool limit counts live workers across homes and projects"
+}
+
+test_worker_tool_limit_is_opt_in() {
+  local case_dir home out rc=0
+  case_dir=$(make_case tool-undeclared task-c)
+  home="$case_dir/home"
+  declare_capacity "$home" "project 1"
+  write_live "$home" live-a "$case_dir/project" "harness=gemini"
+  write_live "$home" live-b "$case_dir/project" "harness=agy"
+  out=$(spawn_tool "$case_dir" task-c gemini) || rc=$?
+  expect_code 0 "$rc" "an undeclared worker tool limit stopped a spawn: $out"
+  pass "without a declaration no worker tool limit applies"
+}
+
+test_worker_tool_limit_refuses_a_malformed_line() {
+  local case_dir home out line rc
+  case_dir=$(make_case tool-malformed task-c)
+  home="$case_dir/home"
+  for line in "harness/ 3" "harness/gemini++agy 3" "harness/Gemini 3" "harness/gemini+gemini 3"; do
+    declare_capacity "$home" "$line"
+    rc=0
+    out=$(run_spawn "$case_dir" "$home" "$case_dir/project" task-c "$case_dir/project" --mode no-mistakes --yolo off) || rc=$?
+    expect_code 1 "$rc" "'$line' was accepted: $out"
+    assert_contains "$out" "line 1" "the refusal of '$line' does not name the line"
+  done
+  pass "a malformed worker tool limit refuses every spawn"
+}
+
+test_worker_tool_limit_admits_one_of_two_homes() {
+  local case_dir home mate out rc=0 first i
+  case_dir=$(make_case tool-race task-a)
+  home="$case_dir/home"
+  mate="$case_dir/mate-home"
+  make_home "$mate" task-b
+  register_mate "$home" "$mate"
+  declare_capacity "$home" "harness/codex 1"
+  new_worktree "$case_dir" task-a >/dev/null
+  new_worktree "$case_dir" task-b >/dev/null
+  FM_FAKE_HOLD="$case_dir/hold" run_spawn "$case_dir" "$home" "$case_dir/wt-task-a" task-a "$case_dir/project" \
+    --mode no-mistakes --yolo off > "$case_dir/first.out" &
+  first=$!
+  i=0
+  while [ ! -f "$case_dir/hold.reached" ]; do
+    i=$((i + 1))
+    [ "$i" -lt 400 ] || fail "the first spawn never reached its launch: $(cat "$case_dir/first.out")"
+    sleep 0.05
+  done
+  # The second home uses another project, so only the machine-wide lock stands between them.
+  ( sleep 1; : > "$case_dir/hold.release" ) &
+  out=$(run_spawn "$case_dir" "$mate" "$case_dir/wt-task-b" task-b "$case_dir/other-project" --mode no-mistakes --yolo off) || rc=$?
+  wait "$first" || fail "the first spawn failed: $(cat "$case_dir/first.out")"
+  expect_code "$DEFER_EXIT" "$rc" "two homes both took the last place: $out"
+  assert_contains "$out" "task-a" "the second home did not see the first one's worker"
+  pass "two homes cannot both take the last place of a worker tool limit"
+}
+
 test_undeclared_capacity_keeps_dispatch_uncapped
+test_worker_tool_limit_spans_homes_and_projects
+test_worker_tool_limit_is_opt_in
+test_worker_tool_limit_refuses_a_malformed_line
+test_worker_tool_limit_admits_one_of_two_homes
 test_available_capacity_admits_the_worker
 test_exhausted_capacity_defers_without_leaving_anything_behind
 test_spaced_project_name_is_declared

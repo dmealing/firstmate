@@ -4845,6 +4845,19 @@ if [ "$SPAWN_CAPACITY_ADMIT" -eq 1 ]; then
   fi
   SPAWN_PROJECT_CAPACITY_ANY=$FM_PROJECT_CAPACITY_ANY
 fi
+SPAWN_LANE_GATE=0
+if [ "$RELAUNCH" -eq 0 ] && [ "$KIND" != secondmate ] && [ -e "$CONFIG/lane-capacity" ] &&
+  FM_HOME=$FM_HOME FM_STATE_OVERRIDE=$STATE FM_CONFIG_OVERRIDE=$CONFIG \
+    "$SCRIPT_DIR/fm-capacity.sh" --spawn-gate-enabled </dev/null 2>/dev/null; then
+  SPAWN_LANE_GATE=1
+fi
+if [ "$SPAWN_LANE_GATE" -eq 1 ] || { [ "$SPAWN_CONTROL_PARENT" -ne 1 ] &&
+  { fm_start_gate_applies || { [ "$KIND" != secondmate ] && fm_harness_limit_for "$HARNESS"; }; }; }; then
+  fm_start_gate_lock "$FM_HOME" \
+    || spawn_defer "deferred: another start on this machine held the lane admission lock too long; task $ID was not launched and stays as it was - dispatch it again"
+  SPAWN_LANE_ADMISSION_LOCK=$FM_START_GATE_LOCK
+  SPAWN_LANE_ADMISSION_LOCK_HELD=1
+fi
 if [ "$SPAWN_CAPACITY_ADMIT" -eq 1 ] &&
   if [ "$RELAUNCH" -eq 0 ]; then
     [ "$BACKEND" != orca ] || [ -n "$SPAWN_PROJECT_CAPACITY_ANY" ]
@@ -4889,22 +4902,11 @@ if [ -n "$SPAWN_PROJECT_CAPACITY" ]; then
 fi
 # Lane capacity admission (opt-in; bin/fm-capacity.sh owns the verdict and
 # --spawn-gate exits 0 unless config/lane-capacity declares admit-spawns). A
-# fresh ship or scout asks it under one machine-wide lane-admission lock in the
-# local root home, held until the task record is published, so two spawns on
-# this machine can never take the same open lane. A deferral leaves the task
-# exactly as queued as it was, like a project-capacity deferral.
-if [ "$RELAUNCH" -eq 0 ] && [ "$KIND" != secondmate ] && [ -e "$CONFIG/lane-capacity" ] &&
-  FM_HOME=$FM_HOME FM_STATE_OVERRIDE=$STATE FM_CONFIG_OVERRIDE=$CONFIG \
-    "$SCRIPT_DIR/fm-capacity.sh" --spawn-gate-enabled </dev/null 2>/dev/null; then
-  SPAWN_LANE_ROOT=$(fm_firstmate_root_home "$FM_HOME") || {
-    echo "error: could not resolve the root Firstmate home that holds the lane admission lock for $FM_HOME" >&2
-    exit 1
-  }
-  SPAWN_LANE_ADMISSION_LOCK="$SPAWN_LANE_ROOT/state/.lane-admission.lock"
-  if ! fm_lock_acquire_wait_max "$SPAWN_LANE_ADMISSION_LOCK" 120; then
-    spawn_defer "deferred: another spawn on this machine held the lane admission lock for 120 s; task $ID was not launched and its backlog item stays queued - dispatch it again"
-  fi
-  SPAWN_LANE_ADMISSION_LOCK_HELD=1
+# fresh ship or scout asks it under the machine-wide lane-admission lock, held
+# until the task record is published, so two spawns on this machine can never
+# take the same open lane. A deferral leaves the task exactly as queued as it
+# was, like a project-capacity deferral.
+if [ "$SPAWN_LANE_GATE" -eq 1 ]; then
   SPAWN_LANE_RC=0
   FM_HOME=$FM_HOME FM_STATE_OVERRIDE=$STATE FM_CONFIG_OVERRIDE=$CONFIG \
     "$SCRIPT_DIR/fm-capacity.sh" --spawn-gate </dev/null || SPAWN_LANE_RC=$?
@@ -4919,16 +4921,26 @@ if [ "$RELAUNCH" -eq 0 ] && [ "$KIND" != secondmate ] && [ -e "$CONFIG/lane-capa
       ;;
   esac
 fi
+# Worker tool limit (bin/fm-project-capacity-lib.sh): counted under the same
+# machine-wide lock, held until the record is published, so two homes cannot both
+# take the last place. bin/fm-control.sh relaunch asked it before it stopped the
+# old agent.
+if [ "$KIND" != secondmate ] && [ "$SPAWN_CONTROL_PARENT" -ne 1 ] && fm_harness_limit_for "$HARNESS"; then
+  SPAWN_HARNESS_LIMIT_RC=0
+  fm_harness_limit_admits "$STATE" "$ID" || SPAWN_HARNESS_LIMIT_RC=$?
+  case "$SPAWN_HARNESS_LIMIT_RC" in
+    0) ;;
+    1) spawn_defer "deferred: $FM_HARNESS_LIMIT_REASON; task $ID was not launched and stays as it was - dispatch it again once one of them exits or is cleaned up" ;;
+    *)
+      echo "error: spawn refused: the workers on $HARNESS cannot all be counted for their limit ($FM_PROJECT_CAPACITY_ERROR)" >&2
+      exit 1
+      ;;
+  esac
+fi
 # A dispatcher decision passes the home's own start gate here
 # (bin/fm-start-gate-lib.sh). bin/fm-control.sh relaunch asked it before it
 # stopped the old agent, and holds the lock until this script returns.
 if fm_start_gate_applies && [ "$SPAWN_CONTROL_PARENT" -ne 1 ]; then
-  if [ "$SPAWN_LANE_ADMISSION_LOCK_HELD" -ne 1 ]; then
-    fm_start_gate_lock "$FM_HOME" \
-      || spawn_defer "deferred: another start on this machine held the lane admission lock too long; task $ID was not launched and its backlog item stays queued - dispatch it again"
-    SPAWN_LANE_ADMISSION_LOCK=$FM_START_GATE_LOCK
-    SPAWN_LANE_ADMISSION_LOCK_HELD=1
-  fi
   fm_start_gate_check "$FM_ROOT" "$FM_HOME" fm-spawn.sh "${SPAWN_ARGV[@]}" \
     || spawn_defer "deferred: this home's start gate refused task $ID, which was not launched and stays queued: $FM_START_GATE_REASON"
 fi

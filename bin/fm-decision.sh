@@ -14,7 +14,9 @@
 #   machine's decision slots and the task's lease, or leaves with nothing
 #   changed; counts the attempt; drains the event's own rows; runs one engine
 #   conversation; and writes outcome.json. A conversation that ends without a
-#   usable DECISION line is started once more, and told so, on the next run.
+#   usable DECISION line is started once more, and told what was wrong, on the
+#   next run. Words for the captain that do not say what they ask (`asks`) are
+#   unusable, and so is a question the hold tool would refuse.
 #   After the second the outcome is `failed`, which the captain is shown.
 #   A conversation stopped at its bound on model calls gets one more call, to
 #   say what it did and what is left.
@@ -29,12 +31,25 @@
 #   every answer (fm_decision_tell_tagged in bin/fm-decision-lib.sh).
 #
 # SETTLE, in this order, each step safe to repeat after a crash:
-#   follow-ups, news for the captain, the outcome store, the journal line
-#   (`decision.made` in the fleet ledger), the task's status cursor, the queue
-#   acknowledgement, and last the removal of the record. The acknowledgement is
-#   never reached without the journal line.
+#   follow-ups, the answer to each captain inbox note, news or a question for the
+#   captain, the
+#   outcome store, the journal line (`decision.made` in the fleet ledger), the
+#   task's status cursor, the queue acknowledgement, and last the removal of the
+#   record. The acknowledgement is never reached without the journal line.
+#   A note's answer is the decision's `captain` words, or its summary when it has
+#   none, published with `fm-inbox.sh reply`; then the note is acknowledged. A
+#   reply the decision published itself stands. A note that cannot be answered
+#   keeps its event, which is tried again. Words a reply already carries to the
+#   captain are not sent as news too.
+#   Words that ask something are never news: this script holds the question with
+#   its options, on the task it names, or as a captain item of its own when that
+#   task is closed or already holds one, or none is named. A question the
+#   conversation held itself is not held again, and one an open call from the same
+#   origin already asks is journaled as `already asked: <task>`. A question that
+#   could not be held is kept and tried again like undelivered news.
 #
-# flush  Send the news Quarterdeck has not taken yet (state/dispatch/outbox/).
+# flush  Send the news Quarterdeck has not taken yet and hold the questions not
+#        held yet (state/dispatch/outbox/).
 #
 # Settings: FM_DISPATCHER_SLOTS (default 4) decisions at once on this machine,
 # counted in FM_DISPATCHER_SLOT_DIR (default: this user's runtime directory);
@@ -70,13 +85,84 @@ send_news() {  # <outbox-file>
   [ -e "$CONFIG/quarterdeck" ] || [ -e "$CONFIG/attention-ledger" ] || return 1
   id=${1##*/}; id=${id%.json}
   title=$(jq -r '.title' "$1") && [ -n "$title" ] || return 1
-  jq -r '.body' "$1" | "$SCRIPT_DIR/fm-quarterdeck.sh" news "$id" "$title" >/dev/null 2>&1 && rm -f "$1"
+  jq -r '.body' "$1" | "$SCRIPT_DIR/fm-quarterdeck.sh" news --asks-nothing "$id" "$title" >/dev/null 2>&1 && rm -f "$1"
+}
+
+hold_tool() { "$SCRIPT_DIR/fm-captain-hold.sh" "$@"; }
+
+# Set HOLD_ARGS to what holds the question in <json>, {title, body, asks}.
+question_args() {  # <json>
+  local line
+  HOLD_ARGS=(--needs decision --new-question
+    --reason "$(jq -r '.asks.question as $q | if .body | contains($q) then .body else .body + "\n\n" + $q end' <<< "$1")"
+    --recommend "$(jq -r '.asks.recommend' <<< "$1")")
+  while IFS= read -r line; do HOLD_ARGS+=(--option "$line"); done < <(jq -r '.asks.options[] | .choice + " => " + .consequence' <<< "$1")
+  while IFS= read -r line; do HOLD_ARGS+=(--document "$line"); done < <(jq -r '.asks.documents[]' <<< "$1")
+}
+
+# Hold one question of the outbox. `target` is on record while the hold runs, so
+# a run killed in between repeats that hold and never opens a second one.
+hold_question() {  # <outbox-file>
+  local item id own task target origin error rc
+  local -a more=()
+  item=$(cat "$1") && [ -n "$item" ] || return 1
+  id=${1##*/}; id=${id%.json}; own="ask-$id"
+  task=$(jq -r '.asks.task' <<< "$item"); target=$(jq -r '.target // ""' <<< "$item")
+  origin=$task
+  [ -n "$origin" ] || origin=$(jq -r '.task | if . == "-" then "" else . end' <<< "$item")
+  # A second mate asks about many things, so it is no question's origin.
+  if [ -n "$origin" ] && grep -q '^kind=secondmate$' "$STATE/$origin.meta" 2>/dev/null; then
+    [ "$task" != "$origin" ] || task=
+    origin=
+  fi
+  if [ -z "$target" ]; then
+    target=$own
+    if [ -n "$task" ]; then
+      hold_tool open "$task" --distinguish-absent >/dev/null 2>&1
+      case "$?" in
+        0) more=(--separate-question) ;;
+        1) "$SCRIPT_DIR/fm-tasks-axi.sh" show "$task" 2>/dev/null | grep -q '^ *state: done$' || target=$task ;;
+        3) ;;
+        *) return 1 ;;
+      esac
+    fi
+    jq -c --arg t "$target" '.target = $t' <<< "$item" > "$1.tmp" && mv -f "$1.tmp" "$1" || return 1
+  fi
+  question_args "$item"
+  [ "$target" != "$own" ] || more+=(--title "$(jq -r '.title' <<< "$item")")
+  [ -z "$origin" ] || more+=(--origin "$origin")
+  error=$(hold_tool hold "$target" "${HOLD_ARGS[@]}" "${more[@]+"${more[@]}"}" 2>&1 >/dev/null); rc=$?
+  if [ "$rc" = 3 ]; then
+    if ! fm_dispatch_journaled "$STATE" "$id.asked"; then
+      jq -cn --arg id "$id.asked" --arg s "$(sed -n 's/.*\(already asked: [^ ]*\).*/\1/p' <<< "$error" | head -n 1)" \
+        '{event: $id, verdict: "routine", summary: $s, started: []}' \
+        | "$SCRIPT_DIR/fm-fleet-ledger.sh" decision_made "${origin:--}" || return 1
+    fi
+    rc=0
+  fi
+  [ "$rc" != 0 ] || { rm -f "$1"; return 0; }
+  printf 'fm-decision: question %s was not held: %s\n' "$id" "$error" >&2
+  jq -c 'del(.target)' <<< "$item" > "$1.tmp" && mv -f "$1.tmp" "$1"
+  return 1
+}
+
+# Deliver one outbox file: news to Quarterdeck, a question to the hold tool.
+deliver() {  # <outbox-file>
+  local rc lock
+  jq -e 'has("asks")' "$1" >/dev/null 2>&1 || { send_news "$1"; return; }
+  lock="$OUTBOX/.${1##*/}.lock"
+  fm_lock_try_acquire "$lock" || return 1
+  if [ -f "$1" ]; then hold_question "$1"; rc=$?; else rc=0; fi
+  fm_lock_release "$lock"
+  return "$rc"
 }
 
 case "${1:-}:$#" in
   flush:1)
-    for f in "$OUTBOX"/*.json; do [ ! -f "$f" ] || send_news "$f" || exit 1; done
-    exit 0
+    # One that cannot be delivered does not keep the others back.
+    rc=0
+    for f in "$OUTBOX"/*.json; do [ ! -f "$f" ] || deliver "$f" || rc=1; done
+    exit "$rc"
     ;;
   run:2) case "$2" in ''|.*|*[!A-Za-z0-9._-]*) usage >&2; exit 2 ;; esac ;;
   -h:*|--help:*) usage; exit 0 ;;
@@ -157,6 +243,9 @@ capture_lines() {
   status_new_lines_since_cursor "$STATUS_FILE" "$end" > "$DIR/lines" 2>/dev/null || tail -n 1 "$STATUS_FILE" > "$DIR/lines"
 }
 
+# The captain inbox notes this event is about.
+note_ids() { cut -f4 "$DIR/queue" | sed -n 's/^inbox:\([A-Za-z0-9-]*\)$/\1/p' | sort -u; }
+
 event_text() {
   local id
   cut -f3- "$DIR/queue" | awk -F '\t' '{ print "- " $1 " " $2 ": " $3 }' | fm_decision_lines 2000 "$DIR/queue"
@@ -164,14 +253,17 @@ event_text() {
   # A captain note's wake carries only its first words.
   while IFS= read -r id; do
     [ -f "$STATE/inbox/$id.note" ] || continue
-    printf 'Captain inbox note %s, in full. Once handled: bin/fm-inbox.sh drain --ack %s\n' "$id" "$id"
+    printf 'Captain inbox note %s, in full. Your DECISION line is published as the reply to it, and the note is then acknowledged for you.\n' "$id"
     awk 'found { print; next } /^--$/ { found = 1 }' "$STATE/inbox/$id.note" | fm_decision_lines 2000 "$STATE/inbox/$id.note" '  '
-  done < <(cut -f4 "$DIR/queue" | sed -n 's/^inbox:\([A-Za-z0-9-]*\)$/\1/p')
+  done < <(note_ids)
   while IFS= read -r id; do
     printf 'Follow-up left by an earlier decision, now due: %s\n' "$("$SCRIPT_DIR/fm-followup.sh" text "$id")"
   done < "$DIR/follow-ups"
   if [ "$ATTEMPT" -gt 1 ]; then
     printf 'This event was started once before and that conversation ended without a decision. It may already have acted: check before you repeat anything.\n'
+  fi
+  if [ -s "$DIR/unusable" ]; then
+    printf 'Its DECISION line could not be used: %s\n' "$(cat "$DIR/unusable")"
   fi
   if [ -s "$DIR/tried" ]; then
     printf 'An earlier conversation on this event ran these commands and then ended without a decision. The journal has them; say in your summary what they left done:\n'
@@ -231,6 +323,21 @@ add_go_live() {
   printf '%s\n' "$out"
 }
 
+# Whether the DECISION line can be used, leaving what is wrong in `unusable`.
+usable() {
+  local problem question
+  problem=$(fm_decision_problem "$DIR/result.json")
+  if [ -z "$problem" ]; then
+    question=$(fm_decision_parse "$DIR/result.json" | jq -c 'select(.asks | type == "object") | {body: .captain, asks}')
+    [ -n "$question" ] || return 0
+    question_args "$question"
+    problem=$(hold_tool hold "ask-$ID" "${HOLD_ARGS[@]}" --check 2>&1 >/dev/null) && return 0
+    problem="its question cannot be held as asked (pictures go in \`asks.documents\`): $problem"
+  fi
+  printf '%s\n' "$problem" > "$DIR/unusable"
+  return 1
+}
+
 decide() {
   local rc session model
   fm_dispatch_journal_try "$DIR" || exit 1
@@ -258,6 +365,7 @@ decide() {
   model=$(fm_dispatcher_model "$CONFIG")
   fm_decision_engine_limits
   fm_dispatch_put "$DIR/attempts" "$ATTEMPT" || exit 1
+  rm -f "$DIR/unusable"
   export FM_SUPERVISION_ENGINE_STREAM="$DIR/stream"
   : > "$DIR/stream" && fm_dispatch_put "$DIR/try" "$session" || exit 1
   fm_supervision_engine_turn claude "$model" "$DIR/prompt" "$DIR/message" "$session" new \
@@ -271,7 +379,7 @@ decide() {
       "${FM_DECISION_TIMEOUT:-1200}" "$DIR/result.json" "$DIR/errors" "$DIR/engine-pid"
     rc=$?
   fi
-  if fm_decision_parse "$DIR/result.json" | fm_decision_tell_tagged "$DIR/lines" | add_go_live | write_outcome; then
+  usable && if fm_decision_parse "$DIR/result.json" | fm_decision_tell_tagged "$DIR/lines" | add_go_live | write_outcome; then
     rm -f "$STATE/dispatch/engine-failures"
     log_turn handled "$rc"
     return 0
@@ -328,13 +436,75 @@ if ! done_step follow-ups; then
   mark_step follow-ups
 fi
 
+note_file() {  # <note-id>
+  local file
+  for file in "$STATE/inbox/$1.note" "$STATE/inbox/handled/$1.note"; do
+    [ ! -f "$file" ] || { printf '%s\n' "$file"; return 0; }
+  done
+  return 1
+}
+
+answer_notes() {
+  local id error
+  while IFS= read -r id; do
+    note_file "$id" >/dev/null || continue
+    if [ ! -f "$STATE/inbox/.replies/$id" ]; then
+      error=$(outcome 'if .captain != "" then .captain elif .summary != "" then .summary else "Handled; nothing to report." end' \
+        | "$SCRIPT_DIR/fm-inbox.sh" reply "$id" - 2>&1 >/dev/null) || { echo "fm-decision: note $id was not answered: $error" >&2; return 1; }
+      crash_point replied
+    fi
+    error=$("$SCRIPT_DIR/fm-inbox.sh" drain --ack "$id" 2>&1 >/dev/null) \
+      || { echo "fm-decision: note $id was not acknowledged: $error" >&2; return 1; }
+  done < <(note_ids)
+}
+
+# Whether replies already bring the captain's words to the captain: every row is
+# a note, and its reply holds them. Only two kinds of reply are known to reach the
+# captain: one to a note with no request id, which the Work screen shows, and one
+# to a topic note, which that topic's session reads.
+replies_tell_captain() {
+  local id file request words
+  ! cut -f4 "$DIR/queue" | grep -qv '^inbox:[A-Za-z0-9-]*$' || return 1
+  words=$(outcome .captain)
+  while IFS= read -r id; do
+    file=$(note_file "$id") && [ -f "$STATE/inbox/.replies/$id" ] || return 1
+    request=$(sed -n '/^--$/q; s/^request_id=//p' "$file")
+    case "$request" in ''|topic.*) ;; *) return 1 ;; esac
+    case "$(sed '1,/^--$/d' "$STATE/inbox/.replies/$id")" in *"$words"*) ;; *) return 1 ;; esac
+  done < <(note_ids)
+}
+
+if ! done_step reply; then
+  answer_notes || { fm_dispatch_put "$DIR/not-before" "$(( $(date +%s) + ${FM_DECISION_RETRY_SECS:-30} ))"; exit 1; }
+  mark_step reply
+fi
+
+# Whether this event's conversation held the question itself: a hold it ran is
+# open, on the task the question names when it names one.
+question_held() {
+  local named id
+  named=$(outcome .asks.task)
+  while IFS= read -r id; do
+    if { [ -z "$named" ] || [ "$named" = "$id" ]; } && hold_tool open "$id" >/dev/null 2>&1; then return 0; fi
+  done < <({ cat "$DIR/tried" 2>/dev/null; fm_supervision_engine_commands "$DIR/stream" | jq -r '.[] | gsub("\n"; " ")'; } \
+    | grep -v '(ended with an error)$' | grep -oE 'fm-captain-hold\.sh["'\'']? +hold +["'\'']?[A-Za-z0-9._-]+' | sed 's/.*[^A-Za-z0-9._-]//' | sort -u)
+  return 1
+}
+
 if ! done_step news; then
-  if [ -n "$(outcome .captain)" ]; then
+  if [ "$(outcome '.asks | type')" = object ]; then
+    if ! question_held; then
+      fm_dispatch_news "$STATE" "$ID" "$(outcome .asks.question)" "$(outcome .captain)" \
+        "$(jq -c --arg task "$TASK" '{asks, task: $task}' "$DIR/outcome.json")" || exit 1
+    elif [ -n "$(outcome '.tagged // ""')" ]; then
+      fm_dispatch_news "$STATE" "$ID" "$(outcome .summary)" "$(outcome .tagged)" || exit 1
+    fi
+  elif [ -n "$(outcome .captain)" ] && ! replies_tell_captain; then
     fm_dispatch_news "$STATE" "$ID" "$(outcome '.title // .summary')" "$(outcome .captain)" || exit 1
   fi
   mark_step news
 fi
-[ ! -f "$OUTBOX/$ID.json" ] || send_news "$OUTBOX/$ID.json" || true
+[ ! -f "$OUTBOX/$ID.json" ] || deliver "$OUTBOX/$ID.json" || true
 
 if [ "$VERDICT" != recorded ]; then
   if ! done_step store; then

@@ -474,7 +474,7 @@ status() {
   for dir in "$DISPATCH/outbox"/*.json; do [ ! -f "$dir" ] || waiting=$((waiting + 1)); done
   printf 'watcher: %s\n' "$(if fm_dispatch_process_live "$DISPATCH/watcher"; then echo running; else echo 'not running'; fi)"
   printf 'events: %s, decisions running: %s, queued wakes: %s\n' "$events" "$live" "$(grep -c . "$STATE/.wake-queue" 2>/dev/null || true)"
-  printf 'news not delivered yet: %s, follow-ups waiting: %s\n' "$waiting" "$("$SCRIPT_DIR/fm-followup.sh" list | grep -c . || true)"
+  printf 'news or questions not delivered yet: %s, follow-ups waiting: %s\n' "$waiting" "$("$SCRIPT_DIR/fm-followup.sh" list | grep -c . || true)"
   ! fm_dispatch_engine_down "$STATE" || printf 'decisions are failing: the engine has not answered the last three tries\n'
   fm_dispatcher_owns "$STATE" "$CONFIG"
 }

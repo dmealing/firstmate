@@ -24,10 +24,11 @@
 #     unresolved_blocker_ids, captain_actionable, hold_set, hold_age_days,
 #     and hold_bucket fields, plus hold_needs (decision, action, or null) and
 #     hold_options (a list of strings) and hold_option_consequences (a list
-#     parallel to hold_options, possibly empty) read from the `Captain hold
-#     needs:`, `Captain hold options:`, and `Captain hold consequences:` body
-#     lines bin/fm-captain-hold.sh writes, plus hold_note (the first other body
-#     line, or null) and hold_recommendation (the first `Recommendation:` line,
+#     parallel to hold_options, possibly empty) and hold_documents (a list of
+#     `<type>:<label>=<source>` strings) read from the `Captain hold needs:`,
+#     `options:`, `consequences:`, and `documents:` body lines
+#     bin/fm-captain-hold.sh writes, plus hold_note (the first other body line,
+#     or null) and hold_recommendation (the first `Recommendation:` line,
 #     or null). All look only above the body's first resolution record so an
 #     earlier lifecycle's values never leak into a new hold, and the last two
 #     also stop at the first reconcile note.
@@ -576,6 +577,12 @@ backlog_json() (  # [<backlog-path>] - defaults to this home's $BACKLOG
               | if $consequences == null then []
                 else ((try ($consequences | fromjson) catch []) as $parsed
                   | if ($parsed | type) == "array" then [$parsed[] | if type == "string" then . else "" end] else [] end)
+                end)
+          | .hold_documents = (([$current[] | cap(.; "^Captain hold documents:[[:space:]]*(?<v>\\[.*\\])$")
+                               | select(. != null)] | .[0]) as $documents
+              | if $documents == null then []
+                else ((try ($documents | fromjson) catch []) as $parsed
+                  | if ($parsed | type) == "array" then [$parsed[] | select(type == "string")] else [] end)
                 end)
           | ($current[:([range(0; $current | length) as $i
                 | select($current[$i] | test("^Captain hold reconciled: ")) | $i][0]

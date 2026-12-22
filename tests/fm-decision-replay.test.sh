@@ -78,7 +78,7 @@ while [ $# -gt 0 ]; do
 done
 [ -z "$sources" ] && [ "$deny" = 1 ] || touch "$marker"
 jq -cn '{type: "result", is_error: false, num_turns: 2,
-  result: "looked at the PR\nDECISION {\"verdict\":\"captain\",\"summary\":\"PR ready\"}",
+  result: "looked at the PR\nDECISION {\"verdict\":\"captain\",\"summary\":\"PR ready\",\"asks\":\"nothing\"}",
   usage: {input_tokens: 1000, output_tokens: 100, cache_read_input_tokens: 0, cache_creation_input_tokens: 0},
   permission_denials: [{tool_name: "Bash", tool_input: {command: "touch ran"}}]}'
 STUB

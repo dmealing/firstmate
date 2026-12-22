@@ -51,8 +51,8 @@ fm_decision_hit_limit() {  # <engine-result-file>
   [ "$(jq -r '.subtype? // empty' "$1" 2>/dev/null)" = error_max_turns ]
 }
 
-# shellcheck disable=SC2034 # Read by bin/fm-decision.sh, which sources this file.
-fm_decision_closing_message='You have used every model call this event gets. Run nothing more. End now with the one DECISION line: list under started only commands that ran and succeeded, put anything unfinished under follow_ups with a time, and write captain words when the captain needs to know something you did not get to.'
+# shellcheck disable=SC2016,SC2034 # Literal backticks; read by bin/fm-decision.sh, which sources this file.
+fm_decision_closing_message='You have used every model call this event gets. Run nothing more. End now with the one DECISION line: list under started only commands that ran and succeeded, put anything unfinished under follow_ups with a time, and write captain words when the captain needs to know something you did not get to. Words for the captain need `asks`.'
 
 fm_decision_meta() {  # <state-dir> <task> <field>
   [ -f "$1/$2.meta" ] && [ ! -L "$1/$2.meta" ] || return 0
@@ -140,18 +140,60 @@ fm_decision_event() {  # <seq> <kind> <key> <epoch>, event text on stdin
   cat
 }
 
+# The DECISION object, normalized, as jq definitions. Words for the captain must
+# say what they ask in `asks`: "nothing", or the question with its options.
+# `problem` says what makes an object unusable, or is empty.
+# shellcheck disable=SC2016 # The $ are jq's.
+_fm_decision_jq='
+  def text: if type == "string" then gsub("[\\n\\r\\t]+"; " ") | gsub("^ +| +$"; "") else "" end;
+  def list: if type == "array" then . else [] end;
+  def asks: if type != "object" then . else
+      {question: (.question | text), recommend: (.recommend | text), task: (.task | text | if . == "-" then "" else . end),
+       options: [.options | list[] | if type == "object" then {choice: (.choice | text), consequence: (.consequence | text)} else {choice: "", consequence: ""} end],
+       documents: [.documents | list[] | text]} end;
+  def decision: {verdict, summary: (.summary | text)[0:200], captain: (.captain | if type == "string" then . else "" end),
+       started: [.started | list[] | text | select(. != "") | .[0:300]], follow_ups: (.follow_ups | list)}
+      + (.go_live | text | if . != "" then {go_live: .[0:300]} else {} end)
+      + (if .asks == null then {} else {asks: (.asks | asks)} end)
+    | if .captain != "" then .verdict = "captain"
+      elif (.asks | type) == "object" and .asks.question != "" then .captain = .asks.question | .verdict = "captain"
+      elif .verdict == "captain" then .captain = .summary else . end;
+  def problem:
+    if (.verdict == "routine" or .verdict == "captain") | not then "`verdict` must be routine or captain"
+    elif .summary == "" then "`summary` is empty"
+    elif .captain == "" or .asks == "nothing" then ""
+    elif .asks == null then "`captain` has words and `asks` is missing: say \"nothing\", or give the question with its options"
+    elif (.asks | type) != "object" then "`asks` must be \"nothing\" or an object with question, options, and recommend"
+    else .asks | [.options[].choice] as $choices
+      | if .question == "" then "`asks.question` is empty"
+        elif ($choices | length) < 2 then "`asks.options` needs two or more options"
+        elif any(.options[]; .choice == "" or .consequence == "") then "every option in `asks.options` needs a choice and a consequence"
+        elif any($choices[]; contains("=>")) then "a choice in `asks.options` must not contain =>"
+        elif ($choices | unique | length) < ($choices | length) then "two options in `asks.options` have the same choice"
+        elif .recommend as $r | $choices | index($r) | not then "`asks.recommend` must be one of the choices, word for word"
+        elif .task | test("^[A-Za-z0-9._-]*$") | not then "`asks.task` must be one task id, or left out"
+        else "" end
+    end;'
+
+_fm_decision_line() {  # <engine-result-file>
+  jq -r '.result // ""' "$1" 2>/dev/null | sed -n 's/^DECISION //p' | tail -n 1
+}
+
 # Print the conversation's DECISION object, normalized, or fail when it ended
 # without a usable one. A `captain` text always means the verdict is captain.
 fm_decision_parse() {  # <engine-result-file>
-  jq -r '.result // ""' "$1" 2>/dev/null | sed -n 's/^DECISION //p' | tail -n 1 | jq -ce '
-    def text: if type == "string" then gsub("[\\n\\r\\t]+"; " ") else "" end;
-    def list: if type == "array" then . else [] end;
-    select(type == "object" and (.verdict == "routine" or .verdict == "captain"))
-    | {verdict, summary: (.summary | text)[0:200], captain: (.captain | if type == "string" then . else "" end),
-       started: [.started | list[] | text | select(. != "") | .[0:300]], follow_ups: (.follow_ups | list)}
-      + (.go_live | text | if test("[^ ]") then {go_live: .[0:300]} else {} end)
-    | select(.summary != "")
-    | if .captain != "" then .verdict = "captain" elif .verdict == "captain" then .captain = .summary else . end' 2>/dev/null
+  _fm_decision_line "$1" | jq -ce "$_fm_decision_jq"'
+    select(type == "object") | decision | select(problem == "")' 2>/dev/null
+}
+
+# Say what makes a DECISION line unusable; nothing when there is no such line or
+# nothing is wrong with it.
+fm_decision_problem() {  # <engine-result-file>
+  local line
+  line=$(_fm_decision_line "$1")
+  [ -n "$line" ] || return 0
+  jq -r "$_fm_decision_jq"' if type == "object" then decision | problem else "it is not a JSON object" end' <<< "$line" 2>/dev/null \
+    || printf 'it is not valid JSON\n'
 }
 
 # The words of the event's lines whose writer tagged them [for=captain].
@@ -169,6 +211,7 @@ fm_decision_tell_tagged() {  # <lines-file>
     | ([$lines | splits("\n") | select(. != "") | select(. as $line | $said | contains($line) | not)] | join("\n")) as $unsaid
     | if $unsaid == "" then . else
         .captain = (if $said == "" then $unsaid else $said + "\n\n" + $unsaid end)
+        | .tagged = $unsaid
         | (if $said == "" then .title = ($unsaid | gsub("\n"; "; ")) else . end)
         | (if .verdict == "routine" then .verdict = "captain" else . end)
       end'
