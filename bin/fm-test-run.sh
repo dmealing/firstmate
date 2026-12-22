@@ -75,7 +75,7 @@
 #   --per-script-timeout-secs N
 #                   terminate a script that runs longer than N seconds and
 #                   record it as exit 124 (0 disables, the default). The
-#                   --changed and --touched apply 1500s automatically, above the current
+#                   --changed and --touched apply 2100s automatically, above the current
 #                   slowest CI hint with margin; exceeding it becomes a bounded
 #                   failure, not proof of a hang. --max-wall-ms is checked
 #                   after the run and so cannot catch a hang on its own.
@@ -111,7 +111,8 @@
 # Exit status is non-zero if any selected script exits non-zero, a configured
 # --fail-on-gate-skip token appears, the measured duration exceeds
 # --max-wall-ms, timing-artifact finalization fails, or a concurrent worker
-# violates its isolation check. Other gate skips (first meaningful line
+# violates its isolation check. Failing to remove the run's own scratch directory
+# is only a warning. Other gate skips (first meaningful line
 # matching ^skip:) remain successful and are counted as skipped_gate; each one
 # is logged with its reason and recorded in the timing artifact.
 #
@@ -201,14 +202,15 @@ PER_SCRIPT_TIMEOUT_SECS=0
 # Bound applied automatically on the --changed and --touched paths, derived from
 # measured healthy runtimes with margin rather than picked: the slowest measured
 # script is tests/fm-watch-triage.test.sh at about 900s under CI load (the
-# committed timings file records that loaded figure). 1500s keeps every
-# measured script under the bound with headroom, and it stays under the
+# committed timings file records that loaded figure). A busy machine stretches
+# runtimes further: tests/fm-pr-merge.test.sh, hinted near 590s, has exceeded
+# 1500s beside other work. 2100s leaves headroom for that and stays under the
 # 40-minute normal CI tier so a wedged script fails here,
 # with its output, before the job cap
 # cancels the lane. It is a guard, not a speed control: a HUNG script becomes a
 # bounded failure instead of an unbounded suite, which is the shape that
 # silently outruns a caller's invocation budget.
-CHANGED_DEFAULT_TIMEOUT_SECS=1500
+CHANGED_DEFAULT_TIMEOUT_SECS=2100
 
 # How many separate-runner shards the portable serial remainder splits into.
 # One owner: CI lane names carry this count and are refused when they disagree.
@@ -480,7 +482,7 @@ family_for_basename() {
     fm-claude-account-quota.test.sh|fm-codex-account-quota.test.sh|\
     fm-claude-stop-autoarm.test.sh|fm-cursor-harness.test.sh|\
     fm-dispatch-resolve.test.sh|\
-    fm-extension-binding.test.sh|fm-gitignore-config.test.sh|\
+    fm-extension-binding.test.sh|fm-gate-skip.test.sh|fm-gitignore-config.test.sh|\
     fm-no-require-no-mistakes.test.sh|fm-peek-remote.test.sh|\
     fm-pending-reply.test.sh|fm-pi-branch-extension.test.sh|\
     fm-procevent-extension-errors.test.sh|fm-procevent-quota.test.sh|fm-procevent-when.test.sh|fm-procevent.test.sh|\
@@ -2497,7 +2499,10 @@ declare -a WORKER_PHASES=()
 # Invoked indirectly by the EXIT trap below.
 # shellcheck disable=SC2329
 cleanup_run() {
-  rm -rf "$RUN_TMP"
+  rm -rf "$RUN_TMP" 2>/dev/null && return 0
+  # Tests can leave read-only directories behind, so restore write access.
+  find "$RUN_TMP" -type d ! -perm -u+rwx -exec chmod u+rwx {} \; 2>/dev/null || true
+  rm -rf "$RUN_TMP" || log "warning: could not remove the scratch directory $RUN_TMP"
 }
 
 trap cleanup_run EXIT

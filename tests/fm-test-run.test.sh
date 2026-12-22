@@ -617,7 +617,7 @@ PY
   cp "$ROOT/tests/git-config-helpers.sh" "$timeout_repo/tests/"
   cat >"$timeout_repo/bin/fm-timeout-lib.sh" <<'SH'
 fm_run_timed() {
-  [ "$1" -eq 1500 ] || return 99
+  [ "$1" -eq 2100 ] || return 99
   return 124
 }
 SH
@@ -1130,6 +1130,56 @@ test_changed_t3_sources_select_their_readers() {
   pass "a changed T3 fake or adapter selects the suites that read it beyond backend-dispatch"
 }
 
+# Scratch removal runs in the EXIT trap under set -e, so a file it cannot delete
+# must neither turn a green run red nor hide a real failure.
+test_undeletable_scratch_does_not_change_the_verdict() {
+  local tmp repo runner rc left
+  tmp=$(mktemp -d "${TMPDIR:-/tmp}/fm-test-run-scratch.XXXXXX")
+  repo="$tmp/repo"
+  runner="$repo/bin/fm-test-run.sh"
+  mkdir -p "$repo/bin" "$repo/tests" "$tmp/scratch" "$tmp/shim"
+  cp "$RUNNER" "$runner"
+  cp "$ROOT/tests/git-config-helpers.sh" "$repo/tests/"
+  # A passing script that leaves a read-only directory in the run's scratch.
+  cat >"$repo/tests/readonly.test.sh" <<'SH'
+#!/usr/bin/env bash
+for run in "$TMPDIR"/fm-test-run.*; do
+  mkdir -p "$run/left/ro"
+  : >"$run/left/ro/file"
+  chmod 555 "$run/left/ro"
+done
+SH
+  printf '#!/usr/bin/env bash\nexit 1\n' >"$repo/tests/broken.test.sh"
+  chmod +x "$runner"
+
+  rc=0
+  TMPDIR="$tmp/scratch" "$runner" tests/readonly.test.sh >"$tmp/out" 2>&1 || rc=$?
+  left=$(find "$tmp/scratch" -mindepth 1 -maxdepth 1 -name 'fm-test-run.*')
+  find "$tmp/scratch" -type d -exec chmod u+rwx {} \;
+  [ "$rc" -eq 0 ] || fail "a read-only leftover failed a passing run: $(cat "$tmp/out")"
+  [ -z "$left" ] || fail "the run left its scratch directory behind: $left"
+
+  # A removal that no permission repair can fix.
+  cat >"$tmp/shim/rm" <<SH
+#!/usr/bin/env bash
+case "\$*" in *"/fm-test-run."*) echo "rm: refused" >&2; exit 1 ;; esac
+exec $(command -v rm) "\$@"
+SH
+  chmod +x "$tmp/shim/rm"
+  rc=0
+  PATH="$tmp/shim:$PATH" TMPDIR="$tmp/scratch" "$runner" tests/readonly.test.sh >"$tmp/out" 2>&1 || rc=$?
+  find "$tmp/scratch" -type d -exec chmod u+rwx {} \;
+  [ "$rc" -eq 0 ] || fail "an undeletable file failed a passing run: $(cat "$tmp/out")"
+  assert_grep 'could not remove the scratch directory' "$tmp/out" "the leftover scratch was not reported"
+  rc=0
+  PATH="$tmp/shim:$PATH" TMPDIR="$tmp/scratch" "$runner" tests/broken.test.sh >"$tmp/out" 2>&1 || rc=$?
+  find "$tmp/scratch" -type d -exec chmod u+rwx {} \;
+  [ "$rc" -ne 0 ] || fail "a failing script passed when its scratch could not be removed"
+
+  rm -rf "$tmp"
+  pass "scratch that cannot be removed leaves the test verdict unchanged"
+}
+
 test_list_all_exact_suite_coverage
 test_family_selection
 test_single_script_selection
@@ -1157,3 +1207,4 @@ test_exclude_family
 test_tern_family_selection
 test_changed_shared_fixture_selects_its_readers
 test_changed_t3_sources_select_their_readers
+test_undeletable_scratch_does_not_change_the_verdict

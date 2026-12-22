@@ -77,9 +77,7 @@ case "${1:-}" in
       printf '%s\n' "$payload" >> "$D/literal"
       case "$payload" in
         /exit|/quit)
-          if [ -e "$D/remote-relaunch-start" ] && [ ! -e "$D/remote-relaunch-end" ]; then
-            : > "$D/local-relaunch-during-remote"
-          fi
+          : > "$D/local-exit"
           printf 'zsh' > "$D/command.$target"
           ;;
         *'encode launch-brief'* | *'Firstmate operational input waiting: read'*) cat "$D/becomes" > "$D/command.$target" ;;
@@ -487,7 +485,16 @@ case "${rargs[1]:-}" in
       slow-relaunch)
         : > "$FM_FAKE_DIR/remote-relaunch-start"
         /bin/sleep 2
-        : > "$FM_FAKE_DIR/remote-relaunch-end"
+        ;;
+      held-relaunch)
+        # Stay in flight until the local mate is stopped. A fixed hold would
+        # lose the race on a busy machine; the bound only ends a serialized pass.
+        i=0
+        while [ ! -e "$FM_FAKE_DIR/local-exit" ] && [ "$i" -lt 3000 ]; do
+          /bin/sleep 0.01
+          i=$((i + 1))
+        done
+        [ ! -e "$FM_FAKE_DIR/local-exit" ] || : > "$FM_FAKE_DIR/local-relaunch-during-remote"
         ;;
     esac
     printf 'relaunched %s harness=%s from=claude model=%s effort=%s backend=herdr endpoint=fm-remote:2ndmate-%s worktree=/srv/fm\n' \
@@ -752,7 +759,7 @@ test_post_stop_failure_is_reported_unreached() {
 test_relaunches_do_not_block_persist_polling() {
   local dir out rc
   dir=$(new_case relaunch-polling)
-  setup_remote_case "$dir" sm1 slow-relaunch
+  setup_remote_case "$dir" sm1 held-relaunch
   add_local_mate "$dir" sm2
   printf -- '- sm2 - local domain (home: %s; scope: things; projects: p; added 2026-09-03)\n' \
     "$dir/sm2-home" >> "$dir/home/data/secondmates.md"
@@ -785,7 +792,10 @@ test_unpublished_worker_result_is_accounted_for() {
   driver=$!
   result_dir=
   i=0
-  while [ "$i" -lt 200 ]; do
+  # A busy machine can take far longer than a couple of hundred ticks to reach
+  # the restart result directory, so the bound is generous; the wait still ends
+  # as soon as the directory appears.
+  while [ "$i" -lt 3000 ]; do
     result_dir=$(find "$dir/home/state" -maxdepth 1 -type d -name '.secondmate-restart.*' -print -quit)
     [ -e "$dir/fake/remote-relaunch-start" ] && [ -n "$result_dir" ] && break
     /bin/sleep 0.01
@@ -794,7 +804,7 @@ test_unpublished_worker_result_is_accounted_for() {
   [ -n "$result_dir" ] || { kill "$driver" 2>/dev/null || true; fail "restart result directory never appeared"; }
   rm -rf -- "$result_dir"
   i=0
-  while kill -0 "$driver" 2>/dev/null && [ "$i" -lt 400 ]; do
+  while kill -0 "$driver" 2>/dev/null && [ "$i" -lt 3000 ]; do
     /bin/sleep 0.01
     i=$((i + 1))
   done

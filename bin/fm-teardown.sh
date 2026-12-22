@@ -245,26 +245,37 @@
 # never left leased forever. If the treehouse return fails, teardown leaves the
 # leased home and state in place instead of hiding a still-held lease.
 # Usage: fm-teardown.sh <task-id> [--force] [--legacy-record]
-#        fm-teardown.sh <task-id> --keep-branch --reason <reason> [--legacy-record]
+#        fm-teardown.sh <task-id> --keep-branch --reason <reason> [--until YYYY-MM-DD] [--legacy-record]
 #   --force skips ordinary-task dirty and landed-work checks, skips scout report
 #   checks and closes the scout as discarded with no report recorded, and
 #   discards secondmate child work for kind=secondmate. Only use it when the
 #   captain has explicitly said to discard the work.
-#   --keep-branch --reason <reason> is the separate explicit non-discarding path
-#   for retiring a finished ship task whose work is unmerged: it proves every
-#   commit at HEAD is reachable from a retained local branch in the surviving
-#   project repository, marks that branch kept (`branch.<name>.firstmate-keep`),
-#   detaches and returns/removes the worker copy without deleting the branch,
+#   --keep-branch --reason <reason> [--until YYYY-MM-DD] is the separate
+#   explicit non-discarding path for retiring a finished or paused ship or
+#   scout task whose work is unmerged: it proves every commit at HEAD is
+#   reachable from a retained local branch in the surviving project repository
+#   (saving commits on a detached HEAD onto a collision-free named kept branch
+#   first, or allowing a clean copy holding no commits of its own such as a
+#   scout paused before a report exists), marks any retained branch kept
+#   (`branch.<name>.firstmate-keep`), detaches and returns/removes the worker
+#   copy without deleting the branch, preserves the last status log and resume
+#   notes under `data/<id>/` (`status.log` / `status.<N>.log` and `resume.md`),
 #   removes volatile task state and metadata, and parks the backlog item on the
-#   Plan (`tasks-axi reopen` + `tasks-axi hold --kind parked`) with the plain
-#   reason and retained branch recorded. Mutually exclusive with --force; never
-#   forces, stashes, or discards. Refuses, changing nothing, on non-ship tasks,
-#   uncommitted or untracked work, a detached or unretained head, a live worker,
-#   a running or gate-parked validation, an open decision (backlog captain hold
-#   or status-log open decision/blocker), a ship still awaiting PR review (its
-#   recorded PR open or unreadable, or a pr-poll/check.sh/review-park/review=
-#   watch present, unless the PR is confirmed closed unmerged), or a
-#   missing/already-Done backlog row.
+#   Plan (`tasks-axi reopen` + `tasks-axi hold --kind parked`, creating a parked
+#   item from the record when no backlog item exists) with the plain reason,
+#   any preserved `--until` date, and retained branch recorded. Mutually
+#   exclusive with --force; never forces, stashes, or discards. Refuses,
+#   changing nothing, on non-ship/non-scout tasks, uncommitted or untracked
+#   work, an unretained head whose commits do not survive in the project repo,
+#   a live worker or unreadable session read, a running or gate-parked
+#   validation, an open decision (backlog captain hold or status-log open
+#   decision/blocker), a ship still awaiting PR review or whose recorded PR is
+#   already merged (its recorded PR open, merged, or unreadable, or a
+#   pr-poll/check.sh/review-park/review= watch present, unless the PR is
+#   confirmed closed unmerged), or an already-Done backlog row.
+#   Ordinary non-forced scout cleanup also protects commits of its own on a
+#   detached HEAD (or named branch) by saving and marking a kept branch in the
+#   project repo before returning the copy instead of discarding them.
 #   Safe to rerun after an interruption at any point (pre-detach, post-detach,
 #   post-copy-return, or post-meta-removal) and replayed by session start when
 #   interrupted before the backlog park completes.
@@ -529,9 +540,12 @@ teardown_prune_status_archives() {  # <task-directory>
   return 0
 }
 
-teardown_retire_status() {  # <state> <task-id> [<archive-relative-directory>]
-  local state=$1 task=$2 relative=${3:-$2} dir part archive n=0 entry
-  if [ ! -e "$CONFIG/status-archive" ]; then
+TEARDOWN_ARCHIVED_STATUS_PATH=
+TEARDOWN_LAST_STATUS_LINE=
+teardown_retire_status() {  # <state> <task-id> [<archive-relative-directory>] [<force-archive:0|1>]
+  local state=$1 task=$2 relative=${3:-$2} force_archive=${4:-0} dir part archive n=0 entry
+  TEARDOWN_ARCHIVED_STATUS_PATH=
+  if [ "$force_archive" != 1 ] && [ ! -e "$CONFIG/status-archive" ]; then
     status_retire_presentation_task "$state" "$task" || return $?
     rm -f -- "$state/.paused-overdue-$task" || return 1
     return 0
@@ -569,10 +583,91 @@ teardown_retire_status() {  # <state> <task-id> [<archive-relative-directory>]
     echo "error: status archival failed for $task; retaining live status for retry" >&2
     return 1
   }
+  TEARDOWN_ARCHIVED_STATUS_PATH=$archive
   rm -f -- "$state/.paused-overdue-$task" || return 1
-  for entry in "$DATA"/*; do
-    teardown_prune_status_archives "$entry"
-  done
+  if [ -e "$CONFIG/status-archive" ]; then
+    for entry in "$DATA"/*; do
+      teardown_prune_status_archives "$entry"
+    done
+  fi
+}
+
+# Write data/<id>/resume.md for a --keep-branch retirement so a later start of
+# the same job knows which kept branch, archived status log, and pause context
+# to continue from. Preserves previously recorded status_log/last_status across
+# interrupted reruns after state/<id>.status has already been retired.
+teardown_write_resume_notes() {
+  local data_real dir resume_file tmp data_rel status_rel prev_status_rel prev_last_status
+  local branch_val head_val base_val pr_val last_val now_utc reason_flat
+  fm_task_id_path_safe "$ID" || return 1
+  mkdir -p -- "$DATA" || return 1
+  data_real=$(CDPATH='' cd -- "$DATA" && pwd -P) || return 1
+  dir="$data_real/$ID"
+  teardown_archive_directory "$dir" || return 1
+  resume_file="$dir/resume.md"
+  if [ -L "$resume_file" ] || { [ -e "$resume_file" ] && [ ! -f "$resume_file" ]; }; then
+    echo "error: unsafe resume notes path: $resume_file" >&2
+    return 1
+  fi
+  data_rel=$(fm_backlog_data_relative "$DATA" 2>/dev/null || printf 'data')
+  prev_status_rel=
+  prev_last_status=
+  if [ -f "$resume_file" ]; then
+    prev_status_rel=$(sed -n 's/^- status_log: //p' "$resume_file" | head -1)
+    prev_last_status=$(sed -n 's/^- last_status: //p' "$resume_file" | head -1)
+  fi
+  if [ -n "$TEARDOWN_ARCHIVED_STATUS_PATH" ]; then
+    status_rel="$data_rel/$ID/$(basename "$TEARDOWN_ARCHIVED_STATUS_PATH")"
+  elif [ -n "$prev_status_rel" ] && [ "$prev_status_rel" != none ]; then
+    status_rel=$prev_status_rel
+  else
+    status_rel=none
+  fi
+  if [ -n "$TEARDOWN_LAST_STATUS_LINE" ]; then
+    last_val=$TEARDOWN_LAST_STATUS_LINE
+  elif [ -n "$prev_last_status" ] && [ "$prev_last_status" != none ]; then
+    last_val=$prev_last_status
+  else
+    last_val=none
+  fi
+  if [ -n "$KEEP_BRANCH_NAME" ] && [ "$KEEP_BRANCH_NAME" != "-" ]; then
+    branch_val=$KEEP_BRANCH_NAME
+    head_val=${KEEP_BRANCH_HEAD:-none}
+  else
+    branch_val=none
+    head_val=none
+  fi
+  base_val=${BASE_BRANCH:-none}
+  pr_val=${PR_URL:-none}
+  now_utc=$(date -u +%Y-%m-%dT%H:%M:%SZ)
+  reason_flat=$(printf '%s' "$KEEP_BRANCH_REASON" | tr '\r\n' '  ')
+  tmp=$(umask 077; mktemp "$dir/.resume.md.XXXXXX") || return 1
+  {
+    printf '# Resume notes for %s\n\n' "$ID"
+    printf -- '- task: %s\n' "$ID"
+    printf -- '- kind: %s\n' "$KIND"
+    printf -- '- project: %s\n' "${PROJ:-none}"
+    printf -- '- branch: %s\n' "$branch_val"
+    printf -- '- head: %s\n' "$head_val"
+    printf -- '- base_branch: %s\n' "$base_val"
+    printf -- '- mode: %s\n' "${MODE:-none}"
+    printf -- '- pr: %s\n' "$pr_val"
+    printf -- '- parked_at: %s\n' "$now_utc"
+    printf -- '- reason: %s\n' "$reason_flat"
+    [ -z "$KEEP_BRANCH_UNTIL" ] || printf -- '- hold_until: %s\n' "$KEEP_BRANCH_UNTIL"
+    printf -- '- status_log: %s\n' "$status_rel"
+    printf -- '- last_status: %s\n' "$last_val"
+    printf '\n## Next start\n\n'
+    if [ "$branch_val" != none ]; then
+      printf "Continue from kept branch \`%s\` (commit \`%s\`) instead of starting a fresh branch.\n" "$branch_val" "$head_val"
+    else
+      printf "No commits of its own were on a branch; check existing files under \`%s/%s/\` and continue from the current base branch.\n" "$data_rel" "$ID"
+    fi
+    if [ "$status_rel" != none ]; then
+      printf "Prior status log archived at \`%s\`.\n" "$status_rel"
+    fi
+  } > "$tmp" || { rm -f -- "$tmp"; return 1; }
+  mv -f -- "$tmp" "$resume_file" || { rm -f -- "$tmp"; return 1; }
 }
 
 teardown_export_records() {  # <state> <task-id>
@@ -614,13 +709,23 @@ KEEP_BRANCH=0
 KEEP_BRANCH_REASON=
 KEEP_BRANCH_REASON_GIVEN=0
 KEEP_BRANCH_STORED_REASON=
+KEEP_BRANCH_UNTIL=
+KEEP_BRANCH_UNTIL_GIVEN=0
 KEEP_BRANCH_NAME=
 KEEP_BRANCH_HEAD=
+KEEP_BRANCH_NEEDS_CREATE=0
+KEEP_BRANCH_CREATE_BACKLOG=0
+KEEP_BRANCH_CREATE_REPO=
+KEEP_BRANCH_RESUME_NOTE=
+KEEP_BRANCH_PARK_EXTRA_ARGS=()
 KEEP_BRANCH_RESUME=0
 KEEP_BRANCH_RESUME_BRANCH=
 KEEP_BRANCH_RESUME_HEAD=
 KEEP_BRANCH_RESUME_COPY_RELEASED=0
 KEEP_BRANCH_SKIP_WORKTREE_RETURN=0
+SCOUT_SAVED_BRANCH=
+SCOUT_SAVED_HEAD=
+SCOUT_SAVED_NEEDS_CREATE=0
 shift
 while [ "$#" -gt 0 ]; do
   case "$1" in
@@ -635,6 +740,15 @@ while [ "$#" -gt 0 ]; do
       shift
       KEEP_BRANCH_REASON=$1
       KEEP_BRANCH_REASON_GIVEN=1
+      ;;
+    --until)
+      if [ "$#" -lt 2 ]; then
+        echo "error: --until requires a YYYY-MM-DD date" >&2
+        exit 2
+      fi
+      shift
+      KEEP_BRANCH_UNTIL=$1
+      KEEP_BRANCH_UNTIL_GIVEN=1
       ;;
     *)
       echo "error: invalid teardown request" >&2
@@ -657,12 +771,21 @@ if [ "$KEEP_BRANCH" = 1 ]; then
     echo "error: --reason must be at most 2000 bytes" >&2
     exit 2
   fi
+  if [ "$KEEP_BRANCH_UNTIL_GIVEN" = 1 ]; then
+    if ! printf '%s' "$KEEP_BRANCH_UNTIL" | grep -Eq '^[0-9]{4}-[0-9]{2}-[0-9]{2}$'; then
+      echo "error: --until must be a YYYY-MM-DD date" >&2
+      exit 2
+    fi
+  fi
   KEEP_BRANCH_STORED_REASON=$(fm_hold_reason_encode "$KEEP_BRANCH_REASON") || {
     echo "error: could not encode --reason for $ID" >&2
     exit 2
   }
 elif [ "$KEEP_BRANCH_REASON_GIVEN" = 1 ]; then
   echo "error: --reason is valid only with --keep-branch" >&2
+  exit 2
+elif [ "$KEEP_BRANCH_UNTIL_GIVEN" = 1 ]; then
+  echo "error: --until is valid only with --keep-branch" >&2
   exit 2
 fi
 fm_backlog_directory_present "$STATE" "state directory" || {
@@ -807,7 +930,11 @@ if [ "$KEEP_BRANCH" = 1 ] && [ ! -e "$META" ] && [ ! -L "$META" ]; then
       if [ -d "$STATE" ]; then
         teardown_refresh_home_summary
       fi
-      echo "teardown $ID complete (kept branch $KEEP_BRANCH_NAME; finished interrupted backlog park)"
+      if [ "$KEEP_BRANCH_NAME" = "-" ]; then
+        echo "teardown $ID complete (no branch needed; finished interrupted backlog park)"
+      else
+        echo "teardown $ID complete (kept branch $KEEP_BRANCH_NAME; finished interrupted backlog park)"
+      fi
       exit 0
     fi
   fi
@@ -829,10 +956,13 @@ fm_backlog_record_present "$META" "task record" "$STATE" || {
 TEARDOWN_META_KIND=$(fm_meta_get "$META" kind)
 [ -n "$TEARDOWN_META_KIND" ] || TEARDOWN_META_KIND=ship
 if [ "$KEEP_BRANCH" = 1 ]; then
-  if [ "$TEARDOWN_META_KIND" != ship ]; then
-    echo "REFUSED: --keep-branch applies only to a finished ship job (task $ID has kind $TEARDOWN_META_KIND); nothing was changed." >&2
-    exit 1
-  fi
+  case "$TEARDOWN_META_KIND" in
+    ship|scout) ;;
+    *)
+      echo "REFUSED: --keep-branch applies only to ship or scout jobs (task $ID has kind $TEARDOWN_META_KIND); nothing was changed." >&2
+      exit 1
+      ;;
+  esac
   if [ -n "$(fm_meta_get "$META" remote_host)" ]; then
     echo "REFUSED: --keep-branch does not apply to a remote task record ($ID); nothing was changed." >&2
     exit 1
@@ -978,19 +1108,23 @@ if [ "$TEARDOWN_BACKLOG_APPLIES" = 1 ]; then
   if [ "$KEEP_BRANCH" = 1 ]; then
     if ! fm_backlog_row_probe "$DATA" "$ID"; then
       if [ "$FM_BACKLOG_ROW_RESULT" = not_found ]; then
-        echo "REFUSED: backlog item $ID was not found; cannot park a missing backlog item with --keep-branch. Nothing was changed." >&2
+        KEEP_BRANCH_CREATE_BACKLOG=1
       else
         echo "REFUSED: could not read backlog item $ID ($FM_BACKLOG_ROW_ERROR); nothing was changed." >&2
+        exit 1
       fi
-      exit 1
-    fi
-    if [ "${FM_BACKLOG_ROW_STATE%% *}" = "done" ]; then
-      echo "REFUSED: backlog item $ID is already Done; cannot park a closed item with --keep-branch. Nothing was changed." >&2
-      exit 1
-    fi
-    if [ "$FM_BACKLOG_ROW_HOLD_KIND" = captain ]; then
-      echo "REFUSED: task $ID has an open captain decision on its backlog item; answer or resolve it before retiring with --keep-branch. Nothing was changed." >&2
-      exit 1
+    else
+      if [ "${FM_BACKLOG_ROW_STATE%% *}" = "done" ]; then
+        echo "REFUSED: backlog item $ID is already Done; cannot park a closed item with --keep-branch. Nothing was changed." >&2
+        exit 1
+      fi
+      if [ "$FM_BACKLOG_ROW_HOLD_KIND" = captain ]; then
+        echo "REFUSED: task $ID has an open captain decision on its backlog item; answer or resolve it before retiring with --keep-branch. Nothing was changed." >&2
+        exit 1
+      fi
+      if [ "$KEEP_BRANCH_UNTIL_GIVEN" != 1 ] && [ -n "$FM_BACKLOG_ROW_HOLD_UNTIL" ]; then
+        KEEP_BRANCH_UNTIL=$FM_BACKLOG_ROW_HOLD_UNTIL
+      fi
     fi
   fi
 fi
@@ -2351,12 +2485,13 @@ require_recorded_pr_merged() {
   return 1
 }
 
-# --keep-branch retires only a finished job that is merely being kept, never one
-# still awaiting PR review. Refuses, changing nothing, while the recorded PR is
-# open or its forge state cannot be read, and while a review watch or review park
-# ($ID.pr-poll, $ID.check.sh, $ID.review-park, review= in the task record) still
-# exists. A recorded PR the forge confirms closed without merging is exempt from
-# the watch-file refusal, so leftover watch files do not block its retirement.
+# --keep-branch retires only a finished or paused job whose work is unmerged,
+# never one still awaiting PR review or whose recorded PR is already merged.
+# Refuses, changing nothing, while the recorded PR is open, merged, or
+# unreadable, and while a review watch or review park ($ID.pr-poll,
+# $ID.check.sh, $ID.review-park, review= in the task record) still exists. A
+# recorded PR the forge confirms closed without merging is exempt from the
+# watch-file refusal, so leftover watch files do not block its retirement.
 # An interrupted retirement whose copy is already released skips the guard.
 require_no_pending_review_for_keep_branch() {
   local verified=0 closed=0
@@ -2367,6 +2502,10 @@ require_no_pending_review_for_keep_branch() {
     case "$FM_PR_PROVIDER" in
       github|gitlab|forgejo)
         recorded_pr_merge_verified || verified=$?
+        if [ "$verified" -eq 0 ]; then
+          echo "REFUSED: task $ID's recorded PR $PR_URL is already merged; clean it up with ordinary teardown (bin/fm-teardown.sh $ID) instead of --keep-branch. Nothing was changed." >&2
+          return 1
+        fi
         if [ "$verified" -eq 2 ]; then
           echo "REFUSED: cannot read the forge state of task $ID's recorded PR $PR_URL; settle its review before retiring with --keep-branch. Nothing was changed." >&2
           return 1
@@ -2404,7 +2543,9 @@ backlog_done_args() {
   BACKLOG_DONE_ARGS=()
   case "$KIND" in
     scout)
-      if [ "$BACKLOG_TRANSITION" = retain ]; then
+      if [ "$BACKLOG_TRANSITION" = park ]; then
+        :
+      elif [ "$BACKLOG_TRANSITION" = retain ]; then
         if [ -f "$DATA/$ID/report.md" ]; then
           data_relative=$(fm_backlog_data_relative "$DATA") || return 1
           BACKLOG_DONE_ARGS=(--report "$data_relative/$ID/report.md")
@@ -2451,11 +2592,19 @@ backlog_refresh_reminder() {
   if [ "$BACKLOG_CLOSED" = 1 ] && [ "$BACKLOG_TRANSITION" = retain ]; then
     printf '%s\n' "Backlog: $ID stays open in $backlog_display, still held for the captain with its deliverable recorded. Relay the question and close it only with bin/fm-captain-hold.sh answer."
   elif [ "$BACKLOG_CLOSED" = 1 ] && [ "$BACKLOG_TRANSITION" = park ]; then
-    printf '%s\n' "Backlog: $ID is parked in $backlog_display (kept branch $KEEP_BRANCH_NAME)."
+    if [ "$KEEP_BRANCH_NAME" = "-" ]; then
+      printf '%s\n' "Backlog: $ID is parked in $backlog_display (no branch needed)."
+    else
+      printf '%s\n' "Backlog: $ID is parked in $backlog_display (kept branch $KEEP_BRANCH_NAME)."
+    fi
   elif [ "$BACKLOG_CLOSED" = 1 ]; then
     printf '%s\n' "Backlog: $ID is closed in $backlog_display. Run bin/fm-tasks-axi.sh ready for dependency-cleared candidates, check date gates, and dispatch only work whose blockers are gone and date is due."
   elif [ "$KEEP_BRANCH" = 1 ]; then
-    printf '%s\n' "Backlog: $ID kept branch $KEEP_BRANCH_NAME ($BACKLOG_SKIP_REASON). Reopen and park $ID in $backlog_display with its reason."
+    if [ "$KEEP_BRANCH_NAME" = "-" ]; then
+      printf '%s\n' "Backlog: $ID retired cleanly with no branch needed ($BACKLOG_SKIP_REASON). Reopen and park $ID in $backlog_display with its reason."
+    else
+      printf '%s\n' "Backlog: $ID kept branch $KEEP_BRANCH_NAME ($BACKLOG_SKIP_REASON). Reopen and park $ID in $backlog_display with its reason."
+    fi
   else
     printf '%s\n' "Backlog: $ID just finished ($BACKLOG_SKIP_REASON). Update $backlog_display - move $ID to Done, keep Done to the 10 most recent, then re-scan Queued and dispatch only work whose blockers are gone and date is due."
   fi
@@ -3067,10 +3216,181 @@ require_no_open_decision_for_keep_branch() {
   return 0
 }
 
+# Returns 0 when <wt>'s <head-sha> has commits not already preserved on any
+# non-no-mistakes remote-tracking ref or on $PROJ's local base/default branch.
+# Fails safe (returns 0 = has commits of its own) if git cannot prove zero.
+copy_has_own_commits() {  # <wt> <head-sha>
+  local wt=$1 head_sha=$2 base_ref count
+  local -a not_refs=(--exclude='no-mistakes/*' --remotes)
+  if [ -n "$BASE_BRANCH" ] && [ -n "$PROJ" ] && [ -d "$PROJ" ] \
+     && git -C "$PROJ" show-ref --verify --quiet "refs/heads/$BASE_BRANCH" 2>/dev/null; then
+    not_refs+=("refs/heads/$BASE_BRANCH")
+  elif [ -n "$PROJ" ] && [ -d "$PROJ" ] \
+       && base_ref=$(default_branch 2>/dev/null) && [ -n "$base_ref" ] \
+       && git -C "$PROJ" show-ref --verify --quiet "refs/heads/$base_ref" 2>/dev/null; then
+    not_refs+=("refs/heads/$base_ref")
+  fi
+  count=$(git -C "$wt" rev-list --count "$head_sha" --not "${not_refs[@]}" 2>/dev/null) || return 0
+  case "$count" in
+    ''|*[!0-9]*) return 0 ;;
+  esac
+  [ "$count" -gt 0 ]
+}
+
+# Plan saving detached-HEAD commit <head-sha> onto a collision-free named kept
+# branch in surviving repository $PROJ. Refuses without modifying anything if
+# $PROJ cannot retain <head-sha> (for example, a standalone clone whose commit
+# does not exist in $PROJ). Sets PLAN_DETACHED_BRANCH and
+# PLAN_DETACHED_NEEDS_CREATE (0 if an existing branch already contains it, 1 to
+# create it after all refusals pass).
+PLAN_DETACHED_BRANCH=
+PLAN_DETACHED_NEEDS_CREATE=0
+keep_branch_plan_detached_save() {  # <head-sha>
+  local head_sha=$1 proj_common wt_abs cand base_cand n
+  PLAN_DETACHED_BRANCH=
+  PLAN_DETACHED_NEEDS_CREATE=0
+  if [ -z "$PROJ" ] || [ ! -d "$PROJ" ] || ! git -C "$PROJ" rev-parse --git-dir >/dev/null 2>&1; then
+    echo "REFUSED: project repository ${PROJ:-<missing>} is not an inspectable git repository; cannot save detached HEAD $head_sha from $WT. Nothing was changed." >&2
+    return 1
+  fi
+  proj_common=$(git_common_dir_abs "$PROJ") || {
+    echo "REFUSED: cannot resolve git common directory for project $PROJ; nothing was changed." >&2
+    return 1
+  }
+  if [ -n "$WT" ] && [ -d "$WT" ]; then
+    wt_abs=$(canonical_existing_dir "$WT") || {
+      echo "REFUSED: cannot resolve worktree directory $WT; nothing was changed." >&2
+      return 1
+    }
+    if [ "$proj_common" = "$wt_abs" ] || path_is_ancestor_of "$wt_abs" "$proj_common"; then
+      echo "REFUSED: detached HEAD $head_sha lives inside worktree $WT ($proj_common) and would not survive removal of that copy. Nothing was changed." >&2
+      return 1
+    fi
+  fi
+  if ! git -C "$PROJ" cat-file -e "${head_sha}^{commit}" 2>/dev/null; then
+    echo "REFUSED: detached HEAD commit $head_sha from $WT is not present in surviving repository $PROJ; removing $WT would lose commits. Nothing was changed." >&2
+    return 1
+  fi
+  cand=$(fm_meta_get "$META" branch)
+  if [ -z "$cand" ] || ! git check-ref-format --branch "$cand" >/dev/null 2>&1; then
+    cand="fm/$ID"
+  fi
+  if ! git -C "$PROJ" show-ref --verify --quiet "refs/heads/$cand" 2>/dev/null; then
+    PLAN_DETACHED_BRANCH=$cand
+    PLAN_DETACHED_NEEDS_CREATE=1
+    return 0
+  fi
+  if git -C "$PROJ" merge-base --is-ancestor "$head_sha" "refs/heads/$cand" 2>/dev/null; then
+    PLAN_DETACHED_BRANCH=$cand
+    PLAN_DETACHED_NEEDS_CREATE=0
+    return 0
+  fi
+  base_cand="fm/$ID-detached-${head_sha:0:8}"
+  cand=$base_cand
+  n=2
+  while git -C "$PROJ" show-ref --verify --quiet "refs/heads/$cand" 2>/dev/null; do
+    if git -C "$PROJ" merge-base --is-ancestor "$head_sha" "refs/heads/$cand" 2>/dev/null; then
+      PLAN_DETACHED_BRANCH=$cand
+      PLAN_DETACHED_NEEDS_CREATE=0
+      return 0
+    fi
+    cand="${base_cand}-${n}"
+    n=$((n + 1))
+  done
+  PLAN_DETACHED_BRANCH=$cand
+  PLAN_DETACHED_NEEDS_CREATE=1
+  return 0
+}
+
+# Create (when absent) and mark a named kept branch in $PROJ, then prove
+# <head-sha> is reachable from it.
+keep_branch_ensure_saved_in_proj() {  # <branch> <head-sha> <needs-create:0|1>
+  local branch=$1 head_sha=$2 needs_create=${3:-0}
+  if [ "$needs_create" = 1 ] \
+     && ! git -C "$PROJ" show-ref --verify --quiet "refs/heads/$branch" 2>/dev/null; then
+    git -C "$PROJ" branch "$branch" "$head_sha" >/dev/null 2>&1 || {
+      echo "error: could not create kept branch $branch at $head_sha in $PROJ; nothing was changed" >&2
+      return 1
+    }
+  fi
+  keep_branch_survives_in_proj "$branch" "$head_sha" || return 1
+  git -C "$PROJ" config "branch.$branch.firstmate-keep" true || {
+    echo "error: could not mark retained branch $branch in $PROJ; nothing was changed" >&2
+    return 1
+  }
+}
+
+# Ordinary non-forced scout cleanup protection: if a scout worktree carries
+# commits of its own (on a detached HEAD or a named branch), plan preserving
+# them on a named kept branch in $PROJ before returning the copy.
+scout_plan_commit_preservation() {
+  local head_sha full_ref branch
+  SCOUT_SAVED_BRANCH=
+  SCOUT_SAVED_HEAD=
+  SCOUT_SAVED_NEEDS_CREATE=0
+  [ "$KIND" = scout ] && [ "$FORCE" != "--force" ] && [ "$KEEP_BRANCH" != 1 ] || return 0
+  teardown_owns_worktree && [ -d "$WT" ] || return 0
+  inspectable_git_worktree "$WT" || return 0
+  head_sha=$(git -C "$WT" rev-parse --verify --quiet 'HEAD^{commit}' 2>/dev/null || true)
+  [ -n "$head_sha" ] || return 0
+  copy_has_own_commits "$WT" "$head_sha" || return 0
+  full_ref=$(git -C "$WT" symbolic-ref --quiet HEAD 2>/dev/null || true)
+  if [ -z "$full_ref" ]; then
+    keep_branch_plan_detached_save "$head_sha" || return 1
+    SCOUT_SAVED_BRANCH=$PLAN_DETACHED_BRANCH
+    SCOUT_SAVED_HEAD=$head_sha
+    SCOUT_SAVED_NEEDS_CREATE=$PLAN_DETACHED_NEEDS_CREATE
+    return 0
+  fi
+  case "$full_ref" in
+    refs/heads/*)
+      branch=${full_ref#refs/heads/}
+      keep_branch_survives_in_proj "$branch" "$head_sha" || return 1
+      SCOUT_SAVED_BRANCH=$branch
+      SCOUT_SAVED_HEAD=$head_sha
+      SCOUT_SAVED_NEEDS_CREATE=0
+      ;;
+    *)
+      keep_branch_plan_detached_save "$head_sha" || return 1
+      SCOUT_SAVED_BRANCH=$PLAN_DETACHED_BRANCH
+      SCOUT_SAVED_HEAD=$head_sha
+      SCOUT_SAVED_NEEDS_CREATE=$PLAN_DETACHED_NEEDS_CREATE
+      ;;
+  esac
+}
+
 require_no_live_worker_for_keep_branch() {
-  local agent_state
+  local agent_state panes panes_rc pane_cmd
   if [ "$TEARDOWN_WINDOWLESS" = 1 ] || [ -z "$T" ]; then
     return 0
+  fi
+  if [ "$BACKEND" = tmux ]; then
+    case "$T" in
+      %*)
+        panes_rc=0
+        panes=$(LC_ALL=C tmux list-panes -a -F '#{pane_id}' 2>&1) || panes_rc=$?
+        if [ "$panes_rc" -ne 0 ]; then
+          case "$panes" in
+            *"can't find session:"*|*"no server running on "*|*"error connecting to "*" (No such file or directory)"|*"error connecting to "*" (Connection refused)")
+              return 0
+              ;;
+            *)
+              echo "REFUSED: task $ID's tmux pane $T could not be inspected (tmux list-panes failed); reconcile the endpoint first, then retry --keep-branch. Nothing was changed." >&2
+              return 1
+              ;;
+          esac
+        fi
+        if ! printf '%s\n' "$panes" | grep -Fqx -- "$T"; then
+          return 0
+        fi
+        pane_cmd=$(tmux display-message -p -t "$T" '#{pane_current_command}' 2>/dev/null || true)
+        if [ -n "$pane_cmd" ] && [ "$(fm_agent_process_classify_name "$pane_cmd")" = shell ]; then
+          return 0
+        fi
+        echo "REFUSED: task $ID still has a live worker at tmux pane $T; stop the worker first (bin/fm-control.sh $ID exit), then retry --keep-branch. Nothing was changed." >&2
+        return 1
+        ;;
+    esac
   fi
   agent_state=$(fm_backend_agent_state "$BACKEND" "$T")
   case "$agent_state" in
@@ -3095,11 +3415,14 @@ require_no_live_worker_for_keep_branch() {
 
 validate_keep_branch_worktree_safety() {
   local dirty head_sha full_ref branch
+  KEEP_BRANCH_NEEDS_CREATE=0
   if [ "$KEEP_BRANCH_RESUME" = 1 ] \
      && { [ "$KEEP_BRANCH_RESUME_COPY_RELEASED" = 1 ] \
           || [ ! -d "$WT" ] \
           || ! teardown_owns_worktree; }; then
-    keep_branch_survives_in_proj "$KEEP_BRANCH_RESUME_BRANCH" "$KEEP_BRANCH_RESUME_HEAD" || return 1
+    if [ "$KEEP_BRANCH_RESUME_BRANCH" != "-" ]; then
+      keep_branch_survives_in_proj "$KEEP_BRANCH_RESUME_BRANCH" "$KEEP_BRANCH_RESUME_HEAD" || return 1
+    fi
     KEEP_BRANCH_NAME=$KEEP_BRANCH_RESUME_BRANCH
     KEEP_BRANCH_HEAD=$KEEP_BRANCH_RESUME_HEAD
     KEEP_BRANCH_SKIP_WORKTREE_RETURN=1
@@ -3128,18 +3451,38 @@ validate_keep_branch_worktree_safety() {
   full_ref=$(git -C "$WT" symbolic-ref --quiet HEAD 2>/dev/null || true)
   if [ -z "$full_ref" ]; then
     if [ "$KEEP_BRANCH_RESUME" = 1 ] \
+       && [ "$KEEP_BRANCH_RESUME_BRANCH" != "-" ] \
        && [ "$head_sha" = "$KEEP_BRANCH_RESUME_HEAD" ]; then
       branch=$KEEP_BRANCH_RESUME_BRANCH
+    elif copy_has_own_commits "$WT" "$head_sha"; then
+      keep_branch_plan_detached_save "$head_sha" || return 1
+      KEEP_BRANCH_NAME=$PLAN_DETACHED_BRANCH
+      KEEP_BRANCH_HEAD=$head_sha
+      KEEP_BRANCH_NEEDS_CREATE=$PLAN_DETACHED_NEEDS_CREATE
+      return 0
     else
-      echo "REFUSED: worktree $WT is on a detached HEAD ($head_sha), not a retained branch; check out or create a branch before retiring with --keep-branch. Nothing was changed." >&2
-      return 1
+      # Clean copy with no commits of its own (for example, a scout paused
+      # before a report exists or a ship paused before making a commit).
+      KEEP_BRANCH_NAME="-"
+      KEEP_BRANCH_HEAD="-"
+      KEEP_BRANCH_NEEDS_CREATE=0
+      return 0
     fi
   else
     case "$full_ref" in
       refs/heads/*) branch=${full_ref#refs/heads/} ;;
       *)
-        echo "REFUSED: worktree $WT HEAD points to '$full_ref', not a local branch under refs/heads/; nothing was changed." >&2
-        return 1
+        if copy_has_own_commits "$WT" "$head_sha"; then
+          keep_branch_plan_detached_save "$head_sha" || return 1
+          KEEP_BRANCH_NAME=$PLAN_DETACHED_BRANCH
+          KEEP_BRANCH_HEAD=$head_sha
+          KEEP_BRANCH_NEEDS_CREATE=$PLAN_DETACHED_NEEDS_CREATE
+          return 0
+        fi
+        KEEP_BRANCH_NAME="-"
+        KEEP_BRANCH_HEAD="-"
+        KEEP_BRANCH_NEEDS_CREATE=0
+        return 0
         ;;
     esac
   fi
@@ -3159,17 +3502,28 @@ validate_keep_branch_post_lock_safety() {
   fi
   head_sha=$(git -C "$WT" rev-parse --verify --quiet 'HEAD^{commit}' 2>/dev/null || true)
   [ -n "$head_sha" ] || return 1
+  if [ "$KEEP_BRANCH_NAME" = "-" ]; then
+    if copy_has_own_commits "$WT" "$head_sha"; then
+      return 1
+    fi
+    return 0
+  fi
   keep_branch_survives_in_proj "$KEEP_BRANCH_NAME" "$head_sha"
 }
 
 require_no_running_validation_for_keep_branch() {
-  local overview sel sel_rest sel_id sel_status run_out run_branch run_id run_head ledger ledger_st
+  local check_branch overview sel sel_rest sel_id sel_status run_out run_branch run_id run_head ledger ledger_st
+  [ "$KIND" = ship ] || return 0
   [ "$KEEP_BRANCH_SKIP_WORKTREE_RETURN" != 1 ] || return 0
   [ -d "$WT" ] || return 0
-  [ -n "$KEEP_BRANCH_NAME" ] || return 0
+  check_branch=$KEEP_BRANCH_NAME
+  if [ -z "$check_branch" ] || [ "$check_branch" = "-" ]; then
+    check_branch=$(fm_meta_get "$META" branch)
+    [ -n "$check_branch" ] || check_branch="fm/$ID"
+  fi
   command -v no-mistakes >/dev/null 2>&1 || return 0
   overview=$(fm_nm_run "$WT" "$NM_TEARDOWN_TIMEOUT" axi)
-  sel=$(fm_nm_select_run "$KEEP_BRANCH_NAME" "$overview" "$WT" "$NM_TEARDOWN_TIMEOUT")
+  sel=$(fm_nm_select_run "$check_branch" "$overview" "$WT" "$NM_TEARDOWN_TIMEOUT")
   case "$sel" in
     selected\|*)
       sel_rest=${sel#selected|}
@@ -3180,14 +3534,14 @@ require_no_running_validation_for_keep_branch() {
         running|pending)
           run_out=$(fm_nm_run "$WT" "$NM_TEARDOWN_TIMEOUT" axi status --run "$sel_id")
           if [ -z "$run_out" ]; then
-            echo "REFUSED: task $ID has active no-mistakes validation run $sel_id ($sel_status) on branch $KEEP_BRANCH_NAME whose status could not be read; let validation finish before retiring with --keep-branch. Nothing was changed." >&2
+            echo "REFUSED: task $ID has active no-mistakes validation run $sel_id ($sel_status) on branch $check_branch whose status could not be read; let validation finish before retiring with --keep-branch. Nothing was changed." >&2
             return 1
           fi
           if fm_nm_run_is_active "$run_out"; then
             if fm_nm_run_is_parked "$run_out"; then
-              echo "REFUSED: task $ID has no-mistakes validation run $sel_id parked at a gate on branch $KEEP_BRANCH_NAME; settle the validation gate before retiring with --keep-branch. Nothing was changed." >&2
+              echo "REFUSED: task $ID has no-mistakes validation run $sel_id parked at a gate on branch $check_branch; settle the validation gate before retiring with --keep-branch. Nothing was changed." >&2
             else
-              echo "REFUSED: task $ID has a running no-mistakes validation ($sel_id) on branch $KEEP_BRANCH_NAME; let validation finish before retiring with --keep-branch. Nothing was changed." >&2
+              echo "REFUSED: task $ID has a running no-mistakes validation ($sel_id) on branch $check_branch; let validation finish before retiring with --keep-branch. Nothing was changed." >&2
             fi
             return 1
           fi
@@ -3196,7 +3550,7 @@ require_no_running_validation_for_keep_branch() {
       return 0
       ;;
     unknown\|*)
-      echo "REFUSED: cannot confirm no running validation for task $ID on branch $KEEP_BRANCH_NAME (${sel#unknown|}); reconcile validation state before retiring with --keep-branch. Nothing was changed." >&2
+      echo "REFUSED: cannot confirm no running validation for task $ID on branch $check_branch (${sel#unknown|}); reconcile validation state before retiring with --keep-branch. Nothing was changed." >&2
       return 1
       ;;
     absent)
@@ -3209,20 +3563,20 @@ require_no_running_validation_for_keep_branch() {
     run_branch=$(fm_nm_strip_quotes "$(fm_nm_field "$run_out" branch)")
     run_id=$(fm_nm_strip_quotes "$(fm_nm_field "$run_out" id)")
     run_head=$(fm_nm_strip_quotes "$(fm_nm_field "$run_out" head)")
-    if [ "$run_branch" = "$KEEP_BRANCH_NAME" ] && fm_nm_run_is_active "$run_out"; then
+    if [ "$run_branch" = "$check_branch" ] && fm_nm_run_is_active "$run_out"; then
       if fm_nm_run_is_executing "$run_out" || fm_nm_run_is_pipeline_owned_active "$run_out"; then
-        echo "REFUSED: task $ID has a running no-mistakes validation (${run_id:-unknown}) on branch $KEEP_BRANCH_NAME; let validation finish before retiring with --keep-branch. Nothing was changed." >&2
+        echo "REFUSED: task $ID has a running no-mistakes validation (${run_id:-unknown}) on branch $check_branch; let validation finish before retiring with --keep-branch. Nothing was changed." >&2
         return 1
       fi
       if fm_nm_run_is_parked "$run_out"; then
         if fm_nm_head_matches_worktree "$WT" "$run_head"; then
-          echo "REFUSED: task $ID has no-mistakes validation (${run_id:-unknown}) parked at a gate on branch $KEEP_BRANCH_NAME; settle the validation gate before retiring with --keep-branch. Nothing was changed." >&2
+          echo "REFUSED: task $ID has no-mistakes validation (${run_id:-unknown}) parked at a gate on branch $check_branch; settle the validation gate before retiring with --keep-branch. Nothing was changed." >&2
           return 1
         fi
         if [ -n "$run_head" ] && [ -z "$(fm_nm_resolve_commit "$WT" "$run_head")" ]; then
           ledger=$(fm_nm_run "$WT" "$NM_TEARDOWN_TIMEOUT" runs --limit "$NM_TEARDOWN_RUNS_LIMIT")
-          if [ "$(fm_nm_runs_status_for_worktree "$WT" "$KEEP_BRANCH_NAME" "$ledger" "$run_head")" = running ]; then
-            echo "REFUSED: task $ID has no-mistakes validation (${run_id:-unknown}) parked at a gate on branch $KEEP_BRANCH_NAME; settle the validation gate before retiring with --keep-branch. Nothing was changed." >&2
+          if [ "$(fm_nm_runs_status_for_worktree "$WT" "$check_branch" "$ledger" "$run_head")" = running ]; then
+            echo "REFUSED: task $ID has no-mistakes validation (${run_id:-unknown}) parked at a gate on branch $check_branch; settle the validation gate before retiring with --keep-branch. Nothing was changed." >&2
             return 1
           fi
         fi
@@ -3230,10 +3584,10 @@ require_no_running_validation_for_keep_branch() {
     fi
   fi
   ledger=$(fm_nm_run "$WT" "$NM_TEARDOWN_TIMEOUT" runs --limit "$NM_TEARDOWN_RUNS_LIMIT")
-  ledger_st=$(fm_nm_runs_status_for_worktree "$WT" "$KEEP_BRANCH_NAME" "$ledger")
+  ledger_st=$(fm_nm_runs_status_for_worktree "$WT" "$check_branch" "$ledger")
   case "$ledger_st" in
     running|pending)
-      echo "REFUSED: task $ID has a running no-mistakes validation ($ledger_st) on branch $KEEP_BRANCH_NAME; let validation finish before retiring with --keep-branch. Nothing was changed." >&2
+      echo "REFUSED: task $ID has a running no-mistakes validation ($ledger_st) on branch $check_branch; let validation finish before retiring with --keep-branch. Nothing was changed." >&2
       return 1
       ;;
   esac
@@ -4827,7 +5181,7 @@ if [ "$KIND" = secondmate ] && [ "$FORCE" = "--force" ]; then
   cleanup_firstmate_home_children "$HOME_PATH" || exit $?
 fi
 
-if [ "$KIND" = scout ] && [ "$FORCE" != "--force" ]; then
+if [ "$KIND" = scout ] && [ "$FORCE" != "--force" ] && [ "$KEEP_BRANCH" != 1 ]; then
   REPORT="$DATA/$ID/report.md"
   if [ ! -f "$REPORT" ]; then
     echo "REFUSED: scout task $ID has no report at $REPORT." >&2
@@ -4918,7 +5272,9 @@ if [ "$KEEP_BRANCH" = 1 ]; then
   fi
   require_no_running_validation_for_keep_branch || exit 1
 elif teardown_owns_worktree && [ -d "$WT" ] && [ "$FORCE" != "--force" ]; then
-  if validate_worktree_teardown_safety; then
+  if [ "$KIND" = scout ]; then
+    scout_plan_commit_preservation || exit 1
+  elif validate_worktree_teardown_safety; then
     :
   else
     safety_rc=$?
@@ -4949,10 +5305,28 @@ fi
 
 BACKLOG_CLOSED=0
 BACKLOG_TRANSITION=$TEARDOWN_BACKLOG_TRANSITION
+KEEP_BRANCH_PARK_EXTRA_ARGS=()
+if [ "$KEEP_BRANCH" = 1 ]; then
+  if [ "$KEEP_BRANCH_CREATE_BACKLOG" = 1 ]; then
+    KEEP_BRANCH_PARK_EXTRA_ARGS+=(--create-kind "$KIND")
+    if [ -n "$PROJ" ]; then
+      KEEP_BRANCH_CREATE_REPO=$(basename "${PROJ%/}")
+      case "$KEEP_BRANCH_CREATE_REPO" in
+        ''|.|..|-*|*/*|*[[:space:]]*) KEEP_BRANCH_CREATE_REPO= ;;
+        *) KEEP_BRANCH_PARK_EXTRA_ARGS+=(--create-repo "$KEEP_BRANCH_CREATE_REPO") ;;
+      esac
+    fi
+  fi
+  [ -z "$KEEP_BRANCH_UNTIL" ] || KEEP_BRANCH_PARK_EXTRA_ARGS+=(--until "$KEEP_BRANCH_UNTIL")
+  if [ "$TEARDOWN_BACKLOG_APPLIES" = 1 ]; then
+    KEEP_BRANCH_RESUME_NOTE="$(fm_backlog_data_relative "$DATA" 2>/dev/null || printf 'data')/$ID/resume.md"
+    KEEP_BRANCH_PARK_EXTRA_ARGS+=(--resume-note "$KEEP_BRANCH_RESUME_NOTE")
+  fi
+fi
 BACKLOG_TRANSITION_FLAGS=()
 case "$BACKLOG_TRANSITION" in
   retain) BACKLOG_TRANSITION_FLAGS=(--retain) ;;
-  park) BACKLOG_TRANSITION_FLAGS=(--park "$KEEP_BRANCH_NAME" "$KEEP_BRANCH_HEAD" "$KEEP_BRANCH_STORED_REASON" "$KEEP_BRANCH_SKIP_WORKTREE_RETURN") ;;
+  park) BACKLOG_TRANSITION_FLAGS=(--park "$KEEP_BRANCH_NAME" "$KEEP_BRANCH_HEAD" "$KEEP_BRANCH_STORED_REASON" "$KEEP_BRANCH_SKIP_WORKTREE_RETURN" "${KEEP_BRANCH_PARK_EXTRA_ARGS[@]+"${KEEP_BRANCH_PARK_EXTRA_ARGS[@]}"}") ;;
 esac
 BACKLOG_SKIP_REASON=
 if [ "$TEARDOWN_BACKLOG_APPLIES" = 1 ]; then
@@ -5089,13 +5463,19 @@ fi
 if [ "$KEEP_BRANCH" = 1 ]; then
   validate_keep_branch_worktree_safety || exit 1
   require_no_running_validation_for_keep_branch || exit 1
-  git -C "$PROJ" config "branch.$KEEP_BRANCH_NAME.firstmate-keep" true || {
-    echo "error: could not mark retained branch $KEEP_BRANCH_NAME in $PROJ; nothing was changed" >&2
-    exit 1
-  }
-  BACKLOG_TRANSITION_FLAGS=(--park "$KEEP_BRANCH_NAME" "$KEEP_BRANCH_HEAD" "$KEEP_BRANCH_STORED_REASON" "$KEEP_BRANCH_SKIP_WORKTREE_RETURN")
+  if [ "$KEEP_BRANCH_NAME" != "-" ]; then
+    keep_branch_ensure_saved_in_proj "$KEEP_BRANCH_NAME" "$KEEP_BRANCH_HEAD" "$KEEP_BRANCH_NEEDS_CREATE" || exit 1
+  fi
+  BACKLOG_TRANSITION_FLAGS=(--park "$KEEP_BRANCH_NAME" "$KEEP_BRANCH_HEAD" "$KEEP_BRANCH_STORED_REASON" "$KEEP_BRANCH_SKIP_WORKTREE_RETURN" "${KEEP_BRANCH_PARK_EXTRA_ARGS[@]+"${KEEP_BRANCH_PARK_EXTRA_ARGS[@]}"}")
 elif teardown_owns_worktree && [ -d "$WT" ] && [ "$FORCE" != "--force" ]; then
-  validate_worktree_teardown_safety || exit 1
+  if [ "$KIND" = scout ]; then
+    scout_plan_commit_preservation || exit 1
+    if [ -n "$SCOUT_SAVED_BRANCH" ]; then
+      keep_branch_ensure_saved_in_proj "$SCOUT_SAVED_BRANCH" "$SCOUT_SAVED_HEAD" "$SCOUT_SAVED_NEEDS_CREATE" || exit 1
+    fi
+  else
+    validate_worktree_teardown_safety || exit 1
+  fi
 fi
 
 if [ "$TEARDOWN_BACKLOG_APPLIES" = 1 ]; then
@@ -5210,10 +5590,10 @@ if [ "$BACKEND" = orca ] && [ "$KIND" != secondmate ]; then
     fi
     if [ -d "$WT" ]; then
       branch=$(git -C "$WT" rev-parse --abbrev-ref HEAD 2>/dev/null || echo HEAD)
-      if [ "$KEEP_BRANCH" = 1 ]; then
+      if [ "$KEEP_BRANCH" = 1 ] || { [ -n "$SCOUT_SAVED_BRANCH" ] && [ "$branch" = "$SCOUT_SAVED_BRANCH" ]; }; then
         if [ "$branch" != "HEAD" ]; then
           git -C "$WT" checkout --detach -q 2>/dev/null || {
-            echo "error: could not detach worktree $WT before removal; preserving branch $KEEP_BRANCH_NAME and task records" >&2
+            echo "error: could not detach worktree $WT before removal; preserving branch ${KEEP_BRANCH_NAME:-$SCOUT_SAVED_BRANCH} and task records" >&2
             exit 1
           }
         fi
@@ -5235,18 +5615,26 @@ if [ "$BACKEND" = orca ] && [ "$KIND" != secondmate ]; then
   if [ "$KEEP_BRANCH_SKIP_WORKTREE_RETURN" != 1 ]; then
     fm_backend_remove_worktree "$BACKEND" "$ORCA_WORKTREE_ID"
     if [ "$KEEP_BRANCH" = 1 ]; then
-      keep_branch_survives_in_proj "$KEEP_BRANCH_NAME" "$KEEP_BRANCH_HEAD" || {
-        echo "error: retained branch $KEEP_BRANCH_NAME could not be re-verified in $PROJ after Orca worktree removal" >&2
-        exit 1
-      }
+      if [ "$KEEP_BRANCH_NAME" != "-" ]; then
+        keep_branch_survives_in_proj "$KEEP_BRANCH_NAME" "$KEEP_BRANCH_HEAD" || {
+          echo "error: retained branch $KEEP_BRANCH_NAME could not be re-verified in $PROJ after Orca worktree removal" >&2
+          exit 1
+        }
+      fi
       if [ "$BACKLOG_CLOSED" = 1 ]; then
         BACKLOG_CLOSE_MARKER=$(fm_backlog_close_marker_path "$STATE" "$ID") || exit 1
         fm_backlog_close_marker_mark_copy_released "$STATE" "$BACKLOG_CLOSE_MARKER" \
           "$ID" "$DATA" "$META_SPAWN_GEN" "$KEEP_BRANCH_NAME" "$KEEP_BRANCH_HEAD" \
-          "$KEEP_BRANCH_STORED_REASON" "${BACKLOG_DONE_ARGS[@]+"${BACKLOG_DONE_ARGS[@]}"}" || exit 1
+          "$KEEP_BRANCH_STORED_REASON" "${KEEP_BRANCH_PARK_EXTRA_ARGS[@]+"${KEEP_BRANCH_PARK_EXTRA_ARGS[@]}"}" \
+          "${BACKLOG_DONE_ARGS[@]+"${BACKLOG_DONE_ARGS[@]}"}" || exit 1
       else
         keep_branch_write_resume_state 1 || exit 1
       fi
+    elif [ -n "$SCOUT_SAVED_BRANCH" ]; then
+      keep_branch_survives_in_proj "$SCOUT_SAVED_BRANCH" "$SCOUT_SAVED_HEAD" || {
+        echo "error: saved scout branch $SCOUT_SAVED_BRANCH could not be re-verified in $PROJ after Orca worktree removal" >&2
+        exit 1
+      }
     fi
   fi
 elif [ "$KIND" != secondmate ] && [ "$KEEP_BRANCH_SKIP_WORKTREE_RETURN" = 1 ]; then
@@ -5255,10 +5643,10 @@ elif [ "$KIND" != secondmate ] && ! teardown_owns_worktree; then
   :
 elif [ -d "$WT" ] && [ "$KIND" != secondmate ]; then
   branch=$(git -C "$WT" rev-parse --abbrev-ref HEAD 2>/dev/null || echo HEAD)
-  if [ "$KEEP_BRANCH" = 1 ]; then
+  if [ "$KEEP_BRANCH" = 1 ] || { [ -n "$SCOUT_SAVED_BRANCH" ] && [ "$branch" = "$SCOUT_SAVED_BRANCH" ]; }; then
     if [ "$branch" != "HEAD" ]; then
       git -C "$WT" checkout --detach -q 2>/dev/null || {
-        echo "error: could not detach worktree $WT before return; preserving branch $KEEP_BRANCH_NAME and task records" >&2
+        echo "error: could not detach worktree $WT before return; preserving branch ${KEEP_BRANCH_NAME:-$SCOUT_SAVED_BRANCH} and task records" >&2
         exit 1
       }
     fi
@@ -5288,7 +5676,7 @@ elif [ -d "$WT" ] && [ "$KIND" != secondmate ]; then
   elif [ "$FORCE" != "--force" ] && [ "$KIND" != scout ] && [ "$KIND" != secondmate ]; then
     post_lock_cleanup_check=validate_worktree_teardown_safety
   fi
-  if [ "$KIND" = scout ] || [ "$FORCE" = "--force" ]; then
+  if { [ "$KIND" = scout ] && [ "$KEEP_BRANCH" != 1 ]; } || [ "$FORCE" = "--force" ]; then
     teardown_scrub_scratch_copy "$WT" || exit 1
   fi
   wt_pool_slot=0
@@ -5298,18 +5686,26 @@ elif [ -d "$WT" ] && [ "$KIND" != secondmate ]; then
     exit 1
   }
   if [ "$KEEP_BRANCH" = 1 ]; then
-    keep_branch_survives_in_proj "$KEEP_BRANCH_NAME" "$KEEP_BRANCH_HEAD" || {
-      echo "error: retained branch $KEEP_BRANCH_NAME could not be re-verified in $PROJ after worktree return" >&2
-      exit 1
-    }
+    if [ "$KEEP_BRANCH_NAME" != "-" ]; then
+      keep_branch_survives_in_proj "$KEEP_BRANCH_NAME" "$KEEP_BRANCH_HEAD" || {
+        echo "error: retained branch $KEEP_BRANCH_NAME could not be re-verified in $PROJ after worktree return" >&2
+        exit 1
+      }
+    fi
     if [ "$BACKLOG_CLOSED" = 1 ]; then
       BACKLOG_CLOSE_MARKER=$(fm_backlog_close_marker_path "$STATE" "$ID") || exit 1
       fm_backlog_close_marker_mark_copy_released "$STATE" "$BACKLOG_CLOSE_MARKER" \
         "$ID" "$DATA" "$META_SPAWN_GEN" "$KEEP_BRANCH_NAME" "$KEEP_BRANCH_HEAD" \
-        "$KEEP_BRANCH_STORED_REASON" "${BACKLOG_DONE_ARGS[@]+"${BACKLOG_DONE_ARGS[@]}"}" || exit 1
+        "$KEEP_BRANCH_STORED_REASON" "${KEEP_BRANCH_PARK_EXTRA_ARGS[@]+"${KEEP_BRANCH_PARK_EXTRA_ARGS[@]}"}" \
+        "${BACKLOG_DONE_ARGS[@]+"${BACKLOG_DONE_ARGS[@]}"}" || exit 1
     else
       keep_branch_write_resume_state 1 || exit 1
     fi
+  elif [ -n "$SCOUT_SAVED_BRANCH" ]; then
+    keep_branch_survives_in_proj "$SCOUT_SAVED_BRANCH" "$SCOUT_SAVED_HEAD" || {
+      echo "error: saved scout branch $SCOUT_SAVED_BRANCH could not be re-verified in $PROJ after worktree return" >&2
+      exit 1
+    }
   fi
   # The slot is back in the pool, so this task's claim on it is spent. Dropping
   # it here - and only after a return that succeeded - keeps a returned slot
@@ -5404,7 +5800,17 @@ retire_busy_state "$STATE" "$ID" "$BUSY_GEN" || exit 1
 if [ -e "$CONFIG/quarterdeck" ] || [ -e "$CONFIG/attention-ledger" ]; then
   FM_HOME=$FM_HOME FM_STATE_OVERRIDE=$STATE FM_DATA_OVERRIDE=$DATA FM_CONFIG_OVERRIDE=$CONFIG "$SCRIPT_DIR/fm-quarterdeck.sh" siblings "$ID" || true
 fi
-teardown_retire_status "$STATE" "$ID" || exit 1
+TEARDOWN_LAST_STATUS_LINE=
+if [ "$KEEP_BRANCH" = 1 ] && [ -f "$STATE/$ID.status" ] && [ ! -L "$STATE/$ID.status" ]; then
+  TEARDOWN_LAST_STATUS_LINE=$(awk 'NF { line = $0 } END { print line }' "$STATE/$ID.status" 2>/dev/null || true)
+fi
+teardown_retire_status "$STATE" "$ID" "$ID" "$KEEP_BRANCH" || exit 1
+if [ "$KEEP_BRANCH" = 1 ]; then
+  teardown_write_resume_notes || {
+    echo "error: could not write resume notes under $DATA/$ID/resume.md; retaining task record for retry" >&2
+    exit 1
+  }
+fi
 fm_wake_queue_prune_task "$STATE" "$ID" "$T" 2>/dev/null || true
 rm -f "$STATE/$ID.turn-ended" "$STATE/$ID.progress" \
   "$(fm_wake_signal_seen_path "$STATE" "$STATE/$ID.turn-ended")" \
@@ -5422,7 +5828,7 @@ rm -f "$STATE/$ID.turn-ended" "$STATE/$ID.progress" \
   "$STATE/$ID.pr-register-timed-out" \
   "$STATE/.$ID.branch-outcome-index" "$STATE/.parked-gate-wake-$ID" "$STATE/.local-gate-wake-$ID" \
   "$STATE/.secondmate-relaunch-$ID" "$STATE/.secondmate-relaunch-bound-$ID" \
-  "$STATE/$ID.keep-branch-resume"
+  "$STATE/$ID.keep-branch-resume" "$STATE/.auto-clear-refused-$ID"
 # kiro's per-task home is a directory (its relocated KIRO_HOME holds the hook
 # agent config, the trust setting, and this task's sessions), so it needs a
 # recursive removal rather than the file rm above.
@@ -5486,6 +5892,7 @@ if [ "$BACKLOG_CLOSED" = 1 ]; then
   if [ "$BACKLOG_TRANSITION" = park ]; then
     if ! fm_backlog_atomic_transition park "$STATE/$ID.meta" "$BACKLOG_CLOSE_MARKER" \
         "$DATA" "$ID" "$STATE" "$KEEP_BRANCH_NAME" "$KEEP_BRANCH_STORED_REASON" \
+        "${KEEP_BRANCH_PARK_EXTRA_ARGS[@]+"${KEEP_BRANCH_PARK_EXTRA_ARGS[@]}"}" \
         "${BACKLOG_DONE_ARGS[@]+"${BACKLOG_DONE_ARGS[@]}"}"; then
       fm_lock_release "$META_LOCK"
       META_LOCK_HELD=0
@@ -5529,7 +5936,13 @@ fi
 if [ "$TEARDOWN_POOL_SLOT_LOST" = 1 ]; then
   echo "teardown $ID finished its cleanup and removed its task record, but a returned pool slot did not come back clean (see the warning above); clear those paths so the pool can reuse the slot" >&2
 elif [ "$KEEP_BRANCH" = 1 ]; then
-  echo "teardown $ID complete (kept branch $KEEP_BRANCH_NAME, window ${T:-none}, worktree $WT)"
+  if [ "$KEEP_BRANCH_NAME" = "-" ]; then
+    echo "teardown $ID complete (no branch needed, window ${T:-none}, worktree $WT)"
+  else
+    echo "teardown $ID complete (kept branch $KEEP_BRANCH_NAME, window ${T:-none}, worktree $WT)"
+  fi
+elif [ -n "$SCOUT_SAVED_BRANCH" ]; then
+  echo "teardown $ID complete (saved scout commits on kept branch $SCOUT_SAVED_BRANCH, window ${T:-none}, worktree $WT)"
 elif [ "$TEARDOWN_LEGACY_ACCEPTED" = 1 ]; then
   echo "teardown $ID complete (window ${T:-none}, worktree $WT, legacy record accepted without spawn_gen: endpoint $TEARDOWN_LEGACY_ENDPOINT, incarnation $TEARDOWN_META_SPAWN_GEN)"
 elif teardown_owns_worktree; then

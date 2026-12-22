@@ -247,9 +247,13 @@ decide() {
 }
 
 publish() {
-  local key="fm-permission:$HOME_ID:$ID" title question="" unkeyed
+  local key="fm-permission:$HOME_ID:$ID" title question="" unkeyed rc=0
   local -a options=() declared=()
   fm_quarterdeck_enabled "$CONFIG" && PAGE_CLI=$(fm_quarterdeck_cli "$CONFIG") || return 0
+  fm_quarterdeck_claim "$FM_HOME" "$HOME_ID" || rc=$?
+  # Another home owns this id: say so once and leave the prompt to the session.
+  [ "$rc" -ne 1 ] || PUBLISH_AFTER=$((SECONDS + 31536000))
+  [ "$rc" -eq 0 ] || return 1
   if [ "$KIND" = permission ]; then
     title="${TASK:-$LABEL} asks to run: $(jq -r '.text | gsub("\\s+"; " ") | .[0:100]' <<<"$REQUEST")"
     question="Let ${TASK:-$LABEL} do this once?"
