@@ -1,0 +1,111 @@
+5 ok - teardown removes opencode's busy plugin from the returned pool worktree
+13 ok - a merge refusal masked by a pipe cannot be cleaned up as landed work
+20 ok - a merge refusal followed by ';' cleanup cannot be cleaned up as landed work
+31 ok - a closed-unmerged recorded PR refuses cleanup, and --force still discards
+44 ok - an unreadable forge or a retry without its worktree is not refused by the merge-chain guard
+64 ok - a recorded PR confirmed merged by this home or by the forge still cleans up
+72 ok - hidden untracked work is refused before return while a clean control returns
+95 ok - content fallback distinguishes unavailable Git proof, containment, conflicts, and unlanded content
+99 orca/reap-refusal: teardown_exit=1 replay_exit=0 metadata_after_replay=retained backlog_after_replay=in_flight
+138 tmux/reap-refusal: teardown_exit=1 replay_exit=0 metadata_after_replay=retained backlog_after_replay=in_flight
+175 ok - post-reap proof retains late work and retry records on ordinary and Orca paths, preserving clean/force/scout behavior
+183 ok - status archival is opt-in and preserves the complete log
+188 ok - a status log archived by record hygiene survives the next status-archive teardown
+193 ok - config-absent teardown does not read or invoke record export
+198 ok - unopted teardown ignores symlinked config when record export is absent
+210 ok - teardown commits the record archive before deleting sources and fails closed when export cannot commit
+215 ok - forced secondmate teardown exports task records from the child sub-state
+221 ok - record export waits for endpoint quiescence and retry captures records changed after refusal
+234 ok - forced secondmate retirement preserves two descendant levels and refuses linked child directories
+248 ok - local missing-status retirement stays lock-free without creating an archive
+256 ok - reused task IDs never overwrite archives and retention removes only old owned logs
+274 ok - archive sources and directories reject symlinks; pruning never follows children links
+282 ok - failed archive publication preserves presentation and watcher bookkeeping
+290 ok - cursor retirement failure removes its archive so retry publishes one history
+301 ok - archive publication and cold logs never re-wake or re-present
+310 ok - retention failures warn without aborting unrelated teardown
+312 ok - a missing teardown startup source refuses before cleanup
+312 ok - an unreadable teardown startup source refuses before cleanup
+315 ok - a missing adapter sibling refuses before cleanup
+319 ok - a forced descendant with a missing adapter sibling refuses before cleanup
+322 ok - a forced secondmate with a missing own adapter sibling refuses before child cleanup
+323 ok - present required sources still reach the ordinary teardown refusal
+327 ok - local-only worktree with HEAD on a fork remote is torn down and the home summary is refreshed
+333 ok - teardown closes its own backlog item before reporting success
+346 ok - teardown closes a landed Gerrit task with its change URL as a note and a GitHub task with --pr
+367 ok - teardown closes a landed GitLab task with its merge request URL as a note and GitHub and Forgejo tasks with --pr
+374 ok - teardown honors config/backlog-backend=manual and still finishes cleanly
+377 ok - local-only worktree with truly unpushed work is refused (safety preserved)
+381 ok - local-only worktree with work merged into local main is torn down (no regression)
+389 ok - local-only landed check reads the recorded base branch, not the clone's default-branch record
+393 ok - teardown leaves a merge cleanup request for the detached cleanup that owns it
+409 ok - work landed on another origin branch from another clone is proven after a refresh
+415 ok - a failed refresh refuses and names the remote it could not reach
+418 ok - commits on no remote branch still refuse after a successful refresh
+421 ok - uncommitted work refuses even when the commits have landed
+428 ok - a file saved during the refresh refuses teardown and survives
+430 ok - a project with no remote refuses as before and fetches nothing
+433 ok - the refresh keeps a dropped branch's tracking ref even with fetch.prune set
+436 ok - work the tracking refs already show adds no network call
+469 ok - a hung refresh is cut off at its bound and refuses
+472 ok - commits held only by the no-mistakes gate are not refreshed into landed
+480 ok - no-mistakes worktree with HEAD on origin is torn down (no regression)
+483 ok - no-mistakes worktree with genuinely unlanded work is refused (safety preserved)
+486 ok - branch pushed only to the no-mistakes mirror is refused as unlanded
+490 ok - local-only worktree with unpushed work is torn down under --force (escape hatch)
+496 ok - fm-pr-check publishes the PR-ready line on a secondmate's parent channel once
+505 ok - fm-pr-check withholds the PR-ready line until checks are green when config/ready-after-green is present
+510 ok - fm-pr-check releases the PR-ready line on a checks-green report that carries surrounding text
+529 ok - a secondmate home's teardown delivers the child's final line or refuses until it can
+533 ok - teardown completes when an exact busy-state sidecar is already absent
+538 ok - teardown retires a polytoken task's generated worktree wiring on pool return
+543 ok - teardown never deletes a tracked .polytoken hook layer
+548 ok - teardown never deletes a .polytoken hook layer firstmate did not generate
+553 ok - teardown scopes .polytoken wiring removal to polytoken tasks
+557 ok - herdr teardown removes pane-owned escalation dedupe state
+576 ok - herdr flat teardown refuses before returning the isolated copy under lock contention and the retry completes cleanly
+580 ok - herdr flat teardown never erases records when pane presence is unparseable
+595 ok - herdr flat teardown preflight refuses before every destructive change
+610 ok - herdr teardown takes its lock in a per-account namespace another account cannot block, and still refuses a foreign-owned or wrong-mode one
+616 ok - forced secondmate teardown preflights every Herdr child before cleanup mutation
+627 ok - forced secondmate teardown holds every descendant lifecycle and metadata lock
+632 ok - forced secondmate teardown retains Herdr child identity until exact pane disappearance
+638 ok - forced teardown retains a nested secondmate home and its grandchild's Herdr identity when the grandchild close is unconfirmed
+645 ok - herdr projection teardown retires its journal only after confirming the exact recorded pane is gone
+649 ok - herdr projection teardown retains every record when post-close presence is unknown
+656 ok - herdr projection teardown surfaces failed focus restoration without turning confirmed cleanup into a hard failure
+662 ok - herdr projection teardown closes its exact pane, restoring focus, before returning the copy that holds its shell
+667 ok - herdr projection teardown retains the task, pane shell, and leased copy after a refused close
+674 ok - teardown retires the task's own watcher markers and orphaned presentation journal, leaving other tasks' markers alone
+682 ok - teardown retains a presentation journal bound to a pane other than the closed endpoint
+687 ok - teardown retires a v1 presentation journal once its token workspace is confirmed gone
+693 ok - teardown retains a v1 presentation journal while its token workspace is still present
+699 ok - teardown retains a v1 presentation journal when the workspace query is ambiguous
+706 ok - squash-merged + deleted-branch worktree (PR merged) is torn down (the fix)
+713 ok - squash-merged PR accepts a local HEAD that is an ancestor of the final PR head
+721 ok - teardown discovers a merged PR by branch name and tears down when no pr= was ever recorded
+728 ok - squash-merged PR accepts replayed unpushed local patches contained in the PR head
+742 ok - merged PR patch matching preserves indentation, allows exact replays, and refuses unsupported Git
+746 ok - merged PR does not allow teardown after a later local commit
+752 ok - squash-merged task whose local branch followed the pipeline rebase is torn down
+762 ok - teardown proves a Forgejo task landed from the merged pull request when the content check is inconclusive
+784 ok - teardown proves a squash- or train-merged GitLab MR landed from the MR head only with an opt-in flag, and refuses an open one
+788 ok - squash-merged same-path different content still refuses
+792 ok - squash-merged rebased local still refuses a genuinely unlanded follow-up commit
+796 ok - squash-merged stale local still refuses when the forge is unreachable
+803 ok - fm-pr-check does not refresh PR head after HEAD moves
+805 ok - fm-pr-check records the remote PR head when the local worktree lags
+813 ok - worktree whose content already landed in the default branch is torn down (content fallback)
+821 ok - the content-landed fallback checks a task's recorded base branch, not the default branch
+827 ok - content fallback refreshes origin default before comparing trees
+829 ok - dirty worktree is refused even when its committed work has landed (dirty always wins)
+831 ok - untracked/no-mistakes: dirty refusal classifies leftovers and preserves work
+833 ok - untracked/local-only: dirty refusal classifies leftovers and preserves work
+836 ok - tracked/no-mistakes: dirty refusal classifies leftovers and preserves work
+839 ok - tracked/local-only: dirty refusal classifies leftovers and preserves work
+841 ok - mixed/no-mistakes: dirty refusal classifies leftovers and preserves work
+843 ok - mixed/local-only: dirty refusal classifies leftovers and preserves work
+847 ok - scout copy with a nested clone and a scratch file returns with no untracked entries
+s
+EXIT 0 DURATION 884s
+EXIT 0 DURATION 850s

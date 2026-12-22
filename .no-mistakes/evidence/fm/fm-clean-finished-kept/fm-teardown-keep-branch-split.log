@@ -1,0 +1,95 @@
+4 ok - ship copy with a nested clone is refused and its bytes stay
+9 ok - a return that leaves residue names the lost slot and the remaining paths
+13 ok - a dirty return is reported even when a later teardown step refuses
+19 ok - a forced secondmate teardown returns a child scout copy with a nested clone clean
+23 ok - config/reclaim-pool-slots opts a home into destroying a cleanly returned pool slot
+28 ok - an opted-in destroy that skips a dirty or unmerged slot only warns, never fails teardown
+32 ok - an unconfigured home never destroys a returned pool slot (opt-in required)
+37 ok - a forced secondmate teardown warns about a dirty child return and still completes
+41 ok - secondmate teardown removes that home's pool root and leaves a sibling's untouched
+46 ok - a return that leaves no readable copy reports the slot as unverified, not clean
+50 ok - ignored files survive the scratch clean and plain scratch does not
+56 ok - tracked hook files that are modified or deleted do not block teardown
+63 ok - gitignored credentials are scrubbed before the worktree is returned; other files are untouched
+67 ok - gh lookup error with content not in default refuses (fail-safe)
+69 ok - a record predating spawn_gen refuses teardown until --legacy-record is passed
+74 ok - a windowless leftover with no spawn_gen and no worktree tears down without --legacy-record
+81 ok - a windowless leftover with no spawn_gen also tears down when --legacy-record is passed
+87 ok - a windowless leftover still refuses while its worktree holds unlanded work
+106 ok - a windowless record with a spawn_gen, a non-tmux backend or endpoint identity, no backlog validation, or ambiguous, foreign, or malformed identity still refuses
+117 ok - a windowless leftover retries its retained legacy stamp without --legacy-record
+123 ok - a landed legacy record with a dead endpoint tears down and logs its accepted incarnation
+127 ok - --legacy-record never relaxes the unlanded-work refusal
+131 ok - an endpoint that cannot be confidently read as dead refuses --legacy-record teardown
+137 ok - --legacy-record teardown rolls its stamp back when the close marker write fails
+149 ok - a legacy stamp a failed rollback left behind still faces the endpoint gate
+151 ok - a corrupt spawn_gen is never accepted as a legacy record
+157 ok - provably-stale worktree index.lock (old, no live holder) is cleared and teardown succeeds
+161 ok - live-held worktree index.lock is never removed and teardown refuses
+165 ok - lsof errors leave worktree index.lock in place and refuse teardown
+168 ok - stale lock cleanup rechecks and refuses dirty worktree before return
+173 ok - normal repo index.lock is resolved from the worktree and cleared when stale
+178 ok - lock mtime read failures leave worktree index.lock in place and refuse teardown
+184 ok - transient index.lock cleared after first failed return is retried successfully without force-remove
+188 ok - persistent index.lock exhausts retries and refuses without force-removing the lock
+195 ok - empty retry wait overrides use the default without aborting teardown
+199 ok - fractional legacy retry wait remains supported without arithmetic
+206 ok - teardown records the task's pipeline spend before removing its branch and record
+211 ok - teardown skips all pipeline-spend recording when the home has not opted in
+217 ok - teardown records unavailable pipeline spend for an owned ship task whose copy is gone
+221 ok - a task's own parked no-mistakes run is aborted, not orphaned, before the worker is removed
+229 ok - a parked run in a resolved workspace no-mistakes home is aborted before the worker is removed
+245 ok - a run that lands on passed-with-override after abort is still recognized as terminal
+256 ok - a run that lands on passed-with-skips after abort is still recognized as terminal
+264 ok - a parked run the pipeline advanced past the task copy is still concluded from the runs ledger, not orphaned
+270 ok - a ledger row for a different head never authorizes a parked-run abort
+276 ok - a malformed ledger row never authorizes a parked-run abort
+282 ok - an impossible ledger date never authorizes a parked-run abort
+287 ok - a terminal status with a stale gate never reaches ledger cleanup
+293 ok - an advanced head present locally aborts through the strict rule alone - the ledger fallback stays dormant
+300 ok - an unresolvable active row with no same-branch anchor is never concluded (conservative refusal)
+306 ok - an ancestor-only anchor never binds an advanced parked run to this task
+313 ok - a terminal unfetched-head row is stale history and never concludes a run
+320 ok - a terminal newest row anchored at this worktree's head never authorizes an abort
+326 ok - a resolvable diverged newer same-branch row makes every older row stale history; no run is concluded
+331 ok - consecutive unresolvable rows are ambiguous and never conclude a run
+336 ok - a ledger-proven continuation is still left alone while the run is autonomously active
+338 ok - teardown refuses before reap or removal when a task-owned run remains parked
+341 ok - a different run cannot confirm the targeted abort
+343 ok - empty post-abort status is not accepted as confirmation
+349 ok - the CLI's exact run-not-found signal confirms completion
+354 ok - a parked run on another branch is never aborted by this task's teardown (ownership is precise)
+360 ok - a task-owned autonomous running step is left alone rather than aborted
+366 ok - a leaked descendant process rooted under the task's worktree is reaped by teardown, not left surviving
+375 ok - a leaked descendant process rooted under the task's per-task tasktmp is reaped by teardown too
+381 ok - missing lsof falls back to reaping the tmux pane process group
+384 ok - an erroring lsof scan refuses teardown and preserves the task
+390 ok - cwd reap matches dir and subdir, leaves same-prefix sibling alone, and ignores hanging lsof on Linux
+406 ok - proc cwd scan skips exited and sibling entries and matches kernel (deleted) paths
+416 ok - proc cwd scan skips permission-denied entries, still reaps real matches, and reports pid and error on genuine scan failures
+423 ok - a reused pid with a different start time is never force-killed
+432 ok - an exec change preserves birth identity and the process is reaped
+440 ok - a process spawned during grace is reaped on a later pass
+447 ok - persistent leaked processes refuse teardown after bounded retries
+454 ok - a process exiting during identity lookup does not block teardown
+463 ok - the run abort and the leaked-process reap both complete before the destructive worktree return
+484 ok - tests run from a scratch secondmate checkout leave its scratch parent untouched while preserving explicit FM_HOME
+494 ok - keep-branch retires unmerged ship, keeps branch, removes copy/card, and parks backlog with plain reason
+502 ok - keep-branch refuses tracked edits and hidden untracked files without changing anything
+514 ok - keep-branch refuses detached HEAD and unretained branches whose commits would not survive
+526 ok - keep-branch refuses a live worker and succeeds once the worker has exited
+534 ok - keep-branch refuses running and gate-parked validations without aborting them
+545 ok - keep-branch refuses open captain/status decisions, invalid flag combos, and non-ship tasks
+577 ok - keep-branch refuses a ship awaiting PR review, changing nothing
+590 ok - keep-branch retires a ship whose recorded PR is closed unmerged even with leftover watch files
+626 ok - keep-branch interrupted reruns (mid-detach, post-return, post-meta, and replay) converge safely
+634 ok - validated-PR diverged clean copy counts as landed after sync refusal when submitted_head, pushed_head, and merged PR all match
+639 ok - validated-PR landed check refuses a later local commit beyond submitted_head
+643 ok - validated-PR landed check refuses a dirty copy without running sync or resetting edits
+646 ok - validated-PR landed check refuses when run pushed_head differs from the recorded PR head
+650 ok - validated-PR landed check refuses a validation run that did not complete
+657 ok - validated-PR landed check refuses an unmerged PR on both merge-chain and live forge checks
+669 ok - validated-PR landed check refuses unreadable validation records, missing heads, and failed forge reads
+
+EXIT 0 DURATION 682s
+EXIT 0 DURATION 672s
