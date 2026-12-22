@@ -16,8 +16,11 @@
 # not derivable from a git diff, so an unchanged tracked surface does not mean
 # the running agent is already on the current behavior.
 #
-# The cost of that guarantee is the conversation, which is why this command runs
-# in two phases and why the first one is a GATE, not a courtesy:
+# The cost of that guarantee can be the conversation: a Claude mate resumes its
+# own when it can and is told the current files replace earlier copies
+# (docs/agent-control.md "Verbs"), while every other mate starts fresh. That is
+# why this command runs in two phases and why the first one is a GATE, not a
+# courtesy:
 #
 #   A. PERSIST. Every mate is asked, in one marked request, to durably record the
 #      open work it holds only in conversation - a task for each unfiled open
@@ -72,7 +75,7 @@ SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 FM_ROOT="${FM_ROOT_OVERRIDE:-$(cd "$SCRIPT_DIR/.." && pwd)}"
 
 usage() {
-  sed -n '2,65{s/^# \{0,1\}//;p;}' "$0"
+  sed -n '2,68{s/^# \{0,1\}//;p;}' "$0"
 }
 
 case "${1:-}" in
