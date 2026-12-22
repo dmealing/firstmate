@@ -221,7 +221,7 @@ check_task() {  # <key>
   local key=$1 task='' meta id
   case "$key" in
     merged-*) task=${key#merged-}; task=${task%%-http*} ;;
-    pr-follow:*|quarterdeck-priority:*|attention-priority:*|reconcile-request:*|progress-orphan:*) task=${key#*:} ;;
+    pr-follow:*|quarterdeck-priority:*|attention-priority:*|reconcile-request:*|progress-orphan:*|auto-clear-refused:*) task=${key#*:} ;;
     captain-hold-due:*|hold-sibling:*|open-decision:*|followup:*) task=${key#*:}; task=${task%%:*} ;;
     */*.check.sh)
       task=${key##*/}; task=${task%.check.sh}

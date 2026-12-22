@@ -122,7 +122,7 @@ A matching retry also completes any resolution-first normalization left unfinish
 Unlike `park`, it records no captain resolution, publishes nothing to Quarterdeck, and publishes nothing on the parent channel.
 Repeating `pause` is idempotent and may update the reason or date.
 It refuses missing tasks, closed tasks, and tasks under an open captain hold, so pausing never silently withdraws an open question.
-To retire a finished unmerged ship task whose work is only being kept, use `bin/fm-teardown.sh <task-id> --keep-branch --reason "<plain reason>"` instead of leaving an in-flight copy behind: it keeps the proved branch, removes the copy and task record, and parks the backlog item with that same `parked` hold mechanism (see [`bin/fm-teardown.sh`](../bin/fm-teardown.sh) and [`bin/fm-backlog-transition-lib.sh`](../bin/fm-backlog-transition-lib.sh)).
+To retire a finished or paused unmerged ship or scout task whose work is only being kept, use `bin/fm-teardown.sh <task-id> --keep-branch --reason "<plain reason>"` (with optional `--until YYYY-MM-DD`) instead of leaving an in-flight copy behind: it saves any detached-HEAD commits onto a named kept branch, allows clean scouts with no commits of their own before a report exists, preserves `data/<id>/status.log` and `data/<id>/resume.md` so a later start continues from the kept branch, removes the copy and task record, and parks or creates the backlog item with that same `parked` hold mechanism (see [`bin/fm-teardown.sh`](../bin/fm-teardown.sh) and [`bin/fm-backlog-transition-lib.sh`](../bin/fm-backlog-transition-lib.sh)).
 
 ### Parking a call (`park`)
 
