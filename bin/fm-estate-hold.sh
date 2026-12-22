@@ -473,12 +473,14 @@ cmd_hold() {
       if [ "$json" -eq 0 ]; then
         printf 'stop-failed: %s: %s\n' "$task_id" "$err_line" >&2
       fi
-      continue
     fi
 
     # Step 2: For ship tasks, abort any active or parked validation run owned
     # by this worker's worktree and branch by verified run id, and confirm it
-    # stopped. Never delete, reset, or stash; commits stay recoverable.
+    # stopped. Runs even when Step 1 failed to exit the worker so an active
+    # pipeline cannot push or open a PR under a stop hold; the Step 1 failure
+    # still keeps failed_count > 0 so stop exits non-zero. Never delete, reset,
+    # or stash; commits stay recoverable.
     meta="$MATE_STATE/$task_id.meta"
     kind=$(fm_meta_get "$meta" kind)
     task_mode=$(fm_meta_get "$meta" mode)

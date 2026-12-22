@@ -214,10 +214,7 @@ read_validation() {
   [ -n "$project" ] && [ -n "$branch" ] || unavailable no-branch "the task records no project and branch"
   wt=$(meta worktree)
   [ -d "$wt" ] || wt=$project
-  if ! db=$(nm_db "$wt"); then
-    [ ! -e "$(fm_nm_state_db "$wt")" ] || unavailable state-unreadable "the state database is not readable"
-    unavailable no-state "no-mistakes state database not found"
-  fi
+  db=$(nm_db "$wt") || unavailable no-state "no-mistakes state database not found"
   out=$(python3 - "$db" "$project" "$branch" <<'PY'
 import json, os, sqlite3, sys
 from contextlib import closing

@@ -132,12 +132,16 @@ esac
 SH
 
   # Fake no-mistakes CLI backed by files under $FM_FAKE_NM_DIR:
-  #   branch.<slug>       "<run-id> <reported-branch>"
+  #   branch.<slug>       "<run-id> <reported-branch>" or "ZERO" (runs_on_current_branch: 0)
+  #   run_branch.<id>     true branch for <id> (used by axi status --run and overview)
   #   state.<run-id>      "running" | "parked" | "cancelled"
   #   abort_fails.<id>    if present, axi abort fails and state stays active
   #   head.<run-id>       optional run head (default: the worktree HEAD)
   #   owned.<run-id>      if present, branch_sync reports pipeline_owned
   #   unreadable.<slug>   if present, axi status fails with daemon error
+  #   use_overview        if present, bare `axi` prints the live runs[] overview table
+  #   runs_ledger         if present, `runs` prints this ledger
+  #   runs_fails          if present, `runs` fails with exit 1
   #   log                 records every invocation
   cat > "$fb/no-mistakes" <<'SH'
 #!/usr/bin/env bash
@@ -173,6 +177,38 @@ emit_run() {  # <run-id> <run-branch> <state>
 }
 
 case "${1:-}:${2:-}" in
+  axi:)
+    if [ -e "$D/use_overview" ]; then
+      rows=()
+      for f in "$D"/state.*; do
+        [ -f "$f" ] || continue
+        rid=${f##*/state.}
+        st=$(cat "$f")
+        case "$st" in
+          running|parked) ov_st=running ;;
+          cancelled) ov_st=cancelled ;;
+          *) ov_st=$st ;;
+        esac
+        rbr=$(cat "$D/run_branch.$rid" 2>/dev/null || printf 'unknown')
+        rhd=$(cat "$D/head.$rid" 2>/dev/null || printf '%s' "${head_sha:-1234567}")
+        rows+=("  $rid,$rbr,$ov_st,${rhd:0:12},\"\"")
+      done
+      printf 'count: %d of %d total\n' "${#rows[@]}" "${#rows[@]}"
+      printf 'runs[%d]{id,branch,status,head,pr}:\n' "${#rows[@]}"
+      for row in "${rows[@]}"; do
+        printf '%s\n' "$row"
+      done
+    fi
+    exit 0
+    ;;
+  runs:*)
+    if [ -e "$D/runs_fails" ]; then
+      printf 'error: simulated ledger failure\n' >&2
+      exit 1
+    fi
+    [ ! -f "$D/runs_ledger" ] || cat "$D/runs_ledger"
+    exit 0
+    ;;
   axi:abort)
     run_id=''
     [ "${3:-}" = --run ] && run_id=${4:-}
@@ -193,7 +229,8 @@ case "${1:-}:${2:-}" in
         exit 1
       fi
       st=$(cat "$D/state.$run_id")
-      emit_run "$run_id" "${branch:-unknown}" "$st"
+      rbr=$(cat "$D/run_branch.$run_id" 2>/dev/null || printf '%s' "${branch:-unknown}")
+      emit_run "$run_id" "$rbr" "$st"
       exit 0
     fi
     if [ -n "$slug" ] && [ -e "$D/unreadable.$slug" ]; then
@@ -202,6 +239,10 @@ case "${1:-}:${2:-}" in
     fi
     if [ -n "$slug" ] && [ -f "$D/branch.$slug" ]; then
       read -r rid rbr < "$D/branch.$slug"
+      if [ "$rid" = ZERO ]; then
+        printf 'runs_on_current_branch: 0\n'
+        exit 0
+      fi
       st=$(cat "$D/state.$rid")
       emit_run "$rid" "$rbr" "$st"
       exit 0
@@ -222,6 +263,7 @@ seed_fake_nm_run() {  # <world-dir> <worktree-branch> <run-id> <state> [reported
   local d=$1 branch=$2 rid=$3 st=$4 rbr=${5:-$2}
   local slug=${branch//\//__}
   printf '%s %s\n' "$rid" "$rbr" > "$d/nm-state/branch.$slug"
+  printf '%s' "$rbr" > "$d/nm-state/run_branch.$rid"
   printf '%s' "$st" > "$d/nm-state/state.$rid"
 }
 
@@ -511,6 +553,110 @@ test_stop_reports_missing_validation_cli_for_no_mistakes_tasks() {
   pass "stop reports a missing validation CLI only for no-mistakes tasks"
 }
 
+# Cross-branch axi status answer, runs_on_current_branch: 0, kept branch, and
+# runs-ledger fallback all find the worker's own run via inventory without
+# touching another branch's run.
+test_stop_consults_inventory_for_foreign_zero_and_kept_branches() {
+  local d out rc=0 head_led
+  d=$(make_world inventory-fallback)
+  : > "$d/nm-state/use_overview"
+  add_stub_worker "$d" foreign_ans ship zsh
+  add_stub_worker "$d" zero_ans ship zsh
+  add_stub_worker "$d" kept_zero ship zsh
+  add_stub_worker "$d" moved_zero ship zsh
+  add_stub_worker "$d" clean_foreign ship zsh
+
+  # Sibling run on an unrelated branch must stay untouched.
+  printf 'fm/other-branch' > "$d/nm-state/run_branch.run-other"
+  printf 'running' > "$d/nm-state/state.run-other"
+  printf 'abcdef1234567890' > "$d/nm-state/head.run-other"
+
+  # 1. axi status answers with foreign fm/other-branch, while fm/foreign_ans has a parked run in overview.
+  printf 'run-other fm/other-branch\n' > "$d/nm-state/branch.fm__foreign_ans"
+  printf 'fm/foreign_ans' > "$d/nm-state/run_branch.run-hidden"
+  printf 'parked' > "$d/nm-state/state.run-hidden"
+  git -C "$d/wt-foreign_ans" rev-parse HEAD > "$d/nm-state/head.run-hidden"
+
+  # 2. axi status answers runs_on_current_branch: 0, while fm/zero_ans has a running run in overview.
+  printf 'ZERO -\n' > "$d/nm-state/branch.fm__zero_ans"
+  printf 'fm/zero_ans' > "$d/nm-state/run_branch.run-zero"
+  printf 'running' > "$d/nm-state/state.run-zero"
+  git -C "$d/wt-zero_ans" rev-parse HEAD > "$d/nm-state/head.run-zero"
+
+  # 3. Kept branch checked out; axi status answers runs_on_current_branch: 0; overview has run on kept branch.
+  git -C "$d/wt-kept_zero" checkout -q -b kept/reused
+  printf 'ZERO -\n' > "$d/nm-state/branch.kept__reused"
+  printf 'kept/reused' > "$d/nm-state/run_branch.run-kept-inv"
+  printf 'parked' > "$d/nm-state/state.run-kept-inv"
+  git -C "$d/wt-kept_zero" rev-parse HEAD > "$d/nm-state/head.run-kept-inv"
+
+  # 4. Task branch has active run while another branch is checked out and axi status answers runs_on_current_branch: 0.
+  git -C "$d/wt-moved_zero" checkout -q -b elsewhere2
+  printf 'ZERO -\n' > "$d/nm-state/branch.elsewhere2"
+  printf 'fm/moved_zero' > "$d/nm-state/run_branch.run-moved-inv"
+  printf 'running' > "$d/nm-state/state.run-moved-inv"
+  git -C "$d/wt-moved_zero" rev-parse HEAD > "$d/nm-state/head.run-moved-inv"
+
+  # 5. Clean worker whose axi status returns foreign fm/other-branch and has no own run in overview.
+  printf 'run-other fm/other-branch\n' > "$d/nm-state/branch.fm__clean_foreign"
+
+  out=$(run_hold "$d" hold alpha --mode stop --actor captain 2>&1) || rc=$?
+  [ "$rc" -ne 0 ] || fail "expected exit 1 because moved_zero task-branch run is unattributable"
+  assert_contains "$out" "validation-stopped: foreign_ans run=run-hidden" "foreign-branch status still aborts own run from overview"
+  assert_contains "$out" "validation-stopped: zero_ans run=run-zero" "runs_on_current_branch: 0 still aborts own run from overview"
+  assert_contains "$out" "validation-stopped: kept_zero run=run-kept-inv" "kept branch run aborted via overview"
+  assert_contains "$out" "stop-failed: moved_zero: active validation run run-moved-inv on branch fm/moved_zero" "task-branch run found via overview and reported unattributable"
+  assert_not_contains "$out" "clean_foreign" "clean worker with only foreign-branch answer succeeds quietly"
+  assert_equals "cancelled" "$(cat "$d/nm-state/state.run-hidden")" "run-hidden cancelled"
+  assert_equals "cancelled" "$(cat "$d/nm-state/state.run-zero")" "run-zero cancelled"
+  assert_equals "cancelled" "$(cat "$d/nm-state/state.run-kept-inv")" "run-kept-inv cancelled"
+  assert_equals "running" "$(cat "$d/nm-state/state.run-moved-inv")" "unattributable task-branch run not aborted"
+  assert_equals "running" "$(cat "$d/nm-state/state.run-other")" "unrelated branch run never touched"
+
+  # 6. Ledger fallback when axi overview is unavailable: active run in runs ledger fails closed, never skips.
+  d=$(make_world ledger-fallback)
+  add_stub_worker "$d" led1 ship zsh
+  printf 'ZERO -\n' > "$d/nm-state/branch.fm__led1"
+  head_led=$(git -C "$d/wt-led1" rev-parse --short HEAD)
+  printf 'running fm/led1 %s 2026-12-22 12:00\n' "$head_led" > "$d/nm-state/runs_ledger"
+  rc=0
+  out=$(run_hold "$d" hold alpha --mode stop --actor captain 2>&1) || rc=$?
+  [ "$rc" -ne 0 ] || fail "expected exit 1 when active run exists only in runs ledger"
+  assert_contains "$out" "stop-failed: led1: active validation run (running) on branch fm/led1 found in runs ledger" "ledger-only active run reported"
+
+  # Failed runs ledger read also fails closed.
+  : > "$d/nm-state/runs_fails"
+  rc=0
+  out=$(run_hold "$d" hold alpha --mode stop --actor captain 2>&1) || rc=$?
+  [ "$rc" -ne 0 ] || fail "expected exit 1 when runs ledger read fails"
+  assert_contains "$out" "stop-failed: led1: could not read validation run ledger" "failed runs ledger read reported"
+
+  pass "stop consults run inventory and ledger fallback for foreign, zero, and kept-branch answers"
+}
+
+# When fm-control exit fails, stop still aborts that worker's own validation
+# run, names its run id, still reports the worker by name, and exits non-zero.
+test_stop_aborts_validation_even_when_worker_exit_fails() {
+  local d out rc=0 json
+  d=$(make_world exit-fail-abort)
+  add_stub_worker "$d" stubborn1 ship codex 1
+  seed_fake_nm_run "$d" "fm/stubborn1" "run-stubborn-1" running
+
+  out=$(run_hold "$d" hold alpha --mode stop --actor captain 2>&1) || rc=$?
+  [ "$rc" -ne 0 ] || fail "expected non-zero exit when worker exit fails"
+  assert_contains "$out" "stop-failed: stubborn1:" "worker exit failure reported by name"
+  assert_contains "$out" "validation-stopped: stubborn1 run=run-stubborn-1" "validation still aborted and named by run id"
+  assert_equals "cancelled" "$(cat "$d/nm-state/state.run-stubborn-1")" "validation run cancelled despite exit failure"
+  assert_equals "codex" "$(cat "$d/tmux-state/cmd.fm-stubborn1")" "stubborn worker still alive as simulated"
+  assert_contains "$(cat "$d/tmux-state/literal")" "fm-stubborn1" "exit was still attempted first"
+
+  json=$(run_hold "$d" status alpha --json)
+  assert_equals '[{"run_id":"run-stubborn-1","task":"stubborn1"}]' \
+    "$(jq -cS '.stopped_validations' <<< "$json")" "aborted run persisted in hold record"
+
+  pass "stop aborts worker validation run even when worker exit fails and still exits non-zero"
+}
+
 # 4. Partial worker exit failure + unreadable endpoint on repeat (review-5)
 test_stop_partial_failure_and_unreadable_endpoint_on_repeat() {
   local d out rc=0 json set_at
@@ -712,6 +858,8 @@ fm_test_run \
   test_validation_abort_failure_and_unreadable_state_retry \
   test_stop_never_skips_an_active_run_on_the_worker_branch \
   test_stop_reports_missing_validation_cli_for_no_mistakes_tasks \
+  test_stop_consults_inventory_for_foreign_zero_and_kept_branches \
+  test_stop_aborts_validation_even_when_worker_exit_fails \
   test_stop_partial_failure_and_unreadable_endpoint_on_repeat \
   test_stop_waits_for_inflight_spawn \
   test_remote_mate_refused \
