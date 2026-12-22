@@ -641,6 +641,29 @@ assert_present "$stale_wake_marker" "later handoff concealed the forced stale-ma
 rm -f -- "$stale_wake_marker"
 pass "undeletable invalid wake state cannot block remote handoffs"
 
+# Remote handoff refuses a captain-held row while its Quarterdeck card is open,
+# leaving the main backlog untouched, staging no outbox, and making no SSH call.
+write_backlog '- [ ] remote-held - waiting on captain (repo: alpha; held: "choose"; hold_kind: captain)
+- [ ] remote-plain - queued sibling (repo: alpha)'
+mkdir -p "$PARENT/state/quarterdeck/items"
+printf 'key=fm:main:remote-held:1:20260102030405\n' \
+  > "$PARENT/state/quarterdeck/items/remote-held.1.20260102030405.rec"
+remote_held_before=$(cat "$PARENT/data/backlog.md")
+: > "$SSH_COUNT"
+remote_held_rc=0
+remote_held_out=$(handoff_env "$ROOT/bin/fm-backlog-handoff.sh" ios remote-held remote-plain 2>&1) || remote_held_rc=$?
+[ "$remote_held_rc" -ne 0 ] || fail "remote handoff succeeded with an open Quarterdeck card: $remote_held_out"
+assert_contains "$remote_held_out" 'bin/fm-captain-hold.sh answer remote-held --decision-file <path> --source "<where>" --release' \
+  "remote handoff refusal did not print the answer command: $remote_held_out"
+assert_contains "$remote_held_out" 'bin/fm-captain-hold.sh reconcile close remote-held --evidence-file <path> --by <supervisor>' \
+  "remote handoff refusal did not print the reconcile close command: $remote_held_out"
+assert_equals "$remote_held_before" "$(cat "$PARENT/data/backlog.md")" \
+  "refused remote handoff mutated the main backlog"
+assert_absent "$PARENT/data/handoff/ios.outbox.md" "refused remote handoff staged an outbox"
+[ ! -s "$SSH_COUNT" ] || fail "refused remote handoff touched SSH"
+rm -f "$PARENT/state/quarterdeck/items/remote-held.1.20260102030405.rec"
+pass "remote handoff refuses rows with an open Quarterdeck card without staging or calling SSH"
+
 write_backlog '- [ ] route-race - remains dispatchable through retirement (repo: alpha)'
 registry_lock="$PARENT/state/.secondmate-registry.lock"
 handoff_lock="$PARENT/state/.backlog-handoff-ios.lock"

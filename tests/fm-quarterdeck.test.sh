@@ -298,6 +298,17 @@ case "$cmd" in
         *) echo "error: unknown flag $1 for 'resolve'" >&2; exit 2 ;;
       esac
     done
+    case "$caps" in
+      *" resolve-reason "*)
+        if jq -e --arg k "$k" \
+          'any(.[]; .key == $k and ((.kind // "question") == "question" or .kind == "action") and .status != "answered" and ((.answer // "") == ""))' \
+          "$store" >/dev/null 2>&1; then
+          if [ -z "$r" ] || [ -z "$by" ]; then
+            echo "error: resolving an unanswered question or action requires both --reason and --by" >&2
+            exit 2
+          fi
+        fi ;;
+    esac
     save "$(jq -c --arg k "$k" --arg r "$r" --arg b "$by" 'map(if .key == $k then
       .status = "closed"
       | .closedBy = (if $b != "" then $b else "session" end)
@@ -1211,28 +1222,37 @@ item_status() {  # <home> <key>
 }
 
 test_a_new_hold_lifecycle_gets_a_new_item() {
-  local home first second
+  local home first second item
   home=$(page_home lifecycle)
-  captain "$home" hold again --title "Again" --reason "captain must decide" --repo sample \
+  FAKE_QUARTERDECK_CAPS="resolve-reason" captain "$home" hold again --title "Again" --reason "captain must decide" --repo sample \
     --needs decision --option yes --option no --recommend yes >/dev/null || fail "hold failed"
   first=fm:testhome:again:1:$STAMP
   (cd "$home" && tasks-axi unhold again) >/dev/null || fail "could not unhold"
-  quarterdeck "$home" sync || fail "sync failed"
+  FAKE_QUARTERDECK_CAPS="resolve-reason" quarterdeck "$home" sync || fail "sync failed"
   [ "$(item_status "$home" "$first")" = open ] || fail "sync closed an unanswered card after a bare unhold"
-  FM_CAPTAIN_HOLD_NOW=2026-02-03T04:05:06Z captain "$home" hold again --reason "captain must decide again" \
+  FM_CAPTAIN_HOLD_NOW=2026-02-03T04:05:06Z FAKE_QUARTERDECK_CAPS="resolve-reason" \
+    captain "$home" hold again --reason "captain must decide again" \
     --needs decision --option yes --option no --recommend yes >/dev/null \
     || fail "second hold failed"
   second=fm:testhome:again:1:20260203040506
   [ "$(item_status "$home" "$second")" = open ] \
     || fail "a call held again is invisible on the page: $(cat "$home/page.json")"
-  quarterdeck "$home" sync || fail "sync after the second hold failed"
-  [ "$(item_status "$home" "$first")" = open ] || fail "a newer card silently replaced an unanswered one"
+  item=$(page_item "$home" "$first")
+  assert_equals "closed" "$(jq -r '.status' <<<"$item")" "re-holding through fm-captain-hold.sh left the older kept card open: $item"
+  assert_equals "firstmate" "$(jq -r '.closedBy' <<<"$item")" "superseded older card did not record the acting supervisor: $item"
+  assert_equals "superseded by $second" "$(jq -r '.closeReason // ""' <<<"$item")" \
+    "superseded older card did not record the replacement key: $item"
+  [ ! -e "$home/state/quarterdeck/items/again.1.$STAMP.rec" ] \
+    || fail "superseded older card left its local item record behind"
+  FAKE_QUARTERDECK_CAPS="resolve-reason" quarterdeck "$home" sync || fail "sync after the second hold failed"
+  [ "$(item_status "$home" "$second")" = open ] || fail "sync closed the live replacement card"
   printf 'Yes.\n' > "$home/again-answer.txt"
-  captain "$home" answer again --decision-file "$home/again-answer.txt" --source "captain chat" >/dev/null \
+  FAKE_QUARTERDECK_CAPS="resolve-reason" captain "$home" answer again --decision-file "$home/again-answer.txt" --source "captain chat" >/dev/null \
     || fail "answer failed"
-  [ "$(item_status "$home" "$first")" = closed ] && [ "$(item_status "$home" "$second")" = closed ] \
-    || fail "a recorded answer left a card open: $(cat "$home/page.json")"
-  pass "a call held again after being unheld appears as a new open item and the unanswered one stays"
+  item=$(page_item "$home" "$second")
+  assert_equals "closed" "$(jq -r '.status' <<<"$item")" "a recorded answer left the replacement card open: $item"
+  assert_equals "captain" "$(jq -r '.closedBy' <<<"$item")" "answer did not attribute close to captain: $item"
+  pass "a call held again closes its older kept card as superseded under the supervisor so only the new card is open"
 }
 
 test_sync_rebuilds_a_lost_page_and_registers_the_listener() {
@@ -1329,9 +1349,10 @@ test_later_keeps_the_hold_and_reports_a_refusal_once() {
 }
 
 test_an_old_answer_never_reaches_a_newer_question() {
-  local home show old
+  local home show old new item
   home=$(page_home stale)
   old=fm:testhome:asked:1:$STAMP
+  new=fm:testhome:asked:1:20260203040506
   captain "$home" hold asked --title "Asked" --reason "captain must decide the first thing" --repo sample \
     --needs decision --option yes --option no --recommend yes >/dev/null \
     || fail "hold failed"
@@ -1348,6 +1369,13 @@ test_an_old_answer_never_reaches_a_newer_question() {
   case "$show" in *"yes to the first"*) fail "an old answer was recorded on a newer question: $show" ;; esac
   assert_contains "$(jq -r '.body' <<<"$(page_item "$home" "$old")")" "Result: not applied: a newer question" \
     "the old item does not say its answer was dropped"
+  FAKE_QUARTERDECK_CAPS="resolve-reason" quarterdeck "$home" sync || fail "sync after stale answer failed"
+  item=$(page_item "$home" "$old")
+  assert_equals "closed" "$(jq -r '.status' <<<"$item")" "sync did not retire the superseded old card: $item"
+  assert_equals "firstmate" "$(jq -r '.closedBy' <<<"$item")" "sync did not attribute supersede to the acting supervisor: $item"
+  assert_equals "superseded by $new" "$(jq -r '.closeReason // ""' <<<"$item")" \
+    "sync did not pass the replacement card key on supersede: $item"
+  assert_equals "open" "$(item_status "$home" "$new")" "sync did not leave the newer card open"
   pass "an answer to a replaced question is never applied to the newer one"
 }
 
@@ -2973,33 +3001,40 @@ test_retire_passes_reason_and_by_when_supported_and_falls_back_otherwise() {
   assert_contains "$(jq -r '.closeReason // ""' <<<"$item")" "superseded by new-q" \
     "supersede did not pass replacement id in --reason: $item"
 
-  # 6. Sync retires two missed settles from their record and probes resolve --help once.
+  # 6. Sync retires two missed settles on different occurrences using each
+  # occurrence's own resolution block, and probes resolve --help once.
   FAKE_QUARTERDECK_CAPS="resolve-reason" captain "$home" hold super-call --title "Super call" \
     --reason "old question?" --repo sample --needs decision --option A --option B --recommend A >/dev/null \
     || fail "hold super-call failed"
-  (cd "$home" && tasks-axi unhold super-call >/dev/null) || fail "unhold super-call failed"
+  cp "$home/state/quarterdeck/items/super-call.1.$STAMP.rec" "$home/saved-super-first.rec"
+  FAKE_QUARTERDECK_CAPS="resolve-reason" captain "$home" answer super-call --decision-file "$decision" --source "first chat" --release >/dev/null \
+    || fail "first answer on super-call failed"
   FM_CAPTAIN_HOLD_NOW=2026-01-03T03:04:05Z FAKE_QUARTERDECK_CAPS="resolve-reason" \
-    captain "$home" hold super-call --reason "new question?" --needs decision --option C --option D --recommend C >/dev/null \
+    captain "$home" hold super-call --new-question --reason "new question?" --needs decision --option C --option D --recommend C >/dev/null \
     || fail "re-hold super-call failed"
   local first_key second_key
   first_key="fm:testhome:super-call:1:$STAMP"
-  second_key="fm:testhome:super-call:1:20260103030405"
-  cp "$home/state/quarterdeck/items/super-call.1.$STAMP.rec" "$home/saved-super-first.rec"
-  cp "$home/state/quarterdeck/items/super-call.1.20260103030405.rec" "$home/saved-super-second.rec"
-  FAKE_QUARTERDECK_CAPS="resolve-reason" captain "$home" answer super-call --decision-file "$decision" --source "captain chat" >/dev/null \
-    || fail "answer super-call failed"
+  second_key="fm:testhome:super-call:2:20260103030405"
+  cp "$home/state/quarterdeck/items/super-call.2.20260103030405.rec" "$home/saved-super-second.rec"
+  FAKE_QUARTERDECK_CAPS="resolve-reason" captain "$home" reconcile close super-call --evidence-file "$ev" --by review-mate >/dev/null \
+    || fail "second reconcile on super-call failed"
   jq -c --arg a "$first_key" --arg b "$second_key" \
     'map(if .key == $a or .key == $b then .status = "open" | del(.closeReason, .closedBy) else . end)' \
     "$home/page.json" > "$home/page.json.tmp" && mv "$home/page.json.tmp" "$home/page.json"
   cp "$home/saved-super-first.rec" "$home/state/quarterdeck/items/super-call.1.$STAMP.rec"
-  cp "$home/saved-super-second.rec" "$home/state/quarterdeck/items/super-call.1.20260103030405.rec"
+  cp "$home/saved-super-second.rec" "$home/state/quarterdeck/items/super-call.2.20260103030405.rec"
   : > "$home/page.log"
   FAKE_QUARTERDECK_CAPS="resolve-reason" quarterdeck "$home" sync || fail "sync for two missed settles failed"
-  for key in "$first_key" "$second_key"; do
-    item=$(page_item "$home" "$key")
-    assert_equals "closed" "$(jq -r '.status' <<<"$item")" "sync did not retire $key"
-    assert_equals "captain" "$(jq -r '.closedBy' <<<"$item")" "sync did not attribute $key to the recorded answer"
-  done
+  item=$(page_item "$home" "$first_key")
+  assert_equals "closed" "$(jq -r '.status' <<<"$item")" "sync did not retire $first_key"
+  assert_equals "captain" "$(jq -r '.closedBy' <<<"$item")" "sync used the wrong occurrence block for $first_key: $item"
+  assert_contains "$(jq -r '.closeReason // ""' <<<"$item")" "first chat" \
+    "sync did not preserve occurrence 1's source for $first_key: $item"
+  item=$(page_item "$home" "$second_key")
+  assert_equals "closed" "$(jq -r '.status' <<<"$item")" "sync did not retire $second_key"
+  assert_equals "review-mate" "$(jq -r '.closedBy' <<<"$item")" "sync used the wrong occurrence block for $second_key: $item"
+  assert_contains "$(jq -r '.closeReason // ""' <<<"$item")" "Condition cleared upstream" \
+    "sync did not preserve occurrence 2's evidence for $second_key: $item"
   assert_equals "1" "$(grep -c '^resolve --help$' "$home/page.log")" \
     "sync probed resolve --help more than once: $(cat "$home/page.log")"
 
@@ -3022,12 +3057,58 @@ test_retire_passes_reason_and_by_when_supported_and_falls_back_otherwise() {
   assert_equals "review-mate" "$(jq -r '.closedBy' <<<"$item")" "sync fallback did not preserve Reconciled by"
   assert_contains "$(jq -r '.closeReason // ""' <<<"$item")" "Condition cleared upstream" \
     "sync fallback did not preserve reconciliation evidence: $item"
+  [ ! -e "$home/state/quarterdeck/items/sync-rec.1.$STAMP.rec" ] \
+    || fail "sync fallback did not remove local item record after retiring sync-rec"
+
+  # 8. Strict resolve gate: unanswered question or action refuses missing --reason
+  # or --by, while notices and answered items still close without them, and sync
+  # retires an unanswered action card closed by a recorded cause cleanly.
+  FAKE_QUARTERDECK_CAPS="action resolve-reason" captain "$home" hold act-retire --title "Act retire" \
+    --reason "confirm deploy?" --repo sample --needs action >/dev/null \
+    || fail "hold act-retire failed"
+  local act_key="fm:testhome:act-retire:1:$STAMP"
+  local strict_rc=0
+  FAKE_QUARTERDECK_CAPS="action resolve-reason" page_cli "$home" resolve "$act_key" 2>/dev/null || strict_rc=$?
+  assert_equals "2" "$strict_rc" "strict fake accepted resolve on unanswered action without --reason/--by"
+  strict_rc=0
+  FAKE_QUARTERDECK_CAPS="action resolve-reason" page_cli "$home" resolve "$act_key" --reason "only reason" 2>/dev/null || strict_rc=$?
+  assert_equals "2" "$strict_rc" "strict fake accepted resolve on unanswered action without --by"
+  strict_rc=0
+  FAKE_QUARTERDECK_CAPS="action resolve-reason" page_cli "$home" resolve "$act_key" --by "firstmate" 2>/dev/null || strict_rc=$?
+  assert_equals "2" "$strict_rc" "strict fake accepted resolve on unanswered action without --reason"
+  # Notices and answered items still close without --reason/--by under resolve-reason.
+  printf 'FYI body.\n' | FAKE_QUARTERDECK_CAPS="action resolve-reason" quarterdeck "$home" fyi strict-fyi "Strict FYI" \
+    || fail "fyi strict-fyi failed"
+  FAKE_QUARTERDECK_CAPS="action resolve-reason" page_cli "$home" resolve "fm-news:testhome:strict-fyi" \
+    || fail "strict fake refused bare resolve on a notice"
+  FAKE_QUARTERDECK_CAPS="action resolve-reason" captain "$home" hold ans-retire --title "Ans retire" \
+    --reason "pick one?" --repo sample --needs decision --option A --option B --recommend A >/dev/null \
+    || fail "hold ans-retire failed"
+  FAKE_QUARTERDECK_CAPS="action resolve-reason" page_cli "$home" answer "fm:testhome:ans-retire:1:$STAMP" "A"
+  FAKE_QUARTERDECK_CAPS="action resolve-reason" page_cli "$home" resolve "fm:testhome:ans-retire:1:$STAMP" \
+    || fail "strict fake refused bare resolve on an answered question"
+  # Unanswered action card whose call was closed by a recorded cause is retired by sync.
+  cp "$home/state/quarterdeck/items/act-retire.1.$STAMP.rec" "$home/saved-act-retire.rec"
+  FAKE_QUARTERDECK_CAPS="action resolve-reason" captain "$home" reconcile close act-retire --evidence-file "$ev" --by review-mate >/dev/null \
+    || fail "reconcile act-retire failed"
+  jq -c --arg k "$act_key" \
+    'map(if .key == $k then .status = "open" | del(.closeReason, .closedBy) else . end)' \
+    "$home/page.json" > "$home/page.json.tmp" && mv "$home/page.json.tmp" "$home/page.json"
+  cp "$home/saved-act-retire.rec" "$home/state/quarterdeck/items/act-retire.1.$STAMP.rec"
+  FAKE_QUARTERDECK_CAPS="action resolve-reason" quarterdeck "$home" sync || fail "sync against strict fake failed for act-retire"
+  item=$(page_item "$home" "$act_key")
+  assert_equals "closed" "$(jq -r '.status' <<<"$item")" "sync did not close unanswered action card against strict fake: $item"
+  assert_equals "review-mate" "$(jq -r '.closedBy' <<<"$item")" "sync did not store --by on unanswered action card: $item"
+  assert_contains "$(jq -r '.closeReason // ""' <<<"$item")" "Condition cleared upstream" \
+    "sync did not store --reason on unanswered action card: $item"
+  [ ! -e "$home/state/quarterdeck/items/act-retire.1.$STAMP.rec" ] \
+    || fail "sync did not remove local item record for act-retire"
 
   pass "retire passes --reason and --by for answer, reconcile, PR settlement, supersede, and sync fallback, and falls back when unsupported"
 }
 
 test_only_a_resolution_for_this_question_closes_its_card() {
-  local home decision first second before out verb
+  local home decision first second third before out verb item
   home=$(page_home own-resolution)
   decision="$home/decision.txt"
   printf 'Go.\n' > "$decision"
@@ -3055,6 +3136,19 @@ test_only_a_resolution_for_this_question_closes_its_card() {
     || fail "the answer to the first question closed the second card: $(cat "$home/page.json")"
   assert_equals 1 "$(grep -c 'card-unrecorded reask' "$home/state/.wake-queue")" \
     "sync did not report the uncovered second card"
+  assert_contains "$(cat "$home/state/.wake-queue")" "holding it again with bin/fm-captain-hold.sh hold supersedes this card" \
+    "card-unrecorded notice did not match re-hold supersede behavior"
+  # Re-holding reask closes the kept occurrence-2 card as superseded by the new card.
+  FM_CAPTAIN_HOLD_NOW=2026-02-04T05:06:07Z FAKE_QUARTERDECK_CAPS="resolve-reason" \
+    captain "$home" hold reask --new-question --reason "third question?" \
+    --needs decision --option yes --option no --recommend yes >/dev/null || fail "third hold failed"
+  third=fm:testhome:reask:2:20260204050607
+  assert_equals "open" "$(item_status "$home" "$third")" "the replacement card was not published"
+  item=$(page_item "$home" "$second")
+  assert_equals "closed" "$(jq -r '.status' <<<"$item")" "re-holding did not supersede the kept occurrence-2 card: $item"
+  assert_equals "firstmate" "$(jq -r '.closedBy' <<<"$item")" "superseded occurrence-2 card did not record supervisor: $item"
+  assert_equals "superseded by $third" "$(jq -r '.closeReason // ""' <<<"$item")" \
+    "superseded occurrence-2 card did not record replacement key: $item"
   pass "a card closes only on a resolution recorded for its own question, and settling needs --source"
 }
 

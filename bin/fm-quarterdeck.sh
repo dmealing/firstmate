@@ -29,9 +29,11 @@
 # reads or writes Quarterdeck's own files and never calls its HTTP API.
 #
 # publish  Upsert the item for one task's current captain call, keyed
-#          fm:<home-id>:<task-id>:<occurrence>:<stamp>. A task that is not an open
-#          captain call publishes nothing. bin/fm-captain-hold.sh calls this
-#          after `hold`.
+#          fm:<home-id>:<task-id>:<occurrence>:<stamp>, and retire any older
+#          card for that task (with its recorded resolution, or as superseded
+#          by the new card under the acting supervisor when an older kept card
+#          has no resolution). A task that is not an open captain call publishes
+#          nothing. bin/fm-captain-hold.sh calls this after `hold`.
 # settle   Retire every item this home published for <task-id> up to and
 #          including <occurrence>: an answered item not yet acknowledged is
 #          acknowledged first, then the item is resolved, passing `--reason`
@@ -49,11 +51,13 @@
 #          with or without --asks-nothing and names `fyi` and `fm-captain-hold`.
 # sync     The completeness guarantee, run by the supervision cycle: make sure
 #          the answer listener is registered, publish every open captain call
-#          whose item changed or is missing from Quarterdeck, resolve an item
-#          of an earlier hold or of a task that is no longer an open captain
-#          call only when a resolution is recorded for that item's occurrence
-#          (without one the item stays up and one `check: card-unrecorded <id>`
-#          notification reports it; an undecidable check leaves it alone), and, with
+#          whose item changed or is missing from Quarterdeck (retiring any
+#          older card for that live hold with its recorded resolution, or as
+#          superseded by the new card under the acting supervisor), resolve an
+#          item of a task that is no longer an open captain call only when a
+#          resolution is recorded for that item's occurrence (without one the
+#          item stays up and one `check: card-unrecorded <id>` notification
+#          reports it; an undecidable check leaves it alone), and, with
 #          `auto-recheck-days=N`, file one re-check request per aged call at
 #          most every N days, raising one `check: reconcile-request <id>`
 #          notification for each newly filed request.
@@ -380,9 +384,9 @@ retire_key() {  # <rec-file> [<reason>] [<by>]
   rm -f -- "$file"
 }
 
-# Derive "<by>\t<reason>" from the task's newest resolution block in
-# ALL_RECORDS_FILE, and print nothing when no resolution is recorded for
-# <occurrence>.
+# Derive "<by>\t<reason>" from the resolution block for <occurrence> in
+# ALL_RECORDS_FILE (blocks are prepended newest-first), and print nothing when
+# no resolution is recorded for <occurrence>.
 retire_cause_from_records() {  # <task-id> <occurrence>
   local actor
   actor=$(fm_quarterdeck_actor "$FM_HOME")
@@ -390,9 +394,10 @@ retire_cause_from_records() {  # <task-id> <occurrence>
     ([$all[0][] | select(.id == $id)][0].body_lines // []) as $lines
     | [range(0; $lines | length)
         | select($lines[.] | test("^Resolution recorded by fm-(captain|decision)-hold\\.$"))] as $starts
-    | if ($starts | length) < $occurrence then empty
+    | if $occurrence < 1 or ($starts | length) < $occurrence then empty
       else
-        $lines[$starts[0] + 1 : ($starts[1] // ($lines | length))] as $blk
+        (($starts | length) - $occurrence) as $idx
+        | $lines[$starts[$idx] + 1 : ($starts[$idx + 1] // ($lines | length))] as $blk
         | ([$blk[] | select(startswith("Resolution mode: ")) | sub("^Resolution mode: "; "")][0] // "") as $mode
         | ([$blk[] | select(startswith("Answer source: ")) | sub("^Answer source: "; "")][0] // "") as $src
         | ([$blk[] | select(startswith("Reconciled by: ")) | sub("^Reconciled by: "; "")][0] // "") as $rby
@@ -422,8 +427,37 @@ retire_cause_from_records() {  # <task-id> <occurrence>
 report_unrecorded() {  # <rec-file> <task-id>
   [ -z "$(rec_get "$1" unrecorded_reported)" ] || return 0
   fm_wake_append check "card-unrecorded:$(rec_get "$1" key)" \
-    "check: card-unrecorded $2: its captain card stays up because the live backlog records no resolution for it; record the captain's answer (bin/fm-captain-hold.sh answer $2 --decision-file <path> --source \"<where>\") or a reconcile close, reopening and holding the task again first if it was closed or unheld; if the Done archive already shows its resolution, run bin/fm-quarterdeck.sh settle $2 $REC_OCCURRENCE" \
+    "check: card-unrecorded $2: its captain card stays up because the live backlog records no resolution for it; record the captain's answer (bin/fm-captain-hold.sh answer $2 --decision-file <path> --source \"<where>\") or a reconcile close; if it was unheld outside captain-hold, holding it again with bin/fm-captain-hold.sh hold supersedes this card; if the Done archive already shows its resolution, run bin/fm-quarterdeck.sh settle $2 $REC_OCCURRENCE --reason \"<why>\" --by <actor>" \
     >/dev/null && rec_set "$1" unrecorded_reported 1
+}
+
+# Retire older item records for <record> once its current card <new-key> is
+# recorded on disk. An older occurrence with its own recorded resolution
+# retires with that cause; an older kept card without one closes through the
+# supersede path as superseded by <new-key> under the acting supervisor.
+# Caller holds the lock and has loaded ALL_RECORDS_FILE.
+retire_older_for_current() {  # <record-json> <new-key>
+  local record=$1 new_key=$2 id generation new_file file cause rc=0
+  id=$(jq -r '.id' <<<"$record")
+  fm_quarterdeck_slug_valid "$id" || return 0
+  new_file=$(rec_path "$new_key") || return 0
+  [ -f "$new_file" ] || return 0
+  generation=$(fm_quarterdeck_generation "$record")
+  for file in "$ITEMS_DIR/$id".*.rec; do
+    [ -e "$file" ] || continue
+    rec_name "$file" && [ "$REC_ID" = "$id" ] || continue
+    ! fm_quarterdeck_same_call "$REC_OCCURRENCE" "$REC_STAMP" "$generation" || continue
+    [ "$REC_STAMP" -lt "${generation#*:}" ] \
+      || { [ "${generation#*:}" = 0 ] && [ "$REC_OCCURRENCE" -lt "${generation%:*}" ]; } \
+      || continue
+    cause=$(retire_cause_from_records "$id" "$REC_OCCURRENCE") || { rc=1; continue; }
+    if [ -n "$cause" ]; then
+      retire_key "$file" "${cause#*$'\t'}" "${cause%%$'\t'*}" || rc=1
+    else
+      retire_key "$file" "superseded by $new_key" "$(fm_quarterdeck_actor "$FM_HOME")" || rc=1
+    fi
+  done
+  return "$rc"
 }
 
 # The result line a reconcile note leaves behind: what the re-check found.
@@ -455,6 +489,8 @@ publish_task() {  # <task-id> [note]
   fi
   list_page_keys
   publish_record "$record" || { unlock_items; die "Quarterdeck did not accept $id"; }
+  key=$(fm_quarterdeck_key "$HOME_ID" "$id" "$(fm_quarterdeck_call_generation "$STATE" "$record")")
+  retire_older_for_current "$record" "$key" || { unlock_items; die "Quarterdeck did not retire an older card for $id"; }
   unlock_items
 }
 
@@ -519,7 +555,7 @@ active_source_id() {
 }
 
 cmd_sync() {
-  local records record file id key current_keys open_rc rc=0 days stamp now due generation entry fresh=' ' cause
+  local records record file id key current_keys open_rc rc=0 days stamp now due entry fresh=' ' cause
   local -a recheck=() pending=()
   home_identity
   # Before anything that needs Quarterdeck, so answers are heard even when the
@@ -534,23 +570,25 @@ cmd_sync() {
   current_keys=$(jq -r '.[] | .id' <<<"$records")
   while IFS= read -r record; do
     [ -n "$record" ] || continue
-    publish_record "$record" || rc=1
+    if publish_record "$record"; then
+      id=$(jq -r '.id' <<<"$record")
+      if fm_quarterdeck_slug_valid "$id"; then
+        key=$(fm_quarterdeck_key "$HOME_ID" "$id" "$(fm_quarterdeck_call_generation "$STATE" "$record")")
+        retire_older_for_current "$record" "$key" || rc=1
+      fi
+    else
+      rc=1
+    fi
   done < <(jq -c '.[]' <<<"$records")
   for file in "$ITEMS_DIR"/*.rec; do
     [ -e "$file" ] || continue
     rec_name "$file" || continue
     id=$REC_ID
     if printf '%s\n' "$current_keys" | grep -Fxq -- "$id"; then
-      record=$(jq -c --arg id "$id" '[.[] | select(.id == $id)][0]' <<<"$records")
-      generation=$(fm_quarterdeck_generation "$record")
-      # Keep the current call, including one whose answer or park was
-      # interrupted after its resolution record (same stamp, higher counter).
-      # Retire only an earlier hold: one newer than this snapshot was published
-      # while sync waited for the lock.
-      ! fm_quarterdeck_same_call "$REC_OCCURRENCE" "$REC_STAMP" "$generation" || continue
-      [ "$REC_STAMP" -lt "${generation#*:}" ] \
-        || { [ "${generation#*:}" = 0 ] && [ "$REC_OCCURRENCE" -lt "${generation%:*}" ]; } \
-        || continue
+      # Older cards for a live captain hold whose replacement published were
+      # already retired above; leave this call (or any card whose replacement
+      # failed to publish) alone.
+      continue
     else
       open_rc=0
       FM_HOME="$FM_HOME" FM_STATE_OVERRIDE="$STATE" FM_DATA_OVERRIDE="$DATA" FM_CONFIG_OVERRIDE="$CONFIG" \

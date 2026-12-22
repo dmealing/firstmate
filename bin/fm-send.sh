@@ -314,6 +314,8 @@ fi
 . "$SCRIPT_DIR/fm-task-inbox-lib.sh"
 # shellcheck source=bin/fm-tasks-axi-lib.sh
 . "$SCRIPT_DIR/fm-tasks-axi-lib.sh"
+# shellcheck source=bin/fm-quarterdeck-lib.sh
+. "$SCRIPT_DIR/fm-quarterdeck-lib.sh"
 
 FM_GUARD_CONTINUE_LINE='This is a supervision warning only; the requested message WILL still be sent.' "$SCRIPT_DIR/fm-guard.sh" || true
 
@@ -678,11 +680,7 @@ fm_send_hold_resolved_id() { # <task-id> <decision-key>
 }
 
 fm_send_quarterdeck_card_open() { # <task-id>
-  local f
-  for f in "$STATE/quarterdeck/items/$1".*.*.rec "$STATE/attention/items/$1".*.*.rec; do
-    [ -e "$f" ] && return 0
-  done
-  return 1
+  fm_quarterdeck_card_open "$STATE" "$1"
 }
 
 fm_send_open_captain_card_id() { # <task-id> <decision-key>
