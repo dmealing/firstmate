@@ -80,8 +80,10 @@
 # 10). It takes the form `firstmate-quarterdeck add --document` takes: the type is
 # markdown, pdf, image, video, or webpage, and the source is a file or an http(s)
 # URL. A file is recorded by its absolute path and must exist; the page serves
-# files under this home's data/<task>/. A reason that names a local picture file is
-# refused, because the captain cannot open a path: attach it instead.
+# files under this home's data/<task>/. A hold whose
+# reason, options, consequences, or recommendation name a local picture file, by
+# path or by bare name, is refused unless it carries an image document, because the
+# captain cannot open a file name; the refusal prints the command to run.
 # Repeating an active hold without one of these flags keeps the recorded value, and
 # passing one replaces only that value; a new hold lifecycle starts without them.
 # `--recommend` records one `Recommendation: <text>` line in the same header,
@@ -1254,14 +1256,44 @@ verify_entry_durable() {  # <origin-or-empty> <entry>; prints "<id> <how> <origi
   printf '%s %s %s\n' "$id" "$how" "$origin_state"
 }
 
-# Print the first local picture path in <text>: a word with a slash, or a file:
-# URL, that ends in a picture extension. A picture on the web is not local.
-local_picture_path() {  # <text>
-  printf '%s\n' "$1" | tr '[:space:]"`<>()[]|,;' '\n' | tr -d "'" | awk '
-    { word = $0; sub(/[.:!?*]+$/, "", word); low = tolower(word) }
+# Print each local picture named in <text>, one per line: a bare file name, a
+# path, or a file: URL that ends in a picture extension. A picture on the web is
+# not local.
+local_pictures() {  # <text>
+  printf '%s\n' "$1" | sed -E 's#[Hh][Tt][Tt][Pp][Ss]?://[^[:space:]"<>`]*# #g' \
+    | tr '[:space:]"`<>()[]|,;' '\n' | tr -d "'" | awk '
+    { word = $0; sub(/^[*]+/, "", word); sub(/[.:!?*]+$/, "", word); low = tolower(word) }
     low ~ /^[a-z][a-z0-9+.-]*:\/\// && low !~ /^file:/ { next }
-    low ~ /\// && low ~ /\.(png|jpe?g|gif|webp|svg|bmp|avif|heic|tiff?)$/ { sub(/^[^\/~.]*=/, "", word); print word; found = 1; exit }
-    END { exit !found }'
+    low ~ /[^\/]\.(png|jpe?g|gif|webp|svg|bmp|avif|heic|tiff?)$/ { sub(/^[^\/~.]*=/, "", word); if (!seen[word]++) print word }'
+}
+
+# The `Captain hold documents:` JSON of the question a body now carries, if any.
+recorded_documents() {  # <shown-body>
+  local body
+  body=$(decode_shown_value "$1") || return 1
+  printf '%s\n' "$body" | awk '/^Resolution recorded by fm-(captain|decision)-hold[.]$/ { exit }
+    sub(/^Captain hold documents: /, "") { print; exit }'
+}
+
+shell_word() {  # <text>
+  case "$1" in
+    ''|*[!A-Za-z0-9_./:=-]*) printf "'%s'" "$(printf '%s' "$1" | sed "s/'/'\\\\''/g")" ;;
+    *) printf '%s' "$1" ;;
+  esac
+}
+
+# Refuse a question that names local pictures and attaches none, printing the
+# same command with a --document for each of them.
+refuse_unattached_pictures() {  # <pictures> <hold args...>
+  local pictures=$1 command='bin/fm-captain-hold.sh hold' word picture label source
+  shift
+  for word in "$@"; do command="$command $(shell_word "$word")"; done
+  while IFS= read -r picture; do
+    label=${picture##*/} source=$picture
+    case "$picture" in */*) ;; *) source="<path to $picture>" ;; esac
+    command="$command --document $(shell_word "image:${label%.*}=$source")"
+  done <<<"$pictures"
+  fail "the question names pictures the captain cannot open from a file name (${pictures//$'\n'/, }) and attaches none; attach each one with --document \"image:<label>=<path>\" by running: $command"
 }
 
 # Print one --document value with its file as an absolute path, or refuse it.
@@ -1295,8 +1327,8 @@ command_hold() {
   local id=${1:-} title='' reason='' repo='' origin='' until='' show state existing_title body='' hold_kind hold_set occurrence
   local existing_hold_kind='' existing_held='' preserve_hold_set=0 stored_reason original_body='' hold_status=0
   local needs='' new_question=0 options_given=0 options_json='' consequences_json='' option recorded recommend=''
-  local documents_json='' document picture
-  local -a options=() documents=()
+  local documents_json='' document pictures=''
+  local -a options=() documents=() asked=("$@")
   [ "$#" -ge 1 ] || { usage >&2; exit 2; }
   shift
   while [ "$#" -gt 0 ]; do
@@ -1322,9 +1354,6 @@ command_hold() {
   done
   validate_slug task-id "$id"
   ! is_blank "$reason" || fail "reason must not be empty"
-  if picture=$(local_picture_path "$reason"); then
-    fail "the reason names a picture file ($picture), which the captain cannot open from there; take the path out of the reason and attach the picture with --document 'image:<label>=$picture'"
-  fi
   if [ "${#documents[@]}" -gt 0 ]; then
     [ "${#documents[@]}" -le 10 ] || fail "at most 10 --document values are allowed"
     for document in "${documents[@]}"; do
@@ -1332,6 +1361,10 @@ command_hold() {
       documents_json=$(jq -c --arg d "$document" '. + [$d]' <<<"${documents_json:-[]}") || fail "could not encode the hold documents"
     done
   fi
+  case "$documents_json" in
+    *'"image:'*) ;;
+    *) pictures=$(local_pictures "$(printf '%s\n' "$reason" "$recommend" "${options[@]+"${options[@]}"}")") ;;
+  esac
   case "$needs" in
     ''|decision|action) : ;;
     *) fail "--needs must be decision or action: $needs" ;;
@@ -1379,7 +1412,12 @@ command_hold() {
     existing_held=$(show_field_value "$show" held)
     if [ "$existing_hold_kind" = captain ] && [ "$existing_held" = yes ]; then
       preserve_hold_set=1
+      # A repeated hold keeps the pictures it already carries.
+      if [ -z "$documents_json" ]; then
+        case "$(recorded_documents "$(show_field "$show" body)")" in *'"image:'*) pictures='' ;; esac
+      fi
     fi
+    [ -z "$pictures" ] || refuse_unattached_pictures "$pictures" "${asked[@]}"
     if [ "$existing_hold_kind" != captain ] && [ "$new_question" = 0 ] && quarterdeck_enabled \
       && body_has_resolution_record "$(show_field "$show" body)"; then
       recorded=$(newest_recorded_answer "$(show_field "$show" body)")
@@ -1394,6 +1432,7 @@ command_hold() {
       [ "$existing_title" = "$title" ] || fail "existing task $id has a different title"
     fi
   else
+    [ -z "$pictures" ] || refuse_unattached_pictures "$pictures" "${asked[@]}"
     if quarterdeck_enabled && [ -z "$needs" ] && [ "$options_given" = 0 ]; then
       fail "new captain hold on $id must declare what it asks with --needs decision|action or at least one --option; to pause work that asks nothing of the captain, use: fm-captain-hold.sh pause $id --reason ..."
     fi

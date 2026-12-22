@@ -418,11 +418,25 @@ test_documents_reach_the_page_and_stay() {
 }
 
 test_picture_paths_and_missing_documents_are_refused() {
-  local home out
+  local home out named name
   home=$(page_home document-refusals)
   if out=$(captain "$home" hold pick-look --title "Pick a look" --needs decision \
     --reason "Which look, data/pick-look/a.png or b?" 2>&1); then fail "a picture path in the reason was accepted"; fi
-  assert_contains "$out" "--document" "the refusal does not name --document"
+  assert_contains "$out" "--document image:a=data/pick-look/a.png" "the refusal does not say what to run"
+  named='Pictures and report: data/qd-second-mates-design (option-1-desktop.png, option-1-phone.png, option-2-desktop.png, option-2-phone.png, report.md)'
+  if out=$(captain "$home" hold pick-look --title "Pick a look" --needs decision --reason "$named" 2>&1); then
+    fail "bare picture names in the reason were accepted"
+  fi
+  assert_contains "$out" "bin/fm-captain-hold.sh hold pick-look --title 'Pick a look' --needs decision --reason '$named'" \
+    "the refusal does not repeat the command"
+  for name in option-1-desktop option-1-phone option-2-desktop option-2-phone; do
+    assert_contains "$out" "--document 'image:$name=<path to $name.png>'" "the refusal does not name $name"
+  done
+  assert_not_contains "$out" "image:report" "the refusal takes the report for a picture"
+  for name in "--option=The first, a.png" "--option=First => looks like a.png" "--recommend=Take a.png"; do
+    if captain "$home" hold pick-look --title "Pick a look" --needs decision --reason "Which look?" \
+      "${name%%=*}" "${name#*=}" >/dev/null 2>&1; then fail "a picture name was accepted in $name"; fi
+  done
   if out=$(captain "$home" hold pick-look --title "Pick a look" --needs decision --reason "Which look?" \
     --document "image:Look A=$home/data/absent.png" 2>&1); then fail "a missing document was accepted"; fi
   assert_contains "$out" "does not exist" "the refusal does not say the file is missing"
@@ -430,7 +444,14 @@ test_picture_paths_and_missing_documents_are_refused() {
     --document "$home/data/absent.png" >/dev/null 2>&1; then fail "a document with no type or label was accepted"; fi
   ! (cd "$home" && tasks-axi show pick-look) >/dev/null 2>&1 || fail "a refused hold left a task behind"
   captain "$home" hold pick-look --title "Pick a look" --needs decision \
-    --reason "Is https://example.test/a.png the right look, yes/no?" >/dev/null || fail "a picture on the web was refused"
+    --reason "Is https://example.test/a,b.png the right look, yes/no?" >/dev/null || fail "a picture on the web was refused"
+  mkdir -p "$home/data/pick-shot"
+  : > "$home/data/pick-shot/option-1-desktop.png"
+  captain "$home" hold pick-shot --title "Pick a shot" --needs decision --reason "$named" \
+    --document "image:Option 1=$home/data/pick-shot/option-1-desktop.png" >/dev/null \
+    || fail "a question with its picture attached was refused"
+  captain "$home" hold pick-shot --reason "Is option-1-desktop.png the one?" >/dev/null \
+    || fail "a repeated question that keeps its picture was refused"
   pass "a picture path in a reason and a missing document are refused"
 }
 

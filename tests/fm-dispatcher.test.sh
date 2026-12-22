@@ -145,6 +145,8 @@ assert_contains "$(cat "$FM_HOME/engine/1.d/args")" 'Bash(*quota* override*)' "a
 assert_contains "$(cat "$FM_HOME/engine/1.d/args")" 'Bash(*fm-update.sh*)' "and may not run fleet updates"
 assert_contains "$(cat "$FM_HOME/engine/1.d/args")" 'Bash(*fm-secondmate-restart.sh*)' "and may not restart a live second mate"
 assert_contains "$(cat "$FM_HOME/engine/1.d/args")" 'Bash(*fm-remote-secondmate-relaunch.sh*)' "and may not relaunch a remote second mate"
+assert_contains "$(bash "$ROOT/bin/fm-branch-prompt.sh" --decision)" "attach every such picture to the hold with \`--document 'image:<label>=<path>'\`" \
+  "a decision is told to attach the pictures its question is about"
 decision_authority=$(bash "$ROOT/bin/fm-branch-prompt.sh" --decision | awk '/^# Authority$/{on=1;next} /^# /{if(on)exit} on')
 assert_contains "$decision_authority" 'bin/fm-update.sh' "decision Authority section bars fleet updates"
 assert_contains "$decision_authority" 'bin/fm-control.sh' "decision Authority section bars second-mate control relaunch/exit"

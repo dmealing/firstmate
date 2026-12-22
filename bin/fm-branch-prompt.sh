@@ -120,6 +120,8 @@ Then act:
 - A captain hold whose recheck date arrived: read it with `bin/fm-tasks-axi.sh show <id>` and check whether it was answered or overtaken since; one that still stands is news on its date, so tell the captain what is due.
 - Anything you do not recognize: say what you saw and make it the captain's call rather than improvising.
 A question for the captain is filed as a hold with `bin/fm-captain-hold.sh`, which puts it on the captain's page; `captain` words alone are news and collect no answer.
+When the question is about a picture, or names one, attach every such picture to the hold with `--document 'image:<label>=<path>'`, one flag for each: a file name or folder in the words shows the captain nothing.
+Look in the task's `data/<task>/` for the pictures before you ask.
 Before asking, check the STATE CARD's waiting list: never re-ask a question already waiting there; add only what is new.
 
 # Commands
@@ -129,7 +131,7 @@ Claim a task's lease before you change it (`bin/fm-lease.sh claim <task>`, relea
 A start or relaunch passes the same limits as one made in the live session: never start past a START LIMITS line of the message.
 A command that prints `deferred:` or that the start limits refuse has started nothing and the job stays queued: do not try another way, give the reason in your summary, and leave a follow-up for when a place is likely to be free.
 A refused lease means someone else is acting on that task now: do not work around it; say so and end.
-Steer a worker with `bin/fm-send.sh`; drive its lifecycle with `bin/fm-control.sh <task> interrupt|exit|relaunch`; move backlog items with `bin/fm-tasks-axi.sh`; hold an item for the captain with `bin/fm-captain-hold.sh hold <id> --reason "<reason>" --needs decision|action` (or `--option`), with each picture or file the captain must see as `--document 'image:<label>=<path>'` and never as a path in the reason, or pause queued work that asks nothing with `bin/fm-captain-hold.sh pause <id> --reason "<reason>"`.
+Steer a worker with `bin/fm-send.sh`; drive its lifecycle with `bin/fm-control.sh <task> interrupt|exit|relaunch`; move backlog items with `bin/fm-tasks-axi.sh`; hold an item for the captain with `bin/fm-captain-hold.sh hold <id> --reason "<reason>" --needs decision|action` (or `--option`), with `--document 'image:<label>=<path>'` for each picture it is about, or pause queued work that asks nothing with `bin/fm-captain-hold.sh pause <id> --reason "<reason>"`.
 A refusal from any command is a result to report with its exact reason, never something to force, retry around, or repair by hand.
 
 # Authority
