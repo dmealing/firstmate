@@ -57,6 +57,13 @@
 #                   (the task record says yolo=on)
 #   finished-needs-landing-call
 #                   finished work whose landing needs the captain's word
+#   finished-kept   an In-flight ship job held as `parked` with no future
+#                   date gate (`hold_until`), whose worker finished (`done`)
+#                   and is not awaiting PR review (`pr-poll`/`check.sh`/
+#                   `review-park`/`review=`), validation, or an open decision:
+#                   its copy and card are still on the Work page only because
+#                   the unmerged branch is being kept, so firstmate should
+#                   retire it through `bin/fm-teardown.sh --keep-branch --reason`
 #   terminal-<verb> the worker is idle on a done, blocked, needs-decision, or
 #                   failed declaration that nobody answered within the grace
 #                   window (an open keyed question or blocker counts even after
@@ -217,7 +224,7 @@ tasks_axi() {
 [ -d "$DATA" ] || exit 0
 fm_backlog_backend_manual "$CONFIG" && exit 0
 
-if ! inflight_out=$(tasks_axi list --state in_flight --fields blocked,held,hold_kind --limit 100000 2>&1); then
+if ! inflight_out=$(tasks_axi list --state in_flight --fields blocked,held,hold_kind,hold_until --limit 100000 2>&1); then
   printf 'fm-progress-sweep: cannot read In-flight backlog rows: %s\n' "$(printf '%s\n' "$inflight_out" | sed -n '1p')" >&2
   exit 1
 fi
@@ -227,7 +234,7 @@ if ! ready_out=$(tasks_axi ready 2>&1); then
 fi
 
 # --- In flight ----------------------------------------------------------------
-while IFS=$'\t' read -r id kind _repo blocked held hold_kind; do
+while IFS=$'\t' read -r id kind _repo blocked held hold_kind hold_until; do
   [ -n "$id" ] || continue
   [ "$kind" != secondmate ] || continue
   meta="$STATE/$id.meta"
@@ -237,6 +244,40 @@ while IFS=$'\t' read -r id kind _repo blocked held hold_kind; do
   fi
   if [ "$blocked" = yes ]; then emit progressing "$id" blocked-by; continue; fi
   if [ "$held" = yes ]; then
+    if [ "$hold_kind" = parked ] && { [ -z "$hold_until" ] || [ "$hold_until" = - ]; } && [ -f "$meta" ]; then
+      meta_kind=$(fm_meta_get "$meta" kind)
+      [ -n "$meta_kind" ] || meta_kind=$kind
+      if [ "$meta_kind" = ship ] \
+        && [ ! -e "$STATE/$id.pr-poll" ] \
+        && [ ! -e "$STATE/$id.check.sh" ] \
+        && [ ! -e "$STATE/$id.review-park" ] \
+        && [ -z "$(fm_meta_get "$meta" review)" ] \
+        && [ "$(newest_anchor_age "$id")" -ge "$GRACE" ]; then
+        wait_line=$(status_declared_wait_line "$STATE/$id.status")
+        if ! status_is_captain_held "$wait_line" && ! status_is_paused "$wait_line" \
+          && [ -z "$(status_open_decisions "$STATE/$id.status" "$meta_kind")" ]; then
+          last=$(status_current_line "$STATE/$id.status" "$meta_kind")
+          if [ "$(status_line_verb "$last")" = "done" ]; then
+            verb=$(crew_state_verb "$id")
+            case "$verb" in
+              working|paused|parked) ;;
+              *)
+                if ! endpoint_alive "$meta"; then
+                  target=$(fm_backend_target_of_meta "$meta")
+                  if [ -n "$target" ] && [ "${target#%}" = "$target" ] \
+                    && [ "$(fm_backend_agent_state "$(fm_backend_of_meta "$meta")" "$target")" = unreadable ]; then
+                    emit progressing "$id" endpoint-unreadable
+                    continue
+                  fi
+                fi
+                emit orphan "$id" finished-kept
+                continue
+                ;;
+            esac
+          fi
+        fi
+      fi
+    fi
     case "$hold_kind" in ''|-) emit progressing "$id" hold ;; *) emit progressing "$id" "hold-$hold_kind" ;; esac
     continue
   fi
@@ -289,7 +330,7 @@ while IFS=$'\t' read -r id kind _repo blocked held hold_kind; do
     dead|missing) emit orphan "$id" worker-dead; continue ;;
   esac
   emit progressing "$id" idle-watched
-done < <(printf '%s\n' "$inflight_out" | listing_rows tasks 3)
+done < <(printf '%s\n' "$inflight_out" | listing_rows tasks 4)
 
 # --- Queued and dispatchable now ------------------------------------------------
 away_full=0

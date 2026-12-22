@@ -325,7 +325,8 @@ tests/fm-task-delivery.test.sh	60470
 tests/fm-task-inbox.test.sh	88035
 tests/fm-tasks-axi.test.sh	4344
 tests/fm-teardown-endpoint-safety.test.sh	58334
-tests/fm-teardown.test.sh	475647
+tests/fm-teardown-keep-branch.test.sh	210047
+tests/fm-teardown.test.sh	265600
 tests/fm-test-fixture-cleanup.test.sh	3934
 tests/fm-test-fixtures.test.sh	9726
 tests/fm-test-isolation-proof.test.sh	3868
