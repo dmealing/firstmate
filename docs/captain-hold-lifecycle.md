@@ -167,6 +167,7 @@ For an open task without those annotations, a leading hold-set stamp above the r
 A Done task still requires a recorded resolution, but is not subject to that stamp refusal.
 An answered entry that markdown Done retention moved into the configured Done archive still counts, while an archived close with no recorded answer does not.
 A closed entry carrying `Resolution mode: superseded` and `Superseded by: <target-id>` (live or archived) counts only when its replacement target chain ends in a row carrying a recorded captain answer (closed, or open and no longer captain-held, such as after `answer --release`); a missing, still held, unanswered, origin-mismatched, or circular target refuses.
+A replacement that still carries a leading hold-set stamp, open or closed, counts as unanswered: the records below the stamp belong to an earlier call.
 The origin is never its own inventory entry, so a hold that failed cannot be vouched for by the origin row.
 For a historical inventory that names its own origin, hold a separate captain task with `--origin`, replace only the invalid entry in the final `decision_keys=` line of the origin metadata with that task id while preserving all other entries, and re-run `complete`.
 An entry whose recorded origin differs from the one being completed is refused, comparing backend identities rather than alias spellings.

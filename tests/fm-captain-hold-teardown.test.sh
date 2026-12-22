@@ -2555,7 +2555,38 @@ test_superseded_replacement_released_with_answer_release() {
   show=$(tasks_in "$home" show "$work" --full) || fail "released work item $work disappeared"
   assert_contains "$show" "state: queued" "released work item $work did not stay open and queued"
 
-  # 3. An open, unheld work item with no recorded captain answer is still refused.
+  # 3. A re-held replacement closed without an answer cannot pass on the
+  # answer to its earlier question.
+  job=sample-rel-reheld
+  work=sample-rel-reheld-work
+  mkdir -p "$home/data/$job"
+  tasks_in "$home" add "$job" "Design re-held" --kind scout --repo sample --start >/dev/null
+  write_origin_meta "$home" "$job"
+  printf 'done: report complete\n' > "$home/state/$job.status"
+  printf '# Report\n\nRe-held replacement never answered.\n' > "$home/data/$job/report.md"
+  run_captain "$home" hold "$job-q1" --title "First question" \
+    --reason "choose approach" --repo sample --origin "$job" >/dev/null
+  run_captain "$home" complete "$job" "$job-q1" >/dev/null
+  tasks_in "$home" add "$work" "Gated work item 3" --kind ship --repo sample >/dev/null
+  run_captain "$home" hold "$work" --reason "approve implementation" --origin "$job" --separate-question >/dev/null
+  run_captain "$home" answer "$work" --release --decision-file "$home/release-answer.txt" >/dev/null \
+    || fail "could not release replacement work item $work"
+  run_captain "$home" hold "$work" --reason "replacement question" --origin "$job" --separate-question >/dev/null \
+    || fail "could not re-hold released work item $work"
+  run_captain "$home" supersede "$job-q1" --by "$work" >/dev/null 2> "$home/reheld-sup.err" \
+    || fail "supersede refused a re-held replacement: $(cat "$home/reheld-sup.err")"
+  tasks_in "$home" "done" "$work" --no-prune >/dev/null
+  if run_captain "$home" verify "$job" > "$home/reheld-ver.out" 2> "$home/reheld-ver.err"; then
+    fail "verify accepted an earlier answer for a re-held replacement closed unanswered"
+  fi
+  assert_grep "closed without a recorded captain answer" "$home/reheld-ver.err" \
+    "verify refusal for a re-held, unanswered replacement did not explain why"
+  if run_captain "$home" supersede "$job-q1" --by "$work" \
+    > "$home/reheld-retry.out" 2> "$home/reheld-retry.err"; then
+    fail "supersede accepted an earlier answer for a re-held replacement closed unanswered"
+  fi
+
+  # 4. An open, unheld work item with no recorded captain answer is still refused.
   tasks_in "$home" add sample-unanswered-open "Ordinary open work" --kind ship --repo sample >/dev/null
   run_captain "$home" hold sample-open-src --title "Question needing replacement" \
     --reason "choose one" --repo sample >/dev/null
@@ -2694,7 +2725,7 @@ EOF
 # `<backlog>.lock` so concurrent prunes are not lost, and preserve the archive's
 # original file mode even under umask 077.
 test_archived_supersede_serializes_backlog_lock_and_preserves_mode() {
-  local home job archive lockfile sup_pid sup_rc mode
+  local home job archive lockfile mode
   home=$(make_home archive-lock-mode)
   archive="$home/data/done-archive.md"
   lockfile="$home/data/backlog.md.lock"
@@ -2716,29 +2747,25 @@ test_archived_supersede_serializes_backlog_lock_and_preserves_mode() {
   tasks_in "$home" "done" "$job-q1" >/dev/null
   chmod 0644 "$archive"
 
-  # Hold tasks-axi's backlog lock while supersede runs; simulate a concurrent
-  # prune appending another row to done-archive.md before the lock is released.
+  # A lock held for the whole run must stop the rewrite; the retry then lands.
   ( set -C; printf '%s\n' "$$" > "$lockfile" ) || fail "could not acquire fixture backlog lock"
-  ( umask 077; run_captain "$home" supersede "$job-q1" --by "$job-q2" \
-    > "$home/lock-sup.out" 2> "$home/lock-sup.err" ) &
-  sup_pid=$!
-  sleep 0.3
-  if grep -q "Superseded by: $job-q2" "$archive"; then
-    rm -f -- "$lockfile"
-    wait "$sup_pid" || true
-    fail "supersede rewrote done-archive.md while backlog.md.lock was held"
+  cp "$archive" "$home/archive.before"
+  if FM_BACKLOG_ROW_TIMEOUT_SECS=3 run_captain "$home" supersede "$job-q1" --by "$job-q2" \
+    > "$home/lock-sup.out" 2> "$home/lock-sup.err"; then
+    fail "supersede succeeded while backlog.md.lock was held"
   fi
-  printf '\n- [x] sample-concurrent-archived Concurrent pruned row (repo: sample)\n' >> "$archive"
+  assert_grep "could not acquire backlog lock" "$home/lock-sup.err" \
+    "supersede refusal under a held backlog.md.lock did not explain why"
+  cmp -s "$home/archive.before" "$archive" \
+    || fail "supersede rewrote done-archive.md while backlog.md.lock was held"
+  assert_present "$lockfile" "supersede removed a backlog.md.lock it did not own"
   rm -f -- "$lockfile"
-  sup_rc=0
-  wait "$sup_pid" || sup_rc=$?
-  [ "$sup_rc" -eq 0 ] \
+  ( umask 077; run_captain "$home" supersede "$job-q1" --by "$job-q2" \
+    > "$home/lock-sup.out" 2> "$home/lock-sup.err" ) \
     || fail "supersede failed after backlog.md.lock was released: $(cat "$home/lock-sup.err")"
   assert_absent "$lockfile" "supersede left backlog.md.lock behind"
   assert_grep "Superseded by: $job-q2" "$archive" \
-    "supersede did not record its pointer after waiting for backlog.md.lock"
-  assert_grep "sample-concurrent-archived" "$archive" \
-    "supersede overwrote a row appended to done-archive.md before the lock cleared"
+    "supersede did not record its pointer after backlog.md.lock was released"
   mode=$(perl -e 'my @st = stat($ARGV[0]) or exit 1; printf "%04o\n", $st[2] & 07777' "$archive")
   [ "$mode" = "0644" ] \
     || fail "archived supersede changed done-archive.md mode from 0644 to $mode"

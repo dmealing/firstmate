@@ -908,17 +908,19 @@ walk_supersede_chain() {  # <verify|supersede> <id> <backend-id> <target> [sourc
       fi
       fail "replacement task $cur is open and neither held for the captain nor carrying a recorded captain answer"
     fi
-    next=$(body_superseded_by "$cur_decoded" || true)
-    if [ -n "$next" ]; then
-      visited="${visited}${cur},"
-      if [ -n "$cur_id" ] && [ "$cur_id" != "$cur" ]; then
-        visited="${visited}${cur_id},"
+    if [ -z "$(body_hold_set_timestamp "$cur_decoded")" ]; then
+      next=$(body_superseded_by "$cur_decoded" || true)
+      if [ -n "$next" ]; then
+        visited="${visited}${cur},"
+        if [ -n "$cur_id" ] && [ "$cur_id" != "$cur" ]; then
+          visited="${visited}${cur_id},"
+        fi
+        cur=$next
+        continue
       fi
-      cur=$next
-      continue
-    fi
-    if body_newest_resolution_is_answer "$cur_decoded"; then
-      return 0
+      if body_newest_resolution_is_answer "$cur_decoded"; then
+        return 0
+      fi
     fi
     if [ "$mode" = verify ]; then
       fail "captain-held task $id is superseded by $cur, which is closed without a recorded captain answer"
