@@ -4230,12 +4230,16 @@ The flag is a home-local preference and is not inherited by secondmate homes.
 
 ## Heartbeat progress sweep (config/progress-sweep)
 
-The optional local, gitignored `config/progress-sweep` presence flag opts this home into the watcher heartbeat's orphan sweep.
+The optional local, gitignored `config/progress-sweep` presence flag opts this home into the watcher heartbeat's orphan and auto-clear sweep.
 It is off by default: with the file absent, `bin/fm-watch.sh` never runs the sweep and its heartbeat behaves exactly as before.
-With it present, each heartbeat runs `bin/fm-progress-sweep.sh`, the single owner of which backlog items are orphaned: every In-flight item, and every Queued item `tasks-axi ready` lists, must carry exactly one typed reason it is not progressing (such as a blocker, a hold, a declared wait, a live working or paused worker, the grace window, or full capacity; the script header owns the full list), and an item with none - including a finished kept ship job held as `parked` with no future date gate, PR review watch, validation, or open decision - is an orphan.
-The heartbeat queues each orphan once as `check: progress-orphan <id> <reason>` and re-queues it after firstmate acknowledged it without giving the item a reason; an orphan is never absorbed and resets the heartbeat backoff.
-A sweep that cannot read its structured sources, or that exceeds `FM_PROGRESS_SWEEP_TIMEOUT_SECS` (default 20), is itself queued once as `check: progress-sweep failed`.
-The sweep is a read-only pure read of structured state (backlog rows, task records, status-log folds, crew state, and the capacity declarations) and never parses prose.
+With it present, each heartbeat runs `bin/fm-progress-sweep.sh --clear --defer-refusal-mark` with no model call.
+`bin/fm-progress-sweep.sh` (read-only without `--clear`) is the single owner of which items are orphaned or auto-clearable: every In-flight item, and every Queued item `tasks-axi ready` lists, must carry exactly one typed reason it is not progressing (such as a blocker, a hold, a declared wait, a live working or paused worker, the grace window, or full capacity; the script header owns the full list), and an item with none is an orphan.
+Under `--clear`, the sweep automatically puts away local paused or finished ship and scout jobs that have no live session - except jobs awaiting their own validation, an open PR or review, or an open captain question - by running `bin/fm-teardown.sh <id> --keep-branch --reason "<reason>"`, and automatically retries already-merged jobs whose earlier cleanup was refused through ordinary `bin/fm-teardown.sh <id>` once the merged proof holds.
+Cleared jobs leave their kept branch (saving detached-HEAD commits onto a named kept branch first), return their working copy, park or create their Queued backlog item with its existing reason and optional `--until` date, and keep their archived status log and resume notes under `data/<id>/` so a later start continues from the kept branch; successful clears emit no wake and spend no model call.
+Uncommitted or untracked work, or another genuine teardown refusal, never forces, stashes, or discards: the watcher queues `check: auto-clear-refused <id>: <reason>` once per refusal (tracked by `state/.auto-clear-refused-<id>`), and a failed read of live sessions leaves every task untouched.
+The heartbeat queues each remaining orphan once as `check: progress-orphan <id> <reason>` and re-queues it after firstmate acknowledged it without giving the item a reason; an orphan or refusal is never absorbed and resets the heartbeat backoff.
+A sweep that cannot read its structured sources, or that exceeds `FM_PROGRESS_SWEEP_TIMEOUT_SECS` (default 60), is itself queued once as `check: progress-sweep failed`.
+The read-only sweep never parses prose and makes no network calls; `--clear` invokes only the existing `bin/fm-teardown.sh` path.
 Rows owned by secondmate homes and remote task records are out of scope.
 The flag is a home-local preference and is not inherited by secondmate homes.
 

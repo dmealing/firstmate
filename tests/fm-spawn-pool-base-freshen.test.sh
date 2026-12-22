@@ -1392,6 +1392,60 @@ test_opt_in_still_refuses_an_unclean_slot_first() {
   pass "with the opt-in an unclean slot is still refused, untouched, before any base is chosen"
 }
 
+# A later fresh spawn of a job parked via --keep-branch checks out its kept
+# branch instead of resetting to origin/main, and points the worker at its
+# preserved resume notes and archived status log while keeping the no-mistakes
+# captain-intent overlay at the end of launch-brief.md.
+test_resumed_spawn_continues_from_kept_branch_and_resume_notes() {
+  local rec id out status kept_sha
+  id='pool-resume-kept-r1'
+  rec=$(make_case resume-kept "$id")
+  read_case_record "$rec"
+
+  # Create kept branch in project with a prior commit and mark firstmate-keep=true.
+  git -C "$POOL_DIR" checkout -q -b "fm/$id"
+  printf 'prior progress\n' > "$POOL_DIR/prior.txt"
+  git -C "$POOL_DIR" add prior.txt
+  git -C "$POOL_DIR" -c user.name='Firstmate Tests' -c user.email='tests@example.invalid' commit -qm "prior work"
+  kept_sha=$(git -C "$POOL_DIR" rev-parse HEAD)
+  git -C "$POOL_DIR" checkout --detach -q "$INITIAL_SHA"
+  git -C "$PROJECT_DIR" config --bool "branch.fm/$id.firstmate-keep" true
+
+  printf 'paused [at=1700000000]: waiting for later\n' > "$HOME_DIR/data/$id/status.log"
+  cat > "$HOME_DIR/data/$id/resume.md" <<EOF
+# Resume notes for $id
+
+- branch: fm/$id
+- head: $kept_sha
+- status_log: data/$id/status.log
+EOF
+
+  out=$(run_spawn "$id" --mode no-mistakes --yolo off)
+  status=$?
+  expect_code 0 "$status" "resumed spawn from kept branch failed"$'\n'"$out"
+  assert_equals "fm/$id" "$(git -C "$POOL_DIR" symbolic-ref --short HEAD)" \
+    "resumed spawn did not check out the kept branch"
+  assert_equals "$kept_sha" "$(git -C "$POOL_DIR" rev-parse HEAD)" \
+    "resumed spawn did not preserve the kept branch commit"
+  assert_present "$POOL_DIR/prior.txt" "resumed spawn lost prior commit content"
+  assert_grep '# Resuming from parked state' "$HOME_DIR/data/$id/launch-brief.md" \
+    "launch-brief.md missing resume section"
+  assert_grep "fm/$id" "$HOME_DIR/data/$id/launch-brief.md" \
+    "launch-brief.md did not name kept branch"
+  assert_grep "data/$id/resume.md" "$HOME_DIR/data/$id/launch-brief.md" \
+    "launch-brief.md did not point at resume.md"
+  assert_grep "data/$id/status.log" "$HOME_DIR/data/$id/launch-brief.md" \
+    "launch-brief.md did not point at archived status log"
+  # Confirm captain-intent overlay stays after the resume section.
+  awk '
+    /# Resuming from parked state/ { r = NR }
+    /## Captain intent authorized for --intent/ { c = NR }
+    END { exit !(r > 0 && c > r) }
+  ' "$HOME_DIR/data/$id/launch-brief.md" \
+    || fail "launch-brief.md did not place captain-intent overlay after resume section"
+  pass "a fresh spawn after keep-branch retirement continues from the kept branch and points at resume notes"
+}
+
 test_remote_seeded_home_spawns_from_treehouse_pool
 test_pool_slot_claim_follows_the_spawn_outcome
 test_refused_launch_leaves_the_pool_for_a_retry_and_a_second_task
@@ -1424,5 +1478,6 @@ test_default_keeps_origin_tip_while_the_primary_leads
 test_opt_in_base_follows_the_delivery_and_the_review_follows_the_base
 test_opt_in_keeps_a_named_base_branch_on_origin
 test_opt_in_still_refuses_an_unclean_slot_first
+test_resumed_spawn_continues_from_kept_branch_and_resume_notes
 
 echo "# all fm-spawn-pool-base-freshen tests passed"

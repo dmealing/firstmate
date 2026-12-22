@@ -404,7 +404,14 @@
 #   primary checkout while it is set (its header owns the refusal). A secondmate runs in its own home and is
 #   not marked.
 #   Only after this isolation check, every fresh ship or scout requires a clean
-#   task worktree. When an origin configuration is detected, spawn fetches it,
+#   task worktree. When an earlier `--keep-branch` retirement left
+#   `data/<id>/resume.md` (or marked `branch.<ship-branch>.firstmate-keep` in
+#   the project repo) and that kept branch still exists locally, spawn checks
+#   that kept branch out into the clean worktree instead of resetting to the
+#   default branch and appends a resume-context pointer to `launch-brief.md`
+#   (before any no-mistakes intent overlay) so the worker continues from its
+#   kept commits, resume notes, and archived status log. Otherwise, when an
+#   origin configuration is detected, spawn fetches it,
 #   resolves the current remote default branch (or uses --base-branch, described
 #   above), and resets to its tip. A home that creates the default-off
 #   config/spawn-base-primary-checkout flag (docs/configuration.md) instead
@@ -4997,6 +5004,33 @@ if [ "$KIND" = ship ] || [ "$KIND" = scout ]; then
     echo "error: $BRIEF records a Base branch line but the spawn has no --base-branch; pass the brief's base with --base-branch or re-scaffold the brief without one" >&2
     exit 1
   fi
+  # Detect a prior --keep-branch retirement (`data/<id>/resume.md` or a
+  # `firstmate-keep` ship branch) on a fresh spawn so the worker continues
+  # from its kept branch, resume notes, and archived status log.
+  SPAWN_RESUME_FILE="$DATA/$ID/resume.md"
+  SPAWN_RESUME_PRESENT=0
+  SPAWN_RESUME_BRANCH=
+  SPAWN_RESUME_STATUS_LOG=
+  if [ "$RELAUNCH" -eq 0 ]; then
+    if [ -f "$SPAWN_RESUME_FILE" ] && [ ! -L "$SPAWN_RESUME_FILE" ]; then
+      SPAWN_RESUME_PRESENT=1
+      SPAWN_RESUME_CAND=$(sed -n 's/^- branch: //p' "$SPAWN_RESUME_FILE" | head -n 1)
+      if [ -n "$SPAWN_RESUME_CAND" ] && [ "$SPAWN_RESUME_CAND" != none ] \
+         && git check-ref-format --branch "$SPAWN_RESUME_CAND" >/dev/null 2>&1 \
+         && git -C "$PROJ_ABS" show-ref --verify --quiet "refs/heads/$SPAWN_RESUME_CAND" 2>/dev/null; then
+        SPAWN_RESUME_BRANCH=$SPAWN_RESUME_CAND
+      fi
+      SPAWN_RESUME_LOG_CAND=$(sed -n 's/^- status_log: //p' "$SPAWN_RESUME_FILE" | head -n 1)
+      if [ -n "$SPAWN_RESUME_LOG_CAND" ] && [ "$SPAWN_RESUME_LOG_CAND" != none ]; then
+        SPAWN_RESUME_STATUS_LOG=$SPAWN_RESUME_LOG_CAND
+      fi
+    fi
+    if [ -z "$SPAWN_RESUME_BRANCH" ] && [ "$KIND" = ship ] \
+       && [ "$(git -C "$PROJ_ABS" config --bool --get "branch.$BRANCH.firstmate-keep" 2>/dev/null || true)" = true ] \
+       && git -C "$PROJ_ABS" show-ref --verify --quiet "refs/heads/$BRANCH" 2>/dev/null; then
+      SPAWN_RESUME_BRANCH=$BRANCH
+    fi
+  fi
   # Use the existing launch-brief overlay for every worker kind, including
   # pre-scope briefs and relaunches. Charters never enter this worker path.
   SOURCE_BRIEF=$BRIEF
@@ -5006,6 +5040,20 @@ if [ "$KIND" = ship ] || [ "$KIND" = scout ]; then
     fm_brief_worker_role "$STATE" "$ID" "$FM_ROOT" &&
       printf '\n' &&
       cat "$SOURCE_BRIEF" &&
+      if [ "$SPAWN_RESUME_PRESENT" -eq 1 ] || [ -n "$SPAWN_RESUME_BRANCH" ]; then
+        printf '\n# Resuming from parked state\n'
+        if [ -n "$SPAWN_RESUME_BRANCH" ]; then
+          printf "This worktree is checked out on kept branch \`%s\` from an earlier paused run.\n" "$SPAWN_RESUME_BRANCH"
+          printf "Continue from the existing commits on \`%s\` instead of running \`git checkout -b\` to create a fresh branch.\n" "$SPAWN_RESUME_BRANCH"
+        fi
+        if [ "$SPAWN_RESUME_PRESENT" -eq 1 ]; then
+          if [ -n "$SPAWN_RESUME_STATUS_LOG" ]; then
+            printf "Read the prior resume notes at \`%s\` and the archived status log at \`%s\` before continuing.\n" "$SPAWN_RESUME_FILE" "$SPAWN_RESUME_STATUS_LOG"
+          else
+            printf "Read the prior resume notes at \`%s\` before continuing.\n" "$SPAWN_RESUME_FILE"
+          fi
+        fi
+      fi &&
       if [ "$KIND" = ship ] && [ "$MODE" = no-mistakes ]; then
         fm_brief_intent_overlay "$CAPTAIN_INTENT"
       fi
@@ -5418,6 +5466,17 @@ freshen_spawn_worktree_base() { # <worktree> <base-branch> <project> <mode>; 2 w
       echo "error: pooled worktree '$worktree' is not clean; refusing to discard uncommitted work while refreshing its base" >&2
     fi
     return 2
+  fi
+  if [ -n "${SPAWN_RESUME_BRANCH:-}" ]; then
+    if ! git -C "$worktree" show-ref --verify --quiet "refs/heads/$SPAWN_RESUME_BRANCH" 2>/dev/null; then
+      echo "error: kept branch '$SPAWN_RESUME_BRANCH' is not present in worktree '$worktree'; refusing to reset away from it" >&2
+      return 1
+    fi
+    if ! git -C "$worktree" checkout -q "$SPAWN_RESUME_BRANCH" 2>/dev/null; then
+      echo "error: could not check out kept branch '$SPAWN_RESUME_BRANCH' in worktree '$worktree' (it may already be checked out elsewhere); refusing to launch" >&2
+      return 1
+    fi
+    return 0
   fi
   if ! spawn_worktree_has_origin_config "$worktree"; then
     [ -z "$base" ] || {
