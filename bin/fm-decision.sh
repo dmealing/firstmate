@@ -348,7 +348,7 @@ usable() {
     [ -n "$question" ] || return 0
     question_args "$question"
     problem=$(hold_tool hold "ask-$ID" "${HOLD_ARGS[@]}" --check 2>&1 >/dev/null) && return 0
-    problem="its question cannot be held as asked (pictures go in \`asks.documents\`): $problem"
+    problem="its question cannot be held as asked (local files go in \`asks.documents\`): $problem"
   fi
   printf '%s\n' "$problem" > "$DIR/unusable"
   return 1
@@ -361,9 +361,14 @@ decide() {
   case "$ATTEMPT" in ''|*[!0-9]*) ATTEMPT=0 ;; esac
   if [ "$ATTEMPT" -ge "$MAX_ATTEMPTS" ]; then
     capture_lines || true
-    { cat "$DIR/lines"; cut -f5- "$DIR/queue"; } | grep . | tail -n 1 | cut -c1-300 | jq -Rc --arg task "$TASK" '
-      {verdict: "failed", kind: "question", summary: ("Not handled after two tries: " + .)[0:200], started: [], follow_ups: [],
-       captain: ("Firstmate tried twice to handle this and got no decision" + (if $task == "-" then "" else " on " + $task end) + ": " + .),
+    { cat "$DIR/lines"; cut -f5- "$DIR/queue"; } | grep . | tail -n 1 | cut -c1-300 | jq -Rc --arg task "$TASK" --arg data "${FM_DATA_OVERRIDE:-$FM_HOME/data}" '
+      . as $raw
+      | ($data | gsub("([.^$*+?()\\[\\]{}|\\\\])"; "\\\\\\1")) as $data_re
+      | ($raw
+          | gsub($data_re + "(/[^[:space:]\"<>`()\\[\\]|,;'\'']*)?"; "(local file)")
+          | gsub("(file://(localhost)?)?(\\./)?data/[^[:space:]\"<>`()\\[\\]|,;'\'']*"; "(local file)")) as $safe
+      | {verdict: "failed", kind: "question", summary: ("Not handled after two tries: " + $raw)[0:200], started: [], follow_ups: [],
+       captain: ("Firstmate tried twice to handle this and got no decision" + (if $task == "-" then "" else " on " + $task end) + ": " + $safe),
        asks: {
          question: ("Firstmate tried twice to handle this and got no decision" + (if $task == "-" then "" else " on " + $task end) + ". Have the live firstmate look at it now?"),
          options: [

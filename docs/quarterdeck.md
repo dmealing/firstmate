@@ -86,7 +86,9 @@ The Quarterdeck command has no separate context field yet, so the block lives in
 `bin/fm-captain-hold.sh` calls `bin/fm-quarterdeck.sh` itself, so nothing depends on an agent remembering:
 
 - `hold` publishes the item after the hold is recorded.
-  With `config/quarterdeck` (or legacy `config/attention-ledger`) present, a new captain hold must declare what it asks with `--needs decision|action` or at least one `--option`, refusing before writing anything otherwise; repeating an already-open captain hold keeps working without those flags, and older undeclared captain holds stay on Quarterdeck.
+  With `config/quarterdeck` (or legacy `config/attention-ledger`) present, a new captain hold must declare what it asks before anything is written: a decision needs at least two `--option` values and `--recommend`, `--needs action` needs neither, and any local file under this home's `data/` named in the reason, options, consequences, or recommendation must be attached with `--document` (folders cannot be attached and are always refused).
+  Put the question itself in `--reason`, and when there are several questions run `hold` once per question with its own task id, options, and recommendation, passing `--separate-question` when they share an origin.
+  Repeating an already-open captain hold keeps working without those flags, and older undeclared captain holds stay on Quarterdeck.
   Paused or queued work that asks nothing of the captain uses `bin/fm-captain-hold.sh pause`, which holds it as `parked` and never publishes to Quarterdeck.
 - Every resolution that publishes a `resolved` parent line settles the item: an answer from any channel, `park`, PR settlement, and both reconcile outcomes that close the call.
   Settling acknowledges an answered item first, then resolves it.

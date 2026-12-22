@@ -95,11 +95,17 @@
 # as it stands: an action, or a decision with at least two options and a
 # recommendation. It names what is missing and changes nothing.
 # With config/quarterdeck (or legacy config/attention-ledger) present, a new
-# captain hold requires `--needs decision|action` or at least one `--option`
-# (which already means a decision), refusing before writing anything and
-# pointing at `pause` for work that asks nothing of the captain; repeating an
-# already-open captain hold keeps working without those flags, and with neither
-# flag file present behaviour is unchanged.
+# captain hold is checked before writing anything: an action needs `--needs
+# action`; a decision must declare what it asks and pass the same `ready` check
+# (at least two `--option` values and a `--recommend`); and any existing local
+# file or folder under this home's `data/` named in the reason, options,
+# consequences, or recommendation is refused unless that file is attached with
+# `--document` (folders cannot be attached and are always refused). Put the
+# question itself in `--reason`, and when there are several questions run `hold`
+# once per question with its own task id, options, and recommendation, adding
+# `--separate-question` when they share an origin. Repeating an already-open
+# captain hold keeps working without those flags, and with neither flag file
+# present behaviour is unchanged.
 # With config/quarterdeck (or legacy config/attention-ledger) present, holding
 # a task that is not already held for the captain but already records a captain
 # resolution is refused, printing the newest recorded answer, unless
@@ -111,8 +117,9 @@
 # call as `already asked: <task>`; the check and the write share one lock.
 # `--separate-question` says this is a genuinely different question. Only the
 # recorded origins are compared, never the words.
-# `--check` stops after the checks that need no backlog, picture names included,
-# and writes nothing.
+# `--check` stops after the checks that need no backlog, including picture names
+# and, when Quarterdeck is on, the new-hold decision and local-path rules, and
+# writes nothing.
 #
 # `defer` moves only the date of an open captain call: the hold-set stamp, the
 # body, the reason, and any PR settlement policy stay as they are.
@@ -1279,15 +1286,95 @@ verify_entry_durable() {  # <origin-or-empty> <entry>; prints "<id> <how> <origi
   printf '%s %s %s\n' "$id" "$how" "$origin_state"
 }
 
+# Extract candidate local path tokens from <text>, skipping http(s) URLs and
+# non-file URI schemes. Shared by picture and data/-path checks.
+extract_path_tokens() {  # <text>
+  printf '%s\n' "$1" | sed -E 's#[Hh][Tt][Tt][Pp][Ss]?://[^[:space:]"<>`]*# #g' \
+    | tr '[:space:]"`<>()[]|,;' '\n' | tr -d "'" | awk '
+    { word = $0; sub(/^[*]+/, "", word); sub(/[.:!?*]+$/, "", word); low = tolower(word) }
+    word == "" { next }
+    low ~ /^[a-z][a-z0-9+.-]*:\/\// && low !~ /^file:/ { next }
+    { sub(/^[^\/~.]*=/, "", word); if (word != "" && !seen[word]++) print word }'
+}
+
 # Print each local picture named in <text>, one per line: a bare file name, a
 # path, or a file: URL that ends in a picture extension. A picture on the web is
 # not local.
 local_pictures() {  # <text>
-  printf '%s\n' "$1" | sed -E 's#[Hh][Tt][Tt][Pp][Ss]?://[^[:space:]"<>`]*# #g' \
-    | tr '[:space:]"`<>()[]|,;' '\n' | tr -d "'" | awk '
-    { word = $0; sub(/^[*]+/, "", word); sub(/[.:!?*]+$/, "", word); low = tolower(word) }
-    low ~ /^[a-z][a-z0-9+.-]*:\/\// && low !~ /^file:/ { next }
-    low ~ /[^\/]\.(png|jpe?g|gif|webp|svg|bmp|avif|heic|tiff?)$/ { sub(/^[^\/~.]*=/, "", word); if (!seen[word]++) print word }'
+  extract_path_tokens "$1" | awk '
+    tolower($0) ~ /[^\/]\.(png|jpe?g|gif|webp|svg|bmp|avif|heic|tiff?)$/ { print }'
+}
+
+# Shared readiness check for `ready` and new Quarterdeck holds: an action needs
+# neither options nor a recommendation; a decision needs at least two --option
+# values and a --recommend value. Prints what is missing, or empty when ready.
+hold_shape_missing() {  # <needs> <options-json> <recommend>
+  local needs=$1 options=$2 recommend=$3 missing=''
+  [ "$needs" != action ] || return 0
+  jq -e 'length >= 2' <<<"${options:-[]}" >/dev/null 2>&1 || missing='at least two --option values'
+  [ -n "$recommend" ] || missing="${missing:+$missing and }a --recommend value"
+  printf '%s' "$missing"
+}
+
+hold_guidance_example() {  # <task-id>
+  printf "Put the question itself in --reason, attach any local file with --document '<type>:<label>=<path>', and when there are several questions run hold once per question with its own task id, options, and recommendation, adding --separate-question when they share an origin. Example: bin/fm-captain-hold.sh hold %s --title '<title>' --reason '<question>' --option '<choice> => <consequence>' --option '<choice> => <consequence>' --recommend '<choice>' --separate-question" "$1"
+}
+
+# Refuse a new captain hold under Quarterdeck when it does not declare what it
+# asks or fails the shared `ready` check (decisions need >= 2 options and a
+# recommendation; --needs action is unchanged).
+refuse_new_hold_shape() {  # <task-id> <needs> <options-given> <options-json> <recommend>
+  local id=$1 needs=$2 options_given=$3 options_json=$4 recommend=$5 missing
+  if [ -z "$needs" ] && [ "$options_given" = 0 ]; then
+    fail "new captain hold on $id must declare what it asks (--needs decision|action: --needs action, or a decision with at least two --option values and a --recommend value); to pause work that asks nothing of the captain, use: fm-captain-hold.sh pause $id --reason .... $(hold_guidance_example "$id")"
+  fi
+  missing=$(hold_shape_missing "$needs" "$options_json" "$recommend")
+  [ -z "$missing" ] || fail "new captain hold on $id needs $missing. $(hold_guidance_example "$id")"
+}
+
+# Refuse any existing local file or folder under this home's data/ named in
+# <text> unless that file is attached with --document. Folders can never be
+# attached and are always refused. Tests existence on disk; never judges prose.
+refuse_unattached_data_paths() {  # <task-id> <text> <documents-json-or-empty> <kept-documents-json-or-empty>
+  local id=$1 text=$2 docs_json=${3:-$4} data_abs attached tok clean cand dir real
+  local folders='' files='' seen_real=''
+  [ -n "$text" ] || return 0
+  data_abs=$(CDPATH='' cd -- "$DATA" 2>/dev/null && pwd -P) || return 0
+  attached=$(jq -r '.[] | split("=")[1:] | join("=") | sub("^[Ff][Ii][Ll][Ee]://(localhost)?"; "")' <<<"${docs_json:-[]}" 2>/dev/null || true)
+  while IFS= read -r tok; do
+    [ -n "$tok" ] || continue
+    clean=$(printf '%s' "$tok" | sed -E 's#^[Ff][Ii][Ll][Ee]://(localhost)?##')
+    case "$clean" in */*) ;; *) continue ;; esac
+    case "$clean" in
+      /*) cand=$clean ;;
+      ./data/*) cand="$data_abs/${clean#./data/}" ;;
+      data/*) cand="$data_abs/${clean#data/}" ;;
+      *) cand="$data_abs/$clean" ;;
+    esac
+    [ "$cand" = / ] || cand=${cand%/}
+    [ -e "$cand" ] || continue
+    if [ -d "$cand" ]; then
+      real=$(CDPATH='' cd -- "$cand" 2>/dev/null && pwd -P) || continue
+      case "$real/" in "$data_abs"/*) ;; *) continue ;; esac
+      case $'\n'"$seen_real"$'\n' in *$'\n'"$real"$'\n'*) continue ;; esac
+      seen_real="${seen_real:+$seen_real$'\n'}$real"
+      folders="${folders:+$folders, }$tok"
+    elif [ -f "$cand" ]; then
+      dir=$(CDPATH='' cd -- "$(dirname -- "$cand")" 2>/dev/null && pwd -P) || continue
+      real="$dir/$(basename -- "$cand")"
+      case "$real" in "$data_abs"/*) ;; *) continue ;; esac
+      case $'\n'"$attached"$'\n' in *$'\n'"$real"$'\n'*) continue ;; esac
+      case $'\n'"$seen_real"$'\n' in *$'\n'"$real"$'\n'*) continue ;; esac
+      seen_real="${seen_real:+$seen_real$'\n'}$real"
+      files="${files:+$files, }$tok"
+    fi
+  done < <(extract_path_tokens "$text")
+  if [ -n "$folders" ] || [ -n "$files" ]; then
+    local detail=''
+    [ -z "$folders" ] || detail="folders cannot be attached: $folders"
+    [ -z "$files" ] || detail="${detail:+$detail; }unattached local files under data/: $files"
+    fail "the hold names local paths under data/ that the captain cannot open ($detail). $(hold_guidance_example "$id")"
+  fi
 }
 
 shell_word() {  # <text>
@@ -1356,7 +1443,7 @@ refuse_same_origin() {  # <origin-identity> <task-id>
   [ -n "$other" ] || return 0
   task=$(jq -r .id <<<"$other")
   if quarterdeck_enabled; then
-    # shellcheck source=bin/fm-quarterdeck-lib.sh
+    # shellcheck disable=SC1091 # Linted on its own; sourced in a subshell so non-Quarterdeck calls skip it.
     key=$( . "$SCRIPT_DIR/fm-quarterdeck-lib.sh"
       home=$(fm_quarterdeck_home_id "$FM_HOME" "$CONFIG") && generation=$(fm_quarterdeck_call_generation "$STATE" "$other") \
         && fm_quarterdeck_key "$home" "$task" "$generation") || key=''
@@ -1400,7 +1487,7 @@ command_hold() {
   local id=${1:-} title='' reason='' repo='' origin='' until='' show state existing_title body='' hold_kind hold_set occurrence
   local existing_hold_kind='' existing_held='' preserve_hold_set=0 stored_reason original_body='' hold_status=0
   local needs='' new_question=0 options_given=0 options_json='' consequences_json='' option recorded recommend=''
-  local documents_json='' kept_documents='' document pictures='' separate=0 check=0 header
+  local documents_json='' kept_documents='' document pictures='' all_text='' separate=0 check=0 header
   local -a options=() documents=() asked=("$@")
   [ "$#" -ge 1 ] || { usage >&2; exit 2; }
   shift
@@ -1436,7 +1523,8 @@ command_hold() {
       documents_json=$(jq -c --arg d "$document" '. + [$d]' <<<"${documents_json:-[]}") || fail "could not encode the hold documents"
     done
   fi
-  pictures=$(local_pictures "$(printf '%s\n' "$reason" "$recommend" "${options[@]+"${options[@]}"}")")
+  all_text=$(printf '%s\n' "$reason" "$recommend" "${options[@]+"${options[@]}"}")
+  pictures=$(local_pictures "$all_text")
   case "$needs" in
     ''|decision|action) : ;;
     *) fail "--needs must be decision or action: $needs" ;;
@@ -1475,6 +1563,10 @@ command_hold() {
   esac
   if [ "$check" = 1 ]; then
     refuse_unattached_pictures "$pictures" "$documents_json" '' "${asked[@]}"
+    if quarterdeck_enabled; then
+      refuse_new_hold_shape "$id" "$needs" "$options_given" "$options_json" "$recommend"
+      refuse_unattached_data_paths "$id" "$all_text" "$documents_json" ''
+    fi
     return 0
   fi
   [ -z "$origin" ] || acquire_origin_lock
@@ -1507,9 +1599,9 @@ $(local_pictures "$(sed -n 's/^Recommendation: //p' <<<"$header")")"
       recorded=$(newest_recorded_answer "$(show_field "$show" body)")
       fail "task $id already records a captain resolution (mode $(recorded_resolution_mode "$(show_field "$show" body)" || printf unknown)): ${recorded:-no answer text}; pass --new-question to ask a genuinely new question"
     fi
-    if [ "$existing_hold_kind" != captain ] && quarterdeck_enabled \
-      && [ -z "$needs" ] && [ "$options_given" = 0 ]; then
-      fail "new captain hold on $id must declare what it asks with --needs decision|action or at least one --option; to pause work that asks nothing of the captain, use: fm-captain-hold.sh pause $id --reason ..."
+    if [ "$existing_hold_kind" != captain ] && quarterdeck_enabled; then
+      refuse_new_hold_shape "$id" "$needs" "$options_given" "$options_json" "$recommend"
+      refuse_unattached_data_paths "$id" "$all_text" "$documents_json" ''
     fi
     if [ -n "$title" ]; then
       existing_title=$(show_field_value "$show" title)
@@ -1521,8 +1613,9 @@ $(local_pictures "$(sed -n 's/^Recommendation: //p' <<<"$header")")"
       origin=$(task_identity "$origin") || exit $?
       refuse_same_origin "$origin" "$id"
     fi
-    if quarterdeck_enabled && [ -z "$needs" ] && [ "$options_given" = 0 ]; then
-      fail "new captain hold on $id must declare what it asks with --needs decision|action or at least one --option; to pause work that asks nothing of the captain, use: fm-captain-hold.sh pause $id --reason ..."
+    if quarterdeck_enabled; then
+      refuse_new_hold_shape "$id" "$needs" "$options_given" "$options_json" "$recommend"
+      refuse_unattached_data_paths "$id" "$all_text" "$documents_json" ''
     fi
     [ -n "$title" ] || fail "--title is required to create task $id"
     validate_one_line title "$title"
@@ -2995,7 +3088,7 @@ command_open() {  # <task-id> [--identity] [--distinguish-absent]
 }
 
 command_ready() {  # <task-id>
-  local id=${1:-} show body needs options missing=''
+  local id=${1:-} show body needs options recommend missing=''
   [ "$#" -eq 1 ] || { usage >&2; exit 2; }
   validate_slug task-id "$id"
   require_tasks_axi
@@ -3006,11 +3099,9 @@ command_ready() {  # <task-id>
   body=$(show_field_value "$show" body \
     | awk '/^Resolution recorded by fm-(captain|decision)-hold[.]$/ { exit } { print }')
   needs=$(printf '%s\n' "$body" | sed -n 's/^Captain hold needs: //p' | head -1)
-  [ "$needs" != action ] || return 0
   options=$(printf '%s\n' "$body" | sed -n 's/^Captain hold options: //p' | head -1)
-  jq -e 'length >= 2' <<<"${options:-[]}" >/dev/null 2>&1 || missing='at least two --option values'
-  printf '%s\n' "$body" | grep -q '^Recommendation: .' \
-    || missing="${missing:+$missing and }a --recommend value"
+  recommend=$(printf '%s\n' "$body" | sed -n 's/^Recommendation: //p' | head -1)
+  missing=$(hold_shape_missing "$needs" "$options" "$recommend")
   [ -z "$missing" ] || fail "captain call $id needs $missing; repeat its hold with them"
 }
 

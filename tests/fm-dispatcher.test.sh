@@ -585,3 +585,31 @@ dispatcher once || fail "fallback after two unusable tries failed"
 case "$(cat "$FM_HOME/page.log" 2>/dev/null)" in *fm-news:*) fail "unusable missing-kind fallback posted as fyi" ;; esac
 assert_contains "$(cat "$FM_HOME/data/backlog.md")" 'Look at it now' "fallback did not hold a question"
 pass "missing kind still unusable after two tries falls back to a held question, never fyi"
+
+# --- one-question-per-card: local data/ paths refused by --check and safe in escalation ---
+new_home asks-data-path
+mkdir -p "$FM_HOME/data/alpha"
+printf 'Report body.\n' > "$FM_HOME/data/alpha/report.md"
+echo text > "$FM_HOME/stub-mode"
+printf 'DECISION {"verdict":"captain","summary":"see report","captain":"Review data/alpha/report.md and decide.","kind":"question","asks":{"question":"Which option from data/alpha/report.md?","options":[{"choice":"Option A","consequence":"ships A"},{"choice":"Option B","consequence":"ships B"}],"recommend":"Option A","task":""},"started":[],"follow_ups":[]}\n' > "$FM_HOME/stub-text"
+say_status alpha 'needs-decision [at=1]: pick from report'
+dispatcher once 2>/dev/null
+[ ! -s "$FM_HOME/page.log" ] || fail "a question pointing at an unattached data/ file reached the captain"
+printf 'DECISION {"verdict":"captain","summary":"see report","captain":"Review data/alpha/report.md and decide.","kind":"question","asks":{"question":"Which option from data/alpha/report.md?","options":[{"choice":"Option A","consequence":"ships A"},{"choice":"Option B","consequence":"ships B"}],"recommend":"Option A","task":"","documents":["markdown:Report=%s/data/alpha/report.md"]},"started":[],"follow_ups":[]}\n' "$FM_HOME" > "$FM_HOME/stub-text"
+rm -f "$S"/dispatch/events/*/not-before
+dispatcher once || fail "the second try with attached document failed"
+assert_contains "$(cat "$FM_HOME/engine/2")" 'data/alpha/report.md' "the retry was not told which local file was unattached"
+assert_contains "$(cat "$FM_HOME/data/backlog.md")" 'Option A' "the retry with attached document did not hold the question"
+
+new_home escalate-data-path
+mkdir -p "$FM_HOME/data/alpha"
+printf 'Findings.\n' > "$FM_HOME/data/alpha/nm-1-findings.txt"
+echo silent > "$FM_HOME/stub-mode"
+say_status alpha "needs-decision [at=1] [key=nm-1]: ask-user file=$FM_HOME/data/alpha/nm-1-findings.txt"
+dispatcher once 2>/dev/null
+rm -f "$S"/dispatch/events/*/not-before
+dispatcher once 2>/dev/null
+rm -f "$S"/dispatch/events/*/not-before
+dispatcher once || fail "escalation with a local data/ path in the status line failed"
+assert_contains "$(cat "$FM_HOME/data/backlog.md")" 'Look at it now' "escalation hold with a data/ path in status line was refused"
+pass "unattached local data/ files are refused by --check, accepted when attached, and never break escalation"
