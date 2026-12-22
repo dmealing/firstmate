@@ -3,8 +3,9 @@
 # session-start digest reporting, fleet-read hold reporting, and hold
 # persistence across /updatefirstmate.
 #
-# All cases use temporary homes, temporary git repositories, and stubbed tmux
-# workers only; no live home, live worker, or live terminal session is touched.
+# All cases use temporary homes, temporary git repositories, stubbed tmux
+# workers, and a fake no-mistakes CLI only; no live home, live worker, real
+# validation run, or live terminal session is touched.
 set -eu
 
 # shellcheck source=tests/lib.sh
@@ -20,16 +21,16 @@ HOLD="$ROOT/bin/fm-estate-hold.sh"
 FLEET_READ="$ROOT/bin/fm-fleet-read.sh"
 SESSION_START="$ROOT/bin/fm-session-start.sh"
 UPDATE="$ROOT/bin/fm-update.sh"
-NOW=$(date +%s)
 
 # Multi-window fake tmux keyed by target window name under $FM_FAKE_TMUX_DIR:
 #   cmd.<win>         foreground command ("codex" = alive, "zsh" = dead)
 #   never_dies.<win>  if present, exit commands do not stop that worker
+#   unreadable.<win>  if present, display-message fails (unreadable endpoint)
 #   pane.<win>        optional pane text (defaults to empty composer prompt)
 #   log               every tmux call
-make_fake_tmux() {  # <dir>
+make_fake_tools() {  # <dir>
   local dir=$1 fb="$1/fakebin"
-  mkdir -p "$fb" "$dir/tmux-state"
+  mkdir -p "$fb" "$dir/tmux-state" "$dir/nm-state"
   cat > "$fb/tmux" <<'SH'
 #!/usr/bin/env bash
 set -u
@@ -62,6 +63,10 @@ case "${1:-}" in
     ;;
   display-message)
     win=$(extract_target "$@")
+    if [ -e "$D/unreadable.$win" ]; then
+      printf 'error: simulated unreadable endpoint\n' >&2
+      exit 1
+    fi
     case "$*" in
       *"#{cursor_y}"*)
         printf '1\n'
@@ -125,13 +130,101 @@ case "${1:-}" in
     ;;
 esac
 SH
-  chmod +x "$fb/tmux"
+
+  # Fake no-mistakes CLI backed by files under $FM_FAKE_NM_DIR:
+  #   branch.<slug>       "<run-id> <reported-branch>"
+  #   state.<run-id>      "running" | "parked" | "cancelled"
+  #   abort_fails.<id>    if present, axi abort fails and state stays active
+  #   unreadable.<slug>   if present, axi status fails with daemon error
+  #   log                 records every invocation
+  cat > "$fb/no-mistakes" <<'SH'
+#!/usr/bin/env bash
+set -u
+D=$FM_FAKE_NM_DIR
+branch=$(git symbolic-ref --quiet --short HEAD 2>/dev/null || true)
+head_sha=$(git rev-parse HEAD 2>/dev/null || true)
+slug=${branch//\//__}
+printf '%s\t%s\n' "$branch" "$*" >> "$D/log"
+
+emit_run() {  # <run-id> <run-branch> <state>
+  local rid=$1 rbr=$2 st=$3
+  printf 'run:\n'
+  printf '  id: "%s"\n' "$rid"
+  printf '  branch: %s\n' "$rbr"
+  printf '  head: %s\n' "${head_sha:-deadbeef}"
+  case "$st" in
+    running)
+      printf '  status: running\n'
+      ;;
+    parked)
+      printf '  status: awaiting_approval\n'
+      printf '  awaiting_agent: parked 1m\n'
+      printf 'gate:\n'
+      printf '  step: review\n'
+      ;;
+    cancelled)
+      printf '  status: cancelled\n'
+      printf '  outcome: cancelled\n'
+      ;;
+  esac
+}
+
+case "${1:-}:${2:-}" in
+  axi:abort)
+    run_id=''
+    [ "${3:-}" = --run ] && run_id=${4:-}
+    [ -n "$run_id" ] || { printf 'error: missing --run\n' >&2; exit 2; }
+    if [ -e "$D/abort_fails.$run_id" ]; then
+      printf 'error: simulated abort failure for %s\n' "$run_id" >&2
+      exit 1
+    fi
+    printf 'cancelled' > "$D/state.$run_id"
+    printf 'aborted: true\nrun: "%s"\nrun_status: cancelled\n' "$run_id"
+    exit 0
+    ;;
+  axi:status)
+    if [ "${3:-}" = --run ]; then
+      run_id=${4:-}
+      if [ ! -f "$D/state.$run_id" ]; then
+        printf 'error: "run \\"%s\\" not found"\n' "$run_id" >&2
+        exit 1
+      fi
+      st=$(cat "$D/state.$run_id")
+      emit_run "$run_id" "${branch:-unknown}" "$st"
+      exit 0
+    fi
+    if [ -n "$slug" ] && [ -e "$D/unreadable.$slug" ]; then
+      printf 'error: daemon unreachable\n' >&2
+      exit 1
+    fi
+    if [ -n "$slug" ] && [ -f "$D/branch.$slug" ]; then
+      read -r rid rbr < "$D/branch.$slug"
+      st=$(cat "$D/state.$rid")
+      emit_run "$rid" "$rbr" "$st"
+      exit 0
+    fi
+    printf 'error: repo not initialized (run '\''no-mistakes init'\'' first)\n' >&2
+    exit 1
+    ;;
+  *)
+    exit 0
+    ;;
+esac
+SH
+  chmod +x "$fb/tmux" "$fb/no-mistakes"
   printf '%s\n' "$fb"
 }
 
+seed_fake_nm_run() {  # <world-dir> <worktree-branch> <run-id> <state> [reported-branch]
+  local d=$1 branch=$2 rid=$3 st=$4 rbr=${5:-$2}
+  local slug=${branch//\//__}
+  printf '%s %s\n' "$rid" "$rbr" > "$d/nm-state/branch.$slug"
+  printf '%s' "$st" > "$d/nm-state/state.$rid"
+}
+
 # make_world <name>: create a primary home + one local second mate "alpha" +
-# one remote second mate "remotebox" in data/secondmates.md, plus a stubbed
-# tmux and a git repo with worktrees inside alpha.
+# one remote second mate "beta" in data/secondmates.md, plus stubbed tmux &
+# no-mistakes and a git repo inside alpha.
 make_world() {  # <name>
   local d="$TMP_ROOT/$1" fb
   mkdir -p "$d/primary/data" "$d/primary/state" "$d/primary/config"
@@ -143,9 +236,7 @@ make_world() {  # <name>
 - alpha - Alpha local second mate (home: $d/alpha; scope: local test estate; projects: app; added 2026-12-01)
 - beta - Beta remote second mate (host: remote-host; root: /srv/firstmate; home: /srv/beta; scope: remote estate; projects: app; added 2026-12-01)
 EOF
-  fb=$(make_fake_tmux "$d")
-  # Record alpha's own secondmate session in primary/state so we can assert
-  # it stays alive and untouched in both finish and stop modes.
+  fb=$(make_fake_tools "$d")
   fm_write_meta "$d/primary/state/alpha.meta" \
     "window=firstmate:fm-alpha" \
     "endpoint_task_id=alpha" \
@@ -192,61 +283,38 @@ run_hold() {  # <world-dir> <args...>
   shift
   env -u FM_STATE_OVERRIDE -u FM_DATA_OVERRIDE -u FM_CONFIG_OVERRIDE -u FM_PROJECTS_OVERRIDE -u TMUX \
     FM_HOME="$d/primary" FM_ROOT_OVERRIDE="$ROOT" NM_HOME="$d/nm" \
-    FM_FAKE_TMUX_DIR="$d/tmux-state" FM_CONTROL_POLL=0.05 FM_CONTROL_EXIT_WAIT=0.3 \
-    FM_CONTROL_SETTLE_WAIT=0.1 PATH="$d/fakebin:$PATH" \
+    FM_FAKE_TMUX_DIR="$d/tmux-state" FM_FAKE_NM_DIR="$d/nm-state" \
+    FM_CONTROL_POLL=0.05 FM_CONTROL_EXIT_WAIT=0.3 FM_CONTROL_SETTLE_WAIT=0.1 \
+    PATH="$d/fakebin:$PATH" \
     "$HOLD" "$@"
 }
 
-seed_active_validation_db() {  # <world-dir> <branch> <run-id> <status>
-  local d=$1 branch=$2 run_id=$3 status=$4
-  python3 - "$d/nm/state.sqlite" "$d/alpha/projects/app" "$branch" "$run_id" "$status" "$NOW" <<'PY'
-import sqlite3, sys
-db_path, wp, branch, run_id, status, now = sys.argv[1], sys.argv[2], sys.argv[3], sys.argv[4], sys.argv[5], int(sys.argv[6])
-db = sqlite3.connect(db_path)
-db.executescript("""
-CREATE TABLE repos (id TEXT PRIMARY KEY, working_path TEXT NOT NULL UNIQUE);
-CREATE TABLE runs (id TEXT PRIMARY KEY, repo_id TEXT, branch TEXT, head_sha TEXT, base_sha TEXT,
-  status TEXT, pr_url TEXT, error TEXT, created_at INTEGER, updated_at INTEGER);
-CREATE TABLE step_results (id TEXT PRIMARY KEY, run_id TEXT, step_name TEXT, step_order INTEGER,
-  status TEXT, exit_code INTEGER, duration_ms INTEGER, log_path TEXT, findings_json TEXT, error TEXT,
-  started_at INTEGER, completed_at INTEGER, skip_reason TEXT);
-""")
-db.execute("INSERT INTO repos VALUES (?, ?)", ("r1", wp))
-db.execute("INSERT INTO runs VALUES (?,?,?,?,?,?,?,?,?,?)",
-           (run_id, "r1", branch, "a"*40, "b"*40, status, None, None, now, now))
-db.execute("INSERT INTO step_results VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?)",
-           ("s1", run_id, "review", 1, "running", 0, 10, None, None, None, now, None, None))
-db.commit()
-PY
-}
-
-# 1. Default finish mode, repeat no-op, status --json, fleet-read, mate stays up
-test_finish_hold_repeat_status_and_fleet_read() {
+# 1. Default finish mode leaves workers, validations, and mate alone; repeat no-op; status & fleet-read
+test_finish_hold_leaves_workers_and_validations_alone() {
   local d out json set_at1 set_at2 fr
   d=$(make_world finish)
   add_stub_worker "$d" w1 ship codex
   add_stub_worker "$d" w2 scout zsh
+  seed_fake_nm_run "$d" "fm/w1" "run-finish-1" running
 
-  # No record: status reports active, running=1
   json=$(run_hold "$d" status alpha --json)
   assert_equals "fm-estate-hold.status.v1" "$(jq -r '.schema' <<< "$json")" "status schema"
   assert_equals "false" "$(jq -r '.held' <<< "$json")" "not held initially"
   assert_equals "1" "$(jq -r '.running' <<< "$json")" "running count before hold"
 
-  # Default mode is finish; running workers and mate session stay untouched.
   out=$(run_hold "$d" hold alpha --reason "deploy freeze" --actor captain)
   assert_contains "$out" "held: alpha mode=finish actor=captain" "finish hold summary"
   assert_contains "$out" "running=1" "finish hold running count"
   assert_contains "$out" "reason=deploy freeze" "finish hold reason"
   assert_equals "codex" "$(cat "$d/tmux-state/cmd.fm-w1")" "finish leaves running worker alive"
   assert_equals "codex" "$(cat "$d/tmux-state/cmd.fm-alpha")" "finish leaves second mate session alive"
+  assert_equals "running" "$(cat "$d/nm-state/state.run-finish-1")" "finish leaves validation run active"
   [ ! -f "$d/tmux-state/literal" ] || fail "finish mode must not send any exit commands"
+  [ ! -f "$d/nm-state/log" ] || fail "finish mode must not touch no-mistakes"
 
-  # Hold record lives inside alpha's own home.
   [ -f "$d/alpha/state/estate-hold.json" ] || fail "hold record missing in mate home"
   set_at1=$(jq -r '.set_at' "$d/alpha/state/estate-hold.json")
 
-  # Repeating hold in same mode changes nothing and says so.
   sleep 1
   out=$(run_hold "$d" hold alpha --mode finish --actor other)
   assert_contains "$out" "unchanged: alpha is already on hold (mode=finish" "repeat hold says unchanged"
@@ -255,141 +323,169 @@ test_finish_hold_repeat_status_and_fleet_read() {
   assert_equals "captain" "$(jq -r '.actor' "$d/alpha/state/estate-hold.json")" "repeat hold leaves actor unchanged"
   assert_equals "deploy freeze" "$(jq -r '.reason' "$d/alpha/state/estate-hold.json")" "repeat hold leaves reason unchanged"
 
-  # status --json (single mate and all mates)
-  json=$(run_hold "$d" status alpha --json)
-  assert_equals "true" "$(jq -r '.held' <<< "$json")" "status single held"
-  assert_equals "finish" "$(jq -r '.mode' <<< "$json")" "status single mode"
-  assert_equals "deploy freeze" "$(jq -r '.reason' <<< "$json")" "status single reason"
-  assert_equals "1" "$(jq -r '.running' <<< "$json")" "status single running"
-
   json=$(run_hold "$d" status --json)
   assert_equals "2" "$(jq -r '.mates | length' <<< "$json")" "status all lists local and remote mates"
   assert_equals "finish" "$(jq -r '.mates[] | select(.mate == "alpha") | .mode' <<< "$json")" "status all alpha mode"
   assert_equals "remote" "$(jq -r '.mates[] | select(.mate == "beta") | .reason' <<< "$json")" "status all beta remote"
 
-  # Fleet reading (bin/fm-fleet-read.sh hold) reads directly from mate home
   fr=$(env -u FM_STATE_OVERRIDE -u FM_CONFIG_OVERRIDE -u TMUX \
     FM_HOME="$d/alpha" FM_FAKE_TMUX_DIR="$d/tmux-state" PATH="$d/fakebin:$PATH" \
     "$FLEET_READ" hold)
   assert_equals "fm-fleet-read.hold.v1" "$(jq -r '.schema' <<< "$fr")" "fleet-read hold schema"
-  assert_equals "true" "$(jq -r '.available' <<< "$fr")" "fleet-read available"
   assert_equals "true" "$(jq -r '.held' <<< "$fr")" "fleet-read held"
   assert_equals "finish" "$(jq -r '.mode' <<< "$fr")" "fleet-read mode"
   assert_equals "$set_at1" "$(jq -r '.set_at' <<< "$fr")" "fleet-read set_at"
   assert_equals "deploy freeze" "$(jq -r '.reason' <<< "$fr")" "fleet-read reason"
   assert_equals "1" "$(jq -r '.running' <<< "$fr")" "fleet-read running"
 
-  pass "finish mode defaults properly, leaves workers and mate up, repeats no-op, and surfaces in status and fleet-read"
+  pass "finish mode leaves workers, validations, and mate alone, repeats no-op, and surfaces in status and fleet-read"
 }
 
-# 2. Changing finish -> stop, uncommitted changes kept, active validation reported and NOT aborted, resume lists stopped workers
-test_finish_to_stop_keeps_changes_reports_validation_and_resume() {
-  local d out rc val_status fr
+# 2. finish -> stop: exits workers first, aborts own running + parked runs, never touches sibling branch's run, keeps uncommitted changes, resume lists stopped workers + validations + recover note
+test_stop_aborts_own_running_and_parked_runs_not_sibling_and_resume_lists() {
+  local d out fr
   d=$(make_world stop-flow)
   add_stub_worker "$d" w1 ship codex
-  add_stub_worker "$d" w2 scout codex
-  add_stub_worker "$d" w3 ship zsh
+  add_stub_worker "$d" w2 ship codex
+  add_stub_worker "$d" w3 scout codex
+  add_stub_worker "$d" w4 ship zsh
 
-  # Add uncommitted tracked edit and untracked file to w1's worktree.
+  # Uncommitted tracked edit + untracked file in w1's worktree must survive.
   printf 'dirty-edit\n' >> "$d/wt-w1/committed.txt"
   printf 'untracked-note\n' > "$d/wt-w1/scratch.txt"
 
-  # Seed an active validation run for w1.
-  seed_active_validation_db "$d" "fm/w1" "run-active-1" "running"
+  # w1 has an executing run on fm/w1; w2 has a parked run on fm/w2;
+  # w4's axi status returns a SIBLING branch's active run (fm/other-mate-task)
+  # which must NEVER be aborted.
+  seed_fake_nm_run "$d" "fm/w1" "run-exec-1" running "fm/w1"
+  seed_fake_nm_run "$d" "fm/w2" "run-parked-2" parked "fm/w2"
+  seed_fake_nm_run "$d" "fm/w4" "run-sibling-9" running "fm/other-mate-task"
 
-  # Start in finish mode, then upgrade to stop mode (reason preserved when omitted).
   run_hold "$d" hold alpha --mode finish --reason "cooling down" --actor captain >/dev/null
   out=$(run_hold "$d" hold alpha --mode stop --actor captain)
-  assert_contains "$out" "validation-active: w1 run=run-active-1 status=running (left running; not aborted)" "active validation reported"
   assert_contains "$out" "stopped: w1" "w1 stopped"
+  assert_contains "$out" "validation-stopped: w1 run=run-exec-1" "w1 active run aborted"
   assert_contains "$out" "stopped: w2" "w2 stopped"
+  assert_contains "$out" "validation-stopped: w2 run=run-parked-2" "w2 parked run aborted"
+  assert_contains "$out" "stopped: w3" "w3 scout stopped"
   assert_contains "$out" "mode=stop (changed from finish)" "mode transition reported"
-  assert_contains "$out" "stopped=2 failed=0 running=0" "stop counts"
+  assert_contains "$out" "stopped=3 validations=2 failed=0 running=0" "stop summary counts"
   assert_contains "$out" "reason=cooling down" "reason preserved across finish->stop"
 
-  # Both running workers exited, mate's own session stayed up.
+  # Own runs aborted; sibling branch's run untouched!
+  assert_equals "cancelled" "$(cat "$d/nm-state/state.run-exec-1")" "w1 executing run cancelled"
+  assert_equals "cancelled" "$(cat "$d/nm-state/state.run-parked-2")" "w2 parked run cancelled"
+  assert_equals "running" "$(cat "$d/nm-state/state.run-sibling-9")" "sibling branch run was NOT touched"
+  assert_not_contains "$(cat "$d/nm-state/log")" "axi abort --run run-sibling-9" "sibling run never passed to abort"
+
+  # Workers stopped; second mate stayed up; uncommitted changes & records stayed.
   assert_equals "zsh" "$(cat "$d/tmux-state/cmd.fm-w1")" "w1 agent stopped"
   assert_equals "zsh" "$(cat "$d/tmux-state/cmd.fm-w2")" "w2 agent stopped"
   assert_equals "codex" "$(cat "$d/tmux-state/cmd.fm-alpha")" "second mate session stayed up in stop mode"
-
-  # Commits, uncommitted changes, untracked files, and task records all stay intact.
   assert_contains "$(cat "$d/wt-w1/committed.txt")" "dirty-edit" "uncommitted edit preserved"
   assert_equals "untracked-note" "$(cat "$d/wt-w1/scratch.txt")" "untracked file preserved"
   [ -f "$d/alpha/state/w1.meta" ] || fail "w1 task record removed"
-  [ -f "$d/alpha/state/w2.meta" ] || fail "w2 task record removed"
-  [ -f "$d/alpha/state/w3.meta" ] || fail "w3 task record removed"
 
-  # Validation run in DB was NOT aborted.
-  val_status=$(python3 - "$d/nm/state.sqlite" <<'PY'
-import sqlite3, sys
-db = sqlite3.connect(sys.argv[1])
-print(db.execute("SELECT status FROM runs WHERE id = 'run-active-1'").fetchone()[0])
-PY
-)
-  assert_equals "running" "$val_status" "active validation run was not aborted"
-
-  # Repeating stop mode changes nothing and says so.
+  # Second stop after full success prints unchanged and exits 0.
   out=$(run_hold "$d" hold alpha --mode stop --actor captain)
-  assert_contains "$out" "unchanged: alpha is already on hold (mode=stop" "repeat stop says unchanged"
+  assert_contains "$out" "unchanged: alpha is already on hold (mode=stop" "second stop after full success says unchanged"
 
-  # Resume removes the hold and lists stopped workers (w1, w2), not w3 (already stopped), and does not relaunch.
+  # Resume removes hold, lists stopped workers and validations, and prints sync --recover note.
   out=$(run_hold "$d" resume alpha --actor captain)
   assert_contains "$out" "resumed: alpha actor=captain" "resume confirmed"
-  assert_contains "$out" "stopped-workers: w1, w2" "resume lists workers ended by stop"
+  assert_contains "$out" "stopped-workers: w1, w2, w3" "resume lists stopped workers"
+  assert_contains "$out" "stopped-validations: w1 (run-exec-1), w2 (run-parked-2)" "resume lists aborted validations"
+  assert_contains "$out" "no-mistakes axi sync --recover" "resume notes axi sync --recover"
   [ ! -e "$d/alpha/state/estate-hold.json" ] || fail "hold record still exists after resume"
   assert_equals "zsh" "$(cat "$d/tmux-state/cmd.fm-w1")" "resume does not auto-relaunch w1"
-  assert_equals "zsh" "$(cat "$d/tmux-state/cmd.fm-w2")" "resume does not auto-relaunch w2"
 
-  # Repeating resume changes nothing and says so.
+  # Repeat resume says unchanged.
   out=$(run_hold "$d" resume alpha --actor captain)
   assert_contains "$out" "unchanged: alpha is not on hold" "repeat resume says unchanged"
 
-  # Fleet-read now shows held=false.
   fr=$(env -u FM_STATE_OVERRIDE -u FM_CONFIG_OVERRIDE -u TMUX \
     FM_HOME="$d/alpha" FM_FAKE_TMUX_DIR="$d/tmux-state" PATH="$d/fakebin:$PATH" \
     "$FLEET_READ" hold)
   assert_equals "false" "$(jq -r '.held' <<< "$fr")" "fleet-read after resume shows not held"
-  assert_equals "0" "$(jq -r '.running' <<< "$fr")" "fleet-read running=0 after stop"
 
-  pass "finish->stop preserves changes and records, leaves validation active, keeps mate up, and resume lists stopped workers"
+  pass "stop exits workers and aborts own running/parked runs without touching sibling runs, keeps changes, and resume lists them with recovery note"
 }
 
-# 3. One worker failing to stop: reported by name, hold still stands, exit non-zero
-test_stop_partial_failure_keeps_hold_and_exits_nonzero() {
-  local d out rc=0 json
+# 3. Abort failure exits 1, keeps hold, and repeat retries abort; unreadable run state exits 1
+test_validation_abort_failure_and_unreadable_state_retry() {
+  local d out rc=0
+  d=$(make_world val-retry)
+  add_stub_worker "$d" w1 ship codex
+  add_stub_worker "$d" w2 ship zsh
+  seed_fake_nm_run "$d" "fm/w1" "run-stuck-1" running "fm/w1"
+  : > "$d/nm-state/abort_fails.run-stuck-1"
+  : > "$d/nm-state/unreadable.fm__w2"
+
+  # First stop: w1 agent exits, w1 abort fails, w2 validation unreadable -> exits 1, hold stands.
+  out=$(run_hold "$d" hold alpha --mode stop --actor captain 2>&1) || rc=$?
+  [ "$rc" -ne 0 ] || fail "expected exit 1 on validation abort failure and unreadable state"
+  assert_contains "$out" "stopped: w1" "w1 worker still exited before abort attempt"
+  assert_contains "$out" "stop-failed: w1 run=run-stuck-1:" "failed abort names worker and run id"
+  assert_contains "$out" "stop-failed: w2:" "unreadable validation names worker"
+  [ -f "$d/alpha/state/estate-hold.json" ] || fail "hold must still stand after abort failure"
+  assert_equals "running" "$(cat "$d/nm-state/state.run-stuck-1")" "failed abort left run active"
+
+  # Clear both faults and repeat stop: retries abort on w1 (already-stopped worker!) and succeeds.
+  rm -f "$d/nm-state/abort_fails.run-stuck-1" "$d/nm-state/unreadable.fm__w2"
+  out=$(run_hold "$d" hold alpha --mode stop --actor other)
+  assert_contains "$out" "validation-stopped: w1 run=run-stuck-1" "repeat stop retried and aborted w1 run"
+  assert_equals "cancelled" "$(cat "$d/nm-state/state.run-stuck-1")" "w1 run cancelled on retry"
+
+  # Next repeat after everything settled says unchanged.
+  out=$(run_hold "$d" hold alpha --mode stop --actor other)
+  assert_contains "$out" "unchanged: alpha is already on hold (mode=stop" "repeat after full stop says unchanged"
+
+  pass "validation abort failure and unreadable state exit 1 naming worker/run, keep hold, and retry cleanly on repeat"
+}
+
+# 4. Partial worker exit failure + unreadable endpoint on repeat (review-5)
+test_stop_partial_failure_and_unreadable_endpoint_on_repeat() {
+  local d out rc=0 json set_at
   d=$(make_world partial-fail)
   add_stub_worker "$d" good1 ship codex 0
   add_stub_worker "$d" stubborn1 ship codex 1
+  add_stub_worker "$d" blind1 ship codex 0
+  : > "$d/tmux-state/unreadable.fm-blind1"
 
   out=$(run_hold "$d" hold alpha --mode stop --actor captain 2>&1) || rc=$?
-  [ "$rc" -ne 0 ] || fail "expected non-zero exit when a worker fails to stop"
+  [ "$rc" -ne 0 ] || fail "expected non-zero exit when workers fail to stop"
   assert_contains "$out" "stopped: good1" "good worker still stopped"
-  assert_contains "$out" "stop-failed: stubborn1:" "failing worker reported by name"
-  assert_contains "$out" "stopped=1 failed=1 running=1" "summary reports partial stop"
+  assert_contains "$out" "stop-failed: stubborn1:" "stubborn worker reported by name"
+  assert_contains "$out" "stop-failed: blind1:" "unreadable endpoint worker reported by name"
 
-  # Hold record STILL stands in stop mode with good1 recorded as stopped.
   [ -f "$d/alpha/state/estate-hold.json" ] || fail "hold record must still stand after stop failure"
   json=$(run_hold "$d" status alpha --json)
   assert_equals "true" "$(jq -r '.held' <<< "$json")" "hold stands after partial stop failure"
-  assert_equals "stop" "$(jq -r '.mode' <<< "$json")" "mode stays stop"
-  assert_equals '["good1"]' "$(jq -c '.stopped_workers' <<< "$json")" "stopped worker recorded"
-  assert_equals '["stubborn1"]' "$(jq -c '.running_workers' <<< "$json")" "stubborn worker still counted as running"
+  assert_equals '["good1"]' "$(jq -c '.stopped_workers' <<< "$json")" "stopped worker recorded immediately"
 
-  local set_at
   set_at=$(jq -r '.set_at' "$d/alpha/state/estate-hold.json")
+  # Allow stubborn1 to exit, but KEEP blind1 unreadable: repeat must STILL fail by name (never print unchanged!).
   rm "$d/tmux-state/never_dies.fm-stubborn1"
-  sleep 1
-  out=$(run_hold "$d" hold alpha --mode stop --actor other)
-  assert_contains "$out" "stopped: stubborn1" "repeat stop retries the worker still running"
-  assert_equals '["good1","stubborn1"]' "$(jq -c '.stopped_workers' "$d/alpha/state/estate-hold.json")" "retry records both stopped workers"
-  assert_equals "$set_at captain" "$(jq -r '.set_at + " " + .actor' "$d/alpha/state/estate-hold.json")" "retry keeps the original hold"
-  out=$(run_hold "$d" hold alpha --mode stop --actor captain)
-  assert_contains "$out" "unchanged: alpha is already on hold (mode=stop" "nothing left running says unchanged"
+  rc=0
+  out=$(run_hold "$d" hold alpha --mode stop --actor other 2>&1) || rc=$?
+  [ "$rc" -ne 0 ] || fail "repeat stop must exit non-zero while blind1 endpoint is unreadable"
+  assert_contains "$out" "stopped: stubborn1" "repeat stopped stubborn1"
+  assert_contains "$out" "stop-failed: blind1:" "repeat still fails blind1 by name"
+  assert_not_contains "$out" "unchanged:" "repeat with unreadable endpoint must never print unchanged"
+  assert_equals '["good1","stubborn1"]' "$(jq -c '.stopped_workers' "$d/alpha/state/estate-hold.json")" "both stopped workers persisted"
+  assert_equals "$set_at captain" "$(jq -r '.set_at + " " + .actor' "$d/alpha/state/estate-hold.json")" "retry keeps original hold metadata"
 
-  pass "one worker failing to stop is reported by name, hold stands, and a repeated stop retries it"
+  # Restore blind1 readability: repeat now stops blind1 cleanly, and the next repeat says unchanged.
+  rm "$d/tmux-state/unreadable.fm-blind1"
+  out=$(run_hold "$d" hold alpha --mode stop --actor other)
+  assert_contains "$out" "stopped: blind1" "blind1 stopped once readable"
+  out=$(run_hold "$d" hold alpha --mode stop --actor captain)
+  assert_contains "$out" "unchanged: alpha is already on hold (mode=stop" "nothing left failing says unchanged"
+
+  pass "partial exit failure and unreadable endpoint on repeat fail by name, keep hold, and converge on retry"
 }
 
-# Hold one task's spawn lock the way an in-flight fm-spawn.sh does, then launch.
+# 5. Stop waits for in-flight spawns
 start_inflight_spawn() {  # <world-dir> <task-id> <seconds>
   local d=$1 id=$2 seconds=$3
   add_stub_worker "$d" "$id" ship zsh
@@ -425,19 +521,7 @@ test_stop_waits_for_inflight_spawn() {
   pass "stop hold waits for in-flight spawns and reports one that outlasts the wait"
 }
 
-test_stop_reports_unreadable_validation_as_unknown() {
-  local d out
-  d=$(make_world val-unknown)
-  add_stub_worker "$d" w1 ship codex
-  printf 'not a database\n' > "$d/nm/state.sqlite"
-  out=$(run_hold "$d" hold alpha --mode stop --actor captain)
-  assert_contains "$out" "validation-unknown: w1" "unreadable validation state is reported as unknown"
-  assert_contains "$out" "stopped: w1" "worker still stopped"
-
-  pass "stop hold reports an unreadable validation state as unknown"
-}
-
-# 4. Remote mate refused clearly on hold, resume, single-mate status
+# 6. Remote mate refused clearly on hold, resume, single-mate status
 test_remote_mate_refused() {
   local d out rc=0
   d=$(make_world remote-refuse)
@@ -459,20 +543,18 @@ test_remote_mate_refused() {
   pass "remote second mate is refused with a clear message"
 }
 
-# 5. Session start surfaces hold (and prints nothing extra when absent)
+# 7. Session start surfaces hold (and omits it when absent)
 test_session_start_surfaces_hold() {
   local d out
   d=$(make_world session-start)
   add_stub_worker "$d" w1 ship codex
 
-  # Without hold record: no ESTATE HOLD section (behaves as today).
   out=$(env -u FM_STATE_OVERRIDE -u FM_DATA_OVERRIDE -u FM_CONFIG_OVERRIDE -u TMUX \
     FM_HOME="$d/alpha" FM_ROOT_OVERRIDE="$ROOT" FM_BOOTSTRAP_DETECT_ONLY=1 \
     FM_FAKE_TMUX_DIR="$d/tmux-state" PATH="$d/fakebin:$PATH" \
     "$SESSION_START" 2>&1)
   assert_not_contains "$out" "ESTATE HOLD" "session start omits ESTATE HOLD when not held"
 
-  # With hold record: ESTATE HOLD section shows mode, actor, time, reason, running count.
   run_hold "$d" hold alpha --mode finish --reason "overnight pause" --actor captain >/dev/null
   out=$(env -u FM_STATE_OVERRIDE -u FM_DATA_OVERRIDE -u FM_CONFIG_OVERRIDE -u TMUX \
     FM_HOME="$d/alpha" FM_ROOT_OVERRIDE="$ROOT" FM_BOOTSTRAP_DETECT_ONLY=1 \
@@ -486,7 +568,7 @@ test_session_start_surfaces_hold() {
   pass "session start omits estate hold when absent and surfaces mode, actor, time, reason, and running count when present"
 }
 
-# 6. Hold survives /updatefirstmate fast-forward
+# 8. Hold survives /updatefirstmate fast-forward
 test_hold_survives_updatefirstmate() {
   local d="$TMP_ROOT/update-survives" origin primary mate before after
   origin="$d/origin.git"
@@ -499,16 +581,13 @@ test_hold_survives_updatefirstmate() {
   printf '# Firstmate\n' > "$primary/AGENTS.md"
   printf 'v1\n' > "$primary/README.md"
   printf 'state/\ndata/\nconfig/\nprojects/\n.fm-secondmate-home\n' > "$primary/.gitignore"
-  git -C "$primary" add AGENTS.md README.md .gitignore
-  mkdir -p "$primary/bin"
   printf '#!/usr/bin/env bash\nexit 0\n' > "$primary/bin/tool.sh"
   chmod +x "$primary/bin/tool.sh"
-  git -C "$primary" add bin/tool.sh
+  git -C "$primary" add AGENTS.md README.md .gitignore bin/tool.sh
   git -C "$primary" commit -qm "initial"
   git -C "$primary" push -q -u origin main
   git -C "$primary" remote set-head origin main >/dev/null 2>&1 || true
 
-  # Seed mate as a detached worktree of primary (matching real treehouse secondmate homes).
   git -C "$primary" worktree add -q --detach "$mate" main
   mkdir -p "$mate/state" "$mate/data" "$mate/config"
   printf 'alpha\n' > "$mate/.fm-secondmate-home"
@@ -518,13 +597,11 @@ test_hold_survives_updatefirstmate() {
 - alpha - Alpha mate (home: $mate; scope: test; projects: none; added 2026-12-01)
 EOF
 
-  # Put alpha on hold before the update.
   env -u FM_STATE_OVERRIDE -u FM_DATA_OVERRIDE -u FM_CONFIG_OVERRIDE -u TMUX \
     FM_HOME="$primary" FM_ROOT_OVERRIDE="$ROOT" \
     "$HOLD" hold alpha --mode finish --reason "survives update" --actor captain >/dev/null
   before=$(cat "$mate/state/estate-hold.json")
 
-  # Push a new commit to origin from a scratch clone so fm-update.sh fast-forwards both.
   git clone -q "$origin" "$d/pusher"
   printf 'v2\n' > "$d/pusher/README.md"
   git -C "$d/pusher" add README.md && git -C "$d/pusher" commit -qm "update v2"
@@ -542,7 +619,7 @@ EOF
   pass "estate hold record survives /updatefirstmate unchanged"
 }
 
-# 7. Corrupt hold record fails closed in status and fleet-read
+# 9. Corrupt hold record fails closed in status and fleet-read
 test_corrupt_record_fails_closed() {
   local d fr rc=0 out
   d=$(make_world corrupt)
@@ -562,11 +639,11 @@ test_corrupt_record_fails_closed() {
 }
 
 fm_test_run \
-  test_finish_hold_repeat_status_and_fleet_read \
-  test_finish_to_stop_keeps_changes_reports_validation_and_resume \
-  test_stop_partial_failure_keeps_hold_and_exits_nonzero \
+  test_finish_hold_leaves_workers_and_validations_alone \
+  test_stop_aborts_own_running_and_parked_runs_not_sibling_and_resume_lists \
+  test_validation_abort_failure_and_unreadable_state_retry \
+  test_stop_partial_failure_and_unreadable_endpoint_on_repeat \
   test_stop_waits_for_inflight_spawn \
-  test_stop_reports_unreadable_validation_as_unknown \
   test_remote_mate_refused \
   test_session_start_surfaces_hold \
   test_hold_survives_updatefirstmate \

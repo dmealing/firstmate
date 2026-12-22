@@ -2006,18 +2006,17 @@ The hold record lives inside the secondmate's own home at `state/estate-hold.jso
 Because it lives under gitignored `state/`, the hold survives session restarts and `/updatefirstmate`.
 When the file is absent, the mate is not on hold and behaves identically to a home without one; an unreadable, symlinked, or malformed file fails closed and refuses spawns and relaunches until repaired or removed.
 
-The record stores `mode` (`finish` or `stop`), `actor`, `set_at` (UTC ISO-8601), `set_at_epoch`, optional `reason`, and `stopped_workers` (the task ids stopped by `stop` mode).
+The record stores `mode` (`finish` or `stop`), `actor`, `set_at` (UTC ISO-8601), `set_at_epoch`, optional `reason`, `stopped_workers` (the task ids stopped by `stop` mode), and `stopped_validations` (the `{task, run_id}` validation runs aborted by `stop` mode).
 
 - **`finish` (default):** `bin/fm-spawn.sh` defers every new ship or scout spawn in that home with one `deferred:` line and exit 75, leaving the backlog item queued, while running workers, their validation runs, merges, and relaunches continue undisturbed.
-- **`stop`:** `bin/fm-spawn.sh` and `bin/fm-control.sh relaunch` defer new ship/scout spawns and relaunches with exit 75, and `bin/fm-estate-hold.sh hold --mode stop` exits each running ship or scout worker through `bin/fm-control.sh <task> exit`.
-  Nothing is torn down, forced, discarded, or stashed: commits, uncommitted changes, and task records remain so the mate can relaunch them after resume.
-  It first waits for spawns already in flight in that home, up to `FM_ESTATE_HOLD_SPAWN_WAIT` seconds (default 300).
-  Active `no-mistakes` validation runs are reported and never aborted, and a run state that cannot be read is reported as unknown.
-  Any worker that cannot be stopped, or spawn still in flight, is reported by name, the hold remains in place, and the command exits non-zero.
-  Repeating `hold --mode stop` retries the exit for workers still running without lifting the hold; with none running it changes nothing.
+- **`stop`:** `bin/fm-spawn.sh` and `bin/fm-control.sh relaunch` defer new ship/scout spawns and relaunches with exit 75, and `bin/fm-estate-hold.sh hold --mode stop` waits for spawns already in flight (up to `FM_ESTATE_HOLD_SPAWN_WAIT` seconds, default 300), exits each ship or scout worker through `bin/fm-control.sh <task> exit`, and then aborts any active or parked `no-mistakes` validation run owned by that worker's worktree and branch by verified run id (`bin/fm-nm-run-lib.sh`) and confirms it stopped.
+  Only `no-mistakes axi abort --run <id>` is used: nothing is torn down, deleted, forced, reset, discarded, or stashed, so commits, uncommitted changes, task records, and preserved pipeline commits remain recoverable.
+  Each stopped worker and aborted validation run is persisted to the hold record immediately.
+  Any worker, in-flight spawn, or validation run that cannot be stopped or whose state cannot be read is reported by name (and run id when known), the hold remains in place, and the command exits non-zero.
+  Repeating `hold --mode stop` runs over the full ship/scout task list (retrying unreadable endpoints and still-active validations without lifting the hold) and prints `unchanged` only when nothing was stopped and nothing failed.
 
 In both modes, the secondmate's own session stays running so it can still be talked to.
-`bin/fm-estate-hold.sh resume` removes the record and lists the workers that `stop` ended without relaunching them automatically.
+`bin/fm-estate-hold.sh resume` removes the record and lists the workers and validation runs that `stop` ended without relaunching them automatically, noting that relaunched workers with aborted validations may need `no-mistakes axi sync --recover` before continuing.
 The mate sees an active hold in its session-start digest (`bin/fm-session-start.sh`), and external dashboards read it alongside the running worker count through `bin/fm-fleet-read.sh hold` ([fleet reads](fleet-reads.md#hold)) or `bin/fm-estate-hold.sh status`.
 Remote secondmates on another host are refused with a clear message on `hold`, `resume`, and single-mate `status`.
 

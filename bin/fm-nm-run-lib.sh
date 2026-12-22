@@ -715,3 +715,152 @@ fm_nm_runs_newest_for_branch() {  # <branch> <runs-list-output>
   done <<< "$list"
   return 0
 }
+
+# Shared terminal/not-found/abort-and-confirm and own-run attribution helpers
+# used by bin/fm-teardown.sh (Fix 1 parked-run abort) and bin/fm-estate-hold.sh
+# (stop-mode active-run abort).
+
+fm_nm_status_is_terminal_run() {  # <axi-status-output> <run-id>
+  local out=$1 expected_id=$2 run_id outcome
+  run_id=$(fm_nm_strip_quotes "$(fm_nm_field "$out" id)")
+  [ "$run_id" = "$expected_id" ] || return 1
+  outcome=$(fm_nm_strip_quotes "$(fm_nm_field "$out" outcome)")
+  case "$outcome" in
+    cancelled|failed|passed|checks-passed|passed-with-override|passed-with-skips) return 0 ;;
+  esac
+  return 1
+}
+
+fm_nm_status_is_run_not_found() {  # <status-error> <run-id>
+  local actual expected
+  actual=$(fm_nm_trim "$1")
+  expected=$(printf 'error: "run \\"%s\\" not found"' "$2")
+  [ "$actual" = "$expected" ]
+}
+
+# Abort verified run <run-id> in <worktree> and confirm it is terminal or gone.
+# Only aborts by run id; never deletes, resets, or stashes anything.
+fm_nm_abort_and_confirm_run() {  # <worktree> <run-id> <timeout-secs>
+  local wt=$1 run_id=$2 timeout_secs=$3 out
+  fm_nm_run_checked "$wt" "$timeout_secs" axi abort --run "$run_id" >/dev/null 2>&1 || true
+  if out=$(fm_nm_run_bounded "$wt" "$timeout_secs" axi status --run "$run_id" 2>&1); then
+    fm_nm_status_is_terminal_run "$out" "$run_id" && return 0
+  elif fm_nm_status_is_run_not_found "$out" "$run_id"; then
+    return 0
+  fi
+  return 1
+}
+
+# Attribute an `axi status` output <out> to <worktree>'s own branch and head.
+# <scope> is `parked` (teardown Fix 1: parked at a gate only) or `active`
+# (estate-hold stop: any active run, executing or parked).
+# Optional <expected-branch> enforces an exact match with the task record's
+# branch in addition to the worktree's checked-out branch.
+# Sets FM_NM_OWN_RUN_ID and FM_NM_OWN_RUN_STATUS on match and returns 0.
+fm_nm_status_is_own_run() {  # <worktree> <axi-status-output> <parked|active> [timeout-secs] [runs-limit] [expected-branch]
+  local wt=$1 out=$2 scope=$3 timeout_secs=${4:-10} runs_limit=${5:-200} expected_branch=${6:-}
+  local branch run_id run_branch run_head status outcome awaiting has_gate ledger
+  # shellcheck disable=SC2034 # Output globals read by sourcing callers.
+  FM_NM_OWN_RUN_ID=
+  # shellcheck disable=SC2034 # Output globals read by sourcing callers.
+  FM_NM_OWN_RUN_STATUS=
+  branch=$(git -C "$wt" symbolic-ref --quiet --short HEAD 2>/dev/null) || return 1
+  [ -n "$branch" ] || return 1
+  [ -z "$expected_branch" ] || [ "$branch" = "$expected_branch" ] || return 1
+  [ -n "$out" ] || return 1
+  run_id=$(fm_nm_strip_quotes "$(fm_nm_field "$out" id)")
+  [ -n "$run_id" ] || return 1
+  run_branch=$(fm_nm_strip_quotes "$(fm_nm_field "$out" branch)")
+  [ -n "$run_branch" ] && [ "$run_branch" = "$branch" ] || return 1
+  run_head=$(fm_nm_strip_quotes "$(fm_nm_field "$out" head)")
+  outcome=$(fm_nm_strip_quotes "$(fm_nm_field "$out" outcome)")
+  [ -z "$outcome" ] || return 1
+  status=$(fm_nm_strip_quotes "$(fm_nm_field "$out" status)")
+  [ -n "$status" ] || return 1
+  case "$status" in
+    completed|failed|cancelled|passed|checks-passed) return 1 ;;
+  esac
+  if [ "$scope" = parked ]; then
+    case "$status" in
+      running|fixing|ci) return 1 ;;
+    esac
+  fi
+  if ! fm_nm_head_matches_worktree "$wt" "$run_head"; then
+    if [ "$scope" = active ] && fm_nm_run_is_executing "$out"; then
+      :
+    else
+      [ -n "$run_head" ] || return 1
+      [ -z "$(fm_nm_resolve_commit "$wt" "$run_head")" ] || return 1
+      ledger=$(fm_nm_run "$wt" "$timeout_secs" runs --limit "$runs_limit")
+      [ "$(fm_nm_runs_status_for_worktree "$wt" "$branch" "$ledger" "$run_head")" = running ] || return 1
+    fi
+  fi
+  if [ "$scope" = parked ]; then
+    awaiting=$(printf '%s\n' "$out" | grep -E '^[[:space:]]*awaiting_agent:' | head -1 || true)
+    has_gate=$(printf '%s\n' "$out" | grep -Eq '^[[:space:]]*gate:[[:space:]]*' && echo 1 || echo 0)
+    case "$status" in
+      awaiting_approval|fix_review) ;;
+      *) [ -n "$awaiting" ] || [ "$has_gate" = 1 ] || return 1 ;;
+    esac
+  fi
+  # shellcheck disable=SC2034 # Output globals read by sourcing callers.
+  FM_NM_OWN_RUN_ID=$run_id
+  # shellcheck disable=SC2034 # Output globals read by sourcing callers.
+  FM_NM_OWN_RUN_STATUS=$status
+  return 0
+}
+
+# Query <worktree> for an active no-mistakes run owned by (<worktree>,
+# <expected-branch>).
+# Returns:
+#   0  active own run found; sets FM_NM_OWN_RUN_ID and FM_NM_OWN_RUN_STATUS
+#   1  no active own run (not initialized, no runs, terminal, or another branch)
+#   2  run state could not be read; sets FM_NM_OWN_RUN_ERROR
+fm_nm_query_own_active_run() {  # <worktree> <expected-branch> [timeout-secs] [runs-limit]
+  local wt=$1 expected_branch=$2 timeout_secs=${3:-10} runs_limit=${4:-200}
+  local out rc=0 err_msg run_id run_branch status outcome
+  # shellcheck disable=SC2034 # Output globals read by sourcing callers.
+  FM_NM_OWN_RUN_ID=
+  # shellcheck disable=SC2034 # Output globals read by sourcing callers.
+  FM_NM_OWN_RUN_STATUS=
+  # shellcheck disable=SC2034 # Output globals read by sourcing callers.
+  FM_NM_OWN_RUN_ERROR=
+  command -v no-mistakes >/dev/null 2>&1 || return 1
+  if [ -z "$wt" ] || [ ! -d "$wt" ]; then
+    # shellcheck disable=SC2034 # Output globals read by sourcing callers.
+    FM_NM_OWN_RUN_ERROR="worktree '${wt:-missing}' is unavailable; cannot inspect validation state"
+    return 2
+  fi
+  out=$(fm_nm_run_bounded "$wt" "$timeout_secs" axi status 2>&1) || rc=$?
+  if [ "$rc" -ne 0 ]; then
+    err_msg=$(fm_nm_strip_quotes "$(printf '%s\n' "$out" | sed -n 's/^[[:space:]]*error:[[:space:]]*//p' | head -1)")
+    case "$err_msg" in
+      "repo not initialized"*|"no runs"*|"no active run"*|"no run "*)
+        return 1
+        ;;
+    esac
+    # shellcheck disable=SC2034 # Output globals read by sourcing callers.
+    FM_NM_OWN_RUN_ERROR="could not read validation state (${err_msg:-exit $rc})"
+    return 2
+  fi
+  if ! printf '%s\n' "$out" | grep -Eq '^[[:space:]]*run:[[:space:]]*$'; then
+    run_id=$(fm_nm_strip_quotes "$(fm_nm_field "$out" id)")
+    [ -n "$run_id" ] || return 1
+  fi
+  run_branch=$(fm_nm_strip_quotes "$(fm_nm_field "$out" branch)")
+  run_id=$(fm_nm_strip_quotes "$(fm_nm_field "$out" id)")
+  status=$(fm_nm_strip_quotes "$(fm_nm_field "$out" status)")
+  outcome=$(fm_nm_strip_quotes "$(fm_nm_field "$out" outcome)")
+  if [ -n "$expected_branch" ] && [ "$run_branch" = "$expected_branch" ] \
+    && [ -z "$outcome" ] && fm_nm_run_is_active "$out"; then
+    if [ -z "$run_id" ] || [ -z "$status" ]; then
+      # shellcheck disable=SC2034 # Output globals read by sourcing callers.
+      FM_NM_OWN_RUN_ERROR="active validation run for branch $expected_branch is missing id or status"
+      return 2
+    fi
+  fi
+  if fm_nm_status_is_own_run "$wt" "$out" active "$timeout_secs" "$runs_limit" "$expected_branch"; then
+    return 0
+  fi
+  return 1
+}

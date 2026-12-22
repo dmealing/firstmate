@@ -1174,6 +1174,11 @@ print_estate_hold_section() {
         stopped_csv=$(printf '%s\n' "$FM_ESTATE_HOLD_STOPPED_LIST" | paste -sd ',' - | sed 's/,/, /g')
         printf 'stopped by hold: %s\n' "$stopped_csv"
       fi
+      if [ "$FM_ESTATE_HOLD_STOPPED_VALIDATIONS_JSON" != '[]' ] && command -v jq >/dev/null 2>&1; then
+        stopped_csv=$(printf '%s\n' "$FM_ESTATE_HOLD_STOPPED_VALIDATIONS_JSON" \
+          | jq -r '[.[] | .task + " (" + .run_id + ")"] | join(", ")' 2>/dev/null || true)
+        [ -z "$stopped_csv" ] || printf 'stopped validations: %s\n' "$stopped_csv"
+      fi
       if [ "$FM_ESTATE_HOLD_MODE" = stop ]; then
         printf 'While on hold in stop mode, bin/fm-spawn.sh defers new ship/scout work and relaunches (exit 75).\n'
       else

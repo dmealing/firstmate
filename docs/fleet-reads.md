@@ -165,6 +165,7 @@ This home's [secondmate estate hold](configuration.md#secondmate-estate-hold-sta
 | `running` | Number of ship or scout workers currently running in this home |
 | `running_workers` | Task ids of those running workers |
 | `stopped_workers` | Task ids ended by `stop` mode on the active hold, or `[]` |
+| `stopped_validations` | `{task, run_id}` validation runs aborted by `stop` mode on the active hold, or `[]` |
 
 Reasons when unavailable: `hold-unreadable` (the record exists or is a symlink, and is unreadable or malformed).
 

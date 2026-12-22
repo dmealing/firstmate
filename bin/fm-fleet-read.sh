@@ -598,10 +598,12 @@ read_hold() {
         --argjson running "$FM_ESTATE_HOLD_RUNNING_COUNT" \
         --argjson running_workers "$FM_ESTATE_HOLD_RUNNING_JSON" \
         --argjson stopped_workers "$FM_ESTATE_HOLD_STOPPED_JSON" \
+        --argjson stopped_validations "$FM_ESTATE_HOLD_STOPPED_VALIDATIONS_JSON" \
         '{schema:$schema, generated:$now, available:true, held:true,
           mode:$mode, actor:$actor, set_at:$set_at, set_at_epoch:$set_at_epoch,
           reason:(if $has_reason == "1" then $reason else null end),
-          running:$running, running_workers:$running_workers, stopped_workers:$stopped_workers}'
+          running:$running, running_workers:$running_workers,
+          stopped_workers:$stopped_workers, stopped_validations:$stopped_validations}'
       ;;
     1)
       fm_estate_hold_running_workers "$STATE"
@@ -610,7 +612,8 @@ read_hold() {
         --argjson running_workers "$FM_ESTATE_HOLD_RUNNING_JSON" \
         '{schema:$schema, generated:$now, available:true, held:false,
           mode:null, actor:null, set_at:null, set_at_epoch:null, reason:null,
-          running:$running, running_workers:$running_workers, stopped_workers:[]}'
+          running:$running, running_workers:$running_workers,
+          stopped_workers:[], stopped_validations:[]}'
       ;;
     *)
       emit --arg detail "$FM_ESTATE_HOLD_ERROR" \

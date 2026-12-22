@@ -38,7 +38,7 @@ The shared no-mistakes gate lifecycle boundary is summarized in [architecture.md
 | `fm-secondmate-restart.sh` | Persist open conversational work, then restart eligible second mates or report the fallback outcome |
 | `fm-secondmate-restart-lib.sh` | Shared second-mate restart capability and persistence-request contract |
 | `fm-estate-hold.sh`      | Put a registered local second mate on hold (`finish` or `stop`), resume it, or report estate hold status ([configuration](configuration.md#secondmate-estate-hold-stateestate-holdjson)) |
-| `fm-estate-hold-lib.sh`  | Single owner of the per-secondmate `state/estate-hold.json` record, read/write/clear helpers, running-worker count, and read-only active-validation detection |
+| `fm-estate-hold-lib.sh`  | Single owner of the per-secondmate `state/estate-hold.json` record, read/write/clear helpers, and running-worker count |
 | `fm-on.sh`               | Execute one tracked Firstmate command in a configured remote secondmate home, using its job worker except for the doctor bootstrap |
 | `fm-remote-job-lib.sh`   | Shared bounded remote job queue, worker readiness, LaunchAgent contract, and filesystem-composed PATH |
 | `fm-remote-job-worker.sh` | Long-lived remote queue worker for tracked `fm-*.sh` commands in the account runtime |

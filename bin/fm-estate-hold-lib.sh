@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # fm-estate-hold-lib.sh - single owner of a second mate's estate hold record
-# (state/estate-hold.json), its read/write/clear primitives, running-worker
-# counts, and read-only active-validation detection.
+# (state/estate-hold.json), its read/write/clear primitives, and running-worker
+# counts.
 #
 # Record path: <mate-home>/state/estate-hold.json (inside the mate's own home,
 # so the mate's own scripts - fm-spawn.sh, fm-control.sh, fm-session-start.sh,
@@ -15,7 +15,8 @@
 #     "set_at": "<UTC ISO-8601>",
 #     "set_at_epoch": <int>,
 #     "reason": "<text>" | null,
-#     "stopped_workers": ["<task-id>", ...]
+#     "stopped_workers": ["<task-id>", ...],
+#     "stopped_validations": [{"task": "<task-id>", "run_id": "<run-id>"}, ...]
 #   }
 #
 # Absence of state/estate-hold.json means not on hold (fm_estate_hold_read
@@ -47,7 +48,7 @@ fm_estate_hold_lock_path() {  # <state-dir>
 #   1  no hold record present (not on hold)
 #   2  hold record present (or symlink) but unreadable or malformed; sets FM_ESTATE_HOLD_ERROR
 fm_estate_hold_read() {  # <state-dir>
-  local state=$1 file parsed mode actor set_at set_at_epoch has_reason reason stopped_json
+  local state=$1 file parsed mode actor set_at set_at_epoch has_reason reason stopped_json stopped_val_json
   FM_ESTATE_HOLD_FILE=$(fm_estate_hold_file "$state")
   FM_ESTATE_HOLD_MODE=
   FM_ESTATE_HOLD_ACTOR=
@@ -57,6 +58,7 @@ fm_estate_hold_read() {  # <state-dir>
   FM_ESTATE_HOLD_HAS_REASON=0
   FM_ESTATE_HOLD_STOPPED_JSON='[]'
   FM_ESTATE_HOLD_STOPPED_LIST=
+  FM_ESTATE_HOLD_STOPPED_VALIDATIONS_JSON='[]'
   FM_ESTATE_HOLD_ERROR=
 
   file=$FM_ESTATE_HOLD_FILE
@@ -71,8 +73,6 @@ fm_estate_hold_read() {  # <state-dir>
     FM_ESTATE_HOLD_ERROR="jq is required to read $file"
     return 2
   fi
-  # Validate full structure in one jq invocation and emit tab-free lines via @json
-  # or NUL-free structured outputs. Emit scalar fields with exact jq validation.
   if ! parsed=$(jq -er --arg want "$FM_ESTATE_HOLD_SCHEMA" '
     if type != "object" then error("not a JSON object")
     elif .schema != $want then error("unsupported schema")
@@ -82,6 +82,7 @@ fm_estate_hold_read() {  # <state-dir>
     elif (.set_at_epoch | type != "number" or (floor != .)) then error("invalid set_at_epoch")
     elif (.reason != null and (.reason | type != "string")) then error("invalid reason")
     elif (.stopped_workers != null and ((.stopped_workers | type != "array") or any(.stopped_workers[]; type != "string" or length == 0))) then error("invalid stopped_workers")
+    elif (.stopped_validations != null and ((.stopped_validations | type != "array") or any(.stopped_validations[]; type != "object" or (.task | type != "string" or length == 0) or (.run_id | type != "string" or length == 0)))) then error("invalid stopped_validations")
     else
       [
         .mode,
@@ -89,7 +90,8 @@ fm_estate_hold_read() {  # <state-dir>
         .set_at,
         (.set_at_epoch | tostring),
         (if .reason == null then "0" else "1" end),
-        (.stopped_workers // [] | tojson)
+        (.stopped_workers // [] | tojson),
+        (.stopped_validations // [] | tojson)
       ] | join("\n")
     end
   ' "$file" 2>/dev/null); then
@@ -103,6 +105,7 @@ fm_estate_hold_read() {  # <state-dir>
     IFS= read -r set_at_epoch
     IFS= read -r has_reason
     IFS= read -r stopped_json
+    IFS= read -r stopped_val_json
   } <<EOF
 $parsed
 EOF
@@ -121,13 +124,15 @@ EOF
   FM_ESTATE_HOLD_REASON=$reason
   FM_ESTATE_HOLD_STOPPED_JSON=${stopped_json:-[]}
   FM_ESTATE_HOLD_STOPPED_LIST=$(printf '%s\n' "$FM_ESTATE_HOLD_STOPPED_JSON" | jq -r '.[]' 2>/dev/null || true)
+  FM_ESTATE_HOLD_STOPPED_VALIDATIONS_JSON=${stopped_val_json:-[]}
   return 0
 }
 
 # Atomically write <state-dir>/estate-hold.json.
 # Caller should hold fm_estate_hold_lock_path <state-dir>.
-fm_estate_hold_write() {  # <state-dir> <mode> <actor> <set-at> <set-at-epoch> <has-reason> <reason> <stopped-json>
-  local state=$1 mode=$2 actor=$3 set_at=$4 set_at_epoch=$5 has_reason=$6 reason=$7 stopped_json=${8:-[]}
+fm_estate_hold_write() {  # <state-dir> <mode> <actor> <set-at> <set-at-epoch> <has-reason> <reason> <stopped-json> [stopped-validations-json]
+  local state=$1 mode=$2 actor=$3 set_at=$4 set_at_epoch=$5 has_reason=$6 reason=$7
+  local stopped_json=${8:-[]} stopped_val_json=${9:-[]}
   local file tmp
   FM_ESTATE_HOLD_ERROR=
   case "$mode" in
@@ -160,6 +165,7 @@ fm_estate_hold_write() {  # <state-dir> <mode> <actor> <set-at> <set-at-epoch> <
     --arg has_reason "$has_reason" \
     --arg reason "$reason" \
     --argjson stopped "$stopped_json" \
+    --argjson stopped_val "$stopped_val_json" \
     '{
       schema: $schema,
       mode: $mode,
@@ -167,7 +173,8 @@ fm_estate_hold_write() {  # <state-dir> <mode> <actor> <set-at> <set-at-epoch> <
       set_at: $set_at,
       set_at_epoch: $set_at_epoch,
       reason: (if $has_reason == "1" then $reason else null end),
-      stopped_workers: ($stopped | unique)
+      stopped_workers: ($stopped | unique),
+      stopped_validations: ($stopped_val | unique_by([.task, .run_id]))
     }' > "$tmp" 2>/dev/null; then
     rm -f -- "$tmp" 2>/dev/null || true
     FM_ESTATE_HOLD_ERROR="failed to encode hold record JSON"
@@ -255,46 +262,5 @@ fm_estate_hold_running_workers() {  # <state-dir>
   elif command -v jq >/dev/null 2>&1; then
     FM_ESTATE_HOLD_RUNNING_JSON=$(printf '%s' "$running_list" | jq -Rsc 'split("\n") | map(select(length > 0))')
   fi
-  return 0
-}
-
-# Read-only check for an active no-mistakes validation run on one task.
-# Never aborts, mutates, or calls no-mistakes or its daemon.
-# Returns 0 when an active validation run is found, setting:
-#   FM_ESTATE_HOLD_VAL_RUN_ID
-#   FM_ESTATE_HOLD_VAL_STATUS
-# Returns 1 when there is none, and 2 when the state cannot be read.
-fm_estate_hold_active_validation() {  # <script-dir> <mate-home> <mate-state> <task-id>
-  local script_dir=$1 mate_home=$2 mate_state=$3 task_id=$4
-  local meta="$mate_state/$task_id.meta" kind branch val_json reading status awaiting run_id
-  FM_ESTATE_HOLD_VAL_RUN_ID=
-  FM_ESTATE_HOLD_VAL_STATUS=
-  [ -f "$meta" ] && [ ! -L "$meta" ] || return 1
-  kind=$(fm_meta_get "$meta" kind)
-  [ -z "$kind" ] || [ "$kind" = ship ] || return 1
-  branch=$(fm_meta_get "$meta" branch)
-  [ -n "$branch" ] || return 1
-
-  val_json=$(FM_HOME="$mate_home" FM_STATE_OVERRIDE="$mate_state" \
-    "$script_dir/fm-fleet-read.sh" validation "$task_id" 2>/dev/null) || return 2
-  reading=$(printf '%s\n' "$val_json" | jq -r 'if .available then "available" else .reason end' 2>/dev/null) || return 2
-  case "$reading" in
-    available) ;;
-    no-runs|no-state) return 1 ;;
-    *) return 2 ;;
-  esac
-  status=$(printf '%s\n' "$val_json" | jq -r '.run.status // ""' 2>/dev/null || true)
-  awaiting=$(printf '%s\n' "$val_json" | jq -r '.awaiting_step // ""' 2>/dev/null || true)
-  run_id=$(printf '%s\n' "$val_json" | jq -r '.run.id // ""' 2>/dev/null || true)
-  case "$status" in
-    pending|running|fixing|ci|awaiting_approval|fix_review)
-      FM_ESTATE_HOLD_VAL_RUN_ID=${run_id:-unknown}
-      FM_ESTATE_HOLD_VAL_STATUS=$status
-      return 0
-      ;;
-  esac
-  [ -n "$awaiting" ] || return 1
-  FM_ESTATE_HOLD_VAL_RUN_ID=${run_id:-unknown}
-  FM_ESTATE_HOLD_VAL_STATUS="awaiting:$awaiting"
   return 0
 }

@@ -503,17 +503,17 @@ SH
   before=$(home_digest "$d")
   out=$(rd "$d" hold)
   assert_equals '"fm-fleet-read.hold.v1"' "$(field "$out" .schema)" 'hold schema'
-  assert_equals '{"available":true,"held":false,"mode":null,"running":1,"running_workers":["task"],"stopped_workers":[]}' \
-    "$(field "$out" '{available,held,mode,running,running_workers,stopped_workers}')" 'no hold record'
+  assert_equals '{"available":true,"held":false,"mode":null,"running":1,"running_workers":["task"],"stopped_validations":[],"stopped_workers":[]}' \
+    "$(field "$out" '{available,held,mode,running,running_workers,stopped_validations,stopped_workers}')" 'no hold record'
   assert_equals "$before" "$(home_digest "$d")" 'hold read wrote to the home'
 
   cat > "$d/fmhome/state/estate-hold.json" <<'EOF'
-{"schema":"fm-estate-hold.v1","mode":"finish","actor":"captain","set_at":"2026-12-22T18:00:00Z","set_at_epoch":1797962400,"reason":"pause queue","stopped_workers":["old-task"]}
+{"schema":"fm-estate-hold.v1","mode":"finish","actor":"captain","set_at":"2026-12-22T18:00:00Z","set_at_epoch":1797962400,"reason":"pause queue","stopped_workers":["old-task"],"stopped_validations":[{"task":"old-task","run_id":"run-9"}]}
 EOF
   before=$(home_digest "$d")
   out=$(rd "$d" hold)
-  assert_equals '{"actor":"captain","available":true,"held":true,"mode":"finish","reason":"pause queue","running":1,"running_workers":["task"],"set_at":"2026-12-22T18:00:00Z","stopped_workers":["old-task"]}' \
-    "$(field "$out" '{actor,available,held,mode,reason,running,running_workers,set_at,stopped_workers}')" 'active hold record'
+  assert_equals '{"actor":"captain","available":true,"held":true,"mode":"finish","reason":"pause queue","running":1,"running_workers":["task"],"set_at":"2026-12-22T18:00:00Z","stopped_validations":[{"run_id":"run-9","task":"old-task"}],"stopped_workers":["old-task"]}' \
+    "$(field "$out" '{actor,available,held,mode,reason,running,running_workers,set_at,stopped_validations,stopped_workers}')" 'active hold record'
   assert_equals "$before" "$(home_digest "$d")" 'active hold read wrote to the home'
 
   printf 'not json\n' > "$d/fmhome/state/estate-hold.json"

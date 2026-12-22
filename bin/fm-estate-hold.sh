@@ -18,25 +18,30 @@
 #                     workers, their validation runs, merges, and relaunches
 #                     alone.
 #   stop              Block new ship and scout spawns and relaunches (exit 75),
-#                     then exit each running ship/scout worker through
-#                     bin/fm-control.sh <task> exit. Never tears down, forces,
-#                     discards, or stashes anything: commits, uncommitted
-#                     changes, and task records stay so resume can relaunch
-#                     them. Active validation runs are reported and never
-#                     aborted; a run state that cannot be read is reported as
-#                     unknown. Spawns already in flight are waited for first
-#                     (FM_ESTATE_HOLD_SPAWN_WAIT seconds, default 300). Any
-#                     worker that cannot be stopped, or spawn still in flight,
-#                     is reported by name; the hold still stands and this
-#                     command exits 1.
+#                     wait for spawns already in flight
+#                     (FM_ESTATE_HOLD_SPAWN_WAIT seconds, default 300), exit
+#                     each ship/scout worker through bin/fm-control.sh <task>
+#                     exit, and then abort any active or parked no-mistakes
+#                     validation run owned by that worker's worktree and branch
+#                     by verified run id (bin/fm-nm-run-lib.sh) and confirm it
+#                     stopped. Only aborts; never tears down, deletes, forces,
+#                     resets, discards, or stashes anything so commits,
+#                     uncommitted changes, task records, and pipeline commits
+#                     stay recoverable. Any worker, in-flight spawn, or
+#                     validation run that cannot be stopped or read is reported
+#                     by name (and run id when known); the hold still stands
+#                     and this command exits 1.
 #
 # The second mate's own session stays up in both modes so it can still be
-# talked to. Repeating hold --mode stop retries the exit for workers still
-# running, keeping the record's actor, time, and reason. Otherwise repeating
-# hold in the same mode, or resuming a mate that is not on hold, changes
-# nothing and says so (exit 0). Changing finish to stop works.
-# resume removes the hold record and lists the workers that stop ended without
-# relaunching them.
+# talked to. Repeating hold --mode stop re-runs over the full ship/scout task
+# list, retrying any worker (including unreadable endpoints) or validation run
+# still active while keeping the record's actor, time, and reason; it prints
+# `unchanged` only when nothing was stopped and nothing failed. Repeating hold
+# in finish mode, or resuming a mate that is not on hold, changes nothing and
+# says so (exit 0). Changing finish to stop works.
+# resume removes the hold record and lists the workers and validation runs that
+# stop ended without relaunching them, noting that relaunched workers with
+# aborted validations may need `no-mistakes axi sync --recover`.
 #
 # Second mates are resolved through data/secondmates.md via
 # bin/fm-secondmate-registry-lib.sh. Remote second mates (on another host) are
@@ -46,8 +51,8 @@
 # Exit status:
 #   0  success (including no-op repeat commands)
 #   1  operational failure (unknown/remote mate, unsafe home, corrupt record,
-#      or one or more workers or in-flight spawns were not stopped in stop mode
-#      - hold still stands)
+#      or one or more workers, in-flight spawns, or validation runs were not
+#      stopped or could not be read in stop mode - hold still stands)
 #   2  usage error
 set -eu
 
@@ -56,6 +61,11 @@ FM_ROOT="${FM_ROOT_OVERRIDE:-$(cd "$SCRIPT_DIR/.." && pwd)}"
 FM_HOME="${FM_HOME:-${FM_ROOT_OVERRIDE:-$FM_ROOT}}"
 DATA="${FM_DATA_OVERRIDE:-$FM_HOME/data}"
 REG="$DATA/secondmates.md"
+NM_TIMEOUT=${FM_ESTATE_HOLD_NM_TIMEOUT:-10}
+case "$NM_TIMEOUT" in ''|*[!0-9]*) NM_TIMEOUT=10 ;; esac
+NM_RUNS_LIMIT=${FM_ESTATE_HOLD_NM_RUNS_LIMIT:-200}
+case "$NM_RUNS_LIMIT" in ''|*[!0-9]*) NM_RUNS_LIMIT=200 ;; esac
+RECOVERY_NOTE="relaunched workers with aborted validations may need 'no-mistakes axi sync --recover' before continuing"
 
 usage() {
   sed -n '2,/^set -eu$/p' "${BASH_SOURCE[0]}" | sed '$d; s/^# \{0,1\}//'
@@ -85,6 +95,8 @@ command -v jq >/dev/null 2>&1 || die "jq not found"
 . "$SCRIPT_DIR/fm-backend.sh"
 # shellcheck source=bin/fm-wake-lib.sh
 . "$SCRIPT_DIR/fm-wake-lib.sh"
+# shellcheck source=bin/fm-nm-run-lib.sh
+. "$SCRIPT_DIR/fm-nm-run-lib.sh"
 # shellcheck source=bin/fm-estate-hold-lib.sh
 . "$SCRIPT_DIR/fm-estate-hold-lib.sh"
 
@@ -198,10 +210,12 @@ status_object_for_mate() {  # <mate-id> <home> <remote> <host> <now>
         --argjson running "$FM_ESTATE_HOLD_RUNNING_COUNT" \
         --argjson running_workers "$FM_ESTATE_HOLD_RUNNING_JSON" \
         --argjson stopped_workers "$FM_ESTATE_HOLD_STOPPED_JSON" \
+        --argjson stopped_validations "$FM_ESTATE_HOLD_STOPPED_VALIDATIONS_JSON" \
         '{mate:$mate, home:$home, remote:false, available:true, held:true,
           mode:$mode, actor:$actor, set_at:$set_at, set_at_epoch:$set_at_epoch,
           reason:(if $has_reason == "1" then $reason else null end),
-          running:$running, running_workers:$running_workers, stopped_workers:$stopped_workers}'
+          running:$running, running_workers:$running_workers,
+          stopped_workers:$stopped_workers, stopped_validations:$stopped_validations}'
       ;;
     1)
       fm_estate_hold_running_workers "$state"
@@ -212,7 +226,8 @@ status_object_for_mate() {  # <mate-id> <home> <remote> <host> <now>
         --argjson running_workers "$FM_ESTATE_HOLD_RUNNING_JSON" \
         '{mate:$mate, home:$home, remote:false, available:true, held:false,
           mode:null, actor:null, set_at:null, set_at_epoch:null, reason:null,
-          running:$running, running_workers:$running_workers, stopped_workers:[]}'
+          running:$running, running_workers:$running_workers,
+          stopped_workers:[], stopped_validations:[]}'
       ;;
     *)
       jq -cn --arg mate "$mate" --arg home "$home" --arg detail "$FM_ESTATE_HOLD_ERROR" \
@@ -234,6 +249,7 @@ print_human_status() {  # <status-object-json>
         + ", running=" + (.running | tostring)
         + (if .reason != null and .reason != "" then ", reason=" + .reason else "" end)
         + (if (.stopped_workers | length) > 0 then ", stopped=" + (.stopped_workers | join(",")) else "" end)
+        + (if (.stopped_validations | length) > 0 then ", stopped_validations=" + ([.stopped_validations[] | .task + ":" + .run_id] | join(",")) else "" end)
         + ")"
     else
       .mate + ": active (not on hold, running=" + (.running | tostring) + ")"
@@ -309,10 +325,10 @@ cmd_status() {
 
 cmd_hold() {
   local mate='' mode=finish actor='' reason='' has_reason=0 json=0
-  local prev_rc=0 prev_stopped_json='[]' changed_from=''
-  local set_at set_at_epoch meta task_id task_ids='' kind ctrl_out ctrl_err_file ctrl_rc err_line
-  local stopped_json newly_stopped_json='[]' failed_json='[]' validations_json='[]'
-  local failed_count=0 newly_stopped_count=0 retry=0 changed=true val_rc
+  local prev_rc=0 prev_stopped_json='[]' prev_stopped_val_json='[]' changed_from=''
+  local set_at set_at_epoch meta task_id task_ids='' kind wt branch ctrl_out ctrl_err_file ctrl_rc err_line
+  local stopped_json stopped_val_json newly_stopped_json='[]' newly_stopped_val_json='[]' failed_json='[]'
+  local failed_count=0 newly_stopped_count=0 newly_stopped_val_count=0 retry=0 changed=true val_rc
   while [ "$#" -gt 0 ]; do
     case "$1" in
       --mode)
@@ -373,6 +389,7 @@ cmd_hold() {
         fi
       fi
       prev_stopped_json=$FM_ESTATE_HOLD_STOPPED_JSON
+      prev_stopped_val_json=$FM_ESTATE_HOLD_STOPPED_VALIDATIONS_JSON
       ;;
     1) ;;
     *)
@@ -382,6 +399,7 @@ cmd_hold() {
   esac
 
   stopped_json=$prev_stopped_json
+  stopped_val_json=$prev_stopped_val_json
 
   # Write the hold record FIRST so every spawn or relaunch that checks it from
   # here on is deferred; stop mode then waits out the ones already past it.
@@ -389,7 +407,7 @@ cmd_hold() {
     set_at=$(date -u +%Y-%m-%dT%H:%M:%SZ)
     set_at_epoch=$(date +%s)
     if ! fm_estate_hold_write "$MATE_STATE" "$mode" "$actor" "$set_at" "$set_at_epoch" \
-      "$has_reason" "$reason" "$stopped_json"; then
+      "$has_reason" "$reason" "$stopped_json" "$stopped_val_json"; then
       release_mate_lock
       die "$FM_ESTATE_HOLD_ERROR"
     fi
@@ -406,67 +424,21 @@ cmd_hold() {
         printf 'stop-failed: %s: %s\n' "$task_id" "$err_line" >&2
       fi
     done
-    if [ "$retry" -eq 1 ]; then
-      fm_estate_hold_running_workers "$MATE_STATE"
-      task_ids=$FM_ESTATE_HOLD_RUNNING_LIST
-    else
-      for meta in "$MATE_STATE"/*.meta; do
-        [ -f "$meta" ] && [ ! -L "$meta" ] || continue
-        kind=$(fm_meta_get "$meta" kind)
-        [ "$kind" != secondmate ] || continue
-        task_ids="${task_ids}$(basename "$meta" .meta)"$'\n'
-      done
-    fi
-  fi
-
-  if [ "$retry" -eq 1 ] && [ -z "$task_ids" ] && [ "$failed_count" -eq 0 ]; then
-    fm_estate_hold_running_workers "$MATE_STATE"
-    release_mate_lock
-    if [ "$json" -eq 1 ]; then
-      jq -cn \
-        --arg mate "$mate" --arg mode "$mode" \
-        --arg actor "$actor" --arg set_at "$set_at" \
-        --argjson set_at_epoch "$set_at_epoch" \
-        --arg has_reason "$has_reason" --arg reason "$reason" \
-        --argjson running "$FM_ESTATE_HOLD_RUNNING_COUNT" \
-        --argjson running_workers "$FM_ESTATE_HOLD_RUNNING_JSON" \
-        --argjson stopped_workers "$stopped_json" \
-        '{schema:"fm-estate-hold.hold.v1", changed:false, mate:$mate, held:true,
-          mode:$mode, actor:$actor, set_at:$set_at, set_at_epoch:$set_at_epoch,
-          reason:(if $has_reason == "1" then $reason else null end),
-          running:$running, running_workers:$running_workers,
-          stopped_workers:$stopped_workers, newly_stopped:[], failed_workers:[], active_validations:[]}'
-    else
-      printf 'unchanged: %s is already on hold (mode=%s, actor=%s, since=%s, running=%s)\n' \
-        "$mate" "$mode" "$actor" "$set_at" "$FM_ESTATE_HOLD_RUNNING_COUNT"
-    fi
-    return 0
+    # Always iterate the full ship/scout task list on both first stop and
+    # retries so unreadable endpoints and still-active validations are retried.
+    for meta in "$MATE_STATE"/*.meta; do
+      [ -f "$meta" ] && [ ! -L "$meta" ] || continue
+      kind=$(fm_meta_get "$meta" kind)
+      [ "$kind" != secondmate ] || continue
+      task_ids="${task_ids}$(basename "$meta" .meta)"$'\n'
+    done
   fi
 
   for task_id in $task_ids; do
     case $'\n'"${SPAWN_INFLIGHT:-}" in *$'\n'"$task_id"$'\n'*) continue ;; esac
 
-    # Report active validation runs without aborting them.
-    val_rc=0
-    fm_estate_hold_active_validation "$SCRIPT_DIR" "$MATE_HOME" "$MATE_STATE" "$task_id" || val_rc=$?
-    if [ "$val_rc" -eq 0 ]; then
-      validations_json=$(jq -cn --argjson list "$validations_json" \
-        --arg task "$task_id" --arg run "$FM_ESTATE_HOLD_VAL_RUN_ID" --arg status "$FM_ESTATE_HOLD_VAL_STATUS" \
-        '$list + [{task:$task, run_id:$run, status:$status}]')
-      if [ "$json" -eq 0 ]; then
-        printf 'validation-active: %s run=%s status=%s (left running; not aborted)\n' \
-          "$task_id" "$FM_ESTATE_HOLD_VAL_RUN_ID" "$FM_ESTATE_HOLD_VAL_STATUS"
-      fi
-    elif [ "$val_rc" -eq 2 ]; then
-      validations_json=$(jq -cn --argjson list "$validations_json" --arg task "$task_id" \
-        '$list + [{task:$task, run_id:null, status:"unknown"}]')
-      if [ "$json" -eq 0 ]; then
-        printf 'validation-unknown: %s (validation state could not be read; nothing aborted)\n' "$task_id"
-      fi
-    fi
-
-    # Exit the worker through bin/fm-control.sh <task> exit. Never tear down,
-    # force, discard, or stash anything.
+    # Step 1: Exit the worker first (so it cannot start another validation run).
+    # Never tear down, force, discard, or stash anything.
     ctrl_rc=0
     ctrl_err_file=$(mktemp "$MATE_STATE/.estate-hold-exit.XXXXXX") \
       || die "cannot create temporary file in $MATE_STATE"
@@ -482,7 +454,7 @@ cmd_hold() {
           newly_stopped_json=$(jq -cn --argjson list "$newly_stopped_json" --arg id "$task_id" '$list + [$id]')
           stopped_json=$(jq -cn --argjson list "$stopped_json" --arg id "$task_id" '($list + [$id]) | unique')
           fm_estate_hold_write "$MATE_STATE" "$mode" "$actor" "$set_at" "$set_at_epoch" \
-            "$has_reason" "$reason" "$stopped_json" || {
+            "$has_reason" "$reason" "$stopped_json" "$stopped_val_json" || {
             release_mate_lock
             die "$FM_ESTATE_HOLD_ERROR"
           }
@@ -499,9 +471,90 @@ cmd_hold() {
       if [ "$json" -eq 0 ]; then
         printf 'stop-failed: %s: %s\n' "$task_id" "$err_line" >&2
       fi
+      continue
+    fi
+
+    # Step 2: For ship tasks, abort any active or parked validation run owned
+    # by this worker's worktree and branch by verified run id, and confirm it
+    # stopped. Never delete, reset, or stash; commits stay recoverable.
+    meta="$MATE_STATE/$task_id.meta"
+    kind=$(fm_meta_get "$meta" kind)
+    if [ -z "$kind" ] || [ "$kind" = ship ]; then
+      branch=$(fm_meta_get "$meta" branch)
+      wt=$(fm_meta_get "$meta" worktree)
+      if [ -n "$branch" ]; then
+        val_rc=0
+        FM_HOME="$MATE_HOME" FM_CONFIG_OVERRIDE="$MATE_HOME/config" \
+          fm_nm_query_own_active_run "$wt" "$branch" "$NM_TIMEOUT" "$NM_RUNS_LIMIT" || val_rc=$?
+        if [ "$val_rc" -eq 0 ]; then
+          if FM_HOME="$MATE_HOME" FM_CONFIG_OVERRIDE="$MATE_HOME/config" \
+            fm_nm_abort_and_confirm_run "$wt" "$FM_NM_OWN_RUN_ID" "$NM_TIMEOUT"; then
+            newly_stopped_val_count=$((newly_stopped_val_count + 1))
+            newly_stopped_val_json=$(jq -cn --argjson list "$newly_stopped_val_json" \
+              --arg task "$task_id" --arg run "$FM_NM_OWN_RUN_ID" \
+              '$list + [{task:$task, run_id:$run}]')
+            stopped_val_json=$(jq -cn --argjson list "$stopped_val_json" \
+              --arg task "$task_id" --arg run "$FM_NM_OWN_RUN_ID" \
+              '($list + [{task:$task, run_id:$run}]) | unique_by([.task, .run_id])')
+            fm_estate_hold_write "$MATE_STATE" "$mode" "$actor" "$set_at" "$set_at_epoch" \
+              "$has_reason" "$reason" "$stopped_json" "$stopped_val_json" || {
+              release_mate_lock
+              die "$FM_ESTATE_HOLD_ERROR"
+            }
+            if [ "$json" -eq 0 ]; then
+              printf 'validation-stopped: %s run=%s\n' "$task_id" "$FM_NM_OWN_RUN_ID"
+            fi
+          else
+            failed_count=$((failed_count + 1))
+            err_line="validation run $FM_NM_OWN_RUN_ID could not be aborted or confirmed stopped"
+            failed_json=$(jq -cn --argjson list "$failed_json" \
+              --arg id "$task_id" --arg run "$FM_NM_OWN_RUN_ID" --arg err "$err_line" \
+              '$list + [{task:$id, run_id:$run, error:$err}]')
+            if [ "$json" -eq 0 ]; then
+              printf 'stop-failed: %s run=%s: %s\n' "$task_id" "$FM_NM_OWN_RUN_ID" "$err_line" >&2
+            fi
+          fi
+        elif [ "$val_rc" -eq 2 ]; then
+          failed_count=$((failed_count + 1))
+          err_line=${FM_NM_OWN_RUN_ERROR:-could not read validation state}
+          failed_json=$(jq -cn --argjson list "$failed_json" \
+            --arg id "$task_id" --arg err "$err_line" \
+            '$list + [{task:$id, run_id:null, error:$err}]')
+          if [ "$json" -eq 0 ]; then
+            printf 'stop-failed: %s: %s\n' "$task_id" "$err_line" >&2
+          fi
+        fi
+      fi
     fi
   done
-  [ "$retry" -eq 0 ] || [ "$newly_stopped_count" -gt 0 ] || changed=false
+
+  if [ "$retry" -eq 1 ] && [ "$newly_stopped_count" -eq 0 ] && [ "$newly_stopped_val_count" -eq 0 ] && [ "$failed_count" -eq 0 ]; then
+    fm_estate_hold_running_workers "$MATE_STATE"
+    release_mate_lock
+    if [ "$json" -eq 1 ]; then
+      jq -cn \
+        --arg mate "$mate" --arg mode "$mode" \
+        --arg actor "$actor" --arg set_at "$set_at" \
+        --argjson set_at_epoch "$set_at_epoch" \
+        --arg has_reason "$has_reason" --arg reason "$reason" \
+        --argjson running "$FM_ESTATE_HOLD_RUNNING_COUNT" \
+        --argjson running_workers "$FM_ESTATE_HOLD_RUNNING_JSON" \
+        --argjson stopped_workers "$stopped_json" \
+        --argjson stopped_validations "$stopped_val_json" \
+        '{schema:"fm-estate-hold.hold.v1", changed:false, mate:$mate, held:true,
+          mode:$mode, actor:$actor, set_at:$set_at, set_at_epoch:$set_at_epoch,
+          reason:(if $has_reason == "1" then $reason else null end),
+          running:$running, running_workers:$running_workers,
+          stopped_workers:$stopped_workers, stopped_validations:$stopped_validations,
+          newly_stopped:[], newly_stopped_validations:[], failed_workers:[]}'
+    else
+      printf 'unchanged: %s is already on hold (mode=%s, actor=%s, since=%s, running=%s)\n' \
+        "$mate" "$mode" "$actor" "$set_at" "$FM_ESTATE_HOLD_RUNNING_COUNT"
+    fi
+    return 0
+  fi
+
+  [ "$retry" -eq 0 ] || [ "$newly_stopped_count" -gt 0 ] || [ "$newly_stopped_val_count" -gt 0 ] || changed=false
 
   fm_estate_hold_running_workers "$MATE_STATE"
   release_mate_lock
@@ -514,25 +567,27 @@ cmd_hold() {
       --argjson running "$FM_ESTATE_HOLD_RUNNING_COUNT" \
       --argjson running_workers "$FM_ESTATE_HOLD_RUNNING_JSON" \
       --argjson stopped_workers "$stopped_json" \
+      --argjson stopped_validations "$stopped_val_json" \
       --argjson newly_stopped "$newly_stopped_json" \
+      --argjson newly_stopped_validations "$newly_stopped_val_json" \
       --argjson failed_workers "$failed_json" \
-      --argjson active_validations "$validations_json" \
       --argjson changed "$changed" \
       '{schema:"fm-estate-hold.hold.v1", changed:$changed, mate:$mate, held:true,
         mode:$mode, changed_from:(if $changed_from == "" then null else $changed_from end),
         actor:$actor, set_at:$set_at, set_at_epoch:$set_at_epoch,
         reason:(if $has_reason == "1" then $reason else null end),
         running:$running, running_workers:$running_workers,
-        stopped_workers:$stopped_workers, newly_stopped:$newly_stopped,
-        failed_workers:$failed_workers, active_validations:$active_validations}'
+        stopped_workers:$stopped_workers, stopped_validations:$stopped_validations,
+        newly_stopped:$newly_stopped, newly_stopped_validations:$newly_stopped_validations,
+        failed_workers:$failed_workers}'
   else
     local mode_desc=$mode reason_part=''
     [ -z "$changed_from" ] || mode_desc="$mode (changed from $changed_from)"
     [ "$has_reason" -eq 0 ] || reason_part=" reason=$reason"
     if [ "$mode" = stop ]; then
-      printf 'held: %s mode=%s actor=%s at=%s stopped=%s failed=%s running=%s%s\n' \
-        "$mate" "$mode_desc" "$actor" "$set_at" "$newly_stopped_count" "$failed_count" \
-        "$FM_ESTATE_HOLD_RUNNING_COUNT" "$reason_part"
+      printf 'held: %s mode=%s actor=%s at=%s stopped=%s validations=%s failed=%s running=%s%s\n' \
+        "$mate" "$mode_desc" "$actor" "$set_at" "$newly_stopped_count" "$newly_stopped_val_count" \
+        "$failed_count" "$FM_ESTATE_HOLD_RUNNING_COUNT" "$reason_part"
     else
       printf 'held: %s mode=%s actor=%s at=%s running=%s%s\n' \
         "$mate" "$mode_desc" "$actor" "$set_at" "$FM_ESTATE_HOLD_RUNNING_COUNT" "$reason_part"
@@ -543,7 +598,8 @@ cmd_hold() {
 }
 
 cmd_resume() {
-  local mate='' actor='' json=0 rc=0 prev_mode prev_actor prev_set_at prev_stopped_json prev_stopped_csv
+  local mate='' actor='' json=0 rc=0 prev_mode prev_actor prev_set_at
+  local prev_stopped_json prev_stopped_val_json prev_stopped_csv prev_stopped_val_csv
   while [ "$#" -gt 0 ]; do
     case "$1" in
       --actor)
@@ -574,7 +630,7 @@ cmd_resume() {
       release_mate_lock
       if [ "$json" -eq 1 ]; then
         jq -cn --arg mate "$mate" --arg actor "$actor" \
-          '{schema:"fm-estate-hold.resume.v1", changed:false, mate:$mate, held:false, actor:$actor, stopped_workers:[]}'
+          '{schema:"fm-estate-hold.resume.v1", changed:false, mate:$mate, held:false, actor:$actor, stopped_workers:[], stopped_validations:[], recovery_note:null}'
       else
         printf 'unchanged: %s is not on hold\n' "$mate"
       fi
@@ -585,6 +641,7 @@ cmd_resume() {
       prev_actor=$FM_ESTATE_HOLD_ACTOR
       prev_set_at=$FM_ESTATE_HOLD_SET_AT
       prev_stopped_json=$FM_ESTATE_HOLD_STOPPED_JSON
+      prev_stopped_val_json=$FM_ESTATE_HOLD_STOPPED_VALIDATIONS_JSON
       ;;
     *)
       release_mate_lock
@@ -602,9 +659,12 @@ cmd_resume() {
     jq -cn --arg mate "$mate" --arg actor "$actor" \
       --arg prev_mode "$prev_mode" --arg prev_actor "$prev_actor" --arg prev_set_at "$prev_set_at" \
       --argjson stopped "$prev_stopped_json" \
+      --argjson stopped_val "$prev_stopped_val_json" \
+      --arg recovery_note "$RECOVERY_NOTE" \
       '{schema:"fm-estate-hold.resume.v1", changed:true, mate:$mate, held:false, actor:$actor,
         previous_mode:$prev_mode, previous_actor:$prev_actor, previous_set_at:$prev_set_at,
-        stopped_workers:$stopped}'
+        stopped_workers:$stopped, stopped_validations:$stopped_val,
+        recovery_note:(if ($stopped_val | length) > 0 then $recovery_note else null end)}'
   else
     printf 'resumed: %s actor=%s (was mode=%s, set by %s at %s)\n' \
       "$mate" "$actor" "$prev_mode" "$prev_actor" "$prev_set_at"
@@ -613,6 +673,13 @@ cmd_resume() {
       printf 'stopped-workers: %s\n' "$prev_stopped_csv"
     else
       printf 'stopped-workers: none\n'
+    fi
+    prev_stopped_val_csv=$(printf '%s\n' "$prev_stopped_val_json" | jq -r 'if length == 0 then "" else ([.[] | .task + " (" + .run_id + ")"] | join(", ")) end')
+    if [ -n "$prev_stopped_val_csv" ]; then
+      printf 'stopped-validations: %s\n' "$prev_stopped_val_csv"
+      printf 'note: %s.\n' "$RECOVERY_NOTE"
+    else
+      printf 'stopped-validations: none\n'
     fi
   fi
 }
