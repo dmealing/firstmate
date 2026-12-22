@@ -2012,6 +2012,7 @@ The record stores `mode` (`finish` or `stop`), `actor`, `set_at` (UTC ISO-8601),
 - **`stop`:** `bin/fm-spawn.sh` and `bin/fm-control.sh relaunch` defer new ship/scout spawns and relaunches with exit 75, and `bin/fm-estate-hold.sh hold --mode stop` waits for spawns already in flight (up to `FM_ESTATE_HOLD_SPAWN_WAIT` seconds, default 300), exits each ship or scout worker through `bin/fm-control.sh <task> exit`, and then aborts any active or parked `no-mistakes` validation run owned by that worker's worktree and branch by verified run id (`bin/fm-nm-run-lib.sh`) and confirms it stopped.
   Only `no-mistakes axi abort --run <id>` is used: nothing is torn down, deleted, forced, reset, discarded, or stashed, so commits, uncommitted changes, task records, and preserved pipeline commits remain recoverable.
   Each stopped worker and aborted validation run is persisted to the hold record immediately.
+  An active run on the worker's branch that cannot be attributed to its worktree is not aborted and counts as a failure.
   Any worker, in-flight spawn, or validation run that cannot be stopped or whose state cannot be read is reported by name (and run id when known), the hold remains in place, and the command exits non-zero.
   Repeating `hold --mode stop` runs over the full ship/scout task list (retrying unreadable endpoints and still-active validations without lifting the hold) and prints `unchanged` only when nothing was stopped and nothing failed.
 

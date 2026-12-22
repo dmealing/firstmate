@@ -135,6 +135,8 @@ SH
   #   branch.<slug>       "<run-id> <reported-branch>"
   #   state.<run-id>      "running" | "parked" | "cancelled"
   #   abort_fails.<id>    if present, axi abort fails and state stays active
+  #   head.<run-id>       optional run head (default: the worktree HEAD)
+  #   owned.<run-id>      if present, branch_sync reports pipeline_owned
   #   unreadable.<slug>   if present, axi status fails with daemon error
   #   log                 records every invocation
   cat > "$fb/no-mistakes" <<'SH'
@@ -151,7 +153,7 @@ emit_run() {  # <run-id> <run-branch> <state>
   printf 'run:\n'
   printf '  id: "%s"\n' "$rid"
   printf '  branch: %s\n' "$rbr"
-  printf '  head: %s\n' "${head_sha:-deadbeef}"
+  printf '  head: %s\n' "$(cat "$D/head.$rid" 2>/dev/null || printf '%s' "${head_sha:-deadbeef}")"
   case "$st" in
     running)
       printf '  status: running\n'
@@ -167,6 +169,7 @@ emit_run() {  # <run-id> <run-branch> <state>
       printf '  outcome: cancelled\n'
       ;;
   esac
+  [ ! -e "$D/owned.$rid" ] || printf 'branch_sync:\n  state: pipeline_owned\n'
 }
 
 case "${1:-}:${2:-}" in
@@ -443,6 +446,71 @@ test_validation_abort_failure_and_unreadable_state_retry() {
   pass "validation abort failure and unreadable state exit 1 naming worker/run, keep hold, and retry cleanly on repeat"
 }
 
+# A parked run whose head this copy cannot verify is aborted when the pipeline
+# owns the branch and reported by run id otherwise; never skipped.
+test_stop_never_skips_an_active_run_on_the_worker_branch() {
+  local d out rc=0
+  d=$(make_world unfetched-head)
+  add_stub_worker "$d" owned1 ship zsh
+  add_stub_worker "$d" foreign1 ship zsh
+  add_stub_worker "$d" behind1 ship zsh
+  add_stub_worker "$d" kept1 ship zsh
+  add_stub_worker "$d" moved1 ship zsh
+  add_stub_worker "$d" nobranch1 ship zsh
+  seed_fake_nm_run "$d" "fm/owned1" "run-owned" parked
+  printf '1111111111111111111111111111111111111111' > "$d/nm-state/head.run-owned"
+  : > "$d/nm-state/owned.run-owned"
+  seed_fake_nm_run "$d" "fm/foreign1" "run-unfetched" parked
+  printf '2222222222222222222222222222222222222222' > "$d/nm-state/head.run-unfetched"
+  seed_fake_nm_run "$d" "fm/behind1" "run-behind" parked
+  git -C "$d/wt-behind1" rev-parse HEAD~1 > "$d/nm-state/head.run-behind"
+  git -C "$d/wt-kept1" checkout -q -b kept/earlier
+  seed_fake_nm_run "$d" "kept/earlier" "run-kept" running
+  git -C "$d/wt-moved1" checkout -q -b elsewhere
+  seed_fake_nm_run "$d" "elsewhere" "run-moved" running "fm/moved1"
+  grep -v '^branch=' "$d/alpha/state/nobranch1.meta" > "$d/nobranch1.meta"
+  mv "$d/nobranch1.meta" "$d/alpha/state/nobranch1.meta"
+  seed_fake_nm_run "$d" "fm/nobranch1" "run-nobranch" running
+
+  out=$(run_hold "$d" hold alpha --mode stop --actor captain 2>&1) || rc=$?
+  [ "$rc" -ne 0 ] || fail "expected exit 1 while runs cannot be attributed"
+  assert_contains "$out" "validation-stopped: owned1 run=run-owned" "pipeline-owned parked run aborted"
+  assert_contains "$out" "validation-stopped: kept1 run=run-kept" "run on checked-out kept branch aborted"
+  assert_contains "$out" "validation-stopped: nobranch1 run=run-nobranch" "record without branch= still checked"
+  assert_contains "$out" "stop-failed: foreign1: active validation run run-unfetched" "unfetched head reported"
+  assert_contains "$out" "stop-failed: behind1: active validation run run-behind" "head behind worktree reported"
+  assert_contains "$out" "stop-failed: moved1: active validation run run-moved" "task-branch run reported"
+  assert_equals "parked" "$(cat "$d/nm-state/state.run-unfetched")" "unattributed run not aborted"
+
+  pass "stop aborts or reports every active run on a worker's branch"
+}
+
+test_stop_reports_missing_validation_cli_for_no_mistakes_tasks() {
+  local d out rc=0 tool dir
+  d=$(make_world no-cli)
+  add_stub_worker "$d" nm1 ship zsh
+  add_stub_worker "$d" pr1 ship zsh
+  sed 's/^mode=.*/mode=direct-PR/' "$d/alpha/state/pr1.meta" > "$d/pr1.meta"
+  mv "$d/pr1.meta" "$d/alpha/state/pr1.meta"
+  rm "$d/fakebin/no-mistakes"
+  mkdir "$d/sysbin"
+  local IFS=:
+  for dir in $PATH; do
+    for tool in "$dir"/*; do
+      [ -x "$tool" ] && [ "${tool##*/}" != no-mistakes ] && [ ! -e "$d/sysbin/${tool##*/}" ] || continue
+      ln -s "$tool" "$d/sysbin/${tool##*/}"
+    done
+  done
+  unset IFS
+
+  out=$(PATH="$d/sysbin" run_hold "$d" hold alpha --mode stop --actor captain 2>&1) || rc=$?
+  [ "$rc" -ne 0 ] || fail "expected exit 1 when validation state cannot be read"
+  assert_contains "$out" "stop-failed: nm1: could not read validation state" "no-mistakes task reported"
+  assert_not_contains "$out" "stop-failed: pr1:" "direct-PR task needs no validation CLI"
+
+  pass "stop reports a missing validation CLI only for no-mistakes tasks"
+}
+
 # 4. Partial worker exit failure + unreadable endpoint on repeat (review-5)
 test_stop_partial_failure_and_unreadable_endpoint_on_repeat() {
   local d out rc=0 json set_at
@@ -642,6 +710,8 @@ fm_test_run \
   test_finish_hold_leaves_workers_and_validations_alone \
   test_stop_aborts_own_running_and_parked_runs_not_sibling_and_resume_lists \
   test_validation_abort_failure_and_unreadable_state_retry \
+  test_stop_never_skips_an_active_run_on_the_worker_branch \
+  test_stop_reports_missing_validation_cli_for_no_mistakes_tasks \
   test_stop_partial_failure_and_unreadable_endpoint_on_repeat \
   test_stop_waits_for_inflight_spawn \
   test_remote_mate_refused \

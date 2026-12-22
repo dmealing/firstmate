@@ -754,11 +754,9 @@ fm_nm_abort_and_confirm_run() {  # <worktree> <run-id> <timeout-secs>
 # Attribute an `axi status` output <out> to <worktree>'s own branch and head.
 # <scope> is `parked` (teardown Fix 1: parked at a gate only) or `active`
 # (estate-hold stop: any active run, executing or parked).
-# Optional <expected-branch> enforces an exact match with the task record's
-# branch in addition to the worktree's checked-out branch.
 # Sets FM_NM_OWN_RUN_ID and FM_NM_OWN_RUN_STATUS on match and returns 0.
-fm_nm_status_is_own_run() {  # <worktree> <axi-status-output> <parked|active> [timeout-secs] [runs-limit] [expected-branch]
-  local wt=$1 out=$2 scope=$3 timeout_secs=${4:-10} runs_limit=${5:-200} expected_branch=${6:-}
+fm_nm_status_is_own_run() {  # <worktree> <axi-status-output> <parked|active> [timeout-secs] [runs-limit]
+  local wt=$1 out=$2 scope=$3 timeout_secs=${4:-10} runs_limit=${5:-200}
   local branch run_id run_branch run_head status outcome awaiting has_gate ledger
   # shellcheck disable=SC2034 # Output globals read by sourcing callers.
   FM_NM_OWN_RUN_ID=
@@ -766,7 +764,6 @@ fm_nm_status_is_own_run() {  # <worktree> <axi-status-output> <parked|active> [t
   FM_NM_OWN_RUN_STATUS=
   branch=$(git -C "$wt" symbolic-ref --quiet --short HEAD 2>/dev/null) || return 1
   [ -n "$branch" ] || return 1
-  [ -z "$expected_branch" ] || [ "$branch" = "$expected_branch" ] || return 1
   [ -n "$out" ] || return 1
   run_id=$(fm_nm_strip_quotes "$(fm_nm_field "$out" id)")
   [ -n "$run_id" ] || return 1
@@ -786,7 +783,8 @@ fm_nm_status_is_own_run() {  # <worktree> <axi-status-output> <parked|active> [t
     esac
   fi
   if ! fm_nm_head_matches_worktree "$wt" "$run_head"; then
-    if [ "$scope" = active ] && fm_nm_run_is_executing "$out"; then
+    if [ "$scope" = active ] \
+      && { fm_nm_run_is_executing "$out" || fm_nm_run_is_pipeline_owned_active "$out"; }; then
       :
     else
       [ -n "$run_head" ] || return 1
@@ -810,22 +808,22 @@ fm_nm_status_is_own_run() {  # <worktree> <axi-status-output> <parked|active> [t
   return 0
 }
 
-# Query <worktree> for an active no-mistakes run owned by (<worktree>,
-# <expected-branch>).
+# Query <worktree> for an active no-mistakes run on its checked-out branch or on
+# <task-branch>, the task record's branch (may be empty).
 # Returns:
 #   0  active own run found; sets FM_NM_OWN_RUN_ID and FM_NM_OWN_RUN_STATUS
-#   1  no active own run (not initialized, no runs, terminal, or another branch)
-#   2  run state could not be read; sets FM_NM_OWN_RUN_ERROR
-fm_nm_query_own_active_run() {  # <worktree> <expected-branch> [timeout-secs] [runs-limit]
-  local wt=$1 expected_branch=$2 timeout_secs=${3:-10} runs_limit=${4:-200}
-  local out rc=0 err_msg run_id run_branch status outcome
+#   1  no active run on either branch (not initialized, no runs, terminal, or another branch)
+#   2  run state could not be read, or an active run on either branch cannot be
+#      attributed to this worktree; sets FM_NM_OWN_RUN_ERROR
+fm_nm_query_own_active_run() {  # <worktree> <task-branch> [timeout-secs] [runs-limit]
+  local wt=$1 task_branch=$2 timeout_secs=${3:-10} runs_limit=${4:-200}
+  local out rc=0 err_msg run_id run_branch branch
   # shellcheck disable=SC2034 # Output globals read by sourcing callers.
   FM_NM_OWN_RUN_ID=
   # shellcheck disable=SC2034 # Output globals read by sourcing callers.
   FM_NM_OWN_RUN_STATUS=
   # shellcheck disable=SC2034 # Output globals read by sourcing callers.
   FM_NM_OWN_RUN_ERROR=
-  command -v no-mistakes >/dev/null 2>&1 || return 1
   if [ -z "$wt" ] || [ ! -d "$wt" ]; then
     # shellcheck disable=SC2034 # Output globals read by sourcing callers.
     FM_NM_OWN_RUN_ERROR="worktree '${wt:-missing}' is unavailable; cannot inspect validation state"
@@ -847,20 +845,16 @@ fm_nm_query_own_active_run() {  # <worktree> <expected-branch> [timeout-secs] [r
     run_id=$(fm_nm_strip_quotes "$(fm_nm_field "$out" id)")
     [ -n "$run_id" ] || return 1
   fi
-  run_branch=$(fm_nm_strip_quotes "$(fm_nm_field "$out" branch)")
-  run_id=$(fm_nm_strip_quotes "$(fm_nm_field "$out" id)")
-  status=$(fm_nm_strip_quotes "$(fm_nm_field "$out" status)")
-  outcome=$(fm_nm_strip_quotes "$(fm_nm_field "$out" outcome)")
-  if [ -n "$expected_branch" ] && [ "$run_branch" = "$expected_branch" ] \
-    && [ -z "$outcome" ] && fm_nm_run_is_active "$out"; then
-    if [ -z "$run_id" ] || [ -z "$status" ]; then
-      # shellcheck disable=SC2034 # Output globals read by sourcing callers.
-      FM_NM_OWN_RUN_ERROR="active validation run for branch $expected_branch is missing id or status"
-      return 2
-    fi
-  fi
-  if fm_nm_status_is_own_run "$wt" "$out" active "$timeout_secs" "$runs_limit" "$expected_branch"; then
+  if fm_nm_status_is_own_run "$wt" "$out" active "$timeout_secs" "$runs_limit"; then
     return 0
   fi
-  return 1
+  run_branch=$(fm_nm_strip_quotes "$(fm_nm_field "$out" branch)")
+  [ -n "$run_branch" ] || return 1
+  branch=$(git -C "$wt" symbolic-ref --quiet --short HEAD 2>/dev/null) || branch=
+  [ "$run_branch" = "$branch" ] || [ "$run_branch" = "$task_branch" ] || return 1
+  fm_nm_run_is_active "$out" || return 1
+  run_id=$(fm_nm_strip_quotes "$(fm_nm_field "$out" id)")
+  # shellcheck disable=SC2034 # Output globals read by sourcing callers.
+  FM_NM_OWN_RUN_ERROR="active validation run ${run_id:-unknown} on branch $run_branch could not be attributed to this worktree"
+  return 2
 }

@@ -30,7 +30,9 @@
 #                     stay recoverable. Any worker, in-flight spawn, or
 #                     validation run that cannot be stopped or read is reported
 #                     by name (and run id when known); the hold still stands
-#                     and this command exits 1.
+#                     and this command exits 1. An active run on the worker's
+#                     branch that cannot be attributed to its worktree is
+#                     reported that way, not aborted.
 #
 # The second mate's own session stays up in both modes so it can still be
 # talked to. Repeating hold --mode stop re-runs over the full ship/scout task
@@ -326,7 +328,7 @@ cmd_status() {
 cmd_hold() {
   local mate='' mode=finish actor='' reason='' has_reason=0 json=0
   local prev_rc=0 prev_stopped_json='[]' prev_stopped_val_json='[]' changed_from=''
-  local set_at set_at_epoch meta task_id task_ids='' kind wt branch ctrl_out ctrl_err_file ctrl_rc err_line
+  local set_at set_at_epoch meta task_id task_ids='' kind task_mode wt branch ctrl_out ctrl_err_file ctrl_rc err_line
   local stopped_json stopped_val_json newly_stopped_json='[]' newly_stopped_val_json='[]' failed_json='[]'
   local failed_count=0 newly_stopped_count=0 newly_stopped_val_count=0 retry=0 changed=true val_rc
   while [ "$#" -gt 0 ]; do
@@ -479,50 +481,50 @@ cmd_hold() {
     # stopped. Never delete, reset, or stash; commits stay recoverable.
     meta="$MATE_STATE/$task_id.meta"
     kind=$(fm_meta_get "$meta" kind)
-    if [ -z "$kind" ] || [ "$kind" = ship ]; then
+    task_mode=$(fm_meta_get "$meta" mode)
+    if { [ -z "$kind" ] || [ "$kind" = ship ]; } \
+      && { [ "${task_mode:-no-mistakes}" = no-mistakes ] || command -v no-mistakes >/dev/null 2>&1; }; then
       branch=$(fm_meta_get "$meta" branch)
       wt=$(fm_meta_get "$meta" worktree)
-      if [ -n "$branch" ]; then
-        val_rc=0
-        FM_HOME="$MATE_HOME" FM_CONFIG_OVERRIDE="$MATE_HOME/config" \
-          fm_nm_query_own_active_run "$wt" "$branch" "$NM_TIMEOUT" "$NM_RUNS_LIMIT" || val_rc=$?
-        if [ "$val_rc" -eq 0 ]; then
-          if FM_HOME="$MATE_HOME" FM_CONFIG_OVERRIDE="$MATE_HOME/config" \
-            fm_nm_abort_and_confirm_run "$wt" "$FM_NM_OWN_RUN_ID" "$NM_TIMEOUT"; then
-            newly_stopped_val_count=$((newly_stopped_val_count + 1))
-            newly_stopped_val_json=$(jq -cn --argjson list "$newly_stopped_val_json" \
-              --arg task "$task_id" --arg run "$FM_NM_OWN_RUN_ID" \
-              '$list + [{task:$task, run_id:$run}]')
-            stopped_val_json=$(jq -cn --argjson list "$stopped_val_json" \
-              --arg task "$task_id" --arg run "$FM_NM_OWN_RUN_ID" \
-              '($list + [{task:$task, run_id:$run}]) | unique_by([.task, .run_id])')
-            fm_estate_hold_write "$MATE_STATE" "$mode" "$actor" "$set_at" "$set_at_epoch" \
-              "$has_reason" "$reason" "$stopped_json" "$stopped_val_json" || {
-              release_mate_lock
-              die "$FM_ESTATE_HOLD_ERROR"
-            }
-            if [ "$json" -eq 0 ]; then
-              printf 'validation-stopped: %s run=%s\n' "$task_id" "$FM_NM_OWN_RUN_ID"
-            fi
-          else
-            failed_count=$((failed_count + 1))
-            err_line="validation run $FM_NM_OWN_RUN_ID could not be aborted or confirmed stopped"
-            failed_json=$(jq -cn --argjson list "$failed_json" \
-              --arg id "$task_id" --arg run "$FM_NM_OWN_RUN_ID" --arg err "$err_line" \
-              '$list + [{task:$id, run_id:$run, error:$err}]')
-            if [ "$json" -eq 0 ]; then
-              printf 'stop-failed: %s run=%s: %s\n' "$task_id" "$FM_NM_OWN_RUN_ID" "$err_line" >&2
-            fi
-          fi
-        elif [ "$val_rc" -eq 2 ]; then
-          failed_count=$((failed_count + 1))
-          err_line=${FM_NM_OWN_RUN_ERROR:-could not read validation state}
-          failed_json=$(jq -cn --argjson list "$failed_json" \
-            --arg id "$task_id" --arg err "$err_line" \
-            '$list + [{task:$id, run_id:null, error:$err}]')
+      val_rc=0
+      FM_HOME="$MATE_HOME" FM_CONFIG_OVERRIDE="$MATE_HOME/config" \
+        fm_nm_query_own_active_run "$wt" "$branch" "$NM_TIMEOUT" "$NM_RUNS_LIMIT" || val_rc=$?
+      if [ "$val_rc" -eq 0 ]; then
+        if FM_HOME="$MATE_HOME" FM_CONFIG_OVERRIDE="$MATE_HOME/config" \
+          fm_nm_abort_and_confirm_run "$wt" "$FM_NM_OWN_RUN_ID" "$NM_TIMEOUT"; then
+          newly_stopped_val_count=$((newly_stopped_val_count + 1))
+          newly_stopped_val_json=$(jq -cn --argjson list "$newly_stopped_val_json" \
+            --arg task "$task_id" --arg run "$FM_NM_OWN_RUN_ID" \
+            '$list + [{task:$task, run_id:$run}]')
+          stopped_val_json=$(jq -cn --argjson list "$stopped_val_json" \
+            --arg task "$task_id" --arg run "$FM_NM_OWN_RUN_ID" \
+            '($list + [{task:$task, run_id:$run}]) | unique_by([.task, .run_id])')
+          fm_estate_hold_write "$MATE_STATE" "$mode" "$actor" "$set_at" "$set_at_epoch" \
+            "$has_reason" "$reason" "$stopped_json" "$stopped_val_json" || {
+            release_mate_lock
+            die "$FM_ESTATE_HOLD_ERROR"
+          }
           if [ "$json" -eq 0 ]; then
-            printf 'stop-failed: %s: %s\n' "$task_id" "$err_line" >&2
+            printf 'validation-stopped: %s run=%s\n' "$task_id" "$FM_NM_OWN_RUN_ID"
           fi
+        else
+          failed_count=$((failed_count + 1))
+          err_line="validation run $FM_NM_OWN_RUN_ID could not be aborted or confirmed stopped"
+          failed_json=$(jq -cn --argjson list "$failed_json" \
+            --arg id "$task_id" --arg run "$FM_NM_OWN_RUN_ID" --arg err "$err_line" \
+            '$list + [{task:$id, run_id:$run, error:$err}]')
+          if [ "$json" -eq 0 ]; then
+            printf 'stop-failed: %s run=%s: %s\n' "$task_id" "$FM_NM_OWN_RUN_ID" "$err_line" >&2
+          fi
+        fi
+      elif [ "$val_rc" -eq 2 ]; then
+        failed_count=$((failed_count + 1))
+        err_line=${FM_NM_OWN_RUN_ERROR:-could not read validation state}
+        failed_json=$(jq -cn --argjson list "$failed_json" \
+          --arg id "$task_id" --arg err "$err_line" \
+          '$list + [{task:$id, run_id:null, error:$err}]')
+        if [ "$json" -eq 0 ]; then
+          printf 'stop-failed: %s: %s\n' "$task_id" "$err_line" >&2
         fi
       fi
     fi
