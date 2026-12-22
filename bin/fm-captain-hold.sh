@@ -23,7 +23,7 @@
 #   fm-captain-hold.sh hold <task-id> --reason <reason> \
 #     [--title <title>] [--repo <repo>] [--origin <origin-id>] [--until YYYY-MM-DD] \
 #     [--needs decision|action] [--option <text>]... [--recommend <text>] [--new-question] \
-#     [--document <type>:<label>=<path-or-url>]...
+#     [--document <type>:<label>=<path-or-url>]... [--separate-question] [--check]
 #   fm-captain-hold.sh ready <task-id>
 #   fm-captain-hold.sh answer <task-id> --decision-file <path> [--release]
 #   fm-captain-hold.sh defer <task-id> --until YYYY-MM-DD
@@ -80,10 +80,13 @@
 # 10). It takes the form `firstmate-quarterdeck add --document` takes: the type is
 # markdown, pdf, image, video, or webpage, and the source is a file or an http(s)
 # URL. A file is recorded by its absolute path and must exist under this home's
-# data/, the only place the page serves files from. A hold whose
-# reason, options, consequences, or recommendation name a local picture file, by
-# path or by bare name, is refused unless it carries an image document, because the
-# captain cannot open a file name; the refusal prints the command to run.
+# data/, the only place the page serves files from. Every local picture file the
+# reason, options, consequences, or recommendation name, by path or by bare name,
+# must match the file name or the label of an attached image document, one kept
+# from an earlier hold included, because the captain cannot open a file name.
+# Otherwise the hold is refused, naming each unmatched picture and printing the
+# command to run. Named pictures that share a file name are told apart by their
+# folder, as in before-home.png and after-home.png.
 # Repeating an active hold without one of these flags keeps the recorded value, and
 # passing one replaces only that value; a new hold lifecycle starts without them.
 # `--recommend` records one `Recommendation: <text>` line in the same header,
@@ -101,8 +104,15 @@
 # a task that is not already held for the captain but already records a captain
 # resolution is refused, printing the newest recorded answer, unless
 # `--new-question` says this is a genuinely new question; this keeps a sweep
-# from re-marking an answered call. The same flag publishes the hold to
+# from re-marking an answered call. The same flag file publishes the hold to
 # Quarterdeck after it is recorded (docs/quarterdeck.md owns that contract).
+# One question gets one card: a new captain hold with `--origin` exits 3 without
+# writing while another open captain call records the same origin, and names that
+# call as `already asked: <task>`; the check and the write share one lock.
+# `--separate-question` says this is a genuinely different question. Only the
+# recorded origins are compared, never the words.
+# `--check` stops after the checks that need no backlog, picture names included,
+# and writes nothing.
 #
 # `defer` moves only the date of an open captain call: the hold-set stamp, the
 # body, the reason, and any PR settlement policy stay as they are.
@@ -405,7 +415,9 @@ CAPTAIN_META_LOCK=
 CAPTAIN_META_LOCK_HELD=0
 CAPTAIN_CONTROL_LOCK=
 CAPTAIN_CONTROL_LOCK_HELD=0
+CAPTAIN_ORIGIN_LOCK=
 captain_hold_cleanup() {
+  release_origin_lock
   if [ "$CAPTAIN_META_LOCK_HELD" = 1 ]; then
     fm_lock_release "$CAPTAIN_META_LOCK" || true
     CAPTAIN_META_LOCK_HELD=0
@@ -444,6 +456,17 @@ validate_one_line() {  # <label> <value>
   case "$value" in
     *$'\n'*|*$'\r'*) fail "$label must be one line" ;;
   esac
+}
+
+# One lock for every new hold that declares an origin, so two of them cannot both
+# find no other question. Taken before a task's control lock, never after it.
+acquire_origin_lock() {
+  fm_lock_acquire_wait "$STATE/.hold-origin.lock"
+  CAPTAIN_ORIGIN_LOCK="$STATE/.hold-origin.lock"
+}
+release_origin_lock() {
+  [ -z "$CAPTAIN_ORIGIN_LOCK" ] || fm_lock_release "$CAPTAIN_ORIGIN_LOCK" || true
+  CAPTAIN_ORIGIN_LOCK=
 }
 
 acquire_task_control_lock() {  # <task-id>
@@ -1267,14 +1290,6 @@ local_pictures() {  # <text>
     low ~ /[^\/]\.(png|jpe?g|gif|webp|svg|bmp|avif|heic|tiff?)$/ { sub(/^[^\/~.]*=/, "", word); if (!seen[word]++) print word }'
 }
 
-# The `Captain hold documents:` JSON of the question a body now carries, if any.
-recorded_documents() {  # <shown-body>
-  local body
-  body=$(decode_shown_value "$1") || return 1
-  printf '%s\n' "$body" | awk '/^Resolution recorded by fm-(captain|decision)-hold[.]$/ { exit }
-    sub(/^Captain hold documents: /, "") { print; exit }'
-}
-
 shell_word() {  # <text>
   case "$1" in
     ''|*[!A-Za-z0-9_./:=-]*) printf "'%s'" "$(printf '%s' "$1" | sed "s/'/'\\\\''/g")" ;;
@@ -1282,17 +1297,73 @@ shell_word() {  # <text>
   esac
 }
 
-# Refuse a question that names local pictures and attaches none, printing the
-# same command with a --document for each of them.
-refuse_unattached_pictures() {  # <pictures> <hold args...>
-  local pictures=$1 command='bin/fm-captain-hold.sh hold' word picture label source
-  shift
+# Print each picture that no attached image document shows, one JSON object a
+# line: {picture, name, tag}, with a file name and a label to attach it under
+# that no other named picture shares.
+unmatched_pictures() {  # <pictures> <documents-json-or-empty>
+  jq -cn --arg pictures "$1" --argjson documents "${2:-[]}" '
+    def base: split("/") | last;
+    def stem: sub("[.][^.]*$"; "");
+    def clean: sub("^[Ff][Ii][Ll][Ee]://(localhost)?"; "");
+    def shared(f): group_by(f) | map(select(length > 1)[]);
+    [$documents[] | select(startswith("image:")) | .[6:]
+      | {tag: (split("=")[0] | ascii_downcase), source: (split("=")[1:] | join("=") | clean)}] as $images
+    | [$pictures | split("\n")[] | select(. != "") | {picture: ., path: clean}] | unique_by(.path)
+    # A bare name beside a longer path to the same file is that file.
+    | . as $all | map(select(.path as $p | any($all[]; .path | endswith("/" + $p)) | not))
+    | (shared(.path | base | ascii_downcase) | map(.path)) as $clash
+    | map(.path as $p | .name = (if $clash | index($p)
+        then [$p | split("/")[] | select(test("^[.~]*$") | not)] | join("-") else $p | base end))
+    | (shared(.name | stem | ascii_downcase) | map(.name)) as $clash
+    | map(.name as $n | .tag = (if $clash | index($n) then $n else $n | stem end))
+    | .[] | . as $want | ([$want.name, $want.tag] | map(ascii_downcase)) as $words
+    | select(any($images[]; (.tag as $l | $words | index($l)) or .source == $want.path or (.source | endswith("/" + $want.path))
+        or (.source | base | ascii_downcase) == $words[0]) | not)
+    | {picture, name, tag}'
+}
+
+# Refuse a question that names local pictures no attached document shows,
+# printing the same command with a --document for each of them.
+refuse_unattached_pictures() {  # <pictures> <documents-json-or-empty> <kept-documents-json-or-empty> <hold args...>
+  local missing kept=$3 command='bin/fm-captain-hold.sh hold' word label name names
+  [ -n "$1" ] || return 0
+  missing=$(unmatched_pictures "$1" "${2:-$3}") || fail "could not compare the named pictures with the attached ones"
+  [ -n "$missing" ] || return 0
+  shift 3
   for word in "$@"; do command="$command $(shell_word "$word")"; done
-  while IFS= read -r picture; do
-    label=${picture##*/}
-    command="$command --document $(shell_word "image:${label%.*}=$DATA/$id/$label")"
-  done <<<"$pictures"
-  fail "the question names pictures the captain cannot open from a file name (${pictures//$'\n'/, }) and attaches none; copy each one to $DATA/$id/, then run: $command"
+  # Passing one document replaces the ones the hold keeps, so repeat those.
+  while IFS= read -r word; do
+    [ -z "$word" ] || command="$command --document $(shell_word "$word")"
+  done < <(jq -r '.[]' <<<"${kept:-[]}")
+  while IFS=$'\t' read -r label name; do
+    command="$command --document $(shell_word "image:$label=$DATA/$id/$name")"
+  done < <(jq -r '[.tag, .name] | join("\t")' <<<"$missing")
+  names=$(jq -rs 'map(.picture + (.name as $n | if .picture | endswith($n) then "" else " as " + $n end)) | join(", ")' <<<"$missing")
+  fail "the question names pictures it does not attach, and the captain cannot open a file name: $names. Copy each one to $DATA/$id/, then run: $command
+If you mean only the name and not the picture, reword the question without the file name."
+}
+
+# Refuse a second open question from <origin>, naming the first.
+refuse_same_origin() {  # <origin-identity> <task-id>
+  local records other task key=''
+  records=$(FM_HOME="$FM_HOME" FM_STATE_OVERRIDE="$STATE" FM_DATA_OVERRIDE="$DATA" FM_CONFIG_OVERRIDE="$CONFIG" \
+    "$SCRIPT_DIR/fm-fleet-snapshot.sh" --contribution-input 2>/dev/null) \
+    || fail "could not read the open captain calls to check for one from $1"
+  other=$(jq -c --arg o "$1" --arg id "$2" '[.backlog.records[] | select(.structured == true)
+        | select(.hold_kind == "captain" and .state != "done" and .id != $id)
+        | select(any(.body_lines[]?; . == "Captain hold origin: " + $o))][0] // empty' <<<"$records") \
+    || fail "could not read the open captain calls to check for one from $1"
+  [ -n "$other" ] || return 0
+  task=$(jq -r .id <<<"$other")
+  if quarterdeck_enabled; then
+    # shellcheck source=bin/fm-quarterdeck-lib.sh
+    key=$( . "$SCRIPT_DIR/fm-quarterdeck-lib.sh"
+      home=$(fm_quarterdeck_home_id "$FM_HOME" "$CONFIG") && generation=$(fm_quarterdeck_call_generation "$STATE" "$other") \
+        && fm_quarterdeck_key "$home" "$task" "$generation") || key=''
+  fi
+  printf 'fm-captain-hold: already asked: %s%s is an open captain call from the same origin %s. Add to it instead: repeat its hold with the fuller question. Pass --separate-question only for a genuinely different question.\n' \
+    "$task" "${key:+ ($key)}" "$1" >&2
+  exit 3
 }
 
 # Print one --document value with its file as an absolute path, or refuse it.
@@ -1329,7 +1400,7 @@ command_hold() {
   local id=${1:-} title='' reason='' repo='' origin='' until='' show state existing_title body='' hold_kind hold_set occurrence
   local existing_hold_kind='' existing_held='' preserve_hold_set=0 stored_reason original_body='' hold_status=0
   local needs='' new_question=0 options_given=0 options_json='' consequences_json='' option recorded recommend=''
-  local documents_json='' document pictures=''
+  local documents_json='' kept_documents='' document pictures='' separate=0 check=0 header
   local -a options=() documents=() asked=("$@")
   [ "$#" -ge 1 ] || { usage >&2; exit 2; }
   shift
@@ -1350,6 +1421,8 @@ command_hold() {
         ! is_blank "$recommend" || fail "--recommend must not be blank"
         ;;
       --new-question) new_question=1 ;;
+      --separate-question) separate=1 ;;
+      --check) check=1 ;;
       *) usage >&2; exit 2 ;;
     esac
     shift
@@ -1363,10 +1436,7 @@ command_hold() {
       documents_json=$(jq -c --arg d "$document" '. + [$d]' <<<"${documents_json:-[]}") || fail "could not encode the hold documents"
     done
   fi
-  case "$documents_json" in
-    *'"image:'*) ;;
-    *) pictures=$(local_pictures "$(printf '%s\n' "$reason" "$recommend" "${options[@]+"${options[@]}"}")") ;;
-  esac
+  pictures=$(local_pictures "$(printf '%s\n' "$reason" "$recommend" "${options[@]+"${options[@]}"}")")
   case "$needs" in
     ''|decision|action) : ;;
     *) fail "--needs must be decision or action: $needs" ;;
@@ -1403,6 +1473,11 @@ command_hold() {
     [0-9][0-9][0-9][0-9]-[0-9][0-9]-[0-9][0-9]T[0-9][0-9]:[0-9][0-9]:[0-9][0-9]Z) : ;;
     *) fail "FM_CAPTAIN_HOLD_NOW must be a UTC YYYY-MM-DDTHH:MM:SSZ timestamp" ;;
   esac
+  if [ "$check" = 1 ]; then
+    refuse_unattached_pictures "$pictures" "$documents_json" '' "${asked[@]}"
+    return 0
+  fi
+  [ -z "$origin" ] || acquire_origin_lock
   acquire_task_control_lock "$id"
   require_tasks_axi
   if task_show "$id"; then
@@ -1414,12 +1489,19 @@ command_hold() {
     existing_held=$(show_field_value "$show" held)
     if [ "$existing_hold_kind" = captain ] && [ "$existing_held" = yes ]; then
       preserve_hold_set=1
-      # A repeated hold keeps the pictures it already carries.
-      if [ -z "$documents_json" ]; then
-        case "$(recorded_documents "$(show_field "$show" body)")" in *'"image:'*) pictures='' ;; esac
-      fi
+      # A repeated hold keeps the words and documents it does not replace.
+      header=$(decode_shown_value "$(show_field "$show" body)" \
+        | awk '/^Resolution recorded by fm-(captain|decision)-hold[.]$/ { exit } { print }')
+      [ -n "$documents_json" ] || kept_documents=$(sed -n 's/^Captain hold documents: //p' <<<"$header" | head -1)
+      [ "$options_given" = 1 ] || pictures="$pictures
+$(local_pictures "$(sed -n 's/^Captain hold \(options\|consequences\): //p' <<<"$header")")"
+      [ -n "$recommend" ] || pictures="$pictures
+$(local_pictures "$(sed -n 's/^Recommendation: //p' <<<"$header")")"
+    elif [ -n "$origin" ] && [ "$separate" = 0 ]; then
+      origin=$(task_identity "$origin") || exit $?
+      refuse_same_origin "$origin" "$id"
     fi
-    [ -z "$pictures" ] || refuse_unattached_pictures "$pictures" "${asked[@]}"
+    refuse_unattached_pictures "$pictures" "$documents_json" "$kept_documents" "${asked[@]}"
     if [ "$existing_hold_kind" != captain ] && [ "$new_question" = 0 ] && quarterdeck_enabled \
       && body_has_resolution_record "$(show_field "$show" body)"; then
       recorded=$(newest_recorded_answer "$(show_field "$show" body)")
@@ -1434,7 +1516,11 @@ command_hold() {
       [ "$existing_title" = "$title" ] || fail "existing task $id has a different title"
     fi
   else
-    [ -z "$pictures" ] || refuse_unattached_pictures "$pictures" "${asked[@]}"
+    refuse_unattached_pictures "$pictures" "$documents_json" '' "${asked[@]}"
+    if [ -n "$origin" ] && [ "$separate" = 0 ]; then
+      origin=$(task_identity "$origin") || exit $?
+      refuse_same_origin "$origin" "$id"
+    fi
     if quarterdeck_enabled && [ -z "$needs" ] && [ "$options_given" = 0 ]; then
       fail "new captain hold on $id must declare what it asks with --needs decision|action or at least one --option; to pause work that asks nothing of the captain, use: fm-captain-hold.sh pause $id --reason ..."
     fi
@@ -1499,6 +1585,7 @@ command_hold() {
   if [ -n "$origin" ]; then
     write_hold_origin "$id" "$(show_field "$show" body)" "$origin" || exit $?
   fi
+  release_origin_lock
   task_show_or_fail "$id" "task $id disappeared while recording what it needs"
   write_hold_shape "$id" "$(show_field "$show" body)" "$needs" "$options_given" "$options_json" \
     "$consequences_json" "$preserve_hold_set" "$recommend" "$documents_json" || exit $?

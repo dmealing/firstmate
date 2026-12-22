@@ -5,7 +5,7 @@
 #   fm-quarterdeck.sh publish <task-id>
 #   fm-quarterdeck.sh settle <task-id> <occurrence>
 #   fm-quarterdeck.sh note <task-id>
-#   fm-quarterdeck.sh news <id> <title> < <body>
+#   fm-quarterdeck.sh news --asks-nothing <id> <title> < <body>
 #   fm-quarterdeck.sh sync
 #   fm-quarterdeck.sh serve
 #   fm-quarterdeck.sh listen [--start]
@@ -40,8 +40,11 @@
 #          line with `still open (checked <date>): <note>`.
 # news     Post one item that asks nothing, keyed fm-news:<home-id>:<id>, so a
 #          repeat of the same id updates it. It has no backlog record behind it,
-#          so sync never touches it. bin/fm-decision.sh calls this and keeps the
-#          words until this exits 0.
+#          so sync never touches it. The item has no answer buttons, so words
+#          that ask the captain for anything are a captain hold instead: without
+#          --asks-nothing, which declares they do not, this posts nothing, prints
+#          the hold command, and exits 1. bin/fm-decision.sh calls this and keeps
+#          the words until this exits 0.
 # sync     The completeness guarantee, run by the supervision cycle: make sure
 #          the answer listener is registered, publish every open captain call
 #          whose item changed or is missing from Quarterdeck, resolve every
@@ -736,7 +739,12 @@ cmd_result() {
   unlock_items
 }
 
-cmd_news() {  # <id> <title>, body on stdin
+cmd_news() {  # --asks-nothing <id> <title>, body on stdin
+  if [ "${1:-}" != --asks-nothing ]; then
+    die "a news item cannot collect an answer. If the words ask the captain for anything, run: bin/fm-captain-hold.sh hold <task-id> --title '<title>' --reason '<question>' --needs decision --option '<choice> => <consequence>' --option '<choice> => <consequence>' --recommend '<choice>'. If they ask nothing, repeat this with --asks-nothing before the id"
+  fi
+  shift
+  [ "$#" -eq 2 ] || usage
   case "$1" in ''|*[!A-Za-z0-9._-]*) usage ;; esac
   [ -n "$2" ] || usage
   home_identity
@@ -746,7 +754,7 @@ cmd_news() {  # <id> <title>, body on stdin
 }
 
 case "$COMMAND" in
-  news) [ "$#" -eq 2 ] || usage; cmd_news "$1" "$2" ;;
+  news) cmd_news "$@" ;;
   result) cmd_result "$@" ;;
   siblings) [ "$#" -eq 1 ] || usage; cmd_siblings "$1" ;;
   publish) [ "$#" -eq 1 ] || usage; publish_task "$1" ;;

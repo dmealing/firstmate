@@ -451,12 +451,54 @@ test_picture_paths_and_missing_documents_are_refused() {
     --reason "Is https://example.test/a,b.png the right look, yes/no?" >/dev/null || fail "a picture on the web was refused"
   mkdir -p "$home/data/pick-shot"
   : > "$home/data/pick-shot/option-1-desktop.png"
+  for name in option-1-phone option-2-desktop option-2-phone; do : > "$home/data/pick-shot/$name.png"; done
+  if out=$(captain "$home" hold pick-shot --title "Pick a shot" --needs decision --reason "$named" \
+    --document "image:Option 1=$home/data/pick-shot/option-1-desktop.png" 2>&1); then
+    fail "a question with one of its four pictures attached was accepted"
+  fi
+  assert_contains "$out" "file name: option-1-phone.png, option-2-desktop.png, option-2-phone.png." "the refusal does not name the pictures left out"
+  assert_contains "$out" "reword the question without the file name" "the refusal does not say what to do when only the name is meant"
   captain "$home" hold pick-shot --title "Pick a shot" --needs decision --reason "$named" \
-    --document "image:Option 1=$home/data/pick-shot/option-1-desktop.png" >/dev/null \
-    || fail "a question with its picture attached was refused"
+    --document "image:Option 1=$home/data/pick-shot/option-1-desktop.png" \
+    --document "image:option-1-phone=$home/data/pick-shot/option-1-phone.png" \
+    --document "image:option-2-desktop=$home/data/pick-shot/option-2-desktop.png" \
+    --document "image:Option-2-Phone.png=$home/data/pick-shot/option-2-desktop.png" >/dev/null \
+    || fail "a question with every picture attached, by file name or by label, was refused"
   captain "$home" hold pick-shot --reason "Is option-1-desktop.png the one?" >/dev/null \
     || fail "a repeated question that keeps its picture was refused"
-  pass "a picture path in a reason and a missing document are refused"
+  if out=$(captain "$home" hold pick-shot --reason "Is option-1-desktop.png or option-3.png the one?" 2>&1); then
+    fail "a reworded question that names a new picture was accepted"
+  fi
+  assert_contains "$out" "file name: option-3.png." "the refusal does not name only the new picture"
+  assert_contains "$out" "--document 'image:Option 1=" "the suggested command drops the pictures the question keeps"
+  pass "a picture a question names but does not attach, and a missing document, are refused"
+}
+
+# Two pictures with one file name are two pictures, and the command a refusal
+# prints must be accepted once the files are where it says.
+test_same_named_pictures_get_distinct_names() {
+  local home out names
+  home=$(page_home document-same-name)
+  if out=$(captain "$home" hold pick-page --title "Pick a page" --needs decision \
+    --reason "Is after/home.png better than before/home.png?" 2>&1); then fail "same-named pictures were accepted"; fi
+  names=$(printf '%s\n' "$out" | grep -oE "$home/data/pick-page/[A-Za-z0-9._-]+[.]png" | sort -u)
+  assert_equals 2 "$(printf '%s\n' "$names" | wc -l | tr -d ' ')" "the two pictures were given one name"
+  mkdir -p "$home/data/pick-page"
+  while IFS= read -r out; do : > "$out"; done <<<"$names"
+  out=$(captain "$home" hold pick-page --title "Pick a page" --needs decision \
+    --reason "Is after/home.png better than before/home.png?" 2>&1) && fail "same-named pictures were accepted unattached"
+  out=$(printf '%s\n' "$out" | sed -n 's/.*then run: bin\/fm-captain-hold.sh //p')
+  eval "captain \"\$home\" $out" >/dev/null || fail "the suggested command was refused"
+  pass "same-named pictures are told apart in the suggested command"
+}
+
+test_news_must_say_it_asks_nothing() {
+  local home out
+  home=$(page_home news-declares)
+  if out=$(printf 'Which one?\n' | quarterdeck "$home" news crash "Pick one" 2>&1); then fail "undeclared news was accepted"; fi
+  assert_contains "$out" "bin/fm-captain-hold.sh hold" "the refusal does not print the hold command"
+  [ -z "$(page_item "$home" fm-news:testhome:crash)" ] || fail "refused news was posted"
+  pass "news that does not say it asks nothing is refused"
 }
 
 # A home with a large backlog holds more records than one command-line
@@ -939,7 +981,7 @@ test_already_done_on_a_notice_asks_for_nothing() {
   for where in open closed; do
     home=$(page_home "notice-done-$where")
     [ "$where" = open ] || main=$(close_home "$home")
-    printf 'Body.\n' | FAKE_QUARTERDECK_CAPS=$caps quarterdeck "$home" news crash "Title" || fail "could not post the notice"
+    printf 'Body.\n' | FAKE_QUARTERDECK_CAPS=$caps quarterdeck "$home" news --asks-nothing crash "Title" || fail "could not post the notice"
     FAKE_QUARTERDECK_CAPS=$caps page_cli "$home" answer "$key" "Already done: restarted it" --action already_done
     rm -f -- "$home/state/.wake-queue"
     arm_listener "$home"
@@ -977,7 +1019,7 @@ check_drop_refused() {  # <home> <reason>
 }
 
 test_drop_is_refused_for_dependents_and_live_work() {
-  local home
+  local home key
   home=$(page_home drop-dependents)
   (cd "$home" && tasks-axi add drop-me "Build base" --kind ship --repo sample \
     && tasks-axi add needs-it "Build on top" --kind ship --repo sample --blocked-by drop-me) >/dev/null \
@@ -988,7 +1030,19 @@ test_drop_is_refused_for_dependents_and_live_work() {
   home=$(page_home drop-in-flight)
   (cd "$home" && tasks-axi add drop-me "Build it" --kind ship --repo sample && tasks-axi start drop-me) >/dev/null \
     || fail "could not start drop-me"
+  printf 'kind=ship\nproject=sample\n' > "$home/state/drop-me.meta"
   check_drop_refused "$home" "This work is in flight; stop it first, or park it instead"
+
+  # Marked in flight, but no worker was ever recorded: nothing to stop.
+  home=$(page_home drop-no-worker)
+  (cd "$home" && tasks-axi add drop-me "Build it" --kind ship --repo sample && tasks-axi start drop-me) >/dev/null \
+    || fail "could not start drop-me"
+  captain "$home" hold drop-me --reason "captain must say whether to keep it" --needs decision >/dev/null || fail "hold failed"
+  key=fm:testhome:drop-me:1:$STAMP
+  FAKE_QUARTERDECK_ACTION=drop page_cli "$home" answer "$key" "not needed"
+  arm_listener "$home"
+  run_listener_once "$home" quarterdeck-testhome >/dev/null
+  assert_contains "$(tasks_in "$home" show drop-me --full)" "state: done" "Drop did not close an item with no worker record"
 
   home=$(page_home drop-pr)
   (cd "$home" && tasks-axi add drop-me "Build it" --kind ship --repo sample \
@@ -1623,7 +1677,7 @@ test_a_closed_homes_notice_reply_is_handed_over_once() {
   local home main caps="wait response result-text" key=fm-news:testhome:crash
   home=$(page_home closed-notice)
   main=$(close_home "$home")
-  printf 'Body.\n' | FAKE_QUARTERDECK_CAPS=$caps quarterdeck "$home" news crash "Title" || fail "could not post the notice"
+  printf 'Body.\n' | FAKE_QUARTERDECK_CAPS=$caps quarterdeck "$home" news --asks-nothing crash "Title" || fail "could not post the notice"
   FAKE_QUARTERDECK_CAPS=$caps page_cli "$home" answer "$key" "Fix it"
   cp "$home/fakebin/firstmate-quarterdeck" "$home/page-command"
   cat > "$home/fakebin/firstmate-quarterdeck" <<SH
@@ -1652,7 +1706,7 @@ test_what_the_captain_does_on_a_notice_reaches_firstmate() {
     caps="wait response result-text"
     home=$(page_home "notices${arrives:-0}")
     for id in crash later check other; do
-      printf 'Body of %s.\n' "$id" | FAKE_QUARTERDECK_CAPS=$caps quarterdeck "$home" news "$id" "Title of $id" \
+      printf 'Body of %s.\n' "$id" | FAKE_QUARTERDECK_CAPS=$caps quarterdeck "$home" news --asks-nothing "$id" "Title of $id" \
         || fail "could not post the notice $id"
     done
     printf 'Not ours.\n' | page_env "$home" "$home/fakebin/firstmate-quarterdeck" add fm-news:otherhome:x \
@@ -1765,7 +1819,7 @@ test_a_relayed_secondmate_question_stays_one_item() {
 test_a_notice_reply_is_kept_until_it_is_handed_over() {
   local home caps="wait response result-text" key=fm-news:testhome:crash
   home=$(page_home notice-retry)
-  printf 'Body.\n' | FAKE_QUARTERDECK_CAPS=$caps quarterdeck "$home" news crash "Title" || fail "could not post the notice"
+  printf 'Body.\n' | FAKE_QUARTERDECK_CAPS=$caps quarterdeck "$home" news --asks-nothing crash "Title" || fail "could not post the notice"
   FAKE_QUARTERDECK_CAPS=$caps page_cli "$home" answer "$key" "Fix it"
   # A file where the inbox directory belongs: the note cannot be written.
   : > "$home/state/inbox"
@@ -2343,7 +2397,7 @@ test_legacy_command_and_library_wrappers() {
   assert_equals "http://127.0.0.1:4999/" "$out" "fm-attention.sh url returned wrong value: $out"
   printf 'Wrapper news body.\n' | page_env "$home" env PATH="$home/fakebin:$PATH" FM_HOME="$home" \
     FM_STATE_OVERRIDE="$home/state" FM_DATA_OVERRIDE="$home/data" FM_CONFIG_OVERRIDE="$home/config" \
-    "$ROOT/bin/fm-attention.sh" news wrap-news "Wrap news" || fail "fm-attention.sh news failed"
+    "$ROOT/bin/fm-attention.sh" news --asks-nothing wrap-news "Wrap news" || fail "fm-attention.sh news failed"
   assert_equals "Wrap news" "$(jq -r '.title' <<<"$(page_item "$home" "fm-news:testhome:wrap-news")")" \
     "fm-attention.sh news did not publish"
   page_env "$home" env PATH="$home/fakebin:$PATH" FM_HOME="$home" FM_STATE_OVERRIDE="$home/state" \
@@ -2469,6 +2523,8 @@ test_flag_absent_touches_nothing
 test_hold_publishes_an_item_with_context
 test_documents_reach_the_page_and_stay
 test_picture_paths_and_missing_documents_are_refused
+test_same_named_pictures_get_distinct_names
+test_news_must_say_it_asks_nothing
 test_large_backlog_still_publishes
 test_sparse_call_says_no_more_context
 test_action_kind_and_capabilities

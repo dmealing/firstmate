@@ -87,7 +87,8 @@ It lists this home's Quarterdeck keys once, publishes every open captain call wh
 A failure to reach Quarterdeck is reported and never changes the backlog; the next sync retries it.
 Per-key records live under `state/quarterdeck/items/`; any legacy records under `state/attention/items/` are moved there automatically under lock.
 
-`bin/fm-quarterdeck.sh news` posts an item of kind `info` that asks nothing, keyed `fm-news:<home-id>:<id>`.
+`bin/fm-quarterdeck.sh news --asks-nothing` posts an item of kind `info`, which has no answer buttons, keyed `fm-news:<home-id>:<id>`.
+Without that flag it posts nothing and prints the hold command that asks a question instead.
 It is how the opt-in [dispatcher](dispatcher.md) tells the captain something; `sync` leaves these items alone, and posting the same id again changes the item instead of adding one.
 
 When a task is cleaned up, `bin/fm-teardown.sh` raises one `check: hold-sibling <id>` notification for each open captain call whose recorded origin is that task, so a call its finished work left behind is re-checked instead of lingering.
@@ -136,7 +137,7 @@ The listener sets that priority through `bin/fm-tasks-axi.sh update --priority` 
 Recording the release retires the item, so a priority that could not be set is not retried; the result line says so, and a `quarterdeck-priority` check wake names the task and the owed priority for firstmate to set by hand.
 
 Drop records the call as finished work, so it never closes work another task depends on or work that is still live.
-It is refused while another open task is blocked by this one, while the task is in flight, or while it has a pull request: a PR link on its backlog row, or a `pr=` in its task record.
+It is refused while another open task is blocked by this one, while the task is in flight with a worker record, or while it has a pull request: a PR link on its backlog row, or a `pr=` in its task record.
 A refused Drop leaves the task held and is not retried; the result line names the reason, for example "Another task depends on this (b-task); park it instead", and the captain can answer again.
 
 An answer or snooze on an item whose task now carries a newer captain call is not applied, and the next sync retires that item.

@@ -86,7 +86,8 @@
 #            firstmate as a check wake to set by hand, because the recorded
 #            release has already retired the item. Drop is refused, leaving the
 #            call held and not retried, while another open task is blocked by
-#            this one, while the task is in flight, or while it has a pull
+#            this one, while the task is in flight with a worker record
+#            (state/<task>.meta), or while it has a pull
 #            request (a PR link on its backlog row or a `pr=` in its task
 #            record); the result line names the reason. "Not sure I ever want
 #            this" runs `fm-captain-hold.sh park`. "Check if still open"
@@ -643,7 +644,8 @@ refusal_reason() {  # <stderr-text>
 
 # Why Drop must not close this task, as one line Quarterdeck shows, or nothing
 # when it may. Drop records the call as finished work, so it is refused while
-# another open task waits on this one or while live work could still land.
+# another open task waits on this one or while live work could still land. An item
+# marked in flight with no worker record has no live work.
 # Exit 2 when the backlog cannot be read.
 drop_refusal() {  # <task>
   local task=$1 records record dependents pr=''
@@ -654,7 +656,7 @@ drop_refusal() {  # <task>
       and ((.blocked_by_ids // []) | index($id) != null)) | .id] | join(", ")' <<<"$records" 2>/dev/null) || return 2
   if [ -n "$dependents" ]; then
     printf 'Another task depends on this (%s); park it instead\n' "$dependents"
-  elif [ "$(jq -r '.state // ""' <<<"$record")" = in_flight ]; then
+  elif [ "$(jq -r '.state // ""' <<<"$record")" = in_flight ] && [ -f "$STATE/$task.meta" ]; then
     printf 'This work is in flight; stop it first, or park it instead\n'
   else
     pr=$(jq -r '.pr_url // ""' <<<"$record")

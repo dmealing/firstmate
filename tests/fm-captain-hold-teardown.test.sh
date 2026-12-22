@@ -1772,7 +1772,7 @@ SH
         if [ "$phase" = active ] || [ "$failure" = write ]; then
           assert_contains "$shown" 'held: yes' "an origin $failure failure lost the successful hold"
         else
-          assert_contains "$shown" 'held: no' "$phase $timing origin $failure failure left the task held"
+          assert_not_contains "$shown" 'held: yes' "$phase $timing origin $failure failure left the task held"
         fi
         if [ "$phase" != new ]; then
           assert_contains "$shown" 'Captain hold origin: origin-a' \
@@ -1972,7 +1972,7 @@ test_historical_self_inventory_has_workable_repair() {
     || fail "could not create the historical origin"
   write_origin_meta "$home" "$origin"
   for out in "$keep" "$replacement"; do
-    run_captain "$home" hold "$out" --title "Call $out" --reason "Choose" --origin "$origin" >/dev/null \
+    run_captain "$home" hold "$out" --title "Call $out" --reason "Choose" --origin "$origin" --separate-question >/dev/null \
       || fail "could not create $out"
   done
   meta="$home/state/$origin.meta"

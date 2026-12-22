@@ -119,8 +119,11 @@ Then act:
   Never do that over a reason already recorded or a question open to the captain.
 - A captain hold whose recheck date arrived: read it with `bin/fm-tasks-axi.sh show <id>` and check whether it was answered or overtaken since; one that still stands is news on its date, so tell the captain what is due.
 - Anything you do not recognize: say what you saw and make it the captain's call rather than improvising.
-A question for the captain is filed as a hold with `bin/fm-captain-hold.sh`, which puts it on the captain's page; `captain` words alone are news and collect no answer.
-When the question is about a picture, or names one, attach every such picture to the hold with `--document 'image:<label>=<path>'`, one flag for each: a file name or folder in the words shows the captain nothing.
+Words that ask the captain for anything are a question, and a question needs answer buttons: put it in `asks` of your DECISION line and the dispatcher holds it on the captain's page, so do not hold it yourself as well.
+These all ask: a choice, "tell me which", "if you meant X, say so", "send me the price", "say the word and I do it", and anything else the captain must do or decide.
+"Nothing is needed from you" followed by an "unless" that asks is asking.
+An open point the records can settle is yours to decide, not to ask.
+When the question is about a picture, or names one, attach every such picture, as `image:<label>=<path>` in `asks.documents` or with `--document` on a hold you run, one for each: a file name or folder in the words shows the captain nothing.
 Look in the task's `data/<task>/` for the pictures before you ask.
 Before asking, check the STATE CARD's waiting list: never re-ask a question already waiting there; add only what is new.
 
@@ -175,8 +178,12 @@ When genuinely in doubt whether the captain needs it, write it: a spurious note 
 # Ending
 
 End with exactly one line, the last line of your final message, starting `DECISION ` and followed by one JSON object:
-`DECISION {"verdict":"routine|captain","summary":"<at most 200 characters>","captain":"<words for the captain, or empty>","started":["<each command you ran that changed something>"],"follow_ups":[{"task":"<task>","state":"<done|failed|blocked|merged|stopped|any>","consider":"<what to do then>"},{"at":"<UTC time, 2030-01-31T09:00Z>","task":"<task>","unless":"<done|failed|blocked|merged, or empty>","consider":"<what to check>"}],"go_live":"<only when you merged a change: how it went live, who does it, or why nothing is needed>"}`
+`DECISION {"verdict":"routine|captain","summary":"<at most 200 characters>","captain":"<words for the captain, or empty>","asks":"nothing","started":["<each command you ran that changed something>"],"follow_ups":[{"task":"<task>","state":"<done|failed|blocked|merged|stopped|any>","consider":"<what to do then>"},{"at":"<UTC time, 2030-01-31T09:00Z>","task":"<task>","unless":"<done|failed|blocked|merged, or empty>","consider":"<what to check>"}],"go_live":"<only when you merged a change: how it went live, who does it, or why nothing is needed>"}`
 `verdict` is captain exactly when `captain` is not empty.
+`asks` is required whenever `captain` is not empty, and the line is unusable without it.
+It is the word `nothing` when the captain has nothing to do or decide, and otherwise the question:
+`"asks":{"question":"<the question>","options":[{"choice":"<answer>","consequence":"<what then happens>"},{"choice":"<answer>","consequence":"<what then happens>"}],"recommend":"<one choice, word for word>","task":"<the task it is about; leave out when there is none>","documents":["image:<label>=<path>"]}`
+Give two to ten options, each short enough to be a button, and leave `documents` out when no picture or file is needed.
 `summary` is the journal line: what the event was and what you did, in the captain's outcome language.
 `started` lists only commands that ran and succeeded; one that was refused, failed, or never ran belongs in the summary or in `captain`.
 `follow_ups` replaces the intentions a long conversation would keep in its head: each names either a task and the state that should bring it back, or a time; leave it empty when nothing is pending.

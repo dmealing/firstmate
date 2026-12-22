@@ -145,7 +145,7 @@ assert_contains "$(cat "$FM_HOME/engine/1.d/args")" 'Bash(*quota* override*)' "a
 assert_contains "$(cat "$FM_HOME/engine/1.d/args")" 'Bash(*fm-update.sh*)' "and may not run fleet updates"
 assert_contains "$(cat "$FM_HOME/engine/1.d/args")" 'Bash(*fm-secondmate-restart.sh*)' "and may not restart a live second mate"
 assert_contains "$(cat "$FM_HOME/engine/1.d/args")" 'Bash(*fm-remote-secondmate-relaunch.sh*)' "and may not relaunch a remote second mate"
-assert_contains "$(bash "$ROOT/bin/fm-branch-prompt.sh" --decision)" "attach every such picture to the hold with \`--document 'image:<label>=<path>'\`" \
+assert_contains "$(bash "$ROOT/bin/fm-branch-prompt.sh" --decision)" "attach every such picture, as \`image:<label>=<path>\` in \`asks.documents\`" \
   "a decision is told to attach the pictures its question is about"
 decision_authority=$(bash "$ROOT/bin/fm-branch-prompt.sh" --decision | awk '/^# Authority$/{on=1;next} /^# /{if(on)exit} on')
 assert_contains "$decision_authority" 'bin/fm-update.sh' "decision Authority section bars fleet updates"
@@ -290,6 +290,16 @@ dispatcher once || fail "a pass with an automatic note failed"
 assert_contains "$(cat "$FM_HOME/page.log")" 'The fix is ready for review' "its news still reaches the captain"
 pass "an automatic sender's note keeps its news"
 
+for sender in answer.1 notice.1 topic.1; do
+  new_home "note-${sender%.*}"
+  echo captain > "$FM_HOME/stub-mode"
+  leave_note --request-id "$sender"
+  dispatcher once || fail "a pass with a note from $sender failed"
+  [ -f "$S/inbox/.replies/$note" ] || fail "the note from $sender got no reply"
+  is "$(cat "$FM_HOME/page.log" 2>/dev/null | grep -c 'The fix is ready for review')" "$([ "$sender" = topic.1 ] && echo 0 || echo 1)" "news cards for a note from $sender"
+done
+pass "answers to notice and answer notes keep their news card, and topic notes do without"
+
 new_home note-replied
 echo captain > "$FM_HOME/stub-mode"
 leave_note
@@ -328,3 +338,86 @@ rm -f "$S"/dispatch/events/*/not-before
 dispatcher once || fail "the pass after the lease failed"
 is "$(engine_calls) $(queued)" '1 0' "it is decided once the lease is gone"
 pass "a decision respects the task's lease"
+
+hold() { FM_DATA_OVERRIDE="$FM_HOME/data" bash "$ROOT/bin/fm-captain-hold.sh" "$@"; }
+rows() { (cd "$FM_HOME" && tasks-axi "$@"); }
+asking_home() {  # <name> [<asks.task>]: the conversation asks which look to build
+  new_home "$1"
+  cp "$ROOT/.tasks.toml" "$FM_HOME/.tasks.toml"
+  printf '## In flight\n\n## Queued\n\n## Done\n' > "$FM_HOME/data/backlog.md"
+  echo text > "$FM_HOME/stub-mode"
+  printf 'DECISION {"verdict":"captain","summary":"two looks are ready","captain":"Two looks are ready.","asks":{"question":"Which look should be built?","options":[{"choice":"The dark one","consequence":"it is built this week"},{"choice":"The light one","consequence":"it is built next week"}],"recommend":"The dark one","task":"%s"},"started":[],"follow_ups":[]}\n' "${2:-}" > "$FM_HOME/stub-text"
+  say_status alpha 'needs-decision [at=1]: which look?'
+}
+asked_once() {  # <task>: it is the one open question, and nothing went out as news
+  is "$(grep -c 'Captain hold options:' "$FM_HOME/data/backlog.md")" 1 "questions on the captain's page"
+  hold open "$1" || fail "$1 does not hold the question"
+  case "$(cat "$FM_HOME/page.log" 2>/dev/null)" in *fm-news:*) fail "a question was sent as news too" ;; esac
+  [ -z "$(ls "$S/dispatch/outbox" 2>/dev/null)" ] || fail "the question is still waiting"
+}
+
+asking_home asks alpha
+rows add alpha "Build the look" --kind ship --repo demo >/dev/null || fail "could not add alpha"
+dispatcher once || fail "a pass that asks failed"
+asked_once alpha
+shown=$(rows show alpha --full)
+assert_contains "$(printf '%s\n' "$shown" | sed -n 's/.*fm-hold-v1:\([^"]*\)".*/\1/p' | base64 -d)" 'Which look should be built?' "the question is not in the hold"
+assert_contains "$shown" 'The light one' "the options are not in the hold"
+assert_contains "$shown" 'Recommendation: The dark one' "the recommendation is not in the hold"
+pass "a decision that asks becomes a question with its options, not a notice"
+
+asking_home asks-alone
+dispatcher once || fail "a pass that asks about no task failed"
+asked_once "$(rows list | grep -oE 'ask-[A-Za-z0-9._-]+' | head -n 1)"
+pass "a question about no task is a captain item of its own"
+
+asking_home asks-undeclared
+question=$(cat "$FM_HOME/stub-text")
+echo 'DECISION {"verdict":"captain","summary":"two looks","captain":"Tell me which look you want.","started":[],"follow_ups":[]}' > "$FM_HOME/stub-text"
+dispatcher once 2>/dev/null
+[ ! -s "$FM_HOME/page.log" ] || fail "words that do not say what they ask reached the captain"
+printf '%s\n' "$question" > "$FM_HOME/stub-text"
+rm -f "$S"/dispatch/events/*/not-before
+dispatcher once || fail "the second try failed"
+# shellcheck disable=SC2016 # The backticks are part of the text the engine is given.
+assert_contains "$(cat "$FM_HOME/engine/2")" '`asks` is missing' "the second try is not told what was missing"
+is "$(engine_calls) $(queued)" '2 0' "one more try settles it"
+pass "a decision that does not say what it asks is tried again, told why"
+
+asking_home asks-picture
+jq -Rr 'sub("Which look should be built[?]"; "Is look-a.png or b right?")' "$FM_HOME/stub-text" > "$FM_HOME/t" && mv "$FM_HOME/t" "$FM_HOME/stub-text"
+dispatcher once 2>/dev/null
+rm -f "$S"/dispatch/events/*/not-before
+dispatcher once 2>/dev/null
+assert_contains "$(cat "$FM_HOME/engine/2")" 'look-a.png' "the second try is not told which picture is missing"
+pass "a question naming a picture it does not attach is tried again"
+
+asking_home asks-already
+rows add alpha "Build the look" --kind ship --repo demo >/dev/null || fail "could not add alpha"
+hold hold look-pick --title "Which look" --reason "Which look?" --repo demo --needs decision --option "Dark => a" --option "Light => b" --recommend Dark >/dev/null || fail "hold failed"
+echo 'bin/fm-captain-hold.sh hold look-pick --reason "Which look?"' > "$FM_HOME/stub-ran"
+: > "$FM_HOME/page.log"
+dispatcher once || fail "a pass that held its own question failed"
+asked_once look-pick
+pass "a question the conversation held itself is not held twice"
+
+asking_home asks-same-origin
+hold hold look-pick --title "Which look" --reason "Which look?" --repo demo --origin alpha --needs decision --option "Dark => a" --option "Light => b" --recommend Dark >/dev/null || fail "hold failed"
+: > "$FM_HOME/page.log"
+dispatcher once || fail "a pass whose question is already open failed"
+asked_once look-pick
+assert_contains "$(journal)" 'already asked: look-pick' "the journal does not say it was already asked"
+pass "a question someone else already asked from the same origin is not asked again"
+
+asking_home asks-retry alpha
+rows add alpha "Build the look" --kind ship --repo demo >/dev/null || fail "could not add alpha"
+mv "$FM_HOME/data/backlog.md" "$FM_HOME/data/backlog.kept"
+mkdir "$FM_HOME/data/backlog.md"
+dispatcher once 2>/dev/null
+is "$(engine_calls) $(find "$S/dispatch/outbox" -name '*.json' | wc -l | tr -d ' ')" '1 1' "a question that could not be held is kept"
+rmdir "$FM_HOME/data/backlog.md"
+mv "$FM_HOME/data/backlog.kept" "$FM_HOME/data/backlog.md"
+decision flush || fail "the retry failed"
+asked_once alpha
+is "$(engine_calls)" 1 "holding it later needs no second conversation"
+pass "a question that could not be held is tried again"
