@@ -891,7 +891,7 @@ test_no_mistakes_dod_staggers_and_checks_before_a_new_run() {
 # shellcheck disable=SC2016  # single quotes are deliberate: the backticks must stay literal
 test_no_mistakes_dod_triage_verdict_rule() {
   local home brief text triage_slice mode label
-  local a_at b_at c_at d_at e_at f_at g_at handoff_at
+  local a_at b_at c_at d_at e_at f_at g_at gs_at handoff_at
   home="$TMP_ROOT/triage-verdict-home"
   mkdir -p "$home/data" "$home/config"
   printf '%s\n' 'Run `review-tool upload`.' > "$home/config/external-review.md"
@@ -913,6 +913,7 @@ test_no_mistakes_dod_triage_verdict_rule() {
     else
       e_at=$(line_of "$text" '- Where any workflow under `.github/workflows` uses the `require-no-mistakes` action, do not append `done:`, do not start a run, and do not skip the gate; stop and report `needs-decision [at=<epoch>] [key=nm-pr-manual-attestation]: the hand-written PR setting (pr=manual) conflicts with the required require-no-mistakes check, because the pipeline does not write the PR body`.')
     fi
+    gs_at=$(line_of "$text" 'bin/fm-gate-skip.sh check --task tv-'"$label"'` and obey its output - never judge a line count yourself:')
     b_at=$(line_of "$text" '- `verdict: go`: run the project'\''s local tests for the change and have them passing before the run (the command triage prints may skip the pipeline'\''s `test`, `lint`, and `document` steps), then follow the handoff and pipeline flow below (the pre-start headroom wait, conflict check, and stop handling stay in force), except run `no-mistakes axi triage` again immediately before starting the run and execute the exact command that last call printed with its flags unchanged, replacing its `--intent "..."` placeholder with `--intent-file <the task intent file>`')
     c_at=$(line_of "$text" '- `verdict: stop`: do not append `done:` and do not start a run; stop and escalate using the `nm-triage-stop` escalation in step 3 below')
     d_at=$(line_of "$text" '- If no triage command is installed, triage errors, or it prints no recognised `verdict:` line: follow the existing handoff and pipeline flow below unchanged.')
@@ -920,10 +921,10 @@ test_no_mistakes_dod_triage_verdict_rule() {
     g_at=$(line_of "$text" '- After a skipped-gate PR'\''s checks are green (or when the project reports no checks), confirm the PR is not a draft using the read-back check below, and confirm that `git rev-parse HEAD` equals the PR'\''s head commit on the forge (if they differ, push first and wait for the checks again); then append `done [at=<epoch>]: PR {url} checks green` and stop.')
     handoff_at=$(line_of "$text" 'That first `done:` is the handoff that starts the pipeline, which owns the push; it is not a request to push from this copy, except on the triage `verdict: skip` path above where you push `fm/tv-'"$label"'` and open the PR yourself.')
 
-    [ "$a_at" -gt 0 ] && [ "$e_at" -gt "$a_at" ] && [ "$b_at" -gt "$e_at" ] \
+    [ "$a_at" -gt 0 ] && [ "$e_at" -gt "$a_at" ] && [ "$gs_at" -gt "$e_at" ] && [ "$b_at" -gt "$gs_at" ] \
       && [ "$c_at" -gt "$b_at" ] && [ "$d_at" -gt "$c_at" ] && [ "$f_at" -gt "$d_at" ] \
       && [ "$g_at" -gt "$f_at" ] && [ "$handoff_at" -gt "$g_at" ] ||
-      fail "$label: triage verdict branches must appear in order before the handoff (lines $a_at $e_at $b_at $c_at $d_at $f_at $g_at $handoff_at)"
+      fail "$label: triage verdict branches must appear in order before the handoff (lines $a_at $e_at $gs_at $b_at $c_at $d_at $f_at $g_at $handoff_at)"
 
     assert_contains "$text" 'wait for the PR'\''s checks with `gh-axi pr checks <number> --watch` (a project that reports no checks is not a failure' \
       "$label: skip branch must wait for PR checks and treat no checks as non-failure"

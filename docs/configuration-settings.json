@@ -723,6 +723,17 @@
       "section": "Validation start spacing (config/validation-admit)"
     },
     {
+      "name": "gate-skip-projects",
+      "file": "config/gate-skip-projects",
+      "group": "pull-requests",
+      "type": "lines",
+      "default": null,
+      "applies": "next-use",
+      "captain": true,
+      "description": "Registered project names (one per line) where bin/fm-gate-skip.sh may skip the no-mistakes gate for small, safe changes",
+      "section": "Small-change gate skip (config/gate-skip-projects)"
+    },
+    {
       "name": "reply-child-state",
       "file": "config/reply-child-state",
       "group": "workers",

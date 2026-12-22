@@ -165,6 +165,7 @@ Pass `--base-branch <branch>` to the brief and spawn when work must start from a
 For a ship on this firstmate repository, pass the project directory to the brief as `--project`; `firstmate-self-repo` owns that flag and any one-task `--upstream-consent`.
 On a `no-mistakes-prod-only` project, internal-only tooling, automation, contributor or operator process, and release or submission work ships `direct-PR`, while product-facing, mixed, and uncertain work ships `no-mistakes`; never infer internal-only from file location or project name.
 On a PR-based `no-mistakes` ship, `no-mistakes axi triage`'s verdict wins over that product-facing rule, including skipping the gate, except where CI uses the `require-no-mistakes` check, which always needs a full run (`bin/fm-dod-lib.sh` owns the verdict contract).
+For projects listed in `config/gate-skip-projects`, `bin/fm-gate-skip.sh` decides whether a small, safe change may skip the gate and logs every skip to `state/gate-skips.jsonl`; workers obey the script rather than judging a line count themselves.
 An unregistered project or absent registry resolves to `no-mistakes` with yolo off, and the registration gap goes to the captain.
 Record the mode, `yolo` posture, and the reason for any deviation in the backlog item note.
 
