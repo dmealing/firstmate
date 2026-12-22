@@ -2629,20 +2629,9 @@ test_keep_branch_refuses_dirty_and_untracked_work() {
 }
 
 test_keep_branch_refuses_detached_and_unretained_heads() {
-  local case_dir standalone_case standalone_wt rc=0
-  case_dir=$(make_case keep-branch-detached)
-  setup_keep_branch_backlog "$case_dir"
-  write_meta "$case_dir" no-mistakes ship
-  wt_commit_file "$case_dir" detached.txt v1 "detached commit"
-  git -C "$case_dir/wt" checkout --detach -q HEAD
+  local standalone_case standalone_wt rc=0
 
-  run_keep_branch_teardown "$case_dir" --keep-branch --reason "keep work" \
-    > "$case_dir/stdout" 2> "$case_dir/stderr" || rc=$?
-  expect_code 1 "$rc" "keep-branch must refuse detached HEAD"
-  assert_grep "detached HEAD" "$case_dir/stderr" "detached HEAD refusal message missing"
-  assert_present "$case_dir/state/task-x1.meta" "detached HEAD refusal removed meta"
-
-  # Standalone clone whose local branch does not exist in surviving project repo.
+  # Standalone clone whose local branch or detached HEAD does not exist in surviving project repo.
   standalone_case=$(make_case keep-branch-unretained)
   setup_keep_branch_backlog "$standalone_case"
   standalone_wt="$standalone_case/standalone-wt"
@@ -2661,6 +2650,17 @@ test_keep_branch_refuses_detached_and_unretained_heads() {
     "unretained branch refusal message missing"
   assert_present "$standalone_case/state/task-x1.meta" "unretained refusal removed meta"
 
+  # Detached HEAD in standalone clone whose commit is absent from surviving project repo also refuses.
+  git -C "$standalone_wt" checkout --detach -q HEAD
+  rc=0
+  run_keep_branch_teardown "$standalone_case" --keep-branch --reason "keep standalone detached" \
+    > "$standalone_case/stdout-det" 2> "$standalone_case/stderr-det" || rc=$?
+  expect_code 1 "$rc" "keep-branch must refuse unretained standalone detached HEAD"
+  assert_grep "not present in surviving repository" "$standalone_case/stderr-det" \
+    "standalone detached refusal message missing"
+  assert_present "$standalone_case/state/task-x1.meta" "standalone detached refusal removed meta"
+  git -C "$standalone_wt" checkout -q fm/standalone-only
+
   # Even when project has a same-named branch at an older commit, missing newer commits refuse.
   git -C "$standalone_case/project" branch fm/standalone-only main
   rc=0
@@ -2671,7 +2671,7 @@ test_keep_branch_refuses_detached_and_unretained_heads() {
     "missing commit refusal message missing"
   assert_present "$standalone_case/state/task-x1.meta" "missing commit refusal removed meta"
 
-  pass "keep-branch refuses detached HEAD and unretained branches whose commits would not survive"
+  pass "keep-branch refuses unretained standalone branches and detached commits whose objects would not survive"
 }
 
 test_keep_branch_refuses_live_worker_and_allows_exited_shell() {
@@ -2807,14 +2807,24 @@ test_keep_branch_refuses_open_decisions_and_invalid_requests() {
     >/dev/null 2>"$case_status/bad3.err" || rc=$?
   expect_code 2 "$rc" "--reason without --keep-branch must exit 2"
 
-  write_meta "$case_status" local-only scout
   rc=0
-  run_keep_branch_teardown "$case_status" --keep-branch --reason "not a ship" \
-    >/dev/null 2>"$case_status/bad4.err" || rc=$?
-  expect_code 1 "$rc" "--keep-branch must refuse kind=scout"
-  assert_grep "applies only to a finished ship job" "$case_status/bad4.err" "scout refusal message missing"
+  run_keep_branch_teardown "$case_status" --until 2099-01-01 \
+    >/dev/null 2>"$case_status/bad3b.err" || rc=$?
+  expect_code 2 "$rc" "--until without --keep-branch must exit 2"
 
-  pass "keep-branch refuses open captain/status decisions, invalid flag combos, and non-ship tasks"
+  rc=0
+  run_keep_branch_teardown "$case_status" --keep-branch --reason "bad date" --until not-a-date \
+    >/dev/null 2>"$case_status/bad3c.err" || rc=$?
+  expect_code 2 "$rc" "--until with invalid date must exit 2"
+
+  write_meta "$case_status" local-only secondmate
+  rc=0
+  run_keep_branch_teardown "$case_status" --keep-branch --reason "not a ship or scout" \
+    >/dev/null 2>"$case_status/bad4.err" || rc=$?
+  expect_code 1 "$rc" "--keep-branch must refuse kind=secondmate"
+  assert_grep "applies only to ship or scout jobs" "$case_status/bad4.err" "secondmate refusal message missing"
+
+  pass "keep-branch refuses open captain/status decisions, invalid flag combos, and non-ship/scout tasks"
 }
 
 test_keep_branch_refuses_ship_awaiting_pr_review() {
@@ -3039,6 +3049,197 @@ EOF
   assert_contains "$show" "hold_kind: parked" "replay did not park row"
 
   pass "keep-branch interrupted reruns (mid-detach, post-return, post-meta, and replay) converge safely"
+}
+
+test_keep_branch_retires_paused_scout_before_report_and_keeps_data() {
+  local case_dir dirty_case show rc=0
+  case_dir=$(make_case keep-branch-paused-scout)
+  FM_HOME="$case_dir" FM_DATA_OVERRIDE="$case_dir/data" \
+    "$ROOT/bin/fm-tasks-axi.sh" add task-x1 "Paused scout" --kind scout --repo project >/dev/null
+  FM_HOME="$case_dir" FM_DATA_OVERRIDE="$case_dir/data" \
+    "$ROOT/bin/fm-tasks-axi.sh" start task-x1 >/dev/null
+  write_meta "$case_dir" local-only scout
+  git -C "$case_dir/wt" checkout --detach -q main
+  mkdir -p "$case_dir/data/task-x1"
+  printf 'scout brief body\n' > "$case_dir/data/task-x1/brief.md"
+  printf 'scratch notes\n' > "$case_dir/data/task-x1/notes.txt"
+  printf 'paused [at=1700000000]: waiting for staging access\n' > "$case_dir/state/task-x1.status"
+
+  # No report.md exists and no config/status-archive exists, yet --keep-branch retires cleanly.
+  run_keep_branch_teardown "$case_dir" --keep-branch \
+    --reason "waiting for staging access" --until 2099-02-03 \
+    > "$case_dir/stdout" 2> "$case_dir/stderr" || rc=$?
+  expect_code 0 "$rc" "paused scout keep-branch failed: $(cat "$case_dir/stderr")"
+  assert_absent "$case_dir/state/task-x1.meta" "paused scout meta must be removed"
+  assert_absent "$case_dir/state/task-x1.status" "paused scout status must be archived"
+  assert_present "$case_dir/data/task-x1/brief.md" "paused scout brief.md must survive"
+  assert_present "$case_dir/data/task-x1/notes.txt" "paused scout notes.txt must survive"
+  assert_present "$case_dir/data/task-x1/status.log" "paused scout status.log must be archived without config/status-archive"
+  assert_grep "waiting for staging access" "$case_dir/data/task-x1/status.log" "archived status log lost last line"
+  assert_present "$case_dir/data/task-x1/resume.md" "paused scout resume.md must be written"
+  assert_grep "branch: none" "$case_dir/data/task-x1/resume.md" "clean scout resume.md should record branch: none"
+  assert_grep "hold_until: 2099-02-03" "$case_dir/data/task-x1/resume.md" "resume.md lost hold_until"
+
+  show=$(FM_HOME="$case_dir" FM_DATA_OVERRIDE="$case_dir/data" \
+    "$ROOT/bin/fm-tasks-axi.sh" show task-x1 --full) || fail "show failed"
+  assert_contains "$show" "state: queued" "paused scout must return to Queued"
+  assert_contains "$show" "hold_kind: parked" "paused scout must be parked"
+  assert_contains "$show" "hold_until: 2099-02-03" "paused scout must preserve --until date"
+  assert_contains "$show" "waiting for staging access" "paused scout must preserve reason"
+  assert_contains "$show" "Resume notes:" "paused scout must record resume notes path"
+
+  # Dirty paused scout before report still refuses without discarding untracked files.
+  dirty_case=$(make_case keep-branch-dirty-scout)
+  FM_HOME="$dirty_case" FM_DATA_OVERRIDE="$dirty_case/data" \
+    "$ROOT/bin/fm-tasks-axi.sh" add task-x1 "Dirty scout" --kind scout --repo project >/dev/null
+  FM_HOME="$dirty_case" FM_DATA_OVERRIDE="$dirty_case/data" \
+    "$ROOT/bin/fm-tasks-axi.sh" start task-x1 >/dev/null
+  write_meta "$dirty_case" local-only scout
+  printf 'unsaved draft\n' > "$dirty_case/wt/draft.md"
+  rc=0
+  run_keep_branch_teardown "$dirty_case" --keep-branch --reason "paused" \
+    > "$dirty_case/stdout" 2> "$dirty_case/stderr" || rc=$?
+  expect_code 1 "$rc" "dirty paused scout must refuse"
+  assert_grep "uncommitted or untracked" "$dirty_case/stderr" "dirty scout refusal text missing"
+  assert_present "$dirty_case/wt/draft.md" "dirty scout refusal discarded file"
+  assert_present "$dirty_case/state/task-x1.meta" "dirty scout refusal removed meta"
+
+  pass "keep-branch retires clean paused scouts before report while preserving data/<id>/ and refusing dirty copies"
+}
+
+test_keep_branch_and_scout_save_detached_head_commits() {
+  local case_dir coll_case scout_case sha1 sha2 old_sha scout_sha show rc=0
+
+  # Subcase A: Ship commits on detached HEAD are saved onto a named kept branch.
+  case_dir=$(make_case keep-branch-detached-save)
+  setup_keep_branch_backlog "$case_dir"
+  write_meta "$case_dir" local-only ship
+  git -C "$case_dir/wt" checkout --detach -q main
+  wt_commit_file "$case_dir" det.txt "detached work" "detached ship commit"
+  sha1=$(git -C "$case_dir/wt" rev-parse HEAD)
+  git -C "$case_dir/project" branch -D fm/task-x1 >/dev/null 2>&1 || true
+
+  run_keep_branch_teardown "$case_dir" --keep-branch --reason "paused on detached head" \
+    > "$case_dir/stdout" 2> "$case_dir/stderr" || rc=$?
+  expect_code 0 "$rc" "keep-branch detached save failed: $(cat "$case_dir/stderr")"
+  assert_absent "$case_dir/state/task-x1.meta" "detached save did not remove meta"
+  assert_equals "$sha1" "$(git -C "$case_dir/project" rev-parse refs/heads/fm/task-x1)" \
+    "detached ship commit was not saved on fm/task-x1"
+  assert_equals "true" "$(git -C "$case_dir/project" config --bool --get branch.fm/task-x1.firstmate-keep)" \
+    "saved detached ship branch was not marked firstmate-keep"
+  assert_grep "branch: fm/task-x1" "$case_dir/data/task-x1/resume.md" "resume.md did not record saved branch"
+
+  # Subcase B: Collision safety when fm/task-x1 already exists at a different commit.
+  coll_case=$(make_case keep-branch-detached-collision)
+  setup_keep_branch_backlog "$coll_case"
+  write_meta "$coll_case" local-only ship
+  wt_commit_file "$coll_case" existing.txt "old branch commit" "existing branch commit"
+  old_sha=$(git -C "$coll_case/wt" rev-parse HEAD)
+  git -C "$coll_case/wt" checkout --detach -q main
+  wt_commit_file "$coll_case" new.txt "new detached commit" "detached commit colliding name"
+  sha2=$(git -C "$coll_case/wt" rev-parse HEAD)
+
+  rc=0
+  run_keep_branch_teardown "$coll_case" --keep-branch --reason "collision safe save" \
+    > "$coll_case/stdout" 2> "$coll_case/stderr" || rc=$?
+  expect_code 0 "$rc" "collision-safe detached save failed: $(cat "$coll_case/stderr")"
+  local coll_branch="fm/task-x1-detached-${sha2:0:8}"
+  assert_equals "$old_sha" "$(git -C "$coll_case/project" rev-parse refs/heads/fm/task-x1)" \
+    "collision-safe save overwrote existing fm/task-x1"
+  assert_equals "$sha2" "$(git -C "$coll_case/project" rev-parse "refs/heads/$coll_branch")" \
+    "collision-safe save did not create $coll_branch at detached commit"
+  assert_equals "true" "$(git -C "$coll_case/project" config --bool --get "branch.$coll_branch.firstmate-keep")" \
+    "collision-safe branch was not marked firstmate-keep"
+  show=$(FM_HOME="$coll_case" FM_DATA_OVERRIDE="$coll_case/data" \
+    "$ROOT/bin/fm-tasks-axi.sh" show task-x1 --full)
+  assert_contains "$show" "Retained branch: $coll_branch" "backlog did not record collision-safe branch"
+
+  # Subcase C: Ordinary scout cleanup (with report.md) also saves detached-HEAD commits instead of discarding them.
+  scout_case=$(make_case scout-ordinary-detached-save)
+  write_meta "$scout_case" local-only scout
+  prepare_scout_teardown "$scout_case"
+  git -C "$scout_case/wt" checkout --detach -q main
+  git -C "$scout_case/project" branch -D fm/task-x1 >/dev/null 2>&1 || true
+  wt_commit_file "$scout_case" proto.txt "prototype work" "scout prototype commit"
+  scout_sha=$(git -C "$scout_case/wt" rev-parse HEAD)
+
+  rc=0
+  run_teardown "$scout_case" > "$scout_case/stdout" 2> "$scout_case/stderr" || rc=$?
+  expect_code 0 "$rc" "ordinary scout teardown with detached commits failed: $(cat "$scout_case/stderr")"
+  assert_absent "$scout_case/state/task-x1.meta" "ordinary scout teardown did not remove meta"
+  assert_equals "$scout_sha" "$(git -C "$scout_case/project" rev-parse refs/heads/fm/task-x1)" \
+    "ordinary scout teardown discarded detached-HEAD commits instead of saving on fm/task-x1"
+  assert_equals "true" "$(git -C "$scout_case/project" config --bool --get branch.fm/task-x1.firstmate-keep)" \
+    "ordinary scout saved branch was not marked firstmate-keep"
+
+  pass "detached-HEAD commits are saved on named kept branches under both --keep-branch and ordinary scout cleanup"
+}
+
+test_keep_branch_creates_missing_backlog_item_and_refuses_merged_pr() {
+  local case_dir replay_case merged_case sha stored_reason replay_result show rc=0
+
+  # Gap 4a: --keep-branch with no backlog row creates a parked Queued item.
+  case_dir=$(make_case keep-branch-missing-backlog)
+  FM_HOME="$case_dir" FM_DATA_OVERRIDE="$case_dir/data" \
+    "$ROOT/bin/fm-tasks-axi.sh" add unrelated-item "Unrelated" --kind ship --repo project >/dev/null
+  write_meta "$case_dir" local-only ship
+  wt_commit_file "$case_dir" work.txt "no-card work" "commit with no backlog item"
+  sha=$(git -C "$case_dir/wt" rev-parse HEAD)
+
+  run_keep_branch_teardown "$case_dir" --keep-branch --reason "paused without backlog card" --until 2099-03-04 \
+    > "$case_dir/stdout" 2> "$case_dir/stderr" || rc=$?
+  expect_code 0 "$rc" "keep-branch with missing backlog row failed: $(cat "$case_dir/stderr")"
+  assert_absent "$case_dir/state/task-x1.meta" "missing-backlog keep-branch did not remove meta"
+  assert_equals "$sha" "$(git -C "$case_dir/project" rev-parse refs/heads/fm/task-x1)" "branch was not kept"
+  show=$(FM_HOME="$case_dir" FM_DATA_OVERRIDE="$case_dir/data" \
+    "$ROOT/bin/fm-tasks-axi.sh" show task-x1 --full) || fail "backlog item was not created"
+  assert_contains "$show" "state: queued" "created item must be Queued"
+  assert_contains "$show" "hold_kind: parked" "created item must be parked"
+  assert_contains "$show" "hold_until: 2099-03-04" "created item must carry --until"
+  assert_contains "$show" "paused without backlog card" "created item must carry reason"
+  assert_contains "$show" "Retained branch: fm/task-x1" "created item must carry retained branch"
+  assert_contains "$show" "Resume notes:" "created item must carry resume notes"
+
+  # Gap 4b: Interrupted rerun after meta removal replays missing-row creation cleanly.
+  replay_case=$(make_case keep-branch-missing-replay)
+  FM_HOME="$replay_case" FM_DATA_OVERRIDE="$replay_case/data" \
+    "$ROOT/bin/fm-tasks-axi.sh" add unrelated-item "Unrelated" --kind ship --repo project >/dev/null
+  stored_reason=$(bash -c '. "$1" && fm_hold_reason_encode "replayed missing row"' _ "$ROOT/bin/fm-hold-reason-lib.sh")
+  cat > "$replay_case/state/task-x1.backlog-close" <<EOF
+id=task-x1
+data=$replay_case/data
+spawn_gen=teardown-test-task-x1
+cleanup_incomplete=0
+mode=park
+branch=fm/task-x1
+head=$sha
+reason=$stored_reason
+copy_released=1
+create_kind=ship
+create_repo=project
+hold_until=2099-04-05
+resume_note=data/task-x1/resume.md
+EOF
+  replay_result=$(FM_HOME="$replay_case" FM_DATA_OVERRIDE="$replay_case/data" \
+    bash -c '. "$1" && . "$2" && fm_backlog_close_marker_replay "$3/state" "$3/state/task-x1.backlog-close" "$3/data" && printf "%s\n" "$FM_BACKLOG_CLOSE_REPLAY_RESULT"' \
+    _ "$ROOT/bin/fm-tasks-axi-lib.sh" "$ROOT/bin/fm-backlog-transition-lib.sh" "$replay_case") \
+    || fail "replay failed for missing backlog row"
+  assert_equals "parked" "$replay_result" "missing-row replay must return parked"
+  assert_absent "$replay_case/state/task-x1.backlog-close" "replay left marker behind"
+  show=$(FM_HOME="$replay_case" FM_DATA_OVERRIDE="$replay_case/data" \
+    "$ROOT/bin/fm-tasks-axi.sh" show task-x1 --full) || fail "replay did not create missing row"
+  assert_contains "$show" "hold_kind: parked" "replayed item must be parked"
+  assert_contains "$show" "hold_until: 2099-04-05" "replayed item lost hold_until"
+
+  # Already-merged PR refuses --keep-branch and directs caller to ordinary teardown.
+  merged_case=$(keep_branch_fixture_with_pr keep-branch-merged-pr MERGED)
+  rc=0
+  run_keep_branch_teardown "$merged_case" --keep-branch --reason "should not park merged" \
+    > "$merged_case/stdout" 2> "$merged_case/stderr" || rc=$?
+  expect_code 1 "$rc" "keep-branch must refuse an already-merged PR"
+  assert_keep_branch_refused_untouched "$merged_case" "merged PR" "is already merged"
+
+  pass "keep-branch creates missing backlog items (including on replay) and refuses already-merged PRs"
 }
 
 test_validated_pr_diverged_copy_passes_after_sync_refusal() {
@@ -3334,6 +3535,9 @@ test_keep_branch_refuses_open_decisions_and_invalid_requests
 test_keep_branch_refuses_ship_awaiting_pr_review
 test_keep_branch_allows_confirmed_closed_pr_despite_leftover_watch
 test_keep_branch_interrupted_reruns_converge_safely
+test_keep_branch_retires_paused_scout_before_report_and_keeps_data
+test_keep_branch_and_scout_save_detached_head_commits
+test_keep_branch_creates_missing_backlog_item_and_refuses_merged_pr
 test_validated_pr_diverged_copy_passes_after_sync_refusal
 test_validated_pr_refuses_later_local_commit
 test_validated_pr_refuses_dirty_copy

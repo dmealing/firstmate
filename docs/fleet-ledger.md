@@ -36,7 +36,9 @@ Readers must ignore members and events they do not recognize, so later versions 
 | `task.merged`      | `via` (`"pr"` or `"local"`), plus `pr` when `via` is `"pr"` | The task's PR merge is recorded, or its local-only branch landed. |
 | `task.cleaned_up`  | none                                           | The task's worker and local copy were removed. |
 | `router.verdict`   | `seq`, `kind`, `class`, `rule`, `actor`, `woke` | The model-free router classed a queued notification, before firstmate read it. |
-| `decision.made`    | `event`, `woke`, `wakes`, `class`, `rule`, `attempts`, `verdict`, `summary`, `started`, and sometimes `captain`, `go_live`, and `refused` | The opt-in [dispatcher](dispatcher.md) finished handling one event. |
+| `decision.made`    | `event`, `woke`, `wakes`, `class`, `rule`, `attempts`, `verdict`, `summary`, `started`, and sometimes `kind`, `captain`, `go_live`, `hand_to_live`, and `refused` | The opt-in [dispatcher](dispatcher.md) finished handling one event. |
+| `fyi.posted`       | `key`, `title`, `author`                       | An FYI notice was posted to Quarterdeck through `bin/fm-quarterdeck.sh fyi`. |
+| `notice.missed`    | `key`, `title`, `author`                       | The captain marked a posted FYI notice as needing an answer (`action: "needs-answer"`). |
 
 `task.dispatched` members: `kind` is `ship`, `scout`, or `secondmate`; `project` is the project directory name, or `null` for a remote second mate; `harness` names the agent tool; `model` is the requested model, or `null` for the tool's default.
 
@@ -60,6 +62,10 @@ In a home without the dispatcher the router only logs: nothing it decides change
 `interrupted` marks an attempt that ended without a decision after it ran something: its `event` has a suffix of its own, it has no `wakes`, and the event's own record follows once it is decided.
 A promise noted with `bin/fm-followup.sh note` is a `decision.made` record too, with class `note` and verdict `promise`.
 An event the router only files writes no `decision.made`, because its `router.verdict` record already says so.
+
+`fyi.posted` members: `key` is the notice's Quarterdeck key (`fm-news:<home-id>:<id>`), `title` is its title, and `author` is who posted it (`dispatcher` when the dispatcher posted it, or the home id).
+
+`notice.missed` members: `key` and `title` identify the FYI notice the captain converted with `action: "needs-answer"`, and `author` is the recorded author from `fyi.posted` (or the home id when none was recorded).
 
 Example:
 

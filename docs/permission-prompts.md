@@ -32,6 +32,7 @@ A question (`AskUserQuestion`, or approval of a plan) always waits for the capta
 A prompt or question that has waited about 30 seconds gets one item on the page, when [Quarterdeck](quarterdeck.md) is on.
 The item names the session, the action or question, the stated purpose, and when it was asked.
 It is published under the Quarterdeck session `<home-id>.permissions` with the key `fm-permission:<home-id>:<prompt-id>`, so the answer listener for captain calls never takes it.
+A home whose id [belongs to another home](quarterdeck.md#one-home-per-id) publishes no prompts; they wait in the session and for `bin/fm-permission.sh`.
 
 `Approve` allows that prompt once and never "always".
 Any other answer refuses it, and the words are passed to the session.

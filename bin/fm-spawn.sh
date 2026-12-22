@@ -404,7 +404,14 @@
 #   primary checkout while it is set (its header owns the refusal). A secondmate runs in its own home and is
 #   not marked.
 #   Only after this isolation check, every fresh ship or scout requires a clean
-#   task worktree. When an origin configuration is detected, spawn fetches it,
+#   task worktree. When an earlier `--keep-branch` retirement left
+#   `data/<id>/resume.md` (or marked `branch.<ship-branch>.firstmate-keep` in
+#   the project repo) and that kept branch still exists locally, spawn checks
+#   that kept branch out into the clean worktree instead of resetting to the
+#   default branch and appends a resume-context pointer to `launch-brief.md`
+#   (before any no-mistakes intent overlay) so the worker continues from its
+#   kept commits, resume notes, and archived status log. Otherwise, when an
+#   origin configuration is detected, spawn fetches it,
 #   resolves the current remote default branch (or uses --base-branch, described
 #   above), and resets to its tip. A home that creates the default-off
 #   config/spawn-base-primary-checkout flag (docs/configuration.md) instead
@@ -4883,6 +4890,19 @@ if [ "$SPAWN_CAPACITY_ADMIT" -eq 1 ]; then
   fi
   SPAWN_PROJECT_CAPACITY_ANY=$FM_PROJECT_CAPACITY_ANY
 fi
+SPAWN_LANE_GATE=0
+if [ "$RELAUNCH" -eq 0 ] && [ "$KIND" != secondmate ] && [ -e "$CONFIG/lane-capacity" ] &&
+  FM_HOME=$FM_HOME FM_STATE_OVERRIDE=$STATE FM_CONFIG_OVERRIDE=$CONFIG \
+    "$SCRIPT_DIR/fm-capacity.sh" --spawn-gate-enabled </dev/null 2>/dev/null; then
+  SPAWN_LANE_GATE=1
+fi
+if [ "$SPAWN_LANE_GATE" -eq 1 ] || { [ "$SPAWN_CONTROL_PARENT" -ne 1 ] &&
+  { fm_start_gate_applies || { [ "$KIND" != secondmate ] && fm_harness_limit_for "$HARNESS"; }; }; }; then
+  fm_start_gate_lock "$FM_HOME" \
+    || spawn_defer "deferred: another start on this machine held the lane admission lock too long; task $ID was not launched and stays as it was - dispatch it again"
+  SPAWN_LANE_ADMISSION_LOCK=$FM_START_GATE_LOCK
+  SPAWN_LANE_ADMISSION_LOCK_HELD=1
+fi
 if [ "$SPAWN_CAPACITY_ADMIT" -eq 1 ] &&
   if [ "$RELAUNCH" -eq 0 ]; then
     [ "$BACKEND" != orca ] || [ -n "$SPAWN_PROJECT_CAPACITY_ANY" ]
@@ -4927,22 +4947,11 @@ if [ -n "$SPAWN_PROJECT_CAPACITY" ]; then
 fi
 # Lane capacity admission (opt-in; bin/fm-capacity.sh owns the verdict and
 # --spawn-gate exits 0 unless config/lane-capacity declares admit-spawns). A
-# fresh ship or scout asks it under one machine-wide lane-admission lock in the
-# local root home, held until the task record is published, so two spawns on
-# this machine can never take the same open lane. A deferral leaves the task
-# exactly as queued as it was, like a project-capacity deferral.
-if [ "$RELAUNCH" -eq 0 ] && [ "$KIND" != secondmate ] && [ -e "$CONFIG/lane-capacity" ] &&
-  FM_HOME=$FM_HOME FM_STATE_OVERRIDE=$STATE FM_CONFIG_OVERRIDE=$CONFIG \
-    "$SCRIPT_DIR/fm-capacity.sh" --spawn-gate-enabled </dev/null 2>/dev/null; then
-  SPAWN_LANE_ROOT=$(fm_firstmate_root_home "$FM_HOME") || {
-    echo "error: could not resolve the root Firstmate home that holds the lane admission lock for $FM_HOME" >&2
-    exit 1
-  }
-  SPAWN_LANE_ADMISSION_LOCK="$SPAWN_LANE_ROOT/state/.lane-admission.lock"
-  if ! fm_lock_acquire_wait_max "$SPAWN_LANE_ADMISSION_LOCK" 120; then
-    spawn_defer "deferred: another spawn on this machine held the lane admission lock for 120 s; task $ID was not launched and its backlog item stays queued - dispatch it again"
-  fi
-  SPAWN_LANE_ADMISSION_LOCK_HELD=1
+# fresh ship or scout asks it under the machine-wide lane-admission lock, held
+# until the task record is published, so two spawns on this machine can never
+# take the same open lane. A deferral leaves the task exactly as queued as it
+# was, like a project-capacity deferral.
+if [ "$SPAWN_LANE_GATE" -eq 1 ]; then
   SPAWN_LANE_RC=0
   FM_HOME=$FM_HOME FM_STATE_OVERRIDE=$STATE FM_CONFIG_OVERRIDE=$CONFIG \
     "$SCRIPT_DIR/fm-capacity.sh" --spawn-gate </dev/null || SPAWN_LANE_RC=$?
@@ -4957,16 +4966,26 @@ if [ "$RELAUNCH" -eq 0 ] && [ "$KIND" != secondmate ] && [ -e "$CONFIG/lane-capa
       ;;
   esac
 fi
+# Worker tool limit (bin/fm-project-capacity-lib.sh): counted under the same
+# machine-wide lock, held until the record is published, so two homes cannot both
+# take the last place. bin/fm-control.sh relaunch asked it before it stopped the
+# old agent.
+if [ "$KIND" != secondmate ] && [ "$SPAWN_CONTROL_PARENT" -ne 1 ] && fm_harness_limit_for "$HARNESS"; then
+  SPAWN_HARNESS_LIMIT_RC=0
+  fm_harness_limit_admits "$STATE" "$ID" || SPAWN_HARNESS_LIMIT_RC=$?
+  case "$SPAWN_HARNESS_LIMIT_RC" in
+    0) ;;
+    1) spawn_defer "deferred: $FM_HARNESS_LIMIT_REASON; task $ID was not launched and stays as it was - dispatch it again once one of them exits or is cleaned up" ;;
+    *)
+      echo "error: spawn refused: the workers on $HARNESS cannot all be counted for their limit ($FM_PROJECT_CAPACITY_ERROR)" >&2
+      exit 1
+      ;;
+  esac
+fi
 # A dispatcher decision passes the home's own start gate here
 # (bin/fm-start-gate-lib.sh). bin/fm-control.sh relaunch asked it before it
 # stopped the old agent, and holds the lock until this script returns.
 if fm_start_gate_applies && [ "$SPAWN_CONTROL_PARENT" -ne 1 ]; then
-  if [ "$SPAWN_LANE_ADMISSION_LOCK_HELD" -ne 1 ]; then
-    fm_start_gate_lock "$FM_HOME" \
-      || spawn_defer "deferred: another start on this machine held the lane admission lock too long; task $ID was not launched and its backlog item stays queued - dispatch it again"
-    SPAWN_LANE_ADMISSION_LOCK=$FM_START_GATE_LOCK
-    SPAWN_LANE_ADMISSION_LOCK_HELD=1
-  fi
   fm_start_gate_check "$FM_ROOT" "$FM_HOME" fm-spawn.sh "${SPAWN_ARGV[@]}" \
     || spawn_defer "deferred: this home's start gate refused task $ID, which was not launched and stays queued: $FM_START_GATE_REASON"
 fi
@@ -5035,6 +5054,33 @@ if [ "$KIND" = ship ] || [ "$KIND" = scout ]; then
     echo "error: $BRIEF records a Base branch line but the spawn has no --base-branch; pass the brief's base with --base-branch or re-scaffold the brief without one" >&2
     exit 1
   fi
+  # Detect a prior --keep-branch retirement (`data/<id>/resume.md` or a
+  # `firstmate-keep` ship branch) on a fresh spawn so the worker continues
+  # from its kept branch, resume notes, and archived status log.
+  SPAWN_RESUME_FILE="$DATA/$ID/resume.md"
+  SPAWN_RESUME_PRESENT=0
+  SPAWN_RESUME_BRANCH=
+  SPAWN_RESUME_STATUS_LOG=
+  if [ "$RELAUNCH" -eq 0 ]; then
+    if [ -f "$SPAWN_RESUME_FILE" ] && [ ! -L "$SPAWN_RESUME_FILE" ]; then
+      SPAWN_RESUME_PRESENT=1
+      SPAWN_RESUME_CAND=$(sed -n 's/^- branch: //p' "$SPAWN_RESUME_FILE" | head -n 1)
+      if [ -n "$SPAWN_RESUME_CAND" ] && [ "$SPAWN_RESUME_CAND" != none ] \
+         && git check-ref-format --branch "$SPAWN_RESUME_CAND" >/dev/null 2>&1 \
+         && git -C "$PROJ_ABS" show-ref --verify --quiet "refs/heads/$SPAWN_RESUME_CAND" 2>/dev/null; then
+        SPAWN_RESUME_BRANCH=$SPAWN_RESUME_CAND
+      fi
+      SPAWN_RESUME_LOG_CAND=$(sed -n 's/^- status_log: //p' "$SPAWN_RESUME_FILE" | head -n 1)
+      if [ -n "$SPAWN_RESUME_LOG_CAND" ] && [ "$SPAWN_RESUME_LOG_CAND" != none ]; then
+        SPAWN_RESUME_STATUS_LOG=$SPAWN_RESUME_LOG_CAND
+      fi
+    fi
+    if [ -z "$SPAWN_RESUME_BRANCH" ] && [ "$KIND" = ship ] \
+       && [ "$(git -C "$PROJ_ABS" config --bool --get "branch.$BRANCH.firstmate-keep" 2>/dev/null || true)" = true ] \
+       && git -C "$PROJ_ABS" show-ref --verify --quiet "refs/heads/$BRANCH" 2>/dev/null; then
+      SPAWN_RESUME_BRANCH=$BRANCH
+    fi
+  fi
   # Use the existing launch-brief overlay for every worker kind, including
   # pre-scope briefs and relaunches. Charters never enter this worker path.
   SOURCE_BRIEF=$BRIEF
@@ -5044,6 +5090,20 @@ if [ "$KIND" = ship ] || [ "$KIND" = scout ]; then
     fm_brief_worker_role "$STATE" "$ID" "$FM_ROOT" &&
       printf '\n' &&
       cat "$SOURCE_BRIEF" &&
+      if [ "$SPAWN_RESUME_PRESENT" -eq 1 ] || [ -n "$SPAWN_RESUME_BRANCH" ]; then
+        printf '\n# Resuming from parked state\n'
+        if [ -n "$SPAWN_RESUME_BRANCH" ]; then
+          printf "This worktree is checked out on kept branch \`%s\` from an earlier paused run.\n" "$SPAWN_RESUME_BRANCH"
+          printf "Continue from the existing commits on \`%s\` instead of running \`git checkout -b\` to create a fresh branch.\n" "$SPAWN_RESUME_BRANCH"
+        fi
+        if [ "$SPAWN_RESUME_PRESENT" -eq 1 ]; then
+          if [ -n "$SPAWN_RESUME_STATUS_LOG" ]; then
+            printf "Read the prior resume notes at \`%s\` and the archived status log at \`%s\` before continuing.\n" "$SPAWN_RESUME_FILE" "$SPAWN_RESUME_STATUS_LOG"
+          else
+            printf "Read the prior resume notes at \`%s\` before continuing.\n" "$SPAWN_RESUME_FILE"
+          fi
+        fi
+      fi &&
       if [ "$KIND" = ship ] && [ "$MODE" = no-mistakes ]; then
         fm_brief_intent_overlay "$CAPTAIN_INTENT"
       fi
@@ -5456,6 +5516,17 @@ freshen_spawn_worktree_base() { # <worktree> <base-branch> <project> <mode>; 2 w
       echo "error: pooled worktree '$worktree' is not clean; refusing to discard uncommitted work while refreshing its base" >&2
     fi
     return 2
+  fi
+  if [ -n "${SPAWN_RESUME_BRANCH:-}" ]; then
+    if ! git -C "$worktree" show-ref --verify --quiet "refs/heads/$SPAWN_RESUME_BRANCH" 2>/dev/null; then
+      echo "error: kept branch '$SPAWN_RESUME_BRANCH' is not present in worktree '$worktree'; refusing to reset away from it" >&2
+      return 1
+    fi
+    if ! git -C "$worktree" checkout -q "$SPAWN_RESUME_BRANCH" 2>/dev/null; then
+      echo "error: could not check out kept branch '$SPAWN_RESUME_BRANCH' in worktree '$worktree' (it may already be checked out elsewhere); refusing to launch" >&2
+      return 1
+    fi
+    return 0
   fi
   if ! spawn_worktree_has_origin_config "$worktree"; then
     [ -z "$base" ] || {

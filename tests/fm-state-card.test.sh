@@ -203,6 +203,28 @@ test_told_reads_the_journal_and_says_what_was_delivered() {
   pass "--told adds the journal and states what reached the captain"
 }
 
+test_notice_misses_last_seven_days() {
+  local home="$TMP_ROOT/misses" out
+  make_home "$home" 0 0 0 0 0 0
+  out=$(card "$home") || fail "card failed with no misses"
+  assert_not_contains "$out" "Notice misses" "card should omit misses section when there are none"
+  jq -cn --argjson now "$NOW" --argjson day "$DAY" '
+    {ts: ($now - 8 * $day), event: "notice.missed", task: null, key: "fm-news:h:old", title: "Too old", author: "dispatcher"},
+    {ts: ($now - 4 * $day), event: "notice.missed", task: null, key: "fm-news:h:1", title: "Fourth newest", author: "home-a"},
+    {ts: ($now - 3 * $day), event: "notice.missed", task: null, key: "fm-news:h:2", title: "Third newest", author: "dispatcher"},
+    {ts: ($now - 2 * $day), event: "notice.missed", task: null, key: "fm-news:h:3", title: "Second newest", author: "home-a"},
+    {ts: ($now - 1 * $day), event: "notice.missed", task: null, key: "fm-news:h:4", title: "Latest miss", author: "dispatcher"}' \
+    > "$home/state/fleet-ledger.jsonl"
+  out=$(card "$home") || fail "card failed with misses"
+  assert_contains "$out" "Notice misses in last 7 days (4): dispatcher 2, home-a 2" "card should count 7-day misses by author"
+  assert_contains "$out" "- Latest miss" "latest miss title missing"
+  assert_contains "$out" "- Second newest" "second miss title missing"
+  assert_contains "$out" "- Third newest" "third miss title missing"
+  assert_not_contains "$out" "Fourth newest" "card should list only the latest 3 miss titles"
+  assert_not_contains "$out" "Too old" "misses older than 7 days should be ignored"
+  pass "state card shows 7-day notice misses by author and latest 3 titles, and omits when none"
+}
+
 fm_test_run \
   test_past_due_items_are_always_named_first \
   test_blocked_counts_once_and_workers_show_age \
@@ -210,4 +232,5 @@ fm_test_run \
   test_section_and_card_caps \
   test_fourteen_day_rule_and_newest_first \
   test_posture_and_rejects_foreign_input \
-  test_told_reads_the_journal_and_says_what_was_delivered
+  test_told_reads_the_journal_and_says_what_was_delivered \
+  test_notice_misses_last_seven_days
