@@ -399,6 +399,7 @@ test_add_names_its_plan_parent() {
     assert_contains "$(work-axi show h2 --json)" "Unsorted: still unplaced" "a held task lost its reason"
 
     mkdir -p "$dir/fakebin"
+    # shellcheck disable=SC2016 # the stub expands $1 and $2 when it runs, not here
     printf '#!/usr/bin/env bash\n[ "$1 $2" != "add task" ] || exit 1\nexec %q "$@"\n' \
       "$(command -v work-axi)" > "$dir/fakebin/work-axi"
     chmod +x "$dir/fakebin/work-axi"
