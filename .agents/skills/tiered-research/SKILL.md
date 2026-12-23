@@ -18,7 +18,8 @@ Skip this pattern when existing reports or established evidence already answer t
 Do not build a new orchestrator, delegation wrapper, or custom verifier for tiered research.
 Run every gathering pass and the final synthesis pass as an ordinary scout task:
 
-1. File each slice as a backlog item with `bin/fm-tasks-axi.sh add`.
+1. File each slice with `bin/fm-tasks-axi.sh add` as a working-log row under the one approved research task, naming that task in its note.
+   A slice is a piece of that task, never new work of its own (`AGENTS.md` section 10).
 2. Scaffold each brief with `bin/fm-brief.sh <task-id> [<repo-name>] --scout`.
 3. Select each worker through the home's configured [crew dispatch profiles](../../../docs/configuration.md#crew-dispatch-profiles-configcrew-dispatchjson), using `bin/fm-dispatch-resolve.sh` when [typed dispatch resolution](../../../docs/configuration.md#typed-dispatch-resolution-env-fm_dispatch_provider-fm_dispatch_model) is enabled, [`quota-array-dispatch`](../quota-array-dispatch/SKILL.md) for profile arrays and declared accounts, and [`harness-adapters`](../harness-adapters/SKILL.md) for launch and effort rules (`AGENTS.md` section 4 owns the intake boundary).
 4. Launch each scout with `bin/fm-spawn.sh <task-id> <project-dir> --scout` and the resolved profile flags.
