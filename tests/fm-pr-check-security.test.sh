@@ -5184,6 +5184,22 @@ SH
   pass "accepted merge authority persists under the lifecycle lock"
 }
 
+test_guard_skip_requires_test_seam() {
+  local dir
+  dir=$(make_case guard-skip-seam)
+  write_task_meta "$dir" task-a
+  : > "$dir/guard.log"
+  (unset FM_TEST_SEAM; FM_GUARD_DONE=1 run_check_entry "$dir" task-a https://github.com/o/r/pull/1) \
+    > "$dir/out" 2> "$dir/err" || fail "guard seam: check outside the seam failed: $(cat "$dir/err")"
+  [ "$(wc -l < "$dir/guard.log")" -eq 1 ] \
+    || fail "guard seam: FM_GUARD_DONE=1 silenced the guard outside the test seam"
+  FM_TEST_SEAM=1 FM_GUARD_DONE=1 run_check_entry "$dir" task-a https://github.com/o/r/pull/1 \
+    > "$dir/out" 2> "$dir/err" || fail "guard seam: check inside the seam failed: $(cat "$dir/err")"
+  [ "$(wc -l < "$dir/guard.log")" -eq 1 ] \
+    || fail "guard seam: the test seam did not skip the repeated guard"
+  pass "PR check ignores FM_GUARD_DONE outside the test seam"
+}
+
 test_teardown_cannot_race_authority_consumption() {
   local dir state url watcher_pid rc
   url=https://github.com/o/r/pull/1
@@ -5971,6 +5987,7 @@ test_merged_poll_row_carries_the_merge_authority
 test_merged_poll_row_names_no_authority_when_no_record_grants_one
 test_authority_persistence_refuses_rebound_metadata
 test_authority_persists_before_control_unlock
+test_guard_skip_requires_test_seam
 test_teardown_cannot_race_authority_consumption
 test_authority_retirement_preserves_replacement
 test_merged_poll_reports_upward_from_a_secondmate_home_once
