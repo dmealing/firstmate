@@ -104,7 +104,7 @@ cmd_sweep() {
     if [ ! -f "$open/request.json" ] || fm_permission_live "$open"; then continue; fi
     if [ ! -f "$open/settled" ]; then
       request=$(cat "$open/request.json")
-      printf '{"result":"That prompt is no longer showing, so nothing was sent.","status":"failed"}\n' | fm_permission_put "$open/settled"
+      printf '{"result":"That prompt is no longer showing, so nothing was sent.","status":"failed","by":"session"}\n' | fm_permission_put "$open/settled"
       fm_permission_log "$request" ended session 'the session ended with the prompt unanswered'
     fi
     fm_permission_settled "$open"

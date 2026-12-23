@@ -34,9 +34,10 @@
 #   fm_permission_page_declares <cli> <command> <flag>
 #       0 when the page command declares that flag, so only declared flags are
 #       passed to whichever page command is installed.
-#   fm_permission_page_close <request-json> <result> <status>
+#   fm_permission_page_close <request-json> <result> <status> <by>
 #       Take the prompt's item, or each of a question form's cards, off the page,
-#       saying what came of the answer on each card that was answered there.
+#       saying what came of the answer on each card that was answered there,
+#       and passing <result> and <by> as the close's reason and closer.
 #       Returns 1 when the page did not take one of them.
 #   fm_permission_settled <open-dir>
 #       Close the page item of a prompt that was answered or ended, whose
@@ -95,7 +96,7 @@ fm_permission_page_declares() {  # <cli> <command> <flag>
   return 1
 }
 
-fm_permission_page_close() {  # <request-json> <result> <status>
+fm_permission_page_close() {  # <request-json> <result> <status> <by>
   local key cli show rc=0 do_result=0
   local -a text=()
   cli=$(fm_quarterdeck_cli "$CONFIG") || return 0
@@ -113,7 +114,7 @@ fm_permission_page_close() {  # <request-json> <result> <status>
       fm_permission_page "$cli" ack "$key" >/dev/null 2>&1
       [ "$do_result" = 1 ] && fm_permission_page "$cli" result "$key" "${text[@]}" >/dev/null 2>&1
     fi
-    if ! fm_permission_page "$cli" resolve "$key" >/dev/null 2>&1; then
+    if ! fm_quarterdeck_resolve "$cli" "${FM_PERMISSION_CLI_TIMEOUT:-20}" "$key" "$2" "$4"; then
       # An item the page no longer knows needs no closing.
       show=$(fm_permission_page "$cli" show "$key" --json 2>&1) && rc=1
       case "$show" in *"no item with key"*) ;; *) rc=1 ;; esac
@@ -123,12 +124,13 @@ fm_permission_page_close() {  # <request-json> <result> <status>
 }
 
 fm_permission_settled() {  # <open-dir>
-  local dir=$1 request result status
+  local dir=$1 request result status by
   [ -f "$dir/settled" ] && [ -f "$dir/request.json" ] || return 0
   request=$(cat "$dir/request.json")
   result=$(jq -r '.result // ""' "$dir/settled" 2>/dev/null)
   status=$(jq -r '.status // "done"' "$dir/settled" 2>/dev/null)
-  if fm_permission_page_close "$request" "$result" "$status"; then
+  by=$(jq -r '.by // "session"' "$dir/settled" 2>/dev/null)
+  if fm_permission_page_close "$request" "$result" "$status" "$by"; then
     rm -rf "${dir:?}"
   fi
 }

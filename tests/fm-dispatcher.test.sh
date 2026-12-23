@@ -190,6 +190,7 @@ assert_contains "$decision_authority" 'bin/fm-control.sh' "decision Authority se
 assert_contains "$decision_authority" 'report that an update is available' "decision Authority section states the report-an-update rule"
 assert_contains "$decision_authority" 'steer any home or task other than the one this event concerns' "decision Authority section states the steer-only-this-event rule"
 assert_contains "$decision_authority" 'several homes' "decision Authority section bars messaging several homes"
+assert_contains "$decision_authority" 'reconcile close' "decision Authority section states the open captain card rule"
 assert_contains "$(cat "$FM_HOME/engine/2.d/args")" '--max-turns 1' "a capped conversation gets one closing call"
 is "$(engine_calls) $(queued)" '2 0' "and the event is finished by it"
 is "$(journal | jq -r '.verdict + " " + .started[0] + " " + (.attempts | tostring) + " " + (.woke | type)')" 'captain asked for a rebuild 1 number' \
