@@ -51,7 +51,8 @@ PROJECTS="${FM_PROJECTS_OVERRIDE:-$FM_HOME/projects}"
 # shellcheck source=bin/fm-timing-lib.sh
 . "$SCRIPT_DIR/fm-timing-lib.sh"
 FM_LOCK_LOG_PREFIX=fleet-sync
-if [ "${FM_GUARD_DONE:-0}" != 1 ]; then
+# Test suites may skip repeated side-band guard runs only when FM_TEST_SEAM=1.
+if [ "${FM_TEST_SEAM:-}" != 1 ] || [ "${FM_GUARD_DONE:-0}" != 1 ]; then
   "$FM_ROOT/bin/fm-guard.sh" || true
 fi
 

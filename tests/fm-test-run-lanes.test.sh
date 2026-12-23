@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # Contract tests for bin/fm-test-run.sh's portable lane composition, duration
-# balance, coverage guard, bounded --jobs scheduler, phase overlap, per-script
+# balance, coverage guard, bounded --jobs scheduler, phase breaks, per-script
 # timeouts, wall-clock budgets, and CI timing aggregation.
 #
 # Suite selection, changed/touched maps, markers, and gate-skip contracts live
@@ -530,9 +530,9 @@ test_concurrent_runs_are_ordered_longest_first() {
   pass "a concurrent run starts the longest-hint script first"
 }
 
-test_proven_isolated_overlaps_family_phase_while_families_stay_separate() {
-  local tmp repo script evidence
-  tmp=$(mktemp -d "${TMPDIR:-/tmp}/fm-test-run-phase-overlap.XXXXXX")
+test_proven_isolated_and_family_phases_drain_at_phase_breaks() {
+  local tmp repo evidence
+  tmp=$(mktemp -d "${TMPDIR:-/tmp}/fm-test-run-phase-breaks.XXXXXX")
   repo="$tmp/repo"
   evidence="$tmp/evidence"
   mkdir -p "$repo/bin" "$repo/tests" "$evidence"
@@ -541,73 +541,138 @@ test_proven_isolated_overlaps_family_phase_while_families_stay_separate() {
   cp "$ROOT/bin/fm-timeout-lib.sh" "$repo/bin/fm-timeout-lib.sh"
   chmod +x "$repo/bin/fm-test-run.sh"
 
-  # fm-brief is individually proven isolated (phase 0).
-  # fm-teardown (pr-forge) and fm-calm-pi-extension (pure-contract-unit) are
-  # family-proof-only in distinct families.
-  # fm-backend-orca is unproven and must wait for the serial tail.
+  # fm-brief and fm-lint are individually proven isolated (phase 0) and must
+  # run concurrently with each other while draining before any family phase.
+  # fm-calm-pi-extension (pure-contract-unit) and fm-teardown (pr-forge) are
+  # family-proof-only in distinct families and must not overlap phase 0 or each
+  # other. fm-backend-orca is unproven and must wait for the serial tail.
   cat >"$repo/tests/fm-brief.test.sh" <<'SH'
 #!/usr/bin/env bash
-touch "$OVERLAP_EVIDENCE/proven-started"
+touch "$PHASE_EVIDENCE/brief-started"
 waited=0
-while { [ ! -e "$OVERLAP_EVIDENCE/pure-started" ] || [ ! -e "$OVERLAP_EVIDENCE/pr-forge-started" ]; } && [ "$waited" -lt 200 ]; do
+while [ ! -e "$PHASE_EVIDENCE/lint-started" ] && [ "$waited" -lt 200 ]; do
   sleep 0.05
   waited=$((waited + 1))
 done
-[ -e "$OVERLAP_EVIDENCE/pure-started" ] || { echo "not ok - pure-contract-unit did not overlap proven-isolated"; exit 1; }
-[ -e "$OVERLAP_EVIDENCE/pr-forge-started" ] || { echo "not ok - pr-forge did not overlap proven-isolated"; exit 1; }
-touch "$OVERLAP_EVIDENCE/proven-done"
-echo "ok - proven-isolated overlapped both family phases"
+[ -e "$PHASE_EVIDENCE/lint-started" ] || { echo "not ok - phase-0 scripts did not run concurrently"; exit 1; }
+[ ! -e "$PHASE_EVIDENCE/pure-started" ] || { echo "not ok - pure-contract-unit overlapped phase 0"; exit 1; }
+[ ! -e "$PHASE_EVIDENCE/pr-forge-started" ] || { echo "not ok - pr-forge overlapped phase 0"; exit 1; }
+touch "$PHASE_EVIDENCE/brief-done"
+echo "ok - phase-0 fm-brief overlapped fm-lint without overlapping family phases"
+SH
+  cat >"$repo/tests/fm-lint.test.sh" <<'SH'
+#!/usr/bin/env bash
+touch "$PHASE_EVIDENCE/lint-started"
+waited=0
+while [ ! -e "$PHASE_EVIDENCE/brief-started" ] && [ "$waited" -lt 200 ]; do
+  sleep 0.05
+  waited=$((waited + 1))
+done
+[ -e "$PHASE_EVIDENCE/brief-started" ] || { echo "not ok - phase-0 scripts did not run concurrently"; exit 1; }
+sleep 0.2
+[ ! -e "$PHASE_EVIDENCE/pure-started" ] || { echo "not ok - pure-contract-unit overlapped phase 0"; exit 1; }
+[ ! -e "$PHASE_EVIDENCE/pr-forge-started" ] || { echo "not ok - pr-forge overlapped phase 0"; exit 1; }
+touch "$PHASE_EVIDENCE/lint-done"
+echo "ok - phase-0 fm-lint overlapped fm-brief without overlapping family phases"
 SH
   cat >"$repo/tests/fm-calm-pi-extension.test.sh" <<'SH'
 #!/usr/bin/env bash
-[ ! -e "$OVERLAP_EVIDENCE/pr-forge-active" ] || { echo "not ok - distinct family phases overlapped"; exit 1; }
-touch "$OVERLAP_EVIDENCE/pure-active" "$OVERLAP_EVIDENCE/pure-started"
-waited=0
-while [ ! -e "$OVERLAP_EVIDENCE/proven-started" ] && [ "$waited" -lt 200 ]; do
-  sleep 0.05
-  waited=$((waited + 1))
-done
-[ -e "$OVERLAP_EVIDENCE/proven-started" ] || { echo "not ok - proven-isolated did not overlap pure-contract-unit"; exit 1; }
+[ -e "$PHASE_EVIDENCE/brief-done" ] || { echo "not ok - pure-contract-unit started before phase-0 fm-brief drained"; exit 1; }
+[ -e "$PHASE_EVIDENCE/lint-done" ] || { echo "not ok - pure-contract-unit started before phase-0 fm-lint drained"; exit 1; }
+[ ! -e "$PHASE_EVIDENCE/pr-forge-active" ] || { echo "not ok - distinct family phases overlapped"; exit 1; }
+touch "$PHASE_EVIDENCE/pure-active" "$PHASE_EVIDENCE/pure-started"
 sleep 0.2
-[ ! -e "$OVERLAP_EVIDENCE/pr-forge-active" ] || { echo "not ok - pr-forge overlapped active pure-contract-unit"; exit 1; }
-rm -f "$OVERLAP_EVIDENCE/pure-active"
-touch "$OVERLAP_EVIDENCE/pure-done"
-echo "ok - pure-contract-unit overlapped proven-isolated without overlapping pr-forge"
+[ ! -e "$PHASE_EVIDENCE/pr-forge-active" ] || { echo "not ok - pr-forge overlapped active pure-contract-unit"; exit 1; }
+rm -f "$PHASE_EVIDENCE/pure-active"
+touch "$PHASE_EVIDENCE/pure-done"
+echo "ok - pure-contract-unit ran after phase 0 drained and without overlapping pr-forge"
 SH
   cat >"$repo/tests/fm-teardown.test.sh" <<'SH'
 #!/usr/bin/env bash
-[ ! -e "$OVERLAP_EVIDENCE/pure-active" ] || { echo "not ok - distinct family phases overlapped"; exit 1; }
-touch "$OVERLAP_EVIDENCE/pr-forge-active" "$OVERLAP_EVIDENCE/pr-forge-started"
-waited=0
-while [ ! -e "$OVERLAP_EVIDENCE/proven-started" ] && [ "$waited" -lt 200 ]; do
-  sleep 0.05
-  waited=$((waited + 1))
-done
-[ -e "$OVERLAP_EVIDENCE/proven-started" ] || { echo "not ok - proven-isolated did not overlap pr-forge"; exit 1; }
+[ -e "$PHASE_EVIDENCE/brief-done" ] || { echo "not ok - pr-forge started before phase-0 fm-brief drained"; exit 1; }
+[ -e "$PHASE_EVIDENCE/lint-done" ] || { echo "not ok - pr-forge started before phase-0 fm-lint drained"; exit 1; }
+[ ! -e "$PHASE_EVIDENCE/pure-active" ] || { echo "not ok - distinct family phases overlapped"; exit 1; }
+touch "$PHASE_EVIDENCE/pr-forge-active" "$PHASE_EVIDENCE/pr-forge-started"
 sleep 0.2
-[ ! -e "$OVERLAP_EVIDENCE/pure-active" ] || { echo "not ok - pure-contract-unit overlapped active pr-forge"; exit 1; }
-rm -f "$OVERLAP_EVIDENCE/pr-forge-active"
-touch "$OVERLAP_EVIDENCE/pr-forge-done"
-echo "ok - pr-forge overlapped proven-isolated without overlapping pure-contract-unit"
+[ ! -e "$PHASE_EVIDENCE/pure-active" ] || { echo "not ok - pure-contract-unit overlapped active pr-forge"; exit 1; }
+rm -f "$PHASE_EVIDENCE/pr-forge-active"
+touch "$PHASE_EVIDENCE/pr-forge-done"
+echo "ok - pr-forge ran after phase 0 drained and without overlapping pure-contract-unit"
 SH
   cat >"$repo/tests/fm-backend-orca.test.sh" <<'SH'
 #!/usr/bin/env bash
-[ -e "$OVERLAP_EVIDENCE/proven-done" ] || { echo "not ok - serial tail overlapped proven-isolated"; exit 1; }
-[ -e "$OVERLAP_EVIDENCE/pure-done" ] || { echo "not ok - serial tail overlapped pure-contract-unit"; exit 1; }
-[ -e "$OVERLAP_EVIDENCE/pr-forge-done" ] || { echo "not ok - serial tail overlapped pr-forge"; exit 1; }
-echo "ok - unproven serial tail waited for all concurrent work"
+[ -e "$PHASE_EVIDENCE/brief-done" ] || { echo "not ok - serial tail overlapped phase-0 fm-brief"; exit 1; }
+[ -e "$PHASE_EVIDENCE/lint-done" ] || { echo "not ok - serial tail overlapped phase-0 fm-lint"; exit 1; }
+[ -e "$PHASE_EVIDENCE/pure-done" ] || { echo "not ok - serial tail overlapped pure-contract-unit"; exit 1; }
+[ -e "$PHASE_EVIDENCE/pr-forge-done" ] || { echo "not ok - serial tail overlapped pr-forge"; exit 1; }
+echo "ok - unproven serial tail waited for all concurrent phases"
 SH
   chmod +x "$repo/tests/"*.test.sh
 
-  (cd "$repo" && OVERLAP_EVIDENCE="$evidence" bin/fm-test-run.sh \
-      tests/fm-brief.test.sh tests/fm-teardown.test.sh \
+  (cd "$repo" && PHASE_EVIDENCE="$evidence" bin/fm-test-run.sh \
+      tests/fm-brief.test.sh tests/fm-lint.test.sh tests/fm-teardown.test.sh \
       tests/fm-calm-pi-extension.test.sh tests/fm-backend-orca.test.sh) \
     >"$tmp/out" 2>"$tmp/err" \
-    || fail "phase-overlap fixture failed: $(cat "$tmp/out" "$tmp/err")"
-  grep -Fq 'FM_TEST_SUMMARY total=4 failed=0' "$tmp/out" \
-    || fail "phase-overlap run did not complete all four scripts: $(cat "$tmp/out")"
+    || fail "phase-break fixture failed: $(cat "$tmp/out" "$tmp/err")"
+  grep -Fq 'FM_TEST_SUMMARY total=5 failed=0' "$tmp/out" \
+    || fail "phase-break run did not complete all five scripts: $(cat "$tmp/out")"
   rm -rf "$tmp"
-  pass "individually proven scripts overlap with a family phase while distinct families and serial tail stay separate"
+  pass "phase 0 drains before family-proof phases while distinct families and serial tail stay separate"
+}
+
+test_missing_or_empty_timings_file_falls_back_cleanly() {
+  local tmp repo script
+  tmp=$(fm_test_tmproot fm-test-run-empty-timings)
+  repo="$tmp/repo"
+  mkdir -p "$repo/bin" "$repo/tests"
+  cp "$RUNNER" "$repo/bin/fm-test-run.sh"
+  cp "$ROOT/tests/git-config-helpers.sh" "$repo/tests/"
+  cp "$ROOT/bin/fm-timeout-lib.sh" "$repo/bin/fm-timeout-lib.sh"
+  chmod +x "$repo/bin/fm-test-run.sh"
+
+  for script in fm-brief.test.sh fm-lint.test.sh fm-teardown.test.sh; do
+    printf '#!/usr/bin/env bash\necho "ok - %s"\n' "$script" >"$repo/tests/$script"
+    chmod +x "$repo/tests/$script"
+  done
+
+  # No timings file at all: every script gets the fallback weight and stays listed/run.
+  printf '%s\n' \
+    tests/fm-brief.test.sh \
+    tests/fm-lint.test.sh \
+    tests/fm-teardown.test.sh >"$tmp/expected-absent"
+  (cd "$repo" && bin/fm-test-run.sh --list-scheduled \
+      tests/fm-teardown.test.sh tests/fm-lint.test.sh tests/fm-brief.test.sh) \
+    >"$tmp/actual-absent" \
+    || fail "--list-scheduled with missing timings file failed"
+  cmp -s "$tmp/expected-absent" "$tmp/actual-absent" \
+    || fail "--list-scheduled dropped or reordered scripts when timings file was missing: $(cat "$tmp/actual-absent")"
+
+  (cd "$repo" && bin/fm-test-run.sh --jobs 2 tests/fm-brief.test.sh tests/fm-lint.test.sh) \
+    >"$tmp/run-absent" 2>"$tmp/run-absent.err" \
+    || fail "concurrent run with missing timings file failed: $(cat "$tmp/run-absent.err")"
+  grep -Fq 'FM_TEST_SUMMARY total=2 failed=0' "$tmp/run-absent" \
+    || fail "concurrent run with missing timings file dropped scripts: $(cat "$tmp/run-absent")"
+
+  # Comments, header, and non-numeric rows are ignored by portable_ci_weight_hints
+  # while valid rows still sort ahead of fallback weights.
+  cat >"$repo/tests/fm-test-ci-timings.tsv" <<'TSV'
+# comment line
+path	duration_ms
+tests/fm-brief.test.sh	not-a-number
+tests/fm-teardown.test.sh	999999
+TSV
+  printf '%s\n' \
+    tests/fm-teardown.test.sh \
+    tests/fm-brief.test.sh \
+    tests/fm-lint.test.sh >"$tmp/expected-mixed"
+  (cd "$repo" && bin/fm-test-run.sh --list-scheduled \
+      tests/fm-brief.test.sh tests/fm-lint.test.sh tests/fm-teardown.test.sh) \
+    >"$tmp/actual-mixed" \
+    || fail "--list-scheduled with mixed timings file failed"
+  cmp -s "$tmp/expected-mixed" "$tmp/actual-mixed" \
+    || fail "--list-scheduled did not apply portable_ci_weight_hints filtering: $(cat "$tmp/actual-mixed")"
+
+  pass "missing or filtered CI timings fall back cleanly across listing and concurrent scheduling"
 }
 
 # --max-wall-ms is checked after the run, so it cannot end a run that never
@@ -1056,7 +1121,8 @@ test_jobs_lists_a_portable_parallel_lane
 test_jobs_admits_a_concurrent_safe_family
 test_unmapped_new_test_never_inherits_family_concurrency
 test_concurrent_runs_are_ordered_longest_first
-test_proven_isolated_overlaps_family_phase_while_families_stay_separate
+test_proven_isolated_and_family_phases_drain_at_phase_breaks
+test_missing_or_empty_timings_file_falls_back_cleanly
 test_per_script_timeout_bounds_a_hang
 test_changed_bound_gives_slow_watcher_suites_headroom
 test_max_wall_ms_is_a_result_not_advice
