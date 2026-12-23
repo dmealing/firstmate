@@ -80,7 +80,7 @@ test_fm_home_parameterization() {
   git -C "$home_one/wt" update-ref refs/remotes/origin/main "$(git -C "$home_one/wt" rev-parse HEAD)"
   mkdir -p "$home_one/fakebin"
   # shellcheck disable=SC2016 # the single-quoted script expands in the fake gh
-  printf '%s\n' '#!/usr/bin/env bash' 'if [ "$1 $2" = "api user" ]; then printf "%s\n" example; exit 0; fi' 'exit 1' > "$home_one/fakebin/gh"
+  printf '%s\n' '#!/usr/bin/env bash' 'if [ "$1 $2" = "api user" ]; then printf "%s\n" example; exit 0; fi' 'if [ "${1:-} ${3:-} ${4:-}" = "api --jq .private" ]; then printf "true\n"; exit 0; fi' 'exit 1' > "$home_one/fakebin/gh"
   chmod +x "$home_one/fakebin/gh"
   printf 'project=x\nworktree=%s\n' "$home_one/wt" > "$home_one/state/task-a.meta"
   PATH="$home_one/fakebin:$PATH" FM_HOME="$home_one" FM_GUARD_GRACE=999999 \

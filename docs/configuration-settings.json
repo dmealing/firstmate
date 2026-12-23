@@ -770,6 +770,30 @@
       "section": "Small-change gate skip (config/gate-skip-projects)"
     },
     {
+      "name": "public-privacy-deny",
+      "file": "config/public-privacy-deny",
+      "group": "pull-requests",
+      "type": "lines",
+      "default": null,
+      "applies": "next-use",
+      "captain": true,
+      "confidential": true,
+      "description": "Literal private values blocked from public-target intent files, commits, diffs, and PR text by bin/fm-public-privacy-check.sh, one per line",
+      "section": "Public-target privacy lists (config/public-privacy-deny, config/public-privacy-allow)"
+    },
+    {
+      "name": "public-privacy-allow",
+      "file": "config/public-privacy-allow",
+      "group": "pull-requests",
+      "type": "lines",
+      "default": null,
+      "applies": "next-use",
+      "captain": true,
+      "confidential": true,
+      "description": "Ordinary words equal to the local account or machine host name allowed past account-name and host-name checks in bin/fm-public-privacy-check.sh, one per line",
+      "section": "Public-target privacy lists (config/public-privacy-deny, config/public-privacy-allow)"
+    },
+    {
       "name": "reply-child-state",
       "file": "config/reply-child-state",
       "group": "workers",

@@ -93,12 +93,12 @@ These settings are captain-only:
 - Account pins and account lists: `claude-account`, `pi-account`, `claude-accounts`, `codex-accounts`, `secondmate-accounts/<id>/*`, and `t3code-instances`.
 - Merge posture: `project.<name>.yolo`.
 - Settings that run a command: `watch.env`, `wedge-alarm`, `nm-home-resolver`, `self-update-source`, and `watched-tools.json`.
-- Settings that loosen a safety boundary: `wedge-evidence-guards`, `claude-permission-mode`, `permission-prompts`, `codex-permission-mode`, `codex-approval-mode`, `launch-env-allowlist`, `dispatch-never-send`, `voice-read-deny`, `voice-read-scope`, `external-review-backup`, `crew-exclude-tools`, `claude-worker-plugins-off`, `herdr-lifecycle-spawn-guard`, `contribution-issue-replies`, `away-standing-dispatch`, and `gate-skip-projects`.
+- Settings that loosen a safety boundary: `wedge-evidence-guards`, `claude-permission-mode`, `permission-prompts`, `codex-permission-mode`, `codex-approval-mode`, `launch-env-allowlist`, `dispatch-never-send`, `public-privacy-deny`, `public-privacy-allow`, `voice-read-deny`, `voice-read-scope`, `external-review-backup`, `crew-exclude-tools`, `claude-worker-plugins-off`, `herdr-lifecycle-spawn-guard`, `contribution-issue-replies`, `away-standing-dispatch`, and `gate-skip-projects`.
 
 `set` refuses them without an explicit `--captain` flag, which a caller passes only on the captain's own instruction, as the captain's own settings page does.
 This list and the catalog's `captain` field must agree; `tests/fm-settings.test.sh` fails when a setting is in one and not the other.
 
-`dispatch-never-send` and `voice-read-deny` hold values that must not leave the machine, so they are confidential.
+`dispatch-never-send`, `public-privacy-deny`, `public-privacy-allow`, and `voice-read-deny` hold values that must not leave the machine, so they are confidential.
 `list` redacts their values, `get` redacts them unless `--captain` is passed, and their audit lines record the change with `confidential` true and no old or new value.
 
 ### Output
@@ -1451,6 +1451,25 @@ The optional local, gitignored `config/gate-skip-projects` file lists registered
 When the file is absent, no project may skip the gate through `bin/fm-gate-skip.sh`.
 The file is home-local, captain-only, and not inherited by secondmate homes; real project names belong only in this private file, never in tracked files.
 Every allowed skip appends one JSON line to `state/gate-skips.jsonl`, inspectable with `bin/fm-gate-skip.sh list`; `bin/fm-gate-skip.sh` owns the safety checks, log fields, and exit codes.
+
+## Public-target privacy lists (config/public-privacy-deny, config/public-privacy-allow)
+
+When a target repository is public or its visibility cannot be established, workers and `bin/fm-pr-check.sh` run `bin/fm-public-privacy-check.sh` against task intent files, `base..HEAD` commit messages and added lines, and pull request titles, bodies, and commit messages before publishing (`bin/fm-dod-lib.sh` owns the worker contract and `bin/fm-public-privacy-check.sh` owns the CLI, matching rules, and exit codes).
+Findings report only the target, line number, and kind, never the matched private value.
+
+The optional local, gitignored `config/public-privacy-deny` file lists exact literal values that must not appear in public publications, one per non-blank line not beginning with `#`.
+Entries are trimmed and whitespace-collapsed, matched case-insensitively, and inherited into secondmate homes like `config/dispatch-never-send`.
+An absent file changes nothing; a present file that is not a readable regular file fails the check closed.
+
+```text
+# Private names or identifiers
+Example Client Corp
+```
+
+The optional local, gitignored `config/public-privacy-allow` file lists ordinary words that happen to equal this host's local account name or machine host name, one per non-blank line not beginning with `#` (an inline `# reason` comment may follow the word).
+It suppresses only `account-name` and `host-name` findings and never bypasses `home-path`, `private-list`, or `copied-intent`.
+Because host names and local accounts are machine-specific, `config/public-privacy-allow` is home-local and not inherited by secondmate homes; for a single run, callers may instead pass `--allow-word <word> --allow-reason "<why>"`, which appends a JSONL record to `state/public-privacy-allows.jsonl`.
+Both files are captain-only and confidential.
 
 ## PR-ready line after green (config/ready-after-green)
 

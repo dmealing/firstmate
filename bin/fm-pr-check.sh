@@ -42,17 +42,24 @@
 # effort: a provenance that cannot be written never refuses the registration.
 #
 # A GitHub PR into a repository the authenticated gh user does not own is held
-# to a body guard before anything is recorded: the live body is read with plain
-# gh api, and a body carrying a "## Intent" section, a local path (~/, /home/,
-# /Users/, /tmp/), the no-mistakes high-risk marker, or an unresolved review
-# error block (a warning Review summary or any siren finding line) is refused
-# with one error line per problem and a non-zero exit, so no pr= is recorded and
-# no poll is armed. HTML comments are ignored, so the hidden pipeline
-# attestation marker never trips it; a body carrying that marker is refused
-# when its visible no-mistakes attribution line is missing. A same-owner PR
-# and any non-GitHub forge request skip the guard. When the owner or the body
-# cannot be read, the PR is refused.
-# --body-reviewed records that firstmate read the live body and accepted it:
+# to a foreign-repository body guard before anything is recorded: the live body
+# is read with plain gh api, and a body carrying a "## Intent" section, a local
+# path (home-directory paths via bin/fm-public-privacy-check.sh plus /tmp/),
+# the no-mistakes high-risk marker, or an unresolved review error block (a
+# warning Review summary or any siren finding line) is refused with one error
+# line per problem and a non-zero exit, so no pr= is recorded and no poll is
+# armed. HTML comments are ignored, so the hidden pipeline attestation marker
+# never trips it; a body carrying that marker is refused when its visible
+# no-mistakes attribution line is missing.
+# In addition, any public GitHub repository (including one owned by the
+# authenticated user) or any GitHub repository whose visibility cannot be
+# established is checked through bin/fm-public-privacy-check.sh across the live
+# PR title, comment-stripped PR body, and PR commit messages (plus the task
+# brief and optional private list when present), refusing without printing any
+# matched private value. Only a same-owner private GitHub repository and
+# non-GitHub forge requests skip the guard. When the authenticated user or
+# required PR data cannot be read, the PR is refused.
+# --body-reviewed records that firstmate read the live PR text and accepted it:
 # the guard is skipped, the override is logged on stderr, and
 # pr_body_reviewed=<url> is kept in the task metadata so a later run for the
 # same URL (such as bin/fm-pr-merge.sh) honors it.
@@ -391,14 +398,28 @@ pr_body_problem() {
 }
 
 pr_body_guard() {
-  local owner login raw_body problems=0
+  local owner login raw_body repo_private is_foreign=0 is_public=1 problems=0
+  local guard_tmp='' pr_title='' pr_commits='' privacy_rc=0 privacy_out=''
+  local finding rest line_num body_home_lines='' tmp_lines='' all_local_lines=''
+  local privacy_args=()
   owner=${PROJECT_PATH%%/*}
   if ! command -v gh >/dev/null 2>&1 \
     || ! login=$(gh api user --jq .login 2>/dev/null) || [ -z "$login" ]; then
     echo "error: could not read the authenticated GitHub user to check the body of $URL" >&2
     return 1
   fi
-  [ "$(printf '%s' "$owner" | tr '[:upper:]' '[:lower:]')" != "$(printf '%s' "$login" | tr '[:upper:]' '[:lower:]')" ] || return 0
+  if [ "$(printf '%s' "$owner" | tr '[:upper:]' '[:lower:]')" != "$(printf '%s' "$login" | tr '[:upper:]' '[:lower:]')" ]; then
+    is_foreign=1
+  fi
+  repo_private=$(gh api "repos/$PROJECT_PATH" --jq .private 2>/dev/null || true)
+  case "$repo_private" in
+    true) is_public=0 ;;
+    false) is_public=1 ;;
+    *) is_public=1 ;;
+  esac
+  if [ "$is_foreign" = 0 ] && [ "$is_public" = 0 ]; then
+    return 0
+  fi
   if [ "$BODY_REVIEWED" = 1 ] || grep -qxF "pr_body_reviewed=$URL" "$META"; then
     printf 'body-reviewed: guard skipped for %s into %s; firstmate accepted the body after reading it\n' "$URL" "$owner" >&2
     return 0
@@ -409,23 +430,99 @@ pr_body_guard() {
   fi
   raw_body=$PR_BODY
   PR_BODY=$(printf '%s\n' "$PR_BODY" | pr_body_strip_comments)
-  # A pipeline-attested body must keep its visible attribution line; a hand
-  # edit that drops it fails the forge's body-compliance check.
-  case "$raw_body" in
-    *no-mistakes-pipeline-attestation*)
-      printf '%s\n' "$PR_BODY" | grep -qF "$PR_BODY_ATTRIBUTION" || {
-        echo "error: PR body has the pipeline attestation but lacks the line: $PR_BODY_ATTRIBUTION" >&2
-        problems=1
-      }
-      ;;
-  esac
-  pr_body_problem "an Intent section" -iE '^[[:space:]]{0,3}#{1,6}[[:space:]]+Intent[[:space:]#]*$' || problems=1
-  pr_body_problem "a local path" -E '(^|[^[:alnum:]_.~/-])(~/|/home/|/Users/|/tmp/)' || problems=1
-  pr_body_problem "the high-risk marker" -F '🚨 High' || problems=1
-  pr_body_problem "an unresolved review summary" -F -e '⚠️ **Review**' -e '⚠ **Review**' || problems=1
-  # Any other siren line is a review finding; the high-risk line is reported once, above.
-  PR_BODY=${PR_BODY//🚨 High/}
-  pr_body_problem "an unresolved review finding" -F '🚨' || problems=1
+  if [ "$is_public" = 1 ]; then
+    if ! pr_title=$(gh api "repos/$PROJECT_PATH/pulls/$NUMBER" --jq .title 2>/dev/null); then
+      echo "error: could not read the title of $URL" >&2
+      return 1
+    fi
+    if ! pr_commits=$(gh api --paginate "repos/$PROJECT_PATH/pulls/$NUMBER/commits" 2>/dev/null); then
+      echo "error: could not read the commits of $URL" >&2
+      return 1
+    fi
+  fi
+
+  guard_tmp=$(mktemp -d "${TMPDIR:-/tmp}/fm-pr-guard.XXXXXX") || {
+    echo "error: could not create temporary directory for PR guard" >&2
+    return 1
+  }
+  printf '%s\n' "$PR_BODY" > "$guard_tmp/pr-body.md"
+  if [ "$is_public" = 1 ]; then
+    printf '%s\n' "$pr_title" > "$guard_tmp/pr-title.txt"
+    printf '%s\n' "$pr_commits" > "$guard_tmp/pr-commits.json"
+    privacy_args=(
+      --no-git
+      --task "$ID"
+      --pr-title-file "$guard_tmp/pr-title.txt"
+      --pr-body-file "$guard_tmp/pr-body.md"
+      --pr-commits-json "$guard_tmp/pr-commits.json"
+    )
+  else
+    privacy_args=(
+      --no-git
+      --only home-path
+      --pr-body-file "$guard_tmp/pr-body.md"
+    )
+  fi
+  local cfg_dir=${FM_CONFIG_OVERRIDE:-$FM_HOME/config} data_dir=${FM_DATA_OVERRIDE:-$FM_HOME/data}
+  privacy_rc=0
+  privacy_out=$(
+    FM_HOME="$FM_HOME" \
+    FM_STATE_OVERRIDE="$STATE" \
+    FM_CONFIG_OVERRIDE="$cfg_dir" \
+    FM_DATA_OVERRIDE="$data_dir" \
+    "$SCRIPT_DIR/fm-public-privacy-check.sh" "${privacy_args[@]}" 2>"$guard_tmp/privacy.err"
+  ) || privacy_rc=$?
+  if [ "$privacy_rc" != 0 ] && [ "$privacy_rc" != 1 ]; then
+    [ ! -s "$guard_tmp/privacy.err" ] || cat "$guard_tmp/privacy.err" >&2
+    echo "error: public privacy check failed to run for $URL" >&2
+    rm -rf -- "$guard_tmp"
+    return 1
+  fi
+  if [ "$privacy_rc" = 1 ]; then
+    while IFS= read -r finding; do
+      [ -n "$finding" ] || continue
+      if [ "$is_foreign" = 1 ]; then
+        case "$finding" in
+          'pr-body:'*': home-path')
+            rest=${finding#pr-body:}
+            line_num=${rest%%:*}
+            body_home_lines="${body_home_lines:+$body_home_lines$'\n'}$line_num"
+            continue
+            ;;
+        esac
+      fi
+      echo "error: public privacy: $finding" >&2
+      problems=1
+    done <<EOF_FINDINGS
+$privacy_out
+EOF_FINDINGS
+  fi
+  rm -rf -- "$guard_tmp"
+
+  if [ "$is_foreign" = 1 ]; then
+    # A pipeline-attested body must keep its visible attribution line; a hand
+    # edit that drops it fails the forge's body-compliance check.
+    case "$raw_body" in
+      *no-mistakes-pipeline-attestation*)
+        printf '%s\n' "$PR_BODY" | grep -qF "$PR_BODY_ATTRIBUTION" || {
+          echo "error: PR body has the pipeline attestation but lacks the line: $PR_BODY_ATTRIBUTION" >&2
+          problems=1
+        }
+        ;;
+    esac
+    pr_body_problem "an Intent section" -iE '^[[:space:]]{0,3}#{1,6}[[:space:]]+Intent[[:space:]#]*$' || problems=1
+    tmp_lines=$(printf '%s\n' "$PR_BODY" | LC_ALL=C grep -nE '(^|[^[:alnum:]_.~/-])/tmp/' | cut -d: -f1 || true)
+    all_local_lines=$(printf '%s\n%s\n' "$body_home_lines" "$tmp_lines" | awk '/^[0-9]+$/ { a[$0] = 1 } END { for (k in a) print k }' | sort -n | paste -sd, - || true)
+    if [ -n "$all_local_lines" ]; then
+      echo "error: PR body has a local path (line $all_local_lines)" >&2
+      problems=1
+    fi
+    pr_body_problem "the high-risk marker" -F '🚨 High' || problems=1
+    pr_body_problem "an unresolved review summary" -F -e '⚠️ **Review**' -e '⚠ **Review**' || problems=1
+    # Any other siren line is a review finding; the high-risk line is reported once, above.
+    PR_BODY=${PR_BODY//🚨 High/}
+    pr_body_problem "an unresolved review finding" -F '🚨' || problems=1
+  fi
   [ "$problems" = 0 ] && return 0
   echo "error: refusing to record $URL; fix the body, or rerun with --body-reviewed after reading it" >&2
   return 1

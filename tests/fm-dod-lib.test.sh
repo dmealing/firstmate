@@ -1070,9 +1070,82 @@ test_skipped_gate_done_requires_pushed_head() {
   pass "skipped-gate done: PR <url> checks green is accepted when HEAD is on origin and refused when unpushed"
 }
 
+# shellcheck disable=SC2016  # single quotes are deliberate: the backticks must stay literal
+test_public_target_privacy_contract() {
+  local home brief label mode overlay
+  home="$TMP_ROOT/public-privacy-home"
+  mkdir -p "$home/data" "$home/config"
+  printf '%s\n' 'Run `review-tool upload`.' > "$home/config/external-review.md"
+
+  for mode in \
+    "pp-nm-std|--mode no-mistakes" \
+    "pp-nm-base|--mode no-mistakes --base-branch release/2" \
+    "pp-nm-manual|--mode no-mistakes --pr manual" \
+    "pp-dp-none|--mode direct-PR"; do
+    label=${mode%%|*}
+    # shellcheck disable=SC2086 # Intentional flag word-splitting.
+    FM_HOME="$home" "$ROOT/bin/fm-brief.sh" "$label" some-proj ${mode#*|} >/dev/null 2>&1 \
+      || fail "$label brief did not scaffold"
+    brief="$home/data/$label/brief.md"
+    assert_grep 'Public-target privacy rule: check whether the repository you target is public with `gh-axi`; a private repository keeps the existing contract unchanged.' \
+      "$brief" "$label must render the public-target privacy rule with gh-axi"
+    assert_grep 'Keep this brief'\''s `## Captain'\''s intent` word for word because it is private.' \
+      "$brief" "$label must keep the private brief Captain's intent word for word"
+    assert_grep 'as a paraphrase that keeps every requirement and boundary without repeating the captain'\''s sentences' \
+      "$brief" "$label must require paraphrasing for public targets"
+    assert_grep 'bin/fm-public-privacy-check.sh --task '"$label" \
+      "$brief" "$label must instruct running fm-public-privacy-check.sh"
+    assert_grep 'never rewrite commits that have already been pushed' \
+      "$brief" "$label must forbid rewriting pushed commits"
+    assert_grep '--allow-word <word> --allow-reason' \
+      "$brief" "$label must explain the recorded ordinary-word override"
+  done
+
+  # no-mistakes modes cover intent file + triage verdict: skip; direct-PR does not name intent file.
+  assert_grep 'write the task intent file, commit messages, PR title, and PR body as a paraphrase' \
+    "$home/data/pp-nm-std/brief.md" "no-mistakes must cover intent file in the paraphrase list"
+  assert_grep 'on a public target or when visibility cannot be established, follow the public-target privacy rule below and run ' \
+    "$home/data/pp-nm-std/brief.md" "triage verdict: skip must invoke the public-target privacy rule"
+  assert_grep 'bin/fm-public-privacy-check.sh --task pp-nm-base --base release/2' \
+    "$home/data/pp-nm-base/brief.md" "base-branch task must pass --base to fm-public-privacy-check.sh"
+  assert_grep 'write commit messages, PR title, and PR body as a paraphrase' \
+    "$home/data/pp-dp-none/brief.md" "direct-PR must cover commits, PR title, and PR body"
+  assert_no_grep '--intent-file' "$home/data/pp-dp-none/brief.md" "direct-PR must not mention --intent-file"
+
+  # Forgejo uses tea for visibility checks and never mentions gh-axi.
+  for mode in \
+    "pp-nm-forgejo|--mode no-mistakes --forge forgejo" \
+    "pp-dp-forgejo|--mode direct-PR --forge forgejo"; do
+    label=${mode%%|*}
+    # shellcheck disable=SC2086 # Intentional flag word-splitting.
+    FM_HOME="$home" "$ROOT/bin/fm-brief.sh" "$label" some-proj ${mode#*|} >/dev/null 2>&1 \
+      || fail "$label brief did not scaffold"
+    brief="$home/data/$label/brief.md"
+    assert_grep 'Public-target privacy rule: check whether the repository you target is public with `tea`; a private repository keeps the existing contract unchanged.' \
+      "$brief" "$label must check visibility with tea"
+    assert_no_grep 'gh-axi' "$brief" "$label must not mention gh-axi"
+  done
+
+  # local-only publishes nothing and stays unchanged.
+  FM_HOME="$home" "$ROOT/bin/fm-brief.sh" pp-local some-proj --mode local-only >/dev/null 2>&1 \
+    || fail "pp-local brief did not scaffold"
+  assert_no_grep 'fm-public-privacy-check.sh' "$home/data/pp-local/brief.md" \
+    "local-only must not render the public-target privacy check"
+
+  # Launch-time intent overlay stays consistent with the private vs public split.
+  overlay=$(fm_brief_intent_overlay "Keep pagination bounded.")
+  assert_contains "$overlay" "On a private repository, preserve those words without adding speaker labels or direct address." \
+    "intent overlay must preserve private-repo verbatim rule"
+  assert_contains "$overlay" "On a public repository or when visibility cannot be established, keep this private brief word for word, write the task intent file as a paraphrase" \
+    "intent overlay must state the public-target paraphrase rule"
+
+  pass "public-target privacy contract renders across no-mistakes (standard, pr=manual, verdict: skip) and direct-PR, leaves local-only unchanged, and aligns with intent overlay"
+}
+
 test_no_mistakes_dod_staggers_and_checks_before_a_new_run
 test_no_mistakes_dod_triage_verdict_rule
 test_no_mistakes_dod_no_publish_intent_rule
+test_public_target_privacy_contract
 test_skipped_gate_done_requires_pushed_head
 test_external_forge_is_direct_pr_only
 test_external_rule_one_forbids_every_task_push
