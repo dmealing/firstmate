@@ -109,6 +109,7 @@ AGY_MODE=0
 # How the EXIT trap asks bin/fm-turn-wait.sh: empty until this stop is known to
 # be this guard's to judge, then `first`, or `continued` when it cannot block.
 TURN_WAIT=
+RELEASE_MAIN_LEASES=0
 SYNC_WAIT_MS=${FM_CLAUDE_AUTOARM_SYNC_WAIT_MS:-800}
 EPOCH_FRESH=${FM_CLAUDE_AUTOARM_EPOCH_FRESH:-15}
 BLOCK_BUDGET=${FM_CLAUDE_TURNEND_BLOCK_BUDGET:-3}
@@ -165,6 +166,11 @@ finish_stop() {
     continued) "$SCRIPT_DIR/fm-turn-wait.sh" check --continued </dev/null >/dev/null 2>&1 || true ;;
   esac
   [ "$turn_wait_status" -ne 2 ] || status=2
+  if [ "$status" -eq 0 ] && [ "$RELEASE_MAIN_LEASES" -eq 1 ]; then
+    # shellcheck source=bin/fm-lease-lib.sh
+    . "$SCRIPT_DIR/fm-lease-lib.sh"
+    fm_lease_release_main_if_owned "$STATE"
+  fi
   record_parent_stop_state "$status"
   exit "$status"
 }
@@ -208,6 +214,7 @@ STOP_HOOK_ACTIVE=$(printf '%s' "$PAYLOAD" | jq -r '
 [ "$CURSOR_MODE" -eq 1 ] || [ "$AGY_MODE" -eq 1 ] || TURN_WAIT=first
 if [ "$CLAUDE_MODE" -eq 0 ] && [ "$AGY_MODE" -eq 0 ] && [ "$STOP_HOOK_ACTIVE" = "true" ]; then
   [ -z "$TURN_WAIT" ] || TURN_WAIT=continued
+  if fm_primary_scope_matches "$FM_ROOT" "$STATE"; then RELEASE_MAIN_LEASES=1; fi
   allow_exit
 fi
 
@@ -224,6 +231,7 @@ fi
 # checkout has the two equal. Child worktrees never carry the gitignored marker,
 # so this exempts them while guarding every real secondmate home.
 fm_primary_scope_matches "$FM_ROOT" "$STATE" || allow_exit
+RELEASE_MAIN_LEASES=1
 
 # --- the actual predicate ----------------------------------------------------
 # shellcheck source=bin/fm-wake-lib.sh
@@ -338,6 +346,7 @@ block_stop() {
     printf '●%s\n' "$rule"
   )
   if [ "$AGY_MODE" -eq 1 ]; then
+    RELEASE_MAIN_LEASES=0
     jq -cn --arg r "$msg" '{decision:"continue",reason:$r}'
     exit 0
   fi
@@ -353,6 +362,7 @@ block_stop() {
 # Report the ownership conflict as a diagnostic and let this turn end safely;
 # the owning session remains responsible for restoring the watcher.
 if [ "$CLAUDE_MODE" -eq 1 ] && fm_session_lock_foreign_owner_live "$STATE"; then
+  RELEASE_MAIN_LEASES=0
   printf '{"systemMessage":"FIRSTMATE SUPERVISION IS OWNED BY ANOTHER LIVE SESSION: this read-only session cannot and should not arm or repair the watcher (lock owner pid %s). Allowing this turn to end safely; the owning session must restore supervision."}\n' \
     "$FM_SESSION_LOCK_FOREIGN_OWNER_PID"
   exit 0

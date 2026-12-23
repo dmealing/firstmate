@@ -56,6 +56,9 @@ In a home that publishes to [Quarterdeck](quarterdeck.md#questions-a-turn-ends-o
 The guard remains a backstop.
 [`watcher-continuity.md`](watcher-continuity.md) owns normal continuity.
 
+An allowed turn end also releases main's per-task leases on the Claude, Codex, Cursor, and Antigravity paths, so a finished turn cannot hold a task against a decision.
+[`bin/fm-lease-lib.sh`](../bin/fm-lease-lib.sh) owns the release rule and the paths it covers.
+
 ## Guard predicates
 
 The turn-end guard checks primary scope first, then supervision need, then watcher health.

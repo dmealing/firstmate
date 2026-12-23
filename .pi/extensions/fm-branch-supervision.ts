@@ -945,7 +945,8 @@ export default function (pi: ExtensionAPI) {
 
   // A replaced branch conversation must not leave its per-task leases behind
   // (the session-lock holder pid is still alive, so the sweep alone would
-  // keep them). One bulk release per generation, at activation.
+  // keep them). Bulk release at generation activation and after every branch
+  // turn.
   async function releaseBranchLeases(expectedGeneration: number): Promise<boolean> {
     if (!(await generationOwnsLock(expectedGeneration))) return false;
     const result = await runCommandAsync("bash", [leaseScript, "release-actor", "--actor", "branch"], {
@@ -1628,6 +1629,7 @@ ${context.command}
           await session.prompt(branchWakePrompt(message, "fm_branch_report", postureTail));
         } finally {
           wakeTaskScope = null;
+          await releaseBranchLeases(acceptedGeneration).catch(() => {});
         }
         const providerError = settledPromptProviderError(sessionManager, entryOffset);
         if (providerError) {

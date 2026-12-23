@@ -77,7 +77,9 @@ The hook can wait about eight hours; after that a detached lookout takes over, w
 In that case, type anything in the session.
 
 When three conversations in a row fail to answer, the dispatcher treats the engine as down, keeps the events queued, and tries one now and then.
-`status` says so, and an event that has waited half an hour becomes an item on Quarterdeck.
+`status` says so.
+An event that has waited half an hour becomes an item on Quarterdeck, whatever holds it.
+When a waiting task's lease is held, that item names the lease, and the event cannot start until the lease is released.
 
 ## Requirements
 

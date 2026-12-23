@@ -39,6 +39,8 @@
 #     stream             that try's events as they happened
 #     tried              what earlier tries that decided nothing ran
 #     unusable           what was wrong with the last try's DECISION line
+#     lease-refused      last refused task lease claim: {at, task, holder, pid,
+#                        since, age, count, error}; cleared once the lease clears
 #     refused            starts the home's start limits refused, one JSON a line
 #     done-<step>        a settle step already finished
 #   outbox/<id>.json     news Quarterdeck has not accepted yet, or a question not
