@@ -50,7 +50,8 @@ It reads the command's `add --help` and `resolve --help` once per run and passes
 
 The backlog owns every captain call; Quarterdeck is a view that `bin/fm-quarterdeck.sh sync` can rebuild at any time.
 There is one item per captain-held task, keyed `fm:<home-id>:<task-id>:<occurrence>:<stamp>`, where the occurrence is the same counter the hold tool uses for its parent-channel key and the stamp is the digits of the task's `Captain hold set:` time, or `0` without one.
-A task held again, after an answer or after being unheld some other way, therefore gets a new key, which is how a re-opened call reappears although closed items never reopen.
+A task held again, after an answer or after being unheld some other way, therefore gets a new key, which is how a re-opened call reappears.
+A closed item comes back only through Overrule, which restores the card under its own key (see [the Overrule row](#answers-coming-back)).
 The stamp names the call: an answer or park writes its resolution record before the task leaves the captain hold, so one that is interrupted raises the counter while the stamp stays, and the item keeps its key until the retry finishes it.
 
 | Field | Source |
