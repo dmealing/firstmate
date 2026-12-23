@@ -47,9 +47,11 @@
 #   A decision without words for the captain never settles a note: when it has
 #   no reply yet, a routing line with --more-coming marks the answer owed, and a
 #   reply that already stands is left alone, so the recheck raises the note
-#   again until words for the captain arrive. A reply the decision published
-#   itself stands, and a --more-coming stub is settled by publishing the
-#   decision's words over it.
+#   again until words for the captain arrive. A failed handling's words are no
+#   more an answer than none are: they are published with --more-coming, and
+#   the note stays owed until a decision that is not failed carries words for
+#   the captain. A reply the decision published itself stands, and a
+#   --more-coming stub is settled by publishing the decision's words over it.
 #   A note that cannot be answered keeps its event, which is tried again. Words
 #   a reply already carries to the captain are not sent as news too.
 #   Words that ask something are never news: this script holds the question with
@@ -282,7 +284,7 @@ event_text() {
     printf 'Captain inbox note %s, in full. Your DECISION line is published as the reply to it, and the note is then acknowledged for you.\n' "$id"
     awk 'found { print; next } /^--$/ { found = 1 }' "$note" | fm_decision_lines 2000 "$note" '  '
     [ ! -f "$STATE/inbox/.replies/$id.owed" ] \
-      || printf 'Note %s was already handled once and only the answer is still owed: check what was done before you repeat anything.\n' "$id"
+      || printf 'Note %s was taken up once before and is still unanswered: check what was done before you repeat anything, and do whatever is still left.\n' "$id"
   done < <(note_ids)
   if [ -s "$DIR/notice-body" ]; then
     # shellcheck disable=SC2016 # Literal backticks in prompt text.
@@ -497,11 +499,14 @@ note_file() {  # <note-id>
 
 # The line published when a decision has no words for the captain: it routes the
 # note back through the owed lane, never settling it with filler words.
-OWED_REPLY='The decision recorded for this note carries no captain words; the fuller answer is still owed, and this note will be raised again.'
+OWED_REPLY='No answer yet; this note is still open and will be looked at again.'
 
 answer_notes() {
-  local id error captain
+  local id error captain more=()
   captain=$(outcome .captain)
+  # A failed handling's words are no more an answer than none are: they go out
+  # with --more-coming, never as a settled reply.
+  [ "$VERDICT" = failed ] && more=(--more-coming)
   while IFS= read -r id; do
     note_file "$id" >/dev/null || continue
     # A note is settled only by words for the captain, published as the note's
@@ -511,7 +516,7 @@ answer_notes() {
     # note again until words for the captain arrive.
     if [ -n "$captain" ]; then
       if [ ! -f "$STATE/inbox/.replies/$id" ] || [ -f "$STATE/inbox/.replies/$id.owed" ]; then
-        error=$(printf '%s\n' "$captain" | "$SCRIPT_DIR/fm-inbox.sh" reply "$id" - 2>&1 >/dev/null) \
+        error=$(printf '%s\n' "$captain" | "$SCRIPT_DIR/fm-inbox.sh" reply "${more[@]+"${more[@]}"}" "$id" - 2>&1 >/dev/null) \
           || { echo "fm-decision: note $id was not answered: $error" >&2; return 1; }
         crash_point replied
       fi
