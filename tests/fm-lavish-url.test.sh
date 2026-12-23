@@ -441,6 +441,43 @@ test_feedback_notification_routes_to_the_project_backlog_once() {
   pass "a captured Lavish feedback notification routes to exactly one queued item in the mapped project's backlog"
 }
 
+test_route_file_names_a_plan_place() {
+  local home out snap sid task rc
+  if ! command -v work-axi >/dev/null 2>&1; then
+    pass "skip: route --file placement needs work-axi"
+    return 0
+  fi
+  home=$(make_home placed)
+  printf 'portal.example.test portal-app\n' > "$home/config/lavish-url-domains"
+  odoo_page "$home/pages/www.portal.example.test.html"
+  out=$(lu "$home" snapshot "https://www.portal.example.test/" 2>&1) || fail "the capture failed: $out"
+  snap=$(field "$out" snapshot)
+  sid=$(field "$out" source-id)
+  feedback_result "$home/lavish-state/poll-result.1" "$snap"
+  wait_for_result "$home" "$sid" 1
+  mkdir -p "$home/deck"
+  jq -n --arg h "t=$home" '{fleetHomes: [$h]}' > "$home/deck/config.json"
+  (
+    export WORK_DB_PATH="$home/work.sqlite" QUARTERDECK_HOME="$home/deck"
+    work-axi home add t --role first_mate >/dev/null
+    work-axi add initiative ini --name Ini --home t >/dev/null
+    work-axi add epic ep --parent ini --name Ep --home t >/dev/null
+
+    rc=0; out=$(lu "$home" route "$sid" 1 --file 2>&1) || rc=$?
+    expect_code 3 "$rc" "feedback was filed with no place"
+    assert_contains "$out" "--new-epic" "the refusal did not name the choices"
+    assert_no_grep "Lavish review feedback" "$home/data/backlog.md" "a refused filing wrote a row"
+    assert_absent "$home/state/lavish-url/filed/$sid.1" "a refused filing left a claim"
+
+    out=$(lu "$home" route "$sid" 1 --file --epic ep) || fail "filing with an epic failed: $out"
+    task=$(field "$out" filed)
+    assert_equals ep "$(work-axi show "$task" --json | jq -r .parent.key)" "the filed feedback is not in its epic"
+    out=$(lu "$home" route "$sid" 1 --file) || fail "a repeat needed a place: $out"
+    assert_equals "$task" "$(field "$out" already-filed)" "a repeat filed the feedback twice"
+  ) || exit 1
+  pass "route --file names the filed task's place in the Plan"
+}
+
 test_route_refuses_to_file_unresolved_routes() {
   local home out snap sid rc
   home=$(make_home refuse)
@@ -669,5 +706,6 @@ fm_test_run \
   test_project_url_selects_matching_enhancers \
   test_resolve_routes_domains_to_registered_projects \
   test_feedback_notification_routes_to_the_project_backlog_once \
+  test_route_file_names_a_plan_place \
   test_route_refuses_to_file_unresolved_routes \
   test_snapshot_refuses_bad_urls_and_failed_captures

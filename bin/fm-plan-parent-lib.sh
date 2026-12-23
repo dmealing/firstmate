@@ -1,8 +1,8 @@
 # shellcheck shell=bash
 # fm-plan-parent-lib.sh - give a new backlog item its parent in the Quarterdeck Plan.
 #
-# Sourced by bin/fm-tasks-axi.sh (every `add`) and bin/fm-captain-hold.sh (a new
-# captain question). The Plan is written only through `work-axi`, under the
+# Sourced by bin/fm-tasks-axi.sh (every `add`), bin/fm-captain-hold.sh (a new
+# captain question), and bin/fm-lavish-url.sh (`route --file`). The Plan is written only through `work-axi`, under the
 # backlog id and this home's Plan label; its timed backlog copy never changes
 # the parent of an item it already holds.
 #
@@ -27,6 +27,13 @@ fm_plan_home_label() {  # <home> <data-dir>
     fi
   done < <(jq -r '.fleetHomes[]? | strings' "$config" 2>/dev/null)
   return 1
+}
+
+# Print the choices a new task has for its place.
+fm_plan_choices() {  # <label>
+  printf '%s\n' 'pass exactly one of --epic <key>, --new-epic "<name>" --initiative <key>, or --unsorted "<why its place is unclear>"' \
+    "  list epics: work-axi list --level epic --home $1" \
+    "  list initiatives: work-axi list --level initiative --home $1"
 }
 
 # Read one Plan item. FM_PLAN_JSON holds it; returns 1 when the Plan has no such

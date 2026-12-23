@@ -23,8 +23,8 @@ In no-mistakes mode the earlier `done [at=<epoch>]: {summary}` is the pipeline h
 Tell the captain the PR's full `https://...` URL copied from the worker's ready line, the resolved checks-green crew-state line, or the task's `pr=` metadata, a concise outcome summary, and the no-mistakes risk level when applicable.
 A captain instruction to merge is explicit authority; `yolo` is the only standing routine merge authority.
 When the worker's change digest names tripped focus rules, say so in that summary.
-On landing, read the `Found, not done` lines in the PR summary or `data/<id>/report.md`, and mention or drop each one.
-Never file an idea of your own from them; `AGENTS.md` section 10 owns what may be filed.
+On landing, read the `Found, not done` lines in the PR summary or `data/<id>/report.md`, and file each bug line as a task with its epic; bug fixes need no approval.
+Mention or drop every other line, and never file an idea of your own; `AGENTS.md` section 10 owns what may be filed.
 If `bin/fm-pr-merge.sh` or `bin/fm-merge-local.sh` refuses because the change digest is flagged or cannot be checked, hold the task for the captain through `bin/fm-captain-hold.sh hold <id>` with the reasons it printed, and merge only on the captain's explicit word, after recording the answer, with `--captain-merge` ([`docs/change-digest.md`](../../../docs/change-digest.md#focus-rules-and-the-merge-pause)).
 For any custom `state/<id>.check.sh` you write yourself, keep it an ordinary single-link mode-`0700` file, print one line only when firstmate should wake, print nothing otherwise, finish before `FM_CHECK_TIMEOUT`, then bind its current bytes with `bin/fm-check-register.sh <id>` before the watcher may execute it.
 Retire a custom check only through `bin/fm-check-unregister.sh <id>` (or `bin/fm-teardown.sh` for a spawned task); never hand-compose an `rm` with `$STATE`/`$ID`.

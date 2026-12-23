@@ -338,9 +338,7 @@ esac
 
 [ -n "$PLAN_LABEL" ] || exec tasks-axi ${ARGS[@]+"${ARGS[@]}"}
 
-THREE_CHOICES="pass exactly one of --epic <key>, --new-epic \"<name>\" --initiative <key>, or --unsorted \"<why its place is unclear>\"
-  list epics: work-axi list --level epic --home $PLAN_LABEL
-  list initiatives: work-axi list --level initiative --home $PLAN_LABEL"
+THREE_CHOICES=$(fm_plan_choices "$PLAN_LABEL")
 [ "$PARENT_FLAGS" -le 1 ] || fail "$THREE_CHOICES"
 if [ -n "$NEW_EPIC" ] || [ -n "$INITIATIVE" ]; then
   [ -n "$NEW_EPIC" ] && [ -n "$INITIATIVE" ] || fail "--new-epic and --initiative go together; $THREE_CHOICES"
@@ -384,7 +382,7 @@ if [[ " $* " == *" --json "* ]]; then
   kind=$(jq -r '.task.kind // empty' <<<"$out")
 else
   id=$(sed -n 's/^  id: //p' <<<"$out" | head -1)
-  title=$(sed -n 's/^  title: //p' <<<"$out" | head -1)
+  title=$(tasks-axi show "$id" --full | sed -n 's/^  title: //p' | head -1)
   [[ "$title" != \"* ]] || title=$(jq -r . <<<"$title" 2>/dev/null || printf '%s' "$title")
   kind=$(sed -n 's/^  kind: //p' <<<"$out" | head -1)
 fi

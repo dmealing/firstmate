@@ -374,6 +374,9 @@ test_add_names_its_plan_parent() {
     wrapper_from_code "$dir" add t1 "fix a crash" --epic ep >/dev/null || fail "--epic add failed"
     assert_equals ep "$(parent_of t1)" "--epic did not set the parent"
     assert_equals feature "$(work-axi show t1 --json | jq -r .item.work_type)" "a title must not set the work type"
+    long='Require every new backlog task to name an existing epic or propose one under an "initiative"'
+    wrapper_from_code "$dir" add t7 "$long" --epic ep >/dev/null || fail "long title add failed"
+    assert_equals "$long" "$(work-axi show t7 --json | jq -r .item.name)" "a long title reached the Plan shortened"
     wrapper_from_code "$dir" add t2 "follow up" --epic=t1 --json >/dev/null || fail "task --epic failed"
     assert_equals ep "$(parent_of t2)" "a task --epic did not share its epic"
     wrapper_from_code "$dir" add t3 "new area" --new-epic "New Area" --initiative ini >/dev/null \
