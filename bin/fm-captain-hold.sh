@@ -418,6 +418,8 @@ CONFIG="${FM_CONFIG_OVERRIDE:-$FM_HOME/config}"
 # shellcheck source=bin/fm-afk-contract.sh
 # shellcheck disable=SC1091
 . "$SCRIPT_DIR/fm-afk-contract.sh"
+# shellcheck source=bin/fm-plan-parent-lib.sh disable=SC1091
+. "$SCRIPT_DIR/fm-plan-parent-lib.sh"
 
 PARENT_HOLD_PUBLISHED=0
 publish_parent_hold() {  # <task-id> <occurrence> <verb> <note> [until-date] [settle-reason] [settle-by]
@@ -2088,6 +2090,14 @@ $(local_pictures "$(sed -n 's/^Recommendation: //p' <<<"$header")")"
     else
       BD_DUE_REQUIRED=false tasks_axi add "$id" "$title" --kind captain --repo "$repo" >/dev/null \
         || fail "could not create task $id"
+    fi
+    # The question shares its origin's epic in the Plan when that is known. Best
+    # effort: a question is never refused or lost for want of an epic.
+    if [ -n "$origin" ]; then
+      (
+        label=$(fm_plan_home_label "$FM_HOME" "$DATA") && fm_plan_epic_of "$origin" \
+          && fm_plan_record "$label" "$id" "$title" captain --parent "$FM_PLAN_EPIC"
+      ) >/dev/null 2>&1 || true
     fi
   fi
   # A repeated hold may ask a different question even if it keeps its timestamp.
