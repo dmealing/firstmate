@@ -36,12 +36,10 @@
 #            FM_QUARTERDECK_POLL_SECONDS (default 10; legacy
 #            FM_ATTENTION_POLL_SECONDS also accepted) before the next round. It
 #            reports this home's own notices (`fm-news:` keys) and captain
-#            calls. A call is reported for an unacknowledged answer, re-check
-#            request, or snooze only when this home published that exact key
-#            and still records it, and for an unacknowledged `reopen` (Overrule
-#            of a supervisor-closed card) even after retirement removed the
-#            local record; a notice has no such record. An answer or snooze that
-#            could not be applied is
+#            calls, including unacknowledged answers, re-check requests, human
+#            snoozes, and `reopen` triggers (Overrule of a supervisor-closed
+#            card) even when the local item record was removed; a notice has no
+#            such record. An answer or snooze that could not be applied is
 #            reported again after FM_QUARTERDECK_RETRY_SECONDS (default 1800;
 #            legacy FM_ATTENTION_RETRY_SECONDS also accepted), or at once when
 #            the captain changes it. Each printed item carries its key, task,
@@ -103,7 +101,14 @@
 #            the captain call on that task through `fm-captain-hold.sh reopen`
 #            with the captain's words recorded as his, acknowledges the reopen,
 #            records a result line, and wakes the owner (or tells the main home
-#            when this home is closed). An
+#            when this home is closed); a declined reopen acknowledges the
+#            response, sends the words to the owner (marking the capture
+#            NOT APPLIED in an open home or notifying main when closed), and
+#            closes the old card again. An unacknowledged answer, re-check, or
+#            human snooze on a card with no local record (including an answered
+#            reopened card) hands the latest response and any earlier overrule
+#            words to the owner, acknowledges the exact response, records a
+#            result, and closes an answered card so it leaves Waiting. An
 #            item whose task now carries a newer captain call is never applied,
 #            here or through `answers` and `reconciles`. Each outcome writes
 #            one result line onto the item through `fm-quarterdeck.sh result`:
@@ -303,14 +308,58 @@ poll_triggers() {  # <page-json> <home-id>
     status=$(jq -r '.status // empty' <<<"$item")
     trigger=''
     is_recheck=0
-    if [ "$event_trigger" = reopen ] \
+    local is_orphan=0
+    if [ ! -f "$file" ]; then
+      case "$event_trigger" in
+        answer)
+          if [ "$(jq -r '.acknowledged // false' <<<"$item")" != true ]; then
+            trigger=answer
+            is_orphan=1
+          fi
+          ;;
+        recheck)
+          if [ "$(jq -r '.recheckAcknowledged // false' <<<"$item")" != true ]; then
+            trigger=answer
+            is_recheck=1
+            is_orphan=1
+          fi
+          ;;
+        snooze)
+          if jq -e '(.snoozedUntil | type) == "string" and (.snoozedUntil | length) > 0 and (.snoozeAcknowledged // false) != true' <<<"$item" >/dev/null; then
+            trigger=snooze
+            is_orphan=1
+          fi
+          ;;
+        reopen)
+          if [ "$(jq -r '.reopenedAcknowledged // false' <<<"$item")" != true ]; then
+            trigger=reopen
+          fi
+          ;;
+        '')
+          if [ "$status" = answered ] && [ "$(jq -r '.acknowledged // false' <<<"$item")" != true ]; then
+            trigger=answer
+            is_orphan=1
+          elif jq -e '(.recheckRequestedAt | type) == "string" and (.recheckRequestedAt | length) > 0 and (.recheckAcknowledged // false) != true' <<<"$item" >/dev/null; then
+            trigger=answer
+            is_recheck=1
+            is_orphan=1
+          elif jq -e '.snoozedBy != "session" and (.snoozedUntil | type) == "string" and (.snoozedUntil | length) > 0 and (.snoozeAcknowledged // false) != true' <<<"$item" >/dev/null; then
+            trigger=snooze
+            is_orphan=1
+          elif [ "$status" = open ] \
+            && jq -e '(.reopenedAt | type) == "string" and (.reopenedAt | length) > 0 and (.reopenedAcknowledged // false) != true' <<<"$item" >/dev/null; then
+            trigger=reopen
+          fi
+          ;;
+        *) continue ;;
+      esac
+    elif [ "$event_trigger" = reopen ] \
       || { [ -z "$event_trigger" ] && [ "$status" = open ] \
         && jq -e '(.reopenedAt | type) == "string" and (.reopenedAt | length) > 0 and (.reopenedAcknowledged // false) != true' <<<"$item" >/dev/null; }; then
       if [ "$(jq -r '.reopenedAcknowledged // false' <<<"$item")" != true ]; then
         trigger=reopen
       fi
     else
-      [ -f "$file" ] || continue
       case "$event_trigger" in
         answer)
           answered_at=$(jq -r '.answeredAt // ""' <<<"$item")
@@ -380,9 +429,10 @@ poll_triggers() {  # <page-json> <home-id>
     [ -n "$trigger" ] || continue
     jq -c --arg task "$FM_QUARTERDECK_KEY_TASK" --arg occ "$FM_QUARTERDECK_KEY_OCCURRENCE" \
       --arg trigger "$trigger" --arg mode "$(fm_quarterdeck_rec_get "$file" mode)" \
-      --argjson recheck "$is_recheck" '
+      --argjson recheck "$is_recheck" --argjson orphan "$is_orphan" '
       {key, task:$task, title:(.title // ""), occurrence:($occ | tonumber), trigger:$trigger,
        mode:(if $mode == "release" then "release" else "done" end),
+       orphan:($orphan == 1),
        answer:(if $trigger == "snooze" then ""
                elif $trigger == "reopen" then (.reopenedText // .answer // .text // "")
                elif $recheck == 1 then (.answer // .recheckText // .text // "")
@@ -395,6 +445,8 @@ poll_triggers() {  # <page-json> <home-id>
                    elif $recheck == 1 then (.answeredAt // .recheckRequestedAt // "")
                    else (.answeredAt // "") end),
        snoozedUntil:(if $trigger == "snooze" then ((.snoozedUntil // "") | sub("T.*$"; "")) else "" end),
+       reopenedAt:(if $trigger != "reopen" and (.reopenedAt | type) == "string" and (.reopenedAt | length) > 0 and (.reopenedAcknowledged // false) != true then .reopenedAt else "" end),
+       reopenedText:(if $trigger != "reopen" and (.reopenedAt | type) == "string" and (.reopenedAt | length) > 0 and (.reopenedAcknowledged // false) != true then (.reopenedText // "") else "" end),
        responseId:(if $trigger == "reopen" then ((._eventResponseId // .reopenedAt // .responseId // .response.id // "") | tostring)
                    elif $recheck == 1 then ((._eventResponseId // .recheckRequestedAt // .responseId // .response.id // "") | tostring)
                    elif $trigger == "snooze" then ((._eventResponseId // .snoozedAt // .responseId // .response.id // "") | tostring)
@@ -444,7 +496,28 @@ cmd_poll() {
         found=$(poll_triggers "$json" "$home_id")
       fi
       if [ -n "$found" ]; then
-        jq -cs '{items:.}' <<<"$found"
+        jq -cs '
+          reduce .[] as $it (
+            {order: [], by: {}};
+            ($it.key) as $k
+            | if .by[$k] == null then
+                .order += [$k] | .by[$k] = [$it]
+              else
+                .by[$k] += [$it]
+              end
+          )
+          | [ .order[] as $k | .by[$k]
+              | (map(select(.trigger != "reopen"))) as $non
+              | (map(select(.trigger == "reopen")) | .[0]) as $reopen
+              | if ($non | length) > 0 and $reopen != null then
+                  ($non[0] + {
+                    reopenedAt: (if ($non[0].reopenedAt // "") != "" then $non[0].reopenedAt else ($reopen.answeredAt // $reopen.responseId // "") end),
+                    reopenedText: (if ($non[0].reopenedText // "") != "" then $non[0].reopenedText else ($reopen.answer // "") end)
+                  }),
+                  ($non[1:][])
+                else .[] end
+            ]
+          | {items:.}' <<<"$found"
         return 0
       fi
     fi
@@ -532,6 +605,7 @@ cmd_answers() {
   [ -n "$result" ] || usage
   while IFS= read -r item; do
     [ "$(jq -r '.trigger' <<<"$item")" = answer ] || continue
+    [ "$(jq -r '.orphan // false' <<<"$item")" != true ] || continue
     task=$(jq -r '.task' <<<"$item")
     fm_quarterdeck_slug_valid "$task" || continue
     current_item "$item" || continue
@@ -546,6 +620,7 @@ cmd_reconciles() {
   [ -n "$result" ] || usage
   while IFS= read -r item; do
     [ "$(jq -r '.trigger' <<<"$item")" = answer ] || continue
+    [ "$(jq -r '.orphan // false' <<<"$item")" != true ] || continue
     [ "$(jq -r '.action' <<<"$item")" = recheck ] || continue
     task=$(jq -r '.task' <<<"$item")
     fm_quarterdeck_slug_valid "$task" || continue
@@ -562,11 +637,15 @@ cmd_read() {
   printf 'items: %s\n' "$count"
   jq -r '.items[]? | (if .notice and .action == "needs-answer" then "- notice \(.notice) (converting notice to a held question): \(.trigger)"
       elif .notice then "- notice \(.notice) (handed over as an inbox note; act on that note, not on this summary): \(.trigger)"
+      elif .declined == true then "- task \(.task) (occurrence \(.occurrence)): \(.trigger) (NOT APPLIED: \(.declinedReason // "declined"); review the captain\u0027s words below)"
+      elif .orphan == true and (.reopenedAt // "") != "" then "- task \(.task) (occurrence \(.occurrence)): \(.trigger) + earlier reopen (no local card record; act on the latest answer first, then the earlier overrule words)"
+      elif .orphan == true then "- task \(.task) (occurrence \(.occurrence)): \(.trigger) (no local card record; review the captain\u0027s words below)"
       elif .trigger == "reopen" then "- task \(.task) (occurrence \(.occurrence)): reopen (captain overruled supervisor close; act on the captain\u0027s words and ask again only when they do not settle it)"
       else "- task \(.task) (occurrence \(.occurrence)): \(.trigger)" end)
     + (if .action != "" then ", action \(.action)" else "" end)
     + (if .snoozedUntil != "" and .trigger == "snooze" then ", until \(.snoozedUntil)" else "" end)
-    + (if .answer != "" then "\n  CAPTAIN ANSWER: \(.answer | gsub("[\\r\\n]+"; " "))" else "" end)' "$result"
+    + (if .answer != "" then "\n  CAPTAIN ANSWER: \(.answer | gsub("[\\r\\n]+"; " "))" else "" end)
+    + (if (.reopenedText // "") != "" and .trigger != "reopen" then "\n  EARLIER OVERRULE: \(.reopenedText | gsub("[\\r\\n]+"; " "))" else "" end)' "$result"
 }
 
 cmd_silent() {
@@ -1069,26 +1148,68 @@ reopen_question_fallback() {  # <key> <title>
   fi
 }
 
-apply_reopen() {  # <item-json>
-  local item=$1 task key title words tmp err rc=0 stamp hold_set='' overrule_id sup_rc=0 fallback_reason=''
+mark_result_item_declined() {  # <result-file> <key> <response-id> <reason>
+  local file=$1 key=$2 rid=$3 reason=$4 tmp
+  [ -f "$file" ] && [ -w "$file" ] || return 1
+  tmp=$(umask 077; mktemp "${file}.XXXXXX") || return 1
+  if jq -c --arg k "$key" --arg r "$rid" --arg why "$reason" '
+    .items = ((.items // []) | map(
+      if .key == $k and ((.responseId // "") == $r or $r == "") then
+        .declined = true | .declinedReason = $why
+      else . end))
+  ' "$file" > "$tmp" && mv -f -- "$tmp" "$file"; then
+    return 0
+  fi
+  rm -f -- "$tmp"
+  return 1
+}
+
+# Close a declined Overrule or orphan card back down with one plain sentence,
+# claiming words reached the owner only when they actually did.
+decline_reopen_card() {  # <item-json> <result-file> <words> <why> [reopened-at-to-ack]
+  local item=$1 result_file=$2 words=$3 why=$4 extra_ack=${5:-} key told=0 close_line actor saved_rid
+  key=$(jq -r '.key' <<<"$item")
+  page_ack "$key" || true
+  if [ -n "$extra_ack" ] && [ "$extra_ack" != "$RESPONSE_ID" ]; then
+    saved_rid=$RESPONSE_ID
+    RESPONSE_ID=$extra_ack
+    page_ack "$key" || true
+    RESPONSE_ID=$saved_rid
+  fi
+  if fm_parent_channel_session_closed "$FM_HOME"; then
+    local prev_untold=$MAIN_UNTOLD
+    MAIN_UNTOLD=''
+    tell_main "$item" "The captain overruled closed card $key on Quarterdeck, but it was not reopened ($why). Review the captain's words: $(one_line "$words")"
+    [ -n "$MAIN_UNTOLD" ] || told=1
+    [ -z "$prev_untold" ] || MAIN_UNTOLD=$prev_untold
+  elif mark_result_item_declined "$result_file" "$key" "$RESPONSE_ID" "$why"; then
+    told=1
+  fi
+  if [ "$told" -eq 1 ]; then
+    close_line="Not reopened: $why; your words were sent to the owner."
+  else
+    close_line="Not reopened: $why."
+  fi
+  record_result "$key" "$close_line"
+  actor=$(fm_quarterdeck_actor "$FM_HOME")
+  page_resolve "$key" "$close_line" "$actor" "$close_line" || true
+}
+
+apply_reopen() {  # <item-json> <result-file> [words-override] [source-override] [reopened-at-to-ack] [close-as-answered] [latest-answer]
+  local item=$1 result_file=$2 words_override=${3:-} source_override=${4:-Quarterdeck overrule} extra_ack=${5:-} close_answered=${6:-0} latest_answer=${7:-}
+  local task key title words tmp out='' err rc=0 stamp hold_set='' overrule_id fallback_reason='' saved_rid
   local -a args=()
   task=$(jq -r '.task' <<<"$item")
   key=$(jq -r '.key' <<<"$item")
   title=$(jq -r '.title // ""' <<<"$item")
-  words=$(jq -r '.answer // ""' <<<"$item")
-  overrule_id=$(jq -r '[.answeredAt, .responseId] | map(select(. != null and . != "")) | .[0] // ""' <<<"$item")
+  if [ -n "$words_override" ]; then
+    words=$words_override
+  else
+    words=$(jq -r '.answer // ""' <<<"$item")
+  fi
+  overrule_id=$(jq -r '[.responseId, .answeredAt] | map(select(. != null and . != "")) | .[0] // ""' <<<"$item")
   [ -n "$(printf '%s' "$words" | tr -d '[:space:]')" ] \
     || words='The captain asked to reopen this question.'
-  superseded "$key" || sup_rc=$?
-  if [ "$sup_rc" -eq 2 ]; then
-    return 1
-  fi
-  if [ "$sup_rc" -eq 0 ]; then
-    page_ack "$key" || true
-    tell_main "$item" "The captain overruled an older closed card ($key) on Quarterdeck while a newer question is already open on this task. The newer question was kept untouched; act on the captain's words as needed: $(one_line "$words")"
-    record_result "$key" "not applied: a newer question is already open on this task; your words were sent to the owner"
-    return 0
-  fi
   if fm_quarterdeck_parse_key "$key"; then
     stamp=$FM_QUARTERDECK_KEY_STAMP
     if [ "${#stamp}" -eq 14 ]; then
@@ -1098,34 +1219,111 @@ apply_reopen() {  # <item-json>
   fallback_reason=$(reopen_question_fallback "$key" "$title")
   tmp=$(umask 077; mktemp "${TMPDIR:-/tmp}/fm-quarterdeck-reopen.XXXXXX") || return 1
   printf '%s\n' "$words" > "$tmp"
-  args=(reopen "$task" --words-file "$tmp" --source "Quarterdeck overrule" --quarterdeck-key "$key")
+  args=(reopen "$task" --words-file "$tmp" --source "$source_override" --quarterdeck-key "$key")
   [ -z "$hold_set" ] || args+=(--hold-set "$hold_set")
   [ -z "$overrule_id" ] || args+=(--overrule-id "$overrule_id")
   [ -z "$fallback_reason" ] || args+=(--reason "$fallback_reason")
-  err=$(home_env "$SCRIPT_DIR/fm-captain-hold.sh" "${args[@]}" 2>&1 >/dev/null) || rc=$?
+  err=$(umask 077; mktemp "${TMPDIR:-/tmp}/fm-quarterdeck-reopen-err.XXXXXX") || { rm -f -- "$tmp"; return 1; }
+  out=$(home_env "$SCRIPT_DIR/fm-captain-hold.sh" "${args[@]}" 2>"$err") || rc=$?
   rm -f -- "$tmp"
   if [ "$rc" -eq 0 ]; then
+    rm -f -- "$err"
     page_ack "$key" || true
-    tell_main "$item" "The captain overruled a supervisor close on Quarterdeck and reopened this question. Act on the captain's words; ask again only when they do not settle it. The captain's words: $(one_line "$words")"
-    record_result "$key" "reopened with your words; owner woken to act on them"
+    if [ -n "$extra_ack" ] && [ "$extra_ack" != "$RESPONSE_ID" ]; then
+      saved_rid=$RESPONSE_ID
+      RESPONSE_ID=$extra_ack
+      page_ack "$key" || true
+      RESPONSE_ID=$saved_rid
+    fi
+    # A replay of an already-applied Overrule leaves the card's result and main
+    # home untouched.
+    case "$out" in
+      "replayed: "*) return 0 ;;
+    esac
+    if [ "$close_answered" = 1 ]; then
+      tell_main "$item" "The captain responded on Quarterdeck (latest answer first): $(one_line "$words")"
+      record_result "$key" "received your response; owner woken to act on it"
+      page_resolve "$key" "captain answered on Quarterdeck" captain "${latest_answer:-$(one_line "$words")}" || true
+    else
+      tell_main "$item" "The captain overruled a supervisor close on Quarterdeck and reopened this question. Act on the captain's words; ask again only when they do not settle it. The captain's words: $(one_line "$words")"
+      record_result "$key" "reopened with your words; owner woken to act on them"
+    fi
     return 0
   fi
+  local err_text
+  err_text=$(cat "$err" 2>/dev/null || true)
+  rm -f -- "$err"
   if [ "$rc" -eq 124 ]; then
     return 1
   fi
+  decline_reopen_card "$item" "$result_file" "$words" "$(refusal_reason "$err_text")" "$extra_ack"
+}
+
+# Handle an unacknowledged answer, re-check, or snooze on a card of this home
+# whose local record file is gone (including answered + unacknowledged reopen).
+apply_orphan_response() {  # <item-json> <result-file>
+  local item=$1 result_file=$2 task key trigger action answer until reopened_at reopened_text
+  local latest_words combined_words task_open=0 close_answered=0 extra_ack='' show='' actor
+  task=$(jq -r '.task' <<<"$item")
+  key=$(jq -r '.key' <<<"$item")
+  trigger=$(jq -r '.trigger' <<<"$item")
+  action=$(jq -r '.action // ""' <<<"$item")
+  answer=$(jq -r '.answer // ""' <<<"$item")
+  until=$(jq -r '.snoozedUntil // ""' <<<"$item")
+  reopened_at=$(jq -r '.reopenedAt // ""' <<<"$item")
+  reopened_text=$(jq -r '.reopenedText // ""' <<<"$item")
+  if [ "$trigger" = snooze ]; then
+    latest_words="Snoozed until ${until:-later}"
+  elif [ "$action" = recheck ]; then
+    latest_words=${answer:-Check if still open}
+  else
+    latest_words=${answer:-$action}
+    [ -n "$latest_words" ] || latest_words='Captain responded on Quarterdeck'
+    close_answered=1
+  fi
+  if [ -n "$reopened_at" ]; then
+    combined_words=$(printf '%s\n\nEarlier overrule: %s' "$latest_words" "${reopened_text:-The captain asked to reopen this question.}")
+    [ "$close_answered" = 1 ] || extra_ack=$reopened_at
+  else
+    combined_words=$latest_words
+  fi
+  if show=$(home_env "$SCRIPT_DIR/fm-tasks-axi.sh" show "$task" --full 2>/dev/null); then
+    if ! printf '%s\n' "$show" | grep -q '^ *state: done$'; then
+      task_open=1
+    fi
+  fi
+  if [ "$task_open" -eq 1 ] || [ -n "$reopened_at" ]; then
+    apply_reopen "$item" "$result_file" "$combined_words" "Quarterdeck response" "$extra_ack" "$close_answered" "$latest_words" || return $?
+    if [ "$trigger" = snooze ]; then
+      case "$until" in
+        [0-9][0-9][0-9][0-9]-[0-9][0-9]-[0-9][0-9])
+          home_env "$SCRIPT_DIR/fm-captain-hold.sh" defer "$task" --until "$until" >/dev/null 2>&1 || true ;;
+      esac
+    fi
+    return 0
+  fi
+  # Plain response on a card with no local record whose task is already closed:
+  # hand words to the owner, ack exact response, record result, and close card.
   page_ack "$key" || true
-  tell_main "$item" "The captain overruled a supervisor close on Quarterdeck, but the item could not be restored ($(refusal_reason "$err")). The captain's words: $(one_line "$words")"
-  record_result "$key" "not applied: $(refusal_reason "$err")"
+  tell_main "$item" "The captain responded on Quarterdeck to card $key (no local card record; task is already closed). Review his words: $(one_line "$combined_words")"
+  record_result "$key" "received your response; sent to the owner"
+  if [ "$close_answered" = 1 ]; then
+    page_resolve "$key" "captain answered on Quarterdeck; sent to owner" captain "$latest_words" || true
+  else
+    actor=$(fm_quarterdeck_actor "$FM_HOME")
+    page_resolve "$key" "received your response; sent to the owner" "$actor" "Sent captain's response on closed task to the owner." || true
+  fi
 }
 
 cmd_autohandle() {
-  local sid=${1:-} seq=${2:-} result=${3:-} item trigger action key rc
+  local sid=${1:-} seq=${2:-} result=${3:-} item trigger action key orphan rc
   [ "$#" -eq 3 ] || usage
   [ -f "$result" ] || die "no such result: $result"
   while IFS= read -r item; do
     trigger=$(jq -r '.trigger' <<<"$item")
     action=$(jq -r '.action' <<<"$item")
     key=$(jq -r '.key' <<<"$item")
+    orphan=$(jq -r '.orphan // false' <<<"$item")
     RESPONSE_ID=$(jq -r '.responseId // ""' <<<"$item")
     if fm_quarterdeck_parse_notice "$key"; then
       apply_notice "$item"
@@ -1133,7 +1331,11 @@ cmd_autohandle() {
     fi
     fm_quarterdeck_slug_valid "$(jq -r '.task' <<<"$item")" || continue
     if [ "$trigger" = reopen ]; then
-      apply_reopen "$item" || die "the reopen on $key could not be applied; will retry"
+      apply_reopen "$item" "$result" || die "the reopen on $key could not be applied; will retry"
+      continue
+    fi
+    if [ "$orphan" = true ]; then
+      apply_orphan_response "$item" "$result" || die "the response on $key could not be applied; will retry"
       continue
     fi
     mark_received "$item"

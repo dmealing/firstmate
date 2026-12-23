@@ -2635,8 +2635,9 @@ restore_reopened_quarterdeck_rec() {  # <key> <kind> <occurrence>
 
 command_reopen() {
   local id=${1:-} words_file='' overrule_source='Quarterdeck overrule' hold_set='' fallback_reason='' qd_key='' overrule_id=''
-  local words digest show state kind hold_kind stored_reason plain_reason decoded occurrence
+  local words digest show state kind hold_kind stored_reason plain_reason decoded res_count occurrence
   local above below header note_key above_other existing_stamp orig_origin orig_needs orig_options orig_consequences orig_documents orig_recommend
+  local key_meta='' key_task='' key_occ='' key_stamp='' newest_mode=''
   local first_line rest_lines note_block new_body tmp record_re='^Resolution recorded by fm-(captain|decision)-hold[.]$'
   [ "$#" -ge 1 ] || { usage >&2; exit 2; }
   shift
@@ -2665,6 +2666,21 @@ command_reopen() {
   [ -z "$overrule_id" ] || note_key="overrule: $overrule_id"
   overrule_source=$(sanitize_field "$overrule_source")
   [ -n "$overrule_source" ] || overrule_source='Quarterdeck overrule'
+  if [ -n "$qd_key" ]; then
+    # shellcheck disable=SC1091 # Linted on its own; sourced in a subshell like the other Quarterdeck reads.
+    key_meta=$( . "$SCRIPT_DIR/fm-quarterdeck-lib.sh"
+      fm_quarterdeck_parse_key "$qd_key" || exit 1
+      printf '%s\t%s\t%s\n' "$FM_QUARTERDECK_KEY_TASK" "$FM_QUARTERDECK_KEY_OCCURRENCE" "$FM_QUARTERDECK_KEY_STAMP" ) \
+      || fail "invalid --quarterdeck-key: $qd_key"
+    key_task=${key_meta%%$'\t'*}
+    key_meta=${key_meta#*$'\t'}
+    key_occ=${key_meta%%$'\t'*}
+    key_stamp=${key_meta#*$'\t'}
+    [ "$key_task" = "$id" ] || fail "card key $qd_key belongs to task $key_task, not $id"
+    if [ -z "$hold_set" ] && [ "${#key_stamp}" -eq 14 ]; then
+      hold_set="${key_stamp:0:4}-${key_stamp:4:2}-${key_stamp:6:2}T${key_stamp:8:2}:${key_stamp:10:2}:${key_stamp:12:2}Z"
+    fi
+  fi
   if [ -n "$hold_set" ]; then
     case "$hold_set" in
       [0-9][0-9][0-9][0-9]-[0-9][0-9]-[0-9][0-9]T[0-9][0-9]:[0-9][0-9]:[0-9][0-9]Z) : ;;
@@ -2679,18 +2695,37 @@ command_reopen() {
   hold_kind=$(show_field_value "$show" hold_kind)
   decoded=$(decode_shown_value "$(show_field "$show" body)") \
     || fail "could not decode the body for $id"
-  occurrence=$(( $(resolution_record_count "$(show_field "$show" body)") + 1 ))
+  res_count=$(resolution_record_count "$(show_field "$show" body)")
+  occurrence=$(( res_count + 1 ))
   above=$(printf '%s\n' "$decoded" | awk -v re="$record_re" '$0 ~ re { exit } { print }')
   below=$(printf '%s\n' "$decoded" | awk -v re="$record_re" '$0 ~ re { found = 1 } found { print }')
+  # 1. Replay detection always precedes the currency check so a replayed
+  # capture never reports "not applied" after an Overrule already succeeded.
   if [ -n "$overrule_id" ]; then
     case "$below" in
       *"Captain overruled supervisor close ("*"$note_key):"*)
-        printf 'reopened: %s\n' "$id"
+        printf 'replayed: %s\n' "$id"
         return 0
         ;;
     esac
-  fi
-  if [ "$state" != "done" ] && [ "$hold_kind" = captain ]; then
+    case "$above" in
+      *"Captain overruled supervisor close ("*"$note_key):"*)
+        if [ "$state" != "done" ] && [ "$hold_kind" = captain ]; then
+          stored_reason=$(show_field_value "$show" hold_reason)
+          plain_reason=$(jq -cn --arg r "$stored_reason" '{records:[{hold_reason:$r}]}' \
+            | fm_hold_reason_decode_stream json | jq -r '.records[0].hold_reason') \
+            || plain_reason=$stored_reason
+          restore_reopened_quarterdeck_rec "$qd_key" "$kind" "$occurrence"
+          publish_parent_hold "$id" "$occurrence" needs-decision "$plain_reason"
+          quarterdeck_page publish "$id"
+          printf 'reopened: %s\n' "$id"
+        else
+          printf 'replayed: %s\n' "$id"
+        fi
+        return 0
+        ;;
+    esac
+  elif [ "$state" != "done" ] && [ "$hold_kind" = captain ]; then
     case "$above" in
       *"Captain overruled supervisor close ("*"$note_key):"*)
         stored_reason=$(show_field_value "$show" hold_reason)
@@ -2704,30 +2739,87 @@ command_reopen() {
         return 0
         ;;
     esac
+  fi
+  # 2. Single currency rule under the task control lock: reopen only when this
+  # card's call is the latest captain call on the task (never over a newer open
+  # or closed question, and never undoing this card's own captain answer).
+  if [ "$state" != "done" ] && [ "$hold_kind" = captain ]; then
     existing_stamp=$(body_hold_set_timestamp "$decoded")
     if [ -n "$hold_set" ] && [ -n "$existing_stamp" ] && [ "$hold_set" != "$existing_stamp" ]; then
-      fail "task $id already holds a newer captain question; refusing to overwrite it with an older overrule"
+      fail "a newer question is already open on task $id"
     fi
-    if [ -n "$qd_key" ] && quarterdeck_enabled; then
-      local open_other=0
-      # shellcheck disable=SC1091 # Linted on its own; sourced in a subshell like the other Quarterdeck reads.
-      ( . "$SCRIPT_DIR/fm-quarterdeck-lib.sh"
-        for f in "$(fm_quarterdeck_items_dir "$STATE")/$id".*.*.rec "$STATE/attention/items/$id".*.*.rec; do
-          [ -e "$f" ] || continue
-          k=$(fm_quarterdeck_rec_get "$f" key)
-          [ -z "$k" ] || [ "$k" = "$qd_key" ] || exit 3
-        done ) || open_other=$?
-      [ "$open_other" -ne 3 ] \
-        || fail "task $id already has a newer open card; refusing to overwrite it with $qd_key"
+    if [ -n "$qd_key" ]; then
+      if [ "$res_count" -ge "$key_occ" ]; then
+        case "$above" in
+          *"Captain overruled supervisor close ("*"card: $qd_key;"*) ;;
+          *) fail "a newer question is already open on task $id" ;;
+        esac
+      fi
+      if quarterdeck_enabled; then
+        local newer_card=0
+        # shellcheck disable=SC1091 # Linted on its own; sourced in a subshell like the other Quarterdeck reads.
+        ( . "$SCRIPT_DIR/fm-quarterdeck-lib.sh"
+          for f in "$(fm_quarterdeck_items_dir "$STATE")/$id".*.*.rec "$STATE/attention/items/$id".*.*.rec; do
+            [ -e "$f" ] || continue
+            k=$(fm_quarterdeck_rec_get "$f" key)
+            fm_quarterdeck_parse_key "$k" || continue
+            [ "$FM_QUARTERDECK_KEY_TASK" = "$id" ] || continue
+            [ "$k" != "$qd_key" ] || continue
+            if [ "$FM_QUARTERDECK_KEY_STAMP" -gt "$key_stamp" ] \
+              || { [ "$FM_QUARTERDECK_KEY_STAMP" = "$key_stamp" ] && [ "$FM_QUARTERDECK_KEY_OCCURRENCE" -gt "$key_occ" ]; }; then
+              exit 3
+            fi
+          done ) || newer_card=$?
+        [ "$newer_card" -ne 3 ] \
+          || fail "a newer question is already open on task $id"
+      fi
     fi
   else
-    local newest_mode
     newest_mode=$(recorded_resolution_mode "$(show_field "$show" body)" || true)
-    case "$newest_mode" in
-      answered|released|repaired|parked|routed)
-        fail "task $id was last resolved by the captain (mode $newest_mode), not a supervisor close"
-        ;;
-    esac
+    if [ -n "$qd_key" ]; then
+      if [ "$res_count" -eq 0 ]; then
+        [ "$key_occ" -le 1 ] || fail "cannot confirm card $qd_key is the latest captain call on task $id"
+      elif [ "$res_count" -lt "$key_occ" ]; then
+        [ "$key_occ" -le $((res_count + 1)) ] \
+          || fail "cannot confirm card $qd_key is the latest captain call on task $id"
+      elif [ "$res_count" -eq "$key_occ" ]; then
+        case "$newest_mode" in
+          answered|released|repaired|parked|routed)
+            fail "card $qd_key was resolved by the captain (mode $newest_mode), not a supervisor close"
+            ;;
+        esac
+      else
+        case "$newest_mode" in
+          answered|released|repaired|parked|routed)
+            fail "a newer captain question was already answered on task $id"
+            ;;
+        esac
+        # Every resolution written after key_occ must belong to an Overrule of
+        # this exact card; otherwise a newer question was asked and closed.
+        if ! printf '%s\n' "$below" | awk -v re="$record_re" -v need="$((res_count - key_occ))" -v tag="card: $qd_key;" '
+          $0 ~ re {
+            if (blk > 0 && blk <= need && !has_tag) { bad = 1; exit }
+            blk++
+            has_tag = 0
+            next
+          }
+          blk > 0 && blk <= need && index($0, "Captain overruled supervisor close (") > 0 && index($0, tag) > 0 {
+            has_tag = 1
+          }
+          END {
+            if (bad || blk < need || (blk <= need && !has_tag)) exit 1
+          }
+        '; then
+          fail "a newer captain question already superseded card $qd_key on task $id"
+        fi
+      fi
+    else
+      case "$newest_mode" in
+        answered|released|repaired|parked|routed)
+          fail "task $id was last resolved by the captain (mode $newest_mode), not a supervisor close"
+          ;;
+      esac
+    fi
   fi
   if [ "$state" = "done" ]; then
     tasks_axi reopen "$id" >/dev/null || fail "could not reopen task $id"
@@ -2771,7 +2863,7 @@ command_reopen() {
     !found && /[^[:space:]]/ { found = 1; next }
     found { print }
   ')
-  note_block="Captain overruled supervisor close ($overrule_source; $note_key): $first_line"
+  note_block="Captain overruled supervisor close ($overrule_source; ${qd_key:+card: $qd_key; }$note_key): $first_line"
   [ -z "$rest_lines" ] || note_block=$(printf '%s\n%s' "$note_block" "$rest_lines")
   new_body=$(printf 'Captain hold set: %s' "$hold_set")
   [ -z "$orig_origin" ] || new_body=$(printf '%s\nCaptain hold origin: %s' "$new_body" "$orig_origin")
