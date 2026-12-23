@@ -114,7 +114,7 @@ refuse_unsettled() {
   local left
   left=$(unsettled "$@" | paste -sd ' ' -)
   [ -z "$left" ] || die "still waiting on the captain: $left
-If the captain answered, record the answer: bin/fm-captain-hold.sh answer <task-id> --decision-file <path>
+If the captain answered, record the answer: bin/fm-captain-hold.sh answer <task-id> --decision-file <path> --source \"<where>\"
 If it no longer needs an answer, close it with its evidence (captain-hold-lifecycle skill).
 If you still wait on it, name it: bin/fm-turn-wait.sh on $left"
 }
@@ -166,7 +166,7 @@ If it asked the captain anything, each question must be held on Waiting on you w
   bin/fm-captain-hold.sh hold <task-id> --title "<title>" --reason "<the question>" --option "<choice> => <consequence>" --option "<choice> => <consequence>" --recommend "<choice, and why>"
   bin/fm-turn-wait.sh on <task-id>
 Hold the task the question is about if there is one; a question already held needs only the second command.
-If the captain answered in chat, record it: bin/fm-captain-hold.sh answer <task-id> --decision-file <path>
+If the captain answered in chat, record it: bin/fm-captain-hold.sh answer <task-id> --decision-file <path> --source "<where>"
 If this turn waits on nothing from the captain: bin/fm-turn-wait.sh nothing
 Then end the turn without repeating your reply.
 MSG

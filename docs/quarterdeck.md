@@ -44,7 +44,7 @@ To test the hold scripts in a throwaway home, export `QUARTERDECK_HOME` as a tem
 
 Firstmate uses only the Quarterdeck command's AXI interface: its `--json` output and exit codes.
 It never reads or writes Quarterdeck's own files and never calls its HTTP API.
-It reads the command's `add --help` once per run and passes only the flags the command declares, so the same firstmate works with today's Quarterdeck command and starts using action items, standard answers, snoozing, raised times, and topics as soon as the command offers them.
+It reads the command's `add --help` and `resolve --help` once per run and passes only the flags the command declares, so the same firstmate works with today's Quarterdeck command and starts using action items, standard answers, snoozing, raised times, topics, and `--reason`/`--by` on `resolve` as soon as the command offers them.
 
 ## Items
 
@@ -104,15 +104,21 @@ The supervision cycle does this by itself once the installed page command offers
 - `hold` publishes the item after the hold is recorded.
   With `config/quarterdeck` (or legacy `config/attention-ledger`) present, a new captain hold must declare what it asks before anything is written: a decision needs at least two `--option` values and `--recommend`, `--needs action` needs neither, and any local file under this home's `data/` named in the reason, options, consequences, or recommendation must be attached with `--document` (folders cannot be attached and are always refused).
   Put the question itself in `--reason`, and when there are several questions run `hold` once per question with its own task id, options, and recommendation, giving every question of one topic the same `--origin`.
-  Repeating an already-open captain hold keeps working without those flags, and older undeclared captain holds stay on Quarterdeck.
+  Repeating an already-open captain hold keeps working without those flags, and older undeclared captain holds stay on Quarterdeck; changing `--reason` on an open captain card records a replaced-question reconcile under the acting supervisor and closes the old card, while repeating the identical `--reason` adds no record.
   Paused or queued work that asks nothing of the captain uses `bin/fm-captain-hold.sh pause`, which holds it as `parked` and never publishes to Quarterdeck.
-- Every resolution that publishes a `resolved` parent line settles the item: an answer from any channel, `park`, PR settlement, and both reconcile outcomes that close the call.
-  Settling acknowledges an answered item first, then resolves it.
+- Every resolution that publishes a `resolved` parent line settles the item: an answer from any channel (recorded with its source), `park`, PR settlement, and a `reconcile close` (board-requested or supervisor-initiated with `--by <supervisor>`).
+  An open captain card closes only as the [lifecycle policy](../.agents/skills/captain-hold-lifecycle/SKILL.md#policy) allows; the commands that refuse while it is open are listed in [captain-hold-lifecycle](captain-hold-lifecycle.md#answering-a-call-answer).
+  Settling acknowledges an answered item first, then resolves it, passing `--reason` and `--by` when `resolve --help` declares them.
 - `reconcile note` refreshes the item so the re-check shows, and replaces its result line with `still open (checked <date>): <note>`.
 
 The supervision cycle runs `sync` about once a minute, detached from the cycle itself.
 It first registers the answer listener when it is not registered.
-It lists this home's Quarterdeck keys once, publishes every open captain call whose item changed or is missing from Quarterdeck, writes nothing for the others, and resolves any item of an earlier hold or of a task that is no longer an open captain call, including tasks changed outside the hold tool; when the hold tool cannot tell, it leaves the item alone.
+It lists this home's Quarterdeck keys once, publishes every open captain call whose item changed or is missing from Quarterdeck, writes nothing for the others, and resolves an item of a task that is no longer an open captain call only when a resolution is recorded for that item's occurrence; when the hold tool cannot tell, it leaves the item alone.
+An item with no recorded resolution, such as one whose task was closed or unheld outside the hold tool, stays up and raises one `check: card-unrecorded <id>` notification that says how to record one.
+Holding a task with an older kept card again through `bin/fm-captain-hold.sh hold` first records a reconcile for the old question, naming its replacement and the acting supervisor, then closes the older card with that cause and publishes the new card, so only the new card stays open and an answer typed on the old card is never applied to the new question.
+If that record cannot be written, the hold fails and the old card stays up.
+A hold that would replace a question also fails, changing nothing, while the captain's answer on that task's card is not yet applied or the card status cannot be read.
+An answer that arrives after that check keeps its card up until the listener has handled it.
 A failure to reach Quarterdeck is reported and never changes the backlog; the next sync retries it.
 Per-key records live under `state/quarterdeck/items/`; any legacy records under `state/attention/items/` are moved there automatically under lock.
 

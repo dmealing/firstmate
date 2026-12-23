@@ -20,7 +20,7 @@ For a Lavish board-backed handoff, pass the reply through `bin/fm-procevent-lavi
 Prefer holding the work item the question gates over minting a new row; create a new task only when no work item exists to hold.
 The originating investigation or review is never its own inventory entry, so hold a separate task for the call and pass `--origin <origin-id>` so `complete` can check it.
 One topic is one card: give every question of a review the same `--origin`, and never raise a second card about something already on one ([Topics](../../../docs/quarterdeck.md#topics)).
-A reply to the whole card covers everything in it: make one decision for the topic, record that reply with `answer` on any question of it that is still open, never ask such a question again on its own, and ask anything new on the same origin.
+A reply to the whole card covers everything in it: make one decision for the topic, record that reply with `answer` (with `--source`) on any question of it that is still open, never ask such a question again on its own, and ask anything new on the same origin.
 Put the question itself in `--reason`, with one held task per question so each keeps its own options and recommendation; never bundle several questions into one hold that only points at a report file.
 When a review or task has several questions, run `hold` once per question with its own task id, at least two `--option` values, and `--recommend`.
 Register or re-hold through `bin/fm-captain-hold.sh hold`, which is idempotent per task id; when Quarterdeck is on, a new decision hold requires at least two `--option` values and `--recommend`, `--needs action` needs neither, and paused or queued work that asks nothing of the captain uses `bin/fm-captain-hold.sh pause`, never a captain hold.
@@ -46,7 +46,7 @@ An unmatched unmerged closure remains an open question and arrives as a contribu
 Read that fact before presenting the remaining choice, rather than asking whether to merge the closed PR.
 The script's help owns policy registration, supported events, and retry mechanics.
 
-When recording a captain answer, preserve what he actually said: `bin/fm-captain-hold.sh answer` writes his exact words into the task and closes a question-shaped call, while `--release` frees a captain-gated work item to proceed.
+When recording a captain answer, preserve what he actually said: `bin/fm-captain-hold.sh answer` writes his exact words into the task, names where they came from with `--source` (required while the call is open), and closes a question-shaped call, while `--release` frees a captain-gated work item to proceed.
 A merge approval uses that existing release path because approval permits the merge to proceed; cleanup closes the work only after it lands and records what shipped.
 Closing a held row at merge approval instead records completion before landing, so the backlog claims completion before the work actually ships.
 When the answer changes what a task must build, follow `AGENTS.md` section 7's mid-task ask rule to preserve the captain's words in the brief and steer the worker.
@@ -58,7 +58,9 @@ One answer value is reserved and closes nothing: `reconcile` means "go re-check 
 A bound captured source uses a separate seam: its adapter omits reconcile from keyed answers and emits the selected task id through `reconciles`, the generic runner feeds that into `reconcile-requests`, and the intake verifies the source binding and the local captain-held task before filing the durable board request.
 A remote-secondmate card whose task is absent from the main backlog therefore remains announced but cannot create a main-home request; owner-aware request and mutation routing to the authoritative secondmate home is a separate follow-up.
 That board-created request is yours to work off in the turn that receives it: `bin/fm-captain-hold.sh reconcile close <id> --evidence-file <path>` records the EVIDENCE and closes a moot call, while `reconcile note <id> --note-file <path>` annotates a genuinely active call and leaves it held.
-Both outcomes refuse unless that task still has the pending request created by the captain's board selection, so neither is a standalone way to mutate a captain call.
+`reconcile note` and bare `reconcile close` require that pending board-created request, while `reconcile close <id> --evidence-file <path> --by <supervisor>` also lets a supervisor start an evidence-backed reconcile directly under the supervisor's name (never `captain`).
+An open captain card ends only by the captain's own recorded answer (with `--source`) or a recorded reconcile, PR settlement, or recorded `supersede` (itself a recorded reconcile under the acting supervisor); `bin/fm-tasks-axi.sh unhold|done|rm`, a `hold` there without `--kind captain` or with a different `--reason`, `bin/fm-send.sh --resolve-key`, and `bin/fm-backlog-handoff.sh` refuse while such a card is open.
+Holding a task again while its earlier card is up with no recorded resolution, or changing `--reason` on a repeated `hold` against an open captain card, records a reconcile for the old question under the acting supervisor and closes the old card before the new one replaces it.
 A normal captain answer also retires any pending request because the call is settled, including close, release, and idempotent replay paths.
 A retirement failure makes the command fail without reversing the already-durable answer, close, or note, and `reconcile list` keeps the surviving request visible for retry.
 `reconcile list` names every request still outstanding.

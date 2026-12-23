@@ -10,7 +10,7 @@ The channel is the captain inbox, the same surface the spoken interface uses.
 `bin/fm-topic.sh` is a thin client over `bin/fm-inbox.sh`, which stays the single owner of the queue, request-id deduplication, receipts, and reply records.
 
 - `fm-topic.sh send` queues one request with `fm-inbox.sh note --request-id`, so a repeat is a replay.
-- Firstmate drains the note like any inbox note and publishes its answer with `fm-inbox.sh reply <note-id>`.
+- Firstmate drains the note like any inbox note and publishes its answer with `fm-inbox.sh reply <note-id>`; a fuller answer can be published to the same note later, and `fm-topic.sh reply` reads the latest settled reply - a `--more-coming` routing line is not an answer yet.
 - `fm-topic.sh reply <request-id>` reads that answer back through `fm-inbox.sh receipts`, optionally waiting for it.
 - `fm-topic.sh list` shows a topic's requests and whether each is pending, acknowledged, or answered.
 

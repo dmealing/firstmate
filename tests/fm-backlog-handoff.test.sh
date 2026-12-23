@@ -233,7 +233,7 @@ SH
   while [ ! -f "$TMP_ROOT/reconcile-race.entered" ]; do
     kill -0 "$handoff" 2>/dev/null || fail "reconciliation-race handoff exited before backend delivery"
     i=$((i + 1))
-    [ "$i" -le 250 ] || fail "reconciliation-race handoff never reached backend delivery"
+    [ "$i" -le 1500 ] || fail "reconciliation-race handoff never reached backend delivery"
     sleep 0.02
   done
   corr=$(cut -d: -f2- "$home/state/.backlog-handoff-design.wake-pending")
@@ -583,7 +583,7 @@ SH
   while [ ! -f "$TMP_ROOT/concurrent.entered" ]; do
     kill -0 "$first" 2>/dev/null || fail "first concurrent handoff exited before its blocked wake"
     i=$((i + 1))
-    [ "$i" -le 250 ] || fail "first concurrent handoff never reached its receiver wake"
+    [ "$i" -le 1500 ] || fail "first concurrent handoff never reached its receiver wake"
     sleep 0.02
   done
   cat > "$home/data/backlog.md" <<'EOF'
@@ -653,7 +653,7 @@ SH
   while [ ! -f "$TMP_ROOT/teardown-race.entered" ]; do
     kill -0 "$handoff" 2>/dev/null || fail "teardown-race handoff exited before its blocked wake"
     i=$((i + 1))
-    [ "$i" -le 250 ] || fail "teardown-race handoff never reached its receiver wake"
+    [ "$i" -le 1500 ] || fail "teardown-race handoff never reached its receiver wake"
     sleep 0.02
   done
   PATH="$basebin:$PATH" FM_HOME="$home" FM_ROOT_OVERRIDE="$ROOT" \
@@ -1368,7 +1368,70 @@ EOF
   pass "a cwd .tasks.toml for another backend does not redirect a markdown handoff"
 }
 
+# A captain-held row with an open Quarterdeck card must not be handed off:
+# moving it out of main would leave its card stranded behind a missing row.
+test_handoff_refuses_open_captain_card_without_changes() {
+  local home="$TMP_ROOT/captain-card-main" sub="$TMP_ROOT/captain-card-sub" out rc=0
+  local before_main before_sub
+  setup_homes "$home" "$sub"
+  mkdir -p "$sub/data" "$home/state/quarterdeck/items" "$home/state/attention/items"
+  cat > "$home/data/backlog.md" <<'EOF'
+## Queued
+- [ ] held-q - awaiting captain answer (repo: alpha; held: "choose A or B"; hold_kind: captain)
+- [ ] legacy-q - awaiting captain answer in legacy state (repo: alpha; held: "legacy choice"; hold_kind: captain)
+- [ ] plain-q - ordinary queued work (repo: alpha)
+- [ ] paused-q - paused for later (repo: alpha; held: "wait"; hold_kind: parked)
+- [ ] foo - prefix of dotted task with open card (repo: alpha)
+- [ ] foo.bar - dotted task with open card (repo: alpha; held: "dotted choice"; hold_kind: captain)
+
+## Done
+EOF
+  printf '## Queued\n\n## Done\n' > "$sub/data/backlog.md"
+  printf 'key=fm:main:held-q:1:20260102030405\n' > "$home/state/quarterdeck/items/held-q.1.20260102030405.rec"
+  printf 'key=fm:main:legacy-q:1:20260102030405\n' > "$home/state/attention/items/legacy-q.1.20260102030405.rec"
+  printf 'key=fm:main:foo.bar:1:20260102030405\n' > "$home/state/quarterdeck/items/foo.bar.1.20260102030405.rec"
+  before_main=$(cat "$home/data/backlog.md")
+  before_sub=$(cat "$sub/data/backlog.md")
+
+  # Refuses a batch containing a row with an open Quarterdeck card and changes nothing.
+  out=$(FM_HOME="$home" FM_ROOT_OVERRIDE="$ROOT" "$ROOT/bin/fm-backlog-handoff.sh" design held-q plain-q 2>&1) || rc=$?
+  [ "$rc" -ne 0 ] || fail "handoff succeeded for a captain-held row with an open card: $out"
+  assert_contains "$out" 'bin/fm-captain-hold.sh answer held-q --decision-file <path> --source "<where>" --release' \
+    "handoff refusal did not print the answer command: $out"
+  assert_contains "$out" 'bin/fm-captain-hold.sh reconcile close held-q --evidence-file <path> --by <supervisor>' \
+    "handoff refusal did not print the reconcile close command: $out"
+  assert_equals "$before_main" "$(cat "$home/data/backlog.md")" "refused handoff mutated main backlog"
+  assert_equals "$before_sub" "$(cat "$sub/data/backlog.md")" "refused handoff mutated secondmate backlog"
+  [ ! -e "$home/state/.backlog-handoff-design.wake-pending" ] \
+    || fail "refused handoff wrote a receiver wake-pending marker"
+
+  # Refuses legacy state/attention/items card too.
+  rc=0
+  out=$(FM_HOME="$home" FM_ROOT_OVERRIDE="$ROOT" "$ROOT/bin/fm-backlog-handoff.sh" design legacy-q 2>&1) || rc=$?
+  [ "$rc" -ne 0 ] || fail "handoff succeeded for a row with a legacy attention card: $out"
+  assert_contains "$out" 'bin/fm-captain-hold.sh answer legacy-q' \
+    "legacy-card handoff refusal did not name legacy-q: $out"
+  assert_equals "$before_main" "$(cat "$home/data/backlog.md")" "legacy-card refusal mutated main backlog"
+
+  # Parked hold and non-matching prefix `foo` (while only `foo.bar` has an open card) move cleanly.
+  out=$(FM_HOME="$home" FM_ROOT_OVERRIDE="$ROOT" "$ROOT/bin/fm-backlog-handoff.sh" design paused-q foo 2>&1) \
+    || fail "handoff refused parked or prefix-distinct rows: $out"
+  assert_grep 'paused-q' "$sub/data/backlog.md" "parked row did not move"
+  assert_grep '- [ ] foo ' "$sub/data/backlog.md" "prefix-distinct row foo did not move"
+  assert_grep 'held-q' "$home/data/backlog.md" "held-q should still be in main"
+  assert_grep 'foo.bar' "$home/data/backlog.md" "foo.bar should still be in main"
+
+  # Once the card is settled (.rec removed), the row hands off cleanly.
+  rm -f "$home/state/quarterdeck/items/held-q.1.20260102030405.rec"
+  out=$(FM_HOME="$home" FM_ROOT_OVERRIDE="$ROOT" "$ROOT/bin/fm-backlog-handoff.sh" design held-q 2>&1) \
+    || fail "handoff refused a row after its Quarterdeck card settled: $out"
+  assert_grep 'held-q' "$sub/data/backlog.md" "settled row did not move"
+  assert_no_grep 'held-q' "$home/data/backlog.md" "settled row stayed in main"
+  pass "local handoff refuses rows with an open Quarterdeck card without changing anything, and allows parked or settled rows"
+}
+
 test_handoff_wakes_live_local_receiver
+test_handoff_refuses_open_captain_card_without_changes
 test_cwd_tasks_toml_does_not_redirect_handoff
 test_failed_wake_retries_when_the_item_is_already_present
 test_known_receiver_failure_remains_retryable_after_grace

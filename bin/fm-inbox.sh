@@ -8,7 +8,8 @@
 #           answer. Writes a durable record and appends ONE `check` wake, so the
 #           note survives a crash and is presented at firstmate's next drain.
 #           `announce` may append that same wake for an already-saved note.
-#           These two are the only subcommands that touch firstmate's wake queue.
+#           These two, and `recheck`, are the only subcommands that touch
+#           firstmate's wake queue.
 #   say     Same as `note`, but the body comes from spoken audio on stdin.
 #           Speech is an INPUT METHOD here, not an architecture: it transcribes
 #           and then takes exactly the `note` path.
@@ -20,17 +21,19 @@
 #           fleet work and must not become fleet work.
 #
 # Usage:
-#   fm-inbox.sh note [--request-id <id>] [--json] [--] <text>...
-#   fm-inbox.sh note [--request-id <id>] [--json] -   (body from stdin)
+#   fm-inbox.sh note [--machine] [--request-id <id>] [--json] [--] <text>...
+#   fm-inbox.sh note [--machine] [--request-id <id>] [--json] -   (body from stdin)
 #   fm-inbox.sh announce [--json] <id>
-#   fm-inbox.sh reply [--json] [--] <id> <text>... | reply [--json] <id> -
+#   fm-inbox.sh reply [--json] [--more-coming] [--] <id> <text>... | reply [--json] [--more-coming] <id> -
 #   fm-inbox.sh receipts [--after <cursor>] [--all-pending] [--all-handled] [--all-replies]
 #   fm-inbox.sh ready
+#   fm-inbox.sh recheck
 #   fm-inbox.sh say  [<file.wav>]       (default: audio on stdin)
 #   fm-inbox.sh status
 #   fm-inbox.sh ask  <question>...
 #   fm-inbox.sh list
 #   fm-inbox.sh drain [--ack <id>...]
+#   fm-inbox.sh drain --ack [--no-answer "<reason>"] <id>...
 #
 # `note --request-id` is the idempotent capture path: a repeat of the same
 # request id returns the original note instead of creating a second one, and
@@ -38,6 +41,11 @@
 # retry are distinguishable. The binding is recorded before announcement, so a
 # crash between save and wake still replays the original note. Without
 # --request-id the historical one-note-per-call behaviour is unchanged.
+# `note --machine` marks a note a machine program wrote - a notice handed over
+# by a page response, for example. The acknowledgement refusal below exempts
+# machine notes; they are told apart by that recorded field, never by matching
+# words in the body. The writer of a machine note sets the flag; a captain's own
+# note never carries it.
 # `announce` repairs the wake for an already-saved note without creating another.
 # A note already acknowledged (in handled/) gets no wake from `announce` or a
 # request-id replay; both report it as acknowledged and exit 0.
@@ -61,7 +69,23 @@
 # `reply` is how the primary publishes its actual answer against a note id.
 # Each reply is stamped with a durable per-home sequence, so the receipts cursor
 # is a strict total order and two replies recorded in the same second are both
-# readable. One reply per note: a second one is refused.
+# readable. A note can receive more than one reply, each its own record with its
+# own sequence: the first lives at `.replies/<id>` in the format above, later
+# ones at `.replies/<id>.r2`, `.r3`, and so on. `receipts` returns every reply
+# of a note in sequence order - `replies` holds them all, and `reply` is the
+# latest settled one, because a --more-coming stub is not the answer yet - and
+# all of them across notes in the same order. `reply --more-coming <id>` records that
+# a fuller answer is still owed; the next reply without the flag settles it.
+# `drain --ack` refuses a captain note that has no reply, naming it: an answer
+# must exist before a question may be marked handled. `--no-answer "<reason>"`
+# is the explicit way past and records the reason beside the note. Machine notes
+# are exempt. A captain note with no reply, or with a fuller answer owed, is
+# raised again through the check lane: `recheck` scans the inbox, appends one
+# `check: captain inbox note <id> ...` wake per still-owed note, and keeps a
+# per-note raise ladder - the first raise 15 minutes after the note, then
+# 21600, 43200, and 86400 seconds apart with the last value repeating - so a
+# note is never raised on every pass. The watcher's check sweep runs `recheck`;
+# it can also be run by hand.
 # `ready` is the read-only primary-readiness projection (lock, wake-consumer
 # health, away posture, observation time). It never acquires the session lock
 # and never infers liveness from a lock file, a session, or a pane.
@@ -81,18 +105,18 @@
 # An absent profile means the call uses whatever credentials are already in the
 # environment, which is also what FM_INBOX_PROFILE= (empty) forces.
 #
-# `note`, `announce`, `reply`, `receipts`, `ready`, `status`, `list` and `drain`
-# need NO configuration at all, because they make no model call. The voice
-# handover depends on `note`, so it keeps working in a home that has configured
-# nothing. `--json` / `receipts` / `ready` require python3, which a firstmate
-# home already uses for other tools.
+# `note`, `announce`, `reply`, `receipts`, `ready`, `status`, `list`, `drain`
+# and `recheck` need NO configuration at all, because they make no model call.
+# The voice handover depends on `note`, so it keeps working in a home that has
+# configured nothing. `--json` / `receipts` / `ready` require python3, which a
+# firstmate home already uses for other tools.
 #
 # Environment:
 #   FM_HOME              operational home whose state/ and data/ are used.
 #
 # PRIVACY: `say` sends your audio and `ask` sends your question to Bedrock.
-# `note`, `announce`, `reply`, `receipts`, `ready`, `status`, `list` and `drain`
-# make no network call at all.
+# `note`, `announce`, `reply`, `receipts`, `ready`, `status`, `list`, `drain`
+# and `recheck` make no network call at all.
 #
 # `note` is also the queueing half of the spoken interface: when the voice agent
 # in bin/fm-voice-relay.py hands real work over to firstmate, it runs this
@@ -203,6 +227,26 @@ RECEIPTS_PENDING_BOUND=20
 RECEIPTS_HANDLED_BOUND=20
 RECEIPTS_REPLIES_BOUND=20
 
+# The re-raise ladder for notes that still owe an answer: the first raise comes
+# this many seconds after the note, each later raise this many seconds after the
+# previous one, and the last value repeats. The ladder is fixed: there is no
+# environment override.
+RECHECK_LADDER_VALUES=(900 21600 43200 86400)
+
+# The next ladder interval in seconds after `raises-so-far` raises: the value
+# at index `count`, or the last value once the ladder is exhausted.
+recheck_next_interval() {  # <raises-so-far>
+  local count=$1 i=0 entry
+  for entry in "${RECHECK_LADDER_VALUES[@]}"; do
+    if [ "$count" -le "$i" ]; then
+      printf '%s' "$entry"
+      return 0
+    fi
+    i=$((i + 1))
+  done
+  printf '%s' "${RECHECK_LADDER_VALUES[$((${#RECHECK_LADDER_VALUES[@]} - 1))]}"
+}
+
 load_wake_lib() {
   local lib="$FM_ROOT/bin/fm-wake-lib.sh"
   [ "${FM_INBOX_WAKE_LIB:-}" = 1 ] && return 0
@@ -282,6 +326,51 @@ read_note_body() {  # <file>
 
 note_summary_from_body() {
   printf '%s' "$1" | tr '\n\t' '  ' | cut -c1-100
+}
+
+# True when the note recorded at <path> carries the machine field: a machine
+# program wrote it, so the acknowledgement refusal and the re-raise both
+# exempt it. Told apart by the recorded field, never by words in the body.
+note_is_machine() {  # <path>
+  [ -n "$(sed -n '/^--$/q;/^machine=1$/p' "$1")" ]
+}
+
+# none | owed | answered, derived from a note's reply records: no reply, a
+# latest reply that is a --more-coming stub, or a settled latest reply. The
+# first reply lives at .replies/<id>, later ones at .r2, .r3, ...; a record
+# without a valid sequence is malformed and counts as no reply.
+note_answer_state() {  # <id>
+  local id=$1 f seq mc best_seq=-1 best_mc=0
+  for f in "$REPLIES/$id" "$REPLIES/$id".r*; do
+    [ -f "$f" ] || continue
+    case "${f##*/}" in *.owed) continue ;; esac
+    seq=$(awk -F= '$1 == "seq" { v = $2 } /^--$/ { exit } END { print v }' "$f")
+    case "$seq" in ''|*[!0-9]*) continue ;; esac
+    mc=$(awk -F= '$1 == "more_coming" { v = $2 } /^--$/ { exit } END { print v }' "$f")
+    if [ "$seq" -gt "$best_seq" ]; then
+      best_seq=$seq
+      if [ "$mc" = 1 ]; then best_mc=1; else best_mc=0; fi
+    fi
+  done
+  if [ "$best_seq" -lt 0 ]; then
+    printf 'none\n'
+  elif [ "$best_mc" -eq 1 ]; then
+    printf 'owed\n'
+  else
+    printf 'answered\n'
+  fi
+}
+
+# An ISO-8601 UTC stamp to epoch seconds, or 0 when it cannot be read: an
+# unreadable stamp fails toward raising the note, never toward dropping it.
+recheck_iso_to_epoch() {  # <stamp>
+  local ts=${1:-} epoch=
+  [ -n "$ts" ] || { printf '0\n'; return 0; }
+  epoch=$(date -u -d "$ts" +%s 2>/dev/null) \
+    || epoch=$(date -j -u -f '%Y-%m-%dT%H:%M:%SZ' "$ts" +%s 2>/dev/null) \
+    || epoch=0
+  case "$epoch" in ''|*[!0-9]*) epoch=0 ;; esac
+  printf '%s\n' "$epoch"
 }
 
 write_note_file() {  # <path> <id> <source> <body> [extra] [request-id]
@@ -470,32 +559,36 @@ queue_note() {
 }
 
 cmd_note() {
-  local body json=0 request_id=""
+  local body json=0 request_id="" machine=0 extra=""
   while [ "$#" -gt 0 ]; do
     case "$1" in
       --json) json=1; shift ;;
+      --machine) machine=1; shift ;;
       --request-id)
-        [ "$#" -ge 2 ] || die "usage: fm-inbox.sh note [--request-id <id>] [--json] [--] <text>... (or: note -)"
+        [ "$#" -ge 2 ] || die "usage: fm-inbox.sh note [--machine] [--request-id <id>] [--json] [--] <text>... (or: note -)"
         request_id=$2
         valid_request_id "$request_id" \
           || die "invalid request id (use 1-128 characters: A-Za-z0-9._:-)"
         shift 2
         ;;
       --) shift; break ;;
-      -h|--help) die "usage: fm-inbox.sh note [--request-id <id>] [--json] [--] <text>... (or: note -)" ;;
+      -h|--help) die "usage: fm-inbox.sh note [--machine] [--request-id <id>] [--json] [--] <text>... (or: note -)" ;;
       *) break ;;
     esac
   done
   if [ "$#" -eq 0 ]; then
-    die "usage: fm-inbox.sh note [--request-id <id>] [--json] [--] <text>... (or: note -)"
+    die "usage: fm-inbox.sh note [--machine] [--request-id <id>] [--json] [--] <text>... (or: note -)"
   elif [ "$1" = "-" ]; then
-    [ "$#" -eq 1 ] || die "usage: fm-inbox.sh note [--request-id <id>] [--json] -"
+    [ "$#" -eq 1 ] || die "usage: fm-inbox.sh note [--machine] [--request-id <id>] [--json] -"
     body=$(cat; printf .)
     body=${body%.}
   else
     body="$*"
   fi
-  queue_note text "$body" "" "$request_id" "$json"
+  if [ "$machine" -eq 1 ]; then
+    extra="machine=1"
+  fi
+  queue_note text "$body" "$extra" "$request_id" "$json"
 }
 
 cmd_announce() {
@@ -588,38 +681,40 @@ next_reply_seq() {
 }
 
 cmd_reply() {
-  local json=0 id="" body path staging seq from_stdin=0 literal=0
+  local json=0 more_coming=0 id="" body path staging seq dest from_stdin=0 literal=0
+  local usage="usage: fm-inbox.sh reply [--json] [--more-coming] [--] <id> <text>... (or: reply [--json] [--more-coming] <id> -)"
   while [ "$#" -gt 0 ]; do
     case "$1" in
       --json) json=1; shift ;;
-      -h|--help) die "usage: fm-inbox.sh reply [--json] [--] <id> <text>... (or: reply [--json] <id> -)" ;;
+      --more-coming) more_coming=1; shift ;;
+      -h|--help) die "$usage" ;;
       --) literal=1; shift; break ;;
       --*) die "unknown option for reply: $1" ;;
       *) break ;;
     esac
   done
   id=${1:-}
-  [ -n "$id" ] || die "usage: fm-inbox.sh reply [--json] [--] <id> <text>... (or: reply [--json] <id> -)"
+  [ -n "$id" ] || die "$usage"
   if [ "$literal" -eq 0 ]; then
     case "$id" in
-      -h|--help) die "usage: fm-inbox.sh reply [--json] [--] <id> <text>... (or: reply [--json] <id> -)" ;;
+      -h|--help) die "$usage" ;;
       --*) die "unknown option for reply: $id" ;;
     esac
   fi
   shift
   if [ "$#" -eq 0 ]; then
-    die "usage: fm-inbox.sh reply [--json] [--] <id> <text>... (or: reply [--json] <id> -)"
+    die "$usage"
   fi
   if [ "$literal" -eq 0 ]; then
     case "$1" in
-      -h|--help) die "usage: fm-inbox.sh reply [--json] [--] <id> <text>... (or: reply [--json] <id> -)" ;;
+      -h|--help) die "$usage" ;;
       -)
-        [ "$#" -eq 1 ] || die "usage: fm-inbox.sh reply [--json] <id> -"
+        [ "$#" -eq 1 ] || die "usage: fm-inbox.sh reply [--json] [--more-coming] <id> -"
         from_stdin=1
         ;;
       --)
         shift
-        [ "$#" -gt 0 ] || die "usage: fm-inbox.sh reply [--json] [--] <id> <text>... (or: reply [--json] <id> -)"
+        [ "$#" -gt 0 ] || die "$usage"
         ;;
       --*) die "unknown option for reply: $1" ;;
     esac
@@ -636,9 +731,14 @@ cmd_reply() {
   mkdir -p "$REPLIES"
   load_wake_lib || die "the reply sequence needs $FM_ROOT/bin/fm-wake-lib.sh"
   fm_lock_acquire_wait "$REPLY_SEQ_LOCK" || die "could not claim the reply sequence"
-  if [ -f "$REPLIES/$id" ]; then
-    fm_lock_release "$REPLY_SEQ_LOCK"
-    die "reply already recorded for $id"
+  # The first reply of a note lives at .replies/<id>; every later reply is its
+  # own record at .r2, .r3, ... Each still carries its own sequence, so the
+  # receipts cursor stays the one strict total order across all of them.
+  dest="$REPLIES/$id"
+  if [ -f "$dest" ]; then
+    local n=2
+    while [ -f "$REPLIES/$id.r$n" ]; do n=$((n + 1)); done
+    dest="$REPLIES/$id.r$n"
   fi
   if ! seq=$(next_reply_seq); then
     fm_lock_release "$REPLY_SEQ_LOCK"
@@ -649,6 +749,9 @@ cmd_reply() {
     printf 'id=%s\n' "$id"
     printf 'at=%s\n' "$(date -u +%Y-%m-%dT%H:%M:%SZ)"
     printf 'seq=%s\n' "$seq"
+    if [ "$more_coming" -eq 1 ]; then
+      printf 'more_coming=1\n'
+    fi
     printf -- '--\n'
     printf '%s' "$body"
     case "$body" in
@@ -656,21 +759,32 @@ cmd_reply() {
       *) printf '\n' ;;
     esac
   } >"$staging"
-  mv "$staging" "$REPLIES/$id"
+  mv "$staging" "$dest"
+  # The .owed marker is the recheck scan's accelerator for a settled note; the
+  # reply records stay the truth. A reply without --more-coming settles it.
+  if [ "$more_coming" -eq 1 ]; then
+    printf '%s\n' "$(date -u +%Y-%m-%dT%H:%M:%SZ)" >"$REPLIES/$id.owed"
+  else
+    rm -f "$REPLIES/$id.owed"
+  fi
   fm_lock_release "$REPLY_SEQ_LOCK"
   if [ "$json" -eq 1 ]; then
     need_python
-    python3 - "$id" "$REPLIES/$id" <<'PY'
+    python3 - "$id" "$dest" "$seq" "$more_coming" <<'PY'
 import json, sys
-note_id, path = sys.argv[1], sys.argv[2]
+note_id, path, seq, more_coming = sys.argv[1:5]
 json.dump({
     "schema": "fm-inbox-reply.v1",
     "outcome": "created",
     "id": note_id,
+    "seq": int(seq),
+    "more_coming": more_coming == "1",
     "path": path,
 }, sys.stdout, separators=(",", ":"))
 sys.stdout.write("\n")
 PY
+  elif [ "$more_coming" -eq 1 ]; then
+    printf 'replied %s (fuller answer owed)\n' "$id"
   else
     printf 'replied %s\n' "$id"
   fi
@@ -698,7 +812,7 @@ cmd_receipts() {
     "$RECEIPTS_PENDING_BOUND" "$RECEIPTS_HANDLED_BOUND" "$RECEIPTS_REPLIES_BOUND" \
     "$all_pending" "$all_handled" "$all_replies" "$after" \
     "$(date -u +%Y-%m-%dT%H:%M:%SZ)" <<'PY'
-import json, os, sys
+import json, re, sys
 from pathlib import Path
 
 inbox, announced_dir, replies_dir, home = sys.argv[1:5]
@@ -762,26 +876,31 @@ def list_notes(folder):
 # The cursor is the reply sequence, a strict total order in creation order.
 # Every reply is recorded with one, so a reply without a valid sequence is
 # malformed: it is reported in omitted[] rather than given a made-up position.
+# A note can carry several replies - the first at .replies/<id>, later ones at
+# .r2, .r3, ... - and every one of them is returned, in sequence order.
 malformed_replies = []
 
-def reply_record(note_id):
-    path = Path(replies_dir) / note_id
-    if not path.is_file():
-        return None
-    record = parse_record(path)
-    if record is None:
-        return None
-    meta, body = record
-    raw_seq = meta.get("seq") or ""
-    if not (raw_seq.isascii() and raw_seq.isdigit()):
-        malformed_replies.append(note_id)
-        return None
-    return {
-        "id": note_id,
-        "at": meta.get("at"),
-        "body": body,
-        "cursor": "%012d" % int(raw_seq),
-    }
+def reply_records(note_id):
+    records = []
+    for path in reply_files.get(note_id, []):
+        record = parse_record(path)
+        if record is None:
+            continue
+        meta, body = record
+        raw_seq = meta.get("seq") or ""
+        if not (raw_seq.isascii() and raw_seq.isdigit()):
+            malformed_replies.append(path.name)
+            continue
+        records.append({
+            "id": note_id,
+            "at": meta.get("at"),
+            "body": body,
+            "seq": int(raw_seq),
+            "more_coming": meta.get("more_coming") == "1",
+            "cursor": "%012d" % int(raw_seq),
+        })
+    records.sort(key=lambda r: r["seq"])
+    return records
 
 # announced is null - not false - for a note written before this home tracked
 # announcement markers: it appended its own wake at creation and left no record
@@ -796,7 +915,11 @@ def enrich(note, acknowledged):
         rec["announced"] = False
     else:
         rec["announced"] = None
-    rec["reply"] = reply_record(note_id)
+    rec["replies"] = reply_records(note_id)
+    # The note's `reply` is its latest settled reply: a --more-coming stub
+    # means a fuller answer is still owed, so it is not the answer yet.
+    settled = [r for r in rec["replies"] if not r["more_coming"]]
+    rec["reply"] = settled[-1] if settled else None
     rec.pop("path", None)
     rec.pop("announce_marker", None)
     return rec
@@ -806,6 +929,14 @@ def enrich(note, acknowledged):
 pending_notes = list_notes(inbox)
 handled_notes = list_notes(Path(inbox) / "handled")
 handled_ids = {n["id"] for n in handled_notes}
+try:
+    reply_paths = sorted(Path(replies_dir).iterdir())
+except FileNotFoundError:
+    reply_paths = []
+reply_files = {}
+for path in reply_paths:
+    if path.is_file():
+        reply_files.setdefault(re.sub(r"\.r[0-9]+$", "", path.name), []).append(path)
 pending_all = [enrich(n, False) for n in pending_notes if n["id"] not in handled_ids]
 handled_all = [enrich(n, True) for n in handled_notes]
 
@@ -820,8 +951,7 @@ handled, handled_omitted = bound_list(handled_all, handled_bound, all_handled)
 replies_all = []
 for group in (pending_all, handled_all):
     for note in group:
-        if note.get("reply"):
-            replies_all.append(note["reply"])
+        replies_all.extend(note["replies"])
 replies_all.sort(key=lambda r: r["cursor"])
 
 if after:
@@ -1067,10 +1197,30 @@ cmd_status() {
   local pending=0
   [ -d "$INBOX" ] && pending=$(find "$INBOX" -maxdepth 1 -name '*.note' 2>/dev/null | wc -l | tr -d ' ')
 
+  # Both kinds of owed answer are named: a captain note with no reply at all,
+  # and one whose latest reply is a --more-coming stub. Machine notes are not
+  # owed anything.
+  local awaiting=0 owed=0 sf sid sstate
+  for sf in "$INBOX"/*.note; do
+    [ -e "$sf" ] || break
+    if note_is_machine "$sf"; then continue; fi
+    sid=$(basename "$sf" .note)
+    sstate=$(note_answer_state "$sid")
+    case "$sstate" in
+      none) awaiting=$((awaiting + 1)) ;;
+      owed) owed=$((owed + 1)) ;;
+    esac
+  done
+
   printf '=== firstmate status (read-only, no wake sent) ===\n'
   printf 'home     %s\n' "$FM_HOME"
   printf 'time     %s\n' "$(date -u +%Y-%m-%dT%H:%M:%SZ)"
-  printf 'inbox    %s note(s) waiting for firstmate\n' "$pending"
+  if [ $((awaiting + owed)) -gt 0 ]; then
+    printf 'inbox    %s note(s) waiting for firstmate (%s awaiting a reply, %s awaiting a fuller answer)\n' \
+      "$pending" "$awaiting" "$owed"
+  else
+    printf 'inbox    %s note(s) waiting for firstmate\n' "$pending"
+  fi
 
   if [ -f "$DATA/backlog.md" ]; then
     printf '\n--- in flight ---\n'
@@ -1128,12 +1278,20 @@ PY
 
 cmd_list() {
   [ -d "$INBOX" ] || { printf '(inbox empty)\n'; return 0; }
-  local any=0
+  local any=0 f id state
   for f in "$INBOX"/*.note; do
     [ -e "$f" ] || break
     any=1
-    printf '%s\n' "$(basename "$f" .note)"
+    id=$(basename "$f" .note)
+    printf '%s\n' "$id"
     sed -n '/^--$/,$p' "$f" | tail -n +2 | sed 's/^/    /'
+    if ! note_is_machine "$f"; then
+      state=$(note_answer_state "$id")
+      case "$state" in
+        none) printf '    [awaiting a reply]\n' ;;
+        owed) printf '    [fuller answer owed]\n' ;;
+      esac
+    fi
   done
   [ "$any" -eq 1 ] || printf '(inbox empty)\n'
 }
@@ -1141,21 +1299,141 @@ cmd_list() {
 cmd_drain() {
   if [ "${1:-}" = "--ack" ]; then
     shift
-    [ "$#" -gt 0 ] || die "usage: fm-inbox.sh drain --ack <id>..."
+    local no_answer="" reason reason_line=""
+    if [ "${1:-}" = "--no-answer" ]; then
+      shift
+      [ "$#" -ge 1 ] || die "usage: fm-inbox.sh drain --ack [--no-answer \"<reason>\"] <id>..."
+      reason=$1
+      shift
+      [ -n "${reason//[[:space:]]/}" ] || die "refusing an empty --no-answer reason"
+      reason_line=$(printf '%s' "$reason" | tr '\n\t' '  ')
+      no_answer=1
+    fi
+    [ "$#" -gt 0 ] || die "usage: fm-inbox.sh drain --ack <id>... (or: drain --ack [--no-answer \"<reason>\"] <id>...)"
     mkdir -p "$INBOX/handled"
-    local id
+    local id f refused=0
     for id in "$@"; do
-      if [ -f "$INBOX/$id.note" ]; then
-        mv "$INBOX/$id.note" "$INBOX/handled/$id.note"
-        printf 'acked %s\n' "$id"
-      else
+      f="$INBOX/$id.note"
+      if [ ! -f "$f" ]; then
         printf 'already-acked %s\n' "$id"
+      elif note_is_machine "$f" || [ "$(note_answer_state "$id")" != none ]; then
+        # A machine notice owes nothing, and a captain note with any reply has
+        # been answered; both may be acknowledged.
+        mv "$f" "$INBOX/handled/$id.note"
+        printf 'acked %s\n' "$id"
+      elif [ -n "$no_answer" ]; then
+        mkdir -p "$INBOX/.no-answer"
+        {
+          printf 'id=%s\n' "$id"
+          printf 'at=%s\n' "$(date -u +%Y-%m-%dT%H:%M:%SZ)"
+          printf -- '--\n'
+          printf '%s\n' "$reason"
+        } >"$INBOX/.no-answer/$id"
+        mv "$f" "$INBOX/handled/$id.note"
+        printf 'acked %s (no answer: %s)\n' "$id" "$reason_line"
+      else
+        # The refusal that keeps a question from being filed as handled with
+        # no answer: the note stays pending and names itself.
+        refused=1
+        printf 'fm-inbox: refusing to ack %s: a captain note with no reply; publish the answer with fm-inbox.sh reply %s, or pass --no-answer "<reason>" to record why it needs none\n' \
+          "$id" "$id" >&2
       fi
     done
+    [ "$refused" -eq 0 ] || return 1
     return 0
   fi
   cmd_list
   printf '\nAck with: fm-inbox.sh drain --ack <id>...\n'
+}
+
+# ---------------------------------------------------------------- recheck
+
+# Raise the check-lane wakes for captain notes that still owe an answer: a
+# note with no reply, or one whose latest reply is a --more-coming stub. Each
+# raise is one `check: captain inbox note <id> ...` row under the same key the
+# note's own announcement used, so the existing check path delivers it. A note
+# is raised at most on the per-note ladder (first 15 minutes after the note,
+# then 21600, 43200, and 86400 seconds apart), never on every pass, and never
+# while its row is still queued. The watcher's check sweep runs this; a manual
+# run prints each raised row and exits non-zero only when a wake append failed.
+cmd_recheck() {
+  [ "$#" -eq 0 ] || die "usage: fm-inbox.sh recheck"
+  load_wake_lib || die "the recheck raise needs $FM_ROOT/bin/fm-wake-lib.sh"
+  mkdir -p "$INBOX/.recheck"
+  local now queued failed=0
+  local f id h state marker at last count interval at_epoch tmp reason kind summary due
+  now=$(date +%s)
+  queued=$'\n'$(fm_wake_queued_keys check)$'\n'
+  # Candidate rows: "<id>\t<note file>\t<state>". Pending notes are scanned
+  # whole; a settled note owes a raise only through its .owed marker, which is
+  # the scan's accelerator - the reply records stay the truth.
+  local candidates=""
+  for f in "$INBOX"/*.note; do
+    [ -e "$f" ] || continue
+    id=$(basename "$f" .note)
+    if note_is_machine "$f"; then continue; fi
+    state=$(note_answer_state "$id")
+    if [ "$state" != answered ]; then
+      candidates+="$id"$'\t'"$f"$'\t'"$state"$'\n'
+    fi
+  done
+  for f in "$REPLIES"/*.owed; do
+    [ -e "$f" ] || continue
+    id=$(basename "$f" .owed)
+    h="$INBOX/handled/$id.note"
+    [ -f "$h" ] || continue
+    if note_is_machine "$h"; then continue; fi
+    if [ "$(note_answer_state "$id")" = owed ]; then
+      candidates+="$id"$'\t'"$h"$'\t'owed$'\n'
+    fi
+  done
+  while IFS=$'\t' read -r id note_file state; do
+    [ -n "$id" ] || continue
+    marker="$INBOX/.recheck/$id"
+    last="" count=""
+    if [ -f "$marker" ]; then
+      read -r last count <"$marker" || { last=""; count=""; }
+      case " ${last:-} ${count:-} " in
+        *[!0-9\ ]*) last=""; count="" ;;
+      esac
+    fi
+    due=0
+    if [ -n "$last" ] && [ -n "$count" ]; then
+      interval=$(recheck_next_interval "$count")
+      if [ $((now - last)) -ge "$interval" ]; then due=1; fi
+    else
+      # No raise recorded yet, or a marker too malformed to read: the first
+      # rung of the ladder decides, measured from the note's own stamp.
+      at=$(sed -n '/^--$/q; s/^at=//p' "$note_file" | head -n 1)
+      at_epoch=$(recheck_iso_to_epoch "$at")
+      interval=$(recheck_next_interval 0)
+      if [ $((now - at_epoch)) -ge "$interval" ]; then due=1; fi
+    fi
+    [ "$due" -eq 1 ] || continue
+    case "$queued" in
+      # The note is already raised and its row is still queued: nothing to add.
+      *$'\n'"inbox:$id"$'\n'*) continue ;;
+    esac
+    summary=$(note_summary_from_body "$(read_note_body "$note_file")")
+    if [ "$state" = owed ]; then
+      kind="fuller answer owed"
+    else
+      kind="no answer yet"
+    fi
+    reason="check: captain inbox note $id - $kind: $summary"
+    if ! fm_wake_append check "inbox:$id" "$reason"; then
+      printf 'fm-inbox: recheck could not raise %s\n' "$id" >&2
+      failed=1
+      continue
+    fi
+    tmp=$(mktemp "$INBOX/.recheck/.XXXXXX")
+    printf '%s %s\n' "$now" $((count + 1)) >"$tmp"
+    mv -f "$tmp" "$marker"
+    queued+="inbox:$id"$'\n'
+    printf '%s\n' "$reason"
+  done <<<"$candidates"
+  [ "$failed" -eq 0 ] || return 1
+  return 0
 }
 
 # ---------------------------------------------------------------- dispatch
@@ -1166,6 +1444,7 @@ case "${1:-}" in
   reply)    shift; cmd_reply "$@" ;;
   receipts) shift; cmd_receipts "$@" ;;
   ready)    shift; cmd_ready "$@" ;;
+  recheck)  shift; cmd_recheck "$@" ;;
   say)      shift; cmd_say "$@" ;;
   status)   shift; cmd_status ;;
   ask)      shift; cmd_ask "$@" ;;

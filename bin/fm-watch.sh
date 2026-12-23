@@ -5539,6 +5539,15 @@ EOF
       touch "$STATE/.last-check"
       wake "$reason"
     fi
+    # Captain inbox notes that still owe an answer are raised again on the
+    # check lane on a bounded ladder: bin/fm-inbox.sh recheck owns the scan,
+    # the cadence, and each raise's own wake row, so the watcher only rings.
+    inbox_recheck_out=$(FM_HOME="$FM_HOME" FM_STATE_OVERRIDE="$STATE" FM_DATA_OVERRIDE="$DATA" \
+      FM_CONFIG_OVERRIDE="$CONFIG" "$SCRIPT_DIR/fm-inbox.sh" recheck 2>/dev/null) || true
+    if [ -n "$inbox_recheck_out" ]; then
+      touch "$STATE/.last-check"
+      wake "$inbox_recheck_out"
+    fi
     touch "$STATE/.last-check"
     [ -z "$pr_register_reason" ] || wake "$pr_register_reason"
     if [ -n "$contribution_check_output" ]; then

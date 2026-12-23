@@ -232,9 +232,14 @@
 # Chat is also a channel that carries keyed captain answers, so the same flag
 # feeds bin/fm-captain-hold.sh's one keyed-answer intake for any key that names
 # a captain-held task in this home - the key as a task id itself, or through
-# the legacy `<task>-decision-<key>` identity for pre-collapse rows. fm-send
-# closes nothing itself; it hands the intake `<task-id>\t<answer>\t<label>`
-# exactly as every other channel does, and the intake owns what that means.
+# the legacy `<task>-decision-<key>` identity for pre-collapse rows - when no
+# Quarterdeck card is open for it. While a captain hold or Quarterdeck card is
+# open for the same key as an open worker `needs-decision` (or while a
+# Quarterdeck card is open for a transferred key), `--resolve-key` refuses
+# before sending anything with the same message bin/fm-tasks-axi.sh prints, so
+# a supervisor never overrules an open captain card. fm-send closes nothing
+# itself; it hands the intake `<task-id>\t<answer>\t<label>` exactly as every
+# other channel does, and the intake owns what that means.
 # This is what lets an answer reach a decision that has already been
 # transferred from the live status log to its durable captain-held task, which
 # the status ledger alone can no longer close.
@@ -307,6 +312,10 @@ fi
 . "$SCRIPT_DIR/fm-wake-lib.sh"
 # shellcheck source=bin/fm-task-inbox-lib.sh
 . "$SCRIPT_DIR/fm-task-inbox-lib.sh"
+# shellcheck source=bin/fm-tasks-axi-lib.sh
+. "$SCRIPT_DIR/fm-tasks-axi-lib.sh"
+# shellcheck source=bin/fm-quarterdeck-lib.sh
+. "$SCRIPT_DIR/fm-quarterdeck-lib.sh"
 
 FM_GUARD_CONTINUE_LINE='This is a supervision warning only; the requested message WILL still be sent.' "$SCRIPT_DIR/fm-guard.sh" || true
 
@@ -656,15 +665,35 @@ RESOLVE_CLOSE_MAX=$FM_LINE_CAP_DEFAULT
 # preserves even past a hold-until date.
 fm_send_hold_resolved_id() { # <task-id> <decision-key>
   local show id state hold_kind
+  [ -d "$DATA" ] || return 1
   command -v tasks-axi >/dev/null 2>&1 || return 1
   for id in "$2" "$1-decision-$2"; do
-    show=$(FM_HOME="$FM_HOME" FM_DATA_OVERRIDE='' "$SCRIPT_DIR/fm-tasks-axi.sh" show "$id" --full 2>/dev/null) || continue
+    show=$(FM_HOME="$FM_HOME" FM_DATA_OVERRIDE="$DATA" "$SCRIPT_DIR/fm-tasks-axi.sh" show "$id" --full 2>/dev/null) || continue
     state=$(printf '%s\n' "$show" | sed -n 's/^  state: //p' | head -1)
     hold_kind=$(printf '%s\n' "$show" | sed -n 's/^  hold_kind: //p' | head -1)
     [ "$state" != "done" ] || continue
     [ "$hold_kind" = captain ] || continue
     printf '%s\n' "$id"
     return 0
+  done
+  return 1
+}
+
+fm_send_quarterdeck_card_open() { # <task-id>
+  fm_quarterdeck_card_open "$STATE" "$1"
+}
+
+fm_send_open_captain_card_id() { # <task-id> <decision-key>
+  local id
+  if id=$(fm_send_hold_resolved_id "$1" "$2"); then
+    printf '%s\n' "$id"
+    return 0
+  fi
+  for id in "$2" "$1-decision-$2"; do
+    if fm_send_quarterdeck_card_open "$id"; then
+      printf '%s\n' "$id"
+      return 0
+    fi
   done
   return 1
 }
@@ -814,25 +843,46 @@ if [ -n "$RESOLVE_KEYS" ]; then
   resolve_open_set=$(status_open_decisions "$RESOLVE_STATUS_FILE")
   resolve_resend_args=
   resolve_refused_keys=
+  resolve_captain_card_ids=
   for k in $RESOLVE_KEYS; do
     case "$resolve_open_set" in
     "$k"$'\t'* | *$'\n'"$k"$'\t'*)
+      if [ "$(_fm_open_set_verb "$resolve_open_set" "$k")" = needs-decision ] \
+        && open_card_id=$(fm_send_open_captain_card_id "$RESOLVE_TASK_ID" "$k"); then
+        resolve_captain_card_ids="${resolve_captain_card_ids}${resolve_captain_card_ids:+ }$open_card_id"
+        continue
+      fi
       RESOLVE_STATUS_KEYS="${RESOLVE_STATUS_KEYS}${RESOLVE_STATUS_KEYS:+ }$k"
       resolve_resend_args="$resolve_resend_args --resolve-key $k"
       continue
       ;;
     esac
     # Not open in the status log. A decision already transferred to its durable
-    # captain-held task is exactly this case, and it is answerable - just
-    # through the other ledger - so check there before refusing.
+    # captain-held task is answerable through the other ledger only while no
+    # Quarterdeck card is open; while a card is open, refuse with the same
+    # captain-hold message so a supervisor never closes it silently.
     if resolved_hold_id=$(fm_send_hold_resolved_id "$RESOLVE_TASK_ID" "$k"); then
+      if fm_send_quarterdeck_card_open "$resolved_hold_id"; then
+        resolve_captain_card_ids="${resolve_captain_card_ids}${resolve_captain_card_ids:+ }$resolved_hold_id"
+        continue
+      fi
       RESOLVE_HOLD_KEYS="${RESOLVE_HOLD_KEYS}${RESOLVE_HOLD_KEYS:+ }$resolved_hold_id"
       resolve_resend_args="$resolve_resend_args --resolve-key $k"
+      continue
+    fi
+    if open_card_id=$(fm_send_open_captain_card_id "$RESOLVE_TASK_ID" "$k"); then
+      resolve_captain_card_ids="${resolve_captain_card_ids}${resolve_captain_card_ids:+ }$open_card_id"
       continue
     fi
     resolve_refused_keys="${resolve_refused_keys}${resolve_refused_keys:+ }$k"
     resolve_resend_args="$resolve_resend_args --resolve-key '<key>'"
   done
+  if [ -n "$resolve_captain_card_ids" ]; then
+    for open_card_id in $resolve_captain_card_ids; do
+      printf 'error: %s\n' "$(fm_captain_hold_open_refusal "$open_card_id")" >&2
+    done
+    exit 1
+  fi
   # Nothing owns a refused key, so refuse rather than deliver. Sending the
   # answer anyway would leave the decision open behind an answer the operator
   # believes settled it - the orphaned decision --resolve-key exists to
@@ -969,7 +1019,7 @@ fm_send_feed_resolved_holds() { # <answer-text>
   done
   if ! printf '%s' "$lines" | "$SCRIPT_DIR/fm-captain-hold.sh" answers \
     --source "a firstmate answer sent to $RESOLVE_TASK_ID" >/dev/null 2>&1; then
-    echo "error: the answer was delivered to $T, but this captain-held task could not be closed: ${RESOLVE_HOLD_KEYS}. Close it with fm-captain-hold.sh answer - do not resend the answer." >&2
+    echo "error: the answer was delivered to $T, but this captain-held task could not be closed: ${RESOLVE_HOLD_KEYS}. Close it with fm-captain-hold.sh answer --source \"<where>\" - do not resend the answer." >&2
     return 1
   fi
 }

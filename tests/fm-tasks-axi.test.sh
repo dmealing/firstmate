@@ -345,6 +345,181 @@ test_wrapper_ready_keeps_tasks_axi_order_when_the_reorder_fails() {
   pass "fm-tasks-axi.sh ready keeps tasks-axi's listing when the reorder fails, and reorders under a strict POSIX awk"
 }
 
+# A home the Plan copies, over a temporary store: add names the task's epic.
+test_add_names_its_plan_parent() {
+  local dir out rc
+  if ! command -v work-axi >/dev/null 2>&1 || ! command -v jq >/dev/null 2>&1; then
+    pass "skip: add parent rule needs work-axi and jq"
+    return 0
+  fi
+  dir=$(make_split plan-parent)
+  mkdir -p "$dir/deck"
+  jq -n --arg h "t=$dir/home" '{fleetHomes: [$h]}' > "$dir/deck/config.json"
+  (
+    export WORK_DB_PATH="$dir/work.sqlite" QUARTERDECK_HOME="$dir/deck"
+    work-axi home add t --role first_mate >/dev/null
+    work-axi add initiative ini --name Ini --home t >/dev/null
+    work-axi add epic ep --parent ini --name Ep --home t >/dev/null
+    parent_of() { work-axi show "$1" --json | jq -r .parent.key; }
+
+    rc=0
+    out=$(wrapper_from_code "$dir" add t0 "no place" 2>&1) || rc=$?
+    assert_equals 2 "$rc" "add with no parent must refuse"
+    assert_contains "$out" "--unsorted" "the refusal must name the choices"
+    ! grep -q 't0' "$dir/home/data/backlog.md" || fail "a refused add wrote a row"
+    rc=0
+    wrapper_from_code "$dir" add t0 "bad epic" --epic nope >/dev/null 2>&1 || rc=$?
+    assert_equals 2 "$rc" "an unknown epic must refuse"
+
+    wrapper_from_code "$dir" add t1 "fix a crash" --epic ep >/dev/null || fail "--epic add failed"
+    assert_equals ep "$(parent_of t1)" "--epic did not set the parent"
+    assert_equals feature "$(work-axi show t1 --json | jq -r .item.work_type)" "a title must not set the work type"
+    long='Require every new backlog task to name an existing epic or propose one under an "initiative"'
+    wrapper_from_code "$dir" add t7 "$long" --epic ep >/dev/null || fail "long title add failed"
+    assert_equals "$long" "$(work-axi show t7 --json | jq -r .item.name)" "a long title reached the Plan shortened"
+    wrapper_from_code "$dir" add t2 "follow up" --epic=t1 --json >/dev/null || fail "task --epic failed"
+    assert_equals ep "$(parent_of t2)" "a task --epic did not share its epic"
+    wrapper_from_code "$dir" add t3 "new area" --new-epic "New Area" --initiative ini >/dev/null \
+      || fail "--new-epic add failed"
+    assert_equals new-area "$(parent_of t3)" "--new-epic did not create the parent"
+    wrapper_from_code "$dir" add t4 "odd one" --unsorted "no area fits" >/dev/null || fail "--unsorted failed"
+    assert_equals unsorted-t "$(parent_of t4)" "--unsorted did not file under Unsorted"
+    assert_contains "$(work-axi show t4 --json)" "Unsorted: no area fits" "--unsorted lost its reason"
+    wrapper_from_code "$dir" add auth-refresh "refresh tokens" --kind scout \
+      --new-epic "Auth refresh" --initiative ini >/dev/null || fail "new epic named like its task failed"
+    assert_equals "Auth refresh" "$(work-axi show auth-refresh --json | jq -r .parent.name)" \
+      "a new epic that slugs to the task id did not take the task"
+    assert_equals research "$(work-axi show auth-refresh --json | jq -r .item.work_type)" "a scout is research"
+
+    wrapper_from_code "$dir" add q1 "which one?" --kind captain >/dev/null \
+      || fail "a captain question must need no place"
+    wrapper_from_code "$dir" add q2 "and here?" --kind=captain --epic ep >/dev/null || fail "placed question failed"
+    assert_equals ep "$(parent_of q2)" "a captain question did not take the place given"
+
+    # A key the Plan holds as something else, or for another home, stays put.
+    work-axi home add other --role first_mate >/dev/null
+    work-axi add task theirs --parent ep --name "other home" --home other >/dev/null
+    for key in new-area theirs; do
+      for place in "--unsorted why" "--epic ep" "--new-epic Fresh --initiative ini"; do
+        wrapper_from_code "$dir" rm "$key" >/dev/null 2>&1 || true
+        rc=0
+        # shellcheck disable=SC2086 # Split the place flags into words.
+        out=$(wrapper_from_code "$dir" add "$key" "taken key" $place 2>&1) || rc=$?
+        assert_equals 1 "$rc" "a taken key must fail: $key $place"
+        assert_contains "$out" "rm $key" "a taken key must say how to finish: $key $place"
+        grep -q "$key" "$dir/home/data/backlog.md" || fail "the row for $key was not kept"
+      done
+    done
+    assert_equals epic "$(work-axi show new-area --json | jq -r .item.level)" "the epic was changed"
+    assert_equals 0 "$(work-axi show new-area --json | jq '.notes | length')" "the epic took a note"
+    assert_equals ep "$(parent_of theirs)" "another home's task was moved"
+    ! work-axi show theirs-epic >/dev/null 2>&1 || fail "a failed record left an empty epic"
+
+    # The backlog copy can put a task in the Plan before the wrapper does.
+    work-axi add task h1 --parent ep --name "copied first" --home t >/dev/null
+    wrapper_from_code "$dir" add h1 "held one" --new-epic "Later" --initiative ini >/dev/null \
+      || fail "--new-epic add of a held task failed"
+    assert_equals Later "$(work-axi show h1 --json | jq -r .parent.name)" "a held task did not move to the new epic"
+    work-axi add task h2 --unsorted "copied" --name "held two" --home t >/dev/null
+    wrapper_from_code "$dir" add h2 "held two" --unsorted "still unplaced" >/dev/null \
+      || fail "--unsorted add of a held task failed"
+    assert_contains "$(work-axi show h2 --json)" "Unsorted: still unplaced" "a held task lost its reason"
+
+    mkdir -p "$dir/fakebin"
+    # shellcheck disable=SC2016 # the stub expands $1 and $2 when it runs, not here
+    printf '#!/usr/bin/env bash\n[ "$1 $2" != "add task" ] || exit 1\nexec %q "$@"\n' \
+      "$(command -v work-axi)" > "$dir/fakebin/work-axi"
+    chmod +x "$dir/fakebin/work-axi"
+    rc=0
+    out=$(PATH="$dir/fakebin:$PATH" wrapper_from_code "$dir" add t6 "late one" --unsorted "no area yet" 2>&1) || rc=$?
+    assert_equals 1 "$rc" "a failed Plan write must report failure"
+    grep -q 't6' "$dir/home/data/backlog.md" || fail "a failed Plan write lost the row"
+    eval "$(sed -n 's/^  work-axi /work-axi /p' <<<"$out")" >/dev/null || fail "the printed command failed: $out"
+    assert_equals unsorted-t "$(parent_of t6)" "the printed command did not file the task"
+    wrapper_from_code "$dir" add t1 "fix a crash" >/dev/null || fail "re-adding a row must need no flag"
+  ) || exit 1
+
+  # A home the Plan does not copy behaves as before, flags and all.
+  WORK_DB_PATH="$dir/absent.sqlite" wrapper_from_code "$dir" add t5 "plain" --epic ep >/dev/null \
+    || fail "add without a Plan store must still work"
+  pass "add names its Plan parent"
+}
+
+test_add_names_its_plan_parent
+
+test_wrapper_refuses_unhold_and_done_on_open_captain_hold() {
+  local dir out rc before
+  dir=$(make_split wrapper-captain-guard)
+  wrapper_from_code "$dir" add cap-1 "Captain decision" >/dev/null || fail "add cap-1 failed"
+  wrapper_from_code "$dir" hold cap-1 --reason "pick A or B" --kind captain >/dev/null || fail "hold cap-1 failed"
+  wrapper_from_code "$dir" add pause-1 "Paused work" >/dev/null || fail "add pause-1 failed"
+  wrapper_from_code "$dir" hold pause-1 --reason "waiting on build" --kind parked >/dev/null || fail "pause pause-1 failed"
+  wrapper_from_code "$dir" add plain-1 "Plain hold" >/dev/null || fail "add plain-1 failed"
+  wrapper_from_code "$dir" hold plain-1 --reason "waiting" >/dev/null || fail "hold plain-1 failed"
+  before=$(cat "$dir/home/data/backlog.md")
+
+  out=$(wrapper_from_code "$dir" unhold cap-1 2>&1)
+  rc=$?
+  expect_code 2 "$rc" "unhold on open captain hold"
+  assert_contains "$out" "open captain hold" "unhold refusal did not state the rule: $out"
+  assert_contains "$out" "bin/fm-captain-hold.sh answer cap-1 --decision-file <path> --source \"<where>\" --release" \
+    "unhold refusal did not print the exact release answer command: $out"
+  assert_contains "$out" "bin/fm-captain-hold.sh reconcile close cap-1 --evidence-file <path> --by <supervisor>" \
+    "unhold refusal did not print the exact reconcile command: $out"
+  assert_equals "$before" "$(cat "$dir/home/data/backlog.md")" "refused unhold modified the backlog"
+
+  for cmd in "done cap-1" "close cap-1" "done --note bypass cap-1"; do
+    # shellcheck disable=SC2086 # Intentional word splitting for subcommand and flags.
+    out=$(wrapper_from_code "$dir" $cmd 2>&1)
+    rc=$?
+    expect_code 2 "$rc" "$cmd on open captain hold"
+    assert_contains "$out" "bin/fm-captain-hold.sh answer cap-1 --decision-file <path> --source \"<where>\"" \
+      "$cmd refusal did not print the exact answer command: $out"
+    assert_contains "$out" "bin/fm-captain-hold.sh reconcile close cap-1 --evidence-file <path> --by <supervisor>" \
+      "$cmd refusal did not print the exact reconcile command: $out"
+    assert_equals "$before" "$(cat "$dir/home/data/backlog.md")" "refused $cmd modified the backlog"
+  done
+
+  for cmd in "rm cap-1" "delete cap-1" "hold cap-1 --reason x" "hold cap-1 --reason x --kind parked" \
+    "hold cap-1 --kind=parked --reason x"; do
+    # shellcheck disable=SC2086 # Intentional word splitting for subcommand and flags.
+    out=$(wrapper_from_code "$dir" $cmd 2>&1)
+    rc=$?
+    expect_code 2 "$rc" "$cmd on open captain hold"
+    assert_contains "$out" "bin/fm-captain-hold.sh answer cap-1" "$cmd refusal did not print the answer command: $out"
+    assert_equals "$before" "$(cat "$dir/home/data/backlog.md")" "refused $cmd modified the backlog"
+  done
+  # Direct hold with a different --reason on an open captain hold refuses,
+  # leaves the backlog unchanged, and prints the working fm-captain-hold.sh command.
+  out=$(wrapper_from_code "$dir" hold cap-1 --reason "pick A or B, restated" --kind captain 2>&1)
+  rc=$?
+  expect_code 2 "$rc" "hold --kind captain with different reason on open captain hold"
+  assert_contains "$out" 'bin/fm-captain-hold.sh hold cap-1 --reason "<new question>"' \
+    "different-reason hold refusal did not print the replace command: $out"
+  assert_equals "$before" "$(cat "$dir/home/data/backlog.md")" \
+    "refused different-reason hold modified the backlog"
+  wrapper_from_code "$dir" hold cap-1 --reason "pick A or B" --kind=captain >/dev/null \
+    || fail "hold refused a repeat --kind=captain hold with the identical reason"
+
+  # Pause holds (hold_kind=parked), plain holds, and --help are unaffected.
+  wrapper_from_code "$dir" unhold pause-1 >/dev/null || fail "unhold refused a parked pause hold"
+  wrapper_from_code "$dir" hold pause-1 --reason "paused again" --kind parked >/dev/null || fail "re-pause failed"
+  wrapper_from_code "$dir" "done" pause-1 >/dev/null || fail "done refused a parked pause hold"
+  wrapper_from_code "$dir" unhold plain-1 >/dev/null || fail "unhold refused an untyped hold"
+  wrapper_from_code "$dir" add drop-1 "Droppable" >/dev/null || fail "add drop-1 failed"
+  wrapper_from_code "$dir" hold drop-1 --reason "waiting" --kind parked >/dev/null || fail "hold drop-1 failed"
+  wrapper_from_code "$dir" rm drop-1 >/dev/null || fail "rm refused a parked pause hold"
+  wrapper_from_code "$dir" "done" plain-1 >/dev/null || fail "done refused an unheld task"
+  wrapper_from_code "$dir" unhold --help >/dev/null || fail "unhold --help was blocked"
+  wrapper_from_code "$dir" "done" --help >/dev/null || fail "done --help was blocked"
+
+  # Already-done tasks (even retaining hold_kind=captain) still allow backfill.
+  (cd "$dir/home" && tasks-axi "done" cap-1 >/dev/null) || fail "direct done for backfill fixture failed"
+  wrapper_from_code "$dir" "done" cap-1 --note "backfill note" >/dev/null \
+    || fail "done backfill on an already-closed captain task was refused"
+  pass "fm-tasks-axi.sh refuses unhold, done, rm, and kind-changing holds on open captain holds while leaving pause holds unaffected"
+}
+
 test_guard_reports_regular_code_root_backlog
 test_guard_reports_foreign_link_and_archive
 test_guard_silent_for_single_home
@@ -355,6 +530,7 @@ if [ "$HAVE_TASKS_AXI" = 1 ]; then
   test_wrapper_overrides_ambient_file
   test_wrapper_refusals
   test_wrapper_refuses_add_start
+  test_wrapper_refuses_unhold_and_done_on_open_captain_hold
   test_wrapper_single_home
   test_wrapper_ready_lists_highest_priority_first
   test_wrapper_ready_keeps_tasks_axi_order_when_the_reorder_fails

@@ -107,7 +107,7 @@ test_teardown_never_closes_a_captain_held_task() {
 
   # Only a recorded answer closes the captain call, and the deliverable survives it.
   printf 'Ship attachments by reference.\n' > "$home/answer.txt"
-  run_captain "$home" answer "$id" --decision-file "$home/answer.txt" >/dev/null \
+  run_captain "$home" answer "$id" --decision-file "$home/answer.txt" --source "captain chat" >/dev/null \
     || fail "the surviving captain call could not be answered"
   show=$(tasks_in "$home" show "$id" --full) || fail "the answered row is gone"
   assert_contains "$show" "state: done" "the recorded answer did not close the captain call"
@@ -141,7 +141,7 @@ test_retained_row_artifacts_survive_captain_answers() {
     2> "$home/report-teardown.err" \
     || fail "retained report cleanup failed: $(cat "$home/report-teardown.err")"
   printf 'Proceed with the report follow-up.\n' > "$home/report-answer.txt"
-  run_captain "$home" answer "$retained_id" --decision-file "$home/report-answer.txt" >/dev/null \
+  run_captain "$home" answer "$retained_id" --decision-file "$home/report-answer.txt" --source "captain chat" >/dev/null \
     || fail "could not answer the retained report call"
 
   precedence_id=sample-retained-report-pr-title
@@ -164,7 +164,7 @@ test_retained_row_artifacts_survive_captain_answers() {
   printf 'Proceed with the pull-request regression report.\n' \
     > "$home/precedence-answer.txt"
   run_captain "$home" answer "$precedence_id" \
-    --decision-file "$home/precedence-answer.txt" >/dev/null \
+    --decision-file "$home/precedence-answer.txt" --source "captain chat" >/dev/null \
     || fail "could not answer the report precedence call"
   show=$(tasks_in "$home" show "$precedence_id" --full) \
     || fail "the report precedence row disappeared"
@@ -179,7 +179,7 @@ test_retained_row_artifacts_survive_captain_answers() {
   run_captain "$home" hold "$rejected_id" --reason "captain merge approval pending" \
     >/dev/null || fail "could not hold the rejected merge"
   printf 'Do not merge this pull request.\n' > "$home/rejected-answer.txt"
-  run_captain "$home" answer "$rejected_id" --decision-file "$home/rejected-answer.txt" \
+  run_captain "$home" answer "$rejected_id" --decision-file "$home/rejected-answer.txt" --source "captain chat" \
     >/dev/null || fail "could not record the rejected merge"
   show=$(tasks_in "$home" show "$rejected_id" --full) || fail "the rejected merge disappeared"
   assert_contains "$show" "state: done" "the rejected merge answer did not close its call"
@@ -192,7 +192,7 @@ test_retained_row_artifacts_survive_captain_answers() {
     >/dev/null || fail "could not hold the rejected local merge"
   printf 'Do not land this change locally.\n' > "$home/rejected-local-answer.txt"
   run_captain "$home" answer "$rejected_local_id" \
-    --decision-file "$home/rejected-local-answer.txt" >/dev/null \
+    --decision-file "$home/rejected-local-answer.txt" --source "captain chat" >/dev/null \
     || fail "could not record the rejected local merge"
   show=$(tasks_in "$home" show "$rejected_local_id" --full) \
     || fail "the rejected local merge disappeared"
@@ -209,7 +209,7 @@ test_retained_row_artifacts_survive_captain_answers() {
     || fail "could not hold the report-path question"
   printf 'Do not publish this report.\n' > "$home/report-question-answer.txt"
   run_captain "$home" answer "$report_question_id" \
-    --decision-file "$home/report-question-answer.txt" >/dev/null \
+    --decision-file "$home/report-question-answer.txt" --source "captain chat" >/dev/null \
     || fail "could not record the report-path answer"
   show=$(tasks_in "$home" show "$report_question_id" --full) \
     || fail "the report-path question disappeared"
@@ -234,7 +234,7 @@ test_retained_row_artifacts_survive_captain_answers() {
     >/dev/null || fail "could not hold the approved merge"
   printf 'Merge the approved pull request.\n' > "$home/approved-answer.txt"
   run_captain "$home" answer "$approved_id" --release \
-    --decision-file "$home/approved-answer.txt" >/dev/null \
+    --decision-file "$home/approved-answer.txt" --source "captain chat" >/dev/null \
     || fail "could not release the approved merge"
   show=$(tasks_in "$home" show "$approved_id" --full) || fail "the approved merge disappeared"
   assert_not_contains "$show" "hold_kind: captain" "merge approval retained its captain hold kind"
@@ -262,7 +262,7 @@ test_retained_row_artifacts_survive_captain_answers() {
     >/dev/null || fail "could not hold the released local merge"
   printf 'Land the approved change locally.\n' > "$home/local-answer.txt"
   run_captain "$home" answer "$local_id" --release \
-    --decision-file "$home/local-answer.txt" >/dev/null \
+    --decision-file "$home/local-answer.txt" --source "captain chat" >/dev/null \
     || fail "could not release the local merge"
   show=$(tasks_in "$home" show "$local_id" --full) || fail "the released local merge disappeared"
   assert_not_contains "$show" "hold_kind: captain" \
@@ -290,7 +290,7 @@ test_retained_row_artifacts_survive_captain_answers() {
     || fail "completion gate failed for the released report"
   printf 'Release the completed report.\n' > "$home/released-answer.txt"
   run_captain "$home" answer "$released_id" --release \
-    --decision-file "$home/released-answer.txt" >/dev/null \
+    --decision-file "$home/released-answer.txt" --source "captain chat" >/dev/null \
     || fail "could not release the completed report"
   run_teardown "$home" "$released_id" > "$home/released-teardown.out" \
     2> "$home/released-teardown.err" \
@@ -303,7 +303,7 @@ test_retained_row_artifacts_survive_captain_answers() {
     >/dev/null || fail "could not hold the artifactless captain call"
   printf 'Continue without a delivery artifact.\n' > "$home/artifactless-answer.txt"
   run_captain "$home" answer "$answered_id" --release \
-    --decision-file "$home/artifactless-answer.txt" >/dev/null \
+    --decision-file "$home/artifactless-answer.txt" --source "captain chat" >/dev/null \
     || fail "could not release the artifactless captain call"
   tasks_in "$home" 'done' "$answered_id" >/dev/null \
     || fail "could not complete the released artifactless captain call"
@@ -316,7 +316,7 @@ test_retained_row_artifacts_survive_captain_answers() {
     >/dev/null || fail "could not hold the local-worded decision fixture"
   printf 'local main\n' > "$home/local-worded-answer.txt"
   run_captain "$home" answer "$decision_local_id" --release \
-    --decision-file "$home/local-worded-answer.txt" >/dev/null \
+    --decision-file "$home/local-worded-answer.txt" --source "captain chat" >/dev/null \
     || fail "could not release the local-worded decision fixture"
   tasks_in "$home" 'done' "$decision_local_id" >/dev/null \
     || fail "could not complete the local-worded decision fixture"
@@ -470,7 +470,7 @@ SH
     "the interrupted cleanup lost its retained-artifact record"
 
   printf 'Proceed with the reported result.\n' > "$home/answer.txt"
-  run_captain "$home" answer "$id" --decision-file "$home/answer.txt" >/dev/null \
+  run_captain "$home" answer "$id" --decision-file "$home/answer.txt" --source "captain chat" >/dev/null \
     || fail "the captain could not answer before cleanup replay"
   fm_fake_exit0 "$home/fakebin" treehouse
   bootstrap=$(PATH="$home/fakebin:$PATH" FM_ROOT_OVERRIDE="$ROOT" FM_HOME="$home" \
@@ -536,7 +536,7 @@ SH
     "the interrupted cleanup lost its retained-artifact record"
 
   printf 'Proceed with the landed change.\n' > "$home/answer.txt"
-  run_captain "$home" answer "$id" --decision-file "$home/answer.txt" >/dev/null \
+  run_captain "$home" answer "$id" --decision-file "$home/answer.txt" --source "captain chat" >/dev/null \
     || fail "the captain could not answer a Gerrit task before cleanup replay"
   show=$(tasks_in "$home" show "$id" --full) || fail "the answered Gerrit row is gone"
   assert_contains "$show" "state: done" "the answer did not close the Gerrit row"
@@ -584,7 +584,7 @@ SH
 
   printf 'Proceed with the reported result.\n' > "$home/answer.txt"
   set +e
-  err=$(run_captain "$home" answer "$id" --decision-file "$home/answer.txt" 2>&1 >/dev/null)
+  err=$(run_captain "$home" answer "$id" --decision-file "$home/answer.txt" --source "captain chat" 2>&1 >/dev/null)
   rc=$?
   set -e
   [ "$rc" -ne 0 ] || fail "the unusable pending-close record was answered as if it were valid"
@@ -652,7 +652,7 @@ SH
   printf 'Proceed despite the reporting limitation.\n' > "$home/answer.txt"
   PATH="$home/fakebin:$PATH" FM_HOME="$home" FM_STATE_OVERRIDE="$home/state" \
     FM_DATA_OVERRIDE="$data" FM_CONFIG_OVERRIDE="$home/config" \
-    "$ROOT/bin/fm-captain-hold.sh" answer "$id" --decision-file "$home/answer.txt" \
+    "$ROOT/bin/fm-captain-hold.sh" answer "$id" --decision-file "$home/answer.txt" --source "captain chat" \
     >/dev/null || fail "the unsupported relocated report wedged the captain's answer"
   show=$(cd "$home" && tasks-axi show "$id" --full --file "$data/backlog.md") \
     || fail "the answered relocated row disappeared"
@@ -803,7 +803,7 @@ test_merge_approval_releases_before_zero_done_retention() {
     || fail "could not hold the zero-retention merge"
   printf 'Merge the approved change.\n' > "$home/merge-answer.txt"
   run_captain "$home" answer "$id" --release \
-    --decision-file "$home/merge-answer.txt" >/dev/null \
+    --decision-file "$home/merge-answer.txt" --source "captain chat" >/dev/null \
     || fail "could not release the approved zero-retention merge"
   show=$(tasks_in "$home" show "$id" --full) || fail "the released merge row disappeared"
   assert_contains "$show" "state: in_flight" \
@@ -1260,7 +1260,7 @@ test_merge_entrypoints_serialize_forced_teardown_before_task_reads() {
   run_captain "$home" hold "$id" --reason "captain merge approval pending" >/dev/null \
     || fail "could not hold the PR teardown-race fixture"
   printf 'Merge the released pull request.\n' > "$home/race-answer.txt"
-  run_captain "$home" answer "$id" --release --decision-file "$home/race-answer.txt" \
+  run_captain "$home" answer "$id" --release --decision-file "$home/race-answer.txt" --source "captain chat" \
     >/dev/null || fail "could not release the PR teardown-race fixture"
 
   real_grep=$(command -v grep)
@@ -1340,7 +1340,7 @@ SH
     || fail "could not hold the local teardown-race fixture"
   printf 'Land the released local change.\n' > "$local_home/race-answer.txt"
   run_captain "$local_home" answer "$local_id" --release \
-    --decision-file "$local_home/race-answer.txt" >/dev/null \
+    --decision-file "$local_home/race-answer.txt" --source "captain chat" >/dev/null \
     || fail "could not release the local teardown-race fixture"
 
   real_git=$(command -v git)
@@ -1430,7 +1430,7 @@ test_released_merge_passes_the_entrypoint_and_lands() {
     || fail "could not hold the released merge fixture"
   printf 'Merge the approved pull request.\n' > "$home/merge-answer.txt"
   run_captain "$home" answer "$id" --release \
-    --decision-file "$home/merge-answer.txt" >/dev/null \
+    --decision-file "$home/merge-answer.txt" --source "captain chat" >/dev/null \
     || fail "could not release the approved merge"
   show=$(tasks_in "$home" show "$id" --full) || fail "the released merge task disappeared"
   assert_not_contains "$show" "hold_kind: captain" \
@@ -1692,7 +1692,7 @@ test_hold_origins_follow_backend_holds() {
       fi
       if [ "$phase" = released ]; then
         printf 'Release this work.\n' > "$home/answer.txt"
-        run_captain "$home" answer "$id" --release --decision-file "$home/answer.txt" >/dev/null \
+        run_captain "$home" answer "$id" --release --decision-file "$home/answer.txt" --source "captain chat" >/dev/null \
           || fail "could not release the original hold"
       fi
       cat > "$home/fakebin/tasks-axi" <<'SH'
@@ -1844,7 +1844,7 @@ test_interrupted_origin_move_does_not_inherit_the_previous_answer() {
       run_captain "$home" hold "$id" --title "Separate call" --reason "Choose for A" \
         --origin origin-a >/dev/null || fail "could not hold the call for A"
       printf 'Release this work.\n' > "$home/answer.txt"
-      run_captain "$home" answer "$id" --release --decision-file "$home/answer.txt" >/dev/null \
+      run_captain "$home" answer "$id" --release --decision-file "$home/answer.txt" --source "captain chat" >/dev/null \
         || fail "could not release the call for A"
       until_args=()
       [ "$phase" != expired ] || until_args=(--until 2000-01-01)
@@ -1928,7 +1928,7 @@ SH
             fail "verify accepted a released answer beneath an incomplete hold"
           fi
           if [ "$phase" = released-replay ]; then
-            run_captain "$home" answer "$id" --release --decision-file "$home/answer.txt" >/dev/null \
+            run_captain "$home" answer "$id" --release --decision-file "$home/answer.txt" --source "captain chat" >/dev/null \
               || fail "could not replay A's earlier answer"
           else
             tasks_in "$home" "done" "$id" --keep 1 >/dev/null || fail "could not complete the released work"
@@ -1954,7 +1954,7 @@ SH
       run_captain "$home" complete origin-b "$id" >/dev/null \
         || fail "a held call for B did not complete B"
       printf 'Ship it for B.\n' > "$home/answer-b.txt"
-      run_captain "$home" answer "$id" --release --decision-file "$home/answer-b.txt" >/dev/null \
+      run_captain "$home" answer "$id" --release --decision-file "$home/answer-b.txt" --source "captain chat" >/dev/null \
         || fail "could not release the call for B"
       run_captain "$home" complete origin-b "$id" >/dev/null \
         || fail "the genuine answer for B did not complete B"
@@ -2108,7 +2108,7 @@ test_archived_answered_hold_still_satisfies_the_gate() {
   run_captain "$home" complete "$id" sample-archived-call >/dev/null \
     || fail "completion failed before the answer"
   printf 'Captain chose the archived option.\n' > "$home/archived-decision.txt"
-  run_captain "$home" answer sample-archived-call --decision-file "$home/archived-decision.txt" >/dev/null \
+  run_captain "$home" answer sample-archived-call --decision-file "$home/archived-decision.txt" --source "captain chat" >/dev/null \
     || fail "answer could not close the captain-held task"
   run_captain "$home" verify "$id" >/dev/null \
     || fail "the answered captain call did not verify before retention"
@@ -2196,7 +2196,7 @@ EOF
   HOME="$axi_home" run_captain "$home" complete "$id" sample-userconfig-call >/dev/null \
     || fail "completion failed before the answer"
   printf 'Captain chose the relocated option.\n' > "$home/userconfig-decision.txt"
-  HOME="$axi_home" run_captain "$home" answer sample-userconfig-call --decision-file "$home/userconfig-decision.txt" >/dev/null \
+  HOME="$axi_home" run_captain "$home" answer sample-userconfig-call --decision-file "$home/userconfig-decision.txt" --source "captain chat" >/dev/null \
     || fail "answer could not close the captain-held task"
 
   perl -0pi -e 's/done_keep = 10/done_keep = 0/' "$home/.tasks.toml"
@@ -2247,7 +2247,7 @@ test_archived_replaced_question_passes_after_supersede() {
     --reason "choose option A, B, or C" --repo sample --origin "$job" --separate-question >/dev/null \
     || fail "could not hold the replacement question"
   printf 'Choose option C.\n' > "$home/pick-3-answer.txt"
-  run_captain "$home" answer "$job-pick-3" --decision-file "$home/pick-3-answer.txt" >/dev/null \
+  run_captain "$home" answer "$job-pick-3" --decision-file "$home/pick-3-answer.txt" --source "captain chat" >/dev/null \
     || fail "could not answer the replacement question"
 
   # Close and archive an unrelated row alongside the unanswered pick-2 so the
@@ -2269,7 +2269,7 @@ test_archived_replaced_question_passes_after_supersede() {
   fi
   assert_grep "captain-held task $job-pick-2 is neither held for the captain nor closed with a recorded captain answer" \
     "$home/before-verify.err" "verify did not print the expected refusal before repair"
-  if run_captain "$home" answer "$job-pick-2" --decision-file "$home/pick-3-answer.txt" \
+  if run_captain "$home" answer "$job-pick-2" --decision-file "$home/pick-3-answer.txt" --source "captain chat" \
     > "$home/before-answer.out" 2> "$home/before-answer.err"; then
     fail "answer succeeded on an absent archived row"
   fi
@@ -2327,7 +2327,7 @@ test_archived_replaced_question_passes_after_supersede() {
   tasks_in "$home" "done" "$other_job-q1" --keep 0 >/dev/null
   run_captain "$home" hold "$other_job-q2" --title "New question" \
     --reason "new choice" --repo sample --origin "$other_job" >/dev/null
-  run_captain "$home" answer "$other_job-q2" --decision-file "$home/pick-3-answer.txt" >/dev/null
+  run_captain "$home" answer "$other_job-q2" --decision-file "$home/pick-3-answer.txt" --source "captain chat" >/dev/null
   run_captain "$home" supersede "$other_job-q1" --by "$other_job-q2" >/dev/null \
     || fail "supersede failed when the answered replacement was still in the live backlog"
   run_captain "$home" verify "$other_job" >/dev/null \
@@ -2370,13 +2370,13 @@ test_superseded_question_target_refusals() {
     fail "teardown proceeded while the replacement question was still open"
   fi
   printf 'Captain chose updated option.\n' > "$home/open-answer.txt"
-  if run_captain "$home" answer "$job-q1" --decision-file "$home/open-answer.txt" \
+  if run_captain "$home" answer "$job-q1" --decision-file "$home/open-answer.txt" --source "captain chat" \
     > "$home/answer-superseded.out" 2> "$home/answer-superseded.err"; then
     fail "answer succeeded on an already-superseded task"
   fi
   assert_grep "already superseded by $job-q2" "$home/answer-superseded.err" \
     "answer refusal on a superseded task did not name its replacement"
-  run_captain "$home" answer "$job-q2" --decision-file "$home/open-answer.txt" >/dev/null \
+  run_captain "$home" answer "$job-q2" --decision-file "$home/open-answer.txt" --source "captain chat" >/dev/null \
     || fail "could not answer the open replacement"
   run_captain "$home" verify "$job" >/dev/null \
     || fail "verify still refused after the replacement was answered"
@@ -2514,7 +2514,7 @@ test_superseded_replacement_released_with_answer_release() {
   run_captain "$home" complete "$job" "$job-q1" >/dev/null
   tasks_in "$home" add "$work" "Gated work item" --kind ship --repo sample >/dev/null
   run_captain "$home" hold "$work" --reason "approve implementation" --origin "$job" --separate-question >/dev/null
-  run_captain "$home" answer "$work" --release --decision-file "$home/release-answer.txt" >/dev/null \
+  run_captain "$home" answer "$work" --release --decision-file "$home/release-answer.txt" --source "captain chat" >/dev/null \
     || fail "could not release replacement work item $work"
   run_captain "$home" supersede "$job-q1" --by "$work" >/dev/null 2> "$home/rel-after-sup.err" \
     || fail "supersede refused an open released replacement: $(cat "$home/rel-after-sup.err")"
@@ -2546,7 +2546,7 @@ test_superseded_replacement_released_with_answer_release() {
   fi
   assert_grep "still open" "$home/rel-before-held.err" \
     "verify refusal while replacement was still held did not explain why"
-  run_captain "$home" answer "$work" --release --decision-file "$home/release-answer.txt" >/dev/null \
+  run_captain "$home" answer "$work" --release --decision-file "$home/release-answer.txt" --source "captain chat" >/dev/null \
     || fail "could not release replacement work item $work"
   run_captain "$home" verify "$job" >/dev/null 2> "$home/rel-before-ver.err" \
     || fail "verify still refused after replacement was released: $(cat "$home/rel-before-ver.err")"
@@ -2569,7 +2569,7 @@ test_superseded_replacement_released_with_answer_release() {
   run_captain "$home" complete "$job" "$job-q1" >/dev/null
   tasks_in "$home" add "$work" "Gated work item 3" --kind ship --repo sample >/dev/null
   run_captain "$home" hold "$work" --reason "approve implementation" --origin "$job" --separate-question >/dev/null
-  run_captain "$home" answer "$work" --release --decision-file "$home/release-answer.txt" >/dev/null \
+  run_captain "$home" answer "$work" --release --decision-file "$home/release-answer.txt" --source "captain chat" >/dev/null \
     || fail "could not release replacement work item $work"
   run_captain "$home" hold "$work" --reason "replacement question" --origin "$job" --separate-question >/dev/null \
     || fail "could not re-hold released work item $work"
@@ -2659,7 +2659,7 @@ test_supersede_and_verify_check_recorded_origins() {
   run_captain "$home" complete "$job_a" "$job_a-q1" >/dev/null
   run_captain "$home" hold "$job_b-q1" --title "Question for B" \
     --reason "choose for B" --repo sample --origin "$job_b" >/dev/null
-  run_captain "$home" answer "$job_b-q1" --decision-file "$home/orig-answer.txt" >/dev/null
+  run_captain "$home" answer "$job_b-q1" --decision-file "$home/orig-answer.txt" --source "captain chat" >/dev/null
 
   # 1. supersede refuses cross-origin replacement when both rows record an origin.
   if run_captain "$home" supersede "$job_a-q1" --by "$job_b-q1" \
@@ -2700,7 +2700,7 @@ EOF
   run_captain "$home" complete "$job_a" "$job_a-q1" >/dev/null
   run_captain "$home" hold sample-no-origin-target --title "Replacement without origin" \
     --reason "choose replacement" --repo sample >/dev/null
-  run_captain "$home" answer sample-no-origin-target --decision-file "$home/orig-answer.txt" >/dev/null
+  run_captain "$home" answer sample-no-origin-target --decision-file "$home/orig-answer.txt" --source "captain chat" >/dev/null
   run_captain "$home" supersede "$job_a-q1" --by sample-no-origin-target >/dev/null \
     || fail "supersede refused a replacement with no recorded origin"
   run_captain "$home" verify "$job_a" >/dev/null \
@@ -2741,7 +2741,7 @@ test_archived_supersede_serializes_backlog_lock_and_preserves_mode() {
   run_captain "$home" hold "$job-q2" --title "Replacement question" \
     --reason "choose two" --repo sample --origin "$job" --separate-question >/dev/null
   printf 'Option two.\n' > "$home/lock-answer.txt"
-  run_captain "$home" answer "$job-q2" --decision-file "$home/lock-answer.txt" >/dev/null
+  run_captain "$home" answer "$job-q2" --decision-file "$home/lock-answer.txt" --source "captain chat" >/dev/null
 
   perl -0pi -e 's/done_keep = 10/done_keep = 0/' "$home/.tasks.toml"
   tasks_in "$home" "done" "$job-q1" >/dev/null
