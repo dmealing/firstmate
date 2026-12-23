@@ -48,7 +48,8 @@
 #                             paginated arrays) to check commit messages
 #   --brief <path>            task brief holding `## Captain's intent`
 #   --task <id>               task id (locates data/<id>/brief.md if --brief is
-#                             omitted, and stamps --allow-word records)
+#                             omitted, warning when there is none, and stamps
+#                             --allow-word records)
 #   --private-list <path>     optional private terms file
 #                             (default: $CONFIG/public-privacy-deny if present)
 #   --allow-list <path>       optional ordinary-word allowlist file
@@ -254,6 +255,8 @@ if [ -n "$BRIEF_PATH" ]; then
   { [ -f "$BRIEF_PATH" ] && [ -r "$BRIEF_PATH" ]; } || die "brief file is not readable"
 elif [ -n "$TASK_ID" ] && [ -f "$DATA/$TASK_ID/brief.md" ] && [ -r "$DATA/$TASK_ID/brief.md" ]; then
   BRIEF_PATH="$DATA/$TASK_ID/brief.md"
+elif [ -n "$TASK_ID" ]; then
+  echo "warning: no readable brief for the task under this home's data directory; copied-intent was not checked" >&2
 fi
 
 extract_legacy_captain_words() {
@@ -353,9 +356,9 @@ if [ "$HAS_GIT_INPUT" = 1 ]; then
   merge_base=$(git -C "$git_target" merge-base "$base_rev" "$head_rev" 2>/dev/null || true)
   [ -n "$merge_base" ] || die "base ref and head ref share no common ancestor"
 
-  # Export commits in merge_base..head_rev cleanly via Python-parsed NUL records.
-  git -C "$git_target" log --reverse --format='%h%x00%B%x1e' "${merge_base}..${head_rev}" > "$GIT_COMMITS_FILE"
-  git -C "$git_target" -c core.quotepath=false diff -U0 --no-color --no-ext-diff --diff-filter=AMCR "$merge_base" "$head_rev" -- > "$GIT_DIFF_FILE"
+  # Export commits in merge_base..head_rev as NUL-separated records, short sha first.
+  git -C "$git_target" log -z --reverse --format='%h%n%B' "${merge_base}..${head_rev}" > "$GIT_COMMITS_FILE"
+  git -C "$git_target" -c core.quotepath=false diff -U0 --no-color --no-ext-diff --no-textconv --diff-filter=AMCR "$merge_base" "$head_rev" -- > "$GIT_DIFF_FILE"
 fi
 
 # Gather host and account identity from the host tools on PATH.
@@ -798,53 +801,46 @@ if pr_commits_json_path:
 # 5. Git base..HEAD commit messages and added lines.
 if has_git_input:
     raw_commits = read_text(git_commits_file)
-    for record in raw_commits.split("\x1e"):
-        record = record.lstrip("\n")
-        if not record or "\x00" not in record:
+    for record in raw_commits.split("\x00"):
+        if not record:
             continue
-        short_sha, msg = record.split("\x00", 1)
+        short_sha, _, msg = record.partition("\n")
         short_sha = short_sha.strip()
         if short_sha:
             check_lines(f"commit {short_sha}", numbered(msg))
 
-    diff_text = read_text(git_diff_file)
+    # Split on LF only and trust the hunk header's added-line count, so an added
+    # line that itself looks like diff syntax or holds a CR or form feed is
+    # still checked in full.
+    with open(git_diff_file, "r", encoding="utf-8", errors="replace", newline="") as fh:
+        diff_lines = fh.read().split("\n")
     cur_file = None
     cur_line = 0
+    added_left = 0
+    removed_left = 0
     hunk_lines = []
-    hunk_re = re.compile(r"^@@ -\d+(?:,\d+)? \+(\d+)(?:,\d+)? @@")
+    hunk_re = re.compile(r"^@@ -\d+(?:,(\d+))? \+(\d+)(?:,(\d+))? @@")
 
-    def flush_hunk():
-        if cur_file and hunk_lines:
-            check_lines(cur_file, hunk_lines)
-        hunk_lines.clear()
-
-    for raw in diff_text.splitlines():
-        if raw.startswith("diff --git "):
-            flush_hunk()
-            cur_file = None
-            cur_line = 0
+    for raw in diff_lines:
+        if removed_left > 0 and raw.startswith("-"):
+            removed_left -= 1
+        elif added_left > 0 and raw.startswith("+"):
+            hunk_lines.append((cur_line, raw[1:]))
+            cur_line += 1
+            added_left -= 1
+            if added_left == 0:
+                check_lines(cur_file, hunk_lines)
+                hunk_lines = []
         elif raw.startswith("+++ "):
-            flush_hunk()
-            target_path = raw[4:].strip()
-            if target_path == "/dev/null":
-                cur_file = None
-            elif target_path.startswith("b/"):
-                cur_file = target_path[2:]
-            else:
-                cur_file = target_path
-        elif raw.startswith("@@ "):
-            flush_hunk()
+            cur_file = raw[4:].strip()
+            if cur_file.startswith("b/"):
+                cur_file = cur_file[2:]
+        else:
             m = hunk_re.match(raw)
-            cur_line = int(m.group(1)) if m else 0
-        elif raw.startswith("+") and not raw.startswith("+++"):
-            if cur_file and cur_line > 0:
-                hunk_lines.append((cur_line, raw[1:]))
-                cur_line += 1
-        elif raw.startswith(" "):
-            flush_hunk()
-            if cur_line > 0:
-                cur_line += 1
-    flush_hunk()
+            if m:
+                removed_left = int(m.group(1) or 1)
+                cur_line = int(m.group(2))
+                added_left = int(m.group(3) or 1)
 
 # Record any --allow-word override clearly and durably.
 if allow_from_cli:
@@ -882,7 +878,20 @@ for kind in sorted(allow_file_hits):
         f"public-privacy: allowed ordinary-word match via allow-list (kind={kind})\n"
     )
 
+
+def safe_label(target):
+    # A changed file's own path can hold a private value; never print it.
+    folded = re.sub(r"\s+", " ", target).lower()
+    if (
+        any(rx is not None and rx.search(target) for rx in (host_re, acct_re))
+        or any(entry in folded for entry in private_entries)
+    ):
+        return "changed file (path withheld: it holds a private value)"
+    return target
+
+
 for target, line_no, kind in findings:
+    target = safe_label(target)
     sys.stdout.write(f"{target}:{line_no}: {kind}\n")
 
 sys.exit(1 if findings else 0)

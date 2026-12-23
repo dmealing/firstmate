@@ -291,10 +291,35 @@ EOF
   pass "base..HEAD scoping, paginated PR commits JSON, and fail-closed private list work"
 }
 
+test_unusual_added_lines_and_paths() {
+  local dir rc=0
+  dir=$(make_env unusual cedar-box.local mira_acct)
+  init_repo "$dir/repo"
+  git -C "$dir/repo" checkout -q -b feature/unusual
+  # Added lines that look like diff syntax, or that hold a form feed or CR.
+  printf 'initial line on base\n++ built on cedar-box\nplain\n@@ -1 +1 @@ cedar-box\nx\fcedar-box\ny\rcedar-box\n' \
+    > "$dir/repo/app.txt"
+  printf 'by mira_acct\n' > "$dir/repo/cedar-box.txt"
+  git -C "$dir/repo" add app.txt cedar-box.txt
+  git -C "$dir/repo" commit -q -m 'Add unusual lines'
+
+  run_check "$dir" --repo "$dir/repo" --base main --task task-1 || rc=$?
+  [ "$rc" -eq 1 ] || fail "unusual added lines should exit 1, got $rc (err=$(cat "$dir/err"))"
+  for line in 2 4 5 6; do
+    assert_contains "$(cat "$dir/out")" "app.txt:$line: host-name" "unusual added line $line not caught"
+  done
+  assert_contains "$(cat "$dir/out")" "path withheld" "finding in a privately named file not reported"
+  assert_contains "$(cat "$dir/out")" ":1: account-name" "finding in a privately named file lost its line and kind"
+  assert_not_contains "$(cat "$dir/out" "$dir/err")" "cedar-box" "host name in a file path leaked to output"
+  assert_contains "$(cat "$dir/err")" "copied-intent was not checked" "missing brief must be announced"
+  pass "diff-like and control-character lines are checked, and private file paths are withheld"
+}
+
 test_clean_paraphrase_passes
 test_copied_intent_caught_without_printing
 test_paths_host_account_and_private_list_caught_without_printing
 test_ordinary_word_allow_mechanisms
 test_base_scoping_and_pr_commits_json_and_broken_list
+test_unusual_added_lines_and_paths
 
 echo "all fm-public-privacy-check tests passed"
