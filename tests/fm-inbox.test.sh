@@ -502,17 +502,21 @@ pass "recheck raises a stale unanswered note on the check lane and spares the re
 # A raise is not repeated while its row is still queued, and the per-note
 # ladder decides every later raise: never on every pass.
 before=$(grep -c 'inbox:stale-1' "$home/state/.wake-queue")
+last=$(cut -d' ' -f1 "$home/state/inbox/.recheck/stale-1")
+printf '%s 1\n' "$((last - 21601))" > "$home/state/inbox/.recheck/stale-1"
 run_inbox "$home" recheck >/dev/null || fail "the second recheck should succeed"
 assert_equals "$before" "$(grep -c 'inbox:stale-1' "$home/state/.wake-queue")" \
   "a raised note is not raised again while its row is queued"
-last=$(cut -d' ' -f1 "$home/state/inbox/.recheck/stale-1")
-printf '%s 1\n' "$((last - 21601))" > "$home/state/inbox/.recheck/stale-1"
 grep -v 'inbox:stale-1' "$home/state/.wake-queue" > "$home/state/.wake-queue.tmp" \
   && mv "$home/state/.wake-queue.tmp" "$home/state/.wake-queue"
 run_inbox "$home" recheck >/dev/null || fail "the recheck after the interval should succeed"
 assert_equals "2" "$(cut -d' ' -f2 "$home/state/inbox/.recheck/stale-1")" \
   "the raise count advanced for the ladder"
 run_inbox "$home" reply stale-1 "it is green" >/dev/null || fail "reply failed"
+last=$(cut -d' ' -f1 "$home/state/inbox/.recheck/stale-1")
+printf '%s 2\n' "$((last - 86401))" > "$home/state/inbox/.recheck/stale-1"
+grep -v 'inbox:stale-1' "$home/state/.wake-queue" > "$home/state/.wake-queue.tmp" \
+  && mv "$home/state/.wake-queue.tmp" "$home/state/.wake-queue"
 assert_equals "" "$(run_inbox "$home" recheck)" \
   "a settled note is never raised again"
 pass "the re-raise cadence is a bounded ladder, never every pass"

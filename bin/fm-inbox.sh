@@ -895,18 +895,8 @@ def list_notes(folder):
 malformed_replies = []
 
 def reply_records(note_id):
-    base = Path(replies_dir) / note_id
-    candidates = [base] if base.is_file() else []
-    try:
-        siblings = sorted(Path(replies_dir).iterdir())
-    except FileNotFoundError:
-        siblings = []
-    suffix = re.compile(r"^%s\.r[0-9]+$" % re.escape(note_id))
-    for path in siblings:
-        if path.is_file() and suffix.match(path.name):
-            candidates.append(path)
     records = []
-    for path in candidates:
+    for path in reply_files.get(note_id, []):
         record = parse_record(path)
         if record is None:
             continue
@@ -953,6 +943,14 @@ def enrich(note, acknowledged):
 pending_notes = list_notes(inbox)
 handled_notes = list_notes(Path(inbox) / "handled")
 handled_ids = {n["id"] for n in handled_notes}
+try:
+    reply_paths = sorted(Path(replies_dir).iterdir())
+except FileNotFoundError:
+    reply_paths = []
+reply_files = {}
+for path in reply_paths:
+    if path.is_file():
+        reply_files.setdefault(re.sub(r"\.r[0-9]+$", "", path.name), []).append(path)
 pending_all = [enrich(n, False) for n in pending_notes if n["id"] not in handled_ids]
 handled_all = [enrich(n, True) for n in handled_notes]
 
