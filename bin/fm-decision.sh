@@ -42,11 +42,16 @@
 #   outcome store, the journal line (`decision.made` in the fleet ledger), the
 #   task's status cursor, the queue acknowledgement, and last the removal of the
 #   record. The acknowledgement is never reached without the journal line.
-#   A note's answer is the decision's `captain` words, or its summary when it has
-#   none, published with `fm-inbox.sh reply`; then the note is acknowledged. A
-#   reply the decision published itself stands. A note that cannot be answered
-#   keeps its event, which is tried again. Words a reply already carries to the
-#   captain are not sent as news too.
+#   A note's answer is only the decision's `captain` text, its words for the
+#   captain, published with `fm-inbox.sh reply`; then the note is acknowledged.
+#   A decision without words for the captain never settles a note: when it has
+#   no reply yet, a routing line with --more-coming marks the answer owed, and a
+#   reply that already stands is left alone, so the recheck raises the note
+#   again until words for the captain arrive. A reply the decision published
+#   itself stands, and a --more-coming stub is settled by publishing the
+#   decision's words over it.
+#   A note that cannot be answered keeps its event, which is tried again. Words
+#   a reply already carries to the captain are not sent as news too.
 #   Words that ask something are never news: this script holds the question with
 #   its options, on the task it names, or as a captain item of its own when that
 #   task is closed or already holds one, or none is named. A question the
@@ -259,14 +264,25 @@ capture_lines() {
 note_ids() { cut -f4 "$DIR/queue" | sed -n 's/^inbox:\([A-Za-z0-9-]*\)$/\1/p' | sort -u; }
 
 event_text() {
-  local id
+  local id note
   cut -f3- "$DIR/queue" | awk -F '\t' '{ print "- " $1 " " $2 ": " $3 }' | fm_decision_lines 2000 "$DIR/queue"
   fm_decision_event_lines "$DIR/lines" "$STATUS_FILE"
-  # A captain note's wake carries only its first words.
+  # A captain note's wake carries only its first words, so the note's body is
+  # printed in full here. A handled note that still owes an answer is printed
+  # too, so a later decision can carry the fuller answer.
   while IFS= read -r id; do
-    [ -f "$STATE/inbox/$id.note" ] || continue
+    note=""
+    if [ -f "$STATE/inbox/$id.note" ]; then
+      note="$STATE/inbox/$id.note"
+    elif [ -f "$STATE/inbox/.replies/$id.owed" ] && [ -f "$STATE/inbox/handled/$id.note" ]; then
+      note="$STATE/inbox/handled/$id.note"
+    else
+      continue
+    fi
     printf 'Captain inbox note %s, in full. Your DECISION line is published as the reply to it, and the note is then acknowledged for you.\n' "$id"
-    awk 'found { print; next } /^--$/ { found = 1 }' "$STATE/inbox/$id.note" | fm_decision_lines 2000 "$STATE/inbox/$id.note" '  '
+    awk 'found { print; next } /^--$/ { found = 1 }' "$note" | fm_decision_lines 2000 "$note" '  '
+    [ ! -f "$STATE/inbox/.replies/$id.owed" ] \
+      || printf 'Note %s was already handled once and only the answer is still owed: check what was done before you repeat anything.\n' "$id"
   done < <(note_ids)
   if [ -s "$DIR/notice-body" ]; then
     # shellcheck disable=SC2016 # Literal backticks in prompt text.
@@ -479,13 +495,29 @@ note_file() {  # <note-id>
   return 1
 }
 
+# The line published when a decision has no words for the captain: it routes the
+# note back through the owed lane, never settling it with filler words.
+OWED_REPLY='The decision recorded for this note carries no captain words; the fuller answer is still owed, and this note will be raised again.'
+
 answer_notes() {
-  local id error
+  local id error captain
+  captain=$(outcome .captain)
   while IFS= read -r id; do
     note_file "$id" >/dev/null || continue
-    if [ ! -f "$STATE/inbox/.replies/$id" ]; then
-      error=$(outcome 'if .captain != "" then .captain elif .summary != "" then .summary else "Handled; nothing to report." end' \
-        | "$SCRIPT_DIR/fm-inbox.sh" reply "$id" - 2>&1 >/dev/null) || { echo "fm-decision: note $id was not answered: $error" >&2; return 1; }
+    # A note is settled only by words for the captain, published as the note's
+    # reply. A decision without them never settles it: a routing line with
+    # --more-coming marks the answer owed when the note has no reply yet, and a
+    # reply that already stands is left alone; either way the recheck raises the
+    # note again until words for the captain arrive.
+    if [ -n "$captain" ]; then
+      if [ ! -f "$STATE/inbox/.replies/$id" ] || [ -f "$STATE/inbox/.replies/$id.owed" ]; then
+        error=$(printf '%s\n' "$captain" | "$SCRIPT_DIR/fm-inbox.sh" reply "$id" - 2>&1 >/dev/null) \
+          || { echo "fm-decision: note $id was not answered: $error" >&2; return 1; }
+        crash_point replied
+      fi
+    elif [ ! -f "$STATE/inbox/.replies/$id" ]; then
+      error=$(printf '%s\n' "$OWED_REPLY" | "$SCRIPT_DIR/fm-inbox.sh" reply --more-coming "$id" - 2>&1 >/dev/null) \
+        || { echo "fm-decision: note $id was not marked owed: $error" >&2; return 1; }
       crash_point replied
     fi
     error=$("$SCRIPT_DIR/fm-inbox.sh" drain --ack "$id" 2>&1 >/dev/null) \
@@ -494,18 +526,25 @@ answer_notes() {
 }
 
 # Whether replies already bring the captain's words to the captain: every row is
-# a note, and its reply holds them. Only two kinds of reply are known to reach the
-# captain: one to a note with no request id, which the Work screen shows, and one
-# to a topic note, which that topic's session reads.
+# a note, and one of its replies holds them. Only two kinds of reply are known
+# to reach the captain: one to a note with no request id, which the Work screen
+# shows, and one to a topic note, which that topic's session reads.
 replies_tell_captain() {
-  local id file request words
+  local id file request words rep told
   ! cut -f4 "$DIR/queue" | grep -qv '^inbox:[A-Za-z0-9-]*$' || return 1
   words=$(outcome .captain)
   while IFS= read -r id; do
     file=$(note_file "$id") && [ -f "$STATE/inbox/.replies/$id" ] || return 1
     request=$(sed -n '/^--$/q; s/^request_id=//p' "$file")
     case "$request" in ''|topic.*) ;; *) return 1 ;; esac
-    case "$(sed '1,/^--$/d' "$STATE/inbox/.replies/$id")" in *"$words"*) ;; *) return 1 ;; esac
+    # A note can carry several replies; the captain's words in any one of them
+    # reach the captain.
+    told=0
+    for rep in "$STATE/inbox/.replies/$id" "$STATE/inbox/.replies/$id".r*; do
+      [ -f "$rep" ] || continue
+      case "$(sed '1,/^--$/d' "$rep")" in *"$words"*) told=1; break ;; esac
+    done
+    [ "$told" -eq 1 ] || return 1
   done < <(note_ids)
 }
 

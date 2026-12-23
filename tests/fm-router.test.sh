@@ -24,6 +24,9 @@ test_rule_table() {
   expect 'class=model rule=heartbeat-review' heartbeat heartbeat
   expect 'class=script rule=stale-peek' stale task.status
   expect 'class=model rule=captain-message' check inbox:12
+  # A re-raise of an unanswered captain note rides the note's own key with a
+  # reason suffix; the class must not change.
+  expect 'class=model rule=captain-message' check inbox:1798008706-abc '' ship '' 'check: captain inbox note 1798008706-abc - no answer yet: where is the deploy status?'
   expect 'class=model rule=contribution-signal' check contribution-issue-7
   expect 'class=script rule=merged-refresh' check merged-task-https://example.test/pr/1
   expect 'class=script rule=pr-register' check pr-register
