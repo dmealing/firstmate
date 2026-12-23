@@ -358,7 +358,7 @@ test_add_names_its_plan_parent() {
   (
     export WORK_DB_PATH="$dir/work.sqlite" QUARTERDECK_HOME="$dir/deck"
     work-axi home add t --role first_mate >/dev/null
-    work-axi add initiative ini --name Ini --home t >/dev/null
+    work-axi add initiative ini --name Ini --home t --asked "test fixture" >/dev/null
     work-axi add epic ep --parent ini --name Ep --home t >/dev/null
     parent_of() { work-axi show "$1" --json | jq -r .parent.key; }
 
@@ -379,14 +379,40 @@ test_add_names_its_plan_parent() {
     assert_equals "$long" "$(work-axi show t7 --json | jq -r .item.name)" "a long title reached the Plan shortened"
     wrapper_from_code "$dir" add t2 "follow up" --epic=t1 --json >/dev/null || fail "task --epic failed"
     assert_equals ep "$(parent_of t2)" "a task --epic did not share its epic"
-    wrapper_from_code "$dir" add t3 "new area" --new-epic "New Area" --initiative ini >/dev/null \
+    wrapper_from_code "$dir" add t3 "new area" --new-epic "New Area" --initiative ini --asked "test fixture" >/dev/null \
       || fail "--new-epic add failed"
     assert_equals new-area "$(parent_of t3)" "--new-epic did not create the parent"
-    wrapper_from_code "$dir" add t4 "odd one" --unsorted "no area fits" >/dev/null || fail "--unsorted failed"
+    wrapper_from_code "$dir" add t4 "odd one" --unsorted "no area fits" --asked "test fixture" >/dev/null || fail "--unsorted failed"
     assert_equals unsorted-t "$(parent_of t4)" "--unsorted did not file under Unsorted"
     assert_contains "$(work-axi show t4 --json)" "Unsorted: no area fits" "--unsorted lost its reason"
+    # An idea filed with the details work-axi add --help names records too, and
+    # is never marked as asked for unless the caller said so.
+    wrapper_from_code "$dir" add t8 "idea area" --new-epic "Idea Area" --initiative ini \
+      --benefit "the captain gets a place for it" --source "docs/idea-report.md" --size small >/dev/null \
+      || fail "--new-epic with idea details failed"
+    assert_equals idea-area "$(parent_of t8)" "--new-epic with idea details did not create the parent"
+    assert_not_contains "$(work-axi show t8 --json | jq -r .item.approval_basis)" "asked" \
+      "an idea filed with details was marked as asked for"
+    # A missing detail refuses before the backlog row, naming what is missing.
+    before=$(cat "$dir/home/data/backlog.md")
+    rc=0
+    out=$(wrapper_from_code "$dir" add t9 "no asked" --unsorted "no area fits" 2>&1) || rc=$?
+    assert_equals 2 "$rc" "--unsorted without --asked must refuse"
+    assert_contains "$out" "--asked" "the --unsorted refusal must name --asked"
+    rc=0
+    out=$(wrapper_from_code "$dir" add t10 "no idea info" --new-epic "No Info" --initiative ini 2>&1) || rc=$?
+    assert_equals 2 "$rc" "--new-epic without idea details must refuse"
+    assert_contains "$out" "--benefit" "the --new-epic refusal must name --benefit"
+    assert_contains "$out" "--source" "the --new-epic refusal must name --source"
+    assert_contains "$out" "--size" "the --new-epic refusal must name --size"
+    rc=0
+    out=$(wrapper_from_code "$dir" add t11 "partial info" --new-epic "Partial" --initiative ini --benefit b 2>&1) || rc=$?
+    assert_equals 2 "$rc" "partial idea details must refuse"
+    assert_contains "$out" "--source" "the partial refusal must name the missing details"
+    assert_not_contains "$out" "--benefit" "the partial refusal named a detail the caller gave"
+    assert_equals "$before" "$(cat "$dir/home/data/backlog.md")" "a refused add changed the backlog"
     wrapper_from_code "$dir" add auth-refresh "refresh tokens" --kind scout \
-      --new-epic "Auth refresh" --initiative ini >/dev/null || fail "new epic named like its task failed"
+      --asked "test fixture" --new-epic "Auth refresh" --initiative ini >/dev/null || fail "new epic named like its task failed"
     assert_equals "Auth refresh" "$(work-axi show auth-refresh --json | jq -r .parent.name)" \
       "a new epic that slugs to the task id did not take the task"
     assert_equals research "$(work-axi show auth-refresh --json | jq -r .item.work_type)" "a scout is research"
@@ -420,7 +446,7 @@ test_add_names_its_plan_parent() {
     wrapper_from_code "$dir" add h1 "held one" --new-epic "Later" --initiative ini >/dev/null \
       || fail "--new-epic add of a held task failed"
     assert_equals Later "$(work-axi show h1 --json | jq -r .parent.name)" "a held task did not move to the new epic"
-    work-axi add task h2 --unsorted "copied" --name "held two" --home t >/dev/null
+    work-axi add task h2 --unsorted "copied" --name "held two" --home t --asked "test fixture" >/dev/null
     wrapper_from_code "$dir" add h2 "held two" --unsorted "still unplaced" >/dev/null \
       || fail "--unsorted add of a held task failed"
     assert_contains "$(work-axi show h2 --json)" "Unsorted: still unplaced" "a held task lost its reason"
@@ -431,7 +457,7 @@ test_add_names_its_plan_parent() {
       "$(command -v work-axi)" > "$dir/fakebin/work-axi"
     chmod +x "$dir/fakebin/work-axi"
     rc=0
-    out=$(PATH="$dir/fakebin:$PATH" wrapper_from_code "$dir" add t6 "late one" --unsorted "no area yet" 2>&1) || rc=$?
+    out=$(PATH="$dir/fakebin:$PATH" wrapper_from_code "$dir" add t6 "late one" --unsorted "no area yet" --asked "test fixture" 2>&1) || rc=$?
     assert_equals 1 "$rc" "a failed Plan write must report failure"
     grep -q 't6' "$dir/home/data/backlog.md" || fail "a failed Plan write lost the row"
     eval "$(sed -n 's/^  work-axi /work-axi /p' <<<"$out")" >/dev/null || fail "the printed command failed: $out"
