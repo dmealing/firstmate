@@ -23,8 +23,8 @@
 #       nothing (exit 1) when the task is unleased.
 #   fm-lease.sh release-actor --actor main|branch|decision
 #       Drop every lease the named actor holds; the Pi branch extension runs
-#       this at generation activation so a replaced branch conversation's
-#       leases never outlive it.
+#       this at generation activation and after every branch turn, and
+#       fm_lease_release_main_if_owned runs it for main at turn end.
 #   fm-lease.sh sweep
 #       Remove every provably stale lease in this home. Run at session start
 #       (a lease held by a dead actor is cleared at session start); safe to
