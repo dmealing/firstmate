@@ -31,6 +31,7 @@ if [ "${2:-}" = --help ]; then
     case "$1" in
       add) echo '  --context <v>  JSON object'; echo '  --raised-at <v>  timestamp' ;;
       result) echo '  --text <v>  reply'; echo '  --status <v>  done or failed' ;;
+      resolve) echo '  --reason <v>  why'; echo '  --by <v>  who' ;;
     esac
   fi
   exit 0
@@ -61,7 +62,15 @@ case "$cmd" in
   resolve)
     [ ! -e "${FAKE_RESOLVE_HANG:-/nonexistent}" ] || sleep 30
     if [ -e "${FAKE_RESOLVE_FAIL:-/nonexistent}" ]; then rm -f "$FAKE_RESOLVE_FAIL"; exit 1; fi
-    edit '.item.status = "closed"'
+    reason='' by=''
+    while [ "$#" -gt 0 ]; do
+      case "$1" in --reason) reason=$2 ;; --by) by=$2 ;; esac
+      shift 2
+    done
+    if [ "${FAKE_PAGE_FLAGS:-}" != none ] && [ "$(jq -r .item.status "$file")" != answered ]; then
+      { [ -n "$reason" ] && [ -n "$by" ]; } || exit 2
+    fi
+    edit --arg reason "$reason" --arg by "$by" '.item.status = "closed" | .item.closeReason = $reason | .item.closedBy = $by'
     ;;
 esac
 EOF
@@ -318,6 +327,32 @@ test_setting_change_applies_to_a_waiting_prompt() {
   printf 'approve\n' >"$CASE/home/config/permission-prompts"
   wait "$HOOK"
   [ "$(decision behavior) $(item .status)" = 'allow closed' ] || fail "the change did not reach the waiting prompt"
+  [ "$(item .closedBy)" = setting ] || fail "setting switch did not attribute close to setting: $(item '')"
+  assert_contains "$(item '.closeReason // ""')" 'the setting approves everything' \
+    "setting switch closed with wrong reason: $(item '')"
+
+  # Switching ask -> decide closes an already-published card with firstmate's decision.
+  new_case switch-decide-allow ask
+  FAKE_DECISION='DECISION: allow - safe cache cleanup'
+  start_hook
+  wait_for 'the item' on_page
+  printf 'decide\n' >"$CASE/home/config/permission-prompts"
+  wait "$HOOK"
+  [ "$(decision behavior) $(item .status) $(item .closedBy)" = 'allow closed firstmate' ] \
+    || fail "decide allow switch did not close as firstmate: $(item '')"
+  assert_contains "$(item '.closeReason // ""')" 'Allowed by firstmate: safe cache cleanup' \
+    "decide allow switch closed with wrong reason: $(item '')"
+
+  new_case switch-decide-refuse ask
+  FAKE_DECISION='DECISION: refuse - too risky'
+  start_hook
+  wait_for 'the item' on_page
+  printf 'decide\n' >"$CASE/home/config/permission-prompts"
+  wait "$HOOK"
+  [ "$(decision behavior) $(item .status) $(item .closedBy)" = 'deny closed firstmate' ] \
+    || fail "decide refuse switch did not close as firstmate: $(item '')"
+  assert_contains "$(item '.closeReason // ""')" 'Refused by firstmate: too risky' \
+    "decide refuse switch closed with wrong reason: $(item '')"
   pass "changing the setting settles a prompt that is already waiting"
 }
 
@@ -436,6 +471,8 @@ test_sweep_and_waiting_period() {
   waiting 0 || fail "a prompt with no session is still listed"
   [ "$(command_run sweep | jq .closed)" = 1 ] || fail "sweep did not close the dead prompt"
   [ "$(item .status) $(logged)" = 'closed ended session' ] || fail "sweep left: $(item .status) $(logged)"
+  [ "$(item .closedBy): $(item .closeReason)" = 'session: That prompt is no longer showing, so nothing was sent.' ] \
+    || fail "sweep did not say who closed the unanswered item and why: $(item '')"
   pass "an item appears only after the waiting period, and sweep closes one whose session is gone"
 }
 

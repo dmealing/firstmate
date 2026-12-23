@@ -14,6 +14,17 @@
 # stores it verbatim as a link, which lifecycle transitions record relative to
 # that same root.
 #
+# In a home the Plan copies (bin/fm-plan-parent-lib.sh owns that test), `add` of
+# a new row takes exactly one of:
+#   --epic <key>                          an existing epic, or a task whose epic to share
+#   --new-epic "<name>" --initiative <key>  a new epic under an existing initiative
+#   --unsorted "<why>"                    its place is unclear
+# and records the row in the Plan under that parent. With none it refuses before
+# writing. If the Plan write fails the row stays, the finishing command is
+# printed, and the exit is 1. A row that already exists needs no flag, and neither
+# does a captain question (`--kind captain`). Elsewhere `add` is unchanged.
+# These flags never reach tasks-axi.
+#
 # `show` (including `view`) and `list` decode stored captain-hold reasons
 # through bin/fm-hold-reason-lib.sh, which owns the field-only decoding contract.
 # Decoded reasons use quoted strings so embedded line breaks remain intact.
@@ -40,6 +51,7 @@
 # root's data/ (FM_HOME unset keeps the single-home layout unchanged).
 #
 # Refusals (exit 2, nothing run):
+#   - an `add` the parent rule above does not accept;
 #   - tasks-axi missing from PATH;
 #   - a caller-supplied --file, because this command owns the addressing and
 #     tasks-axi would silently let the last --file win;
@@ -48,6 +60,13 @@
 #     the task record, status file, and inbox that go with the row - which such
 #     a row would lack, counting as live work nobody is doing that nothing
 #     later would notice (`start <id>` stays a documented direct transition);
+#   - `unhold`, `done` (or its `close` alias), `rm` (or its `delete` alias),
+#     a `hold` without `--kind captain`, or a `hold --kind captain` whose
+#     `--reason` differs from the stored question, on a task under an open
+#     captain hold (`state != done` and `hold_kind = captain`), leaving
+#     everything unchanged and printing the exact `bin/fm-captain-hold.sh`
+#     command to use; a pause hold (`hold_kind = parked`) that asks nothing is
+#     unaffected;
 #   - a data directory that cannot be resolved, or whose backend configuration
 #     cannot be read (bin/fm-tasks-axi-lib.sh owns that diagnostic);
 #   - a markdown `<data>/backlog.md` that is itself a symlink, because the
@@ -67,6 +86,8 @@ DATA="${FM_DATA_OVERRIDE:-$FM_HOME/data}"
 . "$SCRIPT_DIR/fm-backlog-transition-lib.sh"
 # shellcheck source=bin/fm-hold-reason-lib.sh disable=SC1091
 . "$SCRIPT_DIR/fm-hold-reason-lib.sh"
+# shellcheck source=bin/fm-plan-parent-lib.sh disable=SC1091
+. "$SCRIPT_DIR/fm-plan-parent-lib.sh"
 
 usage() {
   awk '
@@ -85,6 +106,41 @@ case "${1:-}" in
   -h|--help)
     usage
     exit 0
+    ;;
+esac
+
+CAPTAIN=0 EPIC='' NEW_EPIC='' INITIATIVE='' UNSORTED='' PARENT_FLAGS=0 ADD=0
+case "${1:-}" in
+  add|create)
+    ADD=1
+    REST=()
+    while [ "$#" -gt 0 ]; do
+      case "$1" in
+        --epic|--new-epic|--initiative|--unsorted|--epic=*|--new-epic=*|--initiative=*|--unsorted=*)
+          flag=${1%%=*}
+          if [ "$flag" = "$1" ]; then
+            [ "$#" -gt 1 ] || fail "$flag needs a value"
+            value=$2
+            shift
+          else
+            value=${1#*=}
+          fi
+          [ -n "$value" ] || fail "$flag needs a value"
+          case "$flag" in
+            --epic) EPIC=$value ;;
+            --new-epic) NEW_EPIC=$value ;;
+            --initiative) INITIATIVE=$value ;;
+            --unsorted) UNSORTED=$value ;;
+          esac
+          [ "$flag" = --initiative ] || PARENT_FLAGS=$((PARENT_FLAGS + 1))
+          ;;
+        --kind=captain) CAPTAIN=1; REST+=("$1") ;;
+        --kind) [ "${2:-}" != captain ] || CAPTAIN=1; REST+=("$1") ;;
+        *) REST+=("$1") ;;
+      esac
+      shift
+    done
+    set -- "${REST[@]}"
     ;;
 esac
 
@@ -141,9 +197,125 @@ if [ -n "$FM_BACKLOG_AXI_FILE" ]; then
   if [ -L "$FM_BACKLOG_AXI_FILE" ]; then
     fail "$FM_BACKLOG_AXI_FILE is a symlink; a tasks-axi write would replace it with a regular file and fork the backlog - make it this home's real file"
   fi
+fi
+
+# Guard every command that would silently end an open captain hold. Pause holds (hold_kind = parked) and already-closed tasks pass
+# through unchanged.
+case "${1:-}" in
+  unhold|done|close|rm|delete|hold)
+    guard_cmd=$1
+    guard_help=0
+    guard_id=''
+    guard_kind=''
+    guard_kind_next=0
+    guard_reason=''
+    guard_reason_given=0
+    guard_reason_next=0
+    guard_skip_next=0
+    guard_after_dash=0
+    guard_idx=0
+    for arg in "${ARGS[@]+"${ARGS[@]}"}"; do
+      guard_idx=$((guard_idx + 1))
+      [ "$guard_idx" -gt 1 ] || continue
+      if [ "$guard_kind_next" = 1 ]; then
+        guard_kind_next=0
+        guard_kind=$arg
+        continue
+      fi
+      if [ "$guard_reason_next" = 1 ]; then
+        guard_reason_next=0
+        guard_reason=$arg
+        guard_reason_given=1
+        continue
+      fi
+      if [ "$guard_skip_next" = 1 ]; then
+        guard_skip_next=0
+        continue
+      fi
+      if [ "$guard_after_dash" = 1 ]; then
+        [ -n "$guard_id" ] || guard_id=$arg
+        continue
+      fi
+      case "$arg" in
+        -h|--help)
+          guard_help=1
+          break
+          ;;
+        --)
+          guard_after_dash=1
+          ;;
+        --kind)
+          guard_kind_next=1
+          ;;
+        --kind=*)
+          guard_kind=${arg#*=}
+          ;;
+        --reason)
+          guard_reason_next=1
+          ;;
+        --reason=*)
+          guard_reason=${arg#*=}
+          guard_reason_given=1
+          ;;
+        --pr|--report|--note|--keep|--backend|--until)
+          guard_skip_next=1
+          ;;
+        -*)
+          ;;
+        *)
+          [ -n "$guard_id" ] || guard_id=$arg
+          ;;
+      esac
+    done
+    if [ "$guard_help" = 0 ] && [ -n "$guard_id" ] \
+      && { [ "$guard_cmd" != hold ] || [ "$guard_kind" != captain ] || [ "$guard_reason_given" = 1 ]; }; then
+      guard_open=0
+      if fm_backlog_row_probe "$DATA" "$guard_id"; then
+        guard_state=${FM_BACKLOG_ROW_STATE%% *}
+        if [ "$guard_state" != "done" ] && [ "$FM_BACKLOG_ROW_HOLD_KIND" = captain ]; then
+          if [ "$guard_cmd" != hold ] || [ "$guard_kind" != captain ]; then
+            guard_open=1
+          elif [ "$guard_reason_given" = 1 ]; then
+            if ! guard_show=$(fm_backlog_row_show "$DATA" "$guard_id"); then
+              fail "cannot read hold reason for $guard_id"
+            fi
+            guard_existing_raw=$(printf '%s\n' "$guard_show" | fm_hold_reason_decode_stream \
+              | sed -n 's/^  hold_reason: *//p' | head -1)
+            case "$guard_existing_raw" in
+              '"'*) guard_existing_json=$guard_existing_raw ;;
+              ''|-) guard_existing_json='""' ;;
+              *) guard_existing_json=$(jq -Rn --arg v "$guard_existing_raw" '$v') ;;
+            esac
+            guard_new_json=$(jq -cn --arg r "$guard_reason" '{records:[{hold_reason:$r}]}' \
+              | fm_hold_reason_decode_stream json | jq -c '.records[0].hold_reason') \
+              || guard_new_json=$(jq -Rn --arg v "$guard_reason" '$v')
+            [ "$guard_existing_json" = "$guard_new_json" ] || guard_open=1
+          fi
+        fi
+      elif [ "$FM_BACKLOG_ROW_RESULT" != not_found ]; then
+        if [ -z "$FM_BACKLOG_AXI_FILE" ] || [ -e "$FM_BACKLOG_AXI_FILE" ]; then
+          fail "cannot check whether $guard_id has an open captain hold: ${FM_BACKLOG_ROW_ERROR:-backlog probe failed}"
+        fi
+      fi
+      if [ "$guard_open" = 1 ]; then
+        guard_release=''
+        [ "$guard_cmd" != unhold ] || guard_release=1
+        fail "$(fm_captain_hold_open_refusal "$guard_id" "$guard_release")"
+      fi
+    fi
+    ;;
+esac
+
+if [ -n "$FM_BACKLOG_AXI_FILE" ]; then
   export TASKS_AXI_FILE="$FM_BACKLOG_AXI_FILE"
 else
   unset TASKS_AXI_FILE
+fi
+
+# Read before the cd, so a relative home still resolves.
+PLAN_LABEL=
+if [ "$ADD" = 1 ] && [[ " $* " != *" --help "* ]]; then
+  PLAN_LABEL=$(fm_plan_home_label "$FM_HOME" "$DATA") || PLAN_LABEL=
 fi
 
 cd "$FM_BACKLOG_AXI_ROOT" || fail "cannot enter the backlog root $FM_BACKLOG_AXI_ROOT"
@@ -163,4 +335,69 @@ case "${1:-}" in
     exit "$ready_rc"
     ;;
 esac
-exec tasks-axi ${ARGS[@]+"${ARGS[@]}"}
+
+[ -n "$PLAN_LABEL" ] || exec tasks-axi ${ARGS[@]+"${ARGS[@]}"}
+
+THREE_CHOICES=$(fm_plan_choices "$PLAN_LABEL")
+[ "$PARENT_FLAGS" -le 1 ] || fail "$THREE_CHOICES"
+if [ -n "$NEW_EPIC" ] || [ -n "$INITIATIVE" ]; then
+  [ -n "$NEW_EPIC" ] && [ -n "$INITIATIVE" ] || fail "--new-epic and --initiative go together; $THREE_CHOICES"
+fi
+if [ "$PARENT_FLAGS" = 0 ]; then
+  # A captain question is not work, so it needs no place.
+  [ "$CAPTAIN" = 0 ] || exec tasks-axi "${ARGS[@]}"
+  # Re-adding an existing row files nothing new.
+  case " $* " in
+    *" --mint "*) ;;
+    *) ! tasks-axi show "${2:-}" >/dev/null 2>&1 || exec tasks-axi "${ARGS[@]}" ;;
+  esac
+  fail "a new task names its epic: $THREE_CHOICES"
+fi
+
+# Check the parent before writing. A Plan that cannot be read does not block the
+# row; the write below then fails and prints how to finish.
+if [ -n "$EPIC" ]; then
+  plan_rc=0
+  fm_plan_epic_of "$EPIC" || plan_rc=$?
+  [ "$plan_rc" != 1 ] || fail "--epic $EPIC names no epic (nor a task in one); $THREE_CHOICES"
+  place=(--parent "${FM_PLAN_EPIC:-$EPIC}")
+elif [ -n "$NEW_EPIC" ]; then
+  plan_rc=0
+  fm_plan_show "$INITIATIVE" || plan_rc=$?
+  if [ "$plan_rc" = 1 ] || { [ "$plan_rc" = 0 ] && [ "$(jq -r .item.level <<<"$FM_PLAN_JSON")" != initiative ]; }; then
+    fail "--initiative $INITIATIVE is not an initiative; $THREE_CHOICES"
+  fi
+  place=(--new-epic "$NEW_EPIC" --initiative "$INITIATIVE")
+else
+  place=(--unsorted "$UNSORTED")
+fi
+
+out=$(tasks-axi "${ARGS[@]}")
+rc=$?
+printf '%s\n' "$out"
+[ "$rc" -eq 0 ] || exit "$rc"
+if [[ " $* " == *" --json "* ]]; then
+  id=$(jq -r '.task.id // empty' <<<"$out")
+  title=$(jq -r '.task.title // empty' <<<"$out")
+  kind=$(jq -r '.task.kind // empty' <<<"$out")
+else
+  id=$(sed -n 's/^  id: //p' <<<"$out" | head -1)
+  title=$(tasks-axi show "$id" --full | sed -n 's/^  title: //p' | head -1)
+  [[ "$title" != \"* ]] || title=$(jq -r . <<<"$title" 2>/dev/null || printf '%s' "$title")
+  kind=$(sed -n 's/^  kind: //p' <<<"$out" | head -1)
+fi
+
+if [ -z "$id" ]; then
+  printf 'fm-tasks-axi: the row is added, but its id could not be read, so the Plan was not written; move it with work-axi move <id> --parent <epic>\n' >&2
+  exit 1
+fi
+fm_plan_record "$PLAN_LABEL" "$id" "$title" "$kind" "${place[@]}" && exit 0
+printf 'fm-tasks-axi: the row is added, but the Plan was not written. Finish with:\n' >&2
+if [ "$FM_PLAN_KEY_TAKEN" = 1 ]; then
+  # Another item holds this key, so no Plan write under this id can succeed.
+  printf '  bin/fm-tasks-axi.sh rm %q\n  then add it again under an id the Plan does not hold, with%s\n' \
+    "$id" "$(printf ' %q' "${place[@]}")" >&2
+else
+  printf '  work-axi%s\n' "$(printf ' %q' "${FM_PLAN_ADD[@]}")" >&2
+fi
+exit 1

@@ -21,7 +21,8 @@
 #     active home, or the firstmate repo;
 #   - moving only `## Queued` items, refusing `## In flight` and historical
 #     `## Done` records, which must stay with their home for pruning or
-#     archiving;
+#     archiving, and refusing any item whose Quarterdeck captain question card
+#     is still open so a card is never stranded behind a moved row;
 #   - the multi-key classification and idempotent per-key reporting: a key
 #     already present in the secondmate backlog is reported and skipped, and if
 #     any key matches neither backlog nothing is moved;
@@ -89,6 +90,8 @@ REG="$DATA/secondmates.md"
 MAIN_BACKLOG="$DATA/backlog.md"
 # shellcheck source=bin/fm-tasks-axi-lib.sh disable=SC1091
 . "$SCRIPT_DIR/fm-tasks-axi-lib.sh"
+# shellcheck source=bin/fm-quarterdeck-lib.sh disable=SC1091
+. "$SCRIPT_DIR/fm-quarterdeck-lib.sh"
 # shellcheck source=bin/fm-secondmate-registry-lib.sh
 . "$SCRIPT_DIR/fm-secondmate-registry-lib.sh"
 # shellcheck source=bin/fm-wake-lib.sh
@@ -760,7 +763,7 @@ remove_interrupted_source_duplicates() { # <outbox> <keys...>
 
 remote_handoff() { # <secondmate-id> <keys...>
   local id=$1 outbox section main_section out_section key mv_out
-  local -a requested to_move already missing in_flight done_items not_queued
+  local -a requested to_move already missing in_flight done_items not_queued captain_cards
   shift
   requested=("$@")
   outbox="$DATA/handoff/$id.outbox.md"
@@ -782,6 +785,7 @@ remote_handoff() { # <secondmate-id> <keys...>
   in_flight=()
   done_items=()
   not_queued=()
+  captain_cards=()
   for key in "${requested[@]}"; do
     out_section=$(backlog_key_section "$outbox" "$key" 2>/dev/null || true)
     main_section=$(backlog_key_section "$MAIN_BACKLOG" "$key" 2>/dev/null || true)
@@ -791,7 +795,13 @@ remote_handoff() { # <secondmate-id> <keys...>
       continue
     fi
     case "$main_section" in
-    '## Queued') to_move+=("$key") ;;
+    '## Queued')
+      if fm_quarterdeck_card_open "$STATE" "$key"; then
+        captain_cards+=("$key")
+      else
+        to_move+=("$key")
+      fi
+      ;;
     '## In flight') in_flight+=("$key") ;;
     '## Done') done_items+=("$key") ;;
     '') missing+=("$key") ;;
@@ -799,11 +809,15 @@ remote_handoff() { # <secondmate-id> <keys...>
     esac
   done
   if [ "${#in_flight[@]}" -gt 0 ] || [ "${#done_items[@]}" -gt 0 ] ||
-    [ "${#not_queued[@]}" -gt 0 ] || [ "${#missing[@]}" -gt 0 ]; then
+    [ "${#not_queued[@]}" -gt 0 ] || [ "${#missing[@]}" -gt 0 ] ||
+    [ "${#captain_cards[@]}" -gt 0 ]; then
     [ "${#in_flight[@]}" -eq 0 ] || echo "error: refusing to hand off in-flight backlog items: ${in_flight[*]}" >&2
     [ "${#done_items[@]}" -eq 0 ] || echo "error: refusing to hand off Done backlog items: ${done_items[*]}" >&2
     [ "${#not_queued[@]}" -eq 0 ] || echo "error: refusing to hand off non-Queued outbox or backlog items: ${not_queued[*]}" >&2
     [ "${#missing[@]}" -eq 0 ] || echo "error: no backlog or pending outbox item matched: ${missing[*]}" >&2
+    for key in "${captain_cards[@]+"${captain_cards[@]}"}"; do
+      printf 'error: %s\n' "$(fm_captain_hold_open_refusal "$key" 1)" >&2
+    done
     echo "       nothing new was staged." >&2
     return 1
   fi
@@ -961,12 +975,19 @@ MISSING=()
 IN_FLIGHT=()
 DONE=()
 NOT_QUEUED=()
+CAPTAIN_CARDS=()
 for key in "$@"; do
   if backlog_key_section "$SUB_BACKLOG" "$key" >/dev/null; then
     ALREADY+=("$key")
   elif section=$(backlog_key_section "$MAIN_BACKLOG" "$key"); then
     case "$section" in
-    "## Queued") TO_MOVE+=("$key") ;;
+    "## Queued")
+      if fm_quarterdeck_card_open "$STATE" "$key"; then
+        CAPTAIN_CARDS+=("$key")
+      else
+        TO_MOVE+=("$key")
+      fi
+      ;;
     "## In flight") IN_FLIGHT+=("$key") ;;
     "## Done") DONE+=("$key") ;;
     *) NOT_QUEUED+=("$key") ;;
@@ -991,6 +1012,12 @@ if [ "${#NOT_QUEUED[@]}" -gt 0 ]; then
 fi
 if [ "${#MISSING[@]}" -gt 0 ]; then
   echo "error: no backlog item matched these keys in $MAIN_BACKLOG: ${MISSING[*]}" >&2
+  FAILED=1
+fi
+if [ "${#CAPTAIN_CARDS[@]}" -gt 0 ]; then
+  for key in "${CAPTAIN_CARDS[@]}"; do
+    printf 'error: %s\n' "$(fm_captain_hold_open_refusal "$key" 1)" >&2
+  done
   FAILED=1
 fi
 if [ "$FAILED" -ne 0 ]; then

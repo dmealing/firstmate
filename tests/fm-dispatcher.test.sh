@@ -190,6 +190,7 @@ assert_contains "$decision_authority" 'bin/fm-control.sh' "decision Authority se
 assert_contains "$decision_authority" 'report that an update is available' "decision Authority section states the report-an-update rule"
 assert_contains "$decision_authority" 'steer any home or task other than the one this event concerns' "decision Authority section states the steer-only-this-event rule"
 assert_contains "$decision_authority" 'several homes' "decision Authority section bars messaging several homes"
+assert_contains "$decision_authority" 'reconcile close' "decision Authority section states the open captain card rule"
 assert_contains "$(cat "$FM_HOME/engine/2.d/args")" '--max-turns 1' "a capped conversation gets one closing call"
 is "$(engine_calls) $(queued)" '2 0' "and the event is finished by it"
 is "$(journal | jq -r '.verdict + " " + .started[0] + " " + (.attempts | tostring) + " " + (.woke | type)')" 'captain asked for a rebuild 1 number' \
@@ -303,14 +304,33 @@ note=$(basename "$S"/inbox/*.note .note)
 dispatcher once || fail "a pass with a captain note failed"
 is "$(engine_calls) $(queued)" '1 0' "a captain note is one conversation"
 assert_contains "$(cat "$FM_HOME/engine/1")" 'xxx and tell me' "the conversation reads the captain's whole note, not its first words"
-assert_contains "$(cat "$S/inbox/.replies/$note")" 'nothing to do yet' "the decision's answer is the note's reply"
-[ -f "$S/inbox/handled/$note.note" ] || fail "an answered note was left waiting"
-pass "a decision reads a captain note in full, and its answer closes the note"
+assert_contains "$(cat "$S/inbox/.replies/$note")" 'fuller answer is still owed' "an answerless decision marks the note owed instead of settling it with the summary"
+[ -f "$S/inbox/.replies/$note.owed" ] || fail "the owed marker is missing"
+[ -f "$S/inbox/handled/$note.note" ] || fail "an owed note was left waiting"
+pass "a decision reads a captain note in full, and an answerless decision leaves it owed"
 
 leave_note() {  # [<note args>...]: sets $note
   bash "$ROOT/bin/fm-inbox.sh" note "$@" 'Please check on task alpha' >/dev/null || fail "could not leave a note"
   note=$(basename "$S"/inbox/*.note .note)
 }
+new_home note-owed
+leave_note
+dispatcher once || fail "a pass with an answerless decision failed"
+# The owed note is raised again by the recheck, and a later decision carrying
+# the captain's words settles it over the stub.
+old_at=$(date -u -d "@$(($(date +%s) - 1000))" +%Y-%m-%dT%H:%M:%SZ)
+sed -i "s/^at=.*/at=$old_at/" "$S/inbox/handled/$note.note"
+raised=$("$ROOT/bin/fm-inbox.sh" recheck) || fail "the recheck should succeed"
+assert_contains "$raised" "fuller answer owed" "the owed note is raised again on the check lane"
+echo captain > "$FM_HOME/stub-mode"
+dispatcher once || fail "the settling pass failed"
+assert_contains "$(cat "$S/inbox/.replies/$note.r2")" 'The fix is ready for review' "the captain's words settle the note"
+[ ! -f "$S/inbox/.replies/$note.owed" ] || fail "the owed marker outlived the answer"
+assert_contains "$(cat "$FM_HOME/engine/2")" 'Please check on task alpha' "the later decision reads the handled note's full body"
+assert_contains "$(cat "$FM_HOME/engine/2")" 'already handled once' "the later decision is told the note was acted on before"
+case "$(cat "$FM_HOME/engine/1")" in *'already handled once'*) fail "a new note was called already handled" ;; esac
+pass "an owed note is raised again, and the captain's words settle it"
+
 new_home note-told
 echo captain > "$FM_HOME/stub-mode"
 leave_note
@@ -346,6 +366,19 @@ assert_contains "$(cat "$S/inbox/.replies/$note")" 'I answered this myself' "a r
 [ -f "$S/inbox/handled/$note.note" ] || fail "a note with a reply was not acknowledged"
 assert_contains "$(cat "$FM_HOME/page.log")" 'The fix is ready for review' "words the reply lacks are still sent"
 pass "a note that already has its reply is not answered twice"
+
+new_home note-stubbed
+echo captain > "$FM_HOME/stub-mode"
+leave_note
+bash "$ROOT/bin/fm-inbox.sh" reply --more-coming "$note" 'routing to the team' >/dev/null \
+  || fail "stub reply failed"
+dispatcher once || fail "a pass with a stubbed note failed"
+assert_contains "$(cat "$S/inbox/.replies/$note.r2")" 'The fix is ready for review' \
+  "the decision's answer is published over the stub"
+[ ! -f "$S/inbox/.replies/$note.owed" ] || fail "publishing over the stub settles the owed answer"
+[ -f "$S/inbox/handled/$note.note" ] || fail "the answered note was not acknowledged"
+[ ! -s "$FM_HOME/page.log" ] || fail "an answer the reply already gives was sent as news too"
+pass "a stubbed note is answered by publishing over the stub"
 
 new_home note-failed
 leave_note

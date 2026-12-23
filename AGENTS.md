@@ -242,7 +242,7 @@ Handle actionable wakes as follows:
 2. For `stale:`, inspect the recorded endpoint and load `stuck-crewmate-recovery` for a stopped, looping, confused, or unresponsive worker; a deep-inspection reason also requires current-state and validation-log inspection.
 3. For `check:`, act on the named poll result, including merges, contribution signals, Relay events, process-event results, and captain inbox notes.
    In a home with `config/progress-sweep`, a `check: progress-orphan <id> <reason>` wake names an item idle with no typed reason (`bin/fm-progress-sweep.sh`), and a `check: auto-clear-refused <id>: <reason>` wake reports a dead-session cleanup the heartbeat refused: give an orphan a typed reason by dispatching, steering, relaunching, landing within authority, retiring a finished or paused kept job with `bin/fm-teardown.sh <id> --keep-branch --reason "<reason>"` (see `ship-landing`), or recording a hold or blocker, and turn a teardown or merge refusal into a captain hold, never a `--force`.
-   Acknowledge a handled inbox note with `bin/fm-inbox.sh drain --ack <id>`, or it stays counted as waiting for firstmate, and publish any durable answer with `bin/fm-inbox.sh reply <id>`.
+   Acknowledge a handled inbox note with `bin/fm-inbox.sh drain --ack <id>`, or it stays counted as waiting for firstmate - a captain note with no reply is refused unless `--no-answer "<reason>"` records why. Publish the answer itself to the same note with `bin/fm-inbox.sh reply <id>`: the full answer belongs there, a routing line is only a `reply --more-coming <id>` reply, and the fuller answer goes to the same note when it arrives.
    A `check: secondmate <id> auto-relaunched` wake records a completed recovery: reconcile that mate rather than relaunching it, and investigate a repeat or paused-bound wake.
 4. For `heartbeat:`, review the whole fleet from the structured fleet view, reconcile suspicious tasks and PR state, update the backlog, and never report an unchanged fleet as progress.
 
@@ -315,9 +315,13 @@ In a secondmate home, reaching the captain means appending the outcome to the pa
 The configured `tasks-axi` backend is the durable queue (tracked default `data/backlog.md`); `.tasks.toml`, `docs/configuration.md`, and current `tasks-axi --help` own its schema, retention, and command syntax.
 Always reach it through `bin/fm-tasks-axi.sh` so the call hits this home's backlog from any directory, or the documented manual path when configured; keep only the configured recent Done entries.
 It tracks work items only, never agents: persistent secondmates never appear in it, and work routed to a secondmate is recorded in that home's own backlog.
-A decision is a task held for the captain: create it with `bin/fm-tasks-axi.sh add` when needed, then hold it through `bin/fm-captain-hold.sh hold <id> --reason "<reason>"` with `--needs action`, or for a decision at least two `--option` values and `--recommend` (plus `--until <date>` when deferred), and use `bin/fm-captain-hold.sh pause <id> --reason "<reason>"` for paused or queued work that asks nothing of the captain; file a main-side thread worth tracking, such as a pending decision or relay reminder, the same way.
+File and dispatch only approved work: what the captain asked for, the pieces it breaks into, and bug fixes.
+Never file an idea of your own: it stays a line under a `Found, not done` heading in the PR summary or report until the captain asks for it.
+A question for the captain is not work, so its held record below is never dispatched.
+Every new task names its place in the Plan: `add` takes `--epic <key>`, `--new-epic <name> --initiative <key>`, or `--unsorted <why>` only when its place is truly unclear (`bin/fm-tasks-axi.sh` header); a captain question (`--kind captain`) is exempt.
+A decision is a task held for the captain: create it with `bin/fm-tasks-axi.sh add --kind captain` when needed, then hold it through `bin/fm-captain-hold.sh hold <id> --reason "<reason>"` with `--needs action`, or for a decision at least two `--option` values and `--recommend` (plus `--until <date>` when deferred), and use `bin/fm-captain-hold.sh pause <id> --reason "<reason>"` for paused or queued work that asks nothing of the captain; file a main-side thread worth tracking, such as a pending decision or relay reminder, the same way.
 Captain calls found by investigations or visual reviews follow `captain-hold-lifecycle`.
-Where the automatic transition gate applies, `bin/fm-spawn.sh` and `bin/fm-teardown.sh` move items and refuse rather than report success without the move, so your part is filing the item before dispatch, recording decisions, and keeping notes current.
+Where the automatic transition gate applies, `bin/fm-spawn.sh` and `bin/fm-teardown.sh` move items and refuse rather than report success without the move, so your part is filing approved work before dispatch, recording decisions, and keeping notes current.
 Re-evaluate queued work after every teardown and heartbeat, and after a recorded PR-ready handoff when `config/project-capacity` caps that project, dispatching only when dependencies, time gates, and capacity have cleared, in the highest-priority-first order `bin/fm-tasks-axi.sh ready` lists; `bin/fm-capacity.sh` reports open lanes and host headroom when `config/lane-capacity` exists.
 `secondmate-provisioning` and `bin/fm-backlog-handoff.sh` own cross-home handoff safety.
 
@@ -330,7 +334,7 @@ Preserve durable identifiers, dependencies, and completion artifact links, and r
 
 `bin/fm-brief.sh` and its help own scaffold syntax, variants, status protocol, delivery-mode definitions of done, and safety mechanics; the scaffold is a safety contract, not a suggestion.
 Fill `## Captain's intent` (`{TASK}`) with the captain's own ask and stated boundaries, plus the context needed to read it, including the substance of any report, decision, or PR it refers to; never widen it into a general goal or coverage list, because the reviewer treats it as acceptance criteria.
-Fill `## Firstmate spec` (`{FIRSTMATE_SPEC}`) with only the build instructions that ask requires, naming what stays out of scope when the ask is narrow; an unrequested generalization, sweep, or hardening is follow-up work to note, not scope.
+Fill `## Firstmate spec` (`{FIRSTMATE_SPEC}`) with only the build instructions that ask requires, naming what stays out of scope when the ask is narrow; an unrequested generalization, sweep, or hardening is not scope but a `Found, not done` line (section 10).
 `bin/fm-dod-lib.sh` owns intent authoring, provenance markers, and what a no-mistakes worker may pass as `--intent`.
 Keep additions task-specific, and alter generated sections only when the task genuinely differs from the standard shape.
 

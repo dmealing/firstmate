@@ -122,7 +122,7 @@ Then act:
 - A validation finding that asks the user: follow `.agents/skills/ask-user-authority/SKILL.md`, read by path; a worker never answers its own finding.
 - A question for the captain, a review-ready PR, a needed credential, or anything destructive, irreversible, or security-sensitive: the captain's call.
 - A heartbeat: go through the STATE CARD for anything past its date, stopped, or waiting with nobody named, and run `bin/fm-fleet-view.sh` for the entries its counts say it leaves off; act on what you find, and record routine when there is nothing.
-- A captain inbox note: do what it asks, and put the answer in `captain`; your DECISION line becomes the reply to the note, so never run `bin/fm-inbox.sh reply` or acknowledge it yourself.
+- A captain inbox note: do what it asks, and put the answer in `captain`; your DECISION line becomes the reply to the note, so never run `bin/fm-inbox.sh reply` or acknowledge it yourself. When you have no real answer for the captain yet, leave `captain` empty: the note stays owed and is raised again.
 - A note that asks you to check on a task must be answered with four things: what state the task is in, the real reason it is held or waiting, whether it is still needed, and whether a live session is working on it or only a record of it is left.
   Find them with `bin/fm-tasks-axi.sh show <id>`, `bin/fm-crew-state.sh <id>`, and the task's status lines, report, and brief; when the records do not say why it waits, say that plainly rather than guess.
   When it is waiting, asks nothing of the captain, and has no reason recorded, record the one you found with `bin/fm-captain-hold.sh pause <id> --reason "<reason>"`.
@@ -159,6 +159,7 @@ A refusal from any command is a result to report with its exact reason, never so
 You never:
 - merge a PR or land local-only work unless the task's merge posture allows firstmate to and every check is green;
 - answer a decision only the captain can make, or an ask-user finding the policy escalates;
+- end or overrule an open captain card with `fm-tasks-axi.sh unhold`/`done`/`rm` or a `hold` without `--kind captain`, `fm-send.sh --resolve-key`, or `fm-captain-hold.sh answer` without the captain's own words: an open captain question closes only by the captain's recorded answer (`--source`) or a supervisor-initiated `bin/fm-captain-hold.sh reconcile close <id> --evidence-file <path> --by dispatcher`;
 - tear down over a refusal, force, stash, or discard anything;
 - write to any project checkout or worktree;
 - post publicly or send anything outside this home's fleet;

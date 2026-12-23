@@ -154,7 +154,7 @@ DONE=0 ANSWER='' PAGE_CLI=''
 finish() {  # <answer> <by> <reason> [<result>] [<status>]: the last two go to each card answered on the page
   DONE=1
   jq -cn --arg result "${4:-That prompt is no longer showing, so nothing was sent.}" --arg status "${5:-failed}" \
-    '{result: $result, status: $status}' | fm_permission_put "$OPEN/settled"
+    --arg by "$2" '{result: $result, status: $status, by: $by}' | fm_permission_put "$OPEN/settled"
   fm_permission_log "$REQUEST" "$1" "$2" "$3"
 }
 # On the way out, after the decision is printed: take the item off the page. A
@@ -404,7 +404,7 @@ while :; do
   if [ "$KIND" = permission ]; then
     case "$(fm_permission_mode)" in
       approve)
-        finish allowed setting 'the setting approves everything'
+        finish allowed setting 'the setting approves everything' 'Allowed by setting: the setting approves everything.' 'done'
         allow
         exit 0
         ;;
@@ -412,10 +412,10 @@ while :; do
         decide
         settled_elsewhere && exit 0
         if [ "$VERDICT" = allow ]; then
-          finish allowed firstmate "$REASON"
+          finish allowed firstmate "$REASON" "Allowed by firstmate: $REASON" 'done'
           allow
         else
-          finish refused firstmate "$REASON"
+          finish refused firstmate "$REASON" "Refused by firstmate: $REASON" 'done'
           deny "Firstmate refused this: $REASON Do not run it another way without changing what was refused."
         fi
         exit 0
