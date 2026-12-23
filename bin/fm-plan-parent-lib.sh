@@ -75,12 +75,12 @@ fm_plan_record() {  # <label> <id> <title> <kind> <place-flag> <value> [--initia
   fi
   out=$(
     case "$1" in
-      --parent) work-axi move "$id" --parent "$2" ;;
-      --new-epic)
+      (--parent) work-axi move "$id" --parent "$2" ;;
+      (--new-epic)
         work-axi add epic "$id-epic" --parent "$4" --name "$2" --home "$label" --by firstmate \
           && work-axi move "$id" --parent "$id-epic"
         ;;
-      --unsorted) work-axi note "$id" "Unsorted: $2" --by firstmate ;;
+      (--unsorted) work-axi note "$id" "Unsorted: $2" --by firstmate ;;
     esac 2>&1
   ) && return 0
   printf '%s\n' "$out" >&2
