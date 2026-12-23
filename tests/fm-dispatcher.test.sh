@@ -514,10 +514,11 @@ pass "a question the conversation held itself is not held twice"
 asking_home asks-same-origin
 hold hold look-pick --title "Which look" --reason "Which look?" --repo demo --origin alpha --needs decision --option "Dark => a" --option "Light => b" --recommend Dark >/dev/null || fail "hold failed"
 : > "$FM_HOME/page.log"
-dispatcher once || fail "a pass whose question is already open failed"
-asked_once look-pick
-assert_contains "$(journal)" 'already asked: look-pick' "the journal does not say it was already asked"
-pass "a question someone else already asked from the same origin is not asked again"
+dispatcher once || fail "a pass whose origin already has a question failed"
+is "$(grep -c 'Captain hold origin: alpha' "$FM_HOME/data/backlog.md")" 2 "questions on the origin's card"
+hold open look-pick || fail "the first question of the origin was closed"
+[ -z "$(ls "$S/dispatch/outbox" 2>/dev/null)" ] || fail "the second question is still waiting"
+pass "a further question from the same origin joins its card"
 
 asking_home asks-retry alpha
 rows add alpha "Build the look" --kind ship --repo demo >/dev/null || fail "could not add alpha"

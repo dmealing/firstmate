@@ -23,7 +23,7 @@
 #   fm-captain-hold.sh hold <task-id> --reason <reason> \
 #     [--title <title>] [--repo <repo>] [--origin <origin-id>] [--until YYYY-MM-DD] \
 #     [--needs decision|action] [--option <text>]... [--recommend <text>] [--new-question] \
-#     [--document <type>:<label>=<path-or-url>]... [--separate-question] [--check]
+#     [--document <type>:<label>=<path-or-url>]... [--check]
 #   fm-captain-hold.sh mask   (text on stdin; unattachable local paths and pictures replaced)
 #   fm-captain-hold.sh ready <task-id>
 #   fm-captain-hold.sh answer <task-id> --decision-file <path> [--release]
@@ -104,8 +104,8 @@
 # consequences, or recommendation is refused unless that file is attached with
 # `--document` (folders cannot be attached and are always refused). Put the
 # question itself in `--reason`, and when there are several questions run `hold`
-# once per question with its own task id, options, and recommendation, adding
-# `--separate-question` when they share an origin. Repeating an already-open
+# once per question with its own task id, options, and recommendation, giving
+# every question of one topic the same `--origin`. Repeating an already-open
 # captain hold keeps working without those flags, and with neither flag file
 # present behaviour is unchanged.
 # With config/quarterdeck (or legacy config/attention-ledger) present, holding
@@ -114,11 +114,9 @@
 # `--new-question` says this is a genuinely new question; this keeps a sweep
 # from re-marking an answered call. The same flag file publishes the hold to
 # Quarterdeck after it is recorded (docs/quarterdeck.md owns that contract).
-# One question gets one card: a new captain hold with `--origin` exits 3 without
-# writing while another open captain call records the same origin, and names that
-# call as `already asked: <task>`; the check and the write share one lock.
-# `--separate-question` says this is a genuinely different question. Only the
-# recorded origins are compared, never the words.
+# One topic is one card: open captain calls that record the same `--origin` share
+# a card, so a further question from that origin joins it. Holding a task id that
+# is already held updates that question. Words are never compared.
 # `--check` stops after the checks that need no backlog, including picture names
 # and, when Quarterdeck is on, the new-hold decision and local-path rules, and
 # writes nothing.
@@ -444,14 +442,12 @@ CAPTAIN_CONTROL_LOCK=
 CAPTAIN_CONTROL_LOCK_HELD=0
 CAPTAIN_ARCHIVE_LOCK=
 CAPTAIN_ARCHIVE_LOCK_HELD=0
-CAPTAIN_ORIGIN_LOCK=
 captain_hold_cleanup() {
   if [ "$CAPTAIN_ARCHIVE_LOCK_HELD" = 1 ]; then
     rm -f -- "$CAPTAIN_ARCHIVE_LOCK" || true
     CAPTAIN_ARCHIVE_LOCK_HELD=0
     CAPTAIN_ARCHIVE_LOCK=
   fi
-  release_origin_lock
   if [ "$CAPTAIN_META_LOCK_HELD" = 1 ]; then
     fm_lock_release "$CAPTAIN_META_LOCK" || true
     CAPTAIN_META_LOCK_HELD=0
@@ -490,17 +486,6 @@ validate_one_line() {  # <label> <value>
   case "$value" in
     *$'\n'*|*$'\r'*) fail "$label must be one line" ;;
   esac
-}
-
-# One lock for every new hold that declares an origin, so two of them cannot both
-# find no other question. Taken before a task's control lock, never after it.
-acquire_origin_lock() {
-  fm_lock_acquire_wait "$STATE/.hold-origin.lock"
-  CAPTAIN_ORIGIN_LOCK="$STATE/.hold-origin.lock"
-}
-release_origin_lock() {
-  [ -z "$CAPTAIN_ORIGIN_LOCK" ] || fm_lock_release "$CAPTAIN_ORIGIN_LOCK" || true
-  CAPTAIN_ORIGIN_LOCK=
 }
 
 acquire_task_control_lock() {  # <task-id>
@@ -1663,7 +1648,7 @@ hold_shape_missing() {  # <needs> <options-json> <recommend>
 }
 
 hold_guidance_example() {  # <task-id>
-  printf "Put the question itself in --reason, attach any local file with --document '<type>:<label>=<path>', and when there are several questions run hold once per question with its own task id, options, and recommendation, adding --separate-question when they share an origin. Example: bin/fm-captain-hold.sh hold %s --title '<title>' --reason '<question>' --option '<choice> => <consequence>' --option '<choice> => <consequence>' --recommend '<choice>' --separate-question" "$1"
+  printf "Put the question itself in --reason, attach any local file with --document '<type>:<label>=<path>', and when there are several questions run hold once per question with its own task id, options, and recommendation, giving every question of one topic the same --origin so they share one card. Example: bin/fm-captain-hold.sh hold %s --title '<title>' --reason '<question>' --option '<choice> => <consequence>' --option '<choice> => <consequence>' --recommend '<choice>' --origin <origin-id>" "$1"
 }
 
 # Refuse a new captain hold under Quarterdeck when it does not declare what it
@@ -1800,29 +1785,6 @@ refuse_unattached_pictures() {  # <pictures> <documents-json-or-empty> <kept-doc
 If you mean only the name and not the picture, reword the question without the file name."
 }
 
-# Refuse a second open question from <origin>, naming the first.
-refuse_same_origin() {  # <origin-identity> <task-id>
-  local records other task key=''
-  records=$(FM_HOME="$FM_HOME" FM_STATE_OVERRIDE="$STATE" FM_DATA_OVERRIDE="$DATA" FM_CONFIG_OVERRIDE="$CONFIG" \
-    "$SCRIPT_DIR/fm-fleet-snapshot.sh" --contribution-input 2>/dev/null) \
-    || fail "could not read the open captain calls to check for one from $1"
-  other=$(jq -c --arg o "$1" --arg id "$2" '[.backlog.records[] | select(.structured == true)
-        | select(.hold_kind == "captain" and .state != "done" and .id != $id)
-        | select(any(.body_lines[]?; . == "Captain hold origin: " + $o))][0] // empty' <<<"$records") \
-    || fail "could not read the open captain calls to check for one from $1"
-  [ -n "$other" ] || return 0
-  task=$(jq -r .id <<<"$other")
-  if quarterdeck_enabled; then
-    # shellcheck disable=SC1091 # Linted on its own; sourced in a subshell so non-Quarterdeck calls skip it.
-    key=$( . "$SCRIPT_DIR/fm-quarterdeck-lib.sh"
-      home=$(fm_quarterdeck_home_id "$FM_HOME" "$CONFIG") && generation=$(fm_quarterdeck_call_generation "$STATE" "$other") \
-        && fm_quarterdeck_key "$home" "$task" "$generation") || key=''
-  fi
-  printf 'fm-captain-hold: already asked: %s%s is an open captain call from the same origin %s. Add to it instead: repeat its hold with the fuller question. Pass --separate-question only for a genuinely different question.\n' \
-    "$task" "${key:+ ($key)}" "$1" >&2
-  exit 3
-}
-
 # Print one --document value with its file as an absolute path, or refuse it.
 resolved_document() {  # <type:label=source>
   local value=$1 type label source dir data
@@ -1857,7 +1819,7 @@ command_hold() {
   local id=${1:-} title='' reason='' repo='' origin='' until='' show state existing_title body='' hold_kind hold_set occurrence
   local existing_hold_kind='' existing_held='' preserve_hold_set=0 stored_reason original_body='' hold_status=0
   local needs='' new_question=0 options_given=0 options_json='' consequences_json='' option recorded recommend=''
-  local documents_json='' kept_documents='' document pictures='' all_text='' separate=0 check=0 header
+  local documents_json='' kept_documents='' document pictures='' all_text='' check=0 header
   local -a options=() documents=() asked=("$@")
   [ "$#" -ge 1 ] || { usage >&2; exit 2; }
   shift
@@ -1878,7 +1840,7 @@ command_hold() {
         ! is_blank "$recommend" || fail "--recommend must not be blank"
         ;;
       --new-question) new_question=1 ;;
-      --separate-question) separate=1 ;;
+      --separate-question) ;; # Retired: older callers may still pass it.
       --check) check=1 ;;
       *) usage >&2; exit 2 ;;
     esac
@@ -1939,9 +1901,11 @@ command_hold() {
     fi
     return 0
   fi
-  [ -z "$origin" ] || acquire_origin_lock
   acquire_task_control_lock "$id"
   require_tasks_axi
+  if [ -n "$origin" ]; then
+    origin=$(task_identity "$origin") || exit $?
+  fi
   if task_show "$id"; then
     show=$TASK_SHOW_OUTPUT
     state=$(show_field "$show" state)
@@ -1959,9 +1923,6 @@ command_hold() {
 $(local_pictures "$(sed -nE 's/^Captain hold (options|consequences): //p' <<<"$header")")"
       [ -n "$recommend" ] || pictures="$pictures
 $(local_pictures "$(sed -n 's/^Recommendation: //p' <<<"$header")")"
-    elif [ -n "$origin" ] && [ "$separate" = 0 ]; then
-      origin=$(task_identity "$origin") || exit $?
-      refuse_same_origin "$origin" "$id"
     fi
     refuse_unattached_pictures "$pictures" "$documents_json" "$kept_documents" "${asked[@]}"
     if [ "$existing_hold_kind" != captain ] && [ "$new_question" = 0 ] && quarterdeck_enabled \
@@ -1979,10 +1940,6 @@ $(local_pictures "$(sed -n 's/^Recommendation: //p' <<<"$header")")"
     fi
   else
     refuse_unattached_pictures "$pictures" "$documents_json" '' "${asked[@]}"
-    if [ -n "$origin" ] && [ "$separate" = 0 ]; then
-      origin=$(task_identity "$origin") || exit $?
-      refuse_same_origin "$origin" "$id"
-    fi
     if quarterdeck_enabled; then
       refuse_new_hold_shape "$id" "$needs" "$options_given" "$options_json" "$recommend"
       refuse_unattached_data_paths "$id" "$all_text" "$documents_json" ''
@@ -2048,7 +2005,6 @@ $(local_pictures "$(sed -n 's/^Recommendation: //p' <<<"$header")")"
   if [ -n "$origin" ]; then
     write_hold_origin "$id" "$(show_field "$show" body)" "$origin" || exit $?
   fi
-  release_origin_lock
   task_show_or_fail "$id" "task $id disappeared while recording what it needs"
   write_hold_shape "$id" "$(show_field "$show" body)" "$needs" "$options_given" "$options_json" \
     "$consequences_json" "$preserve_hold_set" "$recommend" "$documents_json" || exit $?

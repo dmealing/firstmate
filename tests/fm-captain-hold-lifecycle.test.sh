@@ -1284,28 +1284,25 @@ test_completion_keeps_an_armed_pr_identity_last() {
   pass "completion keeps an armed PR identity last in the task record"
 }
 
-# An open captain call per origin, however close together two askers come.
-test_one_origin_opens_one_question() {
-  local home rc_a rc_b a b open=0 id out
+# Every question of one origin joins it, however close together two askers come.
+test_questions_of_one_origin_all_open() {
+  local home a b id
   home=$(make_home one-origin)
   run_captain "$home" hold ask-a --title "Pick" --reason "Which?" --repo sample --origin same-origin >/dev/null 2>"$home/a.err" & a=$!
-  run_captain "$home" hold ask-b --title "Choose" --reason "Which one?" --repo sample --origin same-origin >/dev/null 2>"$home/b.err" & b=$!
-  rc_a=0; wait "$a" || rc_a=$?
-  rc_b=0; wait "$b" || rc_b=$?
-  case "$rc_a:$rc_b" in 0:3|3:0) ;; *) fail "expected one hold and one refusal, got $rc_a:$rc_b: $(cat "$home/a.err" "$home/b.err")" ;; esac
-  for id in ask-a ask-b; do
-    if run_captain "$home" open "$id" >/dev/null 2>&1; then open=$((open + 1)); out=$id; fi
+  run_captain "$home" hold ask-b --title "Choose" --reason "When?" --repo sample --origin same-origin >/dev/null 2>"$home/b.err" & b=$!
+  wait "$a" || fail "the first question was refused: $(cat "$home/a.err")"
+  wait "$b" || fail "the second question was refused: $(cat "$home/b.err")"
+  run_captain "$home" hold ask-a --reason "Which, and why?" --origin same-origin >/dev/null \
+    || fail "an open question could not be updated"
+  run_captain "$home" hold ask-c --title "Other" --reason "Where?" --repo sample --origin same-origin --separate-question >/dev/null \
+    || fail "the retired flag of an older caller was refused"
+  for id in ask-a ask-b ask-c; do
+    run_captain "$home" open "$id" >/dev/null || fail "$id is not open"
+    assert_equals 1 "$(tasks_in "$home" show "$id" --full | grep -o 'Captain hold origin: same-origin' | wc -l | tr -d ' ')" \
+      "$id does not record its origin once"
   done
-  assert_equals 1 "$open" "one origin opened more or fewer than one question"
-  assert_contains "$(cat "$home/a.err" "$home/b.err")" "already asked: $out " "the refusal does not name the open call"
-  run_captain "$home" hold "$out" --reason "Which, and why?" --origin same-origin >/dev/null \
-    || fail "the open call could not be added to"
-  run_captain "$home" hold ask-c --title "Other" --reason "When?" --repo sample --origin same-origin --separate-question >/dev/null \
-    || fail "a separate question was refused"
-  run_captain "$home" hold ask-d --title "Elsewhere" --reason "Which?" --repo sample --origin other-origin >/dev/null \
-    || fail "a question from another origin was refused"
-  for id in "$out" ask-c ask-d; do run_captain "$home" open "$id" >/dev/null || fail "$id is not open"; done
-  pass "one origin opens one question unless told it is a separate one"
+  assert_not_contains "$(run_captain "$home" --help)" "--separate-question" "the help still offers the retired flag"
+  pass "every question of one origin opens and joins it"
 }
 
 test_completion_replaces_a_pair_recorded_after_pr() {
@@ -2946,7 +2943,7 @@ test_legitimate_holds_produce_no_divergence_signal
 test_verify_resolves_a_hold_migrated_to_beads_notes
 test_verify_resolves_a_hold_migrated_under_the_configured_prefix
 test_marker_noted_row_wins_over_a_prefix_namesake
-test_one_origin_opens_one_question
+test_questions_of_one_origin_all_open
 test_complete_accepts_a_migrated_inventory_on_beads
 test_verify_names_the_unresolvable_legacy_id_once
 test_verify_resolves_a_pre_collapse_key_through_its_derived_marker

@@ -48,6 +48,11 @@
 #            structured answer action, and snooze date, so the capture is
 #            self-contained. A notice carries its notice id, title, and body
 #            instead of a task and occurrence, so the intakes below skip it.
+#            An item published with a topic also carries topic and topicTitle.
+#            While other questions of a reported topic are on record but not
+#            reported, it looks once more after
+#            FM_QUARTERDECK_TOPIC_SETTLE_SECONDS (default 2), so one reply to a
+#            whole card is one capture, one wake, and one decision.
 # answers    Keyed answers for bin/fm-captain-hold.sh's one intake: a plain
 #            answer (an option, typed text, or Done) with the recorded close
 #            mode; the Backlog, Do it now, and Next answers as a release whose
@@ -61,7 +66,8 @@
 #            breaks in the captain's text become spaces.
 # reconciles One task id per "check if still open" answer, for the
 #            binding-verified reconcile-requests intake.
-# read       A plain summary of one captured result for the handler.
+# read       A plain summary of one captured result for the handler. It names
+#            the questions one card reply settled together.
 # terminal   Exit 0 only for the capture `poll` prints once the flag is gone.
 # silent     Exit 0 only for a capture that carries no items.
 # relisten   Exit 0: the runner keeps polling after a capture.
@@ -363,6 +369,8 @@ poll_triggers() {  # <page-json> <home-id>
     [ -n "$trigger" ] || continue
     jq -c --arg task "$FM_QUARTERDECK_KEY_TASK" --arg occ "$FM_QUARTERDECK_KEY_OCCURRENCE" \
       --arg trigger "$trigger" --arg mode "$(fm_quarterdeck_rec_get "$file" mode)" \
+      --arg topic "$(fm_quarterdeck_rec_get "$file" topic)" \
+      --arg topic_title "$(fm_quarterdeck_rec_get "$file" topic_title)" \
       --argjson recheck "$is_recheck" '
       {key, task:$task, title:(.title // ""), occurrence:($occ | tonumber), trigger:$trigger,
        mode:(if $mode == "release" then "release" else "done" end),
@@ -378,8 +386,25 @@ poll_triggers() {  # <page-json> <home-id>
        snoozedUntil:(if $trigger == "snooze" then ((.snoozedUntil // "") | sub("T.*$"; "")) else "" end),
        responseId:(if $recheck == 1 then ((._eventResponseId // .recheckRequestedAt // .responseId // .response.id // "") | tostring)
                    elif $trigger == "snooze" then ((._eventResponseId // .snoozedAt // .responseId // .response.id // "") | tostring)
-                   else ((._eventResponseId // .responseId // .response.id // .answeredAt // "") | tostring) end)}' <<<"$item"
+                   else ((._eventResponseId // .responseId // .response.id // .answeredAt // "") | tostring) end)}
+      + (if $topic == "" then {} else {topic:$topic, topicTitle:$topic_title} end)' <<<"$item"
   done < <(poll_entries "$json")
+}
+
+# True when a topic among the found items has a question on record that is not
+# among them, so the rest of one card reply may still be on its way.
+topic_incomplete() {  # <found-items>
+  local topics keys file topic
+  topics=$(jq -r 'select(.trigger == "answer") | .topic // empty' <<<"$1")
+  [ -n "$topics" ] || return 1
+  keys=$(jq -r '.key' <<<"$1")
+  for file in "$(fm_quarterdeck_items_dir "$STATE")"/*.rec; do
+    topic=$(fm_quarterdeck_rec_get "$file" topic)
+    if [ -n "$topic" ] && grep -Fxq -- "$topic" <<<"$topics"; then
+      grep -Fxq -- "$(fm_quarterdeck_rec_get "$file" key)" <<<"$keys" || return 0
+    fi
+  done
+  return 1
 }
 
 cmd_poll() {
@@ -424,7 +449,13 @@ cmd_poll() {
         found=$(poll_triggers "$json" "$home_id")
       fi
       if [ -n "$found" ]; then
-        jq -cs '{items:.}' <<<"$found"
+        if topic_incomplete "$found"; then
+          sleep "${FM_QUARTERDECK_TOPIC_SETTLE_SECONDS:-2}"
+          json=$(fm_run_timed 30 "$cli" list --session "$home_id" --status all --json 2>/dev/null) || json=''
+          found="$found
+$(poll_triggers "$json" "$home_id")"
+        fi
+        jq -cs '{items:(reduce .[] as $i ([]; if any(.[]; .key == $i.key) then . else . + [$i] end))}' <<<"$found"
         return 0
       fi
     fi
@@ -544,6 +575,8 @@ cmd_read() {
     + (if .action != "" then ", action \(.action)" else "" end)
     + (if .snoozedUntil != "" and .trigger == "snooze" then ", until \(.snoozedUntil)" else "" end)
     + (if .answer != "" then "\n  CAPTAIN ANSWER: \(.answer | gsub("[\\r\\n]+"; " "))" else "" end)' "$result"
+  jq -r '[.items[]? | select(.trigger == "answer" and (.topic // "") != "")] | group_by([.topic, .answer, .action])[] | select(length > 1)
+    | "ONE REPLY: tasks \(map(.task) | join(", ")) are one card about \(.[0].topicTitle) (origin \(.[0].topic)); make one decision for all of them."' "$result"
 }
 
 cmd_silent() {
@@ -696,16 +729,30 @@ $2"
 
 # Tell the main home about an applied answer that needs work, when this home is
 # closed and so cannot take it up itself.
-MAIN_UNTOLD=''
+MAIN_NOTES=''
 tell_main() {  # <item-json> <what-the-captain-did> [<extra-line>]
-  local task title
   fm_parent_channel_session_closed "$FM_HOME" || return 0
-  task=$(jq -r '.task' <<<"$1")
-  title=$(one_line "$(jq -r '.title // ""' <<<"$1")")
-  inbox_note "answer.$RESPONSE_ID.$FM_PARENT_CHANNEL_ID.$task" "$2
+  MAIN_NOTES="$MAIN_NOTES$(jq -c --arg response "$RESPONSE_ID" --arg text "$2" --arg extra "${3:-}" \
+    '{task, title:((.title // "") | gsub("[\\r\\n\\t]+"; " ")), topic:(.topic // ""), topicTitle:(.topicTitle // ""),
+      response:$response, text:$text, extra:$extra}' <<<"$1")
+"
+}
 
-Task: $task${title:+ - $title}${3:+
-$3}" || MAIN_UNTOLD=1
+# Send the collected notes: one per reply, so the questions of one topic that
+# got the same words arrive as one note.
+send_main_notes() {
+  local group rc=0
+  while IFS= read -r group; do
+    [ -n "$group" ] || continue
+    inbox_note "answer.$(jq -r '.[0].response' <<<"$group").$FM_PARENT_CHANNEL_ID.$(jq -r '.[0].task' <<<"$group")" \
+      "$(jq -r '.[0].text + "\n\n"
+        + (if length > 1 then "This one reply covers \(length) questions about \(.[0].topicTitle), so it needs one decision.\n" else "" end)
+        + (map("Task: " + .task + (if .title == "" then "" else " - " + .title end)
+            + (if .extra == "" then "" else "\n" + .extra end)) | join("\n"))' <<<"$group")" || rc=1
+  done < <(jq -cs 'reduce .[] as $n ([];
+      (map(.[0].topic != "" and .[0].topic == $n.topic and .[0].text == $n.text) | index(true)) as $at
+      | if $at == null then . + [[$n]] else .[$at] += [$n] end) | .[]' <<<"$MAIN_NOTES")
+  return "$rc"
 }
 
 # True for an answer that leaves work to do once it is recorded.
@@ -1059,7 +1106,7 @@ cmd_autohandle() {
       answer:*) apply_answer "$sid" "$seq" "$item" ;;
     esac
   done < <(result_items "$result")
-  [ -z "$MAIN_UNTOLD" ] || die "the answer is recorded, but the main home could not be told; this capture stays unacknowledged"
+  send_main_notes || die "the answer is recorded, but the main home could not be told; this capture stays unacknowledged"
   home_env "$SCRIPT_DIR/fm-procevent.sh" handled "$sid" "$seq" >/dev/null
 }
 

@@ -105,6 +105,7 @@ case "$cmd ${1:-}" in
     case "$caps" in *" snooze "*) printf '  --snoozed-until <v>  date\n' ;; esac
     case "$caps" in *" documents "*) printf '  --document <v>  <type>:<label>=<path or URL>\n' ;; esac
     case "$caps" in *" raised-at "*) printf '  --raised-at <v>  ISO-8601 timestamp\n' ;; esac
+    case "$caps" in *" topic "*) printf '  --topic <v>  group\n  --topic-title <v>  group title\n' ;; esac
     exit 0 ;;
   "wait --help") case "$caps" in *" wait "*) exit 0 ;; *) exit 2 ;; esac ;;
   "ack --help")
@@ -143,6 +144,10 @@ case "$cmd" in
         --raised-at)
           case "$caps" in *" raised-at "*) ;; *) echo "unknown flag --raised-at" >&2; exit 2 ;; esac
           item=$(jq -c --arg v "$2" '.raisedAt = $v' <<<"$item"); shift 2 ;;
+        --topic|--topic-title)
+          case "$caps" in *" topic "*) ;; *) echo "unknown flag $1" >&2; exit 2 ;; esac
+          f=topic; [ "$1" = --topic ] || f=topicTitle
+          item=$(jq -c --arg f "$f" --arg v "$2" '.[$f] = $v' <<<"$item"); shift 2 ;;
         --kind|--session|--label|--title)
           f=${1#--}; [ "$f" = label ] && f=sessionLabel
           item=$(jq -c --arg f "$f" --arg v "$2" '.[$f] = $v' <<<"$item"); shift 2 ;;
@@ -168,6 +173,15 @@ case "$cmd" in
     if [ -n "${FAKE_QUARTERDECK_ARRIVES_IN_WAIT:-}" ] && ! grep -q '^wait --session ' "$log"; then
       printf '{"count":0,"total":0,"items":[]}\n'
       exit 0
+    fi
+    # FAKE_QUARTERDECK_LATE=<key>=<answer> is an answer that lands after the first list.
+    if [ -n "${FAKE_QUARTERDECK_LATE:-}" ]; then
+      if [ -e "$store.listed" ]; then
+        late=$FAKE_QUARTERDECK_LATE
+        FAKE_QUARTERDECK_LATE='' "$0" answer "${late%%=*}" "${late#*=}"
+      else
+        : > "$store.listed"
+      fi
     fi
     jq -c --arg s "$session" --arg st "$status" '
       (now | strftime("%Y-%m-%d")) as $today
@@ -1600,6 +1614,76 @@ close_home() {  # <home>: prints the main home
 
 # Answers to a closed home are recorded there, queue nothing that would start
 # its session, and reach the main home only when they leave work to do.
+hold_question_of() {  # <home> <task> <origin>
+  captain "$1" hold "$2" --title "Title of $2" --reason "captain must decide $2" --repo sample --origin "$3" \
+    --option yes --option no --recommend yes >/dev/null || fail "could not hold $2 for $3"
+}
+
+topic_of() {  # <home> <task>
+  jq -r '(.topic // "none") + "|" + (.topicTitle // "none")' <<<"$(page_item "$1" "fm:testhome:$2:1:$STAMP")"
+}
+
+test_questions_of_one_origin_share_a_topic() {
+  local home before
+  home=$(page_home topic)
+  (cd "$home" && tasks-axi add big-review "Design review" --kind scout --repo sample) >/dev/null || fail "could not add big-review"
+  # A page without topics still gets every question, as a card of its own.
+  hold_question_of "$home" rev-a big-review
+  hold_question_of "$home" rev-b big-review
+  hold_question_of "$home" lost-a gone-review
+  captain "$home" hold alone --title "Alone" --reason "Which?" --repo sample --option yes --option no --recommend yes >/dev/null || fail "hold failed"
+  assert_equals "none|none" "$(topic_of "$home" rev-a)" "a page without topics was sent one"
+  assert_not_contains "$(cat "$home/page.log")" "--topic" "an undeclared flag was passed"
+
+  # Once the page offers topics, sync regroups what is open and keeps the rest.
+  page_cli "$home" answer "fm:testhome:rev-b:1:$STAMP" "yes"
+  before=$(jq -cS 'map(del(.topic, .topicTitle)) | sort_by(.key)' "$home/page.json")
+  export FAKE_QUARTERDECK_CAPS=topic
+  quarterdeck "$home" sync || fail "sync failed"
+  assert_equals "big-review|Design review" "$(topic_of "$home" rev-a)" "the first question lost its topic"
+  assert_equals "big-review|Design review" "$(topic_of "$home" rev-b)" "the second question is not on the same card"
+  assert_equals "gone-review|Title of lost-a" "$(topic_of "$home" lost-a)" "an origin without a backlog item lost its title"
+  assert_equals "none|none" "$(topic_of "$home" alone)" "a question without an origin was given a topic"
+  assert_equals "$before" "$(jq -cS 'map(del(.topic, .topicTitle)) | sort_by(.key)' "$home/page.json")" "regrouping changed an open item"
+  : > "$home/page.log"
+  quarterdeck "$home" sync || fail "a repeated sync failed"
+  assert_not_contains "$(cat "$home/page.log")" "add fm:" "a repeated sync republished an unchanged item"
+
+  # The card keeps its title after its first question is answered.
+  hold_question_of "$home" lost-b gone-review
+  printf 'no\n' > "$home/answer.txt"
+  captain "$home" answer lost-a --decision-file "$home/answer.txt" >/dev/null || fail "answer failed"
+  hold_question_of "$home" lost-c gone-review
+  quarterdeck "$home" sync || fail "sync failed"
+  assert_equals "gone-review|Title of lost-a" "$(topic_of "$home" lost-b)" "the card was renamed while a question was open"
+  assert_equals "gone-review|Title of lost-a" "$(topic_of "$home" lost-c)" "a later question renamed the card"
+  export FAKE_QUARTERDECK_CAPS=""
+  pass "questions of one origin share a topic, and sync regroups the open ones without changing them"
+}
+
+test_one_reply_to_a_topic_is_one_wake() {
+  local home task capture out
+  home=$(page_home topic-reply)
+  export FAKE_QUARTERDECK_CAPS=topic
+  for task in rev-a rev-b rev-c; do hold_question_of "$home" "$task" big-review; done
+  page_cli "$home" answer "fm:testhome:rev-a:1:$STAMP" "rethink all of it"
+  page_cli "$home" answer "fm:testhome:rev-b:1:$STAMP" "rethink all of it"
+  rm -f -- "$home/state/.wake-queue"
+  arm_listener "$home"
+  # The third answer of the same reply lands after the listener's first look.
+  FAKE_QUARTERDECK_LATE="fm:testhome:rev-c:1:$STAMP=rethink all of it" FM_QUARTERDECK_TOPIC_SETTLE_SECONDS=0 \
+    run_listener_once "$home" quarterdeck-testhome >/dev/null
+  export FAKE_QUARTERDECK_CAPS=""
+  for task in rev-a rev-b rev-c; do
+    assert_contains "$(tasks_in "$home" show "$task" --full)" "Answer: rethink all of it" "$task did not close with the reply"
+  done
+  assert_equals 1 "$(grep -c 'procevent quarterdeck' "$home/state/.wake-queue")" "one reply woke firstmate more than once"
+  capture=$(find "$home/state" -type f -name '*.result' | head -n 1)
+  out=$("$ROOT/bin/fm-procevent-quarterdeck.sh" read "$capture") || fail "the capture could not be read"
+  assert_contains "$out" "ONE REPLY: tasks rev-a, rev-b, rev-c are one card" "the handler is not told it is one decision: $out"
+  pass "one reply to a topic closes each question and wakes firstmate once"
+}
+
 test_answers_to_a_closed_home_are_applied_without_its_session() {
   local home main task notes capture before
   home=$(page_home closed-home)
@@ -1607,6 +1691,10 @@ test_answers_to_a_closed_home_are_applied_without_its_session() {
   for task in now-a text-b later-c done-d; do
     captain "$home" hold "$task" --title "Title of $task" --reason "captain must decide $task" --repo sample \
       --needs decision --option yes --option no --recommend yes >/dev/null || fail "hold failed"
+  done
+  for task in topic-e topic-f; do
+    FAKE_QUARTERDECK_CAPS=topic hold_question_of "$home" "$task" big-review
+    page_cli "$home" answer "fm:testhome:$task:1:$STAMP" "rethink the whole design"
   done
   FAKE_QUARTERDECK_ACTION=now page_cli "$home" answer "fm:testhome:now-a:1:$STAMP" "Do it now"
   page_cli "$home" answer "fm:testhome:text-b:1:$STAMP" "use the blue one"
@@ -1625,6 +1713,9 @@ test_answers_to_a_closed_home_are_applied_without_its_session() {
   assert_contains "$notes" "second mate mate" "the main home is not told whose answer it is: $notes"
   assert_contains "$notes" "now-a - Title of now-a" "Do it now never reached the main home: $notes"
   assert_contains "$notes" "use the blue one" "free text never reached the main home: $notes"
+  assert_equals 1 "$(grep -o 'rethink the whole design' <<<"$notes" | wc -l | tr -d ' ')" "one reply to a topic became several notes: $notes"
+  assert_contains "$notes" "topic-e - Title of topic-e" "the topic's note lost its first question: $notes"
+  assert_contains "$notes" "topic-f - Title of topic-f" "the topic's note lost its second question: $notes"
   assert_not_contains "$notes" later-c "a backlog answer needs nobody: $notes"
   assert_not_contains "$notes" done-d "Done needs nobody: $notes"
   [ -f "$main/state/mate.idle-exit" ] || fail "applying an answer opened the closed home"
@@ -2134,7 +2225,7 @@ test_new_hold_requires_declaration_when_quarterdeck_flag_present() {
   assert_contains "$out" "--needs action" "refusal did not name --needs action: $out"
   assert_contains "$out" "--option" "refusal did not name --option: $out"
   assert_contains "$out" "--recommend" "refusal did not name --recommend: $out"
-  assert_contains "$out" "--separate-question" "refusal did not explain --separate-question: $out"
+  assert_contains "$out" "the same --origin" "refusal did not explain sharing a card: $out"
   assert_contains "$out" "fm-captain-hold.sh pause" "refusal did not point to pause: $out"
   if tasks_in "$home" show brand-new --full >/dev/null 2>&1; then
     fail "refused undeclared hold still created task brand-new"
@@ -2171,7 +2262,7 @@ test_new_hold_requires_declaration_when_quarterdeck_flag_present() {
   fi
   assert_contains "$out" "data/review-pack/report.md" "refusal did not name unattached file: $out"
   assert_contains "$out" "--document" "file refusal did not mention --document: $out"
-  assert_contains "$out" "--separate-question" "file refusal did not mention --separate-question: $out"
+  assert_contains "$out" "the same --origin" "file refusal did not explain sharing a card: $out"
   ! tasks_in "$home" show ref-file --full >/dev/null 2>&1 || fail "refused local-file hold created task"
   if out=$(captain "$home" hold ref-file --reason "See data/review-pack/report.md" --option A --option B --recommend A --check 2>&1); then
     fail "--check accepted unattached local file under data/: $out"
@@ -2199,10 +2290,10 @@ test_new_hold_requires_declaration_when_quarterdeck_flag_present() {
     --repo sample --option A --option B --recommend A \
     --document "markdown:Review report=$home/data/review-pack/report.md" >/dev/null \
     || fail "attached data/ file or non-existent path was refused"
-  # Multiple questions sharing an origin: one hold per question with --separate-question.
-  captain "$home" hold ref-file-q2 --title "Second question" --origin ref-file --separate-question \
+  # Several questions of one topic: one hold per question, all with the same origin.
+  captain "$home" hold ref-file-q2 --title "Second question" --origin ref-file \
     --reason "Second choice?" --repo sample --option X --option Y --recommend X >/dev/null \
-    || fail "second question with --separate-question was refused"
+    || fail "a second question of the topic was refused"
 
   # 2. Existing unheld open task without --needs or --option: refused before writing anything.
   (cd "$home" && tasks-axi add existing-work "Existing work" --kind ship --repo sample --body "Original work body.") >/dev/null \
@@ -2899,6 +2990,8 @@ test_a_declared_question_answered_on_the_page_reaches_the_session
 test_a_relayed_secondmate_question_stays_one_item
 test_wait_event_fields_take_precedence_and_bare_array_still_works
 test_list_read_recheck_and_later_use_per_response_ids
+test_questions_of_one_origin_share_a_topic
+test_one_reply_to_a_topic_is_one_wake
 test_raised_at_is_passed_when_supported_and_omitted_when_unsupported_or_unknown
 test_new_hold_requires_declaration_when_quarterdeck_flag_present
 test_pause_uses_parked_hold_and_never_publishes

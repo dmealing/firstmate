@@ -31,7 +31,10 @@
 # publish  Upsert the item for one task's current captain call, keyed
 #          fm:<home-id>:<task-id>:<occurrence>:<stamp>. A task that is not an open
 #          captain call publishes nothing. bin/fm-captain-hold.sh calls this
-#          after `hold`.
+#          after `hold`. When the page command declares `--topic`, a call that
+#          records an origin carries it as its topic, so one origin's questions
+#          share a card, titled with the origin task's title, or with the first
+#          question's when the origin has no backlog item.
 # settle   Retire every item this home published for <task-id> up to and
 #          including <occurrence>: an answered item not yet acknowledged is
 #          acknowledged first, then the item is resolved. bin/fm-captain-hold.sh
@@ -51,7 +54,9 @@
 #          captain call (an undecidable check leaves it alone), and, with
 #          `auto-recheck-days=N`, file one re-check request per aged call at
 #          most every N days, raising one `check: reconcile-request <id>`
-#          notification for each newly filed request.
+#          notification for each newly filed request. Run by hand, it also
+#          regroups the open calls by topic right after an update, keeping
+#          their age, answers, and drafts.
 # serve    Make sure exactly one machine-wide Quarterdeck server is up: adopt
 #          an active user service, start an installed one, reuse a healthy
 #          listener on the port, otherwise start the web command detached under
@@ -133,6 +138,7 @@ CAP_ACTIONS=0
 CAP_SNOOZE=0
 CAP_RAISED_AT=0
 CAP_DOCUMENT=0
+CAP_TOPIC=0
 STANDARD_ACTIONS='backlog someday recheck'
 
 home_identity() {
@@ -178,6 +184,7 @@ probe_capabilities() {
   case "$help" in *'--snoozed-until'*) CAP_SNOOZE=1 ;; esac
   case "$help" in *'--raised-at'*) CAP_RAISED_AT=1 ;; esac
   case "$help" in *'--document'*) CAP_DOCUMENT=1 ;; esac
+  case "$help" in *'--topic'*) CAP_TOPIC=1 ;; esac
 }
 
 lock_items() { fm_quarterdeck_lock "$STATE" || die "another Quarterdeck update is still running"; }
@@ -268,6 +275,27 @@ item_json() {  # <record-json> <result>
       }' <<<"$1"
 }
 
+# The origin a record's call was held for, which is its topic.
+record_topic() {  # <record-json>
+  jq -r '[.body_lines[]? | select(startswith("Captain hold origin: "))][0] // "" | sub("^Captain hold origin: "; "")' <<<"$1"
+}
+
+# The title of a topic: its task's title, else the one its questions already
+# carry, else its oldest open question's. Published titles are recorded, so the
+# card keeps its name when its task or its first question is gone.
+topic_title() {  # <topic>
+  local title file
+  title=$(jq -r --arg t "$1" '[.[] | select(.id == $t) | .title // empty][0] // ""' <<<"$ALL_RECORDS") || return 1
+  [ -z "$title" ] || { printf '%s\n' "$title"; return 0; }
+  for file in "$ITEMS_DIR"/*.rec; do
+    [ -f "$file" ] && [ "$(rec_get "$file" topic)" = "$1" ] || continue
+    title=$(rec_get "$file" topic_title)
+    [ -z "$title" ] || { printf '%s\n' "$title"; return 0; }
+  done
+  captain_records | jq -r --arg o "Captain hold origin: $1" '
+    [.[] | select(any(.body_lines[]?; . == $o))] | sort_by(.hold_set // "") | .[0] | .title // .id // ""'
+}
+
 # The keys Quarterdeck holds for this home, so an item the page lost is published
 # again although its content did not change.
 PAGE_KEYS=
@@ -284,7 +312,7 @@ list_page_keys() {
 # Upsert one record's item when its content changed. Caller holds the lock.
 publish_record() {  # <record-json>
   local record=$1 id generation key file item digest kind body title mode sent result document
-  local today pending recorded keep_snooze raised_at
+  local today pending recorded keep_snooze raised_at topic topic_title
   local -a args=()
   id=$(jq -r '.id' <<<"$record")
   fm_quarterdeck_slug_valid "$id" || return 0
@@ -339,6 +367,15 @@ publish_record() {  # <record-json>
     raised_at=$(jq -r '.hold_set // ""' <<<"$record")
     [ -z "$raised_at" ] || args+=(--raised-at "$raised_at")
   fi
+  topic=''
+  topic_title=''
+  if [ "$CAP_TOPIC" = 1 ]; then
+    topic=$(record_topic "$record")
+    if [ -n "$topic" ]; then
+      topic_title=$(topic_title "$topic") || return 1
+      args+=(--topic "$topic" --topic-title "$topic_title")
+    fi
+  fi
   digest=$(printf '%s\n' "${args[@]}" "$body" | cksum | tr -d ' ')
   if [ "$(rec_get "$file" digest)" = "$digest" ] \
     && { [ "$PAGE_LISTED" = 0 ] || grep -Fxq -- "$key" <<<"$PAGE_KEYS"; }; then
@@ -348,6 +385,7 @@ publish_record() {  # <record-json>
   rec_set "$file" key "$key" && rec_set "$file" mode "$mode" \
     && { [ "$CAP_SNOOZE" = 0 ] || [ "$keep_snooze" = 1 ] \
       || { { [ "$sent" = "$recorded" ] || rec_set "$file" snooze_deferred ''; } && rec_set "$file" snoozed "$sent"; }; } \
+    && { [ -z "$topic" ] || { rec_set "$file" topic "$topic" && rec_set "$file" topic_title "$topic_title"; }; } \
     && rec_set "$file" digest "$digest"
 }
 
