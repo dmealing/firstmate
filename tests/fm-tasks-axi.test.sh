@@ -9,7 +9,9 @@
 # symlink into the home's backlog into a private regular copy. The suite proves
 # that every write through bin/fm-tasks-axi.sh lands in $FM_HOME/data from the
 # code root (including archiving and relative --body-file arguments),
-# that the command refuses addressing it cannot keep correct, and that bootstrap
+# that the command refuses addressing it cannot keep correct, that a write
+# carrying a title over 70 characters draws one warning line and still writes,
+# and that bootstrap
 # reports any code-root copy that is not this home's own file while staying
 # silent for a link into the home, an absent copy, and the single-home layout.
 set -u
@@ -64,6 +66,62 @@ bootstrap_backlog_lines() {  # <code-root> [<home>]
     PATH="$BASE_PATH" FM_ROOT_OVERRIDE="$code" FM_BOOTSTRAP_DETECT_ONLY=1 \
       FM_BOOTSTRAP_NETWORK=skip "$BOOTSTRAP" 2>&1 | grep '^BACKLOG_RECONCILE: code-root' || true
   fi
+}
+
+# The plain-job-title check (AGENTS.md section 10 owns the convention): a
+# title over 70 characters on add/create or update/edit draws exactly one
+# warning line on stderr and still writes with tasks-axi's own exit status,
+# and a title of exactly 70 characters draws nothing; the wrapper never
+# refuses and never shortens a title.
+test_wrapper_warns_on_long_title_but_still_writes() {
+  local dir dir2 out rc body warns
+  local t70 t71
+  t70=$(awk 'BEGIN { for (i = 0; i < 70; i++) printf "x" }')
+  t71=$(awk 'BEGIN { for (i = 0; i < 71; i++) printf "y" }')
+
+  dir=$(make_split title-warn-add)
+  out=$(wrapper_from_code "$dir" add tw-70 "$t70" 2>&1); rc=$?
+  expect_code 0 "$rc" "add with a 70-character title"
+  assert_not_contains "$out" "warning" "a 70-character title drew a warning"
+  assert_grep "$t70" "$dir/home/data/backlog.md" "the 70-character title did not land"
+
+  out=$(wrapper_from_code "$dir" add tw-71 "$t71" 2>&1); rc=$?
+  expect_code 0 "$rc" "add with a 71-character title"
+  warns=$(printf '%s\n' "$out" | grep -c '^fm-tasks-axi: warning:')
+  [ "$warns" = 1 ] || fail "a 71-character title drew $warns warnings, expected 1: $out"
+  assert_grep "$t71" "$dir/home/data/backlog.md" "the 71-character title was not written whole"
+
+  out=$(wrapper_from_code "$dir" create tw-flag --title "$t71" 2>&1); rc=$?
+  expect_code 0 "$rc" "create with a 71-character --title"
+  warns=$(printf '%s\n' "$out" | grep -c '^fm-tasks-axi: warning:')
+  [ "$warns" = 1 ] || fail "a 71-character --title drew $warns warnings, expected 1: $out"
+
+  out=$(wrapper_from_code "$dir" add "$t71" --mint 2>&1); rc=$?
+  expect_code 0 "$rc" "add --mint with a 71-character title"
+  warns=$(printf '%s\n' "$out" | grep -c '^fm-tasks-axi: warning:')
+  [ "$warns" = 1 ] || fail "a 71-character --mint title drew $warns warnings, expected 1: $out"
+
+  dir2=$(make_split title-warn-update)
+  wrapper_from_code "$dir2" add up-1 "update target" >/dev/null || fail "could not add up-1"
+  out=$(wrapper_from_code "$dir2" update up-1 --title "$t70" 2>&1); rc=$?
+  expect_code 0 "$rc" "update with a 70-character --title"
+  assert_not_contains "$out" "warning" "a 70-character --title drew a warning"
+  body=$(cat "$dir2/home/data/backlog.md")
+  assert_not_contains "$body" "update target" "the 70-character retitle did not replace the old title"
+  assert_grep "$t70" "$dir2/home/data/backlog.md" "the 70-character retitle did not land"
+
+  out=$(wrapper_from_code "$dir2" update up-1 --title="$t71" 2>&1); rc=$?
+  expect_code 0 "$rc" "update with a 71-character --title= form"
+  warns=$(printf '%s\n' "$out" | grep -c '^fm-tasks-axi: warning:')
+  [ "$warns" = 1 ] || fail "a 71-character --title= form drew $warns warnings, expected 1: $out"
+  body=$(cat "$dir2/home/data/backlog.md")
+  assert_grep "$t71" "$dir2/home/data/backlog.md" "the 71-character retitle did not land whole"
+  assert_not_contains "$body" "$t70" "the second retitle left the first new title behind"
+
+  out=$(wrapper_from_code "$dir2" start up-1 2>&1); rc=$?
+  expect_code 0 "$rc" "start a row"
+  assert_not_contains "$out" "warning" "a non-write command drew the title warning"
+  pass "fm-tasks-axi.sh warns once on a title over 70 characters, stays silent at 70, and still writes both"
 }
 
 test_guard_reports_regular_code_root_backlog() {
@@ -627,6 +685,7 @@ if [ "$HAVE_TASKS_AXI" = 1 ]; then
   test_wrapper_ready_keeps_tasks_axi_order_when_the_reorder_fails
   test_wrapper_ready_honours_explicit_queue_order_and_drops_stale_ids
   test_session_start_backlog_honours_explicit_queue_order
+  test_wrapper_warns_on_long_title_but_still_writes
 else
   echo "skip: tasks-axi not found; home-addressing cases not run"
 fi

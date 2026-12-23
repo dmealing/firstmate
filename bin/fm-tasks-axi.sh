@@ -75,6 +75,12 @@
 #   - a markdown `<data>/backlog.md` that is itself a symlink, because the
 #     first write would replace the link with a private copy, exactly the fork
 #     this command exists to prevent. Lifecycle transitions refuse the same file.
+# A write whose title exceeds 70 characters prints one warning line to stderr
+# and still runs tasks-axi with its own exit status: the wrapper never refuses
+# and never shortens a title (AGENTS.md section 10 owns the plain-job-title
+# convention). The title is read the way tasks-axi reads it: --title, or for
+# add its first positional with --mint and its second without it.
+#
 # Otherwise the exit status is tasks-axi's own, unless decoding a read fails;
 # in that case the decoder's nonzero status is returned.
 set -u
@@ -105,6 +111,67 @@ usage() {
 fail() {
   printf 'fm-tasks-axi: %s\n' "$*" >&2
   exit 2
+}
+
+# write_title_of <command> [args...]
+# Print the title an add/create/update/edit call will write, or nothing when
+# the call carries no title the wrapper can read. It mirrors tasks-axi's own
+# parsing: a value flag consumes its value, tokens that do not start with '-'
+# are positionals, add reads its title from --title or from the first
+# positional with --mint and the second without it, and update/edit read it
+# from --title alone.
+write_title_of() {
+  local cmd=$1; shift
+  local title='' title_seen=0 mint='' p1='' p2='' n=0 arg=''
+  case "$cmd" in
+    add|create)
+      while [ "$#" -gt 0 ]; do
+        arg=$1; shift
+        case "$arg" in
+          --title)
+            [ "$#" -gt 0 ] || return 0
+            if [ "$title_seen" = 0 ]; then title=$1; title_seen=1; fi
+            shift
+            ;;
+          --title=*)
+            if [ "$title_seen" = 0 ]; then title=${arg#*=}; title_seen=1; fi
+            ;;
+          --mint) mint=1 ;;
+          --kind|--repo|--body|--body-file|--pr|--report|--priority|--blocked-by|--prefix)
+            [ "$#" -gt 0 ] && shift
+            ;;
+          -*) : ;;
+          *)
+            n=$((n+1))
+            case "$n" in
+              1) p1=$arg ;;
+              2) p2=$arg ;;
+            esac
+            ;;
+        esac
+      done
+      if [ "$title_seen" = 0 ]; then
+        if [ "$mint" = 1 ]; then title=$p1; else title=$p2; fi
+      fi
+      ;;
+    update|edit)
+      while [ "$#" -gt 0 ]; do
+        arg=$1; shift
+        case "$arg" in
+          --title)
+            [ "$#" -gt 0 ] || return 0
+            if [ "$title_seen" = 0 ]; then title=$1; title_seen=1; fi
+            shift
+            ;;
+          --title=*)
+            if [ "$title_seen" = 0 ]; then title=${arg#*=}; title_seen=1; fi
+            ;;
+        esac
+      done
+      ;;
+  esac
+  if [ -n "$title" ]; then printf '%s' "$title"; fi
+  return 0
 }
 
 case "${1:-}" in
@@ -324,6 +391,14 @@ if [ "$ADD" = 1 ] && [[ " $* " != *" --help "* ]]; then
 fi
 
 cd "$FM_BACKLOG_AXI_ROOT" || fail "cannot enter the backlog root $FM_BACKLOG_AXI_ROOT"
+case "${1:-}" in
+  add|create|update|edit)
+    write_title=$(write_title_of "$@")
+    if [ "${#write_title}" -gt 70 ]; then
+      printf 'fm-tasks-axi: warning: title is %s characters; file it as a plain job title of 70 characters or fewer and put detail in the body (the write proceeds)\n' "${#write_title}" >&2
+    fi
+    ;;
+esac
 case "${1:-}" in
   show|view|list)
     set -o pipefail
