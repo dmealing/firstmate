@@ -139,6 +139,9 @@
 # "blocked:": pause for a known wait expected to clear on its own, including
 # the worker's own background work, pipeline or long command; blocked when
 # firstmate must act. The first-sight alert remains; repeats use the long cadence.
+# A scaffold also tells a worker that stops for a look at pictures to carry the
+# optional "[look=<folder>]" field on its paused line, naming the folder that
+# holds the pictures (field grammar owned by bin/fm-classify-lib.sh).
 # Emission-time syntax and legacy unknown-time handling are owned by
 # bin/fm-classify-lib.sh; each scaffold renders the stamp as a literal <epoch>
 # placeholder the worker replaces with a numeric Unix time as it appends, so a
@@ -193,9 +196,12 @@ esac
 . "$SCRIPT_DIR/fm-role-lib.sh"
 # shellcheck source=bin/fm-change-digest-lib.sh
 . "$SCRIPT_DIR/fm-change-digest-lib.sh"
+# shellcheck source=bin/fm-watch-doorbell.sh
+. "$SCRIPT_DIR/fm-watch-doorbell.sh"
 PAUSED_VERB=${FM_CLASSIFY_PAUSED_VERB:-$FM_CLASSIFY_PAUSED_VERB_DEFAULT}
 IFS= read -r -d '' CREWMATE_PAUSE_INSTRUCTIONS <<EOF || true
    Use \`$PAUSED_VERB: {why}\` - distinct from \`blocked:\` - when deliberately waiting for work or an external condition expected to clear on its own.
+   When you stop for a look at pictures - screenshots or another visual artifact - write \`$PAUSED_VERB [at=<epoch>] [look=<folder under the task's data directory that holds them>]: <reason>\`, so the supervisor can show the worker where the pictures are.
    Before ending your turn with your own background shell or monitor still running, or before waiting on your own pipeline run, a long foreground command, or your own validation round, append \`$PAUSED_VERB [wait=job] [at=<epoch>]: {job and completion condition}\` to the status file.
    Name what you are waiting for and what will let you resume; do not repeat the declaration on every poll.
    Do not declare active implementation or reasoning as a wait.
@@ -494,11 +500,13 @@ shell_quote() {
 }
 
 STATUS_FILE=$(shell_quote "$STATE/$ID.status")
+DOORBELL_APPEND=$(fm_watcher_doorbell_shell_cmd "$FM_ROOT/bin/fm-watch-doorbell.sh" "$STATE" "$CONFIG")
 # The worker's status command: the plain append always carries the line, then
-# the opt-in fleet ledger (docs/fleet-ledger.md) records it at once, costing one
-# file test when the flag is absent. A host without that flag, such as a remote
-# second mate's, runs only the append; the watcher capture is the backstop.
-STATUS_APPEND="echo \"{state} [at=<epoch>]: {one short line}\" >> $STATUS_FILE && { [ ! -e $(shell_quote "$CONFIG/fleet-ledger") ] || $(shell_quote "$FM_ROOT/bin/fm-fleet-ledger.sh") appended $(shell_quote "$CONFIG") $STATUS_FILE >/dev/null 2>&1 || true; }"
+# the opt-in fleet ledger (docs/fleet-ledger.md) records it at once and the
+# opt-in fast-wake doorbell (docs/configuration.md) rings the watcher, each
+# paying zero forks when disabled. A host without either option runs only the
+# append; the watcher poll and backstop capture remain authoritative.
+STATUS_APPEND="echo \"{state} [at=<epoch>]: {one short line}\" >> $STATUS_FILE && { [ ! -e $(shell_quote "$CONFIG/fleet-ledger") ] || $(shell_quote "$FM_ROOT/bin/fm-fleet-ledger.sh") appended $(shell_quote "$CONFIG") $STATUS_FILE >/dev/null 2>&1 || true; } && $DOORBELL_APPEND"
 INBOX_DIR=$(shell_quote "$STATE/$ID.inbox")
 
 # config/brief-status-first (docs/configuration.md) opts this home into the
@@ -758,6 +766,20 @@ IFS= read -r -d '' SHARED_NO_CD_RULE <<'EOF' || true
 EOF
 SHARED_NO_CD_RULE=${SHARED_NO_CD_RULE%$'\n'}
 
+# One shared string keeps the ship and scout machine-load rule identical.
+# Every crewmate shares the one machine with every other lane, so a worker
+# never generates load on it - and never to reproduce a race, which is the
+# shape a worker is most tempted to reach for. A secondmate charter is not a
+# worker brief and omits it, as it does the infrastructure rule.
+IFS= read -r -d '' SHARED_MACHINE_LOAD_RULE <<'EOF' || true
+10. Never generate load on the shared machine, and never generate load to reproduce a race: fake the slowness in the test or limit it to a few cores (`taskset -c 0-1`).
+EOF
+SHARED_MACHINE_LOAD_RULE=${SHARED_MACHINE_LOAD_RULE%$'\n'}
+
+# One shared string keeps the ship and scout out-of-scope rule identical.
+SHARED_FINDS_RULE="11. Never file a task or backlog item, and never widen this task beyond what it asks.
+   List anything else you notice, bugs included, one line each under a \`Found, not done\` heading in your PR summary (add it to the PR body yourself when something else wrote it) or your report; with neither, in \`report.md\` in this task's data directory."
+
 if [ -n "$BASE_BRANCH" ]; then
   SETUP_BASE="You are in a disposable git worktree of ${REPO:-the task repository}, at a detached HEAD on a clean copy of its base branch.
 Base branch: $BASE_BRANCH"
@@ -809,6 +831,8 @@ $CREWMATE_PAUSE_INSTRUCTIONS
 $SHARED_INFRA_RULE
 $SHARED_NO_CD_RULE
 9. When you delegate to a helper subagent, give it one bounded deliverable and a budget of about 150 tool calls; make any loop over a harness a script that writes a results file, and have the helper return a one-page summary.
+$SHARED_MACHINE_LOAD_RULE
+$SHARED_FINDS_RULE
 
 $WAIT_BLOCK$INBOX_SECTION
 
@@ -900,6 +924,8 @@ $ASK_USER_BLOCK
 $SHARED_INFRA_RULE
 $SHARED_NO_CD_RULE
 9. When you delegate to a helper subagent, give it one bounded deliverable and a budget of about 150 tool calls; make any loop over a harness a script that writes a results file, and have the helper return a one-page summary.
+$SHARED_MACHINE_LOAD_RULE
+$SHARED_FINDS_RULE
 
 $WAIT_BLOCK$INBOX_SECTION
 

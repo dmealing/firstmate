@@ -26,7 +26,8 @@
 #            and exits 75, which the runner treats as no result and polls again;
 #            with config/quarterdeck (and legacy config/attention-ledger) gone
 #            it prints {"items":[],"off":true} and exits 0, which `silent` and
-#            `terminal` turn into a quiet retirement of the source. It lists
+#            `terminal` turn into a quiet retirement of the source, as does an
+#            id that another home owns on this ledger (fm_quarterdeck_claim). It lists
 #            this home's items with `--status all` (`.items` or a bare array),
 #            dropping closed ones; that list is where a due retry is found.
 #            Then, when the page command offers `wait --session`, blocks on it
@@ -90,7 +91,8 @@
 #            check wake to set by hand, because the recorded release has
 #            already retired the item. Drop is refused, leaving the
 #            call held and not retried, while another open task is blocked by
-#            this one, while the task is in flight, or while it has a pull
+#            this one, while the task is in flight with a worker record
+#            (state/<task>.meta), or while it has a pull
 #            request (a PR link on its backlog row or a `pr=` in its task
 #            record); the result line names the reason. "Not sure I ever want
 #            this" runs `fm-captain-hold.sh park`. "Check if still open"
@@ -114,8 +116,13 @@
 #            carries what the captain did and the notice's title and body, then
 #            acknowledged, given a result line, and closed. Already done asks
 #            for nothing, so its note says so, and a home whose session is
-#            closed on purpose hands none over. One that did
-#            not get that far is reported again after
+#            closed on purpose hands none over. A structured `action` of
+#            `needs-answer` on a notice acts on that field only: it logs one
+#            `notice.missed` ledger event with key, title, and author, runs a
+#            decision on that notice in which `fyi` is disallowed to hold a
+#            question with real options, and resolves the old notice once the
+#            new question is held (idempotent across repeated deliveries). One
+#            that did not get that far is reported again after
 #            FM_QUARTERDECK_RETRY_SECONDS, and handing the same one over twice
 #            makes one note.
 #            A release stays refused while the away record exists; the answer
@@ -382,7 +389,7 @@ poll_triggers() {  # <page-json> <home-id>
 }
 
 cmd_poll() {
-  local home_id cli has_wait=0 deadline wait_secs wait_for pace json found remaining
+  local home_id claimed cli has_wait=0 deadline wait_secs wait_for pace json found remaining
   while [ "$#" -gt 0 ]; do
     case "$1" in
       --home) FM_HOME=${2:-}; shift 2 ;;
@@ -404,7 +411,13 @@ cmd_poll() {
       rec_lock && fm_quarterdeck_unlock "$STATE" || true
     fi
     home_id=$(fm_quarterdeck_home_id "$FM_HOME" "$CONFIG") || return 1
-    if cli=$(fm_quarterdeck_cli "$CONFIG"); then
+    claimed=0
+    ( wake_lib; fm_quarterdeck_claim "$FM_HOME" "$home_id" ) || claimed=$?
+    if [ "$claimed" -eq 1 ]; then
+      printf '{"items":[],"off":true}\n'
+      return 0
+    fi
+    if [ "$claimed" -eq 0 ] && cli=$(fm_quarterdeck_cli "$CONFIG"); then
       if [ "$has_wait" = 0 ] && fm_run_timed 20 "$cli" wait --help >/dev/null 2>&1; then
         has_wait=1
       fi
@@ -436,17 +449,19 @@ cmd_poll() {
 # read. A task with no open call is not superseded: the intake decides that one,
 # which is how an exact replay of an applied answer still reports it closed.
 superseded() {  # <key>
-  local records record
+  local records record current
   fm_quarterdeck_parse_key "$1" || return 2
   records=$(home_env "$SCRIPT_DIR/fm-fleet-snapshot.sh" --contribution-input 2>/dev/null) || return 2
   record=$(jq -c --arg id "$FM_QUARTERDECK_KEY_TASK" \
     '[.backlog.records[] | select(.id == $id and .hold_kind == "captain" and .state != "done")][0] // empty' \
     <<<"$records" 2>/dev/null) || return 2
   [ -n "$record" ] || return 1
-  # An answer or park interrupted after its resolution record raised the
-  # counter but not the stamp: still this call, so its retry finishes it.
-  ! fm_quarterdeck_same_call "$FM_QUARTERDECK_KEY_OCCURRENCE" "$FM_QUARTERDECK_KEY_STAMP" \
-    "$(fm_quarterdeck_generation "$record")"
+  # An answer or park interrupted after its resolution record keeps its item
+  # record on disk under the same stamp, so fm_quarterdeck_call_generation
+  # returns this key and lets the retry finish; a new lifecycle or an in-place
+  # replacement advances the call generation so an old answer is never applied.
+  current=$(fm_quarterdeck_call_generation "$STATE" "$record") || return 2
+  [ "$FM_QUARTERDECK_KEY_OCCURRENCE:$FM_QUARTERDECK_KEY_STAMP" != "$current" ]
 }
 
 current_item() {  # <item-json>
@@ -531,7 +546,8 @@ cmd_read() {
   [ -n "$result" ] || usage
   count=$(jq -r '(.items // []) | length' "$result" 2>/dev/null) || die "unreadable Quarterdeck capture: $result"
   printf 'items: %s\n' "$count"
-  jq -r '.items[]? | (if .notice then "- notice \(.notice) (handed over as an inbox note; act on that note, not on this summary): \(.trigger)"
+  jq -r '.items[]? | (if .notice and .action == "needs-answer" then "- notice \(.notice) (converting notice to a held question): \(.trigger)"
+      elif .notice then "- notice \(.notice) (handed over as an inbox note; act on that note, not on this summary): \(.trigger)"
       else "- task \(.task) (occurrence \(.occurrence)): \(.trigger)" end)
     + (if .action != "" then ", action \(.action)" else "" end)
     + (if .snoozedUntil != "" and .trigger == "snooze" then ", until \(.snoozedUntil)" else "" end)
@@ -558,6 +574,11 @@ page() {  # <args...>
 # --response.
 RESPONSE_ID=''
 ACK_TAKES_RESPONSE=''
+page_resolve() {  # <key> [<reason>] [<by>]
+  local cli
+  cli=$(fm_quarterdeck_cli "$CONFIG") || return 1
+  fm_quarterdeck_resolve "$cli" 20 "$@"
+}
 
 page_ack() {  # <key>
   local cli
@@ -649,7 +670,8 @@ refusal_reason() {  # <stderr-text>
 
 # Why Drop must not close this task, as one line Quarterdeck shows, or nothing
 # when it may. Drop records the call as finished work, so it is refused while
-# another open task waits on this one or while live work could still land.
+# another open task waits on this one or while live work could still land. An item
+# marked in flight with no worker record has no live work.
 # Exit 2 when the backlog cannot be read.
 drop_refusal() {  # <task>
   local task=$1 records record dependents pr=''
@@ -660,7 +682,7 @@ drop_refusal() {  # <task>
       and ((.blocked_by_ids // []) | index($id) != null)) | .id] | join(", ")' <<<"$records" 2>/dev/null) || return 2
   if [ -n "$dependents" ]; then
     printf 'Another task depends on this (%s); park it instead\n' "$dependents"
-  elif [ "$(jq -r '.state // ""' <<<"$record")" = in_flight ]; then
+  elif [ "$(jq -r '.state // ""' <<<"$record")" = in_flight ] && [ -f "$STATE/$task.meta" ]; then
     printf 'This work is in flight; stop it first, or park it instead\n'
   else
     pr=$(jq -r '.pr_url // ""' <<<"$record")
@@ -670,7 +692,8 @@ drop_refusal() {  # <task>
 }
 
 # Hand one inbox note to the session that can act on it: this home's own, or the
-# main home's while this one is closed.
+# main home's while this one is closed. The note carries the machine field:
+# it is a machine-written notice, and the acknowledgement refusal exempts it.
 inbox_note() {  # <request-id> <text>
   local request
   local -a target=(home_env)
@@ -682,7 +705,7 @@ inbox_note() {  # <request-id> <text>
 
 $2"
   fi
-  printf '%s\n' "$2" | "${target[@]}" "$SCRIPT_DIR/fm-inbox.sh" note --request-id "$request" - >/dev/null 2>&1
+  printf '%s\n' "$2" | "${target[@]}" "$SCRIPT_DIR/fm-inbox.sh" note --machine --request-id "$request" - >/dev/null 2>&1
 }
 
 # Tell the main home about an applied answer that needs work, when this home is
@@ -778,17 +801,22 @@ apply_answer() {  # <source-id> <sequence> <item-json>
             >/dev/null || die "cannot queue the priority notice for $task"
         fi
         record_result "$key" "released, but its queue priority could not be set ($(refusal_reason "$err")); firstmate will set it"
-        home_env "$SCRIPT_DIR/fm-quarterdeck.sh" settle "$task" "$occ" >/dev/null 2>&1 || true
+        home_env "$SCRIPT_DIR/fm-quarterdeck.sh" settle "$task" "$occ" --reason "captain released on Quarterdeck (priority pending)" --by captain >/dev/null 2>&1 || true
         return 0
       fi
       if [ "$action" = now ] || [ "$action" = next ]; then
         if ! err=$(fm_queue_order_promote "$FM_HOME" "$DATA" "$CONFIG" "$task" "$action" 2>&1 >/dev/null); then
-          wake_lib
-          fm_wake_append check "quarterdeck-queue-order:$task" \
-            "check: quarterdeck-queue-order $task: the captain's release is recorded with priority $priority but data/queue-order could not be updated; place $task in data/queue-order via fm-settings.sh set queue-order" \
-            >/dev/null || die "cannot queue the queue-order notice for $task"
+          if fm_parent_channel_session_closed "$FM_HOME"; then
+            tell_main "$item" "The captain answered on Quarterdeck, and the answer is recorded: $answer" \
+              "Its queue order is not set. That home places $task with: fm-settings.sh set queue-order"
+          else
+            wake_lib
+            fm_wake_append check "quarterdeck-queue-order:$task" \
+              "check: quarterdeck-queue-order $task: the captain's release is recorded with priority $priority but data/queue-order could not be updated; place $task in data/queue-order via fm-settings.sh set queue-order" \
+              >/dev/null || die "cannot queue the queue-order notice for $task"
+          fi
           record_result "$key" "released, but its queue order could not be updated ($(refusal_reason "$err")); firstmate will set it"
-          home_env "$SCRIPT_DIR/fm-quarterdeck.sh" settle "$task" "$occ" >/dev/null 2>&1 || true
+          home_env "$SCRIPT_DIR/fm-quarterdeck.sh" settle "$task" "$occ" --reason "captain released on Quarterdeck (queue order pending)" --by captain >/dev/null 2>&1 || true
           return 0
         fi
       fi
@@ -804,7 +832,7 @@ apply_answer() {  # <source-id> <sequence> <item-json>
         *) done_line='closed; your answer is recorded' ;;
       esac
       record_result "$key" "$done_line"
-      home_env "$SCRIPT_DIR/fm-quarterdeck.sh" settle "$task" "$occ" >/dev/null 2>&1 || true
+      home_env "$SCRIPT_DIR/fm-quarterdeck.sh" settle "$task" "$occ" --reason "$done_line" --by captain >/dev/null 2>&1 || true
       ;;
     *)
       reason=${outcome#*: }
@@ -830,10 +858,10 @@ apply_someday() {  # <item-json>
     printf 'Occurrence: %s\n' "$occ"
     [ -z "$answer" ] || [ "$answer" = "$SOMEDAY_ANSWER" ] || printf 'Captain note: %s\n' "$answer"
   } > "$tmp"
-  if err=$(home_env "$SCRIPT_DIR/fm-captain-hold.sh" park "$task" --decision-file "$tmp" 2>&1 >/dev/null); then
+  if err=$(home_env "$SCRIPT_DIR/fm-captain-hold.sh" park "$task" --decision-file "$tmp" --source "Quarterdeck" 2>&1 >/dev/null); then
     set_deferral "$key" deferred '' '' || true
     record_result "$key" "parked; it stays in the backlog and is not asked again"
-    home_env "$SCRIPT_DIR/fm-quarterdeck.sh" settle "$task" "$occ" >/dev/null 2>&1 || true
+    home_env "$SCRIPT_DIR/fm-quarterdeck.sh" settle "$task" "$occ" --reason "parked by captain on Quarterdeck" --by captain >/dev/null 2>&1 || true
   else
     record_failure "$item" "$(refusal_reason "$err")"
   fi
@@ -877,11 +905,116 @@ apply_snooze() {  # <item-json>
   fi
 }
 
+notice_converted_file() { printf '%s/quarterdeck/notice-converted/%s\n' "$STATE" "$1"; }
+
+notice_author_for_key() {  # <key>
+  local key=$1 author='' home_id=''
+  if [ -f "$STATE/fleet-ledger.jsonl" ]; then
+    author=$(grep -F '"event":"fyi.posted"' "$STATE/fleet-ledger.jsonl" 2>/dev/null \
+      | jq -Rr --arg key "$key" 'fromjson? | select(.key == $key) | .author // empty' 2>/dev/null | tail -n 1)
+  fi
+  if [ -z "$author" ]; then
+    home_id=$(fm_quarterdeck_home_id "$FM_HOME" "$CONFIG" 2>/dev/null) || home_id=unknown
+    author=$home_id
+  fi
+  printf '%s\n' "$author"
+}
+
+notice_missed_already() {  # <key>
+  [ -f "$STATE/fleet-ledger.jsonl" ] \
+    && grep -F '"event":"notice.missed"' "$STATE/fleet-ledger.jsonl" 2>/dev/null \
+      | jq -Rne --arg key "$1" '[inputs | fromjson? | select(.key == $key)] | length > 0' >/dev/null 2>&1
+}
+
+# Handle the structured action="needs-answer" button on a notice: log one
+# notice.missed event, run a no-fyi decision to hold a real question with
+# options, then ack and resolve the old notice so only one card remains.
+apply_notice_needs_answer() {  # <item-json>
+  local item=$1 key notice title body conv_file state='' author ev_id ev_dir outbox_file tries
+  key=$(jq -r '.key' <<<"$item")
+  notice=$(jq -r '.notice' <<<"$item")
+  title=$(jq -r '.title // ""' <<<"$item")
+  body=$(jq -r '.body // ""' <<<"$item")
+  conv_file=$(notice_converted_file "$notice")
+  [ ! -f "$conv_file" ] || state=$(head -n 1 "$conv_file" 2>/dev/null || true)
+
+  # Repeated delivery after conversion: never log a second miss or create a second question.
+  if [ "$state" = "done" ]; then
+    page_ack "$key" || true
+    page_resolve "$key" "converted to a held question" quarterdeck || true
+    rm -f -- "$(notice_retry_file "$notice")"
+    return 0
+  fi
+
+  # 1. Record notice.missed once (idempotent via marker and ledger check).
+  if [ -z "$state" ]; then
+    author=$(notice_author_for_key "$key")
+    if [ -e "$CONFIG/fleet-ledger" ] && ! notice_missed_already "$key"; then
+      home_env "$SCRIPT_DIR/fm-fleet-ledger.sh" notice_missed "$key" "${title:-$key}" "$author" >/dev/null 2>&1 || true
+    fi
+    (umask 077; mkdir -p "${conv_file%/*}") && printf 'missed\n' > "$conv_file" || true
+    state=missed
+  fi
+
+  # 2. Run a no-fyi decision on this notice and hold the resulting question.
+  ev_id="needs-answer-$notice"
+  ev_dir="$STATE/dispatch/events/$ev_id"
+  outbox_file="$STATE/dispatch/outbox/$ev_id.json"
+  if [ "$state" != held ]; then
+    if [ "$state" != asked ] && [ ! -d "$ev_dir" ] && [ ! -f "$outbox_file" ]; then
+      mkdir -p "$ev_dir" "$STATE/dispatch/outbox" || {
+        printf 'fm-procevent-quarterdeck: cannot create conversion event for %s\n' "$key" >&2
+        return 1
+      }
+      printf -- '-\n' > "$ev_dir/task"
+      printf 'model\n' > "$ev_dir/class"
+      printf '1\n' > "$ev_dir/no-fyi"
+      printf 'needs-answer\n' > "$ev_dir/rule"
+      printf 'notice %s\n' "$notice" > "$ev_dir/group"
+      : > "$ev_dir/rows"
+      : > "$ev_dir/follow-ups"
+      printf '%s\t0\tcheck\tneeds-answer:%s\tcheck: notice %s marked needs-answer: %s\n' \
+        "$(date +%s)" "$notice" "$key" "$title" > "$ev_dir/queue"
+      printf 'Notice key: %s\nTitle: %s\n\n%s\n' "$key" "$title" "$body" > "$ev_dir/notice-body"
+    fi
+    tries=0
+    while [ -d "$ev_dir" ] && [ "$tries" -lt 3 ]; do
+      rm -f "$ev_dir/not-before"
+      home_env "$SCRIPT_DIR/fm-decision.sh" run "$ev_id" >/dev/null 2>&1 || true
+      tries=$((tries + 1))
+    done
+    # A decided event is never run again, even if another flush holds its question.
+    [ -d "$ev_dir" ] || printf 'asked\n' > "$conv_file" || true
+    [ ! -f "$outbox_file" ] || home_env "$SCRIPT_DIR/fm-decision.sh" flush >/dev/null 2>&1 || true
+    if [ -d "$ev_dir" ] || [ -f "$outbox_file" ]; then
+      printf 'fm-procevent-quarterdeck: conversion decision for %s has not held a question yet; will retry\n' "$key" >&2
+      return 1
+    fi
+    printf 'held\n' > "$conv_file" || true
+  fi
+
+  # 3. Resolve the old notice only after the new question is held.
+  if page_ack "$key"; then
+    if page_resolve "$key" "converted to a held question" quarterdeck; then
+      printf 'done\n' > "$conv_file" || true
+      rm -f -- "$(notice_retry_file "$notice")"
+      return 0
+    fi
+    notice_retry_write "$(notice_retry_file "$notice")" "$(date +%s)" "${RESPONSE_ID:-none}" converted || true
+  fi
+  printf 'fm-procevent-quarterdeck: converted %s but could not close the old notice; will retry\n' "$key" >&2
+  return 1
+}
+
 # Hand what the captain did on a notice to firstmate, then close the notice.
 apply_notice() {  # <item-json>
   local item=$1 key notice response text line file told='' needs_nobody=''
   key=$(jq -r '.key' <<<"$item")
   notice=$(jq -r '.notice' <<<"$item")
+  if [ "$(jq -r '.action // ""' <<<"$item")" = needs-answer ]; then
+    apply_notice_needs_answer "$item"
+    return $?
+  fi
   file=$(notice_retry_file "$notice")
   case "$(jq -r '.trigger + ":" + .action' <<<"$item")" in
     snooze:*)
@@ -909,7 +1042,7 @@ apply_notice() {  # <item-json>
   fi
   if [ -n "$told" ] && page_ack "$key"; then
     record_result "$key" "$line"
-    if page resolve "$key"; then
+    if page_resolve "$key" "$line" captain; then
       rm -f -- "$file"
       return 0
     fi

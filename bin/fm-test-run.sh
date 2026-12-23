@@ -64,16 +64,18 @@
 #                   carrying a recorded concurrent proof
 #                   (list_concurrent_safe_families below). Overall cap is 8;
 #                   family proofs may impose a lower cap. Individually proven
-#                   scripts share one phase; scripts admitted only by a family
-#                   proof run in a separate phase for each family. Concurrent
-#                   phases use serial weights, longest-hint-first. Unproven stateful
-#                   scripts run serially after all concurrent phases. Default is
-#                   1 (serial) except for plain --changed, --touched, and a plain
-#                   list of script paths, which use the bounded automatic scheduler.
+#                   scripts may overlap with any single active family-proof
+#                   phase (capped by min(--jobs, family cap)); distinct
+#                   family-proof phases still never overlap with each other.
+#                   Concurrent work is dispatched longest-hint-first using
+#                   serial weights. Unproven stateful scripts run serially after
+#                   all concurrent work finishes. Default is 1 (serial) except
+#                   for plain --changed, --touched, and a plain list of script
+#                   paths, which use the bounded automatic scheduler.
 #   --per-script-timeout-secs N
 #                   terminate a script that runs longer than N seconds and
 #                   record it as exit 124 (0 disables, the default). The
-#                   --changed and --touched apply 1500s automatically, above the current
+#                   --changed and --touched apply 2100s automatically, above the current
 #                   slowest CI hint with margin; exceeding it becomes a bounded
 #                   failure, not proof of a hang. --max-wall-ms is checked
 #                   after the run and so cannot catch a hang on its own.
@@ -109,7 +111,8 @@
 # Exit status is non-zero if any selected script exits non-zero, a configured
 # --fail-on-gate-skip token appears, the measured duration exceeds
 # --max-wall-ms, timing-artifact finalization fails, or a concurrent worker
-# violates its isolation check. Other gate skips (first meaningful line
+# violates its isolation check. Failing to remove the run's own scratch directory
+# is only a warning. Other gate skips (first meaningful line
 # matching ^skip:) remain successful and are counted as skipped_gate; each one
 # is logged with its reason and recorded in the timing artifact.
 #
@@ -199,14 +202,15 @@ PER_SCRIPT_TIMEOUT_SECS=0
 # Bound applied automatically on the --changed and --touched paths, derived from
 # measured healthy runtimes with margin rather than picked: the slowest measured
 # script is tests/fm-watch-triage.test.sh at about 900s under CI load (the
-# committed timings file records that loaded figure). 1500s keeps every
-# measured script under the bound with headroom, and it stays under the
+# committed timings file records that loaded figure). A busy machine stretches
+# runtimes further: tests/fm-pr-merge.test.sh, hinted near 590s, has exceeded
+# 1500s beside other work. 2100s leaves headroom for that and stays under the
 # 40-minute normal CI tier so a wedged script fails here,
 # with its output, before the job cap
 # cancels the lane. It is a guard, not a speed control: a HUNG script becomes a
 # bounded failure instead of an unbounded suite, which is the shape that
 # silently outruns a caller's invocation budget.
-CHANGED_DEFAULT_TIMEOUT_SECS=1500
+CHANGED_DEFAULT_TIMEOUT_SECS=2100
 
 # How many separate-runner shards the portable serial remainder splits into.
 # One owner: CI lane names carry this count and are refused when they disagree.
@@ -325,7 +329,7 @@ family_for_basename() {
     fm-timeout-lib.test.sh|fm-remote-inherit-generation.test.sh|\
     fm-tmux-submit-busy.test.sh|fm-trace-context-lib.test.sh|\
     fm-transition-lib.test.sh|\
-    fm-test-run.test.sh|fm-test-isolation-proof.test.sh|fm-test-tap-verify.test.sh|\
+    fm-test-run.test.sh|fm-test-run-lanes.test.sh|fm-test-isolation-proof.test.sh|fm-test-tap-verify.test.sh|\
     fm-test-linux.test.sh)
       printf '%s\n' pure-contract-unit
       ;;
@@ -338,6 +342,7 @@ family_for_basename() {
     fm-mail.test.sh|fm-mail-check.test.sh|\
     fm-turnend-foreign-owner-arm-fix.test.sh|\
     fm-wake-queue.test.sh|fm-watch-arm.test.sh|fm-watch-checkpoint.test.sh|fm-watch-recovery-loop.test.sh|\
+    fm-watch-doorbell.test.sh|fm-watch-fast-wake.test.sh|\
     fm-codex-stop-park.test.sh|\
     fm-watch-inbox-meta.test.sh|fm-watch-meta-index.test.sh|fm-watch-open-decisions.test.sh|\
     fm-watch-triage.test.sh|fm-watch-beacon-progress.test.sh|fm-watch-triage-pause.test.sh|\
@@ -436,7 +441,9 @@ family_for_basename() {
       ;;
     fm-check-unregister.test.sh|fm-park.test.sh|fm-pipeline-spend.test.sh|fm-pr-check-security.test.sh|\
     fm-pr-follow.test.sh|fm-pr-health.test.sh|fm-pr-merge.test.sh|fm-pr-reviewers.test.sh|fm-pr-state.test.sh|\
-    fm-review-diff.test.sh|fm-teardown.test.sh|fm-x-mode.test.sh)
+    fm-review-diff.test.sh|fm-teardown.test.sh|fm-teardown-herdr-archive.test.sh|\
+    fm-teardown-locks-slots.test.sh|fm-teardown-keep-branch.test.sh|\
+    fm-x-mode.test.sh)
       printf '%s\n' pr-forge
       ;;
     fm-afk-contract.test.sh|fm-afk-inject-e2e.test.sh|fm-afk-return.test.sh|\
@@ -476,8 +483,8 @@ family_for_basename() {
     fm-claude-account-quota.test.sh|fm-codex-account-quota.test.sh|\
     fm-claude-stop-autoarm.test.sh|fm-cursor-harness.test.sh|\
     fm-dispatch-resolve.test.sh|\
-    fm-extension-binding.test.sh|fm-gitignore-config.test.sh|\
-    fm-no-mistakes-required.test.sh|fm-peek-remote.test.sh|\
+    fm-extension-binding.test.sh|fm-gate-skip.test.sh|fm-gitignore-config.test.sh|\
+    fm-no-require-no-mistakes.test.sh|fm-peek-remote.test.sh|\
     fm-pending-reply.test.sh|fm-pi-branch-extension.test.sh|\
     fm-procevent-extension-errors.test.sh|fm-procevent-quota.test.sh|fm-procevent-when.test.sh|fm-procevent.test.sh|\
     fm-live-gate.test.sh|\
@@ -550,6 +557,7 @@ list_proven_isolated() {
 tests/fm-arm-pretool-check.test.sh
 tests/fm-backend-herdr.test.sh
 tests/fm-backend-t3code.test.sh
+tests/fm-bootstrap.test.sh
 tests/fm-brief.test.sh
 tests/fm-captain-hold-lifecycle.test.sh
 tests/fm-cd-pretool-check.test.sh
@@ -557,6 +565,7 @@ tests/fm-composer-ghost.test.sh
 tests/fm-composer-lib.test.sh
 tests/fm-crew-state.test.sh
 tests/fm-ensure-agents-md.test.sh
+tests/fm-fleet-sync.test.sh
 tests/fm-grok-harness.test.sh
 tests/fm-herdr-lab.test.sh
 tests/fm-lint.test.sh
@@ -570,12 +579,16 @@ tests/fm-send-strict.test.sh
 tests/fm-spawn-batch.test.sh
 tests/fm-supervision-instructions.test.sh
 tests/fm-t3-mcp.test.sh
+tests/fm-test-fixtures.test.sh
+tests/fm-test-run-lanes.test.sh
 tests/fm-test-run.test.sh
 tests/fm-tmux-submit-busy.test.sh
 tests/fm-transition-lib.test.sh
 tests/fm-x-mode.test.sh
 EOF
 }
+
+PROVEN_ISOLATED_NL=$'\n'"$(list_proven_isolated)"$'\n'
 
 # Per-script CI duration hints, one "<path> <ms>" per line, from the committed
 # timings file. Measurement provenance and the refresh procedure are owned by
@@ -590,52 +603,71 @@ portable_ci_weight_hints() {
   ' "$f"
 }
 
-portable_parallel_weight_hints() {
-  portable_ci_weight_hints
-}
-
 # Sum the hints above for the scripts read on stdin, and report how many of
 # them had no hint at all, as "<summed_ms> <unhinted_count>".
 portable_parallel_lane_weight() {
-  awk '
-    NR == FNR { if (NF) { hint[$1] = $2 } ; next }
+  awk -F '\t' -v timings="$CI_TIMINGS_FILE" '
+    BEGIN {
+      if (timings != "") {
+        while ((getline line < timings) > 0) {
+          n = split(line, f, "\t")
+          if (n >= 2 && f[1] !~ /^#/ && f[1] != "path" && f[2] ~ /^[0-9]+$/) {
+            hint[f[1]] = f[2] + 0
+          }
+        }
+        close(timings)
+      }
+    }
     NF {
       if ($1 in hint) { total += hint[$1] } else { unhinted++ }
     }
     END { printf "%d %d\n", total + 0, unhinted + 0 }
-  ' <(portable_parallel_weight_hints) -
+  '
+}
+
+# Emit "<ms>\t<script>" for scripts read on stdin, using a single awk pass over
+# the committed CI timings file instead of per-script forks.
+emit_weighted_scripts() {
+  awk -v timings="$CI_TIMINGS_FILE" -v fallback="$PORTABLE_SERIAL_DEFAULT_WEIGHT_MS" '
+    BEGIN {
+      if (timings != "") {
+        while ((getline line < timings) > 0) {
+          n = split(line, f, "\t")
+          if (n >= 2 && f[1] !~ /^#/ && f[1] != "path" && f[2] ~ /^[0-9]+$/) {
+            hint[f[1]] = f[2] + 0
+          }
+        }
+        close(timings)
+      }
+    }
+    NF {
+      w = ($1 in hint) ? hint[$1] : fallback
+      printf "%d\t%s\n", w, $1
+    }
+  '
 }
 
 # Longest-processing-time assignment of the proven-isolated set to
 # PORTABLE_PARALLEL_SHARDS bins, printing "<shard>\t<script>" for every script.
 portable_parallel_assignments() {
-  local ms script i best best_load
-  local -a loads=()
-  i=1
-  while [ "$i" -le "$PORTABLE_PARALLEL_SHARDS" ]; do
-    loads[i]=0
-    i=$((i + 1))
-  done
-  while IFS=$'\t' read -r ms script; do
-    [ -n "$script" ] || continue
-    best=1
-    best_load=${loads[1]}
-    i=2
-    while [ "$i" -le "$PORTABLE_PARALLEL_SHARDS" ]; do
-      if [ "${loads[i]}" -lt "$best_load" ]; then
-        best_load=${loads[i]}
-        best=$i
-      fi
-      i=$((i + 1))
-    done
-    loads[best]=$((best_load + ms))
-    printf '%s\t%s\n' "$best" "$script"
-  done < <(
-    while IFS= read -r script; do
-      [ -n "$script" ] || continue
-      printf '%s\t%s\n' "$(portable_parallel_weight_for "$script")" "$script"
-    done < <(list_proven_isolated) | LC_ALL=C sort -t$'\t' -k1,1nr -k2,2
-  )
+  list_proven_isolated \
+    | emit_weighted_scripts \
+    | LC_ALL=C sort -t"$(printf '\t')" -k1,1nr -k2,2 \
+    | awk -F '\t' -v shards="$PORTABLE_PARALLEL_SHARDS" '
+        BEGIN { for (i = 1; i <= shards; i++) loads[i] = 0 }
+        NF >= 2 {
+          best = 1
+          best_load = loads[1]
+          for (i = 2; i <= shards; i++) {
+            if (loads[i] < best_load) {
+              best_load = loads[i]
+              best = i
+            }
+          }
+          loads[best] += $1
+          printf "%d\t%s\n", best, $2
+        }
+      '
 }
 
 list_portable_parallel_shard() {  # <index>
@@ -706,11 +738,10 @@ script_allows_concurrency() {
 }
 
 is_proven_isolated_script() {
-  local want=$1 line
-  while IFS= read -r line; do
-    [ "$line" = "$want" ] && return 0
-  done < <(list_proven_isolated)
-  return 1
+  case "$PROVEN_ISOLATED_NL" in
+    *$'\n'"$1"$'\n'*) return 0 ;;
+    *) return 1 ;;
+  esac
 }
 
 # The portable serial remainder: every tests/*.test.sh that is neither
@@ -719,17 +750,12 @@ is_proven_isolated_script() {
 # and other unproven work stays here. Derived rather than enumerated so a newly added test
 # lands here by default instead of falling out of every lane.
 list_portable_serial() {
-  local s base fam
+  local s fam
   while IFS= read -r s; do
     [ -n "$s" ] || continue
-    base=$(basename "$s")
-    fam=$(family_for_basename "$base")
-    if [ "$fam" = "real-herdr-gated" ]; then
-      continue
-    fi
-    if is_proven_isolated_script "$s"; then
-      continue
-    fi
+    is_proven_isolated_script "$s" && continue
+    fam=$(family_for_basename "${s##*/}")
+    [ "$fam" = "real-herdr-gated" ] && continue
     printf '%s\n' "$s"
   done < <(all_repo_tests)
 }
@@ -757,32 +783,21 @@ portable_serial_unhinted() {
 
 # Sum serial weights for paths on stdin, including the unmeasured default.
 portable_serial_lane_weight() {
-  awk -v fallback="$PORTABLE_SERIAL_DEFAULT_WEIGHT_MS" '
-    NR == FNR { if (NF) { hint[$1] = $2 }; next }
+  awk -v timings="$CI_TIMINGS_FILE" -v fallback="$PORTABLE_SERIAL_DEFAULT_WEIGHT_MS" '
+    BEGIN {
+      if (timings != "") {
+        while ((getline line < timings) > 0) {
+          n = split(line, f, "\t")
+          if (n >= 2 && f[1] !~ /^#/ && f[1] != "path" && f[2] ~ /^[0-9]+$/) {
+            hint[f[1]] = f[2] + 0
+          }
+        }
+        close(timings)
+      }
+    }
     NF { total += ($1 in hint) ? hint[$1] : fallback }
     END { printf "%d\n", total + 0 }
-  ' <(portable_serial_weight_hints) -
-}
-
-portable_parallel_weight_for() {
-  local want=$1 ms
-  ms=$(portable_parallel_weight_hints | awk -v want="$want" '$1 == want { print $2; exit }')
-  if [ -n "$ms" ]; then
-    printf '%s\n' "$ms"
-    return 0
-  fi
-  portable_serial_weight_for "$want"
-}
-
-portable_serial_weight_for() {
-  local want=$1 path ms
-  while read -r path ms; do
-    if [ "$path" = "$want" ]; then
-      printf '%s\n' "$ms"
-      return 0
-    fi
-  done < <(portable_serial_weight_hints)
-  printf '%s\n' "$PORTABLE_SERIAL_DEFAULT_WEIGHT_MS"
+  '
 }
 
 # Longest-processing-time assignment of the serial remainder to
@@ -790,33 +805,24 @@ portable_serial_weight_for() {
 # Deterministic: candidates are ordered by hint descending then path, and ties
 # between equally loaded bins always take the lowest bin index.
 portable_serial_assignments() {
-  local ms script i best best_load
-  local -a loads=()
-  i=1
-  while [ "$i" -le "$PORTABLE_SERIAL_SHARDS" ]; do
-    loads[i]=0
-    i=$((i + 1))
-  done
-  while IFS=$'\t' read -r ms script; do
-    [ -n "$script" ] || continue
-    best=1
-    best_load=${loads[1]}
-    i=2
-    while [ "$i" -le "$PORTABLE_SERIAL_SHARDS" ]; do
-      if [ "${loads[i]}" -lt "$best_load" ]; then
-        best_load=${loads[i]}
-        best=$i
-      fi
-      i=$((i + 1))
-    done
-    loads[best]=$((best_load + ms))
-    printf '%s\t%s\n' "$best" "$script"
-  done < <(
-    while IFS= read -r script; do
-      [ -n "$script" ] || continue
-      printf '%s\t%s\n' "$(portable_serial_weight_for "$script")" "$script"
-    done < <(list_portable_serial) | LC_ALL=C sort -t$'\t' -k1,1nr -k2,2
-  )
+  list_portable_serial \
+    | emit_weighted_scripts \
+    | LC_ALL=C sort -t"$(printf '\t')" -k1,1nr -k2,2 \
+    | awk -F '\t' -v shards="$PORTABLE_SERIAL_SHARDS" '
+        BEGIN { for (i = 1; i <= shards; i++) loads[i] = 0 }
+        NF >= 2 {
+          best = 1
+          best_load = loads[1]
+          for (i = 2; i <= shards; i++) {
+            if (loads[i] < best_load) {
+              best_load = loads[i]
+              best = i
+            }
+          }
+          loads[best] += $1
+          printf "%d\t%s\n", best, $2
+        }
+      '
 }
 
 # Parse "<k>of<n>" from a portable-serial shard lane and echo <k>, refusing when
@@ -935,11 +941,15 @@ run_coverage_guard() {
   SCRIPTS=()
   select_lane portable-serial
   printf '%s\n' "${SCRIPTS[@]+"${SCRIPTS[@]}"}" | LC_ALL=C sort -u >"$tmp/serial"
+  portable_serial_assignments >"$tmp/serial_assign"
   : >"$tmp/serial_shards_raw"
   shard=1
   while [ "$shard" -le "$PORTABLE_SERIAL_SHARDS" ]; do
     SCRIPTS=()
-    select_lane "portable-serial-${shard}of${PORTABLE_SERIAL_SHARDS}"
+    while IFS= read -r s; do
+      [ -n "$s" ] || continue
+      SCRIPTS+=("$s")
+    done < <(awk -F '\t' -v want="$shard" '$1 == want { print $2 }' "$tmp/serial_assign")
     if [ "${#SCRIPTS[@]}" -eq 0 ]; then
       log "coverage guard: portable serial shard $shard of $PORTABLE_SERIAL_SHARDS is empty"
       SCRIPTS=("${saved_scripts[@]+"${saved_scripts[@]}"}")
@@ -1289,6 +1299,7 @@ families_for_changed_path() {
       # only proven by running them: its own contract test passing says the
       # runner's logic is right, not that the suite it drives still runs.
       printf '%s\n' pure-contract-unit
+      printf '%s\n' "__script__:fm-test-run-lanes.test.sh"
       # Only this script wraps each suite in run_script_bounded's fixture Git
       # isolation, and only a standalone-family script proves it.
       printf '%s\n' "__script__:fm-test-fixtures.test.sh"
@@ -1586,6 +1597,9 @@ families_for_changed_path() {
     bin/fm-teardown.sh)
       printf '%s\n' pr-forge
       printf '%s\n' "__script__:fm-backend-t3code.test.sh"
+      printf '%s\n' "__script__:fm-teardown-herdr-archive.test.sh"
+      printf '%s\n' "__script__:fm-teardown-locks-slots.test.sh"
+      printf '%s\n' "__script__:fm-teardown-keep-branch.test.sh"
       ;;
     bin/fm-pr-*|bin/fm-merge-local.sh|bin/fm-review-diff.sh|\
     bin/fm-x-*|bin/fm-check*|bin/fm-pipeline-spend.sh)
@@ -1681,10 +1695,12 @@ families_for_changed_path() {
     docs/fm-test-isolation-proof.json|tests/fm-test-ci-timings.tsv)
       printf '%s\n' pure-contract-unit
       printf '%s\n' __script__:fm-test-run.test.sh
+      printf '%s\n' __script__:fm-test-run-lanes.test.sh
       ;;
     bin/fm-ci-budget-warn.sh)
       printf '%s\n' __script__:fm-ci-workflow.test.sh
       printf '%s\n' __script__:fm-test-run.test.sh
+      printf '%s\n' __script__:fm-test-run-lanes.test.sh
       ;;
     .github/*|.gitattributes|.tasks.toml|AGENTS.md|CLAUDE.md|CONTRIBUTING.md|\
     docs/configuration.md|docs/supervision-protocols/*)
@@ -1743,7 +1759,7 @@ families_for_changed_path() {
     tests/*)
       printf '%s\n' "__unmapped__:$path"
       ;;
-    README.md|LICENSE|assets/*|docs/*|.gitignore)
+    README.md|README.*.md|LICENSE|assets/*|docs/*|.gitignore)
       ;;
     *)
       if [ -e "$path" ]; then
@@ -2271,16 +2287,10 @@ if [ -n "$FAIL_ON_GATE_SKIP" ]; then
 fi
 if [ "$LIST_ONLY" -eq 1 ] || [ "$LIST_SCHEDULED" -eq 1 ]; then
   if [ "$LIST_SCHEDULED" -eq 1 ]; then
-    for s in "${SCRIPTS[@]+"${SCRIPTS[@]}"}"; do
-      case "$MODE:$LANE" in
-        lane:portable-parallel-1|lane:portable-parallel-2)
-          printf '%s\t%s\n' "$(portable_parallel_weight_for "$s")" "$s"
-          ;;
-        *)
-          printf '%s\t%s\n' "$(portable_serial_weight_for "$s")" "$s"
-          ;;
-      esac
-    done | LC_ALL=C sort -t"$(printf '\t')" -k1,1nr -k2,2 | cut -f2-
+    printf '%s\n' "${SCRIPTS[@]+"${SCRIPTS[@]}"}" \
+      | emit_weighted_scripts \
+      | LC_ALL=C sort -t"$(printf '\t')" -k1,1nr -k2,2 \
+      | cut -f2-
   else
     for s in "${SCRIPTS[@]+"${SCRIPTS[@]}"}"; do
       printf '%s\n' "$s"
@@ -2385,46 +2395,71 @@ if [ "$JOBS" -gt 1 ] && [ "$AUTO_CONCURRENCY" -eq 0 ]; then
   done
 fi
 
-# Split the run into proven concurrent phases and an unproven remainder.
-# Individually proven scripts share one phase. Scripts admitted only by a family
-# proof get a separate phase per family, because that proof establishes safety
-# only among members of that family. The serial remainder runs after every
-# concurrent phase, never beside another test.
-CONCURRENT_SCRIPTS=()
+# Split the run into proven concurrent work and an unproven serial remainder.
+# Individually proven scripts (phase 0) share no global state, so they may
+# overlap with whichever single family-proof phase (phase >= 1) is currently
+# active while respecting that family's worker cap. Scripts admitted only by
+# different family proofs still never overlap with each other, because each
+# family proof establishes safety only among members of that family. The serial
+# remainder runs after every concurrent worker finishes, never beside another
+# test.
+SCHED_SCRIPTS=()
+SCHED_PHASES=()
+SCHED_CAPS=()
+SCHED_STARTED=()
 SERIAL_TAIL_SCRIPTS=()
-CONCURRENT_PHASE_BREAK=__fm_test_concurrent_phase_break__
 if [ "$JOBS" -gt 1 ]; then
   SCHEDULE_TMP=$(mktemp "${TMPDIR:-/tmp}/fm-test-sched.XXXXXX")
+  SCHEDULE_META=$(mktemp "${TMPDIR:-/tmp}/fm-test-sched-meta.XXXXXX")
   : >"$SCHEDULE_TMP"
+  : >"$SCHEDULE_META"
   for s in "${SCRIPTS[@]}"; do
     if script_allows_concurrency "$s"; then
       if is_proven_isolated_script "$s"; then
         phase=0
+        cap=$JOBS_MAX
       else
-        family=$(family_for_basename "$(basename "$s")")
+        family=$(family_for_basename "${s##*/}")
         phase=1
         while IFS= read -r admitted_family; do
           [ "$family" = "$admitted_family" ] && break
           phase=$((phase + 1))
         done < <(list_concurrent_safe_families)
+        cap=$(concurrent_safe_family_jobs_max "$family")
       fi
-      # Longest first within each isolation phase: workers are handed scripts
-      # in order, so starting the longest last strands it at the tail.
-      printf '%s\t%s\t%s\n' "$phase" "$(portable_serial_weight_for "$s")" "$s" >>"$SCHEDULE_TMP"
+      printf '%s\t%s\t%s\n' "$s" "$phase" "$cap" >>"$SCHEDULE_META"
     else
       SERIAL_TAIL_SCRIPTS+=("$s")
     fi
   done
-  previous_phase=
-  while IFS=$'\t' read -r phase _weight s; do
-    [ -n "$s" ] || continue
-    if [ -n "$previous_phase" ] && [ "$phase" != "$previous_phase" ]; then
-      CONCURRENT_SCRIPTS+=("$CONCURRENT_PHASE_BREAK")
-    fi
-    CONCURRENT_SCRIPTS+=("$s")
-    previous_phase=$phase
-  done < <(LC_ALL=C sort -t"$(printf '\t')" -k1,1n -k2,2nr -k3,3 "$SCHEDULE_TMP")
-  rm -f "$SCHEDULE_TMP"
+  if [ -s "$SCHEDULE_META" ]; then
+    awk -F '\t' -v timings="$CI_TIMINGS_FILE" -v fallback="$PORTABLE_SERIAL_DEFAULT_WEIGHT_MS" '
+      BEGIN {
+        if (timings != "") {
+          while ((getline line < timings) > 0) {
+            n = split(line, f, "\t")
+            if (n >= 2 && f[1] !~ /^#/ && f[1] != "path" && f[2] ~ /^[0-9]+$/) {
+              hint[f[1]] = f[2] + 0
+            }
+          }
+          close(timings)
+        }
+      }
+      NF >= 3 {
+        w = ($1 in hint) ? hint[$1] : fallback
+        printf "%d\t%d\t%d\t%s\n", w, $2, $3, $1
+      }
+    ' "$SCHEDULE_META" \
+      | LC_ALL=C sort -t"$(printf '\t')" -k1,1nr -k2,2n -k4,4 >"$SCHEDULE_TMP"
+    while IFS=$'\t' read -r _weight phase cap s; do
+      [ -n "$s" ] || continue
+      SCHED_SCRIPTS+=("$s")
+      SCHED_PHASES+=("$phase")
+      SCHED_CAPS+=("$cap")
+      SCHED_STARTED+=(0)
+    done <"$SCHEDULE_TMP"
+  fi
+  rm -f "$SCHEDULE_TMP" "$SCHEDULE_META"
 fi
 
 if [ "$PER_SCRIPT_TIMEOUT_SECS" -gt 0 ]; then
@@ -2440,11 +2475,15 @@ FAMILIES_TSV="$RUN_TMP/families.tsv"
 declare -a WORKER_PIDS=()
 declare -a WORKER_IDX=()
 declare -a WORKER_SCRIPTS=()
+declare -a WORKER_PHASES=()
 
 # Invoked indirectly by the EXIT trap below.
 # shellcheck disable=SC2329
 cleanup_run() {
-  rm -rf "$RUN_TMP"
+  rm -rf "$RUN_TMP" 2>/dev/null && return 0
+  # Tests can leave read-only directories behind, so restore write access.
+  find "$RUN_TMP" -type d ! -perm -u+rwx -exec chmod u+rwx {} \; 2>/dev/null || true
+  rm -rf "$RUN_TMP" || log "warning: could not remove the scratch directory $RUN_TMP"
 }
 
 trap cleanup_run EXIT
@@ -2608,6 +2647,9 @@ else
   # Retries are never used as a green strategy.
   worker_n=0
   active_workers=0
+  active_family_phase=0
+  active_family_workers=0
+  active_family_cap=$JOBS
 
   worker_root_mode_is_enforceable() {
     case "$(uname -s)" in
@@ -2617,17 +2659,26 @@ else
   }
 
   wait_one_job_worker() {
-    local slot=$1 pid idx work script rc duration mode out end_iso
+    local slot=$1 pid idx work script wphase rc duration mode out end_iso
     pid=${WORKER_PIDS[$slot]}
     idx=${WORKER_IDX[$slot]}
     script=${WORKER_SCRIPTS[$slot]}
+    wphase=${WORKER_PHASES[$slot]}
     set +e
     wait "$pid"
     set -e
     unset 'WORKER_PIDS[slot]'
     unset 'WORKER_IDX[slot]'
     unset 'WORKER_SCRIPTS[slot]'
+    unset 'WORKER_PHASES[slot]'
     active_workers=$((active_workers - 1))
+    if [ "$wphase" -gt 0 ]; then
+      active_family_workers=$((active_family_workers - 1))
+      if [ "$active_family_workers" -eq 0 ]; then
+        active_family_phase=0
+        active_family_cap=$JOBS
+      fi
+    fi
     work="$RUN_TMP/w$idx"
     rc=$(cat "$work/exit" 2>/dev/null || echo 1)
     duration=$(cat "$work/duration_ms" 2>/dev/null || echo 0)
@@ -2676,16 +2727,8 @@ else
     done
   }
 
-  for script in "${CONCURRENT_SCRIPTS[@]+"${CONCURRENT_SCRIPTS[@]}"}"; do
-    if [ "$script" = "$CONCURRENT_PHASE_BREAK" ]; then
-      while [ "$active_workers" -gt 0 ]; do
-        wait_one_completed_job_worker
-      done
-      continue
-    fi
-    while [ "$active_workers" -ge "$JOBS" ]; do
-      wait_one_completed_job_worker
-    done
+  launch_concurrent_worker() {  # <script> <phase>
+    local script=$1 phase=$2 work base family expected worker_pid
     worker_n=$((worker_n + 1))
     work="$RUN_TMP/w$worker_n"
     mkdir -p "$work/tmp"
@@ -2729,10 +2772,61 @@ else
     WORKER_PIDS[worker_n]=$worker_pid
     WORKER_IDX[worker_n]=$worker_n
     WORKER_SCRIPTS[worker_n]=$script
+    WORKER_PHASES[worker_n]=$phase
     active_workers=$((active_workers + 1))
-  done
-  while [ "$active_workers" -gt 0 ]; do
-    wait_one_completed_job_worker
+  }
+
+  sched_count=${#SCHED_SCRIPTS[@]}
+  remaining_concurrent=$sched_count
+  while [ "$remaining_concurrent" -gt 0 ] || [ "$active_workers" -gt 0 ]; do
+    launched=1
+    while [ "$launched" -eq 1 ] && [ "$remaining_concurrent" -gt 0 ]; do
+      launched=0
+      effective_cap=$JOBS
+      if [ "$active_family_phase" -gt 0 ] && [ "$active_family_cap" -lt "$effective_cap" ]; then
+        effective_cap=$active_family_cap
+      fi
+      [ "$active_workers" -lt "$effective_cap" ] || break
+      pick=-1
+      sched_i=0
+      while [ "$sched_i" -lt "$sched_count" ]; do
+        if [ "${SCHED_STARTED[$sched_i]}" -eq 0 ]; then
+          cand_phase=${SCHED_PHASES[$sched_i]}
+          if [ "$cand_phase" -eq 0 ]; then
+            pick=$sched_i
+            break
+          elif [ "$active_family_phase" -eq "$cand_phase" ]; then
+            pick=$sched_i
+            break
+          elif [ "$active_family_phase" -eq 0 ]; then
+            cand_cap=${SCHED_CAPS[$sched_i]}
+            [ "$JOBS" -lt "$cand_cap" ] && cand_cap=$JOBS
+            if [ "$active_workers" -lt "$cand_cap" ]; then
+              pick=$sched_i
+              break
+            fi
+          fi
+        fi
+        sched_i=$((sched_i + 1))
+      done
+      if [ "$pick" -ge 0 ]; then
+        SCHED_STARTED[pick]=1
+        remaining_concurrent=$((remaining_concurrent - 1))
+        cand_phase=${SCHED_PHASES[$pick]}
+        if [ "$cand_phase" -gt 0 ]; then
+          if [ "$active_family_phase" -eq 0 ]; then
+            active_family_phase=$cand_phase
+            active_family_cap=${SCHED_CAPS[$pick]}
+          fi
+          active_family_workers=$((active_family_workers + 1))
+        fi
+        launch_concurrent_worker "${SCHED_SCRIPTS[$pick]}" "$cand_phase"
+        launched=1
+      fi
+    done
+    if [ "$active_workers" -gt 0 ]; then
+      wait_one_completed_job_worker
+    fi
   done
   # Unproven remainder, after every concurrent worker has finished.
   for script in "${SERIAL_TAIL_SCRIPTS[@]+"${SERIAL_TAIL_SCRIPTS[@]}"}"; do

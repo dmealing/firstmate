@@ -143,6 +143,30 @@
       "section": "Supervision host (config/supervision-host)"
     },
     {
+      "name": "watch-fast-wake",
+      "file": "config/watch-fast-wake",
+      "group": "supervision",
+      "type": "flag",
+      "on_value": "",
+      "default": "off",
+      "applies": "next-use",
+      "captain": false,
+      "description": "Wakes an idle watcher in under a second on inbox arrivals and crew completions",
+      "section": "Fast watcher wake (config/watch-fast-wake)"
+    },
+    {
+      "name": "away-standing-dispatch",
+      "file": "config/away-standing-dispatch",
+      "group": "supervision",
+      "type": "flag",
+      "on_value": "",
+      "default": "off",
+      "applies": "next-use",
+      "captain": true,
+      "description": "Lets away supervision start a recurring read-only scout on the captain's recorded standing order",
+      "section": "Away standing-order dispatch (config/away-standing-dispatch)"
+    },
+    {
       "name": "supervision-handoff-ack",
       "file": "config/supervision-handoff-ack",
       "group": "supervision",
@@ -724,6 +748,28 @@
       "section": "Lane capacity (config/lane-capacity)"
     },
     {
+      "name": "validation-admit",
+      "file": "config/validation-admit",
+      "group": "capacity",
+      "type": "lines",
+      "default": null,
+      "applies": "next-use",
+      "captain": false,
+      "description": "Overrides validation-start headroom limits: optional max-load1 and min-avail-gb",
+      "section": "Validation start spacing (config/validation-admit)"
+    },
+    {
+      "name": "gate-skip-projects",
+      "file": "config/gate-skip-projects",
+      "group": "pull-requests",
+      "type": "lines",
+      "default": null,
+      "applies": "next-use",
+      "captain": true,
+      "description": "Registered project names (one per line) where bin/fm-gate-skip.sh may skip the no-mistakes gate for small, safe changes",
+      "section": "Small-change gate skip (config/gate-skip-projects)"
+    },
+    {
       "name": "reply-child-state",
       "file": "config/reply-child-state",
       "group": "workers",
@@ -912,6 +958,30 @@
       "captain": false,
       "description": "Ceiling on declared paused waits; overdue ones open a decision",
       "section": "Pause ceiling (config/pause-ceiling)"
+    },
+    {
+      "name": "pause-cadence",
+      "file": "config/pause-cadence",
+      "group": "wedge-alarms",
+      "type": "flag",
+      "on_value": "",
+      "default": "off",
+      "applies": "next-use",
+      "captain": false,
+      "description": "Honors a declared paused or captain-held wait whether or not the agent is alive",
+      "section": "Pause cadence (config/pause-cadence)"
+    },
+    {
+      "name": "control-park-stale-bound",
+      "file": "config/control-park-stale-bound",
+      "group": "wedge-alarms",
+      "type": "flag",
+      "on_value": "",
+      "default": "off",
+      "applies": "next-use",
+      "captain": false,
+      "description": "Limits stuck-worker alarms for a worker stopped on purpose to one per pause recheck",
+      "section": "Control park stale alarm bound (config/control-park-stale-bound)"
     },
     {
       "name": "spawn-base-primary-checkout",
@@ -1355,7 +1425,7 @@
       "default": null,
       "applies": "next-use",
       "captain": false,
-      "description": "Per-project cap on concurrent workers, one '<project> <n>' line each.",
+      "description": "Cap on concurrent workers, one '<project> <n>' line per project and one 'harness/<name>+<name> <n>' line per group of worker tools.",
       "section": "Project capacity (config/project-capacity)"
     },
     {
@@ -1666,6 +1736,21 @@
       "captain": false,
       "description": "Turns on display-only Herdr project groups (on, or group rule lines); absent or off is off.",
       "section": "Herdr homes and presentation"
+    },
+    {
+      "name": "hc-spaces",
+      "file": "config/hc-spaces",
+      "group": "presentation",
+      "type": "enum",
+      "values": [
+        "home",
+        "project"
+      ],
+      "default": "home",
+      "applies": "next-spawn",
+      "captain": false,
+      "description": "Groups hc task terminals into one Herdr.app space per home or per project",
+      "section": "hc spaces"
     },
     {
       "name": "t3code-instances",

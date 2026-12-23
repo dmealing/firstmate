@@ -77,6 +77,12 @@ cmd_answer() {  # <id> <kind> <text>
   if [ ! -f "$open/request.json" ] || [ -f "$open/settled" ] || ! fm_permission_live "$open"; then refuse "$gone"; fi
   [ "$(jq -r .kind "$open/request.json")" = "$2" ] || refuse "that is not a waiting $2"
   [ "$(jq -r .answerable "$open/request.json")" = true ] || refuse 'that one can only be answered in the session itself'
+  if [ "$2" = question ] && [ "$(jq -r '.tool_input.questions | length' "$open/payload.json" 2>/dev/null || printf 1)" -gt 1 ]; then
+    if fm_quarterdeck_enabled "$CONFIG"; then
+      refuse 'that form has several questions; answer each one on the Waiting on you page'
+    fi
+    refuse 'that one can only be answered in the session itself'
+  fi
   jq -cn --arg answer "$3" '{answer: $answer}' | fm_permission_put "$open/answer.json" 2>/dev/null || refuse "$gone"
   while [ "$i" -lt 100 ]; do
     entry=$(jq -cR --arg id "$1" 'fromjson? | select(.id == $id)' "$FM_PERMISSION_LOG" 2>/dev/null | tail -n 1)
@@ -98,7 +104,7 @@ cmd_sweep() {
     if [ ! -f "$open/request.json" ] || fm_permission_live "$open"; then continue; fi
     if [ ! -f "$open/settled" ]; then
       request=$(cat "$open/request.json")
-      printf '{"answered":0,"result":"","status":"done"}\n' | fm_permission_put "$open/settled"
+      printf '{"result":"That prompt is no longer showing, so nothing was sent.","status":"failed","by":"session"}\n' | fm_permission_put "$open/settled"
       fm_permission_log "$request" ended session 'the session ended with the prompt unanswered'
     fi
     fm_permission_settled "$open"

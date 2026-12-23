@@ -404,7 +404,14 @@
 #   primary checkout while it is set (its header owns the refusal). A secondmate runs in its own home and is
 #   not marked.
 #   Only after this isolation check, every fresh ship or scout requires a clean
-#   task worktree. When an origin configuration is detected, spawn fetches it,
+#   task worktree. When an earlier `--keep-branch` retirement left
+#   `data/<id>/resume.md` (or marked `branch.<ship-branch>.firstmate-keep` in
+#   the project repo) and that kept branch still exists locally, spawn checks
+#   that kept branch out into the clean worktree instead of resetting to the
+#   default branch and appends a resume-context pointer to `launch-brief.md`
+#   (before any no-mistakes intent overlay) so the worker continues from its
+#   kept commits, resume notes, and archived status log. Otherwise, when an
+#   origin configuration is detected, spawn fetches it,
 #   resolves the current remote default branch (or uses --base-branch, described
 #   above), and resets to its tip. A home that creates the default-off
 #   config/spawn-base-primary-checkout flag (docs/configuration.md) instead
@@ -669,9 +676,11 @@
 #   Launch templates live in launch_template() below; placeholders replaced before launch:
 #     __BRIEF__    absolute path to data/<task-id>/brief.md
 #     __CLAUDERESUME__ optional relaunch-only `--resume <session-id> ` that keeps a
-#                  Claude replacement on the conversation recorded in the task
-#                  record's claude_session_id (relaunch_claude_resume_args below
-#                  owns it; empty on every fresh spawn and every other harness)
+#                  Claude replacement on its recorded conversation: a second
+#                  mate's from its own home's session lock, a Rex worker's from
+#                  the task record's claude_session_id
+#                  (secondmate_claude_resume_id and relaunch_claude_resume_args
+#                  below own it; empty on every fresh spawn and other harness)
 #     __CLAUDEPERMFLAG__ the claude permission flag selected by config/claude-permission-mode
 #     __CLAUDEADDDIRS__ quoted --add-dir flags granting exactly this task's
 #                  Firstmate channel directories (claude_add_dirs_flag below;
@@ -944,6 +953,8 @@ FM_HOME="${FM_HOME:-${FM_ROOT_OVERRIDE:-$FM_ROOT}}"
 . "$SCRIPT_DIR/fm-tasks-axi-lib.sh"
 # shellcheck source=bin/fm-backlog-transition-lib.sh
 . "$SCRIPT_DIR/fm-backlog-transition-lib.sh"
+# shellcheck source=bin/fm-watch-doorbell.sh
+. "$SCRIPT_DIR/fm-watch-doorbell.sh"
 
 resolve_directory_input() {
   local name=$1 path=$2 resolved raw_bytes
@@ -3415,7 +3426,7 @@ launch_template() {
     if [ "$kind" = secondmate ]; then
       printf '%s' 'codex __MODELFLAG____EFFORTFLAG____CODEXAPPROVALFLAG__ "$(__OPINPUT__ encode launch-brief < __BRIEF__)"'
     else
-      printf '%s' 'codex __MODELFLAG____EFFORTFLAG____CODEXAPPROVALFLAG__ --disable hooks -c "notify=[\"bash\",\"-c\",\"touch __TURNEND__\"]" "$(__OPINPUT__ encode launch-brief < __BRIEF__)"'
+      printf '%s' 'codex __MODELFLAG____EFFORTFLAG____CODEXAPPROVALFLAG__ --disable hooks -c __CODEXNOTIFY__ "$(__OPINPUT__ encode launch-brief < __BRIEF__)"'
     fi
     ;;
   opencode) printf '%s' 'OPENCODE_CONFIG_CONTENT='\''{"permission":{"*":"allow"}__EFFORTFLAG__}'\'' __OPENCODEBIN__ __MODELFLAG__--prompt "$(__OPINPUT__ encode launch-brief < __BRIEF__)"' ;;
@@ -4257,6 +4268,42 @@ relaunch_claude_resume_args() {  # <harness> <backend> <prior-harness> <prior-se
   printf -- '--resume %s ' "$(shell_quote "$id")"
 }
 
+# secondmate_claude_resume_id: the conversation a relaunched Claude second mate
+# reopens, on every backend and whichever account the replacement runs on: the
+# session id bin/fm-lock.sh recorded in that mate's own home, whose transcript
+# started in that home. Prints nothing, and says why on stderr, when the
+# replacement has to start fresh.
+secondmate_claude_resume_id() {  # <id> <home> <prior-harness>
+  local task=$1 home=$2 prior=$3 recorded id
+  home=$(cd -P -- "$home" 2>/dev/null && pwd -P) || home=$2
+  _fm_wake_require_session_lock
+  if [ "$prior" != claude ]; then
+    echo "notice: second mate $task starts a fresh conversation: it last ran on ${prior:-an unrecorded harness}, not claude" >&2
+  elif ! recorded=$(fm_session_lock_recorded_session_id "$home/state"); then
+    echo "notice: second mate $task starts a fresh conversation: its home records no Claude session id" >&2
+  elif ! id=$(fm_control_claude_resumable_session "$(claude_config_root)" "$prior" "$recorded" "$home"); then
+    echo "notice: second mate $task starts a fresh conversation: Claude holds no transcript of recorded session $recorded for its home" >&2
+  else
+    printf '%s' "$id"
+  fi
+}
+
+# secondmate_relaunch_note: what a relaunched Claude second mate reads after its
+# charter. A resumed session gets no startup digest from its session-start hook,
+# so it is told to run session start itself, which also takes the session lock.
+secondmate_relaunch_note() {  # <resumed-session-id>
+  [ -n "$1" ] || [ -n "${FM_CONTROL_RELAUNCH_NOTE:-}" ] || return 0
+  printf '\n## Relaunch note\n\n'
+  if [ -n "$1" ]; then
+    printf '%s\n' \
+      "You were stopped and relaunched, and this is your previous conversation, resumed." \
+      "Time has passed and records may have changed since its last message, so run \`bin/fm-session-start.sh\` once now, before anything else: it takes your session lock and prints your current durable records." \
+      "Your current AGENTS.md and skill files replace any copy earlier in this conversation, so load a skill again before you next rely on it." \
+      "Then continue the work you had under way."
+  fi
+  [ -z "${FM_CONTROL_RELAUNCH_NOTE:-}" ] || printf '\n%s\n' "$FM_CONTROL_RELAUNCH_NOTE"
+}
+
 # record_claude_session_id: store the session id of the Claude worker now
 # running in Rex block <target> as claude_session_id= in the task record, read
 # from Claude's own sessions/<pid>.json by fm_control_claude_session_id. Best
@@ -4845,6 +4892,19 @@ if [ "$SPAWN_CAPACITY_ADMIT" -eq 1 ]; then
   fi
   SPAWN_PROJECT_CAPACITY_ANY=$FM_PROJECT_CAPACITY_ANY
 fi
+SPAWN_LANE_GATE=0
+if [ "$RELAUNCH" -eq 0 ] && [ "$KIND" != secondmate ] && [ -e "$CONFIG/lane-capacity" ] &&
+  FM_HOME=$FM_HOME FM_STATE_OVERRIDE=$STATE FM_CONFIG_OVERRIDE=$CONFIG \
+    "$SCRIPT_DIR/fm-capacity.sh" --spawn-gate-enabled </dev/null 2>/dev/null; then
+  SPAWN_LANE_GATE=1
+fi
+if [ "$SPAWN_LANE_GATE" -eq 1 ] || { [ "$SPAWN_CONTROL_PARENT" -ne 1 ] &&
+  { fm_start_gate_applies || { [ "$KIND" != secondmate ] && fm_harness_limit_for "$HARNESS"; }; }; }; then
+  fm_start_gate_lock "$FM_HOME" \
+    || spawn_defer "deferred: another start on this machine held the lane admission lock too long; task $ID was not launched and stays as it was - dispatch it again"
+  SPAWN_LANE_ADMISSION_LOCK=$FM_START_GATE_LOCK
+  SPAWN_LANE_ADMISSION_LOCK_HELD=1
+fi
 if [ "$SPAWN_CAPACITY_ADMIT" -eq 1 ] &&
   if [ "$RELAUNCH" -eq 0 ]; then
     [ "$BACKEND" != orca ] || [ -n "$SPAWN_PROJECT_CAPACITY_ANY" ]
@@ -4889,22 +4949,11 @@ if [ -n "$SPAWN_PROJECT_CAPACITY" ]; then
 fi
 # Lane capacity admission (opt-in; bin/fm-capacity.sh owns the verdict and
 # --spawn-gate exits 0 unless config/lane-capacity declares admit-spawns). A
-# fresh ship or scout asks it under one machine-wide lane-admission lock in the
-# local root home, held until the task record is published, so two spawns on
-# this machine can never take the same open lane. A deferral leaves the task
-# exactly as queued as it was, like a project-capacity deferral.
-if [ "$RELAUNCH" -eq 0 ] && [ "$KIND" != secondmate ] && [ -e "$CONFIG/lane-capacity" ] &&
-  FM_HOME=$FM_HOME FM_STATE_OVERRIDE=$STATE FM_CONFIG_OVERRIDE=$CONFIG \
-    "$SCRIPT_DIR/fm-capacity.sh" --spawn-gate-enabled </dev/null 2>/dev/null; then
-  SPAWN_LANE_ROOT=$(fm_firstmate_root_home "$FM_HOME") || {
-    echo "error: could not resolve the root Firstmate home that holds the lane admission lock for $FM_HOME" >&2
-    exit 1
-  }
-  SPAWN_LANE_ADMISSION_LOCK="$SPAWN_LANE_ROOT/state/.lane-admission.lock"
-  if ! fm_lock_acquire_wait_max "$SPAWN_LANE_ADMISSION_LOCK" 120; then
-    spawn_defer "deferred: another spawn on this machine held the lane admission lock for 120 s; task $ID was not launched and its backlog item stays queued - dispatch it again"
-  fi
-  SPAWN_LANE_ADMISSION_LOCK_HELD=1
+# fresh ship or scout asks it under the machine-wide lane-admission lock, held
+# until the task record is published, so two spawns on this machine can never
+# take the same open lane. A deferral leaves the task exactly as queued as it
+# was, like a project-capacity deferral.
+if [ "$SPAWN_LANE_GATE" -eq 1 ]; then
   SPAWN_LANE_RC=0
   FM_HOME=$FM_HOME FM_STATE_OVERRIDE=$STATE FM_CONFIG_OVERRIDE=$CONFIG \
     "$SCRIPT_DIR/fm-capacity.sh" --spawn-gate </dev/null || SPAWN_LANE_RC=$?
@@ -4919,16 +4968,26 @@ if [ "$RELAUNCH" -eq 0 ] && [ "$KIND" != secondmate ] && [ -e "$CONFIG/lane-capa
       ;;
   esac
 fi
+# Worker tool limit (bin/fm-project-capacity-lib.sh): counted under the same
+# machine-wide lock, held until the record is published, so two homes cannot both
+# take the last place. bin/fm-control.sh relaunch asked it before it stopped the
+# old agent.
+if [ "$KIND" != secondmate ] && [ "$SPAWN_CONTROL_PARENT" -ne 1 ] && fm_harness_limit_for "$HARNESS"; then
+  SPAWN_HARNESS_LIMIT_RC=0
+  fm_harness_limit_admits "$STATE" "$ID" || SPAWN_HARNESS_LIMIT_RC=$?
+  case "$SPAWN_HARNESS_LIMIT_RC" in
+    0) ;;
+    1) spawn_defer "deferred: $FM_HARNESS_LIMIT_REASON; task $ID was not launched and stays as it was - dispatch it again once one of them exits or is cleaned up" ;;
+    *)
+      echo "error: spawn refused: the workers on $HARNESS cannot all be counted for their limit ($FM_PROJECT_CAPACITY_ERROR)" >&2
+      exit 1
+      ;;
+  esac
+fi
 # A dispatcher decision passes the home's own start gate here
 # (bin/fm-start-gate-lib.sh). bin/fm-control.sh relaunch asked it before it
 # stopped the old agent, and holds the lock until this script returns.
 if fm_start_gate_applies && [ "$SPAWN_CONTROL_PARENT" -ne 1 ]; then
-  if [ "$SPAWN_LANE_ADMISSION_LOCK_HELD" -ne 1 ]; then
-    fm_start_gate_lock "$FM_HOME" \
-      || spawn_defer "deferred: another start on this machine held the lane admission lock too long; task $ID was not launched and its backlog item stays queued - dispatch it again"
-    SPAWN_LANE_ADMISSION_LOCK=$FM_START_GATE_LOCK
-    SPAWN_LANE_ADMISSION_LOCK_HELD=1
-  fi
   fm_start_gate_check "$FM_ROOT" "$FM_HOME" fm-spawn.sh "${SPAWN_ARGV[@]}" \
     || spawn_defer "deferred: this home's start gate refused task $ID, which was not launched and stays queued: $FM_START_GATE_REASON"
 fi
@@ -4997,6 +5056,33 @@ if [ "$KIND" = ship ] || [ "$KIND" = scout ]; then
     echo "error: $BRIEF records a Base branch line but the spawn has no --base-branch; pass the brief's base with --base-branch or re-scaffold the brief without one" >&2
     exit 1
   fi
+  # Detect a prior --keep-branch retirement (`data/<id>/resume.md` or a
+  # `firstmate-keep` ship branch) on a fresh spawn so the worker continues
+  # from its kept branch, resume notes, and archived status log.
+  SPAWN_RESUME_FILE="$DATA/$ID/resume.md"
+  SPAWN_RESUME_PRESENT=0
+  SPAWN_RESUME_BRANCH=
+  SPAWN_RESUME_STATUS_LOG=
+  if [ "$RELAUNCH" -eq 0 ]; then
+    if [ -f "$SPAWN_RESUME_FILE" ] && [ ! -L "$SPAWN_RESUME_FILE" ]; then
+      SPAWN_RESUME_PRESENT=1
+      SPAWN_RESUME_CAND=$(sed -n 's/^- branch: //p' "$SPAWN_RESUME_FILE" | head -n 1)
+      if [ -n "$SPAWN_RESUME_CAND" ] && [ "$SPAWN_RESUME_CAND" != none ] \
+         && git check-ref-format --branch "$SPAWN_RESUME_CAND" >/dev/null 2>&1 \
+         && git -C "$PROJ_ABS" show-ref --verify --quiet "refs/heads/$SPAWN_RESUME_CAND" 2>/dev/null; then
+        SPAWN_RESUME_BRANCH=$SPAWN_RESUME_CAND
+      fi
+      SPAWN_RESUME_LOG_CAND=$(sed -n 's/^- status_log: //p' "$SPAWN_RESUME_FILE" | head -n 1)
+      if [ -n "$SPAWN_RESUME_LOG_CAND" ] && [ "$SPAWN_RESUME_LOG_CAND" != none ]; then
+        SPAWN_RESUME_STATUS_LOG=$SPAWN_RESUME_LOG_CAND
+      fi
+    fi
+    if [ -z "$SPAWN_RESUME_BRANCH" ] && [ "$KIND" = ship ] \
+       && [ "$(git -C "$PROJ_ABS" config --bool --get "branch.$BRANCH.firstmate-keep" 2>/dev/null || true)" = true ] \
+       && git -C "$PROJ_ABS" show-ref --verify --quiet "refs/heads/$BRANCH" 2>/dev/null; then
+      SPAWN_RESUME_BRANCH=$BRANCH
+    fi
+  fi
   # Use the existing launch-brief overlay for every worker kind, including
   # pre-scope briefs and relaunches. Charters never enter this worker path.
   SOURCE_BRIEF=$BRIEF
@@ -5006,6 +5092,20 @@ if [ "$KIND" = ship ] || [ "$KIND" = scout ]; then
     fm_brief_worker_role "$STATE" "$ID" "$FM_ROOT" &&
       printf '\n' &&
       cat "$SOURCE_BRIEF" &&
+      if [ "$SPAWN_RESUME_PRESENT" -eq 1 ] || [ -n "$SPAWN_RESUME_BRANCH" ]; then
+        printf '\n# Resuming from parked state\n'
+        if [ -n "$SPAWN_RESUME_BRANCH" ]; then
+          printf "This worktree is checked out on kept branch \`%s\` from an earlier paused run.\n" "$SPAWN_RESUME_BRANCH"
+          printf "Continue from the existing commits on \`%s\` instead of running \`git checkout -b\` to create a fresh branch.\n" "$SPAWN_RESUME_BRANCH"
+        fi
+        if [ "$SPAWN_RESUME_PRESENT" -eq 1 ]; then
+          if [ -n "$SPAWN_RESUME_STATUS_LOG" ]; then
+            printf "Read the prior resume notes at \`%s\` and the archived status log at \`%s\` before continuing.\n" "$SPAWN_RESUME_FILE" "$SPAWN_RESUME_STATUS_LOG"
+          else
+            printf "Read the prior resume notes at \`%s\` before continuing.\n" "$SPAWN_RESUME_FILE"
+          fi
+        fi
+      fi &&
       if [ "$KIND" = ship ] && [ "$MODE" = no-mistakes ]; then
         fm_brief_intent_overlay "$CAPTAIN_INTENT"
       fi
@@ -5419,6 +5519,17 @@ freshen_spawn_worktree_base() { # <worktree> <base-branch> <project> <mode>; 2 w
     fi
     return 2
   fi
+  if [ -n "${SPAWN_RESUME_BRANCH:-}" ]; then
+    if ! git -C "$worktree" show-ref --verify --quiet "refs/heads/$SPAWN_RESUME_BRANCH" 2>/dev/null; then
+      echo "error: kept branch '$SPAWN_RESUME_BRANCH' is not present in worktree '$worktree'; refusing to reset away from it" >&2
+      return 1
+    fi
+    if ! git -C "$worktree" checkout -q "$SPAWN_RESUME_BRANCH" 2>/dev/null; then
+      echo "error: could not check out kept branch '$SPAWN_RESUME_BRANCH' in worktree '$worktree' (it may already be checked out elsewhere); refusing to launch" >&2
+      return 1
+    fi
+    return 0
+  fi
   if ! spawn_worktree_has_origin_config "$worktree"; then
     [ -z "$base" ] || {
       echo "error: pooled worktree '$worktree' has no origin, so it cannot start from base branch '$base'" >&2
@@ -5562,7 +5673,7 @@ if fm_backlog_transition_applies "$CONFIG" "$DATA" "$KIND"; then
   if fm_backlog_row_probe "$DATA" "$ID"; then
     BACKLOG_ROW_STATE=$FM_BACKLOG_ROW_STATE
   elif [ "$FM_BACKLOG_ROW_RESULT" = not_found ]; then
-    echo "error: task $ID has no backlog item in this home, so dispatching it would leave a worker no record owns; add it first (bin/fm-tasks-axi.sh add $ID '<title>' --kind $KIND) and re-run" >&2
+    echo "error: task $ID has no backlog item in this home, so dispatching it would leave a worker no record owns; add it first (bin/fm-tasks-axi.sh add $ID '<title>' --kind $KIND --epic <key>) and re-run" >&2
     exit 1
   else
     echo "error: task $ID's backlog item could not be read before dispatch ($FM_BACKLOG_ROW_ERROR)" >&2
@@ -6025,7 +6136,7 @@ EOF
       validate_spawn_worktree "treehouse get --lease" "$WT (leased to $ID)"
       HC_CWD=$WT
     fi
-    HC_TERMINAL=$(fm_backend_hc_create_task "$HC_SES" "$W" "$HC_CWD") || exit 1
+    HC_TERMINAL=$(fm_backend_hc_create_task "$HC_SES" "$W" "$HC_CWD" "$PROJ_ABS") || exit 1
     T="$HC_SES:$HC_TERMINAL"
     ;;
   orca)
@@ -7115,6 +7226,9 @@ if [ "$RELAUNCH" -eq 1 ]; then
     echo "error: could not retire $RELAUNCH_PRIOR_HARNESS wiring for task $ID; refusing to arm the replacement" >&2
     exit 1
   }
+  # A replacement agent ends any fm-control exit park, so its own later death
+  # is reported rather than absorbed as that earlier deliberate stop.
+  rm -f "$STATE/$ID.control-parked"
 fi
 if [ "$HARNESS" = polytoken ] && [ "$RAW_LAUNCH" -eq 0 ]; then
   fm_polytoken_require_hooks_free "$WT" || exit 1
@@ -7204,6 +7318,12 @@ if [ "$KIND" = secondmate ]; then
     esac
   fi
 fi
+case "$WIRING_HARNESS" in
+  pi|pi-signed|omp|opencode)
+    turnend_hook_cmd=$(fm_watcher_doorbell_shell_cmd "$FM_ROOT/bin/fm-watch-doorbell.sh" "$STATE_REAL" "$CONFIG" "$TURNEND")
+    turnend_hook_js="\"$(json_escape "$turnend_hook_cmd")\""
+    ;;
+esac
 BUSY_GEN=
   case "$WIRING_HARNESS" in
   codex*)
@@ -7484,7 +7604,7 @@ const busyEvent = (state, event) =>
   });
 const touchTurnEnded = () =>
   new Promise((resolve) => {
-    execFile("touch", ["$TURNEND"], () => resolve());
+    execFile("/bin/sh", ["-c", $turnend_hook_js], () => resolve());
   });
 const eventType = (event) => event && (event.type || event.name) || "";
 const eventProperties = (event) => event && (event.properties || event.data) || {};
@@ -7614,7 +7734,7 @@ export const FmBusyState = async () => {
       }
       if (notifyTurnEnd) {
         await new Promise((resolve) => {
-          execFile("touch", ["$TURNEND"], () => resolve());
+          execFile("/bin/sh", ["-c", $turnend_hook_js], () => resolve());
         });
       }
     }
@@ -7671,7 +7791,8 @@ const fmRoot = $(perl -MJSON::PP -MEncode=decode_utf8 -e 'print encode_json(deco
 const stateReal = $(perl -MJSON::PP -MEncode=decode_utf8 -e 'print encode_json(decode_utf8($ARGV[0]))' -- "$STATE_REAL");
 const taskId = $(perl -MJSON::PP -MEncode=decode_utf8 -e 'print encode_json(decode_utf8($ARGV[0]))' -- "$ID");
 const busyGen = $(perl -MJSON::PP -MEncode=decode_utf8 -e 'print encode_json(decode_utf8($ARGV[0]))' -- "$BUSY_GEN");
-const turnEndFile = $(perl -MJSON::PP -MEncode=decode_utf8 -e 'print encode_json(decode_utf8($ARGV[0]))' -- "$TURNEND");
+const configDir = $(perl -MJSON::PP -MEncode=decode_utf8 -e 'print encode_json(decode_utf8($ARGV[0]))' -- "$CONFIG");
+const turnEndHook = $turnend_hook_js;
 EOF
     cat >>"$STATE/$ID.pi-ext.ts" <<'EOF'
 const TEXT_EDIT_REPROMPT =
@@ -7727,7 +7848,7 @@ const busyEvent = (state: string, event: string) =>
     execFile(fmRoot + "/bin/fm-busy-event.sh", [
       "apply", stateReal, taskId, state,
       "--gen", busyGen, "--source", "pi-ext", "--event", event,
-    ], () => resolve());
+    ], { env: { ...process.env, FM_CONFIG_OVERRIDE: configDir } }, () => resolve());
   });
 export default function (pi: any) {
   let checkedExclusions = false;
@@ -7825,13 +7946,13 @@ export default function (pi: any) {
         textEditRepromptConsumed = true;
         textEditRepromptTimer = setTimeout(() => {
           textEditRepromptTimer = undefined;
-          execFile("touch", [turnEndFile]);
+          execFile("/bin/sh", ["-c", turnEndHook]);
           void busyEvent("idle", "agent-settled");
         }, TEXT_EDIT_REPROMPT_START_MS);
         pi.sendUserMessage(TEXT_EDIT_REPROMPT, { deliverAs: "followUp" });
         return;
       }
-      if (notifyTurnEnd) execFile("touch", [turnEndFile]);
+      if (notifyTurnEnd) execFile("/bin/sh", ["-c", turnEndHook]);
     }
     return busyEvent("idle", "agent-settled");
   });
@@ -7841,7 +7962,7 @@ export default function (pi: any) {
       return;
     }
     pendingTextEditReprompt = false;
-    if (notifyTurnEnd) execFile("touch", [turnEndFile]);
+    if (notifyTurnEnd) execFile("/bin/sh", ["-c", turnEndHook]);
   });
   // A native harness can make progress inside one Pi turn. This separate
   // marker prevents false wedge alarms without fabricating a completed turn.
@@ -7883,7 +8004,7 @@ const busyEvent = (state: string, event: string) =>
     execFile("$FM_ROOT/bin/fm-busy-event.sh", [
       "apply", "$STATE_REAL", "$ID", state,
       "--gen", "$BUSY_GEN", "--source", "omp-ext", "--event", event,
-    ], () => resolve());
+    ], { env: { ...process.env, FM_CONFIG_OVERRIDE: "$(json_escape "$CONFIG")" } }, () => resolve());
   });
 export default function (pi: any) {
   pi.on("agent_start", () => busyEvent("busy", "agent-start"));
@@ -7891,7 +8012,7 @@ export default function (pi: any) {
     if (event && event.willContinue === true) return;
     return busyEvent("idle", "agent-end");
   });
-  pi.on("turn_end", () => { if (notifyTurnEnd) execFile("touch", ["$TURNEND"]); });
+  pi.on("turn_end", () => { if (notifyTurnEnd) execFile("/bin/sh", ["-c", $turnend_hook_js]); });
 }
 EOF
     ;;
@@ -7930,7 +8051,7 @@ EOF
     umask 077
     auth_file=$(mktemp "$GROK_AUTH_DIR/fm.XXXXXXXXXXXX")
     umask "$old_umask"
-    printf '%s\n' "$TURNEND" >"$auth_file"
+    printf '%s\n%s\n%s\n' "$TURNEND" "$FM_ROOT/bin/fm-watch-doorbell.sh" "$CONFIG" >"$auth_file"
     printf '%s\n' "${auth_file##*/}" >"$STATE/$ID.grok-turnend-token"
     sq_grok_auth_dir=$(shell_quote "$GROK_AUTH_DIR")
     cat >"$GROK_HOOKS_DIR/fm-turn-end.sh" <<EOF
@@ -7946,9 +8067,25 @@ IFS= read -r -n 256 first < "\$p" 2>/dev/null || [ -n "\$first" ] || exit 0
 case "\$first" in token=*) token=\${first#token=} ;; *) exit 0 ;; esac
 case "\$token" in fm.????????????) : ;; *) exit 0 ;; esac
 case "\$token" in *[!A-Za-z0-9._-]*) exit 0 ;; esac
-t=\$(cat "\$auth_dir/\$token" 2>/dev/null) || exit 0
+t=
+doorbell=
+cfg_dir=
+{
+  IFS= read -r t || [ -n "\$t" ] || exit 0
+  IFS= read -r doorbell || true
+  IFS= read -r cfg_dir || true
+} < "\$auth_dir/\$token" 2>/dev/null || exit 0
 case "\$t" in /*.turn-ended) : ;; *) exit 0 ;; esac
-touch "\$t" 2>/dev/null || true
+touch "\$t" 2>/dev/null || exit 0
+state_dir=\${t%/*}
+[ -n "\$cfg_dir" ] || exit 0
+case "\$doorbell" in
+  /*/fm-watch-doorbell.sh)
+    if [ -r "\$doorbell" ]; then
+      . "\$doorbell" >/dev/null 2>&1 && fm_watcher_ring_doorbell "\$state_dir" "\$cfg_dir" >/dev/null 2>&1 || true
+    fi
+    ;;
+esac
 exit 0
 EOF
     chmod +x "$GROK_HOOKS_DIR/fm-turn-end.sh"
@@ -8022,7 +8159,7 @@ EOF
     umask 077
     auth_file=$(mktemp "$KIMI_AUTH_DIR/fm.XXXXXXXXXXXX")
     umask "$old_umask"
-    printf '%s\n' "$TURNEND" >"$auth_file"
+    printf '%s\n%s\n%s\n' "$TURNEND" "$FM_ROOT/bin/fm-watch-doorbell.sh" "$CONFIG" >"$auth_file"
     printf '%s\n' "${auth_file##*/}" >"$STATE/$ID.kimi-turnend-token"
     printf 'token=%s\n' "${auth_file##*/}" >"$WT/.fm-kimi-turnend"
     exclude_path '.fm-kimi-turnend'
@@ -8427,7 +8564,18 @@ if [ "$RELAUNCH" -eq 1 ]; then
 fi
 LAUNCH=${LAUNCH//__PIRESUME__/$RESUME_ARGS}
 CLAUDE_RESUME_ARGS=
-if [ "$RELAUNCH" -eq 1 ]; then
+SECONDMATE_RESUME_ID=
+if [ "$RELAUNCH" -eq 1 ] && [ "$KIND" = secondmate ]; then
+  if [ "$HARNESS" = claude ]; then
+    SECONDMATE_RESUME_ID=$(secondmate_claude_resume_id "$ID" "$WT" "$RELAUNCH_PRIOR_HARNESS") || SECONDMATE_RESUME_ID=
+  fi
+  if [ -n "$SECONDMATE_RESUME_ID" ]; then
+    CLAUDE_RESUME_ARGS="--resume $(shell_quote "$SECONDMATE_RESUME_ID") "
+    # Claude otherwise stops a conversation that another account started at a
+    # "This session belongs to another account" dialog whose default is exit.
+    LAUNCH="CLAUDE_CODE_DISABLE_ACCOUNT_DIALOG=1 $LAUNCH"
+  fi
+elif [ "$RELAUNCH" -eq 1 ]; then
   CLAUDE_RESUME_ARGS=$(relaunch_claude_resume_args "$HARNESS" "$BACKEND" "$RELAUNCH_PRIOR_HARNESS" "$RELAUNCH_PRIOR_CLAUDE_SESSION") || CLAUDE_RESUME_ARGS=
 fi
 LAUNCH=${LAUNCH//__CLAUDERESUME__/$CLAUDE_RESUME_ARGS}
@@ -8486,6 +8634,14 @@ if [ "$HARNESS" = rovo ]; then
   }
   LAUNCH=${LAUNCH//__ROVOCONFIGOVERRIDE__/$ROVOCONFIGOVERRIDE}
 fi
+case "$LAUNCH" in
+*__CODEXNOTIFY__*)
+  codex_doorbell_cmd=$(fm_watcher_doorbell_shell_cmd "$FM_ROOT/bin/fm-watch-doorbell.sh" "$STATE_REAL" "$CONFIG" "$TURNEND")
+  codex_notify_toml="notify=[\"bash\",\"-c\",\"$(json_escape "$codex_doorbell_cmd")\"]"
+  sq_codexnotify=$(shell_quote "$codex_notify_toml")
+  LAUNCH=${LAUNCH//__CODEXNOTIFY__/$sq_codexnotify}
+  ;;
+esac
 LAUNCH=${LAUNCH//__BRIEF__/$sq_brief}
 LAUNCH=${LAUNCH//__TURNEND__/$sq_turnend}
 LAUNCH=${LAUNCH//__PIEXT__/$sq_piext}
@@ -8574,7 +8730,12 @@ case "$LAUNCH" in
     secondmate) brief_opstate="$PROJ_ABS/state" ;;
     *) brief_opstate=$STATE ;;
   esac
-  brief_doorbell=$(FM_STATE_OVERRIDE="$brief_opstate" "$FM_ROOT/bin/fm-operational-input.sh" record launch-brief <"$BRIEF") || {
+  brief_note=
+  if [ "$RELAUNCH" -eq 1 ] && [ "$KIND" = secondmate ] && [ "$HARNESS" = claude ]; then
+    brief_note=$(secondmate_relaunch_note "$SECONDMATE_RESUME_ID")
+  fi
+  brief_doorbell=$({ cat -- "$BRIEF" && { [ -z "$brief_note" ] || printf '\n%s\n' "$brief_note"; }; } \
+    | FM_STATE_OVERRIDE="$brief_opstate" "$FM_ROOT/bin/fm-operational-input.sh" record launch-brief) || {
     echo "error: could not publish the launch brief for $ID as an operational-inbox record under $brief_opstate; $HARNESS strips the typed operational marker, so the worker was not launched" >&2
     exit 1
   }

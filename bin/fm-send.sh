@@ -57,10 +57,10 @@
 # that record) is relaunched after its steer is recorded and before the ring;
 # the send releases its supervision lease guard first, because the relaunch's
 # own guard (bin/fm-control.sh) waits on that same lock.
-# On pane backends, the composer pre-check before the ring is ADVISORY only: when
-# the composer visibly holds pending text the ring is skipped with a notice and
-# the watcher re-rings an ordinary record later; no composer verdict is
-# delivery proof on this plane, and a failed ring never fails the send.
+# fm_task_inbox_ring owns the pane's composer pre-check and doorbell recovery.
+# A skipped ring prints a notice, and the watcher re-rings an ordinary record
+# later. No composer verdict is delivery proof on this plane, and a failed
+# ring never fails the send.
 #
 # TYPED - the LOCAL text submitted directly instead of through the inbox. On a
 # pane backend, a harness-native invocation (a leading "/", or a leading "$" to
@@ -182,7 +182,13 @@
 # worker writing a matching resolved line. For ordinary keys the payload is
 # "resolved [key=<key>]: answered by firstmate steer" - one clause that never
 # restates the answer (fm_send_resolve_close_note) - before the emission-time
-# handling owned by bin/fm-classify-lib.sh. A reserved key
+# handling owned by bin/fm-classify-lib.sh. On a local target the same line
+# also carries an optional "[answer=<file>]" head field naming where the answer
+# text was saved (data/<id>/answers/<key>.txt under this home, written
+# atomically by fm_send_save_answer), so a reader can show the answer; a failed
+# save, a remote target, or a line that would not fit the close cap writes the
+# close WITHOUT the field and still delivers the answer. The field grammar and
+# its no-regression guarantee are owned by bin/fm-classify-lib.sh. A reserved key
 # (pending-reply-* today; bin/fm-classify-lib.sh's reserved-key guard) is
 # closed with the owning library's vocabulary note
 # (fm_pending_reply_close_note_for_key / fm_pending_reply_resolved_note), so
@@ -226,9 +232,14 @@
 # Chat is also a channel that carries keyed captain answers, so the same flag
 # feeds bin/fm-captain-hold.sh's one keyed-answer intake for any key that names
 # a captain-held task in this home - the key as a task id itself, or through
-# the legacy `<task>-decision-<key>` identity for pre-collapse rows. fm-send
-# closes nothing itself; it hands the intake `<task-id>\t<answer>\t<label>`
-# exactly as every other channel does, and the intake owns what that means.
+# the legacy `<task>-decision-<key>` identity for pre-collapse rows - when no
+# Quarterdeck card is open for it. While a captain hold or Quarterdeck card is
+# open for the same key as an open worker `needs-decision` (or while a
+# Quarterdeck card is open for a transferred key), `--resolve-key` refuses
+# before sending anything with the same message bin/fm-tasks-axi.sh prints, so
+# a supervisor never overrules an open captain card. fm-send closes nothing
+# itself; it hands the intake `<task-id>\t<answer>\t<label>` exactly as every
+# other channel does, and the intake owns what that means.
 # This is what lets an answer reach a decision that has already been
 # transferred from the live status log to its durable captain-held task, which
 # the status ledger alone can no longer close.
@@ -279,6 +290,7 @@ if [ -z "${FM_HOME+x}" ] || [ -z "${FM_HOME:-}" ]; then
 fi
 
 STATE="${FM_STATE_OVERRIDE:-$FM_HOME/state}"
+DATA="${FM_DATA_OVERRIDE:-$FM_HOME/data}"
 if [ ! -d "$FM_HOME" ]; then
   echo "error: FM_HOME '$FM_HOME' is not a directory; fm-send cannot resolve this home's state" >&2
   exit 1
@@ -300,6 +312,10 @@ fi
 . "$SCRIPT_DIR/fm-wake-lib.sh"
 # shellcheck source=bin/fm-task-inbox-lib.sh
 . "$SCRIPT_DIR/fm-task-inbox-lib.sh"
+# shellcheck source=bin/fm-tasks-axi-lib.sh
+. "$SCRIPT_DIR/fm-tasks-axi-lib.sh"
+# shellcheck source=bin/fm-quarterdeck-lib.sh
+. "$SCRIPT_DIR/fm-quarterdeck-lib.sh"
 
 FM_GUARD_CONTINUE_LINE='This is a supervision warning only; the requested message WILL still be sent.' "$SCRIPT_DIR/fm-guard.sh" || true
 
@@ -649,15 +665,35 @@ RESOLVE_CLOSE_MAX=$FM_LINE_CAP_DEFAULT
 # preserves even past a hold-until date.
 fm_send_hold_resolved_id() { # <task-id> <decision-key>
   local show id state hold_kind
+  [ -d "$DATA" ] || return 1
   command -v tasks-axi >/dev/null 2>&1 || return 1
   for id in "$2" "$1-decision-$2"; do
-    show=$(FM_HOME="$FM_HOME" FM_DATA_OVERRIDE='' "$SCRIPT_DIR/fm-tasks-axi.sh" show "$id" --full 2>/dev/null) || continue
+    show=$(FM_HOME="$FM_HOME" FM_DATA_OVERRIDE="$DATA" "$SCRIPT_DIR/fm-tasks-axi.sh" show "$id" --full 2>/dev/null) || continue
     state=$(printf '%s\n' "$show" | sed -n 's/^  state: //p' | head -1)
     hold_kind=$(printf '%s\n' "$show" | sed -n 's/^  hold_kind: //p' | head -1)
     [ "$state" != "done" ] || continue
     [ "$hold_kind" = captain ] || continue
     printf '%s\n' "$id"
     return 0
+  done
+  return 1
+}
+
+fm_send_quarterdeck_card_open() { # <task-id>
+  fm_quarterdeck_card_open "$STATE" "$1"
+}
+
+fm_send_open_captain_card_id() { # <task-id> <decision-key>
+  local id
+  if id=$(fm_send_hold_resolved_id "$1" "$2"); then
+    printf '%s\n' "$id"
+    return 0
+  fi
+  for id in "$2" "$1-decision-$2"; do
+    if fm_send_quarterdeck_card_open "$id"; then
+      printf '%s\n' "$id"
+      return 0
+    fi
   done
   return 1
 }
@@ -713,6 +749,37 @@ fm_send_resend_exe() {
 # vocabulary so the reserved-key fold actually closes it
 # (fm_pending_reply_close_note_for_key).
 FM_SEND_RESOLVE_CLOSE_CLAUSE='answered by firstmate steer'
+
+# Save the sent answer text where a reader can show it: this home's
+# data/<task-id>/answers/<key>.txt, written atomically (temp file in the same
+# directory, then rename). The key is already validated as a decision slug, so
+# "<key>.txt" is a safe file name. Prints the saved file's path on success.
+# Every failure path - a remote target, an unusable task id, an unwritable data
+# path, or a path too exotic to carry on a status line - returns 1 without
+# printing: the answer is still sent and the close line is written without the
+# [answer=...] field. The field grammar is owned by bin/fm-classify-lib.sh.
+fm_send_save_answer() { # <key> -> prints the saved answer file's path
+  local k=$1 dir tmp
+  [ "${TARGET_BACKEND:-}" != remote ] || return 1
+  case "$RESOLVE_TASK_ID" in '' | *[!A-Za-z0-9._-]*) return 1 ;; esac
+  [ -n "${RESOLVE_ANSWER_TEXT:-}" ] || return 1
+  dir="$DATA/$RESOLVE_TASK_ID/answers"
+  mkdir -p "$dir" 2>/dev/null || return 1
+  tmp=$(mktemp "$dir/.answer-$k.txt.XXXXXX" 2>/dev/null) || return 1
+  if ! printf '%s\n' "$RESOLVE_ANSWER_TEXT" > "$tmp" 2>/dev/null; then
+    rm -f "$tmp" 2>/dev/null || true
+    return 1
+  fi
+  if ! mv -f "$tmp" "$dir/$k.txt" 2>/dev/null; then
+    rm -f "$tmp" 2>/dev/null || true
+    return 1
+  fi
+  # Carry the path on the status line only when its character set keeps the
+  # head grammar safe: no whitespace, colon, or bracket can appear in it.
+  case "$dir/$k.txt" in *[!A-Za-z0-9./_-]*) return 1 ;; esac
+  printf '%s' "$dir/$k.txt"
+}
+
 fm_send_resolve_close_note() { # <key>
   local k=$1 owned
   if owned=$(fm_pending_reply_close_note_for_key "$k" "$RESOLVE_TASK_ID" operator-resolve-key); then
@@ -776,25 +843,46 @@ if [ -n "$RESOLVE_KEYS" ]; then
   resolve_open_set=$(status_open_decisions "$RESOLVE_STATUS_FILE")
   resolve_resend_args=
   resolve_refused_keys=
+  resolve_captain_card_ids=
   for k in $RESOLVE_KEYS; do
     case "$resolve_open_set" in
     "$k"$'\t'* | *$'\n'"$k"$'\t'*)
+      if [ "$(_fm_open_set_verb "$resolve_open_set" "$k")" = needs-decision ] \
+        && open_card_id=$(fm_send_open_captain_card_id "$RESOLVE_TASK_ID" "$k"); then
+        resolve_captain_card_ids="${resolve_captain_card_ids}${resolve_captain_card_ids:+ }$open_card_id"
+        continue
+      fi
       RESOLVE_STATUS_KEYS="${RESOLVE_STATUS_KEYS}${RESOLVE_STATUS_KEYS:+ }$k"
       resolve_resend_args="$resolve_resend_args --resolve-key $k"
       continue
       ;;
     esac
     # Not open in the status log. A decision already transferred to its durable
-    # captain-held task is exactly this case, and it is answerable - just
-    # through the other ledger - so check there before refusing.
+    # captain-held task is answerable through the other ledger only while no
+    # Quarterdeck card is open; while a card is open, refuse with the same
+    # captain-hold message so a supervisor never closes it silently.
     if resolved_hold_id=$(fm_send_hold_resolved_id "$RESOLVE_TASK_ID" "$k"); then
+      if fm_send_quarterdeck_card_open "$resolved_hold_id"; then
+        resolve_captain_card_ids="${resolve_captain_card_ids}${resolve_captain_card_ids:+ }$resolved_hold_id"
+        continue
+      fi
       RESOLVE_HOLD_KEYS="${RESOLVE_HOLD_KEYS}${RESOLVE_HOLD_KEYS:+ }$resolved_hold_id"
       resolve_resend_args="$resolve_resend_args --resolve-key $k"
+      continue
+    fi
+    if open_card_id=$(fm_send_open_captain_card_id "$RESOLVE_TASK_ID" "$k"); then
+      resolve_captain_card_ids="${resolve_captain_card_ids}${resolve_captain_card_ids:+ }$open_card_id"
       continue
     fi
     resolve_refused_keys="${resolve_refused_keys}${resolve_refused_keys:+ }$k"
     resolve_resend_args="$resolve_resend_args --resolve-key '<key>'"
   done
+  if [ -n "$resolve_captain_card_ids" ]; then
+    for open_card_id in $resolve_captain_card_ids; do
+      printf 'error: %s\n' "$(fm_captain_hold_open_refusal "$open_card_id")" >&2
+    done
+    exit 1
+  fi
   # Nothing owns a refused key, so refuse rather than deliver. Sending the
   # answer anyway would leave the decision open behind an answer the operator
   # believes settled it - the orphaned decision --resolve-key exists to
@@ -879,9 +967,21 @@ fi
 # path untouched.
 fm_send_close_resolved_keys() {
   local k close_note append_rc still manual_close_cmd close_lines=() i=0
+  local answer_path answer_field candidate
   for k in $RESOLVE_STATUS_KEYS; do
     close_note=$(fm_send_resolve_close_note "$k")
-    fm_cap_line_var "resolved [key=$k]: $close_note" "$RESOLVE_CLOSE_MAX"
+    answer_path=$(fm_send_save_answer "$k") || answer_path=
+    answer_field=
+    if [ -n "$answer_path" ]; then
+      candidate="resolved [key=$k] [answer=$answer_path]: $close_note"
+      # Carry the field only when the WHOLE line still fits the close cap:
+      # truncation could eat the structural key delimiter, and a close without
+      # the field is still a correct close.
+      if [ "${#candidate}" -le "$RESOLVE_CLOSE_MAX" ]; then
+        answer_field=" [answer=$answer_path]"
+      fi
+    fi
+    fm_cap_line_var "resolved [key=$k]$answer_field: $close_note" "$RESOLVE_CLOSE_MAX"
     close_lines+=("$FM_LINE_CAP_LINE")
   done
   [ "${#close_lines[@]}" -gt 0 ] || return 0
@@ -919,7 +1019,7 @@ fm_send_feed_resolved_holds() { # <answer-text>
   done
   if ! printf '%s' "$lines" | "$SCRIPT_DIR/fm-captain-hold.sh" answers \
     --source "a firstmate answer sent to $RESOLVE_TASK_ID" >/dev/null 2>&1; then
-    echo "error: the answer was delivered to $T, but this captain-held task could not be closed: ${RESOLVE_HOLD_KEYS}. Close it with fm-captain-hold.sh answer - do not resend the answer." >&2
+    echo "error: the answer was delivered to $T, but this captain-held task could not be closed: ${RESOLVE_HOLD_KEYS}. Close it with fm-captain-hold.sh answer --source \"<where>\" - do not resend the answer." >&2
     return 1
   fi
 }

@@ -35,6 +35,7 @@ It never reads report bodies, review artifacts, terminal output, or chat.
 | --- | --- | --- |
 | `hold` | Creates or reuses a task and holds it for the captain. | [Creating a hold](#creating-a-hold-hold) |
 | `answer` | Records the captain's exact words and resolves the call. | [Answering a call](#answering-a-call-answer) |
+| `supersede` | Points a replaced captain question to the replacement question holding or awaiting the captain's answer, including when already archived. | [Superseding a replaced call](#superseding-a-replaced-call-supersede) |
 | `defer` | Moves only the date of an open captain call. | [Creating a hold](#creating-a-hold-hold) |
 | `pause` | Holds open work as `parked` without a captain resolution, page item, or parent-channel line. | [Pausing work](#pausing-work-pause) |
 | `park` | Records "not sure I ever want this" and parks the task instead of closing it. | [Parking a call](#parking-a-call-park) |
@@ -45,7 +46,7 @@ It never reads report bodies, review artifacts, terminal output, or chat.
 | `answers` | Channel-agnostic entry point for keyed answers. | [Answer-time resolution](#answer-time-resolution) |
 | `bind`, `unbind`, `binding` | Record that a captured-answer source feeds the keyed-answer intake. | [Source bindings](#source-bindings) |
 | `reconcile-requests` | Internal intake that records a reconcile request from a board selection. | [Reconcile](#reconcile-re-check-reality-never-a-blind-close) |
-| `reconcile close`, `reconcile note`, `reconcile list` | Retire or list pending reconcile requests. | [Verifying and retiring a request](#verifying-and-retiring-a-request) |
+| `reconcile close`, `reconcile note`, `reconcile list` | Close a moot call with evidence (on a board request or supervisor-initiated with `--by`), annotate a still-open request, or list pending requests. | [Verifying and retiring a request](#verifying-and-retiring-a-request) |
 | `diverged` | Read-only report of a call whose two records disagree. | [Record divergence](#record-divergence) |
 | `pr-policy`, `settle-pr` | Declare and apply opt-in forge settlement. | [PR settlement](#pr-settlement) |
 
@@ -71,7 +72,9 @@ Repeat and edge cases:
 - `--until` stores the captain's own deferral date through tasks-axi's date gate.
 - `defer <task-id> --until <date>` changes only that date on an open captain call, so its stamp, body, reason, and PR settlement policy stay.
 - `--needs decision|action`, repeatable `--option`, and `--recommend` record what the call asks of the captain on structured body lines beside the stamp; `bin/fm-captain-hold.sh --help` owns their format and repeat rules, and the [fleet snapshot](#fleet-snapshot-buckets) exposes them.
-- With [Quarterdeck](quarterdeck.md) on, a new captain hold requires `--needs decision|action` or at least one `--option` and refuses before writing anything otherwise, pointing at `pause` for paused or queued work that asks nothing of the captain.
+- Repeatable `--document` attaches pictures or files the captain sees with the question, recorded on a `Captain hold documents:` body line; the script header owns the accepted forms.
+  A hold that names a picture file without attaching an image is refused.
+- With [Quarterdeck](quarterdeck.md) on, a new captain hold requires `--needs action`, or a decision with at least two `--option` values and a `--recommend` value, and refuses before writing anything otherwise, pointing at `pause` for paused or queued work that asks nothing of the captain.
   Repeating an already-open captain hold keeps working without those flags, and older undeclared captain holds still publish.
 - With [Quarterdeck](quarterdeck.md) on, holding a task that is not already held for the captain but already records a captain resolution is refused, printing the newest recorded answer, unless `--new-question` says the question is genuinely new.
 - `--origin` resolves the backend origin identity before writing the hold-set stamp.
@@ -97,7 +100,9 @@ The `answer` subcommand records the captain's exact words and resolves the call 
 | `answer` | Closes a question-shaped call. |
 | `answer --release` | Frees a captain-gated work item to proceed without completing it. |
 
-It requires a non-empty captain decision file of at most 8192 bytes.
+It requires a non-empty captain decision file of at most 8192 bytes, and takes `--source <provenance>` recording where the captain's words came from (`Answer source:`); while the captain call is open, `answer` and `park` refuse without it.
+`bin/fm-tasks-axi.sh` refuses `unhold`, `done`, `close`, `rm`, `delete`, a `hold` without `--kind captain`, and a `hold --kind captain` with a different `--reason` while a captain hold is open, leaving everything unchanged and printing the `bin/fm-captain-hold.sh` commands to use; pause holds (`hold_kind = parked`) are unaffected.
+`bin/fm-send.sh --resolve-key` and `bin/fm-backlog-handoff.sh` refuse with that same message while a captain card for that task is open.
 With [answer words enabled](configuration.md#answer-words-confighold-answer-words), it also refuses a file containing only an option selection, such as `A`.
 `bin/fm-captain-hold.sh --help` owns the exact selection shapes it refuses.
 `answer --release` is attended-only: while the away-posture record exists it is refused before anything is written, and the keyed-answer intake refuses a `release` line the same way, because only the captain in an attended session releases a captain hold.
@@ -120,6 +125,7 @@ A matching retry also completes any resolution-first normalization left unfinish
 Unlike `park`, it records no captain resolution, publishes nothing to Quarterdeck, and publishes nothing on the parent channel.
 Repeating `pause` is idempotent and may update the reason or date.
 It refuses missing tasks, closed tasks, and tasks under an open captain hold, so pausing never silently withdraws an open question.
+To retire a finished or paused unmerged ship or scout task whose work is only being kept, use `bin/fm-teardown.sh <task-id> --keep-branch --reason "<plain reason>"` (with optional `--until YYYY-MM-DD`) instead of leaving an in-flight copy behind: it saves any detached-HEAD commits onto a named kept branch, allows clean scouts with no commits of their own before a report exists, preserves `data/<id>/status.log` and `data/<id>/resume.md` so a later start continues from the kept branch, removes the copy and task record, and parks or creates the backlog item with that same `parked` hold mechanism (see [`bin/fm-teardown.sh`](../bin/fm-teardown.sh) and [`bin/fm-backlog-transition-lib.sh`](../bin/fm-backlog-transition-lib.sh)).
 
 ### Parking a call (`park`)
 
@@ -141,6 +147,13 @@ It also verifies the task stays closed.
 A hold whose `--until` date has passed keeps those annotations while tasks-axi reports it no longer held.
 An expired deferral therefore remains answerable.
 
+### Superseding a replaced call (`supersede`)
+
+When a later captain question replaces an earlier one, `supersede <task-id> --by <replacement-id>` records `Resolution mode: superseded`, `Superseded by: <replacement-id>`, and `Reconciled by: <supervisor>` on the replaced row.
+It closes an open decision-only (`kind: captain`) replaced hold and settles its parent-channel decision and Quarterdeck item, and it also updates a replaced row that is already closed or already moved into the markdown Done archive.
+It refuses self-reference, cycles, missing or open non-captain/unanswered targets, unanswered closed targets, open non-decision source rows, non-captain source rows, already-resolved closed rows, mismatched recorded origins when both rows record one, and pointing an already-superseded row at a different target.
+An exact retry is idempotent.
+
 ### Recording a reviewed inventory (`complete`)
 
 While originating task metadata is live, the `complete` subcommand unions the reviewed captain-held task ids, called the reviewed inventory, into `decision_keys=` and records `decisions_reviewed=1`, replacing any earlier pair and writing it once ahead of any armed `pr=` merge-poll identity lines, because the metadata identity parse refuses these keys after `pr=`.
@@ -155,6 +168,8 @@ A durable entry is an open task with captain-hold annotations (including a date-
 For an open task without those annotations, a leading hold-set stamp above the resolution is refused: the answer alone cannot establish durability while the hold or release normalization is incomplete.
 A Done task still requires a recorded resolution, but is not subject to that stamp refusal.
 An answered entry that markdown Done retention moved into the configured Done archive still counts, while an archived close with no recorded answer does not.
+A closed entry carrying `Resolution mode: superseded` and `Superseded by: <target-id>` (live or archived) counts only when its replacement target chain ends in a row carrying a recorded captain answer (closed, or open and no longer captain-held, such as after `answer --release`); a missing, still held, unanswered, origin-mismatched, or circular target refuses.
+A replacement that still carries a leading hold-set stamp, open or closed, counts as unanswered: the records below the stamp belong to an earlier call.
 The origin is never its own inventory entry, so a hold that failed cannot be vouched for by the origin row.
 For a historical inventory that names its own origin, hold a separate captain task with `--origin`, replace only the invalid entry in the final `decision_keys=` line of the origin metadata with that task id while preserving all other entries, and re-run `complete`.
 An entry whose recorded origin differs from the one being completed is refused, comparing backend identities rather than alias spellings.
@@ -342,13 +357,13 @@ The binding-checked `reconcile-requests` command is that internal intake rather 
 
 ### Verifying and retiring a request
 
-Verification retires a request through one of two outcomes.
-Each outcome requires both the pending board-created request and the operator input that supports its claim:
+Verification resolves a call through one of two outcomes:
 
-- `reconcile close <task-id> --evidence-file <path>` is the moot outcome.
-  It writes a resolution record whose mode is `reconciled` and whose body is the supplied EVIDENCE under a `Reconciliation evidence:` label, then closes the task.
-  The distinct mode and label are what keep the record honest: it says the call dissolved against verified evidence, and it never claims the captain answered.
-- `reconcile note <task-id> --note-file <path>` is the still-active outcome.
+- `reconcile close <task-id> --evidence-file <path> [--by <supervisor>]` is the moot outcome.
+  It runs either against a pending board-created request or as a supervisor-initiated reconcile when `--by <supervisor>` is supplied (never `captain`).
+  It writes a resolution record whose mode is `reconciled`, carrying `Reconciled by: <supervisor>` and the supplied EVIDENCE under a `Reconciliation evidence:` label, then closes the task and retires any pending request.
+  The distinct mode, actor, and label keep the record honest: it says a supervisor closed the call against verified evidence, and it never claims the captain answered.
+- `reconcile note <task-id> --note-file <path>` is the still-active outcome, and still requires a pending board-created request.
   It appends one dated `Captain hold reconciled:` note to the task body, leaves the hold in place, and retires the request.
   The call stays the captain's, now carrying what the re-check found.
   A marker bound to the request timestamp, provenance, and note digest lets a matching retry finish retirement without appending again.
@@ -597,6 +612,7 @@ The suite does not test the accepted merge-to-cleanup re-hold window or asynchro
 - `test_hold_origins_follow_backend_holds` exercises lookup, backend-hold, and origin-write failures for new, active, and released holds, including secondmate publication and retry deduplication.
 - `test_interrupted_origin_move_does_not_inherit_the_previous_answer` exercises failed restoration, TERM interruption, active and expired holds, earlier-answer replay, and normal released-work completion against the [hold failure semantics](#creating-a-hold-hold) and inventory checks above.
 - An answered call that markdown Done retention moved into the Done archive still passes `verify`, `complete`, and scout teardown, while an archived close carrying no recorded answer still refuses teardown, and an attested call found nowhere is refused by name.
+- `tests/fm-captain-hold-teardown.test.sh` also proves superseding an archived or live replaced question with `supersede --by`, verifying that `verify`, `complete`, and teardown pass once the replacement carries a recorded captain answer (closed or released with `answer --release`) while missing, still held, unanswered, origin-mismatched, and circular targets refuse, open non-decision work rows are refused without closing unfinished work, and archived rewrites serialize on the backlog lock while preserving mode.
 
 ### Answers, stamps, and deferral
 
@@ -661,7 +677,8 @@ It also proves the two verification outcomes:
 
 Around those outcomes, it proves:
 
-- Both outcomes refuse without a pending board request.
+- `reconcile note` and bare `reconcile close` refuse without a pending board request, while supervisor-initiated `reconcile close --by <supervisor>` closes on evidence under that supervisor's name (never `captain`) without a prior request.
+- The open-card refusals listed under [Answering a call](#answering-a-call-answer) hold, and pause holds stay unaffected.
 - Each durable mutation applies only once across close, probe, and request-retirement failures.
 - A later distinct request with the same note still appends its own dated record.
 - Every failed retirement is surfaced with its pending request retained.

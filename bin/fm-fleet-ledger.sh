@@ -12,6 +12,7 @@
 #   bin/fm-brief.sh              appended (in every worker's status command,
 #                                right after its unchanged plain append)
 #   bin/fm-spawn.sh              dispatched (fresh spawns only, never relaunch)
+#   bin/fm-promote.sh            appended (the design-to-build status line)
 #   bin/fm-watch.sh              capture, once per poll cycle
 #   bin/fm-pr-check.sh           pr_ready (a PR registered for review, not the
 #                                merge-time re-record from bin/fm-pr-merge.sh)
@@ -20,6 +21,8 @@
 #   bin/fm-teardown.sh           cleaned_up
 #   bin/fm-router.sh             router_verdicts
 #   bin/fm-decision.sh           decision_made (the dispatcher's journal)
+#   bin/fm-quarterdeck.sh        fyi_posted (author of each posted FYI notice)
+#   bin/fm-procevent-quarterdeck.sh  notice_missed (notice marked needs-answer)
 #
 # Usage:
 #   fm-fleet-ledger.sh dispatched <task> <kind> <project> <harness> <model>
@@ -31,6 +34,8 @@
 #   fm-fleet-ledger.sh appended <config> <state>/<task>.status
 #   fm-fleet-ledger.sh router_verdicts < <seq TAB task TAB kind TAB class TAB rule TAB actor TAB woke lines>
 #   fm-fleet-ledger.sh decision_made <task>|- < <one JSON object>
+#   fm-fleet-ledger.sh fyi_posted <key> <title> <author>
+#   fm-fleet-ledger.sh notice_missed <key> <title> <author>
 #
 # decision_made appends one decision.made record holding the object's fields; a
 # task of `-` becomes null. It refuses anything but an object with an `event`.
@@ -76,7 +81,7 @@ LOCK="$STATE/.fleet-ledger.lock"
 TEXT_MAX_CHARS=2000
 
 usage() {
-  echo "usage: fm-fleet-ledger.sh dispatched <task> <kind> <project> <harness> <model> | pr_ready <task> <url> | merged <task> pr <url> | merged <task> local | cleaned_up <task> | capture | appended <config> <state>/<task>.status | router_verdicts < <lines> | decision_made <task>|- < <json>" >&2
+  echo "usage: fm-fleet-ledger.sh dispatched <task> <kind> <project> <harness> <model> | pr_ready <task> <url> | merged <task> pr <url> | merged <task> local | cleaned_up <task> | capture | appended <config> <state>/<task>.status | router_verdicts < <lines> | decision_made <task>|- < <json> | fyi_posted <key> <title> <author> | notice_missed <key> <title> <author>" >&2
   exit 2
 }
 
@@ -94,6 +99,7 @@ case "$cmd" in
     ;;
   cleaned_up) { [ "$#" -eq 2 ] && task_ok "$2"; } || usage ;;
   decision_made) { [ "$#" -eq 2 ] && { [ "$2" = - ] || task_ok "$2"; }; } || usage ;;
+  fyi_posted|notice_missed) { [ "$#" -eq 4 ] && [ -n "$2" ] && [ -n "$3" ] && [ -n "$4" ]; } || usage ;;
   capture|router_verdicts) [ "$#" -eq 1 ] || usage ;;
   appended)
     [ "$#" -eq 3 ] && [ -n "$2" ] || usage
@@ -226,6 +232,9 @@ case "$cmd" in
     ;;
   appended)
     capture_task "$APPENDED_TASK" || rc=1
+    # shellcheck source=bin/fm-watch-doorbell.sh
+    . "$SCRIPT_DIR/fm-watch-doorbell.sh"
+    fm_watcher_ring_doorbell "$STATE" "$CONFIG" >/dev/null 2>&1 || true
     ;;
   dispatched)
     rm -f -- "$(offset_path "$2")"
@@ -262,6 +271,14 @@ case "$cmd" in
     [ "$task" != - ] || task=''
     append decision.made "$task" '{task: ($task | n)} + ($decision | {decision: .event} + del(.event, .v, .ts, .task))' \
       --argjson decision "$DECISION" || rc=1
+    ;;
+  fyi_posted)
+    append fyi.posted "" '{task: null, key: $key, title: $title[0:200], author: $author}' \
+      --arg key "$2" --arg title "$3" --arg author "$4" || rc=1
+    ;;
+  notice_missed)
+    append notice.missed "" '{task: null, key: $key, title: $title[0:200], author: $author}' \
+      --arg key "$2" --arg title "$3" --arg author "$4" || rc=1
     ;;
   cleaned_up)
     capture_task "$2" || rc=1

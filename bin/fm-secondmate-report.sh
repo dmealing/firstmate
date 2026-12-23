@@ -155,3 +155,8 @@ else
   fm_status_cap_note_var "$VERB [$token]: " "$NOTE" " (via-helper$CHILD_MARKER)" "$REF_DIR"
 fi
 printf '%s\n' "$(status_stamp_line "$FM_STATUS_CAP_LINE")" >> "$DESTINATION"
+dest_state=${DESTINATION%/*}
+dest_cfg="${dest_state%/*}/config"
+# shellcheck source=bin/fm-watch-doorbell.sh
+. "$SCRIPT_DIR/fm-watch-doorbell.sh"
+fm_watcher_ring_doorbell "$dest_state" "$dest_cfg" >/dev/null 2>&1 || true

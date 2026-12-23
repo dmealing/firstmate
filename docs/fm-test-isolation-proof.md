@@ -25,6 +25,7 @@ This record owns concurrent isolation evidence for the portable parallel candida
 - `tests/fm-arm-pretool-check.test.sh`
 - `tests/fm-backend-herdr.test.sh`
 - `tests/fm-backend-t3code.test.sh`
+- `tests/fm-bootstrap.test.sh`
 - `tests/fm-brief.test.sh`
 - `tests/fm-captain-hold-lifecycle.test.sh`
 - `tests/fm-cd-pretool-check.test.sh`
@@ -32,6 +33,7 @@ This record owns concurrent isolation evidence for the portable parallel candida
 - `tests/fm-composer-lib.test.sh`
 - `tests/fm-crew-state.test.sh`
 - `tests/fm-ensure-agents-md.test.sh`
+- `tests/fm-fleet-sync.test.sh`
 - `tests/fm-grok-harness.test.sh`
 - `tests/fm-herdr-lab.test.sh`
 - `tests/fm-lint.test.sh`
@@ -45,6 +47,8 @@ This record owns concurrent isolation evidence for the portable parallel candida
 - `tests/fm-spawn-batch.test.sh`
 - `tests/fm-supervision-instructions.test.sh`
 - `tests/fm-t3-mcp.test.sh`
+- `tests/fm-test-fixtures.test.sh`
+- `tests/fm-test-run-lanes.test.sh`
 - `tests/fm-test-run.test.sh`
 - `tests/fm-tmux-submit-busy.test.sh`
 - `tests/fm-transition-lib.test.sh`
@@ -99,6 +103,16 @@ The backend suite spawns real tasks, and `fm-spawn.sh` creates each task's `/tmp
 - Command: `bin/fm-test-isolation-proof.sh --jobs 4 --json <path>` on macOS arm64 with Bash 5.3 and tmux, run under `caffeinate -i`
 - Result: `FM_ISOLATION_SUMMARY total=27 failed=0 concurrency=4 duration_ms=1372646`
 - `tests/fm-park.test.sh` exit 0 (188248 ms).
+
+## 2026-12-22: Bootstrap, fleet-sync, fixtures, and split runner lanes added
+
+`tests/fm-bootstrap.test.sh`, `tests/fm-fleet-sync.test.sh`, `tests/fm-test-fixtures.test.sh`, and `tests/fm-test-run-lanes.test.sh` joined the portable candidate set.
+Each suite isolates its repositories, homes, fake toolchains, and configuration files under `fm_test_tmproot` and mutates no global Git configuration or shared runtime endpoint.
+
+- Command: `bin/fm-test-isolation-proof.sh --jobs 4 --json docs/fm-test-isolation-proof.json` (run `fm-isolation-1797923479223-9238`, 2026-12-22T07:11:19Z to 07:33:49Z, Linux with Bash 5 and tmux)
+- Result: `FM_ISOLATION_SUMMARY total=31 failed=0 concurrency=4 duration_ms=1350434`
+- `tests/fm-bootstrap.test.sh` exit 0 (144566 ms), `tests/fm-fleet-sync.test.sh` exit 0 (75378 ms), `tests/fm-test-fixtures.test.sh` exit 0 (29927 ms), `tests/fm-test-run.test.sh` exit 0 (23885 ms), and `tests/fm-test-run-lanes.test.sh` exit 0 (46289 ms).
+- `docs/fm-test-isolation-proof.json` now holds this clean 31-candidate Linux artifact.
 
 ## Family concurrency proofs
 

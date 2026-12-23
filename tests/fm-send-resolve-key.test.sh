@@ -34,6 +34,11 @@
 #      shows closes that entry, including a blocked: line whose note trails a
 #      "[key=...]" token the key grammar reads as prose. A key nothing owns
 #      still refuses, and that refusal hands the operator's message back intact.
+#  10. The close line records where the answer is: a local answer is saved
+#      under the home's data dir and named on the closing line with an
+#      optional [answer=...] field; a failed save, a remote target, or a line
+#      that would not fit the cap writes the close without the field and still
+#      delivers and closes.
 set -u
 
 # shellcheck source=tests/lib.sh
@@ -139,7 +144,7 @@ test_answer_send_closes_open_decision() {
   grep -qF "go with REST" "$home/state/t1.inbox/001.msg" \
     || fail "the answer text should reach the worker's durable inbox record"
   assert_contains "$(cat "$log")" "Firstmate instruction waiting" "the doorbell should be rung for the answer"
-  sed -E 's/ \[at=[0-9]+\]( \[for=[a-z]+\])?( \[class=[a-z]+\])?//' "$home/state/t1.status" | grep -qF 'resolved [key=api-shape]: answered by firstmate steer' \
+  sed -E 's/ \[at=[0-9]+\]( \[for=[a-z]+\])?( \[class=[a-z]+\])?//; s/ \[answer=[^]]*\]//' "$home/state/t1.status" | grep -qF 'resolved [key=api-shape]: answered by firstmate steer' \
     || fail "fm-send did not append the closing resolved line:"$'\n'"$(cat "$home/state/t1.status")"
   # The drain folded the worker's `working:` line but never listed it, so the
   # close must leave the file for the watcher instead of marking it seen.
@@ -175,7 +180,7 @@ test_answer_close_is_self_announced() {
 
   run_send "$fb" "$home" "$log" t9 --resolve-key port-choice "use 9090"; rc=$?
   expect_code 0 "$rc" "the answer send should succeed"
-  sed -E 's/ \[at=[0-9]+\]( \[for=[a-z]+\])?( \[class=[a-z]+\])?//' "$home/state/t9.status" | grep -qF 'resolved [key=port-choice]: answered by firstmate steer' \
+  sed -E 's/ \[at=[0-9]+\]( \[for=[a-z]+\])?( \[class=[a-z]+\])?//; s/ \[answer=[^]]*\]//' "$home/state/t9.status" | grep -qF 'resolved [key=port-choice]: answered by firstmate steer' \
     || fail "the closing resolved line is missing"
   FM_STATE_OVERRIDE="$home/state" bash -c '
     . "$1"; fm_wake_signal_seen_current "$2" "$3"
@@ -267,7 +272,7 @@ test_colon_first_key_position_is_answerable() {
 
   run_send "$fb" "$home" "$log" t8 --resolve-key seam-max-bound "cap it at 4"; rc=$?
   expect_code 0 "$rc" "answering a colon-first stated key should succeed, not refuse as unknown"
-  sed -E 's/ \[at=[0-9]+\]( \[for=[a-z]+\])?( \[class=[a-z]+\])?//' "$home/state/t8.status" | grep -qF 'resolved [key=seam-max-bound]: answered by firstmate steer' \
+  sed -E 's/ \[at=[0-9]+\]( \[for=[a-z]+\])?( \[class=[a-z]+\])?//; s/ \[answer=[^]]*\]//' "$home/state/t8.status" | grep -qF 'resolved [key=seam-max-bound]: answered by firstmate steer' \
     || fail "the closing resolved line is missing:"$'\n'"$(cat "$home/state/t8.status")"
 
   out=$(drain_out "$home")
@@ -375,7 +380,7 @@ test_failed_ring_still_closes_at_enqueue() {
   expect_code 0 "$rc" "a failed doorbell must not fail the durably enqueued answer"
   grep -qF 'token is in the vault now' "$home/state/t5.inbox/001.msg" \
     || fail "the answer must be durably recorded despite the failed ring"
-  sed -E 's/ \[at=[0-9]+\]( \[for=[a-z]+\])?( \[class=[a-z]+\])?//' "$home/state/t5.status" | grep -qF 'resolved [key=creds]: answered by firstmate steer' \
+  sed -E 's/ \[at=[0-9]+\]( \[for=[a-z]+\])?( \[class=[a-z]+\])?//; s/ \[answer=[^]]*\]//' "$home/state/t5.status" | grep -qF 'resolved [key=creds]: answered by firstmate steer' \
     || fail "the enqueued answer must close the decision at answer time: $(cat "$home/state/t5.status")"
   out=$(drain_out "$home")
   if printf '%s' "$out" | grep -F '[key=creds]' >/dev/null; then
@@ -540,8 +545,11 @@ test_remote_secondmate_answer_closes_locally() {
   expect_code 0 "$rc" "a remote secondmate answer send should succeed"
   assert_grep 'fm-remote-entrypoint.sh' "$ssh_log" \
     "the answer message should cross the remote transport"
-  sed -E 's/ \[at=[0-9]+\]( \[for=[a-z]+\])?( \[class=[a-z]+\])?//' "$home/state/rsm.status" | grep -qF 'resolved [key=upgrade-window]: answered by firstmate steer' \
+  sed -E 's/ \[at=[0-9]+\]( \[for=[a-z]+\])?( \[class=[a-z]+\])?//; s/ \[answer=[^]]*\]//' "$home/state/rsm.status" | grep -qF 'resolved [key=upgrade-window]: answered by firstmate steer' \
     || fail "the remote answer did not close the local ledger: $(cat "$home/state/rsm.status")"
+  case "$(cat "$home/state/rsm.status")" in
+    *'[answer='*) fail "a remote target's close line must omit the answer field: $(cat "$home/state/rsm.status")" ;;
+  esac
   out=$(drain_out "$home")
   if printf '%s' "$out" | grep -F 'OPEN DECISIONS' >/dev/null; then
     fail "the answered remote-secondmate decision still lists as open: $out"
@@ -575,7 +583,7 @@ test_remote_reply_corr_tag_does_not_block_resolve_key() {
     FM_SSH_BIN="$fb/fake-ssh" FM_SSH_LOG="$ssh_log" FM_FAKE_SSH_RC=0 \
     "$SEND" rsm --resolve-key loan-installment-cadence-amount "monthly" >/dev/null 2>&1; rc=$?
   expect_code 0 "$rc" "answering a corr-tagged remote decision should succeed, not refuse as unknown"
-  sed -E 's/ \[at=[0-9]+\]( \[for=[a-z]+\])?( \[class=[a-z]+\])?//' "$home/state/rsm.status" | grep -qF 'resolved [key=loan-installment-cadence-amount]: answered by firstmate steer' \
+  sed -E 's/ \[at=[0-9]+\]( \[for=[a-z]+\])?( \[class=[a-z]+\])?//; s/ \[answer=[^]]*\]//' "$home/state/rsm.status" | grep -qF 'resolved [key=loan-installment-cadence-amount]: answered by firstmate steer' \
     || fail "the closing resolved line is missing:"$'\n'"$(cat "$home/state/rsm.status")"
 
   out=$(drain_out "$home")
@@ -801,7 +809,7 @@ test_stamped_close_line_stays_within_the_status_line_cap() {
   case "$line" in
     *xxxxxxxx*) fail "the close restates the answer instead of one clause: $line" ;;
   esac
-  [ "$(printf '%s' "$line" | sed -E 's/ \[at=[0-9]+\]( \[for=[a-z]+\])?( \[class=[a-z]+\])?//')" = 'resolved [key=api-shape]: answered by firstmate steer' ] \
+  [ "$(printf '%s' "$line" | sed -E 's/ \[at=[0-9]+\]( \[for=[a-z]+\])?( \[class=[a-z]+\])?//; s/ \[answer=[^]]*\]//')" = 'resolved [key=api-shape]: answered by firstmate steer' ] \
     || fail "the close is not the one-clause form: $line"
   pass "fm-send --resolve-key: a stamped close line is one clause inside the status-line cap and never restates the answer"
 }
@@ -893,7 +901,7 @@ test_decision_answer_partition_relocates_under_the_record() {
   # ordinary lease guard alone.
   FM_SUPERVISION_ACTOR=branch run_send "$fb" "$home" "$log" t1 --resolve-key token "refreshed the token; resume"; rc=$?
   expect_code 0 "$rc" "an attended branch resolving a blocker is ordinary steering"
-  sed -E 's/ \[at=[0-9]+\]( \[for=[a-z]+\])?( \[class=[a-z]+\])?//' "$home/state/t1.status" | grep -qF 'resolved [key=token]: answered by firstmate steer' \
+  sed -E 's/ \[at=[0-9]+\]( \[for=[a-z]+\])?( \[class=[a-z]+\])?//; s/ \[answer=[^]]*\]//' "$home/state/t1.status" | grep -qF 'resolved [key=token]: answered by firstmate steer' \
     || fail "the branch's blocker answer did not close the key:"$'\n'"$(cat "$home/state/t1.status")"
   grep -qF "refreshed the token; resume" "$home/state/t1.inbox/001.msg" \
     || fail "the branch's blocker answer did not reach the worker's inbox"
@@ -904,7 +912,7 @@ test_decision_answer_partition_relocates_under_the_record() {
     FM_SUPERVISION_ACTOR=branch "$SEND" t1 --resolve-key api-shape "go with REST" 2>&1); rc=$?
   expect_code 0 "$rc" "under the away-posture record the branch's decision answer must be sent: $out"
   assert_contains "$out" "main is parked" "the relocation did not announce itself"
-  sed -E 's/ \[at=[0-9]+\]( \[for=[a-z]+\])?( \[class=[a-z]+\])?//' "$home/state/t1.status" | grep -qF 'resolved [key=api-shape]: answered by firstmate steer' \
+  sed -E 's/ \[at=[0-9]+\]( \[for=[a-z]+\])?( \[class=[a-z]+\])?//; s/ \[answer=[^]]*\]//' "$home/state/t1.status" | grep -qF 'resolved [key=api-shape]: answered by firstmate steer' \
     || fail "the relocated answer did not close the decision:"$'\n'"$(cat "$home/state/t1.status")"
   grep -qF "go with REST" "$home/state/t1.inbox/002.msg" \
     || fail "the relocated answer did not reach the worker's inbox"
@@ -918,7 +926,7 @@ test_decision_answer_partition_relocates_under_the_record() {
   printf 'needs-decision [key=db]: postgres or sqlite\n' >> "$home/state/t1.status"
   run_send "$fb" "$home" "$log" t1 --resolve-key db "postgres"; rc=$?
   expect_code 0 "$rc" "main answering a decision attended is unaffected by the partition"
-  sed -E 's/ \[at=[0-9]+\]( \[for=[a-z]+\])?( \[class=[a-z]+\])?//' "$home/state/t1.status" | grep -qF 'resolved [key=db]: answered by firstmate steer' \
+  sed -E 's/ \[at=[0-9]+\]( \[for=[a-z]+\])?( \[class=[a-z]+\])?//; s/ \[answer=[^]]*\]//' "$home/state/t1.status" | grep -qF 'resolved [key=db]: answered by firstmate steer' \
     || fail "main's attended decision answer did not close the key"
   pass "fm-send --resolve-key: a decision answer refuses the attended branch before sending, a blocked: key stays steering, and the away-posture record relocates the answer"
 }
@@ -954,7 +962,7 @@ test_listed_key_closes_a_trailing_token_blocker() {
     "the key the listing showed ('$key') must close the entry the listing showed it for"
   grep -qF "restart the run" "$home/state/t10.inbox/001.msg" \
     || fail "the answer never reached the worker's durable inbox record"
-  sed -E 's/ \[at=[0-9]+\]( \[for=[a-z]+\])?( \[class=[a-z]+\])?//' "$home/state/t10.status" | grep -F "resolved [key=$key]: answered by firstmate steer" >/dev/null \
+  sed -E 's/ \[at=[0-9]+\]( \[for=[a-z]+\])?( \[class=[a-z]+\])?//; s/ \[answer=[^]]*\]//' "$home/state/t10.status" | grep -F "resolved [key=$key]: answered by firstmate steer" >/dev/null \
     || fail "the closing resolved line is missing:"$'\n'"$(cat "$home/state/t10.status")"
 
   out=$(drain_out "$home")
@@ -1177,6 +1185,155 @@ test_refusal_keyed_resend_keeps_the_accepted_keys() {
   pass "fm-send --resolve-key: a refused key's keyed resend keeps every accepted key in order"
 }
 
+# The page that shows a decision also shows its answer: on a local target
+# --resolve-key saves the answer text under the home's data dir and names the
+# file on the closing resolved line with an optional [answer=...] head field,
+# while the fold, the drain, and the one-clause close form read exactly as they
+# did without the field.
+test_answer_send_records_where_the_answer_is() {
+  local dir fb log home rc out answer_file
+  dir="$TMP_ROOT/answer-file"; mkdir -p "$dir"
+  fb=$(make_stubs "$dir"); log="$dir/send.log"
+  home=$(setup_home answer-file)
+  fm_write_meta "$home/state/t1.meta" "window=sess:fm-t1" "kind=ship"
+  printf 'needs-decision [key=api-shape]: pick REST or RPC\n' > "$home/state/t1.status"
+
+  run_send "$fb" "$home" "$log" t1 --resolve-key api-shape "go with REST"; rc=$?
+  expect_code 0 "$rc" "the answer send should succeed"
+  answer_file="$home/data/t1/answers/api-shape.txt"
+  [ -f "$answer_file" ] \
+    || fail "the answer text was not saved under the home's data dir"
+  [ "$(cat "$answer_file")" = "go with REST" ] \
+    || fail "the saved answer file does not hold the sent answer: $(cat "$answer_file")"
+  grep -qF "[answer=$answer_file]" "$home/state/t1.status" \
+    || fail "the closing resolved line does not name the saved answer: $(cat "$home/state/t1.status")"
+  sed -E 's/ \[at=[0-9]+\]( \[for=[a-z]+\])?( \[class=[a-z]+\])?//; s/ \[answer=[^]]*\]//' "$home/state/t1.status" | grep -qF 'resolved [key=api-shape]: answered by firstmate steer' \
+    || fail "the close line lost its one-clause form with the field: $(cat "$home/state/t1.status")"
+  out=$(drain_out "$home")
+  if printf '%s' "$out" | grep -F 'OPEN DECISIONS' >/dev/null; then
+    fail "the answered decision still lists as open with the field: $out"
+  fi
+  pass "fm-send --resolve-key: the close line names the saved answer file and the fold is unchanged"
+}
+
+# A failed answer save is never worth failing the answer for: the answer is
+# still delivered and the decision still closes, and the close line is written
+# WITHOUT the field.
+test_answer_save_failure_still_closes_without_field() {
+  local dir fb log home rc out
+  dir="$TMP_ROOT/answer-save-fail"; mkdir -p "$dir"
+  fb=$(make_stubs "$dir"); log="$dir/send.log"
+  home=$(setup_home answer-save-fail)
+  fm_write_meta "$home/state/t1.meta" "window=sess:fm-t1" "kind=ship"
+  printf 'needs-decision [key=api-shape]: pick REST or RPC\n' > "$home/state/t1.status"
+  # The data path cannot be created (a regular file stands where the dir must
+  # go), so the answer save must fail.
+  : > "$home/data"
+
+  run_send "$fb" "$home" "$log" t1 --resolve-key api-shape "go with REST"; rc=$?
+  expect_code 0 "$rc" "a failed answer save must not fail the answer send"
+  grep -qF 'go with REST' "$home/state/t1.inbox/001.msg" \
+    || fail "the answer must still reach the worker's durable inbox record"
+  case "$(cat "$home/state/t1.status")" in
+    *'[answer='*) fail "the close line carries an answer field despite the failed save: $(cat "$home/state/t1.status")" ;;
+  esac
+  sed -E 's/ \[at=[0-9]+\]( \[for=[a-z]+\])?( \[class=[a-z]+\])?//; s/ \[answer=[^]]*\]//' "$home/state/t1.status" | grep -qF 'resolved [key=api-shape]: answered by firstmate steer' \
+    || fail "the close line is missing after the failed save: $(cat "$home/state/t1.status")"
+  out=$(drain_out "$home")
+  if printf '%s' "$out" | grep -F 'OPEN DECISIONS' >/dev/null; then
+    fail "the answered decision still lists as open after the failed save: $out"
+  fi
+  pass "fm-send --resolve-key: a failed answer save still delivers and closes, without the field"
+}
+
+# A supervisor must not answer a worker's needs-decision while a captain card
+# (captain hold or open Quarterdeck card) for that same key is open: fm-send
+# refuses before sending with the same message bin/fm-tasks-axi.sh prints,
+# leaves inbox/status/backlog untouched, and permits the send once the hold is
+# closed. A pause hold (hold_kind=parked) does not block answering.
+test_resolve_key_refuses_while_captain_card_is_open() {
+  local dir fb log home err rc status_before ev
+  command -v tasks-axi >/dev/null 2>&1 || { echo "skip: tasks-axi not found (captain card guard)"; return 0; }
+  dir="$TMP_ROOT/captain-card-guard"; mkdir -p "$dir"
+  fb=$(make_stubs "$dir"); log="$dir/send.log"; err="$dir/send.err"
+  home=$(setup_home captain-card-guard)
+  mkdir -p "$home/data" "$home/config"
+  fm_test_tasks_toml "$home/.tasks.toml"
+  printf '## In flight\n\n## Queued\n\n## Done\n' > "$home/data/backlog.md"
+  fm_write_meta "$home/state/t16.meta" "window=sess:fm-t16" "kind=ship"
+  {
+    printf 'needs-decision [key=api-pick]: pick REST or gRPC\n'
+    printf 'needs-decision [key=legacy-pick]: pick A or B\n'
+    printf 'needs-decision [key=parked-pick]: pick C or D\n'
+    printf 'needs-decision [key=qd-pick]: pick E or F\n'
+    printf 'captain-held [key=qd-pick]: tracked by qd-pick\n'
+  } > "$home/state/t16.status"
+
+  (cd "$home" && tasks-axi add api-pick "Pick API" --kind captain >/dev/null \
+    && tasks-axi hold api-pick --reason "pick REST or gRPC" --kind captain >/dev/null \
+    && tasks-axi add t16-decision-legacy-pick "Pick legacy" --kind captain >/dev/null \
+    && tasks-axi hold t16-decision-legacy-pick --reason "pick A or B" --kind captain >/dev/null \
+    && tasks-axi add parked-pick "Paused item" --kind ship >/dev/null \
+    && tasks-axi hold parked-pick --reason "paused" --kind parked >/dev/null \
+    && tasks-axi add qd-pick "Quarterdeck pick" --kind captain >/dev/null \
+    && tasks-axi hold qd-pick --reason "pick E or F" --kind captain >/dev/null) \
+    || fail "could not seed backlog holds"
+  status_before=$(cat "$home/state/t16.status")
+
+  # Collapsed key: open needs-decision + open captain hold -> refuse before send.
+  : > "$log"
+  env PATH="$fb:$PATH" FM_ROOT_OVERRIDE="$ROOT" FM_HOME="$home" FM_SEND_LOG="$log" FM_SEND_SETTLE=0 \
+    "$SEND" t16 --resolve-key api-pick "go with REST" >/dev/null 2>"$err"; rc=$?
+  [ "$rc" -ne 0 ] || fail "fm-send answered a worker needs-decision while its captain card was open"
+  assert_contains "$(cat "$err")" "task api-pick has an open captain hold" "refusal did not state the open captain hold rule"
+  assert_contains "$(cat "$err")" "bin/fm-captain-hold.sh answer api-pick" "refusal did not print the answer command"
+  assert_contains "$(cat "$err")" "bin/fm-captain-hold.sh reconcile close api-pick --evidence-file <path> --by <supervisor>" \
+    "refusal did not print the reconcile command"
+  [ ! -d "$home/state/t16.inbox" ] || fail "a refused captain-card send still enqueued an inbox record"
+  [ ! -s "$log" ] || fail "a refused captain-card send still rang the doorbell"
+  assert_equals "$status_before" "$(cat "$home/state/t16.status")" "a refused captain-card send changed the status file"
+
+  # Legacy derived key (<task>-decision-<key>) is refused the same way.
+  env PATH="$fb:$PATH" FM_ROOT_OVERRIDE="$ROOT" FM_HOME="$home" FM_SEND_LOG="$log" FM_SEND_SETTLE=0 \
+    "$SEND" t16 --resolve-key legacy-pick "pick A" >/dev/null 2>"$err"; rc=$?
+  [ "$rc" -ne 0 ] || fail "fm-send answered a worker needs-decision while its legacy captain hold was open"
+  assert_contains "$(cat "$err")" "task t16-decision-legacy-pick has an open captain hold" \
+    "legacy refusal did not name the captain-held task"
+  [ ! -d "$home/state/t16.inbox" ] || fail "a refused legacy captain-card send still enqueued an inbox record"
+
+  # Transferred key (captain-held in status) with a published captain card refuses too.
+  : > "$home/config/quarterdeck"
+  mkdir -p "$home/state/quarterdeck/items"
+  : > "$home/state/quarterdeck/items/qd-pick.1.20260101000000.rec"
+  env PATH="$fb:$PATH" FM_ROOT_OVERRIDE="$ROOT" FM_HOME="$home" FM_SEND_LOG="$log" FM_SEND_SETTLE=0 \
+    "$SEND" t16 --resolve-key qd-pick "supervisor answer" >/dev/null 2>"$err"; rc=$?
+  [ "$rc" -ne 0 ] || fail "fm-send closed a transferred Quarterdeck captain card through a steer"
+  assert_contains "$(cat "$err")" "task qd-pick has an open captain hold" \
+    "Quarterdeck card refusal did not state the open captain hold rule"
+  [ ! -d "$home/state/t16.inbox" ] || fail "a refused Quarterdeck card send still enqueued an inbox record"
+  rm -f "$home/state/quarterdeck/items/qd-pick.1.20260101000000.rec"
+
+  # With no card up, the same Quarterdeck home accepts the chat answer.
+  env PATH="$fb:$PATH" FM_ROOT_OVERRIDE="$ROOT" FM_HOME="$home" FM_SEND_LOG="$log" FM_SEND_SETTLE=0 \
+    "$SEND" t16 --resolve-key qd-pick "supervisor answer" >/dev/null 2>"$err" \
+    || fail "fm-send refused a transferred key with no captain card up: $(cat "$err")"
+  rm -f "$home/config/quarterdeck"
+
+  # A pause hold (hold_kind=parked) does not block answering.
+  run_send "$fb" "$home" "$log" t16 --resolve-key parked-pick "pick C"; rc=$?
+  expect_code 0 "$rc" "a parked pause hold should not block fm-send --resolve-key"
+
+  # Once the captain hold is closed via reconcile, fm-send --resolve-key succeeds.
+  ev="$home/ev.txt"
+  printf 'Already decided in upstream spec.\n' > "$ev"
+  FM_HOME="$home" FM_STATE_OVERRIDE="$home/state" FM_DATA_OVERRIDE="$home/data" FM_CONFIG_OVERRIDE="$home/config" \
+    "$ROOT/bin/fm-captain-hold.sh" reconcile close api-pick --evidence-file "$ev" --by firstmate >/dev/null \
+    || fail "supervisor-initiated reconcile close failed"
+  run_send "$fb" "$home" "$log" t16 --resolve-key api-pick "reconciled; use REST"; rc=$?
+  expect_code 0 "$rc" "after the captain hold closes, fm-send --resolve-key should succeed"
+  pass "fm-send --resolve-key refuses while a captain card for that same key is open, and succeeds once closed"
+}
+
 test_answer_send_closes_open_decision
 test_answer_close_is_self_announced
 test_separate_resolve_key_answers_do_not_rewake
@@ -1206,3 +1363,6 @@ test_stamped_close_line_stays_within_the_status_line_cap
 test_failed_close_recovery_command_is_shell_safe
 test_remote_reserved_pending_reply_key_closes_locally
 test_decision_answer_partition_relocates_under_the_record
+test_answer_send_records_where_the_answer_is
+test_answer_save_failure_still_closes_without_field
+test_resolve_key_refuses_while_captain_card_is_open

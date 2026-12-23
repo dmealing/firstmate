@@ -22,12 +22,15 @@
 # Usage:
 #   fm-captain-hold.sh hold <task-id> --reason <reason> \
 #     [--title <title>] [--repo <repo>] [--origin <origin-id>] [--until YYYY-MM-DD] \
-#     [--needs decision|action] [--option <text>]... [--recommend <text>] [--new-question]
+#     [--needs decision|action] [--option <text>]... [--recommend <text>] [--new-question] \
+#     [--document <type>:<label>=<path-or-url>]... [--separate-question] [--check]
+#   fm-captain-hold.sh mask   (text on stdin; unattachable local paths and pictures replaced)
 #   fm-captain-hold.sh ready <task-id>
-#   fm-captain-hold.sh answer <task-id> --decision-file <path> [--release]
+#   fm-captain-hold.sh answer <task-id> --decision-file <path> [--source <provenance>] [--release]
+#   fm-captain-hold.sh supersede <task-id> --by <replacement-id>
 #   fm-captain-hold.sh defer <task-id> --until YYYY-MM-DD
 #   fm-captain-hold.sh pause <task-id> --reason <reason> [--until YYYY-MM-DD]
-#   fm-captain-hold.sh park <task-id> --decision-file <path>
+#   fm-captain-hold.sh park <task-id> --decision-file <path> [--source <provenance>]
 #   fm-captain-hold.sh pr-policy <task-id> <PR-url> <merged|closed|terminal> <close|release>
 #   fm-captain-hold.sh settle-pr <task-id> <PR-url>
 #   fm-captain-hold.sh answers [<legacy-origin> | --any-origin] --source <provenance>   (keyed answers on stdin)
@@ -40,7 +43,7 @@
 #   fm-captain-hold.sh open <task-id> [--identity] [--distinguish-absent]
 #   fm-captain-hold.sh diverged
 #   fm-captain-hold.sh reconcile list
-#   fm-captain-hold.sh reconcile close <task-id> --evidence-file <path>
+#   fm-captain-hold.sh reconcile close <task-id> --evidence-file <path> [--by <supervisor>]
 #   fm-captain-hold.sh reconcile note <task-id> --note-file <path>
 #
 # `hold` places an existing task under an active captain hold, or creates the
@@ -74,7 +77,19 @@
 # context. These lines sit in
 # the hold's leading header, before any resolution record, which is the only
 # place bin/fm-fleet-snapshot.sh reads them; no prose is matched to guess them.
-# Repeating an active hold without either flag keeps the recorded values, and
+# Each repeatable `--document` attaches something the captain should see with the
+# question, on a `Captain hold documents:` body line holding a JSON array (at most
+# 10). It takes the form `firstmate-quarterdeck add --document` takes: the type is
+# markdown, pdf, image, video, or webpage, and the source is a file or an http(s)
+# URL. A file is recorded by its absolute path and must exist under this home's
+# data/, the only place the page serves files from. Every local picture file the
+# reason, options, consequences, or recommendation name, by path or by bare name,
+# must match the file name or the label of an attached image document, one kept
+# from an earlier hold included, because the captain cannot open a file name.
+# Otherwise the hold is refused, naming each unmatched picture and printing the
+# command to run. Named pictures that share a file name are told apart by their
+# folder, as in before-home.png and after-home.png.
+# Repeating an active hold without one of these flags keeps the recorded value, and
 # passing one replaces only that value; a new hold lifecycle starts without them.
 # `--recommend` records one `Recommendation: <text>` line in the same header,
 # replacing any the current question already carries; without it that line stays.
@@ -82,17 +97,31 @@
 # as it stands: an action, or a decision with at least two options and a
 # recommendation. It names what is missing and changes nothing.
 # With config/quarterdeck (or legacy config/attention-ledger) present, a new
-# captain hold requires `--needs decision|action` or at least one `--option`
-# (which already means a decision), refusing before writing anything and
-# pointing at `pause` for work that asks nothing of the captain; repeating an
-# already-open captain hold keeps working without those flags, and with neither
-# flag file present behaviour is unchanged.
+# captain hold is checked before writing anything: an action needs `--needs
+# action`; a decision must declare what it asks and pass the same `ready` check
+# (at least two `--option` values and a `--recommend`); and any existing local
+# file or folder under this home's `data/` named in the reason, options,
+# consequences, or recommendation is refused unless that file is attached with
+# `--document` (folders cannot be attached and are always refused). Put the
+# question itself in `--reason`, and when there are several questions run `hold`
+# once per question with its own task id, options, and recommendation, adding
+# `--separate-question` when they share an origin. Repeating an already-open
+# captain hold keeps working without those flags, and with neither flag file
+# present behaviour is unchanged.
 # With config/quarterdeck (or legacy config/attention-ledger) present, holding
 # a task that is not already held for the captain but already records a captain
 # resolution is refused, printing the newest recorded answer, unless
 # `--new-question` says this is a genuinely new question; this keeps a sweep
-# from re-marking an answered call. The same flag publishes the hold to
+# from re-marking an answered call. The same flag file publishes the hold to
 # Quarterdeck after it is recorded (docs/quarterdeck.md owns that contract).
+# One question gets one card: a new captain hold with `--origin` exits 3 without
+# writing while another open captain call records the same origin, and names that
+# call as `already asked: <task>`; the check and the write share one lock.
+# `--separate-question` says this is a genuinely different question. Only the
+# recorded origins are compared, never the words.
+# `--check` stops after the checks that need no backlog, including picture names
+# and, when Quarterdeck is on, the new-hold decision and local-path rules, and
+# writes nothing.
 #
 # `defer` moves only the date of an open captain call: the hold-set stamp, the
 # body, the reason, and any PR settlement policy stay as they are.
@@ -102,7 +131,8 @@
 # with an optional `--until YYYY-MM-DD` date gate. It records no captain
 # resolution (that is what `park` does), publishes nothing to Quarterdeck, and
 # publishes nothing on the parent channel. Repeating `pause` is
-# idempotent and may change the reason or date. Missing tasks, closed tasks,
+# idempotent and may change the reason or date. A blank reason is refused here, by
+# `hold`, and by a `defer` of a record that has none. Missing tasks, closed tasks,
 # and tasks under an open captain hold are refused so pausing never silently
 # withdraws a question.
 #
@@ -115,7 +145,11 @@
 # retry on a task already parked with the same words is an idempotent no-op.
 #
 # `answer` records the captain's exact words and resolves the call in the same
-# act. It requires a non-empty captain decision file of at most 8192 bytes.
+# act. It requires a non-empty captain decision file of at most 8192 bytes, and
+# takes `--source <provenance>` recording where the captain's words came from
+# (`Answer source:` in the resolution block and the cause passed to
+# Quarterdeck). While the captain call is open, `answer` and `park` refuse
+# without it.
 # With config/hold-answer-words present, it also refuses a file holding only
 # an option selection (one letter or digit, bare, in parentheses, or followed
 # by `.` or `)`, with any surrounding blanks), because the displayed option
@@ -140,6 +174,19 @@
 # answered captain call. A hold that expired by date (`--until` in the past) is
 # still answerable: the surviving hold annotations, not tasks-axi's live
 # `held:` bit, prove the captain owned it.
+#
+# `supersede` records that a captain question was replaced by another question
+# (<replacement-id>) carrying or awaiting the captain's answer. It writes a
+# `Resolution mode: superseded` block with `Superseded by: <replacement-id>`,
+# `Reconciled by: <supervisor>`, and its reconciliation evidence,
+# closes an open decision-only (`kind: captain`) hold (settling the parent
+# channel and Quarterdeck), and also works when the replaced row is already
+# closed or already in the markdown Done archive. It refuses self-reference,
+# cycles, missing or open non-captain/unanswered targets, unanswered closed
+# targets, open non-decision source rows (so unfinished work is never closed),
+# non-captain source rows, already-resolved closed rows, mismatched recorded
+# origins when both rows record one, and pointing an already-superseded row at
+# a different target; an exact retry is idempotent.
 #
 # ONE KEYED-ANSWER INTAKE, FED BY EVERY CHANNEL.
 # "A keyed answer resolves its matching captain-held task" is a single
@@ -183,14 +230,19 @@
 # `reconcile-requests` intake verifies a captured source's binding before it
 # records a durable request under `state/reconcile-requests/`.
 #
-# `reconcile` is the verify-then-decide half. Both outcomes require the pending
-# request created by the captain's board selection. `close` is the moot outcome:
-# it requires the evidence that made the call moot, writes a `reconciled` resolution record
-# under a `Reconciliation evidence:` label so it can never read as the
-# captain's words, and closes the task. `note` is the still-active outcome: it
-# appends one dated `Captain hold reconciled:` note and leaves the hold in
-# place. A normal answer also retires the request because the call is settled.
+# `reconcile` is the verify-then-decide half. `note` requires the pending
+# request created by the captain's board selection; it appends one dated
+# `Captain hold reconciled:` note and leaves the hold in place. `close` is the
+# moot outcome: it works both on a pending board request and when a supervisor
+# starts one directly with `--by <supervisor>` (never `captain`). Either way it
+# requires `--evidence-file` with what made the question unnecessary, writes a
+# `reconciled` resolution record carrying `Reconciled by: <supervisor>` under a
+# `Reconciliation evidence:` label so it can never read as the captain's words,
+# closes the task, and retires any pending request. A normal answer also retires
+# any pending request because the call is settled.
 # `list` is the read-only enumeration.
+# `hold` also writes a `reconciled` record before a new lifecycle replaces a
+# question whose Quarterdeck card is still open with no resolution recorded.
 # docs/captain-hold-lifecycle.md owns the semantics.
 #
 # A channel's ONLY job is to turn whatever it received into those keyed lines
@@ -231,7 +283,11 @@
 # and no keyed status decision may be open.
 # `complete` and `verify` also read an entry that markdown Done retention moved
 # into the configured Done archive, where it counts only through a recorded
-# resolution; no other subcommand reads the archive.
+# resolution or a `Superseded by:` pointer whose target chain ends in a row
+# with a recorded captain answer (closed, or open and no longer captain-held);
+# missing, still held, unanswered, origin-mismatched, or circular targets
+# refuse; `supersede` is the only mutating subcommand that updates an archived
+# row.
 # Metadata compatibility: the attestation keeps the historical
 # `decisions_reviewed=1` and `decision_keys=` keys, and an inventory entry that
 # names no existing task resolves through the legacy `<origin>-decision-<entry>`
@@ -297,8 +353,10 @@
 # Removing the presence flag disables policy registration and settlement.
 #
 # Resolution records: the block written into the body names this script, the
-# decision digest, and a `Resolution mode:` of answered, released, repaired,
-# parked, reconciled, forge-closed, or forge-released.
+# decision digest (in every mode except superseded), and a `Resolution
+# mode:` of answered, released, repaired, parked, reconciled, forge-closed,
+# forge-released, or superseded (which carries `Superseded by: <task-id>`
+# beside its reconciliation evidence).
 # Records written by the retired fm-decision-hold.sh (routed,
 # declined, answered, repaired) are recognized everywhere a record is read, so
 # nothing already closed needs rewriting.
@@ -360,10 +418,13 @@ CONFIG="${FM_CONFIG_OVERRIDE:-$FM_HOME/config}"
 # shellcheck source=bin/fm-afk-contract.sh
 # shellcheck disable=SC1091
 . "$SCRIPT_DIR/fm-afk-contract.sh"
+# shellcheck source=bin/fm-plan-parent-lib.sh disable=SC1091
+. "$SCRIPT_DIR/fm-plan-parent-lib.sh"
 
 PARENT_HOLD_PUBLISHED=0
-publish_parent_hold() {  # <task-id> <occurrence> <verb> <note> [until-date]
-  local id=$1 occurrence=$2 verb=$3 note=$4 until=${5:-} head rc=0
+publish_parent_hold() {  # <task-id> <occurrence> <verb> <note> [until-date] [settle-reason] [settle-by]
+  local id=$1 occurrence=$2 verb=$3 note=$4 until=${5:-} settle_reason=${6:-} settle_by=${7:-} head rc=0
+  local -a settle_args=()
   PARENT_HOLD_PUBLISHED=0
   head="$verb [key=captain-hold-$id-$occurrence]"
   [ -z "$until" ] || head="$head [until=$until]"
@@ -375,7 +436,18 @@ publish_parent_hold() {  # <task-id> <occurrence> <verb> <note> [until-date]
     0|1) PARENT_HOLD_PUBLISHED=1 ;;
     *) printf 'actionable: task %s is held for the captain in this home but that did not reach the parent channel (rc=%s)\n' "$id" "$rc" >&2 ;;
   esac
-  [ "$verb" != resolved ] || quarterdeck_page settle "$id" "$occurrence"
+  if [ "$verb" = resolved ]; then
+    settle_args=(settle "$id" "$occurrence")
+    [ -z "$settle_reason" ] || settle_args+=(--reason "$settle_reason")
+    [ -z "$settle_by" ] || settle_args+=(--by "$settle_by")
+    quarterdeck_page "${settle_args[@]}"
+  fi
+}
+
+default_supervisor_actor() {
+  # shellcheck disable=SC1091 # Linted on its own; sourced in a subshell like the other Quarterdeck helper reads.
+  ( . "$SCRIPT_DIR/fm-quarterdeck-lib.sh"
+    fm_quarterdeck_actor "$FM_HOME" )
 }
 
 quarterdeck_enabled() { [ -e "$CONFIG/quarterdeck" ] || [ -e "$CONFIG/attention-ledger" ]; }
@@ -394,7 +466,16 @@ CAPTAIN_META_LOCK=
 CAPTAIN_META_LOCK_HELD=0
 CAPTAIN_CONTROL_LOCK=
 CAPTAIN_CONTROL_LOCK_HELD=0
+CAPTAIN_ARCHIVE_LOCK=
+CAPTAIN_ARCHIVE_LOCK_HELD=0
+CAPTAIN_ORIGIN_LOCK=
 captain_hold_cleanup() {
+  if [ "$CAPTAIN_ARCHIVE_LOCK_HELD" = 1 ]; then
+    rm -f -- "$CAPTAIN_ARCHIVE_LOCK" || true
+    CAPTAIN_ARCHIVE_LOCK_HELD=0
+    CAPTAIN_ARCHIVE_LOCK=
+  fi
+  release_origin_lock
   if [ "$CAPTAIN_META_LOCK_HELD" = 1 ]; then
     fm_lock_release "$CAPTAIN_META_LOCK" || true
     CAPTAIN_META_LOCK_HELD=0
@@ -435,6 +516,17 @@ validate_one_line() {  # <label> <value>
   esac
 }
 
+# One lock for every new hold that declares an origin, so two of them cannot both
+# find no other question. Taken before a task's control lock, never after it.
+acquire_origin_lock() {
+  fm_lock_acquire_wait "$STATE/.hold-origin.lock"
+  CAPTAIN_ORIGIN_LOCK="$STATE/.hold-origin.lock"
+}
+release_origin_lock() {
+  [ -z "$CAPTAIN_ORIGIN_LOCK" ] || fm_lock_release "$CAPTAIN_ORIGIN_LOCK" || true
+  CAPTAIN_ORIGIN_LOCK=
+}
+
 acquire_task_control_lock() {  # <task-id>
   CAPTAIN_CONTROL_LOCK="$STATE/.control-$1.lock"
   fm_lock_acquire_wait "$CAPTAIN_CONTROL_LOCK"
@@ -470,6 +562,8 @@ BINDING_ANY='(any)'
 
 DECISION_TEXT=''
 DECISION_DIGEST=''
+RESOLUTION_SOURCE=''
+RESOLUTION_BY=''
 
 is_blank() {  # <text>
   case "$1" in *[![:space:]]*) return 1 ;; esac
@@ -664,6 +758,27 @@ recorded_resolution_mode() {  # <task-body>
   printf '%s' "$rest"
 }
 
+recorded_reconciled_by() {  # <task-body>
+  local rest=$1
+  case "$rest" in
+    *"Reconciled by: "*) rest=${rest#*"Reconciled by: "} ;;
+    *) return 1 ;;
+  esac
+  rest=${rest%%\\n*}
+  rest=${rest%%$'\n'*}
+  printf '%s' "$rest"
+}
+
+first_non_empty_line() {  # <text>
+  local line
+  while IFS= read -r line; do
+    if ! is_blank "$line"; then
+      sanitize_field "$line" | cut -c1-240
+      return 0
+    fi
+  done <<<"$1"
+}
+
 closed_answer_replay_mode_compatible() {  # <mode> <task-body>
   case "$1" in
     answered|repaired|routed) return 0 ;;
@@ -680,8 +795,17 @@ resolution_block() {  # <mode>
   case "$1" in
     reconciled|forge-closed|forge-released) label='Reconciliation evidence:' ;;
   esac
-  printf 'Resolution recorded by fm-captain-hold.\nDecision digest: %s\nResolution mode: %s\n\n%s\n%s\n' \
-    "$DECISION_DIGEST" "$1" "$label" "$DECISION_TEXT"
+  printf 'Resolution recorded by fm-captain-hold.\nDecision digest: %s\nResolution mode: %s\n' \
+    "$DECISION_DIGEST" "$1"
+  case "$1" in
+    reconciled)
+      [ -z "$RESOLUTION_BY" ] || printf 'Reconciled by: %s\n' "$RESOLUTION_BY"
+      ;;
+    answered|released|repaired|parked)
+      [ -z "$RESOLUTION_SOURCE" ] || printf 'Answer source: %s\n' "$RESOLUTION_SOURCE"
+      ;;
+  esac
+  printf '\n%s\n%s\n' "$label" "$DECISION_TEXT"
   [ -f "$CONFIG/hold-answer-words" ] || return 0
   case "$1" in
     reconciled|forge-closed|forge-released) return 0 ;;
@@ -699,14 +823,184 @@ resolution_block() {  # <mode>
   is_blank "$selected" || printf 'Selected answer: %s\n' "$selected"
 }
 
+# True when the newest resolution block in <decoded-body> records a captain
+# answer or reconciliation evidence (and is not mode `superseded`).
+body_newest_resolution_is_answer() {  # <decoded-body>
+  printf '%s\n' "$1" | LC_ALL=C awk '
+    /^Resolution recorded by fm-(captain|decision)-hold\.$/ {
+      seen++
+      if (seen > 1) exit
+      in_block = 1
+      next
+    }
+    in_block && /^Resolution mode: superseded$/ { superseded = 1; next }
+    in_block && /^(Captain decision|Reconciliation evidence):$/ { answered = 1; exit }
+    END { exit !(answered && !superseded) }
+  '
+}
+
+# Target task id when the newest resolution block in <decoded-body> records
+# mode `superseded`. Stops at the first blank line so prose below cannot spoof.
+body_superseded_by() {  # <decoded-body>
+  local target
+  target=$(printf '%s\n' "$1" | LC_ALL=C awk '
+    /^Resolution recorded by fm-(captain|decision)-hold\.$/ {
+      seen++
+      if (seen > 1) exit
+      in_block = 1
+      next
+    }
+    in_block && /^$/ { exit }
+    in_block && /^Resolution mode: / { mode = substr($0, 18); next }
+    in_block && /^Superseded by: / { target = substr($0, 16); next }
+    END {
+      if (mode == "superseded" && target != "") print target
+    }
+  ')
+  case "$target" in
+    ''|*[!A-Za-z0-9._-]*) return 1 ;;
+  esac
+  printf '%s' "$target"
+}
+
+# The target task id when the newest resolution block records mode `superseded`.
+recorded_superseded_by() {  # <shown-body>
+  local body
+  body=$(decode_shown_value "$1") || return 1
+  body_superseded_by "$body"
+}
+
+superseded_block() {  # <target-id>
+  printf 'Resolution recorded by fm-captain-hold.\nResolution mode: superseded\nSuperseded by: %s\nReconciled by: %s\n' \
+    "$1" "$RESOLUTION_BY"
+  printf '\nReconciliation evidence:\nReplaced by the captain question on task %s.\n' "$1"
+}
+
+# Walk a `Superseded by:` chain for `verify` or `supersede`.
+# In `supersede` mode, sets RESOLVED_TARGET_ID on the first hop and also
+# accepts an open captain-held target. In `verify` mode, the chain must end in
+# a row whose newest resolution is a recorded captain answer (closed, or open
+# and no longer captain-held, such as after `answer --release`). Missing,
+# unanswered, origin-mismatched, and circular targets refuse in both modes.
+RESOLVED_TARGET_ID=
+walk_supersede_chain() {  # <verify|supersede> <id> <backend-id> <target> [source-origin]
+  local mode=$1 id=$2 backend_id=$3 target=$4 expected_origin=${5:-} expected_origin_id=''
+  local cur=$4 visited first=1 cur_show cur_id cur_state cur_hold_kind cur_body cur_decoded
+  local cur_origin cur_origin_id next archived_status
+  [ "$mode" != supersede ] || RESOLVED_TARGET_ID=
+  if [ -n "$expected_origin" ]; then
+    expected_origin_id=$(task_identity "$expected_origin") || exit $?
+  fi
+  visited=",$id,"
+  if [ -n "$backend_id" ] && [ "$backend_id" != "$id" ]; then
+    visited="${visited}${backend_id},"
+  fi
+  while [ -n "$cur" ]; do
+    case "$visited" in
+      *",$cur,"*)
+        if [ "$mode" = verify ]; then
+          fail "captain-held task $id has a circular supersession pointer involving $cur"
+        fi
+        fail "superseding $id by $target would create a cycle involving $cur"
+        ;;
+    esac
+    task_show "$cur" || {
+      [ "$?" -ne 124 ] || fail "the backlog backend exceeded its read bound reading $cur"
+      task_show_archived "$cur" || {
+        archived_status=$?
+        [ "$archived_status" -ne 124 ] || exit 124
+        if [ "$mode" = verify ]; then
+          fail "captain-held task $id is superseded by $cur, which is absent from this home's configured backlog and Done archive (data directory $DATA)"
+        fi
+        fail "replacement task $cur is absent from this home's configured backlog and Done archive (data directory $DATA)"
+      }
+    }
+    cur_show=$TASK_SHOW_OUTPUT
+    cur_id=$(show_field_value "$cur_show" id)
+    if [ -n "$cur_id" ] && [ "$cur_id" != "$cur" ]; then
+      case "$visited" in
+        *",$cur_id,"*)
+          if [ "$mode" = verify ]; then
+            fail "captain-held task $id has a circular supersession pointer involving $cur_id"
+          fi
+          fail "superseding $id by $target would create a cycle involving $cur_id"
+          ;;
+      esac
+    fi
+    if [ "$mode" = supersede ] && [ "$first" = 1 ]; then
+      RESOLVED_TARGET_ID=${cur_id:-$target}
+      validate_slug replacement-id "$RESOLVED_TARGET_ID"
+      first=0
+    fi
+    cur_state=$(show_field "$cur_show" state)
+    cur_hold_kind=$(show_field_value "$cur_show" hold_kind)
+    cur_body=$(show_field "$cur_show" body)
+    cur_decoded=$(decode_shown_value "$cur_body") \
+      || fail "could not decode the body of replacement task $cur"
+    cur_origin=$(body_hold_origin "$cur_decoded")
+    if [ -n "$cur_origin" ]; then
+      cur_origin_id=$(task_identity "$cur_origin") || exit $?
+      if [ -n "$expected_origin_id" ]; then
+        if [ "$cur_origin_id" != "$expected_origin_id" ]; then
+          if [ "$mode" = verify ]; then
+            fail "captain-held task $id was held for origin $expected_origin, but replacement $cur was held for origin $cur_origin"
+          fi
+          fail "replacement task $cur was held for origin $cur_origin, not $expected_origin"
+        fi
+      else
+        expected_origin=$cur_origin
+        expected_origin_id=$cur_origin_id
+      fi
+    fi
+    if [ "$cur_state" != "done" ]; then
+      if [ "$cur_hold_kind" = captain ]; then
+        [ "$mode" = supersede ] && return 0
+        fail "captain-held task $id is superseded by $cur, which is still open and held for the captain"
+      fi
+      if body_newest_resolution_is_answer "$cur_decoded" \
+        && [ -z "$(body_hold_set_timestamp "$cur_decoded")" ]; then
+        return 0
+      fi
+      if [ "$mode" = verify ]; then
+        fail "captain-held task $id is superseded by $cur, which is still open without a recorded captain answer"
+      fi
+      fail "replacement task $cur is open and neither held for the captain nor carrying a recorded captain answer"
+    fi
+    if [ -z "$(body_hold_set_timestamp "$cur_decoded")" ]; then
+      next=$(body_superseded_by "$cur_decoded" || true)
+      if [ -n "$next" ]; then
+        visited="${visited}${cur},"
+        if [ -n "$cur_id" ] && [ "$cur_id" != "$cur" ]; then
+          visited="${visited}${cur_id},"
+        fi
+        cur=$next
+        continue
+      fi
+      if body_newest_resolution_is_answer "$cur_decoded"; then
+        return 0
+      fi
+    fi
+    if [ "$mode" = verify ]; then
+      fail "captain-held task $id is superseded by $cur, which is closed without a recorded captain answer"
+    fi
+    fail "replacement task $cur is closed without a recorded captain answer"
+  done
+  if [ "$mode" = verify ]; then
+    fail "captain-held task $id has an invalid supersession pointer"
+  fi
+  fail "replacement task $target is invalid"
+}
+
 # Durable state of one captain call: an active captain hold (annotations
-# surviving even when a date gate has expired) or a recorded captain answer.
-# Without captain annotations, an open task's leading stamp can signal an
-# incomplete re-hold or unfinished release normalization; the old record alone
-# cannot vouch for that state. Done tasks retain their recorded resolution as
-# evidence, and verify_entry_durable separately checks the stored origin.
+# surviving even when a date gate has expired), a recorded captain answer, or a
+# closed supersession pointer whose target chain ends in a row carrying a
+# recorded captain answer (closed, or open and no longer captain-held). Without
+# captain annotations, an open task's leading stamp can signal an incomplete
+# re-hold or unfinished release normalization; the old record alone cannot vouch
+# for that state. Done tasks retain their recorded resolution as evidence, and
+# verify_entry_durable separately checks the stored origin.
 verify_hold_durable() {  # <task-id>
-  local id=$1 show state hold_kind body archived_status
+  local id=$1 show state hold_kind body decoded backend_id superseded_by source_origin archived_status
   task_show "$id" || {
     [ "$?" -ne 124 ] || fail "the backlog backend exceeded its read bound reading $id"
     task_show_archived "$id" || {
@@ -720,6 +1014,19 @@ verify_hold_durable() {  # <task-id>
   hold_kind=$(show_field_value "$show" hold_kind)
   body=$(show_field "$show" body)
   if [ "$state" != "done" ] && [ "$hold_kind" = captain ]; then
+    return 0
+  fi
+  superseded_by=$(recorded_superseded_by "$body" || true)
+  if [ -n "$superseded_by" ]; then
+    if [ "$state" != "done" ]; then
+      fail "captain-held task $id carries a supersession pointer to $superseded_by, but it is still open; re-run supersede"
+    fi
+    backend_id=$(show_field_value "$show" id)
+    decoded=$(decode_shown_value "$body") \
+      || fail "could not decode the body of captain-held task $id"
+    source_origin=$(body_hold_origin "$decoded")
+    walk_supersede_chain verify "$id" "$backend_id" "$superseded_by" "$source_origin"
+    TASK_SHOW_OUTPUT=$show
     return 0
   fi
   if body_has_resolution_record "$body"; then
@@ -1074,9 +1381,10 @@ refuse_self_inventory() {
 #
 # Done retention moves closed markdown rows into the configured archive, which
 # tasks-axi show never reads, so an answered call a scout attested would read as
-# absent once retention ran. Only the completion gate consults the archive: an
-# archived row is closed, so it can satisfy the gate solely through a recorded
-# resolution, and every mutating path keeps seeing it as absent.
+# absent once retention ran. The completion gate (`complete` and `verify`) reads
+# the archive, and `supersede` can also record a `Superseded by:` pointer onto
+# an already-archived row; every other mutating path keeps seeing archived rows
+# as absent.
 
 # The [markdown] archive key tasks-axi would honour, resolved with tasks-axi's
 # own source precedence: the backlog root's .tasks.toml first, then the
@@ -1159,6 +1467,143 @@ task_show_archived() {  # <id>; sets TASK_SHOW_OUTPUT
   rm -f -- "$dir/backlog.md" "$dir/.tasks.toml"
   rmdir -- "$dir" 2>/dev/null || true
   return "$status"
+}
+
+# Serialize markdown Done-archive rewrites with tasks-axi's `<backlog>.lock`
+# file lock (`O_CREAT|O_EXCL`) so a concurrent prune or close cannot append
+# between read and rename and be lost.
+acquire_backlog_archive_lock() {  # <backlog-file> <timeout-secs>
+  local lock="${1}.lock" secs=$2 deadline
+  deadline=$((SECONDS + secs))
+  while ! ( set -C; printf '%s\n' "$$" > "$lock" ) 2>/dev/null; do
+    if [ "$SECONDS" -ge "$deadline" ]; then
+      fail "could not acquire backlog lock $lock within ${secs}s"
+    fi
+    sleep 0.1
+  done
+  CAPTAIN_ARCHIVE_LOCK=$lock
+  CAPTAIN_ARCHIVE_LOCK_HELD=1
+}
+
+release_backlog_archive_lock() {
+  [ "$CAPTAIN_ARCHIVE_LOCK_HELD" = 1 ] || return 0
+  rm -f -- "$CAPTAIN_ARCHIVE_LOCK"
+  CAPTAIN_ARCHIVE_LOCK_HELD=0
+  CAPTAIN_ARCHIVE_LOCK=
+}
+
+# Record a `Superseded by:` block on the newest archived block for <id> in the
+# markdown Done archive, formatting the row through tasks-axi update on a
+# scratch backlog and atomically splicing only that block back in place under
+# tasks-axi's `<backlog>.lock` while preserving the archive's original mode.
+write_archived_superseded_record() {  # <task-id> <target-id> <shown-body>
+  local id=$1 target=$2 body=$3 abs_data backlog_file archive archive_dir range start end hold_set new_body dir tmp_archive status=0
+  local secs=${FM_BACKLOG_ROW_TIMEOUT_SECS:-10}
+  case "$secs" in ''|*[!0-9]*) secs=10 ;; esac
+  [ "$secs" -gt 0 ] 2>/dev/null || secs=10
+  abs_data=$(fm_backlog_data_absolute "$DATA") \
+    || fail "data directory cannot be resolved: $DATA"
+  backlog_file=$(fm_backlog_file "$abs_data") \
+    || fail "${FM_BACKLOG_TRANSITION_ERROR:-cannot resolve the backlog path for $id}"
+  archive=$(captain_markdown_archive_path) \
+    || fail "cannot resolve the Done archive path for $id"
+  body=$(decode_shown_value "$body") \
+    || fail "could not decode the archived body for $id"
+  hold_set=$(body_hold_set_timestamp "$body")
+  if [ -n "$hold_set" ]; then
+    body=${body#"Captain hold set: $hold_set"}
+    case "$body" in
+      $'\n\n'*) body=${body#$'\n\n'} ;;
+      $'\n'*) body=${body#$'\n'} ;;
+    esac
+  fi
+  new_body=$(superseded_block "$target")
+  if [ -n "$body" ]; then
+    new_body=$(printf '%s\n\n%s' "$new_body" "$body")
+  fi
+  acquire_backlog_archive_lock "$backlog_file" "$secs"
+  [ -f "$archive" ] && [ ! -L "$archive" ] \
+    || fail "Done archive is absent or unsafe: $archive"
+  archive_dir=${archive%/*}
+  [ -d "$archive_dir" ] && [ ! -L "$archive_dir" ] \
+    || fail "Done archive directory is unsafe: $archive_dir"
+  range=$(LC_ALL=C awk -v id="$id" '
+    /^- \[.\] / {
+      rest = substr($0, 7)
+      inrow = (rest == id || index(rest, id " ") == 1)
+      if (inrow) { start = NR; end = NR }
+      next
+    }
+    inrow && ($0 == "" || $0 ~ /^[[:space:]]/) {
+      if ($0 != "") end = NR
+      next
+    }
+    { inrow = 0 }
+    END { if (start > 0) printf "%d %d\n", start, end }
+  ' "$archive")
+  [ -n "$range" ] || fail "archived task $id disappeared from $archive"
+  start=${range%% *}
+  end=${range##* }
+  dir=$(umask 077; mktemp -d "${TMPDIR:-/tmp}/fm-captain-hold-archive-edit.XXXXXX") \
+    || fail "cannot stage the Done archive update for $id"
+  printf 'backend = "markdown"\n' > "$dir/.tasks.toml"
+  {
+    printf '## Done\n'
+    LC_ALL=C awk -v s="$start" -v e="$end" 'NR >= s && NR <= e { print }' "$archive"
+  } > "$dir/backlog.md" || status=1
+  if [ "$status" -eq 0 ] && ! printf '%s\n' "$new_body" > "$dir/body.txt"; then
+    status=1
+  fi
+  if [ "$status" -eq 0 ]; then
+    # shellcheck disable=SC2016  # Expansion is deliberately deferred to the child shell.
+    fm_run_timed "$secs" bash -c \
+      'cd "$1" 2>/dev/null || exit 1; shift; exec tasks-axi update "$@"' \
+      _ "$dir" "$id" --body-file "$dir/body.txt" --file "$dir/backlog.md" >/dev/null 2>&1 || status=$?
+  fi
+  if [ "$status" -eq 124 ]; then
+    rm -rf -- "$dir"
+    fail "tasks-axi update $id exceeded its ${secs}s Done-archive update bound"
+  fi
+  if [ "$status" -ne 0 ]; then
+    rm -rf -- "$dir"
+    fail "could not format the archived supersession record for $id"
+  fi
+  LC_ALL=C awk '
+    NR == 1 && $0 == "## Done" { next }
+    { lines[++n] = $0 }
+    END {
+      while (n > 0 && lines[n] == "") n--
+      for (i = 1; i <= n; i++) print lines[i]
+    }
+  ' "$dir/backlog.md" > "$dir/updated-block.md" || {
+    rm -rf -- "$dir"
+    fail "could not stage the updated archived block for $id"
+  }
+  [ -s "$dir/updated-block.md" ] || {
+    rm -rf -- "$dir"
+    fail "archived supersession update for $id produced an empty block"
+  }
+  tmp_archive=$(umask 077; mktemp "$archive_dir/.done-archive.XXXXXX") || {
+    rm -rf -- "$dir"
+    fail "cannot stage the updated Done archive for $id"
+  }
+  if ! LC_ALL=C awk -v start="$start" -v end="$end" -v repl="$dir/updated-block.md" '
+    NR < start { print; next }
+    NR == start {
+      while ((getline line < repl) > 0) print line
+      close(repl)
+      next
+    }
+    NR > end { print }
+  ' "$archive" > "$tmp_archive" \
+    || ! perl -e 'my @st = stat($ARGV[0]) or exit 1; chmod($st[2] & 07777, $ARGV[1]) or exit 1' "$archive" "$tmp_archive" \
+    || ! mv -f -- "$tmp_archive" "$archive"; then
+    rm -f -- "$tmp_archive"
+    rm -rf -- "$dir"
+    fail "could not write the updated Done archive for $id"
+  fi
+  release_backlog_archive_lock
+  rm -rf -- "$dir"
 }
 
 # The archived row an entry names, under its exact id or its legacy identity.
@@ -1245,11 +1690,250 @@ verify_entry_durable() {  # <origin-or-empty> <entry>; prints "<id> <how> <origi
   printf '%s %s %s\n' "$id" "$how" "$origin_state"
 }
 
+# Extract candidate local path tokens from <text>, skipping http(s) URLs and
+# non-file URI schemes. Shared by picture and data/-path checks.
+extract_path_tokens() {  # <text>
+  printf '%s\n' "$1" | sed -E 's#[Hh][Tt][Tt][Pp][Ss]?://[^[:space:]"<>`]*# #g' \
+    | tr '[:space:]"`<>()[]|,;' '\n' | tr -d "'" | awk '
+    { word = $0; sub(/^[*]+/, "", word); sub(/[.:!?*]+$/, "", word); low = tolower(word) }
+    word == "" { next }
+    low ~ /^[a-z][a-z0-9+.-]*:\/\// && low !~ /^file:/ { next }
+    { sub(/^[^\/~.]*=/, "", word); if (word != "" && !seen[word]++) print word }'
+}
+
+# Print each local picture named in <text>, one per line: a bare file name, a
+# path, or a file: URL that ends in a picture extension. A picture on the web is
+# not local.
+local_pictures() {  # <text>
+  extract_path_tokens "$1" | awk '
+    tolower($0) ~ /[^\/]\.(png|jpe?g|gif|webp|svg|bmp|avif|heic|tiff?)$/ { print }'
+}
+
+# Shared readiness check for `ready` and new Quarterdeck holds: an action needs
+# neither options nor a recommendation; a decision needs at least two --option
+# values and a --recommend value. Prints what is missing, or empty when ready.
+hold_shape_missing() {  # <needs> <options-json> <recommend>
+  local needs=$1 options=$2 recommend=$3 missing=''
+  [ "$needs" != action ] || return 0
+  jq -e 'length >= 2' <<<"${options:-[]}" >/dev/null 2>&1 || missing='at least two --option values'
+  [ -n "$recommend" ] || missing="${missing:+$missing and }a --recommend value"
+  printf '%s' "$missing"
+}
+
+hold_guidance_example() {  # <task-id>
+  printf "Put the question itself in --reason, attach any local file with --document '<type>:<label>=<path>', and when there are several questions run hold once per question with its own task id, options, and recommendation, adding --separate-question when they share an origin. Example: bin/fm-captain-hold.sh hold %s --title '<title>' --reason '<question>' --option '<choice> => <consequence>' --option '<choice> => <consequence>' --recommend '<choice>' --separate-question" "$1"
+}
+
+# Refuse a new captain hold under Quarterdeck when it does not declare what it
+# asks or fails the shared `ready` check (decisions need >= 2 options and a
+# recommendation; --needs action is unchanged).
+refuse_new_hold_shape() {  # <task-id> <needs> <options-given> <options-json> <recommend>
+  local id=$1 needs=$2 options_given=$3 options_json=$4 recommend=$5 missing
+  if [ -z "$needs" ] && [ "$options_given" = 0 ]; then
+    fail "new captain hold on $id must declare what it asks (--needs decision|action: --needs action, or a decision with at least two --option values and a --recommend value); to pause work that asks nothing of the captain, use: fm-captain-hold.sh pause $id --reason .... $(hold_guidance_example "$id")"
+  fi
+  missing=$(hold_shape_missing "$needs" "$options_json" "$recommend")
+  [ -z "$missing" ] || fail "new captain hold on $id needs $missing. $(hold_guidance_example "$id")"
+}
+
+# Print each existing local file or folder under this home's data/ named in
+# <text> that no --document attaches, one "<kind>\t<path>\t<word as written>" a
+# line. Tests existence on disk; never judges prose.
+unattached_data_paths() {  # <text> <documents-json-or-empty>
+  local text=$1 docs_json=$2 data_abs attached tok clean cand dir real
+  [ -n "$text" ] || return 0
+  data_abs=$(CDPATH='' cd -- "$DATA" 2>/dev/null && pwd -P) || return 0
+  attached=$(jq -r '.[] | split("=")[1:] | join("=") | sub("^[Ff][Ii][Ll][Ee]://(localhost)?"; "")' <<<"${docs_json:-[]}" 2>/dev/null || true)
+  while IFS= read -r tok; do
+    [ -n "$tok" ] || continue
+    clean=$(printf '%s' "$tok" | sed -E 's#^[Ff][Ii][Ll][Ee]://(localhost)?##')
+    case "$clean" in */*) ;; *) continue ;; esac
+    case "$clean" in
+      /*) cand=$clean ;;
+      ./data/*) cand="$data_abs/${clean#./data/}" ;;
+      data/*) cand="$data_abs/${clean#data/}" ;;
+      *) cand="$data_abs/$clean" ;;
+    esac
+    [ "$cand" = / ] || cand=${cand%/}
+    [ -e "$cand" ] || continue
+    if [ -d "$cand" ]; then
+      real=$(CDPATH='' cd -- "$cand" 2>/dev/null && pwd -P) || continue
+      case "$real/" in "$data_abs"/*) ;; *) continue ;; esac
+      printf 'folder\t%s\t%s\n' "$real" "$tok"
+    elif [ -f "$cand" ]; then
+      dir=$(CDPATH='' cd -- "$(dirname -- "$cand")" 2>/dev/null && pwd -P) || continue
+      real="$dir/$(basename -- "$cand")"
+      case "$real" in "$data_abs"/*) ;; *) continue ;; esac
+      case $'\n'"$attached"$'\n' in *$'\n'"$real"$'\n'*) continue ;; esac
+      printf 'file\t%s\t%s\n' "$real" "$tok"
+    fi
+  done < <(extract_path_tokens "$text")
+}
+
+# Refuse any such path named in <text>. Folders can never be attached and are
+# always refused.
+refuse_unattached_data_paths() {  # <task-id> <text> <documents-json-or-empty> <kept-documents-json-or-empty>
+  local id=$1 kind real tok folders='' files='' seen_real=''
+  while IFS=$'\t' read -r kind real tok; do
+    case $'\n'"$seen_real"$'\n' in *$'\n'"$real"$'\n'*) continue ;; esac
+    seen_real="${seen_real:+$seen_real$'\n'}$real"
+    case "$kind" in
+      folder) folders="${folders:+$folders, }$tok" ;;
+      file) files="${files:+$files, }$tok" ;;
+    esac
+  done < <(unattached_data_paths "$2" "${3:-$4}")
+  if [ -n "$folders" ] || [ -n "$files" ]; then
+    local detail=''
+    [ -z "$folders" ] || detail="folders cannot be attached: $folders"
+    [ -z "$files" ] || detail="${detail:+$detail; }unattached local files under data/: $files"
+    fail "the hold names local paths under data/ that the captain cannot open ($detail). $(hold_guidance_example "$id")"
+  fi
+}
+
+# Copy stdin, replacing each word a new hold would refuse for want of a
+# document, so words nobody can attach to never keep a question from being held.
+command_mask() {
+  local text words
+  text=$(cat)
+  words=$(local_pictures "$text"; unattached_data_paths "$text" '' | cut -f3)
+  printf '%s\n' "$text" | jq -Rsr --arg words "$words" '
+    ($words | split("\n") | map(select(. != "")) | unique | sort_by(-length)
+      | map(gsub("(?<c>[.^$*+?()\\[\\]{}|\\\\])"; "\\" + .c))) as $w
+    | rtrimstr("\n")
+    | if $w == [] then . else
+        gsub("(?<![^[:space:]\"\u0027`<>()\\[\\]|,;*=])(" + ($w | join("|")) + ")(?=[.:!?*]*([[:space:]\"\u0027`<>()\\[\\]|,;]|$))"; "(local file)")
+      end'
+}
+
+shell_word() {  # <text>
+  case "$1" in
+    ''|*[!A-Za-z0-9_./:=-]*) printf "'%s'" "$(printf '%s' "$1" | sed "s/'/'\\\\''/g")" ;;
+    *) printf '%s' "$1" ;;
+  esac
+}
+
+# Print each picture that no attached image document shows, one JSON object a
+# line: {picture, name, tag}, with a file name and a label to attach it under
+# that no other named picture shares.
+unmatched_pictures() {  # <pictures> <documents-json-or-empty>
+  jq -cn --arg pictures "$1" --argjson documents "${2:-[]}" '
+    def base: split("/") | last;
+    def stem: sub("[.][^.]*$"; "");
+    def clean: sub("^[Ff][Ii][Ll][Ee]://(localhost)?"; "");
+    def shared(f): group_by(f) | map(select(length > 1)[]);
+    [$documents[] | select(startswith("image:")) | .[6:]
+      | {tag: (split("=")[0] | ascii_downcase), source: (split("=")[1:] | join("=") | clean)}] as $images
+    | [$pictures | split("\n")[] | select(. != "") | {picture: ., path: clean}] | unique_by(.path)
+    # A bare name beside a longer path to the same file is that file.
+    | . as $all | map(select(.path as $p | any($all[]; .path | endswith("/" + $p)) | not))
+    | (shared(.path | base | ascii_downcase) | map(.path)) as $clash
+    | map(.path as $p | .name = (if $clash | index($p)
+        then [$p | split("/")[] | select(test("^[.~]*$") | not)] | join("-") else $p | base end))
+    | (shared(.name | stem | ascii_downcase) | map(.name)) as $clash
+    | map(.name as $n | .tag = (if $clash | index($n) then $n else $n | stem end))
+    | .[] | . as $want | ([$want.name, $want.tag] | map(ascii_downcase)) as $words
+    | select(any($images[]; (.tag as $l | $words | index($l)) or .source == $want.path or (.source | endswith("/" + $want.path))
+        or (.source | base | ascii_downcase) == $words[0]) | not)
+    | {picture, name, tag}'
+}
+
+# Refuse a question that names local pictures no attached document shows,
+# printing the same command with a --document for each of them.
+refuse_unattached_pictures() {  # <pictures> <documents-json-or-empty> <kept-documents-json-or-empty> <hold args...>
+  local missing kept=$3 command='bin/fm-captain-hold.sh hold' word label name names
+  [ -n "$1" ] || return 0
+  missing=$(unmatched_pictures "$1" "${2:-$3}") || fail "could not compare the named pictures with the attached ones"
+  [ -n "$missing" ] || return 0
+  shift 3
+  for word in "$@"; do command="$command $(shell_word "$word")"; done
+  # Passing one document replaces the ones the hold keeps, so repeat those.
+  while IFS= read -r word; do
+    [ -z "$word" ] || command="$command --document $(shell_word "$word")"
+  done < <(jq -r '.[]' <<<"${kept:-[]}")
+  while IFS=$'\t' read -r label name; do
+    command="$command --document $(shell_word "image:$label=$DATA/$id/$name")"
+  done < <(jq -r '[.tag, .name] | join("\t")' <<<"$missing")
+  names=$(jq -rs 'map(.picture + (.name as $n | if .picture | endswith($n) then "" else " as " + $n end)) | join(", ")' <<<"$missing")
+  fail "the question names pictures it does not attach, and the captain cannot open a file name: $names. Copy each one to $DATA/$id/, then run: $command
+If you mean only the name and not the picture, reword the question without the file name."
+}
+
+# Refuse to replace a question while the captain's answer to it is unapplied.
+refuse_unapplied_answer() {  # <task-id>
+  local rc=0
+  quarterdeck_enabled || return 0
+  # shellcheck disable=SC1091 # Linted on their own; sourced in a subshell so non-Quarterdeck calls skip them.
+  ( . "$SCRIPT_DIR/fm-quarterdeck-lib.sh"
+    . "$SCRIPT_DIR/fm-timeout-lib.sh"
+    fm_quarterdeck_task_answers "$STATE" "$CONFIG" \
+      "${FM_QUARTERDECK_CLI_TIMEOUT:-${FM_ATTENTION_CLI_TIMEOUT:-20}}" "$1" ) || rc=$?
+  case "$rc" in
+    0) return 0 ;;
+    1) fail "the captain's answer on task $1 is waiting to be applied; nothing was changed. Let the listener apply it first. If the task is no longer held, restore the old question with bin/fm-tasks-axi.sh hold $1 --reason \"<old question>\" --kind captain" ;;
+    *) fail "the card status for task $1 could not be read; nothing was changed. Retry when the Quarterdeck command answers" ;;
+  esac
+}
+
+# Refuse a second open question from <origin>, naming the first.
+refuse_same_origin() {  # <origin-identity> <task-id>
+  local records other task key=''
+  records=$(FM_HOME="$FM_HOME" FM_STATE_OVERRIDE="$STATE" FM_DATA_OVERRIDE="$DATA" FM_CONFIG_OVERRIDE="$CONFIG" \
+    "$SCRIPT_DIR/fm-fleet-snapshot.sh" --contribution-input 2>/dev/null) \
+    || fail "could not read the open captain calls to check for one from $1"
+  other=$(jq -c --arg o "$1" --arg id "$2" '[.backlog.records[] | select(.structured == true)
+        | select(.hold_kind == "captain" and .state != "done" and .id != $id)
+        | select(any(.body_lines[]?; . == "Captain hold origin: " + $o))][0] // empty' <<<"$records") \
+    || fail "could not read the open captain calls to check for one from $1"
+  [ -n "$other" ] || return 0
+  task=$(jq -r .id <<<"$other")
+  if quarterdeck_enabled; then
+    # shellcheck disable=SC1091 # Linted on its own; sourced in a subshell so non-Quarterdeck calls skip it.
+    key=$( . "$SCRIPT_DIR/fm-quarterdeck-lib.sh"
+      home=$(fm_quarterdeck_home_id "$FM_HOME" "$CONFIG") && generation=$(fm_quarterdeck_call_generation "$STATE" "$other") \
+        && fm_quarterdeck_key "$home" "$task" "$generation") || key=''
+  fi
+  printf 'fm-captain-hold: already asked: %s%s is an open captain call from the same origin %s. Add to it instead: repeat its hold with the fuller question. Pass --separate-question only for a genuinely different question.\n' \
+    "$task" "${key:+ ($key)}" "$1" >&2
+  exit 3
+}
+
+# Print one --document value with its file as an absolute path, or refuse it.
+resolved_document() {  # <type:label=source>
+  local value=$1 type label source dir data
+  validate_one_line document "$value"
+  type=${value%%:*} label=${value#*:}
+  source=${label#*=}
+  case "$value" in *:*=*) ;; *) fail "--document must be <type>:<label>=<path or URL>: $value" ;; esac
+  case "$type" in
+    markdown|pdf|image|video|webpage) ;;
+    *) fail "--document type must be markdown, pdf, image, video, or webpage: $value" ;;
+  esac
+  label=${label%%=*}
+  ! is_blank "$label" || fail "--document needs a label the captain can read: $value"
+  case "$label" in /*|http://*|https://*) fail "--document needs a label before the path: $value" ;; esac
+  case "$source" in
+    http://*|https://*) ;;
+    *)
+      [ -f "$source" ] && [ -r "$source" ] || fail "--document names a file that does not exist or cannot be read: $source"
+      [ ! -L "$source" ] || fail "--document must name the file itself, not a link to it: $source"
+      dir=$(CDPATH='' cd -- "$(dirname -- "$source")" && pwd -P) || fail "cannot resolve $source"
+      data=$(CDPATH='' cd -- "$DATA" && pwd -P) || fail "cannot resolve $DATA"
+      case "$dir/" in
+        "$data"/*) ;;
+        *) fail "the page cannot serve a file outside $DATA; copy it to $DATA/$id/ and attach that copy: $source" ;;
+      esac
+      source="$dir/$(basename -- "$source")" ;;
+  esac
+  printf '%s:%s=%s\n' "$type" "$label" "$source"
+}
+
 command_hold() {
   local id=${1:-} title='' reason='' repo='' origin='' until='' show state existing_title body='' hold_kind hold_set occurrence
   local existing_hold_kind='' existing_held='' preserve_hold_set=0 stored_reason original_body='' hold_status=0
+  local existing_stored_reason='' existing_reason='' existing_until='' prior_occ='' replaced_text='' kept_origin=''
   local needs='' new_question=0 options_given=0 options_json='' consequences_json='' option recorded recommend=''
-  local -a options=()
+  local documents_json='' kept_documents='' document pictures='' all_text='' separate=0 check=0 header replaced=''
+  local -a options=() documents=() asked=("$@")
   [ "$#" -ge 1 ] || { usage >&2; exit 2; }
   shift
   while [ "$#" -gt 0 ]; do
@@ -1261,6 +1945,7 @@ command_hold() {
       --until) shift; until=${1:-} ;;
       --needs) shift; needs=${1:-} ;;
       --option) shift; options+=("${1:-}"); options_given=1 ;;
+      --document) shift; documents+=("${1:-}") ;;
       --recommend)
         shift
         recommend=${1:-}
@@ -1268,12 +1953,23 @@ command_hold() {
         ! is_blank "$recommend" || fail "--recommend must not be blank"
         ;;
       --new-question) new_question=1 ;;
+      --separate-question) separate=1 ;;
+      --check) check=1 ;;
       *) usage >&2; exit 2 ;;
     esac
     shift
   done
   validate_slug task-id "$id"
-  [ -n "$reason" ] || fail "reason must not be empty"
+  ! is_blank "$reason" || fail "reason must not be empty"
+  if [ "${#documents[@]}" -gt 0 ]; then
+    [ "${#documents[@]}" -le 10 ] || fail "at most 10 --document values are allowed"
+    for document in "${documents[@]}"; do
+      document=$(resolved_document "$document") || exit 1
+      documents_json=$(jq -c --arg d "$document" '. + [$d]' <<<"${documents_json:-[]}") || fail "could not encode the hold documents"
+    done
+  fi
+  all_text=$(printf '%s\n' "$reason" "$recommend" "${options[@]+"${options[@]}"}")
+  pictures=$(local_pictures "$all_text")
   case "$needs" in
     ''|decision|action) : ;;
     *) fail "--needs must be decision or action: $needs" ;;
@@ -1310,6 +2006,15 @@ command_hold() {
     [0-9][0-9][0-9][0-9]-[0-9][0-9]-[0-9][0-9]T[0-9][0-9]:[0-9][0-9]:[0-9][0-9]Z) : ;;
     *) fail "FM_CAPTAIN_HOLD_NOW must be a UTC YYYY-MM-DDTHH:MM:SSZ timestamp" ;;
   esac
+  if [ "$check" = 1 ]; then
+    refuse_unattached_pictures "$pictures" "$documents_json" '' "${asked[@]}"
+    if quarterdeck_enabled; then
+      refuse_new_hold_shape "$id" "$needs" "$options_given" "$options_json" "$recommend"
+      refuse_unattached_data_paths "$id" "$all_text" "$documents_json" ''
+    fi
+    return 0
+  fi
+  [ -z "$origin" ] || acquire_origin_lock
   acquire_task_control_lock "$id"
   require_tasks_axi
   if task_show "$id"; then
@@ -1321,24 +2026,51 @@ command_hold() {
     existing_held=$(show_field_value "$show" held)
     if [ "$existing_hold_kind" = captain ] && [ "$existing_held" = yes ]; then
       preserve_hold_set=1
+      existing_stored_reason=$(show_field_value "$show" hold_reason)
+      existing_until=$(show_field_value "$show" hold_until)
+      existing_reason=$(jq -cn --arg r "$existing_stored_reason" '{records:[{hold_reason:$r}]}' \
+        | fm_hold_reason_decode_stream json | jq -r '.records[0].hold_reason') \
+        || existing_reason=$existing_stored_reason
+      # A repeated hold keeps the words and documents it does not replace.
+      header=$(decode_shown_value "$(show_field "$show" body)" \
+        | awk '/^Resolution recorded by fm-(captain|decision)-hold[.]$/ { exit } { print }')
+      [ -n "$documents_json" ] || kept_documents=$(sed -n 's/^Captain hold documents: //p' <<<"$header" | head -1)
+      [ "$options_given" = 1 ] || pictures="$pictures
+$(local_pictures "$(sed -nE 's/^Captain hold (options|consequences): //p' <<<"$header")")"
+      [ -n "$recommend" ] || pictures="$pictures
+$(local_pictures "$(sed -n 's/^Recommendation: //p' <<<"$header")")"
+    elif [ -n "$origin" ] && [ "$separate" = 0 ]; then
+      origin=$(task_identity "$origin") || exit $?
+      refuse_same_origin "$origin" "$id"
     fi
+    refuse_unattached_pictures "$pictures" "$documents_json" "$kept_documents" "${asked[@]}"
     if [ "$existing_hold_kind" != captain ] && [ "$new_question" = 0 ] && quarterdeck_enabled \
       && body_has_resolution_record "$(show_field "$show" body)"; then
       recorded=$(newest_recorded_answer "$(show_field "$show" body)")
       fail "task $id already records a captain resolution (mode $(recorded_resolution_mode "$(show_field "$show" body)" || printf unknown)): ${recorded:-no answer text}; pass --new-question to ask a genuinely new question"
     fi
-    if [ "$existing_hold_kind" != captain ] && quarterdeck_enabled \
-      && [ -z "$needs" ] && [ "$options_given" = 0 ]; then
-      fail "new captain hold on $id must declare what it asks with --needs decision|action or at least one --option; to pause work that asks nothing of the captain, use: fm-captain-hold.sh pause $id --reason ..."
+    if [ "$existing_hold_kind" != captain ] && quarterdeck_enabled; then
+      refuse_new_hold_shape "$id" "$needs" "$options_given" "$options_json" "$recommend"
+      refuse_unattached_data_paths "$id" "$all_text" "$documents_json" ''
+    fi
+    if [ "$preserve_hold_set" = 0 ] || [ "$existing_reason" != "$reason" ]; then
+      refuse_unapplied_answer "$id"
     fi
     if [ -n "$title" ]; then
       existing_title=$(show_field_value "$show" title)
       [ "$existing_title" = "$title" ] || fail "existing task $id has a different title"
     fi
   else
-    if quarterdeck_enabled && [ -z "$needs" ] && [ "$options_given" = 0 ]; then
-      fail "new captain hold on $id must declare what it asks with --needs decision|action or at least one --option; to pause work that asks nothing of the captain, use: fm-captain-hold.sh pause $id --reason ..."
+    refuse_unattached_pictures "$pictures" "$documents_json" '' "${asked[@]}"
+    if [ -n "$origin" ] && [ "$separate" = 0 ]; then
+      origin=$(task_identity "$origin") || exit $?
+      refuse_same_origin "$origin" "$id"
     fi
+    if quarterdeck_enabled; then
+      refuse_new_hold_shape "$id" "$needs" "$options_given" "$options_json" "$recommend"
+      refuse_unattached_data_paths "$id" "$all_text" "$documents_json" ''
+    fi
+    refuse_unapplied_answer "$id"
     [ -n "$title" ] || fail "--title is required to create task $id"
     validate_one_line title "$title"
     if [ -z "$repo" ] && [ -n "$origin" ] && [ -f "$STATE/$origin.meta" ]; then
@@ -1359,6 +2091,14 @@ command_hold() {
       BD_DUE_REQUIRED=false tasks_axi add "$id" "$title" --kind captain --repo "$repo" >/dev/null \
         || fail "could not create task $id"
     fi
+    # The question shares its origin's epic in the Plan when that is known. Best
+    # effort: a question is never refused or lost for want of an epic.
+    if [ -n "$origin" ]; then
+      (
+        label=$(fm_plan_home_label "$FM_HOME" "$DATA") && fm_plan_epic_of "$origin" \
+          && fm_plan_record "$label" "$id" "$title" captain --parent "$FM_PLAN_EPIC"
+      ) >/dev/null 2>&1 || true
+    fi
   fi
   # A repeated hold may ask a different question even if it keeps its timestamp.
   rm -f -- "$DATA/$id/hold-pr-policy.json"
@@ -1372,7 +2112,28 @@ command_hold() {
   fi
   task_show_or_fail "$id" "task $id disappeared before recording its hold-set stamp"
   original_body=$(show_field "$show" body)
-  write_hold_set_stamp "$id" "$(show_field "$show" body)" "$hold_set" "$preserve_hold_set"
+  prior_occ=$(( $(resolution_record_count "$original_body") + 1 ))
+  # Determine whether this hold replaces an open, unanswered Quarterdeck card
+  # (either a kept card from an earlier unrecorded unhold, or an open card whose
+  # stored question differs by exact equality). Write the reconcile record only
+  # AFTER the new hold is verified so a failed hold never leaves a record that
+  # would let sync close the old card with nothing replacing it.
+  if [ "$preserve_hold_set" = 0 ]; then
+    # shellcheck disable=SC1091 # Linted on its own.
+    if ( . "$SCRIPT_DIR/fm-quarterdeck-lib.sh"
+      fm_quarterdeck_card_open "$STATE" "$id" "$prior_occ" ); then
+      replaced=$prior_occ
+      replaced_text="Replaced by a new captain question on this task: $(first_non_empty_line "$reason")"
+    fi
+  elif [ "$existing_reason" != "$reason" ]; then
+    # shellcheck disable=SC1091 # Linted on its own.
+    if ( . "$SCRIPT_DIR/fm-quarterdeck-lib.sh"
+      fm_quarterdeck_card_open "$STATE" "$id" "$prior_occ" ); then
+      replaced=$prior_occ
+      replaced_text="Replaced question ($(first_non_empty_line "$existing_reason")) with: $(first_non_empty_line "$reason")"
+    fi
+  fi
+  write_hold_set_stamp "$id" "$original_body" "$hold_set" "$preserve_hold_set"
   task_show_or_fail "$id" "task $id disappeared while recording its hold-set stamp"
   [ -n "$(body_hold_set_timestamp "$(show_field_value "$show" body)")" ] \
     || fail "task $id did not retain its hold-set stamp"
@@ -1395,14 +2156,49 @@ command_hold() {
   [ "$hold_kind" = captain ] || fail "task $id did not retain its captain hold"
   [ -n "$(body_hold_set_timestamp "$(show_field_value "$show" body)")" ] \
     || fail "task $id lost its hold-set stamp while being held"
+  if [ -n "$replaced" ]; then
+    DECISION_TEXT=$replaced_text
+    DECISION_DIGEST=$(sha256_text "$DECISION_TEXT")
+    RESOLUTION_BY=$(default_supervisor_actor)
+    if ! ( write_resolution_record "$id" reconciled "$(show_field "$show" body)" ); then
+      if [ "$preserve_hold_set" = 1 ]; then
+        if [ -n "$existing_until" ]; then
+          tasks_axi hold "$id" --reason "$existing_stored_reason" --kind captain --until "$existing_until" >/dev/null 2>&1 || true
+        else
+          tasks_axi hold "$id" --reason "$existing_stored_reason" --kind captain >/dev/null 2>&1 || true
+        fi
+        restore_hold_body "$id" "$original_body" || true
+        fail "could not record the replaced question on $id; old question kept unchanged"
+      fi
+      tasks_axi unhold "$id" >/dev/null 2>&1 || true
+      restore_hold_body "$id" "$original_body" || true
+      fail "could not record the replaced question on $id; old card stays up"
+    fi
+    task_show_or_fail "$id" "task $id disappeared while recording its replaced question"
+    publish_parent_hold "$id" "$replaced" resolved reconciled '' "reconciled: $DECISION_TEXT" "$RESOLUTION_BY"
+  fi
   occurrence=$(( $(resolution_record_count "$(show_field "$show" body)") + 1 ))
   publish_parent_hold "$id" "$occurrence" needs-decision "$reason" "$until"
   if [ -n "$origin" ]; then
     write_hold_origin "$id" "$(show_field "$show" body)" "$origin" || exit $?
+  elif [ "$preserve_hold_set" = 1 ] && [ -n "$replaced" ]; then
+    kept_origin=$(body_hold_origin "$header")
+    [ -z "$kept_origin" ] || write_hold_origin "$id" "$(show_field "$show" body)" "$kept_origin" || exit $?
   fi
+  release_origin_lock
   task_show_or_fail "$id" "task $id disappeared while recording what it needs"
+  if [ "$preserve_hold_set" = 1 ] && [ -n "$replaced" ]; then
+    [ -n "$needs" ] || needs=$(sed -n 's/^Captain hold needs: //p' <<<"$header" | head -1)
+    [ -n "$documents_json" ] || documents_json=$(sed -n 's/^Captain hold documents: //p' <<<"$header" | head -1)
+    if [ "$options_given" = 0 ]; then
+      options_json=$(sed -n 's/^Captain hold options: //p' <<<"$header" | head -1)
+      consequences_json=$(sed -n 's/^Captain hold consequences: //p' <<<"$header" | head -1)
+      [ -z "$options_json" ] || options_given=1
+    fi
+    [ -n "$recommend" ] || recommend=$(sed -n 's/^Recommendation: //p' <<<"$header" | head -1)
+  fi
   write_hold_shape "$id" "$(show_field "$show" body)" "$needs" "$options_given" "$options_json" \
-    "$consequences_json" "$preserve_hold_set" "$recommend" || exit $?
+    "$consequences_json" "$preserve_hold_set" "$recommend" "$documents_json" || exit $?
   quarterdeck_page publish "$id"
   printf '%s\n' "$id"
 }
@@ -1426,9 +2222,9 @@ newest_recorded_answer() {  # <shown-body>
 # and an earlier lifecycle's values further down are never read or rewritten.
 # With <keep> 1 a value not passed keeps what the current hold records; with 0
 # (a new hold lifecycle) every value not passed is dropped.
-write_hold_shape() {  # <task-id> <shown-body> <needs-or-empty> <options-given-0-or-1> <options-json> <consequences-json> <keep-0-or-1> <recommendation-or-empty>
-  local id=$1 body=$2 needs=$3 options_given=$4 options_json=$5 consequences_json=$6 keep=$7 recommend=$8 current rest header middle
-  local old_needs old_options old_consequences new_body tmp record_re='^Resolution recorded by fm-(captain|decision)-hold[.]$'
+write_hold_shape() {  # <task-id> <shown-body> <needs-or-empty> <options-given-0-or-1> <options-json> <consequences-json> <keep-0-or-1> <recommendation-or-empty> <documents-json-or-empty>
+  local id=$1 body=$2 needs=$3 options_given=$4 options_json=$5 consequences_json=$6 keep=$7 recommend=$8 documents_json=$9 current rest header middle
+  local old_needs old_options old_consequences old_documents new_body tmp record_re='^Resolution recorded by fm-(captain|decision)-hold[.]$'
   body=$(decode_shown_value "$body") \
     || fail "could not decode the existing body for $id"
   [ -n "$(body_hold_set_timestamp "$body")" ] \
@@ -1438,8 +2234,10 @@ write_hold_shape() {  # <task-id> <shown-body> <needs-or-empty> <options-given-0
   old_needs=$(printf '%s\n' "$current" | sed -n 's/^Captain hold needs: //p' | head -1)
   old_options=$(printf '%s\n' "$current" | sed -n 's/^Captain hold options: //p' | head -1)
   old_consequences=$(printf '%s\n' "$current" | sed -n 's/^Captain hold consequences: //p' | head -1)
+  old_documents=$(printf '%s\n' "$current" | sed -n 's/^Captain hold documents: //p' | head -1)
   if [ "$keep" = 1 ]; then
     [ -n "$needs" ] || needs=$old_needs
+    [ -n "$documents_json" ] || documents_json=$old_documents
     if [ "$options_given" = 0 ]; then
       options_json=$old_options
       consequences_json=$old_consequences
@@ -1449,9 +2247,10 @@ write_hold_shape() {  # <task-id> <shown-body> <needs-or-empty> <options-given-0
     || [ "$recommend" != "$(printf '%s\n' "$current" | sed -n 's/^Recommendation: //p' | head -1)" ] \
     || recommend=
   [ "$needs" != "$old_needs" ] || [ "$options_json" != "$old_options" ] \
-    || [ "$consequences_json" != "$old_consequences" ] || [ -n "$recommend" ] || return 0
+    || [ "$consequences_json" != "$old_consequences" ] || [ "$documents_json" != "$old_documents" ] \
+    || [ -n "$recommend" ] || return 0
   [ -z "$recommend" ] || current=$(printf '%s\n' "$current" | awk '!/^Recommendation: /')
-  current=$(printf '%s\n' "$current" | awk '!/^Captain hold (needs|options|consequences): /')
+  current=$(printf '%s\n' "$current" | awk '!/^Captain hold (needs|options|consequences|documents): /')
   header=$(printf '%s\n' "$current" | awk '!NF { exit } { print }')
   middle=$(printf '%s\n' "$current" | awk 'started { print; next } !NF { started = 1 }' \
     | awk 'NF || begun { begun = 1; print }')
@@ -1460,6 +2259,7 @@ write_hold_shape() {  # <task-id> <shown-body> <needs-or-empty> <options-given-0
   [ -z "$options_json" ] || new_body=$(printf '%s\nCaptain hold options: %s' "$new_body" "$options_json")
   [ -z "$consequences_json" ] \
     || new_body=$(printf '%s\nCaptain hold consequences: %s' "$new_body" "$consequences_json")
+  [ -z "$documents_json" ] || new_body=$(printf '%s\nCaptain hold documents: %s' "$new_body" "$documents_json")
   [ -z "$recommend" ] || new_body=$(printf '%s\nRecommendation: %s' "$new_body" "$recommend")
   [ -z "$middle" ] || new_body=$(printf '%s\n\n%s' "$new_body" "$middle")
   [ -z "$rest" ] || new_body=$(printf '%s\n\n%s' "$new_body" "$rest")
@@ -1506,6 +2306,36 @@ write_resolution_record() {  # <task-id> <mode> <shown-body>
   if ! tasks_axi update "$id" --body-file "$tmp" --archive-body >/dev/null; then
     rm -f -- "$tmp"
     fail "could not record the captain decision on $id"
+  fi
+  rm -f -- "$tmp"
+}
+
+write_superseded_record() {  # <task-id> <target-id> <shown-body>
+  local id=$1 target=$2 body=$3 new_body tmp hold_set
+  new_body=$(superseded_block "$target")
+  body=$(decode_shown_value "$body") \
+    || fail "could not decode the existing body for $id"
+  hold_set=$(body_hold_set_timestamp "$body")
+  if [ -n "$hold_set" ]; then
+    body=${body#"Captain hold set: $hold_set"}
+    case "$body" in
+      $'\n\n'*) body=${body#$'\n\n'} ;;
+      $'\n'*) body=${body#$'\n'} ;;
+    esac
+    new_body=$(printf 'Captain hold set: %s\n\n%s' "$hold_set" "$new_body")
+  fi
+  if [ -n "$body" ]; then
+    new_body=$(printf '%s\n\n%s' "$new_body" "$body")
+  fi
+  tmp=$(umask 077; mktemp "${TMPDIR:-/tmp}/fm-captain-hold-superseded.XXXXXX") \
+    || fail "cannot stage the supersession record"
+  if ! printf '%s\n' "$new_body" > "$tmp"; then
+    rm -f -- "$tmp"
+    fail "cannot stage the supersession record for $id"
+  fi
+  if ! tasks_axi update "$id" --body-file "$tmp" --archive-body >/dev/null; then
+    rm -f -- "$tmp"
+    fail "could not record the supersession pointer on $id"
   fi
   rm -f -- "$tmp"
 }
@@ -1583,23 +2413,37 @@ remove_interrupted_answer_stamp() {  # <task-id>
   rm -f -- "$tmp"
 }
 
+require_answer_source() {  # <task-id> <source-or-empty>
+  [ -n "$2" ] \
+    || fail "task $1 has an open captain call; pass --source \"<where>\" so the captain's words say where they came from; nothing was changed"
+}
+
 command_answer() {
-  local id=${1:-} decision_file='' release=0 show state hold_kind body outcome recorded_mode occurrence
+  local id=${1:-} decision_file='' answer_source='' release=0 show state hold_kind body outcome recorded_mode occurrence
+  local settle_reason=''
   [ "$#" -ge 1 ] || { usage >&2; exit 2; }
   shift
   while [ "$#" -gt 0 ]; do
     case "$1" in
-      --decision-file) shift; decision_file=${1:-} ;;
+      --decision-file) [ "$#" -ge 2 ] || { usage >&2; exit 2; }; shift; decision_file=${1:-} ;;
+      --source) [ "$#" -ge 2 ] || { usage >&2; exit 2; }; shift; answer_source=${1:-} ;;
       --release) release=1 ;;
       *) usage >&2; exit 2 ;;
     esac
     shift
   done
   validate_slug task-id "$id"
+  if [ -n "$answer_source" ]; then
+    validate_one_line source "$answer_source"
+    ! is_blank "$answer_source" || fail "--source must not be blank"
+    answer_source=$(sanitize_field "$answer_source")
+  fi
   if [ "$release" = 1 ] && ! release_attended; then
     fail "task $id stays held: $RELEASE_AWAY_REASON"
   fi
   load_decision "$decision_file"
+  RESOLUTION_SOURCE=$answer_source
+  RESOLUTION_BY=''
   acquire_task_control_lock "$id"
   if [ "$release" = 1 ]; then
     fm_afk_contract_lock_hold "$STATE" || fail "task $id stays held: the away-posture record is locked"
@@ -1617,6 +2461,10 @@ command_answer() {
   occurrence=$(( $(resolution_record_count "$body") + 1 ))
 
   if [ "$state" = "done" ]; then
+    local superseded_by
+    superseded_by=$(recorded_superseded_by "$body" || true)
+    [ -z "$superseded_by" ] \
+      || fail "task $id is already superseded by $superseded_by; record the captain's answer on $superseded_by instead"
     if body_has_resolution_record "$body"; then
       # An exact compatible retry is an idempotent no-op; drift is rejected.
       [ "$(recorded_decision_digest "$body" || true)" = "$DECISION_DIGEST" ] \
@@ -1628,9 +2476,11 @@ command_answer() {
         || fail "task $id records this answer with mode ${recorded_mode:-unknown}; --release cannot reopen a closed task"
       remove_interrupted_answer_stamp "$id"
       if [ "$recorded_mode" = repaired ]; then
-        publish_parent_resolution_then_retire "$id" $((occurrence - 1)) "answered (repaired)"
+        settle_reason="captain answered (repaired${answer_source:+; $answer_source})"
+        publish_parent_resolution_then_retire "$id" $((occurrence - 1)) "answered (repaired)" "$settle_reason" captain
       else
-        publish_parent_resolution_then_retire "$id" $((occurrence - 1)) answered
+        settle_reason="captain answered${answer_source:+ ($answer_source)}"
+        publish_parent_resolution_then_retire "$id" $((occurrence - 1)) answered "$settle_reason" captain
       fi
       printf 'answered: %s\n' "$id"
       return 0
@@ -1641,6 +2491,7 @@ command_answer() {
     # this really was the captain's item rather than ordinary finished work.
     [ "$hold_kind" = captain ] \
       || fail "task $id was never held for the captain; nothing to record an answer on"
+    require_answer_source "$id" "$answer_source"
     write_resolution_record "$id" repaired "$body"
     remove_interrupted_answer_stamp "$id"
     task_show "$id" || fail "task $id disappeared while recording the answer"
@@ -1648,18 +2499,21 @@ command_answer() {
     [ "$(show_field "$show" state)" = "done" ] || fail "recording the answer reopened closed task $id"
     body_has_resolution_record "$(show_field "$show" body)" \
       || fail "captain-held task $id did not retain its durable resolution record"
-    publish_parent_resolution_then_retire "$id" "$occurrence" "answered (repaired)"
+    settle_reason="captain answered (repaired${answer_source:+; $answer_source})"
+    publish_parent_resolution_then_retire "$id" "$occurrence" "answered (repaired)" "$settle_reason" captain
     printf 'repaired: %s\n' "$id"
     return 0
   fi
 
   if [ "$hold_kind" = captain ]; then
+    require_answer_source "$id" "$answer_source"
     # Actively the captain's item (a date-expired hold keeps its annotations
     # and stays answerable). A matching record means an interrupted close to
     # finish; a different digest is a NEW answer on a re-held task and gets
     # its own record on top. Either way the close mode is the caller's flag,
     # checked against an interrupted close's recorded mode so a retry cannot
     # silently flip a release into a close.
+    settle_reason="captain ${outcome}${answer_source:+ ($answer_source)}"
     if body_has_resolution_record "$body" \
       && [ "$(recorded_decision_digest "$body" || true)" = "$DECISION_DIGEST" ]; then
       recorded_mode=$(recorded_resolution_mode "$body" || true)
@@ -1672,7 +2526,7 @@ command_answer() {
         fail "could not close answered captain-held task $id"
       fi
       remove_interrupted_answer_stamp "$id"
-      publish_parent_resolution_then_retire "$id" $((occurrence - 1)) "$outcome"
+      publish_parent_resolution_then_retire "$id" $((occurrence - 1)) "$outcome" "$settle_reason" captain
       printf '%s: %s\n' "$outcome" "$id"
       return 0
     fi
@@ -1685,7 +2539,7 @@ command_answer() {
     show=$TASK_SHOW_OUTPUT
     body_has_resolution_record "$(show_field "$show" body)" \
       || fail "captain-held task $id did not retain its durable resolution record"
-    publish_parent_resolution_then_retire "$id" "$occurrence" "$outcome"
+    publish_parent_resolution_then_retire "$id" "$occurrence" "$outcome" "$settle_reason" captain
     printf '%s: %s\n' "$outcome" "$id"
     return 0
   fi
@@ -1698,11 +2552,120 @@ command_answer() {
     [ "$recorded_mode" = released ] && [ "$release" = 1 ] \
       || fail "task $id records this answer with mode ${recorded_mode:-unknown}; replay requires matching --release"
     remove_interrupted_answer_stamp "$id"
-    publish_parent_resolution_then_retire "$id" $((occurrence - 1)) released
+    settle_reason="captain released${answer_source:+ ($answer_source)}"
+    publish_parent_resolution_then_retire "$id" $((occurrence - 1)) released "$settle_reason" captain
     printf 'released: %s\n' "$id"
     return 0
   fi
   fail "task $id is not held for the captain; hold it first or name the right task"
+}
+
+command_supersede() {
+  local id=${1:-} target='' archived=0 archived_status=0 show backend_id state kind hold_kind body decoded source_origin occurrence existing_superseded settle_by
+  [ "$#" -ge 1 ] || { usage >&2; exit 2; }
+  shift
+  while [ "$#" -gt 0 ]; do
+    case "$1" in
+      --by) [ "$#" -ge 2 ] || { usage >&2; exit 2; }; shift; target=${1:-} ;;
+      *) usage >&2; exit 2 ;;
+    esac
+    shift
+  done
+  validate_slug task-id "$id"
+  validate_slug replacement-id "$target"
+  [ "$id" != "$target" ] || fail "task $id cannot supersede itself"
+  acquire_task_control_lock "$id"
+  require_tasks_axi
+  if task_show "$id"; then
+    archived=0
+  else
+    [ "$?" -ne 124 ] || fail "the backlog backend exceeded its read bound reading $id"
+    if task_show_archived "$id"; then
+      archived=1
+    else
+      archived_status=$?
+      [ "$archived_status" -ne 124 ] || exit 124
+      fail "captain-held task $id is absent from this home's configured backlog and Done archive (data directory $DATA)"
+    fi
+  fi
+  show=$TASK_SHOW_OUTPUT
+  backend_id=$(show_field_value "$show" id)
+  state=$(show_field "$show" state)
+  kind=$(show_field_value "$show" kind)
+  hold_kind=$(show_field_value "$show" hold_kind)
+  body=$(show_field "$show" body)
+  decoded=$(decode_shown_value "$body") \
+    || fail "could not decode the body for $id"
+  source_origin=$(body_hold_origin "$decoded")
+  occurrence=$(( $(resolution_record_count "$body") + 1 ))
+
+  if [ "$state" != "done" ] && [ "$kind" != captain ]; then
+    fail "task $id is open and not a decision-only captain task (kind ${kind:-unspecified}); supersede refuses to close unfinished work"
+  fi
+
+  walk_supersede_chain supersede "$id" "$backend_id" "$target" "$source_origin"
+  target=$RESOLVED_TARGET_ID
+  settle_by=$(default_supervisor_actor)
+  RESOLUTION_BY=$settle_by
+
+  existing_superseded=$(recorded_superseded_by "$body" || true)
+  if [ -n "$existing_superseded" ]; then
+    [ "$existing_superseded" = "$target" ] \
+      || fail "task $id is already superseded by $existing_superseded; it cannot be pointed to $target"
+    if [ "$archived" = 1 ]; then
+      rm -f -- "$DATA/$id/hold-pr-policy.json"
+      publish_parent_resolution_then_retire "$id" $((occurrence - 1)) "superseded by $target" "superseded by $target" "$settle_by"
+      printf 'superseded: %s -> %s\n' "$id" "$target"
+      return 0
+    fi
+    if [ "$state" != "done" ]; then
+      close_answered "$id" 0 || fail "could not close superseded captain-held task $id"
+    fi
+    remove_interrupted_answer_stamp "$id"
+    rm -f -- "$DATA/$id/hold-pr-policy.json"
+    publish_parent_resolution_then_retire "$id" $((occurrence - 1)) "superseded by $target" "superseded by $target" "$settle_by"
+    printf 'superseded: %s -> %s\n' "$id" "$target"
+    return 0
+  fi
+
+  if [ "$state" = "done" ]; then
+    if body_has_resolution_record "$body"; then
+      fail "task $id already records a captain resolution; a resolved call cannot be marked superseded"
+    fi
+    [ "$hold_kind" = captain ] || [ "$kind" = captain ] \
+      || fail "task $id was never held for the captain; nothing to supersede"
+    if [ "$archived" = 1 ]; then
+      write_archived_superseded_record "$id" "$target" "$body"
+      task_show_archived "$id" \
+        || fail "archived task $id could not be read back after recording its supersession pointer"
+      [ "$(recorded_superseded_by "$(show_field "$TASK_SHOW_OUTPUT" body)" || true)" = "$target" ] \
+        || fail "archived task $id did not retain its supersession pointer"
+    else
+      write_superseded_record "$id" "$target" "$body"
+      remove_interrupted_answer_stamp "$id"
+      task_show "$id" || fail "task $id disappeared while recording its supersession pointer"
+      [ "$(show_field "$TASK_SHOW_OUTPUT" state)" = "done" ] \
+        || fail "recording the supersession pointer reopened closed task $id"
+      [ "$(recorded_superseded_by "$(show_field "$TASK_SHOW_OUTPUT" body)" || true)" = "$target" ] \
+        || fail "captain-held task $id did not retain its supersession pointer"
+    fi
+    rm -f -- "$DATA/$id/hold-pr-policy.json"
+    publish_parent_resolution_then_retire "$id" "$occurrence" "superseded by $target" "superseded by $target" "$settle_by"
+    printf 'superseded: %s -> %s\n' "$id" "$target"
+    return 0
+  fi
+
+  [ "$hold_kind" = captain ] \
+    || fail "task $id is not held for the captain; hold it first or name the right task"
+  write_superseded_record "$id" "$target" "$body"
+  close_answered "$id" 0 || fail "could not close superseded captain-held task $id"
+  remove_interrupted_answer_stamp "$id"
+  task_show "$id" || fail "task $id disappeared after closing"
+  [ "$(recorded_superseded_by "$(show_field "$TASK_SHOW_OUTPUT" body)" || true)" = "$target" ] \
+    || fail "captain-held task $id did not retain its supersession pointer"
+  rm -f -- "$DATA/$id/hold-pr-policy.json"
+  publish_parent_resolution_then_retire "$id" "$occurrence" "superseded by $target" "superseded by $target" "$settle_by"
+  printf 'superseded: %s -> %s\n' "$id" "$target"
 }
 
 command_defer() {
@@ -1728,6 +2691,9 @@ command_defer() {
   [ "$(show_field_value "$show" hold_kind)" = captain ] \
     || fail "task $id is not held for the captain; there is no captain call to defer"
   reason=$(show_field_value "$show" hold_reason)
+  if is_blank "$reason" || [ "$reason" = - ]; then
+    fail "task $id has no recorded reason; record it with: fm-captain-hold.sh hold $id --reason ... --until $until"
+  fi
   tasks_axi hold "$id" --reason "$reason" --kind captain --until "$until" >/dev/null \
     || fail "could not defer task $id"
   occurrence=$(( $(resolution_record_count "$(show_field "$show" body)") + 1 ))
@@ -1751,7 +2717,7 @@ command_pause() {
     shift
   done
   validate_slug task-id "$id"
-  [ -n "$reason" ] || fail "reason must not be empty"
+  ! is_blank "$reason" || fail "reason must not be empty"
   stored_reason=$(fm_hold_reason_encode "$reason") || fail "could not encode the hold reason"
   if [ -n "$until" ]; then
     case "$until" in
@@ -1783,18 +2749,27 @@ command_pause() {
 # captain hold for a parked hold so the task stays in the backlog, is not
 # dispatched, and stops being a captain call.
 command_park() {
-  local id=${1:-} decision_file='' show state hold_kind body occurrence recorded_mode today stored_reason
+  local id=${1:-} decision_file='' park_source='' show state hold_kind body occurrence recorded_mode today stored_reason settle_reason
   [ "$#" -ge 1 ] || { usage >&2; exit 2; }
   shift
   while [ "$#" -gt 0 ]; do
     case "$1" in
-      --decision-file) shift; decision_file=${1:-} ;;
+      --decision-file) [ "$#" -ge 2 ] || { usage >&2; exit 2; }; shift; decision_file=${1:-} ;;
+      --source) [ "$#" -ge 2 ] || { usage >&2; exit 2; }; shift; park_source=${1:-} ;;
       *) usage >&2; exit 2 ;;
     esac
     shift
   done
   validate_slug task-id "$id"
+  if [ -n "$park_source" ]; then
+    validate_one_line source "$park_source"
+    ! is_blank "$park_source" || fail "--source must not be blank"
+    park_source=$(sanitize_field "$park_source")
+  fi
   load_decision "$decision_file"
+  RESOLUTION_SOURCE=$park_source
+  RESOLUTION_BY=''
+  settle_reason="parked by captain${park_source:+ ($park_source)}"
   acquire_task_control_lock "$id"
   require_tasks_axi
   task_show_or_fail "$id" "captain-held task $id is absent from this home's configured backlog (data directory $DATA)"
@@ -1802,6 +2777,7 @@ command_park() {
   hold_kind=$(show_field_value "$show" hold_kind)
   body=$(show_field "$show" body)
   [ "$state" != "done" ] || fail "task $id is already closed; there is nothing to park"
+  [ "$hold_kind" != captain ] || require_answer_source "$id" "$park_source"
   occurrence=$(( $(resolution_record_count "$body") + 1 ))
   if body_has_resolution_record "$body" \
     && [ "$(recorded_decision_digest "$body" || true)" = "$DECISION_DIGEST" ]; then
@@ -1810,7 +2786,7 @@ command_park() {
       || fail "task $id records this answer with mode ${recorded_mode:-unknown}; it is not a park replay"
     occurrence=$((occurrence - 1))
     if [ "$hold_kind" = parked ]; then
-      publish_parent_resolution_then_retire "$id" "$occurrence" parked
+      publish_parent_resolution_then_retire "$id" "$occurrence" parked "$settle_reason" captain
       printf 'parked: %s\n' "$id"
       return 0
     fi
@@ -1831,7 +2807,7 @@ command_park() {
   [ "$(show_field_value "$show" hold_kind)" = parked ] || fail "task $id did not retain its parked hold"
   body_has_resolution_record "$(show_field "$show" body)" \
     || fail "parked task $id did not retain its durable resolution record"
-  publish_parent_resolution_then_retire "$id" "$occurrence" parked
+  publish_parent_resolution_then_retire "$id" "$occurrence" parked "$settle_reason" captain
   printf 'parked: %s\n' "$id"
 }
 
@@ -2049,9 +3025,9 @@ command_answers() {
           && [ "$hold_kind" != captain ] && [ "$recorded_mode" = released ]; }; then
         occurrence=$(resolution_record_count "$body")
         case "$recorded_mode" in
-          repaired) publish_parent_resolution_then_retire "$id" "$occurrence" "answered (repaired)" ;;
-          released) publish_parent_resolution_then_retire "$id" "$occurrence" released ;;
-          *) publish_parent_resolution_then_retire "$id" "$occurrence" answered ;;
+          repaired) publish_parent_resolution_then_retire "$id" "$occurrence" "answered (repaired)" "captain answered (repaired; $source)" captain ;;
+          released) publish_parent_resolution_then_retire "$id" "$occurrence" released "captain released ($source)" captain ;;
+          *) publish_parent_resolution_then_retire "$id" "$occurrence" answered "captain answered ($source)" captain ;;
         esac
         printf 'closed: %s\n' "$id"
         closed=$((closed + 1))
@@ -2069,7 +3045,7 @@ command_answers() {
       continue
     fi
     # shellcheck disable=SC2086  # release_flag is empty or a single literal flag.
-    if "$0" answer "$id" --decision-file "$tmp" $release_flag </dev/null >/dev/null 2>"$err"; then
+    if "$0" answer "$id" --decision-file "$tmp" --source "$source" $release_flag </dev/null >/dev/null 2>"$err"; then
       # A parent-channel delivery problem is reported on stderr by the answer
       # path even when the close succeeded; keep it visible.
       [ ! -s "$err" ] || cat "$err" >&2
@@ -2138,10 +3114,10 @@ reconcile_request_retire() {  # <task-id>
     || fail "could not retire the pending reconcile request for $1"
 }
 
-publish_parent_resolution_then_retire() {  # <task-id> <occurrence> <note>
-  local id=$1 occurrence=$2 note=$3 request
+publish_parent_resolution_then_retire() {  # <task-id> <occurrence> <note> [settle-reason] [settle-by]
+  local id=$1 occurrence=$2 note=$3 settle_reason=${4:-} settle_by=${5:-} request
   request=$(reconcile_request_path "$id")
-  publish_parent_hold "$id" "$occurrence" resolved "$note"
+  publish_parent_hold "$id" "$occurrence" resolved "$note" '' "$settle_reason" "$settle_by"
   if [ -e "$request" ] && [ "$PARENT_HOLD_PUBLISHED" != 1 ]; then
     fail "could not publish the answered captain-held task $id to its parent"
   fi
@@ -2300,6 +3276,8 @@ command_settle_pr() {
 Observed at: $observed
 Settlement policy: $(jq -r .on "$policy") -> $action"
   DECISION_DIGEST=$(sha256_text "$DECISION_TEXT")
+  RESOLUTION_SOURCE=''
+  RESOLUTION_BY=''
   require_tasks_axi
   task_show_or_fail "$id" "task $id is absent while settling its PR hold"
   body=$(show_field "$show" body)
@@ -2321,7 +3299,7 @@ Settlement policy: $(jq -r .on "$policy") -> $action"
   if [ "$action" = close ]; then close_answered "$id" 0
   else tasks_axi unhold "$id" >/dev/null; fi
   remove_interrupted_answer_stamp "$id"
-  publish_parent_hold "$id" "$occurrence" resolved "PR $event: $url ($action)"
+  publish_parent_hold "$id" "$occurrence" resolved "PR $event: $url ($action)" '' "PR $event: $url ($action)" pr-settlement
   [ "$PARENT_HOLD_PUBLISHED" = 1 ] || fail "could not publish PR settlement for $id"
   reconcile_request_retire "$id"
   rm -f -- "$policy"
@@ -2357,24 +3335,47 @@ reconcile_list() {
 }
 
 # The moot outcome. The evidence is what closes the call, and the `reconciled`
-# resolution mode is what keeps the record from claiming the captain answered.
+# resolution mode plus `Reconciled by:` keep the record under the supervisor's
+# name and never as the captain's words. Passing `--by <supervisor>` also lets a
+# supervisor initiate a reconcile without a prior board-created request.
 reconcile_close() {
-  local id=${1:-} evidence_file='' show state hold_kind body occurrence recorded_mode
+  local id=${1:-} evidence_file='' reconcile_by='' show state hold_kind body occurrence recorded_mode
+  local has_request=0 evidence_line='' settle_reason='' recorded_by=''
   [ "$#" -ge 1 ] || { usage >&2; exit 2; }
   shift
   while [ "$#" -gt 0 ]; do
     case "$1" in
-      --evidence-file) shift; evidence_file=${1:-} ;;
+      --evidence-file) [ "$#" -ge 2 ] || { usage >&2; exit 2; }; shift; evidence_file=${1:-} ;;
+      --by) [ "$#" -ge 2 ] || { usage >&2; exit 2; }; shift; reconcile_by=${1:-} ;;
       *) usage >&2; exit 2 ;;
     esac
     shift
   done
   validate_slug task-id "$id"
   [ -n "$evidence_file" ] || fail "--evidence-file is required; a moot call closes on evidence, never on assertion"
+  if [ -n "$reconcile_by" ]; then
+    validate_one_line by "$reconcile_by"
+    ! is_blank "$reconcile_by" || fail "--by must not be blank"
+    reconcile_by=$(sanitize_field "$reconcile_by")
+    if [ "$(printf '%s' "$reconcile_by" | tr '[:upper:]' '[:lower:]')" = captain ]; then
+      fail "--by must name a supervisor, never the captain; use answer to record the captain's words"
+    fi
+  fi
   load_decision "$evidence_file"
   acquire_task_control_lock "$id"
-  reconcile_request_read "$id" \
-    || fail "task $id has no pending board-created reconcile request"
+  if reconcile_request_read "$id"; then
+    has_request=1
+  fi
+  if [ "$has_request" = 0 ] && [ -z "$reconcile_by" ]; then
+    fail "task $id has no pending board-created reconcile request; pass --by <supervisor> to start a supervisor-initiated reconcile with evidence"
+  fi
+  if [ -z "$reconcile_by" ]; then
+    reconcile_by=$(default_supervisor_actor)
+  fi
+  RESOLUTION_SOURCE=''
+  RESOLUTION_BY=$reconcile_by
+  evidence_line=$(first_non_empty_line "$DECISION_TEXT")
+  settle_reason="reconciled${evidence_line:+: $evidence_line}"
   require_tasks_axi
   task_show_or_fail "$id" "captain-held task $id is absent from this home's configured backlog (data directory $DATA)"
   state=$(show_field "$show" state)
@@ -2390,9 +3391,11 @@ reconcile_close() {
       || fail "task $id records a different resolution; it cannot be reconciled again"
     [ "$(recorded_resolution_mode "$body" || true)" = reconciled ] \
       || fail "task $id was not closed by reconciliation"
+    recorded_by=$(recorded_reconciled_by "$body" || true)
+    [ -z "$recorded_by" ] || reconcile_by=$recorded_by
     occurrence=$(resolution_record_count "$body")
     remove_interrupted_answer_stamp "$id"
-    publish_parent_hold "$id" "$occurrence" resolved reconciled
+    publish_parent_hold "$id" "$occurrence" resolved reconciled '' "$settle_reason" "$reconcile_by"
     [ "$PARENT_HOLD_PUBLISHED" = 1 ] \
       || fail "could not publish the reconciled captain-held task $id to its parent"
     reconcile_request_retire "$id"
@@ -2406,6 +3409,8 @@ reconcile_close() {
     recorded_mode=$(recorded_resolution_mode "$body" || true)
     [ "$recorded_mode" = reconciled ] \
       || fail "task $id records this resolution with mode ${recorded_mode:-unknown}; it is not a reconciliation retry"
+    recorded_by=$(recorded_reconciled_by "$body" || true)
+    [ -z "$recorded_by" ] || reconcile_by=$recorded_by
     occurrence=$(resolution_record_count "$body")
   else
     write_resolution_record "$id" reconciled "$body"
@@ -2415,7 +3420,7 @@ reconcile_close() {
   task_show_or_fail "$id" "task $id disappeared after closing"
   body_has_resolution_record "$(show_field "$show" body)" \
     || fail "captain-held task $id did not retain its durable resolution record"
-  publish_parent_hold "$id" "$occurrence" resolved reconciled
+  publish_parent_hold "$id" "$occurrence" resolved reconciled '' "$settle_reason" "$reconcile_by"
   [ "$PARENT_HOLD_PUBLISHED" = 1 ] \
     || fail "could not publish the reconciled captain-held task $id to its parent"
   reconcile_request_retire "$id"
@@ -2802,7 +3807,7 @@ command_open() {  # <task-id> [--identity] [--distinguish-absent]
 }
 
 command_ready() {  # <task-id>
-  local id=${1:-} show body needs options missing=''
+  local id=${1:-} show body needs options recommend missing=''
   [ "$#" -eq 1 ] || { usage >&2; exit 2; }
   validate_slug task-id "$id"
   require_tasks_axi
@@ -2813,18 +3818,18 @@ command_ready() {  # <task-id>
   body=$(show_field_value "$show" body \
     | awk '/^Resolution recorded by fm-(captain|decision)-hold[.]$/ { exit } { print }')
   needs=$(printf '%s\n' "$body" | sed -n 's/^Captain hold needs: //p' | head -1)
-  [ "$needs" != action ] || return 0
   options=$(printf '%s\n' "$body" | sed -n 's/^Captain hold options: //p' | head -1)
-  jq -e 'length >= 2' <<<"${options:-[]}" >/dev/null 2>&1 || missing='at least two --option values'
-  printf '%s\n' "$body" | grep -q '^Recommendation: .' \
-    || missing="${missing:+$missing and }a --recommend value"
+  recommend=$(printf '%s\n' "$body" | sed -n 's/^Recommendation: //p' | head -1)
+  missing=$(hold_shape_missing "$needs" "$options" "$recommend")
   [ -z "$missing" ] || fail "captain call $id needs $missing; repeat its hold with them"
 }
 
 case "${1:-}" in
   hold) shift; command_hold "$@" ;;
+  mask) command_mask ;;
   ready) shift; command_ready "$@" ;;
   answer) shift; command_answer "$@" ;;
+  supersede) shift; command_supersede "$@" ;;
   defer) shift; command_defer "$@" ;;
   pause) shift; command_pause "$@" ;;
   park) shift; command_park "$@" ;;

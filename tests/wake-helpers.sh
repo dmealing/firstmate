@@ -111,6 +111,16 @@ if [ "${1:-}" = "display-message" ]; then
     *pane_current_command*) printf '%s\n' "${FM_FAKE_TMUX_CURRENT_COMMAND:-}"; exit 0 ;;
   esac
 fi
+if [ "${1:-}" = "send-keys" ]; then
+  # Opt-in observability: a case that sets FM_FAKE_TMUX_SENT sees the named
+  # keys sent to the pane (one line per Enter). Without it the fake keeps
+  # refusing sends exactly as before.
+  [ -n "${FM_FAKE_TMUX_SENT:-}" ] || exit 1
+  for _arg in "$@"; do
+    [ "$_arg" = Enter ] && printf 'Enter\n' >> "$FM_FAKE_TMUX_SENT"
+  done
+  exit 0
+fi
 exit 1
 SH
   chmod +x "$fakebin/tmux"

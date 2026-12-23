@@ -281,7 +281,7 @@ case "${FM_FAKE_SSH_MODE:-normal}" in
   unreachable) exit 255 ;;
   ambiguous) "$FM_FAKE_REMOTE_ENTRYPOINT" "$@"; exit 255 ;;
   # The remote retirement really runs, then reports what its forced secondmate
-  # teardown reports for a lost child slot: tests/fm-teardown.test.sh owns that
+  # teardown reports for a lost child slot: tests/fm-teardown-locks-slots.test.sh owns that
   # remote-side exit 4.
   retire-lost-slot)
     rc=0

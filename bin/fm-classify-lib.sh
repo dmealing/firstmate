@@ -378,8 +378,8 @@ status_is_captain_held() {  # <status-line>
 # Both declarations can intentionally leave a crew's endpoint idle, so both
 # supervisors give them one cadence: the away-mode daemon defers the wedge and
 # ages a pause marker instead, and the watcher applies its bounded pause cadence
-# once pause_state_class has admitted the wait (fm-watch.sh owns which liveness
-# evidence each kind of crew must supply for that).
+# once pause_state_class has admitted the wait (fm-watch.sh owns what outranks a
+# standing declaration).
 status_is_paused_or_captain_held() {  # <status-line>
   local line=$1
   status_is_paused "$line" || status_is_captain_held "$line"
@@ -579,6 +579,21 @@ status_line_route_tags() {  # <status-line> <out-var> -> " [for=..] [class=..]" 
   case "$__fm_route_head" in *\[class=*) ;; *) __fm_route_out="$__fm_route_out [class=$__fm_route_class]" ;; esac
   printf -v "$2" '%s' "$__fm_route_out"
 }
+
+# --- optional answer and look pointers ----------------------------------------
+# Two writers point a status line at material a reader can show, with optional
+# head fields beside [key=...] and [at=...]:
+#   resolved [key=api-shape] [answer=/abs/data/<id>/answers/api-shape.txt]: answered: use REST
+#   paused [at=1788576000] [look=/abs/data/<id>/shots]: waiting on a look
+# [answer=...] is written by bin/fm-send.sh --resolve-key on a local target:
+# the answer text is saved under the home's data dir and the field names the
+# saved file, so a reader can show the answer. [look=...] is written by a
+# worker that stops for a look at pictures; the instruction it renders comes
+# from bin/fm-brief.sh's scaffold, so a reader can show where they are. No
+# reader in this library reads either field: a line carrying one folds,
+# classifies, and reads its verb, key, note, wait, and time exactly as the same
+# line without it, so a reader that does not know the field keeps working and
+# existing lines without the fields are untouched.
 
 # Stamp only a newly emitted event with its time and routing tags. Preserve an
 # existing time tag, even malformed, and the event itself if the clock cannot

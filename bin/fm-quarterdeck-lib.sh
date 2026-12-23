@@ -24,6 +24,24 @@
 #       Prints this home's id: the flag file's `home-id=` when set, else the
 #       second mate identity in <home>/.fm-secondmate-home, else `main`.
 #
+#   fm_quarterdeck_ledger
+#       Prints the resolved directory of the ledger this environment writes to:
+#       QUARTERDECK_HOME, else the page command's default.
+#
+#   fm_quarterdeck_ledger_is_default
+#       0 when that is the default ledger, the one the installed user units and
+#       the shared port serve.
+#
+#   fm_quarterdeck_claim <home> <home-id>
+#       Let <home> use <home-id> on the current ledger, claiming it when nobody
+#       has. One home owns one id per ledger, recorded as the owner's resolved
+#       path in <ledger>.homes/<home-id>, beside the ledger so the record can
+#       never describe a different one. A record whose directory is gone is
+#       taken over. Returns 0 when <home> owns the id, 1 when another existing
+#       home does (one error on stderr names it and the ways out), and 2, with
+#       nothing printed, when that cannot be determined. Publish and listen
+#       only on 0. The caller must have sourced bin/fm-wake-lib.sh.
+#
 #   fm_quarterdeck_label <home> <config-dir>
 #       Prints the display label: the flag file's `label=`, else the home id.
 #
@@ -31,6 +49,16 @@
 #       Prints Quarterdeck's AXI command: the flag file's `cli=` when set and on
 #       PATH, else the first of `firstmate-quarterdeck` and `attention-axi` on
 #       PATH. Returns 1 when none is installed.
+#
+#   fm_quarterdeck_actor <home>
+#       Prints who is closing a card when the captain is not: `dispatcher` for
+#       the unattended dispatcher, else the second mate identity in
+#       <home>/.fm-secondmate-home, else `firstmate`.
+#
+#   fm_quarterdeck_resolve <cli> <seconds> <key> [<reason>] [<by>]
+#       Runs `<cli> resolve <key>`, adding `--reason` and `--by` only when
+#       `resolve --help` declares them, probed once per process. The caller
+#       must have sourced bin/fm-timeout-lib.sh.
 #
 #   fm_quarterdeck_generation <record-json>
 #       Prints `<occurrence>:<stamp>` for one fleet-snapshot backlog record: the
@@ -44,7 +72,22 @@
 #       the same task under the same non-zero hold-set stamp, that item's
 #       generation. `answer` and `park` write their resolution record before
 #       the task leaves the captain hold, so an interrupted one raises the
-#       counter while the stamp, and so the call, stay the same.
+#       counter while the stamp, and so the call, stay the same. An item whose
+#       occurrence records a replaced question is never reused.
+#
+#   fm_quarterdeck_replaced <record-json> <occurrence>
+#       0 when the record's resolution for <occurrence> is the reconcile
+#       bin/fm-captain-hold.sh writes for a replaced question, 1 else.
+#
+#   fm_quarterdeck_answer_pending <rec-file> <show-json>
+#       0 when the shown item holds a captain answer this home has not applied
+#       (answered and unacknowledged, or deferred for a retry), 1 when it does
+#       not, 2 when the status cannot be read.
+#
+#   fm_quarterdeck_task_answers <state> <config-dir> <seconds> <task-id>
+#       0 when none of the task's items holds a pending answer, 1 when one
+#       does, 2 when an item's status cannot be read. The caller must have
+#       sourced bin/fm-timeout-lib.sh.
 #
 #   fm_quarterdeck_same_call <occurrence> <stamp> <generation>
 #       0 when an item keyed <occurrence>:<stamp> is for the call <generation>
@@ -79,6 +122,11 @@
 #       published key. Any legacy records under state/attention/items/ are
 #       migrated automatically under the home-local lock.
 #
+#   fm_quarterdeck_card_open <state> <task-id> [<occurrence>]
+#       0 when this home records an open Quarterdeck item for <task-id> (and
+#       <occurrence>, when given) under state/quarterdeck/items/ (or the legacy
+#       state/attention/items/), 1 else.
+#
 #   fm_quarterdeck_rec_get <rec-file> <field>, fm_quarterdeck_rec_set <rec-file> <field> <value>
 #       Read the last value of a field, or atomically replace it (one line).
 #
@@ -98,6 +146,14 @@ FM_QUARTERDECK_KEY_OCCURRENCE=
 FM_QUARTERDECK_KEY_STAMP=
 # shellcheck disable=SC2034
 FM_QUARTERDECK_NOTICE_ID=
+
+# A separate ledger must hold whichever page command is installed and wherever
+# it is run from: the legacy command and server read only ATTENTION_AXI_HOME,
+# and a relative path would name a new ledger in each directory.
+if [ -n "${QUARTERDECK_HOME:-}" ]; then
+  case "$QUARTERDECK_HOME" in /*) ;; *) QUARTERDECK_HOME="$PWD/$QUARTERDECK_HOME" ;; esac
+  export QUARTERDECK_HOME ATTENTION_AXI_HOME="$QUARTERDECK_HOME"
+fi
 
 fm_quarterdeck_slug_valid() {  # <value>
   case "${1-}" in
@@ -154,6 +210,94 @@ fm_quarterdeck_home_id() {  # <home> <config-dir>
   printf '%s\n' "$id"
 }
 
+fm_quarterdeck_actor() {  # <home>
+  local id=''
+  if [ "${FM_SUPERVISION_ACTOR:-}" = decision ]; then
+    printf 'dispatcher\n'
+    return 0
+  fi
+  if [ -f "$1/.fm-secondmate-home" ] && [ ! -L "$1/.fm-secondmate-home" ]; then
+    id=$(head -1 "$1/.fm-secondmate-home" 2>/dev/null || true)
+  fi
+  case "$id" in
+    ''|*[!A-Za-z0-9._-]*) printf 'firstmate\n' ;;
+    *) printf '%s\n' "$id" ;;
+  esac
+}
+
+FM_QUARTERDECK_RESOLVE_HELP_PROBED=0
+FM_QUARTERDECK_RESOLVE_HELP=''
+
+fm_quarterdeck_resolve() {  # <cli> <seconds> <key> [<reason>] [<by>]
+  local cli=$1 seconds=$2 reason=${4:-} by=${5:-}
+  local -a args=(resolve "$3")
+  if [ "$FM_QUARTERDECK_RESOLVE_HELP_PROBED" = 0 ]; then
+    FM_QUARTERDECK_RESOLVE_HELP_PROBED=1
+    FM_QUARTERDECK_RESOLVE_HELP=$(fm_run_timed "$seconds" "$cli" resolve --help 2>/dev/null) \
+      || FM_QUARTERDECK_RESOLVE_HELP=''
+  fi
+  case "$FM_QUARTERDECK_RESOLVE_HELP" in
+    *'--reason'*) [ -z "$reason" ] || args+=(--reason "$(printf '%s' "$reason" | tr '\t\r\n' '   ' | cut -c1-300)") ;;
+  esac
+  case "$FM_QUARTERDECK_RESOLVE_HELP" in
+    *'--by'*) [ -z "$by" ] || args+=(--by "$(printf '%s' "$by" | tr '\t\r\n' '   ' | cut -c1-128)") ;;
+  esac
+  fm_run_timed "$seconds" "$cli" "${args[@]}" >/dev/null 2>&1
+}
+
+fm_quarterdeck_real_dir() { (CDPATH='' cd -P -- "$1" 2>/dev/null && pwd -P); }
+
+fm_quarterdeck_ledger() {
+  local dir=${QUARTERDECK_HOME:-${XDG_DATA_HOME:-$HOME/.local/share}/firstmate-quarterdeck} parent
+  while [ "$dir" != "${dir%/}" ] && [ "$dir" != / ]; do dir=${dir%/}; done
+  # Before the ledger exists its parent is resolved, so the answer stays the
+  # same once the page command has created it.
+  fm_quarterdeck_real_dir "$dir" && return 0
+  parent=$(fm_quarterdeck_real_dir "${dir%/*}/") || parent=${dir%/*}
+  printf '%s/%s\n' "${parent%/}" "${dir##*/}"
+}
+
+fm_quarterdeck_ledger_is_default() {
+  [ -n "${QUARTERDECK_HOME:-}" ] || return 0
+  [ "$(fm_quarterdeck_ledger)" = "$(QUARTERDECK_HOME='' fm_quarterdeck_ledger)" ]
+}
+
+# 0 when the record lets <home> in, 1 when another existing home owns the id,
+# 2 when the record cannot be read, 3 when the id is free to take.
+fm_quarterdeck_claim_check() {  # <record> <home>
+  local owner=''
+  [ -e "$1" ] || return 3
+  [ -r "$1" ] || return 2
+  IFS= read -r owner < "$1" || true
+  [ -n "$owner" ] && [ -d "$owner" ] || return 3
+  [ "$owner" = "$2" ] || [ "$owner" -ef "$2" ] && return 0
+  printf 'fm-quarterdeck: home id "%s" on this Quarterdeck ledger belongs to another home, %s; nothing was published. Point QUARTERDECK_HOME at a separate ledger, or set a different home-id= in config/quarterdeck\n' \
+    "${1##*/}" "$owner" >&2
+  return 1
+}
+
+fm_quarterdeck_claim() {  # <home> <home-id>
+  local home ledger dir tmp rc=0
+  home=$(fm_quarterdeck_real_dir "$1") || return 2
+  ledger=$(fm_quarterdeck_ledger)
+  (umask 077; mkdir -p "${ledger%/*}/") 2>/dev/null || return 2
+  dir="$(fm_quarterdeck_ledger).homes"
+  fm_quarterdeck_claim_check "$dir/$2" "$home" || rc=$?
+  [ "$rc" -eq 3 ] || return "$rc"
+  (umask 077; mkdir -p "$dir") 2>/dev/null || return 2
+  fm_lock_acquire_wait_max "$dir/.lock" "${FM_QUARTERDECK_LOCK_SECONDS:-${FM_ATTENTION_LOCK_SECONDS:-30}}" || return 2
+  rc=0
+  fm_quarterdeck_claim_check "$dir/$2" "$home" || rc=$?
+  if [ "$rc" -eq 3 ]; then
+    rc=2
+    if tmp=$(umask 077; mktemp "$dir/.claim.XXXXXX" 2>/dev/null); then
+      if printf '%s\n' "$home" > "$tmp" && mv -f -- "$tmp" "$dir/$2"; then rc=0; else rm -f -- "$tmp"; fi
+    fi
+  fi
+  fm_lock_release "$dir/.lock" 2>/dev/null || true
+  return "$rc"
+}
+
 fm_quarterdeck_label() {  # <home> <config-dir>
   local label
   label=$(fm_quarterdeck_conf "$2" label)
@@ -193,14 +337,58 @@ fm_quarterdeck_call_generation() {  # <state> <record-json>
       occ=${name##*.}
       [ "${name%.*}" = "$task" ] || continue
       case "$occ" in ''|*[!0-9]*) continue ;; esac
-      if [ -z "$best" ] || [ "$occ" -lt "$best" ]; then best=$occ; fi
+      if [ -z "$best" ] || [ "$occ" -gt "$best" ]; then best=$occ; fi
     done
   fi
-  if [ -n "$best" ]; then
+  if [ -n "$best" ] && ! fm_quarterdeck_replaced "$2" "$best"; then
     printf '%s:%s\n' "$best" "$stamp"
   else
     printf '%s\n' "$generation"
   fi
+}
+
+fm_quarterdeck_replaced() {  # <record-json> <occurrence>
+  jq -e --argjson occurrence "$2" '
+    [.body_lines[]?] as $lines
+    | [range(0; $lines | length)
+        | select($lines[.] | test("^Resolution recorded by fm-(captain|decision)-hold\\.$"))] as $starts
+    | (($starts | length) - $occurrence) as $idx
+    | $idx >= 0
+      and ($lines[$starts[$idx] : ($starts[$idx + 1] // ($lines | length))] as $blk
+        | any($blk[]; . == "Resolution mode: reconciled")
+          and any(range(0; $blk | length); $blk[.] == "Reconciliation evidence:"
+            and ($blk[. + 1] // "" | test("^Replaced (by a new captain question on this task|question \\()"))))
+  ' <<<"$1" >/dev/null
+}
+
+fm_quarterdeck_answer_pending() {  # <rec-file> <show-json>
+  local state
+  state=$(jq -r '.item | select(.status != null) | "\(.status) \(.acknowledged // false)"' <<<"$2" 2>/dev/null) || return 2
+  case "$state" in
+    '') return 2 ;;
+    'answered true') [ -n "$(fm_quarterdeck_rec_get "$1" deferred)" ] ;;
+    'answered '*) return 0 ;;
+    *) return 1 ;;
+  esac
+}
+
+fm_quarterdeck_task_answers() {  # <state> <config-dir> <seconds> <task-id>
+  local file key cli show rc
+  for file in "$(fm_quarterdeck_items_dir "$1")/$4".*.rec "$1/attention/items/$4".*.rec; do
+    [ -e "$file" ] || continue
+    key=$(fm_quarterdeck_rec_get "$file" key)
+    fm_quarterdeck_parse_key "$key" && [ "$FM_QUARTERDECK_KEY_TASK" = "$4" ] || continue
+    cli=$(fm_quarterdeck_cli "$2") || return 2
+    if ! show=$(fm_run_timed "$3" "$cli" show "$key" --json 2>&1); then
+      case "$show" in *"no item with key"*) continue ;; esac
+      return 2
+    fi
+    rc=0
+    fm_quarterdeck_answer_pending "$file" "$show" || rc=$?
+    [ "$rc" -ne 0 ] || return 1
+    [ "$rc" -eq 1 ] || return 2
+  done
+  return 0
 }
 
 fm_quarterdeck_same_call() {  # <occurrence> <stamp> <generation>
@@ -266,6 +454,23 @@ fm_quarterdeck_legacy_source_id() {  # <home-id>
 }
 
 fm_quarterdeck_items_dir() { printf '%s/quarterdeck/items\n' "$1"; }
+
+fm_quarterdeck_card_open() {  # <state> <task-id> [<occurrence>]
+  local f name stamp occ
+  for f in "$(fm_quarterdeck_items_dir "$1")/$2".*.*.rec "$1/attention/items/$2".*.*.rec; do
+    [ -e "$f" ] || continue
+    name=${f##*/}
+    name=${name%.rec}
+    stamp=${name##*.}
+    name=${name%.*}
+    occ=${name##*.}
+    [ "${name%.*}" = "$2" ] || continue
+    case "$occ:$stamp" in *[!0-9:]*|:*|*:) continue ;; esac
+    [ -z "${3:-}" ] || [ "$occ" = "$3" ] || continue
+    return 0
+  done
+  return 1
+}
 
 fm_quarterdeck_rec_path() {  # <state> <key>
   fm_quarterdeck_parse_key "$2" || return 1

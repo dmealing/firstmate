@@ -23,8 +23,45 @@ dispatcher once || fail "an empty pass failed"
 is "$(engine_calls)" 1 "nothing queued starts nothing"
 pass "one wake becomes one conversation, one journal line, and an acknowledgement"
 
+new_home tagged-data-path
+mkdir -p "$FM_HOME/data/alpha" "$FM_HOME/shots"
+printf 'Findings.\n' > "$FM_HOME/data/alpha/report.md"
+echo text > "$FM_HOME/stub-mode"
+echo 'DECISION {"verdict":"captain","summary":"pick","captain":"Pick a way.","kind":"question","asks":{"question":"Which way?","options":[{"choice":"Option A","consequence":"ships A"},{"choice":"Option B","consequence":"ships B"}],"recommend":"Option A","task":""},"started":[],"follow_ups":[]}' > "$FM_HOME/stub-text"
+say_status alpha 'needs-decision [at=1] [for=captain]: see data/alpha/report.md and shots/home.png at https://example.test/shots/home.png'
+dispatcher once || fail "a question with a tagged local path failed"
+held=$(cat "$FM_HOME/data/backlog.md")
+assert_contains "$held" 'Option A' "a tagged line naming a local file kept the question from being held"
+assert_contains "$(cat "$FM_HOME/page.log")" 'see (local file) and (local file) at https://example.test/shots/home.png' "local paths were not masked, or a web link was"
+is "$(find "$S/dispatch/outbox" -name '*.json' | wc -l | tr -d ' ')" 0 "the question is not left unheld"
+pass "a tagged line naming local files or pictures never keeps a question from being held"
+
+new_home separate-retry
+task alpha
+hold_action() { bash "$ROOT/bin/fm-captain-hold.sh" hold "$@" --needs action --repo demo >/dev/null || fail "setup hold failed"; }
+hold_action alpha --title 'Alpha' --reason 'approve alpha'
+hold_action other-call --title 'Other' --reason 'approve other' --origin alpha
+FM_STATE_OVERRIDE="$S" bash -c '. "$1/bin/fm-dispatcher-lib.sh"; fm_dispatch_news "$2" q1 "Which way?" "Which way?" "$3"' _ "$ROOT" "$S" \
+  '{"kind":"question","task":"alpha","asks":{"question":"Which way?","options":[{"choice":"A","consequence":"ships A"},{"choice":"B","consequence":"ships B"}],"recommend":"A","task":"alpha","documents":[]}}' \
+  || fail "could not queue a question"
+FM_STATE_OVERRIDE="$S" bash -c '. "$1/bin/fm-wake-lib.sh"; fm_lock_try_acquire "$2" && : > "$3" && exec sleep 60' \
+  _ "$ROOT" "$S/.control-ask-q1.lock" "$FM_HOME/locked" &
+blocker=$!
+wait_until "the blocking lock" test -e "$FM_HOME/locked"
+set -m
+decision flush >/dev/null 2>&1 &
+killed=$!
+set +m
+wait_until "the recorded target" grep -q '"target"' "$S/dispatch/outbox/q1.json"
+kill -KILL -- "-$killed"
+kill "$blocker"
+wait "$killed" "$blocker" 2>/dev/null || true
+decision flush || fail "the retry after a killed run failed"
+assert_contains "$(cat "$FM_HOME/data/backlog.md")" 'ask-q1' "the retry dropped a separate question"
+pass "a run killed during a hold repeats it as the same separate question"
+
 new_home burst
-say_status alpha 'working [at=1]: half way'
+say_status alpha "working [at=1]: half way\\"
 say_status alpha 'done [at=2]: built it'
 say_status beta 'done [at=2]: tested it'
 wake heartbeat fleet 'heartbeat'
@@ -145,12 +182,15 @@ assert_contains "$(cat "$FM_HOME/engine/1.d/args")" 'Bash(*quota* override*)' "a
 assert_contains "$(cat "$FM_HOME/engine/1.d/args")" 'Bash(*fm-update.sh*)' "and may not run fleet updates"
 assert_contains "$(cat "$FM_HOME/engine/1.d/args")" 'Bash(*fm-secondmate-restart.sh*)' "and may not restart a live second mate"
 assert_contains "$(cat "$FM_HOME/engine/1.d/args")" 'Bash(*fm-remote-secondmate-relaunch.sh*)' "and may not relaunch a remote second mate"
+assert_contains "$(bash "$ROOT/bin/fm-branch-prompt.sh" --decision)" "attach every such picture, as \`image:<label>=<path>\` in \`asks.documents\`" \
+  "a decision is told to attach the pictures its question is about"
 decision_authority=$(bash "$ROOT/bin/fm-branch-prompt.sh" --decision | awk '/^# Authority$/{on=1;next} /^# /{if(on)exit} on')
 assert_contains "$decision_authority" 'bin/fm-update.sh' "decision Authority section bars fleet updates"
 assert_contains "$decision_authority" 'bin/fm-control.sh' "decision Authority section bars second-mate control relaunch/exit"
 assert_contains "$decision_authority" 'report that an update is available' "decision Authority section states the report-an-update rule"
 assert_contains "$decision_authority" 'steer any home or task other than the one this event concerns' "decision Authority section states the steer-only-this-event rule"
 assert_contains "$decision_authority" 'several homes' "decision Authority section bars messaging several homes"
+assert_contains "$decision_authority" 'reconcile close' "decision Authority section states the open captain card rule"
 assert_contains "$(cat "$FM_HOME/engine/2.d/args")" '--max-turns 1' "a capped conversation gets one closing call"
 is "$(engine_calls) $(queued)" '2 0' "and the event is finished by it"
 is "$(journal | jq -r '.verdict + " " + .started[0] + " " + (.attempts | tostring) + " " + (.woke | type)')" 'captain asked for a rebuild 1 number' \
@@ -229,10 +269,11 @@ pass "a decision that merges does the go-live step or leaves it as a follow-up"
 new_home limits
 mkdir -p "$FM_HOME/projects/demo"
 git -C "$FM_HOME/projects/demo" init -q
-printf 'demo 2\n' > "$FM_HOME/config/project-capacity"
+printf 'demo 2\nharness/gemini+agy 3\n' > "$FM_HOME/config/project-capacity"
 say_status alpha 'done [at=1]: built it'
 dispatcher once || fail "a pass with a declared limit failed"
 assert_contains "$(sed -n '/^# START LIMITS/,/^# /p' "$FM_HOME/engine/1")" 'demo: 0 of 2 places held' "the decision is shown the project's cap"
+assert_contains "$(cat "$FM_HOME/engine/1")" 'Workers on gemini or agy, all projects and homes together: 0 of 3 places held' "and the worker tool limit"
 new_home no-limits
 say_status alpha 'done [at=1]: built it'
 dispatcher once || fail "a pass with no declared limit failed"
@@ -263,8 +304,115 @@ note=$(basename "$S"/inbox/*.note .note)
 dispatcher once || fail "a pass with a captain note failed"
 is "$(engine_calls) $(queued)" '1 0' "a captain note is one conversation"
 assert_contains "$(cat "$FM_HOME/engine/1")" 'xxx and tell me' "the conversation reads the captain's whole note, not its first words"
-assert_contains "$(cat "$FM_HOME/engine/1")" "drain --ack $note" "and is told how to mark it handled"
-pass "a decision reads a captain note in full"
+assert_contains "$(cat "$S/inbox/.replies/$note")" 'No answer yet; this note is still open and will be looked at again' "an answerless decision marks the note owed instead of settling it with the summary"
+[ -f "$S/inbox/.replies/$note.owed" ] || fail "the owed marker is missing"
+[ -f "$S/inbox/handled/$note.note" ] || fail "an owed note was left waiting"
+pass "a decision reads a captain note in full, and an answerless decision leaves it owed"
+
+leave_note() {  # [<note args>...]: sets $note
+  bash "$ROOT/bin/fm-inbox.sh" note "$@" 'Please check on task alpha' >/dev/null || fail "could not leave a note"
+  note=$(basename "$S"/inbox/*.note .note)
+}
+new_home note-owed
+leave_note
+dispatcher once || fail "a pass with an answerless decision failed"
+# The owed note is raised again by the recheck, and a later decision carrying
+# the captain's words settles it over the stub.
+old_at=$(date -u -d "@$(($(date +%s) - 1000))" +%Y-%m-%dT%H:%M:%SZ)
+sed -i "s/^at=.*/at=$old_at/" "$S/inbox/handled/$note.note"
+raised=$("$ROOT/bin/fm-inbox.sh" recheck) || fail "the recheck should succeed"
+assert_contains "$raised" "fuller answer owed" "the owed note is raised again on the check lane"
+echo captain > "$FM_HOME/stub-mode"
+dispatcher once || fail "the settling pass failed"
+assert_contains "$(cat "$S/inbox/.replies/$note.r2")" 'The fix is ready for review' "the captain's words settle the note"
+[ ! -f "$S/inbox/.replies/$note.owed" ] || fail "the owed marker outlived the answer"
+assert_contains "$(cat "$FM_HOME/engine/2")" 'Please check on task alpha' "the later decision reads the handled note's full body"
+assert_contains "$(cat "$FM_HOME/engine/2")" 'taken up once before' "the later decision is told the note was taken up before"
+case "$(cat "$FM_HOME/engine/1")" in *'taken up once before'*) fail "a new note was called taken up before" ;; esac
+pass "an owed note is raised again, and the captain's words settle it"
+
+new_home note-failed-decision
+echo fail > "$FM_HOME/stub-mode"
+leave_note
+for _ in 1 2 3; do dispatcher once || true; done
+is "$(engine_calls)" 2 "two unusable engine results are the failed handling's two tries"
+is "$(journal | tail -n 1 | jq -r .verdict)" failed "the handling is failed after them"
+assert_contains "$(cat "$S/inbox/.replies/$note")" 'tried twice' "the failed handling's words reach the note"
+[ -f "$S/inbox/.replies/$note.owed" ] || fail "the failed handling settled its note"
+[ -f "$S/inbox/handled/$note.note" ] || fail "an owed note was left waiting"
+# The owed note is raised again by the recheck, and a later real answer settles
+# it over the failed handling's stub.
+old_at=$(date -u -d "@$(($(date +%s) - 1000))" +%Y-%m-%dT%H:%M:%SZ)
+sed -i "s/^at=.*/at=$old_at/" "$S/inbox/handled/$note.note"
+raised=$("$ROOT/bin/fm-inbox.sh" recheck) || fail "the recheck should succeed"
+assert_contains "$raised" "fuller answer owed" "the owed note is raised again on the check lane"
+echo captain > "$FM_HOME/stub-mode"
+dispatcher once || fail "the settling pass failed"
+assert_contains "$(cat "$S/inbox/.replies/$note.r2")" 'The fix is ready for review' "a later real answer settles the note"
+[ ! -f "$S/inbox/.replies/$note.owed" ] || fail "the owed marker outlived the answer"
+pass "a failed handling leaves its note owed, and a later real answer settles it"
+
+new_home note-told
+echo captain > "$FM_HOME/stub-mode"
+leave_note
+dispatcher once || fail "a pass with a captain note failed"
+assert_contains "$(cat "$S/inbox/.replies/$note")" 'The fix is ready for review' "the reply holds the captain's words"
+[ ! -s "$FM_HOME/page.log" ] || fail "an answer the reply already gives was sent as news too"
+pass "an answered note is not repeated as news"
+
+new_home note-automatic
+echo captain > "$FM_HOME/stub-mode"
+leave_note --request-id watcher.1
+dispatcher once || fail "a pass with an automatic note failed"
+[ -f "$S/inbox/.replies/$note" ] && [ -f "$S/inbox/handled/$note.note" ] || fail "an automatic note was not settled"
+assert_contains "$(cat "$FM_HOME/page.log")" 'The fix is ready for review' "its news still reaches the captain"
+pass "an automatic sender's note keeps its news"
+
+for sender in answer.1 notice.1 topic.1; do
+  new_home "note-${sender%.*}"
+  echo captain > "$FM_HOME/stub-mode"
+  leave_note --request-id "$sender"
+  dispatcher once || fail "a pass with a note from $sender failed"
+  [ -f "$S/inbox/.replies/$note" ] || fail "the note from $sender got no reply"
+  is "$(cat "$FM_HOME/page.log" 2>/dev/null | grep -c 'The fix is ready for review')" "$([ "$sender" = topic.1 ] && echo 0 || echo 1)" "news cards for a note from $sender"
+done
+pass "answers to notice and answer notes keep their news card, and topic notes do without"
+
+new_home note-replied
+echo captain > "$FM_HOME/stub-mode"
+leave_note
+bash "$ROOT/bin/fm-inbox.sh" reply "$note" 'I answered this myself' >/dev/null || fail "could not reply"
+dispatcher once || fail "a pass with an answered note failed"
+assert_contains "$(cat "$S/inbox/.replies/$note")" 'I answered this myself' "a reply already published stands"
+[ -f "$S/inbox/handled/$note.note" ] || fail "a note with a reply was not acknowledged"
+assert_contains "$(cat "$FM_HOME/page.log")" 'The fix is ready for review' "words the reply lacks are still sent"
+pass "a note that already has its reply is not answered twice"
+
+new_home note-stubbed
+echo captain > "$FM_HOME/stub-mode"
+leave_note
+bash "$ROOT/bin/fm-inbox.sh" reply --more-coming "$note" 'routing to the team' >/dev/null \
+  || fail "stub reply failed"
+dispatcher once || fail "a pass with a stubbed note failed"
+assert_contains "$(cat "$S/inbox/.replies/$note.r2")" 'The fix is ready for review' \
+  "the decision's answer is published over the stub"
+[ ! -f "$S/inbox/.replies/$note.owed" ] || fail "publishing over the stub settles the owed answer"
+[ -f "$S/inbox/handled/$note.note" ] || fail "the answered note was not acknowledged"
+[ ! -s "$FM_HOME/page.log" ] || fail "an answer the reply already gives was sent as news too"
+pass "a stubbed note is answered by publishing over the stub"
+
+new_home note-failed
+leave_note
+mkdir -p "$S/inbox"
+: > "$S/inbox/.replies"
+dispatcher once 2>/dev/null
+is "$(engine_calls) $(queued) $(journal_count)" '1 1 0' "a reply that failed leaves its event open"
+[ -f "$S/inbox/$note.note" ] || fail "a note without a reply was acknowledged"
+rm -f "${S:?}/inbox/.replies" "$S"/dispatch/events/*/not-before
+dispatcher once || fail "the pass after a failed reply failed"
+is "$(engine_calls) $(queued) $(journal_count)" '1 0 1' "it is answered later with no second conversation"
+[ -f "$S/inbox/.replies/$note" ] && [ -f "$S/inbox/handled/$note.note" ] || fail "the retry did not settle the note"
+pass "a reply that failed is tried again"
 
 new_home leased
 task alpha
@@ -281,3 +429,278 @@ rm -f "$S"/dispatch/events/*/not-before
 dispatcher once || fail "the pass after the lease failed"
 is "$(engine_calls) $(queued)" '1 0' "it is decided once the lease is gone"
 pass "a decision respects the task's lease"
+
+# --- stalled notice -----------------------------------------------------------
+new_home stalled-mid-pass
+say_status beta 'working [at=1]: half way'
+bash "$ROOT/bin/fm-wake-drain.sh" > /dev/null 2>&1 || fail "the live session could not drain beta"
+task beta 'done [at=2] [for=captain] [class=outcome]: beta done'
+say_status alpha 'done [at=1]: built it'
+FM_DISPATCHER_MAX=0 dispatcher once || fail "could not create alpha event"
+alpha_dir=$(dirname "$(grep -lx alpha "$S"/dispatch/events/*/task)")
+alpha_id=$(basename "$alpha_dir")
+echo held > "$FM_HOME/stub-mode"
+decision run "$alpha_id" >/dev/null 2>&1 & alpha_pid=$!
+wait_until "alpha decision to start" test -e "$FM_HOME/engine/1.d/started"
+mkdir -p "$FM_HOME/hookbin"
+cat > "$FM_HOME/hookbin/firstmate-quarterdeck" <<SH
+#!/usr/bin/env bash
+if [ "\${1:-}" = add ] && [ -d "$alpha_dir" ]; then
+  echo decide > "$FM_HOME/release"
+  i=0
+  while [ -d "$alpha_dir" ] && [ "\$i" -lt 200 ]; do
+    sleep 0.05
+    i=\$((i + 1))
+  done
+  [ ! -d "$alpha_dir" ] && : > "$FM_HOME/removed-mid-pass"
+fi
+exec "$FAKEBIN/firstmate-quarterdeck" "\$@"
+SH
+chmod +x "$FM_HOME/hookbin/firstmate-quarterdeck"
+PATH="$FM_HOME/hookbin:$PATH" FM_DISPATCHER_CLAIM_SECS=0 dispatcher once || fail "pass with mid-pass folder removal failed"
+wait "$alpha_pid" || fail "alpha decision failed"
+[ -e "$FM_HOME/removed-mid-pass" ] || fail "alpha folder was not removed mid-pass"
+decision flush || fail "flush failed"
+[ ! -e "$S/dispatch/stalled" ] || fail "a folder removed mid-pass raised the stalled marker"
+assert_not_contains "$(cat "$FM_HOME/page.log")" 'not looked at' "a folder removed mid-pass raised a false stalled notice"
+
+new_home stalled-bad-queue
+say_status alpha 'done [at=1]: built it'
+FM_DISPATCHER_MAX=0 dispatcher once || fail "could not create event"
+ev_dir=$(dirname "$(grep -lx alpha "$S"/dispatch/events/*/task)")
+rm -f "$ev_dir/queue"
+FM_DISPATCHER_MAX=0 dispatcher once || fail "pass with missing queue file failed"
+[ ! -e "$S/dispatch/stalled" ] || fail "a missing queue file counted as waiting since epoch 0"
+: > "$ev_dir/queue"
+FM_DISPATCHER_MAX=0 dispatcher once || fail "pass with empty queue file failed"
+[ ! -e "$S/dispatch/stalled" ] || fail "an empty queue file counted as waiting since epoch 0"
+printf 'not-an-epoch\t1\tsignal\talpha.status\tsignal: alpha.status\n' > "$ev_dir/queue"
+FM_DISPATCHER_MAX=0 dispatcher once || fail "pass with non-numeric queue time failed"
+[ ! -e "$S/dispatch/stalled" ] || fail "a non-numeric queue time counted as waiting since epoch 0"
+printf '0\t1\tsignal\talpha.status\tsignal: alpha.status\n' > "$ev_dir/queue"
+FM_DISPATCHER_MAX=0 dispatcher once || fail "pass with zero queue time failed"
+[ ! -e "$S/dispatch/stalled" ] || fail "a zero queue time counted as waiting since epoch 0"
+printf '1\t1\tsignal\talpha.status\tsignal: alpha.status\n' > "$ev_dir/queue"
+chmod 000 "$ev_dir/queue"
+if [ ! -r "$ev_dir/queue" ]; then
+  FM_DISPATCHER_MAX=0 dispatcher once || fail "pass with unreadable queue file failed"
+  [ ! -e "$S/dispatch/stalled" ] || fail "an unreadable queue file counted as waiting since epoch 0"
+fi
+chmod 600 "$ev_dir/queue"
+decision flush || fail "flush failed"
+[ ! -e "$FM_HOME/page.log" ] || fail "missing or unreadable queue times raised a notice: $(cat "$FM_HOME/page.log")"
+
+new_home stalled-real-wait
+say_status alpha 'done [at=1]: built it'
+FM_DISPATCHER_MAX=0 dispatcher once || fail "could not create event"
+ev_dir=$(dirname "$(grep -lx alpha "$S"/dispatch/events/*/task)")
+old_epoch=$(($(date +%s) - 1801))
+awk -F '\t' -v OFS='\t' -v ts="$old_epoch" 'NR == 1 { $1 = ts } { print }' "$ev_dir/queue" > "$ev_dir/queue.tmp"
+mv -f "$ev_dir/queue.tmp" "$ev_dir/queue"
+FM_DISPATCHER_MAX=0 dispatcher once || fail "pass with real stalled wait failed"
+decision flush || fail "flush failed"
+[ -e "$S/dispatch/stalled" ] || fail "a real wait over 30 minutes did not set the stalled marker"
+assert_contains "$(cat "$FM_HOME/page.log")" 'Firstmate has not looked at 1 events for over half an hour' "a real wait over 30 minutes did not raise the stalled notice"
+pass "a removed folder or missing queue time never raises a stalled notice, while a real wait over 30 minutes does"
+
+hold() { FM_DATA_OVERRIDE="$FM_HOME/data" bash "$ROOT/bin/fm-captain-hold.sh" "$@"; }
+rows() { (cd "$FM_HOME" && tasks-axi "$@"); }
+asking_home() {  # <name> [<asks.task>]: the conversation asks which look to build
+  new_home "$1"
+  cp "$ROOT/.tasks.toml" "$FM_HOME/.tasks.toml"
+  printf '## In flight\n\n## Queued\n\n## Done\n' > "$FM_HOME/data/backlog.md"
+  echo text > "$FM_HOME/stub-mode"
+  printf 'DECISION {"verdict":"captain","summary":"two looks are ready","captain":"Two looks are ready.","kind":"question","asks":{"question":"Which look should be built?","options":[{"choice":"The dark one","consequence":"it is built this week"},{"choice":"The light one","consequence":"it is built next week"}],"recommend":"The dark one","task":"%s"},"started":[],"follow_ups":[]}\n' "${2:-}" > "$FM_HOME/stub-text"
+  say_status alpha 'needs-decision [at=1]: which look?'
+}
+asked_once() {  # <task>: it is the one open question, and nothing went out as news
+  is "$(grep -c 'Captain hold options:' "$FM_HOME/data/backlog.md")" 1 "questions on the captain's page"
+  hold open "$1" || fail "$1 does not hold the question"
+  case "$(cat "$FM_HOME/page.log" 2>/dev/null)" in *fm-news:*) fail "a question was sent as news too" ;; esac
+  [ -z "$(ls "$S/dispatch/outbox" 2>/dev/null)" ] || fail "the question is still waiting"
+}
+
+asking_home asks alpha
+rows add alpha "Build the look" --kind ship --repo demo >/dev/null || fail "could not add alpha"
+dispatcher once || fail "a pass that asks failed"
+asked_once alpha
+shown=$(rows show alpha --full)
+assert_contains "$(printf '%s\n' "$shown" | sed -n 's/.*fm-hold-v1:\([^"]*\)".*/\1/p' | base64 -d)" 'Which look should be built?' "the question is not in the hold"
+assert_contains "$shown" 'The light one' "the options are not in the hold"
+assert_contains "$shown" 'Recommendation: The dark one' "the recommendation is not in the hold"
+pass "a decision that asks becomes a question with its options, not a notice"
+
+asking_home asks-alone
+dispatcher once || fail "a pass that asks about no task failed"
+asked_once "$(rows list | grep -oE 'ask-[A-Za-z0-9._-]+' | head -n 1)"
+pass "a question about no task is a captain item of its own"
+
+asking_home asks-undeclared
+question=$(cat "$FM_HOME/stub-text")
+echo 'DECISION {"verdict":"captain","summary":"two looks","captain":"Tell me which look you want.","started":[],"follow_ups":[]}' > "$FM_HOME/stub-text"
+dispatcher once 2>/dev/null
+[ ! -s "$FM_HOME/page.log" ] || fail "words that do not say what they ask reached the captain"
+printf '%s\n' "$question" > "$FM_HOME/stub-text"
+rm -f "$S"/dispatch/events/*/not-before
+dispatcher once || fail "the second try failed"
+# shellcheck disable=SC2016 # The backticks are part of the text the engine is given.
+assert_contains "$(cat "$FM_HOME/engine/2")" '`kind` is missing' "the second try is not told what was missing"
+is "$(engine_calls) $(queued)" '2 0' "one more try settles it"
+pass "a decision that does not say what it asks is tried again, told why"
+
+asking_home asks-picture
+jq -Rr 'sub("Which look should be built[?]"; "Is look-a.png or b right?")' "$FM_HOME/stub-text" > "$FM_HOME/t" && mv "$FM_HOME/t" "$FM_HOME/stub-text"
+dispatcher once 2>/dev/null
+rm -f "$S"/dispatch/events/*/not-before
+dispatcher once 2>/dev/null
+assert_contains "$(cat "$FM_HOME/engine/2")" 'look-a.png' "the second try is not told which picture is missing"
+pass "a question naming a picture it does not attach is tried again"
+
+asking_home asks-already
+rows add alpha "Build the look" --kind ship --repo demo >/dev/null || fail "could not add alpha"
+hold hold look-pick --title "Which look" --reason "Which look?" --repo demo --needs decision --option "Dark => a" --option "Light => b" --recommend Dark >/dev/null || fail "hold failed"
+echo 'bin/fm-captain-hold.sh hold look-pick --reason "Which look?"' > "$FM_HOME/stub-ran"
+: > "$FM_HOME/page.log"
+dispatcher once || fail "a pass that held its own question failed"
+asked_once look-pick
+pass "a question the conversation held itself is not held twice"
+
+asking_home asks-same-origin
+hold hold look-pick --title "Which look" --reason "Which look?" --repo demo --origin alpha --needs decision --option "Dark => a" --option "Light => b" --recommend Dark >/dev/null || fail "hold failed"
+: > "$FM_HOME/page.log"
+dispatcher once || fail "a pass whose question is already open failed"
+asked_once look-pick
+assert_contains "$(journal)" 'already asked: look-pick' "the journal does not say it was already asked"
+pass "a question someone else already asked from the same origin is not asked again"
+
+asking_home asks-retry alpha
+rows add alpha "Build the look" --kind ship --repo demo >/dev/null || fail "could not add alpha"
+mv "$FM_HOME/data/backlog.md" "$FM_HOME/data/backlog.kept"
+mkdir "$FM_HOME/data/backlog.md"
+dispatcher once 2>/dev/null
+is "$(engine_calls) $(find "$S/dispatch/outbox" -name '*.json' | wc -l | tr -d ' ')" '1 1' "a question that could not be held is kept"
+rmdir "$FM_HOME/data/backlog.md"
+mv "$FM_HOME/data/backlog.kept" "$FM_HOME/data/backlog.md"
+decision flush || fail "the retry failed"
+asked_once alpha
+is "$(engine_calls)" 1 "holding it later needs no second conversation"
+pass "a question that could not be held is tried again"
+
+# --- hand_to_live and instruction buttons -------------------------------------
+decision_prompt_full=$(bash "$ROOT/bin/fm-branch-prompt.sh" --decision)
+assert_contains "$decision_prompt_full" 'Never tell the captain to type, paste, or say anything to firstmate' "decision prompt forbids telling the captain to type an instruction"
+assert_contains "$decision_prompt_full" 'hand_to_live' "decision prompt documents hand_to_live"
+
+new_home hand-live
+echo text > "$FM_HOME/stub-mode"
+echo 'DECISION {"verdict":"routine","summary":"relaunch approved; handed to live firstmate","captain":"","hand_to_live":"Restart the worker mate","started":[],"follow_ups":[]}' > "$FM_HOME/stub-text"
+say_status alpha 'done [at=1]: update ready'
+dispatcher once || fail "a pass with hand_to_live failed"
+[ ! -s "$FM_HOME/page.log" ] || fail "already-approved live-session work sent a card to the captain: $(cat "$FM_HOME/page.log")"
+is "$(journal | jq -r '.hand_to_live')" 'Restart the worker mate' "journal records hand_to_live"
+assert_contains "$(cat "$S/branch-outcomes.jsonl")" 'Handed to live firstmate: Restart the worker mate' "outcome store hands the instruction to live firstmate"
+catch_out=$(bash "$ROOT/bin/fm-catch-up.sh" hook < /dev/null)
+assert_contains "$catch_out" '[for live firstmate: Restart the worker mate]' "catch-up surfaces hand_to_live to the live session"
+
+new_home hand-live-refused
+echo text > "$FM_HOME/stub-mode"
+echo 'DECISION {"verdict":"captain","summary":"needs live restart","captain":"Tell firstmate to restart the worker mate.","kind":"fyi","hand_to_live":"Restart the worker mate","started":[],"follow_ups":[]}' > "$FM_HOME/stub-text"
+say_status alpha 'done [at=1]: update ready'
+dispatcher once 2>/dev/null
+[ ! -s "$FM_HOME/page.log" ] || fail "a hand_to_live notice card was not refused"
+echo 'DECISION {"verdict":"routine","summary":"handed to live firstmate","captain":"","hand_to_live":"Restart the worker mate","started":[],"follow_ups":[]}' > "$FM_HOME/stub-text"
+rm -f "$S"/dispatch/events/*/not-before
+dispatcher once || fail "second try after hand_to_live refusal failed"
+assert_contains "$(cat "$FM_HOME/engine/2")" 'hand_to_live' "the retry explains why hand_to_live with a notice was refused"
+[ ! -s "$FM_HOME/page.log" ] || fail "the retry still sent a card to the captain"
+
+new_home ask-instruction-button
+rows add alpha "Clean up upstream PR" --kind ship --repo demo >/dev/null || fail "could not add alpha"
+echo text > "$FM_HOME/stub-mode"
+echo 'DECISION {"verdict":"captain","summary":"needs approval to close PR 12","captain":"PR 12 is superseded upstream.","kind":"question","asks":{"question":"Close PR 12 upstream?","options":[{"choice":"Close PR 12 upstream","consequence":"closes PR 12 upstream"},{"choice":"Not now","consequence":"leaves PR 12 open"}],"recommend":"Close PR 12 upstream","task":"alpha"},"started":[],"follow_ups":[]}' > "$FM_HOME/stub-text"
+say_status alpha 'needs-decision [at=1]: close PR 12?'
+dispatcher once || fail "instruction-button hold failed"
+asked_once alpha
+shown=$(rows show alpha --full)
+assert_contains "$shown" 'Close PR 12 upstream' "recommended button carries the exact instruction"
+assert_contains "$shown" 'Not now' "Not now option is present"
+assert_contains "$shown" 'Recommendation: Close PR 12 upstream' "recommendation matches instruction button"
+pass "already-approved live work uses hand_to_live with no card; captain instructions use hold buttons"
+
+# --- typed kinds: fyi, question, action ---------------------------------------
+new_home kind-fyi
+echo text > "$FM_HOME/stub-mode"
+echo 'DECISION {"verdict":"captain","summary":"nightly build passed","captain":"The nightly build passed.","kind":"fyi","started":[],"follow_ups":[]}' > "$FM_HOME/stub-text"
+say_status alpha 'done [at=1]: build green'
+dispatcher once || fail "fyi pass failed"
+assert_contains "$(cat "$FM_HOME/page.log")" 'fm-news:' "fyi did not post a notice"
+is "$(grep -F '"event":"fyi.posted"' "$S/fleet-ledger.jsonl" | jq -r '.author')" dispatcher "fyi.posted did not record dispatcher as author"
+pass "kind fyi posts a notice and records dispatcher as author in the ledger"
+
+new_home kind-action
+rows add alpha "Sign the release" --kind ship --repo demo >/dev/null || fail "could not add alpha"
+echo text > "$FM_HOME/stub-mode"
+echo 'DECISION {"verdict":"captain","summary":"needs captain to sign","captain":"Please sign the release key.","kind":"action","asks":{"question":"Sign the release key?","options":[{"choice":"Done signing","consequence":"publishes the release"},{"choice":"Hold release","consequence":"keeps release unpublished"}],"recommend":"Done signing","task":"alpha"},"started":[],"follow_ups":[]}' > "$FM_HOME/stub-text"
+say_status alpha 'blocked [at=1]: needs signing'
+dispatcher once || fail "action pass failed"
+asked_once alpha
+assert_contains "$(rows show alpha --full)" 'Captain hold needs: action' "kind action did not hold with --needs action"
+pass "kind action holds through fm-captain-hold with --needs action"
+
+new_home kind-two-ways
+rows add alpha "Pick an approach" --kind ship --repo demo >/dev/null || fail "could not add alpha"
+echo text > "$FM_HOME/stub-mode"
+echo 'DECISION {"verdict":"captain","summary":"two ways forward","captain":"There are two ways forward; I recommend the first.","kind":"fyi","options":["First way","Second way"],"recommend":"First way","started":[],"follow_ups":[]}' > "$FM_HOME/stub-text"
+say_status alpha 'needs-decision [at=1]: pick approach'
+dispatcher once 2>/dev/null
+[ ! -s "$FM_HOME/page.log" ] || fail "fyi with options and recommendation was not refused"
+echo 'DECISION {"verdict":"captain","summary":"two ways forward","captain":"There are two ways forward; I recommend the first.","kind":"question","asks":{"question":"Which way forward should be taken?","options":[{"choice":"First way","consequence":"ships faster"},{"choice":"Second way","consequence":"keeps legacy path"}],"recommend":"First way","task":"alpha"},"started":[],"follow_ups":[]}' > "$FM_HOME/stub-text"
+rm -f "$S"/dispatch/events/*/not-before
+dispatcher once || fail "second try as question failed"
+assert_contains "$(cat "$FM_HOME/engine/2")" 'fyi' "retry did not explain why fyi with options was refused"
+asked_once alpha
+shown=$(rows show alpha --full)
+assert_contains "$shown" 'First way' "question did not hold the first option"
+assert_contains "$shown" 'Recommendation: First way' "question did not hold the recommendation"
+pass "two ways forward with options is refused as fyi and held as question"
+
+new_home kind-missing-twice
+echo text > "$FM_HOME/stub-mode"
+echo 'DECISION {"verdict":"captain","summary":"missing kind","captain":"Something happened.","started":[],"follow_ups":[]}' > "$FM_HOME/stub-text"
+say_status alpha 'needs-decision [at=1]: missing kind'
+dispatcher once 2>/dev/null
+rm -f "$S"/dispatch/events/*/not-before
+dispatcher once 2>/dev/null
+rm -f "$S"/dispatch/events/*/not-before
+dispatcher once || fail "fallback after two unusable tries failed"
+case "$(cat "$FM_HOME/page.log" 2>/dev/null)" in *fm-news:*) fail "unusable missing-kind fallback posted as fyi" ;; esac
+assert_contains "$(cat "$FM_HOME/data/backlog.md")" 'Look at it now' "fallback did not hold a question"
+pass "missing kind still unusable after two tries falls back to a held question, never fyi"
+
+# --- one-question-per-card: local data/ paths refused by --check and safe in escalation ---
+new_home asks-data-path
+mkdir -p "$FM_HOME/data/alpha"
+printf 'Report body.\n' > "$FM_HOME/data/alpha/report.md"
+echo text > "$FM_HOME/stub-mode"
+printf 'DECISION {"verdict":"captain","summary":"see report","captain":"Review data/alpha/report.md and decide.","kind":"question","asks":{"question":"Which option from data/alpha/report.md?","options":[{"choice":"Option A","consequence":"ships A"},{"choice":"Option B","consequence":"ships B"}],"recommend":"Option A","task":""},"started":[],"follow_ups":[]}\n' > "$FM_HOME/stub-text"
+say_status alpha 'needs-decision [at=1]: pick from report'
+dispatcher once 2>/dev/null
+[ ! -s "$FM_HOME/page.log" ] || fail "a question pointing at an unattached data/ file reached the captain"
+printf 'DECISION {"verdict":"captain","summary":"see report","captain":"Review data/alpha/report.md and decide.","kind":"question","asks":{"question":"Which option from data/alpha/report.md?","options":[{"choice":"Option A","consequence":"ships A"},{"choice":"Option B","consequence":"ships B"}],"recommend":"Option A","task":"","documents":["markdown:Report=%s/data/alpha/report.md"]},"started":[],"follow_ups":[]}\n' "$FM_HOME" > "$FM_HOME/stub-text"
+rm -f "$S"/dispatch/events/*/not-before
+dispatcher once || fail "the second try with attached document failed"
+assert_contains "$(cat "$FM_HOME/engine/2")" 'data/alpha/report.md' "the retry was not told which local file was unattached"
+assert_contains "$(cat "$FM_HOME/data/backlog.md")" 'Option A' "the retry with attached document did not hold the question"
+
+new_home escalate-data-path
+mkdir -p "$FM_HOME/data/alpha"
+printf 'Findings.\n' > "$FM_HOME/data/alpha/nm-1-findings.txt"
+echo silent > "$FM_HOME/stub-mode"
+say_status alpha "needs-decision [at=1] [key=nm-1]: ask-user file=$FM_HOME/data/alpha/nm-1-findings.txt"
+dispatcher once 2>/dev/null
+rm -f "$S"/dispatch/events/*/not-before
+dispatcher once 2>/dev/null
+rm -f "$S"/dispatch/events/*/not-before
+dispatcher once || fail "escalation with a local data/ path in the status line failed"
+assert_contains "$(cat "$FM_HOME/data/backlog.md")" 'Look at it now' "escalation hold with a data/ path in status line was refused"
+pass "unattached local data/ files are refused by --check, accepted when attached, and never break escalation"

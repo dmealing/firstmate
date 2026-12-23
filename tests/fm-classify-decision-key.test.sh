@@ -16,7 +16,9 @@
 # status_key_closing_verb, which reports how
 # the status side currently reads one key so a consumer can tell a settled key
 # from one handed to a durable captain-held task (bin/fm-captain-hold.sh
-# diverged). Cross-drain cursor persistence and the incremental
+# diverged). Also covers the optional [answer=...] and [look=...] head fields:
+# a line carrying either reads its fold, verb, key, note, wait, and time
+# exactly as the same line without it. Cross-drain cursor persistence and the incremental
 # cost bound live in tests/fm-wake-drain-open-decisions-cursor.test.sh; the
 # drain wiring lives in tests/fm-wake-drain-open-decisions.test.sh.
 set -u
@@ -634,4 +636,60 @@ test_recorded_line_stays_recorded_across_a_resolve() {
   pass "a recorded line stays recorded across a later resolve"
 }
 
+# The optional [answer=...] and [look=...] head fields (bin/fm-send.sh and
+# bin/fm-brief.sh write them) must never change how a line folds, classifies,
+# or reads: a line carrying one reads its verb, key, note, wait, and time
+# exactly as the same line without it.
+test_answer_field_does_not_change_the_fold() {
+  local dir
+  dir=$(case_dir answer-field)
+  printf 'needs-decision [key=api-shape]: pick REST or RPC\n' > "$dir/a.status"
+  printf 'resolved [key=api-shape] [answer=/abs/data/t1/answers/api-shape.txt]: answered by firstmate steer\n' \
+    >> "$dir/a.status"
+  assert_fold "$dir/a.status" "" "resolved line carrying an answer field"
+
+  printf 'needs-decision [key=x]: q\n' > "$dir/b.status"
+  printf 'resolved [key=x] [answer=/abs/data/t1/answers/x.txt] [at=1788576000] [for=none] [class=receipt]: answered by firstmate steer\n' \
+    >> "$dir/b.status"
+  assert_fold "$dir/b.status" "" "stamped resolved line carrying an answer field"
+
+  # The note and key readers see the same bytes with and without the field.
+  local plain stamped
+  plain='resolved [key=api-shape]: answered by firstmate steer'
+  stamped='resolved [key=api-shape] [answer=/abs/data/t1/answers/api-shape.txt]: answered by firstmate steer'
+  [ "$(status_line_verb "$plain")" = "$(status_line_verb "$stamped")" ] \
+    || fail "the answer field changed the verb read"
+  [ "$(status_line_note "$plain")" = "$(status_line_note "$stamped")" ] \
+    || fail "the answer field changed the note read"
+  [ "$(_fm_decision_key "$plain")" = "$(_fm_decision_key "$stamped")" ] \
+    || fail "the answer field changed the key read"
+  pass "an [answer=...] field never changes the fold, verb, key, or note"
+}
+
+test_look_field_does_not_change_a_pause() {
+  local plain stamped verb note
+  plain='paused [at=1788576000] until 2026-12-01T00:00Z: waiting on a look'
+  stamped='paused [at=1788576000] [look=/abs/data/t1/shots] until 2026-12-01T00:00Z: waiting on a look'
+  status_is_paused "$stamped" || fail "a paused line carrying a look field lost its verb class"
+  verb=$(status_line_verb "$stamped")
+  [ "$verb" = paused ] || fail "the look field changed the verb read: '$verb'"
+  note=$(status_line_note "$stamped")
+  [ "$note" = "$(status_line_note "$plain")" ] \
+    || fail "the look field changed the note read: '$note'"
+  [ "$(status_paused_until "$stamped")" = "$(status_paused_until "$plain")" ] \
+    || fail "the look field changed the declared wait time"
+  [ "$(status_line_at_epoch "$stamped")" = "$(status_line_at_epoch "$plain")" ] \
+    || fail "the look field changed the time read"
+  # The [wait=job] reader is untouched by the field, in both directions.
+  status_is_job_wait 'paused [wait=job] [look=/abs/data/t1/shots]: waiting on a job' \
+    || fail "a job wait carrying a look field stopped reading as a job wait"
+  if status_is_job_wait "$stamped"; then
+    fail "a look field made an ordinary pause read as a job wait"
+  fi
+  pass "a [look=...] field never changes a pause's class, note, wait, or time"
+}
+
 test_recorded_line_stays_recorded_across_a_resolve
+
+test_answer_field_does_not_change_the_fold
+test_look_field_does_not_change_a_pause

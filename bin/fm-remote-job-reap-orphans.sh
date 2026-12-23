@@ -100,6 +100,10 @@ reap_orphans() {
   while read -r pid command; do
     case "$pid" in ''|*[!0-9]*) continue ;; esac
     [ -n "$command" ] || continue
+    case "$command" in
+      *"$REAP_SUFFIX"*) ;;
+      *) continue ;;
+    esac
     root=$(reap_worker_root "$command") || continue
     fm_remote_job_root_is_live "$root" && continue
     [ "$pid" != "$$" ] || continue

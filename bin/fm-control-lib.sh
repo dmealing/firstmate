@@ -272,6 +272,19 @@ fm_control_interrupt_clear_key() {  # <harness>
   esac
 }
 
+# The key that deletes a composer's pending text when the operator explicitly
+# discards it (fm-control.sh --discard-composer), or nonzero when no clear is
+# verified for the adapter. Claude deletes one wrapped row per Ctrl+U, so the
+# caller repeats it until the composer reads empty
+# (docs/verification/runtime-backends.md records Claude's pending -> empty);
+# muse already relies on Ctrl+U to clear its restored prompt.
+fm_control_composer_discard_key() {  # <harness>
+  case "${1-}" in
+    claude|muse) printf 'C-u' ;;
+    *) return 1 ;;
+  esac
+}
+
 fm_control_interrupt_ack_source() {  # <harness>
   case "${1-}" in
     muse) printf 'muse-session-terminal' ;;
@@ -378,13 +391,20 @@ fm_control_claude_session_id() {  # <claude-root> <worktree> <pid>...
 # The recorded session id of a claude task (<harness> and <id> as the task
 # record holds them), printed only when Claude still holds that session's
 # transcript under <claude-root>; fails otherwise so the caller keeps the
-# fresh-session relaunch.
-fm_control_claude_resumable_session() {  # <claude-root> <recorded-harness> <recorded-id>
-  local root=${1-} id=${3-} dir
+# fresh-session relaunch. With <cwd>, the conversation must also have started
+# in that directory, so an id copied from another home is never resumed.
+fm_control_claude_resumable_session() {  # <claude-root> <recorded-harness> <recorded-id> [<cwd>]
+  local root=${1-} id=${3-} cwd=${4-} dir started
   [ "${2-}" = claude ] || return 1
   fm_control_claude_session_id_valid "$id" || return 1
   for dir in "$root"/projects/*/; do
-    [ -e "$dir$id.jsonl" ] && { printf '%s' "$id"; return 0; }
+    [ -e "$dir$id.jsonl" ] || continue
+    if [ -n "$cwd" ]; then
+      started=$(jq -nr 'first(inputs | .cwd // empty)' "$dir$id.jsonl" 2>/dev/null) || continue
+      [ "$started" = "$cwd" ] || continue
+    fi
+    printf '%s' "$id"
+    return 0
   done
   return 1
 }

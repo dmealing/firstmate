@@ -164,7 +164,7 @@ build_packed_prunable() {
 
 plant_packed_refs_lock() { : > "$1/.git/packed-refs.lock"; }
 
-# lsof shims mirror tests/fm-teardown.test.sh: no-holder (provably free), a live
+# lsof shims mirror tests/teardown-helpers.sh: no-holder (provably free), a live
 # holder, and an lsof error. Written into a per-home fakebin/ prepended to PATH.
 lsof_no_holder() {
   cat > "$1/lsof" <<'SH'
@@ -911,6 +911,37 @@ test_non_signature_fetch_failure_is_not_retried() {
   pass "a non-packed-refs.lock fetch failure keeps today's behavior (no retry)"
 }
 
+test_firstmate_keep_branch_is_not_pruned_when_upstream_gone() {
+  local home clone out err
+  home=$(new_home)
+  clone=$(build_pair "$home" keptprune)
+
+  # Create two branches pushed to origin, then delete both remote branches so
+  # both track [gone]; mark only one with branch.<name>.firstmate-keep=true.
+  git -C "$clone" checkout -q -b fm/kept-branch
+  commit_file "$clone" kept.txt v1 "kept work"
+  git -C "$clone" push -q -u origin fm/kept-branch
+  git -C "$clone" config branch.fm/kept-branch.firstmate-keep true
+
+  git -C "$clone" checkout -q -b fm/merged-branch main
+  commit_file "$clone" merged.txt v1 "merged work"
+  git -C "$clone" push -q -u origin fm/merged-branch
+
+  git -C "$clone" checkout -q main
+  git -C "$clone" push -q origin :fm/kept-branch :fm/merged-branch
+
+  out="$home/out-keptprune"; err="$home/err-keptprune"
+  FM_HOME="$home" FM_ROOT_OVERRIDE="$ROOT" "$ROOT/bin/fm-fleet-sync.sh" keptprune > "$out" 2> "$err" \
+    || fail "fleet-sync failed: $(cat "$err")"
+
+  git -C "$clone" show-ref --verify --quiet refs/heads/fm/kept-branch \
+    || fail "fleet-sync pruned a branch marked firstmate-keep=true"
+  if git -C "$clone" show-ref --verify --quiet refs/heads/fm/merged-branch; then
+    fail "fleet-sync failed to prune ordinary gone branch"
+  fi
+  pass "fleet-sync preserves branches marked firstmate-keep while pruning ordinary gone branches"
+}
+
 test_detached_clean_ancestor_recovers
 test_detached_unique_commit_is_stuck_untouched
 test_detached_clean_ancestor_with_diverged_local_default_is_stuck_untouched
@@ -943,3 +974,4 @@ test_non_clone_dir_never_syncs_the_enclosing_repo
 test_non_clone_dir_named_directly_never_syncs_the_enclosing_repo
 test_symlinked_clone_still_syncs
 test_clone_root_named_by_another_spelling_still_syncs
+test_firstmate_keep_branch_is_not_pruned_when_upstream_gone
