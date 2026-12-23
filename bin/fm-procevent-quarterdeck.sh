@@ -443,17 +443,19 @@ cmd_poll() {
 # read. A task with no open call is not superseded: the intake decides that one,
 # which is how an exact replay of an applied answer still reports it closed.
 superseded() {  # <key>
-  local records record
+  local records record current
   fm_quarterdeck_parse_key "$1" || return 2
   records=$(home_env "$SCRIPT_DIR/fm-fleet-snapshot.sh" --contribution-input 2>/dev/null) || return 2
   record=$(jq -c --arg id "$FM_QUARTERDECK_KEY_TASK" \
     '[.backlog.records[] | select(.id == $id and .hold_kind == "captain" and .state != "done")][0] // empty' \
     <<<"$records" 2>/dev/null) || return 2
   [ -n "$record" ] || return 1
-  # An answer or park interrupted after its resolution record raised the
-  # counter but not the stamp: still this call, so its retry finishes it.
-  ! fm_quarterdeck_same_call "$FM_QUARTERDECK_KEY_OCCURRENCE" "$FM_QUARTERDECK_KEY_STAMP" \
-    "$(fm_quarterdeck_generation "$record")"
+  # An answer or park interrupted after its resolution record keeps its item
+  # record on disk under the same stamp, so fm_quarterdeck_call_generation
+  # returns this key and lets the retry finish; a new lifecycle or an in-place
+  # replacement advances the call generation so an old answer is never applied.
+  current=$(fm_quarterdeck_call_generation "$STATE" "$record") || return 2
+  [ "$FM_QUARTERDECK_KEY_OCCURRENCE:$FM_QUARTERDECK_KEY_STAMP" != "$current" ]
 }
 
 current_item() {  # <item-json>
@@ -566,6 +568,11 @@ page() {  # <args...>
 # --response.
 RESPONSE_ID=''
 ACK_TAKES_RESPONSE=''
+page_resolve() {  # <key> [<reason>] [<by>]
+  local cli
+  cli=$(fm_quarterdeck_cli "$CONFIG") || return 1
+  fm_quarterdeck_resolve "$cli" 20 "$@"
+}
 
 page_ack() {  # <key>
   local cli
@@ -787,7 +794,7 @@ apply_answer() {  # <source-id> <sequence> <item-json>
             >/dev/null || die "cannot queue the priority notice for $task"
         fi
         record_result "$key" "released, but its queue priority could not be set ($(refusal_reason "$err")); firstmate will set it"
-        home_env "$SCRIPT_DIR/fm-quarterdeck.sh" settle "$task" "$occ" >/dev/null 2>&1 || true
+        home_env "$SCRIPT_DIR/fm-quarterdeck.sh" settle "$task" "$occ" --reason "captain released on Quarterdeck (priority pending)" --by captain >/dev/null 2>&1 || true
         return 0
       fi
       ! answer_needs_work "$action" "$answer" \
@@ -802,7 +809,7 @@ apply_answer() {  # <source-id> <sequence> <item-json>
         *) done_line='closed; your answer is recorded' ;;
       esac
       record_result "$key" "$done_line"
-      home_env "$SCRIPT_DIR/fm-quarterdeck.sh" settle "$task" "$occ" >/dev/null 2>&1 || true
+      home_env "$SCRIPT_DIR/fm-quarterdeck.sh" settle "$task" "$occ" --reason "$done_line" --by captain >/dev/null 2>&1 || true
       ;;
     *)
       reason=${outcome#*: }
@@ -828,10 +835,10 @@ apply_someday() {  # <item-json>
     printf 'Occurrence: %s\n' "$occ"
     [ -z "$answer" ] || [ "$answer" = "$SOMEDAY_ANSWER" ] || printf 'Captain note: %s\n' "$answer"
   } > "$tmp"
-  if err=$(home_env "$SCRIPT_DIR/fm-captain-hold.sh" park "$task" --decision-file "$tmp" 2>&1 >/dev/null); then
+  if err=$(home_env "$SCRIPT_DIR/fm-captain-hold.sh" park "$task" --decision-file "$tmp" --source "Quarterdeck" 2>&1 >/dev/null); then
     set_deferral "$key" deferred '' '' || true
     record_result "$key" "parked; it stays in the backlog and is not asked again"
-    home_env "$SCRIPT_DIR/fm-quarterdeck.sh" settle "$task" "$occ" >/dev/null 2>&1 || true
+    home_env "$SCRIPT_DIR/fm-quarterdeck.sh" settle "$task" "$occ" --reason "parked by captain on Quarterdeck" --by captain >/dev/null 2>&1 || true
   else
     record_failure "$item" "$(refusal_reason "$err")"
   fi
@@ -911,7 +918,7 @@ apply_notice_needs_answer() {  # <item-json>
   # Repeated delivery after conversion: never log a second miss or create a second question.
   if [ "$state" = "done" ]; then
     page_ack "$key" || true
-    page resolve "$key" || true
+    page_resolve "$key" "converted to a held question" quarterdeck || true
     rm -f -- "$(notice_retry_file "$notice")"
     return 0
   fi
@@ -965,7 +972,7 @@ apply_notice_needs_answer() {  # <item-json>
 
   # 3. Resolve the old notice only after the new question is held.
   if page_ack "$key"; then
-    if page resolve "$key"; then
+    if page_resolve "$key" "converted to a held question" quarterdeck; then
       printf 'done\n' > "$conv_file" || true
       rm -f -- "$(notice_retry_file "$notice")"
       return 0
@@ -1012,7 +1019,7 @@ apply_notice() {  # <item-json>
   fi
   if [ -n "$told" ] && page_ack "$key"; then
     record_result "$key" "$line"
-    if page resolve "$key"; then
+    if page_resolve "$key" "$line" captain; then
       rm -f -- "$file"
       return 0
     fi
