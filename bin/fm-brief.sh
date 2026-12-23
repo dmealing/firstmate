@@ -776,6 +776,10 @@ IFS= read -r -d '' SHARED_MACHINE_LOAD_RULE <<'EOF' || true
 EOF
 SHARED_MACHINE_LOAD_RULE=${SHARED_MACHINE_LOAD_RULE%$'\n'}
 
+# One shared string keeps the ship and scout out-of-scope rule identical.
+SHARED_FINDS_RULE="11. Never file a task or backlog item, and never widen this task beyond what it asks.
+   List anything else you notice, bugs included, one line each under a \`Found, not done\` heading in your PR summary (add it to the PR body yourself when something else wrote it) or your report; with neither, in \`report.md\` in this task's data directory."
+
 if [ -n "$BASE_BRANCH" ]; then
   SETUP_BASE="You are in a disposable git worktree of ${REPO:-the task repository}, at a detached HEAD on a clean copy of its base branch.
 Base branch: $BASE_BRANCH"
@@ -828,6 +832,7 @@ $SHARED_INFRA_RULE
 $SHARED_NO_CD_RULE
 9. When you delegate to a helper subagent, give it one bounded deliverable and a budget of about 150 tool calls; make any loop over a harness a script that writes a results file, and have the helper return a one-page summary.
 $SHARED_MACHINE_LOAD_RULE
+$SHARED_FINDS_RULE
 
 $WAIT_BLOCK$INBOX_SECTION
 
@@ -920,6 +925,7 @@ $SHARED_INFRA_RULE
 $SHARED_NO_CD_RULE
 9. When you delegate to a helper subagent, give it one bounded deliverable and a budget of about 150 tool calls; make any loop over a harness a script that writes a results file, and have the helper return a one-page summary.
 $SHARED_MACHINE_LOAD_RULE
+$SHARED_FINDS_RULE
 
 $WAIT_BLOCK$INBOX_SECTION
 

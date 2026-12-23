@@ -345,6 +345,108 @@ test_wrapper_ready_keeps_tasks_axi_order_when_the_reorder_fails() {
   pass "fm-tasks-axi.sh ready keeps tasks-axi's listing when the reorder fails, and reorders under a strict POSIX awk"
 }
 
+# A home the Plan copies, over a temporary store: add names the task's epic.
+test_add_names_its_plan_parent() {
+  local dir out rc
+  if ! command -v work-axi >/dev/null 2>&1 || ! command -v jq >/dev/null 2>&1; then
+    pass "skip: add parent rule needs work-axi and jq"
+    return 0
+  fi
+  dir=$(make_split plan-parent)
+  mkdir -p "$dir/deck"
+  jq -n --arg h "t=$dir/home" '{fleetHomes: [$h]}' > "$dir/deck/config.json"
+  (
+    export WORK_DB_PATH="$dir/work.sqlite" QUARTERDECK_HOME="$dir/deck"
+    work-axi home add t --role first_mate >/dev/null
+    work-axi add initiative ini --name Ini --home t >/dev/null
+    work-axi add epic ep --parent ini --name Ep --home t >/dev/null
+    parent_of() { work-axi show "$1" --json | jq -r .parent.key; }
+
+    rc=0
+    out=$(wrapper_from_code "$dir" add t0 "no place" 2>&1) || rc=$?
+    assert_equals 2 "$rc" "add with no parent must refuse"
+    assert_contains "$out" "--unsorted" "the refusal must name the choices"
+    ! grep -q 't0' "$dir/home/data/backlog.md" || fail "a refused add wrote a row"
+    rc=0
+    wrapper_from_code "$dir" add t0 "bad epic" --epic nope >/dev/null 2>&1 || rc=$?
+    assert_equals 2 "$rc" "an unknown epic must refuse"
+
+    wrapper_from_code "$dir" add t1 "fix a crash" --epic ep >/dev/null || fail "--epic add failed"
+    assert_equals ep "$(parent_of t1)" "--epic did not set the parent"
+    assert_equals feature "$(work-axi show t1 --json | jq -r .item.work_type)" "a title must not set the work type"
+    long='Require every new backlog task to name an existing epic or propose one under an "initiative"'
+    wrapper_from_code "$dir" add t7 "$long" --epic ep >/dev/null || fail "long title add failed"
+    assert_equals "$long" "$(work-axi show t7 --json | jq -r .item.name)" "a long title reached the Plan shortened"
+    wrapper_from_code "$dir" add t2 "follow up" --epic=t1 --json >/dev/null || fail "task --epic failed"
+    assert_equals ep "$(parent_of t2)" "a task --epic did not share its epic"
+    wrapper_from_code "$dir" add t3 "new area" --new-epic "New Area" --initiative ini >/dev/null \
+      || fail "--new-epic add failed"
+    assert_equals new-area "$(parent_of t3)" "--new-epic did not create the parent"
+    wrapper_from_code "$dir" add t4 "odd one" --unsorted "no area fits" >/dev/null || fail "--unsorted failed"
+    assert_equals unsorted-t "$(parent_of t4)" "--unsorted did not file under Unsorted"
+    assert_contains "$(work-axi show t4 --json)" "Unsorted: no area fits" "--unsorted lost its reason"
+    wrapper_from_code "$dir" add auth-refresh "refresh tokens" --kind scout \
+      --new-epic "Auth refresh" --initiative ini >/dev/null || fail "new epic named like its task failed"
+    assert_equals "Auth refresh" "$(work-axi show auth-refresh --json | jq -r .parent.name)" \
+      "a new epic that slugs to the task id did not take the task"
+    assert_equals research "$(work-axi show auth-refresh --json | jq -r .item.work_type)" "a scout is research"
+
+    wrapper_from_code "$dir" add q1 "which one?" --kind captain >/dev/null \
+      || fail "a captain question must need no place"
+    wrapper_from_code "$dir" add q2 "and here?" --kind=captain --epic ep >/dev/null || fail "placed question failed"
+    assert_equals ep "$(parent_of q2)" "a captain question did not take the place given"
+
+    # A key the Plan holds as something else, or for another home, stays put.
+    work-axi home add other --role first_mate >/dev/null
+    work-axi add task theirs --parent ep --name "other home" --home other >/dev/null
+    for key in new-area theirs; do
+      for place in "--unsorted why" "--epic ep" "--new-epic Fresh --initiative ini"; do
+        wrapper_from_code "$dir" rm "$key" >/dev/null 2>&1 || true
+        rc=0
+        # shellcheck disable=SC2086 # Split the place flags into words.
+        out=$(wrapper_from_code "$dir" add "$key" "taken key" $place 2>&1) || rc=$?
+        assert_equals 1 "$rc" "a taken key must fail: $key $place"
+        assert_contains "$out" "rm $key" "a taken key must say how to finish: $key $place"
+        grep -q "$key" "$dir/home/data/backlog.md" || fail "the row for $key was not kept"
+      done
+    done
+    assert_equals epic "$(work-axi show new-area --json | jq -r .item.level)" "the epic was changed"
+    assert_equals 0 "$(work-axi show new-area --json | jq '.notes | length')" "the epic took a note"
+    assert_equals ep "$(parent_of theirs)" "another home's task was moved"
+    ! work-axi show theirs-epic >/dev/null 2>&1 || fail "a failed record left an empty epic"
+
+    # The backlog copy can put a task in the Plan before the wrapper does.
+    work-axi add task h1 --parent ep --name "copied first" --home t >/dev/null
+    wrapper_from_code "$dir" add h1 "held one" --new-epic "Later" --initiative ini >/dev/null \
+      || fail "--new-epic add of a held task failed"
+    assert_equals Later "$(work-axi show h1 --json | jq -r .parent.name)" "a held task did not move to the new epic"
+    work-axi add task h2 --unsorted "copied" --name "held two" --home t >/dev/null
+    wrapper_from_code "$dir" add h2 "held two" --unsorted "still unplaced" >/dev/null \
+      || fail "--unsorted add of a held task failed"
+    assert_contains "$(work-axi show h2 --json)" "Unsorted: still unplaced" "a held task lost its reason"
+
+    mkdir -p "$dir/fakebin"
+    # shellcheck disable=SC2016 # the stub expands $1 and $2 when it runs, not here
+    printf '#!/usr/bin/env bash\n[ "$1 $2" != "add task" ] || exit 1\nexec %q "$@"\n' \
+      "$(command -v work-axi)" > "$dir/fakebin/work-axi"
+    chmod +x "$dir/fakebin/work-axi"
+    rc=0
+    out=$(PATH="$dir/fakebin:$PATH" wrapper_from_code "$dir" add t6 "late one" --unsorted "no area yet" 2>&1) || rc=$?
+    assert_equals 1 "$rc" "a failed Plan write must report failure"
+    grep -q 't6' "$dir/home/data/backlog.md" || fail "a failed Plan write lost the row"
+    eval "$(sed -n 's/^  work-axi /work-axi /p' <<<"$out")" >/dev/null || fail "the printed command failed: $out"
+    assert_equals unsorted-t "$(parent_of t6)" "the printed command did not file the task"
+    wrapper_from_code "$dir" add t1 "fix a crash" >/dev/null || fail "re-adding a row must need no flag"
+  ) || exit 1
+
+  # A home the Plan does not copy behaves as before, flags and all.
+  WORK_DB_PATH="$dir/absent.sqlite" wrapper_from_code "$dir" add t5 "plain" --epic ep >/dev/null \
+    || fail "add without a Plan store must still work"
+  pass "add names its Plan parent"
+}
+
+test_add_names_its_plan_parent
+
 test_wrapper_refuses_unhold_and_done_on_open_captain_hold() {
   local dir out rc before
   dir=$(make_split wrapper-captain-guard)
