@@ -75,7 +75,7 @@
 #   --per-script-timeout-secs N
 #                   terminate a script that runs longer than N seconds and
 #                   record it as exit 124 (0 disables, the default). The
-#                   --changed and --touched apply 2100s automatically, above the current
+#                   --changed and --touched apply 1500s automatically, above the current
 #                   slowest CI hint with margin; exceeding it becomes a bounded
 #                   failure, not proof of a hang. --max-wall-ms is checked
 #                   after the run and so cannot catch a hang on its own.
@@ -202,15 +202,14 @@ PER_SCRIPT_TIMEOUT_SECS=0
 # Bound applied automatically on the --changed and --touched paths, derived from
 # measured healthy runtimes with margin rather than picked: the slowest measured
 # script is tests/fm-watch-triage.test.sh at about 900s under CI load (the
-# committed timings file records that loaded figure). A busy machine stretches
-# runtimes further: tests/fm-pr-merge.test.sh, hinted near 590s, has exceeded
-# 1500s beside other work. 2100s leaves headroom for that and stays under the
+# committed timings file records that loaded figure). 1500s keeps every
+# measured script under the bound with headroom, and stays under the
 # 40-minute normal CI tier so a wedged script fails here,
 # with its output, before the job cap
 # cancels the lane. It is a guard, not a speed control: a HUNG script becomes a
 # bounded failure instead of an unbounded suite, which is the shape that
 # silently outruns a caller's invocation budget.
-CHANGED_DEFAULT_TIMEOUT_SECS=2100
+CHANGED_DEFAULT_TIMEOUT_SECS=1500
 
 # How many separate-runner shards the portable serial remainder splits into.
 # One owner: CI lane names carry this count and are refused when they disagree.
@@ -441,7 +440,9 @@ family_for_basename() {
       printf '%s\n' backend-dispatch
       ;;
     fm-check-unregister.test.sh|fm-park.test.sh|fm-pipeline-spend.test.sh|fm-pr-check-security.test.sh|\
-    fm-pr-follow.test.sh|fm-pr-health.test.sh|fm-pr-merge.test.sh|fm-pr-reviewers.test.sh|fm-pr-state.test.sh|\
+    fm-pr-follow.test.sh|fm-pr-health.test.sh|\
+    fm-pr-merge.test.sh|fm-pr-merge-away.test.sh|fm-pr-merge-checks.test.sh|fm-pr-merge-forges.test.sh|\
+    fm-pr-reviewers.test.sh|fm-pr-state.test.sh|\
     fm-review-diff.test.sh|fm-teardown.test.sh|fm-teardown-herdr-archive.test.sh|\
     fm-teardown-locks-slots.test.sh|fm-teardown-keep-branch.test.sh|\
     fm-x-mode.test.sh)
@@ -572,6 +573,9 @@ tests/fm-herdr-lab.test.sh
 tests/fm-lint.test.sh
 tests/fm-park.test.sh
 tests/fm-pi-primary-types.test.sh
+tests/fm-pr-merge-away.test.sh
+tests/fm-pr-merge-checks.test.sh
+tests/fm-pr-merge-forges.test.sh
 tests/fm-pr-merge.test.sh
 tests/fm-review-diff.test.sh
 tests/fm-send-popup-settle.test.sh
@@ -1606,6 +1610,12 @@ families_for_changed_path() {
       printf '%s\n' "__script__:fm-teardown-herdr-archive.test.sh"
       printf '%s\n' "__script__:fm-teardown-locks-slots.test.sh"
       printf '%s\n' "__script__:fm-teardown-keep-branch.test.sh"
+      ;;
+    bin/fm-pr-merge.sh)
+      printf '%s\n' pr-forge
+      printf '%s\n' "__script__:fm-pr-merge-away.test.sh"
+      printf '%s\n' "__script__:fm-pr-merge-checks.test.sh"
+      printf '%s\n' "__script__:fm-pr-merge-forges.test.sh"
       ;;
     bin/fm-pr-*|bin/fm-merge-local.sh|bin/fm-review-diff.sh|\
     bin/fm-x-*|bin/fm-check*|bin/fm-pipeline-spend.sh)

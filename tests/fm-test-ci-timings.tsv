@@ -6,6 +6,7 @@
 # source_runs: 48921536398 48599046822 48514733359 47676168375 47537566098
 # refreshed: 2026-12-11
 # provisional splits awaiting next CI refresh:
+#   fm-pr-merge.test.sh + fm-pr-merge-away.test.sh + fm-pr-merge-checks.test.sh + fm-pr-merge-forges.test.sh (apportioned from 588735ms)
 #   fm-teardown.test.sh + fm-teardown-herdr-archive.test.sh + fm-teardown-locks-slots.test.sh + fm-teardown-keep-branch.test.sh (apportioned from 475647ms)
 #   fm-test-run.test.sh + fm-test-run-lanes.test.sh (apportioned from 480559ms)
 path	duration_ms
@@ -220,7 +221,10 @@ tests/fm-pr-check-security.test.sh	615954
 tests/fm-pr-follow-live-e2e.test.sh	10860
 tests/fm-pr-follow.test.sh	7617
 tests/fm-pr-health.test.sh	124585
-tests/fm-pr-merge.test.sh	588735
+tests/fm-pr-merge-away.test.sh	115796
+tests/fm-pr-merge-checks.test.sh	182817
+tests/fm-pr-merge-forges.test.sh	133455
+tests/fm-pr-merge.test.sh	156667
 tests/fm-pr-reviewers.test.sh	291
 tests/fm-pr-state-live-e2e.test.sh	171
 tests/fm-pr-state.test.sh	690
