@@ -560,7 +560,7 @@ test_sweep_estate_hold_is_a_reason() {
   axi "$home" add next-unit "Next unit" --repo demo
 
   write_hold "$home" stop '["ended"]'
-  out=$(run_sweep "$home" --clear) || fail "sweep failed: $out"
+  out=$(run_clear_sweep "$home") || fail "sweep failed: $out"
   assert_equals "progressing estate-hold" "$(row_of "$out" ended)" "a worker the hold stopped is not stalled or cleared"
   assert_present "$home/state/ended.meta" "a stopped worker keeps its record for the relaunch"
   assert_equals "orphan worker-dead" "$(row_of "$out" crashed)" "a worker the hold did not stop is still reported"
@@ -1385,7 +1385,7 @@ test_recover_leaves_real_waits_and_stops_alone() {
   printf 'sleep 60\n:\n' > "$home/local-queue"
   bash "$home/local-queue" & sleeper=$!
   printf '%s bash\n' "$sleeper" > "$home/running"
-  assert_left_alone "$home" w "a worker queued for a test slot" FM_FAKE_LIVE_PANES=%91 "FM_FAKE_RUNNING_FILE=$home/running"
+  assert_left_alone "$home" w "a worker queued for a test slot" FM_FAKE_LIVE_PANES=%91 "FM_STALL_WAIT_COMMANDS=no-mistakes local-queue" "FM_FAKE_RUNNING_FILE=$home/running"
   mv "$home/local-queue" "$home/other-job"
   printf 'paused [wait=job] [at=%s]: tests running\n' "$OLD" >> "$home/state/w.status"
   age_anchors "$home" w
