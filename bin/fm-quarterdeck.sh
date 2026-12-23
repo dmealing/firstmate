@@ -362,7 +362,7 @@ publish_record() {  # <record-json>
 
 # Retire one published key and forget it. Caller holds the lock.
 retire_key() {  # <rec-file> [<reason>] [<by>]
-  local file=$1 reason=${2:-} by=${3:-} key status acknowledged show
+  local file=$1 reason=${2:-} by=${3:-} key status acknowledged show pending=0
   key=$(rec_get "$file" key)
   [ -n "$key" ] || { rm -f -- "$file"; return 0; }
   if ! show=$(axi show "$key" --json 2>&1); then
@@ -373,6 +373,9 @@ retire_key() {  # <rec-file> [<reason>] [<by>]
     esac
     return 1
   fi
+  fm_quarterdeck_answer_pending "$file" "$show" || pending=$?
+  [ "$pending" -ne 2 ] || return 1
+  [ "$pending" -ne 0 ] || [ "$by" = captain ] || return 0
   status=$(jq -r '.item.status // empty' <<<"$show" 2>/dev/null)
   acknowledged=$(jq -r '.item.acknowledged // false' <<<"$show" 2>/dev/null)
   if [ "$status" = answered ] && [ "$acknowledged" != true ]; then
@@ -451,10 +454,14 @@ retire_older_for_current() {  # <record-json> <new-key>
   for file in "$ITEMS_DIR/$id".*.rec; do
     [ -e "$file" ] || continue
     rec_name "$file" && [ "$REC_ID" = "$id" ] || continue
-    ! fm_quarterdeck_same_call "$REC_OCCURRENCE" "$REC_STAMP" "$generation" || continue
-    [ "$REC_STAMP" -lt "${generation#*:}" ] \
-      || { [ "${generation#*:}" = 0 ] && [ "$REC_OCCURRENCE" -lt "${generation%:*}" ]; } \
-      || continue
+    if fm_quarterdeck_same_call "$REC_OCCURRENCE" "$REC_STAMP" "$generation"; then
+      [ "$file" != "$new_file" ] || continue
+      fm_quarterdeck_replaced "$record" "$REC_OCCURRENCE" || continue
+    else
+      [ "$REC_STAMP" -lt "${generation#*:}" ] \
+        || { [ "${generation#*:}" = 0 ] && [ "$REC_OCCURRENCE" -lt "${generation%:*}" ]; } \
+        || continue
+    fi
     cause=$(retire_cause_from_records "$id" "$REC_OCCURRENCE") || { rc=1; continue; }
     [ -z "$cause" ] || retire_key "$file" "${cause#*$'\t'}" "${cause%%$'\t'*}" || rc=1
   done
@@ -508,7 +515,7 @@ rec_name() {  # <rec-file>
 }
 
 cmd_settle() {
-  local id='' occ='' reason='' by='' file rc=0
+  local id='' occ='' reason='' by='' file cause rc=0
   while [ "$#" -gt 0 ]; do
     case "$1" in
       --reason) [ "$#" -ge 2 ] || usage; reason=$2; shift 2 ;;
@@ -532,7 +539,13 @@ cmd_settle() {
   for file in "$ITEMS_DIR/$id".*.rec; do
     [ -e "$file" ] || continue
     rec_name "$file" && [ "$REC_ID" = "$id" ] && [ "$REC_OCCURRENCE" -le "$occ" ] || continue
-    retire_key "$file" "$reason" "$by" || rc=1
+    if [ "$REC_OCCURRENCE" -eq "$occ" ]; then
+      retire_key "$file" "$reason" "$by" || rc=1
+      continue
+    fi
+    [ -n "$ALL_RECORDS_FILE" ] || load_records || continue
+    cause=$(retire_cause_from_records "$id" "$REC_OCCURRENCE") && [ -n "$cause" ] || continue
+    retire_key "$file" "${cause#*$'\t'}" "${cause%%$'\t'*}" || rc=1
   done
   unlock_items
   [ "$rc" -eq 0 ] || die "Quarterdeck did not retire every item for $id"

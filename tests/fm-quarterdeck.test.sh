@@ -606,6 +606,8 @@ test_action_kind_and_capabilities() {
     || fail "a page command without the new answers was not sent the three it offers: $item"
   # That page refuses now, next, and drop outright, so a publish or sync that
   # sent them would fail; both must still succeed and keep the item current.
+  jq -c --arg k "fm:testhome:plug-in:1:$STAMP" 'map(select(.key != $k))' "$home/page.json" \
+    > "$home/page.json.tmp" && mv "$home/page.json.tmp" "$home/page.json"
   FAKE_QUARTERDECK_CAPS="action actions" captain "$home" hold plug-in --reason "captain must plug in the drive" \
     >/dev/null || fail "a publish to a page without the new answers failed"
   assert_contains "$(jq -r '.body' <<<"$(page_item "$home" fm:testhome:plug-in:1:$STAMP)")" "plug in the drive" \
@@ -3180,6 +3182,119 @@ test_suite_wrote_nothing_outside_temp_quarterdeck_home() {
   pass "the quarterdeck suite wrote nothing outside the temp QUARTERDECK_HOME and never reached a real CLI or server"
 }
 
+test_an_unapplied_answer_refuses_a_replacement() {
+  local home key decision before out show
+  home=$(page_home unapplied)
+  key=fm:testhome:pending:1:$STAMP
+  captain "$home" hold pending --title "Pending" --reason "Pick A or B?" --repo sample \
+    --needs decision --option A --option B --recommend A >/dev/null || fail "hold failed"
+  page_cli "$home" answer "$key" "A"
+  before=$(cat "$home/data/backlog.md")
+  out=$(captain "$home" hold pending --reason "Pick X or Y?" 2>&1) \
+    && fail "an in-place replacement dropped an unapplied answer: $out"
+  assert_contains "$out" "waiting to be applied" "the refusal did not name the waiting answer: $out"
+  assert_equals "$before" "$(cat "$home/data/backlog.md")" "the refused replacement changed the backlog"
+  assert_equals "answered" "$(item_status "$home" "$key")" "the refused replacement touched the card"
+
+  (cd "$home" && tasks-axi unhold pending) >/dev/null || fail "could not unhold"
+  before=$(cat "$home/data/backlog.md")
+  out=$(captain "$home" hold pending --reason "Pick X or Y?" --needs action 2>&1) \
+    && fail "a re-hold dropped an unapplied answer: $out"
+  assert_contains "$out" "waiting to be applied" "the re-hold refusal did not name the waiting answer: $out"
+  assert_equals "$before" "$(cat "$home/data/backlog.md")" "the refused re-hold changed the backlog"
+
+  (cd "$home" && tasks-axi hold pending --reason "Pick A or B?" --kind captain) >/dev/null || fail "could not restore the hold"
+  arm_listener "$home"
+  run_listener_once "$home" quarterdeck-testhome >/dev/null
+  show=$(tasks_in "$home" show pending --full)
+  assert_contains "$show" "state: done" "the listener did not apply the kept answer: $show"
+  assert_equals "closed" "$(item_status "$home" "$key")" "the applied answer left its card open"
+
+  key=fm:testhome:unread:1:$STAMP
+  captain "$home" hold unread --title "Unread" --reason "Pick A or B?" --repo sample \
+    --needs decision --option A --option B --recommend A >/dev/null || fail "hold failed"
+  mv "$home/fakebin/firstmate-quarterdeck" "$home/real-page"
+  printf '#!/usr/bin/env bash\nexit 1\n' > "$home/fakebin/firstmate-quarterdeck"
+  chmod +x "$home/fakebin/firstmate-quarterdeck"
+  before=$(cat "$home/data/backlog.md")
+  out=$(captain "$home" hold unread --reason "Pick X or Y?" 2>&1) \
+    && fail "a replacement went ahead with an unreadable card: $out"
+  assert_contains "$out" "could not be read" "the refusal did not say the status was unreadable: $out"
+  assert_equals "$before" "$(cat "$home/data/backlog.md")" "the refused replacement changed the backlog"
+  mv "$home/real-page" "$home/fakebin/firstmate-quarterdeck"
+
+  cat > "$home/late-answer" <<SH
+#!/usr/bin/env bash
+if [ "\${1:-}" = resolve ] || [ "\${1:-}" = show ]; then
+  if [ -e "$home/checked" ]; then
+    "$home/real-page" answer "$key" "B"
+    rm -f "$home/checked"
+  elif [ "\$1" = show ] && [ ! -e "$home/answered-late" ]; then
+    : > "$home/checked"; : > "$home/answered-late"
+  fi
+fi
+exec "$home/real-page" "\$@"
+SH
+  mv "$home/fakebin/firstmate-quarterdeck" "$home/real-page"
+  mv "$home/late-answer" "$home/fakebin/firstmate-quarterdeck"
+  chmod +x "$home/fakebin/firstmate-quarterdeck"
+  captain "$home" hold unread --reason "Pick X or Y?" >/dev/null || fail "replacement failed"
+  quarterdeck "$home" sync || fail "sync failed"
+  assert_equals "answered" "$(item_status "$home" "$key")" "a late answer was closed by the replacement"
+  [ -e "$home/state/quarterdeck/items/unread.1.$STAMP.rec" ] || fail "a late answer lost its record"
+  assert_equals "false" "$(jq -r '.acknowledged' <<<"$(page_item "$home" "$key")")" "a late answer was acknowledged"
+  pass "a question is not replaced over an answer the captain already gave"
+}
+
+test_a_failed_settle_never_reuses_a_replaced_card() {
+  local home first second item
+  home=$(page_home failed-settle)
+  first=fm:testhome:swap:1:$STAMP
+  second=fm:testhome:swap:2:$STAMP
+  FAKE_QUARTERDECK_CAPS="resolve-reason" captain "$home" hold swap --title "Swap" --reason "Pick A or B?" \
+    --repo sample --needs decision --option A --option B --recommend A >/dev/null || fail "hold failed"
+  mv "$home/fakebin/firstmate-quarterdeck" "$home/real-page"
+  cat > "$home/fakebin/firstmate-quarterdeck" <<SH
+#!/usr/bin/env bash
+[ "\${1:-}" != resolve ] || [ "\${2:-}" = --help ] || exit 1
+exec "$home/real-page" "\$@"
+SH
+  chmod +x "$home/fakebin/firstmate-quarterdeck"
+  FAKE_QUARTERDECK_CAPS="resolve-reason" captain "$home" hold swap --reason "Pick X or Y?" >/dev/null 2>&1 \
+    || fail "replacement hold failed"
+  assert_contains "$(jq -r '.body' <<<"$(page_item "$home" "$first")")" "Pick A or B?" \
+    "the new question was published on the old key"
+  assert_contains "$(jq -r '.body' <<<"$(page_item "$home" "$second")")" "Pick X or Y?" \
+    "the new question did not get the next key"
+  mv "$home/real-page" "$home/fakebin/firstmate-quarterdeck"
+  FAKE_QUARTERDECK_CAPS="resolve-reason" quarterdeck "$home" sync || fail "sync failed"
+  item=$(page_item "$home" "$first")
+  assert_equals "closed" "$(jq -r '.status' <<<"$item")" "sync did not retire the replaced card: $item"
+  assert_equals "firstmate" "$(jq -r '.closedBy' <<<"$item")" "the replaced card lost its closer: $item"
+  assert_equals "open" "$(item_status "$home" "$second")" "sync closed the new card"
+  pass "a card recorded as replaced is never reused and sync retires it with its cause"
+}
+
+test_settle_never_credits_an_older_card_to_the_captain() {
+  local home first item
+  home=$(page_home older-cause)
+  first=fm:testhome:older:1:$STAMP
+  FAKE_QUARTERDECK_CAPS="resolve-reason" captain "$home" hold older --title "Older" --reason "Pick A or B?" \
+    --repo sample --needs decision --option A --option B --recommend A >/dev/null || fail "hold failed"
+  cp "$home/state/quarterdeck/items/older.1.$STAMP.rec" "$home/saved.rec"
+  FAKE_QUARTERDECK_CAPS="resolve-reason" captain "$home" hold older --reason "Pick X or Y?" >/dev/null \
+    || fail "replacement hold failed"
+  jq -c --arg k "$first" 'map(if .key == $k then .status = "open" | del(.closeReason, .closedBy) else . end)' \
+    "$home/page.json" > "$home/page.json.tmp" && mv "$home/page.json.tmp" "$home/page.json"
+  cp "$home/saved.rec" "$home/state/quarterdeck/items/older.1.$STAMP.rec"
+  FAKE_QUARTERDECK_CAPS="resolve-reason" quarterdeck "$home" settle older 2 --reason "captain answered" --by captain \
+    || fail "settle failed"
+  item=$(page_item "$home" "$first")
+  assert_equals "firstmate" "$(jq -r '.closedBy' <<<"$item")" "an older card was credited to the captain: $item"
+  assert_contains "$(jq -r '.closeReason' <<<"$item")" "Replaced question" "the older card lost its own cause: $item"
+  pass "settle closes an older card only under its own recorded cause"
+}
+
 test_flag_absent_touches_nothing
 test_hold_publishes_an_item_with_context
 test_documents_reach_the_page_and_stay
@@ -3372,6 +3487,9 @@ SH
 
 test_retire_passes_reason_and_by_when_supported_and_falls_back_otherwise
 test_only_a_resolution_for_this_question_closes_its_card
+test_an_unapplied_answer_refuses_a_replacement
+test_a_failed_settle_never_reuses_a_replaced_card
+test_settle_never_credits_an_older_card_to_the_captain
 test_failed_rehold_leaves_kept_card_open_with_no_record
 test_repeated_hold_question_change_records_replacement_and_identical_is_noop
 test_suite_wrote_nothing_outside_temp_quarterdeck_home

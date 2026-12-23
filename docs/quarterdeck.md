@@ -101,6 +101,8 @@ It lists this home's Quarterdeck keys once, publishes every open captain call wh
 An item with no recorded resolution, such as one whose task was closed or unheld outside the hold tool, stays up and raises one `check: card-unrecorded <id>` notification that says how to record one.
 Holding a task with an older kept card again through `bin/fm-captain-hold.sh hold` first records a reconcile for the old question, naming its replacement and the acting supervisor, then closes the older card with that cause and publishes the new card, so only the new card stays open and an answer typed on the old card is never applied to the new question.
 If that record cannot be written, the hold fails and the old card stays up.
+A hold that would replace a question also fails, changing nothing, while the captain's answer on that task's card is not yet applied or the card status cannot be read.
+An answer that arrives after that check keeps its card up until the listener has handled it.
 A failure to reach Quarterdeck is reported and never changes the backlog; the next sync retries it.
 Per-key records live under `state/quarterdeck/items/`; any legacy records under `state/attention/items/` are moved there automatically under lock.
 

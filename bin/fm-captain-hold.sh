@@ -1856,6 +1856,22 @@ refuse_unattached_pictures() {  # <pictures> <documents-json-or-empty> <kept-doc
 If you mean only the name and not the picture, reword the question without the file name."
 }
 
+# Refuse to replace a question while the captain's answer to it is unapplied.
+refuse_unapplied_answer() {  # <task-id>
+  local rc=0
+  quarterdeck_enabled || return 0
+  # shellcheck disable=SC1091 # Linted on their own; sourced in a subshell so non-Quarterdeck calls skip them.
+  ( . "$SCRIPT_DIR/fm-quarterdeck-lib.sh"
+    . "$SCRIPT_DIR/fm-timeout-lib.sh"
+    fm_quarterdeck_task_answers "$STATE" "$CONFIG" \
+      "${FM_QUARTERDECK_CLI_TIMEOUT:-${FM_ATTENTION_CLI_TIMEOUT:-20}}" "$1" ) || rc=$?
+  case "$rc" in
+    0) return 0 ;;
+    1) fail "the captain's answer on task $1 is waiting to be applied; nothing was changed. Let the listener apply it first. If the task is no longer held, restore the old question with bin/fm-tasks-axi.sh hold $1 --reason \"<old question>\" --kind captain" ;;
+    *) fail "the card status for task $1 could not be read; nothing was changed. Retry when the Quarterdeck command answers" ;;
+  esac
+}
+
 # Refuse a second open question from <origin>, naming the first.
 refuse_same_origin() {  # <origin-identity> <task-id>
   local records other task key=''
@@ -2035,6 +2051,9 @@ $(local_pictures "$(sed -n 's/^Recommendation: //p' <<<"$header")")"
       refuse_new_hold_shape "$id" "$needs" "$options_given" "$options_json" "$recommend"
       refuse_unattached_data_paths "$id" "$all_text" "$documents_json" ''
     fi
+    if [ "$preserve_hold_set" = 0 ] || [ "$existing_reason" != "$reason" ]; then
+      refuse_unapplied_answer "$id"
+    fi
     if [ -n "$title" ]; then
       existing_title=$(show_field_value "$show" title)
       [ "$existing_title" = "$title" ] || fail "existing task $id has a different title"
@@ -2049,6 +2068,7 @@ $(local_pictures "$(sed -n 's/^Recommendation: //p' <<<"$header")")"
       refuse_new_hold_shape "$id" "$needs" "$options_given" "$options_json" "$recommend"
       refuse_unattached_data_paths "$id" "$all_text" "$documents_json" ''
     fi
+    refuse_unapplied_answer "$id"
     [ -n "$title" ] || fail "--title is required to create task $id"
     validate_one_line title "$title"
     if [ -z "$repo" ] && [ -n "$origin" ] && [ -f "$STATE/$origin.meta" ]; then

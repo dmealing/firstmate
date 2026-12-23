@@ -72,7 +72,22 @@
 #       the same task under the same non-zero hold-set stamp, that item's
 #       generation. `answer` and `park` write their resolution record before
 #       the task leaves the captain hold, so an interrupted one raises the
-#       counter while the stamp, and so the call, stay the same.
+#       counter while the stamp, and so the call, stay the same. An item whose
+#       occurrence records a replaced question is never reused.
+#
+#   fm_quarterdeck_replaced <record-json> <occurrence>
+#       0 when the record's resolution for <occurrence> is the reconcile
+#       bin/fm-captain-hold.sh writes for a replaced question, 1 else.
+#
+#   fm_quarterdeck_answer_pending <rec-file> <show-json>
+#       0 when the shown item holds a captain answer this home has not applied
+#       (answered and unacknowledged, or deferred for a retry), 1 when it does
+#       not, 2 when the status cannot be read.
+#
+#   fm_quarterdeck_task_answers <state> <config-dir> <seconds> <task-id>
+#       0 when none of the task's items holds a pending answer, 1 when one
+#       does, 2 when an item's status cannot be read. The caller must have
+#       sourced bin/fm-timeout-lib.sh.
 #
 #   fm_quarterdeck_same_call <occurrence> <stamp> <generation>
 #       0 when an item keyed <occurrence>:<stamp> is for the call <generation>
@@ -325,11 +340,55 @@ fm_quarterdeck_call_generation() {  # <state> <record-json>
       if [ -z "$best" ] || [ "$occ" -gt "$best" ]; then best=$occ; fi
     done
   fi
-  if [ -n "$best" ]; then
+  if [ -n "$best" ] && ! fm_quarterdeck_replaced "$2" "$best"; then
     printf '%s:%s\n' "$best" "$stamp"
   else
     printf '%s\n' "$generation"
   fi
+}
+
+fm_quarterdeck_replaced() {  # <record-json> <occurrence>
+  jq -e --argjson occurrence "$2" '
+    [.body_lines[]?] as $lines
+    | [range(0; $lines | length)
+        | select($lines[.] | test("^Resolution recorded by fm-(captain|decision)-hold\\.$"))] as $starts
+    | (($starts | length) - $occurrence) as $idx
+    | $idx >= 0
+      and ($lines[$starts[$idx] : ($starts[$idx + 1] // ($lines | length))] as $blk
+        | any($blk[]; . == "Resolution mode: reconciled")
+          and any(range(0; $blk | length); $blk[.] == "Reconciliation evidence:"
+            and ($blk[. + 1] // "" | test("^Replaced (by a new captain question on this task|question \\()"))))
+  ' <<<"$1" >/dev/null
+}
+
+fm_quarterdeck_answer_pending() {  # <rec-file> <show-json>
+  local state
+  state=$(jq -r '.item | select(.status != null) | "\(.status) \(.acknowledged // false)"' <<<"$2" 2>/dev/null) || return 2
+  case "$state" in
+    '') return 2 ;;
+    'answered true') [ -n "$(fm_quarterdeck_rec_get "$1" deferred)" ] ;;
+    'answered '*) return 0 ;;
+    *) return 1 ;;
+  esac
+}
+
+fm_quarterdeck_task_answers() {  # <state> <config-dir> <seconds> <task-id>
+  local file key cli show rc
+  for file in "$(fm_quarterdeck_items_dir "$1")/$4".*.rec "$1/attention/items/$4".*.rec; do
+    [ -e "$file" ] || continue
+    key=$(fm_quarterdeck_rec_get "$file" key)
+    fm_quarterdeck_parse_key "$key" && [ "$FM_QUARTERDECK_KEY_TASK" = "$4" ] || continue
+    cli=$(fm_quarterdeck_cli "$2") || return 2
+    if ! show=$(fm_run_timed "$3" "$cli" show "$key" --json 2>&1); then
+      case "$show" in *"no item with key"*) continue ;; esac
+      return 2
+    fi
+    rc=0
+    fm_quarterdeck_answer_pending "$file" "$show" || rc=$?
+    [ "$rc" -ne 0 ] || return 1
+    [ "$rc" -eq 1 ] || return 2
+  done
+  return 0
 }
 
 fm_quarterdeck_same_call() {  # <occurrence> <stamp> <generation>
