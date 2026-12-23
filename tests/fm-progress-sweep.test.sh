@@ -547,6 +547,35 @@ test_sweep_queued_idea_waits_for_approval() {
   pass "sweep: a queued idea waits for approval until the Plan allows its start"
 }
 
+write_hold() {  # <home> <mode> <stopped-json>
+  printf '{"schema":"fm-estate-hold.v1","mode":"%s","actor":"captain","set_at":"2026-12-22T18:00:00Z","set_at_epoch":1797962400,"reason":null,"stopped_workers":%s,"stopped_validations":[]}\n' \
+    "$2" "$3" > "$1/state/estate-hold.json"
+}
+
+test_sweep_estate_hold_is_a_reason() {
+  local home out
+  home=$(make_home pred-estate-hold)
+  add_inflight "$home" ended %61 "paused [at=$OLD]: waiting for another change"
+  add_inflight "$home" crashed %62 "working [at=$OLD]: building"
+  axi "$home" add next-unit "Next unit" --repo demo
+
+  write_hold "$home" stop '["ended"]'
+  out=$(run_sweep "$home" --clear) || fail "sweep failed: $out"
+  assert_equals "progressing estate-hold" "$(row_of "$out" ended)" "a worker the hold stopped is not stalled or cleared"
+  assert_present "$home/state/ended.meta" "a stopped worker keeps its record for the relaunch"
+  assert_equals "orphan worker-dead" "$(row_of "$out" crashed)" "a worker the hold did not stop is still reported"
+  assert_equals "progressing estate-hold" "$(row_of "$out" next-unit)" "queued work waits while the home is on hold"
+
+  write_hold "$home" finish '[]'
+  out=$(run_sweep "$home")
+  assert_equals "progressing estate-hold" "$(row_of "$out" next-unit)" "a finish hold also starts no queued work"
+
+  printf 'not json\n' > "$home/state/estate-hold.json"
+  out=$(run_sweep "$home")
+  assert_equals "orphan queued-ready" "$(row_of "$out" next-unit)" "an unreadable hold record is reported, not masked"
+  pass "sweep: an estate hold is a reason for queued work and for the workers it stopped"
+}
+
 test_sweep_without_a_readable_plan_is_unchanged() {
   local home out
   home=$(make_home pred-noplan)
@@ -1352,12 +1381,12 @@ test_recover_leaves_real_waits_and_stops_alone() {
   assert_left_alone "$home" w "an unreadable session" FM_FAKE_INVENTORY_DOWN=1
   assert_left_alone "$home" w "recovery turned off" FM_STALL_SECS=0
 
-  # A queue client: a real process whose script is named heavy-test-slot.
-  printf 'sleep 60\n:\n' > "$home/heavy-test-slot"
-  bash "$home/heavy-test-slot" & sleeper=$!
+  # A queue client: a real process whose script is named local-queue.
+  printf 'sleep 60\n:\n' > "$home/local-queue"
+  bash "$home/local-queue" & sleeper=$!
   printf '%s bash\n' "$sleeper" > "$home/running"
   assert_left_alone "$home" w "a worker queued for a test slot" FM_FAKE_LIVE_PANES=%91 "FM_FAKE_RUNNING_FILE=$home/running"
-  mv "$home/heavy-test-slot" "$home/other-job"
+  mv "$home/local-queue" "$home/other-job"
   printf 'paused [wait=job] [at=%s]: tests running\n' "$OLD" >> "$home/state/w.status"
   age_anchors "$home" w
   assert_left_alone "$home" w "a job wait whose process is alive" FM_FAKE_LIVE_PANES=%91 "FM_FAKE_RUNNING_FILE=$home/running"
@@ -1432,6 +1461,7 @@ fm_test_run \
   test_sweep_large_backlog_is_bounded \
   test_sweep_queued_and_out_of_scope_rows \
   test_sweep_queued_idea_waits_for_approval \
+  test_sweep_estate_hold_is_a_reason \
   test_sweep_without_a_readable_plan_is_unchanged \
   test_sweep_ignores_ready_public_followups \
   test_sweep_unquotes_numeric_and_boolean_ids \

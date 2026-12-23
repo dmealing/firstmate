@@ -13,7 +13,7 @@ Start with the directory layout, then use the setting reference for the behavior
 | Launching a primary session or using a built-in skill | [Requirements](#requirements) and [built-in skills](#built-in-skills) |
 | Backlog, preferences, and memory | [Backlog backend](#backlog-backend-taskstoml--configbacklog-backend), [captain preferences](#captain-preferences-datacaptainmd--datacaptain-sharedmd), [external memory tiers](#external-memory-tiers-memory-layering-section), [record export](#record-export-configrecord-export-root), [local worker run log](#local-worker-run-log), [startup memory budget](#startup-memory-budget-configstartup-memory-budget), [stow guard](#stow-guard-configstow-guard), and [notes audit](#notes-audit-confignotes-auditjson) |
 | Supervision and presentation | [Pi supervision branch](#pi-supervision-branch), [supervisor session marker](#supervisor-session-marker-fm_supervisor_session), [supervision host](#supervision-host-configsupervision-host), [Codex native Stop park](#codex-native-stop-park-configcodex-stop-park), [away standing-order dispatch](#away-standing-order-dispatch-configaway-standing-dispatch), [warm-cache compaction](#warm-cache-compaction-configwarm-compact), [freshness gate](#freshness-gate-configfm-ask-freshness), and [Calm preference](#calm-preference-configcalm) |
-| Persistent secondmates | [Secondmate routes](#secondmate-routes-datasecondmatesmd) and [Claude lean secondmate profile](#claude-lean-secondmate-profile-configclaude-secondmate-lean) |
+| Persistent secondmates | [Secondmate routes](#secondmate-routes-datasecondmatesmd), [secondmate estate hold](#secondmate-estate-hold-stateestate-holdjson), and [Claude lean secondmate profile](#claude-lean-secondmate-profile-configclaude-secondmate-lean) |
 | Review bots on owned GitHub pull requests | [Contribution review bots](#contribution-review-bots-configcontribution-review-bots) |
 | Stopping idle workers and secondmates to free memory | [Idle session exit](#idle-session-exit-configidle-exit) |
 | Replies on GitHub issues the home opened | Enable [`config/contribution-issue-replies`](#issue-replies-configcontribution-issue-replies) only if you accept the prompt injection risk of letting anyone, including untrusted non-maintainers, wake the agent with a reply. |
@@ -214,6 +214,7 @@ Each effective `FM_HOME` contains private operational directories.
 - Private secondmate config-reread generations with their retry and quarantine state.
 - Per-task steering-inbox records under `state/<id>.inbox/` (`bin/fm-task-inbox-lib.sh`).
 - Parent-owned secondmate pending-reply records under `state/pending-replies/` (`bin/fm-pending-reply-lib.sh`).
+- Optional per-secondmate estate hold record at `state/estate-hold.json` (`bin/fm-estate-hold-lib.sh`).
 
 `config/` holds local gitignored operating choices, including explicit extension bindings under `config/extensions.d/`.
 
@@ -2013,6 +2014,29 @@ This does not relax protection for any other untracked file.
 An existing linked-worktree home that predates this rule advances through its marker-only state during its next bootstrap or spawn local sync, after which Git ignores the marker normally.
 
 A local standalone-clone home cannot receive a primary-local commit through that no-fetch sync, so it receives the rule through `/updatefirstmate` instead.
+
+## Secondmate estate hold (state/estate-hold.json)
+
+A local secondmate home can be placed on hold and later resumed through [`bin/fm-estate-hold.sh`](../bin/fm-estate-hold.sh).
+The hold record lives inside the secondmate's own home at `state/estate-hold.json` (schema `fm-estate-hold.v1`; [`bin/fm-estate-hold-lib.sh`](../bin/fm-estate-hold-lib.sh) owns its exact format and read/write contract), so the mate's own scripts read it without asking another home.
+Because it lives under gitignored `state/`, the hold survives session restarts and `/updatefirstmate`.
+When the file is absent, the mate is not on hold and behaves identically to a home without one; an unreadable, symlinked, or malformed file fails closed and refuses spawns and relaunches until repaired or removed.
+
+The record stores `mode` (`finish` or `stop`), `actor`, `set_at` (UTC ISO-8601), `set_at_epoch`, optional `reason`, `stopped_workers` (the task ids stopped by `stop` mode), and `stopped_validations` (the `{task, run_id}` validation runs aborted by `stop` mode).
+
+- **`finish` (default):** `bin/fm-spawn.sh` defers every new ship or scout spawn in that home with one `deferred:` line and exit 75, leaving the backlog item queued, while running workers, their validation runs, merges, and relaunches continue undisturbed.
+- **`stop`:** `bin/fm-spawn.sh` and `bin/fm-control.sh relaunch` defer new ship/scout spawns and relaunches with exit 75, and `bin/fm-estate-hold.sh hold --mode stop` waits for spawns already in flight (up to `FM_ESTATE_HOLD_SPAWN_WAIT` seconds, default 300), exits each ship or scout worker through `bin/fm-control.sh <task> exit`, and then aborts any active or parked `no-mistakes` validation run owned by that worker's worktree and branch by verified run id (`bin/fm-nm-run-lib.sh`) and confirms it stopped.
+  Even when `fm-control.sh exit` fails for a worker, stop still aborts that worker's own validation run while still reporting the worker as failed and exiting non-zero.
+  Only `no-mistakes axi abort --run <id>` is used: nothing is torn down, deleted, forced, reset, discarded, or stashed, so commits, uncommitted changes, task records, and preserved pipeline commits remain recoverable.
+  Each stopped worker and aborted validation run is persisted to the hold record immediately.
+  An active run on the worker's branch that cannot be attributed to its worktree is not aborted and counts as a failure.
+  Any worker, in-flight spawn, or validation run that cannot be stopped or whose state cannot be read is reported by name (and run id when known), the hold remains in place, and the command exits non-zero.
+  Repeating `hold --mode stop` runs over the full ship/scout task list (retrying unreadable endpoints and still-active validations without lifting the hold) and prints `unchanged` only when nothing was stopped and nothing failed.
+
+In both modes, the secondmate's own session stays running so it can still be talked to.
+`bin/fm-estate-hold.sh resume` removes the record and lists the workers and validation runs that `stop` ended without relaunching them automatically, noting that relaunched workers with aborted validations may need `no-mistakes axi sync --recover` before continuing.
+The mate sees an active hold in its session-start digest (`bin/fm-session-start.sh`), and external dashboards read it alongside the running worker count through `bin/fm-fleet-read.sh hold` ([fleet reads](fleet-reads.md#hold)) or `bin/fm-estate-hold.sh status`.
+Remote secondmates on another host are refused with a clear message on `hold`, `resume`, and single-mate `status`.
 
 ## Harness support
 
@@ -4562,7 +4586,7 @@ FM_PROGRESS_SWEEP_TIMEOUT_SECS=20   # seconds bounding the whole heartbeat progr
 FM_PROGRESS_GRACE_SECS=600   # seconds after the newest status-log, task-record, or steering-inbox write during which an In-flight item counts as progressing (grace) to bin/fm-progress-sweep.sh
 FM_STALL_SECS=$FM_BUSY_TURN_MAX_SECS   # seconds without progress before a live worker counts as stalled ("Stalled workers" above); 0 turns stall recovery off
 FM_STALL_ACTION_SECS=900   # seconds bounding one automatic relaunch of a stalled worker
-FM_STALL_WAIT_COMMANDS="heavy-test-slot no-mistakes fm-validation-admit.sh"   # command names that may wait without using CPU; a live worker running one is not stalled
+FM_STALL_WAIT_COMMANDS="no-mistakes fm-validation-admit.sh"   # command names that may wait without using CPU; a live worker running one is not stalled; add a machine-local queue client here (config/watch.env)
 FM_INACTIVE_RECONCILE_SECS=900  # 60..1800-second watcher cadence and inactivity threshold; locked session start also requests an immediate scan in the deferred worker
 FM_INACTIVE_RECONCILE_BUDGET_SECS=10  # 1..30-second scan deadline; wedged-scan kill backstop follows one second later
 FM_CHECK_INTERVAL=300   # seconds between slow checks (authenticated merge polls, custom checks, or Relay dispatch)

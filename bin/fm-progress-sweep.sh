@@ -42,6 +42,9 @@
 #     inbox, which bound the grace window.
 #
 # Typed reasons an In-flight row is progressing, checked in this order:
+#   estate-hold     this home's stop hold (bin/fm-estate-hold-lib.sh) ended the
+#                   worker and keeps its record for a relaunch after resume, so
+#                   `--clear` leaves it alone too
 #   blocked-by      an open blocked-by edge on an open item
 #   hold-<kind>     an active backlog hold (hold-captain for a captain hold;
 #                   hold-parked/external/load/future while a live worker or
@@ -102,8 +105,10 @@
 #   stopped-<verb>  bin/fm-crew-state.sh reports the worker parked, blocked,
 #                   or failed
 # A Queued row that `tasks-axi ready` lists (unblocked, unheld, no active date
-# gate) is progressing while the Plan refuses its start, or else only while
-# capacity is genuinely full:
+# gate) is progressing while this home is on hold, while the Plan refuses its
+# start, or else only while capacity is genuinely full:
+#   estate-hold            a valid hold record defers every new start; an
+#                          unreadable record never counts as a hold
 #   waiting-approval       the start check bin/fm-spawn.sh runs
 #                          (bin/fm-plan-start-lib.sh) refuses it, so it waits
 #                          for the captain's approval. When the Plan cannot
@@ -215,7 +220,7 @@ DEFER_REFUSAL_MARK=0
 RECOVER=
 STALL_SECS=${FM_STALL_SECS:-${FM_BUSY_TURN_MAX_SECS:-3600}}
 case "$STALL_SECS" in ''|*[!0-9]*) STALL_SECS=3600 ;; esac
-STALL_WAIT_COMMANDS=${FM_STALL_WAIT_COMMANDS-heavy-test-slot no-mistakes fm-validation-admit.sh}
+STALL_WAIT_COMMANDS=${FM_STALL_WAIT_COMMANDS-no-mistakes fm-validation-admit.sh}
 STALL_ACTION_SECS=${FM_STALL_ACTION_SECS:-900}
 case "$STALL_ACTION_SECS" in ''|*[!0-9]*|0) STALL_ACTION_SECS=900 ;; esac
 CONTROL_BIN="${FM_STALL_CONTROL_BIN:-$SCRIPT_DIR/fm-control.sh}"
@@ -261,6 +266,8 @@ done
 . "$SCRIPT_DIR/fm-plan-start-lib.sh"
 # Shorter than a spawn's bound: the heartbeat bounds the whole sweep.
 FM_PLAN_START_TIMEOUT=5
+# shellcheck source=bin/fm-estate-hold-lib.sh
+. "$SCRIPT_DIR/fm-estate-hold-lib.sh"
 # shellcheck source=bin/fm-control-lib.sh
 . "$SCRIPT_DIR/fm-control-lib.sh"
 # shellcheck source=bin/fm-busy-lib.sh
@@ -1017,6 +1024,16 @@ if ! ready_out=$(tasks_axi ready 2>&1); then
   exit 1
 fi
 
+estate_held=0
+fm_estate_hold_read "$STATE" && estate_held=1
+
+# 0 when this home's stop hold ended the worker, which resume may relaunch.
+estate_hold_stopped() {  # <id>
+  [ "$estate_held" -eq 1 ] && [ "$FM_ESTATE_HOLD_MODE" = stop ] || return 1
+  case $'\n'"$FM_ESTATE_HOLD_STOPPED_LIST"$'\n' in *$'\n'"$1"$'\n'*) return 0 ;; esac
+  return 1
+}
+
 # --- In flight ----------------------------------------------------------------
 SEEN_META_IDS=$'\n'
 while IFS=$'\t' read -r id kind _repo blocked held hold_kind hold_until; do
@@ -1045,6 +1062,7 @@ while IFS=$'\t' read -r id kind _repo blocked held hold_kind hold_until; do
       continue
     fi
   fi
+  if estate_hold_stopped "$id"; then emit progressing "$id" estate-hold; continue; fi
   if [ "$blocked" = yes ]; then emit progressing "$id" blocked-by; continue; fi
   if [ "$held" = yes ]; then
     if [ "$hold_kind" != captain ] && [ -f "$meta" ] \
@@ -1181,6 +1199,7 @@ for meta in "$STATE"/*.meta; do
     fi
     continue
   fi
+  if estate_hold_stopped "$id"; then emit progressing "$id" estate-hold; continue; fi
   [ "$(newest_anchor_age "$id")" -ge "$GRACE" ] || continue
   liveness=$(session_liveness "$meta")
   if [ "$liveness" = unreadable ]; then
@@ -1268,6 +1287,7 @@ plan_unavailable=0
 while IFS=$'\t' read -r id kind repo _title; do
   [ -n "$id" ] || continue
   [ "$kind" != secondmate ] || continue
+  if [ "$estate_held" -eq 1 ]; then emit progressing "$id" estate-hold; continue; fi
   if [ "$plan_unavailable" -eq 0 ]; then
     if ! FM_PLAN_START_NO_RECORD=1 fm_plan_start_check "$HOME_DIR" "$DATA" "$STATE" "$id" </dev/null; then
       emit progressing "$id" waiting-approval
