@@ -95,6 +95,11 @@
 #     endpoint.agent_alive is populated for local secondmates only, where it is
 #     useful return-channel supervision data; remote secondmates use "unknown"
 #     without a probe, and other tasks use "not_checked".
+#     stall is null, or {phase,reason,since,restarted_at,outcome} from the
+#     task's state/<id>.stall record, epochs as numbers and an absent field
+#     null. bin/fm-progress-sweep.sh owns the record and its values; phase
+#     "stalled" is a worker that automatic recovery could not get moving, and
+#     its unconfirmed "watching" phase is published as null.
 #   scout_reports[]: present data/<id>/report.md pointers.
 #   main_inventory: {valid,reason,orphan_in_flight[],unstructured_current_count} -
 #     main-home current-inventory checks shared with secondmate_home_summary_json
@@ -701,6 +706,16 @@ snapshot_task_generation_is_current() {  # <captured-meta> <id>
   fi
 }
 
+# One task's stall record (bin/fm-progress-sweep.sh), or null.
+stall_json() {  # <id>
+  local file="$STATE/$1.stall"
+  if [ ! -f "$file" ] || [ -L "$file" ]; then printf 'null\n'; return 0; fi
+  jq -Rn '[inputs | capture("^(?<key>[a-z_]+)=(?<value>.*)$")] | from_entries
+    | if (.phase // "watching") == "watching" then null else
+        {phase,reason,since:(.since | tonumber? // null),
+         restarted_at:(.restarted_at | tonumber? // null),outcome} end' "$file" 2>/dev/null || printf 'null\n'
+}
+
 prefetch_task_observations() {  # <meta> <id>
   local meta=$1 id=$2 remote_host current_file endpoint_file current_pid='' current_rc=0
   local status_log status_capture report_path report_capture open_file pinned_meta_copy='' observed_meta=$1
@@ -1035,6 +1050,7 @@ task_json_row() {  # <captured-meta> <id>
     --argjson pending_decision "$(bool_json "$pending_decision")" \
     --argjson blocked_event "$(bool_json "$blocked_event")" \
     --argjson report_present "$(bool_json "$report_present")" \
+    --argjson stall "$(stall_json "$id")" \
     '{
       id:$id,
       kind:$kind,
@@ -1060,6 +1076,7 @@ task_json_row() {  # <captured-meta> <id>
                 elif $agent_alive == "alive" or $agent_alive == "dead" then $agent_alive
                 else "unknown" end),
         observed_at:$observed_at,freshness:"fresh"},
+      stall:$stall,
       pr:{url:($pr | if . == "" then null else . end),source:$pr_source,head:($pr_head | if . == "" then null else . end)},
       hints:{
         pending_decision:$pending_decision,
@@ -1294,7 +1311,7 @@ secondmate_home_summary_json() {  # <backlog-json-file> <tasks-json-file>
              + (map(select(.captain_actionable == true)) | newest_filed_first))
           | .[:$queued_n]),
         landed:(if $landed_n == 0 then $landed_all else $landed_all[:$landed_n] end),
-        endpoints:([$tasks[] | {id,state:.current_state.state,source:.current_state.source,
+        endpoints:([$tasks[] | {id,state:.current_state.state,source:.current_state.source,stall,
           endpoint:(.endpoint + {target:((.endpoint.target // null) | if . == null then null else trunc(240) end)})}][:$child_n]),
         counts:{
           active_children:($active_all | length),
