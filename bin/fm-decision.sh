@@ -48,7 +48,7 @@
 #   no reply yet, a routing line with --more-coming marks the answer owed, and a
 #   reply that already stands is left alone, so the recheck raises the note
 #   again until words for the captain arrive. A failed handling's words are no
-#   more an answer than none are: they are published as the same owed stub, and
+#   more an answer than none are: they are published with --more-coming, and
 #   the note stays owed until a decision that is not failed carries words for
 #   the captain. A reply the decision published itself stands, and a
 #   --more-coming stub is settled by publishing the decision's words over it.
@@ -505,7 +505,7 @@ answer_notes() {
   local id error captain more=()
   captain=$(outcome .captain)
   # A failed handling's words are no more an answer than none are: they go out
-  # as the same owed stub, never as a settled reply.
+  # with --more-coming, never as a settled reply.
   [ "$VERDICT" = failed ] && more=(--more-coming)
   while IFS= read -r id; do
     note_file "$id" >/dev/null || continue
@@ -513,8 +513,7 @@ answer_notes() {
     # reply. A decision without them never settles it: a routing line with
     # --more-coming marks the answer owed when the note has no reply yet, and a
     # reply that already stands is left alone; either way the recheck raises the
-    # note again until words for the captain arrive. A failed handling's words
-    # are no more an answer than none: they go out as the same owed stub.
+    # note again until words for the captain arrive.
     if [ -n "$captain" ]; then
       if [ ! -f "$STATE/inbox/.replies/$id" ] || [ -f "$STATE/inbox/.replies/$id.owed" ]; then
         error=$(printf '%s\n' "$captain" | "$SCRIPT_DIR/fm-inbox.sh" reply "${more[@]+"${more[@]}"}" "$id" - 2>&1 >/dev/null) \
