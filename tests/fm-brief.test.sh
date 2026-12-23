@@ -1779,7 +1779,7 @@ test_closes_is_rendered_only_when_set() {
   # shellcheck disable=SC2016  # literal backticks in rendered prose must stay unexpanded
   assert_grep 'with a plain `Closes #8504` line in its body' "$brief" \
     "the skipped-gate PR has no closing reference"
-  ! grep -v 'verdict: skip`: skip the gate run' "$brief" | grep -q 'Closes #8504' \
+  ! grep -v -e 'verdict: skip`: skip the gate run' -e 'line in the PR body you write.' "$brief" | grep -q 'Closes #8504' \
     || fail "the pipeline-written PR path told the worker to write a Closes line"
 
   FM_HOME="$home" "$ROOT/bin/fm-brief.sh" brief-closes-manual some-proj --mode no-mistakes --pr manual --closes 8504 >/dev/null 2>&1 \

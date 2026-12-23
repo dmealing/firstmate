@@ -13,25 +13,32 @@
 # in only by merging base are not reported; lines written in the merge are.
 #
 # Checked kinds:
-#   home-path      home-directory paths ($HOME, tilde-prefixed home paths,
-#                  standard OS user-home roots, and file:// home URIs) at path
-#                  boundaries (ignoring web URLs)
+#   home-path      home-directory paths. In prose (intent file, commit messages,
+#                  PR title and body): tilde-prefixed paths, any path under a
+#                  standard OS user-home root, file:// home URIs, and $HOME. In
+#                  added lines and file paths: only $HOME and the local account's
+#                  own home in its other forms, so generic paths pass there.
 #   host-name      this machine's hostname (full and short label before the
 #                  first dot, ignoring localhost) at alphanumeric boundaries
 #   account-name   this host's local account name at alphanumeric boundaries
 #   private-list   exact case-insensitive literal entries (whitespace-collapsed)
-#                  from an optional gitignored private list in config/
-#   copied-intent  a run of consecutive words copied from the brief's
-#                  `## Captain's intent` subsection (or legacy `[captain]` lines)
+#                  from the optional gitignored config/public-privacy-deny
+#   copied-intent  a run of 8 or more consecutive words (5 to 7: the whole text)
+#                  copied from the brief's `## Captain's intent` subsection (or
+#                  legacy `[captain]` lines); not checked on file paths
 #
-# Ordinary-word hits on account-name or host-name (never home-path,
-# private-list, or copied-intent) have two clear, recorded ways past them:
-#   - Home-level allowlist: optional gitignored config/public-privacy-allow
-#     (or --allow-list <path>), one ordinary word per line with optional `# reason`.
-#   - Per-run override: --allow-word <word> (repeatable) paired with a required
-#     --allow-reason <text>, which logs a notice on stderr and appends a JSONL
-#     record to state/public-privacy-allows.jsonl (or --allow-log <path>) when
-#     the state directory exists or --allow-log is given.
+# The path of each file a commit (or the net change) adds or renames to is
+# checked too. Such a finding never prints the path: it reads
+# `added file path:<n>` or `commit <sha> added file path:<n>`, where <n> counts
+# those paths in `git log --name-only --diff-filter=ACR` order.
+#
+# The only way past a finding is the captain-recorded, gitignored
+# config/public-privacy-allow, one exact entry per line, with an optional
+# comment starting at whitespace followed by `#`. An entry equal to the local
+# account or machine host name clears account-name and host-name hits on it. An
+# entry long enough to be a copied run itself also clears copied-intent on added
+# lines that hold that exact string (case-insensitive, whitespace-collapsed). It never clears home-path or
+# private-list, and never copied-intent in prose.
 #
 # Usage:
 #   fm-public-privacy-check.sh [options]
@@ -39,33 +46,19 @@
 # Options:
 #   --repo <dir>              git repository/worktree for base..HEAD commits and
 #                             their added lines (default: current directory if in git)
-#   --base <ref>              base git ref (default: origin/HEAD, origin/main,
+#   --base <ref>              base git ref, preferring origin/<ref> when it
+#                             exists (default: origin/HEAD, origin/main,
 #                             origin/master, main, or master)
-#   --head <ref>              head git ref (default: HEAD)
 #   --no-git                  skip git base..HEAD commit and diff checks
 #   --intent-file <path>      task intent file to check (repeatable)
 #   --pr-title <text>         PR title text to check
 #   --pr-title-file <path>    file holding the PR title to check
 #   --pr-body-file <path>     file holding the PR body to check
-#   --strip-html-comments     strip <!-- ... --> comments (keeping line numbers)
-#                             from --pr-body-file before checking
 #   --pr-commits-json <path>  GitHub API PR commits JSON (including concatenated
 #                             paginated arrays) to check commit messages
-#   --brief <path>            task brief holding `## Captain's intent`
-#   --task <id>               task id (locates data/<id>/brief.md if --brief is
-#                             omitted, warning when there is none, and stamps
-#                             --allow-word records)
-#   --private-list <path>     optional private terms file
-#                             (default: $CONFIG/public-privacy-deny if present)
-#   --allow-list <path>       optional ordinary-word allowlist file
-#                             (default: $CONFIG/public-privacy-allow if present)
-#   --allow-word <word>       one-run allow for an ordinary word matching
-#                             account-name or host-name (repeatable)
-#   --allow-reason <text>     required reason when --allow-word is passed
-#   --allow-log <path>        JSONL log path for --allow-word records
+#   --task <id>               task id (locates data/<id>/brief.md for
+#                             copied-intent, warning when there is none)
 #   --only <kind>             restrict check to named kind(s) (repeatable)
-#   --min-copied-words <n>    consecutive-word threshold for copied-intent
-#                             (default: 8; short 5-7 word intents match in full)
 #   -h, --help                print this usage
 #
 # Exit codes:
@@ -92,34 +85,24 @@ FM_ROOT="${FM_ROOT_OVERRIDE:-$(cd "$SCRIPT_DIR/.." && pwd)}"
 FM_HOME="${FM_HOME:-${FM_ROOT_OVERRIDE:-$FM_ROOT}}"
 CONFIG="${FM_CONFIG_OVERRIDE:-$FM_HOME/config}"
 DATA="${FM_DATA_OVERRIDE:-$FM_HOME/data}"
-STATE="${FM_STATE_OVERRIDE:-$FM_HOME/state}"
 
 # shellcheck source=bin/fm-brief-heading-lib.sh
 . "$SCRIPT_DIR/fm-brief-heading-lib.sh"
 
 REPO=""
 BASE_REF=""
-HEAD_REF="HEAD"
 NO_GIT=0
 PR_TITLE=""
 HAS_PR_TITLE=0
 PR_TITLE_FILE=""
 PR_BODY_FILE=""
-STRIP_HTML_COMMENTS=0
 PR_COMMITS_JSON=""
 BRIEF_PATH=""
 TASK_ID=""
 PRIVATE_LIST=""
-PRIVATE_LIST_EXPLICIT=0
 ALLOW_LIST=""
-ALLOW_LIST_EXPLICIT=0
-ALLOW_REASON=""
-ALLOW_LOG=""
-ALLOW_LOG_EXPLICIT=0
-MIN_COPIED_WORDS=""
 
 INTENT_FILES=()
-ALLOW_WORDS=()
 ONLY_KINDS=()
 
 while [ "$#" -gt 0 ]; do
@@ -134,9 +117,6 @@ while [ "$#" -gt 0 ]; do
     --base)
       [ "$#" -ge 2 ] || die "--base requires a git ref"
       BASE_REF=$2; shift 2 ;;
-    --head)
-      [ "$#" -ge 2 ] || die "--head requires a git ref"
-      HEAD_REF=$2; shift 2 ;;
     --no-git)
       NO_GIT=1; shift ;;
     --intent-file)
@@ -151,32 +131,12 @@ while [ "$#" -gt 0 ]; do
     --pr-body-file)
       [ "$#" -ge 2 ] || die "--pr-body-file requires a path"
       PR_BODY_FILE=$2; shift 2 ;;
-    --strip-html-comments)
-      STRIP_HTML_COMMENTS=1; shift ;;
     --pr-commits-json)
       [ "$#" -ge 2 ] || die "--pr-commits-json requires a path"
       PR_COMMITS_JSON=$2; shift 2 ;;
-    --brief)
-      [ "$#" -ge 2 ] || die "--brief requires a path"
-      BRIEF_PATH=$2; shift 2 ;;
     --task)
       [ "$#" -ge 2 ] || die "--task requires a task id"
       TASK_ID=$2; shift 2 ;;
-    --private-list)
-      [ "$#" -ge 2 ] || die "--private-list requires a path"
-      PRIVATE_LIST=$2; PRIVATE_LIST_EXPLICIT=1; shift 2 ;;
-    --allow-list)
-      [ "$#" -ge 2 ] || die "--allow-list requires a path"
-      ALLOW_LIST=$2; ALLOW_LIST_EXPLICIT=1; shift 2 ;;
-    --allow-word)
-      [ "$#" -ge 2 ] || die "--allow-word requires a word"
-      ALLOW_WORDS+=("$2"); shift 2 ;;
-    --allow-reason)
-      [ "$#" -ge 2 ] || die "--allow-reason requires text"
-      ALLOW_REASON=$2; shift 2 ;;
-    --allow-log)
-      [ "$#" -ge 2 ] || die "--allow-log requires a path"
-      ALLOW_LOG=$2; ALLOW_LOG_EXPLICIT=1; shift 2 ;;
     --only)
       [ "$#" -ge 2 ] || die "--only requires a finding kind"
       case "$2" in
@@ -184,13 +144,6 @@ while [ "$#" -gt 0 ]; do
         *) die "unknown --only kind '$2'" ;;
       esac
       ONLY_KINDS+=("$2"); shift 2 ;;
-    --min-copied-words)
-      [ "$#" -ge 2 ] || die "--min-copied-words requires a number"
-      case "$2" in
-        ''|*[!0-9]*) die "--min-copied-words must be an integer >= 2" ;;
-      esac
-      [ "$2" -ge 2 ] || die "--min-copied-words must be >= 2"
-      MIN_COPIED_WORDS=$2; shift 2 ;;
     --)
       shift; break ;;
     -*)
@@ -204,39 +157,19 @@ done
 
 command -v python3 >/dev/null 2>&1 || die "python3 is required"
 
-if [ "${#ALLOW_WORDS[@]}" -gt 0 ]; then
-  if [ -z "$(printf '%s' "$ALLOW_REASON" | tr -d '[:space:]')" ]; then
-    die "--allow-word requires a non-empty --allow-reason"
-  fi
-fi
-
 # Validate optional config lists fail-closed if present (including broken symlinks).
-if [ "$PRIVATE_LIST_EXPLICIT" = 1 ]; then
-  { [ -f "$PRIVATE_LIST" ] && [ -r "$PRIVATE_LIST" ]; } \
-    || die "private list is not a readable regular file"
-else
-  default_private="$CONFIG/public-privacy-deny"
-  if [ -e "$default_private" ] || [ -L "$default_private" ]; then
-    { [ -f "$default_private" ] && [ -r "$default_private" ]; } \
-      || die "configured public-privacy-deny list is not a readable regular file"
-    PRIVATE_LIST=$default_private
-  fi
+default_private="$CONFIG/public-privacy-deny"
+if [ -e "$default_private" ] || [ -L "$default_private" ]; then
+  { [ -f "$default_private" ] && [ -r "$default_private" ]; } \
+    || die "configured public-privacy-deny list is not a readable regular file"
+  PRIVATE_LIST=$default_private
 fi
 
-if [ "$ALLOW_LIST_EXPLICIT" = 1 ]; then
-  { [ -f "$ALLOW_LIST" ] && [ -r "$ALLOW_LIST" ]; } \
-    || die "allow list is not a readable regular file"
-else
-  default_allow="$CONFIG/public-privacy-allow"
-  if [ -e "$default_allow" ] || [ -L "$default_allow" ]; then
-    { [ -f "$default_allow" ] && [ -r "$default_allow" ]; } \
-      || die "configured public-privacy-allow list is not a readable regular file"
-    ALLOW_LIST=$default_allow
-  fi
-fi
-
-if [ "$ALLOW_LOG_EXPLICIT" = 0 ] && [ -d "$STATE" ]; then
-  ALLOW_LOG="$STATE/public-privacy-allows.jsonl"
+default_allow="$CONFIG/public-privacy-allow"
+if [ -e "$default_allow" ] || [ -L "$default_allow" ]; then
+  { [ -f "$default_allow" ] && [ -r "$default_allow" ]; } \
+    || die "configured public-privacy-allow list is not a readable regular file"
+  ALLOW_LIST=$default_allow
 fi
 
 # Validate explicit file inputs before doing work.
@@ -256,9 +189,7 @@ if [ -n "$PR_COMMITS_JSON" ]; then
 fi
 
 # Locate brief and extract `## Captain's intent` (or legacy `[captain]` lines).
-if [ -n "$BRIEF_PATH" ]; then
-  { [ -f "$BRIEF_PATH" ] && [ -r "$BRIEF_PATH" ]; } || die "brief file is not readable"
-elif [ -n "$TASK_ID" ] && [ -f "$DATA/$TASK_ID/brief.md" ] && [ -r "$DATA/$TASK_ID/brief.md" ]; then
+if [ -n "$TASK_ID" ] && [ -f "$DATA/$TASK_ID/brief.md" ] && [ -r "$DATA/$TASK_ID/brief.md" ]; then
   BRIEF_PATH="$DATA/$TASK_ID/brief.md"
 elif [ -n "$TASK_ID" ]; then
   echo "warning: no readable brief for the task under this home's data directory; copied-intent was not checked" >&2
@@ -320,6 +251,8 @@ fi
 GIT_COMMITS_FILE="$TMP_DIR/git-commits.json"
 GIT_DIFF_FILE="$TMP_DIR/git-diff.patch"
 GIT_COMMIT_DIFFS_FILE="$TMP_DIR/git-commit-diffs.patch"
+GIT_NET_PATHS_FILE="$TMP_DIR/git-net-paths"
+GIT_COMMIT_PATHS_FILE="$TMP_DIR/git-commit-paths"
 HAS_GIT_INPUT=0
 
 if [ "$NO_GIT" = 0 ]; then
@@ -341,14 +274,14 @@ fi
 
 if [ "$HAS_GIT_INPUT" = 1 ]; then
   git_target=${REPO:-.}
-  head_rev=$(git -C "$git_target" rev-parse --verify --quiet "${HEAD_REF}^{commit}" 2>/dev/null || true)
-  [ -n "$head_rev" ] || die "head ref '$HEAD_REF' could not be resolved"
+  head_rev=$(git -C "$git_target" rev-parse --verify --quiet "HEAD^{commit}" 2>/dev/null || true)
+  [ -n "$head_rev" ] || die "HEAD could not be resolved"
 
   base_rev=""
   if [ -n "$BASE_REF" ]; then
-    base_rev=$(git -C "$git_target" rev-parse --verify --quiet "${BASE_REF}^{commit}" 2>/dev/null || true)
+    base_rev=$(git -C "$git_target" rev-parse --verify --quiet "refs/remotes/origin/${BASE_REF}^{commit}" 2>/dev/null || true)
     if [ -z "$base_rev" ]; then
-      base_rev=$(git -C "$git_target" rev-parse --verify --quiet "refs/remotes/origin/${BASE_REF}^{commit}" 2>/dev/null || true)
+      base_rev=$(git -C "$git_target" rev-parse --verify --quiet "${BASE_REF}^{commit}" 2>/dev/null || true)
     fi
     [ -n "$base_rev" ] || die "base ref '$BASE_REF' could not be resolved"
   else
@@ -369,6 +302,9 @@ if [ "$HAS_GIT_INPUT" = 1 ]; then
   git -C "$git_target" -c core.quotepath=false log -p -c -U0 --reverse --no-show-signature --format='fm-commit %h' \
     --no-color --no-ext-diff --no-textconv "${base_rev}..${head_rev}" -- > "$GIT_COMMIT_DIFFS_FILE"
   git -C "$git_target" -c core.quotepath=false diff -U0 --no-color --no-ext-diff --no-textconv --diff-filter=AMCR "$merge_base" "$head_rev" -- > "$GIT_DIFF_FILE"
+  git -C "$git_target" diff -z --name-only --diff-filter=ACR "$merge_base" "$head_rev" -- > "$GIT_NET_PATHS_FILE"
+  git -C "$git_target" log -z -c --reverse --no-show-signature --format='%x01%h' \
+    --name-only --diff-filter=ACR "${base_rev}..${head_rev}" -- > "$GIT_COMMIT_PATHS_FILE"
 fi
 
 # Gather host and account identity from the host tools on PATH.
@@ -382,14 +318,6 @@ INTENT_LIST_FILE="$TMP_DIR/intent-files.list"
 if [ "${#INTENT_FILES[@]}" -gt 0 ]; then
   for f in "${INTENT_FILES[@]}"; do
     printf '%s\n' "$f" >> "$INTENT_LIST_FILE"
-  done
-fi
-
-ALLOW_WORDS_FILE="$TMP_DIR/allow-words.list"
-: > "$ALLOW_WORDS_FILE"
-if [ "${#ALLOW_WORDS[@]}" -gt 0 ]; then
-  for w in "${ALLOW_WORDS[@]}"; do
-    printf '%s\n' "$w" >> "$ALLOW_WORDS_FILE"
   done
 fi
 
@@ -413,25 +341,19 @@ python3 - \
   "$ACCOUNT_NAME" \
   "$PRIVATE_LIST" \
   "$ALLOW_LIST" \
-  "$ALLOW_WORDS_FILE" \
-  "$ALLOW_REASON" \
-  "$ALLOW_LOG" \
-  "$ALLOW_LOG_EXPLICIT" \
-  "$TASK_ID" \
   "$CAPTAIN_INTENT_FILE" \
-  "$MIN_COPIED_WORDS" \
   "$ONLY_KINDS_FILE" \
   "$INTENT_LIST_FILE" \
   "$PR_TITLE_INLINE_FILE" \
   "$PR_TITLE_FILE" \
   "$PR_BODY_FILE" \
-  "$STRIP_HTML_COMMENTS" \
   "$PR_COMMITS_JSON" \
   "$HAS_GIT_INPUT" \
   "$GIT_COMMITS_FILE" \
   "$GIT_DIFF_FILE" \
-  "$GIT_COMMIT_DIFFS_FILE" <<'PY'
-import datetime
+  "$GIT_COMMIT_DIFFS_FILE" \
+  "$GIT_NET_PATHS_FILE" \
+  "$GIT_COMMIT_PATHS_FILE" <<'PY'
 import json
 import os
 import re
@@ -443,27 +365,21 @@ import sys
     account_name,
     private_list_path,
     allow_list_path,
-    allow_words_file,
-    allow_reason,
-    allow_log_path,
-    allow_log_explicit,
-    task_id,
     captain_intent_file,
-    min_copied_words_arg,
     only_kinds_file,
     intent_list_file,
     pr_title_inline_file,
     pr_title_file,
     pr_body_file,
-    strip_html_comments_arg,
     pr_commits_json_path,
     has_git_input_arg,
     git_commits_file,
     git_diff_file,
     git_commit_diffs_file,
+    git_net_paths_file,
+    git_commit_paths_file,
 ) = sys.argv[1:]
 
-strip_html_comments = strip_html_comments_arg == "1"
 has_git_input = has_git_input_arg == "1"
 
 ALL_KINDS = ("home-path", "host-name", "account-name", "private-list", "copied-intent")
@@ -484,42 +400,38 @@ only_list = read_nonempty_lines(only_kinds_file)
 enabled_kinds = set(only_list) if only_list else set(ALL_KINDS)
 
 
-def strip_comments_keep_lines(text):
-    out_lines = []
-    in_comment = False
-    for raw in text.splitlines():
-        line = raw
-        out = []
-        while True:
-            if in_comment:
-                end = line.find("-->")
-                if end == -1:
-                    line = ""
-                    break
-                line = line[end + 3 :]
-                in_comment = False
-            start = line.find("<!--")
-            if start == -1:
-                out.append(line)
-                break
-            out.append(line[:start])
-            line = line[start + 4 :]
-            in_comment = True
-        out_lines.append("".join(out))
-    return "\n".join(out_lines)
-
-
-def build_home_patterns(home_path):
+def build_home_patterns(home_path, account):
     # Constructed without literal root-path prefixes so the script itself
-    # stays clean under its own check.
+    # stays clean under its own check. Returns the patterns for prose and the
+    # narrower ones for added lines and file paths.
     slash = "/"
     home_root = slash + "home" + slash
     users_root = slash + "Users" + slash
-    tilde_root = "~" + slash
-    patterns = [
+    tilde = "~"
+    boundary = r"(?:^|(?<![A-Za-z0-9_.~/-])|file://)"
+    windows_root = r"[A-Za-z]:[\\/]+[Uu]sers[\\/]+"
+    ends = r"(?=$|/|[^A-Za-z0-9._-])"
+    narrow = []
+    cleaned = home_path.rstrip("/")
+    if cleaned and cleaned.startswith("/") and len(cleaned) >= 2:
+        narrow.append(re.compile(boundary + re.escape(cleaned) + ends))
+    name = account.strip()
+    if name:
+        roots = [re.escape(home_root), re.escape(users_root), windows_root, tilde]
+        narrow.append(
+            re.compile(
+                boundary
+                + r"(?:"
+                + r"|".join(roots)
+                + r")"
+                + re.escape(name)
+                + r"(?![A-Za-z0-9._-])"
+            )
+        )
+    broad = [
         re.compile(
             r"(?:^|(?<![A-Za-z0-9_.~/-]))(?:"
-            + re.escape(tilde_root)
+            + re.escape(tilde + slash)
             + r"|"
             + re.escape(home_root)
             + r"|"
@@ -534,16 +446,7 @@ def build_home_patterns(home_path):
             + r")"
         ),
     ]
-    cleaned = home_path.rstrip("/")
-    if cleaned and cleaned.startswith("/") and len(cleaned) >= 2:
-        patterns.append(
-            re.compile(
-                r"(?:^|(?<![A-Za-z0-9_.~/-])|file://)"
-                + re.escape(cleaned)
-                + r"(?=$|/|[^A-Za-z0-9._-])"
-            )
-        )
-    return patterns
+    return broad + narrow, narrow
 
 
 def load_private_entries(path):
@@ -566,7 +469,7 @@ def load_allow_list(path):
         stripped = raw.strip()
         if not stripped or stripped.startswith("#"):
             continue
-        val = stripped.split("#", 1)[0].strip()
+        val = re.sub(r"\s+", " ", re.split(r"\s+#", stripped, maxsplit=1)[0]).strip()
         if val:
             allowed.add(val.lower())
     return allowed
@@ -621,24 +524,17 @@ def tokenize_with_lines(lines):
     return words, line_nums
 
 
-home_patterns = build_home_patterns(home_dir)
+prose_home_patterns, content_home_patterns = build_home_patterns(home_dir, account_name)
 private_entries = load_private_entries(private_list_path)
 allow_from_file = load_allow_list(allow_list_path)
-allow_from_cli = {
-    w.strip().lower() for w in read_nonempty_lines(allow_words_file) if w.strip()
-}
 
 raw_host_cands = build_host_candidates(host_name)
 raw_acct_cands = build_account_candidates(account_name)
 
 host_allowed_by_file = [c for c in raw_host_cands if c in allow_from_file]
 acct_allowed_by_file = [c for c in raw_acct_cands if c in allow_from_file]
-host_allowed_by_cli = [c for c in raw_host_cands if c in allow_from_cli]
-acct_allowed_by_cli = [c for c in raw_acct_cands if c in allow_from_cli]
-
-all_allowed = allow_from_file | allow_from_cli
-active_host_cands = [c for c in raw_host_cands if c not in all_allowed]
-active_acct_cands = [c for c in raw_acct_cands if c not in all_allowed]
+active_host_cands = [c for c in raw_host_cands if c not in allow_from_file]
+active_acct_cands = [c for c in raw_acct_cands if c not in allow_from_file]
 
 host_re = token_boundary_regex(active_host_cands)
 acct_re = token_boundary_regex(active_acct_cands)
@@ -651,20 +547,23 @@ intent_words = [m.group(0).lower() for m in WORD_RE.finditer(intent_text)]
 copied_k = None
 copied_ngrams = set()
 if intent_words:
-    if min_copied_words_arg:
-        k = int(min_copied_words_arg)
-        if len(intent_words) >= k:
-            copied_k = k
-    else:
-        if len(intent_words) >= 8:
-            copied_k = 8
-        elif len(intent_words) >= 5:
-            copied_k = len(intent_words)
+    if len(intent_words) >= 8:
+        copied_k = 8
+    elif len(intent_words) >= 5:
+        copied_k = len(intent_words)
     if copied_k is not None:
         copied_ngrams = {
             tuple(intent_words[i : i + copied_k])
             for i in range(len(intent_words) - copied_k + 1)
         }
+
+# Only an entry long enough to be a copied run by itself clears one: a shorter
+# entry, such as an allowed account name, must not split a longer copied run.
+allowed_text_re = None
+if copied_k is not None:
+    allowed_text_re = token_boundary_regex(
+        [e for e in allow_from_file if len(WORD_RE.findall(e)) >= copied_k]
+    )
 
 findings = []
 seen_findings = set()
@@ -680,7 +579,16 @@ def add_finding(target, line_no, kind):
         findings.append(key)
 
 
-def check_lines(target, numbered_lines):
+def mask_allowed(line):
+    if allowed_text_re is None:
+        return line
+    return allowed_text_re.sub(" fm_allowed_entry ", re.sub(r"\s+", " ", line))
+
+
+def check_lines(target, numbered_lines, shape="prose"):
+    # shape is "prose", "added" (added diff lines), or "path" (a file path).
+    home_patterns = prose_home_patterns if shape == "prose" else content_home_patterns
+
     # Line-level checks.
     for line_no, raw_line in numbered_lines:
         line = raw_line.rstrip("\r")
@@ -736,7 +644,14 @@ def check_lines(target, numbered_lines):
                     idx = joined.find(entry, idx + 1)
 
     # Copied consecutive words from ## Captain's intent.
-    if "copied-intent" in enabled_kinds and copied_k is not None and numbered_lines:
+    if (
+        "copied-intent" in enabled_kinds
+        and shape != "path"
+        and copied_k is not None
+        and numbered_lines
+    ):
+        if shape == "added":
+            numbered_lines = [(n, mask_allowed(t)) for n, t in numbered_lines]
         words, line_nums = tokenize_with_lines(numbered_lines)
         total = len(words)
         i = 0
@@ -770,10 +685,7 @@ if pr_title_file:
 
 # 3. PR body.
 if pr_body_file:
-    body_text = read_text(pr_body_file)
-    if strip_html_comments:
-        body_text = strip_comments_keep_lines(body_text)
-    check_lines("pr-body", numbered(body_text))
+    check_lines("pr-body", numbered(read_text(pr_body_file)))
 
 # 4. PR commits JSON (from GitHub API, including paginated concatenated arrays).
 if pr_commits_json_path:
@@ -827,7 +739,7 @@ def check_patch(path):
 
     def flush():
         if run:
-            check_lines(f"commit {commit} {cur_file}" if commit else cur_file, run)
+            check_lines(f"commit {commit} {cur_file}" if commit else cur_file, run, "added")
             run.clear()
 
     for raw in patch_lines:
@@ -857,7 +769,21 @@ def check_patch(path):
                 new_left = int(m.group(3) or 1)
 
 
-# 5. Git base..HEAD commit messages and added lines.
+def check_paths(net_file, commit_file):
+    for n, name in enumerate(filter(None, read_text(net_file).split("\x00")), 1):
+        check_lines("added file path", [(n, name)], "path")
+    commit, n = "", 0
+    for token in read_text(commit_file).split("\x00"):
+        if token.startswith("\x01"):
+            commit, n = token[1:].strip(), 0
+            continue
+        name = token[1:] if token.startswith("\n") else token
+        if name:
+            n += 1
+            check_lines(f"commit {commit} added file path", [(n, name)], "path")
+
+
+# 5. Git base..HEAD commit messages, added lines, and added file paths.
 if has_git_input:
     raw_commits = read_text(git_commits_file)
     for record in raw_commits.split("\x00"):
@@ -872,37 +798,7 @@ if has_git_input:
     check_patch(git_diff_file)
     # Then every commit on its own, so a value a later commit removed is found.
     check_patch(git_commit_diffs_file)
-
-# Record any --allow-word override clearly and durably.
-if allow_from_cli:
-    kinds = []
-    if acct_allowed_by_cli:
-        kinds.append("account-name")
-    if host_allowed_by_cli:
-        kinds.append("host-name")
-    kinds_label = ",".join(kinds) if kinds else "none"
-    sys.stderr.write(
-        f"public-privacy: allowed ordinary-word override (kinds={kinds_label}; reason={allow_reason.strip()})\n"
-    )
-    if allow_log_path:
-        record = {
-            "time": datetime.datetime.now(datetime.timezone.utc).strftime(
-                "%Y-%m-%dT%H:%M:%SZ"
-            ),
-            "task": task_id or None,
-            "kinds": kinds,
-            "reason": allow_reason.strip(),
-        }
-        try:
-            fd = os.open(
-                allow_log_path, os.O_WRONLY | os.O_CREAT | os.O_APPEND, 0o600
-            )
-            with os.fdopen(fd, "a", encoding="utf-8") as fh:
-                fh.write(json.dumps(record, sort_keys=True) + "\n")
-        except OSError:
-            if allow_log_explicit == "1":
-                sys.stderr.write("error: could not write --allow-log record\n")
-                sys.exit(2)
+    check_paths(git_net_paths_file, git_commit_paths_file)
 
 for kind in sorted(allow_file_hits):
     sys.stderr.write(

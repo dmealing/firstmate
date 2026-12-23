@@ -919,7 +919,7 @@ test_no_mistakes_dod_triage_verdict_rule() {
     d_at=$(line_of "$text" '- If no triage command is installed, triage errors, or it prints no recognised `verdict:` line: follow the existing handoff and pipeline flow below unchanged.')
     f_at=$(line_of "$text" '- Any other `verdict: skip`: skip the gate run and the first `done:` handoff; run the project'\''s local tests for the change, merge the current base branch first if your branch conflicts with it, push only your `fm/tv-'"$label"'` branch, and open a ready-for-review PR (not a draft) with `gh-axi`, against the task'\''s base branch when it has one (update the existing PR if one is already open for `fm/tv-'"$label"'`)')
     g_at=$(line_of "$text" '- After a skipped-gate PR'\''s checks are green (or when the project reports no checks), confirm the PR is not a draft using the read-back check below, and confirm that `git rev-parse HEAD` equals the PR'\''s head commit on the forge (if they differ, push first and wait for the checks again); then append `done [at=<epoch>]: PR {url} checks green` and stop.')
-    handoff_at=$(line_of "$text" 'That first `done:` is the handoff that starts the pipeline, which owns the push; it is not a request to push from this copy, except on the triage `verdict: skip` path above where you push `fm/tv-'"$label"'` and open the PR yourself.')
+    handoff_at=$(line_of "$text" 'That first `done:` is the handoff that starts the pipeline, which owns the push; it is not a request to push from this copy, except on the triage `verdict: skip` path above or on a public target, where you push `fm/tv-'"$label"'`')
 
     [ "$a_at" -gt 0 ] && [ "$e_at" -gt "$a_at" ] && [ "$gs_at" -gt "$e_at" ] && [ "$b_at" -gt "$gs_at" ] \
       && [ "$c_at" -gt "$b_at" ] && [ "$d_at" -gt "$c_at" ] && [ "$f_at" -gt "$d_at" ] \
@@ -982,51 +982,113 @@ test_no_mistakes_dod_triage_verdict_rule() {
 }
 
 # shellcheck disable=SC2016  # single quotes are deliberate: the backticks must stay literal
-test_no_mistakes_dod_no_publish_intent_rule() {
+test_no_mistakes_dod_public_publish_rule() {
   local home brief label mode
-  home="$TMP_ROOT/no-publish-intent-home"
+  home="$TMP_ROOT/public-publish-home"
   mkdir -p "$home/data" "$home/config"
   printf '%s\n' 'Run `review-tool upload`.' > "$home/config/external-review.md"
 
   for mode in \
-    "npi-std|--mode no-mistakes" \
-    "npi-base|--mode no-mistakes --base-branch release/2" \
-    "npi-manual|--mode no-mistakes --pr manual"; do
+    "pub-std|--mode no-mistakes --closes 7" \
+    "pub-base|--mode no-mistakes --base-branch release/2" \
+    "pub-manual|--mode no-mistakes --pr manual --closes 7" \
+    "pub-forgejo|--mode no-mistakes --forge forgejo"; do
     label=${mode%%|*}
     # shellcheck disable=SC2086 # Intentional flag word-splitting.
     FM_HOME="$home" "$ROOT/bin/fm-brief.sh" "$label" some-proj ${mode#*|} >/dev/null 2>&1 \
       || fail "$label brief did not scaffold"
     brief="$home/data/$label/brief.md"
-    assert_grep 'Before starting a new run that opens a PR (including one started from the command triage printed), check whether the repository the PR targets is public with `gh-axi`; when it is public or its visibility cannot be established, pass `--no-publish-intent` on that run as a flag this contract requires, and omit it on a private repository.' \
-      "$brief" "$label must render the public-repo --no-publish-intent rule with gh-axi"
-    assert_grep 'A run that opens no PR may ignore this.' \
-      "$brief" "$label must allow runs with no PR to ignore --no-publish-intent"
-    assert_grep 'If the installed command refuses `--no-publish-intent` as unknown or unsupported by its daemon, stop and append `needs-decision [at=<epoch>]: {the refusal}` rather than starting the run without it.' \
-      "$brief" "$label must stop with needs-decision when --no-publish-intent is refused"
+    assert_grep '## Publishing on a public target' "$brief" "$label must render the public publishing section"
+    assert_grep 'takes `--skip push,pr,ci`, merged with any `--skip` flag triage printed' \
+      "$brief" "$label must keep the pipeline from publishing on a public target"
+    assert_grep 'run the exact command that status prints - `no-mistakes axi sync --recover`' \
+      "$brief" "$label must recover the run's commits"
+    assert_grep "bin/fm-public-privacy-check.sh --task $label" "$brief" "$label must check before pushing"
+    assert_no_grep '--no-publish-intent' "$brief" "$label opens no pipeline PR on a public target"
   done
 
-  FM_HOME="$home" "$ROOT/bin/fm-brief.sh" npi-forgejo some-proj --mode no-mistakes --forge forgejo >/dev/null 2>&1 \
-    || fail "forgejo no-mistakes brief did not scaffold"
-  brief="$home/data/npi-forgejo/brief.md"
-  assert_grep 'check whether the repository the PR targets is public with `tea`; when it is public or its visibility cannot be established, pass `--no-publish-intent`' \
-    "$brief" "forgejo no-mistakes brief must check visibility with tea"
-  assert_no_grep 'gh-axi' "$brief" "forgejo no-mistakes brief must not mention gh-axi"
+  assert_grep 'Put a plain `Closes #7` line in the PR body you write.' "$home/data/pub-std/brief.md" \
+    "the closing reference must move into the worker-written body"
+  assert_grep '## Finishing on a private repository' "$home/data/pub-std/brief.md" \
+    "the private finish path must remain"
+  assert_grep '[key=nm-public-attestation]' "$home/data/pub-std/brief.md" \
+    "a public require-no-mistakes repository must stop before publishing"
+  assert_grep 'Pass `--skip pr,ci` on every `no-mistakes axi run`' "$home/data/pub-manual/brief.md" \
+    "pr=manual keeps its private contract"
+  assert_no_grep 'gh-axi' "$home/data/pub-forgejo/brief.md" "forgejo public publishing must not mention gh-axi"
+  assert_grep 'tea pulls create --title' "$home/data/pub-forgejo/brief.md" "forgejo publishing must name tea's own commands"
+  assert_no_grep 'tea pr checks' "$home/data/pub-forgejo/brief.md" "tea has no checks command"
 
   for mode in \
-    "npi-dp-none|--mode direct-PR" \
-    "npi-dp-forgejo|--mode direct-PR --forge forgejo" \
-    "npi-dp-gerrit|--mode direct-PR --forge gerrit" \
-    "npi-dp-ext|--mode direct-PR --forge external" \
-    "npi-local|--mode local-only"; do
+    "pub-gerrit-nm|--mode no-mistakes --forge gerrit" \
+    "pub-gerrit-dp|--mode direct-PR --forge gerrit" \
+    "pub-external|--mode direct-PR --forge external"; do
     label=${mode%%|*}
     # shellcheck disable=SC2086 # Intentional flag word-splitting.
     FM_HOME="$home" "$ROOT/bin/fm-brief.sh" "$label" some-proj ${mode#*|} >/dev/null 2>&1 \
       || fail "$label brief did not scaffold"
-    assert_no_grep '--no-publish-intent' "$home/data/$label/brief.md" \
-      "$label must not render the no-mistakes --no-publish-intent rule"
+    brief="$home/data/$label/brief.md"
+    assert_grep 'Public-target privacy rule: establish whether the repository you target is public, treating it as public unless you know it is private; a private repository keeps the existing contract unchanged.' \
+      "$brief" "$label must render the public-target privacy rule"
+    assert_grep "bin/fm-public-privacy-check.sh --task $label" "$brief" "$label must check before publishing"
+    assert_no_grep '## Publishing on a public target' "$brief" "$label has its own publish step"
   done
 
-  pass "no-mistakes DoD: renders the public-repo --no-publish-intent rule with the block's forge CLI and leaves direct-PR, local-only, and external unchanged"
+  for label in pub-dp-none pub-local; do
+    mode=direct-PR
+    [ "$label" = pub-dp-none ] || mode=local-only
+    FM_HOME="$home" "$ROOT/bin/fm-brief.sh" "$label" some-proj --mode "$mode" >/dev/null 2>&1 \
+      || fail "$label brief did not scaffold"
+    assert_no_grep '## Publishing on a public target' "$home/data/$label/brief.md" \
+      "$label runs no pipeline"
+  done
+
+  pass "public targets: no-mistakes modes publish from the worker, and gerrit and external check before publishing"
+}
+
+test_done_after_a_push_skipping_run_requires_recovered_result() {
+  local repo wt fakebin validated reason rc line
+  repo="$TMP_ROOT/public-run-repo"
+  wt="$TMP_ROOT/public-run-wt"
+  fm_git_worktree "$repo" "$wt" fm/public-run
+  printf 'validated\n' > "$wt/change.txt"
+  git -C "$wt" add change.txt
+  git -C "$wt" commit -q -m 'validated change'
+  validated=$(git -C "$wt" rev-parse HEAD)
+  fakebin=$(fm_fakebin "$TMP_ROOT/public-run-fake")
+  cat > "$fakebin/no-mistakes" <<'SH'
+#!/usr/bin/env bash
+[ "${1:-} ${2:-}" = "axi status" ] || exit 2
+printf 'run:\n  id: "R"\n  head_sha: %s\n  steps[2]{step,status,findings,duration_ms}:\n    review,completed,0,1\n    push,skipped,0,0\n' "$FM_TEST_NM_HEAD"
+printf 'outcome: passed\nbranch_sync:\n  pipeline:\n    current_head: %s\n' "$FM_TEST_NM_HEAD"
+[ -z "${FM_TEST_NM_NEXT:-}" ] || printf '  next_action:\n    code: %s\n' "$FM_TEST_NM_NEXT"
+SH
+  chmod +x "$fakebin/no-mistakes"
+  line="done [at=1700000000]: PR https://example.test/o/r/pull/43 checks green"
+
+  git -C "$wt" commit -q --amend -m 'reworded change'
+  git -C "$wt" push -q origin fm/public-run || fail "could not push the reworded branch"
+  FM_TEST_NM_HEAD=$validated PATH="$fakebin:$PATH" accept_done ship no-mistakes "$wt" "$repo" "$line" >/dev/null \
+    || fail "a pushed head with the validated tree and reworded messages was refused"
+
+  reason=$(FM_TEST_NM_HEAD=$validated FM_TEST_NM_NEXT=recover_custody PATH="$fakebin:$PATH" \
+    accept_done ship no-mistakes "$wt" "$repo" "$line")
+  rc=$?
+  [ "$rc" -eq 1 ] || fail "done: with unrecovered fixes was accepted (exit $rc): $reason"
+
+  printf 'unvalidated\n' >> "$wt/change.txt"
+  git -C "$wt" commit -qam 'edit after the run'
+  git -C "$wt" push -q origin fm/public-run || fail "could not push the later commit"
+  reason=$(FM_TEST_NM_HEAD=$validated PATH="$fakebin:$PATH" \
+    accept_done ship no-mistakes "$wt" "$repo" "$line")
+  rc=$?
+  [ "$rc" -eq 1 ] || fail "done: whose tree differs from the run's result was accepted (exit $rc)"
+  case "$reason" in
+    *"does not carry the no-mistakes run's result"*) ;;
+    *) fail "unvalidated-tree refusal gave the wrong reason: $reason" ;;
+  esac
+
+  pass "a done after a push-skipping run needs the recovered, validated tree"
 }
 
 test_skipped_gate_done_requires_pushed_head() {
@@ -1097,8 +1159,9 @@ test_public_target_privacy_contract() {
       "$brief" "$label must instruct running fm-public-privacy-check.sh"
     assert_grep 'never rewrite commits that have already been pushed' \
       "$brief" "$label must forbid rewriting pushed commits"
-    assert_grep '--allow-word <word> --allow-reason' \
-      "$brief" "$label must explain the recorded ordinary-word override"
+    assert_grep 'The only way past a finding is an entry the captain records in `config/public-privacy-allow`' \
+      "$brief" "$label must name the captain list as the only way past"
+    assert_no_grep '--allow-word' "$brief" "$label must not offer a worker override"
   done
 
   # no-mistakes modes cover intent file + triage verdict: skip; direct-PR does not name intent file.
@@ -1144,7 +1207,8 @@ test_public_target_privacy_contract() {
 
 test_no_mistakes_dod_staggers_and_checks_before_a_new_run
 test_no_mistakes_dod_triage_verdict_rule
-test_no_mistakes_dod_no_publish_intent_rule
+test_no_mistakes_dod_public_publish_rule
+test_done_after_a_push_skipping_run_requires_recovered_result
 test_public_target_privacy_contract
 test_skipped_gate_done_requires_pushed_head
 test_external_forge_is_direct_pr_only

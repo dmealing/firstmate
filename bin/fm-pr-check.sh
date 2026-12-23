@@ -8,8 +8,9 @@
 # failure reasons, and the pipeline or check URL, so the worker can be steered
 # to fix it; the merged wake itself is unchanged.
 # Refuses when bin/fm-dod-lib.sh will not accept the named head as reachable
-# outside the worker's disposable copy; in no-mistakes mode a forge-reported
-# head is that named head and is already stored on the forge. Registration is
+# outside the worker's disposable copy; when a no-mistakes pipeline pushed the
+# branch, a forge-reported head is that named head and is already stored on the
+# forge, while a run that skipped `push` is held to the gate. Registration is
 # the gate caller that refreshes the copy's remote-tracking refs before it
 # refuses (FM_DOD_REFRESH_REMOTES), because a no-mistakes pipeline pushes from
 # its own gate clone and nothing else fetches that push into the copy; the
@@ -467,7 +468,6 @@ pr_body_guard() {
   privacy_rc=0
   privacy_out=$(
     FM_HOME="$FM_HOME" \
-    FM_STATE_OVERRIDE="$STATE" \
     FM_CONFIG_OVERRIDE="$cfg_dir" \
     FM_DATA_OVERRIDE="$data_dir" \
     "$SCRIPT_DIR/fm-public-privacy-check.sh" "${privacy_args[@]}" 2>"$guard_tmp/privacy.err"
@@ -574,7 +574,7 @@ FM_DOD_REFRESH_REMOTES=1
 # A merge-time re-record runs under the control lock bin/fm-pr-merge.sh already
 # holds (it exports FM_MERGE_HOLDS_CONTROL_LOCK), so the gate is told to skip
 # that lock while still taking the live metadata lock.
-if { [ -z "$PR_HEAD" ] || ! fm_dod_forge_head_is_named_head "$MODE"; } \
+if { [ -z "$PR_HEAD" ] || ! fm_dod_forge_head_is_named_head "$MODE" "$WT"; } \
   && ! GATE_REASON=$(fm_dod_accept_ship_done "${KIND:-ship}" "$MODE" "$WT" "$PROJECT" "$DONE_LINE" "$STATE" "$ID" "$META" \
     "${FM_MERGE_HOLDS_CONTROL_LOCK:+control-locked}"); then
   echo "error: $GATE_REASON" >&2

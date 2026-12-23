@@ -4,9 +4,9 @@
 # - home-directory paths, host names, account names, private-list entries, and
 #   copied runs of words from ## Captain's intent are caught with target, line,
 #   and kind, without ever printing the matched private value
-# - ordinary-word hits on account-name or host-name have clear, recorded ways
-#   past them (--allow-word + --allow-reason JSONL log, or config/public-privacy-allow)
-#   that never bypass home-path, private-list, or copied-intent
+# - added lines flag only this account's own home, while prose flags any home path
+# - added and renamed file paths are checked and never printed
+# - exact config/public-privacy-allow entries are the only way past a finding
 # - base..HEAD scoping ignores pre-existing lines on base and never rewrites text
 set -u
 
@@ -160,7 +160,7 @@ test_paths_host_account_and_private_list_caught_without_printing() {
   printf '# Confidential terms\nNorthstar Holdings\nsecret-codename-77\n' > "$dir/home/config/public-privacy-deny"
 
   path_home="${HOME_ROOT}/elena/work/log.txt"
-  path_users="${USERS_ROOT}/elena/dev/app.sh"
+  path_users="${USERS_ROOT}/mira_acct/dev/app.sh"
   path_tilde="${TILDE_PREFIX}.config/sample"
   path_env_home="${HOME_ROOT}/mira_home/cache"
 
@@ -201,58 +201,153 @@ test_paths_host_account_and_private_list_caught_without_printing() {
   pass "home paths, host names, account names, and private-list entries are caught without printing matched values"
 }
 
-test_ordinary_word_allow_mechanisms() {
-  local dir rc=0 log_line
+test_captain_allow_list_is_the_only_way_past() {
+  local dir rc=0
   # Hostname 'falcon' and account 'runner' are ordinary words in this fixture.
   dir=$(make_env ordinary-word falcon.local runner)
   printf 'Northstar Holdings\n' > "$dir/home/config/public-privacy-deny"
   printf 'The test runner checks falcon telemetry.\n' > "$dir/pr-body.md"
 
-  # 1. Without allow, both account-name and host-name are caught.
   run_check "$dir" --no-git --task task-1 --pr-body-file "$dir/pr-body.md" || rc=$?
   [ "$rc" -eq 1 ] || fail "ordinary-word hit should fail without allow, got $rc"
   assert_contains "$(cat "$dir/out")" "pr-body:1: account-name" "expected account-name finding"
   assert_contains "$(cat "$dir/out")" "pr-body:1: host-name" "expected host-name finding"
 
-  # 2. --allow-word without --allow-reason is refused (exit 2).
   rc=0
   run_check "$dir" --no-git --task task-1 --pr-body-file "$dir/pr-body.md" \
-    --allow-word runner || rc=$?
-  [ "$rc" -eq 2 ] || fail "--allow-word without --allow-reason must exit 2, got $rc"
+    --allow-word runner --allow-reason "attempted bypass" || rc=$?
+  [ "$rc" -eq 2 ] || fail "a per-run override must not exist, got $rc"
 
-  # 3. --allow-word with --allow-reason passes and records a JSONL entry without printing the word.
-  rc=0
-  run_check "$dir" --no-git --task task-1 --pr-body-file "$dir/pr-body.md" \
-    --allow-word runner --allow-word falcon \
-    --allow-reason "ordinary technical nouns in repo docs" || rc=$?
-  [ "$rc" -eq 0 ] || fail "--allow-word with reason should pass, got $rc: out=$(cat "$dir/out") err=$(cat "$dir/err")"
-  assert_contains "$(cat "$dir/err")" "allowed ordinary-word override" "stderr must note override"
-  assert_not_contains "$(cat "$dir/out" "$dir/err")" "runner" "stderr must not echo allowed word"
-  assert_not_contains "$(cat "$dir/out" "$dir/err")" "falcon" "stderr must not echo allowed word"
-  [ -f "$dir/home/state/public-privacy-allows.jsonl" ] || fail "override log was not written"
-  log_line=$(cat "$dir/home/state/public-privacy-allows.jsonl")
-  assert_contains "$log_line" '"task": "task-1"' "override log missing task id"
-  assert_contains "$log_line" '"reason": "ordinary technical nouns in repo docs"' "override log missing reason"
-  assert_contains "$log_line" '"account-name"' "override log missing account-name kind"
-  assert_contains "$log_line" '"host-name"' "override log missing host-name kind"
-
-  # 4. Home-level config/public-privacy-allow suppresses account-name and host-name only.
   printf '# Ordinary words on this host\nrunner # CI user word\nfalcon # project noun\nNorthstar Holdings # must NOT bypass deny list\n' \
     > "$dir/home/config/public-privacy-allow"
   rc=0
   run_check "$dir" --no-git --task task-1 --pr-body-file "$dir/pr-body.md" || rc=$?
   [ "$rc" -eq 0 ] || fail "config/public-privacy-allow should pass, got $rc: $(cat "$dir/out")"
-  assert_contains "$(cat "$dir/err")" "allowed ordinary-word match via allow-list" "stderr must record allow-list match"
+  assert_contains "$(cat "$dir/err")" "allowed ordinary-word match via allow-list" "stderr must note allow-list match"
 
-  # 5. Neither allow mechanism can bypass private-list or home-path.
   printf 'Mentions Northstar Holdings and %s.ssh/config\n' "$TILDE_PREFIX" > "$dir/pr-body.md"
   rc=0
-  run_check "$dir" --no-git --task task-1 --pr-body-file "$dir/pr-body.md" \
-    --allow-word "Northstar Holdings" --allow-reason "attempted bypass" || rc=$?
-  [ "$rc" -eq 1 ] || fail "allow mechanisms must not bypass private-list or home-path (rc=$rc)"
+  run_check "$dir" --no-git --task task-1 --pr-body-file "$dir/pr-body.md" || rc=$?
+  [ "$rc" -eq 1 ] || fail "the allow list must not bypass private-list or home-path (rc=$rc)"
   assert_contains "$(cat "$dir/out")" "pr-body:1: private-list" "private-list must not be bypassed"
   assert_contains "$(cat "$dir/out")" "pr-body:1: home-path" "home-path must not be bypassed"
-  pass "ordinary-word allows are recorded and only apply to account-name and host-name"
+  pass "captain allow-list entries are the only way past, and never clear private-list or home-path"
+}
+
+test_allow_entry_clears_a_required_string_in_added_lines_only() {
+  local dir rc=0 wording
+  dir=$(make_env required-string)
+  init_repo "$dir/repo"
+  wording="Your session has expired so please sign in again to continue"
+  write_brief "$dir" "Show this exact banner: $wording"
+  git -C "$dir/repo" checkout -q -b feature/banner
+  printf 'banner="%s"\n' "$wording" >> "$dir/repo/app.txt"
+  git -C "$dir/repo" commit -qam 'Add the expiry banner'
+
+  run_check "$dir" --repo "$dir/repo" --base main --task task-1 || rc=$?
+  [ "$rc" -eq 1 ] || fail "a copied string in an added line should fail without allow, got $rc"
+  assert_contains "$(cat "$dir/out")" "app.txt:2: copied-intent" "copied string in added line not reported"
+
+  printf 'expired\n' > "$dir/home/config/public-privacy-allow"
+  rc=0
+  run_check "$dir" --repo "$dir/repo" --base main --task task-1 || rc=$?
+  [ "$rc" -eq 1 ] || fail "a one-word allow entry must not split a copied run, got $rc"
+
+  printf '%s\n' "$wording" > "$dir/home/config/public-privacy-allow"
+  rc=0
+  run_check "$dir" --repo "$dir/repo" --base main --task task-1 || rc=$?
+  [ "$rc" -eq 0 ] || fail "an exact allow entry should clear the added line, got $rc: $(cat "$dir/out")"
+
+  printf '%s\n' "$wording" > "$dir/pr-body.md"
+  rc=0
+  run_check "$dir" --repo "$dir/repo" --base main --task task-1 --pr-body-file "$dir/pr-body.md" || rc=$?
+  [ "$rc" -eq 1 ] || fail "an allow entry must not clear copied intent in prose, got $rc"
+  assert_equals "pr-body:1: copied-intent" "$(cat "$dir/out")" "only the prose copy must be reported"
+  pass "an exact allow entry clears a required string in added lines and never in prose"
+}
+
+test_generic_home_paths_pass_in_added_lines_only() {
+  local dir rc=0 generic own line
+  dir=$(make_env generic-paths cedar-box.local mira_acct)
+  init_repo "$dir/repo"
+  git -C "$dir/repo" checkout -q -b feature/generic
+  generic=$(printf 'config=%s.config/app\nci=%s/runner/work\nmac=%s/elena/x\n' \
+    "$TILDE_PREFIX" "$HOME_ROOT" "$USERS_ROOT")
+  printf '%s\n' "$generic" >> "$dir/repo/app.txt"
+  git -C "$dir/repo" commit -qam 'Add default locations'
+
+  run_check "$dir" --repo "$dir/repo" --base main || rc=$?
+  [ "$rc" -eq 0 ] || fail "generic home paths in added lines must pass, got $rc: $(cat "$dir/out")"
+
+  printf '%s\n' "$generic" > "$dir/pr-body.md"
+  rc=0
+  run_check "$dir" --no-git --pr-body-file "$dir/pr-body.md" || rc=$?
+  [ "$rc" -eq 1 ] || fail "generic home paths in prose must fail, got $rc"
+  for line in 1 2 3; do
+    assert_contains "$(cat "$dir/out")" "pr-body:$line: home-path" "generic path on prose line $line not caught"
+  done
+
+  own=$(printf 'a=%s/mira_home/cache\nb=%s/mira_acct/x\nc=%smira_acct/y\n' \
+    "$HOME_ROOT" "$HOME_ROOT" "${TILDE_PREFIX%/}")
+  printf '%s\n' "$own" > "$dir/repo/own.txt"
+  git -C "$dir/repo" add own.txt
+  git -C "$dir/repo" commit -qm 'Add local locations'
+  rc=0
+  run_check "$dir" --repo "$dir/repo" --base main --only home-path || rc=$?
+  [ "$rc" -eq 1 ] || fail "this account's home in added lines must fail, got $rc"
+  for line in 1 2 3; do
+    assert_contains "$(cat "$dir/out")" "own.txt:$line: home-path" "own home on added line $line not caught"
+  done
+  pass "added lines flag only this account's home while prose flags any home path"
+}
+
+test_added_and_renamed_file_paths_are_checked() {
+  local dir rc=0 empty_commit gone_commit
+  dir=$(make_env file-paths cedar-box.local mira_acct)
+  init_repo "$dir/repo"
+  git -C "$dir/repo" checkout -q -b feature/paths
+  : > "$dir/repo/notes-cedar-box.txt"
+  git -C "$dir/repo" add notes-cedar-box.txt
+  git -C "$dir/repo" commit -qm 'Add an empty file'
+  empty_commit=$(git -C "$dir/repo" log -1 --format=%h)
+  mkdir "$dir/repo/mira_acct"
+  git -C "$dir/repo" mv app.txt mira_acct/config
+  git -C "$dir/repo" commit -qm 'Move the app file'
+  : > "$dir/repo/zz-cedar-box.bin"
+  git -C "$dir/repo" add zz-cedar-box.bin
+  git -C "$dir/repo" commit -qm 'Add a scratch file'
+  gone_commit=$(git -C "$dir/repo" log -1 --format=%h)
+  git -C "$dir/repo" rm -q zz-cedar-box.bin
+  git -C "$dir/repo" commit -qm 'Drop the scratch file'
+
+  run_check "$dir" --repo "$dir/repo" --base main || rc=$?
+  [ "$rc" -eq 1 ] || fail "private file paths should exit 1, got $rc (err=$(cat "$dir/err"))"
+  grep -qx 'added file path:1: account-name' "$dir/out" || fail "renamed path not caught: $(cat "$dir/out")"
+  grep -qx 'added file path:2: host-name' "$dir/out" || fail "empty file path not caught: $(cat "$dir/out")"
+  grep -qx "commit $empty_commit added file path:1: host-name" "$dir/out" \
+    || fail "path added by a commit not caught: $(cat "$dir/out")"
+  grep -qx "commit $gone_commit added file path:1: host-name" "$dir/out" \
+    || fail "path removed by a later commit not caught: $(cat "$dir/out")"
+  assert_not_contains "$(cat "$dir/out" "$dir/err")" "cedar-box" "host name in a path leaked to output"
+  assert_not_contains "$(cat "$dir/out" "$dir/err")" "mira_acct" "account name in a path leaked to output"
+  pass "added and renamed file paths are checked, including later-removed ones, without printing them"
+}
+
+test_base_prefers_the_remote_ref() {
+  local dir rc=0
+  dir=$(make_env remote-base cedar-box.local mira_acct)
+  init_repo "$dir/repo"
+  printf 'upstream line\n' >> "$dir/repo/app.txt"
+  git -C "$dir/repo" commit -qam 'Upstream change on cedar-box'
+  git -C "$dir/repo" update-ref refs/remotes/origin/main HEAD
+  git -C "$dir/repo" checkout -q -b feature/fresh
+  git -C "$dir/repo" branch -q -f main HEAD~1
+  printf 'clean\n' >> "$dir/repo/app.txt"
+  git -C "$dir/repo" commit -qam 'Clean branch commit'
+
+  run_check "$dir" --repo "$dir/repo" --base main || rc=$?
+  [ "$rc" -eq 0 ] || fail "commits already on origin/<base> must not be checked, got $rc: $(cat "$dir/out")"
+  pass "--base prefers the remote ref over a local branch that is behind"
 }
 
 test_base_scoping_and_pr_commits_json_and_broken_list() {
@@ -373,7 +468,11 @@ test_merge_of_base_is_not_flagged() {
 test_clean_paraphrase_passes
 test_copied_intent_caught_without_printing
 test_paths_host_account_and_private_list_caught_without_printing
-test_ordinary_word_allow_mechanisms
+test_captain_allow_list_is_the_only_way_past
+test_allow_entry_clears_a_required_string_in_added_lines_only
+test_generic_home_paths_pass_in_added_lines_only
+test_added_and_renamed_file_paths_are_checked
+test_base_prefers_the_remote_ref
 test_base_scoping_and_pr_commits_json_and_broken_list
 test_unusual_added_lines_and_paths
 test_value_removed_by_later_commit_is_caught

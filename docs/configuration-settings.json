@@ -778,7 +778,7 @@
       "applies": "next-use",
       "captain": true,
       "confidential": true,
-      "description": "Literal private values blocked from public-target intent files, commits, diffs, and PR text by bin/fm-public-privacy-check.sh, one per line",
+      "description": "Literal private values blocked from public-target intent files, commits, diffs, file paths, and PR, change, or review text by bin/fm-public-privacy-check.sh, one per line",
       "section": "Public-target privacy lists (config/public-privacy-deny, config/public-privacy-allow)"
     },
     {
@@ -790,7 +790,7 @@
       "applies": "next-use",
       "captain": true,
       "confidential": true,
-      "description": "Ordinary words equal to the local account or machine host name allowed past account-name and host-name checks in bin/fm-public-privacy-check.sh, one per line",
+      "description": "Exact entries allowed past bin/fm-public-privacy-check.sh: ordinary words equal to the local account or machine host name, and strings a task requires word for word in a file, one per line",
       "section": "Public-target privacy lists (config/public-privacy-deny, config/public-privacy-allow)"
     },
     {
