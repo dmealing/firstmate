@@ -83,9 +83,9 @@
 # raised again through the check lane: `recheck` scans the inbox, appends one
 # `check: captain inbox note <id> ...` wake per still-owed note, and keeps a
 # per-note raise ladder - the first raise 15 minutes after the note, then
-# FM_INBOX_RECHECK_LADDER seconds apart, default "900 21600 43200 86400" with
-# the last value repeating - so a note is never raised on every pass. The
-# watcher's check sweep runs `recheck`; it can also be run by hand.
+# 21600, 43200, and 86400 seconds apart with the last value repeating - so a
+# note is never raised on every pass. The watcher's check sweep runs `recheck`;
+# it can also be run by hand.
 # `ready` is the read-only primary-readiness projection (lock, wake-consumer
 # health, away posture, observation time). It never acquires the session lock
 # and never infers liveness from a lock file, a session, or a pane.
@@ -229,23 +229,9 @@ RECEIPTS_REPLIES_BOUND=20
 
 # The re-raise ladder for notes that still owe an answer: the first raise comes
 # this many seconds after the note, each later raise this many seconds after the
-# previous one, and the last value repeats. A malformed setting falls back to
-# the default rather than stopping the watcher's check sweep.
-RECHECK_LADDER="${FM_INBOX_RECHECK_LADDER:-900 21600 43200 86400}"
-read -r -a RECHECK_LADDER_VALUES <<<"$RECHECK_LADDER"
-if [ "${#RECHECK_LADDER_VALUES[@]}" -eq 0 ]; then
-  RECHECK_LADDER_VALUES=(900 21600 43200 86400)
-else
-  recheck_ladder_ok=1
-  for entry in "${RECHECK_LADDER_VALUES[@]}"; do
-    case "$entry" in
-      ''|*[!0-9]*) recheck_ladder_ok=0 ;;
-      *) [ "$entry" -gt 0 ] || recheck_ladder_ok=0 ;;
-    esac
-  done
-  [ "$recheck_ladder_ok" -eq 1 ] || RECHECK_LADDER_VALUES=(900 21600 43200 86400)
-fi
-unset recheck_ladder_ok
+# previous one, and the last value repeats. The ladder is fixed: there is no
+# environment override.
+RECHECK_LADDER_VALUES=(900 21600 43200 86400)
 
 # The next ladder interval in seconds after `raises-so-far` raises: the value
 # at index `count`, or the last value once the ladder is exhausted.
@@ -1367,7 +1353,7 @@ cmd_drain() {
 # raise is one `check: captain inbox note <id> ...` row under the same key the
 # note's own announcement used, so the existing check path delivers it. A note
 # is raised at most on the per-note ladder (first 15 minutes after the note,
-# then FM_INBOX_RECHECK_LADDER seconds apart), never on every pass, and never
+# then 21600, 43200, and 86400 seconds apart), never on every pass, and never
 # while its row is still queued. The watcher's check sweep runs this; a manual
 # run prints each raised row and exits non-zero only when a wake append failed.
 cmd_recheck() {

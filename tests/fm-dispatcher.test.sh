@@ -304,14 +304,31 @@ note=$(basename "$S"/inbox/*.note .note)
 dispatcher once || fail "a pass with a captain note failed"
 is "$(engine_calls) $(queued)" '1 0' "a captain note is one conversation"
 assert_contains "$(cat "$FM_HOME/engine/1")" 'xxx and tell me' "the conversation reads the captain's whole note, not its first words"
-assert_contains "$(cat "$S/inbox/.replies/$note")" 'nothing to do yet' "the decision's answer is the note's reply"
-[ -f "$S/inbox/handled/$note.note" ] || fail "an answered note was left waiting"
-pass "a decision reads a captain note in full, and its answer closes the note"
+assert_contains "$(cat "$S/inbox/.replies/$note")" 'fuller answer is still owed' "an answerless decision marks the note owed instead of settling it with the summary"
+[ -f "$S/inbox/.replies/$note.owed" ] || fail "the owed marker is missing"
+[ -f "$S/inbox/handled/$note.note" ] || fail "an owed note was left waiting"
+pass "a decision reads a captain note in full, and an answerless decision leaves it owed"
 
 leave_note() {  # [<note args>...]: sets $note
   bash "$ROOT/bin/fm-inbox.sh" note "$@" 'Please check on task alpha' >/dev/null || fail "could not leave a note"
   note=$(basename "$S"/inbox/*.note .note)
 }
+new_home note-owed
+leave_note
+dispatcher once || fail "a pass with an answerless decision failed"
+# The owed note is raised again by the recheck, and a later decision carrying
+# the captain's words settles it over the stub.
+old_at=$(date -u -d "@$(($(date +%s) - 1000))" +%Y-%m-%dT%H:%M:%SZ)
+sed -i "s/^at=.*/at=$old_at/" "$S/inbox/handled/$note.note"
+raised=$("$ROOT/bin/fm-inbox.sh" recheck) || fail "the recheck should succeed"
+assert_contains "$raised" "fuller answer owed" "the owed note is raised again on the check lane"
+echo captain > "$FM_HOME/stub-mode"
+dispatcher once || fail "the settling pass failed"
+assert_contains "$(cat "$S/inbox/.replies/$note.r2")" 'The fix is ready for review' "the captain's words settle the note"
+[ ! -f "$S/inbox/.replies/$note.owed" ] || fail "the owed marker outlived the answer"
+assert_contains "$(cat "$FM_HOME/engine/2")" 'Please check on task alpha' "the later decision reads the handled note's full body"
+pass "an owed note is raised again, and the captain's words settle it"
+
 new_home note-told
 echo captain > "$FM_HOME/stub-mode"
 leave_note
