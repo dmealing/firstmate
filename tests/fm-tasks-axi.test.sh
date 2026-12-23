@@ -388,6 +388,30 @@ test_add_names_its_plan_parent() {
       "a new epic that slugs to the task id did not take the task"
     assert_equals research "$(work-axi show auth-refresh --json | jq -r .item.work_type)" "a scout is research"
 
+    wrapper_from_code "$dir" add q1 "which one?" --kind captain >/dev/null \
+      || fail "a captain question must need no place"
+    wrapper_from_code "$dir" add q2 "and here?" --kind=captain --epic ep >/dev/null || fail "placed question failed"
+    assert_equals ep "$(parent_of q2)" "a captain question did not take the place given"
+
+    # A key the Plan holds as something else, or for another home, stays put.
+    work-axi home add other --role first_mate >/dev/null
+    work-axi add task theirs --parent ep --name "other home" --home other >/dev/null
+    for key in new-area theirs; do
+      for place in "--unsorted why" "--epic ep" "--new-epic Fresh --initiative ini"; do
+        wrapper_from_code "$dir" rm "$key" >/dev/null 2>&1 || true
+        rc=0
+        # shellcheck disable=SC2086 # Split the place flags into words.
+        out=$(wrapper_from_code "$dir" add "$key" "taken key" $place 2>&1) || rc=$?
+        assert_equals 1 "$rc" "a taken key must fail: $key $place"
+        assert_contains "$out" "rm $key" "a taken key must say how to finish: $key $place"
+        grep -q "$key" "$dir/home/data/backlog.md" || fail "the row for $key was not kept"
+      done
+    done
+    assert_equals epic "$(work-axi show new-area --json | jq -r .item.level)" "the epic was changed"
+    assert_equals 0 "$(work-axi show new-area --json | jq '.notes | length')" "the epic took a note"
+    assert_equals ep "$(parent_of theirs)" "another home's task was moved"
+    ! work-axi show theirs-epic >/dev/null 2>&1 || fail "a failed record left an empty epic"
+
     # The backlog copy can put a task in the Plan before the wrapper does.
     work-axi add task h1 --parent ep --name "copied first" --home t >/dev/null
     wrapper_from_code "$dir" add h1 "held one" --new-epic "Later" --initiative ini >/dev/null \
@@ -403,8 +427,9 @@ test_add_names_its_plan_parent() {
     printf '#!/usr/bin/env bash\n[ "$1 $2" != "add task" ] || exit 1\nexec %q "$@"\n' \
       "$(command -v work-axi)" > "$dir/fakebin/work-axi"
     chmod +x "$dir/fakebin/work-axi"
-    out=$(PATH="$dir/fakebin:$PATH" wrapper_from_code "$dir" add t6 "late one" --unsorted "no area yet" 2>&1) \
-      || fail "a failed Plan write must keep the row"
+    rc=0
+    out=$(PATH="$dir/fakebin:$PATH" wrapper_from_code "$dir" add t6 "late one" --unsorted "no area yet" 2>&1) || rc=$?
+    assert_equals 1 "$rc" "a failed Plan write must report failure"
     grep -q 't6' "$dir/home/data/backlog.md" || fail "a failed Plan write lost the row"
     eval "$(sed -n 's/^  work-axi /work-axi /p' <<<"$out")" >/dev/null || fail "the printed command failed: $out"
     assert_equals unsorted-t "$(parent_of t6)" "the printed command did not file the task"

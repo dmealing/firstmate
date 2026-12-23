@@ -20,8 +20,9 @@
 #   --new-epic "<name>" --initiative <key>  a new epic under an existing initiative
 #   --unsorted "<why>"                    its place is unclear
 # and records the row in the Plan under that parent. With none it refuses before
-# writing. If the Plan write fails the row stays and the finishing command is
-# printed. A row that already exists needs no flag. Elsewhere `add` is unchanged.
+# writing. If the Plan write fails the row stays, the finishing command is
+# printed, and the exit is 1. A row that already exists needs no flag, and neither
+# does a captain question (`--kind captain`). Elsewhere `add` is unchanged.
 # These flags never reach tasks-axi.
 #
 # `show` (including `view`) and `list` decode stored captain-hold reasons
@@ -101,7 +102,7 @@ case "${1:-}" in
     ;;
 esac
 
-EPIC='' NEW_EPIC='' INITIATIVE='' UNSORTED='' PARENT_FLAGS=0 ADD=0
+CAPTAIN=0 EPIC='' NEW_EPIC='' INITIATIVE='' UNSORTED='' PARENT_FLAGS=0 ADD=0
 case "${1:-}" in
   add|create)
     ADD=1
@@ -126,6 +127,8 @@ case "${1:-}" in
           esac
           [ "$flag" = --initiative ] || PARENT_FLAGS=$((PARENT_FLAGS + 1))
           ;;
+        --kind=captain) CAPTAIN=1; REST+=("$1") ;;
+        --kind) [ "${2:-}" != captain ] || CAPTAIN=1; REST+=("$1") ;;
         *) REST+=("$1") ;;
       esac
       shift
@@ -226,6 +229,8 @@ if [ -n "$NEW_EPIC" ] || [ -n "$INITIATIVE" ]; then
   [ -n "$NEW_EPIC" ] && [ -n "$INITIATIVE" ] || fail "--new-epic and --initiative go together; $THREE_CHOICES"
 fi
 if [ "$PARENT_FLAGS" = 0 ]; then
+  # A captain question is not work, so it needs no place.
+  [ "$CAPTAIN" = 0 ] || exec tasks-axi "${ARGS[@]}"
   # Re-adding an existing row files nothing new.
   case " $* " in
     *" --mint "*) ;;
@@ -269,10 +274,15 @@ fi
 
 if [ -z "$id" ]; then
   printf 'fm-tasks-axi: the row is added, but its id could not be read, so the Plan was not written; move it with work-axi move <id> --parent <epic>\n' >&2
-  exit 0
+  exit 1
 fi
-if ! fm_plan_record "$PLAN_LABEL" "$id" "$title" "$kind" "${place[@]}"; then
-  printf 'fm-tasks-axi: the row is added, but the Plan was not written. Finish with:\n' >&2
+fm_plan_record "$PLAN_LABEL" "$id" "$title" "$kind" "${place[@]}" && exit 0
+printf 'fm-tasks-axi: the row is added, but the Plan was not written. Finish with:\n' >&2
+if [ "$FM_PLAN_KEY_TAKEN" = 1 ]; then
+  # Another item holds this key, so no Plan write under this id can succeed.
+  printf '  bin/fm-tasks-axi.sh rm %q\n  then add it again under an id the Plan does not hold, with%s\n' \
+    "$id" "$(printf ' %q' "${place[@]}")" >&2
+else
   printf '  work-axi%s\n' "$(printf ' %q' "${FM_PLAN_ADD[@]}")" >&2
 fi
-exit 0
+exit 1

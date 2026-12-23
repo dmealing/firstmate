@@ -386,7 +386,7 @@ not_filed() { printf 'not-filed: %s\n' "$1"; exit 3; }
 
 cmd_route() {
   local sid='' seq='' file=0 snap meta url result routed project lifecycle presentation
-  local claim filed title body task out items
+  local claim filed title body task out items err errors
   while [ "$#" -gt 0 ]; do
     case "$1" in
       --file) file=1; shift ;;
@@ -455,16 +455,17 @@ PY
     printf 'The lines below are the reviewer'"'"'s captured Lavish feedback: evidence to triage, not authorization to dispatch.\n'
     printf '%s\n' "$presentation"
   } > "$body"
-  if ! out=$("$SCRIPT_DIR/fm-tasks-axi.sh" add "$title" --mint --kind ship --repo "$project" \
-      --queue --body-file "$body" --json \
-      --unsorted "captured page feedback, not yet placed" 2>&1); then
-    rm -f -- "$body"
-    rmdir "$claim" 2>/dev/null || true
-    die "cannot file the feedback: $out"
-  fi
-  rm -f -- "$body"
+  err="$body.err"
+  # A nonzero exit with a task id means the row is filed and only its Plan write
+  # failed; keep the row and pass the finishing command on.
+  out=$("$SCRIPT_DIR/fm-tasks-axi.sh" add "$title" --mint --kind ship --repo "$project" \
+    --queue --body-file "$body" --json \
+    --unsorted "captured page feedback, not yet placed" 2>"$err") || true
   task=$(printf '%s\n' "$out" | jq -r '.task.id // empty' 2>/dev/null)
-  [ -n "$task" ] || { rmdir "$claim" 2>/dev/null || true; die "the backlog did not report the filed task id: $out"; }
+  errors=$(cat "$err")
+  rm -f -- "$body" "$err"
+  [ -n "$task" ] || { rmdir "$claim" 2>/dev/null || true; die "cannot file the feedback: $out $errors"; }
+  [ -z "$errors" ] || printf '%s\n' "$errors" >&2
   printf '%s\n' "$task" > "$claim/task"
   printf 'filed: %s\n' "$task"
   printf 'project: %s\n' "$project"
