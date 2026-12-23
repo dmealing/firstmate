@@ -1051,12 +1051,13 @@ apply_notice() {  # <item-json>
 }
 
 apply_reopen() {  # <item-json>
-  local item=$1 task key title words tmp err rc=0 stamp hold_set=''
+  local item=$1 task key title words tmp err rc=0 stamp hold_set='' overrule_id
   local -a args=()
   task=$(jq -r '.task' <<<"$item")
   key=$(jq -r '.key' <<<"$item")
   title=$(jq -r '.title // ""' <<<"$item")
   words=$(jq -r '.answer // ""' <<<"$item")
+  overrule_id=$(jq -r '[.answeredAt, .responseId] | map(select(. != null and . != "")) | .[0] // ""' <<<"$item")
   [ -n "$(printf '%s' "$words" | tr -d '[:space:]')" ] \
     || words='The captain asked to reopen this question.'
   if fm_quarterdeck_parse_key "$key"; then
@@ -1069,6 +1070,7 @@ apply_reopen() {  # <item-json>
   printf '%s\n' "$words" > "$tmp"
   args=(reopen "$task" --words-file "$tmp" --source "Quarterdeck overrule" --quarterdeck-key "$key")
   [ -z "$hold_set" ] || args+=(--hold-set "$hold_set")
+  [ -z "$overrule_id" ] || args+=(--overrule-id "$overrule_id")
   [ -z "$title" ] || args+=(--reason "$title")
   err=$(home_env "$SCRIPT_DIR/fm-captain-hold.sh" "${args[@]}" 2>&1 >/dev/null) || rc=$?
   rm -f -- "$tmp"

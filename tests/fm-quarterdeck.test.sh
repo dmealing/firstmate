@@ -3639,6 +3639,18 @@ test_close_paths_send_decision_when_supported_and_omit_otherwise() {
   assert_equals "closed" "$(jq -r '.status' <<<"$item")" "blank-rec was not closed"
   assert_equals "" "$(jq -r '.closedDecision // ""' <<<"$item")" "blank-rec got a fabricated closedDecision"
 
+  # 9. Sync reads past a leading blank line in the recorded evidence.
+  FAKE_QUARTERDECK_CAPS="$caps" captain "$home" hold led-blank --title "Led blank" \
+    --reason "Pick one?" --repo sample --needs decision --option A --option B --recommend A >/dev/null \
+    || fail "hold led-blank failed"
+  printf 'Resolution recorded by fm-captain-hold.\nResolution mode: reconciled\nReconciled by: firstmate\n\nReconciliation evidence:\n\nKept the old window.\n' > "$home/led-body.txt"
+  tasks_in "$home" update led-blank --body-file "$home/led-body.txt" >/dev/null || fail "update led-blank failed"
+  tasks_in "$home" "done" led-blank >/dev/null || fail "done led-blank failed"
+  FAKE_QUARTERDECK_CAPS="$caps" quarterdeck "$home" sync || fail "sync led-blank failed"
+  item=$(page_item "$home" "fm:testhome:led-blank:1:$STAMP")
+  assert_equals "Kept the old window." "$(jq -r '.closedDecision // ""' <<<"$item")" \
+    "sync lost the evidence behind a leading blank line: $item"
+
   pass "every close path sends recorded --decision when supported, omits when unsupported or unrecorded, and refuses supervisor settle without one"
 }
 

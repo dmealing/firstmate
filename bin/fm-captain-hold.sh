@@ -27,7 +27,7 @@
 #   fm-captain-hold.sh mask   (text on stdin; unattachable local paths and pictures replaced)
 #   fm-captain-hold.sh ready <task-id>
 #   fm-captain-hold.sh answer <task-id> --decision-file <path> [--source <provenance>] [--release]
-#   fm-captain-hold.sh reopen <task-id> --words-file <path> [--source <provenance>] [--hold-set <timestamp>] [--reason <fallback>] [--quarterdeck-key <key>]
+#   fm-captain-hold.sh reopen <task-id> --words-file <path> [--source <provenance>] [--hold-set <timestamp>] [--reason <fallback>] [--quarterdeck-key <key>] [--overrule-id <id>]
 #   fm-captain-hold.sh supersede <task-id> --by <replacement-id>
 #   fm-captain-hold.sh defer <task-id> --until YYYY-MM-DD
 #   fm-captain-hold.sh pause <task-id> --reason <reason> [--until YYYY-MM-DD]
@@ -182,7 +182,8 @@
 # `reopen` restores a captain call after the captain overrules a supervisor
 # close on Quarterdeck. It reopens a closed task (`tasks-axi reopen`), restores
 # its captain hold and hold header metadata, records the captain's exact words
-# as his above the prior resolution record (idempotent by digest), restores the
+# as his above the prior resolution record (idempotent by `--overrule-id`, else
+# by the words' digest while the call stays held), restores the
 # Quarterdeck item record so the reopened card is updated in place rather than
 # duplicated, and republishes the hold.
 #
@@ -2259,7 +2260,7 @@ newest_recorded_answer() {  # <shown-body>
     seen == 1 && /^Selected answer: / { sub(/^Selected answer: /, ""); sel = $0; next }
     seen == 1 && /^Answer as shown to the captain: / { sub(/^Answer as shown to the captain: /, ""); shown = $0; next }
     seen == 1 && /^Answer: / { sub(/^Answer: /, ""); ans = $0; next }
-    seen == 1 && grab && !first { first = $0; grab = 0; next }
+    seen == 1 && grab && NF { first = $0; grab = 0; next }
     seen == 1 && /^(Captain decision|Reconciliation evidence):$/ { grab = 1 }
     END {
       if (sel != "") print sel
@@ -2633,9 +2634,9 @@ restore_reopened_quarterdeck_rec() {  # <key> <kind> <occurrence>
 }
 
 command_reopen() {
-  local id=${1:-} words_file='' overrule_source='Quarterdeck overrule' hold_set='' fallback_reason='' qd_key=''
+  local id=${1:-} words_file='' overrule_source='Quarterdeck overrule' hold_set='' fallback_reason='' qd_key='' overrule_id=''
   local words digest show state kind hold_kind stored_reason plain_reason decoded occurrence
-  local above below above_other existing_stamp orig_origin orig_needs orig_options orig_consequences orig_documents orig_recommend
+  local above below header note_key above_other existing_stamp orig_origin orig_needs orig_options orig_consequences orig_documents orig_recommend
   local first_line rest_lines note_block new_body tmp record_re='^Resolution recorded by fm-(captain|decision)-hold[.]$'
   [ "$#" -ge 1 ] || { usage >&2; exit 2; }
   shift
@@ -2646,6 +2647,7 @@ command_reopen() {
       --hold-set) [ "$#" -ge 2 ] || { usage >&2; exit 2; }; shift; hold_set=${1:-} ;;
       --reason) [ "$#" -ge 2 ] || { usage >&2; exit 2; }; shift; fallback_reason=${1:-} ;;
       --quarterdeck-key) [ "$#" -ge 2 ] || { usage >&2; exit 2; }; shift; qd_key=${1:-} ;;
+      --overrule-id) [ "$#" -ge 2 ] || { usage >&2; exit 2; }; shift; overrule_id=${1:-} ;;
       *) usage >&2; exit 2 ;;
     esac
     shift
@@ -2658,6 +2660,9 @@ command_reopen() {
   [ "$(printf '%s' "$words" | LC_ALL=C wc -c | tr -d ' ')" -le 8192 ] \
     || fail "words file exceeds 8192 bytes"
   digest=$(sha256_text "$words")
+  overrule_id=$(sanitize_field "$overrule_id")
+  note_key="digest: $digest"
+  [ -z "$overrule_id" ] || note_key="overrule: $overrule_id"
   overrule_source=$(sanitize_field "$overrule_source")
   [ -n "$overrule_source" ] || overrule_source='Quarterdeck overrule'
   if [ -n "$hold_set" ]; then
@@ -2675,9 +2680,19 @@ command_reopen() {
   decoded=$(decode_shown_value "$(show_field "$show" body)") \
     || fail "could not decode the body for $id"
   occurrence=$(( $(resolution_record_count "$(show_field "$show" body)") + 1 ))
+  above=$(printf '%s\n' "$decoded" | awk -v re="$record_re" '$0 ~ re { exit } { print }')
+  below=$(printf '%s\n' "$decoded" | awk -v re="$record_re" '$0 ~ re { found = 1 } found { print }')
+  if [ -n "$overrule_id" ]; then
+    case "$below" in
+      *"Captain overruled supervisor close ("*"$note_key):"*)
+        printf 'reopened: %s\n' "$id"
+        return 0
+        ;;
+    esac
+  fi
   if [ "$state" != "done" ] && [ "$hold_kind" = captain ]; then
-    case "$decoded" in
-      *"Captain overruled supervisor close ("*"digest: $digest):"*)
+    case "$above" in
+      *"Captain overruled supervisor close ("*"$note_key):"*)
         stored_reason=$(show_field_value "$show" hold_reason)
         plain_reason=$(jq -cn --arg r "$stored_reason" '{records:[{hold_reason:$r}]}' \
           | fm_hold_reason_decode_stream json | jq -r '.records[0].hold_reason') \
@@ -2714,12 +2729,16 @@ command_reopen() {
   fi
   above=$(printf '%s\n' "$decoded" | awk -v re="$record_re" '$0 ~ re { exit } { print }')
   below=$(printf '%s\n' "$decoded" | awk -v re="$record_re" '$0 ~ re { found = 1 } found { print }')
-  orig_origin=$(printf '%s\n' "$decoded" | sed -n 's/^Captain hold origin: //p' | head -1)
-  orig_needs=$(printf '%s\n' "$decoded" | sed -n 's/^Captain hold needs: //p' | head -1)
-  orig_options=$(printf '%s\n' "$decoded" | sed -n 's/^Captain hold options: //p' | head -1)
-  orig_consequences=$(printf '%s\n' "$decoded" | sed -n 's/^Captain hold consequences: //p' | head -1)
-  orig_documents=$(printf '%s\n' "$decoded" | sed -n 's/^Captain hold documents: //p' | head -1)
-  orig_recommend=$(printf '%s\n' "$decoded" | sed -n 's/^Recommendation: //p' | head -1)
+  header=$above
+  if is_blank "$above"; then
+    header=$(printf '%s\n' "$below" | awk -v re="$record_re" '$0 ~ re && ++seen > 1 { exit } { print }')
+  fi
+  orig_origin=$(printf '%s\n' "$header" | sed -n 's/^Captain hold origin: //p' | head -1)
+  orig_needs=$(printf '%s\n' "$header" | sed -n 's/^Captain hold needs: //p' | head -1)
+  orig_options=$(printf '%s\n' "$header" | sed -n 's/^Captain hold options: //p' | head -1)
+  orig_consequences=$(printf '%s\n' "$header" | sed -n 's/^Captain hold consequences: //p' | head -1)
+  orig_documents=$(printf '%s\n' "$header" | sed -n 's/^Captain hold documents: //p' | head -1)
+  orig_recommend=$(printf '%s\n' "$header" | sed -n 's/^Recommendation: //p' | head -1)
   above_other=$(printf '%s\n' "$above" \
     | awk '!/^(Captain hold (set|origin|needs|options|consequences|documents)|Recommendation): /' \
     | awk 'NF || started { started = 1; print }')
@@ -2728,7 +2747,7 @@ command_reopen() {
     !found && /[^[:space:]]/ { found = 1; next }
     found { print }
   ')
-  note_block="Captain overruled supervisor close ($overrule_source; digest: $digest): $first_line"
+  note_block="Captain overruled supervisor close ($overrule_source; $note_key): $first_line"
   [ -z "$rest_lines" ] || note_block=$(printf '%s\n%s' "$note_block" "$rest_lines")
   new_body=$(printf 'Captain hold set: %s' "$hold_set")
   [ -z "$orig_origin" ] || new_body=$(printf '%s\nCaptain hold origin: %s' "$new_body" "$orig_origin")

@@ -3111,6 +3111,35 @@ test_reconcile_close_requires_non_blank_evidence_and_reopen_restores_call() {
   assert_equals "1" "$(printf '%s\n' "$show" | grep -c 'Captain overruled supervisor close')" \
     "reopen replay duplicated the overrule note: $show"
 
+  run_captain "$home" hold sup-again-q --title "Asked again" --reason "Pick A or B?" \
+    --needs decision --option "A => fast" --option "B => safe" --recommend "A" >/dev/null \
+    || fail "hold sup-again-q failed"
+  run_captain "$home" answer sup-again-q --decision-file "$ev" --source "captain chat" --release >/dev/null \
+    || fail "release sup-again-q failed"
+  run_captain "$home" hold sup-again-q --reason "Run the migration." --needs action --new-question >/dev/null \
+    || fail "re-hold sup-again-q failed"
+  run_captain "$home" reconcile close sup-again-q --evidence-file "$words" --by firstmate >/dev/null \
+    || fail "reconcile close sup-again-q failed"
+  run_captain "$home" reopen sup-again-q --words-file "$words" --overrule-id click-1 >/dev/null \
+    || fail "reopen sup-again-q failed"
+  show=$(tasks_in "$home" show sup-again-q --full)
+  assert_not_contains "${show%%Captain overruled*}" "Captain hold options" \
+    "reopen restored an older question's options: $show"
+  assert_not_contains "${show%%Captain overruled*}" "Recommendation:" \
+    "reopen restored an older question's recommendation: $show"
+
+  run_captain "$home" reopen sup-again-q --words-file "$words" --overrule-id click-2 >/dev/null \
+    || fail "second overrule failed"
+  show=$(tasks_in "$home" show sup-again-q --full)
+  assert_equals "2" "$(printf '%s\n' "$show" | grep -o 'Captain overruled supervisor close' | wc -l | tr -d ' ')" \
+    "a later overrule with the same words was dropped as a replay: $show"
+  run_captain "$home" answer sup-again-q --decision-file "$ev" --source "captain chat" >/dev/null \
+    || fail "answer sup-again-q failed"
+  run_captain "$home" reopen sup-again-q --words-file "$words" --overrule-id click-2 >/dev/null \
+    || fail "replay after the answer failed"
+  assert_contains "$(tasks_in "$home" show sup-again-q --full)" "state: done" \
+    "a replayed overrule reopened an answered call"
+
   pass "reconcile close enforces non-blank decision text and reopen restores closed captain calls idempotently"
 }
 

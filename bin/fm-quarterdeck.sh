@@ -409,7 +409,7 @@ retire_cause_from_records() {  # <task-id> <occurrence>
     def clean: tostring | gsub("[\\t\\r\\n]+"; " ") | sub("^ +"; "") | sub(" +$"; "");
     def first_after($blk; $heading):
       ([range(0; $blk | length) | select($blk[.] == $heading)][0]) as $i
-      | if $i == null then "" else ($blk[$i + 1] // "" | clean) end;
+      | if $i == null then "" else ([$blk[$i + 1:][] | clean | select(. != "")][0] // "") end;
     ([$all[0][] | select(.id == $id)][0].body_lines // []) as $lines
     | [range(0; $lines | length)
         | select($lines[.] | test("^Resolution recorded by fm-(captain|decision)-hold\\.$"))] as $starts
