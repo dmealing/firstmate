@@ -406,7 +406,7 @@ test_now_and_next_update_explicit_queue_order() {
   done
   for task in call-now call-next; do
     (cd "$home" && tasks-axi add "$task" "Build $task" --kind ship --repo sample) >/dev/null || fail "add $task"
-    captain "$home" hold "$task" --reason "captain must decide on $task" --needs decision >/dev/null || fail "hold $task"
+    captain "$home" hold "$task" --reason "captain must decide on $task" --needs decision --option yes --option no --recommend yes >/dev/null || fail "hold $task"
   done
   printf 'q-b\nq-a\n' > "$home/data/queue-order"
 
@@ -439,7 +439,7 @@ test_now_and_next_update_explicit_queue_order() {
     && tasks-axi update manual-p0 --priority 0 \
     && tasks-axi add plain-q "Normal" --kind ship --repo sample \
     && tasks-axi add call-next "Next item" --kind ship --repo sample) >/dev/null || fail "seed manual-p0"
-  captain "$home" hold call-next --reason "captain must decide" --needs decision >/dev/null || fail "hold call-next"
+  captain "$home" hold call-next --reason "captain must decide" --needs decision --option yes --option no --recommend yes >/dev/null || fail "hold call-next"
   FAKE_QUARTERDECK_ACTION=next page_cli "$home" answer "fm:testhome:call-next:1:$STAMP" "Next"
   arm_listener "$home"
   run_listener_once "$home" quarterdeck-testhome >/dev/null
@@ -452,7 +452,7 @@ test_now_and_next_update_explicit_queue_order() {
   (cd "$home" && tasks-axi add q-a "Queued A" --kind ship --repo sample \
     && tasks-axi add call-now "Held now" --kind ship --repo sample) >/dev/null || fail "seed away"
   printf 'q-a\n' > "$home/data/queue-order"
-  captain "$home" hold call-now --reason "captain must decide" --needs decision >/dev/null || fail "hold call-now"
+  captain "$home" hold call-now --reason "captain must decide" --needs decision --option yes --option no --recommend yes >/dev/null || fail "hold call-now"
   FAKE_QUARTERDECK_ACTION=now page_cli "$home" answer "fm:testhome:call-now:1:$STAMP" "Do it now"
   printf 'away\n%s\n' "$(date +%s)" > "$home/state/.afk"
   arm_listener "$home"
@@ -463,7 +463,7 @@ test_now_and_next_update_explicit_queue_order() {
   home=$(page_home queue-order-symlink-fail)
   (cd "$home" && tasks-axi add call-now "Held now" --kind ship --repo sample) >/dev/null || fail "seed symlink"
   ln -s "$home/data/backlog.md" "$home/data/queue-order"
-  captain "$home" hold call-now --reason "captain must decide" --needs decision >/dev/null || fail "hold call-now"
+  captain "$home" hold call-now --reason "captain must decide" --needs decision --option yes --option no --recommend yes >/dev/null || fail "hold call-now"
   FAKE_QUARTERDECK_ACTION=now page_cli "$home" answer "fm:testhome:call-now:1:$STAMP" "Do it now"
   arm_listener "$home"
   run_listener_once "$home" quarterdeck-testhome >/dev/null
