@@ -183,7 +183,8 @@
 # close on Quarterdeck. It reopens a closed task (`tasks-axi reopen`), restores
 # its captain hold and hold header metadata, records the captain's exact words
 # as his above the prior resolution record (idempotent by `--overrule-id`, else
-# by the words' digest while the call stays held), restores the
+# by the words' digest while the task stays open; a replay of an interrupted
+# reopen finishes it without a second note), restores the
 # Quarterdeck item record so the reopened card is updated in place rather than
 # duplicated, and republishes the hold.
 #
@@ -2637,7 +2638,7 @@ command_reopen() {
   local id=${1:-} words_file='' overrule_source='Quarterdeck overrule' hold_set='' fallback_reason='' qd_key='' overrule_id=''
   local words digest show state kind hold_kind stored_reason plain_reason decoded res_count occurrence
   local above below header note_key above_other existing_stamp orig_origin orig_needs orig_options orig_consequences orig_documents orig_recommend
-  local key_meta='' key_task='' key_occ='' key_stamp='' newest_mode=''
+  local key_meta='' key_task='' key_occ='' key_stamp='' newest_mode='' resume=0
   local first_line rest_lines note_block new_body tmp record_re='^Resolution recorded by fm-(captain|decision)-hold[.]$'
   [ "$#" -ge 1 ] || { usage >&2; exit 2; }
   shift
@@ -2708,42 +2709,23 @@ command_reopen() {
         return 0
         ;;
     esac
-    case "$above" in
-      *"Captain overruled supervisor close ("*"$note_key):"*)
-        if [ "$state" != "done" ] && [ "$hold_kind" = captain ]; then
-          stored_reason=$(show_field_value "$show" hold_reason)
-          plain_reason=$(jq -cn --arg r "$stored_reason" '{records:[{hold_reason:$r}]}' \
-            | fm_hold_reason_decode_stream json | jq -r '.records[0].hold_reason') \
-            || plain_reason=$stored_reason
-          restore_reopened_quarterdeck_rec "$qd_key" "$kind" "$occurrence"
-          publish_parent_hold "$id" "$occurrence" needs-decision "$plain_reason"
-          quarterdeck_page publish "$id"
-          printf 'reopened: %s\n' "$id"
-        else
-          printf 'replayed: %s\n' "$id"
-        fi
-        return 0
-        ;;
-    esac
-  elif [ "$state" != "done" ] && [ "$hold_kind" = captain ]; then
-    case "$above" in
-      *"Captain overruled supervisor close ("*"$note_key):"*)
-        stored_reason=$(show_field_value "$show" hold_reason)
-        plain_reason=$(jq -cn --arg r "$stored_reason" '{records:[{hold_reason:$r}]}' \
-          | fm_hold_reason_decode_stream json | jq -r '.records[0].hold_reason') \
-          || plain_reason=$stored_reason
-        restore_reopened_quarterdeck_rec "$qd_key" "$kind" "$occurrence"
-        publish_parent_hold "$id" "$occurrence" needs-decision "$plain_reason"
-        quarterdeck_page publish "$id"
-        printf 'reopened: %s\n' "$id"
-        return 0
-        ;;
-    esac
   fi
+  case "$above" in
+    *"Captain overruled supervisor close ("*"$note_key):"*)
+      if [ "$state" != "done" ]; then
+        resume=1
+      elif [ -n "$overrule_id" ]; then
+        printf 'replayed: %s\n' "$id"
+        return 0
+      fi
+      ;;
+  esac
   # 2. Single currency rule under the task control lock: reopen only when this
   # card's call is the latest captain call on the task (never over a newer open
   # or closed question, and never undoing this card's own captain answer).
-  if [ "$state" != "done" ] && [ "$hold_kind" = captain ]; then
+  if [ "$resume" -eq 1 ]; then
+    :
+  elif [ "$state" != "done" ] && [ "$hold_kind" = captain ]; then
     existing_stamp=$(body_hold_set_timestamp "$decoded")
     if [ -n "$hold_set" ] && [ -n "$existing_stamp" ] && [ "$hold_set" != "$existing_stamp" ]; then
       fail "a newer question is already open on task $id"
@@ -2837,54 +2819,58 @@ command_reopen() {
   plain_reason=$(jq -cn --arg r "$stored_reason" '{records:[{hold_reason:$r}]}' \
     | fm_hold_reason_decode_stream json | jq -r '.records[0].hold_reason') \
     || plain_reason=$stored_reason
-  decoded=$(decode_shown_value "$(show_field "$show" body)") \
-    || fail "could not decode the body for $id"
-  existing_stamp=$(body_hold_set_timestamp "$decoded")
-  if [ -z "$hold_set" ]; then
-    hold_set=${existing_stamp:-${FM_CAPTAIN_HOLD_NOW:-$(date -u +%Y-%m-%dT%H:%M:%SZ)}}
-  fi
-  above=$(printf '%s\n' "$decoded" | awk -v re="$record_re" '$0 ~ re { exit } { print }')
-  below=$(printf '%s\n' "$decoded" | awk -v re="$record_re" '$0 ~ re { found = 1 } found { print }')
-  header=$above
-  if is_blank "$above"; then
-    header=$(printf '%s\n' "$below" | awk -v re="$record_re" '$0 ~ re && ++seen > 1 { exit } { print }')
-  fi
-  orig_origin=$(printf '%s\n' "$header" | sed -n 's/^Captain hold origin: //p' | head -1)
-  orig_needs=$(printf '%s\n' "$header" | sed -n 's/^Captain hold needs: //p' | head -1)
-  orig_options=$(printf '%s\n' "$header" | sed -n 's/^Captain hold options: //p' | head -1)
-  orig_consequences=$(printf '%s\n' "$header" | sed -n 's/^Captain hold consequences: //p' | head -1)
-  orig_documents=$(printf '%s\n' "$header" | sed -n 's/^Captain hold documents: //p' | head -1)
-  orig_recommend=$(printf '%s\n' "$header" | sed -n 's/^Recommendation: //p' | head -1)
-  above_other=$(printf '%s\n' "$above" \
-    | awk '!/^(Captain hold (set|origin|needs|options|consequences|documents)|Recommendation): /' \
-    | awk 'NF || started { started = 1; print }')
-  first_line=$(first_non_empty_line "$words")
-  rest_lines=$(printf '%s\n' "$words" | awk '
-    !found && /[^[:space:]]/ { found = 1; next }
-    found { print }
-  ')
-  note_block="Captain overruled supervisor close ($overrule_source; ${qd_key:+card: $qd_key; }$note_key): $first_line"
-  [ -z "$rest_lines" ] || note_block=$(printf '%s\n%s' "$note_block" "$rest_lines")
-  new_body=$(printf 'Captain hold set: %s' "$hold_set")
-  [ -z "$orig_origin" ] || new_body=$(printf '%s\nCaptain hold origin: %s' "$new_body" "$orig_origin")
-  [ -z "$orig_needs" ] || new_body=$(printf '%s\nCaptain hold needs: %s' "$new_body" "$orig_needs")
-  [ -z "$orig_options" ] || new_body=$(printf '%s\nCaptain hold options: %s' "$new_body" "$orig_options")
-  [ -z "$orig_consequences" ] || new_body=$(printf '%s\nCaptain hold consequences: %s' "$new_body" "$orig_consequences")
-  [ -z "$orig_documents" ] || new_body=$(printf '%s\nCaptain hold documents: %s' "$new_body" "$orig_documents")
-  [ -z "$orig_recommend" ] || new_body=$(printf '%s\nRecommendation: %s' "$new_body" "$orig_recommend")
-  new_body=$(printf '%s\n\n%s' "$new_body" "$note_block")
-  [ -z "$above_other" ] || new_body=$(printf '%s\n\n%s' "$new_body" "$above_other")
-  [ -z "$below" ] || new_body=$(printf '%s\n\n%s' "$new_body" "$below")
-  tmp=$(umask 077; mktemp "${TMPDIR:-/tmp}/fm-captain-hold-reopen.XXXXXX") \
-    || fail "cannot stage the reopened body for $id"
-  if ! printf '%s\n' "$new_body" > "$tmp" \
-    || ! tasks_axi update "$id" --body-file "$tmp" --archive-body >/dev/null; then
+  if [ "$resume" -eq 0 ]; then
+    decoded=$(decode_shown_value "$(show_field "$show" body)") \
+      || fail "could not decode the body for $id"
+    existing_stamp=$(body_hold_set_timestamp "$decoded")
+    if [ -z "$hold_set" ]; then
+      hold_set=${existing_stamp:-${FM_CAPTAIN_HOLD_NOW:-$(date -u +%Y-%m-%dT%H:%M:%SZ)}}
+    fi
+    above=$(printf '%s\n' "$decoded" | awk -v re="$record_re" '$0 ~ re { exit } { print }')
+    below=$(printf '%s\n' "$decoded" | awk -v re="$record_re" '$0 ~ re { found = 1 } found { print }')
+    header=$above
+    if is_blank "$above"; then
+      header=$(printf '%s\n' "$below" | awk -v re="$record_re" '$0 ~ re && ++seen > 1 { exit } { print }')
+    fi
+    orig_origin=$(printf '%s\n' "$header" | sed -n 's/^Captain hold origin: //p' | head -1)
+    orig_needs=$(printf '%s\n' "$header" | sed -n 's/^Captain hold needs: //p' | head -1)
+    orig_options=$(printf '%s\n' "$header" | sed -n 's/^Captain hold options: //p' | head -1)
+    orig_consequences=$(printf '%s\n' "$header" | sed -n 's/^Captain hold consequences: //p' | head -1)
+    orig_documents=$(printf '%s\n' "$header" | sed -n 's/^Captain hold documents: //p' | head -1)
+    orig_recommend=$(printf '%s\n' "$header" | sed -n 's/^Recommendation: //p' | head -1)
+    above_other=$(printf '%s\n' "$above" \
+      | awk '!/^(Captain hold (set|origin|needs|options|consequences|documents)|Recommendation): /' \
+      | awk 'NF || started { started = 1; print }')
+    first_line=$(first_non_empty_line "$words")
+    rest_lines=$(printf '%s\n' "$words" | awk '
+      !found && /[^[:space:]]/ { found = 1; next }
+      found { print }
+    ')
+    note_block="Captain overruled supervisor close ($overrule_source; ${qd_key:+card: $qd_key; }$note_key): $first_line"
+    [ -z "$rest_lines" ] || note_block=$(printf '%s\n%s' "$note_block" "$rest_lines")
+    new_body=$(printf 'Captain hold set: %s' "$hold_set")
+    [ -z "$orig_origin" ] || new_body=$(printf '%s\nCaptain hold origin: %s' "$new_body" "$orig_origin")
+    [ -z "$orig_needs" ] || new_body=$(printf '%s\nCaptain hold needs: %s' "$new_body" "$orig_needs")
+    [ -z "$orig_options" ] || new_body=$(printf '%s\nCaptain hold options: %s' "$new_body" "$orig_options")
+    [ -z "$orig_consequences" ] || new_body=$(printf '%s\nCaptain hold consequences: %s' "$new_body" "$orig_consequences")
+    [ -z "$orig_documents" ] || new_body=$(printf '%s\nCaptain hold documents: %s' "$new_body" "$orig_documents")
+    [ -z "$orig_recommend" ] || new_body=$(printf '%s\nRecommendation: %s' "$new_body" "$orig_recommend")
+    new_body=$(printf '%s\n\n%s' "$new_body" "$note_block")
+    [ -z "$above_other" ] || new_body=$(printf '%s\n\n%s' "$new_body" "$above_other")
+    [ -z "$below" ] || new_body=$(printf '%s\n\n%s' "$new_body" "$below")
+    tmp=$(umask 077; mktemp "${TMPDIR:-/tmp}/fm-captain-hold-reopen.XXXXXX") \
+      || fail "cannot stage the reopened body for $id"
+    if ! printf '%s\n' "$new_body" > "$tmp" \
+      || ! tasks_axi update "$id" --body-file "$tmp" --archive-body >/dev/null; then
+      rm -f -- "$tmp"
+      fail "could not record the captain's overrule on $id"
+    fi
     rm -f -- "$tmp"
-    fail "could not record the captain's overrule on $id"
   fi
-  rm -f -- "$tmp"
-  tasks_axi hold "$id" --reason "$stored_reason" --kind captain >/dev/null \
-    || fail "could not restore the captain hold on $id"
+  if [ "$resume" -eq 0 ] || [ "$hold_kind" != captain ]; then
+    tasks_axi hold "$id" --reason "$stored_reason" --kind captain >/dev/null \
+      || fail "could not restore the captain hold on $id"
+  fi
   task_show_or_fail "$id" "task $id disappeared while restoring its captain hold"
   [ "$(show_field_value "$show" hold_kind)" = captain ] || fail "task $id did not retain its captain hold"
   occurrence=$(( $(resolution_record_count "$(show_field "$show" body)") + 1 ))

@@ -3138,6 +3138,13 @@ test_reconcile_close_requires_non_blank_evidence_and_reopen_restores_call() {
   show=$(tasks_in "$home" show sup-again-q --full)
   assert_equals "2" "$(printf '%s\n' "$show" | grep -o 'Captain overruled supervisor close' | wc -l | tr -d ' ')" \
     "a later overrule with the same words was dropped as a replay: $show"
+  tasks_in "$home" unhold sup-again-q >/dev/null || fail "unhold sup-again-q failed"
+  run_captain "$home" reopen sup-again-q --words-file "$words" --overrule-id click-2 >/dev/null \
+    || fail "retry of an interrupted reopen failed"
+  show=$(tasks_in "$home" show sup-again-q --full)
+  assert_contains "$show" "hold_kind: captain" "an interrupted reopen was not finished: $show"
+  assert_equals "2" "$(printf '%s\n' "$show" | grep -o 'Captain overruled supervisor close' | wc -l | tr -d ' ')" \
+    "finishing an interrupted reopen added a second note: $show"
   run_captain "$home" answer sup-again-q --decision-file "$ev" --source "captain chat" >/dev/null \
     || fail "answer sup-again-q failed"
   run_captain "$home" reopen sup-again-q --words-file "$words" --overrule-id click-2 >/dev/null \
