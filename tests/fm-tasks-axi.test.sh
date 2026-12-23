@@ -345,6 +345,52 @@ test_wrapper_ready_keeps_tasks_axi_order_when_the_reorder_fails() {
   pass "fm-tasks-axi.sh ready keeps tasks-axi's listing when the reorder fails, and reorders under a strict POSIX awk"
 }
 
+# A home the Plan copies, over a temporary store: add names the task's epic.
+test_add_names_its_plan_parent() {
+  local dir out rc
+  if ! command -v work-axi >/dev/null 2>&1 || ! command -v jq >/dev/null 2>&1; then
+    pass "skip: add parent rule needs work-axi and jq"
+    return 0
+  fi
+  dir=$(make_split plan-parent)
+  mkdir -p "$dir/deck"
+  jq -n --arg h "t=$dir/home" '{fleetHomes: [$h]}' > "$dir/deck/config.json"
+  (
+    export WORK_DB_PATH="$dir/work.sqlite" QUARTERDECK_HOME="$dir/deck"
+    work-axi home add t --role first_mate >/dev/null
+    work-axi add initiative ini --name Ini --home t >/dev/null
+    work-axi add epic ep --parent ini --name Ep --home t >/dev/null
+    parent_of() { work-axi show "$1" --json | jq -r .parent.key; }
+
+    rc=0
+    out=$(wrapper_from_code "$dir" add t0 "no place" 2>&1) || rc=$?
+    assert_equals 2 "$rc" "add with no parent must refuse"
+    assert_contains "$out" "--unsorted" "the refusal must name the choices"
+    ! grep -q 't0' "$dir/home/data/backlog.md" || fail "a refused add wrote a row"
+    rc=0
+    wrapper_from_code "$dir" add t0 "bad epic" --epic nope >/dev/null 2>&1 || rc=$?
+    assert_equals 2 "$rc" "an unknown epic must refuse"
+
+    wrapper_from_code "$dir" add t1 "fix a crash" --epic ep >/dev/null || fail "--epic add failed"
+    assert_equals ep "$(parent_of t1)" "--epic did not set the parent"
+    assert_equals bug "$(work-axi show t1 --json | jq -r .item.work_type)" "work type not guessed"
+    wrapper_from_code "$dir" add t2 "follow up" --epic=t1 --json >/dev/null || fail "task --epic failed"
+    assert_equals ep "$(parent_of t2)" "a task --epic did not share its epic"
+    wrapper_from_code "$dir" add t3 "new area" --new-epic "New Area" --initiative ini >/dev/null \
+      || fail "--new-epic add failed"
+    assert_equals new-area "$(parent_of t3)" "--new-epic did not create the parent"
+    wrapper_from_code "$dir" add t4 "odd one" --unsorted "no area fits" >/dev/null || fail "--unsorted failed"
+    assert_equals unsorted-t "$(parent_of t4)" "--unsorted did not file under Unsorted"
+    wrapper_from_code "$dir" add t1 "fix a crash" >/dev/null || fail "re-adding a row must need no flag"
+  ) || exit 1
+
+  # A home the Plan does not copy behaves as before, flags and all.
+  WORK_DB_PATH="$dir/absent.sqlite" wrapper_from_code "$dir" add t5 "plain" --epic ep >/dev/null \
+    || fail "add without a Plan store must still work"
+  pass "add names its Plan parent"
+}
+
+test_add_names_its_plan_parent
 test_guard_reports_regular_code_root_backlog
 test_guard_reports_foreign_link_and_archive
 test_guard_silent_for_single_home

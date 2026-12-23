@@ -456,7 +456,8 @@ PY
     printf '%s\n' "$presentation"
   } > "$body"
   if ! out=$("$SCRIPT_DIR/fm-tasks-axi.sh" add "$title" --mint --kind ship --repo "$project" \
-      --queue --body-file "$body" --json 2>&1); then
+      --queue --body-file "$body" --json \
+      --unsorted "captured page feedback, not yet placed" 2>&1); then
     rm -f -- "$body"
     rmdir "$claim" 2>/dev/null || true
     die "cannot file the feedback: $out"

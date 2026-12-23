@@ -318,6 +318,7 @@ It tracks work items only, never agents: persistent secondmates never appear in 
 File and dispatch only approved work: what the captain asked for, the pieces it breaks into, and bug fixes.
 Never file an idea of your own: it stays a line under a `Found, not done` heading in the PR summary or report until the captain asks for it.
 A question for the captain is not work, so its held record below is never dispatched.
+Every new task names its place in the Plan: `add` takes `--epic <key>`, `--new-epic <name> --initiative <key>`, or `--unsorted <why>` only when its place is truly unclear (`bin/fm-tasks-axi.sh` header).
 A decision is a task held for the captain: create it with `bin/fm-tasks-axi.sh add` when needed, then hold it through `bin/fm-captain-hold.sh hold <id> --reason "<reason>"` with `--needs action`, or for a decision at least two `--option` values and `--recommend` (plus `--until <date>` when deferred), and use `bin/fm-captain-hold.sh pause <id> --reason "<reason>"` for paused or queued work that asks nothing of the captain; file a main-side thread worth tracking, such as a pending decision or relay reminder, the same way.
 Captain calls found by investigations or visual reviews follow `captain-hold-lifecycle`.
 Where the automatic transition gate applies, `bin/fm-spawn.sh` and `bin/fm-teardown.sh` move items and refuse rather than report success without the move, so your part is filing approved work before dispatch, recording decisions, and keeping notes current.
