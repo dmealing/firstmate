@@ -149,7 +149,7 @@ An expired deferral therefore remains answerable.
 
 ### Superseding a replaced call (`supersede`)
 
-When a later captain question replaces an earlier one, `supersede <task-id> --by <replacement-id>` records `Resolution mode: superseded` and `Superseded by: <replacement-id>` on the replaced row.
+When a later captain question replaces an earlier one, `supersede <task-id> --by <replacement-id>` records `Resolution mode: superseded`, `Superseded by: <replacement-id>`, and `Reconciled by: <supervisor>` on the replaced row.
 It closes an open decision-only (`kind: captain`) replaced hold and settles its parent-channel decision and Quarterdeck item, and it also updates a replaced row that is already closed or already moved into the markdown Done archive.
 It refuses self-reference, cycles, missing or open non-captain/unanswered targets, unanswered closed targets, open non-decision source rows, non-captain source rows, already-resolved closed rows, mismatched recorded origins when both rows record one, and pointing an already-superseded row at a different target.
 An exact retry is idempotent.
@@ -678,7 +678,7 @@ It also proves the two verification outcomes:
 Around those outcomes, it proves:
 
 - `reconcile note` and bare `reconcile close` refuse without a pending board request, while supervisor-initiated `reconcile close --by <supervisor>` closes on evidence under that supervisor's name (never `captain`) without a prior request.
-- `bin/fm-tasks-axi.sh` refuses `unhold`, `done`, `close`, `rm`, `delete`, a `hold` without `--kind captain`, and a `hold --kind captain` with a different `--reason` on an open captain hold while leaving pause holds unaffected, and `bin/fm-send.sh --resolve-key` and `bin/fm-backlog-handoff.sh` refuse with the same message while a captain card for that task is open.
+- The open-card refusals listed under [Answering a call](#answering-a-call-answer) hold, and pause holds stay unaffected.
 - Each durable mutation applies only once across close, probe, and request-retirement failures.
 - A later distinct request with the same note still appends its own dated record.
 - Every failed retirement is surfaced with its pending request retained.
