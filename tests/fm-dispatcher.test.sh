@@ -304,7 +304,7 @@ note=$(basename "$S"/inbox/*.note .note)
 dispatcher once || fail "a pass with a captain note failed"
 is "$(engine_calls) $(queued)" '1 0' "a captain note is one conversation"
 assert_contains "$(cat "$FM_HOME/engine/1")" 'xxx and tell me' "the conversation reads the captain's whole note, not its first words"
-assert_contains "$(cat "$S/inbox/.replies/$note")" 'fuller answer is still owed' "an answerless decision marks the note owed instead of settling it with the summary"
+assert_contains "$(cat "$S/inbox/.replies/$note")" 'No answer yet; this note is still open and will be looked at again' "an answerless decision marks the note owed instead of settling it with the summary"
 [ -f "$S/inbox/.replies/$note.owed" ] || fail "the owed marker is missing"
 [ -f "$S/inbox/handled/$note.note" ] || fail "an owed note was left waiting"
 pass "a decision reads a captain note in full, and an answerless decision leaves it owed"
@@ -330,6 +330,27 @@ assert_contains "$(cat "$FM_HOME/engine/2")" 'Please check on task alpha' "the l
 assert_contains "$(cat "$FM_HOME/engine/2")" 'already handled once' "the later decision is told the note was acted on before"
 case "$(cat "$FM_HOME/engine/1")" in *'already handled once'*) fail "a new note was called already handled" ;; esac
 pass "an owed note is raised again, and the captain's words settle it"
+
+new_home note-failed-decision
+echo fail > "$FM_HOME/stub-mode"
+leave_note
+for _ in 1 2 3; do dispatcher once || true; done
+is "$(engine_calls)" 2 "two unusable engine results are the failed handling's two tries"
+is "$(journal | tail -n 1 | jq -r .verdict)" failed "the handling is failed after them"
+assert_contains "$(cat "$S/inbox/.replies/$note")" 'tried twice' "the failed handling's words reach the note"
+[ -f "$S/inbox/.replies/$note.owed" ] || fail "the failed handling settled its note"
+[ -f "$S/inbox/handled/$note.note" ] || fail "an owed note was left waiting"
+# The owed note is raised again by the recheck, and a later real answer settles
+# it over the failed handling's stub.
+old_at=$(date -u -d "@$(($(date +%s) - 1000))" +%Y-%m-%dT%H:%M:%SZ)
+sed -i "s/^at=.*/at=$old_at/" "$S/inbox/handled/$note.note"
+raised=$("$ROOT/bin/fm-inbox.sh" recheck) || fail "the recheck should succeed"
+assert_contains "$raised" "fuller answer owed" "the owed note is raised again on the check lane"
+echo captain > "$FM_HOME/stub-mode"
+dispatcher once || fail "the settling pass failed"
+assert_contains "$(cat "$S/inbox/.replies/$note.r2")" 'The fix is ready for review' "a later real answer settles the note"
+[ ! -f "$S/inbox/.replies/$note.owed" ] || fail "the owed marker outlived the answer"
+pass "a failed handling leaves its note owed, and a later real answer settles it"
 
 new_home note-told
 echo captain > "$FM_HOME/stub-mode"
