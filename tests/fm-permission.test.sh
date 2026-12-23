@@ -327,6 +327,32 @@ test_setting_change_applies_to_a_waiting_prompt() {
   printf 'approve\n' >"$CASE/home/config/permission-prompts"
   wait "$HOOK"
   [ "$(decision behavior) $(item .status)" = 'allow closed' ] || fail "the change did not reach the waiting prompt"
+  [ "$(item .closedBy)" = setting ] || fail "setting switch did not attribute close to setting: $(item '')"
+  assert_contains "$(item '.closeReason // ""')" 'the setting approves everything' \
+    "setting switch closed with wrong reason: $(item '')"
+
+  # Switching ask -> decide closes an already-published card with firstmate's decision.
+  new_case switch-decide-allow ask
+  FAKE_DECISION='DECISION: allow - safe cache cleanup'
+  start_hook
+  wait_for 'the item' on_page
+  printf 'decide\n' >"$CASE/home/config/permission-prompts"
+  wait "$HOOK"
+  [ "$(decision behavior) $(item .status) $(item .closedBy)" = 'allow closed firstmate' ] \
+    || fail "decide allow switch did not close as firstmate: $(item '')"
+  assert_contains "$(item '.closeReason // ""')" 'Allowed by firstmate: safe cache cleanup' \
+    "decide allow switch closed with wrong reason: $(item '')"
+
+  new_case switch-decide-refuse ask
+  FAKE_DECISION='DECISION: refuse - too risky'
+  start_hook
+  wait_for 'the item' on_page
+  printf 'decide\n' >"$CASE/home/config/permission-prompts"
+  wait "$HOOK"
+  [ "$(decision behavior) $(item .status) $(item .closedBy)" = 'deny closed firstmate' ] \
+    || fail "decide refuse switch did not close as firstmate: $(item '')"
+  assert_contains "$(item '.closeReason // ""')" 'Refused by firstmate: too risky' \
+    "decide refuse switch closed with wrong reason: $(item '')"
   pass "changing the setting settles a prompt that is already waiting"
 }
 

@@ -443,17 +443,19 @@ cmd_poll() {
 # read. A task with no open call is not superseded: the intake decides that one,
 # which is how an exact replay of an applied answer still reports it closed.
 superseded() {  # <key>
-  local records record
+  local records record current
   fm_quarterdeck_parse_key "$1" || return 2
   records=$(home_env "$SCRIPT_DIR/fm-fleet-snapshot.sh" --contribution-input 2>/dev/null) || return 2
   record=$(jq -c --arg id "$FM_QUARTERDECK_KEY_TASK" \
     '[.backlog.records[] | select(.id == $id and .hold_kind == "captain" and .state != "done")][0] // empty' \
     <<<"$records" 2>/dev/null) || return 2
   [ -n "$record" ] || return 1
-  # An answer or park interrupted after its resolution record raised the
-  # counter but not the stamp: still this call, so its retry finishes it.
-  ! fm_quarterdeck_same_call "$FM_QUARTERDECK_KEY_OCCURRENCE" "$FM_QUARTERDECK_KEY_STAMP" \
-    "$(fm_quarterdeck_generation "$record")"
+  # An answer or park interrupted after its resolution record keeps its item
+  # record on disk under the same stamp, so fm_quarterdeck_call_generation
+  # returns this key and lets the retry finish; a new lifecycle or an in-place
+  # replacement advances the call generation so an old answer is never applied.
+  current=$(fm_quarterdeck_call_generation "$STATE" "$record") || return 2
+  [ "$FM_QUARTERDECK_KEY_OCCURRENCE:$FM_QUARTERDECK_KEY_STAMP" != "$current" ]
 }
 
 current_item() {  # <item-json>

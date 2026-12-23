@@ -431,7 +431,7 @@ report_unrecorded() {  # <rec-file> <task-id>
     <<<"$ALL_RECORDS" >/dev/null; then
     remedy="the task is closed, so record the captain's answer with bin/fm-captain-hold.sh answer $2 --decision-file <path> --source \"<where>\""
   else
-    remedy="the task is no longer held for the captain, so first hold it again with bin/fm-captain-hold.sh hold $2 --reason \"<question>\" (reopen it first if it is closed), which records a reconcile for this question and closes this card"
+    remedy="the task is no longer held for the captain, so first hold it again with bin/fm-captain-hold.sh hold $2 --reason \"<question>\" --needs action (or --needs decision --option \"<A>\" --option \"<B>\" --recommend \"<A>\"; add --new-question if it already records a resolution; reopen it first if closed), which records a reconcile for this question and closes this card"
   fi
   fm_wake_append check "card-unrecorded:$(rec_get "$1" key)" \
     "check: card-unrecorded $2: its captain card stays up because the live backlog records no resolution for it; $remedy; if the Done archive already shows its resolution, run bin/fm-quarterdeck.sh settle $2 $REC_OCCURRENCE --reason \"<why>\" --by <actor>" \

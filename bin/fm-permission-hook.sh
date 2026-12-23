@@ -404,7 +404,7 @@ while :; do
   if [ "$KIND" = permission ]; then
     case "$(fm_permission_mode)" in
       approve)
-        finish allowed setting 'the setting approves everything'
+        finish allowed setting 'the setting approves everything' 'Allowed by setting: the setting approves everything.' 'done'
         allow
         exit 0
         ;;
@@ -412,10 +412,10 @@ while :; do
         decide
         settled_elsewhere && exit 0
         if [ "$VERDICT" = allow ]; then
-          finish allowed firstmate "$REASON"
+          finish allowed firstmate "$REASON" "Allowed by firstmate: $REASON" 'done'
           allow
         else
-          finish refused firstmate "$REASON"
+          finish refused firstmate "$REASON" "Refused by firstmate: $REASON" 'done'
           deny "Firstmate refused this: $REASON Do not run it another way without changing what was refused."
         fi
         exit 0

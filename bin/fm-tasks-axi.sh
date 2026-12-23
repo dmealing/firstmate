@@ -49,11 +49,12 @@
 #     a row would lack, counting as live work nobody is doing that nothing
 #     later would notice (`start <id>` stays a documented direct transition);
 #   - `unhold`, `done` (or its `close` alias), `rm` (or its `delete` alias),
-#     or a `hold` without `--kind captain`, on a task under an open captain
-#     hold (`state != done` and `hold_kind = captain`), leaving everything
-#     unchanged and printing the exact `bin/fm-captain-hold.sh` answer or
-#     reconcile command to use; a pause hold (`hold_kind = parked`) that asks
-#     nothing is unaffected;
+#     a `hold` without `--kind captain`, or a `hold --kind captain` whose
+#     `--reason` differs from the stored question, on a task under an open
+#     captain hold (`state != done` and `hold_kind = captain`), leaving
+#     everything unchanged and printing the exact `bin/fm-captain-hold.sh`
+#     command to use; a pause hold (`hold_kind = parked`) that asks nothing is
+#     unaffected;
 #   - a data directory that cannot be resolved, or whose backend configuration
 #     cannot be read (bin/fm-tasks-axi-lib.sh owns that diagnostic);
 #   - a markdown `<data>/backlog.md` that is itself a symlink, because the
@@ -158,6 +159,9 @@ case "${1:-}" in
     guard_id=''
     guard_kind=''
     guard_kind_next=0
+    guard_reason=''
+    guard_reason_given=0
+    guard_reason_next=0
     guard_skip_next=0
     guard_after_dash=0
     guard_idx=0
@@ -167,6 +171,12 @@ case "${1:-}" in
       if [ "$guard_kind_next" = 1 ]; then
         guard_kind_next=0
         guard_kind=$arg
+        continue
+      fi
+      if [ "$guard_reason_next" = 1 ]; then
+        guard_reason_next=0
+        guard_reason=$arg
+        guard_reason_given=1
         continue
       fi
       if [ "$guard_skip_next" = 1 ]; then
@@ -191,7 +201,14 @@ case "${1:-}" in
         --kind=*)
           guard_kind=${arg#*=}
           ;;
-        --pr|--report|--note|--keep|--backend|--reason|--until)
+        --reason)
+          guard_reason_next=1
+          ;;
+        --reason=*)
+          guard_reason=${arg#*=}
+          guard_reason_given=1
+          ;;
+        --pr|--report|--note|--keep|--backend|--until)
           guard_skip_next=1
           ;;
         -*)
@@ -202,12 +219,29 @@ case "${1:-}" in
       esac
     done
     if [ "$guard_help" = 0 ] && [ -n "$guard_id" ] \
-      && { [ "$guard_cmd" != hold ] || [ "$guard_kind" != captain ]; }; then
+      && { [ "$guard_cmd" != hold ] || [ "$guard_kind" != captain ] || [ "$guard_reason_given" = 1 ]; }; then
       guard_open=0
       if fm_backlog_row_probe "$DATA" "$guard_id"; then
         guard_state=${FM_BACKLOG_ROW_STATE%% *}
         if [ "$guard_state" != "done" ] && [ "$FM_BACKLOG_ROW_HOLD_KIND" = captain ]; then
-          guard_open=1
+          if [ "$guard_cmd" != hold ] || [ "$guard_kind" != captain ]; then
+            guard_open=1
+          elif [ "$guard_reason_given" = 1 ]; then
+            if ! guard_show=$(fm_backlog_row_show "$DATA" "$guard_id"); then
+              fail "cannot read hold reason for $guard_id"
+            fi
+            guard_existing_raw=$(printf '%s\n' "$guard_show" | fm_hold_reason_decode_stream \
+              | sed -n 's/^  hold_reason: *//p' | head -1)
+            case "$guard_existing_raw" in
+              '"'*) guard_existing_json=$guard_existing_raw ;;
+              ''|-) guard_existing_json='""' ;;
+              *) guard_existing_json=$(jq -Rn --arg v "$guard_existing_raw" '$v') ;;
+            esac
+            guard_new_json=$(jq -cn --arg r "$guard_reason" '{records:[{hold_reason:$r}]}' \
+              | fm_hold_reason_decode_stream json | jq -c '.records[0].hold_reason') \
+              || guard_new_json=$(jq -Rn --arg v "$guard_reason" '$v')
+            [ "$guard_existing_json" = "$guard_new_json" ] || guard_open=1
+          fi
         fi
       elif [ "$FM_BACKLOG_ROW_RESULT" != not_found ]; then
         if [ -z "$FM_BACKLOG_AXI_FILE" ] || [ -e "$FM_BACKLOG_AXI_FILE" ]; then

@@ -1912,6 +1912,7 @@ resolved_document() {  # <type:label=source>
 command_hold() {
   local id=${1:-} title='' reason='' repo='' origin='' until='' show state existing_title body='' hold_kind hold_set occurrence
   local existing_hold_kind='' existing_held='' preserve_hold_set=0 stored_reason original_body='' hold_status=0
+  local existing_stored_reason='' existing_reason='' existing_until='' prior_occ='' replaced_text='' kept_origin=''
   local needs='' new_question=0 options_given=0 options_json='' consequences_json='' option recorded recommend=''
   local documents_json='' kept_documents='' document pictures='' all_text='' separate=0 check=0 header replaced=''
   local -a options=() documents=() asked=("$@")
@@ -2007,6 +2008,11 @@ command_hold() {
     existing_held=$(show_field_value "$show" held)
     if [ "$existing_hold_kind" = captain ] && [ "$existing_held" = yes ]; then
       preserve_hold_set=1
+      existing_stored_reason=$(show_field_value "$show" hold_reason)
+      existing_until=$(show_field_value "$show" hold_until)
+      existing_reason=$(jq -cn --arg r "$existing_stored_reason" '{records:[{hold_reason:$r}]}' \
+        | fm_hold_reason_decode_stream json | jq -r '.records[0].hold_reason') \
+        || existing_reason=$existing_stored_reason
       # A repeated hold keeps the words and documents it does not replace.
       header=$(decode_shown_value "$(show_field "$show" body)" \
         | awk '/^Resolution recorded by fm-(captain|decision)-hold[.]$/ { exit } { print }')
@@ -2075,23 +2081,29 @@ $(local_pictures "$(sed -n 's/^Recommendation: //p' <<<"$header")")"
     origin=$(task_identity "$origin") || exit $?
   fi
   task_show_or_fail "$id" "task $id disappeared before recording its hold-set stamp"
-  # A kept card with no recorded resolution is replaced by this new lifecycle.
+  original_body=$(show_field "$show" body)
+  prior_occ=$(( $(resolution_record_count "$original_body") + 1 ))
+  # Determine whether this hold replaces an open, unanswered Quarterdeck card
+  # (either a kept card from an earlier unrecorded unhold, or an open card whose
+  # stored question differs by exact equality). Write the reconcile record only
+  # AFTER the new hold is verified so a failed hold never leaves a record that
+  # would let sync close the old card with nothing replacing it.
   if [ "$preserve_hold_set" = 0 ]; then
-    replaced=$(( $(resolution_record_count "$(show_field "$show" body)") + 1 ))
     # shellcheck disable=SC1091 # Linted on its own.
     if ( . "$SCRIPT_DIR/fm-quarterdeck-lib.sh"
-      fm_quarterdeck_card_open "$STATE" "$id" "$replaced" ); then
-      DECISION_TEXT="Replaced by a new captain question on this task: $(first_non_empty_line "$reason")"
-      DECISION_DIGEST=$(sha256_text "$DECISION_TEXT")
-      RESOLUTION_BY=$(default_supervisor_actor)
-      write_resolution_record "$id" reconciled "$(show_field "$show" body)"
-      task_show_or_fail "$id" "task $id disappeared while recording its replaced question"
-    else
-      replaced=
+      fm_quarterdeck_card_open "$STATE" "$id" "$prior_occ" ); then
+      replaced=$prior_occ
+      replaced_text="Replaced by a new captain question on this task: $(first_non_empty_line "$reason")"
+    fi
+  elif [ "$existing_reason" != "$reason" ]; then
+    # shellcheck disable=SC1091 # Linted on its own.
+    if ( . "$SCRIPT_DIR/fm-quarterdeck-lib.sh"
+      fm_quarterdeck_card_open "$STATE" "$id" "$prior_occ" ); then
+      replaced=$prior_occ
+      replaced_text="Replaced question ($(first_non_empty_line "$existing_reason")) with: $(first_non_empty_line "$reason")"
     fi
   fi
-  original_body=$(show_field "$show" body)
-  write_hold_set_stamp "$id" "$(show_field "$show" body)" "$hold_set" "$preserve_hold_set"
+  write_hold_set_stamp "$id" "$original_body" "$hold_set" "$preserve_hold_set"
   task_show_or_fail "$id" "task $id disappeared while recording its hold-set stamp"
   [ -n "$(body_hold_set_timestamp "$(show_field_value "$show" body)")" ] \
     || fail "task $id did not retain its hold-set stamp"
@@ -2114,16 +2126,47 @@ $(local_pictures "$(sed -n 's/^Recommendation: //p' <<<"$header")")"
   [ "$hold_kind" = captain ] || fail "task $id did not retain its captain hold"
   [ -n "$(body_hold_set_timestamp "$(show_field_value "$show" body)")" ] \
     || fail "task $id lost its hold-set stamp while being held"
-  occurrence=$(( $(resolution_record_count "$(show_field "$show" body)") + 1 ))
   if [ -n "$replaced" ]; then
+    DECISION_TEXT=$replaced_text
+    DECISION_DIGEST=$(sha256_text "$DECISION_TEXT")
+    RESOLUTION_BY=$(default_supervisor_actor)
+    if ! ( write_resolution_record "$id" reconciled "$(show_field "$show" body)" ); then
+      if [ "$preserve_hold_set" = 1 ]; then
+        if [ -n "$existing_until" ]; then
+          tasks_axi hold "$id" --reason "$existing_stored_reason" --kind captain --until "$existing_until" >/dev/null 2>&1 || true
+        else
+          tasks_axi hold "$id" --reason "$existing_stored_reason" --kind captain >/dev/null 2>&1 || true
+        fi
+        restore_hold_body "$id" "$original_body" || true
+        fail "could not record the replaced question on $id; old question kept unchanged"
+      fi
+      tasks_axi unhold "$id" >/dev/null 2>&1 || true
+      restore_hold_body "$id" "$original_body" || true
+      fail "could not record the replaced question on $id; old card stays up"
+    fi
+    task_show_or_fail "$id" "task $id disappeared while recording its replaced question"
     publish_parent_hold "$id" "$replaced" resolved reconciled '' "reconciled: $DECISION_TEXT" "$RESOLUTION_BY"
   fi
+  occurrence=$(( $(resolution_record_count "$(show_field "$show" body)") + 1 ))
   publish_parent_hold "$id" "$occurrence" needs-decision "$reason" "$until"
   if [ -n "$origin" ]; then
     write_hold_origin "$id" "$(show_field "$show" body)" "$origin" || exit $?
+  elif [ "$preserve_hold_set" = 1 ] && [ -n "$replaced" ]; then
+    kept_origin=$(body_hold_origin "$header")
+    [ -z "$kept_origin" ] || write_hold_origin "$id" "$(show_field "$show" body)" "$kept_origin" || exit $?
   fi
   release_origin_lock
   task_show_or_fail "$id" "task $id disappeared while recording what it needs"
+  if [ "$preserve_hold_set" = 1 ] && [ -n "$replaced" ]; then
+    [ -n "$needs" ] || needs=$(sed -n 's/^Captain hold needs: //p' <<<"$header" | head -1)
+    [ -n "$documents_json" ] || documents_json=$(sed -n 's/^Captain hold documents: //p' <<<"$header" | head -1)
+    if [ "$options_given" = 0 ]; then
+      options_json=$(sed -n 's/^Captain hold options: //p' <<<"$header" | head -1)
+      consequences_json=$(sed -n 's/^Captain hold consequences: //p' <<<"$header" | head -1)
+      [ -z "$options_json" ] || options_given=1
+    fi
+    [ -n "$recommend" ] || recommend=$(sed -n 's/^Recommendation: //p' <<<"$header" | head -1)
+  fi
   write_hold_shape "$id" "$(show_field "$show" body)" "$needs" "$options_given" "$options_json" \
     "$consequences_json" "$preserve_hold_set" "$recommend" "$documents_json" || exit $?
   quarterdeck_page publish "$id"

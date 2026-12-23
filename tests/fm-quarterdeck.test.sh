@@ -443,6 +443,8 @@ test_documents_reach_the_page_and_stay() {
   out=$(jq -c .documents <<<"$(page_item "$home" "$key")")
   assert_equals "[\"image:Look A=$picture\",\"webpage:Live=https://example.test/b.png\"]" "$out" "the documents did not reach the item"
   captain "$home" hold pick-look --reason "Which look is best?" >/dev/null || fail "repeating the hold failed"
+  assert_equals "closed" "$(item_status "$home" "$key")" "changing the question on a repeat hold did not close the old card"
+  key="fm:testhome:pick-look:2:$STAMP"
   assert_equals "$out" "$(jq -c .documents <<<"$(page_item "$home" "$key")")" "a repeated hold lost its documents"
   printf '[]\n' > "$home/page.json"
   quarterdeck "$home" sync || fail "sync failed"
@@ -596,7 +598,7 @@ test_action_kind_and_capabilities() {
   item=$(page_item "$home" fm:testhome:plug-in:1:$STAMP)
   [ "$(jq -r '.kind' <<<"$item")" = question ] \
     || fail "an action item was sent although the page command does not offer the kind: $item"
-  FAKE_QUARTERDECK_CAPS="action actions" captain "$home" hold plug-in --reason "captain must plug in the drive now" \
+  FAKE_QUARTERDECK_CAPS="action actions" captain "$home" hold plug-in --reason "captain must plug in the drive" \
     >/dev/null || fail "repeat hold failed"
   item=$(page_item "$home" fm:testhome:plug-in:1:$STAMP)
   [ "$(jq -r '.kind' <<<"$item")" = action ] || fail "the action kind was not used once offered: $item"
@@ -604,21 +606,21 @@ test_action_kind_and_capabilities() {
     || fail "a page command without the new answers was not sent the three it offers: $item"
   # That page refuses now, next, and drop outright, so a publish or sync that
   # sent them would fail; both must still succeed and keep the item current.
-  FAKE_QUARTERDECK_CAPS="action actions" captain "$home" hold plug-in --reason "captain must plug in the spare drive" \
+  FAKE_QUARTERDECK_CAPS="action actions" captain "$home" hold plug-in --reason "captain must plug in the drive" \
     >/dev/null || fail "a publish to a page without the new answers failed"
-  assert_contains "$(jq -r '.body' <<<"$(page_item "$home" fm:testhome:plug-in:1:$STAMP)")" "the spare drive" \
+  assert_contains "$(jq -r '.body' <<<"$(page_item "$home" fm:testhome:plug-in:1:$STAMP)")" "plug in the drive" \
     "a page without the new answers never received the refreshed call"
   rm -rf "$home/state/quarterdeck/items"
   FAKE_QUARTERDECK_CAPS="action actions" quarterdeck "$home" sync \
     || fail "a sync to a page without the new answers failed"
   assert_not_contains "$(cat "$home/page.log")" "--action now" "a page without the new answers was sent one"
   FAKE_QUARTERDECK_CAPS="action actions priority-actions" captain "$home" hold plug-in \
-    --reason "captain must plug in the other drive" >/dev/null || fail "third hold failed"
+    --reason "captain must plug in the drive" >/dev/null || fail "third hold failed"
   item=$(page_item "$home" fm:testhome:plug-in:1:$STAMP)
   [ "$(jq -c '.actions' <<<"$item")" = '["backlog","someday","recheck","now","next","drop"]' ] \
     || fail "the new standard answers were not offered: $item"
   FAKE_QUARTERDECK_CAPS="action actions priority-actions already-done" captain "$home" hold plug-in \
-    --reason "captain must plug in the last drive" >/dev/null || fail "fourth hold failed"
+    --reason "captain must plug in the drive" >/dev/null || fail "fourth hold failed"
   item=$(page_item "$home" fm:testhome:plug-in:1:$STAMP)
   [ "$(jq -c '.actions' <<<"$item")" = '["backlog","someday","recheck","now","next","drop","already_done"]' ] \
     || fail "Already done was not offered: $item"
@@ -657,7 +659,7 @@ test_shape_is_kept_on_repeat_and_dropped_on_new_lifecycle() {
     | jq -c '.backlog.records[] | select(.id == "shaped") | {hold_needs, hold_options}')
   [ "$rec" = '{"hold_needs":"action","hold_options":["a","b"]}' ] || fail "a repeat hold dropped the shape: $rec"
   (cd "$home" && tasks-axi unhold shaped) >/dev/null || fail "could not unhold"
-  captain "$home" hold shaped --reason "captain must pick again" --needs action >/dev/null || fail "new hold failed"
+  captain "$home" hold shaped --new-question --reason "captain must pick again" --needs action >/dev/null || fail "new hold failed"
   rec=$(page_env "$home" env PATH="$home/fakebin:$PATH" FM_HOME="$home" "$ROOT/bin/fm-fleet-snapshot.sh" --contribution-input \
     | jq -c '.backlog.records[] | select(.id == "shaped") | {hold_needs, hold_options}')
   [ "$rec" = '{"hold_needs":"action","hold_options":[]}' ] || fail "a new hold lifecycle kept the old shape: $rec"
@@ -1309,7 +1311,7 @@ test_a_removed_date_clears_the_page_snooze() {
   if grep -q "^ack $key" "$home/page.log"; then
     fail "the home's own date was read back as a captain snooze: $(cat "$home/page.log")"
   fi
-  FAKE_QUARTERDECK_CAPS=snooze captain "$home" hold dated --reason "captain decides now" >/dev/null \
+  FAKE_QUARTERDECK_CAPS=snooze captain "$home" hold dated --reason "captain revisits" >/dev/null \
     || fail "undated repeat hold failed"
   today=$(date -u +%Y-%m-%d)
   [ "$(jq -r '.snoozedUntil' <<<"$(page_item "$home" "$key")")" = "$today" ] \
@@ -1541,7 +1543,7 @@ test_a_failed_later_never_outlives_a_new_date() {
       rm -f "$home/once.done"
       FAKE_QUARTERDECK_CAPS=snooze run_listener_once "$home" quarterdeck-testhome >/dev/null
     fi
-    FAKE_QUARTERDECK_CAPS=snooze captain "$home" hold dated --reason "captain decides now" >/dev/null \
+    FAKE_QUARTERDECK_CAPS=snooze captain "$home" hold dated --reason "captain must decide" >/dev/null \
       || fail "undated hold failed"
     [ "$(jq -r '.snoozedUntil' <<<"$(page_item "$home" "$key")")" = "$today" ] \
       || fail "an overtaken Later ($next) kept a live call snoozed: $(page_item "$home" "$key")"
@@ -2322,7 +2324,9 @@ test_new_hold_requires_declaration_when_quarterdeck_flag_present() {
   # (both active and date-expired captain holds).
   captain "$home" hold ask-dec --reason "updated question text" >/dev/null \
     || fail "repeating an open captain hold failed without --needs/--option"
-  assert_contains "$(jq -r '.body' <<<"$(page_item "$home" "fm:testhome:ask-dec:1:$STAMP")")" \
+  assert_equals "closed" "$(item_status "$home" "fm:testhome:ask-dec:1:$STAMP")" \
+    "changing the question on a repeated open captain hold did not close the old card"
+  assert_contains "$(jq -r '.body' <<<"$(page_item "$home" "fm:testhome:ask-dec:2:$STAMP")")" \
     "updated question text" "repeated open captain hold did not update the page item"
 
   captain "$home" hold exp-call --title "Expired call" --reason "initial question" --repo sample \
@@ -2472,7 +2476,9 @@ test_undeclared_older_captain_holds_stay_published_while_parked_never_do() {
   # Repeating the older undeclared captain hold keeps working without --needs/--option and updates the page.
   captain "$home" hold legacy-q --reason "Should we ship v2 this week?" >/dev/null \
     || fail "repeating an older undeclared captain hold failed"
-  assert_contains "$(jq -r '.body' <<<"$(page_item "$home" "fm:testhome:legacy-q:1:$STAMP")")" \
+  assert_equals "closed" "$(item_status "$home" "fm:testhome:legacy-q:1:$STAMP")" \
+    "changing the question on a repeat legacy hold did not close the old card"
+  assert_contains "$(jq -r '.body' <<<"$(page_item "$home" "fm:testhome:legacy-q:2:$STAMP")")" \
     "Should we ship v2 this week?" "repeating an older undeclared captain hold did not refresh the page"
 
   pass "older undeclared captain holds stay published and repeatable while parked holds never publish"
@@ -3143,6 +3149,10 @@ test_only_a_resolution_for_this_question_closes_its_card() {
     "sync did not report the uncovered second card"
   assert_contains "$(cat "$home/state/.wake-queue")" "first hold it again with bin/fm-captain-hold.sh hold reask" \
     "card-unrecorded notice did not put re-holding first for an unheld task"
+  assert_contains "$(cat "$home/state/.wake-queue")" "--needs action" \
+    "card-unrecorded notice did not include --needs action in the re-hold command"
+  assert_contains "$(cat "$home/state/.wake-queue")" "--new-question" \
+    "card-unrecorded notice did not note --new-question in the re-hold command"
   # Re-holding reask records a reconcile and closes the kept occurrence-2 card.
   FM_CAPTAIN_HOLD_NOW=2026-02-04T05:06:07Z FAKE_QUARTERDECK_CAPS="resolve-reason" \
     captain "$home" hold reask --new-question --reason "third question?" \
@@ -3240,6 +3250,128 @@ test_only_one_of_many_simultaneous_claims_wins
 test_a_separate_ledger_isolates_every_page_command
 test_needs_answer_button_converts_notice_once
 test_needs_answer_conversion_is_not_run_by_the_dispatcher
+test_failed_rehold_leaves_kept_card_open_with_no_record() {
+  local home first second wrapbin out show item
+  home=$(page_home failed-rehold)
+  FAKE_QUARTERDECK_CAPS="resolve-reason" captain "$home" hold fail-rehold --title "Fail rehold" \
+    --reason "original question?" --repo sample --needs decision --option A --option B --recommend A >/dev/null \
+    || fail "initial hold failed"
+  first="fm:testhome:fail-rehold:1:$STAMP"
+  (cd "$home" && tasks-axi unhold fail-rehold) >/dev/null || fail "bare unhold failed"
+  FAKE_QUARTERDECK_CAPS="resolve-reason" quarterdeck "$home" sync || fail "sync failed"
+  assert_equals "open" "$(item_status "$home" "$first")" "sync did not keep card after bare unhold"
+
+  # Fail `tasks-axi hold` during the re-hold; no reconcile record may be left behind.
+  wrapbin="$home/failhold-bin"
+  mkdir -p "$wrapbin"
+  cat > "$wrapbin/tasks-axi" <<SH
+#!/usr/bin/env bash
+if [ "\${1:-}" = hold ] && [ "\${2:-}" = fail-rehold ]; then
+  echo "simulated hold failure" >&2
+  exit 1
+fi
+exec "$TASKS_AXI_BIN" "\$@"
+SH
+  chmod +x "$wrapbin/tasks-axi"
+  if out=$(PATH="$wrapbin:$PATH" FM_CAPTAIN_HOLD_NOW=2026-02-04T05:06:07Z FAKE_QUARTERDECK_CAPS="resolve-reason" \
+    captain "$home" hold fail-rehold --reason "replacement question?" --needs action 2>&1); then
+    fail "re-hold succeeded despite simulated tasks-axi hold failure: $out"
+  fi
+  show=$(tasks_in "$home" show fail-rehold --full)
+  assert_not_contains "$show" "Resolution recorded by" \
+    "failed re-hold left a reconcile record behind: $show"
+  FAKE_QUARTERDECK_CAPS="resolve-reason" quarterdeck "$home" sync || fail "sync after failed re-hold failed"
+  assert_equals "open" "$(item_status "$home" "$first")" \
+    "sync closed the kept card after a failed re-hold: $(cat "$home/page.json")"
+
+  # Retrying without --new-question succeeds because no resolution was recorded on the failed hold.
+  FM_CAPTAIN_HOLD_NOW=2026-02-04T05:06:07Z FAKE_QUARTERDECK_CAPS="resolve-reason" \
+    captain "$home" hold fail-rehold --reason "replacement question?" --needs action >/dev/null \
+    || fail "retry after failed re-hold was refused"
+  second="fm:testhome:fail-rehold:2:20260204050607"
+  assert_equals "open" "$(item_status "$home" "$second")" "retry did not publish replacement card"
+  item=$(page_item "$home" "$first")
+  assert_equals "closed" "$(jq -r '.status' <<<"$item")" "retry did not close kept card"
+  assert_equals "firstmate" "$(jq -r '.closedBy' <<<"$item")" "retry did not record supervisor on closed card"
+  pass "a failed re-hold writes no reconcile record, leaves the kept card open across sync, and allows retry without --new-question"
+}
+
+test_repeated_hold_question_change_records_replacement_and_identical_is_noop() {
+  local home first second wrapbin out show item
+  home=$(page_home repeat-replace)
+  FAKE_QUARTERDECK_CAPS="resolve-reason" captain "$home" hold in-place --title "In place" \
+    --reason "Pick A or B?" --repo sample --needs decision --option A --option B --recommend A >/dev/null \
+    || fail "initial hold failed"
+  first="fm:testhome:in-place:1:$STAMP"
+
+  # 1. Identical question adds no resolution record and keeps the same card.
+  FAKE_QUARTERDECK_CAPS="resolve-reason" captain "$home" hold in-place --reason "Pick A or B?" --until 2099-01-01 >/dev/null \
+    || fail "identical repeat hold failed"
+  show=$(tasks_in "$home" show in-place --full)
+  assert_not_contains "$show" "Resolution recorded by" "identical repeat hold wrote a resolution record: $show"
+  assert_equals "open" "$(item_status "$home" "$first")" "identical repeat hold closed the card"
+
+  # 2. Failed record write rolls back the hold and leaves the old question and card unchanged.
+  wrapbin="$home/failrec-bin"
+  mkdir -p "$wrapbin"
+  cat > "$wrapbin/tasks-axi" <<SH
+#!/usr/bin/env bash
+if [ "\${1:-}" = update ] && [ "\${2:-}" = in-place ]; then
+  for a in "\$@"; do
+    if [ "\$a" = "--archive-body" ]; then
+      echo "simulated record write failure" >&2
+      exit 1
+    fi
+  done
+fi
+exec "$TASKS_AXI_BIN" "\$@"
+SH
+  chmod +x "$wrapbin/tasks-axi"
+  if out=$(PATH="$wrapbin:$PATH" FAKE_QUARTERDECK_CAPS="resolve-reason" \
+    captain "$home" hold in-place --reason "Pick X or Y?" 2>&1); then
+    fail "repeat hold succeeded despite failed replacement record write: $out"
+  fi
+  assert_contains "$out" "old question kept unchanged" "failed record write did not report keeping the old question: $out"
+  show=$(FM_ROOT_OVERRIDE="$ROOT" FM_HOME="$home" FM_DATA_OVERRIDE="$home/data" \
+    "$ROOT/bin/fm-tasks-axi.sh" show in-place --full)
+  assert_contains "$show" 'hold_reason: "Pick A or B?"' "failed record write overwrote the old question: $show"
+  assert_not_contains "$show" "Resolution recorded by" "failed record write left a resolution record: $show"
+  assert_equals "open" "$(item_status "$home" "$first")" "failed record write closed the old card"
+  assert_contains "$(jq -r '.body' <<<"$(page_item "$home" "$first")")" "Pick A or B?" \
+    "failed record write altered the published card"
+
+  # 3. Changing the question records a reconcile, closes the old card, opens the new card,
+  # and rejects any answer typed on the old card.
+  FAKE_QUARTERDECK_CAPS="resolve-reason" captain "$home" hold in-place --reason "Pick X or Y?" >/dev/null \
+    || fail "changed repeat hold failed"
+  second="fm:testhome:in-place:2:$STAMP"
+  item=$(page_item "$home" "$first")
+  assert_equals "closed" "$(jq -r '.status' <<<"$item")" "changed repeat hold did not close the old card: $item"
+  assert_equals "firstmate" "$(jq -r '.closedBy' <<<"$item")" "changed repeat hold did not record supervisor: $item"
+  assert_equals "reconciled: Replaced question (Pick A or B?) with: Pick X or Y?" \
+    "$(jq -r '.closeReason // ""' <<<"$item")" "changed repeat hold recorded wrong close reason: $item"
+  assert_equals "open" "$(item_status "$home" "$second")" "changed repeat hold did not publish the new card"
+  assert_contains "$(jq -r '.body' <<<"$(page_item "$home" "$second")")" "Pick X or Y?" \
+    "replacement card did not carry the new question"
+  show=$(tasks_in "$home" show in-place --full)
+  assert_contains "$show" "Reconciled by: firstmate" "changed repeat hold did not record supervisor in backlog: $show"
+  assert_contains "$show" "Replaced question (Pick A or B?) with: Pick X or Y?" \
+    "changed repeat hold did not record old and new questions in backlog: $show"
+
+  # An answer typed on the old card (same stamp, lower occurrence) is never applied to the new card.
+  jq -c --arg k "$first" 'map(if .key == $k then .status = "answered" | .answer = "A" | .acknowledged = false | .answeredAt = "2026-01-02T03:05:00Z" else . end)' \
+    "$home/page.json" > "$home/page.json.tmp" && mv "$home/page.json.tmp" "$home/page.json"
+  printf 'key=%s\nmode=done\n' "$first" > "$home/state/quarterdeck/items/in-place.1.$STAMP.rec"
+  arm_listener "$home"
+  run_listener_once "$home" quarterdeck-testhome >/dev/null
+  show=$(tasks_in "$home" show in-place --full)
+  assert_contains "$show" "hold_kind: captain" "stale answer on old in-place card resolved the replacement question: $show"
+  assert_equals "open" "$(item_status "$home" "$second")" "stale answer closed the replacement card"
+  pass "repeated hold records replacement on changed question, rolls back on record failure, ignores identical repeats, and blocks stale answers"
+}
+
 test_retire_passes_reason_and_by_when_supported_and_falls_back_otherwise
 test_only_a_resolution_for_this_question_closes_its_card
+test_failed_rehold_leaves_kept_card_open_with_no_record
+test_repeated_hold_question_change_records_replacement_and_identical_is_noop
 test_suite_wrote_nothing_outside_temp_quarterdeck_home

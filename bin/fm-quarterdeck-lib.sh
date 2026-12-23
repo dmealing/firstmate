@@ -322,7 +322,7 @@ fm_quarterdeck_call_generation() {  # <state> <record-json>
       occ=${name##*.}
       [ "${name%.*}" = "$task" ] || continue
       case "$occ" in ''|*[!0-9]*) continue ;; esac
-      if [ -z "$best" ] || [ "$occ" -lt "$best" ]; then best=$occ; fi
+      if [ -z "$best" ] || [ "$occ" -gt "$best" ]; then best=$occ; fi
     done
   fi
   if [ -n "$best" ]; then

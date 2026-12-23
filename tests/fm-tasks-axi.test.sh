@@ -387,10 +387,17 @@ test_wrapper_refuses_unhold_and_done_on_open_captain_hold() {
     assert_contains "$out" "bin/fm-captain-hold.sh answer cap-1" "$cmd refusal did not print the answer command: $out"
     assert_equals "$before" "$(cat "$dir/home/data/backlog.md")" "refused $cmd modified the backlog"
   done
-  wrapper_from_code "$dir" hold cap-1 --reason "pick A or B, restated" --kind captain >/dev/null \
-    || fail "hold refused a repeat captain hold"
+  # Direct hold with a different --reason on an open captain hold refuses,
+  # leaves the backlog unchanged, and prints the working fm-captain-hold.sh command.
+  out=$(wrapper_from_code "$dir" hold cap-1 --reason "pick A or B, restated" --kind captain 2>&1)
+  rc=$?
+  expect_code 2 "$rc" "hold --kind captain with different reason on open captain hold"
+  assert_contains "$out" 'bin/fm-captain-hold.sh hold cap-1 --reason "<new question>"' \
+    "different-reason hold refusal did not print the replace command: $out"
+  assert_equals "$before" "$(cat "$dir/home/data/backlog.md")" \
+    "refused different-reason hold modified the backlog"
   wrapper_from_code "$dir" hold cap-1 --reason "pick A or B" --kind=captain >/dev/null \
-    || fail "hold refused a repeat --kind=captain hold"
+    || fail "hold refused a repeat --kind=captain hold with the identical reason"
 
   # Pause holds (hold_kind=parked), plain holds, and --help are unaffected.
   wrapper_from_code "$dir" unhold pause-1 >/dev/null || fail "unhold refused a parked pause hold"
