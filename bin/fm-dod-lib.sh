@@ -564,7 +564,8 @@ When the target repository is public or its visibility cannot be established:
 - Before your first push or validation run, write ${intent_clause}commit messages, PR title, and PR body as a paraphrase that keeps every requirement and boundary without repeating the captain's sentences, and leave out machine names, local account names, home-directory paths, and any other identifying information.
 - Run \`$check_cmd\` (passing${intent_flag} \`--pr-title '<title>' --pr-body-file <path>\` before opening or editing a PR yourself) before your first push or validation run, and again before opening or editing a PR yourself.
 - On any finding, rewrite the text yourself and re-run until clean; do not rewrite text automatically.
-- If unpublished local commits fail the check, reword those local commits before pushing; never rewrite commits that have already been pushed.
+- The check reads every commit, so removing a value in a later commit does not clear it: if unpublished local commits fail the check, rewrite those local commits (message or content) before pushing; never rewrite commits that have already been pushed.
+- If a finding is in a commit that has already been pushed, stop and report it to firstmate as \`needs-decision\`, naming the commit, file, line, and kind.
 - If a finding hits an ordinary word that happens to equal the local account name or machine host name, pass \`--allow-word <word> --allow-reason "<why>"\` (or ask firstmate to have the captain record it in \`config/public-privacy-allow\`).
 EOF
 }

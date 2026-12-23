@@ -1454,7 +1454,7 @@ Every allowed skip appends one JSON line to `state/gate-skips.jsonl`, inspectabl
 
 ## Public-target privacy lists (config/public-privacy-deny, config/public-privacy-allow)
 
-When a target repository is public or its visibility cannot be established, workers and `bin/fm-pr-check.sh` run `bin/fm-public-privacy-check.sh` against task intent files, `base..HEAD` commit messages and added lines, and pull request titles, bodies, and commit messages before publishing (`bin/fm-dod-lib.sh` owns the worker contract and `bin/fm-public-privacy-check.sh` owns the CLI, matching rules, and exit codes).
+When a target repository is public or its visibility cannot be established, workers and `bin/fm-pr-check.sh` run `bin/fm-public-privacy-check.sh` against task intent files, the messages and added lines of every commit in `base..HEAD`, and pull request titles, bodies, and commit messages before publishing (`bin/fm-dod-lib.sh` owns the worker contract and `bin/fm-public-privacy-check.sh` owns the CLI, matching rules, and exit codes).
 Findings report only the target, line number, and kind, never the matched private value.
 
 The optional local, gitignored `config/public-privacy-deny` file lists exact literal values that must not appear in public publications, one per non-blank line not beginning with `#`.

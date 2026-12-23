@@ -7,6 +7,11 @@
 # `<target>:<line>: <kind>` and never prints the matched private value. Does not
 # rewrite any file or commit.
 #
+# Each commit in base..HEAD is read by itself as well as the net change, because
+# a value added in one commit and removed in a later one is still published with
+# the history. Those findings name `commit <sha> <file>:<line>`. Lines that came
+# in only by merging base are not reported; lines written in the merge are.
+#
 # Checked kinds:
 #   home-path      home-directory paths ($HOME, tilde-prefixed home paths,
 #                  standard OS user-home roots, and file:// home URIs) at path
@@ -33,7 +38,7 @@
 #
 # Options:
 #   --repo <dir>              git repository/worktree for base..HEAD commits and
-#                             added lines (default: current directory if in git)
+#                             their added lines (default: current directory if in git)
 #   --base <ref>              base git ref (default: origin/HEAD, origin/main,
 #                             origin/master, main, or master)
 #   --head <ref>              head git ref (default: HEAD)
@@ -314,6 +319,7 @@ fi
 # Resolve git repository and merge-base when git checks are active.
 GIT_COMMITS_FILE="$TMP_DIR/git-commits.json"
 GIT_DIFF_FILE="$TMP_DIR/git-diff.patch"
+GIT_COMMIT_DIFFS_FILE="$TMP_DIR/git-commit-diffs.patch"
 HAS_GIT_INPUT=0
 
 if [ "$NO_GIT" = 0 ]; then
@@ -356,8 +362,12 @@ if [ "$HAS_GIT_INPUT" = 1 ]; then
   merge_base=$(git -C "$git_target" merge-base "$base_rev" "$head_rev" 2>/dev/null || true)
   [ -n "$merge_base" ] || die "base ref and head ref share no common ancestor"
 
-  # Export commits in merge_base..head_rev as NUL-separated records, short sha first.
-  git -C "$git_target" log -z --reverse --format='%h%n%B' "${merge_base}..${head_rev}" > "$GIT_COMMITS_FILE"
+  # Export the branch's own commits (never base's, even after a merge of base)
+  # as NUL-separated records, short sha first.
+  git -C "$git_target" log -z --reverse --no-show-signature --format='%h%n%B' "${base_rev}..${head_rev}" > "$GIT_COMMITS_FILE"
+  # Each commit's own patch, a merge's as a combined diff against all parents.
+  git -C "$git_target" -c core.quotepath=false log -p -c -U0 --reverse --no-show-signature --format='fm-commit %h' \
+    --no-color --no-ext-diff --no-textconv "${base_rev}..${head_rev}" -- > "$GIT_COMMIT_DIFFS_FILE"
   git -C "$git_target" -c core.quotepath=false diff -U0 --no-color --no-ext-diff --no-textconv --diff-filter=AMCR "$merge_base" "$head_rev" -- > "$GIT_DIFF_FILE"
 fi
 
@@ -419,7 +429,8 @@ python3 - \
   "$PR_COMMITS_JSON" \
   "$HAS_GIT_INPUT" \
   "$GIT_COMMITS_FILE" \
-  "$GIT_DIFF_FILE" <<'PY'
+  "$GIT_DIFF_FILE" \
+  "$GIT_COMMIT_DIFFS_FILE" <<'PY'
 import datetime
 import json
 import os
@@ -449,6 +460,7 @@ import sys
     has_git_input_arg,
     git_commits_file,
     git_diff_file,
+    git_commit_diffs_file,
 ) = sys.argv[1:]
 
 strip_html_comments = strip_html_comments_arg == "1"
@@ -798,6 +810,53 @@ if pr_commits_json_path:
             msg = str(item.get("message") or "")
         check_lines(f"commit {sha}", numbered(msg))
 
+def check_patch(path):
+    # Split on LF only and count each hunk's new-file lines from its header, so
+    # an added line that itself looks like diff syntax or holds a CR or form
+    # feed is still checked in full. A merge's combined hunk has one marker
+    # column per parent; only a line new against every parent was written there.
+    with open(path, "r", encoding="utf-8", errors="replace", newline="") as fh:
+        patch_lines = fh.read().split("\n")
+    commit = ""
+    cur_file = ""
+    cur_line = 0
+    new_left = 0
+    parents = 1
+    run = []
+    hunk_re = re.compile(r"^(@@+) (?:-\d+(?:,\d+)? )+\+(\d+)(?:,(\d+))? @@")
+
+    def flush():
+        if run:
+            check_lines(f"commit {commit} {cur_file}" if commit else cur_file, run)
+            run.clear()
+
+    for raw in patch_lines:
+        if new_left > 0:
+            marks = raw[:parents]
+            if "-" in marks or raw.startswith("\\"):
+                continue
+            if marks == "+" * parents:
+                run.append((cur_line, raw[parents:]))
+            else:
+                flush()
+            cur_line += 1
+            new_left -= 1
+            if new_left == 0:
+                flush()
+        elif raw.startswith("fm-commit "):
+            commit = raw[len("fm-commit ") :].strip()
+        elif raw.startswith("+++ "):
+            cur_file = raw[4:].strip()
+            if cur_file.startswith("b/"):
+                cur_file = cur_file[2:]
+        else:
+            m = hunk_re.match(raw)
+            if m:
+                parents = len(m.group(1)) - 1
+                cur_line = int(m.group(2))
+                new_left = int(m.group(3) or 1)
+
+
 # 5. Git base..HEAD commit messages and added lines.
 if has_git_input:
     raw_commits = read_text(git_commits_file)
@@ -809,38 +868,10 @@ if has_git_input:
         if short_sha:
             check_lines(f"commit {short_sha}", numbered(msg))
 
-    # Split on LF only and trust the hunk header's added-line count, so an added
-    # line that itself looks like diff syntax or holds a CR or form feed is
-    # still checked in full.
-    with open(git_diff_file, "r", encoding="utf-8", errors="replace", newline="") as fh:
-        diff_lines = fh.read().split("\n")
-    cur_file = None
-    cur_line = 0
-    added_left = 0
-    removed_left = 0
-    hunk_lines = []
-    hunk_re = re.compile(r"^@@ -\d+(?:,(\d+))? \+(\d+)(?:,(\d+))? @@")
-
-    for raw in diff_lines:
-        if removed_left > 0 and raw.startswith("-"):
-            removed_left -= 1
-        elif added_left > 0 and raw.startswith("+"):
-            hunk_lines.append((cur_line, raw[1:]))
-            cur_line += 1
-            added_left -= 1
-            if added_left == 0:
-                check_lines(cur_file, hunk_lines)
-                hunk_lines = []
-        elif raw.startswith("+++ "):
-            cur_file = raw[4:].strip()
-            if cur_file.startswith("b/"):
-                cur_file = cur_file[2:]
-        else:
-            m = hunk_re.match(raw)
-            if m:
-                removed_left = int(m.group(1) or 1)
-                cur_line = int(m.group(2))
-                added_left = int(m.group(3) or 1)
+    # Net diff first: it also joins text that several commits wrapped together.
+    check_patch(git_diff_file)
+    # Then every commit on its own, so a value a later commit removed is found.
+    check_patch(git_commit_diffs_file)
 
 # Record any --allow-word override clearly and durably.
 if allow_from_cli:
@@ -881,6 +912,10 @@ for kind in sorted(allow_file_hits):
 
 def safe_label(target):
     # A changed file's own path can hold a private value; never print it.
+    owner = re.match(r"commit [0-9a-f]+(?: |$)", target)
+    if owner:
+        prefix, target = owner.group(0), target[owner.end() :]
+        return prefix + safe_label(target) if target else prefix
     folded = re.sub(r"\s+", " ", target).lower()
     if (
         any(rx is not None and rx.search(target) for rx in (host_re, acct_re))

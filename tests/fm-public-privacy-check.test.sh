@@ -315,11 +315,68 @@ test_unusual_added_lines_and_paths() {
   pass "diff-like and control-character lines are checked, and private file paths are withheld"
 }
 
+test_value_removed_by_later_commit_is_caught() {
+  local dir rc=0 added
+  dir=$(make_env add-remove cedar-box.local mira_acct)
+  init_repo "$dir/repo"
+  git -C "$dir/repo" checkout -q -b feature/add-remove
+  printf 'initial line on base\nplain\nbuilt on cedar-box\n' > "$dir/repo/app.txt"
+  git -C "$dir/repo" commit -qam 'Add build note'
+  added=$(git -C "$dir/repo" log -1 --format=%h)
+  printf 'initial line on base\nplain\n' > "$dir/repo/app.txt"
+  git -C "$dir/repo" commit -qam 'Drop build note'
+
+  run_check "$dir" --repo "$dir/repo" --base main || rc=$?
+  [ "$rc" -eq 1 ] || fail "a value removed by a later commit should exit 1, got $rc (err=$(cat "$dir/err"))"
+  assert_equals "commit $added app.txt:3: host-name" "$(cat "$dir/out")" \
+    "add-then-remove must report exactly the adding commit, file, line, and kind"
+  assert_not_contains "$(cat "$dir/out" "$dir/err")" "cedar-box" "removed host name leaked to output"
+  pass "a value added in one commit and removed in a later one is caught at the adding commit"
+}
+
+test_merge_of_base_is_not_flagged() {
+  local dir rc=0 merge
+  dir=$(make_env merge-base cedar-box.local mira_acct)
+  init_repo "$dir/repo"
+  git -C "$dir/repo" checkout -q -b feature/merge
+  printf 'branch line\n' > "$dir/repo/app.txt"
+  git -C "$dir/repo" commit -qam 'Clean branch change'
+  git -C "$dir/repo" checkout -q main
+  printf 'base says cedar-box\n' > "$dir/repo/app.txt"
+  printf 'also cedar-box\n' > "$dir/repo/other.txt"
+  git -C "$dir/repo" add app.txt other.txt
+  git -C "$dir/repo" commit -qm 'Base change naming cedar-box'
+  git -C "$dir/repo" checkout -q feature/merge
+  git -C "$dir/repo" merge -q main >/dev/null 2>&1 && fail "fixture merge should conflict"
+
+  # Resolution keeps both sides: base's own line must stay unreported.
+  printf 'base says cedar-box\nbranch line\n' > "$dir/repo/app.txt"
+  git -C "$dir/repo" add app.txt
+  git -C "$dir/repo" commit -qm 'Merge base'
+  run_check "$dir" --repo "$dir/repo" --base main || rc=$?
+  [ "$rc" -eq 0 ] || fail "lines merged in from base must not be flagged (rc=$rc): $(cat "$dir/out" "$dir/err")"
+
+  # A line written in the merge itself is the branch's own, even if removed later.
+  printf 'base says cedar-box\nbranch line\nmira_acct resolved this\n' > "$dir/repo/app.txt"
+  git -C "$dir/repo" commit -qa --amend -m 'Merge base'
+  merge=$(git -C "$dir/repo" log -1 --format=%h)
+  printf 'base says cedar-box\nbranch line\n' > "$dir/repo/app.txt"
+  git -C "$dir/repo" commit -qam 'Tidy'
+  rc=0
+  run_check "$dir" --repo "$dir/repo" --base main || rc=$?
+  [ "$rc" -eq 1 ] || fail "a line written in the merge should exit 1, got $rc"
+  assert_equals "commit $merge app.txt:3: account-name" "$(cat "$dir/out")" \
+    "only the line written in the merge must be reported"
+  pass "lines from a merge of base are not flagged, and lines written in the merge are"
+}
+
 test_clean_paraphrase_passes
 test_copied_intent_caught_without_printing
 test_paths_host_account_and_private_list_caught_without_printing
 test_ordinary_word_allow_mechanisms
 test_base_scoping_and_pr_commits_json_and_broken_list
 test_unusual_added_lines_and_paths
+test_value_removed_by_later_commit_is_caught
+test_merge_of_base_is_not_flagged
 
 echo "all fm-public-privacy-check tests passed"
