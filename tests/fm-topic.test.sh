@@ -2,7 +2,8 @@
 # tests/fm-topic.test.sh - the topic-session channel over the captain inbox.
 #
 # Covers send idempotency (same text, explicit request id), the reply round
-# trip through fm-inbox.sh receipts, the origin tag and trust notice in the
+# trip through fm-inbox.sh receipts including more than one reply per request
+# (the latest settled one wins), the origin tag and trust notice in the
 # queued note, topic scoping of list/reply, and the refusal when no firstmate
 # home can be found. Every call runs from a directory that is not a home.
 set -euo pipefail
@@ -103,10 +104,29 @@ test_reply_round_trip() {
   pass "reply round trip through fm-inbox.sh receipts"
 }
 
+test_multiple_replies_latest_settled_wins() {
+  local out note rid
+  out=$(topic send --topic multi --request-id one "is the deploy green?")
+  rid=topic.multi.one
+  note=${out##*note=}
+  inbox reply --more-coming "$note" "checking now, full audit to follow" >/dev/null \
+    || fail "the stub reply should be recorded"
+  run_rc out topic reply "$rid"
+  assert_equals 4 "$RC" "a stub-only note still has no settled answer"
+  inbox reply "$note" "yes, green since 14:02" >/dev/null \
+    || fail "the fuller reply should be recorded"
+  assert_equals "yes, green since 14:02" "$(topic reply "$rid")" \
+    "the topic reads the latest settled reply"
+  inbox drain --ack "$note" >/dev/null || fail "the answered note should ack"
+  assert_equals "yes, green since 14:02" "$(topic reply "$rid")" \
+    "the settled answer survives acknowledgement"
+  pass "a topic request can receive more than one reply and reads the latest settled one"
+}
+
 test_reply_acknowledged_and_wait() {
   local out note later rc=0
   out=$(topic send --topic wt --request-id ack "read me")
-  inbox drain --ack "${out##*note=}" >/dev/null
+  inbox drain --ack --no-answer "test fixture" "${out##*note=}" >/dev/null
   run_rc out topic reply topic.wt.ack
   assert_contains "$out" "no answer yet (acknowledged)" "acknowledged state is named"
   run_rc out topic reply --wait 1 topic.wt.ack
@@ -170,6 +190,7 @@ fm_test_run \
   test_origin_tag_and_trust_notice \
   test_send_validation \
   test_reply_round_trip \
+  test_multiple_replies_latest_settled_wins \
   test_reply_acknowledged_and_wait \
   test_topic_scope \
   test_missing_home_refusal \

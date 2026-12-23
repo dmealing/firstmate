@@ -4,9 +4,12 @@
 # Covers the durable order contract: request-id idempotency, the crash window
 # between save and announce, saved-but-unannounced repair, the unknown
 # announced state of notes that predate the marker, bounded receipts JSON with
-# omission disclosure, the reply cursor's strict order, and the readiness
-# projection's model-aware verdict and unknown path. Human note/list/drain
-# behaviour stays unchanged when the new flags are omitted.
+# omission disclosure, the reply cursor's strict order, more than one reply per
+# note with --more-coming stubs, the acknowledgement refusal for a captain note
+# with no reply (and the machine-note exemption), the bounded re-raise ladder
+# for notes that still owe an answer, and the readiness projection's
+# model-aware verdict and unknown path. Human note/list/drain behaviour stays
+# unchanged when the new flags are omitted.
 set -euo pipefail
 
 # shellcheck source=tests/lib.sh
@@ -215,6 +218,7 @@ acked=$(FM_HOME="$home" FM_STATE_OVERRIDE="$home/state" \
   "$isolated/bin/fm-inbox.sh" note --request-id acked-1 --json "drained before repair" 2>/dev/null)
 set -e
 acked_id=$(printf '%s' "$acked" | json_get id)
+run_inbox "$home" reply "$acked_id" "the answer" >/dev/null || fail "reply before ack failed"
 run_inbox "$home" drain --ack "$acked_id" >/dev/null || fail "drain --ack failed"
 acked_repair=$(run_inbox "$home" announce --json "$acked_id") \
   || fail "announce of an acknowledged note should succeed without waking"
@@ -270,7 +274,9 @@ assert_equals "[]" "$(printf '%s' "$all_receipts" | python3 -c 'import json,sys;
   "revealing every row leaves omitted empty"
 
 # shellcheck disable=SC2086 # deliberate word splitting: one id per --ack arg.
-run_inbox "$home" drain --ack $ids >/dev/null || fail "drain --ack of the bulk notes failed"
+# These bulk notes have no reply, so the ack guard needs the explicit way past.
+run_inbox "$home" drain --ack --no-answer "bulk test fixture" $ids >/dev/null \
+  || fail "drain --ack of the bulk notes failed"
 handled_receipts=$(run_inbox "$home" receipts) || fail "receipts after drain should succeed"
 assert_equals "20" "$(printf '%s' "$handled_receipts" | json_len handled)" \
   "handled list is bounded without a reveal flag"
@@ -339,12 +345,6 @@ after_id=$(printf '%s' "$after" | python3 -c 'import json,sys; print(json.load(s
 assert_equals "$later" "$after_id" \
   "a same-second reply recorded after the cursor is still delivered"
 
-set +e
-conflict=$(run_inbox "$home" reply "$earlier" "answer one" 2>&1)
-conflict_code=$?
-set -e
-expect_code 1 "$conflict_code" "a second reply for the same note is refused"
-assert_contains "$conflict" "already recorded" "the refusal names the existing record"
 pass "the reply channel is durable and its cursor is a strict order"
 
 # A lost sequence counter must not move the cursor backwards: the next reply
@@ -361,6 +361,173 @@ after_lost=$(run_inbox "$home" receipts --after "$lost_cursor") \
 assert_equals "$third" "$(printf '%s' "$after_lost" | json_get replies 0 id)" \
   "a reply recorded after the counter was lost is still after the client cursor"
 pass "the reply cursor never goes backwards when the sequence counter is lost"
+
+# A note can receive more than one reply: each is its own record with its own
+# sequence, the first at .replies/<id> and the later ones at .r2, .r3, ...
+run_inbox "$home" reply "$earlier" "answer one, revisited" >/dev/null \
+  || fail "a second reply for the same note should be recorded"
+assert_present "$home/state/inbox/.replies/$earlier.r2" \
+  "the later reply lives at .r2"
+multi=$(run_inbox "$home" receipts --all-replies) || fail "receipts with two replies should succeed"
+assert_equals "2" "$(printf '%s' "$multi" | python3 -c 'import json,sys
+d=json.load(sys.stdin)
+print(sum(1 for r in d["replies"] if r["id"] == sys.argv[1]))' "$earlier")" \
+  "both replies of the one note appear in the reply stream"
+assert_equals "answer one | answer one, revisited" "$(printf '%s' "$multi" | python3 -c 'import json,sys
+print(" | ".join(r["body"] for r in json.load(sys.stdin)["replies"] if r["id"] == sys.argv[1]))' "$earlier")" \
+  "the two replies appear in sequence order"
+assert_equals "answer one, revisited" "$(printf '%s' "$multi" | python3 -c 'import json,sys
+d=json.load(sys.stdin)
+print([r for r in d["pending"] if r["id"] == sys.argv[1]][0]["reply"]["body"])' "$earlier")" \
+  "the note's reply field is its latest reply"
+first_cursor=$(printf '%s' "$multi" | python3 -c 'import json,sys
+print([r for r in json.load(sys.stdin)["replies"] if r["id"] == sys.argv[1]][0]["cursor"])' "$earlier")
+after_r2=$(run_inbox "$home" receipts --all-replies --after "$first_cursor") \
+  || fail "receipts --after should succeed"
+assert_contains "$after_r2" "answer one, revisited" \
+  "--after returns the later reply of the same note"
+run_inbox "$home" reply "$earlier" "answer one, again" >/dev/null \
+  || fail "a third reply for the same note should be recorded"
+assert_present "$home/state/inbox/.replies/$earlier.r3" \
+  "the third reply lives at .r3"
+pass "a note receives more than one reply, each its own ordered record"
+
+# --- --more-coming records an owed fuller answer ------------------------------
+
+home=$(make_home more-coming)
+queued=$(run_inbox "$home" note "can we ship friday?") || fail "seed note failed"
+mc_id=${queued#queued }
+mc_id=${mc_id%%$'\n'*}
+run_inbox "$home" note "plain unanswered question" >/dev/null || fail "second seed note failed"
+run_inbox "$home" reply --more-coming "$mc_id" "routing to the team" >/dev/null \
+  || fail "a --more-coming reply should be recorded"
+assert_present "$home/state/inbox/.replies/$mc_id.owed" "the owed marker is recorded"
+mc_receipts=$(run_inbox "$home" receipts --all-replies) || fail "receipts should succeed"
+assert_equals "True" "$(printf '%s' "$mc_receipts" | python3 -c 'import json,sys
+d=json.load(sys.stdin)
+row=[r for r in d["pending"] if r["id"] == sys.argv[1]][0]
+print(row["replies"][-1]["more_coming"])' "$mc_id")" \
+  "the stub reply is flagged more_coming"
+assert_equals "null" "$(printf '%s' "$mc_receipts" | python3 -c 'import json,sys
+d=json.load(sys.stdin)
+row=[r for r in d["pending"] if r["id"] == sys.argv[1]][0]
+print(json.dumps(row["reply"]))' "$mc_id")" \
+  "a stub-only note has no settled reply yet"
+assert_equals "1" "$(printf '%s' "$mc_receipts" | python3 -c 'import json,sys
+d=json.load(sys.stdin)
+row=[r for r in d["pending"] if r["id"] == sys.argv[1]][0]
+print(len(row["replies"]))' "$mc_id")" \
+  "the stub is one of the note's replies"
+list_out=$(run_inbox "$home" list) || fail "list should succeed"
+assert_contains "$list_out" "[fuller answer owed]" "list shows the owed kind"
+assert_contains "$list_out" "[awaiting a reply]" "list shows the no-reply kind"
+status_out=$(run_inbox "$home" status) || fail "status should succeed"
+assert_contains "$status_out" "1 awaiting a reply, 1 awaiting a fuller answer" \
+  "status names both owed kinds"
+run_inbox "$home" reply "$mc_id" "yes, we ship friday" >/dev/null \
+  || fail "the settling reply should be recorded"
+assert_absent "$home/state/inbox/.replies/$mc_id.owed" "the plain reply settles the owed answer"
+settled_receipts=$(run_inbox "$home" receipts --all-replies) || fail "receipts should succeed"
+assert_equals "yes, we ship friday" "$(printf '%s' "$settled_receipts" | python3 -c 'import json,sys
+d=json.load(sys.stdin)
+row=[r for r in d["pending"] if r["id"] == sys.argv[1]][0]
+print(row["reply"]["body"])' "$mc_id")" \
+  "the note's reply is now the settled answer"
+assert_equals "False" "$(printf '%s' "$settled_receipts" | python3 -c 'import json,sys
+d=json.load(sys.stdin)
+row=[r for r in d["pending"] if r["id"] == sys.argv[1]][0]
+print(row["reply"]["more_coming"])' "$mc_id")" \
+  "the settled reply is not more_coming"
+pass "a --more-coming reply records an owed fuller answer and the next plain reply settles it"
+
+# --- drain --ack refuses a captain note with no reply -------------------------
+
+home=$(make_home ack-guard)
+queued=$(run_inbox "$home" note "question with no answer") || fail "seed note failed"
+guard_id=${queued#queued }
+guard_id=${guard_id%%$'\n'*}
+set +e
+guard_out=$(run_inbox "$home" drain --ack "$guard_id" 2>&1)
+guard_code=$?
+set -e
+expect_code 1 "$guard_code" "acking a captain note with no reply is refused"
+assert_contains "$guard_out" "$guard_id" "the refusal names the note"
+assert_contains "$guard_out" "no reply" "the refusal says why"
+assert_present "$home/state/inbox/$guard_id.note" "the refused note stays pending"
+assert_absent "$home/state/inbox/handled/$guard_id.note" "the refused note is not handled"
+run_inbox "$home" drain --ack --no-answer "the captain withdrew it" "$guard_id" >/dev/null \
+  || fail "drain --ack --no-answer should settle the note"
+assert_present "$home/state/inbox/handled/$guard_id.note" "--no-answer acks the note"
+assert_contains "$(cat "$home/state/inbox/.no-answer/$guard_id")" "the captain withdrew it" \
+  "the no-answer reason is recorded"
+queued=$(run_inbox "$home" note "answered question") || fail "seed note failed"
+ans_id=${queued#queued }
+ans_id=${ans_id%%$'\n'*}
+run_inbox "$home" reply "$ans_id" "the answer" >/dev/null || fail "reply failed"
+run_inbox "$home" drain --ack "$ans_id" >/dev/null || fail "an answered note should ack"
+assert_present "$home/state/inbox/handled/$ans_id.note" "the answered note is handled"
+queued=$(run_inbox "$home" note --machine "machine notice for firstmate") || fail "seed note failed"
+mach_id=${queued#queued }
+mach_id=${mach_id%%$'\n'*}
+assert_contains "$(cat "$home/state/inbox/$mach_id.note")" "machine=1" \
+  "the machine field is recorded on a --machine note"
+run_inbox "$home" drain --ack "$mach_id" >/dev/null \
+  || fail "a machine note should ack without a reply"
+assert_present "$home/state/inbox/handled/$mach_id.note" "the machine note is handled"
+pass "drain --ack refuses a captain note with no reply and exempts machine notes"
+
+# --- recheck raises the notes that still owe an answer -------------------------
+
+home=$(make_home recheck)
+mkdir -p "$home/state/inbox"
+old_at=$(date -u -d "@$(( $(date +%s) - 1000 ))" +%Y-%m-%dT%H:%M:%SZ)
+printf 'id=stale-1\nat=%s\nsource=text\nannounce_marker=1\n--\nwhere is the deploy status?\n' \
+  "$old_at" > "$home/state/inbox/stale-1.note"
+printf 'id=stale-m\nat=%s\nsource=text\nannounce_marker=1\nmachine=1\n--\nmachine notice\n' \
+  "$old_at" > "$home/state/inbox/stale-m.note"
+run_inbox "$home" note "fresh question" >/dev/null || fail "seed note failed"
+raised=$(run_inbox "$home" recheck) || fail "recheck should succeed"
+assert_contains "$raised" \
+  "check: captain inbox note stale-1 - no answer yet: where is the deploy status?" \
+  "the stale unanswered note is raised on the check lane"
+assert_contains "$(cat "$home/state/.wake-queue")" "inbox:stale-1" \
+  "the raise is queued under the note's own check key"
+case "$(cat "$home/state/.wake-queue")" in
+  *inbox:stale-m*) fail "a machine note must not be raised" ;;
+esac
+assert_equals "1" "$(grep -c 'no answer yet' "$home/state/.wake-queue")" \
+  "only the stale note is raised, not the fresh one or the machine note"
+pass "recheck raises a stale unanswered note on the check lane and spares the rest"
+
+# A raise is not repeated while its row is still queued, and the per-note
+# ladder decides every later raise: never on every pass.
+before=$(grep -c 'inbox:stale-1' "$home/state/.wake-queue")
+run_inbox "$home" recheck >/dev/null || fail "the second recheck should succeed"
+assert_equals "$before" "$(grep -c 'inbox:stale-1' "$home/state/.wake-queue")" \
+  "a raised note is not raised again while its row is queued"
+last=$(cut -d' ' -f1 "$home/state/inbox/.recheck/stale-1")
+printf '%s 1\n' "$((last - 21601))" > "$home/state/inbox/.recheck/stale-1"
+grep -v 'inbox:stale-1' "$home/state/.wake-queue" > "$home/state/.wake-queue.tmp" \
+  && mv "$home/state/.wake-queue.tmp" "$home/state/.wake-queue"
+run_inbox "$home" recheck >/dev/null || fail "the recheck after the interval should succeed"
+assert_equals "2" "$(cut -d' ' -f2 "$home/state/inbox/.recheck/stale-1")" \
+  "the raise count advanced for the ladder"
+run_inbox "$home" reply stale-1 "it is green" >/dev/null || fail "reply failed"
+assert_equals "" "$(run_inbox "$home" recheck)" \
+  "a settled note is never raised again"
+pass "the re-raise cadence is a bounded ladder, never every pass"
+
+# A handled note whose latest reply still owes a fuller answer is raised too.
+mkdir -p "$home/state/inbox/handled"
+printf 'id=settled-h\nat=%s\nsource=text\nannounce_marker=1\n--\nquestion on a handled note\n' \
+  "$old_at" > "$home/state/inbox/handled/settled-h.note"
+run_inbox "$home" reply --more-coming settled-h "routing line" >/dev/null \
+  || fail "the stub reply should be recorded"
+handled_out=$(run_inbox "$home" recheck) || fail "the recheck should succeed"
+assert_contains "$handled_out" \
+  "check: captain inbox note settled-h - fuller answer owed: question on a handled note" \
+  "a handled note with a stub reply is raised"
+pass "recheck raises a handled note whose fuller answer is still owed"
 
 # A reply without a valid sequence is malformed: it gets no invented position
 # and receipts say so instead of silently ordering it.
@@ -540,6 +707,7 @@ home=$(make_home drain)
 queued=$(run_inbox "$home" note "ack me") || fail "note for drain failed"
 did=${queued#queued }
 did=${did%%$'\n'*}
+run_inbox "$home" reply "$did" "the answer" >/dev/null || fail "reply for drain failed"
 run_inbox "$home" drain --ack "$did" >/dev/null || fail "drain --ack failed"
 assert_absent "$home/state/inbox/$did.note" "acked note leaves pending"
 assert_present "$home/state/inbox/handled/$did.note" "acked note is in handled"

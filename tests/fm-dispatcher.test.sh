@@ -348,6 +348,19 @@ assert_contains "$(cat "$S/inbox/.replies/$note")" 'I answered this myself' "a r
 assert_contains "$(cat "$FM_HOME/page.log")" 'The fix is ready for review' "words the reply lacks are still sent"
 pass "a note that already has its reply is not answered twice"
 
+new_home note-stubbed
+echo captain > "$FM_HOME/stub-mode"
+leave_note
+bash "$ROOT/bin/fm-inbox.sh" reply --more-coming "$note" 'routing to the team' >/dev/null \
+  || fail "stub reply failed"
+dispatcher once || fail "a pass with a stubbed note failed"
+assert_contains "$(cat "$S/inbox/.replies/$note.r2")" 'The fix is ready for review' \
+  "the decision's answer is published over the stub"
+[ ! -f "$S/inbox/.replies/$note.owed" ] || fail "publishing over the stub settles the owed answer"
+[ -f "$S/inbox/handled/$note.note" ] || fail "the answered note was not acknowledged"
+[ ! -s "$FM_HOME/page.log" ] || fail "an answer the reply already gives was sent as news too"
+pass "a stubbed note is answered by publishing over the stub"
+
 new_home note-failed
 leave_note
 mkdir -p "$S/inbox"

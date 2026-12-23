@@ -44,9 +44,10 @@
 #   record. The acknowledgement is never reached without the journal line.
 #   A note's answer is the decision's `captain` words, or its summary when it has
 #   none, published with `fm-inbox.sh reply`; then the note is acknowledged. A
-#   reply the decision published itself stands. A note that cannot be answered
-#   keeps its event, which is tried again. Words a reply already carries to the
-#   captain are not sent as news too.
+#   reply the decision published itself stands, and a --more-coming stub is
+#   settled by publishing the decision's words over it. A note that cannot be
+#   answered keeps its event, which is tried again. Words a reply already carries
+#   to the captain are not sent as news too.
 #   Words that ask something are never news: this script holds the question with
 #   its options, on the task it names, or as a captain item of its own when that
 #   task is closed or already holds one, or none is named. A question the
@@ -483,7 +484,9 @@ answer_notes() {
   local id error
   while IFS= read -r id; do
     note_file "$id" >/dev/null || continue
-    if [ ! -f "$STATE/inbox/.replies/$id" ]; then
+    # A --more-coming stub says a fuller answer is still owed, so the decision's
+    # words are published over it and settle the note.
+    if [ ! -f "$STATE/inbox/.replies/$id" ] || [ -f "$STATE/inbox/.replies/$id.owed" ]; then
       error=$(outcome 'if .captain != "" then .captain elif .summary != "" then .summary else "Handled; nothing to report." end' \
         | "$SCRIPT_DIR/fm-inbox.sh" reply "$id" - 2>&1 >/dev/null) || { echo "fm-decision: note $id was not answered: $error" >&2; return 1; }
       crash_point replied
@@ -494,18 +497,25 @@ answer_notes() {
 }
 
 # Whether replies already bring the captain's words to the captain: every row is
-# a note, and its reply holds them. Only two kinds of reply are known to reach the
-# captain: one to a note with no request id, which the Work screen shows, and one
-# to a topic note, which that topic's session reads.
+# a note, and one of its replies holds them. Only two kinds of reply are known
+# to reach the captain: one to a note with no request id, which the Work screen
+# shows, and one to a topic note, which that topic's session reads.
 replies_tell_captain() {
-  local id file request words
+  local id file request words rep told
   ! cut -f4 "$DIR/queue" | grep -qv '^inbox:[A-Za-z0-9-]*$' || return 1
   words=$(outcome .captain)
   while IFS= read -r id; do
     file=$(note_file "$id") && [ -f "$STATE/inbox/.replies/$id" ] || return 1
     request=$(sed -n '/^--$/q; s/^request_id=//p' "$file")
     case "$request" in ''|topic.*) ;; *) return 1 ;; esac
-    case "$(sed '1,/^--$/d' "$STATE/inbox/.replies/$id")" in *"$words"*) ;; *) return 1 ;; esac
+    # A note can carry several replies; the captain's words in any one of them
+    # reach the captain.
+    told=0
+    for rep in "$STATE/inbox/.replies/$id" "$STATE/inbox/.replies/$id".r*; do
+      [ -f "$rep" ] || continue
+      case "$(sed '1,/^--$/d' "$rep")" in *"$words"*) told=1; break ;; esac
+    done
+    [ "$told" -eq 1 ] || return 1
   done < <(note_ids)
 }
 

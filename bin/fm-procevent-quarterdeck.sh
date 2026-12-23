@@ -686,7 +686,8 @@ drop_refusal() {  # <task>
 }
 
 # Hand one inbox note to the session that can act on it: this home's own, or the
-# main home's while this one is closed.
+# main home's while this one is closed. The note carries the machine field:
+# it is a machine-written notice, and the acknowledgement refusal exempts it.
 inbox_note() {  # <request-id> <text>
   local request
   local -a target=(home_env)
@@ -698,7 +699,7 @@ inbox_note() {  # <request-id> <text>
 
 $2"
   fi
-  printf '%s\n' "$2" | "${target[@]}" "$SCRIPT_DIR/fm-inbox.sh" note --request-id "$request" - >/dev/null 2>&1
+  printf '%s\n' "$2" | "${target[@]}" "$SCRIPT_DIR/fm-inbox.sh" note --machine --request-id "$request" - >/dev/null 2>&1
 }
 
 # Tell the main home about an applied answer that needs work, when this home is
