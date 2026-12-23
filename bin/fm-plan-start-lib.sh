@@ -40,7 +40,7 @@
 # Requires bin/fm-timeout-lib.sh and bin/fm-plan-parent-lib.sh, sourced below.
 # set -u / set -e safe.
 
-# How long one may-start call may take before the check gives up and skips.
+# How long one Plan call may take before the check gives up and skips.
 FM_PLAN_START_TIMEOUT=30
 
 # Output global for the sourcing caller: the plain reason behind the answer.
@@ -90,7 +90,7 @@ fm_plan_start_skip() {  # <state-dir> <task-id> <reason>
 # and 1 when the Plan refuses it. See the header for the verdict globals.
 fm_plan_start_check() {  # <home> <data-dir> <state-dir> <task-id>
   local home=$1 data=$2 state=$3 id=$4
-  local out rc=0 parsed known may_start reason label item_home
+  local out rc=0 parsed known may_start reason label item item_home
   FM_PLAN_START_REASON=
   command -v work-axi >/dev/null 2>&1 || {
     fm_plan_start_skip "$state" "$id" "the Plan tool (work-axi) is not installed"
@@ -139,11 +139,8 @@ fm_plan_start_check() {  # <home> <data-dir> <state-dir> <task-id>
   fi
   # The item must belong to this home: another home's answer, or an answer
   # whose owning home cannot be read, is a skip, never this start's verdict.
-  if ! fm_plan_show "$id"; then
-    fm_plan_start_skip "$state" "$id" "the Plan item's owning home could not be read"
-    return 0
-  fi
-  item_home=$(jq -r '.home.name // empty' <<<"$FM_PLAN_JSON" 2>/dev/null)
+  item=$(fm_run_timed "$FM_PLAN_START_TIMEOUT" work-axi show "$id" --json 2>/dev/null) || item=
+  item_home=$(jq -r '.home.name // empty' <<<"$item" 2>/dev/null)
   if [ -z "$item_home" ]; then
     fm_plan_start_skip "$state" "$id" "the Plan item's owning home could not be read"
     return 0
