@@ -262,12 +262,13 @@ fm_lease_live() {
 # process belongs to the live session that owns <state>/.lock. Called by primary
 # turn-end hooks once a turn ends, so a lease a finished turn left behind never
 # stalls later decisions, while an active turn's or foreign session's lease is
-# untouched. Fast no-op when no lease file exists.
+# untouched. No-op, without waiting on the lease-command lock, when main holds no
+# lease.
 fm_lease_release_main_if_owned() {
-  local state=$1 f any=0
+  local state=$1 STATE=$1 f any=0
   for f in "$state"/.lease-*; do
-    [ -e "$f" ] || break
     case "$f" in *.lock) continue ;; esac
+    fm_lease_read "${f##*/.lease-}" && [ "$FM_LEASE_ACTOR" = main ] || continue
     any=1
     break
   done

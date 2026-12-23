@@ -561,6 +561,12 @@ decision flush || fail "flush failed"
 [ -e "$S/dispatch/stalled" ] || fail "claimed wait over 30m did not raise stalled marker"
 assert_contains "$(cat "$FM_HOME/page.log")" "claimed by main (pid $holder) since $claimed_utc" "stalled notice did not name the real lease holder and time"
 assert_not_contains "$(cat "$FM_HOME/page.log")" 'usage limit' "stalled notice blamed usage limit for a held task lease"
+printf '0\n' > "$ev_dir/not-before"
+dispatcher once || fail "retry pass for stalled-claimed failed"
+is "$(jq -r '.count' "$ev_dir/lease-refused")" 2 "the stalled event was not retried"
+dispatcher once || fail "pass after the stalled retry failed"
+decision flush || fail "flush after the stalled retry failed"
+is "$(grep -c 'over half an hour' "$FM_HOME/page.log")" 1 "a retry repeated the stalled notice"
 kill "$holder" 2>/dev/null; wait "$holder" 2>/dev/null || true
 pass "stalled notice names the real lease holder and time instead of blaming usage limit"
 

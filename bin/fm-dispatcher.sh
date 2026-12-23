@@ -298,7 +298,7 @@ event_order() {
 }
 
 start_events() {
-  local id dir live=0 max tries pid down=0 waited=0 queued_at class task claimed_count=0 claimed_reasons='' reason unclaimed body
+  local id dir live=0 max tries pid down=0 overdue=0 waited=0 queued_at class task claimed_count=0 claimed_reasons='' reason unclaimed body
   max=$(number "${FM_DISPATCHER_MAX:-}" 2)
   for dir in "$EVENTS"/*/; do
     [ -d "$dir" ] || continue
@@ -347,11 +347,11 @@ start_events() {
   done
   for id in $(event_order); do
     dir="$EVENTS/$id"
-    [ -d "$dir" ] || continue
-    fm_dispatch_worker_live "$dir" && continue
     [ -d "$dir" ] && [ ! -s "$dir/outcome.json" ] || continue
     queued_at=$(number "$(head -n 1 "$dir/queue" 2>/dev/null | cut -f1)" 0)
     if [ "$queued_at" -gt 0 ] && [ $(( $(now) - 10#$queued_at )) -ge 1800 ]; then
+      overdue=$((overdue + 1))
+      fm_dispatch_worker_live "$dir" && continue
       waited=$((waited + 1))
       task=$(cat "$dir/task" 2>/dev/null)
       if [ -n "$task" ] && [ "$task" != - ] && fm_lease_live "$task"; then
@@ -364,9 +364,9 @@ start_events() {
       fi
     fi
   done
-  if [ "$waited" = 0 ]; then
+  if [ "$overdue" = 0 ]; then
     rm -f "$DISPATCH/stalled"
-  elif [ ! -e "$DISPATCH/stalled" ]; then
+  elif [ "$waited" -gt 0 ] && [ ! -e "$DISPATCH/stalled" ]; then
     unclaimed=$((waited - claimed_count))
     if [ "$down" = 1 ]; then
       if [ "$claimed_count" -gt 0 ]; then

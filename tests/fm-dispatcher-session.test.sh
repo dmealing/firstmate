@@ -325,6 +325,11 @@ FM_ROOT_OVERRIDE="$CHECKOUT" "$TMP_ROOT/harness/claude" -c '
   printf "%s\n" "{\"hook_event_name\":\"StopFailure\",\"session_id\":\"s1\"}" | FM_ROOT_OVERRIDE="$1" "$1/bin/fm-claude-stop-autoarm.sh" >/dev/null 2>&1
   [ ! -e "$FM_HOME/state/.lease-alpha" ] || { echo "kept-on-stopfailure" > "$FM_HOME/err"; exit 1; }
   [ -e "$FM_HOME/state/.lease-beta" ] || { echo "dropped-branch" > "$FM_HOME/err"; exit 1; }
+  # With no main lease left, a turn end never waits for a guarded action holding the command lock.
+  . "$1/bin/fm-wake-lib.sh"
+  fm_lock_try_acquire "$FM_HOME/state/.fm-lease-command.lock" || exit 1
+  printf "%s\n" "{\"hook_event_name\":\"StopFailure\",\"session_id\":\"s1\"}" | FM_ROOT_OVERRIDE="$1" timeout 10 "$1/bin/fm-claude-stop-autoarm.sh" >/dev/null 2>&1
+  [ "$?" -ne 124 ] || { echo "waited-on-lock" > "$FM_HOME/err"; exit 1; }
 ' _ "$CHECKOUT" || fail "stopfailure / blocked-stop check failed: $(cat "$FM_HOME/err" 2>/dev/null)"
 is "$(cat "$FM_HOME/blocked.rc")" 2 "blocked stop should exit 2"
 pass "a blocked Stop preserves active main leases while StopFailure releases only main leases"
