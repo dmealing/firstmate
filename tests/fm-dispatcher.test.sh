@@ -327,8 +327,8 @@ dispatcher once || fail "the settling pass failed"
 assert_contains "$(cat "$S/inbox/.replies/$note.r2")" 'The fix is ready for review' "the captain's words settle the note"
 [ ! -f "$S/inbox/.replies/$note.owed" ] || fail "the owed marker outlived the answer"
 assert_contains "$(cat "$FM_HOME/engine/2")" 'Please check on task alpha' "the later decision reads the handled note's full body"
-assert_contains "$(cat "$FM_HOME/engine/2")" 'already handled once' "the later decision is told the note was acted on before"
-case "$(cat "$FM_HOME/engine/1")" in *'already handled once'*) fail "a new note was called already handled" ;; esac
+assert_contains "$(cat "$FM_HOME/engine/2")" 'taken up once before' "the later decision is told the note was taken up before"
+case "$(cat "$FM_HOME/engine/1")" in *'taken up once before'*) fail "a new note was called taken up before" ;; esac
 pass "an owed note is raised again, and the captain's words settle it"
 
 new_home note-failed-decision

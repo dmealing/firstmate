@@ -284,7 +284,7 @@ event_text() {
     printf 'Captain inbox note %s, in full. Your DECISION line is published as the reply to it, and the note is then acknowledged for you.\n' "$id"
     awk 'found { print; next } /^--$/ { found = 1 }' "$note" | fm_decision_lines 2000 "$note" '  '
     [ ! -f "$STATE/inbox/.replies/$id.owed" ] \
-      || printf 'Note %s was already handled once and only the answer is still owed: check what was done before you repeat anything.\n' "$id"
+      || printf 'Note %s was taken up once before and is still unanswered: check what was done before you repeat anything, and do whatever is still left.\n' "$id"
   done < <(note_ids)
   if [ -s "$DIR/notice-body" ]; then
     # shellcheck disable=SC2016 # Literal backticks in prompt text.
