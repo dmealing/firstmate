@@ -515,6 +515,201 @@ test_only_proven_writers_are_verified() {
   pass "only Claude and Cursor, the primaries with proven writers, have a verified dialog mirror"
 }
 
+# Create a linked git worktree carrying a valid .fm-secondmate-home marker, the
+# real production topology for a secondmate home.
+make_secondmate_worktree() {  # <name> <estate-id> [off|1|0]
+  local base="$TMP_ROOT/$1-base" wt="$TMP_ROOT/$1-wt" estate=$2 mode=${3:-off}
+  mkdir -p "$base"
+  git init -q "$base"
+  git -C "$base" -c user.email=fmtest@example.invalid -c user.name=fmtest \
+    commit -q --allow-empty -m init
+  git -C "$base" worktree add -q --detach "$wt"
+  : > "$wt/AGENTS.md"
+  ln -s "$ROOT/bin" "$wt/bin"
+  mkdir -p "$wt/state" "$wt/config"
+  printf '%s\n' "$estate" > "$wt/.fm-secondmate-home"
+  case "$mode" in
+    1) : > "$wt/config/supervision-host" ;;
+    off) : > "$wt/config/supervision-host-off" ;;
+  esac
+  printf '%s\n' "$wt"
+}
+
+as_secondmate_session() {  # <wt> <script>
+  FM_HOME="$1" SM_ROOT="$1" MIRROR="$1/bin/fm-host-mirror.sh" "$FAKE_CLAUDE" -c \
+    'printf "%s\n" "$$" > "$FM_HOME/state/.lock"; '"$2"
+}
+
+test_secondmate_records_turn_end_replies_without_supervision_host() {
+  local wt main_home mirror
+  wt=$(make_secondmate_worktree sm-host-off harbor-estate off)
+  mirror="$wt/state/.host-mirror.jsonl"
+  CLAUDE_PROMPT=$(claude_cmd UserPromptSubmit) CLAUDE_STOP=$(claude_cmd Stop) \
+  CURSOR_PROMPT=$(cursor_cmd beforeSubmitPrompt) CURSOR_RESPONSE=$(cursor_cmd afterAgentResponse) \
+  as_secondmate_session "$wt" '
+    run() { printf "%s" "$2" | env CLAUDE_PROJECT_DIR="$SM_ROOT" CURSOR_PROJECT_DIR="$SM_ROOT" \
+      bash -c "cd \"$SM_ROOT\" && $1"; }
+    # Captain prompts stay host-gated when supervision-host-off is set.
+    run "$CLAUDE_PROMPT" "{\"hook_event_name\":\"UserPromptSubmit\",\"prompt_id\":\"p1\",\"prompt\":\"ignored prompt\"}"
+    run "$CURSOR_PROMPT" "{\"hook_event_name\":\"beforeSubmitPrompt\",\"generation_id\":\"g1\",\"prompt\":\"ignored cursor prompt\",\"cursor_version\":\"x\"}"
+    # Turn-end replies are recorded once per turn even with supervision-host-off.
+    for _ in 1 2; do
+      run "$CLAUDE_STOP" "{\"hook_event_name\":\"Stop\",\"prompt_id\":\"p1\",\"last_assistant_message\":\"claude estate reply\"}"
+      run "$CURSOR_RESPONSE" "{\"hook_event_name\":\"afterAgentResponse\",\"generation_id\":\"g1\",\"text\":\"cursor estate reply\",\"cursor_version\":\"x\"}"
+      printf "%s" "{\"hook_event_name\":\"agent_settled\",\"id\":\"pi-s1:e1\",\"last_assistant_message\":\"pi estate reply\"}" \
+        | "$MIRROR" hook pi
+    done
+    "$MIRROR" check || exit 1
+  ' || fail "secondmate turn-end mirror recording failed"
+  assert_equals "main|harbor-estate|claude estate reply
+main|harbor-estate|cursor estate reply
+main|harbor-estate|pi estate reply" \
+    "$(jq -r '"\(.tag)|\(.about // "")|\(.text)"' "$mirror")" \
+    "secondmate must record each Claude, Cursor, and Pi turn-end reply once with about=<estate> even with supervision-host-off"
+  jq -se 'all(.[]; (has("thread") | not) and (has("origin") | not))' "$mirror" >/dev/null \
+    || fail "thread and origin must be omitted when not supplied"
+
+  # Pi's turn-end hook stays a silent no-op in a main home, even with
+  # config/supervision-host present.
+  main_home=$(make_home main-pi-noop 1)
+  as_session "$main_home" '
+    printf "%s" "{\"hook_event_name\":\"agent_settled\",\"id\":\"pi-s1:e1\",\"last_assistant_message\":\"main pi reply\"}" \
+      | FM_ROOT_OVERRIDE="$PRIMARY_ROOT" "$MIRROR" hook pi
+  ' || fail "main-home pi hook failed"
+  assert_absent "$main_home/state/.host-mirror.jsonl" "pi hook must write nothing in a main home"
+  pass "mirror: secondmate homes record Claude, Cursor, and Pi turn-end replies once with about=<estate> even with supervision-host-off; main stays unchanged"
+}
+
+test_secondmate_with_host_enabled_records_about_and_feeds() {
+  local wt mirror
+  wt=$(make_secondmate_worktree sm-host-on garden-estate 1)
+  mirror="$wt/state/.host-mirror.jsonl"
+  as_secondmate_session "$wt" '
+    printf "%s" "{\"hook_event_name\":\"UserPromptSubmit\",\"prompt_id\":\"p1\",\"prompt\":\"status check\"}" | "$MIRROR" hook claude
+    printf "%s" "{\"hook_event_name\":\"Stop\",\"prompt_id\":\"p1\",\"last_assistant_message\":\"all green\"}" | "$MIRROR" hook claude
+    "$MIRROR" check || exit 1
+    "$MIRROR" feed s1 new > "$FM_HOME/feed.out" && "$MIRROR" commit || exit 1
+  ' || fail "secondmate host-enabled mirror or feed failed"
+  assert_equals "captain|garden-estate|status check
+main|garden-estate|all green" "$(jq -r '"\(.tag)|\(.about)|\(.text)"' "$mirror")" \
+    "secondmate with host enabled must record both captain and main entries with about=<estate>"
+  assert_equals "[captain] status check
+[main] all green" "$(cat "$wt/feed.out")" "feed must stay unchanged for entries carrying about"
+  pass "mirror: secondmate with supervision host enabled keeps captain+main mirroring, feed, and check with about=<estate>"
+}
+
+test_secondmate_optional_thread_and_origin_fields() {
+  local wt main_home mirror good bad
+  wt=$(make_secondmate_worktree sm-fields harbor-estate off)
+  mirror="$wt/state/.host-mirror.jsonl"
+  as_secondmate_session "$wt" '
+    # Wording mentioning thread/origin must never populate those fields.
+    printf "%s" "{\"hook_event_name\":\"Stop\",\"prompt_id\":\"p1\",\"last_assistant_message\":\"thread: guessed-from-prose\\norigin: guessed-origin\"}" \
+      | "$MIRROR" hook claude
+    # Record-supplied thread and origin are kept trimmed.
+    printf "%s" "{\"hook_event_name\":\"Stop\",\"prompt_id\":\"p2\",\"thread\":\" booking-screens \",\"origin\":\" msg-42 \",\"last_assistant_message\":\"reply with record metadata\"}" \
+      | "$MIRROR" hook claude
+    # Empty, whitespace, multiline, or non-string metadata is omitted cleanly.
+    printf "%s" "{\"hook_event_name\":\"Stop\",\"prompt_id\":\"p3\",\"thread\":\"bad\\nline\",\"origin\":123,\"last_assistant_message\":\"reply with ignored metadata\"}" \
+      | "$MIRROR" hook claude
+    "$MIRROR" check || exit 1
+  ' || fail "secondmate metadata recording failed"
+  assert_equals "harbor-estate|NONE|NONE
+harbor-estate|booking-screens|msg-42
+harbor-estate|NONE|NONE" \
+    "$(jq -r '"\(.about)|\(.thread // "NONE")|\(.origin // "NONE")"' "$mirror")" \
+    "thread and origin must be written only when supplied as valid single-line strings, never guessed from prose"
+
+  # Main home entries never include about, thread, or origin.
+  main_home=$(make_home main-no-meta 1)
+  as_session "$main_home" '
+    printf "%s" "{\"hook_event_name\":\"Stop\",\"prompt_id\":\"m1\",\"thread\":\"t1\",\"origin\":\"o1\",\"last_assistant_message\":\"main reply\"}" \
+      | FM_ROOT_OVERRIDE="$PRIMARY_ROOT" "$MIRROR" hook claude
+  ' || fail "main reply failed"
+  jq -se 'all(.[]; (has("about") | not) and (has("thread") | not) and (has("origin") | not))' "$main_home/state/.host-mirror.jsonl" >/dev/null \
+    || fail "main home entries must never carry about, thread, or origin"
+
+  # check rejects non-string about/thread/origin.
+  good=$(head -n 1 "$mirror")
+  for bad in "$(printf '%s' "$good" | jq -c '.about = 123')"$'\n' \
+    "$(printf '%s' "$good" | jq -c '.thread = ["x"]')"$'\n' \
+    "$(printf '%s' "$good" | jq -c '.origin = true')"$'\n'; do
+    printf '%s' "$bad" > "$mirror"
+    as_secondmate_session "$wt" '"$MIRROR" check' >/dev/null 2>&1 \
+      && fail "check accepted invalid optional metadata: $bad"
+  done
+  pass "mirror: about, thread, and origin are recorded only when supplied by a record and validated by check"
+}
+
+test_secondmate_excludes_workers_scouts_and_invalid_markers() {
+  local wt worker_wt bad_wt
+  wt=$(make_secondmate_worktree sm-exclude harbor-estate off)
+  CLAUDE_STOP=$(claude_cmd Stop) CURSOR_RESPONSE=$(cursor_cmd afterAgentResponse) \
+  as_secondmate_session "$wt" '
+    run() { printf "%s" "$2" | env FM_TASK_ID="task-worker-1" CLAUDE_PROJECT_DIR="$SM_ROOT" CURSOR_PROJECT_DIR="$SM_ROOT" \
+      bash -c "cd \"$SM_ROOT\" && $1"; }
+    run "$CLAUDE_STOP" "{\"hook_event_name\":\"Stop\",\"prompt_id\":\"p1\",\"last_assistant_message\":\"worker reply\"}"
+    run "$CURSOR_RESPONSE" "{\"hook_event_name\":\"afterAgentResponse\",\"generation_id\":\"g1\",\"text\":\"worker reply\",\"cursor_version\":\"x\"}"
+    printf "%s" "{\"hook_event_name\":\"agent_settled\",\"id\":\"e1\",\"last_assistant_message\":\"worker reply\"}" \
+      | FM_TASK_ID="scout-1" "$MIRROR" hook pi
+    printf "%s" "{\"hook_event_name\":\"Stop\",\"prompt_id\":\"p2\",\"last_assistant_message\":\"direct worker reply\"}" \
+      | FM_TASK_ID="task-worker-2" "$MIRROR" hook claude
+  ' || fail "worker-excluded hook failed"
+  assert_absent "$wt/state/.host-mirror.jsonl" "FM_TASK_ID workers and scouts must never be recorded"
+
+  # A linked task worktree without .fm-secondmate-home stays inert even when
+  # FM_TASK_ID is unset and FM_HOME points at a secondmate home.
+  worker_wt="$TMP_ROOT/sm-exclude-task-wt"
+  git -C "$TMP_ROOT/sm-exclude-base" worktree add -q --detach "$worker_wt"
+  : > "$worker_wt/AGENTS.md"
+  ln -s "$ROOT/bin" "$worker_wt/bin"
+  as_secondmate_session "$wt" "
+    printf '%s' '{\"hook_event_name\":\"Stop\",\"prompt_id\":\"p3\",\"last_assistant_message\":\"leaked worker reply\"}' \
+      | FM_ROOT_OVERRIDE='$worker_wt' \"\$MIRROR\" hook claude
+  " || fail "linked worker worktree probe failed"
+  assert_absent "$wt/state/.host-mirror.jsonl" "a linked worktree without .fm-secondmate-home must never record into a secondmate mirror"
+
+  # Invalid and symlink markers are never treated as secondmate homes.
+  bad_wt=$(make_secondmate_worktree sm-bad-marker valid-id off)
+  printf 'bad/id\n' > "$bad_wt/.fm-secondmate-home"
+  as_secondmate_session "$bad_wt" '
+    printf "%s" "{\"hook_event_name\":\"Stop\",\"prompt_id\":\"p4\",\"last_assistant_message\":\"bad marker reply\"}" | "$MIRROR" hook claude
+  ' || fail "bad marker probe failed"
+  assert_absent "$bad_wt/state/.host-mirror.jsonl" "an invalid .fm-secondmate-home must not bypass the host gate"
+
+  rm -f "$bad_wt/.fm-secondmate-home"
+  printf 'sym-estate\n' > "$TMP_ROOT/sym-target"
+  ln -s "$TMP_ROOT/sym-target" "$bad_wt/.fm-secondmate-home"
+  as_secondmate_session "$bad_wt" '
+    printf "%s" "{\"hook_event_name\":\"Stop\",\"prompt_id\":\"p5\",\"last_assistant_message\":\"symlink marker reply\"}" | "$MIRROR" hook claude
+  ' || fail "symlink marker probe failed"
+  assert_absent "$bad_wt/state/.host-mirror.jsonl" "a symlink .fm-secondmate-home must not be accepted"
+  pass "mirror: task workers, scouts, unmarked linked worktrees, and invalid or symlink markers are never recorded"
+}
+
+test_contested_lock_returns_promptly_without_blocking() {
+  local wt holder out rc start elapsed
+  wt=$(make_secondmate_worktree sm-lock harbor-estate off)
+  sleep 30 &
+  holder=$!
+  mkdir -p "$wt/state/.host-mirror.lock"
+  printf '%s\n' "$holder" > "$wt/state/.host-mirror.lock/pid"
+  start=$(date +%s)
+  out=$(as_secondmate_session "$wt" '
+    printf "%s" "{\"hook_event_name\":\"Stop\",\"prompt_id\":\"p1\",\"last_assistant_message\":\"contested reply\"}" \
+      | FM_HOST_MIRROR_LOCK_WAIT=1 "$MIRROR" hook claude
+  ' 2>&1)
+  rc=$?
+  elapsed=$(( $(date +%s) - start ))
+  kill "$holder" 2>/dev/null || true
+  wait "$holder" 2>/dev/null || true
+  assert_equals "0" "$rc" "a contested lock must still exit 0"
+  assert_equals "" "$out" "a contested lock must print nothing"
+  [ "$elapsed" -le 5 ] || fail "a contested lock delayed turn end by ${elapsed}s"
+  assert_absent "$wt/state/.host-mirror.jsonl" "a contested lock must not corrupt or write the mirror"
+  pass "mirror: a contested lock exits 0 silently within its bound without blocking turn end"
+}
+
 test_every_harness_registration_writes_the_mirror
 test_writers_are_inert_on_a_home_that_opted_out
 test_only_proven_writers_are_verified
@@ -534,3 +729,8 @@ test_feed_bound_includes_its_omitted_note
 test_recycled_lock_pid_is_a_new_main_session
 test_feed_refuses_unfeedable_sequences_and_unterminated_records
 test_recreated_mirror_continues_past_both_cursors
+test_secondmate_records_turn_end_replies_without_supervision_host
+test_secondmate_with_host_enabled_records_about_and_feeds
+test_secondmate_optional_thread_and_origin_fields
+test_secondmate_excludes_workers_scouts_and_invalid_markers
+test_contested_lock_returns_promptly_without_blocking

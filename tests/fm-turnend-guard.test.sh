@@ -1590,6 +1590,137 @@ EOF
   pass ".pi primary extension: the turn-end guard reads a Windows-tagged session lock only on Windows"
 }
 
+test_pi_extension_records_secondmate_final_reply_on_agent_settled() {
+  local base wt main_dir fakebin out status mirror broken_wt
+  base="$TMP_ROOT/pi-sm-record-base"
+  wt="$TMP_ROOT/pi-sm-record-wt"
+  mkdir -p "$base"
+  git init -q "$base"
+  git -C "$base" -c user.email=fmtest@example.invalid -c user.name=fmtest \
+    commit -q --allow-empty -m init
+  git -C "$base" worktree add -q --detach "$wt"
+  mkdir -p "$wt/state" "$wt/config" "$wt/.pi/extensions/lib"
+  : > "$wt/AGENTS.md"
+  : > "$wt/config/supervision-host-off"
+  printf 'pi-estate\n' > "$wt/.fm-secondmate-home"
+  ln -s "$ROOT/bin" "$wt/bin"
+  cp "$ROOT/.pi/extensions/fm-primary-turnend-guard.ts" "$wt/.pi/extensions/fm-primary-turnend-guard.ts"
+  cp "$ROOT/.pi/extensions/lib/fm-operational-input.ts" "$wt/.pi/extensions/lib/fm-operational-input.ts"
+
+  fakebin=$(fm_fakebin "$TMP_ROOT/pi-sm-fakebin")
+  ln -s /bin/bash "$fakebin/pi"
+
+  # shellcheck disable=SC2016 # $WT expands inside the fake pi shell
+  out=$(WT="$wt" "$fakebin/pi" -c '
+    printf "%s\n" "$$" > "$WT/state/.lock"
+    FM_HOME="$WT" FM_ROOT_OVERRIDE="$WT" EXT="$WT/.pi/extensions/fm-primary-turnend-guard.ts" \
+      NODE_NO_WARNINGS=1 node --input-type=module <<'\''EOF'\''
+import { pathToFileURL } from "node:url";
+
+const handlers = new Map();
+const pi = { on(e, h) { handlers.set(e, h); }, async sendUserMessage() {} };
+const mod = await import(pathToFileURL(process.env.EXT).href);
+mod.default(pi);
+const settled = handlers.get("agent_settled");
+if (!settled) throw new Error("agent_settled handler missing");
+
+const entries = [
+  { type: "message", id: "u1", message: { role: "user", content: "status?" } },
+  { type: "message", id: "a1", message: { role: "assistant", stopReason: "toolUse", content: [{ type: "text", text: "intermediate note" }] } },
+  { type: "message", id: "t1", message: { role: "toolResult", content: "ok" } },
+  { type: "message", id: "a2", message: { role: "assistant", stopReason: "stop", content: [{ type: "text", text: "Shipped the fix.  \n" }] } },
+];
+const ctx = { sessionManager: { getSessionId: () => "sess-1", getBranch: () => entries } };
+await settled({ type: "agent_settled" }, ctx);
+// Repeated settle for the same turn must record once.
+await settled({ type: "agent_settled" }, ctx);
+// A turn ending in error with no reply must not re-record the previous turn.
+entries.push(
+  { type: "message", id: "u2", message: { role: "user", content: "next" } },
+  { type: "message", id: "a3", message: { role: "assistant", stopReason: "error", content: [{ type: "text", text: "ignored error" }] } },
+);
+await settled({ type: "agent_settled" }, ctx);
+// A later turn with identical reply text gets its own entry id and is recorded.
+entries.push(
+  { type: "message", id: "u3", message: { role: "user", content: "confirm" } },
+  { type: "message", id: "a4", message: { role: "assistant", stopReason: "stop", content: "Shipped the fix." } },
+);
+await settled({ type: "agent_settled" }, ctx);
+EOF
+  ' 2>&1)
+  status=$?
+  expect_code 0 "$status" "Pi secondmate turn-end recording failed: $out"
+  [ -z "$out" ] || fail "Pi secondmate turn-end recording printed output: $out"
+  mirror="$wt/state/.host-mirror.jsonl"
+  assert_equals "main|pi-estate|sess-1:a2|Shipped the fix.
+main|pi-estate|sess-1:a4|Shipped the fix." \
+    "$(jq -r '"\(.tag)|\(.about)|\(.id)|\(.text)"' "$mirror")" \
+    "Pi secondmate must record only the final reply per settled turn once with about=<estate>"
+  FM_HOME="$wt" FM_ROOT_OVERRIDE="$wt" "$ROOT/bin/fm-host-mirror.sh" check \
+    || fail "Pi secondmate mirror failed check"
+
+  # Main home without .fm-secondmate-home stays untouched.
+  main_dir=$(make_primary_dir "$TMP_ROOT/pi-main-untouched")
+  mkdir -p "$main_dir/.pi/extensions/lib"
+  cp "$ROOT/.pi/extensions/fm-primary-turnend-guard.ts" "$main_dir/.pi/extensions/fm-primary-turnend-guard.ts"
+  cp "$ROOT/.pi/extensions/lib/fm-operational-input.ts" "$main_dir/.pi/extensions/lib/fm-operational-input.ts"
+  cp "$ROOT/bin/fm-host-mirror.sh" "$main_dir/bin/fm-host-mirror.sh"
+  chmod +x "$main_dir/bin/fm-host-mirror.sh"
+  # shellcheck disable=SC2016 # $MAIN_DIR expands inside the fake pi shell
+  out=$(MAIN_DIR="$main_dir" "$fakebin/pi" -c '
+    printf "%s\n" "$$" > "$MAIN_DIR/state/.lock"
+    FM_HOME="$MAIN_DIR" FM_ROOT_OVERRIDE="$MAIN_DIR" EXT="$MAIN_DIR/.pi/extensions/fm-primary-turnend-guard.ts" \
+      NODE_NO_WARNINGS=1 node --input-type=module <<'\''EOF'\''
+import { pathToFileURL } from "node:url";
+const handlers = new Map();
+const mod = await import(pathToFileURL(process.env.EXT).href);
+mod.default({ on(e, h) { handlers.set(e, h); }, async sendUserMessage() {} });
+await handlers.get("agent_settled")({ type: "agent_settled" }, {
+  sessionManager: {
+    getSessionId: () => "sess-main",
+    getBranch: () => [{ type: "message", id: "a1", message: { role: "assistant", content: "main reply" } }],
+  },
+});
+EOF
+  ' 2>&1)
+  status=$?
+  expect_code 0 "$status" "Pi main home settle failed: $out"
+  assert_absent "$main_dir/state/.host-mirror.jsonl" "Pi main home must not write .host-mirror.jsonl"
+
+  # A failing mirror script must never throw or block the turn-end guard.
+  broken_wt="$TMP_ROOT/pi-sm-broken-mirror"
+  mkdir -p "$broken_wt/state" "$broken_wt/bin" "$broken_wt/.pi/extensions/lib"
+  printf 'pi-estate\n' > "$broken_wt/.fm-secondmate-home"
+  cp "$ROOT/.pi/extensions/fm-primary-turnend-guard.ts" "$broken_wt/.pi/extensions/fm-primary-turnend-guard.ts"
+  cp "$ROOT/.pi/extensions/lib/fm-operational-input.ts" "$broken_wt/.pi/extensions/lib/fm-operational-input.ts"
+  cp "$ROOT/bin/fm-operational-input.sh" "$broken_wt/bin/fm-operational-input.sh"
+  printf '#!/usr/bin/env bash\nexit 1\n' > "$broken_wt/bin/fm-host-mirror.sh"
+  printf '#!/usr/bin/env bash\ncat >/dev/null\nprintf "guard ran\\n" >&2\nexit 2\n' > "$broken_wt/bin/fm-turnend-guard.sh"
+  chmod +x "$broken_wt/bin/fm-host-mirror.sh" "$broken_wt/bin/fm-turnend-guard.sh"
+  out=$(FM_HOME="$broken_wt" EXT="$broken_wt/.pi/extensions/fm-primary-turnend-guard.ts" \
+    NODE_NO_WARNINGS=1 node --input-type=module 2>&1 <<'EOF'
+import { pathToFileURL } from "node:url";
+const handlers = new Map();
+let followups = 0;
+const mod = await import(pathToFileURL(process.env.EXT).href);
+mod.default({
+  on(e, h) { handlers.set(e, h); },
+  async sendUserMessage() { followups += 1; },
+});
+await handlers.get("agent_settled")({ type: "agent_settled" }, {
+  sessionManager: {
+    getSessionId: () => "s",
+    getBranch: () => [{ type: "message", id: "a1", message: { role: "assistant", content: "reply" } }],
+  },
+});
+if (followups !== 1) throw new Error(`expected guard follow-up after failed mirror, saw ${followups}`);
+EOF
+  )
+  status=$?
+  expect_code 0 "$status" "a failing mirror must not block or break Pi turn-end guard: $out"
+  pass ".pi primary extension: records secondmate final reply on agent_settled with dedup, leaves main untouched, and never blocks on recording failure"
+}
+
 # --- --claude cooperative mode -----------------------------------------------
 # In --claude mode the guard ignores stop_hook_active (Claude marks every stop
 # after ANY stop-hook continuation true, including asyncRewake rewake turns) and
@@ -2855,6 +2986,7 @@ test_passive_plugins_ask_what_an_undeclared_turn_waits_on
 test_pi_extension_retries_after_followup_delivery_failure
 test_pi_extension_keeps_marker_of_live_ancestor_session
 test_pi_extension_reads_a_windows_tagged_session_lock
+test_pi_extension_records_secondmate_final_reply_on_agent_settled
 test_hook_claude_mode_reblocks_stop_hook_active_when_unhealthy
 test_hook_claude_mode_reblocks_x_mode_without_tasks
 test_hook_claude_mode_allows_when_autoarm_owner_alive
