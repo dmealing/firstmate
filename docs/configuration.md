@@ -2856,9 +2856,9 @@ A spawn beyond the limit is deferred with exit 75 like one beyond a project's li
 Firstmate cannot see which part of a worker's life uses the resource, so the number bounds whole workers from launch to handoff, and the tightest resource every worker needs should decide it.
 [`bin/fm-project-capacity-lib.sh`](../bin/fm-project-capacity-lib.sh) owns the file format, what holds a place, and why concurrent spawns cannot both take the last one.
 
-A fresh ship or scout spawn also asks the Plan whether its queued task may start.
+A fresh ship or scout spawn also asks the Plan whether its queued task may start, and only an item this home holds in the Plan is honoured.
 When the Plan refuses, the task stays queued with one `deferred:` line giving the Plan's reason, and the spawn exits 75 like a capacity deferral.
-A missing, older, or failed Plan check starts the task as before and records that it was skipped.
+A missing, older, or failed Plan check, or one the Plan cannot answer for this home, starts the task as before and records that it was skipped.
 A relaunch never asks the Plan and is never blocked by it. [`bin/fm-plan-start-lib.sh`](../bin/fm-plan-start-lib.sh) owns the exact check and its record.
 
 ## Crew dispatch profiles (config/crew-dispatch.json)

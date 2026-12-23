@@ -23,6 +23,12 @@
 # times out - is a skip: the start proceeds exactly as before. The check never
 # refuses on its own failure; only the Plan's own may_start:false refuses.
 #
+# SCOPE. Only an answer about an item this home holds in the Plan is honoured:
+# the home's registered label and the item's owning home are compared through
+# the Plan's own records. A home the Plan does not list, an item another home
+# holds, or an item whose owning home cannot be read is a skip recorded with
+# that reason, and the start proceeds exactly as before.
+#
 # RECORD. Refusals and skips append one JSON line to
 # <state-dir>/plan-start-checks.jsonl:
 # {"time":...,"task":...,"verdict":"refused"|"skipped","reason":...}. An
@@ -31,8 +37,8 @@
 # line that cannot be written is announced on stderr and the start proceeds;
 # the record is never the reason work stops.
 #
-# Requires bin/fm-timeout-lib.sh (sourced below for the bounded call). No side
-# effects on source. set -u / set -e safe.
+# Requires bin/fm-timeout-lib.sh and bin/fm-plan-parent-lib.sh, sourced below.
+# set -u / set -e safe.
 
 # How long one may-start call may take before the check gives up and skips.
 FM_PLAN_START_TIMEOUT=30
@@ -43,6 +49,8 @@ FM_PLAN_START_REASON=
 
 # shellcheck source=bin/fm-timeout-lib.sh disable=SC1091
 . "$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)/fm-timeout-lib.sh"
+# shellcheck source=bin/fm-plan-parent-lib.sh disable=SC1091
+. "$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)/fm-plan-parent-lib.sh"
 
 # Append one verdict line for <id> to <state-dir>/plan-start-checks.jsonl.
 # Best effort: a line that cannot be written is announced and ignored.
@@ -80,8 +88,9 @@ fm_plan_start_skip() {  # <state-dir> <task-id> <reason>
 
 # Check one start. Returns 0 when the start may proceed (allowed or skipped)
 # and 1 when the Plan refuses it. See the header for the verdict globals.
-fm_plan_start_check() {  # <state-dir> <task-id>
-  local state=$1 id=$2 out rc=0 parsed known may_start reason
+fm_plan_start_check() {  # <home> <data-dir> <state-dir> <task-id>
+  local home=$1 data=$2 state=$3 id=$4
+  local out rc=0 parsed known may_start reason label item_home
   FM_PLAN_START_REASON=
   command -v work-axi >/dev/null 2>&1 || {
     fm_plan_start_skip "$state" "$id" "the Plan tool (work-axi) is not installed"
@@ -91,6 +100,12 @@ fm_plan_start_check() {  # <state-dir> <task-id>
     fm_plan_start_skip "$state" "$id" "the Plan check needs jq, which is not installed"
     return 0
   }
+  # Only this home's own items are honoured: a home the Plan does not list
+  # skips the check with its reason instead of asking about anyone else's.
+  if ! label=$(fm_plan_home_label "$home" "$data"); then
+    fm_plan_start_skip "$state" "$id" "this home is not in the Plan"
+    return 0
+  fi
   out=$(fm_run_timed "$FM_PLAN_START_TIMEOUT" work-axi may-start "$id" --json 2>&1) || rc=$?
   case "$rc" in
     0) ;;
@@ -120,6 +135,21 @@ fm_plan_start_check() {  # <state-dir> <task-id>
   reason=$(jq -r '.reason // empty' <<<"$out" 2>/dev/null)
   if [ "$known" != true ]; then
     fm_plan_start_skip "$state" "$id" "the Plan holds no such item${reason:+ ($reason)}"
+    return 0
+  fi
+  # The item must belong to this home: another home's answer, or an answer
+  # whose owning home cannot be read, is a skip, never this start's verdict.
+  if ! fm_plan_show "$id"; then
+    fm_plan_start_skip "$state" "$id" "the Plan item's owning home could not be read"
+    return 0
+  fi
+  item_home=$(jq -r '.home.name // empty' <<<"$FM_PLAN_JSON" 2>/dev/null)
+  if [ -z "$item_home" ]; then
+    fm_plan_start_skip "$state" "$id" "the Plan item's owning home could not be read"
+    return 0
+  fi
+  if [ "$item_home" != "$label" ]; then
+    fm_plan_start_skip "$state" "$id" "the Plan item belongs to another home"
     return 0
   fi
   case "$may_start" in

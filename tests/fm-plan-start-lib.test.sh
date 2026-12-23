@@ -6,8 +6,11 @@
 #   refused    may_start:false refuses with the reason, leaves the item
 #              queued, publishes no record, and records the refusal.
 #   skipped    every answer the check cannot give - an item the Plan does not
-#              hold, a work-axi build without may-start, an absent work-axi,
+#              hold, a home the Plan does not list, an item another home
+#              holds, a work-axi build without may-start, an absent work-axi,
 #              a failed call - starts the task as before and records the skip.
+# Only an item this home holds in the Plan is honoured: the home's registered
+# label and the item's owning home are compared through the Plan's records.
 # The Plan itself is faked with a stand-in work-axi: the real store command is
 # being built beside this check, and the check's contract is the JSON answer.
 set -u
@@ -44,6 +47,13 @@ make_home() {  # <name> <task-id>; prints the case directory
   mkdir -p "$home/state" "$home/config" "$home/data" "$home/projects"
   touch "$home/state/.last-watcher-beat"
   printf '%s\n' claude > "$home/config/crew-harness"
+  # The Plan's own records: a Quarterdeck config listing this home under its
+  # registered label, an existing store file, and the item's owning home. The
+  # label and the owning home must agree for an answer to be honoured.
+  mkdir -p "$case_dir/qd"
+  printf '{"fleetHomes": ["Main=%s/home"]}\n' "$case_dir" > "$case_dir/qd/config.json"
+  : > "$case_dir/work-store.sqlite"
+  printf '%s\n' '{"home":{"name":"Main"}}' > "$case_dir/item.json"
   printf '%s\n' '# Backlog' '' '## In flight' '' '## Queued' '' '## Done' \
     > "$home/data/backlog.md"
   cat > "$home/.tasks.toml" <<'EOF'
@@ -129,15 +139,17 @@ row_state() {  # <case-dir> <id>
 }
 
 # A stand-in work-axi that answers `may-start <id> --json` with the given JSON
-# file and exit status, exactly as the store's contract promises, and fails any
-# other call.
+# file and exit status, and `show <id> --json` with the case's item record,
+# exactly as the store's contract promises, and fails any other call.
 make_work_axi_stub() {  # <case-dir> <task-id> <answer-file> [<exit>]
   local case_dir=$1 id=$2 answer=$3 rc=${4:-0}
   cat > "$case_dir/fakebin/work-axi" <<SH
 #!/usr/bin/env bash
-[ "\$*" = "may-start $id --json" ] || { echo "unexpected work-axi call: \$*" >&2; exit 64; }
-cat "$answer"
-exit $rc
+case "\$*" in
+  "may-start $id --json") cat "$answer"; exit $rc ;;
+  "show $id --json") cat "$case_dir/item.json" 2>/dev/null || exit 1 ;;
+  *) echo "unexpected work-axi call: \$*" >&2; exit 64 ;;
+esac
 SH
   chmod +x "$case_dir/fakebin/work-axi"
 }
@@ -151,6 +163,7 @@ run_spawn() {  # <case-dir> <args...>
   FM_ROOT_OVERRIDE="$ROOT" FM_HOME="$(home_of "$case_dir")" HOME="$case_dir/user-home" \
     FM_SPAWN_NO_GUARD=1 FM_FAKE_PANE_PATH="$case_dir/wt" TMUX="fake,1,0" \
     CLAUDE_CONFIG_DIR='' \
+    QUARTERDECK_HOME="$case_dir/qd" WORK_DB_PATH="$case_dir/work-store.sqlite" \
     PATH="$case_dir/fakebin:$PATH" \
     "$SPAWN" "$@" 2>&1
 }
@@ -169,6 +182,7 @@ run_ship_spawn_sans_workaxi() {  # <case-dir> <id>
   FM_ROOT_OVERRIDE="$ROOT" FM_HOME="$(home_of "$case_dir")" HOME="$case_dir/user-home" \
     FM_SPAWN_NO_GUARD=1 FM_FAKE_PANE_PATH="$case_dir/wt" TMUX="fake,1,0" \
     CLAUDE_CONFIG_DIR='' \
+    QUARTERDECK_HOME="$case_dir/qd" WORK_DB_PATH="$case_dir/work-store.sqlite" \
     PATH="$case_dir/fakebin:$sans" \
     "$SPAWN" "$id" "$case_dir/project" --mode no-mistakes --yolo off 2>&1
 }
@@ -294,6 +308,46 @@ test_failed_check_skips_and_starts() {
   pass "a failed check starts the task as before with the skip recorded"
 }
 
+test_other_home_refusal_does_not_block() {
+  local case_dir id out
+  id=plan-start-foreign-b1
+  case_dir=$(make_home plan-start-foreign "$id")
+  add_item "$case_dir" "$id"
+  printf '%s\n' '{"known":true,"may_start":false,"reason":"waiting for the captain to approve it"}' \
+    > "$case_dir/answer.json"
+  make_work_axi_stub "$case_dir" "$id" "$case_dir/answer.json"
+  # The Plan item belongs to another home: its refusal is not this start's.
+  printf '%s\n' '{"home":{"name":"Other"}}' > "$case_dir/item.json"
+
+  out=$(run_ship_spawn "$case_dir" "$id") || fail "the foreign-item spawn failed: $out"
+  assert_contains "$out" "spawned $id" "another home's refusal did not start the task as before"
+  [ "$(row_state "$case_dir" "$id")" = in_flight ] \
+    || fail "the foreign-item case did not reach In flight: $(row_state "$case_dir" "$id")"
+  assert_equals skipped "$(record_verdict "$case_dir" "$id")" \
+    "another home's refusal did not record a skipped check"
+  assert_contains "$(record_reason "$case_dir" "$id")" "another home" \
+    "the skip did not name the other home"
+  pass "another home's refused item does not block this home's start"
+}
+
+test_home_not_in_plan_skips_and_starts() {
+  local case_dir id out
+  id=plan-start-nohome-b1
+  case_dir=$(make_home plan-start-nohome "$id")
+  add_item "$case_dir" "$id"
+  make_work_axi_stub "$case_dir" "$id" "$case_dir/answer.json"
+  # A home the Plan does not list never reaches the may-start call.
+  rm "$case_dir/qd/config.json"
+
+  out=$(run_ship_spawn "$case_dir" "$id") || fail "the unlisted-home spawn failed: $out"
+  assert_contains "$out" "spawned $id" "the unlisted home did not start the task as before"
+  assert_equals skipped "$(record_verdict "$case_dir" "$id")" \
+    "the unlisted home did not record a skipped check"
+  assert_contains "$(record_reason "$case_dir" "$id")" "not in the Plan" \
+    "the skip did not name the unlisted home"
+  pass "a home the Plan does not list starts the task as before with the skip recorded"
+}
+
 test_refused_relaunch_is_never_blocked() {
   local case_dir id out rc=0
   id=plan-start-relaunch-b1
@@ -322,6 +376,8 @@ test_refused_relaunch_is_never_blocked() {
 main() {
   test_plan_allows_a_started_item
   test_plan_refusal_keeps_the_item_queued_and_recorded
+  test_other_home_refusal_does_not_block
+  test_home_not_in_plan_skips_and_starts
   test_unknown_item_skips_and_starts
   test_old_work_axi_skips_and_starts
   test_absent_work_axi_skips_and_starts

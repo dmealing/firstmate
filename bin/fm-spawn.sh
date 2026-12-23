@@ -273,13 +273,14 @@
 #   never counted against lane capacity, and a --secondmate spawn is never
 #   counted against either capacity.
 #   Plan approval: a fresh ship or scout spawn first asks the Plan whether the
-#   item may start (bin/fm-plan-start-lib.sh runs `work-axi may-start`). The
-#   Plan refusing keeps the task exactly as queued - one `deferred:` line and
-#   exit 75, like a capacity deferral - and the reason is recorded; a check the
-#   store cannot answer (no Plan tool, no may-start command, an item the Plan
-#   does not hold, or a failed call) starts the task as before and records the
-#   skip. A relaunch never asks and is never blocked; a secondmate is not a
-#   Plan item and never asks.
+#   item may start (bin/fm-plan-start-lib.sh runs `work-axi may-start`), and
+#   only an item this home holds in the Plan is honoured. The Plan refusing
+#   keeps the task exactly as queued - one `deferred:` line and exit 75, like a
+#   capacity deferral - and the reason is recorded; a check the store cannot
+#   answer for this home (no Plan tool, no may-start command, a home the Plan
+#   does not list, an item another home holds, or a failed call) starts the
+#   task as before and records the skip. A relaunch never asks and is never
+#   blocked; a secondmate is not a Plan item and never asks.
 #   With no harness arg, a crewmate/scout spawn resolves the CREW harness only when
 #   config/crew-dispatch.json is absent. When that file exists, crewmate/scout
 #   spawns require an explicit harness so firstmate cannot silently skip dispatch
@@ -5714,8 +5715,8 @@ fi
 # item. Like every preflight above, this runs before any endpoint, worktree,
 # or record exists, so a refusal leaves the task exactly as queued.
 if [ "$RELAUNCH" -ne 1 ] && [ "$KIND" != secondmate ]; then
-  if ! fm_plan_start_check "$STATE" "$ID"; then
-    spawn_defer "deferred: task $ID may not start yet - the Plan says ${FM_PLAN_START_REASON}; its backlog item stays queued and the refusal is recorded for the captain"
+  if ! fm_plan_start_check "$FM_HOME" "$DATA" "$STATE" "$ID"; then
+    spawn_defer "deferred: task $ID may not start yet - the Plan says ${FM_PLAN_START_REASON}; its backlog item stays queued and the refusal is recorded in the start-check log"
   fi
 fi
 
