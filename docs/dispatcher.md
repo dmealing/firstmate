@@ -78,6 +78,7 @@ In that case, type anything in the session.
 
 When three conversations in a row fail to answer, the dispatcher treats the engine as down, keeps the events queued, and tries one now and then.
 `status` says so, and an event that has waited half an hour becomes an item on Quarterdeck.
+That item names any waiting task whose lease is held, because a held lease, not a failing engine, is then the cause; such an event starts once the lease is released.
 
 ## Requirements
 
