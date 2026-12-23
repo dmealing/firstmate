@@ -48,11 +48,12 @@
 #     recorded pid recycled onto the next session-lock holder itself; the
 #     host that owns a branch conversation releases that actor's leases when
 #     it activates a new one and after every branch turn (the Pi branch
-#     extension and the supervision host both do so; a branch lease whose
-#     state/.supervision-host record names a dead or replaced host process is
-#     also stale), and primary turn-end hooks release main's leases once a
-#     turn ends (fm_lease_release_main_if_owned), so a lease a finished turn
-#     left behind never stalls later decisions.
+#     extension and the supervision host both do so), and main's leases are
+#     released on allowed turn ends by bin/fm-turnend-guard.sh, on Claude
+#     StopFailure by bin/fm-claude-stop-autoarm.sh, and by the Codex, Cursor,
+#     and Agy Stop-park scripts (fm_lease_release_main_if_owned; OpenCode
+#     healthy turns and Pi follow-up turns after a blocked stop do not invoke
+#     fm-turnend-guard.sh and are not covered).
 #
 # THREAT MODEL (deliberate, captain-decided): these guards are
 # CONFUSED-AGENT-GRADE, the same grade bin/fm-gate-refuse-lib.sh documents
@@ -241,29 +242,16 @@ fm_lease_live() {
   esac
   kill -0 "$FM_LEASE_PID" 2>/dev/null || return 1
   case "$lock_pid" in ''|0|1|*[!0-9]*) return 1 ;; esac
-  [ "$FM_LEASE_PID" = "$lock_pid" ] || return 1
-  if [ "$FM_LEASE_ACTOR" = branch ] && [ -f "$STATE/.supervision-host" ]; then
-    local role='' host_pid='' host_id='' live_id=''
-    while IFS=$'\t' read -r role host_pid host_id; do
-      [ "$role" = host ] || continue
-      fm_lease_lock_helpers
-      fm_pid_alive "$host_pid" || return 1
-      if [ -n "$host_id" ]; then
-        live_id=$(fm_pid_identity "$host_pid" 2>/dev/null | tr '\t\n' '  ' | sed 's/ *$//')
-        [ "$live_id" = "$host_id" ] || return 1
-      fi
-      break
-    done < "$STATE/.supervision-host"
-  fi
-  return 0
+  [ "$FM_LEASE_PID" = "$lock_pid" ]
 }
 
 # fm_lease_release_main_if_owned <state>: drop main's per-task leases when this
-# process belongs to the live session that owns <state>/.lock. Called by primary
-# turn-end hooks once a turn ends, so a lease a finished turn left behind never
-# stalls later decisions, while an active turn's or foreign session's lease is
-# untouched. No-op, without waiting on the lease-command lock, when main holds no
-# lease.
+# process belongs to the live session that owns <state>/.lock. Called by
+# bin/fm-turnend-guard.sh on allowed turn ends, bin/fm-claude-stop-autoarm.sh
+# on StopFailure, and the Codex, Cursor, and Agy Stop-park scripts, so a lease
+# those finished turns left behind never stalls later decisions, while an
+# active turn's or foreign session's lease is untouched. No-op, without waiting
+# on the lease-command lock, when main holds no lease.
 fm_lease_release_main_if_owned() {
   local state=$1 STATE=$1 f any=0
   for f in "$state"/.lease-*; do

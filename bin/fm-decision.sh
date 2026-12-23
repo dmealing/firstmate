@@ -380,19 +380,26 @@ usable() {
 }
 
 # Record a refused task lease claim with its holder, pid, since, age, and
-# consecutive refusal count, then back off exponentially up to the cap.
-# bin/fm-dispatcher.sh clears lease-refused and not-before on its next pass
-# once the lease is free.
+# consecutive refusal count, then back off exponentially up to the cap - only
+# when a live lease was actually read. Any other claim failure keeps the plain
+# 20s retry without writing lease-refused so the dispatcher never clears its
+# not-before early or resets the count.
 lease_refused() {  # <claim-error>
-  local err=$1 now info='' holder=unknown pid=unknown since=0 liveness='' age=0 prev=0 count delay base max step=1
+  local err=$1 now info='' holder='' pid='' since=0 liveness='' age=0 prev=0 count delay base max step=1
   now=$(date +%s)
-  if info=$("$SCRIPT_DIR/fm-lease.sh" check "$TASK" 2>/dev/null); then
-    read -r holder pid since liveness <<< "$info"
-    case "$since" in ''|*[!0-9]*) since=0 ;; esac
-    if [ "$since" -gt 0 ]; then
-      age=$(( now - 10#$since ))
-      [ "$age" -ge 0 ] || age=0
-    fi
+  if ! info=$("$SCRIPT_DIR/fm-lease.sh" check "$TASK" 2>/dev/null); then
+    printf '%s\tfm-decision: event %s (%s) lease claim failed (no live lease): %s\n' "$now" "$ID" "$TASK" "$err" >&2
+    later 20
+  fi
+  read -r holder pid since liveness <<< "$info"
+  if [ "$liveness" != live ]; then
+    printf '%s\tfm-decision: event %s (%s) lease claim failed (lease %s): %s\n' "$now" "$ID" "$TASK" "${liveness:-unreadable}" "$err" >&2
+    later 20
+  fi
+  case "$since" in ''|*[!0-9]*) since=0 ;; esac
+  if [ "$since" -gt 0 ]; then
+    age=$(( now - 10#$since ))
+    [ "$age" -ge 0 ] || age=0
   fi
   if [ -f "$DIR/lease-refused" ]; then
     prev=$(jq -r '.count // 0' "$DIR/lease-refused" 2>/dev/null || echo 0)
@@ -418,7 +425,7 @@ lease_refused() {  # <claim-error>
     rm -f "$DIR/lease-refused.tmp.$$"
   fi
   printf '%s\tfm-decision: event %s (%s) lease claim refused: holder=%s pid=%s since=%s age=%ss count=%s next=%ss (%s)\n' \
-    "$now" "$ID" "$TASK" "$holder" "$pid" "$since" "$age" "$count" "$delay" "${liveness:-gone}" >&2
+    "$now" "$ID" "$TASK" "$holder" "$pid" "$since" "$age" "$count" "$delay" "$liveness" >&2
   later "$delay"
 }
 

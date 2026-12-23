@@ -293,7 +293,6 @@ fi
 # detached lookout has taken over the wait.
 DISPATCHER_CONFIG=${FM_CONFIG_OVERRIDE:-$FM_HOME/config}
 if fm_dispatcher_owns "$STATE" "$DISPATCHER_CONFIG"; then
-  [ "$RECOVER_SESSION_LOCK" -ne 0 ] || fm_lease_release_main_if_owned "$STATE"
   fm_dispatcher_park "$STATE" "$DISPATCHER_CONFIG" "${FM_DISPATCHER_PARK_SECS:-28000}"
   case $? in
     0) ;;

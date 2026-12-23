@@ -583,22 +583,20 @@ decision flush || fail "flush failed"
 assert_contains "$(cat "$FM_HOME/page.log")" 'usage limit' "stalled notice did not mention usage limit when engine is really down"
 pass "stalled notice blames usage limit when the decision engine is really down"
 
-new_home branch-host-dead-lease
-task alpha
-sleep 60 & holder=$!
-sleep 60 & fake_host=$!
-echo "$holder" > "$S/.lock"
-host_id=$(bash -c '. "$1/bin/fm-wake-lib.sh"; fm_pid_identity "$2" | tr "\t\n" "  " | sed "s/ *$//"' _ "$ROOT" "$fake_host")
-printf 'host\t%s\t%s\n' "$fake_host" "$host_id" > "$S/.supervision-host"
-FM_SUPERVISION_ACTOR=branch FM_LEASE_HOLDER_PID=$holder bash "$ROOT/bin/fm-lease.sh" claim alpha >/dev/null 2>&1 || fail "branch claim failed"
+new_home lease-claim-error-no-live
 say_status alpha 'done [at=1]: built it'
-dispatcher once || fail "pass beside active branch host failed"
-is "$(engine_calls) $(queued)" '0 1' "an active branch host lease must never be broken"
-kill -KILL "$fake_host" 2>/dev/null; wait "$fake_host" 2>/dev/null || true
-dispatcher once || fail "pass after branch host died failed"
-is "$(engine_calls) $(queued) $(event_count)" '1 0 0' "a dead branch host lease did not expire and unblock the event"
-kill "$holder" 2>/dev/null; wait "$holder" 2>/dev/null || true
-pass "an active branch host lease is respected while a dead host lease expires promptly"
+FM_DISPATCHER_MAX=0 dispatcher once || fail "could not create event"
+ev_dir=$(dirname "$(grep -lx alpha "$S"/dispatch/events/*/task)")
+printf 'bad/task\n' > "$ev_dir/task"
+dispatcher once || fail "pass with failing lease claim failed"
+is "$(engine_calls) $(queued)" '0 1' "a failing lease claim starts no engine call"
+[ ! -e "$ev_dir/lease-refused" ] || fail "a claim failure with no live lease must not write lease-refused"
+delay=$(( $(cat "$ev_dir/not-before") - $(date +%s) ))
+[ "$delay" -ge 15 ] && [ "$delay" -le 25 ] || fail "plain claim-failure retry delay was ${delay}s, expected ~20s"
+is "$(grep -c 'lease claim failed (no live lease)' "$S/dispatch/worker.log")" 1 "claim failure was not logged once"
+dispatcher once || fail "second pass during plain retry window failed"
+is "$(grep -c 'lease claim failed (no live lease)' "$S/dispatch/worker.log")" 1 "a claim failure with no live lease was cleared early and restarted on the next pass"
+pass "a claim failure with no live lease keeps plain 20s retry without early clearing"
 
 hold() { FM_DATA_OVERRIDE="$FM_HOME/data" bash "$ROOT/bin/fm-captain-hold.sh" "$@"; }
 rows() { (cd "$FM_HOME" && tasks-axi "$@"); }

@@ -333,3 +333,28 @@ FM_ROOT_OVERRIDE="$CHECKOUT" "$TMP_ROOT/harness/claude" -c '
 ' _ "$CHECKOUT" || fail "stopfailure / blocked-stop check failed: $(cat "$FM_HOME/err" 2>/dev/null)"
 is "$(cat "$FM_HOME/blocked.rc")" 2 "blocked stop should exit 2"
 pass "a blocked Stop preserves active main leases while StopFailure releases only main leases"
+
+new_home main-blocked-stop-dispatcher
+task alpha
+start_service
+wait_until "dispatcher to own home for blocked stop test" dispatcher status >/dev/null
+# Run both Claude Stop hooks in parallel on a blocked Stop (turn-wait undeclared)
+# while the dispatcher owns the home: neither hook may release main's lease.
+# shellcheck disable=SC2016 # The inner shell expands these.
+FM_ROOT_OVERRIDE="$CHECKOUT" "$TMP_ROOT/harness/claude" -c '
+  printf "%s\n" "$$" > "$FM_HOME/state/.lock"
+  FM_SUPERVISION_ACTOR=main FM_LEASE_HOLDER_PID="$$" "$1/bin/fm-lease.sh" claim alpha >/dev/null 2>&1 || exit 1
+  printf "%s\n" "{\"session_id\":\"s1\",\"stop_hook_active\":false}" | FM_ROOT_OVERRIDE="$1" FM_DISPATCHER_PARK_SECS=10 "$1/bin/fm-claude-stop-autoarm.sh" >/dev/null 2>&1 &
+  arm_pid=$!
+  printf "%s\n" "{\"session_id\":\"s1\",\"stop_hook_active\":false}" | FM_ROOT_OVERRIDE="$1" "$1/bin/fm-turnend-guard.sh" --claude >/dev/null 2>&1
+  echo "$?" > "$FM_HOME/guard-blocked.rc"
+  i=0
+  while [ ! -f "$FM_HOME/state/dispatch/parked" ] && [ "$i" -lt 100 ]; do sleep 0.05; i=$((i + 1)); done
+  [ -f "$FM_HOME/state/dispatch/parked" ] || { echo "arm-did-not-park" > "$FM_HOME/err"; kill "$arm_pid" 2>/dev/null || true; exit 1; }
+  [ -e "$FM_HOME/state/.lease-alpha" ] || { echo "lost-on-dispatcher-blocked-stop" > "$FM_HOME/err"; kill "$arm_pid" 2>/dev/null || true; exit 1; }
+  kill "$arm_pid" 2>/dev/null || true
+  wait "$arm_pid" 2>/dev/null || true
+' _ "$CHECKOUT" || fail "dispatcher blocked-stop check failed: $(cat "$FM_HOME/err" 2>/dev/null)"
+is "$(cat "$FM_HOME/guard-blocked.rc")" 2 "undeclared turn-wait should block Stop even while dispatcher owns home"
+kill -TERM "$service" 2>/dev/null; wait "$service" 2>/dev/null || true
+pass "a blocked Stop in a dispatcher-owned home keeps main leases when both Stop hooks run"
