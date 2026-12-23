@@ -491,6 +491,79 @@ test_sweep_queued_and_out_of_scope_rows() {
 # second table, ready_public_followups, which tasks-axi documents as never
 # dispatchable. This wraps the real tasks-axi to add one such row in that
 # documented shape, so only the sweep's reading of it is under test.
+# A Plan that lists <home> as Main, and a stand-in work-axi: ids starting with
+# "idea" are refused until <home>/approved-<id> exists, everything else may
+# start. FM_FAKE_PLAN_DOWN=1 fails every call. Each call is logged.
+seed_plan() {  # <home>
+  mkdir -p "$1/qd"
+  printf '{"fleetHomes": ["Main=%s"]}\n' "$1" > "$1/qd/config.json"
+  : > "$1/work.sqlite"
+  cat > "$1/fakebin/work-axi" <<'SH'
+#!/usr/bin/env bash
+home=$(cd "$(dirname "$0")/.." && pwd)
+printf '%s %s\n' "$1" "$2" >> "$home/plan-calls"
+[ "${FM_FAKE_PLAN_DOWN:-}" != 1 ] || { echo "error: database is locked"; exit 1; }
+case "$1" in
+  may-start)
+    may=true
+    case "$2" in idea*) [ -e "$home/approved-$2" ] || may=false ;; esac
+    printf '{"known":true,"may_start":%s,"reason":"fake"}\n' "$may"
+    ;;
+  show)
+    # As the real store: a waiting idea is not an item yet.
+    case "$2" in idea*) [ -e "$home/approved-$2" ] || exit 1 ;; esac
+    printf '{"home":{"name":"Main"}}\n'
+    ;;
+  wave) printf '{"ideas":[{"key":"idea-unit","home":"Main"}]}\n' ;;
+esac
+SH
+  chmod +x "$1/fakebin/work-axi"
+}
+
+run_plan_sweep() {  # <home> [env...]
+  local home=$1
+  shift
+  run_sweep "$home" QUARTERDECK_HOME="$home/qd" WORK_DB_PATH="$home/work.sqlite" "$@"
+}
+
+test_sweep_queued_idea_waits_for_approval() {
+  local home out
+  home=$(make_home pred-approval)
+  seed_plan "$home"
+  axi "$home" add idea-unit "Waiting idea" --kind ship --repo demo
+  axi "$home" add next-unit "Approved work" --kind ship --repo demo
+
+  out=$(run_plan_sweep "$home")
+  assert_equals "progressing waiting-approval" "$(row_of "$out" idea-unit)" "an unapproved idea waits for approval"
+  assert_equals "orphan queued-ready" "$(row_of "$out" next-unit)" "approved work nobody started is stalled"
+  assert_absent "$home/state/plan-start-checks.jsonl" "the sweep must not record start checks"
+
+  : > "$home/approved-idea-unit"
+  out=$(run_plan_sweep "$home")
+  assert_equals "orphan queued-ready" "$(row_of "$out" idea-unit)" "an approved idea is judged like any queued task"
+  pass "sweep: a queued idea waits for approval until the Plan allows its start"
+}
+
+test_sweep_without_a_readable_plan_is_unchanged() {
+  local home out
+  home=$(make_home pred-noplan)
+  seed_plan "$home"
+  axi "$home" add idea-one "Waiting idea" --kind ship --repo demo
+  axi "$home" add idea-two "Another idea" --kind ship --repo demo
+
+  # No Quarterdeck config lists this home.
+  out=$(run_plan_sweep "$home" QUARTERDECK_HOME="$home/absent")
+  assert_equals "orphan queued-ready" "$(row_of "$out" idea-one)" "without Quarterdeck the row is stalled as before"
+  assert_absent "$home/plan-calls" "a home outside the Plan asks nothing"
+
+  out=$(run_plan_sweep "$home" FM_FAKE_PLAN_DOWN=1)
+  assert_equals "orphan queued-ready" "$(row_of "$out" idea-one)" "an unreadable Plan leaves the row stalled as before"
+  assert_equals "orphan queued-ready" "$(row_of "$out" idea-two)" "every row is judged as before"
+  assert_equals 1 "$(wc -l < "$home/plan-calls" | tr -d ' ')" "a failing Plan is asked only once per sweep"
+  assert_absent "$home/state/plan-start-checks.jsonl" "the sweep must not record skipped checks"
+  pass "sweep: without a readable Plan queued rows are judged as before"
+}
+
 test_sweep_ignores_ready_public_followups() {
   local home out
   home=$(make_home pred-followups)
@@ -1137,6 +1210,8 @@ fm_test_run \
   test_sweep_quoted_comma_values_are_read_whole \
   test_sweep_large_backlog_is_bounded \
   test_sweep_queued_and_out_of_scope_rows \
+  test_sweep_queued_idea_waits_for_approval \
+  test_sweep_without_a_readable_plan_is_unchanged \
   test_sweep_ignores_ready_public_followups \
   test_sweep_unquotes_numeric_and_boolean_ids \
   test_sweep_full_lane_capacity_is_a_reason \

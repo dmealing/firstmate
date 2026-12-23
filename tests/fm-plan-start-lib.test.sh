@@ -139,8 +139,9 @@ row_state() {  # <case-dir> <id>
 }
 
 # A stand-in work-axi that answers `may-start <id> --json` with the given JSON
-# file and exit status, and `show <id> --json` with the case's item record,
-# exactly as the store's contract promises, and fails any other call.
+# file and exit status, `show <id> --json` with the case's item record, and
+# `wave list --all --json` with its waiting ideas, exactly as the store's
+# contract promises, and fails any other call.
 make_work_axi_stub() {  # <case-dir> <task-id> <answer-file> [<exit>]
   local case_dir=$1 id=$2 answer=$3 rc=${4:-0}
   cat > "$case_dir/fakebin/work-axi" <<SH
@@ -148,6 +149,7 @@ make_work_axi_stub() {  # <case-dir> <task-id> <answer-file> [<exit>]
 case "\$*" in
   "may-start $id --json") cat "$answer"; exit $rc ;;
   "show $id --json") cat "$case_dir/item.json" 2>/dev/null || exit 1 ;;
+  "wave list --all --json") cat "$case_dir/wave.json" 2>/dev/null || exit 1 ;;
   *) echo "unexpected work-axi call: \$*" >&2; exit 64 ;;
 esac
 SH
@@ -242,6 +244,28 @@ test_plan_refusal_keeps_the_item_queued_and_recorded() {
     "waiting for the captain to approve it" \
     "the recorded refusal lost the Plan's reason"
   pass "the Plan's may_start:false defers the task queued with its reason recorded"
+}
+
+test_waiting_idea_is_refused() {
+  local case_dir id out rc=0
+  id=plan-start-wave-b1
+  case_dir=$(make_home plan-start-wave "$id")
+  add_item "$case_dir" "$id"
+  printf '%s\n' '{"known":true,"may_start":false,"reason":"this idea waits for a yes"}' \
+    > "$case_dir/answer.json"
+  make_work_axi_stub "$case_dir" "$id" "$case_dir/answer.json"
+  # A waiting idea is not a Plan item yet: only its wave entry names its home.
+  rm -f "$case_dir/item.json"
+  printf '{"ideas":[{"key":"%s","home":"Main","state":"waiting"}]}\n' "$id" \
+    > "$case_dir/wave.json"
+
+  out=$(run_ship_spawn "$case_dir" "$id") || rc=$?
+  expect_code 75 "$rc" "a waiting idea must not start"
+  [ "$(row_state "$case_dir" "$id")" = queued ] \
+    || fail "the waiting idea left the queue: $(row_state "$case_dir" "$id")"
+  assert_equals refused "$(record_verdict "$case_dir" "$id")" \
+    "the waiting idea was not recorded as refused"
+  pass "an idea still waiting in the Plan's wave is deferred"
 }
 
 test_unknown_item_skips_and_starts() {
@@ -376,6 +400,7 @@ test_refused_relaunch_is_never_blocked() {
 main() {
   test_plan_allows_a_started_item
   test_plan_refusal_keeps_the_item_queued_and_recorded
+  test_waiting_idea_is_refused
   test_other_home_refusal_does_not_block
   test_home_not_in_plan_skips_and_starts
   test_unknown_item_skips_and_starts

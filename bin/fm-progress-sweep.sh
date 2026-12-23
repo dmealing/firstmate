@@ -15,6 +15,8 @@
 #
 # Without --clear it is a pure read of structured state only, writes nothing,
 # and makes no network call:
+#   - the local Plan's start answer for each dispatchable Queued row, in a home
+#     that is in the Plan;
 #   - this home's backlog rows, through bin/fm-tasks-axi.sh `list` and `ready`
 #     (state, kind, repo, blocked, held, hold_kind, hold_until - never prose);
 #   - state/<id>.meta (kind, yolo, remote_host, pr, review, cleanup_recovery,
@@ -100,7 +102,14 @@
 #   stopped-<verb>  bin/fm-crew-state.sh reports the worker parked, blocked,
 #                   or failed
 # A Queued row that `tasks-axi ready` lists (unblocked, unheld, no active date
-# gate) is progressing only while capacity is genuinely full:
+# gate) is progressing while the Plan refuses its start, or else only while
+# capacity is genuinely full:
+#   waiting-approval       the start check bin/fm-spawn.sh runs
+#                          (bin/fm-plan-start-lib.sh) refuses it, so it waits
+#                          for the captain's approval. When the Plan cannot
+#                          answer, the row is judged as if it were not asked,
+#                          and after a failure that would repeat no further row
+#                          is asked in that sweep
 #   away-capacity-full     the away-posture spend cap is reached
 #   lane-capacity-full     bin/fm-capacity.sh reports free_lanes=0: the
 #                          config/lane-capacity cap is reached or a host
@@ -182,6 +191,10 @@ done
 . "$SCRIPT_DIR/fm-pr-lib.sh"
 # shellcheck source=bin/fm-agent-process-lib.sh
 . "$SCRIPT_DIR/fm-agent-process-lib.sh"
+# shellcheck source=bin/fm-plan-start-lib.sh
+. "$SCRIPT_DIR/fm-plan-start-lib.sh"
+# Shorter than a spawn's bound: the heartbeat bounds the whole sweep.
+FM_PLAN_START_TIMEOUT=5
 
 emit() {  # <orphan|progressing|refused|cleared> <id> <reason>
   case "$1" in
@@ -803,9 +816,17 @@ project_full() {  # <repo>
   return "$verdict"
 }
 
+plan_unavailable=0
 while IFS=$'\t' read -r id kind repo _title; do
   [ -n "$id" ] || continue
   [ "$kind" != secondmate ] || continue
+  if [ "$plan_unavailable" -eq 0 ]; then
+    if ! FM_PLAN_START_NO_RECORD=1 fm_plan_start_check "$HOME_DIR" "$DATA" "$STATE" "$id" </dev/null; then
+      emit progressing "$id" waiting-approval
+      continue
+    fi
+    plan_unavailable=$FM_PLAN_START_UNAVAILABLE
+  fi
   if [ "$away_full" -eq 1 ]; then emit progressing "$id" away-capacity-full; continue; fi
   if [ "$lane_full" -eq 1 ]; then emit progressing "$id" lane-capacity-full; continue; fi
   if project_full "$repo"; then emit progressing "$id" project-capacity-full; continue; fi
