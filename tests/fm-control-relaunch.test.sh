@@ -1138,6 +1138,27 @@ test_relaunch_onto_a_full_worker_tool_changes_nothing() {
   pass "fm-control relaunch: a full worker tool limit is refused before the old agent is stopped"
 }
 
+test_relaunch_onto_a_limited_tool_walks_secondmate_registry() {
+  local dir out rc
+  dir=$(new_case tool-cap-reg rl-reg)
+  add_ship_task "$dir" rl-reg claude
+  printf 'zsh' > "$dir/fake/command"
+  mkdir -p "$dir/home/config" "$dir/mate/state"
+  printf 'harness/claude+agy 1\n' > "$dir/home/config/project-capacity"
+  printf -- '- mate - helper secondmate (home: %s; scope: helper scope; projects: proj; added 2026-01-01)\n' \
+    "$dir/mate" > "$dir/home/data/secondmates.md"
+  printf 'project=%s\nkind=ship\nharness=agy\n' "$dir/other" > "$dir/mate/state/holder.meta"
+  out=$(run_control "$dir" rl-reg relaunch --note "restart the stopped worker"); rc=$?
+  expect_code 75 "$rc" "a stopped worker relaunched onto a tool filled in a registered secondmate should defer"$'\n'"$out"
+  assert_contains "$out" "holder" "the deferral should name the holder in the registered secondmate"
+  rm "$dir/mate/state/holder.meta"
+  out=$(run_control "$dir" rl-reg relaunch --note "restart the stopped worker"); rc=$?
+  expect_code 0 "$rc" "a stopped worker relaunched onto a limited tool with a registered secondmate should succeed"$'\n'"$out"
+  assert_contains "$out" "relaunched rl-reg harness=claude" "the outcome should name the relaunched worker"
+  assert_grep "Firstmate operational input waiting: read" "$dir/fake/literal" "the replacement should have been launched"
+  pass "fm-control relaunch: a stopped worker relaunched onto a limited tool walks the secondmate registry"
+}
+
 test_relaunch_requires_a_note_for_a_ship_task() {
   local dir out rc before
   dir=$(new_case nonote rl3)
@@ -4075,6 +4096,7 @@ test_relaunch_of_a_parked_lane_is_deferred_while_the_project_lock_is_held
 test_relaunch_of_a_live_lane_keeps_its_place_at_capacity
 test_relaunch_of_an_exempt_lane_onto_a_counted_harness_is_deferred_at_capacity
 test_relaunch_onto_a_full_worker_tool_changes_nothing
+test_relaunch_onto_a_limited_tool_walks_secondmate_registry
 test_harness_switch_moves_the_record_and_clears_prior_wiring
 test_refused_relaunch_onto_polytoken_keeps_the_project_hook_layer
 test_refused_polytoken_profile_leaves_the_running_agent
