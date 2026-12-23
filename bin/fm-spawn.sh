@@ -277,6 +277,15 @@
 #   keeps the place it already held and is not counted. A relaunch is
 #   never counted against lane capacity, and a --secondmate spawn is never
 #   counted against either capacity.
+#   Plan approval: a fresh ship or scout spawn first asks the Plan whether the
+#   item may start (bin/fm-plan-start-lib.sh runs `work-axi may-start`), and
+#   only an item this home holds in the Plan is honoured. The Plan refusing
+#   keeps the task exactly as queued - one `deferred:` line and exit 75, like a
+#   capacity deferral - and the reason is recorded; a check the store cannot
+#   answer for this home (no Plan tool, no may-start command, a home the Plan
+#   does not list, an item another home holds, or a failed call) starts the
+#   task as before and records the skip. A relaunch never asks and is never
+#   blocked; a secondmate is not a Plan item and never asks.
 #   With no harness arg, a crewmate/scout spawn resolves the CREW harness only when
 #   config/crew-dispatch.json is absent. When that file exists, crewmate/scout
 #   spawns require an explicit harness so firstmate cannot silently skip dispatch
@@ -958,6 +967,8 @@ FM_HOME="${FM_HOME:-${FM_ROOT_OVERRIDE:-$FM_ROOT}}"
 . "$SCRIPT_DIR/fm-tasks-axi-lib.sh"
 # shellcheck source=bin/fm-backlog-transition-lib.sh
 . "$SCRIPT_DIR/fm-backlog-transition-lib.sh"
+# shellcheck source=bin/fm-plan-start-lib.sh
+. "$SCRIPT_DIR/fm-plan-start-lib.sh"
 # shellcheck source=bin/fm-watch-doorbell.sh
 . "$SCRIPT_DIR/fm-watch-doorbell.sh"
 
@@ -2640,7 +2651,7 @@ if [ "${#POS[@]}" -gt 0 ] && [ "${POS[0]}" != "$idpart" ] && case "$idpart" in *
     pair_rc=0
     FM_SPAWN_NO_GUARD=1 "$FM_ROOT/bin/fm-spawn.sh" "${pair_args[@]}" || pair_rc=$?
     if [ "$pair_rc" -eq "$FM_PROJECT_CAPACITY_DEFER_EXIT" ]; then
-      echo "batch: DEFERRED ${pair%%=*} (${pair#*=}) - not launched, for the reason in its deferred: line above" >&2
+      echo "batch: DEFERRED ${pair%%=*} (${pair#*=}) - its start was deferred (reason above), so it stays queued" >&2
       [ "$rc" -ne 0 ] || rc=$FM_PROJECT_CAPACITY_DEFER_EXIT
     elif [ "$pair_rc" -ne 0 ]; then
       echo "batch: FAILED to spawn ${pair%%=*} (${pair#*=})" >&2
@@ -5724,6 +5735,18 @@ else
   if [ "$BACKLOG_GATE_STATUS" -eq 2 ]; then
     echo "error: task $ID cannot be dispatched because its backlog data directory is inaccessible: $DATA ($FM_BACKLOG_TRANSITION_ERROR)" >&2
     exit 1
+  fi
+fi
+
+# Plan approval check (bin/fm-plan-start-lib.sh): before a queued task starts,
+# ask the Plan whether the item may start, so an idea still waiting for the
+# captain's yes does not start on its own. Fresh spawns only: a relaunch of
+# work already under way is never blocked, and a secondmate is not a Plan
+# item. Like every preflight above, this runs before any endpoint, worktree,
+# or record exists, so a refusal leaves the task exactly as queued.
+if [ "$RELAUNCH" -ne 1 ] && [ "$KIND" != secondmate ]; then
+  if ! fm_plan_start_check "$FM_HOME" "$DATA" "$STATE" "$ID"; then
+    spawn_defer "deferred: task $ID may not start yet - the Plan says ${FM_PLAN_START_REASON}; its backlog item stays queued and the refusal is recorded in the start-check log"
   fi
 fi
 
