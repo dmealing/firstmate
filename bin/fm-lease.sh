@@ -114,7 +114,16 @@ case "$CMD" in
     fi
     LEASE=$(fm_lease_path "$TASK")
     if fm_lease_live "$TASK" && ! fm_lease_mine "$ACTOR"; then
-      echo "error: claim refused - task '$TASK' is leased to the $FM_LEASE_ACTOR supervision actor (state/.lease-$TASK)" >&2
+      LEASE_AGE=unknown
+      case "${FM_LEASE_EPOCH:-}" in
+        ''|*[!0-9]*) ;;
+        *)
+          LEASE_AGE=$(( $(date +%s) - 10#$FM_LEASE_EPOCH ))
+          [ "$LEASE_AGE" -ge 0 ] || LEASE_AGE=0
+          LEASE_AGE="${LEASE_AGE}s"
+          ;;
+      esac
+      echo "error: claim refused - task '$TASK' is leased to the $FM_LEASE_ACTOR supervision actor (pid ${FM_LEASE_PID:-?}, since ${FM_LEASE_EPOCH:-?}, age $LEASE_AGE; state/.lease-$TASK)" >&2
       exit "$FM_LEASE_REFUSE_EXIT"
     fi
     # The lease outlives this CLI call, so its liveness pid must be the
@@ -166,7 +175,16 @@ case "$CMD" in
       # Lost the create race to the sibling actor; re-check who won.
       rm -f -- "$TMP"
       if fm_lease_live "$TASK" && ! fm_lease_mine "$ACTOR"; then
-        echo "error: claim refused - task '$TASK' was just leased to the $FM_LEASE_ACTOR supervision actor" >&2
+        LEASE_AGE=unknown
+        case "${FM_LEASE_EPOCH:-}" in
+          ''|*[!0-9]*) ;;
+          *)
+            LEASE_AGE=$(( $(date +%s) - 10#$FM_LEASE_EPOCH ))
+            [ "$LEASE_AGE" -ge 0 ] || LEASE_AGE=0
+            LEASE_AGE="${LEASE_AGE}s"
+            ;;
+        esac
+        echo "error: claim refused - task '$TASK' was just leased to the $FM_LEASE_ACTOR supervision actor (pid ${FM_LEASE_PID:-?}, since ${FM_LEASE_EPOCH:-?}, age $LEASE_AGE; state/.lease-$TASK)" >&2
         exit "$FM_LEASE_REFUSE_EXIT"
       fi
       TMP=$(mktemp "$STATE/.fm-lease-tmp.XXXXXX")

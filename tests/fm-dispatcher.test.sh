@@ -501,7 +501,98 @@ FM_DISPATCHER_MAX=0 dispatcher once || fail "pass with real stalled wait failed"
 decision flush || fail "flush failed"
 [ -e "$S/dispatch/stalled" ] || fail "a real wait over 30 minutes did not set the stalled marker"
 assert_contains "$(cat "$FM_HOME/page.log")" 'Firstmate has not looked at 1 events for over half an hour' "a real wait over 30 minutes did not raise the stalled notice"
+assert_not_contains "$(cat "$FM_HOME/page.log")" 'usage limit' "a healthy engine must not be blamed for usage limit"
 pass "a removed folder or missing queue time never raises a stalled notice, while a real wait over 30 minutes does"
+
+# --- claimed-task stall: record refusal, backoff, prompt run, real stalled cause ---
+new_home lease-backoff
+task alpha
+sleep 60 & holder=$!
+echo "$holder" > "$S/.lock"
+claimed_at=$(($(date +%s) - 600))
+printf 'main\t%s\t%s\n' "$holder" "$claimed_at" > "$S/.lease-alpha"
+say_status alpha 'done [at=1]: built it'
+dispatcher once || fail "first refused pass failed"
+is "$(engine_calls) $(queued)" '0 1' "a claimed task starts no engine call"
+ev_dir=$(dirname "$(grep -lx alpha "$S"/dispatch/events/*/task)")
+[ ! -e "$ev_dir/attempts" ] || fail "a refused lease claim counted an engine attempt"
+[ -f "$ev_dir/lease-refused" ] || fail "a refused lease claim was discarded instead of recorded"
+is "$(jq -r '.holder' "$ev_dir/lease-refused")" main "recorded lease holder"
+is "$(jq -r '.pid' "$ev_dir/lease-refused")" "$holder" "recorded lease holder pid"
+is "$(jq -r '.since' "$ev_dir/lease-refused")" "$claimed_at" "recorded lease claim time"
+[ "$(jq -r '.age' "$ev_dir/lease-refused")" -ge 600 ] || fail "recorded lease age is too small: $(cat "$ev_dir/lease-refused")"
+is "$(jq -r '.count' "$ev_dir/lease-refused")" 1 "recorded first refusal count"
+assert_contains "$(cat "$S/dispatch/worker.log")" "holder=main pid=$holder" "worker log recorded holder and pid"
+delay=$(( $(cat "$ev_dir/not-before") - $(date +%s) ))
+[ "$delay" -ge 15 ] && [ "$delay" -le 25 ] || fail "first lease backoff was ${delay}s, expected ~20s"
+# Repeated refused starts space out exponentially up to the 300s cap.
+for want in 40 80 160 300 300; do
+  printf '0\n' > "$ev_dir/not-before"
+  dispatcher once || fail "refused backoff pass (want ${want}s) failed"
+  delay=$(( $(cat "$ev_dir/not-before") - $(date +%s) ))
+  [ "$delay" -ge $((want - 5)) ] && [ "$delay" -le $((want + 5)) ] || fail "backoff delay was ${delay}s, expected ~${want}s"
+done
+is "$(jq -r '.count' "$ev_dir/lease-refused")" 6 "six refused starts counted"
+# While still in backoff and still leased, another pass does not re-start it.
+dispatcher once || fail "pass during backoff failed"
+is "$(jq -r '.count' "$ev_dir/lease-refused")" 6 "backoff stopped another start while the lease stayed held"
+# Once the lease is free, the waiting event runs promptly even though not-before is ~300s away.
+FM_SUPERVISION_ACTOR=main FM_LEASE_HOLDER_PID=$holder bash "$ROOT/bin/fm-lease.sh" release alpha >/dev/null 2>&1
+kill "$holder" 2>/dev/null; wait "$holder" 2>/dev/null || true
+rm -f "$S/.lock"
+dispatcher once || fail "pass after lease release failed"
+is "$(engine_calls) $(queued) $(event_count)" '1 0 0' "waiting event did not run promptly once the lease cleared"
+pass "refused lease claims record holder/pid/age, space out exponentially, and run promptly once free"
+
+new_home stalled-claimed
+task alpha
+sleep 60 & holder=$!
+echo "$holder" > "$S/.lock"
+claimed_at=$(($(date +%s) - 2400))
+claimed_utc=$(date -u -d "@$claimed_at" '+%Y-%m-%dT%H:%MZ' 2>/dev/null || date -u -r "$claimed_at" '+%Y-%m-%dT%H:%MZ')
+printf 'main\t%s\t%s\n' "$holder" "$claimed_at" > "$S/.lease-alpha"
+say_status alpha 'done [at=1]: built it'
+dispatcher once || fail "initial pass for stalled-claimed failed"
+ev_dir=$(dirname "$(grep -lx alpha "$S"/dispatch/events/*/task)")
+awk -F '\t' -v OFS='\t' -v ts="$claimed_at" 'NR == 1 { $1 = ts } { print }' "$ev_dir/queue" > "$ev_dir/queue.tmp"
+mv -f "$ev_dir/queue.tmp" "$ev_dir/queue"
+dispatcher once || fail "stalled pass for stalled-claimed failed"
+decision flush || fail "flush failed"
+[ -e "$S/dispatch/stalled" ] || fail "claimed wait over 30m did not raise stalled marker"
+assert_contains "$(cat "$FM_HOME/page.log")" "claimed by main (pid $holder) since $claimed_utc" "stalled notice did not name the real lease holder and time"
+assert_not_contains "$(cat "$FM_HOME/page.log")" 'usage limit' "stalled notice blamed usage limit for a held task lease"
+kill "$holder" 2>/dev/null; wait "$holder" 2>/dev/null || true
+pass "stalled notice names the real lease holder and time instead of blaming usage limit"
+
+new_home stalled-engine-down
+say_status alpha 'done [at=1]: built it'
+FM_DISPATCHER_MAX=0 dispatcher once || fail "could not create event"
+ev_dir=$(dirname "$(grep -lx alpha "$S"/dispatch/events/*/task)")
+old_epoch=$(($(date +%s) - 1801))
+awk -F '\t' -v OFS='\t' -v ts="$old_epoch" 'NR == 1 { $1 = ts } { print }' "$ev_dir/queue" > "$ev_dir/queue.tmp"
+mv -f "$ev_dir/queue.tmp" "$ev_dir/queue"
+printf '...' > "$S/dispatch/engine-failures"
+dispatcher once || fail "stalled pass while engine down failed"
+decision flush || fail "flush failed"
+assert_contains "$(cat "$FM_HOME/page.log")" 'usage limit' "stalled notice did not mention usage limit when engine is really down"
+pass "stalled notice blames usage limit when the decision engine is really down"
+
+new_home branch-host-dead-lease
+task alpha
+sleep 60 & holder=$!
+sleep 60 & fake_host=$!
+echo "$holder" > "$S/.lock"
+host_id=$(bash -c '. "$1/bin/fm-wake-lib.sh"; fm_pid_identity "$2" | tr "\t\n" "  " | sed "s/ *$//"' _ "$ROOT" "$fake_host")
+printf 'host\t%s\t%s\n' "$fake_host" "$host_id" > "$S/.supervision-host"
+FM_SUPERVISION_ACTOR=branch FM_LEASE_HOLDER_PID=$holder bash "$ROOT/bin/fm-lease.sh" claim alpha >/dev/null 2>&1 || fail "branch claim failed"
+say_status alpha 'done [at=1]: built it'
+dispatcher once || fail "pass beside active branch host failed"
+is "$(engine_calls) $(queued)" '0 1' "an active branch host lease must never be broken"
+kill -KILL "$fake_host" 2>/dev/null; wait "$fake_host" 2>/dev/null || true
+dispatcher once || fail "pass after branch host died failed"
+is "$(engine_calls) $(queued) $(event_count)" '1 0 0' "a dead branch host lease did not expire and unblock the event"
+kill "$holder" 2>/dev/null; wait "$holder" 2>/dev/null || true
+pass "an active branch host lease is respected while a dead host lease expires promptly"
 
 hold() { FM_DATA_OVERRIDE="$FM_HOME/data" bash "$ROOT/bin/fm-captain-hold.sh" "$@"; }
 rows() { (cd "$FM_HOME" && tasks-axi "$@"); }

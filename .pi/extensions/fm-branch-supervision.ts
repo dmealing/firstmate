@@ -1628,6 +1628,7 @@ ${context.command}
           await session.prompt(branchWakePrompt(message, "fm_branch_report", postureTail));
         } finally {
           wakeTaskScope = null;
+          await releaseBranchLeases(acceptedGeneration).catch(() => {});
         }
         const providerError = settledPromptProviderError(sessionManager, entryOffset);
         if (providerError) {

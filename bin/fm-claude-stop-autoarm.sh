@@ -218,6 +218,8 @@ esac
 . "$SCRIPT_DIR/fm-hook-host-lib.sh"
 # shellcheck source=bin/fm-supervision-engine-lib.sh
 . "$SCRIPT_DIR/fm-supervision-engine-lib.sh"
+# shellcheck source=bin/fm-lease-lib.sh
+. "$SCRIPT_DIR/fm-lease-lib.sh"
 
 # A healthy watcher's beacon can legitimately age through its longest single
 # step, checkpoint interval, and poll wait (docs/turnend-guard.md "Guard grace
@@ -275,6 +277,12 @@ if ! fm_session_lock_owned_by_self "$STATE"; then
   RECOVER_SESSION_LOCK=1
 fi
 
+# StopFailure skips the Stop phase (so fm-turnend-guard.sh never ran); release
+# any main leases left behind by the failed turn when this session owns .lock.
+if [ "$RECOVER_SESSION_LOCK" -eq 0 ] && [ "$HOOK_EVENT_NAME" = StopFailure ]; then
+  fm_lease_release_main_if_owned "$STATE"
+fi
+
 # --- AFK: the away daemon owns the watcher and triage; never rewake ----------
 [ -e "$STATE/.afk" ] && exit 0
 
@@ -285,6 +293,7 @@ fi
 # detached lookout has taken over the wait.
 DISPATCHER_CONFIG=${FM_CONFIG_OVERRIDE:-$FM_HOME/config}
 if fm_dispatcher_owns "$STATE" "$DISPATCHER_CONFIG"; then
+  [ "$RECOVER_SESSION_LOCK" -ne 0 ] || fm_lease_release_main_if_owned "$STATE"
   fm_dispatcher_park "$STATE" "$DISPATCHER_CONFIG" "${FM_DISPATCHER_PARK_SECS:-28000}"
   case $? in
     0) ;;

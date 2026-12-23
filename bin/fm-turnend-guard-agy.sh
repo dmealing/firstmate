@@ -102,6 +102,10 @@ fi
 TURN_WAIT_MISS=$("$SCRIPT_DIR/fm-turn-wait.sh" check </dev/null 2>&1 >/dev/null)
 [ "$?" -ne 2 ] || continue_turn "$TURN_WAIT_MISS"
 
+# shellcheck source=bin/fm-lease-lib.sh
+. "$SCRIPT_DIR/fm-lease-lib.sh"
+fm_lease_release_main_if_owned "$STATE"
+
 # Away mode owns the watcher and its own triage; never park and never wake.
 [ -e "$STATE/.afk" ] && allow_stop
 

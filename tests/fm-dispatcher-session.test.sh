@@ -265,3 +265,66 @@ say_status alpha 'done [at=1]: built it'
 dispatcher once 2>/dev/null && fail "the dispatcher worked while the captain is marked away"
 is "$(engine_calls) $(queued)" '0 1' "the away rules keep the queue"
 pass "the dispatcher stands down for the away record"
+
+# --- live session turn end releases leftover main leases ----------------------
+new_home main-turn-end-lease
+task alpha
+task beta
+# Simulate a live primary session that claims two tasks during its turn,
+# never manually releases them, and then finishes its turn.
+# shellcheck disable=SC2016 # The inner shell expands these.
+FM_ROOT_OVERRIDE="$CHECKOUT" "$TMP_ROOT/harness/claude" -c '
+  printf "%s\n" "$$" > "$FM_HOME/state/.lock"
+  FM_SUPERVISION_ACTOR=main FM_LEASE_HOLDER_PID="$$" "$1/bin/fm-lease.sh" claim alpha >/dev/null 2>&1 || exit 1
+  FM_SUPERVISION_ACTOR=main FM_LEASE_HOLDER_PID="$$" "$1/bin/fm-lease.sh" claim beta >/dev/null 2>&1 || exit 1
+  : > "$FM_HOME/claimed"
+  while [ ! -e "$FM_HOME/do-stop" ]; do sleep 0.05; done
+  FM_ROOT_OVERRIDE="$1" "$1/bin/fm-turn-wait.sh" nothing >/dev/null 2>&1 || true
+  printf "%s\n" "{\"session_id\":\"s1\",\"stop_hook_active\":false}" | FM_ROOT_OVERRIDE="$1" "$1/bin/fm-turnend-guard.sh" --claude >/dev/null 2>&1
+  echo "$?" > "$FM_HOME/guard.rc"
+  while [ ! -e "$FM_HOME/finish" ]; do sleep 0.05; done
+' _ "$CHECKOUT" & main_pid=$!
+wait_until "main session to claim both leases" test -e "$FM_HOME/claimed"
+say_status alpha 'done [at=1]: built alpha'
+say_status beta 'done [at=2]: built beta'
+# Active turn: neither task is decided and leases stay intact.
+dispatcher once || fail "pass during active main turn failed"
+is "$(engine_calls) $(queued)" '0 2' "leases in active use during a live turn must not be broken"
+[ -e "$S/.lease-alpha" ] && [ -e "$S/.lease-beta" ] || fail "active turn leases vanished"
+# A foreign session ending its turn must never release the owning session's leases.
+printf '%s\n' '{"session_id":"foreign","stop_hook_active":false}' | FM_ROOT_OVERRIDE="$CHECKOUT" bash "$CHECKOUT/bin/fm-turnend-guard.sh" --claude >/dev/null 2>&1
+[ -e "$S/.lease-alpha" ] && [ -e "$S/.lease-beta" ] || fail "foreign session released owning session's leases"
+# Start dispatcher so turnend-guard allows Stop (turn finishes cleanly).
+start_service
+wait_until "dispatcher to own home" dispatcher status >/dev/null
+: > "$FM_HOME/do-stop"
+wait_until "turnend-guard to finish" test -e "$FM_HOME/guard.rc"
+is "$(cat "$FM_HOME/guard.rc")" 0 "turnend-guard should allow Stop while dispatcher owns home"
+[ ! -e "$S/.lease-alpha" ] && [ ! -e "$S/.lease-beta" ] || fail "finished main turn left main leases behind"
+wait_until "both waiting events to run promptly once leases cleared" no_events
+is "$(engine_calls) $(queued)" '2 0' "waiting events did not run promptly after main turn released its leases"
+kill -TERM "$service" 2>/dev/null; wait "$service" 2>/dev/null || true
+: > "$FM_HOME/finish"
+wait "$main_pid" 2>/dev/null || true
+pass "a finished main turn releases leftover main leases and unblocks waiting events promptly"
+
+new_home main-stopfailure-lease
+task alpha
+task beta
+# shellcheck disable=SC2016 # The inner shell expands these.
+FM_ROOT_OVERRIDE="$CHECKOUT" "$TMP_ROOT/harness/claude" -c '
+  printf "%s\n" "$$" > "$FM_HOME/state/.lock"
+  FM_SUPERVISION_ACTOR=main FM_LEASE_HOLDER_PID="$$" "$1/bin/fm-lease.sh" claim alpha >/dev/null 2>&1 || exit 1
+  FM_SUPERVISION_ACTOR=branch FM_LEASE_HOLDER_PID="$$" "$1/bin/fm-lease.sh" claim beta >/dev/null 2>&1 || exit 1
+  # A blocked Stop (no watcher, no dispatcher) must NOT release active main leases.
+  printf "%s\n" "{\"session_id\":\"s1\",\"stop_hook_active\":false}" | FM_ROOT_OVERRIDE="$1" FM_CLAUDE_AUTOARM_SYNC_WAIT_MS=100 "$1/bin/fm-turnend-guard.sh" --claude >/dev/null 2>&1
+  echo "$?" > "$FM_HOME/blocked.rc"
+  [ -e "$FM_HOME/state/.lease-alpha" ] || { echo "lost-on-block" > "$FM_HOME/err"; exit 1; }
+  # StopFailure ends the turn even when Stop does not run: main lease is released, branch lease stays.
+  : > "$FM_HOME/state/.afk"
+  printf "%s\n" "{\"hook_event_name\":\"StopFailure\",\"session_id\":\"s1\"}" | FM_ROOT_OVERRIDE="$1" "$1/bin/fm-claude-stop-autoarm.sh" >/dev/null 2>&1
+  [ ! -e "$FM_HOME/state/.lease-alpha" ] || { echo "kept-on-stopfailure" > "$FM_HOME/err"; exit 1; }
+  [ -e "$FM_HOME/state/.lease-beta" ] || { echo "dropped-branch" > "$FM_HOME/err"; exit 1; }
+' _ "$CHECKOUT" || fail "stopfailure / blocked-stop check failed: $(cat "$FM_HOME/err" 2>/dev/null)"
+is "$(cat "$FM_HOME/blocked.rc")" 2 "blocked stop should exit 2"
+pass "a blocked Stop preserves active main leases while StopFailure releases only main leases"

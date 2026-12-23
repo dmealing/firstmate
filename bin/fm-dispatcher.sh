@@ -71,6 +71,8 @@ CONFIG="${FM_CONFIG_OVERRIDE:-$FM_HOME/config}"
 . "$SCRIPT_DIR/fm-dispatcher-lib.sh"
 # shellcheck source=bin/fm-timeout-lib.sh
 . "$SCRIPT_DIR/fm-timeout-lib.sh"
+# shellcheck source=bin/fm-lease-lib.sh
+. "$SCRIPT_DIR/fm-lease-lib.sh"
 
 DISPATCH="$STATE/dispatch"
 EVENTS="$DISPATCH/events"
@@ -80,6 +82,11 @@ HELD=0 WATCHER='' WATCHER_STARTED=0 WATCHER_NEXT=0 WATCHER_FAILS=0
 
 usage() { sed -n '2,/^set -u$/p' "${BASH_SOURCE[0]}" | sed '$d; s/^# \{0,1\}//'; }
 now() { date +%s; }
+fmt_utc() {  # <epoch>
+  date -u -d "@$1" '+%Y-%m-%dT%H:%MZ' 2>/dev/null \
+    || date -u -r "$1" '+%Y-%m-%dT%H:%MZ' 2>/dev/null \
+    || printf '%s' "$1"
+}
 say() { printf 'fm-dispatcher: %s\n' "$1" >&2; }
 log() {
   printf '%s\t%s\n' "$(now)" "$1" >> "$LOG" 2>/dev/null || return 0
@@ -291,7 +298,7 @@ event_order() {
 }
 
 start_events() {
-  local id dir live=0 max tries pid down=0 waited=0 queued_at class
+  local id dir live=0 max tries pid down=0 waited=0 queued_at class task claimed_count=0 claimed_reasons='' reason unclaimed body
   max=$(number "${FM_DISPATCHER_MAX:-}" 2)
   for dir in "$EVENTS"/*/; do
     [ -d "$dir" ] || continue
@@ -306,10 +313,11 @@ start_events() {
     [ -d "$dir" ] || continue
     fm_dispatch_worker_live "$dir" && continue
     [ -d "$dir" ] || continue
-    if [ ! -s "$dir/outcome.json" ]; then
-      queued_at=$(number "$(head -n 1 "$dir/queue" 2>/dev/null | cut -f1)" 0)
-      if [ "$queued_at" -gt 0 ] && [ $(( $(now) - 10#$queued_at )) -ge 1800 ]; then
-        waited=$((waited + 1))
+    # A task whose lease was previously refused runs promptly once the lease clears.
+    if [ -f "$dir/lease-refused" ]; then
+      task=$(cat "$dir/task" 2>/dev/null)
+      if [ -n "$task" ] && [ "$task" != - ] && ! fm_lease_live "$task"; then
+        rm -f "$dir/lease-refused" "$dir/not-before"
       fi
     fi
     [ "$(now)" -ge "$(number "$(cat "$dir/not-before" 2>/dev/null)" 0)" ] || continue
@@ -337,11 +345,45 @@ start_events() {
     done
     [ "$down" = 0 ] || break
   done
+  for id in $(event_order); do
+    dir="$EVENTS/$id"
+    [ -d "$dir" ] || continue
+    fm_dispatch_worker_live "$dir" && continue
+    [ -d "$dir" ] && [ ! -s "$dir/outcome.json" ] || continue
+    queued_at=$(number "$(head -n 1 "$dir/queue" 2>/dev/null | cut -f1)" 0)
+    if [ "$queued_at" -gt 0 ] && [ $(( $(now) - 10#$queued_at )) -ge 1800 ]; then
+      waited=$((waited + 1))
+      task=$(cat "$dir/task" 2>/dev/null)
+      if [ -n "$task" ] && [ "$task" != - ] && fm_lease_live "$task"; then
+        claimed_count=$((claimed_count + 1))
+        case "${FM_LEASE_EPOCH:-}" in
+          ''|*[!0-9]*|0) reason="$task: claimed by $FM_LEASE_ACTOR (pid $FM_LEASE_PID)" ;;
+          *) reason="$task: claimed by $FM_LEASE_ACTOR (pid $FM_LEASE_PID) since $(fmt_utc "$FM_LEASE_EPOCH")" ;;
+        esac
+        claimed_reasons="${claimed_reasons:+$claimed_reasons; }$reason"
+      fi
+    fi
+  done
   if [ "$waited" = 0 ]; then
     rm -f "$DISPATCH/stalled"
   elif [ ! -e "$DISPATCH/stalled" ]; then
-    own_news "stalled-$(now)" "Firstmate has not looked at $waited events for over half an hour" \
-      "Decision conversations are not running to the end. The usual cause is that the model's usage limit is reached. They start again on their own once it works." \
+    unclaimed=$((waited - claimed_count))
+    if [ "$down" = 1 ]; then
+      if [ "$claimed_count" -gt 0 ]; then
+        body="Decision conversations are failing (the decision engine has not answered the last three tries; the usual cause is that the model's usage limit is reached). Waiting tasks are also claimed: $claimed_reasons. They start again on their own once it works."
+      else
+        body="Decision conversations are failing (the decision engine has not answered the last three tries). The usual cause is that the model's usage limit is reached. They start again on their own once it works."
+      fi
+    elif [ "$claimed_count" -gt 0 ]; then
+      if [ "$unclaimed" -gt 0 ]; then
+        body="Waiting on held task leases ($claimed_reasons); $unclaimed other event(s) are waiting for a free decision slot or retry. The decision engine is not down."
+      else
+        body="Waiting because the task lease is held: $claimed_reasons. The decision engine is running normally; each event starts once its lease is released."
+      fi
+    else
+      body="No decision conversation has finished for these events yet, although the decision engine is not down (check decision slots, concurrency limits, or state/dispatch/worker.log). They start again on their own once unblocked."
+    fi
+    own_news "stalled-$(now)" "Firstmate has not looked at $waited events for over half an hour" "$body" \
       && : > "$DISPATCH/stalled"
   fi
 }

@@ -47,10 +47,12 @@
 #     (fm_lease_rekey_holder), so they stay live. The one residual is a
 #     recorded pid recycled onto the next session-lock holder itself; the
 #     host that owns a branch conversation releases that actor's leases when
-#     it activates a new one (the Pi branch extension's
-#     generation-activation cleanup; the supervision host also releases them
-#     after every engine turn), which also recovers a lease held by the live
-#     session but an abandoned branch conversation.
+#     it activates a new one and after every branch turn (the Pi branch
+#     extension and the supervision host both do so; a branch lease whose
+#     state/.supervision-host record names a dead or replaced host process is
+#     also stale), and primary turn-end hooks release main's leases once a
+#     turn ends (fm_lease_release_main_if_owned), so a lease a finished turn
+#     left behind never stalls later decisions.
 #
 # THREAT MODEL (deliberate, captain-decided): these guards are
 # CONFUSED-AGENT-GRADE, the same grade bin/fm-gate-refuse-lib.sh documents
@@ -239,7 +241,45 @@ fm_lease_live() {
   esac
   kill -0 "$FM_LEASE_PID" 2>/dev/null || return 1
   case "$lock_pid" in ''|0|1|*[!0-9]*) return 1 ;; esac
-  [ "$FM_LEASE_PID" = "$lock_pid" ]
+  [ "$FM_LEASE_PID" = "$lock_pid" ] || return 1
+  if [ "$FM_LEASE_ACTOR" = branch ] && [ -f "$STATE/.supervision-host" ]; then
+    local role='' host_pid='' host_id='' live_id=''
+    while IFS=$'\t' read -r role host_pid host_id; do
+      [ "$role" = host ] || continue
+      fm_lease_lock_helpers
+      fm_pid_alive "$host_pid" || return 1
+      if [ -n "$host_id" ]; then
+        live_id=$(fm_pid_identity "$host_pid" 2>/dev/null | tr '\t\n' '  ' | sed 's/ *$//')
+        [ "$live_id" = "$host_id" ] || return 1
+      fi
+      break
+    done < "$STATE/.supervision-host"
+  fi
+  return 0
+}
+
+# fm_lease_release_main_if_owned <state>: drop main's per-task leases when this
+# process belongs to the live session that owns <state>/.lock. Called by primary
+# turn-end hooks once a turn ends, so a lease a finished turn left behind never
+# stalls later decisions, while an active turn's or foreign session's lease is
+# untouched. Fast no-op when no lease file exists.
+fm_lease_release_main_if_owned() {
+  local state=$1 f any=0
+  for f in "$state"/.lease-*; do
+    [ -e "$f" ] || break
+    case "$f" in *.lock) continue ;; esac
+    any=1
+    break
+  done
+  [ "$any" -eq 1 ] || return 0
+  if ! command -v fm_session_lock_owned_by_self >/dev/null 2>&1; then
+    # Kept an analysis boundary for the same reason as fm-wake-lib.sh above.
+    # shellcheck source=/dev/null
+    . "$FM_LEASE_LIB_DIR/fm-session-lock-lib.sh"
+  fi
+  fm_session_lock_owned_by_self "$state" || return 0
+  FM_STATE_OVERRIDE="$state" FM_SUPERVISION_ACTOR=main \
+    "$FM_LEASE_LIB_DIR/fm-lease.sh" release-actor --actor main >/dev/null 2>&1 || true
 }
 
 # fm_lease_rekey_holder <old-pid> <new-pid>: rewrite every lease recorded
