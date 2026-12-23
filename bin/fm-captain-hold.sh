@@ -2704,6 +2704,30 @@ command_reopen() {
         return 0
         ;;
     esac
+    existing_stamp=$(body_hold_set_timestamp "$decoded")
+    if [ -n "$hold_set" ] && [ -n "$existing_stamp" ] && [ "$hold_set" != "$existing_stamp" ]; then
+      fail "task $id already holds a newer captain question; refusing to overwrite it with an older overrule"
+    fi
+    if [ -n "$qd_key" ] && quarterdeck_enabled; then
+      local open_other=0
+      # shellcheck disable=SC1091 # Linted on its own; sourced in a subshell like the other Quarterdeck reads.
+      ( . "$SCRIPT_DIR/fm-quarterdeck-lib.sh"
+        for f in "$(fm_quarterdeck_items_dir "$STATE")/$id".*.*.rec "$STATE/attention/items/$id".*.*.rec; do
+          [ -e "$f" ] || continue
+          k=$(fm_quarterdeck_rec_get "$f" key)
+          [ -z "$k" ] || [ "$k" = "$qd_key" ] || exit 3
+        done ) || open_other=$?
+      [ "$open_other" -ne 3 ] \
+        || fail "task $id already has a newer open card; refusing to overwrite it with $qd_key"
+    fi
+  else
+    local newest_mode
+    newest_mode=$(recorded_resolution_mode "$(show_field "$show" body)" || true)
+    case "$newest_mode" in
+      answered|released|repaired|parked|routed)
+        fail "task $id was last resolved by the captain (mode $newest_mode), not a supervisor close"
+        ;;
+    esac
   fi
   if [ "$state" = "done" ]; then
     tasks_axi reopen "$id" >/dev/null || fail "could not reopen task $id"
@@ -2937,7 +2961,6 @@ command_pause() {
   done
   validate_slug task-id "$id"
   ! is_blank "$reason" || fail "reason must not be empty"
-  refuse_unformatted_reason "$reason"
   stored_reason=$(fm_hold_reason_encode "$reason") || fail "could not encode the hold reason"
   if [ -n "$until" ]; then
     case "$until" in

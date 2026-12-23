@@ -1050,8 +1050,27 @@ apply_notice() {  # <item-json>
   printf 'fm-procevent-quarterdeck: the reply on %s was not handed over, acknowledged, and closed; it will be retried\n' "$key" >&2
 }
 
+# Extract the original question text (before the generated "\n\nContext\n"
+# block) from a Quarterdeck card body, falling back to the title when absent.
+reopen_question_fallback() {  # <key> <title>
+  local key=$1 title=$2 cli shown body question=''
+  if cli=$(fm_quarterdeck_cli "$CONFIG") && shown=$(fm_run_timed 20 "$cli" show "$key" --full --json 2>/dev/null); then
+    body=$(jq -r '.item.body // ""' <<<"$shown" 2>/dev/null || true)
+    if [ -n "$body" ]; then
+      question=$(jq -rn --arg b "$body" '
+        $b | split("\n\nContext\n")[0] | sub("^\\s+"; "") | sub("\\s+$"; "")
+      ' 2>/dev/null || true)
+    fi
+  fi
+  if [ -n "$question" ]; then
+    printf '%s' "$question"
+  else
+    printf '%s' "$title"
+  fi
+}
+
 apply_reopen() {  # <item-json>
-  local item=$1 task key title words tmp err rc=0 stamp hold_set='' overrule_id
+  local item=$1 task key title words tmp err rc=0 stamp hold_set='' overrule_id sup_rc=0 fallback_reason=''
   local -a args=()
   task=$(jq -r '.task' <<<"$item")
   key=$(jq -r '.key' <<<"$item")
@@ -1060,18 +1079,29 @@ apply_reopen() {  # <item-json>
   overrule_id=$(jq -r '[.answeredAt, .responseId] | map(select(. != null and . != "")) | .[0] // ""' <<<"$item")
   [ -n "$(printf '%s' "$words" | tr -d '[:space:]')" ] \
     || words='The captain asked to reopen this question.'
+  superseded "$key" || sup_rc=$?
+  if [ "$sup_rc" -eq 2 ]; then
+    return 1
+  fi
+  if [ "$sup_rc" -eq 0 ]; then
+    page_ack "$key" || true
+    tell_main "$item" "The captain overruled an older closed card ($key) on Quarterdeck while a newer question is already open on this task. The newer question was kept untouched; act on the captain's words as needed: $(one_line "$words")"
+    record_result "$key" "not applied: a newer question is already open on this task; your words were sent to the owner"
+    return 0
+  fi
   if fm_quarterdeck_parse_key "$key"; then
     stamp=$FM_QUARTERDECK_KEY_STAMP
     if [ "${#stamp}" -eq 14 ]; then
       hold_set="${stamp:0:4}-${stamp:4:2}-${stamp:6:2}T${stamp:8:2}:${stamp:10:2}:${stamp:12:2}Z"
     fi
   fi
+  fallback_reason=$(reopen_question_fallback "$key" "$title")
   tmp=$(umask 077; mktemp "${TMPDIR:-/tmp}/fm-quarterdeck-reopen.XXXXXX") || return 1
   printf '%s\n' "$words" > "$tmp"
   args=(reopen "$task" --words-file "$tmp" --source "Quarterdeck overrule" --quarterdeck-key "$key")
   [ -z "$hold_set" ] || args+=(--hold-set "$hold_set")
   [ -z "$overrule_id" ] || args+=(--overrule-id "$overrule_id")
-  [ -z "$title" ] || args+=(--reason "$title")
+  [ -z "$fallback_reason" ] || args+=(--reason "$fallback_reason")
   err=$(home_env "$SCRIPT_DIR/fm-captain-hold.sh" "${args[@]}" 2>&1 >/dev/null) || rc=$?
   rm -f -- "$tmp"
   if [ "$rc" -eq 0 ]; then

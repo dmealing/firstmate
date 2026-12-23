@@ -3056,6 +3056,11 @@ test_hold_refuses_long_single_line_question_and_accepts_formatted() {
   run_captain "$home" hold plain-broken-q --title "Plain broken" --reason "$plain_broken" >/dev/null \
     || fail "hold refused a plain multi-line question over 300 characters"
 
+  # pause is not a captain question and still accepts a single-line reason over 300 characters.
+  tasks_in "$home" add long-pause "Long pause" --repo sample >/dev/null || fail "add long-pause failed"
+  run_captain "$home" pause long-pause --reason "$over301" >/dev/null \
+    || fail "pause refused a long single-line pause reason"
+
   pass "hold refuses questions over 300 characters with no line break and accepts multi-line ones"
 }
 

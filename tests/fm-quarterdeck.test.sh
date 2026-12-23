@@ -3760,6 +3760,58 @@ test_overrule_reopen_restores_captain_call_and_wakes_owner() {
   main_notes=$(inbox_notes "$parent")
   assert_contains "$main_notes" "Please ship it now." "closed secondmate overrule did not notify main home: $main_notes"
 
+  # 7. Overrule on a superseded older card never takes over a newer open question on that task,
+  # and Overrule after a PR-settlement release restores the original formatted question from the card body.
+  : > "$home/config/hold-pr-settle"
+  local pr_url="https://github.com/example/repo/pull/91" orig_q old_key new_key
+  orig_q=$(printf 'Should we enable the retry back-off?\n\n- Option A keeps 5s.\n- Option B raises it to 30s.')
+  FAKE_QUARTERDECK_CAPS="$caps" captain "$home" hold rel-overrule --title "Retry backoff" \
+    --reason "$orig_q" --repo sample --needs decision --option A --option B --recommend A >/dev/null \
+    || fail "hold rel-overrule failed"
+  FAKE_QUARTERDECK_CAPS="$caps" captain "$home" pr-policy rel-overrule "$pr_url" merged release >/dev/null \
+    || fail "pr-policy rel-overrule failed"
+  mkdir -p "$home/data/rel-overrule"
+  jq -n --arg url "$pr_url" '{
+    schema: "fm-contributions.v1", task: "rel-overrule",
+    records: [{ kind: "pr", url: $url, checked_at: "2026-01-02T04:00:00Z", error: null, retired: null,
+      verdict: null, seen: [], pending: [], notified: [],
+      observation: { state: "merged", head: "0123456789abcdef0123456789abcdef01234567", draft: false,
+        mergeable: "mergeable", can_merge: true, review_decision: "APPROVED", checks: [], reviews: [], events: [] } }]
+  }' > "$home/data/rel-overrule/contributions.json"
+  FAKE_QUARTERDECK_CAPS="$caps" captain "$home" settle-pr rel-overrule "$pr_url" >/dev/null \
+    || fail "settle-pr rel-overrule failed"
+  old_key="fm:testhome:rel-overrule:1:$STAMP"
+  # Overrule after release close restores the original formatted question (not just the title).
+  FAKE_QUARTERDECK_NOW="2026-01-02T08:00:00Z" FAKE_QUARTERDECK_CAPS="$caps" \
+    page_cli "$home" reopen "$old_key" "Keep discussing this."
+  rm -f "$home/once.done"
+  FAKE_QUARTERDECK_CAPS="$caps" run_listener_once "$home" quarterdeck-testhome >/dev/null
+  item=$(page_item "$home" "$old_key")
+  assert_contains "$(jq -r '.body // ""' <<<"$item")" "Should we enable the retry back-off?" \
+    "overrule after release lost the original question: $item"
+  assert_contains "$(jq -r '.body // ""' <<<"$item")" "- Option B raises it to 30s." \
+    "overrule after release lost question formatting: $item"
+
+  # Overruling an older card while a newer question is open leaves the newer question untouched.
+  FAKE_QUARTERDECK_CAPS="$caps" captain "$home" hold sup-guard --title "Sup guard" \
+    --reason "Old question Q1?" --repo sample --needs decision --option A --option B --recommend A >/dev/null \
+    || fail "hold sup-guard Q1 failed"
+  old_key="fm:testhome:sup-guard:1:$STAMP"
+  FAKE_QUARTERDECK_CAPS="$caps" captain "$home" hold sup-guard --reason "New question Q2?" >/dev/null \
+    || fail "replace sup-guard Q2 failed"
+  new_key="fm:testhome:sup-guard:2:$STAMP"
+  FAKE_QUARTERDECK_NOW="2026-01-02T09:00:00Z" FAKE_QUARTERDECK_CAPS="$caps" \
+    page_cli "$home" reopen "$old_key" "Wait about Q1."
+  rm -f "$home/once.done"
+  FAKE_QUARTERDECK_CAPS="$caps" run_listener_once "$home" quarterdeck-testhome >/dev/null
+  assert_equals "open" "$(item_status "$home" "$new_key")" "overruling old card closed newer Q2 card"
+  assert_contains "$(jq -r '.body // ""' <<<"$(page_item "$home" "$new_key")")" "New question Q2?" \
+    "overruling old card overwrote Q2 body"
+  assert_contains "$(jq -r '.result // ""' <<<"$(page_item "$home" "$old_key")")" "a newer question is already open" \
+    "overruling old card did not explain it was not applied: $(page_item "$home" "$old_key")"
+  show=$(tasks_in "$home" show sup-guard --full)
+  assert_not_contains "$show" "Wait about Q1." "overruling old card polluted newer open Q2 task: $show"
+
   pass "Overrule (reopen) restores the captain call with his words, updates the reopened card in place, and wakes the owner"
 }
 

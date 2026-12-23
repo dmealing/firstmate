@@ -328,12 +328,11 @@ fm_quarterdeck_generation() {  # <record-json>
 }
 
 fm_quarterdeck_call_generation() {  # <state> <record-json>
-  local generation task stamp cur_occ file name occ rec_occ best='' best_file='' eff_occ
+  local generation task stamp file name occ best='' best_file='' eff_occ
   generation=$(fm_quarterdeck_generation "$2") || return 1
-  cur_occ=${generation%%:*}
   stamp=${generation#*:}
-  task=$(jq -r '.id // empty' <<<"$2")
   if [ "$stamp" != 0 ]; then
+    task=$(jq -r '.id // empty' <<<"$2")
     for file in "$(fm_quarterdeck_items_dir "$1")/$task".*."$stamp".rec "$1/attention/items/$task".*."$stamp".rec; do
       [ -e "$file" ] || continue
       name=${file##*/}
@@ -342,20 +341,6 @@ fm_quarterdeck_call_generation() {  # <state> <record-json>
       [ "${name%.*}" = "$task" ] || continue
       case "$occ" in ''|*[!0-9]*) continue ;; esac
       if [ -z "$best" ] || [ "$occ" -gt "$best" ]; then
-        best=$occ
-        best_file=$file
-      fi
-    done
-  else
-    for file in "$(fm_quarterdeck_items_dir "$1")/$task".*.0.rec "$1/attention/items/$task".*.0.rec; do
-      [ -e "$file" ] || continue
-      name=${file##*/}
-      name=${name%.0.rec}
-      occ=${name##*.}
-      [ "${name%.*}" = "$task" ] || continue
-      case "$occ" in ''|*[!0-9]*) continue ;; esac
-      rec_occ=$(fm_quarterdeck_rec_get "$file" occurrence)
-      if [ "$rec_occ" = "$cur_occ" ] && { [ -z "$best" ] || [ "$occ" -gt "$best" ]; }; then
         best=$occ
         best_file=$file
       fi
