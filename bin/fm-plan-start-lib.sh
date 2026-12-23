@@ -1,0 +1,140 @@
+# shellcheck shell=bash
+# fm-plan-start-lib.sh - ask the Plan whether a queued task may start.
+#
+# WHY. A home files and dispatches approved work only (AGENTS.md section 10):
+# what the captain asked for, the pieces it breaks into, and bug fixes. An
+# idea still waiting for the captain's yes, or one he stopped, must not start
+# on its own. The Plan store answers that question with `work-axi may-start
+# <key> --json`, which prints {"known":bool,"may_start":bool,"reason":"..."}
+# and exits 0 for any readable answer. known:false means the Plan holds no
+# such item; may_start:false carries a plain reason.
+#
+# WHAT RUNS. bin/fm-spawn.sh calls fm_plan_start_check on every FRESH ship or
+# scout spawn, before any endpoint, worktree, or record exists, so the
+# dispatcher and a person starting work both pass through one check. A
+# relaunch of work already under way never asks and is never blocked, and a
+# secondmate is not a Plan item, so neither ever asks.
+#
+# VERDICT. fm_plan_start_check sets FM_PLAN_START_REASON to the plain reason
+# behind its answer and returns 0 when the start may proceed (allowed or
+# skipped) and 1 when refused; the verdict itself lives in the record line.
+# Every answer the check cannot give - work-axi missing, a build without the
+# may-start command, an item the Plan does not hold, a call that fails or
+# times out - is a skip: the start proceeds exactly as before. The check never
+# refuses on its own failure; only the Plan's own may_start:false refuses.
+#
+# RECORD. Refusals and skips append one JSON line to
+# <state-dir>/plan-start-checks.jsonl:
+# {"time":...,"task":...,"verdict":"refused"|"skipped","reason":...}. An
+# allowed start records nothing. The fresh-spawn caller holds the home's
+# task-set lock across the check, so appends need no lock of their own. A
+# line that cannot be written is announced on stderr and the start proceeds;
+# the record is never the reason work stops.
+#
+# Requires bin/fm-timeout-lib.sh (sourced below for the bounded call). No side
+# effects on source. set -u / set -e safe.
+
+# How long one may-start call may take before the check gives up and skips.
+FM_PLAN_START_TIMEOUT=30
+
+# Output global for the sourcing caller: the plain reason behind the answer.
+# shellcheck disable=SC2034 # Output global, read by the sourcing caller.
+FM_PLAN_START_REASON=
+
+# shellcheck source=bin/fm-timeout-lib.sh disable=SC1091
+. "$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)/fm-timeout-lib.sh"
+
+# Append one verdict line for <id> to <state-dir>/plan-start-checks.jsonl.
+# Best effort: a line that cannot be written is announced and ignored.
+fm_plan_start_record() {  # <state-dir> <task-id> <verdict> <reason>
+  local state=$1 id=$2 verdict=$3 reason=$4 log entry now
+  log="$state/plan-start-checks.jsonl"
+  now=$(date -u +%Y-%m-%dT%H:%M:%SZ)
+  entry=$(jq -cn --arg time "$now" --arg task "$id" --arg verdict "$verdict" \
+    --arg reason "$reason" \
+    '{time: $time, task: $task, verdict: $verdict, reason: $reason[0:300]}') || {
+    echo "warning: the Plan start-check record for $id ($verdict) could not be written" >&2
+    return 0
+  }
+  mkdir -p "$state" 2>/dev/null || {
+    echo "warning: the Plan start-check record for $id ($verdict) has no state directory at $state" >&2
+    return 0
+  }
+  if [ -L "$log" ]; then
+    echo "warning: refusing to write the Plan start-check log through a symlink ($log)" >&2
+    return 0
+  fi
+  printf '%s\n' "$entry" >> "$log" 2>/dev/null || {
+    echo "warning: the Plan start-check record for $id ($verdict) could not be appended to $log" >&2
+    return 0
+  }
+  return 0
+}
+
+# Record a skip verdict. fm_plan_start_check calls this and then returns 0,
+# so a skipped check never stops the start.
+fm_plan_start_skip() {  # <state-dir> <task-id> <reason>
+  FM_PLAN_START_REASON=$3
+  fm_plan_start_record "$1" "$2" skipped "$3"
+}
+
+# Check one start. Returns 0 when the start may proceed (allowed or skipped)
+# and 1 when the Plan refuses it. See the header for the verdict globals.
+fm_plan_start_check() {  # <state-dir> <task-id>
+  local state=$1 id=$2 out rc=0 parsed known may_start reason
+  FM_PLAN_START_REASON=
+  command -v work-axi >/dev/null 2>&1 || {
+    fm_plan_start_skip "$state" "$id" "the Plan tool (work-axi) is not installed"
+    return 0
+  }
+  command -v jq >/dev/null 2>&1 || {
+    fm_plan_start_skip "$state" "$id" "the Plan check needs jq, which is not installed"
+    return 0
+  }
+  out=$(fm_run_timed "$FM_PLAN_START_TIMEOUT" work-axi may-start "$id" --json 2>&1) || rc=$?
+  case "$rc" in
+    0) ;;
+    124)
+      fm_plan_start_skip "$state" "$id" "the Plan did not answer in time"
+      return 0
+      ;;
+    *)
+      if printf '%s' "$out" | grep -Fq 'unknown command'; then
+        fm_plan_start_skip "$state" "$id" "this work-axi build has no may-start command"
+      else
+        fm_plan_start_skip "$state" "$id" \
+          "the Plan check failed: $(printf '%s' "$out" | head -n 1 | cut -c1-200)"
+      fi
+      return 0
+      ;;
+  esac
+  # The two load-bearing fields must both be booleans; anything else is a
+  # failed check, never a verdict.
+  if ! parsed=$(jq -r '[(.known | type), (.may_start | type)] | . == ["boolean", "boolean"]' \
+    <<<"$out" 2>/dev/null) || [ "$parsed" != true ]; then
+    fm_plan_start_skip "$state" "$id" "the Plan's may-start answer could not be read"
+    return 0
+  fi
+  known=$(jq -r '.known' <<<"$out" 2>/dev/null)
+  may_start=$(jq -r '.may_start' <<<"$out" 2>/dev/null)
+  reason=$(jq -r '.reason // empty' <<<"$out" 2>/dev/null)
+  if [ "$known" != true ]; then
+    fm_plan_start_skip "$state" "$id" "the Plan holds no such item${reason:+ ($reason)}"
+    return 0
+  fi
+  case "$may_start" in
+    true)
+      FM_PLAN_START_REASON=${reason:-the Plan allows the start}
+      return 0
+      ;;
+    false)
+      FM_PLAN_START_REASON=${reason:-the Plan gave no reason}
+      fm_plan_start_record "$state" "$id" refused "$FM_PLAN_START_REASON"
+      return 1
+      ;;
+    *)
+      fm_plan_start_skip "$state" "$id" "the Plan's may-start answer could not be read"
+      return 0
+      ;;
+  esac
+}

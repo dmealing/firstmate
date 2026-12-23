@@ -317,6 +317,8 @@ Always reach it through `bin/fm-tasks-axi.sh` so the call hits this home's backl
 It tracks work items only, never agents: persistent secondmates never appear in it, and work routed to a secondmate is recorded in that home's own backlog.
 File and dispatch only approved work: what the captain asked for, the pieces it breaks into, and bug fixes.
 Never file an idea of your own: it stays a line under a `Found, not done` heading in the PR summary or report until the captain asks for it.
+After the captain's yes to an idea, write the full breakdown in the Plan before starting it: a small idea becomes one task; a larger one becomes one epic with a few tasks, each delivering something he can check.
+Every item carries a plain description and done-when checks, and small steps stay inside a task instead of becoming tasks of their own.
 A question for the captain is not work, so its held record below is never dispatched.
 Every new task names its place in the Plan: `add` takes `--epic <key>`, `--new-epic <name> --initiative <key>`, or `--unsorted <why>` only when its place is truly unclear (`bin/fm-tasks-axi.sh` header); a captain question (`--kind captain`) is exempt.
 A decision is a task held for the captain: create it with `bin/fm-tasks-axi.sh add --kind captain` when needed, then hold it through `bin/fm-captain-hold.sh hold <id> --reason "<reason>"` with `--needs action`, or for a decision at least two `--option` values and `--recommend` (plus `--until <date>` when deferred), and use `bin/fm-captain-hold.sh pause <id> --reason "<reason>"` for paused or queued work that asks nothing of the captain; file a main-side thread worth tracking, such as a pending decision or relay reminder, the same way.
