@@ -1058,7 +1058,7 @@ reopen_question_fallback() {  # <key> <title>
     body=$(jq -r '.item.body // ""' <<<"$shown" 2>/dev/null || true)
     if [ -n "$body" ]; then
       question=$(jq -rn --arg b "$body" '
-        $b | split("\n\nContext\n")[0] | sub("^\\s+"; "") | sub("\\s+$"; "")
+        $b | split("\n\nContext\n") | (if length > 1 then .[:-1] else . end) | join("\n\nContext\n") | sub("^\\s+"; "") | sub("\\s+$"; "")
       ' 2>/dev/null || true)
     fi
   fi

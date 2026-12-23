@@ -3764,7 +3764,7 @@ test_overrule_reopen_restores_captain_call_and_wakes_owner() {
   # and Overrule after a PR-settlement release restores the original formatted question from the card body.
   : > "$home/config/hold-pr-settle"
   local pr_url="https://github.com/example/repo/pull/91" orig_q old_key new_key
-  orig_q=$(printf 'Should we enable the retry back-off?\n\n- Option A keeps 5s.\n- Option B raises it to 30s.')
+  orig_q=$(printf 'Should we enable the retry back-off?\n\nContext\n- Option A keeps 5s.\n- Option B raises it to 30s.')
   FAKE_QUARTERDECK_CAPS="$caps" captain "$home" hold rel-overrule --title "Retry backoff" \
     --reason "$orig_q" --repo sample --needs decision --option A --option B --recommend A >/dev/null \
     || fail "hold rel-overrule failed"
