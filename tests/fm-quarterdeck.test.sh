@@ -122,6 +122,9 @@ case "$cmd ${1:-}" in
       printf '  --reason <v>  why the item was closed\n'
       printf '  --by <v>      who closed the item\n'
     ;; esac
+    case "$caps" in *" resolve-decision "*)
+      printf '  --decision <v>  what was decided when closing\n'
+    ;; esac
     exit 0 ;;
 esac
 save() { printf '%s\n' "$1" > "$store.tmp" && mv "$store.tmp" "$store"; }
@@ -207,6 +210,12 @@ case "$cmd" in
               responseId:(.recheckRequestedAt // .responseId // ""), action:"recheck",
               recheckRequestedAt:.recheckRequestedAt, item:.}
              + (if .recheckText != null then {text:.recheckText} else {} end)
+           else empty end),
+          (if .status == "open" and .reopenedAt != null and (.reopenedAcknowledged // false) != true then
+             {trigger:"reopen", key:.key, session:.session, kind:(.kind // "question"), title:(.title // ""),
+              responseId:(.reopenedAt // .responseId // ""),
+              text:(.reopenedText // "The captain asked to reopen this question."),
+              reopenedAt:.reopenedAt, item:.}
            else empty end)
         ]
       | {session:$s, timedOut:(length == 0), events:.}' "$store" ;;
@@ -257,7 +266,21 @@ case "$cmd" in
       | (if $r == "" or (.answer != null and ($r == .answeredAt or ($has_wait == 0 and $r == .responseId))) then .acknowledged = true else . end)
       | (if .snoozedBy == "human" and ($r == "" or $r == .snoozedAt) then .snoozeAcknowledged = true else . end)
       | (if .recheckRequestedAt != null and ($r == "" or $r == .recheckRequestedAt) then .recheckAcknowledged = true else . end)
+      | (if .reopenedAt != null and ($r == "" or $r == .reopenedAt) then .reopenedAcknowledged = true else . end)
       else . end)' "$store")" ;;
+  reopen)
+    k=$1; shift
+    txt=${1:-}
+    save "$(jq -c --arg k "$k" --arg t "$txt" --arg now_override "${FAKE_QUARTERDECK_NOW:-}" '
+      map(if .key == $k then
+            (if $now_override != "" then $now_override else (now | todate) end) as $ts
+            | .status = "open"
+            | .reopenedAt = $ts
+            | (if $t != "" then .reopenedText = $t else del(.reopenedText) end)
+            | .reopenedAcknowledged = false
+            | .responseId = $ts
+            | del(.closedUnanswered, .dismissedAt)
+          else . end)' "$store")" ;;
   result)
     case "$caps" in *" response "*) ;; *) echo "unknown command result" >&2; exit 2 ;; esac
     k=$1; shift; r=''; t=''
@@ -286,7 +309,7 @@ case "$cmd" in
       | (if $r != "" then .resultResponse = $r else . end) else . end)' "$store")" ;;
   resolve)
     k=$1; shift
-    r=''; by=''
+    r=''; by=''; dec=''
     while [ "$#" -gt 0 ]; do
       case "$1" in
         --reason)
@@ -295,6 +318,9 @@ case "$cmd" in
         --by)
           case "$caps" in *" resolve-reason "*) ;; *) echo "error: unknown flag --by for 'resolve'" >&2; exit 2 ;; esac
           by=$2; shift 2 ;;
+        --decision)
+          case "$caps" in *" resolve-decision "*) ;; *) echo "error: unknown flag --decision for 'resolve'" >&2; exit 2 ;; esac
+          dec=$2; shift 2 ;;
         *) echo "error: unknown flag $1 for 'resolve'" >&2; exit 2 ;;
       esac
     done
@@ -309,10 +335,11 @@ case "$cmd" in
           fi
         fi ;;
     esac
-    save "$(jq -c --arg k "$k" --arg r "$r" --arg b "$by" 'map(if .key == $k then
+    save "$(jq -c --arg k "$k" --arg r "$r" --arg b "$by" --arg d "$dec" 'map(if .key == $k then
       .status = "closed"
       | .closedBy = (if $b != "" then $b else "session" end)
       | (if $r != "" then .closeReason = $r else . end)
+      | (if $d != "" then .closedDecision = $d else del(.closedDecision) end)
       else . end)' "$store")" ;;
   *) echo "unknown command $cmd" >&2; exit 2 ;;
 esac
@@ -3485,6 +3512,245 @@ SH
   pass "repeated hold records replacement on changed question, rolls back on record failure, ignores identical repeats, and blocks stale answers"
 }
 
+test_close_paths_send_decision_when_supported_and_omit_otherwise() {
+  local home decision ev item out pr_url caps="resolve-reason resolve-decision"
+  home=$(page_home close-decision)
+  decision="$home/decision.txt"
+  ev="$home/evidence.txt"
+  printf 'Ship option A on Monday.\n' > "$decision"
+  printf 'Kept existing retry window because CI stayed green.\n' > "$ev"
+
+  # 1. Without resolve-decision capability, --decision is never sent.
+  FAKE_QUARTERDECK_CAPS="resolve-reason" captain "$home" hold no-dec-cap --title "No dec cap" \
+    --reason "Pick A or B?" --repo sample --needs decision --option A --option B --recommend A >/dev/null \
+    || fail "hold no-dec-cap failed"
+  : > "$home/page.log"
+  FAKE_QUARTERDECK_CAPS="resolve-reason" captain "$home" reconcile close no-dec-cap --evidence-file "$ev" --by firstmate >/dev/null \
+    || fail "reconcile close without resolve-decision cap failed"
+  assert_not_contains "$(cat "$home/page.log")" "--decision" "passed --decision to a page without the flag"
+  assert_equals "closed" "$(item_status "$home" "fm:testhome:no-dec-cap:1:$STAMP")" "no-dec-cap was not closed"
+
+  # 2. Supervisor reconcile close passes recorded evidence in --decision.
+  FAKE_QUARTERDECK_CAPS="$caps" captain "$home" hold sup-dec --title "Sup dec" \
+    --reason "Still needed?" --repo sample --needs decision --option Yes --option No --recommend No >/dev/null \
+    || fail "hold sup-dec failed"
+  FAKE_QUARTERDECK_CAPS="$caps" captain "$home" reconcile close sup-dec --evidence-file "$ev" --by dispatcher >/dev/null \
+    || fail "reconcile close sup-dec failed"
+  item=$(page_item "$home" "fm:testhome:sup-dec:1:$STAMP")
+  assert_equals "dispatcher" "$(jq -r '.closedBy' <<<"$item")" "sup-dec wrong closedBy"
+  assert_equals "Kept existing retry window because CI stayed green." "$(jq -r '.closedDecision // ""' <<<"$item")" \
+    "reconcile close did not pass evidence as --decision: $item"
+
+  # 3. Captain answer keeps --by captain and sends the recorded answer as --decision.
+  FAKE_QUARTERDECK_CAPS="$caps" captain "$home" hold cap-dec --title "Cap dec" \
+    --reason "Pick A or B?" --repo sample --needs decision --option A --option B --recommend A >/dev/null \
+    || fail "hold cap-dec failed"
+  FAKE_QUARTERDECK_CAPS="$caps" captain "$home" answer cap-dec --decision-file "$decision" --source "captain chat" >/dev/null \
+    || fail "answer cap-dec failed"
+  item=$(page_item "$home" "fm:testhome:cap-dec:1:$STAMP")
+  assert_equals "captain" "$(jq -r '.closedBy' <<<"$item")" "captain answer lost --by captain"
+  assert_equals "Ship option A on Monday." "$(jq -r '.closedDecision // ""' <<<"$item")" \
+    "captain answer did not pass decision text: $item"
+
+  # 4. Supersede passes the superseding question's title as --decision (direct and sync fallback).
+  FAKE_QUARTERDECK_CAPS="$caps" captain "$home" hold old-dec --title "Old question" \
+    --reason "Old choice?" --repo sample --needs decision --option A --option B --recommend A >/dev/null \
+    || fail "hold old-dec failed"
+  FAKE_QUARTERDECK_CAPS="$caps" captain "$home" hold new-dec --title "Choose the Monday rollout order" \
+    --reason "New choice?" --repo sample --needs decision --option C --option D --recommend C >/dev/null \
+    || fail "hold new-dec failed"
+  cp "$home/state/quarterdeck/items/old-dec.1.$STAMP.rec" "$home/saved-old-dec.rec"
+  FAKE_QUARTERDECK_CAPS="$caps" captain "$home" supersede old-dec --by new-dec >/dev/null \
+    || fail "supersede old-dec failed"
+  item=$(page_item "$home" "fm:testhome:old-dec:1:$STAMP")
+  assert_equals "Superseded by: Choose the Monday rollout order" "$(jq -r '.closedDecision // ""' <<<"$item")" \
+    "supersede did not pass replacement title as --decision: $item"
+  # Sync fallback for supersede also passes replacement title.
+  jq -c --arg k "fm:testhome:old-dec:1:$STAMP" \
+    'map(if .key == $k then .status = "open" | del(.closeReason, .closedBy, .closedDecision) else . end)' \
+    "$home/page.json" > "$home/page.json.tmp" && mv "$home/page.json.tmp" "$home/page.json"
+  cp "$home/saved-old-dec.rec" "$home/state/quarterdeck/items/old-dec.1.$STAMP.rec"
+  FAKE_QUARTERDECK_CAPS="$caps" quarterdeck "$home" sync || fail "sync fallback for supersede failed"
+  item=$(page_item "$home" "fm:testhome:old-dec:1:$STAMP")
+  assert_equals "Superseded by: Choose the Monday rollout order" "$(jq -r '.closedDecision // ""' <<<"$item")" \
+    "sync fallback for supersede did not pass replacement title: $item"
+
+  # 5. In-place hold replacement passes the replacement evidence in --decision.
+  FAKE_QUARTERDECK_CAPS="$caps" captain "$home" hold rep-dec --title "Rep dec" \
+    --reason "Old question?" --repo sample --needs decision --option A --option B --recommend A >/dev/null \
+    || fail "hold rep-dec failed"
+  FAKE_QUARTERDECK_CAPS="$caps" captain "$home" hold rep-dec --reason "New question?" >/dev/null \
+    || fail "replace rep-dec failed"
+  item=$(page_item "$home" "fm:testhome:rep-dec:1:$STAMP")
+  assert_contains "$(jq -r '.closedDecision // ""' <<<"$item")" "Replaced question (Old question?) with: New question?" \
+    "in-place replacement did not pass decision text: $item"
+
+  # 6. PR settlement passes the forge outcome in --decision.
+  : > "$home/config/hold-pr-settle"
+  pr_url="https://github.com/example/repo/pull/88"
+  FAKE_QUARTERDECK_CAPS="$caps" captain "$home" hold pr-dec --title "PR dec" \
+    --reason "Wait for PR 88?" --repo sample --needs decision --option Merge --option Drop --recommend Merge >/dev/null \
+    || fail "hold pr-dec failed"
+  FAKE_QUARTERDECK_CAPS="$caps" captain "$home" pr-policy pr-dec "$pr_url" merged close >/dev/null \
+    || fail "pr-policy failed"
+  mkdir -p "$home/data/pr-dec"
+  jq -n --arg url "$pr_url" '{
+    schema: "fm-contributions.v1", task: "pr-dec",
+    records: [{ kind: "pr", url: $url, checked_at: "2026-01-02T04:00:00Z", error: null, retired: null,
+      verdict: null, seen: [], pending: [], notified: [],
+      observation: { state: "merged", head: "0123456789abcdef0123456789abcdef01234567", draft: false,
+        mergeable: "mergeable", can_merge: true, review_decision: "APPROVED", checks: [], reviews: [], events: [] } }]
+  }' > "$home/data/pr-dec/contributions.json"
+  FAKE_QUARTERDECK_CAPS="$caps" captain "$home" settle-pr pr-dec "$pr_url" >/dev/null \
+    || fail "settle-pr pr-dec failed"
+  item=$(page_item "$home" "fm:testhome:pr-dec:1:$STAMP")
+  assert_equals "Forge PR merged: $pr_url" "$(jq -r '.closedDecision // ""' <<<"$item")" \
+    "PR settlement did not pass forge outcome as --decision: $item"
+
+  # 7. Supervisor fm-quarterdeck.sh settle requires --decision; captain settle may omit it.
+  FAKE_QUARTERDECK_CAPS="$caps" captain "$home" hold manual-settle --title "Manual settle" \
+    --reason "Pick one?" --repo sample --needs decision --option A --option B --recommend A >/dev/null \
+    || fail "hold manual-settle failed"
+  if out=$(FAKE_QUARTERDECK_CAPS="$caps" quarterdeck "$home" settle manual-settle 1 --reason "done" --by firstmate 2>&1); then
+    fail "supervisor settle succeeded without --decision: $out"
+  fi
+  assert_contains "$out" "write what was decided as one short sentence the captain can read" \
+    "supervisor settle refusal missing plain guidance: $out"
+  assert_equals "open" "$(item_status "$home" "fm:testhome:manual-settle:1:$STAMP")" \
+    "refused supervisor settle closed the card"
+  FAKE_QUARTERDECK_CAPS="$caps" quarterdeck "$home" settle manual-settle 1 --reason "done" --by firstmate \
+    --decision "Chose option A after benchmark matched budget." >/dev/null \
+    || fail "supervisor settle with --decision failed"
+  item=$(page_item "$home" "fm:testhome:manual-settle:1:$STAMP")
+  assert_equals "Chose option A after benchmark matched budget." "$(jq -r '.closedDecision // ""' <<<"$item")" \
+    "supervisor settle did not record --decision: $item"
+
+  # 8. Sync sends NO --decision when a resolution block recorded no decision text.
+  FAKE_QUARTERDECK_CAPS="$caps" captain "$home" hold blank-rec --title "Blank rec" \
+    --reason "Pick one?" --repo sample --needs decision --option A --option B --recommend A >/dev/null \
+    || fail "hold blank-rec failed"
+  printf 'Resolution recorded by fm-captain-hold.\nResolution mode: reconciled\nReconciled by: firstmate\n\nReconciliation evidence:\n\n' > "$home/blank-body.txt"
+  tasks_in "$home" update blank-rec --body-file "$home/blank-body.txt" >/dev/null || fail "update blank-rec failed"
+  tasks_in "$home" "done" blank-rec >/dev/null || fail "done blank-rec failed"
+  : > "$home/page.log"
+  FAKE_QUARTERDECK_CAPS="$caps" quarterdeck "$home" sync || fail "sync blank-rec failed"
+  assert_not_contains "$(cat "$home/page.log")" "--decision" "sync fabricated a --decision when none was recorded"
+  item=$(page_item "$home" "fm:testhome:blank-rec:1:$STAMP")
+  assert_equals "closed" "$(jq -r '.status' <<<"$item")" "blank-rec was not closed"
+  assert_equals "" "$(jq -r '.closedDecision // ""' <<<"$item")" "blank-rec got a fabricated closedDecision"
+
+  pass "every close path sends recorded --decision when supported, omits when unsupported or unrecorded, and refuses supervisor settle without one"
+}
+
+test_overrule_reopen_restores_captain_call_and_wakes_owner() {
+  local home ev key show item read_out result_file caps="wait response result-text resolve-reason resolve-decision"
+  home=$(page_home overrule-reopen)
+  ev="$home/evidence.txt"
+  printf 'Deferred deploy until Monday because nightly checks were noisy.\n' > "$ev"
+
+  FAKE_QUARTERDECK_CAPS="$caps" captain "$home" hold deploy-win --title "Deploy window" \
+    --reason "Should we deploy tonight?" --repo sample --needs decision \
+    --option "Deploy tonight => ships fix today" --option "Wait until Monday => avoids weekend risk" \
+    --recommend "Wait until Monday" >/dev/null || fail "hold deploy-win failed"
+  key="fm:testhome:deploy-win:1:$STAMP"
+
+  # Supervisor closes it with a recorded decision; local .rec is deleted.
+  FAKE_QUARTERDECK_CAPS="$caps" captain "$home" reconcile close deploy-win --evidence-file "$ev" --by firstmate >/dev/null \
+    || fail "reconcile close deploy-win failed"
+  [ ! -e "$home/state/quarterdeck/items/deploy-win.1.$STAMP.rec" ] || fail "retire left local .rec behind"
+  item=$(page_item "$home" "$key")
+  assert_equals "closed" "$(jq -r '.status' <<<"$item")" "deploy-win was not closed on page"
+  assert_equals "Deferred deploy until Monday because nightly checks were noisy." "$(jq -r '.closedDecision // ""' <<<"$item")" \
+    "closed card did not keep decision: $item"
+
+  # Captain clicks Overrule with his words.
+  FAKE_QUARTERDECK_NOW="2026-01-02T05:00:00Z" FAKE_QUARTERDECK_CAPS="$caps" \
+    page_cli "$home" reopen "$key" "Deploy tonight anyway; the failing test is flaky."
+  arm_listener "$home"
+  FAKE_QUARTERDECK_CAPS="$caps" run_listener_once "$home" quarterdeck-testhome >/dev/null
+
+  # 1. Backlog call is restored with the captain's words recorded as his and original options intact.
+  show=$(tasks_in "$home" show deploy-win --full)
+  assert_contains "$show" "state: queued" "overrule did not reopen the closed task: $show"
+  assert_contains "$show" "hold_kind: captain" "overrule did not restore captain hold: $show"
+  assert_contains "$show" "Captain overruled supervisor close" "overrule did not attribute words to captain: $show"
+  assert_contains "$show" "Deploy tonight anyway; the failing test is flaky." "overrule did not record captain words: $show"
+  assert_contains "$show" 'Captain hold options: [\"Deploy tonight\",\"Wait until Monday\"]' "overrule lost options: $show"
+  assert_contains "$show" "Recommendation: Wait until Monday" "overrule lost recommendation: $show"
+
+  # 2. Quarterdeck reopened card is updated in place (no duplicate card), acknowledged, and has a result line.
+  assert_equals "1" "$(jq 'length' "$home/page.json")" "overrule minted a duplicate card: $(cat "$home/page.json")"
+  item=$(page_item "$home" "$key")
+  assert_equals "open" "$(jq -r '.status' <<<"$item")" "reopened card did not stay open: $item"
+  assert_equals "true" "$(jq -r '.reopenedAcknowledged' <<<"$item")" "reopen was not acknowledged: $item"
+  assert_equals "2026-01-02T05:00:00Z" "$(jq -r '.ackedResponse // ""' <<<"$item")" "reopen ack missed responseId: $item"
+  assert_contains "$(jq -r '.result // ""' <<<"$item")" "reopened with your words" "reopen result line missing: $item"
+  assert_contains "$(jq -r '.body // ""' <<<"$item")" "Deploy tonight anyway; the failing test is flaky." \
+    "reopened card body did not include captain words: $item"
+
+  # 3. Owner was woken and `read` explains to act on the captain's words and ask again only if unsettled.
+  assert_contains "$(cat "$home/state/.wake-queue")" "procevent quarterdeck quarterdeck-testhome" \
+    "overrule did not wake the owner: $(cat "$home/state/.wake-queue")"
+  result_file=$(find "$home/state" -type f -name '*.result' -exec grep -l 'Deploy tonight anyway' {} + | head -n 1)
+  [ -n "$result_file" ] || fail "no captured procevent result file for reopen"
+  read_out=$(page_env "$home" env PATH="$home/fakebin:$PATH" FM_HOME="$home" \
+    "$ROOT/bin/fm-procevent-quarterdeck.sh" read "$result_file") || fail "read failed"
+  assert_contains "$read_out" "reopen" "read output did not identify reopen: $read_out"
+  assert_contains "$read_out" "ask again only when they do not settle it" "read output missing guidance: $read_out"
+  assert_contains "$read_out" "Deploy tonight anyway; the failing test is flaky." "read output missing captain words: $read_out"
+
+  # 4. Settling the reopened call as the captain closes THAT exact card under captain (never the overruled supervisor close).
+  local ans="$home/overrule-ans.txt"
+  printf 'Deploy tonight anyway; the failing test is flaky.\n' > "$ans"
+  FAKE_QUARTERDECK_CAPS="$caps" captain "$home" answer deploy-win --decision-file "$ans" --source "Quarterdeck overrule" >/dev/null \
+    || fail "answering reopened task failed"
+  item=$(page_item "$home" "$key")
+  assert_equals "closed" "$(jq -r '.status' <<<"$item")" "answering reopened task did not close reopened card: $item"
+  assert_equals "captain" "$(jq -r '.closedBy' <<<"$item")" "answering reopened task credited old supervisor instead of captain: $item"
+  assert_equals "Deploy tonight anyway; the failing test is flaky." "$(jq -r '.closedDecision // ""' <<<"$item")" \
+    "answering reopened task did not record captain decision: $item"
+
+  # 5. Reopen delivered via wait event (not list) also works when .rec is absent.
+  FAKE_QUARTERDECK_CAPS="$caps" captain "$home" hold wait-overrule --title "Wait overrule" \
+    --reason "Pick X or Y?" --repo sample --needs decision --option X --option Y --recommend X >/dev/null \
+    || fail "hold wait-overrule failed"
+  FAKE_QUARTERDECK_CAPS="$caps" captain "$home" reconcile close wait-overrule --evidence-file "$ev" --by firstmate >/dev/null \
+    || fail "reconcile wait-overrule failed"
+  key="fm:testhome:wait-overrule:1:$STAMP"
+  FAKE_QUARTERDECK_NOW="2026-01-02T06:00:00Z" FAKE_QUARTERDECK_CAPS="$caps" \
+    page_cli "$home" reopen "$key" "Use Y instead."
+  rm -f "$home/once.done"
+  FAKE_QUARTERDECK_ARRIVES_IN_WAIT=1 FAKE_QUARTERDECK_CAPS="$caps" \
+    run_listener_once "$home" quarterdeck-testhome >/dev/null
+  show=$(tasks_in "$home" show wait-overrule --full)
+  assert_contains "$show" "hold_kind: captain" "wait-delivered reopen did not restore hold: $show"
+  assert_contains "$show" "Use Y instead." "wait-delivered reopen did not record captain words: $show"
+
+  # 6. Closed secondmate home tells main home on Overrule instead of waking itself.
+  local parent closed main_notes
+  closed=$(page_home overrule-closed)
+  parent=$(close_home "$closed")
+  FAKE_QUARTERDECK_CAPS="$caps" captain "$closed" hold sm-overrule --title "Secondmate question" \
+    --reason "Ship patch?" --repo sample --needs decision --option Yes --option No --recommend Yes >/dev/null \
+    || fail "hold sm-overrule failed"
+  FAKE_QUARTERDECK_CAPS="$caps" captain "$closed" reconcile close sm-overrule --evidence-file "$ev" --by mate >/dev/null \
+    || fail "reconcile sm-overrule failed"
+  key="fm:testhome:sm-overrule:1:$STAMP"
+  rm -f -- "$closed/state/.wake-queue"
+  FAKE_QUARTERDECK_NOW="2026-01-02T07:00:00Z" FAKE_QUARTERDECK_CAPS="$caps" \
+    page_cli "$closed" reopen "$key" "Please ship it now."
+  arm_listener "$closed"
+  FAKE_QUARTERDECK_CAPS="$caps" run_listener_once "$closed" quarterdeck-testhome >/dev/null
+  show=$(tasks_in "$closed" show sm-overrule --full)
+  assert_contains "$show" "hold_kind: captain" "closed secondmate overrule did not restore hold: $show"
+  assert_contains "$show" "Please ship it now." "closed secondmate overrule did not record words: $show"
+  [ ! -s "$closed/state/.wake-queue" ] || fail "closed secondmate was woken on overrule: $(cat "$closed/state/.wake-queue")"
+  main_notes=$(inbox_notes "$parent")
+  assert_contains "$main_notes" "Please ship it now." "closed secondmate overrule did not notify main home: $main_notes"
+
+  pass "Overrule (reopen) restores the captain call with his words, updates the reopened card in place, and wakes the owner"
+}
+
 test_retire_passes_reason_and_by_when_supported_and_falls_back_otherwise
 test_only_a_resolution_for_this_question_closes_its_card
 test_an_unapplied_answer_refuses_a_replacement
@@ -3492,4 +3758,6 @@ test_a_failed_settle_never_reuses_a_replaced_card
 test_settle_never_credits_an_older_card_to_the_captain
 test_failed_rehold_leaves_kept_card_open_with_no_record
 test_repeated_hold_question_change_records_replacement_and_identical_is_noop
+test_close_paths_send_decision_when_supported_and_omit_otherwise
+test_overrule_reopen_restores_captain_call_and_wakes_owner
 test_suite_wrote_nothing_outside_temp_quarterdeck_home

@@ -36,18 +36,20 @@
 #            FM_QUARTERDECK_POLL_SECONDS (default 10; legacy
 #            FM_ATTENTION_POLL_SECONDS also accepted) before the next round. It
 #            reports this home's own notices (`fm-news:` keys) and captain
-#            calls. A call is reported only when this home published that exact
-#            key and still records it; a notice has no such record. Either is
-#            reported only for an unacknowledged answer or re-check request, or
-#            a snooze date that differs from the one this
-#            home recorded. An answer or snooze that could not be applied is
+#            calls. A call is reported for an unacknowledged answer, re-check
+#            request, or snooze only when this home published that exact key
+#            and still records it, and for an unacknowledged `reopen` (Overrule
+#            of a supervisor-closed card) even after retirement removed the
+#            local record; a notice has no such record. An answer or snooze that
+#            could not be applied is
 #            reported again after FM_QUARTERDECK_RETRY_SECONDS (default 1800;
 #            legacy FM_ATTENTION_RETRY_SECONDS also accepted), or at once when
 #            the captain changes it. Each printed item carries its key, task,
-#            occurrence, trigger (answer or snooze), close mode, answer text,
-#            structured answer action, and snooze date, so the capture is
-#            self-contained. A notice carries its notice id, title, and body
-#            instead of a task and occurrence, so the intakes below skip it.
+#            occurrence, trigger (answer, snooze, or reopen), close mode,
+#            answer text, structured answer action, and snooze date, so the
+#            capture is self-contained. A notice carries its notice id, title,
+#            and body instead of a task and occurrence, so the intakes below
+#            skip it.
 # answers    Keyed answers for bin/fm-captain-hold.sh's one intake: a plain
 #            answer (an option, typed text, or Done) with the recorded close
 #            mode; the Backlog, Do it now, and Next answers as a release whose
@@ -96,7 +98,12 @@
 #            this home does not know, or one with no text, records nothing: the
 #            call stays held, the result line says so, and it is not retried
 #            until the captain answers again. A snooze
-#            moves only the hold date, through `fm-captain-hold.sh defer`. An
+#            moves only the hold date, through `fm-captain-hold.sh defer`. A
+#            `reopen` trigger (captain overruled a supervisor close) restores
+#            the captain call on that task through `fm-captain-hold.sh reopen`
+#            with the captain's words recorded as his, acknowledges the reopen,
+#            records a result line, and wakes the owner (or tells the main home
+#            when this home is closed). An
 #            item whose task now carries a newer captain call is never applied,
 #            here or through `answers` and `reconciles`. Each outcome writes
 #            one result line onto the item through `fm-quarterdeck.sh result`:
@@ -217,6 +224,7 @@ poll_entries() {  # <page-json>
     + (if $is_event and $e.responseId != null then {_eventResponseId: $e.responseId, responseId: $e.responseId} else {} end)
     + (if $e.answer != null then {answer: $e.answer}
        elif $e.trigger == "recheck" and $e.text != null then {answer: $e.text}
+       elif $e.trigger == "reopen" and $e.text != null then {answer: $e.text, reopenedText: $e.text}
        else {} end)
     + (if $e.action != null then {answerAction: $e.action} else {} end)
     + (if $e.answeredAt != null then {answeredAt: $e.answeredAt}
@@ -228,6 +236,7 @@ poll_entries() {  # <page-json>
     + (if $e.snoozedAt != null then {snoozedAt: $e.snoozedAt} else {} end)
     + (if $e.text != null then {recheckText: $e.text} else {} end)
     + (if $e.recheckRequestedAt != null then {recheckRequestedAt: $e.recheckRequestedAt} else {} end)
+    + (if $e.reopenedAt != null then {reopenedAt: $e.reopenedAt} else {} end)
     | select(.status != "closed")
   ' <<<"$1" 2>/dev/null
 }
@@ -290,45 +299,20 @@ poll_triggers() {  # <page-json> <home-id>
     fm_quarterdeck_parse_key "$key" || continue
     [ "$FM_QUARTERDECK_KEY_HOME" = "$home_id" ] || continue
     file=$(fm_quarterdeck_rec_path "$STATE" "$key")
-    [ -f "$file" ] || continue
     event_trigger=$(jq -r '._eventTrigger // empty' <<<"$item")
     status=$(jq -r '.status // empty' <<<"$item")
     trigger=''
     is_recheck=0
-    case "$event_trigger" in
-      answer)
-        answered_at=$(jq -r '.answeredAt // ""' <<<"$item")
-        if [ "$(jq -r '.acknowledged // false' <<<"$item")" != true ]; then
-          trigger=answer
-        elif [ -n "$answered_at" ] && [ "$(fm_quarterdeck_rec_get "$file" deferred)" = "$answered_at" ] \
-          && [ $((now - $(deferred_since "$file" deferred_at))) -ge "$retry" ]; then
-          trigger=answer
-        fi
-        ;;
-      recheck)
-        recheck_at=$(jq -r '.answeredAt // .recheckRequestedAt // ""' <<<"$item")
-        if [ "$(jq -r '.recheckAcknowledged // false' <<<"$item")" != true ]; then
-          trigger=answer
-          is_recheck=1
-        elif [ -n "$recheck_at" ] && [ "$(fm_quarterdeck_rec_get "$file" deferred)" = "$recheck_at" ] \
-          && [ $((now - $(deferred_since "$file" deferred_at))) -ge "$retry" ]; then
-          trigger=answer
-          is_recheck=1
-        fi
-        ;;
-      snooze)
-        if jq -e '(.snoozedUntil | type) == "string" and (.snoozedUntil | length) > 0' <<<"$item" >/dev/null; then
-          snoozed=$(jq -r '.snoozedUntil' <<<"$item")
-          snoozed=${snoozed%%T*}
-          rec_snoozed=$(fm_quarterdeck_rec_get "$file" snoozed)
-          [ "$snoozed" = "$rec_snoozed" ] \
-            || { [ "$(fm_quarterdeck_rec_get "$file" snooze_deferred)" = "$snoozed" ] \
-              && [ $((now - $(deferred_since "$file" snooze_deferred_at))) -lt "$retry" ]; } \
-            || trigger=snooze
-        fi
-        ;;
-      '')
-        if [ "$status" = answered ]; then
+    if [ "$event_trigger" = reopen ] \
+      || { [ -z "$event_trigger" ] && [ "$status" = open ] \
+        && jq -e '(.reopenedAt | type) == "string" and (.reopenedAt | length) > 0 and (.reopenedAcknowledged // false) != true' <<<"$item" >/dev/null; }; then
+      if [ "$(jq -r '.reopenedAcknowledged // false' <<<"$item")" != true ]; then
+        trigger=reopen
+      fi
+    else
+      [ -f "$file" ] || continue
+      case "$event_trigger" in
+        answer)
           answered_at=$(jq -r '.answeredAt // ""' <<<"$item")
           if [ "$(jq -r '.acknowledged // false' <<<"$item")" != true ]; then
             trigger=answer
@@ -336,30 +320,63 @@ poll_triggers() {  # <page-json> <home-id>
             && [ $((now - $(deferred_since "$file" deferred_at))) -ge "$retry" ]; then
             trigger=answer
           fi
-        fi
-        if [ -z "$trigger" ] && jq -e '(.recheckRequestedAt | type) == "string" and (.recheckRequestedAt | length) > 0' <<<"$item" >/dev/null; then
-          recheck_at=$(jq -r '.recheckRequestedAt' <<<"$item")
+          ;;
+        recheck)
+          recheck_at=$(jq -r '.answeredAt // .recheckRequestedAt // ""' <<<"$item")
           if [ "$(jq -r '.recheckAcknowledged // false' <<<"$item")" != true ]; then
             trigger=answer
             is_recheck=1
-          elif [ "$(fm_quarterdeck_rec_get "$file" deferred)" = "$recheck_at" ] \
+          elif [ -n "$recheck_at" ] && [ "$(fm_quarterdeck_rec_get "$file" deferred)" = "$recheck_at" ] \
             && [ $((now - $(deferred_since "$file" deferred_at))) -ge "$retry" ]; then
             trigger=answer
             is_recheck=1
           fi
-        fi
-        if [ -z "$trigger" ] && jq -e '.snoozedBy != "session" and (.snoozedUntil | type) == "string" and (.snoozedUntil | length) > 0' <<<"$item" >/dev/null; then
-          snoozed=$(jq -r '.snoozedUntil' <<<"$item")
-          snoozed=${snoozed%%T*}
-          rec_snoozed=$(fm_quarterdeck_rec_get "$file" snoozed)
-          [ "$snoozed" = "$rec_snoozed" ] \
-            || { [ "$(fm_quarterdeck_rec_get "$file" snooze_deferred)" = "$snoozed" ] \
-              && [ $((now - $(deferred_since "$file" snooze_deferred_at))) -lt "$retry" ]; } \
-            || trigger=snooze
-        fi
-        ;;
-      *) continue ;;
-    esac
+          ;;
+        snooze)
+          if jq -e '(.snoozedUntil | type) == "string" and (.snoozedUntil | length) > 0' <<<"$item" >/dev/null; then
+            snoozed=$(jq -r '.snoozedUntil' <<<"$item")
+            snoozed=${snoozed%%T*}
+            rec_snoozed=$(fm_quarterdeck_rec_get "$file" snoozed)
+            [ "$snoozed" = "$rec_snoozed" ] \
+              || { [ "$(fm_quarterdeck_rec_get "$file" snooze_deferred)" = "$snoozed" ] \
+                && [ $((now - $(deferred_since "$file" snooze_deferred_at))) -lt "$retry" ]; } \
+              || trigger=snooze
+          fi
+          ;;
+        '')
+          if [ "$status" = answered ]; then
+            answered_at=$(jq -r '.answeredAt // ""' <<<"$item")
+            if [ "$(jq -r '.acknowledged // false' <<<"$item")" != true ]; then
+              trigger=answer
+            elif [ -n "$answered_at" ] && [ "$(fm_quarterdeck_rec_get "$file" deferred)" = "$answered_at" ] \
+              && [ $((now - $(deferred_since "$file" deferred_at))) -ge "$retry" ]; then
+              trigger=answer
+            fi
+          fi
+          if [ -z "$trigger" ] && jq -e '(.recheckRequestedAt | type) == "string" and (.recheckRequestedAt | length) > 0' <<<"$item" >/dev/null; then
+            recheck_at=$(jq -r '.recheckRequestedAt' <<<"$item")
+            if [ "$(jq -r '.recheckAcknowledged // false' <<<"$item")" != true ]; then
+              trigger=answer
+              is_recheck=1
+            elif [ "$(fm_quarterdeck_rec_get "$file" deferred)" = "$recheck_at" ] \
+              && [ $((now - $(deferred_since "$file" deferred_at))) -ge "$retry" ]; then
+              trigger=answer
+              is_recheck=1
+            fi
+          fi
+          if [ -z "$trigger" ] && jq -e '.snoozedBy != "session" and (.snoozedUntil | type) == "string" and (.snoozedUntil | length) > 0' <<<"$item" >/dev/null; then
+            snoozed=$(jq -r '.snoozedUntil' <<<"$item")
+            snoozed=${snoozed%%T*}
+            rec_snoozed=$(fm_quarterdeck_rec_get "$file" snoozed)
+            [ "$snoozed" = "$rec_snoozed" ] \
+              || { [ "$(fm_quarterdeck_rec_get "$file" snooze_deferred)" = "$snoozed" ] \
+                && [ $((now - $(deferred_since "$file" snooze_deferred_at))) -lt "$retry" ]; } \
+              || trigger=snooze
+          fi
+          ;;
+        *) continue ;;
+      esac
+    fi
     [ -n "$trigger" ] || continue
     jq -c --arg task "$FM_QUARTERDECK_KEY_TASK" --arg occ "$FM_QUARTERDECK_KEY_OCCURRENCE" \
       --arg trigger "$trigger" --arg mode "$(fm_quarterdeck_rec_get "$file" mode)" \
@@ -367,16 +384,19 @@ poll_triggers() {  # <page-json> <home-id>
       {key, task:$task, title:(.title // ""), occurrence:($occ | tonumber), trigger:$trigger,
        mode:(if $mode == "release" then "release" else "done" end),
        answer:(if $trigger == "snooze" then ""
+               elif $trigger == "reopen" then (.reopenedText // .answer // .text // "")
                elif $recheck == 1 then (.answer // .recheckText // .text // "")
                else (.answer // "") end),
-       action:(if $trigger == "snooze" then ""
+       action:(if $trigger == "snooze" or $trigger == "reopen" then ""
                elif $recheck == 1 then "recheck"
                else (.answerAction // .action // "") end),
        answeredAt:(if $trigger == "snooze" then ""
+                   elif $trigger == "reopen" then (.reopenedAt // "")
                    elif $recheck == 1 then (.answeredAt // .recheckRequestedAt // "")
                    else (.answeredAt // "") end),
        snoozedUntil:(if $trigger == "snooze" then ((.snoozedUntil // "") | sub("T.*$"; "")) else "" end),
-       responseId:(if $recheck == 1 then ((._eventResponseId // .recheckRequestedAt // .responseId // .response.id // "") | tostring)
+       responseId:(if $trigger == "reopen" then ((._eventResponseId // .reopenedAt // .responseId // .response.id // "") | tostring)
+                   elif $recheck == 1 then ((._eventResponseId // .recheckRequestedAt // .responseId // .response.id // "") | tostring)
                    elif $trigger == "snooze" then ((._eventResponseId // .snoozedAt // .responseId // .response.id // "") | tostring)
                    else ((._eventResponseId // .responseId // .response.id // .answeredAt // "") | tostring) end)}' <<<"$item"
   done < <(poll_entries "$json")
@@ -542,6 +562,7 @@ cmd_read() {
   printf 'items: %s\n' "$count"
   jq -r '.items[]? | (if .notice and .action == "needs-answer" then "- notice \(.notice) (converting notice to a held question): \(.trigger)"
       elif .notice then "- notice \(.notice) (handed over as an inbox note; act on that note, not on this summary): \(.trigger)"
+      elif .trigger == "reopen" then "- task \(.task) (occurrence \(.occurrence)): reopen (captain overruled supervisor close; act on the captain\u0027s words and ask again only when they do not settle it)"
       else "- task \(.task) (occurrence \(.occurrence)): \(.trigger)" end)
     + (if .action != "" then ", action \(.action)" else "" end)
     + (if .snoozedUntil != "" and .trigger == "snooze" then ", until \(.snoozedUntil)" else "" end)
@@ -795,7 +816,7 @@ apply_answer() {  # <source-id> <sequence> <item-json>
             >/dev/null || die "cannot queue the priority notice for $task"
         fi
         record_result "$key" "released, but its queue priority could not be set ($(refusal_reason "$err")); firstmate will set it"
-        home_env "$SCRIPT_DIR/fm-quarterdeck.sh" settle "$task" "$occ" --reason "captain released on Quarterdeck (priority pending)" --by captain >/dev/null 2>&1 || true
+        home_env "$SCRIPT_DIR/fm-quarterdeck.sh" settle "$task" "$occ" --reason "captain released on Quarterdeck (priority pending)" --by captain --decision "$answer" >/dev/null 2>&1 || true
         return 0
       fi
       ! answer_needs_work "$action" "$answer" \
@@ -810,7 +831,7 @@ apply_answer() {  # <source-id> <sequence> <item-json>
         *) done_line='closed; your answer is recorded' ;;
       esac
       record_result "$key" "$done_line"
-      home_env "$SCRIPT_DIR/fm-quarterdeck.sh" settle "$task" "$occ" --reason "$done_line" --by captain >/dev/null 2>&1 || true
+      home_env "$SCRIPT_DIR/fm-quarterdeck.sh" settle "$task" "$occ" --reason "$done_line" --by captain --decision "$answer" >/dev/null 2>&1 || true
       ;;
     *)
       reason=${outcome#*: }
@@ -839,7 +860,7 @@ apply_someday() {  # <item-json>
   if err=$(home_env "$SCRIPT_DIR/fm-captain-hold.sh" park "$task" --decision-file "$tmp" --source "Quarterdeck" 2>&1 >/dev/null); then
     set_deferral "$key" deferred '' '' || true
     record_result "$key" "parked; it stays in the backlog and is not asked again"
-    home_env "$SCRIPT_DIR/fm-quarterdeck.sh" settle "$task" "$occ" --reason "parked by captain on Quarterdeck" --by captain >/dev/null 2>&1 || true
+    home_env "$SCRIPT_DIR/fm-quarterdeck.sh" settle "$task" "$occ" --reason "parked by captain on Quarterdeck" --by captain --decision "${answer:-$SOMEDAY_ANSWER}" >/dev/null 2>&1 || true
   else
     record_failure "$item" "$(refusal_reason "$err")"
   fi
@@ -1029,6 +1050,42 @@ apply_notice() {  # <item-json>
   printf 'fm-procevent-quarterdeck: the reply on %s was not handed over, acknowledged, and closed; it will be retried\n' "$key" >&2
 }
 
+apply_reopen() {  # <item-json>
+  local item=$1 task key title words tmp err rc=0 stamp hold_set=''
+  local -a args=()
+  task=$(jq -r '.task' <<<"$item")
+  key=$(jq -r '.key' <<<"$item")
+  title=$(jq -r '.title // ""' <<<"$item")
+  words=$(jq -r '.answer // ""' <<<"$item")
+  [ -n "$(printf '%s' "$words" | tr -d '[:space:]')" ] \
+    || words='The captain asked to reopen this question.'
+  if fm_quarterdeck_parse_key "$key"; then
+    stamp=$FM_QUARTERDECK_KEY_STAMP
+    if [ "${#stamp}" -eq 14 ]; then
+      hold_set="${stamp:0:4}-${stamp:4:2}-${stamp:6:2}T${stamp:8:2}:${stamp:10:2}:${stamp:12:2}Z"
+    fi
+  fi
+  tmp=$(umask 077; mktemp "${TMPDIR:-/tmp}/fm-quarterdeck-reopen.XXXXXX") || return 1
+  printf '%s\n' "$words" > "$tmp"
+  args=(reopen "$task" --words-file "$tmp" --source "Quarterdeck overrule" --quarterdeck-key "$key")
+  [ -z "$hold_set" ] || args+=(--hold-set "$hold_set")
+  [ -z "$title" ] || args+=(--reason "$title")
+  err=$(home_env "$SCRIPT_DIR/fm-captain-hold.sh" "${args[@]}" 2>&1 >/dev/null) || rc=$?
+  rm -f -- "$tmp"
+  if [ "$rc" -eq 0 ]; then
+    page_ack "$key" || true
+    tell_main "$item" "The captain overruled a supervisor close on Quarterdeck and reopened this question. Act on the captain's words; ask again only when they do not settle it. The captain's words: $(one_line "$words")"
+    record_result "$key" "reopened with your words; owner woken to act on them"
+    return 0
+  fi
+  if [ "$rc" -eq 124 ]; then
+    return 1
+  fi
+  page_ack "$key" || true
+  tell_main "$item" "The captain overruled a supervisor close on Quarterdeck, but the item could not be restored ($(refusal_reason "$err")). The captain's words: $(one_line "$words")"
+  record_result "$key" "not applied: $(refusal_reason "$err")"
+}
+
 cmd_autohandle() {
   local sid=${1:-} seq=${2:-} result=${3:-} item trigger action key rc
   [ "$#" -eq 3 ] || usage
@@ -1043,6 +1100,10 @@ cmd_autohandle() {
       continue
     fi
     fm_quarterdeck_slug_valid "$(jq -r '.task' <<<"$item")" || continue
+    if [ "$trigger" = reopen ]; then
+      apply_reopen "$item" || die "the reopen on $key could not be applied; will retry"
+      continue
+    fi
     mark_received "$item"
     rc=0
     superseded "$key" || rc=$?

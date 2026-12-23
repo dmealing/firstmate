@@ -55,10 +55,10 @@
 #       the unattended dispatcher, else the second mate identity in
 #       <home>/.fm-secondmate-home, else `firstmate`.
 #
-#   fm_quarterdeck_resolve <cli> <seconds> <key> [<reason>] [<by>]
-#       Runs `<cli> resolve <key>`, adding `--reason` and `--by` only when
-#       `resolve --help` declares them, probed once per process. The caller
-#       must have sourced bin/fm-timeout-lib.sh.
+#   fm_quarterdeck_resolve <cli> <seconds> <key> [<reason>] [<by>] [<decision>]
+#       Runs `<cli> resolve <key>`, adding `--reason`, `--by`, and `--decision`
+#       only when `resolve --help` declares them, probed once per process. The
+#       caller must have sourced bin/fm-timeout-lib.sh.
 #
 #   fm_quarterdeck_generation <record-json>
 #       Prints `<occurrence>:<stamp>` for one fleet-snapshot backlog record: the
@@ -228,8 +228,8 @@ fm_quarterdeck_actor() {  # <home>
 FM_QUARTERDECK_RESOLVE_HELP_PROBED=0
 FM_QUARTERDECK_RESOLVE_HELP=''
 
-fm_quarterdeck_resolve() {  # <cli> <seconds> <key> [<reason>] [<by>]
-  local cli=$1 seconds=$2 reason=${4:-} by=${5:-}
+fm_quarterdeck_resolve() {  # <cli> <seconds> <key> [<reason>] [<by>] [<decision>]
+  local cli=$1 seconds=$2 reason=${4:-} by=${5:-} decision=${6:-}
   local -a args=(resolve "$3")
   if [ "$FM_QUARTERDECK_RESOLVE_HELP_PROBED" = 0 ]; then
     FM_QUARTERDECK_RESOLVE_HELP_PROBED=1
@@ -241,6 +241,9 @@ fm_quarterdeck_resolve() {  # <cli> <seconds> <key> [<reason>] [<by>]
   esac
   case "$FM_QUARTERDECK_RESOLVE_HELP" in
     *'--by'*) [ -z "$by" ] || args+=(--by "$(printf '%s' "$by" | tr '\t\r\n' '   ' | cut -c1-128)") ;;
+  esac
+  case "$FM_QUARTERDECK_RESOLVE_HELP" in
+    *'--decision'*) [ -z "$decision" ] || args+=(--decision "$(printf '%s' "$decision" | tr '\t\r\n' '   ' | cut -c1-300)") ;;
   esac
   fm_run_timed "$seconds" "$cli" "${args[@]}" >/dev/null 2>&1
 }
@@ -325,11 +328,12 @@ fm_quarterdeck_generation() {  # <record-json>
 }
 
 fm_quarterdeck_call_generation() {  # <state> <record-json>
-  local generation task stamp file name occ best=''
+  local generation task stamp cur_occ file name occ rec_occ best='' best_file='' eff_occ
   generation=$(fm_quarterdeck_generation "$2") || return 1
+  cur_occ=${generation%%:*}
   stamp=${generation#*:}
+  task=$(jq -r '.id // empty' <<<"$2")
   if [ "$stamp" != 0 ]; then
-    task=$(jq -r '.id // empty' <<<"$2")
     for file in "$(fm_quarterdeck_items_dir "$1")/$task".*."$stamp".rec "$1/attention/items/$task".*."$stamp".rec; do
       [ -e "$file" ] || continue
       name=${file##*/}
@@ -337,14 +341,35 @@ fm_quarterdeck_call_generation() {  # <state> <record-json>
       occ=${name##*.}
       [ "${name%.*}" = "$task" ] || continue
       case "$occ" in ''|*[!0-9]*) continue ;; esac
-      if [ -z "$best" ] || [ "$occ" -gt "$best" ]; then best=$occ; fi
+      if [ -z "$best" ] || [ "$occ" -gt "$best" ]; then
+        best=$occ
+        best_file=$file
+      fi
+    done
+  else
+    for file in "$(fm_quarterdeck_items_dir "$1")/$task".*.0.rec "$1/attention/items/$task".*.0.rec; do
+      [ -e "$file" ] || continue
+      name=${file##*/}
+      name=${name%.0.rec}
+      occ=${name##*.}
+      [ "${name%.*}" = "$task" ] || continue
+      case "$occ" in ''|*[!0-9]*) continue ;; esac
+      rec_occ=$(fm_quarterdeck_rec_get "$file" occurrence)
+      if [ "$rec_occ" = "$cur_occ" ] && { [ -z "$best" ] || [ "$occ" -gt "$best" ]; }; then
+        best=$occ
+        best_file=$file
+      fi
     done
   fi
-  if [ -n "$best" ] && ! fm_quarterdeck_replaced "$2" "$best"; then
-    printf '%s:%s\n' "$best" "$stamp"
-  else
-    printf '%s\n' "$generation"
+  if [ -n "$best" ]; then
+    eff_occ=$(fm_quarterdeck_rec_get "$best_file" occurrence)
+    [ -n "$eff_occ" ] || eff_occ=$best
+    if ! fm_quarterdeck_replaced "$2" "$eff_occ"; then
+      printf '%s:%s\n' "$best" "$stamp"
+      return 0
+    fi
   fi
+  printf '%s\n' "$generation"
 }
 
 fm_quarterdeck_replaced() {  # <record-json> <occurrence>
@@ -456,7 +481,7 @@ fm_quarterdeck_legacy_source_id() {  # <home-id>
 fm_quarterdeck_items_dir() { printf '%s/quarterdeck/items\n' "$1"; }
 
 fm_quarterdeck_card_open() {  # <state> <task-id> [<occurrence>]
-  local f name stamp occ
+  local f name stamp occ rec_occ
   for f in "$(fm_quarterdeck_items_dir "$1")/$2".*.*.rec "$1/attention/items/$2".*.*.rec; do
     [ -e "$f" ] || continue
     name=${f##*/}
@@ -466,7 +491,9 @@ fm_quarterdeck_card_open() {  # <state> <task-id> [<occurrence>]
     occ=${name##*.}
     [ "${name%.*}" = "$2" ] || continue
     case "$occ:$stamp" in *[!0-9:]*|:*|*:) continue ;; esac
-    [ -z "${3:-}" ] || [ "$occ" = "$3" ] || continue
+    rec_occ=$(fm_quarterdeck_rec_get "$f" occurrence)
+    [ -n "$rec_occ" ] || rec_occ=$occ
+    [ -z "${3:-}" ] || [ "$rec_occ" = "$3" ] || continue
     return 0
   done
   return 1

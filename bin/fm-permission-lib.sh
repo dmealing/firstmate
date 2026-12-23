@@ -114,7 +114,7 @@ fm_permission_page_close() {  # <request-json> <result> <status> <by>
       fm_permission_page "$cli" ack "$key" >/dev/null 2>&1
       [ "$do_result" = 1 ] && fm_permission_page "$cli" result "$key" "${text[@]}" >/dev/null 2>&1
     fi
-    if ! fm_quarterdeck_resolve "$cli" "${FM_PERMISSION_CLI_TIMEOUT:-20}" "$key" "$2" "$4"; then
+    if ! fm_quarterdeck_resolve "$cli" "${FM_PERMISSION_CLI_TIMEOUT:-20}" "$key" "$2" "$4" "$2"; then
       # An item the page no longer knows needs no closing.
       show=$(fm_permission_page "$cli" show "$key" --json 2>&1) && rc=1
       case "$show" in *"no item with key"*) ;; *) rc=1 ;; esac
