@@ -534,6 +534,29 @@ test_event_hints_follow_reconciled_current_state() {
   pass "snapshot event hints follow reconciled current state"
 }
 
+test_stall_record_is_published() {
+  local home fakebin out id
+  home=$(make_home stall-record)
+  fakebin=$(make_fakebin "$home")
+  for id in healthy watched stuck; do
+    fm_write_meta "$home/state/$id.meta" "window=firstmate:fm-$id" "worktree=$home/projects/none" \
+      "project=alpha" "harness=claude" "kind=ship" "mode=ship"
+  done
+  printf 'phase=watching\nreason=no-progress\nsince=100\nsample=\n' > "$home/state/watched.stall"
+  printf 'phase=stalled\nreason=no-progress\nsince=100\nrestarted_at=200\noutcome=no-progress-after-restart\nnotified=1\n' \
+    > "$home/state/stuck.stall"
+  out=$(PATH="$fakebin:$PATH" FM_HOME="$home" "$SNAPSHOT" --json)
+  printf '%s' "$out" | jq -e '
+    [.tasks[] | {(.id):.stall}] | add == {healthy:null,watched:null,
+      stuck:{phase:"stalled",reason:"no-progress",since:100,restarted_at:200,outcome:"no-progress-after-restart"}}
+  ' >/dev/null || fail "each task row must publish its stall record"
+  out=$(PATH="$fakebin:$PATH" FM_HOME="$home" "$SNAPSHOT" --secondmate-home-summary)
+  printf '%s' "$out" | jq -e '
+    [.endpoints[] | select(.stall != null) | [.id,.stall.phase]] == [["stuck","stalled"]]
+  ' >/dev/null || fail "the home summary must publish the stall record"
+  pass "snapshot and home summary publish each task's stall record"
+}
+
 test_scout_reports_include_teardown_reports() {
   local home out
   home=$(make_home teardown-reports)
@@ -1296,6 +1319,7 @@ fm_test_run \
   test_open_decision_clears_on_keyed_resolution \
   test_completed_scout_report_is_pointer_not_pending \
   test_parked_scout_decision_stays_pending \
+  test_stall_record_is_published \
   test_scout_reports_include_teardown_reports \
   test_backlog_tasks_axi_forms_and_overrides \
   test_view_renders_snapshot \

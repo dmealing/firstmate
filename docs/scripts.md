@@ -81,7 +81,7 @@ The shared no-mistakes gate lifecycle boundary is summarized in [architecture.md
 | `fm-turn-wait.sh`        | Declare what a turn waits on from the captain, and check it when the turn ends        |
 | `fm-turnend-guard.sh`    | Shared primary turn-end guard predicate so no turn ends blind (docs/turnend-guard.md) |
 | `fm-turnend-guard-grok.sh` | Grok Stop-hook adapter for the primary turn-end guard                              |
-| `fm-progress-sweep.sh`   | Read-only orphan predicate and `--clear` heartbeat auto-clear for paused/finished jobs with no live session and refused merged cleanups in a home with `config/progress-sweep` |
+| `fm-progress-sweep.sh`   | Read-only orphan predicate and `--clear` heartbeat auto-clear for paused/finished jobs with no live session and refused merged cleanups in a home with `config/progress-sweep`; `--recover` relaunches a stalled worker once in every home and records it as stalled if that fails |
 | `fm-kimi-turnend-hook.sh` | Surgically install or remove Kimi's guarded global crew turn-end hook                |
 | `fm-arm-pretool-check.sh` | Stable PreToolUse transport for the watcher-arm command policy (docs/arm-pretool-check.md) |
 | `fm-arm-command-policy.mjs` | Semantic owner of the watcher-arm PreToolUse policy (docs/arm-pretool-check.md)   |

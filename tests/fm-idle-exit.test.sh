@@ -642,6 +642,7 @@ test_worker_with_background_child_is_not_stopped() {
   assert_absent "$w/state/lane.idle-exit" "no record while the agent has a job running"
   run_idle "$w" exit lane && fail "a direct stop must refuse a worker with a background child"
   assert_not_contains "$(control_log "$w")" "lane exit" "a refused direct stop must not reach the lifecycle owner"
+  assert_contains "$(run_idle "$w" running lane)" "sleep" "running must name the background job"
   pass "worker: a background child under the agent keeps a long wait from stopping it"
 }
 
@@ -649,6 +650,7 @@ test_worker_without_child_is_stopped() {
   local w
   w=$(make_world no-child)
   long_wait "$w"
+  assert_equals "" "$(run_idle "$w" running lane)" "running must be empty for an agent with no child"
   run_idle "$w" tick
   assert_contains "$(control_log "$w")" "lane exit" "the same worker with no child is stopped"
   assert_present "$w/state/lane.idle-exit" "the stop leaves its record"
@@ -668,10 +670,12 @@ test_session_helper_under_the_agent_does_not_count() {
 }
 
 test_unreadable_or_unclassified_tree_is_not_stopped() {
-  local w stranger
+  local w stranger rc=0
   w=$(make_world unreadable-tree)
   long_wait "$w"
   rm -f "$w/panepid.lane"
+  run_idle "$w" running lane >/dev/null || rc=$?
+  assert_equals 2 "$rc" "running must exit 2 for an unreadable process tree"
   run_idle "$w" tick
   assert_not_contains "$(control_log "$w")" "lane exit" "an unreadable process tree must not stop the worker"
   assert_absent "$w/state/lane.idle-exit" "no record for an unreadable tree"

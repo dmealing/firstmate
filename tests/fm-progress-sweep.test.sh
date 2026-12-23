@@ -7,6 +7,9 @@
 # had died and a finished row nobody landed, with no blocker, hold, or wait.
 # It must raise a wake. A paused, a held, and a blocked row must each stay
 # silent.
+# The recovery cases cover the same script's --recover pass: a stalled worker is
+# relaunched once, recorded and reported when that fails, and a real wait or a
+# deliberate stop is left alone.
 # All hermetic over temp homes with a real markdown tasks-axi backlog, a fake
 # tmux that answers only which panes are alive, and a canned fm-crew-state.sh.
 # Subshells below deliberately scope their exports to one watcher or guard run.
@@ -1197,6 +1200,224 @@ test_heartbeat_clears_paused_jobs_silently_without_wake() {
   pass "heartbeat: clears dead-session paused work automatically with no wake or model call"
 }
 
+# --- stall recovery -----------------------------------------------------------
+
+# A home with no config/progress-sweep: recovery needs no switch. Its worker
+# <id> was last active two hours ago; fake relaunch and process-tree readers
+# answer FM_FAKE_RELAUNCH_RC and FM_FAKE_RUNNING_FILE.
+make_stall_home() {  # <name>
+  local home
+  home=$(MAKE_HOME_SWITCH=off make_home "$1")
+  cat > "$home/fakebin/fm-control.sh" <<'SH'
+#!/usr/bin/env bash
+printf '%s\n' "$*" >> "$FM_HOME/relaunches"
+[ -s "${4:-}" ] || exit 9
+[ -z "${FM_FAKE_RELAUNCH_RUN:-}" ] || eval "$FM_FAKE_RELAUNCH_RUN"
+exit "${FM_FAKE_RELAUNCH_RC:-0}"
+SH
+  cat > "$home/fakebin/fm-idle-exit.sh" <<'SH'
+#!/usr/bin/env bash
+[ "$1" = running ] || exit 2
+[ "${FM_FAKE_RUNNING_FILE:-}" != unreadable ] || exit 2
+[ -z "${FM_FAKE_RUNNING_FILE:-}" ] || cat "$FM_FAKE_RUNNING_FILE"
+SH
+  cat > "$home/fakebin/gh" <<'SH'
+#!/usr/bin/env bash
+[ "${FM_FAKE_CHECKS_RUNNING:-0}" != down ] || exit 1
+printf '%s\n' "${FM_FAKE_CHECKS_RUNNING:-0}"
+SH
+  chmod +x "$home/fakebin/fm-control.sh" "$home/fakebin/fm-idle-exit.sh" "$home/fakebin/gh"
+  mkdir -p "$home/user/.claude/projects"
+  printf '%s\n' "$home"
+}
+
+# A live Claude worker in pane <pane> whose worktree, transcript, and records
+# are all two hours old.
+add_quiet_worker() {  # <home> <id> <pane> <status-line> [meta kv...]
+  local home=$1 id=$2 pane=$3 line=$4 wt slug
+  shift 4
+  wt="$home/wts/$id"
+  slug=$(printf '%s' "$wt" | LC_ALL=C tr -c 'A-Za-z0-9' '-')
+  mkdir -p "$wt" "$home/user/.claude/projects/$slug"
+  printf 'x\n' > "$wt/file"
+  printf '{}\n' > "$home/user/.claude/projects/$slug/s.jsonl"
+  fm_touch_epoch "$OLD" "$wt/file"
+  fm_touch_epoch "$OLD" "$home/user/.claude/projects/$slug/s.jsonl"
+  add_inflight "$home" "$id" "$pane" "$line" harness=claude "worktree=$wt" "$@"
+}
+
+recover() {  # <home> [env...]
+  local home=$1
+  shift
+  env -u CLAUDE_CONFIG_DIR PATH="$home/fakebin:$PATH" HOME="$home/user" FM_HOME="$home" \
+    FM_STATE_OVERRIDE="$home/state" FM_CREW_STATE_BIN="$home/fakebin/fm-crew-state.sh" \
+    FM_STALL_CONTROL_BIN="$home/fakebin/fm-control.sh" \
+    FM_STALL_IDLE_EXIT_BIN="$home/fakebin/fm-idle-exit.sh" "$@" "$SWEEP" --recover \
+    || fail "recovery pass failed"
+}
+
+recover_twice() { recover "$@"; recover "$@"; }
+
+stall_field() {  # <home> <id> <key>
+  sed -n "s/^$3=//p" "$1/state/$2.stall" 2>/dev/null
+}
+
+relaunch_count() { [ -f "$1/relaunches" ] || { echo 0; return; }; grep -c . "$1/relaunches"; }
+
+# Age the records a relaunch left behind, as if the time had passed.
+age_restart() {  # <home> <id>
+  age_anchors "$1" "$2"
+  fm_touch_epoch "$(( $(date +%s) - 5400 ))" "$1/state/$2.stall"
+}
+
+test_recover_restarts_a_gone_session_once_then_records_stalled() {
+  local home out
+  home=$(make_stall_home stall-gone)
+  add_quiet_worker "$home" gone %91 "working [at=$OLD]: building"
+  recover "$home"
+  assert_equals watching "$(stall_field "$home" gone phase)" "one sighting must not restart"
+  assert_equals 0 "$(relaunch_count "$home")" "one sighting must not restart"
+  recover "$home"
+  assert_equals 1 "$(relaunch_count "$home")" "a second sighting must restart once"
+  assert_contains "$(cat "$home/relaunches")" "gone relaunch --note-file" "the restart must use the control relaunch with a note"
+  assert_equals restarted "$(stall_field "$home" gone phase)" "a successful restart must be recorded"
+  assert_equals session-gone "$(stall_field "$home" gone reason)" "the reason must be recorded"
+  age_restart "$home" gone
+  recover_twice "$home"
+  assert_equals 1 "$(relaunch_count "$home")" "a second stall must not restart again"
+  assert_equals stalled "$(stall_field "$home" gone phase)" "a second stall must be recorded"
+  assert_equals no-progress-after-restart "$(stall_field "$home" gone outcome)" "the outcome must be recorded"
+  assert_equals "$OLD" "$(stall_field "$home" gone since)" "since must keep the original stall time"
+  [ -n "$(stall_field "$home" gone restarted_at)" ] || fail "the restart time must be recorded"
+
+  out=$(recover_tick "$home")
+  assert_contains "$out" "check: stalled gone: session-gone" "a new stall must notify"
+  assert_grep "stalled:gone" "$home/state/.wake-queue" "a new stall must queue a wake"
+  out=$(recover_tick "$home")
+  assert_equals "" "$out" "a stall must notify only once"
+  printf 'working [at=%s]: moving\n' "$(date +%s)" >> "$home/state/gone.status"
+  fm_touch_epoch "$(( $(date +%s) + 2 ))" "$home/state/gone.status"
+  recover "$home"
+  assert_absent "$home/state/gone.stall" "new progress must clear the record"
+  pass "recover: a gone session is restarted once, then recorded stalled with one notice, and cleared by progress"
+}
+
+# The tick, with its detached pass run in the foreground.
+recover_tick() {  # <home>
+  local home=$1
+  env PATH="$home/fakebin:$PATH" HOME="$home/user" FM_HOME="$home" FM_STATE_OVERRIDE="$home/state" \
+    FM_CREW_STATE_BIN="$home/fakebin/fm-crew-state.sh" FM_STALL_INLINE=1 \
+    FM_STALL_CONTROL_BIN="$home/fakebin/fm-control.sh" \
+    FM_STALL_IDLE_EXIT_BIN="$home/fakebin/fm-idle-exit.sh" "$SWEEP" --recover-tick
+}
+
+test_recover_restarts_a_silent_live_worker() {
+  local home
+  home=$(make_stall_home stall-silent)
+  add_quiet_worker "$home" hung %91 "working [at=$OLD]: calling the network"
+  recover_twice "$home" FM_FAKE_LIVE_PANES=%91
+  assert_equals 1 "$(relaunch_count "$home")" "a silent live worker must be restarted"
+  assert_equals no-progress "$(stall_field "$home" hung reason)" "the reason must be recorded"
+
+  home=$(make_stall_home stall-ended-wait)
+  add_quiet_worker "$home" lostjob %91 "paused [wait=job] [at=$OLD]: tests running"
+  recover_twice "$home" FM_FAKE_LIVE_PANES=%91
+  assert_equals wait-ended "$(stall_field "$home" lostjob reason)" "a job wait with nothing running must be a stall"
+  assert_equals 1 "$(relaunch_count "$home")" "a job wait with nothing running must be restarted"
+  pass "recover: a silent live worker and a job wait whose job is gone are restarted"
+}
+
+# Each case is a live or dead worker that must never be restarted or recorded.
+assert_left_alone() {  # <home> <id> <why> [env...]
+  local home=$1 id=$2 why=$3
+  shift 3
+  recover_twice "$home" "$@"
+  assert_equals 0 "$(relaunch_count "$home")" "$why must not be restarted"
+  assert_absent "$home/state/$id.stall" "$why must not be recorded"
+}
+
+test_recover_leaves_real_waits_and_stops_alone() {
+  local home slug sleeper
+  home=$(make_stall_home stall-waits)
+  add_quiet_worker "$home" w %91 "working [at=$OLD]: thinking"
+  slug=$(printf '%s' "$home/wts/w" | LC_ALL=C tr -c 'A-Za-z0-9' '-')
+  touch "$home/user/.claude/projects/$slug/s.jsonl"
+  assert_left_alone "$home" w "a long turn that still writes its transcript" FM_FAKE_LIVE_PANES=%91
+  fm_touch_epoch "$OLD" "$home/user/.claude/projects/$slug/s.jsonl"
+  touch "$home/wts/w/file"
+  assert_left_alone "$home" w "a worker writing files" FM_FAKE_LIVE_PANES=%91
+  fm_touch_epoch "$OLD" "$home/wts/w/file"
+  assert_left_alone "$home" w "a worker with an active validation run" FM_FAKE_LIVE_PANES=%91 \
+    "FM_FAKE_CREW_STATE_w=state: working · source: run-step · tests"
+  assert_left_alone "$home" w "an unreadable session" FM_FAKE_INVENTORY_DOWN=1
+  assert_left_alone "$home" w "recovery turned off" FM_STALL_SECS=0
+
+  # A queue client: a real process whose script is named heavy-test-slot.
+  printf 'sleep 60\n:\n' > "$home/heavy-test-slot"
+  bash "$home/heavy-test-slot" & sleeper=$!
+  printf '%s bash\n' "$sleeper" > "$home/running"
+  assert_left_alone "$home" w "a worker queued for a test slot" FM_FAKE_LIVE_PANES=%91 "FM_FAKE_RUNNING_FILE=$home/running"
+  mv "$home/heavy-test-slot" "$home/other-job"
+  printf 'paused [wait=job] [at=%s]: tests running\n' "$OLD" >> "$home/state/w.status"
+  age_anchors "$home" w
+  assert_left_alone "$home" w "a job wait whose process is alive" FM_FAKE_LIVE_PANES=%91 "FM_FAKE_RUNNING_FILE=$home/running"
+  pkill -P "$sleeper" 2>/dev/null || true
+  reap "$sleeper"
+
+  printf 'paused [at=%s]: upstream release, until 2099-01-01T00:00Z\n' "$OLD" >> "$home/state/w.status"
+  age_anchors "$home" w
+  assert_left_alone "$home" w "a dated pause"
+  printf 'needs-decision [key=route] [at=%s]: which route\n' "$OLD" >> "$home/state/w.status"
+  age_anchors "$home" w
+  assert_left_alone "$home" w "an open question"
+  printf 'resolved [key=route] [at=%s]: ok\nworking [at=%s]: on it\n' "$OLD" "$OLD" >> "$home/state/w.status"
+  age_anchors "$home" w
+  : > "$home/state/w.control-parked"
+  assert_left_alone "$home" w "a deliberately stopped worker"
+  rm -f "$home/state/w.control-parked"
+  axi "$home" hold w --kind external --reason "upstream"
+  assert_left_alone "$home" w "a held item"
+  pass "recover: real waits, active work, deliberate stops, and holds are never restarted"
+}
+
+test_recover_reads_github_checks() {
+  local home
+  home=$(make_stall_home stall-checks)
+  add_quiet_worker "$home" pr %91 "working [at=$OLD]: watching the PR" pr=https://github.com/example/demo/pull/7
+  assert_left_alone "$home" pr "a worker whose PR check is running" FM_FAKE_LIVE_PANES=%91 FM_FAKE_CHECKS_RUNNING=1
+  assert_left_alone "$home" pr "a worker whose PR cannot be read" FM_FAKE_LIVE_PANES=%91 FM_FAKE_CHECKS_RUNNING=down
+  recover_twice "$home" FM_FAKE_LIVE_PANES=%91 FM_FAKE_CHECKS_RUNNING=0
+  assert_equals 1 "$(relaunch_count "$home")" "a silent worker with settled checks must be restarted"
+  pass "recover: a running GitHub check is a wait, and settled checks are not"
+}
+
+test_recover_limits_failures_and_unprovable_silence() {
+  local home
+  home=$(make_stall_home stall-limit)
+  add_quiet_worker "$home" lim %91 "working [at=$OLD]: building"
+  recover_twice "$home" FM_FAKE_RELAUNCH_RC=75
+  assert_equals deferred "$(stall_field "$home" lim phase)" "a restart refused by a limit is not a failed restart"
+  recover "$home" FM_FAKE_RELAUNCH_RC=1
+  assert_equals 2 "$(relaunch_count "$home")" "a deferred restart must be tried again"
+  assert_equals stalled "$(stall_field "$home" lim phase)" "a failed restart must be recorded"
+  assert_equals restart-failed "$(stall_field "$home" lim outcome)" "a failed restart must say so"
+  recover_twice "$home"
+  assert_equals 2 "$(relaunch_count "$home")" "a failed restart must not be repeated"
+
+  home=$(make_stall_home stall-unprovable)
+  add_quiet_worker "$home" tree %91 "working [at=$OLD]: building"
+  recover_twice "$home" FM_FAKE_LIVE_PANES=%91 FM_FAKE_RUNNING_FILE=unreadable
+  assert_equals 0 "$(relaunch_count "$home")" "an unreadable process tree must not be restarted"
+  assert_equals restart-unsafe "$(stall_field "$home" tree outcome)" "an unreadable process tree must be flagged"
+
+  home=$(make_stall_home stall-midturn)
+  add_quiet_worker "$home" turn %91 "working [at=$OLD]: building" harness=codex
+  recover_twice "$home" FM_FAKE_LIVE_PANES=%91
+  assert_equals 0 "$(relaunch_count "$home")" "a turn that leaves no record must not be restarted"
+  assert_equals restart-unsafe "$(stall_field "$home" turn outcome)" "a turn that leaves no record must be flagged"
+  pass "recover: limits defer, failures and unprovable silence are flagged without repeated restarts"
+}
+
 fm_test_run \
   test_sweep_flags_oct31_dead_worker_and_unlanded_work \
   test_sweep_paused_held_blocked_rows_have_reasons \
@@ -1226,4 +1447,9 @@ fm_test_run \
   test_clear_record_without_backlog_item_creates_parked_row \
   test_clear_retries_refused_merged_job_once_proof_holds \
   test_clear_dirty_refusal_reports_once_and_failed_session_read_does_nothing \
-  test_heartbeat_clears_paused_jobs_silently_without_wake
+  test_heartbeat_clears_paused_jobs_silently_without_wake \
+  test_recover_restarts_a_gone_session_once_then_records_stalled \
+  test_recover_restarts_a_silent_live_worker \
+  test_recover_leaves_real_waits_and_stops_alone \
+  test_recover_reads_github_checks \
+  test_recover_limits_failures_and_unprovable_silence

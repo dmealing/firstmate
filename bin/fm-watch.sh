@@ -119,7 +119,10 @@
 #                          silent stream crossed the bound), for human
 #                          inspection only - never an automatic interrupt,
 #                          signal, or restart of the worker or its
-#                          tool process. The one automatic exception is the
+#                          tool process on this path (the check sweep's
+#                          stalled-worker recovery is separate, owned by
+#                          bin/fm-progress-sweep.sh). The one automatic
+#                          exception here is the
 #                          agy idle-at-prompt stall (agy_idle_stall_tick): a
 #                          worker on the agy harness idle at its prompt while
 #                          its own last status record still claims work is
@@ -5547,6 +5550,15 @@ EOF
     if [ -n "$inbox_recheck_out" ]; then
       touch "$STATE/.last-check"
       wake "$inbox_recheck_out"
+    fi
+    # Workers that stopped making progress: bin/fm-progress-sweep.sh owns the
+    # rules, relaunches each once from a detached pass, and queues its own wake
+    # row for one that stays stalled, so the watcher only rings.
+    stall_out=$(FM_HOME="$FM_HOME" FM_STATE_OVERRIDE="$STATE" FM_DATA_OVERRIDE="$DATA" \
+      FM_CONFIG_OVERRIDE="$CONFIG" "$SCRIPT_DIR/fm-progress-sweep.sh" --recover-tick 2>/dev/null) || true
+    if [ -n "$stall_out" ]; then
+      touch "$STATE/.last-check"
+      wake "$stall_out"
     fi
     touch "$STATE/.last-check"
     [ -z "$pr_register_reason" ] || wake "$pr_register_reason"

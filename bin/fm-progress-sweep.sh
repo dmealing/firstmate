@@ -132,7 +132,63 @@
 # reads another home's backlog. A home with no data directory, or whose
 # config/backlog-backend selects manual editing, has no structured rows.
 #
+# Stall recovery (--recover, --recover-tick)
+# This is a separate pass over this home's local ship and scout task records,
+# run in every home with no model call: it relaunches a stalled worker once
+# through bin/fm-control.sh and records it as stalled when that does not get it
+# moving. The watcher runs `--recover-tick` on each check sweep; the tick
+# queues one `check: stalled <id>` wake per newly stalled worker, prints that
+# wake, and starts `--recover` detached. state/.stall-recover.lock keeps one
+# pass running at a time.
+#
+# A worker is stalled when, on two passes in a row, one of these holds:
+#   session-gone  its session is dead, and its status log, task record, and
+#                 inbox are all older than the grace window
+#   no-progress   its session is alive, but for FM_STALL_SECS nothing advanced
+#                 its status log, inbox, completed turns, tool or model
+#                 progress, session transcript, or worktree files, and no
+#                 process it started is using CPU or changing between the two
+#                 passes
+#   wait-ended    as no-progress, but its latest status declares a wait for its
+#                 own job and nothing it started is still running
+# These are never stalls, and drop a record that has not been acted on:
+#   - a done, failed, blocked, or needs-decision status, an open captain call,
+#     a backlog hold or open blocker, or a backlog row that is not In flight;
+#   - a deliberate stop: idle exit, control exit, review park, merged cleanup;
+#   - an attributed validation run that is executing or parked at a gate;
+#   - a declared wait that still holds: a pause with a future `until` time, a
+#     live worker's pause for something outside its own session, or a job wait
+#     while something the worker started is still running;
+#   - a live worker running one of FM_STALL_WAIT_COMMANDS (a queue or pipeline
+#     client that waits without using CPU);
+#   - a live worker whose recorded GitHub PR has a check still running.
+# A failed read of a session, backlog row, or PR leaves the task untouched.
+# In a home with config/progress-sweep, a dead session behind a declared pause
+# belongs to `--clear`, not to this pass.
+#
+# The record, state/<id>.stall, is key=value lines published by rename:
+#   phase         watching | deferred | restarting | restarted | stalled
+#   reason        one of the three reasons above
+#   since         epoch of the last progress seen before the stall
+#   restarted_at  epoch of the automatic relaunch, absent when none was made
+#   outcome       stalled only: restart-failed, no-progress-after-restart,
+#                 restart-unsupported (the runtime cannot be relaunched
+#                 safely), or restart-unsafe (it cannot be proved that the
+#                 worker is silent: its processes or validation run cannot be
+#                 read, or it is mid-turn on a harness that records nothing
+#                 during a turn)
+#   sample, notified   this script's own bookkeeping
+# deferred means the relaunch was refused by a capacity or session limit: that
+# is not a failed restart, and the next pass tries again. A restarted or
+# stalled record is removed by new progress (a status line, a report, or a
+# worktree write newer than the record) or with the task at teardown; until
+# then the worker is not relaunched again. bin/fm-fleet-snapshot.sh publishes
+# the record. FM_STALL_SECS (default FM_BUSY_TURN_MAX_SECS, else 3600) of 0
+# turns stall recovery off. FM_STALL_INLINE=1 runs the tick's pass in the
+# foreground, for tests.
+#
 # Usage: fm-progress-sweep.sh [--all] [--clear] [--defer-refusal-mark]
+#        fm-progress-sweep.sh --recover | --recover-tick
 # Output: one TAB-separated line per row: `orphan<TAB><id><TAB><reason>`; under
 # --clear, newly refused auto-clears print `refused<TAB><id><TAB><reason>` and
 # cleared items stay silent (or print `cleared<TAB><id><TAB><reason>` with
@@ -156,6 +212,14 @@ case "$GRACE" in ''|*[!0-9]*) GRACE=600 ;; esac
 ALL=0
 CLEAR=0
 DEFER_REFUSAL_MARK=0
+RECOVER=
+STALL_SECS=${FM_STALL_SECS:-${FM_BUSY_TURN_MAX_SECS:-3600}}
+case "$STALL_SECS" in ''|*[!0-9]*) STALL_SECS=3600 ;; esac
+STALL_WAIT_COMMANDS=${FM_STALL_WAIT_COMMANDS-heavy-test-slot no-mistakes fm-validation-admit.sh}
+STALL_ACTION_SECS=${FM_STALL_ACTION_SECS:-900}
+case "$STALL_ACTION_SECS" in ''|*[!0-9]*|0) STALL_ACTION_SECS=900 ;; esac
+CONTROL_BIN="${FM_STALL_CONTROL_BIN:-$SCRIPT_DIR/fm-control.sh}"
+IDLE_EXIT_BIN="${FM_STALL_IDLE_EXIT_BIN:-$SCRIPT_DIR/fm-idle-exit.sh}"
 
 usage() {
   sed -n '2,/^set -u$/{/^set -u$/d;s/^# \{0,1\}//;p;}' "$0"
@@ -166,8 +230,10 @@ for arg in "$@"; do
     --all) ALL=1 ;;
     --clear) CLEAR=1 ;;
     --defer-refusal-mark) DEFER_REFUSAL_MARK=1 ;;
+    --recover) RECOVER=run ;;
+    --recover-tick) RECOVER=tick ;;
     -h|--help) usage; exit 0 ;;
-    *) printf 'usage: %s [--all] [--clear] [--defer-refusal-mark]\n' "$(basename "$0")" >&2; exit 2 ;;
+    *) printf 'usage: %s [--all] [--clear] [--defer-refusal-mark] | --recover | --recover-tick\n' "$(basename "$0")" >&2; exit 2 ;;
   esac
 done
 
@@ -195,6 +261,14 @@ done
 . "$SCRIPT_DIR/fm-plan-start-lib.sh"
 # Shorter than a spawn's bound: the heartbeat bounds the whole sweep.
 FM_PLAN_START_TIMEOUT=5
+# shellcheck source=bin/fm-control-lib.sh
+. "$SCRIPT_DIR/fm-control-lib.sh"
+# shellcheck source=bin/fm-busy-lib.sh
+. "$SCRIPT_DIR/fm-busy-lib.sh"
+# shellcheck source=bin/fm-timeout-lib.sh
+. "$SCRIPT_DIR/fm-timeout-lib.sh"
+# shellcheck source=bin/fm-gh-budget-lib.sh
+. "$SCRIPT_DIR/fm-gh-budget-lib.sh"
 
 emit() {  # <orphan|progressing|refused|cleared> <id> <reason>
   case "$1" in
@@ -561,6 +635,376 @@ tasks_axi() {
   FM_DATA_OVERRIDE="$DATA" FM_HOME="$HOME_DIR" "$SCRIPT_DIR/fm-tasks-axi.sh" "$@"
 }
 
+# --- stall recovery (contract in the header) -----------------------------------
+stall_get() { fm_meta_get "$STATE/$1.stall" "$2" 2>/dev/null; }
+
+stall_write() {  # <id> <key=value>...
+  local id=$1 tmp
+  shift
+  tmp=$(mktemp "$STATE/.stall.XXXXXX") || return 1
+  if printf '%s\n' "$@" > "$tmp" && mv -f -- "$tmp" "$STATE/$id.stall"; then return 0; fi
+  rm -f -- "$tmp"
+  return 1
+}
+
+stall_drop() { rm -f -- "$STATE/${1:?}.stall"; }
+
+# Epoch of the newest sign of activity this home records for the worker.
+stall_last_activity() {  # <id> <meta>
+  local id=$1 best path m
+  best=$(( $(date +%s) - $(newest_anchor_age "$id") ))
+  for path in "$STATE/$id.turn-ended" "$STATE/$id.progress"; do
+    [ -e "$path" ] || continue
+    m=$(fm_path_mtime "$path")
+    case "$m" in ''|*[!0-9]*) continue ;; esac
+    [ "$m" -le "$best" ] || best=$m
+  done
+  if m=$(fm_busy_model_progress_ts "$STATE" "$id" "$(fm_meta_get "$2" harness)"); then
+    [ "$m" -le "$best" ] || best=$m
+  fi
+  printf '%s\n' "$best"
+}
+
+# 0 when the worker produced something after its record was last written.
+stall_progressed() {  # <id>
+  local rec="$STATE/$1.stall"
+  [ "$STATE/$1.status" -nt "$rec" ] || [ "$DATA/$1/report.md" -nt "$rec" ] \
+    || crew_worktree_written_since "$1" "$STATE" "$rec"
+}
+
+# 0 when a worktree file changed within the last <seconds>.
+stall_worktree_recent() {  # <id> <seconds>
+  local anchor rc=0
+  anchor=$(mktemp "$STATE/.stall-anchor.XXXXXX") || return 0
+  perl -e 'my $t = time - $ARGV[0]; utime $t, $t, $ARGV[1] or exit 1' "$2" "$anchor" \
+    && crew_worktree_written_since "$1" "$STATE" "$anchor" || rc=1
+  rm -f -- "$anchor"
+  return "$rc"
+}
+
+# The directories that hold a Claude worker's session transcripts: one per
+# Claude store on this machine, since the task record does not name its store.
+stall_transcript_dirs() {  # <meta>
+  local wt slug root
+  [ "$(fm_meta_get "$1" harness)" = claude ] || return 0
+  wt=$(fm_meta_get "$1" worktree)
+  [ -n "$wt" ] || return 0
+  slug=$(printf '%s' "$wt" | LC_ALL=C tr -c 'A-Za-z0-9' '-')
+  for root in "${CLAUDE_CONFIG_DIR:-$HOME/.claude}" "$HOME"/.claude*; do
+    [ ! -d "$root/projects/$slug" ] || printf '%s\n' "$root/projects/$slug"
+  done
+}
+
+# 0 when a transcript, subagents included, was written in the last <seconds>.
+stall_transcript_recent() {  # <meta> <seconds>
+  local dir hit
+  while IFS= read -r dir; do
+    hit=$(fm_run_timed 10 find "$dir" -name '*.jsonl' -mmin "-$(( ($2 + 59) / 60 ))" -print -quit 2>/dev/null) || return 0
+    [ -z "$hit" ] || return 0
+  done < <(stall_transcript_dirs "$1")
+  return 1
+}
+
+# 0 when silence proves something: the worker is between turns, or its harness
+# leaves a record while a turn runs. A long turn that leaves none looks exactly
+# like a hung one.
+stall_silence_proven() {  # <id> <meta>
+  case "$(fm_busy_classify_meta "$2" "$1" "$STATE")" in idle|idle\ *) return 0 ;; esac
+  [ ! -e "$STATE/$1.progress" ] || return 0
+  fm_busy_model_progress_ts "$STATE" "$1" "$(fm_meta_get "$2" harness)" >/dev/null && return 0
+  [ -n "$(stall_transcript_dirs "$2")" ]
+}
+
+# 0 when a lifecycle action holds the task right now.
+stall_lifecycle_busy() {  # <id>
+  local lock
+  for lock in "$STATE/.control-$1.lock" "$STATE/.idle-exit-$1.lock"; do
+    fm_lock_try_acquire "$lock" || return 0
+    fm_lock_release "$lock" || true
+  done
+  return 1
+}
+
+# Deliberately not working, from the task's own files: 0 when so.
+stall_excluded_locally() {  # <id> <meta> <kind>
+  local id=$1 meta=$2 kind=$3 path until
+  for path in "$STATE/$id.idle-exit" "$STATE/$id.control-parked" \
+    "$STATE/$id.review-park" "$STATE/$id.review-park-land"; do
+    [ ! -e "$path" ] || return 0
+  done
+  is_merged_cleanup_pending "$id" "$meta" && return 0
+  status_is_terminal_verb "$(status_current_line "$STATE/$id.status" "$kind")" && return 0
+  WAIT_LINE=$(status_declared_wait_line "$STATE/$id.status")
+  status_is_captain_held "$WAIT_LINE" && return 0
+  if until=$(status_paused_until "$WAIT_LINE"); then
+    [ "$until" -le "$(date +%s)" ] || return 0
+  fi
+  return 1
+}
+
+# The reads that cost a process each, for a task that already looks stalled:
+# 0 leaves it alone and drops the record, 2 leaves it untouched because a
+# source could not be read, 1 lets recovery go on. Sets RUN_UNKNOWN=1 when a
+# validation run is attributed but its state cannot be told.
+stall_excluded_elsewhere() {  # <id>
+  local id=$1 line verb src
+  if [ -d "$DATA" ] && ! fm_backlog_backend_manual "$CONFIG"; then
+    if fm_backlog_row_probe "$DATA" "$id"; then
+      [ "$FM_BACKLOG_ROW_STATE" = "in_flight no no" ] || return 0
+    elif [ "$FM_BACKLOG_ROW_RESULT" != not_found ]; then
+      return 2
+    fi
+  fi
+  if FM_HOME="$HOME_DIR" FM_STATE_OVERRIDE="$STATE" FM_DATA_OVERRIDE="$DATA" FM_CONFIG_OVERRIDE="$CONFIG" \
+    "$SCRIPT_DIR/fm-captain-hold.sh" open "$id" --identity >/dev/null 2>&1; then
+    return 0
+  fi
+  line=$(FM_STATE_OVERRIDE="$STATE" FM_CREW_STATE_NO_FORGE=1 "${FM_CREW_STATE_BIN:-$SCRIPT_DIR/fm-crew-state.sh}" "$id" 2>/dev/null) || true
+  case "$line" in state:\ *) ;; *) return 2 ;; esac
+  verb=${line#state: }; verb=${verb%% *}
+  src=${line#* · source: }; src=${src%% *}
+  RUN_UNKNOWN=0
+  case "$verb:$src" in
+    done:*|parked:*|blocked:*|working:run-step|paused:run-step) return 0 ;;
+    unknown:run-step) RUN_UNKNOWN=1 ;;
+  esac
+  return 1
+}
+
+# Whether the recorded PR has a GitHub check still running: 0 yes, 1 no or no
+# GitHub PR, 2 unreadable.
+stall_pr_checks_running() {  # <meta>
+  local pr count out err rc=0
+  pr=$(fm_meta_get "$1" pr)
+  [ -n "$pr" ] && fm_pr_url_parse "$pr" && [ "$FM_PR_PROVIDER" = github ] || return 1
+  fm_gh_budget_admit graphql || return 2
+  out=$(mktemp "$STATE/.stall-gh.XXXXXX") || return 2
+  err=$(mktemp "$STATE/.stall-gh.XXXXXX") || { rm -f -- "$out"; return 2; }
+  fm_run_timed 20 gh pr view "$pr" --json statusCheckRollup --jq \
+    '[.statusCheckRollup[]? | select((.status // "COMPLETED") != "COMPLETED" or .state == "PENDING" or .state == "EXPECTED")] | length' \
+    > "$out" 2> "$err" || rc=2
+  fm_gh_response_note graphql "$out" "$err" || rc=2
+  count=$(cat -- "$out")
+  rm -f -- "$out" "$err"
+  [ "$rc" -eq 0 ] || return 2
+  case "$count" in ''|*[!0-9]*) return 2 ;; 0) return 1 ;; *) return 0 ;; esac
+}
+
+# What a live worker has running. Sets RUNNING_SAMPLE to one line that changes
+# when any of it uses CPU, starts, or ends (empty when nothing runs), and
+# RUNNING_WAIT=1 when one of FM_STALL_WAIT_COMMANDS is among it. Returns 1 when
+# the process tree cannot be read.
+stall_running_read() {  # <id>
+  local pids args word name wait_command
+  RUNNING_SAMPLE=
+  RUNNING_WAIT=0
+  pids=$(FM_HOME="$HOME_DIR" FM_STATE_OVERRIDE="$STATE" FM_CONFIG_OVERRIDE="$CONFIG" \
+    "$IDLE_EXIT_BIN" running "$1" 2>/dev/null) || return 1
+  pids=$(printf '%s\n' "$pids" | awk 'NF { printf "%s%s", sep, $1; sep = "," }')
+  [ -n "$pids" ] || return 0
+  RUNNING_SAMPLE=$(LC_ALL=C ps -p "$pids" -o pid=,time= 2>/dev/null | awk '{ printf "%s%s@%s", sep, $1, $2; sep = "," }')
+  while IFS= read -r args; do
+    # The command, or the script its interpreter runs, is in the first words.
+    set -f
+    # shellcheck disable=SC2086
+    set -- $args
+    set +f
+    for word in "${1-}" "${2-}" "${3-}"; do
+      name=${word##*/}
+      for wait_command in $STALL_WAIT_COMMANDS; do
+        [ "$name" != "$wait_command" ] || RUNNING_WAIT=1
+      done
+    done
+  done < <(LC_ALL=C ps -p "$pids" -o args= 2>/dev/null)
+  return 0
+}
+
+stall_restart() {  # <id> <meta> <reason> <since> <sample>
+  local id=$1 meta=$2 reason=$3 since=$4 sample=$5 backend note rc=0 now
+  backend=$(fm_backend_of_meta "$meta")
+  if ! fm_control_backend_state_verified "$backend" \
+    || ! fm_control_backend_exit_supported "$backend" \
+    || ! fm_control_backend_relaunch_supported "$backend"; then
+    stall_write "$id" phase=stalled "reason=$reason" "since=$since" outcome=restart-unsupported
+    return 0
+  fi
+  note=$(mktemp "$STATE/.stall-note.XXXXXX") || return 0
+  {
+    case "$reason" in
+      session-gone) printf 'The previous agent session of this task ended without finishing it.\n' ;;
+      *) printf 'The previous agent of this task was stopped because it made no progress for %s minutes.\n' "$(( ($(date +%s) - since) / 60 ))" ;;
+    esac
+    printf 'You are a fresh agent relaunched once, automatically, in the same local copy on the same branch.\n'
+    printf 'Read your status file and inbox, check what is already done, and continue the task.\n'
+    printf 'Give any network call a time limit, and declare a wait for your own job as your instructions define.\n'
+  } > "$note"
+  now=$(date +%s)
+  if ! stall_write "$id" phase=restarting "reason=$reason" "since=$since" "restarted_at=$now"; then
+    rm -f -- "$note"
+    return 0
+  fi
+  FM_HOME="$HOME_DIR" FM_STATE_OVERRIDE="$STATE" FM_DATA_OVERRIDE="$DATA" FM_CONFIG_OVERRIDE="$CONFIG" \
+    fm_run_timed "$STALL_ACTION_SECS" "$CONTROL_BIN" "$id" relaunch --note-file "$note" </dev/null >/dev/null 2>&1 || rc=$?
+  rm -f -- "$note"
+  [ -f "$meta" ] || { stall_drop "$id"; return 0; }
+  if [ "$rc" -eq "$FM_PROJECT_CAPACITY_DEFER_EXIT" ]; then
+    stall_write "$id" phase=deferred "reason=$reason" "since=$since" "sample=$sample"
+  elif [ "$rc" -eq 0 ] || { [ "$reason" = session-gone ] && [ "$(session_liveness "$meta")" = alive ]; }; then
+    stall_write "$id" phase=restarted "reason=$reason" "since=$since" "restarted_at=$now"
+  else
+    stall_write "$id" phase=stalled "reason=$reason" "since=$since" "restarted_at=$now" outcome=restart-failed
+  fi
+}
+
+stall_visit() {  # <id> <meta>
+  local id=$1 meta=$2 kind phase liveness last age reason sample='' readable=1 rc since restarted_at
+  local WAIT_LINE='' RUN_UNKNOWN=0 RUNNING_SAMPLE='' RUNNING_WAIT=0
+  kind=$(fm_meta_get "$meta" kind)
+  kind=${kind:-ship}
+  case "$kind" in ship|scout) ;; *) return 0 ;; esac
+  [ -z "$(fm_meta_get "$meta" remote_host)" ] || return 0
+  [ "$(fm_meta_get "$meta" cleanup_recovery)" != orca ] || return 0
+  phase=$(stall_get "$id" phase)
+  if stall_excluded_locally "$id" "$meta" "$kind"; then stall_drop "$id"; return 0; fi
+  case "$phase" in
+    restarting|restarted|stalled)
+      if stall_progressed "$id"; then stall_drop "$id"; return 0; fi
+      [ "$phase" != stalled ] || return 0
+      ;;
+  esac
+
+  last=$(stall_last_activity "$id" "$meta")
+  age=$(( $(date +%s) - last ))
+  # Nothing below can call a worker stalled this soon after activity.
+  if [ "$age" -lt "$GRACE" ] && [ "$age" -lt "$STALL_SECS" ]; then
+    case "$phase" in watching|deferred) stall_drop "$id" ;; esac
+    return 0
+  fi
+  liveness=$(session_liveness "$meta")
+  case "$liveness" in
+    dead)
+      [ "$(newest_anchor_age "$id")" -ge "$GRACE" ] || return 0
+      if [ -n "$WAIT_LINE" ] && ! status_is_job_wait "$WAIT_LINE" && [ -e "$CONFIG/progress-sweep" ]; then
+        stall_drop "$id"
+        return 0
+      fi
+      reason='session-gone'
+      ;;
+    *)
+      # An endpoint this home cannot read is judged only on a runtime whose
+      # state is never readable; anywhere else the failed read may pass.
+      if [ "$liveness" != alive ] && fm_control_backend_state_verified "$(fm_backend_of_meta "$meta")"; then
+        return 0
+      fi
+      reason=no-progress
+      if [ -n "$WAIT_LINE" ]; then
+        if ! status_is_job_wait "$WAIT_LINE"; then stall_drop "$id"; return 0; fi
+        reason=wait-ended
+      fi
+      if [ "$age" -lt "$STALL_SECS" ] \
+        || stall_transcript_recent "$meta" "$STALL_SECS" \
+        || stall_worktree_recent "$id" "$STALL_SECS"; then
+        case "$phase" in watching|deferred) stall_drop "$id" ;; esac
+        return 0
+      fi
+      if stall_running_read "$id"; then
+        if [ "$RUNNING_WAIT" = 1 ] || { [ "$reason" = wait-ended ] && [ -n "$RUNNING_SAMPLE" ]; }; then
+          stall_drop "$id"
+          return 0
+        fi
+        sample=$RUNNING_SAMPLE
+        stall_silence_proven "$id" "$meta" || readable=0
+      else
+        readable=0
+        sample=unreadable
+      fi
+      ;;
+  esac
+  rc=0
+  stall_excluded_elsewhere "$id" || rc=$?
+  case "$rc" in 0) stall_drop "$id"; return 0 ;; 2) return 0 ;; esac
+  if [ "$reason" != session-gone ]; then
+    rc=0
+    stall_pr_checks_running "$meta" || rc=$?
+    case "$rc" in 0) stall_drop "$id"; return 0 ;; 2) return 0 ;; esac
+  fi
+
+  since=$(stall_get "$id" since)
+  case "$phase" in
+    restarting|restarted)
+      restarted_at=$(stall_get "$id" restarted_at)
+      # The same two-pass rule as below, kept on the record so that its age
+      # still marks the restart.
+      if [ "$(stall_get "$id" sample)" != "again:$reason:$sample" ]; then
+        stall_mark_sample "$id" "again:$reason:$sample"
+        return 0
+      fi
+      stall_write "$id" phase=stalled "reason=$reason" "since=${since:-$last}" \
+        "restarted_at=$restarted_at" outcome=no-progress-after-restart
+      return 0
+      ;;
+    watching|deferred)
+      if [ "$(stall_get "$id" reason)" = "$reason" ] && [ "$(stall_get "$id" sample)" = "$sample" ]; then
+        stall_lifecycle_busy "$id" && return 0
+        if [ "$RUN_UNKNOWN" = 1 ] || [ "$readable" = 0 ]; then
+          stall_write "$id" phase=stalled "reason=$reason" "since=${since:-$last}" outcome=restart-unsafe
+          return 0
+        fi
+        stall_restart "$id" "$meta" "$reason" "${since:-$last}" "$sample"
+        return 0
+      fi
+      ;;
+  esac
+  stall_write "$id" phase=watching "reason=$reason" "since=$last" "sample=$sample"
+}
+
+# Set the record's sample without moving the record's own time.
+stall_mark_sample() {  # <id> <sample>
+  local rec="$STATE/$1.stall" tmp
+  tmp=$(mktemp "$STATE/.stall.XXXXXX") || return 0
+  if { grep -v '^sample=' "$rec"; printf 'sample=%s\n' "$2"; } > "$tmp" \
+    && touch -r "$rec" "$tmp" && mv -f -- "$tmp" "$rec"; then return 0; fi
+  rm -f -- "$tmp"
+}
+
+stall_notify() {
+  local rec id reason outcome since text
+  for rec in "$STATE"/*.stall; do
+    [ -f "$rec" ] && [ ! -L "$rec" ] || continue
+    id=$(basename "$rec" .stall)
+    if [ ! -f "$STATE/$id.meta" ]; then stall_drop "$id"; continue; fi
+    [ "$(stall_get "$id" phase)" = stalled ] && [ -z "$(stall_get "$id" notified)" ] || continue
+    reason=$(stall_get "$id" reason)
+    outcome=$(stall_get "$id" outcome)
+    since=$(stall_get "$id" since)
+    text="check: stalled $id: $reason since epoch $since, $outcome; it will not be restarted again automatically - inspect it, then relaunch, steer, or hold it (state/$id.stall)"
+    fm_wake_append check "stalled:$id" "$text" || continue
+    printf 'notified=1\n' | cat -- "$rec" - > "$rec.tmp" && touch -r "$rec" "$rec.tmp" && mv -f -- "$rec.tmp" "$rec"
+    printf '%s\n' "$text"
+  done
+}
+
+if [ -n "$RECOVER" ]; then
+  [ "$STALL_SECS" -gt 0 ] || exit 0
+  STALL_LOCK="$STATE/.stall-recover.lock"
+  fm_lock_try_acquire "$STALL_LOCK" || exit 0
+  trap 'fm_lock_release "$STALL_LOCK" || true' EXIT
+  if [ "$RECOVER" = tick ]; then
+    stall_notify
+    fm_lock_release "$STALL_LOCK" || true
+    trap - EXIT
+    [ "${FM_STALL_INLINE:-0}" != 1 ] || exec "$SCRIPT_DIR/fm-progress-sweep.sh" --recover
+    ( set -m 2>/dev/null || true
+      nohup "$SCRIPT_DIR/fm-progress-sweep.sh" --recover </dev/null >/dev/null 2>&1 & )
+    exit 0
+  fi
+  for meta in "$STATE"/*.meta; do
+    [ -f "$meta" ] && [ ! -L "$meta" ] || continue
+    stall_visit "$(basename "$meta" .meta)" "$meta"
+  done
+  exit 0
+fi
+
 [ -d "$DATA" ] || exit 0
 fm_backlog_backend_manual "$CONFIG" && exit 0
 
@@ -673,6 +1117,10 @@ while IFS=$'\t' read -r id kind _repo blocked held hold_kind hold_until; do
     continue
   fi
   if [ "$liveness" = dead ]; then
+    if [ -f "$STATE/$id.stall" ]; then
+      emit progressing "$id" "stall-$(stall_get "$id" phase)"
+      continue
+    fi
     if [ -f "$STATE/$id.idle-exit" ] && [ -z "$(fm_meta_get "$STATE/$id.idle-exit" pending)" ] \
        && { [ "$meta_kind" = ship ] || [ "$meta_kind" = scout ]; } \
        && [ "$(fm_meta_get "$meta" cleanup_recovery)" != orca ] \
