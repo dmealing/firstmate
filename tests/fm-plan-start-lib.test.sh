@@ -128,12 +128,14 @@ row_state() {  # <case-dir> <id>
     sed -n 's/^  state: *//p' | head -1
 }
 
-# A stand-in work-axi that answers may-start with the given JSON file and exit
-# status, exactly as the store's contract promises.
-make_work_axi_stub() {  # <case-dir> <answer-file> [<exit>]
-  local case_dir=$1 answer=$2 rc=${3:-0}
+# A stand-in work-axi that answers `may-start <id> --json` with the given JSON
+# file and exit status, exactly as the store's contract promises, and fails any
+# other call.
+make_work_axi_stub() {  # <case-dir> <task-id> <answer-file> [<exit>]
+  local case_dir=$1 id=$2 answer=$3 rc=${4:-0}
   cat > "$case_dir/fakebin/work-axi" <<SH
 #!/usr/bin/env bash
+[ "\$*" = "may-start $id --json" ] || { echo "unexpected work-axi call: \$*" >&2; exit 64; }
 cat "$answer"
 exit $rc
 SH
@@ -191,7 +193,7 @@ test_plan_allows_a_started_item() {
   add_item "$case_dir" "$id"
   printf '%s\n' '{"known":true,"may_start":true,"reason":"requested work"}' \
     > "$case_dir/answer.json"
-  make_work_axi_stub "$case_dir" "$case_dir/answer.json"
+  make_work_axi_stub "$case_dir" "$id" "$case_dir/answer.json"
 
   out=$(run_ship_spawn "$case_dir" "$id") || fail "allowed spawn failed: $out"
   assert_contains "$out" "spawned $id" "the Plan's yes did not report success"
@@ -209,7 +211,7 @@ test_plan_refusal_keeps_the_item_queued_and_recorded() {
   add_item "$case_dir" "$id"
   printf '%s\n' '{"known":true,"may_start":false,"reason":"waiting for the captain to approve it"}' \
     > "$case_dir/answer.json"
-  make_work_axi_stub "$case_dir" "$case_dir/answer.json"
+  make_work_axi_stub "$case_dir" "$id" "$case_dir/answer.json"
 
   out=$(run_ship_spawn "$case_dir" "$id") || rc=$?
   expect_code 75 "$rc" "a Plan refusal must defer with the stays-queued exit"
@@ -235,7 +237,7 @@ test_unknown_item_skips_and_starts() {
   add_item "$case_dir" "$id"
   printf '%s\n' '{"known":false,"may_start":false,"reason":""}' \
     > "$case_dir/answer.json"
-  make_work_axi_stub "$case_dir" "$case_dir/answer.json"
+  make_work_axi_stub "$case_dir" "$id" "$case_dir/answer.json"
 
   out=$(run_ship_spawn "$case_dir" "$id") || fail "the unknown-item spawn failed: $out"
   assert_contains "$out" "spawned $id" "the unknown item did not start as before"
@@ -253,7 +255,7 @@ test_old_work_axi_skips_and_starts() {
   add_item "$case_dir" "$id"
   printf '%s\n' '{"error":"unknown command may-start","help":"work-axi --help"}' \
     > "$case_dir/answer.json"
-  make_work_axi_stub "$case_dir" "$case_dir/answer.json" 2
+  make_work_axi_stub "$case_dir" "$id" "$case_dir/answer.json" 2
 
   out=$(run_ship_spawn "$case_dir" "$id") || fail "the old-build spawn failed: $out"
   assert_contains "$out" "spawned $id" "the old build did not start the task as before"
@@ -283,7 +285,7 @@ test_failed_check_skips_and_starts() {
   case_dir=$(make_home plan-start-failed "$id")
   add_item "$case_dir" "$id"
   printf 'not json at all\n' > "$case_dir/answer.json"
-  make_work_axi_stub "$case_dir" "$case_dir/answer.json" 1
+  make_work_axi_stub "$case_dir" "$id" "$case_dir/answer.json" 1
 
   out=$(run_ship_spawn "$case_dir" "$id") || fail "the failed-check spawn failed: $out"
   assert_contains "$out" "spawned $id" "a failed check did not start the task as before"
@@ -300,7 +302,7 @@ test_refused_relaunch_is_never_blocked() {
   start_item "$case_dir" "$id"
   printf '%s\n' '{"known":true,"may_start":true,"reason":"requested work"}' \
     > "$case_dir/answer-yes.json"
-  make_work_axi_stub "$case_dir" "$case_dir/answer-yes.json"
+  make_work_axi_stub "$case_dir" "$id" "$case_dir/answer-yes.json"
   out=$(run_ship_spawn "$case_dir" "$id") || fail "first spawn failed: $out"
   assert_contains "$out" "spawned $id" "the first spawn did not report success"
 
@@ -308,7 +310,7 @@ test_refused_relaunch_is_never_blocked() {
   # must not ask, and must never be blocked by the answer.
   printf '%s\n' '{"known":true,"may_start":false,"reason":"stopped by the captain"}' \
     > "$case_dir/answer-no.json"
-  make_work_axi_stub "$case_dir" "$case_dir/answer-no.json"
+  make_work_axi_stub "$case_dir" "$id" "$case_dir/answer-no.json"
 
   out=$(run_spawn "$case_dir" "$id" --relaunch) || rc=$?
   assert_not_contains "$out" "may not start yet" \
