@@ -2014,7 +2014,7 @@ $(local_pictures "$(sed -n 's/^Recommendation: //p' <<<"$header")")"
     if [ -n "$origin" ]; then
       (
         label=$(fm_plan_home_label "$FM_HOME" "$DATA") && fm_plan_epic_of "$origin" \
-          && fm_plan_record "$label" "$id" "$title" captain "$FM_PLAN_EPIC"
+          && fm_plan_record "$label" "$id" "$title" captain --parent "$FM_PLAN_EPIC"
       ) >/dev/null 2>&1 || true
     fi
   fi

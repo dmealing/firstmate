@@ -47,37 +47,33 @@ fm_plan_epic_of() {  # <key>
   case "$FM_PLAN_EPIC" in ''|unsorted|unsorted-*) FM_PLAN_EPIC=; return 1 ;; esac
 }
 
-# The work type the Plan's backlog copy would guess; it never retypes a task it
-# already holds, so a task recorded here needs the same guess.
-fm_plan_work_type() {  # <kind> <title>
-  local title rule
-  [ "$1" != scout ] || { printf 'research\n'; return 0; }
-  title=" $(printf '%s' "$2" | tr '[:upper:]' '[:lower:]' | tr -c '[:alnum:]' ' ') "
-  for rule in \
-    'design:design|architect|architecture|mockup|wireframe|spec|proposal|rfc' \
-    'research:scout|research|investigate|investigation|study|explore|exploration|audit|benchmark|survey|compare|replay|evaluate|evaluation' \
-    'bug:fix|fixes|fixed|fixing|bug|broken|crash|crashes|crashing|flake|flaky|hang|hangs|hanging|leak|leaks|leaking|stale|wrong|missing|prevent|stop|error|fail|fails|failed|failing|failure|regression|race' \
-    'operation:migrate|migration|deploy|deployment|release|upgrade|rotate|rotation|install|backup|restore|switch|cut over|cutover|redeploy|provision|onboard' \
-    'chore:chore|refactor|cleanup|clean up|trim|rename|lint|format|deps|bump|doc|docs|documentation|tidy|housekeeping'; do
-    if [[ "$title" =~ \ (${rule#*:})\  ]]; then
-      printf '%s\n' "${rule%%:*}"
-      return 0
-    fi
-  done
-  printf 'feature\n'
-}
-
-# Record task <id> under <epic> (empty: the home's Unsorted epic). A task the
-# Plan already holds is moved. Prints work-axi's error on failure.
-fm_plan_record() {  # <label> <id> <title> <kind> <epic>
-  local out parent=()
-  [ -z "$5" ] || parent=(--parent "$5")
-  out=$(work-axi add task "$2" --name "${3:0:120}" --home "$1" --by firstmate \
-    --type "$(fm_plan_work_type "$4" "$3")" ${parent[@]+"${parent[@]}"} 2>&1) && return 0
-  if fm_plan_show "$2"; then
-    [ -n "$5" ] || return 0
-    out=$(work-axi move "$2" --parent "$5" 2>&1) && return 0
+# Record task <id> in the Plan at its place: `--parent <epic>`,
+# `--new-epic <name> --initiative <key>`, or `--unsorted <why>`. A task the Plan
+# already holds is moved there, or for `--unsorted` gets the reason as a note.
+# FM_PLAN_ADD holds the work-axi arguments that add it. Prints work-axi's error on
+# failure.
+fm_plan_record() {  # <label> <id> <title> <kind> <place-flag> <value> [--initiative <key>]
+  local label=$1 id=$2 out
+  FM_PLAN_ADD=(add task "$id" --name "${3:0:120}" --home "$label" --by firstmate)
+  [ "$4" != scout ] || FM_PLAN_ADD+=(--type research)
+  shift 4
+  FM_PLAN_ADD+=("$@")
+  if out=$(work-axi "${FM_PLAN_ADD[@]}" --json 2>&1); then
+    [ "$1" = --unsorted ] && jq -e '.created == false' <<<"$out" >/dev/null 2>&1 || return 0
+  elif ! fm_plan_show "$id"; then
+    printf '%s\n' "$out" >&2
+    return 1
   fi
+  out=$(
+    case "$1" in
+      --parent) work-axi move "$id" --parent "$2" ;;
+      --new-epic)
+        work-axi add epic "$id-epic" --parent "$4" --name "$2" --home "$label" --by firstmate \
+          && work-axi move "$id" --parent "$id-epic"
+        ;;
+      --unsorted) work-axi note "$id" "Unsorted: $2" --by firstmate ;;
+    esac 2>&1
+  ) && return 0
   printf '%s\n' "$out" >&2
   return 1
 }

@@ -373,7 +373,7 @@ test_add_names_its_plan_parent() {
 
     wrapper_from_code "$dir" add t1 "fix a crash" --epic ep >/dev/null || fail "--epic add failed"
     assert_equals ep "$(parent_of t1)" "--epic did not set the parent"
-    assert_equals bug "$(work-axi show t1 --json | jq -r .item.work_type)" "work type not guessed"
+    assert_equals feature "$(work-axi show t1 --json | jq -r .item.work_type)" "a title must not set the work type"
     wrapper_from_code "$dir" add t2 "follow up" --epic=t1 --json >/dev/null || fail "task --epic failed"
     assert_equals ep "$(parent_of t2)" "a task --epic did not share its epic"
     wrapper_from_code "$dir" add t3 "new area" --new-epic "New Area" --initiative ini >/dev/null \
@@ -381,6 +381,32 @@ test_add_names_its_plan_parent() {
     assert_equals new-area "$(parent_of t3)" "--new-epic did not create the parent"
     wrapper_from_code "$dir" add t4 "odd one" --unsorted "no area fits" >/dev/null || fail "--unsorted failed"
     assert_equals unsorted-t "$(parent_of t4)" "--unsorted did not file under Unsorted"
+    assert_contains "$(work-axi show t4 --json)" "Unsorted: no area fits" "--unsorted lost its reason"
+    wrapper_from_code "$dir" add auth-refresh "refresh tokens" --kind scout \
+      --new-epic "Auth refresh" --initiative ini >/dev/null || fail "new epic named like its task failed"
+    assert_equals "Auth refresh" "$(work-axi show auth-refresh --json | jq -r .parent.name)" \
+      "a new epic that slugs to the task id did not take the task"
+    assert_equals research "$(work-axi show auth-refresh --json | jq -r .item.work_type)" "a scout is research"
+
+    # The backlog copy can put a task in the Plan before the wrapper does.
+    work-axi add task h1 --parent ep --name "copied first" --home t >/dev/null
+    wrapper_from_code "$dir" add h1 "held one" --new-epic "Later" --initiative ini >/dev/null \
+      || fail "--new-epic add of a held task failed"
+    assert_equals Later "$(work-axi show h1 --json | jq -r .parent.name)" "a held task did not move to the new epic"
+    work-axi add task h2 --unsorted "copied" --name "held two" --home t >/dev/null
+    wrapper_from_code "$dir" add h2 "held two" --unsorted "still unplaced" >/dev/null \
+      || fail "--unsorted add of a held task failed"
+    assert_contains "$(work-axi show h2 --json)" "Unsorted: still unplaced" "a held task lost its reason"
+
+    mkdir -p "$dir/fakebin"
+    printf '#!/usr/bin/env bash\n[ "$1 $2" != "add task" ] || exit 1\nexec %q "$@"\n' \
+      "$(command -v work-axi)" > "$dir/fakebin/work-axi"
+    chmod +x "$dir/fakebin/work-axi"
+    out=$(PATH="$dir/fakebin:$PATH" wrapper_from_code "$dir" add t6 "late one" --unsorted "no area yet" 2>&1) \
+      || fail "a failed Plan write must keep the row"
+    grep -q 't6' "$dir/home/data/backlog.md" || fail "a failed Plan write lost the row"
+    eval "$(sed -n 's/^  work-axi /work-axi /p' <<<"$out")" >/dev/null || fail "the printed command failed: $out"
+    assert_equals unsorted-t "$(parent_of t6)" "the printed command did not file the task"
     wrapper_from_code "$dir" add t1 "fix a crash" >/dev/null || fail "re-adding a row must need no flag"
   ) || exit 1
 

@@ -20,7 +20,7 @@
 #   --new-epic "<name>" --initiative <key>  a new epic under an existing initiative
 #   --unsorted "<why>"                    its place is unclear
 # and records the row in the Plan under that parent. With none it refuses before
-# writing. If the Plan write fails the row stays and the finishing commands are
+# writing. If the Plan write fails the row stays and the finishing command is
 # printed. A row that already exists needs no flag. Elsewhere `add` is unchanged.
 # These flags never reach tasks-axi.
 #
@@ -236,28 +236,20 @@ fi
 
 # Check the parent before writing. A Plan that cannot be read does not block the
 # row; the write below then fails and prints how to finish.
-epic='' make_epic=0
 if [ -n "$EPIC" ]; then
   plan_rc=0
   fm_plan_epic_of "$EPIC" || plan_rc=$?
   [ "$plan_rc" != 1 ] || fail "--epic $EPIC names no epic (nor a task in one); $THREE_CHOICES"
-  epic=${FM_PLAN_EPIC:-$EPIC}
+  place=(--parent "${FM_PLAN_EPIC:-$EPIC}")
 elif [ -n "$NEW_EPIC" ]; then
   plan_rc=0
   fm_plan_show "$INITIATIVE" || plan_rc=$?
   if [ "$plan_rc" = 1 ] || { [ "$plan_rc" = 0 ] && [ "$(jq -r .item.level <<<"$FM_PLAN_JSON")" != initiative ]; }; then
     fail "--initiative $INITIATIVE is not an initiative; $THREE_CHOICES"
   fi
-  epic=$(printf '%s' "$NEW_EPIC" | tr '[:upper:]' '[:lower:]' | tr -cs '[:alnum:]' '-')
-  epic=${epic#-}
-  epic=${epic%-}
-  [ -n "$epic" ] || fail "--new-epic needs a name with letters or digits"
-  make_epic=1
-  if fm_plan_show "$epic"; then
-    [ "$(jq -r '"\(.item.level) \(.parent.key)"' <<<"$FM_PLAN_JSON")" = "epic $INITIATIVE" ] \
-      || fail "$epic is already in the Plan and is not an epic of $INITIATIVE; use --epic or another name"
-    make_epic=0
-  fi
+  place=(--new-epic "$NEW_EPIC" --initiative "$INITIATIVE")
+else
+  place=(--unsorted "$UNSORTED")
 fi
 
 out=$(tasks-axi "${ARGS[@]}")
@@ -275,22 +267,12 @@ else
   kind=$(sed -n 's/^  kind: //p' <<<"$out" | head -1)
 fi
 
-finish=()
 if [ -z "$id" ]; then
   printf 'fm-tasks-axi: the row is added, but its id could not be read, so the Plan was not written; move it with work-axi move <id> --parent <epic>\n' >&2
   exit 0
 fi
-if [ "$make_epic" = 1 ] && ! work-axi add epic "$epic" --parent "$INITIATIVE" --name "$NEW_EPIC" --home "$PLAN_LABEL" --by firstmate >/dev/null; then
-  finish+=("$(printf 'work-axi add epic %q --parent %q --name %q --home %q' "$epic" "$INITIATIVE" "$NEW_EPIC" "$PLAN_LABEL")")
-fi
-if [ "${#finish[@]}" -gt 0 ] || ! fm_plan_record "$PLAN_LABEL" "$id" "$title" "$kind" "$epic"; then
-  command="$(printf 'work-axi add task %q --name %q --home %q' "$id" "${title:0:120}" "$PLAN_LABEL")"
-  [ -z "$epic" ] || command="$command $(printf -- '--parent %q' "$epic")"
-  finish+=("$command")
+if ! fm_plan_record "$PLAN_LABEL" "$id" "$title" "$kind" "${place[@]}"; then
   printf 'fm-tasks-axi: the row is added, but the Plan was not written. Finish with:\n' >&2
-  printf '  %s\n' "${finish[@]}" >&2
-elif [ -n "$UNSORTED" ]; then
-  work-axi note "$id" "Unsorted: $UNSORTED" --by firstmate >/dev/null \
-    || printf 'fm-tasks-axi: could not note why %s is unsorted; run: work-axi note %q %q\n' "$id" "$id" "Unsorted: $UNSORTED" >&2
+  printf '  work-axi%s\n' "$(printf ' %q' "${FM_PLAN_ADD[@]}")" >&2
 fi
 exit 0
