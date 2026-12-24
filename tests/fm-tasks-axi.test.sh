@@ -507,8 +507,8 @@ test_add_names_its_plan_parent() {
   (
     export WORK_DB_PATH="$dir/work.sqlite" QUARTERDECK_HOME="$dir/deck"
     work-axi home add t --role first_mate >/dev/null
-    work-axi add initiative ini --name Ini --home t >/dev/null
-    work-axi add epic ep --parent ini --name Ep --home t >/dev/null
+    work-axi add initiative ini --name Ini --home t --asked "the captain" --benefit "b" --source "s" --size small --about-tasks 1 >/dev/null
+    work-axi add epic ep --parent ini --name Ep --home t --asked "the captain" --benefit "b" --source "s" --size small --about-tasks 1 >/dev/null
     parent_of() { work-axi show "$1" --json | jq -r .parent.key; }
 
     rc=0
