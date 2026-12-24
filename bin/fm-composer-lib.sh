@@ -2399,30 +2399,15 @@ fm_composer_selected_claude_input() {  # <plain-screen>
 }
 
 # Skip the extra scan on ordinary panes without starting a subshell.
-# Every branch of the Claude slash-command completion menu requires at least
-# one indented command row starting with `/` or truncated `…`, so checking for
-# a 0-4 space indent before `/` or `…` keeps the fast path fork-free on
-# ordinary panes without missing any menu screen.
 _fm_composer_dialog_candidate() {  # <plain-screen>
   case "$1" in
     *'Background work is running'*|*'Hooks need review'*|*'Lifecycle hooks from config and'*|*'t trust · esc back'*) return 0 ;;
-    '/'*|' /'*|'  /'*|'   /'*|'    /'*|*$'\n/'*|*$'\n /'*|*$'\n  /'*|*$'\n   /'*|*$'\n    /'*) return 0 ;;
-    '…'*|' …'*|'  …'*|'   …'*|'    …'*|*$'\n…'*|*$'\n …'*|*$'\n  …'*|*$'\n   …'*|*$'\n    …'*) return 0 ;;
     *) return 1 ;;
   esac
 }
 
 # A dialog must have its own ordered rows and end at its footer. A diff,
 # note, or test fixture can quote the same text above a normal composer.
-# Claude Code's slash-command completion menu (2.1.x) is recognised from its
-# recorded shape: an optional highlighted glyph row (`  ❯ /exit   Exit the CLI`)
-# plus indented command rows (`    /context   Visualize ...`) with a wide gap
-# (two or more spaces) before their descriptions, including truncated `…`
-# command names and wrapped description continuations. On a short pane the menu
-# fills the viewport and pushes the composer row out of capture entirely. Plain
-# paths, bare path lists, single-space prose, bare composer rows, and menu
-# blocks stranded in scrollback above an idle or non-slash composer cannot
-# match.
 _fm_composer_plain_blocking_dialog() {  # <plain-screen> -> dialog name
   printf '%s\n' "$1" | LC_ALL=C awk '
     # Claude Code 2.1.289: /exit while a background shell is still running.
@@ -2452,7 +2437,50 @@ _fm_composer_plain_blocking_dialog() {  # <plain-screen> -> dialog name
     event == 1 && /^[ \t]*› \[!\][ \t]+[0-9]+[ \t]+/ { event = 2 }
     event == 2 && /^[ \t]*Trust[ \t]+.*review required[ \t\r]*$/ { event = 3 }
 
-    # Claude Code slash-command completion menu.
+    /[^ \t\r]/ { last = $0 }
+    END {
+      if (claude_selected && last ~ /^[ \t]*Enter to confirm · Esc to cancel[ \t\r]*$/)
+        printf "%s", "Claude background-task exit picker"
+      else if (picker == 5 && last ~ /^[ \t]*(enter confirm · esc skip|Press enter to confirm or esc to go back)[ \t\r]*$/)
+        printf "%s", "Codex hook review picker"
+      else if ((browser == 4 && last ~ /^[ \t]*(t trust all · enter review|enter details) · esc close[ \t\r]*$/) ||
+               (event == 3 && last ~ /^[ \t]*t trust · esc back[ \t\r]*$/))
+        printf "%s", "Codex hook browser"
+      else exit 1
+    }
+  '
+}
+
+# fm_composer_blocking_dialog: name a screen whose next Enter would act on
+# the UI rather than submit text. A miss returns 1 and prints nothing.
+fm_composer_blocking_dialog() {  # <screen> -> dialog name
+  local plain
+  plain=$(printf '%s\n' "${1-}" | fm_composer_strip_ansi)
+  _fm_composer_dialog_candidate "$plain" && _fm_composer_plain_blocking_dialog "$plain"
+}
+
+# fm_composer_claude_slash_menu: 0 when <screen> shows Claude Code's open
+# slash-command completion menu (2.1.x). Kept separate from
+# fm_composer_blocking_dialog so ordinary send/submit paths keep their Enter
+# retry behaviour while fm-control exit (for Claude) can detect and dismiss an
+# already-open menu before typing. Recognises the recorded shape: an optional
+# highlighted glyph row (`  ❯ /exit   Exit the CLI`) plus indented command rows
+# (`    /context   Visualize ...`) with a wide gap (two or more spaces) before
+# their descriptions, including truncated `…` command names and wrapped
+# description continuations, even on a short pane where the menu hides the
+# composer row entirely. Plain paths, bare path lists, single-space prose, bare
+# composer rows, and menu blocks stranded in scrollback above an idle or
+# non-slash composer or another harness's composer glyphs cannot match.
+fm_composer_claude_slash_menu() {  # <screen> -> exit 0 if open, 1 otherwise
+  local plain
+  plain=$(printf '%s\n' "${1-}" | fm_composer_strip_ansi)
+  # Every winning branch requires at least one indented `/` or `…` command row.
+  case "$plain" in
+    '/'*|' /'*|'  /'*|'   /'*|'    /'*|*$'\n/'*|*$'\n /'*|*$'\n  /'*|*$'\n   /'*|*$'\n    /'*) ;;
+    '…'*|' …'*|'  …'*|'   …'*|'    …'*|*$'\n…'*|*$'\n …'*|*$'\n  …'*|*$'\n   …'*|*$'\n    …'*) ;;
+    *) return 1 ;;
+  esac
+  printf '%s\n' "$plain" | LC_ALL=C awk '
     {
       row = $0
       sub(/\r$/, "", row)
@@ -2488,29 +2516,10 @@ _fm_composer_plain_blocking_dialog() {  # <plain-screen> -> dialog name
         }
       }
     }
-
-    /[^ \t\r]/ { last = $0 }
     END {
-      if (claude_selected && last ~ /^[ \t]*Enter to confirm · Esc to cancel[ \t\r]*$/)
-        printf "%s", "Claude background-task exit picker"
-      else if (picker == 5 && last ~ /^[ \t]*(enter confirm · esc skip|Press enter to confirm or esc to go back)[ \t\r]*$/)
-        printf "%s", "Codex hook review picker"
-      else if ((browser == 4 && last ~ /^[ \t]*(t trust all · enter review|enter details) · esc close[ \t\r]*$/) ||
-               (event == 3 && last ~ /^[ \t]*t trust · esc back[ \t\r]*$/))
-        printf "%s", "Codex hook browser"
-      else if ((slash_selected >= 1 && slash_menu >= 1) || (slash_menu >= 3 && slash_maxrun >= 3) || slash_menu >= 4)
-        printf "%s", "Claude slash-command completion menu"
-      else exit 1
+      exit !((slash_selected >= 1 && slash_menu >= 1) || (slash_menu >= 3 && slash_maxrun >= 3) || slash_menu >= 4)
     }
   '
-}
-
-# fm_composer_blocking_dialog: name a screen whose next Enter would act on
-# the UI rather than submit text. A miss returns 1 and prints nothing.
-fm_composer_blocking_dialog() {  # <screen> -> dialog name
-  local plain
-  plain=$(printf '%s\n' "${1-}" | fm_composer_strip_ansi)
-  _fm_composer_dialog_candidate "$plain" && _fm_composer_plain_blocking_dialog "$plain"
 }
 
 # fm_composer_blocking_dialog_noted: print the name the latest classify wrote

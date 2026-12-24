@@ -1844,7 +1844,7 @@ test_exit_slash_menu_with_discard_composer_clears_once() {
   pass "fm-control exit: slash menu combined with --discard-composer never dismisses or clears twice"
 }
 
-test_exit_slash_menu_stuck_or_swallowed_enter_never_confirms_menu() {
+test_exit_slash_menu_stuck_refuses_and_own_submit_retries_enter() {
   local dir out rc enters
   # Stuck menu that stays visible after Escape: refuses with no second Escape,
   # no C-u, no Enter, and nothing typed.
@@ -1860,21 +1860,34 @@ test_exit_slash_menu_stuck_or_swallowed_enter_never_confirms_menu() {
   ! grep -qx Enter "$dir/fake/keys" || fail "a stuck slash menu must receive no Enter"
   [ -z "$(literals "$dir")" ] || fail "a stuck slash menu must receive no typed command"
 
-  # Swallowed Enter during submit: menu stays open after Enter #1 and agent
-  # does not exit. Must not send a confirming second Enter into the menu.
-  dir=$(new_case slash-swallow)
+  # Swallowed first Enter during exit's own submit: menu stays open after
+  # Enter #1, then Enter #2 submits /exit and stops the agent. Exit's own
+  # submit keeps the ordinary Enter retry.
+  dir=$(new_case slash-swallow-retry)
   add_task "$dir" t1 claude
   alive_as "$dir" claude
-  cat "$ROOT/tests/captures/claude-2.1.291-slash-popup/exit-typed.ansi" > "$dir/fake/after-enter"
+  cp "$ROOT/tests/captures/claude-2.1.291-slash-popup/idle.ansi" "$dir/fake/pane"
+  cp "$ROOT/tests/captures/claude-2.1.291-slash-popup/exit-typed.ansi" "$dir/fake/menu-screen"
+  cp "$ROOT/tests/captures/claude-2.1.291-slash-popup/idle.ansi" "$dir/fake/idle-screen"
+  cat > "$dir/fake/on-capture" <<SH
+#!/bin/sh
+n=\$(grep -cx Enter "$dir/fake/keys" 2>/dev/null || true)
+if [ "\$n" -eq 1 ]; then
+  cp "$dir/fake/menu-screen" "$dir/fake/pane"
+elif [ "\$n" -ge 2 ]; then
+  cp "$dir/fake/idle-screen" "$dir/fake/pane"
+  printf 'zsh' > "$dir/fake/command"
+fi
+SH
+  chmod +x "$dir/fake/on-capture"
   out=$(env FM_FAKE_NEVER_DIES=1 PATH="$dir/fakebin:$PATH" FM_HOME="$dir/home" \
-    FM_FAKE_DIR="$dir/fake" FM_CONTROL_POLL=0.01 FM_CONTROL_EXIT_WAIT=0.05 \
+    FM_FAKE_DIR="$dir/fake" FM_CONTROL_POLL=0.01 FM_CONTROL_EXIT_WAIT=0.2 \
     "$CONTROL" t1 exit 2>&1); rc=$?
-  expect_code 1 "$rc" "a slash menu still open after Enter must refuse"$'\n'"$out"
-  assert_contains "$out" "blocked on a prompt: Claude slash-command completion menu" \
-    "refusal should name the open slash menu"
-  enters=$(grep -c '^Enter$' "$dir/fake/keys" || true)
-  [ "$enters" -eq 1 ] || fail "a slash menu after Enter must not receive a confirming retry Enter, got $enters"
-  pass "fm-control exit: a stuck or post-submit slash menu never receives a confirming Enter"
+  expect_code 0 "$rc" "a swallowed first Enter during exit's own submit should retry and stop"$'\n'"$out"
+  assert_contains "$out" "stopped t1 harness=claude" "exit should report stopped after Enter #2"
+  enters=$(grep -cx Enter "$dir/fake/keys" || true)
+  [ "$enters" -eq 2 ] || fail "expected 2 Enters (first swallowed by menu, second submits), got $enters"
+  pass "fm-control exit: a stuck pre-existing slash menu refuses without Enter, while exit's own submit keeps ordinary Enter retry"
 }
 
 # Canned stateful fake Herdr CLI only - never invokes a real herdr binary or
@@ -1894,6 +1907,14 @@ case "${1:-} ${2:-}" in
     printf '{"client":{"version":"0.9.1","protocol":22},"server":{"running":true}}\n' ;;
   'pane get')
     printf '{"result":{"pane":{"pane_id":"%s","foreground_cwd":"%s"}}}\n' "${3:-}" "$(cat "$D/cwd")" ;;
+  'agent list')
+    if [ -f "$D/mod-composer" ] && [ ! -f "$D/dead" ]; then
+      now_ms=$(( $(date +%s) * 1000 ))
+      printf '{"result":{"agents":[{"pane_id":"%%7","agent":"claude","tokens":{"fm_claude_state":"idle","fm_claude_composer":"%s","fm_claude_at":"%s"}}]}}\n' \
+        "$(cat "$D/mod-composer")" "$now_ms"
+    else
+      printf '{"result":{"agents":[]}}\n'
+    fi ;;
   'agent get')
     if [ -f "$D/dead" ]; then
       printf '{"error":{"code":"agent_not_found"}}\n'
@@ -1917,6 +1938,7 @@ case "${1:-} ${2:-}" in
       cp "$D/after-escape" "$D/screen"
     elif [ "$key" = ctrl+u ] && [ -f "$D/after-clear" ]; then
       cp "$D/after-clear" "$D/screen"
+      [ ! -f "$D/mod-composer" ] || printf 'empty' > "$D/mod-composer"
     elif [ "$key" = enter ] && [ -f "$D/typed-exit" ]; then
       : > "$D/dead"
       [ ! -f "$D/after-clear" ] || cp "$D/after-clear" "$D/screen"
@@ -1937,7 +1959,7 @@ SH
 test_exit_herdr_slash_menu_clears_own_exit_and_keeps_person_text() {
   local dir out rc mode
   local capdir="$ROOT/tests/captures/claude-2.1.291-slash-popup"
-  for mode in short-own captured-own short-person grey-own grey-person; do
+  for mode in short-own captured-own short-person grey-own grey-person mod-pending-own mod-pending-person; do
     dir=$(new_case "herdr-slash-$mode")
     make_fake_herdr_slash_stub "$dir"
     add_task "$dir" t1 claude ship herdr "fmlab:%7"
@@ -1972,10 +1994,24 @@ test_exit_herdr_slash_menu_clears_own_exit_and_keeps_person_text() {
         claude_short_slash_menu_screen highlighted > "$dir/fake/screen"
         claude_rule_composer_screen $'\e[38;2;112;112;112m/help\e[0m' > "$dir/fake/after-escape"
         ;;
+      mod-pending-own)
+        printf 'pending' > "$dir/fake/mod-composer"
+        claude_short_slash_menu_screen highlighted > "$dir/fake/screen"
+        claude_rule_composer_screen '/exit' > "$dir/fake/after-escape"
+        ;;
+      mod-pending-person)
+        printf 'pending' > "$dir/fake/mod-composer"
+        claude_short_slash_menu_screen highlighted > "$dir/fake/screen"
+        claude_rule_composer_screen '/exit now' > "$dir/fake/after-escape"
+        ;;
     esac
     out=$(PATH="$dir/fakebin:$PATH" FM_HOME="$dir/home" FM_FAKE_DIR="$dir/fake" \
       FM_CONTROL_POLL=0.01 FM_CONTROL_SETTLE_WAIT=0.05 FM_CONTROL_EXIT_WAIT=0.2 \
       "$CONTROL" t1 exit 2>&1); rc=$?
+    if [[ $mode == mod-* ]]; then
+      grep -q '^agent list' "$dir/fake/herdr-log" \
+        || fail "fake herdr ($mode) should have queried agent list for the fresh state-mod report"
+    fi
     if [[ $mode == *-person ]]; then
       expect_code 1 "$rc" "fake herdr ($mode) must refuse over person text"$'\n'"$out"
       assert_contains "$out" "visibly holds pending text" "fake herdr ($mode) refusal should name pending text"
@@ -1994,7 +2030,7 @@ test_exit_herdr_slash_menu_clears_own_exit_and_keeps_person_text() {
         || fail "fake herdr ($mode): expected /exit typed once, got: $(cat "$dir/fake/herdr-literals")"
     fi
   done
-  pass "fm-control exit (fake herdr): slash menu closes once, clears only leftover /exit, and keeps person text untouched"
+  pass "fm-control exit (fake herdr): slash menu closes once (including under fresh state-mod pending), clears only leftover /exit, and keeps person text untouched"
 }
 
 test_exit_refuses_an_open_background_picker
@@ -2002,7 +2038,7 @@ test_exit_dismisses_slash_menu_on_short_pane_and_clears_own_exit
 test_exit_dismisses_slash_menu_when_escape_leaves_composer_empty
 test_exit_dismisses_slash_menu_keeps_person_text_and_refuses
 test_exit_slash_menu_with_discard_composer_clears_once
-test_exit_slash_menu_stuck_or_swallowed_enter_never_confirms_menu
+test_exit_slash_menu_stuck_refuses_and_own_submit_retries_enter
 test_exit_herdr_slash_menu_clears_own_exit_and_keeps_person_text
 test_exit_refuses_the_confirming_enter
 test_exit_names_a_picker_that_renders_after_the_submit

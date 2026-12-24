@@ -971,6 +971,22 @@ discard_pending_composer() {
   clear_pending_composer_keys "$key"
 }
 
+# claude_slash_menu_open: 0 when this Claude pane's visible viewport shows
+# Claude's slash-command completion menu. Reads the visible viewport directly
+# instead of fm_backend_composer_state's dialog sink, so a fresh Herdr Claude
+# state-mod report (which skips screen classification) still detects an open
+# menu while ordinary send/submit paths keep their Enter retry behaviour.
+claude_slash_menu_open() {
+  local screen
+  [ "$HARNESS" = claude ] || return 1
+  if ! declare -F fm_composer_claude_slash_menu >/dev/null 2>&1; then
+    # shellcheck source=bin/fm-composer-lib.sh
+    . "$SCRIPT_DIR/fm-composer-lib.sh"
+  fi
+  screen=$(fm_backend_visible_capture "$BACKEND" "$T" "$LABEL" 2>/dev/null) || return 1
+  fm_composer_claude_slash_menu "$screen"
+}
+
 # dismiss_slash_completion_menu <exit-cmd>: close an open Claude slash-command
 # completion menu with one Escape (never Enter, which confirms the highlighted
 # row), wait for it to close, and re-read the composer. On a short pane the menu
@@ -980,7 +996,7 @@ discard_pending_composer() {
 # pending gate refuses (or --discard-composer handles it once without re-closing
 # the menu or clearing twice). Updates the caller's `composer_state`.
 dismiss_slash_completion_menu() {  # <exit-cmd>
-  local exit_cmd=$1 gap elapsed=0 dialog='' held='' clear_key
+  local exit_cmd=$1 gap elapsed=0 open=1 held='' clear_key
   fm_control_backend_supports_key "$BACKEND" Escape \
     || die "task $ID shows the Claude slash-command completion menu, and the $BACKEND backend cannot deliver Escape to close it; nothing else was typed. Close it with Escape, never Enter, then retry '$VERB'"
   gap=$(fm_control_interrupt_press_gap "$HARNESS")
@@ -988,22 +1004,22 @@ dismiss_slash_completion_menu() {  # <exit-cmd>
     || die "task $ID shows the Claude slash-command completion menu, and Escape did not reach it; nothing else was typed. Close it with Escape, never Enter, then retry '$VERB'"
   sleep "$gap"
   while :; do
-    : > "$FM_COMPOSER_DIALOG_SINK" \
-      || die "task $ID's dialog check could not be recorded"
-    composer_state=$(exit_composer_state)
-    dialog=
-    [ ! -s "$FM_COMPOSER_DIALOG_SINK" ] || dialog=$(cat "$FM_COMPOSER_DIALOG_SINK")
-    case "$dialog" in
-      '') break ;;
-      'Claude slash-command completion menu') ;;
-      *) refuse_blocking_prompt "$dialog" ;;
-    esac
+    if ! claude_slash_menu_open; then
+      open=0
+      break
+    fi
     awk -v e="$elapsed" -v t="$SETTLE_WAIT" 'BEGIN{exit !(e < t)}' || break
     sleep "$POLL"
     elapsed=$(awk -v e="$elapsed" -v p="$POLL" 'BEGIN{printf "%.3f", e + p}')
   done
-  if [ "$dialog" = 'Claude slash-command completion menu' ]; then
+  if [ "$open" = 1 ]; then
     die "task $ID still shows the Claude slash-command completion menu after one Escape; nothing else was typed. Close it with Escape, never Enter, then retry '$VERB'"
+  fi
+  : > "$FM_COMPOSER_DIALOG_SINK" \
+    || die "task $ID's dialog check could not be recorded"
+  composer_state=$(exit_composer_state)
+  if [ -s "${FM_COMPOSER_DIALOG_SINK:-}" ]; then
+    refuse_blocking_prompt "$(cat "$FM_COMPOSER_DIALOG_SINK")"
   fi
   [ "$composer_state" = pending ] || return 0
   held=$(capture_composer_content) || held=
@@ -1103,14 +1119,10 @@ do_exit() {
   # rather than a function that subshell sourced.
   if [ -s "${FM_COMPOSER_DIALOG_SINK:-}" ]; then
     dialog=$(cat "$FM_COMPOSER_DIALOG_SINK")
-    case "$HARNESS:$dialog" in
-      'claude:Claude slash-command completion menu')
-        dismiss_slash_completion_menu "$cmd"
-        ;;
-      *)
-        refuse_blocking_prompt "$dialog"
-        ;;
-    esac
+    refuse_blocking_prompt "$dialog"
+  fi
+  if claude_slash_menu_open; then
+    dismiss_slash_completion_menu "$cmd"
   fi
   case "$composer_state" in
     empty) ;;
@@ -1153,13 +1165,10 @@ do_exit() {
         || die "the exit command could not be sent to task $ID on $BACKEND"
       # The submitting Enter can open the picker. The agent is still alive, and
       # another Enter would confirm the selected row. A dead agent may leave the
-      # same text behind; that is not a prompt still waiting. A slash-command
-      # completion menu can still be on screen briefly while Claude tears down
-      # after Enter, so wait for the stop below before treating it as stuck.
+      # same text behind; that is not a prompt still waiting.
       if [ -s "${FM_COMPOSER_DIALOG_SINK:-}" ]; then
         dialog=$(cat "$FM_COMPOSER_DIALOG_SINK")
-        if [ "$dialog" != 'Claude slash-command completion menu' ] \
-           && [ "$(agent_state)" != dead ]; then
+        if [ "$(agent_state)" != dead ]; then
           refuse_blocking_prompt "$dialog"
         fi
       fi

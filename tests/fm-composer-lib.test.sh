@@ -2152,35 +2152,46 @@ test_codex_hook_screens_hide_the_composer() {
 # open: on a short pane the menu fills the viewport, the composer row is
 # pushed out of the capture, and the cursorless scan read the menu rows
 # themselves as pending typed text - refusing every worker exit.
-test_slash_completion_menu_is_a_blocking_dialog() {
+# fm_composer_claude_slash_menu recognises the menu solely for fm-control exit,
+# while fm_composer_blocking_dialog and ordinary submit retry stay unchanged.
+fm_test_slash_retry_state() {
+  local enters
+  enters=$(grep -c '^Enter$' "$FM_TEST_PICKER_ENTERS" || true)
+  if [ "$enters" -lt 2 ]; then
+    fm_composer_classify_screen 'styled=1' "$FM_TEST_SLASH_MENU_SCREEN"
+  else
+    fm_composer_classify_screen 'styled=1' "$FM_TEST_SLASH_IDLE_SCREEN"
+  fi
+}
+
+test_slash_completion_menu_shape_and_ordinary_submit_retry() {
   local screen out rc sink enters dir="$ROOT/tests/captures/claude-2.1.291-slash-popup" name
   local rule='────────────────────────────────────────────────────────────'
   screen=$(printf '%s\n' \
     '  ❯ /exit                                         Exit the CLI' \
     '    /context                                      Visualize current context usage as a colored grid' \
     '    /effort                                       Set effort level for model usage')
+  fm_composer_claude_slash_menu "$screen" \
+    || fail "the recorded slash menu should match fm_composer_claude_slash_menu"
   out=$(fm_composer_blocking_dialog "$screen"); rc=$?
-  [ "$rc" -eq 0 ] || fail "the recorded slash menu should match"
-  [ "$out" = 'Claude slash-command completion menu' ] || fail "dialog name was '$out'"
+  [ "$rc" -eq 1 ] && [ -z "$out" ] \
+    || fail "slash menu must stay out of fm_composer_blocking_dialog, got rc=$rc '$out'"
   sink=$(mktemp)
   FM_COMPOSER_DIALOG_SINK=$sink
   out=$(fm_composer_classify_screen 'styled=1' "$screen")
   [ "$out" = pending ] || fail "short-pane slash menu with highlighted row should stay pending, got '$out'"
-  [ "$(cat "$sink")" = 'Claude slash-command completion menu' ] \
-    || fail "classify should note the slash menu on a short pane, got '$(cat "$sink")'"
+  [ ! -s "$sink" ] || fail "classify must not record the slash menu in the shared dialog sink, got '$(cat "$sink")'"
 
   # Short pane with no composer row and the highlighted row scrolled off.
   screen=$(printf '%s\n' \
     '    /export                                       Export the current conversation to a file' \
     '    /no-mistakes                                  Validate your code changes through the n' \
     '    /code-review                                  Review the current diff, or a PR number/')
-  out=$(fm_composer_blocking_dialog "$screen"); rc=$?
-  [ "$rc" -eq 0 ] || fail "a menu whose highlighted row scrolled off should still match"
-  [ "$out" = 'Claude slash-command completion menu' ] || fail "dialog name was '$out'"
+  fm_composer_claude_slash_menu "$screen" \
+    || fail "a menu whose highlighted row scrolled off should still match"
   out=$(fm_composer_classify_screen 'styled=1' "$screen")
   [ "$out" = unknown ] || fail "scrolled-off short-pane menu has no composer row and should read unknown, got '$out'"
-  [ "$(cat "$sink")" = 'Claude slash-command completion menu' ] \
-    || fail "classify should still note the scrolled-off slash menu, got '$(cat "$sink")'"
+  [ ! -s "$sink" ] || fail "scrolled-off slash menu must not enter the shared dialog sink, got '$(cat "$sink")'"
   unset FM_COMPOSER_DIALOG_SINK
   rm -f "$sink"
 
@@ -2191,87 +2202,85 @@ test_slash_completion_menu_is_a_blocking_dialog() {
     '    /context                             Visualize current context usage as a colored grid' \
     '    /usage-credits                       Configure usage credits or request them from your' \
     '                                         admin when you hit a limit')
-  out=$(fm_composer_blocking_dialog "$screen"); rc=$?
-  [ "$rc" -eq 0 ] || fail "a scrolled-off menu with wrapped descriptions should still match"
-  [ "$out" = 'Claude slash-command completion menu' ] || fail "dialog name was '$out'"
+  fm_composer_claude_slash_menu "$screen" \
+    || fail "a scrolled-off menu with wrapped descriptions should still match"
 
   local trailer
   for trailer in 'one — dash' 'more…' '↓ 12 more' '20°C'; do
-    out=$(fm_composer_blocking_dialog "$screen"$'\n'"  $trailer"); rc=$?
-    [ "$rc" -eq 0 ] || fail "a menu followed by '$trailer' should still match"
+    fm_composer_claude_slash_menu "$screen"$'\n'"  $trailer" \
+      || fail "a menu followed by '$trailer' should still match"
   done
   for trailer in "$rule" '╭──╮' '› ' '┃ ' '⟩ ' '→ ' '❭ '; do
-    out=$(fm_composer_blocking_dialog "$screen"$'\n'"$trailer"); rc=$?
-    [ "$rc" -eq 1 ] || fail "menu rows above '$trailer' must not match"
+    ! fm_composer_claude_slash_menu "$screen"$'\n'"$trailer" \
+      || fail "menu rows above '$trailer' must not match"
   done
 
   # Recorded Claude 2.1.291 captures: open menus match, idle does not.
   for name in exit-typed exit-typed-with-notice slash-only truncated-name; do
-    out=$(fm_composer_blocking_dialog "$(cat "$dir/$name.ansi")"); rc=$?
-    [ "$rc" -eq 0 ] || fail "recorded capture $name.ansi should match the slash menu"
-    [ "$out" = 'Claude slash-command completion menu' ] || fail "$name.ansi dialog name was '$out'"
+    fm_composer_claude_slash_menu "$(cat "$dir/$name.ansi")" \
+      || fail "recorded capture $name.ansi should match the slash menu"
   done
-  out=$(fm_composer_blocking_dialog "$(cat "$dir/idle.ansi")"); rc=$?
-  [ "$rc" -eq 1 ] || fail "recorded idle.ansi must not match the slash menu, got '$out'"
+  ! fm_composer_claude_slash_menu "$(cat "$dir/idle.ansi")" \
+    || fail "recorded idle.ansi must not match the slash menu"
 
   # Ordinary prose, path lists, bare composers, quoted diffs, and scrollback
   # above an idle or non-slash composer must never match.
-  out=$(fm_composer_blocking_dialog "$(printf '%s\n' 'x /exit now' 'y /context here')"); rc=$?
-  [ "$rc" -eq 1 ] || fail "ASCII word-then-slash prose rows must not match"
-  [ -z "$out" ] || fail "a miss must print nothing, got '$out'"
-  out=$(fm_composer_blocking_dialog 'run /exit and see'); rc=$?
-  [ "$rc" -eq 1 ] || fail "a single inline slash row must not match"
-  out=$(fm_composer_blocking_dialog "$(printf '%s\n' \
+  ! fm_composer_claude_slash_menu "$(printf '%s\n' 'x /exit now' 'y /context here')" \
+    || fail "ASCII word-then-slash prose rows must not match"
+  ! fm_composer_claude_slash_menu 'run /exit and see' \
+    || fail "a single inline slash row must not match"
+  ! fm_composer_claude_slash_menu "$(printf '%s\n' \
     '  /usr/bin/env bash' \
-    '  /home/doug/x  something' \
-    '  /var/log/syslog  rotated')"); rc=$?
-  [ "$rc" -eq 1 ] || fail "multi-segment path lists must not match"
-  out=$(fm_composer_blocking_dialog "$(printf '%s\n' '  /bin' '  /etc' '  /usr' '  /var')"); rc=$?
-  [ "$rc" -eq 1 ] || fail "bare path lists with no description gap must not match"
-  out=$(fm_composer_blocking_dialog "$(printf '%s\n' '  /etc  system config' '  /var  variable data')"); rc=$?
-  [ "$rc" -eq 1 ] || fail "two single-segment rows without a highlighted pick must not match"
-  out=$(fm_composer_blocking_dialog "$(printf '%s\n' '❯ /exit' '' '  /context  Visualize context')"); rc=$?
-  [ "$rc" -eq 1 ] || fail "a bare composer row must not count as a highlighted menu row"
-  out=$(fm_composer_blocking_dialog "$(printf '%s\n' \
+    '  /opt/example/x  something' \
+    '  /var/log/syslog  rotated')" \
+    || fail "multi-segment path lists must not match"
+  ! fm_composer_claude_slash_menu "$(printf '%s\n' '  /bin' '  /etc' '  /usr' '  /var')" \
+    || fail "bare path lists with no description gap must not match"
+  ! fm_composer_claude_slash_menu "$(printf '%s\n' '  /etc  system config' '  /var  variable data')" \
+    || fail "two single-segment rows without a highlighted pick must not match"
+  ! fm_composer_claude_slash_menu "$(printf '%s\n' '❯ /exit' '' '  /context  Visualize context')" \
+    || fail "a bare composer row must not count as a highlighted menu row"
+  ! fm_composer_claude_slash_menu "$(printf '%s\n' \
     "+    '  ❯ /exit                                         Exit the CLI'" \
     "+    '    /context                                      Visualize current context usage'" \
-    "+    '    /effort                                       Set effort level'")"); rc=$?
-  [ "$rc" -eq 1 ] || fail "diff-quoted menu lines must not match"
-  out=$(fm_composer_blocking_dialog "$(printf '%s\n' \
+    "+    '    /effort                                       Set effort level'")" \
+    || fail "diff-quoted menu lines must not match"
+  ! fm_composer_claude_slash_menu "$(printf '%s\n' \
     '  ❯ /exit                                         Exit the CLI' \
     '    /context                                      Visualize current context usage' \
     '    /effort                                       Set effort level' \
     "$rule" \
     "❯${NBSP}" \
-    "$rule")"); rc=$?
-  [ "$rc" -eq 1 ] || fail "scrollback menu rows above an idle composer must not match"
-  out=$(fm_composer_blocking_dialog "$(printf '%s\n' \
+    "$rule")" \
+    || fail "scrollback menu rows above an idle composer must not match"
+  ! fm_composer_claude_slash_menu "$(printf '%s\n' \
     '  ❯ /exit                                         Exit the CLI' \
     '    /context                                      Visualize current context usage' \
     '    /effort                                       Set effort level' \
     "$rule" \
     '❯ fix the login bug' \
-    "$rule")"); rc=$?
-  [ "$rc" -eq 1 ] || fail "scrollback menu rows above a non-slash draft must not match"
+    "$rule")" \
+    || fail "scrollback menu rows above a non-slash draft must not match"
 
-  # Submit retry loop must never send a second Enter while the slash menu is
-  # still on screen (Enter would confirm the highlighted row).
-  FM_TEST_PICKER_SCREEN=$(cat "$dir/exit-typed.ansi")
+  # Ordinary submit retry is preserved: when Enter #1 on a slash command is
+  # swallowed with the menu on screen, Enter #2 is still retried and lands it.
+  FM_TEST_SLASH_MENU_SCREEN=$(cat "$dir/exit-typed.ansi")
+  FM_TEST_SLASH_IDLE_SCREEN=$(cat "$dir/idle.ansi")
   FM_TEST_PICKER_ENTERS=$(mktemp)
   : > "$FM_TEST_PICKER_ENTERS"
   fm_composer_dialog_sink_prepare || fail "the dialog sink could not be prepared"
-  out=$(fm_composer_submit_retry_core fm_test_picker_send fm_test_picker_state win 3 0)
+  out=$(fm_composer_submit_retry_core fm_test_picker_send fm_test_slash_retry_state win 3 0)
   fm_composer_dialog_sink_release
   enters=$(grep -c '^Enter$' "$FM_TEST_PICKER_ENTERS" || true)
-  [ "$out" = unknown ] || fail "an open slash menu must stop Enter retries as unknown, got '$out'"
-  [ "$enters" -eq 1 ] || fail "an open slash menu must receive only the first Enter, got $enters"
+  [ "$out" = empty ] || fail "a swallowed first Enter on a slash command should still retry and land empty, got '$out'"
+  [ "$enters" -eq 2 ] || fail "expected 2 Enters (first swallowed by menu, second submits), got $enters"
   rm -f "$FM_TEST_PICKER_ENTERS"
-  unset FM_TEST_PICKER_SCREEN FM_TEST_PICKER_ENTERS
-  pass "the Claude slash-command completion menu is recognised from its shape and never receives a confirming retry Enter"
+  unset FM_TEST_SLASH_MENU_SCREEN FM_TEST_SLASH_IDLE_SCREEN FM_TEST_PICKER_ENTERS
+  pass "the Claude slash-command completion menu is recognised for exit without stopping ordinary submit Enter retries"
 }
 
 test_background_exit_picker_stays_pending_and_blocks_retry
-test_slash_completion_menu_is_a_blocking_dialog
+test_slash_completion_menu_shape_and_ordinary_submit_retry
 test_codex_hook_screens_hide_the_composer
 test_dialog_heading_and_footer_must_be_the_recorded_lines
 test_dialog_classification_without_a_sink
