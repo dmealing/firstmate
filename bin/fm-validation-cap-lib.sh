@@ -40,7 +40,11 @@
 #
 # Test command: tests run by hand never appear in the run database, so a claim
 # made with hold belongs to the calling process instead. It lasts exactly as
-# long as that process, with no time limit, and blocks every other caller.
+# long as that process, with no time limit, and blocks every other caller. A
+# hold that replaces the caller's own live go claim is brought back, with its
+# original time, process and branch, once fm_validation_cap_release names its
+# claim file, its own line, and the earlier line to restore - but only while
+# the claim file still shows the hold as that caller's own.
 #
 # Memory notice: the first memory hold writes <start file>.cap-memory and leaves
 # one machine note in the caller's firstmate inbox (bin/fm-inbox.sh). The hold
@@ -53,9 +57,13 @@
 #   fm_validation_cap_on              0 when the setting names a project
 #                                     (sets cap_repo and cap_local)
 #   fm_validation_cap_applies <dir>   0 when <dir> is a worktree of that project
-#   fm_validation_cap_try <dir> claim|hold|peek
-#       sets cap_verdict (go|wait), cap_reason, and the printable cap_line.
-#       peek takes no claim, starts or ends no memory hold, and sends no note.
+#   fm_validation_cap_try <dir> claim|hold
+#       sets cap_verdict (go|wait), cap_reason, and the printable cap_line; a
+#       hold also sets cap_claim, cap_own_claim, and cap_prior for release.
+#   fm_validation_cap_release <claim file> <own line> <earlier line>
+#       after a held test command ends, restores the earlier line (or clears
+#       the file when there was none) while the claim file still matches the
+#       own line.
 
 # The sourcing script sets cap_bin and reads the cap_ results; fm_host_probe sets host_os.
 # shellcheck disable=SC2034,SC2154
@@ -155,12 +163,13 @@ _cap_recent() {  # <epoch> <max age>
 
 _cap_pid_sum() { fm_pid_identity "$1" 2>/dev/null | cksum | tr ' ' .; }
 
-# _cap_judge <db> <claim|hold|peek>: decide under the lock. Sets cap_verdict,
+# _cap_judge <db> <claim|hold>: decide under the lock. Sets cap_verdict,
 # cap_reason, cap_detail, and cap_note (begin|clear, with cap_since and cap_home).
 _cap_judge() {
   local rows kind id test branch at='' pid='' sum='' claimed='' last='' life=$CAP_CLAIM_MAX
   cap_verdict='wait'
   cap_note=
+  cap_prior=
   [ ! -e "$cap_claim" ] || IFS='|' read -r at pid sum claimed < "$cap_claim"
   # No branch name holds a colon, so a hold: claim never matches a branch below.
   case "$claimed" in hold:*) life=$cap_now ;; esac
@@ -187,15 +196,16 @@ ROWS
     case "$claimed" in hold:*) cap_detail="a test command on ${claimed#hold:} has run for $((cap_now - at))s (process $pid)" ;; esac
     return
   fi
+  # Past here, a non-empty $at is this caller's own, still-live go claim.
+  [ "$2" != hold ] || [ -z "$at" ] || cap_prior="$at|$pid|$sum|$claimed"
 
   cap_since='' cap_home=''
   [ ! -e "$cap_hold" ] || IFS='|' read -r cap_since last cap_home < "$cap_hold"
   cap_reason=memory
   if [ -n "$cap_short" ]; then
     cap_detail="$cap_short"
-    [ "$2" != peek ] || return
     rm -f "$cap_claim"
-    fm_host_probe_uint "$cap_since" || cap_since=$cap_now cap_home=$FM_HOME
+    fm_host_probe_uint "$cap_since" && _cap_recent "$last" "$CAP_SETTLE" || cap_since=$cap_now cap_home=$FM_HOME
     printf '%s|%s|%s\n' "$cap_since" "$cap_now" "$cap_home" > "$cap_hold"
     cap_note=begin
     return
@@ -204,22 +214,37 @@ ROWS
     cap_detail="memory was short $((cap_now - last))s ago and must stay fine for ${CAP_SETTLE}s"
     return
   fi
-  if [ "$2" != peek ]; then
-    claimed=$cap_branch
-    if [ "$2" = hold ]; then
-      pid=$$ claimed="hold:$cap_branch"
-    else
-      pid=$(fm_harness_ancestry_pid) || pid=
-    fi
-    sum=
-    [ -z "$pid" ] || sum=$(_cap_pid_sum "$pid")
-    if ! printf '%s|%s|%s|%s\n' "$cap_now" "$pid" "$sum" "$claimed" 2>/dev/null > "$cap_claim"; then
-      cap_reason=state cap_detail="cannot write $cap_claim"
-      return
-    fi
-    if [ -n "$cap_since" ]; then rm -f "$cap_hold"; cap_note=clear; fi
+  claimed=$cap_branch
+  if [ "$2" = hold ]; then
+    pid=$$ claimed="hold:$cap_branch"
+  else
+    pid=$(fm_harness_ancestry_pid) || pid=
   fi
+  sum=
+  [ -z "$pid" ] || sum=$(_cap_pid_sum "$pid")
+  if ! printf '%s|%s|%s|%s\n' "$cap_now" "$pid" "$sum" "$claimed" 2>/dev/null > "$cap_claim"; then
+    cap_reason=state cap_detail="cannot write $cap_claim"
+    return
+  fi
+  [ "$2" != hold ] || cap_own_claim="$cap_now|$pid|$sum|$claimed"
+  if [ -n "$cap_since" ]; then rm -f "$cap_hold"; cap_note=clear; fi
   cap_verdict=go cap_reason=free cap_detail="no other run of $cap_repo is testing"
+}
+
+# fm_validation_cap_release <claim file> <own line> <earlier line>: after a
+# held test command ends, bring back the own-branch go claim it replaced (or
+# clear the hold when there was none), but only while <claim file> still
+# holds exactly <own line>, i.e. the slot is still this command's own.
+fm_validation_cap_release() {
+  local cur
+  [ -n "$1" ] && [ -n "$2" ] || return 0
+  { IFS= read -r cur < "$1"; } 2>/dev/null
+  [ "$cur" = "$2" ] || return 0
+  if [ -n "$3" ]; then
+    printf '%s\n' "$3" 2>/dev/null > "$1"
+  else
+    rm -f "$1"
+  fi
 }
 
 fm_validation_cap_try() {

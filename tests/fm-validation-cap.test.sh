@@ -2,8 +2,10 @@
 # Behavioral coverage for the temporary one-project validation cap
 # (bin/fm-validation-cap-lib.sh) through bin/fm-validation-admit.sh: other
 # projects unchanged, one start at a time over a made-up run database, the slot
-# claim and its three ends, a local-folder origin and a test command that keeps
-# the slot while it runs, memory holds with one notice each way, an unreadable
+# claim and its three ends, a local-folder or repo= origin and a test command
+# that waits with no bound, keeps the slot while it runs, and gives back its
+# branch's own go claim once it ends, memory holds with one notice each way
+# and a fresh episode when an old hold file is left stale, an unreadable
 # database, the bounded foreground wait, and the off switch.
 set -u
 
@@ -219,16 +221,74 @@ test_local_origin_shares_the_slot() {
   pass "a checkout of the named local folder shares the one slot in both directions"
 }
 
+test_command_waits_with_no_wait_flag_then_runs() {
+  local out rc
+  world waits
+  checkout local "$W/upstream"
+  printf 'local=%s\n' "$W/upstream" >> "$W/cap"
+  run_row r1 ssh theirs running running
+  cat > "$W/on-sleep" <<SH
+echo x >> "$W/naps"
+[ "\$(wc -l < "$W/naps")" -lt 3 ] || sqlite3 "$W/nm/state.sqlite" "update step_results set status = 'completed' where step_name = 'test'"
+SH
+  out=$(ask local -- touch "$W/ran"); rc=$?
+  expect_code 0 "$rc" "a hand-run test command with no --wait: $out"
+  assert_contains "$out" 'validation-cap: wait reason=slot' "it must wait while another run tests, not take a load or spacing slot"
+  assert_contains "$(printf '%s\n' "$out" | tail -1)" 'validation-cap: go' "it must go by itself once the first run's tests end"
+  [ -e "$W/ran" ] || fail "the command must run once the slot is free"
+  pass "a hand-run test command with no --wait waits for the slot without a bound, then runs"
+}
+
+test_command_matched_by_origin_holds_the_slot() {
+  local rc
+  world origin-command
+  checkout elsewhere https://github.com/Acme/Widget
+  mkfifo "$W/started" "$W/finish"
+  # shellcheck disable=SC2016
+  ask mine -- /bin/bash -c 'echo > "$1"; read -r _ <> "$2"' _ "$W/started" "$W/finish" > "$W/out" &
+  read -r -t 30 _ <> "$W/started" || fail "the origin-matched test command did not start: $(cat "$W/out")"
+  expect_wait "another checkout while an origin-matched test command runs" slot elsewhere
+  echo > "$W/finish"
+  wait "$!"; rc=$?
+  expect_code 0 "$rc" "the origin-matched test command's own status: $(cat "$W/out")"
+  expect_go "a start once the origin-matched command ended" elsewhere
+  pass "a test command matched by repo= origin (not local=) holds the slot exactly as a local-folder one does"
+}
+
+test_hold_gives_back_the_branch_own_go() {
+  local rc
+  world restore
+  checkout other https://github.com/Acme/Widget
+  expect_go "the first go on mine" mine
+  mkfifo "$W/started" "$W/finish"
+  # shellcheck disable=SC2016
+  ask mine -- /bin/bash -c 'echo > "$1"; read -r _ <> "$2"' _ "$W/started" "$W/finish" > "$W/out" &
+  read -r -t 30 _ <> "$W/started" || fail "the test command on the claimed branch did not start: $(cat "$W/out")"
+  echo > "$W/finish"
+  wait "$!"; rc=$?
+  expect_code 0 "$rc" "the test command's own status: $(cat "$W/out")"
+  expect_wait "a different branch after the test command ends" slot other
+  pass "a hold on the branch holding the go gives that go back, with its original claim, once the command ends"
+}
+
+test_stale_memory_hold_file_gets_a_new_episode() {
+  world stale-memory
+  echo 2 > "$W/pressure"
+  expect_wait "the first shortage" memory mine
+  assert_equals 1 "$(notes 'are on hold')" "the first shortage must leave one notice"
+  echo 1 > "$W/pressure"
+  echo 50000 > "$W/clock"
+  echo 4 > "$W/pressure"
+  expect_wait "a new shortage long after the old, uncleared hold" memory mine
+  assert_equals 2 "$(notes 'are on hold')" "the new shortage must leave its own notice, not be swallowed as a replay of the old one"
+  pass "a memory hold left behind with no later go starts a fresh episode, to the current caller's home, on the next shortage"
+}
+
 test_command_keeps_the_slot_while_it_runs() {
   local out rc
   world command
   checkout local "$W/upstream"
   printf 'local=%s\n' "$W/upstream" >> "$W/cap"
-  run_row r1 ssh theirs running running
-  out=$(ask local -- touch "$W/ran"); rc=$?
-  expect_code 75 "$rc" "a test command while the project tests: $out"
-  [ ! -e "$W/ran" ] || fail "a test command must not run while it has to wait"
-  db "delete from runs"
   # The command itself waits for the assertions below, then ends with status 7.
   mkfifo "$W/started" "$W/finish"
   # shellcheck disable=SC2016
@@ -327,6 +387,10 @@ test_which_runs_hold_the_slot
 test_claim_closes_the_start_gap
 test_abandoned_claims_end
 test_local_origin_shares_the_slot
+test_command_waits_with_no_wait_flag_then_runs
+test_command_matched_by_origin_holds_the_slot
+test_hold_gives_back_the_branch_own_go
+test_stale_memory_hold_file_gets_a_new_episode
 test_command_keeps_the_slot_while_it_runs
 test_memory_hold_tells_firstmate_once
 test_memory_signals
