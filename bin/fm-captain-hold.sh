@@ -27,6 +27,7 @@
 #   fm-captain-hold.sh mask   (text on stdin; unattachable local paths and pictures replaced)
 #   fm-captain-hold.sh ready <task-id>
 #   fm-captain-hold.sh answer <task-id> --decision-file <path> [--source <provenance>] [--release]
+#   fm-captain-hold.sh reopen <task-id> --words-file <path> [--source <provenance>] [--hold-set <timestamp>] [--reason <fallback>] [--quarterdeck-key <key>] [--overrule-id <id>]
 #   fm-captain-hold.sh supersede <task-id> --by <replacement-id>
 #   fm-captain-hold.sh defer <task-id> --until YYYY-MM-DD
 #   fm-captain-hold.sh pause <task-id> --reason <reason> [--until YYYY-MM-DD]
@@ -62,7 +63,10 @@
 # `--origin` also records the origin on a `Captain hold origin:` body line, which
 # `complete` and `verify` check. The reason may hold parentheses and line breaks:
 # tasks-axi refuses them, so `hold` escapes them where it writes the reason and
-# readers decode them (bin/fm-hold-reason-lib.sh owns the encoding).
+# readers decode them (bin/fm-hold-reason-lib.sh owns the encoding). A question
+# over 300 characters with no line break is refused and prints the layout to
+# use: the question on the first line, a blank line, then two to four short
+# points.
 # `--until` records the captain's own deferral date through `tasks-axi hold
 # --until`, so a "revisit later" answer is stored as a date instead of a live
 # card.
@@ -174,6 +178,15 @@
 # answered captain call. A hold that expired by date (`--until` in the past) is
 # still answerable: the surviving hold annotations, not tasks-axi's live
 # `held:` bit, prove the captain owned it.
+#
+# `reopen` restores a captain call after the captain overrules a supervisor
+# close on Quarterdeck. It reopens a closed task (`tasks-axi reopen`), restores
+# its captain hold and hold header metadata, records the captain's exact words
+# as his above the prior resolution record (idempotent by `--overrule-id`, else
+# by the words' digest while the task stays open; a replay of an interrupted
+# reopen finishes it without a second note), restores the
+# Quarterdeck item record so the reopened card is updated in place rather than
+# duplicated, and republishes the hold.
 #
 # `supersede` records that a captain question was replaced by another question
 # (<replacement-id>) carrying or awaiting the captain's answer. It writes a
@@ -422,8 +435,8 @@ CONFIG="${FM_CONFIG_OVERRIDE:-$FM_HOME/config}"
 . "$SCRIPT_DIR/fm-plan-parent-lib.sh"
 
 PARENT_HOLD_PUBLISHED=0
-publish_parent_hold() {  # <task-id> <occurrence> <verb> <note> [until-date] [settle-reason] [settle-by]
-  local id=$1 occurrence=$2 verb=$3 note=$4 until=${5:-} settle_reason=${6:-} settle_by=${7:-} head rc=0
+publish_parent_hold() {  # <task-id> <occurrence> <verb> <note> [until-date] [settle-reason] [settle-by] [settle-decision]
+  local id=$1 occurrence=$2 verb=$3 note=$4 until=${5:-} settle_reason=${6:-} settle_by=${7:-} settle_decision=${8:-} head rc=0
   local -a settle_args=()
   PARENT_HOLD_PUBLISHED=0
   head="$verb [key=captain-hold-$id-$occurrence]"
@@ -440,6 +453,7 @@ publish_parent_hold() {  # <task-id> <occurrence> <verb> <note> [until-date] [se
     settle_args=(settle "$id" "$occurrence")
     [ -z "$settle_reason" ] || settle_args+=(--reason "$settle_reason")
     [ -z "$settle_by" ] || settle_args+=(--by "$settle_by")
+    [ -z "$settle_decision" ] || settle_args+=(--decision "$settle_decision")
     quarterdeck_page "${settle_args[@]}"
   fi
 }
@@ -779,6 +793,26 @@ first_non_empty_line() {  # <text>
   done <<<"$1"
 }
 
+# One-line summary of a recorded decision file for Quarterdeck's --decision:
+# prefer the displayed option label, else the Answer line, else the first
+# non-empty line. Never invents text when blank.
+decision_summary_from_text() {  # <text>
+  local lines=$'\n'$1 picked=''
+  case "$lines" in
+    *$'\nAnswer as shown to the captain: '*)
+      picked=${lines##*$'\nAnswer as shown to the captain: '}
+      picked=${picked%%$'\n'*} ;;
+    *$'\nAnswer: '*)
+      picked=${lines##*$'\nAnswer: '}
+      picked=${picked%%$'\n'*} ;;
+  esac
+  if ! is_blank "$picked"; then
+    sanitize_field "$picked" | cut -c1-240
+    return 0
+  fi
+  first_non_empty_line "$1"
+}
+
 closed_answer_replay_mode_compatible() {  # <mode> <task-body>
   case "$1" in
     answered|repaired|routed) return 0 ;;
@@ -883,11 +917,12 @@ superseded_block() {  # <target-id>
 # and no longer captain-held, such as after `answer --release`). Missing,
 # unanswered, origin-mismatched, and circular targets refuse in both modes.
 RESOLVED_TARGET_ID=
+RESOLVED_TARGET_TITLE=
 walk_supersede_chain() {  # <verify|supersede> <id> <backend-id> <target> [source-origin]
   local mode=$1 id=$2 backend_id=$3 target=$4 expected_origin=${5:-} expected_origin_id=''
   local cur=$4 visited first=1 cur_show cur_id cur_state cur_hold_kind cur_body cur_decoded
   local cur_origin cur_origin_id next archived_status
-  [ "$mode" != supersede ] || RESOLVED_TARGET_ID=
+  [ "$mode" != supersede ] || { RESOLVED_TARGET_ID=; RESOLVED_TARGET_TITLE=; }
   if [ -n "$expected_origin" ]; then
     expected_origin_id=$(task_identity "$expected_origin") || exit $?
   fi
@@ -929,6 +964,7 @@ walk_supersede_chain() {  # <verify|supersede> <id> <backend-id> <target> [sourc
     fi
     if [ "$mode" = supersede ] && [ "$first" = 1 ]; then
       RESOLVED_TARGET_ID=${cur_id:-$target}
+      RESOLVED_TARGET_TITLE=$(show_field_value "$cur_show" title)
       validate_slug replacement-id "$RESOLVED_TARGET_ID"
       first=0
     fi
@@ -1927,6 +1963,16 @@ resolved_document() {  # <type:label=source>
   printf '%s:%s=%s\n' "$type" "$label" "$source"
 }
 
+# Refuse a long question with no line break (length and line breaks only).
+refuse_unformatted_reason() {  # <reason>
+  local reason=$1
+  case "$reason" in
+    *$'\n'*) return 0 ;;
+  esac
+  [ "${#reason}" -le 300 ] \
+    || fail "question is ${#reason} characters with no line break; format long questions as: the question on the first line, a blank line, then two to four short points"
+}
+
 command_hold() {
   local id=${1:-} title='' reason='' repo='' origin='' until='' show state existing_title body='' hold_kind hold_set occurrence
   local existing_hold_kind='' existing_held='' preserve_hold_set=0 stored_reason original_body='' hold_status=0
@@ -1961,6 +2007,7 @@ command_hold() {
   done
   validate_slug task-id "$id"
   ! is_blank "$reason" || fail "reason must not be empty"
+  refuse_unformatted_reason "$reason"
   if [ "${#documents[@]}" -gt 0 ]; then
     [ "${#documents[@]}" -le 10 ] || fail "at most 10 --document values are allowed"
     for document in "${documents[@]}"; do
@@ -2175,7 +2222,7 @@ $(local_pictures "$(sed -n 's/^Recommendation: //p' <<<"$header")")"
       fail "could not record the replaced question on $id; old card stays up"
     fi
     task_show_or_fail "$id" "task $id disappeared while recording its replaced question"
-    publish_parent_hold "$id" "$replaced" resolved reconciled '' "reconciled: $DECISION_TEXT" "$RESOLUTION_BY"
+    publish_parent_hold "$id" "$replaced" resolved reconciled '' "reconciled: $DECISION_TEXT" "$RESOLUTION_BY" "$DECISION_TEXT"
   fi
   occurrence=$(( $(resolution_record_count "$(show_field "$show" body)") + 1 ))
   publish_parent_hold "$id" "$occurrence" needs-decision "$reason" "$until"
@@ -2211,9 +2258,17 @@ newest_recorded_answer() {  # <shown-body>
   body=$(decode_shown_value "$1") || return 0
   printf '%s\n' "$body" | awk '
     /^Resolution recorded by fm-(captain|decision)-hold\.$/ { seen++; if (seen > 1) exit }
-    seen == 1 && /^Selected answer: / { sub(/^Selected answer: /, ""); print; exit }
-    seen == 1 && grab { print; exit }
+    seen == 1 && /^Selected answer: / { sub(/^Selected answer: /, ""); sel = $0; next }
+    seen == 1 && /^Answer as shown to the captain: / { sub(/^Answer as shown to the captain: /, ""); shown = $0; next }
+    seen == 1 && /^Answer: / { sub(/^Answer: /, ""); ans = $0; next }
+    seen == 1 && grab && NF { first = $0; grab = 0; next }
     seen == 1 && /^(Captain decision|Reconciliation evidence):$/ { grab = 1 }
+    END {
+      if (sel != "") print sel
+      else if (shown != "") print shown
+      else if (ans != "") print ans
+      else if (first != "") print first
+    }
   ' | cut -c1-300
 }
 
@@ -2420,7 +2475,7 @@ require_answer_source() {  # <task-id> <source-or-empty>
 
 command_answer() {
   local id=${1:-} decision_file='' answer_source='' release=0 show state hold_kind body outcome recorded_mode occurrence
-  local settle_reason=''
+  local settle_reason='' settle_decision=''
   [ "$#" -ge 1 ] || { usage >&2; exit 2; }
   shift
   while [ "$#" -gt 0 ]; do
@@ -2442,6 +2497,7 @@ command_answer() {
     fail "task $id stays held: $RELEASE_AWAY_REASON"
   fi
   load_decision "$decision_file"
+  settle_decision=$(decision_summary_from_text "$DECISION_TEXT")
   RESOLUTION_SOURCE=$answer_source
   RESOLUTION_BY=''
   acquire_task_control_lock "$id"
@@ -2477,10 +2533,10 @@ command_answer() {
       remove_interrupted_answer_stamp "$id"
       if [ "$recorded_mode" = repaired ]; then
         settle_reason="captain answered (repaired${answer_source:+; $answer_source})"
-        publish_parent_resolution_then_retire "$id" $((occurrence - 1)) "answered (repaired)" "$settle_reason" captain
+        publish_parent_resolution_then_retire "$id" $((occurrence - 1)) "answered (repaired)" "$settle_reason" captain "$settle_decision"
       else
         settle_reason="captain answered${answer_source:+ ($answer_source)}"
-        publish_parent_resolution_then_retire "$id" $((occurrence - 1)) answered "$settle_reason" captain
+        publish_parent_resolution_then_retire "$id" $((occurrence - 1)) answered "$settle_reason" captain "$settle_decision"
       fi
       printf 'answered: %s\n' "$id"
       return 0
@@ -2500,7 +2556,7 @@ command_answer() {
     body_has_resolution_record "$(show_field "$show" body)" \
       || fail "captain-held task $id did not retain its durable resolution record"
     settle_reason="captain answered (repaired${answer_source:+; $answer_source})"
-    publish_parent_resolution_then_retire "$id" "$occurrence" "answered (repaired)" "$settle_reason" captain
+    publish_parent_resolution_then_retire "$id" "$occurrence" "answered (repaired)" "$settle_reason" captain "$settle_decision"
     printf 'repaired: %s\n' "$id"
     return 0
   fi
@@ -2526,7 +2582,7 @@ command_answer() {
         fail "could not close answered captain-held task $id"
       fi
       remove_interrupted_answer_stamp "$id"
-      publish_parent_resolution_then_retire "$id" $((occurrence - 1)) "$outcome" "$settle_reason" captain
+      publish_parent_resolution_then_retire "$id" $((occurrence - 1)) "$outcome" "$settle_reason" captain "$settle_decision"
       printf '%s: %s\n' "$outcome" "$id"
       return 0
     fi
@@ -2539,7 +2595,7 @@ command_answer() {
     show=$TASK_SHOW_OUTPUT
     body_has_resolution_record "$(show_field "$show" body)" \
       || fail "captain-held task $id did not retain its durable resolution record"
-    publish_parent_resolution_then_retire "$id" "$occurrence" "$outcome" "$settle_reason" captain
+    publish_parent_resolution_then_retire "$id" "$occurrence" "$outcome" "$settle_reason" captain "$settle_decision"
     printf '%s: %s\n' "$outcome" "$id"
     return 0
   fi
@@ -2553,15 +2609,279 @@ command_answer() {
       || fail "task $id records this answer with mode ${recorded_mode:-unknown}; replay requires matching --release"
     remove_interrupted_answer_stamp "$id"
     settle_reason="captain released${answer_source:+ ($answer_source)}"
-    publish_parent_resolution_then_retire "$id" $((occurrence - 1)) released "$settle_reason" captain
+    publish_parent_resolution_then_retire "$id" $((occurrence - 1)) released "$settle_reason" captain "$settle_decision"
     printf 'released: %s\n' "$id"
     return 0
   fi
   fail "task $id is not held for the captain; hold it first or name the right task"
 }
 
+restore_reopened_quarterdeck_rec() {  # <key> <kind> <occurrence>
+  local qd_key=$1 kind=$2 occ=$3 mode=release
+  [ -n "$qd_key" ] && quarterdeck_enabled || return 0
+  [ "$kind" != captain ] || mode='done'
+  # shellcheck disable=SC1091 # Linted on its own; sourced in a subshell like the other Quarterdeck reads.
+  ( . "$SCRIPT_DIR/fm-quarterdeck-lib.sh"
+    fm_quarterdeck_parse_key "$qd_key" || exit 0
+    fm_quarterdeck_lock "$STATE" || exit 1
+    file=$(fm_quarterdeck_rec_path "$STATE" "$qd_key") || { fm_quarterdeck_unlock "$STATE"; exit 1; }
+    fm_quarterdeck_rec_set "$file" key "$qd_key" \
+      && fm_quarterdeck_rec_set "$file" mode "$mode" \
+      && fm_quarterdeck_rec_set "$file" occurrence "$occ" \
+      && fm_quarterdeck_rec_set "$file" digest ''
+    rc=$?
+    fm_quarterdeck_unlock "$STATE"
+    exit "$rc" ) || printf 'actionable: could not restore Quarterdeck record for %s\n' "$qd_key" >&2
+}
+
+command_reopen() {
+  local id=${1:-} words_file='' overrule_source='Quarterdeck overrule' hold_set='' fallback_reason='' qd_key='' overrule_id=''
+  local words digest show state kind hold_kind stored_reason plain_reason decoded res_count occurrence
+  local above below header note_key above_other existing_stamp orig_origin orig_needs orig_options orig_consequences orig_documents orig_recommend
+  local key_meta='' key_task='' key_occ='' key_stamp='' newest_mode='' resume=0
+  local first_line rest_lines note_block new_body tmp record_re='^Resolution recorded by fm-(captain|decision)-hold[.]$'
+  [ "$#" -ge 1 ] || { usage >&2; exit 2; }
+  shift
+  while [ "$#" -gt 0 ]; do
+    case "$1" in
+      --words-file) [ "$#" -ge 2 ] || { usage >&2; exit 2; }; shift; words_file=${1:-} ;;
+      --source) [ "$#" -ge 2 ] || { usage >&2; exit 2; }; shift; overrule_source=${1:-} ;;
+      --hold-set) [ "$#" -ge 2 ] || { usage >&2; exit 2; }; shift; hold_set=${1:-} ;;
+      --reason) [ "$#" -ge 2 ] || { usage >&2; exit 2; }; shift; fallback_reason=${1:-} ;;
+      --quarterdeck-key) [ "$#" -ge 2 ] || { usage >&2; exit 2; }; shift; qd_key=${1:-} ;;
+      --overrule-id) [ "$#" -ge 2 ] || { usage >&2; exit 2; }; shift; overrule_id=${1:-} ;;
+      *) usage >&2; exit 2 ;;
+    esac
+    shift
+  done
+  validate_slug task-id "$id"
+  [ -n "$words_file" ] || fail "--words-file is required"
+  [ -f "$words_file" ] || fail "words file does not exist: $words_file"
+  words=$(cat "$words_file")
+  ! is_blank "$words" || fail "words file must not be blank"
+  [ "$(printf '%s' "$words" | LC_ALL=C wc -c | tr -d ' ')" -le 8192 ] \
+    || fail "words file exceeds 8192 bytes"
+  digest=$(sha256_text "$words")
+  overrule_id=$(sanitize_field "$overrule_id")
+  note_key="digest: $digest"
+  [ -z "$overrule_id" ] || note_key="overrule: $overrule_id"
+  overrule_source=$(sanitize_field "$overrule_source")
+  [ -n "$overrule_source" ] || overrule_source='Quarterdeck overrule'
+  if [ -n "$qd_key" ]; then
+    # shellcheck disable=SC1091 # Linted on its own; sourced in a subshell like the other Quarterdeck reads.
+    key_meta=$( . "$SCRIPT_DIR/fm-quarterdeck-lib.sh"
+      fm_quarterdeck_parse_key "$qd_key" || exit 1
+      printf '%s\t%s\t%s\n' "$FM_QUARTERDECK_KEY_TASK" "$FM_QUARTERDECK_KEY_OCCURRENCE" "$FM_QUARTERDECK_KEY_STAMP" ) \
+      || fail "invalid --quarterdeck-key: $qd_key"
+    key_task=${key_meta%%$'\t'*}
+    key_meta=${key_meta#*$'\t'}
+    key_occ=${key_meta%%$'\t'*}
+    key_stamp=${key_meta#*$'\t'}
+    [ "$key_task" = "$id" ] || fail "card key $qd_key belongs to task $key_task, not $id"
+    if [ -z "$hold_set" ] && [ "${#key_stamp}" -eq 14 ]; then
+      hold_set="${key_stamp:0:4}-${key_stamp:4:2}-${key_stamp:6:2}T${key_stamp:8:2}:${key_stamp:10:2}:${key_stamp:12:2}Z"
+    fi
+  fi
+  if [ -n "$hold_set" ]; then
+    case "$hold_set" in
+      [0-9][0-9][0-9][0-9]-[0-9][0-9]-[0-9][0-9]T[0-9][0-9]:[0-9][0-9]:[0-9][0-9]Z) : ;;
+      *) fail "--hold-set must be a UTC YYYY-MM-DDTHH:MM:SSZ timestamp" ;;
+    esac
+  fi
+  acquire_task_control_lock "$id"
+  require_tasks_axi
+  task_show_or_fail "$id" "task $id is absent from this home's configured backlog (data directory $DATA)"
+  state=$(show_field "$show" state)
+  kind=$(show_field_value "$show" kind)
+  hold_kind=$(show_field_value "$show" hold_kind)
+  decoded=$(decode_shown_value "$(show_field "$show" body)") \
+    || fail "could not decode the body for $id"
+  res_count=$(resolution_record_count "$(show_field "$show" body)")
+  occurrence=$(( res_count + 1 ))
+  above=$(printf '%s\n' "$decoded" | awk -v re="$record_re" '$0 ~ re { exit } { print }')
+  below=$(printf '%s\n' "$decoded" | awk -v re="$record_re" '$0 ~ re { found = 1 } found { print }')
+  # 1. Replay detection always precedes the currency check so a replayed
+  # capture never reports "not applied" after an Overrule already succeeded.
+  if [ -n "$overrule_id" ]; then
+    case "$below" in
+      *"Captain overruled supervisor close ("*"$note_key):"*)
+        printf 'replayed: %s\n' "$id"
+        return 0
+        ;;
+    esac
+  fi
+  case "$above" in
+    *"Captain overruled supervisor close ("*"$note_key):"*)
+      if [ "$state" != "done" ]; then
+        resume=1
+      elif [ -n "$overrule_id" ]; then
+        printf 'replayed: %s\n' "$id"
+        return 0
+      fi
+      ;;
+  esac
+  # 2. Single currency rule under the task control lock: reopen only when this
+  # card's call is the latest captain call on the task (never over a newer open
+  # or closed question, and never undoing this card's own captain answer).
+  if [ "$resume" -eq 1 ]; then
+    :
+  elif [ "$state" != "done" ] && [ "$hold_kind" = captain ]; then
+    existing_stamp=$(body_hold_set_timestamp "$decoded")
+    if [ -n "$hold_set" ] && [ -n "$existing_stamp" ] && [ "$hold_set" != "$existing_stamp" ]; then
+      fail "a newer question is already open on task $id"
+    fi
+    if [ -n "$qd_key" ]; then
+      if [ "$res_count" -ge "$key_occ" ]; then
+        case "$above" in
+          *"Captain overruled supervisor close ("*"card: $qd_key;"*) ;;
+          *) fail "a newer question is already open on task $id" ;;
+        esac
+      fi
+      if quarterdeck_enabled; then
+        local newer_card=0
+        # shellcheck disable=SC1091 # Linted on its own; sourced in a subshell like the other Quarterdeck reads.
+        ( . "$SCRIPT_DIR/fm-quarterdeck-lib.sh"
+          for f in "$(fm_quarterdeck_items_dir "$STATE")/$id".*.*.rec "$STATE/attention/items/$id".*.*.rec; do
+            [ -e "$f" ] || continue
+            k=$(fm_quarterdeck_rec_get "$f" key)
+            fm_quarterdeck_parse_key "$k" || continue
+            [ "$FM_QUARTERDECK_KEY_TASK" = "$id" ] || continue
+            [ "$k" != "$qd_key" ] || continue
+            if [ "$FM_QUARTERDECK_KEY_STAMP" -gt "$key_stamp" ] \
+              || { [ "$FM_QUARTERDECK_KEY_STAMP" = "$key_stamp" ] && [ "$FM_QUARTERDECK_KEY_OCCURRENCE" -gt "$key_occ" ]; }; then
+              exit 3
+            fi
+          done ) || newer_card=$?
+        [ "$newer_card" -ne 3 ] \
+          || fail "a newer question is already open on task $id"
+      fi
+    fi
+  else
+    newest_mode=$(recorded_resolution_mode "$(show_field "$show" body)" || true)
+    if [ -n "$qd_key" ]; then
+      if [ "$res_count" -eq 0 ]; then
+        [ "$key_occ" -le 1 ] || fail "cannot confirm card $qd_key is the latest captain call on task $id"
+      elif [ "$res_count" -lt "$key_occ" ]; then
+        [ "$key_occ" -le $((res_count + 1)) ] \
+          || fail "cannot confirm card $qd_key is the latest captain call on task $id"
+      elif [ "$res_count" -eq "$key_occ" ]; then
+        case "$newest_mode" in
+          answered|released|repaired|parked|routed)
+            fail "card $qd_key was resolved by the captain (mode $newest_mode), not a supervisor close"
+            ;;
+        esac
+      else
+        case "$newest_mode" in
+          answered|released|repaired|parked|routed)
+            fail "a newer captain question was already answered on task $id"
+            ;;
+        esac
+        # Every resolution written after key_occ must belong to an Overrule of
+        # this exact card; otherwise a newer question was asked and closed.
+        if ! printf '%s\n' "$below" | awk -v re="$record_re" -v need="$((res_count - key_occ))" -v tag="card: $qd_key;" '
+          $0 ~ re {
+            if (blk > 0 && blk <= need && !has_tag) { bad = 1; exit }
+            blk++
+            has_tag = 0
+            next
+          }
+          blk > 0 && blk <= need && index($0, "Captain overruled supervisor close (") > 0 && index($0, tag) > 0 {
+            has_tag = 1
+          }
+          END {
+            if (bad || blk < need || (blk <= need && !has_tag)) exit 1
+          }
+        '; then
+          fail "a newer captain question already superseded card $qd_key on task $id"
+        fi
+      fi
+    else
+      case "$newest_mode" in
+        answered|released|repaired|parked|routed)
+          fail "task $id was last resolved by the captain (mode $newest_mode), not a supervisor close"
+          ;;
+      esac
+    fi
+  fi
+  if [ "$state" = "done" ]; then
+    tasks_axi reopen "$id" >/dev/null || fail "could not reopen task $id"
+    task_show_or_fail "$id" "task $id disappeared while reopening it"
+    [ "$(show_field "$show" state)" != "done" ] || fail "task $id stayed closed after reopen"
+  fi
+  stored_reason=$(show_field_value "$show" hold_reason)
+  if is_blank "$stored_reason"; then
+    if ! is_blank "$fallback_reason"; then
+      stored_reason=$(fm_hold_reason_encode "$fallback_reason") || fail "could not encode the hold reason"
+    else
+      stored_reason=$(fm_hold_reason_encode "Captain overruled supervisor close") || fail "could not encode the hold reason"
+    fi
+  fi
+  plain_reason=$(jq -cn --arg r "$stored_reason" '{records:[{hold_reason:$r}]}' \
+    | fm_hold_reason_decode_stream json | jq -r '.records[0].hold_reason') \
+    || plain_reason=$stored_reason
+  if [ "$resume" -eq 0 ]; then
+    decoded=$(decode_shown_value "$(show_field "$show" body)") \
+      || fail "could not decode the body for $id"
+    existing_stamp=$(body_hold_set_timestamp "$decoded")
+    if [ -z "$hold_set" ]; then
+      hold_set=${existing_stamp:-${FM_CAPTAIN_HOLD_NOW:-$(date -u +%Y-%m-%dT%H:%M:%SZ)}}
+    fi
+    above=$(printf '%s\n' "$decoded" | awk -v re="$record_re" '$0 ~ re { exit } { print }')
+    below=$(printf '%s\n' "$decoded" | awk -v re="$record_re" '$0 ~ re { found = 1 } found { print }')
+    header=$above
+    if is_blank "$above"; then
+      header=$(printf '%s\n' "$below" | awk -v re="$record_re" '$0 ~ re && ++seen > 1 { exit } { print }')
+    fi
+    orig_origin=$(printf '%s\n' "$header" | sed -n 's/^Captain hold origin: //p' | head -1)
+    orig_needs=$(printf '%s\n' "$header" | sed -n 's/^Captain hold needs: //p' | head -1)
+    orig_options=$(printf '%s\n' "$header" | sed -n 's/^Captain hold options: //p' | head -1)
+    orig_consequences=$(printf '%s\n' "$header" | sed -n 's/^Captain hold consequences: //p' | head -1)
+    orig_documents=$(printf '%s\n' "$header" | sed -n 's/^Captain hold documents: //p' | head -1)
+    orig_recommend=$(printf '%s\n' "$header" | sed -n 's/^Recommendation: //p' | head -1)
+    above_other=$(printf '%s\n' "$above" \
+      | awk '!/^(Captain hold (set|origin|needs|options|consequences|documents)|Recommendation): /' \
+      | awk 'NF || started { started = 1; print }')
+    first_line=$(first_non_empty_line "$words")
+    rest_lines=$(printf '%s\n' "$words" | awk '
+      !found && /[^[:space:]]/ { found = 1; next }
+      found { print }
+    ')
+    note_block="Captain overruled supervisor close ($overrule_source; ${qd_key:+card: $qd_key; }$note_key): $first_line"
+    [ -z "$rest_lines" ] || note_block=$(printf '%s\n%s' "$note_block" "$rest_lines")
+    new_body=$(printf 'Captain hold set: %s' "$hold_set")
+    [ -z "$orig_origin" ] || new_body=$(printf '%s\nCaptain hold origin: %s' "$new_body" "$orig_origin")
+    [ -z "$orig_needs" ] || new_body=$(printf '%s\nCaptain hold needs: %s' "$new_body" "$orig_needs")
+    [ -z "$orig_options" ] || new_body=$(printf '%s\nCaptain hold options: %s' "$new_body" "$orig_options")
+    [ -z "$orig_consequences" ] || new_body=$(printf '%s\nCaptain hold consequences: %s' "$new_body" "$orig_consequences")
+    [ -z "$orig_documents" ] || new_body=$(printf '%s\nCaptain hold documents: %s' "$new_body" "$orig_documents")
+    [ -z "$orig_recommend" ] || new_body=$(printf '%s\nRecommendation: %s' "$new_body" "$orig_recommend")
+    new_body=$(printf '%s\n\n%s' "$new_body" "$note_block")
+    [ -z "$above_other" ] || new_body=$(printf '%s\n\n%s' "$new_body" "$above_other")
+    [ -z "$below" ] || new_body=$(printf '%s\n\n%s' "$new_body" "$below")
+    tmp=$(umask 077; mktemp "${TMPDIR:-/tmp}/fm-captain-hold-reopen.XXXXXX") \
+      || fail "cannot stage the reopened body for $id"
+    if ! printf '%s\n' "$new_body" > "$tmp" \
+      || ! tasks_axi update "$id" --body-file "$tmp" --archive-body >/dev/null; then
+      rm -f -- "$tmp"
+      fail "could not record the captain's overrule on $id"
+    fi
+    rm -f -- "$tmp"
+  fi
+  if [ "$resume" -eq 0 ] || [ "$hold_kind" != captain ]; then
+    tasks_axi hold "$id" --reason "$stored_reason" --kind captain >/dev/null \
+      || fail "could not restore the captain hold on $id"
+  fi
+  task_show_or_fail "$id" "task $id disappeared while restoring its captain hold"
+  [ "$(show_field_value "$show" hold_kind)" = captain ] || fail "task $id did not retain its captain hold"
+  occurrence=$(( $(resolution_record_count "$(show_field "$show" body)") + 1 ))
+  restore_reopened_quarterdeck_rec "$qd_key" "$kind" "$occurrence"
+  publish_parent_hold "$id" "$occurrence" needs-decision "$plain_reason"
+  quarterdeck_page publish "$id"
+  printf 'reopened: %s\n' "$id"
+}
+
 command_supersede() {
-  local id=${1:-} target='' archived=0 archived_status=0 show backend_id state kind hold_kind body decoded source_origin occurrence existing_superseded settle_by
+  local id=${1:-} target='' archived=0 archived_status=0 show backend_id state kind hold_kind body decoded source_origin occurrence existing_superseded settle_by settle_decision=''
   [ "$#" -ge 1 ] || { usage >&2; exit 2; }
   shift
   while [ "$#" -gt 0 ]; do
@@ -2605,6 +2925,7 @@ command_supersede() {
 
   walk_supersede_chain supersede "$id" "$backend_id" "$target" "$source_origin"
   target=$RESOLVED_TARGET_ID
+  [ -z "$RESOLVED_TARGET_TITLE" ] || settle_decision="Superseded by: $(sanitize_field "$RESOLVED_TARGET_TITLE" | cut -c1-240)"
   settle_by=$(default_supervisor_actor)
   RESOLUTION_BY=$settle_by
 
@@ -2614,7 +2935,7 @@ command_supersede() {
       || fail "task $id is already superseded by $existing_superseded; it cannot be pointed to $target"
     if [ "$archived" = 1 ]; then
       rm -f -- "$DATA/$id/hold-pr-policy.json"
-      publish_parent_resolution_then_retire "$id" $((occurrence - 1)) "superseded by $target" "superseded by $target" "$settle_by"
+      publish_parent_resolution_then_retire "$id" $((occurrence - 1)) "superseded by $target" "superseded by $target" "$settle_by" "$settle_decision"
       printf 'superseded: %s -> %s\n' "$id" "$target"
       return 0
     fi
@@ -2623,7 +2944,7 @@ command_supersede() {
     fi
     remove_interrupted_answer_stamp "$id"
     rm -f -- "$DATA/$id/hold-pr-policy.json"
-    publish_parent_resolution_then_retire "$id" $((occurrence - 1)) "superseded by $target" "superseded by $target" "$settle_by"
+    publish_parent_resolution_then_retire "$id" $((occurrence - 1)) "superseded by $target" "superseded by $target" "$settle_by" "$settle_decision"
     printf 'superseded: %s -> %s\n' "$id" "$target"
     return 0
   fi
@@ -2650,7 +2971,7 @@ command_supersede() {
         || fail "captain-held task $id did not retain its supersession pointer"
     fi
     rm -f -- "$DATA/$id/hold-pr-policy.json"
-    publish_parent_resolution_then_retire "$id" "$occurrence" "superseded by $target" "superseded by $target" "$settle_by"
+    publish_parent_resolution_then_retire "$id" "$occurrence" "superseded by $target" "superseded by $target" "$settle_by" "$settle_decision"
     printf 'superseded: %s -> %s\n' "$id" "$target"
     return 0
   fi
@@ -2664,7 +2985,7 @@ command_supersede() {
   [ "$(recorded_superseded_by "$(show_field "$TASK_SHOW_OUTPUT" body)" || true)" = "$target" ] \
     || fail "captain-held task $id did not retain its supersession pointer"
   rm -f -- "$DATA/$id/hold-pr-policy.json"
-  publish_parent_resolution_then_retire "$id" "$occurrence" "superseded by $target" "superseded by $target" "$settle_by"
+  publish_parent_resolution_then_retire "$id" "$occurrence" "superseded by $target" "superseded by $target" "$settle_by" "$settle_decision"
   printf 'superseded: %s -> %s\n' "$id" "$target"
 }
 
@@ -2749,7 +3070,7 @@ command_pause() {
 # captain hold for a parked hold so the task stays in the backlog, is not
 # dispatched, and stops being a captain call.
 command_park() {
-  local id=${1:-} decision_file='' park_source='' show state hold_kind body occurrence recorded_mode today stored_reason settle_reason
+  local id=${1:-} decision_file='' park_source='' show state hold_kind body occurrence recorded_mode today stored_reason settle_reason settle_decision=''
   [ "$#" -ge 1 ] || { usage >&2; exit 2; }
   shift
   while [ "$#" -gt 0 ]; do
@@ -2767,6 +3088,7 @@ command_park() {
     park_source=$(sanitize_field "$park_source")
   fi
   load_decision "$decision_file"
+  settle_decision=$(decision_summary_from_text "$DECISION_TEXT")
   RESOLUTION_SOURCE=$park_source
   RESOLUTION_BY=''
   settle_reason="parked by captain${park_source:+ ($park_source)}"
@@ -2786,7 +3108,7 @@ command_park() {
       || fail "task $id records this answer with mode ${recorded_mode:-unknown}; it is not a park replay"
     occurrence=$((occurrence - 1))
     if [ "$hold_kind" = parked ]; then
-      publish_parent_resolution_then_retire "$id" "$occurrence" parked "$settle_reason" captain
+      publish_parent_resolution_then_retire "$id" "$occurrence" parked "$settle_reason" captain "$settle_decision"
       printf 'parked: %s\n' "$id"
       return 0
     fi
@@ -2807,7 +3129,7 @@ command_park() {
   [ "$(show_field_value "$show" hold_kind)" = parked ] || fail "task $id did not retain its parked hold"
   body_has_resolution_record "$(show_field "$show" body)" \
     || fail "parked task $id did not retain its durable resolution record"
-  publish_parent_resolution_then_retire "$id" "$occurrence" parked "$settle_reason" captain
+  publish_parent_resolution_then_retire "$id" "$occurrence" parked "$settle_reason" captain "$settle_decision"
   printf 'parked: %s\n' "$id"
 }
 
@@ -3024,10 +3346,12 @@ command_answers() {
         || { [ "$release_flag" = --release ] && [ "$state" != "done" ] \
           && [ "$hold_kind" != captain ] && [ "$recorded_mode" = released ]; }; then
         occurrence=$(resolution_record_count "$body")
+        local replay_decision
+        replay_decision=$(newest_recorded_answer "$body")
         case "$recorded_mode" in
-          repaired) publish_parent_resolution_then_retire "$id" "$occurrence" "answered (repaired)" "captain answered (repaired; $source)" captain ;;
-          released) publish_parent_resolution_then_retire "$id" "$occurrence" released "captain released ($source)" captain ;;
-          *) publish_parent_resolution_then_retire "$id" "$occurrence" answered "captain answered ($source)" captain ;;
+          repaired) publish_parent_resolution_then_retire "$id" "$occurrence" "answered (repaired)" "captain answered (repaired; $source)" captain "$replay_decision" ;;
+          released) publish_parent_resolution_then_retire "$id" "$occurrence" released "captain released ($source)" captain "$replay_decision" ;;
+          *) publish_parent_resolution_then_retire "$id" "$occurrence" answered "captain answered ($source)" captain "$replay_decision" ;;
         esac
         printf 'closed: %s\n' "$id"
         closed=$((closed + 1))
@@ -3114,10 +3438,10 @@ reconcile_request_retire() {  # <task-id>
     || fail "could not retire the pending reconcile request for $1"
 }
 
-publish_parent_resolution_then_retire() {  # <task-id> <occurrence> <note> [settle-reason] [settle-by]
-  local id=$1 occurrence=$2 note=$3 settle_reason=${4:-} settle_by=${5:-} request
+publish_parent_resolution_then_retire() {  # <task-id> <occurrence> <note> [settle-reason] [settle-by] [settle-decision]
+  local id=$1 occurrence=$2 note=$3 settle_reason=${4:-} settle_by=${5:-} settle_decision=${6:-} request
   request=$(reconcile_request_path "$id")
-  publish_parent_hold "$id" "$occurrence" resolved "$note" '' "$settle_reason" "$settle_by"
+  publish_parent_hold "$id" "$occurrence" resolved "$note" '' "$settle_reason" "$settle_by" "$settle_decision"
   if [ -e "$request" ] && [ "$PARENT_HOLD_PUBLISHED" != 1 ]; then
     fail "could not publish the answered captain-held task $id to its parent"
   fi
@@ -3299,7 +3623,7 @@ Settlement policy: $(jq -r .on "$policy") -> $action"
   if [ "$action" = close ]; then close_answered "$id" 0
   else tasks_axi unhold "$id" >/dev/null; fi
   remove_interrupted_answer_stamp "$id"
-  publish_parent_hold "$id" "$occurrence" resolved "PR $event: $url ($action)" '' "PR $event: $url ($action)" pr-settlement
+  publish_parent_hold "$id" "$occurrence" resolved "PR $event: $url ($action)" '' "PR $event: $url ($action)" pr-settlement "Forge PR $event: $url"
   [ "$PARENT_HOLD_PUBLISHED" = 1 ] || fail "could not publish PR settlement for $id"
   reconcile_request_retire "$id"
   rm -f -- "$policy"
@@ -3352,7 +3676,7 @@ reconcile_close() {
     shift
   done
   validate_slug task-id "$id"
-  [ -n "$evidence_file" ] || fail "--evidence-file is required; a moot call closes on evidence, never on assertion"
+  [ -n "$evidence_file" ] || fail "--evidence-file is required; a moot call closes on evidence, never on assertion; write what was decided as one short sentence the captain can read"
   if [ -n "$reconcile_by" ]; then
     validate_one_line by "$reconcile_by"
     ! is_blank "$reconcile_by" || fail "--by must not be blank"
@@ -3362,6 +3686,7 @@ reconcile_close() {
     fi
   fi
   load_decision "$evidence_file"
+  ! is_blank "$DECISION_TEXT" || fail "evidence file must not be blank; write what was decided as one short sentence the captain can read"
   acquire_task_control_lock "$id"
   if reconcile_request_read "$id"; then
     has_request=1
@@ -3395,7 +3720,7 @@ reconcile_close() {
     [ -z "$recorded_by" ] || reconcile_by=$recorded_by
     occurrence=$(resolution_record_count "$body")
     remove_interrupted_answer_stamp "$id"
-    publish_parent_hold "$id" "$occurrence" resolved reconciled '' "$settle_reason" "$reconcile_by"
+    publish_parent_hold "$id" "$occurrence" resolved reconciled '' "$settle_reason" "$reconcile_by" "$evidence_line"
     [ "$PARENT_HOLD_PUBLISHED" = 1 ] \
       || fail "could not publish the reconciled captain-held task $id to its parent"
     reconcile_request_retire "$id"
@@ -3420,7 +3745,7 @@ reconcile_close() {
   task_show_or_fail "$id" "task $id disappeared after closing"
   body_has_resolution_record "$(show_field "$show" body)" \
     || fail "captain-held task $id did not retain its durable resolution record"
-  publish_parent_hold "$id" "$occurrence" resolved reconciled '' "$settle_reason" "$reconcile_by"
+  publish_parent_hold "$id" "$occurrence" resolved reconciled '' "$settle_reason" "$reconcile_by" "$evidence_line"
   [ "$PARENT_HOLD_PUBLISHED" = 1 ] \
     || fail "could not publish the reconciled captain-held task $id to its parent"
   reconcile_request_retire "$id"
@@ -3829,6 +4154,7 @@ case "${1:-}" in
   mask) command_mask ;;
   ready) shift; command_ready "$@" ;;
   answer) shift; command_answer "$@" ;;
+  reopen) shift; command_reopen "$@" ;;
   supersede) shift; command_supersede "$@" ;;
   defer) shift; command_defer "$@" ;;
   pause) shift; command_pause "$@" ;;

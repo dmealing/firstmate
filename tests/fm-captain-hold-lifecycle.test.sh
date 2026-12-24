@@ -3015,5 +3015,147 @@ test_one_origin_opens_one_question
 test_complete_accepts_a_migrated_inventory_on_beads
 test_verify_names_the_unresolvable_legacy_id_once
 test_verify_resolves_a_pre_collapse_key_through_its_derived_marker
+test_hold_refuses_long_single_line_question_and_accepts_formatted() {
+  local home exact300 over301 formatted plain_broken before out rc
+  home=$(make_home hold-layout-rule)
+  exact300=$(printf '%0300d' 0 | tr '0' 'a')
+  over301="${exact300}b"
+  formatted=$(printf 'Should we keep the nightly retry window?\n\n- Option A keeps the current 5 minute retry.\n- Option B extends it to 15 minutes so flaky mirrors settle before failing.\n- Current failure rate is 3 percent across overnight builds, mostly from registry timeouts on the first pull.\n- Switching takes one config line and needs no migration.')
+  plain_broken=$(printf '%s\n%s' "$exact300" "Extra context on a second line without any bullets or special wording.")
+
+  # 300 characters on one line is accepted (both --check and real hold).
+  run_captain "$home" hold exact-300 --title "Exact 300" --reason "$exact300" --check >/dev/null \
+    || fail "hold --check refused a 300-character single-line question"
+  run_captain "$home" hold exact-300 --title "Exact 300" --reason "$exact300" >/dev/null \
+    || fail "hold refused a 300-character single-line question"
+
+  # 301 characters with no line break is refused (both --check and real hold)
+  # even if it contains "- " prose, because the check is length and line breaks only.
+  local over_with_dash="${exact300}- "
+  before=$(cat "$home/data/backlog.md")
+  set +e
+  out=$(run_captain "$home" hold over-301 --title "Over 301" --reason "$over301" --check 2>&1)
+  rc=$?
+  set -e
+  [ "$rc" -ne 0 ] || fail "hold --check accepted a 301-character single-line question"
+  assert_contains "$out" "the question on the first line, a blank line, then two to four short points" \
+    "hold --check refusal did not print the layout: $out"
+
+  set +e
+  out=$(run_captain "$home" hold over-301 --title "Over 301" --reason "$over_with_dash" 2>&1)
+  rc=$?
+  set -e
+  [ "$rc" -ne 0 ] || fail "hold accepted a 302-character single-line question"
+  assert_contains "$out" "the question on the first line, a blank line, then two to four short points" \
+    "hold refusal did not print the layout: $out"
+  assert_equals "$before" "$(cat "$home/data/backlog.md")" "refused long single-line hold changed the backlog"
+
+  # Over 300 characters WITH line breaks is accepted regardless of wording.
+  run_captain "$home" hold formatted-q --title "Formatted question" --reason "$formatted" >/dev/null \
+    || fail "hold refused a formatted multi-line question over 300 characters"
+  run_captain "$home" hold plain-broken-q --title "Plain broken" --reason "$plain_broken" >/dev/null \
+    || fail "hold refused a plain multi-line question over 300 characters"
+
+  # pause is not a captain question and still accepts a single-line reason over 300 characters.
+  tasks_in "$home" add long-pause "Long pause" --repo sample >/dev/null || fail "add long-pause failed"
+  run_captain "$home" pause long-pause --reason "$over301" >/dev/null \
+    || fail "pause refused a long single-line pause reason"
+
+  pass "hold refuses questions over 300 characters with no line break and accepts multi-line ones"
+}
+
+test_reconcile_close_requires_non_blank_evidence_and_reopen_restores_call() {
+  local home blank_ev ev words out show rc
+  home=$(make_home reconcile-decision-reopen)
+  blank_ev="$home/blank-ev.txt"
+  ev="$home/ev.txt"
+  words="$home/overrule.txt"
+  printf '   \n\t\n' > "$blank_ev"
+  printf 'Kept option A because benchmarks already passed.\n' > "$ev"
+  printf 'Please use option B instead.\nKeep the flag behind a config toggle.\n' > "$words"
+
+  run_captain "$home" hold sup-close-q --title "Supervisor close" --reason "Pick A or B?" \
+    --needs decision --option "A => fast" --option "B => safe" --recommend "A" >/dev/null \
+    || fail "hold sup-close-q failed"
+
+  # Missing or whitespace-only evidence refuses with plain sentence guidance.
+  set +e
+  out=$(run_captain "$home" reconcile close sup-close-q --by firstmate 2>&1)
+  rc=$?
+  set -e
+  [ "$rc" -ne 0 ] || fail "reconcile close succeeded without --evidence-file"
+  assert_contains "$out" "write what was decided as one short sentence the captain can read" \
+    "missing evidence refusal did not state the plain rule: $out"
+
+  set +e
+  out=$(run_captain "$home" reconcile close sup-close-q --evidence-file "$blank_ev" --by firstmate 2>&1)
+  rc=$?
+  set -e
+  [ "$rc" -ne 0 ] || fail "reconcile close succeeded with whitespace-only evidence"
+  assert_contains "$out" "write what was decided as one short sentence the captain can read" \
+    "blank evidence refusal did not state the plain rule: $out"
+
+  # Valid close, then reopen restores captain hold with exact words and replays idempotently.
+  run_captain "$home" reconcile close sup-close-q --evidence-file "$ev" --by firstmate >/dev/null \
+    || fail "reconcile close failed"
+  out=$(run_captain "$home" reopen sup-close-q --words-file "$words" --source "Quarterdeck overrule") \
+    || fail "reopen failed: $out"
+  assert_contains "$out" "reopened: sup-close-q" "unexpected reopen output: $out"
+  show=$(tasks_in "$home" show sup-close-q --full)
+  assert_contains "$show" "state: queued" "reopen did not reopen closed task: $show"
+  assert_contains "$show" "hold_kind: captain" "reopen did not restore captain hold: $show"
+  assert_contains "$show" "Please use option B instead." "reopen lost first line of captain words: $show"
+  assert_contains "$show" "Keep the flag behind a config toggle." "reopen lost second line of captain words: $show"
+  assert_contains "$show" 'Captain hold options: [\"A\",\"B\"]' "reopen lost options: $show"
+  assert_contains "$show" "Recommendation: A" "reopen lost recommendation: $show"
+
+  # Idempotent replay does not duplicate the overrule note.
+  run_captain "$home" reopen sup-close-q --words-file "$words" --source "Quarterdeck overrule" >/dev/null \
+    || fail "reopen replay failed"
+  show=$(tasks_in "$home" show sup-close-q --full)
+  assert_equals "1" "$(printf '%s\n' "$show" | grep -c 'Captain overruled supervisor close')" \
+    "reopen replay duplicated the overrule note: $show"
+
+  run_captain "$home" hold sup-again-q --title "Asked again" --reason "Pick A or B?" \
+    --needs decision --option "A => fast" --option "B => safe" --recommend "A" >/dev/null \
+    || fail "hold sup-again-q failed"
+  run_captain "$home" answer sup-again-q --decision-file "$ev" --source "captain chat" --release >/dev/null \
+    || fail "release sup-again-q failed"
+  run_captain "$home" hold sup-again-q --reason "Run the migration." --needs action --new-question >/dev/null \
+    || fail "re-hold sup-again-q failed"
+  run_captain "$home" reconcile close sup-again-q --evidence-file "$words" --by firstmate >/dev/null \
+    || fail "reconcile close sup-again-q failed"
+  run_captain "$home" reopen sup-again-q --words-file "$words" --overrule-id click-1 >/dev/null \
+    || fail "reopen sup-again-q failed"
+  show=$(tasks_in "$home" show sup-again-q --full)
+  assert_not_contains "${show%%Captain overruled*}" "Captain hold options" \
+    "reopen restored an older question's options: $show"
+  assert_not_contains "${show%%Captain overruled*}" "Recommendation:" \
+    "reopen restored an older question's recommendation: $show"
+
+  run_captain "$home" reopen sup-again-q --words-file "$words" --overrule-id click-2 >/dev/null \
+    || fail "second overrule failed"
+  show=$(tasks_in "$home" show sup-again-q --full)
+  assert_equals "2" "$(printf '%s\n' "$show" | grep -o 'Captain overruled supervisor close' | wc -l | tr -d ' ')" \
+    "a later overrule with the same words was dropped as a replay: $show"
+  tasks_in "$home" unhold sup-again-q >/dev/null || fail "unhold sup-again-q failed"
+  run_captain "$home" reopen sup-again-q --words-file "$words" --overrule-id click-2 >/dev/null \
+    || fail "retry of an interrupted reopen failed"
+  show=$(tasks_in "$home" show sup-again-q --full)
+  assert_contains "$show" "hold_kind: captain" "an interrupted reopen was not finished: $show"
+  assert_equals "2" "$(printf '%s\n' "$show" | grep -o 'Captain overruled supervisor close' | wc -l | tr -d ' ')" \
+    "finishing an interrupted reopen added a second note: $show"
+  run_captain "$home" answer sup-again-q --decision-file "$ev" --source "captain chat" >/dev/null \
+    || fail "answer sup-again-q failed"
+  run_captain "$home" reopen sup-again-q --words-file "$words" --overrule-id click-2 >/dev/null \
+    || fail "replay after the answer failed"
+  assert_contains "$(tasks_in "$home" show sup-again-q --full)" "state: done" \
+    "a replayed overrule reopened an answered call"
+
+  pass "reconcile close enforces non-blank decision text and reopen restores closed captain calls idempotently"
+}
+
 test_captain_hold_mutations_address_the_beads_backend
 test_hold_creates_a_captain_row_when_beads_requires_due_without_custom_type
+test_hold_refuses_long_single_line_question_and_accepts_formatted
+test_reconcile_close_requires_non_blank_evidence_and_reopen_restores_call

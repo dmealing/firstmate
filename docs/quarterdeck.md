@@ -44,13 +44,14 @@ To test the hold scripts in a throwaway home, export `QUARTERDECK_HOME` as a tem
 
 Firstmate uses only the Quarterdeck command's AXI interface: its `--json` output and exit codes.
 It never reads or writes Quarterdeck's own files and never calls its HTTP API.
-It reads the command's `add --help` and `resolve --help` once per run and passes only the flags the command declares, so the same firstmate works with today's Quarterdeck command and starts using action items, standard answers, snoozing, raised times, and `--reason`/`--by` on `resolve` as soon as the command offers them.
+It reads the command's `add --help` and `resolve --help` once per run and passes only the flags the command declares, so the same firstmate works with today's Quarterdeck command and starts using action items, standard answers, snoozing, raised times, and `--reason`/`--by`/`--decision` on `resolve` as soon as the command offers them.
 
 ## Items
 
 The backlog owns every captain call; Quarterdeck is a view that `bin/fm-quarterdeck.sh sync` can rebuild at any time.
 There is one item per captain-held task, keyed `fm:<home-id>:<task-id>:<occurrence>:<stamp>`, where the occurrence is the same counter the hold tool uses for its parent-channel key and the stamp is the digits of the task's `Captain hold set:` time, or `0` without one.
-A task held again, after an answer or after being unheld some other way, therefore gets a new key, which is how a re-opened call reappears although closed items never reopen.
+A task held again, after an answer or after being unheld some other way, therefore gets a new key, which is how a re-opened call reappears.
+A closed item comes back only through Overrule, which restores the card under its own key (see [the Overrule row](#answers-coming-back)).
 The stamp names the call: an answer or park writes its resolution record before the task leaves the captain hold, so one that is interrupted raises the counter while the stamp stays, and the item keeps its key until the retry finishes it.
 
 | Field | Source |
@@ -92,7 +93,7 @@ The Quarterdeck command has no separate context field yet, so the block lives in
   Paused or queued work that asks nothing of the captain uses `bin/fm-captain-hold.sh pause`, which holds it as `parked` and never publishes to Quarterdeck.
 - Every resolution that publishes a `resolved` parent line settles the item: an answer from any channel (recorded with its source), `park`, PR settlement, and a `reconcile close` (board-requested or supervisor-initiated with `--by <supervisor>`).
   An open captain card closes only as the [lifecycle policy](../.agents/skills/captain-hold-lifecycle/SKILL.md#policy) allows; the commands that refuse while it is open are listed in [captain-hold-lifecycle](captain-hold-lifecycle.md#answering-a-call-answer).
-  Settling acknowledges an answered item first, then resolves it, passing `--reason` and `--by` when `resolve --help` declares them.
+  Settling acknowledges an answered item first, then resolves it, passing `--reason`, `--by`, and `--decision` (what was decided, when recorded) when `resolve --help` declares them.
 - `reconcile note` refreshes the item so the re-check shows, and replaces its result line with `still open (checked <date>): <note>`.
 
 The supervision cycle runs `sync` about once a minute, detached from the cycle itself.
@@ -151,6 +152,7 @@ The table below is about captain calls.
 | Not sure I ever want this | `fm-captain-hold.sh park`. |
 | Check if still open | A binding-verified re-check request; the item stays answerable. |
 | Later | `fm-captain-hold.sh defer` moves only the hold date, so the reason, the hold's shape, its age, and any PR settlement policy stay. |
+| Overrule (`reopen`) | `fm-captain-hold.sh reopen` restores the captain call on the task with the captain's words recorded as his, updates the reopened card in place, and wakes the owner to act on them (asking again only when they do not settle it). |
 | Any answer this home does not know | Nothing is recorded: the task stays held, the result line says it was not applied, and it is not retried until the captain answers again. |
 
 Words the captain types alongside Do it now, Next, Drop, or Already done, other than Quarterdeck's own button text for that answer, are kept on the recorded answer as a trailing `Captain note:`.
