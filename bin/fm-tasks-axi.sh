@@ -495,7 +495,7 @@ fi
 # 1 when the Plan item in FM_PLAN_JSON is closed or its approval is not one of
 # <basis>, so the Plan would take a new task under it only as an idea.
 plan_parent_approves() {  # <basis>...
-  jq -e '.item | .closed_as == null and (.approval_basis | IN($ARGS.positional[]))' \
+  jq -e '.item | .closed_as == null and .closed_at == null and (.approval_basis | IN($ARGS.positional[]))' \
     --args "$@" <<<"$FM_PLAN_JSON" >/dev/null
 }
 

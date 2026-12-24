@@ -563,7 +563,7 @@ test_add_names_its_plan_parent() {
     work-axi add initiative waiting --name Waiting --home t --benefit b --source s --size small --about-tasks 2 >/dev/null
     work-axi add initiative old --name Old --home t --asked "test fixture" >/dev/null
     work-axi add initiative shut --name Shut --home t --asked "test fixture" >/dev/null
-    for key in bugfix shut-epic; do
+    for key in bugfix shut-epic gone-epic; do
       work-axi add epic "$key" --parent ini --name "$key" --home t >/dev/null
       work-axi add task "in-$key" --parent "$key" --name "in $key" --home t >/dev/null
     done
@@ -590,13 +590,15 @@ case "\$1 \$2" in
   "show old") set_to='.item.approval_basis = "earlier"' ;;
   "show bugfix") set_to='.item.approval_basis = "bug"' ;;
   "show shut"|"show shut-epic") set_to='.item.closed_as = "done"' ;;
+  "show gone-epic") set_to='.item.closed_at = "2026-01-01T00:00:00Z"' ;;
   *) exec "$(command -v work-axi)" "\$@" ;;
 esac
 "$(command -v work-axi)" "\$@" | jq "\$set_to"
 SH
     chmod +x "$dir/unapproved/work-axi"
     for place in "--new-epic Fresh --initiative old" "--new-epic Fresh --initiative shut" \
-      "--epic bugfix" "--epic in-bugfix" "--epic shut-epic" "--epic in-shut-epic"; do
+      "--epic bugfix" "--epic in-bugfix" "--epic shut-epic" "--epic in-shut-epic" \
+      "--epic gone-epic" "--epic in-gone-epic"; do
       rc=0
       # shellcheck disable=SC2086 # Split the place flags into words.
       out=$(PATH="$dir/unapproved:$PATH" wrapper_from_code "$dir" add t15 "unapproved" $place 2>&1) || rc=$?
