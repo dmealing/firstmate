@@ -40,6 +40,8 @@
 #   FM_DISPATCHER_CLAIM_SECS (default 900).
 # At most FM_DISPATCHER_MAX (default 2) decisions run at once in the home;
 # bin/fm-decision.sh owns the machine-wide cap and everything after the start.
+# A script's event (deploy-ready) starts beside them: it runs no conversation, so
+# neither that limit nor an engine outage counts it.
 #
 # While state/.afk exists it stands down and today's away supervision runs.
 # After three engine failures in a row it starts one decision every
@@ -315,7 +317,7 @@ start_events() {
   max=$(number "${FM_DISPATCHER_MAX:-}" 2)
   for dir in "$EVENTS"/*/; do
     [ -d "$dir" ] || continue
-    fm_dispatch_worker_live "${dir%/}" && live=$((live + 1))
+    fm_dispatch_worker_live "${dir%/}" && [ "$(cat "${dir}class" 2>/dev/null)" != script ] && live=$((live + 1))
   done
   if fm_dispatch_engine_down "$STATE"; then
     down=1 max=1
@@ -335,7 +337,7 @@ start_events() {
     fi
     [ "$(now)" -ge "$(number "$(cat "$dir/not-before" 2>/dev/null)" 0)" ] || continue
     class=$(cat "$dir/class" 2>/dev/null)
-    if [ -s "$dir/outcome.json" ] || [ "$class" != model ]; then
+    if [ -s "$dir/outcome.json" ] || { [ "$class" != model ] && [ "$class" != script ]; }; then
       [ -d "$dir" ] || continue
       # No conversation to wait for: finish it here.
       beat
@@ -343,20 +345,22 @@ start_events() {
       "$SCRIPT_DIR/fm-decision.sh" run "$id" >> "$DISPATCH/worker.log" 2>&1 || log "event $id is not finished yet"
       continue
     fi
-    [ "$live" -lt "$max" ] || continue
+    # A script runs no conversation, so the conversation limits do not count it.
+    [ "$class" = script ] || [ "$live" -lt "$max" ] || continue
     fm_dispatch_put "$dir/not-before" "$(( $(now) + 30 ))" 2>/dev/null || continue
     # Its own process group: a decision outlives a restart of this service.
     set -m 2>/dev/null || true
     nohup "$SCRIPT_DIR/fm-decision.sh" run "$id" >> "$DISPATCH/worker.log" 2>&1 < /dev/null &
     pid=$!
     set +m 2>/dev/null || true
-    log "event $id started ($(cat "$dir/rule"), $(cat "$dir/task"))"
-    live=$((live + 1)) tries=0
+    log "event $id started ($(cat "$dir/rule" 2>/dev/null), $(cat "$dir/task" 2>/dev/null))"
+    [ "$class" = script ] || live=$((live + 1))
+    tries=0
     while [ "$tries" -lt 50 ] && kill -0 "$pid" 2>/dev/null && ! fm_dispatch_worker_live "$dir"; do
       sleep 0.1
       tries=$((tries + 1))
     done
-    [ "$down" = 0 ] || break
+    [ "$down" = 0 ] || [ "$class" = script ] || break
   done
   for id in $(event_order); do
     dir="$EVENTS/$id"

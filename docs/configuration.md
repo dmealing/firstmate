@@ -1453,6 +1453,9 @@ The optional local, gitignored `config/auto-deploy` file is the switch that lets
 Each line is `<project> on|off [paused-with=<other project>]`; `paused-with` also holds the project while the other one is paused.
 Without the file, or without a line, a project is off, so every project starts off.
 A project that is off is still decided: `bin/fm-deploy.sh status` and the journal say what would have been deployed.
+Merged work that changes only documents or CI files starts no deploy.
+Only an ask of `never` deploys by itself; as a present limit, `risky only` is held like any other value.
+A deploy the estate declines and never runs keeps holding its project until `bin/fm-deploy.sh decline <deploy-id>` closes it; never use it for a deploy that ran, failed, or may still be running.
 Do not switch a project on until something undoes and reports its failed deploys, because `bin/fm-deploy.sh` does not.
 How a project deploys, its command, its undo, and whether to ask are the Plan's own settings (`work-axi project show <project>`) and are not repeated here.
 
@@ -1460,7 +1463,7 @@ A pull request counts as having passed its checks under this rule:
 
 - When GitHub reports any check on its head, only GitHub counts, and a failed or running check blocks.
 - When GitHub reports none, no-mistakes' own record of the run on that head must show that both Test and Lint passed; skipped, warned, missing, or unreadable is not proof.
-- Only when no-mistakes has no record of that pull request does the no-mistakes section of its text count.
+- Only when no-mistakes' record was read and has no run for that pull request does the no-mistakes section of its text count; a missing or unreadable database holds the project.
 - One pull request without proof holds everything that would go live with it.
 
 The evidence used is recorded with each decision.

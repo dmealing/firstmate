@@ -11,7 +11,8 @@ trap fm_test_cleanup EXIT
 command -v python3 >/dev/null 2>&1 || { echo "skip: python3 not found"; exit 0; }
 
 # The real scripts, with only the steer replaced: it records each delivery id
-# and text, and send-down makes it fail.
+# and text, send-down makes it fail with the status it holds (1 when empty), and
+# it waits while send-hold exists.
 REAL_ROOT=$ROOT
 ROOT="$TMP_ROOT/root"
 mkdir -p "$ROOT/bin"
@@ -20,7 +21,8 @@ ln -s "$REAL_ROOT"/bin/* "$ROOT/bin/" 2>/dev/null || true
 rm -f "$ROOT/bin/fm-send.sh"
 cat > "$ROOT/bin/fm-send.sh" <<'SH'
 #!/usr/bin/env bash
-[ ! -e "$FM_HOME/send-down" ] || exit 1
+while [ -e "$FM_HOME/send-hold" ]; do sleep 0.1; done
+if [ -e "$FM_HOME/send-down" ]; then code=$(cat "$FM_HOME/send-down"); exit "${code:-1}"; fi
 printf '%s %s %s\n' "$1" "$2" "$3" >> "$FM_HOME/sent"
 printf '%s\n' "$4" >> "$FM_HOME/sent-text"
 SH
@@ -134,6 +136,84 @@ is "$(queued)" 2 "a failed steer is not raised again"
 assert_contains "$(answer)" 'started: ' "a failed steer was not tried again"
 pass "a restart or a failed steer in between neither loses nor doubles a deploy"
 
+# --- a job that was not delivered, or was declined --------------------------------
+next_commit() { signal ".commit = \"$OLD\" | .merges[0].commit = \"$OLD\"" | deploy raise; github 7 "$OLD"; }
+
+ready_home undelivered
+signal | deploy raise
+touch "$FM_HOME/send-down"
+assert_contains "$(answer)" 'could not be handed to mate' "a refused send was reported as started"
+is "$(deploy open)" '' "a job that was never delivered is still open"
+rm "$FM_HOME/send-down"
+next_commit
+assert_contains "$(answer)" "started: demo ${OLD:0:12}" "a job that was never delivered held the next commit"
+
+ready_home undelivered-change
+signal | deploy raise
+touch "$FM_HOME/send-down"
+answer >/dev/null
+rm "$FM_HOME/send-down"
+plan '.project.deploy_command = "./other"'
+assert_contains "$(answer)" 'started: ' "settings changed after a refused send held the project"
+assert_contains "$(cat "$FM_HOME/sent-text")" './other' "the new command was not sent"
+
+ready_home uncertain
+signal | deploy raise
+echo 3 > "$FM_HOME/send-down"
+answer >/dev/null
+is "$(deploy open | jq -r .state)" sending "a possibly delivered job was dropped"
+echo 1 > "$FM_HOME/send-down"
+answer >/dev/null
+is "$(deploy open | jq -r .state)" sending "a later refusal dropped a possibly delivered job"
+rm "$FM_HOME/send-down"
+next_commit
+assert_contains "$(answer)" "the deploy of ${NEW:0:12} is not live yet" "a second deploy started beside a possibly delivered one"
+is "$(sends)" 0 "a second job was sent"
+pass "only a job that was certainly not delivered is dropped"
+
+ready_home declined
+signal | deploy raise
+answer >/dev/null
+first=$(deploy open | jq -r .id)
+assert_contains "$(cat "$FM_HOME/sent-text")" "decline $first" "the job does not say how a decline is closed"
+! deploy decline 0000000000000000 2>/dev/null || fail "an unknown deploy id was accepted"
+deploy decline "$first" || fail "a declined deploy could not be closed"
+is "$(deploy open)" '' "a declined deploy is still open"
+is "$(deploy run demo | jq -r '.verdict + " " + (.changed | tostring)')" 'started true' "a declined commit was not decided again"
+second=$(deploy open | jq -r .id)
+[ "$second" != "$first" ] || fail "the new deploy reused the declined delivery id"
+assert_contains "$(answer)" 'already handed over' "the new deploy ran twice"
+deploy decline "$second" || fail "the second deploy could not be closed"
+touch "$FM_HOME/send-down"
+answer >/dev/null
+rm "$FM_HOME/send-down"
+answer >/dev/null
+third=$(deploy open | jq -r .id)
+[ "$third" != "$first" ] && [ "$third" != "$second" ] || fail "a refused send brought back a declined delivery id"
+deploy decline "$third" || fail "the third deploy could not be closed"
+next_commit
+assert_contains "$(answer)" "started: demo ${OLD:0:12}" "a declined deploy held the next commit"
+last=$(deploy open | jq -r .id)
+signal ".commit = \"$OLD\" | .merges[0].commit = \"$OLD\" | .arrived = [\"$last\"]" | deploy raise
+! deploy decline "$last" 2>/dev/null || fail "a deploy seen live was declined"
+pass "a declined deploy is closed by its id and holds nothing"
+
+# --- no deploy needed -----------------------------------------------------------------
+ready_home documents
+quiet='.merges[0].files = ["README.md", "CONTRIBUTING.md", "docs/guide/a.png", ".github/workflows/ci.yml"]'
+signal "$quiet" | deploy raise
+is "$(queued)" 0 "documents and CI files raised a wake"
+is "$(deploy run demo | jq -r .verdict) $(sends)" 'nothing 0' "documents and CI files were deployed"
+signal '.merges[0].files = ["content/post.md"]' | deploy raise
+assert_contains "$(answer)" 'started: ' "a Markdown file outside docs/ was not a real change"
+ready_home documents-mixed
+signal ".merges += [.merges[0] | .commit = \"$OLD\" | .files = [\"README.md\"]]" | deploy raise
+github 7 "$NEW" '.statusCheckRollup = [{state: "FAILURE"}]'
+assert_contains "$(answer)" 'held: ' "one real change did not apply the rules to the whole burst"
+signal '.merges[0].files = ["CHANGELOG.md"]' | deploy raise
+assert_contains "$(answer)" 'a release or version number' "a changelog counted as a document"
+pass "a burst of only documents and CI files needs no deploy"
+
 # --- the switch ---------------------------------------------------------------------
 for line in none 'demo off' 'other on' 'demo yes' 'demo on please'; do
   ready_home "switch-$(tr -d ' ' <<< "$line")"
@@ -218,6 +298,14 @@ src/db/migrations.py|a data change
 db/migrations/1/up.sql|a data change
 db/schema.prisma|a data change
 scripts/seed.ts|a data change
+scripts/seed-users.py|a data change
+db/migrate/20240101_drop_users.rb|a data change
+scripts/migrate-users.py|a data change
+src/migrate.ts|a data change
+db_migrations/0001.py|a data change
+prod.env|a live setting or key
+production.env|a live setting or key
+app/prod-secrets.txt|a live setting or key
 scripts/repair-totals.py|a hand-run repair
 tools/backfill_names.sh|a hand-run repair
 .env.example|a live setting or key
@@ -313,7 +401,12 @@ assert_contains "$(answer)" '(checks: no-mistakes record)' "a clean record did n
 assert_contains "$(jq -r '.checks[0].evidence' "$S/deploy/demo/last.json")" 'no-mistakes run run3' "the run used as evidence is not recorded"
 pass "without GitHub checks, no-mistakes' record decides and wins over the text"
 
+ready_home no-database
+github 7 "$NEW" ".statusCheckRollup = [] | .body = $passed_text"
+held . 'record could not be read' "a missing database"
+
 ready_home text
+python3 -c 'import sqlite3, sys; sqlite3.connect(sys.argv[1]).execute("CREATE TABLE runs(id TEXT, status TEXT, head_sha TEXT, last_pushed_sha TEXT, pr_url TEXT, created_at INTEGER)")' "$NM_HOME/state.sqlite"
 text_holds() { github 7 "$NEW" ".statusCheckRollup = [] | .body = $1"; held . "its text does not say $2 passed" "the text $1"; }
 text_holds '""' Test
 text_holds '"<summary>⏭️ **Test** - skipped</summary>\n<summary>✅ **Lint** - passed</summary>"' Test
@@ -347,6 +440,26 @@ rm -f "$S"/dispatch/events/*/not-before
 dispatcher once || fail "the pass after a crash failed"
 is "$(sends) $(journal_count) $(queued) $(event_count)" '1 1 0 0' "a crash between the deploy and the journal lost or doubled something"
 pass "the dispatcher runs the deploy script, once, and journals each new answer"
+
+ready_home dispatched-slow
+signal | deploy raise
+say_status alpha 'done: finished'
+touch "$FM_HOME/send-hold"
+dispatcher once &
+pass_pid=$!
+wait_until "a conversation beside a slow deploy" test -d "$FM_HOME/engine/1.d"
+is "$(sends)" 0 "the deploy was not still running"
+rm "$FM_HOME/send-hold"
+wait "$pass_pid" || fail "a pass with a slow deploy failed"
+is "$(sends)" 1 "the slow deploy did not finish"
+
+ready_home dispatched-outage
+signal | deploy raise
+mkdir -p "$S/dispatch"
+printf '...' > "$S/dispatch/engine-failures"
+dispatcher once || fail "a pass during an engine outage failed"
+is "$(sends)" 1 "an engine outage held a script's work"
+pass "a deploy decision runs beside the conversations and needs no engine"
 
 # --- a bad caller ------------------------------------------------------------------------------
 ready_home bad

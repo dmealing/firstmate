@@ -5,6 +5,7 @@
 # Usage:
 #   fm-deploy.sh raise < signal.json
 #   fm-deploy.sh run <project> [--event <event-id>]
+#   fm-deploy.sh decline <deploy-id>
 #   fm-deploy.sh open
 #   fm-deploy.sh status [<project>]
 #
@@ -20,9 +21,13 @@
 #           held     something below forbids it; the summary says what
 #           off      it would have been deployed, but the switch is off
 #           started  the deploy was handed to the owning estate
-#           nothing  nothing merged is waiting to go live
+#           nothing  nothing merged waits for a deploy
 #         Exit 75 when another run holds the project, 1 when nothing could be
 #         recorded.
+# decline Closes a deploy the estate declined and never ran, by its deploy id.
+#         Never for one that ran, failed, or may still be running. It no longer
+#         holds its project, and its commit may be decided again under a new id.
+#         Nothing else closes a job that is not seen live.
 # open    One JSON line {id, project, commit, state} for each deploy not yet seen
 #         live, for the live checker to look for.
 # status  The last decision for each project, or for one.
@@ -32,6 +37,11 @@
 # Without the file, without a line, or with a line that does not parse, the
 # project is off. Off still decides and records what would have been deployed.
 # paused-with holds this project while the other one is paused.
+#
+# NO DEPLOY NEEDED. When every merge changes only documents or CI files (a
+# top-level README or .md, .rst or .adoc file, docs/, or .github/workflows/; never
+# a changelog), the verdict is `nothing`. One other file in the burst and every
+# rule below applies to the whole burst.
 #
 # WHAT MAY DEPLOY BY ITSELF. Every rule must hold, and whatever cannot be read
 # counts against it. The settings are the Plan's own, read each time with
@@ -56,24 +66,28 @@
 #      succeeded, and none failed or is still running.
 #   2. Otherwise no-mistakes' own record of a finished run on that head decides:
 #      Test and Lint both ran, exited 0, and left no finding, skip or override.
-#   3. Only when no-mistakes has no record of that pull request at all, its
-#      section of the pull request text decides: both must say "passed". A record
-#      for another head only shows that this head was never checked.
+#   3. Only when no-mistakes' record was read and has no run for that pull
+#      request, its section of the pull request text decides: both must say
+#      "passed". A record for another head only shows that this head was never
+#      checked, and a missing or unreadable database holds the project.
 #
 # ONE AT A TIME. state/deploy/<project>/ holds
 #   signal.json       the checker's latest facts
 #   raised            <epoch> <digest> of the last wake
 #   last.json         the last decision, with its reasons and evidence
 #   jobs/<commit>.json  one deploy: {id, project, commit, estate, command, undo,
-#                     items, state, at}. States: sending, sent, live.
-# A commit with a job is never deployed again, and a project with a job that is
-# not `live` starts no other. A job is written before it is sent and is sent with
-# the same delivery id every time, so a restart in between cannot send it twice.
+#                     items, state, at}. States: sending, sent, live, declined.
+# A commit with a job that is not `declined` is never deployed again, and a
+# project with a job that is `sending` or `sent` starts no other. A job is written
+# before it is sent and is sent with the same delivery id every time, so a restart
+# in between cannot send it twice. A job whose first send fm-send.sh refused (exit
+# 1: nothing was delivered) is dropped; any other failure may have delivered it,
+# so it stays.
 #
 # FAILURES ARE NOT HANDLED HERE. A deploy that never arrives stays `sent`, and so
 # holds its project. Undoing, stopping the project and telling the captain attach
 # there: `open` lists those jobs, each job holds the undo, and any state other
-# than `live` keeps the project held.
+# than `live` or `declined` keeps the project held.
 #
 # Signal (stdin of raise), schema fm-deploy-ready.v1:
 #   {schema, project, at: <epoch>, live: <commit>, commit: <newest commit>,
@@ -112,12 +126,20 @@ RISKS='
       then "a release or version number"
     elif test("\\.(md|rst|adoc)$|^tests?/"; "i") then empty
     elif test("repair|backfill|one-?off|(^|/)fix-?data"; "i") then "a hand-run repair"
-    elif test("(^|/)(migrations?|alembic|seeds?|schema)(/|\\.|$)|\\.sql$"; "i") then "a data change"
-    elif test("(^|/)\\.env(\\.|$)|(^|/)(secrets?|credentials?)(/|\\.|$)|infisical|\\.(pem|key|tfvars)$|(^|/)config/.*\\.(ya?ml|json|toml|conf|ini)$|(^|/)wrangler\\."; "i")
+    elif test("migrat|(^|/|[_-])(alembic|seeds?|schemas?)([_.-]|/|$)|\\.sql$"; "i") then "a data change"
+    elif test("\\.env(\\.|$)|(^|/|[_-])(secrets?|credentials?)([_.-]|/|$)|infisical|\\.(pem|key|tfvars)$|(^|/)config/.*\\.(ya?ml|json|toml|conf|ini)$|(^|/)wrangler\\."; "i")
       then "a live setting or key"
     elif test("(^|/)(infra|terraform|ansible|k8s|kubernetes|helm|systemd|nginx|caddy|deploy|deployment|ops)/|\\.(tf|service|timer)$|(^|/)(dockerfile|caddyfile|procfile)|(^|/)(docker-)?compose[^/]*\\.ya?ml$|(^|/)deploy[^/]*$"; "i")
       then "live infrastructure"
     else empty end;'
+
+# True when no merge changes anything that needs a deploy.
+# shellcheck disable=SC2016 # The $ are jq's patterns' own.
+NO_DEPLOY='
+  def document:
+    (test("(^|/)changelog(\\.[a-z]+)?$"; "i") | not)
+    and test("^(readme(\\.txt)?|[^/]+\\.(md|rst|adoc))$|^docs/|^\\.github/workflows/[^/]+\\.ya?ml$"; "i");
+  .merges != null and all(.merges[]; .files != null and all(.files[]; document))'
 
 usage() { sed -n '2,/^set -u$/p' "${BASH_SOURCE[0]}" | sed '$d; s/^# \{0,1\}//'; }
 die() { printf 'fm-deploy: %s\n' "$1" >&2; exit "${2:-1}"; }
@@ -166,7 +188,7 @@ raise() {
     jq -e --argjson s "$signal" '.state != "live" and (.id | IN($s.arrived[]))' "$job" >/dev/null 2>&1 || continue
     jq -c --argjson at "$(now)" '.state = "live" | .live_at = $at' "$job" | put "$job" || die "cannot write $job"
   done
-  [ "$(jq '.merges == []' <<< "$signal")" = false ] || return 0
+  [ "$(jq "$NO_DEPLOY" <<< "$signal")" = false ] || return 0
   time=$(now)
   [ "$time" -ge "$(jq --argjson settle "$SETTLE" "$SETTLED_AT" <<< "$signal")" ] || return 0
   digest=$(jq -cS 'del(.at, .arrived)' <<< "$signal" | sha256)
@@ -240,7 +262,6 @@ read_switch() {  # <project>
 gate_record() {  # <pr-url> <head>
   local db
   db=$(fm_nm_state_db "$FM_ROOT")
-  [ -e "$db" ] || { echo none; return; }
   fm_nm_bounded "$FM_HOME" "$READ_TIMEOUT" python3 -I - "$db" "$1" "$2" 2>/dev/null <<'PY'
 import json, sqlite3, sys
 from contextlib import closing
@@ -344,19 +365,20 @@ job_text() {  # <job-json>
 Commit: \(.commit)
 Command, run from an up-to-date copy of the project at exactly that commit: \(.command)
 Tasks it takes live: \(if .items == [] then "none on record" else .items | join(", ") end)
-Before running it, confirm that the default branch still ends at that commit and that nothing is on hold. If either is not so, do not deploy; the next signal decides again.
+Before running it, confirm that the default branch still ends at that commit and that nothing is on hold. If either is not so, do not deploy.
+If you do not run the command at all, report this deploy id as declined, so that bin/fm-deploy.sh decline \(.id) closes it. Never report a command that started as declined.
 Run the command once, then its own check. If it fails or asks for anything, stop there, change nothing more, and report it as blocked with what you saw. The recorded undo is: \(.undo)
 Deploy id: \(.id)"' <<< "$1"
 }
 
 decide() {  # <project>: sets VERDICT, SUMMARY, COMMIT, PROOFS
-  local project=$1 signal job state commands undo from='' id
+  local project=$1 signal job state commands undo from='' id file prior='' fresh=1 sent=0
   VERDICT=held SUMMARY='' COMMIT='' PROOFS='[]'
   if ! signal=$(jq -c . "$DIR/signal.json" 2>/dev/null) || ! signal_valid <<< "$signal"; then
     no 'the ready signal could not be read'; return
   fi
   COMMIT=$(jq -r .commit <<< "$signal")
-  if [ "$(jq '.merges == []' <<< "$signal")" = true ]; then VERDICT=nothing SUMMARY="$project has nothing waiting to go live"; return; fi
+  if [ "$(jq "$NO_DEPLOY" <<< "$signal")" = true ]; then VERDICT=nothing SUMMARY="$project has nothing waiting that needs a deploy"; return; fi
   if [ "$(now)" -gt $(($(jq '.at | floor' <<< "$signal") + MAX_AGE)) ]; then
     rm -f "$DIR/raised"
     no 'the ready signal is too old; the next one decides'; return
@@ -366,6 +388,7 @@ decide() {  # <project>: sets VERDICT, SUMMARY, COMMIT, PROOFS
   for job in "$DIR"/jobs/*.json; do
     [ -f "$job" ] || continue
     state=$(jq -r .state "$job" 2>/dev/null)
+    [ "$state" != declined ] || continue
     if [ "$job" = "$DIR/jobs/$COMMIT.json" ]; then
       [ "$state" = sending ] || { no "commit ${COMMIT:0:12} was already handed over for a deploy"; return; }
     elif [ "$state" != live ]; then
@@ -403,24 +426,31 @@ decide() {  # <project>: sets VERDICT, SUMMARY, COMMIT, PROOFS
     VERDICT=off SUMMARY="$project ${COMMIT:0:12} would be deployed now, but its switch is off (checks: $from)"
     return
   fi
-  job=$(jq -cn --argjson s "$signal" --arg id "$(printf '%s' "$project:$COMMIT" | sha256 | cut -c1-16)" --arg estate "$id" \
+  file="$DIR/jobs/$COMMIT.json"
+  [ ! -f "$file" ] || prior=$(cat "$file")
+  job=$(jq -cn --argjson s "$signal" --arg id "$(printf '%s' "$project:$COMMIT:$(jq -r .id <<< "$prior")" | sha256 | cut -c1-16)" --arg estate "$id" \
     --arg command "$commands" --arg undo "$undo" --argjson at "$(now)" --argjson proofs "$PROOFS" \
     '{id: $id, project: $s.project, commit: $s.commit, estate: $estate, command: $command, undo: $undo,
       items: ([$s.merges[].tasks[].key] | unique), checks: $proofs, state: "sending", at: $at}')
   # A job already written may already have been sent: only the same one may go again.
-  if [ -f "$DIR/jobs/$COMMIT.json" ]; then
-    job=$(jq -ce --argjson new "$job" 'select([.estate, .command, .undo] == ($new | [.estate, .command, .undo]))' "$DIR/jobs/$COMMIT.json") \
+  if [ "$(jq -r .state <<< "$prior")" = sending ]; then
+    fresh=0
+    job=$(jq -ce --argjson new "$job" 'select([.estate, .command, .undo] == ($new | [.estate, .command, .undo]))' <<< "$prior") \
       || { no 'its settings changed while it was being handed over'; return; }
   fi
-  put "$DIR/jobs/$COMMIT.json" <<< "$job" || die "cannot write $DIR/jobs"
+  put "$file" <<< "$job" || die "cannot write $DIR/jobs"
   crash_point sending
-  if ! "$SCRIPT_DIR/fm-send.sh" "$id" --fire-and-forget "$(jq -r .id <<< "$job")" "$(job_text "$job")" >/dev/null 2>"$DIR/send.err"; then
+  "$SCRIPT_DIR/fm-send.sh" "$id" --fire-and-forget "$(jq -r .id <<< "$job")" "$(job_text "$job")" >/dev/null 2>"$DIR/send.err" || sent=$?
+  if [ "$sent" -ne 0 ]; then
     rm -f "$DIR/raised"
+    if [ "$sent" -eq 1 ] && [ "$fresh" -eq 1 ]; then
+      if [ -n "$prior" ]; then put "$file" <<< "$prior" || die "cannot write $DIR/jobs"; else rm -f "$file"; fi
+    fi
     no "it could not be handed to $id; it will be tried again"
     return
   fi
   crash_point sent
-  jq -c '.state = "sent"' <<< "$job" | put "$DIR/jobs/$COMMIT.json" || die "cannot write $DIR/jobs"
+  jq -c '.state = "sent"' <<< "$job" | put "$file" || die "cannot write $DIR/jobs"
   VERDICT=started SUMMARY="$project ${COMMIT:0:12} was handed to $id to deploy (checks: $from)"
 }
 
@@ -438,7 +468,7 @@ run() {
     for reason in "${REASONS[@]}"; do SUMMARY="$SUMMARY $reason;"; done
     SUMMARY=${SUMMARY%;}
   fi
-  jq -e --arg v "$VERDICT" --arg s "$SUMMARY" --arg c "$COMMIT" '.verdict == $v and .summary == $s and .commit == $c' "$DIR/last.json" >/dev/null 2>&1 && changed=false
+  [ "$VERDICT" != started ] && jq -e --arg v "$VERDICT" --arg s "$SUMMARY" --arg c "$COMMIT" '.verdict == $v and .summary == $s and .commit == $c' "$DIR/last.json" >/dev/null 2>&1 && changed=false
   decision=$(jq -cn --arg p "$project" --arg v "$VERDICT" --arg s "$SUMMARY" --arg c "$COMMIT" --arg e "$event" --argjson at "$(now)" \
     --argjson changed "$changed" --argjson checks "$PROOFS" \
     '{project: $p, at: $at, event: $e, verdict: $v, commit: $c, summary: $s, reasons: $ARGS.positional, checks: $checks, changed: $changed}' \
@@ -447,12 +477,25 @@ run() {
   jq -c '{verdict, summary, changed}' <<< "$decision"
 }
 
+decline() {  # <deploy-id>
+  local job
+  for job in "$DEPLOYS"/*/jobs/*.json; do
+    [ -f "$job" ] && [ "$(jq -r .id "$job" 2>/dev/null)" = "$1" ] || continue
+    lock_project "$(basename "${job%/jobs/*}")"
+    jq -ce --arg id "$1" --argjson at "$(now)" 'select(.id == $id and .state != "live") | .state = "declined" | .declined_at = $at' "$job" \
+      | put "$job" || die "deploy $1 is live, or could not be closed"
+    return 0
+  done
+  die "no deploy has the id $1"
+}
+
 case "${1:-}" in
   raise) [ "$#" -eq 1 ] || die 'usage: fm-deploy.sh raise < signal.json' 2; raise ;;
   run) shift; run "$@" ;;
+  decline) [ "$#" -eq 2 ] || die 'usage: fm-deploy.sh decline <deploy-id>' 2; decline "$2" ;;
   open)
     for job in "$DEPLOYS"/*/jobs/*.json; do
-      [ ! -f "$job" ] || jq -c 'select(.state != "live") | {id, project, commit, state}' "$job"
+      [ ! -f "$job" ] || jq -c 'select(.state != "live" and .state != "declined") | {id, project, commit, state}' "$job"
     done ;;
   status)
     for last in "$DEPLOYS"/${2:-*}/last.json; do
