@@ -2945,6 +2945,10 @@ When the Plan refuses, the task stays queued with one `deferred:` line giving th
 A missing, older, or failed Plan check, or one the Plan cannot answer for this home, starts the task as before and records that it was skipped.
 A relaunch never asks the Plan and is never blocked by it. [`bin/fm-plan-start-lib.sh`](../bin/fm-plan-start-lib.sh) owns the exact check and its record.
 
+In a home the Plan lists, every ship or scout launch also shows the worker its task's numbered Plan checks, and finishing the task passes the worker's answers back, except for a task discarded, declined, or superseded.
+A check left open keeps the task open in the Plan and sends one notice naming it, and never stops cleanup.
+[`bin/fm-plan-checks-lib.sh`](../bin/fm-plan-checks-lib.sh) owns the answer file, the finishing paths, and what an older or missing Plan tool changes.
+
 ## Crew dispatch profiles (config/crew-dispatch.json)
 
 `config/crew-dispatch.json` is an optional local, gitignored file containing natural-language rules that firstmate reads before dispatching a crewmate or scout.

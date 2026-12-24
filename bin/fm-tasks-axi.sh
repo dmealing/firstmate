@@ -38,6 +38,10 @@
 # before the backlog row, so a refused add leaves no row to finish. A task the
 # Plan already holds is moved or annotated instead.
 #
+# In such a home a successful `done` (or `close`) also passes the worker's check
+# answers to the Plan (bin/fm-plan-checks-lib.sh), which never changes the exit
+# status.
+#
 # `show` (including `view`) and `list` decode stored captain-hold reasons
 # through bin/fm-hold-reason-lib.sh, which owns the field-only decoding contract.
 # Decoded reasons use quoted strings so embedded line breaks remain intact.
@@ -112,6 +116,8 @@ DATA="${FM_DATA_OVERRIDE:-$FM_HOME/data}"
 . "$SCRIPT_DIR/fm-hold-reason-lib.sh"
 # shellcheck source=bin/fm-plan-parent-lib.sh disable=SC1091
 . "$SCRIPT_DIR/fm-plan-parent-lib.sh"
+# shellcheck source=bin/fm-plan-checks-lib.sh disable=SC1091
+. "$SCRIPT_DIR/fm-plan-checks-lib.sh"
 
 usage() {
   awk '
@@ -414,6 +420,16 @@ PLAN_LABEL=
 if [ "$ADD" = 1 ] && [[ " $* " != *" --help "* ]]; then
   PLAN_LABEL=$(fm_plan_home_label "$FM_HOME" "$DATA") || PLAN_LABEL=
 fi
+FINISH_ID=
+case "${1:-}" in
+  done|close)
+    if [ "$guard_help" = 0 ] && [ -n "$guard_id" ] && fm_plan_home_label "$FM_HOME" "$DATA" >/dev/null; then
+      FINISH_ID=$guard_id
+      FINISH_DATA=$(cd "$DATA" && pwd) || fail "cannot enter $DATA"
+      FINISH_STATE=$(cd "${FM_STATE_OVERRIDE:-$FM_HOME/state}" 2>/dev/null && pwd) || FINISH_ID=
+    fi
+    ;;
+esac
 
 cd "$FM_BACKLOG_AXI_ROOT" || fail "cannot enter the backlog root $FM_BACKLOG_AXI_ROOT"
 case "${1:-}" in
@@ -461,6 +477,14 @@ change_backlog() {
   [ "$rc" -ne 0 ] || plan_refresh
   exit "$rc"
 }
+
+if [ -n "$FINISH_ID" ]; then
+  tasks-axi ${ARGS[@]+"${ARGS[@]}"} || exit $?
+  shift
+  fm_plan_checks_finish "$FINISH_DATA" "$FINISH_STATE" "$FINISH_ID" "$@"
+  plan_refresh
+  exit 0
+fi
 
 [ -n "$PLAN_LABEL" ] || change_backlog
 
