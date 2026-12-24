@@ -67,7 +67,8 @@
 #          an active user service, start an installed one, reuse a healthy
 #          listener on the port, otherwise start the web command detached under
 #          a machine-wide lock and without this home's own settings
-#          (fm_quarterdeck_without_home). Prints `page: <url>`.
+#          (fm_quarterdeck_without_home). Prints `page: <url>`, then the
+#          remote line `url` describes when there is one.
 # listen   Bind and register this home's answer listener
 #          (bin/fm-procevent-quarterdeck.sh, source `quarterdeck-<home-id>`)
 #          when neither it nor a legacy `attention-<home-id>` listener is
@@ -93,7 +94,10 @@
 #          result Quarterdeck does not take is reported on stderr with the page
 #          command's own error, and the caller stays non-fatal.
 # url      Print the Quarterdeck link when the flag is on; print nothing
-#          otherwise.
+#          otherwise. The first line is always the bare link: the `url=`
+#          setting when there is one, else the localhost link. Without that
+#          setting, and only while Tailscale is up, a second line reads
+#          `remote (while Tailscale is up): <url>`.
 #
 # Every command that writes to the page or listens first claims this home's id on
 # the ledger (fm_quarterdeck_claim); a home whose id another home owns does
@@ -734,17 +738,22 @@ page_port() {
 }
 
 page_url() {
-  local url host
+  local url
   url=$(fm_quarterdeck_conf "$CONFIG" url)
-  if [ -z "$url" ]; then
-    host=''
-    if command -v tailscale >/dev/null 2>&1; then
-      host=$(fm_run_timed 3 tailscale ip -4 2>/dev/null | head -1 || true)
-    fi
-    case "$host" in ''|*[!0-9.]*) host=127.0.0.1 ;; esac
-    url="http://$host:$(page_port)/"
-  fi
-  printf '%s\n' "$url"
+  printf '%s\n' "${url:-http://127.0.0.1:$(page_port)/}"
+}
+
+# The labelled remote line, or nothing. `tailscale ip` still prints an address
+# while Tailscale is stopped, so only the reported backend state proves it is up.
+page_remote_line() {
+  local host
+  [ -z "$(fm_quarterdeck_conf "$CONFIG" url)" ] || return 0
+  command -v tailscale >/dev/null 2>&1 || return 0
+  host=$(fm_run_timed 3 tailscale status --json --peers=false 2>/dev/null \
+    | jq -r 'select(.BackendState == "Running")
+        | [.TailscaleIPs[]? | select(test("^[0-9.]+$"))][0] // empty' 2>/dev/null) || return 0
+  [ -n "$host" ] || return 0
+  printf 'remote (while Tailscale is up): http://%s:%s/\n' "$host" "$(page_port)"
 }
 
 port_healthy() {  # <port>
@@ -826,6 +835,7 @@ ensure_server() {
 cmd_serve() {
   ensure_server
   printf 'page: %s\n' "$(page_url)"
+  page_remote_line
 }
 
 cmd_listen() {
@@ -979,5 +989,5 @@ case "$COMMAND" in
   serve) [ "$#" -eq 0 ] || usage; cmd_serve ;;
   listen) cmd_listen "$@" ;;
   start) [ "$#" -eq 0 ] || usage; cmd_start ;;
-  url) [ "$#" -eq 0 ] || usage; page_url ;;
+  url) [ "$#" -eq 0 ] || usage; page_url; page_remote_line ;;
 esac

@@ -240,6 +240,44 @@ for lease_entry in reconcile ensure-listening; do
   pass "$lease_entry refreshes at detached launch and still stops after owner lease expiry"
 done
 
+# One long turn runs nothing that refreshes the lease, while the session that
+# holds the home's lock is alive throughout. Its sources must keep listening for
+# that whole time, and must still stop once that session is gone. The stand-in
+# session is a live process with a verified harness name.
+LEASE_SESSION="$TMP_ROOT/lease-session"; new_home "$LEASE_SESSION"
+fm_test_track_procevent_home "$LEASE_SESSION"
+mkdir -p "$TMP_ROOT/lease-harness"
+ln -s /bin/bash "$TMP_ROOT/lease-harness/claude"
+# shellcheck disable=SC2016 # The stand-in session expands its own arguments.
+"$TMP_ROOT/lease-harness/claude" -c 'while [ ! -e "$1" ] && [ "$SECONDS" -lt 60 ]; do sleep 0.2; done; :' _ \
+  "$TMP_ROOT/lease-session.end" &
+lease_session=$!
+printf '%s\n' "$lease_session" > "$LEASE_SESSION/state/.lock"
+lease_pe "$LEASE_SESSION" register leaseplain lease-session-src -- \
+  "$STARTED_BLOCKER" "$TMP_ROOT/lease-session.started" "$BLOCKER" "$TMP_ROOT/lease-session.trigger" payload >/dev/null
+lease_pe "$LEASE_SESSION" ensure-listening lease-session-src >/dev/null \
+  || fail "the mid-turn fixture source did not start"
+wait_for "$TMP_ROOT/lease-session.started" || fail "the mid-turn fixture source never ran its command"
+lease_runner=$(cat "$LEASE_SESSION/state/procevent/lease-session-src.runner")
+lease_before=$(cat "$LEASE_SESSION/state/procevent/.owner-lease")
+wait_stale_lease "$LEASE_SESSION" || fail "the mid-turn fixture lease never expired"
+# Several guard checks past expiry, where a runner without a live session is
+# already gone.
+sleep 4
+kill -0 "$lease_runner" 2>/dev/null \
+  || fail "a source stopped listening while its home's session was alive but mid-turn"
+[ "$(cat "$LEASE_SESSION/state/procevent/.owner-lease")" = "$lease_before" ] \
+  || fail "a live session was proved by refreshing the home lease"
+touch "$TMP_ROOT/lease-session.end"
+wait "$lease_session" || true
+lease_deadline=$((SECONDS + 15))
+while kill -0 "$lease_runner" 2>/dev/null; do
+  [ "$SECONDS" -lt "$lease_deadline" ] || fail "a source kept listening after its home's session ended"
+  sleep 0.1
+done
+lease_pe "$LEASE_SESSION" retire lease-session-src >/dev/null
+pass "a source keeps listening through a long turn and stops once its home's session is gone"
+
 # An ordinary runner descendant may request a detached launch, but may never
 # turn that launch into new owner-presence activity for its missing home.
 LEASE_INHERITED="$TMP_ROOT/lease-inherited"; new_home "$LEASE_INHERITED"

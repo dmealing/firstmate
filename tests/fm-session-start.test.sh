@@ -807,6 +807,46 @@ EOF
   pass 'follow instructions add exactly one digest line only while the home opts in'
 }
 
+# A lock held by another session keeps this start read-only, so it prints the
+# link without starting a page server or an answer listener.
+test_quarterdeck_link_is_localhost_first() {
+  local rec root home fakebin holder_pid stopped running link remote state
+  rec=$(new_world quarterdeck-link)
+  IFS='|' read -r root home fakebin <<EOF
+$rec
+EOF
+  make_fake_toolchain "$fakebin"
+  make_fake_ps_claude "$fakebin"
+  sleep 300 &
+  holder_pid=$!
+  printf '%s\n' "$holder_pid" > "$home/state/.lock"
+  printf 'home-id=testhome\nport=4321\n' > "$home/config/quarterdeck"
+  for state in Stopped Running; do
+    cat > "$fakebin/tailscale" <<SH
+#!/usr/bin/env bash
+case "\$1" in
+  ip) echo 100.64.0.9 ;;
+  status) printf '{"BackendState":"$state","TailscaleIPs":["100.64.0.9"]}\n' ;;
+esac
+SH
+    chmod +x "$fakebin/tailscale"
+    if [ "$state" = Stopped ]; then
+      stopped=$(run_session_start "$home" "$root" "$fakebin:$BASE_PATH")
+    else
+      running=$(run_session_start "$home" "$root" "$fakebin:$BASE_PATH")
+    fi
+  done
+  kill "$holder_pid" 2>/dev/null || true
+  wait "$holder_pid" 2>/dev/null || true
+
+  link="Quarterdeck: http://127.0.0.1:4321/ (captain calls publish there; contract in $root/docs/quarterdeck.md)."
+  remote="Quarterdeck remote (while Tailscale is up): http://100.64.0.9:4321/"
+  assert_contains "$stopped" "$link" "a stopped Tailscale changed the published link"
+  assert_not_contains "$stopped" "100.64.0.9" "session start published a stopped Tailscale's address"
+  assert_contains "$running" "$link"$'\n'"$remote" "a running Tailscale is not listed after the localhost link"
+  pass "session start prints the localhost Quarterdeck link first and the remote one only while Tailscale is up"
+}
+
 test_context_digest_absent_empty_present() {
   local rec root home fakebin out
   rec=$(new_world context-digest)
@@ -3307,6 +3347,7 @@ EOF
 }
 
 test_pr_follow_guidance_is_opt_in
+test_quarterdeck_link_is_localhost_first
 test_context_digest_absent_empty_present
 test_lock_refusal_read_only_path
 test_lock_write_failure_read_only_path

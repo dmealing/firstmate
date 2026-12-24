@@ -452,6 +452,63 @@ test_cleanup_raises_sibling_notices() {
   pass "cleanup asks for a re-check of each open call its task originated"
 }
 
+# A stand-in tailscale: `ip` always prints an address, as the real one does even
+# while stopped, and `status` reports the given backend state, or hangs.
+write_tailscale() {  # <home> <Running|Stopped|hang>
+  cat > "$1/fakebin/tailscale" <<SH
+#!/usr/bin/env bash
+case "\$1" in
+  ip) echo 100.64.0.9 ;;
+  status)
+    [ "$2" != hang ] || exec sleep 30
+    printf '{"BackendState":"%s","TailscaleIPs":["100.64.0.9","fd7a::9"]}\\n' "$2" ;;
+esac
+SH
+  chmod +x "$1/fakebin/tailscale"
+}
+
+test_the_link_is_localhost_and_tailscale_is_only_an_extra() {
+  local home local_link remote out started bindir tool
+  local_link=http://127.0.0.1:4321/
+  remote="remote (while Tailscale is up): http://100.64.0.9:4321/"
+  home=$(page_home links $'home-id=testhome\nport=4321')
+
+  write_tailscale "$home" Stopped
+  assert_equals "$local_link" "$(quarterdeck "$home" url)" "a stopped Tailscale changed the link"
+
+  write_tailscale "$home" Running
+  assert_equals "$local_link"$'\n'"$remote" "$(quarterdeck "$home" url)" \
+    "a running Tailscale is not a labelled extra after the localhost link"
+  cat > "$home/fakebin/systemctl" <<'SH'
+#!/usr/bin/env bash
+case "$*" in "--user is-active "*) echo active; exit 0 ;; esac
+exit 3
+SH
+  chmod +x "$home/fakebin/systemctl"
+  # The default ledger, as in the case below, so serve finds the active unit.
+  out=$(SHARED_LEDGER="$XDG_DATA_HOME/firstmate-quarterdeck" quarterdeck "$home" serve) || fail "serve failed: $out"
+  assert_contains "$out" "page: $local_link"$'\n'"$remote" "serve did not list the localhost link, then the remote one: $out"
+
+  write_tailscale "$home" hang
+  started=$SECONDS
+  assert_equals "$local_link" "$(quarterdeck "$home" url)" "a hanging Tailscale changed the link"
+  [ "$((SECONDS - started))" -lt 25 ] || fail "url waited for a hanging Tailscale"
+
+  # Absent: a PATH that holds only the tools the command needs.
+  bindir="$home/no-tailscale"
+  mkdir -p "$bindir"
+  for tool in bash env dirname basename sed grep awk cat tail head tr jq perl date uname mktemp rm mkdir readlink stat; do
+    ln -s "$(command -v "$tool")" "$bindir/$tool"
+  done
+  assert_equals "$local_link" "$(FM_HOME="$home" FM_STATE_OVERRIDE="$home/state" FM_CONFIG_OVERRIDE="$home/config" \
+    PATH="$bindir" "$ROOT/bin/fm-quarterdeck.sh" url)" "an absent Tailscale changed the link"
+
+  write_tailscale "$home" Running
+  printf 'home-id=testhome\nport=4321\nurl=http://desk.example/\n' > "$home/config/quarterdeck"
+  assert_equals "http://desk.example/" "$(quarterdeck "$home" url)" "the url setting no longer wins"
+  pass "the link is always localhost, with the remote one listed only while Tailscale is up"
+}
+
 test_serve_adopts_an_active_service() {
   local home out
   home=$(page_home serve)
@@ -624,6 +681,7 @@ test_shape_is_kept_on_repeat_and_dropped_on_new_lifecycle
 test_sync_resolves_closed_calls_and_snoozes_dated_ones
 test_park_records_and_replays
 test_cleanup_raises_sibling_notices
+test_the_link_is_localhost_and_tailscale_is_only_an_extra
 test_serve_adopts_an_active_service
 test_serve_starts_the_page_without_the_callers_settings
 test_a_new_hold_lifecycle_gets_a_new_item
