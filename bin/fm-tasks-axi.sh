@@ -38,9 +38,12 @@
 # `show` (including `view`) and `list` decode stored captain-hold reasons
 # through bin/fm-hold-reason-lib.sh, which owns the field-only decoding contract.
 # Decoded reasons use quoted strings so embedded line breaks remain intact.
-# `ready` lists dispatchable work highest priority first, the order firstmate
+# `ready` lists dispatchable work in this home's explicit queue order
+# (data/queue-order) first and then highest priority first, the order firstmate
 # dispatches it in (fm_tasks_axi_ready_by_priority in bin/fm-tasks-axi-lib.sh
-# owns it); when the priorities cannot be read it prints tasks-axi's own order.
+# owns it); with --include-held, held rows follow the explicit queue order too.
+# When neither priorities nor the queue order can be read it prints tasks-axi's
+# own order.
 #
 # Why it exists: a bare `tasks-axi` resolves the tracked `.tasks.toml` paths
 # against its working directory, so from the code root it forks the queue
@@ -82,6 +85,12 @@
 #   - a markdown `<data>/backlog.md` that is itself a symlink, because the
 #     first write would replace the link with a private copy, exactly the fork
 #     this command exists to prevent. Lifecycle transitions refuse the same file.
+# A write whose title exceeds 70 characters prints one warning line to stderr
+# and still runs tasks-axi with its own exit status: the wrapper never refuses
+# and never shortens a title (AGENTS.md section 10 owns the plain-job-title
+# convention). The title is read the way tasks-axi reads it: --title, or for
+# add its first positional with --mint and its second without it.
+#
 # Otherwise the exit status is tasks-axi's own, unless decoding a read fails;
 # in that case the decoder's nonzero status is returned.
 set -u
@@ -92,6 +101,8 @@ FM_HOME="${FM_HOME:-${FM_ROOT_OVERRIDE:-$FM_ROOT}}"
 DATA="${FM_DATA_OVERRIDE:-$FM_HOME/data}"
 # shellcheck source=bin/fm-tasks-axi-lib.sh disable=SC1091
 . "$SCRIPT_DIR/fm-tasks-axi-lib.sh"
+# shellcheck source=bin/fm-queue-order-lib.sh disable=SC1091
+. "$SCRIPT_DIR/fm-queue-order-lib.sh"
 # shellcheck source=bin/fm-backlog-transition-lib.sh disable=SC1091
 . "$SCRIPT_DIR/fm-backlog-transition-lib.sh"
 # shellcheck source=bin/fm-hold-reason-lib.sh disable=SC1091
@@ -110,6 +121,67 @@ usage() {
 fail() {
   printf 'fm-tasks-axi: %s\n' "$*" >&2
   exit 2
+}
+
+# write_title_of <command> [args...]
+# Print the title an add/create/update/edit call will write, or nothing when
+# the call carries no title the wrapper can read. It mirrors tasks-axi's own
+# parsing: a value flag consumes its value, tokens that do not start with '-'
+# are positionals, add reads its title from --title or from the first
+# positional with --mint and the second without it, and update/edit read it
+# from --title alone.
+write_title_of() {
+  local cmd=$1; shift
+  local title='' title_seen=0 mint='' p1='' p2='' n=0 arg=''
+  case "$cmd" in
+    add|create)
+      while [ "$#" -gt 0 ]; do
+        arg=$1; shift
+        case "$arg" in
+          --title)
+            [ "$#" -gt 0 ] || return 0
+            if [ "$title_seen" = 0 ]; then title=$1; title_seen=1; fi
+            shift
+            ;;
+          --title=*)
+            if [ "$title_seen" = 0 ]; then title=${arg#*=}; title_seen=1; fi
+            ;;
+          --mint) mint=1 ;;
+          --kind|--repo|--body|--body-file|--pr|--report|--priority|--blocked-by|--prefix)
+            [ "$#" -gt 0 ] && shift
+            ;;
+          -*) : ;;
+          *)
+            n=$((n+1))
+            case "$n" in
+              1) p1=$arg ;;
+              2) p2=$arg ;;
+            esac
+            ;;
+        esac
+      done
+      if [ "$title_seen" = 0 ]; then
+        if [ "$mint" = 1 ]; then title=$p1; else title=$p2; fi
+      fi
+      ;;
+    update|edit)
+      while [ "$#" -gt 0 ]; do
+        arg=$1; shift
+        case "$arg" in
+          --title)
+            [ "$#" -gt 0 ] || return 0
+            if [ "$title_seen" = 0 ]; then title=$1; title_seen=1; fi
+            shift
+            ;;
+          --title=*)
+            if [ "$title_seen" = 0 ]; then title=${arg#*=}; title_seen=1; fi
+            ;;
+        esac
+      done
+      ;;
+  esac
+  if [ -n "$title" ]; then printf '%s' "$title"; fi
+  return 0
 }
 
 case "${1:-}" in
@@ -350,6 +422,14 @@ fi
 
 cd "$FM_BACKLOG_AXI_ROOT" || fail "cannot enter the backlog root $FM_BACKLOG_AXI_ROOT"
 case "${1:-}" in
+  add|create|update|edit)
+    write_title=$(write_title_of "$@")
+    if [ "${#write_title}" -gt 70 ]; then
+      printf 'fm-tasks-axi: warning: title is %s characters; file it as a plain job title of 70 characters or fewer and put detail in the body (the write proceeds)\n' "${#write_title}" >&2
+    fi
+    ;;
+esac
+case "${1:-}" in
   show|view|list)
     set -o pipefail
     tasks-axi ${ARGS[@]+"${ARGS[@]}"} | fm_hold_reason_decode_stream
@@ -358,8 +438,12 @@ case "${1:-}" in
   ready)
     ready_rc=0
     ready_out=$(tasks-axi ${ARGS[@]+"${ARGS[@]}"}) || ready_rc=$?
-    if [ "$ready_rc" -eq 0 ] && priorities=$(tasks-axi list --state queued --fields priority 2>/dev/null); then
-      ready_out=$(fm_tasks_axi_ready_by_priority "$ready_out" "$priorities")
+    if [ "$ready_rc" -eq 0 ]; then
+      queue_order=$(fm_queue_order_read_raw "$DATA" 2>/dev/null || true)
+      priorities=$(tasks-axi list --state queued --fields priority 2>/dev/null) || priorities=
+      if [ -n "$priorities" ] || [ -n "$queue_order" ]; then
+        ready_out=$(fm_tasks_axi_ready_by_priority "$ready_out" "$priorities" "$queue_order")
+      fi
     fi
     [ -z "$ready_out" ] || printf '%s\n' "$ready_out"
     exit "$ready_rc"
