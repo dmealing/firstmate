@@ -515,6 +515,32 @@ test_secondmate_long_note_keeps_trailing_fields() {
   pass "a long ledger note is cut while pr, mode, yolo and report fields stay intact"
 }
 
+# Even when the saving folder path is too deep for a ref= pointer to fit inside
+# the 300-character status cap, the line still truncates within the cap and
+# keeps every structured trailing field whole.
+test_secondmate_long_note_deep_folder_stays_bounded() {
+  local long key raw line deep_root
+  deep_root="$TMP_ROOT/deep/aaaaaaaaaaaaaaaaaaaaaaaaaaaa/bbbbbbbbbbbbbbbbbbbbbbbbbbbb/cccccccccccccccccccccccccccc"
+  mkdir -p "$deep_root"
+  local TMP_ROOT=$deep_root
+  make_world long-note-deep; bind_secondmate local
+  long=$(printf 'finding %.0s' $(seq 60))
+  write_child "$MATE" wide "done: $long"
+  mkdir -p "$MATE/data/wide"
+  printf '# findings\n' > "$MATE/data/wide/report.md"
+  FM_FAKE_CREW_STATE='unknown' run_reconcile "$MATE"
+  key=$(reported_outcome_key "$MATE" wide 'done') || fail "deep-folder long-note receipt key missing"
+  raw=$(grep -F "[key=$key]" "$MAIN/state/mate.status")
+  [ -n "$raw" ] || fail "deep-folder long-note status line missing"
+  [ "${#raw}" -le 300 ] || fail "deep-folder long note exceeded 300 characters (${#raw}): $raw"
+  line=$(printf '%s\n' "$raw" | sed -E 's/ \[at=[0-9]+\]//')
+  case "$line" in
+    *'[truncated] pr=https://example.test/owner/repo/pull/1 mode=no-mistakes yolo=off report=data/wide/report.md') ;;
+    *) fail "deep-folder long note did not truncate cleanly with intact trailing fields: $line" ;;
+  esac
+  pass "a long ledger note under a deep folder stays within the cap while trailing fields stay intact"
+}
+
 # A scout's done line carries its report pointer, a failed line is delivered
 # under the failed verb, and a later terminal line after recovery is a new
 # delivery rather than a suppressed duplicate.
@@ -1535,6 +1561,7 @@ test_secondmate_unterminated_prose_reports_run_outcome
 test_inactive_receipt_ignores_later_status_prose
 test_busy_child_does_not_starve_later_ledger_outcomes
 test_secondmate_long_note_keeps_trailing_fields
+test_secondmate_long_note_deep_folder_stays_bounded
 test_secondmate_ledger_delivery_carries_report_and_failure
 test_pr_field_requires_recorded_pr_or_ready_signal_line
 test_terminal_line_during_state_read_yields_to_ledger_delivery
