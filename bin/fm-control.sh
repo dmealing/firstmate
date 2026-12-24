@@ -865,9 +865,13 @@ clear_agy_doorbell() {
 # deliberate rather than stale, so its idle display is not re-alarmed. Only the
 # exit verb writes it; fm-spawn --relaunch drops it before any replacement starts, and
 # teardown removes it with the task's other records.
+# Under an estate stop hold (FM_CONTROL_PARK_HOLD=estate) an exit that is under
+# way but not proven is recorded too, as outcome=unconfirmed, because a repeated
+# stop then finds the agent gone and cannot tell that the hold ended it. That
+# outcome is not a proven stop, so stall recovery ignores it.
 record_control_park() {  # <outcome>
   local park="$STATE/$ID.control-parked" tmp mark=''
-  if [ "$1" = stopped ]; then
+  if [ "$1" = stopped ] || [ "$1" = unconfirmed ]; then
     [ "${FM_CONTROL_PARK_HOLD:-}" != estate ] || mark=' hold=estate'
   else
     case " $(cat -- "$park" 2>/dev/null) " in *' hold=estate '*) mark=' hold=estate' ;; esac
@@ -878,6 +882,12 @@ record_control_park() {  # <outcome>
   fi
   rm -f "$tmp"
   return 1
+}
+
+record_unconfirmed_hold_exit() {
+  [ "${FM_CONTROL_PARK_HOLD:-}" = estate ] || return 0
+  record_control_park unconfirmed \
+    || echo "fm-control: warning: $ID's unconfirmed exit under the stop hold could not be recorded; its task record may be cleared after the hold ends" >&2
 }
 
 # --discard-composer: delete text the composer read proved pending, one clear
@@ -986,8 +996,14 @@ do_exit() {
           return 0
           ;;
         alive) interrupt_result="delivered verified=agent-alive cancel=$cancel" ;;
-        missing) die "task $ID's recorded endpoint disappeared after interrupt delivery, so exit cannot prove whether the agent stopped" ;;
-        *) die "task $ID's endpoint reads '$state' after interrupt delivery rather than a positively classified state; exit cannot prove whether the agent stopped" ;;
+        missing)
+          record_unconfirmed_hold_exit
+          die "task $ID's recorded endpoint disappeared after interrupt delivery, so exit cannot prove whether the agent stopped"
+          ;;
+        *)
+          record_unconfirmed_hold_exit
+          die "task $ID's endpoint reads '$state' after interrupt delivery rather than a positively classified state; exit cannot prove whether the agent stopped"
+          ;;
       esac
       ;;
   esac
@@ -1029,6 +1045,7 @@ do_exit() {
   # interacting with the typed submit verification. A Ctrl-C over leftover
   # composer text only clears it, so Ctrl-U clears the composer first and one
   # more Ctrl-C follows if the agent is still alive.
+  record_unconfirmed_hold_exit
   case "$cmd" in
     C-c)
       fm_backend_send_key "$BACKEND" "$T" C-u "$LABEL" \

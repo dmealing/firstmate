@@ -605,9 +605,11 @@ test_clear_keeps_the_worker_a_stop_hold_ended() {
   add_inflight "$home" by-hand %66 "paused [at=$OLD]: waiting for another change"
   printf 'parked_at=1 outcome=stopped hold=estate\n' > "$home/state/by-hold.control-parked"
   printf 'parked_at=1 outcome=stopped\n' > "$home/state/by-hand.control-parked"
+  add_inflight "$home" unproven %67 "paused [at=$OLD]: waiting for another change"
+  printf 'parked_at=1 outcome=unconfirmed hold=estate\n' > "$home/state/unproven.control-parked"
 
   out=$(clear_with_fake_teardown "$home") || fail "sweep failed: $out"
-  assert_equals "by-hand" "$(cat "$home/teardowns")" "after resume only the hand-exited worker is cleared"
+  assert_equals "by-hand" "$(cat "$home/teardowns")" "after resume only the hand-exited worker is cleared, not a confirmed or unconfirmed hold stop"
 
   : > "$home/teardowns"
   write_hold "$home" finish '[]'
@@ -1459,6 +1461,16 @@ test_recover_leaves_real_waits_and_stops_alone() {
   pass "recover: real waits, active work, deliberate stops, and holds are never restarted"
 }
 
+test_recover_restarts_a_worker_that_survived_a_stop_hold() {
+  local home
+  home=$(make_stall_home stall-survivor)
+  add_quiet_worker "$home" w %91 "working [at=$OLD]: building"
+  printf 'parked_at=1 outcome=unconfirmed hold=estate\n' > "$home/state/w.control-parked"
+  recover_twice "$home"
+  assert_equals 1 "$(relaunch_count "$home")" "a worker whose stop was never confirmed must be restarted"
+  pass "recover: an unconfirmed stop does not keep a stalled worker from recovery"
+}
+
 test_recover_reads_github_checks() {
   local home
   home=$(make_stall_home stall-checks)
@@ -1576,6 +1588,7 @@ fm_test_run \
   test_recover_restarts_a_gone_session_once_then_records_stalled \
   test_recover_restarts_a_silent_live_worker \
   test_recover_leaves_real_waits_and_stops_alone \
+  test_recover_restarts_a_worker_that_survived_a_stop_hold \
   test_recover_reads_github_checks \
   test_recover_limits_failures_and_unprovable_silence \
   test_recover_leaves_a_stop_hold_alone \

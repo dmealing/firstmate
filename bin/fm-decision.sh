@@ -23,7 +23,8 @@
 #   "Look at it now" button so the captain never has to type an instruction.
 #   Already-approved work that only the live session can run goes in
 #   `hand_to_live` (with empty `captain`) and is handed to the live firstmate
-#   through the journal catch-up and outcome store with no card to the captain.
+#   with no card to the captain: as an instruction that rings its session until
+#   read (bin/fm-dispatcher-lib.sh), and in the journal catch-up and outcome store.
 #   A conversation stopped at its bound on model calls gets one more call, to
 #   say what it did and what is left.
 #   What a try did before it ended without a decision, or was killed, is
@@ -38,10 +39,10 @@
 #
 # SETTLE, in this order, each step safe to repeat after a crash:
 #   follow-ups, the answer to each captain inbox note, news or a question for the
-#   captain, the
-#   outcome store, the journal line (`decision.made` in the fleet ledger), the
-#   task's status cursor, the queue acknowledgement, and last the removal of the
-#   record. The acknowledgement is never reached without the journal line.
+#   captain, the instruction for the live session, the outcome store, the
+#   journal line (`decision.made` in the fleet ledger), the task's status cursor,
+#   the queue acknowledgement, and last the removal of the record. The
+#   acknowledgement is never reached without the journal line.
 #   A note's answer is only the decision's `captain` text, its words for the
 #   captain, published with `fm-inbox.sh reply`; then the note is acknowledged.
 #   A decision without words for the captain never settles a note: when it has
@@ -643,8 +644,12 @@ fi
 [ ! -f "$OUTBOX/$ID.json" ] || deliver "$OUTBOX/$ID.json" || true
 
 if [ "$VERDICT" != recorded ]; then
+  hand_live=$(outcome '.hand_to_live // ""')
+  if ! done_step hand-live; then
+    [ -z "$hand_live" ] || fm_dispatch_live_hand "$STATE" "About ${TASK/#-/the fleet}: $hand_live" || exit 1
+    mark_step hand-live
+  fi
   if ! done_step store; then
-    hand_live=$(outcome '.hand_to_live // ""')
     if [ -n "$hand_live" ]; then
       "$SCRIPT_DIR/fm-branch-outcome.sh" append --task "${TASK/#-/fleet}" --verdict captain --silent false \
         --wake "$ID" --summary "Handed to live firstmate: $hand_live" >/dev/null 2>&1 || true
