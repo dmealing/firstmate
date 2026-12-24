@@ -64,15 +64,16 @@ fm_cap_line() {
 # suffix after it (a helper's trailing marker) stay byte-exact, because readers
 # parse both. If the head and suffix alone leave no room, the line is kept
 # whole rather than cutting a structural field. If the detail file cannot be
-# written, the note is cut with the plain digest marker instead, so the line is
-# still bounded and never lost.
+# written or its ref=<path> would leave no room within the cap, the note is cut
+# with the plain digest marker instead, so the line is still bounded and never
+# lost.
 FM_STATUS_LINE_CAP_DEFAULT=300
 
 # fm_status_cap_note_var <head> <note> <suffix> <ref-dir>: put the written line
 # <head><note><suffix>, capped as above, in FM_STATUS_CAP_LINE.
 # shellcheck disable=SC2034  # FM_STATUS_CAP_LINE is the result callers read
 fm_status_cap_note_var() {
-  local head=$1 note=$2 suffix=$3 refdir=$4 line max stampw digest ref marker keep tmp
+  local head=$1 note=$2 suffix=$3 refdir=$4 line max stampw digest ref marker ref_marker keep tmp
   line="$head$note$suffix"
   stampw=$(status_stamp_width 2>/dev/null) || stampw=0
   case "$stampw" in ''|*[!0-9]*) stampw=0 ;; esac
@@ -81,20 +82,26 @@ fm_status_cap_note_var() {
     FM_STATUS_CAP_LINE=$line
     return 0
   fi
-  digest=$(printf '%s' "$line" | { sha256sum 2>/dev/null || shasum -a 256 2>/dev/null; } | awk '{print substr($1, 1, 16)}')
   marker=$FM_LINE_CAP_SUFFIX
-  if [ -n "$digest" ] && [ -n "$refdir" ] && mkdir -p "$refdir" 2>/dev/null; then
-    ref="$refdir/$digest.txt"
-    if [ ! -f "$ref" ]; then
-      tmp="$ref.tmp.$$"
-      if printf '%s\n' "$line" > "$tmp" 2>/dev/null && mv -f "$tmp" "$ref" 2>/dev/null; then
-        :
-      else
-        rm -f "$tmp" 2>/dev/null
-        ref=
+  if [ -n "$refdir" ]; then
+    digest=$(printf '%s' "$line" | { sha256sum 2>/dev/null || shasum -a 256 2>/dev/null; } | awk '{print substr($1, 1, 16)}')
+    if [ -n "$digest" ]; then
+      ref="$refdir/$digest.txt"
+      ref_marker="$FM_LINE_CAP_SUFFIX ref=$ref"
+      keep=$((max - ${#head} - ${#suffix} - ${#ref_marker}))
+      if [ "$keep" -ge 0 ] && mkdir -p "$refdir" 2>/dev/null; then
+        if [ ! -f "$ref" ]; then
+          tmp="$ref.tmp.$$"
+          if printf '%s\n' "$line" > "$tmp" 2>/dev/null && mv -f "$tmp" "$ref" 2>/dev/null; then
+            :
+          else
+            rm -f "$tmp" 2>/dev/null
+            ref=
+          fi
+        fi
+        [ -z "$ref" ] || marker=$ref_marker
       fi
     fi
-    [ -z "$ref" ] || marker="$FM_LINE_CAP_SUFFIX ref=$ref"
   fi
   keep=$((max - ${#head} - ${#suffix} - ${#marker}))
   if [ "$keep" -lt 0 ]; then

@@ -2073,6 +2073,45 @@ test_secondmate_claude_relaunch_keeps_local_settings() {
   pass "fm-control relaunch: a claude secondmate keeps settings.local.json and retires the state settings file and the Stop pointer"
 }
 
+# A restarted secondmate gets the window its home is configured with now, not
+# the one its settings file was first written with.
+test_secondmate_claude_relaunch_carries_the_new_compact_window() {
+  local dir home out rc
+  dir=$(new_case smwindow smw)
+  home="$dir/home"
+  mkdir -p "$home/config" "$home/data/smw"
+  printf 'claude\n' > "$home/config/secondmate-harness"
+  printf '200000\n' > "$home/config/claude-compact-window"
+  printf '350000\n' > "$home/config/claude-secondmate-compact-window"
+  printf '# secondmate brief\n' > "$home/data/smw/brief.md"
+  fm_git_worktree "$dir/proj" "$dir/smhome" sm-window-branch
+  mkdir -p "$dir/smhome/state" "$dir/smhome/data" "$dir/smhome/bin"
+  printf 'smw\n' > "$dir/smhome/.fm-secondmate-home"
+  printf '# agents\n' > "$dir/smhome/AGENTS.md"
+  printf '%s\n' '{"autoCompactWindow":200000}' > "$home/state/smw.claude-settings.json"
+  {
+    echo "window=fmses:fm-smw"
+    echo "endpoint_task_id=smw"
+    echo "worktree=$dir/smhome"
+    echo "project=$dir/smhome"
+    echo "harness=claude"
+    echo "kind=secondmate"
+    echo "mode=secondmate"
+    echo "yolo=off"
+    echo "model=default"
+    echo "effort=default"
+    echo "home=$dir/smhome"
+  } > "$home/state/smw.meta"
+  printf '%s\n' "fm-smw" > "$dir/fake/windows"
+  printf '%s' "$dir/smhome" > "$dir/fake/cwd"
+  printf 'claude' > "$dir/fake/becomes"
+  out=$(run_control "$dir" smw relaunch); rc=$?
+  expect_code 0 "$rc" "a claude secondmate should relaunch"$'\n'"$out"
+  [ "$(jq -c '.autoCompactWindow' "$home/state/smw.claude-settings.json")" = 350000 ] \
+    || fail "the relaunch did not carry the new window: $(cat "$home/state/smw.claude-settings.json")"
+  pass "fm-control relaunch: a claude secondmate restarts with the currently configured compact window"
+}
+
 # The captain's per-mate override line must win at the relaunch decision, so a
 # later change to the default pin cannot migrate a mate that has its own runtime
 # ruling onto the default. Synthetic mate ids only - no real home's pin values.
@@ -4253,6 +4292,7 @@ test_wiring_removal_failure_refuses_before_replacement_arm
 test_turnend_auth_paths_are_owned_by_the_control_adapter
 test_secondmate_relaunch_picks_up_the_configured_harness_pin
 test_secondmate_claude_relaunch_keeps_local_settings
+test_secondmate_claude_relaunch_carries_the_new_compact_window
 test_secondmate_relaunch_lands_on_the_per_mate_pin
 test_secondmate_relaunch_uses_the_default_for_an_unpinned_mate
 test_secondmate_relaunch_with_a_legacy_pin_file_uses_the_first_line
