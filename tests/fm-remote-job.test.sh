@@ -6,6 +6,8 @@ set -u
 . "$(dirname "${BASH_SOURCE[0]}")/lib.sh"
 # shellcheck source=tests/remote-job-helpers.sh
 . "$(dirname "${BASH_SOURCE[0]}")/remote-job-helpers.sh"
+# shellcheck source=bin/fm-timeout-lib.sh
+. "$(dirname "${BASH_SOURCE[0]}")/../bin/fm-timeout-lib.sh"
 
 ROOT=$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd -P)
 TMP_ROOT=$(fm_test_tmproot fm-remote-job)
@@ -91,12 +93,9 @@ cat > "$REMOTE_ROOT/bin/fm-shutdown-job.sh" <<'SH'
 #!/bin/bash
 trap '' HUP INT TERM
 printf 'started\n' > "$1"
-# With a release file, the write waits for the test rather than for a timer.
-if [ -n "${3:-}" ]; then
-  while [ ! -e "$3" ] && [ -d "${3%/*}" ]; do sleep 0.05; done
-else
-  sleep 3
-fi
+# Wait on a release file rather than a fixed timer so slow shutdown, recovery,
+# or quarantine checks never race the side-effect write.
+while [ ! -e "$3" ] && [ -d "${3%/*}" ]; do sleep 0.05; done
 printf 'ran\n' > "$2"
 SH
 cat > "$REMOTE_ROOT/bin/fm-output-job.sh" <<'SH'
@@ -712,31 +711,59 @@ fm_remote_job_reap "$ACCOUNT_HOME" "$JOB_ID" || fail "the re-armed poll could no
 rm -f -- "$REMOTE_HOME/$REPLY_LOG_REL"
 pass "a poll re-armed after preemption reads the same cursor with nothing lost"
 
-FM_REMOTE_JOB_TIMEOUT=15
-fm_remote_job_stage "$ACCOUNT_HOME" "$REMOTE_ROOT" "$REMOTE_HOME" \
-  fm-remote-delta-read.sh "$REPLY_LOG_REL" 0 "$EMPTY_SHA" 6 < /dev/null > /dev/null
-FIRST_JOB_ID=$FM_REMOTE_JOB_ID
-FIRST_JOB_DIR="$STATE_ROOT/jobs/$FIRST_JOB_ID"
-for _ in $(seq 1 100); do
-  [ "$(fm_remote_job_read_state "$FIRST_JOB_DIR" 2>/dev/null || true)" = running ] && break
-  sleep 0.05
-done
-[ "$(fm_remote_job_read_state "$FIRST_JOB_DIR" 2>/dev/null || true)" = running ] \
-  || fail "the first sibling poll did not begin running"
-POLL_PAIR_BEGAN=$(date +%s)
-fm_remote_job_stage "$ACCOUNT_HOME" "$REMOTE_ROOT" "$REMOTE_HOME" \
-  fm-remote-delta-read.sh "$REPLY_LOG_REL" 0 "$EMPTY_SHA" 1 < /dev/null > /dev/null
-JOB_ID=$FM_REMOTE_JOB_ID
-fm_remote_job_wait "$ACCOUNT_HOME" "$FIRST_JOB_ID" || fail "$FM_REMOTE_JOB_ERROR"
-POLL_PAIR_ELAPSED=$(( $(date +%s) - POLL_PAIR_BEGAN ))
-[ "$FM_REMOTE_JOB_EXIT" -eq 75 ] || fail "the first sibling poll did not close its own window"
-[ "$POLL_PAIR_ELAPSED" -ge 4 ] || fail "a queued sibling poll preempted a running poll"
-fm_remote_job_wait "$ACCOUNT_HOME" "$JOB_ID" || fail "$FM_REMOTE_JOB_ERROR"
-[ "$FM_REMOTE_JOB_EXIT" -eq 75 ] || fail "the queued sibling poll did not run after the first window"
-fm_remote_job_reap "$ACCOUNT_HOME" "$FIRST_JOB_ID" || fail "the first sibling poll could not be reaped"
-fm_remote_job_reap "$ACCOUNT_HOME" "$JOB_ID" || fail "the queued sibling poll could not be reaped"
+# Stage both sibling polls before starting an isolated worker so FIFO always
+# launches the first poll while the second is already queued, without racing a
+# fixed window against test-side scheduling or measuring wall-clock elapsed time
+# in the test shell.
+sibling_poll_case() (
+  local sibling_dir="$TMP_ROOT/sibling-poll" sibling_account sibling_home sibling_state
+  local worker_pid='' first_id second_id first_deadline second_deadline
+  local FM_REMOTE_JOB_STATE_ROOT FM_REMOTE_JOB_QUEUE_TIMEOUT FM_REMOTE_JOB_TIMEOUT
+  sibling_account="$sibling_dir/account"
+  sibling_home="$sibling_dir/remote-home"
+  sibling_state="$sibling_dir/state"
+  mkdir -p "$sibling_account" "$sibling_home/state"
+  chmod 700 "$sibling_account"
+  trap '[ -z "$worker_pid" ] || { kill -KILL "$worker_pid" 2>/dev/null || true; wait "$worker_pid" 2>/dev/null || true; }' EXIT
+  FM_REMOTE_JOB_STATE_ROOT="$sibling_state"
+  # The job deadline must not race the poll window under load.
+  FM_REMOTE_JOB_QUEUE_TIMEOUT=60
+  FM_REMOTE_JOB_TIMEOUT=60
+  fm_remote_job_stage "$sibling_account" "$REMOTE_ROOT" "$sibling_home" \
+    fm-remote-delta-read.sh "$REPLY_LOG_REL" 0 "$EMPTY_SHA" 3 < /dev/null > /dev/null \
+    || fail "$FM_REMOTE_JOB_ERROR"
+  first_id=$FM_REMOTE_JOB_ID
+  fm_remote_job_stage "$sibling_account" "$REMOTE_ROOT" "$sibling_home" \
+    fm-remote-delta-read.sh "$REPLY_LOG_REL" 0 "$EMPTY_SHA" 1 < /dev/null > /dev/null \
+    || fail "$FM_REMOTE_JOB_ERROR"
+  second_id=$FM_REMOTE_JOB_ID
+  HOME="$sibling_account" FM_ROOT_OVERRIDE="$REMOTE_ROOT" FM_REMOTE_JOB_STATE_ROOT="$sibling_state" \
+    FM_REMOTE_JOB_PLATFORM_OVERRIDE=Linux \
+    "$REMOTE_ROOT/bin/fm-remote-job-worker.sh" --serve \
+    > "$sibling_dir/worker.out" 2> "$sibling_dir/worker.err" &
+  worker_pid=$!
+  fm_remote_job_wait "$sibling_account" "$first_id" || fail "$FM_REMOTE_JOB_ERROR"
+  [ "$FM_REMOTE_JOB_EXIT" -eq 75 ] \
+    || fail "the first sibling poll did not close its own window (exit $FM_REMOTE_JOB_EXIT)"
+  fm_remote_job_wait "$sibling_account" "$second_id" || fail "$FM_REMOTE_JOB_ERROR"
+  [ "$FM_REMOTE_JOB_EXIT" -eq 75 ] \
+    || fail "the queued sibling poll did not run after the first window (exit $FM_REMOTE_JOB_EXIT)"
+  first_deadline=$(fm_remote_job_read_deadline "$sibling_state/jobs/$first_id") \
+    || fail "the first sibling poll recorded no execution deadline"
+  second_deadline=$(fm_remote_job_read_deadline "$sibling_state/jobs/$second_id") \
+    || fail "the queued sibling poll recorded no execution deadline"
+  [ $((second_deadline - first_deadline)) -ge 3 ] \
+    || fail "a queued sibling poll preempted or overlapped the running poll ($first_deadline -> $second_deadline)"
+  fm_remote_job_reap "$sibling_account" "$first_id" || fail "the first sibling poll could not be reaped"
+  fm_remote_job_reap "$sibling_account" "$second_id" || fail "the queued sibling poll could not be reaped"
+  kill -TERM "$worker_pid"
+  await_term "$worker_pid" "$sibling_dir/worker.err"
+  wait "$worker_pid" 2>/dev/null || true
+  worker_pid=''
+  pass "sibling polls never preempt each other into a re-arm churn loop"
+)
+sibling_poll_case || exit 1
 FM_REMOTE_JOB_QUEUE_TIMEOUT=5
-pass "sibling polls never preempt each other into a re-arm churn loop"
 
 STARTED="$TMP_ROOT/shutdown-started"
 SHUTDOWN_SIDE_EFFECT="$TMP_ROOT/shutdown-side-effect"
@@ -866,9 +893,11 @@ pass "the worker refuses symlinked job fields before command execution"
 
 QUARANTINE_STARTED="$TMP_ROOT/quarantine-started"
 QUARANTINE_SIDE_EFFECT="$TMP_ROOT/quarantine-side-effect"
-FM_REMOTE_JOB_TIMEOUT=5
+QUARANTINE_RELEASE="$TMP_ROOT/quarantine-release"
+# The job's own deadline must not be what stops the command.
+FM_REMOTE_JOB_TIMEOUT=60
 fm_remote_job_stage "$ACCOUNT_HOME" "$REMOTE_ROOT" "$REMOTE_HOME" \
-  fm-shutdown-job.sh "$QUARANTINE_STARTED" "$QUARANTINE_SIDE_EFFECT" < /dev/null > /dev/null
+  fm-shutdown-job.sh "$QUARANTINE_STARTED" "$QUARANTINE_SIDE_EFFECT" "$QUARANTINE_RELEASE" < /dev/null > /dev/null
 JOB_ID=$FM_REMOTE_JOB_ID
 JOB_DIR="$STATE_ROOT/jobs/$JOB_ID"
 for _ in $(seq 1 100); do
@@ -889,15 +918,24 @@ done
 assert_present "$STATE_ROOT/worker.lock/quarantine" "failed shutdown released worker ownership"
 fm_remote_job_probe "$ACCOUNT_HOME" && fail "quarantined worker ownership still reported ready"
 set +e
-HOME="$ACCOUNT_HOME" FM_ROOT_OVERRIDE="$REMOTE_ROOT" FM_REMOTE_JOB_STATE_ROOT="$STATE_ROOT" \
-  FM_REMOTE_JOB_PLATFORM_OVERRIDE=Linux "$REMOTE_ROOT/bin/fm-remote-job-worker.sh" \
+fm_run_timed 20 env HOME="$ACCOUNT_HOME" FM_ROOT_OVERRIDE="$REMOTE_ROOT" \
+  FM_REMOTE_JOB_STATE_ROOT="$STATE_ROOT" FM_REMOTE_JOB_PLATFORM_OVERRIDE=Linux \
+  "$REMOTE_ROOT/bin/fm-remote-job-worker.sh" \
   >> "$TMP_ROOT/worker.out" 2>> "$TMP_ROOT/worker.err"
 REPLACEMENT_RC=$?
 set -e
-[ "$REPLACEMENT_RC" -ne 0 ] || fail "a replacement worker ignored quarantined ownership"
+if [ "$REPLACEMENT_RC" -eq 0 ] || fm_timed_out "$REPLACEMENT_RC"; then
+  fail "a replacement worker ignored quarantined ownership (exit $REPLACEMENT_RC)"
+fi
 assert_present "$STATE_ROOT/worker.lock/quarantine" "a replacement removed quarantined ownership"
+kill -0 -- "-$GROUP_PID" 2>/dev/null || fail "the quarantined command ended before explicit termination"
 kill -KILL -- "-$GROUP_PID" 2>/dev/null || true
-sleep 3
+for _ in $(seq 1 100); do
+  kill -0 -- "-$GROUP_PID" 2>/dev/null || break
+  sleep 0.05
+done
+kill -0 -- "-$GROUP_PID" 2>/dev/null && fail "the quarantined command survived explicit termination"
+touch "$QUARANTINE_RELEASE"
 assert_absent "$QUARANTINE_SIDE_EFFECT" "the quarantined command mutated after explicit termination"
 pass "failed shutdown quarantines ownership against replacement workers"
 

@@ -1496,10 +1496,9 @@ test_a_failed_registration_leaves_no_unregistered_shim() {
 
 test_a_failed_rearm_leaves_no_shim_the_trust_binding_lost() {
   local home dir fake status
-  # The register removes an existing trust binding when its own post-write check
-  # fails, so an arm that fails there would leave a home that WAS armed holding a
-  # shim with no binding, which the watcher rejects on every cycle. The home must
-  # end plainly not armed instead.
+  # A register that fails can leave the old trust binding behind or remove it, and
+  # a shim put back over either is one the watcher rejects on every cycle. A home
+  # that WAS armed must end plainly not armed instead, with neither file left.
   home=$(make_home arm-rearm-fail)
   dir="$TMP_ROOT/arm-rearm-fail/bin"
   make_copy "$dir" "$TOOL" 'herdr 0.8.2'
@@ -1507,8 +1506,8 @@ test_a_failed_rearm_leaves_no_shim_the_trust_binding_lost() {
   FM_HOME="$home" "$CHECK" arm >/dev/null || fail "the first arm failed"
   assert_present "$home/state/tool-updates.check-trust" "the first arm did not bind the shim"
 
-  # A hash tool that answers with nothing makes the register write a binding it
-  # then rejects, and it removes the old binding on the way out.
+  # A hash tool that fails stops the register before it touches the old binding,
+  # so the rollback is what removes it.
   fake="$TMP_ROOT/arm-rearm-fail/fake-hash"
   mkdir -p "$fake"
   printf '#!/usr/bin/env bash\nexit 1\n' > "$fake/shasum"

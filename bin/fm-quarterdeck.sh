@@ -66,7 +66,8 @@
 # serve    Make sure exactly one machine-wide Quarterdeck server is up: adopt
 #          an active user service, start an installed one, reuse a healthy
 #          listener on the port, otherwise start the web command detached under
-#          a machine-wide lock. Prints `page: <url>`.
+#          a machine-wide lock. Prints `page: <url>`, then the remote line
+#          `url` describes when there is one.
 # listen   Bind and register this home's answer listener
 #          (bin/fm-procevent-quarterdeck.sh, source `quarterdeck-<home-id>`)
 #          when neither it nor a legacy `attention-<home-id>` listener is
@@ -92,7 +93,10 @@
 #          result Quarterdeck does not take is reported on stderr with the page
 #          command's own error, and the caller stays non-fatal.
 # url      Print the Quarterdeck link when the flag is on; print nothing
-#          otherwise.
+#          otherwise. The first line is always the bare link: the `url=`
+#          setting when there is one, else the localhost link. Without that
+#          setting, and only while Tailscale is up, a second line reads
+#          `remote (while Tailscale is up): <url>`.
 #
 # Every command that writes to the page or listens first claims this home's id on
 # the ledger (fm_quarterdeck_claim); a home whose id another home owns does
@@ -144,6 +148,7 @@ CAP_ACTIONS=0
 CAP_SNOOZE=0
 CAP_RAISED_AT=0
 CAP_DOCUMENT=0
+CAP_TOPIC=0
 STANDARD_ACTIONS='backlog someday recheck'
 
 home_identity() {
@@ -189,6 +194,7 @@ probe_capabilities() {
   case "$help" in *'--snoozed-until'*) CAP_SNOOZE=1 ;; esac
   case "$help" in *'--raised-at'*) CAP_RAISED_AT=1 ;; esac
   case "$help" in *'--document'*) CAP_DOCUMENT=1 ;; esac
+  case "$help" in *'--topic '*'--topic-title '*) CAP_TOPIC=1 ;; esac
 }
 
 lock_items() { fm_quarterdeck_lock "$STATE" || die "another Quarterdeck update is still running"; }
@@ -237,6 +243,7 @@ item_json() {  # <record-json> <result>
     | ($r.hold_option_consequences // []) as $consequences
     | ([$all[0][] | select((.blocked_by_ids // []) | index($r.id)) | select(.state != "done")
         | "- " + .id + (if .title then " (" + .title + ")" else "" end)]) as $blocks
+    | (if $r.hold_unrelated then "" else $r.hold_origin // "" end) as $topic
     | ([$r.links[]? | select(test("^https?://"))] | unique) as $links
     | ([
         (if $r.hold_note then "Task note: " + $r.hold_note else empty end),
@@ -266,6 +273,8 @@ item_json() {  # <record-json> <result>
         options: $options,
         links: $links,
         documents: ($r.hold_documents // []),
+        topic: $topic,
+        topic_title: ([$all[0][] | select(.id == $topic) | .title // "" | select(. != "" and . != $topic)][0] // ""),
         body: ([
           ($r.hold_reason // ""),
           "",
@@ -295,7 +304,7 @@ list_page_keys() {
 # Upsert one record's item when its content changed. Caller holds the lock.
 publish_record() {  # <record-json>
   local record=$1 id generation key file item digest kind body title mode sent result document
-  local today pending recorded keep_snooze raised_at
+  local today pending recorded keep_snooze raised_at topic heading='' sibling stored
   local -a args=()
   id=$(jq -r '.id' <<<"$record")
   fm_quarterdeck_slug_valid "$id" || return 0
@@ -350,6 +359,25 @@ publish_record() {  # <record-json>
     raised_at=$(jq -r '.hold_set // ""' <<<"$record")
     [ -z "$raised_at" ] || args+=(--raised-at "$raised_at")
   fi
+  # An empty topic takes the question off a card it was once grouped on. An
+  # origin that has left the backlog keeps the heading last sent to any item of
+  # this topic, and no heading is ever the raw task id.
+  if [ "$CAP_TOPIC" = 1 ]; then
+    topic=$(jq -r '.topic' <<<"$item")
+    args+=(--topic "$topic")
+    if [ -n "$topic" ]; then
+      heading=$(jq -r '.topic_title' <<<"$item")
+      if [ -z "$heading" ]; then
+        heading='Related questions'
+        for sibling in "$ITEMS_DIR"/*.rec; do
+          [ -e "$sibling" ] || continue
+          stored=$(rec_get "$sibling" heading)
+          case "$stored" in "$topic "*) heading=${stored#* }; break ;; esac
+        done
+      fi
+      args+=(--topic-title "$heading")
+    fi
+  fi
   digest=$(printf '%s\n' "${args[@]}" "$body" | cksum | tr -d ' ')
   if [ "$(rec_get "$file" digest)" = "$digest" ] \
     && { [ "$PAGE_LISTED" = 0 ] || grep -Fxq -- "$key" <<<"$PAGE_KEYS"; }; then
@@ -359,6 +387,7 @@ publish_record() {  # <record-json>
   rec_set "$file" key "$key" && rec_set "$file" mode "$mode" \
     && { [ "$CAP_SNOOZE" = 0 ] || [ "$keep_snooze" = 1 ] \
       || { { [ "$sent" = "$recorded" ] || rec_set "$file" snooze_deferred ''; } && rec_set "$file" snoozed "$sent"; }; } \
+    && { [ "$CAP_TOPIC" = 0 ] || rec_set "$file" heading "$topic $heading"; } \
     && rec_set "$file" digest "$digest"
 }
 
@@ -708,17 +737,22 @@ page_port() {
 }
 
 page_url() {
-  local url host
+  local url
   url=$(fm_quarterdeck_conf "$CONFIG" url)
-  if [ -z "$url" ]; then
-    host=''
-    if command -v tailscale >/dev/null 2>&1; then
-      host=$(fm_run_timed 3 tailscale ip -4 2>/dev/null | head -1 || true)
-    fi
-    case "$host" in ''|*[!0-9.]*) host=127.0.0.1 ;; esac
-    url="http://$host:$(page_port)/"
-  fi
-  printf '%s\n' "$url"
+  printf '%s\n' "${url:-http://127.0.0.1:$(page_port)/}"
+}
+
+# The labelled remote line, or nothing. `tailscale ip` still prints an address
+# while Tailscale is stopped, so only the reported backend state proves it is up.
+page_remote_line() {
+  local host
+  [ -z "$(fm_quarterdeck_conf "$CONFIG" url)" ] || return 0
+  command -v tailscale >/dev/null 2>&1 || return 0
+  host=$(fm_run_timed 3 tailscale status --json --peers=false 2>/dev/null \
+    | jq -r 'select(.BackendState == "Running")
+        | [.TailscaleIPs[]? | select(test("^[0-9.]+$"))][0] // empty' 2>/dev/null) || return 0
+  [ -n "$host" ] || return 0
+  printf 'remote (while Tailscale is up): http://%s:%s/\n' "$host" "$(page_port)"
 }
 
 port_healthy() {  # <port>
@@ -799,6 +833,7 @@ ensure_server() {
 cmd_serve() {
   ensure_server
   printf 'page: %s\n' "$(page_url)"
+  page_remote_line
 }
 
 cmd_listen() {
@@ -952,5 +987,5 @@ case "$COMMAND" in
   serve) [ "$#" -eq 0 ] || usage; cmd_serve ;;
   listen) cmd_listen "$@" ;;
   start) [ "$#" -eq 0 ] || usage; cmd_start ;;
-  url) [ "$#" -eq 0 ] || usage; page_url ;;
+  url) [ "$#" -eq 0 ] || usage; page_url; page_remote_line ;;
 esac

@@ -1101,11 +1101,16 @@ SH
 
   # Explicit keep-branch path retires copy + card, keeps branch, parks backlog.
   rc=0
-  run_keep_branch_teardown "$case_dir" --keep-branch \
+  fm_fake_plan "$case_dir" "$case_dir"
+  QUARTERDECK_HOME="$case_dir/deck" WORK_DB_PATH="$case_dir/work.sqlite" \
+    run_keep_branch_teardown "$case_dir" --keep-branch \
     --reason "kept for later (waiting on upstream)" \
     > "$case_dir/stdout" 2> "$case_dir/stderr" || rc=$?
   expect_code 0 "$rc" "keep-branch teardown failed: $(cat "$case_dir/stderr")"
   assert_absent "$case_dir/state/task-x1.meta" "keep-branch did not remove task meta"
+  fm_wait_until 15 grep -q '^end' "$case_dir/imports" || fail "teardown did not start a Plan import"
+  fm_wait_until 15 fm_plan_refresh_idle "$case_dir/state" || fail "the Plan import never finished"
+  assert_no_grep "task-x1.meta" "$case_dir/seen.state" "the Plan import ran before the task record was removed"
   assert_absent "$case_dir/state/task-x1.status" "keep-branch did not retire task status"
   assert_absent "$case_dir/state/task-x1.backlog-close" "keep-branch left pending close marker behind"
   assert_grep "returned $case_dir/wt" "$case_dir/treehouse.log" "keep-branch did not return the worktree copy"

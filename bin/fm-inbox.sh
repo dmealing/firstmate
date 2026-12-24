@@ -21,10 +21,11 @@
 #           fleet work and must not become fleet work.
 #
 # Usage:
-#   fm-inbox.sh note [--machine] [--request-id <id>] [--json] [--] <text>...
-#   fm-inbox.sh note [--machine] [--request-id <id>] [--json] -   (body from stdin)
+#   fm-inbox.sh note [--machine] [--request-id <id>] [--about <estate>] [--thread <thread>] [--origin <id>] [--json] [--] <text>...
+#   fm-inbox.sh note [--machine] [--request-id <id>] [--about <estate>] [--thread <thread>] [--origin <id>] [--json] -   (body from stdin)
 #   fm-inbox.sh announce [--json] <id>
-#   fm-inbox.sh reply [--json] [--more-coming] [--] <id> <text>... | reply [--json] [--more-coming] <id> -
+#   fm-inbox.sh reply [--about <estate>] [--thread <thread>] [--origin <id>] [--json] [--more-coming] [--] <id> <text>...
+#   fm-inbox.sh reply [--about <estate>] [--thread <thread>] [--origin <id>] [--json] [--more-coming] <id> -
 #   fm-inbox.sh receipts [--after <cursor>] [--all-pending] [--all-handled] [--all-replies]
 #   fm-inbox.sh ready
 #   fm-inbox.sh recheck
@@ -39,8 +40,24 @@
 # request id returns the original note instead of creating a second one, and
 # prints `replay` (or JSON `"outcome":"replay"`) so a first submission and a
 # retry are distinguishable. The binding is recorded before announcement, so a
-# crash between save and wake still replays the original note. Without
-# --request-id the historical one-note-per-call behaviour is unchanged.
+# crash between save and wake still replays the original note. A repeat with
+# the same request id whose body or header values (`--about`, `--thread`,
+# `--origin`) differ still validates its flags, returns the original note as a
+# replay, and leaves the stored note's original headers and body unchanged
+# (first published write wins; a crash-window retry that finishes publishing a
+# reservation-only note writes the headers it was given). Without --request-id
+# the historical one-note-per-call behaviour is unchanged.
+# `note` and `reply` accept three optional, independent message headers:
+# `--about <estate>`, `--thread <thread>`, and `--origin <id>`, stored as
+# `about=`, `thread=`, and `origin=` header lines before `--`. Without them,
+# stored files, output, and exit codes are unchanged, and older notes and
+# replies without them remain readable. Values must be non-empty, single-line,
+# free of control characters (ASCII and Unicode line separators / C1 controls),
+# and at most 128 bytes; invalid values are refused before anything is written.
+# `reply` stores only the header values it was explicitly given and never
+# silently inherits or invents `about`, `thread`, or `origin` from the note.
+# `receipts` includes `about`, `thread`, and `origin` on notes and replies only
+# where present.
 # `note --machine` marks a note a machine program wrote - a notice handed over
 # by a page response, for example. The acknowledgement refusal below exempts
 # machine notes; they are told apart by that recorded field, never by matching
@@ -226,6 +243,7 @@ REPLY_SEQ_LOCK="$INBOX/.replies.lock"
 RECEIPTS_PENDING_BOUND=20
 RECEIPTS_HANDLED_BOUND=20
 RECEIPTS_REPLIES_BOUND=20
+HEADER_VALUE_MAX=128
 
 # The re-raise ladder for notes that still owe an answer: the first raise comes
 # this many seconds after the note, each later raise this many seconds after the
@@ -261,10 +279,11 @@ need_python() {
 }
 
 valid_request_id() {
+  local LC_ALL=C
   case "$1" in
     ''|.*|*/*|*[[:space:]]*) return 1 ;;
   esac
-  [ "${#1}" -le 128 ] || return 1
+  [ "${#1}" -le "$HEADER_VALUE_MAX" ] || return 1
   case "$1" in
     *[!A-Za-z0-9._:-]*) return 1 ;;
   esac
@@ -272,6 +291,7 @@ valid_request_id() {
 }
 
 valid_note_id() {
+  local LC_ALL=C
   case "$1" in
     ''|*/*|*[[:space:]]*|*..*) return 1 ;;
   esac
@@ -279,6 +299,25 @@ valid_note_id() {
     *[!A-Za-z0-9._-]*) return 1 ;;
   esac
   return 0
+}
+
+# Message headers (about, thread, origin) are stored verbatim as `key=value`
+# lines before `--`. Keep them non-empty, single-line, free of control
+# characters, and bounded to HEADER_VALUE_MAX bytes so a value can never forge
+# another header or inject the `--` delimiter into the body.
+validate_header_value() {  # <name> <value>
+  local name=$1 val=$2
+  local LC_ALL=C
+  [ -n "$val" ] || die "invalid --$name value: must not be empty"
+  case "$val" in
+    *$'\n'*|*$'\r'*|*$'\xc2\x85'*|*$'\xe2\x80\xa8'*|*$'\xe2\x80\xa9'*)
+      die "invalid --$name value: must be single-line (no newlines)" ;;
+    *[[:cntrl:]]*|*$'\xc2'[$'\x80'-$'\x9f']*)
+      die "invalid --$name value: must not contain control characters" ;;
+  esac
+  [ -n "${val//[[:space:]]/}" ] || die "invalid --$name value: must not be empty"
+  [ "${#val}" -le "$HEADER_VALUE_MAX" ] \
+    || die "invalid --$name value: exceeds $HEADER_VALUE_MAX bytes"
 }
 
 note_path() {  # <id>
@@ -373,14 +412,18 @@ recheck_iso_to_epoch() {  # <stamp>
   printf '%s\n' "$epoch"
 }
 
-write_note_file() {  # <path> <id> <source> <body> [extra] [request-id]
+write_note_file() {  # <path> <id> <source> <body> [extra] [request-id] [about] [thread] [origin]
   local path=$1 id=$2 source=$3 body=$4 extra=${5:-} request_id=${6:-}
+  local about=${7:-} thread=${8:-} origin=${9:-}
   {
     printf 'id=%s\n' "$id"
     printf 'at=%s\n' "$(date -u +%Y-%m-%dT%H:%M:%SZ)"
     printf 'source=%s\n' "$source"
     printf 'announce_marker=1\n'
     [ -z "$request_id" ] || printf 'request_id=%s\n' "$request_id"
+    [ -z "$about" ] || printf 'about=%s\n' "$about"
+    [ -z "$thread" ] || printf 'thread=%s\n' "$thread"
+    [ -z "$origin" ] || printf 'origin=%s\n' "$origin"
     [ -z "$extra" ] || printf '%s\n' "$extra"
     printf -- '--\n'
     printf '%s' "$body"
@@ -496,8 +539,9 @@ claim_request_id() {  # <request-id> <note-id>  -> 0 claimed, 1 already exists
   return 1
 }
 
-publish_from_reservation() {  # <request-id> <source> <body> <extra>
+publish_from_reservation() {  # <request-id> <source> <body> <extra> [about] [thread] [origin]
   local request_id=$1 source=$2 body=$3 extra=$4
+  local about=${5:-} thread=${6:-} origin=${7:-}
   local reserved="$REQUESTS/$request_id" id tmp
   [ -f "$reserved" ] || return 1
   id=$(tr -d '\r' <"$reserved")
@@ -505,7 +549,7 @@ publish_from_reservation() {  # <request-id> <source> <body> <extra>
   valid_note_id "$id" || return 1
   if [ ! -f "$INBOX/$id.note" ] && [ ! -f "$INBOX/handled/$id.note" ]; then
     tmp=$(mktemp "$INBOX/.staging-XXXXXX")
-    write_note_file "$tmp" "$id" "$source" "$body" "$extra" "$request_id"
+    write_note_file "$tmp" "$id" "$source" "$body" "$extra" "$request_id" "$about" "$thread" "$origin"
     mv "$tmp" "$INBOX/$id.note"
   fi
   printf '%s\n' "$id"
@@ -513,6 +557,7 @@ publish_from_reservation() {  # <request-id> <source> <body> <extra>
 
 queue_note() {
   local source=$1 body=$2 extra=${3:-} request_id=${4:-} json=${5:-0}
+  local about=${6:-} thread=${7:-} origin=${8:-}
   local strict=0
   if [ -n "$request_id" ] || [ "$json" -eq 1 ]; then
     strict=1
@@ -525,7 +570,7 @@ queue_note() {
   if [ -n "$request_id" ]; then
     reserved="$REQUESTS/$request_id"
     if [ -f "$reserved" ]; then
-      id=$(publish_from_reservation "$request_id" "$source" "$body" "$extra") \
+      id=$(publish_from_reservation "$request_id" "$source" "$body" "$extra" "$about" "$thread" "$origin") \
         || die "request id $request_id is reserved but unreadable; retry the same request id"
       summary=$(note_summary_from_body "$(read_note_body "$(note_path "$id")")")
       finish_note_result replay "$id" "$request_id" "$json" "$strict" "$summary"
@@ -534,10 +579,10 @@ queue_note() {
     tmp=$(mktemp "$INBOX/.staging-XXXXXX")
     staging_name=$(basename "$tmp")
     id="$(date +%s)-${staging_name#.staging-}"
-    write_note_file "$tmp" "$id" "$source" "$body" "$extra" "$request_id"
+    write_note_file "$tmp" "$id" "$source" "$body" "$extra" "$request_id" "$about" "$thread" "$origin"
     if ! claim_request_id "$request_id" "$id"; then
       rm -f "$tmp"
-      id=$(publish_from_reservation "$request_id" "$source" "$body" "$extra") \
+      id=$(publish_from_reservation "$request_id" "$source" "$body" "$extra" "$about" "$thread" "$origin") \
         || die "request id $request_id is reserved but unreadable; retry the same request id"
       summary=$(note_summary_from_body "$(read_note_body "$(note_path "$id")")")
       finish_note_result replay "$id" "$request_id" "$json" "$strict" "$summary"
@@ -552,34 +597,53 @@ queue_note() {
   tmp=$(mktemp "$INBOX/.staging-XXXXXX")
   staging_name=$(basename "$tmp")
   id="$(date +%s)-${staging_name#.staging-}"
-  write_note_file "$tmp" "$id" "$source" "$body" "$extra" ""
+  write_note_file "$tmp" "$id" "$source" "$body" "$extra" "" "$about" "$thread" "$origin"
   mv "$tmp" "$INBOX/$id.note"
   summary=$(note_summary_from_body "$body")
   finish_note_result created "$id" "" "$json" "$strict" "$summary"
 }
 
 cmd_note() {
-  local body json=0 request_id="" machine=0 extra=""
+  local body json=0 request_id="" machine=0 extra="" about="" thread="" origin=""
+  local usage="usage: fm-inbox.sh note [--machine] [--request-id <id>] [--about <estate>] [--thread <thread>] [--origin <id>] [--json] [--] <text>... (or: note [options] -)"
   while [ "$#" -gt 0 ]; do
     case "$1" in
       --json) json=1; shift ;;
       --machine) machine=1; shift ;;
       --request-id)
-        [ "$#" -ge 2 ] || die "usage: fm-inbox.sh note [--machine] [--request-id <id>] [--json] [--] <text>... (or: note -)"
+        [ "$#" -ge 2 ] || die "$usage"
         request_id=$2
         valid_request_id "$request_id" \
-          || die "invalid request id (use 1-128 characters: A-Za-z0-9._:-)"
+          || die "invalid request id (use 1-$HEADER_VALUE_MAX characters: A-Za-z0-9._:-)"
+        shift 2
+        ;;
+      --about)
+        [ "$#" -ge 2 ] || die "$usage"
+        about=$2
+        validate_header_value about "$about"
+        shift 2
+        ;;
+      --thread)
+        [ "$#" -ge 2 ] || die "$usage"
+        thread=$2
+        validate_header_value thread "$thread"
+        shift 2
+        ;;
+      --origin)
+        [ "$#" -ge 2 ] || die "$usage"
+        origin=$2
+        validate_header_value origin "$origin"
         shift 2
         ;;
       --) shift; break ;;
-      -h|--help) die "usage: fm-inbox.sh note [--machine] [--request-id <id>] [--json] [--] <text>... (or: note -)" ;;
+      -h|--help) die "$usage" ;;
       *) break ;;
     esac
   done
   if [ "$#" -eq 0 ]; then
-    die "usage: fm-inbox.sh note [--machine] [--request-id <id>] [--json] [--] <text>... (or: note -)"
+    die "$usage"
   elif [ "$1" = "-" ]; then
-    [ "$#" -eq 1 ] || die "usage: fm-inbox.sh note [--machine] [--request-id <id>] [--json] -"
+    [ "$#" -eq 1 ] || die "usage: fm-inbox.sh note [--machine] [--request-id <id>] [--about <estate>] [--thread <thread>] [--origin <id>] [--json] -"
     body=$(cat; printf .)
     body=${body%.}
   else
@@ -588,7 +652,7 @@ cmd_note() {
   if [ "$machine" -eq 1 ]; then
     extra="machine=1"
   fi
-  queue_note text "$body" "$extra" "$request_id" "$json"
+  queue_note text "$body" "$extra" "$request_id" "$json" "$about" "$thread" "$origin"
 }
 
 cmd_announce() {
@@ -682,11 +746,30 @@ next_reply_seq() {
 
 cmd_reply() {
   local json=0 more_coming=0 id="" body path staging seq dest from_stdin=0 literal=0
-  local usage="usage: fm-inbox.sh reply [--json] [--more-coming] [--] <id> <text>... (or: reply [--json] [--more-coming] <id> -)"
+  local about="" thread="" origin=""
+  local usage="usage: fm-inbox.sh reply [--about <estate>] [--thread <thread>] [--origin <id>] [--json] [--more-coming] [--] <id> <text>... (or: reply [options] <id> -)"
   while [ "$#" -gt 0 ]; do
     case "$1" in
       --json) json=1; shift ;;
       --more-coming) more_coming=1; shift ;;
+      --about)
+        [ "$#" -ge 2 ] || die "$usage"
+        about=$2
+        validate_header_value about "$about"
+        shift 2
+        ;;
+      --thread)
+        [ "$#" -ge 2 ] || die "$usage"
+        thread=$2
+        validate_header_value thread "$thread"
+        shift 2
+        ;;
+      --origin)
+        [ "$#" -ge 2 ] || die "$usage"
+        origin=$2
+        validate_header_value origin "$origin"
+        shift 2
+        ;;
       -h|--help) die "$usage" ;;
       --) literal=1; shift; break ;;
       --*) die "unknown option for reply: $1" ;;
@@ -709,7 +792,7 @@ cmd_reply() {
     case "$1" in
       -h|--help) die "$usage" ;;
       -)
-        [ "$#" -eq 1 ] || die "usage: fm-inbox.sh reply [--json] [--more-coming] <id> -"
+        [ "$#" -eq 1 ] || die "usage: fm-inbox.sh reply [--about <estate>] [--thread <thread>] [--origin <id>] [--json] [--more-coming] <id> -"
         from_stdin=1
         ;;
       --)
@@ -752,6 +835,9 @@ cmd_reply() {
     if [ "$more_coming" -eq 1 ]; then
       printf 'more_coming=1\n'
     fi
+    [ -z "$about" ] || printf 'about=%s\n' "$about"
+    [ -z "$thread" ] || printf 'thread=%s\n' "$thread"
+    [ -z "$origin" ] || printf 'origin=%s\n' "$origin"
     printf -- '--\n'
     printf '%s' "$body"
     case "$body" in
@@ -841,13 +927,20 @@ def parse_record(path):
         else:
             body = ""
     meta = {}
-    for line in headers.splitlines():
+    for line in headers.split("\n"):
         if "=" in line:
             key, val = line.split("=", 1)
             meta[key] = val
     if body.endswith("\n"):
         body = body[:-1]
     return meta, body
+
+def add_optional_headers(record, meta):
+    for key in ("about", "thread", "origin"):
+        val = meta.get(key)
+        if val:
+            record[key] = val
+    return record
 
 def list_notes(folder):
     folder = Path(folder)
@@ -862,7 +955,7 @@ def list_notes(folder):
             continue
         meta, body = record
         note_id = meta.get("id") or path.name[:-5]
-        notes.append({
+        notes.append(add_optional_headers({
             "id": note_id,
             "at": meta.get("at"),
             "source": meta.get("source"),
@@ -870,7 +963,7 @@ def list_notes(folder):
             "announce_marker": meta.get("announce_marker") == "1",
             "body": body,
             "path": str(path),
-        })
+        }, meta))
     return notes
 
 # The cursor is the reply sequence, a strict total order in creation order.
@@ -891,14 +984,14 @@ def reply_records(note_id):
         if not (raw_seq.isascii() and raw_seq.isdigit()):
             malformed_replies.append(path.name)
             continue
-        records.append({
+        records.append(add_optional_headers({
             "id": note_id,
             "at": meta.get("at"),
             "body": body,
             "seq": int(raw_seq),
             "more_coming": meta.get("more_coming") == "1",
             "cursor": "%012d" % int(raw_seq),
-        })
+        }, meta))
     records.sort(key=lambda r: r["seq"])
     return records
 

@@ -110,7 +110,7 @@ for _ in 1 2 3 4 5 6; do dispatcher once || true; done
 echo silent > "$FM_HOME/stub-mode"
 rm -f "$S/dispatch/engine-failures"
 for _ in 1 2 3; do dispatcher once || true; done
-is "$(journal | tail -n 1 | jq -r .verdict)" failed "two tries without a decision are a failed handling"
+is "$(journal | tail -n 1 | jq -r .verdict)" captain "two tries without a decision still tell a tagged line"
 assert_contains "$(tail -n 1 "$FM_HOME/page.log")" 'pull/9' "which tells the merge as well"
 rm -f "$FM_HOME/page.log"
 say_status alpha 'working [at=10] [for=captain] [class=progress]: The import is running'
@@ -136,8 +136,8 @@ is "$(engine_calls) $(grep -c 'ready for review' "$FM_HOME/page.log")" '2 1' "a 
 echo silent > "$FM_HOME/stub-mode"
 wake check captain-hold-due:renewal:2026-12-15 'check: captain hold renewal recheck due 2026-12-15'
 for _ in 1 2 3; do dispatcher once || true; done
-is "$(journal | tail -n 1 | jq -r .verdict)" failed "a due hold nobody decided is a failed handling"
-assert_contains "$(tail -n 1 "$FM_HOME/page.log")" 'recheck due 2026-12-15' "which is shown, never closed in silence"
+is "$(journal | tail -n 1 | jq -r .verdict)" routine "a due hold nobody decided goes to the live firstmate"
+assert_contains "$(cat "$S"/dispatch/live.inbox/*.msg)" 'recheck due 2026-12-15' "which is handed over, never closed in silence"
 pass "a captain hold that comes due is checked by a decision, never closed by script"
 
 new_home settle
@@ -335,13 +335,14 @@ new_home note-failed-decision
 echo fail > "$FM_HOME/stub-mode"
 leave_note
 for _ in 1 2 3; do dispatcher once || true; done
-is "$(engine_calls)" 2 "two unusable engine results are the failed handling's two tries"
-is "$(journal | tail -n 1 | jq -r .verdict)" failed "the handling is failed after them"
-assert_contains "$(cat "$S/inbox/.replies/$note")" 'tried twice' "the failed handling's words reach the note"
-[ -f "$S/inbox/.replies/$note.owed" ] || fail "the failed handling settled its note"
+is "$(engine_calls)" 2 "two unusable engine results are the event's two tries"
+is "$(journal | tail -n 1 | jq -r .verdict)" routine "nothing is asked of the captain after them"
+assert_contains "$(cat "$S"/dispatch/live.inbox/*.msg)" "Answer captain note $note with bin/fm-inbox.sh reply." "the live firstmate is asked to answer the note"
+assert_contains "$(cat "$S/inbox/.replies/$note")" 'No answer yet' "the note says it is still open"
+[ -f "$S/inbox/.replies/$note.owed" ] || fail "the hand-over settled its note"
 [ -f "$S/inbox/handled/$note.note" ] || fail "an owed note was left waiting"
 # The owed note is raised again by the recheck, and a later real answer settles
-# it over the failed handling's stub.
+# it over that stub.
 old_at=$(date -u -d "@$(($(date +%s) - 1000))" +%Y-%m-%dT%H:%M:%SZ)
 sed -i "s/^at=.*/at=$old_at/" "$S/inbox/handled/$note.note"
 raised=$("$ROOT/bin/fm-inbox.sh" recheck) || fail "the recheck should succeed"
@@ -350,7 +351,7 @@ echo captain > "$FM_HOME/stub-mode"
 dispatcher once || fail "the settling pass failed"
 assert_contains "$(cat "$S/inbox/.replies/$note.r2")" 'The fix is ready for review' "a later real answer settles the note"
 [ ! -f "$S/inbox/.replies/$note.owed" ] || fail "the owed marker outlived the answer"
-pass "a failed handling leaves its note owed, and a later real answer settles it"
+pass "a note nobody decided stays owed, and a later real answer settles it"
 
 new_home note-told
 echo captain > "$FM_HOME/stub-mode"
@@ -907,8 +908,27 @@ dispatcher once 2>/dev/null
 rm -f "$S"/dispatch/events/*/not-before
 dispatcher once || fail "fallback after two unusable tries failed"
 case "$(cat "$FM_HOME/page.log" 2>/dev/null)" in *fm-news:*) fail "unusable missing-kind fallback posted as fyi" ;; esac
-assert_contains "$(cat "$FM_HOME/data/backlog.md")" 'Look at it now' "fallback did not hold a question"
-pass "missing kind still unusable after two tries falls back to a held question, never fyi"
+assert_not_contains "$(cat "$FM_HOME/data/backlog.md")" 'alpha' "a question was held"
+assert_contains "$(cat "$S"/dispatch/live.inbox/*.msg)" 'missing kind' "the live firstmate was not handed the item"
+pass "missing kind still unusable after two tries goes to the live firstmate, never to the captain"
+
+# --- "fyi" with nothing to tell ---------------------------------------------------
+n=0
+new_home kind-empty-fyi
+echo text > "$FM_HOME/stub-mode"
+echo 'DECISION {"verdict":"routine","kind":"fyi","summary":"nothing new","captain":"","started":[],"follow_ups":[]}' > "$FM_HOME/stub-text"
+say_status alpha 'done [at=1]: built it'
+dispatcher once || fail "a fyi with no words was refused"
+is "$(engine_calls) $(journal | jq -r '.verdict + " " + (.kind // "none")')" '1 routine none' "a fyi with no words is one usable decision with no kind"
+for extra in '"kind":"question"' '"kind":"action"' '"kind":"fyi","options":["a","b"]' '"kind":"fyi","requested_action":"merge it"'; do
+  new_home "kind-empty-$((n = n + 1))"
+  echo text > "$FM_HOME/stub-mode"
+  printf 'DECISION {"verdict":"routine",%s,"summary":"nothing new","captain":"","started":[],"follow_ups":[]}\n' "$extra" > "$FM_HOME/stub-text"
+  say_status alpha 'done [at=1]: built it'
+  dispatcher once 2>/dev/null
+  is "$(journal_count) $(queued)" '0 1' "no words with $extra is still refused"
+done
+pass "fyi with no words and nothing asked is accepted, anything asked without words is refused"
 
 # --- one-question-per-card: local data/ paths refused by --check and safe in escalation ---
 new_home asks-data-path
@@ -935,5 +955,62 @@ rm -f "$S"/dispatch/events/*/not-before
 dispatcher once 2>/dev/null
 rm -f "$S"/dispatch/events/*/not-before
 dispatcher once || fail "escalation with a local data/ path in the status line failed"
-assert_contains "$(cat "$FM_HOME/data/backlog.md")" 'Look at it now' "escalation hold with a data/ path in status line was refused"
+assert_contains "$(cat "$S"/dispatch/live.inbox/*.msg)" 'nm-1-findings.txt' "the hand-over lost the data/ path of the status line"
 pass "unattached local data/ files are refused by --check, accepted when attached, and never break escalation"
+
+# --- the watcher's settings ---------------------------------------------------
+# A copy of bin/ whose watcher only records what it was started with.
+SETTINGS_BIN="$TMP_ROOT/settings-root/bin"
+mkdir -p "$TMP_ROOT/settings-root"
+cp -R "$ROOT/bin" "$SETTINGS_BIN"
+cat > "$SETTINGS_BIN/fm-watch.sh" <<'SH'
+#!/usr/bin/env bash
+printf '%s %s %s %s\n' "$$" "${FM_STALL_WAIT_COMMANDS:-unset}" "${FM_CHECK_INTERVAL:-unset}" \
+  "${FM_WATCH_HANDLING_SUCCESSOR:-unset}" > "$FM_HOME/watcher-env.tmp"
+mv "$FM_HOME/watcher-env.tmp" "$FM_HOME/watcher-env"
+while :; do sleep 0.1; done
+SH
+
+watcher_start() {  # start the copied dispatcher, wait for its record, set $seen
+  rm -f "$FM_HOME/watcher-env"
+  env -u FM_STALL_WAIT_COMMANDS -u FM_CHECK_INTERVAL bash "$SETTINGS_BIN/fm-dispatcher.sh" run 2>/dev/null &
+  service=$!
+  wait_until "the watcher to start" test -s "$FM_HOME/watcher-env"
+  wait_until "the watcher record" test -s "$S/dispatch/watcher"
+  seen=$(cat "$FM_HOME/watcher-env")
+  is "$(head -n 1 "$S/dispatch/watcher")" "${seen%% *}" "the recorded pid is the watcher's own"
+  seen=${seen#* }
+}
+watcher_end() {
+  kill "$service"
+  wait "$service" 2>/dev/null
+  [ ! -e "$S/dispatch/watcher" ] || fail "the watcher record was left behind"
+}
+
+new_home watch-settings-none
+watcher_start
+is "$seen" 'unset unset 1' "a home with no settings file starts the watcher as before"
+watcher_end
+pass "without watcher settings the watcher starts as before"
+
+new_home watch-settings
+# Slower than the pause before the record is taken: it must still name the watcher.
+printf 'sleep 0.5\nexport FM_STALL_WAIT_COMMANDS=queue-client\nexport FM_CHECK_INTERVAL=111\n' > "$FM_HOME/config/watch.env"
+watcher_start
+is "$seen" 'queue-client 111 1' "config/watch.env reaches the dispatcher's watcher"
+FM_STATE_OVERRIDE="$S" bash -c '. "$1/bin/fm-wake-lib.sh"; . "$1/bin/fm-dispatcher-lib.sh"; fm_dispatch_process_live "$2"' \
+  _ "$ROOT" "$S/dispatch/watcher" || fail "the record does not identify the running watcher"
+watcher_end
+printf 'export FM_CHECK_INTERVAL=30\n' > "$FM_HOME/config/x-mode.env"
+watcher_start
+is "$seen" 'queue-client 30 1' "x-mode.env wins over watch.env"
+watcher_end
+pass "the dispatcher's watcher takes the home's watcher settings, x-mode last"
+
+new_home watch-settings-broken
+printf 'export FM_STALL_WAIT_COMMANDS=queue-client\nif\n' > "$FM_HOME/config/watch.env"
+watcher_start
+assert_contains "$(cat "$S/dispatch/watcher.err")" 'watch.env' "a broken settings file is named in the watcher's errors"
+kill -0 "$service" 2>/dev/null || fail "a broken settings file stopped the dispatcher"
+watcher_end
+pass "a broken watch.env is reported and does not stop the dispatcher"

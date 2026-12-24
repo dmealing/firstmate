@@ -13,6 +13,7 @@ The mechanics live in the script headers: [`bin/fm-dispatcher.sh`](../bin/fm-dis
 2. The dispatcher groups the queued rows of one task into one event.
 3. The router ([`bin/fm-router.sh`](../bin/fm-router.sh)) classes the event by fixed rules, and anything it does not know goes to a model.
 4. The event is recorded, shown on [Quarterdeck](quarterdeck.md), or given to one fresh conversation.
+   A `deploy-ready` event is given to [`bin/fm-deploy.sh`](../bin/fm-deploy.sh) instead, which decides whether merged work goes live by itself ([automatic deploys](configuration.md#automatic-deploys-configauto-deploy)).
 5. The result is written to the journal, and only then is the wake acknowledged.
    An event that is only recorded has the router's own ledger record as its line.
 
@@ -44,6 +45,8 @@ In every other state the ordinary supervision of the live session applies, with 
 A decision acts only through firstmate's commands and gains no authority from the dispatcher.
 The merge, teardown, discard, and captain-hold rules that bind firstmate bind it, and it cannot waive a check, force, or discard.
 A conversation declares whether its words for the captain ask anything, and a decision that does not say so is unusable.
+An event with no usable decision after two tries is handed to the live session, never put to the captain as a question.
+An alarm about a quiet or stopped worker that was stopped on purpose since the alarm was queued is settled with no conversation.
 A question becomes a captain hold with its options, never news, and one that could not be held is kept and tried again.
 It cannot override a quota limit, run `bin/fm-update.sh`, or restart a live second mate (or schedule a follow-up to do either): the engine is started with quota-override, update, and second-mate restart/relaunch commands denied, and the prompt also bars `bin/fm-control.sh` `relaunch` or `exit` on a second mate, leaving updates to report and restarts to the captain's word in the live session.
 A decision that merges a change also does that project's go-live step, such as install, restart, and check, and the journal says how.
