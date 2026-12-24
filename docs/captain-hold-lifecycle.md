@@ -272,7 +272,7 @@ Each key is reported as follows:
 
 | Key | Result |
 | --- | --- |
-| Carries more than 8192 bytes of the captain's words | Reported as `skipped:` naming the limit, and feeds nothing, because an answer is never shortened. |
+| Is longer than 8192 bytes as one line | Reported as `skipped:` naming the limit, and feeds nothing, because an answer is never shortened. |
 | Names no task, names a task that is not captain-held, or names a task already closed | Reported as `skipped:` and feeds nothing. |
 | With answer words enabled, carries only an option selection with an empty or blank label | Reported as `skipped:` naming the missing displayed meaning, and feeds nothing, because the option words are never inferred. |
 | A replay whose answer and requested close mode match the newest record | An idempotent `closed:`. |

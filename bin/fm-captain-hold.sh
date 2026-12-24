@@ -155,7 +155,7 @@
 #
 # `answer` records the captain's exact words and resolves the call in the same
 # act. A keyed answer through `answers` is recorded whole up to 8192 bytes of
-# the captain's words and refused above that, never shortened.
+# the one-line answer and refused above that, never shortened.
 # `answer` requires a non-empty captain decision file of at most 12800 bytes, and
 # takes `--source <provenance>` recording where the captain's words came from
 # (`Answer source:` in the resolution block and the cause passed to
@@ -3315,7 +3315,7 @@ command_answers() {
     answer=$(one_line_field "${answer:-}")
     [ -n "$answer" ] || continue
     # Never cut short: an answer too long to record is refused.
-    if [ "$(byte_count "${answer#*. Captain note: }")" -gt "$ANSWER_MAX_BYTES" ]; then
+    if [ "$(byte_count "$answer")" -gt "$ANSWER_MAX_BYTES" ]; then
       printf 'skipped: %s (the answer exceeds %s bytes)\n' "$key" "$ANSWER_MAX_BYTES"
       skipped=$((skipped + 1))
       continue

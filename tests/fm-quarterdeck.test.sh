@@ -383,7 +383,7 @@ test_action_kind_and_capabilities() {
 test_a_long_answer_is_recorded_whole_or_refused() {
   local home long at over id key show
   home=$(page_home answer-limit)
-  for id in long at-limit noted over-limit; do
+  for id in long at-limit phrase over-limit; do
     captain "$home" hold "$id" --title "$id" --reason "Settle $id." --repo sample --needs action >/dev/null || fail "hold failed"
   done
   long=$(jq -rn '("\u00e9" * 1996) + "end."')
@@ -392,17 +392,19 @@ test_a_long_answer_is_recorded_whole_or_refused() {
   over="${at}x"
   page_cli "$home" answer "fm:testhome:long:1:$STAMP" "$long"
   page_cli "$home" answer "fm:testhome:at-limit:1:$STAMP" "$at"
-  page_cli "$home" answer "fm:testhome:noted:1:$STAMP" "$at" --action already_done
+  page_cli "$home" answer "fm:testhome:phrase:1:$STAMP" "$at. Captain note: tail"
   page_cli "$home" answer "fm:testhome:over-limit:1:$STAMP" "$over"
   arm_listener "$home"
   FAKE_QUARTERDECK_CAPS='response result-text result-status' run_listener_once "$home" quarterdeck-testhome >/dev/null
   show=$(tasks_in "$home" show long --full)
   assert_contains "$show" "Answer: $long\n" "a 2000-character answer was not recorded unchanged"
-  for id in at-limit noted; do
-    show=$(tasks_in "$home" show "$id" --full)
-    assert_contains "$show" "state: done" "an answer of exactly 8192 bytes did not close $id"
-    assert_contains "$show" "$at" "an answer of exactly 8192 bytes was not recorded whole on $id"
-  done
+  show=$(tasks_in "$home" show at-limit --full)
+  assert_contains "$show" "state: done" "an answer of exactly 8192 bytes did not close the call"
+  assert_contains "$show" "$at" "an answer of exactly 8192 bytes was not recorded whole"
+  assert_not_contains "$(tasks_in "$home" show phrase --full)" "state: done" "an over-long answer quoting the note marker closed the call"
+  assert_equals "not applied: the answer exceeds 8192 bytes; it stays held" \
+    "$(jq -r '.result' <<<"$(page_item "$home" "fm:testhome:phrase:1:$STAMP")")" \
+    "an over-long answer quoting the note marker did not get the standing refusal"
   show=$(tasks_in "$home" show over-limit --full)
   assert_not_contains "$show" "state: done" "an answer of 8193 bytes closed the call"
   assert_not_contains "$show" "Resolution mode:" "an answer of 8193 bytes was recorded"
