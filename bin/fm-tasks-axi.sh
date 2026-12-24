@@ -25,6 +25,16 @@
 # does a captain question (`--kind captain`). Elsewhere `add` is unchanged.
 # These flags never reach tasks-axi.
 #
+# `add` also takes the Plan's own detail flags - --asked "<the captain's words>",
+# --urgent "<why>", --benefit "<what they get>", --source <link>, --size <s> -
+# which it forwards to the Plan write and keeps from tasks-axi, never marking a
+# task as asked for unless the caller said so. work-axi add --help owns when the
+# Plan takes a new task straight in or waits as an idea, and an idea needs those
+# detail flags; --epic places a task under an existing epic, which needs none.
+# A missing detail is a refusal before the backlog row, so a refused add leaves
+# no row to finish; a task the Plan already holds is moved or annotated instead,
+# and the rule does not reach it.
+#
 # `show` (including `view`) and `list` decode stored captain-hold reasons
 # through bin/fm-hold-reason-lib.sh, which owns the field-only decoding contract.
 # Decoded reasons use quoted strings so embedded line breaks remain intact.
@@ -182,6 +192,7 @@ case "${1:-}" in
 esac
 
 CAPTAIN=0 EPIC='' NEW_EPIC='' INITIATIVE='' UNSORTED='' PARENT_FLAGS=0 ADD=0
+PLAN_FLAGS=() PLAN_ASKED='' PLAN_URGENT='' PLAN_BENEFIT='' PLAN_SOURCE='' PLAN_SIZE=''
 case "${1:-}" in
   add|create)
     ADD=1
@@ -205,6 +216,25 @@ case "${1:-}" in
             --unsorted) UNSORTED=$value ;;
           esac
           [ "$flag" = --initiative ] || PARENT_FLAGS=$((PARENT_FLAGS + 1))
+          ;;
+        --asked|--urgent|--benefit|--source|--size|--asked=*|--urgent=*|--benefit=*|--source=*|--size=*)
+          flag=${1%%=*}
+          if [ "$flag" = "$1" ]; then
+            [ "$#" -gt 1 ] || fail "$flag needs a value"
+            value=$2
+            shift
+          else
+            value=${1#*=}
+          fi
+          [ -n "$value" ] || fail "$flag needs a value"
+          PLAN_FLAGS+=("$flag" "$value")
+          case "$flag" in
+            --asked) PLAN_ASKED=$value ;;
+            --urgent) PLAN_URGENT=$value ;;
+            --benefit) PLAN_BENEFIT=$value ;;
+            --source) PLAN_SOURCE=$value ;;
+            --size) PLAN_SIZE=$value ;;
+          esac
           ;;
         --kind=captain) CAPTAIN=1; REST+=("$1") ;;
         --kind) [ "${2:-}" != captain ] || CAPTAIN=1; REST+=("$1") ;;
@@ -456,6 +486,28 @@ else
   place=(--unsorted "$UNSORTED")
 fi
 
+# work-axi add --help owns when the Plan takes a new task straight in or waits
+# as an idea, and an idea needs the detail flags above; a missing detail is a
+# refusal here, before the backlog row, not a row left without its Plan entry.
+# A key the Plan already holds is moved or annotated by the Plan write itself,
+# so the rule does not reach it, and a Plan that cannot be read does not block
+# the row.
+if [ "$CAPTAIN" = 0 ] && [ -z "$EPIC" ] && [ -n "${2:-}" ] && [ "${2#-}" = "$2" ]; then
+  fm_plan_show "${2}"
+  if [ "$?" = 1 ] && [ -z "$PLAN_ASKED" ] && [ -z "$PLAN_URGENT" ]; then
+    if [ -n "$NEW_EPIC" ]; then
+      idea_missing=
+      [ -n "$PLAN_BENEFIT" ] || idea_missing="$idea_missing --benefit"
+      [ -n "$PLAN_SOURCE" ] || idea_missing="$idea_missing --source"
+      [ -n "$PLAN_SIZE" ] || idea_missing="$idea_missing --size"
+      [ -z "$idea_missing" ] ||
+        fail "--new-epic files an idea, and an idea needs$idea_missing, or --asked \"<the captain's words, or the card or note id that holds them>\""
+    else
+      fail "--unsorted files an idea, and the Plan takes an idea only under an existing epic or a new epic: give the task a place, or pass --asked \"<the captain's words, or the card or note id that holds them>\""
+    fi
+  fi
+fi
+
 out=$(tasks-axi "${ARGS[@]}")
 rc=$?
 printf '%s\n' "$out"
@@ -475,12 +527,12 @@ if [ -z "$id" ]; then
   printf 'fm-tasks-axi: the row is added, but its id could not be read, so the Plan was not written; move it with work-axi move <id> --parent <epic>\n' >&2
   exit 1
 fi
-fm_plan_record "$PLAN_LABEL" "$id" "$title" "$kind" "${place[@]}" && exit 0
+fm_plan_record "$PLAN_LABEL" "$id" "$title" "$kind" "${place[@]}" ${PLAN_FLAGS[@]+"${PLAN_FLAGS[@]}"} && exit 0
 printf 'fm-tasks-axi: the row is added, but the Plan was not written. Finish with:\n' >&2
 if [ "$FM_PLAN_KEY_TAKEN" = 1 ]; then
   # Another item holds this key, so no Plan write under this id can succeed.
   printf '  bin/fm-tasks-axi.sh rm %q\n  then add it again under an id the Plan does not hold, with%s\n' \
-    "$id" "$(printf ' %q' "${place[@]}")" >&2
+    "$id" "$(printf ' %q' "${place[@]}" ${PLAN_FLAGS[@]+"${PLAN_FLAGS[@]}"})" >&2
 else
   printf '  work-axi%s\n' "$(printf ' %q' "${FM_PLAN_ADD[@]}")" >&2
 fi
