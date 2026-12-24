@@ -26,7 +26,9 @@
 #     A missing lock, a malformed record, or unresolved ancestry stays inert too,
 #     so a competing session never arms or rewakes.
 #   - Dispatcher: while the home's dispatcher runs (bin/fm-dispatcher-lib.sh)
-#     this hook waits without arming, and arms only once it is gone.
+#     this hook waits without arming, and arms only once it is gone. While it
+#     waits it also rings for instructions decisions handed to this session: one
+#     exit-2 rewake with the doorbell bin/fm-dispatcher-lib.sh prints.
 #   - AFK: while state/.afk exists the away daemon owns the watcher and triage;
 #     this hook exits 0 and NEVER rewakes the primary (checked again at
 #     translation time so a mid-cycle AFK transition is honored).
@@ -292,8 +294,40 @@ fi
 # arms today's supervision below; any other result means a newer hook or the
 # detached lookout has taken over the wait.
 DISPATCHER_CONFIG=${FM_CONFIG_OVERRIDE:-$FM_HOME/config}
+
+# Wait out what remains of the last StopFailure rewake's cooldown (header
+# "StopFailure storm bound"). Fails when there was nothing to wait for. The wait
+# is interruptible so the signal traps still run promptly.
+stopfailure_wait() {
+  local m remaining
+  [ "$HOOK_EVENT_NAME" = StopFailure ] || return 1
+  m=$(fm_sup_stat_mtime "$STOPFAIL_REWAKE_MARKER" 2>/dev/null || true)
+  [ -n "$m" ] || return 1
+  remaining=$(( m + STOPFAIL_REWAKE_COOLDOWN - $(date +%s) ))
+  [ "$remaining" -gt 0 ] || return 1
+  sleep "$remaining" &
+  wait "$!" 2>/dev/null || true
+}
+
+stopfailure_paced() {
+  [ "$HOOK_EVENT_NAME" = StopFailure ] || return 0
+  : > "$STOPFAIL_REWAKE_MARKER" 2>/dev/null || true
+}
+
+# Everything is checked again after the pacing wait: by then the captain may be
+# away, another session may hold the lock, or a newer hook may have rung.
+ring_live_session() {
+  stopfailure_wait || true
+  [ ! -e "$STATE/.afk" ] || exit 0
+  [ "$RECOVER_SESSION_LOCK" -eq 0 ] || "$SCRIPT_DIR/fm-lock.sh" >/dev/null 2>&1 || exit 0
+  fm_session_lock_owned_by_self "$STATE" || exit 0
+  fm_dispatch_live_due "$STATE" && fm_dispatch_live_ring "$STATE" >&2 || exit 0
+  stopfailure_paced
+  exit 2
+}
+
 if fm_dispatcher_owns "$STATE" "$DISPATCHER_CONFIG"; then
-  fm_dispatcher_park "$STATE" "$DISPATCHER_CONFIG" "${FM_DISPATCHER_PARK_SECS:-28000}"
+  fm_dispatcher_park "$STATE" "$DISPATCHER_CONFIG" "${FM_DISPATCHER_PARK_SECS:-28000}" ring
   case $? in
     0) ;;
     2)
@@ -302,6 +336,7 @@ if fm_dispatcher_owns "$STATE" "$DISPATCHER_CONFIG"; then
       nohup "$SCRIPT_DIR/fm-dispatcher.sh" lookout >/dev/null 2>&1 </dev/null &
       exit 0
       ;;
+    3) ring_live_session ;;
     *) exit 0 ;;
   esac
   [ -e "$STATE/.afk" ] && exit 0
@@ -407,18 +442,10 @@ autoarm_record() {  # <outcome>
 # Before a StopFailure-triggered commit that delivers an exit-2 continuation,
 # wait out whatever remains of the previous one's cooldown, and record the
 # committed one so the next is paced in turn (header "StopFailure storm
-# bound"). A Stop firing is never paced. The wait is interruptible so the
-# signal traps still run promptly, and a firing that waited goes silent when
+# bound"). A Stop firing is never paced. A firing that waited goes silent when
 # AFK appeared or main's need vanished meanwhile.
 stopfailure_pace() {
-  local m remaining
-  [ "$HOOK_EVENT_NAME" = StopFailure ] || return 0
-  m=$(fm_sup_stat_mtime "$STOPFAIL_REWAKE_MARKER" 2>/dev/null || true)
-  [ -n "$m" ] || return 0
-  remaining=$(( m + STOPFAIL_REWAKE_COOLDOWN - $(date +%s) ))
-  [ "$remaining" -gt 0 ] || return 0
-  sleep "$remaining" &
-  wait "$!" 2>/dev/null || true
+  stopfailure_wait || return 0
   if [ -e "$STATE/.afk" ]; then
     autoarm_record afk
   elif ! need_main; then
@@ -428,11 +455,6 @@ stopfailure_pace() {
   fi
   [ -z "${OUT:-}" ] || rm -f "$OUT" 2>/dev/null || true
   exit 0
-}
-
-stopfailure_paced() {
-  [ "$HOOK_EVENT_NAME" = StopFailure ] || return 0
-  : > "$STOPFAIL_REWAKE_MARKER" 2>/dev/null || true
 }
 
 # Commit this generation's terminal failed-suppressed outcome together with

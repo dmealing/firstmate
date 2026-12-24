@@ -685,6 +685,10 @@ pass "a question that could not be held is tried again"
 decision_prompt_full=$(bash "$ROOT/bin/fm-branch-prompt.sh" --decision)
 assert_contains "$decision_prompt_full" 'Never tell the captain to type, paste, or say anything to firstmate' "decision prompt forbids telling the captain to type an instruction"
 assert_contains "$decision_prompt_full" 'hand_to_live' "decision prompt documents hand_to_live"
+assert_contains "$decision_prompt_full" "A failed check on this home's own pull request is handled in this decision, never put in \`hand_to_live\`" "a failed check is not handed over"
+assert_contains "$decision_prompt_full" 'gh-axi run view <run-id> --log-failed' "the failed job's log is read"
+assert_contains "$decision_prompt_full" 'gh-axi run rerun <run-id> --failed' "only the failed jobs are re-run"
+assert_contains "$decision_prompt_full" 'never a second re-run' "a test that fails again goes to the worker"
 
 new_home hand-live
 echo text > "$FM_HOME/stub-mode"
@@ -696,6 +700,140 @@ is "$(journal | jq -r '.hand_to_live')" 'Restart the worker mate' "journal recor
 assert_contains "$(cat "$S/branch-outcomes.jsonl")" 'Handed to live firstmate: Restart the worker mate' "outcome store hands the instruction to live firstmate"
 catch_out=$(bash "$ROOT/bin/fm-catch-up.sh" hook < /dev/null)
 assert_contains "$catch_out" '[for live firstmate: Restart the worker mate]' "catch-up surfaces hand_to_live to the live session"
+
+# The instruction rings the live session. The session's Stop hook runs from a
+# primary checkout under a process named claude, so give it both.
+CHECKOUT="$TMP_ROOT/checkout"
+git init -q "$CHECKOUT"
+fm_git_identity fmtest fmtest@example.invalid
+git -C "$CHECKOUT" commit -q --allow-empty -m init
+: > "$CHECKOUT/AGENTS.md"
+cp -R "$ROOT/bin" "$ROOT/docs" "$CHECKOUT/"
+mkdir -p "$TMP_ROOT/harness"
+ln -s "$(command -v bash)" "$TMP_ROOT/harness/claude"
+# The closing exit keeps the claude process alive as the hook's parent.
+# shellcheck disable=SC2016 # The inner shell expands these.
+turn_ends() {  # [<hook event>]: leaves the hook's words in hook.out and its exit in hook.rc
+  rm -f "$FM_HOME/hook.rc"
+  jq -cn --arg e "${1:-Stop}" '{session_id: "s1", hook_event_name: $e, stop_hook_active: false}' \
+    | FM_ROOT_OVERRIDE="$CHECKOUT" "$TMP_ROOT/harness/claude" -c '
+    printf "%s\n" "$$" > "$FM_HOME/state/.lock"
+    "$1/bin/fm-claude-stop-autoarm.sh"
+    exit $?' _ "$CHECKOUT" > "$FM_HOME/hook.out" 2>&1
+  echo "$?" > "$FM_HOME/hook.rc"
+}
+rang() { [ -e "$FM_HOME/hook.rc" ]; }
+waiting() { kill -0 "$(cat "$S/dispatch/parked" 2>/dev/null)" 2>/dev/null; }
+stays_quiet() {  # <what went wrong>: the hook has settled into its wait, and a while later still waits
+  rang_or_waits() { rang || waiting; }
+  wait_until "the hook to wait" rang_or_waits
+  sleep 1.5
+  ! rang || fail "$1: $(cat "$FM_HOME/hook.out")"
+}
+unread() { find "$S/dispatch/live.inbox" -maxdepth 1 -name '*.msg' 2>/dev/null | wc -l | tr -d ' '; }
+hand() {  # <instruction>: one decision hands it over
+  jq -rn --arg i "$1" '"DECISION " + ({verdict: "routine", summary: "handed over", captain: "", hand_to_live: $i, started: [], follow_ups: []} | tojson)' > "$FM_HOME/stub-text"
+  hands=$((${hands:-0} + 1))
+  local before
+  before=$(journal_count)
+  # No file stands behind this wake, so the running watcher cannot raise it too.
+  wake check "live-work-$hands" "check: work $hands needs the live session"
+  wait_until "the decision to be journaled" test_more_than "$before"
+}
+test_more_than() { [ "$(journal_count)" -gt "$1" ]; }
+queue_empty() { [ "$(queued)" = 0 ]; }
+
+new_home hand-live-rings
+echo text > "$FM_HOME/stub-mode"
+start_service
+wait_until "the dispatcher to own the home" dispatcher status >/dev/null
+turn_ends & hook=$!
+stays_quiet "a session with nothing to read was woken"
+hand 'Restart the worker mate'
+wait_until "the idle session to be rung" rang
+wait "$hook" 2>/dev/null
+is "$(cat "$FM_HOME/hook.rc")" 2 "the ring wakes the session"
+assert_contains "$(cat "$FM_HOME/hook.out")" "$S/dispatch/live.inbox" "the ring names the instructions"
+assert_contains "$(cat "$FM_HOME/hook.out")" 'fm-task-inbox-ack.sh' "and how to say they were read"
+assert_contains "$(cat "$S/dispatch/live.inbox/001.msg")" 'About the fleet: Restart the worker mate' "the whole instruction is on disk"
+
+# Unread at the next turn end: quiet until the re-ring is due, and a repeat adds nothing.
+turn_ends & hook=$!
+hand 'Restart the worker mate'
+is "$(unread)" 1 "the same open instruction is kept once"
+stays_quiet "the same open instruction rang twice"
+hand 'Run the update'
+wait_until "a new instruction to ring" rang
+wait "$hook" 2>/dev/null
+is "$(cat "$FM_HOME/hook.rc") $(unread)" '2 2' "a different instruction rings at once"
+
+export FM_TASK_INBOX_GRACE_SECS=1
+sleep 1.1
+turn_ends
+is "$(cat "$FM_HOME/hook.rc")" 2 "an unread instruction rings again once its spacing has passed"
+sleep 1.1
+turn_ends
+is "$(cat "$FM_HOME/hook.rc")" 2 "and a third time"
+sleep 1.1
+turn_ends & hook=$!
+stays_quiet "the rings have no limit"
+unset FM_TASK_INBOX_GRACE_SECS
+kill "$(cat "$S/dispatch/parked")" 2>/dev/null
+wait "$hook" 2>/dev/null
+
+# Acknowledging the instructions is what stops the rings.
+bash "$CHECKOUT/bin/fm-task-inbox-ack.sh" "$S/dispatch/live.inbox" 001.msg 002.msg || fail "the instructions could not be acknowledged"
+export FM_TASK_INBOX_GRACE_SECS=1
+turn_ends & hook=$!
+stays_quiet "a read instruction rang"
+hand 'Restart the worker mate'
+wait_until "the instruction given again after it was read to ring" rang
+wait "$hook" 2>/dev/null
+unset FM_TASK_INBOX_GRACE_SECS
+# A ring that came back as an event would be a decision nobody asked for.
+wait_until "the queue to empty after the rings" queue_empty
+is "$(journal_count)" "$hands" "a ring queues nothing for the dispatcher"
+pass "an instruction for the live session rings it until read, once per open instruction"
+
+# Away and quiet mode hold every ring.
+hand 'Close the old session'
+# The lookout cannot ring, and must stay to report a lost dispatcher.
+dispatcher lookout 2>/dev/null & lookout=$!
+wait_until "the lookout to wait" waiting
+sleep 1.5
+kill -0 "$lookout" 2>/dev/null || fail "a due instruction ended the lookout"
+kill "$(cat "$S/dispatch/parked")" 2>/dev/null
+wait "$lookout" 2>/dev/null
+: > "$S/.afk"
+turn_ends
+is "$(cat "$FM_HOME/hook.rc") $(cat "$FM_HOME/hook.out")" '0 ' "a session marked away was rung"
+rm -f "$S/.afk"
+wait_until "the dispatcher to own the home again" dispatcher status >/dev/null
+# A turn that an API error ended is woken no faster than its cooldown.
+: > "$S/.claude-autoarm-stopfailure-rewake"
+FM_CLAUDE_STOPFAILURE_REWAKE_COOLDOWN=8 turn_ends StopFailure & hook=$!
+stays_quiet "an error-ended turn was rung inside its cooldown"
+wait_until "the ring after the cooldown" rang
+wait "$hook" 2>/dev/null
+is "$(cat "$FM_HOME/hook.rc")" 2 "the ring comes after the cooldown"
+# shellcheck disable=SC2154 # Set by start_service.
+kill "$service"
+wait "$service" 2>/dev/null
+pass "away mode and the error cooldown hold the ring"
+
+new_home hand-live-unread
+echo text > "$FM_HOME/stub-mode"
+echo 'DECISION {"verdict":"routine","summary":"handed over","captain":"","hand_to_live":"Restart the worker mate","started":[],"follow_ups":[]}' > "$FM_HOME/stub-text"
+say_status alpha 'done [at=1]: update ready'
+dispatcher once || fail "a pass with hand_to_live failed"
+dispatcher once || fail "a pass with an unread instruction failed"
+[ ! -s "$FM_HOME/page.log" ] || fail "the captain was told before the rings were spent"
+touch -d '10 minutes ago' "$S/dispatch/live.inbox/001.msg" 2>/dev/null || touch -t 202001010000 "$S/dispatch/live.inbox/001.msg"
+dispatcher once || fail "a pass with an overdue instruction failed"
+dispatcher once || fail "a second pass with an overdue instruction failed"
+is "$(grep -c 'Restart the worker mate' "$FM_HOME/page.log")" 1 "an instruction nobody reads is news once"
+is "$(queued) $(engine_calls)" '0 1' "and never an event of its own"
+pass "an instruction no session picks up reaches the captain once"
 
 new_home hand-live-refused
 echo text > "$FM_HOME/stub-mode"
