@@ -18,7 +18,7 @@ SH
 chmod +x "$TMP_ROOT/tools/gh"
 cat > "$TMP_ROOT/fixture.ts" <<'TS'
 import { execFileSync } from "node:child_process";
-import { appendFileSync, mkdirSync, writeFileSync } from "node:fs";
+import { appendFileSync, mkdirSync, renameSync, writeFileSync } from "node:fs";
 import { loadSkillsFromDir } from "@earendil-works/pi-coding-agent";
 export default function(pi) {
   pi.on("session_start", (_event, ctx) => {
@@ -28,8 +28,13 @@ export default function(pi) {
     writeFileSync(`${process.env.FM_HOME}/project-skills.json`, JSON.stringify(
       loadSkillsFromDir({dir: `${process.env.FM_ROOT_OVERRIDE}/.agents/skills`, source: "project"}).skills));
     // Pi keeps a never-prompted session in memory, so inspect its live entries.
-    setInterval(() => writeFileSync(`${process.env.FM_HOME}/entries.json`,
-      JSON.stringify(ctx.sessionManager.getEntries())), 100).unref();
+    // Write a same-directory temp file and rename over entries.json so a
+    // concurrent jq reader never sees a truncated file (jq 1.7 exits 4 on empty).
+    setInterval(() => {
+      const tmp = `${process.env.FM_HOME}/entries.json.tmp`;
+      writeFileSync(tmp, JSON.stringify(ctx.sessionManager.getEntries()));
+      renameSync(tmp, `${process.env.FM_HOME}/entries.json`);
+    }, 100).unref();
   });
   pi.on("before_agent_start", () => {
     appendFileSync(`${process.env.FM_HOME}/turns`, "turn\n");
@@ -114,12 +119,19 @@ for harness in pi pi-signed claude; do
   [ ! -e "$home/state/.branch-session" ] || fail "$harness opened a supervision model session"
   [ ! -s "$home/turns" ] || fail "$harness opened a primary model turn"
   if [ "$harness" != claude ]; then
+    entries_copy="$home/entries.snapshot.json"
     for _ in $(seq 1 40); do
-      if jq -e '[.[] | select(.customType == "fm-branch-visible-outcome")] | length == 3' "$home/entries.json" >/dev/null 2>&1; then break; fi
+      if [ -f "$home/entries.json" ] && cp "$home/entries.json" "$entries_copy" 2>/dev/null \
+        && jq -e '[.[] | select(.customType == "fm-branch-visible-outcome")] | length == 3' "$entries_copy" >/dev/null 2>&1; then
+        break
+      fi
       sleep 0.25
     done
-    jq -e '[.[] | select(.customType == "fm-branch-visible-outcome")] | length == 3' "$home/entries.json" >/dev/null || fail 'direct transcript entries missing or duplicated'
-    jq -e 'all(.[]; .type != "message" or (.message.role != "user" and .message.role != "assistant"))' "$home/entries.json" >/dev/null || fail 'primary transcript gained a model turn'
+    [ -f "$entries_copy" ] || cp "$home/entries.json" "$entries_copy" 2>/dev/null || true
+    jq -e '[.[] | select(.customType == "fm-branch-visible-outcome")] | length == 3' "$entries_copy" >/dev/null \
+      || { printf 'entries: %s\n' "$(cat "$entries_copy" 2>/dev/null || true)" >&2; fail 'direct transcript entries missing or duplicated'; }
+    jq -e 'all(.[]; .type != "message" or (.message.role != "user" and .message.role != "assistant"))' "$entries_copy" >/dev/null \
+      || { printf 'entries: %s\n' "$(cat "$entries_copy" 2>/dev/null || true)" >&2; fail 'primary transcript gained a model turn'; }
   else
     # Claude logs model requests even if authentication fails before a response.
     if grep -E 'API Request|api_request|Query.*model|Sending.*request.*anthropic' "$home/debug.log" >/dev/null; then

@@ -159,8 +159,8 @@
 # --touched is the narrow counterpart, for a worker's run before validation: it
 # selects the tests/*.test.sh scripts the change adds or edits, plus the
 # existing tests/<name>.test.sh for each changed bin/<name>.<ext>, plus the exact
-# scripts families_for_changed_path names for a changed path, and never expands
-# to a family. A changed bin/ file that
+# scripts families_for_changed_path and live_tests_for_touched_path name for a
+# changed path, and never expands to a family. A changed bin/ file that
 # maps to no test is named in the log and passes; CI owns everything wider. A base that shares no history with HEAD is an error, so a
 # selection that could not be computed never passes as an empty one.
 set -eu
@@ -1249,6 +1249,46 @@ families_for_unmapped_bin() {
   [ "$found" -eq 1 ]
 }
 
+# GitHub skips these live tests because their tools are absent there, so only a
+# --touched run on a machine that has the tools proves them. Each arm names files
+# the test runs or reads, checked against the test itself. --touched alone reads
+# this; families_for_changed_path already names the permission prompt and tool
+# exclusion guards for their files. tests/fm-test-run.test.sh fails for a
+# default-on live test that GitHub skips and nothing here or there selects.
+live_tests_for_touched_path() {
+  local test
+  local -a tests=()
+  case "$1" in
+    bin/backends/herdr.sh|bin/fm-herdr-lab.sh)
+      tests=(fm-backend-herdr-agent-exit-shell-e2e fm-herdr-version-floor-live-e2e
+        fm-herdr-projected-cd-live-e2e fm-herdr-pi-stale-registration-live-e2e
+        fm-herdr-claude-state-mod-live-e2e)
+      ;;
+    bin/fm-agent-process-lib.sh)
+      tests=(fm-backend-herdr-agent-exit-shell-e2e fm-herdr-pi-stale-registration-live-e2e)
+      ;;
+    bin/fm-backend.sh) tests=(fm-herdr-pi-stale-registration-live-e2e) ;;
+    bin/fm-spawn.sh) tests=(fm-herdr-projected-cd-live-e2e) ;;
+    .claude/mods/firstmate-herdr-state/*)
+      tests=(fm-herdr-claude-state-mod-live-e2e fm-herdr-claude-state-mod-plugin)
+      ;;
+    tests/herdr-claude-state-mod-fixture.sh) tests=(fm-herdr-claude-state-mod-live-e2e) ;;
+    .claude/mods/firstmate-calm/*|.agents/skills/firstmate-calm) tests=(fm-calm-claude-mod-plugin) ;;
+    .claude/mods/firstmate-usage-line/*) tests=(fm-usage-line-mod-plugin) ;;
+    bin/fm-bearings-board.sh) tests=(fm-bearings-board-lavish-live-e2e) ;;
+    .opencode/plugins/*|tests/opencode-v2-live-fixture.py|bin/fm-operational-input.sh|\
+    bin/fm-primary-scope-lib.sh|bin/fm-gate-refuse-lib.sh|bin/fm-cd-pretool-check.sh|\
+    bin/fm-arm-pretool-check.sh|bin/fm-sessionstart-nudge.sh|bin/fm-turnend-guard.sh|\
+    bin/fm-watch-arm.sh)
+      tests=(fm-opencode-primary-live-e2e)
+      ;;
+    *) return 0 ;;
+  esac
+  for test in "${tests[@]}"; do
+    printf '__script__:%s.test.sh\n' "$test"
+  done
+}
+
 # Conservative path → family map. Over-selects rather than under-selects.
 # Never expands to the complete suite.
 families_for_changed_path() {
@@ -1799,7 +1839,7 @@ select_touched() {  # <base>
           fi
           ;;
       esac
-    done < <(TOUCHED_EXACT_ONLY=1 families_for_changed_path "$path")
+    done < <(TOUCHED_EXACT_ONLY=1 families_for_changed_path "$path"; live_tests_for_touched_path "$path")
     case "$path" in
       bin/*)
         [ "$mapped" = 1 ] || [ ! -e "$path" ] || log "no test is mapped to $path"
