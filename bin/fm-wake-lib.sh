@@ -816,12 +816,12 @@ fm_lock_wait_pending_mutation() {
   fi
   [ -n "$pending" ] || return 0
   [ "$pending" != "$FM_LOCK_PENDING_PREVIOUS_PID" ] || return 0
-  # During an interrupted read, bash has not yet registered its process
-  # substitution as waitable. It still exposes $!, and reaps it on SIGCHLD.
-  # Join that child by liveness if wait cannot join it yet.
-  if ! wait "$pending" 2>/dev/null; then
-    while kill -0 "$pending" 2>/dev/null; do sleep 0.01; done
-  fi
+  # Join by liveness, never with a second wait. Bash can reap the child inside
+  # the very wait a signal interrupts and lose the result, and a second wait
+  # then blocks for as long as any other child lives (the host's watcher arm),
+  # with this process still holding the lock. Each foreground sleep reaps the
+  # child, so a finished one does not keep looking alive.
+  while kill -0 "$pending" 2>/dev/null; do sleep 0.01; done
 }
 
 fm_lock_try_create() {

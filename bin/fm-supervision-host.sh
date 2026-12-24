@@ -1293,9 +1293,17 @@ if ! host_still_owner; then
   stand_down "this session does not own supervision"
 fi
 trap cleanup EXIT
-trap 'exit 129' HUP
-trap 'exit 143' TERM
-trap 'exit 130' INT
+# Exit with a status on a signal. The ")" line is never run: bash 5.2 can run a
+# trap while it is still expanding a command substitution, and then parses the
+# trap text up to that substitution's ")". Without one it reports a syntax error
+# and drops the exit, so the host ends with status 1 or ignores the stop.
+exit_on() {  # <signal> <status>
+  # shellcheck disable=SC2064 # The status is fixed when the trap is set.
+  trap "exit $2"$'\n)' "$1"
+}
+exit_on HUP 129
+exit_on TERM 143
+exit_on INT 130
 activate || { echo "supervision-host stood down: the host record could not be written"; exit 0; }
 log_line "start	gen=$GEN	primary=$PRIMARY"
 
