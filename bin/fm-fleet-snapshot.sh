@@ -45,7 +45,9 @@
 #     parallel to hold_options, possibly empty) and hold_documents (a list of
 #     `<type>:<label>=<source>` strings) read from the `Captain hold needs:`,
 #     `options:`, `consequences:`, and `documents:` body lines
-#     bin/fm-captain-hold.sh writes, plus hold_note (the first other body line,
+#     bin/fm-captain-hold.sh writes, plus hold_origin (the `origin:` line's task
+#     id, or null), hold_unrelated (true with a `topic: none` line),
+#     hold_note (the first other body line,
 #     or null) and hold_recommendation (the first `Recommendation:` line,
 #     or null). All look only above the body's first resolution record so an
 #     earlier lifecycle's values never leak into a new hold, and the last two
@@ -595,6 +597,9 @@ backlog_json() (  # [<backlog-path>] - defaults to this home's $BACKLOG
              | $lines[:$stop]) as $current
           | .hold_needs = ([$current[] | cap(.; "^Captain hold needs:[[:space:]]*(?<v>decision|action)$")
                             | select(. != null)] | .[0] // null)
+          | .hold_origin = ([$current[] | cap(.; "^Captain hold origin:[[:space:]]*(?<v>[A-Za-z0-9._-]+)$")
+                             | select(. != null)] | .[0] // null)
+          | .hold_unrelated = any($current[]; . == "Captain hold topic: none")
           | .hold_options = (([$current[] | cap(.; "^Captain hold options:[[:space:]]*(?<v>\\[.*\\])$")
                                | select(. != null)] | .[0]) as $options
               | if $options == null then []
