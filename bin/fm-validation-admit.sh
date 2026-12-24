@@ -61,10 +61,12 @@
 # status is 75, and the worker must run this again instead of starting its run.
 #
 # Test command: for the capped project's tests run by hand, outside a validation
-# run. It never takes a start-spacing slot or waits on load or memory headroom
-# in this form. It waits for the one capped-project slot with no time limit,
-# --wait included, until the slot is free - replacing, and later restoring,
-# any live go claim of its own branch - then runs the command and exits with
+# run. Without --wait it takes no start-spacing slot and does not wait on load
+# (with --wait, the spacing and load wait above come first, as for any start).
+# It then waits for the one capped-project slot, and for memory as a capped
+# start does, with no time limit, --wait included, until the slot is free -
+# replacing, and later restoring, any live go claim of its own branch - then
+# runs the command and exits with
 # the command's status; the command keeps the slot until it ends, however it
 # ends. The one bound is a home with config/wait-no-turns, whose workers must
 # get a return: there it waits only up to --wait, or answers at once with no
