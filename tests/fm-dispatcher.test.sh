@@ -1145,7 +1145,7 @@ pass_once 'a follow-up that must happen'
 is "$(engine_calls)$(looks_booked)" 20 "a follow-up that must happen at its time goes to a model"
 followup drop "$(basename "$(only_followup)" .json)"
 echo decide > "$FM_HOME/stub-mode"
-followup add --id promise --task alpha --at 1 --unless done --consider 'tell the captain how it went' >/dev/null
+followup add --id promise --task alpha --at 1 --unless 'done' --consider 'tell the captain how it went' >/dev/null
 pass_once 'a promise'
 is "$(engine_calls)$(looks_booked)" 30 "a promise to the captain goes to a model"
 followup add --id loose --at 1 --consider 'look around' >/dev/null
