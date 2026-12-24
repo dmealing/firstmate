@@ -2033,7 +2033,8 @@ The record stores `mode` (`finish` or `stop`), `actor`, `set_at` (UTC ISO-8601),
   Any worker, in-flight spawn, or validation run that cannot be stopped or whose state cannot be read is reported by name (and run id when known), the hold remains in place, and the command exits non-zero.
   Repeating `hold --mode stop` runs over the full ship/scout task list (retrying unreadable endpoints and still-active validations without lifting the hold) and prints `unchanged` only when nothing was stopped and nothing failed.
 
-While a `stop` hold stands, `bin/fm-progress-sweep.sh` does not report, clear, or restart any unfinished, unmerged ship or scout task in that home; after it, `--clear` still keeps each worker the hold ended until a relaunch or teardown.
+While a `stop` hold stands, `bin/fm-progress-sweep.sh` does not report, clear, or restart any unfinished, unmerged ship or scout task in that home; after it, `--clear` still keeps each task whose worker the hold ended or tried to exit without confirmation, or whose validation run it aborted, until a relaunch or teardown.
+A worker exited by hand is still cleared.
 In both modes, the secondmate's own session stays running so it can still be talked to.
 `bin/fm-estate-hold.sh resume` removes the record and lists the workers and validation runs that `stop` ended without relaunching them automatically, noting that relaunched workers with aborted validations may need `no-mistakes axi sync --recover` before continuing.
 The mate sees an active hold in its session-start digest (`bin/fm-session-start.sh`), and external dashboards read it alongside the running worker count through `bin/fm-fleet-read.sh hold` ([fleet reads](fleet-reads.md#hold)) or `bin/fm-estate-hold.sh status`.
@@ -2866,7 +2867,7 @@ A project name may begin with `#` when that `#` is written immediately against t
 A name that is `#`, or that begins with `#` and a space, cannot be declared, because that line is a comment.
 A place is held by every ship or scout with a live session on that project, other than one whose recorded harness is exempt as described below, in the root home or any local secondmate home registered under it, including one working in a separate clone of the same origin, until its ready PR is recorded or it is cleaned up; a local-only ship or a scout holds its place until cleanup.
 A worker whose recorded harness is `gemini` or `agy` runs on a separate subscription outside the worker caps, so it holds no place and its own spawn is never deferred by this cap; the exemption covers only this project cap and not lane capacity or a worker tool limit.
-Capacity bounds live machine load, so a parked lane, whose session has exited and which keeps only its saved branch and local copy, holds no place and never blocks a new worker.
+Capacity bounds live machine load, so a parked lane, whose session has exited and which keeps only its saved branch and local copy, holds no place and never blocks a new worker, unless it is down for its own relaunch as described below.
 A lane whose session cannot be proven absent still holds its place, so an uncertain read never lets the machine go over its limit.
 A lane whose task record is locked by a spawn or lifecycle action in progress, such as a launch that has not reached its session yet, and a lane that `bin/fm-control.sh relaunch` is replacing while it holds the lane's control lock also keep their place.
 A tmux lane whose tmux server cannot be reached, such as a permission error, is not proven absent, so it also keeps its place.
@@ -2875,6 +2876,10 @@ A tmux server that reports `no server running`, or whose socket file is absent (
 A parked lane takes a place again when it goes live: `bin/fm-spawn.sh --relaunch` runs the same admission as a fresh worker and, when live lanes already fill the project, prints one `deferred:` line, exits 75, and leaves the lane parked.
 It defers the same way when another spawn or Treehouse slot return holds the project's shared lock.
 `bin/fm-control.sh relaunch` of a lane whose agent was alive is not counted a second time, because that lane already held its place, unless its prior harness is exempt, in which case it held no place and passes the admission like a parked lane; its relaunch of a lane that was already parked passes the admission, and a deferral there also prints a `deferred:` line, exits 75, leaves the lane parked, and restores its instructions unchanged, so retries add no progress notes.
+When that relaunch stops a live agent and the replacement does not launch, the lane keeps the place it held for 60 minutes from the stop: a new worker is still refused at the limit, and a relaunch of that lane through either command is admitted.
+The kept place counts only while the lane's agent is not confirmed running: once it is, the lane is counted by its current tool alone, like any live worker.
+A failed retry does not extend that time, and `bin/fm-control.sh exit`, idle exit, review park, cleanup, or a relaunch that confirms its replacement is running ends it early.
+`bin/fm-spawn.sh --relaunch` does not wait for its replacement, so it leaves the kept place in the record unless the replacement is already running.
 `bin/fm-park.sh` and `bin/fm-idle-exit.sh` treat that exit as a deferral, not a failure: the record stays and a later tick retries the relaunch.
 The declaration is matched by the spawning clone's directory name, so clones of the same origin share the cap only when they use that same directory name.
 A clone of that origin under a different directory name finds no declaration and is not capped, though its workers are still counted as holders for a same-origin clone that is capped.
@@ -2890,7 +2895,7 @@ harness/gemini+agy 3
 
 The names after `harness/` are recorded harness names joined by `+`, and a harness may appear in only one such line.
 Without such a line there is no such limit.
-Every live ship or scout on one of those tools holds a place until its session ends, even after its PR is recorded, and a parked or uncertain lane is judged as above.
+Every live ship or scout on one of those tools holds a place until its session ends, even after its PR is recorded, and a parked or uncertain lane, or one down for its own relaunch, is judged as above; a lane keeps a relaunch place only among the tools its stopped agent ran on.
 A spawn beyond the limit is deferred with exit 75 like one beyond a project's limit.
 `bin/fm-control.sh relaunch` onto such a tool asks before it stops the old agent, so a deferral there changes nothing.
 

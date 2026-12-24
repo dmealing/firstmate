@@ -20,13 +20,14 @@
 # A question (AskUserQuestion, ExitPlanMode) always waits for the captain.
 #
 # Waiting: after FM_PERMISSION_PUBLISH_AFTER seconds (default 30) one item goes on
-# the page, or one card per question of a question form every question of which
-# takes one pick. The wait ends on the first of: an answer on the page or from
-# bin/fm-permission.sh, the call getting its result in the session's transcript
-# (answered in the session, or given up by Claude Code), the setting changing,
-# or the session ending. Each closes the item, or every card of a form, and is
-# logged. An answer is used only after a fresh check that the call still has no
-# result.
+# the page, or one card per question of an answerable AskUserQuestion form (one
+# with one-pick questions, or with multiSelect questions when the page command
+# declares add --several). The wait ends on the first of: an answer on the page
+# or from bin/fm-permission.sh, the call getting its result in the session's
+# transcript (answered in the session, or given up by Claude Code), the setting
+# changing, or the session ending. Each closes the item, or every card of a
+# form, and is logged. An answer is used only after a fresh check that the call
+# still has no result.
 #
 # Output: the decision JSON, or nothing when the prompt was settled elsewhere.
 # Exits 0 with no output, leaving the prompt to the screen, for an unreadable
@@ -79,13 +80,27 @@ TRANSCRIPT=$(jq -r '.transcript_path // empty' <<<"$PAYLOAD")
 AGENT=$(jq -r '.agent_id // empty' <<<"$PAYLOAD")
 [ -z "$AGENT" ] || TRANSCRIPT="${TRANSCRIPT%.jsonl}/subagents/agent-$AGENT.jsonl"
 
-# A question form is answered from the page when every question takes one pick;
-# the page's answer is one text, so a question that allows several picks needs
-# the session's own form.
+# A question form is answered from the page when it has one-pick questions, or
+# when it has multiSelect questions and the page command declares add --several;
+# otherwise a multiSelect form stays one text card for the session itself.
+PAGE_CLI=''
+HAS_MULTI=0
 ANSWERABLE=true
-[ "$KIND" = permission ] || jq -e '.tool_name == "AskUserQuestion" and (.tool_input.questions | type == "array")
-  and (.tool_input.questions | length) >= 1
-  and ([.tool_input.questions[] | .multiSelect // false] | all(. == false))' <<<"$PAYLOAD" >/dev/null 2>&1 || ANSWERABLE=false
+if [ "$KIND" = question ]; then
+  if ! jq -e '.tool_name == "AskUserQuestion" and (.tool_input.questions | type == "array")
+    and (.tool_input.questions | length) >= 1
+    and ([.tool_input.questions[] | type == "object" and (.question | type == "string" and length > 0)
+      and ((.multiSelect // false) | type == "boolean")
+      and (if .multiSelect == true then ([.options[]? | .label? | select(type == "string" and length > 0)] | length) >= 1 else true end)] | all)' <<<"$PAYLOAD" >/dev/null 2>&1; then
+    ANSWERABLE=false
+  elif jq -e '[.tool_input.questions[] | .multiSelect == true] | any' <<<"$PAYLOAD" >/dev/null 2>&1; then
+    HAS_MULTI=1
+    if ! { fm_quarterdeck_enabled "$CONFIG" && PAGE_CLI=$(fm_quarterdeck_cli "$CONFIG") \
+      && fm_permission_page_declares "$PAGE_CLI" add --several; }; then
+      ANSWERABLE=false
+    fi
+  fi
+fi
 
 # call_state: CALL becomes pending, answered, or unknown, for the transcript's
 # call this prompt is about. CALL_ID is that call once it has been found.
@@ -150,7 +165,7 @@ if [ "$KIND" = question ] && [ "$ANSWERABLE" = true ]; then
 fi
 PUBLISHED=0
 
-DONE=0 ANSWER='' PAGE_CLI=''
+DONE=0 ANSWER=''
 finish() {  # <answer> <by> <reason> [<result>] [<status>]: the last two go to each card answered on the page
   DONE=1
   jq -cn --arg result "${4:-That prompt is no longer showing, so nothing was sent.}" --arg status "${5:-failed}" \
@@ -275,7 +290,7 @@ fm_permission_record_keys() {
 publish() {
   local title question="" body rc=0
   local -a options=() declared=() keys=("${CARD_KEYS[@]}")
-  local has_context=0 has_raised=0 i j count option
+  local has_context=0 has_raised=0 has_several=0 i j count option
   fm_quarterdeck_enabled "$CONFIG" && PAGE_CLI=$(fm_quarterdeck_cli "$CONFIG") || return 0
   fm_quarterdeck_claim "$FM_HOME" "$HOME_ID" || rc=$?
   # Another home owns this id: say so once and leave the prompt to the session.
@@ -283,6 +298,9 @@ publish() {
   [ "$rc" -eq 0 ] || return 1
   fm_permission_page_declares "$PAGE_CLI" add --context && has_context=1
   fm_permission_page_declares "$PAGE_CLI" add --raised-at && has_raised=1
+  if [ "$HAS_MULTI" = 1 ]; then
+    fm_permission_page_declares "$PAGE_CLI" add --several && has_several=1
+  fi
   while [ "$PUBLISHED" -lt "${#keys[@]}" ]; do
     i=$PUBLISHED
     title='' question='' body='' options=() declared=()
@@ -307,6 +325,10 @@ publish() {
         option=$(jq -r ".tool_input.questions[$i].options[$j].label // empty" <<<"$PAYLOAD")
         [ -z "$option" ] || options+=(--option "$option")
       done
+      if jq -e ".tool_input.questions[$i].multiSelect == true" <<<"$PAYLOAD" >/dev/null 2>&1; then
+        [ "$has_several" = 1 ] || return 1
+        options+=(--several)
+      fi
     else
       title="${TASK:-$LABEL} asks: $(jq -r '.text | gsub("\\s+"; " ") | .[0:120]' <<<"$BASE_REQUEST")"
       question=$(jq -r '.text' <<<"$BASE_REQUEST")
@@ -337,17 +359,42 @@ publish() {
   return 0
 }
 
+# card_answer <index> <item-json>: prints the JSON-encoded answer string for
+# question <index> from one Quarterdeck item, or fails when unanswered or
+# invalid. A multiSelect question reads only structured .item.picks and rejects
+# empty, duplicate, non-string, or unknown picks, encoding them the way Claude
+# Code's AskUserQuestion formats multiSelect answers: labels with a comma or
+# double quote are JSON-quoted, plain labels stay verbatim, joined with ", ".
+card_answer() {
+  jq -ce --argjson i "$1" --slurpfile payload "$OPEN/payload.json" '
+    select(type == "object" and (.item | type == "object") and .item.status == "answered")
+    | ($payload[0].tool_input.questions[$i]) as $q
+    | if $q.multiSelect == true then
+        ([$q.options[]? | .label? | select(type == "string" and length > 0)]) as $valid
+        | .item.picks as $picks
+        | select(($picks | type == "array") and ($picks | length) >= 1)
+        | select($picks | all(. as $p | type == "string" and any($valid[]; . == $p)))
+        | select(($picks | unique | length) == ($picks | length))
+        | $picks
+        | map(if contains(",") or contains("\"") then tojson else . end)
+        | join(", ")
+      else
+        .item.answer | select(type == "string" and length > 0)
+      end' <<<"$2" 2>/dev/null
+}
+
 # read_card_answers: ANSWER, the structured answers map, when every question's
 # card has been answered on the page.
 read_card_answers() {
   local key item answer answers='{}' i
+  [ "$PUBLISHED" -eq "${#CARD_KEYS[@]}" ] && [ -n "$PAGE_CLI" ] || return 1
   for i in "${!CARD_KEYS[@]}"; do
     key=${CARD_KEYS[$i]}
     item=$(fm_permission_page "$PAGE_CLI" show "$key" --json 2>/dev/null) || return 1
-    answer=$(jq -r 'select(.item.status == "answered") | .item.answer // empty' <<<"$item" 2>/dev/null)
+    answer=$(card_answer "$i" "$item") || return 1
     [ -n "$answer" ] || return 1
-    answers=$(jq -c --argjson i "$i" --arg a "$answer" --argjson answers "$answers" \
-      '$answers + {(.tool_input.questions[$i].question): $a}' <<<"$PAYLOAD")
+    answers=$(jq -c --argjson i "$i" --argjson a "$answer" --argjson answers "$answers" \
+      '$answers + {(.tool_input.questions[$i].question): $a}' <<<"$PAYLOAD") || return 1
   done
   ANSWER=$answers
 }
@@ -355,7 +402,7 @@ read_card_answers() {
 # read_answer: ANSWER when the captain has answered.
 read_answer() {
   local key item
-  if [ "${#CARD_KEYS[@]}" -gt 1 ]; then
+  if [ "$KIND" = question ] && { [ "${#CARD_KEYS[@]}" -gt 1 ] || [ "$HAS_MULTI" = 1 ]; }; then
     read_card_answers
     return $?
   fi
@@ -377,7 +424,7 @@ use_answer() {
   local reason
   if [ "$KIND" = question ]; then
     finish answered captain "$ANSWER" 'Passed to the session.' 'done'
-    if [ "${#CARD_KEYS[@]}" -gt 1 ]; then
+    if [ "${#CARD_KEYS[@]}" -gt 1 ] || [ "$HAS_MULTI" = 1 ]; then
       allow "$(jq -c --argjson answers "$ANSWER" '.tool_input + {answers: $answers}' <<<"$PAYLOAD")"
     else
       allow "$(jq -c --arg answer "$ANSWER" '.tool_input + {answers: {(.tool_input.questions[0].question): $answer}}' <<<"$PAYLOAD")"

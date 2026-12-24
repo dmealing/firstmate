@@ -121,7 +121,9 @@
 #              live lanes fill it, or another spawn holds the project's
 #              admission lock, the launch is deferred, the lane stays parked
 #              with its instructions restored byte-exact, and relaunch exits
-#              75, so a retry leaves no progress note behind.
+#              75, so a retry leaves no progress note behind. A lane whose
+#              live agent this verb stopped keeps its place for a bounded time
+#              when the replacement does not launch.
 #              A secondmate relaunch holds that mate's liveness lock
 #              (bin/fm-secondmate-liveness-lib.sh) for the whole transaction,
 #              and refuses before anything is touched while a liveness episode
@@ -863,9 +865,13 @@ clear_agy_doorbell() {
 # deliberate rather than stale, so its idle display is not re-alarmed. Only the
 # exit verb writes it; fm-spawn --relaunch drops it before any replacement starts, and
 # teardown removes it with the task's other records.
+# Under an estate stop hold (FM_CONTROL_PARK_HOLD=estate) an exit that is under
+# way but not proven is recorded too, as outcome=unconfirmed, because a repeated
+# stop then finds the agent gone and cannot tell that the hold ended it. That
+# outcome is not a proven stop, so stall recovery ignores it.
 record_control_park() {  # <outcome>
   local park="$STATE/$ID.control-parked" tmp mark=''
-  if [ "$1" = stopped ]; then
+  if [ "$1" = stopped ] || [ "$1" = unconfirmed ]; then
     [ "${FM_CONTROL_PARK_HOLD:-}" != estate ] || mark=' hold=estate'
   else
     case " $(cat -- "$park" 2>/dev/null) " in *' hold=estate '*) mark=' hold=estate' ;; esac
@@ -876,6 +882,12 @@ record_control_park() {  # <outcome>
   fi
   rm -f "$tmp"
   return 1
+}
+
+record_unconfirmed_hold_exit() {
+  [ "${FM_CONTROL_PARK_HOLD:-}" = estate ] || return 0
+  record_control_park unconfirmed \
+    || echo "fm-control: warning: $ID's unconfirmed exit under the stop hold could not be recorded; its task record may be cleared after the hold ends" >&2
 }
 
 # --discard-composer: delete text the composer read proved pending, one clear
@@ -984,8 +996,14 @@ do_exit() {
           return 0
           ;;
         alive) interrupt_result="delivered verified=agent-alive cancel=$cancel" ;;
-        missing) die "task $ID's recorded endpoint disappeared after interrupt delivery, so exit cannot prove whether the agent stopped" ;;
-        *) die "task $ID's endpoint reads '$state' after interrupt delivery rather than a positively classified state; exit cannot prove whether the agent stopped" ;;
+        missing)
+          record_unconfirmed_hold_exit
+          die "task $ID's recorded endpoint disappeared after interrupt delivery, so exit cannot prove whether the agent stopped"
+          ;;
+        *)
+          record_unconfirmed_hold_exit
+          die "task $ID's endpoint reads '$state' after interrupt delivery rather than a positively classified state; exit cannot prove whether the agent stopped"
+          ;;
       esac
       ;;
   esac
@@ -1027,6 +1045,7 @@ do_exit() {
   # interacting with the typed submit verification. A Ctrl-C over leftover
   # composer text only clears it, so Ctrl-U clears the composer first and one
   # more Ctrl-C follows if the agent is still alive.
+  record_unconfirmed_hold_exit
   case "$cmd" in
     C-c)
       fm_backend_send_key "$BACKEND" "$T" C-u "$LABEL" \
@@ -1151,6 +1170,7 @@ relaunch_rollback() {
           if [ -n "$RELAUNCH_BRIEF" ] && [ -f "$BRIEF_PRIOR" ]; then
             cp -p "$BRIEF_PRIOR" "$RELAUNCH_BRIEF" 2>/dev/null || true
           fi
+          fm_relaunch_place_clear "$STATE" "$ID"
           journal_write "failed:$RELAUNCH_PHASE" "rollback=instructions-restored-agent-alive" || true
           echo "error: relaunch of $ID failed while stopping the old agent, which is still running; its original instructions were restored" >&2
           ;;
@@ -1542,7 +1562,15 @@ do_relaunch() {
   journal_write noted "${CHECKPOINT_LINES[@]}" "$note_line"
 
   journal_write stopping "${CHECKPOINT_LINES[@]}" "$note_line"
+  # Written before the stop, so a relaunch killed after it still keeps the place.
+  if [ "$KIND" != secondmate ] && [ "$(agent_state)" = alive ]; then
+    fm_relaunch_place_write "$STATE" "$ID" "$PRIOR_RECORDED_HARNESS" \
+      || die "could not record the place $ID keeps while it is relaunched"
+  fi
   exit_result=$(do_exit)
+  if [ "$KIND" != secondmate ] && [ "$exit_result" = stopped ]; then
+    fm_relaunch_place_write "$STATE" "$ID" "$PRIOR_RECORDED_HARNESS" || true
+  fi
   journal_write exited "${CHECKPOINT_LINES[@]}" "$note_line" "exit_result=$exit_result"
 
   # The launch owner (fm-spawn --relaunch) clears the previous incarnation's
@@ -1608,6 +1636,7 @@ do_relaunch() {
     die "the replacement agent for $ID did not come up within ${LAUNCH_WAIT}s (endpoint reads '$state')"
   }
   RELAUNCH_AGENT_CONFIRMED=1
+  fm_relaunch_place_clear "$STATE" "$ID"
 
   journal_write complete "${CHECKPOINT_LINES[@]}" "$note_line" "exit_result=$exit_result"
   RELAUNCH_ACTIVE=0
@@ -1635,6 +1664,7 @@ case "$VERB" in
     ;;
   exit)
     result=$(do_exit)
+    fm_relaunch_place_clear "$STATE" "$ID"
     record_control_park "$result" \
       || echo "fm-control: warning: $ID stopped, but its park record could not be written; the watcher may still alarm on its idle endpoint" >&2
     echo "$result $ID harness=$HARNESS backend=$BACKEND endpoint=$T worktree=$WT"

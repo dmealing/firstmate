@@ -36,9 +36,10 @@ A home whose id [belongs to another home](quarterdeck.md#one-home-per-id) publis
 
 `Approve` allows that prompt once and never "always".
 Any other answer refuses it, and the words are passed to the session.
-A question form whose every question takes one pick gets one card per question on the page, each with that question's options; a single question keeps the one key above, and each question of a several-question form gets `fm-permission:<home-id>:<prompt-id>:<n>`, counting from 1.
-The form is answered once, when every question has its answer.
-A question that allows several picks, or an approval of a plan, says to answer it in the session.
+An `AskUserQuestion` form gets one card per question on the page, each with that question's options; a single question keeps the one key above, and each question of a several-question form gets `fm-permission:<home-id>:<prompt-id>:<n>`, counting from 1.
+A question that allows several picks is published with `--several` when the installed page command declares that flag, and its answer is read from the card's structured picks rather than split on commas, ignoring an empty, unknown, duplicate, or malformed pick list.
+The form is answered once, when every question has a valid answer.
+When the installed page command lacks `--several`, a form containing a several-pick question falls back to one text-only card saying to answer it in the session; an approval of a plan (`ExitPlanMode`) always does the same.
 
 The answer is given to the hook process holding exactly that prompt, and Claude Code applies it to that prompt only.
 Nothing types into the session, so an answer cannot reach a different prompt.
@@ -50,7 +51,7 @@ The hook prints its decision first and then closes the item, and each page comma
 When the page does not take the close, the record stays, marked settled, no longer listed or answerable, and the next `bin/fm-permission.sh sweep` retries it.
 Only the page command's declared flags are passed, so the older `attention-axi` shows the item without the context fields.
 
-With the page off, a waiting prompt stays on the session's screen and `bin/fm-permission.sh` still answers a permission prompt or a single question.
+With the page off, a waiting prompt stays on the session's screen and `bin/fm-permission.sh` still answers a permission prompt or a single one-pick question.
 
 ## Records
 

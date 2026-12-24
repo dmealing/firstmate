@@ -931,6 +931,87 @@ test_relaunch_of_a_parked_lane_takes_a_place() {
   pass "a relaunch of a parked lane is refused when live lanes fill the capacity and admitted when there is room"
 }
 
+# A lane whose agent a relaunch stopped keeps its place while its record is valid
+# (bin/fm-project-capacity-lib.sh "Relaunch place"). Each other record - expired,
+# future-dated, malformed, or from a harness that held no place - counts as none.
+test_a_kept_relaunch_place_is_counted_and_bounded() {
+  local case_dir home out rc now record n=0
+  now=$(date +%s)
+  case_dir=$(make_case kept-place task-c)
+  home="$case_dir/home"
+  declare_capacity "$home" "project 1" "harness/codex 1"
+  write_parked "$case_dir" "$home" down-a
+  printf 'stopped_at=%s\nharness=codex\n' "$((now - 3000))" > "$home/state/down-a.relaunch-place"
+  rc=0
+  out=$(spawn_ship "$case_dir" task-c "$case_dir/unused") || rc=$?
+  expect_code "$DEFER_EXIT" "$rc" "a new start took a kept place: $out"
+  assert_contains "$out" "(down-a)" "the lane that keeps its place was not named"
+  declare_capacity "$home" "harness/codex 1"
+  rc=0
+  out=$(spawn_ship "$case_dir" task-c "$case_dir/unused") || rc=$?
+  expect_code "$DEFER_EXIT" "$rc" "a new start took a kept worker tool place: $out"
+
+  # The replacement's record may already name another harness. The lane still
+  # keeps the place its old agent held.
+  declare_capacity "$home" "project 1"
+  sed -i.bak 's/^harness=.*/harness=agy/' "$home/state/down-a.meta" && rm -f "$home/state/down-a.meta.bak"
+  rc=0
+  out=$(spawn_ship "$case_dir" task-c "$case_dir/unused") || rc=$?
+  expect_code "$DEFER_EXIT" "$rc" "a lane republished on an exempt harness lost its kept place: $out"
+  sed -i.bak 's/^harness=.*/harness=codex/' "$home/state/down-a.meta" && rm -f "$home/state/down-a.meta.bak"
+
+  write_live "$home" live-b "$case_dir/project"
+  for record in "stopped_at=$((now - 3700))|harness=codex" "stopped_at=$((now + 3600))|harness=codex" \
+    "stopped_at=soon|harness=codex" "stopped_at=$now|" "stopped_at=$((now - 60))|harness=agy"; do
+    n=$((n + 1))
+    printf '%s\n' "${record%%|*}" "${record#*|}" > "$home/state/down-a.relaunch-place"
+    rc=0
+    out=$(run_spawn "$case_dir" "$home" "" down-a --relaunch) || rc=$?
+    expect_code "$DEFER_EXIT" "$rc" "record $n ($record) admitted a parked lane's relaunch: $out"
+    rc=0
+    out=$(spawn_ship "$case_dir" task-c "$case_dir/unused") || rc=$?
+    expect_code "$DEFER_EXIT" "$rc" "the live lane stopped holding its place: $out"
+    assert_contains "$out" "(live-b)" "record $n ($record) counted a parked lane"
+  done
+  pass "a kept relaunch place is counted against a new start, and an invalid record keeps nothing"
+}
+
+# A replacement that starts late leaves its record behind. The live lane is then
+# counted by the harness it now runs on, and by that alone.
+test_a_late_replacement_is_counted_once_by_its_current_harness() {
+  local case_dir home out rc=0
+  case_dir=$(make_case late-tool task-c task-d)
+  home="$case_dir/home"
+  write_live "$home" late-a "$case_dir/project" "harness=claude"
+  printf 'stopped_at=%s\nharness=codex\n' "$(date +%s)" > "$home/state/late-a.relaunch-place"
+  declare_capacity "$home" "harness/claude 1"
+  out=$(run_spawn "$case_dir" "$home" "$case_dir/unused" task-c "$case_dir/project" \
+    --harness claude --mode no-mistakes --yolo off) || rc=$?
+  expect_code "$DEFER_EXIT" "$rc" "a live replacement held no place on its own tool: $out"
+  assert_contains "$out" "(late-a)" "the live replacement was not named"
+  declare_capacity "$home" "harness/codex 1"
+  rc=0
+  out=$(spawn_ship "$case_dir" task-d) || rc=$?
+  expect_code 0 "$rc" "a live replacement also held a place on its old tool: $out"
+  pass "a late replacement on another tool is counted once"
+}
+
+test_a_late_exempt_replacement_holds_no_project_place() {
+  local case_dir home out rc=0
+  case_dir=$(make_case late-exempt task-c task-d)
+  home="$case_dir/home"
+  declare_capacity "$home" "project 1"
+  write_live "$home" late-a "$case_dir/project" "harness=agy" "window=unreadable-late:fm-late-a"
+  printf 'stopped_at=%s\nharness=codex\n' "$(date +%s)" > "$home/state/late-a.relaunch-place"
+  out=$(spawn_ship "$case_dir" task-c "$case_dir/unused") || rc=$?
+  expect_code "$DEFER_EXIT" "$rc" "a lane whose liveness is unknown lost its kept place: $out"
+  printf 'window=firstmate:fm-late-a\n' >> "$home/state/late-a.meta"
+  rc=0
+  out=$(spawn_ship "$case_dir" task-d) || rc=$?
+  expect_code 0 "$rc" "a live exempt replacement held a project place: $out"
+  pass "a late replacement on an exempt tool holds no project place"
+}
+
 # Only bin/fm-control.sh's own relaunch of a lane that was alive skips the
 # count. The same variable from any other caller is ignored, so a parked lane
 # cannot claim a place it does not hold.
@@ -1320,6 +1401,9 @@ test_no_tmux_server_reads_parked
 test_recorded_socket_lane_is_judged_on_its_own_server
 test_spawn_records_only_a_non_default_socket
 test_relaunch_of_a_parked_lane_takes_a_place
+test_a_kept_relaunch_place_is_counted_and_bounded
+test_a_late_replacement_is_counted_once_by_its_current_harness
+test_a_late_exempt_replacement_holds_no_project_place
 test_place_held_claim_from_a_direct_relaunch_is_ignored
 test_lane_capacity_gate_is_opt_in
 test_lane_capacity_gate_defers_without_leaving_anything_behind
