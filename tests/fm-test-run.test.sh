@@ -367,6 +367,106 @@ tests/fm-permission.test.sh" ] || fail "--touched selected: $listed"
   pass "touched runs the exact scripts a bin file maps to, and names one that maps to no test"
 }
 
+# Prints each default-on live test under <tests-dir> that needs a tool the GitHub
+# jobs do not install, so GitHub skips it. The real-Herdr job has Herdr but not
+# Pi; the other jobs are the reverse. Only the tools a gate names are seen, not
+# one a test looks for later.
+live_tests_github_skips() {  # <tests-dir>
+  local file name herdr_family gate tool present
+  herdr_family=$("$RUNNER" --list --family real-herdr-gated)
+  for file in "$1"/*.test.sh; do
+    name=$(basename "$file")
+    # shellcheck disable=SC2016 # A gate line is compared as text.
+    case "$herdr_family" in
+      *"tests/$name"*) present=' herdr ' ;;
+      *) present=' pi "${FM_PI_BIN:-pi}" ' ;;
+    esac
+    present="$present jq node tmux git python3 curl perl shasum "
+    while read -r gate; do
+      set -f
+      for tool in $gate; do
+        case "$present" in
+          *" $tool "*) ;;
+          *) printf '%s\n' "${name%.test.sh}"; break ;;
+        esac
+      done
+      set +f
+    done < <(sed -nE 's/^[[:space:]]*fm_live_gate default-on [A-Z0-9_,]+//p' "$file")
+  done | LC_ALL=C sort -u
+}
+
+test_touched_selects_the_live_tests_github_skips() {
+  local tmp repo rows path want got script known
+  tmp=$(mktemp -d "${TMPDIR:-/tmp}/fm-test-run-touched-live.XXXXXX")
+  repo="$tmp/repo"
+  # <changed path> <every live test GitHub skips that it must select>
+  rows='bin/backends/herdr.sh fm-backend-herdr-agent-exit-shell-e2e fm-herdr-claude-state-mod-live-e2e fm-herdr-pi-stale-registration-live-e2e fm-herdr-projected-cd-live-e2e fm-herdr-version-floor-live-e2e
+bin/fm-herdr-lab.sh fm-backend-herdr-agent-exit-shell-e2e fm-herdr-claude-state-mod-live-e2e fm-herdr-pi-stale-registration-live-e2e fm-herdr-projected-cd-live-e2e fm-herdr-version-floor-live-e2e
+bin/fm-agent-process-lib.sh fm-backend-herdr-agent-exit-shell-e2e fm-herdr-pi-stale-registration-live-e2e
+bin/fm-backend.sh fm-herdr-pi-stale-registration-live-e2e
+bin/fm-spawn.sh fm-herdr-projected-cd-live-e2e
+.claude/mods/firstmate-herdr-state/hooks/register.ts fm-herdr-claude-state-mod-live-e2e fm-herdr-claude-state-mod-plugin
+tests/herdr-claude-state-mod-fixture.sh fm-herdr-claude-state-mod-live-e2e
+.claude/mods/firstmate-calm/hooks/register.ts fm-calm-claude-mod-plugin
+.agents/skills/firstmate-calm fm-calm-claude-mod-plugin
+.claude/mods/firstmate-usage-line/hooks/register.ts fm-usage-line-mod-plugin
+bin/fm-bearings-board.sh fm-bearings-board-lavish-live-e2e
+tests/fixtures/fm-claude-request-capture.py fm-claude-tool-exclude-live
+tests/fixtures/fm-claude-scripted-model.py fm-permission-prompt-live-e2e
+bin/fm-permission-hook.sh fm-permission-prompt-live-e2e
+bin/fm-permission.sh fm-permission-prompt-live-e2e
+bin/fm-rm-pretool-check.sh fm-permission-prompt-live-e2e
+.opencode/plugins/lib/fm-opencode2.js fm-opencode-primary-live-e2e
+tests/opencode-v2-live-fixture.py fm-opencode-primary-live-e2e
+bin/fm-operational-input.sh fm-opencode-primary-live-e2e
+bin/fm-primary-scope-lib.sh fm-opencode-primary-live-e2e
+bin/fm-gate-refuse-lib.sh fm-opencode-primary-live-e2e
+bin/fm-cd-pretool-check.sh fm-opencode-primary-live-e2e
+bin/fm-arm-pretool-check.sh fm-opencode-primary-live-e2e
+bin/fm-sessionstart-nudge.sh fm-opencode-primary-live-e2e
+bin/fm-turnend-guard.sh fm-opencode-primary-live-e2e
+bin/fm-watch-arm.sh fm-opencode-primary-live-e2e
+bin/fm-herdr-session-cleanup.sh'
+  # These need a tool the machines that validate do not have either.
+  known='fm-backend-hc-liveness-live-e2e fm-codex-hook-layer-live-e2e fm-composer-codex-idle-live-e2e fm-omp-primary-live-e2e'
+
+  live_tests_github_skips "$ROOT/tests" >"$tmp/skipped"
+  while IFS= read -r script; do
+    case " $known $(printf '%s' "$rows" | cut -s -d' ' -f2- | tr '\n' ' ') " in
+      *" $script "*) ;;
+      *) fail "GitHub skips tests/$script.test.sh: map the files it covers in live_tests_for_touched_path and add them here" ;;
+    esac
+  done <"$tmp/skipped"
+
+  mkdir -p "$repo/bin" "$repo/tests"
+  cp "$RUNNER" "$repo/bin/"
+  cp "$ROOT/tests/git-config-helpers.sh" "$repo/tests/"
+  printf 'fm_live_gate default-on FM_NEW_LIVE claude jq\n' >"$repo/tests/fm-new-live-e2e.test.sh"
+  printf 'fm_live_gate default-on FM_TMUX_LIVE tmux jq\n' >"$repo/tests/fm-tmux-live-e2e.test.sh"
+  [ "$(live_tests_github_skips "$repo/tests")" = fm-new-live-e2e ] \
+    || fail "a new live test that GitHub skips was not found"
+
+  while IFS= read -r script; do
+    printf '#!/usr/bin/env bash\n' >"$repo/tests/$script.test.sh"
+  done <"$tmp/skipped"
+  while read -r path want; do
+    mkdir -p "$repo/$(dirname "$path")"
+    : >"$repo/$path"
+  done <<<"$rows"
+  git -C "$repo" init -q
+  git -C "$repo" add -Af
+  git -C "$repo" -c user.name=test -c user.email=test@example.invalid commit -qm base
+  while read -r path want; do
+    printf '\n' >>"$repo/$path"
+    got=$(cd "$repo" && bin/fm-test-run.sh --list --touched --base HEAD 2>/dev/null \
+      | sed -n 's|^tests/\(.*\)\.test\.sh$|\1|p' | LC_ALL=C sort | tr '\n' ' ')
+    [ "${got% }" = "$want" ] || fail "$path selected '${got% }', expected '$want'"
+    : >"$repo/$path"
+  done <<<"$rows"
+  rm -rf "$tmp"
+  pass "touched selects each live test GitHub skips for the files it covers only"
+}
+
 test_shell_line_ending_policy_selects_runner_contract() {
   local tmp repo listed
   tmp=$(mktemp -d "${TMPDIR:-/tmp}/fm-test-run-attributes.XXXXXX")
@@ -1189,6 +1289,7 @@ test_task_marker_refuses_the_primary_checkout
 test_changed_runner_surfaces_select_their_family
 test_touched_selects_only_the_changed_scripts_and_their_named_subjects
 test_touched_uses_exact_mappings_and_names_unmapped_bin_files
+test_touched_selects_the_live_tests_github_skips
 test_shell_line_ending_policy_selects_runner_contract
 test_changed_remote_inheritance_selects_generation_contract
 test_changed_dependency_selection_and_unmapped_failure
