@@ -47,10 +47,13 @@
 #     (fm_lease_rekey_holder), so they stay live. The one residual is a
 #     recorded pid recycled onto the next session-lock holder itself; the
 #     host that owns a branch conversation releases that actor's leases when
-#     it activates a new one (the Pi branch extension's
-#     generation-activation cleanup; the supervision host also releases them
-#     after every engine turn), which also recovers a lease held by the live
-#     session but an abandoned branch conversation.
+#     it activates a new one and after every branch turn (the Pi branch
+#     extension and the supervision host both do so), and main's leases are
+#     released on allowed turn ends by bin/fm-turnend-guard.sh, on Claude
+#     StopFailure by bin/fm-claude-stop-autoarm.sh, and by the Codex, Cursor,
+#     and Agy Stop-park scripts (fm_lease_release_main_if_owned; OpenCode
+#     healthy turns and Pi follow-up turns after a blocked stop do not invoke
+#     fm-turnend-guard.sh and are not covered).
 #
 # THREAT MODEL (deliberate, captain-decided): these guards are
 # CONFUSED-AGENT-GRADE, the same grade bin/fm-gate-refuse-lib.sh documents
@@ -240,6 +243,32 @@ fm_lease_live() {
   kill -0 "$FM_LEASE_PID" 2>/dev/null || return 1
   case "$lock_pid" in ''|0|1|*[!0-9]*) return 1 ;; esac
   [ "$FM_LEASE_PID" = "$lock_pid" ]
+}
+
+# fm_lease_release_main_if_owned <state>: drop main's per-task leases when this
+# process belongs to the live session that owns <state>/.lock. Called by
+# bin/fm-turnend-guard.sh on allowed turn ends, bin/fm-claude-stop-autoarm.sh
+# on StopFailure, and the Codex, Cursor, and Agy Stop-park scripts, so a lease
+# those finished turns left behind never stalls later decisions, while an
+# active turn's or foreign session's lease is untouched. No-op, without waiting
+# on the lease-command lock, when main holds no lease.
+fm_lease_release_main_if_owned() {
+  local state=$1 STATE=$1 f any=0
+  for f in "$state"/.lease-*; do
+    case "$f" in *.lock) continue ;; esac
+    fm_lease_read "${f##*/.lease-}" && [ "$FM_LEASE_ACTOR" = main ] || continue
+    any=1
+    break
+  done
+  [ "$any" -eq 1 ] || return 0
+  if ! command -v fm_session_lock_owned_by_self >/dev/null 2>&1; then
+    # Kept an analysis boundary for the same reason as fm-wake-lib.sh above.
+    # shellcheck source=/dev/null
+    . "$FM_LEASE_LIB_DIR/fm-session-lock-lib.sh"
+  fi
+  fm_session_lock_owned_by_self "$state" || return 0
+  FM_STATE_OVERRIDE="$state" FM_SUPERVISION_ACTOR=main \
+    "$FM_LEASE_LIB_DIR/fm-lease.sh" release-actor --actor main >/dev/null 2>&1 || true
 }
 
 # fm_lease_rekey_holder <old-pid> <new-pid>: rewrite every lease recorded

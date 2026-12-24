@@ -298,11 +298,21 @@ if [ "$MODE" = --guard ]; then
     # recorded no fallback latch; an observation bound, not a measured
     # hook-start to claim-publication latency.
     for _ in $(seq 50); do
-      park_alive && exit 0
+      if park_alive; then
+        # shellcheck source=bin/fm-lease-lib.sh
+        . "$SCRIPT_DIR/fm-lease-lib.sh"
+        fm_lease_release_main_if_owned "$STATE"
+        exit 0
+      fi
       # A confirmed wake owns the immediate handoff to the next model turn.
       if jq -e --arg session "$SESSION" --argjson now "$(date +%s)" \
         '.session == $session and .outcome == "delivered" and ($now - .at) < 5' \
-        "$RECORD" >/dev/null 2>&1; then exit 0; fi
+        "$RECORD" >/dev/null 2>&1; then
+        # shellcheck source=bin/fm-lease-lib.sh
+        . "$SCRIPT_DIR/fm-lease-lib.sh"
+        fm_lease_release_main_if_owned "$STATE"
+        exit 0
+      fi
       sleep 0.2
     done
     fallback

@@ -67,7 +67,11 @@
 # Settings: FM_DISPATCHER_SLOTS (default 4) decisions at once on this machine,
 # counted in FM_DISPATCHER_SLOT_DIR (default: this user's runtime directory);
 # FM_DECISION_TIMEOUT seconds per conversation (default 1200);
-# FM_DECISION_MAX_TURNS model calls per conversation (default 12).
+# FM_DECISION_MAX_TURNS model calls per conversation (default 12);
+# FM_DECISION_LEASE_BACKOFF_BASE (default 20) and FM_DECISION_LEASE_BACKOFF_MAX
+# (default 300) seconds for bounded exponential backoff after a refused task
+# lease claim (recorded in events/<id>/lease-refused and cleared by the
+# dispatcher as soon as the lease is free).
 #
 # Exit: 0 the event is finished, 75 not started because a slot or the lease was
 # taken, 1 anything else; the dispatcher starts it again.
@@ -375,8 +379,58 @@ usable() {
   return 1
 }
 
+# Record a refused task lease claim with its holder, pid, since, age, and
+# consecutive refusal count, then back off exponentially up to the cap - only
+# when a live lease was actually read. Any other claim failure keeps the plain
+# 20s retry without writing lease-refused so the dispatcher never clears its
+# not-before early or resets the count.
+lease_refused() {  # <claim-error>
+  local err=$1 now info='' holder='' pid='' since=0 liveness='' age=0 prev=0 count delay base max step=1
+  now=$(date +%s)
+  if ! info=$("$SCRIPT_DIR/fm-lease.sh" check "$TASK" 2>/dev/null); then
+    printf '%s\tfm-decision: event %s (%s) lease claim failed (no live lease): %s\n' "$now" "$ID" "$TASK" "$err" >&2
+    later 20
+  fi
+  read -r holder pid since liveness <<< "$info"
+  if [ "$liveness" != live ]; then
+    printf '%s\tfm-decision: event %s (%s) lease claim failed (lease %s): %s\n' "$now" "$ID" "$TASK" "${liveness:-unreadable}" "$err" >&2
+    later 20
+  fi
+  case "$since" in ''|*[!0-9]*) since=0 ;; esac
+  if [ "$since" -gt 0 ]; then
+    age=$(( now - 10#$since ))
+    [ "$age" -ge 0 ] || age=0
+  fi
+  if [ -f "$DIR/lease-refused" ]; then
+    prev=$(jq -r '.count // 0' "$DIR/lease-refused" 2>/dev/null || echo 0)
+    case "$prev" in ''|*[!0-9]*) prev=0 ;; esac
+  fi
+  count=$((prev + 1))
+  base=${FM_DECISION_LEASE_BACKOFF_BASE:-20}
+  max=${FM_DECISION_LEASE_BACKOFF_MAX:-300}
+  case "$base" in ''|*[!0-9]*|0) base=20 ;; esac
+  case "$max" in ''|*[!0-9]*|0) max=300 ;; esac
+  delay=$base
+  while [ "$step" -lt "$count" ] && [ "$delay" -lt "$max" ]; do
+    delay=$((delay * 2))
+    step=$((step + 1))
+  done
+  [ "$delay" -le "$max" ] || delay=$max
+  if jq -cn --argjson at "$now" --arg task "$TASK" --arg holder "$holder" --arg pid "$pid" \
+    --argjson since "$since" --argjson age "$age" --argjson count "$count" --arg error "$err" \
+    '{at: $at, task: $task, holder: $holder, pid: $pid, since: $since, age: $age, count: $count, error: $error}' \
+    > "$DIR/lease-refused.tmp.$$"; then
+    mv -f "$DIR/lease-refused.tmp.$$" "$DIR/lease-refused" || rm -f "$DIR/lease-refused.tmp.$$"
+  else
+    rm -f "$DIR/lease-refused.tmp.$$"
+  fi
+  printf '%s\tfm-decision: event %s (%s) lease claim refused: holder=%s pid=%s since=%s age=%ss count=%s next=%ss (%s)\n' \
+    "$now" "$ID" "$TASK" "$holder" "$pid" "$since" "$age" "$count" "$delay" "$liveness" >&2
+  later "$delay"
+}
+
 decide() {
-  local rc session model
+  local rc session model claim_err
   fm_dispatch_journal_try "$DIR" || exit 1
   ATTEMPT=$(cat "$DIR/attempts" 2>/dev/null) || ATTEMPT=0
   case "$ATTEMPT" in ''|*[!0-9]*) ATTEMPT=0 ;; esac
@@ -402,7 +456,10 @@ decide() {
   fi
   take_slot || later 5
   if [ "$TASK" != - ]; then
-    "$SCRIPT_DIR/fm-lease.sh" claim "$TASK" >/dev/null 2>&1 || later 20
+    if ! claim_err=$("$SCRIPT_DIR/fm-lease.sh" claim "$TASK" 2>&1 >/dev/null); then
+      lease_refused "$claim_err"
+    fi
+    rm -f "$DIR/lease-refused"
     LEASED=1
   fi
   ATTEMPT=$((ATTEMPT + 1))

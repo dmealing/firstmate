@@ -297,6 +297,10 @@ else
   [ "$?" -ne 2 ] || emit_followup turn-end-guard "$TURN_WAIT_MISS"
 fi
 
+# shellcheck source=bin/fm-lease-lib.sh
+. "$SCRIPT_DIR/fm-lease-lib.sh"
+fm_lease_release_main_if_owned "$STATE"
+
 # Away mode owns the watcher and its own triage; never park and never wake.
 [ -e "$STATE/.afk" ] && exit 0
 

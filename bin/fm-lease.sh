@@ -23,8 +23,8 @@
 #       nothing (exit 1) when the task is unleased.
 #   fm-lease.sh release-actor --actor main|branch|decision
 #       Drop every lease the named actor holds; the Pi branch extension runs
-#       this at generation activation so a replaced branch conversation's
-#       leases never outlive it.
+#       this at generation activation and after every branch turn, and
+#       fm_lease_release_main_if_owned runs it for main at turn end.
 #   fm-lease.sh sweep
 #       Remove every provably stale lease in this home. Run at session start
 #       (a lease held by a dead actor is cleared at session start); safe to
@@ -114,7 +114,16 @@ case "$CMD" in
     fi
     LEASE=$(fm_lease_path "$TASK")
     if fm_lease_live "$TASK" && ! fm_lease_mine "$ACTOR"; then
-      echo "error: claim refused - task '$TASK' is leased to the $FM_LEASE_ACTOR supervision actor (state/.lease-$TASK)" >&2
+      LEASE_AGE=unknown
+      case "${FM_LEASE_EPOCH:-}" in
+        ''|*[!0-9]*) ;;
+        *)
+          LEASE_AGE=$(( $(date +%s) - 10#$FM_LEASE_EPOCH ))
+          [ "$LEASE_AGE" -ge 0 ] || LEASE_AGE=0
+          LEASE_AGE="${LEASE_AGE}s"
+          ;;
+      esac
+      echo "error: claim refused - task '$TASK' is leased to the $FM_LEASE_ACTOR supervision actor (pid ${FM_LEASE_PID:-?}, since ${FM_LEASE_EPOCH:-?}, age $LEASE_AGE; state/.lease-$TASK)" >&2
       exit "$FM_LEASE_REFUSE_EXIT"
     fi
     # The lease outlives this CLI call, so its liveness pid must be the
@@ -166,7 +175,16 @@ case "$CMD" in
       # Lost the create race to the sibling actor; re-check who won.
       rm -f -- "$TMP"
       if fm_lease_live "$TASK" && ! fm_lease_mine "$ACTOR"; then
-        echo "error: claim refused - task '$TASK' was just leased to the $FM_LEASE_ACTOR supervision actor" >&2
+        LEASE_AGE=unknown
+        case "${FM_LEASE_EPOCH:-}" in
+          ''|*[!0-9]*) ;;
+          *)
+            LEASE_AGE=$(( $(date +%s) - 10#$FM_LEASE_EPOCH ))
+            [ "$LEASE_AGE" -ge 0 ] || LEASE_AGE=0
+            LEASE_AGE="${LEASE_AGE}s"
+            ;;
+        esac
+        echo "error: claim refused - task '$TASK' was just leased to the $FM_LEASE_ACTOR supervision actor (pid ${FM_LEASE_PID:-?}, since ${FM_LEASE_EPOCH:-?}, age $LEASE_AGE; state/.lease-$TASK)" >&2
         exit "$FM_LEASE_REFUSE_EXIT"
       fi
       TMP=$(mktemp "$STATE/.fm-lease-tmp.XXXXXX")
