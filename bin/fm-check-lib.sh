@@ -4,14 +4,18 @@ FM_CUSTOM_CHECK_HASH=
 FM_CUSTOM_CHECK_SNAPSHOT=
 
 fm_custom_check_sha256() {
-  local file=$1
-  if command -v shasum >/dev/null 2>&1; then
-    shasum -a 256 "$file" 2>/dev/null | awk '{print $1}'
-  elif command -v sha256sum >/dev/null 2>&1; then
-    sha256sum "$file" 2>/dev/null | awk '{print $1}'
+  local file=$1 line hash
+  if command -v sha256sum >/dev/null 2>&1; then
+    line=$(sha256sum "$file" 2>/dev/null) || return 1
+  elif command -v shasum >/dev/null 2>&1; then
+    line=$(shasum -a 256 "$file" 2>/dev/null) || return 1
   else
     return 1
   fi
+  IFS=' ' read -r hash _ <<< "$line"
+  hash=${hash#\\}
+  [ -n "$hash" ] || return 1
+  printf '%s\n' "$hash"
 }
 
 fm_custom_check_trust_read() {
