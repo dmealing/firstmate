@@ -117,7 +117,17 @@ Configure `commands.test` in its no-mistakes config to run only the existing tes
 Never point `commands.test` at the full suite or a test family: CI owns broad deterministic regression coverage, and a suite walk was measured at 32.7 against 3.6 minutes per validation.
 The command must finish inside the gate's time limit, leave nothing running, and fail when any touched test fails.
 `test.instructions` then reach an agent only after that command fails, so keep them to repairing the failure and to safety bounds.
-In this repository the command is `bin/fm-test-run.sh --touched`, whose header owns the selection.
+
+This repository is the exception to running touched tests there, because GitHub runs its complete suite on every pull request:
+
+- The worker runs the narrow tests for the change once, before validation; `bin/fm-test-run.sh --touched` selects them.
+- Validation runs no behavior test: `commands.test` is `bin/fm-test-run.sh --check-coverage`, which proves that every test script belongs to a GitHub job.
+  The one exception is `tests/fm-pi-primary-types.test.sh`, the type check script that lint runs, which on Linux also runs the read guard's SDK regression, although GitHub runs it too.
+- A live guard skips itself on GitHub when its vendor tool is absent there, so for a change that touches one, the worker's run is the only run.
+- Every GitHub check must be green to merge, and no agent waives a red or missing check on its own.
+  The attended flags in `bin/fm-pr-merge.sh` are used only on the captain's own explicit word.
+- After a GitHub failure, rerun only the failed jobs on the unchanged commit (`gh run rerun <id> --failed`) when it is a known random failure; otherwise fix it and push.
+  A repair push is a new commit and gets the complete suite again.
 
 ## Repo style rules
 
