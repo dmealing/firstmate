@@ -29,10 +29,10 @@
 # to the Plan write and keeps from tasks-axi, never marking a task as asked for
 # unless the caller said so. work-axi add --help owns when the Plan takes a new
 # task straight in or waits as an idea. Without --asked, --unsorted files an
-# idea the Plan does not take, and so does --new-epic under an initiative that
-# nothing approves; both are refused before the backlog row, so a refused add
-# leaves no row to finish. --epic needs no --asked, and a task the Plan already
-# holds is moved or annotated instead.
+# idea the Plan does not take, and so do --epic and --new-epic under a parent
+# that is closed or that the Plan does not count as approved; each is refused
+# before the backlog row, so a refused add leaves no row to finish. A task the
+# Plan already holds is moved or annotated instead.
 #
 # `show` (including `view`) and `list` decode stored captain-hold reasons
 # through bin/fm-hold-reason-lib.sh, which owns the field-only decoding contract.
@@ -471,12 +471,23 @@ if [ "$PARENT_FLAGS" = 0 ]; then
   fail "a new task names its epic: $THREE_CHOICES"
 fi
 
+# 1 when the Plan item in FM_PLAN_JSON is closed or its approval is not one of
+# <basis>, so the Plan would take a new task under it only as an idea.
+plan_parent_approves() {  # <basis>...
+  jq -e '.item | .closed_as == null and (.approval_basis | IN($ARGS.positional[]))' \
+    --args "$@" <<<"$FM_PLAN_JSON" >/dev/null
+}
+
 # Check the parent before writing. A Plan that cannot be read does not block the
 # row; the write below then fails and prints how to finish.
+files_idea=0
 if [ -n "$EPIC" ]; then
   plan_rc=0
   fm_plan_epic_of "$EPIC" || plan_rc=$?
   [ "$plan_rc" != 1 ] || fail "--epic $EPIC names no epic (nor a task in one); $THREE_CHOICES"
+  if [ "$plan_rc" = 0 ] && fm_plan_show "$FM_PLAN_EPIC"; then
+    plan_parent_approves earlier asked captain parent || files_idea=1
+  fi
   place=(--parent "${FM_PLAN_EPIC:-$EPIC}")
 elif [ -n "$NEW_EPIC" ]; then
   plan_rc=0
@@ -484,24 +495,24 @@ elif [ -n "$NEW_EPIC" ]; then
   if [ "$plan_rc" = 1 ] || { [ "$plan_rc" = 0 ] && [ "$(jq -r .item.level <<<"$FM_PLAN_JSON")" != initiative ]; }; then
     fail "--initiative $INITIATIVE is not an initiative; $THREE_CHOICES"
   fi
-  initiative_unapproved=0
-  [ "$plan_rc" != 0 ] || [ -n "$(jq -r '.item.approval_basis // empty' <<<"$FM_PLAN_JSON")" ] || initiative_unapproved=1
+  [ "$plan_rc" != 0 ] || plan_parent_approves asked captain || files_idea=1
   place=(--new-epic "$NEW_EPIC" --initiative "$INITIATIVE")
 else
+  files_idea=1
   place=(--unsorted "$UNSORTED")
 fi
 
 # A key the Plan already holds is moved or annotated by the Plan write itself,
 # so the idea rule does not reach it, and a Plan that cannot be read does not
 # block the row.
-if [ "${#PLAN_FLAGS[@]}" -eq 0 ] && { [ -n "$UNSORTED" ] || [ "${initiative_unapproved:-0}" = 1 ]; }; then
+if [ "${#PLAN_FLAGS[@]}" -eq 0 ] && [ "$files_idea" = 1 ]; then
   plan_rc=1
   if [ "$MINT" = 0 ]; then
     plan_rc=0
     fm_plan_show "$ID" || plan_rc=$?
   fi
   [ "$plan_rc" != 1 ] ||
-    fail "this files an idea, which the Plan does not take as a new task: place it with --epic <key>, or pass --asked \"<the captain's words, or the card or note id that holds them>\""
+    fail "this files an idea, which the Plan does not take as a new task: place it under an approved, open epic with --epic <key>, or pass --asked \"<the captain's words, or the card or note id that holds them>\""
 fi
 
 out=$(tasks-axi "${ARGS[@]}")

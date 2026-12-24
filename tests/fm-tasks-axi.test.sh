@@ -543,6 +543,12 @@ test_add_names_its_plan_parent() {
       "a task filed without --asked was marked as asked for"
     # What the Plan would not take refuses before the backlog row.
     work-axi add initiative waiting --name Waiting --home t --benefit b --source s --size small --about-tasks 2 >/dev/null
+    work-axi add initiative old --name Old --home t --asked "test fixture" >/dev/null
+    work-axi add initiative shut --name Shut --home t --asked "test fixture" >/dev/null
+    for key in bugfix shut-epic; do
+      work-axi add epic "$key" --parent ini --name "$key" --home t >/dev/null
+      work-axi add task "in-$key" --parent "$key" --name "in $key" --home t >/dev/null
+    done
     before=$(cat "$dir/home/data/backlog.md")
     rc=0
     out=$(wrapper_from_code "$dir" add t9 "no asked" --unsorted "no area fits" 2>&1) || rc=$?
@@ -557,17 +563,32 @@ test_add_names_its_plan_parent() {
       assert_equals 2 "$rc" "must refuse: $refused"
     done
     assert_equals "$before" "$(cat "$dir/home/data/backlog.md")" "a refused add changed the backlog"
-    # An initiative that nothing approves cannot take a task unasked.
+    # A parent the Plan does not count as approved, or a closed one, cannot take
+    # a task unasked, whether it is named itself or through a task in it.
     mkdir -p "$dir/unapproved"
-    # shellcheck disable=SC2016 # the stub expands $1 and $2 when it runs, not here
-    printf '#!/usr/bin/env bash\n[ "$1 $2" != "show ini" ] || { echo %q; exit 0; }\nexec %q "$@"\n' \
-      '{"item":{"level":"initiative","approval_basis":null}}' "$(command -v work-axi)" > "$dir/unapproved/work-axi"
+    cat > "$dir/unapproved/work-axi" <<SH
+#!/usr/bin/env bash
+case "\$1 \$2" in
+  "show old") set_to='.item.approval_basis = "earlier"' ;;
+  "show bugfix") set_to='.item.approval_basis = "bug"' ;;
+  "show shut"|"show shut-epic") set_to='.item.closed_as = "done"' ;;
+  *) exec "$(command -v work-axi)" "\$@" ;;
+esac
+"$(command -v work-axi)" "\$@" | jq "\$set_to"
+SH
     chmod +x "$dir/unapproved/work-axi"
-    rc=0
-    out=$(PATH="$dir/unapproved:$PATH" wrapper_from_code "$dir" add t15 "unapproved" --new-epic Fresh --initiative ini 2>&1) || rc=$?
-    assert_equals 2 "$rc" "--new-epic under an unapproved initiative must refuse without --asked"
-    assert_contains "$out" "--asked" "the unapproved-initiative refusal must name --asked"
+    for place in "--new-epic Fresh --initiative old" "--new-epic Fresh --initiative shut" \
+      "--epic bugfix" "--epic in-bugfix" "--epic shut-epic" "--epic in-shut-epic"; do
+      rc=0
+      # shellcheck disable=SC2086 # Split the place flags into words.
+      out=$(PATH="$dir/unapproved:$PATH" wrapper_from_code "$dir" add t15 "unapproved" $place 2>&1) || rc=$?
+      assert_equals 2 "$rc" "must refuse without --asked: $place"
+      assert_contains "$out" "--asked" "the refusal must name --asked: $place"
+    done
     assert_equals "$before" "$(cat "$dir/home/data/backlog.md")" "a refused add changed the backlog"
+    PATH="$dir/unapproved:$PATH" wrapper_from_code "$dir" add t16 "asked for" --epic bugfix --asked "test fixture" >/dev/null \
+      || fail "--asked under an unapproved epic failed"
+    assert_equals bugfix "$(parent_of t16)" "--asked did not file under the named epic"
     wrapper_from_code "$dir" add auth-refresh "refresh tokens" --kind scout \
       --asked "test fixture" --new-epic "Auth refresh" --initiative ini >/dev/null || fail "new epic named like its task failed"
     assert_equals "Auth refresh" "$(work-axi show auth-refresh --json | jq -r .parent.name)" \

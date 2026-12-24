@@ -1079,6 +1079,7 @@ SH
   rc=$?
   [ "$rc" -eq 1 ] || fail "done: with unrecovered fixes was accepted (exit $rc): $reason"
 
+  # shellcheck disable=SC2016 # the stub expands the variable when it runs, not here
   printf '#!/usr/bin/env bash\necho "${FM_TEST_GH_PRIVATE:-false}"\n' > "$fakebin/gh"
   mkdir -p "$fakebin/down"
   printf '#!/usr/bin/env bash\nexit 1\n' > "$fakebin/down/no-mistakes"
