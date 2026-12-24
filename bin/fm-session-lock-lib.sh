@@ -762,8 +762,12 @@ fm_agy_sandbox_session_pid() {  # <pid>
   printf '%s\n' "$pid"
 }
 
-# Walk the current process ancestry (up to 16 hops) and print this session's
-# contiguous verified-harness ancestry, innermost pid first.
+# Walk the current process ancestry (up to 16 hops) into _FM_ANCESTRY_PIDS
+# (this session's contiguous verified-harness ancestry, innermost pid first) and
+# _FM_ANCESTRY_CLAUDE_PIDS (only those matched with FM_HARNESS_IS_CLAUDE=1).
+# Sets _FM_ANCESTRY_WALKED=1 on success. Never caches across calls: callers
+# that reuse a walk must pass its captured values explicitly and only where no
+# wait or lock acquisition occurred since the walk.
 #
 # The walk climbs freely until the first harness match, because the caller is
 # normally an ordinary shell several levels below its session. After that first
@@ -780,12 +784,6 @@ fm_agy_sandbox_session_pid() {  # <pid>
 # claude), with no non-harness process between them. Which pid in that run is the
 # session cannot be read off the ancestry at all, so the whole contiguous run is
 # reported and the callers below decide what they need from it.
-# Walk the current process ancestry (up to 16 hops) into _FM_ANCESTRY_PIDS
-# (all matched contiguous harness pids, innermost first) and
-# _FM_ANCESTRY_CLAUDE_PIDS (only those matched with FM_HARNESS_IS_CLAUDE=1).
-# Sets _FM_ANCESTRY_WALKED=1 on success. Never caches across calls: callers
-# that reuse a walk must pass its captured values explicitly and only where no
-# wait or lock acquisition occurred since the walk.
 _FM_ANCESTRY_PIDS=
 _FM_ANCESTRY_CLAUDE_PIDS=
 _FM_ANCESTRY_WALKED=0
