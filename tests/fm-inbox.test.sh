@@ -773,3 +773,297 @@ print([r for r in json.load(sys.stdin)["replies"] if r["id"] == "'"$nid_stdin"'"
 assert_equals "--help from stdin" "$reply_stdin_body" "stdin reply with leading dashes is preserved"
 
 pass "reply option parsing refuses unknown flags and handles --help without recording"
+
+# --- optional message headers (about, thread, origin) on note and reply -----
+
+home=$(make_home msg-headers)
+
+# Without header flags, stored files and receipts stay identical to before.
+plain_json=$(run_inbox "$home" note --json "plain without headers") \
+  || fail "plain note without header flags failed"
+plain_id=$(printf '%s' "$plain_json" | json_get id)
+plain_file="$home/state/inbox/$plain_id.note"
+! grep -qE '^(about|thread|origin)=' "$plain_file" \
+  || fail "plain note must not write about/thread/origin headers"
+run_inbox "$home" reply "$plain_id" "plain reply body" >/dev/null \
+  || fail "plain reply without header flags failed"
+! grep -qE '^(about|thread|origin)=' "$home/state/inbox/.replies/$plain_id" \
+  || fail "plain reply must not write about/thread/origin headers"
+
+plain_keys=$(run_inbox "$home" receipts --all-pending --all-replies | python3 -c 'import json,sys
+data = json.load(sys.stdin)
+note = next(n for n in data["pending"] if n["id"] == sys.argv[1])
+reply = next(r for r in data["replies"] if r["id"] == sys.argv[1])
+bad = [k for k in ("about", "thread", "origin") if k in note or k in note["reply"] or k in reply]
+print(",".join(bad))' "$plain_id")
+assert_equals "" "$plain_keys" \
+  "receipts omit about, thread, and origin when absent on note and reply"
+pass "omitting message header flags preserves existing file and receipts shape"
+
+# Each header alone and all three together on note.
+about_id=$(run_inbox "$home" note --about harbor-estate --json "about only" | json_get id)
+thread_id=$(run_inbox "$home" note --thread "New booking screens" --json "thread only" | json_get id)
+origin_id=$(run_inbox "$home" note --origin "1700000000-abc123" --json "origin only" | json_get id)
+all_id=$(printf '%s' "all three from stdin" \
+  | run_inbox "$home" note --about harbor-estate --thread "task=booking/1" \
+      --origin "harbor-estate:1700000000-abc123" --json - | json_get id)
+
+grep -qxF "about=harbor-estate" "$home/state/inbox/$about_id.note" \
+  || fail "note --about writes about= header"
+! grep -qE '^(thread|origin)=' "$home/state/inbox/$about_id.note" \
+  || fail "note --about alone must not write thread or origin"
+grep -qxF "thread=New booking screens" "$home/state/inbox/$thread_id.note" \
+  || fail "note --thread writes thread= header"
+! grep -qE '^(about|origin)=' "$home/state/inbox/$thread_id.note" \
+  || fail "note --thread alone must not write about or origin"
+grep -qxF "origin=1700000000-abc123" "$home/state/inbox/$origin_id.note" \
+  || fail "note --origin writes origin= header"
+! grep -qE '^(about|thread)=' "$home/state/inbox/$origin_id.note" \
+  || fail "note --origin alone must not write about or thread"
+grep -qxF "about=harbor-estate" "$home/state/inbox/$all_id.note" \
+  || fail "all-headers note writes about="
+grep -qxF "thread=task=booking/1" "$home/state/inbox/$all_id.note" \
+  || fail "all-headers note writes thread= with = and /"
+grep -qxF "origin=harbor-estate:1700000000-abc123" "$home/state/inbox/$all_id.note" \
+  || fail "all-headers note writes origin="
+
+# list prints only note bodies, never header lines.
+list_hdr=$(run_inbox "$home" list) || fail "list with headered notes failed"
+assert_contains "$list_hdr" "all three from stdin" "list shows body of headered note"
+case "$list_hdr" in
+  *"about=harbor-estate"*) fail "list must not print header lines" ;;
+esac
+
+# -- escapes body text that starts with a header flag name.
+esc_id=$(run_inbox "$home" note --json -- "--about literal body" | json_get id)
+! grep -q '^about=' "$home/state/inbox/$esc_id.note" \
+  || fail "-- must stop header flag parsing on note"
+
+# Reply does NOT inherit headers from the note it answers, and stores each
+# header alone or all together only when explicitly given.
+run_inbox "$home" reply "$all_id" "no headers on reply" >/dev/null \
+  || fail "plain reply to headered note failed"
+! grep -qE '^(about|thread|origin)=' "$home/state/inbox/.replies/$all_id" \
+  || fail "reply must not inherit headers from its note"
+
+run_inbox "$home" reply --about garden-estate "$about_id" "reply about only" >/dev/null \
+  || fail "reply --about failed"
+run_inbox "$home" reply --thread "reply-thread" "$thread_id" "reply thread only" >/dev/null \
+  || fail "reply --thread failed"
+run_inbox "$home" reply --origin "orig-reply-1" "$origin_id" "reply origin only" >/dev/null \
+  || fail "reply --origin failed"
+printf '%s' "reply with all three" \
+  | run_inbox "$home" reply --about garden-estate --thread "review/2" \
+      --origin "orig-all" --json "$esc_id" - >/dev/null \
+  || fail "reply with all three headers from stdin failed"
+
+# Move all_id to handled/ so receipts checks both pending and handled notes.
+run_inbox "$home" drain --ack "$all_id" >/dev/null || fail "drain --ack of headered note failed"
+
+hdr_check=$(run_inbox "$home" receipts --all-pending --all-handled --all-replies | python3 -c '
+import json, sys
+data = json.load(sys.stdin)
+pending = {n["id"]: n for n in data["pending"]}
+handled = {n["id"]: n for n in data["handled"]}
+replies = {r["id"]: r for r in data["replies"]}
+about_id, thread_id, origin_id, all_id, esc_id = sys.argv[1:6]
+
+def hdrs(obj):
+    return {k: obj[k] for k in ("about", "thread", "origin") if k in obj}
+
+assert hdrs(pending[about_id]) == {"about": "harbor-estate"}, pending[about_id]
+assert hdrs(pending[thread_id]) == {"thread": "New booking screens"}, pending[thread_id]
+assert hdrs(pending[origin_id]) == {"origin": "1700000000-abc123"}, pending[origin_id]
+assert hdrs(handled[all_id]) == {
+    "about": "harbor-estate",
+    "thread": "task=booking/1",
+    "origin": "harbor-estate:1700000000-abc123",
+}, handled[all_id]
+assert hdrs(pending[esc_id]) == {}, pending[esc_id]
+assert pending[esc_id]["body"] == "--about literal body", pending[esc_id]
+
+assert hdrs(handled[all_id]["reply"]) == {}, handled[all_id]["reply"]
+assert hdrs(replies[all_id]) == {}, replies[all_id]
+
+assert hdrs(pending[about_id]["reply"]) == {"about": "garden-estate"}, pending[about_id]["reply"]
+assert hdrs(replies[about_id]) == {"about": "garden-estate"}, replies[about_id]
+
+assert hdrs(pending[thread_id]["reply"]) == {"thread": "reply-thread"}, pending[thread_id]["reply"]
+assert hdrs(replies[thread_id]) == {"thread": "reply-thread"}, replies[thread_id]
+
+assert hdrs(pending[origin_id]["reply"]) == {"origin": "orig-reply-1"}, pending[origin_id]["reply"]
+assert hdrs(replies[origin_id]) == {"origin": "orig-reply-1"}, replies[origin_id]
+
+expected_all_reply = {"about": "garden-estate", "thread": "review/2", "origin": "orig-all"}
+assert hdrs(pending[esc_id]["reply"]) == expected_all_reply, pending[esc_id]["reply"]
+assert hdrs(replies[esc_id]) == expected_all_reply, replies[esc_id]
+print("ok")
+' "$about_id" "$thread_id" "$origin_id" "$all_id" "$esc_id")
+assert_equals "ok" "$hdr_check" \
+  "receipts return exact about/thread/origin fields on pending, handled, and replies without inheritance"
+pass "about, thread, and origin work individually and together on note and reply without inheritance"
+
+# Old records without the new headers (both notes and replies) stay readable.
+home=$(make_home legacy-headers)
+mkdir -p "$home/state/inbox/handled" "$home/state/inbox/.replies"
+old_pending="1700000000-oldpend"
+old_handled="1700000000-oldhand"
+printf 'id=%s\nat=2025-12-01T00:00:00Z\nsource=text\n--\nold pending body\n' \
+  "$old_pending" > "$home/state/inbox/$old_pending.note"
+printf 'id=%s\nat=2025-12-01T00:00:00Z\nsource=text\n--\nold handled body\n' \
+  "$old_handled" > "$home/state/inbox/handled/$old_handled.note"
+printf 'id=%s\nat=2025-12-01T00:01:00Z\nseq=1\n--\nold reply body\n' \
+  "$old_handled" > "$home/state/inbox/.replies/$old_handled"
+old_check=$(run_inbox "$home" receipts --all-pending --all-handled --all-replies | python3 -c '
+import json, sys
+data = json.load(sys.stdin)
+assert len(data["pending"]) == 1 and data["pending"][0]["body"] == "old pending body"
+assert len(data["handled"]) == 1 and data["handled"][0]["body"] == "old handled body"
+assert len(data["replies"]) == 1 and data["replies"][0]["body"] == "old reply body"
+for obj in (data["pending"][0], data["handled"][0], data["handled"][0]["reply"], data["replies"][0]):
+    for k in ("about", "thread", "origin"):
+        assert k not in obj, (k, obj)
+print("ok")
+')
+assert_equals "ok" "$old_check" "legacy notes and replies without new headers stay readable"
+pass "old notes and replies without message headers stay readable"
+
+# Refused header values on note and reply: nothing is written on refusal.
+home=$(make_home invalid-headers)
+ok_128=$(printf 'a%.0s' $(seq 1 128))
+too_long=$(printf 'a%.0s' $(seq 1 129))
+valid_bound=$(run_inbox "$home" note --about "$ok_128" --thread "$ok_128" --origin "$ok_128" --json "at bound") \
+  || fail "128-byte header values should be accepted"
+bound_id=$(printf '%s' "$valid_bound" | json_get id)
+assert_equals "1" "$(count_notes "$home")" "boundary test note created"
+assert_equals "1" "$(count_wakes "$home")" "boundary test wake created"
+
+for flag in --about --thread --origin; do
+  for bad_case in \
+    "empty:" \
+    "blank:   " \
+    "lf:harbor"$'\n'"request_id=forged" \
+    "delim:harbor"$'\n'"--"$'\n'"forged body" \
+    "cr:harbor"$'\r'"forged" \
+    "nel:harbor"$'\xc2\x85'"forged" \
+    "ls:harbor"$'\xe2\x80\xa8'"forged" \
+    "tab:harbor"$'\t'"forged" \
+    "bel:harbor"$'\x07'"forged" \
+    "esc:harbor"$'\x1b'"[31m" \
+    "del:harbor"$'\x7f'"forged" \
+    "c1:harbor"$'\xc2\x9b'"forged" \
+    "long:$too_long"
+  do
+    label=${bad_case%%:*}
+    val=${bad_case#*:}
+
+    set +e
+    note_err=$(run_inbox "$home" note "$flag" "$val" "should not save" 2>&1)
+    note_rc=$?
+    reply_err=$(run_inbox "$home" reply "$flag" "$val" "$bound_id" "should not reply" 2>&1)
+    reply_rc=$?
+    set -e
+    expect_code 1 "$note_rc" "note refuses $flag ($label)"
+    expect_code 1 "$reply_rc" "reply refuses $flag ($label)"
+    assert_contains "$note_err" "invalid $flag value" "note refusal names $flag ($label)"
+    assert_contains "$reply_err" "invalid $flag value" "reply refusal names $flag ($label)"
+  done
+
+  set +e
+  miss_note=$(run_inbox "$home" note "$flag" 2>&1)
+  miss_note_rc=$?
+  miss_reply=$(run_inbox "$home" reply "$flag" 2>&1)
+  miss_reply_rc=$?
+  set -e
+  expect_code 1 "$miss_note_rc" "note refuses missing value for $flag"
+  expect_code 1 "$miss_reply_rc" "reply refuses missing value for $flag"
+  assert_contains "$miss_note" "usage: fm-inbox.sh note" "missing $flag on note prints usage"
+  assert_contains "$miss_reply" "usage: fm-inbox.sh reply" "missing $flag on reply prints usage"
+done
+
+assert_equals "1" "$(count_notes "$home")" "refused header values on note write no extra notes"
+assert_equals "1" "$(count_wakes "$home")" "refused header values on note write no extra wakes"
+assert_absent "$home/state/inbox/.replies/$bound_id" \
+  "refused header values on reply write no reply"
+assert_absent "$home/state/inbox/.replies/.seq" \
+  "refused header values on reply do not advance or create the reply sequence"
+pass "newlines, control characters, empty, and over-long header values are refused before any write"
+
+# Repeated request id with differing or omitted headers keeps the original note.
+home=$(make_home replay-headers)
+r1_first=$(run_inbox "$home" note --request-id hdr-rid-1 \
+  --about harbor-estate --thread booking-screens --origin orig-1 \
+  --json "first body") || fail "first request-id note with headers failed"
+r1_id=$(printf '%s' "$r1_first" | json_get id)
+assert_equals "created" "$(printf '%s' "$r1_first" | json_get outcome)" "first call creates note"
+
+r1_diff=$(run_inbox "$home" note --request-id hdr-rid-1 \
+  --about garden-estate --thread other-thread --origin orig-2 \
+  --json "first body") || fail "replay with differing headers should succeed"
+assert_equals "replay" "$(printf '%s' "$r1_diff" | json_get outcome)" \
+  "repeat with differing headers is a replay"
+assert_equals "$r1_id" "$(printf '%s' "$r1_diff" | json_get id)" \
+  "replay with differing headers returns the original note id"
+
+r1_none=$(run_inbox "$home" note --request-id hdr-rid-1 --json "first body") \
+  || fail "replay without headers should succeed"
+assert_equals "replay" "$(printf '%s' "$r1_none" | json_get outcome)" \
+  "repeat omitting headers is a replay"
+assert_equals "$r1_id" "$(printf '%s' "$r1_none" | json_get id)" \
+  "replay omitting headers returns the original note id"
+
+# Replay with an invalid header value is still refused before returning replay.
+set +e
+r1_bad=$(run_inbox "$home" note --request-id hdr-rid-1 --about $'bad\nval' --json "first body" 2>&1)
+r1_bad_rc=$?
+set -e
+expect_code 1 "$r1_bad_rc" "replay with an invalid header value is still refused"
+assert_contains "$r1_bad" "invalid --about value" "invalid header on replay is rejected by name"
+
+# Original plain note keeps no headers even when a replay supplies them.
+r2_first=$(run_inbox "$home" note --request-id hdr-rid-2 --json "plain first") \
+  || fail "plain request-id note failed"
+r2_id=$(printf '%s' "$r2_first" | json_get id)
+r2_added=$(run_inbox "$home" note --request-id hdr-rid-2 --about harbor-estate --json "plain first") \
+  || fail "replay adding headers should succeed"
+assert_equals "replay" "$(printf '%s' "$r2_added" | json_get outcome)" \
+  "repeat adding headers is a replay"
+assert_equals "$r2_id" "$(printf '%s' "$r2_added" | json_get id)" \
+  "replay adding headers returns original id"
+
+# Crash-window reservation without a published note writes headers on retry.
+mkdir -p "$home/state/inbox/.requests"
+crash_hdr_id="1700000000-crashhdr"
+printf '%s\n' "$crash_hdr_id" > "$home/state/inbox/.requests/crash-hdr"
+crash_hdr_out=$(run_inbox "$home" note --request-id crash-hdr \
+  --about harbor-estate --thread crash-thread --origin crash-orig \
+  --json "recovered with headers") || fail "crash-window retry with headers failed"
+assert_equals "replay" "$(printf '%s' "$crash_hdr_out" | json_get outcome)" \
+  "crash-window completion reports replay"
+assert_equals "$crash_hdr_id" "$(printf '%s' "$crash_hdr_out" | json_get id)" \
+  "crash-window completion reuses reserved id"
+
+replay_check=$(run_inbox "$home" receipts --all-pending | python3 -c '
+import json, sys
+rows = {n["id"]: n for n in json.load(sys.stdin)["pending"]}
+r1_id, r2_id, crash_id = sys.argv[1:4]
+def hdrs(obj):
+    return {k: obj[k] for k in ("about", "thread", "origin") if k in obj}
+assert hdrs(rows[r1_id]) == {
+    "about": "harbor-estate",
+    "thread": "booking-screens",
+    "origin": "orig-1",
+}, rows[r1_id]
+assert hdrs(rows[r2_id]) == {}, rows[r2_id]
+assert hdrs(rows[crash_id]) == {
+    "about": "harbor-estate",
+    "thread": "crash-thread",
+    "origin": "crash-orig",
+}, rows[crash_id]
+print("ok")
+' "$r1_id" "$r2_id" "$crash_hdr_id")
+assert_equals "ok" "$replay_check" \
+  "replays preserve original headers and crash-window completion stores retry headers"
+assert_equals "3" "$(count_notes "$home")" "replays create no duplicate notes"
+assert_equals "3" "$(count_wakes "$home")" "replays append no duplicate wakes"
+pass "repeated request id preserves original headers on replay and writes headers on crash-window recovery"

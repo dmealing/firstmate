@@ -4411,6 +4411,38 @@ EOF
   return 0
 }
 
+# Report each Claude session whose working room between compactions is too
+# small, once until it recovers: bin/fm-compact-room.sh measures, and
+# state/.compact-room-<id> holds the session id already reported. No row leaves
+# the marker alone. The wake is queued before the marker is written, so an
+# interruption repeats a report rather than losing one. The read is bounded, and
+# the rows printed before a cut still count. Sets COMPACT_ROOM_REASON when the
+# watcher must ring.
+COMPACT_ROOM_REASON=
+compact_room_enqueue() {
+  local out verdict id session room line marker count=0
+  COMPACT_ROOM_REASON=
+  out=$(fm_run_timed 30 env FM_STATE_OVERRIDE="$STATE" FM_HOME="$FM_HOME" \
+    "$SCRIPT_DIR/fm-compact-room.sh" 2>/dev/null) || true
+  while IFS=$'\t' read -r verdict id session room; do
+    [ -n "$room" ] || continue
+    marker="$STATE/.compact-room-$id"
+    if [ "$verdict" = ok ]; then
+      rm -f -- "$marker"
+      continue
+    fi
+    [ "$(cat "$marker" 2>/dev/null)" != "$session" ] || continue
+    line="check: compact-room $id: Claude session $session compacts too often, with only about $room tokens of working room between compactions"
+    fm_wake_append check "compact-room:$id" "$line" || continue
+    printf '%s\n' "$session" > "$marker" || true
+    count=$((count + 1))
+    [ -n "$COMPACT_ROOM_REASON" ] || COMPACT_ROOM_REASON=$line
+  done <<EOF
+$out
+EOF
+  [ "$count" -le 1 ] || COMPACT_ROOM_REASON="$COMPACT_ROOM_REASON (+$((count - 1)) more)"
+}
+
 # event_wait_or_sleep: the terminal wait of each supervision cycle. For a home
 # with push-capable windows (herdr, rex), it replaces the blind `sleep POLL` with a
 # bounded wait on the backend's native transition stream, so a crew going
@@ -5559,6 +5591,12 @@ EOF
     if [ -n "$stall_out" ]; then
       touch "$STATE/.last-check"
       wake "$stall_out"
+    fi
+    # Claude sessions that compact again almost at once.
+    compact_room_enqueue
+    if [ -n "$COMPACT_ROOM_REASON" ]; then
+      touch "$STATE/.last-check"
+      wake "$COMPACT_ROOM_REASON"
     fi
     touch "$STATE/.last-check"
     [ -z "$pr_register_reason" ] || wake "$pr_register_reason"

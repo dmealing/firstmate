@@ -499,7 +499,10 @@ test_busy_child_does_not_starve_later_ledger_outcomes() {
 # A long note is cut and sent to a ref= file, but the structured trailing
 # fields the parent parses (pr=, mode=, yolo=, report=) stay whole.
 test_secondmate_long_note_keeps_trailing_fields() {
-  local long key line
+  local long key line TMP_ROOT
+  # The status-line cap keeps a line whole when the saved-note path leaves no
+  # room for a note, so this case needs a short root however deep TMPDIR is.
+  TMP_ROOT=$(TMPDIR=/tmp fm_test_tmproot fm-ln) || fail "no short temp root"
   make_world long-note; bind_secondmate local
   long=$(printf 'finding %.0s' $(seq 60))
   write_child "$MATE" wide "done: $long"

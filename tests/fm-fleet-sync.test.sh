@@ -942,6 +942,48 @@ test_firstmate_keep_branch_is_not_pruned_when_upstream_gone() {
   pass "fleet-sync preserves branches marked firstmate-keep while pruning ordinary gone branches"
 }
 
+test_guard_skip_requires_test_seam() {
+  local home fake_root out err count
+  home=$(new_home)
+  build_pair "$home" guardseam >/dev/null
+  fake_root="$home/fake-root"
+  mkdir -p "$fake_root/bin"
+  ln -s "$ROOT/bin/fm-project-mode.sh" "$fake_root/bin/fm-project-mode.sh"
+  cat > "$fake_root/bin/fm-guard.sh" <<SH
+#!/usr/bin/env bash
+printf 'ran FM_TEST_SEAM=%s FM_GUARD_DONE=%s\n' "\${FM_TEST_SEAM:-unset}" "\${FM_GUARD_DONE:-unset}" >> "$home/guard.log"
+SH
+  chmod +x "$fake_root/bin/fm-guard.sh"
+  : > "$home/guard.log"
+  out="$home/out-guard"; err="$home/err-guard"
+
+  # Outside the test seam, an inherited FM_GUARD_DONE=1 must never silence fm-guard.
+  env -u FM_TEST_SEAM FM_GUARD_DONE=1 FM_HOME="$home" FM_ROOT_OVERRIDE="$fake_root" \
+    "$ROOT/bin/fm-fleet-sync.sh" guardseam > "$out" 2> "$err" \
+    || fail "guard-seam: fleet-sync without FM_TEST_SEAM failed: $(cat "$err")"
+  count=$(wc -l < "$home/guard.log" | tr -d ' ')
+  [ "$count" -eq 1 ] \
+    || fail "guard-seam: FM_GUARD_DONE=1 without FM_TEST_SEAM skipped fm-guard (runs=$count)"
+
+  # Inside the test seam, FM_GUARD_DONE=1 skips the repeated side-band guard.
+  FM_TEST_SEAM=1 FM_GUARD_DONE=1 FM_HOME="$home" FM_ROOT_OVERRIDE="$fake_root" \
+    "$ROOT/bin/fm-fleet-sync.sh" guardseam > "$out" 2> "$err" \
+    || fail "guard-seam: fleet-sync with FM_TEST_SEAM=1 FM_GUARD_DONE=1 failed: $(cat "$err")"
+  count=$(wc -l < "$home/guard.log" | tr -d ' ')
+  [ "$count" -eq 1 ] \
+    || fail "guard-seam: FM_TEST_SEAM=1 FM_GUARD_DONE=1 did not skip fm-guard (runs=$count)"
+
+  # Inside the test seam, FM_GUARD_DONE=0 still runs fm-guard.
+  FM_TEST_SEAM=1 FM_GUARD_DONE=0 FM_HOME="$home" FM_ROOT_OVERRIDE="$fake_root" \
+    "$ROOT/bin/fm-fleet-sync.sh" guardseam > "$out" 2> "$err" \
+    || fail "guard-seam: fleet-sync with FM_TEST_SEAM=1 FM_GUARD_DONE=0 failed: $(cat "$err")"
+  count=$(wc -l < "$home/guard.log" | tr -d ' ')
+  [ "$count" -eq 2 ] \
+    || fail "guard-seam: FM_TEST_SEAM=1 FM_GUARD_DONE=0 skipped fm-guard (runs=$count)"
+
+  pass "fleet-sync ignores FM_GUARD_DONE outside FM_TEST_SEAM=1 and honors it under the test seam"
+}
+
 test_detached_clean_ancestor_recovers
 test_detached_unique_commit_is_stuck_untouched
 test_detached_clean_ancestor_with_diverged_local_default_is_stuck_untouched
@@ -975,3 +1017,4 @@ test_non_clone_dir_named_directly_never_syncs_the_enclosing_repo
 test_symlinked_clone_still_syncs
 test_clone_root_named_by_another_spelling_still_syncs
 test_firstmate_keep_branch_is_not_pruned_when_upstream_gone
+test_guard_skip_requires_test_seam
