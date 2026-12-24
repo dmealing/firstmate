@@ -1406,7 +1406,8 @@ families_for_changed_path() {
       printf '%s\n' "__script__:fm-backend-t3code.test.sh"
       ;;
     bin/fm-wake*|bin/fm-inactive-reconcile.sh|\
-    bin/fm-daemon*|bin/fm-turnend-guard*|bin/fm-guard.sh|bin/fm-progress-sweep.sh)
+    bin/fm-daemon*|bin/fm-turnend-guard*|bin/fm-guard.sh|bin/fm-progress-sweep.sh|\
+    bin/fm-compact-room.sh)
       printf '%s\n' watcher-wake-lock
       ;;
     bin/fm-afk*)

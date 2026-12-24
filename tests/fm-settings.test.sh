@@ -234,6 +234,9 @@ claude-compact-window|200
 claude-compact-window|100000
 claude-compact-window|149999
 claude-compact-window|1000001
+claude-secondmate-compact-window|200000
+claude-secondmate-compact-window|237999
+claude-secondmate-compact-window|1000001
 claude-compact-window|100000
 claude-compact-window|149999
 crew-dispatch.json|
@@ -271,6 +274,9 @@ EOF
 startup-memory-budget|100
 claude-compact-window|inherit
 claude-compact-window|150000
+claude-secondmate-compact-window|inherit
+claude-secondmate-compact-window|238000
+claude-secondmate-compact-window|300000
 crew-dispatch.json|{"rules":[]}
 lavish-axi-host|host.example:4387
 supervision-host|claude sonnet
