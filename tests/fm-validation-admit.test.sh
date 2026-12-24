@@ -318,10 +318,12 @@ test_test_command_preserves_callers_locale() {
   home=$(make_home locale)
   fakebin=$(make_probes "$TMP_ROOT/p-locale" 1.00 50 4)
 
+  # shellcheck disable=SC2016 # expands inside the nested bash -c, not here
   out=$(LC_ALL=fr_FR.UTF-8 FM_VALIDATION_CAP_FILE="$home/no-cap" run_admit "$home" "$fakebin" -- /bin/bash -c 'printf "%s\n" "$LC_ALL"'); rc=$?
   expect_code 0 "$rc" "a hand-run test command with the caller's own LC_ALL set: $out"
   assert_contains "$out" "$(printf '\nfr_FR.UTF-8')" "the command must see the caller's own LC_ALL, not the script's own LC_ALL=C"
 
+  # shellcheck disable=SC2016 # expands inside the nested bash -c, not here
   out=$(unset LC_ALL; FM_VALIDATION_CAP_FILE="$home/no-cap" run_admit "$home" "$fakebin" -- /bin/bash -c '[ -z "${LC_ALL+x}" ] && echo unset || echo "set:$LC_ALL"'); rc=$?
   expect_code 0 "$rc" "a hand-run test command with the caller's own LC_ALL unset: $out"
   assert_contains "$out" "$(printf '\nunset')" "the command must see LC_ALL unset when the caller had it unset, not the script's own LC_ALL=C"
