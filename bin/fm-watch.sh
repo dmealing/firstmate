@@ -4339,8 +4339,10 @@ heartbeat_scan_finds_actionable() {
 # Heartbeat orphan sweep: bin/fm-progress-sweep.sh owns which of this home's
 # backlog items are idle with no typed reason and (with --clear) clears
 # eligible paused, finished-kept, and merged-retry jobs through
-# bin/fm-teardown.sh with no model call. Each newly refused auto-clear is
-# queued once as `check: auto-clear-refused <id>: <reason>` (and marked in
+# bin/fm-teardown.sh with no model call. Every removal is queued as one line
+# `check: auto-cleared <id>: <reason>` so no worker is ever removed silently.
+# Each newly refused auto-clear is queued once as
+# `check: auto-clear-refused <id>: <reason>` (and marked in
 # state/.auto-clear-refused-<id> only after the wake lands). Each remaining
 # orphan is queued once as `check: progress-orphan <id> <reason>`, keyed so an
 # unacknowledged row is not duplicated, and re-queued on a later heartbeat once
@@ -4400,6 +4402,15 @@ progress_orphans_enqueue() {
         else
           rm -f -- "$tmp"
         fi
+        ;;
+      cleared)
+        line="check: auto-cleared $id: $reason"
+        count=$((count + 1))
+        [ -n "$PROGRESS_ORPHAN_REASON" ] || PROGRESS_ORPHAN_REASON=$line
+        case "$queued" in
+          *$'\n'"auto-cleared:$id"$'\n'*) ;;
+          *) fm_wake_append check "auto-cleared:$id" "$line" || return 2 ;;
+        esac
         ;;
     esac
   done <<EOF

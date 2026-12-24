@@ -9,7 +9,8 @@
 # This command is the single owner of that predicate: the watcher's heartbeat
 # (bin/fm-watch.sh) runs it with `--clear --defer-refusal-mark` in a home with
 # the opt-in config/progress-sweep flag, clearing eligible paused, finished,
-# and merged-retry jobs with no model call, reporting each refusal once as
+# and merged-retry jobs with no model call, reporting each removal as one line
+# `check: auto-cleared <id>: <reason>`, reporting each refusal once as
 # `check: auto-clear-refused <id>: <reason>`, and queueing remaining orphans as
 # `check: progress-orphan <id> <reason>`.
 #
@@ -70,11 +71,18 @@
 #                   terminal; stale-pane supervision in bin/fm-watch.sh owns it
 # Orphan reasons for an In-flight row (or local task record with no backlog
 # row), past every typed reason above:
-#   merged-retry-cleanup
+#   merged-retry-cleanup / merged-done / merged-session-ended
 #                   a local ship whose PR merge was recorded
-#                   (state/<id>.pr-poll-merge-notified or review-park-land) but
-#                   whose earlier cleanup did not finish; `--clear` retries
-#                   ordinary `bin/fm-teardown.sh <id>` (never --force)
+#                   (state/<id>.pr-poll-merge-notified or review-park-land) and
+#                   that passes the shared post-merge cleanup check
+#                   (fm_merged_cleanup_check in bin/fm-merge-outcome-lib.sh)
+#                   plus grace on first sight of a live worker; `--clear`
+#                   cleans it up through ordinary `bin/fm-teardown.sh <id>`
+#                   (never --force) and prints one `cleared` line
+#   worker-dead-post-merge
+#                   a merged ship whose worker session died in the middle of
+#                   post-merge work (or with an open decision); reported as an
+#                   orphan, never cleaned up
 #   no-task-record  the backlog says In flight but state/<id>.meta is absent
 #   worker-dead     the recorded endpoint is gone, or none is recorded
 #                   (worker-dead-after-done when its current declaration is
@@ -202,10 +210,9 @@
 # Usage: fm-progress-sweep.sh [--all] [--clear] [--defer-refusal-mark]
 #        fm-progress-sweep.sh --recover | --recover-tick
 # Output: one TAB-separated line per row: `orphan<TAB><id><TAB><reason>`; under
-# --clear, newly refused auto-clears print `refused<TAB><id><TAB><reason>` and
-# cleared items stay silent (or print `cleared<TAB><id><TAB><reason>` with
-# --all); with --all, progressing rows also print
-# `progressing<TAB><id><TAB><reason>`.
+# --clear, every removal prints `cleared<TAB><id><TAB><reason>` and newly
+# refused auto-clears print `refused<TAB><id><TAB><reason>`; with --all,
+# progressing rows also print `progressing<TAB><id><TAB><reason>`.
 # Exit 0 when the sweep completed (orphans or not), 1 when a structured source
 # could not be read (the reason is on stderr), 2 on bad usage.
 set -u
@@ -267,6 +274,8 @@ done
 . "$SCRIPT_DIR/fm-hold-reason-lib.sh"
 # shellcheck source=bin/fm-pr-lib.sh
 . "$SCRIPT_DIR/fm-pr-lib.sh"
+# shellcheck source=bin/fm-merge-outcome-lib.sh
+. "$SCRIPT_DIR/fm-merge-outcome-lib.sh"
 # shellcheck source=bin/fm-agent-process-lib.sh
 . "$SCRIPT_DIR/fm-agent-process-lib.sh"
 # shellcheck source=bin/fm-plan-start-lib.sh
@@ -286,7 +295,7 @@ FM_PLAN_START_TIMEOUT=5
 
 emit() {  # <orphan|progressing|refused|cleared> <id> <reason>
   case "$1" in
-    orphan|refused) ;;
+    orphan|refused|cleared) ;;
     *) [ "$ALL" -eq 1 ] || return 0 ;;
   esac
   printf '%s\t%s\t%s\n' "$1" "$2" "$3"
@@ -323,79 +332,16 @@ crew_state_verb() {  # <id>
   esac
 }
 
-# Live-session probe: prints `alive`, `dead`, or `unreadable`. A failed read
-# of live sessions (such as an unreachable tmux server or backend error)
-# returns `unreadable` so callers do nothing rather than falsely treating a
-# live worker as gone.
+# Live-session probe: delegated to bin/fm-merge-outcome-lib.sh so every
+# automatic cleaner shares one implementation.
 session_liveness() {  # <meta>
-  local meta=$1 backend target id panes panes_rc=0 cmd st
-  backend=$(fm_backend_of_meta "$meta")
-  target=$(fm_backend_target_of_meta "$meta")
-  [ -n "$target" ] || { printf 'dead\n'; return 0; }
-  id=$(basename "$meta" .meta)
-  if [ "$backend" = tmux ]; then
-    case "$target" in
-      %*)
-        panes=$(LC_ALL=C tmux list-panes -a -F '#{pane_id}' 2>&1) || panes_rc=$?
-        if [ "$panes_rc" -ne 0 ]; then
-          case "$panes" in
-            *"can't find session:"*|*"no server running on "*|*"error connecting to "*" (No such file or directory)"|*"error connecting to "*" (Connection refused)")
-              printf 'dead\n'
-              return 0
-              ;;
-            *)
-              printf 'unreadable\n'
-              return 0
-              ;;
-          esac
-        fi
-        if ! printf '%s\n' "$panes" | grep -Fqx -- "$target"; then
-          printf 'dead\n'
-          return 0
-        fi
-        cmd=$(tmux display-message -p -t "$target" '#{pane_current_command}' 2>/dev/null || true)
-        if [ -n "$cmd" ] && [ "$(fm_agent_process_classify_name "$cmd")" = shell ]; then
-          printf 'dead\n'
-        else
-          printf 'alive\n'
-        fi
-        return 0
-        ;;
-    esac
-  fi
-  st=$(fm_backend_agent_state "$backend" "$target")
-  case "$st" in
-    alive) printf 'alive\n' ;;
-    dead|missing) printf 'dead\n' ;;
-    unverified)
-      if fm_backend_target_exists "$backend" "$target" "fm-$id" >/dev/null 2>&1; then
-        printf 'alive\n'
-      else
-        printf 'unreadable\n'
-      fi
-      ;;
-    *) printf 'unreadable\n' ;;
-  esac
+  fm_merged_session_liveness "$1"
 }
 
 # Pure local check: true when a ship record has a recorded PR whose merge was
-# already reported (`state/<id>.pr-poll-merge-notified` or `review-park-land`),
-# meaning an earlier cleanup refused or did not finish and ordinary teardown
-# should be retried once the merged proof holds.
+# already reported (`state/<id>.pr-poll-merge-notified` or `review-park-land`).
 is_merged_cleanup_pending() {  # <id> <meta>
-  local id=$1 meta=$2 pr
-  pr=$(fm_meta_get "$meta" pr)
-  [ -n "$pr" ] || return 1
-  if fm_pr_url_parse "$pr" \
-     && fm_pr_poll_merge_already_notified "$STATE" "$id" \
-        "$FM_PR_PROVIDER" "$FM_PR_HOST" "$FM_PR_PATH" "$FM_PR_NUMBER"; then
-    return 0
-  fi
-  if [ -f "$STATE/$id.review-park-land" ] && [ ! -L "$STATE/$id.review-park-land" ] \
-     && [ "$(fm_meta_get "$STATE/$id.review-park-land" pr)" = "$pr" ]; then
-    return 0
-  fi
-  return 1
+  fm_merged_cleanup_marker "$STATE" "$1"
 }
 
 estate_held=0
@@ -551,8 +497,8 @@ report_clear_refusal_once() {  # <id> <reason>
   fi
 }
 
-clear_merged_job() {  # <id> <meta>
-  local id=$1 meta=$2 out rc=0 why
+clear_merged_job() {  # <id> <meta> [reason]
+  local id=$1 meta=$2 reason=${3:-merged-retry-cleanup} out rc=0 why
   local -a td_args=("$id")
   teardown_needs_legacy_flag "$meta" && td_args+=(--legacy-record)
   out=$(FM_HOME="$HOME_DIR" FM_STATE_OVERRIDE="$STATE" FM_DATA_OVERRIDE="$DATA" \
@@ -560,7 +506,7 @@ clear_merged_job() {  # <id> <meta>
   case "$rc" in
     0)
       rm -f -- "$STATE/.auto-clear-refused-$id" 2>/dev/null || true
-      emit cleared "$id" merged-retry-cleanup
+      emit cleared "$id" "$reason"
       return 0
       ;;
     4)
@@ -576,6 +522,72 @@ clear_merged_job() {  # <id> <meta>
   esac
   why=$(refusal_one_line "$out")
   report_clear_refusal_once "$id" "$why"
+}
+
+# Handle a merged ship record (shared by the In-flight and non-In-flight loops).
+# Returns 0 when handled (caller continues), 1 to fall through to ordinary
+# non-merged supervision in the In-flight loop.
+handle_merged_cleanup() {  # <id> <meta> <in_flight:0|1>
+  local id=$1 meta=$2 in_flight=$3 liveness verdict detail reason is_retry=0 marker_age
+  liveness=$(session_liveness "$meta")
+  fm_merged_cleanup_check "$STATE" "$id" "$liveness"
+  verdict=$FM_MERGED_CLEANUP_VERDICT
+  detail=$FM_MERGED_CLEANUP_DETAIL
+  case "$verdict" in
+    unreadable)
+      emit progressing "$id" endpoint-unreadable
+      return 0
+      ;;
+    active)
+      if [ "$in_flight" -eq 1 ]; then
+        return 1
+      fi
+      emit progressing "$id" "post-merge-$detail"
+      return 0
+      ;;
+    dead-mid-work)
+      if [ -e "$STATE/$id.control-relaunch" ]; then
+        emit progressing "$id" relaunching
+        return 0
+      fi
+      emit orphan "$id" worker-dead-post-merge
+      return 0
+      ;;
+  esac
+
+  if [ -f "$STATE/.auto-clear-refused-$id" ] \
+     || { [ -f "$STATE/$id.review-park-land" ] && [ ! -L "$STATE/$id.review-park-land" ]; }; then
+    is_retry=1
+  fi
+
+  # On first sight of a live worker with no post-merge `done:` declaration,
+  # honor the grace window before auto-clearing so post-merge work or the
+  # mate's own handling can start first.
+  if [ "$verdict" = eligible ] && [ "$liveness" = alive ] && [ "$is_retry" -eq 0 ]; then
+    marker_age=999999
+    [ -z "$FM_MERGED_CLEANUP_MARKER" ] || marker_age=$(fm_path_age "$FM_MERGED_CLEANUP_MARKER")
+    if [ "$(newest_anchor_age "$id")" -lt "$GRACE" ] || [ "$marker_age" -lt "$GRACE" ]; then
+      emit progressing "$id" grace
+      return 0
+    fi
+  fi
+
+  if [ "$is_retry" -eq 1 ]; then
+    reason=merged-retry-cleanup
+  elif [ "$verdict" = eligible-post-merge-done ]; then
+    reason=merged-done
+  elif [ "$liveness" = dead ]; then
+    reason=merged-session-ended
+  else
+    reason=merged-retry-cleanup
+  fi
+
+  if [ "$CLEAR" -eq 1 ]; then
+    clear_merged_job "$id" "$meta" "$reason"
+  else
+    emit orphan "$id" "$reason"
+  fi
+  return 0
 }
 
 clear_paused_job() {  # <id> <meta> <has-row:0|1> <wait-line> <last-line> <hold-until> <reason-token>
@@ -604,7 +616,11 @@ clear_paused_job() {  # <id> <meta> <has-row:0|1> <wait-line> <last-line> <hold-
   esac
   case "$out" in
     *"is already merged"*)
-      clear_merged_job "$id" "$meta"
+      fm_merged_cleanup_check "$STATE" "$id" dead
+      case "$FM_MERGED_CLEANUP_VERDICT" in
+        eligible|eligible-post-merge-done) clear_merged_job "$id" "$meta" merged-retry-cleanup ;;
+        dead-mid-work) emit orphan "$id" worker-dead-post-merge ;;
+      esac
       return 0
       ;;
     *"is still awaiting review"*|*"cannot read the forge state"*|*"active review watch or review park"*)
@@ -1067,19 +1083,11 @@ while IFS=$'\t' read -r id kind _repo blocked held hold_kind hold_until; do
     [ -n "$meta_kind" ] || meta_kind=$kind
     [ "$meta_kind" != secondmate ] || continue
     [ -z "$(fm_meta_get "$meta" remote_host)" ] || continue
-    # Gap 5: a merged ship whose earlier cleanup refused or did not finish.
+    # Gap 5: a merged ship whose cleanup may be eligible or retried.
     if [ "$meta_kind" = ship ] && is_merged_cleanup_pending "$id" "$meta"; then
-      liveness=$(session_liveness "$meta")
-      if [ "$liveness" = unreadable ]; then
-        emit progressing "$id" endpoint-unreadable
+      if handle_merged_cleanup "$id" "$meta" 1; then
         continue
       fi
-      if [ "$CLEAR" -eq 1 ]; then
-        clear_merged_job "$id" "$meta"
-      else
-        emit orphan "$id" merged-retry-cleanup
-      fi
-      continue
     fi
   fi
   if estate_hold_covers "$id" "$meta"; then emit progressing "$id" estate-hold; continue; fi
@@ -1207,16 +1215,7 @@ for meta in "$STATE"/*.meta; do
   [ -z "$(fm_meta_get "$meta" remote_host)" ] || continue
   [ "$(fm_meta_get "$meta" cleanup_recovery)" != orca ] || continue
   if [ "$meta_kind" = ship ] && is_merged_cleanup_pending "$id" "$meta"; then
-    liveness=$(session_liveness "$meta")
-    if [ "$liveness" = unreadable ]; then
-      emit progressing "$id" endpoint-unreadable
-      continue
-    fi
-    if [ "$CLEAR" -eq 1 ]; then
-      clear_merged_job "$id" "$meta"
-    else
-      emit orphan "$id" merged-retry-cleanup
-    fi
+    handle_merged_cleanup "$id" "$meta" 0
     continue
   fi
   if estate_hold_covers "$id" "$meta"; then emit progressing "$id" estate-hold; continue; fi
