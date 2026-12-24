@@ -2638,7 +2638,7 @@ Before any endpoint, worktree, or task record exists, `bin/fm-spawn.sh` refuses 
 - Ship workers and scouts: 150000, a 90000 post-compaction floor plus 60000 headroom.
 - Secondmates: 238000, a 145000 post-compaction floor plus 60000 headroom plus the 33000 below the window at which compaction starts, so the headroom is real working room.
 
-A long-lived secondmate holds far more after a compaction than a worker does: measured on 2026-12-24, 95,572 to 144,853 tokens against 50,675 to 79,361.
+A long-lived secondmate holds far more after a compaction than a worker does: measured at 95,572 to 144,853 tokens against 50,675 to 79,361.
 `inherit` omits `autoCompactWindow` and is unaffected by the floor check.
 For ship workers and scouts the recommended size is 180,000 or more, and 200000 is the standing choice.
 
@@ -2649,7 +2649,7 @@ Both files are inherited into secondmate homes, so a secondmate's own Claude cre
 ### Compaction working room
 
 Each watcher check sweep measures the working room every local Claude task's session gets between compactions, from its transcript and with no model turn.
-A session with under 60,000 tokens of room, judged on its last three automatic compactions, queues one `check: compact-room <id>` wake naming the session and its room.
+A session whose median room over its last three automatic compactions is under 60,000 tokens queues one `check: compact-room <id>` wake naming the session and its room.
 It is not reported again until its room has recovered or the task runs a new session.
 Raising that kind's window and relaunching the task gives it more room.
 [`bin/fm-compact-room.sh`](../bin/fm-compact-room.sh)'s header owns the measurement; run it by hand to see every session it can judge.
