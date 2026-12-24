@@ -878,7 +878,7 @@ arm_rollback() {
       return 0
     fi
   fi
-  rm -f -- "$CHECK_SHIM"
+  rm -f -- "$CHECK_SHIM" "$CHECK_TRUST"
 }
 
 # shellcheck disable=SC2329  # Registered by action_arm's signal trap.
