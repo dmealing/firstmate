@@ -86,9 +86,6 @@ TOOL
   [ -z "$leftover" ] || fail "$id: arming leaked temporary files: $leftover"
 }
 
-fm_with_tools() ( # <dir of failing tools> <command...>
-  PATH="$1:$PATH"
-  export PATH
-  shift
-  "$@"
-)
+fm_with_tools() { # <dir of failing tools> <command...>
+  PATH="$1:$PATH" "${@:2}"
+}
