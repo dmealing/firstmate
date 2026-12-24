@@ -26,7 +26,7 @@ test_hold_publishes_an_item_with_context() {
   (cd "$home" && tasks-axi add later-step "Ship the widget" --kind ship --repo sample --blocked-by pick-route) >/dev/null \
     || fail "could not add the blocked task"
   quarterdeck "$home" sync || fail "sync failed"
-  item=$(page_item "$home" fm:testhome:pick-route:1:$STAMP)
+  item=$(page_item "$home" fm:testhome:pick-route:1:"$STAMP")
   [ -n "$item" ] || fail "no item was published: $(cat "$home/page.json" 2>/dev/null)"
   [ "$(jq -r '.session' <<<"$item")" = testhome ] || fail "wrong session: $item"
   [ "$(jq -r '.sessionLabel' <<<"$item")" = "Test home" ] || fail "wrong label: $item"
@@ -198,7 +198,7 @@ test_sparse_call_says_no_more_context() {
   captain "$home" hold bare-call --title "Bare call" --reason "captain must decide" --repo sample \
     --needs action >/dev/null \
     || fail "hold failed"
-  body=$(jq -r '.body' <<<"$(page_item "$home" fm:testhome:bare-call:1:$STAMP)")
+  body=$(jq -r '.body' <<<"$(page_item "$home" fm:testhome:bare-call:1:"$STAMP")")
   assert_contains "$body" "No more context recorded." "a sparse call invented context instead of saying so: $body"
   pass "a call with little recorded context says so"
 }
@@ -208,12 +208,12 @@ test_action_kind_and_capabilities() {
   home=$(page_home action-kind)
   captain "$home" hold plug-in --title "Plug in the drive" --reason "captain must plug in the drive" \
     --repo sample --needs action >/dev/null || fail "hold failed"
-  item=$(page_item "$home" fm:testhome:plug-in:1:$STAMP)
+  item=$(page_item "$home" fm:testhome:plug-in:1:"$STAMP")
   [ "$(jq -r '.kind' <<<"$item")" = question ] \
     || fail "an action item was sent although the page command does not offer the kind: $item"
   FAKE_QUARTERDECK_CAPS="action actions" captain "$home" hold plug-in --reason "captain must plug in the drive" \
     >/dev/null || fail "repeat hold failed"
-  item=$(page_item "$home" fm:testhome:plug-in:1:$STAMP)
+  item=$(page_item "$home" fm:testhome:plug-in:1:"$STAMP")
   [ "$(jq -r '.kind' <<<"$item")" = action ] || fail "the action kind was not used once offered: $item"
   [ "$(jq -c '.actions' <<<"$item")" = '["backlog","someday","recheck"]' ] \
     || fail "a page command without the new answers was not sent the three it offers: $item"
@@ -223,7 +223,7 @@ test_action_kind_and_capabilities() {
     > "$home/page.json.tmp" && mv "$home/page.json.tmp" "$home/page.json"
   FAKE_QUARTERDECK_CAPS="action actions" captain "$home" hold plug-in --reason "captain must plug in the drive" \
     >/dev/null || fail "a publish to a page without the new answers failed"
-  assert_contains "$(jq -r '.body' <<<"$(page_item "$home" fm:testhome:plug-in:1:$STAMP)")" "plug in the drive" \
+  assert_contains "$(jq -r '.body' <<<"$(page_item "$home" fm:testhome:plug-in:1:"$STAMP")")" "plug in the drive" \
     "a page without the new answers never received the refreshed call"
   rm -rf "$home/state/quarterdeck/items"
   FAKE_QUARTERDECK_CAPS="action actions" quarterdeck "$home" sync \
@@ -231,12 +231,12 @@ test_action_kind_and_capabilities() {
   assert_not_contains "$(cat "$home/page.log")" "--action now" "a page without the new answers was sent one"
   FAKE_QUARTERDECK_CAPS="action actions priority-actions" captain "$home" hold plug-in \
     --reason "captain must plug in the drive" >/dev/null || fail "third hold failed"
-  item=$(page_item "$home" fm:testhome:plug-in:1:$STAMP)
+  item=$(page_item "$home" fm:testhome:plug-in:1:"$STAMP")
   [ "$(jq -c '.actions' <<<"$item")" = '["backlog","someday","recheck","now","next","drop"]' ] \
     || fail "the new standard answers were not offered: $item"
   FAKE_QUARTERDECK_CAPS="action actions priority-actions already-done" captain "$home" hold plug-in \
     --reason "captain must plug in the drive" >/dev/null || fail "fourth hold failed"
-  item=$(page_item "$home" fm:testhome:plug-in:1:$STAMP)
+  item=$(page_item "$home" fm:testhome:plug-in:1:"$STAMP")
   [ "$(jq -c '.actions' <<<"$item")" = '["backlog","someday","recheck","now","next","drop","already_done"]' ] \
     || fail "Already done was not offered: $item"
   pass "an action call publishes as an action item only when the page command offers it"
@@ -251,7 +251,7 @@ test_answer_settles_and_new_question_guard() {
   decision="$home/decision.txt"
   printf 'Captain chose the first path.\n' > "$decision"
   captain "$home" answer one-call --decision-file "$decision" --source "captain chat" --release >/dev/null || fail "answer failed"
-  item=$(page_item "$home" fm:testhome:one-call:1:$STAMP)
+  item=$(page_item "$home" fm:testhome:one-call:1:"$STAMP")
   [ "$(jq -r '.status' <<<"$item")" = closed ] || fail "the answer did not resolve the item: $item"
   [ ! -e "$home/state/quarterdeck/items/one-call.1.$STAMP.rec" ] || fail "the settled record was kept"
   if out=$(captain "$home" hold one-call --reason "captain must choose again" --needs decision --option yes --option no --recommend yes 2>&1); then
@@ -260,7 +260,7 @@ test_answer_settles_and_new_question_guard() {
   assert_contains "$out" "Captain chose the first path." "the refusal did not show the recorded answer: $out"
   captain "$home" hold one-call --reason "captain must choose the next step" --needs decision --option yes --option no --recommend yes --new-question >/dev/null \
     || fail "--new-question did not allow a genuinely new question"
-  [ -n "$(page_item "$home" fm:testhome:one-call:2:$STAMP)" ] || fail "the new question did not get a new key"
+  [ -n "$(page_item "$home" fm:testhome:one-call:2:"$STAMP")" ] || fail "the new question did not get a new key"
   pass "an answer settles the item, and re-asking an answered call needs --new-question"
 }
 
@@ -295,18 +295,18 @@ test_sync_resolves_closed_calls_and_snoozes_dated_ones() {
   (cd "$home" && tasks-axi "done" gone-call) >/dev/null || fail "could not close the task directly"
   quarterdeck "$home" sync || fail "sync failed"
   quarterdeck "$home" sync || fail "repeat sync failed"
-  [ "$(item_status "$home" fm:testhome:gone-call:1:$STAMP)" = open ] \
+  [ "$(item_status "$home" fm:testhome:gone-call:1:"$STAMP")" = open ] \
     || fail "sync closed a card that no recorded resolution covers"
   assert_equals 1 "$(grep -c 'card-unrecorded gone-call' "$home/state/.wake-queue")" \
     "sync did not report the uncovered card exactly once"
   printf 'Keep it.\n' > "$home/gone-answer.txt"
   captain "$home" answer gone-call --decision-file "$home/gone-answer.txt" --source "captain chat" >/dev/null \
     || fail "could not record the answer on the closed call"
-  [ "$(item_status "$home" fm:testhome:gone-call:1:$STAMP)" = closed ] \
+  [ "$(item_status "$home" fm:testhome:gone-call:1:"$STAMP")" = closed ] \
     || fail "a recorded answer did not close the card"
   FAKE_QUARTERDECK_CAPS=snooze captain "$home" hold dated-call --title "Dated" --reason "captain revisits" \
     --repo sample --needs decision --option yes --option no --recommend yes --until 2099-01-01 >/dev/null || fail "dated hold failed"
-  item=$(page_item "$home" fm:testhome:dated-call:1:$STAMP)
+  item=$(page_item "$home" fm:testhome:dated-call:1:"$STAMP")
   [ "$(jq -r '.snoozedUntil' <<<"$item")" = 2099-01-01 ] || fail "a dated hold was not published snoozed: $item"
   : > "$home/page.log"
   FAKE_QUARTERDECK_CAPS=snooze quarterdeck "$home" sync || fail "second sync failed"
@@ -332,7 +332,7 @@ test_park_records_and_replays() {
     "$ROOT/bin/fm-fleet-snapshot.sh" --contribution-input \
     | jq -r '.backlog.records[] | select(.id == "maybe-idea") | .hold_reason')" \
     "not sure I ever want this" "the parked reason is missing"
-  [ "$(jq -r '.status' <<<"$(page_item "$home" fm:testhome:maybe-idea:1:$STAMP)")" = closed ] \
+  [ "$(jq -r '.status' <<<"$(page_item "$home" fm:testhome:maybe-idea:1:"$STAMP")")" = closed ] \
     || fail "park did not retire the page item"
   out=$(captain "$home" park maybe-idea --decision-file "$decision" --source "captain chat") || fail "an exact park replay failed: $out"
   assert_contains "$out" "parked: maybe-idea" "a park replay did not report the park"

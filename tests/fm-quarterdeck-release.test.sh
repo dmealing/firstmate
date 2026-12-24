@@ -147,18 +147,18 @@ check_refused_release_is_retried() {  # <name>
   home=$(page_home "$1")
   (cd "$home" && tasks-axi add work-a "Build widget" --kind ship --repo sample) >/dev/null || fail "could not add work-a"
   captain "$home" hold work-a --reason "captain must say whether to build it" --needs decision --option yes --option no --recommend yes >/dev/null || fail "hold failed"
-  page_cli "$home" answer fm:testhome:work-a:1:$STAMP "go ahead"
+  page_cli "$home" answer fm:testhome:work-a:1:"$STAMP" "go ahead"
   printf 'away\n%s\n' "$(date +%s)" > "$home/state/.afk"
   arm_listener "$home"
   out=$(run_listener_once "$home" quarterdeck-testhome)
   show=$(tasks_in "$home" show work-a --full)
   assert_contains "$show" "hold_kind: captain" "a release was applied while away: $show $out"
-  body=$(jq -r '.body' <<<"$(page_item "$home" fm:testhome:work-a:1:$STAMP)")
+  body=$(jq -r '.body' <<<"$(page_item "$home" fm:testhome:work-a:1:"$STAMP")")
   assert_contains "$(tail -n 1 <<<"$body")" "Result: not applied:" "the refused answer shows no reason on the page: $body"
   assert_contains "$body" "it will be retried" "the refused answer does not say it will be retried: $body"
-  [ "$(jq -r '.status' <<<"$(page_item "$home" fm:testhome:work-a:1:$STAMP)")" = answered ] \
+  [ "$(jq -r '.status' <<<"$(page_item "$home" fm:testhome:work-a:1:"$STAMP")")" = answered ] \
     || fail "the refused answer did not stay answered on the page"
-  [ "$(jq -r '.acknowledged' <<<"$(page_item "$home" fm:testhome:work-a:1:$STAMP)")" = true ] \
+  [ "$(jq -r '.acknowledged' <<<"$(page_item "$home" fm:testhome:work-a:1:"$STAMP")")" = true ] \
     || fail "the refused answer was never marked received"
   # Back from away, a due retry applies the same acknowledged answer.
   rm -f "$home/state/.afk" "$home/once.done"

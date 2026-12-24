@@ -19,10 +19,10 @@ test_listener_applies_page_answers() {
   captain "$home" hold check-c --title "Check" --reason "captain must confirm" --repo sample \
     --needs decision --option yes --option no --recommend yes >/dev/null \
     || fail "hold failed"
-  page_cli "$home" answer fm:testhome:pick-route:1:$STAMP north
-  FAKE_QUARTERDECK_ACTION=backlog page_cli "$home" answer fm:testhome:work-a:1:$STAMP "queue it"
-  FAKE_QUARTERDECK_ACTION=someday page_cli "$home" answer fm:testhome:idea-b:1:$STAMP "never mind"
-  FAKE_QUARTERDECK_ACTION=recheck page_cli "$home" answer fm:testhome:check-c:1:$STAMP "is this still open?"
+  page_cli "$home" answer fm:testhome:pick-route:1:"$STAMP" north
+  FAKE_QUARTERDECK_ACTION=backlog page_cli "$home" answer fm:testhome:work-a:1:"$STAMP" "queue it"
+  FAKE_QUARTERDECK_ACTION=someday page_cli "$home" answer fm:testhome:idea-b:1:"$STAMP" "never mind"
+  FAKE_QUARTERDECK_ACTION=recheck page_cli "$home" answer fm:testhome:check-c:1:"$STAMP" "is this still open?"
   arm_listener "$home"
   out=$(run_listener_once "$home" quarterdeck-testhome)
   assert_contains "$out" "answers-fed: quarterdeck-testhome" "the page answers never reached the intake: $out"
@@ -63,9 +63,9 @@ test_listener_applies_now_next_and_drop() {
       || fail "could not add $task"
     captain "$home" hold "$task" --reason "captain must say what to do with $task" --needs decision --option yes --option no --recommend yes >/dev/null || fail "hold failed"
   done
-  FAKE_QUARTERDECK_ACTION=now page_cli "$home" answer fm:testhome:work-n:1:$STAMP "Do it now"
-  FAKE_QUARTERDECK_ACTION=next page_cli "$home" answer fm:testhome:work-x:1:$STAMP "after the release"
-  FAKE_QUARTERDECK_ACTION=drop page_cli "$home" answer fm:testhome:work-d:1:$STAMP "superseded by the new design"
+  FAKE_QUARTERDECK_ACTION=now page_cli "$home" answer fm:testhome:work-n:1:"$STAMP" "Do it now"
+  FAKE_QUARTERDECK_ACTION=next page_cli "$home" answer fm:testhome:work-x:1:"$STAMP" "after the release"
+  FAKE_QUARTERDECK_ACTION=drop page_cli "$home" answer fm:testhome:work-d:1:"$STAMP" "superseded by the new design"
   arm_listener "$home"
   out=$(run_listener_once "$home" quarterdeck-testhome)
   assert_contains "$out" "answers-fed: quarterdeck-testhome" "the page answers never reached the intake: $out"
@@ -130,9 +130,9 @@ test_page_button_text_is_never_a_captain_note() {
   # The page sends its own button text as the answer when the captain types
   # nothing: the default texts and the page's current "Next up" label are the
   # page speaking, never words the captain typed.
-  FAKE_QUARTERDECK_ACTION=next page_cli "$home" answer fm:testhome:work-x:1:$STAMP "Next up: do it after what is running"
-  FAKE_QUARTERDECK_ACTION=next page_cli "$home" answer fm:testhome:work-y:1:$STAMP "Next up"
-  FAKE_QUARTERDECK_ACTION=drop page_cli "$home" answer fm:testhome:work-d:1:$STAMP "Drop it: I do not want this done"
+  FAKE_QUARTERDECK_ACTION=next page_cli "$home" answer fm:testhome:work-x:1:"$STAMP" "Next up: do it after what is running"
+  FAKE_QUARTERDECK_ACTION=next page_cli "$home" answer fm:testhome:work-y:1:"$STAMP" "Next up"
+  FAKE_QUARTERDECK_ACTION=drop page_cli "$home" answer fm:testhome:work-d:1:"$STAMP" "Drop it: I do not want this done"
   arm_listener "$home"
   out=$(run_listener_once "$home" quarterdeck-testhome)
   assert_contains "$out" "autohandled: quarterdeck-testhome" "the page answers never reached the listener: $out"
@@ -163,9 +163,9 @@ test_listener_closes_already_done_as_done() {
       || fail "could not add $task"
     captain "$home" hold "$task" --reason "captain must say what to do with $task" --needs decision --option yes --option no --recommend yes >/dev/null || fail "hold failed"
   done
-  FAKE_QUARTERDECK_ACTION=already_done page_cli "$home" answer fm:testhome:work-a:1:$STAMP "Already done: this work is already finished"
-  FAKE_QUARTERDECK_ACTION=already_done page_cli "$home" answer fm:testhome:work-b:1:$STAMP "Already done: merged last night"
-  FAKE_QUARTERDECK_ACTION=already_done page_cli "$home" answer fm:testhome:work-c:1:$STAMP "already done in the spring release"
+  FAKE_QUARTERDECK_ACTION=already_done page_cli "$home" answer fm:testhome:work-a:1:"$STAMP" "Already done: this work is already finished"
+  FAKE_QUARTERDECK_ACTION=already_done page_cli "$home" answer fm:testhome:work-b:1:"$STAMP" "Already done: merged last night"
+  FAKE_QUARTERDECK_ACTION=already_done page_cli "$home" answer fm:testhome:work-c:1:"$STAMP" "already done in the spring release"
   arm_listener "$home"
   run_listener_once "$home" quarterdeck-testhome >/dev/null
   for task in work-a work-b work-c; do
@@ -196,7 +196,7 @@ test_an_answer_this_home_does_not_know_stays_held_and_says_so() {
   main=$(close_home "$home")
   captain "$home" hold pick-a --title "Pick a" --reason "captain must decide a" --repo sample --needs decision --option yes --option no --recommend yes >/dev/null \
     || fail "hold failed"
-  FAKE_QUARTERDECK_ACTION=teleport page_cli "$home" answer fm:testhome:pick-a:1:$STAMP "Move it to the other yard"
+  FAKE_QUARTERDECK_ACTION=teleport page_cli "$home" answer fm:testhome:pick-a:1:"$STAMP" "Move it to the other yard"
   arm_listener "$home"
   run_listener_once "$home" quarterdeck-testhome >/dev/null
   show=$(tasks_in "$home" show pick-a --full)
@@ -249,7 +249,7 @@ test_listener_applies_a_later_snooze() {
   home=$(page_home snooze)
   FAKE_QUARTERDECK_CAPS=snooze captain "$home" hold later-call --title "Later" --reason "captain must decide later" \
     --repo sample --needs decision --option yes --option no --recommend yes >/dev/null || fail "hold failed"
-  page_cli "$home" snooze fm:testhome:later-call:1:$STAMP --until 2099-02-03
+  page_cli "$home" snooze fm:testhome:later-call:1:"$STAMP" --until 2099-02-03
   arm_listener "$home"
   FAKE_QUARTERDECK_CAPS=snooze run_listener_once "$home" quarterdeck-testhome >/dev/null
   show=$(tasks_in "$home" show later-call --full)
