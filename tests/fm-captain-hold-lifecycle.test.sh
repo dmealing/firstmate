@@ -3155,6 +3155,39 @@ test_reconcile_close_requires_non_blank_evidence_and_reopen_restores_call() {
   pass "reconcile close enforces non-blank decision text and reopen restores closed captain calls idempotently"
 }
 
+# Each recorded hold and answer reaches the Plan at once; a read does not.
+test_holds_and_answers_reach_the_plan_at_once() {
+  local home
+  home=$(make_home plan-refresh)
+  fm_fake_plan "$home" "$home"
+  (
+    export QUARTERDECK_HOME="$home/deck" WORK_DB_PATH="$home/work.sqlite"
+    settled() { fm_wait_until 15 fm_plan_refresh_idle "$home/state" || fail "the import never finished: $1"; }
+    run_captain "$home" hold plan-call --title "Pick one" --reason "A or B?" \
+      --needs decision --option "A => fast" --option "B => safe" --recommend A >/dev/null || fail "hold failed"
+    settled hold
+    assert_contains "$(cat "$home/seen.backlog")" "plan-call" "the hold did not reach the import"
+    : > "$home/imports"
+    run_captain "$home" open plan-call >/dev/null || fail "open failed"
+    fm_plan_refresh_idle "$home/state" || fail "a read asked for an import"
+    printf 'Take B, the safe one.\n' > "$home/answer.txt"
+    run_captain "$home" answer plan-call --decision-file "$home/answer.txt" --source "captain chat" >/dev/null \
+      || fail "answer failed"
+    settled answer
+    assert_grep '^start' "$home/imports" "an answer did not start an import"
+    assert_contains "$(sed -n '/^## Done/,$p' "$home/seen.backlog")" "plan-call" \
+      "the import ran before the answer was recorded"
+    tasks_in "$home" add plan-work "Queued work" --kind ship --repo sample >/dev/null || fail "add failed"
+    fm_plan_refresh_idle "$home/state" || settled "add"
+    : > "$home/imports"
+    run_captain "$home" pause plan-work --reason "after the release" >/dev/null || fail "pause failed"
+    settled pause
+    assert_grep '^start' "$home/imports" "a pause did not start an import"
+  ) || exit 1
+  pass "holds and answers start the Plan import after their record is written"
+}
+
+test_holds_and_answers_reach_the_plan_at_once
 test_captain_hold_mutations_address_the_beads_backend
 test_hold_creates_a_captain_row_when_beads_requires_due_without_custom_type
 test_hold_refuses_long_single_line_question_and_accepts_formatted

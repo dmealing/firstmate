@@ -504,9 +504,18 @@ test_add_names_its_plan_parent() {
   dir=$(make_split plan-parent)
   mkdir -p "$dir/deck"
   jq -n --arg h "t=$dir/home" '{fleetHomes: [$h]}' > "$dir/deck/config.json"
+  # shellcheck disable=SC2030,SC2031 # each case's environment ends with it
   (
     export WORK_DB_PATH="$dir/work.sqlite" QUARTERDECK_HOME="$dir/deck"
+    # The background copy is a separate case; here only the add itself writes.
+    mkdir -p "$dir/plainbin"
+    # shellcheck disable=SC2016 # the stub expands $1 and $@ when it runs, not here
+    printf '#!/usr/bin/env bash\n[ "$1" != import ] || exit 0\nexec %q "$@"\n' \
+      "$(command -v work-axi)" > "$dir/plainbin/work-axi"
+    chmod +x "$dir/plainbin/work-axi"
+    PATH="$dir/plainbin:$PATH"
     work-axi home add t --role first_mate >/dev/null
+    work-axi project set alpha >/dev/null
     work-axi add initiative ini --name Ini --home t --asked "test fixture" >/dev/null
     work-axi add epic ep --parent ini --name Ep --home t >/dev/null
     parent_of() { work-axi show "$1" --json | jq -r .parent.key; }
@@ -526,7 +535,16 @@ test_add_names_its_plan_parent() {
     long='Require every new backlog task to name an existing epic or propose one under an "initiative"'
     wrapper_from_code "$dir" add t7 "$long" --epic ep >/dev/null || fail "long title add failed"
     assert_equals "$long" "$(work-axi show t7 --json | jq -r .item.name)" "a long title reached the Plan shortened"
-    wrapper_from_code "$dir" add t2 "follow up" --epic=t1 --json >/dev/null || fail "task --epic failed"
+    wrapper_from_code "$dir" add t2 "follow up" --epic=t1 --json --repo alpha >/dev/null || fail "task --epic failed"
+    project_of() { work-axi show "$1" --json | jq -r '.project.name // "none"'; }
+    assert_equals alpha "$(project_of t2)" "the row's repository did not become its project"
+    assert_equals none "$(project_of t1)" "a row with no repository was given a project"
+    wrapper_from_code "$dir" add t12 "text output" --epic ep --repo alpha >/dev/null || fail "--repo add failed"
+    assert_equals alpha "$(project_of t12)" "the repository was lost from the plain output"
+    out=$(wrapper_from_code "$dir" add t13 "stranger" --epic ep --repo not-in-plan 2>&1) \
+      || fail "a repository the Plan does not know failed the add: $out"
+    assert_equals none "$(project_of t13)" "an unknown repository became a project"
+    assert_equals ep "$(parent_of t13)" "an unknown repository lost the task's place"
     assert_equals ep "$(parent_of t2)" "a task --epic did not share its epic"
     wrapper_from_code "$dir" add t3 "new area" --new-epic "New Area" --initiative ini --asked "test fixture" >/dev/null \
       || fail "--new-epic add failed"
@@ -650,6 +668,90 @@ SH
 }
 
 test_add_names_its_plan_parent
+
+# A backlog change starts one background import of this home, over a fake Plan.
+test_backlog_changes_reach_the_plan_at_once() {
+  local dir out rc started
+  if ! command -v jq >/dev/null 2>&1; then
+    pass "skip: the Plan refresh needs jq"
+    return 0
+  fi
+  dir=$(make_split plan-refresh)
+  fm_fake_plan "$dir" "$dir/home"
+  # shellcheck disable=SC2030,SC2031 # each case's environment ends with it
+  (
+    export WORK_DB_PATH="$dir/work.sqlite" QUARTERDECK_HOME="$dir/deck" PATH="$dir/fakebin:$PATH"
+    imports() { grep -c '^start' "$dir/imports"; }
+    settled() { fm_wait_until 15 fm_plan_refresh_idle "$dir/home/state" || fail "the import never finished: $1"; }
+
+    out=$(wrapper_from_code "$dir" add r1 "first" --unsorted why --asked "test fixture" 2>&1) || fail "add failed: $out"
+    settled add
+    assert_equals "start import $dir/home --home t --no-ledger --json" "$(grep '^start' "$dir/imports")" \
+      "an add did not start this home's import"
+    assert_contains "$(cat "$dir/seen.backlog")" r1 "the import ran before the row was written"
+    wrapper_from_code "$dir" show r1 >/dev/null || fail "show failed"
+    wrapper_from_code "$dir" list >/dev/null || fail "list failed"
+    ! wrapper_from_code "$dir" start no-such-row >/dev/null 2>&1 || fail "starting an absent row succeeded"
+    assert_equals 1 "$(imports)" "a read or a failed change started an import"
+
+    # The caller returns while the import is still held open, keeping its own
+    # output, and a captured pipe closes with it.
+    : > "$dir/import-gate"
+    started=$SECONDS
+    out=$(wrapper_from_code "$dir" start r1 2>&1) || fail "start failed: $out"
+    [ $((SECONDS - started)) -lt 10 ] || fail "the caller waited for the import"
+    assert_not_contains "$out" work-axi "the import reached the caller's output"
+    fm_wait_until 15 import_count_is "$dir" 2 || fail "start did not start an import"
+
+    # Three changes during that run cost exactly one more, which sees the last.
+    wrapper_from_code "$dir" update r1 --title "renamed" >/dev/null || fail "update failed"
+    wrapper_from_code "$dir" hold r1 --reason "later" --kind parked >/dev/null || fail "hold failed"
+    wrapper_from_code "$dir" unhold r1 >/dev/null || fail "unhold failed"
+    wrapper_from_code "$dir" edit r1 --title "last change" >/dev/null || fail "edit failed"
+    assert_equals 2 "$(imports)" "a second import ran beside the first"
+    rm -f "$dir/import-gate"
+    settled burst
+    assert_equals 3 "$(imports)" "changes during a run did not cost exactly one more"
+    assert_equals "start end start end start end" "$(awk '{print $1}' "$dir/imports" | paste -sd' ' -)" \
+      "imports overlapped"
+    assert_contains "$(cat "$dir/seen.backlog")" "last change" "the last change was missed"
+    assert_absent "$dir/home/state/plan-refresh.log" "a good import was logged as a failure"
+
+    # A failed import changes nothing for the caller and leaves one line.
+    : > "$dir/import-fails"
+    out=$(wrapper_from_code "$dir" "done" r1 2>&1) || fail "a failing import failed the change: $out"
+    settled failure
+    rm -f "$dir/import-fails"
+    assert_equals 1 "$(wc -l < "$dir/home/state/plan-refresh.log" | tr -d ' ')" "a failure is one log line"
+    assert_grep "import exploded" "$dir/home/state/plan-refresh.log" "the log line lost the reason"
+
+    # A stuck import is stopped at its limit, and the next change still copies.
+    : > "$dir/import-gate"
+    FM_PLAN_REFRESH_TIMEOUT=1 wrapper_from_code "$dir" reopen r1 >/dev/null || fail "reopen failed"
+    settled timeout
+    assert_grep "1-second limit" "$dir/home/state/plan-refresh.log" "a stopped import was not logged"
+    rm -f "$dir/import-gate"
+    # A worker that died holding the lock does not block the next one.
+    mkdir "$dir/home/state/.plan-refresh.lock"
+    printf '%s\n' "$(bash -c 'echo $$')" > "$dir/home/state/.plan-refresh.lock/pid"
+    rc=$(imports)
+    wrapper_from_code "$dir" add r2 "after" --kind captain >/dev/null || fail "captain add failed"
+    settled "dead lock"
+    assert_equals $((rc + 1)) "$(imports)" "a dead worker's lock stopped later imports"
+
+    # A home the Plan does not list is left alone.
+    printf '{"fleetHomes": ["t=%s/elsewhere"]}\n' "$dir" > "$dir/deck/config.json"
+    rc=$(imports)
+    wrapper_from_code "$dir" start r1 >/dev/null || fail "start outside the Plan failed"
+    assert_absent "$dir/home/state/.plan-refresh.wanted" "a home outside the Plan asked for an import"
+    assert_equals "$rc" "$(imports)" "a home outside the Plan was imported"
+  ) || exit 1
+  pass "a backlog change starts one bounded background import, and changes during it cost one more"
+}
+
+import_count_is() { [ "$(grep -c '^start' "$1/imports")" = "$2" ]; }
+
+[ "$HAVE_TASKS_AXI" = 0 ] || test_backlog_changes_reach_the_plan_at_once
 
 test_wrapper_refuses_unhold_and_done_on_open_captain_hold() {
   local dir out rc before

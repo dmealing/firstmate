@@ -459,6 +459,13 @@ test_route_file_names_a_plan_place() {
   jq -n --arg h "t=$home" '{fleetHomes: [$h]}' > "$home/deck/config.json"
   (
     export WORK_DB_PATH="$home/work.sqlite" QUARTERDECK_HOME="$home/deck"
+    # No background copy: only the filing itself writes here.
+    mkdir -p "$home/plainbin"
+    # shellcheck disable=SC2016 # the stub expands $1 and $@ when it runs, not here
+    printf '#!/usr/bin/env bash\n[ "$1" != import ] || exit 0\nexec %q "$@"\n' \
+      "$(command -v work-axi)" > "$home/plainbin/work-axi"
+    chmod +x "$home/plainbin/work-axi"
+    PATH="$home/plainbin:$PATH"
     work-axi home add t --role first_mate >/dev/null
     work-axi add initiative ini --name Ini --home t --asked "test fixture" >/dev/null
     work-axi add epic ep --parent ini --name Ep --home t >/dev/null

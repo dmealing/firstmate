@@ -23,7 +23,11 @@
 # writing. If the Plan write fails the row stays, the finishing command is
 # printed, and the exit is 1. A row that already exists needs no flag, and neither
 # does a captain question (`--kind captain`). Elsewhere `add` is unchanged.
-# These flags never reach tasks-axi.
+# These flags never reach tasks-axi. The row's repository becomes its project in
+# the Plan when the Plan knows that project.
+#
+# Every successful backlog change, `add` included, then starts
+# bin/fm-plan-refresh.sh, which copies it to the Plan in the background.
 #
 # `add` also takes the Plan's --asked "<the captain's words>", which it forwards
 # to the Plan write and keeps from tasks-axi, never marking a task as asked for
@@ -441,7 +445,24 @@ case "${1:-}" in
     ;;
 esac
 
-[ -n "$PLAN_LABEL" ] || exec tasks-axi ${ARGS[@]+"${ARGS[@]}"}
+case "${1:-}" in
+  ''|-*|render|setup|public-followup) exec tasks-axi ${ARGS[@]+"${ARGS[@]}"} ;;
+esac
+
+# From the caller's directory, so a relative home still resolves.
+plan_refresh() {
+  (cd "$CALLER_DIR" && FM_HOME="$FM_HOME" FM_DATA_OVERRIDE="$DATA" "$SCRIPT_DIR/fm-plan-refresh.sh") || true
+}
+
+# Run tasks-axi as given and exit with its status.
+change_backlog() {
+  local rc=0
+  tasks-axi "${ARGS[@]}" || rc=$?
+  [ "$rc" -ne 0 ] || plan_refresh
+  exit "$rc"
+}
+
+[ -n "$PLAN_LABEL" ] || change_backlog
 
 # The id is the first positional after `add`, wherever the flags sit; --mint has none.
 ID='' MINT=0 value_next=0
@@ -465,9 +486,9 @@ if [ -n "$NEW_EPIC" ] || [ -n "$INITIATIVE" ]; then
 fi
 if [ "$PARENT_FLAGS" = 0 ]; then
   # A captain question is not work, so it needs no place.
-  [ "$CAPTAIN" = 0 ] || exec tasks-axi "${ARGS[@]}"
+  [ "$CAPTAIN" = 0 ] || change_backlog
   # Re-adding an existing row files nothing new.
-  [ "$MINT" = 1 ] || ! tasks-axi show "$ID" >/dev/null 2>&1 || exec tasks-axi "${ARGS[@]}"
+  [ "$MINT" = 1 ] || ! tasks-axi show "$ID" >/dev/null 2>&1 || change_backlog
   fail "a new task names its epic: $THREE_CHOICES"
 fi
 
@@ -519,22 +540,30 @@ out=$(tasks-axi "${ARGS[@]}")
 rc=$?
 printf '%s\n' "$out"
 [ "$rc" -eq 0 ] || exit "$rc"
+# Once the Plan write below is over, so the two do not race for one new row.
+trap plan_refresh EXIT
 if [[ " $* " == *" --json "* ]]; then
   id=$(jq -r '.task.id // empty' <<<"$out")
   title=$(jq -r '.task.title // empty' <<<"$out")
   kind=$(jq -r '.task.kind // empty' <<<"$out")
+  repo=$(jq -r '.task.repo // empty' <<<"$out")
 else
   id=$(sed -n 's/^  id: //p' <<<"$out" | head -1)
   title=$(tasks-axi show "$id" --full | sed -n 's/^  title: //p' | head -1)
   [[ "$title" != \"* ]] || title=$(jq -r . <<<"$title" 2>/dev/null || printf '%s' "$title")
   kind=$(sed -n 's/^  kind: //p' <<<"$out" | head -1)
+  repo=$(sed -n 's/^  repo: //p' <<<"$out" | head -1)
+  case "$repo" in
+    -|'"-"') repo='' ;;
+    \"*) repo=$(jq -r . <<<"$repo" 2>/dev/null) ;;
+  esac
 fi
 
 if [ -z "$id" ]; then
   printf 'fm-tasks-axi: the row is added, but its id could not be read, so the Plan was not written; move it with work-axi move <id> --parent <epic>\n' >&2
   exit 1
 fi
-fm_plan_record "$PLAN_LABEL" "$id" "$title" "$kind" "${place[@]}" ${PLAN_FLAGS[@]+"${PLAN_FLAGS[@]}"} && exit 0
+fm_plan_record "$PLAN_LABEL" "$id" "$title" "$kind" "$repo" "${place[@]}" ${PLAN_FLAGS[@]+"${PLAN_FLAGS[@]}"} && exit 0
 printf 'fm-tasks-axi: the row is added, but the Plan was not written. Finish with:\n' >&2
 if [ "$FM_PLAN_KEY_TAKEN" = 1 ]; then
   # Another item holds this key, so no Plan write under this id can succeed.
