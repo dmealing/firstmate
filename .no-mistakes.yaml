@@ -34,9 +34,10 @@ document:
 #
 # Test runs no behavior test: GitHub runs the complete suite on the pull request.
 # It only proves in seconds that every test script belongs to a GitHub job, and a
-# pass starts no Test agent (test.live_evidence below). The
-# firstmate-coding-guidelines skill owns this policy; the runner's header owns
-# the check.
+# pass starts no Test agent (test.live_evidence below). The one behavior test
+# validation still runs is the type check script in the lint command, although
+# GitHub runs it too. The firstmate-coding-guidelines skill owns this policy; the
+# runner's header owns the check.
 commands:
   lint: 'FM_LINT_REQUIRE_BOUNDS=1 bin/fm-lint.sh && bash tests/fm-pi-primary-types.test.sh'
   test: 'bin/fm-test-run.sh --check-coverage'

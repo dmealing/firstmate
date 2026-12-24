@@ -122,9 +122,12 @@ This repository is the exception to running touched tests there, because GitHub 
 
 - The worker runs the narrow tests for the change once, before validation; `bin/fm-test-run.sh --touched` selects them.
 - Validation runs no behavior test: `commands.test` is `bin/fm-test-run.sh --check-coverage`, which proves that every test script belongs to a GitHub job.
+  The one exception is `tests/fm-pi-primary-types.test.sh`, a type check script that lint runs, although GitHub runs it too.
 - A live guard skips itself on GitHub when its vendor tool is absent there, so for a change that touches one, the worker's run is the only run.
-- Every GitHub check must be green to merge, with no waiver.
-- After a GitHub failure, rerun only the failed jobs (`gh run rerun <id> --failed`) when it is a known random failure; otherwise fix it and push.
+- Every GitHub check must be green to merge, and no agent waives a red or missing check on its own.
+  The attended flags in `bin/fm-pr-merge.sh` are used only on the captain's own explicit word.
+- After a GitHub failure, rerun only the failed jobs on the unchanged commit (`gh run rerun <id> --failed`) when it is a known random failure; otherwise fix it and push.
+  A repair push is a new commit and gets the complete suite again.
 
 ## Repo style rules
 
