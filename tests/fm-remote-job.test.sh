@@ -500,21 +500,27 @@ cat > "$STALLED_DIR/bin/sleep" <<'SH'
 exec /bin/sleep "$@"
 SH
 chmod +x "$STALLED_DIR/bin/sleep"
-stalled_lane_exit() ( # <seconds> <command> [args...]: the exit code a stalled lane publishes
-  # shellcheck disable=SC2030,SC2031 # The stalled lane's settings stay in this subshell.
-  export FM_REMOTE_JOB_STATE_ROOT="$STALLED_DIR/state" FM_ROOT_OVERRIDE="$REMOTE_ROOT" FM_REMOTE_JOB_TIMEOUT=$1
-  # shellcheck disable=SC2030,SC2031
-  export FM_REMOTE_JOB_ACTIVE_POLL_SECONDS=0.33
+# A separate process, so the library variables it sets never reach this shell.
+cat > "$STALLED_DIR/run-lane.sh" <<'SH'
+#!/bin/bash
+set -u
+stalled_bin=$1 repo_root=$2 account_home=$3 remote_root=$4 remote_home=$5
+shift 5
+. "$repo_root/bin/fm-remote-job-lib.sh"
+fm_remote_job_stage "$account_home" "$remote_root" "$remote_home" "$@" < /dev/null > /dev/null \
+  || { printf '%s\n' "$FM_REMOTE_JOB_ERROR"; exit 1; }
+PATH="$stalled_bin:$PATH" HOME="$account_home" "$BASH" "$remote_root/bin/fm-remote-job-worker.sh" --lane "$FM_REMOTE_JOB_ID" \
+  || { printf 'the stalled lane failed\n'; exit 1; }
+fm_remote_job_wait "$account_home" "$FM_REMOTE_JOB_ID" || { printf '%s\n' "$FM_REMOTE_JOB_ERROR"; exit 1; }
+printf '%s\n' "$FM_REMOTE_JOB_EXIT"
+SH
+stalled_lane_exit() { # <seconds> <command> [args...]: the exit code a stalled lane publishes
+  local seconds=$1
   shift
-  # shellcheck source=bin/fm-remote-job-lib.sh
-  . "$ROOT/bin/fm-remote-job-lib.sh"
-  fm_remote_job_stage "$ACCOUNT_HOME" "$REMOTE_ROOT" "$REMOTE_HOME" "$@" < /dev/null > /dev/null || fail "$FM_REMOTE_JOB_ERROR"
-  # shellcheck disable=SC2031
-  PATH="$STALLED_DIR/bin:$PATH" HOME="$ACCOUNT_HOME" "$BASH" "$REMOTE_ROOT/bin/fm-remote-job-worker.sh" --lane "$FM_REMOTE_JOB_ID" \
-    || fail "the stalled lane failed"
-  fm_remote_job_wait "$ACCOUNT_HOME" "$FM_REMOTE_JOB_ID" || fail "$FM_REMOTE_JOB_ERROR"
-  printf '%s\n' "$FM_REMOTE_JOB_EXIT"
-)
+  env FM_REMOTE_JOB_STATE_ROOT="$STALLED_DIR/state" FM_ROOT_OVERRIDE="$REMOTE_ROOT" \
+    FM_REMOTE_JOB_TIMEOUT="$seconds" FM_REMOTE_JOB_ACTIVE_POLL_SECONDS=0.33 \
+    "$BASH" "$STALLED_DIR/run-lane.sh" "$STALLED_DIR/bin" "$ROOT" "$ACCOUNT_HOME" "$REMOTE_ROOT" "$REMOTE_HOME" "$@"
+}
 STALLED_EXIT=$(stalled_lane_exit 1 fm-timeout-job.sh) || fail "$STALLED_EXIT"
 [ "$STALLED_EXIT" = 124 ] || fail "an over-time job that ended while the lane was stalled published exit $STALLED_EXIT"
 STALLED_EXIT=$(stalled_lane_exit 30 fm-touch-job.sh "$STALLED_DIR/ran") || fail "$STALLED_EXIT"
