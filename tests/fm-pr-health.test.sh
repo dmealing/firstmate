@@ -1317,7 +1317,9 @@ test_failed_arm_leaves_nothing_half_set_up() {
   rm -f -- "$home/state/pr-health.check.sh" "$home/state/pr-health.check-trust" \
     "$home/state/contributions.check.sh" "$home/state/contributions.check-trust"
   ln -s "$home/not-the-binding" "$home/state/contributions.check-trust"
-  if arm "$home" 2>/dev/null; then fail 'arm succeeded without the contribution observer'; fi
+  if with_home "$home" "$ROOT/bin/fm-pr-health.sh" arm >/dev/null 2>&1; then
+    fail 'arm succeeded without the contribution observer'
+  fi
   assert_absent "$home/state/pr-health.check.sh" 'the monitor was set up without the contribution observer'
   assert_absent "$home/state/pr-health.check-trust" 'the monitor was bound without the contribution observer'
   pass 'a PR health check that fails to arm leaves nothing half set up'
