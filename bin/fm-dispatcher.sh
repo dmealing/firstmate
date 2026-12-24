@@ -29,8 +29,9 @@
 # legacy config/attention-ledger is also accepted for one release).
 #
 # EACH PASS: write the beat; keep bin/fm-watch.sh running; have bin/fm-router.sh
-# log and class the queue; queue the follow-ups that are due; send news still
-# waiting; make events of the queued rows; start what can start.
+# log and class the queue; queue the follow-ups that are due; make news of an
+# instruction the live session left unread; send news still waiting; make events of
+# the queued rows; start what can start.
 #   An event is all queued rows of one task, or one row that names no task, or
 #   every heartbeat. A task has one event at a time: rows that arrive before it
 #   starts join it, later ones wait for it to finish. A row waits
@@ -392,6 +393,7 @@ pass() {
   beat
   "$SCRIPT_DIR/fm-router.sh" log-queue >/dev/null 2>&1 || true
   "$SCRIPT_DIR/fm-followup.sh" queue-due 2>> "$DISPATCH/worker.log" || log "a due follow-up could not be queued"
+  fm_dispatch_live_overdue "$STATE" 2>> "$DISPATCH/worker.log" || log "an unread instruction could not be reported"
   "$SCRIPT_DIR/fm-decision.sh" flush 2>/dev/null || true
   make_events
   beat

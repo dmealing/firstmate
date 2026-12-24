@@ -45,9 +45,10 @@
 #   estate-hold     this home is on a stop hold (bin/fm-estate-hold-lib.sh) and
 #                   the task is a local ship or scout that is not finished or
 #                   merged, so `--clear` and stall recovery leave it alone too.
-#                   After the hold, `--clear` still keeps a worker the hold ended
-#                   (hold=estate in state/<id>.control-parked) until a relaunch
-#                   or teardown
+#                   After the hold, `--clear` still keeps a task whose worker
+#                   the hold ended or tried to exit without confirmation, or
+#                   whose validation it aborted (hold=estate in
+#                   state/<id>.control-parked), until a relaunch or teardown
 #   blocked-by      an open blocked-by edge on an open item
 #   hold-<kind>     an active backlog hold (hold-captain for a captain hold;
 #                   hold-parked/external/load/future while a live worker or
@@ -759,7 +760,11 @@ stall_lifecycle_busy() {  # <id>
 # Deliberately not working, from the task's own files: 0 when so.
 stall_excluded_locally() {  # <id> <meta> <kind>
   local id=$1 meta=$2 kind=$3 path until
-  for path in "$STATE/$id.idle-exit" "$STATE/$id.control-parked" \
+  # An unconfirmed stop (bin/fm-control.sh record_control_park) proves nothing.
+  if [ -e "$STATE/$id.control-parked" ]; then
+    case " $(cat -- "$STATE/$id.control-parked" 2>/dev/null) " in *' outcome=unconfirmed '*) ;; *) return 0 ;; esac
+  fi
+  for path in "$STATE/$id.idle-exit" \
     "$STATE/$id.review-park" "$STATE/$id.review-park-land"; do
     [ ! -e "$path" ] || return 0
   done

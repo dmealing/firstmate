@@ -248,7 +248,8 @@
 #   any project, Orca included, because an uncapped clone's worker still holds a
 #   place for a capped clone of the same origin - and holds it through metadata
 #   publication. Only a lane with a live session holds a place, so parked lanes
-#   (no live agent, only a saved branch and local copy) never block a spawn. A
+#   (no live agent, only a saved branch and local copy) never block a spawn,
+#   unless the lane keeps a relaunch place (bin/fm-project-capacity-lib.sh). A
 #   spawn that finds
 #   every place held prints one `deferred:` line and exits 75 before any brief
 #   render, endpoint, worktree, record, or backlog move exists, so the task stays
@@ -274,8 +275,9 @@
 #   deferred with exit 75, leaving the lane parked, when live lanes fill that
 #   capacity or another spawn or slot return holds the project's shared lock; a
 #   relaunch that bin/fm-control.sh drives for a lane whose agent was alive
-#   keeps the place it already held and is not counted. A relaunch is
-#   never counted against lane capacity, and a --secondmate spawn is never
+#   keeps the place it already held and is not counted, and so is a relaunch of
+#   a lane that still keeps its relaunch place (bin/fm-project-capacity-lib.sh).
+#   A relaunch is never counted against lane capacity, and a --secondmate spawn is never
 #   counted against either capacity.
 #   Plan approval: a fresh ship or scout spawn first asks the Plan whether the
 #   item may start (bin/fm-plan-start-lib.sh runs `work-axi may-start`), and
@@ -4905,7 +4907,8 @@ fi
 # deferral leaves the task exactly as queued as it was. A secondmate is not a
 # worker. A relaunch of a parked lane takes a place again when it goes live, so
 # it is admitted like a fresh spawn; only bin/fm-control.sh relaunch, which
-# stopped a lane that was alive and so still holds its place, skips the count.
+# stopped a lane that was alive and so still holds its place, and a relaunch of a
+# lane that keeps its relaunch place skip the count.
 # A relaunch that finds the shared project lock held is deferred the same way,
 # because the other spawn or slot return is temporary.
 SPAWN_PROJECT_CAPACITY=
@@ -4975,7 +4978,8 @@ if [ "$RELAUNCH" -eq 0 ] && [ "$KIND" != secondmate ] && [ "$BACKEND" != orca ];
     exit 1
   }
 fi
-if [ -n "$SPAWN_PROJECT_CAPACITY" ]; then
+if [ -n "$SPAWN_PROJECT_CAPACITY" ] &&
+  { [ "$RELAUNCH" -eq 0 ] || ! fm_relaunch_place_kept "$STATE" "$ID"; }; then
   if ! fm_project_capacity_occupants "$SPAWN_TREEHOUSE_PROJECT_LOCK" "$PROJ_ABS" "$STATE" "$ID"; then
     echo "error: spawn refused: project $(basename "$PROJ_ABS") declares a capacity of $SPAWN_PROJECT_CAPACITY, but this machine's task records cannot all be read to count it ($FM_PROJECT_CAPACITY_ERROR)" >&2
     exit 1
@@ -9482,6 +9486,10 @@ if [ "$T3CODE_LAUNCH_UNCONFIRMED" = 1 ]; then
   exit 1
 fi
 
+# bin/fm-control.sh relaunch clears this itself, once it has seen the agent run.
+[ "$SPAWN_CONTROL_PARENT" -eq 1 ] ||
+  { [ "$RELAUNCH" -eq 1 ] && ! fm_relaunch_place_agent_alive "$STATE" "$ID"; } ||
+  fm_relaunch_place_clear "$STATE" "$ID"
 SPAWN_DELIVERY=
 [ -z "$MODE" ] || SPAWN_DELIVERY=" mode=$MODE yolo=$YOLO"
 SPAWN_ACCOUNT=

@@ -156,7 +156,7 @@
 # mapped by that directory instead. Curated family arms above those also name
 # individual tests/ files explicitly.
 #
-# --touched is the narrow counterpart, and the no-mistakes Test command: it
+# --touched is the narrow counterpart, for a worker's run before validation: it
 # selects the tests/*.test.sh scripts the change adds or edits, plus the
 # existing tests/<name>.test.sh for each changed bin/<name>.<ext>, plus the exact
 # scripts families_for_changed_path names for a changed path, and never expands

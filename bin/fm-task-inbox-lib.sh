@@ -324,6 +324,26 @@ fm_task_inbox_write() {  # <state-dir> <task-id> <text> [delivery-mode]
   printf '%s' "$rec"
 }
 
+# Durably enqueue one instruction unless an unhandled record already holds the
+# same words. Unlike fm_task_inbox_write_idempotent below, an acknowledged one
+# does not count: the same instruction given again later is a new instruction.
+# Prints the record path.
+fm_task_inbox_write_unless_open() {  # <state-dir> <task-id> <text>
+  local dir lock f rec='' status=0
+  dir=$(fm_task_inbox_dir "$1" "$2")
+  mkdir -p "$dir/handled" || return 1
+  lock="$dir/.seq.lock"
+  fm_task_inbox_lock_acquire "$lock" || return 1
+  for f in "$dir"/*.msg; do
+    [ -f "$f" ] || continue
+    [ "$(fm_task_inbox_body "$f" 2>/dev/null)" != "$3" ] || { rec=$f; break; }
+  done
+  [ -n "$rec" ] || rec=$(_fm_task_inbox_write_record_locked "$dir" "$3") || status=1
+  fm_lock_release "$lock"
+  [ "$status" -eq 0 ] || return 1
+  printf '%s' "$rec"
+}
+
 # Durably enqueue one steer at most once: when a record with the exact same
 # body and delivery mode already exists, unhandled or acknowledged in handled/,
 # no new record is written and the existing record's path is printed instead.

@@ -491,6 +491,46 @@ test_validation_abort_failure_and_unreadable_state_retry() {
   pass "validation abort failure and unreadable state exit 1 naming worker/run, keep hold, and retry cleanly on repeat"
 }
 
+# Work the hold touched without a confirmed worker stop still carries the mark
+# that --clear honors after resume; a worker exited by hand never does.
+test_stop_marks_unconfirmed_exits_and_aborted_validations() {
+  local d out rc=0 park
+  d=$(make_world unconfirmed-marks)
+  park="$d/alpha/state"
+  add_stub_worker "$d" slow ship codex 1
+  add_stub_worker "$d" typing ship codex
+  add_stub_worker "$d" down ship zsh
+  add_stub_worker "$d" lateabort ship zsh
+  add_stub_worker "$d" byhand ship zsh
+  printf '╭────╮\n│ draft text │\n╰────╯\n' > "$d/tmux-state/pane.fm-typing"
+  seed_fake_nm_run "$d" "fm/down" "run-down" parked
+  seed_fake_nm_run "$d" "fm/lateabort" "run-late" running
+  : > "$d/nm-state/abort_fails.run-late"
+
+  out=$(run_hold "$d" hold alpha --mode stop --actor captain 2>&1) || rc=$?
+  expect_code 1 "$rc" "an unconfirmed exit fails the stop"
+  assert_contains "$out" "exit=unconfirmed" "the slow worker's exit is unconfirmed"
+  assert_contains "$out" "stop-failed: typing:" "the exit of a worker holding pending text is refused"
+  assert_contains "$out" "validation-stopped: down run=run-down" "the down worker's validation is aborted"
+  assert_contains "$(cat "$park/slow.control-parked" 2>/dev/null)" "outcome=unconfirmed hold=estate" "an unconfirmed exit is marked"
+  [ ! -e "$park/typing.control-parked" ] || fail "an exit refused before anything was sent must not be marked"
+
+  # The slow worker stops late and the late abort lands, so the repeat finds
+  # nothing left to stop.
+  printf 'zsh' > "$d/tmux-state/cmd.fm-slow"
+  printf 'zsh' > "$d/tmux-state/cmd.fm-typing"
+  printf 'cancelled' > "$d/nm-state/state.run-late"
+  out=$(run_hold "$d" hold alpha --mode stop --actor captain)
+  assert_contains "$out" "unchanged: alpha is already on hold (mode=stop" "the repeated stop finds nothing to stop"
+  run_hold "$d" resume alpha --actor captain >/dev/null
+  assert_contains "$(cat "$park/slow.control-parked")" "outcome=already-stopped hold=estate" "a late stop keeps the mark after resume"
+  assert_contains "$(cat "$park/down.control-parked")" "outcome=already-stopped hold=estate" "a down worker whose validation was aborted is marked"
+  assert_contains "$(cat "$park/lateabort.control-parked")" "hold=estate" "a validation whose abort landed late is marked"
+  assert_not_contains "$(cat "$park/byhand.control-parked")" "hold=estate" "a worker already down with no validation is not marked"
+  assert_not_contains "$(cat "$park/typing.control-parked")" "hold=estate" "a worker stopped by hand after a refused exit is not marked"
+  pass "stop marks unconfirmed exits and aborted validations, and no worker exited by hand"
+}
+
 # A parked run whose head this copy cannot verify is aborted when the pipeline
 # owns the branch and reported by run id otherwise; never skipped.
 test_stop_never_skips_an_active_run_on_the_worker_branch() {
@@ -652,6 +692,7 @@ test_stop_aborts_validation_even_when_worker_exit_fails() {
   assert_equals "cancelled" "$(cat "$d/nm-state/state.run-stubborn-1")" "validation run cancelled despite exit failure"
   assert_equals "codex" "$(cat "$d/tmux-state/cmd.fm-stubborn1")" "stubborn worker still alive as simulated"
   assert_contains "$(cat "$d/tmux-state/literal")" "fm-stubborn1" "exit was still attempted first"
+  assert_contains "$(cat "$d/alpha/state/stubborn1.control-parked")" "outcome=unconfirmed hold=estate" "a survivor whose validation was aborted is marked"
 
   json=$(run_hold "$d" status alpha --json)
   assert_equals '[{"run_id":"run-stubborn-1","task":"stubborn1"}]' \
@@ -859,6 +900,7 @@ fm_test_run \
   test_finish_hold_leaves_workers_and_validations_alone \
   test_stop_aborts_own_running_and_parked_runs_not_sibling_and_resume_lists \
   test_validation_abort_failure_and_unreadable_state_retry \
+  test_stop_marks_unconfirmed_exits_and_aborted_validations \
   test_stop_never_skips_an_active_run_on_the_worker_branch \
   test_stop_reports_missing_validation_cli_for_no_mistakes_tasks \
   test_stop_consults_inventory_for_foreign_zero_and_kept_branches \
