@@ -263,6 +263,11 @@
 #   and an unreadable declaration refuses with exit 1.
 #   Start gate: a start made by a dispatcher decision also passes the home's own
 #   start gate (bin/fm-start-gate-lib.sh), and is deferred the same way.
+#   Estate hold: when this home holds a state/estate-hold.json record
+#   (bin/fm-estate-hold-lib.sh), every fresh ship or scout spawn prints one
+#   `deferred:` line naming the hold and exits 75 with the item left queued.
+#   A --relaunch is allowed in `finish` mode and deferred with exit 75 in `stop`
+#   mode; an unreadable or malformed hold record refuses with exit 1.
 #   A batch reports such a pair as `batch: DEFERRED` and exits 75 when nothing
 #   else failed. A --relaunch of a parked lane takes a project-capacity place
 #   again when it goes live, so it passes the same project admission and is
@@ -1327,6 +1332,8 @@ fm_backlog_directory_present "$STATE" "state directory" || {
 . "$SCRIPT_DIR/fm-timeout-lib.sh"
 # shellcheck source=bin/fm-project-capacity-lib.sh
 . "$SCRIPT_DIR/fm-project-capacity-lib.sh"
+# shellcheck source=bin/fm-estate-hold-lib.sh
+. "$SCRIPT_DIR/fm-estate-hold-lib.sh"
 # shellcheck source=bin/fm-worker-account-lib.sh
 . "$SCRIPT_DIR/fm-worker-account-lib.sh"
 # shellcheck source=bin/fm-omp-profile-lib.sh
@@ -4868,6 +4875,29 @@ spawn_defer() {  # <message>
   fm_start_gate_note "$ID" "${1#deferred: }"
   exit "$FM_PROJECT_CAPACITY_DEFER_EXIT"
 }
+# Estate hold admission (bin/fm-estate-hold-lib.sh owns the record format).
+# No record means not on hold (one file-existence check). While on hold, new
+# ship/scout work is deferred with exit 75 before any lock, brief render,
+# endpoint, worktree, record, or backlog move; relaunch is allowed in finish
+# mode and deferred in stop mode. A corrupt or unreadable record fails closed.
+if [ "$KIND" != secondmate ]; then
+  SPAWN_ESTATE_HOLD_RC=0
+  fm_estate_hold_read "$STATE" || SPAWN_ESTATE_HOLD_RC=$?
+  case "$SPAWN_ESTATE_HOLD_RC" in
+    0)
+      if [ "$RELAUNCH" -eq 0 ]; then
+        spawn_defer "deferred: $(fm_estate_hold_defer_reason); task $ID was not launched and its backlog item stays queued - resume the hold to dispatch new work"
+      elif [ "$FM_ESTATE_HOLD_MODE" = stop ]; then
+        spawn_defer "deferred: $(fm_estate_hold_defer_reason); task $ID was not relaunched and stays stopped - resume the hold to relaunch it"
+      fi
+      ;;
+    1) ;;
+    *)
+      echo "error: spawn refused: this home's estate hold record is unreadable or malformed ($FM_ESTATE_HOLD_ERROR); fix or remove it before spawning" >&2
+      exit 1
+      ;;
+  esac
+fi
 # Project capacity admission (bin/fm-project-capacity-lib.sh owns the
 # declaration, what holds a place, and why this is race-safe). A fresh worker
 # for a project whose declared capacity is already held is deferred here, before

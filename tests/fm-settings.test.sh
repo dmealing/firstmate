@@ -456,6 +456,108 @@ test_dry_run_writes_nothing() {
   pass "dry-run reports the change and writes nothing"
 }
 
+test_queue_order_read_set_refusals_and_atomic_write() {
+  local h out rc before bak
+  h=$(make_home queue-order)
+  cat > "$h/data/backlog.md" <<'EOF'
+# Backlog
+
+## In flight
+- [ ] live-run - Running ship (repo: app) (since 2026-12-20)
+- [ ] live-held - Running task waiting on captain (repo: app) (since 2026-12-20) (hold: decide) (hold-kind: captain)
+
+## Queued
+- [ ] q-1 - First queued (repo: app) (since 2026-12-20)
+- [ ] q-2 - Second queued (repo: app) (since 2026-12-20)
+- [ ] q-3 - Third queued (repo: app) (since 2026-12-20)
+- [ ] h-1 - Held queued call (repo: app) (since 2026-12-20) (hold: confirm) (hold-kind: captain)
+
+## Done
+- [x] closed-1 - Finished work (done 2026-12-20)
+EOF
+  out=$(st "$h" get queue-order)
+  assert_equals "false null data/queue-order" "$(jf "$out" '.setting | "\(.present) \(.value) \(.file)"')" "absent queue-order"
+
+  # Multi-move full replacement via stdin, covering queued and both held forms.
+  out=$(printf 'q-3\nh-1\nlive-held\nq-1\n' | st "$h" set queue-order - --actor quarterdeck)
+  assert_equals "true false next-use" "$(jf "$out" '"\(.changed) \(.dry_run) \(.applies)"')" "first set"
+  assert_equals $'q-3\nh-1\nlive-held\nq-1' "$(cat "$h/data/queue-order")" "queue-order file written"
+  assert_equals $'q-3\nh-1\nlive-held\nq-1' "$(jf "$(st "$h" get queue-order)" .setting.value)" "get reads active order"
+  assert_equals "queue-order data/queue-order quarterdeck" \
+    "$(tail -n 1 "$h/data/settings-audit.jsonl" | jq -r '"\(.setting) \(.file) \(.actor)"')" "audit line recorded"
+
+  # Repeat same order is a no-op.
+  out=$(printf 'q-3\nh-1\nlive-held\nq-1\n' | st "$h" set queue-order -)
+  assert_equals "false" "$(jf "$out" .changed)" "identical order is a no-op"
+
+  # Full replacement backs up the previous file and replaces atomically.
+  out=$(printf 'q-2\nq-3\n' | st "$h" set queue-order - --actor quarterdeck)
+  assert_equals "true" "$(jf "$out" .changed)" "replacement changed"
+  bak=$(jf "$out" .backup)
+  assert_present "$bak" "previous queue-order backed up"
+  assert_equals yes "$(owner_only "$bak")" "queue-order backup is owner-only"
+  assert_equals $'q-2\nq-3' "$(cat "$h/data/queue-order")" "replaced atomically"
+
+  # Refusals write nothing and leave data/queue-order intact.
+  before=$(home_digest "$h")
+  refuse_qo() {
+    local want=$1 payload=$2
+    rc=0
+    out=$(printf '%b' "$payload" | st "$h" set queue-order -) || rc=$?
+    expect_code 1 "$rc" "refuse $want: $out"
+    assert_equals fm-settings.error.v1 "$(jf "$out" .schema)" "error schema"
+    assert_contains "$(jf "$out" .error)" "$want" "refusal reason"
+  }
+  refuse_qo "unknown task id 'ghost'" 'q-1\nghost\n'
+  refuse_qo "closed task id 'closed-1'" 'q-1\nclosed-1\n'
+  refuse_qo "in-flight task id 'live-run'" 'q-1\nlive-run\n'
+  refuse_qo "duplicate task id 'q-1'" 'q-1\nq-2\nq-1\n'
+  refuse_qo "invalid task id '../bad'" '../bad\n'
+  refuse_qo "invalid task id 'two words'" 'two words\n'
+  refuse_qo "invalid task id '#comment'" '#comment\n'
+  refuse_qo "empty line" 'q-1\n\nq-2\n'
+
+  # validate refuses invalid ids and accepts valid ones without writing.
+  rc=0
+  out=$(printf 'closed-1\n' | st "$h" validate queue-order -) || rc=$?
+  expect_code 1 "$rc" "validate closed id"
+  assert_contains "$(jf "$out" .reason)" "closed task id 'closed-1'" "validate reason"
+  out=$(printf 'q-1\nh-1\n' | st "$h" validate queue-order -)
+  assert_equals "true" "$(jf "$out" .valid)" "validate valid order"
+  out=$(printf 'q-1\n' | st "$h" set queue-order - --dry-run)
+  assert_equals "true true" "$(jf "$out" '"\(.changed) \(.dry_run)"')" "dry-run reports change"
+  assert_equals "$before" "$(home_digest "$h")" "refusals, validate, and dry-run write nothing"
+
+  # Closed and vanished ids drop out silently on read.
+  printf 'closed-1\nghost\nlive-run\nq-3\nh-1\n' > "$h/data/queue-order"
+  assert_equals $'q-3\nh-1' "$(jf "$(st "$h" get queue-order)" .setting.value)" "closed, vanished, and unheld in-flight ids drop out on read"
+
+  # Clearing via empty value and --unset.
+  out=$(printf '' | st "$h" set queue-order -)
+  assert_equals '""' "$(jf "$out" '.new | tojson')" "empty value clears order"
+  out=$(st "$h" set queue-order --unset)
+  assert_absent "$h/data/queue-order" "unset removes queue-order"
+  assert_equals "false null" "$(jf "$(st "$h" get queue-order)" '.setting | "\(.present) \(.value)"')" "absent after unset"
+
+  # Symlink is refused on set and unreadable on get.
+  printf 'secret\n' > "$TMP_ROOT/outside-queue-order"
+  ln -s "$TMP_ROOT/outside-queue-order" "$h/data/queue-order"
+  assert_equals "true" "$(jf "$(st "$h" get queue-order)" .setting.unreadable)" "symlink reported unreadable"
+  rc=0
+  out=$(printf 'q-1\n' | st "$h" set queue-order -) || rc=$?
+  expect_code 1 "$rc" "symlink refused on set"
+  assert_contains "$(jf "$out" .error)" "symlink" "symlink refusal reason"
+  assert_equals "secret" "$(cat "$TMP_ROOT/outside-queue-order")" "symlink target untouched"
+  rm -f "$h/data/queue-order"
+
+  # Secondmate homes keep their own queue-order (never inherited).
+  printf 'mate1\n' > "$h/.fm-secondmate-home"
+  assert_equals "false" "$(jf "$(st "$h" get queue-order)" .setting.inherited)" "queue-order is not inherited"
+  printf 'q-2\nq-1\n' | st "$h" set queue-order - >/dev/null
+  assert_equals $'q-2\nq-1' "$(cat "$h/data/queue-order")" "secondmate sets its own queue-order"
+  pass "queue-order reads active order, sets atomically with backup/audit, refuses bad ids/symlinks, and stays per-home"
+}
+
 fm_test_run \
   test_captain_only_list_matches_the_docs \
   test_catalog_lists_every_documented_config_file \
@@ -466,4 +568,5 @@ fm_test_run \
   test_secondmate_home_refuses_inherited_settings \
   test_confidential_values_stay_out_of_list_and_audit \
   test_set_refuses_reader_rejected_json_and_notes_a_missing_reader \
-  test_dry_run_writes_nothing
+  test_dry_run_writes_nothing \
+  test_queue_order_read_set_refusals_and_atomic_write

@@ -17,7 +17,7 @@ The shared no-mistakes gate lifecycle boundary is summarized in [architecture.md
 | [`fm-fleet-snapshot.sh`](../bin/fm-fleet-snapshot.sh) | Print structured fleet snapshots and home summaries |
 | `fm-home-summary-refresh.sh` | Atomically publish this home's structured summary ledger                         |
 | `fm-fleet-ledger.sh`     | Append the opt-in fleet activity ledger's records ([contract](fleet-ledger.md))      |
-| `fm-fleet-read.sh`       | Print read-only JSON of a task's screen, validation, commits, PR checks, or change digest, or a home's gate runs or change digests ([contract](fleet-reads.md)) |
+| `fm-fleet-read.sh`       | Print read-only JSON of a task's screen, validation, commits, PR checks, or change digest, or a home's gate runs, change digests, queue order, or estate hold status ([contract](fleet-reads.md)) |
 | `fm-settings.sh`         | List, read, validate, and change one home's documented settings as JSON or TOON ([contract](configuration.md#settings-command-binfm-settingssh)) |
 | `fm-fleet-view.sh`       | Render the fleet snapshot as a human Markdown view                                   |
 | `fm-state-card.sh`       | Print the bounded, byte-stable state card a fresh decision conversation reads, projected from the fleet snapshot's home summary |
@@ -37,6 +37,8 @@ The shared no-mistakes gate lifecycle boundary is summarized in [architecture.md
 | `fm-update.sh`           | Guarded self-update of firstmate and local or remote secondmate homes, reconciling redundant divergence and classifying every live mate left on the target commit for restart or fallback nudge |
 | `fm-secondmate-restart.sh` | Persist open conversational work, then restart eligible second mates or report the fallback outcome |
 | `fm-secondmate-restart-lib.sh` | Shared second-mate restart capability and persistence-request contract |
+| `fm-estate-hold.sh`      | Put a registered local second mate on hold (`finish` or `stop`), resume it, or report estate hold status ([configuration](configuration.md#secondmate-estate-hold-stateestate-holdjson)) |
+| `fm-estate-hold-lib.sh`  | Single owner of the per-secondmate `state/estate-hold.json` record, read/write/clear helpers, and running-worker count |
 | `fm-on.sh`               | Execute one tracked Firstmate command in a configured remote secondmate home, using its job worker except for the doctor bootstrap |
 | `fm-remote-job-lib.sh`   | Shared bounded remote job queue, worker readiness, LaunchAgent contract, and filesystem-composed PATH |
 | `fm-remote-job-worker.sh` | Long-lived remote queue worker for tracked `fm-*.sh` commands in the account runtime |
@@ -81,7 +83,7 @@ The shared no-mistakes gate lifecycle boundary is summarized in [architecture.md
 | `fm-turn-wait.sh`        | Declare what a turn waits on from the captain, and check it when the turn ends        |
 | `fm-turnend-guard.sh`    | Shared primary turn-end guard predicate so no turn ends blind (docs/turnend-guard.md) |
 | `fm-turnend-guard-grok.sh` | Grok Stop-hook adapter for the primary turn-end guard                              |
-| `fm-progress-sweep.sh`   | Read-only orphan predicate and `--clear` heartbeat auto-clear for paused/finished jobs with no live session and refused merged cleanups in a home with `config/progress-sweep` |
+| `fm-progress-sweep.sh`   | Read-only orphan predicate and `--clear` heartbeat auto-clear for paused/finished jobs with no live session and refused merged cleanups in a home with `config/progress-sweep`; `--recover` relaunches a stalled worker once in every home and records it as stalled if that fails |
 | `fm-kimi-turnend-hook.sh` | Surgically install or remove Kimi's guarded global crew turn-end hook                |
 | `fm-arm-pretool-check.sh` | Stable PreToolUse transport for the watcher-arm command policy (docs/arm-pretool-check.md) |
 | `fm-arm-command-policy.mjs` | Semantic owner of the watcher-arm PreToolUse policy (docs/arm-pretool-check.md)   |
@@ -171,7 +173,8 @@ The shared no-mistakes gate lifecycle boundary is summarized in [architecture.md
 | `fm-tasks-axi.sh`        | Run `tasks-axi` against this home's backlog from any working directory               |
 | `fm-plan-parent-lib.sh`  | Give a new backlog item its parent epic in the Quarterdeck Plan through `work-axi` |
 | `fm-plan-start-lib.sh`   | Ask the Plan whether a queued task may start before it is spawned, and record every refusal and skipped check |
-| `fm-tasks-axi-lib.sh`    | Shared backlog-backend selector and `tasks-axi` compatibility probe                  |
+| `fm-tasks-axi-lib.sh`    | Shared backlog-backend selector, `tasks-axi` compatibility probe, and ready/held queue ordering |
+| `fm-queue-order-lib.sh`  | Shared reader, validator, lock, atomic writer, and Do-it-now/Next promoter for per-home `data/queue-order` ([contract](configuration.md#queue-order-dataqueue-order)) |
 | `fm-backlog-transition-lib.sh` | Pair task-record changes with their backlog transitions (close, retain, and keep-branch park) and replay interrupted transitions |
 | `fm-quota-axi-lib.sh`    | Shared `quota-axi` compatibility floor and quota snapshot schema validation           |
 | `fm-crew-dispatch-lib.sh` | Single owner of `config/crew-dispatch.json` validation, run by `fm-bootstrap.sh` at session start and by `fm-settings.sh` before a write |

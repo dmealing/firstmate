@@ -3,7 +3,7 @@
 #
 # Usage:
 #   fm-quarterdeck.sh publish <task-id>
-#   fm-quarterdeck.sh settle <task-id> <occurrence> [--reason <reason>] [--by <by>]
+#   fm-quarterdeck.sh settle <task-id> <occurrence> [--reason <reason>] [--by <by>] [--decision <decision>]
 #   fm-quarterdeck.sh note <task-id>
 #   fm-quarterdeck.sh fyi [--author <author>] <id> <title> < <body>
 #   fm-quarterdeck.sh sync
@@ -36,9 +36,11 @@
 #          nothing. bin/fm-captain-hold.sh calls this after `hold`.
 # settle   Retire every item this home published for <task-id> up to and
 #          including <occurrence>: an answered item not yet acknowledged is
-#          acknowledged first, then the item is resolved, passing `--reason`
-#          and `--by` when `resolve --help` declares those flags and falling
-#          back to the plain `resolve <key>` call when it does not.
+#          acknowledged first, then the item is resolved, passing `--reason`,
+#          `--by`, and `--decision` when `resolve --help` declares those flags
+#          and falling back cleanly when it does not. A supervisor settle
+#          (any `--by` other than `captain`) requires `--decision` with what
+#          was decided as one short sentence the captain can read.
 #          bin/fm-captain-hold.sh calls this whenever it publishes a `resolved`
 #          parent line.
 # note     Refresh one task's item after a reconcile note, replacing its result
@@ -361,8 +363,8 @@ publish_record() {  # <record-json>
 }
 
 # Retire one published key and forget it. Caller holds the lock.
-retire_key() {  # <rec-file> [<reason>] [<by>]
-  local file=$1 reason=${2:-} by=${3:-} key status acknowledged show pending=0
+retire_key() {  # <rec-file> [<reason>] [<by>] [<decision>]
+  local file=$1 reason=${2:-} by=${3:-} decision=${4:-} key status acknowledged show pending=0
   key=$(rec_get "$file" key)
   [ -n "$key" ] || { rm -f -- "$file"; return 0; }
   if ! show=$(axi show "$key" --json 2>&1); then
@@ -382,18 +384,32 @@ retire_key() {  # <rec-file> [<reason>] [<by>]
     axi ack "$key" >/dev/null 2>&1 || return 1
   fi
   if [ "$status" != closed ]; then
-    fm_quarterdeck_resolve "$CLI" "$CLI_TIMEOUT" "$key" "$reason" "$by" || return 1
+    fm_quarterdeck_resolve "$CLI" "$CLI_TIMEOUT" "$key" "$reason" "$by" "$decision" || return 1
   fi
   rm -f -- "$file"
 }
 
-# Derive "<by>\t<reason>" from the resolution block for <occurrence> in
-# ALL_RECORDS_FILE (blocks are prepended newest-first), and print nothing when
-# no resolution is recorded for <occurrence>.
+retire_key_with_cause() {  # <rec-file> <by\treason\tdecision>
+  local file=$1 cause=$2 by rest reason decision
+  by=${cause%%$'\t'*}
+  rest=${cause#*$'\t'}
+  reason=${rest%%$'\t'*}
+  decision=${rest#*$'\t'}
+  retire_key "$file" "$reason" "$by" "$decision"
+}
+
+# Derive "<by>\t<reason>\t<decision>" from the resolution block for
+# <occurrence> in ALL_RECORDS_FILE (blocks are prepended newest-first), and
+# print nothing when no resolution is recorded for <occurrence>. When no
+# decision text was recorded, the third field is empty.
 retire_cause_from_records() {  # <task-id> <occurrence>
   local actor
   actor=$(fm_quarterdeck_actor "$FM_HOME")
   jq -rn --arg id "$1" --argjson occurrence "$2" --arg actor "$actor" --slurpfile all "$ALL_RECORDS_FILE" '
+    def clean: tostring | gsub("[\\t\\r\\n]+"; " ") | sub("^ +"; "") | sub(" +$"; "");
+    def first_after($blk; $heading):
+      ([range(0; $blk | length) | select($blk[.] == $heading)][0]) as $i
+      | if $i == null then "" else ([$blk[$i + 1:][] | clean | select(. != "")][0] // "") end;
     ([$all[0][] | select(.id == $id)][0].body_lines // []) as $lines
     | [range(0; $lines | length)
         | select($lines[.] | test("^Resolution recorded by fm-(captain|decision)-hold\\.$"))] as $starts
@@ -401,26 +417,31 @@ retire_cause_from_records() {  # <task-id> <occurrence>
       else
         (($starts | length) - $occurrence) as $idx
         | $lines[$starts[$idx] + 1 : ($starts[$idx + 1] // ($lines | length))] as $blk
-        | ([$blk[] | select(startswith("Resolution mode: ")) | sub("^Resolution mode: "; "")][0] // "") as $mode
-        | ([$blk[] | select(startswith("Answer source: ")) | sub("^Answer source: "; "")][0] // "") as $src
-        | ([$blk[] | select(startswith("Reconciled by: ")) | sub("^Reconciled by: "; "")][0] // "") as $rby
-        | ([$blk[] | select(startswith("Superseded by: ")) | sub("^Superseded by: "; "")][0] // "") as $sby
-        | ([range(0; $blk | length) | select($blk[.] == "Reconciliation evidence:")][0]) as $ev_i
-        | (if $ev_i != null then ($blk[$ev_i + 1] // "") else "" end) as $ev
+        | ([$blk[] | select(startswith("Resolution mode: ")) | sub("^Resolution mode: "; "") | clean][0] // "") as $mode
+        | ([$blk[] | select(startswith("Answer source: ")) | sub("^Answer source: "; "") | clean][0] // "") as $src
+        | ([$blk[] | select(startswith("Reconciled by: ")) | sub("^Reconciled by: "; "") | clean][0] // "") as $rby
+        | ([$blk[] | select(startswith("Superseded by: ")) | sub("^Superseded by: "; "") | clean][0] // "") as $sby
+        | ([$blk[] | select(startswith("Selected answer: ")) | sub("^Selected answer: "; "") | clean][0] // "") as $sel
+        | ([$blk[] | select(startswith("Answer as shown to the captain: ")) | sub("^Answer as shown to the captain: "; "") | clean][0] // "") as $shown
+        | ([$blk[] | select(startswith("Answer: ")) | sub("^Answer: "; "") | clean][0] // "") as $ans
+        | first_after($blk; "Reconciliation evidence:") as $ev
+        | first_after($blk; "Captain decision:") as $cdec
+        | (if $sel != "" then $sel elif $shown != "" then $shown elif $ans != "" then $ans else $cdec end) as $cap_dec
+        | (if $sby != "" then ([$all[0][] | select(.id == $sby)][0].title // "" | clean) else "" end) as $stitle
         | if $mode == "reconciled" then
-            (if $rby != "" then $rby else $actor end) + "\treconciled" + (if $ev != "" then ": " + $ev else "" end)
+            (if $rby != "" then $rby else $actor end) + "\treconciled" + (if $ev != "" then ": " + $ev else "" end) + "\t" + $ev
           elif $mode == "superseded" then
-            (if $rby != "" then $rby else $actor end) + "\tsuperseded" + (if $sby != "" then " by " + $sby else "" end)
+            (if $rby != "" then $rby else $actor end) + "\tsuperseded" + (if $sby != "" then " by " + $sby else "" end) + "\t" + (if $stitle != "" then "Superseded by: " + $stitle else "" end)
           elif $mode == "forge-closed" or $mode == "forge-released" then
-            "pr-settlement\t" + (if $ev != "" then $ev else $mode end)
+            "pr-settlement\t" + (if $ev != "" then $ev else $mode end) + "\t" + $ev
           elif $mode == "parked" then
-            "captain\tparked by captain" + (if $src != "" then " (" + $src + ")" else "" end)
+            "captain\tparked by captain" + (if $src != "" then " (" + $src + ")" else "" end) + "\t" + $cap_dec
           elif $mode == "released" then
-            "captain\tcaptain released" + (if $src != "" then " (" + $src + ")" else "" end)
+            "captain\tcaptain released" + (if $src != "" then " (" + $src + ")" else "" end) + "\t" + $cap_dec
           elif $mode == "repaired" then
-            "captain\tcaptain answered (repaired" + (if $src != "" then "; " + $src else "" end) + ")"
+            "captain\tcaptain answered (repaired" + (if $src != "" then "; " + $src else "" end) + ")\t" + $cap_dec
           else
-            "captain\tcaptain answered" + (if $src != "" then " (" + $src + ")" else "" end)
+            "captain\tcaptain answered" + (if $src != "" then " (" + $src + ")" else "" end) + "\t" + $cap_dec
           end
       end
   '
@@ -428,8 +449,10 @@ retire_cause_from_records() {  # <task-id> <occurrence>
 
 # Keep a card that no resolution covers, and report it once.
 report_unrecorded() {  # <rec-file> <task-id>
-  local remedy
+  local remedy rec_occ
   [ -z "$(rec_get "$1" unrecorded_reported)" ] || return 0
+  rec_occ=$(rec_get "$1" occurrence)
+  [ -n "$rec_occ" ] || rec_occ=$REC_OCCURRENCE
   if jq -e --arg id "$2" 'any(.[]; .id == $id and .state == "done" and .hold_kind == "captain")' \
     <<<"$ALL_RECORDS" >/dev/null; then
     remedy="the task is closed, so record the captain's answer with bin/fm-captain-hold.sh answer $2 --decision-file <path> --source \"<where>\""
@@ -437,7 +460,7 @@ report_unrecorded() {  # <rec-file> <task-id>
     remedy="the task is no longer held for the captain, so first hold it again with bin/fm-captain-hold.sh hold $2 --reason \"<question>\" --needs action (or --needs decision --option \"<A>\" --option \"<B>\" --recommend \"<A>\"; add --new-question if it already records a resolution; reopen it first if closed), which records a reconcile for this question and closes this card"
   fi
   fm_wake_append check "card-unrecorded:$(rec_get "$1" key)" \
-    "check: card-unrecorded $2: its captain card stays up because the live backlog records no resolution for it; $remedy; if the Done archive already shows its resolution, run bin/fm-quarterdeck.sh settle $2 $REC_OCCURRENCE --reason \"<why>\" --by <actor>" \
+    "check: card-unrecorded $2: its captain card stays up because the live backlog records no resolution for it; $remedy; if the Done archive already shows its resolution, run bin/fm-quarterdeck.sh settle $2 $rec_occ --reason \"<why>\" --by <actor> --decision \"<what was decided>\"" \
     >/dev/null && rec_set "$1" unrecorded_reported 1
 }
 
@@ -445,7 +468,7 @@ report_unrecorded() {  # <rec-file> <task-id>
 # recorded on disk. An older occurrence retires only with its own recorded
 # resolution, which supplies the cause; one without it stays up. Caller holds the lock and has loaded ALL_RECORDS_FILE.
 retire_older_for_current() {  # <record-json> <new-key>
-  local record=$1 new_key=$2 id generation new_file file cause rc=0
+  local record=$1 new_key=$2 id generation new_file file rec_occ cause rc=0
   id=$(jq -r '.id' <<<"$record")
   fm_quarterdeck_slug_valid "$id" || return 0
   new_file=$(rec_path "$new_key") || return 0
@@ -454,16 +477,18 @@ retire_older_for_current() {  # <record-json> <new-key>
   for file in "$ITEMS_DIR/$id".*.rec; do
     [ -e "$file" ] || continue
     rec_name "$file" && [ "$REC_ID" = "$id" ] || continue
-    if fm_quarterdeck_same_call "$REC_OCCURRENCE" "$REC_STAMP" "$generation"; then
+    rec_occ=$(rec_get "$file" occurrence)
+    [ -n "$rec_occ" ] || rec_occ=$REC_OCCURRENCE
+    if fm_quarterdeck_same_call "$rec_occ" "$REC_STAMP" "$generation"; then
       [ "$file" != "$new_file" ] || continue
-      fm_quarterdeck_replaced "$record" "$REC_OCCURRENCE" || continue
+      fm_quarterdeck_replaced "$record" "$rec_occ" || continue
     else
       [ "$REC_STAMP" -lt "${generation#*:}" ] \
-        || { [ "${generation#*:}" = 0 ] && [ "$REC_OCCURRENCE" -lt "${generation%:*}" ]; } \
+        || { [ "${generation#*:}" = 0 ] && [ "$rec_occ" -lt "${generation%:*}" ]; } \
         || continue
     fi
-    cause=$(retire_cause_from_records "$id" "$REC_OCCURRENCE") || { rc=1; continue; }
-    [ -z "$cause" ] || retire_key "$file" "${cause#*$'\t'}" "${cause%%$'\t'*}" || rc=1
+    cause=$(retire_cause_from_records "$id" "$rec_occ") || { rc=1; continue; }
+    [ -z "$cause" ] || retire_key_with_cause "$file" "$cause" || rc=1
   done
   return "$rc"
 }
@@ -515,11 +540,12 @@ rec_name() {  # <rec-file>
 }
 
 cmd_settle() {
-  local id='' occ='' reason='' by='' file cause rc=0
+  local id='' occ='' reason='' by='' decision='' by_low='' file rec_occ cause rc=0
   while [ "$#" -gt 0 ]; do
     case "$1" in
       --reason) [ "$#" -ge 2 ] || usage; reason=$2; shift 2 ;;
       --by) [ "$#" -ge 2 ] || usage; by=$2; shift 2 ;;
+      --decision) [ "$#" -ge 2 ] || usage; decision=$2; shift 2 ;;
       -*) usage ;;
       *)
         if [ -z "$id" ]; then id=$1
@@ -533,19 +559,26 @@ cmd_settle() {
   [ -n "$id" ] && [ -n "$occ" ] || usage
   fm_quarterdeck_slug_valid "$id" || die "invalid task id: $id"
   case "$occ" in ''|*[!0-9]*) die "invalid occurrence: $occ" ;; esac
+  by_low=$(printf '%s' "$by" | tr '[:upper:]' '[:lower:]')
+  if [ -n "$by" ] && [ "$by_low" != captain ] && [ -z "$(printf '%s' "$decision" | tr -d '[:space:]')" ]; then
+    die "closing a captain question as $by requires --decision \"<what was decided>\": write what was decided as one short sentence the captain can read"
+  fi
   home_identity
   need_cli
   lock_items
   for file in "$ITEMS_DIR/$id".*.rec; do
     [ -e "$file" ] || continue
-    rec_name "$file" && [ "$REC_ID" = "$id" ] && [ "$REC_OCCURRENCE" -le "$occ" ] || continue
-    if [ "$REC_OCCURRENCE" -eq "$occ" ]; then
-      retire_key "$file" "$reason" "$by" || rc=1
+    rec_name "$file" && [ "$REC_ID" = "$id" ] || continue
+    rec_occ=$(rec_get "$file" occurrence)
+    [ -n "$rec_occ" ] || rec_occ=$REC_OCCURRENCE
+    [ "$rec_occ" -le "$occ" ] || continue
+    if [ "$rec_occ" -eq "$occ" ]; then
+      retire_key "$file" "$reason" "$by" "$decision" || rc=1
       continue
     fi
     [ -n "$ALL_RECORDS_FILE" ] || load_records || continue
-    cause=$(retire_cause_from_records "$id" "$REC_OCCURRENCE") && [ -n "$cause" ] || continue
-    retire_key "$file" "${cause#*$'\t'}" "${cause%%$'\t'*}" || rc=1
+    cause=$(retire_cause_from_records "$id" "$rec_occ") && [ -n "$cause" ] || continue
+    retire_key_with_cause "$file" "$cause" || rc=1
   done
   unlock_items
   [ "$rc" -eq 0 ] || die "Quarterdeck did not retire every item for $id"
@@ -569,7 +602,7 @@ active_source_id() {
 }
 
 cmd_sync() {
-  local records record file id key current_keys open_rc rc=0 days stamp now due entry fresh=' ' cause
+  local records record file id key current_keys open_rc rc=0 days stamp now due entry fresh=' ' rec_occ cause
   local -a recheck=() pending=()
   home_identity
   # Before anything that needs Quarterdeck, so answers are heard even when the
@@ -611,12 +644,14 @@ cmd_sync() {
       # shape): leave it. 2 cannot tell: leave it. Only 1 may retire.
       [ "$open_rc" -eq 1 ] || continue
     fi
-    cause=$(retire_cause_from_records "$id" "$REC_OCCURRENCE") || { rc=1; continue; }
+    rec_occ=$(rec_get "$file" occurrence)
+    [ -n "$rec_occ" ] || rec_occ=$REC_OCCURRENCE
+    cause=$(retire_cause_from_records "$id" "$rec_occ") || { rc=1; continue; }
     if [ -z "$cause" ] && [ -n "$(rec_get "$file" key)" ]; then
       report_unrecorded "$file" "$id" || rc=1
       continue
     fi
-    retire_key "$file" "${cause#*$'\t'}" "${cause%%$'\t'*}" || rc=1
+    retire_key_with_cause "$file" "$cause" || rc=1
   done
   days=$(fm_quarterdeck_conf "$CONFIG" auto-recheck-days)
   case "$days" in ''|*[!0-9]*|0) days='' ;; esac

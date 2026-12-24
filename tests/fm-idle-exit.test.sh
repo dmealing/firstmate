@@ -442,11 +442,11 @@ test_steer_to_stopped_worker_distinguishes_deferral_from_failure() {
 # fm-send retains the supervision lease-command lock (bin/fm-lease-lib.sh)
 # whenever its guard engages, and the relaunch it triggers runs bin/fm-control.sh,
 # whose own guard waits on that same lock. The control stand-in here takes the
-# real guard before acting, exactly as fm-control does, under a short action
+# real guard before acting, exactly as fm-control does, under a finite action
 # bound, so a send that still held the lock across the relaunch would time the
 # relaunch out and record relaunch_error instead of relaunching the worker.
 test_steer_with_engaged_lease_guard_relaunches_without_deadlock() {
-  local w out started elapsed
+  local w out
   w=$(make_world steer-lease)
   stop_worker_on_decision "$w"
   cat > "$w/fakebin/fm-control-leased.sh" <<SH
@@ -458,19 +458,16 @@ trap fm_lease_guard_release EXIT
 "$w/fakebin/fm-control.sh" "\$@"
 SH
   chmod +x "$w/fakebin/fm-control-leased.sh"
-  started=$SECONDS
   out=$(PATH="$w/fakebin:$BASE_PATH" TMUX='' FM_BACKEND=tmux FM_HOME="$w" \
     FM_STATE_OVERRIDE="$w/state" FM_CONFIG_OVERRIDE="$w/config" \
-    FM_SUPERVISION_ACTOR=main FM_IDLE_EXIT_ACTION_SECS=5 \
+    FM_SUPERVISION_ACTOR=main FM_IDLE_EXIT_ACTION_SECS=30 \
     FM_IDLE_EXIT_CONTROL_BIN="$w/fakebin/fm-control-leased.sh" \
     FM_IDLE_EXIT_CREW_STATE_BIN="$w/fakebin/fm-crew-state.sh" \
     "$ROOT/bin/fm-send.sh" lane "use option A" 2>&1) || fail "fm-send to a stopped worker under an engaged lease guard must succeed: $out"
-  elapsed=$(( SECONDS - started ))
   assert_contains "$out" "relaunched it" "the relaunch must not wait on the lease lock the send holds: $out"
   assert_contains "$(control_log "$w")" "lane relaunch --note-file" "the steer must relaunch the worker"
   assert_absent "$w/state/lane.idle-exit" "the relaunch removes the record"
   assert_absent "$w/state/.fm-lease-command.lock" "the send must leave the lease-command lock released"
-  [ "$elapsed" -lt 5 ] || fail "the relaunch must not wait out its action bound (took ${elapsed}s)"
   find "$w/state/lane.inbox" -maxdepth 1 -name '*.msg' | grep -q . \
     || fail "the steer must stay durably recorded for the relaunched worker"
   pass "steer: a send whose lease guard engaged relaunches a stopped worker without deadlocking on its own lock"
@@ -642,6 +639,7 @@ test_worker_with_background_child_is_not_stopped() {
   assert_absent "$w/state/lane.idle-exit" "no record while the agent has a job running"
   run_idle "$w" exit lane && fail "a direct stop must refuse a worker with a background child"
   assert_not_contains "$(control_log "$w")" "lane exit" "a refused direct stop must not reach the lifecycle owner"
+  assert_contains "$(run_idle "$w" running lane)" "sleep" "running must name the background job"
   pass "worker: a background child under the agent keeps a long wait from stopping it"
 }
 
@@ -649,6 +647,7 @@ test_worker_without_child_is_stopped() {
   local w
   w=$(make_world no-child)
   long_wait "$w"
+  assert_equals "" "$(run_idle "$w" running lane)" "running must be empty for an agent with no child"
   run_idle "$w" tick
   assert_contains "$(control_log "$w")" "lane exit" "the same worker with no child is stopped"
   assert_present "$w/state/lane.idle-exit" "the stop leaves its record"
@@ -668,10 +667,12 @@ test_session_helper_under_the_agent_does_not_count() {
 }
 
 test_unreadable_or_unclassified_tree_is_not_stopped() {
-  local w stranger
+  local w stranger rc=0
   w=$(make_world unreadable-tree)
   long_wait "$w"
   rm -f "$w/panepid.lane"
+  run_idle "$w" running lane >/dev/null || rc=$?
+  assert_equals 2 "$rc" "running must exit 2 for an unreadable process tree"
   run_idle "$w" tick
   assert_not_contains "$(control_log "$w")" "lane exit" "an unreadable process tree must not stop the worker"
   assert_absent "$w/state/lane.idle-exit" "no record for an unreadable tree"

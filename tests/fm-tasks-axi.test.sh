@@ -9,7 +9,9 @@
 # symlink into the home's backlog into a private regular copy. The suite proves
 # that every write through bin/fm-tasks-axi.sh lands in $FM_HOME/data from the
 # code root (including archiving and relative --body-file arguments),
-# that the command refuses addressing it cannot keep correct, and that bootstrap
+# that the command refuses addressing it cannot keep correct, that a write
+# carrying a title over 70 characters draws one warning line and still writes,
+# and that bootstrap
 # reports any code-root copy that is not this home's own file while staying
 # silent for a link into the home, an absent copy, and the single-home layout.
 set -u
@@ -64,6 +66,62 @@ bootstrap_backlog_lines() {  # <code-root> [<home>]
     PATH="$BASE_PATH" FM_ROOT_OVERRIDE="$code" FM_BOOTSTRAP_DETECT_ONLY=1 \
       FM_BOOTSTRAP_NETWORK=skip "$BOOTSTRAP" 2>&1 | grep '^BACKLOG_RECONCILE: code-root' || true
   fi
+}
+
+# The plain-job-title check (AGENTS.md section 10 owns the convention): a
+# title over 70 characters on add/create or update/edit draws exactly one
+# warning line on stderr and still writes with tasks-axi's own exit status,
+# and a title of exactly 70 characters draws nothing; the wrapper never
+# refuses and never shortens a title.
+test_wrapper_warns_on_long_title_but_still_writes() {
+  local dir dir2 out rc body warns
+  local t70 t71
+  t70=$(awk 'BEGIN { for (i = 0; i < 70; i++) printf "x" }')
+  t71=$(awk 'BEGIN { for (i = 0; i < 71; i++) printf "y" }')
+
+  dir=$(make_split title-warn-add)
+  out=$(wrapper_from_code "$dir" add tw-70 "$t70" 2>&1); rc=$?
+  expect_code 0 "$rc" "add with a 70-character title"
+  assert_not_contains "$out" "warning" "a 70-character title drew a warning"
+  assert_grep "$t70" "$dir/home/data/backlog.md" "the 70-character title did not land"
+
+  out=$(wrapper_from_code "$dir" add tw-71 "$t71" 2>&1); rc=$?
+  expect_code 0 "$rc" "add with a 71-character title"
+  warns=$(printf '%s\n' "$out" | grep -c '^fm-tasks-axi: warning:')
+  [ "$warns" = 1 ] || fail "a 71-character title drew $warns warnings, expected 1: $out"
+  assert_grep "$t71" "$dir/home/data/backlog.md" "the 71-character title was not written whole"
+
+  out=$(wrapper_from_code "$dir" create tw-flag --title "$t71" 2>&1); rc=$?
+  expect_code 0 "$rc" "create with a 71-character --title"
+  warns=$(printf '%s\n' "$out" | grep -c '^fm-tasks-axi: warning:')
+  [ "$warns" = 1 ] || fail "a 71-character --title drew $warns warnings, expected 1: $out"
+
+  out=$(wrapper_from_code "$dir" add "$t71" --mint 2>&1); rc=$?
+  expect_code 0 "$rc" "add --mint with a 71-character title"
+  warns=$(printf '%s\n' "$out" | grep -c '^fm-tasks-axi: warning:')
+  [ "$warns" = 1 ] || fail "a 71-character --mint title drew $warns warnings, expected 1: $out"
+
+  dir2=$(make_split title-warn-update)
+  wrapper_from_code "$dir2" add up-1 "update target" >/dev/null || fail "could not add up-1"
+  out=$(wrapper_from_code "$dir2" update up-1 --title "$t70" 2>&1); rc=$?
+  expect_code 0 "$rc" "update with a 70-character --title"
+  assert_not_contains "$out" "warning" "a 70-character --title drew a warning"
+  body=$(cat "$dir2/home/data/backlog.md")
+  assert_not_contains "$body" "update target" "the 70-character retitle did not replace the old title"
+  assert_grep "$t70" "$dir2/home/data/backlog.md" "the 70-character retitle did not land"
+
+  out=$(wrapper_from_code "$dir2" update up-1 --title="$t71" 2>&1); rc=$?
+  expect_code 0 "$rc" "update with a 71-character --title= form"
+  warns=$(printf '%s\n' "$out" | grep -c '^fm-tasks-axi: warning:')
+  [ "$warns" = 1 ] || fail "a 71-character --title= form drew $warns warnings, expected 1: $out"
+  body=$(cat "$dir2/home/data/backlog.md")
+  assert_grep "$t71" "$dir2/home/data/backlog.md" "the 71-character retitle did not land whole"
+  assert_not_contains "$body" "$t70" "the second retitle left the first new title behind"
+
+  out=$(wrapper_from_code "$dir2" start up-1 2>&1); rc=$?
+  expect_code 0 "$rc" "start a row"
+  assert_not_contains "$out" "warning" "a non-write command drew the title warning"
+  pass "fm-tasks-axi.sh warns once on a title over 70 characters, stays silent at 70, and still writes both"
 }
 
 test_guard_reports_regular_code_root_backlog() {
@@ -345,6 +403,97 @@ test_wrapper_ready_keeps_tasks_axi_order_when_the_reorder_fails() {
   pass "fm-tasks-axi.sh ready keeps tasks-axi's listing when the reorder fails, and reorders under a strict POSIX awk"
 }
 
+held_ids_from_ready() {  # <case-dir>
+  wrapper_from_code "$1" ready --include-held \
+    | awk '/^held\[/ { h = 1; next } h && /^[[:space:]]/ { sub(/^[[:space:]]+/, ""); sub(/,.*/, ""); print; next } { h = 0 }' \
+    | tr '\n' ' '
+}
+
+test_wrapper_ready_honours_explicit_queue_order_and_drops_stale_ids() {
+  local dir out
+  dir=$(make_split ready-queue-order)
+  for id in plain-a low-b next-c plain-d now-e; do
+    wrapper_from_code "$dir" add "$id" "task $id" >/dev/null || fail "could not add $id"
+  done
+  wrapper_from_code "$dir" update now-e --priority 0 >/dev/null || fail "could not prioritize now-e"
+  wrapper_from_code "$dir" update next-c --priority 1 >/dev/null || fail "could not prioritize next-c"
+  wrapper_from_code "$dir" update low-b --priority 3 >/dev/null || fail "could not deprioritize low-b"
+  for id in held-1 held-2 held-3; do
+    wrapper_from_code "$dir" add "$id" "held $id" >/dev/null || fail "could not add $id"
+    wrapper_from_code "$dir" hold "$id" --reason "waiting" >/dev/null || fail "could not hold $id"
+  done
+  wrapper_from_code "$dir" add done-z "closed task" >/dev/null || fail "could not add done-z"
+  wrapper_from_code "$dir" 'done' done-z >/dev/null || fail "could not close done-z"
+  wrapper_from_code "$dir" add flight-w "in-flight task" >/dev/null || fail "could not add flight-w"
+  wrapper_from_code "$dir" start flight-w >/dev/null || fail "could not start flight-w"
+
+  cat > "$dir/home/data/queue-order" <<'EOF'
+# captain-set order
+done-z
+vanished-x
+flight-w
+plain-d
+low-b
+plain-d
+held-3
+held-1
+EOF
+  [ "$(ready_ids "$dir")" = "plain-d low-b now-e next-c plain-a " ] \
+    || fail "explicit queue order did not lead before priority order: $(ready_ids "$dir")"
+  [ "$(held_ids_from_ready "$dir")" = "held-3 held-1 held-2 " ] \
+    || fail "held items in ready --include-held did not honour explicit queue order: $(held_ids_from_ready "$dir")"
+
+  # Explicit order beats an earlier priority 0 on a listed task.
+  printf 'plain-a\nnow-e\n' > "$dir/home/data/queue-order"
+  [ "$(ready_ids "$dir")" = "plain-a now-e next-c plain-d low-b " ] \
+    || fail "explicit queue order did not override priority 0: $(ready_ids "$dir")"
+
+  if command -v gawk >/dev/null 2>&1; then
+    mkdir -p "$dir/fakebin"
+    printf '#!/usr/bin/env bash\nexec gawk --posix "$@"\n' > "$dir/fakebin/awk"
+    chmod +x "$dir/fakebin/awk"
+    [ "$(PATH="$dir/fakebin:$PATH" ready_ids "$dir")" = "plain-a now-e next-c plain-d low-b " ] \
+      || fail "queue-order reorder failed under strict POSIX awk"
+  fi
+  out=$(wrapper_from_code "$dir" ready --include-held) || fail "ready --include-held failed"
+  assert_not_contains "$out" "done-z" "closed id leaked into ready output: $out"
+  assert_not_contains "$out" "vanished-x" "vanished id leaked into ready output: $out"
+  pass "fm-tasks-axi.sh ready and ready --include-held honour data/queue-order first, drop closed/vanished ids, and fall back to priority order"
+}
+
+test_session_start_backlog_honours_explicit_queue_order() {
+  local dir out ready_lines held_lines
+  dir=$(make_split session-start-queue-order)
+  for id in plain-a now-b plain-c; do
+    wrapper_from_code "$dir" add "$id" "task $id" >/dev/null || fail "could not add $id"
+  done
+  wrapper_from_code "$dir" update now-b --priority 0 >/dev/null || fail "could not prioritize now-b"
+  for id in held-a held-b held-c; do
+    wrapper_from_code "$dir" add "$id" "held $id" >/dev/null || fail "could not add $id"
+    wrapper_from_code "$dir" hold "$id" --reason "waiting" --kind captain >/dev/null || fail "could not hold $id"
+  done
+  printf 'plain-c\nplain-a\nheld-c\nheld-a\n' > "$dir/home/data/queue-order"
+  # Exercise session-start's compact backlog renderer in read-only reemit-free mode.
+  out=$(
+    FM_ROOT_OVERRIDE="$ROOT" FM_HOME="$dir/home" \
+    FM_DATA_OVERRIDE="$dir/home/data" FM_STATE_OVERRIDE="$dir/home/state" \
+    FM_CONFIG_OVERRIDE="$dir/home/config" FM_PROJECTS_OVERRIDE="$dir/home/projects" \
+    FM_SESSION_START_SKIP_NETWORK=1 \
+    bash "$ROOT/bin/fm-session-start.sh" 2>/dev/null
+  ) || true
+  ready_lines=$(printf '%s\n' "$out" \
+    | awk '/^ready queued / { s = 1; next } s && /^ready\[/ { r = 1; next } r && /^[[:space:]]/ { sub(/^[[:space:]]+/, ""); sub(/,.*/, ""); print; next } r { exit }' \
+    | tr '\n' ' ')
+  held_lines=$(printf '%s\n' "$out" \
+    | awk '/^held / { s = 1; next } s && /^tasks\[/ { r = 1; next } r && /^[[:space:]]/ { sub(/^[[:space:]]+/, ""); sub(/,.*/, ""); print; next } r { exit }' \
+    | tr '\n' ' ')
+  [ "$ready_lines" = "plain-c plain-a now-b " ] \
+    || fail "session-start ready group did not honour data/queue-order: '$ready_lines'"
+  [ "$held_lines" = "held-c held-a held-b " ] \
+    || fail "session-start held group did not honour data/queue-order: '$held_lines'"
+  pass "fm-session-start.sh lists both ready and held backlog groups in explicit queue order"
+}
+
 # A home the Plan copies, over a temporary store: add names the task's epic.
 test_add_names_its_plan_parent() {
   local dir out rc
@@ -358,7 +507,7 @@ test_add_names_its_plan_parent() {
   (
     export WORK_DB_PATH="$dir/work.sqlite" QUARTERDECK_HOME="$dir/deck"
     work-axi home add t --role first_mate >/dev/null
-    work-axi add initiative ini --name Ini --home t >/dev/null
+    work-axi add initiative ini --name Ini --home t --asked "test fixture" >/dev/null
     work-axi add epic ep --parent ini --name Ep --home t >/dev/null
     parent_of() { work-axi show "$1" --json | jq -r .parent.key; }
 
@@ -379,14 +528,40 @@ test_add_names_its_plan_parent() {
     assert_equals "$long" "$(work-axi show t7 --json | jq -r .item.name)" "a long title reached the Plan shortened"
     wrapper_from_code "$dir" add t2 "follow up" --epic=t1 --json >/dev/null || fail "task --epic failed"
     assert_equals ep "$(parent_of t2)" "a task --epic did not share its epic"
-    wrapper_from_code "$dir" add t3 "new area" --new-epic "New Area" --initiative ini >/dev/null \
+    wrapper_from_code "$dir" add t3 "new area" --new-epic "New Area" --initiative ini --asked "test fixture" >/dev/null \
       || fail "--new-epic add failed"
     assert_equals new-area "$(parent_of t3)" "--new-epic did not create the parent"
-    wrapper_from_code "$dir" add t4 "odd one" --unsorted "no area fits" >/dev/null || fail "--unsorted failed"
+    wrapper_from_code "$dir" add t4 "odd one" --unsorted "no area fits" --asked "test fixture" >/dev/null || fail "--unsorted failed"
     assert_equals unsorted-t "$(parent_of t4)" "--unsorted did not file under Unsorted"
     assert_contains "$(work-axi show t4 --json)" "Unsorted: no area fits" "--unsorted lost its reason"
+    # An idea filed with the details work-axi add --help names records too, and
+    # is never marked as asked for unless the caller said so.
+    wrapper_from_code "$dir" add t8 "idea area" --new-epic "Idea Area" --initiative ini \
+      --benefit "the captain gets a place for it" --source "docs/idea-report.md" --size small >/dev/null \
+      || fail "--new-epic with idea details failed"
+    assert_equals idea-area "$(parent_of t8)" "--new-epic with idea details did not create the parent"
+    assert_not_contains "$(work-axi show t8 --json | jq -r .item.approval_basis)" "asked" \
+      "an idea filed with details was marked as asked for"
+    # A missing detail refuses before the backlog row, naming what is missing.
+    before=$(cat "$dir/home/data/backlog.md")
+    rc=0
+    out=$(wrapper_from_code "$dir" add t9 "no asked" --unsorted "no area fits" 2>&1) || rc=$?
+    assert_equals 2 "$rc" "--unsorted without --asked must refuse"
+    assert_contains "$out" "--asked" "the --unsorted refusal must name --asked"
+    rc=0
+    out=$(wrapper_from_code "$dir" add t10 "no idea info" --new-epic "No Info" --initiative ini 2>&1) || rc=$?
+    assert_equals 2 "$rc" "--new-epic without idea details must refuse"
+    assert_contains "$out" "--benefit" "the --new-epic refusal must name --benefit"
+    assert_contains "$out" "--source" "the --new-epic refusal must name --source"
+    assert_contains "$out" "--size" "the --new-epic refusal must name --size"
+    rc=0
+    out=$(wrapper_from_code "$dir" add t11 "partial info" --new-epic "Partial" --initiative ini --benefit b 2>&1) || rc=$?
+    assert_equals 2 "$rc" "partial idea details must refuse"
+    assert_contains "$out" "--source" "the partial refusal must name the missing details"
+    assert_not_contains "$out" "--benefit" "the partial refusal named a detail the caller gave"
+    assert_equals "$before" "$(cat "$dir/home/data/backlog.md")" "a refused add changed the backlog"
     wrapper_from_code "$dir" add auth-refresh "refresh tokens" --kind scout \
-      --new-epic "Auth refresh" --initiative ini >/dev/null || fail "new epic named like its task failed"
+      --asked "test fixture" --new-epic "Auth refresh" --initiative ini >/dev/null || fail "new epic named like its task failed"
     assert_equals "Auth refresh" "$(work-axi show auth-refresh --json | jq -r .parent.name)" \
       "a new epic that slugs to the task id did not take the task"
     assert_equals research "$(work-axi show auth-refresh --json | jq -r .item.work_type)" "a scout is research"
@@ -420,7 +595,7 @@ test_add_names_its_plan_parent() {
     wrapper_from_code "$dir" add h1 "held one" --new-epic "Later" --initiative ini >/dev/null \
       || fail "--new-epic add of a held task failed"
     assert_equals Later "$(work-axi show h1 --json | jq -r .parent.name)" "a held task did not move to the new epic"
-    work-axi add task h2 --unsorted "copied" --name "held two" --home t >/dev/null
+    work-axi add task h2 --unsorted "copied" --name "held two" --home t --asked "test fixture" >/dev/null
     wrapper_from_code "$dir" add h2 "held two" --unsorted "still unplaced" >/dev/null \
       || fail "--unsorted add of a held task failed"
     assert_contains "$(work-axi show h2 --json)" "Unsorted: still unplaced" "a held task lost its reason"
@@ -431,7 +606,7 @@ test_add_names_its_plan_parent() {
       "$(command -v work-axi)" > "$dir/fakebin/work-axi"
     chmod +x "$dir/fakebin/work-axi"
     rc=0
-    out=$(PATH="$dir/fakebin:$PATH" wrapper_from_code "$dir" add t6 "late one" --unsorted "no area yet" 2>&1) || rc=$?
+    out=$(PATH="$dir/fakebin:$PATH" wrapper_from_code "$dir" add t6 "late one" --unsorted "no area yet" --asked "test fixture" 2>&1) || rc=$?
     assert_equals 1 "$rc" "a failed Plan write must report failure"
     grep -q 't6' "$dir/home/data/backlog.md" || fail "a failed Plan write lost the row"
     eval "$(sed -n 's/^  work-axi /work-axi /p' <<<"$out")" >/dev/null || fail "the printed command failed: $out"
@@ -534,6 +709,9 @@ if [ "$HAVE_TASKS_AXI" = 1 ]; then
   test_wrapper_single_home
   test_wrapper_ready_lists_highest_priority_first
   test_wrapper_ready_keeps_tasks_axi_order_when_the_reorder_fails
+  test_wrapper_ready_honours_explicit_queue_order_and_drops_stale_ids
+  test_session_start_backlog_honours_explicit_queue_order
+  test_wrapper_warns_on_long_title_but_still_writes
 else
   echo "skip: tasks-axi not found; home-addressing cases not run"
 fi

@@ -122,6 +122,9 @@ case "$cmd ${1:-}" in
       printf '  --reason <v>  why the item was closed\n'
       printf '  --by <v>      who closed the item\n'
     ;; esac
+    case "$caps" in *" resolve-decision "*)
+      printf '  --decision <v>  what was decided when closing\n'
+    ;; esac
     exit 0 ;;
 esac
 save() { printf '%s\n' "$1" > "$store.tmp" && mv "$store.tmp" "$store"; }
@@ -207,6 +210,12 @@ case "$cmd" in
               responseId:(.recheckRequestedAt // .responseId // ""), action:"recheck",
               recheckRequestedAt:.recheckRequestedAt, item:.}
              + (if .recheckText != null then {text:.recheckText} else {} end)
+           else empty end),
+          (if .status == "open" and .reopenedAt != null and (.reopenedAcknowledged // false) != true then
+             {trigger:"reopen", key:.key, session:.session, kind:(.kind // "question"), title:(.title // ""),
+              responseId:(.reopenedAt // .responseId // ""),
+              text:(.reopenedText // "The captain asked to reopen this question."),
+              reopenedAt:.reopenedAt, item:.}
            else empty end)
         ]
       | {session:$s, timedOut:(length == 0), events:.}' "$store" ;;
@@ -257,7 +266,21 @@ case "$cmd" in
       | (if $r == "" or (.answer != null and ($r == .answeredAt or ($has_wait == 0 and $r == .responseId))) then .acknowledged = true else . end)
       | (if .snoozedBy == "human" and ($r == "" or $r == .snoozedAt) then .snoozeAcknowledged = true else . end)
       | (if .recheckRequestedAt != null and ($r == "" or $r == .recheckRequestedAt) then .recheckAcknowledged = true else . end)
+      | (if .reopenedAt != null and ($r == "" or $r == .reopenedAt) then .reopenedAcknowledged = true else . end)
       else . end)' "$store")" ;;
+  reopen)
+    k=$1; shift
+    txt=${1:-}
+    save "$(jq -c --arg k "$k" --arg t "$txt" --arg now_override "${FAKE_QUARTERDECK_NOW:-}" '
+      map(if .key == $k then
+            (if $now_override != "" then $now_override else (now | todate) end) as $ts
+            | .status = "open"
+            | .reopenedAt = $ts
+            | (if $t != "" then .reopenedText = $t else del(.reopenedText) end)
+            | .reopenedAcknowledged = false
+            | .responseId = $ts
+            | del(.closedUnanswered, .dismissedAt)
+          else . end)' "$store")" ;;
   result)
     case "$caps" in *" response "*) ;; *) echo "unknown command result" >&2; exit 2 ;; esac
     k=$1; shift; r=''; t=''
@@ -286,7 +309,7 @@ case "$cmd" in
       | (if $r != "" then .resultResponse = $r else . end) else . end)' "$store")" ;;
   resolve)
     k=$1; shift
-    r=''; by=''
+    r=''; by=''; dec=''
     while [ "$#" -gt 0 ]; do
       case "$1" in
         --reason)
@@ -295,6 +318,9 @@ case "$cmd" in
         --by)
           case "$caps" in *" resolve-reason "*) ;; *) echo "error: unknown flag --by for 'resolve'" >&2; exit 2 ;; esac
           by=$2; shift 2 ;;
+        --decision)
+          case "$caps" in *" resolve-decision "*) ;; *) echo "error: unknown flag --decision for 'resolve'" >&2; exit 2 ;; esac
+          dec=$2; shift 2 ;;
         *) echo "error: unknown flag $1 for 'resolve'" >&2; exit 2 ;;
       esac
     done
@@ -309,10 +335,11 @@ case "$cmd" in
           fi
         fi ;;
     esac
-    save "$(jq -c --arg k "$k" --arg r "$r" --arg b "$by" 'map(if .key == $k then
+    save "$(jq -c --arg k "$k" --arg r "$r" --arg b "$by" --arg d "$dec" 'map(if .key == $k then
       .status = "closed"
       | .closedBy = (if $b != "" then $b else "session" end)
       | (if $r != "" then .closeReason = $r else . end)
+      | (if $d != "" then .closedDecision = $d else del(.closedDecision) end)
       else . end)' "$store")" ;;
   *) echo "unknown command $cmd" >&2; exit 2 ;;
 esac
@@ -391,6 +418,89 @@ page_cli() {  # <home> <args...>
   local home=$1
   shift
   page_env "$home" "$home/fakebin/firstmate-quarterdeck" "$@" >/dev/null
+}
+
+ready_ids_in() {  # <home>
+  FM_ROOT_OVERRIDE="$ROOT" FM_HOME="$1" FM_DATA_OVERRIDE="$1/data" "$ROOT/bin/fm-tasks-axi.sh" ready \
+    | awk '/^ready\[/ { r = 1; next } r && /^[[:space:]]/ { sub(/^[[:space:]]+/, ""); sub(/,.*/, ""); printf "%s ", $0; next } { r = 0 }'
+}
+
+test_now_and_next_update_explicit_queue_order() {
+  local home task out
+  home=$(page_home queue-order-priority)
+  for task in q-a q-b; do
+    (cd "$home" && tasks-axi add "$task" "Queued $task" --kind ship --repo sample) >/dev/null || fail "add $task"
+  done
+  for task in call-now call-next; do
+    (cd "$home" && tasks-axi add "$task" "Build $task" --kind ship --repo sample) >/dev/null || fail "add $task"
+    captain "$home" hold "$task" --reason "captain must decide on $task" --needs decision --option yes --option no --recommend yes >/dev/null || fail "hold $task"
+  done
+  printf 'q-b\nq-a\n' > "$home/data/queue-order"
+
+  # Do it now moves call-now to position 1 ahead of the existing explicit order.
+  FAKE_QUARTERDECK_ACTION=now page_cli "$home" answer "fm:testhome:call-now:1:$STAMP" "Do it now"
+  arm_listener "$home"
+  run_listener_once "$home" quarterdeck-testhome >/dev/null
+  assert_equals $'call-now\nq-b\nq-a' "$(cat "$home/data/queue-order")" "Do it now did not move to position 1"
+  [ "$(ready_ids_in "$home")" = "call-now q-b q-a " ] || fail "ready did not put Do it now first: $(ready_ids_in "$home")"
+
+  # Next lands right after leading priority-0 work (position 2), ahead of q-b and q-a.
+  FAKE_QUARTERDECK_ACTION=next page_cli "$home" answer "fm:testhome:call-next:1:$STAMP" "Next"
+  rm -f "$home/once.done"
+  run_listener_once "$home" quarterdeck-testhome >/dev/null
+  assert_equals $'call-now\ncall-next\nq-b\nq-a' "$(cat "$home/data/queue-order")" "Next did not land after leading Do it now"
+  [ "$(ready_ids_in "$home")" = "call-now call-next q-b q-a " ] \
+    || fail "ready did not put Next right after Do it now: $(ready_ids_in "$home")"
+
+  # A later explicit reorder via fm-settings.sh beats the earlier priority 0.
+  printf 'q-a\ncall-next\ncall-now\nq-b\n' \
+    | FM_HOME="$home" FM_DATA_OVERRIDE="$home/data" FM_CONFIG_OVERRIDE="$home/config" \
+      "$ROOT/bin/fm-settings.sh" set queue-order - --actor quarterdeck >/dev/null \
+    || fail "fm-settings.sh set queue-order failed"
+  [ "$(ready_ids_in "$home")" = "q-a call-next call-now q-b " ] \
+    || fail "explicit reorder did not override earlier Do it now priority: $(ready_ids_in "$home")"
+
+  # With no data/queue-order yet, Next preserves an existing manual priority-0 item ahead of itself.
+  home=$(page_home queue-order-manual-p0)
+  (cd "$home" && tasks-axi add manual-p0 "Urgent" --kind ship --repo sample \
+    && tasks-axi update manual-p0 --priority 0 \
+    && tasks-axi add plain-q "Normal" --kind ship --repo sample \
+    && tasks-axi add call-next "Next item" --kind ship --repo sample) >/dev/null || fail "seed manual-p0"
+  captain "$home" hold call-next --reason "captain must decide" --needs decision --option yes --option no --recommend yes >/dev/null || fail "hold call-next"
+  FAKE_QUARTERDECK_ACTION=next page_cli "$home" answer "fm:testhome:call-next:1:$STAMP" "Next"
+  arm_listener "$home"
+  run_listener_once "$home" quarterdeck-testhome >/dev/null
+  assert_equals $'manual-p0\ncall-next' "$(cat "$home/data/queue-order")" "Next jumped ahead of an existing priority-0 task"
+  [ "$(ready_ids_in "$home")" = "manual-p0 call-next plain-q " ] \
+    || fail "ready order with manual-p0 and Next wrong: $(ready_ids_in "$home")"
+
+  # A refused Do it now (while away) never touches an existing data/queue-order.
+  home=$(page_home queue-order-refused-away)
+  (cd "$home" && tasks-axi add q-a "Queued A" --kind ship --repo sample \
+    && tasks-axi add call-now "Held now" --kind ship --repo sample) >/dev/null || fail "seed away"
+  printf 'q-a\n' > "$home/data/queue-order"
+  captain "$home" hold call-now --reason "captain must decide" --needs decision --option yes --option no --recommend yes >/dev/null || fail "hold call-now"
+  FAKE_QUARTERDECK_ACTION=now page_cli "$home" answer "fm:testhome:call-now:1:$STAMP" "Do it now"
+  printf 'away\n%s\n' "$(date +%s)" > "$home/state/.afk"
+  arm_listener "$home"
+  run_listener_once "$home" quarterdeck-testhome >/dev/null
+  assert_equals "q-a" "$(cat "$home/data/queue-order")" "refused Do it now modified data/queue-order"
+
+  # An unwritable/symlink data/queue-order reports the failure and wakes firstmate.
+  home=$(page_home queue-order-symlink-fail)
+  (cd "$home" && tasks-axi add call-now "Held now" --kind ship --repo sample) >/dev/null || fail "seed symlink"
+  ln -s "$home/data/backlog.md" "$home/data/queue-order"
+  captain "$home" hold call-now --reason "captain must decide" --needs decision --option yes --option no --recommend yes >/dev/null || fail "hold call-now"
+  FAKE_QUARTERDECK_ACTION=now page_cli "$home" answer "fm:testhome:call-now:1:$STAMP" "Do it now"
+  arm_listener "$home"
+  run_listener_once "$home" quarterdeck-testhome >/dev/null
+  out=$(jq -r '.body' <<<"$(page_item "$home" "fm:testhome:call-now:1:$STAMP")")
+  assert_contains "$out" "released, but its queue order could not be updated" "page did not report queue-order failure: $out"
+  assert_contains "$(cat "$home/state/.wake-queue" 2>/dev/null)" "quarterdeck-queue-order call-now" \
+    "firstmate was not woken on queue-order failure"
+  assert_equals 0 "$(find "$home/state" -name 'call-now.*.rec' | wc -l | tr -d ' ')" \
+    "the released call's card was not retired after the queue-order failure"
+  pass "Do it now and Next update data/queue-order coherently, respect later explicit reorders, and report update failures"
 }
 
 test_flag_absent_touches_nothing() {
@@ -936,6 +1046,8 @@ test_a_priority_that_could_not_be_set_is_reported() {
     "firstmate was not told with the quarterdeck-priority check wake"
   assert_contains "$(cat "$home/state/.wake-queue" 2>/dev/null)" "update work-n --priority 0" \
     "firstmate was not told which priority is still owed"
+  assert_equals "work-n" "$(cat "$home/data/queue-order")" \
+    "a failed priority write skipped the queue-order placement"
   pass "a Do it now whose priority could not be set after the release says so on the page and wakes firstmate"
 }
 
@@ -3356,6 +3468,7 @@ test_undeclared_older_captain_holds_stay_published_while_parked_never_do
 test_legacy_config_only_publishes_guards_syncs_and_precedence
 test_legacy_command_and_library_wrappers
 test_legacy_registered_listener_keeps_working_and_migrates_state
+test_now_and_next_update_explicit_queue_order
 test_isolation_blocks_real_ledger_and_detects_outside_writes
 test_a_second_home_cannot_use_a_claimed_id
 test_a_separate_ledger_or_id_is_allowed
@@ -3485,6 +3598,609 @@ SH
   pass "repeated hold records replacement on changed question, rolls back on record failure, ignores identical repeats, and blocks stale answers"
 }
 
+test_close_paths_send_decision_when_supported_and_omit_otherwise() {
+  local home decision ev item out pr_url caps="resolve-reason resolve-decision"
+  home=$(page_home close-decision)
+  decision="$home/decision.txt"
+  ev="$home/evidence.txt"
+  printf 'Ship option A on Monday.\n' > "$decision"
+  printf 'Kept existing retry window because CI stayed green.\n' > "$ev"
+
+  # 1. Without resolve-decision capability, --decision is never sent.
+  FAKE_QUARTERDECK_CAPS="resolve-reason" captain "$home" hold no-dec-cap --title "No dec cap" \
+    --reason "Pick A or B?" --repo sample --needs decision --option A --option B --recommend A >/dev/null \
+    || fail "hold no-dec-cap failed"
+  : > "$home/page.log"
+  FAKE_QUARTERDECK_CAPS="resolve-reason" captain "$home" reconcile close no-dec-cap --evidence-file "$ev" --by firstmate >/dev/null \
+    || fail "reconcile close without resolve-decision cap failed"
+  assert_not_contains "$(cat "$home/page.log")" "--decision" "passed --decision to a page without the flag"
+  assert_equals "closed" "$(item_status "$home" "fm:testhome:no-dec-cap:1:$STAMP")" "no-dec-cap was not closed"
+
+  # 2. Supervisor reconcile close passes recorded evidence in --decision.
+  FAKE_QUARTERDECK_CAPS="$caps" captain "$home" hold sup-dec --title "Sup dec" \
+    --reason "Still needed?" --repo sample --needs decision --option Yes --option No --recommend No >/dev/null \
+    || fail "hold sup-dec failed"
+  FAKE_QUARTERDECK_CAPS="$caps" captain "$home" reconcile close sup-dec --evidence-file "$ev" --by dispatcher >/dev/null \
+    || fail "reconcile close sup-dec failed"
+  item=$(page_item "$home" "fm:testhome:sup-dec:1:$STAMP")
+  assert_equals "dispatcher" "$(jq -r '.closedBy' <<<"$item")" "sup-dec wrong closedBy"
+  assert_equals "Kept existing retry window because CI stayed green." "$(jq -r '.closedDecision // ""' <<<"$item")" \
+    "reconcile close did not pass evidence as --decision: $item"
+
+  # 3. Captain answer keeps --by captain and sends the recorded answer as --decision.
+  FAKE_QUARTERDECK_CAPS="$caps" captain "$home" hold cap-dec --title "Cap dec" \
+    --reason "Pick A or B?" --repo sample --needs decision --option A --option B --recommend A >/dev/null \
+    || fail "hold cap-dec failed"
+  FAKE_QUARTERDECK_CAPS="$caps" captain "$home" answer cap-dec --decision-file "$decision" --source "captain chat" >/dev/null \
+    || fail "answer cap-dec failed"
+  item=$(page_item "$home" "fm:testhome:cap-dec:1:$STAMP")
+  assert_equals "captain" "$(jq -r '.closedBy' <<<"$item")" "captain answer lost --by captain"
+  assert_equals "Ship option A on Monday." "$(jq -r '.closedDecision // ""' <<<"$item")" \
+    "captain answer did not pass decision text: $item"
+
+  # 4. Supersede passes the superseding question's title as --decision (direct and sync fallback).
+  FAKE_QUARTERDECK_CAPS="$caps" captain "$home" hold old-dec --title "Old question" \
+    --reason "Old choice?" --repo sample --needs decision --option A --option B --recommend A >/dev/null \
+    || fail "hold old-dec failed"
+  FAKE_QUARTERDECK_CAPS="$caps" captain "$home" hold new-dec --title "Choose the Monday rollout order" \
+    --reason "New choice?" --repo sample --needs decision --option C --option D --recommend C >/dev/null \
+    || fail "hold new-dec failed"
+  cp "$home/state/quarterdeck/items/old-dec.1.$STAMP.rec" "$home/saved-old-dec.rec"
+  FAKE_QUARTERDECK_CAPS="$caps" captain "$home" supersede old-dec --by new-dec >/dev/null \
+    || fail "supersede old-dec failed"
+  item=$(page_item "$home" "fm:testhome:old-dec:1:$STAMP")
+  assert_equals "Superseded by: Choose the Monday rollout order" "$(jq -r '.closedDecision // ""' <<<"$item")" \
+    "supersede did not pass replacement title as --decision: $item"
+  # Sync fallback for supersede also passes replacement title.
+  jq -c --arg k "fm:testhome:old-dec:1:$STAMP" \
+    'map(if .key == $k then .status = "open" | del(.closeReason, .closedBy, .closedDecision) else . end)' \
+    "$home/page.json" > "$home/page.json.tmp" && mv "$home/page.json.tmp" "$home/page.json"
+  cp "$home/saved-old-dec.rec" "$home/state/quarterdeck/items/old-dec.1.$STAMP.rec"
+  FAKE_QUARTERDECK_CAPS="$caps" quarterdeck "$home" sync || fail "sync fallback for supersede failed"
+  item=$(page_item "$home" "fm:testhome:old-dec:1:$STAMP")
+  assert_equals "Superseded by: Choose the Monday rollout order" "$(jq -r '.closedDecision // ""' <<<"$item")" \
+    "sync fallback for supersede did not pass replacement title: $item"
+
+  # 5. In-place hold replacement passes the replacement evidence in --decision.
+  FAKE_QUARTERDECK_CAPS="$caps" captain "$home" hold rep-dec --title "Rep dec" \
+    --reason "Old question?" --repo sample --needs decision --option A --option B --recommend A >/dev/null \
+    || fail "hold rep-dec failed"
+  FAKE_QUARTERDECK_CAPS="$caps" captain "$home" hold rep-dec --reason "New question?" >/dev/null \
+    || fail "replace rep-dec failed"
+  item=$(page_item "$home" "fm:testhome:rep-dec:1:$STAMP")
+  assert_contains "$(jq -r '.closedDecision // ""' <<<"$item")" "Replaced question (Old question?) with: New question?" \
+    "in-place replacement did not pass decision text: $item"
+
+  # 6. PR settlement passes the forge outcome in --decision.
+  : > "$home/config/hold-pr-settle"
+  pr_url="https://github.com/example/repo/pull/88"
+  FAKE_QUARTERDECK_CAPS="$caps" captain "$home" hold pr-dec --title "PR dec" \
+    --reason "Wait for PR 88?" --repo sample --needs decision --option Merge --option Drop --recommend Merge >/dev/null \
+    || fail "hold pr-dec failed"
+  FAKE_QUARTERDECK_CAPS="$caps" captain "$home" pr-policy pr-dec "$pr_url" merged close >/dev/null \
+    || fail "pr-policy failed"
+  mkdir -p "$home/data/pr-dec"
+  jq -n --arg url "$pr_url" '{
+    schema: "fm-contributions.v1", task: "pr-dec",
+    records: [{ kind: "pr", url: $url, checked_at: "2026-01-02T04:00:00Z", error: null, retired: null,
+      verdict: null, seen: [], pending: [], notified: [],
+      observation: { state: "merged", head: "0123456789abcdef0123456789abcdef01234567", draft: false,
+        mergeable: "mergeable", can_merge: true, review_decision: "APPROVED", checks: [], reviews: [], events: [] } }]
+  }' > "$home/data/pr-dec/contributions.json"
+  FAKE_QUARTERDECK_CAPS="$caps" captain "$home" settle-pr pr-dec "$pr_url" >/dev/null \
+    || fail "settle-pr pr-dec failed"
+  item=$(page_item "$home" "fm:testhome:pr-dec:1:$STAMP")
+  assert_equals "Forge PR merged: $pr_url" "$(jq -r '.closedDecision // ""' <<<"$item")" \
+    "PR settlement did not pass forge outcome as --decision: $item"
+
+  # 7. Supervisor fm-quarterdeck.sh settle requires --decision; captain settle may omit it.
+  FAKE_QUARTERDECK_CAPS="$caps" captain "$home" hold manual-settle --title "Manual settle" \
+    --reason "Pick one?" --repo sample --needs decision --option A --option B --recommend A >/dev/null \
+    || fail "hold manual-settle failed"
+  if out=$(FAKE_QUARTERDECK_CAPS="$caps" quarterdeck "$home" settle manual-settle 1 --reason "done" --by firstmate 2>&1); then
+    fail "supervisor settle succeeded without --decision: $out"
+  fi
+  assert_contains "$out" "write what was decided as one short sentence the captain can read" \
+    "supervisor settle refusal missing plain guidance: $out"
+  assert_equals "open" "$(item_status "$home" "fm:testhome:manual-settle:1:$STAMP")" \
+    "refused supervisor settle closed the card"
+  FAKE_QUARTERDECK_CAPS="$caps" quarterdeck "$home" settle manual-settle 1 --reason "done" --by firstmate \
+    --decision "Chose option A after benchmark matched budget." >/dev/null \
+    || fail "supervisor settle with --decision failed"
+  item=$(page_item "$home" "fm:testhome:manual-settle:1:$STAMP")
+  assert_equals "Chose option A after benchmark matched budget." "$(jq -r '.closedDecision // ""' <<<"$item")" \
+    "supervisor settle did not record --decision: $item"
+
+  # 8. Sync sends NO --decision when a resolution block recorded no decision text.
+  FAKE_QUARTERDECK_CAPS="$caps" captain "$home" hold blank-rec --title "Blank rec" \
+    --reason "Pick one?" --repo sample --needs decision --option A --option B --recommend A >/dev/null \
+    || fail "hold blank-rec failed"
+  printf 'Resolution recorded by fm-captain-hold.\nResolution mode: reconciled\nReconciled by: firstmate\n\nReconciliation evidence:\n\n' > "$home/blank-body.txt"
+  tasks_in "$home" update blank-rec --body-file "$home/blank-body.txt" >/dev/null || fail "update blank-rec failed"
+  tasks_in "$home" "done" blank-rec >/dev/null || fail "done blank-rec failed"
+  : > "$home/page.log"
+  FAKE_QUARTERDECK_CAPS="$caps" quarterdeck "$home" sync || fail "sync blank-rec failed"
+  assert_not_contains "$(cat "$home/page.log")" "--decision" "sync fabricated a --decision when none was recorded"
+  item=$(page_item "$home" "fm:testhome:blank-rec:1:$STAMP")
+  assert_equals "closed" "$(jq -r '.status' <<<"$item")" "blank-rec was not closed"
+  assert_equals "" "$(jq -r '.closedDecision // ""' <<<"$item")" "blank-rec got a fabricated closedDecision"
+
+  # 9. Sync reads past a leading blank line in the recorded evidence.
+  FAKE_QUARTERDECK_CAPS="$caps" captain "$home" hold led-blank --title "Led blank" \
+    --reason "Pick one?" --repo sample --needs decision --option A --option B --recommend A >/dev/null \
+    || fail "hold led-blank failed"
+  printf 'Resolution recorded by fm-captain-hold.\nResolution mode: reconciled\nReconciled by: firstmate\n\nReconciliation evidence:\n\nKept the old window.\n' > "$home/led-body.txt"
+  tasks_in "$home" update led-blank --body-file "$home/led-body.txt" >/dev/null || fail "update led-blank failed"
+  tasks_in "$home" "done" led-blank >/dev/null || fail "done led-blank failed"
+  FAKE_QUARTERDECK_CAPS="$caps" quarterdeck "$home" sync || fail "sync led-blank failed"
+  item=$(page_item "$home" "fm:testhome:led-blank:1:$STAMP")
+  assert_equals "Kept the old window." "$(jq -r '.closedDecision // ""' <<<"$item")" \
+    "sync lost the evidence behind a leading blank line: $item"
+
+  pass "every close path sends recorded --decision when supported, omits when unsupported or unrecorded, and refuses supervisor settle without one"
+}
+
+test_overrule_reopen_restores_captain_call_and_wakes_owner() {
+  local home ev key show item read_out result_file caps="wait response result-text resolve-reason resolve-decision"
+  home=$(page_home overrule-reopen)
+  ev="$home/evidence.txt"
+  printf 'Deferred deploy until Monday because nightly checks were noisy.\n' > "$ev"
+
+  FAKE_QUARTERDECK_CAPS="$caps" captain "$home" hold deploy-win --title "Deploy window" \
+    --reason "Should we deploy tonight?" --repo sample --needs decision \
+    --option "Deploy tonight => ships fix today" --option "Wait until Monday => avoids weekend risk" \
+    --recommend "Wait until Monday" >/dev/null || fail "hold deploy-win failed"
+  key="fm:testhome:deploy-win:1:$STAMP"
+
+  # Supervisor closes it with a recorded decision; local .rec is deleted.
+  FAKE_QUARTERDECK_CAPS="$caps" captain "$home" reconcile close deploy-win --evidence-file "$ev" --by firstmate >/dev/null \
+    || fail "reconcile close deploy-win failed"
+  [ ! -e "$home/state/quarterdeck/items/deploy-win.1.$STAMP.rec" ] || fail "retire left local .rec behind"
+  item=$(page_item "$home" "$key")
+  assert_equals "closed" "$(jq -r '.status' <<<"$item")" "deploy-win was not closed on page"
+  assert_equals "Deferred deploy until Monday because nightly checks were noisy." "$(jq -r '.closedDecision // ""' <<<"$item")" \
+    "closed card did not keep decision: $item"
+
+  # Captain clicks Overrule with his words.
+  FAKE_QUARTERDECK_NOW="2026-01-02T05:00:00Z" FAKE_QUARTERDECK_CAPS="$caps" \
+    page_cli "$home" reopen "$key" "Deploy tonight anyway; the failing test is flaky."
+  arm_listener "$home"
+  FAKE_QUARTERDECK_CAPS="$caps" run_listener_once "$home" quarterdeck-testhome >/dev/null
+
+  # 1. Backlog call is restored with the captain's words recorded as his and original options intact.
+  show=$(tasks_in "$home" show deploy-win --full)
+  assert_contains "$show" "state: queued" "overrule did not reopen the closed task: $show"
+  assert_contains "$show" "hold_kind: captain" "overrule did not restore captain hold: $show"
+  assert_contains "$show" "Captain overruled supervisor close" "overrule did not attribute words to captain: $show"
+  assert_contains "$show" "Deploy tonight anyway; the failing test is flaky." "overrule did not record captain words: $show"
+  assert_contains "$show" 'Captain hold options: [\"Deploy tonight\",\"Wait until Monday\"]' "overrule lost options: $show"
+  assert_contains "$show" "Recommendation: Wait until Monday" "overrule lost recommendation: $show"
+
+  # 2. Quarterdeck reopened card is updated in place (no duplicate card), acknowledged, and has a result line.
+  assert_equals "1" "$(jq 'length' "$home/page.json")" "overrule minted a duplicate card: $(cat "$home/page.json")"
+  item=$(page_item "$home" "$key")
+  assert_equals "open" "$(jq -r '.status' <<<"$item")" "reopened card did not stay open: $item"
+  assert_equals "true" "$(jq -r '.reopenedAcknowledged' <<<"$item")" "reopen was not acknowledged: $item"
+  assert_equals "2026-01-02T05:00:00Z" "$(jq -r '.ackedResponse // ""' <<<"$item")" "reopen ack missed responseId: $item"
+  assert_contains "$(jq -r '.result // ""' <<<"$item")" "reopened with your words" "reopen result line missing: $item"
+  assert_contains "$(jq -r '.body // ""' <<<"$item")" "Deploy tonight anyway; the failing test is flaky." \
+    "reopened card body did not include captain words: $item"
+
+  # 3. Owner was woken and `read` explains to act on the captain's words and ask again only if unsettled.
+  assert_contains "$(cat "$home/state/.wake-queue")" "procevent quarterdeck quarterdeck-testhome" \
+    "overrule did not wake the owner: $(cat "$home/state/.wake-queue")"
+  result_file=$(find "$home/state" -type f -name '*.result' -exec grep -l 'Deploy tonight anyway' {} + | head -n 1)
+  [ -n "$result_file" ] || fail "no captured procevent result file for reopen"
+  read_out=$(page_env "$home" env PATH="$home/fakebin:$PATH" FM_HOME="$home" \
+    "$ROOT/bin/fm-procevent-quarterdeck.sh" read "$result_file") || fail "read failed"
+  assert_contains "$read_out" "reopen" "read output did not identify reopen: $read_out"
+  assert_contains "$read_out" "ask again only when they do not settle it" "read output missing guidance: $read_out"
+  assert_contains "$read_out" "Deploy tonight anyway; the failing test is flaky." "read output missing captain words: $read_out"
+
+  # 4. Settling the reopened call as the captain closes THAT exact card under captain (never the overruled supervisor close).
+  local ans="$home/overrule-ans.txt"
+  printf 'Deploy tonight anyway; the failing test is flaky.\n' > "$ans"
+  FAKE_QUARTERDECK_CAPS="$caps" captain "$home" answer deploy-win --decision-file "$ans" --source "Quarterdeck overrule" >/dev/null \
+    || fail "answering reopened task failed"
+  item=$(page_item "$home" "$key")
+  assert_equals "closed" "$(jq -r '.status' <<<"$item")" "answering reopened task did not close reopened card: $item"
+  assert_equals "captain" "$(jq -r '.closedBy' <<<"$item")" "answering reopened task credited old supervisor instead of captain: $item"
+  assert_equals "Deploy tonight anyway; the failing test is flaky." "$(jq -r '.closedDecision // ""' <<<"$item")" \
+    "answering reopened task did not record captain decision: $item"
+
+  # 5. Reopen delivered via wait event (not list) also works when .rec is absent.
+  FAKE_QUARTERDECK_CAPS="$caps" captain "$home" hold wait-overrule --title "Wait overrule" \
+    --reason "Pick X or Y?" --repo sample --needs decision --option X --option Y --recommend X >/dev/null \
+    || fail "hold wait-overrule failed"
+  FAKE_QUARTERDECK_CAPS="$caps" captain "$home" reconcile close wait-overrule --evidence-file "$ev" --by firstmate >/dev/null \
+    || fail "reconcile wait-overrule failed"
+  key="fm:testhome:wait-overrule:1:$STAMP"
+  FAKE_QUARTERDECK_NOW="2026-01-02T06:00:00Z" FAKE_QUARTERDECK_CAPS="$caps" \
+    page_cli "$home" reopen "$key" "Use Y instead."
+  rm -f "$home/once.done"
+  FAKE_QUARTERDECK_ARRIVES_IN_WAIT=1 FAKE_QUARTERDECK_CAPS="$caps" \
+    run_listener_once "$home" quarterdeck-testhome >/dev/null
+  show=$(tasks_in "$home" show wait-overrule --full)
+  assert_contains "$show" "hold_kind: captain" "wait-delivered reopen did not restore hold: $show"
+  assert_contains "$show" "Use Y instead." "wait-delivered reopen did not record captain words: $show"
+
+  # 6. Closed secondmate home tells main home on Overrule instead of waking itself.
+  local parent closed main_notes
+  closed=$(page_home overrule-closed)
+  parent=$(close_home "$closed")
+  FAKE_QUARTERDECK_CAPS="$caps" captain "$closed" hold sm-overrule --title "Secondmate question" \
+    --reason "Ship patch?" --repo sample --needs decision --option Yes --option No --recommend Yes >/dev/null \
+    || fail "hold sm-overrule failed"
+  FAKE_QUARTERDECK_CAPS="$caps" captain "$closed" reconcile close sm-overrule --evidence-file "$ev" --by mate >/dev/null \
+    || fail "reconcile sm-overrule failed"
+  key="fm:testhome:sm-overrule:1:$STAMP"
+  rm -f -- "$closed/state/.wake-queue"
+  FAKE_QUARTERDECK_NOW="2026-01-02T07:00:00Z" FAKE_QUARTERDECK_CAPS="$caps" \
+    page_cli "$closed" reopen "$key" "Please ship it now."
+  arm_listener "$closed"
+  FAKE_QUARTERDECK_CAPS="$caps" run_listener_once "$closed" quarterdeck-testhome >/dev/null
+  show=$(tasks_in "$closed" show sm-overrule --full)
+  assert_contains "$show" "hold_kind: captain" "closed secondmate overrule did not restore hold: $show"
+  assert_contains "$show" "Please ship it now." "closed secondmate overrule did not record words: $show"
+  [ ! -s "$closed/state/.wake-queue" ] || fail "closed secondmate was woken on overrule: $(cat "$closed/state/.wake-queue")"
+  main_notes=$(inbox_notes "$parent")
+  assert_contains "$main_notes" "Please ship it now." "closed secondmate overrule did not notify main home: $main_notes"
+
+  # 7. Overrule on a superseded older card never takes over a newer open question on that task,
+  # and Overrule after a PR-settlement release restores the original formatted question from the card body.
+  : > "$home/config/hold-pr-settle"
+  local pr_url="https://github.com/example/repo/pull/91" orig_q old_key new_key
+  orig_q=$(printf 'Should we enable the retry back-off?\n\nContext\n- Option A keeps 5s.\n- Option B raises it to 30s.')
+  FAKE_QUARTERDECK_CAPS="$caps" captain "$home" hold rel-overrule --title "Retry backoff" \
+    --reason "$orig_q" --repo sample --needs decision --option A --option B --recommend A >/dev/null \
+    || fail "hold rel-overrule failed"
+  FAKE_QUARTERDECK_CAPS="$caps" captain "$home" pr-policy rel-overrule "$pr_url" merged release >/dev/null \
+    || fail "pr-policy rel-overrule failed"
+  mkdir -p "$home/data/rel-overrule"
+  jq -n --arg url "$pr_url" '{
+    schema: "fm-contributions.v1", task: "rel-overrule",
+    records: [{ kind: "pr", url: $url, checked_at: "2026-01-02T04:00:00Z", error: null, retired: null,
+      verdict: null, seen: [], pending: [], notified: [],
+      observation: { state: "merged", head: "0123456789abcdef0123456789abcdef01234567", draft: false,
+        mergeable: "mergeable", can_merge: true, review_decision: "APPROVED", checks: [], reviews: [], events: [] } }]
+  }' > "$home/data/rel-overrule/contributions.json"
+  FAKE_QUARTERDECK_CAPS="$caps" captain "$home" settle-pr rel-overrule "$pr_url" >/dev/null \
+    || fail "settle-pr rel-overrule failed"
+  old_key="fm:testhome:rel-overrule:1:$STAMP"
+  # Overrule after release close restores the original formatted question (not just the title).
+  FAKE_QUARTERDECK_NOW="2026-01-02T08:00:00Z" FAKE_QUARTERDECK_CAPS="$caps" \
+    page_cli "$home" reopen "$old_key" "Keep discussing this."
+  rm -f "$home/once.done"
+  FAKE_QUARTERDECK_CAPS="$caps" run_listener_once "$home" quarterdeck-testhome >/dev/null
+  item=$(page_item "$home" "$old_key")
+  assert_contains "$(jq -r '.body // ""' <<<"$item")" "Should we enable the retry back-off?" \
+    "overrule after release lost the original question: $item"
+  assert_contains "$(jq -r '.body // ""' <<<"$item")" "- Option B raises it to 30s." \
+    "overrule after release lost question formatting: $item"
+
+  # Overruling an older card while a newer question is open leaves the newer question untouched,
+  # closes the old card again with a plain one-sentence reason, and marks the capture NOT APPLIED.
+  FAKE_QUARTERDECK_CAPS="$caps" captain "$home" hold sup-guard --title "Sup guard" \
+    --reason "Old question Q1?" --repo sample --needs decision --option A --option B --recommend A >/dev/null \
+    || fail "hold sup-guard Q1 failed"
+  old_key="fm:testhome:sup-guard:1:$STAMP"
+  FAKE_QUARTERDECK_CAPS="$caps" captain "$home" hold sup-guard --reason "New question Q2?" >/dev/null \
+    || fail "replace sup-guard Q2 failed"
+  new_key="fm:testhome:sup-guard:2:$STAMP"
+  FAKE_QUARTERDECK_NOW="2026-01-02T09:00:00Z" FAKE_QUARTERDECK_CAPS="$caps" \
+    page_cli "$home" reopen "$old_key" "Wait about Q1."
+  rm -f "$home/once.done"
+  FAKE_QUARTERDECK_CAPS="$caps" run_listener_once "$home" quarterdeck-testhome >/dev/null
+  assert_equals "open" "$(item_status "$home" "$new_key")" "overruling old card closed newer Q2 card"
+  assert_contains "$(jq -r '.body // ""' <<<"$(page_item "$home" "$new_key")")" "New question Q2?" \
+    "overruling old card overwrote Q2 body"
+  item=$(page_item "$home" "$old_key")
+  assert_equals "closed" "$(jq -r '.status' <<<"$item")" "declined overrule left old card open: $item"
+  assert_contains "$(jq -r '.result // ""' <<<"$item")" "a newer question is already open" \
+    "overruling old card did not explain it was not applied: $item"
+  assert_contains "$(jq -r '.closedDecision // ""' <<<"$item")" "Not reopened: a newer question is already open on task sup-guard; your words were sent to the owner." \
+    "declined overrule did not close old card with a plain one-sentence decision: $item"
+  result_file=$(find "$home/state" -type f -name '*.result' -exec grep -l 'Wait about Q1' {} + | head -n 1)
+  [ -n "$result_file" ] || fail "no captured procevent result file for declined overrule"
+  read_out=$(page_env "$home" env PATH="$home/fakebin:$PATH" FM_HOME="$home" \
+    "$ROOT/bin/fm-procevent-quarterdeck.sh" read "$result_file") || fail "read declined overrule failed"
+  assert_contains "$read_out" "NOT APPLIED:" "declined overrule read output did not say NOT APPLIED: $read_out"
+  assert_contains "$read_out" "Wait about Q1." "declined overrule read output dropped captain words: $read_out"
+  show=$(tasks_in "$home" show sup-guard --full)
+  assert_not_contains "$show" "Wait about Q1." "overruling old card polluted newer open Q2 task: $show"
+
+  pass "Overrule (reopen) restores the captain call with his words, updates the reopened card in place, and wakes the owner"
+}
+
+test_overrule_currency_replay_and_sibling_ids() {
+  local home ev ev2 old_key new_key item show result_file read_out parent closed main_notes capture
+  local caps="wait response result-text resolve-reason resolve-decision"
+  home=$(page_home overrule-currency)
+  ev="$home/ev1.txt"
+  ev2="$home/ev2.txt"
+  printf 'First supervisor close evidence.\n' > "$ev"
+  printf 'Second supervisor close evidence.\n' > "$ev2"
+  : > "$home/config/hold-pr-settle"
+
+  # 1. Q1 released via PR settlement, Q2 asked (--new-question) and closed, then Q1 overruled:
+  # declined safely, Q1 closed again, Q2 not restored under Q1, and capture read says NOT APPLIED.
+  local pr_url="https://github.com/example/repo/pull/92"
+  FAKE_QUARTERDECK_CAPS="$caps" captain "$home" hold closed-q2 --title "Closed Q2" \
+    --reason "Original question Q1?" --repo sample --needs decision --option Alpha --option Beta --recommend Alpha >/dev/null \
+    || fail "hold closed-q2 Q1 failed"
+  FAKE_QUARTERDECK_CAPS="$caps" captain "$home" pr-policy closed-q2 "$pr_url" merged release >/dev/null \
+    || fail "pr-policy closed-q2 failed"
+  mkdir -p "$home/data/closed-q2"
+  jq -n --arg url "$pr_url" '{
+    schema: "fm-contributions.v1", task: "closed-q2",
+    records: [{ kind: "pr", url: $url, checked_at: "2026-01-02T04:00:00Z", error: null, retired: null,
+      verdict: null, seen: [], pending: [], notified: [],
+      observation: { state: "merged", head: "0123456789abcdef0123456789abcdef01234567", draft: false,
+        mergeable: "mergeable", can_merge: true, review_decision: "APPROVED", checks: [], reviews: [], events: [] } }]
+  }' > "$home/data/closed-q2/contributions.json"
+  FAKE_QUARTERDECK_CAPS="$caps" captain "$home" settle-pr closed-q2 "$pr_url" >/dev/null \
+    || fail "settle-pr closed-q2 failed"
+  old_key="fm:testhome:closed-q2:1:$STAMP"
+  FM_CAPTAIN_HOLD_NOW="2026-01-03T04:05:06Z" FAKE_QUARTERDECK_CAPS="$caps" captain "$home" hold closed-q2 \
+    --new-question --reason "Newer question Q2?" --needs decision --option Gamma --option Delta --recommend Gamma >/dev/null \
+    || fail "hold closed-q2 Q2 failed"
+  FAKE_QUARTERDECK_CAPS="$caps" captain "$home" reconcile close closed-q2 --evidence-file "$ev2" --by firstmate >/dev/null \
+    || fail "reconcile close closed-q2 Q2 failed"
+  FAKE_QUARTERDECK_NOW="2026-01-03T05:00:00Z" FAKE_QUARTERDECK_CAPS="$caps" \
+    page_cli "$home" reopen "$old_key" "Reopen stale Q1 please."
+  arm_listener "$home"
+  FAKE_QUARTERDECK_CAPS="$caps" run_listener_once "$home" quarterdeck-testhome >/dev/null
+  item=$(page_item "$home" "$old_key")
+  assert_equals "closed" "$(jq -r '.status' <<<"$item")" "overruling Q1 after closed Q2 left Q1 open: $item"
+  assert_contains "$(jq -r '.closedDecision // ""' <<<"$item")" "Not reopened: a newer captain question already superseded card $old_key" \
+    "declined stale Q1 did not explain supersession: $item"
+  show=$(tasks_in "$home" show closed-q2 --full)
+  assert_contains "$show" "state: done" "overruling stale Q1 reopened task after closed Q2: $show"
+  assert_not_contains "$show" "Reopen stale Q1 please." "overruling stale Q1 wrote its words onto closed Q2: $show"
+  result_file=$(find "$home/state" -type f -name '*.result' -exec grep -l 'Reopen stale Q1 please' {} + | head -n 1)
+  [ -n "$result_file" ] || fail "no captured procevent result file for closed-q2 declined overrule"
+  read_out=$(page_env "$home" env PATH="$home/fakebin:$PATH" FM_HOME="$home" \
+    "$ROOT/bin/fm-procevent-quarterdeck.sh" read "$result_file") || fail "read closed-q2 failed"
+  assert_contains "$read_out" "NOT APPLIED:" "read for closed-q2 did not say NOT APPLIED: $read_out"
+  assert_contains "$read_out" "Reopen stale Q1 please." "read for closed-q2 dropped captain words: $read_out"
+
+  # 2. Replay of an already-applied Overrule after success while a newer question is open
+  # does not overwrite the old card's result or tell main it was not applied.
+  closed=$(page_home overrule-replay-closed)
+  parent=$(close_home "$closed")
+  FAKE_QUARTERDECK_CAPS="$caps" captain "$closed" hold replay-ok --title "Replay ok" \
+    --reason "Original replay Q1?" --repo sample --needs decision --option Yes --option No --recommend Yes >/dev/null \
+    || fail "hold replay-ok failed"
+  FAKE_QUARTERDECK_CAPS="$caps" captain "$closed" reconcile close replay-ok --evidence-file "$ev" --by mate >/dev/null \
+    || fail "reconcile replay-ok failed"
+  old_key="fm:testhome:replay-ok:1:$STAMP"
+  FAKE_QUARTERDECK_NOW="2026-01-03T06:00:00Z" FAKE_QUARTERDECK_CAPS="$caps" \
+    page_cli "$closed" reopen "$old_key" "Reopen this once."
+  arm_listener "$closed"
+  FAKE_QUARTERDECK_CAPS="$caps" run_listener_once "$closed" quarterdeck-testhome >/dev/null
+  main_notes=$(inbox_notes "$parent")
+  assert_contains "$main_notes" "Reopen this once." "initial overrule did not notify main"
+  assert_contains "$(jq -r '.result // ""' <<<"$(page_item "$closed" "$old_key")")" "reopened with your words" \
+    "initial overrule did not record success result"
+  # Newer question Q2 replaces Q1 in place (after original close + replacement reconcile, occurrence is 3).
+  FAKE_QUARTERDECK_CAPS="$caps" captain "$closed" hold replay-ok --reason "Replacement Q2?" >/dev/null \
+    || fail "replace replay-ok Q2 failed"
+  new_key="fm:testhome:replay-ok:3:$STAMP"
+  capture=$(find "$closed/state" -type f -name '*.result' -exec grep -l 'Reopen this once' {} + | head -n 1)
+  [ -n "$capture" ] || fail "no capture file to replay for replay-ok"
+  FAKE_QUARTERDECK_CAPS="$caps" replay_capture "$closed" "$(cat "$capture")" >/dev/null 2>&1 || true
+  assert_equals "open" "$(item_status "$closed" "$new_key")" "replay closed newer Q2 card"
+  assert_contains "$(jq -r '.result // ""' <<<"$(page_item "$closed" "$old_key")")" "reopened with your words" \
+    "replay overwrote the old card's success result: $(page_item "$closed" "$old_key")"
+  assert_equals "$main_notes" "$(inbox_notes "$parent")" "replay sent a bogus not-applied note to main"
+
+  # 3. Dotted sibling task id (x and x.1): an open card on x.1 never blocks reopening x.
+  FAKE_QUARTERDECK_CAPS="$caps" captain "$home" hold x --title "Task x" \
+    --reason "Question on x?" --repo sample --needs decision --option A --option B --recommend A >/dev/null \
+    || fail "hold x failed"
+  FAKE_QUARTERDECK_CAPS="$caps" captain "$home" hold x.1 --title "Task x.1" \
+    --reason "Question on x.1?" --repo sample --needs decision --option A --option B --recommend A >/dev/null \
+    || fail "hold x.1 failed"
+  FAKE_QUARTERDECK_CAPS="$caps" captain "$home" reconcile close x --evidence-file "$ev" --by firstmate >/dev/null \
+    || fail "reconcile close x failed"
+  old_key="fm:testhome:x:1:$STAMP"
+  FAKE_QUARTERDECK_NOW="2026-01-03T07:00:00Z" FAKE_QUARTERDECK_CAPS="$caps" \
+    page_cli "$home" reopen "$old_key" "Actually reopen x."
+  rm -f "$home/once.done"
+  FAKE_QUARTERDECK_CAPS="$caps" run_listener_once "$home" quarterdeck-testhome >/dev/null
+  show=$(tasks_in "$home" show x --full)
+  assert_contains "$show" "hold_kind: captain" "open sibling x.1 blocked reopening x: $show"
+  assert_contains "$show" "Actually reopen x." "reopening x lost captain words: $show"
+  assert_equals "open" "$(item_status "$home" "fm:testhome:x.1:1:$STAMP")" "reopening x affected sibling x.1"
+
+  # 4. Re-overruling the same card twice (close -> overrule -> close again -> overrule again) still succeeds.
+  FAKE_QUARTERDECK_CAPS="$caps" captain "$home" hold reoverrule --title "Reoverrule" \
+    --reason "Keep retrying?" --repo sample --needs decision --option Yes --option No --recommend Yes >/dev/null \
+    || fail "hold reoverrule failed"
+  old_key="fm:testhome:reoverrule:1:$STAMP"
+  FAKE_QUARTERDECK_CAPS="$caps" captain "$home" reconcile close reoverrule --evidence-file "$ev" --by firstmate >/dev/null \
+    || fail "first close reoverrule failed"
+  FAKE_QUARTERDECK_NOW="2026-01-03T08:00:00Z" FAKE_QUARTERDECK_CAPS="$caps" \
+    page_cli "$home" reopen "$old_key" "First overrule."
+  rm -f "$home/once.done"
+  FAKE_QUARTERDECK_CAPS="$caps" run_listener_once "$home" quarterdeck-testhome >/dev/null
+  assert_contains "$(tasks_in "$home" show reoverrule --full)" "First overrule." "first overrule failed"
+  FAKE_QUARTERDECK_CAPS="$caps" captain "$home" reconcile close reoverrule --evidence-file "$ev2" --by firstmate >/dev/null \
+    || fail "second close reoverrule failed"
+  FAKE_QUARTERDECK_NOW="2026-01-03T09:00:00Z" FAKE_QUARTERDECK_CAPS="$caps" \
+    page_cli "$home" reopen "$old_key" "Second overrule."
+  rm -f "$home/once.done"
+  FAKE_QUARTERDECK_CAPS="$caps" run_listener_once "$home" quarterdeck-testhome >/dev/null
+  show=$(tasks_in "$home" show reoverrule --full)
+  assert_contains "$show" "hold_kind: captain" "second overrule on same card was declined: $show"
+  assert_contains "$show" "Second overrule." "second overrule lost captain words: $show"
+
+  pass "Overrule enforces single currency across closed Q2, safe replay, dotted sibling ids, and repeated overrules of one card"
+}
+
+test_orphan_responses_without_record_file_are_never_dropped() {
+  local home ev key item show wake_before wake_after result_file read_out parent closed main_notes
+  local caps="wait response result-text resolve-reason resolve-decision snooze"
+  home=$(page_home orphan-responses)
+  ev="$home/ev.txt"
+  printf 'Closed by supervisor on initial check.\n' > "$ev"
+
+  # 1. Answered + unacknowledged reopen + no record file:
+  # closed card is reopened with W1, then answered with W2 before the listener runs.
+  FAKE_QUARTERDECK_CAPS="$caps" captain "$home" hold reopen-ans --title "Reopen then answer" \
+    --reason "Which fix should ship?" --repo sample --needs decision --option Parser --option Refactor --recommend Parser >/dev/null \
+    || fail "hold reopen-ans failed"
+  key="fm:testhome:reopen-ans:1:$STAMP"
+  FAKE_QUARTERDECK_CAPS="$caps" captain "$home" reconcile close reopen-ans --evidence-file "$ev" --by firstmate >/dev/null \
+    || fail "reconcile close reopen-ans failed"
+  [ ! -e "$home/state/quarterdeck/items/reopen-ans.1.$STAMP.rec" ] || fail "rec should be absent after close"
+  FAKE_QUARTERDECK_NOW="2026-01-04T01:00:00Z" FAKE_QUARTERDECK_CAPS="$caps" \
+    page_cli "$home" reopen "$key" "Hold off on the refactor"
+  FAKE_QUARTERDECK_NOW="2026-01-04T01:05:00Z" FAKE_QUARTERDECK_CAPS="$caps" \
+    page_cli "$home" answer "$key" "Actually ship only the parser fix"
+  arm_listener "$home"
+  FAKE_QUARTERDECK_CAPS="$caps" run_listener_once "$home" quarterdeck-testhome >/dev/null
+  show=$(tasks_in "$home" show reopen-ans --full)
+  assert_contains "$show" "state: queued" "answered reopened orphan did not reopen task: $show"
+  assert_contains "$show" "hold_kind: captain" "answered reopened orphan did not restore captain hold: $show"
+  assert_contains "$show" "Actually ship only the parser fix" "answered reopened orphan lost latest answer: $show"
+  assert_contains "$show" "Earlier overrule: Hold off on the refactor" "answered reopened orphan lost earlier overrule: $show"
+  item=$(page_item "$home" "$key")
+  assert_equals "closed" "$(jq -r '.status' <<<"$item")" "answered reopened orphan stayed in Waiting: $item"
+  assert_equals "true" "$(jq -r '.acknowledged' <<<"$item")" "answered reopened orphan was not acked: $item"
+  assert_equals "2026-01-04T01:05:00Z" "$(jq -r '.ackedResponse // ""' <<<"$item")" "answered reopened orphan acked wrong response: $item"
+  assert_equals "captain" "$(jq -r '.closedBy' <<<"$item")" "answered reopened orphan lost captain attribution: $item"
+  assert_equals "Actually ship only the parser fix" "$(jq -r '.closedDecision // ""' <<<"$item")" "answered reopened orphan lost decision text: $item"
+  assert_contains "$(jq -r '.result // ""' <<<"$item")" "received your response" "answered reopened orphan missing result: $item"
+  result_file=$(find "$home/state" -type f -name '*.result' -exec grep -l 'Actually ship only the parser fix' {} + | head -n 1)
+  [ -n "$result_file" ] || fail "no capture file for answered reopened orphan"
+  read_out=$(page_env "$home" env PATH="$home/fakebin:$PATH" FM_HOME="$home" \
+    "$ROOT/bin/fm-procevent-quarterdeck.sh" read "$result_file") || fail "read failed"
+  assert_contains "$read_out" "CAPTAIN ANSWER: Actually ship only the parser fix" "read missing latest answer: $read_out"
+  assert_contains "$read_out" "EARLIER OVERRULE: Hold off on the refactor" "read missing earlier overrule: $read_out"
+  # Running listener again must not double-handle or wake again.
+  wake_before=$(cat "$home/state/.wake-queue" 2>/dev/null || true)
+  rm -f "$home/once.done"
+  FAKE_QUARTERDECK_CAPS="$caps" run_listener_once "$home" quarterdeck-testhome >/dev/null
+  wake_after=$(cat "$home/state/.wake-queue" 2>/dev/null || true)
+  assert_equals "$wake_before" "$wake_after" "second poll double-handled answered reopened orphan"
+
+  # 1b. Same answered + unacknowledged reopen + no record file on a closed secondmate home notifies main once.
+  closed=$(page_home orphan-closed-sm)
+  parent=$(close_home "$closed")
+  FAKE_QUARTERDECK_CAPS="$caps" captain "$closed" hold sm-reopen-ans --title "SM reopen ans" \
+    --reason "Deploy now?" --repo sample --needs decision --option Now --option Later --recommend Later >/dev/null \
+    || fail "hold sm-reopen-ans failed"
+  key="fm:testhome:sm-reopen-ans:1:$STAMP"
+  FAKE_QUARTERDECK_CAPS="$caps" captain "$closed" reconcile close sm-reopen-ans --evidence-file "$ev" --by mate >/dev/null \
+    || fail "reconcile sm-reopen-ans failed"
+  FAKE_QUARTERDECK_NOW="2026-01-04T02:00:00Z" FAKE_QUARTERDECK_CAPS="$caps" \
+    page_cli "$closed" reopen "$key" "Wait, I want to look."
+  FAKE_QUARTERDECK_NOW="2026-01-04T02:05:00Z" FAKE_QUARTERDECK_CAPS="$caps" \
+    page_cli "$closed" answer "$key" "Go ahead and deploy now."
+  arm_listener "$closed"
+  FAKE_QUARTERDECK_CAPS="$caps" run_listener_once "$closed" quarterdeck-testhome >/dev/null
+  main_notes=$(inbox_notes "$parent")
+  assert_contains "$main_notes" "Go ahead and deploy now." "closed SM did not send latest answer to main: $main_notes"
+  assert_contains "$main_notes" "Earlier overrule: Wait, I want to look." "closed SM did not send earlier overrule to main: $main_notes"
+  assert_equals "closed" "$(item_status "$closed" "$key")" "closed SM left answered orphan in Waiting"
+  rm -f "$closed/once.done"
+  FAKE_QUARTERDECK_CAPS="$caps" run_listener_once "$closed" quarterdeck-testhome >/dev/null
+  assert_equals "$main_notes" "$(inbox_notes "$parent")" "closed SM double-notified main on second poll"
+
+  # 2a. Plain answer with no record file on a closed task (no reopen).
+  FAKE_QUARTERDECK_CAPS="$caps" captain "$home" hold orphan-closed --title "Orphan closed" \
+    --reason "Check rotation?" --repo sample --needs decision --option Yes --option No --recommend Yes >/dev/null \
+    || fail "hold orphan-closed failed"
+  key="fm:testhome:orphan-closed:1:$STAMP"
+  FAKE_QUARTERDECK_CAPS="$caps" captain "$home" reconcile close orphan-closed --evidence-file "$ev" --by firstmate >/dev/null \
+    || fail "reconcile close orphan-closed failed"
+  jq -c --arg k "$key" 'map(if .key == $k then .status = "answered" | .answer = "Check log rotation too" | .acknowledged = false | .answeredAt = "2026-01-04T03:00:00Z" | .responseId = "2026-01-04T03:00:00Z" else . end)' \
+    "$home/page.json" > "$home/page.json.tmp" && mv "$home/page.json.tmp" "$home/page.json"
+  rm -f "$home/once.done"
+  FAKE_QUARTERDECK_CAPS="$caps" run_listener_once "$home" quarterdeck-testhome >/dev/null
+  item=$(page_item "$home" "$key")
+  assert_equals "closed" "$(jq -r '.status' <<<"$item")" "plain orphan answer on closed task stayed open: $item"
+  assert_equals "true" "$(jq -r '.acknowledged' <<<"$item")" "plain orphan answer on closed task was not acked: $item"
+  assert_equals "2026-01-04T03:00:00Z" "$(jq -r '.ackedResponse // ""' <<<"$item")" "plain orphan answer acked wrong id: $item"
+  assert_contains "$(jq -r '.result // ""' <<<"$item")" "sent to the owner" "plain orphan answer missing result: $item"
+  result_file=$(find "$home/state" -type f -name '*.result' -exec grep -l 'Check log rotation too' {} + | head -n 1)
+  [ -n "$result_file" ] || fail "plain orphan answer on closed task produced no capture"
+  wake_before=$(cat "$home/state/.wake-queue" 2>/dev/null || true)
+  rm -f "$home/once.done"
+  FAKE_QUARTERDECK_CAPS="$caps" run_listener_once "$home" quarterdeck-testhome >/dev/null
+  assert_equals "$wake_before" "$(cat "$home/state/.wake-queue" 2>/dev/null || true)" "plain orphan answer double-handled"
+
+  # 2b. Plain answer with no record file on an open task (record file missing).
+  FAKE_QUARTERDECK_CAPS="$caps" captain "$home" hold orphan-open --title "Orphan open" \
+    --reason "Pick batch size?" --repo sample --needs decision --option Small --option Large --recommend Small >/dev/null \
+    || fail "hold orphan-open failed"
+  key="fm:testhome:orphan-open:1:$STAMP"
+  rm -f "$home/state/quarterdeck/items/orphan-open.1.$STAMP.rec"
+  FAKE_QUARTERDECK_NOW="2026-01-04T04:00:00Z" FAKE_QUARTERDECK_CAPS="$caps" \
+    page_cli "$home" answer "$key" "Use the smaller batch size"
+  rm -f "$home/once.done"
+  FAKE_QUARTERDECK_CAPS="$caps" run_listener_once "$home" quarterdeck-testhome >/dev/null
+  show=$(tasks_in "$home" show orphan-open --full)
+  assert_contains "$show" "Use the smaller batch size" "plain orphan answer on open task lost words: $show"
+  item=$(page_item "$home" "$key")
+  assert_equals "closed" "$(jq -r '.status' <<<"$item")" "plain orphan answer on open task stayed in Waiting: $item"
+  assert_equals "2026-01-04T04:00:00Z" "$(jq -r '.ackedResponse // ""' <<<"$item")" "plain orphan open acked wrong id: $item"
+
+  # 3a. Reopen + human snooze with no record file delivered in wait batch.
+  FAKE_QUARTERDECK_CAPS="$caps" captain "$home" hold orphan-snooze --title "Orphan snooze" \
+    --reason "Schedule cleanup?" --repo sample --needs decision --option Now --option Later --recommend Later >/dev/null \
+    || fail "hold orphan-snooze failed"
+  key="fm:testhome:orphan-snooze:1:$STAMP"
+  FAKE_QUARTERDECK_CAPS="$caps" captain "$home" reconcile close orphan-snooze --evidence-file "$ev" --by firstmate >/dev/null \
+    || fail "reconcile close orphan-snooze failed"
+  FAKE_QUARTERDECK_NOW="2026-01-04T05:00:00Z" FAKE_QUARTERDECK_CAPS="$caps" \
+    page_cli "$home" reopen "$key" "Need a week"
+  FAKE_QUARTERDECK_NOW="2026-01-04T05:05:00Z" FAKE_QUARTERDECK_CAPS="$caps" \
+    page_cli "$home" snooze "$key" --until 2099-03-04
+  rm -f "$home/once.done"
+  FAKE_QUARTERDECK_ARRIVES_IN_WAIT=1 FAKE_QUARTERDECK_CAPS="$caps" \
+    run_listener_once "$home" quarterdeck-testhome >/dev/null
+  show=$(tasks_in "$home" show orphan-snooze --full)
+  assert_contains "$show" "hold_kind: captain" "orphan reopen+snooze did not reopen task: $show"
+  assert_contains "$show" "hold_until: 2099-03-04" "orphan reopen+snooze did not defer task: $show"
+  assert_contains "$show" "Earlier overrule: Need a week" "orphan reopen+snooze lost overrule words: $show"
+  item=$(page_item "$home" "$key")
+  assert_equals "true" "$(jq -r '.snoozeAcknowledged' <<<"$item")" "orphan reopen+snooze did not ack snooze: $item"
+  assert_equals "true" "$(jq -r '.reopenedAcknowledged' <<<"$item")" "orphan reopen+snooze did not ack reopen: $item"
+  wake_before=$(cat "$home/state/.wake-queue" 2>/dev/null || true)
+  rm -f "$home/once.done"
+  FAKE_QUARTERDECK_CAPS="$caps" run_listener_once "$home" quarterdeck-testhome >/dev/null
+  assert_equals "$wake_before" "$(cat "$home/state/.wake-queue" 2>/dev/null || true)" "orphan reopen+snooze double-handled"
+
+  # 3b. Reopen + recheck with no record file.
+  FAKE_QUARTERDECK_CAPS="$caps" captain "$home" hold orphan-recheck --title "Orphan recheck" \
+    --reason "Is staging still broken?" --repo sample --needs decision --option Fix --option Ignore --recommend Fix >/dev/null \
+    || fail "hold orphan-recheck failed"
+  key="fm:testhome:orphan-recheck:1:$STAMP"
+  FAKE_QUARTERDECK_CAPS="$caps" captain "$home" reconcile close orphan-recheck --evidence-file "$ev" --by firstmate >/dev/null \
+    || fail "reconcile close orphan-recheck failed"
+  FAKE_QUARTERDECK_NOW="2026-01-04T06:00:00Z" FAKE_QUARTERDECK_CAPS="$caps" \
+    page_cli "$home" reopen "$key" "Still happening?"
+  FAKE_QUARTERDECK_NOW="2026-01-04T06:05:00Z" FAKE_QUARTERDECK_ACTION=recheck FAKE_QUARTERDECK_CAPS="$caps" \
+    page_cli "$home" answer "$key" "Check staging now"
+  rm -f "$home/once.done"
+  FAKE_QUARTERDECK_CAPS="$caps" run_listener_once "$home" quarterdeck-testhome >/dev/null
+  show=$(tasks_in "$home" show orphan-recheck --full)
+  assert_contains "$show" "hold_kind: captain" "orphan reopen+recheck did not reopen task: $show"
+  assert_contains "$show" "Check staging now" "orphan reopen+recheck lost recheck text: $show"
+  assert_contains "$show" "Earlier overrule: Still happening?" "orphan reopen+recheck lost overrule text: $show"
+  item=$(page_item "$home" "$key")
+  assert_equals "true" "$(jq -r '.recheckAcknowledged' <<<"$item")" "orphan reopen+recheck did not ack recheck: $item"
+  assert_equals "true" "$(jq -r '.reopenedAcknowledged' <<<"$item")" "orphan reopen+recheck did not ack reopen: $item"
+  wake_before=$(cat "$home/state/.wake-queue" 2>/dev/null || true)
+  rm -f "$home/once.done"
+  FAKE_QUARTERDECK_CAPS="$caps" run_listener_once "$home" quarterdeck-testhome >/dev/null
+  assert_equals "$wake_before" "$(cat "$home/state/.wake-queue" 2>/dev/null || true)" "orphan reopen+recheck double-handled"
+
+  pass "unacknowledged answer, re-check, and snooze on cards with no local record (including answered reopen) are handed over once and never dropped"
+}
+
 test_retire_passes_reason_and_by_when_supported_and_falls_back_otherwise
 test_only_a_resolution_for_this_question_closes_its_card
 test_an_unapplied_answer_refuses_a_replacement
@@ -3492,4 +4208,8 @@ test_a_failed_settle_never_reuses_a_replaced_card
 test_settle_never_credits_an_older_card_to_the_captain
 test_failed_rehold_leaves_kept_card_open_with_no_record
 test_repeated_hold_question_change_records_replacement_and_identical_is_noop
+test_close_paths_send_decision_when_supported_and_omit_otherwise
+test_overrule_reopen_restores_captain_call_and_wakes_owner
+test_overrule_currency_replay_and_sibling_ids
+test_orphan_responses_without_record_file_are_never_dropped
 test_suite_wrote_nothing_outside_temp_quarterdeck_home

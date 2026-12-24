@@ -231,6 +231,8 @@ DATA="${FM_DATA_OVERRIDE:-$FM_HOME/data}"
 . "$SCRIPT_DIR/fm-wake-lib.sh"
 # shellcheck source=bin/fm-project-capacity-lib.sh
 . "$SCRIPT_DIR/fm-project-capacity-lib.sh"
+# shellcheck source=bin/fm-estate-hold-lib.sh
+. "$SCRIPT_DIR/fm-estate-hold-lib.sh"
 # shellcheck source=bin/fm-worker-account-lib.sh
 . "$SCRIPT_DIR/fm-worker-account-lib.sh"
 # shellcheck source=bin/fm-omp-profile-lib.sh
@@ -864,9 +866,14 @@ clear_agy_doorbell() {
 # exit verb writes it; fm-spawn --relaunch drops it before any replacement starts, and
 # teardown removes it with the task's other records.
 record_control_park() {  # <outcome>
-  local park="$STATE/$ID.control-parked" tmp
+  local park="$STATE/$ID.control-parked" tmp mark=''
+  if [ "$1" = stopped ]; then
+    [ "${FM_CONTROL_PARK_HOLD:-}" != estate ] || mark=' hold=estate'
+  else
+    case " $(cat -- "$park" 2>/dev/null) " in *' hold=estate '*) mark=' hold=estate' ;; esac
+  fi
   tmp=$(mktemp "$STATE/.$ID.control-parked.XXXXXX") || return 1
-  if printf 'parked_at=%s outcome=%s\n' "$(date +%s)" "$1" > "$tmp" && mv -f "$tmp" "$park"; then
+  if printf 'parked_at=%s outcome=%s%s\n' "$(date +%s)" "$1" "$mark" > "$tmp" && mv -f "$tmp" "$park"; then
     return 0
   fi
   rm -f "$tmp"
@@ -1461,8 +1468,23 @@ ask_harness_limit() {
 }
 
 do_relaunch() {
-  local exit_result state note_line spawn_status relaunch_place_held
+  local exit_result state note_line spawn_status relaunch_place_held estate_hold_rc=0
   local -a spawn_args
+
+  if [ "$KIND" != secondmate ]; then
+    fm_estate_hold_read "$STATE" || estate_hold_rc=$?
+    case "$estate_hold_rc" in
+      0)
+        if [ "$FM_ESTATE_HOLD_MODE" = stop ]; then
+          defer_start "$(fm_estate_hold_defer_reason)"
+        fi
+        ;;
+      1) ;;
+      *)
+        die "this home's estate hold record is unreadable or malformed ($FM_ESTATE_HOLD_ERROR); nothing was changed"
+        ;;
+    esac
+  fi
 
   require_state_verified_backend relaunch
   fm_control_backend_relaunch_supported "$BACKEND" \
@@ -1585,9 +1607,9 @@ do_relaunch() {
       if [ -n "$RELAUNCH_BRIEF" ] && [ -f "$BRIEF_PRIOR" ]; then
         cp -p "$BRIEF_PRIOR" "$RELAUNCH_BRIEF" 2>/dev/null || true
       fi
-      journal_write "failed:$RELAUNCH_PHASE" "${CHECKPOINT_LINES[@]}" "$note_line" "rollback=deferred-at-capacity" || true
+      journal_write "failed:$RELAUNCH_PHASE" "${CHECKPOINT_LINES[@]}" "$note_line" "rollback=deferred" || true
       RELAUNCH_ACTIVE=0
-      echo "deferred: relaunch of $ID waits for its project's capacity admission; no agent is running, its work is preserved at $WT, and its instructions were restored unchanged" >&2
+      echo "deferred: relaunch of $ID was deferred, for the reason in the deferred: line above; no agent is running, its work is preserved at $WT, and its instructions were restored unchanged" >&2
       exit "$FM_PROJECT_CAPACITY_DEFER_EXIT"
     fi
     die "the replacement agent for $ID could not be launched on $TARGET_HARNESS"
