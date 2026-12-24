@@ -261,28 +261,49 @@ fm_tasks_axi_backend_available() {
   fm_tasks_axi_compatible
 }
 
-# READY ORDER. Firstmate dispatches ready work highest priority first, and this
-# is the single owner of that order. `tasks-axi ready` lists rows in backlog
-# order with no priority column, so fm_tasks_axi_ready_by_priority takes its
-# rendered output and the output of `tasks-axi list --state queued --fields
-# priority` (priority is then each row's last field) and prints the ready output
-# with only the rows under its `ready[N]{...}` header reordered: priority 0
-# first through 4, a row with no priority counted as 2 (normal), backlog order
-# kept within one priority. Every other line passes through untouched, and a
-# ready row the priority listing does not name keeps priority 2. The priority
-# listing reaches awk through ENVIRON, which every supported awk reads intact
-# (a multi-line `-v` value is refused by stock macOS awk), and when the reorder
-# fails the ready output is printed exactly as tasks-axi rendered it.
-fm_tasks_axi_ready_by_priority() {  # <ready-output> <priority-list-output>
-  local sorted
-  if sorted=$(FM_READY_PRIORITIES=$2 awk '
-    function flush(   p, i) {
+# READY ORDER. Firstmate dispatches ready work in explicit queue order first
+# (data/queue-order, owned by bin/fm-queue-order-lib.sh), then highest backlog
+# priority first (0 through 4, with no priority counted as 2/normal), keeping
+# backlog order within one priority. This is the single owner of that order.
+# `tasks-axi ready` lists rows in backlog order with no priority column, so
+# fm_tasks_axi_ready_by_priority takes its rendered output, the output of
+# `tasks-axi list --state queued --fields priority` (priority is then each
+# row's last field), and an optional newline-separated list of explicit queue
+# order ids. Rows under `ready[N]{...}` are ordered by explicit queue order
+# first, then priority 0..4, then backlog order; rows under `held[N]{...}` (for
+# `ready --include-held`) are ordered by explicit queue order first, then
+# backlog order. Every other line passes through untouched, ids in the explicit
+# order that are absent from the listing drop out silently, and a ready row the
+# priority listing does not name keeps priority 2. Inputs reach awk through
+# ENVIRON, which every supported awk reads intact (a multi-line `-v` value is
+# refused by stock macOS awk), and when the reorder fails the output is printed
+# exactly as tasks-axi rendered it.
+fm_tasks_axi_ready_by_priority() {  # <ready-output> <priority-list-output> [<queue-order-lines>]
+  local sorted queue_order=${3-}
+  if sorted=$(FM_READY_PRIORITIES=$2 FM_READY_QUEUE_ORDER=$queue_order awk '
+    function flush(   ord, p, i) {
+      for (ord = 1; ord <= qcount; ord++)
+        for (i = 1; i <= n; i++)
+          if (qpos[i] == ord) print row[i]
       for (p = 0; p <= 4; p++)
         for (i = 1; i <= n; i++)
-          if (rank[i] == p) print row[i]
+          if (qpos[i] == 0 && rank[i] == p) print row[i]
       n = 0
     }
     BEGIN {
+      qcount = 0
+      qlines = split(ENVIRON["FM_READY_QUEUE_ORDER"], ql, "\n")
+      for (i = 1; i <= qlines; i++) {
+        line = ql[i]
+        sub(/\r$/, "", line)
+        sub(/^[[:space:]]+/, "", line)
+        sub(/[[:space:]]+$/, "", line)
+        if (line == "" || substr(line, 1, 1) == "#") continue
+        if (!(line in qrank)) {
+          qcount++
+          qrank[line] = qcount
+        }
+      }
       lines = split(ENVIRON["FM_READY_PRIORITIES"], pl, "\n")
       for (i = 1; i <= lines; i++) {
         if (pl[i] ~ /^tasks\[/) { inrows = 1; continue }
@@ -294,10 +315,62 @@ fm_tasks_axi_ready_by_priority() {  # <ready-output> <priority-list-output>
         if (p ~ /^[0-4]$/) prio[id] = p + 0
       }
     }
-    /^ready\[/ { if (n) flush(); rows = 1; print; next }
+    /^ready\[/ { if (n) flush(); rows = 1; use_prio = 1; print; next }
+    /^held\[/ { if (n) flush(); rows = 1; use_prio = 0; print; next }
     rows && /^[[:space:]]/ {
       id = $0; sub(/^[[:space:]]+/, "", id); sub(/,.*/, "", id)
-      n++; row[n] = $0; rank[n] = (id in prio) ? prio[id] : 2
+      n++; row[n] = $0
+      qpos[n] = (id in qrank) ? qrank[id] : 0
+      rank[n] = (use_prio && (id in prio)) ? prio[id] : 2
+      next
+    }
+    { if (n) flush(); rows = 0; print }
+    END { if (n) flush() }
+  ' <<<"$1"); then
+    printf '%s\n' "$sorted"
+  else
+    printf '%s\n' "$1"
+  fi
+}
+
+# Reorder rows under `tasks[N]{...}` in a `tasks-axi list` output (such as the
+# session-start held group) by explicit queue order first, keeping unlisted
+# rows in their existing order after the listed ones.
+fm_tasks_axi_order_task_list() {  # <list-output> <queue-order-lines>
+  local sorted queue_order=${2-}
+  if [ -z "$queue_order" ]; then
+    printf '%s\n' "$1"
+    return 0
+  fi
+  if sorted=$(FM_READY_QUEUE_ORDER=$queue_order awk '
+    function flush(   ord, i) {
+      for (ord = 1; ord <= qcount; ord++)
+        for (i = 1; i <= n; i++)
+          if (qpos[i] == ord) print row[i]
+      for (i = 1; i <= n; i++)
+        if (qpos[i] == 0) print row[i]
+      n = 0
+    }
+    BEGIN {
+      qcount = 0
+      qlines = split(ENVIRON["FM_READY_QUEUE_ORDER"], ql, "\n")
+      for (i = 1; i <= qlines; i++) {
+        line = ql[i]
+        sub(/\r$/, "", line)
+        sub(/^[[:space:]]+/, "", line)
+        sub(/[[:space:]]+$/, "", line)
+        if (line == "" || substr(line, 1, 1) == "#") continue
+        if (!(line in qrank)) {
+          qcount++
+          qrank[line] = qcount
+        }
+      }
+    }
+    /^tasks\[/ { if (n) flush(); rows = 1; print; next }
+    rows && /^[[:space:]]/ {
+      id = $0; sub(/^[[:space:]]+/, "", id); sub(/,.*/, "", id)
+      n++; row[n] = $0
+      qpos[n] = (id in qrank) ? qrank[id] : 0
       next
     }
     { if (n) flush(); rows = 0; print }

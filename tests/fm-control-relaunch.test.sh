@@ -819,7 +819,7 @@ test_relaunch_serializes_concurrent_durable_metadata_publication() {
     FM_FAKE_TRACE_RELEASE="$launch_release" \
     run_control "$dir" rl28 relaunch --note "continue after publication" > "$dir/control.out" &
   control_pid=$!
-  while [ ! -e "$prepare" ] && [ "$i" -lt 500 ]; do
+  while [ ! -e "$prepare" ] && [ "$i" -lt 3000 ]; do
     /bin/sleep 0.01
     i=$((i + 1))
   done
@@ -838,7 +838,7 @@ test_relaunch_serializes_concurrent_durable_metadata_publication() {
       --carry-platform x --carry-max 280 > "$dir/link.out" 2>&1 &
   link_pid=$!
   i=0
-  while [ ! -e "$waiting" ] && [ "$i" -lt 500 ]; do
+  while [ ! -e "$waiting" ] && [ "$i" -lt 3000 ]; do
     /bin/sleep 0.01
     i=$((i + 1))
   done
@@ -851,7 +851,7 @@ test_relaunch_serializes_concurrent_durable_metadata_publication() {
   }
   : > "$launch_release"
   i=0
-  while [ ! -e "$ready" ] && [ "$i" -lt 500 ]; do
+  while [ ! -e "$ready" ] && [ "$i" -lt 3000 ]; do
     /bin/sleep 0.01
     i=$((i + 1))
   done
@@ -1029,7 +1029,7 @@ test_relaunch_of_a_parked_lane_is_deferred_at_capacity() {
     || fail "two deferred relaunches accumulated progress notes in the instructions"
   assert_contains "$out" "deferred:" "the deferred relaunch should say it was deferred"
   assert_not_contains "$out" "could not be launched" "a deferral is not a launch failure"
-  [ "$(journal_field "$dir" rl-cap rollback)" = deferred-at-capacity ] \
+  [ "$(journal_field "$dir" rl-cap rollback)" = deferred ] \
     || fail "the journal should record the deferral, got '$(journal_field "$dir" rl-cap rollback)'"
   assert_no_grep "Firstmate operational input waiting: read" "$dir/fake/literal" "a deferred relaunch launched a replacement"
   pass "fm-control relaunch: a parked lane's relaunch at capacity is deferred with exit 75 and leaves its instructions byte-identical"

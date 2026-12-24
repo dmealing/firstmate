@@ -43,12 +43,18 @@
 # primary's copy overwrites it. Per-project delivery mode and merge posture live
 # in the data/projects.md registry; set rewrites only that project's bracket
 # tokens and refuses any result bin/fm-project-mode.sh would refuse or resolve
-# differently.
+# differently. The per-home explicit queue order lives in data/queue-order
+# ("store": "data"); get reads only active queued and held ids, validate and
+# set refuse unknown, closed, unheld in-flight, duplicate, or unsafe task ids
+# and write atomically under the shared queue-order lock.
 set -u
 
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 CATALOG="$SCRIPT_DIR/../docs/configuration-settings.json"
 SELF="${BASH_SOURCE[0]}"
+
+# shellcheck source=bin/fm-queue-order-lib.sh
+. "$SCRIPT_DIR/fm-queue-order-lib.sh"
 
 TOON=0
 emit_raw() {  # <json>: print as JSON or TOON
@@ -268,7 +274,28 @@ read_state() {
     if [ -n "$RV_VALUE" ]; then RV_STATE=present; else RV_STATE=unreadable; fi
     return 0
   fi
-  path="$CONFIG/${file#config/}"
+  if [ "$store" = data ]; then
+    path="$DATA/${file#data/}"
+    if [ "$name" = queue-order ]; then
+      if [ -L "$path" ] || { [ -e "$path" ] && { [ ! -f "$path" ] || [ ! -r "$path" ]; }; }; then
+        RV_STATE=unreadable
+        return 0
+      fi
+      if [ ! -e "$path" ]; then
+        RV_STATE=absent
+        return 0
+      fi
+      if raw=$(fm_queue_order_active "$FM_HOME" "$DATA" "$CONFIG" 2>/dev/null); then
+        RV_STATE=present
+        RV_VALUE=$raw
+      else
+        RV_STATE=unreadable
+      fi
+      return 0
+    fi
+  else
+    path="$CONFIG/${file#config/}"
+  fi
   case "$type" in
     flag)
       if [ -e "$path" ] || [ -L "$path" ]; then RV_STATE=present; RV_VALUE=on; else RV_VALUE=off; fi ;;
@@ -572,7 +599,7 @@ registry_rewrite() {
 
 # --- locking --------------------------------------------------------------
 LOCK=
-release_lock() { [ -z "$LOCK" ] || rm -rf -- "$LOCK" 2>/dev/null || true; LOCK=; }
+release_lock() { fm_queue_order_unlock; [ -z "$LOCK" ] || rm -rf -- "$LOCK" 2>/dev/null || true; LOCK=; }
 acquire_lock() {
   local dir="$DATA/.settings.lock" waited=0 pid
   mkdir -p "$DATA" || return 1
@@ -702,6 +729,10 @@ check() {
   reason=$(validate_value "$e" "$VALUE")
   [ -z "$reason" ] || { echo "$reason"; return; }
   if [ "$store" = registry ]; then check_registry "$e"; return; fi
+  if [ "$NAME" = queue-order ]; then
+    fm_queue_order_validate "$FM_HOME" "$DATA" "$CONFIG" "$VALUE" || true
+    return
+  fi
   local note=
   reason=$(check_reader "$e")
   case "$reason" in "$NOTE_MARK"*) note=$reason; reason= ;; esac
@@ -784,9 +815,16 @@ new_value() {
       NEW_BYTES="$VALUE"$'\n'
       NEW_JSON=$(jq -cn --arg v "$VALUE" '$v') ;;
     *)
-      NEW_BYTES=$VALUE
-      [ -z "$VALUE" ] || [ "${VALUE: -1}" = $'\n' ] || NEW_BYTES="$VALUE"$'\n'
-      NEW_JSON=$(jq -cn --arg v "${VALUE%$'\n'}" '$v') ;;
+      if [ "$NAME" = queue-order ] && [ -z "${VALUE%$'\n'}" ]; then
+        NEW_BYTES=
+        NEW_JSON='""'
+      else
+        NEW_BYTES=$VALUE
+        if [ -n "$VALUE" ]; then
+          case "$VALUE" in *$'\n') ;; *) NEW_BYTES="$VALUE"$'\n' ;; esac
+        fi
+        NEW_JSON=$(jq -cn --arg v "${VALUE%$'\n'}" '$v')
+      fi ;;
   esac
 }
 
@@ -841,6 +879,10 @@ cmd_set() {
   file=$(jq -r .file <<<"$e")
   if [ "$store" = registry ]; then
     path=$REGISTRY
+  elif [ "$store" = data ]; then
+    path="$DATA/${file#data/}"
+    if [ -L "$path" ]; then err 1 "refused: $file is a symlink; edit it by hand"; fi
+    if [ -e "$path" ] && [ ! -f "$path" ]; then err 1 "refused: $file is not a regular file"; fi
   else
     path="$CONFIG/${file#config/}"
     if [ -L "$path" ]; then err 1 "refused: $file is a symlink; edit it by hand"; fi
@@ -850,6 +892,13 @@ cmd_set() {
   # Read the old value under the lock, so the backup and audit line match it.
   if [ "$OPT_DRY" -eq 0 ]; then
     acquire_lock || err 1 "another settings change holds the lock; try again"
+    if [ "$NAME" = queue-order ]; then
+      fm_queue_order_lock "$DATA" || err 1 "another queue-order change holds the lock; try again"
+      if [ "$OPT_UNSET" -eq 0 ]; then
+        reason=$(fm_queue_order_validate "$FM_HOME" "$DATA" "$CONFIG" "$VALUE") \
+          || err 1 "refused: $NAME $reason" "run \`fm-settings.sh get $NAME\` for its type and allowed values"
+      fi
+    fi
   fi
   entry_state "$e"
   case "$RV_STATE" in

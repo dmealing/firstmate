@@ -9,6 +9,7 @@
 #   fm-idle-exit.sh exit <task-id>
 #   fm-idle-exit.sh wake <task-id> --trigger <text>
 #   fm-idle-exit.sh list
+#   fm-idle-exit.sh running <task-id>
 #   fm-idle-exit.sh run <task-id> exit|wake [<args>...]   (internal)
 #
 # Every stop goes through bin/fm-control.sh <id> exit and every relaunch
@@ -167,6 +168,11 @@
 # ring as one check wake. Successful stops and relaunches print nothing.
 #
 # list prints each recorded lane: id, kind, when it stopped, and its wait.
+#
+# running prints one `<pid> <command name>` line per process a worker's agent
+# started after its session began and that is still running, and nothing when
+# there is none; it exits 2 with the reason when the process tree cannot be read
+# (runtimes other than tmux, Herdr, and Rex). bin/fm-progress-sweep.sh reads it.
 #
 # The record, state/<id>.idle-exit, is key=value lines (kind=worker|secondmate,
 # exited_at, wait (the declared wait line), until (epoch, dated pause only),
@@ -580,13 +586,22 @@ sm_supervision_pids() {  # <home>
 # supervision watcher/helpers, their descendants, and their exact ancestor chain
 # up to the agent are excluded from busy work while no engine turn is running.
 agent_tree_quiet_meta() {  # <meta> [sup-home]
-  local meta=$1 sup_home=${2:-} roots members pid age comm args argv0 amax=-1 agents='' sup_pids='' busy
+  local meta=$1 sup_home=${2:-} out
   if [ -n "$sup_home" ] && sm_supervision_host_busy "$sup_home"; then
     echo "its supervision host is running a turn"
     return 1
   fi
+  out=$(agent_tree_running_meta "$meta" "$sup_home") || { printf '%s\n' "$out"; return 1; }
+  [ -z "$out" ] || { echo "something it started is still running under its agent (${out%%$'\n'*})"; return 1; }
+}
+
+# Prints one `<pid> <command name>` line per live process under the agent that
+# it did not start with its session, and nothing when there is none. Returns 2
+# with the reason instead when the tree cannot be read or classified.
+agent_tree_running_meta() {  # <meta> [sup-home]
+  local meta=$1 sup_home=${2:-} roots members pid age comm args argv0 amax=-1 agents='' sup_pids=''
   roots=$(tree_roots_meta "$meta" 2>/dev/null | tr '\n' ' ') || roots=
-  case "$roots" in *[0-9]*) ;; *) echo "its process tree could not be read"; return 1 ;; esac
+  case "$roots" in *[0-9]*) ;; *) echo "its process tree could not be read"; return 2 ;; esac
   members=$(LC_ALL=C ps -axo pid=,ppid=,etime=,stat=,comm= 2>/dev/null | awk -v roots="$roots" '
     function secs(e,  d, p, n, i, s) {
       d = 0
@@ -610,7 +625,7 @@ agent_tree_quiet_meta() {  # <meta> [sup-home]
       }
       for (i = 1; i <= NR; i++) if (pid[i] in want) printf "%s\t%s\t%s\t%s\t%s\n", pid[i], ppid[i], age[i], stat[i], comm[i]
     }' || true)
-  [ -n "$members" ] || { echo "its process tree could not be read"; return 1; }
+  [ -n "$members" ] || { echo "its process tree could not be read"; return 2; }
   while IFS=$'\t' read -r pid _ age _ comm; do
     [ -n "$pid" ] || continue
     args=$(LC_ALL=C ps -p "$pid" -o args= 2>/dev/null) || continue
@@ -622,11 +637,11 @@ agent_tree_quiet_meta() {  # <meta> [sup-home]
   done <<EOF
 $members
 EOF
-  [ -n "$agents" ] || { echo "no agent process was found in its terminal"; return 1; }
+  [ -n "$agents" ] || { echo "no agent process was found in its terminal"; return 2; }
   if [ -n "$sup_home" ]; then
     sup_pids=$(sm_supervision_pids "$sup_home")
   fi
-  busy=$(printf '%s\n' "$members" | awk -F'\t' -v agents="$agents" -v amax="$amax" -v grace="$HELPER_GRACE_SECS" -v sup_in="$sup_pids" '
+  printf '%s\n' "$members" | awk -F'\t' -v agents="$agents" -v amax="$amax" -v grace="$HELPER_GRACE_SECS" -v sup_in="$sup_pids" '
     BEGIN {
       n = split(agents, a, " "); for (i = 1; i <= n; i++) if (a[i] != "") root[a[i]] = 1
       m = split(sup_in, s, " "); for (i = 1; i <= m; i++) if (s[i] != "") sup_seed[s[i]] = 1
@@ -661,10 +676,9 @@ EOF
       }
       for (i = 1; i <= NR; i++)
         if ((pid[i] in under) && !(pid[i] in sup_sub) && !(pid[i] in sup_anc) && stat[i] !~ /^Z/ && age[i] + grace < amax) {
-          printf "%s %s\n", pid[i], comm[i]; exit
+          printf "%s %s\n", pid[i], comm[i]
         }
-    }')
-  [ -z "$busy" ] || { echo "something it started is still running under its agent ($busy)"; return 1; }
+    }'
 }
 
 agent_tree_quiet() {  # <id>
@@ -1441,6 +1455,14 @@ cmd_list() {
   done
 }
 
+cmd_running() {
+  local meta
+  task_id_ok "${1-}" && [ "$#" -eq 1 ] || die "usage: fm-idle-exit.sh running <task-id>" 2
+  meta=$(meta_of "$1")
+  [ -f "$meta" ] || { echo "no task record"; return 2; }
+  agent_tree_running_meta "$meta"
+}
+
 cmd_run() {
   local id=${1-} verb=${2-} out rc=0
   task_id_ok "$id" || die "usage: fm-idle-exit.sh run <task-id> exit|wake [<args>...]" 2
@@ -1462,6 +1484,7 @@ case "${1-}" in
   exit) shift; cmd_exit "$@" ;;
   wake) shift; cmd_wake "$@" ;;
   list) shift; cmd_list "$@" ;;
+  running) shift; cmd_running "$@" ;;
   run) shift; cmd_run "$@" ;;
   -h|--help) usage ;;
   *) usage >&2; exit 2 ;;
