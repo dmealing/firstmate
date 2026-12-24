@@ -11,6 +11,9 @@ set -u
 
 TMP_ROOT=$(fm_test_tmproot fm-dod-lib)
 fm_git_identity fmtest fmtest@example.invalid
+NM_NO_RUN=$(fm_fakebin "$TMP_ROOT/nm-no-run")
+fm_fake_exit0 "$NM_NO_RUN" no-mistakes
+PATH="$NM_NO_RUN:$PATH"
 
 accept_done() {  # <kind> <mode> <worktree> <project> <line> [<state> <id> <meta>]
   fm_dod_accept_ship_done "$@"
@@ -1047,7 +1050,7 @@ test_no_mistakes_dod_public_publish_rule() {
 }
 
 test_done_after_a_push_skipping_run_requires_recovered_result() {
-  local repo wt fakebin validated reason rc line
+  local repo wt fakebin validated reason rc line line_gh
   repo="$TMP_ROOT/public-run-repo"
   wt="$TMP_ROOT/public-run-wt"
   fm_git_worktree "$repo" "$wt" fm/public-run
@@ -1075,6 +1078,18 @@ SH
     accept_done ship no-mistakes "$wt" "$repo" "$line")
   rc=$?
   [ "$rc" -eq 1 ] || fail "done: with unrecovered fixes was accepted (exit $rc): $reason"
+
+  printf '#!/usr/bin/env bash\necho "${FM_TEST_GH_PRIVATE:-false}"\n' > "$fakebin/gh"
+  mkdir -p "$fakebin/down"
+  printf '#!/usr/bin/env bash\nexit 1\n' > "$fakebin/down/no-mistakes"
+  cp "$fakebin/gh" "$fakebin/down/gh"
+  chmod +x "$fakebin/down/no-mistakes" "$fakebin/down/gh"
+  line_gh="done [at=1700000000]: PR https://github.com/o/r/pull/43 checks green"
+  reason=$(PATH="$fakebin/down:$PATH" accept_done ship no-mistakes "$wt" "$repo" "$line_gh")
+  rc=$?
+  [ "$rc" -eq 1 ] || fail "done: on a public target with an unreadable run was accepted (exit $rc)"
+  FM_TEST_GH_PRIVATE=true PATH="$fakebin/down:$PATH" accept_done ship no-mistakes "$wt" "$repo" "$line_gh" >/dev/null \
+    || fail "done: on a private target with an unreadable run was refused"
 
   printf 'unvalidated\n' >> "$wt/change.txt"
   git -C "$wt" commit -qam 'edit after the run'

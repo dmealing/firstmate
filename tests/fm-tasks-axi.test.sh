@@ -534,31 +534,39 @@ test_add_names_its_plan_parent() {
     wrapper_from_code "$dir" add t4 "odd one" --unsorted "no area fits" --asked "test fixture" >/dev/null || fail "--unsorted failed"
     assert_equals unsorted-t "$(parent_of t4)" "--unsorted did not file under Unsorted"
     assert_contains "$(work-axi show t4 --json)" "Unsorted: no area fits" "--unsorted lost its reason"
-    # An idea filed with the details work-axi add --help names records too, and
-    # is never marked as asked for unless the caller said so.
-    wrapper_from_code "$dir" add t8 "idea area" --new-epic "Idea Area" --initiative ini \
-      --benefit "the captain gets a place for it" --source "docs/idea-report.md" --size small >/dev/null \
-      || fail "--new-epic with idea details failed"
-    assert_equals idea-area "$(parent_of t8)" "--new-epic with idea details did not create the parent"
-    assert_not_contains "$(work-axi show t8 --json | jq -r .item.approval_basis)" "asked" \
-      "an idea filed with details was marked as asked for"
-    # A missing detail refuses before the backlog row, naming what is missing.
+    # An approved initiative takes a new epic without --asked, and never marks
+    # the task as asked for.
+    wrapper_from_code "$dir" add t8 "approved area" --new-epic "Approved Area" --initiative ini >/dev/null \
+      || fail "--new-epic under an approved initiative failed"
+    assert_equals approved-area "$(parent_of t8)" "--new-epic did not create the parent"
+    assert_equals parent "$(work-axi show t8 --json | jq -r .item.approval_basis)" \
+      "a task filed without --asked was marked as asked for"
+    # What the Plan would not take refuses before the backlog row.
+    work-axi add initiative waiting --name Waiting --home t --benefit b --source s --size small --about-tasks 2 >/dev/null
     before=$(cat "$dir/home/data/backlog.md")
     rc=0
     out=$(wrapper_from_code "$dir" add t9 "no asked" --unsorted "no area fits" 2>&1) || rc=$?
     assert_equals 2 "$rc" "--unsorted without --asked must refuse"
     assert_contains "$out" "--asked" "the --unsorted refusal must name --asked"
+    for refused in 'add --kind ship t10 late-id --unsorted why' 'add t11 question --kind captain --unsorted why' \
+      'add title --mint --unsorted why' 'add t12 waiting --new-epic Fresh --initiative waiting' \
+      'add t13 urgent --epic ep --urgent why' 'add t14 sized --epic ep --size huge'; do
+      rc=0
+      # shellcheck disable=SC2086 # Split the case into words.
+      wrapper_from_code "$dir" $refused >/dev/null 2>&1 || rc=$?
+      assert_equals 2 "$rc" "must refuse: $refused"
+    done
+    assert_equals "$before" "$(cat "$dir/home/data/backlog.md")" "a refused add changed the backlog"
+    # An initiative that nothing approves cannot take a task unasked.
+    mkdir -p "$dir/unapproved"
+    # shellcheck disable=SC2016 # the stub expands $1 and $2 when it runs, not here
+    printf '#!/usr/bin/env bash\n[ "$1 $2" != "show ini" ] || { echo %q; exit 0; }\nexec %q "$@"\n' \
+      '{"item":{"level":"initiative","approval_basis":null}}' "$(command -v work-axi)" > "$dir/unapproved/work-axi"
+    chmod +x "$dir/unapproved/work-axi"
     rc=0
-    out=$(wrapper_from_code "$dir" add t10 "no idea info" --new-epic "No Info" --initiative ini 2>&1) || rc=$?
-    assert_equals 2 "$rc" "--new-epic without idea details must refuse"
-    assert_contains "$out" "--benefit" "the --new-epic refusal must name --benefit"
-    assert_contains "$out" "--source" "the --new-epic refusal must name --source"
-    assert_contains "$out" "--size" "the --new-epic refusal must name --size"
-    rc=0
-    out=$(wrapper_from_code "$dir" add t11 "partial info" --new-epic "Partial" --initiative ini --benefit b 2>&1) || rc=$?
-    assert_equals 2 "$rc" "partial idea details must refuse"
-    assert_contains "$out" "--source" "the partial refusal must name the missing details"
-    assert_not_contains "$out" "--benefit" "the partial refusal named a detail the caller gave"
+    out=$(PATH="$dir/unapproved:$PATH" wrapper_from_code "$dir" add t15 "unapproved" --new-epic Fresh --initiative ini 2>&1) || rc=$?
+    assert_equals 2 "$rc" "--new-epic under an unapproved initiative must refuse without --asked"
+    assert_contains "$out" "--asked" "the unapproved-initiative refusal must name --asked"
     assert_equals "$before" "$(cat "$dir/home/data/backlog.md")" "a refused add changed the backlog"
     wrapper_from_code "$dir" add auth-refresh "refresh tokens" --kind scout \
       --asked "test fixture" --new-epic "Auth refresh" --initiative ini >/dev/null || fail "new epic named like its task failed"

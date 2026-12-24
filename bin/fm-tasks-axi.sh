@@ -25,15 +25,14 @@
 # does a captain question (`--kind captain`). Elsewhere `add` is unchanged.
 # These flags never reach tasks-axi.
 #
-# `add` also takes the Plan's own detail flags - --asked "<the captain's words>",
-# --urgent "<why>", --benefit "<what they get>", --source <link>, --size <s> -
-# which it forwards to the Plan write and keeps from tasks-axi, never marking a
-# task as asked for unless the caller said so. work-axi add --help owns when the
-# Plan takes a new task straight in or waits as an idea, and an idea needs those
-# detail flags; --epic places a task under an existing epic, which needs none.
-# A missing detail is a refusal before the backlog row, so a refused add leaves
-# no row to finish; a task the Plan already holds is moved or annotated instead,
-# and the rule does not reach it.
+# `add` also takes the Plan's --asked "<the captain's words>", which it forwards
+# to the Plan write and keeps from tasks-axi, never marking a task as asked for
+# unless the caller said so. work-axi add --help owns when the Plan takes a new
+# task straight in or waits as an idea. Without --asked, --unsorted files an
+# idea the Plan does not take, and so does --new-epic under an initiative that
+# nothing approves; both are refused before the backlog row, so a refused add
+# leaves no row to finish. --epic needs no --asked, and a task the Plan already
+# holds is moved or annotated instead.
 #
 # `show` (including `view`) and `list` decode stored captain-hold reasons
 # through bin/fm-hold-reason-lib.sh, which owns the field-only decoding contract.
@@ -192,7 +191,7 @@ case "${1:-}" in
 esac
 
 CAPTAIN=0 EPIC='' NEW_EPIC='' INITIATIVE='' UNSORTED='' PARENT_FLAGS=0 ADD=0
-PLAN_FLAGS=() PLAN_ASKED='' PLAN_URGENT='' PLAN_BENEFIT='' PLAN_SOURCE='' PLAN_SIZE=''
+PLAN_FLAGS=()
 case "${1:-}" in
   add|create)
     ADD=1
@@ -217,24 +216,16 @@ case "${1:-}" in
           esac
           [ "$flag" = --initiative ] || PARENT_FLAGS=$((PARENT_FLAGS + 1))
           ;;
-        --asked|--urgent|--benefit|--source|--size|--asked=*|--urgent=*|--benefit=*|--source=*|--size=*)
-          flag=${1%%=*}
-          if [ "$flag" = "$1" ]; then
-            [ "$#" -gt 1 ] || fail "$flag needs a value"
+        --asked|--asked=*)
+          if [ "$1" = --asked ]; then
+            [ "$#" -gt 1 ] || fail "--asked needs a value"
             value=$2
             shift
           else
             value=${1#*=}
           fi
-          [ -n "$value" ] || fail "$flag needs a value"
-          PLAN_FLAGS+=("$flag" "$value")
-          case "$flag" in
-            --asked) PLAN_ASKED=$value ;;
-            --urgent) PLAN_URGENT=$value ;;
-            --benefit) PLAN_BENEFIT=$value ;;
-            --source) PLAN_SOURCE=$value ;;
-            --size) PLAN_SIZE=$value ;;
-          esac
+          [ -n "$value" ] || fail "--asked needs a value"
+          PLAN_FLAGS=(--asked "$value")
           ;;
         --kind=captain) CAPTAIN=1; REST+=("$1") ;;
         --kind) [ "${2:-}" != captain ] || CAPTAIN=1; REST+=("$1") ;;
@@ -452,6 +443,21 @@ esac
 
 [ -n "$PLAN_LABEL" ] || exec tasks-axi ${ARGS[@]+"${ARGS[@]}"}
 
+# The id is the first positional after `add`, wherever the flags sit; --mint has none.
+ID='' MINT=0 value_next=0
+for arg in "${ARGS[@]:1}"; do
+  if [ "$value_next" = 1 ]; then
+    value_next=0
+    continue
+  fi
+  case "$arg" in
+    --mint) MINT=1 ;;
+    --kind|--repo|--body|--body-file|--blocked-by|--pr|--report|--priority|--prefix) value_next=1 ;;
+    -*) ;;
+    *) [ -n "$ID" ] || ID=$arg ;;
+  esac
+done
+
 THREE_CHOICES=$(fm_plan_choices "$PLAN_LABEL")
 [ "$PARENT_FLAGS" -le 1 ] || fail "$THREE_CHOICES"
 if [ -n "$NEW_EPIC" ] || [ -n "$INITIATIVE" ]; then
@@ -461,10 +467,7 @@ if [ "$PARENT_FLAGS" = 0 ]; then
   # A captain question is not work, so it needs no place.
   [ "$CAPTAIN" = 0 ] || exec tasks-axi "${ARGS[@]}"
   # Re-adding an existing row files nothing new.
-  case " $* " in
-    *" --mint "*) ;;
-    *) ! tasks-axi show "${2:-}" >/dev/null 2>&1 || exec tasks-axi "${ARGS[@]}" ;;
-  esac
+  [ "$MINT" = 1 ] || ! tasks-axi show "$ID" >/dev/null 2>&1 || exec tasks-axi "${ARGS[@]}"
   fail "a new task names its epic: $THREE_CHOICES"
 fi
 
@@ -481,31 +484,24 @@ elif [ -n "$NEW_EPIC" ]; then
   if [ "$plan_rc" = 1 ] || { [ "$plan_rc" = 0 ] && [ "$(jq -r .item.level <<<"$FM_PLAN_JSON")" != initiative ]; }; then
     fail "--initiative $INITIATIVE is not an initiative; $THREE_CHOICES"
   fi
+  initiative_unapproved=0
+  [ "$plan_rc" != 0 ] || [ -n "$(jq -r '.item.approval_basis // empty' <<<"$FM_PLAN_JSON")" ] || initiative_unapproved=1
   place=(--new-epic "$NEW_EPIC" --initiative "$INITIATIVE")
 else
   place=(--unsorted "$UNSORTED")
 fi
 
-# work-axi add --help owns when the Plan takes a new task straight in or waits
-# as an idea, and an idea needs the detail flags above; a missing detail is a
-# refusal here, before the backlog row, not a row left without its Plan entry.
 # A key the Plan already holds is moved or annotated by the Plan write itself,
-# so the rule does not reach it, and a Plan that cannot be read does not block
-# the row.
-if [ "$CAPTAIN" = 0 ] && [ -z "$EPIC" ] && [ -n "${2:-}" ] && [ "${2#-}" = "$2" ]; then
-  fm_plan_show "${2}"
-  if [ "$?" = 1 ] && [ -z "$PLAN_ASKED" ] && [ -z "$PLAN_URGENT" ]; then
-    if [ -n "$NEW_EPIC" ]; then
-      idea_missing=
-      [ -n "$PLAN_BENEFIT" ] || idea_missing="$idea_missing --benefit"
-      [ -n "$PLAN_SOURCE" ] || idea_missing="$idea_missing --source"
-      [ -n "$PLAN_SIZE" ] || idea_missing="$idea_missing --size"
-      [ -z "$idea_missing" ] ||
-        fail "--new-epic files an idea, and an idea needs$idea_missing, or --asked \"<the captain's words, or the card or note id that holds them>\""
-    else
-      fail "--unsorted files an idea, and the Plan takes an idea only under an existing epic or a new epic: give the task a place, or pass --asked \"<the captain's words, or the card or note id that holds them>\""
-    fi
+# so the idea rule does not reach it, and a Plan that cannot be read does not
+# block the row.
+if [ "${#PLAN_FLAGS[@]}" -eq 0 ] && { [ -n "$UNSORTED" ] || [ "${initiative_unapproved:-0}" = 1 ]; }; then
+  plan_rc=1
+  if [ "$MINT" = 0 ]; then
+    plan_rc=0
+    fm_plan_show "$ID" || plan_rc=$?
   fi
+  [ "$plan_rc" != 1 ] ||
+    fail "this files an idea, which the Plan does not take as a new task: place it with --epic <key>, or pass --asked \"<the captain's words, or the card or note id that holds them>\""
 fi
 
 out=$(tasks-axi "${ARGS[@]}")

@@ -558,9 +558,10 @@ function finalAssistantReply(
     const role = entry.message.role;
     if (role === "user") return null;
     if (role !== "assistant") continue;
-    if (entry.message.stopReason === "error" || entry.message.stopReason === "aborted") continue;
+    const stop = entry.message.stopReason;
+    if (stop === "error" || stop === "aborted" || stop === "toolUse") return null;
     const text = textOfContent(entry.message.content).replace(/\s+$/, "");
-    if (!text) continue;
+    if (!text) return null;
     const entryId = typeof entry.id === "string" && entry.id.length > 0 ? entry.id : `idx:${index}`;
     const id = sessionId ? `${sessionId}:${entryId}` : entryId;
     return { id, text };

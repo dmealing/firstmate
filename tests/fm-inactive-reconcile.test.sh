@@ -32,6 +32,7 @@ make_tools() { # <world>
   local world=$1 fake
   fake="$world/fakebin"
   mkdir -p "$fake"
+  fm_fake_exit0 "$fake" no-mistakes
   # Mirrors bin/fm-crew-state.sh's one canonical line, including the source and
   # detail fields a terminal outcome must take its PR identity from.
   cat > "$fake/fm-crew-state.sh" <<'SH'

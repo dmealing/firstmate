@@ -482,7 +482,7 @@ fm_brief_intent_overlay() {  # <captain-intent>
 This section supersedes every earlier brief instruction about constructing `--intent`, but not later clarifications actually supplied by the captain.
 Use everything under `## Captain intent authorized for --intent` through the end of this brief, including any nested subheadings but excluding that heading, plus any later words the captain actually supplied as `--intent`; never include Firstmate specification or other mixed Task content.
 On a private repository, preserve those words without adding speaker labels or direct address.
-On a public repository or when visibility cannot be established, keep this private brief word for word, write the task intent file as a paraphrase that keeps every requirement and boundary without repeating the captain's sentences or identifying details, and run `bin/fm-public-privacy-check.sh` until clean before your first push or run, publishing only as the Definition of done requires.
+On a public repository or when visibility cannot be established, keep this private brief word for word, write the task intent file as a paraphrase that keeps every requirement and boundary without repeating the captain's sentences or identifying details, and run the privacy check command the Definition of done renders until clean before your first push or run, publishing only as the Definition of done requires.
 Firstmate-authored constraints, acceptance criteria, implementation details, decisions, and tradeoffs are specification, not captain intent.
 The Definition of done's rule that `--intent` must be self-sufficient still governs the string you pass: resolve any report, decision, or PR the intent below refers to into its substance rather than passing the pointer.
 
@@ -847,6 +847,7 @@ EOF
   fm_dod_public_publish_block "$branch" "$privacy_cmd" "$closes"
   cat <<EOF
 
+## Opening the pull request
 When the run's outcome is passed, passed-with-skips, or passed-with-override, and on a public target the branch is pushed as above, write the PR title and body yourself and publish them with \`$forge_cli\`:
 EOF
   fm_dod_worker_pr_steps "$forge_cli" "$privacy_cmd" "$pr_base" "drive a new run with the same \`--skip\` flags (on a public target, then recover, check, and push again)"
@@ -1272,23 +1273,37 @@ fm_dod_pin_local_done_head() (  # <state> <id> <meta> <sha> <captured-meta> [con
 )
 
 # 0 when the copy's current no-mistakes run skipped `push`, so the worker
-# published the branch itself. 1 otherwise, including when there is no run or
-# its status cannot be read.
+# published the branch itself. 2 when its status cannot be read. 1 otherwise,
+# including when there is no run.
 fm_dod_nm_push_skipped() {  # <worktree>
   local out
   [ -n "$1" ] && [ -d "$1" ] || return 1
-  out=$(fm_nm_run_checked "$1" 15 axi status) || return 1
+  out=$(fm_nm_run_checked "$1" 15 axi status) || return 2
   paste -d: <(fm_nm_table_column "$out" steps step) <(fm_nm_table_column "$out" steps status) \
     | grep -qx 'push:skipped'
+}
+
+# 0 when the named head has to be proven from the worker copy: the run skipped
+# `push`, or its status cannot be read and <url>'s repository is not
+# established private.
+fm_dod_nm_worker_publishes() {  # <worktree> <url>
+  local rc=0
+  fm_dod_nm_push_skipped "$1" || rc=$?
+  case "$rc" in
+    0) return 0 ;;
+    2) ! ( fm_pr_url_parse "$2" && [ "$FM_PR_PROVIDER" = github ] \
+      && fm_pr_github_repo_private "$FM_PR_PATH" ) ;;
+    *) return 1 ;;
+  esac
 }
 
 # 0 when the forge's head for a PR is the head the done names. In no-mistakes
 # mode the pipeline pushes it, possibly with commits the worker clone never
 # fetched. A worker that pushes from its own copy - direct-PR, or a run that
 # skipped `push` - names that copy's HEAD, so a later unpushed commit is refused.
-fm_dod_forge_head_is_named_head() {  # <mode> <worktree>
+fm_dod_forge_head_is_named_head() {  # <mode> <worktree> <url>
   case "$1" in
-    no-mistakes|'') ! fm_dod_nm_push_skipped "$2" ;;
+    no-mistakes|'') ! fm_dod_nm_worker_publishes "$2" "$3" ;;
     *) return 1 ;;
   esac
 }
@@ -1304,7 +1319,7 @@ fm_dod_recorded_pr_on_forge() {  # <state> <id> <meta> <mode> <url> <worktree>
   local state=$1 id=$2 meta=$3 mode=$4 url=$5 wt=$6
   [ -n "$meta" ] && [ -f "$meta" ] || return 1
   [ "$(fm_dod_meta_value "$meta" pr)" = "$url" ] || return 1
-  if [ -n "$(fm_dod_meta_value "$meta" pr_head)" ] && fm_dod_forge_head_is_named_head "$mode" "$wt"; then
+  if [ -n "$(fm_dod_meta_value "$meta" pr_head)" ] && fm_dod_forge_head_is_named_head "$mode" "$wt" "$url"; then
     return 0
   fi
   ( fm_pr_url_parse "$url" \
@@ -1535,7 +1550,7 @@ fm_dod_accept_ship_done() {  # <kind> <mode> <worktree> <project> <line> [<state
   fi
   case "$mode" in
     no-mistakes|'')
-      if [ "$gerrit" = 1 ] || fm_dod_nm_push_skipped "$wt"; then
+      if [ "$gerrit" = 1 ] || fm_dod_nm_worker_publishes "$wt" "$url"; then
         fm_dod_nm_custody_returned "$wt" || return 1
       fi ;;
   esac

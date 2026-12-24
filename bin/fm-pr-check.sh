@@ -399,7 +399,7 @@ pr_body_problem() {
 }
 
 pr_body_guard() {
-  local owner login raw_body repo_private is_foreign=0 is_public=1 problems=0
+  local owner login raw_body is_foreign=0 is_public=1 problems=0
   local guard_tmp='' pr_title='' pr_commits='' privacy_rc=0 privacy_out=''
   local finding rest line_num body_home_lines='' tmp_lines='' all_local_lines=''
   local privacy_args=()
@@ -412,12 +412,7 @@ pr_body_guard() {
   if [ "$(printf '%s' "$owner" | tr '[:upper:]' '[:lower:]')" != "$(printf '%s' "$login" | tr '[:upper:]' '[:lower:]')" ]; then
     is_foreign=1
   fi
-  repo_private=$(gh api "repos/$PROJECT_PATH" --jq .private 2>/dev/null || true)
-  case "$repo_private" in
-    true) is_public=0 ;;
-    false) is_public=1 ;;
-    *) is_public=1 ;;
-  esac
+  ! fm_pr_github_repo_private "$PROJECT_PATH" || is_public=0
   if [ "$is_foreign" = 0 ] && [ "$is_public" = 0 ]; then
     return 0
   fi
@@ -577,7 +572,7 @@ FM_DOD_REFRESH_REMOTES=1
 # A merge-time re-record runs under the control lock bin/fm-pr-merge.sh already
 # holds (it exports FM_MERGE_HOLDS_CONTROL_LOCK), so the gate is told to skip
 # that lock while still taking the live metadata lock.
-if { [ -z "$PR_HEAD" ] || ! fm_dod_forge_head_is_named_head "$MODE" "$WT"; } \
+if { [ -z "$PR_HEAD" ] || ! fm_dod_forge_head_is_named_head "$MODE" "$WT" "$URL"; } \
   && ! GATE_REASON=$(fm_dod_accept_ship_done "${KIND:-ship}" "$MODE" "$WT" "$PROJECT" "$DONE_LINE" "$STATE" "$ID" "$META" \
     "${FM_MERGE_HOLDS_CONTROL_LOCK:+control-locked}"); then
   echo "error: $GATE_REASON" >&2

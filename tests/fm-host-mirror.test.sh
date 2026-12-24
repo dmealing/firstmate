@@ -697,7 +697,7 @@ test_contested_lock_returns_promptly_without_blocking() {
   start=$(date +%s)
   out=$(as_secondmate_session "$wt" '
     printf "%s" "{\"hook_event_name\":\"Stop\",\"prompt_id\":\"p1\",\"last_assistant_message\":\"contested reply\"}" \
-      | FM_HOST_MIRROR_LOCK_WAIT=1 "$MIRROR" hook claude
+      | "$MIRROR" hook claude
   ' 2>&1)
   rc=$?
   elapsed=$(( $(date +%s) - start ))

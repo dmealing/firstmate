@@ -113,8 +113,7 @@ FM_HOST_MIRROR_VERIFIED='claude cursor'
 MIRROR_CAP=4000
 MIRROR_KEEP=200
 FEED_CAP=16000
-LOCK_WAIT=${FM_HOST_MIRROR_LOCK_WAIT:-2}
-case "$LOCK_WAIT" in ''|0|*[!0-9]*) LOCK_WAIT=2 ;; esac
+LOCK_WAIT=2
 
 # shellcheck source=bin/fm-supervision-engine-lib.sh
 . "$SCRIPT_DIR/fm-supervision-engine-lib.sh"
@@ -326,8 +325,7 @@ case "$1" in
           elif ($harness == "cursor" and $event == "afterAgentResponse") then
             ["main", ((.generation_id // "") | tostring), ((.text // "") | tostring)]
           elif ($harness == "pi" and $event == "agent_settled") then
-            ["main", ((.id // .entry_id // .prompt_id // .generation_id // "") | tostring),
-             ((.last_assistant_message // .text // "") | tostring)]
+            ["main", ((.id // "") | tostring), ((.last_assistant_message // "") | tostring)]
           else empty end
         | .[1] |= gsub("[\\r\\n]+"; "")
         | .[2] |= sub("\\s+\\z"; "")

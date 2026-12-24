@@ -342,6 +342,11 @@ fm_pr_url_parse() {
   FM_PR_NUMBER=${BASH_REMATCH[4]}
 }
 
+# 0 only when the GitHub repository <owner/repo> is established private.
+fm_pr_github_repo_private() {  # <owner/repo>
+  [ "$(gh api "repos/$1" --jq .private 2>/dev/null)" = true ]
+}
+
 fm_pr_head_valid() {
   local head=${1-}
   local LC_ALL=C

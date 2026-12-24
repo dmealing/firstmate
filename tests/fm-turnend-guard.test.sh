@@ -1640,6 +1640,16 @@ entries.push(
   { type: "message", id: "a3", message: { role: "assistant", stopReason: "error", content: [{ type: "text", text: "ignored error" }] } },
 );
 await settled({ type: "agent_settled" }, ctx);
+// Nor may intermediate narration stand in for the reply of a failed turn.
+for (const stopReason of ["error", "aborted"]) {
+  entries.push(
+    { type: "message", id: `u-${stopReason}`, message: { role: "user", content: "check" } },
+    { type: "message", id: `n-${stopReason}`, message: { role: "assistant", stopReason: "toolUse", content: "Checking the logs." } },
+    { type: "message", id: `r-${stopReason}`, message: { role: "toolResult", content: "ok" } },
+    { type: "message", id: `f-${stopReason}`, message: { role: "assistant", stopReason, content: [] } },
+  );
+  await settled({ type: "agent_settled" }, ctx);
+}
 // A later turn with identical reply text gets its own entry id and is recorded.
 entries.push(
   { type: "message", id: "u3", message: { role: "user", content: "confirm" } },
