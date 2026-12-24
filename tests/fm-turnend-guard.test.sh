@@ -2438,15 +2438,19 @@ SH
     # Deterministically TERM after the alarm commit, at budget-lock release.
     # The final-rewake contract requires exit 2 with the banner, not the quiet
     # exit used when some earlier invocation committed the episode's alarm.
+    # The guard loads the same library and releases the same lock, so only the
+    # auto-arm may interrupt itself; the marker proves that it did.
     cat >> "$dir/bin/fm-wake-lib.sh" <<'SH'
 fixture_alarm_present=0
 [ ! -e "$FM_HOME/state/.claude-autoarm-failure-alarmed" ] || fixture_alarm_present=1
 eval "$(declare -f fm_lock_release | sed '1s/fm_lock_release/fixture_lock_release/')"
 fm_lock_release() {
   fixture_lock_release "$@"
-  if [ "$fixture_alarm_present" -eq 0 ] \
+  if [ "${0##*/}" = fm-claude-stop-autoarm.sh ] \
+    && [ "$fixture_alarm_present" -eq 0 ] \
     && [ "$1" = "$FM_HOME/state/.turnend-claude-blocks.lock" ] \
     && [ -e "$FM_HOME/state/.claude-autoarm-failure-alarmed" ]; then
+    : > "$FM_HOME/autoarm-termed"
     kill -TERM "${BASHPID:-$$}"
   fi
 }
@@ -2520,6 +2524,8 @@ SH
   done
   assert_present "$dir/state/.claude-autoarm-failure-notified" "the failure episode notice was never consumed ($variant)"
   [ "$alarmed" -ge 0 ] || fail "the auto-arm never committed the attended alarm ($variant)"
+  [ "$variant" != alarm-signal ] \
+    || assert_present "$dir/autoarm-termed" "the auto-arm never sent itself TERM after the alarm commit ($variant)"
   expect_code 2 "$(cat "$dir/auto-$alarmed.status")" "the committing invocation must deliver its final rewake ($variant)"
   [ "$loud" -eq 1 ] || fail "the final supervision-down rewake fired $loud times instead of once ($variant)"
   [ "$suppressed_reasons" -ge 1 ] || fail "no suppressed continuation carried its one-line reason ($variant)"
