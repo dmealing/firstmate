@@ -15,6 +15,7 @@ Start with the directory layout, then use the setting reference for the behavior
 | Supervision and presentation | [Pi supervision branch](#pi-supervision-branch), [supervisor session marker](#supervisor-session-marker-fm_supervisor_session), [supervision host](#supervision-host-configsupervision-host), [Codex native Stop park](#codex-native-stop-park-configcodex-stop-park), [away standing-order dispatch](#away-standing-order-dispatch-configaway-standing-dispatch), [warm-cache compaction](#warm-cache-compaction-configwarm-compact), [freshness gate](#freshness-gate-configfm-ask-freshness), and [Calm preference](#calm-preference-configcalm) |
 | Persistent secondmates | [Secondmate routes](#secondmate-routes-datasecondmatesmd), [secondmate estate hold](#secondmate-estate-hold-stateestate-holdjson), and [Claude lean secondmate profile](#claude-lean-secondmate-profile-configclaude-secondmate-lean) |
 | Review bots on owned GitHub pull requests | [Contribution review bots](#contribution-review-bots-configcontribution-review-bots) |
+| Letting merged work go live by itself | [Automatic deploys](#automatic-deploys-configauto-deploy) |
 | Stopping idle workers and secondmates to free memory | [Idle session exit](#idle-session-exit-configidle-exit) |
 | Replies on GitHub issues the home opened | Enable [`config/contribution-issue-replies`](#issue-replies-configcontribution-issue-replies) only if you accept the prompt injection risk of letting anyone, including untrusted non-maintainers, wake the agent with a reply. |
 | Stopping idle workers while a PR awaits review, and cleanup on merge | [Park on review](#park-on-review) |
@@ -93,7 +94,7 @@ These settings are captain-only:
 - Account pins and account lists: `claude-account`, `pi-account`, `claude-accounts`, `codex-accounts`, `secondmate-accounts/<id>/*`, and `t3code-instances`.
 - Merge posture: `project.<name>.yolo`.
 - Settings that run a command: `watch.env`, `wedge-alarm`, `nm-home-resolver`, `self-update-source`, and `watched-tools.json`.
-- Settings that loosen a safety boundary: `wedge-evidence-guards`, `claude-permission-mode`, `permission-prompts`, `codex-permission-mode`, `codex-approval-mode`, `launch-env-allowlist`, `dispatch-never-send`, `voice-read-deny`, `voice-read-scope`, `external-review-backup`, `crew-exclude-tools`, `claude-worker-plugins-off`, `herdr-lifecycle-spawn-guard`, `contribution-issue-replies`, `away-standing-dispatch`, and `gate-skip-projects`.
+- Settings that loosen a safety boundary: `wedge-evidence-guards`, `claude-permission-mode`, `permission-prompts`, `codex-permission-mode`, `codex-approval-mode`, `launch-env-allowlist`, `dispatch-never-send`, `voice-read-deny`, `voice-read-scope`, `external-review-backup`, `crew-exclude-tools`, `claude-worker-plugins-off`, `herdr-lifecycle-spawn-guard`, `contribution-issue-replies`, `away-standing-dispatch`, `gate-skip-projects`, and `auto-deploy`.
 
 `set` refuses them without an explicit `--captain` flag, which a caller passes only on the captain's own instruction, as the captain's own settings page does.
 This list and the catalog's `captain` field must agree; `tests/fm-settings.test.sh` fails when a setting is in one and not the other.
@@ -1451,6 +1452,26 @@ The optional local, gitignored `config/gate-skip-projects` file lists registered
 When the file is absent, no project may skip the gate through `bin/fm-gate-skip.sh`.
 The file is home-local, captain-only, and not inherited by secondmate homes; real project names belong only in this private file, never in tracked files.
 Every allowed skip appends one JSON line to `state/gate-skips.jsonl`, inspectable with `bin/fm-gate-skip.sh list`; `bin/fm-gate-skip.sh` owns the safety checks, log fields, and exit codes.
+
+## Automatic deploys (config/auto-deploy)
+
+The optional local, gitignored `config/auto-deploy` file is the switch that lets a project's merged work go live by itself.
+Each line is `<project> on|off [paused-with=<other project>]`; `paused-with` also holds the project while the other one is paused.
+Without the file, or without a line, a project is off, so every project starts off.
+A project that is off is still decided: `bin/fm-deploy.sh status` and the journal say what would have been deployed.
+Do not switch a project on until something undoes and reports its failed deploys, because `bin/fm-deploy.sh` does not.
+How a project deploys, its command, its undo, and whether to ask are the Plan's own settings (`work-axi project show <project>`) and are not repeated here.
+
+A pull request counts as having passed its checks under this rule:
+
+- When GitHub reports any check on its head, only GitHub counts, and a failed or running check blocks.
+- When GitHub reports none, no-mistakes' own record of the run on that head must show that both Test and Lint passed; skipped, warned, missing, or unreadable is not proof.
+- Only when no-mistakes has no record of that pull request does the no-mistakes section of its text count.
+- One pull request without proof holds everything that would go live with it.
+
+The evidence used is recorded with each decision.
+The file belongs in the home whose dispatcher receives the live checker's signals; it is captain-only and not inherited by secondmate homes.
+[`bin/fm-deploy.sh`](../bin/fm-deploy.sh) owns the full list of what holds a deploy, the signal, and the records.
 
 ## PR-ready line after green (config/ready-after-green)
 

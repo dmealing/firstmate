@@ -34,6 +34,8 @@
 #   follow-up to do so.
 #   An event the router can settle needs no conversation: `record` changes
 #   nothing beyond the acknowledgement, and `show` puts the line on Quarterdeck.
+#   `script` runs bin/fm-deploy.sh for a deploy-ready wake and journals its answer
+#   when that differs from the project's last one.
 #   A line tagged [for=captain] is told by this script in every class and after
 #   every answer (fm_decision_tell_tagged in bin/fm-decision-lib.sh).
 #
@@ -526,10 +528,19 @@ without_model() {
   printf '{"verdict":"recorded","summary":"nothing to decide","captain":"","started":[],"follow_ups":[]}\n' | write_outcome
 }
 
+deploy_ready() {
+  local project result
+  project=$(awk -F '\t' '{ sub(/^deploy-ready:/, "", $4); print $4; exit }' "$DIR/queue")
+  result=$("$SCRIPT_DIR/fm-deploy.sh" run "$project" --event "$ID") || return 1
+  jq -c '{verdict: (if .changed then "routine" else "recorded" end), summary, captain: "",
+    started: (if .verdict == "started" then [.summary] else [] end), follow_ups: []}' <<< "$result" | write_outcome
+}
+
 if [ ! -s "$DIR/outcome.json" ]; then
   if [ ! -f "$DIR/no-fyi" ] && [ -z "$(rows_queued)" ]; then fm_dispatch_forget "$DIR"; exit 0; fi
   case "$CLASS" in
     record|show) without_model ;;
+    script) deploy_ready ;;
     *) decide ;;
   esac || exit 1
   crash_point outcome

@@ -1,0 +1,358 @@
+#!/usr/bin/env bash
+# Behavior tests for bin/fm-deploy.sh: what lets merged work deploy by itself,
+# what holds it, the switch, and that one commit is handed over only once. The
+# Plan, GitHub, no-mistakes' record, the clock and the steer are all fakes.
+set -u
+
+# shellcheck source=tests/dispatcher-helpers.sh
+# shellcheck disable=SC1091
+. "$(dirname "${BASH_SOURCE[0]}")/dispatcher-helpers.sh"
+trap fm_test_cleanup EXIT
+command -v python3 >/dev/null 2>&1 || { echo "skip: python3 not found"; exit 0; }
+
+# The real scripts, with only the steer replaced: it records each delivery id
+# and text, and send-down makes it fail.
+REAL_ROOT=$ROOT
+ROOT="$TMP_ROOT/root"
+mkdir -p "$ROOT/bin"
+ln -s "$REAL_ROOT"/* "$REAL_ROOT/.tasks.toml" "$ROOT/" 2>/dev/null || true
+ln -s "$REAL_ROOT"/bin/* "$ROOT/bin/" 2>/dev/null || true
+rm -f "$ROOT/bin/fm-send.sh"
+cat > "$ROOT/bin/fm-send.sh" <<'SH'
+#!/usr/bin/env bash
+[ ! -e "$FM_HOME/send-down" ] || exit 1
+printf '%s %s %s\n' "$1" "$2" "$3" >> "$FM_HOME/sent"
+printf '%s\n' "$4" >> "$FM_HOME/sent-text"
+SH
+cat > "$FAKEBIN/work-axi" <<'SH'
+#!/usr/bin/env bash
+[ "$1 $2 $4" = "project show --json" ] && cat "$FM_HOME/plan/$3.json" 2>/dev/null
+SH
+cat > "$FAKEBIN/gh" <<'SH'
+#!/usr/bin/env bash
+echo "$3" >> "$FM_HOME/gh.log"
+[ "$1 $2" = "pr view" ] && cat "$FM_HOME/gh/${3##*/}.json" 2>/dev/null
+SH
+chmod +x "$ROOT/bin/fm-send.sh" "$FAKEBIN/work-axi" "$FAKEBIN/gh"
+
+NOW=1800000000
+export FM_DEPLOY_NOW=$NOW
+LIVE=$(printf 'a%.0s' {1..40}) NEW=$(printf 'b%.0s' {1..40}) OLD=$(printf 'c%.0s' {1..40}) HEAD=$(printf 'd%.0s' {1..40})
+PR=https://github.com/example/demo/pull
+
+deploy() { bash "$ROOT/bin/fm-deploy.sh" "$@"; }
+sends() { cat "$FM_HOME/sent" 2>/dev/null | grep -c . || true; }
+
+# plan <jq filter over the project>; the default is a project that may deploy.
+plan() {
+  jq -cn '{project: {name: "demo", deploy_how: "command", deploy_command: "./ship-it", deploy_undo: "./ship-it --previous", deploy_ask: "never"}}' \
+    | jq -c "${1:-.}" > "$FM_HOME/plan/demo.json"
+}
+# github <pr number> <merge commit> <jq filter over the pull request>
+github() {
+  jq -cn --arg h "$HEAD" --arg c "$2" '{state: "MERGED", headRefOid: $h, mergeCommit: {oid: $c}, body: "",
+    statusCheckRollup: [{status: "COMPLETED", conclusion: "SUCCESS"}]}' | jq -c "${3:-.}" > "$FM_HOME/gh/$1.json"
+}
+# signal <jq filter over the signal>: the checker's facts, one merge an hour old
+signal() {
+  jq -cn --arg l "$LIVE" --arg n "$NEW" --arg pr "$PR/7" --argjson now "$NOW" '{schema: "fm-deploy-ready.v1", project: "demo", at: $now,
+    live: $l, commit: $n, arrived: [], merges: [{commit: $n, url: $pr, merged_at: ($now - 3600), files: ["src/app.py"],
+      tasks: [{key: "alpha", type: "bug", urgent: false, waits: []}]}]}' | jq -c "${1:-.}"
+}
+ready_home() {  # <name>: a home whose project has everything a deploy needs
+  new_home "$1"
+  mkdir -p "$FM_HOME/plan" "$FM_HOME/gh" "$FM_HOME/estate/state" "$FM_HOME/nm"
+  export NM_HOME="$FM_HOME/nm"
+  printf -- '- mate - Runs demo (home: %s; scope: demo work; projects: demo, other; added 2026-01-01)\n' "$FM_HOME/estate" > "$FM_HOME/data/secondmates.md"
+  echo 'demo on' > "$FM_HOME/config/auto-deploy"
+  plan
+  github 7 "$NEW"
+}
+answer() { deploy run demo | jq -r '.verdict + ": " + .summary'; }
+held() {  # <signal filter> <expected reason> <what>
+  signal "$1" | deploy raise || fail "$3: the signal was refused"
+  local got; got=$(answer)
+  assert_contains "$got" "held: " "$3 did not hold the deploy"
+  assert_contains "$got" "$2" "$3 did not say why"
+  is "$(sends)" 0 "$3 still deployed"
+}
+
+# --- ready, once ----------------------------------------------------------------
+ready_home ready
+signal | deploy raise || fail "a good signal was refused"
+is "$(queued)" 1 "a ready project raises one wake"
+assert_contains "$(cat "$S/.wake-queue")" 'deploy-ready:demo' "the wake names the project"
+signal | deploy raise
+is "$(queued)" 1 "the same signal does not raise again within the hour"
+FM_DEPLOY_NOW=$((NOW + 3600)) deploy raise < <(signal)
+is "$(queued)" 2 "a project still waiting an hour later raises again"
+assert_contains "$(answer)" "started: demo ${NEW:0:12} was handed to mate to deploy (checks: GitHub checks)" "a ready project was not deployed"
+is "$(sends)" 1 "one deploy is one steer"
+assert_contains "$(cat "$FM_HOME/sent-text")" './ship-it' "the job carries the project's own command"
+assert_contains "$(cat "$FM_HOME/sent-text")" "$NEW" "the job names the commit"
+is "$(deploy open | jq -r '.project + " " + .commit + " " + .state')" "demo $NEW sent" "the deploy is open until it is seen live"
+assert_contains "$(answer)" 'already handed over' "a repeated signal was not recognised"
+is "$(sends)" 1 "the same commit was deployed twice"
+pass "a ready project is handed to its estate once"
+
+signal ".commit = \"$OLD\" | .merges[0].commit = \"$OLD\"" | deploy raise
+github 7 "$OLD"
+assert_contains "$(answer)" "the deploy of ${NEW:0:12} is not live yet" "a second deploy started beside an open one"
+id=$(deploy open | jq -r .id)
+signal ".commit = \"$OLD\" | .merges[0].commit = \"$OLD\" | .arrived = [\"$id\"]" | deploy raise
+is "$(deploy open)" '' "a deploy seen live is still open"
+assert_contains "$(answer)" 'started: ' "the next deploy did not start once the first was live"
+is "$(sends)" 2 "two commits are two deploys"
+pass "one deploy per project at a time, and the next after it is live"
+
+# --- a restart midway -------------------------------------------------------------
+ready_home crash
+signal | deploy raise
+FM_DEPLOY_CRASH_AFTER=sending deploy run demo >/dev/null 2>&1
+is "$(sends) $(deploy open | jq -r .state)" '0 sending' "the crash before the steer left another state"
+FM_DEPLOY_CRASH_AFTER=sent deploy run demo >/dev/null 2>&1
+is "$(sends) $(deploy open | jq -r .state)" '1 sending' "the crash after the steer left another state"
+assert_contains "$(answer)" 'started: ' "the deploy was not finished after a restart"
+is "$(cut -d' ' -f3 "$FM_HOME/sent" | sort -u | wc -l | tr -d ' ')" 1 "a restart sent the deploy under a second delivery id"
+assert_contains "$(answer)" 'already handed over' "a finished deploy ran again"
+is "$(sends)" 2 "a finished deploy was sent again"
+
+ready_home crash-change
+signal | deploy raise
+FM_DEPLOY_CRASH_AFTER=sent deploy run demo >/dev/null 2>&1
+plan '.project.deploy_command = "./other"'
+assert_contains "$(answer)" 'settings changed while' "a changed command was sent under the old delivery"
+is "$(sends)" 1 "a changed command was sent"
+
+ready_home send-fails
+signal | deploy raise
+touch "$FM_HOME/send-down"
+assert_contains "$(answer)" 'could not be handed to mate' "a failed steer was reported as started"
+rm "$FM_HOME/send-down"
+signal | deploy raise
+is "$(queued)" 2 "a failed steer is not raised again"
+assert_contains "$(answer)" 'started: ' "a failed steer was not tried again"
+pass "a restart or a failed steer in between neither loses nor doubles a deploy"
+
+# --- the switch ---------------------------------------------------------------------
+for line in none 'demo off' 'other on' 'demo yes' 'demo on please'; do
+  ready_home "switch-$(tr -d ' ' <<< "$line")"
+  if [ "$line" = none ]; then rm "$FM_HOME/config/auto-deploy"; else echo "$line" > "$FM_HOME/config/auto-deploy"; fi
+  signal | deploy raise
+  got=$(answer)
+  case "$line" in
+    none|*off|other*) assert_contains "$got" "off: demo ${NEW:0:12} would be deployed now" "'$line' does not show what would be deployed" ;;
+    *) assert_contains "$got" 'is not valid' "'$line' was accepted" ;;
+  esac
+  is "$(sends) $(deploy open)" '0 ' "'$line' deployed"
+  deploy status demo | grep -q demo || fail "status shows nothing for '$line'"
+done
+pass "a project deploys only with its switch on, and off still says what would go live"
+
+# --- not ready ----------------------------------------------------------------------
+ready_home waits
+signal ".merges[0].merged_at = $((NOW - 1799))" | deploy raise
+is "$(queued)" 0 "a merge under 30 minutes old raised a wake"
+held ".merges[0].merged_at = $((NOW - 1799))" 'not 30 minutes old' "a fresh merge"
+signal ".merges[0].merged_at = $((NOW - 1800))" | deploy raise
+is "$(queued)" 1 "a merge 30 minutes old raised no wake"
+held '.merges[0].tasks[0].waits = ["beta"]' 'alpha waits for beta to be live first' "a task that waits for another"
+held ".at = $((NOW - 1801))" 'too old' "an old signal"
+signal '.merges = []' | deploy raise
+is "$(deploy run demo | jq -r .verdict)" nothing "nothing merged is not a deploy"
+held ".merges[0].merged_at = $((NOW - 60)) | .merges += [.merges[0] | .commit = \"$OLD\" | .merged_at = $((NOW - 7200))]" 'not 30 minutes old' "the newest of two merges"
+signal ".merges[0].merged_at = $((NOW - 60)) | .merges[0].tasks[0].urgent = true" | deploy raise
+assert_contains "$(answer)" 'started: ' "an urgent fix waited 30 minutes"
+pass "a merge settles for 30 minutes, and an urgent fix does not wait"
+
+ready_home settings
+settings_hold() { plan "$1"; held . "$2" "a project with $1"; }
+settings_hold 'del(.project.deploy_how)' 'how it deploys is not written down'
+for how in merge release hand none; do settings_hold ".project.deploy_how = \"$how\"" 'does not deploy by command'; done
+settings_hold '.project.deploy_command = null' 'no deploy command'
+settings_hold '.project.deploy_undo = null' 'no undo is written down'
+settings_hold '.project.deploy_undo = "Cannot be undone: the data moves"' 'cannot be undone'
+settings_hold '.project.deploy_ask = null' 'whether to ask is not written down'
+settings_hold '.project.deploy_ask = "risky"' 'it asks first (risky)'
+settings_hold '.project.deploy_ask = "always"' 'is paused or always asks'
+settings_hold '. + {deploy_ask_applies: {ask: "always", reason: "no undo"}}' 'is paused or always asks'
+settings_hold '{error: "no such project"}' 'settings of demo could not be read'
+settings_hold '.project.name = "other"' 'settings of demo could not be read'
+echo 'not json' > "$FM_HOME/plan/demo.json"; held . 'settings of demo could not be read' "an unreadable answer"
+rm "$FM_HOME/plan/demo.json"; held . 'settings of demo could not be read' "a Plan that does not answer"
+[ ! -e "$FM_HOME/gh.log" ] || fail "GitHub was asked about a project held already"
+pass "a setting that is unset, unreadable or not a standing yes holds the project"
+
+ready_home paused
+echo '{"schema":"fm-estate-hold.v1","mode":"finish","actor":"me","set_at":"2026-01-01T00:00:00Z","set_at_epoch":1767225600,"reason":null,"stopped_workers":[],"stopped_validations":[]}' > "$FM_HOME/estate/state/estate-hold.json"
+held . 'is on hold' "an estate on hold"
+echo broken > "$FM_HOME/estate/state/estate-hold.json"
+held . 'hold record of the estate that owns demo could not be read' "an unreadable estate hold"
+rm "$FM_HOME/estate/state/estate-hold.json"
+echo 'demo on paused-with=other' > "$FM_HOME/config/auto-deploy"
+held . 'whether other is paused could not be read' "an unreadable leading project"
+jq -c '.project.name = "other" | .project.deploy_ask = "always"' "$FM_HOME/plan/demo.json" > "$FM_HOME/plan/other.json"
+held . 'other is paused or always asks' "a paused leading project"
+cp "$FM_HOME/data/secondmates.md" "$FM_HOME/registry"
+sed 's/demo, other/other/' "$FM_HOME/registry" > "$FM_HOME/data/secondmates.md"
+held . 'no single estate on this machine owns demo' "a project no estate owns"
+{ cat "$FM_HOME/registry"; sed 's/^- mate/- mate2/' "$FM_HOME/registry"; } > "$FM_HOME/data/secondmates.md"
+held . 'no single estate on this machine owns demo' "a project two estates own"
+cp "$FM_HOME/registry" "$FM_HOME/data/secondmates.md"
+jq -c '.project.deploy_ask = "never"' "$FM_HOME/plan/other.json" > "$FM_HOME/plan/other.new" && mv "$FM_HOME/plan/other.new" "$FM_HOME/plan/other.json"
+signal | deploy raise
+assert_contains "$(answer)" 'started: ' "a leading project that is not paused held the deploy"
+pass "a paused project, estate or leading project holds the deploy"
+
+# --- always ask -----------------------------------------------------------------------
+ready_home risks
+# Every path in its own merge of one burst, so one decision answers for all.
+burst='.merges += ($files | map({commit: $c, url: ($pr + "/" + .), merged_at: 0, files: ["src/app.py", .], tasks: []}))'
+risks='package.json|a release or version number
+pyproject.toml|a release or version number
+VERSION|a release or version number
+CHANGELOG.md|a release or version number
+.changeset/new.md|a release or version number
+src/db/migrations.py|a data change
+db/migrations/1/up.sql|a data change
+db/schema.prisma|a data change
+scripts/seed.ts|a data change
+scripts/repair-totals.py|a hand-run repair
+tools/backfill_names.sh|a hand-run repair
+.env.example|a live setting or key
+config/live.yaml|a live setting or key
+config/a/b.json|a live setting or key
+secrets/api.txt|a live setting or key
+Dockerfile|live infrastructure
+docker-compose.yml|live infrastructure
+deploy/caddy/site.conf|live infrastructure
+scripts/deploy.sh|live infrastructure
+infra/main.tf|live infrastructure
+units/app.service|live infrastructure'
+signal | jq -c --arg c "$OLD" --arg pr "$PR" --argjson files "$(cut -d'|' -f1 <<< "$risks" | jq -Rnc '[inputs]')" "$burst" | deploy raise
+got=$(answer)
+while IFS='|' read -r file risk; do
+  assert_contains "$got" "$PR/$file may change $risk" "a change of $file did not hold the deploy"
+done <<< "$risks"
+is "$(sends)" 0 "a risky burst was deployed"
+held '.merges[0].files = null' 'files changed by' "unreadable files"
+held '.merges[0].url = null' 'is not a known pull request' "a commit outside any pull request"
+held '.merges[0].merged_at = null' 'the merge time of' "an unknown merge time"
+held '.merges = null' 'commits since the live one could not be read' "an unreadable history"
+held '.merges[0].tasks[0].type = "operation"' 'alpha is an operation' "an operation"
+held '.merges[0].tasks[0].type = null' 'alpha is an operation or has no type' "a task without a type"
+held ".merges += [.merges[0] | .commit = \"$OLD\" | .files = [\"db/migrations/2.sql\"]]" 'may change a data change' "a risky older merge"
+signal '.merges[0].files += ["docs/deploy/notes.md", "tests/test_migrations.py"]' | deploy raise
+assert_contains "$(answer)" 'started: ' "documents and tests held the deploy"
+pass "everything on the always-ask list, and every unreadable change, holds the deploy"
+
+# --- the checks ---------------------------------------------------------------------------
+nm_run() {  # <head> <run status> <test: status exit findings> <lint: same> [<skip reason>]
+  python3 - "$NM_HOME/state.sqlite" "$PR/7" "$@" <<'PY'
+import json, sqlite3, sys
+path, url, head, status, test, lint, *skip = sys.argv[1:]
+db = sqlite3.connect(path)
+db.execute("CREATE TABLE IF NOT EXISTS runs(id TEXT, status TEXT, head_sha TEXT, last_pushed_sha TEXT, pr_url TEXT, created_at INTEGER)")
+db.execute("CREATE TABLE IF NOT EXISTS step_results(run_id TEXT, step_name TEXT, status TEXT, exit_code INTEGER, findings_json TEXT, skip_reason TEXT, approval_reason TEXT, override_reason TEXT)")
+n = db.execute("SELECT count(*) FROM runs").fetchone()[0] + 1
+db.execute("INSERT INTO runs VALUES(?,?,?,?,?,?)", ("run%d" % n, status, head, head, url, n))
+for name, spec in (("test", test), ("lint", lint)):
+    if spec == "missing": continue
+    state, code, findings = spec.split()
+    body = {"clean": '{"findings":[]}', "null": None, "found": '{"findings":[{"id":"x"}]}', "bad": "{"}[findings]
+    db.execute("INSERT INTO step_results VALUES(?,?,?,?,?,?,NULL,NULL)", ("run%d" % n, name, state, int(code), body, skip[0] if skip else None))
+db.commit()
+PY
+}
+ok='completed 0 clean'
+passed_text='"<summary>✅ **Test** - passed</summary>\n<summary>✅ **Lint** - passed</summary>"'
+
+ready_home github-checks
+for checks in '[{status:"COMPLETED",conclusion:"FAILURE"}]' '[{status:"COMPLETED",conclusion:"SUCCESS"},{status:"IN_PROGRESS",conclusion:null}]' \
+  '[{state:"PENDING"}]' '[{state:"ERROR"}]' '[{status:"COMPLETED",conclusion:"SKIPPED"}]' '[{status:"COMPLETED",conclusion:"CANCELLED"}]'; do
+  github 7 "$NEW" ".statusCheckRollup = $checks | .body = $passed_text"
+  [ -e "$NM_HOME/state.sqlite" ] || nm_run "$HEAD" completed "$ok" "$ok"
+  held . 'a GitHub check failed, is still running, or none succeeded' "GitHub saying $checks"
+done
+github 7 "$NEW" '.state = "OPEN"'; held . 'does not show it merged' "a pull request not merged"
+github 7 "$OLD"; held . 'does not show it merged as that commit' "another merge commit"
+rm "$FM_HOME/gh/7.json"; held . 'its checks could not be read' "GitHub not answering"
+github 7 "$NEW"; github 6 "$OLD" '.statusCheckRollup = [{state: "FAILURE"}]'
+held ".merges += [.merges[0] | .commit = \"$OLD\" | .url = \"$PR/6\"]" "$PR/6 is not proven" "one unproven merge of two"
+held '.merges[0].url = "https://git.example.test/a/b/pulls/7"' 'cannot be read from this forge' "another forge"
+github 7 "$NEW" '.statusCheckRollup += [{status: "COMPLETED", conclusion: "SKIPPED"}, {state: "SUCCESS"}]'
+signal | deploy raise
+assert_contains "$(answer)" '(checks: GitHub checks)' "passing GitHub checks were not proof"
+pass "when GitHub reports checks, only GitHub counts, and one unproven merge holds the burst"
+
+ready_home gate-record
+github 7 "$NEW" ".statusCheckRollup = [] | .body = $passed_text"
+record_holds() {  # <expected reason> <nm_run args...>
+  local want=$1; shift
+  rm -f "$NM_HOME/state.sqlite"; nm_run "$@"
+  held . "$want" "a record of $*"
+}
+record_holds 'test is skipped' "$HEAD" completed 'skipped 0 clean' "$ok"
+record_holds 'lint is skipped' "$HEAD" completed "$ok" 'skipped 0 clean'
+record_holds 'lint did not pass cleanly' "$HEAD" completed "$ok" 'completed 1 clean'
+record_holds 'test did not pass cleanly' "$HEAD" completed 'completed 0 found' "$ok"
+record_holds 'test did not pass cleanly' "$HEAD" completed "$ok" "$ok" 'no tests configured'
+record_holds 'no result for lint' "$HEAD" completed "$ok" missing
+record_holds 'its run is failed' "$HEAD" failed "$ok" "$ok"
+record_holds 'checked only an earlier head' "$OLD" completed "$ok" "$ok"
+record_holds 'could not be read' "$HEAD" completed 'completed 0 bad' "$ok"
+echo 'not a database' > "$NM_HOME/state.sqlite"
+held . 'record could not be read' "an unreadable record"
+rm -f "$NM_HOME/state.sqlite"; nm_run "$HEAD" completed "$ok" "$ok"; nm_run "$HEAD" cancelled "$ok" "$ok"
+held . 'its run is cancelled' "a later cancelled run"
+github 7 "$NEW" '.statusCheckRollup = [] | .body = "<summary>⚠️ **Test** - warned</summary>"'
+nm_run "$HEAD" completed "$ok" 'completed 0 null'
+signal | deploy raise
+assert_contains "$(answer)" '(checks: no-mistakes record)' "a clean record did not win over the text"
+assert_contains "$(jq -r '.checks[0].evidence' "$S/deploy/demo/last.json")" 'no-mistakes run run3' "the run used as evidence is not recorded"
+pass "without GitHub checks, no-mistakes' record decides and wins over the text"
+
+ready_home text
+text_holds() { github 7 "$NEW" ".statusCheckRollup = [] | .body = $1"; held . "its text does not say $2 passed" "the text $1"; }
+text_holds '""' Test
+text_holds '"<summary>⏭️ **Test** - skipped</summary>\n<summary>✅ **Lint** - passed</summary>"' Test
+text_holds '"<summary>✅ **Test** - passed</summary>\n<summary>⚠️ **Lint** - 1 warning</summary>"' Lint
+text_holds '"I say <summary>✅ **Test** - passed</summary>"' Test
+github 7 "$NEW" ".statusCheckRollup = [] | .body = $passed_text"
+signal | deploy raise
+assert_contains "$(answer)" '(checks: pull request text)' "the text was not used when there is no record"
+pass "the pull request text counts only when no-mistakes has no record"
+
+# --- through the dispatcher ------------------------------------------------------------------
+ready_home dispatched
+signal | deploy raise
+dispatcher once || fail "a pass with a ready project failed"
+is "$(engine_calls) $(queued) $(event_count) $(sends)" '0 0 0 1' "a ready project is a script's work, not a conversation's"
+is "$(journal | jq -r '.verdict + " " + .rule + " " + (.started | length | tostring)')" 'routine deploy-ready 1' "the journal does not hold the deploy"
+FM_DEPLOY_NOW=$((NOW + 3600)) deploy raise < <(signal ".at = $((NOW + 3600))")
+dispatcher once || fail "a pass with a repeated signal failed"
+FM_DEPLOY_NOW=$((NOW + 7200)) deploy raise < <(signal ".at = $((NOW + 7200))")
+dispatcher once || fail "a pass with a signal repeated again failed"
+is "$(sends) $(journal_count) $(queued)" '1 2 0' "a repeated signal deployed again, or was journaled more than once"
+[ ! -e "$FM_HOME/page.log" ] || fail "a deploy decision told the captain"
+
+ready_home dispatched-crash
+signal | deploy raise
+FM_DECISION_CRASH_AFTER=outcome dispatcher once >/dev/null 2>&1
+is "$(sends) $(journal_count) $(queued)" '1 0 1' "the crash was not between the deploy and the journal"
+event=$(jq -r .event "$S/deploy/demo/last.json")
+is "$(deploy run demo --event "$event" | jq -r .verdict)" started "an event asked again gives another answer"
+rm -f "$S"/dispatch/events/*/not-before
+dispatcher once || fail "the pass after a crash failed"
+is "$(sends) $(journal_count) $(queued) $(event_count)" '1 1 0 0' "a crash between the deploy and the journal lost or doubled something"
+pass "the dispatcher runs the deploy script, once, and journals each new answer"
+
+# --- a bad caller ------------------------------------------------------------------------------
+ready_home bad
+for s in '' '{}' "$(signal '.project = "../x"')" "$(signal '.commit = "main"')" "$(signal '.merges[0].files = "x"')"; do
+  ! deploy raise <<< "$s" 2>/dev/null || fail "a bad signal was accepted: $s"
+done
+! deploy run ../x 2>/dev/null || fail "a bad project name was accepted"
+is "$(queued) $(find "$S/deploy" -name signal.json 2>/dev/null | wc -l | tr -d ' ')" '0 0' "a bad signal left something behind"
+assert_contains "$(answer)" 'signal could not be read' "a project without a signal is not held"
+pass "a signal or name that is not valid changes nothing"
