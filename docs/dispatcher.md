@@ -52,11 +52,16 @@ Every worker start or relaunch by a decision passes the same home-local Claude C
 A cap that is only written in a preference file is not enforced: put it in [`config/project-capacity`](configuration.md#project-capacity-configproject-capacity).
 Follow-ups with the same task and trigger become one, and one its task has overtaken is dropped without a decision.
 A decision steers only the home or task its event concerns and never messages several homes; anything wider belongs in its summary or for the captain.
+A failed check on the home's own pull request is dealt with in that decision: it reads the failed job's log, gives a fault of the change to the task's worker, and otherwise sees that a fix task exists and re-runs the failed jobs once.
 While the captain is away or in quiet mode, the dispatcher stands down and today's supervision for that mode runs.
 
 ## The live session
 
-The session gets no wakes.
+The session gets no wakes, with one exception: an instruction a decision hands to it.
+Such an instruction is kept in the session's own steering inbox and rings the session within about a minute, or when its hook next waits at a turn end.
+It rings again while unread, on the steering inbox's own timing, and stops once the session acknowledges it; the same open instruction from a later decision does not ring again.
+The ring comes from the Stop hook that waits beside the dispatcher, so it types nothing into the session, is held in away and quiet mode, and never becomes a wake for the dispatcher.
+An instruction still unread after all its rings, or that no session was there to hear, becomes one item on Quarterdeck (`bin/fm-dispatcher-lib.sh`).
 A `--no-decision` note from the parent home still reaches it: once the note is overdue, the parent's watcher rings the session while it is idle (`bin/fm-task-inbox-lib.sh`).
 When the captain types, a prompt hook adds a catch-up of at most 1,500 characters, which is under 500 tokens, listing the decisions made since the last one.
 The session records a promise it makes to the captain with `bin/fm-followup.sh add` or `note` before its turn ends, so that later decisions see it.
@@ -73,7 +78,7 @@ The first update to a release with this step is run by the older release, so res
 
 The session's Stop hook waits beside a healthy dispatcher at no model cost.
 When the dispatcher is lost, that hook posts an item and arms ordinary supervision, which wakes the session with the queued rows.
-The hook can wait about eight hours; after that a detached lookout takes over, which can post the item but cannot wake an idle session.
+The hook can wait about eight hours; after that a detached lookout takes over, which can post the item but cannot wake an idle session or ring it for an instruction.
 In that case, type anything in the session.
 
 When three conversations in a row fail to answer, the dispatcher treats the engine as down, keeps the events queued, and tries one now and then.
@@ -132,7 +137,7 @@ A watcher the session had already armed may still deliver one last wake to the s
 - `grep '"decision.made"' "$FM_HOME/state/fleet-ledger.jsonl" | tail` shows the latest decisions.
 - `systemctl --user status fm-dispatcher-<home>.service` and `journalctl --user -u fm-dispatcher-<home>.service` show the service.
 
-Expect a `decision.made` record within a few minutes of the next worker event, and no wake in the live session.
+Expect a `decision.made` record within a few minutes of the next worker event, and no wake in the live session other than a ring for an instruction handed to it.
 
 Before you stop or kill the dispatcher on purpose, run `bin/fm-dispatcher.sh planned-test <minutes>`, and `planned-test off` afterwards.
 The notices it raises about itself in that time say "Planned test:" in their titles, so nobody mistakes them for a real failure.

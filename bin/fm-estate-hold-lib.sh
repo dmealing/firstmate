@@ -202,6 +202,22 @@ fm_estate_hold_remove() {  # <state-dir>
   return 0
 }
 
+# Mark <task-id>'s park record (state/<id>.control-parked, format owned by
+# bin/fm-control.sh record_control_park) as work the stop hold ended, keeping
+# its recorded outcome. Without a record the worker was not proven stopped.
+fm_estate_hold_mark_task() {  # <state-dir> <task-id>
+  local park="$1/$2.control-parked" record tmp
+  record=$(cat -- "$park" 2>/dev/null) || record=
+  case " $record " in *' hold=estate '*) return 0 ;; esac
+  [ -n "$record" ] || record="parked_at=$(date +%s) outcome=unconfirmed"
+  tmp=$(mktemp "$1/.$2.control-parked.XXXXXX") || return 1
+  if printf '%s hold=estate\n' "$record" > "$tmp" && mv -f "$tmp" "$park"; then
+    return 0
+  fi
+  rm -f "$tmp"
+  return 1
+}
+
 # Format one concise human clause describing the currently loaded hold record
 # (after fm_estate_hold_read returned 0), suitable for `deferred:` lines.
 fm_estate_hold_defer_reason() {

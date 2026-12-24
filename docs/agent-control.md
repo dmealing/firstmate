@@ -68,7 +68,8 @@ A stopped agent whose pane still shows the dialog text is not refused.
 T3 Code has no composer and its `/mcp` tools offer no session stop, so `exit` refuses there before sending anything ([`t3code-backend.md`](t3code-backend.md#current-lifecycle-and-safety)).
 
 A successful `exit` leaves a park record at `state/<id>.control-parked`.
-When a [secondmate stop hold](configuration.md#secondmate-estate-hold-stateestate-holdjson) ends the worker, the record also carries `hold=estate`, and `bin/fm-progress-sweep.sh --clear` keeps that task.
+When a [secondmate stop hold](configuration.md#secondmate-estate-hold-stateestate-holdjson) ends the worker or aborts its validation run, the record also carries `hold=estate`, and `bin/fm-progress-sweep.sh --clear` keeps that task.
+An exit under that hold that was sent but not confirmed, or an aborted validation run whose worker was not proven stopped, leaves the same mark with `outcome=unconfirmed`, which stall recovery does not treat as a deliberate stop.
 In a home that opted in with [`config/control-park-stale-bound`](configuration.md#control-park-stale-alarm-bound-configcontrol-park-stale-bound), while the record stands and the endpoint holds no agent, the watcher treats that stop as deliberate rather than stale: it raises no alarm for the parked endpoint and rechecks it once per long pause cadence.
 Any relaunch, whether `relaunch` here or a direct `bin/fm-spawn.sh <id> --relaunch`, drops the record before the replacement agent starts, and teardown drops it too.
 

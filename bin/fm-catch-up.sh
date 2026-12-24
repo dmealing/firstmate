@@ -1,7 +1,8 @@
 #!/usr/bin/env bash
 # fm-catch-up.sh - tell the live session what decisions were made since the
-# captain last typed. In a home the dispatcher runs, that session gets no wakes,
-# so this is how it knows what happened.
+# captain last typed. In a home the dispatcher runs, that session gets no wakes
+# except the ring for an instruction handed to it (bin/fm-dispatcher-lib.sh), so
+# this is how it knows what happened.
 #
 # Usage: fm-catch-up.sh [hook]
 #
