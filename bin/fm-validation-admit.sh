@@ -66,7 +66,9 @@
 # It then waits for the one capped-project slot, and for memory as a capped
 # start does, with no time limit - even in a home with config/wait-no-turns -
 # replacing, and later restoring, any live go claim of its own branch - then
-# runs the command and exits with
+# runs the command with the caller's own LC_ALL restored (set or unset, as the
+# caller had it; the script's own LC_ALL=C used above never reaches the
+# command) and exits with
 # the command's status; the command keeps the slot until it ends, however it
 # ends. The one bound is a home with config/wait-no-turns when --wait is
 # passed: there the wait is bounded by --wait, the command has not run while
