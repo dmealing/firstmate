@@ -96,10 +96,8 @@ fm_custom_check_install() (  # <state> <id>; check on stdin
   rollback() {
     trap '' HUP INT TERM
     [ -z "$staged" ] || rm -f -- "$staged"
-    if [ -n "$backup" ]; then
-      mv -f -- "$backup" "$check" 2>/dev/null || rm -f -- "$backup"
-      ! fm_custom_check_registered "$state" "$id" || return 0
-    fi
+    [ -z "$backup" ] || mv -f -- "$backup" "$check" 2>/dev/null || rm -f -- "$backup"
+    ! fm_custom_check_registered "$state" "$id" || return 0
     rm -f -- "$check"
     [ -L "$trust" ] || rm -f -- "$trust"
   }
@@ -111,8 +109,10 @@ fm_custom_check_install() (  # <state> <id>; check on stdin
   trap rollback EXIT
   trap 'exit 1' HUP INT TERM
   if [ -e "$check" ]; then
-    backup=$(mktemp "$state/.fm-custom-check-backup.XXXXXX") || exit 1
-    cp -p -- "$check" "$backup" || exit 1
+    staged=$(mktemp "$state/.fm-custom-check-backup.XXXXXX") || exit 1
+    cp -p -- "$check" "$staged" || exit 1
+    backup=$staged
+    staged=
   fi
   staged=$(mktemp "$state/.fm-custom-check-staged.XXXXXX") || exit 1
   cat > "$staged" || exit 1
