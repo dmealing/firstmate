@@ -45,7 +45,7 @@ To test the hold scripts in a throwaway home, export `QUARTERDECK_HOME` as a tem
 
 Firstmate uses only the Quarterdeck command's AXI interface: its `--json` output and exit codes.
 It never reads or writes Quarterdeck's own files and never calls its HTTP API.
-It reads the command's `add --help` and `resolve --help` once per run and passes only the flags the command declares, so the same firstmate works with today's Quarterdeck command and starts using action items, standard answers, snoozing, raised times, and `--reason`/`--by`/`--decision` on `resolve` as soon as the command offers them.
+It reads the command's `add --help` and `resolve --help` once per run and passes only the flags the command declares, so the same firstmate works with today's Quarterdeck command and starts using action items, standard answers, snoozing, raised times, topics, and `--reason`/`--by`/`--decision` on `resolve` as soon as the command offers them.
 
 ## Items
 
@@ -66,6 +66,7 @@ The stamp names the call: an answer or park writes its resolution record before 
 | actions | `backlog`, `someday`, and `recheck`, when the command offers standard answers; `now`, `next`, `drop`, and `already_done` too when the `--action` line of its `add --help` names them. |
 | snoozed until | A dated hold's `--until` date, when the command offers snoozing. |
 | raised at | The hold's own recorded `Captain hold set:` timestamp (`--raised-at`), when the command offers it and the hold recorded one; omitted when unknown. |
+| topic | The task on the hold's `Captain hold origin:` line, with that task's title as the heading, when the command offers `--topic`; open questions with one topic show as one card, each with its own answer. None without an origin or when held with `--unrelated`. A heading is never a task id: an origin with no title on the backlog keeps the heading last sent, else `Related questions`. |
 | body | The question, then a context block, described below. |
 
 The body leads with the hold reason, then a `Context` block built only from structured task fields, so the captain can see what the question is about without asking:
