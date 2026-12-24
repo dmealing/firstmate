@@ -51,7 +51,8 @@
 #       PATH. Returns 1 when none is installed.
 #
 #   fm_quarterdeck_without_home <command> [<args>...]
-#       Runs the command without the caller's home settings, listed once in
+#       Replaces the calling shell, so call it in a subshell or background job,
+#       with the command without the caller's home settings, listed once in
 #       FM_QUARTERDECK_HOME_SETTINGS: every variable that bin/fm-inbox.sh and
 #       the scripts it loads read to choose a home, state, data, config, or code
 #       folder. The page serves every home, so a page that kept them would send
@@ -160,10 +161,8 @@ FM_QUARTERDECK_HOME_SETTINGS=(
 )
 
 fm_quarterdeck_without_home() {  # <command> [<args>...]
-  local name
-  local -a unset_args=()
-  for name in "${FM_QUARTERDECK_HOME_SETTINGS[@]}"; do unset_args+=(-u "$name"); done
-  env "${unset_args[@]}" "$@"
+  unset "${FM_QUARTERDECK_HOME_SETTINGS[@]}"
+  exec "$@"
 }
 
 # A separate ledger must hold whichever page command is installed and wherever

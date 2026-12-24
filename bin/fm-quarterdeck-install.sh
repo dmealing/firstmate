@@ -131,7 +131,7 @@ show_log() { tail -n 20 "$LOG" >&2; }
 note_command() {  # <home> <state> <args...>
   local home=$1 state=$2
   shift 2
-  fm_quarterdeck_without_home env FM_HOME="$home" FM_STATE_OVERRIDE="$state" "$MAIN/bin/fm-inbox.sh" "$@"
+  (fm_quarterdeck_without_home env FM_HOME="$home" FM_STATE_OVERRIDE="$state" "$MAIN/bin/fm-inbox.sh" "$@")
 }
 
 expect_test_note() {  # <home> <state>
