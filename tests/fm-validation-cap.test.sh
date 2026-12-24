@@ -2,7 +2,8 @@
 # Behavioral coverage for the temporary one-project validation cap
 # (bin/fm-validation-cap-lib.sh) through bin/fm-validation-admit.sh: other
 # projects unchanged, one start at a time over a made-up run database, the slot
-# claim and its three ends, memory holds with one notice each way, an unreadable
+# claim and its three ends, a local-folder origin and a test command that keeps
+# the slot while it runs, memory holds with one notice each way, an unreadable
 # database, the bounded foreground wait, and the off switch.
 set -u
 
@@ -43,6 +44,7 @@ n=\$((\$(cat "$W/swapouts") + \$(cat "$W/swap-step"))); echo "\$n" > "$W/swapout
 printf 'Mach Virtual Memory Statistics: (page size of 16384 bytes)\nSwapins: 9.\nSwapouts: %s.\n' "\$n"
 SH
   printf '#!/usr/bin/env bash\n[ ! -f "%s/on-sleep" ] || . "%s/on-sleep"\n' "$W" "$W" > "$fakebin/sleep"
+  # shellcheck disable=SC2016
   printf '#!/usr/bin/env bash\n[ "$*" = +%%s ] || exec /bin/date "$@"\necho $(( $(/bin/date +%%s) + $(cat "%s/clock") ))\n' "$W" > "$fakebin/date"
   chmod +x "$fakebin"/*
   echo 60 > "$W/free"; echo 1 > "$W/pressure"; echo 900000 > "$W/swapouts"; echo 0 > "$W/swap-step"; echo 0 > "$W/clock"
@@ -62,8 +64,9 @@ run_row() {
 }
 
 checkout() {  # <branch> <origin>: a project worktree at $W/<branch>
-  git init -q "$W/$1" && git -C "$W/$1" symbolic-ref HEAD "refs/heads/$1" && git -C "$W/$1" remote add origin "$2" ||
+  if ! { git init -q "$W/$1" && git -C "$W/$1" symbolic-ref HEAD "refs/heads/$1" && git -C "$W/$1" remote add origin "$2"; }; then
     fail "fixture checkout $1"
+  fi
 }
 
 ask() {  # <checkout> [args...]
@@ -180,6 +183,7 @@ test_abandoned_claims_end() {
   world death
   checkout gone https://github.com/acme/widget
   ln -s "$BASH" "$W/claude"
+  # shellcheck disable=SC2016
   (cd "$W/gone" && PATH="$W/fakebin:$BASE_PATH" FM_VALIDATION_CAP_FILE="$W/cap" FM_VALIDATION_START_FILE="$W/start" \
     FM_HOME="$W/home" FM_CONFIG_OVERRIDE="$W/home/config" NM_HOME="$W/nm" \
     "$W/claude" -c '"$1" > "$2"; cp "$3" "$4"; exit 0' _ "$ADMIT" "$W/out" "$W/start.cap-claim" "$W/claim-seen"); rc=$?
@@ -188,6 +192,58 @@ test_abandoned_claims_end() {
   grep -q '^[0-9]*|[0-9]' "$W/claim-seen" || fail "the claim must record the session, or this case proves nothing: $(cat "$W/claim-seen")"
   expect_go "a start after the claiming session died" mine
   pass "an abandoned claim ends when its session dies or after fifteen minutes"
+}
+
+test_local_origin_shares_the_slot() {
+  local out rc
+  world local-origin
+  checkout local "$W/upstream"
+  checkout local2 "$W/upstream-two"
+  run_row r1 ssh theirs running running
+  assert_equals 1 "$(ask local | wc -l | tr -d ' ')" "with only repo= a local-folder origin is not capped"
+  printf 'local=%s\n' "$W/upstream" >> "$W/cap"
+  expect_wait "a local checkout while the project tests" slot local
+  assert_equals 1 "$(ask local2 | wc -l | tr -d ' ')" "another local folder is not capped"
+  db "update step_results set status = 'completed' where step_name = 'test'"
+  expect_go "a local checkout once the slot is free" local
+  expect_wait "a project start after the local checkout's go" slot mine
+  rm "$W/start.cap-claim"
+  db "insert into repos values ('local', '$W/upstream')"
+  run_row r2 local elsewhere running running
+  expect_wait "a project start while a recorded run of the local folder tests" slot mine
+  echo "local=$W/up'stream" > "$W/cap"; echo 'repo=acme/widget' >> "$W/cap"
+  out=$(ask mine); rc=$?
+  expect_code 0 "$rc" "an unusable local line: $out"
+  assert_contains "$out" 'has an unusable local=<absolute path> line' "an unusable local line must be reported"
+  assert_contains "$out" 'validation-cap: go' "an unusable local line must leave the project capped"
+  pass "a checkout of the named local folder shares the one slot in both directions"
+}
+
+test_command_keeps_the_slot_while_it_runs() {
+  local out rc
+  world command
+  checkout local "$W/upstream"
+  printf 'local=%s\n' "$W/upstream" >> "$W/cap"
+  run_row r1 ssh theirs running running
+  out=$(ask local -- touch "$W/ran"); rc=$?
+  expect_code 75 "$rc" "a test command while the project tests: $out"
+  [ ! -e "$W/ran" ] || fail "a test command must not run while it has to wait"
+  db "delete from runs"
+  # The command itself waits for the assertions below, then ends with status 7.
+  mkfifo "$W/started" "$W/finish"
+  # shellcheck disable=SC2016
+  ask local -- /bin/bash -c 'echo > "$1"; read -r -t 60 _ <> "$2"; exit 7' _ "$W/started" "$W/finish" > "$W/out" &
+  read -r -t 30 _ <> "$W/started" || fail "the test command did not start: $(cat "$W/out")"
+  expect_wait "a project start while the test command runs" slot mine
+  echo 5000 > "$W/clock"
+  out=$(ask mine)
+  assert_contains "$out" 'a test command on local has run for 5' "the slot must outlast the fifteen minutes and name its holder"
+  expect_wait "the same checkout while its test command runs" slot local
+  echo > "$W/finish"
+  wait "$!"; rc=$?
+  expect_code 7 "$rc" "the test command's own status: $(cat "$W/out")"
+  expect_go "a project start once the test command ended" mine
+  pass "a test command holds the slot exactly as long as it runs"
 }
 
 test_memory_hold_tells_firstmate_once() {
@@ -270,6 +326,8 @@ test_second_run_waits_for_the_first
 test_which_runs_hold_the_slot
 test_claim_closes_the_start_gap
 test_abandoned_claims_end
+test_local_origin_shares_the_slot
+test_command_keeps_the_slot_while_it_runs
 test_memory_hold_tells_firstmate_once
 test_memory_signals
 test_unreadable_database_waits

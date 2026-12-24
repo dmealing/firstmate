@@ -3,7 +3,7 @@
 # new no-mistakes validation run now, optionally waiting until it does.
 #
 # Usage:
-#   fm-validation-admit.sh [--wait <seconds>] [--interval <seconds>]
+#   fm-validation-admit.sh [--wait <seconds>] [--interval <seconds>] [-- <test command>...]
 #
 # A worker runs it immediately before the `no-mistakes axi run` that starts a
 # NEW run (never before reattaching to a run that already exists), as its
@@ -60,6 +60,11 @@
 # it returns still waiting, the last line is "validation-cap: wait", the exit
 # status is 75, and the worker must run this again instead of starting its run.
 #
+# Test command: for the capped project's tests run by hand, outside a validation
+# run. Once this returns from its waits it runs the command and exits with the
+# command's status; the command keeps the slot until it ends. Still waiting on
+# the cap, it exits 75 and the command has not run.
+#
 # Environment: FM_HOME, FM_ROOT_OVERRIDE, and FM_CONFIG_OVERRIDE resolve
 # config/validation-admit; FM_VALIDATION_START_FILE and
 # FM_VALIDATION_START_SPACING set the start-spacing file and window.
@@ -83,7 +88,7 @@ ADMIT_CONFIG="$CONFIG/validation-admit"
 DEFAULT_LOAD_PER_CORE=2.5
 DEFAULT_MIN_AVAIL_GB=8
 
-usage() { echo "usage: fm-validation-admit.sh [--wait <seconds>] [--interval <seconds>]" >&2; exit 2; }
+usage() { echo "usage: fm-validation-admit.sh [--wait <seconds>] [--interval <seconds>] [-- <test command>...]" >&2; exit 2; }
 
 is_num() {  # non-negative decimal
   case "${1:-}" in ''|*[!0-9.]*|*.*.*|.*|*.) return 1 ;; esac
@@ -123,6 +128,7 @@ while [ "$#" -gt 0 ]; do
     -h|--help) sed -n '2,/^set -u/p' "$0" | sed '$d; s/^# \{0,1\}//'; exit 0 ;;
     --wait) [ "$#" -ge 2 ] || usage; wait_s=$2; shift 2 ;;
     --interval) [ "$#" -ge 2 ] || usage; interval=$2; shift 2 ;;
+    --) shift; [ "$#" -gt 0 ] || usage; break ;;
     *) usage ;;
   esac
 done
@@ -184,13 +190,14 @@ space_start() {
   waited=$((waited + slot - now))
 }
 
-# cap_wait: hold a capped project's start until it may go; 1 when still waiting.
+# cap_wait <claim|hold>: hold a capped project's start until it may go; 1 when
+# still waiting.
 cap_wait() {
   local said=''
   cap_bin=$SCRIPT_DIR cap_verdict='' cap_reason='' cap_line=''
   # Asked again on every pass, so turning the setting off releases a waiting run.
   while fm_validation_cap_applies "$PWD"; do
-    fm_validation_cap_try "$PWD" claim
+    fm_validation_cap_try "$PWD" "$1"
     [ "$cap_reason" = "$said" ] || printf '%s\n' "$cap_line"
     said=$cap_reason
     [ "$cap_verdict" = wait ] || return 0
@@ -222,6 +229,11 @@ done
 
 printf 'validation-admit: %s reason=%s load1=%s cores=%s max_load1=%s avail_gb=%s min_avail_gb=%s waited_s=%s\n' \
   "$verdict" "$reason" "$load1" "$cores" "$max_load1" "$avail_gb" "$min_avail_gb" "$waited"
-cap_wait || exit 75
+if [ "$#" -gt 0 ]; then
+  cap_wait hold || exit 75
+  "$@"
+  exit
+fi
+cap_wait claim || exit 75
 [ "$verdict" = admit ] || exit 75
 exit 0

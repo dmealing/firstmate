@@ -9,9 +9,11 @@
 #
 # Setting: the machine-wide file
 # ${FM_VALIDATION_CAP_FILE:-${XDG_CONFIG_HOME:-$HOME/.config}/firstmate/validation-cap}
-# holds one line, repo=<owner>/<name>. File present: that project is capped for
-# every home on this machine. File absent: no cap. A worktree belongs to the
-# project when its git origin names that repository, over ssh or https.
+# holds repo=<owner>/<name>. File present: that project is capped for every home
+# on this machine. File absent: no cap. A worktree belongs to the project when
+# its git origin names that repository, over ssh or https. An optional second
+# line, local=<absolute path>, adds the worktrees whose origin is exactly that
+# local folder.
 #
 # A start waits while any of these is true, and never cancels anything:
 #   slot      Another run of the project is active and has not finished its test
@@ -36,6 +38,10 @@
 # when the claiming session dies, or after CAP_CLAIM_MAX seconds. The caller's
 # own branch never blocks itself.
 #
+# Test command: tests run by hand never appear in the run database, so a claim
+# made with hold belongs to the calling process instead. It lasts exactly as
+# long as that process, with no time limit, and blocks every other caller.
+#
 # Memory notice: the first memory hold writes <start file>.cap-memory and leaves
 # one machine note in the caller's firstmate inbox (bin/fm-inbox.sh). The hold
 # ends, with one more note to that same home, at the first check that finds
@@ -44,12 +50,15 @@
 #
 # Source it with cap_bin set to the directory of the Firstmate scripts, then
 # call these directly, never in a command substitution:
-#   fm_validation_cap_on              0 when the setting names a project (cap_repo)
+#   fm_validation_cap_on              0 when the setting names a project
+#                                     (sets cap_repo and cap_local)
 #   fm_validation_cap_applies <dir>   0 when <dir> is a worktree of that project
-#   fm_validation_cap_try <dir> claim|peek
+#   fm_validation_cap_try <dir> claim|hold|peek
 #       sets cap_verdict (go|wait), cap_reason, and the printable cap_line.
 #       peek takes no claim, starts or ends no memory hold, and sends no note.
 
+# The sourcing script sets cap_bin and reads the cap_ results; fm_host_probe sets host_os.
+# shellcheck disable=SC2034,SC2154
 CAP_PARKED_MAX=1800
 CAP_CLAIM_MAX=900
 CAP_SETTLE=300
@@ -61,13 +70,24 @@ _cap_slug() {
   printf '%s\n' "$1" | tr '[:upper:]' '[:lower:]' | sed 's#/*$##; s#\.git$##; s#^.*[/:]\([^/:]*/[^/:]*\)$#\1#'
 }
 
+# _cap_setting <file> <key>: the first value of that key.
+_cap_setting() {
+  sed -n "s/^[[:space:]]*$2[[:space:]]*=[[:space:]]*\\([^[:space:]#]*\\).*/\\1/p" "$1" 2>/dev/null | head -1
+}
+
 fm_validation_cap_on() {
   local file line
   file=${FM_VALIDATION_CAP_FILE:-${XDG_CONFIG_HOME:-$HOME/.config}/firstmate/validation-cap}
-  cap_repo=
+  cap_repo='' cap_local=''
   [ -e "$file" ] || return 1
-  line=$(sed -n 's/^[[:space:]]*repo[[:space:]]*=[[:space:]]*\([^[:space:]#]*\).*/\1/p' "$file" 2>/dev/null | head -1)
-  # The value goes into a query, so only plain owner/name characters pass.
+  # Both values go into a query, so only plain name and path characters pass.
+  line=$(_cap_setting "$file" local)
+  case "$line" in
+    '') ;;
+    *[!A-Za-z0-9._/-]*|[!/]*) echo "validation-cap: $file has an unusable local=<absolute path> line, which is ignored" >&2 ;;
+    *) cap_local=$line ;;
+  esac
+  line=$(_cap_setting "$file" repo)
   case "$line" in
     *[!A-Za-z0-9._/-]*|*/*/*|/*|*/) line= ;;
     */*) cap_repo=$(_cap_slug "$line") ;;
@@ -81,12 +101,14 @@ fm_validation_cap_applies() {
   local url
   fm_validation_cap_on || return 1
   url=$(git -C "$1" remote get-url origin 2>/dev/null) || return 1
-  [ "$(_cap_slug "$url")" = "$cap_repo" ]
+  [ -n "$url" ] || return 1
+  [ "$url" = "$cap_local" ] || [ "$(_cap_slug "$url")" = "$cap_repo" ]
 }
 
 # _cap_memory: sets cap_short (what is short, or empty) and cap_mem (the readings).
 _cap_memory() {
   local level='' before='' after='' mb=unknown floor=${cfg_min_avail_gb:-8}
+  # shellcheck disable=SC2016 # awk, not the shell, expands these.
   local read_swap='/page size of/{p=$8} /^Swapouts:/{sub(/\./, "", $2); printf "%d", $2 * p / 1048576}'
   cap_short=
   fm_host_probe
@@ -117,7 +139,8 @@ _cap_memory() {
 _cap_runs() {
   local mine="select r.*, t.status as test from runs r join repos p on p.id = r.repo_id
     left join step_results t on t.run_id = r.id and t.step_name = 'test'
-    where substr(replace(lower(p.upstream_url) || '|', '.git|', '|'), -$((${#cap_repo} + 2))) in ('/$cap_repo|', ':$cap_repo|')"
+    where substr(replace(lower(p.upstream_url) || '|', '.git|', '|'), -$((${#cap_repo} + 2))) in ('/$cap_repo|', ':$cap_repo|')
+      or ('$cap_local' <> '' and p.upstream_url = '$cap_local')"
   sqlite3 -readonly -cmd '.timeout 5000' "$1" "
     select 'H|' || id || '|' || coalesce(test, 'not started') || '|' || branch from ($mine)
       where status not in ('completed', 'failed', 'cancelled', 'ci_monitor_interrupted')
@@ -132,14 +155,16 @@ _cap_recent() {  # <epoch> <max age>
 
 _cap_pid_sum() { fm_pid_identity "$1" 2>/dev/null | cksum | tr ' ' .; }
 
-# _cap_judge <db> <claim|peek>: decide under the lock. Sets cap_verdict,
+# _cap_judge <db> <claim|hold|peek>: decide under the lock. Sets cap_verdict,
 # cap_reason, cap_detail, and cap_note (begin|clear, with cap_since and cap_home).
 _cap_judge() {
-  local rows kind id test branch at='' pid='' sum='' claimed='' last=''
-  cap_verdict=wait
+  local rows kind id test branch at='' pid='' sum='' claimed='' last='' life=$CAP_CLAIM_MAX
+  cap_verdict='wait'
   cap_note=
   [ ! -e "$cap_claim" ] || IFS='|' read -r at pid sum claimed < "$cap_claim"
-  _cap_recent "$at" "$CAP_CLAIM_MAX" || at=
+  # No branch name holds a colon, so a hold: claim never matches a branch below.
+  case "$claimed" in hold:*) life=$cap_now ;; esac
+  _cap_recent "$at" "$life" || at=
   if [ -n "$at" ] && [ -n "$pid" ]; then
     fm_pid_alive "$pid" && [ "$(_cap_pid_sum "$pid")" = "$sum" ] || at=
   fi
@@ -149,7 +174,7 @@ _cap_judge() {
   fi
   while IFS='|' read -r kind id test branch; do
     case "$kind" in
-      H) [ -n "$cap_branch" ] && [ "$branch" = "$cap_branch" ] && continue
+      H) [ "$2" != hold ] && [ -n "$cap_branch" ] && [ "$branch" = "$cap_branch" ] && continue
          cap_reason=slot cap_detail="run $id on $branch has not finished its tests (test step: $test)"
          return ;;
       N) [ "$branch" != "$claimed" ] || at= ;;
@@ -159,6 +184,7 @@ $rows
 ROWS
   if [ -n "$at" ] && { [ -z "$cap_branch" ] || [ "$claimed" != "$cap_branch" ]; }; then
     cap_reason=slot cap_detail="${claimed:-another caller} was told to start $((cap_now - at))s ago and its run has not appeared"
+    case "$claimed" in hold:*) cap_detail="a test command on ${claimed#hold:} has run for $((cap_now - at))s (process $pid)" ;; esac
     return
   fi
 
@@ -167,7 +193,7 @@ ROWS
   cap_reason=memory
   if [ -n "$cap_short" ]; then
     cap_detail="$cap_short"
-    [ "$2" = claim ] || return
+    [ "$2" != peek ] || return
     rm -f "$cap_claim"
     fm_host_probe_uint "$cap_since" || cap_since=$cap_now cap_home=$FM_HOME
     printf '%s|%s|%s\n' "$cap_since" "$cap_now" "$cap_home" > "$cap_hold"
@@ -178,11 +204,16 @@ ROWS
     cap_detail="memory was short $((cap_now - last))s ago and must stay fine for ${CAP_SETTLE}s"
     return
   fi
-  if [ "$2" = claim ]; then
-    pid=$(fm_harness_ancestry_pid) || pid=
+  if [ "$2" != peek ]; then
+    claimed=$cap_branch
+    if [ "$2" = hold ]; then
+      pid=$$ claimed="hold:$cap_branch"
+    else
+      pid=$(fm_harness_ancestry_pid) || pid=
+    fi
     sum=
     [ -z "$pid" ] || sum=$(_cap_pid_sum "$pid")
-    if ! printf '%s|%s|%s|%s\n' "$cap_now" "$pid" "$sum" "$cap_branch" 2>/dev/null > "$cap_claim"; then
+    if ! printf '%s|%s|%s|%s\n' "$cap_now" "$pid" "$sum" "$claimed" 2>/dev/null > "$cap_claim"; then
       cap_reason=state cap_detail="cannot write $cap_claim"
       return
     fi
@@ -208,7 +239,7 @@ fm_validation_cap_try() {
     _cap_judge "$(fm_nm_state_db "$1")" "$2"
     fm_lock_release "$lock"
   else
-    cap_verdict=wait cap_reason=state cap_detail="cannot take $lock"
+    cap_verdict='wait' cap_reason=state cap_detail="cannot take $lock"
   fi
   if [ -n "$cap_note" ]; then
     case "$cap_note" in

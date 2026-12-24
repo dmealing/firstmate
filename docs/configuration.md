@@ -1448,7 +1448,9 @@ The script's header owns the verdict line, the spacing, wait, and jitter rules, 
 ## Temporary one-project validation cap (~/.config/firstmate/validation-cap)
 
 One project's test step can need so much memory that several validation runs at once push the machine into swap.
-This machine-wide file, not a home's `config/`, holds one line, `repo=<owner>/<name>`, and caps that project for every home on the machine: one run tests at a time, and new starts wait while memory is short.
+This machine-wide file, not a home's `config/`, holds `repo=<owner>/<name>` and caps that project for every home on the machine: one run tests at a time, and new starts wait while memory is short.
+An optional second line, `local=<absolute path>`, counts checkouts whose git origin is exactly that local folder as the same project.
+Tests of that project run by hand take the slot for as long as they last when started as `bin/fm-validation-admit.sh -- <test command>`.
 Removing the file turns the cap off, including for starts already waiting; with no file, and for every other project, nothing changes.
 The cap is temporary: turn it off when the project's own fix for its test memory lands, then delete `bin/fm-validation-cap-lib.sh` and what names it.
 That script's header owns the rules, the claim, and the firstmate notices.
