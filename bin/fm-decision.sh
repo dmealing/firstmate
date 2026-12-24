@@ -119,6 +119,13 @@ question_args() {  # <json>
   while IFS= read -r line; do HOLD_ARGS+=(--document "$line"); done < <(jq -r '.asks.documents[]' <<< "$1")
 }
 
+# A notice marked needs-answer closes once its question is on the page, so its
+# conversion record (bin/fm-procevent-quarterdeck.sh) names that question.
+name_notice_question() {  # <event-id> <task>
+  local record="$STATE/quarterdeck/notice-converted/${1#needs-answer-}"
+  case "$1" in needs-answer-*) [ ! -f "$record" ] || printf 'asked\n%s\n' "$2" > "$record" ;; esac
+}
+
 # Hold one question of the outbox. `target` is on record while the hold runs, so
 # a run killed in between repeats that hold and never opens a second one.
 hold_question() {  # <outbox-file>
@@ -160,9 +167,10 @@ hold_question() {  # <outbox-file>
         '{event: $id, verdict: "routine", summary: $s, started: []}' \
         | "$SCRIPT_DIR/fm-fleet-ledger.sh" decision_made "${origin:--}" || return 1
     fi
+    target=$(sed -n 's/.*already asked: \([A-Za-z0-9._-]*\).*/\1/p' <<< "$error" | head -n 1)
     rc=0
   fi
-  [ "$rc" != 0 ] || { rm -f "$1"; return 0; }
+  [ "$rc" != 0 ] || { name_notice_question "$id" "$target" && rm -f "$1"; return; }
   printf 'fm-decision: question %s was not held: %s\n' "$id" "$error" >&2
   jq -c 'del(.target)' <<< "$item" > "$1.tmp" && mv -f "$1.tmp" "$1"
   return 1
@@ -440,12 +448,12 @@ decide() {
     local last notes needs_answer=''
     last=$({ cut -f5- "$DIR/queue"; cat "$DIR/lines"; } | grep . | tail -n 1 | cut -c1-300)
     notes=$(note_ids | tr '\n' ' ')
-    [ ! -f "$DIR/no-fyi" ] || needs_answer=1
+    [ ! -f "$DIR/no-fyi" ] || needs_answer="ask-$ID"
     jq -Rc --arg notes "${notes% }" --arg needs_answer "$needs_answer" '
       {verdict: "routine", summary: ("Not handled after two tries: " + .)[0:200], captain: "", started: [], follow_ups: [],
        hand_to_live: ("Two tries got no decision, so look at it and decide."
          + (if $notes == "" then "" else " Answer captain note " + $notes + " with bin/fm-inbox.sh reply." end)
-         + (if $needs_answer == "" then "" else " The notice needs an answer: hold it as a captain question." end)
+         + (if $needs_answer == "" then "" else " The notice needs an answer: hold it as captain question " + $needs_answer + ". The notice stays open until that question is on the page." end)
          + " Last line: " + .)}' <<< "$last" | fm_decision_tell_tagged "$DIR/lines" | add_go_live | write_outcome
     return
   fi
@@ -628,7 +636,10 @@ question_held() {
   local named id
   named=$(outcome .asks.task)
   while IFS= read -r id; do
-    if { [ -z "$named" ] || [ "$named" = "$id" ]; } && hold_tool open "$id" >/dev/null 2>&1; then return 0; fi
+    if { [ -z "$named" ] || [ "$named" = "$id" ]; } && hold_tool open "$id" >/dev/null 2>&1; then
+      name_notice_question "$ID" "$id"
+      return 0
+    fi
   done < <({ cat "$DIR/tried" 2>/dev/null; fm_supervision_engine_commands "$DIR/stream" | jq -r '.[] | gsub("\n"; " ")'; } \
     | grep -v '(ended with an error)$' | grep -oE 'fm-captain-hold\.sh["'\'']? +hold +["'\'']?[A-Za-z0-9._-]+' | sed 's/.*[^A-Za-z0-9._-]//' | sort -u)
   return 1
