@@ -476,6 +476,23 @@ run_inbox "$home" drain --ack "$mach_id" >/dev/null \
 assert_present "$home/state/inbox/handled/$mach_id.note" "the machine note is handled"
 pass "drain --ack refuses a captain note with no reply and exempts machine notes"
 
+# --- a test note is told apart by its recorded field and wakes nobody --------
+
+home=$(make_home test-note)
+run_inbox "$home" test-note expect probe-1 || fail "a test note could not be expected"
+run_inbox "$home" note probe-1 >/dev/null || fail "the test note was refused"
+assert_equals "0" "$(count_wakes "$home")" "an expected test note wakes nobody"
+run_inbox "$home" note probe-2 >/dev/null || fail "seed note failed"
+assert_equals "1" "$(count_wakes "$home")" "a note nobody expects still wakes firstmate"
+run_inbox "$home" test-note clear probe-1 >/dev/null || fail "the test note that arrived was not cleared"
+assert_equals "1" "$(count_notes "$home")" "clearing takes only the test note"
+rc=0
+run_inbox "$home" test-note clear probe-1 >/dev/null || rc=$?
+assert_equals "3" "$rc" "clearing says when no test note arrived"
+run_inbox "$home" note probe-1 >/dev/null || fail "seed note failed"
+assert_equals "2" "$(count_wakes "$home")" "a cleared token is an ordinary note again"
+pass "an expected test note wakes nobody and is cleared by its recorded field"
+
 # --- recheck raises the notes that still owe an answer -------------------------
 
 home=$(make_home recheck)
