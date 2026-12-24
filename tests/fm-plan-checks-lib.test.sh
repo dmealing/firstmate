@@ -399,6 +399,35 @@ test_discarded_work_proves_nothing() {
   pass "discarding a task passes no answers"
 }
 
+test_notice_keeps_caller_globals_and_targets_given_state() {
+  local case_dir other_state target_state out
+  case_dir=$(make_case notice-globals)
+  other_state="$case_dir/other-state"
+  target_state="$case_dir/target-state"
+  mkdir -p "$other_state" "$target_state"
+  # shellcheck disable=SC2016 # The inner shell expands its own variables.
+  out=$(bash -u -e -c '
+    STATE="$2"
+    FM_HOME="$3/other-home"
+    FM_WAKE_QUEUE="$2/.wake-queue"
+    FM_WAKE_QUEUE_LOCK="$2/.wake-queue.lock"
+    . "$1/bin/fm-plan-checks-lib.sh"
+    fm_plan_checks_notice "$4" task-1 "first notice"
+    [ "$STATE" = "$2" ] || { echo "STATE changed: $STATE"; exit 1; }
+    [ "$FM_HOME" = "$3/other-home" ] || { echo "FM_HOME changed: $FM_HOME"; exit 1; }
+    [ "$FM_WAKE_QUEUE" = "$2/.wake-queue" ] || { echo "FM_WAKE_QUEUE changed: $FM_WAKE_QUEUE"; exit 1; }
+    [ "$FM_WAKE_QUEUE_LOCK" = "$2/.wake-queue.lock" ] || { echo "FM_WAKE_QUEUE_LOCK changed: $FM_WAKE_QUEUE_LOCK"; exit 1; }
+    # Call again now that fm-wake-lib.sh is already loaded for this shell.
+    fm_plan_checks_notice "$4" task-2 "second notice"
+    [ "$STATE" = "$2" ] || { echo "STATE changed on second call: $STATE"; exit 1; }
+  ' _ "$ROOT" "$other_state" "$case_dir" "$target_state" 2>&1) \
+    || fail "notice altered caller globals: $out"
+  assert_absent "$other_state/.wake-queue" "notice leaked into the caller's state queue"
+  assert_equals 2 "$(count_lines $'\tcheck\tplan-checks-' "$target_state/.wake-queue")" \
+    "both notices did not land in the requested state queue"
+  pass "recording a Plan notice keeps caller globals intact and writes to the given state dir"
+}
+
 test_ship_and_scout_cleanup_pass_the_answers
 test_replayed_close_passes_the_answers
 test_done_command_passes_the_answers
@@ -414,3 +443,4 @@ test_done_as_discarded_passes_nothing
 test_answer_on_a_never_started_task_passes_nothing
 test_superseded_task_passes_nothing
 test_pr_settlement_passes_answers_only_when_merged
+test_notice_keeps_caller_globals_and_targets_given_state

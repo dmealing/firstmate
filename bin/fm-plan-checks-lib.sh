@@ -96,25 +96,33 @@ A later line for the same number replaces an earlier one.
 SECTION
 }
 
+# Record one durable wake notice for <subject> in <state-dir>. Runs without a
+# subshell so sourcing bin/fm-wake-lib.sh does not mark its globals modified in
+# a subshell for callers (SC2031); local bindings keep the caller's home and
+# queue globals unchanged and aim fm_wake_append at <state-dir>.
+_fm_plan_checks_record_notice() {  # <state-dir> <subject> <message>
+  local state=$1 subject=$2 message=$3 told status=0
+  local FM_ROOT=${FM_ROOT:-} FM_HOME=${FM_HOME:-}
+  local FM_STATE_OVERRIDE=$state STATE=$state
+  local FM_WAKE_QUEUE="$state/.wake-queue" FM_WAKE_QUEUE_LOCK="$state/.wake-queue.lock"
+  # shellcheck source=bin/fm-wake-lib.sh disable=SC1091
+  declare -F fm_wake_append >/dev/null || . "$_FM_PLAN_CHECKS_DIR/fm-wake-lib.sh" || return 1
+  [ -d "$state" ] || mkdir -p "$state" || return 1
+  told="$state/plan-checks-notices"
+  [ ! -L "$told" ] || return 1
+  fm_lock_acquire_wait "$told.lock" || return 1
+  if ! grep -Fxq -- "$subject" "$told" 2>/dev/null; then
+    { fm_wake_append check "plan-checks-$subject" "check: plan-checks $subject: $message" \
+      && printf '%s\n' "$subject" >> "$told"; } || status=1
+  fi
+  fm_lock_release "$told.lock"
+  return "$status"
+}
+
 # Tell firstmate once per <subject> (a task id, or the tool itself).
 fm_plan_checks_notice() {  # <state-dir> <subject> <message>
-  local state=$1 subject=$2 message=$3
-  # A subshell keeps the wake library's globals out of the caller.
-  (
-    FM_STATE_OVERRIDE=$state
-    # shellcheck source=bin/fm-wake-lib.sh disable=SC1091
-    declare -F fm_wake_append >/dev/null || . "$_FM_PLAN_CHECKS_DIR/fm-wake-lib.sh"
-    told="$state/plan-checks-notices"
-    [ ! -L "$told" ] || exit 1
-    fm_lock_acquire_wait "$told.lock" || exit 1
-    status=0
-    if ! grep -Fxq -- "$subject" "$told" 2>/dev/null; then
-      { fm_wake_append check "plan-checks-$subject" "check: plan-checks $subject: $message" \
-        && printf '%s\n' "$subject" >> "$told"; } || status=1
-    fi
-    fm_lock_release "$told.lock"
-    exit "$status"
-  ) || printf 'warning: the Plan checks notice for %s could not be recorded\n' "$subject" >&2
+  _fm_plan_checks_record_notice "$1" "$2" "$3" \
+    || printf 'warning: the Plan checks notice for %s could not be recorded\n' "$2" >&2
   return 0
 }
 
