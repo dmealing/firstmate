@@ -957,3 +957,60 @@ rm -f "$S"/dispatch/events/*/not-before
 dispatcher once || fail "escalation with a local data/ path in the status line failed"
 assert_contains "$(cat "$S"/dispatch/live.inbox/*.msg)" 'nm-1-findings.txt' "the hand-over lost the data/ path of the status line"
 pass "unattached local data/ files are refused by --check, accepted when attached, and never break escalation"
+
+# --- the watcher's settings ---------------------------------------------------
+# A copy of bin/ whose watcher only records what it was started with.
+SETTINGS_BIN="$TMP_ROOT/settings-root/bin"
+mkdir -p "$TMP_ROOT/settings-root"
+cp -R "$ROOT/bin" "$SETTINGS_BIN"
+cat > "$SETTINGS_BIN/fm-watch.sh" <<'SH'
+#!/usr/bin/env bash
+printf '%s %s %s %s\n' "$$" "${FM_STALL_WAIT_COMMANDS:-unset}" "${FM_CHECK_INTERVAL:-unset}" \
+  "${FM_WATCH_HANDLING_SUCCESSOR:-unset}" > "$FM_HOME/watcher-env.tmp"
+mv "$FM_HOME/watcher-env.tmp" "$FM_HOME/watcher-env"
+while :; do sleep 0.1; done
+SH
+
+watcher_start() {  # start the copied dispatcher, wait for its record, set $seen
+  rm -f "$FM_HOME/watcher-env"
+  env -u FM_STALL_WAIT_COMMANDS -u FM_CHECK_INTERVAL bash "$SETTINGS_BIN/fm-dispatcher.sh" run 2>/dev/null &
+  service=$!
+  wait_until "the watcher to start" test -s "$FM_HOME/watcher-env"
+  wait_until "the watcher record" test -s "$S/dispatch/watcher"
+  seen=$(cat "$FM_HOME/watcher-env")
+  is "$(head -n 1 "$S/dispatch/watcher")" "${seen%% *}" "the recorded pid is the watcher's own"
+  seen=${seen#* }
+}
+watcher_end() {
+  kill "$service"
+  wait "$service" 2>/dev/null
+  [ ! -e "$S/dispatch/watcher" ] || fail "the watcher record was left behind"
+}
+
+new_home watch-settings-none
+watcher_start
+is "$seen" 'unset unset 1' "a home with no settings file starts the watcher as before"
+watcher_end
+pass "without watcher settings the watcher starts as before"
+
+new_home watch-settings
+# Slower than the pause before the record is taken: it must still name the watcher.
+printf 'sleep 0.5\nexport FM_STALL_WAIT_COMMANDS=queue-client\nexport FM_CHECK_INTERVAL=111\n' > "$FM_HOME/config/watch.env"
+watcher_start
+is "$seen" 'queue-client 111 1' "config/watch.env reaches the dispatcher's watcher"
+FM_STATE_OVERRIDE="$S" bash -c '. "$1/bin/fm-wake-lib.sh"; . "$1/bin/fm-dispatcher-lib.sh"; fm_dispatch_process_live "$2"' \
+  _ "$ROOT" "$S/dispatch/watcher" || fail "the record does not identify the running watcher"
+watcher_end
+printf 'export FM_CHECK_INTERVAL=30\n' > "$FM_HOME/config/x-mode.env"
+watcher_start
+is "$seen" 'queue-client 30 1' "x-mode.env wins over watch.env"
+watcher_end
+pass "the dispatcher's watcher takes the home's watcher settings, x-mode last"
+
+new_home watch-settings-broken
+printf 'export FM_STALL_WAIT_COMMANDS=queue-client\nif\n' > "$FM_HOME/config/watch.env"
+watcher_start
+assert_contains "$(cat "$S/dispatch/watcher.err")" 'watch.env' "a broken settings file is named in the watcher's errors"
+kill -0 "$service" 2>/dev/null || fail "a broken settings file stopped the dispatcher"
+watcher_end
+pass "a broken watch.env is reported and does not stop the dispatcher"

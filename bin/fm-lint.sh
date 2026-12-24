@@ -10,10 +10,11 @@
 # following. CI, main, and merge-base-less runs attempt --norc
 # --external-sources with full dataflow for each canonical root. An ordinary
 # local branch (changed-file mode, including the no-mistakes lint step) drops
-# --external-sources, keeps dataflow, and excludes SC1091, SC2034, SC2153,
-# and SC2329, the codes that need library context. CI checks those codes
-# on source-following attempts (see the memory fallback below). Explicit
-# paths attempt --external-sources with the selected dataflow mode.
+# --external-sources and keeps dataflow, so any finding that depends on sourced
+# files is left to CI (for example SC2031), and it also excludes SC1091,
+# SC2034, SC2153, and SC2329. CI sees those findings only on source-following
+# attempts (see the memory fallback below). Explicit paths attempt
+# --external-sources with the selected dataflow mode.
 # Tests stop source analysis at imported production modules because CI analyzes
 # every production shell separately as a canonical, source-aware root.
 # The default (no explicit-path) path also runs bin/fm-lint-workflows.sh so a
@@ -39,8 +40,9 @@
 #   - Otherwise (an ordinary local branch with a real merge-base) it lints
 #     only the canonical-set files changed since that merge-base, including
 #     uncommitted local edits, via plain local `git diff` (no network, no
-#     `gh`). That local pass drops --external-sources and excludes SC1091,
-#     SC2034, SC2153, and SC2329. A changed lint-definition file (including a
+#     `gh`). That local pass drops --external-sources, so it misses findings
+#     that depend on sourced files, and excludes SC1091, SC2034, SC2153, and
+#     SC2329. A changed lint-definition file (including a
 #     delete or rename) still upgrades to the full canonical set with
 #     --external-sources and full dataflow. A changed sourced helper stays on
 #     the changed canonical files in local no-source mode and prints a note
@@ -95,8 +97,9 @@
 # without --external-sources under the same memory limit and only the time
 # left in that root's original deadline; with under a second left, the
 # memory failure stands without a retry. A clean retry passes
-# with an explicit memory-fallback reason and warning; only the same
-# cross-file-dependent codes omitted in local no-source lint are excluded.
+# with an explicit memory-fallback reason and warning. Like local no-source
+# lint, it cannot report findings that depend on sourced files (for example
+# SC2031) and excludes the same four codes.
 # Other findings and failed retries still fail lint. The retry's diagnostics
 # replace the failed attempt's output; peak RSS is the maximum of both attempts.
 #
@@ -172,8 +175,9 @@ if [ "${1:-}" = "--internal-root" ]; then
 fi
 
 REQUIRED_SHELLCHECK=0.11.0
-# Cross-file codes that need --external-sources. No-source checks (local
-# changed-file mode and memory fallback) cannot judge them.
+# Codes excluded from no-source checks (local changed-file mode and memory
+# fallback) because they misfire without --external-sources. This is not the
+# whole gap: other findings, such as SC2031, are silently absent there.
 LOCAL_NOX_EXCLUDE=SC1091,SC2034,SC2153,SC2329
 SELF_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd -P)"
 SELF="$SELF_DIR/fm-lint.sh"
@@ -385,13 +389,12 @@ fm_lint_run_root() {  # <index> <path> <output-dir> <shard-index>
     reason=$(fm_lint_classify_root "$invocation_rc" "$fallback_err")
     rss_kib=$(fm_lint_max_root_rss \
       "$(fm_lint_root_rss "$rss_file")" "$(fm_lint_root_rss "$fallback_rss")")
-    printf 'fm-lint: %s hit the memory ceiling with --external-sources (reason=%s rc=%s); retried without it' \
-      "$path" "$initial_reason" "$initial_rc" >> "$output_dir/shard.$shard_index.out"
+    printf 'fm-lint: %s hit the memory ceiling with --external-sources (reason=%s rc=%s); retried without it, so findings that depend on sourced files (for example SC2031) were not checked and %s are excluded' \
+      "$path" "$initial_reason" "$initial_rc" "$LOCAL_NOX_EXCLUDE" >> "$output_dir/shard.$shard_index.out"
     if [ "$reason" = ok ]; then
       reason=memory-fallback
       invocation_rc=0
-      printf '; fallback passed with cross-file codes excluded (%s)\n' "$LOCAL_NOX_EXCLUDE" \
-        >> "$output_dir/shard.$shard_index.out"
+      printf '; fallback passed\n' >> "$output_dir/shard.$shard_index.out"
     else
       printf '; fallback reason=%s rc=%s\n' "$reason" "$invocation_rc" \
         >> "$output_dir/shard.$shard_index.out"
@@ -1134,6 +1137,9 @@ if [ "$FAST" -eq 1 ]; then
   printf 'fm-lint.sh: fast local mode; ShellCheck extended analysis disabled\n' >&2
 elif [ "$FOLLOW_SOURCES" -eq 0 ]; then
   printf 'fm-lint.sh: local changed-file mode; ShellCheck source following disabled\n' >&2
+  printf 'fm-lint.sh: any finding that depends on sourced files (for example SC2031) is left to GitHub; %s are also excluded\n' \
+    "$LOCAL_NOX_EXCLUDE" >&2
+  printf 'fm-lint.sh: to check one file the way GitHub does: bin/fm-lint.sh <path> (like GitHub, it retries without source following, and says so, if the file runs out of memory)\n' >&2
 else
   printf 'fm-lint.sh: full ShellCheck extended analysis enabled\n' >&2
 fi

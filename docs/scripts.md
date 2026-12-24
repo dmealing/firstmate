@@ -73,6 +73,7 @@ The shared no-mistakes gate lifecycle boundary is summarized in [architecture.md
 | `fm-capacity.sh`         | Report of open lanes against the optional `config/lane-capacity` target, or a measured `auto` budget, and host headroom for queued-work dispatch; `--publish` writes this home's `state/lane-capacity.json`, and `--spawn-gate` is the opt-in spawn check |
 | `fm-lane-vitals-lib.sh`  | Read-only host vitals and per-lane process attribution behind `fm-capacity.sh`'s auto budget (Linux, macOS, the Windows host from WSL2, and native Windows under Git Bash/MSYS) |
 | `fm-validation-admit.sh` | Bounded wait for machine headroom (a machine-wide start spacing, then load and available memory) that a ship worker runs before starting a new validation run, so runs that finish together do not all start at once; advice, never a stop |
+| `fm-deploy.sh`           | Decide whether a project's merged work goes live by itself, and hand the deploy to the estate that owns it ([switch](configuration.md#automatic-deploys-configauto-deploy)) |
 | `fm-gate-skip.sh`        | Decide whether a small, safe change in a `config/gate-skip-projects` project may skip the `no-mistakes` gate using triage's structured fields and default-branch tests/lint, and log every skip to `state/gate-skips.jsonl` (`check`, `record-pr`, `list`) |
 | `fm-host-probe-lib.sh`   | Shared host load, core, and memory probes for `fm-capacity.sh` and `fm-validation-admit.sh` |
 | `fm-guard.sh`            | Warn on primary-checkout tangles, main-session pending wakes, and unhealthy supervision |
@@ -141,6 +142,7 @@ The shared no-mistakes gate lifecycle boundary is summarized in [architecture.md
 | `fm-procevent-when.sh`   | Fire a trust-bound deterministic action at most once when its registered condition holds, then wake with the outcome |
 | `fm-procevent-quarterdeck.sh` | Run the per-home answer listener for opt-in Quarterdeck: relay captain answers into the keyed intake and write results back ([contract](quarterdeck.md)) |
 | `fm-quarterdeck.sh`      | Publish this home's captain calls to opt-in Quarterdeck, serve its server, and re-check aged calls ([contract](quarterdeck.md)) |
+| `fm-quarterdeck-install.sh` | Install one Quarterdeck commit, refusing an unapproved work database upgrade or a change with an open captain question ([contract](quarterdeck.md#installing-a-new-version)) |
 | `fm-quarterdeck-lib.sh`  | Shared helpers for Quarterdeck flag reading, home identity and its claim, CLI name, and item keys, sourced by `fm-quarterdeck.sh` and `fm-procevent-quarterdeck.sh` |
 | `fm-procevent-attention.sh` | One-release compatibility wrapper delegating to `fm-procevent-quarterdeck.sh` ([contract](quarterdeck.md)) |
 | `fm-attention.sh`        | One-release compatibility wrapper delegating to `fm-quarterdeck.sh` ([contract](quarterdeck.md)) |

@@ -42,6 +42,7 @@
 #   fm-captain-hold.sh complete <origin-id> (--none | <task-id>...)
 #   fm-captain-hold.sh verify <origin-id>
 #   fm-captain-hold.sh open <task-id> [--identity] [--distinguish-absent]
+#   fm-captain-hold.sh answered-with <task-id> <text>
 #   fm-captain-hold.sh diverged
 #   fm-captain-hold.sh reconcile list
 #   fm-captain-hold.sh reconcile close <task-id> --evidence-file <path> [--by <supervisor>]
@@ -344,6 +345,14 @@
 # crew task reaches a due stale alarm - its open backlog hold need not appear in
 # the task's last status line - and on a 0 bounds repeated alarms from new pane
 # hashes for the decision.
+#
+# `answered-with` is the read-only predicate a script asks before acting on an
+# approval: is the task's newest resolution record the captain's own answer, and
+# is that answer exactly <text>? It compares the record's decision digest with
+# the digest of <text>, alone or as the keyed intake records it, so added words
+# never count as the same answer. It also reads the Done archive. Exit 0 means
+# yes, 1 means no (including an absent task and a call that is open again), and
+# 2 means the records could not be read.
 #
 # `diverged` is the read-only guard over the seam between the two records of
 # one captain call. See "record divergence" beside command_diverged below.
@@ -4147,6 +4156,39 @@ command_open() {  # <task-id> [--identity] [--distinguish-absent]
   exit 2
 }
 
+command_answered_with() {  # <task-id> <text>
+  local id=${1:-} text=${2:-} rc=0 body record digest mode source label
+  [ "$#" -eq 2 ] && [ -n "$text" ] || { usage >&2; exit 2; }
+  (command_open "$id" --distinguish-absent) || rc=$?
+  case "$rc" in
+    0) return 1 ;;
+    1) task_show "$id" || exit 2 ;;
+    3)
+      rc=0
+      task_show_archived "$id" || rc=$?
+      [ "$rc" -ne 124 ] || exit 2
+      [ "$rc" -eq 0 ] || return 1
+      ;;
+    *) exit 2 ;;
+  esac
+  body=$(show_field_value "$TASK_SHOW_OUTPUT" body) || exit 2
+  # The newest record's own fields, which end at its first blank line.
+  record=$(printf '%s\n' "$body" | awk '
+    !found && /^Resolution recorded by fm-(captain|decision)-hold[.]$/ { found = 1; next }
+    found && !NF { exit }
+    found { print }')
+  digest=$(printf '%s\n' "$record" | sed -n 's/^Decision digest: //p' | head -1)
+  mode=$(printf '%s\n' "$record" | sed -n 's/^Resolution mode: //p' | head -1)
+  source=$(printf '%s\n' "$record" | sed -n 's/^Answer source: //p' | head -1)
+  case "$mode" in answered|released|repaired) ;; *) return 1 ;; esac
+  [ -n "$digest" ] && [ -n "$source" ] || return 1
+  [ "$digest" != "$(sha256_text "$text")" ] || return 0
+  for label in '' "$text"; do
+    [ "$digest" != "$(sha256_text "$(keyed_decision_text "$source" "$id" "$text" "$label")")" ] || return 0
+  done
+  return 1
+}
+
 command_ready() {  # <task-id>
   local id=${1:-} show body needs options recommend missing=''
   [ "$#" -eq 1 ] || { usage >&2; exit 2; }
@@ -4183,6 +4225,7 @@ case "${1:-}" in
   complete) shift; command_complete "$@" ;;
   verify) shift; command_verify "$@" ;;
   open) shift; command_open "$@" ;;
+  answered-with) shift; command_answered_with "$@" ;;
   diverged) shift; command_diverged "$@" ;;
   reconcile) shift; command_reconcile "$@" ;;
   pr-policy) shift; command_pr_policy "$@" ;;

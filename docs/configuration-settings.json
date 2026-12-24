@@ -759,6 +759,17 @@
       "section": "Validation start spacing (config/validation-admit)"
     },
     {
+      "name": "auto-deploy",
+      "file": "config/auto-deploy",
+      "group": "pull-requests",
+      "type": "lines",
+      "default": null,
+      "applies": "next-use",
+      "captain": true,
+      "description": "Projects (one per line, on or off) whose merged work may be deployed without asking",
+      "section": "Automatic deploys (config/auto-deploy)"
+    },
+    {
       "name": "gate-skip-projects",
       "file": "config/gate-skip-projects",
       "group": "pull-requests",
