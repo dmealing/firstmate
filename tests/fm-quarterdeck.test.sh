@@ -1019,6 +1019,8 @@ test_a_priority_that_could_not_be_set_is_reported() {
     "firstmate was not told with the quarterdeck-priority check wake"
   assert_contains "$(cat "$home/state/.wake-queue" 2>/dev/null)" "update work-n --priority 0" \
     "firstmate was not told which priority is still owed"
+  assert_equals "work-n" "$(cat "$home/data/queue-order")" \
+    "a failed priority write skipped the queue-order placement"
   pass "a Do it now whose priority could not be set after the release says so on the page and wakes firstmate"
 }
 

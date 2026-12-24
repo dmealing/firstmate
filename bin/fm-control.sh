@@ -864,9 +864,14 @@ clear_agy_doorbell() {
 # exit verb writes it; fm-spawn --relaunch drops it before any replacement starts, and
 # teardown removes it with the task's other records.
 record_control_park() {  # <outcome>
-  local park="$STATE/$ID.control-parked" tmp
+  local park="$STATE/$ID.control-parked" tmp mark=''
+  if [ "$1" = stopped ]; then
+    [ "${FM_CONTROL_PARK_HOLD:-}" != estate ] || mark=' hold=estate'
+  else
+    case " $(cat -- "$park" 2>/dev/null) " in *' hold=estate '*) mark=' hold=estate' ;; esac
+  fi
   tmp=$(mktemp "$STATE/.$ID.control-parked.XXXXXX") || return 1
-  if printf 'parked_at=%s outcome=%s\n' "$(date +%s)" "$1" > "$tmp" && mv -f "$tmp" "$park"; then
+  if printf 'parked_at=%s outcome=%s%s\n' "$(date +%s)" "$1" "$mark" > "$tmp" && mv -f "$tmp" "$park"; then
     return 0
   fi
   rm -f "$tmp"

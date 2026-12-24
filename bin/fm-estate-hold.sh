@@ -445,7 +445,7 @@ cmd_hold() {
     ctrl_err_file=$(mktemp "$MATE_STATE/.estate-hold-exit.XXXXXX") \
       || die "cannot create temporary file in $MATE_STATE"
     ctrl_out=$(env -u FM_STATE_OVERRIDE -u FM_DATA_OVERRIDE -u FM_CONFIG_OVERRIDE -u FM_PROJECTS_OVERRIDE \
-      FM_HOME="$MATE_HOME" FM_ROOT_OVERRIDE="$FM_ROOT" \
+      FM_HOME="$MATE_HOME" FM_ROOT_OVERRIDE="$FM_ROOT" FM_CONTROL_PARK_HOLD=estate \
       "$SCRIPT_DIR/fm-control.sh" "$task_id" exit 2>"$ctrl_err_file") || ctrl_rc=$?
     err_line=$(first_line_clean "$(cat "$ctrl_err_file")")
     rm -f -- "$ctrl_err_file"

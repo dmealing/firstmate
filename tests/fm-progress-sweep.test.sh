@@ -490,10 +490,6 @@ test_sweep_queued_and_out_of_scope_rows() {
   pass "sweep: Queued orphans, held and secondmate rows, and a missing task record"
 }
 
-# tasks-axi `ready` also prints delivery-ready public-followup obligations as a
-# second table, ready_public_followups, which tasks-axi documents as never
-# dispatchable. This wraps the real tasks-axi to add one such row in that
-# documented shape, so only the sweep's reading of it is under test.
 # A Plan that lists <home> as Main, and a stand-in work-axi: ids starting with
 # "idea" are refused until <home>/approved-<id> exists, everything else may
 # start. FM_FAKE_PLAN_DOWN=1 fails every call. Each call is logged.
@@ -533,10 +529,12 @@ test_sweep_queued_idea_waits_for_approval() {
   local home out
   home=$(make_home pred-approval)
   seed_plan "$home"
+  axi "$home" add idea-lost "Idea with no home in the Plan" --kind ship --repo demo
   axi "$home" add idea-unit "Waiting idea" --kind ship --repo demo
   axi "$home" add next-unit "Approved work" --kind ship --repo demo
 
   out=$(run_plan_sweep "$home")
+  assert_equals "orphan queued-ready" "$(row_of "$out" idea-lost)" "an item the Plan has no home for is judged as before"
   assert_equals "progressing waiting-approval" "$(row_of "$out" idea-unit)" "an unapproved idea waits for approval"
   assert_equals "orphan queued-ready" "$(row_of "$out" next-unit)" "approved work nobody started is stalled"
   assert_absent "$home/state/plan-start-checks.jsonl" "the sweep must not record start checks"
@@ -552,28 +550,70 @@ write_hold() {  # <home> <mode> <stopped-json>
     "$2" "$3" > "$1/state/estate-hold.json"
 }
 
+# A teardown stand-in that only logs which task --clear asked it to retire.
+fake_teardown() {  # <home>
+  cat > "$1/fakebin/fm-teardown.sh" <<'SH'
+#!/usr/bin/env bash
+printf '%s\n' "$1" >> "$FM_HOME/teardowns"
+SH
+  chmod +x "$1/fakebin/fm-teardown.sh"
+  : > "$1/teardowns"
+}
+
+clear_with_fake_teardown() {  # <home>
+  run_clear_sweep "$1" FM_PROGRESS_TEARDOWN_BIN="$1/fakebin/fm-teardown.sh"
+}
+
 test_sweep_estate_hold_is_a_reason() {
   local home out
   home=$(make_home pred-estate-hold)
+  fake_teardown "$home"
   add_inflight "$home" ended %61 "paused [at=$OLD]: waiting for another change"
   add_inflight "$home" crashed %62 "working [at=$OLD]: building"
+  add_inflight "$home" finished %63 "done [at=$OLD]: fix on the local branch"
+  fm_write_meta "$home/state/rowless.meta" window=%64 backend=tmux kind=scout
+  age_anchors "$home" rowless
   axi "$home" add next-unit "Next unit" --repo demo
 
-  write_hold "$home" stop '["ended"]'
-  out=$(run_clear_sweep "$home") || fail "sweep failed: $out"
-  assert_equals "progressing estate-hold" "$(row_of "$out" ended)" "a worker the hold stopped is not stalled or cleared"
-  assert_present "$home/state/ended.meta" "a stopped worker keeps its record for the relaunch"
-  assert_equals "orphan worker-dead" "$(row_of "$out" crashed)" "a worker the hold did not stop is still reported"
+  write_hold "$home" stop '[]'
+  out=$(clear_with_fake_teardown "$home") || fail "sweep failed: $out"
+  assert_equals "progressing estate-hold" "$(row_of "$out" ended)" "a paused worker under a stop hold is not cleared"
+  assert_equals "progressing estate-hold" "$(row_of "$out" crashed)" "a worker already down under a stop hold is not stalled"
+  assert_equals "progressing estate-hold" "$(row_of "$out" rowless)" "a record with no backlog row is held too"
+  assert_equals "orphan worker-dead-after-done" "$(row_of "$out" finished)" "finished work is still reported"
+  assert_equals "" "$(cat "$home/teardowns")" "a stop hold keeps every held record"
   assert_equals "progressing estate-hold" "$(row_of "$out" next-unit)" "queued work waits while the home is on hold"
 
   write_hold "$home" finish '[]'
   out=$(run_sweep "$home")
+  assert_equals "orphan worker-dead" "$(row_of "$out" crashed)" "a finish hold reports a dead worker as before"
+  assert_equals "orphan paused-no-session" "$(row_of "$out" ended)" "a finish hold clears paused work as before"
   assert_equals "progressing estate-hold" "$(row_of "$out" next-unit)" "a finish hold also starts no queued work"
 
   printf 'not json\n' > "$home/state/estate-hold.json"
   out=$(run_sweep "$home")
+  assert_equals "orphan worker-dead" "$(row_of "$out" crashed)" "an unreadable hold record holds no worker"
   assert_equals "orphan queued-ready" "$(row_of "$out" next-unit)" "an unreadable hold record is reported, not masked"
-  pass "sweep: an estate hold is a reason for queued work and for the workers it stopped"
+  pass "sweep: a stop hold covers unfinished local work and queued work"
+}
+
+test_clear_keeps_the_worker_a_stop_hold_ended() {
+  local home out
+  home=$(make_home pred-hold-parked)
+  fake_teardown "$home"
+  add_inflight "$home" by-hold %65 "paused [at=$OLD]: waiting for another change"
+  add_inflight "$home" by-hand %66 "paused [at=$OLD]: waiting for another change"
+  printf 'parked_at=1 outcome=stopped hold=estate\n' > "$home/state/by-hold.control-parked"
+  printf 'parked_at=1 outcome=stopped\n' > "$home/state/by-hand.control-parked"
+
+  out=$(clear_with_fake_teardown "$home") || fail "sweep failed: $out"
+  assert_equals "by-hand" "$(cat "$home/teardowns")" "after resume only the hand-exited worker is cleared"
+
+  : > "$home/teardowns"
+  write_hold "$home" finish '[]'
+  out=$(clear_with_fake_teardown "$home") || fail "sweep failed: $out"
+  assert_equals "by-hand" "$(cat "$home/teardowns")" "a finish hold keeps the worker the stop hold ended"
+  pass "clear: a worker the stop hold ended keeps its record; a hand-exited one is cleared"
 }
 
 test_sweep_without_a_readable_plan_is_unchanged() {
@@ -596,6 +636,10 @@ test_sweep_without_a_readable_plan_is_unchanged() {
   pass "sweep: without a readable Plan queued rows are judged as before"
 }
 
+# tasks-axi `ready` also prints delivery-ready public-followup obligations as a
+# second table, ready_public_followups, which tasks-axi documents as never
+# dispatchable. This wraps the real tasks-axi to add one such row in that
+# documented shape, so only the sweep's reading of it is under test.
 test_sweep_ignores_ready_public_followups() {
   local home out
   home=$(make_home pred-followups)
@@ -1447,6 +1491,50 @@ test_recover_limits_failures_and_unprovable_silence() {
   pass "recover: limits defer, failures and unprovable silence are flagged without repeated restarts"
 }
 
+test_recover_leaves_a_stop_hold_alone() {
+  local home out
+  home=$(make_stall_home stall-hold)
+  add_quiet_worker "$home" gone %91 "working [at=$OLD]: building"
+  add_quiet_worker "$home" hung %92 "working [at=$OLD]: calling the network"
+  write_hold "$home" stop '[]'
+  assert_left_alone "$home" gone "a dead worker under a stop hold" FM_FAKE_LIVE_PANES=%92
+  assert_left_alone "$home" hung "a live worker under a stop hold" FM_FAKE_LIVE_PANES=%92
+  printf 'phase=stalled\nreason=session-gone\nsince=%s\noutcome=restart-failed\n' "$OLD" > "$home/state/gone.stall"
+  out=$(recover_tick "$home")
+  assert_equals "" "$out" "a held worker must not be announced as stalled"
+
+  write_hold "$home" finish '[]'
+  recover_twice "$home" FM_FAKE_LIVE_PANES=%92
+  assert_equals 2 "$(relaunch_count "$home")" "a finish hold restarts stalled workers as before"
+  pass "recover: a stop hold covers every unfinished worker; a finish hold changes nothing"
+}
+
+test_recover_does_not_restart_a_gone_session_behind_an_undated_pause() {
+  local home out
+  home=$(make_stall_home stall-gone-wait)
+  add_quiet_worker "$home" gone %91 "paused [at=$OLD]: waiting for the upstream release"
+  recover_twice "$home"
+  assert_equals 0 "$(relaunch_count "$home")" "a declared wait must not be restarted"
+  assert_equals stalled "$(stall_field "$home" gone phase)" "the gone session must be recorded"
+  assert_equals session-gone "$(stall_field "$home" gone reason)" "the reason must be recorded"
+  assert_equals not-restarted-declared-wait "$(stall_field "$home" gone outcome)" "the outcome must name the wait"
+  out=$(recover_tick "$home")
+  assert_contains "$out" "check: stalled gone: session-gone" "the record must notify"
+  out=$(recover_tick "$home")
+  assert_equals "" "$out" "the record must notify only once"
+
+  home=$(make_stall_home stall-gone-passed)
+  add_quiet_worker "$home" late %91 "paused [at=$OLD]: upstream release, until 2000-01-01T00:00Z"
+  recover_twice "$home"
+  assert_equals 1 "$(relaunch_count "$home")" "a passed pause date no longer waits"
+
+  home=$(make_stall_home stall-gone-switch)
+  add_quiet_worker "$home" swept %91 "paused [at=$OLD]: waiting for the upstream release"
+  : > "$home/config/progress-sweep"
+  assert_left_alone "$home" swept "a paused dead session that --clear owns"
+  pass "recover: a gone session behind an undated pause is recorded once, never restarted"
+}
+
 fm_test_run \
   test_sweep_flags_oct31_dead_worker_and_unlanded_work \
   test_sweep_paused_held_blocked_rows_have_reasons \
@@ -1462,6 +1550,7 @@ fm_test_run \
   test_sweep_queued_and_out_of_scope_rows \
   test_sweep_queued_idea_waits_for_approval \
   test_sweep_estate_hold_is_a_reason \
+  test_clear_keeps_the_worker_a_stop_hold_ended \
   test_sweep_without_a_readable_plan_is_unchanged \
   test_sweep_ignores_ready_public_followups \
   test_sweep_unquotes_numeric_and_boolean_ids \
@@ -1482,4 +1571,6 @@ fm_test_run \
   test_recover_restarts_a_silent_live_worker \
   test_recover_leaves_real_waits_and_stops_alone \
   test_recover_reads_github_checks \
-  test_recover_limits_failures_and_unprovable_silence
+  test_recover_limits_failures_and_unprovable_silence \
+  test_recover_leaves_a_stop_hold_alone \
+  test_recover_does_not_restart_a_gone_session_behind_an_undated_pause

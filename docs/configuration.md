@@ -2033,6 +2033,7 @@ The record stores `mode` (`finish` or `stop`), `actor`, `set_at` (UTC ISO-8601),
   Any worker, in-flight spawn, or validation run that cannot be stopped or whose state cannot be read is reported by name (and run id when known), the hold remains in place, and the command exits non-zero.
   Repeating `hold --mode stop` runs over the full ship/scout task list (retrying unreadable endpoints and still-active validations without lifting the hold) and prints `unchanged` only when nothing was stopped and nothing failed.
 
+While a `stop` hold stands, `bin/fm-progress-sweep.sh` does not report, clear, or restart any unfinished, unmerged ship or scout task in that home; after it, `--clear` still keeps each worker the hold ended until a relaunch or teardown.
 In both modes, the secondmate's own session stays running so it can still be talked to.
 `bin/fm-estate-hold.sh resume` removes the record and lists the workers and validation runs that `stop` ended without relaunching them automatically, noting that relaunched workers with aborted validations may need `no-mistakes axi sync --recover` before continuing.
 The mate sees an active hold in its session-start digest (`bin/fm-session-start.sh`), and external dashboards read it alongside the running worker count through `bin/fm-fleet-read.sh hold` ([fleet reads](fleet-reads.md#hold)) or `bin/fm-estate-hold.sh status`.
@@ -4497,6 +4498,7 @@ The flag is a home-local preference and is not inherited by secondmate homes.
 In every home, each watcher check sweep looks for local ship and scout workers whose session is gone or that have made no progress for `FM_STALL_SECS`.
 Such a worker is relaunched once through `bin/fm-control.sh`; if that fails, or it makes no new progress, it is recorded as stalled and one `check: stalled <id>` wake is queued.
 A declared wait that still holds, an open question or hold, a deliberate stop, and an active validation run are never treated as stalls.
+A gone session behind a pause with no `until` time is not relaunched: without `config/progress-sweep` it is recorded as stalled and reported once, and with it the heartbeat sweep owns it.
 The header of `bin/fm-progress-sweep.sh` owns the rules and the `state/<id>.stall` record, and `bin/fm-fleet-snapshot.sh` publishes it as each task's `stall` field.
 Secondmates and remote task records are out of scope.
 Set `FM_STALL_SECS=0` to turn this off.

@@ -747,7 +747,7 @@ refuse_answer() {  # <item-json>
 }
 
 apply_answer() {  # <source-id> <sequence> <item-json>
-  local sid=$1 seq=$2 item=$3 task occ key mode action answer origin outcome reason done_line priority='' err='' refusal rc
+  local sid=$1 seq=$2 item=$3 task occ key mode action answer origin outcome reason done_line priority='' err='' refusal rc pending owed
   task=$(jq -r '.task' <<<"$item")
   occ=$(jq -r '.occurrence' <<<"$item")
   key=$(jq -r '.key' <<<"$item")
@@ -788,37 +788,37 @@ apply_answer() {  # <source-id> <sequence> <item-json>
     "closed: $task")
       set_deferral "$key" deferred '' '' || true
       # Only after the release is recorded, so a refused or skipped answer
-      # never leaves a priority behind.
-      if [ -n "$priority" ] \
-        && ! err=$(home_env "$SCRIPT_DIR/fm-tasks-axi.sh" update "$task" --priority "$priority" 2>&1 >/dev/null); then
-        if fm_parent_channel_session_closed "$FM_HOME"; then
-          tell_main "$item" "The captain answered on Quarterdeck, and the answer is recorded: $answer" \
-            "Its queue priority is not set. That home sets it with: fm-tasks-axi.sh update $task --priority $priority"
-        else
-          wake_lib
-          fm_wake_append check "quarterdeck-priority:$task" \
-            "check: quarterdeck-priority $task: the captain's release is recorded but its queue priority is not set; run fm-tasks-axi.sh update $task --priority $priority" \
-            >/dev/null || die "cannot queue the priority notice for $task"
+      # never leaves a priority behind. A failed priority write does not skip
+      # the queue-order placement.
+      pending='' owed=''
+      if [ -n "$priority" ]; then
+        if ! err=$(home_env "$SCRIPT_DIR/fm-tasks-axi.sh" update "$task" --priority "$priority" 2>&1 >/dev/null); then
+          pending="queue priority could not be set ($(refusal_reason "$err"))"
+          owed="Its queue priority is not set. That home sets it with: fm-tasks-axi.sh update $task --priority $priority"
+          if ! fm_parent_channel_session_closed "$FM_HOME"; then
+            wake_lib
+            fm_wake_append check "quarterdeck-priority:$task" \
+              "check: quarterdeck-priority $task: the captain's release is recorded but its queue priority is not set; run fm-tasks-axi.sh update $task --priority $priority" \
+              >/dev/null || die "cannot queue the priority notice for $task"
+          fi
         fi
-        record_result "$key" "released, but its queue priority could not be set ($(refusal_reason "$err")); firstmate will set it"
-        home_env "$SCRIPT_DIR/fm-quarterdeck.sh" settle "$task" "$occ" --reason "captain released on Quarterdeck (priority pending)" --by captain >/dev/null 2>&1 || true
-        return 0
-      fi
-      if [ "$action" = now ] || [ "$action" = next ]; then
         if ! err=$(fm_queue_order_promote "$FM_HOME" "$DATA" "$CONFIG" "$task" "$action" 2>&1 >/dev/null); then
-          if fm_parent_channel_session_closed "$FM_HOME"; then
-            tell_main "$item" "The captain answered on Quarterdeck, and the answer is recorded: $answer" \
-              "Its queue order is not set. That home places $task with: fm-settings.sh set queue-order"
-          else
+          pending="${pending:+$pending and its }queue order could not be updated ($(refusal_reason "$err"))"
+          owed="${owed:+$owed
+}Its queue order is not set. That home places $task with: fm-settings.sh set queue-order"
+          if ! fm_parent_channel_session_closed "$FM_HOME"; then
             wake_lib
             fm_wake_append check "quarterdeck-queue-order:$task" \
-              "check: quarterdeck-queue-order $task: the captain's release is recorded with priority $priority but data/queue-order could not be updated; place $task in data/queue-order via fm-settings.sh set queue-order" \
+              "check: quarterdeck-queue-order $task: the captain's release is recorded but data/queue-order could not be updated; place $task in data/queue-order via fm-settings.sh set queue-order" \
               >/dev/null || die "cannot queue the queue-order notice for $task"
           fi
-          record_result "$key" "released, but its queue order could not be updated ($(refusal_reason "$err")); firstmate will set it"
-          home_env "$SCRIPT_DIR/fm-quarterdeck.sh" settle "$task" "$occ" --reason "captain released on Quarterdeck (queue order pending)" --by captain >/dev/null 2>&1 || true
-          return 0
         fi
+      fi
+      if [ -n "$pending" ]; then
+        tell_main "$item" "The captain answered on Quarterdeck, and the answer is recorded: $answer" "$owed"
+        record_result "$key" "released, but its $pending; firstmate will set it"
+        home_env "$SCRIPT_DIR/fm-quarterdeck.sh" settle "$task" "$occ" --reason "captain released on Quarterdeck (queue placement pending)" --by captain >/dev/null 2>&1 || true
+        return 0
       fi
       ! answer_needs_work "$action" "$answer" \
         || tell_main "$item" "The captain answered on Quarterdeck, and the answer is recorded: $answer"

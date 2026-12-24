@@ -430,10 +430,13 @@ test_stop_aborts_own_running_and_parked_runs_not_sibling_and_resume_lists() {
   assert_contains "$(cat "$d/wt-w1/committed.txt")" "dirty-edit" "uncommitted edit preserved"
   assert_equals "untracked-note" "$(cat "$d/wt-w1/scratch.txt")" "untracked file preserved"
   [ -f "$d/alpha/state/w1.meta" ] || fail "w1 task record removed"
+  assert_contains "$(cat "$d/alpha/state/w1.control-parked")" "hold=estate" "a worker the hold ended is marked"
+  assert_not_contains "$(cat "$d/alpha/state/w4.control-parked")" "hold=estate" "a worker already down is not marked"
 
   # Second stop after full success prints unchanged and exits 0.
   out=$(run_hold "$d" hold alpha --mode stop --actor captain)
   assert_contains "$out" "unchanged: alpha is already on hold (mode=stop" "second stop after full success says unchanged"
+  assert_contains "$(cat "$d/alpha/state/w1.control-parked")" "hold=estate" "a repeated stop keeps the mark"
 
   # Resume removes hold, lists stopped workers and validations, and prints sync --recover note.
   out=$(run_hold "$d" resume alpha --actor captain)

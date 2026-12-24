@@ -42,9 +42,12 @@
 #     inbox, which bound the grace window.
 #
 # Typed reasons an In-flight row is progressing, checked in this order:
-#   estate-hold     this home's stop hold (bin/fm-estate-hold-lib.sh) ended the
-#                   worker and keeps its record for a relaunch after resume, so
-#                   `--clear` leaves it alone too
+#   estate-hold     this home is on a stop hold (bin/fm-estate-hold-lib.sh) and
+#                   the task is a local ship or scout that is not finished or
+#                   merged, so `--clear` and stall recovery leave it alone too.
+#                   After the hold, `--clear` still keeps a worker the hold ended
+#                   (hold=estate in state/<id>.control-parked) until a relaunch
+#                   or teardown
 #   blocked-by      an open blocked-by edge on an open item
 #   hold-<kind>     an active backlog hold (hold-captain for a captain hold;
 #                   hold-parked/external/load/future while a live worker or
@@ -159,7 +162,8 @@
 # These are never stalls, and drop a record that has not been acted on:
 #   - a done, failed, blocked, or needs-decision status, an open captain call,
 #     a backlog hold or open blocker, or a backlog row that is not In flight;
-#   - a deliberate stop: idle exit, control exit, review park, merged cleanup;
+#   - a deliberate stop: idle exit, control exit, review park, merged cleanup,
+#     or a stop hold on this home;
 #   - an attributed validation run that is executing or parked at a gate;
 #   - a declared wait that still holds: a pause with a future `until` time, a
 #     live worker's pause for something outside its own session, or a job wait
@@ -168,8 +172,10 @@
 #     client that waits without using CPU);
 #   - a live worker whose recorded GitHub PR has a check still running.
 # A failed read of a session, backlog row, or PR leaves the task untouched.
-# In a home with config/progress-sweep, a dead session behind a declared pause
-# belongs to `--clear`, not to this pass.
+# A dead session behind a declared pause with no `until` time is not restarted:
+# it is recorded stalled with that outcome and reported once. In a home with
+# config/progress-sweep, any dead session behind a declared pause belongs to
+# `--clear`, not to this pass.
 #
 # The record, state/<id>.stall, is key=value lines published by rename:
 #   phase         watching | deferred | restarting | restarted | stalled
@@ -181,7 +187,8 @@
 #                 safely), or restart-unsafe (it cannot be proved that the
 #                 worker is silent: its processes or validation run cannot be
 #                 read, or it is mid-turn on a harness that records nothing
-#                 during a turn)
+#                 during a turn), or not-restarted-declared-wait (its session is
+#                 gone behind a declared pause with no `until` time)
 #   sample, notified   this script's own bookkeeping
 # deferred means the relaunch was refused by a capacity or session limit: that
 # is not a failed restart, and the next pass tries again. A restarted or
@@ -391,6 +398,22 @@ is_merged_cleanup_pending() {  # <id> <meta>
   return 1
 }
 
+estate_held=0
+fm_estate_hold_read "$STATE" && estate_held=1
+
+# 0 when this home's stop hold covers the task: local ship or scout work that is
+# neither finished nor merged. The sweep, --clear, and stall recovery share it.
+estate_hold_covers() {  # <id> <meta>
+  local kind
+  [ "$estate_held" -eq 1 ] && [ "$FM_ESTATE_HOLD_MODE" = stop ] && [ -f "$2" ] || return 1
+  kind=$(fm_meta_get "$2" kind)
+  kind=${kind:-ship}
+  case "$kind" in ship|scout) ;; *) return 1 ;; esac
+  [ -z "$(fm_meta_get "$2" remote_host)" ] || return 1
+  ! is_merged_cleanup_pending "$1" "$2" || return 1
+  [ "$(status_line_verb "$(status_current_line "$STATE/$1.status" "$kind")")" != "done" ]
+}
+
 # True (0) when a job with no live session is excluded from automatic
 # keep-branch clearing because it is waiting on its own validation, an open PR
 # about to land, an open captain question, or an in-flight lifecycle action.
@@ -398,6 +421,7 @@ paused_job_excluded() {  # <id> <meta> <meta-kind> <wait-line>
   local id=$1 meta=$2 meta_kind=$3 wait_line=$4 verb
   [ ! -e "$STATE/$id.control-relaunch" ] || return 0
   [ ! -e "$STATE/$id.review-park" ] || return 0
+  case " $(cat -- "$STATE/$id.control-parked" 2>/dev/null) " in *' hold=estate '*) return 0 ;; esac
   if [ -f "$STATE/$id.idle-exit" ] && [ -n "$(fm_meta_get "$STATE/$id.idle-exit" pending)" ]; then
     return 0
   fi
@@ -865,13 +889,14 @@ stall_restart() {  # <id> <meta> <reason> <since> <sample>
 
 stall_visit() {  # <id> <meta>
   local id=$1 meta=$2 kind phase liveness last age reason sample='' readable=1 rc since restarted_at
-  local WAIT_LINE='' RUN_UNKNOWN=0 RUNNING_SAMPLE='' RUNNING_WAIT=0
+  local WAIT_LINE='' RUN_UNKNOWN=0 RUNNING_SAMPLE='' RUNNING_WAIT=0 declared_wait=0
   kind=$(fm_meta_get "$meta" kind)
   kind=${kind:-ship}
   case "$kind" in ship|scout) ;; *) return 0 ;; esac
   [ -z "$(fm_meta_get "$meta" remote_host)" ] || return 0
   [ "$(fm_meta_get "$meta" cleanup_recovery)" != orca ] || return 0
   phase=$(stall_get "$id" phase)
+  if estate_hold_covers "$id" "$meta"; then stall_drop "$id"; return 0; fi
   if stall_excluded_locally "$id" "$meta" "$kind"; then stall_drop "$id"; return 0; fi
   case "$phase" in
     restarting|restarted|stalled)
@@ -891,9 +916,9 @@ stall_visit() {  # <id> <meta>
   case "$liveness" in
     dead)
       [ "$(newest_anchor_age "$id")" -ge "$GRACE" ] || return 0
-      if [ -n "$WAIT_LINE" ] && ! status_is_job_wait "$WAIT_LINE" && [ -e "$CONFIG/progress-sweep" ]; then
-        stall_drop "$id"
-        return 0
+      if [ -n "$WAIT_LINE" ] && ! status_is_job_wait "$WAIT_LINE"; then
+        if [ -e "$CONFIG/progress-sweep" ]; then stall_drop "$id"; return 0; fi
+        status_paused_until "$WAIT_LINE" >/dev/null || declared_wait=1
       fi
       reason='session-gone'
       ;;
@@ -953,6 +978,10 @@ stall_visit() {  # <id> <meta>
     watching|deferred)
       if [ "$(stall_get "$id" reason)" = "$reason" ] && [ "$(stall_get "$id" sample)" = "$sample" ]; then
         stall_lifecycle_busy "$id" && return 0
+        if [ "$declared_wait" = 1 ]; then
+          stall_write "$id" phase=stalled "reason=$reason" "since=${since:-$last}" outcome=not-restarted-declared-wait
+          return 0
+        fi
         if [ "$RUN_UNKNOWN" = 1 ] || [ "$readable" = 0 ]; then
           stall_write "$id" phase=stalled "reason=$reason" "since=${since:-$last}" outcome=restart-unsafe
           return 0
@@ -981,10 +1010,11 @@ stall_notify() {
     id=$(basename "$rec" .stall)
     if [ ! -f "$STATE/$id.meta" ]; then stall_drop "$id"; continue; fi
     [ "$(stall_get "$id" phase)" = stalled ] && [ -z "$(stall_get "$id" notified)" ] || continue
+    ! estate_hold_covers "$id" "$STATE/$id.meta" || continue
     reason=$(stall_get "$id" reason)
     outcome=$(stall_get "$id" outcome)
     since=$(stall_get "$id" since)
-    text="check: stalled $id: $reason since epoch $since, $outcome; it will not be restarted again automatically - inspect it, then relaunch, steer, or hold it (state/$id.stall)"
+    text="check: stalled $id: $reason since epoch $since, $outcome; it will not be restarted automatically - inspect it, then relaunch, steer, or hold it (state/$id.stall)"
     fm_wake_append check "stalled:$id" "$text" || continue
     printf 'notified=1\n' | cat -- "$rec" - > "$rec.tmp" && touch -r "$rec" "$rec.tmp" && mv -f -- "$rec.tmp" "$rec"
     printf '%s\n' "$text"
@@ -1024,16 +1054,6 @@ if ! ready_out=$(tasks_axi ready 2>&1); then
   exit 1
 fi
 
-estate_held=0
-fm_estate_hold_read "$STATE" && estate_held=1
-
-# 0 when this home's stop hold ended the worker, which resume may relaunch.
-estate_hold_stopped() {  # <id>
-  [ "$estate_held" -eq 1 ] && [ "$FM_ESTATE_HOLD_MODE" = stop ] || return 1
-  case $'\n'"$FM_ESTATE_HOLD_STOPPED_LIST"$'\n' in *$'\n'"$1"$'\n'*) return 0 ;; esac
-  return 1
-}
-
 # --- In flight ----------------------------------------------------------------
 SEEN_META_IDS=$'\n'
 while IFS=$'\t' read -r id kind _repo blocked held hold_kind hold_until; do
@@ -1062,7 +1082,7 @@ while IFS=$'\t' read -r id kind _repo blocked held hold_kind hold_until; do
       continue
     fi
   fi
-  if estate_hold_stopped "$id"; then emit progressing "$id" estate-hold; continue; fi
+  if estate_hold_covers "$id" "$meta"; then emit progressing "$id" estate-hold; continue; fi
   if [ "$blocked" = yes ]; then emit progressing "$id" blocked-by; continue; fi
   if [ "$held" = yes ]; then
     if [ "$hold_kind" != captain ] && [ -f "$meta" ] \
@@ -1199,7 +1219,7 @@ for meta in "$STATE"/*.meta; do
     fi
     continue
   fi
-  if estate_hold_stopped "$id"; then emit progressing "$id" estate-hold; continue; fi
+  if estate_hold_covers "$id" "$meta"; then emit progressing "$id" estate-hold; continue; fi
   [ "$(newest_anchor_age "$id")" -ge "$GRACE" ] || continue
   liveness=$(session_liveness "$meta")
   if [ "$liveness" = unreadable ]; then

@@ -100,7 +100,7 @@ fm_plan_start_skip() {  # <state-dir> <task-id> <reason>
 # shellcheck disable=SC2034 # Sets output globals read by the sourcing caller.
 fm_plan_start_check() {  # <home> <data-dir> <state-dir> <task-id>
   local home=$1 data=$2 state=$3 id=$4
-  local out rc=0 parsed known may_start reason label item item_home
+  local out rc=0 parsed known may_start reason label item item_home show_rc=0 wave_rc=0
   FM_PLAN_START_REASON=
   FM_PLAN_START_UNAVAILABLE=1
   command -v work-axi >/dev/null 2>&1 || {
@@ -151,16 +151,25 @@ fm_plan_start_check() {  # <home> <data-dir> <state-dir> <task-id>
   fi
   # The item must belong to this home: another home's answer, or an answer
   # whose owning home cannot be read, is a skip, never this start's verdict.
-  item=$(fm_run_timed "$FM_PLAN_START_TIMEOUT" work-axi show "$id" --json 2>/dev/null) || item=
+  item=$(fm_run_timed "$FM_PLAN_START_TIMEOUT" work-axi show "$id" --json 2>/dev/null) || {
+    show_rc=$?
+    item=
+  }
   item_home=$(jq -r '.home.name // empty' <<<"$item" 2>/dev/null)
   # An idea still waiting for the captain's yes, or stopped, is not an item yet:
   # `show` does not know it, and its owning home is on its wave entry.
   if [ -z "$item_home" ]; then
-    item=$(fm_run_timed "$FM_PLAN_START_TIMEOUT" work-axi wave list --all --json 2>/dev/null) || item=
+    item=$(fm_run_timed "$FM_PLAN_START_TIMEOUT" work-axi wave list --all --json 2>/dev/null) || {
+      wave_rc=$?
+      item=
+    }
     item_home=$(jq -r --arg key "$id" 'first(.ideas[]? | select(.key == $key) | .home) // empty' \
-      <<<"$item" 2>/dev/null)
+      <<<"$item" 2>/dev/null) || wave_rc=1
   fi
   if [ -z "$item_home" ]; then
+    # `show` exits nonzero for an item it does not hold, so only its timeout
+    # counts as a failed call.
+    [ "$show_rc" -eq 124 ] || [ "$wave_rc" -ne 0 ] || FM_PLAN_START_UNAVAILABLE=0
     fm_plan_start_skip "$state" "$id" "the Plan item's owning home could not be read"
     return 0
   fi
