@@ -886,6 +886,12 @@ test_changed_mode_drops_external_sources_and_excludes_cross_file_codes() {
   fm_lint_assert_flag_log "$flag_log" no "SC1091,SC2034,SC2153,SC2329"
   assert_contains "$out" "source following disabled" \
     "changed-mode local lint did not disclose dropped source following"
+  assert_contains "$out" "any finding that depends on sourced files (for example SC2031) is left to GitHub" \
+    "changed-mode local lint did not say which findings it leaves to GitHub"
+  assert_contains "$out" "SC1091,SC2034,SC2153,SC2329 are also excluded" \
+    "changed-mode local lint did not name its excluded codes"
+  assert_contains "$out" "bin/fm-lint.sh <path>" \
+    "changed-mode local lint did not print the explicit-path command"
   assert_grep $'analysis_mode\tlocal' "$telemetry" \
     "telemetry did not record local analysis mode"
   assert_grep $'source_directives\t5' "$telemetry" \
@@ -1051,7 +1057,13 @@ outer() {
   )
 }
 outer
+count=1
+# shellcheck source=tests/subshell-lib.bash
+. tests/subshell-lib.bash
+bump
+echo "$count"
 SH
+  printf '#!/usr/bin/env bash\nbump() { ( count=2 ); }\n' > "$test_root/tests/subshell-lib.bash"
   fakebin=$(fm_fakebin "$tmp")
   fm_lint_stub_git "$fakebin"
   diff_file="$tmp/diff.nul"
@@ -1063,14 +1075,16 @@ SH
     FM_TEST_GIT_DIFF_FILE="$diff_file" "$lint" 2>&1) || rc=$?
   [ "$rc" -eq 0 ] \
     || fail "changed-mode local lint failed a cross-file-only fixture"$'\n'"$out"
-  assert_not_contains "$out" "SC2034" "changed-mode local lint still reported SC2034"
-  assert_not_contains "$out" "SC2329" "changed-mode local lint still reported SC2329"
+  assert_not_contains "$out" "SC2034 (" "changed-mode local lint still reported SC2034"
+  assert_not_contains "$out" "SC2329 (" "changed-mode local lint still reported SC2329"
+  assert_not_contains "$out" "SC2031 (" "changed-mode local lint followed a sourced file"
 
   rc=0
   out=$("$lint" "$fixture" 2>&1) || rc=$?
   [ "$rc" -ne 0 ] || fail "explicit-path lint passed a cross-file-only fixture"$'\n'"$out"
   assert_contains "$out" "SC2034" "explicit-path lint did not keep SC2034"
   assert_contains "$out" "SC2329" "explicit-path lint did not keep SC2329"
+  assert_contains "$out" "SC2031 (" "explicit-path lint did not report a finding that needs sourced files"
   rm -f "$fixture"
   pass "fm-lint.sh changed mode excludes cross-file codes that explicit paths still report"
 }
@@ -2013,7 +2027,7 @@ SH
       || fail "the memory failure did not retry without external sources and exclude only cross-file codes"$'\n'"$(cat "$log")"
     assert_contains "$out" "hit the memory ceiling with --external-sources (reason=memory rc=251)" \
       "the fallback was not identified in the output"
-    assert_contains "$out" "fallback passed with cross-file codes excluded (SC1091,SC2034,SC2153,SC2329)" \
+    assert_contains "$out" "findings that depend on sourced files (for example SC2031) were not checked and SC1091,SC2034,SC2153,SC2329 are excluded" \
       "the narrower fallback result was not disclosed"
     awk -F '\t' '$1 == "end" && $3 ~ /teardown\.sh$/ && $9 == 0 && $10 == "memory-fallback" { found=1 } END { exit !found }' \
       "$tmp/pass.$mode.roots.tsv" || fail "the clean fallback was not recorded distinctly"
