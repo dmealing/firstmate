@@ -450,7 +450,6 @@ make_case() {
   case_dir="$TMP_ROOT/$name"
   fakebin="$case_dir/fakebin"
   mkdir -p "$case_dir/state" "$fakebin"
-  fm_fake_exit0 "$fakebin" no-mistakes
   cp -R "$tmpl/wt" "$tmpl/home" "$case_dir/"
   # Fresh watcher beacon so fm-guard stays quiet on end-to-end guard cases.
   touch "$case_dir/state/.last-watcher-beat"

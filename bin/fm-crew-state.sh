@@ -373,7 +373,7 @@ fi
 # a read after it sees the fetched head.
 emit_ship_status_done() {  # [extra-detail]
   local extra=${1:-} reason
-  if reason=$(FM_DOD_QUERY_TIMEOUT=$((NM_TIMEOUT / 3 + 1)) fm_dod_accept_ship_done "$KIND" "$(meta_value mode)" "$WT" "$(meta_value project)" \
+  if reason=$(fm_dod_accept_ship_done "$KIND" "$(meta_value mode)" "$WT" "$(meta_value project)" \
     "$LOG_LINE" "$STATE" "$ID" "$META" '' "${FM_CREW_STATE_PINNED_META_COPY:-}"); then
     emit "done" status-log "$(status_line_note "$LOG_LINE")${extra:+${SEP}$extra}"
   fi
@@ -1673,7 +1673,7 @@ if [ "$KIND" != secondmate ]; then
             || [ "$(awk 'NF { l = $0 } END { print l }' "$LOG" 2>/dev/null)" != "$LOG_LINE" ]; then
             emit unknown pane "harness state unavailable ($BUSY_VERDICT)${SEP}work resumed after done"
           fi
-          if DONE_REFUSAL=$(FM_DOD_QUERY_TIMEOUT=$((NM_TIMEOUT / 3 + 1)) fm_dod_accept_ship_done "$KIND" "$(meta_value mode)" "$WT" "$(meta_value project)" \
+          if DONE_REFUSAL=$(fm_dod_accept_ship_done "$KIND" "$(meta_value mode)" "$WT" "$(meta_value project)" \
             "$LOG_LINE" "$STATE" "$ID" "$META" '' "${FM_CREW_STATE_PINNED_META_COPY:-}"); then
             emit "done" status-log "$(status_line_note "$LOG_LINE")${SEP}harness state unavailable ($BUSY_VERDICT)"
           fi

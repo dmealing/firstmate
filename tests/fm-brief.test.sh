@@ -544,16 +544,12 @@ test_faster_paths_use_configured_authority_without_stacked_review() {
     "local-only brief hard-coded captain-only authority"
   assert_no_grep "Firstmate then reviews your branch diff" "$brief" \
     "local-only brief retained a personal review stacked on the selected delivery path"
-  assert_no_grep "base \`--intent\` only on this brief's \`## Captain's intent\`" "$home/data/$id/brief.md" \
+  assert_no_grep "pass \`--intent\` as only this brief's \`## Captain's intent\`" "$home/data/$id/brief.md" \
     "local-only brief must not include the no-mistakes --intent contract"
   id="brief-direct-intent-a4"
   FM_HOME="$home" "$ROOT/bin/fm-brief.sh" "$id" direct-proj --mode direct-PR >/dev/null 2>&1
-  assert_no_grep "base \`--intent\` only on this brief's \`## Captain's intent\`" "$home/data/$id/brief.md" \
+  assert_no_grep "pass \`--intent\` as only this brief's \`## Captain's intent\`" "$home/data/$id/brief.md" \
     "direct-PR brief must not include the no-mistakes --intent contract"
-  assert_grep "Public-target privacy rule:" "$home/data/$id/brief.md" \
-    "direct-PR brief must include the public-target privacy rule"
-  assert_no_grep "Public-target privacy rule:" "$home/data/brief-local-authority-a4/brief.md" \
-    "local-only brief must not include the public-target privacy rule"
   pass "fm-brief.sh: faster paths use configured authority without stacked review"
 }
 
@@ -607,14 +603,8 @@ test_no_mistakes_dod_wording() {
   # shellcheck disable=SC2016  # single quotes are deliberate: the backticks must stay literal
   assert_grep '`help`' "$brief" \
     "no-mistakes DOD must render literal backticks around help"
-  assert_grep "base \`--intent\` only on this brief's \`## Captain's intent\`" "$brief" \
-    "no-mistakes DOD must require --intent to be based on the Captain's intent subsection"
-  assert_grep "On a private repository, preserve the actual words without adding speaker labels or direct address" "$brief" \
-    "no-mistakes DOD must keep verbatim intent on private repositories"
-  assert_grep "Public-target privacy rule:" "$brief" \
-    "no-mistakes DOD must include the public-target privacy rule"
-  assert_grep "fm-public-privacy-check.sh" "$brief" \
-    "no-mistakes DOD must name fm-public-privacy-check.sh"
+  assert_grep "pass \`--intent\` as only this brief's \`## Captain's intent\`" "$brief" \
+    "no-mistakes DOD must require --intent to be the Captain's intent subsection"
   assert_grep "plus any later words the captain actually said" "$brief" \
     "no-mistakes DOD must allow later captain words in --intent"
   assert_grep "Do not include \`## Firstmate spec\`" "$brief" \
@@ -1779,7 +1769,7 @@ test_closes_is_rendered_only_when_set() {
   # shellcheck disable=SC2016  # literal backticks in rendered prose must stay unexpanded
   assert_grep 'with a plain `Closes #8504` line in its body' "$brief" \
     "the skipped-gate PR has no closing reference"
-  ! grep -v -e 'verdict: skip`: skip the gate run' -e 'line in the PR body you write.' "$brief" | grep -q 'Closes #8504' \
+  ! grep -v 'verdict: skip`: skip the gate run' "$brief" | grep -q 'Closes #8504' \
     || fail "the pipeline-written PR path told the worker to write a Closes line"
 
   FM_HOME="$home" "$ROOT/bin/fm-brief.sh" brief-closes-manual some-proj --mode no-mistakes --pr manual --closes 8504 >/dev/null 2>&1 \

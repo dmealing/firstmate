@@ -342,14 +342,6 @@ fm_pr_url_parse() {
   FM_PR_NUMBER=${BASH_REMATCH[4]}
 }
 
-# 0 only when the GitHub repository <owner/repo> is established private.
-# A <seconds> bound needs bin/fm-timeout-lib.sh sourced by the caller.
-fm_pr_github_repo_private() {  # <owner/repo> [<seconds>]
-  local bound=()
-  [ -z "${2:-}" ] || bound=(fm_run_timed "$2")
-  [ "$(${bound[@]+"${bound[@]}"} gh api "repos/$1" --jq .private 2>/dev/null)" = true ]
-}
-
 fm_pr_head_valid() {
   local head=${1-}
   local LC_ALL=C

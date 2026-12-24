@@ -157,7 +157,7 @@ test_flag_on_records_a_pr_registration() {
   # An unreadable forge answer: no draft refusal and no recorded head. The
   # same-owner login keeps the PR body guard off the network.
   # shellcheck disable=SC2016 # the single-quoted script expands in the fake gh
-  printf '%s\n' '#!/usr/bin/env bash' 'if [ "$1 $2" = "api user" ]; then printf "%s\n" acme; exit 0; fi' 'if [ "${1:-} ${3:-} ${4:-}" = "api --jq .private" ]; then printf "true\n"; exit 0; fi' 'exit 1' > "$FAKEBIN/gh"
+  printf '%s\n' '#!/usr/bin/env bash' 'if [ "$1 $2" = "api user" ]; then printf "%s\n" acme; exit 0; fi' 'exit 1' > "$FAKEBIN/gh"
   chmod +x "$FAKEBIN/gh"
   out=$(in_home "$ROOT/bin/fm-spawn.sh" "$TASK" "$PROJ_DIR" --mode direct-PR --yolo off 2>&1) \
     || fail "spawn failed: $out"

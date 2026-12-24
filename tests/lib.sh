@@ -806,20 +806,18 @@ fm_plan_refresh_idle() {
 }
 
 # fm_gh_body_guard_prelude <file> writes a fake-gh prelude into <file>: the
-# shebang plus the answers bin/fm-pr-check.sh's PR body/privacy guard needs,
-# so the guard stays inert in a fixture that is not testing it. The
+# shebang plus the two answers bin/fm-pr-check.sh's foreign-owner PR body guard
+# needs, so the guard stays inert in a fixture that is not testing it. The
 # authenticated-user lookup (`api user --jq .login`) answers as "fixture-user", a
 # foreign owner for every fixture URL; a bare `api user` read is left to the
-# fixture. The repository visibility lookup (`api repos/... --jq .private`)
-# answers "true" (private) and the live body read answers empty, which the guard
-# treats as a clean body. A fixture writes this prelude first, then appends its
-# own dispatch with `cat >> <file>`, keeping its heredoc quoting intact. The
-# prelude also carries fm_gh_conditional_prelude's adapter.
+# fixture. The live body read answers empty, which the guard treats as a clean
+# body. A fixture writes this prelude first, then appends its own dispatch
+# with `cat >> <file>`, keeping its heredoc quoting intact. The prelude also
+# carries fm_gh_conditional_prelude's adapter.
 fm_gh_body_guard_prelude() {
   cat > "${1:?fm_gh_body_guard_prelude: <file> required}" <<'SH'
 #!/usr/bin/env bash
 [ "${1:-} ${2:-} ${3:-}" != "api user --jq" ] || { printf '%s\n' fixture-user; exit 0; }
-[ "${1:-} ${3:-} ${4:-}" != "api --jq .private" ] || { printf 'true\n'; exit 0; }
 [ "${1:-} ${3:-} ${4:-}" != "api --jq .body" ] || exit 0
 SH
   fm_gh_conditional_prelude "$1"

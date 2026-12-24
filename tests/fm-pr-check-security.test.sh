@@ -5736,22 +5736,11 @@ SH
   pass "device re-record publication waits without rewriting its registration"
 }
 
-# A body-guard case answers the owner lookup with FM_TEST_GH_LOGIN, the repo
-# visibility lookup with FM_TEST_GH_PRIVATE (default false = public), the title
-# with FM_TEST_GH_TITLE, the body with FM_TEST_GH_BODY_FILE, and the commits
-# list with FM_TEST_GH_COMMITS_FILE, logging every gh call. Controlled fake
-# hostname and id binaries keep privacy checks deterministic on any host.
+# A body-guard case answers the owner lookup with FM_TEST_GH_LOGIN and the body
+# read with the contents of FM_TEST_GH_BODY_FILE, logging every gh call.
 make_body_case() {
   local dir
   dir=$(make_case "$1")
-  cat > "$dir/fakebin/hostname" <<'SH'
-#!/usr/bin/env bash
-printf '%s\n' "${FM_TEST_HOSTNAME:-cedar-box.local}"
-SH
-  cat > "$dir/fakebin/id" <<'SH'
-#!/usr/bin/env bash
-printf '%s\n' "${FM_TEST_ACCOUNT:-mira_acct}"
-SH
   cat > "$dir/fakebin/gh" <<'SH'
 #!/usr/bin/env bash
 printf '%s\n' "$*" >> "$FM_TEST_GH_LOG"
@@ -5760,34 +5749,11 @@ case "${1:-} ${2:-}" in
     [ -n "${FM_TEST_GH_LOGIN:-}" ] || exit 1
     printf '%s\n' "$FM_TEST_GH_LOGIN"
     ;;
-  "api --paginate")
-    if [ -n "${FM_TEST_GH_COMMITS_FILE:-}" ] && [ -f "$FM_TEST_GH_COMMITS_FILE" ]; then
-      cat "$FM_TEST_GH_COMMITS_FILE"
-    else
-      printf '%s\n' '[{"sha":"11111112222222","commit":{"message":"Clean fixture commit"}}]'
-    fi
-    ;;
-  "api repos/"*)
-    case "${3:-} ${4:-}" in
-      "--jq .private")
-        if [ "${FM_TEST_GH_PRIVATE+set}" = set ]; then
-          [ -z "$FM_TEST_GH_PRIVATE" ] || printf '%s\n' "$FM_TEST_GH_PRIVATE"
-        else
-          printf 'false\n'
-        fi
-        ;;
-      "--jq .title")
-        printf '%s\n' "${FM_TEST_GH_TITLE:-Clean fixture PR title}"
-        ;;
-      "--jq .body")
-        cat "$FM_TEST_GH_BODY_FILE"
-        ;;
-    esac
-    ;;
+  "api repos/"*) [ "${3:-} ${4:-}" != "--jq .body" ] || cat "$FM_TEST_GH_BODY_FILE" ;;
 esac
 exit 0
 SH
-  chmod +x "$dir/fakebin/gh" "$dir/fakebin/hostname" "$dir/fakebin/id"
+  chmod +x "$dir/fakebin/gh"
   write_task_meta "$dir"
   printf '%s\n' "$dir"
 }
@@ -5796,8 +5762,7 @@ run_body_check() {  # <dir> <login> <body> [fm-pr-check args...]
   local dir=$1 login=$2
   printf '%s\n' "$3" > "$dir/body.md"
   shift 3
-  HOME="/$(printf '%s' home)/mira_home" USER="mira_acct" LOGNAME="mira_acct" \
-    FM_TEST_GH_LOGIN="$login" FM_TEST_GH_BODY_FILE="$dir/body.md" \
+  FM_TEST_GH_LOGIN="$login" FM_TEST_GH_BODY_FILE="$dir/body.md" \
     run_check_entry "$dir" "$@" > "$dir/out" 2> "$dir/err"
 }
 
@@ -5859,79 +5824,12 @@ CASES
 
 test_same_owner_pr_skips_body_guard() {
   local url=https://github.com/o/r/pull/9 dir
-  dir=$(make_body_case body-same-owner-private)
-  FM_TEST_GH_PRIVATE=true run_body_check "$dir" O '## Intent' task-a "$url" \
-    || fail "body-same-owner-private: a same-owner private PR was refused: $(cat "$dir/err")"
-  assert_body_recorded "$dir" "$url" body-same-owner-private
-  ! grep -qF -- '--jq .body' "$dir/gh.log" || fail "body-same-owner-private: the body was read for a same-owner private PR"
-  pass "a same-owner private PR is recorded without a body read"
-}
-
-test_own_repo_public_pr_privacy_backstop() {
-  local url=https://github.com/o/r/pull/11 dir secret_sentence leak_path
-  secret_sentence="Please rewrite the quarterly billing reconciliation workflow before Friday afternoon so downstream audits stay deterministic."
-  leak_path="/$(printf '%s' home)/elena/private/report.txt"
-
-  # 1. Own-repository public PR with a clean paraphrase passes.
-  dir=$(make_body_case own-public-clean)
-  mkdir -p "$dir/home/data/task-a"
-  printf '# Task\n## Captain'\''s intent\n%s\n\n## Firstmate spec\nAdd tests.\n' "$secret_sentence" \
-    > "$dir/home/data/task-a/brief.md"
-  FM_TEST_GH_PRIVATE=false FM_TEST_GH_TITLE="Update billing audit workflow" \
-    run_body_check "$dir" O "Restates the billing workflow update in fresh prose." task-a "$url" \
-    || fail "own-public-clean: a clean own-repo public PR was refused: $(cat "$dir/err")"
-  assert_body_recorded "$dir" "$url" own-public-clean
-
-  # 2. Copied sentence in PR body is refused without printing the sentence.
-  dir=$(make_body_case own-public-copied)
-  mkdir -p "$dir/home/data/task-a"
-  printf '# Task\n## Captain'\''s intent\n%s\n\n## Firstmate spec\nAdd tests.\n' "$secret_sentence" \
-    > "$dir/home/data/task-a/brief.md"
-  FM_TEST_GH_PRIVATE=false \
-    run_body_check "$dir" O "$(printf 'Summary\n%s\n' "$secret_sentence")" task-a "$url" \
-    && fail "own-public-copied: copied intent in own public PR was accepted"
-  assert_body_refused "$dir" "public privacy: pr-body:2: copied-intent" own-public-copied
-  ! grep -qF "quarterly" "$dir/err" || fail "own-public-copied: copied text leaked to stderr"
-
-  # 3. Home path in PR body, host name in PR title, and private-list entry in commit message are caught without printing.
-  dir=$(make_body_case own-public-leaks)
-  printf 'Northstar Holdings\n' > "$dir/home/config/public-privacy-deny"
-  printf '[{"sha":"abc1234567890","commit":{"message":"Ship Northstar Holdings update"}}]\n' > "$dir/commits.json"
-  FM_TEST_GH_PRIVATE=false FM_TEST_GH_TITLE="Fix build on cedar-box" FM_TEST_GH_COMMITS_FILE="$dir/commits.json" \
-    run_body_check "$dir" O "See $leak_path for logs" task-a "$url" \
-    && fail "own-public-leaks: own public PR with leaks was accepted"
-  assert_body_refused "$dir" "public privacy: pr-title:1: host-name" own-public-leaks
-  grep -qF "public privacy: pr-body:1: home-path" "$dir/err" \
-    || fail "own-public-leaks: home-path finding missing: $(cat "$dir/err")"
-  grep -qF "public privacy: commit abc1234:1: private-list" "$dir/err" \
-    || fail "own-public-leaks: commit private-list finding missing: $(cat "$dir/err")"
-  for secret in "cedar-box" "$leak_path" "Northstar" "Holdings"; do
-    ! grep -qF "$secret" "$dir/err" || fail "own-public-leaks: private value leaked to stderr"
-  done
-
-  # 4. Unknown repository visibility fails closed and runs the privacy check.
-  dir=$(make_body_case own-unknown-vis)
-  FM_TEST_GH_PRIVATE='' FM_TEST_GH_TITLE="Built on cedar-box" \
-    run_body_check "$dir" O "Clean body" task-a "$url" \
-    && fail "own-unknown-vis: unknown visibility own PR with host name was accepted"
-  assert_body_refused "$dir" "public privacy: pr-title:1: host-name" own-unknown-vis
-
-  # 5. --body-reviewed overrides an own-repo public PR refusal and records it.
-  dir=$(make_body_case own-public-reviewed)
-  FM_TEST_GH_PRIVATE=false FM_TEST_GH_TITLE="Built on cedar-box" \
-    run_body_check "$dir" O "Clean body" --body-reviewed task-a "$url" \
-    || fail "own-public-reviewed: --body-reviewed override failed: $(cat "$dir/err")"
-  assert_body_recorded "$dir" "$url" own-public-reviewed
-  grep -qxF "pr_body_reviewed=$url" "$dir/home/state/task-a.meta" \
-    || fail "own-public-reviewed: override was not persisted"
-
-  # 6. Private own-repo PR skips the privacy guard completely even with host name and path.
-  dir=$(make_body_case own-private-skips)
-  FM_TEST_GH_PRIVATE=true FM_TEST_GH_TITLE="Built on cedar-box" \
-    run_body_check "$dir" O "See $leak_path" task-a "$url" \
-    || fail "own-private-skips: private own-repo PR was refused: $(cat "$dir/err")"
-  assert_body_recorded "$dir" "$url" own-private-skips
-  pass "own-repository public and unknown-visibility PRs run the shared privacy backstop without printing matched values, while private own-repo PRs skip it"
+  dir=$(make_body_case body-same-owner)
+  run_body_check "$dir" O '## Intent' task-a "$url" \
+    || fail "body-same-owner: a same-owner PR was refused: $(cat "$dir/err")"
+  assert_body_recorded "$dir" "$url" body-same-owner
+  ! grep -qF -- '--jq .body' "$dir/gh.log" || fail "body-same-owner: the body was read for a same-owner PR"
+  pass "a same-owner PR is recorded without a body read"
 }
 
 test_body_guard_refuses_unknown_owner() {
@@ -5976,7 +5874,6 @@ test_gerrit_ready_gate_reads_the_published_tree
 test_gerrit_nm_ready_gate_requires_recovered_custody
 test_foreign_pr_body_guard
 test_same_owner_pr_skips_body_guard
-test_own_repo_public_pr_privacy_backstop
 test_body_guard_refuses_unknown_owner
 test_body_reviewed_override
 test_merged_poll_retires_once

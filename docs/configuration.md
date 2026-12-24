@@ -93,12 +93,12 @@ These settings are captain-only:
 - Account pins and account lists: `claude-account`, `pi-account`, `claude-accounts`, `codex-accounts`, `secondmate-accounts/<id>/*`, and `t3code-instances`.
 - Merge posture: `project.<name>.yolo`.
 - Settings that run a command: `watch.env`, `wedge-alarm`, `nm-home-resolver`, `self-update-source`, and `watched-tools.json`.
-- Settings that loosen a safety boundary: `wedge-evidence-guards`, `claude-permission-mode`, `permission-prompts`, `codex-permission-mode`, `codex-approval-mode`, `launch-env-allowlist`, `dispatch-never-send`, `public-privacy-deny`, `public-privacy-allow`, `voice-read-deny`, `voice-read-scope`, `external-review-backup`, `crew-exclude-tools`, `claude-worker-plugins-off`, `herdr-lifecycle-spawn-guard`, `contribution-issue-replies`, `away-standing-dispatch`, and `gate-skip-projects`.
+- Settings that loosen a safety boundary: `wedge-evidence-guards`, `claude-permission-mode`, `permission-prompts`, `codex-permission-mode`, `codex-approval-mode`, `launch-env-allowlist`, `dispatch-never-send`, `voice-read-deny`, `voice-read-scope`, `external-review-backup`, `crew-exclude-tools`, `claude-worker-plugins-off`, `herdr-lifecycle-spawn-guard`, `contribution-issue-replies`, `away-standing-dispatch`, and `gate-skip-projects`.
 
 `set` refuses them without an explicit `--captain` flag, which a caller passes only on the captain's own instruction, as the captain's own settings page does.
 This list and the catalog's `captain` field must agree; `tests/fm-settings.test.sh` fails when a setting is in one and not the other.
 
-`dispatch-never-send`, `public-privacy-deny`, `public-privacy-allow`, and `voice-read-deny` hold values that must not leave the machine, so they are confidential.
+`dispatch-never-send` and `voice-read-deny` hold values that must not leave the machine, so they are confidential.
 `list` redacts their values, `get` redacts them unless `--captain` is passed, and their audit lines record the change with `confidential` true and no old or new value.
 
 ### Output
@@ -1451,28 +1451,6 @@ The optional local, gitignored `config/gate-skip-projects` file lists registered
 When the file is absent, no project may skip the gate through `bin/fm-gate-skip.sh`.
 The file is home-local, captain-only, and not inherited by secondmate homes; real project names belong only in this private file, never in tracked files.
 Every allowed skip appends one JSON line to `state/gate-skips.jsonl`, inspectable with `bin/fm-gate-skip.sh list`; `bin/fm-gate-skip.sh` owns the safety checks, log fields, and exit codes.
-
-## Public-target privacy lists (config/public-privacy-deny, config/public-privacy-allow)
-
-When a target repository is public or its visibility cannot be established, workers and `bin/fm-pr-check.sh` run `bin/fm-public-privacy-check.sh` against task intent files, the messages, added lines, and added or renamed file paths of every commit in `base..HEAD`, and pull request, change, or review titles and descriptions before publishing (`bin/fm-dod-lib.sh` owns the worker contract and `bin/fm-public-privacy-check.sh` owns the CLI, matching rules, and exit codes).
-Findings report only the target, line number, and kind, never the matched private value.
-On such a target a `no-mistakes` run skips `push`, `pr`, and `ci`, and the worker checks the recovered commits before it pushes and writes the pull request itself; a repository whose checks require the pipeline's attestation stops for a decision instead.
-
-The optional local, gitignored `config/public-privacy-deny` file lists exact literal values that must not appear in public publications, one per non-blank line not beginning with `#`.
-Entries are trimmed and whitespace-collapsed, matched case-insensitively, and inherited into secondmate homes like `config/dispatch-never-send`.
-An absent file changes nothing; a present file that is not a readable regular file fails the check closed.
-
-```text
-# Private names or identifiers
-Example Client Corp
-```
-
-The optional local, gitignored `config/public-privacy-allow` file is the only way past a finding, one exact entry per non-blank line not beginning with `#` (a `# reason` comment may follow the entry after whitespace).
-An entry equal to this host's local account name or machine host name clears `account-name` and `host-name` findings on it.
-An entry long enough to be a copied run itself also clears `copied-intent` on added lines that hold that exact string, for wording a task requires word for word in a file.
-It never bypasses `home-path` or `private-list`, and never clears `copied-intent` in intent files, commit messages, titles, or descriptions.
-Because host names and local accounts are machine-specific, `config/public-privacy-allow` is home-local and not inherited by secondmate homes.
-Both files are captain-only and confidential.
 
 ## PR-ready line after green (config/ready-after-green)
 
@@ -3463,7 +3441,7 @@ A project whose outside maintainer reviews and merges, and whose hand-written PR
 `pr=manual` is the one accepted value, off by default, read like `forge=`: `bin/fm-project-mode.sh --pr <name>` reads it back, and its header owns the grammar and refusals.
 It applies to a `no-mistakes` ship on a project with no `forge=` binding only, so the registry refuses it on `direct-PR`, which already leaves the PR text to the worker, on `local-only`, which opens no PR, and beside a forge.
 Firstmate passes it to `bin/fm-brief.sh --pr manual` at intake the same way it passes `--forge`, `bin/fm-spawn.sh` refuses a brief whose `pr=` disagrees with the registry, and `bin/fm-promote.sh` reads it from the registry.
-The generated brief then has the worker pass `--skip pr,ci` on every `no-mistakes axi run` (`--skip push,pr,ci` and its own push on a [public target](#public-target-privacy-lists-configpublic-privacy-deny-configpublic-privacy-allow)), write the PR title and body itself, open or update the PR with `gh-axi`, and wait for the PR's checks; when `no-mistakes axi triage` answers `verdict: skip`, the worker opens the PR itself with no run at all.
+The generated brief then has the worker pass `--skip pr,ci` on every `no-mistakes axi run`, write the PR title and body itself, open or update the PR with `gh-axi`, and wait for the PR's checks; when `no-mistakes axi triage` answers `verdict: skip`, the worker opens the PR itself with no run at all.
 `bin/fm-dod-lib.sh` owns that text, including the `require-no-mistakes` exception.
 The token is the thin registry form of no-mistakes' own keep-text option, [kunchenguid/no-mistakes#1648](https://github.com/kunchenguid/no-mistakes/issues/1648), and is meant to map onto it once that exists.
 

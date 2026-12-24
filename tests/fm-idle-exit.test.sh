@@ -1325,7 +1325,6 @@ case "\$*" in
   *"--json isDraft"*) printf '{"isDraft":false}\n' ;;
   *"--json headRefOid"*) printf '%s\n' "$head1" ;;
   *"api user"*) printf 'example\n' ;;
-  *"--jq .private"*) printf 'true\n' ;;
   *) exit 0 ;;
 esac
 SH

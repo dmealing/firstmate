@@ -131,11 +131,8 @@
 # local-only, and external blocks do not call it and render unchanged.
 # The backgrounded drive call runs with a long --wait and the worker acts only
 # on its return, because each poll in between resends the worker's whole context.
-# This file is the one owner of the no-mistakes `--intent` contract and of the
-# public-target publishing privacy contract shared across no-mistakes (standard,
-# pr=manual, and triage `verdict: skip`), direct-PR, gerrit, and external.
-# On a private repository, `--intent` carries only the brief's
-# `## Captain's intent` subsection plus later captain words verbatim, never
+# This file is the one owner of the no-mistakes `--intent` contract: only the
+# brief's `## Captain's intent` subsection plus later captain words, never
 # `## Firstmate spec` and never the worker's own tradeoffs.
 # Author the subsection body and later relays as the actual words, without
 # adding speaker labels or direct address: the heading supplies provenance and
@@ -148,19 +145,12 @@
 # The string passed must be self-sufficient - it plus the codebase reconstructs
 # roughly the same specification - so a report, decision, or PR the intent
 # refers to is written into it as substance, never left as a pointer.
-# On a public repository or when target visibility cannot be established, the
-# brief's `## Captain's intent` stays word for word because it is private, while
-# everything published or passed to the pipeline - the task intent file, commit
-# messages, and the PR, change, or review title and description - is written as
-# a paraphrase that keeps every requirement and boundary without repeating the
-# captain's sentences or identifying the machine, account name, home-directory
-# paths, or private-list values. The worker runs
-# bin/fm-public-privacy-check.sh before anything is pushed, uploaded, published,
-# or passed to a run, and rewrites text or rewords unpublished local commits
-# (never pushed commits) until clean. A no-mistakes run there never publishes:
-# it skips `push`, `pr`, and `ci`, and the worker recovers the run's commits,
-# checks them, then pushes and writes the PR itself. A public target whose
-# workflow requires the pipeline's attestation stops with `needs-decision`.
+# Before starting a new run that opens a PR (including one from triage's
+# printed command), the worker checks the target repository's visibility with
+# the block's forge CLI and passes `--no-publish-intent` whenever it is public
+# or cannot be established, omitting it on a private repository; a run that
+# skips `pr` may ignore this, and an unknown-flag or daemon refusal stops with
+# `needs-decision` rather than starting without it.
 # bin/fm-brief.sh scaffolds those two `# Task` subsections; bin/fm-spawn.sh and
 # bin/fm-promote.sh refuse leftover `{TASK}` / `{FIRSTMATE_SPEC}` placeholders
 # and a `## Captain's intent` line opening with a Captain label or address
@@ -481,8 +471,7 @@ fm_brief_intent_overlay() {  # <captain-intent>
 # Current no-mistakes intent contract
 This section supersedes every earlier brief instruction about constructing `--intent`, but not later clarifications actually supplied by the captain.
 Use everything under `## Captain intent authorized for --intent` through the end of this brief, including any nested subheadings but excluding that heading, plus any later words the captain actually supplied as `--intent`; never include Firstmate specification or other mixed Task content.
-On a private repository, preserve those words without adding speaker labels or direct address.
-On a public repository or when visibility cannot be established, keep this private brief word for word, write the task intent file as a paraphrase that keeps every requirement and boundary without repeating the captain's sentences or identifying details, and run the privacy check command the Definition of done renders until clean before your first push or run, publishing only as the Definition of done requires.
+Preserve those words without adding speaker labels or direct address.
 Firstmate-authored constraints, acceptance criteria, implementation details, decisions, and tradeoffs are specification, not captain intent.
 The Definition of done's rule that `--intent` must be self-sufficient still governs the string you pass: resolve any report, decision, or PR the intent below refers to into its substance rather than passing the pointer.
 
@@ -536,123 +525,6 @@ fm_ask_user_escalation_block() {  # <data-dir> <task-id>
 EOF
 }
 
-# The privacy check command a brief renders for one task.
-fm_public_privacy_cmd() {  # [<task-id>] [<base-q>]
-  local cmd
-  printf -v cmd '%q' "${FM_ROOT:-$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)}/bin/fm-public-privacy-check.sh"
-  [ -z "${1:-}" ] || printf -v cmd '%s --task %q' "$cmd" "$1"
-  [ -z "${2:-}" ] || cmd="$cmd --base $2"
-  printf '%s' "$cmd"
-}
-
-# Shared public-target publishing privacy rule for every mode that publishes:
-# <surface> is what the mode publishes besides commits, a `pr`, a Gerrit
-# `change`, or an external `review`. local-only publishes nothing and never
-# calls it.
-fm_public_privacy_block() {  # <no-mistakes|direct-PR> <pr|change|review> <forge-cli> [<task-id>] [<base-q>]
-  local mode=$1 surface=$2 forge_cli=$3 check_cmd intent_clause='' intent_flag=''
-  local visibility texts first again flags
-  check_cmd=$(fm_public_privacy_cmd "${4:-}" "${5:-}")
-  if [ "$mode" = no-mistakes ]; then
-    intent_clause='the task intent file, '
-    # shellcheck disable=SC2016  # literal backticks in rendered prose must stay unexpanded
-    intent_flag=' `--intent-file <the task intent file>` before a validation run, and'
-  fi
-  # shellcheck disable=SC2016  # literal backticks in rendered prose must stay unexpanded
-  case "$surface" in
-    pr)
-      visibility="check whether the repository you target is public with \`$forge_cli\`"
-      texts='commit messages, PR title, and PR body'
-      first='your first push or validation run'
-      again='opening or editing a PR yourself'
-      flags=" (passing${intent_flag} \`--pr-title '<title>' --pr-body-file <path>\` before $again)"
-      ;;
-    change)
-      visibility='establish whether the repository you target is public, treating it as public unless you know it is private'
-      texts="commit messages (the oldest one is the change's title and description)"
-      first='your first validation run or publish'
-      [ "$mode" = no-mistakes ] || first='your first publish'
-      again='publishing'
-      flags=''
-      [ "$mode" != no-mistakes ] || flags=' (passing `--intent-file <the task intent file>` before a validation run)'
-      ;;
-    review)
-      visibility='establish whether the repository you target is public, treating it as public unless you know it is private'
-      texts='commit messages, review title, and review description'
-      first='your first backup push or upload'
-      again='uploading'
-      flags=" (passing \`--pr-title '<review title>' --pr-body-file <description file>\` before $again)"
-      ;;
-  esac
-  cat <<EOF
-Public-target privacy rule: $visibility; a private repository keeps the existing contract unchanged.
-When the target repository is public or its visibility cannot be established:
-- Keep this brief's \`## Captain's intent\` word for word because it is private.
-- Before $first, write ${intent_clause}$texts as a paraphrase that keeps every requirement and boundary without repeating the captain's sentences, and leave out machine names, local account names, home-directory paths, and any other identifying information.
-- Run \`$check_cmd\`$flags before $first, and again before $again.
-- On any finding, rewrite the text yourself and re-run until clean; do not rewrite text automatically.
-- The check reads every commit, so removing a value in a later commit does not clear it: if unpublished local commits fail the check, rewrite those local commits (message or content) before pushing; never rewrite commits that have already been pushed.
-- If a finding is in a commit that has already been pushed, stop and report it to firstmate as \`needs-decision\`, naming the commit, file, line, and kind.
-- The only way past a finding is an entry the captain records in \`config/public-privacy-allow\`: when a hit is an ordinary word that equals the local account or machine host name, or a string the task requires word for word in a file, report \`needs-decision\` naming the finding and stop until firstmate answers.
-EOF
-}
-
-# How a worker brings a run's commits back into its copy when the run skips
-# \`push\`, written once for Gerrit and for public targets.
-fm_nm_custody_block() {  # <branch>
-  local branch=$1
-  cat <<EOF
-Because \`push\` is skipped, the pipeline's fixes DO NOT arrive in your checkout: each fix round commits onto a branch inside no-mistakes' own local gate repository, and with no push nothing carries those commits back to you.
-Your tree never goes dirty and nothing interrupts you, so a passed run whose fixes are still in the gate looks exactly like a passed run whose fixes you already have.
-You may not publish until you have closed that gap:
-1. After the run reaches its outcome, read \`branch_sync.next_action\` from \`no-mistakes axi status\`.
-2. When its code is \`recover_custody\`, run the exact command that status prints - \`no-mistakes axi sync --recover\` - and confirm \`branch_sync.state\` comes back \`custody_returned\` on a clean tree. The printed command is authoritative if it differs. The \`run_pipeline\` next action status reports after recovery is not an instruction to run again: the recovered head is the one the passed run validated, so publish it.
-3. Confirm with \`git log\` that \`$branch\` now carries every fix commit the run made, whether or not step 2 was needed.
-An unrecovered fix round is an unfinished task, never housekeeping: publishing without it is how the UNFIXED code reaches review.
-Your ready report is refused while the run still holds your branch, while its outcome is missing or not passing, or while your HEAD's tree differs from the run's result.
-EOF
-}
-
-# How a no-mistakes worker publishes to a public target: the run skips every
-# step that writes to the forge, so the worker checks the recovered commits
-# before it pushes them.
-fm_dod_public_publish_block() {  # <branch> <privacy-cmd> <closes>
-  local branch=$1 privacy_cmd=$2 closes=$3
-  cat <<EOF
-## Publishing on a public target
-Follow this section when the target repository is public or its visibility cannot be established, and ignore it on a private repository.
-There the pipeline must not publish, because nothing checks the text it writes before that text reaches the forge: you push and write the PR yourself.
-There, every \`no-mistakes axi run\` for this task takes \`--skip push,pr,ci\`, merged with any \`--skip\` flag triage printed, in place of any narrower \`--skip\` list this brief names, and never takes an issue-closing flag.
-EOF
-  fm_nm_custody_block "$branch"
-  cat <<EOF
-Then run \`$privacy_cmd\`, which reads every commit, added line, and added file path.
-When only commit messages fail, reword those unpublished commits and change no file, because your ready report needs HEAD to keep the tree the run validated.
-When file content or a file path fails, rewrite those unpublished commits and drive a new run before publishing.
-Once the check is clean, push only your \`$branch\` branch yourself, with \`--force-with-lease\` only when a later run rebased commits you had already pushed.
-EOF
-  [ -z "$closes" ] || printf '%s\n' "Put a plain \`Closes #$closes\` line in the PR body you write."
-}
-
-# The steps of a worker that writes its own PR, after the run passes.
-fm_dod_worker_pr_steps() {  # <forge-cli> <privacy-cmd> <pr-base> <rerun-instruction>
-  local forge_cli=$1 privacy_cmd=$2 pr_base=$3 rerun=$4 publish checks
-  # shellcheck disable=SC2016  # literal backticks in rendered prose must stay unexpanded
-  if [ "$forge_cli" = tea ]; then
-    publish='(`tea pulls list --state open --fields index,head,url`). If one exists, update its title and body with `tea pulls edit <number> --title '\''<title>'\'' --description-file <path>`. Otherwise open it with `tea pulls create --title '\''<title>'\'' --description-file <path>`'
-    checks='with `tea pulls list --fields index,ci`, spacing the reads out, until none is pending. A project that reports no checks at all is not a failed check and needs no fix.'
-  else
-    publish="(\`$forge_cli pr list --head <branch>\`). If one exists, update its title and body with \`$forge_cli pr edit <number> --title '<title>' --body-file <path>\`. Otherwise open it with \`$forge_cli pr create\`"
-    checks="with \`$forge_cli pr checks <number> --watch\`, under the ten-minute command limit as the driving block bounds its waits, and run the same command again whenever it returns with checks still pending. \`$forge_cli pr checks\` exits 1 when the project reports no checks at all: that is not a failed check and needs no fix."
-  fi
-  cat <<EOF
-1. Write the PR body to a file of your own under the scratch location rule 2 names, and verify it with \`head\` before using it. Match the title and body style of the project's recent merged PRs and its contribution guide, in plain English for a reviewer who lacks your context, with no direct address, and keep any issue reference the captain's intent names. On a public target or when visibility cannot be established, follow the public-target privacy rule above and run \`$privacy_cmd --no-git --pr-title '<title>' --pr-body-file <path>\` before creating or editing the PR.
-2. Find the PR for your branch first $publish from the pushed branch, ready for review, not a draft$pr_base.
-3. Never post a comment or review on the PR or on any other thread, and never rely on the pipeline for the PR text: it is yours on every push.
-4. Wait for the PR's checks $checks If a check fails, commit the fix, $rerun, and update the PR text if the change affects it.
-EOF
-}
-
 # The forge-independent middle of the no-mistakes contract: how a worker drives
 # the pipeline, what `--intent` may carry, and the two firstmate-specific rules.
 # Written once; only the two sentences about a green PR depend on the forge
@@ -700,17 +572,20 @@ Before the \`no-mistakes axi run\` that starts a NEW run - never before reattach
    Never pass \`--triage-override\` on your own judgement; pass it only when firstmate's reply for this run tells you to, with the reason that reply gives.
 
 Follow the guidance no-mistakes itself provides for the mechanics: it loads when you invoke /no-mistakes, and \`no-mistakes axi run --help\` plus the \`help\` lines in each \`axi\` response are authoritative and version-matched to the installed binary.
-When starting no-mistakes, base \`--intent\` only on this brief's \`## Captain's intent\` subsection body, not its heading, plus any later words the captain actually said.
-On a private repository, preserve the actual words without adding speaker labels or direct address; the subsection heading supplies provenance outside the pipeline input.
+When starting no-mistakes, pass \`--intent\` as only this brief's \`## Captain's intent\` subsection body, not its heading, plus any later words the captain actually said.
+Preserve the actual words without adding speaker labels or direct address; the subsection heading supplies provenance outside the pipeline input.
 For a legacy brief with no such subsection, include only words on lines marked \`[captain] \`, excluding that metadata prefix; never copy its mixed \`# Task\` wholesale.
 If it has no provenance-marked captain words, stop and ask firstmate instead of starting no-mistakes.
 Do not include \`## Firstmate spec\`, later Firstmate build constraints, or your own decisions and tradeoffs.
 Keep the intent private to your task: write it to a file inside your own task data directory and pass it with \`--intent-file\`, never at a fixed shared path such as \`/tmp/intent.txt\`, because concurrent workers would overwrite each other's intent and a gate run would review the wrong one.
 A later run on this branch passes that same file, byte for byte, unless firstmate relays new captain words or a gate accepted a corrected intent, because a changed intent forces a full review again.
 The \`--intent\` string you pass must be self-sufficient: that string plus the codebase must let a reader reconstruct roughly the same specification, without depending on a separate report, a PR, or context that lives only in this conversation.
-When the captain's intent refers to a report, decision, or PR ("do items 1, 2, 3, and 7 of the report"), write the substance of the referenced items into \`--intent\` in the captain's terms (or paraphrased when the target is public or its visibility cannot be established), not only the pointer; that substance is the captain's ask by reference, while Firstmate's build instructions and your own decisions still stay out.
+When the captain's intent refers to a report, decision, or PR ("do items 1, 2, 3, and 7 of the report"), write the substance of the referenced items into \`--intent\` in the captain's terms, not only the pointer; that substance is the captain's ask by reference, while Firstmate's build instructions and your own decisions still stay out.
 This replaces the no-mistakes skill's advice to enrich \`--intent\` with decisions and tradeoffs; that advice does not apply to Firstmate-dispatched work.
 Before starting, compare that intent with \`git diff --stat main...HEAD\` and remove whole any item the change deliberately leaves out, without rewording the rest.
+Before starting a new run that opens a PR (including one started from the command triage printed), check whether the repository the PR targets is public with \`$forge_cli\`; when it is public or its visibility cannot be established, pass \`--no-publish-intent\` on that run as a flag this contract requires, and omit it on a private repository.
+A run that opens no PR may ignore this.
+If the installed command refuses \`--no-publish-intent\` as unknown or unsupported by its daemon, stop and append \`needs-decision [at=<epoch>]: {the refusal}\` rather than starting the run without it.
 An intent-conformance finding in the first review round is settled before any fix round and never approved around: narrow the intent with that gate's correct-intent response, whose corrected file becomes the one later runs pass, or fix the scope, escalating first when it is an ask-user finding.
 Do not hand-edit, commit, or fix findings yourself while a run is active - the pipeline applies every fix.
 Each run gets one review, at most one fix round, and one re-review:
@@ -762,12 +637,11 @@ EOF
 fm_nm_triage_verdict_block() {  # <branch> <forge-cli> <pr> <base> <base-q> <closes> <pr-base> [<task-id>]
   local branch=$1 forge_cli=$2 pr=$3 base=$4 base_q=$5 closes=$6 pr_base=$7 task_id=${8:-}
   local triage_cmd='no-mistakes axi triage' required_flags='' add_clause='adding only the flags this contract requires below'
-  local require_nm_rule skip_closes='' gate_skip_q gate_skip_cmd gate_skip_record privacy_cmd
+  local require_nm_rule skip_closes='' gate_skip_q gate_skip_cmd gate_skip_record
   local skip_merge_base='merge the current base branch first if your branch conflicts with it'
   # shellcheck disable=SC2016  # literal backticks in rendered prose must stay unexpanded
   local skip_pr_target=", against the task's base branch when it has one" checks_clause
   printf -v gate_skip_q '%q' "${FM_ROOT:-$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)}/bin/fm-gate-skip.sh"
-  privacy_cmd=$(fm_public_privacy_cmd "$task_id" "${base:+$base_q}")
   gate_skip_cmd="$gate_skip_q check"
   gate_skip_record="$gate_skip_q record-pr"
   if [ -n "$task_id" ]; then
@@ -784,7 +658,7 @@ fm_nm_triage_verdict_block() {  # <branch> <forge-cli> <pr> <base> <base-q> <clo
     skip_pr_target=$pr_base
   fi
   # shellcheck disable=SC2016  # literal backticks in rendered prose must stay unexpanded
-  require_nm_rule='triage'\''s answer does not apply except `verdict: stop`: follow the existing handoff and pipeline flow below and always run a full pipeline with no skipped gate and no `--skip` flag, because that check accepts a PR only when `review`, `test`, and `document` all completed, and triage does not detect it. On a public target or when visibility cannot be established, that run would publish unchecked text: do not append `done:`, do not start a run, and do not skip the gate; stop and report `needs-decision [at=<epoch>] [key=nm-public-attestation]: the required require-no-mistakes check needs the pipeline to publish, which a public target does not allow`.'
+  require_nm_rule='triage'\''s answer does not apply except `verdict: stop`: follow the existing handoff and pipeline flow below and always run a full pipeline with no skipped gate and no `--skip` flag, because that check accepts a PR only when `review`, `test`, and `document` all completed, and triage does not detect it.'
   if [ -n "$closes" ] && [ "$pr" != manual ]; then
     required_flags="${required_flags:+$required_flags, }\`--closes $closes\`"
     skip_closes=", with a plain \`Closes #$closes\` line in its body"
@@ -809,7 +683,7 @@ Once the work is committed on \`$branch\` and before appending the first \`done:
 - \`verdict: go\`: run the project's local tests for the change and have them passing before the run (the command triage prints may skip the pipeline's \`test\`, \`lint\`, and \`document\` steps), then follow the handoff and pipeline flow below (the pre-start headroom wait, conflict check, and stop handling stay in force), except run \`$triage_cmd\` again immediately before starting the run and execute the exact command that last call printed with its flags unchanged, replacing its \`--intent "..."\` placeholder with \`--intent-file <the task intent file>\`, and $add_clause (if that last call's verdict changed, obey its new verdict).
 - \`verdict: stop\`: do not append \`done:\` and do not start a run; stop and escalate using the \`nm-triage-stop\` escalation in step 3 below, and never pass \`--triage-override\` on your own judgement.
 - If no triage command is installed, triage errors, or it prints no recognised \`verdict:\` line: follow the existing handoff and pipeline flow below unchanged.
-- Any other \`verdict: skip\`: skip the gate run and the first \`done:\` handoff; run the project's local tests for the change, $skip_merge_base, push only your \`$branch\` branch, and open a ready-for-review PR (not a draft) with \`$forge_cli\`${skip_pr_target}${skip_closes} (update the existing PR if one is already open for \`$branch\`); on a public target or when visibility cannot be established, follow the public-target privacy rule below and run \`$privacy_cmd\` before your first push and again before opening or updating the PR; then ${checks_clause}, fix any failure with a new commit, and run \`$triage_cmd\` again, obeying its new verdict.
+- Any other \`verdict: skip\`: skip the gate run and the first \`done:\` handoff; run the project's local tests for the change, $skip_merge_base, push only your \`$branch\` branch, and open a ready-for-review PR (not a draft) with \`$forge_cli\`${skip_pr_target}${skip_closes} (update the existing PR if one is already open for \`$branch\`); then ${checks_clause}, fix any failure with a new commit, and run \`$triage_cmd\` again, obeying its new verdict.
 - After a skipped-gate PR's checks are green (or when the project reports no checks), confirm the PR is not a draft using the read-back check below, and confirm that \`git rev-parse HEAD\` equals the PR's head commit on the forge (if they differ, push first and wait for the checks again); then append \`done [at=<epoch>]: PR {url} checks green\` and stop.
 EOF
 }
@@ -823,13 +697,11 @@ EOF
 # block, then what to do once the run passes. Callers are fm_dod_block only.
 fm_dod_manual_pr_block() {  # <branch> <forge-cli> <draft-check> <contract-suffix> <nm-base> <pr-base> <base> <base-q> <closes> [<task-id>]
   local branch=$1 forge_cli=$2 draft_check=$3 suffix=$4 nm_base=$5 pr_base=$6 base=$7 base_q=$8 closes=$9 task_id=${10:-}
-  local privacy_cmd
-  privacy_cmd=$(fm_public_privacy_cmd "$task_id" "$base_q")
   cat <<EOF
 # Definition of done
 Delivery contract: mode=no-mistakes$suffix pr=manual
 Ship branch: $branch
-This project's pull-request text is written by hand: the pipeline's \`pr\` step would rewrite the title and body you write on every validated push, so **no-mistakes runs here as a validation pass that pushes the branch**, and you then open the PR yourself. On a public target you push as well, as "Publishing on a public target" below says.
+This project's pull-request text is written by hand: the pipeline's \`pr\` step would rewrite the title and body you write on every validated push, so **no-mistakes runs here as a validation pass that pushes the branch**, and you then open the PR yourself.
 Pass \`--skip pr,ci\` on every \`no-mistakes axi run\` for this task, and skip nothing else beyond what \`no-mistakes axi triage\` prints: \`review\`, \`test\`, \`document\`, \`lint\`, and \`push\` still run unless triage skips them, and \`ci\` has no pipeline-opened PR to watch.
 The task is complete only when committed on your branch.
 EOF
@@ -837,33 +709,28 @@ EOF
   cat <<EOF
 When you believe it is complete and triage does not skip the gate, append \`done [at=<epoch>]: {summary}\` to the status file and stop.
 Firstmate will then instruct you to run /no-mistakes to validate and push.
-That first \`done:\` is the handoff that starts the pipeline, which owns the push; it is not a request to push from this copy, except on the triage \`verdict: skip\` path above or on a public target, where you push \`$branch\` yourself.
+That first \`done:\` is the handoff that starts the pipeline, which owns the push; it is not a request to push from this copy, except on the triage \`verdict: skip\` path above where you push \`$branch\` and open the PR yourself.
 ${nm_base}
 EOF
-  fm_public_privacy_block no-mistakes pr "$forge_cli" "$task_id" "$base_q"
-  printf '\n'
   fm_nm_driving_block no-ci
-  printf '\n'
-  fm_dod_public_publish_block "$branch" "$privacy_cmd" "$closes"
   cat <<EOF
 
-## Opening the pull request
-When the run's outcome is passed, passed-with-skips, or passed-with-override, and on a public target the branch is pushed as above, write the PR title and body yourself and publish them with \`$forge_cli\`:
-EOF
-  fm_dod_worker_pr_steps "$forge_cli" "$privacy_cmd" "$pr_base" "drive a new run with the same \`--skip\` flags (on a public target, then recover, check, and push again)"
-  cat <<EOF
+When the run's outcome is passed, passed-with-skips, or passed-with-override, write the PR title and body yourself and publish them with \`$forge_cli\`:
+1. Write the PR body to a file of your own under the scratch location rule 2 names, and verify it with \`head\` before using it. Match the title and body style of the project's recent merged PRs and its contribution guide, in plain English for a reviewer who lacks your context, with no direct address, and keep any issue reference the captain's intent names.
+2. Find the PR for your branch first (\`$forge_cli pr list --head <branch>\`). If one exists, update its title and body with \`$forge_cli pr edit <number> --title '<title>' --body-file <path>\`. Otherwise open it with \`$forge_cli pr create\` from the branch the run pushed, ready for review, not a draft$pr_base.
+3. Never post a comment or review on the PR or on any other thread, and never rely on the pipeline for the PR text: it is yours on every push.
+4. Wait for the PR's checks with \`$forge_cli pr checks <number> --watch\`, under the ten-minute command limit as the driving block bounds its waits, and run the same command again whenever it returns with checks still pending. \`$forge_cli pr checks\` exits 1 when the project reports no checks at all: that is not a failed check and needs no fix. If a check fails, commit the fix, drive a new run with the same \`--skip pr,ci\`, and update the PR text if the change affects it.
 Then read the PR back from the forge and confirm it is not a draft $draft_check
 A draft cannot be merged, so a done report on one leaves the merge unasked.
 Then append \`done [at=<epoch>]: PR {url} checks green\` and stop. You are finished.
 That CI-ready \`done:\` is accepted only when this copy's HEAD - your latest commit - is one the /no-mistakes run pushed, so commit nothing after the last run; the check tests that commit, not merely that a branch moved.
-On a public target the run pushes nothing: there it is accepted only when that HEAD is pushed and carries the tree the run validated, so only commit messages may change after the last run.
 If you deliberately keep the PR a draft, append \`paused [at=<epoch>]: {why the draft is held}\` instead of done.
 EOF
 }
 
 fm_dod_block() {  # <mode> <task-id> [branch] [<forge>] [<base>] [<consent>] [<pr>] [<closes>]
   local mode=$1 id=$2 forge=${4:-none} base=${5:-} consent=${6:-} pr=${7:-auto} closes=${8:-}
-  local branch=${3:-fm/$id} pr_base='' nm_base='' nm_closes='' nm_closes_manual='' contract_closes='' base_q='' contract_forge='' contract_consent='' forge_cli=gh-axi draft_check adapter privacy_cmd
+  local branch=${3:-fm/$id} pr_base='' nm_base='' nm_closes='' nm_closes_manual='' contract_closes='' base_q='' contract_forge='' contract_consent='' forge_cli=gh-axi draft_check adapter
   # shellcheck disable=SC2016  # literal backticks in rendered prose must stay unexpanded
   local lo_track='Keep your branch a clean fast-forward onto the current default branch - if `main` has advanced, rebase onto it so the eventual merge stays a fast-forward.'
   # shellcheck disable=SC2016
@@ -911,7 +778,6 @@ Gerrit has no pull requests, so there is nothing to open; publishing creates the
 The task is complete only when committed on your branch.
 When it is implemented and committed, publish it.
 EOF
-      fm_public_privacy_block direct-PR change '' "$id"
       fm_gerrit_publish_block
       cat <<EOF
 Do NOT run /no-mistakes.
@@ -935,11 +801,14 @@ EOF
       fm_nm_driving_block "$forge"
       cat <<EOF
 
-EOF
-      fm_nm_custody_block "$branch"
-      printf '\n'
-      fm_public_privacy_block no-mistakes change '' "$id"
-      cat <<EOF
+Because \`push\` is skipped, the pipeline's fixes DO NOT arrive in your checkout: each fix round commits onto a branch inside no-mistakes' own local gate repository, and with no push nothing carries those commits back to you.
+Your tree never goes dirty and nothing interrupts you, so a passed run whose fixes are still in the gate looks exactly like a passed run whose fixes you already have.
+You may not publish until you have closed that gap:
+1. After the run reaches its outcome, read \`branch_sync.next_action\` from \`no-mistakes axi status\`.
+2. When its code is \`recover_custody\`, run the exact command that status prints - \`no-mistakes axi sync --recover\` - and confirm \`branch_sync.state\` comes back \`custody_returned\` on a clean tree. The printed command is authoritative if it differs. The \`run_pipeline\` next action status reports after recovery is not an instruction to run again: the recovered head is the one the passed run validated, so publish it.
+3. Confirm with \`git log\` that \`$branch\` now carries every fix commit the run made, whether or not step 2 was needed.
+An unrecovered fix round is an unfinished task, never housekeeping: publishing without it is how the UNFIXED code reaches review.
+Your ready report is refused while the run still holds your branch, while its outcome is missing or not passing, or while your HEAD's tree differs from the run's result.
 
 When the run's outcome is passed, passed-with-skips, or passed-with-override and step 3 holds, publish.
 The squashed change carries only the oldest commit's message, so the pipeline's own fix commits never reach the reviewer's description; your report is how they reach the captain.
@@ -957,7 +826,6 @@ Ship branch: $branch
 This task ships **direct-PR** through an external review tool: the tool uploads a snapshot of your local commits itself, so you never push a branch to publish, and there is no pull request to open.
 The task is complete only when committed on your branch.
 EOF
-      fm_public_privacy_block direct-PR review '' "$id"
       if [ -n "$FM_REVIEW_BACKUP_REMOTE" ]; then
         printf '%s\n' "Before uploading, push a durable copy to the backup remote as your first rule names; your done is accepted only when that copy holds your HEAD."
       fi
@@ -986,9 +854,6 @@ Ship branch: $branch
 This task ships **direct-PR**: you raise the PR yourself, without the no-mistakes pipeline.
 The task is complete only when committed on your branch.
 When it is implemented and committed, push your branch and open a PR with \`$forge_cli\` that is ready for review, not a draft$pr_base.
-EOF
-      fm_public_privacy_block direct-PR pr "$forge_cli" "$id" "$base_q"
-      cat <<EOF
 Before you report done, read the PR back from the forge and confirm it is not a draft $draft_check
 A draft cannot be merged, so a done report on one leaves the merge unasked.
 Then append \`done [at=<epoch>]: PR {url}\` to the status file and stop.
@@ -1028,26 +893,12 @@ EOF
       cat <<EOF
 When you believe it is complete and triage does not skip the gate, append \`done [at=<epoch>]: {summary}\` to the status file and stop.
 Firstmate will then instruct you to run /no-mistakes to validate and ship a PR.
-That first \`done:\` is the handoff that starts the pipeline, which owns the push; it is not a request to push from this copy, except on the triage \`verdict: skip\` path above or on a public target, where you push \`$branch\` and open the PR yourself.
+That first \`done:\` is the handoff that starts the pipeline, which owns the push; it is not a request to push from this copy, except on the triage \`verdict: skip\` path above where you push \`$branch\` and open the PR yourself.
 ${nm_base}${nm_closes}
 EOF
-      fm_public_privacy_block no-mistakes pr "$forge_cli" "$id" "$base_q"
-      printf '\n'
       fm_nm_driving_block "$forge"
-      printf '\n'
-      privacy_cmd=$(fm_public_privacy_cmd "$id" "$base_q")
-      fm_dod_public_publish_block "$branch" "$privacy_cmd" "$closes"
       cat <<EOF
-When the run's outcome is passed, passed-with-skips, or passed-with-override and the branch is pushed, write the PR title and body yourself and publish them with \`$forge_cli\`:
-EOF
-      fm_dod_worker_pr_steps "$forge_cli" "$privacy_cmd" "$pr_base" "drive a new run with the same \`--skip\` flags, then recover, check, and push again"
-      cat <<EOF
-Then read the PR back from the forge and confirm it is not a draft $draft_check
-Then append \`done [at=<epoch>]: PR {url} checks green\` and stop. You are finished.
-That \`done:\` is accepted only when this copy's HEAD is pushed and carries the tree the run validated, so only commit messages may change after the last run.
-If you deliberately keep the PR a draft, append \`paused [at=<epoch>]: {why the draft is held}\` instead of done.
 
-## Finishing on a private repository
 After /no-mistakes reports CI green (the CI-ready return point - do not wait for it to keep monitoring in the background until merge), read the PR back from the forge and confirm it is not a draft $draft_check
 A draft cannot be merged, so a done report on one leaves the merge unasked.
 Then append \`done [at=<epoch>]: PR {url} checks green\` and stop. You are finished.
@@ -1272,48 +1123,15 @@ fm_dod_pin_local_done_head() (  # <state> <id> <meta> <sha> <captured-meta> [con
   fm_backlog_record_publish "$tmp" "$live" 'local readiness metadata' "$state"
 )
 
-# 0 when the copy's current no-mistakes run skipped `push`, so the worker
-# published the branch itself. 2 when its status cannot be read. 1 otherwise,
-# including when there is no run.
-fm_dod_nm_push_skipped() {  # <worktree>
-  local out
-  [ -n "$1" ] && [ -d "$1" ] || return 1
-  out=$(fm_nm_run_checked "$1" "${FM_DOD_QUERY_TIMEOUT:-15}" axi status) || return 2
-  paste -d: <(fm_nm_table_column "$out" steps step) <(fm_nm_table_column "$out" steps status) \
-    | grep -qx 'push:skipped'
-}
-
-# 0 when the named head has to be proven from the worker copy: the run skipped
-# `push`, or its status cannot be read and <url>'s repository is not
-# established private. FM_CREW_STATE_NO_FORGE=1 establishes nothing. The answer
-# is left in FM_DOD_NM_PUBLISHES (0 skipped, 1 pipeline pushes, 2 unreadable and
-# not private), which fm_dod_accept_ship_done holds local so one acceptance call
-# asks only once. FM_DOD_QUERY_TIMEOUT (seconds) is a read path's shorter bound
-# on each query.
-fm_dod_nm_worker_publishes() {  # <worktree> <url>
-  local rc=${FM_DOD_NM_PUBLISHES:-}
-  if [ -z "$rc" ]; then
-    rc=0
-    fm_dod_nm_push_skipped "$1" || rc=$?
-    if [ "$rc" = 2 ] && [ "${FM_CREW_STATE_NO_FORGE:-0}" != 1 ] \
-      && ( fm_pr_url_parse "$2" && [ "$FM_PR_PROVIDER" = github ] \
-        && fm_pr_github_repo_private "$FM_PR_PATH" "${FM_DOD_QUERY_TIMEOUT:-15}" ); then
-      rc=1
-    fi
-    FM_DOD_NM_PUBLISHES=$rc
-  fi
-  [ "$rc" != 1 ]
-}
-
 # 0 when the forge's head for a PR is the head the done names. In no-mistakes
 # mode the pipeline pushes it, possibly with commits the worker clone never
-# fetched. A worker that pushes from its own copy - direct-PR, or a run that
-# skipped `push` - names that copy's HEAD, so a later unpushed commit is refused.
-fm_dod_forge_head_is_named_head() {  # <mode> <worktree> <url>
+# fetched. A direct-PR worker pushes from its own copy, so its named head stays
+# that copy's HEAD and a later unpushed commit is refused.
+fm_dod_forge_head_is_named_head() {  # <mode>
   case "$1" in
-    no-mistakes|'') ! fm_dod_nm_worker_publishes "$2" "$3" ;;
-    *) return 1 ;;
+    no-mistakes|'') return 0 ;;
   esac
+  return 1
 }
 
 # 0 when <url> is the task's recorded pr= and the forge holds its head:
@@ -1323,11 +1141,11 @@ fm_dod_forge_head_is_named_head() {  # <mode> <worktree> <url>
 # this clone never fetched it or fleet sync pruned its branch after a squash
 # merge. A recorded Gerrit change needs neither: its pr= is written only after
 # the live published-tree check accepted it.
-fm_dod_recorded_pr_on_forge() {  # <state> <id> <meta> <mode> <url> <worktree>
-  local state=$1 id=$2 meta=$3 mode=$4 url=$5 wt=$6
+fm_dod_recorded_pr_on_forge() {  # <state> <id> <meta> <mode> <url>
+  local state=$1 id=$2 meta=$3 mode=$4 url=$5
   [ -n "$meta" ] && [ -f "$meta" ] || return 1
   [ "$(fm_dod_meta_value "$meta" pr)" = "$url" ] || return 1
-  if [ -n "$(fm_dod_meta_value "$meta" pr_head)" ] && fm_dod_forge_head_is_named_head "$mode" "$wt" "$url"; then
+  if fm_dod_forge_head_is_named_head "$mode" && [ -n "$(fm_dod_meta_value "$meta" pr_head)" ]; then
     return 0
   fi
   ( fm_pr_url_parse "$url" \
@@ -1363,16 +1181,15 @@ fm_dod_gerrit_change_carries_head() {  # <worktree> <url>
 # passing set bin/fm-crew-state.sh reads), that pipeline owns no unreturned work (branch_sync.next_action.code is neither
 # recover_custody nor continue_active_run) and HEAD's tree equals the tree of the
 # pipeline's current head resolved in this copy. On a Gerrit project push is
-# skipped, as on a public target, so a fix round's commits stay in the gate until
-# custody is recovered, and a copy that publishes before recovering has a
-# published head that agrees with its own unfixed HEAD - the publication check
-# alone accepts it. Trees are compared rather than ancestry because the worker
-# may reword messages, and a Gerrit publish stamps a Change-Id. An unreadable status refuses, as an unreadable
+# skipped, so a fix round's commits stay in the gate until custody is recovered,
+# and a copy that publishes before recovering has a server patch set that agrees
+# with its own unfixed HEAD - the published-tree check alone accepts it. Trees
+# are compared rather than ancestry because the publish stamps a Change-Id and
+# rewrites the branch's messages. An unreadable status refuses, as an unreadable
 # change does. 1 when refused; stdout then holds a one-line reason.
 fm_dod_nm_custody_returned() {  # <worktree>
   local wt=$1 out outcome code pipeline_head head_tree pipeline_tree
-  if [ "${FM_DOD_NM_PUBLISHES:-}" = 2 ] \
-    || ! out=$(fm_nm_run_checked "$wt" "${FM_DOD_QUERY_TIMEOUT:-15}" axi status) || ! printf '%s\n' "$out" | grep -q '^run:'; then
+  if ! out=$(fm_nm_run_checked "$wt" 15 axi status) || ! printf '%s\n' "$out" | grep -q '^run:'; then
     printf '%s\n' "the no-mistakes run for this copy could not be read, so its fixes cannot be proven recovered"
     return 1
   fi
@@ -1477,8 +1294,7 @@ fm_dod_named_head_on_surviving_ref() {  # <worktree> <project> <mode> <sha>
 # (refs/remotes/no-mistakes/*, which never leaves this machine), or - for
 # local-only - heads in the project clone. The gate mirror does not count even
 # after a refresh.
-# In no-mistakes mode a run that does not skip `push` pushes from its own gate
-# clone, so origin
+# In no-mistakes mode the pipeline pushes from its own gate clone, so origin
 # can hold a head that neither this copy nor the project clone has fetched.
 # When the caller sets FM_DOD_REFRESH_REMOTES=1, a head those refs do not show
 # triggers one fm_dod_refresh_remote_refs of the copy, and of the project clone
@@ -1521,7 +1337,7 @@ fm_dod_named_head_reachable_outside_worktree() {  # <worktree> <project> <mode> 
 # pr_head=, and the merge-notified marker; <meta> may be a captured copy
 # (bin/fm-fleet-snapshot.sh), so the marker is read from <state>.
 fm_dod_accept_ship_done() {  # <kind> <mode> <worktree> <project> <line> [<state> <id> <meta> [control-locked|meta-locked] [<pinned-meta-copy>]]
-  local kind=$1 mode=$2 wt=$3 project=$4 line=$5 state=${6:-} id=${7:-} meta=${8:-} url sha gerrit captured='' FM_DOD_NM_PUBLISHES=''
+  local kind=$1 mode=$2 wt=$3 project=$4 line=$5 state=${6:-} id=${7:-} meta=${8:-} url sha gerrit captured=''
   fm_dod_should_gate_ship_done "$kind" "$mode" "$line" || return 0
   if [ "$mode" = local-only ] && [ -n "$meta" ]; then
     captured=$(cat "$meta") || return 1
@@ -1536,7 +1352,7 @@ fm_dod_accept_ship_done() {  # <kind> <mode> <worktree> <project> <line> [<state
     return
   fi
   if url=$(fm_dod_pr_url_from_done_note "$(status_line_note "$line")") \
-    && fm_dod_recorded_pr_on_forge "$state" "$id" "$meta" "$mode" "$url" "$wt"; then
+    && fm_dod_recorded_pr_on_forge "$state" "$id" "$meta" "$mode" "$url"; then
     return 0
   fi
   if [ -z "$wt" ] || [ ! -d "$wt" ]; then
@@ -1557,13 +1373,11 @@ fm_dod_accept_ship_done() {  # <kind> <mode> <worktree> <project> <line> [<state
     printf '%s\n' "the published-for-review report does not name a Gerrit change in the canonical https://<host>/c/<project>/+/<number> form"
     return 1
   fi
-  case "$mode" in
-    no-mistakes|'')
-      if [ "$gerrit" = 1 ] || fm_dod_nm_worker_publishes "$wt" "$url"; then
-        fm_dod_nm_custody_returned "$wt" || return 1
-      fi ;;
-  esac
   if [ "$gerrit" = 1 ]; then
+    case "$mode" in
+      no-mistakes|'')
+        fm_dod_nm_custody_returned "$wt" || return 1 ;;
+    esac
     if fm_dod_gerrit_change_carries_head "$wt" "$url"; then
       return 0
     fi
