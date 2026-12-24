@@ -23,6 +23,7 @@ expect() {  # <expected class/rule> <classify args...>
 test_rule_table() {
   expect 'class=model rule=heartbeat-review' heartbeat heartbeat
   expect 'class=script rule=stale-peek' stale task.status
+  expect 'class=script rule=deploy-ready' check deploy-ready:demo
   expect 'class=model rule=captain-message' check inbox:12
   # A re-raise of an unanswered captain note rides the note's own key with a
   # reason suffix; the class must not change.

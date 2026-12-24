@@ -25,6 +25,7 @@ Optional `key=value` lines tune it; blank lines and `#` comments are ignored, an
 | `url` | the tailnet address, else `127.0.0.1`, with the port | The link firstmate prints. |
 | `home-id` | the second mate identity, else `main` | This home's id in item keys and as the Quarterdeck session. |
 | `label` | the home id | The plain name Quarterdeck shows for this home. |
+| `repo` | none | The GitHub repository, `<owner>/<name>`, that [installs](#installing-a-new-version) come from. |
 | `auto-recheck-days` | off | File one re-check request per aged call at most every N days. Each newly filed request raises one `check: reconcile-request <id>` notification. |
 
 For one release, the old command names (`bin/fm-attention.sh`, `bin/fm-attention-lib.sh`, and `bin/fm-procevent-attention.sh`), the legacy `FM_ATTENTION_*` environment overrides, and any already-registered `attention-<home-id>` listener continue working alongside the `quarterdeck` names.
@@ -207,6 +208,31 @@ There is one server per machine, shared by every home:
 
 That server shows the default ledger.
 A home whose `QUARTERDECK_HOME` names another ledger never uses the service units or port 4380, and needs its own `port` to be served.
+
+## Installing a new version
+
+`bin/fm-quarterdeck-install.sh <commit>` replaces the installed Quarterdeck with the build of one full commit id, and `--check` prints the verdict without changing anything.
+Every home on the machine shares one work database, and a new version upgrades it as soon as the server restarts, so the command refuses in two cases:
+
+- **The database would be upgraded without the captain's answer.**
+  Ask with the task id and option the command looks for, where `<N>` is the version its refusal names:
+
+  ```sh
+  bin/fm-captain-hold.sh hold quarterdeck-db-v<N> --title "Upgrade the work database" \
+    --reason "May the next Quarterdeck install upgrade the shared work database?" \
+    --option "Upgrade the work database to version <N>" --option "Not yet" \
+    --recommend "Upgrade the work database to version <N>"
+  ```
+
+  Only that exact answer counts, recorded in the home that runs the install; an answer with added words does not.
+- **A question about it is still open.**
+  An open or snoozed question or action, on Quarterdeck or in this home's backlog, that links any pull request between the installed commit and the new one stops the install until the captain settles it.
+  A question that mentions a pull request only in its words is not seen, so link the pull request on the task.
+
+The command also refuses when it cannot read a version, an answer, a question, or a pull request list.
+The first install through the command needs `--installed <commit>`, and so does the first one after an install made some other way, because the recorded commit lives inside the installed package.
+`bin/fm-quarterdeck-install.sh --help` owns the steps, settings, and exit codes.
+This command is the one part of firstmate that opens Quarterdeck's database and package directly.
 
 ## Limits
 
