@@ -601,24 +601,33 @@
 #   Pins are never inherited; remote per-mate overrides refuse locally.
 #   T3 Code refuses a pin because its provider instance owns the account.
 #   bin/fm-worker-account-lib.sh owns parsing, the check, and the shed list.
-# Claude worker compact window (config/claude-compact-window):
+# Claude worker compact window (config/claude-compact-window, and
+# config/claude-secondmate-compact-window for a secondmate):
 #   Claude ship, scout, and secondmate launches carry "autoCompactWindow" in
 #   their --settings value (inline JSON for a ship or scout, the
 #   state/<id>.claude-settings.json file for a secondmate), so the session and
 #   the helper subagents it runs in the same process compact at that context
 #   size instead of the captain's user-scope value. Flag settings outrank user,
 #   project, and local settings, and the key is never exported, so a validation
-#   gate or other separately launched claude keeps its own window. Absent file:
-#   FM_CLAUDE_COMPACT_WINDOW_DEFAULT (300000). The file's whitespace-trimmed
-#   token is either an integer from 150000 to 1000000, which replaces the
-#   default, or `inherit`, which omits the key so every launch follows the
-#   captain's own settings. Any numeric window must also be at least the
-#   post-compaction floor FM_CLAUDE_COMPACT_FLOOR (90000) plus
-#   FM_CLAUDE_COMPACT_MIN_HEADROOM (60000), a 150000 minimum window, so
-#   compaction cannot thrash against the floor. `inherit` omits
-#   autoCompactWindow and is unaffected by that guard. Any other value or
-#   violation refuses the spawn before any mutation. The file is read on every
-#   spawn and relaunch and inherited into secondmate homes.
+#   gate or other separately launched claude keeps its own window. The first
+#   file governs ship and scout launches only, the second secondmate launches
+#   only. Either one absent: FM_CLAUDE_COMPACT_WINDOW_DEFAULT (300000). The
+#   file's whitespace-trimmed token is either an integer from the minimum below
+#   to 1000000, which replaces the default, or `inherit`, which omits the key
+#   so the launch follows the captain's own settings. The minimum keeps
+#   compaction from thrashing against the context a session still holds right
+#   after one (the post-compaction floor):
+#     ship, scout  150000: FM_CLAUDE_COMPACT_FLOOR (90000) plus
+#                  FM_CLAUDE_COMPACT_MIN_HEADROOM (60000).
+#     secondmate   238000: FM_CLAUDE_MATE_COMPACT_FLOOR (145000, the largest
+#                  context measured in the first call after a compaction of a
+#                  long-lived secondmate, 2026-12-24) plus the same headroom
+#                  plus FM_CLAUDE_COMPACT_TRIGGER_MARGIN (33000): Claude
+#                  compacts about 33,000 tokens below the window, so without
+#                  that term the headroom would not be real working room.
+#   Any other value refuses the spawn before any mutation. The file is read on
+#   every spawn and relaunch, and both are inherited into secondmate homes.
+#   bin/fm-compact-room.sh measures the working room a running session gets.
 # Claude worker start-prompt trim (config/claude-worker-plugins-off):
 #   Claude ship and scout launches also carry "skillListingBudgetFraction"
 #   FM_CLAUDE_SKILL_LISTING_FRACTION (0.004, against Claude Code's 0.01
@@ -1135,41 +1144,46 @@ fi
 EXTERNAL_REVIEW=0
 EXTERNAL_BACKUP_REMOTE=
 EXTERNAL_BACKUP_PREFIX=
-# config/claude-compact-window (header above):
-# resolved before any mutation so a malformed file or a window too close to the
-# post-compaction floor refuses instead of launching a thrashing session.
+# Claude compact window (header above): called as soon as the launch kind is
+# known and before any mutation, so a malformed file or a window too close to
+# the post-compaction floor refuses instead of launching a thrashing session.
 FM_CLAUDE_COMPACT_WINDOW_DEFAULT=300000
 FM_CLAUDE_COMPACT_FLOOR=90000
 FM_CLAUDE_COMPACT_MIN_HEADROOM=60000
-CLAUDE_COMPACT_MIN=$((FM_CLAUDE_COMPACT_FLOOR + FM_CLAUDE_COMPACT_MIN_HEADROOM))
-if ! CLAUDE_COMPACT_PRESENT=$(fm_config_source_present "$CONFIG/claude-compact-window"); then
-  exit 1
-fi
-CLAUDE_COMPACT_WINDOW=$FM_CLAUDE_COMPACT_WINDOW_DEFAULT
-if [ "$CLAUDE_COMPACT_PRESENT" = 1 ]; then
-  if [ ! -f "$CONFIG/claude-compact-window" ] || [ ! -r "$CONFIG/claude-compact-window" ]; then
-    echo "error: config/claude-compact-window must be a readable regular file holding a token count (150000 to 1000000) or inherit" >&2
-    exit 1
-  fi
-  CLAUDE_COMPACT_WINDOW=$(tr -d '[:space:]' <"$CONFIG/claude-compact-window" || true)
-  case "$CLAUDE_COMPACT_WINDOW" in
-  inherit | [1-9][0-9][0-9][0-9][0-9][0-9] | 1000000) ;;
-  *)
-    echo "error: config/claude-compact-window holds '$CLAUDE_COMPACT_WINDOW'; accepted values are: a token count from 150000 to 1000000, or inherit (follow the captain's own Claude settings); absent means $FM_CLAUDE_COMPACT_WINDOW_DEFAULT" >&2
-    exit 1
-    ;;
-  esac
-fi
-if [ "$CLAUDE_COMPACT_WINDOW" != inherit ] && [ "$CLAUDE_COMPACT_WINDOW" -lt "$CLAUDE_COMPACT_MIN" ]; then
-  if [ "$CLAUDE_COMPACT_PRESENT" = 1 ]; then
-    echo "error: config/claude-compact-window holds '$CLAUDE_COMPACT_WINDOW', which is below the minimum $CLAUDE_COMPACT_MIN (post-compaction floor $FM_CLAUDE_COMPACT_FLOOR + $FM_CLAUDE_COMPACT_MIN_HEADROOM); a window too close to the post-compaction floor thrashes compaction (set config/claude-compact-window to at least $CLAUDE_COMPACT_MIN or inherit)" >&2
-  else
-    echo "error: the default Claude compact window ($CLAUDE_COMPACT_WINDOW) is below the minimum $CLAUDE_COMPACT_MIN (post-compaction floor $FM_CLAUDE_COMPACT_FLOOR + $FM_CLAUDE_COMPACT_MIN_HEADROOM); set config/claude-compact-window to at least $CLAUDE_COMPACT_MIN or inherit" >&2
-  fi
-  exit 1
-fi
+FM_CLAUDE_MATE_COMPACT_FLOOR=145000
+FM_CLAUDE_COMPACT_TRIGGER_MARGIN=33000
 CLAUDE_COMPACT_SETTING=
-[ "$CLAUDE_COMPACT_WINDOW" = inherit ] || CLAUDE_COMPACT_SETTING=",\"autoCompactWindow\":$CLAUDE_COMPACT_WINDOW"
+resolve_claude_compact_window() {  # <kind>
+  local file=claude-compact-window present window=$FM_CLAUDE_COMPACT_WINDOW_DEFAULT
+  local min=$((FM_CLAUDE_COMPACT_FLOOR + FM_CLAUDE_COMPACT_MIN_HEADROOM))
+  local rule="post-compaction floor $FM_CLAUDE_COMPACT_FLOOR + $FM_CLAUDE_COMPACT_MIN_HEADROOM"
+  if [ "$1" = secondmate ]; then
+    file=claude-secondmate-compact-window
+    min=$((FM_CLAUDE_MATE_COMPACT_FLOOR + FM_CLAUDE_COMPACT_MIN_HEADROOM + FM_CLAUDE_COMPACT_TRIGGER_MARGIN))
+    rule="second mate post-compaction floor $FM_CLAUDE_MATE_COMPACT_FLOOR + $FM_CLAUDE_COMPACT_MIN_HEADROOM, plus $FM_CLAUDE_COMPACT_TRIGGER_MARGIN because compaction starts that far below the window"
+  fi
+  present=$(fm_config_source_present "$CONFIG/$file") || return 1
+  if [ "$present" = 1 ]; then
+    if [ ! -f "$CONFIG/$file" ] || [ ! -r "$CONFIG/$file" ]; then
+      echo "error: config/$file must be a readable regular file holding a token count ($min to 1000000) or inherit" >&2
+      return 1
+    fi
+    window=$(tr -d '[:space:]' <"$CONFIG/$file" || true)
+    case "$window" in
+    inherit | [1-9][0-9][0-9][0-9][0-9][0-9] | 1000000) ;;
+    *)
+      echo "error: config/$file holds '$window'; accepted values are: a token count from $min to 1000000, or inherit (follow the captain's own Claude settings); absent means $FM_CLAUDE_COMPACT_WINDOW_DEFAULT" >&2
+      return 1
+      ;;
+    esac
+  fi
+  [ "$window" != inherit ] || return 0
+  if [ "$window" -lt "$min" ]; then
+    echo "error: config/$file holds '$window', which is below the minimum $min ($rule); a window too close to the post-compaction floor thrashes compaction (set config/$file to at least $min or inherit)" >&2
+    return 1
+  fi
+  CLAUDE_COMPACT_SETTING=",\"autoCompactWindow\":$window"
+}
 # Claude worker start-prompt trim (header above): config/claude-worker-plugins-off
 # is resolved before any mutation for the same reason.
 FM_CLAUDE_SKILL_LISTING_FRACTION=0.004
@@ -1701,6 +1715,7 @@ if [ "$RELAUNCH" -eq 1 ]; then
     exit 1
   }
 else
+  resolve_claude_compact_window "$KIND" || exit 1
   # Delivery contract (AGENTS.md section 7). A ship task's mode and yolo are
   # firstmate's per-task decision, so they are required and closed-set validated
   # here rather than resolved from the project registry. Scouts deliver a report
@@ -3001,6 +3016,7 @@ if [ "$RELAUNCH" -eq 1 ]; then
   RELAUNCH_PRIOR_CLAUDE_SESSION=$(fm_meta_get "$RELAUNCH_META" claude_session_id)
   KIND=$(fm_meta_get "$RELAUNCH_META" kind)
   [ -n "$KIND" ] || KIND=ship
+  resolve_claude_compact_window "$KIND" || exit 1
   # A secondmate whose endpoint is gone already has ONE owner for that
   # recovery: the session-start liveness sweep respawns it with
   # `fm-spawn.sh <id> --secondmate`, which stands its home's own workspace back

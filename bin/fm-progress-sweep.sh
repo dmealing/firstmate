@@ -714,26 +714,13 @@ stall_worktree_recent() {  # <id> <seconds>
   return "$rc"
 }
 
-# The directories that hold a Claude worker's session transcripts: one per
-# Claude store on this machine, since the task record does not name its store.
-stall_transcript_dirs() {  # <meta>
-  local wt slug root
-  [ "$(fm_meta_get "$1" harness)" = claude ] || return 0
-  wt=$(fm_meta_get "$1" worktree)
-  [ -n "$wt" ] || return 0
-  slug=$(printf '%s' "$wt" | LC_ALL=C tr -c 'A-Za-z0-9' '-')
-  for root in "${CLAUDE_CONFIG_DIR:-$HOME/.claude}" "$HOME"/.claude*; do
-    [ ! -d "$root/projects/$slug" ] || printf '%s\n' "$root/projects/$slug"
-  done
-}
-
 # 0 when a transcript, subagents included, was written in the last <seconds>.
 stall_transcript_recent() {  # <meta> <seconds>
   local dir hit
   while IFS= read -r dir; do
     hit=$(fm_run_timed 10 find "$dir" -name '*.jsonl' -mmin "-$(( ($2 + 59) / 60 ))" -print -quit 2>/dev/null) || return 0
     [ -z "$hit" ] || return 0
-  done < <(stall_transcript_dirs "$1")
+  done < <(fm_control_claude_transcript_dirs "$1")
   return 1
 }
 
@@ -744,7 +731,7 @@ stall_silence_proven() {  # <id> <meta>
   case "$(fm_busy_classify_meta "$2" "$1" "$STATE")" in idle|idle\ *) return 0 ;; esac
   [ ! -e "$STATE/$1.progress" ] || return 0
   fm_busy_model_progress_ts "$STATE" "$1" "$(fm_meta_get "$2" harness)" >/dev/null && return 0
-  [ -n "$(stall_transcript_dirs "$2")" ]
+  [ -n "$(fm_control_claude_transcript_dirs "$2")" ]
 }
 
 # 0 when a lifecycle action holds the task right now.
