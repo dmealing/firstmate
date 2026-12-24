@@ -3,10 +3,12 @@
 # (bin/fm-validation-cap-lib.sh) through bin/fm-validation-admit.sh: other
 # projects unchanged, one start at a time over a made-up run database, the slot
 # claim and its three ends, a local-folder or repo= origin and a test command
-# that waits with no bound, keeps the slot while it runs, and gives back its
-# branch's own go claim once it ends, memory holds with one notice each way
-# and a fresh episode when an old hold file is left stale, an unreadable
-# database, the bounded foreground wait, and the off switch.
+# that waits with no bound even in a wait-no-turns home, keeps the slot while
+# it runs, and gives back its branch's own go claim once it ends, including
+# through a memory shortage in between, memory holds with one notice each way
+# and a fresh episode to the current caller's home when an old hold file is
+# left stale, an unreadable database, the bounded foreground wait, and the off
+# switch.
 set -u
 
 # shellcheck source=tests/lib.sh
@@ -72,10 +74,10 @@ checkout() {  # <branch> <origin>: a project worktree at $W/<branch>
 }
 
 ask() {  # <checkout> [args...]
-  local dir=$1
+  local dir=$1 home=${ASK_HOME:-$W/home}
   shift
   (cd "$W/$dir" && PATH="$W/fakebin:$BASE_PATH" FM_VALIDATION_CAP_FILE="$W/cap" FM_VALIDATION_START_FILE="$W/start" \
-    FM_HOME="$W/home" FM_CONFIG_OVERRIDE="$W/home/config" FM_STATE_OVERRIDE='' NM_HOME="$W/nm" "$ADMIT" --interval 0 "$@" 2>&1)
+    FM_HOME="$home" FM_CONFIG_OVERRIDE="$home/config" FM_STATE_OVERRIDE='' NM_HOME="$W/nm" "$ADMIT" --interval 0 "$@" 2>&1)
 }
 
 expect_go() {  # <what> <checkout> [args...]
@@ -94,7 +96,7 @@ expect_wait() {  # <what> <reason> <checkout> [args...]
   assert_contains "$out" "validation-cap: wait reason=$reason" "$what must wait"
 }
 
-notes() { cat "$W/home/state/inbox/"*.note 2>/dev/null | grep -c "$1"; }
+notes() { cat "${2:-$W/home}/state/inbox/"*.note 2>/dev/null | grep -c "$1"; }
 
 test_other_projects_are_unchanged() {
   local plain out
@@ -271,16 +273,59 @@ test_hold_gives_back_the_branch_own_go() {
   pass "a hold on the branch holding the go gives that go back, with its original claim, once the command ends"
 }
 
+test_hold_on_own_branch_survives_memory_shortage() {
+  local rc bgpid
+  world survives-memory
+  checkout other https://github.com/Acme/Widget
+  expect_go "the first go on mine" mine
+  echo 2 > "$W/pressure"
+  cat > "$W/on-sleep" <<SH
+c=\$(cat "$W/clock"); c=\$((c + 60)); echo "\$c" > "$W/clock"
+[ "\$c" -lt 60 ] || echo 1 > "$W/pressure"
+SH
+  mkfifo "$W/started" "$W/finish"
+  # shellcheck disable=SC2016
+  ask mine -- /bin/bash -c 'echo > "$1"; read -r _ <> "$2"' _ "$W/started" "$W/finish" > "$W/out" &
+  bgpid=$!
+  read -r -t 30 _ <> "$W/started" || fail "the held test command did not start once memory recovered: $(cat "$W/out")"
+  echo > "$W/finish"
+  wait "$bgpid"; rc=$?
+  expect_code 0 "$rc" "the held test command's own status: $(cat "$W/out")"
+  expect_wait "a different branch after a hold that survived a memory shortage ends" slot other
+  pass "a hold on the branch holding the go keeps that go through a memory shortage and gives it back once the command ends"
+}
+
+test_wait_no_turns_test_command_waits_without_bound() {
+  local out rc
+  world wait-no-turns-command
+  mkdir -p "$W/home/config"; touch "$W/home/config/wait-no-turns"
+  checkout local "$W/upstream"
+  printf 'local=%s\n' "$W/upstream" >> "$W/cap"
+  run_row r1 ssh theirs running running
+  cat > "$W/on-sleep" <<SH
+echo x >> "$W/naps"
+[ "\$(wc -l < "$W/naps")" -lt 3 ] || sqlite3 "$W/nm/state.sqlite" "update step_results set status = 'completed' where step_name = 'test'"
+SH
+  out=$(ask local -- touch "$W/ran"); rc=$?
+  expect_code 0 "$rc" "a hand-run test command with no --wait in a wait-no-turns home: $out"
+  assert_contains "$out" 'validation-cap: wait reason=slot' "it must wait while another run tests, not answer at once with no --wait"
+  assert_contains "$(printf '%s\n' "$out" | tail -1)" 'validation-cap: go' "it must go by itself once the first run's tests end, even in a wait-no-turns home"
+  [ -e "$W/ran" ] || fail "the command must run once the slot is free"
+  pass "a hand-run test command with no --wait waits without a bound even in a home with config/wait-no-turns"
+}
+
 test_stale_memory_hold_file_gets_a_new_episode() {
   world stale-memory
+  mkdir -p "$W/home2"
   echo 2 > "$W/pressure"
   expect_wait "the first shortage" memory mine
   assert_equals 1 "$(notes 'are on hold')" "the first shortage must leave one notice"
   echo 1 > "$W/pressure"
   echo 50000 > "$W/clock"
   echo 4 > "$W/pressure"
-  expect_wait "a new shortage long after the old, uncleared hold" memory mine
-  assert_equals 2 "$(notes 'are on hold')" "the new shortage must leave its own notice, not be swallowed as a replay of the old one"
+  ASK_HOME="$W/home2" expect_wait "a new shortage from another home, long after the old, uncleared hold" memory mine
+  assert_equals 1 "$(notes 'are on hold')" "the old hold's home must not get a second notice for the new shortage"
+  assert_equals 1 "$(notes 'are on hold' "$W/home2")" "the new shortage must leave its own notice to the current caller's home"
   pass "a memory hold left behind with no later go starts a fresh episode, to the current caller's home, on the next shortage"
 }
 
@@ -390,6 +435,8 @@ test_local_origin_shares_the_slot
 test_command_waits_with_no_wait_flag_then_runs
 test_command_matched_by_origin_holds_the_slot
 test_hold_gives_back_the_branch_own_go
+test_hold_on_own_branch_survives_memory_shortage
+test_wait_no_turns_test_command_waits_without_bound
 test_stale_memory_hold_file_gets_a_new_episode
 test_command_keeps_the_slot_while_it_runs
 test_memory_hold_tells_firstmate_once

@@ -64,14 +64,13 @@
 # run. Without --wait it takes no start-spacing slot and does not wait on load
 # (with --wait, the spacing and load wait above come first, as for any start).
 # It then waits for the one capped-project slot, and for memory as a capped
-# start does, with no time limit, --wait included, until the slot is free -
+# start does, with no time limit - even in a home with config/wait-no-turns -
 # replacing, and later restoring, any live go claim of its own branch - then
 # runs the command and exits with
 # the command's status; the command keeps the slot until it ends, however it
-# ends. The one bound is a home with config/wait-no-turns, whose workers must
-# get a return: there it waits only up to --wait, or answers at once with no
-# --wait, and the command has not run while it is still waiting; either way
-# the exit status is then 75.
+# ends. The one bound is a home with config/wait-no-turns when --wait is
+# passed: there the wait is bounded by --wait, the command has not run while
+# it is still waiting, and the exit status is then 75.
 #
 # Environment: FM_HOME, FM_ROOT_OVERRIDE, and FM_CONFIG_OVERRIDE resolve
 # config/validation-admit; FM_VALIDATION_START_FILE and
@@ -209,7 +208,7 @@ cap_wait() {
     [ "$cap_reason" = "$said" ] || printf '%s\n' "$cap_line"
     said=$cap_reason
     [ "$cap_verdict" = wait ] || return 0
-    if [ -e "$CONFIG/wait-no-turns" ]; then
+    if [ -e "$CONFIG/wait-no-turns" ] && { [ "$1" != hold ] || [ -n "$wait_s" ]; }; then
       [ -n "$wait_s" ] && [ "$waited" -lt "$wait_s" ] || return 1
       nap "$(( interval > 0 ? interval : 1 ))"
     elif [ -n "$wait_s" ] || [ "$1" = hold ]; then

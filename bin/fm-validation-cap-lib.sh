@@ -204,7 +204,7 @@ ROWS
   cap_reason=memory
   if [ -n "$cap_short" ]; then
     cap_detail="$cap_short"
-    rm -f "$cap_claim"
+    [ -n "$cap_prior" ] || rm -f "$cap_claim"
     fm_host_probe_uint "$cap_since" && _cap_recent "$last" "$CAP_SETTLE" || cap_since=$cap_now cap_home=$FM_HOME
     printf '%s|%s|%s\n' "$cap_since" "$cap_now" "$cap_home" > "$cap_hold"
     cap_note=begin
