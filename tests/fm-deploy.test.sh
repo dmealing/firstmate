@@ -207,6 +207,7 @@ pass "a paused project, estate or leading project holds the deploy"
 # --- always ask -----------------------------------------------------------------------
 ready_home risks
 # Every path in its own merge of one burst, so one decision answers for all.
+# shellcheck disable=SC2016 # jq variables, not shell ones.
 burst='.merges += ($files | map({commit: $c, url: ($pr + "/" + .), merged_at: 0, files: ["src/app.py", .], tasks: []}))'
 risks='package.json|a release or version number
 pyproject.toml|a release or version number
