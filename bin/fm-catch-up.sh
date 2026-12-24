@@ -10,9 +10,9 @@
 # message. It prints nothing unless the dispatcher owns the home's wakes or left
 # decisions the session has not seen. Otherwise it prints the decisions in the
 # journal (`decision.made` in state/fleet-ledger.jsonl) made since the last
-# catch-up, without the looks a script only booked again, those the captain was told about first in line for the space, and
-# how to record a promise made in the reply. state/dispatch/catch-up-seen holds
-# the newest one shown.
+# catch-up, those the captain was told about first in line for the space, and
+# how to record a promise made in the reply. Looks a script only booked again
+# are left out. state/dispatch/catch-up-seen holds the newest one shown.
 #
 # The whole output is at most 1,500 characters, which is under 500 tokens.
 # Always exits 0: a prompt is never held up for it.
