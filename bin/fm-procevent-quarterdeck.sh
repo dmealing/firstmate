@@ -1167,7 +1167,7 @@ mark_result_item_declined() {  # <result-file> <key> <response-id> <reason>
 # Close a declined Overrule or orphan card back down with one plain sentence,
 # claiming words reached the owner only when they actually did.
 decline_reopen_card() {  # <item-json> <result-file> <words> <why> [reopened-at-to-ack]
-  local item=$1 result_file=$2 words=$3 why=$4 extra_ack=${5:-} key told=0 close_line actor saved_rid
+  local item=$1 result_file=$2 reopen_words=$3 why=$4 extra_ack=${5:-} key told=0 close_line actor saved_rid
   key=$(jq -r '.key' <<<"$item")
   page_ack "$key" || true
   if [ -n "$extra_ack" ] && [ "$extra_ack" != "$RESPONSE_ID" ]; then
@@ -1179,7 +1179,7 @@ decline_reopen_card() {  # <item-json> <result-file> <words> <why> [reopened-at-
   if fm_parent_channel_session_closed "$FM_HOME"; then
     local prev_untold=$MAIN_UNTOLD
     MAIN_UNTOLD=''
-    tell_main "$item" "The captain overruled closed card $key on Quarterdeck, but it was not reopened ($why). Review the captain's words: $(one_line "$words")"
+    tell_main "$item" "The captain overruled closed card $key on Quarterdeck, but it was not reopened ($why). Review the captain's words: $(one_line "$reopen_words")"
     [ -n "$MAIN_UNTOLD" ] || told=1
     [ -z "$prev_untold" ] || MAIN_UNTOLD=$prev_untold
   elif mark_result_item_declined "$result_file" "$key" "$RESPONSE_ID" "$why"; then
@@ -1197,19 +1197,19 @@ decline_reopen_card() {  # <item-json> <result-file> <words> <why> [reopened-at-
 
 apply_reopen() {  # <item-json> <result-file> [words-override] [source-override] [reopened-at-to-ack] [close-as-answered] [latest-answer]
   local item=$1 result_file=$2 words_override=${3:-} source_override=${4:-Quarterdeck overrule} extra_ack=${5:-} close_answered=${6:-0} latest_answer=${7:-}
-  local task key title words tmp out='' err rc=0 stamp hold_set='' overrule_id fallback_reason='' saved_rid
+  local task key title reopen_words tmp out='' err rc=0 stamp hold_set='' overrule_id fallback_reason='' saved_rid
   local -a args=()
   task=$(jq -r '.task' <<<"$item")
   key=$(jq -r '.key' <<<"$item")
   title=$(jq -r '.title // ""' <<<"$item")
   if [ -n "$words_override" ]; then
-    words=$words_override
+    reopen_words=$words_override
   else
-    words=$(jq -r '.answer // ""' <<<"$item")
+    reopen_words=$(jq -r '.answer // ""' <<<"$item")
   fi
   overrule_id=$(jq -r '[.responseId, .answeredAt] | map(select(. != null and . != "")) | .[0] // ""' <<<"$item")
-  [ -n "$(printf '%s' "$words" | tr -d '[:space:]')" ] \
-    || words='The captain asked to reopen this question.'
+  [ -n "$(printf '%s' "$reopen_words" | tr -d '[:space:]')" ] \
+    || reopen_words='The captain asked to reopen this question.'
   if fm_quarterdeck_parse_key "$key"; then
     stamp=$FM_QUARTERDECK_KEY_STAMP
     if [ "${#stamp}" -eq 14 ]; then
@@ -1218,7 +1218,7 @@ apply_reopen() {  # <item-json> <result-file> [words-override] [source-override]
   fi
   fallback_reason=$(reopen_question_fallback "$key" "$title")
   tmp=$(umask 077; mktemp "${TMPDIR:-/tmp}/fm-quarterdeck-reopen.XXXXXX") || return 1
-  printf '%s\n' "$words" > "$tmp"
+  printf '%s\n' "$reopen_words" > "$tmp"
   args=(reopen "$task" --words-file "$tmp" --source "$source_override" --quarterdeck-key "$key")
   [ -z "$hold_set" ] || args+=(--hold-set "$hold_set")
   [ -z "$overrule_id" ] || args+=(--overrule-id "$overrule_id")
@@ -1241,11 +1241,11 @@ apply_reopen() {  # <item-json> <result-file> [words-override] [source-override]
       "replayed: "*) return 0 ;;
     esac
     if [ "$close_answered" = 1 ]; then
-      tell_main "$item" "The captain responded on Quarterdeck (latest answer first): $(one_line "$words")"
+      tell_main "$item" "The captain responded on Quarterdeck (latest answer first): $(one_line "$reopen_words")"
       record_result "$key" "received your response; owner woken to act on it"
-      page_resolve "$key" "captain answered on Quarterdeck" captain "${latest_answer:-$(one_line "$words")}" || true
+      page_resolve "$key" "captain answered on Quarterdeck" captain "${latest_answer:-$(one_line "$reopen_words")}" || true
     else
-      tell_main "$item" "The captain overruled a supervisor close on Quarterdeck and reopened this question. Act on the captain's words; ask again only when they do not settle it. The captain's words: $(one_line "$words")"
+      tell_main "$item" "The captain overruled a supervisor close on Quarterdeck and reopened this question. Act on the captain's words; ask again only when they do not settle it. The captain's words: $(one_line "$reopen_words")"
       record_result "$key" "reopened with your words; owner woken to act on them"
     fi
     return 0
@@ -1256,7 +1256,7 @@ apply_reopen() {  # <item-json> <result-file> [words-override] [source-override]
   if [ "$rc" -eq 124 ]; then
     return 1
   fi
-  decline_reopen_card "$item" "$result_file" "$words" "$(refusal_reason "$err_text")" "$extra_ack"
+  decline_reopen_card "$item" "$result_file" "$reopen_words" "$(refusal_reason "$err_text")" "$extra_ack"
 }
 
 # Handle an unacknowledged answer, re-check, or snooze on a card of this home
