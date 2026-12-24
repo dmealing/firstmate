@@ -141,7 +141,7 @@ row_state() {  # <case-dir> <id>
 # A stand-in work-axi that answers `may-start <id> --json` with the given JSON
 # file and exit status, `show <id> --json` with the case's item record, and
 # `wave list --all --json` with its waiting ideas, exactly as the store's
-# contract promises, and fails any other call.
+# contract promises, keeps what an `import` could read, and fails any other call.
 make_work_axi_stub() {  # <case-dir> <task-id> <answer-file> [<exit>]
   local case_dir=$1 id=$2 answer=$3 rc=${4:-0}
   cat > "$case_dir/fakebin/work-axi" <<SH
@@ -150,6 +150,7 @@ case "\$*" in
   "may-start $id --json") cat "$answer"; exit $rc ;;
   "show $id --json") cat "$case_dir/item.json" 2>/dev/null || exit 1 ;;
   "wave list --all --json") cat "$case_dir/wave.json" 2>/dev/null || exit 1 ;;
+  "import "*) ls "$case_dir/home/state" > "$case_dir/seen.state"; cp "$case_dir/home/data/backlog.md" "$case_dir/seen.backlog" ;;
   *) echo "unexpected work-axi call: \$*" >&2; exit 64 ;;
 esac
 SH
@@ -217,6 +218,11 @@ test_plan_allows_a_started_item() {
     || fail "the allowed item did not reach In flight: $(row_state "$case_dir" "$id")"
   assert_absent "$(record_of "$case_dir")" \
     "an allowed start recorded nothing it should not have"
+  fm_wait_until 15 test -e "$case_dir/seen.backlog" || fail "the spawn did not start an import"
+  fm_wait_until 15 fm_plan_refresh_idle "$case_dir/home/state" || fail "the import never finished"
+  assert_grep "$id.meta" "$case_dir/seen.state" "the import ran before the task record was written"
+  assert_contains "$(sed -n '/^## In flight/,/^## Queued/p' "$case_dir/seen.backlog")" "$id" \
+    "the import ran before the item was In flight"
   pass "the Plan's may_start:true starts the task as before, unrecorded"
 }
 

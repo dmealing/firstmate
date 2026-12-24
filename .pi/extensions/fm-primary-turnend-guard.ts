@@ -506,6 +506,105 @@ function useUpDeclaration(): Promise<void> {
   });
 }
 
+type SettledSessionEntry = {
+  type?: unknown;
+  id?: unknown;
+  message?: {
+    role?: unknown;
+    content?: unknown;
+    stopReason?: unknown;
+  };
+};
+
+type SettledSessionManager = {
+  getSessionId?: () => unknown;
+  getBranch?: () => ReadonlyArray<SettledSessionEntry>;
+  getEntries?: () => ReadonlyArray<SettledSessionEntry>;
+};
+
+const secondmateMirrorTimeoutMs = 5000;
+
+function textOfContent(content: unknown): string {
+  if (typeof content === "string") return content;
+  if (Array.isArray(content)) {
+    return content
+      .map((part) => {
+        const p = part as { type?: unknown; text?: unknown };
+        return p && p.type === "text" && typeof p.text === "string" ? p.text : "";
+      })
+      .filter((piece) => piece.length > 0)
+      .join("\n");
+  }
+  return "";
+}
+
+function finalAssistantReply(
+  ctx?: { sessionManager?: SettledSessionManager },
+): { id: string; text: string } | null {
+  let entries: ReadonlyArray<SettledSessionEntry> | undefined;
+  let sessionId = "";
+  try {
+    const manager = ctx?.sessionManager;
+    if (!manager) return null;
+    entries = manager.getBranch?.() ?? manager.getEntries?.();
+    sessionId = String(manager.getSessionId?.() ?? "");
+  } catch {
+    return null;
+  }
+  if (!Array.isArray(entries)) return null;
+  for (let index = entries.length - 1; index >= 0; index -= 1) {
+    const entry = entries[index];
+    if (!entry || entry.type !== "message" || !entry.message) continue;
+    const role = entry.message.role;
+    if (role === "user") return null;
+    if (role !== "assistant") continue;
+    const stop = entry.message.stopReason;
+    if (stop === "error" || stop === "aborted" || stop === "toolUse") return null;
+    const text = textOfContent(entry.message.content).replace(/\s+$/, "");
+    if (!text) return null;
+    const entryId = typeof entry.id === "string" && entry.id.length > 0 ? entry.id : `idx:${index}`;
+    const id = sessionId ? `${sessionId}:${entryId}` : entryId;
+    return { id, text };
+  }
+  return null;
+}
+
+// Second-mate homes record each settled turn's final reply in that home's own
+// mirror (bin/fm-host-mirror.sh). Main homes stay untouched. The recorder is
+// started and not awaited, so its failure or slowness never delays the turn end.
+function recordSecondmateReply(ctx?: { sessionManager?: SettledSessionManager }): void {
+  if (!existsSync(`${fmHome}/.fm-secondmate-home`) && !existsSync(`${root}/.fm-secondmate-home`)) return;
+  const reply = finalAssistantReply(ctx);
+  if (!reply) return;
+  const script = `${root}/bin/fm-host-mirror.sh`;
+  if (!existsSync(script)) return;
+  const payload = JSON.stringify({
+    hook_event_name: "agent_settled",
+    id: reply.id,
+    last_assistant_message: reply.text,
+  });
+  const invocation = firstmateShellInvocation(script, ["hook", "pi"]);
+  let child: ChildProcess;
+  try {
+    child = spawn(invocation.command, invocation.args, {
+      stdio: ["pipe", "ignore", "ignore"],
+    });
+  } catch {
+    return;
+  }
+  const timer = setTimeout(() => {
+    try {
+      child.kill();
+    } catch {
+    }
+  }, secondmateMirrorTimeoutMs);
+  timer.unref?.();
+  child.on("error", () => clearTimeout(timer));
+  child.on("close", () => clearTimeout(timer));
+  child.stdin?.on("error", () => {});
+  child.stdin?.end(payload);
+}
+
 function runGuard(): Promise<{ code: number; stderr: string }> {
   return new Promise((resolveResult) => {
     const invocation = firstmateShellInvocation(`${root}/bin/fm-turnend-guard.sh`, []);
@@ -671,7 +770,8 @@ export default function (pi: ExtensionAPI) {
     return { block: true, reason: result.stderr.trim() || "denied by the watcher-arm PreToolUse seatbelt" };
   });
 
-  pi.on("agent_settled", async () => {
+  pi.on("agent_settled", async (_event, ctx) => {
+    recordSecondmateReply(ctx);
     if (guardFollowupActive) {
       guardFollowupActive = false;
       await useUpDeclaration();

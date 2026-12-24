@@ -489,6 +489,7 @@ CAPTAIN_CONTROL_LOCK_HELD=0
 CAPTAIN_ARCHIVE_LOCK=
 CAPTAIN_ARCHIVE_LOCK_HELD=0
 CAPTAIN_ORIGIN_LOCK=
+CAPTAIN_BACKLOG_CHANGED=0
 captain_hold_cleanup() {
   if [ "$CAPTAIN_ARCHIVE_LOCK_HELD" = 1 ]; then
     rm -f -- "$CAPTAIN_ARCHIVE_LOCK" || true
@@ -505,6 +506,9 @@ captain_hold_cleanup() {
     CAPTAIN_CONTROL_LOCK_HELD=0
   fi
   fm_afk_contract_lock_release || true
+  # Last, with every lock released: the Plan copies what was just recorded.
+  [ "$CAPTAIN_BACKLOG_CHANGED" = 0 ] \
+    || FM_HOME="$FM_HOME" FM_STATE_OVERRIDE="$STATE" FM_DATA_OVERRIDE="$DATA" "$SCRIPT_DIR/fm-plan-refresh.sh" || true
 }
 trap captain_hold_cleanup EXIT
 
@@ -627,6 +631,7 @@ tasks_axi() {
   data=$(fm_backlog_data_absolute "$DATA") || fail "data directory cannot be resolved: $DATA"
   root=$(fm_backlog_root "$data") || fail "$FM_BACKLOG_TRANSITION_ERROR"
   backend=$(fm_tasks_axi_backend "$root") || return 2
+  case "$1" in add|update|hold|unhold|done|reopen) CAPTAIN_BACKLOG_CHANGED=1 ;; esac
   if [ "$backend" = markdown ]; then
     file=$(fm_backlog_file "$data") || fail "$FM_BACKLOG_TRANSITION_ERROR"
     (cd "$root" && tasks-axi "$@" --file "$file")
@@ -2150,7 +2155,7 @@ $(local_pictures "$(sed -n 's/^Recommendation: //p' <<<"$header")")"
     if [ -n "$origin" ]; then
       (
         label=$(fm_plan_home_label "$FM_HOME" "$DATA") && fm_plan_epic_of "$origin" \
-          && fm_plan_record "$label" "$id" "$title" captain --parent "$FM_PLAN_EPIC"
+          && fm_plan_record "$label" "$id" "$title" captain "$repo" --parent "$FM_PLAN_EPIC"
       ) >/dev/null 2>&1 || true
     fi
   fi

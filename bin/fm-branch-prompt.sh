@@ -208,6 +208,7 @@ End with exactly one line, the last line of your final message, starting `DECISI
 `DECISION {"verdict":"routine|captain","kind":"question|action|fyi","summary":"<at most 200 characters>","captain":"<words for the captain, or empty>","hand_to_live":"<already-approved instruction only the live session can run, or empty>","started":["<each command you ran that changed something>"],"follow_ups":[{"task":"<task>","state":"<done|failed|blocked|merged|stopped|any>","consider":"<what to do then>"},{"at":"<UTC time, 2030-01-31T09:00Z>","task":"<task>","unless":"<done|failed|blocked|merged, or empty>","consider":"<what to check>"}],"go_live":"<only when you merged a change: how it went live, who does it, or why nothing is needed>"}`
 `verdict` is captain exactly when `captain` is not empty.
 `kind` is required whenever `captain` is not empty, and the line is unusable without it: `"question"` (a choice), `"action"` (something only the captain can do), or `"fyi"` (asks nothing; must carry no options, recommendation, or requested action).
+Leave `kind` out when `captain` is empty.
 For `"question"` and `"action"`, include `asks`:
 `"asks":{"question":"<the question>","options":[{"choice":"<answer>","consequence":"<what then happens>"},{"choice":"<answer>","consequence":"<what then happens>"}],"recommend":"<one choice, word for word>","task":"<the task it is about; leave out when there is none>","documents":["image:<label>=<path>"]}`
 Give two to ten options, each short enough to be a button, and leave `documents` out when no picture or file is needed.

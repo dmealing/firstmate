@@ -64,9 +64,9 @@
 #                   carrying a recorded concurrent proof
 #                   (list_concurrent_safe_families below). Overall cap is 8;
 #                   family proofs may impose a lower cap. Individually proven
-#                   scripts may overlap with any single active family-proof
-#                   phase (capped by min(--jobs, family cap)); distinct
-#                   family-proof phases still never overlap with each other.
+#                   scripts share one concurrent phase and each family-proof-only
+#                   group runs in its own separate phase, draining workers at
+#                   every phase boundary so unproven pairings never overlap.
 #                   Concurrent work is dispatched longest-hint-first using
 #                   serial weights. Unproven stateful scripts run serially after
 #                   all concurrent work finishes. Default is 1 (serial) except
@@ -75,7 +75,7 @@
 #   --per-script-timeout-secs N
 #                   terminate a script that runs longer than N seconds and
 #                   record it as exit 124 (0 disables, the default). The
-#                   --changed and --touched apply 2100s automatically, above the current
+#                   --changed and --touched apply 1500s automatically, above the current
 #                   slowest CI hint with margin; exceeding it becomes a bounded
 #                   failure, not proof of a hang. --max-wall-ms is checked
 #                   after the run and so cannot catch a hang on its own.
@@ -202,15 +202,14 @@ PER_SCRIPT_TIMEOUT_SECS=0
 # Bound applied automatically on the --changed and --touched paths, derived from
 # measured healthy runtimes with margin rather than picked: the slowest measured
 # script is tests/fm-watch-triage.test.sh at about 900s under CI load (the
-# committed timings file records that loaded figure). A busy machine stretches
-# runtimes further: tests/fm-pr-merge.test.sh, hinted near 590s, has exceeded
-# 1500s beside other work. 2100s leaves headroom for that and stays under the
+# committed timings file records that loaded figure). 1500s keeps every
+# measured script under the bound with headroom, and stays under the
 # 40-minute normal CI tier so a wedged script fails here,
 # with its output, before the job cap
 # cancels the lane. It is a guard, not a speed control: a HUNG script becomes a
 # bounded failure instead of an unbounded suite, which is the shape that
 # silently outruns a caller's invocation budget.
-CHANGED_DEFAULT_TIMEOUT_SECS=2100
+CHANGED_DEFAULT_TIMEOUT_SECS=1500
 
 # How many separate-runner shards the portable serial remainder splits into.
 # One owner: CI lane names carry this count and are refused when they disagree.
@@ -441,7 +440,9 @@ family_for_basename() {
       printf '%s\n' backend-dispatch
       ;;
     fm-check-unregister.test.sh|fm-park.test.sh|fm-pipeline-spend.test.sh|fm-pr-check-security.test.sh|\
-    fm-pr-follow.test.sh|fm-pr-health.test.sh|fm-pr-merge.test.sh|fm-pr-reviewers.test.sh|fm-pr-state.test.sh|\
+    fm-pr-follow.test.sh|fm-pr-health.test.sh|\
+    fm-pr-merge.test.sh|fm-pr-merge-away.test.sh|fm-pr-merge-checks.test.sh|fm-pr-merge-forges.test.sh|\
+    fm-pr-reviewers.test.sh|fm-pr-state.test.sh|\
     fm-review-diff.test.sh|fm-teardown.test.sh|fm-teardown-herdr-archive.test.sh|\
     fm-teardown-locks-slots.test.sh|fm-teardown-keep-branch.test.sh|\
     fm-x-mode.test.sh)
@@ -572,6 +573,9 @@ tests/fm-herdr-lab.test.sh
 tests/fm-lint.test.sh
 tests/fm-park.test.sh
 tests/fm-pi-primary-types.test.sh
+tests/fm-pr-merge-away.test.sh
+tests/fm-pr-merge-checks.test.sh
+tests/fm-pr-merge-forges.test.sh
 tests/fm-pr-merge.test.sh
 tests/fm-review-diff.test.sh
 tests/fm-send-popup-settle.test.sh
@@ -607,45 +611,25 @@ portable_ci_weight_hints() {
 # Sum the hints above for the scripts read on stdin, and report how many of
 # them had no hint at all, as "<summed_ms> <unhinted_count>".
 portable_parallel_lane_weight() {
-  awk -F '\t' -v timings="$CI_TIMINGS_FILE" '
-    BEGIN {
-      if (timings != "") {
-        while ((getline line < timings) > 0) {
-          n = split(line, f, "\t")
-          if (n >= 2 && f[1] !~ /^#/ && f[1] != "path" && f[2] ~ /^[0-9]+$/) {
-            hint[f[1]] = f[2] + 0
-          }
-        }
-        close(timings)
-      }
-    }
+  awk '
+    NR == FNR { if (NF >= 2) { hint[$1] = $2 + 0 }; next }
     NF {
       if ($1 in hint) { total += hint[$1] } else { unhinted++ }
     }
     END { printf "%d %d\n", total + 0, unhinted + 0 }
-  '
+  ' <(portable_ci_weight_hints; printf '\n') -
 }
 
-# Emit "<ms>\t<script>" for scripts read on stdin, using a single awk pass over
-# the committed CI timings file instead of per-script forks.
+# Emit "<ms>\t<script>" for scripts read on stdin, reading hints once from
+# portable_ci_weight_hints instead of per-script forks.
 emit_weighted_scripts() {
-  awk -v timings="$CI_TIMINGS_FILE" -v fallback="$PORTABLE_SERIAL_DEFAULT_WEIGHT_MS" '
-    BEGIN {
-      if (timings != "") {
-        while ((getline line < timings) > 0) {
-          n = split(line, f, "\t")
-          if (n >= 2 && f[1] !~ /^#/ && f[1] != "path" && f[2] ~ /^[0-9]+$/) {
-            hint[f[1]] = f[2] + 0
-          }
-        }
-        close(timings)
-      }
-    }
+  awk -v fallback="$PORTABLE_SERIAL_DEFAULT_WEIGHT_MS" '
+    NR == FNR { if (NF >= 2) { hint[$1] = $2 + 0 }; next }
     NF {
       w = ($1 in hint) ? hint[$1] : fallback
       printf "%d\t%s\n", w, $1
     }
-  '
+  ' <(portable_ci_weight_hints; printf '\n') -
 }
 
 # Longest-processing-time assignment of the proven-isolated set to
@@ -784,21 +768,11 @@ portable_serial_unhinted() {
 
 # Sum serial weights for paths on stdin, including the unmeasured default.
 portable_serial_lane_weight() {
-  awk -v timings="$CI_TIMINGS_FILE" -v fallback="$PORTABLE_SERIAL_DEFAULT_WEIGHT_MS" '
-    BEGIN {
-      if (timings != "") {
-        while ((getline line < timings) > 0) {
-          n = split(line, f, "\t")
-          if (n >= 2 && f[1] !~ /^#/ && f[1] != "path" && f[2] ~ /^[0-9]+$/) {
-            hint[f[1]] = f[2] + 0
-          }
-        }
-        close(timings)
-      }
-    }
+  awk -v fallback="$PORTABLE_SERIAL_DEFAULT_WEIGHT_MS" '
+    NR == FNR { if (NF >= 2) { hint[$1] = $2 + 0 }; next }
     NF { total += ($1 in hint) ? hint[$1] : fallback }
     END { printf "%d\n", total + 0 }
-  '
+  ' <(portable_ci_weight_hints; printf '\n') -
 }
 
 # Longest-processing-time assignment of the serial remainder to
@@ -1607,6 +1581,12 @@ families_for_changed_path() {
       printf '%s\n' "__script__:fm-teardown-locks-slots.test.sh"
       printf '%s\n' "__script__:fm-teardown-keep-branch.test.sh"
       ;;
+    bin/fm-pr-merge.sh)
+      printf '%s\n' pr-forge
+      printf '%s\n' "__script__:fm-pr-merge-away.test.sh"
+      printf '%s\n' "__script__:fm-pr-merge-checks.test.sh"
+      printf '%s\n' "__script__:fm-pr-merge-forges.test.sh"
+      ;;
     bin/fm-pr-*|bin/fm-merge-local.sh|bin/fm-review-diff.sh|\
     bin/fm-x-*|bin/fm-check*|bin/fm-pipeline-spend.sh)
       printf '%s\n' pr-forge
@@ -2401,18 +2381,15 @@ if [ "$JOBS" -gt 1 ] && [ "$AUTO_CONCURRENCY" -eq 0 ]; then
   done
 fi
 
-# Split the run into proven concurrent work and an unproven serial remainder.
-# Individually proven scripts (phase 0) share no global state, so they may
-# overlap with whichever single family-proof phase (phase >= 1) is currently
-# active while respecting that family's worker cap. Scripts admitted only by
-# different family proofs still never overlap with each other, because each
-# family proof establishes safety only among members of that family. The serial
-# remainder runs after every concurrent worker finishes, never beside another
-# test.
+# Split the run into proven concurrent phases and an unproven serial remainder.
+# Individually proven scripts share phase 0. Scripts admitted only by a family
+# proof get a separate phase per family, because each proof establishes safety
+# only among members of its own pool. Workers drain completely at every phase
+# boundary, and the serial remainder runs after every concurrent phase, never
+# beside another test.
 SCHED_SCRIPTS=()
 SCHED_PHASES=()
 SCHED_CAPS=()
-SCHED_STARTED=()
 SERIAL_TAIL_SCRIPTS=()
 if [ "$JOBS" -gt 1 ]; then
   SCHEDULE_TMP=$(mktemp "${TMPDIR:-/tmp}/fm-test-sched.XXXXXX")
@@ -2439,30 +2416,19 @@ if [ "$JOBS" -gt 1 ]; then
     fi
   done
   if [ -s "$SCHEDULE_META" ]; then
-    awk -F '\t' -v timings="$CI_TIMINGS_FILE" -v fallback="$PORTABLE_SERIAL_DEFAULT_WEIGHT_MS" '
-      BEGIN {
-        if (timings != "") {
-          while ((getline line < timings) > 0) {
-            n = split(line, f, "\t")
-            if (n >= 2 && f[1] !~ /^#/ && f[1] != "path" && f[2] ~ /^[0-9]+$/) {
-              hint[f[1]] = f[2] + 0
-            }
-          }
-          close(timings)
-        }
-      }
+    awk -v fallback="$PORTABLE_SERIAL_DEFAULT_WEIGHT_MS" '
+      NR == FNR { if (NF >= 2) { hint[$1] = $2 + 0 }; next }
       NF >= 3 {
         w = ($1 in hint) ? hint[$1] : fallback
-        printf "%d\t%d\t%d\t%s\n", w, $2, $3, $1
+        printf "%d\t%d\t%d\t%s\n", $2, w, $3, $1
       }
-    ' "$SCHEDULE_META" \
-      | LC_ALL=C sort -t"$(printf '\t')" -k1,1nr -k2,2n -k4,4 >"$SCHEDULE_TMP"
-    while IFS=$'\t' read -r _weight phase cap s; do
+    ' <(portable_ci_weight_hints; printf '\n') "$SCHEDULE_META" \
+      | LC_ALL=C sort -t"$(printf '\t')" -k1,1n -k2,2nr -k4,4 >"$SCHEDULE_TMP"
+    while IFS=$'\t' read -r phase _weight cap s; do
       [ -n "$s" ] || continue
       SCHED_SCRIPTS+=("$s")
       SCHED_PHASES+=("$phase")
       SCHED_CAPS+=("$cap")
-      SCHED_STARTED+=(0)
     done <"$SCHEDULE_TMP"
   fi
   rm -f "$SCHEDULE_TMP" "$SCHEDULE_META"
@@ -2481,7 +2447,6 @@ FAMILIES_TSV="$RUN_TMP/families.tsv"
 declare -a WORKER_PIDS=()
 declare -a WORKER_IDX=()
 declare -a WORKER_SCRIPTS=()
-declare -a WORKER_PHASES=()
 
 # Invoked indirectly by the EXIT trap below.
 # shellcheck disable=SC2329
@@ -2653,9 +2618,6 @@ else
   # Retries are never used as a green strategy.
   worker_n=0
   active_workers=0
-  active_family_phase=0
-  active_family_workers=0
-  active_family_cap=$JOBS
 
   worker_root_mode_is_enforceable() {
     case "$(uname -s)" in
@@ -2665,26 +2627,17 @@ else
   }
 
   wait_one_job_worker() {
-    local slot=$1 pid idx work script wphase rc duration mode out end_iso
+    local slot=$1 pid idx work script rc duration mode out end_iso
     pid=${WORKER_PIDS[$slot]}
     idx=${WORKER_IDX[$slot]}
     script=${WORKER_SCRIPTS[$slot]}
-    wphase=${WORKER_PHASES[$slot]}
     set +e
     wait "$pid"
     set -e
     unset 'WORKER_PIDS[slot]'
     unset 'WORKER_IDX[slot]'
     unset 'WORKER_SCRIPTS[slot]'
-    unset 'WORKER_PHASES[slot]'
     active_workers=$((active_workers - 1))
-    if [ "$wphase" -gt 0 ]; then
-      active_family_workers=$((active_family_workers - 1))
-      if [ "$active_family_workers" -eq 0 ]; then
-        active_family_phase=0
-        active_family_cap=$JOBS
-      fi
-    fi
     work="$RUN_TMP/w$idx"
     rc=$(cat "$work/exit" 2>/dev/null || echo 1)
     duration=$(cat "$work/duration_ms" 2>/dev/null || echo 0)
@@ -2733,8 +2686,8 @@ else
     done
   }
 
-  launch_concurrent_worker() {  # <script> <phase>
-    local script=$1 phase=$2 work base family expected worker_pid
+  launch_concurrent_worker() {  # <script>
+    local script=$1 work base family expected worker_pid
     worker_n=$((worker_n + 1))
     work="$RUN_TMP/w$worker_n"
     mkdir -p "$work/tmp"
@@ -2778,61 +2731,34 @@ else
     WORKER_PIDS[worker_n]=$worker_pid
     WORKER_IDX[worker_n]=$worker_n
     WORKER_SCRIPTS[worker_n]=$script
-    WORKER_PHASES[worker_n]=$phase
     active_workers=$((active_workers + 1))
   }
 
   sched_count=${#SCHED_SCRIPTS[@]}
-  remaining_concurrent=$sched_count
-  while [ "$remaining_concurrent" -gt 0 ] || [ "$active_workers" -gt 0 ]; do
-    launched=1
-    while [ "$launched" -eq 1 ] && [ "$remaining_concurrent" -gt 0 ]; do
-      launched=0
-      effective_cap=$JOBS
-      if [ "$active_family_phase" -gt 0 ] && [ "$active_family_cap" -lt "$effective_cap" ]; then
-        effective_cap=$active_family_cap
-      fi
-      [ "$active_workers" -lt "$effective_cap" ] || break
-      pick=-1
-      sched_i=0
-      while [ "$sched_i" -lt "$sched_count" ]; do
-        if [ "${SCHED_STARTED[$sched_i]}" -eq 0 ]; then
-          cand_phase=${SCHED_PHASES[$sched_i]}
-          if [ "$cand_phase" -eq 0 ]; then
-            pick=$sched_i
-            break
-          elif [ "$active_family_phase" -eq "$cand_phase" ]; then
-            pick=$sched_i
-            break
-          elif [ "$active_family_phase" -eq 0 ]; then
-            cand_cap=${SCHED_CAPS[$sched_i]}
-            [ "$JOBS" -lt "$cand_cap" ] && cand_cap=$JOBS
-            if [ "$active_workers" -lt "$cand_cap" ]; then
-              pick=$sched_i
-              break
-            fi
-          fi
-        fi
-        sched_i=$((sched_i + 1))
+  sched_i=0
+  current_phase=
+  while [ "$sched_i" -lt "$sched_count" ]; do
+    script=${SCHED_SCRIPTS[$sched_i]}
+    phase=${SCHED_PHASES[$sched_i]}
+    cap=${SCHED_CAPS[$sched_i]}
+    if [ -n "$current_phase" ] && [ "$phase" != "$current_phase" ]; then
+      while [ "$active_workers" -gt 0 ]; do
+        wait_one_completed_job_worker
       done
-      if [ "$pick" -ge 0 ]; then
-        SCHED_STARTED[pick]=1
-        remaining_concurrent=$((remaining_concurrent - 1))
-        cand_phase=${SCHED_PHASES[$pick]}
-        if [ "$cand_phase" -gt 0 ]; then
-          if [ "$active_family_phase" -eq 0 ]; then
-            active_family_phase=$cand_phase
-            active_family_cap=${SCHED_CAPS[$pick]}
-          fi
-          active_family_workers=$((active_family_workers + 1))
-        fi
-        launch_concurrent_worker "${SCHED_SCRIPTS[$pick]}" "$cand_phase"
-        launched=1
-      fi
-    done
-    if [ "$active_workers" -gt 0 ]; then
-      wait_one_completed_job_worker
     fi
+    current_phase=$phase
+    effective_cap=$JOBS
+    if [ "$cap" -lt "$effective_cap" ]; then
+      effective_cap=$cap
+    fi
+    while [ "$active_workers" -ge "$effective_cap" ]; do
+      wait_one_completed_job_worker
+    done
+    launch_concurrent_worker "$script"
+    sched_i=$((sched_i + 1))
+  done
+  while [ "$active_workers" -gt 0 ]; do
+    wait_one_completed_job_worker
   done
   # Unproven remainder, after every concurrent worker has finished.
   for script in "${SERIAL_TAIL_SCRIPTS[@]+"${SERIAL_TAIL_SCRIPTS[@]}"}"; do
