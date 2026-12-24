@@ -3174,7 +3174,7 @@ test_holds_and_answers_reach_the_plan_at_once() {
     run_captain "$home" answer plan-call --decision-file "$home/answer.txt" --source "captain chat" >/dev/null \
       || fail "answer failed"
     settled answer
-    assert_grep '^start' "$home/imports" "an answer did not start an import"
+    assert_grep 'start import' "$home/imports" "an answer did not start an import"
     assert_contains "$(sed -n '/^## Done/,$p' "$home/seen.backlog")" "plan-call" \
       "the import ran before the answer was recorded"
     tasks_in "$home" add plan-work "Queued work" --kind ship --repo sample >/dev/null || fail "add failed"
@@ -3182,7 +3182,7 @@ test_holds_and_answers_reach_the_plan_at_once() {
     : > "$home/imports"
     run_captain "$home" pause plan-work --reason "after the release" >/dev/null || fail "pause failed"
     settled pause
-    assert_grep '^start' "$home/imports" "a pause did not start an import"
+    assert_grep 'start import' "$home/imports" "a pause did not start an import"
   ) || exit 1
   pass "holds and answers start the Plan import after their record is written"
 }
