@@ -388,16 +388,18 @@ fm_control_claude_session_id() {  # <claude-root> <worktree> <pid>...
   return 1
 }
 
-# The directories that hold a Claude task's session transcripts: one per Claude
-# store on this machine, since the task record does not name its store. Needs
-# fm_meta_get (bin/fm-backend.sh).
+# The directories that hold a Claude task's session transcripts, one per Claude
+# store: the pinned store the task record names in account=, the caller's store,
+# and each ~/.claude*. Needs fm_meta_get (bin/fm-backend.sh).
 fm_control_claude_transcript_dirs() {  # <meta>
-  local wt slug root
+  local wt slug root account
   [ "$(fm_meta_get "$1" harness)" = claude ] || return 0
   wt=$(fm_meta_get "$1" worktree)
   [ -n "$wt" ] || return 0
   slug=$(printf '%s' "$wt" | LC_ALL=C tr -c 'A-Za-z0-9' '-')
-  for root in "${CLAUDE_CONFIG_DIR:-$HOME/.claude}" "$HOME"/.claude*; do
+  account=$(fm_meta_get "$1" account)
+  case "$account" in /*) ;; *) account= ;; esac
+  for root in ${account:+"$account"} "${CLAUDE_CONFIG_DIR:-$HOME/.claude}" "$HOME"/.claude*; do
     [ ! -d "$root/projects/$slug" ] || printf '%s\n' "$root/projects/$slug"
   done
 }

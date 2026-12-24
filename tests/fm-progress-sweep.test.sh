@@ -1565,6 +1565,7 @@ write_compactions() {  # <file> <trigger> <pre>:<after>...
     printf '{"type":"system","subtype":"compact_boundary","compactMetadata":{"trigger":"%s","preTokens":%s}}\n' "$trigger" "${pair%%:*}"
     printf '{"isSidechain":true,"message":{"usage":{"input_tokens":5}}}\n'
     printf '{"isSidechain":false,"message":{"usage":{"input_tokens":0}}}\n'
+    printf '{"type":"user","toolUseResult":{"usage":{"input_tokens":5}}}\n'
     printf '{"isSidechain":false,"message":{"usage":{"input_tokens":1,"cache_read_input_tokens":%s,"cache_creation_input_tokens":0}}}\n' "$((${pair##*:} - 1))"
     printf '{"isSidechain":false,"message":{"usage":{"input_tokens":160000}}}\n'
   done >> "$file"
@@ -1589,6 +1590,12 @@ test_compact_room_measures_the_last_three_compactions() {
   add_quiet_worker "$home" few %93 "working: building"
   add_quiet_worker "$home" manual %94 "working: building"
   add_quiet_worker "$home" mate %95 "working: idle" kind=secondmate "home=$home/wts/mate"
+  # A pinned task's transcripts live only in the store its record names.
+  add_quiet_worker "$home" pinned %96 "working: building" "account=$home/store"
+  dir="$home/store/projects/$(basename "$(transcript_dir "$home" pinned)")"
+  mkdir -p "$dir"
+  write_compactions "$dir/p.jsonl" auto 167000:140000 167000:140000 167000:140000 167000:140000
+  fm_touch_epoch "$OLD" "$(transcript_dir "$home" pinned)/s.jsonl"
   # Old rooms were ample; the last three are 40000, 30000, and 35000.
   write_compactions "$(transcript_dir "$home" tight)/s.jsonl" auto \
     167000:50000 167000:127000 167000:137000 167000:132000 167000:130000
@@ -1608,6 +1615,7 @@ test_compact_room_measures_the_last_three_compactions() {
 
   out=$(compact_rooms "$home") || fail "measuring failed: $out"
   assert_equals "low	mate	$sid	27000
+low	pinned	p	27000
 low	tight	s	35000
 ok	onebig	s	107000" "$(printf '%s\n' "$out" | LC_ALL=C sort)" \
     "only sessions with three measurable rooms get a verdict, on their median room"

@@ -92,7 +92,7 @@ working_room() {  # <transcript>
           then .rooms += [$c.preTokens - .start] else . end
         | .after = true | .start = null
       elif .after and ($o.isSidechain | not) then
-        ($o.message | objects | .usage | objects) as $u
+        (($o.message | objects | .usage | objects) // {}) as $u
         | (($u.input_tokens // 0) + ($u.cache_read_input_tokens // 0)
            + ($u.cache_creation_input_tokens // 0)) as $n
         | if $n > 0 then .start = $n | .after = false else . end
