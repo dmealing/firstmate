@@ -35,6 +35,7 @@ It never reads report bodies, review artifacts, terminal output, or chat.
 | --- | --- | --- |
 | `hold` | Creates or reuses a task and holds it for the captain. | [Creating a hold](#creating-a-hold-hold) |
 | `answer` | Records the captain's exact words and resolves the call. | [Answering a call](#answering-a-call-answer) |
+| `reopen` | Restores a call a supervisor closed when the captain overrules it, recording his words. | [Overrule](quarterdeck.md#answers-coming-back) |
 | `supersede` | Points a replaced captain question to the replacement question holding or awaiting the captain's answer, including when already archived. | [Superseding a replaced call](#superseding-a-replaced-call-supersede) |
 | `defer` | Moves only the date of an open captain call. | [Creating a hold](#creating-a-hold-hold) |
 | `pause` | Holds open work as `parked` without a captain resolution, page item, or parent-channel line. | [Pausing work](#pausing-work-pause) |
@@ -68,7 +69,7 @@ Repeat and edge cases:
 
 - Retries of an active hold preserve its hold-set timestamp.
 - Re-holding released work starts a new timestamped lifecycle.
-- A closed task is refused rather than reopened.
+- A closed task is refused rather than reopened by `hold`; only an Overrule through `reopen` restores a closed call ([Quarterdeck](quarterdeck.md#answers-coming-back)).
 - `--until` stores the captain's own deferral date through tasks-axi's date gate.
 - `defer <task-id> --until <date>` changes only that date on an open captain call, so its stamp, body, reason, and PR settlement policy stay.
 - `--needs decision|action`, repeatable `--option`, and `--recommend` record what the call asks of the captain on structured body lines beside the stamp; `bin/fm-captain-hold.sh --help` owns their format and repeat rules, and the [fleet snapshot](#fleet-snapshot-buckets) exposes them.
@@ -89,6 +90,7 @@ Repeat and edge cases:
   When the task already records its previous origin, replaying the earlier `answer --release` can remove that stamp, and normal work completion can retain the answer, but neither transition changes the stored origin: neither can certify the failed move's new origin.
   Re-running `hold` completes the move, and re-running the same `answer --release` also normalizes a release interrupted before its stamp was removed.
 - The reason may contain parentheses, semicolons, quotes, and line breaks.
+  A question over 300 characters with no line break is refused; `bin/fm-captain-hold.sh --help` owns the layout to use.
   [`bin/fm-hold-reason-lib.sh`](../bin/fm-hold-reason-lib.sh) owns the storage encoding and compatibility rules; [`bin/fm-tasks-axi.sh --help`](../bin/fm-tasks-axi.sh) owns the public read commands and output contract.
 
 ### Answering a call (`answer`)
@@ -362,6 +364,7 @@ Verification resolves a call through one of two outcomes:
 - `reconcile close <task-id> --evidence-file <path> [--by <supervisor>]` is the moot outcome.
   It runs either against a pending board-created request or as a supervisor-initiated reconcile when `--by <supervisor>` is supplied (never `captain`).
   It writes a resolution record whose mode is `reconciled`, carrying `Reconciled by: <supervisor>` and the supplied EVIDENCE under a `Reconciliation evidence:` label, then closes the task and retires any pending request.
+  The first non-empty line of that evidence is also sent to Quarterdeck as what was decided, so the closed card shows it.
   The distinct mode, actor, and label keep the record honest: it says a supervisor closed the call against verified evidence, and it never claims the captain answered.
 - `reconcile note <task-id> --note-file <path>` is the still-active outcome, and still requires a pending board-created request.
   It appends one dated `Captain hold reconciled:` note to the task body, leaves the hold in place, and retires the request.
