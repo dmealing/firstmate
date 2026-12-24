@@ -12,6 +12,28 @@ if [ -n "${FM_CAPTAIN_HOLD_HELPERS_SOURCED:-}" ]; then
 fi
 FM_CAPTAIN_HOLD_HELPERS_SOURCED=1
 
+# Every hold and listener pass asks tasks-axi for its version and the help of a
+# few commands before it does any work, and those answers cannot change during a
+# run. Capture them once and put a tasks-axi on PATH that replays them and runs
+# the real one for every other call. A home's own fake still comes first.
+replay_tasks_axi_probes() {  # <bin-dir>
+  local dir=$1 probe
+  mkdir -p "$dir/replies"
+  for probe in --version 'update --help' 'mv --help' 'hold --help'; do
+    # shellcheck disable=SC2086 # each probe is a list of words
+    "$TASKS_AXI_BIN" $probe > "$dir/replies/$probe" 2>/dev/null \
+      || fail "tasks-axi $probe failed while capturing its reply"
+  done
+  cat > "$dir/tasks-axi" <<SH
+#!/usr/bin/env bash
+if [ -f "$dir/replies/\$*" ]; then
+  printf '%s\n' "\$(<"$dir/replies/\$*")"
+  exit 0
+fi
+exec "$TASKS_AXI_BIN" "\$@"
+SH
+  chmod +x "$dir/tasks-axi"
+}
 
 make_home() {  # <name>
   local home="$TMP_ROOT/$1" fakebin

@@ -1250,23 +1250,44 @@ SH
 }
 
 test_status_archive_missing_status_noop() {
-  local case_dir rc
+  local case_dir rc tool real_tool lock_path contended
   case_dir=$(make_case status-archive-missing-status)
   write_meta "$case_dir" local-only ship
   touch "$case_dir/config/status-archive"
-  mkdir -p "$case_dir/state/.status-presentation-lock"
-  printf '%s\n' "$$" > "$case_dir/state/.status-presentation-lock/pid"
+  lock_path="$case_dir/state/.status-presentation-lock"
+  contended="$case_dir/lock-contended"
+  mkdir -p "$lock_path"
+  printf '%s\n' "$$" > "$lock_path/pid"
   printf 'neighbor\tidentity\t0\t0\n' > "$case_dir/state/.status-presentation-cursor"
   cp "$case_dir/state/.status-presentation-cursor" "$case_dir/cursor.before"
-  # A regression must fail within a bound, not wait forever on our live lock.
-  . "$ROOT/bin/fm-timeout-lib.sh"
+  # Prove teardown never attempts to acquire the held presentation lock without
+  # relying on a wall-clock timeout: if a regression touches the lock, record
+  # the attempt and release the fixture lock so the failure returns immediately.
+  for tool in mktemp mkdir cat; do
+    real_tool=$(command -v "$tool")
+    cat > "$case_dir/fakebin/$tool" <<SH
+#!/usr/bin/env bash
+for arg in "\$@"; do
+  case "\$arg" in
+    "$lock_path"|"$lock_path"/*|"$lock_path".*)
+      if [ ! -e "$contended" ]; then
+        rm -rf -- "$lock_path"
+      fi
+      printf '%s\n' "$tool" >> "$contended"
+      break
+      ;;
+  esac
+done
+exec "$real_tool" "\$@"
+SH
+    chmod +x "$case_dir/fakebin/$tool"
+  done
   rc=0
-  FM_HOME="$case_dir/home" FM_ROOT_OVERRIDE="$ROOT" FM_STATE_OVERRIDE="$case_dir/state" FM_DATA_OVERRIDE="$case_dir/data" \
-    FM_CONFIG_OVERRIDE="$case_dir/config" PATH="$case_dir/fakebin:$PATH" \
-    fm_run_timed 20 "$TEARDOWN" task-x1 > "$case_dir/stdout" 2> "$case_dir/stderr" || rc=$?
-  expect_code 0 "$rc" "local missing-status retirement"
+  run_teardown "$case_dir" > "$case_dir/stdout" 2> "$case_dir/stderr" || rc=$?
+  expect_code 0 "$rc" "local missing-status retirement: $(cat "$case_dir/stderr")"
+  assert_absent "$contended" "missing-status no-op attempted to acquire presentation lock ($(cat "$contended" 2>/dev/null || true))"
   cmp -s "$case_dir/cursor.before" "$case_dir/state/.status-presentation-cursor" || fail "missing-status no-op rewrote neighboring cursor"
-  assert_present "$case_dir/state/.status-presentation-lock" "missing-status no-op contended with presentation lock"
+  assert_present "$lock_path" "missing-status no-op contended with presentation lock"
   assert_absent "$case_dir/data/task-x1" "missing-status no-op created empty archive"
   pass "local missing-status retirement stays lock-free without creating an archive"
 }
