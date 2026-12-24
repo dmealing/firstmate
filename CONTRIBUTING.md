@@ -32,7 +32,7 @@ CI on a pull request from an author without write access runs only the quick che
 Lint and the behavior suites wait for a maintainer, or the maintainer's fleet, to add the `full-ci` label when the pull request is picked up for review.
 Until then the `Full suite` check fails with a message naming the label; that is expected and needs no action from you.
 Adding the label runs the full suite, and every later push to that pull request runs it again.
-This keeps the repository's public CI within GitHub's limit on jobs running at once, while no-mistakes already reviews, tests, and lints your change locally.
+This keeps the repository's public CI within GitHub's limit on jobs running at once, while no-mistakes already reviews and lints your change locally.
 Pull requests from this repository's own branches or from authors with write access run the full suite without the label.
 
 See the [no-mistakes quick start](https://kunchenguid.github.io/no-mistakes/start-here/quick-start/) for the full first-run walkthrough.
