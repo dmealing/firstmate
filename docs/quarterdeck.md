@@ -22,7 +22,7 @@ Optional `key=value` lines tune it; blank lines and `#` comments are ignored, an
 | `web` | `firstmate-quarterdeck-web`, then `attention-axi-web` | The Quarterdeck server command, a name on `PATH`. |
 | `unit` | `firstmate-quarterdeck-web.service attention-axi-web.service` | User service units to adopt or start, space-separated. |
 | `port` | `4380` | The server's port. |
-| `url` | the tailnet address, else `127.0.0.1`, with the port | The link firstmate prints. |
+| `url` | `http://127.0.0.1:<port>/`, plus a separate remote link while Tailscale is up | The one link firstmate prints; setting it also drops the remote link. |
 | `home-id` | the second mate identity, else `main` | This home's id in item keys and as the Quarterdeck session. |
 | `label` | the home id | The plain name Quarterdeck shows for this home. |
 | `auto-recheck-days` | off | File one re-check request per aged call at most every N days. Each newly filed request raises one `check: reconcile-request <id>` notification. |
@@ -134,6 +134,7 @@ When a session relays a question that a second mate's own page item already carr
 
 Each flagged home binds and registers one process-event source, `quarterdeck-<home-id>`, run by `bin/fm-procevent-quarterdeck.sh`.
 If a home still has the pre-rename `attention-<home-id>` listener registered, `listen` and `sync` leave it in place rather than registering a duplicate, and `bin/fm-procevent-attention.sh` delegates to `bin/fm-procevent-quarterdeck.sh` until that listener is retired and replaced by `quarterdeck-<home-id>`.
+The listener keeps collecting through a long turn, even while the home's supervision cycle is down, for as long as the session that holds the home's lock is alive.
 For a captain call it reports only answers to keys this home published and still records, so each home feeds only its own backlog.
 A notice the home posted with `fyi` belongs to no task, so what the captain does on one goes to firstmate instead: a reply, a snooze, or a re-check becomes one inbox note (`bin/fm-inbox.sh`) that holds the captain's words and the notice's title and body.
 When the captain presses "This needs my answer", Quarterdeck delivers an ordinary answer with the structured field `action: "needs-answer"`; the listener acts on that field only, logs one `notice.missed` event in the fleet ledger with key, title, and author, runs a decision on that notice with `fyi` disallowed to hold a question with real options, and resolves the old notice once the new question is held, making repeated deliveries idempotent.
