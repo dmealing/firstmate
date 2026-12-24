@@ -140,7 +140,7 @@ book() {  # <event-dir>
   "$SCRIPT_DIR/fm-followup.sh" again "$(limit)" $(cat "$dir/follow-ups") || return 1
   has_notices "$dir" || return 0
   looked=$(jq -re .looked "$LOOKS/$task.json") || return 1
-  "$SCRIPT_DIR/fm-followup.sh" add --id "look-$task" --task "$task" --at "$((looked + $(limit)))" --unless done \
+  "$SCRIPT_DIR/fm-followup.sh" add --id "look-$task" --task "$task" --at "$((looked + $(limit)))" --unless 'done' \
     --consider "No model has looked at this task for some hours, because a script saw notices about it and nothing recorded had changed. Check where it stands and what it needs." >/dev/null
 }
 
