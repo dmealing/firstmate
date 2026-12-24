@@ -1550,10 +1550,18 @@ check_failed_later_is_retried() {  # <name> <caps>
 }
 
 test_a_failed_later_never_outlives_a_new_date() {
-  local home key next today
-  today=$(date -u +%Y-%m-%d)
+  local home key next today real_date
+  # One fixed day for the script and the check, so midnight cannot fall between them.
+  today=2098-05-06
+  real_date=$(command -v date)
   for next in redated later; do
     home=$(page_home "later-overtaken-$next")
+    cat > "$home/fakebin/date" <<SH
+#!/usr/bin/env bash
+[ "\$*" != "-u +%Y-%m-%d" ] || { echo $today; exit 0; }
+exec "$real_date" "\$@"
+SH
+    chmod +x "$home/fakebin/date"
     key=fm:testhome:dated:1:$STAMP
     FAKE_QUARTERDECK_CAPS=snooze captain "$home" hold dated --title "Dated" --reason "captain must decide" --repo sample \
       --needs decision --option yes --option no --recommend yes --until 2099-01-01 >/dev/null || fail "hold failed"

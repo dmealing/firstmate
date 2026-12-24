@@ -486,9 +486,41 @@ FM_REMOTE_JOB_TIMEOUT=1
 fm_remote_job_stage "$ACCOUNT_HOME" "$REMOTE_ROOT" "$REMOTE_HOME" fm-timeout-job.sh < /dev/null > /dev/null
 JOB_ID=$FM_REMOTE_JOB_ID
 fm_remote_job_wait "$ACCOUNT_HOME" "$JOB_ID" || fail "$FM_REMOTE_JOB_ERROR"
-[ "$FM_REMOTE_JOB_EXIT" -eq 124 ] || fail "the worker did not terminate an over-time job"
+[ "$FM_REMOTE_JOB_EXIT" -eq 124 ] || fail "the worker did not terminate an over-time job: exit $FM_REMOTE_JOB_EXIT"
 fm_remote_job_reap "$ACCOUNT_HOME" "$JOB_ID" || fail "the timed-out job could not be reaped"
 pass "the worker enforces the job timeout and publishes its result"
+
+# A loaded machine can stall the lane until an over-time command has ended by
+# itself. The fake sleep stalls every sample taken while the command runs.
+STALLED_DIR="$TMP_ROOT/stalled-lane"
+mkdir -p "$STALLED_DIR/bin"
+cat > "$STALLED_DIR/bin/sleep" <<'SH'
+#!/bin/bash
+[ "$1" != "$FM_REMOTE_JOB_ACTIVE_POLL_SECONDS" ] || exec /bin/sleep 3.5
+exec /bin/sleep "$@"
+SH
+chmod +x "$STALLED_DIR/bin/sleep"
+stalled_lane_exit() ( # <seconds> <command> [args...]: the exit code a stalled lane publishes
+  # shellcheck disable=SC2030,SC2031 # The stalled lane's settings stay in this subshell.
+  export FM_REMOTE_JOB_STATE_ROOT="$STALLED_DIR/state" FM_ROOT_OVERRIDE="$REMOTE_ROOT" FM_REMOTE_JOB_TIMEOUT=$1
+  # shellcheck disable=SC2030,SC2031
+  export FM_REMOTE_JOB_ACTIVE_POLL_SECONDS=0.33
+  shift
+  # shellcheck source=bin/fm-remote-job-lib.sh
+  . "$ROOT/bin/fm-remote-job-lib.sh"
+  fm_remote_job_stage "$ACCOUNT_HOME" "$REMOTE_ROOT" "$REMOTE_HOME" "$@" < /dev/null > /dev/null || fail "$FM_REMOTE_JOB_ERROR"
+  # shellcheck disable=SC2031
+  PATH="$STALLED_DIR/bin:$PATH" HOME="$ACCOUNT_HOME" "$BASH" "$REMOTE_ROOT/bin/fm-remote-job-worker.sh" --lane "$FM_REMOTE_JOB_ID" \
+    || fail "the stalled lane failed"
+  fm_remote_job_wait "$ACCOUNT_HOME" "$FM_REMOTE_JOB_ID" || fail "$FM_REMOTE_JOB_ERROR"
+  printf '%s\n' "$FM_REMOTE_JOB_EXIT"
+)
+STALLED_EXIT=$(stalled_lane_exit 1 fm-timeout-job.sh) || fail "$STALLED_EXIT"
+[ "$STALLED_EXIT" = 124 ] || fail "an over-time job that ended while the lane was stalled published exit $STALLED_EXIT"
+STALLED_EXIT=$(stalled_lane_exit 30 fm-touch-job.sh "$STALLED_DIR/ran") || fail "$STALLED_EXIT"
+[ "$STALLED_EXIT" = 0 ] || fail "a job that kept its limit while the lane was stalled published exit $STALLED_EXIT"
+assert_present "$STALLED_DIR/ran" "the stalled lane did not run its job"
+pass "a stalled lane still reports an over-time job as timed out, and only that one"
 
 QUEUED_SIDE_EFFECT="$TMP_ROOT/queued-side-effect"
 fm_remote_job_stage "$ACCOUNT_HOME" "$REMOTE_ROOT" "$REMOTE_HOME" fm-timeout-job.sh < /dev/null > /dev/null

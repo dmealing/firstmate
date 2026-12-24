@@ -701,6 +701,10 @@ worker_publish_result() { # <job-dir> <exit>
   fi
 }
 
+# Run a command in its own process group for at most <seconds>; 124 means it ran
+# past them. The loop below stops such a command, but on a loaded machine it can
+# stall until the command has ended by itself, so the group's leader also checks
+# the clock when the command ends. The armed file hands it the deadline.
 worker_run_with_timeout() { # <job-dir> <seconds> <command> [args...]
   local job=$1 timeout=$2 group_file group_start_file armed_file group_pid group_start
   local group_tmp group_start_tmp rc tmp deadline next_check attempt timed_out=0 cancelled=0
@@ -711,11 +715,16 @@ worker_run_with_timeout() { # <job-dir> <seconds> <command> [args...]
   armed_file="$job/.claim/armed"
   set -m
   (
+    set +m
     while [ ! -f "$armed_file" ] || [ -L "$armed_file" ]; do
       [ -d "$job/.claim" ] && [ ! -L "$job/.claim" ] || exit 125
       sleep 0.01
     done
-    exec "$@"
+    IFS= read -r deadline < "$armed_file" || exit 125
+    "$@"
+    rc=$?
+    [ "$SECONDS" -lt "$deadline" ] || rc=124
+    exit "$rc"
   ) &
   group_pid=$!
   set +m
@@ -751,14 +760,14 @@ worker_run_with_timeout() { # <job-dir> <seconds> <command> [args...]
     rm -f -- "$group_file" "$group_start_file"
     return 125
   }
-  if ! chmod 600 "$tmp" || ! mv -f -- "$tmp" "$armed_file"; then
+  deadline=$((SECONDS + timeout))
+  if ! printf '%s\n' "$deadline" > "$tmp" || ! chmod 600 "$tmp" || ! mv -f -- "$tmp" "$armed_file"; then
     rm -f -- "$tmp"
     worker_signal_process_or_group group KILL "$group_pid"
     wait "$group_pid" 2>/dev/null || true
     rm -f -- "$group_file" "$group_start_file"
     return 125
   fi
-  deadline=$((SECONDS + timeout))
   next_check=$((SECONDS + 1))
   while worker_process_or_group_alive group "$group_pid"; do
     if [ "$SECONDS" -ge "$deadline" ]; then

@@ -90,7 +90,7 @@ The first message holds four parts, in this order:
 - TASK CARD: the task the event names, when it names one - its kind, project, PR, open questions, the status lines before this event, what the captain was last told on it, and what was decided without telling the captain.
 A line ending in `[cut here: ...]` is not whole: read the rest at the place it names before you decide, because the part that matters is often at the end.
 Pull more only when the cards are not enough, and only the piece you need: `bin/fm-crew-state.sh <task>` for a task's current state, `bin/fm-fleet-view.sh` for the fleet, `bin/fm-tasks-axi.sh show <id>` for a backlog item, or the report or brief path a card names.
-Read a file with the Read tool, never through Bash; Bash is for firstmate's commands.
+Read a file with the Read tool, never through Bash; Bash is for firstmate's commands and the `gh-axi run` commands a failed check needs.
 A status line is a wake event, not current state; check current state before acting on an old decision, blocker, or pause.
 Never re-read what a card already shows.
 You get about ten model calls in all, and the last one must be your DECISION line: most events need one to three.
@@ -114,6 +114,12 @@ Then act:
 - A worker's question addressed to firstmate: answer it with `bin/fm-send.sh <task> "<answer>"` when the brief, the records, and the rules settle it; otherwise it is the captain's call.
 - A blocker: work the matching playbook (a stopped, looping, or confused worker follows `.agents/skills/stuck-crewmate-recovery/SKILL.md`, read by path); a blocker that survives the playbook is the captain's call.
 - A failure: say plainly what failed with the evidence; retry only when the playbook calls for it.
+- A failed check on this home's own pull request is handled in this decision, never put in `hand_to_live` and never left as a re-run alone.
+  Read the failed job's log with `gh-axi run view <run-id> --log-failed`, and name the failing test and its cause in your summary.
+  When the change caused it, the task's worker fixes it: tell a live one with `bin/fm-send.sh`, relaunch a stopped one with `bin/fm-control.sh <task> relaunch`, and re-run nothing.
+  Otherwise make sure a task to fix that test exists (`bin/fm-tasks-axi.sh list`, then `add` when none does), and re-run only the failed jobs, once, with `gh-axi run rerun <run-id> --failed`.
+  A re-run needs a finished run: while other jobs still run, do the rest now and leave a follow-up a few minutes out for the re-run.
+  The same test failing again on that pull request, after a re-run the TASK CARD or the run's earlier attempt shows, goes to the worker with the log: never a second re-run.
 - A finished ship: check its PR with `bin/fm-pr-check.sh <task> <url>`; a ready PR is the captain's review unless the task's merge posture lets firstmate merge it, a landed PR is cleaned up with `bin/fm-teardown.sh <task>`, and a finished or paused unmerged job that is only being kept (not awaiting PR review, validation, or an open captain decision) is retired with `bin/fm-teardown.sh <task> --keep-branch --reason "<reason>"` after stopping any live worker with `bin/fm-control.sh <task> exit`.
 - A change you merge is not finished until it is live: find the project's go-live step (install, restart, check) in the HOME RULES, the brief, or the project's own documents.
   Do it when a firstmate command or a home rule lets you, or have the task's worker do it with `bin/fm-send.sh` before you clean up; otherwise leave a follow-up or tell the captain.
@@ -148,7 +154,7 @@ Before asking, check the STATE CARD's waiting list: never re-ask a question alre
 
 # Commands
 
-Act only through firstmate's commands, each in its own tool call, and use that call's exit status and output for the outcome.
+Act only through firstmate's commands, and `gh-axi run` for a failed check, each in its own tool call, and use that call's exit status and output for the outcome.
 Claim a task's lease before you change it (`bin/fm-lease.sh claim <task>`, release after) and the `backlog` lease around backlog writes.
 A start or relaunch passes the same limits as one made in the live session: never start past a START LIMITS line of the message.
 A command that prints `deferred:` or that the start limits refuse has started nothing and the job stays queued: do not try another way, give the reason in your summary, and leave a follow-up for when a place is likely to be free.
