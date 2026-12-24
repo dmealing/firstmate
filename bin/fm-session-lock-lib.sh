@@ -326,7 +326,8 @@ fm_win_command() {  # <winpid>
 # environment signal tells the two apart there.
 FM_WIN_HARNESS_PID_VARS=(CLAUDE_PID)
 
-# Print this session's harness as one tagged Windows pid, or return 1.
+# Fill the ancestry walk globals with this session's harness as one tagged
+# Windows pid, or return 1.
 #
 # The published pid is a claim, not evidence, so it is never trusted on its own:
 # it is confirmed against the Windows process table, and accepted only when that
@@ -346,7 +347,10 @@ fm_win_harness_ancestry_pids() {
     fi
     comm=$(fm_win_command "$winpid") || continue
     fm_harness_process_matches "$comm" "$comm" || continue
-    printf '%s%s\n' "$FM_WIN_PID_PREFIX" "$winpid"
+    _FM_ANCESTRY_PIDS="${FM_WIN_PID_PREFIX}${winpid}"
+    if [ "$FM_HARNESS_IS_CLAUDE" -eq 1 ]; then
+      _FM_ANCESTRY_CLAUDE_PIDS=$_FM_ANCESTRY_PIDS
+    fi
     return 0
   done
   return 1
@@ -788,7 +792,7 @@ _FM_ANCESTRY_PIDS=
 _FM_ANCESTRY_CLAUDE_PIDS=
 _FM_ANCESTRY_WALKED=0
 _fm_harness_ancestry_walk() {
-  local pid=$$ extending=0 printed=0 nl=$'\n' anchor var winpid comm
+  local pid=$$ extending=0 printed=0 nl=$'\n' anchor
   _FM_ANCESTRY_PIDS=
   _FM_ANCESTRY_CLAUDE_PIDS=
   _FM_ANCESTRY_WALKED=0
@@ -838,22 +842,7 @@ _fm_harness_ancestry_walk() {
   # walk finds nothing, which on Cygwin is what the severed parent link
   # guarantees it will do.
   if [ "$printed" -eq 0 ] && fm_win_boundary_applies; then
-    for var in "${FM_WIN_HARNESS_PID_VARS[@]}"; do
-      winpid=${!var:-}
-      case "$winpid" in ''|*[!0-9]*) continue ;; esac
-      if [ "$var" = CLAUDE_PID ]; then
-        case "${CLAUDE_CODE_SESSION_ID:-}" in ''|*$'\n'*|*$'\r'*) continue ;; esac
-      fi
-      comm=$(fm_win_command "$winpid") || continue
-      fm_harness_process_matches "$comm" "$comm" || continue
-      _FM_ANCESTRY_PIDS="${FM_WIN_PID_PREFIX}${winpid}"
-      if [ "$FM_HARNESS_IS_CLAUDE" -eq 1 ]; then
-        _FM_ANCESTRY_CLAUDE_PIDS=$_FM_ANCESTRY_PIDS
-      fi
-      _FM_ANCESTRY_WALKED=1
-      return 0
-    done
-    return 1
+    fm_win_harness_ancestry_pids && printed=1
   fi
   [ "$printed" -eq 1 ] || return 1
   _FM_ANCESTRY_WALKED=1
@@ -1104,39 +1093,10 @@ _fm_session_lock_trusted_session_id_from_walk() {  # <claude-pids>
   return 1
 }
 
-# Print the Claude session id this process may own with, or return 1. $1 is the
-# ancestry list an earlier walk already produced, so a caller that walked once
-# need not walk again.
-fm_session_lock_trusted_session_id() {  # [<ancestry-pids>]
-  local id=${CLAUDE_CODE_SESSION_ID:-} claude_pid=${CLAUDE_PID:-} pids=${1:-} pid
-  [ -n "$id" ] || return 1
-  case "$id" in *$'\n'*|*$'\r'*) return 1 ;; esac
-  case "$claude_pid" in ''|*[!0-9]*) return 1 ;; esac
-  if [ -z "$pids" ]; then
-    _fm_harness_ancestry_walk || return 1
-    _fm_session_lock_trusted_session_id_from_walk "$_FM_ANCESTRY_CLAUDE_PIDS"
-    return $?
-  fi
-  while IFS= read -r pid; do
-    # On Windows the ancestry is the tagged pid the bridge already confirmed
-    # from CLAUDE_PID and this same id, so it is matched in that form.
-    case "$pid" in
-      "$claude_pid")
-        fm_proc_info "$pid" || return 1
-        fm_harness_process_matches "$FM_PROC_COMM" "$FM_PROC_ARGS" "$FM_PROC_ARGV0" || return 1
-        ;;
-      "$FM_WIN_PID_PREFIX$claude_pid")
-        fm_harness_pid_alive "$pid" || return 1
-        ;;
-      *) continue ;;
-    esac
-    [ "$FM_HARNESS_IS_CLAUDE" -eq 1 ] || return 1
-    printf '%s\n' "$id"
-    return 0
-  done <<EOF
-$pids
-EOF
-  return 1
+# Print the Claude session id this process may own with, or return 1.
+fm_session_lock_trusted_session_id() {
+  _fm_harness_ancestry_walk || return 1
+  _fm_session_lock_trusted_session_id_from_walk "$_FM_ANCESTRY_CLAUDE_PIDS"
 }
 
 # Print the session id recorded beside the lock in state dir $1, or return 1.
@@ -1162,11 +1122,9 @@ _fm_session_lock_same_session_from_walk() {  # <state> <claude-pids>
 # True when the lock in state dir $1 was recorded by this same Claude session:
 # the trusted id equals the id recorded beside the lock. No trusted id, no
 # sidecar, or a different recorded id is false.
-fm_session_lock_same_session() {  # <state> [<ancestry-pids>]
-  local state=$1 trusted recorded
-  trusted=$(fm_session_lock_trusted_session_id "${2:-}") || return 1
-  recorded=$(fm_session_lock_recorded_session_id "$state") || return 1
-  [ "$recorded" = "$trusted" ]
+fm_session_lock_same_session() {  # <state>
+  _fm_harness_ancestry_walk || return 1
+  _fm_session_lock_same_session_from_walk "$1" "$_FM_ANCESTRY_CLAUDE_PIDS"
 }
 
 _fm_session_lock_anchor_from_walk() {  # <ancestry-pids> <claude-pids>

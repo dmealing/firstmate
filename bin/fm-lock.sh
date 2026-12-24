@@ -183,19 +183,12 @@ remember_lock_session() {
 }
 
 # Record the trusted session id beside the lock, or remove a sidecar that no
-# trusted id backs. Called only while the claim lock is held. Optional $1 is
-# the already-verified Claude pid list from a fresh post-lock walk inside this
-# same lock hold; omitting it walks ancestry fresh. A sidecar already naming
-# this id is left untouched, so a same-session confirmation keeps it
+# trusted id backs. Called only while the claim lock is held. A sidecar already
+# naming this id is left untouched, so a same-session confirmation keeps it
 # byte-identical.
-publish_lock_session() {  # [<post-lock-claude-pids>]
-  local trusted recorded tmp have_walk=0 claude_pids=''
-  if [ "$#" -ge 1 ]; then
-    have_walk=1
-    claude_pids=$1
-  fi
-  if { [ "$have_walk" -eq 1 ] && trusted=$(_fm_session_lock_trusted_session_id_from_walk "$claude_pids"); } \
-    || { [ "$have_walk" -eq 0 ] && trusted=$(fm_session_lock_trusted_session_id); }; then
+publish_lock_session() {
+  local trusted recorded tmp
+  if trusted=$(fm_session_lock_trusted_session_id); then
     if recorded=$(fm_session_lock_recorded_session_id "$STATE") && [ "$recorded" = "$trusted" ]; then
       return 0
     fi
@@ -214,8 +207,8 @@ publish_lock_session() {  # [<post-lock-claude-pids>]
   return 0
 }
 
-publish_lock_session_or_die() {  # [<post-lock-claude-pids>]
-  publish_lock_session "$@" && return 0
+publish_lock_session_or_die() {
+  publish_lock_session && return 0
   echo "error: cannot record the session identity beside the lock; operate read-only until resolved" >&2
   exit 1
 }
@@ -233,7 +226,7 @@ publish_lock_session_or_die() {  # [<post-lock-claude-pids>]
 # prior-session-sweep-is-finishing refusal is a takeover rule and does not
 # apply here.
 confirm_own_lock() {  # <recorded-pid>
-  local recorded waited=0 post_pids='' post_claude_pids='' post_walked=0
+  local recorded waited=0
   if [ "$CLAIM_LOCK_HELD" -ne 1 ]; then
     fm_lock_acquire_wait "$CLAIM_LOCK" --refuse-unreapable || exit 1
     CLAIM_LOCK_HELD=1
@@ -241,29 +234,14 @@ confirm_own_lock() {  # <recorded-pid>
   fi
   recorded=$(cat "$LOCK" 2>/dev/null || true)
   if [ "$recorded" = "$me" ] || fm_session_lock_owned_by_self "$STATE"; then
-    if [ "$_FM_ANCESTRY_WALKED" -eq 1 ]; then
-      post_pids=$_FM_ANCESTRY_PIDS
-      post_claude_pids=$_FM_ANCESTRY_CLAUDE_PIDS
-      post_walked=1
+    if [ "$recorded" != "$me" ] && { [ "$_FM_ANCESTRY_WALKED" -eq 1 ] || _fm_harness_ancestry_walk; } \
+      && ! fm_harness_pid_listed "$recorded" "$_FM_ANCESTRY_PIDS" \
+      && fm_lock_acquire_wait_max "$LEASE_LOCK" "$LEASE_LOCK_WAIT"; then
+      LEASE_LOCK_HELD=1
+      REANCHOR=$recorded
+      return 0
     fi
-    if [ "$recorded" != "$me" ]; then
-      if [ "$post_walked" -eq 0 ] && _fm_harness_ancestry_walk; then
-        post_pids=$_FM_ANCESTRY_PIDS
-        post_claude_pids=$_FM_ANCESTRY_CLAUDE_PIDS
-        post_walked=1
-      fi
-      if [ "$post_walked" -eq 1 ] && ! fm_harness_pid_listed "$recorded" "$post_pids" \
-        && fm_lock_acquire_wait_max "$LEASE_LOCK" "$LEASE_LOCK_WAIT"; then
-        LEASE_LOCK_HELD=1
-        REANCHOR=$recorded
-        return 0
-      fi
-    fi
-    if [ "$post_walked" -eq 1 ]; then
-      publish_lock_session_or_die "$post_claude_pids"
-    else
-      publish_lock_session_or_die
-    fi
+    publish_lock_session_or_die
     commit_lock_session
     release_claim_lock
     echo "lock acquired: harness pid $recorded"

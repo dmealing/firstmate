@@ -288,6 +288,7 @@ fi
 # any main leases left behind by the failed turn when this session owns .lock.
 if [ "$RECOVER_SESSION_LOCK" -eq 0 ] && [ "$HOOK_EVENT_NAME" = StopFailure ]; then
   fm_lease_release_main_if_owned "$STATE"
+  CLAIM_TRUSTED_ID_VALID=0
 fi
 
 # --- AFK: the away daemon owns the watcher and triage; never rewake ----------
@@ -351,6 +352,7 @@ if fm_dispatcher_owns "$STATE" "$DISPATCHER_CONFIG"; then
   "$SCRIPT_DIR/fm-dispatcher.sh" notice-lost >/dev/null 2>&1 || true
 fi
 # Before anything below looks for a healthy watcher.
+[ ! -e "$STATE/dispatch/running" ] || CLAIM_TRUSTED_ID_VALID=0
 fm_dispatcher_hand_back "$STATE" "$DISPATCHER_CONFIG" || true
 
 # --- need: whatever bin/fm-supervision-lib.sh counts as supervision need ------
