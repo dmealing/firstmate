@@ -1222,6 +1222,28 @@ assert_absent "$OWNER_SIDE_EFFECT" \
   "the replacement owner's command kept running after its own shutdown"
 pass "a lost owner terminates without stopping the replacement owner's work"
 
+# Bash 5.2 can run a pending signal trap while parsing a command substitution,
+# reading the trap text as the rest of that substitution and dropping the signal
+# when it finds no closing ")". Pin the helper on the one-line reproduction.
+TRAP_CMD_SUB_RC=0
+# shellcheck disable=SC2016 # The child shell expands its own arguments and command substitutions.
+TRAP_CMD_SUB_OUT=$("$BASH" -c '
+  . "$1/bin/fm-remote-job-lib.sh"
+  on_term() { printf "TRAPPED\n"; exit 143; }
+  fm_remote_job_set_signal_trap on_term TERM
+  x=$(kill -TERM $$)$(true)
+  : "$x"
+  echo SURVIVED
+' trap-cmd-sub "$ROOT" 2>&1) || TRAP_CMD_SUB_RC=$?
+[ "$TRAP_CMD_SUB_RC" -eq 143 ] \
+  || fail "the command-substitution TERM trap exited $TRAP_CMD_SUB_RC instead of 143: $TRAP_CMD_SUB_OUT"
+assert_contains "$TRAP_CMD_SUB_OUT" 'TRAPPED' \
+  "the command-substitution TERM trap handler did not run"
+case "$TRAP_CMD_SUB_OUT" in
+  *SURVIVED*) fail "the command-substitution TERM trap fell through: $TRAP_CMD_SUB_OUT" ;;
+esac
+pass "signal traps run when a signal lands during command-substitution parsing"
+
 # Shutdown publishes quarantine, then stops the command, then clears quarantine.
 # Steal the lock in that gap: the ousted worker must not write or clear the
 # replacement's quarantine when it resumes.
