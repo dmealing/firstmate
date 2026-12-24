@@ -152,6 +152,86 @@ SH
 }
 
 
+# Bash can reap a child in the very wait that TERM interrupts and lose the
+# result, so a second wait for that child blocks for as long as any other child
+# lives. The host's watcher arm lives that long, so a cleanup that waited again
+# never stopped. The window is microseconds wide, so an exported wait stands in
+# for that bash: the wait the slow ln interrupts never completes when repeated.
+test_host_stopped_as_its_lock_child_exits_does_not_wait_for_it_again() {
+  local home
+  home=$(make_home lost-child-then-term attended)
+  cat > "$home/fakebin/ln" <<SH
+#!/usr/bin/env bash
+state="\$FM_HOME/state"
+dest=\${*: -1}
+host=\$(awk -F '\t' '\$1 == "host" { print \$2; exit }' "\$state/.supervision-host" 2>/dev/null)
+"$(command -v ln)" "\$@" || exit
+if [ "\$PPID" = "\$host" ] && [ "\${dest##*/}" = .wake-queue.lock ] \
+  && grep -q '	handled	' "\$state/.supervision-host.log" 2>/dev/null \
+  && mkdir "\$FM_HOME/ln-once" 2>/dev/null; then
+  kill -TERM "\$PPID"
+fi
+SH
+  chmod +x "$home/fakebin/ln"
+  (
+    # shellcheck disable=SC2329 # Exported to the host, which calls it.
+    wait() {
+      local rc=0
+      if [ "$#" -eq 1 ] && [ "$1" = "${INTERRUPTED_WAIT:-}" ]; then
+        : > "$FM_HOME/waited-again"
+        while :; do sleep 0.1; done
+      fi
+      INTERRUPTED_WAIT=${1:-}
+      builtin wait "$@" || rc=$?
+      INTERRUPTED_WAIT=
+      return "$rc"
+    }
+    export -f wait
+    start_host "$home"
+  )
+  wait_until_deadline 60 watcher_live "$home" || fail "lost child: the host never started a watcher cycle"
+  append_status "$home" 'step one'
+  wait_until_deadline 60 test -d "$home/ln-once" \
+    || fail "fixture: the host never published its queue lock after a handled wake: $(cat "$home/state/.supervision-host.log")"
+  wait_until_deadline 60 host_exited "$home" \
+    || fail "a host stopped as its lock child exited did not exit (waited again: $([ -e "$home/waited-again" ] && echo yes || echo no))"
+  expect_code 143 "$(cat "$home/host.rc")" "lost child: a TERMed host must exit 143"
+  FM_HOME="$home" timeout 10 bash -c '. "$1"; fm_wake_append check probe "check: probe"' _ "$ROOT/bin/fm-wake-lib.sh" \
+    || fail "lost child: the stopped host left the wake queue lock held"
+  stop_home_processes "$home"
+  pass "host: a host stopped as its lock child exits does not wait for that child again"
+}
+
+
+# TERM can land in one command substitution while the same command still has
+# another to expand, and bash 5.2 then parses the trap text as part of the next
+# one. Reading the main session's key for an attended wake has that shape, so its
+# first cksum sends the TERM. Other bash versions pass whatever the trap text is.
+test_host_stopped_between_two_command_substitutions_exits_143() {
+  local home
+  home=$(make_home substitution-then-term attended)
+  cat > "$home/fakebin/cksum" <<SH
+#!/usr/bin/env bash
+host=\$(awk -F '\t' '\$1 == "host" { print \$2; exit }' "\$FM_HOME/state/.supervision-host" 2>/dev/null)
+parent=\$(ps -o ppid= -p "\$PPID" | tr -d ' ')
+if [ -n "\$host" ] && [ "\$parent" = "\$host" ] && mkdir "\$FM_HOME/cksum-once" 2>/dev/null; then
+  kill -TERM "\$host"
+fi
+exec "$(command -v cksum)" "\$@"
+SH
+  chmod +x "$home/fakebin/cksum"
+  start_host "$home"
+  wait_until_deadline 60 watcher_live "$home" || fail "substitution: the host never started a watcher cycle"
+  append_status "$home" 'step one'
+  wait_until_deadline 60 test -d "$home/cksum-once" \
+    || fail "fixture: the host never read the main session's key: $(cat "$home/state/.supervision-host.log")"
+  wait_until_deadline 60 host_exited "$home" || fail "a host stopped between two command substitutions did not exit"
+  expect_code 143 "$(cat "$home/host.rc")" "substitution: a TERMed host must exit 143: $(cat "$home/host.out")"
+  stop_home_processes "$home"
+  pass "host: a host stopped between two command substitutions exits 143"
+}
+
+
 # A wrapper may launch the engine in another time zone than the host's (one
 # observed wrapper exports a TZ the main session's hooks never see). The
 # process-table identity that ties the branch grant to the host must read the
@@ -1083,6 +1163,8 @@ fm_test_run \
   test_attended_routine_wake_is_handled_on_the_engine_and_stays_off_main \
   test_host_stopped_right_after_a_handled_wake_exits_and_frees_the_queue \
   test_host_stopped_while_publishing_the_queue_lock_exits_and_frees_the_queue \
+  test_host_stopped_as_its_lock_child_exits_does_not_wait_for_it_again \
+  test_host_stopped_between_two_command_substitutions_exits_143 \
   test_engine_in_another_time_zone_handles_its_granted_rows \
   test_attended_captain_outcome_reaches_main_through_branch_outcomes \
   test_captain_leaving_mid_turn_keeps_its_captain_outcome_for_the_return \
