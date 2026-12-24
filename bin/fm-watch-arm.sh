@@ -153,14 +153,8 @@ fi
 # shellcheck source=bin/fm-dispatcher-lib.sh
 . "$SCRIPT_DIR/fm-dispatcher-lib.sh"
 
-# Home-local watcher tuning is independent of Relay's generated cadence
-# artifact. Relay, when active, is sourced second so its required 30s cadence
-# remains authoritative for an opted-in home.
 CONFIG="${FM_CONFIG_OVERRIDE:-$FM_HOME/config}"
-# shellcheck source=/dev/null
-[ -f "$CONFIG/watch.env" ] && . "$CONFIG/watch.env"
-# shellcheck source=/dev/null
-[ -f "$CONFIG/x-mode.env" ] && . "$CONFIG/x-mode.env"
+fm_watch_load_settings "$CONFIG"
 
 WATCH="$SCRIPT_DIR/fm-watch.sh"
 ARM_SCRIPT="$SCRIPT_DIR/${BASH_SOURCE[0]##*/}"
