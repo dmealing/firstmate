@@ -39,6 +39,9 @@ This record owns concurrent isolation evidence for the portable parallel candida
 - `tests/fm-lint.test.sh`
 - `tests/fm-park.test.sh`
 - `tests/fm-pi-primary-types.test.sh`
+- `tests/fm-pr-merge-away.test.sh`
+- `tests/fm-pr-merge-checks.test.sh`
+- `tests/fm-pr-merge-forges.test.sh`
 - `tests/fm-pr-merge.test.sh`
 - `tests/fm-review-diff.test.sh`
 - `tests/fm-send-popup-settle.test.sh`
@@ -113,6 +116,16 @@ Each suite isolates its repositories, homes, fake toolchains, and configuration 
 - Result: `FM_ISOLATION_SUMMARY total=31 failed=0 concurrency=4 duration_ms=1350434`
 - `tests/fm-bootstrap.test.sh` exit 0 (144566 ms), `tests/fm-fleet-sync.test.sh` exit 0 (75378 ms), `tests/fm-test-fixtures.test.sh` exit 0 (29927 ms), `tests/fm-test-run.test.sh` exit 0 (23885 ms), and `tests/fm-test-run-lanes.test.sh` exit 0 (46289 ms).
 - `docs/fm-test-isolation-proof.json` now holds this clean 31-candidate Linux artifact.
+
+## 2026-12-23: Split PR merge suites added
+
+`tests/fm-pr-merge-away.test.sh`, `tests/fm-pr-merge-checks.test.sh`, and `tests/fm-pr-merge-forges.test.sh` joined the portable candidate set alongside `tests/fm-pr-merge.test.sh` after splitting the PR merge suite.
+Each suite isolates its temporary repositories, homes, and forge mocks under `fm_test_tmproot` via `tests/pr-merge-helpers.sh` and mutates no global Git configuration or shared runtime endpoint.
+
+- Command: `bin/fm-test-isolation-proof.sh --jobs 4 --json docs/fm-test-isolation-proof.json` (run `fm-isolation-1798052329355-1132822`, 2026-12-23T18:58:49Z to 19:21:38Z, Linux with Bash 5 and tmux)
+- Result: `FM_ISOLATION_SUMMARY total=34 failed=0 concurrency=4 duration_ms=1368761`
+- `tests/fm-pr-merge.test.sh` exit 0 (236873 ms), `tests/fm-pr-merge-away.test.sh` exit 0 (238890 ms), `tests/fm-pr-merge-forges.test.sh` exit 0 (269560 ms), and `tests/fm-pr-merge-checks.test.sh` exit 0 (270474 ms).
+- `docs/fm-test-isolation-proof.json` now holds this clean 34-candidate Linux artifact.
 
 ## Family concurrency proofs
 

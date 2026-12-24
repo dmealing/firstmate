@@ -504,9 +504,18 @@ test_add_names_its_plan_parent() {
   dir=$(make_split plan-parent)
   mkdir -p "$dir/deck"
   jq -n --arg h "t=$dir/home" '{fleetHomes: [$h]}' > "$dir/deck/config.json"
+  # shellcheck disable=SC2030,SC2031 # each case's environment ends with it
   (
     export WORK_DB_PATH="$dir/work.sqlite" QUARTERDECK_HOME="$dir/deck"
+    # The background copy is a separate case; here only the add itself writes.
+    mkdir -p "$dir/plainbin"
+    # shellcheck disable=SC2016 # the stub expands $1 and $@ when it runs, not here
+    printf '#!/usr/bin/env bash\n[ "$1" != import ] || exit 0\nexec %q "$@"\n' \
+      "$(command -v work-axi)" > "$dir/plainbin/work-axi"
+    chmod +x "$dir/plainbin/work-axi"
+    PATH="$dir/plainbin:$PATH"
     work-axi home add t --role first_mate >/dev/null
+    work-axi project set alpha >/dev/null
     work-axi add initiative ini --name Ini --home t --asked "test fixture" >/dev/null
     work-axi add epic ep --parent ini --name Ep --home t >/dev/null
     parent_of() { work-axi show "$1" --json | jq -r .parent.key; }
@@ -526,7 +535,16 @@ test_add_names_its_plan_parent() {
     long='Require every new backlog task to name an existing epic or propose one under an "initiative"'
     wrapper_from_code "$dir" add t7 "$long" --epic ep >/dev/null || fail "long title add failed"
     assert_equals "$long" "$(work-axi show t7 --json | jq -r .item.name)" "a long title reached the Plan shortened"
-    wrapper_from_code "$dir" add t2 "follow up" --epic=t1 --json >/dev/null || fail "task --epic failed"
+    wrapper_from_code "$dir" add t2 "follow up" --epic=t1 --json --repo alpha >/dev/null || fail "task --epic failed"
+    project_of() { work-axi show "$1" --json | jq -r '.project.name // "none"'; }
+    assert_equals alpha "$(project_of t2)" "the row's repository did not become its project"
+    assert_equals none "$(project_of t1)" "a row with no repository was given a project"
+    wrapper_from_code "$dir" add t12 "text output" --epic ep --repo alpha >/dev/null || fail "--repo add failed"
+    assert_equals alpha "$(project_of t12)" "the repository was lost from the plain output"
+    out=$(wrapper_from_code "$dir" add t13 "stranger" --epic ep --repo not-in-plan 2>&1) \
+      || fail "a repository the Plan does not know failed the add: $out"
+    assert_equals none "$(project_of t13)" "an unknown repository became a project"
+    assert_equals ep "$(parent_of t13)" "an unknown repository lost the task's place"
     assert_equals ep "$(parent_of t2)" "a task --epic did not share its epic"
     wrapper_from_code "$dir" add t3 "new area" --new-epic "New Area" --initiative ini --asked "test fixture" >/dev/null \
       || fail "--new-epic add failed"
@@ -534,32 +552,63 @@ test_add_names_its_plan_parent() {
     wrapper_from_code "$dir" add t4 "odd one" --unsorted "no area fits" --asked "test fixture" >/dev/null || fail "--unsorted failed"
     assert_equals unsorted-t "$(parent_of t4)" "--unsorted did not file under Unsorted"
     assert_contains "$(work-axi show t4 --json)" "Unsorted: no area fits" "--unsorted lost its reason"
-    # An idea filed with the details work-axi add --help names records too, and
-    # is never marked as asked for unless the caller said so.
-    wrapper_from_code "$dir" add t8 "idea area" --new-epic "Idea Area" --initiative ini \
-      --benefit "the captain gets a place for it" --source "docs/idea-report.md" --size small >/dev/null \
-      || fail "--new-epic with idea details failed"
-    assert_equals idea-area "$(parent_of t8)" "--new-epic with idea details did not create the parent"
-    assert_not_contains "$(work-axi show t8 --json | jq -r .item.approval_basis)" "asked" \
-      "an idea filed with details was marked as asked for"
-    # A missing detail refuses before the backlog row, naming what is missing.
+    # An approved initiative takes a new epic without --asked, and never marks
+    # the task as asked for.
+    wrapper_from_code "$dir" add t8 "approved area" --new-epic "Approved Area" --initiative ini >/dev/null \
+      || fail "--new-epic under an approved initiative failed"
+    assert_equals approved-area "$(parent_of t8)" "--new-epic did not create the parent"
+    assert_equals parent "$(work-axi show t8 --json | jq -r .item.approval_basis)" \
+      "a task filed without --asked was marked as asked for"
+    # What the Plan would not take refuses before the backlog row.
+    work-axi add initiative waiting --name Waiting --home t --benefit b --source s --size small --about-tasks 2 >/dev/null
+    work-axi add initiative old --name Old --home t --asked "test fixture" >/dev/null
+    work-axi add initiative shut --name Shut --home t --asked "test fixture" >/dev/null
+    for key in bugfix shut-epic gone-epic; do
+      work-axi add epic "$key" --parent ini --name "$key" --home t >/dev/null
+      work-axi add task "in-$key" --parent "$key" --name "in $key" --home t >/dev/null
+    done
     before=$(cat "$dir/home/data/backlog.md")
     rc=0
     out=$(wrapper_from_code "$dir" add t9 "no asked" --unsorted "no area fits" 2>&1) || rc=$?
     assert_equals 2 "$rc" "--unsorted without --asked must refuse"
     assert_contains "$out" "--asked" "the --unsorted refusal must name --asked"
-    rc=0
-    out=$(wrapper_from_code "$dir" add t10 "no idea info" --new-epic "No Info" --initiative ini 2>&1) || rc=$?
-    assert_equals 2 "$rc" "--new-epic without idea details must refuse"
-    assert_contains "$out" "--benefit" "the --new-epic refusal must name --benefit"
-    assert_contains "$out" "--source" "the --new-epic refusal must name --source"
-    assert_contains "$out" "--size" "the --new-epic refusal must name --size"
-    rc=0
-    out=$(wrapper_from_code "$dir" add t11 "partial info" --new-epic "Partial" --initiative ini --benefit b 2>&1) || rc=$?
-    assert_equals 2 "$rc" "partial idea details must refuse"
-    assert_contains "$out" "--source" "the partial refusal must name the missing details"
-    assert_not_contains "$out" "--benefit" "the partial refusal named a detail the caller gave"
+    for refused in 'add --kind ship t10 late-id --unsorted why' 'add t11 question --kind captain --unsorted why' \
+      'add title --mint --unsorted why' 'add t12 waiting --new-epic Fresh --initiative waiting' \
+      'add t13 urgent --epic ep --urgent why' 'add t14 sized --epic ep --size huge'; do
+      rc=0
+      # shellcheck disable=SC2086 # Split the case into words.
+      wrapper_from_code "$dir" $refused >/dev/null 2>&1 || rc=$?
+      assert_equals 2 "$rc" "must refuse: $refused"
+    done
     assert_equals "$before" "$(cat "$dir/home/data/backlog.md")" "a refused add changed the backlog"
+    # A parent the Plan does not count as approved, or a closed one, cannot take
+    # a task unasked, whether it is named itself or through a task in it.
+    mkdir -p "$dir/unapproved"
+    cat > "$dir/unapproved/work-axi" <<SH
+#!/usr/bin/env bash
+case "\$1 \$2" in
+  "show old") set_to='.item.approval_basis = "earlier"' ;;
+  "show bugfix") set_to='.item.approval_basis = "bug"' ;;
+  "show shut"|"show shut-epic") set_to='.item.closed_as = "done"' ;;
+  "show gone-epic") set_to='.item.closed_at = "2026-01-01T00:00:00Z"' ;;
+  *) exec "$(command -v work-axi)" "\$@" ;;
+esac
+"$(command -v work-axi)" "\$@" | jq "\$set_to"
+SH
+    chmod +x "$dir/unapproved/work-axi"
+    for place in "--new-epic Fresh --initiative old" "--new-epic Fresh --initiative shut" \
+      "--epic bugfix" "--epic in-bugfix" "--epic shut-epic" "--epic in-shut-epic" \
+      "--epic gone-epic" "--epic in-gone-epic"; do
+      rc=0
+      # shellcheck disable=SC2086 # Split the place flags into words.
+      out=$(PATH="$dir/unapproved:$PATH" wrapper_from_code "$dir" add t15 "unapproved" $place 2>&1) || rc=$?
+      assert_equals 2 "$rc" "must refuse without --asked: $place"
+      assert_contains "$out" "--asked" "the refusal must name --asked: $place"
+    done
+    assert_equals "$before" "$(cat "$dir/home/data/backlog.md")" "a refused add changed the backlog"
+    PATH="$dir/unapproved:$PATH" wrapper_from_code "$dir" add t16 "asked for" --epic bugfix --asked "test fixture" >/dev/null \
+      || fail "--asked under an unapproved epic failed"
+    assert_equals bugfix "$(parent_of t16)" "--asked did not file under the named epic"
     wrapper_from_code "$dir" add auth-refresh "refresh tokens" --kind scout \
       --asked "test fixture" --new-epic "Auth refresh" --initiative ini >/dev/null || fail "new epic named like its task failed"
     assert_equals "Auth refresh" "$(work-axi show auth-refresh --json | jq -r .parent.name)" \
@@ -621,6 +670,94 @@ test_add_names_its_plan_parent() {
 }
 
 test_add_names_its_plan_parent
+
+# A backlog change starts one background import of this home, over a fake Plan.
+test_backlog_changes_reach_the_plan_at_once() {
+  local dir out rc started
+  if ! command -v jq >/dev/null 2>&1; then
+    pass "skip: the Plan refresh needs jq"
+    return 0
+  fi
+  dir=$(make_split plan-refresh)
+  fm_fake_plan "$dir" "$dir/home"
+  # shellcheck disable=SC2030,SC2031 # each case's environment ends with it
+  (
+    export WORK_DB_PATH="$dir/work.sqlite" QUARTERDECK_HOME="$dir/deck" PATH="$dir/fakebin:$PATH"
+    imports() { grep -c '^start' "$dir/imports"; }
+    settled() { fm_wait_until 15 fm_plan_refresh_idle "$dir/home/state" || fail "the import never finished: $1"; }
+
+    out=$(wrapper_from_code "$dir" add r1 "first" --unsorted why --asked "test fixture" 2>&1) || fail "add failed: $out"
+    settled add
+    assert_equals "start import $dir/home --home t --no-ledger --json" "$(grep '^start' "$dir/imports")" \
+      "an add did not start this home's import"
+    assert_contains "$(cat "$dir/seen.backlog")" r1 "the import ran before the row was written"
+    wrapper_from_code "$dir" show r1 >/dev/null || fail "show failed"
+    wrapper_from_code "$dir" list >/dev/null || fail "list failed"
+    ! wrapper_from_code "$dir" start no-such-row >/dev/null 2>&1 || fail "starting an absent row succeeded"
+    assert_equals 1 "$(imports)" "a read or a failed change started an import"
+
+    # The caller returns while the import is still held open, keeping its own
+    # output, and a captured pipe closes with it.
+    : > "$dir/import-gate"
+    started=$SECONDS
+    out=$(wrapper_from_code "$dir" start r1 2>&1) || fail "start failed: $out"
+    [ $((SECONDS - started)) -lt 10 ] || fail "the caller waited for the import"
+    assert_not_contains "$out" work-axi "the import reached the caller's output"
+    fm_wait_until 15 import_count_is "$dir" 2 || fail "start did not start an import"
+
+    # Three changes during that run cost exactly one more, which sees the last.
+    wrapper_from_code "$dir" update r1 --title "renamed" >/dev/null || fail "update failed"
+    wrapper_from_code "$dir" hold r1 --reason "later" --kind parked >/dev/null || fail "hold failed"
+    wrapper_from_code "$dir" unhold r1 >/dev/null || fail "unhold failed"
+    wrapper_from_code "$dir" edit r1 --title "last change" >/dev/null || fail "edit failed"
+    assert_equals 2 "$(imports)" "a second import ran beside the first"
+    rm -f "$dir/import-gate"
+    settled burst
+    assert_equals 3 "$(imports)" "changes during a run did not cost exactly one more"
+    assert_equals "start end start end start end" "$(awk '{print $1}' "$dir/imports" | paste -sd' ' -)" \
+      "imports overlapped"
+    assert_contains "$(cat "$dir/seen.backlog")" "last change" "the last change was missed"
+    assert_absent "$dir/home/state/plan-refresh.log" "a good import was logged as a failure"
+
+    # A failed import changes nothing for the caller and leaves one line.
+    : > "$dir/import-fails"
+    out=$(wrapper_from_code "$dir" "done" r1 2>&1) || fail "a failing import failed the change: $out"
+    settled failure
+    rm -f "$dir/import-fails"
+    assert_equals 1 "$(wc -l < "$dir/home/state/plan-refresh.log" | tr -d ' ')" "a failure is one log line"
+    assert_grep "import exploded" "$dir/home/state/plan-refresh.log" "the log line lost the reason"
+
+    # A stuck import is stopped at its limit, and the next change still copies.
+    mkdir "$dir/stuckbin"
+    # shellcheck disable=SC2016 # the stub expands its own arguments
+    printf '#!/usr/bin/env bash\ncase " $* " in *" work-axi import "*) echo "$3" >%q; exit 124 ;; esac\nshift 3\nexec "$@"\n' \
+      "$dir/import-bound" > "$dir/stuckbin/timeout"
+    chmod +x "$dir/stuckbin/timeout"
+    PATH="$dir/stuckbin:$PATH" wrapper_from_code "$dir" reopen r1 >/dev/null || fail "reopen failed"
+    settled timeout
+    assert_equals 30 "$(cat "$dir/import-bound")" "the import was not bounded at 30 seconds"
+    assert_grep "30-second limit" "$dir/home/state/plan-refresh.log" "a stopped import was not logged"
+    # A worker that died holding the lock does not block the next one.
+    mkdir "$dir/home/state/.plan-refresh.lock"
+    printf '%s\n' "$(bash -c 'echo $$')" > "$dir/home/state/.plan-refresh.lock/pid"
+    rc=$(imports)
+    wrapper_from_code "$dir" add r2 "after" --kind captain >/dev/null || fail "captain add failed"
+    settled "dead lock"
+    assert_equals $((rc + 1)) "$(imports)" "a dead worker's lock stopped later imports"
+
+    # A home the Plan does not list is left alone.
+    printf '{"fleetHomes": ["t=%s/elsewhere"]}\n' "$dir" > "$dir/deck/config.json"
+    rc=$(imports)
+    wrapper_from_code "$dir" start r1 >/dev/null || fail "start outside the Plan failed"
+    assert_absent "$dir/home/state/.plan-refresh.wanted" "a home outside the Plan asked for an import"
+    assert_equals "$rc" "$(imports)" "a home outside the Plan was imported"
+  ) || exit 1
+  pass "a backlog change starts one bounded background import, and changes during it cost one more"
+}
+
+import_count_is() { [ "$(grep -c '^start' "$1/imports")" = "$2" ]; }
+
+[ "$HAVE_TASKS_AXI" = 0 ] || test_backlog_changes_reach_the_plan_at_once
 
 test_wrapper_refuses_unhold_and_done_on_open_captain_hold() {
   local dir out rc before

@@ -437,7 +437,10 @@ if [ "$PROVIDER" = github ]; then
   pr_body_guard || exit 1
 fi
 
-"$FM_ROOT/bin/fm-guard.sh" || true
+# Test suites may skip repeated side-band guard runs only when FM_TEST_SEAM=1.
+if [ "${FM_TEST_SEAM:-}" != 1 ] || [ "${FM_GUARD_DONE:-0}" != 1 ]; then
+  "$FM_ROOT/bin/fm-guard.sh" || true
+fi
 
 # pr_head is recorded only when the forge's CLI can supply it. gh exposes the
 # head commit as a selectable field; plain glab exposes it only inside its JSON
