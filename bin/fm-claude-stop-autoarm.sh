@@ -327,7 +327,7 @@ ring_live_session() {
 }
 
 if fm_dispatcher_owns "$STATE" "$DISPATCHER_CONFIG"; then
-  fm_dispatcher_park "$STATE" "$DISPATCHER_CONFIG" "${FM_DISPATCHER_PARK_SECS:-28000}"
+  fm_dispatcher_park "$STATE" "$DISPATCHER_CONFIG" "${FM_DISPATCHER_PARK_SECS:-28000}" ring
   case $? in
     0) ;;
     2)

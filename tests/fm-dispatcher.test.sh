@@ -797,6 +797,13 @@ pass "an instruction for the live session rings it until read, once per open ins
 
 # Away and quiet mode hold every ring.
 hand 'Close the old session'
+# The lookout cannot ring, and must stay to report a lost dispatcher.
+dispatcher lookout 2>/dev/null & lookout=$!
+wait_until "the lookout to wait" waiting
+sleep 1.5
+kill -0 "$lookout" 2>/dev/null || fail "a due instruction ended the lookout"
+kill "$(cat "$S/dispatch/parked")" 2>/dev/null
+wait "$lookout" 2>/dev/null
 : > "$S/.afk"
 turn_ends
 is "$(cat "$FM_HOME/hook.rc") $(cat "$FM_HOME/hook.out")" '0 ' "a session marked away was rung"

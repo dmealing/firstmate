@@ -327,8 +327,8 @@ fm_dispatch_live_overdue() (  # <state-dir>
 # itself in state/dispatch/parked and older ones leave. Two misses in a row are
 # needed, so a service restart is not a loss.
 # Returns 0 when ownership is gone, 1 when a newer waiter took over, 2 when
-# <seconds> passed first, 3 when the live session is due a ring.
-fm_dispatcher_park() {  # <state-dir> <config-dir> <seconds>
+# <seconds> passed first, 3 when `ring` is given and the live session is due one.
+fm_dispatcher_park() {  # <state-dir> <config-dir> <seconds> [ring]
   local parked="$1/dispatch/parked" me="${BASHPID:-$$}" misses=0 poll=${FM_DISPATCHER_PARK_POLL:-15} end
   end=$(( $(date +%s) + $3 ))
   fm_dispatch_put "$parked" "$me" || return 1
@@ -336,7 +336,7 @@ fm_dispatcher_park() {  # <state-dir> <config-dir> <seconds>
     [ "$(cat "$parked" 2>/dev/null)" = "$me" ] || return 1
     if fm_dispatcher_owns "$1" "$2"; then
       misses=0
-      ! fm_dispatch_live_due "$1" || return 3
+      [ "${4:-}" != ring ] || ! fm_dispatch_live_due "$1" || return 3
     else
       misses=$((misses + 1))
       [ "$misses" -lt 2 ] || return 0
