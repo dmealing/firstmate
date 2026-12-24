@@ -102,8 +102,10 @@ run_home_script() {  # <case-dir> <script> [args...]
 }
 
 plan_get() { jq -r "$2" "$1/item.json"; }
-notices() { grep -c $'\tcheck\tplan-checks-' "$1/state/.wake-queue" 2>/dev/null || true; }
-stage_calls() { grep -c '^stage task-x1 ' "$1/work-axi.log" 2>/dev/null || true; }
+# Matching lines in a file that may not exist: an absent record holds none.
+count_lines() { { cat "$2" 2>/dev/null || true; } | grep -c "$1" || true; }
+notices() { count_lines $'\tcheck\tplan-checks-' "$1/state/.wake-queue"; }
+stage_calls() { count_lines '^stage task-x1 ' "$1/work-axi.log"; }
 
 assert_finished() {  # <case-dir> <evidence> <label>
   assert_equals accepted "$(plan_get "$1" .item.stage)" "$3: the task did not finish in the Plan"
@@ -126,6 +128,8 @@ test_ship_and_scout_cleanup_pass_the_answers() {
   for kind in ship scout; do
     case_dir=$(plan_case "finish-$kind" "$kind")
     answer_all "$case_dir"
+    [ "$kind" = ship ] || run_home_script "$case_dir" fm-captain-hold.sh complete task-x1 --none >/dev/null \
+      || fail "could not record that the scout left no captain call"
     in_plan "$case_dir" run_teardown "$case_dir" > "$case_dir/out" 2>&1 \
       || fail "$kind cleanup failed: $(cat "$case_dir/out")"
     evidence=$PR
@@ -176,7 +180,8 @@ test_answered_hold_passes_the_answers() {
   answer_all "$case_dir"
   run_home_script "$case_dir" fm-captain-hold.sh hold task-x1 --reason "pick one" > "$case_dir/out" 2>&1 \
     || fail "hold failed: $(cat "$case_dir/out")"
-  run_home_script "$case_dir" fm-captain-hold.sh answer task-x1 --decision "the first" > "$case_dir/out" 2>&1 \
+  printf 'the first\n' > "$case_dir/decision"
+  run_home_script "$case_dir" fm-captain-hold.sh answer task-x1 --decision-file "$case_dir/decision" --source "a test" > "$case_dir/out" 2>&1 \
     || fail "answer failed: $(cat "$case_dir/out")"
   assert_equals "done" "$(backlog_row_state "$case_dir")" "the answered row did not close"
   assert_finished "$case_dir" data/task-x1/report.md "answered hold"

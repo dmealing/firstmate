@@ -59,8 +59,8 @@ fm_plan_checks_read() {  # <data-dir> <id>
     return 2
   fi
   jq -e '.item | type == "object"' >/dev/null 2>&1 <<<"$FM_PLAN_CHECKS_ITEM" || return 2
-  jq -e --arg label "$label" \
-    '.home.name == $label and .item.level == "task" and .item.closed_as == null' \
+  jq -e --arg name "$label" \
+    '.home.name == $name and .item.level == "task" and .item.closed_as == null' \
     >/dev/null 2>&1 <<<"$FM_PLAN_CHECKS_ITEM" || return 1
 }
 
