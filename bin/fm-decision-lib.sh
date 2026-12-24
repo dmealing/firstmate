@@ -173,7 +173,9 @@ _fm_decision_jq='
       + (if $fyi_ask_fields then {_fyi_ask_fields: true} else {} end)
     | if .captain != "" then .verdict = "captain"
       elif (.asks | type) == "object" and .asks.question != "" then .captain = .asks.question | .verdict = "captain"
-      elif .verdict == "captain" then .captain = .summary else . end;
+      elif .verdict == "captain" then .captain = .summary else . end
+    # With no words and nothing asked, "fyi" says nothing.
+    | if .captain == "" and .kind == "fyi" and ($fyi_ask_fields | not) then del(.kind) else . end;
   def clean: del(._fyi_ask_fields);
   def problem:
     if (.verdict == "routine" or .verdict == "captain") | not then "`verdict` must be routine or captain"
