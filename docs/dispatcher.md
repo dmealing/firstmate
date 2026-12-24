@@ -44,6 +44,8 @@ In every other state the ordinary supervision of the live session applies, with 
 A decision acts only through firstmate's commands and gains no authority from the dispatcher.
 The merge, teardown, discard, and captain-hold rules that bind firstmate bind it, and it cannot waive a check, force, or discard.
 A conversation declares whether its words for the captain ask anything, and a decision that does not say so is unusable.
+An event with no usable decision after two tries is handed to the live session, never put to the captain as a question.
+An alarm about a quiet or stopped worker that was stopped on purpose since the alarm was queued is settled with no conversation.
 A question becomes a captain hold with its options, never news, and one that could not be held is kept and tried again.
 It cannot override a quota limit, run `bin/fm-update.sh`, or restart a live second mate (or schedule a follow-up to do either): the engine is started with quota-override, update, and second-mate restart/relaunch commands denied, and the prompt also bars `bin/fm-control.sh` `relaunch` or `exit` on a second mate, leaving updates to report and restarts to the captain's word in the live session.
 A decision that merges a change also does that project's go-live step, such as install, restart, and check, and the journal says how.
