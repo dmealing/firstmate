@@ -22,7 +22,7 @@ Optional `key=value` lines tune it; blank lines and `#` comments are ignored, an
 | `web` | `firstmate-quarterdeck-web`, then `attention-axi-web` | The Quarterdeck server command, a name on `PATH`. |
 | `unit` | `firstmate-quarterdeck-web.service attention-axi-web.service` | User service units to adopt or start, space-separated. |
 | `port` | `4380` | The server's port. |
-| `url` | `http://127.0.0.1:<port>/`, plus a separate remote link while Tailscale is up | The one link firstmate prints; setting it also drops the remote link. |
+| `url` | `http://127.0.0.1:<port>/`, plus a separate remote link while Tailscale is up | The link firstmate prints first; setting it makes it the only link and drops the remote one. |
 | `home-id` | the second mate identity, else `main` | This home's id in item keys and as the Quarterdeck session. |
 | `label` | the home id | The plain name Quarterdeck shows for this home. |
 | `auto-recheck-days` | off | File one re-check request per aged call at most every N days. Each newly filed request raises one `check: reconcile-request <id>` notification. |
