@@ -164,6 +164,11 @@
 #     proof `exit` describes, and refuses unless that proof settles it).
 #   - A composer that visibly holds pending text refuses before an exit command
 #     is typed, so existing text is preserved instead of being concatenated.
+#     When Claude's slash-command completion menu is open (including on a short
+#     pane where it hides the composer row), `exit` closes it with Escape (never
+#     Enter), re-reads the composer, and clears the leftover line only when its
+#     whole content is exactly the exit command this run would type; any other
+#     text stays untouched and refuses.
 #     --discard-composer is the explicit way past that refusal, for text that is
 #     not work (a session that died mid-typing, a leftover doorbell): it deletes
 #     only text the composer read proves `pending`, with the adapter's verified
@@ -890,36 +895,38 @@ record_unconfirmed_hold_exit() {
     || echo "fm-control: warning: $ID's unconfirmed exit under the stop hold could not be recorded; its task record may be cleared after the hold ends" >&2
 }
 
-# --discard-composer: delete text the composer read proved pending, one clear
-# key per press until the composer reads empty. The text is captured and named
-# on stderr before any key is sent, so the discard is on record; text that
-# cannot be named is refused untouched. After each press the composer is
-# polled for up to SETTLE_WAIT to redraw: `empty` succeeds, `pending` earns the
-# next press once the settle runs out, and any other read refuses at once. A
-# harness or backend with no verified clear, and a composer that stays
-# non-empty, refuse with the agent left running.
-DISCARD_PRESSES=${FM_CONTROL_DISCARD_PRESSES:-20}
-discard_pending_composer() {
-  local key cap held i=0 state elapsed
-  key=$(fm_control_composer_discard_key "$HARNESS") \
-    || die "task $ID's composer holds pending text, but no composer clear is verified for $HARNESS; refusing to discard it blind. Clear it by hand, then retry '$VERB'"
-  fm_control_backend_supports_key "$BACKEND" "$key" \
-    || die "task $ID's composer holds pending text, but the $BACKEND backend cannot deliver $key to clear it; clear it by hand, then retry '$VERB'"
-  held=
-  if fm_backend_source "$BACKEND" \
-    && cap=$(fm_backend_capture "$BACKEND" "$T" "${FM_COMPOSER_CAPTURE_LINES:-20}" "$LABEL" 2>/dev/null); then
-    held=$(fm_composer_extract_selected_content styled=0 "$cap" 2>/dev/null) || held=
+# capture_composer_content: read the selected composer's visible text for this
+# task. Herdr reads the full visible viewport with Claude's grey slash-command
+# allowance; every other backend uses the bounded plain capture shared with
+# --discard-composer.
+capture_composer_content() {
+  local cap
+  fm_backend_source "$BACKEND" || return 1
+  if [ "$BACKEND" = herdr ]; then
+    fm_backend_herdr_composer_content "$T" 2>/dev/null && return 0
   fi
-  [ -n "$held" ] \
-    || die "task $ID's composer holds pending text that could not be captured to name it; refusing to discard text off the record. Clear it by hand, then retry '$VERB'"
-  echo "fm-control: discarding $ID's pending composer text: $held" >&2
+  cap=$(fm_backend_capture "$BACKEND" "$T" "${FM_COMPOSER_CAPTURE_LINES:-20}" "$LABEL" 2>/dev/null) || return 1
+  fm_composer_extract_selected_content styled=0 "$cap" 2>/dev/null
+}
+
+# clear_pending_composer_keys <key>: press <key> up to DISCARD_PRESSES times
+# until the composer settles to `empty`. Polls for up to SETTLE_WAIT after each
+# press so a slow redraw does not spend extra presses; any non-pending,
+# non-empty verdict or blocking dialog refuses at once.
+DISCARD_PRESSES=${FM_CONTROL_DISCARD_PRESSES:-20}
+clear_pending_composer_keys() {  # <key>
+  local key=$1 i=0 state=unknown elapsed
   while [ "$i" -lt "$DISCARD_PRESSES" ]; do
     fm_backend_send_key "$BACKEND" "$T" "$key" "$LABEL" \
       || die "the composer clear key could not be sent to task $ID on $BACKEND"
     i=$((i + 1))
     elapsed=0
     while :; do
+      : > "$FM_COMPOSER_DIALOG_SINK" || true
       state=$(fm_backend_composer_state "$BACKEND" "$T" "$LABEL" 2>/dev/null) || state=unknown
+      if [ -s "${FM_COMPOSER_DIALOG_SINK:-}" ]; then
+        refuse_blocking_prompt "$(cat "$FM_COMPOSER_DIALOG_SINK")"
+      fi
       case "$state" in
         empty) return 0 ;;
         pending) ;;
@@ -931,6 +938,70 @@ discard_pending_composer() {
     done
   done
   die "task $ID's composer still reads '$state' after $i presses of $key; refusing to type the exit command onto what remains"
+}
+
+# --discard-composer: delete text the composer read proved pending, one clear
+# key per press until the composer reads empty. The text is captured and named
+# on stderr before any key is sent, so the discard is on record; text that
+# cannot be named is refused untouched. A harness or backend with no verified
+# clear, and a composer that stays non-empty, refuse with the agent left running.
+discard_pending_composer() {
+  local key held
+  key=$(fm_control_composer_discard_key "$HARNESS") \
+    || die "task $ID's composer holds pending text, but no composer clear is verified for $HARNESS; refusing to discard it blind. Clear it by hand, then retry '$VERB'"
+  fm_control_backend_supports_key "$BACKEND" "$key" \
+    || die "task $ID's composer holds pending text, but the $BACKEND backend cannot deliver $key to clear it; clear it by hand, then retry '$VERB'"
+  held=$(capture_composer_content) || held=
+  [ -n "$held" ] \
+    || die "task $ID's composer holds pending text that could not be captured to name it; refusing to discard text off the record. Clear it by hand, then retry '$VERB'"
+  echo "fm-control: discarding $ID's pending composer text: $held" >&2
+  clear_pending_composer_keys "$key"
+}
+
+# dismiss_slash_completion_menu <exit-cmd>: close an open Claude slash-command
+# completion menu with one Escape (never Enter, which confirms the highlighted
+# row), wait for it to close, and re-read the composer. On a short pane the menu
+# can hide the composer row entirely until Escape dismisses it. If the composer
+# still reads pending afterwards, clear it ONLY when its whole content is
+# exactly <exit-cmd>; any other text stays untouched so the caller's normal
+# pending gate refuses (or --discard-composer handles it once without re-closing
+# the menu or clearing twice). Updates the caller's `composer_state`.
+dismiss_slash_completion_menu() {  # <exit-cmd>
+  local exit_cmd=$1 gap elapsed=0 dialog='' held='' clear_key
+  fm_control_backend_supports_key "$BACKEND" Escape \
+    || die "task $ID shows the Claude slash-command completion menu, and the $BACKEND backend cannot deliver Escape to close it; nothing else was typed. Close it with Escape, never Enter, then retry '$VERB'"
+  gap=$(fm_control_interrupt_press_gap "$HARNESS")
+  fm_backend_send_key "$BACKEND" "$T" Escape "$LABEL" \
+    || die "task $ID shows the Claude slash-command completion menu, and Escape did not reach it; nothing else was typed. Close it with Escape, never Enter, then retry '$VERB'"
+  sleep "$gap"
+  while :; do
+    : > "$FM_COMPOSER_DIALOG_SINK" \
+      || die "task $ID's dialog check could not be recorded"
+    composer_state=$(fm_backend_composer_state "$BACKEND" "$T" "$LABEL" 2>/dev/null) \
+      || composer_state=unknown
+    dialog=
+    [ ! -s "$FM_COMPOSER_DIALOG_SINK" ] || dialog=$(cat "$FM_COMPOSER_DIALOG_SINK")
+    case "$dialog" in
+      '') break ;;
+      'Claude slash-command completion menu') ;;
+      *) refuse_blocking_prompt "$dialog" ;;
+    esac
+    awk -v e="$elapsed" -v t="$SETTLE_WAIT" 'BEGIN{exit !(e < t)}' || break
+    sleep "$POLL"
+    elapsed=$(awk -v e="$elapsed" -v p="$POLL" 'BEGIN{printf "%.3f", e + p}')
+  done
+  if [ "$dialog" = 'Claude slash-command completion menu' ]; then
+    die "task $ID still shows the Claude slash-command completion menu after one Escape; nothing else was typed. Close it with Escape, never Enter, then retry '$VERB'"
+  fi
+  [ "$composer_state" = pending ] || return 0
+  held=$(capture_composer_content) || held=
+  [ "$held" = "$exit_cmd" ] || return 0
+  clear_key=$(fm_control_composer_discard_key "$HARNESS") \
+    || die "task $ID's composer holds leftover '$exit_cmd' after its slash-command completion menu was closed, but no composer clear is verified for $HARNESS; clear it by hand, then retry '$VERB'"
+  fm_control_backend_supports_key "$BACKEND" "$clear_key" \
+    || die "task $ID's composer holds leftover '$exit_cmd' after its slash-command completion menu was closed, but the $BACKEND backend cannot deliver $clear_key; clear it by hand, then retry '$VERB'"
+  clear_pending_composer_keys "$clear_key"
+  composer_state=empty
 }
 
 # do_exit: stop the running agent, preserving endpoint and worktree. Prints
@@ -1021,7 +1092,14 @@ do_exit() {
   # rather than a function that subshell sourced.
   if [ -s "${FM_COMPOSER_DIALOG_SINK:-}" ]; then
     dialog=$(cat "$FM_COMPOSER_DIALOG_SINK")
-    refuse_blocking_prompt "$dialog"
+    case "$HARNESS:$dialog" in
+      'claude:Claude slash-command completion menu')
+        dismiss_slash_completion_menu "$cmd"
+        ;;
+      *)
+        refuse_blocking_prompt "$dialog"
+        ;;
+    esac
   fi
   case "$composer_state" in
     empty) ;;
@@ -1064,10 +1142,13 @@ do_exit() {
         || die "the exit command could not be sent to task $ID on $BACKEND"
       # The submitting Enter can open the picker. The agent is still alive, and
       # another Enter would confirm the selected row. A dead agent may leave the
-      # same text behind; that is not a prompt still waiting.
+      # same text behind; that is not a prompt still waiting. A slash-command
+      # completion menu can still be on screen briefly while Claude tears down
+      # after Enter, so wait for the stop below before treating it as stuck.
       if [ -s "${FM_COMPOSER_DIALOG_SINK:-}" ]; then
         dialog=$(cat "$FM_COMPOSER_DIALOG_SINK")
-        if [ "$(agent_state)" != dead ]; then
+        if [ "$dialog" != 'Claude slash-command completion menu' ] \
+           && [ "$(agent_state)" != dead ]; then
           refuse_blocking_prompt "$dialog"
         fi
       fi

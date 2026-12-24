@@ -144,6 +144,7 @@ case "${1:-}" in
       printf '%s\n' "$payload" >> "$D/keys"
       printf '%s %s\n' "$(perl -MTime::HiRes=time -e 'printf "%.3f", time')" "$payload" >> "$D/key-times"
       if [ "$payload" = Escape ] && [ -x "$D/on-escape" ]; then "$D/on-escape"; fi
+      if [ "$payload" = C-u ] && [ -x "$D/on-clear" ]; then "$D/on-clear"; fi
       if [ "$payload" = C-u ] && [ -f "$D/cleared-pane" ]; then cp "$D/cleared-pane" "$D/pane"; fi
       if [ "$payload" = Escape ] && [ -f "$D/devin" ]; then
         case "$(cat "$D/devin")" in
@@ -1653,7 +1654,348 @@ test_agy_draft_refuses_exit
 test_agy_restored_doorbell_is_cleared_and_exits
 test_agy_restored_other_text_refuses_uncleared
 test_exit_drops_meta_busy_gen_with_the_sidecar
+# --- Claude slash-command completion menu dismissal -------------------------
+
+claude_rule_composer_screen() {  # [typed-lines...]
+  local rule='────────────────────────────────────────────────────────────' line
+  printf '%s\n' "$rule"
+  if [ $# -eq 0 ] || [ -z "$1" ]; then
+    printf '❯\xc2\xa0\n'
+  else
+    printf '❯\xc2\xa0%s\n' "$1"
+    shift
+    for line in "$@"; do
+      printf '  %s\n' "$line"
+    done
+  fi
+  printf '%s\n' "$rule"
+  printf '  ⏵⏵ bypass permissions on (shift+tab to cycle)\n'
+}
+
+claude_short_slash_menu_screen() {  # highlighted|scrolled
+  if [ "$1" = scrolled ]; then
+    printf '%s\n' \
+      '    /export                                       Export the current conversation to a file' \
+      '    /no-mistakes                                  Validate your code changes through the n' \
+      '    /code-review                                  Review the current diff, or a PR number/'
+  else
+    printf '%s\n' \
+      '  ❯ /exit                                         Exit the CLI' \
+      '    /context                                      Visualize current context usage as a colored grid' \
+      '    /effort                                       Set effort level for model usage'
+  fi
+}
+
+# arm_slash_menu_redraw <case-dir> <escape-delay> <clear-delay> [clear-file]:
+# wire the tmux fake so Escape transitions pane -> after-escape (after
+# <escape-delay> stale reads) and C-u transitions to <clear-file> (after
+# <clear-delay> stale reads), faking slow redraws without load or real waits.
+arm_slash_menu_redraw() {  # <case-dir> <escape-delay> <clear-delay> [clear-file]
+  local dir=$1 esc_delay=$2 clr_delay=$3 clr_file=${4:-$1/fake/cleared-pane}
+  cat > "$dir/fake/on-escape" <<SH
+#!/bin/sh
+printf '%s' '$esc_delay' > "$dir/fake/esc-delay"
+printf '%s' "$dir/fake/after-escape" > "$dir/fake/pending-screen"
+SH
+  chmod +x "$dir/fake/on-escape"
+  cat > "$dir/fake/on-clear" <<SH
+#!/bin/sh
+printf '%s' '$clr_delay' > "$dir/fake/clr-delay"
+printf '%s' "$clr_file" > "$dir/fake/pending-clear"
+SH
+  chmod +x "$dir/fake/on-clear"
+  cat > "$dir/fake/on-capture" <<SH
+#!/bin/sh
+if [ -f "$dir/fake/pending-screen" ]; then
+  left=\$(cat "$dir/fake/esc-delay" 2>/dev/null || echo 0)
+  if [ "\$left" -le 0 ]; then
+    cp "\$(cat "$dir/fake/pending-screen")" "$dir/fake/pane"
+    rm -f "$dir/fake/pending-screen" "$dir/fake/esc-delay"
+  else
+    printf '%s' "\$((left - 1))" > "$dir/fake/esc-delay"
+  fi
+fi
+if [ -f "$dir/fake/pending-clear" ]; then
+  left=\$(cat "$dir/fake/clr-delay" 2>/dev/null || echo 0)
+  if [ "\$left" -le 0 ]; then
+    cp "\$(cat "$dir/fake/pending-clear")" "$dir/fake/pane"
+    rm -f "$dir/fake/pending-clear" "$dir/fake/clr-delay"
+  else
+    printf '%s' "\$((left - 1))" > "$dir/fake/clr-delay"
+  fi
+fi
+SH
+  chmod +x "$dir/fake/on-capture"
+}
+
+test_exit_dismisses_slash_menu_on_short_pane_and_clears_own_exit() {
+  local shape dir out rc keys
+  for shape in highlighted scrolled; do
+    dir=$(new_case "slash-short-$shape")
+    add_task "$dir" t1 claude
+    alive_as "$dir" claude
+    claude_short_slash_menu_screen "$shape" > "$dir/fake/pane"
+    claude_rule_composer_screen '/exit' > "$dir/fake/after-escape"
+    # Store under after-clear (not cleared-pane) so the stub's instant C-u copy
+    # does not bypass the delayed redraw tested here.
+    claude_rule_composer_screen '' > "$dir/fake/after-clear"
+    # Fake slow redraws (2 stale reads after Escape and 2 after C-u) so we
+    # prove neither Escape nor C-u is sent twice.
+    arm_slash_menu_redraw "$dir" 2 2 "$dir/fake/after-clear"
+    out=$(run_control "$dir" t1 exit); rc=$?
+    expect_code 0 "$rc" "short-pane ($shape) slash menu over leftover /exit should stop cleanly"$'\n'"$out"
+    keys=$(keys_sent "$dir")
+    [ "$keys" = $'Escape\nC-u' ] \
+      || fail "short-pane ($shape): expected exactly one Escape then one C-u before submit, got: $keys"
+    [ "$(literals "$dir")" = /exit ] \
+      || fail "short-pane ($shape): expected /exit typed once, got: $(literals "$dir")"
+    awk '
+      /^Enter$/ { seen_enter = 1 }
+      /^Escape$|^C-u$/ && seen_enter { exit 1 }
+    ' "$dir/fake/keys" || fail "short-pane ($shape): Enter must never be sent while the slash menu is open"
+  done
+  pass "fm-control exit: short-pane Claude slash menu (highlighted or scrolled) closes once, clears leftover /exit once, and stops"
+}
+
+test_exit_dismisses_slash_menu_when_escape_leaves_composer_empty() {
+  local dir out rc
+  dir=$(new_case slash-empty)
+  add_task "$dir" t1 claude
+  alive_as "$dir" claude
+  claude_short_slash_menu_screen highlighted > "$dir/fake/pane"
+  claude_rule_composer_screen '' > "$dir/fake/after-escape"
+  arm_slash_menu_redraw "$dir" 0 0
+  out=$(run_control "$dir" t1 exit); rc=$?
+  expect_code 0 "$rc" "slash menu closing to an empty composer should stop cleanly"$'\n'"$out"
+  [ "$(keys_sent "$dir")" = Escape ] \
+    || fail "an already-empty composer after Escape needs no C-u, got: $(keys_sent "$dir")"
+  [ "$(literals "$dir")" = /exit ] || fail "expected /exit typed once, got: $(literals "$dir")"
+  pass "fm-control exit: closing the slash menu to an empty composer sends no C-u and exits"
+}
+
+test_exit_dismisses_slash_menu_keeps_person_text_and_refuses() {
+  local dir out rc label
+  for label in help exit-extra prefix multiline normal-pane-extra; do
+    dir=$(new_case "slash-keep-$label")
+    add_task "$dir" t1 claude
+    alive_as "$dir" claude
+    if [ "$label" = normal-pane-extra ]; then
+      {
+        claude_rule_composer_screen '/exit now'
+        claude_short_slash_menu_screen highlighted
+      } > "$dir/fake/pane"
+      claude_rule_composer_screen '/exit now' > "$dir/fake/after-escape"
+    else
+      claude_short_slash_menu_screen highlighted > "$dir/fake/pane"
+      case "$label" in
+        help) claude_rule_composer_screen '/help' > "$dir/fake/after-escape" ;;
+        exit-extra) claude_rule_composer_screen '/exit now' > "$dir/fake/after-escape" ;;
+        prefix) claude_rule_composer_screen 'please /exit' > "$dir/fake/after-escape" ;;
+        multiline) claude_rule_composer_screen '/exit' 'and keep this' > "$dir/fake/after-escape" ;;
+      esac
+    fi
+    arm_slash_menu_redraw "$dir" 0 0
+    out=$(run_control "$dir" t1 exit); rc=$?
+    expect_code 1 "$rc" "person text ($label) behind slash menu must refuse"$'\n'"$out"
+    assert_contains "$out" "visibly holds pending text" "refusal ($label) should name pending text"
+    [ "$(keys_sent "$dir")" = Escape ] \
+      || fail "person text ($label) must receive only Escape (no C-u), got: $(keys_sent "$dir")"
+    ! grep -qx Enter "$dir/fake/keys" || fail "person text ($label) must receive no Enter"
+    [ -z "$(literals "$dir")" ] || fail "person text ($label) must receive no typed command: $(literals "$dir")"
+    [ "$(cat "$dir/fake/command")" = claude ] || fail "person text ($label) must leave the agent running"
+    cmp -s "$dir/fake/pane" "$dir/fake/after-escape" \
+      || fail "person text ($label) must remain untouched in the composer"
+  done
+  pass "fm-control exit: person text behind Claude's slash menu stays untouched and refuses"
+}
+
+test_exit_slash_menu_with_discard_composer_clears_once() {
+  local dir out rc
+  # Leftover /exit with --discard-composer: dismissed once, cleared once.
+  dir=$(new_case slash-discard-own)
+  add_task "$dir" t1 claude
+  alive_as "$dir" claude
+  claude_short_slash_menu_screen highlighted > "$dir/fake/pane"
+  claude_rule_composer_screen '/exit' > "$dir/fake/after-escape"
+  claude_rule_composer_screen '' > "$dir/fake/cleared-pane"
+  arm_slash_menu_redraw "$dir" 0 0
+  out=$(run_control "$dir" t1 exit --discard-composer); rc=$?
+  expect_code 0 "$rc" "slash menu over /exit with --discard-composer should succeed"$'\n'"$out"
+  [ "$(keys_sent "$dir")" = $'Escape\nC-u' ] \
+    || fail "menu+own /exit+--discard-composer must send Escape once and C-u once, got: $(keys_sent "$dir")"
+  [ "$(literals "$dir")" = /exit ] || fail "expected /exit typed once, got: $(literals "$dir")"
+
+  # Person text with explicit --discard-composer: menu dismissed once, text
+  # named and cleared once by --discard-composer.
+  dir=$(new_case slash-discard-other)
+  add_task "$dir" t1 claude
+  alive_as "$dir" claude
+  claude_short_slash_menu_screen highlighted > "$dir/fake/pane"
+  claude_rule_composer_screen '/help' > "$dir/fake/after-escape"
+  claude_rule_composer_screen '' > "$dir/fake/cleared-pane"
+  arm_slash_menu_redraw "$dir" 0 0
+  out=$(run_control "$dir" t1 exit --discard-composer); rc=$?
+  expect_code 0 "$rc" "slash menu over /help with --discard-composer should succeed"$'\n'"$out"
+  assert_contains "$out" "discarding t1's pending composer text: /help" \
+    "explicit --discard-composer should name the non-exit text it discards"
+  [ "$(keys_sent "$dir")" = $'Escape\nC-u' ] \
+    || fail "menu+/help+--discard-composer must send Escape once and C-u once, got: $(keys_sent "$dir")"
+  [ "$(literals "$dir")" = /exit ] || fail "expected /exit typed once, got: $(literals "$dir")"
+  pass "fm-control exit: slash menu combined with --discard-composer never dismisses or clears twice"
+}
+
+test_exit_slash_menu_stuck_or_swallowed_enter_never_confirms_menu() {
+  local dir out rc enters
+  # Stuck menu that stays visible after Escape: refuses with no second Escape,
+  # no C-u, no Enter, and nothing typed.
+  dir=$(new_case slash-stuck)
+  add_task "$dir" t1 claude
+  alive_as "$dir" claude
+  claude_short_slash_menu_screen highlighted > "$dir/fake/pane"
+  out=$(FM_CONTROL_SETTLE_WAIT=0.05 run_control "$dir" t1 exit); rc=$?
+  expect_code 1 "$rc" "a slash menu that does not close after Escape must refuse"$'\n'"$out"
+  assert_contains "$out" "still shows the Claude slash-command completion menu after one Escape" \
+    "refusal should name the stuck slash menu"
+  [ "$(keys_sent "$dir")" = Escape ] || fail "a stuck slash menu must get only one Escape, got: $(keys_sent "$dir")"
+  ! grep -qx Enter "$dir/fake/keys" || fail "a stuck slash menu must receive no Enter"
+  [ -z "$(literals "$dir")" ] || fail "a stuck slash menu must receive no typed command"
+
+  # Swallowed Enter during submit: menu stays open after Enter #1 and agent
+  # does not exit. Must not send a confirming second Enter into the menu.
+  dir=$(new_case slash-swallow)
+  add_task "$dir" t1 claude
+  alive_as "$dir" claude
+  cat "$ROOT/tests/captures/claude-2.1.291-slash-popup/exit-typed.ansi" > "$dir/fake/after-enter"
+  out=$(env FM_FAKE_NEVER_DIES=1 PATH="$dir/fakebin:$PATH" FM_HOME="$dir/home" \
+    FM_FAKE_DIR="$dir/fake" FM_CONTROL_POLL=0.01 FM_CONTROL_EXIT_WAIT=0.05 \
+    "$CONTROL" t1 exit 2>&1); rc=$?
+  expect_code 1 "$rc" "a slash menu still open after Enter must refuse"$'\n'"$out"
+  assert_contains "$out" "blocked on a prompt: Claude slash-command completion menu" \
+    "refusal should name the open slash menu"
+  enters=$(grep -c '^Enter$' "$dir/fake/keys" || true)
+  [ "$enters" -eq 1 ] || fail "a slash menu after Enter must not receive a confirming retry Enter, got $enters"
+  pass "fm-control exit: a stuck or post-submit slash menu never receives a confirming Enter"
+}
+
+# Canned stateful fake Herdr CLI only - never invokes a real herdr binary or
+# touches any Herdr session/server.
+make_fake_herdr_slash_stub() {  # <case-dir>
+  local dir=$1 fb="$1/fakebin"
+  mkdir -p "$fb"
+  cat > "$fb/herdr" <<'SH'
+#!/usr/bin/env bash
+set -u
+D=$FM_FAKE_DIR
+# Strip leading --session <name> so the case below matches the subcommand.
+if [ "${1:-}" = --session ]; then shift 2; fi
+printf '%s\n' "$*" >> "$D/herdr-log"
+case "${1:-} ${2:-}" in
+  'status --json')
+    printf '{"client":{"version":"0.9.1","protocol":22},"server":{"running":true}}\n' ;;
+  'pane get')
+    printf '{"result":{"pane":{"pane_id":"%s","foreground_cwd":"%s"}}}\n' "${3:-}" "$(cat "$D/cwd")" ;;
+  'agent get')
+    if [ -f "$D/dead" ]; then
+      printf '{"error":{"code":"agent_not_found"}}\n'
+    else
+      printf '{"result":{"agent":{"agent":"claude","agent_status":"idle"}}}\n'
+    fi ;;
+  'pane process-info')
+    pane_id=${3:-}
+    [ "$pane_id" != --pane ] || pane_id=${4:-}
+    if [ -f "$D/dead" ]; then
+      printf '{"result":{"type":"pane_process_info","process_info":{"pane_id":"%s","shell_pid":4242,"foreground_processes":[]}}}\n' "$pane_id"
+    else
+      printf '{"result":{"type":"pane_process_info","process_info":{"pane_id":"%s","shell_pid":4242,"foreground_processes":[{"pid":4243,"name":"claude","argv":["claude"],"cmdline":"claude"}]}}}\n' "$pane_id"
+    fi ;;
+  'pane read')
+    cat "$D/screen" ;;
+  'pane send-keys')
+    key=${4:-}
+    printf '%s\n' "$key" >> "$D/herdr-keys"
+    if [ "$key" = escape ] && [ -f "$D/after-escape" ]; then
+      cp "$D/after-escape" "$D/screen"
+    elif [ "$key" = ctrl+u ] && [ -f "$D/after-clear" ]; then
+      cp "$D/after-clear" "$D/screen"
+    elif [ "$key" = enter ] && [ -f "$D/typed-exit" ]; then
+      : > "$D/dead"
+      [ ! -f "$D/after-clear" ] || cp "$D/after-clear" "$D/screen"
+    fi ;;
+  'pane send-text')
+    payload=${4:-}
+    printf '%s\n' "$payload" >> "$D/herdr-literals"
+    if [ "$payload" = /exit ]; then
+      : > "$D/typed-exit"
+      cp "$D/exit-typed-screen" "$D/screen"
+    fi ;;
+esac
+exit 0
+SH
+  chmod +x "$fb/herdr"
+}
+
+test_exit_herdr_slash_menu_clears_own_exit_and_keeps_person_text() {
+  local dir out rc mode
+  local capdir="$ROOT/tests/captures/claude-2.1.291-slash-popup"
+  for mode in short-own captured-own short-person; do
+    dir=$(new_case "herdr-slash-$mode")
+    make_fake_herdr_slash_stub "$dir"
+    add_task "$dir" t1 claude ship herdr "fmlab:%7"
+    {
+      echo "herdr_session=fmlab"
+      echo "herdr_workspace_id=ws1"
+      echo "herdr_tab_id=tab1"
+      echo "herdr_pane_id=%7"
+    } >> "$dir/home/state/t1.meta"
+    cp "$capdir/exit-typed.ansi" "$dir/fake/exit-typed-screen"
+    cp "$capdir/idle.ansi" "$dir/fake/after-clear"
+    : > "$dir/fake/herdr-keys"
+    : > "$dir/fake/herdr-literals"
+    case "$mode" in
+      short-own)
+        claude_short_slash_menu_screen scrolled > "$dir/fake/screen"
+        claude_rule_composer_screen '/exit' > "$dir/fake/after-escape"
+        ;;
+      captured-own)
+        cp "$capdir/exit-typed.ansi" "$dir/fake/screen"
+        claude_rule_composer_screen '/exit' > "$dir/fake/after-escape"
+        ;;
+      short-person)
+        claude_short_slash_menu_screen highlighted > "$dir/fake/screen"
+        claude_rule_composer_screen '/exit now' > "$dir/fake/after-escape"
+        ;;
+    esac
+    out=$(PATH="$dir/fakebin:$PATH" FM_HOME="$dir/home" FM_FAKE_DIR="$dir/fake" \
+      FM_CONTROL_POLL=0.01 FM_CONTROL_SETTLE_WAIT=0.05 FM_CONTROL_EXIT_WAIT=0.2 \
+      "$CONTROL" t1 exit 2>&1); rc=$?
+    if [ "$mode" = short-person ]; then
+      expect_code 1 "$rc" "fake herdr ($mode) must refuse over person text"$'\n'"$out"
+      assert_contains "$out" "visibly holds pending text" "fake herdr ($mode) refusal should name pending text"
+      [ "$(cat "$dir/fake/herdr-keys")" = escape ] \
+        || fail "fake herdr ($mode) must send only escape (no ctrl+u, no enter), got: $(cat "$dir/fake/herdr-keys")"
+      [ ! -s "$dir/fake/herdr-literals" ] \
+        || fail "fake herdr ($mode) must type nothing onto person text: $(cat "$dir/fake/herdr-literals")"
+      [ ! -f "$dir/fake/dead" ] || fail "fake herdr ($mode) must leave the agent running"
+    else
+      expect_code 0 "$rc" "fake herdr ($mode) should close menu, clear /exit, and stop"$'\n'"$out"
+      assert_contains "$out" "stopped t1 harness=claude backend=herdr" \
+        "fake herdr ($mode) should report stopped"
+      [ "$(cat "$dir/fake/herdr-keys")" = $'escape\nctrl+u\nenter' ] \
+        || fail "fake herdr ($mode): expected escape, ctrl+u, enter; got: $(cat "$dir/fake/herdr-keys")"
+      [ "$(cat "$dir/fake/herdr-literals")" = /exit ] \
+        || fail "fake herdr ($mode): expected /exit typed once, got: $(cat "$dir/fake/herdr-literals")"
+    fi
+  done
+  pass "fm-control exit (fake herdr): slash menu closes once, clears only leftover /exit, and keeps person text untouched"
+}
+
 test_exit_refuses_an_open_background_picker
+test_exit_dismisses_slash_menu_on_short_pane_and_clears_own_exit
+test_exit_dismisses_slash_menu_when_escape_leaves_composer_empty
+test_exit_dismisses_slash_menu_keeps_person_text_and_refuses
+test_exit_slash_menu_with_discard_composer_clears_once
+test_exit_slash_menu_stuck_or_swallowed_enter_never_confirms_menu
+test_exit_herdr_slash_menu_clears_own_exit_and_keeps_person_text
 test_exit_refuses_the_confirming_enter
 test_exit_names_a_picker_that_renders_after_the_submit
 test_interrupt_without_acknowledgement_preserves_busy_state
