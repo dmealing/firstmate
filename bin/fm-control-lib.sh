@@ -388,6 +388,20 @@ fm_control_claude_session_id() {  # <claude-root> <worktree> <pid>...
   return 1
 }
 
+# The directories that hold a Claude task's session transcripts: one per Claude
+# store on this machine, since the task record does not name its store. Needs
+# fm_meta_get (bin/fm-backend.sh).
+fm_control_claude_transcript_dirs() {  # <meta>
+  local wt slug root
+  [ "$(fm_meta_get "$1" harness)" = claude ] || return 0
+  wt=$(fm_meta_get "$1" worktree)
+  [ -n "$wt" ] || return 0
+  slug=$(printf '%s' "$wt" | LC_ALL=C tr -c 'A-Za-z0-9' '-')
+  for root in "${CLAUDE_CONFIG_DIR:-$HOME/.claude}" "$HOME"/.claude*; do
+    [ ! -d "$root/projects/$slug" ] || printf '%s\n' "$root/projects/$slug"
+  done
+}
+
 # The recorded session id of a claude task (<harness> and <id> as the task
 # record holds them), printed only when Claude still holds that session's
 # transcript under <claude-root>; fails otherwise so the caller keeps the

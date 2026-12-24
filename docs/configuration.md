@@ -2626,20 +2626,33 @@ Nothing is exported, so a validation gate or any other separately launched Claud
 The default exists because context size drives most quota use: every call re-reads the whole context, and a smaller window keeps the per-call context near half of it.
 A secondmate's supervision state lives in durable files, so compaction loses little there.
 
-The optional local, gitignored `config/claude-compact-window` changes the window.
-Its whitespace-trimmed token is either a token count from 150000 to 1000000, which replaces the default, or `inherit`, which omits the key so every launch follows the captain's own Claude settings.
+Two optional local, gitignored files change the window: `config/claude-compact-window` for ship workers and scouts, and `config/claude-secondmate-compact-window` for secondmates.
+Neither file affects the other kind of launch.
+Each holds one whitespace-trimmed token: a token count from that kind's minimum below to 1000000, which replaces the default, or `inherit`, which omits the key so the launch follows the captain's own Claude settings.
 Use `inherit` to turn the cap off.
-Any other value or an unreadable file refuses every spawn from that home before any endpoint, worktree, or task record exists, and the diagnostic names the accepted values.
+Any other value or an unreadable file refuses every spawn of that kind from that home before any endpoint, worktree, or task record exists, and the diagnostic names the accepted values.
 
 Claude auto-compaction triggers roughly 33,000 tokens below the configured window, so a window set too close to the post-compaction context floor thrashes compaction on every turn.
-Before any endpoint, worktree, or task record exists, `bin/fm-spawn.sh` refuses to launch whenever the effective numeric compact window is below 150000 (a fixed 90000 post-compaction floor plus 60000 headroom), naming the rule, the floor, and the minimum in its diagnostic.
-`inherit` omits `autoCompactWindow` and is unaffected by the floor check.
-`bin/fm-spawn.sh` refuses below 150000, but the recommended size is 180,000 or more.
-Size the window at least 100,000 tokens above the post-compaction floor while that floor is above 80,000; 200000 is the standing choice.
+Before any endpoint, worktree, or task record exists, `bin/fm-spawn.sh` refuses a numeric window below the minimum for that kind, naming the rule, the floor, and the minimum in its diagnostic:
 
-`bin/fm-spawn.sh` reads the file on every spawn and relaunch, so a change reaches the next launch without a restart.
-The file is inherited into secondmate homes, so a secondmate's own Claude crewmates use the same window.
+- Ship workers and scouts: 150000, a 90000 post-compaction floor plus 60000 headroom.
+- Secondmates: 238000, a 145000 post-compaction floor plus 60000 headroom plus the 33000 below the window at which compaction starts, so the headroom is real working room.
+
+A long-lived secondmate holds far more after a compaction than a worker does: measured on 2026-12-24, 95,572 to 144,853 tokens against 50,675 to 79,361.
+`inherit` omits `autoCompactWindow` and is unaffected by the floor check.
+For ship workers and scouts the recommended size is 180,000 or more, and 200000 is the standing choice.
+
+`bin/fm-spawn.sh` reads the file on every spawn and relaunch, so a change reaches the next launch without a restart of the home; a running session keeps the window it launched with.
+Both files are inherited into secondmate homes, so a secondmate's own Claude crewmates use the same window.
 [`bin/fm-spawn.sh`](../bin/fm-spawn.sh)'s header owns the launch mechanics.
+
+### Compaction working room
+
+Each watcher check sweep measures the working room every local Claude task's session gets between compactions, from its transcript and with no model turn.
+A session with under 60,000 tokens of room, judged on its last three automatic compactions, queues one `check: compact-room <id>` wake naming the session and its room.
+It is not reported again until its room has recovered or the task runs a new session.
+Raising that kind's window and relaunching the task gives it more room.
+[`bin/fm-compact-room.sh`](../bin/fm-compact-room.sh)'s header owns the measurement; run it by hand to see every session it can judge.
 
 ## Claude worker start-prompt trim (config/claude-worker-plugins-off)
 
