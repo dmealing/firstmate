@@ -4875,7 +4875,8 @@ spawn_defer() {  # <message>
 # deferral leaves the task exactly as queued as it was. A secondmate is not a
 # worker. A relaunch of a parked lane takes a place again when it goes live, so
 # it is admitted like a fresh spawn; only bin/fm-control.sh relaunch, which
-# stopped a lane that was alive and so still holds its place, skips the count.
+# stopped a lane that was alive and so still holds its place, and a relaunch of a
+# lane that keeps its relaunch place skip the count.
 # A relaunch that finds the shared project lock held is deferred the same way,
 # because the other spawn or slot return is temporary.
 SPAWN_PROJECT_CAPACITY=
@@ -4945,7 +4946,8 @@ if [ "$RELAUNCH" -eq 0 ] && [ "$KIND" != secondmate ] && [ "$BACKEND" != orca ];
     exit 1
   }
 fi
-if [ -n "$SPAWN_PROJECT_CAPACITY" ]; then
+if [ -n "$SPAWN_PROJECT_CAPACITY" ] &&
+  { [ "$RELAUNCH" -eq 0 ] || ! fm_relaunch_place_kept "$STATE" "$ID"; }; then
   if ! fm_project_capacity_occupants "$SPAWN_TREEHOUSE_PROJECT_LOCK" "$PROJ_ABS" "$STATE" "$ID"; then
     echo "error: spawn refused: project $(basename "$PROJ_ABS") declares a capacity of $SPAWN_PROJECT_CAPACITY, but this machine's task records cannot all be read to count it ($FM_PROJECT_CAPACITY_ERROR)" >&2
     exit 1
@@ -9450,6 +9452,8 @@ if [ "$T3CODE_LAUNCH_UNCONFIRMED" = 1 ]; then
   exit 1
 fi
 
+# bin/fm-control.sh relaunch clears this itself, once it has seen the agent run.
+[ "$SPAWN_CONTROL_PARENT" -eq 1 ] || fm_relaunch_place_clear "$STATE" "$ID"
 SPAWN_DELIVERY=
 [ -z "$MODE" ] || SPAWN_DELIVERY=" mode=$MODE yolo=$YOLO"
 SPAWN_ACCOUNT=

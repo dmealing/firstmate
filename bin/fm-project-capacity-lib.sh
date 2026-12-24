@@ -63,14 +63,15 @@
 #   - has a live session, no endpoint, or an endpoint whose liveness cannot be
 #     proven absent. A parked lane, whose endpoint is proven gone or holds only
 #     a shell, holds no place unless a firstmate action still holds its record
-#     or its control lock (fm_project_capacity_occupants).
+#     or its control lock (fm_project_capacity_occupants), or it is down for its
+#     own relaunch (Relaunch place below).
 # A place therefore frees when a PR-based ship records its ready PR, when its
 # endpoint is proven gone or holds only a shell, or when any task is cleaned up
 # and its record removed. A local-only ship and a scout hold their place while
 # their session is live, while they have no endpoint or their liveness cannot be
-# proven, or while a firstmate action holds their record or control lock. A
-# worker that is steered back into work after its PR handoff is not counted
-# again.
+# proven, while a firstmate action holds their record or control lock, or while
+# they keep a relaunch place. A worker that is steered back into work after its
+# PR handoff is not counted again.
 # The declaration is matched by the spawning clone's directory name, so clones
 # of one origin share the cap only when they use that same directory name. A
 # clone of that origin under a different directory name finds no declaration
@@ -93,6 +94,21 @@
 # held, so it is not refused after its agent was stopped. The worker tool limit is
 # asked by bin/fm-control.sh itself before it stops anything, because a relaunch
 # can move a live worker onto a limited tool.
+#
+# Relaunch place: when that replacement then fails to launch, or the relaunch
+# dies after the stop, the lane has no agent and no lock. state/<id>.relaunch-place
+# keeps the place the stopped agent held, so a new start is still refused at the
+# limit and a relaunch of the same lane is admitted. It is two lines:
+#   stopped_at=<epoch seconds>
+#   harness=<the stopped agent's recorded harness>
+# bin/fm-control.sh relaunch writes it before it stops a live agent and stamps it
+# again once the stop is proven. It is valid for FM_RELAUNCH_PLACE_SECS from that
+# stamp, and a retry that finds no agent to stop never renews it. The harness
+# decides which places it keeps: a project place unless that harness is exempt,
+# and a worker tool place only in that harness's own group. A successful
+# relaunch, bin/fm-control.sh exit (which idle exit and review park use) and
+# teardown remove it. An expired, future-dated or malformed record counts as none,
+# and the lane is then an ordinary parked lane.
 #
 # Race safety: bin/fm-spawn.sh evaluates admission while holding the shared
 # project lock and keeps holding it until the new task record is published, so
@@ -118,6 +134,36 @@ FM_PROJECT_CAPACITY_DEFER_EXIT=75
 
 # Harnesses outside the project capacity cap (space-separated names).
 FM_PROJECT_CAPACITY_EXEMPT_HARNESSES="gemini agy"
+
+# How long a lane stopped by its own relaunch keeps its place.
+FM_RELAUNCH_PLACE_SECS=3600
+
+fm_relaunch_place_write() {  # <state-dir> <id> <harness>
+  local file="$1/$2.relaunch-place"
+  printf 'stopped_at=%s\nharness=%s\n' "$(date +%s)" "$3" > "$file.tmp" && mv -f "$file.tmp" "$file"
+}
+
+fm_relaunch_place_clear() {  # <state-dir> <id>
+  rm -f "$1/$2.relaunch-place" "$1/$2.relaunch-place.tmp"
+}
+
+# Whether <id> keeps a relaunch place: in worker tool group <group>, or in its
+# project when <group> is empty.
+fm_relaunch_place_kept() {  # <state-dir> <id> [group]
+  local file="$1/$2.relaunch-place" stopped harness now
+  [ -f "$file" ] && [ ! -L "$file" ] || return 1
+  stopped=$(fm_meta_get "$file" stopped_at)
+  harness=$(fm_meta_get "$file" harness)
+  case "$stopped" in '' | 0* | *[!0-9]*) return 1 ;; esac
+  [ "${#stopped}" -le 12 ] && [ -n "$harness" ] || return 1
+  now=$(date +%s)
+  [ "$stopped" -le "$now" ] && [ $((now - stopped)) -lt "$FM_RELAUNCH_PLACE_SECS" ] || return 1
+  if [ -n "${3:-}" ]; then
+    case "+$3+" in *"+$harness+"*) ;; *) return 1 ;; esac
+  else
+    ! fm_project_capacity_harness_exempt "$harness"
+  fi
+}
 
 # Whether <harness> is exempt from the project capacity cap.
 fm_project_capacity_harness_exempt() {  # <harness>
@@ -261,11 +307,13 @@ fm_harness_limit_for() {  # <harness>
 }
 
 # Whether one more worker fits the limit fm_harness_limit_for found. The caller
-# holds the lane-admission lock. Returns 1 with FM_HARNESS_LIMIT_REASON when the
-# places are taken, and 2 with FM_PROJECT_CAPACITY_ERROR when they cannot be
-# counted.
+# holds the lane-admission lock. A lane that keeps a relaunch place in the group
+# already counts there, so it is admitted without a count. Returns 1 with
+# FM_HARNESS_LIMIT_REASON when the places are taken, and 2 with
+# FM_PROJECT_CAPACITY_ERROR when they cannot be counted.
 fm_harness_limit_admits() {  # <first-state> <own-id>
   FM_HARNESS_LIMIT_REASON=
+  ! fm_relaunch_place_kept "$1" "$2" "$FM_HARNESS_LIMIT_GROUP" || return 0
   fm_harness_limit_occupants "$FM_HARNESS_LIMIT_GROUP" "$1" "$2" || return 2
   [ "$FM_PROJECT_CAPACITY_OCCUPANTS" -ge "$FM_HARNESS_LIMIT" ] || return 0
   # shellcheck disable=SC2034 # Read by the sourcing callers.
@@ -311,7 +359,8 @@ fm_project_capacity_lane_parked() {  # <backend> <target>
 }
 
 # Count the task records holding a place in one project's capacity. A matching
-# record whose endpoint has no live session is a parked lane and is not counted.
+# record whose endpoint has no live session is a parked lane and is not counted,
+# unless it keeps a relaunch place.
 # <project-lock> is fm_treehouse_project_lock_path for the project being
 # admitted, and <project-dir> is that project's own directory, which matches
 # without recomputing its identity. The local homes come from
@@ -336,7 +385,7 @@ fm_harness_limit_occupants() {  # <group> <first-state> <own-id>
 
 fm_capacity_count() {  # <group-or-empty> <project-lock> <project-dir> <first-state> <own-id>
   local group=$1 want=$2 own=$3 first=$4 self=$5 harness state meta kind project lock id label i
-  local backend target
+  local backend target uses kept
   local -a cache_dirs cache_locks
   FM_PROJECT_CAPACITY_OCCUPANTS=0
   FM_PROJECT_CAPACITY_OCCUPANT_IDS=
@@ -362,12 +411,19 @@ fm_capacity_count() {  # <group-or-empty> <project-lock> <project-dir> <first-st
       kind=$(fm_meta_get "$meta" kind)
       [ "$kind" != secondmate ] || continue
       harness=$(fm_meta_get "$meta" harness)
+      id=$(basename "$meta" .meta)
+      # A failed relaunch can leave a record that names the replacement's harness,
+      # so a kept place is matched by the stopped agent's harness instead.
+      uses=1 kept=0
+      ! fm_relaunch_place_kept "$state" "$id" "$group" || kept=1
       if [ -n "$group" ]; then
-        [ -n "$harness" ] || continue
-        case "+$group+" in *"+$harness+"*) ;; *) continue ;; esac
+        case "+$group+" in *"+${harness:-/}+"*) ;; *) uses=0 ;; esac
       else
         [ -z "$(fm_meta_get "$meta" pr)" ] || continue
-        ! fm_project_capacity_harness_exempt "$harness" || continue
+        ! fm_project_capacity_harness_exempt "$harness" || uses=0
+      fi
+      [ "$uses" -eq 1 ] || [ "$kept" -eq 1 ] || continue
+      if [ -z "$group" ]; then
         project=$(fm_meta_get "$meta" project)
         [ -n "$project" ] || continue
         lock=
@@ -390,7 +446,6 @@ fm_capacity_count() {  # <group-or-empty> <project-lock> <project-dir> <first-st
       # whose liveness is unknown, still holds its place.
       backend=$(fm_backend_of_meta "$meta")
       target=$(fm_backend_target_of_meta "$meta")
-      id=$(basename "$meta" .meta)
       # A lane whose record a spawn or lifecycle action has locked may be
       # waiting for its launch to reach the endpoint, and a lane being replaced
       # by bin/fm-control.sh relaunch reads dead between its stop and its new
@@ -400,7 +455,7 @@ fm_capacity_count() {  # <group-or-empty> <project-lock> <project-dir> <first-st
         ! fm_project_capacity_lock_held "$state/.control-$id.lock" &&
         ! fm_project_capacity_lock_held "$(fm_meta_lock_path "$meta")" &&
         fm_backend_on_meta_socket "$meta" fm_project_capacity_lane_parked "$backend" "$target"; then
-        continue
+        [ "$kept" -eq 1 ] || continue
       fi
       label=$id
       [ "$state" = "$first" ] || label="$id in $(dirname "$state")"
