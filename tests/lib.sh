@@ -117,6 +117,16 @@ unset QUARTERDECK_SESSION QUARTERDECK_SESSION_LABEL \
   QUARTERDECK_WEB_HOST QUARTERDECK_WEB_ALLOWED_HOSTS QUARTERDECK_WEB_PROXY_BIND \
   QUARTERDECK_INBOX_HOME QUARTERDECK_INBOX_CMD
 
+# Clear inherited supervision-role and engine variables that a branch or
+# decision turn exports into child processes. Tests that exercise a specific
+# role or engine set them after sourcing this library.
+unset FM_SUPERVISION_ACTOR FM_SUPERVISION_ENGINE \
+  FM_LEASE_HOLDER_PID FM_DECISION_ROWS_FILE
+for _fm_test_sup_var in "${!FM_SUPERVISION_ENGINE_@}"; do
+  unset "$_fm_test_sup_var"
+done
+unset _fm_test_sup_var
+
 # Write the tracked default backlog configuration into a fixture home. Never copy
 # "$ROOT/.tasks.toml": an operator's primary checkout keeps a gitignored override
 # there (for example a beads backend at its live backlog), so a copy points the
