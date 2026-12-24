@@ -161,6 +161,7 @@ case "${1:-} ${2:-}" in
             [ "${FM_TEST_GH_FAIL:-0}" = 0 ] || exit 1
             [ -z "${FM_TEST_GH_STATE_STARTED:-}" ] || : > "$FM_TEST_GH_STATE_STARTED"
             [ "${FM_TEST_GH_SLEEP:-0}" = 0 ] || sleep "$FM_TEST_GH_SLEEP"
+            while [ -n "${FM_TEST_GH_RELEASE:-}" ] && [ ! -e "$FM_TEST_GH_RELEASE" ]; do sleep 0.02; done
             [ -n "${FM_TEST_JQ:-}" ] || exit 1
             rollup=${FM_TEST_GH_ROLLUP:-'[{"__typename":"CheckRun","name":"ci","status":"COMPLETED","conclusion":"SUCCESS"}]'}
             printf '%s' "{\"state\":\"${FM_TEST_GH_POLL_STATE:-${FM_TEST_GH_STATE:-OPEN}}\",\"headRefOid\":\"${FM_TEST_GH_HEAD:-0123456789abcdef0123456789abcdef01234567}\",\"statusCheckRollup\":$rollup}" \
@@ -5218,11 +5219,11 @@ test_teardown_cannot_race_authority_consumption() {
     || fail "teardown race: could not arm the merge poll"
   queue_merge "$dir" "$url"
   archive_away_record "$dir"
-  # The poll holds its lifecycle lock for the fake state read, so teardown must
-  # reach its lock check inside that hold; a loaded host takes about 0.65s, so
-  # the hold leaves headroom while the poll still fits the 3s check bound.
+  # The poll holds its lifecycle lock for the fake state read, which lasts until
+  # teardown has returned, so host load cannot end the hold early. The check
+  # bound only stops a teardown that waits on that lock instead of refusing.
   FM_TEST_GH_STATE_STARTED="$dir/poll-started" FM_TEST_GH_STATE=MERGED \
-    FM_TEST_GH_SLEEP=1.5 FM_TEST_CHECK_TIMEOUT=3 \
+    FM_TEST_GH_RELEASE="$dir/poll-release" FM_TEST_CHECK_TIMEOUT=30 \
     run_watcher_bounded "$dir/home" "$dir/fakebin" \
       > "$dir/watch.out" 2> "$dir/watch.err" &
   watcher_pid=$!
@@ -5242,6 +5243,7 @@ test_teardown_cannot_race_authority_consumption() {
     "$TEARDOWN" task-a --force > "$dir/teardown.out" 2> "$dir/teardown.err"
   rc=$?
   set -e
+  : > "$dir/poll-release"
   [ "$rc" -ne 0 ] || fail "teardown race: cleanup crossed the active poll transaction"
   [ -f "$state/task-a.merge-authority" ] \
     || fail "teardown race: refused cleanup removed persisted authority"
