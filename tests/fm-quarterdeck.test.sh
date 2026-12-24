@@ -166,6 +166,46 @@ test_page_without_topics_still_gets_every_question() {
   pass "a page without topics still gets every question"
 }
 
+test_only_a_created_row_is_marked() {
+  local home
+  home=$(page_home created-row)
+  export FAKE_QUARTERDECK_CAPS="made-row"
+  captain "$home" hold pick-a-berth --title "Pick a berth" --reason "Which berth?" --repo sample \
+    --option North --option South --recommend North >/dev/null \
+    || fail "hold that creates its row failed"
+  [ "$(jq -r '.[] | select(.key | contains(":pick-a-berth:")) | .madeRow' "$home/page.json")" = true ] \
+    || fail "a question that created its row was sent without the mark: $(cat "$home/page.log")"
+  tasks_in "$home" add paint-the-shed "Paint the shed" --kind captain --repo sample >/dev/null \
+    || fail "could not file a job"
+  captain "$home" hold paint-the-shed --reason "Which colour?" \
+    --option North --option South --recommend North >/dev/null || fail "hold on an existing row failed"
+  [ "$(jq -r '.[] | select(.key | contains(":paint-the-shed:")) | .madeRow' "$home/page.json")" = null ] \
+    || fail "a job that was already there was marked as made by its question"
+  # A repeat finds its own row there and still says what the first ask said.
+  captain "$home" hold pick-a-berth --reason "Which berth, north or south?" \
+    --option North --option South --recommend North >/dev/null || fail "repeated hold failed"
+  quarterdeck "$home" sync || fail "sync failed"
+  [ "$(jq '[.[] | select(.madeRow)] | length' "$home/page.json")" = 1 ] || fail "sync changed which rows are marked"
+  export FAKE_QUARTERDECK_CAPS=""
+  pass "only a hold that created its row sends the mark"
+}
+
+test_page_without_the_row_mark_still_gets_the_question() {
+  local home
+  home=$(page_home created-row-older)
+  export FAKE_QUARTERDECK_CAPS=""
+  captain "$home" hold pick-a-berth --title "Pick a berth" --reason "Which berth?" --repo sample \
+    --option North --option South --recommend North >/dev/null \
+    || fail "hold failed on an older page"
+  [ "$(jq 'length' "$home/page.json")" = 1 ] || fail "an older page did not get the question: $(cat "$home/page.log")"
+  assert_no_grep "--made-row" "$home/page.log" "an older page was sent the row mark"
+  export FAKE_QUARTERDECK_CAPS="made-row"
+  quarterdeck "$home" sync || fail "sync after the page upgrade failed"
+  [ "$(jq -r '.[0].madeRow' "$home/page.json")" = true ] || fail "the mark was not sent once the page offered it"
+  export FAKE_QUARTERDECK_CAPS=""
+  pass "an older page gets the question, and the mark once it offers it"
+}
+
 test_picture_paths_and_missing_documents_are_refused() {
   local home out named name
   home=$(page_home document-refusals)
@@ -637,6 +677,8 @@ test_documents_reach_the_page_and_stay
 test_questions_from_one_origin_share_a_topic
 test_unrelated_mark_follows_its_question
 test_page_without_topics_still_gets_every_question
+test_only_a_created_row_is_marked
+test_page_without_the_row_mark_still_gets_the_question
 test_picture_paths_and_missing_documents_are_refused
 test_same_named_pictures_get_distinct_names
 test_news_must_say_it_asks_nothing

@@ -2,7 +2,7 @@
 # fm-quarterdeck.sh - publish this home's captain calls to Quarterdeck.
 #
 # Usage:
-#   fm-quarterdeck.sh publish <task-id>
+#   fm-quarterdeck.sh publish <task-id> [created-row]
 #   fm-quarterdeck.sh settle <task-id> <occurrence> [--reason <reason>] [--by <by>] [--decision <decision>]
 #   fm-quarterdeck.sh note <task-id>
 #   fm-quarterdeck.sh fyi [--author <author>] <id> <title> < <body>
@@ -33,7 +33,11 @@
 #          card for that task (with its recorded resolution, or as superseded
 #          by the new card under the acting supervisor when an older kept card
 #          has no resolution). A task that is not an open captain call publishes
-#          nothing. bin/fm-captain-hold.sh calls this after `hold`.
+#          nothing. bin/fm-captain-hold.sh calls this after `hold`, with
+#          `created-row` only when that hold itself added the backlog row, so
+#          Quarterdeck knows the row is the question and not a job. The mark is
+#          kept in the item's record until a command that offers `--made-row`
+#          has it; without that flag the question is sent all the same.
 # settle   Retire every item this home published for <task-id> up to and
 #          including <occurrence>: an answered item not yet acknowledged is
 #          acknowledged first, then the item is resolved, passing `--reason`,
@@ -149,6 +153,7 @@ CAP_SNOOZE=0
 CAP_RAISED_AT=0
 CAP_DOCUMENT=0
 CAP_TOPIC=0
+CAP_MADE_ROW=0
 STANDARD_ACTIONS='backlog someday recheck'
 
 home_identity() {
@@ -195,6 +200,7 @@ probe_capabilities() {
   case "$help" in *'--raised-at'*) CAP_RAISED_AT=1 ;; esac
   case "$help" in *'--document'*) CAP_DOCUMENT=1 ;; esac
   case "$help" in *'--topic '*'--topic-title '*) CAP_TOPIC=1 ;; esac
+  case "$help" in *'--made-row'*) CAP_MADE_ROW=1 ;; esac
 }
 
 lock_items() { fm_quarterdeck_lock "$STATE" || die "another Quarterdeck update is still running"; }
@@ -378,6 +384,9 @@ publish_record() {  # <record-json>
       args+=(--topic-title "$heading")
     fi
   fi
+  if [ "$CAP_MADE_ROW" = 1 ] && [ "$(rec_get "$file" created_row)" = 1 ]; then
+    args+=(--made-row)
+  fi
   digest=$(printf '%s\n' "${args[@]}" "$body" | cksum | tr -d ' ')
   if [ "$(rec_get "$file" digest)" = "$digest" ] \
     && { [ "$PAGE_LISTED" = 0 ] || grep -Fxq -- "$key" <<<"$PAGE_KEYS"; }; then
@@ -532,7 +541,7 @@ note_result() {  # <record-json>
       end' <<<"$1"
 }
 
-publish_task() {  # <task-id> [note]
+publish_task() {  # <task-id> [note|created-row]
   local id=$1 records record key file result
   fm_quarterdeck_slug_valid "$id" || die "invalid task id: $id"
   home_identity
@@ -548,6 +557,10 @@ publish_task() {  # <task-id> [note]
     file=$(rec_path "$key")
     [ -z "$result" ] || rec_set "$file" result "$result" \
       || { unlock_items; die "cannot record the re-check result for $id"; }
+  elif [ "${2:-}" = created-row ]; then
+    # Never worth losing the question over: without the mark the row stays a task.
+    key=$(fm_quarterdeck_key "$HOME_ID" "$id" "$(fm_quarterdeck_call_generation "$STATE" "$record")")
+    { file=$(rec_path "$key") && rec_set "$file" created_row 1; } || true
   fi
   list_page_keys
   publish_record "$record" || { unlock_items; die "Quarterdeck did not accept $id"; }
@@ -980,7 +993,10 @@ case "$COMMAND" in
   news) cmd_news "$@" ;;
   result) cmd_result "$@" ;;
   siblings) [ "$#" -eq 1 ] || usage; cmd_siblings "$1" ;;
-  publish) [ "$#" -eq 1 ] || usage; publish_task "$1" ;;
+  publish)
+    case "$#:${2:-}" in 1:|2:created-row) ;; *) usage ;; esac
+    publish_task "$@"
+    ;;
   note) [ "$#" -eq 1 ] || usage; publish_task "$1" note ;;
   settle) cmd_settle "$@" ;;
   sync) [ "$#" -eq 0 ] || usage; cmd_sync ;;

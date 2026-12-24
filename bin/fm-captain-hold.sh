@@ -1999,6 +1999,7 @@ command_hold() {
   local existing_stored_reason='' existing_reason='' existing_until='' prior_occ='' replaced_text='' kept_origin=''
   local needs='' new_question=0 options_given=0 options_json='' consequences_json='' option recorded recommend=''
   local documents_json='' kept_documents='' document pictures='' all_text='' separate=0 topic='' check=0 header replaced=''
+  local -a row_mark=()
   local -a options=() documents=() asked=("$@")
   [ "$#" -ge 1 ] || { usage >&2; exit 2; }
   shift
@@ -2159,6 +2160,7 @@ $(local_pictures "$(sed -n 's/^Recommendation: //p' <<<"$header")")"
       BD_DUE_REQUIRED=false tasks_axi add "$id" "$title" --kind captain --repo "$repo" >/dev/null \
         || fail "could not create task $id"
     fi
+    row_mark=(created-row)
     # The question shares its origin's epic in the Plan when that is known. Best
     # effort: a question is never refused or lost for want of an epic.
     if [ -n "$origin" ]; then
@@ -2268,7 +2270,7 @@ $(local_pictures "$(sed -n 's/^Recommendation: //p' <<<"$header")")"
   fi
   write_hold_shape "$id" "$(show_field "$show" body)" "$needs" "$options_given" "$options_json" \
     "$consequences_json" "$preserve_hold_set" "$recommend" "$documents_json" "$topic" || exit $?
-  quarterdeck_page publish "$id"
+  quarterdeck_page publish "$id" "${row_mark[@]+"${row_mark[@]}"}"
   printf '%s\n' "$id"
 }
 
