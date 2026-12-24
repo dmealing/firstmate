@@ -947,11 +947,20 @@ fm_backlog_dispatch_rollback() {
   return 0
 }
 
+# A landed close also hands the worker's check answers to the Plan
+# (bin/fm-plan-checks-lib.sh), which never fails the close. Discarded work proves
+# nothing, so a caller discarding it sets FM_BACKLOG_CLOSE_DISCARDED=1.
 fm_backlog_close_transition() {
   local meta=$1 marker=$2 data=$3 id=$4 state=$5
   shift 5
   [ -z "$meta" ] || fm_backlog_record_remove "$meta" "task record" "$state" || return 1
   fm_backlog_done "$data" "$id" "$@" || return 1
+  # Before the marker goes, so an interrupted hand-over is replayed with it.
+  if [ "${FM_BACKLOG_CLOSE_DISCARDED:-0}" != 1 ] && [ "$*" != "--note discarded" ]; then
+    # shellcheck source=bin/fm-plan-checks-lib.sh disable=SC1091
+    . "$(dirname "${BASH_SOURCE[0]}")/fm-plan-checks-lib.sh"
+    fm_plan_checks_finish "$data" "$state" "$id" "$@"
+  fi
   fm_backlog_record_remove "$marker" "pending-close record" "$state"
 }
 

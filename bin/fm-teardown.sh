@@ -476,7 +476,9 @@ for _teardown_source in \
   fm-wake-lib.sh \
   fm-path-lib.sh \
   fm-lease-lib.sh \
-  fm-local-run-log-lib.sh
+  fm-local-run-log-lib.sh \
+  fm-plan-parent-lib.sh \
+  fm-plan-checks-lib.sh
 do
   teardown_require_source "$SCRIPT_DIR/$_teardown_source"
 done
@@ -5828,6 +5830,10 @@ fi
 # ordering, the row returns to Queued with its deliverable recorded.
 if [ "$BACKLOG_CLOSED" = 1 ]; then
   BACKLOG_CLOSE_MARKER=$(fm_backlog_close_marker_path "$STATE" "$ID") || exit 1
+  if [ "$FORCE" = "--force" ] && [ "$PR_MERGE_VERIFIED" != 1 ]; then
+    # shellcheck disable=SC2034 # Read by fm_backlog_close_transition.
+    FM_BACKLOG_CLOSE_DISCARDED=1
+  fi
   if [ "$BACKLOG_TRANSITION" = park ]; then
     if ! fm_backlog_atomic_transition park "$STATE/$ID.meta" "$BACKLOG_CLOSE_MARKER" \
         "$DATA" "$ID" "$STATE" "$KEEP_BRANCH_NAME" "$KEEP_BRANCH_STORED_REASON" \

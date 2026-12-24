@@ -433,6 +433,8 @@ CONFIG="${FM_CONFIG_OVERRIDE:-$FM_HOME/config}"
 . "$SCRIPT_DIR/fm-afk-contract.sh"
 # shellcheck source=bin/fm-plan-parent-lib.sh disable=SC1091
 . "$SCRIPT_DIR/fm-plan-parent-lib.sh"
+# shellcheck source=bin/fm-plan-checks-lib.sh disable=SC1091
+. "$SCRIPT_DIR/fm-plan-checks-lib.sh"
 
 PARENT_HOLD_PUBLISHED=0
 publish_parent_hold() {  # <task-id> <occurrence> <verb> <note> [until-date] [settle-reason] [settle-by] [settle-decision]
@@ -2442,7 +2444,8 @@ close_answered() {  # <task-id> <release-0-or-1>
     tasks_axi unhold "$1" >/dev/null
   else
     apply_pending_retained_artifact "$1" || return 1
-    tasks_axi "done" "$1" "${RETAINED_CLOSE_ARGS[@]+"${RETAINED_CLOSE_ARGS[@]}"}" >/dev/null
+    tasks_axi "done" "$1" "${RETAINED_CLOSE_ARGS[@]+"${RETAINED_CLOSE_ARGS[@]}"}" >/dev/null || return
+    fm_plan_checks_finish "$DATA" "$STATE" "$1" "${RETAINED_CLOSE_ARGS[@]+"${RETAINED_CLOSE_ARGS[@]}"}"
   fi
 }
 

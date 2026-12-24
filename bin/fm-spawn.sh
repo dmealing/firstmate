@@ -288,6 +288,8 @@
 #   does not list, an item another home holds, or a failed call) starts the
 #   task as before and records the skip. A relaunch never asks and is never
 #   blocked; a secondmate is not a Plan item and never asks.
+#   Plan checks: every ship or scout launch, a relaunch included, lists the
+#   item's open Plan checks in the launch brief (bin/fm-plan-checks-lib.sh).
 #   With no harness arg, a crewmate/scout spawn resolves the CREW harness only when
 #   config/crew-dispatch.json is absent. When that file exists, crewmate/scout
 #   spawns require an explicit harness so firstmate cannot silently skip dispatch
@@ -971,6 +973,8 @@ FM_HOME="${FM_HOME:-${FM_ROOT_OVERRIDE:-$FM_ROOT}}"
 . "$SCRIPT_DIR/fm-backlog-transition-lib.sh"
 # shellcheck source=bin/fm-plan-start-lib.sh
 . "$SCRIPT_DIR/fm-plan-start-lib.sh"
+# shellcheck source=bin/fm-plan-checks-lib.sh
+. "$SCRIPT_DIR/fm-plan-checks-lib.sh"
 # shellcheck source=bin/fm-watch-doorbell.sh
 . "$SCRIPT_DIR/fm-watch-doorbell.sh"
 
@@ -5151,6 +5155,8 @@ if [ "$KIND" = ship ] || [ "$KIND" = scout ]; then
           fi
         fi
       fi &&
+      # Before the intent overlay, whose captain's words run to the end.
+      fm_plan_checks_section "$DATA" "$ID" &&
       if [ "$KIND" = ship ] && [ "$MODE" = no-mistakes ]; then
         fm_brief_intent_overlay "$CAPTAIN_INTENT"
       fi

@@ -1,0 +1,184 @@
+# shellcheck shell=bash
+# fm-plan-checks-lib.sh - carry a task's numbered Plan checks to its worker and
+# the worker's answers back to the Plan.
+#
+# LAUNCH. bin/fm-spawn.sh calls fm_plan_checks_section while it renders the
+# launch brief of every ship or scout, relaunches included, so the numbers come
+# from the Plan as it stands at that launch.
+#
+# ANSWERS. The worker writes <data-dir>/<id>/checks.tsv, one line per check it
+# saw decided: the check's number, `met` or `not-met`, and one line of proof or
+# reason, separated by tabs. The last line for a number wins. A line with
+# another shape, or with no proof or reason, answers nothing.
+#
+# FINISH. Every path that finishes a task calls fm_plan_checks_finish once the
+# backlog row is closed: the close transition in
+# bin/fm-backlog-transition-lib.sh (cleanup of ships and scouts, and its replay
+# at session start), `done` in bin/fm-tasks-axi.sh, and an answered or
+# superseded row in bin/fm-captain-hold.sh. It makes one
+# `work-axi stage <id> accepted|live --evidence ... [--met "<n>=<proof>"]...
+# [--not-met "<n>=<reason>"]...` call. The stage is `accepted`, or `live` for an
+# item already there, so a finish never moves an item backwards. An open check
+# the worker did not answer is named --not-met with that as its reason: the Plan
+# refuses the whole call while an open check is unnamed, which would lose the
+# proof given for the others. It stays open either way.
+#
+# NOTICE. When a check is still open afterwards, or the Plan could not be read
+# or written, the reason goes to stderr and one durable `check` wake is queued
+# per task. <state-dir>/plan-checks-notices holds one line per task already told
+# about; cleanup leaves it alone, so neither a retry nor removal of the task
+# record repeats the notice.
+#
+# NEVER BLOCKS. Both functions return 0 whatever the Plan does. A home outside
+# the Plan (bin/fm-plan-parent-lib.sh owns that test, a missing work-axi
+# included), an item the Plan does not hold as this home's open task, and a task
+# with no open check get nothing: no section, no write, no message. A work-axi
+# whose `stage --help` lacks the two options is never asked to take them; the
+# finish stays as it was before this library and says so once per home.
+#
+# set -u / set -e safe.
+
+# How long one Plan call may take before it counts as failed.
+FM_PLAN_CHECKS_TIMEOUT=30
+
+_FM_PLAN_CHECKS_DIR=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
+# shellcheck source=bin/fm-timeout-lib.sh disable=SC1091
+. "$_FM_PLAN_CHECKS_DIR/fm-timeout-lib.sh"
+# shellcheck source=bin/fm-plan-parent-lib.sh disable=SC1091
+. "$_FM_PLAN_CHECKS_DIR/fm-plan-parent-lib.sh"
+
+# Read this home's open Plan task <id> into FM_PLAN_CHECKS_ITEM. Returns 1 when
+# there is none, and 2 when the Plan could not be read.
+fm_plan_checks_read() {  # <data-dir> <id>
+  local label home
+  FM_PLAN_CHECKS_ITEM=
+  home=$(dirname "$1")
+  label=$(fm_plan_home_label "$home" "$1") || return 1
+  if ! FM_PLAN_CHECKS_ITEM=$(fm_run_timed "$FM_PLAN_CHECKS_TIMEOUT" work-axi show "$2" --json 2>&1); then
+    case "$FM_PLAN_CHECKS_ITEM" in *'unknown work item'*) return 1 ;; esac
+    return 2
+  fi
+  jq -e '.item | type == "object"' >/dev/null 2>&1 <<<"$FM_PLAN_CHECKS_ITEM" || return 2
+  jq -e --arg label "$label" \
+    '.home.name == $label and .item.level == "task" and .item.closed_as == null' \
+    >/dev/null 2>&1 <<<"$FM_PLAN_CHECKS_ITEM" || return 1
+}
+
+# Print the open checks of FM_PLAN_CHECKS_ITEM, one "<n>. <text>" per line.
+fm_plan_checks_open() {
+  jq -r '.criteria[]? | select(.met_at == null)
+    | "\(.position). \(.text | gsub("\\s+"; " "))"' <<<"$FM_PLAN_CHECKS_ITEM" 2>/dev/null
+}
+
+# Print the launch-brief section for task <id>, or nothing.
+fm_plan_checks_section() {  # <data-dir> <id>
+  local open
+  fm_plan_checks_read "$1" "$2" || return 0
+  open=$(fm_plan_checks_open) || return 0
+  [ -n "$open" ] || return 0
+  cat <<SECTION
+
+# Checks to prove
+The Plan counts this task as finished only when each of these checks is met.
+The numbers are the Plan's own.
+
+$open
+
+Before you report the work finished, write your answers to \`$1/$2/checks.tsv\`, one line per check, with a tab between the three parts:
+the check's number, \`met\` or \`not-met\`, and one line of proof (what you ran or saw) or the reason it is not met.
+Mark a check \`met\` only when you saw it hold yourself.
+Leave out a check that can only be seen once the work is live; it stays open.
+A later line for the same number replaces an earlier one.
+SECTION
+}
+
+# Tell firstmate once per <subject> (a task id, or the tool itself).
+fm_plan_checks_notice() {  # <state-dir> <subject> <message>
+  local state=$1 subject=$2 message=$3
+  # A subshell keeps the wake library's globals out of the caller.
+  (
+    FM_STATE_OVERRIDE=$state
+    # shellcheck source=bin/fm-wake-lib.sh disable=SC1091
+    declare -F fm_wake_append >/dev/null || . "$_FM_PLAN_CHECKS_DIR/fm-wake-lib.sh"
+    told="$state/plan-checks-notices"
+    [ ! -L "$told" ] || exit 1
+    fm_lock_acquire_wait "$told.lock" || exit 1
+    status=0
+    if ! grep -Fxq -- "$subject" "$told" 2>/dev/null; then
+      { fm_wake_append check "plan-checks-$subject" "check: plan-checks $subject: $message" \
+        && printf '%s\n' "$subject" >> "$told"; } || status=1
+    fi
+    fm_lock_release "$told.lock"
+    exit "$status"
+  ) || printf 'warning: the Plan checks notice for %s could not be recorded\n' "$subject" >&2
+  return 0
+}
+
+# Pass the worker's answers for the finished task <id> to the Plan. The flags
+# are the ones its backlog row was closed with and supply the evidence.
+fm_plan_checks_finish() {  # <data-dir> <state-dir> <id> [--pr <url>|--report <path>|--note <text>]...
+  local data=$1 state=$2 id=$3 read_rc=0 help open stage evidence='' number answer text line out reason=''
+  local -a args=()
+  shift 3
+  fm_plan_checks_read "$data" "$id" || read_rc=$?
+  [ "$read_rc" -ne 1 ] || return 0
+  if [ "$read_rc" -ne 0 ]; then
+    reason="the Plan could not be read, so the worker's answers were not passed on"
+  else
+    open=$(fm_plan_checks_open) || open=
+    [ -n "$open" ] || return 0
+    help=$(fm_run_timed "$FM_PLAN_CHECKS_TIMEOUT" work-axi stage --help 2>&1) || help=
+    if [[ "$help" != *--met* ]] || [[ "$help" != *--not-met* ]]; then
+      fm_plan_checks_notice "$state" work-axi \
+        "this work-axi cannot take a worker's answers (stage has no --met and --not-met), so finished tasks keep their checks open until it is updated"
+      return 0
+    fi
+    while [ "$#" -gt 0 ]; do
+      case "$1" in
+        --pr|--report|--note) [ -n "$evidence" ] || evidence=${2:-}; [ "$#" -lt 2 ] || shift ;;
+        --pr=*|--report=*|--note=*) [ -n "$evidence" ] || evidence=${1#*=} ;;
+      esac
+      shift
+    done
+    if [ -z "$evidence" ]; then
+      evidence="backlog item closed"
+      [ ! -f "$data/$id/report.md" ] || evidence="data/$id/report.md"
+    fi
+    stage=$(jq -r 'if .item.stage == "live" then "live" else "accepted" end' <<<"$FM_PLAN_CHECKS_ITEM")
+    while IFS= read -r line; do
+      number=${line%%.*}
+      answer=
+      [ ! -f "$data/$id/checks.tsv" ] || answer=$(awk -F '\t' -v n="$number" '
+        { sub(/\r$/, "") }
+        $1 == n && ($2 == "met" || $2 == "not-met") {
+          text = $0
+          sub(/^[^\t]*\t[^\t]*\t?/, "", text)
+          gsub(/[[:space:]]+/, " ", text)
+          gsub(/^ | $/, "", text)
+          if (text != "") found = $2 "\t" text
+        }
+        END { if (found != "") print found }' "$data/$id/checks.tsv") || answer=
+      text=${answer#*$'\t'}
+      case "$answer" in
+        met$'\t'*) args+=(--met "$number=$text") ;;
+        not-met$'\t'*) args+=(--not-met "$number=$text") ;;
+        *) args+=(--not-met "$number=the worker gave no answer for this check") ;;
+      esac
+    done <<<"$open"
+    out=$(fm_run_timed "$FM_PLAN_CHECKS_TIMEOUT" work-axi stage "$id" "$stage" \
+      --evidence "$evidence" "${args[@]}" 2>&1) \
+      || reason="the Plan refused the finish ($(printf '%s\n' "$out" | sed -n '/[^[:space:]]/{p;q;}' | cut -c1-200))"
+    # The Plan's own record says what is still open; without it, what was open
+    # before the call is.
+    if fm_plan_checks_read "$data" "$id"; then
+      open=$(fm_plan_checks_open) || open=
+    elif [ -z "$reason" ]; then
+      return 0
+    fi
+    [ -n "$open" ] || return 0
+    reason="${reason:+$reason; }still open in the Plan: $(printf '%s\n' "$open" | cut -c1-200 | awk '{ printf "%s%s", sep, $0; sep = "; " }')"
+  fi
+  reason="$reason. Correct data/$id/checks.tsv and run bin/fm-tasks-axi.sh done $id again, or mark the check in the Plan"
+  printf 'plan-checks: %s: %s\n' "$id" "$reason" >&2
+  fm_plan_checks_notice "$state" "$id" "$reason"
+}
