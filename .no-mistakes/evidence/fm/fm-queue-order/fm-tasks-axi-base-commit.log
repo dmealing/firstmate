@@ -1,0 +1,4 @@
+{"error":"nothing records that the captain asked for t4, so it is an idea and waits in the Next wave card. It still needs --benefit \"<one sentence on what the captain gets>\"; --source \"<link, report or task they can check>\"; --size small|medium|large; where it would go: --parent <epic>, or --new-epic \"<name>\" --initiative <key>","help":"If it was asked for, pass --asked \"<the captain's words, or the card or note id>\". List epics with `work-axi list --level epic --home t` and initiatives with `work-axi list --level initiative --home t`"}
+fm-tasks-axi: the row is added, but the Plan was not written. Finish with:
+  work-axi add task t4 --name odd\ one --home t --by firstmate --unsorted no\ area\ fits
+not ok - --unsorted failed

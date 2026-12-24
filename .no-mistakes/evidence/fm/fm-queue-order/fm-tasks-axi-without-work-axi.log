@@ -1,0 +1,18 @@
+ok - skip: add parent rule needs work-axi and jq
+ok - bootstrap reports a regular code-root backlog and stays silent for a link into the home or no copy
+ok - bootstrap reports a code-root backlog linked elsewhere and a forked archive
+ok - bootstrap stays silent when the code root is the home
+ok - bare tasks-axi replaced the code-root link and bootstrap reported the fork
+ok - fm-tasks-axi.sh writes, holds, archives, and reads relative body files through to the home from the code root
+ok - lifecycle transitions and --file writes from the code root leave the code root's data/ empty
+ok - fm-tasks-axi.sh pins the home's backlog over an ambient TASKS_AXI_FILE and serves the dashboard
+ok - fm-tasks-axi.sh refuses caller --file, a symlinked home backlog, and an unresolvable home
+ok - fm-tasks-axi.sh refuses add --start while plain add and start <id> pass through
+ok - fm-tasks-axi.sh refuses unhold, done, rm, and kind-changing holds on open captain holds while leaving pause holds unaffected
+ok - fm-tasks-axi.sh keeps the single-home layout addressing its own code-root backlog
+ok - fm-tasks-axi.sh ready lists do-it-now, then next, then normal work, keeping backlog order within a priority
+awk: injected failure
+ok - fm-tasks-axi.sh ready keeps tasks-axi's listing when the reorder fails, and reorders under a strict POSIX awk
+ok - fm-tasks-axi.sh ready and ready --include-held honour data/queue-order first, drop closed/vanished ids, and fall back to priority order
+ok - fm-session-start.sh lists both ready and held backlog groups in explicit queue order
+ok - fm-tasks-axi.sh warns once on a title over 70 characters, stays silent at 70, and still writes both
