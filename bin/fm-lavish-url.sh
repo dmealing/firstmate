@@ -7,7 +7,7 @@
 #   fm-lavish-url.sh path <url>
 #   fm-lavish-url.sh resolve <url>
 #   fm-lavish-url.sh owns <source-id>
-#   fm-lavish-url.sh route <source-id> <sequence> [--file [<placement>]]
+#   fm-lavish-url.sh route <source-id> <sequence> [--file [<placement>] [--asked "<words>"]]
 #
 # snapshot  Render <url> (http or https, public or local, no credentials) in a
 #           dedicated chrome-devtools-axi browser session, take its rendered
@@ -53,7 +53,9 @@
 #           <placement> is --epic <key>, --new-epic "<name>" --initiative <key>,
 #           or --unsorted "<why>", and reaches `bin/fm-tasks-axi.sh add`, whose
 #           header owns the rule. In a home the Plan copies, a first filing
-#           needs exactly one of them.
+#           needs exactly one of them. --asked "<the captain's words>" is passed
+#           on only when the caller gives it; that header says when a placement
+#           needs it.
 #           Filing queues work only: it never dispatches, holds, or answers
 #           anything, and the feedback text is quoted evidence, not authority.
 #
@@ -392,7 +394,7 @@ not_filed() { printf 'not-filed: %s\n' "$1"; exit 3; }
 
 cmd_route() {
   local sid='' seq='' file=0 snap meta url result routed project lifecycle presentation
-  local claim filed title body task out items err errors label place=()
+  local claim filed title body task out items err errors label place=() asked=()
   while [ "$#" -gt 0 ]; do
     case "$1" in
       --file) file=1; shift ;;
@@ -402,6 +404,12 @@ cmd_route() {
         shift 2
         ;;
       --epic=*|--new-epic=*|--initiative=*|--unsorted=*) place+=("$1"); shift ;;
+      --asked)
+        [ "$#" -gt 1 ] || usage
+        asked=("$1" "$2")
+        shift 2
+        ;;
+      --asked=*) asked=("$1"); shift ;;
       --*) usage ;;
       *)
         if [ -z "$sid" ]; then sid=$1
@@ -474,7 +482,7 @@ PY
   # A nonzero exit with a task id means the row is filed and only its Plan write
   # failed; keep the row and pass the finishing command on.
   out=$("$SCRIPT_DIR/fm-tasks-axi.sh" add "$title" --mint --kind ship --repo "$project" \
-    --queue --body-file "$body" --json ${place[@]+"${place[@]}"} 2>"$err") || true
+    --queue --body-file "$body" --json ${place[@]+"${place[@]}"} ${asked[@]+"${asked[@]}"} 2>"$err") || true
   task=$(printf '%s\n' "$out" | jq -r '.task.id // empty' 2>/dev/null)
   errors=$(cat "$err")
   rm -f -- "$body" "$err"
