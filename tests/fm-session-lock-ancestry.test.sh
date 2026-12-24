@@ -1085,11 +1085,17 @@ make_primary_home() {  # <dir>
 #!/usr/bin/env bash
 if [ "${FM_FIXTURE_ORPHAN_HERE:-0}" = 1 ]; then
   orig_ppid=$PPID
+  printf '%s\n' "$orig_ppid" > "$FM_FIXTURE_ORPHAN_READY.tmp"
+  mv "$FM_FIXTURE_ORPHAN_READY.tmp" "$FM_FIXTURE_ORPHAN_READY"
   i=0
-  while [ "$i" -lt 200 ] && [ "$(ps -o ppid= -p $$ 2>/dev/null | tr -d ' ')" = "$orig_ppid" ]; do
+  cur_ppid=''
+  while [ "$i" -lt 200 ]; do
+    cur_ppid=$(ps -o ppid= -p $$ 2>/dev/null | tr -d '[:space:]')
+    [ -n "$cur_ppid" ] && [ "$cur_ppid" != "$orig_ppid" ] && break
     sleep 0.05
     i=$((i + 1))
   done
+  [ -n "$cur_ppid" ] && [ "$cur_ppid" != "$orig_ppid" ] || exit 1
 fi
 printf '%s\n' "$$" > "$FM_HOME/state/session-pid"
 printf '%s\n' "$$" > "$FM_HOME/state/.lock"
@@ -1099,11 +1105,17 @@ SH
   cat > "$dir/daemon.sh" <<'SH'
 #!/usr/bin/env bash
 orig_ppid=$PPID
+printf '%s\n' "$orig_ppid" > "$FM_FIXTURE_ORPHAN_READY.tmp"
+mv "$FM_FIXTURE_ORPHAN_READY.tmp" "$FM_FIXTURE_ORPHAN_READY"
 i=0
-while [ "$i" -lt 200 ] && [ "$(ps -o ppid= -p $$ 2>/dev/null | tr -d ' ')" = "$orig_ppid" ]; do
+cur_ppid=''
+while [ "$i" -lt 200 ]; do
+  cur_ppid=$(ps -o ppid= -p $$ 2>/dev/null | tr -d '[:space:]')
+  [ -n "$cur_ppid" ] && [ "$cur_ppid" != "$orig_ppid" ] && break
   sleep 0.05
   i=$((i + 1))
 done
+[ -n "$cur_ppid" ] && [ "$cur_ppid" != "$orig_ppid" ] || exit 1
 printf '%s\n' "$$" > "$FM_HOME/state/daemon-pid"
 "$FM_SESSION_BIN" "$FM_HOME/session.sh"
 exit 0
@@ -1111,20 +1123,47 @@ SH
   chmod +x "$dir/session.sh" "$dir/daemon.sh"
 }
 
+# Start <bin> <script> in a detached launcher shell that stays alive until the
+# child records its original parent pid in <ready-file>, then exits so the tree
+# is reparented to its reaper before doing fixture work. Without that handoff
+# the launcher can exit before the child initializes $PPID, leaving the child
+# waiting for its reaper pid to change.
+launch_orphaned_fixture() {  # <ready-file> <bin> <script> [VAR=VAL ...]
+  local ready=$1 bin=$2 script=$3
+  local -a env_args=()
+  shift 3
+  if [ "$#" -gt 0 ]; then
+    env_args=("$@")
+  fi
+  rm -f "$ready" "$ready.tmp"
+  env -u CLAUDE_CODE_SESSION_ID -u CLAUDE_PID \
+    FM_FIXTURE_ORPHAN_READY="$ready" \
+    ${env_args[@]+"${env_args[@]}"} \
+    bash -c '
+      "$0" "$1" &
+      i=0
+      while [ "$i" -lt 400 ] && [ ! -s "$FM_FIXTURE_ORPHAN_READY" ]; do
+        sleep 0.05
+        i=$((i + 1))
+      done
+      [ -s "$FM_FIXTURE_ORPHAN_READY" ] || exit 1
+      [ "$(tr -d "[:space:]" < "$FM_FIXTURE_ORPHAN_READY")" = "$$" ] || exit 2
+    ' "$bin" "$script" \
+    || fail "the fixture child never recorded its launcher parent before handoff"
+}
+
 # Start the fixture tree detached from this suite's own process tree: the
-# launcher exits immediately, so the tree is reparented to its reaper and the
-# ancestry walk terminates inside the fixture. Returns once the hook has recorded
-# its exit code.
+# launcher exits once the child has recorded it, so the tree is reparented to
+# its reaper and the ancestry walk terminates inside the fixture. Returns once
+# the hook has recorded its exit code.
 run_fixture_tree() {  # <dir> <session-bin> [<daemon-bin>]
   local dir=$1 session_bin=$2 daemon_bin=${3:-} i
   if [ -n "$daemon_bin" ]; then
-    env -u CLAUDE_CODE_SESSION_ID -u CLAUDE_PID \
-      FM_HOME="$dir" FM_SESSION_BIN="$session_bin" FM_FIXTURE_ORPHAN_HERE=0 \
-      bash -c '"$0" "$1" &' "$daemon_bin" "$dir/daemon.sh"
+    launch_orphaned_fixture "$dir/state/orphan-ready" "$daemon_bin" "$dir/daemon.sh" \
+      FM_HOME="$dir" FM_SESSION_BIN="$session_bin" FM_FIXTURE_ORPHAN_HERE=0
   else
-    env -u CLAUDE_CODE_SESSION_ID -u CLAUDE_PID \
-      FM_HOME="$dir" FM_FIXTURE_ORPHAN_HERE=1 \
-      bash -c '"$0" "$1" &' "$session_bin" "$dir/session.sh"
+    launch_orphaned_fixture "$dir/state/orphan-ready" "$session_bin" "$dir/session.sh" \
+      FM_HOME="$dir" FM_FIXTURE_ORPHAN_HERE=1
   fi
   i=0
   while [ "$i" -lt 400 ] && [ ! -s "$dir/state/hook.rc" ]; do
@@ -1224,11 +1263,17 @@ make_background_session_home() {  # <dir>
   cat > "$dir/frontend.sh" <<'SH'
 #!/usr/bin/env bash
 orig_ppid=$PPID
+printf '%s\n' "$orig_ppid" > "$FM_FIXTURE_ORPHAN_READY.tmp"
+mv "$FM_FIXTURE_ORPHAN_READY.tmp" "$FM_FIXTURE_ORPHAN_READY"
 i=0
-while [ "$i" -lt 200 ] && [ "$(ps -o ppid= -p $$ 2>/dev/null | tr -d ' ')" = "$orig_ppid" ]; do
+cur_ppid=''
+while [ "$i" -lt 200 ]; do
+  cur_ppid=$(ps -o ppid= -p $$ 2>/dev/null | tr -d '[:space:]')
+  [ -n "$cur_ppid" ] && [ "$cur_ppid" != "$orig_ppid" ] && break
   sleep 0.05
   i=$((i + 1))
 done
+[ -n "$cur_ppid" ] && [ "$cur_ppid" != "$orig_ppid" ] || exit 1
 printf '%s\n' "$$" > "$FM_HOME/state/frontend-pid"
 CLAUDE_CODE_SESSION_ID=S1 CLAUDE_PID=$$ "$FM_HOME/bin/fm-lock.sh" > "$FM_HOME/state/frontend-lock.out" 2>&1
 printf '%s\n' "$?" > "$FM_HOME/state/frontend-lock.rc"
@@ -1362,10 +1407,9 @@ test_e2e_background_session_keeps_its_lock_across_a_recycled_chain() {
   local dir frontend daemon ptyhost spare i
   dir="$TMP_ROOT/e2e-background-session"
   make_background_session_home "$dir"
-  env -u CLAUDE_CODE_SESSION_ID -u CLAUDE_PID \
+  launch_orphaned_fixture "$dir/state/orphan-ready" "$NAMED_CLAUDE" "$dir/frontend.sh" \
     FM_HOME="$dir" FM_FIXTURE_CLAUDE="$NAMED_CLAUDE" FM_POLL=1 FM_HEARTBEAT=999999 \
-    FM_CLAUDE_AUTOARM_SYNC_WAIT_MS=0 \
-    bash -c '"$0" "$1" &' "$NAMED_CLAUDE" "$dir/frontend.sh"
+    FM_CLAUDE_AUTOARM_SYNC_WAIT_MS=0
   wait_for_file "$dir/state/frontend-lock.rc" "the front-end's lock result"
   wait_for_file "$dir/state/spare-pid" "the bg-spare"
   frontend=$(tr -d '[:space:]' < "$dir/state/frontend-pid")
