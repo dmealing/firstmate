@@ -27,6 +27,8 @@ REPLACEMENT_OWNER_PID=
 STALL_WORKER_PID=
 STALL_REPLACEMENT_PID=
 STALL_JOB_GROUP=
+RECLAIM_FIRST_PID=
+RECLAIM_SECOND_PID=
 QUIET_WORKER_PID=
 SCAN_LANE_PID=
 mkdir -p "$REMOTE_ROOT/bin" "$REMOTE_HOME" "$ACCOUNT_HOME" "$RUNTIME_BIN"
@@ -44,7 +46,7 @@ cleanup_remote_job_fixture() {
   [ -z "$QUIET_WORKER_PID" ] || kill -KILL "$QUIET_WORKER_PID" 2>/dev/null || true
   [ -z "$SCAN_LANE_PID" ] || kill -KILL "$SCAN_LANE_PID" 2>/dev/null || true
   local stall_pid
-  for stall_pid in "$STALL_WORKER_PID" "$STALL_REPLACEMENT_PID"; do
+  for stall_pid in "$STALL_WORKER_PID" "$STALL_REPLACEMENT_PID" "$RECLAIM_FIRST_PID" "$RECLAIM_SECOND_PID"; do
     [ -n "$stall_pid" ] || continue
     kill -KILL "$stall_pid" 2>/dev/null || true
     wait "$stall_pid" 2>/dev/null || true
@@ -481,6 +483,85 @@ kill "$OTHER_PID" 2>/dev/null || true
 wait "$OTHER_PID" 2>/dev/null || true
 OTHER_PID=
 pass "stale ownership is reclaimed without signaling a reused pid"
+
+# Two workers reclaim one stale lock. The first is held as it removes the lock
+# it judged stale; the second is held just before publishing worker.pid. Unless
+# reclaiming is exclusive, the first removes the second's new lock and the second
+# then overwrites worker.pid, so no start can ever report ready again.
+RECLAIM="$TMP_ROOT/reclaim"
+mkdir -p "$RECLAIM/first-bin" "$RECLAIM/second-bin" "$RECLAIM/state/worker.lock"
+chmod 700 "$RECLAIM/state" "$RECLAIM/state/worker.lock"
+touch -t 200001010000 "$RECLAIM/state/worker.lock"
+cat > "$RECLAIM/first-bin/rm" <<'SH'
+#!/bin/bash
+case "$*" in
+  */worker.lock/pid*)
+    : > "$FM_RECLAIM/first-held"
+    for _ in $(seq 1 600); do [ -e "$FM_RECLAIM/first-go" ] && break; /bin/sleep 0.1; done
+    ;;
+esac
+exec /bin/rm "$@"
+SH
+cat > "$RECLAIM/second-bin/mktemp" <<'SH'
+#!/bin/bash
+case "$*" in
+  */state/.pid.XXXXXX)
+    : > "$FM_RECLAIM/second-held"
+    for _ in $(seq 1 600); do [ -e "$FM_RECLAIM/second-go" ] && break; /bin/sleep 0.1; done
+    ;;
+esac
+exec "$FM_REAL_MKTEMP" "$@"
+SH
+chmod +x "$RECLAIM/first-bin/rm" "$RECLAIM/second-bin/mktemp"
+start_reclaimer() { # <name>; sets RECLAIMER_PID
+  # shellcheck disable=SC2031 # The shim directory extends this shell's own PATH.
+  HOME="$ACCOUNT_HOME" FM_ROOT_OVERRIDE="$REMOTE_ROOT" FM_REMOTE_JOB_STATE_ROOT="$RECLAIM/state" \
+    FM_RECLAIM="$RECLAIM" FM_REAL_MKTEMP="$(command -v mktemp)" PATH="$RECLAIM/$1-bin:$PATH" \
+    "$BASH" "$REMOTE_ROOT/bin/fm-remote-job-worker.sh" --serve > "$RECLAIM/$1.log" 2>&1 &
+  RECLAIMER_PID=$!
+}
+start_reclaimer first
+RECLAIM_FIRST_PID=$RECLAIMER_PID
+for _ in $(seq 1 600); do [ -e "$RECLAIM/first-held" ] && break; sleep 0.1; done
+[ -e "$RECLAIM/first-held" ] || fail "the first reclaimer never reached the stale lock: $(cat "$RECLAIM/first.log")"
+start_reclaimer second
+RECLAIM_SECOND_PID=$RECLAIMER_PID
+# An exclusive reclaim keeps the second worker out, so this wait may expire.
+for _ in $(seq 1 30); do [ -e "$RECLAIM/second-held" ] && break; sleep 0.1; done
+: > "$RECLAIM/first-go"
+for _ in $(seq 1 600); do
+  [ "$(cat "$RECLAIM/state/worker.pid" 2>/dev/null)" = "$RECLAIM_FIRST_PID" ] && break
+  sleep 0.1
+done
+[ "$(cat "$RECLAIM/state/worker.pid" 2>/dev/null)" = "$RECLAIM_FIRST_PID" ] \
+  || fail "the first reclaimer never published its pid: $(cat "$RECLAIM/first.log")"
+: > "$RECLAIM/second-go"
+for _ in $(seq 1 600); do kill -0 "$RECLAIM_SECOND_PID" 2>/dev/null || break; sleep 0.1; done
+! kill -0 "$RECLAIM_SECOND_PID" 2>/dev/null || fail "two workers kept serving one stale lock"
+wait "$RECLAIM_SECOND_PID" || fail "the losing reclaimer failed: $(cat "$RECLAIM/second.log")"
+RECLAIM_SECOND_PID=
+[ "$(cat "$RECLAIM/state/worker.lock/pid")" = "$(cat "$RECLAIM/state/worker.pid")" ] \
+  || fail "worker.pid and the worker lock name different workers"
+kill -TERM "$RECLAIM_FIRST_PID"
+wait "$RECLAIM_FIRST_PID" 2>/dev/null || true
+RECLAIM_FIRST_PID=
+pass "only one worker reclaims a stale lock"
+
+# A worker that never becomes ready must still fail. Its sleeps are skipped, so
+# this covers the whole bounded wait, retry included, without the wall-clock cost.
+NEVER_ROOT="$TMP_ROOT/never-ready-root"
+cp -R "$REMOTE_ROOT" "$NEVER_ROOT"
+printf '#!/bin/bash\nexit 0\n' > "$NEVER_ROOT/bin/fm-remote-job-worker.sh"
+# shellcheck disable=SC2016 # The child shell expands its own arguments.
+NEVER_OUT=$(FM_REMOTE_JOB_STATE_ROOT="$TMP_ROOT/never-ready-jobs" FM_REMOTE_JOB_PLATFORM_OVERRIDE=linux \
+  "$BASH" -c '
+    . "$1/bin/fm-remote-job-lib.sh"
+    sleep() { :; }
+    fm_remote_job_ensure_worker "$2" "$3" && exit 1
+    printf "%s\n" "$FM_REMOTE_JOB_ERROR"
+  ' never-ready "$ROOT" "$NEVER_ROOT" "$ACCOUNT_HOME") || fail "a worker that never becomes ready was reported ready"
+assert_contains "$NEVER_OUT" 'did not report ready after startup' "a never-ready worker failed without a clear reason"
+pass "a worker that never becomes ready fails within a bounded wait"
 
 FM_REMOTE_JOB_TIMEOUT=1
 fm_remote_job_stage "$ACCOUNT_HOME" "$REMOTE_ROOT" "$REMOTE_HOME" fm-timeout-job.sh < /dev/null > /dev/null
