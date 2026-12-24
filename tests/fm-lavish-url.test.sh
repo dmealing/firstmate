@@ -460,16 +460,19 @@ test_route_file_names_a_plan_place() {
   (
     export WORK_DB_PATH="$home/work.sqlite" QUARTERDECK_HOME="$home/deck"
     work-axi home add t --role first_mate >/dev/null
-    work-axi add initiative ini --name Ini --home t >/dev/null
-    work-axi add epic ep --parent ini --name Ep --home t >/dev/null
+    work-axi add initiative ini --name Ini --home t --asked "test fixture" >/dev/null
+    work-axi add epic ep --parent ini --name Ep --home t --asked "test fixture" >/dev/null
 
     rc=0; out=$(lu "$home" route "$sid" 1 --file 2>&1) || rc=$?
     expect_code 3 "$rc" "feedback was filed with no place"
     assert_contains "$out" "--new-epic" "the refusal did not name the choices"
+    assert_contains "$out" "--description" "the refusal did not name the missing write-up"
     assert_no_grep "Lavish review feedback" "$home/data/backlog.md" "a refused filing wrote a row"
     assert_absent "$home/state/lavish-url/filed/$sid.1" "a refused filing left a claim"
 
-    out=$(lu "$home" route "$sid" 1 --file --epic ep) || fail "filing with an epic failed: $out"
+    out=$(lu "$home" route "$sid" 1 --file --epic ep \
+      --description "The home page needs a clearer headline" --criterion "The headline names the product" \
+      --asked "fix what I marked on the page") || fail "filing with an epic failed: $out"
     task=$(field "$out" filed)
     assert_equals ep "$(work-axi show "$task" --json | jq -r .parent.key)" "the filed feedback is not in its epic"
     out=$(lu "$home" route "$sid" 1 --file) || fail "a repeat needed a place: $out"
