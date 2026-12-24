@@ -3,8 +3,9 @@
 # shellcheck disable=SC2016
 # fm-fleet-read.sh - zero-token, read-only JSON reads of one firstmate home for
 # outside tools: a worker's recent screen, a task's validation state, its
-# commits, its PR checks, its change digest, and the home's gate runs and change
-# digests over a window.
+# commits, its PR checks, its change digest, the home's gate runs and change
+# digests over a window, the home's explicit queue order, and the
+# home's estate hold status.
 #
 # Usage (FM_HOME must be set explicitly; there is no default home):
 #   fm-fleet-read.sh screen <task> [--lines N]       N: 1-200, default 40
@@ -14,6 +15,8 @@
 #   fm-fleet-read.sh gate-runs [--days N | --since EPOCH]   default 7 days
 #   fm-fleet-read.sh digest <task>
 #   fm-fleet-read.sh digests [--days N | --since EPOCH]     default 30 days
+#   fm-fleet-read.sh queue-order
+#   fm-fleet-read.sh hold
 #
 # docs/fleet-reads.md is the contract: every subcommand's output members,
 # sources, and limits. Each prints exactly one JSON object on stdout with
@@ -45,6 +48,11 @@
 #   - checks calls `gh-axi pr checks` for the task's recorded pr=. Its brief
 #     cache is the one write, kept outside every home under
 #     FM_FLEET_READ_CACHE (default ${XDG_CACHE_HOME:-~/.cache}/firstmate/fleet-read).
+#   - queue-order reads data/queue-order and filters it against this home's
+#     backlog through bin/fm-queue-order-lib.sh without writing anything.
+#   - hold reads state/estate-hold.json (bin/fm-estate-hold-lib.sh) and counts
+#     running ship/scout workers in this home without starting any backend
+#     server.
 set -u
 
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
@@ -58,7 +66,7 @@ die() { printf 'fm-fleet-read: %s\n' "$1" >&2; exit 1; }
 
 case "${1:-}" in
   -h|--help) usage; exit 0 ;;
-  screen|validation|commits|checks|gate-runs|digest|digests) SUB=$1; shift ;;
+  screen|validation|commits|checks|gate-runs|digest|digests|queue-order|hold) SUB=$1; shift ;;
   '') die_usage "missing subcommand" ;;
   *) die_usage "unknown subcommand '$1'" ;;
 esac
@@ -77,12 +85,16 @@ DATA="$FM_HOME/data"
 . "$SCRIPT_DIR/fm-pr-lib.sh"
 # shellcheck source=bin/fm-change-digest-lib.sh
 . "$SCRIPT_DIR/fm-change-digest-lib.sh"
+# shellcheck source=bin/fm-queue-order-lib.sh
+. "$SCRIPT_DIR/fm-queue-order-lib.sh"
+# shellcheck source=bin/fm-estate-hold-lib.sh
+. "$SCRIPT_DIR/fm-estate-hold-lib.sh"
 
 TASK=
 OPT_N=
 OPT_SINCE=
 OPT_DAYS=
-if [ "$SUB" != gate-runs ] && [ "$SUB" != digests ]; then
+if [ "$SUB" != gate-runs ] && [ "$SUB" != digests ] && [ "$SUB" != queue-order ] && [ "$SUB" != hold ]; then
   [ $# -gt 0 ] || die_usage "$SUB needs a task id"
   TASK=$1
   shift
@@ -572,12 +584,84 @@ print(json.dumps({"state": state, "total": len(checks), "counts": counts, "check
       fetched_at:$fetched, cached:$cached} + input'
 }
 
+# --- queue-order ----------------------------------------------------------
+read_queue_order() {
+  local data="${FM_DATA_OVERRIDE:-$FM_HOME/data}"
+  local config="${FM_CONFIG_OVERRIDE:-$FM_HOME/config}"
+  local path present=false active
+  path=$(fm_queue_order_path "$data")
+  if [ -L "$path" ]; then
+    emit --arg detail "data/queue-order is a symlink and cannot be read safely" \
+      '{schema:$schema, generated:$now, available:false, reason:"unreadable", detail:$detail}'
+    return 0
+  fi
+  if [ -e "$path" ]; then
+    present=true
+    if [ ! -f "$path" ] || [ ! -r "$path" ]; then
+      emit --arg detail "data/queue-order cannot be read or is not a regular file" \
+        '{schema:$schema, generated:$now, available:false, reason:"unreadable", detail:$detail}'
+      return 0
+    fi
+  fi
+  if ! active=$(fm_queue_order_active "$FM_HOME" "$data" "$config" 2>/dev/null); then
+    emit --arg detail "data/queue-order or this home's backlog cannot be read" \
+      '{schema:$schema, generated:$now, available:false, reason:"unreadable", detail:$detail}'
+    return 0
+  fi
+  printf '%s' "$active" | emit -Rs --argjson present "$present" \
+    '{schema:$schema, generated:$now, available:true, present:$present,
+      order:(input | split("\n") | map(select(length > 0)))}'
+}
+
+# --- hold (estate hold record and running worker count, read-only) --------
+read_hold() {
+  local rc=0
+  fm_estate_hold_read "$STATE" || rc=$?
+  case "$rc" in
+    0)
+      fm_estate_hold_running_workers "$STATE"
+      emit \
+        --arg mode "$FM_ESTATE_HOLD_MODE" \
+        --arg actor "$FM_ESTATE_HOLD_ACTOR" \
+        --arg set_at "$FM_ESTATE_HOLD_SET_AT" \
+        --argjson set_at_epoch "$FM_ESTATE_HOLD_SET_AT_EPOCH" \
+        --arg has_reason "$FM_ESTATE_HOLD_HAS_REASON" \
+        --arg reason "$FM_ESTATE_HOLD_REASON" \
+        --argjson running "$FM_ESTATE_HOLD_RUNNING_COUNT" \
+        --argjson running_workers "$FM_ESTATE_HOLD_RUNNING_JSON" \
+        --argjson stopped_workers "$FM_ESTATE_HOLD_STOPPED_JSON" \
+        --argjson stopped_validations "$FM_ESTATE_HOLD_STOPPED_VALIDATIONS_JSON" \
+        '{schema:$schema, generated:$now, available:true, held:true,
+          mode:$mode, actor:$actor, set_at:$set_at, set_at_epoch:$set_at_epoch,
+          reason:(if $has_reason == "1" then $reason else null end),
+          running:$running, running_workers:$running_workers,
+          stopped_workers:$stopped_workers, stopped_validations:$stopped_validations}'
+      ;;
+    1)
+      fm_estate_hold_running_workers "$STATE"
+      emit \
+        --argjson running "$FM_ESTATE_HOLD_RUNNING_COUNT" \
+        --argjson running_workers "$FM_ESTATE_HOLD_RUNNING_JSON" \
+        '{schema:$schema, generated:$now, available:true, held:false,
+          mode:null, actor:null, set_at:null, set_at_epoch:null, reason:null,
+          running:$running, running_workers:$running_workers,
+          stopped_workers:[], stopped_validations:[]}'
+      ;;
+    *)
+      emit --arg detail "$FM_ESTATE_HOLD_ERROR" \
+        '{schema:$schema, generated:$now, available:false, reason:"hold-unreadable", detail:$detail}'
+      ;;
+  esac
+}
+
 case "$SUB" in
   screen) read_screen ;;
   commits) read_commits ;;
   validation) read_validation ;;
   gate-runs) read_gate_runs ;;
   checks) read_checks ;;
+  queue-order) read_queue_order ;;
   digest) read_digest ;;
   digests) read_digests ;;
+  hold) read_hold ;;
 esac

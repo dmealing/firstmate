@@ -145,8 +145,8 @@ The table below is about captain calls.
 | --- | --- |
 | An option, typed text, or Done | A keyed answer through the intake, with the close mode recorded at publish time: `done` for a decision-only task, `release` for a work item held for the captain. |
 | Backlog | A keyed answer with mode `release` and the text "Backlog: queue it; ask me only if it cannot proceed without a choice". |
-| Do it now | A keyed answer with mode `release` and the text "Do it now: start it next, ahead of everything else queued", with backlog priority 0, which firstmate's ready list and dispatch order put first. |
-| Next | A keyed answer with mode `release` and the text "Next: queue it at the top, ahead of other queued work", with backlog priority 1, listed and dispatched right after Do it now work and ahead of unprioritized queued work. |
+| Do it now | A keyed answer with mode `release` and the text "Do it now: start it next, ahead of everything else queued", with backlog priority 0 and position 1 in `data/queue-order`, which firstmate's ready list and dispatch order put first. |
+| Next | A keyed answer with mode `release` and the text "Next: queue it at the top, ahead of other queued work", with backlog priority 1 and placed in `data/queue-order` right after any leading priority-0 work, ahead of other queued work. |
 | Drop | A keyed answer with mode `done` and the text "Drop: close it; this will not be done", which closes the task as will not do, unless Drop is refused as described below. |
 | Already done | A keyed answer with the text "Already done: close it as finished", which always closes the task as done, never as dropped and never as a release, whatever close mode was recorded. |
 | Not sure I ever want this | `fm-captain-hold.sh park`. |
@@ -157,8 +157,8 @@ The table below is about captain calls.
 
 Words the captain types alongside Do it now, Next, Drop, or Already done, other than Quarterdeck's own button text for that answer, are kept on the recorded answer as a trailing `Captain note:`.
 Quarterdeck's own button text - the button labels, including the current "Next up" label, and the default texts it sends when the captain types nothing - is the page speaking and is never recorded as a captain note.
-The listener sets that priority through `bin/fm-tasks-axi.sh update --priority` only after the intake has recorded the release, so a refused, superseded, or skipped answer never leaves a priority behind.
-Recording the release retires the item, so a priority that could not be set is not retried; the result line says so, and a `quarterdeck-priority` check wake names the task and the owed priority for firstmate to set by hand.
+The listener sets that priority through `bin/fm-tasks-axi.sh update --priority` and updates `data/queue-order` ([queue order contract](configuration.md#queue-order-dataqueue-order)) only after the intake has recorded the release, so a refused, superseded, or skipped answer never leaves a priority or queue-order entry behind.
+Recording the release retires the item, so a priority or queue-order update that could not be applied is not retried; the result line says so, and a `quarterdeck-priority` or `quarterdeck-queue-order` check wake names the task for firstmate to finish by hand.
 
 Drop records the call as finished work, so it never closes work another task depends on or work that is still live.
 It is refused while another open task is blocked by this one, while the task is in flight with a worker record, or while it has a pull request: a PR link on its backlog row, or a `pr=` in its task record.

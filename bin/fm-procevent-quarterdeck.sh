@@ -79,13 +79,17 @@
 #            was skipped or refused stays answered on Quarterdeck to be retried
 #            later. Once the intake has recorded a Do it now or Next release,
 #            and only then, the task's backlog priority is set through
-#            `fm-tasks-axi.sh update --priority` (0 for Do it now, 1 for Next),
-#            so firstmate's ready list and dispatch take it ahead of other
-#            queued work; a refused, superseded, or skipped answer never touches
-#            the priority, a replay sets the same priority again, and a priority
-#            that could not be set is named in the result line and queued to
-#            firstmate as a check wake to set by hand, because the recorded
-#            release has already retired the item. Drop is refused, leaving the
+#            `fm-tasks-axi.sh update --priority` (0 for Do it now, 1 for Next)
+#            and the task is placed in data/queue-order via
+#            fm_queue_order_promote (position 1 for Do it now; right after
+#            leading priority-0 items for Next), so firstmate's ready list and
+#            dispatch take it ahead of other queued work even when an explicit
+#            queue order already exists; a refused, superseded, or skipped
+#            answer never touches the priority or queue order, a replay is
+#            idempotent, and a priority or queue-order update that could not be
+#            applied is named in the result line and queued to firstmate as a
+#            check wake to set by hand, because the recorded release has
+#            already retired the item. Drop is refused, leaving the
 #            call held and not retried, while another open task is blocked by
 #            this one, while the task is in flight with a worker record
 #            (state/<task>.meta), or while it has a pull
@@ -164,6 +168,8 @@ usage() { sed -n '2,/^set -u$/p' "${BASH_SOURCE[0]}" | sed '$d; s/^# \{0,1\}//';
 
 # shellcheck source=bin/fm-quarterdeck-lib.sh
 . "$SCRIPT_DIR/fm-quarterdeck-lib.sh"
+# shellcheck source=bin/fm-queue-order-lib.sh
+. "$SCRIPT_DIR/fm-queue-order-lib.sh"
 # shellcheck source=bin/fm-timeout-lib.sh
 . "$SCRIPT_DIR/fm-timeout-lib.sh"
 # shellcheck source=bin/fm-parent-channel-lib.sh
@@ -841,7 +847,7 @@ refuse_answer() {  # <item-json>
 }
 
 apply_answer() {  # <source-id> <sequence> <item-json>
-  local sid=$1 seq=$2 item=$3 task occ key mode action answer origin outcome reason done_line priority='' err='' refusal rc
+  local sid=$1 seq=$2 item=$3 task occ key mode action answer origin outcome reason done_line priority='' err='' refusal rc pending owed
   task=$(jq -r '.task' <<<"$item")
   occ=$(jq -r '.occurrence' <<<"$item")
   key=$(jq -r '.key' <<<"$item")
@@ -882,20 +888,36 @@ apply_answer() {  # <source-id> <sequence> <item-json>
     "closed: $task")
       set_deferral "$key" deferred '' '' || true
       # Only after the release is recorded, so a refused or skipped answer
-      # never leaves a priority behind.
-      if [ -n "$priority" ] \
-        && ! err=$(home_env "$SCRIPT_DIR/fm-tasks-axi.sh" update "$task" --priority "$priority" 2>&1 >/dev/null); then
-        if fm_parent_channel_session_closed "$FM_HOME"; then
-          tell_main "$item" "The captain answered on Quarterdeck, and the answer is recorded: $answer" \
-            "Its queue priority is not set. That home sets it with: fm-tasks-axi.sh update $task --priority $priority"
-        else
-          wake_lib
-          fm_wake_append check "quarterdeck-priority:$task" \
-            "check: quarterdeck-priority $task: the captain's release is recorded but its queue priority is not set; run fm-tasks-axi.sh update $task --priority $priority" \
-            >/dev/null || die "cannot queue the priority notice for $task"
+      # never leaves a priority behind. A failed priority write does not skip
+      # the queue-order placement.
+      pending='' owed=''
+      if [ -n "$priority" ]; then
+        if ! err=$(home_env "$SCRIPT_DIR/fm-tasks-axi.sh" update "$task" --priority "$priority" 2>&1 >/dev/null); then
+          pending="queue priority could not be set ($(refusal_reason "$err"))"
+          owed="Its queue priority is not set. That home sets it with: fm-tasks-axi.sh update $task --priority $priority"
+          if ! fm_parent_channel_session_closed "$FM_HOME"; then
+            wake_lib
+            fm_wake_append check "quarterdeck-priority:$task" \
+              "check: quarterdeck-priority $task: the captain's release is recorded but its queue priority is not set; run fm-tasks-axi.sh update $task --priority $priority" \
+              >/dev/null || die "cannot queue the priority notice for $task"
+          fi
         fi
-        record_result "$key" "released, but its queue priority could not be set ($(refusal_reason "$err")); firstmate will set it"
-        home_env "$SCRIPT_DIR/fm-quarterdeck.sh" settle "$task" "$occ" --reason "captain released on Quarterdeck (priority pending)" --by captain --decision "$answer" >/dev/null 2>&1 || true
+        if ! err=$(fm_queue_order_promote "$FM_HOME" "$DATA" "$CONFIG" "$task" "$action" 2>&1 >/dev/null); then
+          pending="${pending:+$pending and its }queue order could not be updated ($(refusal_reason "$err"))"
+          owed="${owed:+$owed
+}Its queue order is not set. That home places $task with: fm-settings.sh set queue-order"
+          if ! fm_parent_channel_session_closed "$FM_HOME"; then
+            wake_lib
+            fm_wake_append check "quarterdeck-queue-order:$task" \
+              "check: quarterdeck-queue-order $task: the captain's release is recorded but data/queue-order could not be updated; place $task in data/queue-order via fm-settings.sh set queue-order" \
+              >/dev/null || die "cannot queue the queue-order notice for $task"
+          fi
+        fi
+      fi
+      if [ -n "$pending" ]; then
+        tell_main "$item" "The captain answered on Quarterdeck, and the answer is recorded: $answer" "$owed"
+        record_result "$key" "released, but its $pending; firstmate will set it"
+        home_env "$SCRIPT_DIR/fm-quarterdeck.sh" settle "$task" "$occ" --reason "captain released on Quarterdeck (queue placement pending)" --by captain --decision "$answer" >/dev/null 2>&1 || true
         return 0
       fi
       ! answer_needs_work "$action" "$answer" \

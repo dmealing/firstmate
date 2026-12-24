@@ -420,6 +420,89 @@ page_cli() {  # <home> <args...>
   page_env "$home" "$home/fakebin/firstmate-quarterdeck" "$@" >/dev/null
 }
 
+ready_ids_in() {  # <home>
+  FM_ROOT_OVERRIDE="$ROOT" FM_HOME="$1" FM_DATA_OVERRIDE="$1/data" "$ROOT/bin/fm-tasks-axi.sh" ready \
+    | awk '/^ready\[/ { r = 1; next } r && /^[[:space:]]/ { sub(/^[[:space:]]+/, ""); sub(/,.*/, ""); printf "%s ", $0; next } { r = 0 }'
+}
+
+test_now_and_next_update_explicit_queue_order() {
+  local home task out
+  home=$(page_home queue-order-priority)
+  for task in q-a q-b; do
+    (cd "$home" && tasks-axi add "$task" "Queued $task" --kind ship --repo sample) >/dev/null || fail "add $task"
+  done
+  for task in call-now call-next; do
+    (cd "$home" && tasks-axi add "$task" "Build $task" --kind ship --repo sample) >/dev/null || fail "add $task"
+    captain "$home" hold "$task" --reason "captain must decide on $task" --needs decision --option yes --option no --recommend yes >/dev/null || fail "hold $task"
+  done
+  printf 'q-b\nq-a\n' > "$home/data/queue-order"
+
+  # Do it now moves call-now to position 1 ahead of the existing explicit order.
+  FAKE_QUARTERDECK_ACTION=now page_cli "$home" answer "fm:testhome:call-now:1:$STAMP" "Do it now"
+  arm_listener "$home"
+  run_listener_once "$home" quarterdeck-testhome >/dev/null
+  assert_equals $'call-now\nq-b\nq-a' "$(cat "$home/data/queue-order")" "Do it now did not move to position 1"
+  [ "$(ready_ids_in "$home")" = "call-now q-b q-a " ] || fail "ready did not put Do it now first: $(ready_ids_in "$home")"
+
+  # Next lands right after leading priority-0 work (position 2), ahead of q-b and q-a.
+  FAKE_QUARTERDECK_ACTION=next page_cli "$home" answer "fm:testhome:call-next:1:$STAMP" "Next"
+  rm -f "$home/once.done"
+  run_listener_once "$home" quarterdeck-testhome >/dev/null
+  assert_equals $'call-now\ncall-next\nq-b\nq-a' "$(cat "$home/data/queue-order")" "Next did not land after leading Do it now"
+  [ "$(ready_ids_in "$home")" = "call-now call-next q-b q-a " ] \
+    || fail "ready did not put Next right after Do it now: $(ready_ids_in "$home")"
+
+  # A later explicit reorder via fm-settings.sh beats the earlier priority 0.
+  printf 'q-a\ncall-next\ncall-now\nq-b\n' \
+    | FM_HOME="$home" FM_DATA_OVERRIDE="$home/data" FM_CONFIG_OVERRIDE="$home/config" \
+      "$ROOT/bin/fm-settings.sh" set queue-order - --actor quarterdeck >/dev/null \
+    || fail "fm-settings.sh set queue-order failed"
+  [ "$(ready_ids_in "$home")" = "q-a call-next call-now q-b " ] \
+    || fail "explicit reorder did not override earlier Do it now priority: $(ready_ids_in "$home")"
+
+  # With no data/queue-order yet, Next preserves an existing manual priority-0 item ahead of itself.
+  home=$(page_home queue-order-manual-p0)
+  (cd "$home" && tasks-axi add manual-p0 "Urgent" --kind ship --repo sample \
+    && tasks-axi update manual-p0 --priority 0 \
+    && tasks-axi add plain-q "Normal" --kind ship --repo sample \
+    && tasks-axi add call-next "Next item" --kind ship --repo sample) >/dev/null || fail "seed manual-p0"
+  captain "$home" hold call-next --reason "captain must decide" --needs decision --option yes --option no --recommend yes >/dev/null || fail "hold call-next"
+  FAKE_QUARTERDECK_ACTION=next page_cli "$home" answer "fm:testhome:call-next:1:$STAMP" "Next"
+  arm_listener "$home"
+  run_listener_once "$home" quarterdeck-testhome >/dev/null
+  assert_equals $'manual-p0\ncall-next' "$(cat "$home/data/queue-order")" "Next jumped ahead of an existing priority-0 task"
+  [ "$(ready_ids_in "$home")" = "manual-p0 call-next plain-q " ] \
+    || fail "ready order with manual-p0 and Next wrong: $(ready_ids_in "$home")"
+
+  # A refused Do it now (while away) never touches an existing data/queue-order.
+  home=$(page_home queue-order-refused-away)
+  (cd "$home" && tasks-axi add q-a "Queued A" --kind ship --repo sample \
+    && tasks-axi add call-now "Held now" --kind ship --repo sample) >/dev/null || fail "seed away"
+  printf 'q-a\n' > "$home/data/queue-order"
+  captain "$home" hold call-now --reason "captain must decide" --needs decision --option yes --option no --recommend yes >/dev/null || fail "hold call-now"
+  FAKE_QUARTERDECK_ACTION=now page_cli "$home" answer "fm:testhome:call-now:1:$STAMP" "Do it now"
+  printf 'away\n%s\n' "$(date +%s)" > "$home/state/.afk"
+  arm_listener "$home"
+  run_listener_once "$home" quarterdeck-testhome >/dev/null
+  assert_equals "q-a" "$(cat "$home/data/queue-order")" "refused Do it now modified data/queue-order"
+
+  # An unwritable/symlink data/queue-order reports the failure and wakes firstmate.
+  home=$(page_home queue-order-symlink-fail)
+  (cd "$home" && tasks-axi add call-now "Held now" --kind ship --repo sample) >/dev/null || fail "seed symlink"
+  ln -s "$home/data/backlog.md" "$home/data/queue-order"
+  captain "$home" hold call-now --reason "captain must decide" --needs decision --option yes --option no --recommend yes >/dev/null || fail "hold call-now"
+  FAKE_QUARTERDECK_ACTION=now page_cli "$home" answer "fm:testhome:call-now:1:$STAMP" "Do it now"
+  arm_listener "$home"
+  run_listener_once "$home" quarterdeck-testhome >/dev/null
+  out=$(jq -r '.body' <<<"$(page_item "$home" "fm:testhome:call-now:1:$STAMP")")
+  assert_contains "$out" "released, but its queue order could not be updated" "page did not report queue-order failure: $out"
+  assert_contains "$(cat "$home/state/.wake-queue" 2>/dev/null)" "quarterdeck-queue-order call-now" \
+    "firstmate was not woken on queue-order failure"
+  assert_equals 0 "$(find "$home/state" -name 'call-now.*.rec' | wc -l | tr -d ' ')" \
+    "the released call's card was not retired after the queue-order failure"
+  pass "Do it now and Next update data/queue-order coherently, respect later explicit reorders, and report update failures"
+}
+
 test_flag_absent_touches_nothing() {
   local home
   home=$(make_home flag-off)
@@ -963,6 +1046,8 @@ test_a_priority_that_could_not_be_set_is_reported() {
     "firstmate was not told with the quarterdeck-priority check wake"
   assert_contains "$(cat "$home/state/.wake-queue" 2>/dev/null)" "update work-n --priority 0" \
     "firstmate was not told which priority is still owed"
+  assert_equals "work-n" "$(cat "$home/data/queue-order")" \
+    "a failed priority write skipped the queue-order placement"
   pass "a Do it now whose priority could not be set after the release says so on the page and wakes firstmate"
 }
 
@@ -3391,6 +3476,7 @@ test_undeclared_older_captain_holds_stay_published_while_parked_never_do
 test_legacy_config_only_publishes_guards_syncs_and_precedence
 test_legacy_command_and_library_wrappers
 test_legacy_registered_listener_keeps_working_and_migrates_state
+test_now_and_next_update_explicit_queue_order
 test_isolation_blocks_real_ledger_and_detects_outside_writes
 test_a_second_home_cannot_use_a_claimed_id
 test_a_separate_ledger_or_id_is_allowed
