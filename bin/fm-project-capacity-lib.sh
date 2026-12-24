@@ -103,12 +103,17 @@
 #   harness=<the stopped agent's recorded harness>
 # bin/fm-control.sh relaunch writes it before it stops a live agent and stamps it
 # again once the stop is proven. It is valid for FM_RELAUNCH_PLACE_SECS from that
-# stamp, and a retry that finds no agent to stop never renews it. The harness
-# decides which places it keeps: a project place unless that harness is exempt,
-# and a worker tool place only in that harness's own group. A successful
-# relaunch, bin/fm-control.sh exit (which idle exit and review park use) and
-# teardown remove it. An expired, future-dated or malformed record counts as none,
-# and the lane is then an ordinary parked lane.
+# stamp, and a retry that finds no agent to stop never renews it. It counts only
+# while the lane's agent is not positively alive: unknown liveness keeps the
+# place, and a live lane is counted by its current recorded harness alone. The
+# record's harness decides which places it keeps: a project place unless that
+# harness is exempt, and a worker tool place only in that harness's own group.
+# bin/fm-control.sh relaunch removes it once it sees the replacement alive. A
+# direct bin/fm-spawn.sh --relaunch does not wait, so it removes it only when the
+# replacement already reads alive after launch delivery. bin/fm-control.sh exit
+# (which idle exit and review park use) and teardown remove it. An expired,
+# future-dated or malformed record counts as none, and the lane is then an
+# ordinary parked lane.
 #
 # Race safety: bin/fm-spawn.sh evaluates admission while holding the shared
 # project lock and keeps holding it until the new task record is published, so
@@ -147,6 +152,14 @@ fm_relaunch_place_clear() {  # <state-dir> <id>
   rm -f "$1/$2.relaunch-place" "$1/$2.relaunch-place.tmp"
 }
 
+# Whether <id>'s agent is positively alive at its recorded endpoint.
+fm_relaunch_place_agent_alive() {  # <state-dir> <id>
+  local meta="$1/$2.meta" state
+  state=$(fm_backend_on_meta_socket "$meta" fm_backend_agent_state \
+    "$(fm_backend_of_meta "$meta")" "$(fm_backend_target_of_meta "$meta")" 2>/dev/null)
+  [ "$state" = alive ]
+}
+
 # Whether <id> keeps a relaunch place: in worker tool group <group>, or in its
 # project when <group> is empty.
 fm_relaunch_place_kept() {  # <state-dir> <id> [group]
@@ -161,8 +174,9 @@ fm_relaunch_place_kept() {  # <state-dir> <id> [group]
   if [ -n "${3:-}" ]; then
     case "+$3+" in *"+$harness+"*) ;; *) return 1 ;; esac
   else
-    ! fm_project_capacity_harness_exempt "$harness"
+    ! fm_project_capacity_harness_exempt "$harness" || return 1
   fi
+  ! fm_relaunch_place_agent_alive "$1" "$2"
 }
 
 # Whether <harness> is exempt from the project capacity cap.

@@ -9483,7 +9483,9 @@ if [ "$T3CODE_LAUNCH_UNCONFIRMED" = 1 ]; then
 fi
 
 # bin/fm-control.sh relaunch clears this itself, once it has seen the agent run.
-[ "$SPAWN_CONTROL_PARENT" -eq 1 ] || fm_relaunch_place_clear "$STATE" "$ID"
+[ "$SPAWN_CONTROL_PARENT" -eq 1 ] ||
+  { [ "$RELAUNCH" -eq 1 ] && ! fm_relaunch_place_agent_alive "$STATE" "$ID"; } ||
+  fm_relaunch_place_clear "$STATE" "$ID"
 SPAWN_DELIVERY=
 [ -z "$MODE" ] || SPAWN_DELIVERY=" mode=$MODE yolo=$YOLO"
 SPAWN_ACCOUNT=

@@ -2876,7 +2876,9 @@ A parked lane takes a place again when it goes live: `bin/fm-spawn.sh --relaunch
 It defers the same way when another spawn or Treehouse slot return holds the project's shared lock.
 `bin/fm-control.sh relaunch` of a lane whose agent was alive is not counted a second time, because that lane already held its place, unless its prior harness is exempt, in which case it held no place and passes the admission like a parked lane; its relaunch of a lane that was already parked passes the admission, and a deferral there also prints a `deferred:` line, exits 75, leaves the lane parked, and restores its instructions unchanged, so retries add no progress notes.
 When that relaunch stops a live agent and the replacement does not launch, the lane keeps the place it held for 60 minutes from the stop: a new worker is still refused at the limit, and a relaunch of that lane through either command is admitted.
-A failed retry does not extend that time, and a successful relaunch, `bin/fm-control.sh exit`, idle exit, review park, or cleanup ends it early.
+The kept place counts only while the lane's agent is not confirmed running: once it is, the lane is counted by its current tool alone, like any live worker.
+A failed retry does not extend that time, and `bin/fm-control.sh exit`, idle exit, review park, cleanup, or a relaunch that confirms its replacement is running ends it early.
+`bin/fm-spawn.sh --relaunch` does not wait for its replacement, so it leaves the kept place in the record unless the replacement is already running.
 `bin/fm-park.sh` and `bin/fm-idle-exit.sh` treat that exit as a deferral, not a failure: the record stays and a later tick retries the relaunch.
 The declaration is matched by the spawning clone's directory name, so clones of the same origin share the cap only when they use that same directory name.
 A clone of that origin under a different directory name finds no declaration and is not capped, though its workers are still counted as holders for a same-origin clone that is capped.

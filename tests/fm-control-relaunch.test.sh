@@ -1149,6 +1149,24 @@ test_direct_relaunch_uses_the_kept_place() {
   pass "fm-spawn --relaunch: a lane down for its relaunch is admitted on the place it kept"
 }
 
+test_direct_relaunch_whose_agent_dies_keeps_its_place() {
+  local dir out rc
+  dir=$(new_case keep-died rl-died)
+  add_ship_task "$dir" rl-died
+  mkdir -p "$dir/home/config"
+  printf 'proj 1\n' > "$dir/home/config/project-capacity"
+  fail_a_live_relaunch "$dir" rl-died
+  printf 'zsh' > "$dir/fake/becomes"
+  out=$(run_spawn "$dir" rl-died --relaunch); rc=$?
+  expect_code 0 "$rc" "the direct relaunch should deliver its launch"$'\n'"$out"
+  assert_present "$(place_file "$dir" rl-died)" "a replacement that died at startup lost the kept place"
+  printf 'claude' > "$dir/fake/becomes"
+  out=$(start_fresh "$dir" newcomer rl-died); rc=$?
+  expect_code 75 "$rc" "a new start took the place of a lane whose replacement died"$'\n'"$out"
+  assert_contains "$out" "(rl-died)" "the refusal should name the lane that keeps its place"
+  pass "fm-spawn --relaunch: a replacement that dies at startup leaves the lane its place"
+}
+
 # A transaction that dies right after the stop has already written the record.
 test_interrupted_stop_keeps_the_place() {
   local dir out rc
@@ -4202,6 +4220,7 @@ test_relaunch_of_a_parked_lane_is_deferred_while_the_project_lock_is_held
 test_relaunch_of_a_live_lane_keeps_its_place_at_capacity
 test_failed_relaunch_keeps_its_place_for_the_retry
 test_direct_relaunch_uses_the_kept_place
+test_direct_relaunch_whose_agent_dies_keeps_its_place
 test_interrupted_stop_keeps_the_place
 test_kept_place_expires_and_a_failed_retry_never_extends_it
 test_deliberate_exit_frees_the_kept_place
