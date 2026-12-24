@@ -300,7 +300,7 @@ list_page_keys() {
 # Upsert one record's item when its content changed. Caller holds the lock.
 publish_record() {  # <record-json>
   local record=$1 id generation key file item digest kind body title mode sent result document
-  local today pending recorded keep_snooze raised_at topic heading=''
+  local today pending recorded keep_snooze raised_at topic heading='' sibling stored
   local -a args=()
   id=$(jq -r '.id' <<<"$record")
   fm_quarterdeck_slug_valid "$id" || return 0
@@ -356,16 +356,20 @@ publish_record() {  # <record-json>
     [ -z "$raised_at" ] || args+=(--raised-at "$raised_at")
   fi
   # An empty topic takes the question off a card it was once grouped on. An
-  # origin that has left the backlog keeps the heading last sent, and no heading
-  # is ever the raw task id.
+  # origin that has left the backlog keeps the heading last sent to any item of
+  # this topic, and no heading is ever the raw task id.
   if [ "$CAP_TOPIC" = 1 ]; then
     topic=$(jq -r '.topic' <<<"$item")
     args+=(--topic "$topic")
     if [ -n "$topic" ]; then
       heading=$(jq -r '.topic_title' <<<"$item")
       if [ -z "$heading" ]; then
-        heading=$(rec_get "$file" heading)
-        case "$heading" in "$topic "*) heading=${heading#* } ;; *) heading='Related questions' ;; esac
+        heading='Related questions'
+        for sibling in "$ITEMS_DIR"/*.rec; do
+          [ -e "$sibling" ] || continue
+          stored=$(rec_get "$sibling" heading)
+          case "$stored" in "$topic "*) heading=${stored#* }; break ;; esac
+        done
       fi
       args+=(--topic-title "$heading")
     fi

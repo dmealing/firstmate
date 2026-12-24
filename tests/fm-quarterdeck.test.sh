@@ -603,6 +603,13 @@ test_questions_from_one_origin_share_a_topic() {
   tasks_in "$home" rm report-storage >/dev/null || fail "could not remove the origin"
   quarterdeck "$home" sync || fail "sync failed"
   assert_equals "report-storage|Storage design report" "$(topic_of "$home" "fm:testhome:storage-q1:1:$STAMP")" "the heading was lost with its origin"
+
+  # A new question for that same archived origin still joins the topic with
+  # the heading the first question was sent with, not the raw origin id.
+  captain "$home" hold storage-q4 --title "Which disk?" --reason "Which disk?" --origin report-storage --separate-question \
+    --option A --option B --recommend A >/dev/null || fail "fourth hold failed"
+  assert_equals "report-storage|Storage design report" "$(topic_of "$home" "fm:testhome:storage-q4:1:$STAMP")" \
+    "a new question for an archived origin did not reuse the heading already sent"
   pass "questions from one origin share a topic and a plain heading"
 }
 
