@@ -5048,7 +5048,7 @@ cleanup_firstmate_home_children() {
       "$sub_state/$child_id.claude-settings.json" "$sub_state/$child_id.devin-config.json" \
       "$sub_state/$child_id.abacusai-settings.json" \
       "$sub_state/$child_id.polytoken-busy.sh" \
-      "$sub_state/.$child_id.branch-outcome-index"
+      "$sub_state/.$child_id.branch-outcome-index" "$sub_state/.compact-room-$child_id"
     rm -rf "$sub_state/$child_id.kiro-home"
     chmod u+w "$sub_state/$child_id.git-hooks" 2>/dev/null || true
     rm -rf "$sub_state/$child_id.git-hooks" "$sub_state/$child_id.push-guard" \
@@ -5780,7 +5780,8 @@ rm -f "$STATE/$ID.turn-ended" "$STATE/$ID.progress" \
   "$STATE/$ID.pr-register-timed-out" \
   "$STATE/.$ID.branch-outcome-index" "$STATE/.parked-gate-wake-$ID" "$STATE/.local-gate-wake-$ID" \
   "$STATE/.secondmate-relaunch-$ID" "$STATE/.secondmate-relaunch-bound-$ID" \
-  "$STATE/$ID.keep-branch-resume" "$STATE/.auto-clear-refused-$ID"
+  "$STATE/$ID.keep-branch-resume" "$STATE/.auto-clear-refused-$ID" \
+  "$STATE/.compact-room-$ID"
 # kiro's per-task home is a directory (its relocated KIRO_HOME holds the hook
 # agent config, the trust setting, and this task's sessions), so it needs a
 # recursive removal rather than the file rm above.

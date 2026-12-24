@@ -61,7 +61,8 @@
 
 # What a decision worker does with a router verdict, as awk rules over the class
 # in $5 and the rule in $6. The router names a command for a `script` verdict but
-# nothing runs it on its own, so a conversation does; a hold answered or parked is
+# only a deploy-ready one is run on its own (bin/fm-decision.sh), so a conversation
+# does the rest; a hold answered or parked is
 # already recorded by the command that did it; a question for the captain goes to
 # a conversation, which checks what already waits before it adds one; and so does a
 # hold whose date arrived, because the captain may have settled it since.
@@ -69,7 +70,7 @@
 fm_dispatch_class_awk='
   $6 == "resolved-key" { $5 = "record" }
   $6 == "captain-question" || $6 == "hold-due" { $5 = "model" }
-  $5 == "script" { $5 = "model" }'
+  $5 == "script" && $6 != "deploy-ready" { $5 = "model" }'
 
 _FM_DISPATCHER_LIB_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 
