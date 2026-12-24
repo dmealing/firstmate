@@ -15,6 +15,7 @@ Start with the directory layout, then use the setting reference for the behavior
 | Supervision and presentation | [Pi supervision branch](#pi-supervision-branch), [supervisor session marker](#supervisor-session-marker-fm_supervisor_session), [supervision host](#supervision-host-configsupervision-host), [Codex native Stop park](#codex-native-stop-park-configcodex-stop-park), [away standing-order dispatch](#away-standing-order-dispatch-configaway-standing-dispatch), [warm-cache compaction](#warm-cache-compaction-configwarm-compact), [freshness gate](#freshness-gate-configfm-ask-freshness), and [Calm preference](#calm-preference-configcalm) |
 | Persistent secondmates | [Secondmate routes](#secondmate-routes-datasecondmatesmd), [secondmate estate hold](#secondmate-estate-hold-stateestate-holdjson), and [Claude lean secondmate profile](#claude-lean-secondmate-profile-configclaude-secondmate-lean) |
 | Review bots on owned GitHub pull requests | [Contribution review bots](#contribution-review-bots-configcontribution-review-bots) |
+| Letting merged work go live by itself | [Automatic deploys](#automatic-deploys-configauto-deploy) |
 | Stopping idle workers and secondmates to free memory | [Idle session exit](#idle-session-exit-configidle-exit) |
 | Replies on GitHub issues the home opened | Enable [`config/contribution-issue-replies`](#issue-replies-configcontribution-issue-replies) only if you accept the prompt injection risk of letting anyone, including untrusted non-maintainers, wake the agent with a reply. |
 | Stopping idle workers while a PR awaits review, and cleanup on merge | [Park on review](#park-on-review) |
@@ -92,6 +93,7 @@ These settings are captain-only:
 
 - Account pins and account lists: `claude-account`, `pi-account`, `claude-accounts`, `codex-accounts`, `secondmate-accounts/<id>/*`, and `t3code-instances`.
 - Merge posture: `project.<name>.yolo`.
+- Deploy posture: `auto-deploy`.
 - Settings that run a command: `watch.env`, `wedge-alarm`, `nm-home-resolver`, `self-update-source`, and `watched-tools.json`.
 - Settings that loosen a safety boundary: `wedge-evidence-guards`, `claude-permission-mode`, `permission-prompts`, `codex-permission-mode`, `codex-approval-mode`, `launch-env-allowlist`, `dispatch-never-send`, `voice-read-deny`, `voice-read-scope`, `external-review-backup`, `crew-exclude-tools`, `claude-worker-plugins-off`, `herdr-lifecycle-spawn-guard`, `contribution-issue-replies`, `away-standing-dispatch`, and `gate-skip-projects`.
 
@@ -1445,6 +1447,29 @@ The optional local, gitignored `config/validation-admit` file overrides either l
 The file may hold optional `key=value` lines (`max-load1=<number>` for an explicit 1-minute load limit, `min-avail-gb=<number>` for minimum available memory in GB); blank lines and `#` comments are ignored, and an unusable value keeps its default.
 The script's header owns the verdict line, the spacing, wait, and jitter rules, and the exit codes; `bin/fm-host-probe-lib.sh` owns the probes.
 
+## Automatic deploys (config/auto-deploy)
+
+The optional local, gitignored `config/auto-deploy` file is the switch that lets a project's merged work go live by itself.
+Each line is `<project> on|off [paused-with=<other project>]`; `paused-with` also holds the project while the other one is paused.
+Without the file, or without a line, a project is off, so every project starts off.
+A project that is off is still decided: `bin/fm-deploy.sh status` and the journal say what would have been deployed.
+Merged work that changes only documents or CI files starts no deploy.
+Only an ask of `never` deploys by itself; as a present limit, `risky only` is held like any other value.
+A deploy the estate declines and never runs keeps holding its project until `bin/fm-deploy.sh decline <deploy-id>` closes it; never use it for a deploy that ran, failed, or may still be running.
+Do not switch a project on until something undoes and reports its failed deploys, because `bin/fm-deploy.sh` does not.
+How a project deploys, its command, its undo, and whether to ask are the Plan's own settings (`work-axi project show <project>`) and are not repeated here.
+
+A pull request counts as having passed its checks under this rule:
+
+- When GitHub reports any check on its head, only GitHub counts, and a failed or running check blocks.
+- When GitHub reports none, no-mistakes' own record of the run on that head must show that both Test and Lint passed; skipped, warned, missing, or unreadable is not proof.
+- Only when no-mistakes' record was read and has no run for that pull request does the no-mistakes section of its text count; a missing or unreadable database holds the project.
+- One pull request without proof holds everything that would go live with it.
+
+The evidence used is recorded with each decision.
+The file belongs in the home whose dispatcher receives the live checker's signals; it is captain-only and not inherited by secondmate homes.
+[`bin/fm-deploy.sh`](../bin/fm-deploy.sh) owns the full list of what holds a deploy, the signal, and the records.
+
 ## Small-change gate skip (config/gate-skip-projects)
 
 The optional local, gitignored `config/gate-skip-projects` file lists registered project names, one per line, where `bin/fm-gate-skip.sh` may allow a small, safe change to skip the `no-mistakes` pipeline gate after running the default branch's configured test and lint commands.
@@ -1679,7 +1704,7 @@ Only explicit keys with valid source `[at=<epoch>]` timestamps can be aged.
 Repeats start at that interval, double after each repeat, and cap at `FM_OPEN_DECISION_BACKOFF_MAX_SECS`, which defaults to `14400` seconds.
 Both settings must be canonical positive integers of at most nine digits, with the cap at least the threshold.
 Invalid settings stop the watcher with an error when the flag is present.
-Pass them in the watcher's environment, or export them in `config/watch.env` for watchers started through `bin/fm-watch-arm.sh`.
+Pass them in the watcher's environment, or export them in `config/watch.env` for watchers started through `bin/fm-watch-arm.sh` or the dispatcher.
 The flag is home-local and is not inherited by secondmate homes.
 `bin/fm-watch.sh`'s `open_decision_reminder_tick` owns the per-key schedule, which persists across watcher restarts.
 
@@ -3707,7 +3732,9 @@ The dashboard owns account creation, identity linking, bot installation, and tok
 
 The locked session-start bootstrap step turns the token into local generated state.
 It writes `state/x-watch.check.sh`, a byte-static identity shim for `bin/fm-x-poll.sh`, and `config/x-mode.env`, which exports `FM_CHECK_INTERVAL=30` for watcher processes in that home.
-Independent home-local watcher overrides belong in `config/watch.env` as exported shell assignments; `bin/fm-watch-arm.sh` loads it before `config/x-mode.env`, so Relay retains its required cadence and bootstrap never removes non-Relay tuning. Only watchers started through that arm read it: the Codex checkpoint route (`bin/fm-watch-checkpoint.sh` with no `config/supervision-host`) and the away-mode daemon (`bin/fm-supervise-daemon.sh`) start `bin/fm-watch.sh` directly and use the watcher defaults.
+Independent home-local watcher overrides belong in `config/watch.env` as exported shell assignments; `bin/fm-watch-arm.sh` and the dispatcher (`bin/fm-dispatcher.sh`, at each watcher start) load it before `config/x-mode.env`, so Relay retains its required cadence and bootstrap never removes non-Relay tuning.
+The dispatcher loads both files for its watcher only, not for its own process.
+Only watchers started through those two read it: the Codex checkpoint route (`bin/fm-watch-checkpoint.sh` with no `config/supervision-host`) and the away-mode daemon (`bin/fm-supervise-daemon.sh`) start `bin/fm-watch.sh` directly and use the watcher defaults.
 
 The watcher accepts the shim only when its bytes match the expected generated content, then invokes the trusted repository poll script directly instead of executing state-file source.
 This section owns the Relay cadence contract:
@@ -4699,7 +4726,7 @@ FM_STALE_ESCALATE_SECS=240         # idle seconds before a provably-working stal
 FM_AGY_IDLE_NUDGE_GRACE_SECS=120   # seconds an agy ship or scout worker may stay idle after its one automatic Enter nudge before the single stale escalation; zero or invalid values use 120
 FM_BUSY_TURN_MAX_SECS=3600         # maximum age without a completed turn, explicit native-harness progress, or opted-in model progress (see the stream option above; bin/fm-watch.sh owns marker selection), before the same wedge escalation used for a provably-working non-busy stale takes over; inspection-only (stalled-worker recovery, see FM_STALL_SECS, is separate); a declared external wait, an attended verified captain-held transfer, an attended backlog captain hold on the crew's task, or - where config/wedge-defer-worker-wait or config/wedge-defer-parked-gate arms it - the worker's own still-open newest `blocked:` or `needs-decision:` line or a validation gate of the crew's own awaiting the supervisor's still-unanswered decision, or - where config/wedge-defer-validating arms it - an attributed validation run that is running or fixing, takes the FM_PAUSE_RESURFACE_SECS recheck below instead
 FM_STREAM_SILENT_MAX_SECS=         # opt-in Pi worker foreground model-stream silence threshold; off by default; see the option above and bin/fm-busy-lib.sh
-FM_PAUSE_RESURFACE_SECS=14400      # four hours between bounded rechecks of a declared external wait or verified captain-held transfer, repeated new-hash stale alarms for an ordinary crew task with an open backlog captain call, and repeated first-sight alarms from an otherwise-unclassifiable pane whose recovery-grade endpoint probe proves its agent alive and whose own status log or task worktree was written within FM_STALE_ESCALATE_SECS (without that progress evidence every new hash still surfaces immediately); a structured until time can make an external-wait recheck occur sooner but cannot extend this bound; this includes a live idle pane after its first inconclusive stale wake, a provably-working pane whose own unelapsed declared wait, backlog captain hold, or, where config/wedge-defer-worker-wait or config/wedge-defer-parked-gate arms it, its worker's own still-open `blocked:` or `needs-decision:` line or unanswered supervisor-owed validation gate, or, where config/wedge-defer-validating arms it, attributed validation run that is running or fixing, defers its FM_STALE_ESCALATE_SECS escalation, and a live busy pane past FM_BUSY_TURN_MAX_SECS, while the away-mode daemon uses the same setting and ages its window against the crew's own latest status line rather than pane busy state; set it in config/watch.env for durable non-Relay tuning of watchers started through bin/fm-watch-arm.sh, while the Codex checkpoint route with no config/supervision-host and the away-mode daemon start the watcher directly and use the default; a captain-held transfer or backlog captain hold is never rechecked while the away-posture record exists, while an armed validation gate awaiting the supervisor's decision keeps this recheck in either posture
+FM_PAUSE_RESURFACE_SECS=14400      # four hours between bounded rechecks of a declared external wait or verified captain-held transfer, repeated new-hash stale alarms for an ordinary crew task with an open backlog captain call, and repeated first-sight alarms from an otherwise-unclassifiable pane whose recovery-grade endpoint probe proves its agent alive and whose own status log or task worktree was written within FM_STALE_ESCALATE_SECS (without that progress evidence every new hash still surfaces immediately); a structured until time can make an external-wait recheck occur sooner but cannot extend this bound; this includes a live idle pane after its first inconclusive stale wake, a provably-working pane whose own unelapsed declared wait, backlog captain hold, or, where config/wedge-defer-worker-wait or config/wedge-defer-parked-gate arms it, its worker's own still-open `blocked:` or `needs-decision:` line or unanswered supervisor-owed validation gate, or, where config/wedge-defer-validating arms it, attributed validation run that is running or fixing, defers its FM_STALE_ESCALATE_SECS escalation, and a live busy pane past FM_BUSY_TURN_MAX_SECS, while the away-mode daemon uses the same setting and ages its window against the crew's own latest status line rather than pane busy state; set it in config/watch.env for durable non-Relay tuning of watchers started through bin/fm-watch-arm.sh or the dispatcher, while the Codex checkpoint route with no config/supervision-host and the away-mode daemon start the watcher directly and use the default; a captain-held transfer or backlog captain hold is never rechecked while the away-posture record exists, while an armed validation gate awaiting the supervisor's decision keeps this recheck in either posture
 FM_PAUSE_UNDATED_MAX_SECS=86400   # seconds before an undated worker pause becomes overdue where config/pause-ceiling arms the pause ceiling; zero or invalid values use 86400; see "Pause ceiling (config/pause-ceiling)" above
 FM_SECONDMATE_WAKE_STALL_SECS=180  # minimum interval with no change of the oldest actionable foreign wake-queue row (it advances as the mate drains, and a queue reprovisioned under the same task id starts a fresh interval at whatever sequence it restarts) before an endpoint-recorded local secondmate produces one durable parent wake-loop-stall notification for that no-progress episode; a mate that is provably inside an active turn (an exact busy verdict) does not escalate until that same no-progress interval reaches FM_BUSY_TURN_MAX_SECS above; a mate whose busy class is exactly idle, whose agent is alive, and whose composer is not pending is rung once so its own home can drain, and the parent notification is withheld until that same row stays frozen for another stall interval; unknown or ring-unsafe panes keep the parent alarm; declared external-wait pause rows are excluded, and zero or invalid values use 180
 FM_SECONDMATE_LIVENESS_SECS=60   # seconds between watcher probes of each registered secondmate's recorded endpoint; bin/fm-secondmate-liveness-lib.sh owns recovery actions and refusal rules; zero or invalid values use 60

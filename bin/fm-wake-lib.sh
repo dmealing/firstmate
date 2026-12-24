@@ -255,6 +255,17 @@ fm_poll_derived_grace() {
   printf '%s\n' "$derived"
 }
 
+# Load a home's watcher settings into this shell, for whoever starts the watcher.
+# Home-local tuning (watch.env) is independent of Relay's generated cadence
+# artifact (x-mode.env), which is sourced second so its required 30s cadence
+# remains authoritative for an opted-in home.
+fm_watch_load_settings() {  # <config-dir>
+  # shellcheck source=/dev/null
+  [ ! -f "$1/watch.env" ] || . "$1/watch.env"
+  # shellcheck source=/dev/null
+  [ ! -f "$1/x-mode.env" ] || . "$1/x-mode.env"
+}
+
 # fm_watcher_stall_bound [poll-seconds]
 # Hard bound on a live watcher holder's beacon age: FM_WATCHER_STALL_BOUND,
 # defaulting to 3x the watcher's stale grace (FM_WATCHER_STALE_GRACE, else
