@@ -2195,6 +2195,16 @@ test_slash_completion_menu_is_a_blocking_dialog() {
   [ "$rc" -eq 0 ] || fail "a scrolled-off menu with wrapped descriptions should still match"
   [ "$out" = 'Claude slash-command completion menu' ] || fail "dialog name was '$out'"
 
+  local trailer
+  for trailer in 'one — dash' 'more…' '↓ 12 more' '20°C'; do
+    out=$(fm_composer_blocking_dialog "$screen"$'\n'"  $trailer"); rc=$?
+    [ "$rc" -eq 0 ] || fail "a menu followed by '$trailer' should still match"
+  done
+  for trailer in "$rule" '╭──╮' '› ' '┃ ' '⟩ ' '→ ' '❭ '; do
+    out=$(fm_composer_blocking_dialog "$screen"$'\n'"$trailer"); rc=$?
+    [ "$rc" -eq 1 ] || fail "menu rows above '$trailer' must not match"
+  done
+
   # Recorded Claude 2.1.291 captures: open menus match, idle does not.
   for name in exit-typed exit-typed-with-notice slash-only truncated-name; do
     out=$(fm_composer_blocking_dialog "$(cat "$dir/$name.ansi")"); rc=$?

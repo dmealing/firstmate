@@ -1937,7 +1937,7 @@ SH
 test_exit_herdr_slash_menu_clears_own_exit_and_keeps_person_text() {
   local dir out rc mode
   local capdir="$ROOT/tests/captures/claude-2.1.291-slash-popup"
-  for mode in short-own captured-own short-person; do
+  for mode in short-own captured-own short-person grey-own grey-person; do
     dir=$(new_case "herdr-slash-$mode")
     make_fake_herdr_slash_stub "$dir"
     add_task "$dir" t1 claude ship herdr "fmlab:%7"
@@ -1964,11 +1964,19 @@ test_exit_herdr_slash_menu_clears_own_exit_and_keeps_person_text() {
         claude_short_slash_menu_screen highlighted > "$dir/fake/screen"
         claude_rule_composer_screen '/exit now' > "$dir/fake/after-escape"
         ;;
+      grey-own)
+        claude_short_slash_menu_screen highlighted > "$dir/fake/screen"
+        claude_rule_composer_screen $'\e[38;2;112;112;112m/exit\e[0m' > "$dir/fake/after-escape"
+        ;;
+      grey-person)
+        claude_short_slash_menu_screen highlighted > "$dir/fake/screen"
+        claude_rule_composer_screen $'\e[38;2;112;112;112m/help\e[0m' > "$dir/fake/after-escape"
+        ;;
     esac
     out=$(PATH="$dir/fakebin:$PATH" FM_HOME="$dir/home" FM_FAKE_DIR="$dir/fake" \
       FM_CONTROL_POLL=0.01 FM_CONTROL_SETTLE_WAIT=0.05 FM_CONTROL_EXIT_WAIT=0.2 \
       "$CONTROL" t1 exit 2>&1); rc=$?
-    if [ "$mode" = short-person ]; then
+    if [[ $mode == *-person ]]; then
       expect_code 1 "$rc" "fake herdr ($mode) must refuse over person text"$'\n'"$out"
       assert_contains "$out" "visibly holds pending text" "fake herdr ($mode) refusal should name pending text"
       [ "$(cat "$dir/fake/herdr-keys")" = escape ] \

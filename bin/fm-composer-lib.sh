@@ -2479,7 +2479,7 @@ _fm_composer_plain_blocking_dialog() {  # <plain-screen> -> dialog name
           if (slash_after > 4 \
               || norm ~ /^[ \t]*❯[ \t]*$/ \
               || norm ~ /^[ \t]*❯[ \t]+[^ \t\/]/ \
-              || row ~ /[╭╮╰╯]/) {
+              || row ~ /^[ \t]*(╭|╮|╰|╯|─|┃|›|⟩|→|❭)/) {
             slash_selected = 0
             slash_menu = 0
             slash_maxrun = 0

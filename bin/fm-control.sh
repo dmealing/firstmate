@@ -909,6 +909,19 @@ capture_composer_content() {
   fm_composer_extract_selected_content styled=0 "$cap" 2>/dev/null
 }
 
+exit_composer_state() {
+  local state held
+  state=$(fm_backend_composer_state "$BACKEND" "$T" "$LABEL" 2>/dev/null) || state=unknown
+  if [ "$state" = empty ] && [ "$BACKEND:$HARNESS" = herdr:claude ]; then
+    if ! held=$(capture_composer_content); then
+      state=unknown
+    elif [ -n "${held//[$' \t\r\n\v\f']/}" ]; then
+      state=pending
+    fi
+  fi
+  printf '%s' "$state"
+}
+
 # clear_pending_composer_keys <key>: press <key> up to DISCARD_PRESSES times
 # until the composer settles to `empty`. Polls for up to SETTLE_WAIT after each
 # press so a slow redraw does not spend extra presses; any non-pending,
@@ -923,7 +936,7 @@ clear_pending_composer_keys() {  # <key>
     elapsed=0
     while :; do
       : > "$FM_COMPOSER_DIALOG_SINK" || true
-      state=$(fm_backend_composer_state "$BACKEND" "$T" "$LABEL" 2>/dev/null) || state=unknown
+      state=$(exit_composer_state)
       if [ -s "${FM_COMPOSER_DIALOG_SINK:-}" ]; then
         refuse_blocking_prompt "$(cat "$FM_COMPOSER_DIALOG_SINK")"
       fi
@@ -977,8 +990,7 @@ dismiss_slash_completion_menu() {  # <exit-cmd>
   while :; do
     : > "$FM_COMPOSER_DIALOG_SINK" \
       || die "task $ID's dialog check could not be recorded"
-    composer_state=$(fm_backend_composer_state "$BACKEND" "$T" "$LABEL" 2>/dev/null) \
-      || composer_state=unknown
+    composer_state=$(exit_composer_state)
     dialog=
     [ ! -s "$FM_COMPOSER_DIALOG_SINK" ] || dialog=$(cat "$FM_COMPOSER_DIALOG_SINK")
     case "$dialog" in
@@ -1086,8 +1098,7 @@ do_exit() {
   [ "$HARNESS" != agy ] || clear_agy_doorbell
   : > "$FM_COMPOSER_DIALOG_SINK" \
     || die "task $ID's dialog check could not be recorded"
-  composer_state=$(fm_backend_composer_state "$BACKEND" "$T" "$LABEL" 2>/dev/null) \
-    || composer_state=unknown
+  composer_state=$(exit_composer_state)
   # The classify that filled the sink ran in a subshell, so read the file
   # rather than a function that subshell sourced.
   if [ -s "${FM_COMPOSER_DIALOG_SINK:-}" ]; then
