@@ -27,6 +27,8 @@ REPLACEMENT_OWNER_PID=
 STALL_WORKER_PID=
 STALL_REPLACEMENT_PID=
 STALL_JOB_GROUP=
+RECLAIM_FIRST_PID=
+RECLAIM_SECOND_PID=
 QUIET_WORKER_PID=
 SCAN_LANE_PID=
 mkdir -p "$REMOTE_ROOT/bin" "$REMOTE_HOME" "$ACCOUNT_HOME" "$RUNTIME_BIN"
@@ -44,7 +46,7 @@ cleanup_remote_job_fixture() {
   [ -z "$QUIET_WORKER_PID" ] || kill -KILL "$QUIET_WORKER_PID" 2>/dev/null || true
   [ -z "$SCAN_LANE_PID" ] || kill -KILL "$SCAN_LANE_PID" 2>/dev/null || true
   local stall_pid
-  for stall_pid in "$STALL_WORKER_PID" "$STALL_REPLACEMENT_PID"; do
+  for stall_pid in "$STALL_WORKER_PID" "$STALL_REPLACEMENT_PID" "$RECLAIM_FIRST_PID" "$RECLAIM_SECOND_PID"; do
     [ -n "$stall_pid" ] || continue
     kill -KILL "$stall_pid" 2>/dev/null || true
     wait "$stall_pid" 2>/dev/null || true
@@ -89,7 +91,12 @@ cat > "$REMOTE_ROOT/bin/fm-shutdown-job.sh" <<'SH'
 #!/bin/bash
 trap '' HUP INT TERM
 printf 'started\n' > "$1"
-sleep 3
+# With a release file, the write waits for the test rather than for a timer.
+if [ -n "${3:-}" ]; then
+  while [ ! -e "$3" ] && [ -d "${3%/*}" ]; do sleep 0.05; done
+else
+  sleep 3
+fi
 printf 'ran\n' > "$2"
 SH
 cat > "$REMOTE_ROOT/bin/fm-output-job.sh" <<'SH'
@@ -482,6 +489,85 @@ wait "$OTHER_PID" 2>/dev/null || true
 OTHER_PID=
 pass "stale ownership is reclaimed without signaling a reused pid"
 
+# Two workers reclaim one stale lock. The first is held as it removes the lock
+# it judged stale; the second is held just before publishing worker.pid. Unless
+# reclaiming is exclusive, the first removes the second's new lock and the second
+# then overwrites worker.pid, so no start can ever report ready again.
+RECLAIM="$TMP_ROOT/reclaim"
+mkdir -p "$RECLAIM/first-bin" "$RECLAIM/second-bin" "$RECLAIM/state/worker.lock"
+chmod 700 "$RECLAIM/state" "$RECLAIM/state/worker.lock"
+touch -t 200001010000 "$RECLAIM/state/worker.lock"
+cat > "$RECLAIM/first-bin/rm" <<'SH'
+#!/bin/bash
+case "$*" in
+  */worker.lock/pid*)
+    : > "$FM_RECLAIM/first-held"
+    for _ in $(seq 1 600); do [ -e "$FM_RECLAIM/first-go" ] && break; /bin/sleep 0.1; done
+    ;;
+esac
+exec /bin/rm "$@"
+SH
+cat > "$RECLAIM/second-bin/mktemp" <<'SH'
+#!/bin/bash
+case "$*" in
+  */state/.pid.XXXXXX)
+    : > "$FM_RECLAIM/second-held"
+    for _ in $(seq 1 600); do [ -e "$FM_RECLAIM/second-go" ] && break; /bin/sleep 0.1; done
+    ;;
+esac
+exec "$FM_REAL_MKTEMP" "$@"
+SH
+chmod +x "$RECLAIM/first-bin/rm" "$RECLAIM/second-bin/mktemp"
+start_reclaimer() { # <name>; sets RECLAIMER_PID
+  # shellcheck disable=SC2031 # The shim directory extends this shell's own PATH.
+  HOME="$ACCOUNT_HOME" FM_ROOT_OVERRIDE="$REMOTE_ROOT" FM_REMOTE_JOB_STATE_ROOT="$RECLAIM/state" \
+    FM_RECLAIM="$RECLAIM" FM_REAL_MKTEMP="$(command -v mktemp)" PATH="$RECLAIM/$1-bin:$PATH" \
+    "$BASH" "$REMOTE_ROOT/bin/fm-remote-job-worker.sh" --serve > "$RECLAIM/$1.log" 2>&1 &
+  RECLAIMER_PID=$!
+}
+start_reclaimer first
+RECLAIM_FIRST_PID=$RECLAIMER_PID
+for _ in $(seq 1 600); do [ -e "$RECLAIM/first-held" ] && break; sleep 0.1; done
+[ -e "$RECLAIM/first-held" ] || fail "the first reclaimer never reached the stale lock: $(cat "$RECLAIM/first.log")"
+start_reclaimer second
+RECLAIM_SECOND_PID=$RECLAIMER_PID
+# An exclusive reclaim keeps the second worker out, so this wait may expire.
+for _ in $(seq 1 30); do [ -e "$RECLAIM/second-held" ] && break; sleep 0.1; done
+: > "$RECLAIM/first-go"
+for _ in $(seq 1 600); do
+  [ "$(cat "$RECLAIM/state/worker.pid" 2>/dev/null)" = "$RECLAIM_FIRST_PID" ] && break
+  sleep 0.1
+done
+[ "$(cat "$RECLAIM/state/worker.pid" 2>/dev/null)" = "$RECLAIM_FIRST_PID" ] \
+  || fail "the first reclaimer never published its pid: $(cat "$RECLAIM/first.log")"
+: > "$RECLAIM/second-go"
+for _ in $(seq 1 600); do kill -0 "$RECLAIM_SECOND_PID" 2>/dev/null || break; sleep 0.1; done
+! kill -0 "$RECLAIM_SECOND_PID" 2>/dev/null || fail "two workers kept serving one stale lock"
+wait "$RECLAIM_SECOND_PID" || fail "the losing reclaimer failed: $(cat "$RECLAIM/second.log")"
+RECLAIM_SECOND_PID=
+[ "$(cat "$RECLAIM/state/worker.lock/pid")" = "$(cat "$RECLAIM/state/worker.pid")" ] \
+  || fail "worker.pid and the worker lock name different workers"
+kill -TERM "$RECLAIM_FIRST_PID"
+wait "$RECLAIM_FIRST_PID" 2>/dev/null || true
+RECLAIM_FIRST_PID=
+pass "only one worker reclaims a stale lock"
+
+# A worker that never becomes ready must still fail. Its sleeps are skipped, so
+# this covers the whole bounded wait, retry included, without the wall-clock cost.
+NEVER_ROOT="$TMP_ROOT/never-ready-root"
+cp -R "$REMOTE_ROOT" "$NEVER_ROOT"
+printf '#!/bin/bash\nexit 0\n' > "$NEVER_ROOT/bin/fm-remote-job-worker.sh"
+# shellcheck disable=SC2016 # The child shell expands its own arguments.
+NEVER_OUT=$(FM_REMOTE_JOB_STATE_ROOT="$TMP_ROOT/never-ready-jobs" FM_REMOTE_JOB_PLATFORM_OVERRIDE=linux \
+  "$BASH" -c '
+    . "$1/bin/fm-remote-job-lib.sh"
+    sleep() { :; }
+    fm_remote_job_ensure_worker "$2" "$3" && exit 1
+    printf "%s\n" "$FM_REMOTE_JOB_ERROR"
+  ' never-ready "$ROOT" "$NEVER_ROOT" "$ACCOUNT_HOME") || fail "a worker that never becomes ready was reported ready"
+assert_contains "$NEVER_OUT" 'did not report ready after startup' "a never-ready worker failed without a clear reason"
+pass "a worker that never becomes ready fails within a bounded wait"
+
 FM_REMOTE_JOB_TIMEOUT=1
 fm_remote_job_stage "$ACCOUNT_HOME" "$REMOTE_ROOT" "$REMOTE_HOME" fm-timeout-job.sh < /dev/null > /dev/null
 JOB_ID=$FM_REMOTE_JOB_ID
@@ -654,15 +740,18 @@ pass "sibling polls never preempt each other into a re-arm churn loop"
 
 STARTED="$TMP_ROOT/shutdown-started"
 SHUTDOWN_SIDE_EFFECT="$TMP_ROOT/shutdown-side-effect"
-FM_REMOTE_JOB_TIMEOUT=5
+SHUTDOWN_RELEASE="$TMP_ROOT/shutdown-release"
+# The job's own deadline must not be what stops the command.
+FM_REMOTE_JOB_TIMEOUT=60
 fm_remote_job_stage "$ACCOUNT_HOME" "$REMOTE_ROOT" "$REMOTE_HOME" \
-  fm-shutdown-job.sh "$STARTED" "$SHUTDOWN_SIDE_EFFECT" < /dev/null > /dev/null
+  fm-shutdown-job.sh "$STARTED" "$SHUTDOWN_SIDE_EFFECT" "$SHUTDOWN_RELEASE" < /dev/null > /dev/null
 JOB_ID=$FM_REMOTE_JOB_ID
 for _ in $(seq 1 100); do
   [ -f "$STARTED" ] && break
   sleep 0.05
 done
 assert_present "$STARTED" "the shutdown fixture did not begin executing"
+GROUP_PID=$(cat "$STATE_ROOT/jobs/$JOB_ID/.claim/group")
 WORKER_PID=$(cat "$STATE_ROOT/worker.pid")
 kill -TERM "$WORKER_PID"
 await_term "$WORKER_PID" "$TMP_ROOT/worker.err"
@@ -671,6 +760,7 @@ for _ in $(seq 1 100); do
   sleep 0.05
 done
 kill -0 "$WORKER_PID" 2>/dev/null && fail "the worker did not finish its TERM shutdown"
+kill -0 -- "-$GROUP_PID" 2>/dev/null && fail "the active command survived worker shutdown"
 HOME="$ACCOUNT_HOME" FM_ROOT_OVERRIDE="$REMOTE_ROOT" FM_REMOTE_JOB_STATE_ROOT="$STATE_ROOT" \
   FM_REMOTE_JOB_PLATFORM_OVERRIDE=Linux FM_REMOTE_JOB_TIMEOUT=1 \
   "$REMOTE_ROOT/bin/fm-remote-job-worker.sh" >> "$TMP_ROOT/worker.out" 2>> "$TMP_ROOT/worker.err" &
@@ -681,22 +771,24 @@ done
 assert_present "$STATE_ROOT/worker.ready" "the replacement worker did not become ready"
 fm_remote_job_wait "$ACCOUNT_HOME" "$JOB_ID" || fail "$FM_REMOTE_JOB_ERROR"
 [ "$FM_REMOTE_JOB_EXIT" -eq 125 ] || fail "the interrupted job did not publish an unknown-completion result"
-sleep 3
+touch "$SHUTDOWN_RELEASE"
 assert_absent "$SHUTDOWN_SIDE_EFFECT" "the active command mutated after worker shutdown"
 fm_remote_job_reap "$ACCOUNT_HOME" "$JOB_ID" || fail "the interrupted job could not be reaped"
 pass "worker shutdown terminates the active command tree before replacement"
 
 CRASH_STARTED="$TMP_ROOT/crash-started"
 CRASH_SIDE_EFFECT="$TMP_ROOT/crash-side-effect"
-FM_REMOTE_JOB_TIMEOUT=5
+CRASH_RELEASE="$TMP_ROOT/crash-release"
+FM_REMOTE_JOB_TIMEOUT=60
 fm_remote_job_stage "$ACCOUNT_HOME" "$REMOTE_ROOT" "$REMOTE_HOME" \
-  fm-shutdown-job.sh "$CRASH_STARTED" "$CRASH_SIDE_EFFECT" < /dev/null > /dev/null
+  fm-shutdown-job.sh "$CRASH_STARTED" "$CRASH_SIDE_EFFECT" "$CRASH_RELEASE" < /dev/null > /dev/null
 JOB_ID=$FM_REMOTE_JOB_ID
 for _ in $(seq 1 100); do
   [ -f "$CRASH_STARTED" ] && break
   sleep 0.05
 done
 assert_present "$CRASH_STARTED" "the crash fixture did not begin executing"
+GROUP_PID=$(cat "$STATE_ROOT/jobs/$JOB_ID/.claim/group")
 CRASHED_WORKER_PID=$(cat "$STATE_ROOT/worker.pid")
 kill -KILL "$CRASHED_WORKER_PID"
 for _ in $(seq 1 200); do
@@ -708,7 +800,10 @@ done
   || fail "the Linux supervisor did not restart a crashed worker"
 fm_remote_job_wait "$ACCOUNT_HOME" "$JOB_ID" || fail "$FM_REMOTE_JOB_ERROR"
 [ "$FM_REMOTE_JOB_EXIT" -eq 125 ] || fail "worker crash recovery did not publish unknown completion"
-sleep 3
+# Recovery publishes only after stopping the orphan, however long it takes, so
+# the command is released to write only once that result is in.
+kill -0 -- "-$GROUP_PID" 2>/dev/null && fail "the orphaned command survived worker crash recovery"
+touch "$CRASH_RELEASE"
 assert_absent "$CRASH_SIDE_EFFECT" "an orphaned command mutated after worker crash recovery"
 fm_remote_job_reap "$ACCOUNT_HOME" "$JOB_ID" || fail "the crash-recovered job could not be reaped"
 fm_remote_job_probe "$ACCOUNT_HOME" || fail "the restarted worker did not remain ready"
@@ -1126,6 +1221,28 @@ sleep 0.5
 assert_absent "$OWNER_SIDE_EFFECT" \
   "the replacement owner's command kept running after its own shutdown"
 pass "a lost owner terminates without stopping the replacement owner's work"
+
+# Bash 5.2 can run a pending signal trap while parsing a command substitution,
+# reading the trap text as the rest of that substitution and dropping the signal
+# when it finds no closing ")". Pin the helper on the one-line reproduction.
+TRAP_CMD_SUB_RC=0
+# shellcheck disable=SC2016 # The child shell expands its own arguments and command substitutions.
+TRAP_CMD_SUB_OUT=$("$BASH" -c '
+  . "$1/bin/fm-remote-job-lib.sh"
+  on_term() { printf "TRAPPED\n"; exit 143; }
+  fm_remote_job_set_signal_trap on_term TERM
+  x=$(kill -TERM $$)$(true)
+  : "$x"
+  echo SURVIVED
+' trap-cmd-sub "$ROOT" 2>&1) || TRAP_CMD_SUB_RC=$?
+[ "$TRAP_CMD_SUB_RC" -eq 143 ] \
+  || fail "the command-substitution TERM trap exited $TRAP_CMD_SUB_RC instead of 143: $TRAP_CMD_SUB_OUT"
+assert_contains "$TRAP_CMD_SUB_OUT" 'TRAPPED' \
+  "the command-substitution TERM trap handler did not run"
+case "$TRAP_CMD_SUB_OUT" in
+  *SURVIVED*) fail "the command-substitution TERM trap fell through: $TRAP_CMD_SUB_OUT" ;;
+esac
+pass "signal traps run when a signal lands during command-substitution parsing"
 
 # Shutdown publishes quarantine, then stops the command, then clears quarantine.
 # Steal the lock in that gap: the ousted worker must not write or clear the

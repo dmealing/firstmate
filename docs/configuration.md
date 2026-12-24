@@ -1770,12 +1770,12 @@ The [`fm-spawn.sh` header](../bin/fm-spawn.sh) owns the exact base rule, and the
 ## Gate defaults (.no-mistakes.yaml)
 
 The tracked [`.no-mistakes.yaml`](../.no-mistakes.yaml) sets `test.evidence.store_in_repo: true` and runs the canonical [shell/workflow lint](../bin/fm-lint.sh) followed by the [Pi production-consumer typecheck](../tests/fm-pi-primary-types.test.sh) in the compiler-owning lint phase.
-Its `commands.test` runs only the existing test scripts a change touches, through `bin/fm-test-run.sh --touched`, and `test.live_evidence: false` ends the Test step there when they pass, with no agent.
-Its `test.instructions` reach an agent only when that command fails, and keep it to repairing the failed script and off full-suite or family walks, which CI owns.
+Its `commands.test` runs no behavior test: `bin/fm-test-run.sh --check-coverage` proves in seconds that every test script belongs to a GitHub job, and `test.live_evidence: false` ends the Test step there when it passes, with no agent.
+Its `test.instructions` reach an agent only when that command fails, and keep it to repairing that coverage failure without running behavior tests.
 Storing evidence in the repo publishes each run's test artifacts to the orphan `no-mistakes/evidence` branch and links them from the PR body, instead of keeping them on local disk under the no-mistakes home.
 
 That branch shares no history with code branches, so evidence never enters a pushed feature branch or the default branch; the worktree's `.no-mistakes/` stays local and CI rejects tracked entries under that path.
-The [`firstmate-coding-guidelines` skill](../.agents/skills/firstmate-coding-guidelines/SKILL.md#no-mistakes-test-configuration) owns why `commands.test` stays this narrow.
+The [`firstmate-coding-guidelines` skill](../.agents/skills/firstmate-coding-guidelines/SKILL.md#no-mistakes-test-configuration) owns the test policy: what a worker runs before validation, and what GitHub runs.
 
 `commands.test` executes code, so no-mistakes honors it only from the default-branch copy of `.no-mistakes.yaml`; a pushed branch cannot change what the gate runs.
 See [CONTRIBUTING.md](../CONTRIBUTING.md) for the firstmate-specific local test policy and entry points.

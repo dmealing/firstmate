@@ -115,7 +115,7 @@ worker_write_heartbeat() { # <owner-pid>
 worker_heartbeat_loop() { # <account-home> <owner-pid>
   local account_home=$1 owner=$2 ready owner_state
   ready=$(fm_remote_job_worker_ready_path)
-  trap 'exit 0' HUP INT TERM
+  fm_remote_job_set_signal_trap 'exit 0' HUP INT TERM
   while kill -0 "$owner" 2>/dev/null &&
     owner_state=$(/bin/ps -p "$owner" -o state= 2>/dev/null) &&
     [ -n "$owner_state" ] && [[ "$owner_state" != *Z* ]] &&
@@ -234,11 +234,27 @@ worker_acquire_lock() { # <account-home> <identity>
       sleep 0.1
       continue
     fi
-    [ ! -L "$WORKER_LOCK/pid" ] && [ ! -L "$WORKER_LOCK/start" ] && [ ! -L "$WORKER_LOCK/command" ] || return 1
-    rm -f -- "$WORKER_LOCK/pid" "$WORKER_LOCK/start" "$WORKER_LOCK/command" || return 1
-    rmdir "$WORKER_LOCK" || return 1
+    worker_reclaim_stale_lock "$account_home" || return 1
   done
   return 1
+}
+
+# Remove a stale lock while holding the reclaim mutex, so only one contender can
+# judge and remove it. The staleness checks repeat under the mutex: a contender
+# that judged the old lock must not remove the one its successor just published.
+worker_reclaim_stale_lock() { # <account-home>
+  local account_home=$1 mutex="$FM_REMOTE_JOB_STATE/worker.reclaim" status=0
+  fm_remote_job_reload_lock_acquire "$mutex" || return 1
+  if [ -d "$WORKER_LOCK" ] && [ ! -L "$WORKER_LOCK" ] &&
+    [ ! -e "$WORKER_LOCK/quarantine" ] && [ ! -L "$WORKER_LOCK/quarantine" ] &&
+    ! fm_remote_job_lock_owner_matches_process "$account_home" &&
+    ! fm_remote_job_probe "$account_home" && ! worker_lock_recent; then
+    [ ! -L "$WORKER_LOCK/pid" ] && [ ! -L "$WORKER_LOCK/start" ] && [ ! -L "$WORKER_LOCK/command" ] &&
+      rm -f -- "$WORKER_LOCK/pid" "$WORKER_LOCK/start" "$WORKER_LOCK/command" &&
+      rmdir "$WORKER_LOCK" || status=1
+  fi
+  fm_remote_job_reload_lock_release "$mutex" || true
+  return "$status"
 }
 
 # Open the lock directory this process still owns and remember a path that
@@ -563,7 +579,7 @@ worker_shutdown() {
   worker_publish_quarantine || {
     if worker_shutdown_owns_lock; then
       worker_error "cannot guard worker ownership for shutdown"
-      trap worker_shutdown HUP INT TERM
+      fm_remote_job_set_signal_trap worker_shutdown HUP INT TERM
       return 0
     fi
     worker_exit_lost_lock
@@ -1239,7 +1255,7 @@ main() {
     4) worker_error "cannot publish worker code identity"; exit 1 ;;
     *) worker_error "cannot acquire or safely reclaim worker ownership"; exit 1 ;;
   esac
-  trap worker_shutdown HUP INT TERM
+  fm_remote_job_set_signal_trap worker_shutdown HUP INT TERM
   worker_publish_pid || { worker_error "cannot publish worker pid"; exit 1; }
   worker_write_heartbeat "${BASHPID:-$$}" || { worker_error "cannot update worker heartbeat"; exit 1; }
   worker_start_heartbeat "$account_home"
@@ -1306,7 +1322,7 @@ worker_supervise_linux() {
   FM_ROOT=$(fm_remote_job_canonical_existing_dir "$FM_ROOT") || { worker_error "configured FM_ROOT is unsafe"; return 1; }
   [ -f "$FM_ROOT/AGENTS.md" ] && [ ! -L "$FM_ROOT/AGENTS.md" ] || { worker_error "FM_ROOT is not a Firstmate checkout"; return 1; }
   fm_remote_job_prepare_state "$account_home" || { worker_error "$FM_REMOTE_JOB_ERROR"; return 1; }
-  trap worker_supervisor_shutdown HUP INT TERM
+  fm_remote_job_set_signal_trap worker_supervisor_shutdown HUP INT TERM
   while :; do
     if worker_code_root_abandoned; then
       worker_error "configured FM_ROOT $FM_ROOT no longer exists; stopping the abandoned worker supervisor"

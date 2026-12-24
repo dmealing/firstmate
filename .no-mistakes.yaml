@@ -32,12 +32,16 @@ document:
 # Strict dual-SDK compilation belongs to this compiler-owning phase, not Test.
 # The existing type-regression owner also runs in the required portable CI lane.
 #
-# Test runs only the existing scripts the change touches, and a passing run
-# starts no Test agent (test.live_evidence below). The firstmate-coding-guidelines
-# skill owns this policy; the runner's header owns the selection.
+# Test runs no behavior test: GitHub runs the complete suite on the pull request.
+# It only proves in seconds that every test script belongs to a GitHub job, and a
+# pass starts no Test agent (test.live_evidence below). The one behavior test
+# validation still runs is the read guard's SDK regression, on Linux, inside the
+# lint command's type check script, although GitHub runs it too. The
+# firstmate-coding-guidelines skill owns this policy; the runner's header owns the
+# check.
 commands:
   lint: 'FM_LINT_REQUIRE_BOUNDS=1 bin/fm-lint.sh && bash tests/fm-pi-primary-types.test.sh'
-  test: 'bin/fm-test-run.sh --touched'
+  test: 'bin/fm-test-run.sh --check-coverage'
 
 # Publish each run's test evidence to the orphan no-mistakes/evidence branch linked from the PR.
 # The evidence is not committed to the feature or default branch.
@@ -46,11 +50,10 @@ test:
   live_evidence: false
   # Reached only when the test command fails.
   instructions: |
-    The configured test command already ran the existing test scripts this change touches, and one failed. Repair that failure and re-run only the failed script.
-    Use only this repository's own existing tests: never write new test files, scenarios, or scripts to gather evidence, and never start a live primary, harness session, or lab to demonstrate the change. Report a gap as a finding instead.
-    Never run the full suite (bin/fm-test-run.sh --all) or walk a test family; CI owns broad regression.
-    If a command would take more than about ten minutes, stop and report it instead of running it.
-    An existing test that needs Herdr starts its own lab through bin/fm-herdr-lab.sh; never touch the live default Herdr session or fleet panes.
+    The configured test command runs no behavior test. It checks that every test script belongs to a GitHub job and that the jobs stay balanced, and that check failed. Repair what its output names and re-run only bin/fm-test-run.sh --check-coverage.
+    Never run a behavior test here, not even one script; GitHub runs the complete suite on the pull request.
+    Never write new test files, scenarios, or scripts to gather evidence, and never start a live primary, harness session, or lab to demonstrate the change. Report a gap as a finding instead.
+    Never touch the live default Herdr session or fleet panes.
     Do not mutate the operator primary checkout, real fleet FM_HOME state, or production credentials (never sign in, sign out, re-login, or edit credential stores), and keep git changes inside the run worktree.
   evidence:
     store_in_repo: true
