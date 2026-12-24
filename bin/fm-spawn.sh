@@ -248,7 +248,8 @@
 #   any project, Orca included, because an uncapped clone's worker still holds a
 #   place for a capped clone of the same origin - and holds it through metadata
 #   publication. Only a lane with a live session holds a place, so parked lanes
-#   (no live agent, only a saved branch and local copy) never block a spawn. A
+#   (no live agent, only a saved branch and local copy) never block a spawn,
+#   unless the lane keeps a relaunch place (bin/fm-project-capacity-lib.sh). A
 #   spawn that finds
 #   every place held prints one `deferred:` line and exits 75 before any brief
 #   render, endpoint, worktree, record, or backlog move exists, so the task stays
@@ -274,8 +275,9 @@
 #   deferred with exit 75, leaving the lane parked, when live lanes fill that
 #   capacity or another spawn or slot return holds the project's shared lock; a
 #   relaunch that bin/fm-control.sh drives for a lane whose agent was alive
-#   keeps the place it already held and is not counted. A relaunch is
-#   never counted against lane capacity, and a --secondmate spawn is never
+#   keeps the place it already held and is not counted, and so is a relaunch of
+#   a lane that still keeps its relaunch place (bin/fm-project-capacity-lib.sh).
+#   A relaunch is never counted against lane capacity, and a --secondmate spawn is never
 #   counted against either capacity.
 #   Plan approval: a fresh ship or scout spawn first asks the Plan whether the
 #   item may start (bin/fm-plan-start-lib.sh runs `work-axi may-start`), and
