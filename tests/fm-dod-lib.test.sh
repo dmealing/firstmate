@@ -1082,13 +1082,17 @@ SH
   # shellcheck disable=SC2016 # the stub expands the variable when it runs, not here
   printf '#!/usr/bin/env bash\necho "${FM_TEST_GH_PRIVATE:-false}"\n' > "$fakebin/gh"
   mkdir -p "$fakebin/down"
-  printf '#!/usr/bin/env bash\nexit 1\n' > "$fakebin/down/no-mistakes"
+  printf '#!/usr/bin/env bash\necho read >>%q\nexit 1\n' "$fakebin/down/reads" > "$fakebin/down/no-mistakes"
   cp "$fakebin/gh" "$fakebin/down/gh"
   chmod +x "$fakebin/down/no-mistakes" "$fakebin/down/gh"
   line_gh="done [at=1700000000]: PR https://github.com/o/r/pull/43 checks green"
   reason=$(PATH="$fakebin/down:$PATH" accept_done ship no-mistakes "$wt" "$repo" "$line_gh")
   rc=$?
   [ "$rc" -eq 1 ] || fail "done: on a public target with an unreadable run was accepted (exit $rc)"
+  assert_equals 1 "$(wc -l < "$fakebin/down/reads" | tr -d ' ')" "one acceptance must ask for the run status once"
+  FM_CREW_STATE_NO_FORGE=1 FM_TEST_GH_PRIVATE=true PATH="$fakebin/down:$PATH" \
+    accept_done ship no-mistakes "$wt" "$repo" "$line_gh" >/dev/null \
+    && fail "a no-forge read established a private target from the forge"
   FM_TEST_GH_PRIVATE=true PATH="$fakebin/down:$PATH" accept_done ship no-mistakes "$wt" "$repo" "$line_gh" >/dev/null \
     || fail "done: on a private target with an unreadable run was refused"
 

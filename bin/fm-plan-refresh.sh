@@ -19,9 +19,9 @@
 # not yet copied; the run clears it before each import and imports again while
 # it is back, so any number of changes during a run cost one more run and the
 # last is never missed. state/.plan-refresh.lock names the running worker, and a
-# dead worker's lock is reclaimed. FM_PLAN_REFRESH_TIMEOUT (default 30 seconds)
-# bounds each import. A failed import adds one line to state/plan-refresh.log,
-# which is trimmed to its newest lines, and is not retried here.
+# dead worker's lock is reclaimed. A 30-second limit bounds each import. A
+# failed import adds one line to state/plan-refresh.log, which is trimmed to its
+# newest lines, and is not retried here.
 set -u
 
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
@@ -65,19 +65,18 @@ refresh_log() {  # <text>
   tail -n 200 "$log" > "$log.tmp" && mv -f -- "$log.tmp" "$log"
 }
 
-refresh_import() {  # <label> <seconds>
+refresh_import() {  # <label>
   local out rc=0
-  out=$(fm_run_timed "$2" work-axi import "$FM_HOME" --home "$1" --no-ledger --json 2>&1) || rc=$?
+  out=$(fm_run_timed 30 work-axi import "$FM_HOME" --home "$1" --no-ledger --json 2>&1) || rc=$?
   if [ "$rc" -eq 124 ]; then
-    refresh_log "import stopped at its $2-second limit"
+    refresh_log "import stopped at its 30-second limit"
   elif [ "$rc" -ne 0 ]; then
     refresh_log "import failed with exit $rc: $(printf '%s' "$out" | tr '\t\r\n' '   ' | cut -c1-500)"
   fi
 }
 
 refresh_worker() {  # <label>
-  local wanted="$STATE/.plan-refresh.wanted" lock="$STATE/.plan-refresh.lock" seconds=${FM_PLAN_REFRESH_TIMEOUT:-30}
-  case "$seconds" in *[!0-9]*|0) seconds=30 ;; esac
+  local wanted="$STATE/.plan-refresh.wanted" lock="$STATE/.plan-refresh.lock"
   [ -d "$STATE" ] || return 0
   # shellcheck source=bin/fm-timeout-lib.sh disable=SC1091
   . "$SCRIPT_DIR/fm-timeout-lib.sh"
@@ -89,7 +88,7 @@ refresh_worker() {  # <label>
     fm_lock_try_acquire "$lock" || return 0
     while [ -e "$wanted" ]; do
       rm -f -- "$wanted" || break 2
-      refresh_import "$1" "$seconds"
+      refresh_import "$1"
     done
     fm_lock_release "$lock"
   done

@@ -80,6 +80,16 @@ die() {
   exit 2
 }
 
+TMP_DIR=""
+FOUND=0
+on_exit() {
+  local rc=$?
+  [ -z "$TMP_DIR" ] || rm -rf -- "$TMP_DIR"
+  [ "$rc" = 0 ] || [ "$FOUND" = 1 ] || rc=2
+  exit "$rc"
+}
+trap on_exit EXIT
+
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 FM_ROOT="${FM_ROOT_OVERRIDE:-$(cd "$SCRIPT_DIR/.." && pwd)}"
 FM_HOME="${FM_HOME:-${FM_ROOT_OVERRIDE:-$FM_ROOT}}"
@@ -229,10 +239,6 @@ extract_legacy_captain_words() {
 }
 
 TMP_DIR=$(mktemp -d "${TMPDIR:-/tmp}/fm-privacy-check.XXXXXX")
-cleanup() {
-  rm -rf -- "$TMP_DIR"
-}
-trap cleanup EXIT
 
 CAPTAIN_INTENT_FILE="$TMP_DIR/captain-intent.txt"
 : > "$CAPTAIN_INTENT_FILE"
@@ -299,9 +305,9 @@ if [ "$HAS_GIT_INPUT" = 1 ]; then
   # as NUL-separated records, short sha first.
   git -C "$git_target" log -z --reverse --no-show-signature --format='%h%n%B' "${base_rev}..${head_rev}" > "$GIT_COMMITS_FILE"
   # Each commit's own patch, a merge's as a combined diff against all parents.
-  git -C "$git_target" -c core.quotepath=false log -p -c -U0 --reverse --no-show-signature --format='fm-commit %h' \
+  git -C "$git_target" -c core.quotepath=false log -p -c -U0 --text --reverse --no-show-signature --format='fm-commit %h' \
     --no-color --no-ext-diff --no-textconv "${base_rev}..${head_rev}" -- > "$GIT_COMMIT_DIFFS_FILE"
-  git -C "$git_target" -c core.quotepath=false diff -U0 --no-color --no-ext-diff --no-textconv --diff-filter=AMCR "$merge_base" "$head_rev" -- > "$GIT_DIFF_FILE"
+  git -C "$git_target" -c core.quotepath=false diff -U0 --text --no-color --no-ext-diff --no-textconv --diff-filter=AMCR "$merge_base" "$head_rev" -- > "$GIT_DIFF_FILE"
   git -C "$git_target" diff -z --name-only --diff-filter=ACR "$merge_base" "$head_rev" -- > "$GIT_NET_PATHS_FILE"
   git -C "$git_target" log -z -c --reverse --no-show-signature --format='%x01%h' \
     --name-only --diff-filter=ACR "${base_rev}..${head_rev}" -- > "$GIT_COMMIT_PATHS_FILE"
@@ -335,6 +341,7 @@ if [ "$HAS_PR_TITLE" = 1 ]; then
   printf '%s\n' "$PR_TITLE" > "$PR_TITLE_INLINE_FILE"
 fi
 
+python_rc=0
 python3 - \
   "$HOME_DIR" \
   "$HOST_NAME" \
@@ -353,7 +360,7 @@ python3 - \
   "$GIT_DIFF_FILE" \
   "$GIT_COMMIT_DIFFS_FILE" \
   "$GIT_NET_PATHS_FILE" \
-  "$GIT_COMMIT_PATHS_FILE" <<'PY'
+  "$GIT_COMMIT_PATHS_FILE" <<'PY' || python_rc=$?
 import json
 import os
 import re
@@ -748,7 +755,7 @@ def check_patch(path):
             if "-" in marks or raw.startswith("\\"):
                 continue
             if marks == "+" * parents:
-                run.append((cur_line, raw[parents:]))
+                run.append((cur_line, raw[parents:].replace("\0", "")))
             else:
                 flush()
             cur_line += 1
@@ -825,5 +832,10 @@ for target, line_no, kind in findings:
     target = safe_label(target)
     sys.stdout.write(f"{target}:{line_no}: {kind}\n")
 
-sys.exit(1 if findings else 0)
+sys.exit(3 if findings else 0)
 PY
+case "$python_rc" in
+  0) ;;
+  3) FOUND=1; exit 1 ;;
+  *) die "the privacy check failed to run" ;;
+esac

@@ -467,7 +467,7 @@ pr_body_guard() {
     FM_DATA_OVERRIDE="$data_dir" \
     "$SCRIPT_DIR/fm-public-privacy-check.sh" "${privacy_args[@]}" 2>"$guard_tmp/privacy.err"
   ) || privacy_rc=$?
-  if [ "$privacy_rc" != 0 ] && [ "$privacy_rc" != 1 ]; then
+  if [ "$privacy_rc" != 0 ] && { [ "$privacy_rc" != 1 ] || [ -z "$privacy_out" ]; }; then
     [ ! -s "$guard_tmp/privacy.err" ] || cat "$guard_tmp/privacy.err" >&2
     echo "error: public privacy check failed to run for $URL" >&2
     rm -rf -- "$guard_tmp"

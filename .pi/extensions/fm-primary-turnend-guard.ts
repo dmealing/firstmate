@@ -570,53 +570,39 @@ function finalAssistantReply(
 }
 
 // Second-mate homes record each settled turn's final reply in that home's own
-// mirror (bin/fm-host-mirror.sh). Main homes stay untouched, and a recording
-// failure or slow child never blocks or delays the turn end.
-function recordSecondmateReply(ctx?: { sessionManager?: SettledSessionManager }): Promise<void> {
-  if (!existsSync(`${fmHome}/.fm-secondmate-home`) && !existsSync(`${root}/.fm-secondmate-home`)) {
-    return Promise.resolve();
-  }
+// mirror (bin/fm-host-mirror.sh). Main homes stay untouched. The recorder is
+// started and not awaited, so its failure or slowness never delays the turn end.
+function recordSecondmateReply(ctx?: { sessionManager?: SettledSessionManager }): void {
+  if (!existsSync(`${fmHome}/.fm-secondmate-home`) && !existsSync(`${root}/.fm-secondmate-home`)) return;
   const reply = finalAssistantReply(ctx);
-  if (!reply) return Promise.resolve();
+  if (!reply) return;
   const script = `${root}/bin/fm-host-mirror.sh`;
-  if (!existsSync(script)) return Promise.resolve();
+  if (!existsSync(script)) return;
   const payload = JSON.stringify({
     hook_event_name: "agent_settled",
     id: reply.id,
     last_assistant_message: reply.text,
   });
-  return new Promise((done) => {
-    let finished = false;
-    let timer: ReturnType<typeof setTimeout> | undefined;
-    const finish = (): void => {
-      if (finished) return;
-      finished = true;
-      if (timer) clearTimeout(timer);
-      done();
-    };
-    const invocation = firstmateShellInvocation(script, ["hook", "pi"]);
-    let child: ChildProcess;
+  const invocation = firstmateShellInvocation(script, ["hook", "pi"]);
+  let child: ChildProcess;
+  try {
+    child = spawn(invocation.command, invocation.args, {
+      stdio: ["pipe", "ignore", "ignore"],
+    });
+  } catch {
+    return;
+  }
+  const timer = setTimeout(() => {
     try {
-      child = spawn(invocation.command, invocation.args, {
-        stdio: ["pipe", "ignore", "ignore"],
-      });
+      child.kill();
     } catch {
-      finish();
-      return;
     }
-    timer = setTimeout(() => {
-      try {
-        child.kill();
-      } catch {
-      }
-      finish();
-    }, secondmateMirrorTimeoutMs);
-    timer.unref?.();
-    child.on("error", finish);
-    child.on("close", finish);
-    child.stdin?.on("error", () => {});
-    child.stdin?.end(payload);
-  });
+  }, secondmateMirrorTimeoutMs);
+  timer.unref?.();
+  child.on("error", () => clearTimeout(timer));
+  child.on("close", () => clearTimeout(timer));
+  child.stdin?.on("error", () => {});
+  child.stdin?.end(payload);
 }
 
 function runGuard(): Promise<{ code: number; stderr: string }> {
@@ -785,7 +771,7 @@ export default function (pi: ExtensionAPI) {
   });
 
   pi.on("agent_settled", async (_event, ctx) => {
-    await recordSecondmateReply(ctx);
+    recordSecondmateReply(ctx);
     if (guardFollowupActive) {
       guardFollowupActive = false;
       await useUpDeclaration();

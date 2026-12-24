@@ -343,8 +343,11 @@ fm_pr_url_parse() {
 }
 
 # 0 only when the GitHub repository <owner/repo> is established private.
-fm_pr_github_repo_private() {  # <owner/repo>
-  [ "$(gh api "repos/$1" --jq .private 2>/dev/null)" = true ]
+# A <seconds> bound needs bin/fm-timeout-lib.sh sourced by the caller.
+fm_pr_github_repo_private() {  # <owner/repo> [<seconds>]
+  local bound=()
+  [ -z "${2:-}" ] || bound=(fm_run_timed "$2")
+  [ "$(${bound[@]+"${bound[@]}"} gh api "repos/$1" --jq .private 2>/dev/null)" = true ]
 }
 
 fm_pr_head_valid() {

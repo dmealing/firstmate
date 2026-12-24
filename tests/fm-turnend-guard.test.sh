@@ -1615,7 +1615,19 @@ test_pi_extension_records_secondmate_final_reply_on_agent_settled() {
     printf "%s\n" "$$" > "$WT/state/.lock"
     FM_HOME="$WT" FM_ROOT_OVERRIDE="$WT" EXT="$WT/.pi/extensions/fm-primary-turnend-guard.ts" \
       NODE_NO_WARNINGS=1 node --input-type=module <<'\''EOF'\''
+import { readFileSync } from "node:fs";
 import { pathToFileURL } from "node:url";
+
+async function recorded(id) {
+  const mirror = `${process.env.FM_HOME}/state/.host-mirror.jsonl`;
+  for (let tries = 0; tries < 200; tries += 1) {
+    try {
+      if (readFileSync(mirror, "utf8").includes(id)) return;
+    } catch {}
+    await new Promise((done) => setTimeout(done, 50));
+  }
+  throw new Error(`reply ${id} was not recorded`);
+}
 
 const handlers = new Map();
 const pi = { on(e, h) { handlers.set(e, h); }, async sendUserMessage() {} };
@@ -1632,6 +1644,7 @@ const entries = [
 ];
 const ctx = { sessionManager: { getSessionId: () => "sess-1", getBranch: () => entries } };
 await settled({ type: "agent_settled" }, ctx);
+await recorded("sess-1:a2");
 // Repeated settle for the same turn must record once.
 await settled({ type: "agent_settled" }, ctx);
 // A turn ending in error with no reply must not re-record the previous turn.
@@ -1656,6 +1669,7 @@ entries.push(
   { type: "message", id: "a4", message: { role: "assistant", stopReason: "stop", content: "Shipped the fix." } },
 );
 await settled({ type: "agent_settled" }, ctx);
+await recorded("sess-1:a4");
 EOF
   ' 2>&1)
   status=$?
@@ -1697,16 +1711,19 @@ EOF
   expect_code 0 "$status" "Pi main home settle failed: $out"
   assert_absent "$main_dir/state/.host-mirror.jsonl" "Pi main home must not write .host-mirror.jsonl"
 
-  # A failing mirror script must never throw or block the turn-end guard.
+  # A failing or hung mirror script must never throw or delay the turn-end guard.
   broken_wt="$TMP_ROOT/pi-sm-broken-mirror"
   mkdir -p "$broken_wt/state" "$broken_wt/bin" "$broken_wt/.pi/extensions/lib"
   printf 'pi-estate\n' > "$broken_wt/.fm-secondmate-home"
   cp "$ROOT/.pi/extensions/fm-primary-turnend-guard.ts" "$broken_wt/.pi/extensions/fm-primary-turnend-guard.ts"
   cp "$ROOT/.pi/extensions/lib/fm-operational-input.ts" "$broken_wt/.pi/extensions/lib/fm-operational-input.ts"
   cp "$ROOT/bin/fm-operational-input.sh" "$broken_wt/bin/fm-operational-input.sh"
-  printf '#!/usr/bin/env bash\nexit 1\n' > "$broken_wt/bin/fm-host-mirror.sh"
   printf '#!/usr/bin/env bash\ncat >/dev/null\nprintf "guard ran\\n" >&2\nexit 2\n' > "$broken_wt/bin/fm-turnend-guard.sh"
-  chmod +x "$broken_wt/bin/fm-host-mirror.sh" "$broken_wt/bin/fm-turnend-guard.sh"
+  chmod +x "$broken_wt/bin/fm-turnend-guard.sh"
+  local recorder
+  for recorder in 'exit 1' 'exec sleep 30'; do
+  printf '#!/usr/bin/env bash\n%s\n' "$recorder" > "$broken_wt/bin/fm-host-mirror.sh"
+  chmod +x "$broken_wt/bin/fm-host-mirror.sh"
   out=$(FM_HOME="$broken_wt" EXT="$broken_wt/.pi/extensions/fm-primary-turnend-guard.ts" \
     NODE_NO_WARNINGS=1 node --input-type=module 2>&1 <<'EOF'
 import { pathToFileURL } from "node:url";
@@ -1717,6 +1734,7 @@ mod.default({
   on(e, h) { handlers.set(e, h); },
   async sendUserMessage() { followups += 1; },
 });
+const started = Date.now();
 await handlers.get("agent_settled")({ type: "agent_settled" }, {
   sessionManager: {
     getSessionId: () => "s",
@@ -1724,10 +1742,12 @@ await handlers.get("agent_settled")({ type: "agent_settled" }, {
   },
 });
 if (followups !== 1) throw new Error(`expected guard follow-up after failed mirror, saw ${followups}`);
+if (Date.now() - started > 4000) throw new Error("the turn end waited for the recorder");
 EOF
   )
   status=$?
   expect_code 0 "$status" "a failing mirror must not block or break Pi turn-end guard: $out"
+  done
   pass ".pi primary extension: records secondmate final reply on agent_settled with dedup, leaves main untouched, and never blocks on recording failure"
 }
 

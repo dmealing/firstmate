@@ -726,11 +726,15 @@ test_backlog_changes_reach_the_plan_at_once() {
     assert_grep "import exploded" "$dir/home/state/plan-refresh.log" "the log line lost the reason"
 
     # A stuck import is stopped at its limit, and the next change still copies.
-    : > "$dir/import-gate"
-    FM_PLAN_REFRESH_TIMEOUT=1 wrapper_from_code "$dir" reopen r1 >/dev/null || fail "reopen failed"
+    mkdir "$dir/stuckbin"
+    # shellcheck disable=SC2016 # the stub expands its own arguments
+    printf '#!/usr/bin/env bash\ncase " $* " in *" work-axi import "*) echo "$3" >%q; exit 124 ;; esac\nshift 3\nexec "$@"\n' \
+      "$dir/import-bound" > "$dir/stuckbin/timeout"
+    chmod +x "$dir/stuckbin/timeout"
+    PATH="$dir/stuckbin:$PATH" wrapper_from_code "$dir" reopen r1 >/dev/null || fail "reopen failed"
     settled timeout
-    assert_grep "1-second limit" "$dir/home/state/plan-refresh.log" "a stopped import was not logged"
-    rm -f "$dir/import-gate"
+    assert_equals 30 "$(cat "$dir/import-bound")" "the import was not bounded at 30 seconds"
+    assert_grep "30-second limit" "$dir/home/state/plan-refresh.log" "a stopped import was not logged"
     # A worker that died holding the lock does not block the next one.
     mkdir "$dir/home/state/.plan-refresh.lock"
     printf '%s\n' "$(bash -c 'echo $$')" > "$dir/home/state/.plan-refresh.lock/pid"

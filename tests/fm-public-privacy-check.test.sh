@@ -465,6 +465,41 @@ test_merge_of_base_is_not_flagged() {
   pass "lines from a merge of base are not flagged, and lines written in the merge are"
 }
 
+test_files_git_calls_binary_are_still_read() {
+  local dir rc=0
+  dir=$(make_env binary-text cedar-box.local mira_acct)
+  init_repo "$dir/repo"
+  git -C "$dir/repo" checkout -q -b feature/binary
+  printf '*.snap -diff\n' > "$dir/repo/.gitattributes"
+  printf 'built on cedar-box\n' > "$dir/repo/x.snap"
+  printf 'b\0y\0 \0m\0i\0r\0a\0_\0a\0c\0c\0t\0\n\0' > "$dir/repo/wide.txt"
+  git -C "$dir/repo" add .gitattributes x.snap wide.txt
+  git -C "$dir/repo" commit -q -m 'Add generated files'
+
+  run_check "$dir" --repo "$dir/repo" --base main || rc=$?
+  [ "$rc" -eq 1 ] || fail "files git calls binary should be checked, got $rc (err=$(cat "$dir/err"))"
+  assert_contains "$(cat "$dir/out")" "x.snap:1: host-name" "a -diff file was not read"
+  assert_contains "$(cat "$dir/out")" "wide.txt:1: account-name" "UTF-16 text was not read"
+  pass "files git would show as binary are still read line by line"
+}
+
+test_internal_failure_is_not_a_finding() {
+  local dir rc=0
+  dir=$(make_env internal-failure)
+  rm -f "$dir/fakebin/python3"
+  printf '#!/usr/bin/env bash\nexit 1\n' > "$dir/fakebin/python3"
+  chmod +x "$dir/fakebin/python3"
+  run_check "$dir" --no-git --pr-title "Clean title" || rc=$?
+  [ "$rc" -eq 2 ] || fail "a crashed matcher must exit 2, got $rc"
+
+  rc=0
+  TMPDIR="$dir/absent" run_check "$dir" --no-git --pr-title "Clean title" || rc=$?
+  [ "$rc" -eq 2 ] || fail "an unusable TMPDIR must exit 2, got $rc"
+  pass "an internal failure exits 2, never the findings status"
+}
+
+test_files_git_calls_binary_are_still_read
+test_internal_failure_is_not_a_finding
 test_clean_paraphrase_passes
 test_copied_intent_caught_without_printing
 test_paths_host_account_and_private_list_caught_without_printing

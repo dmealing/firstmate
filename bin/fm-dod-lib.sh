@@ -1278,23 +1278,31 @@ fm_dod_pin_local_done_head() (  # <state> <id> <meta> <sha> <captured-meta> [con
 fm_dod_nm_push_skipped() {  # <worktree>
   local out
   [ -n "$1" ] && [ -d "$1" ] || return 1
-  out=$(fm_nm_run_checked "$1" 15 axi status) || return 2
+  out=$(fm_nm_run_checked "$1" "${FM_DOD_QUERY_TIMEOUT:-15}" axi status) || return 2
   paste -d: <(fm_nm_table_column "$out" steps step) <(fm_nm_table_column "$out" steps status) \
     | grep -qx 'push:skipped'
 }
 
 # 0 when the named head has to be proven from the worker copy: the run skipped
 # `push`, or its status cannot be read and <url>'s repository is not
-# established private.
+# established private. FM_CREW_STATE_NO_FORGE=1 establishes nothing. The answer
+# is left in FM_DOD_NM_PUBLISHES (0 skipped, 1 pipeline pushes, 2 unreadable and
+# not private), which fm_dod_accept_ship_done holds local so one acceptance call
+# asks only once. FM_DOD_QUERY_TIMEOUT (seconds) is a read path's shorter bound
+# on each query.
 fm_dod_nm_worker_publishes() {  # <worktree> <url>
-  local rc=0
-  fm_dod_nm_push_skipped "$1" || rc=$?
-  case "$rc" in
-    0) return 0 ;;
-    2) ! ( fm_pr_url_parse "$2" && [ "$FM_PR_PROVIDER" = github ] \
-      && fm_pr_github_repo_private "$FM_PR_PATH" ) ;;
-    *) return 1 ;;
-  esac
+  local rc=${FM_DOD_NM_PUBLISHES:-}
+  if [ -z "$rc" ]; then
+    rc=0
+    fm_dod_nm_push_skipped "$1" || rc=$?
+    if [ "$rc" = 2 ] && [ "${FM_CREW_STATE_NO_FORGE:-0}" != 1 ] \
+      && ( fm_pr_url_parse "$2" && [ "$FM_PR_PROVIDER" = github ] \
+        && fm_pr_github_repo_private "$FM_PR_PATH" "${FM_DOD_QUERY_TIMEOUT:-15}" ); then
+      rc=1
+    fi
+    FM_DOD_NM_PUBLISHES=$rc
+  fi
+  [ "$rc" != 1 ]
 }
 
 # 0 when the forge's head for a PR is the head the done names. In no-mistakes
@@ -1363,7 +1371,8 @@ fm_dod_gerrit_change_carries_head() {  # <worktree> <url>
 # change does. 1 when refused; stdout then holds a one-line reason.
 fm_dod_nm_custody_returned() {  # <worktree>
   local wt=$1 out outcome code pipeline_head head_tree pipeline_tree
-  if ! out=$(fm_nm_run_checked "$wt" 15 axi status) || ! printf '%s\n' "$out" | grep -q '^run:'; then
+  if [ "${FM_DOD_NM_PUBLISHES:-}" = 2 ] \
+    || ! out=$(fm_nm_run_checked "$wt" "${FM_DOD_QUERY_TIMEOUT:-15}" axi status) || ! printf '%s\n' "$out" | grep -q '^run:'; then
     printf '%s\n' "the no-mistakes run for this copy could not be read, so its fixes cannot be proven recovered"
     return 1
   fi
@@ -1512,7 +1521,7 @@ fm_dod_named_head_reachable_outside_worktree() {  # <worktree> <project> <mode> 
 # pr_head=, and the merge-notified marker; <meta> may be a captured copy
 # (bin/fm-fleet-snapshot.sh), so the marker is read from <state>.
 fm_dod_accept_ship_done() {  # <kind> <mode> <worktree> <project> <line> [<state> <id> <meta> [control-locked|meta-locked] [<pinned-meta-copy>]]
-  local kind=$1 mode=$2 wt=$3 project=$4 line=$5 state=${6:-} id=${7:-} meta=${8:-} url sha gerrit captured=''
+  local kind=$1 mode=$2 wt=$3 project=$4 line=$5 state=${6:-} id=${7:-} meta=${8:-} url sha gerrit captured='' FM_DOD_NM_PUBLISHES=''
   fm_dod_should_gate_ship_done "$kind" "$mode" "$line" || return 0
   if [ "$mode" = local-only ] && [ -n "$meta" ]; then
     captured=$(cat "$meta") || return 1
