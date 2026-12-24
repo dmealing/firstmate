@@ -132,6 +132,20 @@ fm_remote_job_safe_id() {
   case "$1" in ''|*[!A-Za-z0-9._-]*) return 1 ;; esac
 }
 
+# Set a signal trap to a command followed by a newline and ")". Bash 5.2 can
+# run a pending trap while parsing a command substitution and then reads the
+# trap text as the rest of that substitution; without a closing ")" it reports
+# a syntax error and drops the signal. When a handler re-arms and returns
+# instead of exiting (such as worker_shutdown after a transient quarantine
+# publish failure), bash prints a harmless syntax error for the ")" line and
+# keeps serving.
+fm_remote_job_set_signal_trap() { # <command> <signal...>
+  local cmd=$1
+  shift
+  # shellcheck disable=SC2064 # The trap command is fixed when the trap is set.
+  trap "$cmd"$'\n)' "$@"
+}
+
 fm_remote_job_command_preemptible() { # <staged argv command>
   case "${1:-}" in fm-remote-delta-read.sh) return 0 ;; *) return 1 ;; esac
 }
