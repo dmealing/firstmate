@@ -11,6 +11,7 @@
 #   fm-contributions.sh arm [--if-owned]
 #   fm-contributions.sh owned
 #   fm-contributions.sh enroll <task> <pr-or-issue-url>
+#   fm-contributions.sh facts <task>
 #
 # snapshot is read-only and never contacts a forge. Its input is the canonical
 # fleet snapshot's backlog/tasks pair; --all adds rows for supervisor inspection.
@@ -26,6 +27,10 @@
 # {url,tasks,recorded,final}, where recorded names the tasks holding a durable
 # record for the URL and final means a saved observation is merged or closed.
 # It is read-only and never contacts a forge.
+# facts prints one task's observed PRs as a JSON array of {url,head,state,checks},
+# where checks holds the newest attempt per name as [name,status,conclusion]. It
+# is read-only, never contacts a forge, and fails when any of them has no
+# readable or no fresh observation.
 # Only canonical PR and issue URLs on the exact github.com host are supported;
 # other accepted URLs remain visibly unmeasured.
 # poll skips unsupported URLs without forge calls, unavailable output, wakes or
@@ -306,8 +311,8 @@ jq_lib() { # jq options/program via final argument
   jq -L "$SCRIPT_DIR" "$@" "include \"fm-contributions\"; $program"
 }
 
-read_saved() {
-  local file dir task
+read_saved() { # [<task>]: every task's record, or only that one's
+  local file dir task only=${1:-}
   local -a files=() tasks=() rejected=()
   ERRORS=0
   printf '[]\n' > "$TMP/rejected.json"
@@ -318,6 +323,7 @@ read_saved() {
     [ -e "$file" ] || [ -L "$file" ] || continue
     fm_dirname_to dir "$file"
     fm_basename_to task "$dir"
+    [ -z "$only" ] || [ "$task" = "$only" ] || continue
     if [ -L "$file" ] || [ -L "$dir" ] || [ ! -f "$file" ] || [ "$(wc -c < "$file")" -gt 1048576 ]; then
       ERRORS=$((ERRORS + 1))
       rejected+=("$task")
@@ -1070,6 +1076,18 @@ case "${1:-}" in
       | known($input[0];$saved[0]) | map(select(.url | supported_url and contribution_kind == "pr"))
       | group_by(.url) | map(.[0].url as $url | {url:$url,tasks:(map(.task) | unique),
         recorded:([$saved[0][] | select(any(.records[]; .url == $url)) | .task] | unique),final:($url | IN($final[]))})'
+    ;;
+  facts)
+    if [ "$#" -ne 2 ] || ! fm_pr_task_id_valid "$2"; then fail 'facts needs a task'; fi
+    read_saved "$2"
+    [ "$ERRORS" -eq 0 ] || fail 'unreadable contribution record'
+    jq_lib -ec -n --slurpfile saved "$TMP/saved.json" --argjson now "$EPOCH" --argjson max_age "$MAX_AGE" '
+      projected({};$saved[0];$now;$max_age) as $rows
+      | [$rows[] | select(.kind == "pr")] as $prs
+      | if all($prs[]; .checked) then
+          [$prs[] | . as $row | ([$saved[0][].records[] | select(.url == $row.url)] | first | .observation) as $o
+            | {url,head:$o.head,state:$o.state,checks:[($o.checks // []) | latest_checks[] | [.name,.status,.conclusion]]}]
+        else empty end' || fail 'an observation is missing or not fresh'
     ;;
   enroll)
     [ "$#" -eq 3 ] || fail 'enroll needs a task and a PR or issue URL'

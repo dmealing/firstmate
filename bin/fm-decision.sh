@@ -39,6 +39,7 @@
 #   nothing beyond the acknowledgement, and `show` puts the line on Quarterdeck.
 #   `script` runs bin/fm-deploy.sh for a deploy-ready wake and journals its answer
 #   when that differs from the project's last one.
+#   `look` books the next look at the task (bin/fm-look.sh).
 #   A line tagged [for=captain] is told by this script in every class and after
 #   every answer (fm_decision_tell_tagged in bin/fm-decision-lib.sh).
 #
@@ -471,6 +472,12 @@ decide() {
   if [ ! -f "$DIR/no-fyi" ]; then
     "$SCRIPT_DIR/fm-wake-drain.sh" > "$DIR/drain" 2>&1 || exit 1
   fi
+  # Read before anything is shown, so a change made meanwhile counts as one.
+  rm -f "$DIR/look"
+  if [ "$TASK" != - ]; then
+    "$SCRIPT_DIR/fm-look.sh" facts "$TASK" > "$DIR/look.tmp" 2>/dev/null && mv -f "$DIR/look.tmp" "$DIR/look"
+    rm -f "$DIR/look.tmp"
+  fi
   capture_lines || exit 1
   build_message > "$DIR/message" || exit 1
   "$SCRIPT_DIR/fm-branch-prompt.sh" --decision > "$DIR/prompt" || exit 1
@@ -558,6 +565,7 @@ if [ ! -s "$DIR/outcome.json" ]; then
   case "$CLASS" in
     record|show) without_model ;;
     script) deploy_ready ;;
+    look) printf '{"verdict":"routine","summary":"nothing recorded had changed, so a script booked the next look","captain":"","started":[],"follow_ups":[]}\n' | write_outcome ;;
     *) if stopped_on_purpose; then settle_stopped; else decide; fi ;;
   esac || exit 1
   crash_point outcome
@@ -568,9 +576,21 @@ VERDICT=$(outcome .verdict)
 
 if ! done_step follow-ups; then
   own=$TASK; [ "$own" != - ] || own=
-  outcome '.follow_ups' | "$SCRIPT_DIR/fm-followup.sh" import "$ID" "$own" "$(cut -f2 "$DIR/cursor" 2>/dev/null)" || exit 1
-  # shellcheck disable=SC2046 # Ids are one word each.
-  "$SCRIPT_DIR/fm-followup.sh" drop $(cat "$DIR/follow-ups" 2>/dev/null)
+  if [ "$CLASS" = look ]; then
+    "$SCRIPT_DIR/fm-look.sh" book "$DIR" || exit 1
+  else
+    # What the captain asked or was told may rest on a follow-up, so it is a
+    # model's to keep.
+    look="$DIR/look"
+    if [ -n "$(outcome .captain)" ] || [ -n "$(note_ids)" ]; then look=; fi
+    outcome '.follow_ups' | "$SCRIPT_DIR/fm-followup.sh" import "$ID" "$own" "$(cut -f2 "$DIR/cursor" 2>/dev/null)" "$look" || exit 1
+    # shellcheck disable=SC2046 # Ids are one word each.
+    "$SCRIPT_DIR/fm-followup.sh" drop $(cat "$DIR/follow-ups" 2>/dev/null)
+    if [ "$CLASS" = model ]; then
+      [ "$VERDICT" != failed ] || rm -f "$DIR/look"
+      "$SCRIPT_DIR/fm-look.sh" looked "$DIR" || exit 1
+    fi
+  fi
   fm_dispatcher_enabled "$CONFIG" || "$SCRIPT_DIR/fm-followup.sh" queue-all || exit 1
   mark_step follow-ups
 fi
@@ -681,7 +701,7 @@ if [ "$VERDICT" != recorded ]; then
     if [ -n "$hand_live" ]; then
       "$SCRIPT_DIR/fm-branch-outcome.sh" append --task "${TASK/#-/fleet}" --verdict captain --silent false \
         --wake "$ID" --summary "Handed to live firstmate: $hand_live" >/dev/null 2>&1 || true
-    elif [ "$TASK" != - ]; then
+    elif [ "$TASK" != - ] && [ "$CLASS" != look ]; then
       # Silent: main is told through the journal, never through this store.
       "$SCRIPT_DIR/fm-branch-outcome.sh" append --task "$TASK" --verdict routine --silent true \
         --wake "$ID" --summary "$(outcome .summary)" >/dev/null 2>&1 || true

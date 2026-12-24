@@ -1014,3 +1014,181 @@ assert_contains "$(cat "$S/dispatch/watcher.err")" 'watch.env' "a broken setting
 kill -0 "$service" 2>/dev/null || fail "a broken settings file stopped the dispatcher"
 watcher_end
 pass "a broken watch.env is reported and does not stop the dispatcher"
+
+# --- a repeat look whose recorded facts have not changed -------------------------
+checked='[{"name":"ci","status":"completed","conclusion":"success","started_at":"2026-01-01T00:00:00Z","id":1}]'
+pr_url=https://github.com/example/demo/pull/7
+observe_pr() {  # <head digit> <checks json> [<checked_at>]
+  mkdir -p "$FM_HOME/data/alpha"
+  jq -cn --arg url "$pr_url" --arg head "$(printf '%040d' "$1")" --argjson checks "$2" --arg at "${3:-$(date -u +%Y-%m-%dT%H:%M:%SZ)}" \
+    '{schema: "fm-contributions.v1", task: "alpha", records: [{url: $url, kind: "pr", checked_at: $at, error: null, verdict: null,
+      seen: [], pending: [], notified: [], observation: {state: "open", head: $head, checks: $checks, reviews: [], events: [], draft: false,
+        mergeable: "mergeable", can_merge: true, review_decision: ""}}]}' > "$FM_HOME/data/alpha/contributions.json"
+}
+transcript() { touch -t "$1" "$looks_wt/session.jsonl"; }
+axi() { ( cd "$FM_HOME" && tasks-axi "$@" ) >/dev/null || fail "tasks-axi $1 failed"; }
+only_followup() { find "$S/dispatch/followups" -name '*.json' | head -n 1; }
+edit_followup() { local f; f=$(only_followup); jq -c "$1" "$f" > "$f.new" && mv -f "$f.new" "$f"; }
+come_due() { edit_followup '.at = 1 | if .look then .look.every = 600 else . end'; }
+looks_booked() { journal | jq -c 'select(.class == "look")' | wc -l | tr -d ' '; }
+notice() {  # <orphan|stale|turn-ended>
+  case "$1" in
+    orphan) wake check progress-orphan:alpha 'check: progress-orphan alpha worker-dead' ;;
+    stale) wake stale fm-alpha 'stale: fm-alpha' ;;
+    wedge) wake stale fm-alpha "stale: fm-alpha (idle ${2:-60}s, possible wedge, escalation 1)" ;;
+    turn-ended) wake signal alpha.turn-ended 'signal: alpha.turn-ended' ;;
+  esac
+}
+# A home where a model has looked at alpha once, on <notice>, and booked a check.
+looked_home() {  # <name> [<follow-up json>]
+  local booked='{"at":"2099-01-01T00:00Z","task":"alpha","unless":"done","consider":"is it still working?"}'
+  new_home "$1"
+  export CLAUDE_CONFIG_DIR="$FM_HOME/claude"
+  looks_wt="$CLAUDE_CONFIG_DIR/projects/$(printf '%s' "$FM_HOME/wt" | tr -c 'A-Za-z0-9' '-')"
+  mkdir -p "$looks_wt"
+  printf 'kind=ship\nproject=demo\nharness=claude\nwindow=fm-alpha\nworktree=%s\npr=%s\n' "$FM_HOME/wt" "$pr_url" > "$S/alpha.meta"
+  transcript 202601010000
+  observe_pr 1 "$checked"
+  axi add beta 'other work'
+  axi add alpha 'the work' --start
+  echo text > "$FM_HOME/stub-mode"
+  printf 'DECISION {"verdict":"routine","summary":"looked","captain":"","started":[],"follow_ups":[%s]}\n' "${2-$booked}" > "$FM_HOME/stub-text"
+  say_status alpha 'working [at=1]: building'
+  notice "${3:-turn-ended}"
+  dispatcher once || fail "$1: the first look failed"
+  wait_until "$1: the first look" no_events
+  is "$(engine_calls)" 1 "$1: a model looks first"
+}
+no_events() { [ "$(event_count)" = 0 ]; }
+pass_once() { dispatcher once || fail "$1: the pass failed"; wait_until "$1" no_events; }
+
+looked_home look-again
+looked_at=$(jq .look.looked "$(only_followup)")
+come_due
+pass_once 'an unchanged check'
+is "$(engine_calls)" 1 "an unchanged check starts no model"
+is "$(looks_booked)" 1 "the journal has the look the script booked"
+is "$(queued)" 0 "its notification is acknowledged"
+is "$(jq -c '[.look.looked, .queued, .consider]' "$(only_followup)")" "[$looked_at,null,\"is it still working?\"]" "it is booked again and the limit stays"
+later=$(jq --argjson now "$(date +%s)" '.at - $now' "$(only_followup)")
+{ [ "$later" -gt 500 ] && [ "$later" -le 600 ]; } || fail "it should wait as long as the first time, got $later"
+edit_followup ".look.looked = $looked_at - 14300"
+come_due
+pass_once 'a check near the limit'
+is "$(engine_calls)" 1 "inside the limit there is still no model"
+is "$(jq .at "$(only_followup)")" "$((looked_at + 100))" "the next look is never past the limit"
+edit_followup ".look.looked = $looked_at - 14400"
+come_due
+pass_once 'a check at the limit'
+is "$(engine_calls)" 2 "at the limit a model looks though nothing changed"
+is "$(looks_booked)" 2 "and the script booked nothing for it"
+pass "a due check with unchanged facts is booked again by script until the limit"
+
+changed_look() {  # <what> <command...>: that change sends the check, booked with its facts, to a model
+  local what=$1 calls
+  shift
+  calls=$(engine_calls)
+  [ "$(jq '.look.facts != null' "$(only_followup)")" = true ] || fail "before $what the check has no stored facts"
+  "$@"
+  come_due
+  pass_once "$what"
+  is "$(engine_calls)" "$((calls + 1))" "$what starts a model"
+}
+append_line() { echo "$1" >> "$S/alpha.status"; }
+looked_home look-changed
+changed_look 'a new status line' append_line 'working [at=2]: testing'
+changed_look 'a grown transcript' transcript 202601010001
+changed_look 'a new head' observe_pr 2 "$checked"
+changed_look 'a changed check' observe_pr 2 '[{"name":"ci","status":"completed","conclusion":"failure","started_at":"2026-01-01T00:00:00Z","id":1}]'
+changed_look 'a hold' axi hold alpha --reason 'waits for the vendor' --kind external
+changed_look 'a dependency' axi block alpha --by beta
+is "$(looks_booked)" 0 "none of them is booked by script"
+pass "each kind of changed fact sends the check to a model"
+
+# When in doubt, a model.
+looked_home look-doubt
+changed_look 'a check with no stored facts' edit_followup 'del(.look)'
+changed_look 'an old PR observation' observe_pr 1 "$checked" 2026-01-01T00:00:00Z
+is "$(jq -c .look "$(only_followup)")" null "a look that could not read a fact stores none"
+observe_pr 1 "$checked"
+come_due
+pass_once 'a check after an unreadable fact'
+changed_look 'an unreadable transcript' rm -f "$looks_wt/session.jsonl"
+transcript 202601010000
+come_due
+pass_once 'a check after an unreadable transcript'
+changed_look 'an open question' append_line 'needs-decision [at=2] [key=q]: which one?'
+calls=$(engine_calls)
+come_due
+pass_once 'the check of a task with an open question'
+is "$(engine_calls)" "$((calls + 1))" "an unanswered question goes to a model though nothing changed since"
+append_line 'resolved [at=3] [key=q]: the first'
+come_due
+pass_once 'a check after the answer'
+changed_look 'an open blocker' append_line 'blocked [at=4] [key=b]: no login'
+append_line 'resolved [at=5] [key=b]: logged in'
+come_due
+pass_once 'a check after the blocker'
+changed_look 'a failure' append_line 'failed [at=6]: it broke'
+calls=$(engine_calls)
+come_due
+pass_once 'the check of a failed task'
+is "$(engine_calls)$(looks_booked)" "$((calls + 1))0" "a failed task goes to a model though nothing changed since"
+
+looked_home look-state '{"task":"alpha","state":"stopped","consider":"see why it stopped"}'
+notice stale
+pass_once 'a follow-up that waits for a state'
+is "$(engine_calls)$(looks_booked)" 20 "a follow-up that waits for a state goes to a model"
+looked_home look-must '{"at":"2099-01-01T00:00Z","task":"alpha","unless":"","consider":"install it"}'
+come_due
+pass_once 'a follow-up that must happen'
+is "$(engine_calls)$(looks_booked)" 20 "a follow-up that must happen at its time goes to a model"
+followup drop "$(basename "$(only_followup)" .json)"
+echo decide > "$FM_HOME/stub-mode"
+followup add --id promise --task alpha --at 1 --unless done --consider 'tell the captain how it went' >/dev/null
+pass_once 'a promise'
+is "$(engine_calls)$(looks_booked)" 30 "a promise to the captain goes to a model"
+followup add --id loose --at 1 --consider 'look around' >/dev/null
+pass_once 'a look with no task'
+is "$(engine_calls)$(looks_booked)" 40 "a look with no task goes to a model"
+echo text > "$FM_HOME/stub-mode"
+printf 'DECISION {"verdict":"captain","summary":"slow","captain":"It is slow; I look again at noon.","kind":"fyi","started":[],"follow_ups":[{"at":"2099-01-01T00:00Z","task":"alpha","unless":"done","consider":"still slow?"}]}\n' > "$FM_HOME/stub-text"
+say_status alpha 'working [at=2]: slow'
+notice turn-ended
+pass_once 'words for the captain'
+is "$(jq -c .look "$(only_followup)")" null "a check booked with words for the captain has no stored facts"
+pass "in doubt, a due look goes to a model"
+
+looked_home look-notice ''
+notice orphan
+pass_once 'a notice with a reason no model saw'
+is "$(engine_calls)$(looks_booked)" 20 "a notice with a reason no model has seen starts a model"
+minute=1
+for kind in orphan stale wedge turn-ended; do
+  calls=$(engine_calls) booked=$(looks_booked)
+  transcript "20260101000$minute"
+  minute=$((minute + 1))
+  notice "$kind" 300
+  pass_once "a $kind notice after a change"
+  is "$(engine_calls)" "$((calls + 1))" "a $kind notice after a change starts a model"
+  is "$(only_followup)" '' "and its look replaces the one booked for the limit"
+  notice "$kind" 900
+  pass_once "an unchanged $kind notice"
+  is "$(engine_calls)" "$((calls + 1))" "an unchanged $kind notice starts no model"
+  is "$(looks_booked)" "$((booked + 1))" "the script books the next look for the $kind notice"
+  is "$(jq .at "$(only_followup)")" "$(($(jq .looked "$S/dispatch/looks/alpha.json") + 14400))" "a model still looks after the $kind notice, at the limit"
+done
+jq -c '.looked -= 14400' "$S/dispatch/looks/alpha.json" > "$S/look.new" && mv -f "$S/look.new" "$S/dispatch/looks/alpha.json"
+notice stale
+pass_once 'a notice past the limit'
+is "$(engine_calls)" "$((calls + 2))" "a notice past the limit starts a model"
+pass "idle, quiet, and turn-end notices with unchanged facts are booked by script, inside the limit"
+
+looked_home look-mixed
+come_due
+say_status alpha 'done [at=3]: PR ready'
+pass_once 'a check together with news'
+is "$(engine_calls)$(looks_booked)" 20 "a check that comes due with other news goes to a model"
+is "$(bash "$ROOT/bin/fm-catch-up.sh" hook | grep -c 'script booked')" 0 "looks a script booked stay out of the catch-up"
+pass "only a look with nothing else in it is booked by script"
+unset CLAUDE_CONFIG_DIR

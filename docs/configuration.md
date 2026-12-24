@@ -508,6 +508,7 @@ The file may be empty or hold one line with the Claude model name or alias for t
 It takes effect only while the dispatcher service runs, and it needs `config/fleet-ledger` and `config/quarterdeck` (or legacy `config/attention-ledger`).
 The model is read at each decision, and removing the file makes the service hand the wakes back and stop.
 Absent, supervision is unchanged.
+`FM_DISPATCHER_LOOK_LIMIT_SECS` in the service's environment sets how long a task can go without a model look (default 14400, four hours); `bin/fm-dispatcher.sh` documents it with the other settings.
 It is not inherited by secondmate homes, because each home is switched on by itself.
 Follow the [switch-on steps](dispatcher.md#switch-on) rather than creating the file alone.
 

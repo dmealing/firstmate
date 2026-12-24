@@ -30,6 +30,17 @@ An attempt that failed or was killed after it ran a command leaves its own line 
 A status line its writer tagged for the captain is told by the script, whatever the conversation answered.
 News for the captain goes to Quarterdeck, unless the reply to the captain's own note already says it, and news Quarterdeck did not accept is kept and sent again.
 
+## Repeat looks
+
+Most repeat looks at a task find nothing new, so a script takes those: a follow-up that came due, an idle item, a quiet worker, or a turn that ended without a report.
+A look a model books keeps the facts it started from, and when it comes due the script compares them with what is recorded now.
+When all are the same it books the next look and writes one journal line with class `look`; when any differs, the event goes to a model as before.
+A model still looks once a task has gone four hours without one, and booking again never moves that limit.
+In doubt it is a model: a fact that cannot be read, no stored facts, no task, a wait for a state, an open question, blocker or failure, or a promise to the captain.
+A timed follow-up counts as a check only when it names a state that would make it pointless; without one it must happen at its time, so a model does it.
+The script only books again: it closes, merges, and cancels nothing.
+[`bin/fm-look.sh`](../bin/fm-look.sh) owns the facts and the comparison, and [`bin/fm-dispatcher.sh`](../bin/fm-dispatcher.sh) the setting for the limit.
+
 ## Who owns the wakes
 
 The dispatcher owns the queue only while it is running, its heartbeat is fresh, the home is opted in, and no away or quiet record exists.
@@ -138,6 +149,7 @@ A watcher the session had already armed may still deliver one last wake to the s
 - `bin/fm-dispatcher.sh status` prints who owns the wakes, the running decisions, and any news or questions still waiting, and exits 0 while the dispatcher owns them.
 - `bin/fm-followup.sh list` prints the waiting follow-ups.
 - `grep '"decision.made"' "$FM_HOME/state/fleet-ledger.jsonl" | tail` shows the latest decisions.
+- `grep '"decision.made"' "$FM_HOME/state/fleet-ledger.jsonl" | grep -c '"class":"look"'` counts the looks a script booked again.
 - `systemctl --user status fm-dispatcher-<home>.service` and `journalctl --user -u fm-dispatcher-<home>.service` show the service.
 
 Expect a `decision.made` record within a few minutes of the next worker event, and no wake in the live session other than a ring for an instruction handed to it.

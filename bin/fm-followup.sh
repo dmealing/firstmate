@@ -4,13 +4,15 @@
 #
 # Usage:
 #   fm-followup.sh add --consider <text> (--when <task> <state> | --at <UTC time> [--task <task> [--unless <state>]]) [--id <id>]
-#   fm-followup.sh import <id-prefix> [<task> [<status bytes>]] < <JSON array>
+#   fm-followup.sh import <id-prefix> [<task> [<status bytes> [<look-file>]]] < <JSON array>
 #   fm-followup.sh note <text> [--task <task>]
 #   fm-followup.sh list
 #   fm-followup.sh match <task> <state>...
 #   fm-followup.sh text <id>
 #   fm-followup.sh drop <id>...
 #   fm-followup.sh early <id>...
+#   fm-followup.sh again <limit seconds> <id>...
+#   fm-followup.sh unbook <id>...
 #   fm-followup.sh queue-due | queue-all
 #
 # add     "When <task> reaches <state>, consider <text>", or "at <UTC time>,
@@ -28,6 +30,10 @@
 #         <status bytes> is how much of <task>'s status log the decision was
 #         shown: a state it was looking at when it asked is not what it waits
 #         for, so only a later line fires that entry.
+#         <look-file> holds the facts the decision's look at <task> started from
+#         (bin/fm-look.sh). They are stored with each timed entry on <task> that
+#         has an `unless`, which marks it as a check: without one it must happen
+#         at its time whatever the task does.
 # list    One line per waiting follow-up.
 # match   Print the ids that <task> reaching any of <state>... fires.
 # queue-due  Queue a `check followup:<task>:<id>` notification for each follow-up
@@ -37,13 +43,18 @@
 #         (`drop`), or until its notification is gone from the queue.
 # early   Put back a follow-up whose notification was queued before its time, as
 #         queue-all does. Succeeds only when every id named was early.
+# again   Put a queued follow-up with stored facts back to wait as long as it did
+#         the first time, but not past <limit seconds> after a model last looked.
+#         One that is not queued is left alone, so it is safe to repeat.
+# unbook  Remove a follow-up unless its notification is already queued.
 # queue-all  Queue every follow-up at once. Used when the dispatcher is switched
 #         off, since nothing else watches for them.
 #
 # SAME AND OVERTAKEN. Both queue commands first tidy what waits, from the records
 # alone and never from the words:
 #   Follow-ups with the same task and the same trigger (state, or time and
-#   `unless`) become one that holds every text.
+#   `unless`) become one that holds every text, and keeps stored facts only when
+#   all of them have the same.
 #   A timed one is dropped once its task reached its `unless` state after the
 #   follow-up was made: a later status line says so, or the journal holds the
 #   merge, which also ends the wait for `done`.
@@ -125,15 +136,16 @@ passed_since() {  # <task> <state> <epoch> <seen>
   return 1
 }
 
-store() {  # <id> <task> <state> <at-epoch> <consider> [<unless> [<seen>]]
+store() {  # <id> <task> <state> <at-epoch> <consider> [<unless> [<seen> [<look-json>]]]
   local state=$3 at=$4 seen=${7:-}
   [ ! -e "$DIR/$1.json" ] || return 0
   mkdir -p "$DIR" || return 1
   if [ -n "$state" ] && reached_now "$2" "$state" "$seen"; then state='' at=$(date +%s); fi
   [ -n "$seen" ] || [ -z "$2" ] || seen=$(status_size "$2")
-  jq -cn --arg id "$1" --arg task "$2" --arg state "$state" --arg at "$at" --arg consider "$5" --arg unless "${6:-}" --arg seen "$seen" \
+  jq -cn --arg id "$1" --arg task "$2" --arg state "$state" --arg at "$at" --arg consider "$5" --arg unless "${6:-}" --arg seen "$seen" --argjson look "${8:-null}" \
     '{id: $id, task: $task, state: $state, at: ($at | if . == "" then null else tonumber end), consider: $consider[0:500], created: (now | floor)}
-      + (if $unless == "" then {} else {unless: $unless} end) + (if $seen == "" then {} else {seen: ($seen | tonumber)} end)' \
+      + (if $unless == "" then {} else {unless: $unless} end) + (if $seen == "" then {} else {seen: ($seen | tonumber)} end)
+      + (if $look == null then {} else {look: ($look + {every: (($at | tonumber) - (now | floor))})} end)' \
     > "$DIR/$1.tmp.$$" && mv -f "$DIR/$1.tmp.$$" "$DIR/$1.json"
 }
 
@@ -168,7 +180,8 @@ tidy() {
       last=$key first=$f
     else
       # The earlier start of the wait stands, so nothing reached since is missed.
-      jq -cs '.[0] + {also: ([(.[0].also // [])[], .[1].consider, (.[1].also // [])[]] - [.[0].consider] | unique)}' "$first" "$f" > "$first.tmp.$$" \
+      jq -cs '.[0] + {also: ([(.[0].also // [])[], .[1].consider, (.[1].also // [])[]] - [.[0].consider] | unique)}
+          | if .look.facts == $later[0].look.facts and .look != null then .look.looked = ([.look.looked, $later[0].look.looked] | min) else del(.look) end' --slurpfile later "$f" "$first" "$f" > "$first.tmp.$$" \
         && mv -f "$first.tmp.$$" "$first" && rm -f "$f"
     fi
   done < <(records "$DIR"/*.json | LC_ALL=C sort -t "$(printf '\t')" -k9,9 -k7,7n)
@@ -223,7 +236,7 @@ case "$cmd" in
       | "$SCRIPT_DIR/fm-fleet-ledger.sh" decision_made "$task" || fail "could not record the note"
     ;;
   import)
-    prefix=${1:-} own=${2:-} shown=${3:-}
+    prefix=${1:-} own=${2:-} shown=${3:-} look_file=${4:-}
     case "$shown" in *[!0-9]*) shown='' ;; esac
     id_ok "$prefix" || bad "import needs an id prefix"
     n=0
@@ -242,7 +255,11 @@ case "$cmd" in
       elif [ -z "$task" ] || [ -z "$state" ]; then state='' at=$(( $(date +%s) + 14400 )); fi
       seen='' task=${task:-$own}
       [ -z "$task" ] || [ "$task" != "$own" ] || seen=$shown
-      store "$prefix-$n" "$task" "$state" "$at" "$consider" "$unless" "$seen" || fail "could not record follow-up $n"
+      look=''
+      if [ -s "$look_file" ] && [ -n "$own" ] && [ "$task" = "$own" ] && [ -n "$unless" ] && [ "${at:-0}" -gt "$(date +%s)" ]; then
+        look=$(cat "$look_file")
+      fi
+      store "$prefix-$n" "$task" "$state" "$at" "$consider" "$unless" "$seen" "$look" || fail "could not record follow-up $n"
     done < <(jq -c 'if type == "array" then .[] else empty end' 2>/dev/null)
     ;;
   list)
@@ -266,6 +283,28 @@ case "$cmd" in
     ;;
   drop)
     for id in "$@"; do id_ok "$id" || bad "invalid id $id"; rm -f "$DIR/$id.json"; done
+    ;;
+  unbook)
+    for id in "$@"; do
+      id_ok "$id" || bad "invalid id $id"
+      [ ! -f "$DIR/$id.json" ] || jq -e '.queued == true' "$DIR/$id.json" >/dev/null 2>&1 || rm -f "$DIR/$id.json"
+    done
+    ;;
+  again)
+    case "${1:-}" in ''|*[!0-9]*) bad "again needs the limit in seconds" ;; esac
+    limit=$1
+    shift
+    for id in "$@"; do
+      id_ok "$id" || bad "invalid id $id"
+      f="$DIR/$id.json"
+      { [ -f "$f" ] && jq -e '.queued == true' "$f" >/dev/null 2>&1; } || continue
+      if ! { jq -ce --argjson limit "$limit" 'select(.look.facts != null and .at != null)
+        | .at = ([(now | floor) + .look.every, .look.looked + $limit] | min) | del(.queued)' "$f" > "$f.tmp.$$" \
+        && mv -f "$f.tmp.$$" "$f"; }; then
+        rm -f "$f.tmp.$$"
+        fail "could not book $id again"
+      fi
+    done
     ;;
   early)
     rc=0
