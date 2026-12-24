@@ -273,6 +273,122 @@ test_home_without_the_plan_gets_nothing_new() {
   pass "a home or task outside the Plan gets no call, message, or failure"
 }
 
+test_forced_cleanup_of_a_merged_ship_passes_the_answers() {
+  local case_dir
+  case_dir=$(plan_case forced-merged ship)
+  answer_all "$case_dir"
+  in_plan "$case_dir" run_teardown "$case_dir" --force > "$case_dir/out" 2>&1 \
+    || fail "forced cleanup failed: $(cat "$case_dir/out")"
+  assert_cleaned "$case_dir" "forced merged"
+  assert_finished "$case_dir" "$PR" "forced merged"
+  pass "a forced cleanup of merged work still passes the answers"
+}
+
+test_replay_remembers_a_forced_discard() {
+  local case_dir
+  case_dir=$(plan_case discarded-replay ship)
+  answer_all "$case_dir"
+  printf 'pr=https://github.com/example/repo/pull/8\n' >> "$case_dir/state/task-x1.meta"
+  printf '#!/usr/bin/env bash\nexit 1\n' > "$case_dir/fakebin/gh"
+  cat > "$case_dir/fakebin/tasks-axi" <<SH
+#!/usr/bin/env bash
+[ "\$1" != done ] || [ ! -e "$case_dir/close-fails" ] || { echo "error: disk full" >&2; exit 1; }
+exec "$(command -v tasks-axi)" "\$@"
+SH
+  chmod +x "$case_dir/fakebin/gh" "$case_dir/fakebin/tasks-axi"
+  : > "$case_dir/close-fails"
+  ! in_plan "$case_dir" run_teardown "$case_dir" --force > "$case_dir/out" 2>&1 \
+    || fail "the interrupted close reported success"
+  assert_present "$case_dir/state/task-x1.backlog-close" "no pending close was left to replay"
+  rm "$case_dir/close-fails"
+  # shellcheck disable=SC2016 # The inner shell expands its own arguments.
+  in_plan "$case_dir" env PATH="$case_dir/fakebin:$PATH" bash -c '
+    . "$1/bin/fm-tasks-axi-lib.sh"; . "$1/bin/fm-backlog-transition-lib.sh"
+    fm_backlog_close_marker_replay "$2/state" "$2/state/task-x1.backlog-close" "$2/data" \
+      || { printf "%s\n" "$FM_BACKLOG_TRANSITION_ERROR"; exit 1; }
+  ' _ "$ROOT" "$case_dir" > "$case_dir/out" 2>&1 || fail "the replay failed: $(cat "$case_dir/out")"
+  assert_cleaned "$case_dir" "discarded replay"
+  assert_equals 0 "$(stage_calls "$case_dir")" "a replayed discard was reported as finished"
+  assert_equals 0 "$(notices "$case_dir")" "a replayed discard sent a notice"
+  pass "a forced discard of unverified work stays discarded across a replay"
+}
+
+test_done_as_discarded_passes_nothing() {
+  local case_dir
+  case_dir=$(plan_case done-discarded ship)
+  answer_all "$case_dir"
+  run_home_script "$case_dir" fm-tasks-axi.sh "done" task-x1 --note discarded > "$case_dir/out" 2>&1 \
+    || fail "done failed: $(cat "$case_dir/out")"
+  assert_equals 0 "$(stage_calls "$case_dir")" "discarded work was reported as finished"
+  assert_equals 0 "$(notices "$case_dir")" "discarded work sent a notice"
+  pass "closing a row as discarded passes no answers"
+}
+
+test_answer_on_a_never_started_task_passes_nothing() {
+  local case_dir started
+  for started in 0 1; do
+    case_dir=$(plan_case "declined-$started" scout)
+    rm "$case_dir/data/task-x1/report.md"
+    [ "$started" = 0 ] || printf 'brief\n' > "$case_dir/data/task-x1/launch-brief.md"
+    run_home_script "$case_dir" fm-captain-hold.sh hold task-x1 --reason "pick one" > "$case_dir/out" 2>&1 \
+      || fail "hold failed: $(cat "$case_dir/out")"
+    printf 'no\n' > "$case_dir/decision"
+    run_home_script "$case_dir" fm-captain-hold.sh answer task-x1 --decision-file "$case_dir/decision" --source "a test" > "$case_dir/out" 2>&1 \
+      || fail "answer failed: $(cat "$case_dir/out")"
+    assert_equals "done" "$(backlog_row_state "$case_dir")" "the answered row did not close"
+    assert_equals "$started" "$(stage_calls "$case_dir")" "started=$started: wrong Plan writes"
+    assert_equals "$started" "$(notices "$case_dir")" "started=$started: wrong notices"
+  done
+  pass "answering a task no worker was started on passes nothing"
+}
+
+test_superseded_task_passes_nothing() {
+  local case_dir id
+  case_dir=$(plan_case superseded scout)
+  answer_all "$case_dir"
+  tasks-axi update task-x1 --kind captain --file "$case_dir/data/backlog.md" >/dev/null
+  tasks-axi add task-next "the newer question" --kind captain --file "$case_dir/data/backlog.md" >/dev/null
+  for id in task-x1 task-next; do
+    run_home_script "$case_dir" fm-captain-hold.sh hold "$id" --reason "pick one" > "$case_dir/out" 2>&1 \
+      || fail "hold failed: $(cat "$case_dir/out")"
+  done
+  run_home_script "$case_dir" fm-captain-hold.sh supersede task-x1 --by task-next > "$case_dir/out" 2>&1 \
+    || fail "supersede failed: $(cat "$case_dir/out")"
+  assert_equals "done" "$(backlog_row_state "$case_dir")" "the superseded row did not close"
+  assert_equals 0 "$(stage_calls "$case_dir")" "a superseded task was reported as finished"
+  assert_equals 0 "$(notices "$case_dir")" "a superseded task sent a notice"
+  pass "superseding a task passes no answers"
+}
+
+test_pr_settlement_passes_answers_only_when_merged() {
+  local state case_dir url=https://github.com/example/repo/pull/7
+  for state in closed merged; do
+    case_dir=$(plan_case "settle-$state" ship)
+    answer_all "$case_dir"
+    : > "$case_dir/config/hold-pr-settle"
+    run_home_script "$case_dir" fm-captain-hold.sh hold task-x1 --reason "waits on the PR" > "$case_dir/out" 2>&1 \
+      || fail "hold failed: $(cat "$case_dir/out")"
+    run_home_script "$case_dir" fm-captain-hold.sh pr-policy task-x1 "$url" terminal close > "$case_dir/out" 2>&1 \
+      || fail "policy failed: $(cat "$case_dir/out")"
+    jq -n --arg url "$url" --arg state "$state" '
+      {schema:"fm-contributions.v1",task:"task-x1",records:[{
+        url:$url,kind:"pr",checked_at:"2026-01-02T00:00:00Z",error:null,pending:[],seen:[],verdict:null,
+        observation:{head:("a" * 40),state:$state,draft:false,mergeable:"unknown",
+          review_decision:"",can_merge:false,checks:[],reviews:[],events:[]}}]}' \
+      > "$case_dir/data/task-x1/contributions.json"
+    run_home_script "$case_dir" fm-captain-hold.sh settle-pr task-x1 "$url" > "$case_dir/out" 2>&1 \
+      || fail "settlement failed: $(cat "$case_dir/out")"
+    assert_equals "done" "$(backlog_row_state "$case_dir")" "$state: the row did not close"
+    if [ "$state" = merged ]; then
+      assert_equals accepted "$(plan_get "$case_dir" .item.stage)" "merged: the task did not finish"
+    else
+      assert_equals 0 "$(stage_calls "$case_dir")" "a rejected PR was reported as finished"
+      assert_equals 0 "$(notices "$case_dir")" "a rejected PR sent a notice"
+    fi
+  done
+  pass "a PR settlement passes the answers only for a merged PR"
+}
+
 test_discarded_work_proves_nothing() {
   local case_dir
   case_dir=$(plan_case discarded scout)
@@ -292,3 +408,9 @@ test_refusal_and_unreadable_plan_never_stop_cleanup
 test_old_tool_says_so_once_per_home
 test_home_without_the_plan_gets_nothing_new
 test_discarded_work_proves_nothing
+test_forced_cleanup_of_a_merged_ship_passes_the_answers
+test_replay_remembers_a_forced_discard
+test_done_as_discarded_passes_nothing
+test_answer_on_a_never_started_task_passes_nothing
+test_superseded_task_passes_nothing
+test_pr_settlement_passes_answers_only_when_merged

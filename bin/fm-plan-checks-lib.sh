@@ -11,11 +11,15 @@
 # reason, separated by tabs. The last line for a number wins. A line with
 # another shape, or with no proof or reason, answers nothing.
 #
-# FINISH. Every path that finishes a task calls fm_plan_checks_finish once the
-# backlog row is closed: the close transition in
+# FINISH. Every path that closes a task's backlog row calls
+# fm_plan_checks_finish afterwards: the close transition in
 # bin/fm-backlog-transition-lib.sh (cleanup of ships and scouts, and its replay
-# at session start), `done` in bin/fm-tasks-axi.sh, and an answered or
-# superseded row in bin/fm-captain-hold.sh. It makes one
+# at session start), `done` in bin/fm-tasks-axi.sh, and a row closed by
+# bin/fm-captain-hold.sh. Only finished work reaches the Plan. A discarded,
+# declined or superseded task (FM_BACKLOG_CLOSE_DISCARDED=1, or closed with
+# `--note discarded`), and a task with neither a launch brief nor an answer file
+# (no worker was started on it), pass no answers and send no notice; their checks
+# stay open. For finished work it makes one
 # `work-axi stage <id> accepted|live --evidence ... [--met "<n>=<proof>"]...
 # [--not-met "<n>=<reason>"]...` call. The stage is `accepted`, or `live` for an
 # item already there, so a finish never moves an item backwards. An open check
@@ -120,6 +124,9 @@ fm_plan_checks_finish() {  # <data-dir> <state-dir> <id> [--pr <url>|--report <p
   local data=$1 state=$2 id=$3 read_rc=0 help open stage evidence='' number answer text line out reason=''
   local -a args=()
   shift 3
+  [ "${FM_BACKLOG_CLOSE_DISCARDED:-0}" != 1 ] || return 0
+  case " $* " in *' --note discarded '*|*' --note=discarded '*) return 0 ;; esac
+  [ -f "$data/$id/launch-brief.md" ] || [ -f "$data/$id/checks.tsv" ] || return 0
   fm_plan_checks_read "$data" "$id" || read_rc=$?
   [ "$read_rc" -ne 1 ] || return 0
   if [ "$read_rc" -ne 0 ]; then

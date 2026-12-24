@@ -5139,6 +5139,16 @@ fi
 
 require_recorded_pr_merged || exit 1
 
+# A forced cleanup discards the work unless its recorded PR is verified merged.
+# Read before anything removes the merge marker; it never refuses the cleanup.
+if [ "$FORCE" = "--force" ]; then
+  FM_BACKLOG_CLOSE_DISCARDED=1
+  if [ "$KIND" != scout ] && [ -n "$PR_URL" ] && fm_pr_url_parse "$PR_URL" \
+     && recorded_pr_merge_verified; then
+    FM_BACKLOG_CLOSE_DISCARDED=0
+  fi
+fi
+
 # A public commitment is not kept until its final reply lands in the ORIGINAL
 # thread, and this cleanup removes the task records that make the promise
 # reconcilable. Refuse while this home still owes a public reply for exactly this
@@ -5831,10 +5841,6 @@ fi
 # ordering, the row returns to Queued with its deliverable recorded.
 if [ "$BACKLOG_CLOSED" = 1 ]; then
   BACKLOG_CLOSE_MARKER=$(fm_backlog_close_marker_path "$STATE" "$ID") || exit 1
-  if [ "$FORCE" = "--force" ] && [ "$PR_MERGE_VERIFIED" != 1 ]; then
-    # shellcheck disable=SC2034 # Read by fm_backlog_close_transition.
-    FM_BACKLOG_CLOSE_DISCARDED=1
-  fi
   if [ "$BACKLOG_TRANSITION" = park ]; then
     if ! fm_backlog_atomic_transition park "$STATE/$ID.meta" "$BACKLOG_CLOSE_MARKER" \
         "$DATA" "$ID" "$STATE" "$KEEP_BRANCH_NAME" "$KEEP_BRANCH_STORED_REASON" \

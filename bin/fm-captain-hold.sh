@@ -2959,6 +2959,7 @@ command_supersede() {
       return 0
     fi
     if [ "$state" != "done" ]; then
+      FM_BACKLOG_CLOSE_DISCARDED=1
       close_answered "$id" 0 || fail "could not close superseded captain-held task $id"
     fi
     remove_interrupted_answer_stamp "$id"
@@ -2998,6 +2999,7 @@ command_supersede() {
   [ "$hold_kind" = captain ] \
     || fail "task $id is not held for the captain; hold it first or name the right task"
   write_superseded_record "$id" "$target" "$body"
+  FM_BACKLOG_CLOSE_DISCARDED=1
   close_answered "$id" 0 || fail "could not close superseded captain-held task $id"
   remove_interrupted_answer_stamp "$id"
   task_show "$id" || fail "task $id disappeared after closing"
@@ -3639,6 +3641,7 @@ Settlement policy: $(jq -r .on "$policy") -> $action"
     fi
     write_resolution_record "$id" "$mode" "$body"
   fi
+  [ "$event" = merged ] || FM_BACKLOG_CLOSE_DISCARDED=1
   if [ "$action" = close ]; then close_answered "$id" 0
   else tasks_axi unhold "$id" >/dev/null; fi
   remove_interrupted_answer_stamp "$id"
