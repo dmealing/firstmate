@@ -90,7 +90,8 @@
 #          command, the line goes there as `--text <line>` where that command
 #          declares the flag - the current page command requires it and refuses
 #          a positional line - and positionally where it does not, with
-#          `--response <id>` when that command declares it. Otherwise it
+#          `--response <id>` when that command declares it, and `--status failed`
+#          when it declares that and the line says `not applied: ...`. Otherwise it
 #          becomes the body's final `Result: <line>` line, replacing any
 #          earlier one: written directly, so it also works after the item was
 #          resolved, and kept on the record of a still-open item so a later
@@ -926,6 +927,7 @@ cmd_result() {
     # requires it and refuses a positional one - and positionally where it does
     # not, so an older command still takes the line.
     case "$help" in *'--response'*) [ -z "$response" ] || extra=(--response "$response") ;; esac
+    case "$help" in *'--status'*) case "$line" in 'not applied: '*) extra+=(--status failed) ;; esac ;; esac
     case "$help" in
       *'--text'*) line_arg=(--text "$line") ;;
       *) line_arg=("$line") ;;

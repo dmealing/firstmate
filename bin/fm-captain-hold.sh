@@ -154,7 +154,9 @@
 # retry on a task already parked with the same words is an idempotent no-op.
 #
 # `answer` records the captain's exact words and resolves the call in the same
-# act. It requires a non-empty captain decision file of at most 8192 bytes, and
+# act. A keyed answer through `answers` is recorded whole up to 8192 bytes of
+# the captain's words and refused above that, never shortened.
+# `answer` requires a non-empty captain decision file of at most 12800 bytes, and
 # takes `--source <provenance>` recording where the captain's words came from
 # (`Answer source:` in the resolution block and the cause passed to
 # Quarterdeck). While the captain call is open, `answer` and `park` refuse
@@ -614,14 +616,24 @@ is_option_selection() {  # <text>
   return 1
 }
 
+# The longest captain answer a keyed channel records, and the room its decision
+# file needs around it: the source and label (each up to 512 characters), the
+# task id, and fixed words.
+ANSWER_MAX_BYTES=8192
+DECISION_MAX_BYTES=$((ANSWER_MAX_BYTES + 4608))
+
+byte_count() {  # <text>
+  printf '%s' "$1" | LC_ALL=C wc -c | tr -d ' '
+}
+
 load_decision() {  # <path>; sets DECISION_TEXT and DECISION_DIGEST
   local path=$1 decision
   [ -n "$path" ] || fail "--decision-file is required"
   [ -f "$path" ] || fail "decision file does not exist: $path"
   decision=$(cat "$path")
   [ -n "$decision" ] || fail "decision file must not be empty"
-  [ "$(printf '%s' "$decision" | LC_ALL=C wc -c | tr -d ' ')" -le 8192 ] \
-    || fail "decision file exceeds 8192 bytes"
+  [ "$(byte_count "$decision")" -le "$DECISION_MAX_BYTES" ] \
+    || fail "decision file exceeds $DECISION_MAX_BYTES bytes"
   if [ -f "$CONFIG/hold-answer-words" ] && is_option_selection "$decision"; then
     fail "decision file contains only option $decision; include the displayed option words"
   fi
@@ -3252,8 +3264,12 @@ legacy_keyed_decision_text() {  # <source> <key> <answer> <label>
   [ -z "$4" ] || printf 'Answer as shown to the captain: %s\n' "$4"
 }
 
+one_line_field() {  # <text>
+  printf '%s' "$1" | tr '\n\r\t' '   ' | LC_ALL=C tr -d '\000-\037\177'
+}
+
 sanitize_field() {  # <text>
-  printf '%s' "$1" | tr '\n\r\t' '   ' | LC_ALL=C tr -d '\000-\037\177' | cut -c1-512
+  one_line_field "$1" | cut -c1-512
 }
 
 sanitize_reconcile_provenance() {
@@ -3296,8 +3312,14 @@ command_answers() {
     [ -n "${key:-}" ] || continue
     case "$key" in *[!A-Za-z0-9._-]*) continue ;; esac
     [ "${#key}" -le 128 ] || continue
-    answer=$(sanitize_field "${answer:-}")
+    answer=$(one_line_field "${answer:-}")
     [ -n "$answer" ] || continue
+    # Never cut short: an answer too long to record is refused.
+    if [ "$(byte_count "${answer#*. Captain note: }")" -gt "$ANSWER_MAX_BYTES" ]; then
+      printf 'skipped: %s (the answer exceeds %s bytes)\n' "$key" "$ANSWER_MAX_BYTES"
+      skipped=$((skipped + 1))
+      continue
+    fi
     label=$(sanitize_field "${label:-}")
     if [ -f "$CONFIG/hold-answer-words" ]; then
       ! is_blank "$label" || label=''

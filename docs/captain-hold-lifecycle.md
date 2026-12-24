@@ -103,7 +103,7 @@ The `answer` subcommand records the captain's exact words and resolves the call 
 | `answer` | Closes a question-shaped call. |
 | `answer --release` | Frees a captain-gated work item to proceed without completing it. |
 
-It requires a non-empty captain decision file of at most 8192 bytes, and takes `--source <provenance>` recording where the captain's words came from (`Answer source:`); while the captain call is open, `answer` and `park` refuse without it.
+It requires a non-empty captain decision file of at most 12800 bytes, and takes `--source <provenance>` recording where the captain's words came from (`Answer source:`); while the captain call is open, `answer` and `park` refuse without it.
 `bin/fm-tasks-axi.sh` refuses `unhold`, `done`, `close`, `rm`, `delete`, a `hold` without `--kind captain`, and a `hold --kind captain` with a different `--reason` while a captain hold is open, leaving everything unchanged and printing the `bin/fm-captain-hold.sh` commands to use; pause holds (`hold_kind = parked`) are unaffected.
 `bin/fm-send.sh --resolve-key` and `bin/fm-backlog-handoff.sh` refuse with that same message while a captain card for that task is open.
 With [answer words enabled](configuration.md#answer-words-confighold-answer-words), it also refuses a file containing only an option selection, such as `A`.
@@ -272,6 +272,7 @@ Each key is reported as follows:
 
 | Key | Result |
 | --- | --- |
+| Carries more than 8192 bytes of the captain's words | Reported as `skipped:` naming the limit, and feeds nothing, because an answer is never shortened. |
 | Names no task, names a task that is not captain-held, or names a task already closed | Reported as `skipped:` and feeds nothing. |
 | With answer words enabled, carries only an option selection with an empty or blank label | Reported as `skipped:` naming the missing displayed meaning, and feeds nothing, because the option words are never inferred. |
 | A replay whose answer and requested close mode match the newest record | An idempotent `closed:`. |

@@ -945,7 +945,14 @@ apply_answer() {  # <source-id> <sequence> <item-json>
       reason=${reason#(}
       reason=${reason%)}
       [ -n "$reason" ] || reason='the backlog did not record it'
-      record_failure "$item" "$reason"
+      case "$reason" in
+        'the answer exceeds '*)
+          # A standing refusal: not retried, until the captain answers again.
+          set_deferral "$key" deferred '' '' || true
+          record_result "$key" "not applied: $reason; it stays held"
+          ;;
+        *) record_failure "$item" "$reason" ;;
+      esac
       ;;
   esac
 }
