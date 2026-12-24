@@ -1251,6 +1251,319 @@ test_secondmate_genuine_stall_after_idle_ring_still_alarms() {
   pass "a leftover row that survives a proven-idle ring still surfaces as a genuine stall"
 }
 
+# Start a quiet holder process and write a live dispatcher lock + beat in <sub>
+# so fm_dispatcher_owns (the check bin/fm-dispatcher.sh status uses) succeeds.
+# Stores the holder PID in SECONDMATE_DISPATCHER_PID for the caller to stop.
+SECONDMATE_DISPATCHER_PID=
+seed_secondmate_live_dispatcher() {  # <sub> <beat-epoch>
+  local sub=$1 beat=$2 pid identity
+  SECONDMATE_DISPATCHER_PID=
+  mkdir -p "$sub/config" "$sub/state/dispatch" "$sub/state/.dispatcher.lock"
+  : > "$sub/config/dispatcher"
+  sleep 300 >/dev/null 2>&1 &
+  pid=$!
+  identity=$(FM_STATE_OVERRIDE="$sub/state" bash -c '. "$1"; fm_pid_identity "$2"' _ "$ROOT/bin/fm-wake-lib.sh" "$pid") \
+    || { kill "$pid" 2>/dev/null || true; wait "$pid" 2>/dev/null || true; return 1; }
+  printf '%s\n' "$pid" > "$sub/state/.dispatcher.lock/pid"
+  printf '%s\n' "$identity" > "$sub/state/.dispatcher.lock/pid-identity"
+  printf '%s\n' "$beat" > "$sub/state/dispatch/beat"
+  SECONDMATE_DISPATCHER_PID=$pid
+}
+
+# While a secondmate home's background dispatcher is alive, rows waiting past
+# FM_SECONDMATE_WAKE_STALL_SECS are normal (decisions run asynchronously): main
+# must not ring the chat, and must stay silent both under the stuck threshold
+# and past it when a finished decision landed recently.
+test_secondmate_dispatcher_alive_skips_drain_ring() {
+  local dir state sub fakebin dpid
+  dir=$(make_case secondmate-dispatcher-alive)
+  state="$dir/state"
+  sub="$dir/secondmate"
+  fakebin="$dir/fakebin"
+  mkdir -p "$sub/state"
+  printf 'mate\n' > "$sub/.fm-secondmate-home"
+  printf 'window=firstmate:fm-mate\nkind=secondmate\nharness=claude\nbackend=tmux\nhome=%s\n' \
+    "$sub" > "$state/mate.meta"
+  printf '100\t7\tcheck\trouted\tcheck: routed row\n' > "$sub/state/.wake-queue"
+  install_secondmate_alive_tmux "$fakebin"
+  install_secondmate_stall_date "$fakebin"
+  "$ROOT/bin/fm-busy-event.sh" arm "$state" mate >/dev/null \
+    || fail "could not arm the mate's busy contract"
+  "$ROOT/bin/fm-busy-event.sh" apply "$state" mate idle --current-gen \
+    --source claude-hook --event stop >/dev/null \
+    || fail "could not mark the mate idle"
+  seed_secondmate_live_dispatcher "$sub" 1005 || fail "could not seed live dispatcher"
+  dpid=$SECONDMATE_DISPATCHER_PID
+
+  printf '1000\n' > "$dir/now"
+  PATH="$fakebin:$PATH" FM_FAKE_NOW_FILE="$dir/now" FM_HOME="$dir" FM_ROOT_OVERRIDE="$ROOT" \
+    FM_STATE_OVERRIDE="$state" FM_FAKE_TMUX_SENT="$dir/sent" \
+    FM_SECONDMATE_WAKE_STALL_SECS=1 FM_SECONDMATE_DISPATCHER_STUCK_SECS=30 \
+    FM_POLL=1 FM_SIGNAL_GRACE=0 FM_CHECK_INTERVAL=999999 FM_HEARTBEAT=999999 \
+    secondmate_stall_watch_leg "$dir" "first" progress mate "$(printf '1000\t100-7')"
+
+  printf '1005\n' > "$dir/now"
+  PATH="$fakebin:$PATH" FM_FAKE_NOW_FILE="$dir/now" FM_HOME="$dir" FM_ROOT_OVERRIDE="$ROOT" \
+    FM_STATE_OVERRIDE="$state" FM_FAKE_TMUX_SENT="$dir/sent" \
+    FM_SECONDMATE_WAKE_STALL_SECS=1 FM_SECONDMATE_DISPATCHER_STUCK_SECS=30 \
+    FM_POLL=1 FM_SIGNAL_GRACE=0 FM_CHECK_INTERVAL=999999 FM_HEARTBEAT=999999 \
+    secondmate_stall_watch_leg "$dir" "alive" tick
+  ! grep -F 'secondmate wake-loop stalled' "$dir/watch-alive.out" >/dev/null \
+    || fail "an alive dispatcher alarmed under the stuck threshold: $(cat "$dir/watch-alive.out")"
+  [ ! -s "$state/.wake-queue" ] || fail "an alive dispatcher published a stall wake under the stuck threshold"
+  [ ! -s "$dir/sent" ] || fail "an alive dispatcher rang the secondmate chat: $(cat "$dir/sent")"
+  [ ! -e "$state/mate.inbox" ] || fail "an alive dispatcher wrote a drain steer to the secondmate inbox"
+
+  # Past the stuck window, a recently finished decision still proves progress.
+  printf '1035\n' > "$sub/state/dispatch/beat"
+  printf '{"v":1,"ts":1020,"event":"decision.made","task":"t1","decision":"e1","verdict":"routine","summary":"done"}\n' \
+    > "$sub/state/fleet-ledger.jsonl"
+  printf '1040\n' > "$dir/now"
+  PATH="$fakebin:$PATH" FM_FAKE_NOW_FILE="$dir/now" FM_HOME="$dir" FM_ROOT_OVERRIDE="$ROOT" \
+    FM_STATE_OVERRIDE="$state" FM_FAKE_TMUX_SENT="$dir/sent" \
+    FM_SECONDMATE_WAKE_STALL_SECS=1 FM_SECONDMATE_DISPATCHER_STUCK_SECS=30 \
+    FM_POLL=1 FM_SIGNAL_GRACE=0 FM_CHECK_INTERVAL=999999 FM_HEARTBEAT=999999 \
+    secondmate_stall_watch_leg "$dir" "recent-decision" tick
+  kill "$dpid" 2>/dev/null || true
+  wait "$dpid" 2>/dev/null || true
+  ! grep -F 'secondmate wake-loop stalled' "$dir/watch-recent-decision.out" >/dev/null \
+    || fail "an alive dispatcher with a recent finished decision alarmed: $(cat "$dir/watch-recent-decision.out")"
+  [ ! -s "$state/.wake-queue" ] || fail "an alive dispatcher with a recent finished decision published a stall wake"
+  [ ! -s "$dir/sent" ] || fail "an alive dispatcher with a recent finished decision rang the chat"
+  [ ! -e "$state/mate.inbox" ] || fail "an alive dispatcher with a recent finished decision wrote a drain steer"
+  pass "an alive dispatcher skips the chat drain ring and stays silent while decisions finish"
+}
+
+# In a dispatcher-enabled home whose dispatcher has stopped (either no live
+# lock/beat or a stale heartbeat), main must raise the existing alarm once per
+# episode without ringing the secondmate's chat even when the pane is idle.
+test_secondmate_dispatcher_stopped_alarms_without_chat_ring() {
+  local dir state sub fakebin stall_count dpid
+  dir=$(make_case secondmate-dispatcher-stopped)
+  state="$dir/state"
+  sub="$dir/secondmate"
+  fakebin="$dir/fakebin"
+  mkdir -p "$sub/config" "$sub/state"
+  : > "$sub/config/dispatcher"
+  printf 'mate\n' > "$sub/.fm-secondmate-home"
+  printf 'window=firstmate:fm-mate\nkind=secondmate\nharness=claude\nbackend=tmux\nhome=%s\n' \
+    "$sub" > "$state/mate.meta"
+  printf '100\t7\tcheck\trouted\tcheck: routed row\n' > "$sub/state/.wake-queue"
+  install_secondmate_alive_tmux "$fakebin"
+  install_secondmate_stall_date "$fakebin"
+  "$ROOT/bin/fm-busy-event.sh" arm "$state" mate >/dev/null \
+    || fail "could not arm the mate's busy contract"
+  "$ROOT/bin/fm-busy-event.sh" apply "$state" mate idle --current-gen \
+    --source claude-hook --event stop >/dev/null \
+    || fail "could not mark the mate idle"
+
+  printf '1000\n' > "$dir/now"
+  PATH="$fakebin:$PATH" FM_FAKE_NOW_FILE="$dir/now" FM_HOME="$dir" FM_ROOT_OVERRIDE="$ROOT" \
+    FM_STATE_OVERRIDE="$state" FM_FAKE_TMUX_SENT="$dir/sent" \
+    FM_SECONDMATE_WAKE_STALL_SECS=1 FM_SECONDMATE_DISPATCHER_STUCK_SECS=30 \
+    FM_POLL=1 FM_SIGNAL_GRACE=0 FM_CHECK_INTERVAL=999999 FM_HEARTBEAT=999999 \
+    secondmate_stall_watch_leg "$dir" "first" progress mate "$(printf '1000\t100-7')"
+
+  printf '1002\n' > "$dir/now"
+  PATH="$fakebin:$PATH" FM_FAKE_NOW_FILE="$dir/now" FM_HOME="$dir" FM_ROOT_OVERRIDE="$ROOT" \
+    FM_STATE_OVERRIDE="$state" FM_FAKE_TMUX_SENT="$dir/sent" \
+    FM_SECONDMATE_WAKE_STALL_SECS=1 FM_SECONDMATE_DISPATCHER_STUCK_SECS=30 \
+    FM_POLL=1 FM_SIGNAL_GRACE=0 FM_CHECK_INTERVAL=999999 FM_HEARTBEAT=999999 \
+    secondmate_stall_watch_leg "$dir" "stopped" alert
+  grep -F 'check: secondmate wake-loop stalled: mate=mate row=7 idle=2s' "$dir/watch-stopped.out" >/dev/null \
+    || fail "a stopped dispatcher did not raise the existing alarm: $(cat "$dir/watch-stopped.out")"
+  stall_count=$(grep -c 'secondmate-wake-loop-mate-' "$state/.wake-queue" || true)
+  [ "$stall_count" -eq 1 ] || fail "a stopped dispatcher did not publish exactly one alarm: $stall_count"
+  [ ! -s "$dir/sent" ] || fail "a stopped dispatcher rang the secondmate chat: $(cat "$dir/sent")"
+  [ ! -e "$state/mate.inbox" ] || fail "a stopped dispatcher wrote a drain steer to the secondmate inbox"
+
+  # Same episode must not alarm again on a later tick.
+  printf '1005\n' > "$dir/now"
+  PATH="$fakebin:$PATH" FM_FAKE_NOW_FILE="$dir/now" FM_HOME="$dir" FM_ROOT_OVERRIDE="$ROOT" \
+    FM_STATE_OVERRIDE="$state" FM_FAKE_TMUX_SENT="$dir/sent" \
+    FM_SECONDMATE_WAKE_STALL_SECS=1 FM_SECONDMATE_DISPATCHER_STUCK_SECS=30 \
+    FM_POLL=1 FM_SIGNAL_GRACE=0 FM_CHECK_INTERVAL=999999 FM_HEARTBEAT=999999 \
+    secondmate_stall_watch_leg "$dir" "stopped-repeat" tick
+  ! grep -F 'secondmate wake-loop stalled' "$dir/watch-stopped-repeat.out" >/dev/null \
+    || fail "a stopped dispatcher re-alarmed in the same episode: $(cat "$dir/watch-stopped-repeat.out")"
+  stall_count=$(grep -c 'secondmate-wake-loop-mate-' "$state/.wake-queue" || true)
+  [ "$stall_count" -eq 1 ] || fail "a stopped dispatcher duplicated its alarm: $stall_count"
+  [ ! -s "$dir/sent" ] || fail "a stopped dispatcher rang the chat on a repeat tick"
+
+  # A live dispatcher pid whose heartbeat went stale also counts as stopped.
+  : > "$state/.wake-queue"
+  printf '200\t8\tcheck\trouted\tcheck: stale beat row\n' > "$sub/state/.wake-queue"
+  seed_secondmate_live_dispatcher "$sub" 800 || fail "could not seed stale-beat dispatcher"
+  dpid=$SECONDMATE_DISPATCHER_PID
+  printf '1000\n' > "$dir/now"
+  PATH="$fakebin:$PATH" FM_FAKE_NOW_FILE="$dir/now" FM_HOME="$dir" FM_ROOT_OVERRIDE="$ROOT" \
+    FM_STATE_OVERRIDE="$state" FM_FAKE_TMUX_SENT="$dir/sent" \
+    FM_SECONDMATE_WAKE_STALL_SECS=1 FM_SECONDMATE_DISPATCHER_STUCK_SECS=30 \
+    FM_POLL=1 FM_SIGNAL_GRACE=0 FM_CHECK_INTERVAL=999999 FM_HEARTBEAT=999999 \
+    secondmate_stall_watch_leg "$dir" "stale-first" progress mate "$(printf '1000\t200-8')"
+  printf '1002\n' > "$dir/now"
+  PATH="$fakebin:$PATH" FM_FAKE_NOW_FILE="$dir/now" FM_HOME="$dir" FM_ROOT_OVERRIDE="$ROOT" \
+    FM_STATE_OVERRIDE="$state" FM_FAKE_TMUX_SENT="$dir/sent" \
+    FM_SECONDMATE_WAKE_STALL_SECS=1 FM_SECONDMATE_DISPATCHER_STUCK_SECS=30 \
+    FM_POLL=1 FM_SIGNAL_GRACE=0 FM_CHECK_INTERVAL=999999 FM_HEARTBEAT=999999 \
+    secondmate_stall_watch_leg "$dir" "stale-beat" alert
+  kill "$dpid" 2>/dev/null || true
+  wait "$dpid" 2>/dev/null || true
+  grep -F 'check: secondmate wake-loop stalled: mate=mate row=8 idle=2s' "$dir/watch-stale-beat.out" >/dev/null \
+    || fail "a stale-beat dispatcher did not raise the existing alarm: $(cat "$dir/watch-stale-beat.out")"
+  [ ! -s "$dir/sent" ] || fail "a stale-beat dispatcher rang the secondmate chat"
+  [ ! -e "$state/mate.inbox" ] || fail "a stale-beat dispatcher wrote a drain steer"
+  pass "a stopped or stale-beat dispatcher alarms once per episode without ringing the chat"
+}
+
+# An alive dispatcher that keeps beating while rows wait past
+# FM_SECONDMATE_DISPATCHER_STUCK_SECS with no finished decision (interrupted
+# tries and promise notes do not count as finished decisions) raises the
+# existing parent alarm once per episode without messaging the chat.
+test_secondmate_dispatcher_stuck_alarms_once_without_chat_ring() {
+  local dir state sub fakebin dpid row_before stall_count
+  dir=$(make_case secondmate-dispatcher-stuck)
+  state="$dir/state"
+  sub="$dir/secondmate"
+  fakebin="$dir/fakebin"
+  mkdir -p "$sub/state"
+  printf 'mate\n' > "$sub/.fm-secondmate-home"
+  printf 'window=firstmate:fm-mate\nkind=secondmate\nharness=claude\nbackend=tmux\nhome=%s\n' \
+    "$sub" > "$state/mate.meta"
+  printf '100\t7\tcheck\trouted\tcheck: routed row\n' > "$sub/state/.wake-queue"
+  row_before="$dir/foreign-before"
+  cp "$sub/state/.wake-queue" "$row_before"
+  install_secondmate_alive_tmux "$fakebin"
+  install_secondmate_stall_date "$fakebin"
+  "$ROOT/bin/fm-busy-event.sh" arm "$state" mate >/dev/null \
+    || fail "could not arm the mate's busy contract"
+  "$ROOT/bin/fm-busy-event.sh" apply "$state" mate idle --current-gen \
+    --source claude-hook --event stop >/dev/null \
+    || fail "could not mark the mate idle"
+  seed_secondmate_live_dispatcher "$sub" 1000 || fail "could not seed live dispatcher"
+  dpid=$SECONDMATE_DISPATCHER_PID
+  cat > "$sub/state/fleet-ledger.jsonl" <<'EOF'
+{"v":1,"ts":500,"event":"decision.made","task":"t1","decision":"e1","verdict":"routine","summary":"old finished"}
+{"v":1,"ts":1034,"event":"decision.made","task":"t2","decision":"e2.s1","verdict":"interrupted","summary":"cut off"}
+{"v":1,"ts":1034,"event":"decision.made","task":"t2","decision":"note-1","class":"note","verdict":"promise","summary":"promise"}
+EOF
+
+  printf '1000\n' > "$dir/now"
+  PATH="$fakebin:$PATH" FM_FAKE_NOW_FILE="$dir/now" FM_HOME="$dir" FM_ROOT_OVERRIDE="$ROOT" \
+    FM_STATE_OVERRIDE="$state" FM_FAKE_TMUX_SENT="$dir/sent" \
+    FM_SECONDMATE_WAKE_STALL_SECS=1 FM_SECONDMATE_DISPATCHER_STUCK_SECS=30 \
+    FM_POLL=1 FM_SIGNAL_GRACE=0 FM_CHECK_INTERVAL=999999 FM_HEARTBEAT=999999 \
+    secondmate_stall_watch_leg "$dir" "first" progress mate "$(printf '1000\t100-7')"
+
+  printf '1005\n' > "$sub/state/dispatch/beat"
+  printf '1005\n' > "$dir/now"
+  PATH="$fakebin:$PATH" FM_FAKE_NOW_FILE="$dir/now" FM_HOME="$dir" FM_ROOT_OVERRIDE="$ROOT" \
+    FM_STATE_OVERRIDE="$state" FM_FAKE_TMUX_SENT="$dir/sent" \
+    FM_SECONDMATE_WAKE_STALL_SECS=1 FM_SECONDMATE_DISPATCHER_STUCK_SECS=30 \
+    FM_POLL=1 FM_SIGNAL_GRACE=0 FM_CHECK_INTERVAL=999999 FM_HEARTBEAT=999999 \
+    secondmate_stall_watch_leg "$dir" "under-bound" tick
+  ! grep -F 'secondmate wake-loop stalled' "$dir/watch-under-bound.out" >/dev/null \
+    || fail "an alive dispatcher alarmed before the stuck window elapsed"
+  [ ! -s "$dir/sent" ] || fail "an alive dispatcher rang the chat before the stuck window elapsed"
+
+  printf '1035\n' > "$sub/state/dispatch/beat"
+  printf '1035\n' > "$dir/now"
+  PATH="$fakebin:$PATH" FM_FAKE_NOW_FILE="$dir/now" FM_HOME="$dir" FM_ROOT_OVERRIDE="$ROOT" \
+    FM_STATE_OVERRIDE="$state" FM_FAKE_TMUX_SENT="$dir/sent" \
+    FM_SECONDMATE_WAKE_STALL_SECS=1 FM_SECONDMATE_DISPATCHER_STUCK_SECS=30 \
+    FM_POLL=1 FM_SIGNAL_GRACE=0 FM_CHECK_INTERVAL=999999 FM_HEARTBEAT=999999 \
+    secondmate_stall_watch_leg "$dir" "stuck" alert
+  grep -F 'check: secondmate wake-loop stalled: mate=mate row=7 idle=35s' "$dir/watch-stuck.out" >/dev/null \
+    || fail "a stuck alive dispatcher did not raise the existing alarm: $(cat "$dir/watch-stuck.out")"
+  stall_count=$(grep -c 'secondmate-wake-loop-mate-' "$state/.wake-queue" || true)
+  [ "$stall_count" -eq 1 ] || fail "a stuck dispatcher did not publish exactly one alarm: $stall_count"
+  [ ! -s "$dir/sent" ] || fail "a stuck dispatcher rang the secondmate chat: $(cat "$dir/sent")"
+  [ ! -e "$state/mate.inbox" ] || fail "a stuck dispatcher wrote a drain steer to the secondmate inbox"
+  cmp -s "$row_before" "$sub/state/.wake-queue" \
+    || fail "the stuck-dispatcher check rewrote the foreign queue"
+
+  # Repeat tick in the same episode must not re-alarm or ring.
+  printf '1040\n' > "$sub/state/dispatch/beat"
+  printf '1040\n' > "$dir/now"
+  PATH="$fakebin:$PATH" FM_FAKE_NOW_FILE="$dir/now" FM_HOME="$dir" FM_ROOT_OVERRIDE="$ROOT" \
+    FM_STATE_OVERRIDE="$state" FM_FAKE_TMUX_SENT="$dir/sent" \
+    FM_SECONDMATE_WAKE_STALL_SECS=1 FM_SECONDMATE_DISPATCHER_STUCK_SECS=30 \
+    FM_POLL=1 FM_SIGNAL_GRACE=0 FM_CHECK_INTERVAL=999999 FM_HEARTBEAT=999999 \
+    secondmate_stall_watch_leg "$dir" "stuck-repeat" tick
+  kill "$dpid" 2>/dev/null || true
+  wait "$dpid" 2>/dev/null || true
+  ! grep -F 'secondmate wake-loop stalled' "$dir/watch-stuck-repeat.out" >/dev/null \
+    || fail "a stuck dispatcher re-alarmed in the same episode: $(cat "$dir/watch-stuck-repeat.out")"
+  stall_count=$(grep -c 'secondmate-wake-loop-mate-' "$state/.wake-queue" || true)
+  [ "$stall_count" -eq 1 ] || fail "a stuck dispatcher duplicated its alarm: $stall_count"
+  [ ! -s "$dir/sent" ] || fail "a stuck dispatcher rang the chat on a repeat tick"
+  pass "a stuck alive dispatcher alarms once per episode without ringing the chat"
+}
+
+# Homes without config/dispatcher, and homes whose dispatcher state cannot be
+# read, keep today's behavior (proven-idle chat drain ring).
+test_secondmate_no_dispatcher_and_unreadable_state_keep_drain_ring() {
+  local dir state sub fakebin
+  dir=$(make_case secondmate-no-dispatcher-fallback)
+  state="$dir/state"
+  sub="$dir/secondmate"
+  fakebin="$dir/fakebin"
+  mkdir -p "$sub/config" "$sub/state/dispatch"
+  printf '9999\n' > "$sub/state/dispatch/beat"
+  printf 'mate\n' > "$sub/.fm-secondmate-home"
+  printf 'window=firstmate:fm-mate\nkind=secondmate\nharness=claude\nbackend=tmux\nhome=%s\n' \
+    "$sub" > "$state/mate.meta"
+  printf '100\t7\tcheck\trouted\tcheck: no dispatcher row\n' > "$sub/state/.wake-queue"
+  install_secondmate_alive_tmux "$fakebin"
+  install_secondmate_stall_date "$fakebin"
+  "$ROOT/bin/fm-busy-event.sh" arm "$state" mate >/dev/null \
+    || fail "could not arm the mate's busy contract"
+  "$ROOT/bin/fm-busy-event.sh" apply "$state" mate idle --current-gen \
+    --source claude-hook --event stop >/dev/null \
+    || fail "could not mark the mate idle"
+
+  # No config/dispatcher: keeps the proven-idle drain ring.
+  printf '1000\n' > "$dir/now"
+  PATH="$fakebin:$PATH" FM_FAKE_NOW_FILE="$dir/now" FM_HOME="$dir" FM_ROOT_OVERRIDE="$ROOT" \
+    FM_STATE_OVERRIDE="$state" FM_FAKE_TMUX_SENT="$dir/sent" \
+    FM_SECONDMATE_WAKE_STALL_SECS=1 FM_SECONDMATE_DISPATCHER_STUCK_SECS=30 \
+    FM_POLL=1 FM_SIGNAL_GRACE=0 FM_CHECK_INTERVAL=999999 FM_HEARTBEAT=999999 \
+    secondmate_stall_watch_leg "$dir" "no-disp-first" progress mate "$(printf '1000\t100-7')"
+  printf '1002\n' > "$dir/now"
+  PATH="$fakebin:$PATH" FM_FAKE_NOW_FILE="$dir/now" FM_HOME="$dir" FM_ROOT_OVERRIDE="$ROOT" \
+    FM_STATE_OVERRIDE="$state" FM_FAKE_TMUX_SENT="$dir/sent" \
+    FM_FAKE_CHILD_WAKE_QUEUE="$sub/state/.wake-queue" \
+    FM_SECONDMATE_WAKE_STALL_SECS=1 FM_SECONDMATE_DISPATCHER_STUCK_SECS=30 \
+    FM_POLL=1 FM_SIGNAL_GRACE=0 FM_CHECK_INTERVAL=999999 FM_HEARTBEAT=999999 \
+    secondmate_stall_watch_leg "$dir" "no-disp-ring" drained mate "$sub/state/.wake-queue"
+  [ ! -s "$state/.wake-queue" ] || fail "no-dispatcher home published a parent alarm instead of draining via ring"
+  grep -F '[ENTER]' "$dir/sent" >/dev/null || fail "no-dispatcher home was not rung"
+
+  # Unreadable dispatcher state (dispatch path is not a readable directory):
+  # falls back to today's drain-ring behavior.
+  rm -rf "$sub/state/dispatch" "$state/mate.inbox" "$dir/sent" \
+    "$state/.secondmate-wake-progress-mate" "$state/.secondmate-wake-ring-mate" "$state/.secondmate-wake-stall-mate"
+  : > "$sub/config/dispatcher"
+  printf 'corrupt\n' > "$sub/state/dispatch"
+  printf '200\t8\tcheck\trouted\tcheck: unreadable state row\n' > "$sub/state/.wake-queue"
+  printf '2000\n' > "$dir/now"
+  PATH="$fakebin:$PATH" FM_FAKE_NOW_FILE="$dir/now" FM_HOME="$dir" FM_ROOT_OVERRIDE="$ROOT" \
+    FM_STATE_OVERRIDE="$state" FM_FAKE_TMUX_SENT="$dir/sent" \
+    FM_SECONDMATE_WAKE_STALL_SECS=1 FM_SECONDMATE_DISPATCHER_STUCK_SECS=30 \
+    FM_POLL=1 FM_SIGNAL_GRACE=0 FM_CHECK_INTERVAL=999999 FM_HEARTBEAT=999999 \
+    secondmate_stall_watch_leg "$dir" "unreadable-first" progress mate "$(printf '2000\t200-8')"
+  printf '2002\n' > "$dir/now"
+  PATH="$fakebin:$PATH" FM_FAKE_NOW_FILE="$dir/now" FM_HOME="$dir" FM_ROOT_OVERRIDE="$ROOT" \
+    FM_STATE_OVERRIDE="$state" FM_FAKE_TMUX_SENT="$dir/sent" \
+    FM_FAKE_CHILD_WAKE_QUEUE="$sub/state/.wake-queue" \
+    FM_SECONDMATE_WAKE_STALL_SECS=1 FM_SECONDMATE_DISPATCHER_STUCK_SECS=30 \
+    FM_POLL=1 FM_SIGNAL_GRACE=0 FM_CHECK_INTERVAL=999999 FM_HEARTBEAT=999999 \
+    secondmate_stall_watch_leg "$dir" "unreadable-ring" drained mate "$sub/state/.wake-queue"
+  [ ! -s "$state/.wake-queue" ] || fail "unreadable dispatcher state published a parent alarm instead of falling back"
+  grep -F '[ENTER]' "$dir/sent" >/dev/null || fail "unreadable dispatcher state did not fall back to ringing the chat"
+  pass "homes without a dispatcher or with unreadable dispatcher state keep today's drain ring"
+}
+
 test_secondmate_stall_marker_rejects_symlink() {
   local dir state sub fakebin marker outside expected epoch
   dir=$(make_case secondmate-stall-marker-symlink)
@@ -4092,6 +4405,10 @@ test_secondmate_proven_idle_ring_lets_the_child_drain
 test_term_stops_a_watcher_blocked_in_the_drain_ring_idle_capture
 test_secondmate_busy_and_unknown_panes_are_not_rung
 test_secondmate_genuine_stall_after_idle_ring_still_alarms
+test_secondmate_dispatcher_alive_skips_drain_ring
+test_secondmate_dispatcher_stopped_alarms_without_chat_ring
+test_secondmate_dispatcher_stuck_alarms_once_without_chat_ring
+test_secondmate_no_dispatcher_and_unreadable_state_keep_drain_ring
 test_secondmate_stall_marker_rejects_symlink
 test_acknowledged_stall_publication_survives_pre_marker_crash
 test_empty_prefix_mate_preserves_other_mate_receipt
