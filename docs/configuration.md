@@ -1439,11 +1439,19 @@ Every no-mistakes ship brief tells its worker to run `bin/fm-validation-admit.sh
 The check first spaces starts, then judges host load and available memory.
 Start spacing: one machine-wide file (`FM_VALIDATION_START_FILE`, default `${XDG_STATE_HOME:-$HOME/.local/state}/firstmate/validation-start`) holds the latest reserved start slot, and a run waits until 90 seconds (`FM_VALIDATION_START_SPACING`) after it, because the 1-minute load average lags a freshly started run by about a minute and cannot see it.
 Start spacing is not a run queue: it keeps no order, no waiting list, and no per-project or per-home state, and a missing, unreadable, malformed, or out-of-range file never blocks a run.
-It then waits, with jitter, while this host's 1-minute load average is over 2.5 times its logical core count or available memory (`MemAvailable` on Linux, available memory from `hw.memsize` and `kern.memorystatus_level` on macOS) is under 8 GB; an unreadable probe is not judged and admits, and it never forbids a start.
+It then waits, with jitter, while this host's 1-minute load average is over 2.5 times its logical core count or available memory (`MemAvailable` on Linux, available memory from `hw.memsize` and `kern.memorystatus_level` on macOS) is under 8 GB; an unreadable probe is not judged and admits, and it never forbids a start, except in the one capped project described below.
 
 The optional local, gitignored `config/validation-admit` file overrides either limit for this home and is not inherited by secondmate homes.
 The file may hold optional `key=value` lines (`max-load1=<number>` for an explicit 1-minute load limit, `min-avail-gb=<number>` for minimum available memory in GB); blank lines and `#` comments are ignored, and an unusable value keeps its default.
 The script's header owns the verdict line, the spacing, wait, and jitter rules, and the exit codes; `bin/fm-host-probe-lib.sh` owns the probes.
+
+## Temporary one-project validation cap (~/.config/firstmate/validation-cap)
+
+One project's test step can need so much memory that several validation runs at once push the machine into swap.
+This machine-wide file, not a home's `config/`, holds one line, `repo=<owner>/<name>`, and caps that project for every home on the machine: one run tests at a time, and new starts wait while memory is short.
+Removing the file turns the cap off, including for starts already waiting; with no file, and for every other project, nothing changes.
+The cap is temporary: turn it off when the project's own fix for its test memory lands, then delete `bin/fm-validation-cap-lib.sh` and what names it.
+That script's header owns the rules, the claim, and the firstmate notices.
 
 ## Small-change gate skip (config/gate-skip-projects)
 

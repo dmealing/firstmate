@@ -480,7 +480,7 @@ family_for_basename() {
       ;;
     fm-branch-supervision.test.sh|fm-busy-adapter-wiring.test.sh|\
     fm-busy-state.test.sh|fm-capacity.test.sh|fm-capacity-auto.test.sh|fm-lane-vitals.test.sh|\
-    fm-validation-admit.test.sh|fm-classify-corr-token.test.sh|\
+    fm-validation-admit.test.sh|fm-validation-cap.test.sh|fm-classify-corr-token.test.sh|\
     fm-claude-account-quota.test.sh|fm-codex-account-quota.test.sh|\
     fm-claude-stop-autoarm.test.sh|fm-cursor-harness.test.sh|\
     fm-dispatch-resolve.test.sh|\

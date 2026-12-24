@@ -11,7 +11,7 @@
 # waiting list, and no per-project or per-home state. A deferral is advice
 # with a bounded wait, never a stop: the worker starts its run once this
 # returns, whatever the verdict, so a host that stays busy delays a start but
-# never strands it.
+# never strands it. The one exception is the capped project below.
 #
 # Start spacing (with --wait only): the 1-minute load average lags a freshly
 # started run by about a minute, so load alone cannot see a start that just
@@ -50,18 +50,30 @@
 #     avail_gb=<X|unknown> min_avail_gb=<X> waited_s=<N>
 # (one physical line).
 #
+# Capped project (temporary, off unless a machine-wide setting names one;
+# bin/fm-validation-cap-lib.sh owns the setting and the rules): in a worktree of
+# that project only, after the line above, the start also waits for the one
+# machine-wide slot and for memory. That wait is not advice and --wait does not
+# bound it, except in a home with config/wait-no-turns, whose workers block in
+# the foreground and must get a return. It prints one "validation-cap: wait"
+# line each time the reason changes and a final "validation-cap: go" line. When
+# it returns still waiting, the last line is "validation-cap: wait", the exit
+# status is 75, and the worker must run this again instead of starting its run.
+#
 # Environment: FM_HOME, FM_ROOT_OVERRIDE, and FM_CONFIG_OVERRIDE resolve
 # config/validation-admit; FM_VALIDATION_START_FILE and
 # FM_VALIDATION_START_SPACING set the start-spacing file and window.
 #
-# Exit status: 0 admit, 75 defer (still deferred when --wait ran out), 2 a
-# usage error.
+# Exit status: 0 admit, 75 defer (still deferred when --wait ran out) or a
+# capped project still waiting, 2 a usage error.
 set -u
 export LC_ALL=C
 
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 # shellcheck source=bin/fm-host-probe-lib.sh
 . "$SCRIPT_DIR/fm-host-probe-lib.sh"
+# shellcheck source=bin/fm-validation-cap-lib.sh
+. "$SCRIPT_DIR/fm-validation-cap-lib.sh"
 
 FM_ROOT="${FM_ROOT_OVERRIDE:-$(cd "$SCRIPT_DIR/.." && pwd)}"
 FM_HOME="${FM_HOME:-${FM_ROOT_OVERRIDE:-$FM_ROOT}}"
@@ -172,6 +184,26 @@ space_start() {
   waited=$((waited + slot - now))
 }
 
+# cap_wait: hold a capped project's start until it may go; 1 when still waiting.
+cap_wait() {
+  local said=''
+  cap_bin=$SCRIPT_DIR cap_verdict='' cap_reason='' cap_line=''
+  # Asked again on every pass, so turning the setting off releases a waiting run.
+  while fm_validation_cap_applies "$PWD"; do
+    fm_validation_cap_try "$PWD" claim
+    [ "$cap_reason" = "$said" ] || printf '%s\n' "$cap_line"
+    said=$cap_reason
+    [ "$cap_verdict" = wait ] || return 0
+    [ -n "$wait_s" ] || return 1
+    if [ -e "$CONFIG/wait-no-turns" ]; then
+      [ "$waited" -lt "$wait_s" ] || return 1
+      nap "$(( interval > 0 ? interval : 1 ))"
+    else
+      sleep $(( (interval > 0 ? interval : 1) + (interval > 1 ? RANDOM % (interval / 2 + 1) : 0) ))
+    fi
+  done
+}
+
 START_FILE="${FM_VALIDATION_START_FILE:-${XDG_STATE_HOME:-$HOME/.local/state}/firstmate/validation-start}"
 spacing=${FM_VALIDATION_START_SPACING:-90}
 fm_host_probe_uint "$spacing" || spacing=90
@@ -190,5 +222,6 @@ done
 
 printf 'validation-admit: %s reason=%s load1=%s cores=%s max_load1=%s avail_gb=%s min_avail_gb=%s waited_s=%s\n' \
   "$verdict" "$reason" "$load1" "$cores" "$max_load1" "$avail_gb" "$min_avail_gb" "$waited"
+cap_wait || exit 75
 [ "$verdict" = admit ] || exit 75
 exit 0
