@@ -100,6 +100,58 @@ test_host_stopped_right_after_a_handled_wake_exits_and_frees_the_queue() {
 }
 
 
+# TERM can also land while the settle's own queue-lock link, or the steal mutex
+# it takes over a dead holder's lock, is still being published by a child. A
+# cleanup that released before that child finished left the lock held by this
+# live host, whose own grant release then waited on it forever. The slow ln
+# sends the TERM itself and publishes once the cleanup has stopped the watcher
+# (after its lock releases, before its grant release), or after about a second
+# when the cleanup is waiting for it, so the case needs no machine load.
+
+test_host_stopped_while_publishing_the_queue_lock_exits_and_frees_the_queue() {
+  local home target
+  for target in .wake-queue.lock .wake-queue.lock.steal; do
+    home=$(make_home "publish-then-term$target" attended)
+    cat > "$home/fakebin/ln" <<SH
+#!/usr/bin/env bash
+trap '' TERM
+state="\$FM_HOME/state"
+lock="\$state/.wake-queue.lock"
+dest=\${*: -1}
+host=\$(awk -F '\t' '\$1 == "host" { print \$2; exit }' "\$state/.supervision-host" 2>/dev/null)
+if [ "\$PPID" = "\$host" ] && grep -q '	handled	' "\$state/.supervision-host.log" 2>/dev/null; then
+  if [ "\${dest##*/}" = "$target" ] && mkdir "\$FM_HOME/ln-once" 2>/dev/null; then
+    watcher=\$(cat "\$state/.watch.lock/pid")
+    kill -TERM "\$PPID"
+    i=0
+    while [ "\$i" -lt 100 ] && kill -0 "\$watcher" 2>/dev/null; do sleep 0.01; i=\$((i + 1)); done
+  elif [ "$target" = .wake-queue.lock.steal ] && [ "\${dest##*/}" = .wake-queue.lock ] \
+    && mkdir "\$FM_HOME/ln-stale" 2>/dev/null; then
+    # A dead holder's lock wins the race, so the host must steal it.
+    mkdir "\$lock.owner.dead"
+    sh -c 'echo "\$\$"' > "\$lock.owner.dead/pid"
+    "$(command -v ln)" -s "\$lock.owner.dead" "\$lock"
+    exit 1
+  fi
+fi
+exec "$(command -v ln)" "\$@"
+SH
+    chmod +x "$home/fakebin/ln"
+    start_host "$home"
+    wait_until_deadline 60 watcher_live "$home" || fail "$target: the host never started a watcher cycle"
+    append_status "$home" 'step one'
+    wait_until_deadline 60 test -d "$home/ln-once" \
+      || fail "fixture: the host never published $target after a handled wake: $(cat "$home/state/.supervision-host.log")"
+    wait_until_deadline 60 host_exited "$home" || fail "$target: a host stopped while publishing it did not exit"
+    expect_code 143 "$(cat "$home/host.rc")" "$target: a TERMed host must exit 143"
+    FM_HOME="$home" timeout 10 bash -c '. "$1"; fm_wake_append check probe "check: probe"' _ "$ROOT/bin/fm-wake-lib.sh" \
+      || fail "$target: the stopped host left the wake queue lock held"
+    stop_home_processes "$home"
+  done
+  pass "host: a host stopped while its queue lock is being published exits and leaves the wake queue usable"
+}
+
+
 # A wrapper may launch the engine in another time zone than the host's (one
 # observed wrapper exports a TZ the main session's hooks never see). The
 # process-table identity that ties the branch grant to the host must read the
@@ -1030,6 +1082,7 @@ fm_test_run \
   test_park_exit_probe_uses_half_second_child_sleeps \
   test_attended_routine_wake_is_handled_on_the_engine_and_stays_off_main \
   test_host_stopped_right_after_a_handled_wake_exits_and_frees_the_queue \
+  test_host_stopped_while_publishing_the_queue_lock_exits_and_frees_the_queue \
   test_engine_in_another_time_zone_handles_its_granted_rows \
   test_attended_captain_outcome_reaches_main_through_branch_outcomes \
   test_captain_leaving_mid_turn_keeps_its_captain_outcome_for_the_return \
