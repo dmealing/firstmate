@@ -748,6 +748,11 @@ settle_status_history() {  # <home>
   ) >/dev/null 2>&1 || fail "could not record the status history as surfaced"
 }
 
+# Stall recovery is off (FM_STALL_SECS=0): the watcher's first cycle also starts
+# that pass, and a dead worker it has already recorded is left to it by the
+# heartbeat sweep, so its detached run would race the orphan assertions.
+# FM_STALL_INLINE=1 forces the losing order, so turning recovery back on here
+# fails every run instead of some.
 start_heartbeat_watcher() {  # <home> <out>
   local home=$1
   settle_status_history "$home"
@@ -758,6 +763,7 @@ start_heartbeat_watcher() {  # <home> <out>
   PATH="$home/fakebin:$PATH" FM_HOME="$home" FM_STATE_OVERRIDE="$home/state" \
     FM_CREW_STATE_BIN="$home/fakebin/fm-crew-state.sh" FM_POLL=1 FM_SIGNAL_GRACE=1 \
     FM_CHECK_INTERVAL=999999 FM_HEARTBEAT=1 FM_SECONDMATE_LIVENESS_SECS=99999999 \
+    FM_STALL_SECS=0 FM_STALL_INLINE=1 \
     "$WATCH" > "$2" 2>/dev/null &
 }
 
