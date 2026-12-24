@@ -7,6 +7,8 @@
 set -u
 # shellcheck source=tests/lib.sh
 . "$(dirname "${BASH_SOURCE[0]}")/lib.sh"
+# shellcheck source=tests/check-arm-helpers.sh
+. "$(dirname "${BASH_SOURCE[0]}")/check-arm-helpers.sh"
 TMP_ROOT=$(fm_test_tmproot fm-pr-health)
 HEAD_A=aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa
 HEAD_B=bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb
@@ -1306,8 +1308,23 @@ test_final_report_forgets_open_seen_when_the_flag_is_removed() {
   pass 'open_seen does not survive a poll with the flag off'
 }
 
+test_failed_arm_leaves_nothing_half_set_up() {
+  local home
+  home=$(new_home arm-fail)
+  assert_failed_arm_is_undone "$home" "$home/state" pr-health \
+    with_home "$home" "$ROOT/bin/fm-pr-health.sh" arm
+  # The monitor needs the contribution observer, so it is not set up without it.
+  rm -f -- "$home/state/pr-health.check.sh" "$home/state/pr-health.check-trust" \
+    "$home/state/contributions.check.sh" "$home/state/contributions.check-trust"
+  ln -s "$home/not-the-binding" "$home/state/contributions.check-trust"
+  if arm "$home" 2>/dev/null; then fail 'arm succeeded without the contribution observer'; fi
+  assert_absent "$home/state/pr-health.check.sh" 'the monitor was set up without the contribution observer'
+  assert_absent "$home/state/pr-health.check-trust" 'the monitor was bound without the contribution observer'
+  pass 'a PR health check that fails to arm leaves nothing half set up'
+}
+
 failures=0
-for test_name in test_any_failure_off_still_reports_only_required_checks \
+for test_name in test_failed_arm_leaves_nothing_half_set_up test_any_failure_off_still_reports_only_required_checks \
   test_any_failure_confirms_on_the_next_pass test_any_failure_clears_when_the_check_passes \
   test_approved_green_off_is_silent test_approved_green_reports_once_per_commit \
   test_stale_review_off_stays_an_author_action test_stale_review_waits_on_the_reviewer \

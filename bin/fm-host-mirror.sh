@@ -117,19 +117,16 @@ LOCK_WAIT=2
 
 # shellcheck source=bin/fm-supervision-engine-lib.sh
 . "$SCRIPT_DIR/fm-supervision-engine-lib.sh"
+# shellcheck source=bin/fm-primary-scope-lib.sh
+. "$SCRIPT_DIR/fm-primary-scope-lib.sh"
 
 # Print the validated estate id when $1 carries a genuine .fm-secondmate-home
-# marker (same rules as fm_root_is_secondmate_home in bin/fm-primary-scope-lib.sh).
+# marker.
 read_secondmate_id() {
-  local marker="$1/.fm-secondmate-home" id LC_ALL=C
-  [ ! -L "$marker" ] && [ -f "$marker" ] || return 1
-  IFS= read -r id < "$marker" 2>/dev/null || return 1
-  id=${id//[[:space:]]/}
-  [ -n "$id" ] || return 1
-  case "$id" in
-    *[!A-Za-z0-9._-]*) return 1 ;;
-  esac
-  printf '%s\n' "$id"
+  local id
+  fm_root_is_secondmate_home "$1" || return 1
+  IFS= read -r id < "$1/.fm-secondmate-home" || return 1
+  printf '%s\n' "${id//[[:space:]]/}"
 }
 
 resolve_estate() {
@@ -202,8 +199,6 @@ ENTRIES='if . == "" or endswith("\n") then .[:-1] else error("unterminated mirro
 
 # A writer records only the lock-owning primary session's dialog.
 writer_in_scope() {
-  # shellcheck source=bin/fm-primary-scope-lib.sh
-  . "$SCRIPT_DIR/fm-primary-scope-lib.sh"
   # shellcheck source=bin/fm-session-lock-lib.sh
   . "$SCRIPT_DIR/fm-session-lock-lib.sh"
   fm_primary_scope_matches "$FM_ROOT" "$STATE" && fm_session_lock_owned_by_self "$STATE"
