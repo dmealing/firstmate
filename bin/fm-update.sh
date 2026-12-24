@@ -90,7 +90,14 @@
 # own `fm-dispatcher.sh restart-if-changed`, whose header owns when that restarts
 # the service. A failure there is one `dispatcher` line, never a failed update.
 #
-# Usage: fm-update.sh [--help]
+# Each checkout this command moves records the commit it left in
+# refs/worktree/fm/previous-head (bin/fm-ff-lib.sh).
+#
+# --live only reads: one line per home with the full commit it runs, that
+# recorded previous commit, and its path. Nothing is fetched or changed.
+# The updatefirstmate skill's "Undo an update" owns the undo.
+#
+# Usage: fm-update.sh [--live|--help]
 set -eu
 
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
@@ -103,9 +110,49 @@ SECONDMATES_MD="$FM_HOME/data/secondmates.md"
 # shellcheck source=bin/fm-secondmate-restart-lib.sh
 . "$SCRIPT_DIR/fm-secondmate-restart-lib.sh"
 
-"$SCRIPT_DIR/fm-guard.sh" || true
+usage() { echo "usage: fm-update.sh [--live|--help]" >&2; }
 
-usage() { echo "usage: fm-update.sh [--help]" >&2; }
+# Same homes the update pass visits: live metas first, then the registry.
+print_live_versions() {
+  local id home meta seen=" " line
+  printf 'firstmate: %s\n' "$(ff_live_version "$FM_ROOT")"
+  while IFS='|' read -r id home _ meta; do
+    [ -n "$id" ] && [ -z "$(fm_meta_get "$meta" remote_host)" ] || continue
+    seen="$seen$id "
+    print_live_secondmate "$id" "$home"
+  done < <(live_secondmate_meta_records "$STATE" "$SECONDMATES_MD")
+  [ -f "$SECONDMATES_MD" ] || return 0
+  while IFS= read -r line || [ -n "$line" ]; do
+    case "$line" in "- "*) ;; *) continue ;; esac
+    secondmate_registry_parse_line "$line" || continue
+    id=$SECONDMATE_REGISTRY_ID
+    if [ "$SECONDMATE_REGISTRY_REMOTE" -eq 1 ]; then
+      if ! "$SCRIPT_DIR/fm-on.sh" "$id" fm-remote-secondmate-control.sh live "$id" < /dev/null 2>/dev/null \
+        | sed "s/^/remote secondmate $id on $SECONDMATE_REGISTRY_HOST, /"; then
+        printf 'remote secondmate %s on %s: unreadable\n' "$id" "$SECONDMATE_REGISTRY_HOST"
+      fi
+    else
+      case "$seen" in *" $id "*) continue ;; esac
+      print_live_secondmate "$id" "$SECONDMATE_REGISTRY_HOME"
+    fi
+  done < "$SECONDMATES_MD"
+}
+
+print_live_secondmate() {  # <id> <home>
+  if validate_secondmate_home "$1" "$2"; then
+    printf 'secondmate %s: %s\n' "$1" "$(ff_live_version "$VALIDATED_HOME")"
+  else
+    printf 'secondmate %s: unreadable: %s\n' "$1" "$VALIDATION_ERROR"
+  fi
+}
+
+if [ "${1:-}" = "--live" ] && [ $# -eq 1 ]; then
+  set -o pipefail
+  print_live_versions
+  exit 0
+fi
+
+"$SCRIPT_DIR/fm-guard.sh" || true
 
 if [ "${1:-}" = "--help" ] || [ "${1:-}" = "-h" ]; then
   usage

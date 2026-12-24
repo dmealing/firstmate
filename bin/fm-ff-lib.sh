@@ -41,6 +41,9 @@
 # its checked-out default branch under the same guard.
 
 SUB_HOME_MARKER="${SUB_HOME_MARKER:-.fm-secondmate-home}"
+# Per-worktree ref naming the commit a checkout ran before ff_target last moved
+# it. The updatefirstmate skill's "Undo an update" reads it.
+FF_PREVIOUS_REF=refs/worktree/fm/previous-head
 # shellcheck source=bin/fm-secondmate-registry-lib.sh
 . "$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)/fm-secondmate-registry-lib.sh"
 
@@ -365,6 +368,29 @@ live_secondmate_meta_records() {
   done
 }
 
+# Record the commit a checkout just left. A failed write never fails the advance
+# that already happened; it drops any older record so no undo can use it.
+ff_record_previous() { # <dir> <label> <commit>
+  git -C "$1" update-ref "$FF_PREVIOUS_REF" "$3" 2>/dev/null && return 0
+  git -C "$1" update-ref -d "$FF_PREVIOUS_REF" 2>/dev/null || true
+  echo "$2: previous commit $3 could not be recorded"
+}
+
+# One read-only "what does this checkout run" line body.
+ff_live_version() { # <dir>
+  local dir=$1 head previous dirty=""
+  head=$(git -C "$dir" rev-parse --verify --quiet HEAD 2>/dev/null) || {
+    printf 'unreadable home=%s' "$dir"
+    return 0
+  }
+  previous=$(git -C "$dir" rev-parse --verify --quiet "$FF_PREVIOUS_REF" 2>/dev/null) || previous=none
+  if [ -n "$(git --no-optional-locks -C "$dir" status --porcelain 2>/dev/null \
+    | grep -vx "?? $SUB_HOME_MARKER" | head -1)" ]; then
+    dirty=" uncommitted-changes"
+  fi
+  printf '%s previous=%s%s home=%s' "$head" "$previous" "$dirty" "$dir"
+}
+
 # Fast-forward one target to a base. Prints its status line. Sets globals for the
 # caller:
 #   FF_STATUS = updated|current|skipped
@@ -471,6 +497,7 @@ ff_target() {
       instr=$(changed_instr "$dir" "$base")
       before=$(git -C "$dir" rev-parse --short HEAD)
       if git -C "$dir" reset --keep "$base" >/dev/null 2>&1; then
+        ff_record_previous "$dir" "$label" "$local_rev"
         after=$(git -C "$dir" rev-parse --short HEAD)
         FF_STATUS="updated"
         FF_INSTR="$instr"
@@ -504,6 +531,7 @@ ff_target() {
     echo "$label: skipped: fast-forward failed: $(first_line "$out")"
     return 0
   fi
+  ff_record_previous "$dir" "$label" "$local_rev"
   after=$(git -C "$dir" rev-parse --short HEAD)
   FF_STATUS="updated"
   FF_INSTR="$instr"
