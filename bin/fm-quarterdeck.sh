@@ -144,6 +144,7 @@ CAP_ACTIONS=0
 CAP_SNOOZE=0
 CAP_RAISED_AT=0
 CAP_DOCUMENT=0
+CAP_TOPIC=0
 STANDARD_ACTIONS='backlog someday recheck'
 
 home_identity() {
@@ -189,6 +190,7 @@ probe_capabilities() {
   case "$help" in *'--snoozed-until'*) CAP_SNOOZE=1 ;; esac
   case "$help" in *'--raised-at'*) CAP_RAISED_AT=1 ;; esac
   case "$help" in *'--document'*) CAP_DOCUMENT=1 ;; esac
+  case "$help" in *'--topic '*'--topic-title '*) CAP_TOPIC=1 ;; esac
 }
 
 lock_items() { fm_quarterdeck_lock "$STATE" || die "another Quarterdeck update is still running"; }
@@ -237,6 +239,7 @@ item_json() {  # <record-json> <result>
     | ($r.hold_option_consequences // []) as $consequences
     | ([$all[0][] | select((.blocked_by_ids // []) | index($r.id)) | select(.state != "done")
         | "- " + .id + (if .title then " (" + .title + ")" else "" end)]) as $blocks
+    | (if $r.hold_unrelated then "" else $r.hold_origin // "" end) as $topic
     | ([$r.links[]? | select(test("^https?://"))] | unique) as $links
     | ([
         (if $r.hold_note then "Task note: " + $r.hold_note else empty end),
@@ -266,6 +269,8 @@ item_json() {  # <record-json> <result>
         options: $options,
         links: $links,
         documents: ($r.hold_documents // []),
+        topic: $topic,
+        topic_title: ([$all[0][] | select(.id == $topic) | .title // "" | select(. != "" and . != $topic)][0] // ""),
         body: ([
           ($r.hold_reason // ""),
           "",
@@ -295,7 +300,7 @@ list_page_keys() {
 # Upsert one record's item when its content changed. Caller holds the lock.
 publish_record() {  # <record-json>
   local record=$1 id generation key file item digest kind body title mode sent result document
-  local today pending recorded keep_snooze raised_at
+  local today pending recorded keep_snooze raised_at topic heading=''
   local -a args=()
   id=$(jq -r '.id' <<<"$record")
   fm_quarterdeck_slug_valid "$id" || return 0
@@ -350,6 +355,21 @@ publish_record() {  # <record-json>
     raised_at=$(jq -r '.hold_set // ""' <<<"$record")
     [ -z "$raised_at" ] || args+=(--raised-at "$raised_at")
   fi
+  # An empty topic takes the question off a card it was once grouped on. An
+  # origin that has left the backlog keeps the heading last sent, and no heading
+  # is ever the raw task id.
+  if [ "$CAP_TOPIC" = 1 ]; then
+    topic=$(jq -r '.topic' <<<"$item")
+    args+=(--topic "$topic")
+    if [ -n "$topic" ]; then
+      heading=$(jq -r '.topic_title' <<<"$item")
+      if [ -z "$heading" ]; then
+        heading=$(rec_get "$file" heading)
+        case "$heading" in "$topic "*) heading=${heading#* } ;; *) heading='Related questions' ;; esac
+      fi
+      args+=(--topic-title "$heading")
+    fi
+  fi
   digest=$(printf '%s\n' "${args[@]}" "$body" | cksum | tr -d ' ')
   if [ "$(rec_get "$file" digest)" = "$digest" ] \
     && { [ "$PAGE_LISTED" = 0 ] || grep -Fxq -- "$key" <<<"$PAGE_KEYS"; }; then
@@ -359,6 +379,7 @@ publish_record() {  # <record-json>
   rec_set "$file" key "$key" && rec_set "$file" mode "$mode" \
     && { [ "$CAP_SNOOZE" = 0 ] || [ "$keep_snooze" = 1 ] \
       || { { [ "$sent" = "$recorded" ] || rec_set "$file" snooze_deferred ''; } && rec_set "$file" snoozed "$sent"; }; } \
+    && { [ "$CAP_TOPIC" = 0 ] || rec_set "$file" heading "$topic $heading"; } \
     && rec_set "$file" digest "$digest"
 }
 

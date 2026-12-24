@@ -74,6 +74,7 @@ Repeat and edge cases:
 - `defer <task-id> --until <date>` changes only that date on an open captain call, so its stamp, body, reason, and PR settlement policy stay.
 - `--needs decision|action`, repeatable `--option`, and `--recommend` record what the call asks of the captain on structured body lines beside the stamp; `bin/fm-captain-hold.sh --help` owns their format and repeat rules, and the [fleet snapshot](#fleet-snapshot-buckets) exposes them.
 - Repeatable `--document` attaches pictures or files the captain sees with the question, recorded on a `Captain hold documents:` body line; the script header owns the accepted forms.
+- `--unrelated` keeps the question off the card its origin's other questions share; the script header owns how it is recorded.
   A hold that names a picture file without attaching an image is refused.
 - With [Quarterdeck](quarterdeck.md) on, a new captain hold requires `--needs action`, or a decision with at least two `--option` values and a `--recommend` value, and refuses before writing anything otherwise, pointing at `pause` for paused or queued work that asks nothing of the captain.
   Repeating an already-open captain hold keeps working without those flags, and older undeclared captain holds still publish.

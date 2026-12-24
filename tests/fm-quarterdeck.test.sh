@@ -78,7 +78,7 @@ install_guard_bin "$GUARD_BIN" "$GUARD_LOG"
 export PATH="$GUARD_BIN:$PATH"
 
 # The fake page command. FAKE_QUARTERDECK_CAPS lists the optional features its
-# help declares (action, actions, priority-actions, snooze, raised-at, wait,
+# help declares (action, actions, priority-actions, snooze, raised-at, topic, wait,
 # response, result-text); every call is logged. Like the real command, it refuses a
 # standard answer its help omits. A result-text command requires --text and
 # refuses a positional result line, like the current real one; a result
@@ -105,6 +105,7 @@ case "$cmd ${1:-}" in
     case "$caps" in *" snooze "*) printf '  --snoozed-until <v>  date\n' ;; esac
     case "$caps" in *" documents "*) printf '  --document <v>  <type>:<label>=<path or URL>\n' ;; esac
     case "$caps" in *" raised-at "*) printf '  --raised-at <v>  ISO-8601 timestamp\n' ;; esac
+    case "$caps" in *" topic "*) printf '  --topic <v>  short id\n  --topic-title <v>  plain title\n' ;; esac
     exit 0 ;;
   "wait --help") case "$caps" in *" wait "*) exit 0 ;; *) exit 2 ;; esac ;;
   "ack --help")
@@ -153,6 +154,10 @@ case "$cmd" in
         --raised-at)
           case "$caps" in *" raised-at "*) ;; *) echo "unknown flag --raised-at" >&2; exit 2 ;; esac
           item=$(jq -c --arg v "$2" '.raisedAt = $v' <<<"$item"); shift 2 ;;
+        --topic|--topic-title)
+          case "$caps" in *" topic "*) ;; *) echo "unknown flag $1" >&2; exit 2 ;; esac
+          f=topic; [ "$1" = --topic ] || f=topicTitle
+          item=$(jq -c --arg f "$f" --arg v "$2" 'if $v == "" then del(.[$f]) else .[$f] = $v end' <<<"$item"); shift 2 ;;
         --kind|--session|--label|--title)
           f=${1#--}; [ "$f" = label ] && f=sessionLabel
           item=$(jq -c --arg f "$f" --arg v "$2" '.[$f] = $v' <<<"$item"); shift 2 ;;
@@ -564,6 +569,96 @@ test_documents_reach_the_page_and_stay() {
   quarterdeck "$home" sync || fail "sync failed for a page without documents"
   [ -n "$(page_item "$home" "$key")" ] || fail "a page without documents lost the question"
   pass "a hold's documents reach the page and survive a republish"
+}
+
+# The topic and heading of a page item, as `<topic>|<heading>`.
+topic_of() {  # <home> <key>
+  jq -r '(.topic // "") + "|" + (if .topic then .topicTitle // "" else "" end)' <<<"$(page_item "$1" "$2")"
+}
+
+test_questions_from_one_origin_share_a_topic() {
+  local home
+  home=$(page_home topic)
+  export FAKE_QUARTERDECK_CAPS="topic"
+  tasks_in "$home" add report-storage "Storage design report" --kind scout --repo sample >/dev/null || fail "could not add the origin"
+  captain "$home" hold storage-q1 --title "Which storage?" --reason "Which storage?" --origin report-storage \
+    --option A --option B --recommend A >/dev/null || fail "first hold failed"
+  captain "$home" hold storage-q2 --title "Which region?" --reason "Which region?" --origin report-storage --separate-question \
+    --option A --option B --recommend A >/dev/null || fail "second hold failed"
+  captain "$home" hold storage-q3 --title "Which lunch?" --reason "Which lunch?" --origin report-storage --unrelated \
+    --option A --option B --recommend A >/dev/null || fail "unrelated hold failed"
+  captain "$home" hold lone-q --title "Which color?" --reason "Which color?" \
+    --option A --option B --recommend A >/dev/null || fail "hold without an origin failed"
+  captain "$home" hold ghost-q --title "Which name?" --reason "Which name?" --origin gone-report \
+    --option A --option B --recommend A >/dev/null || fail "hold with an unlisted origin failed"
+  assert_equals "report-storage|Storage design report" "$(topic_of "$home" "fm:testhome:storage-q1:1:$STAMP")" "first question's topic"
+  assert_equals "report-storage|Storage design report" "$(topic_of "$home" "fm:testhome:storage-q2:1:$STAMP")" "second question's topic"
+  assert_equals "|" "$(topic_of "$home" "fm:testhome:storage-q3:1:$STAMP")" "an unrelated question got a topic"
+  assert_equals "|" "$(topic_of "$home" "fm:testhome:lone-q:1:$STAMP")" "a question with no origin got a topic"
+  assert_equals "gone-report|Related questions" "$(topic_of "$home" "fm:testhome:ghost-q:1:$STAMP")" "an origin with no title showed its id"
+  assert_not_contains "$(jq -r .body <<<"$(page_item "$home" "fm:testhome:storage-q3:1:$STAMP")")" "Captain hold topic" \
+    "the unrelated mark leaked into the card"
+
+  # An origin that has left the backlog keeps the heading already shown.
+  tasks_in "$home" rm report-storage >/dev/null || fail "could not remove the origin"
+  quarterdeck "$home" sync || fail "sync failed"
+  assert_equals "report-storage|Storage design report" "$(topic_of "$home" "fm:testhome:storage-q1:1:$STAMP")" "the heading was lost with its origin"
+  pass "questions from one origin share a topic and a plain heading"
+}
+
+test_unrelated_mark_follows_its_question() {
+  local home key show
+  home=$(page_home topic-mark)
+  export FAKE_QUARTERDECK_CAPS="topic"
+  tasks_in "$home" add report-storage "Storage design report" --kind scout --repo sample >/dev/null || fail "could not add the origin"
+  captain "$home" hold marked --title "Which storage?" --reason "Which storage?" --origin report-storage \
+    --option A --option B --recommend A >/dev/null || fail "hold failed"
+  key="fm:testhome:marked:1:$STAMP"
+  assert_equals "report-storage|Storage design report" "$(topic_of "$home" "$key")" "the question had no topic to lose"
+  captain "$home" hold marked --reason "Which storage?" --unrelated >/dev/null || fail "marking the open question failed"
+  assert_equals "|" "$(topic_of "$home" "$key")" "marking an open question left it on the shared card"
+  captain "$home" hold marked --reason "Which storage is best?" >/dev/null || fail "changing the question failed"
+  key="fm:testhome:marked:2:$STAMP"
+  [ -n "$(page_item "$home" "$key")" ] || fail "the changed question has no card"
+  assert_equals "|" "$(topic_of "$home" "$key")" "changing the question lost its mark"
+
+  printf 'Settled by the vendor.\n' > "$home/evidence.txt"
+  captain "$home" reconcile close marked --evidence-file "$home/evidence.txt" --by firstmate >/dev/null || fail "close failed"
+  printf 'Ask me again.\n' > "$home/words.txt"
+  captain "$home" reopen marked --words-file "$home/words.txt" >/dev/null || fail "reopen failed"
+  show=$(tasks_in "$home" show marked --full)
+  assert_equals 1 "$(grep -o 'Captain hold topic: none' <<<"${show%%Resolution recorded by*}" | wc -l | tr -d ' ')" \
+    "reopening the question lost its mark: $show"
+
+  (cd "$home" && tasks-axi unhold marked) >/dev/null || fail "could not unhold"
+  captain "$home" hold marked --new-question --reason "Which vendor?" --origin report-storage \
+    --option A --option B --recommend A >/dev/null || fail "new hold failed"
+  assert_equals "report-storage|Storage design report" \
+    "$(jq -r '[.[] | select(.key | startswith("fm:testhome:marked:")) | select(.status == "open")] | last | .topic + "|" + .topicTitle' "$home/page.json")" \
+    "a new question kept the old mark"
+  pass "the unrelated mark stays with its question and ends with it"
+}
+
+test_page_without_topics_still_gets_every_question() {
+  local home
+  home=$(page_home topic-old)
+  export FAKE_QUARTERDECK_CAPS=""
+  tasks_in "$home" add report-storage "Storage design report" --kind scout --repo sample >/dev/null || fail "could not add the origin"
+  captain "$home" hold storage-q1 --title "Which storage?" --reason "Which storage?" --origin report-storage \
+    --option A --option B --recommend A >/dev/null || fail "first hold failed"
+  captain "$home" hold storage-q2 --title "Which region?" --reason "Which region?" --origin report-storage --separate-question \
+    --option A --option B --recommend A >/dev/null || fail "second hold failed"
+  captain "$home" hold storage-q3 --title "Which lunch?" --reason "Which lunch?" --origin report-storage --unrelated \
+    --option A --option B --recommend A >/dev/null || fail "unrelated hold failed"
+  assert_equals "Which lunch?,Which region?,Which storage?" \
+    "$(jq -r '[.[] | select(.status == "open") | .title] | sort | join(",")' "$home/page.json")" "an older page lost a question"
+  assert_no_grep "--topic" "$home/page.log" "an older page was sent a topic"
+  export FAKE_QUARTERDECK_CAPS="topic"
+  quarterdeck "$home" sync || fail "sync failed"
+  assert_equals "report-storage|Storage design report" "$(topic_of "$home" "fm:testhome:storage-q1:1:$STAMP")" \
+    "an upgraded page did not get the topic"
+  export FAKE_QUARTERDECK_CAPS=""
+  pass "a page without topics still gets every question"
 }
 
 test_picture_paths_and_missing_documents_are_refused() {
@@ -3418,6 +3513,9 @@ test_settle_never_credits_an_older_card_to_the_captain() {
 test_flag_absent_touches_nothing
 test_hold_publishes_an_item_with_context
 test_documents_reach_the_page_and_stay
+test_questions_from_one_origin_share_a_topic
+test_unrelated_mark_follows_its_question
+test_page_without_topics_still_gets_every_question
 test_picture_paths_and_missing_documents_are_refused
 test_same_named_pictures_get_distinct_names
 test_news_must_say_it_asks_nothing
