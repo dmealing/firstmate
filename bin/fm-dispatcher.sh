@@ -164,10 +164,22 @@ keep_watcher() {
     fi
   fi
   [ "$(now)" -ge "$WATCHER_NEXT" ] || return 0
+  # The home's watcher settings are read at each start and stay in the child.
   # As a handling successor: rows already queued are this process's own work, so
   # they must not end it again at once.
-  FM_WATCH_HANDLING_SUCCESSOR=1 "$SCRIPT_DIR/fm-watch.sh" > "$DISPATCH/watcher.out" 2>> "$DISPATCH/watcher.err" &
+  : > "$DISPATCH/watcher.loading"
+  (
+    fm_watch_load_settings "$CONFIG"
+    rm -f "$DISPATCH/watcher.loading"
+    FM_WATCH_HANDLING_SUCCESSOR=1 exec "$SCRIPT_DIR/fm-watch.sh"
+  ) > "$DISPATCH/watcher.out" 2>> "$DISPATCH/watcher.err" &
   WATCHER=$! WATCHER_STARTED=$(now)
+  # The recorded identity includes the command line, so take it after the exec.
+  local tries=0
+  while [ -e "$DISPATCH/watcher.loading" ] && kill -0 "$WATCHER" 2>/dev/null && [ "$tries" -lt 100 ]; do
+    sleep 0.1
+    tries=$((tries + 1))
+  done
   sleep 0.2
   fm_dispatch_put "$DISPATCH/watcher" "$WATCHER
 $(fm_pid_identity "$WATCHER" 2>/dev/null)"
