@@ -1341,7 +1341,14 @@ worker_supervise_linux() {
       WORKER_SUPERVISED_PID=
       return 75
     fi
-    worker_supervisor_cleanup_dead_child "$account_home" "$WORKER_SUPERVISED_PID" || true
+    # Judge and remove the dead child's lock under the mutex that serializes
+    # reclaims. A replacement could otherwise publish its own lock between the
+    # two, and removing that one leaves two serving loops that each reclaim the
+    # other's running jobs as orphaned.
+    if fm_remote_job_reload_lock_acquire "$FM_REMOTE_JOB_STATE/worker.reclaim"; then
+      worker_supervisor_cleanup_dead_child "$account_home" "$WORKER_SUPERVISED_PID" || true
+      fm_remote_job_reload_lock_release "$FM_REMOTE_JOB_STATE/worker.reclaim" || true
+    fi
     WORKER_SUPERVISED_PID=
     restarts=$((restarts + 1))
     if [ "$restarts" -ge "$FM_REMOTE_JOB_SUPERVISOR_MAX_RESTARTS" ]; then
