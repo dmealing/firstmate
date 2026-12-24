@@ -459,11 +459,17 @@ stop_engine_turn() {
 cleanup() {
   local rc=$? f
   trap - EXIT HUP TERM INT
-  # A signal can land inside the handled-turn settle, which holds the queue and
-  # marker locks; the grant release below needs the queue lock, so drop any of
-  # them this process still owns first (fm_lock_release ignores foreign owners).
-  fm_lock_release "$STATE/.watcher-down.lock" 2>/dev/null || true
-  fm_lock_release "$FM_WAKE_QUEUE_LOCK" 2>/dev/null || true
+  # A signal can land inside the handled-turn settle, which takes the queue and
+  # marker locks; the grant release below waits without limit for the queue
+  # lock, so drop any of them this process still owns first (fm_lock_release
+  # ignores foreign owners). Join an interrupted publication before that: its
+  # child could otherwise publish a lock naming this live host after the sweep,
+  # and the host would then wait on its own lock forever.
+  fm_lock_wait_pending_mutation
+  for f in "$STATE/.watcher-down.lock" "$FM_WAKE_QUEUE_LOCK"; do
+    fm_lock_release "$f" 2>/dev/null || true
+    fm_lock_release "$f.steal" 2>/dev/null || true
+  done
   if [ "$ENGINE_RUNNING" -eq 1 ]; then
     stop_engine_turn
   fi
