@@ -639,11 +639,12 @@ EOF
 fm_nm_triage_verdict_block() {  # <branch> <forge-cli> <pr> <base> <base-q> <closes> <pr-base> [<task-id>]
   local branch=$1 forge_cli=$2 pr=$3 base=$4 base_q=$5 closes=$6 pr_base=$7 task_id=${8:-}
   local triage_cmd='no-mistakes axi triage' required_flags='' add_clause='adding only the flags this contract requires below'
-  local require_nm_rule skip_closes='' gate_skip_q gate_skip_cmd gate_skip_record
+  local require_nm_rule skip_closes='' gate_skip_q gate_skip_cmd gate_skip_record admit_q
   local skip_merge_base='merge the current base branch first if your branch conflicts with it'
   # shellcheck disable=SC2016  # literal backticks in rendered prose must stay unexpanded
   local skip_pr_target=", against the task's base branch when it has one" checks_clause
   printf -v gate_skip_q '%q' "${FM_ROOT:-$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)}/bin/fm-gate-skip.sh"
+  printf -v admit_q '%q' "${FM_ROOT:-$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)}/bin/fm-validation-admit.sh"
   gate_skip_cmd="$gate_skip_q check"
   gate_skip_record="$gate_skip_q record-pr"
   if [ -n "$task_id" ]; then
@@ -682,10 +683,10 @@ fm_nm_triage_verdict_block() {  # <branch> <forge-cli> <pr> <base> <base-q> <clo
 Once the work is committed on \`$branch\` and before appending the first \`done:\` handoff, run \`$triage_cmd\` and obey its \`verdict:\` line - never decide from a line count, a tier, or any other field:
 - Where any workflow under \`.github/workflows\` uses the \`require-no-mistakes\` action, ${require_nm_rule}
 - Before acting on \`verdict: go\` or \`verdict: stop\`, run \`$gate_skip_cmd\` and obey its output - never judge a line count yourself: when it prints \`gate-skip: skip\` and exits 0, follow the \`verdict: skip\` path below (the script already ran the configured test and lint commands on this head and logged the skip), record the opened PR with \`$gate_skip_record --head "\$(git rev-parse HEAD)" --pr-url <url>\`, and re-run \`$gate_skip_cmd\` after any check-fix commit; otherwise follow the triage verdict below unchanged.
-- \`verdict: go\`: run the project's local tests for the change and have them passing before the run (the command triage prints may skip the pipeline's \`test\`, \`lint\`, and \`document\` steps), then follow the handoff and pipeline flow below (the pre-start headroom wait, conflict check, and stop handling stay in force), except run \`$triage_cmd\` again immediately before starting the run and execute the exact command that last call printed with its flags unchanged, replacing its \`--intent "..."\` placeholder with \`--intent-file <the task intent file>\`, and $add_clause (if that last call's verdict changed, obey its new verdict).
+- \`verdict: go\`: run the project's local tests for the change as \`$admit_q -- <tests>\` and have them passing before the run (on the one temporarily capped project this takes its one slot and waits for it with no bound, even in a home with config/wait-no-turns, so declare that wait; on any other project the tests start at once) (the command triage prints may skip the pipeline's \`test\`, \`lint\`, and \`document\` steps), then follow the handoff and pipeline flow below (the pre-start headroom wait, conflict check, and stop handling stay in force), except run \`$triage_cmd\` again immediately before starting the run and execute the exact command that last call printed with its flags unchanged, replacing its \`--intent "..."\` placeholder with \`--intent-file <the task intent file>\`, and $add_clause (if that last call's verdict changed, obey its new verdict).
 - \`verdict: stop\`: do not append \`done:\` and do not start a run; stop and escalate using the \`nm-triage-stop\` escalation in step 3 below, and never pass \`--triage-override\` on your own judgement.
 - If no triage command is installed, triage errors, or it prints no recognised \`verdict:\` line: follow the existing handoff and pipeline flow below unchanged.
-- Any other \`verdict: skip\`: skip the gate run and the first \`done:\` handoff; run the project's local tests for the change, $skip_merge_base, push only your \`$branch\` branch, and open a ready-for-review PR (not a draft) with \`$forge_cli\`${skip_pr_target}${skip_closes} (update the existing PR if one is already open for \`$branch\`); then ${checks_clause}, fix any failure with a new commit, and run \`$triage_cmd\` again, obeying its new verdict.
+- Any other \`verdict: skip\`: skip the gate run and the first \`done:\` handoff; run the project's local tests for the change as \`$admit_q -- <tests>\` (same capped-project wait as above), $skip_merge_base, push only your \`$branch\` branch, and open a ready-for-review PR (not a draft) with \`$forge_cli\`${skip_pr_target}${skip_closes} (update the existing PR if one is already open for \`$branch\`); then ${checks_clause}, fix any failure with a new commit, and run \`$triage_cmd\` again, obeying its new verdict.
 - After a skipped-gate PR's checks are green (or when the project reports no checks), confirm the PR is not a draft using the read-back check below, and confirm that \`git rev-parse HEAD\` equals the PR's head commit on the forge (if they differ, push first and wait for the checks again); then append \`done [at=<epoch>]: PR {url} checks green\` and stop.
 EOF
 }

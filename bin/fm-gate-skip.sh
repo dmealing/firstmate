@@ -33,7 +33,10 @@
 #   6. No workflow under <repo>/.github/workflows/ uses `require-no-mistakes`.
 #   7. Both `commands.test` and `commands.lint` from `.no-mistakes.yaml` as
 #      committed on the default/base branch exist and pass on the clean
-#      committed HEAD.
+#      committed HEAD. `commands.test` runs through `fm-validation-admit.sh --`,
+#      so on the one temporarily capped project (bin/fm-validation-cap-lib.sh)
+#      it takes that project's one slot and waits for it with no bound; on any
+#      other project it starts at once, exactly as before.
 #   8. One JSON line is appended to state/gate-skips.jsonl (refusing symlinks);
 #      if the log line cannot be written, skip is refused.
 #
@@ -440,7 +443,7 @@ cmd_check() {
   test_cmd=$(printf '%s\n' "$nm_yaml" | extract_nm_command test) || deny missing-test-command
   lint_cmd=$(printf '%s\n' "$nm_yaml" | extract_nm_command lint) || deny missing-lint-command
 
-  (cd "$repo" && bash -c "$test_cmd") >&2 || deny test-failed
+  (cd "$repo" && "$SCRIPT_DIR/fm-validation-admit.sh" -- bash -c "$test_cmd") >&2 || deny test-failed
   (cd "$repo" && bash -c "$lint_cmd") >&2 || deny lint-failed
 
   # 8. Write audit log line; if it cannot be written, do not skip.

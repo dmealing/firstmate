@@ -79,6 +79,8 @@
 # Exit status: 0 admit, 75 defer (still deferred when --wait ran out) or a
 # capped project still waiting, 2 a usage error.
 set -u
+fm_had_lc_all=0 fm_caller_lc_all=''
+if [ "${LC_ALL+x}" = x ]; then fm_had_lc_all=1; fm_caller_lc_all=$LC_ALL; fi
 export LC_ALL=C
 
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
@@ -240,7 +242,11 @@ printf 'validation-admit: %s reason=%s load1=%s cores=%s max_load1=%s avail_gb=%
 if [ "$#" -gt 0 ]; then
   cap_wait hold || exit 75
   claim_file=$cap_claim own_claim=$cap_own_claim prior_claim=$cap_prior
-  "$@"; rc=$?
+  if [ "$fm_had_lc_all" = 1 ]; then
+    LC_ALL="$fm_caller_lc_all" "$@"; rc=$?
+  else
+    env -u LC_ALL "$@"; rc=$?
+  fi
   fm_validation_cap_release "$claim_file" "$own_claim" "$prior_claim"
   exit "$rc"
 fi

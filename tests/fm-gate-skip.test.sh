@@ -2,8 +2,10 @@
 # Behavior tests for bin/fm-gate-skip.sh: all seven gate-skip conditions,
 # structured TOON triage parsing (including both risk-path forms), allowlisted
 # bundling stops vs blocking/unknown stops, default-branch .no-mistakes.yaml
-# command execution, audit logging to state/gate-skips.jsonl, record-pr, list,
-# and fail-closed handling of missing/unreadable/unwritable prerequisites.
+# command execution routed through fm-validation-admit.sh (so the test command
+# waits for the one slot on a temporarily capped project and runs at once
+# elsewhere), audit logging to state/gate-skips.jsonl, record-pr, list, and
+# fail-closed handling of missing/unreadable/unwritable prerequisites.
 set -u
 
 # shellcheck source=tests/lib.sh
@@ -11,6 +13,7 @@ set -u
 
 command -v jq >/dev/null 2>&1 || { echo "skip: jq not found"; exit 0; }
 
+BASE_PATH=${FM_TEST_BASE_PATH:-/usr/bin:/bin:/usr/sbin:/sbin}
 TMP_ROOT=$(fm_test_tmproot fm-gate-skip)
 SCRIPT="$ROOT/bin/fm-gate-skip.sh"
 
@@ -396,6 +399,72 @@ YAML
   pass "default-branch test and lint commands run on committed HEAD; missing or failing commands deny skip"
 }
 
+test_test_command_routes_through_the_validation_cap() {
+  if ! command -v sqlite3 >/dev/null 2>&1; then
+    pass "skip: sqlite3 not found (capped-project test-command wait)"
+    return
+  fi
+  local h r stub out rc fakebin w
+  w="$TMP_ROOT/cap-world"
+  h=$(make_home cap demo)
+  r=$(make_repo cap)
+  git -C "$r" remote add origin git@github.com:acme/widget.git
+  mkdir -p "$w/nm"
+
+  fakebin=$(fm_fakebin "$w")
+  printf '#!/usr/bin/env bash\necho Darwin\n' > "$fakebin/uname"
+  cat > "$fakebin/sysctl" <<SH
+#!/usr/bin/env bash
+case "\$2" in
+  vm.loadavg) echo '{ 1.00 1.00 1.00 }' ;;
+  kern.memorystatus_level) echo 60 ;;
+  kern.memorystatus_vm_pressure_level) echo 1 ;;
+  hw.memsize) echo 68719476736 ;;
+  hw.logicalcpu) echo 8 ;;
+esac
+SH
+  printf '#!/usr/bin/env bash\nprintf "Mach Virtual Memory Statistics: (page size of 16384 bytes)\\nSwapins: 0.\\nSwapouts: 0.\\n"\n' > "$fakebin/vm_stat"
+  printf '#!/usr/bin/env bash\n[ ! -f "%s/on-sleep" ] || . "%s/on-sleep"\n' "$w" "$w" > "$fakebin/sleep"
+  chmod +x "$fakebin"/*
+
+  sqlite3 "$w/nm/state.sqlite" "
+    create table repos (id text, upstream_url text);
+    create table runs (id text, repo_id text, branch text, status text, created_at integer, awaiting_agent_since integer);
+    create table step_results (run_id text, step_name text, status text);
+    insert into repos values ('r1', 'git@github.com:acme/widget.git');
+    insert into runs values ('run1', 'r1', 'theirs', 'running', strftime('%s','now'), null);
+    insert into step_results values ('run1', 'test', 'running');" || fail "fixture database"
+
+  printf 'repo=acme/widget\n' > "$w/cap"
+
+  # on-sleep advances: the second fake sleep (cap_wait's retry loop) marks the
+  # other run's test step complete, freeing the slot.
+  cat > "$w/on-sleep" <<SH
+echo x >> "$w/naps"
+[ "\$(wc -l < "$w/naps")" -lt 2 ] || sqlite3 "$w/nm/state.sqlite" "update step_results set status = 'completed' where step_name = 'test'"
+SH
+
+  stub=$(make_triage_stub cap 0 <<'TOON'
+triage:
+  branch: fm/t1
+  tier: CODE
+  gate: review
+  production_lines: 2
+conflicts: none
+verdict: go
+TOON
+  )
+
+  out=$(PATH="$fakebin:$BASE_PATH" FM_HOME="$h" FM_CONFIG_OVERRIDE="$h/config" FM_STATE_OVERRIDE="$h/state" \
+    FM_GATE_SKIP_TRIAGE_BIN="$stub" FM_VALIDATION_CAP_FILE="$w/cap" FM_VALIDATION_START_FILE="$w/start" \
+    NM_HOME="$w/nm" bash "$SCRIPT" check --project demo --task t1 --repo "$r" 2>&1); rc=$?
+  expect_code 0 "$rc" "a capped project's test command must wait then skip: $out"
+  assert_contains "$out" 'validation-cap: wait reason=slot' "it must wait while another run tests, not start the test command at once"
+  assert_contains "$out" 'gate-skip: skip project=demo task=t1 ' "it must skip once the test command finally runs and passes"
+  [ "$(wc -l < "$w/naps")" -ge 2 ] || fail "the wait must actually retry, not return at once"
+  pass "fm-gate-skip.sh routes its test command through fm-validation-admit.sh, so a temporarily capped project waits for the one slot first"
+}
+
 test_unwritable_log_denies() {
   local h r stub out rc
   h=$(make_home unwritable demo)
@@ -490,6 +559,7 @@ test_dependency_change_denies
 test_conflict_and_stop_rules
 test_unlisted_project_and_require_workflow
 test_default_branch_commands_and_failures
+test_test_command_routes_through_the_validation_cap
 test_unwritable_log_denies
 
 echo '# all fm-gate-skip tests passed'

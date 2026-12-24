@@ -3,7 +3,9 @@
 # memory verdicts from faked host probes, unknown probes stepping aside,
 # home-local settings in config/validation-admit, the bounded wait that
 # re-judges after jittered sleeps and gives up deferred, the locked
-# machine-wide start spacing, usage errors, and a real-host smoke.
+# machine-wide start spacing, a hand-run test command getting the caller's own
+# LC_ALL back (set or unset) instead of the script's own LC_ALL=C, usage
+# errors, and a real-host smoke.
 set -u
 
 # shellcheck source=tests/lib.sh
@@ -311,6 +313,21 @@ test_start_spacing_never_blocks_on_an_unreadable_record() {
   pass "a missing, unreadable, malformed, or future-dated start record never blocks a run"
 }
 
+test_test_command_preserves_callers_locale() {
+  local home fakebin out rc
+  home=$(make_home locale)
+  fakebin=$(make_probes "$TMP_ROOT/p-locale" 1.00 50 4)
+
+  out=$(LC_ALL=fr_FR.UTF-8 FM_VALIDATION_CAP_FILE="$home/no-cap" run_admit "$home" "$fakebin" -- /bin/bash -c 'printf "%s\n" "$LC_ALL"'); rc=$?
+  expect_code 0 "$rc" "a hand-run test command with the caller's own LC_ALL set: $out"
+  assert_contains "$out" "$(printf '\nfr_FR.UTF-8')" "the command must see the caller's own LC_ALL, not the script's own LC_ALL=C"
+
+  out=$(unset LC_ALL; FM_VALIDATION_CAP_FILE="$home/no-cap" run_admit "$home" "$fakebin" -- /bin/bash -c '[ -z "${LC_ALL+x}" ] && echo unset || echo "set:$LC_ALL"'); rc=$?
+  expect_code 0 "$rc" "a hand-run test command with the caller's own LC_ALL unset: $out"
+  assert_contains "$out" "$(printf '\nunset')" "the command must see LC_ALL unset when the caller had it unset, not the script's own LC_ALL=C"
+  pass "the -- test command gets the caller's own LC_ALL restored, set or unset, never the script's own LC_ALL=C"
+}
+
 test_usage_errors() {
   local fakebin arg rc
   fakebin=$(make_probes "$TMP_ROOT/p-usage" 1.00 50 8)
@@ -341,6 +358,7 @@ test_wait_gives_up_deferred
 test_start_spacing
 test_start_spacing_skips_a_held_lock
 test_start_spacing_never_blocks_on_an_unreadable_record
+test_test_command_preserves_callers_locale
 test_usage_errors
 test_real_host_smoke
 
