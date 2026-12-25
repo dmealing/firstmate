@@ -21,11 +21,14 @@
 # (no worker was started on it), pass no answers and send no notice; their checks
 # stay open. For finished work it makes one
 # `work-axi stage <id> accepted|live --evidence ... [--met "<n>=<proof>"]...
-# [--not-met "<n>=<reason>"]...` call. The stage is `accepted`, or `live` for an
-# item already there, so a finish never moves an item backwards. An open check
-# the worker did not answer is named --not-met with that as its reason: the Plan
-# refuses the whole call while an open check is unnamed, which would lose the
-# proof given for the others. It stays open either way.
+# [--not-met "<n>=<reason>"]... [--not-confirmed "<n>"]...` call. The stage is
+# `accepted`, or `live` for an item already there, so a finish never moves an
+# item backwards. An open check the worker did not answer is named
+# `--not-confirmed "<n>"` when `work-axi stage --help` offers `--not-confirmed`
+# (so it stays open with no stored reason and does not hold the task open), or
+# `--not-met "<n>=the worker gave no answer for this check"` with an older
+# work-axi that lacks `--not-confirmed`, since the Plan refuses the whole call
+# while an open check is unnamed.
 #
 # NOTICE. When a check is still open afterwards, or the Plan could not be read
 # or written, the reason goes to stderr and one durable `check` wake is queued
@@ -129,7 +132,7 @@ fm_plan_checks_notice() {  # <state-dir> <subject> <message>
 # Pass the worker's answers for the finished task <id> to the Plan. The flags
 # are the ones its backlog row was closed with and supply the evidence.
 fm_plan_checks_finish() {  # <data-dir> <state-dir> <id> [--pr <url>|--report <path>|--note <text>]...
-  local data=$1 state=$2 id=$3 read_rc=0 help open stage evidence='' number answer text line out reason=''
+  local data=$1 state=$2 id=$3 read_rc=0 help open stage evidence='' number answer text line out reason='' has_not_confirmed=0
   local -a args=()
   shift 3
   [ "${FM_BACKLOG_CLOSE_DISCARDED:-0}" != 1 ] || return 0
@@ -147,6 +150,9 @@ fm_plan_checks_finish() {  # <data-dir> <state-dir> <id> [--pr <url>|--report <p
       fm_plan_checks_notice "$state" work-axi \
         "this work-axi cannot take a worker's answers (stage has no --met and --not-met), so finished tasks keep their checks open until it is updated"
       return 0
+    fi
+    if [[ "$help" == *--not-confirmed* ]]; then
+      has_not_confirmed=1
     fi
     while [ "$#" -gt 0 ]; do
       case "$1" in
@@ -177,7 +183,13 @@ fm_plan_checks_finish() {  # <data-dir> <state-dir> <id> [--pr <url>|--report <p
       case "$answer" in
         met$'\t'*) args+=(--met "$number=$text") ;;
         not-met$'\t'*) args+=(--not-met "$number=$text") ;;
-        *) args+=(--not-met "$number=the worker gave no answer for this check") ;;
+        *)
+          if [ "$has_not_confirmed" -eq 1 ]; then
+            args+=(--not-confirmed "$number")
+          else
+            args+=(--not-met "$number=the worker gave no answer for this check")
+          fi
+          ;;
       esac
     done <<<"$open"
     out=$(fm_run_timed "$FM_PLAN_CHECKS_TIMEOUT" work-axi stage "$id" "$stage" \

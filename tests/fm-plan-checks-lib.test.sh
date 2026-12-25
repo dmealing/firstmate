@@ -7,7 +7,8 @@
 # tests/fm-plan-start-lib.test.sh.
 # The Plan is a stand-in work-axi over one JSON file in the case directory, with
 # the store's contract: one transaction, refused while an open check is unnamed,
-# and --not-met keeps the check open and the stage where it was.
+# --not-met keeps the check open and the stage where it was, and --not-confirmed
+# keeps an unanswered check open with no reason while letting the stage finish.
 set -u
 
 # shellcheck source=tests/teardown-helpers.sh disable=SC1091
@@ -50,7 +51,10 @@ case "$1 $2" in
   "show "*) echo "error: unknown work item \"$2\"" >&2; exit 1 ;;
   "stage --help")
     echo "usage: work-axi stage <key> <stage> --evidence <text>"
-    [ -e "$dir/old-tool" ] || printf '  --met <v>  number=proof\n  --not-met <v>  number=reason\n'
+    if [ ! -e "$dir/old-tool" ]; then
+      printf '  --met <v>  number=proof\n  --not-met <v>  number=reason\n'
+      [ -e "$dir/no-not-confirmed" ] || printf '  --not-confirmed <v>  number\n'
+    fi
     exit 0 ;;
   "stage task-x1") ;;
   *) echo "unexpected call: $*" >&2; exit 64 ;;
@@ -59,16 +63,30 @@ esac
 item=$(cat "$dir/item.json"); stage=$3; shift 3
 named=' '; unmet=0
 while [ "$#" -gt 0 ]; do
-  n=${2%%=*}; text=${2#*=}
   case "$1" in
     --evidence) evidence=$2 ;;
     --met|--not-met)
+      case "$2" in *=*) ;; *) echo "error: bad $1 $2" >&2; exit 2 ;; esac
+      n=${2%%=*}; text=${2#*=}
       [ -n "$text" ] || { echo "error: empty proof" >&2; exit 1; }
       case "$named" in *" $n "*) echo "error: $n named twice" >&2; exit 1 ;; esac
       named="$named$n "
       if [ "$1" = --met ]; then at='"now"'; else at=null; unmet=1; fi
       item=$(jq --argjson n "$n" --arg text "$text" --argjson at "$at" \
         '(.criteria[] | select(.position == $n)) |= (.met_at = $at | .evidence = $text)' <<<"$item") ;;
+    --not-confirmed)
+      [ ! -e "$dir/no-not-confirmed" ] || { echo "error: unknown option --not-confirmed" >&2; exit 2; }
+      case "$2" in ''|*[!0-9]*) echo "error: bad --not-confirmed $2: give only the check's number" >&2; exit 2 ;; esac
+      n=$2
+      case "$named" in *" $n "*) echo "error: $n named twice" >&2; exit 1 ;; esac
+      if jq -e --argjson n "$n" '.criteria[] | select(.position == $n) | .met_at != null' <<<"$item" >/dev/null; then
+        echo "error: check $n is already met" >&2; exit 1
+      fi
+      if jq -e --argjson n "$n" '.criteria[] | select(.position == $n) | (.evidence // "") | gsub("^\\s+|\\s+$"; "") != ""' <<<"$item" >/dev/null; then
+        echo "error: check $n is recorded as not met" >&2; exit 1
+      fi
+      named="$named$n " ;;
+    *) echo "error: unknown flag $1" >&2; exit 2 ;;
   esac
   shift 2
 done
@@ -191,16 +209,17 @@ test_answered_hold_passes_the_answers() {
 test_open_check_leaves_the_task_open_with_one_notice() {
   local case_dir line
   case_dir=$(plan_case open-check ship)
-  # Check 4 is left out, as a check only visible once live is; the row with no
-  # proof answers nothing.
-  printf '1\tmet\tran the list test\n4\tmet\t\n' > "$case_dir/data/task-x1/checks.tsv"
+  # Check 4 is explicitly not-met by the worker, so the task stays open.
+  printf '1\tmet\tran the list test\n4\tnot-met\tthe page is blank\n' > "$case_dir/data/task-x1/checks.tsv"
   in_plan "$case_dir" run_teardown "$case_dir" > "$case_dir/out" 2>&1 \
     || fail "an open check stopped cleanup: $(cat "$case_dir/out")"
   assert_cleaned "$case_dir" "open check"
-  assert_equals merged "$(plan_get "$case_dir" .item.stage)" "the task finished with a check open"
+  assert_equals merged "$(plan_get "$case_dir" .item.stage)" "the task finished with a not-met check"
   assert_equals "ran the list test" "$(plan_get "$case_dir" '.criteria[0].evidence')" \
     "the proof for the met check was lost"
   assert_equals null "$(plan_get "$case_dir" '.criteria[2].met_at')" "the open check was marked met"
+  assert_equals "the page is blank" "$(plan_get "$case_dir" '.criteria[2].evidence')" \
+    "the worker's not-met reason was lost"
   assert_equals 1 "$(notices "$case_dir")" "wrong number of notices after cleanup"
   line=$(grep $'\tplan-checks-' "$case_dir/state/.wake-queue")
   assert_contains "$line" "4. The page shows it" "the notice does not name the open check"
@@ -214,7 +233,90 @@ test_open_check_leaves_the_task_open_with_one_notice() {
   run_home_script "$case_dir" fm-tasks-axi.sh "done" task-x1 > "$case_dir/out" 2>&1 \
     || fail "the corrected retry failed: $(cat "$case_dir/out")"
   assert_equals accepted "$(plan_get "$case_dir" .item.stage)" "the corrected answers did not finish the task"
-  pass "an open check keeps the task open with one notice, and cleanup finishes"
+  pass "a not-met check keeps the task open with one notice, and cleanup finishes"
+}
+
+test_unanswered_check_uses_not_confirmed() {
+  local case_dir line stage_line
+  case_dir=$(plan_case unanswered-not-confirmed ship)
+  # Check 4 is unanswered (empty proof answers nothing), as for a check only
+  # visible once live.
+  printf '1\tmet\tran the list test\n4\tmet\t\n' > "$case_dir/data/task-x1/checks.tsv"
+  in_plan "$case_dir" run_teardown "$case_dir" > "$case_dir/out" 2>&1 \
+    || fail "unanswered check stopped cleanup: $(cat "$case_dir/out")"
+  assert_cleaned "$case_dir" "unanswered not-confirmed"
+  assert_equals accepted "$(plan_get "$case_dir" .item.stage)" "an unanswered check held the task open"
+  assert_equals "$PR" "$(plan_get "$case_dir" .item.evidence)" "wrong finish evidence"
+  assert_equals "ran the list test" "$(plan_get "$case_dir" '.criteria[0].evidence')" \
+    "the proof for the met check was lost"
+  assert_equals null "$(plan_get "$case_dir" '.criteria[2].met_at')" "the unanswered check was marked met"
+  assert_equals null "$(plan_get "$case_dir" '.criteria[2].evidence')" \
+    "the unanswered check stored a failure reason"
+  stage_line=$(grep '^stage task-x1 ' "$case_dir/work-axi.log")
+  assert_contains "$stage_line" "--met 1=ran the list test" "met check flag missing"
+  assert_contains "$stage_line" "--not-confirmed 4" "unanswered check did not use --not-confirmed <n>"
+  assert_not_contains "$stage_line" "--not-met" "unanswered check used --not-met"
+  assert_equals 1 "$(notices "$case_dir")" "wrong number of notices after cleanup"
+  line=$(grep $'\tplan-checks-' "$case_dir/state/.wake-queue")
+  assert_contains "$line" "4. The page shows it" "the notice does not name the open check"
+  assert_not_contains "$line" "The list loads" "the notice names a met check"
+  pass "with --not-confirmed available, an unanswered check stays open with no reason and the task finishes"
+}
+
+test_worker_not_met_and_met_preserved_with_not_confirmed() {
+  local case_dir stage_line
+  case_dir=$(plan_case mixed-answers-not-confirmed ship)
+  cat > "$case_dir/item.json" <<'JSON'
+{"item":{"key":"task-x1","level":"task","stage":"merged","closed_as":null},"home":{"name":"Main"},
+ "criteria":[{"position":1,"text":"The list loads","met_at":null,"evidence":null},
+             {"position":2,"text":"Already seen","met_at":"2026-01-01","evidence":"before"},
+             {"position":3,"text":"The button works","met_at":null,"evidence":null},
+             {"position":4,"text":"The page\nshows it","met_at":null,"evidence":null}]}
+JSON
+  # Check 1 is met, check 3 is explicitly not-met, check 4 is unanswered.
+  printf '1\tmet\tran the list test\n3\tnot-met\tbutton returned 500\n' > "$case_dir/data/task-x1/checks.tsv"
+  in_plan "$case_dir" run_teardown "$case_dir" > "$case_dir/out" 2>&1 \
+    || fail "mixed answers stopped cleanup: $(cat "$case_dir/out")"
+  assert_cleaned "$case_dir" "mixed answers"
+  assert_equals merged "$(plan_get "$case_dir" .item.stage)" "a worker not-met check still let the task finish"
+  assert_equals "ran the list test" "$(plan_get "$case_dir" '.criteria[0].evidence')" \
+    "met check proof was lost"
+  assert_equals null "$(plan_get "$case_dir" '.criteria[2].met_at')" "not-met check was marked met"
+  assert_equals "button returned 500" "$(plan_get "$case_dir" '.criteria[2].evidence')" \
+    "not-met reason was not stored"
+  assert_equals null "$(plan_get "$case_dir" '.criteria[3].met_at')" "unanswered check was marked met"
+  assert_equals null "$(plan_get "$case_dir" '.criteria[3].evidence')" \
+    "unanswered check stored a reason"
+  stage_line=$(grep '^stage task-x1 ' "$case_dir/work-axi.log")
+  assert_contains "$stage_line" "--met 1=ran the list test" "met check flag missing"
+  assert_contains "$stage_line" "--not-met 3=button returned 500" "worker not-met flag missing"
+  assert_contains "$stage_line" "--not-confirmed 4" "unanswered check did not use --not-confirmed <n>"
+  assert_not_contains "$stage_line" "the worker gave no answer for this check" \
+    "unanswered check fell back to synthetic not-met text"
+  pass "with --not-confirmed available, met keeps --met, worker not-met keeps --not-met, and unanswered uses --not-confirmed"
+}
+
+test_older_work_axi_without_not_confirmed_keeps_not_met_fallback() {
+  local case_dir stage_line
+  case_dir=$(plan_case older-no-not-confirmed ship)
+  : > "$case_dir/no-not-confirmed"
+  printf '1\tmet\tran the list test\n4\tmet\t\n' > "$case_dir/data/task-x1/checks.tsv"
+  in_plan "$case_dir" run_teardown "$case_dir" > "$case_dir/out" 2>&1 \
+    || fail "older work-axi without --not-confirmed stopped cleanup: $(cat "$case_dir/out")"
+  assert_cleaned "$case_dir" "older without not-confirmed"
+  assert_equals merged "$(plan_get "$case_dir" .item.stage)" "older work-axi moved the stage on an unanswered check"
+  assert_equals "ran the list test" "$(plan_get "$case_dir" '.criteria[0].evidence')" \
+    "met check proof was lost on older work-axi"
+  assert_equals null "$(plan_get "$case_dir" '.criteria[2].met_at')" "unanswered check was marked met on older work-axi"
+  assert_equals "the worker gave no answer for this check" "$(plan_get "$case_dir" '.criteria[2].evidence')" \
+    "older work-axi did not keep the previous not-met reason"
+  stage_line=$(grep '^stage task-x1 ' "$case_dir/work-axi.log")
+  assert_contains "$stage_line" "--met 1=ran the list test" "met check flag missing on older work-axi"
+  assert_contains "$stage_line" "--not-met 4=the worker gave no answer for this check" \
+    "older work-axi did not fall back to --not-met with the previous text"
+  assert_not_contains "$stage_line" "--not-confirmed" "older work-axi was passed --not-confirmed"
+  assert_equals 1 "$(notices "$case_dir")" "wrong number of notices on older work-axi"
+  pass "an older work-axi without --not-confirmed keeps the previous --not-met fallback"
 }
 
 test_refusal_and_unreadable_plan_never_stop_cleanup() {
@@ -433,6 +535,9 @@ test_replayed_close_passes_the_answers
 test_done_command_passes_the_answers
 test_answered_hold_passes_the_answers
 test_open_check_leaves_the_task_open_with_one_notice
+test_unanswered_check_uses_not_confirmed
+test_worker_not_met_and_met_preserved_with_not_confirmed
+test_older_work_axi_without_not_confirmed_keeps_not_met_fallback
 test_refusal_and_unreadable_plan_never_stop_cleanup
 test_old_tool_says_so_once_per_home
 test_home_without_the_plan_gets_nothing_new
