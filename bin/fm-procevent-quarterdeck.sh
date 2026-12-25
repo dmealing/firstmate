@@ -199,12 +199,13 @@ NEXT_ANSWER='Next: queue it at the top, ahead of other queued work'
 DROP_ANSWER='Drop: close it; this will not be done'
 ALREADY_DONE_ANSWER='Already done: close it as finished'
 
-# Quarterdeck's own answer text for each button: its label, the default text the
-# page sends as the answer when the captain types nothing, and the text this
-# home records for it. Answer text from the set for the recorded action is the
-# page speaking, never words the captain typed. The page's current label for the
-# Next button is "Next up"; "Next" is the older label, kept so its text stays
-# suppressed too.
+# Quarterdeck's own answer text for each button, taken from Quarterdeck's
+# src/page-logic.ts ACTION_META (label and default text when the box is empty),
+# plus this home's own recorded sentence where it differs. Answer text from the
+# set for the recorded action is the page speaking, never words the captain
+# typed. The page's current label for Next is "Next up"; "Next" is the older
+# label, kept so its text stays suppressed too. Done applies only when the
+# structured action "done" is recorded; unmarked "Done" still starts a model.
 BACKLOG_PAGE_TEXTS="Backlog
 $BACKLOG_ANSWER"
 SOMEDAY_PAGE_TEXTS="Not sure
@@ -281,8 +282,11 @@ poll_entries() {  # <page-json>
 
 # A notice that is not closed yet: when it was last tried, the response, and
 # `told` once its inbox note was delivered or `unasked` while the question it
-# became is not on the page.
+# became is not on the page. notice_told_file records the response id whose
+# needs-answer typed note was already sent, separately so unasked/converted
+# retry writes never clear it.
 notice_retry_file() { printf '%s/quarterdeck/notice-retry/%s\n' "$STATE" "$1"; }
+notice_told_file() { printf '%s/quarterdeck/notice-told/%s\n' "$STATE" "$1"; }
 notice_retry_write() {  # <file> <epoch> <response-id> <told>
   (umask 077; mkdir -p "${1%/*}") && printf '%s\n%s\n%s\n' "$2" "$3" "$4" > "$1"
 }
@@ -1323,7 +1327,7 @@ apply_notice_needs_answer() {  # <item-json>
 
 # Hand what the captain did on a notice to firstmate, then close the notice.
 apply_notice() {  # <item-json>
-  local item=$1 key notice action typed response text line file told='' needs_nobody=''
+  local item=$1 key notice action typed response text line file told_file told='' needs_nobody='' notice_state='now closed on the page'
   key=$(jq -r '.key' <<<"$item")
   notice=$(jq -r '.notice' <<<"$item")
   action=$(jq -r '.action // ""' <<<"$item")
@@ -1341,18 +1345,29 @@ apply_notice() {  # <item-json>
       [ -n "$typed" ] || needs_nobody=1
       text=$(jq -r '"The captain marked this notice as already done on Quarterdeck, so the notice itself asks for nothing. The captain also typed the words below: read them and do what they ask.\n\nThe captain'"'"'s words: \(.answer)"' <<<"$item") ;;
     *:needs-answer)
-      text=$(jq -r '"The captain pressed This needs my answer on this notice on Quarterdeck, which turns it into a held question. The captain also typed the words below: read them and do what they ask.\n\nThe captain'"'"'s words: \(.answer)"' <<<"$item") ;;
+      notice_state='still being converted to a held question on the page'
+      text=$(jq -r '"The captain pressed This needs my answer on this notice on Quarterdeck. The listener is turning this notice into a held question itself, so do not hold a second question for it. The captain also typed the words below: read them and act on what they ask.\n\nThe captain'"'"'s words: \(.answer)"' <<<"$item") ;;
     *)
       line="passed to firstmate to act on"
       text=$(jq -r '"The captain replied on Quarterdeck to this notice. The reply is an instruction: act on it.\n\nThe captain'"'"'s words: \(if .answer == "" then .action else .answer end)"' <<<"$item") ;;
   esac
-  text=$(jq -r --arg text "$text" '$text + "\n\nThe notice, now closed on the page (\(.key)): \(.title)\n\(.body)"' <<<"$item")
+  text=$(jq -r --arg text "$text" --arg state "$notice_state" '$text + "\n\nThe notice, \($state) (\(.key)): \(.title)\n\(.body)"' <<<"$item")
   # Once handed over, a retry only closes the notice: this home may have been
   # closed or opened since, and the note would go to the other session as well.
   response=${RESPONSE_ID:-none}
   if [ "$action" = needs-answer ]; then
-    if [ -z "$typed" ] || inbox_note "notice.$RESPONSE_ID.$notice" "$text"; then
-      apply_notice_needs_answer "$item" && return 0
+    told_file=$(notice_told_file "$notice")
+    if [ -z "$typed" ] || [ "$(cat "$told_file" 2>/dev/null || true)" = "$response" ]; then
+      told=told
+    elif inbox_note "notice.$RESPONSE_ID.$notice" "$text"; then
+      told=told
+      (umask 077; mkdir -p "${told_file%/*}" && printf '%s\n' "$response" > "$told_file") || true
+    fi
+    if [ -n "$told" ]; then
+      if apply_notice_needs_answer "$item"; then
+        rm -f -- "$told_file"
+        return 0
+      fi
     else
       notice_retry_write "$file" "$(date +%s)" "$response" ''
     fi

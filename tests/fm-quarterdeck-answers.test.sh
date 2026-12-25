@@ -247,7 +247,7 @@ test_already_done_on_a_notice_asks_for_nothing() {
 # Words typed with a notice press reach the session that can act on them: this
 # home's while open, the main home's while closed.
 test_words_typed_with_a_notice_press_are_handed_over() {
-  local home main="" where action words target caps="wait response result-text" key=fm-news:testhome:crash
+  local home main="" where action words target notes caps="wait response result-text" key=fm-news:testhome:crash
   for where in open closed; do
     for action in already_done needs-answer; do
       words="Already done: restarted it"
@@ -260,10 +260,122 @@ test_words_typed_with_a_notice_press_are_handed_over() {
       FAKE_QUARTERDECK_CAPS=$caps run_listener_once "$home" quarterdeck-testhome >/dev/null
       target=$home
       [ "$where" = open ] || target=$main
-      assert_contains "$(inbox_notes "$target")" "$words" "the words typed with a notice $action were lost ($where)"
+      notes=$(inbox_notes "$target")
+      assert_contains "$notes" "$words" "the words typed with a notice $action were lost ($where)"
+      if [ "$action" = needs-answer ]; then
+        assert_not_contains "$notes" "now closed on the page" "needs-answer note falsely claimed the notice was already closed ($where)"
+        assert_contains "$notes" "still being converted" "needs-answer note did not say the notice is still being converted ($where)"
+        assert_contains "$notes" "do not hold a second question" "needs-answer note did not tell the reader the listener raises the question ($where)"
+      fi
     done
   done
-  pass "words typed with a notice Already done or needs-answer reach the supervisor"
+  pass "words typed with a notice Already done or needs-answer reach the supervisor with truthful state"
+}
+
+# Every ACTION_META label and default text (backlog, someday, already_done, drop,
+# done, and notice already_done / needs-answer) stays quiet with no Captain note.
+test_action_meta_page_texts_are_quiet_and_record_no_captain_note() {
+  local home caps="action actions priority-actions already-done snooze wait response result-text"
+  local idx=0 spec task action text show stub
+  home=$(page_home action-meta-texts)
+  : > "$home/config/fleet-ledger"
+  arm_listener "$home"
+  for spec in \
+    'backlog|Backlog' \
+    'backlog|Backlog: queue it; ask me only if it cannot proceed without a choice' \
+    'someday|Not sure' \
+    'someday|Not sure I ever want this' \
+    'already_done|Already done' \
+    'already_done|Already done: this work is already finished' \
+    'drop|Drop' \
+    'drop|Drop it: I do not want this done' \
+    'done|Done'; do
+    idx=$((idx + 1))
+    action=${spec%%|*}
+    text=${spec#*|}
+    task="am-$idx"
+    (cd "$home" && tasks-axi add "$task" "Task $task" --kind ship --repo sample) >/dev/null || fail "could not add $task"
+    FAKE_QUARTERDECK_CAPS=$caps captain "$home" hold "$task" --reason "captain must decide $task" \
+      --needs decision --option yes --option no --recommend yes >/dev/null || fail "hold $task failed"
+    FAKE_QUARTERDECK_NOW="2026-01-02T14:00:0${idx}Z" FAKE_QUARTERDECK_CAPS=$caps \
+      page_cli "$home" answer "fm:testhome:$task:1:$STAMP" "$text" --action "$action"
+    rm -f "$home/once.done" "$home/state/.wake-queue"
+    FAKE_QUARTERDECK_CAPS=$caps run_listener_once "$home" quarterdeck-testhome >/dev/null
+    [ ! -s "$home/state/.wake-queue" ] || fail "ACTION_META text for $action ($text) woke an open home: $(cat "$home/state/.wake-queue")"
+    show=$(tasks_in "$home" show "$task" --full)
+    assert_not_contains "$show" "Captain note:" "ACTION_META text for $action ($text) was recorded as a Captain note: $show"
+  done
+
+  # Notice Already done with label and default text stays quiet with no inbox note.
+  for text in "Already done" "Already done: this work is already finished"; do
+    idx=$((idx + 1))
+    printf 'Body.\n' | FAKE_QUARTERDECK_CAPS=$caps quarterdeck "$home" fyi "n-$idx" "Notice $idx" || fail "could not post notice n-$idx"
+    FAKE_QUARTERDECK_NOW="2026-01-02T14:01:0${idx}Z" FAKE_QUARTERDECK_CAPS=$caps \
+      page_cli "$home" answer "fm-news:testhome:n-$idx" "$text" --action already_done
+    rm -f "$home/once.done" "$home/state/.wake-queue"
+    FAKE_QUARTERDECK_CAPS=$caps run_listener_once "$home" quarterdeck-testhome >/dev/null
+    [ ! -s "$home/state/.wake-queue" ] || fail "notice already_done ($text) woke an open home"
+    assert_not_contains "$(inbox_notes "$home")" "n-$idx" "notice already_done ($text) sent an inbox note"
+  done
+
+  # Notice needs-answer with exact default text ("This needs my answer") sends no typed-words inbox note.
+  stub="$home/fakebin/claude"
+  cat > "$stub" <<'SH'
+#!/usr/bin/env bash
+jq -cn --arg t 'DECISION {"verdict":"captain","summary":"pick","captain":"Pick one.","kind":"question","asks":{"question":"Which?","options":[{"choice":"A","consequence":"ships A"},{"choice":"B","consequence":"ships B"}],"recommend":"A","task":""},"started":[],"follow_ups":[]}' '{type:"result",is_error:false,num_turns:1,total_cost_usd:0,result:$t}'
+SH
+  chmod +x "$stub"
+  printf 'Body.\n' | FAKE_QUARTERDECK_CAPS=$caps quarterdeck "$home" fyi na-plain "Plain needs-answer" || fail "could not post na-plain"
+  FAKE_QUARTERDECK_NOW="2026-01-02T14:02:00Z" FAKE_QUARTERDECK_CAPS=$caps \
+    page_cli "$home" answer "fm-news:testhome:na-plain" "This needs my answer" --action needs-answer
+  rm -f "$home/once.done" "$home/state/.wake-queue"
+  FM_SUPERVISION_ENGINE_CLAUDE_BIN="$stub" FAKE_QUARTERDECK_CAPS=$caps run_listener_once "$home" quarterdeck-testhome >/dev/null
+  [ ! -s "$home/state/.wake-queue" ] || fail "plain needs-answer woke an open home: $(cat "$home/state/.wake-queue")"
+  assert_not_contains "$(inbox_notes "$home")" "na-plain" "plain needs-answer sent a typed-words inbox note"
+  pass "every ACTION_META label and default text stays quiet and records no Captain note"
+}
+
+# A needs-answer with typed words on a closed second mate sends its note once to
+# the main home; if conversion does not finish and the mate opens before retry,
+# the sent marker survives notice_unasked and the mate never gets a second copy.
+test_needs_answer_typed_words_not_sent_twice_across_home_open() {
+  local home main caps="wait response result-text resolve-reason" key=fm-news:testhome:na-retry
+  local question=ask-needs-answer-na-retry stub words="also inspect the nightly job" main_notes
+  home=$(page_home na-typed-retry)
+  main=$(close_home "$home")
+  printf 'Body.\n' | FAKE_QUARTERDECK_CAPS=$caps quarterdeck "$home" fyi --author dispatcher na-retry "Title" || fail "could not post na-retry"
+  stub="$home/fakebin/claude"
+  cat > "$stub" <<'SH'
+#!/usr/bin/env bash
+jq -cn '{type:"result",is_error:false,num_turns:1,total_cost_usd:0,result:"I could not decide."}'
+SH
+  chmod +x "$stub"
+  FAKE_QUARTERDECK_NOW="2026-01-02T15:00:00Z" FAKE_QUARTERDECK_CAPS=$caps \
+    page_cli "$home" answer "$key" "$words" --action needs-answer
+  arm_listener "$home"
+  FM_SUPERVISION_ENGINE_CLAUDE_BIN="$stub" FAKE_QUARTERDECK_CAPS=$caps run_listener_once "$home" quarterdeck-testhome >/dev/null
+  main_notes=$(inbox_notes "$main")
+  assert_contains "$main_notes" "$words" "closed mate needs-answer typed words never reached main: $main_notes"
+  assert_contains "$main_notes" "still being converted" "needs-answer note did not state conversion is still running"
+  [ "$(item_status "$home" "$key")" = answered ] || fail "unfinished conversion closed notice early"
+
+  # Main opens the second mate, then a retry runs while the notice is still unasked.
+  rm -f -- "$main/state/mate.idle-exit" "$home/once.done"
+  FM_QUARTERDECK_RETRY_SECONDS=0 FM_SUPERVISION_ENGINE_CLAUDE_BIN="$stub" FAKE_QUARTERDECK_CAPS=$caps \
+    run_listener_once "$home" quarterdeck-testhome >/dev/null
+  assert_not_contains "$(inbox_notes "$home")" "$words" "retry after mate opened delivered typed words a second time to the mate"
+  assert_equals "$main_notes" "$(inbox_notes "$main")" "retry sent a second copy to main"
+
+  # Once the question is held, the next retry closes the notice and cleans up the sent marker.
+  FAKE_QUARTERDECK_CAPS=$caps captain "$home" hold "$question" --title "Title" --reason "Which?" --needs decision \
+    --option "A => ships A" --option "B => ships B" --recommend A >/dev/null || fail "could not hold $question"
+  rm -f -- "$home/once.done"
+  FM_QUARTERDECK_RETRY_SECONDS=0 FM_SUPERVISION_ENGINE_CLAUDE_BIN="$stub" FAKE_QUARTERDECK_CAPS=$caps \
+    run_listener_once "$home" quarterdeck-testhome >/dev/null
+  [ "$(item_status "$home" "$key")" = closed ] || fail "notice did not close after question was shown"
+  assert_not_contains "$(inbox_notes "$home")" "$words" "closing retry delivered typed words to the mate"
+  [ ! -e "$home/state/quarterdeck/notice-told/na-retry" ] || fail "notice-told marker was not cleaned up after close"
+  pass "needs-answer typed-words note survives retry writes and is not delivered twice after home opens"
 }
 
 # Each button's own text plus typed words: the press is applied and one wake is
@@ -574,6 +686,8 @@ test_listener_closes_already_done_as_done
 test_an_answer_this_home_does_not_know_stays_held_and_says_so
 test_already_done_on_a_notice_asks_for_nothing
 test_words_typed_with_a_notice_press_are_handed_over
+test_action_meta_page_texts_are_quiet_and_record_no_captain_note
+test_needs_answer_typed_words_not_sent_twice_across_home_open
 test_typed_words_with_a_quiet_button_start_a_model
 test_page_button_text_is_never_a_captain_note
 test_listener_applies_a_later_snooze
