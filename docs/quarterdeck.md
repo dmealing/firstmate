@@ -179,7 +179,7 @@ The listener writes back onto the item twice, with no model turn, so Quarterdeck
 2. **Result.** When the home has acted, it writes one line saying so: closed, closed as already done, released, released to the backlog, released to start now, released to go next, dropped, parked, re-held until a date, re-checking, or not applied with the reason.
    A command that offers a `result` subcommand takes the line there, as `--text <line>` where the command declares that flag - the current Quarterdeck command requires it and refuses a positional line - and positionally where it does not.
    A command with no `result` subcommand gets the line as the item body's final `Result: <line>` line through `add`, replacing any earlier one, which also works on a resolved item.
-   Where the command declares `--status`, a `not applied` line is sent with `--status failed`.
+   Where the command declares `--status`, a `not applied` line is sent with `--status failed` and every other line with `--status done`.
    A result Quarterdeck does not take never fails the capture: the answer stays applied, and the failure is reported on stderr where the write is rerun, so a break in the command stays visible.
 
 When Quarterdeck sends a response id with an answer or snooze, both writes name that response with `--response <id>` wherever the installed command declares the flag, and use the forms above otherwise.

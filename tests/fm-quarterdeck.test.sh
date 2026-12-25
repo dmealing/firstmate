@@ -413,8 +413,8 @@ test_a_long_answer_is_recorded_whole_or_refused() {
     "$(jq -r '.result' <<<"$(page_item "$home" "$key")")" "the refusal did not reach the card with its reason"
   assert_equals failed "$(jq -r '.resultStatus' <<<"$(page_item "$home" "$key")")" \
     "an answer that was not applied was not reported as failed"
-  assert_equals null "$(jq -r '.resultStatus' <<<"$(page_item "$home" "fm:testhome:long:1:$STAMP")")" \
-    "an applied answer was reported as failed"
+  assert_equals done "$(jq -r '.resultStatus' <<<"$(page_item "$home" "fm:testhome:long:1:$STAMP")")" \
+    "an applied answer was not reported as done"
   pass "a long answer is recorded whole, and one over the limit is refused and reported as failed"
 }
 
