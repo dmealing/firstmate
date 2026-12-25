@@ -35,8 +35,9 @@ It never reads report bodies, review artifacts, terminal output, or chat.
 | --- | --- | --- |
 | `hold` | Creates or reuses a task and holds it for the captain. | [Creating a hold](#creating-a-hold-hold) |
 | `answer` | Records the captain's exact words and resolves the call. | [Answering a call](#answering-a-call-answer) |
-| `reopen` | Restores a call a supervisor closed when the captain overrules it, recording his words. | [Overrule](quarterdeck.md#answers-coming-back) |
+| `reopen` | Restores a call a supervisor closed when the captain overrules it, or with `--comment` one that a comment closed by mistake, recording his words. | [Overrule](quarterdeck.md#answers-coming-back) |
 | `supersede` | Points a replaced captain question to the replacement question holding or awaiting the captain's answer, including when already archived. | [Superseding a replaced call](#superseding-a-replaced-call-supersede) |
+| `comment` | Records words that do not answer an open captain call, which stays held with its date. | [Comments](quarterdeck.md#answers-coming-back) |
 | `defer` | Moves only the date of an open captain call. | [Creating a hold](#creating-a-hold-hold) |
 | `pause` | Holds open work as `parked` without a captain resolution, page item, or parent-channel line. | [Pausing work](#pausing-work-pause) |
 | `park` | Records "not sure I ever want this" and parks the task instead of closing it. | [Parking a call](#parking-a-call-park) |
@@ -69,7 +70,7 @@ Repeat and edge cases:
 
 - Retries of an active hold preserve its hold-set timestamp.
 - Re-holding released work starts a new timestamped lifecycle.
-- A closed task is refused rather than reopened by `hold`; only an Overrule through `reopen` restores a closed call ([Quarterdeck](quarterdeck.md#answers-coming-back)).
+- A closed task is refused rather than reopened by `hold`; only `reopen`, after an Overrule or for a comment that closed the call, restores a closed call ([Quarterdeck](quarterdeck.md#answers-coming-back)).
 - `--until` stores the captain's own deferral date through tasks-axi's date gate.
 - `defer <task-id> --until <date>` changes only that date on an open captain call, so its stamp, body, reason, and PR settlement policy stay.
 - `--needs decision|action`, repeatable `--option`, and `--recommend` record what the call asks of the captain on structured body lines beside the stamp; `bin/fm-captain-hold.sh --help` owns their format and repeat rules, and the [fleet snapshot](#fleet-snapshot-buckets) exposes them.

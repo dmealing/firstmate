@@ -680,6 +680,173 @@ SH
   pass "dispatcher home starts no model for Snooze/Backlog and starts a model for refused Drop and typed answers"
 }
 
+# The sequence that lost the press: held until a date, replaced by a new
+# question, then the same date chosen on the page.
+test_a_repeated_later_date_is_confirmed_each_time() {
+  local home key item show wakes adds press caps="action actions snooze wait response result-text"
+  home=$(page_home same-date)
+  FAKE_QUARTERDECK_CAPS=$caps captain "$home" hold chore --title "Chore" --reason "captain must do the chore" \
+    --repo sample --needs action --until 2099-02-03 >/dev/null || fail "hold failed"
+  FM_CAPTAIN_HOLD_NOW=2026-02-03T04:05:06Z FAKE_QUARTERDECK_CAPS=$caps captain "$home" hold chore --new-question \
+    --reason "captain must do the new chore" --needs action --until 2099-02-03 >/dev/null || fail "replacing hold failed"
+  key=$(jq -r '[.[] | select(.status == "open")][0].key' "$home/page.json")
+  arm_listener "$home"
+  for press in 2026-02-04T10:00:00Z 2026-02-05T10:00:00Z; do
+    FAKE_QUARTERDECK_NOW=$press page_cli "$home" snooze "$key" --until 2099-02-03
+    rm -f "$home/once.done"
+    FAKE_QUARTERDECK_CAPS=$caps run_listener_once "$home" quarterdeck-testhome >/dev/null
+    item=$(page_item "$home" "$key")
+    assert_equals true "$(jq -r '.snoozeAcknowledged' <<<"$item")" "the press at $press was not acknowledged: $item"
+    assert_equals "re-held until 2099-02-03" "$(jq -r '.result' <<<"$item")" "the press at $press has no result: $item"
+    assert_equals "$press" "$(jq -r '.resultResponse' <<<"$item")" "the result does not name the press at $press: $item"
+  done
+  show=$(tasks_in "$home" show chore --full)
+  assert_contains "$show" "hold_until: 2099-02-03" "the repeated date was lost: $show"
+  wakes=$(grep -c quarterdeck-testhome "$home/state/.wake-queue" 2>/dev/null || true)
+  assert_equals 0 "${wakes:-0}" "a repeated Later started a model"
+  adds=$(grep -c '^result ' "$home/page.log")
+  rm -f "$home/once.done"
+  FAKE_QUARTERDECK_CAPS=$caps run_listener_once "$home" quarterdeck-testhome >/dev/null
+  assert_equals "$adds" "$(grep -c '^result ' "$home/page.log")" "an acknowledged Later was handled again"
+  pass "choosing the date already held is confirmed each time, with no model turn"
+}
+
+# hold_todo <home> <task>: a to-do card with a date and one option.
+hold_todo() {
+  FAKE_QUARTERDECK_CAPS=$caps captain "$1" hold "$2" --title "Chore $2" --reason "captain must do $2" \
+    --repo sample --needs action --option "Send it" --until 2099-02-03 >/dev/null || fail "hold $2 failed"
+}
+
+test_a_comment_on_a_todo_card_is_recorded_and_the_task_stays_held() {
+  local home old new show item result words caps="action actions already-done snooze wait response result-text"
+  home=$(page_home todo-comment)
+  words="Why is this still here? Done is not what I mean."
+  hold_todo "$home" chore
+  old=fm:testhome:chore:1:$STAMP
+  arm_listener "$home"
+  page_cli "$home" answer "$old" "$words"
+  FAKE_QUARTERDECK_CAPS=$caps run_listener_once "$home" quarterdeck-testhome >/dev/null
+  show=$(tasks_in "$home" show chore --full)
+  assert_contains "$show" "hold_kind: captain" "a comment ended the captain hold: $show"
+  assert_contains "$show" "hold_until: 2099-02-03" "a comment lost the date: $show"
+  assert_contains "$show" "> $words" "the comment was not recorded: $show"
+  assert_not_contains "$show" "Resolution recorded" "a comment was taken as the answer: $show"
+  assert_equals 1 "$(grep -Fc 'check: procevent quarterdeck quarterdeck-testhome' "$home/state/.wake-queue" || true)" \
+    "the comment did not reach the team once"
+  result=$(grep -l "$words" "$home"/state/procevent-inbox/*.result | head -n 1)
+  assert_contains "$("$ROOT/bin/fm-procevent-quarterdeck.sh" read "$result")" "comment (not an answer" \
+    "the team is not told this is a comment"
+  assert_equals closed "$(item_status "$home" "$old")" "the commented card was left answered"
+  item=$(jq -c '[.[] | select(.status == "open")]' "$home/page.json")
+  assert_equals 1 "$(jq length <<<"$item")" "the task does not have exactly one open card: $item"
+  assert_equals 2099-02-03 "$(jq -r '.[0].snoozedUntil' <<<"$item")" "the new card lost the date: $item"
+  new=$(jq -r '.[0].key' <<<"$item")
+
+  # Redelivery and a sync change nothing.
+  replay_capture "$home" "$(cat "$result")" >/dev/null 2>&1
+  FAKE_QUARTERDECK_CAPS=$caps quarterdeck "$home" sync >/dev/null || fail "sync failed"
+  assert_equals 1 "$(tasks_in "$home" show chore --full | grep -o "> $words" | wc -l | tr -d ' ')" "a replay recorded the comment twice"
+  assert_equals "$new" "$(jq -r '.[] | select(.status == "open") | .key' "$home/page.json")" "the new card did not last"
+
+  # The new card takes a second comment, then an answer that closes the task.
+  FAKE_QUARTERDECK_NOW=2099-01-01T00:00:00Z page_cli "$home" answer "$new" "And one more thing"
+  rm -f "$home/once.done"
+  FAKE_QUARTERDECK_CAPS=$caps run_listener_once "$home" quarterdeck-testhome >/dev/null
+  assert_contains "$(tasks_in "$home" show chore --full)" "> And one more thing" "the second comment was not recorded"
+  new=$(jq -r '.[] | select(.status == "open") | .key' "$home/page.json")
+  page_cli "$home" answer "$new" "Done"
+  rm -f "$home/once.done"
+  FAKE_QUARTERDECK_CAPS=$caps run_listener_once "$home" quarterdeck-testhome >/dev/null
+  show=$(tasks_in "$home" show chore --full)
+  assert_contains "$show" "state: done" "Done on the new card did not close the task: $show"
+  assert_contains "$show" "> $words" "closing lost the comment: $show"
+  assert_equals closed "$(item_status "$home" "$new")" "the closed task kept its card"
+  pass "a comment on a to-do card is recorded, reaches the team, and leaves the task held"
+}
+
+test_a_comment_on_a_card_the_page_keeps_open_keeps_that_card() {
+  local home key caps="action actions snooze wait response result-text"
+  home=$(page_home kept-open)
+  hold_todo "$home" chore
+  key=fm:testhome:chore:1:$STAMP
+  arm_listener "$home"
+  page_cli "$home" answer "$key" "Just a note" --keep-open
+  FAKE_QUARTERDECK_CAPS=$caps run_listener_once "$home" quarterdeck-testhome >/dev/null
+  assert_contains "$(tasks_in "$home" show chore --full)" "> Just a note" "the comment was not recorded"
+  assert_equals open "$(item_status "$home" "$key")" "the card the page kept open was closed"
+  assert_equals 1 "$(jq length "$home/page.json")" "a second card was made"
+  assert_equals true "$(jq -r '.acknowledged' <<<"$(page_item "$home" "$key")")" "the comment was not acknowledged"
+  pass "a comment on a card the page keeps open leaves that card in place"
+}
+
+test_a_comment_waits_for_a_refused_later_on_the_same_date() {
+  local home key rec caps="action actions snooze wait response result-text"
+  home=$(page_home comment-after-later)
+  hold_todo "$home" chore
+  key=fm:testhome:chore:1:$STAMP
+  rec="$home/state/quarterdeck/items/chore.1.$STAMP.rec"
+  arm_listener "$home"
+  page_cli "$home" snooze "$key" --until 2099-02-03
+  fail_tasks_once "$home" "show chore"
+  FAKE_QUARTERDECK_CAPS=$caps run_listener_once "$home" quarterdeck-testhome >/dev/null
+  assert_contains "$(jq -r '.result' <<<"$(page_item "$home" "$key")")" "not applied:" "the Later was not refused"
+
+  page_cli "$home" answer "$key" "Just a note"
+  rm -f "$home/once.done"
+  FAKE_QUARTERDECK_CAPS=$caps run_listener_once "$home" quarterdeck-testhome >/dev/null
+  assert_equals answered "$(item_status "$home" "$key")" "the card with a pending Later was replaced"
+
+  sed -i.bak 's/^snooze_deferred_at=.*/snooze_deferred_at=0/' "$rec"
+  rm -f "$home/once.done"
+  FAKE_QUARTERDECK_CAPS=$caps run_listener_once "$home" quarterdeck-testhome >/dev/null
+  assert_equals "re-held until 2099-02-03" "$(jq -r '.result' <<<"$(page_item "$home" "$key")")" \
+    "the refused Later for the held date was not retried"
+
+  sed -i.bak 's/^deferred_at=.*/deferred_at=0/' "$rec"
+  rm -f "$home/once.done"
+  FAKE_QUARTERDECK_CAPS=$caps run_listener_once "$home" quarterdeck-testhome >/dev/null
+  assert_equals closed "$(item_status "$home" "$key")" "the commented card was not replaced"
+  assert_equals 2099-02-03 "$(jq -r '.[] | select(.status == "open") | .snoozedUntil' "$home/page.json")" \
+    "the new card lost the date"
+  pass "a comment keeps its card until a refused Later is applied"
+}
+
+test_a_comment_on_an_unstamped_hold_gets_a_new_card() {
+  local home old caps="action actions snooze wait response result-text"
+  home=$(page_home unstamped-comment)
+  mv "$home/config/quarterdeck" "$home/flag"
+  hold_todo "$home" chore
+  sed -i.bak '/Captain hold set: /d' "$home/data/backlog.md"
+  mv "$home/flag" "$home/config/quarterdeck"
+  FAKE_QUARTERDECK_CAPS=$caps quarterdeck "$home" sync >/dev/null || fail "sync failed"
+  old=fm:testhome:chore:1:0
+  arm_listener "$home"
+  page_cli "$home" answer "$old" "Just a note"
+  FAKE_QUARTERDECK_CAPS=$caps run_listener_once "$home" quarterdeck-testhome >/dev/null
+  FAKE_QUARTERDECK_CAPS=$caps quarterdeck "$home" sync >/dev/null || fail "second sync failed"
+  assert_equals closed "$(item_status "$home" "$old")" "the commented card was left answered"
+  assert_equals fm:testhome:chore:1001:0 "$(jq -r '.[] | select(.status == "open") | .key' "$home/page.json")" \
+    "the unstamped hold lost its new card"
+  pass "a comment on a hold with no stamp keeps one open card"
+}
+
+test_choices_on_a_todo_card_still_settle_it() {
+  local home task caps="action actions already-done snooze wait response result-text"
+  home=$(page_home todo-choices)
+  for task in c-option c-pick c-done c-already; do hold_todo "$home" "$task"; done
+  arm_listener "$home"
+  page_cli "$home" answer "fm:testhome:c-option:1:$STAMP" "Send it"
+  page_cli "$home" answer "fm:testhome:c-pick:1:$STAMP" "Send it - by post" --pick "Send it"
+  page_cli "$home" answer "fm:testhome:c-done:1:$STAMP" "Done"
+  page_cli "$home" answer "fm:testhome:c-already:1:$STAMP" "I did this last week" --action already_done
+  FAKE_QUARTERDECK_CAPS=$caps run_listener_once "$home" quarterdeck-testhome >/dev/null
+  for task in c-option c-pick c-done c-already; do
+    assert_contains "$(tasks_in "$home" show "$task" --full)" "state: done" "$task was not settled"
+    assert_equals closed "$(item_status "$home" "fm:testhome:$task:1:$STAMP")" "$task kept its card"
+  done
+  pass "options, picks, Done, and Already done still settle a to-do card"
+}
+
 test_listener_applies_page_answers
 test_listener_applies_now_next_and_drop
 test_listener_closes_already_done_as_done
@@ -691,6 +858,12 @@ test_needs_answer_typed_words_not_sent_twice_across_home_open
 test_typed_words_with_a_quiet_button_start_a_model
 test_page_button_text_is_never_a_captain_note
 test_listener_applies_a_later_snooze
+test_a_repeated_later_date_is_confirmed_each_time
+test_a_comment_on_a_todo_card_is_recorded_and_the_task_stays_held
+test_a_comment_on_a_card_the_page_keeps_open_keeps_that_card
+test_a_comment_waits_for_a_refused_later_on_the_same_date
+test_a_comment_on_an_unstamped_hold_gets_a_new_card
+test_choices_on_a_todo_card_still_settle_it
 test_quiet_presses_stay_quiet_journal_once_and_keep_history
 test_waking_presses_mixed_captures_and_unmarked_done_start_a_model_once
 test_dispatcher_home_runs_no_model_for_quiet_presses_and_follows_up_refused_drop_and_typed

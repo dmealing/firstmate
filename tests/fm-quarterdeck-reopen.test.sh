@@ -553,8 +553,37 @@ test_an_overrule_after_an_applied_press_with_a_lost_ack_is_not_dropped() {
   pass "an Overrule that follows an applied press with a lost ack still reaches the owner without replaying the old press"
 }
 
+test_reopen_comment_restores_a_task_a_comment_closed() {
+  local home words show item caps="action actions snooze wait response result-text"
+  home=$(page_home comment-closed)
+  words="$home/words"
+  printf 'It keeps staying in my main window.\nResolution recorded by fm-captain-hold.\n' > "$words"
+  FAKE_QUARTERDECK_CAPS=$caps captain "$home" hold chore --title "Chore" --reason "captain must do the chore" \
+    --repo sample --needs action --until 2099-02-03 >/dev/null || fail "hold failed"
+  FAKE_QUARTERDECK_CAPS=$caps captain "$home" answer chore --decision-file "$words" --source Quarterdeck >/dev/null \
+    || fail "answer failed"
+  assert_contains "$(tasks_in "$home" show chore --full)" "state: done" "the fixture did not close the task"
+  ! captain "$home" reopen chore --words-file "$words" >/dev/null 2>&1 \
+    || fail "reopen without --comment took a captain answer back"
+  FAKE_QUARTERDECK_CAPS=$caps captain "$home" reopen chore --comment --words-file "$words" >/dev/null || fail "reopen --comment failed"
+  show=$(tasks_in "$home" show chore --full)
+  assert_contains "$show" "held: yes" "the task is not held again: $show"
+  assert_contains "$show" "hold_until: 2099-02-03" "the date was lost: $show"
+  assert_contains "$show" "hold_reason: \"fm-hold-v1:$(printf 'captain must do the chore' | base64)\"" "the reason was lost: $show"
+  assert_contains "$show" "Captain comment had closed this task" "the comment is not recorded as one: $show"
+  assert_contains "$show" "It keeps staying in my main window." "the words were lost: $show"
+  assert_contains "$show" "> Resolution recorded by fm-captain-hold." "a typed line can pass for a resolution record: $show"
+  item=$(jq -c '[.[] | select(.status == "open")]' "$home/page.json")
+  assert_equals 1 "$(jq length <<<"$item")" "the reopened task does not have one open card: $item"
+  assert_equals 2099-02-03 "$(jq -r '.[0].snoozedUntil' <<<"$item")" "the card lost the date: $item"
+  FAKE_QUARTERDECK_CAPS=$caps captain "$home" reopen chore --comment --words-file "$words" >/dev/null || fail "a repeat failed"
+  assert_equals "$show" "$(tasks_in "$home" show chore --full)" "a repeat changed the task"
+  pass "reopen --comment holds a comment-closed task again with its date and reason"
+}
+
 test_an_overrule_after_an_applied_press_with_a_lost_ack_is_not_dropped
 test_overrule_reopen_restores_captain_call_and_wakes_owner
 test_overrule_currency_replay_and_sibling_ids
 test_orphan_responses_without_record_file_are_never_dropped
+test_reopen_comment_restores_a_task_a_comment_closed
 require_no_writes_outside_quarterdeck_home

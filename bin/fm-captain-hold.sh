@@ -28,6 +28,8 @@
 #   fm-captain-hold.sh ready <task-id>
 #   fm-captain-hold.sh answer <task-id> --decision-file <path> [--source <provenance>] [--release]
 #   fm-captain-hold.sh reopen <task-id> --words-file <path> [--source <provenance>] [--hold-set <timestamp>] [--reason <fallback>] [--quarterdeck-key <key>] [--overrule-id <id>]
+#   fm-captain-hold.sh reopen <task-id> --comment --words-file <path> [--until YYYY-MM-DD] [--source <provenance>] [--reason <fallback>]
+#   fm-captain-hold.sh comment <task-id> --words-file <path> [--source <provenance>] [--comment-id <id>]
 #   fm-captain-hold.sh supersede <task-id> --by <replacement-id>
 #   fm-captain-hold.sh defer <task-id> --until YYYY-MM-DD
 #   fm-captain-hold.sh pause <task-id> --reason <reason> [--until YYYY-MM-DD]
@@ -137,7 +139,14 @@
 # writes nothing.
 #
 # `defer` moves only the date of an open captain call: the hold-set stamp, the
-# body, the reason, and any PR settlement policy stay as they are.
+# body, the reason, and any PR settlement policy stay as they are. Repeating the
+# date already held succeeds and changes nothing.
+#
+# `comment` records words the captain wrote on an open captain call that do not
+# answer it. The call, its date, and its reason stay as they are. The words go at
+# the end of the body, each line quoted with `> `, under a `Captain comment:`
+# line naming when, from where, and the comment id (else the words' digest), which
+# makes a repeat a no-op. At most 65536 bytes are accepted.
 #
 # `pause` holds existing open work with `tasks-axi hold --kind parked`,
 # encoding the reason through bin/fm-hold-reason-lib.sh like the other writers,
@@ -198,6 +207,10 @@
 # reopen finishes it without a second note), restores the
 # Quarterdeck item record so the reopened card is updated in place rather than
 # duplicated, and republishes the hold.
+# With `--comment` it instead restores a call that a comment closed by mistake:
+# the task's newest resolution must be a captain answer (closed or released), the
+# hold comes back with its reason and with `--until` or else the date it still
+# carries, the words are recorded as a comment, and the task gets a new card.
 #
 # `supersede` records that a captain question was replaced by another question
 # (<replacement-id>) carrying or awaiting the captain's answer. It writes a
@@ -2703,10 +2716,11 @@ restore_reopened_quarterdeck_rec() {  # <key> <kind> <occurrence>
 }
 
 command_reopen() {
-  local id=${1:-} words_file='' overrule_source='Quarterdeck overrule' hold_set='' fallback_reason='' qd_key='' overrule_id=''
+  local id=${1:-} words_file='' overrule_source='' hold_set='' fallback_reason='' qd_key='' overrule_id=''
+  local comment=0 until='' note_lead='Captain overruled supervisor close'
   local words digest show state kind hold_kind stored_reason plain_reason decoded res_count occurrence
   local above below header note_key above_other existing_stamp orig_origin orig_needs orig_options orig_consequences orig_documents orig_topic orig_topic_title orig_recommend
-  local key_meta='' key_task='' key_occ='' key_stamp='' newest_mode='' resume=0
+  local key_meta='' key_task='' key_occ='' key_number='' key_stamp='' newest_mode='' resume=0
   local first_line rest_lines note_block new_body tmp record_re='^Resolution recorded by fm-(captain|decision)-hold[.]$'
   [ "$#" -ge 1 ] || { usage >&2; exit 2; }
   shift
@@ -2718,6 +2732,8 @@ command_reopen() {
       --reason) [ "$#" -ge 2 ] || { usage >&2; exit 2; }; shift; fallback_reason=${1:-} ;;
       --quarterdeck-key) [ "$#" -ge 2 ] || { usage >&2; exit 2; }; shift; qd_key=${1:-} ;;
       --overrule-id) [ "$#" -ge 2 ] || { usage >&2; exit 2; }; shift; overrule_id=${1:-} ;;
+      --comment) comment=1 ;;
+      --until) [ "$#" -ge 2 ] || { usage >&2; exit 2; }; shift; until=${1:-} ;;
       *) usage >&2; exit 2 ;;
     esac
     shift
@@ -2734,7 +2750,18 @@ command_reopen() {
   note_key="digest: $digest"
   [ -z "$overrule_id" ] || note_key="overrule: $overrule_id"
   overrule_source=$(sanitize_field "$overrule_source")
-  [ -n "$overrule_source" ] || overrule_source='Quarterdeck overrule'
+  if [ "$comment" -eq 1 ]; then
+    [ -z "$qd_key" ] || fail "--comment gives the task a new card, so it takes no --quarterdeck-key"
+    case "$until" in
+      ''|[0-9][0-9][0-9][0-9]-[0-9][0-9]-[0-9][0-9]) : ;;
+      *) fail "--until must be a YYYY-MM-DD date: $until" ;;
+    esac
+    note_lead='Captain comment had closed this task'
+    [ -n "$overrule_source" ] || overrule_source=manual
+  else
+    [ -z "$until" ] || fail "--until needs --comment"
+    [ -n "$overrule_source" ] || overrule_source='Quarterdeck overrule'
+  fi
   if [ -n "$qd_key" ]; then
     # shellcheck disable=SC1091 # Linted on its own; sourced in a subshell like the other Quarterdeck reads.
     key_meta=$( . "$SCRIPT_DIR/fm-quarterdeck-lib.sh"
@@ -2745,6 +2772,9 @@ command_reopen() {
     key_meta=${key_meta#*$'\t'}
     key_occ=${key_meta%%$'\t'*}
     key_stamp=${key_meta#*$'\t'}
+    key_number=$key_occ
+    # shellcheck disable=SC1091 # Linted on its own; sourced in a subshell like the other Quarterdeck reads.
+    key_occ=$( . "$SCRIPT_DIR/fm-quarterdeck-lib.sh"; fm_quarterdeck_call_occurrence "$key_number" )
     [ "$key_task" = "$id" ] || fail "card key $qd_key belongs to task $key_task, not $id"
     if [ -z "$hold_set" ] && [ "${#key_stamp}" -eq 14 ]; then
       hold_set="${key_stamp:0:4}-${key_stamp:4:2}-${key_stamp:6:2}T${key_stamp:8:2}:${key_stamp:10:2}:${key_stamp:12:2}Z"
@@ -2772,14 +2802,14 @@ command_reopen() {
   # capture never reports "not applied" after an Overrule already succeeded.
   if [ -n "$overrule_id" ]; then
     case "$below" in
-      *"Captain overruled supervisor close ("*"$note_key):"*)
+      *"$note_lead ("*"$note_key):"*)
         printf 'replayed: %s\n' "$id"
         return 0
         ;;
     esac
   fi
   case "$above" in
-    *"Captain overruled supervisor close ("*"$note_key):"*)
+    *"$note_lead ("*"$note_key):"*)
       if [ "$state" != "done" ]; then
         resume=1
       elif [ -n "$overrule_id" ]; then
@@ -2816,7 +2846,7 @@ command_reopen() {
             [ "$FM_QUARTERDECK_KEY_TASK" = "$id" ] || continue
             [ "$k" != "$qd_key" ] || continue
             if [ "$FM_QUARTERDECK_KEY_STAMP" -gt "$key_stamp" ] \
-              || { [ "$FM_QUARTERDECK_KEY_STAMP" = "$key_stamp" ] && [ "$FM_QUARTERDECK_KEY_OCCURRENCE" -gt "$key_occ" ]; }; then
+              || { [ "$FM_QUARTERDECK_KEY_STAMP" = "$key_stamp" ] && [ "$FM_QUARTERDECK_KEY_OCCURRENCE" -gt "$key_number" ]; }; then
               exit 3
             fi
           done ) || newer_card=$?
@@ -2863,6 +2893,11 @@ command_reopen() {
           fail "a newer captain question already superseded card $qd_key on task $id"
         fi
       fi
+    elif [ "$comment" -eq 1 ]; then
+      case "$newest_mode" in
+        answered|released) ;;
+        *) fail "task $id was not last closed by an answer, so no comment closed it" ;;
+      esac
     else
       case "$newest_mode" in
         answered|released|repaired|parked|routed)
@@ -2877,11 +2912,13 @@ command_reopen() {
     [ "$(show_field "$show" state)" != "done" ] || fail "task $id stayed closed after reopen"
   fi
   stored_reason=$(show_field_value "$show" hold_reason)
+  [ "$comment" -eq 0 ] || [ -n "$until" ] || until=$(show_field_value "$show" hold_until)
+  [ "$until" != - ] || until=''
   if is_blank "$stored_reason"; then
     if ! is_blank "$fallback_reason"; then
       stored_reason=$(fm_hold_reason_encode "$fallback_reason") || fail "could not encode the hold reason"
     else
-      stored_reason=$(fm_hold_reason_encode "Captain overruled supervisor close") || fail "could not encode the hold reason"
+      stored_reason=$(fm_hold_reason_encode "$note_lead") || fail "could not encode the hold reason"
     fi
   fi
   plain_reason=$(jq -cn --arg r "$stored_reason" '{records:[{hold_reason:$r}]}' \
@@ -2916,7 +2953,9 @@ command_reopen() {
       !found && /[^[:space:]]/ { found = 1; next }
       found { print }
     ')
-    note_block="Captain overruled supervisor close ($overrule_source; ${qd_key:+card: $qd_key; }$note_key): $first_line"
+    # Quoted, so no typed line can pass for one of this body's records.
+    [ "$comment" -eq 0 ] || [ -z "$rest_lines" ] || rest_lines=$(printf '%s\n' "$rest_lines" | sed 's/^/> /')
+    note_block="$note_lead ($overrule_source; ${qd_key:+card: $qd_key; }$note_key): $first_line"
     [ -z "$rest_lines" ] || note_block=$(printf '%s\n%s' "$note_block" "$rest_lines")
     new_body=$(printf 'Captain hold set: %s' "$hold_set")
     [ -z "$orig_origin" ] || new_body=$(printf '%s\nCaptain hold origin: %s' "$new_body" "$orig_origin")
@@ -2940,14 +2979,14 @@ command_reopen() {
     rm -f -- "$tmp"
   fi
   if [ "$resume" -eq 0 ] || [ "$hold_kind" != captain ]; then
-    tasks_axi hold "$id" --reason "$stored_reason" --kind captain >/dev/null \
+    tasks_axi hold "$id" --reason "$stored_reason" --kind captain ${until:+--until "$until"} >/dev/null \
       || fail "could not restore the captain hold on $id"
   fi
   task_show_or_fail "$id" "task $id disappeared while restoring its captain hold"
   [ "$(show_field_value "$show" hold_kind)" = captain ] || fail "task $id did not retain its captain hold"
   occurrence=$(( $(resolution_record_count "$(show_field "$show" body)") + 1 ))
   restore_reopened_quarterdeck_rec "$qd_key" "$kind" "$occurrence"
-  publish_parent_hold "$id" "$occurrence" needs-decision "$plain_reason"
+  publish_parent_hold "$id" "$occurrence" needs-decision "$plain_reason" "$until"
   quarterdeck_page publish "$id"
   printf 'reopened: %s\n' "$id"
 }
@@ -3089,14 +3128,63 @@ command_defer() {
   if is_blank "$reason" || [ "$reason" = - ]; then
     fail "task $id has no recorded reason; record it with: fm-captain-hold.sh hold $id --reason ... --until $until"
   fi
-  tasks_axi hold "$id" --reason "$reason" --kind captain --until "$until" >/dev/null \
-    || fail "could not defer task $id"
+  if [ "$(show_field_value "$show" hold_until)" != "$until" ]; then
+    tasks_axi hold "$id" --reason "$reason" --kind captain --until "$until" >/dev/null \
+      || fail "could not defer task $id"
+  fi
   occurrence=$(( $(resolution_record_count "$(show_field "$show" body)") + 1 ))
   plain=$(jq -cn --arg r "$reason" '{records:[{hold_reason:$r}]}' | fm_hold_reason_decode_stream json \
     | jq -r '.records[0].hold_reason') || plain=$reason
   publish_parent_hold "$id" "$occurrence" needs-decision "$plain" "$until"
   quarterdeck_page publish "$id"
   printf '%s\n' "$id"
+}
+
+command_comment() {
+  local id=${1:-} words_file='' source=manual comment_id='' words show body marker stamp tmp
+  [ "$#" -ge 1 ] || { usage >&2; exit 2; }
+  shift
+  while [ "$#" -gt 0 ]; do
+    [ "$#" -ge 2 ] || { usage >&2; exit 2; }
+    case "$1" in
+      --words-file) words_file=$2 ;;
+      --source) source=$(sanitize_field "$2") ;;
+      --comment-id) comment_id=$(sanitize_field "$2") ;;
+      *) usage >&2; exit 2 ;;
+    esac
+    shift 2
+  done
+  validate_slug task-id "$id"
+  [ -n "$words_file" ] || fail "--words-file is required"
+  [ -f "$words_file" ] || fail "words file does not exist: $words_file"
+  words=$(cat "$words_file")
+  ! is_blank "$words" || fail "words file must not be blank"
+  [ "$(printf '%s' "$words" | LC_ALL=C wc -c | tr -d ' ')" -le 65536 ] \
+    || fail "words file exceeds 65536 bytes"
+  marker="digest: $(sha256_text "$words")"
+  [ -z "$comment_id" ] || marker="comment: $comment_id"
+  acquire_task_control_lock "$id"
+  require_tasks_axi
+  command_open "$id" || fail "task $id is not an open captain call; there is nothing to comment on"
+  task_show_or_fail "$id" "captain-held task $id is absent from this home's configured backlog (data directory $DATA)"
+  body=$(decode_shown_value "$(show_field "$show" body)") \
+    || fail "could not decode the existing body for $id"
+  case "$body" in
+    *"Captain comment: "*"; $marker)"*) printf 'replayed: %s\n' "$id"; return 0 ;;
+  esac
+  stamp=${FM_CAPTAIN_HOLD_NOW:-$(date -u +%Y-%m-%dT%H:%M:%SZ)}
+  tmp=$(umask 077; mktemp "${TMPDIR:-/tmp}/fm-captain-hold-comment.XXXXXX") \
+    || fail "cannot stage the comment"
+  # Quoted line by line, so no typed line can pass for one of this body's records.
+  if ! printf '%s\n\nCaptain comment: %s (%s; %s)\n%s\n' "$body" "$stamp" "$source" "$marker" \
+    "$(printf '%s\n' "$words" | tr -d '\r' | sed 's/^/> /')" > "$tmp" \
+    || ! tasks_axi update "$id" --body-file "$tmp" --archive-body >/dev/null; then
+    rm -f -- "$tmp"
+    fail "could not record the comment on $id"
+  fi
+  rm -f -- "$tmp"
+  command_open "$id" || fail "recording the comment released captain-held task $id"
+  printf 'recorded: %s\n' "$id"
 }
 
 command_pause() {
@@ -4280,6 +4368,7 @@ case "${1:-}" in
   answer) shift; command_answer "$@" ;;
   reopen) shift; command_reopen "$@" ;;
   supersede) shift; command_supersede "$@" ;;
+  comment) shift; command_comment "$@" ;;
   defer) shift; command_defer "$@" ;;
   pause) shift; command_pause "$@" ;;
   park) shift; command_park "$@" ;;
