@@ -180,6 +180,20 @@ FM_ROOT="${FM_ROOT_OVERRIDE:-$(cd "$SCRIPT_DIR/.." && pwd)}"
 FM_HOME="${FM_HOME:-${FM_ROOT_OVERRIDE:-$FM_ROOT}}"
 STATE="${FM_STATE_OVERRIDE:-$FM_HOME/state}"
 CONFIG="${FM_CONFIG_OVERRIDE:-$FM_HOME/config}"
+# Say this hook is running before any library loads, so the guard firing on the
+# same Stop can tell a slow start from no start. It is not a claim: it never
+# lets a stop through by itself, and it is removed once this process exits.
+STARTING="$STATE/.claude-autoarm-starting"
+if [ -d "$STATE" ]; then
+  { printf '%s\n' "$$" > "$STARTING"; } 2>/dev/null || true
+fi
+# shellcheck disable=SC2329 # Invoked by the EXIT trap below.
+clear_starting() {
+  local pid=''
+  { IFS= read -r pid < "$STARTING"; } 2>/dev/null || return 0
+  [ "$pid" != "$$" ] || rm -f "$STARTING" 2>/dev/null || true
+}
+trap clear_starting EXIT
 OWNER_LOCK="$STATE/.claude-autoarm.lock"
 FAILURE_NOTICE="$STATE/.claude-autoarm-failure-notified"
 FAILURE_ALARM="$STATE/.claude-autoarm-failure-alarmed"

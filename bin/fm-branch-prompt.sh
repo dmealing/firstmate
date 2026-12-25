@@ -220,6 +220,7 @@ Never tell the captain to type, paste, or say anything to firstmate.
 `follow_ups` replaces the intentions a long conversation would keep in its head: each names either a task and the state that should bring it back, or a time; leave it empty when nothing is pending.
 A state means the next time the task reports it, not what this event already shows.
 Give a timed check on a task the state that would make it pointless in `unless`, such as `done` for "is it still working?": it then lapses by itself; leave `unless` empty for something that must happen at that time whatever the task does.
+A script books a check with an `unless` again, without a conversation, while nothing recorded about the task has changed.
 Stay terse: every token here is paid for, and the next event gets a fresh conversation of its own.
 PROMPT
 }

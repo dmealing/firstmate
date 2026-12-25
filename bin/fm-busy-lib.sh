@@ -307,6 +307,30 @@ fm_busy_model_progress_ts() {  # <state-dir> <id> <harness>
   printf '%s' "$ts"
 }
 
+# Epoch of the last write to any of a Claude worker's session transcripts,
+# subagents included; nothing when there is none. Fails when they cannot be read.
+# This and the next one need bin/fm-wake-lib.sh, bin/fm-backend.sh,
+# bin/fm-control-lib.sh, and bin/fm-timeout-lib.sh sourced as well.
+fm_busy_transcript_ts() {  # <meta>
+  local dir times all='' fmt=(-c %Y)
+  [ "${_FM_UNAME:-}" != Darwin ] || fmt=(-f %m)
+  while IFS= read -r dir; do
+    times=$(fm_run_timed 10 find "$dir" -name '*.jsonl' -exec stat "${fmt[@]}" {} + 2>/dev/null) || return 1
+    all="$all$times"$'\n'
+  done < <(fm_control_claude_transcript_dirs "$1")
+  printf '%s' "$all" | sort -n | tail -n 1
+}
+
+# Epoch at which the worker's transcript last grew, from whichever record its
+# harness leaves. Fails when it leaves none.
+fm_busy_transcript_grew_ts() {  # <state-dir> <id> <meta>
+  local ts
+  if ! ts=$(fm_busy_model_progress_ts "$1" "$2" "$(fm_meta_get "$3" harness)"); then
+    ts=$(fm_busy_transcript_ts "$3") || return 1
+  fi
+  [ -n "$ts" ] && printf '%s\n' "$ts"
+}
+
 # fm_busy_token_valid: conservative token charset shared by gen, source, and
 # event fields. Anything else is malformed.
 fm_busy_token_valid() {  # <value>
