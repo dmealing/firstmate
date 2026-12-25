@@ -1094,12 +1094,7 @@ _fm_composer_rule_closes_slash_composer() {  # <close> <above1> <above2>
 
 # Row-scan results are returned through FM_COMPOSER_SCAN_* globals (bash 3.2
 # has no nameref); they are internal to this owner.
-_fm_composer_scan_screen() {  # <plain-screen> <cursor-or-empty> [extract-wrap] [cortex]
-  local pane=$1 cy=${2:-} cortex_proven=${4:-0}
-  local line indent left_stripped trimmed kind family side_family
-  local top_inner top_spaces='' geometry_check=0 geometry_ambiguous=0 titled_top=0 titled_cand=0
-  local content_inner content_spaces bottom_inner bottom_spaces glyph
-  local current_indent='' current_family='' row=0 top=-1 valid=0 content_rows=0
+_fm_composer_reset_scan() {
   # Complete-box results: the box containing the cursor (cursor mode) or the
   # bottom-most complete box (no cursor).
   FM_COMPOSER_SCAN_BOX_TOP=-1
@@ -1136,6 +1131,22 @@ _fm_composer_scan_screen() {  # <plain-screen> <cursor-or-empty> [extract-wrap] 
   FM_COMPOSER_SCAN_PI_GLYPH=
   FM_COMPOSER_SCAN_LEFTBAR_GLYPH_ROW=-1
   FM_COMPOSER_SCAN_LEFTBAR_GLYPH=
+}
+
+_fm_composer_reset_selection() {
+  FM_COMPOSER_SELECTED_KIND=
+  FM_COMPOSER_SELECTED_FIRST=-1
+  FM_COMPOSER_SELECTED_LAST=-1
+  FM_COMPOSER_SELECTED_AMBIG=0
+}
+
+_fm_composer_scan_screen() {  # <plain-screen> <cursor-or-empty> [extract-wrap] [cortex]
+  local pane=$1 cy=${2:-} cortex_proven=${4:-0}
+  local line indent left_stripped trimmed kind family side_family
+  local top_inner top_spaces='' geometry_check=0 geometry_ambiguous=0 titled_top=0 titled_cand=0
+  local content_inner content_spaces bottom_inner bottom_spaces glyph
+  local current_indent='' current_family='' row=0 top=-1 valid=0 content_rows=0
+  _fm_composer_reset_scan
   local leftbar_start=-1 pi_open=-1 pi_lines=0 pi_max
   local probe row_glyph row_glyph_row above1='' above2='' slash_menu_glyph='' slash_composer_row=-1
   local box_glyph_row=-1 box_glyph='' pi_glyph_row=-1 pi_glyph=''
@@ -2138,7 +2149,7 @@ _fm_composer_unskip_ghost_slash_menu() {  # <screen> <styled>
 # scrollback has transcript rows, not its own rules, around it, and a blank or
 # structural row between it and the rule breaks the wrap proof.
 _fm_composer_bare_rule_sandwich() {  # <plain-screen> <row>
-  local plain=$1 row=$2 close=$FM_COMPOSER_SCAN_PI_LAST_SEPARATOR above below max
+  local plain=$1 row=$2 close=${FM_COMPOSER_SCAN_PI_LAST_SEPARATOR:--1} above below max
   [ "$row" -ge 1 ] || return 1
   max=$FM_COMPOSER_PI_MAX_LINES
   case "$max" in ''|*[!0-9]*|0) max=8 ;; esac
@@ -2154,10 +2165,7 @@ _fm_composer_bare_rule_sandwich() {  # <plain-screen> <row>
 
 _fm_composer_select_cursorless() {  # <plain-screen> <screen> <styled>
   local plain=$1 screen=$2 styled=$3 generic=-1 next boundary raw trimmed glyph bare footer=0
-  FM_COMPOSER_SELECTED_KIND=
-  FM_COMPOSER_SELECTED_FIRST=-1
-  FM_COMPOSER_SELECTED_LAST=-1
-  FM_COMPOSER_SELECTED_AMBIG=0
+  _fm_composer_reset_selection
   if _fm_composer_locate_footer_zone "$plain"; then footer=1; fi
   if [ "$FM_COMPOSER_SCAN_BOX_BOTTOM" -ge 0 ]; then
     generic=$FM_COMPOSER_SCAN_BOX_BOTTOM
@@ -2293,6 +2301,8 @@ fm_composer_extract_selected_content() {  # <caps> <screen> [out-var]
 $caps
 EOF
   if [ "${FM_COMPOSER_HARNESS:-}" = agy ]; then
+    _fm_composer_reset_scan
+    _fm_composer_reset_selection
     if [ "$#" -ge 3 ]; then
       content=$(_fm_composer_agy_state "$screen" "$styled" content) || return 1
       printf -v "$3" '%s' "$content"
@@ -2383,12 +2393,12 @@ EOF
 }
 
 fm_composer_selected_claude_input() {  # <plain-screen>
-  local open=$FM_COMPOSER_SCAN_PI_OPEN close=$FM_COMPOSER_SCAN_PI_LAST_SEPARATOR upper lower
-  [ "$FM_COMPOSER_SELECTED_KIND" = bare ] \
+  local open=${FM_COMPOSER_SCAN_PI_OPEN:--1} close=${FM_COMPOSER_SCAN_PI_LAST_SEPARATOR:--1} upper lower
+  [ "${FM_COMPOSER_SELECTED_KIND:-}" = bare ] \
     && [ "$open" -ge 0 ] \
-    && [ "$close" -gt "$FM_COMPOSER_SELECTED_LAST" ] \
-    && [ "$FM_COMPOSER_SELECTED_FIRST" -eq "$((open + 1))" ] \
-    && [ "$FM_COMPOSER_SCAN_PI_GLYPH" = '❯' ] || return 1
+    && [ "$close" -gt "${FM_COMPOSER_SELECTED_LAST:--1}" ] \
+    && [ "${FM_COMPOSER_SELECTED_FIRST:--1}" -eq "$((open + 1))" ] \
+    && [ "${FM_COMPOSER_SCAN_PI_GLYPH:-}" = '❯' ] || return 1
   upper=$(_fm_composer_screen_row "$open" "$1")
   [[ $upper == ─* ]] || return 1
   lower=$(_fm_composer_screen_row "$close" "$1")
@@ -2638,6 +2648,8 @@ _fm_composer_agy_state() {  # <screen> <styled> [content]
 fm_composer_classify_screen() {  # <caps> <screen> [cursor_row] [identity]
   local caps=$1 screen=$2 cy=${3:-} identity=${4:-}
   local styled=0 cursor=0 has_identity=0 cortex_proven=0 cortex_ask=0 kv plain dialog=
+  _fm_composer_reset_scan
+  _fm_composer_reset_selection
   plain=$(printf '%s\n' "$screen" | fm_composer_strip_ansi)
   if _fm_composer_dialog_candidate "$plain"; then
     dialog=$(_fm_composer_plain_blocking_dialog "$plain") || dialog=
@@ -2839,9 +2851,10 @@ fm_composer_queued_enter_verdict() {  # <composer-state> <busy|idle|unknown>
 }
 
 _fm_composer_classify_pi_rows() {  # <screen> <styled>
-  local screen=$1 styled=$2 row raw content
-  row=$((FM_COMPOSER_SCAN_PI_OPEN + 1))
-  while [ "$row" -lt "$FM_COMPOSER_SCAN_PI_CLOSE" ]; do
+  local screen=$1 styled=$2 row raw content open=${FM_COMPOSER_SCAN_PI_OPEN:--1} close=${FM_COMPOSER_SCAN_PI_CLOSE:--1}
+  [ "$open" -ge 0 ] && [ "$close" -gt "$open" ] || { printf 'unknown'; return 0; }
+  row=$((open + 1))
+  while [ "$row" -lt "$close" ]; do
     raw=$(_fm_composer_screen_row "$row" "$screen")
     content=$(_fm_composer_row_content "$raw" "$styled")
     fm_composer_normalize_trim_var content

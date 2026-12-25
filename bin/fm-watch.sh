@@ -1351,7 +1351,7 @@ EOF
     episode_alerted=0
     if [ -e "$marker" ] || [ -L "$marker" ]; then
       [ -f "$marker" ] && [ ! -L "$marker" ] || return 1
-      episode_alerted=1
+      [ "$(cat "$marker" 2>/dev/null || true)" = "$row_key" ] && episode_alerted=1
     fi
     progress=$(cat "$progress_marker" 2>/dev/null || true)
     observed_at=${progress%%[[:space:]]*}
@@ -1365,9 +1365,12 @@ EOF
     case "$observed_key" in ''|*[!0-9-]*) observed_key= ;; esac
     if [ -z "$observed_at" ] || [ -z "$observed_key" ] \
       || [ "$now" -lt "$observed_at" ] || [ "$row_key" != "$observed_key" ]; then
-      fm_wake_secondmate_progress_marker_write "$task" "$now" "$row_key" || return 1
-      [ "$episode_alerted" -eq 0 ] || rm -f "$marker" || return 1
+      # Clear prior episode markers before recording the new progress row so a
+      # stop or crash mid-transition cannot leave an old stall marker paired
+      # with the new row key.
+      [ ! -e "$marker" ] || rm -f "$marker" || return 1
       rm -f "$ring_marker" || return 1
+      fm_wake_secondmate_progress_marker_write "$task" "$now" "$row_key" || return 1
       continue
     fi
     [ "$episode_alerted" -eq 0 ] || continue
@@ -4244,12 +4247,16 @@ _FM_DOORBELL_TRAP_FIRED=0
 # Sleep up to <seconds>, returning early with FM_DOORBELL_RUNG=1 when
 # config/watch-fast-wake is enabled and state/.watch-doorbell advances or
 # SIGUSR1 interrupts `wait`. Sleep is forked before the USR1 trap and second
-# token check, and the trap terminates FM_SLEEP_PID directly so a signal between
-# the second check and `wait` cannot strand `wait` for the full interval. Zero
-# command substitutions run while the USR1 trap is armed so Bash 5.2 cannot
-# parse a substitution with a pending trap.
+# token check, and the trap terminates FM_SLEEP_PID with SIGKILL directly so a
+# signal between the second check and `wait` cannot strand `wait` for the full
+# interval. SIGKILL is required because `trap watcher_cleanup EXIT` installs
+# Bash's internal SIGTERM handler; a forked child signaled with SIGTERM before
+# `execve` finishes catches it in that handler and wipes the pending flag on
+# `execve`, leaving `sleep` alive for the whole interval while `wait` blocks
+# with SIGUSR1 ignored. Zero command substitutions run while the USR1 trap is
+# armed so Bash 5.2 cannot parse a substitution with a pending trap.
 doorbell_sleep() {  # <seconds>
-  local secs=$1 cur
+  local secs=$1 cur wait_rc=0
   if [ "${FAST_WAKE_ENABLED:-0}" != 1 ]; then
     sleep "$secs"
     return 0
@@ -4264,22 +4271,24 @@ doorbell_sleep() {  # <seconds>
   { sleep "$secs" >/dev/null 2>&1 & } 2>/dev/null
   FM_SLEEP_PID=$!
   _FM_DOORBELL_TRAP_FIRED=0
-  trap 'FM_DOORBELL_RUNG=1; _FM_DOORBELL_TRAP_FIRED=1; [ -z "${FM_SLEEP_PID:-}" ] || kill "$FM_SLEEP_PID" 2>/dev/null || true' USR1
+  trap 'FM_DOORBELL_RUNG=1; _FM_DOORBELL_TRAP_FIRED=1; [ -z "${FM_SLEEP_PID:-}" ] || kill -KILL "$FM_SLEEP_PID" 2>/dev/null || true' USR1
   cur=
   { IFS= read -r cur < "$STATE/.watch-doorbell"; } 2>/dev/null || cur=
   if [ "$cur" != "${WATCH_DOORBELL_SEEN:-}" ] || [ "$_FM_DOORBELL_TRAP_FIRED" -eq 1 ]; then
     trap '' USR1
     [ "$cur" = "${WATCH_DOORBELL_SEEN:-}" ] || WATCH_DOORBELL_SEEN=$cur
     FM_DOORBELL_RUNG=1
-    kill "$FM_SLEEP_PID" 2>/dev/null || true
+    kill -KILL "$FM_SLEEP_PID" 2>/dev/null || true
     wait "$FM_SLEEP_PID" 2>/dev/null || true
     FM_SLEEP_PID=
     return 0
   fi
-  wait "$FM_SLEEP_PID" 2>/dev/null || true
+  wait "$FM_SLEEP_PID" 2>/dev/null || wait_rc=$?
   trap '' USR1
-  kill "$FM_SLEEP_PID" 2>/dev/null || true
-  wait "$FM_SLEEP_PID" 2>/dev/null || true
+  if [ "$_FM_DOORBELL_TRAP_FIRED" -eq 1 ] && [ "$wait_rc" -ne 0 ] && [ "$wait_rc" -ne 137 ]; then
+    kill -KILL "$FM_SLEEP_PID" 2>/dev/null || true
+    wait "$FM_SLEEP_PID" 2>/dev/null || true
+  fi
   FM_SLEEP_PID=
   cur=
   { IFS= read -r cur < "$STATE/.watch-doorbell"; } 2>/dev/null || cur=
@@ -5048,7 +5057,7 @@ watcher_cleanup() {
   # Quietly: a stop usually lands inside the waited event wait, and bash would
   # report the group it kills here as a "Terminated" job line on stderr.
   if [ -n "${FM_SLEEP_PID:-}" ]; then
-    kill "$FM_SLEEP_PID" 2>/dev/null || true
+    kill -KILL "$FM_SLEEP_PID" 2>/dev/null || true
     wait "$FM_SLEEP_PID" 2>/dev/null || true
     FM_SLEEP_PID=
   fi
