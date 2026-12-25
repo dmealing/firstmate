@@ -828,13 +828,23 @@ echo 'DECISION {"verdict":"routine","summary":"handed over","captain":"","hand_t
 say_status alpha 'done [at=1]: update ready'
 dispatcher once || fail "a pass with hand_to_live failed"
 dispatcher once || fail "a pass with an unread instruction failed"
-[ ! -s "$FM_HOME/page.log" ] || fail "the captain was told before the rings were spent"
-touch -d '10 minutes ago' "$S/dispatch/live.inbox/001.msg" 2>/dev/null || touch -t 202001010000 "$S/dispatch/live.inbox/001.msg"
-dispatcher once || fail "a pass with an overdue instruction failed"
-dispatcher once || fail "a second pass with an overdue instruction failed"
-is "$(grep -c 'Restart the worker mate' "$FM_HOME/page.log")" 1 "an instruction nobody reads is news once"
+[ ! -s "$FM_HOME/page.log" ] || fail "the captain was told of a new instruction"
+age() {  # <minutes> <record>
+  touch -d "$1 minutes ago" "$S/dispatch/live.inbox/$2" 2>/dev/null \
+    || touch -t "$(date -v-"$1"M +%Y%m%d%H%M.%S)" "$S/dispatch/live.inbox/$2"
+}
+age 8 001.msg
+dispatcher once || fail "a pass with an instruction unread for 8 minutes failed"
+[ ! -s "$FM_HOME/page.log" ] || fail "the captain was told before the hour was up"
+cp "$S/dispatch/live.inbox/001.msg" "$S/dispatch/live.inbox/002.msg"
+age 70 001.msg
+age 61 002.msg
+dispatcher once || fail "a pass with overdue instructions failed"
+dispatcher once || fail "a second pass with overdue instructions failed"
+is "$(grep -c . "$FM_HOME/page.log")" 1 "instructions nobody reads are one notice"
+assert_contains "$(cat "$FM_HOME/page.log")" 'picked up 2 instructions' "which covers all of them"
 is "$(queued) $(engine_calls)" '0 1' "and never an event of its own"
-pass "an instruction no session picks up reaches the captain once"
+pass "instructions unread for an hour reach the captain in one notice"
 
 new_home hand-live-refused
 echo text > "$FM_HOME/stub-mode"

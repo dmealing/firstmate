@@ -75,7 +75,7 @@ The session gets no wakes, with one exception: an instruction a decision hands t
 Such an instruction is kept in the session's own steering inbox and rings the session within about a minute, or when its hook next waits at a turn end.
 It rings again while unread, on the steering inbox's own timing, and stops once the session acknowledges it; the same open instruction from a later decision does not ring again.
 The ring comes from the Stop hook that waits beside the dispatcher, so it types nothing into the session, is held in away and quiet mode, and never becomes a wake for the dispatcher.
-An instruction still unread after all its rings, or that no session was there to hear, becomes one item on Quarterdeck (`bin/fm-dispatcher-lib.sh`).
+An instruction still unread after 60 minutes becomes news on Quarterdeck: one item for all instructions waiting then, not repeated for them (`bin/fm-dispatcher-lib.sh`).
 A `--no-decision` note from the parent home still reaches it: once the note is overdue, the parent's watcher rings the session while it is idle (`bin/fm-task-inbox-lib.sh`).
 When the captain types, a prompt hook adds a catch-up of at most 1,500 characters, which is under 500 tokens, listing the decisions made since the last one.
 The session records a promise it makes to the captain with `bin/fm-followup.sh add` or `note` before its turn ends, so that later decisions see it.
