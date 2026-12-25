@@ -1388,6 +1388,10 @@ test_merge_watch_spares_working_worker() {
   cat > "$home/fakebin/gh" <<'SH'
 #!/usr/bin/env bash
 case "${1:-} ${2:-}" in
+  "api user")
+    printf 'example\n'
+    exit 0
+    ;;
   "pr view")
     case " $* " in
       *"--jq"*) printf 'MERGED\n'; exit 0 ;;
