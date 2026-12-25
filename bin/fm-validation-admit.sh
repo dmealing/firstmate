@@ -10,8 +10,10 @@
 # generated instructions say. It is not a run queue: it keeps no order, no
 # waiting list, and no per-project or per-home state. A deferral is advice
 # with a bounded wait, never a stop: the worker starts its run once this
-# returns, whatever the verdict, so a host that stays busy delays a start but
-# never strands it.
+# returns admit or defer, so a host that stays busy delays a start but never
+# strands it. The one stop is the private-names check: before any wait, when a
+# list is configured, bin/fm-private-names.sh checks the commits under HEAD,
+# and a refusal prints `validation-admit: refuse reason=private-names`.
 #
 # Start spacing (with --wait only): the 1-minute load average lags a freshly
 # started run by about a minute, so load alone cannot see a start that just

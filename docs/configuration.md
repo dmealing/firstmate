@@ -1438,11 +1438,11 @@ Routine replies do not display the overall label, even when recording is enabled
 
 ## Validation start spacing (config/validation-admit)
 
-Every no-mistakes ship brief tells its worker to run `bin/fm-validation-admit.sh --wait 480` before the `no-mistakes axi run` that starts a new run, and to go on when it returns.
+Every no-mistakes ship brief tells its worker to run `bin/fm-validation-admit.sh --wait 480` before the `no-mistakes axi run` that starts a new run, and to go on when it returns an admit or defer verdict; its one refusal is the [private-names check](#private-names-list-configprivate-names-list).
 The check first spaces starts, then judges host load and available memory.
 Start spacing: one machine-wide file (`FM_VALIDATION_START_FILE`, default `${XDG_STATE_HOME:-$HOME/.local/state}/firstmate/validation-start`) holds the latest reserved start slot, and a run waits until 90 seconds (`FM_VALIDATION_START_SPACING`) after it, because the 1-minute load average lags a freshly started run by about a minute and cannot see it.
 Start spacing is not a run queue: it keeps no order, no waiting list, and no per-project or per-home state, and a missing, unreadable, malformed, or out-of-range file never blocks a run.
-It then waits, with jitter, while this host's 1-minute load average is over 2.5 times its logical core count or available memory (`MemAvailable` on Linux, available memory from `hw.memsize` and `kern.memorystatus_level` on macOS) is under 8 GB; an unreadable probe is not judged and admits, and it never forbids a start.
+It then waits, with jitter, while this host's 1-minute load average is over 2.5 times its logical core count or available memory (`MemAvailable` on Linux, available memory from `hw.memsize` and `kern.memorystatus_level` on macOS) is under 8 GB; an unreadable probe is not judged and admits, and the headroom judgement never forbids a start.
 
 The optional local, gitignored `config/validation-admit` file overrides either limit for this home and is not inherited by secondmate homes.
 The file may hold optional `key=value` lines (`max-load1=<number>` for an explicit 1-minute load limit, `min-avail-gb=<number>` for minimum available memory in GB); blank lines and `#` comments are ignored, and an unusable value keeps its default.
