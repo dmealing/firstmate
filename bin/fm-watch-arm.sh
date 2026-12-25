@@ -668,7 +668,8 @@ fi
 # to exit (header, --take-over). Returns 3 after printing the reason that cycle
 # delivered before the stop landed, 0 once it stopped without delivering, and
 # 1 when it was not stopped (its handover state was unreadable, or it outlived
-# the stall bound), which leaves it to the plain attach below.
+# the stall bound), which leaves it to the plain attach below. A home removed
+# during the wait ends the arm here, as it does on the attach path.
 take_over_cycle() {  # <watcher-pid> <identity>
   local pid=$1 i owner_signal deadline
   cycle_begin "$pid" attached "$2"
@@ -683,16 +684,15 @@ take_over_cycle() {  # <watcher-pid> <identity>
   # for a slow cycle, up to the stall bound; a pid later reused under a
   # different identity counts as the old watcher having exited.
   deadline=$((SECONDS + STALL_BOUND))
-  while [ "$SECONDS" -lt "$deadline" ] && attached_holder_live "$pid"; do
+  while :; do
     if arm_ground_gone; then
       fail_arm_ground_gone
-      return 1
+      exit 1
     fi
-    sleep 0.1
+    attached_holder_live "$pid" || break
+    [ "$SECONDS" -lt "$deadline" ] || return 1
+    sleep "$ATTACH_POLL"
   done
-  if attached_holder_live "$pid"; then
-    return 1
-  fi
   if cycle_delivered_reason; then
     cycle_log_append unknown unknown taken-over-delivered-wake none
     printf '%s\n' "$DELIVERED_REASON"

@@ -849,7 +849,7 @@ SH
 # and fall back to a plain attach (its existing, unchanged fallback) once
 # that bound passes, rather than waiting on it forever.
 test_next_park_falls_back_once_a_left_watcher_passes_the_stall_bound() {
-  local home armout i
+  local home
   home=$(make_primary_home hook-takeover-stall-bound)
   leave_a_cycle_for_main_and_restart "$home"
   # Written after the left watcher already started, so only the take-over
@@ -870,17 +870,8 @@ SH
   turn_end "$home"
   wait_until_deadline 30 grep -q "	take-over	arm=$LEFT_ARM\$" "$home/state/.supervision-host.log" \
     || fail "stall bound: the park did not start a take-over of $LEFT_ARM: $(cat "$home/state/.supervision-host.log")"
-  armout=
-  i=0
-  while [ "$i" -lt 100 ]; do
-    armout=$(ls -t "$home"/state/.supervision-host-arm.* 2>/dev/null | head -1)
-    [ -z "$armout" ] || break
-    sleep 0.1
-    i=$((i + 1))
-  done
-  [ -n "$armout" ] || fail "fixture: the take-over arm left no output file"
-  wait_until_deadline 8 grep -q "^watcher: attached pid=$LEFT_WATCHER" "$armout" \
-    || fail "stall bound: the take-over did not fall back to a plain attach within the short stall bound: $(cat "$armout" 2>/dev/null)"
+  wait_until_deadline 18 grep -rqs --include='.supervision-host-arm.*' "^watcher: attached pid=$LEFT_WATCHER" "$home/state" \
+    || fail "stall bound: the take-over did not fall back to a plain attach within the short stall bound: $(cat "$home"/state/.supervision-host-arm.* 2>/dev/null)"
   : > "$home/slow-command-release"
   stop_home_processes "$home"
   pass "host+hook: a left watcher that passes the stall bound falls back to a plain attach instead of hanging"
