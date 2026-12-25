@@ -19,8 +19,8 @@ It does not replace `secondmate-provisioning`, which owns project clones inside 
 
 Projects live flat under `projects/`, and `data/projects.md` is the private fleet registry.
 Use the registry format and parser contract owned by the header of `bin/fm-project-mode.sh`.
-When this estate is switched on in Quarterdeck (`listsSource` in `$QUARTERDECK_HOME/config.json` maps the estate to `"work-db"`), `data/projects.md` is a printout of the Plan and must not be edited directly.
-On a switched-on estate, add or update an entry with `work-axi project set <project> --origin <owner/name> --home <estate> --about "<desc> (added <date>)" --delivery "<bracket words>"` (omit `--origin` when there is no remote, and omit or clear `--delivery` when no bracket words apply), and take one off with `work-axi project unlist <project> --home <estate>`; both commands reprint `data/projects.md`.
+When this estate is switched on in Quarterdeck (`listsSource` in `$QUARTERDECK_HOME/config.json`, by default `${XDG_DATA_HOME:-~/.local/share}/firstmate-quarterdeck/config.json`, maps the estate to `"work-db"`), `data/projects.md` is a printout of the Plan and must not be edited directly.
+On a switched-on estate, add or update an entry with `work-axi project set <project> --origin <owner/name> --home <estate> --about "<desc> (added <date>)" --delivery "<bracket words>"` (omit `--origin` when there is no remote; when no bracket words apply, omit `--delivery` for a new entry or pass `--delivery ""` to clear an existing one), and take one off with `work-axi project unlist <project> --home <estate>`; both commands reprint `data/projects.md`.
 Every other estate edits `data/projects.md` directly as before.
 Keep each registry description useful for identifying the project, but keep delivery posture, captain-private state, and detailed project knowledge in their existing designated homes.
 Do not turn the registry into project documentation.
