@@ -513,6 +513,7 @@ case "$1" in
     case "$2" in idea*) [ -e "$home/approved-$2" ] || exit 1 ;; esac
     printf '{"home":{"name":"Main"}}\n'
     ;;
+  list) printf '{"count":0,"items":[]}\n' ;;
   wave) printf '{"ideas":[{"key":"idea-unit","home":"Main"}]}\n' ;;
 esac
 SH

@@ -438,6 +438,203 @@ test_launch_lists_the_plan_checks_and_relaunch_reads_them_again() {
   pass "a launch lists the numbered open checks, a relaunch reads them again, and a home outside the Plan gets none"
 }
 
+test_direct_task_hold_refuses_and_lifted_hold_starts() {
+  local case_dir id out rc=0
+  id=plan-hold-task-b1
+  case_dir=$(make_home plan-hold-task "$id")
+  add_item "$case_dir" "$id"
+  printf '%s\n' '{"known":true,"may_start":true,"reason":"The captain asked for it."}' \
+    > "$case_dir/answer.json"
+  printf '%s\n' '{"item":{"key":"plan-hold-task-b1"},"home":{"name":"Main"},"holds":[{"kind":"parked","reason":"waiting on design sign-off","released_at":null}],"holdsAbove":[]}' \
+    > "$case_dir/item.json"
+  make_work_axi_stub "$case_dir" "$id" "$case_dir/answer.json"
+
+  out=$(run_ship_spawn "$case_dir" "$id") || rc=$?
+  expect_code 75 "$rc" "a directly held task must defer with exit 75"
+  assert_contains "$out" "may not start yet" "the direct hold refusal did not say the task may not start"
+  assert_contains "$out" "task $id" "the direct hold refusal did not name the task"
+  assert_contains "$out" "waiting on design sign-off" "the direct hold refusal lost the hold reason"
+  [ "$(row_state "$case_dir" "$id")" = queued ] \
+    || fail "the directly held item left the queue: $(row_state "$case_dir" "$id")"
+  assert_absent "$(home_of "$case_dir")/state/$id.meta" \
+    "the directly held spawn published a task record"
+  assert_equals refused "$(record_verdict "$case_dir" "$id")" \
+    "the direct hold refusal was not recorded as refused"
+  assert_contains "$(record_reason "$case_dir" "$id")" "waiting on design sign-off" \
+    "the recorded refusal lost the direct hold reason"
+
+  # Lifting the hold lets the task start with no other step.
+  printf '%s\n' '{"item":{"key":"plan-hold-task-b1"},"home":{"name":"Main"},"holds":[{"kind":"parked","reason":"waiting on design sign-off","released_at":"2026-12-25T17:00:00Z"}],"holdsAbove":[]}' \
+    > "$case_dir/item.json"
+  out=$(run_ship_spawn "$case_dir" "$id") || fail "lifted task hold did not start: $out"
+  assert_contains "$out" "spawned $id" "a task with a lifted hold did not start"
+  [ "$(row_state "$case_dir" "$id")" = in_flight ] \
+    || fail "the unheld item did not reach In flight: $(row_state "$case_dir" "$id")"
+  pass "a direct non-capacity Plan hold refuses with task and reason, and lifting it lets the task start"
+}
+
+test_epic_and_initiative_holds_refuse_naming_group_and_reason() {
+  local case_dir id out rc=0
+  id=plan-hold-epic-b1
+  case_dir=$(make_home plan-hold-epic "$id")
+  add_item "$case_dir" "$id"
+  printf '%s\n' '{"known":true,"may_start":true,"reason":"The captain asked for it."}' \
+    > "$case_dir/answer.json"
+  printf '%s\n' '{"item":{"key":"plan-hold-epic-b1"},"home":{"name":"Main"},"holds":[],"holdsAbove":[{"key":"ep-alpha","level":"epic","name":"Alpha rollout","kind":"parked","reason":"paused until beta finishes","until":null}]}' \
+    > "$case_dir/item.json"
+  make_work_axi_stub "$case_dir" "$id" "$case_dir/answer.json"
+
+  out=$(run_ship_spawn "$case_dir" "$id") || rc=$?
+  expect_code 75 "$rc" "an epic hold must defer with exit 75"
+  assert_contains "$out" "epic Alpha rollout (ep-alpha)" "the refusal did not name the held epic"
+  assert_contains "$out" "paused until beta finishes" "the refusal did not carry the epic hold reason"
+  [ "$(row_state "$case_dir" "$id")" = queued ] \
+    || fail "the epic-held item left the queue: $(row_state "$case_dir" "$id")"
+
+  # Now hold the initiative instead.
+  id=plan-hold-init-b1
+  case_dir=$(make_home plan-hold-init "$id")
+  add_item "$case_dir" "$id"
+  printf '%s\n' '{"known":true,"may_start":true,"reason":"The captain asked for it."}' \
+    > "$case_dir/answer.json"
+  printf '%s\n' '{"item":{"key":"plan-hold-init-b1"},"home":{"name":"Main"},"holds":[],"holdsAbove":[{"key":"init-v2","level":"initiative","name":"Release 2.0","kind":"external","reason":"waiting on partner review","until":null}]}' \
+    > "$case_dir/item.json"
+  make_work_axi_stub "$case_dir" "$id" "$case_dir/answer.json"
+
+  rc=0
+  out=$(run_ship_spawn "$case_dir" "$id") || rc=$?
+  expect_code 75 "$rc" "an initiative hold must defer with exit 75"
+  assert_contains "$out" "initiative Release 2.0 (init-v2)" "the refusal did not name the held initiative"
+  assert_contains "$out" "waiting on partner review" "the refusal did not carry the initiative hold reason"
+  [ "$(row_state "$case_dir" "$id")" = queued ] \
+    || fail "the initiative-held item left the queue: $(row_state "$case_dir" "$id")"
+  pass "an epic or initiative hold refuses the start and names the held group and its reason"
+}
+
+test_capacity_hold_allows_start_and_capacity_plus_parked_refuses() {
+  local case_dir id out rc=0
+  id=plan-hold-cap-b1
+  case_dir=$(make_home plan-hold-cap "$id")
+  add_item "$case_dir" "$id"
+  printf '%s\n' '{"known":true,"may_start":true,"reason":"The captain asked for it."}' \
+    > "$case_dir/answer.json"
+  printf '%s\n' '{"item":{"key":"plan-hold-cap-b1"},"home":{"name":"Main"},"holds":[{"kind":"capacity","reason":"at lane limit","released_at":null}],"holdsAbove":[{"key":"init-cap","level":"initiative","name":"Busy Init","kind":"capacity","reason":"slots full","until":null}]}' \
+    > "$case_dir/item.json"
+  make_work_axi_stub "$case_dir" "$id" "$case_dir/answer.json"
+
+  out=$(run_ship_spawn "$case_dir" "$id") || fail "a capacity-only hold blocked start: $out"
+  assert_contains "$out" "spawned $id" "a capacity-only hold did not start as before"
+  [ "$(row_state "$case_dir" "$id")" = in_flight ] \
+    || fail "the capacity-held item did not reach In flight: $(row_state "$case_dir" "$id")"
+
+  # Capacity paired with a parked hold (on task or ancestor) still refuses.
+  id=plan-hold-cap-parked-b1
+  case_dir=$(make_home plan-hold-cap-parked "$id")
+  add_item "$case_dir" "$id"
+  printf '%s\n' '{"known":true,"may_start":true,"reason":"The captain asked for it."}' \
+    > "$case_dir/answer.json"
+  printf '%s\n' '{"item":{"key":"plan-hold-cap-parked-b1"},"home":{"name":"Main"},"holds":[{"kind":"capacity","reason":"at lane limit","released_at":null}],"holdsAbove":[{"key":"ep-stop","level":"epic","name":"Stopped Epic","kind":"parked","reason":"paused by captain","until":null}]}' \
+    > "$case_dir/item.json"
+  make_work_axi_stub "$case_dir" "$id" "$case_dir/answer.json"
+
+  rc=0
+  out=$(run_ship_spawn "$case_dir" "$id") || rc=$?
+  expect_code 75 "$rc" "capacity plus parked must refuse"
+  assert_contains "$out" "epic Stopped Epic (ep-stop)" "capacity+parked did not name the parked group"
+  assert_contains "$out" "paused by captain" "capacity+parked lost the parked hold reason"
+  pass "a capacity-only hold allows start, while capacity paired with a parked hold refuses"
+}
+
+test_unreadable_plan_warns_and_allows_start() {
+  local case_dir id out
+  id=plan-unreadable-show-b1
+  case_dir=$(make_home plan-unreadable-show "$id")
+  add_item "$case_dir" "$id"
+  printf '%s\n' '{"known":true,"may_start":true,"reason":"The captain asked for it."}' \
+    > "$case_dir/answer.json"
+  # Malformed holds array in show output: must warn on stderr and allow start.
+  printf '%s\n' '{"home":{"name":"Main"},"holds":"not-an-array"}' \
+    > "$case_dir/item.json"
+  make_work_axi_stub "$case_dir" "$id" "$case_dir/answer.json"
+
+  out=$(run_ship_spawn "$case_dir" "$id") || fail "malformed show blocked start: $out"
+  assert_contains "$out" "could not read the Plan" "malformed show did not warn on stderr: $out"
+  assert_contains "$out" "spawned $id" "malformed show did not allow start"
+  assert_equals skipped "$(record_verdict "$case_dir" "$id")" "malformed show did not record a skip"
+
+  # Failing show (non-zero exit) when may-start said true must warn and allow.
+  id=plan-failed-show-b1
+  case_dir=$(make_home plan-failed-show "$id")
+  add_item "$case_dir" "$id"
+  printf '%s\n' '{"known":true,"may_start":true,"reason":"The captain asked for it."}' \
+    > "$case_dir/answer.json"
+  rm -f "$case_dir/item.json" "$case_dir/wave.json"
+  make_work_axi_stub "$case_dir" "$id" "$case_dir/answer.json"
+
+  out=$(run_ship_spawn "$case_dir" "$id") || fail "failed show blocked start: $out"
+  assert_contains "$out" "could not read the Plan" "failed show did not warn on stderr: $out"
+  assert_contains "$out" "spawned $id" "failed show did not allow start"
+  assert_equals skipped "$(record_verdict "$case_dir" "$id")" "failed show did not record a skip"
+  pass "an unreadable Plan show answer warns on stderr, records a skip, and allows start"
+}
+
+# End-to-end check against the real installed work-axi on a temporary database.
+test_real_work_axi_holds_and_release() {
+  local real_work_axi case_dir id db out rc
+  real_work_axi=$(command -v work-axi 2>/dev/null || true)
+  if [ -z "$real_work_axi" ]; then
+    pass "skip: real work-axi end-to-end hold test needs work-axi"
+    return 0
+  fi
+  id=real-plan-hold-b1
+  case_dir=$(make_home real-plan-hold "$id")
+  add_item "$case_dir" "$id"
+  db="$case_dir/work-store.sqlite"
+  rm -f "$db"
+  # Wrap work-axi only to no-op background import so the test stays deterministic.
+  cat > "$case_dir/fakebin/work-axi" <<SH
+#!/usr/bin/env bash
+[ "\${1:-}" != import ] || exit 0
+exec "$real_work_axi" "\$@"
+SH
+  chmod +x "$case_dir/fakebin/work-axi"
+
+  WORK_DB_PATH="$db" "$real_work_axi" home add Main --role first_mate --records-path "$(home_of "$case_dir")" >/dev/null
+  WORK_DB_PATH="$db" "$real_work_axi" add initiative init-real --name "Real Init" --home Main --by captain --asked "captain asked for init" >/dev/null
+  WORK_DB_PATH="$db" "$real_work_axi" add epic epic-real --parent init-real --name "Real Epic" --home Main --by captain --asked "captain asked for epic" >/dev/null
+  WORK_DB_PATH="$db" "$real_work_axi" add task "$id" --parent epic-real --name "Real Task" --home Main --by captain --asked "captain asked for task" >/dev/null
+
+  # 1. Direct task hold refuses.
+  WORK_DB_PATH="$db" "$real_work_axi" hold "$id" parked --reason "task paused directly" >/dev/null
+  rc=0; out=$(run_ship_spawn "$case_dir" "$id") || rc=$?
+  expect_code 75 "$rc" "real work-axi direct hold must refuse"
+  assert_contains "$out" "task $id" "real direct hold did not name task: $out"
+  assert_contains "$out" "task paused directly" "real direct hold lost reason: $out"
+  WORK_DB_PATH="$db" "$real_work_axi" release "$id" >/dev/null
+
+  # 2. Epic hold refuses.
+  WORK_DB_PATH="$db" "$real_work_axi" hold epic-real parked --reason "epic paused in Plan" >/dev/null
+  rc=0; out=$(run_ship_spawn "$case_dir" "$id") || rc=$?
+  expect_code 75 "$rc" "real work-axi epic hold must refuse"
+  assert_contains "$out" "epic Real Epic (epic-real)" "real epic hold did not name epic: $out"
+  assert_contains "$out" "epic paused in Plan" "real epic hold lost reason: $out"
+  WORK_DB_PATH="$db" "$real_work_axi" release epic-real >/dev/null
+
+  # 3. Initiative hold refuses.
+  WORK_DB_PATH="$db" "$real_work_axi" hold init-real external --reason "waiting on external launch" >/dev/null
+  rc=0; out=$(run_ship_spawn "$case_dir" "$id") || rc=$?
+  expect_code 75 "$rc" "real work-axi initiative hold must refuse"
+  assert_contains "$out" "initiative Real Init (init-real)" "real initiative hold did not name initiative: $out"
+  assert_contains "$out" "waiting on external launch" "real initiative hold lost reason: $out"
+
+  # 4. Lifting the initiative hold lets the task start with no other step.
+  WORK_DB_PATH="$db" "$real_work_axi" release init-real >/dev/null
+  WORK_DB_PATH="$db" "$real_work_axi" hold init-real capacity --reason "waiting for free lane" >/dev/null
+  out=$(run_ship_spawn "$case_dir" "$id") || fail "lifted hold with capacity-only hold failed to start: $out"
+  assert_contains "$out" "spawned $id" "task did not start after lifting group hold"
+  pass "real work-axi refuses task, epic, and initiative holds and allows start once lifted (even with capacity hold)"
+}
+
 main() {
   test_plan_allows_a_started_item
   test_plan_refusal_keeps_the_item_queued_and_recorded
@@ -450,6 +647,11 @@ main() {
   test_failed_check_skips_and_starts
   test_refused_relaunch_is_never_blocked
   test_launch_lists_the_plan_checks_and_relaunch_reads_them_again
+  test_direct_task_hold_refuses_and_lifted_hold_starts
+  test_epic_and_initiative_holds_refuse_naming_group_and_reason
+  test_capacity_hold_allows_start_and_capacity_plus_parked_refuses
+  test_unreadable_plan_warns_and_allows_start
+  test_real_work_axi_holds_and_release
 }
 
 main "$@"

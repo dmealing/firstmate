@@ -1162,6 +1162,141 @@ test_wrapper_refuses_unhold_and_done_on_open_captain_hold() {
   pass "fm-tasks-axi.sh refuses unhold, done, rm, and kind-changing holds on open captain holds while leaving pause holds unaffected"
 }
 
+test_ready_filters_plan_holds_and_handles_capacity_shadowing_and_unreadable() {
+  local dir real_work_axi out err ids
+  if ! command -v work-axi >/dev/null 2>&1 || ! command -v jq >/dev/null 2>&1; then
+    pass "skip: ready Plan hold filtering needs work-axi and jq"
+    return 0
+  fi
+  real_work_axi=$(command -v work-axi)
+  dir=$(make_split ready-plan-holds)
+  mkdir -p "$dir/deck" "$dir/logbin" "$dir/downbin" "$dir/badshowbin"
+  jq -n --arg h "t=$dir/home" '{fleetHomes: [$h]}' > "$dir/deck/config.json"
+
+  # Logging wrapper around real work-axi (no-ops import, logs every other call).
+  cat > "$dir/logbin/work-axi" <<SH
+#!/usr/bin/env bash
+[ "\${1:-}" != import ] || exit 0
+printf '%s\n' "\$*" >> "$dir/work-axi.log"
+exec "$real_work_axi" "\$@"
+SH
+  # Broken list wrapper to simulate an unreadable Plan.
+  cat > "$dir/downbin/work-axi" <<SH
+#!/usr/bin/env bash
+case "\${1:-}" in
+  import) exit 0 ;;
+  list) echo "error: database is locked" >&2; exit 1 ;;
+  *) exec "$real_work_axi" "\$@" ;;
+esac
+SH
+  # Broken show wrapper for one specific held task while others still work.
+  cat > "$dir/badshowbin/work-axi" <<SH
+#!/usr/bin/env bash
+case "\${1:-} \${2:-}" in
+  "import "*) exit 0 ;;
+  "show r-task-held") echo "not json" ; exit 0 ;;
+  *) exec "$real_work_axi" "\$@" ;;
+esac
+SH
+  chmod +x "$dir/logbin/work-axi" "$dir/downbin/work-axi" "$dir/badshowbin/work-axi"
+
+  # shellcheck disable=SC2030,SC2031 # each case's environment ends with it
+  (
+    export WORK_DB_PATH="$dir/work.sqlite" QUARTERDECK_HOME="$dir/deck"
+    export PATH="$dir/logbin:$PATH"
+    "$real_work_axi" home add t --role first_mate --records-path "$dir/home" >/dev/null
+    "$real_work_axi" add initiative init-open --name "Open Init" --home t --asked "test fixture" >/dev/null
+    "$real_work_axi" add initiative init-held --name "Held Init" --home t --asked "test fixture" >/dev/null
+    "$real_work_axi" add epic ep-open --parent init-open --name "Open Epic" --home t --asked "test fixture" >/dev/null
+    "$real_work_axi" add epic ep-held --parent init-open --name "Held Epic" --home t --asked "test fixture" >/dev/null
+    "$real_work_axi" add epic ep-under-held-init --parent init-held --name "Child Epic" --home t --asked "test fixture" >/dev/null
+
+    for id in r-plain r-task-held r-cap-only r-cap-parked r-person-only r-dep-only; do
+      wrapper_from_code "$dir" add "$id" "task $id" --epic ep-open --asked "test fixture" >/dev/null || fail "add $id failed"
+    done
+    for id in r-epic-held r-person-and-hold; do
+      wrapper_from_code "$dir" add "$id" "task $id" --epic ep-held --asked "test fixture" >/dev/null || fail "add $id failed"
+    done
+    for id in r-init-held r-dep-and-hold; do
+      wrapper_from_code "$dir" add "$id" "task $id" --epic ep-under-held-init --asked "test fixture" >/dev/null || fail "add $id failed"
+    done
+    wrapper_from_code "$dir" add r-backlog-held "held in backlog" --epic ep-open --asked "test fixture" >/dev/null || fail "add r-backlog-held failed"
+    wrapper_from_code "$dir" hold r-backlog-held --reason "paused in backlog" >/dev/null || fail "hold r-backlog-held failed"
+
+    # Put Plan holds, asks, and dependencies in place.
+    "$real_work_axi" hold r-task-held parked --reason "task paused" >/dev/null
+    "$real_work_axi" hold ep-held parked --reason "epic paused" >/dev/null
+    "$real_work_axi" hold init-held external --reason "initiative waiting" >/dev/null
+    "$real_work_axi" hold r-cap-only capacity --reason "slots full" >/dev/null
+    "$real_work_axi" hold r-cap-parked capacity --reason "slots full" >/dev/null
+    "$real_work_axi" hold r-cap-parked parked --reason "also parked" >/dev/null
+    "$real_work_axi" ask r-person-only --key q-open --question "Need input?" --by firstmate >/dev/null
+    "$real_work_axi" ask r-person-and-hold --key q-held --question "Need input too?" --by firstmate >/dev/null
+    "$real_work_axi" needs r-dep-only r-plain >/dev/null
+    "$real_work_axi" needs r-dep-and-hold r-plain >/dev/null
+
+    : > "$dir/work-axi.log"
+    out=$(wrapper_from_code "$dir" ready 2>"$dir/ready.err") || fail "ready failed"
+    err=$(cat "$dir/ready.err")
+    assert_equals "" "$err" "a healthy Plan ready call printed unexpected stderr: $err"
+    ids=$(printf '%s\n' "$out" | awk '/^ready\[/ { r = 1; next } r && /^[[:space:]]/ { sub(/^[[:space:]]+/, ""); sub(/,.*/, ""); print; next } { r = 0 }' | tr '\n' ' ')
+    assert_equals "r-plain r-cap-only r-person-only r-dep-only " "$ids" \
+      "ready kept wrong rows under Plan holds: $ids"
+    assert_contains "$out" "count: 4" "ready count did not update after Plan hold filtering: $out"
+    assert_contains "$out" "ready[4]{" "ready header count did not update after Plan hold filtering: $out"
+    # Rows with waiting_on=null must not trigger work-axi show.
+    ! grep -Fq "show r-plain" "$dir/work-axi.log" || fail "ready called show on an unheld row with waiting_on=null"
+
+    # ready --include-held keeps backlog-held rows intact while filtering ready[...].
+    out=$(wrapper_from_code "$dir" ready --include-held 2>"$dir/ready.err") || fail "ready --include-held failed"
+    assert_contains "$out" "count: 4" "ready --include-held lost updated ready count: $out"
+    assert_contains "$out" "held[1]{" "ready --include-held damaged the held group: $out"
+    assert_contains "$out" "r-backlog-held" "ready --include-held dropped the backlog-held row: $out"
+
+    # Strict POSIX awk compatibility for filtering.
+    if command -v gawk >/dev/null 2>&1; then
+      mkdir -p "$dir/posixbin"
+      printf '#!/usr/bin/env bash\nexec gawk --posix "$@"\n' > "$dir/posixbin/awk"
+      chmod +x "$dir/posixbin/awk"
+      out=$(PATH="$dir/posixbin:$PATH" wrapper_from_code "$dir" ready) || fail "ready failed under POSIX awk"
+      assert_contains "$out" "count: 4" "ready count broke under POSIX awk: $out"
+    fi
+
+    # Unreadable Plan list warns on stderr and keeps tasks-axi's full ready list.
+    out=$(PATH="$dir/downbin:$PATH" wrapper_from_code "$dir" ready 2>"$dir/down.err") || fail "ready failed when list failed"
+    assert_contains "$(cat "$dir/down.err")" "could not read the Plan" "unreadable list did not warn on stderr"
+    assert_contains "$out" "count: 10" "unreadable list did not preserve full ready list: $out"
+    assert_contains "$out" "r-init-held" "unreadable list dropped a row instead of keeping today's behavior"
+
+    # Unreadable show for one candidate warns on stderr, keeps that row, and still filters the rest.
+    out=$(PATH="$dir/badshowbin:$PATH" wrapper_from_code "$dir" ready 2>"$dir/badshow.err") || fail "ready failed when one show was unreadable"
+    assert_contains "$(cat "$dir/badshow.err")" "could not read the Plan for r-task-held" "unreadable show did not warn for the affected row"
+    assert_contains "$out" "count: 5" "unreadable show did not keep only the unreadable row: $out"
+    assert_contains "$out" "r-task-held" "unreadable show dropped the unreadable row"
+    assert_not_contains "$out" "r-init-held" "unreadable show stopped filtering other held rows"
+
+    # Lifting the holds restores every task to ready with no other step.
+    "$real_work_axi" release r-task-held >/dev/null
+    "$real_work_axi" release ep-held >/dev/null
+    "$real_work_axi" release init-held >/dev/null
+    "$real_work_axi" release r-cap-parked >/dev/null
+    out=$(wrapper_from_code "$dir" ready 2>"$dir/lifted.err") || fail "ready after lift failed"
+    assert_equals "" "$(cat "$dir/lifted.err")" "ready after lift printed unexpected stderr"
+    assert_contains "$out" "count: 10" "lifting holds did not restore all tasks to ready: $out"
+
+    # When every ready row is stopped by a hold above it, ready prints the empty format.
+    "$real_work_axi" hold init-open parked --reason "pause everything" >/dev/null
+    "$real_work_axi" hold init-held parked --reason "pause rest" >/dev/null
+    out=$(wrapper_from_code "$dir" ready 2>"$dir/empty.err") || fail "ready when all held failed"
+    assert_contains "$out" "count: 0" "all-held ready did not report count: 0: $out"
+    assert_contains "$out" "ready: 0 unblocked queued tasks" "all-held ready did not print empty ready line: $out"
+    assert_not_contains "$out" "r-plain" "all-held ready leaked a held task: $out"
+  ) || exit 1
+  pass "fm-tasks-axi.sh ready leaves out Plan-held tasks (including shadowed holds), keeps capacity-only/unheld waits, restores on lift, and falls back with a warning when the Plan cannot be read"
+}
+
+[ "$HAVE_TASKS_AXI" = 0 ] || test_ready_filters_plan_holds_and_handles_capacity_shadowing_and_unreadable
+
 test_guard_reports_regular_code_root_backlog
 test_guard_reports_foreign_link_and_archive
 test_guard_silent_for_single_home
