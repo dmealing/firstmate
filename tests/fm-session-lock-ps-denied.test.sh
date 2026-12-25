@@ -951,6 +951,116 @@ test_unreadable_verdict_returns_success() {
   pass "live owner with unreadable identity returns a successful verdict"
 }
 
+test_single_call_ps_preserves_spaces_and_platforms() {
+  local dir fakebin real_ps ps_log got calls marker child i
+  dir="$TMP_ROOT/single-call-ps"
+  fakebin=$(fm_fakebin "$dir")
+  real_ps=$(command -v ps) || fail "setup: could not locate ps on PATH"
+  ps_log="$dir/ps-calls"
+
+  # 1. Counting stand-in around real ps: one fm_proc_info reads ppid, comm, and
+  #    args in a single ps invocation, preserving spaces in comm and args
+  #    (including trailing space in args).
+  cat > "$fakebin/ps" <<SH
+#!/usr/bin/env bash
+printf '%s\n' "\$*" >> "$ps_log"
+exec "$real_ps" "\$@"
+SH
+  chmod +x "$fakebin/ps"
+
+  if [ "$(uname -s)" = Linux ] && command -v python3 >/dev/null 2>&1; then
+    marker="$dir/spaces-ready"
+    python3 -c '
+import ctypes, os, sys, time
+libc = ctypes.CDLL("libc.so.6")
+libc.prctl(15, b"my proc name", 0, 0, 0)
+open(sys.argv[1], "w").close()
+time.sleep(40)
+' "$marker" "arg with spaces" "tail " &
+    child=$!
+    i=0
+    while [ ! -f "$marker" ] && [ "$i" -lt 40 ]; do sleep 0.1; i=$((i + 1)); done
+    [ -f "$marker" ] || { kill "$child" 2>/dev/null; wait "$child" 2>/dev/null || :; fail "spaces child did not start"; }
+    : > "$ps_log"
+    got=$(PATH="$fakebin:$PATH" bash -c '
+      . "$1"
+      fm_proc_info "$2" || exit 1
+      printf "%s\t%s\t%s\n" "$FM_PROC_PPID" "$FM_PROC_COMM" "$FM_PROC_ARGS"
+    ' _ "$LIB" "$child") || { kill "$child" 2>/dev/null; wait "$child" 2>/dev/null || :; fail "fm_proc_info failed for spaces child"; }
+    kill "$child" 2>/dev/null
+    wait "$child" 2>/dev/null || :
+    calls=$(wc -l < "$ps_log" | tr -d '[:space:]')
+    [ "$calls" = 1 ] || fail "fm_proc_info made $calls ps calls for a live process with spaces in comm/args, expected 1"
+    [ "${got%%$'\t'*}" = "$$" ] || fail "single-call ps parsed wrong ppid: '$got'"
+    case "$got" in
+      "$$"$'\t'"my proc name"$'\t'*"arg with spaces tail ") ;;
+      *) fail "single-call ps corrupted comm or args spaces: '$got'" ;;
+    esac
+
+    # Non-ASCII multi-column comm falls back safely so args never shifts.
+    marker="$dir/cjk-ready"
+    python3 -c '
+import ctypes, os, sys, time
+libc = ctypes.CDLL("libc.so.6")
+libc.prctl(15, "中文 proc".encode("utf-8"), 0, 0, 0)
+open(sys.argv[1], "w").close()
+time.sleep(40)
+' "$marker" "keep-me" &
+    child=$!
+    i=0
+    while [ ! -f "$marker" ] && [ "$i" -lt 40 ]; do sleep 0.1; i=$((i + 1)); done
+    [ -f "$marker" ] || { kill "$child" 2>/dev/null; wait "$child" 2>/dev/null || :; fail "cjk child did not start"; }
+    got=$(PATH="$fakebin:$PATH" bash -c '
+      . "$1"
+      fm_proc_info "$2" || exit 1
+      printf "%s\t%s\t%s\n" "$FM_PROC_PPID" "$FM_PROC_COMM" "$FM_PROC_ARGS"
+    ' _ "$LIB" "$child") || { kill "$child" 2>/dev/null; wait "$child" 2>/dev/null || :; fail "fm_proc_info failed for cjk child"; }
+    kill "$child" 2>/dev/null
+    wait "$child" 2>/dev/null || :
+    case "$got" in
+      "$$"$'\t'"中文 proc"$'\t'*"keep-me") ;;
+      *) fail "non-ASCII comm fallback corrupted fields: '$got'" ;;
+    esac
+  fi
+
+  # 2. Simulated Darwin ps with wide padded comm column (>16 chars with spaces
+  #    in the executable path and arguments): parsed in a single ps call.
+  local darwin_bin="$TMP_ROOT/single-call-darwin-bin"
+  mkdir -p "$darwin_bin"
+  printf '#!/usr/bin/env bash\nprintf "Darwin\\n"\n' > "$darwin_bin/uname"
+  cat > "$darwin_bin/ps" <<SH
+#!/usr/bin/env bash
+printf '%s\n' "\$*" >> "$ps_log"
+comm_hdr=
+prev=
+for a in "\$@"; do
+  if [ "\$prev" = -o ]; then
+    case "\$a" in comm=*) comm_hdr=\${a#comm=} ;; esac
+  fi
+  prev=\$a
+done
+[ -n "\$comm_hdr" ] || exit 1
+w=\${#comm_hdr}
+printf '%7s %-*s %s\n' FM_PPID "\$w" "\$comm_hdr" FM_ARGS
+printf '%7s %-*.*s %s\n' 4242 "\$w" "\$w" \
+  '/Users/John Doe/.local/share/claude/versions/2.1.220' \
+  '/Users/John Doe/.local/share/claude/versions/2.1.220 --resume tail '
+SH
+  chmod +x "$darwin_bin/uname" "$darwin_bin/ps"
+  : > "$ps_log"
+  got=$(PATH="$darwin_bin:$PATH" bash -c '
+    . "$1"
+    fm_proc_info 700 || exit 1
+    fm_harness_process_matches "$FM_PROC_COMM" "$FM_PROC_ARGS" "$FM_PROC_ARGV0" || exit 2
+    printf "%s\t%s\t%s\t%s\n" "$FM_PROC_PPID" "$FM_PROC_COMM" "$FM_PROC_ARGS" "$FM_HARNESS_IS_CLAUDE"
+  ' _ "$LIB") || fail "Darwin wide-comm single-call ps failed (rc=$?)"
+  calls=$(wc -l < "$ps_log" | tr -d '[:space:]')
+  [ "$calls" = 1 ] || fail "Darwin wide-comm fm_proc_info made $calls ps calls, expected 1"
+  [ "$got" = "$(printf '4242\t/Users/John Doe/.local/share/claude/versions/2.1.220\t/Users/John Doe/.local/share/claude/versions/2.1.220 --resume tail \t1')" ] \
+    || fail "Darwin wide-comm single-call ps parsed wrong fields: '$got'"
+  pass "single-call ps preserves spaces in comm and args across Linux and Darwin"
+}
+
 test_unreadable_verdict_returns_success
 test_partial_identity_reads_refuse
 test_nonpid_records_allow_acquisition
@@ -976,5 +1086,6 @@ test_procinfo_helper_fails_closed
 test_helper_identity_matches_ps_route
 test_control_bytes_match_ps_route
 test_procinfo_helper_survives_empty_argv_element
+test_single_call_ps_preserves_spaces_and_platforms
 
 echo "ALL PASS"
