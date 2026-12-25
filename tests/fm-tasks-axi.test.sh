@@ -529,19 +529,19 @@ test_add_names_its_plan_parent() {
     wrapper_from_code "$dir" add t0 "bad epic" --epic nope >/dev/null 2>&1 || rc=$?
     assert_equals 2 "$rc" "an unknown epic must refuse"
 
-    wrapper_from_code "$dir" add t1 "fix a crash" --epic ep >/dev/null || fail "--epic add failed"
+    wrapper_from_code "$dir" add t1 "fix a crash" --epic ep --asked "test fixture" >/dev/null || fail "--epic add failed"
     assert_equals ep "$(parent_of t1)" "--epic did not set the parent"
     assert_equals feature "$(work-axi show t1 --json | jq -r .item.work_type)" "a title must not set the work type"
     long='Require every new backlog task to name an existing epic or propose one under an "initiative"'
-    wrapper_from_code "$dir" add t7 "$long" --epic ep >/dev/null || fail "long title add failed"
+    wrapper_from_code "$dir" add t7 "$long" --epic ep --asked "test fixture" >/dev/null || fail "long title add failed"
     assert_equals "$long" "$(work-axi show t7 --json | jq -r .item.name)" "a long title reached the Plan shortened"
-    wrapper_from_code "$dir" add t2 "follow up" --epic=t1 --json --repo alpha >/dev/null || fail "task --epic failed"
+    wrapper_from_code "$dir" add t2 "follow up" --epic=t1 --json --repo alpha --piece-of t1 >/dev/null || fail "task --epic failed"
     project_of() { work-axi show "$1" --json | jq -r '.project.name // "none"'; }
     assert_equals alpha "$(project_of t2)" "the row's repository did not become its project"
     assert_equals none "$(project_of t1)" "a row with no repository was given a project"
-    wrapper_from_code "$dir" add t12 "text output" --epic ep --repo alpha >/dev/null || fail "--repo add failed"
+    wrapper_from_code "$dir" add t12 "text output" --epic ep --repo alpha --asked "test fixture" >/dev/null || fail "--repo add failed"
     assert_equals alpha "$(project_of t12)" "the repository was lost from the plain output"
-    out=$(wrapper_from_code "$dir" add t13 "stranger" --epic ep --repo not-in-plan 2>&1) \
+    out=$(wrapper_from_code "$dir" add t13 "stranger" --epic ep --repo not-in-plan --asked "test fixture" 2>&1) \
       || fail "a repository the Plan does not know failed the add: $out"
     assert_equals none "$(project_of t13)" "an unknown repository became a project"
     assert_equals ep "$(parent_of t13)" "an unknown repository lost the task's place"
@@ -552,20 +552,27 @@ test_add_names_its_plan_parent() {
     wrapper_from_code "$dir" add t4 "odd one" --unsorted "no area fits" --asked "test fixture" >/dev/null || fail "--unsorted failed"
     assert_equals unsorted-t "$(parent_of t4)" "--unsorted did not file under Unsorted"
     assert_contains "$(work-axi show t4 --json)" "Unsorted: no area fits" "--unsorted lost its reason"
-    # An approved initiative takes a new epic without --asked, and never marks
-    # the task as asked for.
-    wrapper_from_code "$dir" add t8 "approved area" --new-epic "Approved Area" --initiative ini >/dev/null \
-      || fail "--new-epic under an approved initiative failed"
-    assert_equals approved-area "$(parent_of t8)" "--new-epic did not create the parent"
-    assert_equals parent "$(work-axi show t8 --json | jq -r .item.approval_basis)" \
-      "a task filed without --asked was marked as asked for"
+    # Without a reason, --new-epic under an approved initiative keeps the row,
+    # never marks the task as approved, and reports when the Plan holds it back.
+    out=$(wrapper_from_code "$dir" add t8 "approved area" --new-epic "Approved Area" --initiative ini 2>&1) \
+      || fail "--new-epic under an approved initiative failed: $out"
+    grep -q 't8' "$dir/home/data/backlog.md" || fail "a held-back --new-epic add lost its row"
+    if work-axi show t8 >/dev/null 2>&1; then
+      assert_equals approved-area "$(parent_of t8)" "--new-epic did not create the parent"
+      assert_equals parent "$(work-axi show t8 --json | jq -r .item.approval_basis)" \
+        "a task filed without --asked was marked as asked for"
+    else
+      assert_contains "$out" "holds t8 back" "a held-back --new-epic add did not report being held back: $out"
+      assert_equals false "$(work-axi may-start t8 --json | jq -r .may_start)" \
+        "a task filed with no reason was recorded as approved"
+    fi
     # What the Plan would not take refuses before the backlog row.
     work-axi add initiative waiting --name Waiting --home t --benefit b --source s --size small --about-tasks 2 >/dev/null
     work-axi add initiative old --name Old --home t --asked "test fixture" >/dev/null
     work-axi add initiative shut --name Shut --home t --asked "test fixture" >/dev/null
     for key in bugfix shut-epic gone-epic; do
       work-axi add epic "$key" --parent ini --name "$key" --home t >/dev/null
-      work-axi add task "in-$key" --parent "$key" --name "in $key" --home t >/dev/null
+      work-axi add task "in-$key" --parent "$key" --name "in $key" --home t --asked "test fixture" >/dev/null
     done
     before=$(cat "$dir/home/data/backlog.md")
     rc=0
@@ -574,7 +581,7 @@ test_add_names_its_plan_parent() {
     assert_contains "$out" "--asked" "the --unsorted refusal must name --asked"
     for refused in 'add --kind ship t10 late-id --unsorted why' 'add t11 question --kind captain --unsorted why' \
       'add title --mint --unsorted why' 'add t12 waiting --new-epic Fresh --initiative waiting' \
-      'add t13 urgent --epic ep --urgent why' 'add t14 sized --epic ep --size huge'; do
+      'add t14 sized --epic ep --size huge'; do
       rc=0
       # shellcheck disable=SC2086 # Split the case into words.
       wrapper_from_code "$dir" $refused >/dev/null 2>&1 || rc=$?
@@ -617,12 +624,13 @@ SH
 
     wrapper_from_code "$dir" add q1 "which one?" --kind captain >/dev/null \
       || fail "a captain question must need no place"
-    wrapper_from_code "$dir" add q2 "and here?" --kind=captain --epic ep >/dev/null || fail "placed question failed"
+    wrapper_from_code "$dir" add q2 "and here?" --kind=captain --epic ep --asked "test fixture" >/dev/null \
+      || fail "placed question failed"
     assert_equals ep "$(parent_of q2)" "a captain question did not take the place given"
 
     # A key the Plan holds as something else, or for another home, stays put.
     work-axi home add other --role first_mate >/dev/null
-    work-axi add task theirs --parent ep --name "other home" --home other >/dev/null
+    work-axi add task theirs --parent ep --name "other home" --home other --asked "test fixture" >/dev/null
     for key in new-area theirs; do
       for place in "--unsorted why" "--epic ep" "--new-epic Fresh --initiative ini"; do
         wrapper_from_code "$dir" rm "$key" >/dev/null 2>&1 || true
@@ -640,7 +648,7 @@ SH
     ! work-axi show theirs-epic >/dev/null 2>&1 || fail "a failed record left an empty epic"
 
     # The backlog copy can put a task in the Plan before the wrapper does.
-    work-axi add task h1 --parent ep --name "copied first" --home t >/dev/null
+    work-axi add task h1 --parent ep --name "copied first" --home t --asked "test fixture" >/dev/null
     wrapper_from_code "$dir" add h1 "held one" --new-epic "Later" --initiative ini >/dev/null \
       || fail "--new-epic add of a held task failed"
     assert_equals Later "$(work-axi show h1 --json | jq -r .parent.name)" "a held task did not move to the new epic"
@@ -664,12 +672,181 @@ SH
   ) || exit 1
 
   # A home the Plan does not copy behaves as before, flags and all.
-  WORK_DB_PATH="$dir/absent.sqlite" wrapper_from_code "$dir" add t5 "plain" --epic ep >/dev/null \
+  WORK_DB_PATH="$dir/absent.sqlite" wrapper_from_code "$dir" add t5 "plain" --epic ep --asked "words" >/dev/null \
     || fail "add without a Plan store must still work"
   pass "add names its Plan parent"
 }
 
+# Passing each reason records it on the task in the Plan, and an add with no
+# reason keeps the backlog row while reporting in plain words that the Plan
+# holds the task back (based on what work-axi reports, never on words in the
+# title).
+test_add_passes_reasons_and_reports_held_back() {
+  local dir out err rc before
+  if ! command -v work-axi >/dev/null 2>&1 || ! command -v jq >/dev/null 2>&1; then
+    pass "skip: add reason rule needs work-axi and jq"
+    return 0
+  fi
+  dir=$(make_split plan-reasons)
+  mkdir -p "$dir/deck"
+  jq -n --arg h "t=$dir/home" '{fleetHomes: [$h]}' > "$dir/deck/config.json"
+  # shellcheck disable=SC2030,SC2031 # each case's environment ends with it
+  (
+    export WORK_DB_PATH="$dir/work.sqlite" QUARTERDECK_HOME="$dir/deck"
+    mkdir -p "$dir/plainbin"
+    # shellcheck disable=SC2016 # the stub expands $1 and $@ when it runs, not here
+    printf '#!/usr/bin/env bash\n[ "$1" != import ] || exit 0\nexec %q "$@"\n' \
+      "$(command -v work-axi)" > "$dir/plainbin/work-axi"
+    chmod +x "$dir/plainbin/work-axi"
+    PATH="$dir/plainbin:$PATH"
+    work-axi home add t --role first_mate >/dev/null
+    work-axi add initiative ini --name Ini --home t --asked "test fixture" >/dev/null
+    work-axi add epic ep --parent ini --name Ep --home t >/dev/null
+
+    # 1. --asked records approval_basis=asked and the given words.
+    err=$(wrapper_from_code "$dir" add r-asked "asked task" --epic ep --asked "please build this" 2>&1 >/dev/null) \
+      || fail "--asked add failed: $err"
+    assert_equals "" "$err" "--asked drew unexpected stderr: $err"
+    assert_equals asked "$(work-axi show r-asked --json | jq -r .item.approval_basis)" "--asked did not record basis"
+    assert_equals "please build this" "$(work-axi show r-asked --json | jq -r .item.approval_evidence)" "--asked did not record evidence"
+    assert_equals true "$(work-axi may-start r-asked --json | jq -r .may_start)" "--asked task cannot start"
+
+    # 2. --piece-of records approval_basis=piece against the approved task.
+    err=$(wrapper_from_code "$dir" add r-piece "piece task" --epic ep --piece-of r-asked 2>&1 >/dev/null) \
+      || fail "--piece-of add failed: $err"
+    assert_equals "" "$err" "--piece-of drew unexpected stderr: $err"
+    assert_equals piece "$(work-axi show r-piece --json | jq -r .item.approval_basis)" "--piece-of did not record basis"
+    assert_equals r-asked "$(work-axi show r-piece --json | jq -r .item.approval_evidence)" "--piece-of did not record evidence"
+    assert_equals true "$(work-axi may-start r-piece --json | jq -r .may_start)" "--piece-of task cannot start"
+
+    # 3. --type bug with --bug, --bug alone (defaults to bug), and scout + --type bug --bug.
+    err=$(wrapper_from_code "$dir" add r-bug "crash on empty input" --epic ep --type bug --bug "panics on empty list" 2>&1 >/dev/null) \
+      || fail "--type bug --bug add failed: $err"
+    assert_equals "" "$err" "--type bug --bug drew unexpected stderr: $err"
+    assert_equals bug "$(work-axi show r-bug --json | jq -r .item.work_type)" "--type bug was not recorded"
+    assert_equals bug "$(work-axi show r-bug --json | jq -r .item.approval_basis)" "--bug did not record basis"
+    assert_equals "panics on empty list" "$(work-axi show r-bug --json | jq -r .item.approval_evidence)" "--bug did not record evidence"
+    assert_equals true "$(work-axi may-start r-bug --json | jq -r .may_start)" "--bug task cannot start"
+
+    err=$(wrapper_from_code "$dir" add r-bug-def "timeout crash" --epic ep --bug="hangs on retry" 2>&1 >/dev/null) \
+      || fail "--bug without --type failed: $err"
+    assert_equals "" "$err" "--bug alone drew unexpected stderr: $err"
+    assert_equals bug "$(work-axi show r-bug-def --json | jq -r .item.work_type)" "--bug did not default work_type to bug"
+    assert_equals bug "$(work-axi show r-bug-def --json | jq -r .item.approval_basis)" "--bug alone did not record basis"
+
+    err=$(wrapper_from_code "$dir" add r-bug-scout "repro crash" --kind scout --epic ep --type bug --bug "intermittent panic" 2>&1 >/dev/null) \
+      || fail "scout --type bug --bug failed: $err"
+    assert_equals "" "$err" "scout --type bug --bug drew unexpected stderr: $err"
+    assert_equals bug "$(work-axi show r-bug-scout --json | jq -r .item.work_type)" "explicit --type bug did not override scout default"
+    assert_equals bug "$(work-axi show r-bug-scout --json | jq -r .item.approval_basis)" "scout --bug did not record basis"
+
+    # 4. --urgent with --type bug, --type operation, and default bug type.
+    err=$(wrapper_from_code "$dir" add r-urg-bug "login outage" --epic ep --type bug --urgent "all sign-ins fail" 2>&1 >/dev/null) \
+      || fail "--type bug --urgent add failed: $err"
+    assert_equals "" "$err" "--type bug --urgent drew unexpected stderr: $err"
+    assert_equals bug "$(work-axi show r-urg-bug --json | jq -r .item.work_type)" "--type bug --urgent lost work_type"
+    assert_equals urgent "$(work-axi show r-urg-bug --json | jq -r .item.approval_basis)" "--urgent did not record basis"
+    assert_equals "all sign-ins fail" "$(work-axi show r-urg-bug --json | jq -r .item.approval_evidence)" "--urgent did not record evidence"
+    assert_equals true "$(work-axi may-start r-urg-bug --json | jq -r .may_start)" "--urgent task cannot start"
+
+    err=$(wrapper_from_code "$dir" add r-urg-op "disk full" --epic ep --type operation --urgent "root volume at 99%" 2>&1 >/dev/null) \
+      || fail "--type operation --urgent add failed: $err"
+    assert_equals "" "$err" "--type operation --urgent drew unexpected stderr: $err"
+    assert_equals operation "$(work-axi show r-urg-op --json | jq -r .item.work_type)" "--type operation was not recorded"
+    assert_equals urgent "$(work-axi show r-urg-op --json | jq -r .item.approval_basis)" "--type operation --urgent did not record basis"
+
+    err=$(wrapper_from_code "$dir" add r-urg-def "alerting down" --epic ep --urgent "pager silent" 2>&1 >/dev/null) \
+      || fail "--urgent default type add failed: $err"
+    assert_equals "" "$err" "--urgent default drew unexpected stderr: $err"
+    assert_equals bug "$(work-axi show r-urg-def --json | jq -r .item.work_type)" "--urgent did not default work_type to bug"
+    assert_equals urgent "$(work-axi show r-urg-def --json | jq -r .item.approval_basis)" "--urgent default did not record basis"
+
+    # 5. --unsorted works with --piece-of, --type bug --bug, and --urgent.
+    wrapper_from_code "$dir" add u-piece "unsorted piece" --unsorted "area unclear" --piece-of r-asked >/dev/null \
+      || fail "--unsorted --piece-of failed"
+    assert_equals piece "$(work-axi show u-piece --json | jq -r .item.approval_basis)" "--unsorted --piece-of did not record basis"
+    wrapper_from_code "$dir" add u-bug "unsorted bug" --unsorted "area unclear" --type bug --bug "broken export" >/dev/null \
+      || fail "--unsorted --bug failed"
+    assert_equals bug "$(work-axi show u-bug --json | jq -r .item.approval_basis)" "--unsorted --bug did not record basis"
+    wrapper_from_code "$dir" add u-urg "unsorted urgent" --unsorted "area unclear" --type operation --urgent "cert expires tonight" >/dev/null \
+      || fail "--unsorted --urgent failed"
+    assert_equals urgent "$(work-axi show u-urg --json | jq -r .item.approval_basis)" "--unsorted --urgent did not record basis"
+
+    # 6. Conflicting or malformed reason flags refuse before touching the backlog.
+    before=$(cat "$dir/home/data/backlog.md")
+    rc=0; wrapper_from_code "$dir" add bad-1 "two" --epic ep --asked "do it" --bug "broken" >/dev/null 2>&1 || rc=$?
+    assert_equals 2 "$rc" "must refuse two reasons"
+    rc=0; wrapper_from_code "$dir" add bad-2 "wrong type" --epic ep --type feature --bug "broken" >/dev/null 2>&1 || rc=$?
+    assert_equals 2 "$rc" "must refuse --type feature --bug"
+    rc=0; wrapper_from_code "$dir" add bad-3 "wrong urg" --epic ep --type feature --urgent "now" >/dev/null 2>&1 || rc=$?
+    assert_equals 2 "$rc" "must refuse --type feature --urgent"
+    rc=0; wrapper_from_code "$dir" add bad-4 "blank" --epic ep --asked "   " >/dev/null 2>&1 || rc=$?
+    assert_equals 2 "$rc" "must refuse blank --asked"
+    rc=0; wrapper_from_code "$dir" add bad-5 "type only unsorted" --unsorted "why" --type design >/dev/null 2>&1 || rc=$?
+    assert_equals 2 "$rc" "must refuse --unsorted with --type alone and no reason"
+    assert_equals "$before" "$(cat "$dir/home/data/backlog.md")" "a refused reason add changed the backlog"
+
+    # 7. No reason under an approved epic keeps the backlog row, prints one
+    # plain line on stderr naming the options that let it in, keeps --json
+    # stdout valid, and never records the task as approved - even when the title
+    # mentions a bug or request.
+    out=$(wrapper_from_code "$dir" add r-held "captain asked to fix a crash" --epic ep 2>"$dir/held.err") \
+      || fail "no-reason add failed: $(cat "$dir/held.err")"
+    grep -q 'r-held' "$dir/home/data/backlog.md" || fail "a no-reason add lost its backlog row"
+    err=$(cat "$dir/held.err")
+    assert_equals 1 "$(printf '%s\n' "$err" | wc -l | tr -d ' ')" "expected one held-back line, got: $err"
+    assert_contains "$err" "holds r-held back" "held-back message did not name the task: $err"
+    assert_contains "$err" "--asked" "held-back message did not name --asked: $err"
+    assert_contains "$err" "--piece-of" "held-back message did not name --piece-of: $err"
+    assert_contains "$err" "--type bug --bug" "held-back message did not name --type bug --bug: $err"
+    assert_contains "$err" "--urgent" "held-back message did not name --urgent: $err"
+    ! work-axi show r-held >/dev/null 2>&1 || fail "a task with no reason was added as an approved Plan item"
+    assert_equals false "$(work-axi may-start r-held --json | jq -r .may_start)" "a task with no reason may start"
+    assert_equals waiting "$(work-axi wave list --json | jq -r '.ideas[] | select(.key == "r-held") | .state')" \
+      "a task with no reason is not waiting in the Next wave card"
+
+    out=$(wrapper_from_code "$dir" add r-held-json "another unapproved idea" --epic ep --json 2>"$dir/held-json.err") \
+      || fail "no-reason --json add failed: $(cat "$dir/held-json.err")"
+    assert_equals r-held-json "$(jq -r '.task.id' <<<"$out")" "the held-back notice corrupted --json stdout: $out"
+    assert_contains "$(cat "$dir/held-json.err")" "holds r-held-json back" "no-reason --json add missed held-back stderr"
+
+    # 8. Held-back reporting follows what work-axi reports, not the caller's flags.
+    mkdir -p "$dir/stub-in" "$dir/stub-held"
+    cat > "$dir/stub-in/work-axi" <<SH
+#!/usr/bin/env bash
+case "\$1 \$2" in
+  "add task") printf '{"item":{"key":"%s"},"created":true,"changed":true}\n' "\$3"; exit 0 ;;
+  "import "*) exit 0 ;;
+  *) exec "$(command -v work-axi)" "\$@" ;;
+esac
+SH
+    cat > "$dir/stub-held/work-axi" <<SH
+#!/usr/bin/env bash
+case "\$1 \$2" in
+  "add task") printf '{"result":"suggested","idea":{"key":"%s","state":"waiting"}}\n' "\$3"; exit 0 ;;
+  "import "*) exit 0 ;;
+  *) exec "$(command -v work-axi)" "\$@" ;;
+esac
+SH
+    chmod +x "$dir/stub-in/work-axi" "$dir/stub-held/work-axi"
+    err=$(PATH="$dir/stub-in:$PATH" wrapper_from_code "$dir" add stub-in "no flag accepted" --epic ep 2>&1 >/dev/null) \
+      || fail "stub-in add failed: $err"
+    assert_equals "" "$err" "reported held back even though work-axi accepted the task: $err"
+    err=$(PATH="$dir/stub-held:$PATH" wrapper_from_code "$dir" add stub-held "flagged but held" --epic ep --asked "words" 2>&1 >/dev/null) \
+      || fail "stub-held add failed: $err"
+    assert_contains "$err" "holds stub-held back" "did not report held back when work-axi returned suggested: $err"
+  ) || exit 1
+
+  # Non-Plan homes strip the new reason and type flags cleanly.
+  WORK_DB_PATH="$dir/absent.sqlite" wrapper_from_code "$dir" add non-plan-1 "plain bug" --epic ep --type bug --bug "broken" >/dev/null \
+    || fail "add with --type/--bug without a Plan store failed"
+  WORK_DB_PATH="$dir/absent.sqlite" wrapper_from_code "$dir" add non-plan-2 "plain piece" --epic ep --piece-of non-plan-1 >/dev/null \
+    || fail "add with --piece-of without a Plan store failed"
+  pass "add passes each Plan reason and reports when the Plan holds a task back"
+}
+
 test_add_names_its_plan_parent
+test_add_passes_reasons_and_reports_held_back
 
 # A backlog change starts one background import of this home, over a fake Plan.
 test_backlog_changes_reach_the_plan_at_once() {

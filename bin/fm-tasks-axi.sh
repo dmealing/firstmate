@@ -29,10 +29,15 @@
 # Every successful backlog change, `add` included, then starts
 # bin/fm-plan-refresh.sh, which copies it to the Plan in the background.
 #
-# `add` also takes the Plan's --asked "<the captain's words>", which it forwards
-# to the Plan write and keeps from tasks-axi, never marking a task as asked for
-# unless the caller said so. work-axi add --help owns when the Plan takes a new
-# task straight in or waits as an idea. Without --asked, --unsorted files an
+# `add` also takes the Plan's reason flags - at most one of --asked "<words, or
+# card or note id>", --piece-of <task, card or note id>, --bug "<what is
+# broken>", or --urgent "<why it cannot wait>" - plus --type <work type>
+# (defaulting to bug with --bug or --urgent), which it forwards to the Plan
+# write and keeps from tasks-axi, never recording a task as approved unless a
+# reason was given. work-axi add --help owns their values and when the Plan
+# takes a new task straight in or holds it back as a waiting idea. When the Plan
+# reports the new task is held back, the backlog row stays and one plain line on
+# stderr says so and names those options. Without a reason, --unsorted files an
 # idea the Plan does not take, and so do --epic and --new-epic under a parent
 # that is closed or that the Plan does not count as approved; each is refused
 # before the backlog row, so a refused add leaves no row to finish. A task the
@@ -201,7 +206,7 @@ case "${1:-}" in
 esac
 
 CAPTAIN=0 EPIC='' NEW_EPIC='' INITIATIVE='' UNSORTED='' PARENT_FLAGS=0 ADD=0
-PLAN_FLAGS=()
+REASON_FLAGS=() WORK_TYPE=''
 case "${1:-}" in
   add|create)
     ADD=1
@@ -226,16 +231,21 @@ case "${1:-}" in
           esac
           [ "$flag" = --initiative ] || PARENT_FLAGS=$((PARENT_FLAGS + 1))
           ;;
-        --asked|--asked=*)
-          if [ "$1" = --asked ]; then
-            [ "$#" -gt 1 ] || fail "--asked needs a value"
+        --asked|--piece-of|--bug|--urgent|--type|--asked=*|--piece-of=*|--bug=*|--urgent=*|--type=*)
+          flag=${1%%=*}
+          if [ "$flag" = "$1" ]; then
+            [ "$#" -gt 1 ] || fail "$flag needs a value"
             value=$2
             shift
           else
             value=${1#*=}
           fi
-          [ -n "$value" ] || fail "--asked needs a value"
-          PLAN_FLAGS=(--asked "$value")
+          case "$value" in *[![:space:]]*) ;; *) fail "$flag needs a value" ;; esac
+          if [ "$flag" = --type ]; then
+            WORK_TYPE=$value
+          else
+            REASON_FLAGS+=("$flag" "$value")
+          fi
           ;;
         --kind=captain) CAPTAIN=1; REST+=("$1") ;;
         --kind) [ "${2:-}" != captain ] || CAPTAIN=1; REST+=("$1") ;;
@@ -516,6 +526,24 @@ if [ "$PARENT_FLAGS" = 0 ]; then
   fail "a new task names its epic: $THREE_CHOICES"
 fi
 
+[ "${#REASON_FLAGS[@]}" -le 2 ] || fail "give one reason only: --asked, --piece-of, --bug or --urgent"
+PLAN_FLAGS=()
+if [ "${#REASON_FLAGS[@]}" -eq 2 ]; then
+  case "${REASON_FLAGS[0]}" in
+    --bug)
+      [ "${WORK_TYPE:=bug}" = bug ] || fail "--bug is only for --type bug"
+      ;;
+    --urgent)
+      case "${WORK_TYPE:=bug}" in
+        bug|operation) ;;
+        *) fail "--urgent is only for --type bug or --type operation" ;;
+      esac
+      ;;
+  esac
+  PLAN_FLAGS+=("${REASON_FLAGS[@]}")
+fi
+[ -z "$WORK_TYPE" ] || PLAN_FLAGS+=(--type "$WORK_TYPE")
+
 # 1 when the Plan item in FM_PLAN_JSON is closed or its approval is not one of
 # <basis>, so the Plan would take a new task under it only as an idea.
 plan_parent_approves() {  # <basis>...
@@ -550,14 +578,14 @@ fi
 # A key the Plan already holds is moved or annotated by the Plan write itself,
 # so the idea rule does not reach it, and a Plan that cannot be read does not
 # block the row.
-if [ "${#PLAN_FLAGS[@]}" -eq 0 ] && [ "$files_idea" = 1 ]; then
+if [ "${#REASON_FLAGS[@]}" -eq 0 ] && [ "$files_idea" = 1 ]; then
   plan_rc=1
   if [ "$MINT" = 0 ]; then
     plan_rc=0
     fm_plan_show "$ID" || plan_rc=$?
   fi
   [ "$plan_rc" != 1 ] ||
-    fail "this files an idea, which the Plan does not take as a new task: place it under an approved, open epic with --epic <key>, or pass --asked \"<the captain's words, or the card or note id that holds them>\""
+    fail "this files an idea, which the Plan does not take as a new task: place it under an approved, open epic with --epic <key>, or pass one of --asked, --piece-of, --type bug --bug, or --urgent"
 fi
 
 out=$(tasks-axi "${ARGS[@]}")
@@ -587,7 +615,12 @@ if [ -z "$id" ]; then
   printf 'fm-tasks-axi: the row is added, but its id could not be read, so the Plan was not written; move it with work-axi move <id> --parent <epic>\n' >&2
   exit 1
 fi
-fm_plan_record "$PLAN_LABEL" "$id" "$title" "$kind" "$repo" "${place[@]}" ${PLAN_FLAGS[@]+"${PLAN_FLAGS[@]}"} && exit 0
+if fm_plan_record "$PLAN_LABEL" "$id" "$title" "$kind" "$repo" "${place[@]}" ${PLAN_FLAGS[@]+"${PLAN_FLAGS[@]}"}; then
+  if [ "${FM_PLAN_HELD_BACK:-0}" = 1 ]; then
+    printf 'fm-tasks-axi: the Plan holds %s back because no reason was given; to let it in, pass --asked, --piece-of, --type bug --bug, or --urgent\n' "$id" >&2
+  fi
+  exit 0
+fi
 printf 'fm-tasks-axi: the row is added, but the Plan was not written. Finish with:\n' >&2
 if [ "$FM_PLAN_KEY_TAKEN" = 1 ]; then
   # Another item holds this key, so no Plan write under this id can succeed.
