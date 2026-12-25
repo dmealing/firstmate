@@ -1989,9 +1989,14 @@ private_names_merge_texts() {
       continue
     fi
     case "$arg" in
-      --body-file|-F) want_file=true ;;
+      --body-file) want_file=true ;;
       --body-file=*) body_file=${arg#--body-file=} ;;
-      -F?*) body_file=${arg#-F} ;;
+      *)
+        if [ "$PROVIDER" = github ] && [[ $arg =~ ^-[dmrs]*F=?(.*)$ ]]; then
+          body_file=${BASH_REMATCH[1]}
+          [ -n "$body_file" ] || want_file=true
+        fi
+        ;;
     esac
   done
   [ -n "$body_file" ] || return 0

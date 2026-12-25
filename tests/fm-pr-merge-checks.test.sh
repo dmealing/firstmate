@@ -1526,6 +1526,23 @@ PATCH
   assert_no_grep 'zircon-vault' "$case_dir/stderr" "github-pn-subject: must never print the private name"
   assert_no_grep 'pr merge' "$case_dir/gh.log" "github-pn-subject: gh pr merge ran"
 
+  # gh reads -F from inside a short-option cluster, attached or as the next word.
+  # The file name has no d or R, which the merge-argument guards refuse.
+  local form
+  cp "$case_dir/body.txt" "$case_dir/msg.txt"
+  for form in '-sFmsg.txt' '-sF=msg.txt' '-sF msg.txt'; do
+    : > "$case_dir/gh.log"
+    set +e
+    # shellcheck disable=SC2086 # The separated form is two arguments.
+    (cd "$case_dir" && run_pr_merge "$case_dir" task-x1 https://github.com/example/repo/pull/134 \
+      -- $form) > "$case_dir/stdout" 2> "$case_dir/stderr"
+    rc=$?
+    set -e
+    expect_code 1 "$rc" "github-pn-cluster $form: a name in the body file must refuse"
+    assert_grep 'merge-body-file:2' "$case_dir/stderr" "github-pn-cluster $form: must name the body file line"
+    assert_no_grep 'pr merge' "$case_dir/gh.log" "github-pn-cluster $form: gh pr merge ran"
+  done
+
   # 6. The pull request title becomes commit text too.
   case_dir=$(make_case github-pn-title)
   use_list "$case_dir"
