@@ -1,203 +1,221 @@
 {
   "concurrency": 4,
-  "finished_at": "2026-12-22T07:33:49Z",
+  "finished_at": "2026-12-23T19:21:38Z",
   "fm_test_run_jobs_enabled": false,
   "kind": "isolation-proof",
   "pool": "portable",
   "production_sharding_enabled": false,
-  "run_id": "fm-isolation-1797923479223-9238",
+  "run_id": "fm-isolation-1798052329355-1132822",
   "scripts": [
     {
-      "duration_ms": 39861,
+      "duration_ms": 65517,
       "exit": 0,
       "path": "tests/fm-arm-pretool-check.test.sh",
-      "worker": 13
-    },
-    {
-      "duration_ms": 58441,
-      "exit": 0,
-      "path": "tests/fm-backend-herdr.test.sh",
-      "worker": 11
-    },
-    {
-      "duration_ms": 233676,
-      "exit": 0,
-      "path": "tests/fm-backend-t3code.test.sh",
-      "worker": 6
-    },
-    {
-      "duration_ms": 144566,
-      "exit": 0,
-      "path": "tests/fm-bootstrap.test.sh",
-      "worker": 7
-    },
-    {
-      "duration_ms": 35494,
-      "exit": 0,
-      "path": "tests/fm-brief.test.sh",
-      "worker": 20
-    },
-    {
-      "duration_ms": 372247,
-      "exit": 0,
-      "path": "tests/fm-captain-hold-lifecycle.test.sh",
-      "worker": 3
-    },
-    {
-      "duration_ms": 66741,
-      "exit": 0,
-      "path": "tests/fm-cd-pretool-check.test.sh",
-      "worker": 18
-    },
-    {
-      "duration_ms": 3528,
-      "exit": 0,
-      "path": "tests/fm-composer-ghost.test.sh",
-      "worker": 28
-    },
-    {
-      "duration_ms": 20675,
-      "exit": 0,
-      "path": "tests/fm-composer-lib.test.sh",
-      "worker": 15
-    },
-    {
-      "duration_ms": 102090,
-      "exit": 0,
-      "path": "tests/fm-crew-state.test.sh",
-      "worker": 8
-    },
-    {
-      "duration_ms": 1830,
-      "exit": 0,
-      "path": "tests/fm-ensure-agents-md.test.sh",
-      "worker": 30
-    },
-    {
-      "duration_ms": 75378,
-      "exit": 0,
-      "path": "tests/fm-fleet-sync.test.sh",
-      "worker": 10
-    },
-    {
-      "duration_ms": 13232,
-      "exit": 0,
-      "path": "tests/fm-grok-harness.test.sh",
-      "worker": 22
-    },
-    {
-      "duration_ms": 40821,
-      "exit": 0,
-      "path": "tests/fm-herdr-lab.test.sh",
-      "worker": 17
-    },
-    {
-      "duration_ms": 569649,
-      "exit": 0,
-      "path": "tests/fm-lint.test.sh",
-      "worker": 2
-    },
-    {
-      "duration_ms": 110581,
-      "exit": 0,
-      "path": "tests/fm-park.test.sh",
-      "worker": 9
-    },
-    {
-      "duration_ms": 15819,
-      "exit": 0,
-      "path": "tests/fm-pi-primary-types.test.sh",
       "worker": 16
     },
     {
-      "duration_ms": 1350393,
+      "duration_ms": 108460,
       "exit": 0,
-      "path": "tests/fm-pr-merge.test.sh",
-      "worker": 1
-    },
-    {
-      "duration_ms": 66444,
-      "exit": 0,
-      "path": "tests/fm-review-diff.test.sh",
-      "worker": 19
-    },
-    {
-      "duration_ms": 25386,
-      "exit": 0,
-      "path": "tests/fm-send-popup-settle.test.sh",
-      "worker": 23
-    },
-    {
-      "duration_ms": 7788,
-      "exit": 0,
-      "path": "tests/fm-send-settle.test.sh",
-      "worker": 26
-    },
-    {
-      "duration_ms": 18241,
-      "exit": 0,
-      "path": "tests/fm-send-strict.test.sh",
-      "worker": 24
-    },
-    {
-      "duration_ms": 6790,
-      "exit": 0,
-      "path": "tests/fm-spawn-batch.test.sh",
-      "worker": 25
-    },
-    {
-      "duration_ms": 2348,
-      "exit": 0,
-      "path": "tests/fm-supervision-instructions.test.sh",
-      "worker": 29
-    },
-    {
-      "duration_ms": 23620,
-      "exit": 0,
-      "path": "tests/fm-t3-mcp.test.sh",
+      "path": "tests/fm-backend-herdr.test.sh",
       "worker": 14
     },
     {
-      "duration_ms": 29927,
+      "duration_ms": 430023,
       "exit": 0,
-      "path": "tests/fm-test-fixtures.test.sh",
-      "worker": 21
-    },
-    {
-      "duration_ms": 46289,
-      "exit": 0,
-      "path": "tests/fm-test-run-lanes.test.sh",
+      "path": "tests/fm-backend-t3code.test.sh",
       "worker": 5
     },
     {
-      "duration_ms": 23885,
+      "duration_ms": 353630,
       "exit": 0,
-      "path": "tests/fm-test-run.test.sh",
-      "worker": 4
+      "path": "tests/fm-bootstrap.test.sh",
+      "worker": 10
     },
     {
-      "duration_ms": 2011,
+      "duration_ms": 43198,
       "exit": 0,
-      "path": "tests/fm-tmux-submit-busy.test.sh",
-      "worker": 27
+      "path": "tests/fm-brief.test.sh",
+      "worker": 23
     },
     {
-      "duration_ms": 1312,
+      "duration_ms": 863053,
       "exit": 0,
-      "path": "tests/fm-transition-lib.test.sh",
+      "path": "tests/fm-captain-hold-lifecycle.test.sh",
+      "worker": 2
+    },
+    {
+      "duration_ms": 71961,
+      "exit": 0,
+      "path": "tests/fm-cd-pretool-check.test.sh",
+      "worker": 21
+    },
+    {
+      "duration_ms": 7209,
+      "exit": 0,
+      "path": "tests/fm-composer-ghost.test.sh",
       "worker": 31
     },
     {
-      "duration_ms": 46562,
+      "duration_ms": 37326,
+      "exit": 0,
+      "path": "tests/fm-composer-lib.test.sh",
+      "worker": 18
+    },
+    {
+      "duration_ms": 273712,
+      "exit": 0,
+      "path": "tests/fm-crew-state.test.sh",
+      "worker": 11
+    },
+    {
+      "duration_ms": 3419,
+      "exit": 0,
+      "path": "tests/fm-ensure-agents-md.test.sh",
+      "worker": 33
+    },
+    {
+      "duration_ms": 128373,
+      "exit": 0,
+      "path": "tests/fm-fleet-sync.test.sh",
+      "worker": 13
+    },
+    {
+      "duration_ms": 18278,
+      "exit": 0,
+      "path": "tests/fm-grok-harness.test.sh",
+      "worker": 25
+    },
+    {
+      "duration_ms": 41760,
+      "exit": 0,
+      "path": "tests/fm-herdr-lab.test.sh",
+      "worker": 20
+    },
+    {
+      "duration_ms": 1164250,
+      "exit": 0,
+      "path": "tests/fm-lint.test.sh",
+      "worker": 1
+    },
+    {
+      "duration_ms": 257659,
+      "exit": 0,
+      "path": "tests/fm-park.test.sh",
+      "worker": 12
+    },
+    {
+      "duration_ms": 34338,
+      "exit": 0,
+      "path": "tests/fm-pi-primary-types.test.sh",
+      "worker": 19
+    },
+    {
+      "duration_ms": 238890,
+      "exit": 0,
+      "path": "tests/fm-pr-merge-away.test.sh",
+      "worker": 9
+    },
+    {
+      "duration_ms": 270474,
+      "exit": 0,
+      "path": "tests/fm-pr-merge-checks.test.sh",
+      "worker": 6
+    },
+    {
+      "duration_ms": 269560,
+      "exit": 0,
+      "path": "tests/fm-pr-merge-forges.test.sh",
+      "worker": 8
+    },
+    {
+      "duration_ms": 236873,
+      "exit": 0,
+      "path": "tests/fm-pr-merge.test.sh",
+      "worker": 7
+    },
+    {
+      "duration_ms": 79338,
+      "exit": 0,
+      "path": "tests/fm-review-diff.test.sh",
+      "worker": 22
+    },
+    {
+      "duration_ms": 49354,
+      "exit": 0,
+      "path": "tests/fm-send-popup-settle.test.sh",
+      "worker": 26
+    },
+    {
+      "duration_ms": 19052,
+      "exit": 0,
+      "path": "tests/fm-send-settle.test.sh",
+      "worker": 29
+    },
+    {
+      "duration_ms": 37168,
+      "exit": 0,
+      "path": "tests/fm-send-strict.test.sh",
+      "worker": 27
+    },
+    {
+      "duration_ms": 16908,
+      "exit": 0,
+      "path": "tests/fm-spawn-batch.test.sh",
+      "worker": 28
+    },
+    {
+      "duration_ms": 4113,
+      "exit": 0,
+      "path": "tests/fm-supervision-instructions.test.sh",
+      "worker": 32
+    },
+    {
+      "duration_ms": 38909,
+      "exit": 0,
+      "path": "tests/fm-t3-mcp.test.sh",
+      "worker": 17
+    },
+    {
+      "duration_ms": 56233,
+      "exit": 0,
+      "path": "tests/fm-test-fixtures.test.sh",
+      "worker": 24
+    },
+    {
+      "duration_ms": 89279,
+      "exit": 0,
+      "path": "tests/fm-test-run-lanes.test.sh",
+      "worker": 4
+    },
+    {
+      "duration_ms": 57920,
+      "exit": 0,
+      "path": "tests/fm-test-run.test.sh",
+      "worker": 3
+    },
+    {
+      "duration_ms": 3454,
+      "exit": 0,
+      "path": "tests/fm-tmux-submit-busy.test.sh",
+      "worker": 30
+    },
+    {
+      "duration_ms": 2798,
+      "exit": 0,
+      "path": "tests/fm-transition-lib.test.sh",
+      "worker": 34
+    },
+    {
+      "duration_ms": 87397,
       "exit": 0,
       "path": "tests/fm-x-mode.test.sh",
-      "worker": 12
+      "worker": 15
     }
   ],
-  "started_at": "2026-12-22T07:11:19Z",
+  "started_at": "2026-12-23T18:58:49Z",
   "summary": {
-    "duration_ms": 1350434,
+    "duration_ms": 1368761,
     "failed": 0,
-    "total": 31
+    "total": 34
   }
 }

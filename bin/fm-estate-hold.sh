@@ -492,6 +492,10 @@ cmd_hold() {
       FM_HOME="$MATE_HOME" FM_CONFIG_OVERRIDE="$MATE_HOME/config" \
         fm_nm_query_own_active_run "$wt" "$branch" "$NM_TIMEOUT" "$NM_RUNS_LIMIT" || val_rc=$?
       if [ "$val_rc" -eq 0 ]; then
+        # Mark before aborting: an abort that lands late leaves a repeated stop
+        # no active run to attribute to the hold.
+        fm_estate_hold_mark_task "$MATE_STATE" "$task_id" \
+          || printf 'warning: %s: the hold could not mark this task; its record may be cleared after resume\n' "$task_id" >&2
         if FM_HOME="$MATE_HOME" FM_CONFIG_OVERRIDE="$MATE_HOME/config" \
           fm_nm_abort_and_confirm_run "$wt" "$FM_NM_OWN_RUN_ID" "$NM_TIMEOUT"; then
           newly_stopped_val_count=$((newly_stopped_val_count + 1))

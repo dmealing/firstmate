@@ -476,7 +476,9 @@ for _teardown_source in \
   fm-wake-lib.sh \
   fm-path-lib.sh \
   fm-lease-lib.sh \
-  fm-local-run-log-lib.sh
+  fm-local-run-log-lib.sh \
+  fm-plan-parent-lib.sh \
+  fm-plan-checks-lib.sh
 do
   teardown_require_source "$SCRIPT_DIR/$_teardown_source"
 done
@@ -690,7 +692,8 @@ teardown_export_records() {  # <state> <task-id>
     }
 }
 
-teardown_refresh_home_summary() {
+teardown_refresh_home_views() {
+  FM_HOME="$FM_HOME" FM_STATE_OVERRIDE="$STATE" FM_DATA_OVERRIDE="$DATA" "$SCRIPT_DIR/fm-plan-refresh.sh" || true
   if [ "${FM_TEST_SEAM:-}" = 1 ] && [ "${FM_TEST_SKIP_HOME_SUMMARY:-0}" = 1 ]; then
     return 0
   fi
@@ -928,7 +931,7 @@ if [ "$KEEP_BRANCH" = 1 ] && [ ! -e "$META" ] && [ ! -L "$META" ]; then
       fm_lock_release "$META_LOCK"
       META_LOCK_HELD=0
       if [ -d "$STATE" ]; then
-        teardown_refresh_home_summary
+        teardown_refresh_home_views
       fi
       if [ "$KEEP_BRANCH_NAME" = "-" ]; then
         echo "teardown $ID complete (no branch needed; finished interrupted backlog park)"
@@ -1590,7 +1593,7 @@ else
   remote_teardown_rc=$?
 fi
 if [ "$remote_teardown_rc" -eq 0 ] || [ "$remote_teardown_rc" -eq "$TEARDOWN_LOST_SLOT_EXIT" ]; then
-  teardown_refresh_home_summary
+  teardown_refresh_home_views
   exit "$remote_teardown_rc"
 fi
 [ "$remote_teardown_rc" -eq 3 ] || exit "$remote_teardown_rc"
@@ -5045,7 +5048,7 @@ cleanup_firstmate_home_children() {
       "$sub_state/$child_id.claude-settings.json" "$sub_state/$child_id.devin-config.json" \
       "$sub_state/$child_id.abacusai-settings.json" \
       "$sub_state/$child_id.polytoken-busy.sh" \
-      "$sub_state/.$child_id.branch-outcome-index"
+      "$sub_state/.$child_id.branch-outcome-index" "$sub_state/.compact-room-$child_id"
     rm -rf "$sub_state/$child_id.kiro-home"
     chmod u+w "$sub_state/$child_id.git-hooks" 2>/dev/null || true
     rm -rf "$sub_state/$child_id.git-hooks" "$sub_state/$child_id.push-guard" \
@@ -5135,6 +5138,16 @@ if [ "$KIND" = scout ] && [ "$FORCE" != "--force" ] && [ "$KEEP_BRANCH" != 1 ]; 
 fi
 
 require_recorded_pr_merged || exit 1
+
+# A forced cleanup discards the work unless its recorded PR is verified merged.
+# Read before anything removes the merge marker; it never refuses the cleanup.
+if [ "$FORCE" = "--force" ]; then
+  FM_BACKLOG_CLOSE_DISCARDED=1
+  if [ "$KIND" != scout ] && [ -n "$PR_URL" ] && fm_pr_url_parse "$PR_URL" \
+     && recorded_pr_merge_verified; then
+    FM_BACKLOG_CLOSE_DISCARDED=0
+  fi
+fi
 
 # A public commitment is not kept until its final reply lands in the ORIGINAL
 # thread, and this cleanup removes the task records that make the promise
@@ -5767,7 +5780,8 @@ rm -f "$STATE/$ID.turn-ended" "$STATE/$ID.progress" \
   "$STATE/$ID.pr-register-timed-out" \
   "$STATE/.$ID.branch-outcome-index" "$STATE/.parked-gate-wake-$ID" "$STATE/.local-gate-wake-$ID" \
   "$STATE/.secondmate-relaunch-$ID" "$STATE/.secondmate-relaunch-bound-$ID" \
-  "$STATE/$ID.keep-branch-resume" "$STATE/.auto-clear-refused-$ID"
+  "$STATE/$ID.keep-branch-resume" "$STATE/.auto-clear-refused-$ID" \
+  "$STATE/.compact-room-$ID"
 # kiro's per-task home is a directory (its relocated KIRO_HOME holds the hook
 # agent config, the trust setting, and this task's sessions), so it needs a
 # recursive removal rather than the file rm above.
@@ -5865,12 +5879,12 @@ fi
 fm_lock_release "$META_LOCK"
 META_LOCK_HELD=0
 if [ "$KIND" != scout ] && [ "$KIND" != secondmate ] && [ "$MODE" != local-only ]; then
-  FM_GUARD_DONE=1 "$FM_ROOT/bin/fm-fleet-sync.sh" "$PROJ" || true
+  "$FM_ROOT/bin/fm-fleet-sync.sh" "$PROJ" || true
 fi
 # A secondmate retirement may remove the home containing an overridden control
 # state directory. Do not let the side-band refresh recreate that retired home.
 if [ -d "$STATE" ]; then
-  teardown_refresh_home_summary
+  teardown_refresh_home_views
 fi
 if [ "$TEARDOWN_POOL_SLOT_LOST" = 1 ]; then
   echo "teardown $ID finished its cleanup and removed its task record, but a returned pool slot did not come back clean (see the warning above); clear those paths so the pool can reuse the slot" >&2

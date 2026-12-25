@@ -29,16 +29,23 @@
 # legacy config/attention-ledger is also accepted for one release).
 #
 # EACH PASS: write the beat; keep bin/fm-watch.sh running; have bin/fm-router.sh
-# log and class the queue; queue the follow-ups that are due; send news still
-# waiting; make events of the queued rows; start what can start.
+# log and class the queue; queue the follow-ups that are due; make news of an
+# instruction the live session left unread; send news still waiting; make events of
+# the queued rows; start what can start.
 #   An event is all queued rows of one task, or one row that names no task, or
 #   every heartbeat. A task has one event at a time: rows that arrive before it
 #   starts join it, later ones wait for it to finish. A row waits
 #   FM_DISPATCHER_SETTLE_SECS (default 10) so a burst becomes one event.
 #   A row a live session has drained but not acknowledged is left to it for
 #   FM_DISPATCHER_CLAIM_SECS (default 900).
+#   A repeat look whose recorded facts have not changed starts no conversation: it
+#   is booked again (bin/fm-look.sh). A model still looks once a task has gone
+#   FM_DISPATCHER_LOOK_LIMIT_SECS (default 14400, four hours; 0 for a model every
+#   time) without one.
 # At most FM_DISPATCHER_MAX (default 2) decisions run at once in the home;
 # bin/fm-decision.sh owns the machine-wide cap and everything after the start.
+# A script's event (deploy-ready) starts beside them: it runs no conversation, so
+# neither that limit nor an engine outage counts it.
 #
 # While state/.afk exists it stands down and today's away supervision runs.
 # After three engine failures in a row it starts one decision every
@@ -163,10 +170,22 @@ keep_watcher() {
     fi
   fi
   [ "$(now)" -ge "$WATCHER_NEXT" ] || return 0
+  # The home's watcher settings are read at each start and stay in the child.
   # As a handling successor: rows already queued are this process's own work, so
   # they must not end it again at once.
-  FM_WATCH_HANDLING_SUCCESSOR=1 "$SCRIPT_DIR/fm-watch.sh" > "$DISPATCH/watcher.out" 2>> "$DISPATCH/watcher.err" &
+  : > "$DISPATCH/watcher.loading"
+  (
+    fm_watch_load_settings "$CONFIG"
+    rm -f "$DISPATCH/watcher.loading"
+    FM_WATCH_HANDLING_SUCCESSOR=1 exec "$SCRIPT_DIR/fm-watch.sh"
+  ) > "$DISPATCH/watcher.out" 2>> "$DISPATCH/watcher.err" &
   WATCHER=$! WATCHER_STARTED=$(now)
+  # The recorded identity includes the command line, so take it after the exec.
+  local tries=0
+  while [ -e "$DISPATCH/watcher.loading" ] && kill -0 "$WATCHER" 2>/dev/null && [ "$tries" -lt 100 ]; do
+    sleep 0.1
+    tries=$((tries + 1))
+  done
   sleep 0.2
   fm_dispatch_put "$DISPATCH/watcher" "$WATCHER
 $(fm_pid_identity "$WATCHER" 2>/dev/null)"
@@ -235,6 +254,8 @@ take_group() {  # <group> <task> <rows: epoch seq class rule kind lines>
   rm -rf "$d"
   if [ -d "$dir" ]; then cp -R "$dir" "$d"; else mkdir -p "$d"; fi || return 1
   class=$(cat "$d/class" 2>/dev/null) rule=$(cat "$d/rule" 2>/dev/null)
+  # More rows joined it, so it is compared again below.
+  [ "$class" != look ] || class=model rule=look-due
   while IFS=$'\t' read -r _ seq row_class row_rule _; do
     printf '%s\n' "$seq" >> "$d/rows"
     awk -F '\t' -v s="$seq" '$2 == s' "$STATE/.wake-queue" >> "$d/queue"
@@ -263,6 +284,8 @@ $(awk -F '\t' '$4 ~ /^followup:/ { n = split($4, part, ":"); print part[n] }' "$
   fi
   printf '%s\n' "$group" > "$d/group"
   printf '%s\n' "$task" > "$d/task"
+  if [ "$class" = model ] && "$SCRIPT_DIR/fm-look.sh" unchanged "$d" 2>/dev/null; then class=look rule=facts-unchanged; fi
+  beat
   printf '%s\n' "$class" > "$d/class"
   printf '%s\n' "$rule" > "$d/rule"
   # A crash between these two leaves the rows in the queue to be taken again.
@@ -302,7 +325,7 @@ start_events() {
   max=$(number "${FM_DISPATCHER_MAX:-}" 2)
   for dir in "$EVENTS"/*/; do
     [ -d "$dir" ] || continue
-    fm_dispatch_worker_live "${dir%/}" && live=$((live + 1))
+    fm_dispatch_worker_live "${dir%/}" && [ "$(cat "${dir}class" 2>/dev/null)" != script ] && live=$((live + 1))
   done
   if fm_dispatch_engine_down "$STATE"; then
     down=1 max=1
@@ -322,7 +345,7 @@ start_events() {
     fi
     [ "$(now)" -ge "$(number "$(cat "$dir/not-before" 2>/dev/null)" 0)" ] || continue
     class=$(cat "$dir/class" 2>/dev/null)
-    if [ -s "$dir/outcome.json" ] || [ "$class" != model ]; then
+    if [ -s "$dir/outcome.json" ] || { [ "$class" != model ] && [ "$class" != script ]; }; then
       [ -d "$dir" ] || continue
       # No conversation to wait for: finish it here.
       beat
@@ -330,20 +353,22 @@ start_events() {
       "$SCRIPT_DIR/fm-decision.sh" run "$id" >> "$DISPATCH/worker.log" 2>&1 || log "event $id is not finished yet"
       continue
     fi
-    [ "$live" -lt "$max" ] || continue
+    # A script runs no conversation, so the conversation limits do not count it.
+    [ "$class" = script ] || [ "$live" -lt "$max" ] || continue
     fm_dispatch_put "$dir/not-before" "$(( $(now) + 30 ))" 2>/dev/null || continue
     # Its own process group: a decision outlives a restart of this service.
     set -m 2>/dev/null || true
     nohup "$SCRIPT_DIR/fm-decision.sh" run "$id" >> "$DISPATCH/worker.log" 2>&1 < /dev/null &
     pid=$!
     set +m 2>/dev/null || true
-    log "event $id started ($(cat "$dir/rule"), $(cat "$dir/task"))"
-    live=$((live + 1)) tries=0
+    log "event $id started ($(cat "$dir/rule" 2>/dev/null), $(cat "$dir/task" 2>/dev/null))"
+    [ "$class" = script ] || live=$((live + 1))
+    tries=0
     while [ "$tries" -lt 50 ] && kill -0 "$pid" 2>/dev/null && ! fm_dispatch_worker_live "$dir"; do
       sleep 0.1
       tries=$((tries + 1))
     done
-    [ "$down" = 0 ] || break
+    [ "$down" = 0 ] || [ "$class" = script ] || break
   done
   for id in $(event_order); do
     dir="$EVENTS/$id"
@@ -392,6 +417,7 @@ pass() {
   beat
   "$SCRIPT_DIR/fm-router.sh" log-queue >/dev/null 2>&1 || true
   "$SCRIPT_DIR/fm-followup.sh" queue-due 2>> "$DISPATCH/worker.log" || log "a due follow-up could not be queued"
+  fm_dispatch_live_overdue "$STATE" 2>> "$DISPATCH/worker.log" || log "an unread instruction could not be reported"
   "$SCRIPT_DIR/fm-decision.sh" flush 2>/dev/null || true
   make_events
   beat

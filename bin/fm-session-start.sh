@@ -1269,8 +1269,12 @@ if [ -e "$CONFIG/pr-follow" ]; then
   printf 'PR following is enabled: for follow or unfollow requests, read %s/docs/configuration.md (Explicit PR follows).\n' "$FM_ROOT"
 fi
 if [ -e "$CONFIG/quarterdeck" ] || [ -e "$CONFIG/attention-ledger" ]; then
+  quarterdeck_links=$(FM_HOME="$FM_HOME" FM_STATE_OVERRIDE="$STATE" FM_CONFIG_OVERRIDE="$CONFIG" "$SCRIPT_DIR/fm-quarterdeck.sh" url 2>/dev/null || true)
   printf 'Quarterdeck: %s (captain calls publish there; contract in %s/docs/quarterdeck.md).\n' \
-    "$(FM_HOME="$FM_HOME" FM_STATE_OVERRIDE="$STATE" FM_CONFIG_OVERRIDE="$CONFIG" "$SCRIPT_DIR/fm-quarterdeck.sh" url 2>/dev/null || true)" "$FM_ROOT"
+    "${quarterdeck_links%%$'\n'*}" "$FM_ROOT"
+  case "$quarterdeck_links" in
+    *$'\n'*) printf 'Quarterdeck %s\n' "${quarterdeck_links#*$'\n'}" ;;
+  esac
   printf 'Before every turn ends, declare what it waits on from the captain: hold each question you ask (bin/fm-captain-hold.sh hold, with --option and --recommend) and run bin/fm-turn-wait.sh on <task-id>, or run bin/fm-turn-wait.sh nothing. A question asked only in chat never reaches Quarterdeck.\n'
 fi
 

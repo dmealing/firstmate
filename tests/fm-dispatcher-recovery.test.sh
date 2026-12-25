@@ -27,12 +27,45 @@ dispatcher once
 dispatcher once
 dispatcher once
 is "$(engine_calls) $(queued)" '2 0' "no third conversation"
-is "$(journal | jq -r .verdict)" failed "the journal says it was not handled"
-assert_contains "$(cat "$FM_HOME/page.log")" 'tried twice' "the captain is shown the failed handling"
-assert_contains "$(cat "$FM_HOME/page.log")" 'Look at it now' "the fallback holds a question with a Look at it now button"
-assert_not_contains "$(cat "$FM_HOME/page.log")" 'Ask firstmate in chat' "the fallback never tells the captain to type in chat"
-case "$(cat "$FM_HOME/page.log")" in *fm-news:*) fail "the fallback was sent as plain news instead of a question" ;; esac
-pass "a second failure becomes a question with a Look at it now button, never a plain chat-instruction notice"
+is "$(journal | jq -r .verdict)" routine "the journal says nothing is asked of the captain"
+assert_contains "$(journal | jq -r .hand_to_live)" 'done [at=1]: built it' "the hand-over names the last line"
+assert_contains "$(cat "$S"/dispatch/live.inbox/*.msg)" 'About alpha: Two tries got no decision' "the live firstmate is handed the item"
+[ ! -e "$FM_HOME/page.log" ] || fail "a card was raised: $(cat "$FM_HOME/page.log")"
+assert_not_contains "$(cat "$FM_HOME/data/backlog.md")" 'alpha' "no question is held"
+pass "a second failure goes to the live firstmate, never to the captain as a card"
+
+# --- stopped on purpose --------------------------------------------------------
+stop_record() {  # <task> <epoch> <outcome>: what `fm-control.sh exit` leaves
+  printf 'parked_at=%s outcome=%s\n' "$2" "$3" > "$S/$1.control-parked"
+}
+
+new_home stopped
+task alpha 'working [at=1]: building'
+wake signal alpha.turn-ended 'signal: alpha.turn-ended'
+stop_record alpha "$(($(date +%s) + 5))" stopped
+dispatcher once || fail "a pass over a stopped worker's alarm failed"
+is "$(engine_calls) $(queued)" '0 0' "an alarm about a worker stopped since is settled with no conversation"
+is "$(journal | jq -r '.verdict + " " + .summary')" 'routine the worker was stopped on purpose after this alarm' "and is journaled as settled"
+[ ! -e "$FM_HOME/page.log" ] || fail "a card was raised: $(cat "$FM_HOME/page.log")"
+
+n=0
+for case_ in "stopped -100" "already-stopped 5" "unconfirmed 5"; do
+  new_home "still-$((n = n + 1))"
+  echo silent > "$FM_HOME/stub-mode"
+  task alpha 'working [at=1]: building'
+  wake signal alpha.turn-ended 'signal: alpha.turn-ended'
+  stop_record alpha "$(($(date +%s) + ${case_#* }))" "${case_% *}"
+  dispatcher once
+  is "$(engine_calls)" 1 "an exit record '$case_' does not settle the alarm"
+done
+
+new_home stopped-news
+echo silent > "$FM_HOME/stub-mode"
+say_status alpha 'done [at=1]: built it'
+stop_record alpha "$(($(date +%s) + 5))" stopped
+dispatcher once
+is "$(engine_calls)" 1 "a status line of a stopped worker still reaches a decision"
+pass "only an alarm older than a proven stop is settled without a decision"
 
 new_home undecided
 echo silent > "$FM_HOME/stub-mode"
@@ -40,7 +73,7 @@ say_status alpha 'done [at=1]: built it'
 for _ in 1 2 3; do dispatcher once; done
 say_status beta 'done [at=1]: tested it'
 for _ in 1 2 3; do dispatcher once; done
-is "$(journal | jq -r .verdict | tr '\n' ' ')" 'failed failed ' "an answered engine without a decision does not count as an outage, so each event fails after its two tries"
+is "$(journal | jq -r .verdict | tr '\n' ' ')" 'routine routine ' "an answered engine without a decision does not count as an outage, so each event is handed over after its two tries"
 [ ! -e "$S/dispatch/engine-failures" ] || fail "answers without a decision were counted as engine failures"
 pass "undecided answers are not an outage"
 

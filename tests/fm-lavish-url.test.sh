@@ -459,8 +459,15 @@ test_route_file_names_a_plan_place() {
   jq -n --arg h "t=$home" '{fleetHomes: [$h]}' > "$home/deck/config.json"
   (
     export WORK_DB_PATH="$home/work.sqlite" QUARTERDECK_HOME="$home/deck"
+    # No background copy: only the filing itself writes here.
+    mkdir -p "$home/plainbin"
+    # shellcheck disable=SC2016 # the stub expands $1 and $@ when it runs, not here
+    printf '#!/usr/bin/env bash\n[ "$1" != import ] || exit 0\nexec %q "$@"\n' \
+      "$(command -v work-axi)" > "$home/plainbin/work-axi"
+    chmod +x "$home/plainbin/work-axi"
+    PATH="$home/plainbin:$PATH"
     work-axi home add t --role first_mate >/dev/null
-    work-axi add initiative ini --name Ini --home t >/dev/null
+    work-axi add initiative ini --name Ini --home t --asked "test fixture" >/dev/null
     work-axi add epic ep --parent ini --name Ep --home t >/dev/null
 
     rc=0; out=$(lu "$home" route "$sid" 1 --file 2>&1) || rc=$?
@@ -468,6 +475,17 @@ test_route_file_names_a_plan_place() {
     assert_contains "$out" "--new-epic" "the refusal did not name the choices"
     assert_no_grep "Lavish review feedback" "$home/data/backlog.md" "a refused filing wrote a row"
     assert_absent "$home/state/lavish-url/filed/$sid.1" "a refused filing left a claim"
+
+    rc=0; lu "$home" route "$sid" 1 --file --unsorted why >/dev/null 2>&1 || rc=$?
+    expect_code 1 "$rc" "unsorted feedback nobody asked for was filed"
+    assert_no_grep "Lavish review feedback" "$home/data/backlog.md" "a refused filing wrote a row"
+    cp "$home/data/backlog.md" "$home/backlog.before"
+    out=$(lu "$home" route "$sid" 1 --file --unsorted why --asked "test fixture") || fail "filing as asked failed: $out"
+    task=$(field "$out" filed)
+    assert_equals unsorted-t "$(work-axi show "$task" --json | jq -r .parent.key)" "--asked did not reach the Plan"
+    cp "$home/backlog.before" "$home/data/backlog.md"
+    rm -rf "${home:?}/state/lavish-url/filed/$sid.1"
+    work-axi rm "$task" >/dev/null 2>&1 || true
 
     out=$(lu "$home" route "$sid" 1 --file --epic ep) || fail "filing with an epic failed: $out"
     task=$(field "$out" filed)

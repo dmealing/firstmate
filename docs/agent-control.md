@@ -63,12 +63,14 @@ It names the discarded text on stderr before any key is sent, and refuses untouc
 It deletes the text with the adapter's verified clear key (Claude and muse; other adapters refuse), waiting up to `FM_CONTROL_SETTLE_WAIT` after each press for the composer to redraw, and refuses without another press as soon as a read is anything but `pending` or `empty`.
 It still requires the composer to read `empty` before the exit command is typed.
 `exit` also refuses, naming the dialog as `blocked on a prompt`, when the screen shows a recognised dialog that a further Enter would answer, whether the dialog was open before the exit command was typed or the submitting Enter opened it; it sends no Escape and chooses no option, so closing the dialog is left to the operator.
+Separately from `fm_composer_blocking_dialog`, `exit` for Claude checks the visible viewport for Claude's slash-command completion menu (`fm_composer_claude_slash_menu`) before typing (including on a short pane where the menu hides the composer row): it closes an already-open menu with Escape, never Enter, re-reads the composer, and clears the leftover line with Ctrl+U only when its whole content is exactly the exit command this run would type, leaving any other text untouched and refusing as above, while ordinary sends keep their Enter retry behaviour.
 A stopped agent whose pane still shows the dialog text is not refused.
 [`fm_composer_blocking_dialog`](../bin/fm-composer-lib.sh) owns the recognised set; see the evidence for [Claude's exit picker](verification/runtime-backends.md#claude-background-task-exit-picker) and [Codex's hook review and browser](verification/runtime-backends.md#hook-review-and-browser-composer-classification).
 T3 Code has no composer and its `/mcp` tools offer no session stop, so `exit` refuses there before sending anything ([`t3code-backend.md`](t3code-backend.md#current-lifecycle-and-safety)).
 
 A successful `exit` leaves a park record at `state/<id>.control-parked`.
-When a [secondmate stop hold](configuration.md#secondmate-estate-hold-stateestate-holdjson) ends the worker, the record also carries `hold=estate`, and `bin/fm-progress-sweep.sh --clear` keeps that task.
+When a [secondmate stop hold](configuration.md#secondmate-estate-hold-stateestate-holdjson) ends the worker or aborts its validation run, the record also carries `hold=estate`, and `bin/fm-progress-sweep.sh --clear` keeps that task.
+An exit under that hold that was sent but not confirmed, or an aborted validation run whose worker was not proven stopped, leaves the same mark with `outcome=unconfirmed`, which stall recovery does not treat as a deliberate stop.
 In a home that opted in with [`config/control-park-stale-bound`](configuration.md#control-park-stale-alarm-bound-configcontrol-park-stale-bound), while the record stands and the endpoint holds no agent, the watcher treats that stop as deliberate rather than stale: it raises no alarm for the parked endpoint and rechecks it once per long pause cadence.
 Any relaunch, whether `relaunch` here or a direct `bin/fm-spawn.sh <id> --relaunch`, drops the record before the replacement agent starts, and teardown drops it too.
 

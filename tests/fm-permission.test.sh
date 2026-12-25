@@ -24,6 +24,7 @@ mkdir -p "$FAKEBIN"
 # declares the flags the current page command does, or none with FAKE_PAGE_FLAGS=none,
 # or all except --several with FAKE_PAGE_NO_SEVERAL=1.
 # A resolve fails once while $FAKE_RESOLVE_FAIL exists, and hangs while $FAKE_RESOLVE_HANG does.
+# Adding a second card (*:2) sleeps $FAKE_ADD_SECOND_SECONDS seconds when set.
 cat >"$FAKEBIN/fake-page" <<'EOF'
 #!/usr/bin/env bash
 set -eu
@@ -58,9 +59,13 @@ case "$cmd" in
       esac
       shift 2
     done
+    case "$key" in
+      *:2) [ -z "${FAKE_ADD_SECOND_SECONDS:-}" ] || sleep "$FAKE_ADD_SECOND_SECONDS" ;;
+    esac
     jq -n --arg key "$key" --arg title "$title" --arg session "$session" --arg body "$body" \
       --argjson context "$context" --argjson options "$options" --argjson several "$several" \
-      '{item: {key: $key, status: "open", title: $title, session: $session, body: $body, context: $context, options: $options, several: $several}}' >"$file"
+      '{item: {key: $key, status: "open", title: $title, session: $session, body: $body, context: $context, options: $options, several: $several}}' \
+      >"$file.tmp.$$" && mv "$file.tmp.$$" "$file"
     ;;
   show) cat "$file" ;;
   ack) edit '.item.acknowledged = true' ;;
@@ -161,13 +166,35 @@ answer_card_picks() {  # <key> <picks-json> [<answer-text>]
     && mv "$file.new" "$file"
 }
 card_keys() { jq -r '.pageKeys[]' "$CASE"/home/state/permission-prompts/open/*/request.json; }
-wait_cards() {  # <count>: the form's cards are up and their keys recorded
-  local got i=0
+page_cli() { sed -n 's/^cli=//p' "$CASE/home/config/quarterdeck" 2>/dev/null | tail -n 1; }
+wait_cards() {  # <count>: the form's cards are up on the page and their keys recorded
+  local want=$1 cli keys_text k shown recorded ready i=0
+  cli=$(page_cli)
   while :; do
-    got=$(jq -r '.pageKeys | length' "$CASE"/home/state/permission-prompts/open/*/request.json 2>/dev/null || printf 0)
-    [ "$got" -ge "$1" ] && return 0
+    keys_text=$(jq -r '.pageKeys[]?' "$CASE"/home/state/permission-prompts/open/*/request.json 2>/dev/null || true)
+    recorded=0 ready=0
+    if [ -n "$keys_text" ]; then
+      while IFS= read -r k; do
+        [ -n "$k" ] || continue
+        recorded=$((recorded + 1))
+      done <<<"$keys_text"
+    fi
+    if [ -n "$cli" ] && [ "$recorded" -ge "$want" ]; then
+      while IFS= read -r k; do
+        [ -n "$k" ] || continue
+        shown=$("$cli" show "$k" --json 2>/dev/null) || break
+        jq -se --arg k "$k" 'length == 1 and .[0].item.key == $k' <<<"$shown" >/dev/null 2>&1 || break
+        ready=$((ready + 1))
+      done <<<"$keys_text"
+    fi
+    [ "$recorded" -ge "$want" ] && [ "$ready" -eq "$recorded" ] && return 0
     i=$((i + 1))
-    [ "$i" -lt 150 ] || fail "timed out waiting for $1 cards: $(cat "$CASE/err" 2>/dev/null)"
+    [ "$i" -lt 150 ] || {
+      if [ "$recorded" -lt "$want" ]; then
+        fail "timed out waiting for $want cards ($recorded keys recorded): $(cat "$CASE/err" 2>/dev/null)"
+      fi
+      fail "timed out waiting for $want cards ($ready of $recorded on page): $(cat "$CASE/err" 2>/dev/null)"
+    }
     sleep 0.1
   done
 }
@@ -390,7 +417,7 @@ test_questions_wait_for_the_captain() {
 
   new_case questions approve
   call call_q AskUserQuestion "$two"
-  start_hook
+  FAKE_ADD_SECOND_SECONDS=0.5 start_hook
   wait_cards 2
   [ "$(command_run list | jq -r '.prompts[0].answerable')" = true ] || fail "a two-question form was not offered to the page"
   [ "$(on_page | wc -l)" = 2 ] || fail "the form did not get one card per question: $(on_page)"

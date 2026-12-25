@@ -2498,11 +2498,45 @@ test_claude_compact_window_reaches_workers_and_secondmates() {
     || fail "secondmate settings lost their busy hooks: $(launch_settings_json "$launch")"
   assert_not_contains "$launch" "AUTO_COMPACT_WINDOW" "secondmate launch must not export a compact window"
 
-  spawn_claude_secondmate_case compact-secondmate-inherit compact-secondmate-inherit-z34 claude-compact-window inherit
+  spawn_claude_secondmate_case compact-secondmate-inherit compact-secondmate-inherit-z34 \
+    claude-secondmate-compact-window inherit
   launch=$(cat "$LAUNCH_LOG")
   [ "$(compact_window_of "$launch")" = null ] \
-    || fail "claude-compact-window=inherit must omit the secondmate window: $(launch_settings_json "$launch")"
-  pass "claude ship, scout, and secondmate launches carry the compact window, and inherit omits it everywhere"
+    || fail "claude-secondmate-compact-window=inherit must omit the secondmate window: $(launch_settings_json "$launch")"
+  pass "claude ship, scout, and secondmate launches carry the compact window, and inherit omits it"
+}
+
+# Each file governs its own kind of launch: neither a value nor a malformed
+# file for one kind reaches the other.
+test_claude_compact_window_is_separate_for_secondmates() {
+  local rec id out status launch value
+  for value in 200000 300k; do
+    spawn_claude_secondmate_case "compact-mate-worker-file-$value" "compact-mate-file-$value-z35" \
+      claude-compact-window "$value"
+    launch=$(cat "$LAUNCH_LOG")
+    [ "$(compact_window_of "$launch")" = 300000 ] \
+      || fail "claude-compact-window=$value must not reach a secondmate: $(launch_settings_json "$launch")"
+  done
+  for value in 238000 400000; do
+    spawn_claude_secondmate_case "compact-mate-own-file-$value" "compact-mate-own-$value-z36" \
+      claude-compact-window 200000 claude-secondmate-compact-window "$value"
+    launch=$(cat "$LAUNCH_LOG")
+    [ "$(compact_window_of "$launch")" = "$value" ] \
+      || fail "claude-secondmate-compact-window=$value gave settings $(launch_settings_json "$launch")"
+  done
+  for value in 400000 300k; do
+    id="compact-worker-mate-file-$value-z37"
+    rec=$(make_spawn_case "compact-worker-mate-file-$value" claude "$id")
+    read_case_record "$rec"
+    printf '200000\n' > "$HOME_DIR/config/claude-compact-window"
+    printf '%s\n' "$value" > "$HOME_DIR/config/claude-secondmate-compact-window"
+    out=$(run_ship_spawn "$HOME_DIR" "$WT_DIR" "$FAKEBIN_DIR" "$LAUNCH_LOG" "$id" "$PROJ_DIR")
+    status=$?
+    expect_code 0 "$status" "claude-secondmate-compact-window=$value must not stop a worker"$'\n'"$out"
+    [ "$(compact_window_of "$(cat "$LAUNCH_LOG")")" = 200000 ] \
+      || fail "claude-secondmate-compact-window=$value reached a worker: $(launch_settings_json "$(cat "$LAUNCH_LOG")")"
+  done
+  pass "each compact window file governs only its own kind of launch"
 }
 
 test_claude_compact_window_config_overrides_or_inherits() {
@@ -2558,21 +2592,25 @@ test_claude_compact_window_floor_guard_refuses_too_low_and_accepts_200000() {
     assert_absent "$HOME_DIR/state/$id.meta" "floor refusal must happen before meta is written"
   done
 
-  # Secondmate Claude launches go through the same floor guard.
-  rec=$(make_spawn_case "compact-floor-secondmate-refuse" claude "compact-floor-sm-z33b")
-  read_case_record "$rec"
-  printf '120000\n' > "$HOME_DIR/config/claude-compact-window"
-  mkdir -p "$WT_DIR/secondmate-home/config" "$WT_DIR/secondmate-home/state" "$WT_DIR/secondmate-home/data"
-  printf 'compact-floor-sm-z33b\n' > "$WT_DIR/secondmate-home/.fm-secondmate-home"
-  : > "$WT_DIR/secondmate-home/AGENTS.md"
-  out=$(FM_HOME="$HOME_DIR" FM_STATE_OVERRIDE="$HOME_DIR/state" FM_DATA_OVERRIDE="$HOME_DIR/data" \
-    FM_CONFIG_OVERRIDE="$HOME_DIR/config" FM_SKIP_SECONDMATE_SYNC=1 FM_SKIP_SECONDMATE_INHERIT=1 \
-    PATH="$FAKEBIN_DIR:$PATH" FM_FAKE_LAUNCH_LOG="$LAUNCH_LOG" \
-    "$ROOT/bin/fm-spawn.sh" compact-floor-sm-z33b "$WT_DIR/secondmate-home" --secondmate --harness claude 2>&1)
-  status=$?
-  expect_code 1 "$status" "secondmate claude launch with 120000 window must refuse"
-  assert_contains "$out" "below the minimum 150000" "secondmate refusal must name the floor+60000 minimum"
-  [ ! -s "$LAUNCH_LOG" ] || fail "secondmate floor refusal must launch nothing"
+  # A secondmate holds more after a compaction, so its own minimum is higher.
+  for value in 237999 300k; do
+    rec=$(make_spawn_case "compact-floor-secondmate-refuse-$value" claude "compact-floor-sm-z33b")
+    read_case_record "$rec"
+    printf '%s\n' "$value" > "$HOME_DIR/config/claude-secondmate-compact-window"
+    mkdir -p "$WT_DIR/secondmate-home/config" "$WT_DIR/secondmate-home/state" "$WT_DIR/secondmate-home/data"
+    printf 'compact-floor-sm-z33b\n' > "$WT_DIR/secondmate-home/.fm-secondmate-home"
+    : > "$WT_DIR/secondmate-home/AGENTS.md"
+    out=$(FM_HOME="$HOME_DIR" FM_STATE_OVERRIDE="$HOME_DIR/state" FM_DATA_OVERRIDE="$HOME_DIR/data" \
+      FM_CONFIG_OVERRIDE="$HOME_DIR/config" FM_SKIP_SECONDMATE_SYNC=1 FM_SKIP_SECONDMATE_INHERIT=1 \
+      PATH="$FAKEBIN_DIR:$PATH" FM_FAKE_LAUNCH_LOG="$LAUNCH_LOG" \
+      "$ROOT/bin/fm-spawn.sh" compact-floor-sm-z33b "$WT_DIR/secondmate-home" --secondmate --harness claude 2>&1)
+    status=$?
+    expect_code 1 "$status" "secondmate claude launch with a $value window must refuse"
+    assert_contains "$out" "config/claude-secondmate-compact-window holds '$value'" "secondmate refusal must name its file and value"
+    assert_contains "$out" "238000" "secondmate refusal must name its minimum"
+    [ ! -s "$LAUNCH_LOG" ] || fail "secondmate window refusal must launch nothing"
+    assert_absent "$HOME_DIR/state/compact-floor-sm-z33b.meta" "secondmate window refusal must happen before meta is written"
+  done
 
   # Acceptance at the 150000 boundary and the chosen 200000 value.
   for value in 150000 200000; do
@@ -2588,7 +2626,7 @@ test_claude_compact_window_floor_guard_refuses_too_low_and_accepts_200000() {
       || fail "claude-compact-window=$value gave settings $(launch_settings_json "$launch")"
   done
 
-  pass "config/claude-compact-window refuses below floor+60000 and accepts 200000"
+  pass "the compact window refuses below each kind's minimum and accepts 200000 for a worker"
 }
 
 # Ship and scout workers start with a smaller skill listing and drop the
@@ -3661,6 +3699,7 @@ test_keep_ai_trailers_omits_attribution_settings_and_strip_hooks
 test_keep_ai_trailers_reaches_secondmate_crew_launches
 test_claude_secondmate_launch_carries_the_attribution_policy
 test_claude_compact_window_reaches_workers_and_secondmates
+test_claude_compact_window_is_separate_for_secondmates
 test_claude_compact_window_config_overrides_or_inherits
 test_claude_compact_window_invalid_refuses_before_endpoint_or_metadata
 test_claude_compact_window_floor_guard_refuses_too_low_and_accepts_200000

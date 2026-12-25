@@ -2,7 +2,8 @@
 name: updatefirstmate
 description: >-
   Self-update a running firstmate and its secondmates to the latest from origin, or from a configured self-update source.
-  Use when the captain invokes /updatefirstmate (e.g. "/updatefirstmate", "update firstmate", "pull the latest firstmate").
+  Use when the captain invokes /updatefirstmate (e.g. "/updatefirstmate", "update firstmate", "pull the latest firstmate"),
+  asks to undo a firstmate update, or asks which version each home is running.
 user-invocable: true
 metadata:
   internal: true
@@ -95,6 +96,45 @@ This touches only the firstmate repo and its own worktrees, never anything under
    For example: "Captain, firstmate and both second mates are now on the latest."
    Say plainly when a mate got the message rather than a clean reload, and why - never let a partial reload read as a full one.
    Surface any skipped target whose reason needs the captain's attention - for instance a home with its own un-landed changes (diverged) or local edits (dirty), which were left untouched on purpose.
+
+## Which version is live
+
+```sh
+FM_HOME=<this-firstmate-home> bin/fm-update.sh --live
+```
+
+It only reads, and prints one line per home: the full commit its copy is on, `previous=` (the commit it was on before it last moved, or `none`), and its path.
+A remote second mate has two lines, `code root:` and `home:`, for the two copies on its host; `unreadable` means that host could not answer, including one whose copy predates `--live`.
+`uncommitted-changes` means the commit alone does not describe what that copy runs.
+The commit is what scripts run from now; an agent's loaded instructions are that new only after the restart the update reports.
+
+## Undo an update
+
+Run this only when the captain asks for it or has approved it for this update.
+It returns each home the update moved to the commit it ran before.
+
+1. **Capture first:** save the output of `bin/fm-update.sh --live`, because a version from before `--live` cannot print it after the undo.
+   The `firstmate:` line's commit is the bad commit, and its `previous=` is the good one.
+2. **Pick the homes:** only a copy that is on the bad commit is undone; leave every other one as it is.
+   Its target is its own `previous=`, or the good commit when that says `none`.
+3. **Move the running firstmate first, then each second mate**, so that no startup or spawn sync carries a second mate forward again:
+   ```sh
+   git -C <home> status --porcelain --untracked-files=no   # must print nothing
+   git -C <home> reset --keep <target>
+   ```
+   `reset --keep` refuses rather than overwrite a local change; never use `--hard`, force, or stash, and report a refusal.
+   On a remote host run the same two commands over SSH, on the code root first and then the home.
+   The update that first brought in `previous=` recorded nothing: take each target from that update's `updated <old>..<new>` line.
+4. **Restart what holds the bad code:**
+   - second mates: `FM_HOME=<this-firstmate-home> bin/fm-secondmate-restart.sh <fm-id>...` with every live one that moved;
+   - the running firstmate: exit its session and start it again, since loaded instructions cannot be reloaded;
+   - each moved local home that has `config/dispatcher`: `env -u FM_STATE_OVERRIDE -u FM_CONFIG_OVERRIDE FM_HOME=<home> FM_ROOT_OVERRIDE=<home's-code> <home's-code>/bin/fm-dispatcher.sh restart-if-changed`, where the code path is the running firstmate's repository for this home and the home itself for a second mate (`bin/fm-on.sh <id> fm-dispatcher.sh restart-if-changed` for a remote one);
+   - each moved local home: `env FM_HOME=<home> FM_ROOT_OVERRIDE=<home's-code> <home's-code>/bin/fm-procevent-when.sh rebind-all`, so armed watches still fire.
+5. **Confirm:** `git -C <home> rev-parse HEAD` prints the target for every copy moved, the restart command reports each second mate `restarted:`, and no dispatcher line says `not restarted`.
+
+The undo holds only until the next update, which fast-forwards to the same commit again unless its source has been fixed or reverted by then.
+It moves tracked files only and cannot reverse anything the bad version already did: records, state, or settings it wrote or converted under the gitignored `data/`, `state/`, and `config/` folders, messages it sent, merges and pushes it made, or tools it installed.
+If the older version cannot read a converted record, stop and report it rather than editing the record by hand.
 
 ## Safety
 

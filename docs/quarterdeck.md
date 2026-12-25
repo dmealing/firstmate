@@ -22,9 +22,10 @@ Optional `key=value` lines tune it; blank lines and `#` comments are ignored, an
 | `web` | `firstmate-quarterdeck-web`, then `attention-axi-web` | The Quarterdeck server command, a name on `PATH`. |
 | `unit` | `firstmate-quarterdeck-web.service attention-axi-web.service` | User service units to adopt or start, space-separated. |
 | `port` | `4380` | The server's port. |
-| `url` | the tailnet address, else `127.0.0.1`, with the port | The link firstmate prints. |
+| `url` | `http://127.0.0.1:<port>/`, plus a separate remote link while Tailscale is up | The link firstmate prints first; setting it makes it the only link and drops the remote one. |
 | `home-id` | the second mate identity, else `main` | This home's id in item keys and as the Quarterdeck session. |
 | `label` | the home id | The plain name Quarterdeck shows for this home. |
+| `repo` | none | The GitHub repository, `<owner>/<name>`, that [installs](#installing-a-new-version) come from. |
 | `auto-recheck-days` | off | File one re-check request per aged call at most every N days. Each newly filed request raises one `check: reconcile-request <id>` notification. |
 
 For one release, the old command names (`bin/fm-attention.sh`, `bin/fm-attention-lib.sh`, and `bin/fm-procevent-attention.sh`), the legacy `FM_ATTENTION_*` environment overrides, and any already-registered `attention-<home-id>` listener continue working alongside the `quarterdeck` names.
@@ -44,7 +45,7 @@ To test the hold scripts in a throwaway home, export `QUARTERDECK_HOME` as a tem
 
 Firstmate uses only the Quarterdeck command's AXI interface: its `--json` output and exit codes.
 It never reads or writes Quarterdeck's own files and never calls its HTTP API.
-It reads the command's `add --help` and `resolve --help` once per run and passes only the flags the command declares, so the same firstmate works with today's Quarterdeck command and starts using action items, standard answers, snoozing, raised times, and `--reason`/`--by`/`--decision` on `resolve` as soon as the command offers them.
+It reads the command's `add --help` and `resolve --help` once per run and passes only the flags the command declares, so the same firstmate works with today's Quarterdeck command and starts using action items, standard answers, snoozing, raised times, topics, and `--reason`/`--by`/`--decision` on `resolve` as soon as the command offers them.
 
 ## Items
 
@@ -65,6 +66,8 @@ The stamp names the call: an answer or park writes its resolution record before 
 | actions | `backlog`, `someday`, and `recheck`, when the command offers standard answers; `now`, `next`, `drop`, and `already_done` too when the `--action` line of its `add --help` names them. |
 | snoozed until | A dated hold's `--until` date, when the command offers snoozing. |
 | raised at | The hold's own recorded `Captain hold set:` timestamp (`--raised-at`), when the command offers it and the hold recorded one; omitted when unknown. |
+| topic | The task on the hold's `Captain hold origin:` line, with that task's title as the heading, when the command offers `--topic`; open questions with one topic show as one card, each with its own answer. None without an origin or when held with `--unrelated`. A heading is never a task id: an origin with no title on the backlog keeps the heading last sent, else `Related questions`. |
+| made row | Sent (`--made-row`) only when recording the hold is what added the backlog row, and only when the command offers it. Quarterdeck then treats the row as the question; without the mark the row stays a task. A row that was already there never gets it. |
 | body | The question, then a context block, described below. |
 
 The body leads with the hold reason, then a `Context` block built only from structured task fields, so the captain can see what the question is about without asking:
@@ -133,9 +136,12 @@ When a session relays a question that a second mate's own page item already carr
 
 Each flagged home binds and registers one process-event source, `quarterdeck-<home-id>`, run by `bin/fm-procevent-quarterdeck.sh`.
 If a home still has the pre-rename `attention-<home-id>` listener registered, `listen` and `sync` leave it in place rather than registering a duplicate, and `bin/fm-procevent-attention.sh` delegates to `bin/fm-procevent-quarterdeck.sh` until that listener is retired and replaced by `quarterdeck-<home-id>`.
+The listener keeps collecting through a long turn, even while the home's supervision cycle is down, for as long as the session that holds the home's lock is alive.
 For a captain call it reports only answers to keys this home published and still records, so each home feeds only its own backlog.
 A notice the home posted with `fyi` belongs to no task, so what the captain does on one goes to firstmate instead: a reply, a snooze, or a re-check becomes one inbox note (`bin/fm-inbox.sh`) that holds the captain's words and the notice's title and body.
-When the captain presses "This needs my answer", Quarterdeck delivers an ordinary answer with the structured field `action: "needs-answer"`; the listener acts on that field only, logs one `notice.missed` event in the fleet ledger with key, title, and author, runs a decision on that notice with `fyi` disallowed to hold a question with real options, and resolves the old notice once the new question is held, making repeated deliveries idempotent.
+When the captain presses "This needs my answer", Quarterdeck delivers an ordinary answer with the structured field `action: "needs-answer"`; the listener acts on that field only, logs one `notice.missed` event in the fleet ledger with key, title, and author, runs a decision on that notice with `fyi` disallowed to hold a question with real options, and resolves the old notice once the new question is on the page, making repeated deliveries idempotent.
+When that decision ends without asking, the live firstmate is handed the id to hold the question under, and the notice stays open until that question is on the page.
+When the question cannot be held or the page does not take it, the notice stays open, the live firstmate is told why, and it is tried again.
 Already done asks for nothing, so its note says that and the notice closes.
 The note wakes the live session, or the dispatcher when it owns the wakes, and the notice then gets a result line and closes.
 A reply that could not be handed over stays on the page and is tried again.
@@ -203,9 +209,38 @@ There is one server per machine, shared by every home:
 2. An installed but stopped one is started.
 3. A healthy listener on the port is reused.
 4. Otherwise the server command starts detached under a machine-wide lock, so two homes never start two servers.
+   It starts without the calling home's own settings, so it behaves the same whichever home starts it, and Quarterdeck's `config.json` must name the main home as `inboxHome`.
 
 That server shows the default ledger.
 A home whose `QUARTERDECK_HOME` names another ledger never uses the service units or port 4380, and needs its own `port` to be served.
+
+## Installing a new version
+
+`bin/fm-quarterdeck-install.sh <commit>` replaces the installed Quarterdeck with the build of one full commit id, and `--check` prints the verdict without changing anything.
+Every home on the machine shares one work database, and installing a new version upgrades it, so the command refuses in two cases:
+
+- **The database would be upgraded without the captain's answer.**
+  Ask with the task id and option the command looks for, where `<N>` is the version its refusal names:
+
+  ```sh
+  bin/fm-captain-hold.sh hold quarterdeck-db-v<N> --title "Upgrade the work database" \
+    --reason "May the next Quarterdeck install upgrade the shared work database?" \
+    --option "Upgrade the work database to version <N>" --option "Not yet" \
+    --recommend "Upgrade the work database to version <N>"
+  ```
+
+  Only that exact answer counts, recorded in the home that runs the install; an answer with added words does not.
+- **A question about it is still open.**
+  An open or snoozed question or action, on Quarterdeck or in this home's backlog, that links any pull request between the installed commit and the new one stops the install until the captain settles it.
+  A question that mentions a pull request only in its words is not seen, so link the pull request on the task.
+
+The command also refuses when it cannot read a version, an answer, a question, or a pull request list.
+After the restart the command sends one test note through the page, and it reports a failure when the note does not reach the main home.
+The test note wakes no home and is cleared at once.
+
+The first install through the command needs `--installed <commit>`, and so does the first one after an install made some other way, because the recorded commit lives inside the installed package.
+`bin/fm-quarterdeck-install.sh --help` owns the steps, settings, and exit codes.
+This command is the one part of firstmate that opens Quarterdeck's database and package directly.
 
 ## Limits
 

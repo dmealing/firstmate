@@ -142,7 +142,7 @@ run_update() {
   local w=$1
   PATH="$w/fakebin:$PATH" FM_FAKE_DIR="$w/fake" \
     FM_SSH_BIN="${FM_TEST_SSH_BIN:-ssh}" \
-    FM_ROOT_OVERRIDE="$w/main" FM_HOME="$w/home" "$UPDATE" 2>/dev/null
+    FM_ROOT_OVERRIDE="$w/main" FM_HOME="$w/home" "$UPDATE" "${@:2}" 2>/dev/null
 }
 
 # --- T1: main + secondmate behind, instruction change; FF, not a merge ------
@@ -725,6 +725,75 @@ test_self_update_source_rewrite_is_skipped() {
   pass "T15 a non-fast-forward self-update source is skipped, never forced"
 }
 
+# --- T16: --live reports what runs, and the documented undo works -----------
+test_live_reports_and_undo_returns_previous() {
+  local w out old new home
+  w=$(new_world t16-live)
+  add_sm "$w" sm1
+  old=$(git -C "$w/main" rev-parse HEAD)
+
+  out=$(run_update "$w" --live) || fail "--live failed: $out"
+  assert_contains "$out" "firstmate: $old previous=none home=$w/main" "--live did not report the primary before any update"
+
+  bump_origin "$w" instr
+  run_update "$w" >/dev/null || fail "the update failed"
+  new=$(git -C "$w/main" rev-parse HEAD)
+
+  out=$(run_update "$w" --live) || fail "--live failed: $out"
+  assert_contains "$out" "firstmate: $new previous=$old home=" "the primary's previous commit was not recorded"
+  assert_contains "$out" "secondmate sm1: $new previous=$old home=" "the secondmate's previous commit was not recorded"
+  assert_equals "$new" "$(git -C "$w/main" rev-parse HEAD)" "--live moved the primary"
+
+  # A second run moves nothing, so it must keep the record.
+  run_update "$w" >/dev/null || fail "the second update failed"
+  printf 'edit\n' >> "$w/sm1/README.md"
+  out=$(run_update "$w" --live)
+  assert_contains "$out" "secondmate sm1: $new previous=$old uncommitted-changes home=" "a dirty home was not flagged"
+  git -C "$w/sm1" show HEAD:README.md > "$w/sm1/README.md"
+
+  # The updatefirstmate skill's undo commands: primary first, then the mate.
+  for home in "$w/main" "$w/sm1"; do
+    assert_equals "" "$(git -C "$home" status --porcelain --untracked-files=no)" "$home is not clean"
+    git -C "$home" reset -q --keep refs/worktree/fm/previous-head || fail "undo refused for $home"
+    assert_equals "$old" "$(git -C "$home" rev-parse HEAD)" "undo did not return $home"
+  done
+  [ "$(git -C "$w/main" symbolic-ref --short HEAD)" = main ] || fail "undo left the default branch"
+  git -C "$w/sm1" symbolic-ref -q HEAD >/dev/null && fail "undo attached the secondmate"
+  pass "T16 --live reports each home's commit and the recorded one undoes the update"
+}
+
+# --- T17: --live covers a remote home, and the host verb reads both copies ---
+test_live_reports_remote_copies() {
+  local w out head
+  w=$(new_world t17-live)
+  add_sm "$w" sm1
+  head=$(git -C "$w/main" rev-parse HEAD)
+
+  out=$(FM_HOME="$w/sm1" FM_ROOT_OVERRIDE="$w/main" \
+    "$ROOT/bin/fm-remote-secondmate-control.sh" live other 2>&1) && fail "another mate's home was accepted: $out"
+  out=$(FM_HOME="$w/sm1" FM_ROOT_OVERRIDE="$w/main" \
+    "$ROOT/bin/fm-remote-secondmate-control.sh" live sm1 2>&1) || fail "the host verb failed: $out"
+  assert_contains "$out" "code root: $head previous=none home=$w/main" "the host's code root was not reported"
+  assert_contains "$out" "home: $head previous=none home=" "the host's secondmate home was not reported"
+
+  cat > "$w/fakebin/fake-ssh" <<'SH'
+#!/usr/bin/env bash
+cat > /dev/null
+[ -z "${FAKE_SSH_DOWN:-}" ] || exit 255
+printf 'code root: abc previous=none home=/srv/fm\nhome: abc previous=none home=/srv/sm9\n'
+SH
+  chmod +x "$w/fakebin/fake-ssh"
+  printf -- '- sm9 - remote domain (host: remote-mac; root: /srv/fm; home: /srv/sm9; scope: things; projects: p; added 2026-09-03)\n' \
+    > "$w/home/data/secondmates.md"
+
+  out=$(FM_TEST_SSH_BIN="$w/fakebin/fake-ssh" run_update "$w" --live)
+  assert_contains "$out" "remote secondmate sm9 on remote-mac, code root: abc" "the remote code root line is missing"
+  assert_contains "$out" "remote secondmate sm9 on remote-mac, home: abc" "the remote home line is missing"
+  out=$(FAKE_SSH_DOWN=1 FM_TEST_SSH_BIN="$w/fakebin/fake-ssh" run_update "$w" --live)
+  assert_contains "$out" "remote secondmate sm9 on remote-mac: unreadable" "an unreachable host was not reported"
+  pass "T17 --live covers a remote secondmate's code root and home"
+}
+
 test_updates_main_and_secondmate
 test_reread_gate_is_instruction_only
 test_bin_only_advance_restarts
@@ -745,5 +814,8 @@ test_update_restarts_switched_on_dispatchers
 test_self_update_source_follows_branch
 test_self_update_source_refuses_unusable_config
 test_self_update_source_rewrite_is_skipped
+
+test_live_reports_and_undo_returns_previous
+test_live_reports_remote_copies
 
 echo "# all fm-update tests passed"

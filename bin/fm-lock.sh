@@ -78,7 +78,7 @@ if [ "${1:-}" = "status" ]; then
   exit 0
 fi
 
-me=$(fm_session_lock_anchor_pid) || {
+if ! _fm_harness_ancestry_walk; then
   if fm_win_boundary_applies; then
     # Here the parent link does not reach the harness at all, so "not in the
     # ancestry" would describe the wrong problem and send the reader hunting a
@@ -89,6 +89,12 @@ me=$(fm_session_lock_anchor_pid) || {
   else
     echo "error: cannot locate harness process in ancestry" >&2
   fi
+  exit 1
+fi
+INIT_ANCESTRY_PIDS=$_FM_ANCESTRY_PIDS
+INIT_ANCESTRY_CLAUDE_PIDS=$_FM_ANCESTRY_CLAUDE_PIDS
+me=$(_fm_session_lock_anchor_from_walk "$INIT_ANCESTRY_PIDS" "$INIT_ANCESTRY_CLAUDE_PIDS") || {
+  echo "error: cannot locate harness process in ancestry" >&2
   exit 1
 }
 probe=$(mktemp "$STATE/.lock-write.XXXXXX" 2>/dev/null) || {
@@ -220,7 +226,7 @@ publish_lock_session_or_die() {
 # prior-session-sweep-is-finishing refusal is a takeover rule and does not
 # apply here.
 confirm_own_lock() {  # <recorded-pid>
-  local recorded pids waited=0
+  local recorded waited=0
   if [ "$CLAIM_LOCK_HELD" -ne 1 ]; then
     fm_lock_acquire_wait "$CLAIM_LOCK" --refuse-unreapable || exit 1
     CLAIM_LOCK_HELD=1
@@ -228,8 +234,8 @@ confirm_own_lock() {  # <recorded-pid>
   fi
   recorded=$(cat "$LOCK" 2>/dev/null || true)
   if [ "$recorded" = "$me" ] || fm_session_lock_owned_by_self "$STATE"; then
-    if [ "$recorded" != "$me" ] && pids=$(fm_harness_ancestry_pids) \
-      && ! fm_harness_pid_listed "$recorded" "$pids" \
+    if [ "$recorded" != "$me" ] && { [ "$_FM_ANCESTRY_WALKED" -eq 1 ] || _fm_harness_ancestry_walk; } \
+      && ! fm_harness_pid_listed "$recorded" "$_FM_ANCESTRY_PIDS" \
       && fm_lock_acquire_wait_max "$LEASE_LOCK" "$LEASE_LOCK_WAIT"; then
       LEASE_LOCK_HELD=1
       REANCHOR=$recorded
@@ -259,7 +265,7 @@ refuse_live_owner() {  # <recorded-pid>
 
 if [ -f "$LOCK" ] && [ ! -L "$LOCK" ]; then
   old=$(cat "$LOCK" 2>/dev/null || true)
-  if [ "$old" = "$me" ] || fm_session_lock_owned_by_self "$STATE"; then
+  if [ "$old" = "$me" ] || _fm_session_lock_owned_by_self_with_walk "$STATE" "$INIT_ANCESTRY_PIDS" "$INIT_ANCESTRY_CLAUDE_PIDS"; then
     confirm_own_lock "$old"
     old=$(cat "$LOCK" 2>/dev/null || true)
   fi
@@ -267,6 +273,10 @@ if [ -f "$LOCK" ] && [ ! -L "$LOCK" ]; then
     refuse_live_owner "$old"
   fi
 fi
+# Discard the pre-lock walk before acquiring CLAIM_LOCK so every post-lock
+# check reads process state fresh.
+INIT_ANCESTRY_PIDS=
+INIT_ANCESTRY_CLAUDE_PIDS=
 
 if [ "$CLAIM_LOCK_HELD" -ne 1 ]; then
   if ! fm_lock_try_acquire "$CLAIM_LOCK"; then

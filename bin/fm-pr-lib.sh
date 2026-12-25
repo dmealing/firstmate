@@ -374,8 +374,11 @@ fm_pr_json_draft_state() {  # <pull-request-json>
   ' 2>/dev/null || true
 }
 
+FM_PR_IS_DARWIN=0
+[ "$(uname)" = Darwin ] && FM_PR_IS_DARWIN=1
+
 fm_pr_file_mode() {
-  if [ "$(uname)" = Darwin ]; then
+  if [ "$FM_PR_IS_DARWIN" = 1 ]; then
     /usr/bin/stat -f %Lp "$1" 2>/dev/null
   else
     stat -c %a "$1" 2>/dev/null
@@ -383,7 +386,7 @@ fm_pr_file_mode() {
 }
 
 fm_pr_file_device() {
-  if [ "$(uname)" = Darwin ]; then
+  if [ "$FM_PR_IS_DARWIN" = 1 ]; then
     /usr/bin/stat -f %d "$1" 2>/dev/null
   else
     stat -c %d "$1" 2>/dev/null
@@ -391,7 +394,7 @@ fm_pr_file_device() {
 }
 
 fm_pr_file_link_count() {
-  if [ "$(uname)" = Darwin ]; then
+  if [ "$FM_PR_IS_DARWIN" = 1 ]; then
     /usr/bin/stat -f %l "$1" 2>/dev/null
   else
     stat -c %h "$1" 2>/dev/null
@@ -399,7 +402,7 @@ fm_pr_file_link_count() {
 }
 
 fm_pr_file_inode() {
-  if [ "$(uname)" = Darwin ]; then
+  if [ "$FM_PR_IS_DARWIN" = 1 ]; then
     /usr/bin/stat -f %i "$1" 2>/dev/null
   else
     stat -c %i "$1" 2>/dev/null
@@ -420,13 +423,18 @@ fm_pr_file_identity() {
 }
 
 fm_pr_sha256() {
-  if command -v shasum >/dev/null 2>&1; then
-    shasum -a 256 "$1" 2>/dev/null | awk '{print $1}'
-  elif command -v sha256sum >/dev/null 2>&1; then
-    sha256sum "$1" 2>/dev/null | awk '{print $1}'
+  local line hash
+  if command -v sha256sum >/dev/null 2>&1; then
+    line=$(sha256sum "$1" 2>/dev/null) || return 1
+  elif command -v shasum >/dev/null 2>&1; then
+    line=$(shasum -a 256 "$1" 2>/dev/null) || return 1
   else
     return 1
   fi
+  IFS=' ' read -r hash _ <<< "$line"
+  hash=${hash#\\}
+  [ -n "$hash" ] || return 1
+  printf '%s\n' "$hash"
 }
 
 # Callers pass the containing directory's device read in the same invocation,

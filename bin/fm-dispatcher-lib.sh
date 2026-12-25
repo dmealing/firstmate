@@ -23,7 +23,8 @@
 #   events/<id>/         one event being handled:
 #     rows               its wake sequence numbers, one a line
 #     queue              those queue rows, verbatim
-#     task class rule    single values ("-" when the event names no task)
+#     task class rule    single values ("-" when the event names no task); class
+#                        is the router's, or `look` when a script books it again
 #     group              what later rows must match to join this event
 #     follow-ups         ids of the follow-ups this event fires
 #     worker             the decision worker's pid and process identity
@@ -32,6 +33,7 @@
 #     not-before         epoch before which no worker is started
 #     cursor lines       the status span the decision was shown
 #     outcome.json       what was decided; from here on no model is needed
+#     look               the task's recorded facts as the latest try started
 #     message prompt closing result.json errors
 #                        the conversation, rewritten by each try
 #     try                the running or cut-off try's session id; gone once
@@ -47,16 +49,24 @@
 #                        filed yet: {title, body} with, for a question, asks,
 #                        task (the event's) and, while it is being filed, target
 #   followups/<id>.json  waiting follow-ups (bin/fm-followup.sh)
+#   looks/<task>.json    what a model's last look at a task had before it: when, the
+#                        facts, and the notices it was about (bin/fm-look.sh)
 #   engine-failures      one byte per engine failure since the last success
 #   stalled              news of a stuck event is out; gone once none is stuck
 #   catch-up-seen        how much of the journal the session has been shown
 #   parked               the session's Stop hook is waiting beside the dispatcher
+#   live.inbox/          instructions decisions handed to the live session, in the
+#                        format of bin/fm-task-inbox-lib.sh (THE LIVE SESSION'S
+#                        INSTRUCTIONS below), plus two marks of its own:
+#     .rung              the newest record a ring has named
+#     .told              the newest record the captain was told is unread
 #   list taken journaled snapshot, watcher.out, watcher.err, worker.log
 #                        scratch and logs, rewritten or appended as it runs
 
 # What a decision worker does with a router verdict, as awk rules over the class
 # in $5 and the rule in $6. The router names a command for a `script` verdict but
-# nothing runs it on its own, so a conversation does; a hold answered or parked is
+# only a deploy-ready one is run on its own (bin/fm-decision.sh), so a conversation
+# does the rest; a hold answered or parked is
 # already recorded by the command that did it; a question for the captain goes to
 # a conversation, which checks what already waits before it adds one; and so does a
 # hold whose date arrived, because the captain may have settled it since.
@@ -64,7 +74,7 @@
 fm_dispatch_class_awk='
   $6 == "resolved-key" { $5 = "record" }
   $6 == "captain-question" || $6 == "hold-due" { $5 = "model" }
-  $5 == "script" { $5 = "model" }'
+  $5 == "script" && $6 != "deploy-ready" { $5 = "model" }'
 
 _FM_DISPATCHER_LIB_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 
@@ -235,12 +245,95 @@ fm_dispatch_reopen_rows() {  # <state-dir>
   fm_recovery_marker_publish "$1/.watcher-down" downtime
 }
 
+# THE LIVE SESSION'S INSTRUCTIONS. A decision's `hand_to_live` is a record of the
+# steering inbox state/dispatch/live.inbox, and acknowledging the record is the
+# only proof it was read. The session's parked Stop hook rings: it ends with the
+# doorbell as its wake, so nothing is typed into the session's composer and no
+# wake is queued for the dispatcher. A record no ring has named yet rings at
+# once; after that the inbox's own grace, spacing, and ring limit apply. Away and
+# quiet mode hold every ring. A record still unread when the rings are spent, or
+# when no hook was there to ring, is news for the captain once.
+# Each function that needs the inbox library loads it in a subshell, so a home
+# with nothing waiting pays one file test.
+fm_dispatch_live_open() {  # <state-dir>
+  local rec
+  for rec in "$1/dispatch/live.inbox"/*.msg; do
+    [ ! -f "$rec" ] || return 0
+  done
+  return 1
+}
+
+fm_dispatch_live_hand() (  # <state-dir> <text>
+  # shellcheck source=bin/fm-task-inbox-lib.sh
+  . "$_FM_DISPATCHER_LIB_DIR/fm-task-inbox-lib.sh"
+  fm_task_inbox_write_unless_open "$1/dispatch" live "$2" >/dev/null
+)
+
+# The number a mark of the inbox names, 0 when there is none.
+_fm_dispatch_live_mark() {  # <inbox-dir> <mark>
+  fm_task_inbox_seq_of "$(cat "$1/$2" 2>/dev/null)" || echo 0
+}
+
+# The number of the newest unread record.
+_fm_dispatch_live_newest() {  # <inbox-dir>
+  local rec n newest=0
+  for rec in "$1"/*.msg; do
+    n=$(fm_task_inbox_seq_of "${rec##*/}") && [ "$n" -gt "$newest" ] && newest=$n
+  done
+  echo "$newest"
+}
+
+fm_dispatch_live_due() (  # <state-dir>
+  [ ! -e "$1/.afk" ] && fm_dispatch_live_open "$1" || exit 1
+  # shellcheck source=bin/fm-task-inbox-lib.sh
+  . "$_FM_DISPATCHER_LIB_DIR/fm-task-inbox-lib.sh"
+  dir="$1/dispatch/live.inbox"
+  [ "$(_fm_dispatch_live_newest "$dir")" -le "$(_fm_dispatch_live_mark "$dir" .rung)" ] || exit 0
+  case "$(fm_task_inbox_due_action "$1/dispatch" live)" in 'ring '*) exit 0 ;; esac
+  exit 1
+)
+
+# Record one ring and print its doorbell. Fails, printing nothing, when nothing
+# is unread or the ring cannot be recorded, so no wake can repeat unbounded.
+fm_dispatch_live_ring() (  # <state-dir>
+  # shellcheck source=bin/fm-task-inbox-lib.sh
+  . "$_FM_DISPATCHER_LIB_DIR/fm-task-inbox-lib.sh"
+  dir="$1/dispatch/live.inbox"
+  oldest=$(fm_task_inbox_oldest_unhandled "$1/dispatch" live) || exit 1
+  newest=$(_fm_dispatch_live_newest "$dir")
+  if [ "$newest" -gt "$(_fm_dispatch_live_mark "$dir" .rung)" ]; then
+    # A new record starts the ring limit again for everything unread.
+    rm -f "$dir/.ring-state"
+  fi
+  fm_task_inbox_record_ring "$1/dispatch" live "$oldest" || exit 1
+  fm_dispatch_put "$dir/.rung" "$(printf '%03d.msg' "$newest")" || exit 1
+  printf "Firstmate instructions waiting: a decision handed this session work only it can do. Read each '%s'/*.msg in numeric order, acknowledge the ones you read with %s '%s' <NNN.msg>..., then act on each now.\n" \
+    "$dir" "'$_FM_DISPATCHER_LIB_DIR/fm-task-inbox-ack.sh'" "$dir"
+)
+
+# Tell the captain, once a record, about an instruction left unread for longer
+# than every ring takes.
+fm_dispatch_live_overdue() (  # <state-dir>
+  fm_dispatch_live_open "$1" || exit 0
+  # shellcheck source=bin/fm-task-inbox-lib.sh
+  . "$_FM_DISPATCHER_LIB_DIR/fm-task-inbox-lib.sh"
+  dir="$1/dispatch/live.inbox" told=$(_fm_dispatch_live_mark "$1/dispatch/live.inbox" .told)
+  limit=$(( $(fm_task_inbox_grace_secs) * ($(fm_task_inbox_ring_max) + 1) ))
+  for rec in "$dir"/*.msg; do
+    n=$(fm_task_inbox_seq_of "${rec##*/}") && [ "$n" -gt "$told" ] && [ -f "$rec" ] || continue
+    [ "$(fm_path_age "$rec")" -ge "$limit" ] || continue
+    fm_dispatch_news "$1" "live-${rec##*/}" "Firstmate's main session has not picked up an instruction" \
+      "Firstmate's main session has not read this for $((limit / 60)) minutes; it may be closed or busy. The instruction is kept for it. $(fm_task_inbox_body "$rec")" || exit 1
+    fm_dispatch_put "$dir/.told" "${rec##*/}" || exit 1
+  done
+)
+
 # Wait while the dispatcher owns the home. One waiter per home: the newest names
 # itself in state/dispatch/parked and older ones leave. Two misses in a row are
 # needed, so a service restart is not a loss.
 # Returns 0 when ownership is gone, 1 when a newer waiter took over, 2 when
-# <seconds> passed first.
-fm_dispatcher_park() {  # <state-dir> <config-dir> <seconds>
+# <seconds> passed first, 3 when `ring` is given and the live session is due one.
+fm_dispatcher_park() {  # <state-dir> <config-dir> <seconds> [ring]
   local parked="$1/dispatch/parked" me="${BASHPID:-$$}" misses=0 poll=${FM_DISPATCHER_PARK_POLL:-15} end
   end=$(( $(date +%s) + $3 ))
   fm_dispatch_put "$parked" "$me" || return 1
@@ -248,6 +341,7 @@ fm_dispatcher_park() {  # <state-dir> <config-dir> <seconds>
     [ "$(cat "$parked" 2>/dev/null)" = "$me" ] || return 1
     if fm_dispatcher_owns "$1" "$2"; then
       misses=0
+      [ "${4:-}" != ring ] || ! fm_dispatch_live_due "$1" || return 3
     else
       misses=$((misses + 1))
       [ "$misses" -lt 2 ] || return 0

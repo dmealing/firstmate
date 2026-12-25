@@ -110,7 +110,7 @@ for _ in 1 2 3 4 5 6; do dispatcher once || true; done
 echo silent > "$FM_HOME/stub-mode"
 rm -f "$S/dispatch/engine-failures"
 for _ in 1 2 3; do dispatcher once || true; done
-is "$(journal | tail -n 1 | jq -r .verdict)" failed "two tries without a decision are a failed handling"
+is "$(journal | tail -n 1 | jq -r .verdict)" captain "two tries without a decision still tell a tagged line"
 assert_contains "$(tail -n 1 "$FM_HOME/page.log")" 'pull/9' "which tells the merge as well"
 rm -f "$FM_HOME/page.log"
 say_status alpha 'working [at=10] [for=captain] [class=progress]: The import is running'
@@ -136,8 +136,8 @@ is "$(engine_calls) $(grep -c 'ready for review' "$FM_HOME/page.log")" '2 1' "a 
 echo silent > "$FM_HOME/stub-mode"
 wake check captain-hold-due:renewal:2026-12-15 'check: captain hold renewal recheck due 2026-12-15'
 for _ in 1 2 3; do dispatcher once || true; done
-is "$(journal | tail -n 1 | jq -r .verdict)" failed "a due hold nobody decided is a failed handling"
-assert_contains "$(tail -n 1 "$FM_HOME/page.log")" 'recheck due 2026-12-15' "which is shown, never closed in silence"
+is "$(journal | tail -n 1 | jq -r .verdict)" routine "a due hold nobody decided goes to the live firstmate"
+assert_contains "$(cat "$S"/dispatch/live.inbox/*.msg)" 'recheck due 2026-12-15' "which is handed over, never closed in silence"
 pass "a captain hold that comes due is checked by a decision, never closed by script"
 
 new_home settle
@@ -335,13 +335,14 @@ new_home note-failed-decision
 echo fail > "$FM_HOME/stub-mode"
 leave_note
 for _ in 1 2 3; do dispatcher once || true; done
-is "$(engine_calls)" 2 "two unusable engine results are the failed handling's two tries"
-is "$(journal | tail -n 1 | jq -r .verdict)" failed "the handling is failed after them"
-assert_contains "$(cat "$S/inbox/.replies/$note")" 'tried twice' "the failed handling's words reach the note"
-[ -f "$S/inbox/.replies/$note.owed" ] || fail "the failed handling settled its note"
+is "$(engine_calls)" 2 "two unusable engine results are the event's two tries"
+is "$(journal | tail -n 1 | jq -r .verdict)" routine "nothing is asked of the captain after them"
+assert_contains "$(cat "$S"/dispatch/live.inbox/*.msg)" "Answer captain note $note with bin/fm-inbox.sh reply." "the live firstmate is asked to answer the note"
+assert_contains "$(cat "$S/inbox/.replies/$note")" 'No answer yet' "the note says it is still open"
+[ -f "$S/inbox/.replies/$note.owed" ] || fail "the hand-over settled its note"
 [ -f "$S/inbox/handled/$note.note" ] || fail "an owed note was left waiting"
 # The owed note is raised again by the recheck, and a later real answer settles
-# it over the failed handling's stub.
+# it over that stub.
 old_at=$(date -u -d "@$(($(date +%s) - 1000))" +%Y-%m-%dT%H:%M:%SZ)
 sed -i "s/^at=.*/at=$old_at/" "$S/inbox/handled/$note.note"
 raised=$("$ROOT/bin/fm-inbox.sh" recheck) || fail "the recheck should succeed"
@@ -350,7 +351,7 @@ echo captain > "$FM_HOME/stub-mode"
 dispatcher once || fail "the settling pass failed"
 assert_contains "$(cat "$S/inbox/.replies/$note.r2")" 'The fix is ready for review' "a later real answer settles the note"
 [ ! -f "$S/inbox/.replies/$note.owed" ] || fail "the owed marker outlived the answer"
-pass "a failed handling leaves its note owed, and a later real answer settles it"
+pass "a note nobody decided stays owed, and a later real answer settles it"
 
 new_home note-told
 echo captain > "$FM_HOME/stub-mode"
@@ -685,6 +686,10 @@ pass "a question that could not be held is tried again"
 decision_prompt_full=$(bash "$ROOT/bin/fm-branch-prompt.sh" --decision)
 assert_contains "$decision_prompt_full" 'Never tell the captain to type, paste, or say anything to firstmate' "decision prompt forbids telling the captain to type an instruction"
 assert_contains "$decision_prompt_full" 'hand_to_live' "decision prompt documents hand_to_live"
+assert_contains "$decision_prompt_full" "A failed check on this home's own pull request is handled in this decision, never put in \`hand_to_live\`" "a failed check is not handed over"
+assert_contains "$decision_prompt_full" 'gh-axi run view <run-id> --log-failed' "the failed job's log is read"
+assert_contains "$decision_prompt_full" 'gh-axi run rerun <run-id> --failed' "only the failed jobs are re-run"
+assert_contains "$decision_prompt_full" 'never a second re-run' "a test that fails again goes to the worker"
 
 new_home hand-live
 echo text > "$FM_HOME/stub-mode"
@@ -696,6 +701,140 @@ is "$(journal | jq -r '.hand_to_live')" 'Restart the worker mate' "journal recor
 assert_contains "$(cat "$S/branch-outcomes.jsonl")" 'Handed to live firstmate: Restart the worker mate' "outcome store hands the instruction to live firstmate"
 catch_out=$(bash "$ROOT/bin/fm-catch-up.sh" hook < /dev/null)
 assert_contains "$catch_out" '[for live firstmate: Restart the worker mate]' "catch-up surfaces hand_to_live to the live session"
+
+# The instruction rings the live session. The session's Stop hook runs from a
+# primary checkout under a process named claude, so give it both.
+CHECKOUT="$TMP_ROOT/checkout"
+git init -q "$CHECKOUT"
+fm_git_identity fmtest fmtest@example.invalid
+git -C "$CHECKOUT" commit -q --allow-empty -m init
+: > "$CHECKOUT/AGENTS.md"
+cp -R "$ROOT/bin" "$ROOT/docs" "$CHECKOUT/"
+mkdir -p "$TMP_ROOT/harness"
+ln -s "$(command -v bash)" "$TMP_ROOT/harness/claude"
+# The closing exit keeps the claude process alive as the hook's parent.
+# shellcheck disable=SC2016 # The inner shell expands these.
+turn_ends() {  # [<hook event>]: leaves the hook's words in hook.out and its exit in hook.rc
+  rm -f "$FM_HOME/hook.rc"
+  jq -cn --arg e "${1:-Stop}" '{session_id: "s1", hook_event_name: $e, stop_hook_active: false}' \
+    | FM_ROOT_OVERRIDE="$CHECKOUT" "$TMP_ROOT/harness/claude" -c '
+    printf "%s\n" "$$" > "$FM_HOME/state/.lock"
+    "$1/bin/fm-claude-stop-autoarm.sh"
+    exit $?' _ "$CHECKOUT" > "$FM_HOME/hook.out" 2>&1
+  echo "$?" > "$FM_HOME/hook.rc"
+}
+rang() { [ -e "$FM_HOME/hook.rc" ]; }
+waiting() { kill -0 "$(cat "$S/dispatch/parked" 2>/dev/null)" 2>/dev/null; }
+stays_quiet() {  # <what went wrong>: the hook has settled into its wait, and a while later still waits
+  rang_or_waits() { rang || waiting; }
+  wait_until "the hook to wait" rang_or_waits
+  sleep 1.5
+  ! rang || fail "$1: $(cat "$FM_HOME/hook.out")"
+}
+unread() { find "$S/dispatch/live.inbox" -maxdepth 1 -name '*.msg' 2>/dev/null | wc -l | tr -d ' '; }
+hand() {  # <instruction>: one decision hands it over
+  jq -rn --arg i "$1" '"DECISION " + ({verdict: "routine", summary: "handed over", captain: "", hand_to_live: $i, started: [], follow_ups: []} | tojson)' > "$FM_HOME/stub-text"
+  hands=$((${hands:-0} + 1))
+  local before
+  before=$(journal_count)
+  # No file stands behind this wake, so the running watcher cannot raise it too.
+  wake check "live-work-$hands" "check: work $hands needs the live session"
+  wait_until "the decision to be journaled" test_more_than "$before"
+}
+test_more_than() { [ "$(journal_count)" -gt "$1" ]; }
+queue_empty() { [ "$(queued)" = 0 ]; }
+
+new_home hand-live-rings
+echo text > "$FM_HOME/stub-mode"
+start_service
+wait_until "the dispatcher to own the home" dispatcher status >/dev/null
+turn_ends & hook=$!
+stays_quiet "a session with nothing to read was woken"
+hand 'Restart the worker mate'
+wait_until "the idle session to be rung" rang
+wait "$hook" 2>/dev/null
+is "$(cat "$FM_HOME/hook.rc")" 2 "the ring wakes the session"
+assert_contains "$(cat "$FM_HOME/hook.out")" "$S/dispatch/live.inbox" "the ring names the instructions"
+assert_contains "$(cat "$FM_HOME/hook.out")" 'fm-task-inbox-ack.sh' "and how to say they were read"
+assert_contains "$(cat "$S/dispatch/live.inbox/001.msg")" 'About the fleet: Restart the worker mate' "the whole instruction is on disk"
+
+# Unread at the next turn end: quiet until the re-ring is due, and a repeat adds nothing.
+turn_ends & hook=$!
+hand 'Restart the worker mate'
+is "$(unread)" 1 "the same open instruction is kept once"
+stays_quiet "the same open instruction rang twice"
+hand 'Run the update'
+wait_until "a new instruction to ring" rang
+wait "$hook" 2>/dev/null
+is "$(cat "$FM_HOME/hook.rc") $(unread)" '2 2' "a different instruction rings at once"
+
+export FM_TASK_INBOX_GRACE_SECS=1
+sleep 1.1
+turn_ends
+is "$(cat "$FM_HOME/hook.rc")" 2 "an unread instruction rings again once its spacing has passed"
+sleep 1.1
+turn_ends
+is "$(cat "$FM_HOME/hook.rc")" 2 "and a third time"
+sleep 1.1
+turn_ends & hook=$!
+stays_quiet "the rings have no limit"
+unset FM_TASK_INBOX_GRACE_SECS
+kill "$(cat "$S/dispatch/parked")" 2>/dev/null
+wait "$hook" 2>/dev/null
+
+# Acknowledging the instructions is what stops the rings.
+bash "$CHECKOUT/bin/fm-task-inbox-ack.sh" "$S/dispatch/live.inbox" 001.msg 002.msg || fail "the instructions could not be acknowledged"
+export FM_TASK_INBOX_GRACE_SECS=1
+turn_ends & hook=$!
+stays_quiet "a read instruction rang"
+hand 'Restart the worker mate'
+wait_until "the instruction given again after it was read to ring" rang
+wait "$hook" 2>/dev/null
+unset FM_TASK_INBOX_GRACE_SECS
+# A ring that came back as an event would be a decision nobody asked for.
+wait_until "the queue to empty after the rings" queue_empty
+is "$(journal_count)" "$hands" "a ring queues nothing for the dispatcher"
+pass "an instruction for the live session rings it until read, once per open instruction"
+
+# Away and quiet mode hold every ring.
+hand 'Close the old session'
+# The lookout cannot ring, and must stay to report a lost dispatcher.
+dispatcher lookout 2>/dev/null & lookout=$!
+wait_until "the lookout to wait" waiting
+sleep 1.5
+kill -0 "$lookout" 2>/dev/null || fail "a due instruction ended the lookout"
+kill "$(cat "$S/dispatch/parked")" 2>/dev/null
+wait "$lookout" 2>/dev/null
+: > "$S/.afk"
+turn_ends
+is "$(cat "$FM_HOME/hook.rc") $(cat "$FM_HOME/hook.out")" '0 ' "a session marked away was rung"
+rm -f "$S/.afk"
+wait_until "the dispatcher to own the home again" dispatcher status >/dev/null
+# A turn that an API error ended is woken no faster than its cooldown.
+: > "$S/.claude-autoarm-stopfailure-rewake"
+FM_CLAUDE_STOPFAILURE_REWAKE_COOLDOWN=8 turn_ends StopFailure & hook=$!
+stays_quiet "an error-ended turn was rung inside its cooldown"
+wait_until "the ring after the cooldown" rang
+wait "$hook" 2>/dev/null
+is "$(cat "$FM_HOME/hook.rc")" 2 "the ring comes after the cooldown"
+# shellcheck disable=SC2154 # Set by start_service.
+kill "$service"
+wait "$service" 2>/dev/null
+pass "away mode and the error cooldown hold the ring"
+
+new_home hand-live-unread
+echo text > "$FM_HOME/stub-mode"
+echo 'DECISION {"verdict":"routine","summary":"handed over","captain":"","hand_to_live":"Restart the worker mate","started":[],"follow_ups":[]}' > "$FM_HOME/stub-text"
+say_status alpha 'done [at=1]: update ready'
+dispatcher once || fail "a pass with hand_to_live failed"
+dispatcher once || fail "a pass with an unread instruction failed"
+[ ! -s "$FM_HOME/page.log" ] || fail "the captain was told before the rings were spent"
+touch -d '10 minutes ago' "$S/dispatch/live.inbox/001.msg" 2>/dev/null || touch -t 202001010000 "$S/dispatch/live.inbox/001.msg"
+dispatcher once || fail "a pass with an overdue instruction failed"
+dispatcher once || fail "a second pass with an overdue instruction failed"
+is "$(grep -c 'Restart the worker mate' "$FM_HOME/page.log")" 1 "an instruction nobody reads is news once"
+is "$(queued) $(engine_calls)" '0 1' "and never an event of its own"
+pass "an instruction no session picks up reaches the captain once"
 
 new_home hand-live-refused
 echo text > "$FM_HOME/stub-mode"
@@ -769,8 +908,27 @@ dispatcher once 2>/dev/null
 rm -f "$S"/dispatch/events/*/not-before
 dispatcher once || fail "fallback after two unusable tries failed"
 case "$(cat "$FM_HOME/page.log" 2>/dev/null)" in *fm-news:*) fail "unusable missing-kind fallback posted as fyi" ;; esac
-assert_contains "$(cat "$FM_HOME/data/backlog.md")" 'Look at it now' "fallback did not hold a question"
-pass "missing kind still unusable after two tries falls back to a held question, never fyi"
+assert_not_contains "$(cat "$FM_HOME/data/backlog.md")" 'alpha' "a question was held"
+assert_contains "$(cat "$S"/dispatch/live.inbox/*.msg)" 'missing kind' "the live firstmate was not handed the item"
+pass "missing kind still unusable after two tries goes to the live firstmate, never to the captain"
+
+# --- "fyi" with nothing to tell ---------------------------------------------------
+n=0
+new_home kind-empty-fyi
+echo text > "$FM_HOME/stub-mode"
+echo 'DECISION {"verdict":"routine","kind":"fyi","summary":"nothing new","captain":"","started":[],"follow_ups":[]}' > "$FM_HOME/stub-text"
+say_status alpha 'done [at=1]: built it'
+dispatcher once || fail "a fyi with no words was refused"
+is "$(engine_calls) $(journal | jq -r '.verdict + " " + (.kind // "none")')" '1 routine none' "a fyi with no words is one usable decision with no kind"
+for extra in '"kind":"question"' '"kind":"action"' '"kind":"fyi","options":["a","b"]' '"kind":"fyi","requested_action":"merge it"'; do
+  new_home "kind-empty-$((n = n + 1))"
+  echo text > "$FM_HOME/stub-mode"
+  printf 'DECISION {"verdict":"routine",%s,"summary":"nothing new","captain":"","started":[],"follow_ups":[]}\n' "$extra" > "$FM_HOME/stub-text"
+  say_status alpha 'done [at=1]: built it'
+  dispatcher once 2>/dev/null
+  is "$(journal_count) $(queued)" '0 1' "no words with $extra is still refused"
+done
+pass "fyi with no words and nothing asked is accepted, anything asked without words is refused"
 
 # --- one-question-per-card: local data/ paths refused by --check and safe in escalation ---
 new_home asks-data-path
@@ -797,5 +955,262 @@ rm -f "$S"/dispatch/events/*/not-before
 dispatcher once 2>/dev/null
 rm -f "$S"/dispatch/events/*/not-before
 dispatcher once || fail "escalation with a local data/ path in the status line failed"
-assert_contains "$(cat "$FM_HOME/data/backlog.md")" 'Look at it now' "escalation hold with a data/ path in status line was refused"
+assert_contains "$(cat "$S"/dispatch/live.inbox/*.msg)" 'nm-1-findings.txt' "the hand-over lost the data/ path of the status line"
 pass "unattached local data/ files are refused by --check, accepted when attached, and never break escalation"
+
+# --- the watcher's settings ---------------------------------------------------
+# A copy of bin/ whose watcher only records what it was started with.
+SETTINGS_BIN="$TMP_ROOT/settings-root/bin"
+mkdir -p "$TMP_ROOT/settings-root"
+cp -R "$ROOT/bin" "$SETTINGS_BIN"
+cat > "$SETTINGS_BIN/fm-watch.sh" <<'SH'
+#!/usr/bin/env bash
+printf '%s %s %s %s\n' "$$" "${FM_STALL_WAIT_COMMANDS:-unset}" "${FM_CHECK_INTERVAL:-unset}" \
+  "${FM_WATCH_HANDLING_SUCCESSOR:-unset}" > "$FM_HOME/watcher-env.tmp"
+mv "$FM_HOME/watcher-env.tmp" "$FM_HOME/watcher-env"
+while :; do sleep 0.1; done
+SH
+
+watcher_start() {  # start the copied dispatcher, wait for its record, set $seen
+  rm -f "$FM_HOME/watcher-env"
+  env -u FM_STALL_WAIT_COMMANDS -u FM_CHECK_INTERVAL bash "$SETTINGS_BIN/fm-dispatcher.sh" run 2>/dev/null &
+  service=$!
+  wait_until "the watcher to start" test -s "$FM_HOME/watcher-env"
+  wait_until "the watcher record" test -s "$S/dispatch/watcher"
+  seen=$(cat "$FM_HOME/watcher-env")
+  is "$(head -n 1 "$S/dispatch/watcher")" "${seen%% *}" "the recorded pid is the watcher's own"
+  seen=${seen#* }
+}
+watcher_end() {
+  kill "$service"
+  wait "$service" 2>/dev/null
+  [ ! -e "$S/dispatch/watcher" ] || fail "the watcher record was left behind"
+}
+
+new_home watch-settings-none
+watcher_start
+is "$seen" 'unset unset 1' "a home with no settings file starts the watcher as before"
+watcher_end
+pass "without watcher settings the watcher starts as before"
+
+new_home watch-settings
+# Slower than the pause before the record is taken: it must still name the watcher.
+printf 'sleep 0.5\nexport FM_STALL_WAIT_COMMANDS=queue-client\nexport FM_CHECK_INTERVAL=111\n' > "$FM_HOME/config/watch.env"
+watcher_start
+is "$seen" 'queue-client 111 1' "config/watch.env reaches the dispatcher's watcher"
+FM_STATE_OVERRIDE="$S" bash -c '. "$1/bin/fm-wake-lib.sh"; . "$1/bin/fm-dispatcher-lib.sh"; fm_dispatch_process_live "$2"' \
+  _ "$ROOT" "$S/dispatch/watcher" || fail "the record does not identify the running watcher"
+watcher_end
+printf 'export FM_CHECK_INTERVAL=30\n' > "$FM_HOME/config/x-mode.env"
+watcher_start
+is "$seen" 'queue-client 30 1' "x-mode.env wins over watch.env"
+watcher_end
+pass "the dispatcher's watcher takes the home's watcher settings, x-mode last"
+
+new_home watch-settings-broken
+printf 'export FM_STALL_WAIT_COMMANDS=queue-client\nif\n' > "$FM_HOME/config/watch.env"
+watcher_start
+assert_contains "$(cat "$S/dispatch/watcher.err")" 'watch.env' "a broken settings file is named in the watcher's errors"
+kill -0 "$service" 2>/dev/null || fail "a broken settings file stopped the dispatcher"
+watcher_end
+pass "a broken watch.env is reported and does not stop the dispatcher"
+
+# --- a repeat look whose recorded facts have not changed -------------------------
+checked='[{"name":"ci","status":"completed","conclusion":"success","started_at":"2026-01-01T00:00:00Z","id":1}]'
+pr_url=https://github.com/example/demo/pull/7
+observe_pr() {  # <head digit> <checks json> [<checked_at>]
+  mkdir -p "$FM_HOME/data/alpha"
+  jq -cn --arg url "$pr_url" --arg head "$(printf '%040d' "$1")" --argjson checks "$2" --arg at "${3:-$(date -u +%Y-%m-%dT%H:%M:%SZ)}" \
+    '{schema: "fm-contributions.v1", task: "alpha", records: [{url: $url, kind: "pr", checked_at: $at, error: null, verdict: null,
+      seen: [], pending: [], notified: [], observation: {state: "open", head: $head, checks: $checks, reviews: [], events: [], draft: false,
+        mergeable: "mergeable", can_merge: true, review_decision: ""}}]}' > "$FM_HOME/data/alpha/contributions.json"
+}
+transcript() { touch -t "$1" "$looks_wt/session.jsonl"; }
+axi() { ( cd "$FM_HOME" && tasks-axi "$@" ) >/dev/null || fail "tasks-axi $1 failed"; }
+only_followup() { find "$S/dispatch/followups" -name '*.json' | head -n 1; }
+edit_followup() { local f; f=$(only_followup); jq -c "$1" "$f" > "$f.new" && mv -f "$f.new" "$f"; }
+come_due() { edit_followup '.at = 1 | if .look then .look.every = 600 else . end'; }
+looks_booked() { journal | jq -c 'select(.class == "look")' | wc -l | tr -d ' '; }
+notice() {  # <orphan|stale|turn-ended>
+  case "$1" in
+    orphan) wake check progress-orphan:alpha 'check: progress-orphan alpha worker-dead' ;;
+    stale) wake stale fm-alpha 'stale: fm-alpha' ;;
+    wedge) wake stale fm-alpha "stale: fm-alpha (idle ${2:-60}s, possible wedge, escalation 1)" ;;
+    turn-ended) wake signal alpha.turn-ended 'signal: alpha.turn-ended' ;;
+  esac
+}
+# A home where a model has looked at alpha once, on <notice>, and booked a check.
+looked_home() {  # <name> [<follow-up json>]
+  local booked='{"at":"2099-01-01T00:00Z","task":"alpha","unless":"done","consider":"is it still working?"}'
+  new_home "$1"
+  export CLAUDE_CONFIG_DIR="$FM_HOME/claude"
+  looks_wt="$CLAUDE_CONFIG_DIR/projects/$(printf '%s' "$FM_HOME/wt" | tr -c 'A-Za-z0-9' '-')"
+  mkdir -p "$looks_wt"
+  printf 'kind=ship\nproject=demo\nharness=claude\nwindow=fm-alpha\nworktree=%s\npr=%s\n' "$FM_HOME/wt" "$pr_url" > "$S/alpha.meta"
+  transcript 202601010000
+  observe_pr 1 "$checked"
+  axi add beta 'other work'
+  axi add alpha 'the work' --start
+  echo text > "$FM_HOME/stub-mode"
+  printf 'DECISION {"verdict":"routine","summary":"looked","captain":"","started":[],"follow_ups":[%s]}\n' "${2-$booked}" > "$FM_HOME/stub-text"
+  say_status alpha 'working [at=1]: building'
+  notice "${3:-turn-ended}"
+  dispatcher once || fail "$1: the first look failed"
+  wait_until "$1: the first look" no_events
+  is "$(engine_calls)" 1 "$1: a model looks first"
+}
+no_events() { [ "$(event_count)" = 0 ]; }
+pass_once() { dispatcher once || fail "$1: the pass failed"; wait_until "$1" no_events; }
+
+looked_home look-again
+looked_at=$(jq .look.looked "$(only_followup)")
+come_due
+pass_once 'an unchanged check'
+is "$(engine_calls)" 1 "an unchanged check starts no model"
+is "$(looks_booked)" 1 "the journal has the look the script booked"
+is "$(queued)" 0 "its notification is acknowledged"
+is "$(jq -c '[.look.looked, .queued, .consider]' "$(only_followup)")" "[$looked_at,null,\"is it still working?\"]" "it is booked again and the limit stays"
+later=$(jq --argjson now "$(date +%s)" '.at - $now' "$(only_followup)")
+{ [ "$later" -gt 500 ] && [ "$later" -le 600 ]; } || fail "it should wait as long as the first time, got $later"
+edit_followup ".look.looked = $looked_at - 14300"
+come_due
+pass_once 'a check near the limit'
+is "$(engine_calls)" 1 "inside the limit there is still no model"
+is "$(jq .at "$(only_followup)")" "$((looked_at + 100))" "the next look is never past the limit"
+edit_followup ".look.looked = $looked_at - 14400"
+come_due
+pass_once 'a check at the limit'
+is "$(engine_calls)" 2 "at the limit a model looks though nothing changed"
+is "$(looks_booked)" 2 "and the script booked nothing for it"
+pass "a due check with unchanged facts is booked again by script until the limit"
+
+changed_look() {  # <what> <command...>: that change sends the check, booked with its facts, to a model
+  local what=$1 calls
+  shift
+  calls=$(engine_calls)
+  [ "$(jq '.look.facts != null' "$(only_followup)")" = true ] || fail "before $what the check has no stored facts"
+  "$@"
+  come_due
+  pass_once "$what"
+  is "$(engine_calls)" "$((calls + 1))" "$what starts a model"
+}
+append_line() { echo "$1" >> "$S/alpha.status"; }
+looked_home look-changed
+changed_look 'a new status line' append_line 'working [at=2]: testing'
+changed_look 'a grown transcript' transcript 202601010001
+changed_look 'a new head' observe_pr 2 "$checked"
+changed_look 'a changed check' observe_pr 2 '[{"name":"ci","status":"completed","conclusion":"failure","started_at":"2026-01-01T00:00:00Z","id":1}]'
+changed_look 'a hold' axi hold alpha --reason 'waits for the vendor' --kind external
+changed_look 'a dependency' axi block alpha --by beta
+is "$(looks_booked)" 0 "none of them is booked by script"
+pass "each kind of changed fact sends the check to a model"
+
+# When in doubt, a model.
+looked_home look-doubt
+changed_look 'a check with no stored facts' edit_followup 'del(.look)'
+changed_look 'an old PR observation' observe_pr 1 "$checked" 2026-01-01T00:00:00Z
+is "$(jq -c .look "$(only_followup)")" null "a look that could not read a fact stores none"
+observe_pr 1 "$checked"
+come_due
+pass_once 'a check after an unreadable fact'
+changed_look 'an unreadable transcript' rm -f "$looks_wt/session.jsonl"
+transcript 202601010000
+come_due
+pass_once 'a check after an unreadable transcript'
+changed_look 'an open question' append_line 'needs-decision [at=2] [key=q]: which one?'
+calls=$(engine_calls)
+come_due
+pass_once 'the check of a task with an open question'
+is "$(engine_calls)" "$((calls + 1))" "an unanswered question goes to a model though nothing changed since"
+append_line 'resolved [at=3] [key=q]: the first'
+come_due
+pass_once 'a check after the answer'
+changed_look 'an open blocker' append_line 'blocked [at=4] [key=b]: no login'
+append_line 'resolved [at=5] [key=b]: logged in'
+come_due
+pass_once 'a check after the blocker'
+changed_look 'a failure' append_line 'failed [at=6]: it broke'
+calls=$(engine_calls)
+come_due
+pass_once 'the check of a failed task'
+is "$(engine_calls)$(looks_booked)" "$((calls + 1))0" "a failed task goes to a model though nothing changed since"
+
+looked_home look-state '{"task":"alpha","state":"stopped","consider":"see why it stopped"}'
+notice stale
+pass_once 'a follow-up that waits for a state'
+is "$(engine_calls)$(looks_booked)" 20 "a follow-up that waits for a state goes to a model"
+looked_home look-must '{"at":"2099-01-01T00:00Z","task":"alpha","unless":"","consider":"install it"}'
+come_due
+pass_once 'a follow-up that must happen'
+is "$(engine_calls)$(looks_booked)" 20 "a follow-up that must happen at its time goes to a model"
+followup drop "$(basename "$(only_followup)" .json)"
+echo decide > "$FM_HOME/stub-mode"
+followup add --id promise --task alpha --at 1 --unless 'done' --consider 'tell the captain how it went' >/dev/null
+pass_once 'a promise'
+is "$(engine_calls)$(looks_booked)" 30 "a promise to the captain goes to a model"
+followup add --id loose --at 1 --consider 'look around' >/dev/null
+pass_once 'a look with no task'
+is "$(engine_calls)$(looks_booked)" 40 "a look with no task goes to a model"
+echo text > "$FM_HOME/stub-mode"
+printf 'DECISION {"verdict":"captain","summary":"slow","captain":"It is slow; I look again at noon.","kind":"fyi","started":[],"follow_ups":[{"at":"2099-01-01T00:00Z","task":"alpha","unless":"done","consider":"still slow?"}]}\n' > "$FM_HOME/stub-text"
+say_status alpha 'working [at=2]: slow'
+notice turn-ended
+pass_once 'words for the captain'
+is "$(jq -c .look "$(only_followup)")" null "a check booked with words for the captain has no stored facts"
+pass "in doubt, a due look goes to a model"
+
+looked_home look-notice ''
+notice orphan
+pass_once 'a notice with a reason no model saw'
+is "$(engine_calls)$(looks_booked)" 20 "a notice with a reason no model has seen starts a model"
+minute=1
+for kind in orphan stale wedge turn-ended; do
+  calls=$(engine_calls) booked=$(looks_booked)
+  transcript "20260101000$minute"
+  minute=$((minute + 1))
+  notice "$kind" 300
+  pass_once "a $kind notice after a change"
+  is "$(engine_calls)" "$((calls + 1))" "a $kind notice after a change starts a model"
+  is "$(only_followup)" '' "and its look replaces the one booked for the limit"
+  notice "$kind" 900
+  pass_once "an unchanged $kind notice"
+  is "$(engine_calls)" "$((calls + 1))" "an unchanged $kind notice starts no model"
+  is "$(looks_booked)" "$((booked + 1))" "the script books the next look for the $kind notice"
+  is "$(jq .at "$(only_followup)")" "$(($(jq .looked "$S/dispatch/looks/alpha.json") + 14400))" "a model still looks after the $kind notice, at the limit"
+done
+jq -c '.looked -= 14400' "$S/dispatch/looks/alpha.json" > "$S/look.new" && mv -f "$S/look.new" "$S/dispatch/looks/alpha.json"
+notice stale
+pass_once 'a notice past the limit'
+is "$(engine_calls)" "$((calls + 2))" "a notice past the limit starts a model"
+pass "idle, quiet, and turn-end notices with unchanged facts are booked by script, inside the limit"
+
+looked_home look-mixed
+come_due
+say_status alpha 'done [at=3]: PR ready'
+pass_once 'a check together with news'
+is "$(engine_calls)$(looks_booked)" 20 "a check that comes due with other news goes to a model"
+is "$(bash "$ROOT/bin/fm-catch-up.sh" hook | grep -c 'script booked')" 0 "looks a script booked stay out of the catch-up"
+pass "only a look with nothing else in it is booked by script"
+
+looked_home look-gave-up
+echo silent > "$FM_HOME/stub-mode"
+transcript 202601010001
+notice stale
+for _ in 1 2 3; do dispatcher once 2>/dev/null; rm -f "$S"/dispatch/events/*/not-before; done
+wait_until 'the two unusable tries' no_events
+calls=$(engine_calls)
+echo decide > "$FM_HOME/stub-mode"
+notice stale
+pass_once 'the same notice after two unusable tries'
+is "$(engine_calls)$(looks_booked)" "$((calls + 1))0" "a notice no model judged goes to a model again"
+pass "a look that no model completed is not recorded"
+
+looked_home look-pinned
+mkdir -p "$FM_HOME/pinned/projects"
+mv "$looks_wt" "$FM_HOME/pinned/projects/"
+printf 'account=%s\n' "$FM_HOME/pinned" >> "$S/alpha.meta"
+come_due
+pass_once 'a check on a pinned-account worker'
+is "$(engine_calls)$(looks_booked)" 11 "the pinned store's transcript counts"
+pass "a pinned-account worker's facts are read from its own store"
+unset CLAUDE_CONFIG_DIR

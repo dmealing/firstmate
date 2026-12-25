@@ -132,6 +132,20 @@ fm_remote_job_safe_id() {
   case "$1" in ''|*[!A-Za-z0-9._-]*) return 1 ;; esac
 }
 
+# Set a signal trap to a command followed by a newline and ")". Bash 5.2 can
+# run a pending trap while parsing a command substitution and then reads the
+# trap text as the rest of that substitution; without a closing ")" it reports
+# a syntax error and drops the signal. When a handler re-arms and returns
+# instead of exiting (such as worker_shutdown after a transient quarantine
+# publish failure), bash prints a harmless syntax error for the ")" line and
+# keeps serving.
+fm_remote_job_set_signal_trap() { # <command> <signal...>
+  local cmd=$1
+  shift
+  # shellcheck disable=SC2064 # The trap command is fixed when the trap is set.
+  trap "$cmd"$'\n)' "$@"
+}
+
 fm_remote_job_command_preemptible() { # <staged argv command>
   case "${1:-}" in fm-remote-delta-read.sh) return 0 ;; *) return 1 ;; esac
 }
@@ -1253,11 +1267,12 @@ fm_remote_job_write_launchagent() { # <remote-root> <account-home>
   }
 }
 
-# The LaunchAgent repair mutex is a symlink naming its holder's record
-# directory. Reclaiming a dead holder first renames that uniquely named
-# directory into a tomb naming the reclaimer, which elects exactly one
-# reclaimer per dead holder, and only then repoints the dangling link. A
-# reclaimer that died mid-way leaves its tomb for the next caller to re-elect.
+# The LaunchAgent repair and worker reclaim mutexes are each a symlink naming
+# the holder's record directory. Reclaiming a dead holder first renames that
+# uniquely named directory into a tomb naming the reclaimer, which elects
+# exactly one reclaimer per dead holder, and only then repoints the dangling
+# link. A reclaimer that died mid-way leaves its tomb for the next caller to
+# re-elect.
 fm_remote_job_reload_lock_take() { # <lock-link> <from-dir> <tomb-dir> <own-name>
   local lock=$1 from=$2 tomb=$3 name=$4 link
   if [ "$from" != "$tomb" ]; then mv -- "$from" "$tomb" 2>/dev/null || return 1; fi

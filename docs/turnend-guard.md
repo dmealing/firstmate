@@ -22,6 +22,7 @@ Do not infer this guard's scope, loop safety, or compatibility tradeoffs for tho
 | Away and quiet mode | [Away and quiet mode daemon ownership](#away-and-quiet-mode-daemon-ownership) |
 | How long a beacon stays fresh | [Guard grace and the poll cadence](#guard-grace-and-the-poll-cadence) |
 | How each harness blocks or follows up | [Harness integrations](#harness-integrations) |
+| Second-mate turn-end reply recording | [Second-mate turn-end reply recording](#second-mate-turn-end-reply-recording) |
 | Claude's Stop auto-arm cooperation, block budget, and fail-open | [Claude cooperative mode](#claude-cooperative-mode) |
 | Cursor's parked hook | [Cursor park](#cursor-park) |
 | Antigravity's parked hook and opt-in background supervision | [Antigravity park](#antigravity-park) |
@@ -325,6 +326,22 @@ The registrations in detail:
   In linked crewmate worktrees or foreign checkouts, the wrapper stands down immediately with `{}`.
   In primary or persistent secondmate homes, see [Antigravity park](#antigravity-park) for the turn handoff.
 
+### Second-mate turn-end reply recording
+
+In a secondmate home (valid `.fm-secondmate-home` marker), the turn-end hooks that expose the session's final assistant message record that reply in the home's own `state/.host-mirror.jsonl` through `bin/fm-host-mirror.sh`, with no model call and regardless of the supervision-host gate.
+`bin/fm-host-mirror.sh` owns the record format, the `about` estate field, optional `thread` and `origin` fields (written only when a record supplies them, never inferred from message text), deduplication, and non-blocking failure handling; Claude, Cursor, and Pi main homes keep their unchanged supervision-host mirror behavior, Antigravity (`agy`) records its turn-end reply in both secondmate and main homes regardless of the supervision-host gate (omitting `about`, `thread`, and `origin` in main homes), and task workers and scouts are never recorded.
+
+| Harness | Second-mate turn-end reply | Source or limit |
+| --- | --- | --- |
+| Claude | Recorded | `Stop` hook `.last_assistant_message` in `.claude/settings.json` |
+| Cursor | Recorded | `afterAgentResponse` hook `.text` in `.cursor/hooks.json` (`stop` carries no reply text) |
+| Pi / pi-signed | Recorded | `agent_settled` in `.pi/extensions/fm-primary-turnend-guard.ts`, reading the latest assistant entry from `ctx.sessionManager` |
+| Codex | Not recorded | `Stop` hook payload exposes no verified final assistant message; screen scraping is never used |
+| OpenCode | Not recorded | Terminal `session.execution.*` and `session.idle` events carry no final assistant message; screen scraping is never used |
+| omp | Not recorded | `session_stop` carries only `stop_hook_active` with no verified final-message API; screen scraping is never used |
+| Grok | Not recorded | `Stop` hook payload carries only `sessionId` and `stopHookActive` / `stop_hook_active`; screen scraping is never used |
+| Antigravity (`agy`) | Recorded (second-mate and main homes) | `Stop` hook in `bin/fm-turnend-guard-agy.sh` calling `bin/fm-host-mirror.sh hook agy`, reading the final completed `PLANNER_RESPONSE` from `transcriptPath` on `NO_TOOL_CALL` |
+
 ### Claude and Codex blocking
 
 Claude and Codex can block a Stop directly with exit status 2 and stderr.
@@ -345,6 +362,10 @@ Under the default one-shot behavior, that re-opened the 2026-07-21 blind window.
 Before the Claude cooperative budget can re-block a Stop, the guard checks for a live foreign session-lock owner and takes the same safe diagnostic exit described under "Guard predicates" ([foreign session-lock owner](#foreign-session-lock-owner)).
 
 The Claude mode waits up to `FM_CLAUDE_AUTOARM_SYNC_WAIT_MS` (default 800 milliseconds).
+The auto-arm can take longer than that to reach its claim, typically on the first stop after a restart on a busy machine.
+So it records its pid in `state/.claude-autoarm-starting` before it loads anything, and removes that record when it exits.
+While that process is alive, the guard keeps waiting for a proof below, for at most `FM_CLAUDE_AUTOARM_START_WAIT_SECS` (default 30 seconds).
+The record is not a proof: an auto-arm that never starts, exits without claiming, or outlasts the bound is still refused.
 It allows the stop when any of these holds:
 
 - The watcher is healthy.

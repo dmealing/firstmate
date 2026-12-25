@@ -605,9 +605,11 @@ test_clear_keeps_the_worker_a_stop_hold_ended() {
   add_inflight "$home" by-hand %66 "paused [at=$OLD]: waiting for another change"
   printf 'parked_at=1 outcome=stopped hold=estate\n' > "$home/state/by-hold.control-parked"
   printf 'parked_at=1 outcome=stopped\n' > "$home/state/by-hand.control-parked"
+  add_inflight "$home" unproven %67 "paused [at=$OLD]: waiting for another change"
+  printf 'parked_at=1 outcome=unconfirmed hold=estate\n' > "$home/state/unproven.control-parked"
 
   out=$(clear_with_fake_teardown "$home") || fail "sweep failed: $out"
-  assert_equals "by-hand" "$(cat "$home/teardowns")" "after resume only the hand-exited worker is cleared"
+  assert_equals "by-hand" "$(cat "$home/teardowns")" "after resume only the hand-exited worker is cleared, not a confirmed or unconfirmed hold stop"
 
   : > "$home/teardowns"
   write_hold "$home" finish '[]'
@@ -748,6 +750,11 @@ settle_status_history() {  # <home>
   ) >/dev/null 2>&1 || fail "could not record the status history as surfaced"
 }
 
+# Stall recovery is off (FM_STALL_SECS=0): the watcher's first cycle also starts
+# that pass, and a dead worker it has already recorded is left to it by the
+# heartbeat sweep, so its detached run would race the orphan assertions.
+# FM_STALL_INLINE=1 forces the losing order, so turning recovery back on here
+# fails every run instead of some.
 start_heartbeat_watcher() {  # <home> <out>
   local home=$1
   settle_status_history "$home"
@@ -758,6 +765,7 @@ start_heartbeat_watcher() {  # <home> <out>
   PATH="$home/fakebin:$PATH" FM_HOME="$home" FM_STATE_OVERRIDE="$home/state" \
     FM_CREW_STATE_BIN="$home/fakebin/fm-crew-state.sh" FM_POLL=1 FM_SIGNAL_GRACE=1 \
     FM_CHECK_INTERVAL=999999 FM_HEARTBEAT=1 FM_SECONDMATE_LIVENESS_SECS=99999999 \
+    FM_STALL_SECS=0 FM_STALL_INLINE=1 \
     "$WATCH" > "$2" 2>/dev/null &
 }
 
@@ -1731,6 +1739,16 @@ test_recover_leaves_real_waits_and_stops_alone() {
   pass "recover: real waits, active work, deliberate stops, and holds are never restarted"
 }
 
+test_recover_restarts_a_worker_that_survived_a_stop_hold() {
+  local home
+  home=$(make_stall_home stall-survivor)
+  add_quiet_worker "$home" w %91 "working [at=$OLD]: building"
+  printf 'parked_at=1 outcome=unconfirmed hold=estate\n' > "$home/state/w.control-parked"
+  recover_twice "$home"
+  assert_equals 1 "$(relaunch_count "$home")" "a worker whose stop was never confirmed must be restarted"
+  pass "recover: an unconfirmed stop does not keep a stalled worker from recovery"
+}
+
 test_recover_reads_github_checks() {
   local home
   home=$(make_stall_home stall-checks)
@@ -1813,7 +1831,143 @@ test_recover_does_not_restart_a_gone_session_behind_an_undated_pause() {
   pass "recover: a gone session behind an undated pause is recorded once, never restarted"
 }
 
+# --- compaction working room ----------------------------------------------------
+
+# A transcript of compactions, each argument <preTokens>:<context after it>.
+# Every compaction is followed by a side-chain call and an empty call, which
+# must not count, before the first main-thread call.
+write_compactions() {  # <file> <trigger> <pre>:<after>...
+  local file=$1 trigger=$2 pair
+  shift 2
+  for pair in "$@"; do
+    printf '{"type":"system","subtype":"compact_boundary","compactMetadata":{"trigger":"%s","preTokens":%s}}\n' "$trigger" "${pair%%:*}"
+    printf '{"isSidechain":true,"message":{"usage":{"input_tokens":5}}}\n'
+    printf '{"isSidechain":false,"message":{"usage":{"input_tokens":0}}}\n'
+    printf '{"type":"user","toolUseResult":{"usage":{"input_tokens":5}}}\n'
+    printf '{"isSidechain":false,"message":{"usage":{"input_tokens":1,"cache_read_input_tokens":%s,"cache_creation_input_tokens":0}}}\n' "$((${pair##*:} - 1))"
+    printf '{"isSidechain":false,"message":{"usage":{"input_tokens":160000}}}\n'
+  done >> "$file"
+}
+
+compact_rooms() {  # <home> [env...]
+  local home=$1
+  shift
+  env -u CLAUDE_CONFIG_DIR HOME="$home/user" FM_HOME="$home" FM_STATE_OVERRIDE="$home/state" \
+    "$@" "$ROOT/bin/fm-compact-room.sh"
+}
+
+transcript_dir() {  # <home> <id>
+  printf '%s/user/.claude/projects/%s\n' "$1" "$(printf '%s' "$1/wts/$2" | LC_ALL=C tr -c 'A-Za-z0-9' '-')"
+}
+
+test_compact_room_measures_the_last_three_compactions() {
+  local home out dir sid=11111111-2222-3333-4444-555555555555
+  home=$(make_stall_home compact-measure)
+  add_quiet_worker "$home" tight %91 "working: building"
+  add_quiet_worker "$home" onebig %92 "working: building"
+  add_quiet_worker "$home" few %93 "working: building"
+  add_quiet_worker "$home" manual %94 "working: building"
+  add_quiet_worker "$home" mate %95 "working: idle" kind=secondmate "home=$home/wts/mate"
+  # A pinned task's transcripts live only in the store its record names.
+  add_quiet_worker "$home" pinned %96 "working: building" "account=$home/store"
+  dir="$home/store/projects/$(basename "$(transcript_dir "$home" pinned)")"
+  mkdir -p "$dir"
+  write_compactions "$dir/p.jsonl" auto 167000:140000 167000:140000 167000:140000 167000:140000
+  fm_touch_epoch "$OLD" "$(transcript_dir "$home" pinned)/s.jsonl"
+  # Old rooms were ample; the last three are 40000, 30000, and 35000.
+  write_compactions "$(transcript_dir "$home" tight)/s.jsonl" auto \
+    167000:50000 167000:127000 167000:137000 167000:132000 167000:130000
+  # One large read leaves one small room among three.
+  write_compactions "$(transcript_dir "$home" onebig)/s.jsonl" auto \
+    167000:60000 167000:150000 167000:60000 167000:60000
+  write_compactions "$(transcript_dir "$home" few)/s.jsonl" auto 167000:140000 167000:140000 167000:140000
+  write_compactions "$(transcript_dir "$home" manual)/s.jsonl" manual \
+    100000:90000 100000:90000 100000:90000 100000:90000
+  # The session a secondmate home's lock records wins over a newer transcript.
+  dir=$(transcript_dir "$home" mate)
+  mkdir -p "$home/wts/mate/state"
+  printf '%s\n' "$sid" > "$home/wts/mate/state/.lock-session"
+  write_compactions "$dir/$sid.jsonl" auto 167000:140000 167000:140000 167000:140000 167000:140000
+  write_compactions "$dir/newer.jsonl" auto 267000:140000 267000:140000 267000:140000 267000:140000
+  fm_touch_epoch "$OLD" "$dir/$sid.jsonl"
+
+  out=$(compact_rooms "$home") || fail "measuring failed: $out"
+  assert_equals "low	mate	$sid	27000
+low	pinned	p	27000
+low	tight	s	35000
+ok	onebig	s	107000" "$(printf '%s\n' "$out" | LC_ALL=C sort)" \
+    "only sessions with three measurable rooms get a verdict, on their median room"
+
+  # A tail that starts inside a line still measures; one too short to hold four
+  # compactions gives no verdict.
+  out=$(compact_rooms "$home" FM_COMPACT_ROOM_TAIL_BYTES=2300)
+  assert_contains "$out" "low	tight	s	35000" "a cut first line must not stop the measurement"
+  out=$(compact_rooms "$home" FM_COMPACT_ROOM_TAIL_BYTES=1000)
+  assert_equals "" "$out" "only the tail of a transcript may be read"
+  pass "compact room: the median of the last three rooms decides, from the current session's tail"
+}
+
+compact_room_tick() {  # <home>
+  (
+    unset CLAUDE_CONFIG_DIR
+    export HOME="$1/user" FM_HOME="$1" FM_STATE_OVERRIDE="$1/state"
+    # shellcheck source=/dev/null
+    . "$WATCH"
+    compact_room_enqueue
+    printf '%s' "$COMPACT_ROOM_REASON"
+  )
+}
+
+test_compact_room_reports_once_per_session_until_it_recovers() {
+  local home out dir
+  home=$(make_stall_home compact-report)
+  add_quiet_worker "$home" tight %91 "working: building"
+  dir=$(transcript_dir "$home" tight)
+  write_compactions "$dir/s.jsonl" auto 167000:140000 167000:140000 167000:140000 167000:140000
+  out=$(compact_room_tick "$home")
+  assert_contains "$out" "check: compact-room tight: Claude session s " "the report must name the task and session"
+  assert_contains "$out" "about 27000 tokens" "the report must name the room"
+  assert_grep "compact-room:tight" "$home/state/.wake-queue" "the report must be queued"
+  assert_equals "" "$(compact_room_tick "$home")" "an unchanged session must be reported once"
+
+  write_compactions "$dir/s.jsonl" auto 267000:140000 267000:140000 267000:140000
+  assert_equals "" "$(compact_room_tick "$home")" "a recovered session is not reported"
+  assert_absent "$home/state/.compact-room-tight" "recovery must clear the record"
+  write_compactions "$dir/s.jsonl" auto 167000:140000 167000:140000 167000:140000
+  assert_contains "$(compact_room_tick "$home")" "Claude session s " "a session that shrinks again is reported again"
+
+  fm_touch_epoch "$OLD" "$dir/s.jsonl"
+  write_compactions "$dir/next.jsonl" auto 167000:140000 167000:140000 167000:140000 167000:140000
+  assert_contains "$(compact_room_tick "$home")" "Claude session next " "a new session is reported on its own"
+  pass "compact room: the watcher reports a session once until it recovers"
+}
+
+test_compact_room_rings_from_the_check_sweep() {
+  local home out pid i
+  home=$(make_stall_home compact-watch)
+  add_quiet_worker "$home" tight %91 "working: building"
+  write_compactions "$(transcript_dir "$home" tight)/s.jsonl" auto \
+    167000:140000 167000:140000 167000:140000 167000:140000
+  settle_status_history "$home"
+  out="$home/watch.out"
+  fm_test_track_watcher_state "$home/state"
+  env -u CLAUDE_CONFIG_DIR PATH="$home/fakebin:$PATH" HOME="$home/user" FM_HOME="$home" \
+    FM_STATE_OVERRIDE="$home/state" FM_CREW_STATE_BIN="$home/fakebin/fm-crew-state.sh" \
+    FM_FAKE_LIVE_PANES=%91 FM_POLL=1 FM_SIGNAL_GRACE=1 FM_CHECK_INTERVAL=1 FM_HEARTBEAT=999999 \
+    FM_SECONDMATE_LIVENESS_SECS=99999999 FM_STALL_SECS=0 "$WATCH" > "$out" 2>/dev/null &
+  pid=$!
+  i=0
+  while [ "$i" -lt 300 ] && kill -0 "$pid" 2>/dev/null; do sleep 0.1; i=$((i + 1)); done
+  kill -0 "$pid" 2>/dev/null && { reap "$pid"; fail "the check sweep did not report the tight session"; }
+  wait "$pid" 2>/dev/null || true
+  assert_contains "$(cat "$out")" "check: compact-room tight:" "the check sweep must ring for a tight session"
+  pass "compact room: the watcher's check sweep rings for a tight session"
+}
+
 fm_test_run \
+  test_compact_room_measures_the_last_three_compactions \
+  test_compact_room_reports_once_per_session_until_it_recovers \
+  test_compact_room_rings_from_the_check_sweep \
   test_sweep_flags_oct31_dead_worker_and_unlanded_work \
   test_sweep_paused_held_blocked_rows_have_reasons \
   test_sweep_parked_hold_is_typed_reason_and_not_ready \
@@ -1851,6 +2005,7 @@ fm_test_run \
   test_recover_restarts_a_gone_session_once_then_records_stalled \
   test_recover_restarts_a_silent_live_worker \
   test_recover_leaves_real_waits_and_stops_alone \
+  test_recover_restarts_a_worker_that_survived_a_stop_hold \
   test_recover_reads_github_checks \
   test_recover_limits_failures_and_unprovable_silence \
   test_recover_leaves_a_stop_hold_alone \

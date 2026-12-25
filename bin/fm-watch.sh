@@ -219,16 +219,28 @@
 #                          while the mate was not in an active turn (a busy mate
 #                          is exempt only until the queue has been frozen for
 #                          BUSY_TURN_MAX_SECS); declared external-wait pause
-#                          rows do not feed this escalation; a mate whose
-#                          semantic busy class is exactly idle, whose agent is
-#                          alive, and whose composer is not pending is rung
-#                          once so its own home can drain, and the parent
-#                          notification is withheld until that same row stays
-#                          frozen for another stall interval; unknown or
-#                          ring-unsafe panes keep the parent alarm; empty
-#                          inbox and a fresh child beacon are not idle proof;
-#                          the foreign queue itself stays read-only, and one
-#                          parent notification covers each no-progress episode
+#                          rows do not feed this escalation; when that home's
+#                          background dispatcher owns its wakes
+#                          (bin/fm-dispatcher-lib.sh), the parent never rings
+#                          the chat and raises this alarm only if no model
+#                          decision has landed for
+#                          FM_SECONDMATE_DISPATCHER_STUCK_SECS while rows wait;
+#                          when config/dispatcher is enabled without state/.afk
+#                          and readable dispatcher state shows it stopped, the
+#                          parent raises this alarm at
+#                          FM_SECONDMATE_WAKE_STALL_SECS without ringing the
+#                          chat; homes without a dispatcher, standing down for
+#                          state/.afk, or with unreadable dispatcher state keep
+#                          the chat path: a mate whose semantic busy class is
+#                          exactly idle, whose agent is alive, and whose
+#                          composer is not pending is rung once so its own home
+#                          can drain, and the parent notification is withheld
+#                          until that same row stays frozen for another stall
+#                          interval; unknown or ring-unsafe panes keep the
+#                          parent alarm; empty inbox and a fresh child beacon
+#                          are not idle proof; the foreign queue itself stays
+#                          read-only, and one parent notification covers each
+#                          no-progress episode
 #   check: secondmate <id> auto-relaunched after <cause> (<where>)
 #                          the liveness tick probed a registered secondmate's
 #                          recorded endpoint, got the recovery-grade `dead` or
@@ -362,6 +374,11 @@ WATCH_HOME_EXISTED=0
 # fm_dod_note_reports_published_change) for local_gate_tick's passed check.
 # shellcheck source=/dev/null # Analyzed separately as a canonical lint root.
 . "$SCRIPT_DIR/fm-dod-lib.sh"
+# Dispatcher ownership check (fm_dispatcher_enabled / fm_dispatcher_owns),
+# shared with bin/fm-dispatcher.sh so secondmate_wake_stall_tick reuses the
+# same liveness rule for a foreign home without duplicating it.
+# shellcheck source=/dev/null # Analyzed separately as a canonical lint root.
+. "$SCRIPT_DIR/fm-dispatcher-lib.sh"
 
 WATCH_LOCK="$STATE/.watch.lock"
 WATCH_PATH="$SCRIPT_DIR/fm-watch.sh"
@@ -525,6 +542,12 @@ LOCAL_GATE_DEFERRED=0
 # secondmate_wake_stall_tick, never a substitute for it.
 SECONDMATE_WAKE_STALL_SECS=${FM_SECONDMATE_WAKE_STALL_SECS:-}
 case "$SECONDMATE_WAKE_STALL_SECS" in ''|*[!0-9]*|0) SECONDMATE_WAKE_STALL_SECS=180 ;; esac
+# In a secondmate home whose background dispatcher owns the wake queue, a row
+# waiting past SECONDMATE_WAKE_STALL_SECS is normal while a decision runs. The
+# parent leaves the chat alone and raises the wake-loop stall alarm only once
+# rows have waited this long with no model decision in the foreign ledger.
+SECONDMATE_DISPATCHER_STUCK_SECS=${FM_SECONDMATE_DISPATCHER_STUCK_SECS:-}
+case "$SECONDMATE_DISPATCHER_STUCK_SECS" in ''|*[!0-9]*|0) SECONDMATE_DISPATCHER_STUCK_SECS=1800 ;; esac
 # Secondmate ENDPOINT liveness (distinct from the wake-loop stall observation
 # above): on this cadence the watcher probes each registered mate's recorded
 # endpoint through fm-secondmate-liveness-lib.sh and relaunches only on the
@@ -1151,15 +1174,105 @@ secondmate_idle_ring_safe() {  # <window>
   return 0
 }
 
+# 0 iff every existing dispatcher config/state path in <home> can be read as
+# its expected file type. Absent state files are readable (e.g. a stopped
+# dispatcher with no lock or beat yet); unreadable permissions or mismatched
+# file types fail so the caller keeps the non-dispatcher behavior.
+secondmate_dispatcher_state_readable() {  # <home>
+  local home=$1 p
+  [ -d "$home/config" ] && [ -r "$home/config" ] && [ -x "$home/config" ] || return 1
+  [ -d "$home/state" ] && [ -r "$home/state" ] && [ -x "$home/state" ] || return 1
+  for p in "$home/state/dispatch" "$home/state/.dispatcher.lock"; do
+    if [ -e "$p" ] || [ -L "$p" ]; then
+      [ -d "$p" ] && [ -r "$p" ] && [ -x "$p" ] || return 1
+    fi
+  done
+  for p in \
+    "$home/config/dispatcher" \
+    "$home/state/dispatch/beat" \
+    "$home/state/.dispatcher.lock/pid" \
+    "$home/state/.dispatcher.lock/pid-identity" \
+    "$home/state/fleet-ledger.jsonl"; do
+    if [ -e "$p" ] || [ -L "$p" ]; then
+      [ -f "$p" ] && [ -r "$p" ] || return 1
+    fi
+  done
+  return 0
+}
+
+# Print the foreign home's dispatcher posture using bin/fm-dispatcher-lib.sh
+# (the same fm_dispatcher_enabled / fm_dispatcher_owns check bin/fm-dispatcher.sh
+# status uses):
+#   alive    - dispatcher owns the home's wakes
+#   stopped  - config/dispatcher is enabled without state/.afk and readable
+#              state shows the dispatcher does not own the home's wakes
+#   off      - no dispatcher, standing down for state/.afk, or unreadable state
+secondmate_dispatcher_state() {  # <home>
+  local home=$1
+  if ! secondmate_dispatcher_state_readable "$home"; then
+    printf 'off\n'
+    return 0
+  fi
+  if ! fm_dispatcher_enabled "$home/config" || [ -e "$home/state/.afk" ]; then
+    printf 'off\n'
+    return 0
+  fi
+  if fm_dispatcher_owns "$home/state" "$home/config"; then
+    printf 'alive\n'
+  else
+    printf 'stopped\n'
+  fi
+}
+
+# Print the latest epoch timestamp of a finished dispatcher decision in a
+# foreign home's fleet ledger, or 0 if none is recorded. Only a decision a model
+# conversation or its give-up path produced counts, never an interrupted try.
+# Nonzero on read/parse error.
+secondmate_dispatcher_last_decision_ts() {  # <ledger-path>
+  local ledger=$1 ts
+  if [ ! -e "$ledger" ]; then
+    printf '0\n'
+    return 0
+  fi
+  [ -f "$ledger" ] && [ -r "$ledger" ] || return 1
+  ts=$(grep -F '"decision.made"' "$ledger" 2>/dev/null \
+    | jq -Rrn '
+        reduce (inputs | fromjson?
+          | select(type == "object"
+                   and .event == "decision.made"
+                   and .class == "model"
+                   and .attempts > 0
+                   and .verdict != "interrupted"
+                   and (.ts | type == "number")
+                   and .ts >= 0)
+          | (.ts | floor)) as $t (0; if $t > . then $t else . end)
+      ' 2>/dev/null) || return 1
+  case "$ts" in
+    ''|*[!0-9]*) return 1 ;;
+  esac
+  printf '%s\n' "$ts"
+}
+
 # Write one fire-and-forget drain steer and ring the child's doorbell. The
 # steer carries the same from-firstmate fire-and-forget carrier fm-send uses
 # for a secondmate (marker, then delivery=<16-hex-id>, then the text), so the
 # mate reads it as a parent request that expects no reply, never as captain
 # intervention. The worker's ordinary wake-handling turn drains its own home's
 # wake queue; this parent never rewrites that foreign queue. 0 iff the ring
-# call returned 0.
+# call returned 0; 2 if the mate's dispatcher owns its wakes so the chat is
+# left alone; 1 on any other refusal or error.
 secondmate_ring_to_drain() {  # <task> <window>
-  local task=$1 w=$2 rec backend delivery_id
+  local task=$1 w=$2 rec backend delivery_id meta home
+  meta="$STATE/$task.meta"
+  if [ -f "$meta" ]; then
+    home=$(fm_meta_get "$meta" home)
+    if [ -n "$home" ]; then
+      case "$(secondmate_dispatcher_state "$home")" in
+        alive) return 2 ;;
+        stopped) return 1 ;;
+      esac
+    fi
+  fi
   backend=$(window_backend "$w")
   delivery_id=$(LC_ALL=C od -An -v -tx1 -N 8 /dev/urandom 2>/dev/null | tr -d ' \n') || return 1
   case "$delivery_id" in ''|*[!0-9a-f]*) return 1 ;; esac
@@ -1179,20 +1292,27 @@ secondmate_ring_to_drain() {  # <task> <window>
 # continued no-progress episode; row creation time belongs to that identity but
 # never to the interval. A moved position ends an alerted episode and starts a
 # new observation interval, so a newly-oldest row cannot alert immediately while
-# a later genuine freeze remains visible. A mate demonstrably inside an active
-# turn defers its escalation, but only while this same interval is under
-# BUSY_TURN_MAX_SECS, so a turn that never ends cannot hide a frozen queue.
-# A mate whose busy class is exactly idle, whose agent is alive, and whose
-# composer is not pending is rung once so its own home can drain, and the
-# parent notification is withheld until that same row stays frozen for another
-# stall interval. Unknown, busy-over-bound, and ring-unsafe panes keep the
-# parent alarm. Empty inbox and a fresh child beacon are not idle proof.
-# Receipts close the append-before-marker crash window without changing the
-# foreign queue.
+# a later genuine freeze remains visible. In a home whose background dispatcher
+# owns its wakes (fm_dispatcher_owns), a row older than
+# SECONDMATE_WAKE_STALL_SECS is normal while a decision runs: the chat is never
+# rung, and the parent alarm fires once per episode only if rows wait at least
+# SECONDMATE_DISPATCHER_STUCK_SECS with no model decision in the foreign
+# ledger. When config/dispatcher is enabled without state/.afk and readable
+# state shows the dispatcher stopped, the parent alarm fires at
+# SECONDMATE_WAKE_STALL_SECS without ringing the chat. Homes without a
+# dispatcher, standing down for state/.afk, or with unreadable dispatcher state
+# keep the chat path: a mate demonstrably inside an active turn defers its
+# escalation while this same interval is under BUSY_TURN_MAX_SECS, a mate whose
+# busy class is exactly idle, whose agent is alive, and whose composer is not
+# pending is rung once so its own home can drain (withholding the parent alarm
+# for another stall interval), and unknown, busy-over-bound, and ring-unsafe
+# panes keep the parent alarm. Empty inbox and a fresh child beacon are not
+# idle proof. Receipts close the append-before-marker crash window without
+# changing the foreign queue.
 secondmate_wake_stall_tick() {
   local now=$(( $(date +%s) )) threshold=$SECONDMATE_WAKE_STALL_SECS
   local meta task kind remote_host home queue row epoch seq row_key marker progress_marker ring_marker progress observed_at observed_key
-  local receipt receipt_dir notify_key queued idle reason episode_alerted already_rung w
+  local receipt receipt_dir notify_key queued idle reason episode_alerted already_rung w dstate last_decision ring_rc
   # Endpoint metadata admits this queue-loop check; secondmate-liveness owns registered mates whose endpoint is missing or dead.
   for meta in "$STATE"/*.meta; do
     [ -e "$meta" ] || continue
@@ -1253,18 +1373,36 @@ EOF
     [ "$episode_alerted" -eq 0 ] || continue
     idle=$((now - observed_at))
     [ "$idle" -ge "$threshold" ] || continue
-    w=$(fm_backend_target_of_meta "$meta")
-    ! secondmate_in_active_turn "$w" "$idle" || continue
-    already_rung=0
-    if [ -e "$ring_marker" ] || [ -L "$ring_marker" ]; then
-      [ -f "$ring_marker" ] && [ ! -L "$ring_marker" ] || return 1
-      [ "$(cat "$ring_marker" 2>/dev/null || true)" = "$row_key" ] && already_rung=1
+    dstate=$(secondmate_dispatcher_state "$home")
+    if [ "$dstate" = alive ]; then
+      [ "$idle" -ge "$SECONDMATE_DISPATCHER_STUCK_SECS" ] || continue
+      if last_decision=$(secondmate_dispatcher_last_decision_ts "$home/state/fleet-ledger.jsonl"); then
+        if [ "$last_decision" -gt 0 ] \
+          && [ $((now - last_decision)) -lt "$SECONDMATE_DISPATCHER_STUCK_SECS" ]; then
+          continue
+        fi
+      else
+        dstate=off
+      fi
     fi
-    if [ "$already_rung" -eq 0 ] && secondmate_idle_ring_safe "$w"; then
-      if secondmate_ring_to_drain "$task" "$w"; then
-        fm_wake_secondmate_ring_marker_write "$task" "$row_key" || return 1
-        fm_wake_secondmate_progress_marker_write "$task" "$now" "$row_key" || return 1
-        continue
+    if [ "$dstate" = off ]; then
+      w=$(fm_backend_target_of_meta "$meta")
+      ! secondmate_in_active_turn "$w" "$idle" || continue
+      already_rung=0
+      if [ -e "$ring_marker" ] || [ -L "$ring_marker" ]; then
+        [ -f "$ring_marker" ] && [ ! -L "$ring_marker" ] || return 1
+        [ "$(cat "$ring_marker" 2>/dev/null || true)" = "$row_key" ] && already_rung=1
+      fi
+      if [ "$already_rung" -eq 0 ] && secondmate_idle_ring_safe "$w"; then
+        ring_rc=0
+        secondmate_ring_to_drain "$task" "$w" || ring_rc=$?
+        if [ "$ring_rc" -eq 0 ]; then
+          fm_wake_secondmate_ring_marker_write "$task" "$row_key" || return 1
+          fm_wake_secondmate_progress_marker_write "$task" "$now" "$row_key" || return 1
+          continue
+        elif [ "$ring_rc" -eq 2 ]; then
+          continue
+        fi
       fi
     fi
     receipt="$receipt_dir/$row_key"
@@ -4422,6 +4560,38 @@ EOF
   return 0
 }
 
+# Report each Claude session whose working room between compactions is too
+# small, once until it recovers: bin/fm-compact-room.sh measures, and
+# state/.compact-room-<id> holds the session id already reported. No row leaves
+# the marker alone. The wake is queued before the marker is written, so an
+# interruption repeats a report rather than losing one. The read is bounded, and
+# the rows printed before a cut still count. Sets COMPACT_ROOM_REASON when the
+# watcher must ring.
+COMPACT_ROOM_REASON=
+compact_room_enqueue() {
+  local out verdict id session room line marker count=0
+  COMPACT_ROOM_REASON=
+  out=$(fm_run_timed 30 env FM_STATE_OVERRIDE="$STATE" FM_HOME="$FM_HOME" \
+    "$SCRIPT_DIR/fm-compact-room.sh" 2>/dev/null) || true
+  while IFS=$'\t' read -r verdict id session room; do
+    [ -n "$room" ] || continue
+    marker="$STATE/.compact-room-$id"
+    if [ "$verdict" = ok ]; then
+      rm -f -- "$marker"
+      continue
+    fi
+    [ "$(cat "$marker" 2>/dev/null)" != "$session" ] || continue
+    line="check: compact-room $id: Claude session $session compacts too often, with only about $room tokens of working room between compactions"
+    fm_wake_append check "compact-room:$id" "$line" || continue
+    printf '%s\n' "$session" > "$marker" || true
+    count=$((count + 1))
+    [ -n "$COMPACT_ROOM_REASON" ] || COMPACT_ROOM_REASON=$line
+  done <<EOF
+$out
+EOF
+  [ "$count" -le 1 ] || COMPACT_ROOM_REASON="$COMPACT_ROOM_REASON (+$((count - 1)) more)"
+}
+
 # event_wait_or_sleep: the terminal wait of each supervision cycle. For a home
 # with push-capable windows (herdr, rex), it replaces the blind `sleep POLL` with a
 # bounded wait on the backend's native transition stream, so a crew going
@@ -5570,6 +5740,12 @@ EOF
     if [ -n "$stall_out" ]; then
       touch "$STATE/.last-check"
       wake "$stall_out"
+    fi
+    # Claude sessions that compact again almost at once.
+    compact_room_enqueue
+    if [ -n "$COMPACT_ROOM_REASON" ]; then
+      touch "$STATE/.last-check"
+      wake "$COMPACT_ROOM_REASON"
     fi
     touch "$STATE/.last-check"
     [ -z "$pr_register_reason" ] || wake "$pr_register_reason"

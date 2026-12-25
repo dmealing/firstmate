@@ -879,6 +879,9 @@ arm_rollback() {
     fi
   fi
   rm -f -- "$CHECK_SHIM"
+  # A symlink here is not a binding this script wrote, so it stays and keeps
+  # the next arm refused.
+  [ -L "$CHECK_TRUST" ] || rm -f -- "$CHECK_TRUST"
 }
 
 # shellcheck disable=SC2329  # Registered by action_arm's signal trap.

@@ -32,6 +32,7 @@
 #           quarterdeck-queue-order:*
 #                                                 script  priority-reorder
 #     check followup:*                            model   follow-up-due
+#     check deploy-ready:*                        script  deploy-ready
 #     check any other key                         model   unknown-check
 #     signal *.turn-ended                         script  turn-ended-peek
 #     signal, no readable status line             model   unreadable-signal
@@ -199,6 +200,7 @@ route() {
         captain-hold-due:*) verdict show hold-due ;;
         quarterdeck-priority:*|attention-priority:*|quarterdeck-queue-order:*) verdict script priority-reorder ;;
         followup:*) verdict model follow-up-due ;;
+        deploy-ready:*) verdict script deploy-ready ;;
         *) verdict model unknown-check ;;
       esac ;;
     signal)

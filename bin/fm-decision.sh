@@ -19,11 +19,15 @@
 #   or "fyi"): question and action require `asks` with options and a
 #   recommendation, fyi must carry no options/recommendation/requested action,
 #   and a `no-fyi` event (a notice marked needs-answer) refuses fyi.
-#   After the second the outcome is `failed`, held as a captain question with a
-#   "Look at it now" button so the captain never has to type an instruction.
+#   After the second the item is engineering work, not a card: the outcome is
+#   `routine`, with no words for the captain, and hands the item and its last
+#   line to the live firstmate in `hand_to_live`.
+#   An alarm about a quiet or stopped worker that was stopped on purpose since
+#   the alarm was queued is settled with no conversation (stopped_on_purpose).
 #   Already-approved work that only the live session can run goes in
 #   `hand_to_live` (with empty `captain`) and is handed to the live firstmate
-#   through the journal catch-up and outcome store with no card to the captain.
+#   with no card to the captain: as an instruction that rings its session until
+#   read (bin/fm-dispatcher-lib.sh), and in the journal catch-up and outcome store.
 #   A conversation stopped at its bound on model calls gets one more call, to
 #   say what it did and what is left.
 #   What a try did before it ended without a decision, or was killed, is
@@ -33,25 +37,25 @@
 #   follow-up to do so.
 #   An event the router can settle needs no conversation: `record` changes
 #   nothing beyond the acknowledgement, and `show` puts the line on Quarterdeck.
+#   `script` runs bin/fm-deploy.sh for a deploy-ready wake and journals its answer
+#   when that differs from the project's last one.
+#   `look` books the next look at the task (bin/fm-look.sh).
 #   A line tagged [for=captain] is told by this script in every class and after
 #   every answer (fm_decision_tell_tagged in bin/fm-decision-lib.sh).
 #
 # SETTLE, in this order, each step safe to repeat after a crash:
 #   follow-ups, the answer to each captain inbox note, news or a question for the
-#   captain, the
-#   outcome store, the journal line (`decision.made` in the fleet ledger), the
-#   task's status cursor, the queue acknowledgement, and last the removal of the
-#   record. The acknowledgement is never reached without the journal line.
+#   captain, the instruction for the live session, the outcome store, the
+#   journal line (`decision.made` in the fleet ledger), the task's status cursor,
+#   the queue acknowledgement, and last the removal of the record. The
+#   acknowledgement is never reached without the journal line.
 #   A note's answer is only the decision's `captain` text, its words for the
 #   captain, published with `fm-inbox.sh reply`; then the note is acknowledged.
 #   A decision without words for the captain never settles a note: when it has
 #   no reply yet, a routing line with --more-coming marks the answer owed, and a
 #   reply that already stands is left alone, so the recheck raises the note
-#   again until words for the captain arrive. A failed handling's words are no
-#   more an answer than none are: they are published with --more-coming, and
-#   the note stays owed until a decision that is not failed carries words for
-#   the captain. A reply the decision published itself stands, and a
-#   --more-coming stub is settled by publishing the decision's words over it.
+#   again until words for the captain arrive. A reply the decision published
+#   itself stands, and a --more-coming stub is settled by publishing the decision's words over it.
 #   A note that cannot be answered keeps its event, which is tried again. Words
 #   a reply already carries to the captain are not sent as news too.
 #   Words that ask something are never news: this script holds the question with
@@ -118,6 +122,13 @@ question_args() {  # <json>
   while IFS= read -r line; do HOLD_ARGS+=(--document "$line"); done < <(jq -r '.asks.documents[]' <<< "$1")
 }
 
+# A notice marked needs-answer closes once its question is on the page, so its
+# conversion record (bin/fm-procevent-quarterdeck.sh) names that question.
+name_notice_question() {  # <event-id> <task>
+  local record="$STATE/quarterdeck/notice-converted/${1#needs-answer-}"
+  case "$1" in needs-answer-*) [ ! -f "$record" ] || printf 'asked\n%s\n' "$2" > "$record" ;; esac
+}
+
 # Hold one question of the outbox. `target` is on record while the hold runs, so
 # a run killed in between repeats that hold and never opens a second one.
 hold_question() {  # <outbox-file>
@@ -159,9 +170,10 @@ hold_question() {  # <outbox-file>
         '{event: $id, verdict: "routine", summary: $s, started: []}' \
         | "$SCRIPT_DIR/fm-fleet-ledger.sh" decision_made "${origin:--}" || return 1
     fi
+    target=$(sed -n 's/.*already asked: \([A-Za-z0-9._-]*\).*/\1/p' <<< "$error" | head -n 1)
     rc=0
   fi
-  [ "$rc" != 0 ] || { rm -f "$1"; return 0; }
+  [ "$rc" != 0 ] || { name_notice_question "$id" "$target" && rm -f "$1"; return; }
   printf 'fm-decision: question %s was not held: %s\n' "$id" "$error" >&2
   jq -c 'del(.target)' <<< "$item" > "$1.tmp" && mv -f "$1.tmp" "$1"
   return 1
@@ -436,22 +448,16 @@ decide() {
   case "$ATTEMPT" in ''|*[!0-9]*) ATTEMPT=0 ;; esac
   if [ "$ATTEMPT" -ge "$MAX_ATTEMPTS" ]; then
     capture_lines || true
-    local last
-    last=$({ cat "$DIR/lines"; cut -f5- "$DIR/queue"; } | grep . | tail -n 1 | cut -c1-300)
-    jq -Rc --arg task "$TASK" --arg safe "$("$SCRIPT_DIR/fm-captain-hold.sh" mask <<< "$last")" '
-      . as $raw
-      | {verdict: "failed", kind: "question", summary: ("Not handled after two tries: " + $raw)[0:200], started: [], follow_ups: [],
-       captain: ("Firstmate tried twice to handle this and got no decision" + (if $task == "-" then "" else " on " + $task end) + ": " + $safe),
-       asks: {
-         question: ("Firstmate tried twice to handle this and got no decision" + (if $task == "-" then "" else " on " + $task end) + ". Have the live firstmate look at it now?"),
-         options: [
-           {choice: "Look at it now", consequence: "Hands this item to the live firstmate to look at"},
-           {choice: "Not now", consequence: "Leaves it as is for now"}
-         ],
-         recommend: "Look at it now",
-         task: (if $task == "-" then "" else $task end),
-         documents: []
-       }}' <<< "$last" | fm_decision_tell_tagged "$DIR/lines" | add_go_live | write_outcome
+    local last notes needs_answer=''
+    last=$({ cut -f5- "$DIR/queue"; cat "$DIR/lines"; } | grep . | tail -n 1 | cut -c1-300)
+    notes=$(note_ids | tr '\n' ' ')
+    [ ! -f "$DIR/no-fyi" ] || needs_answer="ask-$ID"
+    jq -Rc --arg notes "${notes% }" --arg needs_answer "$needs_answer" '
+      {verdict: "routine", summary: ("Not handled after two tries: " + .)[0:200], captain: "", started: [], follow_ups: [],
+       hand_to_live: ("Two tries got no decision, so look at it and decide."
+         + (if $notes == "" then "" else " Answer captain note " + $notes + " with bin/fm-inbox.sh reply." end)
+         + (if $needs_answer == "" then "" else " The notice needs an answer: hold it as captain question " + $needs_answer + ". The notice stays open until that question is on the page." end)
+         + " Last line: " + .)}' <<< "$last" | fm_decision_tell_tagged "$DIR/lines" | add_go_live | write_outcome
     return
   fi
   take_slot || later 5
@@ -465,6 +471,11 @@ decide() {
   ATTEMPT=$((ATTEMPT + 1))
   if [ ! -f "$DIR/no-fyi" ]; then
     "$SCRIPT_DIR/fm-wake-drain.sh" > "$DIR/drain" 2>&1 || exit 1
+  fi
+  # Read before anything is shown, so a change made meanwhile counts as one.
+  if [ "$TASK" != - ]; then
+    "$SCRIPT_DIR/fm-look.sh" facts "$TASK" > "$DIR/look.tmp" 2>/dev/null && mv -f "$DIR/look.tmp" "$DIR/look"
+    rm -f "$DIR/look.tmp"
   fi
   capture_lines || exit 1
   build_message > "$DIR/message" || exit 1
@@ -525,11 +536,38 @@ without_model() {
   printf '{"verdict":"recorded","summary":"nothing to decide","captain":"","started":[],"follow_ups":[]}\n' | write_outcome
 }
 
+deploy_ready() {
+  local project result
+  project=$(awk -F '\t' '{ sub(/^deploy-ready:/, "", $4); print $4; exit }' "$DIR/queue")
+  result=$("$SCRIPT_DIR/fm-deploy.sh" run "$project" --event "$ID") || return 1
+  jq -c '{verdict: (if .changed then "routine" else "recorded" end), summary, captain: "",
+    started: (if .verdict == "started" then [.summary] else [] end), follow_ups: []}' <<< "$result" | write_outcome
+}
+
+# Whether every row is a quiet or stopped alarm, and the exit record of
+# bin/fm-control.sh shows a proven stop of this worker made since it was queued.
+stopped_on_purpose() {
+  local record
+  [ "$TASK" != - ] && [ ! -s "$DIR/follow-ups" ] || return 1
+  record=$(cat "$STATE/$TASK.control-parked" 2>/dev/null) || return 1
+  [[ $record =~ ^parked_at=([0-9]+)\ outcome=stopped(\ |$) ]] || return 1
+  awk -F '\t' -v at="${BASH_REMATCH[1]}" '$1 > at || !($3 == "stale" || ($3 == "signal" && $4 ~ /\.turn-ended$/)) { exit 1 }' "$DIR/queue"
+}
+
+settle_stopped() {
+  rm -f "$DIR/attempts"
+  : > "$DIR/cursor"  # No status line was read, so none counts as presented.
+  printf '{"verdict":"routine","summary":"the worker was stopped on purpose after this alarm","captain":"","started":[],"follow_ups":[]}\n' | write_outcome
+}
+
 if [ ! -s "$DIR/outcome.json" ]; then
   if [ ! -f "$DIR/no-fyi" ] && [ -z "$(rows_queued)" ]; then fm_dispatch_forget "$DIR"; exit 0; fi
+  rm -f "$DIR/look"
   case "$CLASS" in
     record|show) without_model ;;
-    *) decide ;;
+    script) deploy_ready ;;
+    look) printf '{"verdict":"routine","summary":"nothing recorded had changed, so a script booked the next look","captain":"","started":[],"follow_ups":[]}\n' | write_outcome ;;
+    *) if stopped_on_purpose; then settle_stopped; else decide; fi ;;
   esac || exit 1
   crash_point outcome
 fi
@@ -539,9 +577,21 @@ VERDICT=$(outcome .verdict)
 
 if ! done_step follow-ups; then
   own=$TASK; [ "$own" != - ] || own=
-  outcome '.follow_ups' | "$SCRIPT_DIR/fm-followup.sh" import "$ID" "$own" "$(cut -f2 "$DIR/cursor" 2>/dev/null)" || exit 1
-  # shellcheck disable=SC2046 # Ids are one word each.
-  "$SCRIPT_DIR/fm-followup.sh" drop $(cat "$DIR/follow-ups" 2>/dev/null)
+  if [ "$CLASS" = look ]; then
+    "$SCRIPT_DIR/fm-look.sh" book "$DIR" || exit 1
+  else
+    # What the captain asked or was told may rest on a follow-up, so it is a
+    # model's to keep.
+    look="$DIR/look"
+    if [ -n "$(outcome .captain)" ] || [ -n "$(note_ids)" ]; then look=; fi
+    outcome '.follow_ups' | "$SCRIPT_DIR/fm-followup.sh" import "$ID" "$own" "$(cut -f2 "$DIR/cursor" 2>/dev/null)" "$look" || exit 1
+    # shellcheck disable=SC2046 # Ids are one word each.
+    "$SCRIPT_DIR/fm-followup.sh" drop $(cat "$DIR/follow-ups" 2>/dev/null)
+    if [ "$CLASS" = model ]; then
+      [ "$VERDICT" != failed ] || rm -f "$DIR/look"
+      "$SCRIPT_DIR/fm-look.sh" looked "$DIR" || exit 1
+    fi
+  fi
   fm_dispatcher_enabled "$CONFIG" || "$SCRIPT_DIR/fm-followup.sh" queue-all || exit 1
   mark_step follow-ups
 fi
@@ -559,11 +609,8 @@ note_file() {  # <note-id>
 OWED_REPLY='No answer yet; this note is still open and will be looked at again.'
 
 answer_notes() {
-  local id error captain more=()
+  local id error captain
   captain=$(outcome .captain)
-  # A failed handling's words are no more an answer than none are: they go out
-  # with --more-coming, never as a settled reply.
-  [ "$VERDICT" = failed ] && more=(--more-coming)
   while IFS= read -r id; do
     note_file "$id" >/dev/null || continue
     # A note is settled only by words for the captain, published as the note's
@@ -573,7 +620,7 @@ answer_notes() {
     # note again until words for the captain arrive.
     if [ -n "$captain" ]; then
       if [ ! -f "$STATE/inbox/.replies/$id" ] || [ -f "$STATE/inbox/.replies/$id.owed" ]; then
-        error=$(printf '%s\n' "$captain" | "$SCRIPT_DIR/fm-inbox.sh" reply "${more[@]+"${more[@]}"}" "$id" - 2>&1 >/dev/null) \
+        error=$(printf '%s\n' "$captain" | "$SCRIPT_DIR/fm-inbox.sh" reply "$id" - 2>&1 >/dev/null) \
           || { echo "fm-decision: note $id was not answered: $error" >&2; return 1; }
         crash_point replied
       fi
@@ -621,7 +668,10 @@ question_held() {
   local named id
   named=$(outcome .asks.task)
   while IFS= read -r id; do
-    if { [ -z "$named" ] || [ "$named" = "$id" ]; } && hold_tool open "$id" >/dev/null 2>&1; then return 0; fi
+    if { [ -z "$named" ] || [ "$named" = "$id" ]; } && hold_tool open "$id" >/dev/null 2>&1; then
+      name_notice_question "$ID" "$id"
+      return 0
+    fi
   done < <({ cat "$DIR/tried" 2>/dev/null; fm_supervision_engine_commands "$DIR/stream" | jq -r '.[] | gsub("\n"; " ")'; } \
     | grep -v '(ended with an error)$' | grep -oE 'fm-captain-hold\.sh["'\'']? +hold +["'\'']?[A-Za-z0-9._-]+' | sed 's/.*[^A-Za-z0-9._-]//' | sort -u)
   return 1
@@ -643,12 +693,16 @@ fi
 [ ! -f "$OUTBOX/$ID.json" ] || deliver "$OUTBOX/$ID.json" || true
 
 if [ "$VERDICT" != recorded ]; then
+  hand_live=$(outcome '.hand_to_live // ""')
+  if ! done_step hand-live; then
+    [ -z "$hand_live" ] || fm_dispatch_live_hand "$STATE" "About ${TASK/#-/the fleet}: $hand_live" || exit 1
+    mark_step hand-live
+  fi
   if ! done_step store; then
-    hand_live=$(outcome '.hand_to_live // ""')
     if [ -n "$hand_live" ]; then
       "$SCRIPT_DIR/fm-branch-outcome.sh" append --task "${TASK/#-/fleet}" --verdict captain --silent false \
         --wake "$ID" --summary "Handed to live firstmate: $hand_live" >/dev/null 2>&1 || true
-    elif [ "$TASK" != - ]; then
+    elif [ "$TASK" != - ] && [ "$CLASS" != look ]; then
       # Silent: main is told through the journal, never through this store.
       "$SCRIPT_DIR/fm-branch-outcome.sh" append --task "$TASK" --verdict routine --silent true \
         --wake "$ID" --summary "$(outcome .summary)" >/dev/null 2>&1 || true

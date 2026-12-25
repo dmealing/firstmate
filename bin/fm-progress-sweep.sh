@@ -46,9 +46,10 @@
 #   estate-hold     this home is on a stop hold (bin/fm-estate-hold-lib.sh) and
 #                   the task is a local ship or scout that is not finished or
 #                   merged, so `--clear` and stall recovery leave it alone too.
-#                   After the hold, `--clear` still keeps a worker the hold ended
-#                   (hold=estate in state/<id>.control-parked) until a relaunch
-#                   or teardown
+#                   After the hold, `--clear` still keeps a task whose worker
+#                   the hold ended or tried to exit without confirmation, or
+#                   whose validation it aborted (hold=estate in
+#                   state/<id>.control-parked), until a relaunch or teardown
 #   blocked-by      an open blocked-by edge on an open item
 #   hold-<kind>     an active backlog hold (hold-captain for a captain hold;
 #                   hold-parked/external/load/future while a live worker or
@@ -729,26 +730,14 @@ stall_worktree_recent() {  # <id> <seconds>
   return "$rc"
 }
 
-# The directories that hold a Claude worker's session transcripts: one per
-# Claude store on this machine, since the task record does not name its store.
-stall_transcript_dirs() {  # <meta>
-  local wt slug root
-  [ "$(fm_meta_get "$1" harness)" = claude ] || return 0
-  wt=$(fm_meta_get "$1" worktree)
-  [ -n "$wt" ] || return 0
-  slug=$(printf '%s' "$wt" | LC_ALL=C tr -c 'A-Za-z0-9' '-')
-  for root in "${CLAUDE_CONFIG_DIR:-$HOME/.claude}" "$HOME"/.claude*; do
-    [ ! -d "$root/projects/$slug" ] || printf '%s\n' "$root/projects/$slug"
-  done
-}
-
-# 0 when a transcript, subagents included, was written in the last <seconds>.
+# 0 when a transcript, subagents included, was written in the last <seconds>,
+# or that cannot be told.
 stall_transcript_recent() {  # <meta> <seconds>
   local dir hit
   while IFS= read -r dir; do
     hit=$(fm_run_timed 10 find "$dir" -name '*.jsonl' -mmin "-$(( ($2 + 59) / 60 ))" -print -quit 2>/dev/null) || return 0
     [ -z "$hit" ] || return 0
-  done < <(stall_transcript_dirs "$1")
+  done < <(fm_control_claude_transcript_dirs "$1")
   return 1
 }
 
@@ -759,7 +748,7 @@ stall_silence_proven() {  # <id> <meta>
   case "$(fm_busy_classify_meta "$2" "$1" "$STATE")" in idle|idle\ *) return 0 ;; esac
   [ ! -e "$STATE/$1.progress" ] || return 0
   fm_busy_model_progress_ts "$STATE" "$1" "$(fm_meta_get "$2" harness)" >/dev/null && return 0
-  [ -n "$(stall_transcript_dirs "$2")" ]
+  [ -n "$(fm_control_claude_transcript_dirs "$2")" ]
 }
 
 # 0 when a lifecycle action holds the task right now.
@@ -775,7 +764,11 @@ stall_lifecycle_busy() {  # <id>
 # Deliberately not working, from the task's own files: 0 when so.
 stall_excluded_locally() {  # <id> <meta> <kind>
   local id=$1 meta=$2 kind=$3 path until
-  for path in "$STATE/$id.idle-exit" "$STATE/$id.control-parked" \
+  # An unconfirmed stop (bin/fm-control.sh record_control_park) proves nothing.
+  if [ -e "$STATE/$id.control-parked" ]; then
+    case " $(cat -- "$STATE/$id.control-parked" 2>/dev/null) " in *' outcome=unconfirmed '*) ;; *) return 0 ;; esac
+  fi
+  for path in "$STATE/$id.idle-exit" \
     "$STATE/$id.review-park" "$STATE/$id.review-park-land"; do
     [ ! -e "$path" ] || return 0
   done

@@ -250,6 +250,88 @@ epoch_outcome() {
   sed -n '1s/^.*outcome=\([a-z][a-z-]*\) .*$/\1/p' "$1/state/.claude-autoarm-epoch" 2>/dev/null || true
 }
 
+# True when pid $1 is dead or an unreaped zombie.
+process_ended() {
+  local pid=$1 stat
+  kill -0 "$pid" 2>/dev/null || return 0
+  if [ -r "/proc/$pid/stat" ]; then
+    IFS= read -r stat 2>/dev/null < "/proc/$pid/stat" || return 0
+    case "${stat##*) }" in
+      Z*) return 0 ;;
+    esac
+    return 1
+  fi
+  case "$(ps -p "$pid" -o stat= 2>/dev/null | tr -d '[:space:]' || true)" in
+    ''|Z*) return 0 ;;
+  esac
+  return 1
+}
+
+file_has_lines() {  # <file> <count>
+  local file=$1 want=$2 n=0 line
+  [ -f "$file" ] || return 1
+  while IFS= read -r line || [ -n "$line" ]; do
+    n=$((n + 1))
+    [ "$n" -ge "$want" ] && return 0
+  done < "$file"
+  return 1
+}
+
+# Wait for a background auto-arm hook to publish its claim and enter the arm,
+# or fail clearly if the hook ends first. Sets WAIT_HOOK_PID to owner_pid.
+WAIT_HOOK_PID=
+wait_for_autoarm_park() {  # <dir> <bg-pid> <out-file> <context>
+  local dir=$1 bg_pid=$2 out=$3 context=$4 status=0
+  WAIT_HOOK_PID=
+  while :; do
+    if [ -e "$dir/state/arm-ran" ]; then
+      WAIT_HOOK_PID=$(epoch_field "$dir" owner_pid)
+      [ -n "$WAIT_HOOK_PID" ] && return 0
+    fi
+    if process_ended "$bg_pid"; then
+      if [ -e "$dir/state/arm-ran" ]; then
+        WAIT_HOOK_PID=$(epoch_field "$dir" owner_pid)
+        [ -n "$WAIT_HOOK_PID" ] && return 0
+      fi
+      wait "$bg_pid" || status=$?
+      fail "$context: auto-arm exited with status $status before parking (epoch: $(head -n 1 "$dir/state/.claude-autoarm-epoch" 2>/dev/null || echo none); output: $(cat "$out" 2>/dev/null || true))"
+    fi
+    sleep 0.02
+  done
+}
+
+# Wait for a background replacement hook to claim past <orphan-pid> and arm
+# (state/arm-ran reaching <want> lines), or fail clearly if the hook ends first.
+# Releases and reaps <orphan-pid> before failing so no gated fixture lingers.
+wait_for_replacement_arm() {  # <dir> <bg-pid> <want-lines> <out-file> <orphan-pid> <context>
+  local dir=$1 bg_pid=$2 want=$3 out=$4 orphan_pid=$5 context=$6 status=0 owner j
+  while :; do
+    if file_has_lines "$dir/state/arm-ran" "$want"; then
+      owner=$(epoch_field "$dir" owner_pid)
+      [ -n "$owner" ] && [ "$owner" != "$orphan_pid" ] && return 0
+    fi
+    if process_ended "$bg_pid"; then
+      if file_has_lines "$dir/state/arm-ran" "$want"; then
+        owner=$(epoch_field "$dir" owner_pid)
+        [ -n "$owner" ] && [ "$owner" != "$orphan_pid" ] && return 0
+      fi
+      wait "$bg_pid" || status=$?
+      : > "$dir/state/arm-release"
+      if [ -n "$orphan_pid" ]; then
+        j=0
+        while [ "$j" -lt 250 ] && ! process_ended "$orphan_pid"; do
+          sleep 0.02
+          j=$((j + 1))
+        done
+        kill "$orphan_pid" 2>/dev/null || true
+      fi
+      unset CLAUDE_CODE_SESSION_ID
+      fail "$context: replacement hook exited with status $status without arming (epoch: $(head -n 1 "$dir/state/.claude-autoarm-epoch" 2>/dev/null || echo none); output: $(cat "$out" 2>/dev/null || true))"
+    fi
+    sleep 0.02
+  done
+}
+
 # Run the hook in the background under the fake harness, output captured to a
 # file. Sets RUN_AUTOARM_BG_PID (a direct child of the calling shell, so the
 # caller can `wait` on it for the hook's exit status).
@@ -960,23 +1042,15 @@ test_single_flight_admits_exactly_one_owner() {
 # rewake-triggering failure handoff as any other exhausted arm failure; leaving
 # the generation at `arming` cannot recover without a later manual turn.
 test_term_mid_arm_commits_failure_and_rewakes() {
-  local dir out hook_pid i status=0
+  local dir out hook_pid status=0
   dir=$(make_primary_dir "$TMP_ROOT/term-mid-arm")
   : > "$dir/state/task.meta"
   write_arm_fixture "$dir" blocking-actionable
   out="$dir/state/autoarm.out"
   run_autoarm_bg "$dir" "$out"
 
-  hook_pid=
-  i=0
-  while [ "$i" -lt 100 ]; do
-    hook_pid=$(epoch_field "$dir" owner_pid)
-    [ -n "$hook_pid" ] && [ -e "$dir/state/arm-ran" ] && break
-    sleep 0.02
-    i=$((i + 1))
-  done
-  [ -n "$hook_pid" ] || fail "auto-arm did not publish its generation owner before TERM"
-  [ -e "$dir/state/arm-ran" ] || fail "auto-arm did not enter the foreground arm before TERM"
+  wait_for_autoarm_park "$dir" "$RUN_AUTOARM_BG_PID" "$out" "TERM mid-arm"
+  hook_pid=$WAIT_HOOK_PID
 
   kill -TERM "$hook_pid" 2>/dev/null || fail "could not TERM the foreground auto-arm owner"
   wait "$RUN_AUTOARM_BG_PID" || status=$?
@@ -993,22 +1067,15 @@ test_term_mid_arm_commits_failure_and_rewakes() {
 # Session teardown can signal the hook before its harness dies. The replacement
 # must retire that notice rather than spend its own first real failure silently.
 test_replacement_retires_interrupted_session_episode() {
-  local signal dir out hook_pid i status replacement
+  local signal dir out hook_pid status replacement
   for signal in HUP TERM INT; do
     dir=$(make_primary_dir "$TMP_ROOT/replaced-$signal")
     : > "$dir/state/task.meta"
     write_arm_fixture "$dir" blocking-actionable
     out="$dir/state/interrupted.out"
     run_autoarm_bg "$dir" "$out" sess-producing
-    hook_pid=
-    i=0
-    while [ "$i" -lt 100 ]; do
-      hook_pid=$(epoch_field "$dir" owner_pid)
-      [ -n "$hook_pid" ] && [ -e "$dir/state/arm-ran" ] && break
-      sleep 0.02
-      i=$((i + 1))
-    done
-    [ -n "$hook_pid" ] && [ -e "$dir/state/arm-ran" ] || fail "$signal hook did not park"
+    wait_for_autoarm_park "$dir" "$RUN_AUTOARM_BG_PID" "$out" "$signal"
+    hook_pid=$WAIT_HOOK_PID
     kill -"$signal" "$hook_pid" || fail "could not signal $signal hook"
     status=0
     wait "$RUN_AUTOARM_BG_PID" || status=$?
@@ -1110,20 +1177,15 @@ test_reused_identity_with_new_session_retires_interrupted_episode() {
 }
 
 test_missing_lock_interruption_is_silent() {
-  local signal dir out hook_pid i status
+  local signal dir out hook_pid status
   for signal in HUP TERM INT; do
     dir=$(make_primary_dir "$TMP_ROOT/ended-$signal")
     : > "$dir/state/task.meta"
     write_arm_fixture "$dir" blocking-actionable
     out="$dir/state/interrupted.out"
     run_autoarm_bg "$dir" "$out"
-    hook_pid=
-    for i in $(seq 1 100); do
-      hook_pid=$(epoch_field "$dir" owner_pid)
-      [ -n "$hook_pid" ] && [ -e "$dir/state/arm-ran" ] && break
-      sleep 0.02
-    done
-    [ -n "$hook_pid" ] && [ -e "$dir/state/arm-ran" ] || fail "$signal hook did not park before lock loss"
+    wait_for_autoarm_park "$dir" "$RUN_AUTOARM_BG_PID" "$out" "$signal before lock loss"
+    hook_pid=$WAIT_HOOK_PID
     mv "$dir/state/.lock" "$dir/state/retired-lock"
     kill -"$signal" "$hook_pid" || fail "could not signal ended $signal hook"
     status=0
@@ -1140,7 +1202,7 @@ test_missing_lock_interruption_is_silent() {
 # Exercise both sides of the session proof in the real signal handler and its
 # owned notice commit, while the process identities remain live and inspectable.
 test_signal_session_identity_proof() {
-  local mode signal dir out hook_pid i status
+  local mode signal dir out hook_pid status
   for mode in reanchor replacement-id; do
     for signal in HUP TERM INT; do
       dir=$(make_primary_dir "$TMP_ROOT/signal-$mode-$signal")
@@ -1148,13 +1210,8 @@ test_signal_session_identity_proof() {
       write_arm_fixture "$dir" blocking-actionable
       out="$dir/state/interrupted.out"
       run_autoarm_bg "$dir" "$out" sess-signal
-      hook_pid=
-      for i in $(seq 1 100); do
-        hook_pid=$(epoch_field "$dir" owner_pid)
-        [ -n "$hook_pid" ] && [ -e "$dir/state/arm-ran" ] && break
-        sleep 0.02
-      done
-      [ -n "$hook_pid" ] && [ -e "$dir/state/arm-ran" ] || fail "$mode $signal hook did not park"
+      wait_for_autoarm_park "$dir" "$RUN_AUTOARM_BG_PID" "$out" "$mode $signal"
+      hook_pid=$WAIT_HOOK_PID
       if [ "$mode" = reanchor ]; then
         FM_HOME="$dir" "$FAKE_CLAUDE" -c '
           export CLAUDE_CODE_SESSION_ID=sess-signal CLAUDE_PID=$$
@@ -1647,8 +1704,18 @@ test_orphaned_claim_from_dead_session_is_superseded_by_replacement() {
       printf "%s\n" "$$" > "$FM_HOME/state/.lock"
       printf "%s\n" "{\"session_id\":\"sess-dying\",\"stop_hook_active\":false}" \
         | "$FM_HOME/bin/fm-claude-stop-autoarm.sh" > "$FM_HOME/state/orphan-out" 2>&1 &
-      printf "%s\n" "$!" > "$FM_HOME/state/orphan-hook-pid"
-      for _ in $(seq 1 250); do [ -e "$FM_HOME/state/arm-ran" ] && break; sleep 0.02; done
+      hook_pid=$!
+      printf "%s\n" "$hook_pid" > "$FM_HOME/state/orphan-hook-pid"
+      while [ ! -e "$FM_HOME/state/arm-ran" ]; do
+        kill -0 "$hook_pid" 2>/dev/null || break
+        if [ -r "/proc/$hook_pid/stat" ]; then
+          IFS= read -r st 2>/dev/null < "/proc/$hook_pid/stat" || break
+          case "${st##*) }" in Z*) break ;; esac
+        else
+          case "$(ps -p "$hook_pid" -o stat= 2>/dev/null | tr -d "[:space:]" || true)" in ""|Z*) break ;; esac
+        fi
+        sleep 0.02
+      done
     '
   orphan_pid=$(cat "$dir/state/orphan-hook-pid")
   kill -0 "$orphan_pid" 2>/dev/null || fail "the orphaned hook did not survive its session's exit"
@@ -1667,11 +1734,7 @@ test_orphaned_claim_from_dead_session_is_superseded_by_replacement() {
         "$FM_HOME/bin/fm-claude-stop-autoarm.sh"
       ' > "$dir/state/replacement-out" 2>&1 &
   RUN_AUTOARM_BG_PID=$!
-  for i in $(seq 1 250); do
-    kill -0 "$RUN_AUTOARM_BG_PID" 2>/dev/null || break
-    [ "$(wc -l < "$dir/state/arm-ran")" -ge 2 ] && break
-    sleep 0.02
-  done
+  wait_for_replacement_arm "$dir" "$RUN_AUTOARM_BG_PID" 2 "$dir/state/replacement-out" "$orphan_pid" "dead-session replacement"
   lock_pid=$(sed -n 1p "$dir/state/.lock")
   : > "$dir/state/arm-release"
   wait "$RUN_AUTOARM_BG_PID"; status=$?
@@ -1717,8 +1780,18 @@ test_resumed_same_id_session_supersedes_the_orphan() {
       printf "%s\n" "$$" > "$FM_HOME/state/.lock"
       printf "%s\n" "{\"session_id\":\"sess-resumed\",\"stop_hook_active\":false}" \
         | "$FM_HOME/bin/fm-claude-stop-autoarm.sh" > "$FM_HOME/state/orphan-out" 2>&1 &
-      printf "%s\n" "$!" > "$FM_HOME/state/orphan-hook-pid"
-      for _ in $(seq 1 250); do [ -e "$FM_HOME/state/arm-ran" ] && break; sleep 0.02; done
+      hook_pid=$!
+      printf "%s\n" "$hook_pid" > "$FM_HOME/state/orphan-hook-pid"
+      while [ ! -e "$FM_HOME/state/arm-ran" ]; do
+        kill -0 "$hook_pid" 2>/dev/null || break
+        if [ -r "/proc/$hook_pid/stat" ]; then
+          IFS= read -r st 2>/dev/null < "/proc/$hook_pid/stat" || break
+          case "${st##*) }" in Z*) break ;; esac
+        else
+          case "$(ps -p "$hook_pid" -o stat= 2>/dev/null | tr -d "[:space:]" || true)" in ""|Z*) break ;; esac
+        fi
+        sleep 0.02
+      done
     '
   orphan_pid=$(cat "$dir/state/orphan-hook-pid")
   kill -0 "$orphan_pid" 2>/dev/null || fail "the orphaned hook did not survive its session's exit"
@@ -1738,11 +1811,7 @@ test_resumed_same_id_session_supersedes_the_orphan() {
         "$FM_HOME/bin/fm-claude-stop-autoarm.sh"
       ' > "$dir/state/replacement-out" 2>&1 &
   RUN_AUTOARM_BG_PID=$!
-  for i in $(seq 1 250); do
-    kill -0 "$RUN_AUTOARM_BG_PID" 2>/dev/null || break
-    [ "$(wc -l < "$dir/state/arm-ran")" -ge 2 ] && break
-    sleep 0.02
-  done
+  wait_for_replacement_arm "$dir" "$RUN_AUTOARM_BG_PID" 2 "$dir/state/replacement-out" "$orphan_pid" "resumed same-id replacement"
   lock_pid=$(sed -n 1p "$dir/state/.lock")
   : > "$dir/state/arm-release"
   wait "$RUN_AUTOARM_BG_PID"; status=$?
@@ -1936,14 +2005,17 @@ test_superseded_owner_goes_silent_and_never_double_translates() {
     fire() { printf "%s\n" "{\"session_id\":\"s\",\"stop_hook_active\":false}" | "$FM_HOME/bin/fm-claude-stop-autoarm.sh" > "$FM_HOME/state/$1.out" 2>&1; echo $? > "$FM_HOME/state/$1.rc"; }
     fire a &
     a_pid=$!
-    i=0
     while ! grep -q "outcome=arming" "$FM_HOME/state/.claude-autoarm-epoch" 2>/dev/null || [ ! -e "$FM_HOME/state/arm-ran" ]; do
-      [ "$i" -lt 50 ] || { echo "owner A never published its arming claim" > "$FM_HOME/state/scenario-fail"; exit 1; }
-      sleep 0.1; i=$((i + 1))
+      if [ -e "$FM_HOME/state/a.rc" ]; then
+        grep -q "outcome=arming" "$FM_HOME/state/.claude-autoarm-epoch" 2>/dev/null && [ -e "$FM_HOME/state/arm-ran" ] && break
+        echo "owner A exited (status $(cat "$FM_HOME/state/a.rc")) before publishing its arming claim: $(cat "$FM_HOME/state/a.out")" > "$FM_HOME/state/scenario-fail"
+        exit 1
+      fi
+      sleep 0.05
     done
     fire b
     cp "$FM_HOME/state/arm-ran" "$FM_HOME/state/arm-ran.after-b"
-    kill -0 "$a_pid" 2>/dev/null || { echo "owner A finished before the supersession could be exercised" > "$FM_HOME/state/scenario-fail"; exit 1; }
+    [ ! -e "$FM_HOME/state/a.rc" ] || { echo "owner A finished before the supersession could be exercised" > "$FM_HOME/state/scenario-fail"; exit 1; }
     touch -t 202001010000 "$FM_HOME/state/.claude-autoarm-epoch"
     touch -t 202001010000 "$FM_HOME/state/.last-watcher-beat"
     fire c
@@ -1989,14 +2061,17 @@ test_open_claim_from_an_earlier_session_is_superseded() {
     fire() { printf "%s\n" "{\"session_id\":\"$2\",\"stop_hook_active\":false}" | "$FM_HOME/bin/fm-claude-stop-autoarm.sh" > "$FM_HOME/state/$1.out" 2>&1; echo $? > "$FM_HOME/state/$1.rc"; }
     fire a sess-before-fork &
     a_pid=$!
-    i=0
     while ! grep -q "outcome=arming" "$FM_HOME/state/.claude-autoarm-epoch" 2>/dev/null || [ ! -e "$FM_HOME/state/arm-ran" ]; do
-      [ "$i" -lt 50 ] || { echo "owner A never published its arming claim" > "$FM_HOME/state/scenario-fail"; exit 1; }
-      sleep 0.1; i=$((i + 1))
+      if [ -e "$FM_HOME/state/a.rc" ]; then
+        grep -q "outcome=arming" "$FM_HOME/state/.claude-autoarm-epoch" 2>/dev/null && [ -e "$FM_HOME/state/arm-ran" ] && break
+        echo "owner A exited (status $(cat "$FM_HOME/state/a.rc")) before publishing its arming claim: $(cat "$FM_HOME/state/a.out")" > "$FM_HOME/state/scenario-fail"
+        exit 1
+      fi
+      sleep 0.05
     done
     fire b sess-before-fork
     cp "$FM_HOME/state/arm-ran" "$FM_HOME/state/arm-ran.after-b"
-    kill -0 "$a_pid" 2>/dev/null || { echo "owner A finished before the session change could be exercised" > "$FM_HOME/state/scenario-fail"; exit 1; }
+    [ ! -e "$FM_HOME/state/a.rc" ] || { echo "owner A finished before the session change could be exercised" > "$FM_HOME/state/scenario-fail"; exit 1; }
     fire c sess-after-fork
     wait "$a_pid"
   '
@@ -2483,6 +2558,53 @@ SH
   pass "auto-arm: host-off Stop hook closes a drain-only wake mechanically, logs it, and re-arms without waking Claude"
 }
 
+test_lock_recovery_bounds_ps_calls() {
+  local dir count_bin real_ps ps_log out status recorded replacement_pid ps_calls
+  dir=$(make_primary_dir "$TMP_ROOT/lock-recovery-ps-count")
+  : > "$dir/state/task.meta"
+  write_arm_fixture "$dir" actionable
+
+  real_ps=$(command -v ps) || fail "setup: could not locate ps on PATH"
+  count_bin="$TMP_ROOT/lock-recovery-ps-count-bin"
+  mkdir -p "$count_bin"
+  ps_log="$dir/state/ps-calls.log"
+  : > "$ps_log"
+  cat > "$count_bin/ps" <<SH
+#!/usr/bin/env bash
+printf '%s\n' "\$*" >> "$ps_log"
+exec "$real_ps" "\$@"
+SH
+  chmod +x "$count_bin/ps"
+
+  # Leave a dead prior session holding state/.lock under the same session id so
+  # the replacement Stop hook runs stale-lock recovery through fm-lock.sh.
+  printf 'sess-count-recovery\n' > "$dir/state/.lock-session"
+  FM_HOME="$dir" "$FAKE_CLAUDE" -c 'printf "%s\n" "$$" > "$FM_HOME/state/.lock"'
+
+  : > "$ps_log"
+  out=$(
+    printf '%s\n' '{"session_id":"sess-count-recovery","stop_hook_active":false}' \
+      | PATH="$count_bin:$PATH" FM_HOME="$dir" CLAUDE_CODE_SESSION_ID=sess-count-recovery \
+        "$FAKE_CLAUDE" -c '
+          export CLAUDE_PID=$$
+          printf "%s\n" "$$" > "$FM_HOME/state/replacement-claude-pid"
+          "$FM_HOME/bin/fm-claude-stop-autoarm.sh"
+        ' 2>&1
+  ); status=$?
+  expect_code 2 "$status" "replacement hook lock recovery must rewake (out=$out)"
+  replacement_pid=$(cat "$dir/state/replacement-claude-pid" 2>/dev/null || true)
+  recorded=$(sed -n '1p' "$dir/state/.lock" 2>/dev/null || true)
+  [ -n "$replacement_pid" ] && [ "$recorded" = "$replacement_pid" ] \
+    || fail "expected lock to move to replacement pid '$replacement_pid', got '$recorded'"
+
+  ps_calls=$(wc -l < "$ps_log" | tr -d '[:space:]')
+  [ "${ps_calls:-0}" -gt 0 ] \
+    || fail "counting ps stand-in recorded zero calls; test is vacuous"
+  [ "$ps_calls" -le 35 ] \
+    || fail "replacement lock recovery made $ps_calls ps calls (expected <= 35)"
+  pass "auto-arm: stale lock recovery bounds ps calls ($ps_calls calls)"
+}
+
 test_inert_in_child_worktree
 test_inert_without_session_lock
 test_reclaims_stale_session_lock_before_arming
@@ -2557,3 +2679,4 @@ test_arguments_never_arm
 test_fm_lock_status_still_works_with_shared_lib
 test_stands_down_only_on_pi_code_transcript_path
 test_host_off_skips_drain_only_wake_logs_and_rearms
+test_lock_recovery_bounds_ps_calls
