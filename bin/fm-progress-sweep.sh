@@ -72,7 +72,7 @@
 #                   terminal; stale-pane supervision in bin/fm-watch.sh owns it
 # Orphan reasons for an In-flight row (or local task record with no backlog
 # row), past every typed reason above:
-#   merged-retry-cleanup / merged-done / merged-session-ended
+#   merged-cleanup / merged-retry-cleanup / merged-done / merged-session-ended
 #                   a local ship whose PR merge was recorded
 #                   (state/<id>.pr-poll-merge-notified or review-park-land) and
 #                   that passes the shared post-merge cleanup check
@@ -214,6 +214,9 @@
 # --clear, every removal prints `cleared<TAB><id><TAB><reason>` and newly
 # refused auto-clears print `refused<TAB><id><TAB><reason>`; with --all,
 # progressing rows also print `progressing<TAB><id><TAB><reason>`.
+# state/.auto-cleared-<id> holds a removal's reason from before teardown starts,
+# so the next --clear reports a removal whose sweep was cut off. With
+# --defer-refusal-mark the caller deletes it once its wake is queued.
 # Exit 0 when the sweep completed (orphans or not), 1 when a structured source
 # could not be read (the reason is on stderr), 2 on bad usage.
 set -u
@@ -499,24 +502,40 @@ report_clear_refusal_once() {  # <id> <reason>
   fi
 }
 
-clear_merged_job() {  # <id> <meta> [reason]
-  local id=$1 meta=$2 reason=${3:-merged-retry-cleanup} out rc=0 why
+record_removal() {  # <id> <reason>
+  printf '%s\n' "$2" > "$STATE/.auto-cleared-$1"
+}
+
+drop_removal_record() {  # <id>
+  rm -f -- "$STATE/.auto-cleared-${1:?}"
+}
+
+emit_removal() {  # <cleared|refused> <id> <reason>
+  emit "$1" "$2" "$3"
+  [ "$DEFER_REFUSAL_MARK" = 1 ] || drop_removal_record "$2"
+}
+
+clear_merged_job() {  # <id> <meta> <reason>
+  local id=$1 meta=$2 reason=$3 out rc=0 why
   local -a td_args=("$id")
   teardown_needs_legacy_flag "$meta" && td_args+=(--legacy-record)
+  record_removal "$id" "$reason" || return 0
   out=$(FM_HOME="$HOME_DIR" FM_STATE_OVERRIDE="$STATE" FM_DATA_OVERRIDE="$DATA" \
     FM_CONFIG_OVERRIDE="$CONFIG" "$TEARDOWN_BIN" "${td_args[@]}" 2>&1) || rc=$?
   case "$rc" in
     0)
       rm -f -- "$STATE/.auto-clear-refused-$id" 2>/dev/null || true
-      emit cleared "$id" "$reason"
+      emit_removal cleared "$id" "$reason"
       return 0
       ;;
     4)
       rm -f -- "$STATE/.auto-clear-refused-$id" 2>/dev/null || true
       report_clear_refusal_once "$id" "cleaned up merged job, but returned pool slot was lost"
+      [ "$DEFER_REFUSAL_MARK" = 1 ] || drop_removal_record "$id"
       return 0
       ;;
   esac
+  [ ! -f "$meta" ] || drop_removal_record "$id"
   case "$out" in
     *"another lifecycle action is already running"*|*"another Treehouse slot allocation or return is in progress"*)
       return 0
@@ -581,7 +600,7 @@ handle_merged_cleanup() {  # <id> <meta> <in_flight:0|1>
   elif [ "$liveness" = dead ]; then
     reason=merged-session-ended
   else
-    reason=merged-retry-cleanup
+    reason=merged-cleanup
   fi
 
   if [ "$CLEAR" -eq 1 ]; then
@@ -602,25 +621,28 @@ clear_paused_job() {  # <id> <meta> <has-row:0|1> <wait-line> <last-line> <hold-
     [0-9][0-9][0-9][0-9]-[0-9][0-9]-[0-9][0-9]) td_args+=(--until "$hold_until") ;;
   esac
   teardown_needs_legacy_flag "$meta" && td_args+=(--legacy-record)
+  record_removal "$id" "$token" || return 0
   out=$(FM_HOME="$HOME_DIR" FM_STATE_OVERRIDE="$STATE" FM_DATA_OVERRIDE="$DATA" \
     FM_CONFIG_OVERRIDE="$CONFIG" "$TEARDOWN_BIN" "${td_args[@]}" 2>&1) || rc=$?
   case "$rc" in
     0)
       rm -f -- "$STATE/.auto-clear-refused-$id" 2>/dev/null || true
-      emit cleared "$id" "$token"
+      emit_removal cleared "$id" "$token"
       return 0
       ;;
     4)
       rm -f -- "$STATE/.auto-clear-refused-$id" 2>/dev/null || true
       report_clear_refusal_once "$id" "retired paused job, but returned pool slot was lost"
+      [ "$DEFER_REFUSAL_MARK" = 1 ] || drop_removal_record "$id"
       return 0
       ;;
   esac
+  [ ! -f "$meta" ] || drop_removal_record "$id"
   case "$out" in
     *"is already merged"*)
       fm_merged_cleanup_check "$STATE" "$id" dead
       case "$FM_MERGED_CLEANUP_VERDICT" in
-        eligible|eligible-post-merge-done) clear_merged_job "$id" "$meta" merged-retry-cleanup ;;
+        eligible|eligible-post-merge-done) clear_merged_job "$id" "$meta" merged-cleanup ;;
         dead-mid-work) emit orphan "$id" worker-dead-post-merge ;;
       esac
       return 0
@@ -1054,6 +1076,18 @@ fi
 
 [ -d "$DATA" ] || exit 0
 fm_backlog_backend_manual "$CONFIG" && exit 0
+
+if [ "$CLEAR" -eq 1 ]; then
+  for record in "$STATE"/.auto-cleared-*; do
+    [ -f "$record" ] || continue
+    id=${record##*/.auto-cleared-}
+    if [ -f "$STATE/$id.meta" ]; then
+      drop_removal_record "$id"
+    else
+      emit_removal cleared "$id" "$(cat -- "$record")"
+    fi
+  done
+fi
 
 if ! inflight_out=$(tasks_axi list --state in_flight --fields blocked,held,hold_kind,hold_until --limit 100000 2>&1); then
   printf 'fm-progress-sweep: cannot read In-flight backlog rows: %s\n' "$(printf '%s\n' "$inflight_out" | sed -n '1p')" >&2

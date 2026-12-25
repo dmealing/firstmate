@@ -774,7 +774,7 @@ cmd_read() {
     + (if .answer != "" then "\n  CAPTAIN ANSWER: \(.answer | gsub("[\\r\\n]+"; " "))" else "" end)
     + (if (.reopenedText // "") != "" and .trigger != "reopen" then "\n  EARLIER OVERRULE: \(.reopenedText | gsub("[\\r\\n]+"; " "))" else "" end)' "$result"
   jq -r '[.items[]? | select(.trigger == "answer" and (.topic // "") != "")] | group_by([.topic, .answer, .action])[] | select(length > 1)
-    | "ONE REPLY: tasks \(map(.task) | join(", ")) are one card about \(.[0].topicTitle) (origin \(.[0].topic)); make one decision for all of them."' "$result"
+    | "SAME TOPIC, SAME ANSWER: tasks \(map(.task) | join(", ")) are on one card about \(.[0].topicTitle) (origin \(.[0].topic))."' "$result"
 }
 
 cmd_silent() {
@@ -956,15 +956,15 @@ Task: $task${title:+ - $title}${3:+
 $3}"
 }
 
-# Send the collected notes: one per reply, so the questions of one topic that
-# got the same words arrive as one note.
+# Send the collected notes: the questions of one topic that got the same words
+# arrive as one note.
 send_main_notes() {
   local group rc=0
   while IFS= read -r group; do
     [ -n "$group" ] || continue
     inbox_note "answer.$(jq -r '.[0].response' <<<"$group").$FM_PARENT_CHANNEL_ID.$(jq -r '.[0].task' <<<"$group")" \
       "$(jq -r '.[0].text + "\n\n"
-        + (if length > 1 then "This one reply covers \(length) questions about \(.[0].topicTitle), so it needs one decision.\n" else "" end)
+        + (if length > 1 then "Same topic, same answer: \(length) questions about \(.[0].topicTitle).\n" else "" end)
         + (map("Task: " + .task + (if .title == "" then "" else " - " + .title end)
             + (if .extra == "" then "" else "\n" + .extra end)) | join("\n"))' <<<"$group")" || rc=1
   done < <(jq -cs 'reduce .[] as $n ([];

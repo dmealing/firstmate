@@ -200,9 +200,33 @@ test_one_reply_to_a_topic_is_one_wake() {
   assert_equals 1 "$(grep -c 'procevent quarterdeck' "$home/state/.wake-queue")" "one reply woke firstmate more than once"
   capture=$(find "$home/state" -type f -name '*.result' | head -n 1)
   out=$("$ROOT/bin/fm-procevent-quarterdeck.sh" read "$capture") || fail "the capture could not be read"
-  assert_contains "$out" "ONE REPLY: tasks rev-a, rev-b, rev-c are one card about Design review (origin big-review); make one decision for all of them." \
-    "the handler is not told it is one decision: $out"
+  assert_contains "$out" "SAME TOPIC, SAME ANSWER: tasks rev-a, rev-b, rev-c are on one card about Design review (origin big-review)." \
+    "the handler is not told the questions share a topic and an answer: $out"
   pass "one reply to a topic closes each question and wakes firstmate once"
+}
+
+test_same_answer_to_two_questions_is_not_one_decision() {
+  local home capture out
+  home=$(page_home topic-two-yes)
+  export FAKE_QUARTERDECK_CAPS=topic
+  tasks_in "$home" add ops-review "Operations review" --kind scout --repo sample >/dev/null || fail "could not add ops-review"
+  captain "$home" hold deploy-prod --title "Deploy to production?" --reason "Deploy to production?" --repo sample --origin ops-review \
+    --option yes --option no --recommend yes >/dev/null || fail "could not hold deploy-prod"
+  captain "$home" hold drop-db --title "Delete the old database?" --reason "Delete the old database?" --repo sample --origin ops-review \
+    --option yes --option no --recommend no >/dev/null || fail "could not hold drop-db"
+  page_cli "$home" answer "fm:testhome:deploy-prod:1:$STAMP" "yes"
+  page_cli "$home" answer "fm:testhome:drop-db:1:$STAMP" "yes"
+  arm_listener "$home"
+  FM_QUARTERDECK_TOPIC_SETTLE_SECONDS=0 run_listener_once "$home" quarterdeck-testhome >/dev/null
+  export FAKE_QUARTERDECK_CAPS=""
+  capture=$(find "$home/state" -type f -name '*.result' | head -n 1)
+  out=$("$ROOT/bin/fm-procevent-quarterdeck.sh" read "$capture") || fail "the capture could not be read"
+  assert_contains "$out" "task deploy-prod" "the first question is not listed by its task id: $out"
+  assert_contains "$out" "task drop-db" "the second question is not listed by its task id: $out"
+  assert_contains "$out" "SAME TOPIC, SAME ANSWER: tasks deploy-prod, drop-db" "the shared topic is not named: $out"
+  assert_not_contains "$out" "ONE REPLY" "two separate answers were called one reply: $out"
+  assert_not_contains "$out" "one decision" "two separate approvals were merged: $out"
+  pass "two questions answered alike stay two decisions"
 }
 
 test_only_a_created_row_is_marked() {
@@ -833,6 +857,7 @@ test_questions_from_one_origin_share_a_topic
 test_unrelated_mark_follows_its_question
 test_page_without_topics_still_gets_every_question
 test_one_reply_to_a_topic_is_one_wake
+test_same_answer_to_two_questions_is_not_one_decision
 test_only_a_created_row_is_marked
 test_page_without_the_row_mark_still_gets_the_question
 test_picture_paths_and_missing_documents_are_refused

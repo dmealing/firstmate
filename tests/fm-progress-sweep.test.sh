@@ -947,7 +947,15 @@ add_clear_task() {  # <home> <id> <kind> <mode> <branch|DETACHED> <status-line> 
     "yolo=off"
   [ "$branch" = DETACHED ] || printf 'branch=%s\n' "$branch" >> "$home/state/$id.meta"
   [ -z "$status_line" ] || printf '%s\n' "$status_line" > "$home/state/$id.status"
+  printf 'harness=claude\n' >> "$home/state/$id.meta"
+  set_busy "$home" "$id" idle
   age_anchors "$home" "$id"
+}
+
+set_busy() {  # <home> <id> <busy|idle>
+  printf 'gen1\n' > "$1/state/$2.busy-gen"
+  printf 'v1 gen=gen1 seq=3 state=%s source=claude-hook event=Test ts=%s\n' "$3" "$(date +%s)" \
+    > "$1/state/$2.busy-state"
 }
 
 commit_in_wt() {  # <wt> <file> <content> <msg>
@@ -1369,6 +1377,72 @@ test_clear_post_merge_done_ended_dead_mid_work_and_notice() {
     "auto-cleared notice must be queued exactly once"
 
   pass "clear: cleans post-merge done and ended sessions with one-line notice and reports sessions dead mid-work"
+}
+
+test_clear_spares_busy_live_and_reports_dead_before_marker() {
+  local home now out id
+  home=$(setup_clear_home clear-busy-dead)
+  now=$(date +%s)
+
+  seed_merged_ship "$home" busy-deploy 41 "$((now - 7000))"
+  set_busy "$home" busy-deploy busy
+  seed_merged_ship "$home" unread-busy 42 "$((now - 7000))"
+  rm -f -- "$home/state/unread-busy.busy-state"
+  seed_merged_ship "$home" idle-done 43 "$((now - 7000))"
+
+  for id in dead-working dead-paused; do
+    seed_merged_ship "$home" "$id" "$([ "$id" = dead-working ] && echo 44 || echo 45)" "$((now - 60))"
+    printf '%s [at=%s]: deploying\n' "${id#dead-}" "$((now - 600))" >> "$home/state/$id.status"
+    fm_touch_epoch "$((now - 600))" "$home/state/$id.status"
+  done
+
+  out=$(run_clear_sweep "$home" FM_FAKE_WINDOWS="fm-busy-deploy fm-unread-busy fm-idle-done" \
+    FM_FAKE_PANE_CMD="claude") || fail "clear sweep failed: $out"
+
+  assert_present "$home/state/busy-deploy.meta" "a busy worker with an old done line must be left alone"
+  assert_present "$home/state/unread-busy.meta" "a worker whose busy state cannot be read must be left alone"
+  assert_equals "cleared merged-cleanup" "$(row_of "$out" idle-done)" "a done and idle worker must be cleaned up"
+  for id in dead-working dead-paused; do
+    assert_equals "orphan worker-dead-post-merge" "$(row_of "$out" "$id")" "$id died before the merge marker and must be reported"
+    assert_present "$home/state/$id.meta" "$id must not be cleaned up"
+  done
+
+  pass "clear: spares busy or unreadable live workers and reports ones that died before the merge was recorded"
+}
+
+test_heartbeat_reports_removals_of_a_cut_off_sweep() {
+  local home now reason
+  home=$(setup_clear_home hb-cut-off)
+  now=$(date +%s)
+  seed_merged_ship "$home" a-first 51 "$((now - 7000))"
+  seed_merged_ship "$home" b-hung 52 "$((now - 7000))"
+  cat > "$home/fakebin/teardown-stub" <<SH
+#!/usr/bin/env bash
+rm -f -- "$home/state/\$1.meta"
+[ "\$1" != b-hung ] || sleep 60
+SH
+  chmod +x "$home/fakebin/teardown-stub"
+
+  reason=$(
+    export PATH="$home/fakebin:$PATH" FM_HOME="$home" FM_STATE_OVERRIDE="$home/state" \
+      FM_DATA_OVERRIDE="$home/data" FM_CONFIG_OVERRIDE="$home/config" \
+      FM_CREW_STATE_BIN="$home/fakebin/fm-crew-state.sh" \
+      FM_PROGRESS_TEARDOWN_BIN="$home/fakebin/teardown-stub" FM_PROGRESS_SWEEP_TIMEOUT_SECS=15 \
+      FM_FAKE_WINDOWS="fm-a-first fm-b-hung" FM_FAKE_PANE_CMD="claude"
+    # shellcheck source=/dev/null
+    . "$WATCH"
+    progress_orphans_enqueue || exit $?
+    printf '%s\n' "$PROGRESS_ORPHAN_REASON"
+    progress_orphans_enqueue || true
+  ) || fail "cut-off sweep should still wake: $reason"
+
+  assert_contains "$reason" "progress-sweep failed: timed out after 15s" "the cut-off must be reported"
+  assert_grep '	check	auto-cleared:a-first	check: auto-cleared a-first: merged-cleanup' \
+    "$home/state/.wake-queue" "a removal printed before the cut must be queued"
+  assert_grep '	check	auto-cleared:b-hung	check: auto-cleared b-hung: merged-cleanup' \
+    "$home/state/.wake-queue" "a removal cut off mid-teardown must be reported by the next sweep"
+
+  pass "heartbeat: reports every removal of a cut-off sweep"
 }
 
 test_merge_watch_spares_working_worker() {
@@ -2010,6 +2084,8 @@ fm_test_run \
   test_clear_retries_refused_merged_job_once_proof_holds \
   test_clear_spares_post_merge_working_and_waiting \
   test_clear_post_merge_done_ended_dead_mid_work_and_notice \
+  test_clear_spares_busy_live_and_reports_dead_before_marker \
+  test_heartbeat_reports_removals_of_a_cut_off_sweep \
   test_merge_watch_spares_working_worker \
   test_clear_dirty_refusal_reports_once_and_failed_session_read_does_nothing \
   test_heartbeat_clears_paused_jobs_and_notifies_mate \

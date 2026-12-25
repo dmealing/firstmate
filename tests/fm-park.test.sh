@@ -1573,7 +1573,7 @@ test_land_waits_for_an_action_under_way() {
   local w out
   w=$(make_world land-waits "$GH_URL"); gh_fixture "$w/gh.1.json"; park_world "$w"
   gh_fixture "$w/gh.1.json" 'rollup="FAILURE"'
-  printf '#!/usr/bin/env bash\nsleep 3\nprintf "%%s\\n" "$*" >> "%s/order.log"\n' "$w" > "$w/fakebin/fm-control.sh"
+  printf '#!/usr/bin/env bash\nsleep 3\nprintf "%%s\\n" "$*" >> "%s/order.log"\nprintf "done [at=2]: PR checks green\\n" >> "%s/state/lane.status"\n' "$w" "$w" > "$w/fakebin/fm-control.sh"
   printf '#!/usr/bin/env bash\nprintf "teardown\\n" >> "%s/order.log"\n' "$w" > "$w/fakebin/fm-teardown.sh"
   out=$(run_park "$w" tick 2>&1)
   [ -z "$out" ] || fail "land-waits: the starting tick printed: $out"
