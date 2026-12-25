@@ -5,9 +5,14 @@
 # Usage: fm-private-names.sh [--public] [--quiet-no-list] <repo> <base>..<head>
 #        fm-private-names.sh --pre-push [--quiet-no-list] <remote-name> <remote-url>
 #        fm-private-names.sh --diff [--quiet-no-list] [--commits-file <path>]
+#        fm-private-names.sh --is-private [--provider <github|gitlab|forgejo>] <host> <path>
+#        fm-private-names.sh --is-private <remote-url>
 #        fm-private-names.sh --list-configured | -h | --help
 # --pre-push runs in the pushing repository with git's pre-push ref lines on
-# stdin and checks the commits the destination does not have yet.
+# stdin and checks the commits the destination does not have yet. For a local
+# path or file:// destination, visibility comes from origin.
+# --is-private exits 0 when the repository is proven private on GitHub, GitLab,
+# or Forgejo, and 1 when public or unknown.
 # A --commits-file holds texts, each headed by a \001<label> line.
 # List: the first non-empty non-# line of config/private-names-list is its path.
 # Unconfigured: one stderr notice (unless --quiet-no-list), exit 0. Unreadable/invalid: exit 1.
@@ -19,6 +24,9 @@ FM_ROOT="${FM_ROOT_OVERRIDE:-$(cd "$SCRIPT_DIR/.." && pwd)}"
 FM_HOME="${FM_HOME:-${FM_ROOT_OVERRIDE:-$FM_ROOT}}"
 CONFIG="${FM_CONFIG_OVERRIDE:-$FM_HOME/config}"
 CONFIG_FILE="$CONFIG/private-names-list"
+# shellcheck source=bin/fm-pr-lib.sh
+. "$SCRIPT_DIR/fm-pr-lib.sh"
+
 usage() { sed -n '2,/^set -u$/p' "${BASH_SOURCE[0]}" | sed '$d; s/^# \{0,1\}//'; }
 die() { printf 'fm-private-names: %s\n' "$1" >&2; exit "${2:-1}"; }
 
@@ -37,21 +45,84 @@ resolve_list() {
   die "configured list setting is empty"
 }
 
-repo_is_private() {  # <url>
-  local url=$1 host path priv
+is_local_url() {  # <url>
+  case "${1:-}" in
+    '') return 1 ;;
+    file://*|/*|./*|../*) return 0 ;;
+    *://*) return 1 ;;
+    *:*) case "${1%%:*}" in */*) return 0 ;; *) return 1 ;; esac ;;
+    *) return 0 ;;
+  esac
+}
+
+REMOTE_HOST='' REMOTE_PATH=''
+parse_remote_url() {  # <url>
+  local url=${1:-} rest auth
+  REMOTE_HOST='' REMOTE_PATH=''
   case "$url" in
-    https://*|http://*) host=${url#*://}; path=${host#*/}; host=${host%%/*} ;;
-    ssh://*) host=${url#ssh://}; host=${host#*@}; path=${host#*/}; host=${host%%/*}; host=${host%%:*} ;;
-    git@*:*|*:*/*) host=${url%%:*}; host=${host#*@}; path=${url#*:} ;;
+    https://*|http://*|ssh://*|git://*)
+      rest=${url#*://}
+      auth=${rest%%/*}
+      [ "$auth" != "$rest" ] || return 1
+      REMOTE_PATH=${rest#*/}
+      auth=${auth##*@}
+      REMOTE_HOST=${auth%%:*}
+      ;;
+    *:*)
+      case "${url%%:*}" in */*) return 1 ;; esac
+      auth=${url%%:*}
+      REMOTE_HOST=${auth##*@}
+      REMOTE_PATH=${url#*:}
+      ;;
     *) return 1 ;;
   esac
-  path=${path%.git}; path=${path%/}
+  REMOTE_HOST=$(printf '%s' "$REMOTE_HOST" | tr '[:upper:]' '[:lower:]')
+  REMOTE_PATH=${REMOTE_PATH#/}
+  REMOTE_PATH=${REMOTE_PATH%.git}
+  REMOTE_PATH=${REMOTE_PATH%/}
+  [ -n "$REMOTE_HOST" ] && [ -n "$REMOTE_PATH" ]
+}
+
+repo_is_private_provider() {  # <provider> <host> <path> [forgejo-login]
+  local provider=$1 host=$2 path=$3 login=${4:-} priv=''
   [ -n "$host" ] && [ -n "$path" ] || return 1
-  if [ "$host" = github.com ] || { [ -r "$CONFIG/github-hosts" ] && grep -Fxq "$host" "$CONFIG/github-hosts" 2>/dev/null; }; then
-    command -v gh >/dev/null 2>&1 && priv=$(GH_HOST="$host" gh api "repos/$path" --jq '.private' 2>/dev/null || true) && [ "$priv" = true ]
+  case "$provider" in
+    github)
+      command -v gh >/dev/null 2>&1 || return 1
+      priv=$(GH_HOST="$host" gh api "repos/$path" --jq '.private' 2>/dev/null || true)
+      [ "$priv" = true ]
+      ;;
+    gitlab)
+      command -v glab >/dev/null 2>&1 && command -v jq >/dev/null 2>&1 || return 1
+      priv=$(GITLAB_HOST="$host" glab api "projects/${path//\//%2F}" 2>/dev/null \
+        | jq -r 'if type == "object" and (.visibility | type) == "string" then .visibility else "" end' 2>/dev/null || true)
+      [ "$priv" = private ]
+      ;;
+    forgejo)
+      command -v tea >/dev/null 2>&1 && command -v jq >/dev/null 2>&1 || return 1
+      [ -n "$login" ] || login=$(fm_pr_forgejo_login "$host") || return 1
+      priv=$(tea api --login "$login" --repo "$path" "/repos/{owner}/{repo}" 2>/dev/null \
+        | jq -r 'if type == "object" and (.private | type) == "boolean" then (.private | tostring) else "" end' 2>/dev/null || true)
+      [ "$priv" = true ]
+      ;;
+    *) return 1 ;;
+  esac
+}
+
+repo_is_private_url() {  # <url>
+  local url=${1:-} host path login
+  is_local_url "$url" && return 1
+  parse_remote_url "$url" || return 1
+  host=$REMOTE_HOST path=$REMOTE_PATH
+  if FM_CONFIG_OVERRIDE="$CONFIG" fm_github_host_allowed "$host"; then
+    repo_is_private_provider github "$host" "$path"
     return $?
   fi
-  return 1
+  if login=$(fm_pr_forgejo_login "$host" 2>/dev/null) && [ -n "$login" ]; then
+    repo_is_private_provider forgejo "$host" "$path" "$login"
+    return $?
+  fi
+  repo_is_private_provider gitlab "$host" "$path"
 }
 
 resolve_auto_base() {
@@ -68,7 +139,7 @@ parse_diff() {
     function rst() { cur = ""; in_h = 0; orem = 0; nrem = 0 }
     function unq(p,   o, i, d, c) {
       sub(/\t$/, "", p)
-      if (p !~ /^".*"$/) return p
+      if (p !~ /^".*"$/) { gsub(/\t/, "\\t", p); return p }
       p = substr(p, 2, length(p) - 2)
       while ((i = index(p, "\\"))) {
         o = o substr(p, 1, i - 1); p = substr(p, i + 1); d = substr(p, 1, 3)
@@ -78,9 +149,9 @@ parse_diff() {
           c = substr(p, 1, 1); o = o ((c == "\"" || c == "\\") ? c : "\\" c); p = substr(p, 2)
         }
       }
-      return o p
+      o = o p; gsub(/\t/, "\\t", o); return o
     }
-    BEGIN { rst(); is_new = 0; cand = "" }
+    BEGIN { rst(); is_new = 0; cand = ""; in_mbox = 0 }
     in_h {
       c = substr($0, 1, 1)
       if (c == "+") { printf "%s\t%d\n", cur, ln >> mf; printf "%s\n", substr($0, 2) >> tf; ln++; nrem-- }
@@ -90,12 +161,21 @@ parse_diff() {
       if (in_h && orem <= 0 && nrem <= 0) in_h = 0
       if (in_h || c == "+" || c == "-" || c == " " || c == "\\") next
     }
+    /^From [0-9a-f]{40} / { rst(); is_new = 0; cand = ""; in_mbox = 1; next }
     /^diff --git / {
-      rst(); is_new = 0; cand = $0
+      rst(); is_new = 0; in_mbox = 0; cand = $0
       if (match(cand, / "b\/.*"$/)) { cand = unq(substr(cand, RSTART + 1)); sub(/^b\//, "", cand) }
-      else sub(/^diff --git a\/.* b\//, "", cand)
+      else {
+        rest = substr(cand, 12); half = int((length(rest) - 5) / 2)
+        if (half > 0 && length(rest) == 2 * half + 5 && substr(rest, 1, half + 2) == "a/" substr(rest, half + 6)) {
+          cand = substr(rest, half + 6)
+        } else {
+          sub(/^diff --git a\/.* b\//, "", cand)
+        }
+      }
       next
     }
+    in_mbox { next }
     /^new file mode / { is_new = 1; if (cand != "") print cand >> nf; next }
     /^rename to / { print unq(substr($0, 11)) >> nf; next }
     /^copy to / { print unq(substr($0, 9)) >> nf; next }
@@ -121,7 +201,7 @@ parse_commits() {
     { ln++; printf "%s\t%d\n", label, ln >> mf; printf "%s\n", $0 >> tf }'
 }
 
-mode='git' force_public=0 quiet_no_list=0 commits_file=''
+mode='git' force_public=0 quiet_no_list=0 commits_file='' provider=''
 while [ "$#" -gt 0 ]; do
   case "$1" in
     -h|--help) usage; exit 0 ;;
@@ -130,6 +210,8 @@ while [ "$#" -gt 0 ]; do
     --diff) mode='diff'; shift ;;
     --commits-file) [ "$#" -ge 2 ] || { usage >&2; exit 2; }; commits_file=$2; shift 2 ;;
     --pre-push) mode='push'; shift ;;
+    --is-private) mode='is-private'; shift ;;
+    --provider) [ "$#" -ge 2 ] || { usage >&2; exit 2; }; provider=$2; shift 2 ;;
     --list-configured) mode='list-configured'; shift ;;
     --) shift; break ;;
     -*) usage >&2; exit 2 ;;
@@ -140,6 +222,16 @@ done
 if [ "$mode" = list-configured ]; then
   [ "$#" -eq 0 ] || { usage >&2; exit 2; }
   [ -e "$CONFIG_FILE" ] || [ -L "$CONFIG_FILE" ]
+  exit $?
+fi
+if [ "$mode" = is-private ]; then
+  if [ -n "$provider" ]; then
+    [ "$#" -eq 2 ] || { usage >&2; exit 2; }
+    repo_is_private_provider "$provider" "$1" "$2"
+    exit $?
+  fi
+  [ "$#" -eq 1 ] || { usage >&2; exit 2; }
+  repo_is_private_url "$1"
   exit $?
 fi
 case "$mode" in
@@ -173,7 +265,7 @@ else
   [ -d "$repo" ] || die "invalid repository"
   origin_url=$(git -C "$repo" remote get-url origin 2>/dev/null || true)
   if [ "$mode" = git ]; then
-    [ "$force_public" -eq 0 ] && repo_is_private "$origin_url" && exit 0
+    [ "$force_public" -eq 0 ] && repo_is_private_url "$origin_url" && exit 0
     case "$range" in
       *...*) base_ref=${range%%...*}; head_ref=${range#*...} ;;
       *..*) base_ref=${range%%..*}; head_ref=${range#*..} ;;
@@ -185,22 +277,31 @@ else
     head_sha=$(git -C "$repo" rev-parse --verify --quiet "${head_ref}^{commit}" 2>/dev/null) || die "cannot resolve head revision"
     revs=("$base_sha..$head_sha")
   else
-    repo_is_private "$remote_url" && exit 0
+    origin_private=1
+    if is_local_url "$remote_url"; then
+      repo_is_private_url "$origin_url" && exit 0
+    else
+      repo_is_private_url "$remote_url" && exit 0
+      if [ "$origin_url" != "$remote_url" ] && repo_is_private_url "$origin_url"; then
+        origin_private=0
+      fi
+    fi
     revs=() remote_has=()
     while read -r _ local_oid _ remote_oid || [ -n "${local_oid:-}" ]; do
       [ -n "${local_oid//0/}" ] || continue
       revs+=("$local_oid")
-      ! git cat-file -e "${remote_oid}^{commit}" 2>/dev/null || remote_has+=("$remote_oid")
+      ! git -C "$repo" cat-file -e "${remote_oid}^{commit}" 2>/dev/null || remote_has+=("$remote_oid")
     done
     [ "${#revs[@]}" -gt 0 ] || exit 0
     revs+=(--not "--remotes=$remote_name" "${remote_has[@]+"${remote_has[@]}"}")
-    repo_is_private "$origin_url" || revs+=(--remotes=origin)
+    [ "$origin_private" -eq 0 ] || revs+=(--remotes=origin)
   fi
   log=(git -C "$repo" -c core.quotePath=false log --no-show-signature)
   changes=("${log[@]}" --root --diff-merges=remerge --format=)
-  "${changes[@]}" --name-only --diff-filter=ACR "${revs[@]}" > "$tmp/names" || die "cannot list the commits"
+  "${changes[@]}" --name-only -z --diff-filter=ACR "${revs[@]}" > "$tmp/names.z" || die "cannot list the commits"
+  tr '\0' '\n' < "$tmp/names.z" | awk 'NF' > "$tmp/names"
   "${changes[@]}" -p -U0 --inter-hunk-context=0 --no-color --no-ext-diff --no-textconv --text \
-    --src-prefix=a/ --dst-prefix=b/ "${revs[@]}" > "$tmp/patch" || die "cannot read the commits"
+    --no-relative --src-prefix=a/ --dst-prefix=b/ "${revs[@]}" > "$tmp/patch" || die "cannot read the commits"
   parse_diff "$tmp/meta" "$tmp/text" /dev/null < "$tmp/patch" || die "cannot read a changed path in the diff"
   "${log[@]}" --format='%x01commit:%h%n%B' "${revs[@]}" > "$tmp/messages" || die "cannot read the commit messages"
   parse_commits "$tmp/meta" "$tmp/text" < "$tmp/messages" || exit 1
@@ -226,7 +327,7 @@ if [ -s "$tmp/text" ]; then
     cut -d: -f1 "$tmp/th" | awk -F '\t' -v bf="$tmp/bad" '
       BEGIN { while ((getline b < bf) > 0) bad[b] = 1 }
       NR == FNR { h[$1] = 1; next }
-      h[FNR] { print (($1 in bad) ? "(redacted-file)" : $1) ":" $2 }' - "$tmp/meta"
+      h[FNR] { out = (($1 in bad) ? "(redacted-file)" : $1) ":" $2; if (!seen[out]++) print out }' - "$tmp/meta"
   fi
 fi
 [ "$found" -ne 0 ] || exit 0

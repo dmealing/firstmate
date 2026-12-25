@@ -1486,6 +1486,8 @@ The optional local, gitignored `config/private-names-list` file holds the path t
 When the file is absent, `bin/fm-private-names.sh` does nothing.
 When the list cannot be read, or matches what a public repository would receive, these refuse and report only file and line numbers: the per-task pre-push hook that `bin/fm-git-strip-ai-trailers.sh install` writes, `bin/fm-validation-admit.sh`, `bin/fm-gate-skip.sh check`, and `bin/fm-pr-merge.sh`.
 The check reads the added lines, added or renamed file names, and message of every commit, and the merge step also reads the pull request's title and body and the caller's merge arguments.
+All four stops share one visibility lookup for GitHub, GitLab, and Forgejo (using origin's visibility for local path or `file://` push destinations): private repositories are skipped, and public or unknown ones are checked.
+On GitLab and Forgejo, the merge check requires the pull request head to exist in the local worktree and refuses otherwise.
 It does not cover Gerrit publishing, external-review uploads, or pushes the validation service makes itself.
 Secondmate homes inherit the file, which carries only the path, so the path must be readable in each home.
 The file is captain-only, no list ships in tracked code, and [`bin/fm-private-names.sh`](../bin/fm-private-names.sh) owns exact flags, visibility checks, and exit codes.

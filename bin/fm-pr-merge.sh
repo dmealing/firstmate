@@ -2004,11 +2004,10 @@ check_private_names_for_pr() {
   local base_ref=$1 head_sha=$2 cfg="${FM_CONFIG_OVERRIDE:-$FM_HOME/config}" wt local_base='' cand pn_out text_out pn_rc=0 text_rc=0 tmp accept
   shift 2
   FM_HOME="$FM_HOME" FM_CONFIG_OVERRIDE="$cfg" "$SCRIPT_DIR/fm-private-names.sh" --list-configured || return 0
-  case "$PROVIDER" in
-    github) [ "$(gh api "repos/$PR_OWNER/$PR_REPO" --jq '.private' 2>/dev/null || true)" != true ] || return 0 ;;
-    gitlab) [ "$(GITLAB_HOST="$FM_PR_HOST" glab api "projects/${PR_PATH//\//%2F}" 2>/dev/null | jq -r '.visibility // ""' 2>/dev/null || true)" != private ] || return 0 ;;
-    forgejo) [ "$(tea api --login "$FORGEJO_LOGIN" --repo "$PR_OWNER/$PR_REPO" "/repos/{owner}/{repo}" 2>/dev/null | jq -r '.private // ""' 2>/dev/null || true)" != true ] || return 0 ;;
-  esac
+  if FM_HOME="$FM_HOME" FM_CONFIG_OVERRIDE="$cfg" "$SCRIPT_DIR/fm-private-names.sh" \
+    --is-private --provider "$PROVIDER" "$PR_HOST" "$PR_PATH"; then
+    return 0
+  fi
   wt=$(grep '^worktree=' "$META" | tail -1 | cut -d= -f2- || true)
   if [ -n "$wt" ] && [ -d "$wt" ] && git -C "$wt" cat-file -e "${head_sha}^{commit}" 2>/dev/null; then
     for cand in "${FM_PR_MERGE_BASE_SHA:-}" "refs/remotes/origin/$base_ref" "origin/$base_ref" "$base_ref"; do
@@ -2030,12 +2029,17 @@ check_private_names_for_pr() {
     # what a merge commit changed, which the patch form leaves out.
     : > "$tmp/d"
     for accept in patch diff; do
-      [ "$PROVIDER" = github ] \
-        && gh api "repos/$PR_OWNER/$PR_REPO/compare/$base_ref...$head_sha" -H "Accept: application/vnd.github.$accept" >> "$tmp/d" 2>/dev/null \
-        || pn_rc=1
+      if [ "$PROVIDER" = github ] \
+        && gh api "repos/$PR_OWNER/$PR_REPO/compare/$base_ref...$head_sha" -H "Accept: application/vnd.github.$accept" >> "$tmp/d" 2>/dev/null; then
+        printf '\n' >> "$tmp/d"
+      else
+        pn_rc=1
+      fi
     done
     if [ "$pn_rc" -ne 0 ] \
-      || ! gh api "repos/$PR_OWNER/$PR_REPO/compare/$base_ref...$head_sha" --jq '.commits[]? | "\u0001commit:" + (.sha[0:8] // "unknown") + "\n" + (.commit.message // "")' > "$tmp/c" 2>/dev/null; then
+      || ! gh api "repos/$PR_OWNER/$PR_REPO/compare/$base_ref...$head_sha" \
+        --jq 'if ((.total_commits // 0) > ((.commits // []) | length)) then error("truncated") else (.commits[]? | "\u0001commit:" + (.sha[0:8] // "unknown") + "\n" + (.commit.message // "")) end' \
+        > "$tmp/c" 2>/dev/null; then
       rm -rf "$tmp"
       echo "error: refusing to merge $URL: could not inspect PR diff for private-names check" >&2
       return 1

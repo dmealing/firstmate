@@ -1545,6 +1545,40 @@ PATCH
   assert_no_grep 'zircon-vault' "$case_dir/stderr" "github-pn-title: must never print the private name"
   assert_no_grep 'pr merge' "$case_dir/gh.log" "github-pn-title: gh pr merge ran"
 
+  # 7. Private GitLab and Forgejo repos skip via shared visibility; public ones
+  # whose head is absent from the local copy refuse cleanly.
+  case_dir=$(make_gitlab_case gitlab-pn-private)
+  use_list "$case_dir"
+  printf '{"visibility":"private"}\n' > "$case_dir/glab-project.json"
+  run_pr_merge "$case_dir" task-x1 "$MR_URL" > "$case_dir/stdout" 2> "$case_dir/stderr" \
+    || fail "gitlab-pn-private: private GitLab repo must merge"$'\n'"$(cat "$case_dir/stderr")"
+
+  case_dir=$(make_gitlab_case gitlab-pn-public-missing-head)
+  use_list "$case_dir"
+  printf '{"visibility":"public"}\n' > "$case_dir/glab-project.json"
+  set +e
+  run_pr_merge "$case_dir" task-x1 "$MR_URL" > "$case_dir/stdout" 2> "$case_dir/stderr"
+  rc=$?
+  set -e
+  expect_code 1 "$rc" "gitlab-pn-public-missing-head: public GitLab MR without local head must refuse"
+  assert_grep 'could not inspect PR diff' "$case_dir/stderr" "gitlab-pn-public-missing-head: refusal must name missing diff"
+
+  case_dir=$(make_forgejo_case forgejo-pn-private)
+  use_list "$case_dir"
+  printf '{"default_merge_style":"merge","private":true}\n' > "$case_dir/tea-repo.json"
+  run_pr_merge "$case_dir" task-x1 "$FJ_URL" > "$case_dir/stdout" 2> "$case_dir/stderr" \
+    || fail "forgejo-pn-private: private Forgejo repo must merge"$'\n'"$(cat "$case_dir/stderr")"
+
+  case_dir=$(make_forgejo_case forgejo-pn-public-missing-head)
+  use_list "$case_dir"
+  printf '{"default_merge_style":"merge","private":false}\n' > "$case_dir/tea-repo.json"
+  set +e
+  run_pr_merge "$case_dir" task-x1 "$FJ_URL" > "$case_dir/stdout" 2> "$case_dir/stderr"
+  rc=$?
+  set -e
+  expect_code 1 "$rc" "forgejo-pn-public-missing-head: public Forgejo PR without local head must refuse"
+  assert_grep 'could not inspect PR diff' "$case_dir/stderr" "forgejo-pn-public-missing-head: refusal must name missing diff"
+
   pass "fm-pr-merge refuses private names in public PR commits and merge text, and skips private repos"
 }
 
