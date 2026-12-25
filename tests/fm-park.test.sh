@@ -1626,7 +1626,7 @@ test_land_spares_post_merge_working_waiting_and_reports_dead_mid_work() {
   rm -f "$w/agent.alive"
   rc=0; out=$(run_park "$w" land lane 2>&1) || rc=$?
   [ "$rc" -ne 0 ] || fail "dead-mid-work: land unexpectedly succeeded: $out"
-  case "$out" in "cleanup-refused lane: PR $GH_URL merged; worker session ended during post-merge work (working)") ;; *) fail "dead-mid-work: $out" ;; esac
+  case "$out" in "cleanup-refused lane: PR $GH_URL merged; worker session ended during post-merge work (open-decision)") ;; *) fail "dead-mid-work: $out" ;; esac
   [ ! -e "$w/teardown.log" ] || fail "dead-mid-work: teardown ran on dead post-merge worker"
 
   # Once the worker says done after the merge, tick cleans it up and reports once.

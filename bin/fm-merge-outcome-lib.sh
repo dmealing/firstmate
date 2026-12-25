@@ -29,14 +29,17 @@
 # This library also owns the shared post-merge automatic-cleanup check
 # (fm_merged_cleanup_check, fm_merged_cleanup_marker, fm_merged_session_liveness)
 # so every automatic cleaner acting on a merge (bin/fm-progress-sweep.sh,
-# bin/fm-park.sh land/tick, and the merge watch) applies one rule: never remove
-# a worker whose newest status written after the merge is working or waiting
-# (paused, blocked, needs-decision, or any non-done post-merge declaration),
-# never remove a live worker that is still working/waiting, holds an open
-# decision or unread steering message, or does not read idle
-# (bin/fm-busy-lib.sh), and report - never clean up - a session that died in the
-# middle of post-merge work or, outside a review park, while its newest status
-# was working or paused.
+# bin/fm-park.sh land/tick, and the merge watch) applies one rule: leave alone
+# any worker with an unreadable session or status file, an open decision while
+# alive or stopped on purpose (review park or idle exit), an unfinished status
+# (working, paused, blocked, needs-decision, captain-held, resolved, or any
+# non-done line after the merge) while alive or asleep under idle exit, an
+# unread steering instruction while alive, or a positive busy reading
+# (bin/fm-busy-lib.sh) while alive; report - never remove - a gone session with
+# an open decision or unfinished status and no stop-on-purpose record; remove
+# pre-merge review-parked workers with no open decision, gone sessions with
+# nothing outstanding, and live workers with nothing outstanding whose busy
+# reading is idle or unknown.
 
 _FM_MERGE_OUTCOME_LIB_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 # shellcheck source=bin/fm-pr-lib.sh
@@ -148,8 +151,8 @@ _fm_merge_require_backend() {
   fi
 }
 
-# A live worker is removed only when its busy state reads idle; a busy or
-# unreadable one turns an eligible verdict into `active`.
+# A positive busy reading spares a live worker; idle or unknown leaves an
+# eligible verdict intact.
 _fm_merged_cleanup_spare_busy() {  # <state> <id>
   local state=$1 id=$2 busy
   [ "$FM_MERGED_CLEANUP_LIVENESS" = alive ] || return 0
@@ -160,11 +163,11 @@ _fm_merged_cleanup_spare_busy() {  # <state> <id>
   fi
   busy=$(fm_busy_classify_meta "$state/$id.meta" "$id" "$state")
   case "$busy" in
-    idle\ *) return 0 ;;
-    busy\ *) FM_MERGED_CLEANUP_DETAIL="busy" ;;
-    *) FM_MERGED_CLEANUP_DETAIL="busy-unreadable" ;;
+    busy\ *)
+      FM_MERGED_CLEANUP_DETAIL="busy"
+      FM_MERGED_CLEANUP_VERDICT="active"
+      ;;
   esac
-  FM_MERGED_CLEANUP_VERDICT="active"
 }
 
 # Live-session probe: prints `alive`, `dead`, or `unreadable`. A failed read of
@@ -322,6 +325,7 @@ fm_merged_cleanup_check() {  # <state> <id> [<liveness>]
   local state=$1 id=$2 liveness=${3-}
   local meta="$state/$id.meta" status_file="$state/$id.status"
   local kind marker='' last='' last_verb='' after_merge=0 open_dec=''
+  local unfinished=0 parked=0 asleep=0
   FM_MERGED_CLEANUP_VERDICT="unreadable"
   FM_MERGED_CLEANUP_DETAIL="endpoint-unreadable"
   FM_MERGED_CLEANUP_LIVENESS="unreadable"
@@ -368,76 +372,66 @@ fm_merged_cleanup_check() {  # <state> <id> [<liveness>]
     after_merge=1
   fi
 
-  # 1. Any status written after the merge takes top precedence: only `done`
-  #    with no open decision clears the worker; every other post-merge
-  #    declaration leaves a live worker alone and reports a dead one.
-  if [ "$after_merge" -eq 1 ]; then
-    if [ "$last_verb" = "done" ] && [ -z "$open_dec" ]; then
-      FM_MERGED_CLEANUP_VERDICT="eligible-post-merge-done"
-      FM_MERGED_CLEANUP_DETAIL="done"
-      _fm_merged_cleanup_spare_busy "$state" "$id"
-    elif [ "$liveness" = alive ]; then
+  case "$last_verb" in
+    working|paused|blocked|needs-decision|captain-held|resolved) unfinished=1 ;;
+  esac
+  if [ "$after_merge" -eq 1 ] && [ "$last_verb" != "done" ]; then
+    unfinished=1
+  fi
+  [ -e "$state/$id.review-park" ] && parked=1
+  if [ -f "$state/$id.idle-exit" ] && [ ! -L "$state/$id.idle-exit" ]; then
+    asleep=1
+  fi
+
+  # 1. Open decision: leave alone when alive or stopped on purpose, else report.
+  if [ -n "$open_dec" ]; then
+    if [ "$liveness" = alive ] || [ "$parked" -eq 1 ] || [ "$asleep" -eq 1 ]; then
       FM_MERGED_CLEANUP_VERDICT="active"
-      FM_MERGED_CLEANUP_DETAIL="${last_verb:-post-merge}"
     else
       FM_MERGED_CLEANUP_VERDICT="dead-mid-work"
-      FM_MERGED_CLEANUP_DETAIL="${last_verb:-post-merge}"
     fi
+    FM_MERGED_CLEANUP_DETAIL="open-decision"
     return 0
   fi
 
-  # A session that ended while working or waiting died mid-work, even when this
-  # home recorded the merge only afterwards; a review park stops it on purpose.
-  if [ "$liveness" = dead ] && [ ! -e "$state/$id.review-park" ]; then
-    case "$last_verb" in
-      working|paused)
-        FM_MERGED_CLEANUP_VERDICT="dead-mid-work"
-        FM_MERGED_CLEANUP_DETAIL="$last_verb"
-        return 0
-        ;;
-    esac
-  fi
-
-  # 2. Any still-open decision (blocked / needs-decision) is outstanding work.
-  if [ -n "$open_dec" ]; then
+  # 2. Unfinished status (unless pre-merge review park): spare alive/asleep,
+  #    report gone without removing.
+  if [ "$unfinished" -eq 1 ] && ! { [ "$parked" -eq 1 ] && [ "$after_merge" -eq 0 ]; }; then
     if [ "$liveness" = alive ]; then
       FM_MERGED_CLEANUP_VERDICT="active"
-      FM_MERGED_CLEANUP_DETAIL="open-decision"
+      FM_MERGED_CLEANUP_DETAIL="${last_verb:-post-merge}"
+    elif [ "$asleep" -eq 1 ]; then
+      FM_MERGED_CLEANUP_VERDICT="active"
+      FM_MERGED_CLEANUP_DETAIL="waiting-idle-exit"
     else
       FM_MERGED_CLEANUP_VERDICT="dead-mid-work"
-      FM_MERGED_CLEANUP_DETAIL="open-decision"
+      FM_MERGED_CLEANUP_DETAIL="${last_verb:-post-merge}"
     fi
     return 0
   fi
 
-  # 3. A live worker whose newest status is still working or waiting (not a
-  #    stopped review-park lane) or that has an unread steering instruction
-  #    must not be removed by a merge.
-  if [ "$liveness" = alive ]; then
-    case "$last_verb" in
-      working|paused|blocked|needs-decision|resolved|captain-held)
-        if [ ! -e "$state/$id.review-park" ]; then
-          FM_MERGED_CLEANUP_VERDICT="active"
-          FM_MERGED_CLEANUP_DETAIL="$last_verb"
-          return 0
-        fi
-        ;;
-    esac
-    if find "$state/$id.inbox" -maxdepth 1 -name '*.msg' 2>/dev/null | grep -q .; then
-      FM_MERGED_CLEANUP_VERDICT="active"
-      FM_MERGED_CLEANUP_DETAIL="pending-inbox"
-      return 0
-    fi
+  # 3. Live worker with an unread steering instruction stays alone.
+  if [ "$liveness" = alive ] \
+     && find "$state/$id.inbox" -maxdepth 1 -name '*.msg' 2>/dev/null | grep -q .; then
+    FM_MERGED_CLEANUP_VERDICT="active"
+    FM_MERGED_CLEANUP_DETAIL="pending-inbox"
+    return 0
   fi
 
-  # 4. Otherwise nothing post-merge or live-active is outstanding.
-  FM_MERGED_CLEANUP_VERDICT="eligible"
-  if [ -e "$state/$id.review-park" ]; then
-    FM_MERGED_CLEANUP_DETAIL="parked-on-review"
-  elif [ "$liveness" = dead ]; then
-    FM_MERGED_CLEANUP_DETAIL="session-ended"
+  # 4. Nothing unfinished or unread: eligible, unless a live positive busy
+  #    reading proves a turn is running.
+  if [ "$after_merge" -eq 1 ] && [ "$last_verb" = "done" ]; then
+    FM_MERGED_CLEANUP_VERDICT="eligible-post-merge-done"
+    FM_MERGED_CLEANUP_DETAIL="done"
   else
-    FM_MERGED_CLEANUP_DETAIL="${last_verb:-merged}"
+    FM_MERGED_CLEANUP_VERDICT="eligible"
+    if [ "$parked" -eq 1 ]; then
+      FM_MERGED_CLEANUP_DETAIL="parked-on-review"
+    elif [ "$liveness" = dead ]; then
+      FM_MERGED_CLEANUP_DETAIL="session-ended"
+    else
+      FM_MERGED_CLEANUP_DETAIL="${last_verb:-merged}"
+    fi
   fi
   _fm_merged_cleanup_spare_busy "$state" "$id"
   return 0

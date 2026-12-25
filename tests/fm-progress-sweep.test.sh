@@ -60,6 +60,24 @@ case "${1:-}" in
       '#{pane_current_command}') [ -n "${FM_FAKE_PANE_CMD:-}" ] && printf '%s\n' "$FM_FAKE_PANE_CMD" && exit 0 ;;
     esac
     ;;
+  capture-pane)
+    t=''
+    shift
+    while [ $# -gt 0 ]; do
+      case "$1" in
+        -t) t=${2:-}; shift 2 ;;
+        *) shift ;;
+      esac
+    done
+    key=$(printf '%s' "$t" | tr -c 'A-Za-z0-9' '_')
+    var="FM_FAKE_CAPTURE_$key"
+    if [ -n "${!var:-}" ]; then
+      printf '%s\n' "${!var}"
+    else
+      printf '%s\n' "${FM_FAKE_PANE_TAIL:-prompt> }"
+    fi
+    exit 0
+    ;;
 esac
 exit 1
 SH
@@ -1386,8 +1404,6 @@ test_clear_spares_busy_live_and_reports_dead_before_marker() {
 
   seed_merged_ship "$home" busy-deploy 41 "$((now - 7000))"
   set_busy "$home" busy-deploy busy
-  seed_merged_ship "$home" unread-busy 42 "$((now - 7000))"
-  rm -f -- "$home/state/unread-busy.busy-state"
   seed_merged_ship "$home" idle-done 43 "$((now - 7000))"
 
   for id in dead-working dead-paused; do
@@ -1396,18 +1412,181 @@ test_clear_spares_busy_live_and_reports_dead_before_marker() {
     fm_touch_epoch "$((now - 600))" "$home/state/$id.status"
   done
 
-  out=$(run_clear_sweep "$home" FM_FAKE_WINDOWS="fm-busy-deploy fm-unread-busy fm-idle-done" \
+  out=$(run_clear_sweep "$home" FM_FAKE_WINDOWS="fm-busy-deploy fm-idle-done" \
     FM_FAKE_PANE_CMD="claude") || fail "clear sweep failed: $out"
 
+  assert_equals "progressing post-merge-busy" "$(row_of "$out" busy-deploy)" "a busy worker with an old done line must stay progressing"
   assert_present "$home/state/busy-deploy.meta" "a busy worker with an old done line must be left alone"
-  assert_present "$home/state/unread-busy.meta" "a worker whose busy state cannot be read must be left alone"
   assert_equals "cleared merged-cleanup" "$(row_of "$out" idle-done)" "a done and idle worker must be cleaned up"
   for id in dead-working dead-paused; do
     assert_equals "orphan worker-dead-post-merge" "$(row_of "$out" "$id")" "$id died before the merge marker and must be reported"
     assert_present "$home/state/$id.meta" "$id must not be cleaned up"
   done
 
-  pass "clear: spares busy or unreadable live workers and reports ones that died before the merge was recorded"
+  pass "clear: spares busy live workers and reports ones that died before the merge was recorded"
+}
+
+set_task_harness() {  # <home> <id> <harness>
+  local meta="$1/state/$2.meta"
+  grep -v '^harness=' "$meta" > "$meta.tmp" && mv -f -- "$meta.tmp" "$meta"
+  printf 'harness=%s\n' "$3" >> "$meta"
+  fm_touch_epoch "$OLD" "$meta"
+}
+
+test_clear_merged_removal_table_harnesses_and_stops() {
+  local home now merge_ts after_ts before_ts out park_out park_rc
+  home=$(setup_clear_home clear-removal-table)
+  now=$(date +%s)
+  merge_ts=$((now - 7000))
+  after_ts=$((now - 30))
+  before_ts=$((now - 8000))
+
+  # 1. Live Codex, done after merge, no busy record -> removed as merged-done.
+  seed_merged_ship "$home" codex-done 61 "$merge_ts"
+  set_task_harness "$home" codex-done codex
+  rm -f -- "$home/state/codex-done.busy-state" "$home/state/codex-done.busy-gen"
+  printf 'done [at=%s]: deploy finished\n' "$after_ts" >> "$home/state/codex-done.status"
+  fm_touch_epoch "$after_ts" "$home/state/codex-done.status"
+
+  # 2a. Live agy, pre-merge done, tail without busy marker, past grace -> removed as merged-cleanup.
+  seed_merged_ship "$home" agy-idle 62 "$merge_ts"
+  set_task_harness "$home" agy-idle agy
+  rm -f -- "$home/state/agy-idle.busy-state" "$home/state/agy-idle.busy-gen"
+
+  # 2b. Live agy, pre-merge done, tail with `esc to cancel` -> left alone.
+  seed_merged_ship "$home" agy-busy 63 "$merge_ts"
+  set_task_harness "$home" agy-busy agy
+  rm -f -- "$home/state/agy-busy.busy-state" "$home/state/agy-busy.busy-gen"
+
+  # 3a. Live pi with idle pi-ext -> removed.
+  seed_merged_ship "$home" pi-idle 64 "$merge_ts"
+  set_task_harness "$home" pi-idle pi
+  printf 'gen1\n' > "$home/state/pi-idle.busy-gen"
+  printf 'v1 gen=gen1 seq=3 state=idle source=pi-ext event=agent_settled ts=%s\n' "$now" \
+    > "$home/state/pi-idle.busy-state"
+  printf 'done [at=%s]: deploy finished\n' "$after_ts" >> "$home/state/pi-idle.status"
+  fm_touch_epoch "$after_ts" "$home/state/pi-idle.status"
+
+  # 3b. Live pi with busy pi-ext -> left alone.
+  seed_merged_ship "$home" pi-busy 65 "$merge_ts"
+  set_task_harness "$home" pi-busy pi
+  printf 'gen1\n' > "$home/state/pi-busy.busy-gen"
+  printf 'v1 gen=gen1 seq=3 state=busy source=pi-ext event=agent_start ts=%s\n' "$now" \
+    > "$home/state/pi-busy.busy-state"
+  printf 'done [at=%s]: deploy finished\n' "$after_ts" >> "$home/state/pi-busy.status"
+  fm_touch_epoch "$after_ts" "$home/state/pi-busy.status"
+
+  # 4. Live Claude, record generation mismatch (unknown), done after merge -> removed.
+  seed_merged_ship "$home" claude-gen 66 "$merge_ts"
+  printf 'gen2\n' > "$home/state/claude-gen.busy-gen"
+  printf 'v1 gen=gen1 seq=3 state=busy source=claude-hook event=Test ts=%s\n' "$now" \
+    > "$home/state/claude-gen.busy-state"
+  printf 'done [at=%s]: deploy finished\n' "$after_ts" >> "$home/state/claude-gen.status"
+  fm_touch_epoch "$after_ts" "$home/state/claude-gen.status"
+
+  # 5a & 5b. Gone, .idle-exit present, newest paused [until=...], before and after marker -> left alone.
+  seed_merged_ship "$home" asleep-before 67 "$merge_ts"
+  printf 'paused [until=2099-01-01] [at=%s]: deploy window\n' "$before_ts" >> "$home/state/asleep-before.status"
+  fm_touch_epoch "$before_ts" "$home/state/asleep-before.status"
+  printf 'wait=paused: deploy window\n' > "$home/state/asleep-before.idle-exit"
+
+  seed_merged_ship "$home" asleep-after 68 "$merge_ts"
+  printf 'paused [until=2099-01-01] [at=%s]: deploy window\n' "$after_ts" >> "$home/state/asleep-after.status"
+  fm_touch_epoch "$after_ts" "$home/state/asleep-after.status"
+  printf 'wait=paused: deploy window\n' > "$home/state/asleep-after.idle-exit"
+
+  # 6. Gone, .idle-exit present, open needs-decision -> left alone, not reported.
+  seed_merged_ship "$home" asleep-dec 69 "$merge_ts"
+  printf 'needs-decision [at=%s]: pick rollout target\n' "$before_ts" >> "$home/state/asleep-dec.status"
+  fm_touch_epoch "$before_ts" "$home/state/asleep-dec.status"
+  printf 'wait=needs-decision: open question\n' > "$home/state/asleep-dec.idle-exit"
+
+  # 7. Gone, no record, newest resolved or captain-held before marker -> reported, not removed.
+  seed_merged_ship "$home" dead-resolved 70 "$merge_ts"
+  printf 'resolved [at=%s]: ready to deploy\n' "$before_ts" >> "$home/state/dead-resolved.status"
+  fm_touch_epoch "$before_ts" "$home/state/dead-resolved.status"
+
+  seed_merged_ship "$home" dead-cap-held 71 "$merge_ts"
+  printf 'captain-held [at=%s]: awaiting answer\n' "$before_ts" >> "$home/state/dead-cap-held.status"
+  fm_touch_epoch "$before_ts" "$home/state/dead-cap-held.status"
+
+  # 8a. Gone, review park, pre-merge paused -> still removed.
+  seed_merged_ship "$home" park-clean 72 "$merge_ts"
+  printf 'paused [at=%s]: parked for review\n' "$before_ts" >> "$home/state/park-clean.status"
+  fm_touch_epoch "$before_ts" "$home/state/park-clean.status"
+  printf 'pr=https://github.com/example/repo/pull/72\n' > "$home/state/park-clean.review-park"
+
+  # 8b. Gone, review park, open question -> left alone.
+  seed_merged_ship "$home" park-dec 73 "$merge_ts"
+  printf 'needs-decision [at=%s]: pick rollout target\n' "$before_ts" >> "$home/state/park-dec.status"
+  fm_touch_epoch "$before_ts" "$home/state/park-dec.status"
+  printf 'pr=https://github.com/example/repo/pull/73\n' > "$home/state/park-dec.review-park"
+
+  out=$(run_clear_sweep "$home" \
+    FM_FAKE_WINDOWS="fm-codex-done fm-agy-idle fm-agy-busy fm-pi-idle fm-pi-busy fm-claude-gen" \
+    FM_FAKE_PANE_CMD="claude" \
+    FM_FAKE_CAPTURE_firstmate_fm_agy_busy="running deploy step\nesc to cancel") \
+    || fail "removal-table sweep failed: $out"
+
+  assert_equals "cleared merged-done" "$(row_of "$out" codex-done)" "live Codex done after merge must clear as merged-done"
+  assert_absent "$home/state/codex-done.meta" "codex-done meta must be removed"
+
+  assert_equals "cleared merged-cleanup" "$(row_of "$out" agy-idle)" "live agy past grace with no busy marker must clear as merged-cleanup"
+  assert_absent "$home/state/agy-idle.meta" "agy-idle meta must be removed"
+  assert_equals "progressing post-merge-busy" "$(row_of "$out" agy-busy)" "live agy showing esc to cancel must stay alone"
+  assert_present "$home/state/agy-busy.meta" "agy-busy meta must stay"
+
+  assert_equals "cleared merged-done" "$(row_of "$out" pi-idle)" "live pi with idle pi-ext must clear"
+  assert_absent "$home/state/pi-idle.meta" "pi-idle meta must be removed"
+  assert_equals "progressing post-merge-busy" "$(row_of "$out" pi-busy)" "live pi with busy pi-ext must stay alone"
+  assert_present "$home/state/pi-busy.meta" "pi-busy meta must stay"
+
+  assert_equals "cleared merged-done" "$(row_of "$out" claude-gen)" "live Claude with gen-mismatch done after merge must clear"
+  assert_absent "$home/state/claude-gen.meta" "claude-gen meta must be removed"
+
+  assert_equals "progressing post-merge-waiting-idle-exit" "$(row_of "$out" asleep-before)" "idle-exit paused before marker must stay progressing"
+  assert_present "$home/state/asleep-before.meta" "asleep-before meta must stay"
+  assert_equals "progressing post-merge-waiting-idle-exit" "$(row_of "$out" asleep-after)" "idle-exit paused after marker must stay progressing"
+  assert_present "$home/state/asleep-after.meta" "asleep-after meta must stay"
+
+  assert_equals "progressing post-merge-open-decision" "$(row_of "$out" asleep-dec)" "idle-exit with open needs-decision must stay alone"
+  assert_present "$home/state/asleep-dec.meta" "asleep-dec meta must stay"
+
+  assert_equals "orphan worker-dead-post-merge" "$(row_of "$out" dead-resolved)" "gone resolved before marker must be reported"
+  assert_present "$home/state/dead-resolved.meta" "dead-resolved meta must stay"
+  assert_equals "orphan worker-dead-post-merge" "$(row_of "$out" dead-cap-held)" "gone captain-held before marker must be reported"
+  assert_present "$home/state/dead-cap-held.meta" "dead-cap-held meta must stay"
+
+  assert_equals "cleared merged-session-ended" "$(row_of "$out" park-clean)" "review-parked pre-merge paused must still be removed"
+  assert_absent "$home/state/park-clean.meta" "park-clean meta must be removed"
+  assert_equals "progressing post-merge-open-decision" "$(row_of "$out" park-dec)" "review-parked with open question must stay alone"
+  assert_present "$home/state/park-dec.meta" "park-dec meta must stay"
+
+  # 9. fm-park.sh land on case 1 cleans up; on case 5 prints cleanup-deferred, not cleanup-refused.
+  seed_merged_ship "$home" land-codex 74 "$merge_ts"
+  set_task_harness "$home" land-codex codex
+  rm -f -- "$home/state/land-codex.busy-state" "$home/state/land-codex.busy-gen"
+  printf 'done [at=%s]: deploy finished\n' "$after_ts" >> "$home/state/land-codex.status"
+  fm_touch_epoch "$after_ts" "$home/state/land-codex.status"
+
+  park_out=$(env PATH="$home/fakebin:$PATH" FM_HOME="$home" FM_STATE_OVERRIDE="$home/state" \
+    FM_DATA_OVERRIDE="$home/data" FM_CONFIG_OVERRIDE="$home/config" \
+    FM_FAKE_WINDOWS="fm-land-codex" FM_FAKE_PANE_CMD="claude" \
+    "$ROOT/bin/fm-park.sh" land land-codex 2>&1) || fail "fm-park.sh land on live Codex done failed: $park_out"
+  assert_contains "$park_out" "cleaned up land-codex:" "fm-park.sh land must clean up live Codex done after merge"
+  assert_absent "$home/state/land-codex.meta" "fm-park.sh land must remove land-codex meta"
+
+  park_rc=0
+  park_out=$(env PATH="$home/fakebin:$PATH" FM_HOME="$home" FM_STATE_OVERRIDE="$home/state" \
+    FM_DATA_OVERRIDE="$home/data" FM_CONFIG_OVERRIDE="$home/config" \
+    FM_FAKE_WINDOWS="" FM_FAKE_PANE_CMD="claude" \
+    "$ROOT/bin/fm-park.sh" land asleep-before 2>&1) || park_rc=$?
+  [ "$park_rc" -ne 0 ] || fail "fm-park.sh land on asleep-before must defer rather than succeed: $park_out"
+  assert_contains "$park_out" "cleanup-deferred asleep-before:" "fm-park.sh land on idle-exit paused must print cleanup-deferred"
+  assert_not_contains "$park_out" "cleanup-refused" "fm-park.sh land on idle-exit paused must not print cleanup-refused"
+  assert_present "$home/state/asleep-before.meta" "fm-park.sh land must leave asleep-before meta intact"
+
+  pass "clear: removal table handles codex, agy, pi, claude gen-mismatch, idle-exit, dead unresolved, review-park, and fm-park land"
 }
 
 test_heartbeat_reports_removals_of_a_cut_off_sweep() {
@@ -2085,6 +2264,7 @@ fm_test_run \
   test_clear_spares_post_merge_working_and_waiting \
   test_clear_post_merge_done_ended_dead_mid_work_and_notice \
   test_clear_spares_busy_live_and_reports_dead_before_marker \
+  test_clear_merged_removal_table_harnesses_and_stops \
   test_heartbeat_reports_removals_of_a_cut_off_sweep \
   test_merge_watch_spares_working_worker \
   test_clear_dirty_refusal_reports_once_and_failed_session_read_does_nothing \

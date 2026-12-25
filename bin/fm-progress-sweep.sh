@@ -560,7 +560,7 @@ handle_merged_cleanup() {  # <id> <meta> <in_flight:0|1>
       return 0
       ;;
     active)
-      if [ "$in_flight" -eq 1 ]; then
+      if [ "$in_flight" -eq 1 ] && [ "$liveness" = alive ] && [ "$detail" != busy ]; then
         return 1
       fi
       emit progressing "$id" "post-merge-$detail"
