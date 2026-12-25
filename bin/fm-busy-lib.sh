@@ -1206,7 +1206,7 @@ _fm_busy_plan_limit_reset() {  # <text>
 # builtins only, so an ordinary poll costs no fork.
 fm_busy_claude_plan_limit_tail() {  # <tail>
   local tail=$1 line trimmed body i n=0 end=-1 prompt=-1 bottom=-1 upper=-1 notice=-1 in_notice=0 tool_head=0
-  local -a lines=()
+  local -a pane_rows=()
   FM_BUSY_PLAN_LIMIT_KIND='' FM_BUSY_PLAN_LIMIT_RESET=unknown
   case "$tail" in
     *'hit your '*' limit'*) ;;
@@ -1217,7 +1217,7 @@ fm_busy_claude_plan_limit_tail() {  # <tail>
   while IFS= read -r line || [ -n "$line" ]; do
     line=${line%$'\r'}
     trimmed=${line#"${line%%[![:space:]]*}"}
-    lines[n]=$line
+    pane_rows[n]=$line
     # Track the composer: a rule, a prompt line directly under it, a rule.
     case "$trimmed" in
       ──────────*)
@@ -1242,7 +1242,7 @@ EOF
     esac
   else
     for ((i = bottom + 1; i < n; i++)); do
-      trimmed=${lines[i]#"${lines[i]%%[![:space:]]*}"}
+      trimmed=${pane_rows[i]#"${pane_rows[i]%%[![:space:]]*}"}
       trimmed=${trimmed#'⚠ '}
       case "$trimmed" in
         'Your usage limit has reset'* | 'Usage limit reached · wrapping up'*) return 1 ;;
@@ -1256,7 +1256,7 @@ EOF
   # further lines are indented deeper; Claude draws its own notice after them, at
   # the gutter's own indent.
   for ((i = 0; i < end; i++)); do
-    line=${lines[i]}
+    line=${pane_rows[i]}
     trimmed=${line#"${line%%[![:space:]]*}"}
     if [ -z "$trimmed" ]; then
       in_notice=0 tool_head=0
@@ -1292,7 +1292,7 @@ EOF
     esac
   done
   [ "$notice" -ge 0 ] || return 1
-  body=${lines[notice]#*"hit your "}
+  body=${pane_rows[notice]#*"hit your "}
   FM_BUSY_PLAN_LIMIT_KIND=${body%%' limit'*}
   case "$body" in
     *' · resets '*) _fm_busy_plan_limit_reset "${body#*' · resets '}" ;;
