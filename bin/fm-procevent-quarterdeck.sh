@@ -53,11 +53,10 @@
 #            mode; the Backlog, Do it now, and Next answers as a release whose
 #            text says how to queue it. Drop is left to autohandle, which must
 #            first check that dropping it is allowed. Already done always
-#            closes the task as done, whatever its recorded close mode. Do it
-#            now, Next, Drop, and Already done keep any words the captain typed
-#            with them, other than the button's own label or default text, as a
-#            trailing `Captain note:`;
-#            the page's own button text is never kept as a note. Tabs and line
+#            closes the task as done, whatever its recorded close mode.
+#            Backlog, Do it now, Next, Drop, and Already done keep any words the
+#            captain typed with them as a trailing `Captain note:`; the page's
+#            own text for that button is never kept as a note. Tabs and line
 #            breaks in the captain's text become spaces.
 # reconciles One task id per "check if still open" answer, for the
 #            binding-verified reconcile-requests intake.
@@ -129,9 +128,11 @@
 #            handed to firstmate as one deduplicated inbox note (`fm-inbox.sh
 #            note`) that carries what the captain did and the notice's title
 #            and body, then acknowledged, given a result line, and closed, with
-#            no second `procevent` wake. Already done asks for nothing, so it
-#            closes quietly with one journal line and hands no note over in
-#            open or closed homes. A structured `action` of
+#            no second `procevent` wake. Already done with no typed words asks
+#            for nothing, so it closes quietly with one journal line and hands
+#            no note over in open or closed homes; typed words are handed over
+#            as that note, and so are words typed with `needs-answer`. A
+#            structured `action` of
 #            `needs-answer` on a notice acts on that field only: it logs one
 #            `notice.missed` ledger event with key, title, and author, runs a
 #            decision on that notice in which `fyi` is disallowed to hold a
@@ -148,9 +149,12 @@
 #            waits on Quarterdeck until the captain is back.
 #            A fully applied Backlog, Drop, Already done, structured Done
 #            (`action: "done"`), "Not sure I ever want this", Snooze, notice
-#            Already done, or already-recorded notice `needs-answer` needs
-#            nobody: it writes one `decision.made` journal line (when
-#            config/fleet-ledger is enabled) and queues no wake. Do it now,
+#            Already done, or notice `needs-answer` with no typed words needs
+#            nobody: it queues no wake and leaves one `decision.made` journal
+#            line (when config/fleet-ledger is enabled), which for
+#            `needs-answer` is the conversion decision's own record. Words are
+#            typed when the answer is neither empty nor the page's own text for
+#            the recorded action; Snooze carries none. Do it now,
 #            Next, an offered option, typed text (including unmarked "done"),
 #            a re-check, Overrule/reopen, an orphan response, and any press
 #            that was refused or could not finish (including a refused Drop)
@@ -195,20 +199,30 @@ NEXT_ANSWER='Next: queue it at the top, ahead of other queued work'
 DROP_ANSWER='Drop: close it; this will not be done'
 ALREADY_DONE_ANSWER='Already done: close it as finished'
 
-# Quarterdeck's own answer text for each keyed action: the button's label and
-# the default text the page sends as the answer when the captain types nothing.
-# Answer text from this set is the page speaking, never words the captain
-# typed, so it is never kept as a captain note. The page's current label for
-# the Next button is "Next up"; "Next" is the older label, kept so its text
-# stays suppressed too.
-NOW_PAGE_TEXTS='Do it now'
-NEXT_PAGE_TEXTS='Next
+# Quarterdeck's own answer text for each button: its label, the default text the
+# page sends as the answer when the captain types nothing, and the text this
+# home records for it. Answer text from the set for the recorded action is the
+# page speaking, never words the captain typed. The page's current label for the
+# Next button is "Next up"; "Next" is the older label, kept so its text stays
+# suppressed too.
+BACKLOG_PAGE_TEXTS="Backlog
+$BACKLOG_ANSWER"
+SOMEDAY_PAGE_TEXTS="Not sure
+$SOMEDAY_ANSWER"
+NOW_PAGE_TEXTS="Do it now
+$NOW_ANSWER"
+NEXT_PAGE_TEXTS="Next
 Next up
-Next up: do it after what is running'
-DROP_PAGE_TEXTS='Drop
-Drop it: I do not want this done'
-ALREADY_DONE_PAGE_TEXTS='Already done
-Already done: this work is already finished'
+Next up: do it after what is running
+$NEXT_ANSWER"
+DROP_PAGE_TEXTS="Drop
+Drop it: I do not want this done
+$DROP_ANSWER"
+ALREADY_DONE_PAGE_TEXTS="Already done
+Already done: this work is already finished
+$ALREADY_DONE_ANSWER"
+DONE_PAGE_TEXTS='Done'
+NEEDS_ANSWER_PAGE_TEXTS='This needs my answer'
 
 home_env() {
   env FM_HOME="$FM_HOME" FM_STATE_OVERRIDE="$STATE" FM_DATA_OVERRIDE="$DATA" FM_CONFIG_OVERRIDE="$CONFIG" "$@"
@@ -580,14 +594,25 @@ current_item() {  # <item-json>
 
 # --- result readers -----------------------------------------------------------
 
-# True when <text> is exactly one of the newline-separated <texts>: the page's
-# own button label or default answer text, never words the captain typed.
-is_page_text() {  # <text> <newline-separated page texts>
-  local want=$1 line
+# The words the captain typed with a press, on one line, or nothing when the
+# answer is empty or the page's own text for the recorded action.
+typed_words() {  # <action> <answer>
+  local typed texts='' line
+  typed=$(one_line "$2")
+  case "$1" in
+    backlog) texts=$BACKLOG_PAGE_TEXTS ;;
+    someday) texts=$SOMEDAY_PAGE_TEXTS ;;
+    now) texts=$NOW_PAGE_TEXTS ;;
+    next) texts=$NEXT_PAGE_TEXTS ;;
+    drop) texts=$DROP_PAGE_TEXTS ;;
+    already_done) texts=$ALREADY_DONE_PAGE_TEXTS ;;
+    done) texts=$DONE_PAGE_TEXTS ;;
+    needs-answer) texts=$NEEDS_ANSWER_PAGE_TEXTS ;;
+  esac
   while IFS= read -r line; do
-    [ "$line" = "$want" ] && return 0
-  done <<<"$2"
-  return 1
+    [ "$line" != "$typed" ] || return 0
+  done <<<"$texts"
+  printf '%s' "$typed"
 }
 
 # The keyed answer text and close mode an answer item feeds the intake, in
@@ -595,28 +620,27 @@ is_page_text() {  # <text> <newline-separated page texts>
 # (someday, recheck, or one this home does not know) or an empty answer. The
 # same item always maps to the same line, so a replay matches the record.
 keyed_answer() {  # <item-json>
-  local typed fixed='' page_texts=''
+  local action typed note fixed=''
+  action=$(jq -r '.action' <<<"$1")
   typed=$(one_line "$(jq -r '.answer' <<<"$1")")
   KEYED_MODE=$(jq -r '.mode' <<<"$1")
-  case "$(jq -r '.action' <<<"$1")" in
+  case "$action" in
     ''|none) KEYED_ANSWER=$typed ;;
     done) KEYED_ANSWER=${typed:-Done} ;;
-    backlog) KEYED_ANSWER=$BACKLOG_ANSWER; KEYED_MODE=release ;;
-    now) fixed=$NOW_ANSWER; page_texts=$NOW_PAGE_TEXTS; KEYED_MODE=release ;;
-    next) fixed=$NEXT_ANSWER; page_texts=$NEXT_PAGE_TEXTS; KEYED_MODE=release ;;
-    drop) fixed=$DROP_ANSWER; page_texts=$DROP_PAGE_TEXTS; KEYED_MODE='done' ;;
-    already_done) fixed=$ALREADY_DONE_ANSWER; page_texts=$ALREADY_DONE_PAGE_TEXTS; KEYED_MODE='done' ;;
+    backlog) fixed=$BACKLOG_ANSWER; KEYED_MODE=release ;;
+    now) fixed=$NOW_ANSWER; KEYED_MODE=release ;;
+    next) fixed=$NEXT_ANSWER; KEYED_MODE=release ;;
+    drop) fixed=$DROP_ANSWER; KEYED_MODE='done' ;;
+    already_done) fixed=$ALREADY_DONE_ANSWER; KEYED_MODE='done' ;;
     *) return 1 ;;
   esac
   if [ -n "$fixed" ]; then
     KEYED_ANSWER=$fixed
-    # Quarterdeck may send its own button label or default text as the answer:
-    # that is the page speaking, not words the captain typed, so only the
-    # captain's own words are kept as a note.
-    if [ -n "$typed" ] && [ "$typed" != "$fixed" ] && ! is_page_text "$typed" "$page_texts"; then
+    note=$(typed_words "$action" "$typed")
+    if [ -n "$note" ]; then
       # The page puts this label in front of a typed Already done note.
-      [ "$fixed" != "$ALREADY_DONE_ANSWER" ] || typed=${typed#'Already done: '}
-      KEYED_ANSWER="$fixed. Captain note: $typed"
+      [ "$action" != already_done ] || note=${note#'Already done: '}
+      KEYED_ANSWER="$fixed. Captain note: $note"
     fi
   fi
   [ -n "$KEYED_ANSWER" ]
@@ -842,7 +866,7 @@ $3}" || MAIN_UNTOLD=1
 # Decided strictly from the recorded structured action, never from words.
 answer_needs_work() {  # <action>
   case "$1" in
-    backlog|drop|already_done|done|someday) return 1 ;;
+    backlog|drop|already_done|done) return 1 ;;
     *) return 0 ;;
   esac
 }
@@ -952,7 +976,7 @@ refuse_answer() {  # <item-json>
 }
 
 apply_answer() {  # <source-id> <sequence> <item-json> <result-file>
-  local sid=$1 seq=$2 item=$3 result_file=$4 task occ key mode action answer origin outcome reason done_line press_label priority='' err='' refusal rc pending owed
+  local sid=$1 seq=$2 item=$3 result_file=$4 task occ key mode action answer origin outcome reason done_line press_label priority='' err='' refusal rc pending owed typed
   task=$(jq -r '.task' <<<"$item")
   occ=$(jq -r '.occurrence' <<<"$item")
   key=$(jq -r '.key' <<<"$item")
@@ -963,6 +987,7 @@ apply_answer() {  # <source-id> <sequence> <item-json> <result-file>
   fi
   answer=$KEYED_ANSWER
   mode=$KEYED_MODE
+  typed=$(typed_words "$action" "$(jq -r '.answer' <<<"$item")")
   case "$action" in
     now) priority=0 ;;
     next) priority=1 ;;
@@ -985,7 +1010,7 @@ apply_answer() {  # <source-id> <sequence> <item-json> <result-file>
       # A standing refusal: not retried, until the captain answers again.
       set_deferral "$key" deferred '' '' || true
       mark_result_item_declined "$result_file" "$key" "$RESPONSE_ID" "$refusal" || true
-      tell_main "$item" "The captain pressed Drop on Quarterdeck, but it was not applied ($refusal) and the question stays held."
+      tell_main "$item" "The captain pressed Drop on Quarterdeck, but it was not applied ($refusal) and the question stays held.${typed:+ The words typed with it: $typed}"
       record_result "$key" "not applied: $refusal; it stays held"
       mark_needs_wake "$item" not-applied
       return 0
@@ -1042,7 +1067,7 @@ apply_answer() {  # <source-id> <sequence> <item-json> <result-file>
         *:release) done_line='released; the held work can go ahead' ;;
         *) done_line='closed; your answer is recorded' ;;
       esac
-      if answer_needs_work "$action"; then
+      if answer_needs_work "$action" || [ -n "$typed" ]; then
         tell_main "$item" "The captain answered on Quarterdeck, and the answer is recorded: $answer"
         mark_needs_wake "$item" applied
       else
@@ -1071,22 +1096,28 @@ apply_answer() {  # <source-id> <sequence> <item-json> <result-file>
 }
 
 apply_someday() {  # <item-json>
-  local item=$1 task occ key answer tmp err
+  local item=$1 task occ key answer typed tmp err
   task=$(jq -r '.task' <<<"$item")
   occ=$(jq -r '.occurrence' <<<"$item")
   key=$(jq -r '.key' <<<"$item")
   answer=$(one_line "$(jq -r '.answer' <<<"$item")")
+  typed=$(typed_words someday "$answer")
   tmp=$(umask 077; mktemp "${TMPDIR:-/tmp}/fm-quarterdeck-park.XXXXXX") || return 1
   {
     printf 'Captain answered this call on Quarterdeck: %s.\n' "$SOMEDAY_ANSWER"
     printf 'Task: %s\n' "$task"
     printf 'Occurrence: %s\n' "$occ"
-    [ -z "$answer" ] || [ "$answer" = "$SOMEDAY_ANSWER" ] || printf 'Captain note: %s\n' "$answer"
+    [ -z "$typed" ] || printf 'Captain note: %s\n' "$typed"
   } > "$tmp"
   if err=$(home_env "$SCRIPT_DIR/fm-captain-hold.sh" park "$task" --decision-file "$tmp" --source "Quarterdeck" 2>&1 >/dev/null); then
     set_deferral "$key" deferred '' '' || true
     mark_press_applied "$item"
-    journal_quiet_press "$task" "qd-$(press_hash "$item")" "Quarterdeck $SOMEDAY_ANSWER: parked; it stays in the backlog and is not asked again"
+    if [ -n "$typed" ]; then
+      tell_main "$item" "The captain answered $SOMEDAY_ANSWER on Quarterdeck and the task is parked. The words typed with it: $typed"
+      mark_needs_wake "$item" applied
+    else
+      journal_quiet_press "$task" "qd-$(press_hash "$item")" "Quarterdeck $SOMEDAY_ANSWER: parked; it stays in the backlog and is not asked again"
+    fi
     record_result "$key" "parked; it stays in the backlog and is not asked again"
     home_env "$SCRIPT_DIR/fm-quarterdeck.sh" settle "$task" "$occ" --reason "parked by captain on Quarterdeck" --by captain --decision "${answer:-$SOMEDAY_ANSWER}" >/dev/null 2>&1 || true
   else
@@ -1292,17 +1323,11 @@ apply_notice_needs_answer() {  # <item-json>
 
 # Hand what the captain did on a notice to firstmate, then close the notice.
 apply_notice() {  # <item-json>
-  local item=$1 key notice response text line file told='' needs_nobody=''
+  local item=$1 key notice action typed response text line file told='' needs_nobody=''
   key=$(jq -r '.key' <<<"$item")
   notice=$(jq -r '.notice' <<<"$item")
-  if [ "$(jq -r '.action // ""' <<<"$item")" = needs-answer ]; then
-    if apply_notice_needs_answer "$item"; then
-      journal_quiet_press "-" "needs-answer-$notice" "Quarterdeck notice $notice needs-answer: converted to a held question"
-      return 0
-    fi
-    mark_needs_wake "$item" not-applied
-    return 1
-  fi
+  action=$(jq -r '.action // ""' <<<"$item")
+  typed=$(typed_words "$action" "$(jq -r '.answer' <<<"$item")")
   file=$(notice_retry_file "$notice")
   case "$(jq -r '.trigger + ":" + .action' <<<"$item")" in
     snooze:*)
@@ -1313,8 +1338,10 @@ apply_notice() {  # <item-json>
       text=$(jq -r '"The captain asked on Quarterdeck for this notice to be checked again. Find out whether it is still true, act on what you find, and tell the captain.\n\nThe captain'"'"'s words: \(.answer)"' <<<"$item") ;;
     *:already_done)
       line="closed as already done"
-      needs_nobody=1
-      text=$(jq -r '"The captain marked this notice as already done on Quarterdeck. Nothing is asked for: do not start work on it.\n\nThe captain'"'"'s words: \(.answer)"' <<<"$item") ;;
+      [ -n "$typed" ] || needs_nobody=1
+      text=$(jq -r '"The captain marked this notice as already done on Quarterdeck, so the notice itself asks for nothing. The captain also typed the words below: read them and do what they ask.\n\nThe captain'"'"'s words: \(.answer)"' <<<"$item") ;;
+    *:needs-answer)
+      text=$(jq -r '"The captain pressed This needs my answer on this notice on Quarterdeck, which turns it into a held question. The captain also typed the words below: read them and do what they ask.\n\nThe captain'"'"'s words: \(.answer)"' <<<"$item") ;;
     *)
       line="passed to firstmate to act on"
       text=$(jq -r '"The captain replied on Quarterdeck to this notice. The reply is an instruction: act on it.\n\nThe captain'"'"'s words: \(if .answer == "" then .action else .answer end)"' <<<"$item") ;;
@@ -1323,6 +1350,15 @@ apply_notice() {  # <item-json>
   # Once handed over, a retry only closes the notice: this home may have been
   # closed or opened since, and the note would go to the other session as well.
   response=${RESPONSE_ID:-none}
+  if [ "$action" = needs-answer ]; then
+    if [ -z "$typed" ] || inbox_note "notice.$RESPONSE_ID.$notice" "$text"; then
+      apply_notice_needs_answer "$item" && return 0
+    else
+      notice_retry_write "$file" "$(date +%s)" "$response" ''
+    fi
+    mark_needs_wake "$item" not-applied
+    return 1
+  fi
   [ "$(sed -n 2,3p "$file" 2>/dev/null)" != "$response"$'\n'told ] || told=told
   if [ -z "$told" ] && { [ -n "$needs_nobody" ] || inbox_note "notice.$RESPONSE_ID.$notice" "$text"; }; then
     told=told

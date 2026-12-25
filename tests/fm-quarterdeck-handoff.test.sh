@@ -18,7 +18,7 @@ test_answers_to_a_closed_home_are_applied_without_its_session() {
   done
   FAKE_QUARTERDECK_ACTION=now page_cli "$home" answer "fm:testhome:now-a:1:$STAMP" "Do it now"
   page_cli "$home" answer "fm:testhome:text-b:1:$STAMP" "use the blue one"
-  FAKE_QUARTERDECK_ACTION=backlog page_cli "$home" answer "fm:testhome:later-c:1:$STAMP" "queue it"
+  FAKE_QUARTERDECK_ACTION=backlog page_cli "$home" answer "fm:testhome:later-c:1:$STAMP" "Backlog: queue it; ask me only if it cannot proceed without a choice"
   FAKE_QUARTERDECK_ACTION='done' page_cli "$home" answer "fm:testhome:done-d:1:$STAMP" "Done"
   page_cli "$home" answer "fm:testhome:done-typed:1:$STAMP" "Done"
   rm -f -- "$home/state/.wake-queue"

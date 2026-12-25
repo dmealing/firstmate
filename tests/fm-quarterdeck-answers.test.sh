@@ -217,8 +217,8 @@ test_an_answer_this_home_does_not_know_stays_held_and_says_so() {
   pass "an answer this home does not know, or one with no text, stays held and says it was not applied"
 }
 
-# Already done on a notice closes it quietly in both open and closed homes,
-# with one journal line and no wake or inbox note.
+# Already done on a notice with only the page's default text closes it quietly in
+# open and closed homes, with one journal line and no wake or inbox note.
 test_already_done_on_a_notice_asks_for_nothing() {
   local home main="" where caps="wait response result-text" key=fm-news:testhome:crash notes ledger
   for where in open closed; do
@@ -226,22 +226,79 @@ test_already_done_on_a_notice_asks_for_nothing() {
     : > "$home/config/fleet-ledger"
     [ "$where" = open ] || main=$(close_home "$home")
     printf 'Body.\n' | FAKE_QUARTERDECK_CAPS=$caps quarterdeck "$home" fyi crash "Title" || fail "could not post the notice"
-    FAKE_QUARTERDECK_CAPS=$caps page_cli "$home" answer "$key" "Already done: restarted it" --action already_done
+    FAKE_QUARTERDECK_CAPS=$caps page_cli "$home" answer "$key" "Already done: this work is already finished" --action already_done
     rm -f -- "$home/state/.wake-queue"
     arm_listener "$home"
     FAKE_QUARTERDECK_CAPS=$caps run_listener_once "$home" quarterdeck-testhome >/dev/null
     jq -e '.status == "closed" and .result == "closed as already done" and .ackedResponse == .responseId' \
       <<<"$(page_item "$home" "$key")" >/dev/null || fail "the notice was not settled: $(page_item "$home" "$key")"
     notes=$(inbox_notes "$home")
-    assert_not_contains "$notes" "restarted it" "a settled notice was handed to the $where home: $notes"
+    assert_not_contains "$notes" "already done" "a settled notice was handed to the $where home: $notes"
     [ ! -s "$home/state/.wake-queue" ] || fail "a settled notice woke the $where home: $(cat "$home/state/.wake-queue")"
-    [ "$where" = open ] || assert_not_contains "$(inbox_notes "$main")" "restarted it" "the main home was told of a settled notice"
+    [ "$where" = open ] || assert_not_contains "$(inbox_notes "$main")" "already done" "the main home was told of a settled notice"
     ledger=$(grep -F '"event":"decision.made"' "$home/state/fleet-ledger.jsonl" 2>/dev/null || true)
     assert_equals 1 "$(printf '%s\n' "$ledger" | grep -c .)" "expected one journal line for notice Already done ($where): $ledger"
     jq -e '.attempts == 0 and .class == "script" and .rule == "quarterdeck-applied" and .verdict == "routine"' <<<"$ledger" >/dev/null \
       || fail "notice Already done journal shape wrong ($where): $ledger"
   done
   pass "Already done on a notice settles quietly, journals once, and asks nobody for work"
+}
+
+# Words typed with a notice press reach the session that can act on them: this
+# home's while open, the main home's while closed.
+test_words_typed_with_a_notice_press_are_handed_over() {
+  local home main="" where action words target caps="wait response result-text" key=fm-news:testhome:crash
+  for where in open closed; do
+    for action in already_done needs-answer; do
+      words="Already done: restarted it"
+      [ "$action" = already_done ] || words="ask me about the old branch too"
+      home=$(page_home "notice-typed-$action-$where")
+      [ "$where" = open ] || main=$(close_home "$home")
+      printf 'Body.\n' | FAKE_QUARTERDECK_CAPS=$caps quarterdeck "$home" fyi crash "Title" || fail "could not post the notice"
+      FAKE_QUARTERDECK_CAPS=$caps page_cli "$home" answer "$key" "$words" --action "$action"
+      arm_listener "$home"
+      FAKE_QUARTERDECK_CAPS=$caps run_listener_once "$home" quarterdeck-testhome >/dev/null
+      target=$home
+      [ "$where" = open ] || target=$main
+      assert_contains "$(inbox_notes "$target")" "$words" "the words typed with a notice $action were lost ($where)"
+    done
+  done
+  pass "words typed with a notice Already done or needs-answer reach the supervisor"
+}
+
+# Each button's own text plus typed words: the press is applied and one wake is
+# queued, and the words are on the record the model reads.
+test_typed_words_with_a_quiet_button_start_a_model() {
+  local home task action words show result
+  local caps="action actions priority-actions already-done snooze wait response result-text"
+  home=$(page_home typed-with-button)
+  for task in t-backlog t-drop t-already t-done t-someday; do
+    (cd "$home" && tasks-axi add "$task" "Task $task" --kind ship --repo sample) >/dev/null || fail "could not add $task"
+    FAKE_QUARTERDECK_CAPS=$caps captain "$home" hold "$task" --reason "captain must decide $task" \
+      --needs decision --option yes --option no --recommend yes >/dev/null || fail "hold $task failed"
+  done
+  arm_listener "$home"
+  for task in t-backlog t-drop t-already t-done t-someday; do
+    action=${task#t-}
+    [ "$action" != already ] || action=already_done
+    words="but also delete the old $task branch"
+    FAKE_QUARTERDECK_CAPS=$caps page_cli "$home" answer "fm:testhome:$task:1:$STAMP" "$words" --action "$action"
+    rm -f "$home/once.done" "$home/state/.wake-queue"
+    FAKE_QUARTERDECK_CAPS=$caps run_listener_once "$home" quarterdeck-testhome >/dev/null
+    assert_equals 1 "$(grep -Fc 'check: procevent quarterdeck quarterdeck-testhome' "$home/state/.wake-queue" || true)" \
+      "typed words with $action did not produce 1 wake"
+    result=$(grep -l "$words" "$home"/state/procevent-inbox/*.result | head -n 1)
+    assert_contains "$("$ROOT/bin/fm-procevent-quarterdeck.sh" read "$result")" "$words" \
+      "the model's reading of the $action capture lost the typed words"
+    show=$(tasks_in "$home" show "$task" --full)
+    case "$action" in
+      someday) assert_contains "$show" "hold_kind: parked" "$action with typed words was not applied: $show" ;;
+      drop|already_done) assert_contains "$show" "state: done" "$action with typed words was not applied: $show" ;;
+      *) assert_contains "$show" "Resolution mode: released" "$action with typed words was not applied: $show" ;;
+    esac
+    assert_contains "$show" "$words" "$action did not keep the typed words: $show"
+  done
+  pass "words typed with a quiet button apply the press and start a model"
 }
 
 test_listener_applies_a_later_snooze() {
@@ -516,6 +573,8 @@ test_listener_applies_now_next_and_drop
 test_listener_closes_already_done_as_done
 test_an_answer_this_home_does_not_know_stays_held_and_says_so
 test_already_done_on_a_notice_asks_for_nothing
+test_words_typed_with_a_notice_press_are_handed_over
+test_typed_words_with_a_quiet_button_start_a_model
 test_page_button_text_is_never_a_captain_note
 test_listener_applies_a_later_snooze
 test_quiet_presses_stay_quiet_journal_once_and_keep_history
