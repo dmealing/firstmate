@@ -386,6 +386,8 @@ PRIMARY_HARNESS=$("$SCRIPT_DIR/fm-harness.sh" 2>/dev/null || printf unknown)
 . "$SCRIPT_DIR/fm-backend.sh"
 # shellcheck source=bin/fm-tasks-axi-lib.sh
 . "$SCRIPT_DIR/fm-tasks-axi-lib.sh"
+# shellcheck source=bin/fm-plan-start-lib.sh disable=SC1091
+. "$SCRIPT_DIR/fm-plan-start-lib.sh"
 # shellcheck source=bin/fm-queue-order-lib.sh
 . "$SCRIPT_DIR/fm-queue-order-lib.sh"
 # shellcheck source=bin/fm-public-followup-lib.sh
@@ -555,7 +557,7 @@ print_ready_queued_bounded() {
 }
 
 print_backlog_tasks_axi_compact() {
-  local path=$1 in_flight held blocked ready priorities queue_order err
+  local path=$1 in_flight held blocked ready ready_ids drop_ids priorities queue_order err
   if ! in_flight=$(tasks-axi list --file "$path" --state in_flight --fields "$BACKLOG_FIELDS" 2>&1); then
     err=$in_flight
   elif ! held=$(tasks-axi list --file "$path" --state held --fields "$BACKLOG_FIELDS" 2>&1); then
@@ -582,6 +584,11 @@ print_backlog_tasks_axi_compact() {
     printf '\nblocked queued:\n'
     printf '%s\n' "$blocked" | fm_hold_reason_decode_stream | strip_axi_help
     printf '\nready queued (dispatchable now):\n'
+    ready_ids=$(fm_tasks_axi_ready_ids "$ready")
+    if [ -n "$ready_ids" ]; then
+      { drop_ids=$(fm_plan_ready_held_ids "$FM_HOME" "$DATA" "$ready_ids" 2>&3); } 3>&1
+      ready=$(fm_tasks_axi_ready_drop_ids "$ready" "$drop_ids")
+    fi
     print_ready_queued_bounded "$ready"
     return 0
   fi

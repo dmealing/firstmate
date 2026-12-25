@@ -2944,8 +2944,12 @@ Firstmate cannot see which part of a worker's life uses the resource, so the num
 [`bin/fm-project-capacity-lib.sh`](../bin/fm-project-capacity-lib.sh) owns the file format, what holds a place, and why concurrent spawns cannot both take the last one.
 
 A fresh ship or scout spawn also asks the Plan whether its queued task may start, and only an item this home holds in the Plan is honoured.
+The same spawn is also refused while the task, its epic, or its initiative has an open Plan hold of any kind except `capacity` ("Waits its turn"); a `capacity` hold alone never stops a start.
+An open hold with an `until` date is in force only while that date is after today's local date, matching `tasks-axi ready`.
+Lifting the hold lets the task start with no other step.
+`bin/fm-tasks-axi.sh ready` and the session-start digest's ready group leave out the same held tasks.
 When the Plan refuses, the task stays queued with one `deferred:` line giving the Plan's reason, and the spawn exits 75 like a capacity deferral.
-A missing, older, or failed Plan check, or one the Plan cannot answer for this home, starts the task as before and records that it was skipped.
+A missing, older, or failed Plan check, or one the Plan cannot answer for this home, starts the task as before and records that it was skipped; a start or the ready list that cannot read the Plan warns once on stderr and goes on as before.
 A relaunch never asks the Plan and is never blocked by it. [`bin/fm-plan-start-lib.sh`](../bin/fm-plan-start-lib.sh) owns the exact check and its record.
 
 In a home the Plan lists, every ship or scout launch also shows the worker its task's numbered Plan checks, and finishing the task passes the worker's answers back, except for a task discarded, declined, or superseded.
