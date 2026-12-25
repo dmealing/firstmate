@@ -1036,7 +1036,8 @@ SH
     {"item": "p-listed", "field": "project.list", "file": "t: - p-listed [direct-PR]", "db": "- p-listed [no-mistakes]"},
     {"item": "Blackfelt", "field": "estate", "file": "second_mate", "db": "missing"},
     {"item": "Main", "field": "estate.folder", "file": "/a", "db": "/b"},
-    {"item": "task-app", "field": "approval", "file": "approved", "db": "waiting"},
+    {"item": "data/projects.md", "field": "project.list", "issue": "t: the lines are in another order than in the Plan"},
+    {"item": "task-app", "field": "approval", "db": "approved", "issue": "task-parent is not approved now"},
     {"item": "task-ignored", "field": "task", "file": "queued", "db": "building"}
   ]
 }
@@ -1062,7 +1063,9 @@ JSON
       "check diff [project.list] p-listed:" \
       "check diff [estate] Blackfelt:" \
       "check diff [estate.folder] Main:" \
-      "check diff [approval] task-app:"; do
+      "check diff [approval] task-app:" \
+      "issue=t: the lines are in another order than in the Plan" \
+      "issue=task-parent is not approved now"; do
       assert_grep "$want" "$dir/home/state/plan-refresh.log" \
         "missing reported difference: $want"
     done

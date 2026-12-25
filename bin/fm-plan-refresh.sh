@@ -92,7 +92,7 @@ refresh_check() {  # <label>
     diffs=$(jq -r '
       .differences[]
       | select((.field // "") | IN("project", "project.name", "project.origin", "project.list", "estate", "estate.folder", "approval"))
-      | "check diff [\(.field)] \(.item // "unknown"): file=\(.file // "-" | tostring | gsub("[\t\r\n]+"; " ")) db=\(.db // "-" | tostring | gsub("[\t\r\n]+"; " "))"
+      | "check diff [\(.field)] \(.item // "unknown"): file=\(.file // "-" | tostring | gsub("[\t\r\n]+"; " ")) db=\(.db // "-" | tostring | gsub("[\t\r\n]+"; " "))" + (if .issue then " issue=\(.issue | tostring | gsub("[\t\r\n]+"; " "))" else "" end)
     ' <<<"$out" 2>/dev/null) || diffs=
     while IFS= read -r line; do
       [ -n "$line" ] || continue
