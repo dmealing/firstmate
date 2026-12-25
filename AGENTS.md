@@ -108,6 +108,7 @@ A restart must be a non-event because durable state and live backend inventory, 
 
 Load `project-management` before adding, creating, removing, or initializing a project; cloning or registering a project is add intake.
 Project creation never authorizes an unmentioned remote, and removal never bypasses that skill's preflight or the unlanded-work checks.
+On an estate switched on in Quarterdeck (`listsSource` in `$QUARTERDECK_HOME/config.json`), `data/projects.md` is a Plan printout: register or update projects with `work-axi project set` and remove them with `work-axi project unlist` instead of editing the file directly (`project-management` owns the steps).
 
 Load `secondmate-provisioning` before creating, seeding, validating, launching, handing backlog to, recovering, pushing inherited local material into, or retiring a secondmate home, and before editing `data/secondmates.md`.
 A secondmate's scope field drives routing; its project list is non-exclusive provisioning data, not ownership.

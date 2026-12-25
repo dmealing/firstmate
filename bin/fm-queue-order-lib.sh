@@ -87,7 +87,7 @@ fm_queue_order_backlog_classify() {  # <home-dir> <data-dir> <config-dir>
       printf 'backlog cannot be read at %s\n' "$backlog" >&2
       return 2
     fi
-    today=$(date -u +%Y-%m-%d)
+    today=$(date +%Y-%m-%d)
     LC_ALL=C FM_QO_TODAY="$today" awk '
       function rank_status(st) {
         if (st == "held") return 4

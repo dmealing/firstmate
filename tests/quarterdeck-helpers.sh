@@ -245,15 +245,22 @@ case "$cmd" in
       | {session:$s, timedOut:(length == 0), events:.}' "$store" ;;
   answer)
     k=$1; a=$2; shift 2
+    picks=null keep=0
     act=${FAKE_QUARTERDECK_ACTION:-}
     while [ "$#" -gt 0 ]; do
-      case "$1" in --action) act=$2; shift 2 ;; --json) shift ;; *) shift ;; esac
+      case "$1" in
+        --action) act=$2; shift 2 ;;
+        --pick) picks=$(jq -cn --arg p "$2" '[$p]'); shift 2 ;;
+        --keep-open) keep=1; shift ;;
+        *) shift ;;
+      esac
     done
     resp=''
     has_wait=0
     case "$caps" in *" response "*) resp="resp-$RANDOM" ;; esac
     case "$caps" in *" wait "*) has_wait=1 ;; esac
-    save "$(jq -c --arg k "$k" --arg a "$a" --arg resp "$resp" --arg act "$act" --arg now_override "${FAKE_QUARTERDECK_NOW:-}" --argjson has_wait "$has_wait" '
+    save "$(jq -c --arg k "$k" --arg a "$a" --arg resp "$resp" --arg act "$act" --argjson picks "$picks" --argjson keep "$keep" \
+      --arg now_override "${FAKE_QUARTERDECK_NOW:-}" --argjson has_wait "$has_wait" '
       map(if .key == $k then
             (if $now_override != "" then $now_override else (now | todate) end) as $ts
             | if $act == "recheck" and $has_wait == 1 then
@@ -263,7 +270,9 @@ case "$cmd" in
                 | .recheckAcknowledged = false
                 | .responseId = $ts
               else
-                .status = "answered" | .answer = $a | .acknowledged = false
+                .status = (if $keep == 1 then "open" else "answered" end)
+                | (if $picks != null then .picks = $picks else del(.picks) end)
+                | .answer = $a | .acknowledged = false
                 | (if $has_wait == 1 then .responseId = $ts elif $resp != "" then .responseId = $resp else . end)
                 | .answeredAt = $ts
                 | (if $act != "" then .answerAction = $act else del(.answerAction) end)

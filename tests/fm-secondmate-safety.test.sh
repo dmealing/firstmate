@@ -3009,6 +3009,207 @@ test_secondmate_charter_brief_is_idle_by_default() {
   pass "secondmate charter brief is idle by default and does not self-initiate work"
 }
 
+test_home_seed_switched_on_estate_uses_plan_and_rolls_back() {
+  local home subhome qd fakebin nmbin log nm_log err before
+  home="$TMP_ROOT/plan-seed-main"
+  subhome="$TMP_ROOT/plan-seed-sub"
+  qd="$TMP_ROOT/plan-seed-qd"
+  fakebin="$TMP_ROOT/plan-seed-fakebin"
+  log="$TMP_ROOT/plan-seed-work-axi.log"
+  nm_log="$TMP_ROOT/plan-seed-nm.log"
+  err="$TMP_ROOT/plan-seed.err"
+  mkdir -p "$home/projects" "$home/data" "$home/state" "$qd" "$fakebin"
+  fm_git_init_commit "$home/projects/alpha"
+  fm_git_init_commit "$home/projects/beta"
+  fm_git_add_origin "$home/projects/alpha" "$TMP_ROOT/remotes/plan-seed-alpha.git"
+  fm_git_add_origin "$home/projects/beta" "$TMP_ROOT/remotes/plan-seed-beta.git"
+  git clone --quiet "$ROOT" "$subhome"
+  mkdir -p "$subhome/data" "$subhome/state" "$subhome/config" "$subhome/projects"
+
+  cat > "$fakebin/work-axi" <<'SH'
+#!/usr/bin/env bash
+set -u
+{
+  printf '%s' "$1"
+  shift
+  for a in "$@"; do printf '\t%s' "$a"; done
+  printf '\n'
+} >> "$FAKE_WORK_AXI_LOG"
+IFS=$'\t' read -r cmd sub proj a1 a2 a3 a4 a5 a6 < <(tail -n 1 "$FAKE_WORK_AXI_LOG")
+if [ -n "${FAKE_WORK_AXI_REFUSE_PROJECT:-}" ] && [ "${sub:-}" = set ] && [ "${proj:-}" = "$FAKE_WORK_AXI_REFUSE_PROJECT" ]; then
+  printf 'error: plan refused %s\n' "$proj" >&2
+  exit 1
+fi
+reg="$FAKE_WORK_AXI_SUBHOME/data/projects.md"
+touch "$reg"
+if [ "${cmd:-}" = project ] && [ "${sub:-}" = set ]; then
+  del=
+  about=
+  # Parse flags from the recorded line.
+  i=1
+  while [ "$i" -le 6 ]; do
+    eval "k=\${a$i:-}"
+    j=$((i + 1))
+    eval "v=\${a$j:-}"
+    case "$k" in
+      --delivery) del=$v; i=$((i + 2)) ;;
+      --about) about=$v; i=$((i + 2)) ;;
+      --home) i=$((i + 2)) ;;
+      *) i=$((i + 1)) ;;
+    esac
+  done
+  awk -v n="$proj" '
+    {
+      prefix = "- " n; plen = length(prefix)
+      if (substr($0, 1, plen) == prefix) {
+        after = substr($0, plen + 1)
+        if (after == "" || substr(after, 1, 2) == " [" || substr(after, 1, 3) == " - ") next
+      }
+      print
+    }' "$reg" > "$reg.tmp"
+  if [ -n "$del" ]; then
+    printf -- '- %s [%s] - %s\n' "$proj" "$del" "$about" >> "$reg.tmp"
+  else
+    printf -- '- %s - %s\n' "$proj" "$about" >> "$reg.tmp"
+  fi
+  mv "$reg.tmp" "$reg"
+elif [ "${cmd:-}" = project ] && [ "${sub:-}" = unlist ]; then
+  awk -v n="$proj" '
+    {
+      prefix = "- " n; plen = length(prefix)
+      if (substr($0, 1, plen) == prefix) {
+        after = substr($0, plen + 1)
+        if (after == "" || substr(after, 1, 2) == " [" || substr(after, 1, 3) == " - ") next
+      }
+      print
+    }' "$reg" > "$reg.tmp"
+  mv "$reg.tmp" "$reg"
+fi
+exit 0
+SH
+  chmod +x "$fakebin/work-axi"
+
+  cat > "$home/data/projects.md" <<'EOF'
+- alpha [direct-PR +yolo] - new alpha (added 2026-02-01)
+- beta [direct-PR] - new beta (added 2026-02-02)
+EOF
+  cat > "$subhome/data/projects.md" <<'EOF'
+- keep [direct-PR] - keep untouched (added 2026-01-01)
+- alpha [direct-PR] - old alpha (added 2026-01-01)
+EOF
+
+  # 1. Not switched on (another estate switched on, not Blackfelt): writes file directly, never calls work-axi.
+  printf '{"fleetHomes":["Other=%s/other","Blackfelt=%s"],"listsSource":{"Other":"work-db"}}\n' "$TMP_ROOT" "$subhome" > "$qd/config.json"
+  : > "$log"
+  PATH="$fakebin:$PATH" QUARTERDECK_HOME="$qd" FAKE_WORK_AXI_LOG="$log" FAKE_WORK_AXI_SUBHOME="$subhome" \
+    FM_HOME="$home" FM_SECONDMATE_CHARTER='blackfelt scope' FM_SECONDMATE_SCOPE='blackfelt scope' \
+    "$ROOT/bin/fm-home-seed.sh" blackfelt "$subhome" alpha >/dev/null \
+    || fail "seed failed when estate was not switched on"
+  [ ! -s "$log" ] || fail "not-switched-on seed called work-axi: $(cat "$log")"
+  assert_grep '- alpha [direct-PR +yolo] - new alpha (added 2026-02-01)' "$subhome/data/projects.md" \
+    "not-switched-on seed did not rewrite data/projects.md"
+
+  # 2. Switched on (success): calls work-axi project set per project with delivery and about.
+  cat > "$subhome/data/projects.md" <<'EOF'
+- keep [direct-PR] - keep untouched (added 2026-01-01)
+- alpha [direct-PR] - old alpha (added 2026-01-01)
+EOF
+  printf '{"fleetHomes":["Blackfelt=%s"],"listsSource":{"Blackfelt":"work-db"}}\n' "$subhome" > "$qd/config.json"
+  : > "$log"
+  PATH="$fakebin:$PATH" QUARTERDECK_HOME="$qd" FAKE_WORK_AXI_LOG="$log" FAKE_WORK_AXI_SUBHOME="$subhome" \
+    FM_HOME="$home" FM_SECONDMATE_CHARTER='blackfelt scope' FM_SECONDMATE_SCOPE='blackfelt scope' \
+    "$ROOT/bin/fm-home-seed.sh" blackfelt "$subhome" alpha beta >/dev/null \
+    || fail "seed failed for switched-on estate"
+  grep -Fx $'project\tset\talpha\t--home\tBlackfelt\t--delivery\tdirect-PR +yolo\t--about\tnew alpha (added 2026-02-01)' "$log" >/dev/null \
+    || fail "switched-on seed did not set alpha with expected flags: $(cat "$log")"
+  grep -Fx $'project\tset\tbeta\t--home\tBlackfelt\t--delivery\tdirect-PR\t--about\tnew beta (added 2026-02-02)' "$log" >/dev/null \
+    || fail "switched-on seed did not set beta with expected flags: $(cat "$log")"
+  assert_grep '- keep [direct-PR] - keep untouched (added 2026-01-01)' "$subhome/data/projects.md" \
+    "switched-on seed dropped untouched project"
+
+  # 3. Switched on (failed later step rolls back): unlists only added project (beta),
+  # puts back earlier value of changed project (alpha), leaves keep alone.
+  rm -rf "$subhome/projects/beta"
+  git -C "$subhome/projects/alpha" remote add no-mistakes "$TMP_ROOT/no-mistakes-plan-alpha.git"
+  cat > "$home/data/projects.md" <<'EOF'
+- alpha [no-mistakes +yolo] - changed alpha (added 2026-03-01)
+- beta [no-mistakes] - added beta (added 2026-03-02)
+EOF
+  cat > "$subhome/data/projects.md" <<'EOF'
+- keep [direct-PR] - keep untouched (added 2026-01-01)
+- alpha [no-mistakes] - earlier alpha (added 2026-01-10)
+EOF
+  nmbin=$(make_recording_no_mistakes "$TMP_ROOT/plan-seed-nm-fake")
+  : > "$log"
+  : > "$nm_log"
+  if PATH="$fakebin:$nmbin:$PATH" QUARTERDECK_HOME="$qd" FAKE_WORK_AXI_LOG="$log" FAKE_WORK_AXI_SUBHOME="$subhome" \
+    FM_FAKE_NO_MISTAKES_LOG="$nm_log" FM_FAKE_NO_MISTAKES_FAIL_PROJECT=beta \
+    FM_HOME="$home" FM_SECONDMATE_CHARTER='blackfelt scope' FM_SECONDMATE_SCOPE='blackfelt scope' \
+    "$ROOT/bin/fm-home-seed.sh" blackfelt "$subhome" alpha beta >/dev/null 2>"$err"; then
+    fail "seed succeeded despite no-mistakes init failure for beta"
+  fi
+  grep -Fx $'project\tset\talpha\t--home\tBlackfelt\t--delivery\tno-mistakes\t--about\tearlier alpha (added 2026-01-10)' "$log" >/dev/null \
+    || fail "rollback did not restore earlier alpha via work-axi: $(cat "$log")"
+  grep -Fx $'project\tunlist\tbeta\t--home\tBlackfelt' "$log" >/dev/null \
+    || fail "rollback did not unlist added beta via work-axi: $(cat "$log")"
+  ! grep -F $'\tkeep\t' "$log" >/dev/null \
+    || fail "rollback touched untouched project keep: $(cat "$log")"
+  assert_grep '- keep [direct-PR] - keep untouched (added 2026-01-01)' "$subhome/data/projects.md" \
+    "rollback lost keep"
+  assert_grep '- alpha [no-mistakes] - earlier alpha (added 2026-01-10)' "$subhome/data/projects.md" \
+    "rollback did not restore earlier alpha in printed list"
+  assert_no_grep '- beta ' "$subhome/data/projects.md" \
+    "rollback left added beta in printed list"
+
+  # 4. work-axi refuses on the second project: exits non-zero, reports refusal,
+  # restores alpha and never unlists beta (which was refused).
+  before=$(cat "$subhome/data/projects.md")
+  : > "$log"
+  if PATH="$fakebin:$nmbin:$PATH" QUARTERDECK_HOME="$qd" FAKE_WORK_AXI_LOG="$log" FAKE_WORK_AXI_SUBHOME="$subhome" \
+    FAKE_WORK_AXI_REFUSE_PROJECT=beta \
+    FM_HOME="$home" FM_SECONDMATE_CHARTER='blackfelt scope' FM_SECONDMATE_SCOPE='blackfelt scope' \
+    "$ROOT/bin/fm-home-seed.sh" blackfelt "$subhome" alpha beta >/dev/null 2>"$err"; then
+    fail "seed succeeded when work-axi refused beta"
+  fi
+  grep -F 'plan refused beta' "$err" >/dev/null \
+    || fail "seed did not report work-axi refusal: $(cat "$err")"
+  grep -Fx $'project\tset\talpha\t--home\tBlackfelt\t--delivery\tno-mistakes\t--about\tearlier alpha (added 2026-01-10)' "$log" >/dev/null \
+    || fail "rollback after work-axi refusal did not restore alpha: $(cat "$log")"
+  ! grep -F $'project\tunlist\tbeta' "$log" >/dev/null \
+    || fail "rollback tried to unlist refused project beta: $(cat "$log")"
+  assert_grep '- alpha [no-mistakes] - earlier alpha (added 2026-01-10)' "$subhome/data/projects.md" \
+    "data/projects.md did not keep earlier alpha after work-axi refusal"
+
+  # 5. work-axi refuses on the first project: exits non-zero and leaves file completely untouched.
+  : > "$log"
+  if PATH="$fakebin:$nmbin:$PATH" QUARTERDECK_HOME="$qd" FAKE_WORK_AXI_LOG="$log" FAKE_WORK_AXI_SUBHOME="$subhome" \
+    FAKE_WORK_AXI_REFUSE_PROJECT=alpha \
+    FM_HOME="$home" FM_SECONDMATE_CHARTER='blackfelt scope' FM_SECONDMATE_SCOPE='blackfelt scope' \
+    "$ROOT/bin/fm-home-seed.sh" blackfelt "$subhome" alpha >/dev/null 2>"$err"; then
+    fail "seed succeeded when work-axi refused alpha"
+  fi
+  grep -F 'plan refused alpha' "$err" >/dev/null \
+    || fail "seed did not report work-axi refusal for alpha: $(cat "$err")"
+  [ "$(cat "$subhome/data/projects.md")" = "$before" ] \
+    || fail "work-axi refusal modified data/projects.md"
+
+  # 6. Present but malformed Quarterdeck config stops the seed without editing the file.
+  : > "$log"
+  printf '{broken-json\n' > "$qd/config.json"
+  if PATH="$fakebin:$nmbin:$PATH" QUARTERDECK_HOME="$qd" FAKE_WORK_AXI_LOG="$log" FAKE_WORK_AXI_SUBHOME="$subhome" \
+    FM_HOME="$home" FM_SECONDMATE_CHARTER='blackfelt scope' FM_SECONDMATE_SCOPE='blackfelt scope' \
+    "$ROOT/bin/fm-home-seed.sh" blackfelt "$subhome" alpha >/dev/null 2>"$err"; then
+    fail "seed succeeded with malformed Quarterdeck config"
+  fi
+  grep -F 'Quarterdeck config is unreadable' "$err" >/dev/null \
+    || fail "seed did not explain unreadable Quarterdeck config: $(cat "$err")"
+  [ ! -s "$log" ] || fail "malformed Quarterdeck config called work-axi: $(cat "$log")"
+  [ "$(cat "$subhome/data/projects.md")" = "$before" ] \
+    || fail "malformed Quarterdeck config modified data/projects.md"
+
+  pass "home seed routes switched-on estates through work-axi, rolls back added and changed lines, and refuses on work-axi or config errors"
+}
+
 test_backlog_handoff_aborts_safely() {
   # The happy move (verbatim into the Queued section, out-of-scope left alone,
   # idempotent re-run) is asserted in the lifecycle e2e. Here: every refusal path
@@ -3207,5 +3408,6 @@ test_secondmate_force_teardown_refuses_unregistered_child_worktree
 test_secondmate_teardown_path_boundary_matrix
 test_secondmate_idle_pane_is_not_stale
 test_secondmate_charter_brief_is_idle_by_default
+test_home_seed_switched_on_estate_uses_plan_and_rolls_back
 test_backlog_handoff_aborts_safely
 test_backlog_handoff_refuses_done_items_and_non_secondmate_homes

@@ -298,6 +298,12 @@ EOF
       and ([.backlog.records[] | select(.id == "aged-hold")][0].hold_bucket == "aged")
       and ([.backlog.records[] | select(.id == "live-hold")][0].hold_bucket == "live")
   ' >/dev/null || fail "structured fields did not drive the bucket assignment: $out"
+  # 2026-12-01T04:59:59Z is still the evening of 30 November five hours west.
+  for at in "2026-12-01T04:59:59Z dated" "2026-12-01T05:00:00Z live"; do
+    TZ=EST5 PATH="$fakebin:$PATH" FM_HOME="$home" FM_DATA_OVERRIDE="$home/data" FM_SNAPSHOT_NOW=${at% *} "$SNAPSHOT" --json \
+      | jq -e --arg bucket "${at#* }" '[.backlog.records[] | select(.id == "dated-hold")][0]
+        | .hold_bucket == $bucket' >/dev/null || fail "a put-off date did not follow the local day at $at"
+  done
   printf '%s' "$out" | jq -e '
     ([.backlog.records[] | select(.id == "opposite-word")][0]) as $opposite
     | ([.backlog.records[] | select(.id == "marker-prose")][0]) as $prose

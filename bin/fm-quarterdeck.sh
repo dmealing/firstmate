@@ -365,7 +365,7 @@ publish_record() {  # <record-json>
       sent=''
     elif [ -z "$sent" ]; then
       sent=$recorded
-      today=$(date -u +%Y-%m-%d)
+      today=$(date +%Y-%m-%d)
       [[ -z "$sent" || ! "$sent" > "$today" ]] || sent=$today
     fi
     [ -z "$sent" ] || args+=(--snoozed-until "$sent")
