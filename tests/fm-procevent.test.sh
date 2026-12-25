@@ -777,8 +777,69 @@ assert_contains "$out" "not-autohandled: self-src" "a failed self-announcing app
 assert_absent "$HSELF/state/procevent-inbox/self-src.2.handled" "a failed self-announcing application was acknowledged anyway"
 assert_contains "$(wake_payloads "$HSELF")" "procevent selfann self-src 2" \
   "a capture the self-announcing adapter could not apply lost its check-wake announcement"
+# Without the opt-in, another self-announcing adapter keeps republishing.
+pe_adapter "$HSELF" reconcile >/dev/null
+[ "$(grep -Fc 'procevent selfann self-src 2' "$HSELF/state/.wake-queue" || true)" = 2 ] \
+  || fail "reconcile did not republish an unhandled self-announcing capture: $(cat "$HSELF/state/.wake-queue")"
 rm -f "$HSELF/state/selfann-fail"
 pass "a self-announcing adapter applies quietly and still publishes what it could not apply"
+
+# Concurrent reconcile must not race an in-progress self-announcing autohandle
+# and publish a premature wake; a dead runner's stale .autohandling marker is
+# cleared on reconcile so crash recovery still publishes once.
+cat > "$ADAPTER_ROOT/bin/fm-procevent-slowself.sh" <<'SH'
+#!/usr/bin/env bash
+case "${1-}" in
+  self-announcing) exit 0 ;;
+  autohandle)
+    printf 'entered\n' > "$FM_HOME/state/slowself-entered"
+    while [ ! -e "$FM_HOME/state/slowself-release" ]; do sleep 0.05; done
+    printf '%s %s\n' "$2" "$3" >> "$FM_HOME/state/applied"
+    "$FM_PROCEVENT_UNDER_TEST" handled "$2" "$3" >/dev/null
+    ;;
+  *) exit 2 ;;
+esac
+SH
+chmod +x "$ADAPTER_ROOT/bin/fm-procevent-slowself.sh"
+HSLOW="$TMP_ROOT/hslow"; new_home "$HSLOW"
+fm_test_track_procevent_home "$HSLOW"
+pe_adapter "$HSLOW" register slowself slow-src -- /bin/echo "slow self announced" >/dev/null
+pe_adapter "$HSLOW" start slow-src > "$TMP_ROOT/slowself.out" 2>&1 &
+slow_pid=$!
+wait_for "$HSLOW/state/slowself-entered" || fail "slow self-announcing autohandle never started"
+out=$(pe_adapter "$HSLOW" reconcile)
+assert_contains "$out" "published=0" "concurrent reconcile raced an active self-announcing autohandle: $out"
+[ ! -s "$HSLOW/state/.wake-queue" ] || fail "concurrent reconcile published a premature wake: $(cat "$HSLOW/state/.wake-queue")"
+: > "$HSLOW/state/slowself-release"
+wait "$slow_pid" || fail "slow self-announcing start failed: $(cat "$TMP_ROOT/slowself.out")"
+[ ! -s "$HSLOW/state/.wake-queue" ] || fail "completed slow self-announcing capture still published a wake"
+assert_absent "$HSLOW/state/procevent-inbox/slow-src.1.autohandling" "completed autohandle left its marker behind"
+# Simulated crash mid-autohandle: dead pid marker is cleared and published once.
+pe_adapter "$HSLOW" retire slow-src >/dev/null
+printf 'crashed payload\n' > "$HSLOW/state/procevent-inbox/slow-src.9.result"
+printf 'slowself\n' > "$HSLOW/state/procevent-inbox/slow-src.9.adapter"
+printf '99999999\ndead-identity\n' > "$HSLOW/state/procevent-inbox/slow-src.9.autohandling"
+chmod 0600 "$HSLOW/state/procevent-inbox/slow-src.9."*
+out=$(pe_adapter "$HSLOW" reconcile)
+assert_contains "$out" "published=1" "reconcile did not recover a dead runner's autohandling capture: $out"
+assert_absent "$HSLOW/state/procevent-inbox/slow-src.9.autohandling" "stale autohandling marker was not removed"
+assert_contains "$(wake_payloads "$HSLOW")" "procevent slowself slow-src 9" "recovered self-announcing capture was not published"
+pass "concurrent reconcile waits for an active self-announcing autohandle and recovers a dead one"
+
+# One Quarterdeck press makes one event, so its queued wake is never duplicated
+# even without config/procevent-publish-once.
+for name in quarterdeck attention; do
+  HQD="$TMP_ROOT/h-$name"; new_home "$HQD"
+  mkdir -p "$HQD/state/procevent-inbox"
+  printf 'unhandled press\n' > "$HQD/state/procevent-inbox/qd-src.1.result"
+  printf '%s\n' "$name" > "$HQD/state/procevent-inbox/qd-src.1.adapter"
+  chmod 0600 "$HQD/state/procevent-inbox/qd-src.1."*
+  pe "$HQD" reconcile >/dev/null
+  pe "$HQD" reconcile >/dev/null
+  [ "$(grep -Fc "procevent $name qd-src 1" "$HQD/state/.wake-queue" || true)" = 1 ] \
+    || fail "$name capture was not published exactly once: $(cat "$HQD/state/.wake-queue" 2>/dev/null)"
+done
+pass "a Quarterdeck capture is queued once without config/procevent-publish-once"
 
 HTERM="$TMP_ROOT/hterm"; new_home "$HTERM"
 fm_test_track_procevent_home "$HTERM"

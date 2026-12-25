@@ -9,11 +9,14 @@
 #   fm-deploy.sh open
 #   fm-deploy.sh status [<project>]
 #
-# raise   The live checker's entry. It keeps the project's latest signal, closes
-#         the deploys the checker has now seen live, and queues one
-#         `check deploy-ready:<project>` wake when the merges have settled. The
-#         same merges raise again only after FM_DEPLOY_REPEAT_SECS (default 3600),
-#         so a setting changed since is noticed without a wake every pass.
+# raise   The live checker's entry. It keeps the project's latest signal and
+#         closes the deploys the checker has now seen live. Once the merges
+#         have settled, when the project's switch is on it queues one
+#         `check deploy-ready:<project>` wake; when the switch is off it
+#         records the same decision `run` records and queues no wake, falling
+#         back to the wake only if recording fails. The same merges under the
+#         same switch state act again only after FM_DEPLOY_REPEAT_SECS (default
+#         3600), while a switch change acts on the next pass without waiting.
 # run     The dispatcher's entry (bin/fm-decision.sh). Decides from the latest
 #         signal and prints one JSON object {verdict, summary, changed}. `changed`
 #         is false when the project's last decision was the same one. A repeated
@@ -35,7 +38,8 @@
 # THE SWITCH. config/auto-deploy, one line for each project, `#` for comments:
 #   <project> on|off [paused-with=<other project>]
 # Without the file, without a line, or with a line that does not parse, the
-# project is off. Off still decides and records what would have been deployed.
+# project is off. Off still decides and records what would have been deployed,
+# directly from raise with no wake.
 # paused-with holds this project while the other one is paused.
 #
 # NO DEPLOY NEEDED. When every merge changes only documents or CI files (a
@@ -73,7 +77,7 @@
 #
 # ONE AT A TIME. state/deploy/<project>/ holds
 #   signal.json       the checker's latest facts
-#   raised            <epoch> <digest> of the last wake
+#   raised            <epoch> <digest> of the last wake or off-switch decision
 #   last.json         the last decision, with its reasons and evidence
 #   jobs/<commit>.json  one deploy: {id, project, commit, estate, command, undo,
 #                     items, state, at}. States: sending, sent, live, declined.
@@ -149,7 +153,11 @@ SETTLE=$(seconds "${FM_DEPLOY_SETTLE_SECS:-}" 1800)
 REPEAT=$(seconds "${FM_DEPLOY_REPEAT_SECS:-}" 3600)
 MAX_AGE=$(seconds "${FM_DEPLOY_SIGNAL_MAX_AGE:-}" 1800)
 project_name() { case "$1" in ''|.*|-*|*[!A-Za-z0-9._-]*) return 1 ;; esac; }
-put() { cat > "$1.tmp" && [ -s "$1.tmp" ] && mv -f "$1.tmp" "$1"; }  # <file>, content on stdin
+put() {  # <file>, content on stdin
+  if [ ! -d "$1" ] && cat > "$1.tmp" && [ -s "$1.tmp" ] && mv -f "$1.tmp" "$1"; then return 0; fi
+  [ ! -f "$1.tmp" ] || rm -f "$1.tmp"
+  return 1
+}
 sha256() { if command -v sha256sum >/dev/null 2>&1; then sha256sum; else shasum -a 256; fi | cut -d' ' -f1; }
 
 LOCK=''
@@ -191,10 +199,19 @@ raise() {
   [ "$(jq "$NO_DEPLOY" <<< "$signal")" = false ] || return 0
   time=$(now)
   [ "$time" -ge "$(jq --argjson settle "$SETTLE" "$SETTLED_AT" <<< "$signal")" ] || return 0
-  digest=$(jq -cS 'del(.at, .arrived)' <<< "$signal" | sha256)
+  read_switch "$project"
+  digest=$(jq -cS --arg sw "$SWITCH" --arg pw "$PAUSED_WITH" --arg err "$SWITCH_ERR" \
+    '{signal: del(.at, .arrived), switch: $sw, paused_with: $pw, switch_err: $err}' <<< "$signal" | sha256)
   last='' last_digest=''
   [ ! -f "$DIR/raised" ] || read -r last last_digest < "$DIR/raised" || true
   if [ "$last_digest" = "$digest" ] && [ "$time" -lt $(($(seconds "$last" 0) + REPEAT)) ]; then return 0; fi
+  if [ "$SWITCH" != on ]; then
+    if record_decision "$project" '' keep-switch; then
+      [ "$SIGNAL_STALE" = 1 ] || printf '%s %s\n' "$time" "$digest" | put "$DIR/raised"
+      return
+    fi
+    printf 'fm-deploy: cannot record decision for %s; queueing wake\n' "$project" >&2
+  fi
   fm_wake_append check "deploy-ready:$project" "check: $project has merged work that is not live; bin/fm-deploy.sh run $project decides" \
     || die "cannot queue the wake"
   printf '%s %s\n' "$time" "$digest" | put "$DIR/raised"
@@ -241,11 +258,12 @@ check_paused() {  # <project>, whose settings and owner are loaded
   esac
 }
 
-SWITCH=off PAUSED_WITH=''
+SWITCH=off PAUSED_WITH='' SWITCH_ERR=''
 read_switch() {  # <project>
   local name value more extra count=0
+  SWITCH=off PAUSED_WITH='' SWITCH_ERR=''
   [ -e "$CONFIG/auto-deploy" ] || return 0
-  [ -r "$CONFIG/auto-deploy" ] || { no "config/auto-deploy could not be read"; return; }
+  [ -r "$CONFIG/auto-deploy" ] || { SWITCH_ERR="config/auto-deploy could not be read"; return 0; }
   while read -r name value more extra || [ -n "$name" ]; do
     [ "$name" = "$1" ] || continue
     count=$((count + 1))
@@ -254,7 +272,7 @@ read_switch() {  # <project>
     case "$extra" in ''|'#'*) ;; *) [ "${more#\#}" != "$more" ] || count=2 ;; esac
     SWITCH=$value
   done < "$CONFIG/auto-deploy"
-  [ "$count" -le 1 ] || { SWITCH=off; no "the config/auto-deploy line of $1 is not valid"; }
+  [ "$count" -le 1 ] || { SWITCH=off PAUSED_WITH=''; SWITCH_ERR="the config/auto-deploy line of $1 is not valid"; }
 }
 
 # What no-mistakes' own record says of a pull request's head, in one line:
@@ -371,9 +389,9 @@ Run the command once, then its own check. If it fails or asks for anything, stop
 Deploy id: \(.id)"' <<< "$1"
 }
 
-decide() {  # <project>: sets VERDICT, SUMMARY, COMMIT, PROOFS
-  local project=$1 signal job state commands undo from='' id file prior='' fresh=1 sent=0
-  VERDICT=held SUMMARY='' COMMIT='' PROOFS='[]'
+decide() {  # <project> [keep-switch]: sets VERDICT, SUMMARY, COMMIT, PROOFS, SIGNAL_STALE
+  local project=$1 keep_switch=${2:-} signal job state commands undo from='' id file prior='' fresh=1 sent=0
+  REASONS=() VERDICT=held SUMMARY='' COMMIT='' PROOFS='[]' SIGNAL_STALE=0
   if ! signal=$(jq -c . "$DIR/signal.json" 2>/dev/null) || ! signal_valid <<< "$signal"; then
     no 'the ready signal could not be read'; return
   fi
@@ -381,9 +399,11 @@ decide() {  # <project>: sets VERDICT, SUMMARY, COMMIT, PROOFS
   if [ "$(jq "$NO_DEPLOY" <<< "$signal")" = true ]; then VERDICT=nothing SUMMARY="$project has nothing waiting that needs a deploy"; return; fi
   if [ "$(now)" -gt $(($(jq '.at | floor' <<< "$signal") + MAX_AGE)) ]; then
     rm -f "$DIR/raised"
+    SIGNAL_STALE=1
     no 'the ready signal is too old; the next one decides'; return
   fi
-  read_switch "$project"
+  [ "$keep_switch" = keep-switch ] || read_switch "$project"
+  [ -z "$SWITCH_ERR" ] || no "$SWITCH_ERR"
 
   for job in "$DIR"/jobs/*.json; do
     [ -f "$job" ] || continue
@@ -456,25 +476,33 @@ decide() {  # <project>: sets VERDICT, SUMMARY, COMMIT, PROOFS
 
 crash_point() { [ "${FM_TEST_SEAM:-}" != 1 ] || [ "${FM_DEPLOY_CRASH_AFTER:-}" != "$1" ] || kill -KILL $$; }
 
-run() {
-  local project=${1:-} event='' reason decision changed=true
-  project_name "$project" || die 'usage: fm-deploy.sh run <project> [--event <event-id>]' 2
-  case "$#:${2:-}" in 1:) ;; 3:--event) event=$3 ;; *) die 'usage: fm-deploy.sh run <project> [--event <event-id>]' 2 ;; esac
-  lock_project "$project"
-  if [ -n "$event" ] && jq -ce --arg e "$event" 'select(.event == $e) | {verdict, summary, changed}' "$DIR/last.json" 2>/dev/null; then return 0; fi
-  decide "$project"
+record_decision() {  # <project> [<event-id>] [keep-switch]: caller holds lock_project; sets DECISION
+  local project=$1 event=${2:-} keep_switch=${3:-} reason changed=true
+  DECISION=''
+  decide "$project" "$keep_switch"
   if [ "${#REASONS[@]}" -gt 0 ]; then
     VERDICT=held SUMMARY="$project is not deployed:"
     for reason in "${REASONS[@]}"; do SUMMARY="$SUMMARY $reason;"; done
     SUMMARY=${SUMMARY%;}
   fi
-  [ "$VERDICT" != started ] && jq -e --arg v "$VERDICT" --arg s "$SUMMARY" --arg c "$COMMIT" '.verdict == $v and .summary == $s and .commit == $c' "$DIR/last.json" >/dev/null 2>&1 && changed=false
-  decision=$(jq -cn --arg p "$project" --arg v "$VERDICT" --arg s "$SUMMARY" --arg c "$COMMIT" --arg e "$event" --argjson at "$(now)" \
+  [ "$VERDICT" != started ] && jq -e --arg v "$VERDICT" --arg s "$SUMMARY" --arg c "$COMMIT" --arg e "$event" \
+    '.verdict == $v and .summary == $s and .commit == $c and ($e == "" or .event != "")' \
+    "$DIR/last.json" >/dev/null 2>&1 && changed=false
+  DECISION=$(jq -cn --arg p "$project" --arg v "$VERDICT" --arg s "$SUMMARY" --arg c "$COMMIT" --arg e "$event" --argjson at "$(now)" \
     --argjson changed "$changed" --argjson checks "$PROOFS" \
     '{project: $p, at: $at, event: $e, verdict: $v, commit: $c, summary: $s, reasons: $ARGS.positional, checks: $checks, changed: $changed}' \
-    --args ${REASONS[@]+"${REASONS[@]}"}) || die 'cannot build the decision'
-  put "$DIR/last.json" <<< "$decision" || die "cannot write $DIR"
-  jq -c '{verdict, summary, changed}' <<< "$decision"
+    --args ${REASONS[@]+"${REASONS[@]}"}) || return 1
+  put "$DIR/last.json" <<< "$DECISION" || return 1
+}
+
+run() {
+  local project=${1:-} event=''
+  project_name "$project" || die 'usage: fm-deploy.sh run <project> [--event <event-id>]' 2
+  case "$#:${2:-}" in 1:) ;; 3:--event) event=$3 ;; *) die 'usage: fm-deploy.sh run <project> [--event <event-id>]' 2 ;; esac
+  lock_project "$project"
+  if [ -n "$event" ] && jq -ce --arg e "$event" 'select(.event == $e) | {verdict, summary, changed}' "$DIR/last.json" 2>/dev/null; then return 0; fi
+  record_decision "$project" "$event" || die "cannot record the decision for $project"
+  jq -c '{verdict, summary, changed}' <<< "$DECISION"
 }
 
 decline() {  # <deploy-id>

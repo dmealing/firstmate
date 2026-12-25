@@ -153,12 +153,13 @@ Each flagged home binds and registers one process-event source, `quarterdeck-<ho
 If a home still has the pre-rename `attention-<home-id>` listener registered, `listen` and `sync` leave it in place rather than registering a duplicate, and `bin/fm-procevent-attention.sh` delegates to `bin/fm-procevent-quarterdeck.sh` until that listener is retired and replaced by `quarterdeck-<home-id>`.
 The listener keeps collecting through a long turn, even while the home's supervision cycle is down, for as long as the session that holds the home's lock is alive.
 For a captain call it reports only answers to keys this home published and still records, so each home feeds only its own backlog.
-A notice the home posted with `fyi` belongs to no task, so what the captain does on one goes to firstmate instead: a reply, a snooze, or a re-check becomes one inbox note (`bin/fm-inbox.sh`) that holds the captain's words and the notice's title and body.
-When the captain presses "This needs my answer", Quarterdeck delivers an ordinary answer with the structured field `action: "needs-answer"`; the listener acts on that field only, logs one `notice.missed` event in the fleet ledger with key, title, and author, runs a decision on that notice with `fyi` disallowed to hold a question with real options, and resolves the old notice once the new question is on the page, making repeated deliveries idempotent.
+A notice the home posted with `fyi` belongs to no task, so what the captain does on one goes to firstmate instead: a reply, a snooze, or a re-check becomes one deduplicated inbox note (`bin/fm-inbox.sh`) that holds the captain's words and the notice's title and body, with no second process-event wake.
+When the captain presses "This needs my answer", Quarterdeck delivers an ordinary answer with the structured field `action: "needs-answer"`; the listener acts on that field only, logs one `notice.missed` event in the fleet ledger with key, title, and author, runs a decision on that notice with `fyi` disallowed to hold a question with real options, and resolves the old notice once the new question is on the page, making repeated deliveries idempotent and quiet once recorded.
 When that decision ends without asking, the live firstmate is handed the id to hold the question under, and the notice stays open until that question is on the page.
 When the question cannot be held or the page does not take it, the notice stays open, the live firstmate is told why, and it is tried again.
-Already done asks for nothing, so its note says that and the notice closes.
-The note wakes the live session, or the dispatcher when it owns the wakes, and the notice then gets a result line and closes.
+Already done with no typed words asks for nothing, so the notice closes quietly with one journal line and hands no inbox note over.
+Words typed with a notice's Already done or "This needs my answer" are handed over as an inbox note too.
+For a reply, snooze, or re-check, the inbox note wakes the live session, or the dispatcher when it owns the wakes, and the notice then gets a result line and closes.
 A reply that could not be handed over stays on the page and is tried again.
 The table below is about captain calls.
 
@@ -176,7 +177,7 @@ The table below is about captain calls.
 | Overrule (`reopen`) | `fm-captain-hold.sh reopen` restores the captain call on the task with the captain's words recorded as his, updates the reopened card in place, and wakes the owner to act on them (asking again only when they do not settle it). |
 | Any answer this home does not know | Nothing is recorded: the task stays held, the result line says it was not applied, and it is not retried until the captain answers again. |
 
-Words the captain types alongside Do it now, Next, Drop, or Already done, other than Quarterdeck's own button text for that answer, are kept on the recorded answer as a trailing `Captain note:`.
+Words the captain types alongside Backlog, Do it now, Next, Drop, or Already done, other than Quarterdeck's own button text for that answer, are kept on the recorded answer as a trailing `Captain note:`.
 Quarterdeck's own button text - the button labels, including the current "Next up" label, and the default texts it sends when the captain types nothing - is the page speaking and is never recorded as a captain note.
 The listener sets that priority through `bin/fm-tasks-axi.sh update --priority` and updates `data/queue-order` ([queue order contract](configuration.md#queue-order-dataqueue-order)) only after the intake has recorded the release, so a refused, superseded, or skipped answer never leaves a priority or queue-order entry behind.
 Recording the release retires the item, so a priority or queue-order update that could not be applied is not retried; the result line says so, and a `quarterdeck-priority` or `quarterdeck-queue-order` check wake names the task for firstmate to finish by hand.
@@ -201,13 +202,16 @@ When Quarterdeck sends a response id with an answer or snooze, both writes name 
 An answer that closes the call retires its item.
 An answer or snooze that is refused keeps its `not applied` result on Quarterdeck and is retried after half an hour, or at once when the captain changes it; the listener keeps that retry on its own per-key record because the answer is already acknowledged.
 A release is refused while the away-posture record exists, exactly as in every other channel, so such an answer waits on Quarterdeck until the captain is back; whether a Quarterdeck answer should count as attended is an open security decision, because the tailnet is Quarterdeck's only login.
-While the home's session is open, every captured answer also reaches firstmate as an ordinary process-event notification, because recording the captain's answer is transcription while acting on it is firstmate's judgement.
+While the home's session is open (or run by the dispatcher), a capture in which every press was fully applied and needs nobody - Backlog, Drop, Already done, structured Done (`action: "done"`), "Not sure I ever want this", Later snooze, notice Already done, or a `needs-answer` notice, each with no typed words - raises no wake, so no model starts and the supervisor sees the press at its next look.
+When `config/fleet-ledger` is enabled, each such press leaves one `decision.made` journal line: an `attempts: 0` line from the listener, or for `needs-answer` the conversion decision's own record.
+Typed words with any press (including unmarked "done"), an offered option, Do it now, Next, a re-check, Overrule (`reopen`), an orphan response, and any press the program refused or could not finish - such as a refused Drop on work a worker holds - still raise one deduplicated wake and start a model, as does any capture that mixes a quiet press with one of those.
+`bin/fm-procevent-quarterdeck.sh` owns the exact structured-action and deduplication rules.
 
 ## Answers to a second mate whose session is closed
 
 When a second mate's session stops because it is idle, the main home's watcher keeps that home's listener running ([Idle session exit](configuration.md#idle-session-exit-configidle-exit)).
 An answer is applied to the second mate's own records at once, and its session is not started.
-An answer that leaves work to do, such as "Do it now", typed text, a re-check, an answer this home does not know, or anything but Already done on a notice, also becomes one inbox note in the main home, which decides whether to open the second mate.
+An answer that leaves work to do, such as "Do it now", typed text, a re-check, an answer this home does not know, any press with typed words, or anything but Already done on a notice, also becomes one inbox note in the main home, which decides whether to open the second mate.
 The questions of one topic that got the same reply share one note.
 When the main home cannot be told, the answer opens the second mate instead.
 Each answer is applied and handed over once, including when the session comes back.
