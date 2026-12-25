@@ -9,6 +9,7 @@
 #   fm-deploy.sh fail <deploy-id> [--reason <why>] [--data-changed | --data-change-unknown]
 #   fm-deploy.sh undo-result <undo-id> ok|failed [--reason <why>]
 #   fm-deploy.sh fixed <project>
+#   fm-deploy.sh daily-card
 #   fm-deploy.sh open
 #   fm-deploy.sh status [<project>]
 #
@@ -45,6 +46,11 @@
 #         the failure path; a failed undo is reported, never retried.
 # fixed   Records that a project's active deploy failure is fixed, archives its
 #         failure record, and lets future automatic deploys of that project run.
+# daily-card
+#         Publishes at most one daily topic card per UTC day for all ordinary
+#         releases waiting for a yes, with one question per project under topic
+#         `deploy-daily-<YYYY-MM-DD>` and identical approve/hold options so one
+#         answer can approve all of them.
 # open    One JSON line {id, project, commit, state} for each deploy not yet seen
 #         live, declined, or failed, for the live checker to look for.
 # status  The last decision for each project, or for one.
@@ -95,9 +101,31 @@
 #   last.json         the last decision, with its reasons and evidence
 #   failure.json      the active unfixed deploy failure, when one exists
 #   failures/<id>.json archived fixed failures
+#   pending-ask.json  an ordinary release waiting for the next daily card
+#   ask.json          the open captain ask for this project's current commit
+#   approved/<commit>.json recorded captain yes for one exact commit
 #   jobs/<commit>.json  one deploy: {id, project, commit, live, estate, command,
 #                     undo, items, data_change, state, at}. States: sending,
 #                     sent, live, declined, failed, fixed.
+# state/deploy/daily-card-last holds the UTC date (YYYY-MM-DD) of the last daily
+# card sent, enforcing at most one daily card per day.
+#
+# DAILY CARD AND APPROVALS. When a project's preconditions and checks pass but
+# the release needs a yes (its deploy_ask is not `never`, its undo is unset or
+# "cannot be undone", or a merge hits RISKS or has an operation/untyped task):
+#   - Urgent or risky releases ask at once on their own card (`--unrelated`),
+#     without waiting for the daily card.
+#   - Ordinary releases record `pending-ask.json` and wait for `daily-card`
+#     (run automatically by bin/fm-dispatcher.sh at or after FM_DEPLOY_DAILY_HOUR,
+#     default 13 UTC, at most once per UTC day). All waiting ordinary projects
+#     share one topic card (`deploy-daily-<YYYY-MM-DD>`) with one question per
+#     project and identical options (`Yes, deploy` / `Not yet`), so one answer
+#     can approve all of them.
+#   - Approval is checked solely from recorded files and `fm-captain-hold.sh
+#     answered-with` against exact `"Yes, deploy"` (never from prose). A recorded
+#     yes holds for that exact commit until it is live and is never asked again;
+#     it does not cover a different commit. Answering `"Not yet"` holds that
+#     commit without re-asking.
 # A commit with a job that is not `declined` is never deployed again, and a
 # project with a job that is `sending` or `sent` starts no other. A job is written
 # before it is sent and is sent with the same delivery id every time, so a restart
@@ -200,10 +228,17 @@ fmt_utc() {  # <epoch>
     || date -u -r "$1" '+%Y-%m-%dT%H:%M:%SZ' 2>/dev/null \
     || date -u '+%Y-%m-%dT%H:%M:%SZ'
 }
+utc_date() {  # <epoch>
+  date -u -d "@$1" '+%Y-%m-%d' 2>/dev/null \
+    || date -u -r "$1" '+%Y-%m-%d' 2>/dev/null \
+    || date -u '+%Y-%m-%d'
+}
 SETTLE=$(seconds "${FM_DEPLOY_SETTLE_SECS:-}" 1800)
 MERGE_FAIL=$(seconds "${FM_DEPLOY_MERGE_FAIL_SECS:-}" 1800)
 REPEAT=$(seconds "${FM_DEPLOY_REPEAT_SECS:-}" 3600)
 MAX_AGE=$(seconds "${FM_DEPLOY_SIGNAL_MAX_AGE:-}" 1800)
+APPROVE_TEXT='Yes, deploy'
+DECLINE_TEXT='Not yet'
 project_name() { case "$1" in ''|.*|-*|*[!A-Za-z0-9._-]*) return 1 ;; esac; }
 put() {  # <file>, content on stdin
   if [ ! -d "$1" ] && cat > "$1.tmp" && [ -s "$1.tmp" ] && mv -f "$1.tmp" "$1"; then return 0; fi
@@ -212,13 +247,20 @@ put() {  # <file>, content on stdin
 }
 sha256() { if command -v sha256sum >/dev/null 2>&1; then sha256sum; else shasum -a 256; fi | cut -d' ' -f1; }
 
-LOCK=''
-trap '[ -z "$LOCK" ] || fm_lock_release "$LOCK"' EXIT
-lock_project() {  # <project>: sets DIR, holds the project until exit
+LOCK='' DAILY_LOCK=''
+release_locks() {
+  [ -z "$LOCK" ] || { fm_lock_release "$LOCK"; LOCK=''; }
+  [ -z "$DAILY_LOCK" ] || { fm_lock_release "$DAILY_LOCK"; DAILY_LOCK=''; }
+}
+trap release_locks EXIT
+lock_project() {  # <project>: sets DIR, holds the project until exit or unlock_project
   DIR="$DEPLOYS/$1"
   mkdir -p "$DIR/jobs" || die "cannot write $DIR"
   fm_lock_acquire_wait_max "$DEPLOYS/.$1.lock" 10 || die "another run holds $1" 75
   LOCK="$DEPLOYS/.$1.lock"
+}
+unlock_project() {
+  [ -z "$LOCK" ] || { fm_lock_release "$LOCK"; LOCK=''; }
 }
 
 signal_valid() {
@@ -261,7 +303,7 @@ signal_failed_job() {  # <signal-json>
 SETTLED_AT='if any(.merges[]?.tasks[]; .urgent) then 0 else ([.merges[]?.merged_at // 0] | max // 0) + $settle end'
 
 raise() {
-  local signal project digest last last_digest job time
+  local signal project digest last last_digest job time ask_state=none ask_task live_commit
   if ! signal=$(jq -c . 2>/dev/null) || ! signal_valid <<< "$signal"; then die "the signal is not a valid fm-deploy-ready.v1 object" 2; fi
   project=$(jq -r .project <<< "$signal")
   project_name "$project" || die "bad project name" 2
@@ -271,6 +313,9 @@ raise() {
     [ -f "$job" ] || continue
     jq -e --argjson s "$signal" '.state != "live" and (.id | IN($s.arrived[]))' "$job" >/dev/null 2>&1 || continue
     jq -c --argjson at "$(now)" '.state = "live" | .live_at = $at' "$job" | put "$job" || die "cannot write $job"
+    live_commit=$(jq -r .commit "$job" 2>/dev/null)
+    [ ! -f "$DIR/ask.json" ] || [ "$(jq -r .commit "$DIR/ask.json" 2>/dev/null)" != "$live_commit" ] || rm -f "$DIR/ask.json"
+    [ ! -f "$DIR/pending-ask.json" ] || [ "$(jq -r .commit "$DIR/pending-ask.json" 2>/dev/null)" != "$live_commit" ] || rm -f "$DIR/pending-ask.json"
   done
   if [ ! -f "$DIR/failure.json" ] && signal_failed_job "$signal" >/dev/null; then
     fm_wake_append check "deploy-ready:$project" "check: $project has a failed deploy; bin/fm-deploy.sh run $project decides" \
@@ -282,8 +327,16 @@ raise() {
   time=$(now)
   [ "$time" -ge "$(jq --argjson settle "$SETTLE" "$SETTLED_AT" <<< "$signal")" ] || return 0
   read_switch "$project"
-  digest=$(jq -cS --arg sw "$SWITCH" --arg pw "$PAUSED_WITH" --arg err "$SWITCH_ERR" \
-    '{signal: del(.at, .arrived), switch: $sw, paused_with: $pw, switch_err: $err}' <<< "$signal" | sha256)
+  if [ -f "$DIR/ask.json" ]; then
+    ask_task=$(jq -r '.task // ""' "$DIR/ask.json" 2>/dev/null)
+    if [ -n "$ask_task" ] && hold_cmd open "$ask_task" >/dev/null 2>&1; then
+      ask_state="open:$ask_task"
+    else
+      ask_state="closed:$ask_task"
+    fi
+  fi
+  digest=$(jq -cS --arg sw "$SWITCH" --arg pw "$PAUSED_WITH" --arg err "$SWITCH_ERR" --arg ask "$ask_state" \
+    '{signal: del(.at, .arrived), switch: $sw, paused_with: $pw, switch_err: $err, ask: $ask}' <<< "$signal" | sha256)
   last='' last_digest=''
   [ ! -f "$DIR/raised" ] || read -r last last_digest < "$DIR/raised" || true
   if [ "$last_digest" = "$digest" ] && [ "$time" -lt $(($(seconds "$last" 0) + REPEAT)) ]; then return 0; fi
@@ -299,8 +352,10 @@ raise() {
   printf '%s %s\n' "$time" "$digest" | put "$DIR/raised"
 }
 
-REASONS=()
+REASONS=() HARD_REASONS=() ASK_REASONS=() IS_URGENT=0 IS_RISKY=0
 no() { REASONS+=("$1"); }
+hard() { HARD_REASONS+=("$1"); }
+ask_need() { ASK_REASONS+=("$1"); }
 
 # SETTING_* of one project from the Plan, or status 1 when they cannot be read.
 settings() {  # <project>
@@ -330,14 +385,18 @@ owner() {  # <project>
   [ "$count" = 1 ] && [ -d "$OWNER_HOME/state" ]
 }
 
-check_paused() {  # <project>, whose settings and owner are loaded
-  [ "$SETTING_ASK" != always ] || no "$1 is paused or always asks"
+check_estate_hold() {  # <project>, whose owner is loaded
   fm_estate_hold_read "$OWNER_HOME/state"
   case $? in
     1) ;;
-    0) no "the estate that owns $1 is on hold" ;;
-    *) no "the hold record of the estate that owns $1 could not be read" ;;
+    0) hard "the estate that owns $1 is on hold" ;;
+    *) hard "the hold record of the estate that owns $1 could not be read" ;;
   esac
+}
+
+check_paused() {  # <project>, whose settings and owner are loaded (for paused-with)
+  [ "$SETTING_ASK" != always ] || hard "$1 is paused or always asks"
+  check_estate_hold "$1"
 }
 
 SWITCH=off PAUSED_WITH='' SWITCH_ERR=''
@@ -433,18 +492,27 @@ checks_passed() {  # <pr-url> <merge-commit>
 }
 
 check_merges() {  # <signal>
-  local signal=$1 line left
-  if [ "$(jq '.merges == null' <<< "$signal")" = true ]; then no 'the commits since the live one could not be read'; return; fi
+  local signal=$1 kind line left
+  if [ "$(jq '.merges == null' <<< "$signal")" = true ]; then hard 'the commits since the live one could not be read'; return; fi
+  [ "$(jq 'any(.merges[]?.tasks[]; .urgent)' <<< "$signal")" = true ] && IS_URGENT=1
   left=$(($(jq --argjson settle "$SETTLE" "$SETTLED_AT" <<< "$signal") - $(now)))
-  [ "$left" -le 0 ] || no "the last merge is not $((SETTLE / 60)) minutes old yet"
-  while IFS= read -r line; do no "$line"; done < <(jq -r "$RISKS"'
+  [ "$left" -le 0 ] || hard "the last merge is not $((SETTLE / 60)) minutes old yet"
+  while IFS=$'\t' read -r kind line; do
+    [ -n "$line" ] || continue
+    if [ "$kind" = H ]; then
+      hard "$line"
+    else
+      ask_need "$line"
+      IS_RISKY=1
+    fi
+  done < <(jq -r "$RISKS"'
     (.merges[] | (.url // .commit[0:12]) as $it
-      | if .url == null then "commit \($it) is not a known pull request"
-        elif .files == null then "the files changed by \($it) could not be read"
-        elif .merged_at == null then "the merge time of \($it) could not be read"
-        else (([.files[] | risk] | unique | join(", ")) | select(. != "") | "\($it) may change \(.)") end),
-    (.merges[].tasks[] | select(.type == "operation" or .type == null) | "\(.key) is an operation or has no type, so its risk is not known"),
-    (.merges[].tasks[] | select(.waits != []) | "\(.key) waits for \(.waits | join(", ")) to be live first")' <<< "$signal")
+      | if .url == null then "H\tcommit \($it) is not a known pull request"
+        elif .files == null then "H\tthe files changed by \($it) could not be read"
+        elif .merged_at == null then "H\tthe merge time of \($it) could not be read"
+        else (([.files[] | risk] | unique | join(", ")) | select(. != "") | "R\t\($it) may change \(.)") end),
+    (.merges[].tasks[] | select(.type == "operation" or .type == null) | "R\t\(.key) is an operation or has no type, so its risk is not known"),
+    (.merges[].tasks[] | select(.waits != []) | "H\t\(.key) waits for \(.waits | join(", ")) to be live first")' <<< "$signal")
 }
 
 check_evidence() {  # <signal>: fills PROOFS
@@ -454,7 +522,7 @@ check_evidence() {  # <signal>: fills PROOFS
       PROOFS=$(jq -c --arg u "$url" --arg e "$EVIDENCE" '. + [{url: $u, evidence: $e}]' <<< "$PROOFS")
     else
       PROOFS=$(jq -c --arg u "$url" --arg e "not proven: $WHY" '. + [{url: $u, evidence: $e}]' <<< "$PROOFS")
-      no "$url is not proven to have passed its checks: $WHY"
+      hard "$url is not proven to have passed its checks: $WHY"
       return
     fi
   done < <(jq -r '.merges[] | [.url, .commit] | @tsv' <<< "$signal")
@@ -609,10 +677,108 @@ handle_failure() {
   esac
 }
 
+ask_task_id() { printf 'deploy-ask-%s-%s' "$1" "${2:0:12}"; }
+
+# 0 = approved for this exact commit, 1 = declined ("Not yet"), 2 = not answered yet.
+# Decides only from recorded approval files and fm-captain-hold.sh answered-with exit codes.
+check_approval() {  # <project> <commit>: caller holds lock_project
+  local project=$1 commit=$2 task rc=0 approved_file
+  approved_file="$DIR/approved/$commit.json"
+  if [ -f "$approved_file" ] && [ "$(jq -r .commit "$approved_file" 2>/dev/null)" = "$commit" ]; then
+    return 0
+  fi
+  task=$(ask_task_id "$project" "$commit")
+  hold_cmd answered-with "$task" "$APPROVE_TEXT" >/dev/null 2>&1 || rc=$?
+  if [ "$rc" -eq 0 ]; then
+    mkdir -p "$DIR/approved" || return 2
+    jq -cn --arg p "$project" --arg c "$commit" --arg t "$task" --argjson at "$(now)" \
+      '{project: $p, commit: $c, task: $t, approved_at: $at}' | put "$approved_file" || return 2
+    [ ! -f "$DIR/ask.json" ] || [ "$(jq -r .commit "$DIR/ask.json" 2>/dev/null)" != "$commit" ] || rm -f "$DIR/ask.json"
+    [ ! -f "$DIR/pending-ask.json" ] || [ "$(jq -r .commit "$DIR/pending-ask.json" 2>/dev/null)" != "$commit" ] || rm -f "$DIR/pending-ask.json"
+    return 0
+  fi
+  [ "$rc" -eq 1 ] || return 2
+  rc=0
+  hold_cmd answered-with "$task" "$DECLINE_TEXT" >/dev/null 2>&1 || rc=$?
+  if [ "$rc" -eq 0 ]; then
+    [ ! -f "$DIR/ask.json" ] || [ "$(jq -r .commit "$DIR/ask.json" 2>/dev/null)" != "$commit" ] || rm -f "$DIR/ask.json"
+    [ ! -f "$DIR/pending-ask.json" ] || [ "$(jq -r .commit "$DIR/pending-ask.json" 2>/dev/null)" != "$commit" ] || rm -f "$DIR/pending-ask.json"
+    return 1
+  fi
+  return 2
+}
+
+close_superseded_ask() {  # <project> <new-commit>: caller holds lock_project
+  local commit=$2 old_task old_commit tmp
+  [ -f "$DIR/ask.json" ] || return 0
+  old_commit=$(jq -r '.commit // ""' "$DIR/ask.json" 2>/dev/null)
+  old_task=$(jq -r '.task // ""' "$DIR/ask.json" 2>/dev/null)
+  [ -n "$old_task" ] && [ "$old_commit" != "$commit" ] || return 0
+  if hold_cmd open "$old_task" >/dev/null 2>&1; then
+    tmp=$(mktemp "${TMPDIR:-/tmp}/fm-deploy-supersede.XXXXXX") || return 0
+    printf 'Superseded by newer commit %s for %s.\n' "${commit:0:12}" "$1" > "$tmp"
+    hold_cmd reconcile close "$old_task" --evidence-file "$tmp" --by firstmate >/dev/null 2>&1 || true
+    rm -f "$tmp"
+  fi
+}
+
+# Raise one captain hold question for <project> at <commit>. Caller holds lock_project.
+# Args: <project> <commit> <items-text> <kind: daily|immediate> <topic> <topic-title> <reasons-text>
+raise_ask_card() {
+  local project=$1 commit=$2 items_text=$3 kind=$4 topic=$5 topic_title=$6 reasons_text=$7
+  local task title reason
+  local -a extra=()
+  task=$(ask_task_id "$project" "$commit")
+  if hold_cmd open "$task" >/dev/null 2>&1; then
+    jq -cn --arg p "$project" --arg c "$commit" --arg t "$task" --arg k "$kind" --arg top "$topic" --argjson at "$(now)" \
+      '{project: $p, commit: $c, task: $t, kind: $k, topic: $top, at: $at}' | put "$DIR/ask.json" || true
+    rm -f "$DIR/pending-ask.json"
+    return 0
+  fi
+  close_superseded_ask "$project" "$commit"
+  title="Deploy $project (${commit:0:12})?"
+  if [ "$kind" = immediate ]; then
+    reason=$(printf 'Urgent or risky deploy for %s (%s)?\n\n- Why it asks: %s\n- Tasks: %s\n- Answer "%s" to approve this release, or "%s" to hold it.' \
+      "$project" "${commit:0:12}" "$reasons_text" "$items_text" "$APPROVE_TEXT" "$DECLINE_TEXT")
+    extra=(--unrelated)
+  else
+    reason=$(printf 'Deploy %s (%s)?\n\n- Why it asks: %s\n- Tasks: %s\n- Answer "%s" to approve (or reply "%s" to all on this card).' \
+      "$project" "${commit:0:12}" "$reasons_text" "$items_text" "$APPROVE_TEXT" "$APPROVE_TEXT")
+    extra=(--topic "$topic" --topic-title "$topic_title")
+  fi
+  if hold_cmd hold "$task" \
+    --title "$title" \
+    --repo "$project" \
+    --reason "$reason" \
+    --option "$APPROVE_TEXT => Hand this release to the owning estate" \
+    --option "$DECLINE_TEXT => Hold this release for now" \
+    --recommend "$APPROVE_TEXT" \
+    "${extra[@]}" >/dev/null 2>&1; then
+    jq -cn --arg p "$project" --arg c "$commit" --arg t "$task" --arg k "$kind" --arg top "$topic" --argjson at "$(now)" \
+      '{project: $p, commit: $c, task: $t, kind: $k, topic: $top, at: $at}' | put "$DIR/ask.json" || return 1
+    rm -f "$DIR/pending-ask.json"
+    return 0
+  fi
+  return 1
+}
+
+queue_pending_ask() {  # <project> <commit> <items-text> <reasons-text>: caller holds lock_project
+  local project=$1 commit=$2 items_text=$3 reasons_text=$4 task
+  task=$(ask_task_id "$project" "$commit")
+  if [ -f "$DIR/ask.json" ] && [ "$(jq -r .commit "$DIR/ask.json" 2>/dev/null)" = "$commit" ] \
+    && hold_cmd open "$task" >/dev/null 2>&1; then
+    return 0
+  fi
+  jq -cn --arg p "$project" --arg c "$commit" --arg items "$items_text" --arg reasons "$reasons_text" --argjson at "$(now)" \
+    '{project: $p, commit: $c, items: $items, reasons: $reasons, at: $at}' | put "$DIR/pending-ask.json"
+}
+
 decide() {  # <project> [keep-switch]: sets VERDICT, SUMMARY, COMMIT, PROOFS, SIGNAL_STALE
   local project=$1 keep_switch=${2:-} signal job state commands undo from='' id file prior='' fresh=1 sent=0
   local fail_info fail_job fail_id fail_reason fail_commit fail_live fail_dc newest_merge
-  REASONS=() VERDICT=held SUMMARY='' COMMIT='' PROOFS='[]' SIGNAL_STALE=0
+  local approval_rc=0 items_text reasons_text r
+  REASONS=() HARD_REASONS=() ASK_REASONS=() IS_URGENT=0 IS_RISKY=0
+  VERDICT=held SUMMARY='' COMMIT='' PROOFS='[]' SIGNAL_STALE=0
   if ! signal=$(jq -c . "$DIR/signal.json" 2>/dev/null) || ! signal_valid <<< "$signal"; then
     no 'the ready signal could not be read'; return
   fi
@@ -638,7 +804,7 @@ decide() {  # <project> [keep-switch]: sets VERDICT, SUMMARY, COMMIT, PROOFS, SI
     no 'the ready signal is too old; the next one decides'; return
   fi
   [ "$keep_switch" = keep-switch ] || read_switch "$project"
-  [ -z "$SWITCH_ERR" ] || no "$SWITCH_ERR"
+  [ -z "$SWITCH_ERR" ] || hard "$SWITCH_ERR"
 
   for job in "$DIR"/jobs/*.json; do
     [ -f "$job" ] || continue
@@ -651,9 +817,9 @@ decide() {  # <project> [keep-switch]: sets VERDICT, SUMMARY, COMMIT, PROOFS, SI
     fi
   done
 
-  owner "$project" || no "no single estate on this machine owns $project"
+  owner "$project" || hard "no single estate on this machine owns $project"
   if ! settings "$project"; then
-    no "the deploy settings of $project could not be read"
+    hard "the deploy settings of $project could not be read"
   else
     commands=$SETTING_COMMAND undo=$SETTING_UNDO
     if [ "$SETTING_HOW" = on_merge ]; then
@@ -677,24 +843,58 @@ decide() {  # <project> [keep-switch]: sets VERDICT, SUMMARY, COMMIT, PROOFS, SI
       return
     fi
     case "$SETTING_HOW" in
-      command) [ -n "$commands" ] || no 'no deploy command is written down' ;;
-      '') no 'how it deploys is not written down' ;;
-      *) no "it does not deploy by command ($SETTING_HOW)" ;;
+      command) [ -n "$commands" ] || hard 'no deploy command is written down' ;;
+      '') hard 'how it deploys is not written down' ;;
+      *) hard "it does not deploy by command ($SETTING_HOW)" ;;
     esac
     case "$undo" in
-      '') no 'no undo is written down' ;;
-      [Cc]annot\ be\ undone*) no 'its deploy cannot be undone' ;;
+      '') ask_need 'no undo is written down' ;;
+      [Cc]annot\ be\ undone*) ask_need 'its deploy cannot be undone' ;;
     esac
-    case "$SETTING_ASK" in never|always) ;; '') no 'whether to ask is not written down' ;; *) no "it asks first ($SETTING_ASK)" ;; esac
-    [ -z "$OWNER_HOME" ] || check_paused "$project"
+    case "$SETTING_ASK" in
+      never) ;;
+      always) ask_need "$project is paused or always asks" ;;
+      '') ask_need 'whether to ask is not written down' ;;
+      *) ask_need "it asks first ($SETTING_ASK)" ;;
+    esac
+    [ -z "$OWNER_HOME" ] || check_estate_hold "$project"
   fi
   id=$OWNER
   if [ -n "$PAUSED_WITH" ]; then
-    if owner "$PAUSED_WITH" && settings "$PAUSED_WITH"; then check_paused "$PAUSED_WITH"; else no "whether $PAUSED_WITH is paused could not be read"; fi
+    if owner "$PAUSED_WITH" && settings "$PAUSED_WITH"; then check_paused "$PAUSED_WITH"; else hard "whether $PAUSED_WITH is paused could not be read"; fi
   fi
   check_merges "$signal"
-  [ "${#REASONS[@]}" -gt 0 ] || check_evidence "$signal"
-  [ "${#REASONS[@]}" -eq 0 ] || return
+  if [ "${#HARD_REASONS[@]}" -gt 0 ]; then
+    REASONS=("${HARD_REASONS[@]}" ${ASK_REASONS[@]+"${ASK_REASONS[@]}"})
+    return
+  fi
+  check_evidence "$signal"
+  if [ "${#HARD_REASONS[@]}" -gt 0 ]; then
+    REASONS=("${HARD_REASONS[@]}" ${ASK_REASONS[@]+"${ASK_REASONS[@]}"})
+    return
+  fi
+  if [ "${#ASK_REASONS[@]}" -gt 0 ]; then
+    check_approval "$project" "$COMMIT" || approval_rc=$?
+    if [ "$approval_rc" -eq 0 ]; then
+      : # Captain approved this exact commit; proceed without asking again.
+    elif [ "$approval_rc" -eq 1 ]; then
+      REASONS=("${ASK_REASONS[@]}" "deploy of ${COMMIT:0:12} was declined ($DECLINE_TEXT)")
+      return
+    else
+      if [ "$SWITCH" = on ]; then
+        items_text=$(jq -r '([.merges[].tasks[].key] | unique) | if . == [] then "none on record" else join(", ") end' <<< "$signal")
+        reasons_text=''
+        for r in "${ASK_REASONS[@]}"; do reasons_text="${reasons_text:+$reasons_text; }$r"; done
+        if [ "$IS_URGENT" = 1 ] || [ "$IS_RISKY" = 1 ]; then
+          raise_ask_card "$project" "$COMMIT" "$items_text" immediate "" "" "$reasons_text" || true
+        else
+          queue_pending_ask "$project" "$COMMIT" "$items_text" "$reasons_text" || true
+        fi
+      fi
+      REASONS=("${ASK_REASONS[@]}")
+      return
+    fi
+  fi
 
   from=$(jq -r '[.[].evidence | sub(" run .*"; " record")] | unique | join(", ")' <<< "$PROOFS")
   if [ "$SWITCH" != on ]; then
@@ -867,6 +1067,65 @@ cmd_fixed() {  # <project>
   jq -cn --arg p "$project" --arg fid "$fail_id" --argjson at "$at" '{project: $p, failure_id: $fid, fixed_at: $at}'
 }
 
+cmd_daily_card() {
+  local today topic topic_title pending project commit items_text reasons_text job state busy approval_rc
+  local -a published=()
+  today=$(utc_date "$(now)")
+  topic="deploy-daily-$today"
+  topic_title="Deploys waiting for approval ($today)"
+  mkdir -p "$DEPLOYS" || die "cannot write $DEPLOYS"
+  fm_lock_acquire_wait_max "$DEPLOYS/.daily-card.lock" 10 || die "another daily-card run is active" 75
+  DAILY_LOCK="$DEPLOYS/.daily-card.lock"
+  if [ "$(cat "$DEPLOYS/daily-card-last" 2>/dev/null)" = "$today" ]; then
+    jq -cn --arg d "$today" --arg t "$topic" '{date: $d, sent: false, reason: "already sent today", topic: $t, count: 0, projects: []}'
+    return 0
+  fi
+  for pending in "$DEPLOYS"/*/pending-ask.json; do
+    [ -f "$pending" ] || continue
+    project=$(basename "${pending%/pending-ask.json}")
+    project_name "$project" || continue
+    lock_project "$project"
+    if [ ! -f "$DIR/pending-ask.json" ]; then unlock_project; continue; fi
+    read_switch "$project"
+    if [ "$SWITCH" != on ] || [ -f "$DIR/failure.json" ]; then
+      rm -f "$DIR/pending-ask.json"
+      unlock_project
+      continue
+    fi
+    commit=$(jq -r '.commit // ""' "$DIR/pending-ask.json" 2>/dev/null)
+    items_text=$(jq -r '.items // "none on record"' "$DIR/pending-ask.json" 2>/dev/null)
+    reasons_text=$(jq -r '.reasons // ""' "$DIR/pending-ask.json" 2>/dev/null)
+    if [ -z "$commit" ]; then rm -f "$DIR/pending-ask.json"; unlock_project; continue; fi
+    busy=0
+    for job in "$DIR"/jobs/*.json; do
+      [ -f "$job" ] || continue
+      state=$(jq -r .state "$job" 2>/dev/null)
+      case "$state" in
+        sending|sent) busy=1; break ;;
+        live|failed) [ "$job" != "$DIR/jobs/$commit.json" ] || { busy=1; break; } ;;
+      esac
+    done
+    if [ "$busy" = 1 ]; then rm -f "$DIR/pending-ask.json"; unlock_project; continue; fi
+    approval_rc=0
+    check_approval "$project" "$commit" || approval_rc=$?
+    if [ "$approval_rc" -ne 2 ]; then
+      unlock_project
+      continue
+    fi
+    if raise_ask_card "$project" "$commit" "$items_text" daily "$topic" "$topic_title" "$reasons_text"; then
+      published+=("$project")
+    fi
+    unlock_project
+  done
+  if [ "${#published[@]}" -gt 0 ]; then
+    printf '%s\n' "$today" | put "$DEPLOYS/daily-card-last" || die "cannot write $DEPLOYS/daily-card-last"
+    jq -cn --arg d "$today" --arg t "$topic" --argjson count "${#published[@]}" \
+      '{date: $d, sent: true, topic: $t, count: $count, projects: $ARGS.positional}' --args "${published[@]}"
+  else
+    jq -cn --arg d "$today" --arg t "$topic" '{date: $d, sent: false, reason: "nothing waiting", topic: $t, count: 0, projects: []}'
+  fi
+}
+
 case "${1:-}" in
   raise) [ "$#" -eq 1 ] || die 'usage: fm-deploy.sh raise < signal.json' 2; raise ;;
   run) shift; run "$@" ;;
@@ -874,6 +1133,7 @@ case "${1:-}" in
   fail) shift; cmd_fail "$@" ;;
   undo-result) shift; cmd_undo_result "$@" ;;
   fixed) [ "$#" -eq 2 ] || die 'usage: fm-deploy.sh fixed <project>' 2; cmd_fixed "$2" ;;
+  daily-card) [ "$#" -eq 1 ] || die 'usage: fm-deploy.sh daily-card' 2; cmd_daily_card ;;
   open)
     for job in "$DEPLOYS"/*/jobs/*.json; do
       [ ! -f "$job" ] || jq -c 'select(.state == "sending" or .state == "sent") | {id, project, commit, state}' "$job"

@@ -250,7 +250,7 @@ item_json() {  # <record-json> <result>
     | ($r.hold_option_consequences // []) as $consequences
     | ([$all[0][] | select((.blocked_by_ids // []) | index($r.id)) | select(.state != "done")
         | "- " + .id + (if .title then " (" + .title + ")" else "" end)]) as $blocks
-    | (if $r.hold_unrelated then "" else $r.hold_origin // "" end) as $topic
+    | (if $r.hold_unrelated then "" else ($r.hold_topic // $r.hold_origin // "") end) as $topic
     | ([$r.links[]? | select(test("^https?://"))] | unique) as $links
     | ([
         (if $r.hold_note then "Task note: " + $r.hold_note else empty end),
@@ -281,7 +281,9 @@ item_json() {  # <record-json> <result>
         links: $links,
         documents: ($r.hold_documents // []),
         topic: $topic,
-        topic_title: ([$all[0][] | select(.id == $topic) | .title // "" | select(. != "" and . != $topic)][0] // ""),
+        topic_title: (if $r.hold_unrelated then ""
+                      elif ($r.hold_topic_title // "") != "" then $r.hold_topic_title
+                      else ([$all[0][] | select(.id == $topic) | .title // "" | select(. != "" and . != $topic)][0] // "") end),
         body: ([
           ($r.hold_reason // ""),
           "",

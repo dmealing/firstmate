@@ -66,7 +66,7 @@ The stamp names the call: an answer or park writes its resolution record before 
 | actions | `backlog`, `someday`, and `recheck`, when the command offers standard answers; `now`, `next`, `drop`, and `already_done` too when the `--action` line of its `add --help` names them. |
 | snoozed until | A dated hold's `--until` date, when the command offers snoozing. |
 | raised at | The hold's own recorded `Captain hold set:` timestamp (`--raised-at`), when the command offers it and the hold recorded one; omitted when unknown. |
-| topic | The task on the hold's `Captain hold origin:` line, with that task's title as the heading, when the command offers `--topic`; open questions with one topic show as one card, each with its own answer. None without an origin or when held with `--unrelated`. A heading is never a task id: an origin with no title on the backlog keeps the heading last sent, else `Related questions`. |
+| topic | The hold's explicit `--topic` (with `--topic-title` as the heading), else the task on `Captain hold origin:` with that task's title as the heading, when the command offers `--topic`; open questions with one topic show as one card, each with its own answer. None without a topic or origin, or when held with `--unrelated`. A heading is never a task id: an origin with no title on the backlog keeps the heading last sent, else `Related questions`. |
 | made row | Sent (`--made-row`) only when recording the hold is what added the backlog row, and only when the command offers it. Quarterdeck then treats the row as the question; without the mark the row stays a task. A row that was already there never gets it. |
 | body | The question, then a context block, described below. |
 

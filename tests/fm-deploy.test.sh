@@ -437,17 +437,17 @@ settings_hold() { plan "$1"; held . "$2" "a project with $1"; }
 settings_hold 'del(.project.deploy_how)' 'how it deploys is not written down'
 for how in merge release hand none; do settings_hold ".project.deploy_how = \"$how\"" 'does not deploy by command'; done
 settings_hold '.project.deploy_command = null' 'no deploy command'
+settings_hold '{error: "no such project"}' 'settings of demo could not be read'
+settings_hold '.project.name = "other"' 'settings of demo could not be read'
+echo 'not json' > "$FM_HOME/plan/demo.json"; held . 'settings of demo could not be read' "an unreadable answer"
+rm "$FM_HOME/plan/demo.json"; held . 'settings of demo could not be read' "a Plan that does not answer"
+[ ! -e "$FM_HOME/gh.log" ] || fail "GitHub was asked about a project held already"
 settings_hold '.project.deploy_undo = null' 'no undo is written down'
 settings_hold '.project.deploy_undo = "Cannot be undone: the data moves"' 'cannot be undone'
 settings_hold '.project.deploy_ask = null' 'whether to ask is not written down'
 settings_hold '.project.deploy_ask = "risky"' 'it asks first (risky)'
 settings_hold '.project.deploy_ask = "always"' 'is paused or always asks'
 settings_hold '. + {deploy_ask_applies: {ask: "always", reason: "no undo"}}' 'is paused or always asks'
-settings_hold '{error: "no such project"}' 'settings of demo could not be read'
-settings_hold '.project.name = "other"' 'settings of demo could not be read'
-echo 'not json' > "$FM_HOME/plan/demo.json"; held . 'settings of demo could not be read' "an unreadable answer"
-rm "$FM_HOME/plan/demo.json"; held . 'settings of demo could not be read' "a Plan that does not answer"
-[ ! -e "$FM_HOME/gh.log" ] || fail "GitHub was asked about a project held already"
 pass "a setting that is unset, unreadable or not a standing yes holds the project"
 
 ready_home paused
@@ -819,6 +819,142 @@ is "$(sends)" 0 "on_merge with data change still ran undo"
 is "$(open_cards)" 1 "on_merge data-change did not raise one item"
 assert_contains "$(open_card_bodies)" 'data changed in this release, so nothing was undone' "on_merge data-change item did not say data changed"
 pass "on_merge project fails 30 minutes after merge and obeys undo and data-change rules"
+
+# --- daily card, immediate urgent/risky asks, and answers that hold -----------------
+# Simulate Quarterdeck's "Reply to all of this" on a topic card: one answer text
+# applied to every open item of <topic>, delivered through fm-captain-hold.sh answers.
+reply_all_topic() {  # <topic> <answer-text>
+  local topic=$1 text=$2
+  jq -r --arg t "$topic" --arg a "$text" \
+    '.[] | select(.status == "open" and .topic == $t) | (.key | split(":")[2]) + "\t" + $a' \
+    "$FM_HOME/page.json" \
+    | bash "$ROOT/bin/fm-captain-hold.sh" answers --any-origin --source 'quarterdeck:topic-reply-all' >/dev/null
+}
+answer_card() {  # <task-id> <answer-text>
+  printf '%s\t%s\n' "$1" "$2" \
+    | bash "$ROOT/bin/fm-captain-hold.sh" answers --any-origin --source 'quarterdeck:answer' >/dev/null
+}
+
+# Ordinary releases from multiple projects share one daily topic card (at most
+# one per day), one question per project, and one answer approves all of them.
+ready_home daily-card
+printf -- '- mate - Runs projects (home: %s; scope: demo work; projects: demo, other, third; added 2026-01-01)\n' "$FM_HOME/estate" > "$FM_HOME/data/secondmates.md"
+printf 'demo on\nother on\nthird on\n' > "$FM_HOME/config/auto-deploy"
+plan '.project.deploy_ask = "always"'
+jq -c '.project.name = "other" | .project.deploy_command = "./ship-other" | .project.deploy_undo = "./undo-other" | .project.deploy_ask = "risky_only"' \
+  "$FM_HOME/plan/demo.json" > "$FM_HOME/plan/other.json"
+jq -c '.project.name = "third" | .project.deploy_command = "./ship-third" | .project.deploy_undo = "./undo-third" | .project.deploy_ask = "always"' \
+  "$FM_HOME/plan/demo.json" > "$FM_HOME/plan/third.json"
+github 8 "$OLD"
+signal | deploy raise
+signal ".project = \"other\" | .commit = \"$OLD\" | .merges[0].commit = \"$OLD\" | .merges[0].url = \"$PR/8\"" | deploy raise
+assert_contains "$(answer)" 'held: ' "ordinary ask-first project deployed without yes"
+assert_contains "$(deploy run other | jq -r '.verdict + ": " + .summary')" 'held: ' "second ordinary project deployed without yes"
+is "$(open_cards)" 0 "ordinary releases raised standalone cards before daily-card"
+[ -f "$S/deploy/demo/pending-ask.json" ] && [ -f "$S/deploy/other/pending-ask.json" ] || fail "ordinary releases did not queue for the daily card"
+
+card_out=$(deploy daily-card) || fail "daily-card failed"
+is "$(jq -r '.sent' <<< "$card_out")" 'true' "daily-card did not send"
+is "$(jq -r '.count' <<< "$card_out")" '2' "daily-card did not include both waiting projects"
+today_topic=$(jq -r '.topic' <<< "$card_out")
+is "$(jq -r '[.[] | select(.status == "open") | .topic] | unique | length' "$FM_HOME/page.json")" 1 "daily card did not group both projects onto one topic"
+is "$(jq -r --arg t "$today_topic" '[.[] | select(.status == "open" and .topic == $t)] | length' "$FM_HOME/page.json")" 2 "daily card did not have one question per project"
+
+# A third ordinary project arriving the same day waits until tomorrow; no second card today.
+THIRD_SHA=$(printf 'e%.0s' {1..40})
+github 9 "$THIRD_SHA"
+signal ".project = \"third\" | .commit = \"$THIRD_SHA\" | .merges[0].commit = \"$THIRD_SHA\" | .merges[0].url = \"$PR/9\"" | deploy raise
+deploy run third >/dev/null
+card_again=$(deploy daily-card) || fail "second daily-card same day errored"
+is "$(jq -r '.sent' <<< "$card_again")" 'false' "a second daily card went out the same day"
+is "$(open_cards)" 2 "third project was added to a second card on the same day"
+
+# One answer ("Yes, deploy") on the daily topic card approves both demo and other.
+reply_all_topic "$today_topic" "Yes, deploy" || fail "reply_all_topic failed"
+is "$(open_cards)" 0 "answering daily card did not close its questions"
+# Refused handover (exit 6) after approval still does not re-ask about that commit.
+echo 6 > "$FM_HOME/send-down"
+assert_contains "$(answer)" 'could not be handed to mate' "exit 6 handover was not reported"
+rm "$FM_HOME/send-down"
+is "$(open_cards)" 0 "refused handover after approval re-asked about the same commit"
+assert_contains "$(answer)" "started: demo ${NEW:0:12}" "approved demo did not deploy"
+assert_contains "$(deploy run other | jq -r '.verdict + ": " + .summary')" "started: other ${OLD:0:12}" "approved other did not deploy"
+is "$(sends)" 2 "one daily-card approval did not deploy both projects"
+is "$(open_cards)" 0 "approved releases were asked about again"
+
+# After demo's release is live, a DIFFERENT commit is NOT covered by the earlier yes.
+did=$(deploy open | jq -r 'select(.project == "demo") | .id')
+signal ".commit = \"$OLD\" | .merges[0].commit = \"$OLD\" | .merges[0].url = \"$PR/8\" | .arrived = [\"$did\"]" | deploy raise
+assert_contains "$(answer)" 'held: ' "earlier yes covered a different commit"
+[ -f "$S/deploy/demo/pending-ask.json" ] || fail "different commit was not queued for a new approval"
+
+# Tomorrow's daily card picks up waiting projects (third and demo's new commit).
+next_day=$(FM_DEPLOY_NOW=$((NOW + 86400)) deploy daily-card) || fail "next day daily-card failed"
+is "$(jq -r '.sent' <<< "$next_day")" 'true' "next day daily-card did not send"
+is "$(jq -r '.count' <<< "$next_day")" '2' "next day daily-card did not include both waiting projects"
+pass "ordinary releases go on at most one daily topic card per day, one answer approves all, and a yes holds only for that release"
+
+# "Not yet" holds the commit without re-asking until a new commit merges.
+ready_home daily-not-yet
+plan '.project.deploy_ask = "always"'
+signal | deploy raise
+answer >/dev/null
+deploy daily-card >/dev/null
+ask_task="deploy-ask-demo-${NEW:0:12}"
+answer_card "$ask_task" "Not yet" || fail "answering Not yet failed"
+assert_contains "$(answer)" 'declined (Not yet)' "Not yet did not hold the release"
+is "$(open_cards)" 0 "Not yet re-asked about the same commit"
+[ ! -e "$S/deploy/demo/pending-ask.json" ] || fail "Not yet re-queued the same commit"
+pass "answering Not yet holds that commit without re-asking"
+
+# Urgent release asks at once without waiting for the daily card (even after today's daily card went out).
+ready_home ask-urgent-now
+plan '.project.deploy_ask = "always"'
+mkdir -p "$S/deploy"
+date -u -d "@$NOW" +%Y-%m-%d > "$S/deploy/daily-card-last"
+signal ".merges[0].merged_at = $((NOW - 60)) | .merges[0].tasks[0].urgent = true" | deploy raise
+assert_contains "$(answer)" 'held: ' "urgent ask-first project deployed without yes"
+is "$(open_cards)" 1 "urgent release did not ask at once"
+is "$(jq -r '.[] | select(.status == "open") | .topic' "$FM_HOME/page.json")" '' "urgent release was put on a daily topic instead of asking at once"
+answer_card "deploy-ask-demo-${NEW:0:12}" "Yes, deploy" || fail "answering urgent card failed"
+assert_contains "$(answer)" "started: demo ${NEW:0:12}" "approved urgent release did not deploy"
+is "$(sends)" 1 "approved urgent release did not hand over"
+
+# Risky release (live data change) on a standing-yes project asks at once, deploys
+# after yes, and if that release fails it runs NO undo because data changed.
+ready_home ask-risky-now
+signal '.merges[0].files = ["src/app.py", "db/migrations/1.sql"]' | deploy raise
+assert_contains "$(answer)" 'may change a data change' "risky data change did not hold for yes"
+is "$(open_cards)" 1 "risky release did not ask at once"
+is "$(jq -r '.[] | select(.status == "open") | .topic' "$FM_HOME/page.json")" '' "risky release was put on a daily topic instead of asking at once"
+# Repeating the signal while open does not open a second card.
+answer >/dev/null
+is "$(open_cards)" 1 "repeated risky signal opened a second card"
+answer_card "deploy-ask-demo-${NEW:0:12}" "Yes, deploy" || fail "answering risky card failed"
+# Next raise immediately detects that the ask closed (no 1-hour repeat wait).
+FM_DEPLOY_NOW=$((NOW + 60)) deploy raise < <(signal ".at = $((NOW + 60)) | .merges[0].files = [\"src/app.py\", \"db/migrations/1.sql\"]")
+is "$(queued)" 2 "raise after approval waited for the repeat window"
+assert_contains "$(FM_DEPLOY_NOW=$((NOW + 60)) answer)" "started: demo ${NEW:0:12}" "approved risky release did not deploy"
+is "$(sends)" 1 "approved risky release did not hand over"
+did=$(deploy open | jq -r .id)
+fail_out=$(deploy fail "$did" --reason 'migration constraint error') || fail "failing approved risky deploy errored"
+is "$(jq -r .undo_state <<< "$fail_out")" 'none' "failed data-change deploy still tried to undo"
+is "$(sends)" 1 "failed data-change deploy sent an undo"
+assert_contains "$(open_card_bodies)" 'data changed in this release, so nothing was undone' "failure item did not explain data change"
+pass "urgent and risky releases ask at once, deploy after yes, and obey failure undo rules"
+
+# Dispatcher publishes the daily card automatically at/after FM_DEPLOY_DAILY_HOUR, not before.
+ready_home dispatcher-daily-card
+plan '.project.deploy_ask = "always"'
+# NOW=1800000000 is 08:00 UTC (< default daily hour 13).
+signal | deploy raise
+dispatcher once || fail "morning dispatcher pass failed"
+is "$(open_cards)" 0 "dispatcher published daily card before FM_DEPLOY_DAILY_HOUR"
+[ -f "$S/deploy/demo/pending-ask.json" ] || fail "dispatcher did not queue pending ask"
+# At 13:00 UTC (+18000s), dispatcher publishes the daily card once.
+FM_DEPLOY_NOW=$((NOW + 18000)) dispatcher once || fail "daily-hour dispatcher pass failed"
+is "$(open_cards)" 1 "dispatcher did not publish daily card at FM_DEPLOY_DAILY_HOUR"
+pass "dispatcher publishes the daily card once per day at the configured hour"
 
 # --- a bad caller ------------------------------------------------------------------------------
 ready_home bad
