@@ -903,7 +903,8 @@ capture_composer_content() {
   local cap
   fm_backend_source "$BACKEND" || return 1
   if [ "$BACKEND" = herdr ]; then
-    fm_backend_herdr_composer_content "$T" 2>/dev/null && return 0
+    fm_backend_herdr_composer_content "$T" 2>/dev/null
+    return
   fi
   cap=$(fm_backend_capture "$BACKEND" "$T" "${FM_COMPOSER_CAPTURE_LINES:-20}" "$LABEL" 2>/dev/null) || return 1
   fm_composer_extract_selected_content styled=0 "$cap" 2>/dev/null

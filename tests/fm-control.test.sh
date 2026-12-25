@@ -1906,7 +1906,7 @@ case "${1:-} ${2:-}" in
   'status --json')
     printf '{"client":{"version":"0.9.1","protocol":22},"server":{"running":true}}\n' ;;
   'pane get')
-    printf '{"result":{"pane":{"pane_id":"%s","foreground_cwd":"%s"}}}\n' "${3:-}" "$(cat "$D/cwd")" ;;
+    printf '{"result":{"pane":{"pane_id":"%s","foreground_cwd":"%s","scroll":{"viewport_rows":40}}}}\n' "${3:-}" "$(cat "$D/cwd")" ;;
   'agent list')
     if [ -f "$D/mod-composer" ] && [ ! -f "$D/dead" ]; then
       now_ms=$(( $(date +%s) * 1000 ))
@@ -1930,7 +1930,11 @@ case "${1:-} ${2:-}" in
       printf '{"result":{"type":"pane_process_info","process_info":{"pane_id":"%s","shell_pid":4242,"foreground_processes":[{"pid":4243,"name":"claude","argv":["claude"],"cmdline":"claude"}]}}}\n' "$pane_id"
     fi ;;
   'pane read')
-    cat "$D/screen" ;;
+    if [ -f "$D/scrollback" ] && [[ "$*" != *'--source visible'* ]]; then
+      cat "$D/scrollback"
+    else
+      cat "$D/screen"
+    fi ;;
   'pane send-keys')
     key=${4:-}
     printf '%s\n' "$key" >> "$D/herdr-keys"
@@ -2033,6 +2037,40 @@ test_exit_herdr_slash_menu_clears_own_exit_and_keeps_person_text() {
   pass "fm-control exit (fake herdr): slash menu closes once (including under fresh state-mod pending), clears only leftover /exit, and keeps person text untouched"
 }
 
+test_exit_herdr_unreadable_composer_never_uses_scrollback() {
+  local dir out rc mod
+  for mod in pending empty; do
+    dir=$(new_case "herdr-unreadable-$mod")
+    make_fake_herdr_slash_stub "$dir"
+    add_task "$dir" t1 claude ship herdr "fmlab:%7"
+    {
+      echo "herdr_session=fmlab"
+      echo "herdr_workspace_id=ws1"
+      echo "herdr_tab_id=tab1"
+      echo "herdr_pane_id=%7"
+    } >> "$dir/home/state/t1.meta"
+    printf '%s' "$mod" > "$dir/fake/mod-composer"
+    printf 'no composer on this screen\n' > "$dir/fake/screen"
+    claude_rule_composer_screen 'old scrollback draft' > "$dir/fake/scrollback"
+    : > "$dir/fake/herdr-keys"
+    : > "$dir/fake/herdr-literals"
+    out=$(PATH="$dir/fakebin:$PATH" FM_HOME="$dir/home" FM_FAKE_DIR="$dir/fake" \
+      FM_CONTROL_POLL=0.01 FM_CONTROL_SETTLE_WAIT=0.05 FM_CONTROL_EXIT_WAIT=0.2 \
+      "$CONTROL" t1 exit --discard-composer 2>&1); rc=$?
+    expect_code 1 "$rc" "unreadable Herdr composer (mod $mod) must refuse"$'\n'"$out"
+    case "$mod" in
+      pending) assert_contains "$out" "could not be captured to name it" "refusal should say the text is unreadable" ;;
+      empty) assert_contains "$out" "composer state is 'unknown'" "an unreadable composer should read unknown" ;;
+    esac
+    [[ $out != *'old scrollback draft'* ]] || fail "scrollback text must not be named (mod $mod): $out"
+    [ ! -s "$dir/fake/herdr-keys" ] \
+      || fail "unreadable Herdr composer (mod $mod) must receive no key, got: $(cat "$dir/fake/herdr-keys")"
+    [ ! -s "$dir/fake/herdr-literals" ] \
+      || fail "unreadable Herdr composer (mod $mod) must receive no typed command"
+  done
+  pass "fm-control exit (fake herdr): an unreadable composer never falls back to scrollback text"
+}
+
 test_exit_refuses_an_open_background_picker
 test_exit_dismisses_slash_menu_on_short_pane_and_clears_own_exit
 test_exit_dismisses_slash_menu_when_escape_leaves_composer_empty
@@ -2040,6 +2078,7 @@ test_exit_dismisses_slash_menu_keeps_person_text_and_refuses
 test_exit_slash_menu_with_discard_composer_clears_once
 test_exit_slash_menu_stuck_refuses_and_own_submit_retries_enter
 test_exit_herdr_slash_menu_clears_own_exit_and_keeps_person_text
+test_exit_herdr_unreadable_composer_never_uses_scrollback
 test_exit_refuses_the_confirming_enter
 test_exit_names_a_picker_that_renders_after_the_submit
 test_interrupt_without_acknowledgement_preserves_busy_state
