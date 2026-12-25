@@ -42,7 +42,7 @@
 #   fm-captain-hold.sh complete <origin-id> (--none | <task-id>...)
 #   fm-captain-hold.sh verify <origin-id>
 #   fm-captain-hold.sh open <task-id> [--identity] [--distinguish-absent]
-#   fm-captain-hold.sh answered-with <task-id> <text>
+#   fm-captain-hold.sh answered-with <task-id> <text | --any>
 #   fm-captain-hold.sh diverged
 #   fm-captain-hold.sh reconcile list
 #   fm-captain-hold.sh reconcile close <task-id> --evidence-file <path> [--by <supervisor>]
@@ -354,7 +354,8 @@
 # approval: is the task's newest resolution record the captain's own answer, and
 # is that answer exactly <text>? It compares the record's decision digest with
 # the digest of <text>, alone or as the keyed intake records it, so added words
-# never count as the same answer. It also reads the Done archive. Exit 0 means
+# never count as the same answer. `--any` in place of <text> asks only whether
+# the captain answered, in any words. It also reads the Done archive. Exit 0 means
 # yes, 1 means no (including an absent task and a call that is open again), and
 # 2 means the records could not be read.
 #
@@ -4217,6 +4218,7 @@ command_answered_with() {  # <task-id> <text>
   source=$(printf '%s\n' "$record" | sed -n 's/^Answer source: //p' | head -1)
   case "$mode" in answered|released|repaired) ;; *) return 1 ;; esac
   [ -n "$digest" ] && [ -n "$source" ] || return 1
+  [ "$text" != --any ] || return 0
   [ "$digest" != "$(sha256_text "$text")" ] || return 0
   for label in '' "$text"; do
     [ "$digest" != "$(sha256_text "$(keyed_decision_text "$source" "$id" "$text" "$label")")" ] || return 0

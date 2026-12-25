@@ -735,19 +735,44 @@ is "$(sends)" 1 "restart after undo-sending ran undo a second time"
 is "$(open_cards)" 1 "recovery did not finish raising the one item"
 pass "recording undo before running it prevents double undo across a crash"
 
-# Failed undo send and failed undo-result are reported and never retried.
-ready_home fail-undo-fails
+# A refused undo delivered nothing, so it waits for the next signal; an uncertain
+# one is never resent. A failed undo-result is reported and never retried.
+for code in 1 6; do
+  ready_home "fail-undo-refused-$code"
+  signal | deploy raise
+  answer >/dev/null
+  did=$(deploy open | jq -r .id)
+  echo "$code" > "$FM_HOME/send-down"
+  fail_out=$(deploy fail "$did" --reason 'check failed') || fail "fail with a refused undo errored ($code)"
+  is "$(jq -r .undo_state <<< "$fail_out")" 'pending' "a refused undo ($code) was counted as tried"
+  assert_contains "$(open_card_bodies)" 'Undo is waiting' "item did not say the undo is waiting ($code)"
+  ! deploy fixed demo 2>"$FM_HOME/fixed.err" || fail "fixed accepted a waiting undo ($code)"
+  assert_contains "$(cat "$FM_HOME/fixed.err")" 'undo-result' "the refusal did not name undo-result ($code)"
+  signal | deploy raise
+  is "$(sends)" 1 "a still refused undo counted as sent ($code)"
+  rm "$FM_HOME/send-down"
+  signal | deploy raise
+  signal | deploy raise
+  is "$(sends) $(jq -r .undo_state "$S/deploy/demo/failure.json")" '2 sent' "a waiting undo was not handed over exactly once ($code)"
+  is "$(open_cards)" 1 "a waiting undo raised a second item ($code)"
+  assert_contains "$(open_card_bodies)" 'Undo was handed to mate once' "item was not refreshed after the retry ($code)"
+done
+
+ready_home fail-undo-uncertain
 signal | deploy raise
 answer >/dev/null
 did=$(deploy open | jq -r .id)
-echo 1 > "$FM_HOME/send-down"
-fail_out=$(deploy fail "$did" --reason 'check failed') || fail "fail with broken undo send errored"
-is "$(jq -r .undo_state <<< "$fail_out")" 'failed' "failed undo send was not recorded as failed"
+echo 3 > "$FM_HOME/send-down"
+deploy fail "$did" --reason 'check failed' >/dev/null || fail "fail with an uncertain undo errored"
 rm "$FM_HOME/send-down"
+signal | deploy raise
 deploy fail "$did" --reason 'check failed' >/dev/null
-is "$(sends)" 1 "a failed undo send was retried"
-is "$(open_cards)" 1 "failed undo raised more than one item"
-assert_contains "$(open_card_bodies)" 'Undo failed and was not retried' "item did not say undo failed"
+is "$(sends)" 1 "an uncertain undo was resent"
+assert_contains "$(open_card_bodies)" 'outcome of the undo is not known' "item did not say the outcome is not known"
+! deploy fixed demo 2>/dev/null || fail "fixed accepted an undo with no recorded result"
+uid=$(jq -r .undo_id "$S/deploy/demo/failure.json")
+is "$(deploy undo-result "$uid" ok | jq -r .undo_state)" 'succeeded' "the true outcome could not be recorded"
+deploy fixed demo >/dev/null || fail "fixed was refused after the result was recorded"
 
 ready_home fail-undo-result-failed
 signal | deploy raise
@@ -797,7 +822,7 @@ pass "data change, unknown data change, or missing undo runs no undo and tells t
 ready_home fail-on-merge
 plan '.project.deploy_how = "on_merge" | .project.deploy_command = null | .project.deploy_undo = "./undo-merge"'
 signal ".merges[0].merged_at = $((NOW - 600)) | .merges[0].tasks[0].urgent = true" | deploy raise
-assert_contains "$(answer)" 'not 30 minutes past the last merge yet' "on_merge failed before 30 minutes"
+assert_contains "$(answer)" 'not 30 minutes past its oldest merge' "on_merge failed before 30 minutes"
 is "$(sends) $(open_cards)" '0 0' "on_merge acted before 30 minutes"
 FM_DEPLOY_NOW=$((NOW + 1200)) deploy raise < <(signal ".at = $((NOW + 1200)) | .merges[0].merged_at = $((NOW - 600)) | .merges[0].tasks[0].urgent = true")
 got=$(FM_DEPLOY_NOW=$((NOW + 1200)) answer)
@@ -955,6 +980,142 @@ is "$(open_cards)" 0 "dispatcher published daily card before FM_DEPLOY_DAILY_HOU
 FM_DEPLOY_NOW=$((NOW + 18000)) dispatcher once || fail "daily-hour dispatcher pass failed"
 is "$(open_cards)" 1 "dispatcher did not publish daily card at FM_DEPLOY_DAILY_HOUR"
 pass "dispatcher publishes the daily card once per day at the configured hour"
+
+# --- one failure for each release ----------------------------------------------
+item_open() { bash "$ROOT/bin/fm-captain-hold.sh" open "$(jq -r .hold_task "$S/deploy/demo/failure.json")"; }
+fail_release() {  # deploy the default signal and fail it; sets did and task
+  signal | deploy raise
+  answer >/dev/null
+  did=$(deploy open | jq -r .id)
+  deploy fail "$did" --reason "${1:-check failed}" >/dev/null || fail "fail errored"
+  task=$(jq -r .hold_task "$S/deploy/demo/failure.json")
+}
+record_result() { deploy undo-result "$(jq -r .undo_id "$S/deploy/demo/failure.json")" ok >/dev/null; }
+
+ready_home once-command
+fail_release
+record_result
+item_open || fail "the failure item is not open"
+deploy fixed demo >/dev/null || fail "fixed failed"
+! bash "$ROOT/bin/fm-captain-hold.sh" open "$task" || fail "fixed left the captain item open"
+! bash "$ROOT/bin/fm-captain-hold.sh" answered-with "$task" --any || fail "fixed closed the item as the captain's answer"
+! deploy fail "$did" 2>/dev/null || fail "a fixed release was failed again"
+signal ".failed = [\"$did\"]" | deploy raise
+answer >/dev/null
+[ ! -e "$S/deploy/demo/failure.json" ] || fail "the checker failed a fixed release again"
+is "$(sends)" 2 "a fixed release was undone again"
+pass "fixed closes the item as the supervisor and the same release is never failed again"
+
+ready_home once-on-merge
+plan '.project.deploy_how = "on_merge" | .project.deploy_command = null | .project.deploy_undo = "./undo-merge"'
+signal | deploy raise
+assert_contains "$(answer)" 'failed: ' "on_merge did not fail"
+record_result
+deploy fixed demo >/dev/null || fail "fixed failed"
+signal | deploy raise
+assert_contains "$(answer)" 'already failed as a release' "a fixed on_merge release was not recognised"
+is "$(sends) $([ ! -e "$S/deploy/demo/failure.json" ] && echo clear)" '1 clear' "a fixed on_merge release was failed again"
+signal ".commit = \"$OLD\" | .merges += [.merges[0] | .commit = \"$OLD\" | .merged_at = $((NOW - 2000))]" | deploy raise
+assert_contains "$(answer)" 'failed: ' "a later merge was not a new release"
+is "$(sends)" 2 "a later release was not undone once"
+pass "an on_merge release fails once, and a later merge is a new release"
+
+ready_home on-merge-keeps-merging
+plan '.project.deploy_how = "on_merge" | .project.deploy_command = null | .project.deploy_undo = "./undo-merge"'
+two=".commit = \"$OLD\" | .merges += [.merges[0] | .commit = \"$OLD\" | .merged_at = $((NOW - 60))]"
+signal "$two | .merges[0].files = [\"db/migrations/1.sql\"]" | deploy raise
+is "$(queued)" 1 "an overdue merge under a fresh one raised no wake"
+assert_contains "$(answer)" 'failed: ' "a fresh merge restarted the 30 minutes"
+is "$(sends)" 0 "an older data change did not stop the undo"
+pass "on_merge measures from the oldest merge that is not live"
+
+# --- a release seen live can still be failed -----------------------------------
+ready_home live-fails
+signal | deploy raise
+answer >/dev/null
+did=$(deploy open | jq -r .id)
+signal ".arrived = [\"$did\"]" | deploy raise
+deploy fail "$did" --reason 'health check failed' >/dev/null || fail "a live release could not be failed"
+is "$(sends) $(open_cards)" '2 1' "a failed live release did not take the failure path"
+signal ".arrived = [\"$did\"]" | deploy raise
+is "$(jq -r .state "$S/deploy/demo/jobs/$NEW.json")" failed "a failed release was marked live again"
+
+ready_home arrived-and-failed
+signal | deploy raise
+answer >/dev/null
+did=$(deploy open | jq -r .id)
+signal ".arrived = [\"$did\"] | .failed = [\"$did\"]" | deploy raise
+assert_contains "$(answer)" 'failed: ' "arrived hid the failure"
+is "$(sends) $(open_cards)" '2 1' "arrived and failed did not take the failure path"
+
+ready_home live-superseded
+signal | deploy raise
+answer >/dev/null
+did=$(deploy open | jq -r .id)
+signal ".arrived = [\"$did\"]" | deploy raise
+github 7 "$OLD"
+export FM_DEPLOY_NOW=$((NOW + 60))
+signal ".at = $((NOW + 60)) | .commit = \"$OLD\" | .merges[0].commit = \"$OLD\"" | deploy raise
+assert_contains "$(answer)" 'started: ' "the newer release did not start"
+! deploy fail "$did" 2>/dev/null || fail "a superseded live release was failed"
+export FM_DEPLOY_NOW=$NOW
+pass "a live release can be failed until a newer one has started"
+
+# --- the failure item is not lost ----------------------------------------------
+ready_home masked
+fail_release 'see error.png'
+is "$(open_cards)" 1 "a picture name in the reason lost the item"
+assert_contains "$(open_card_bodies)" '(local file)' "the reason was not masked"
+jq -c '.item_raised = false' "$S/deploy/demo/failure.json" > "$FM_HOME/f" && cp "$FM_HOME/f" "$S/deploy/demo/failure.json"
+jq -c '.hold_task = "not a task id"' "$FM_HOME/f" > "$S/deploy/demo/failure.json"
+assert_contains "$(deploy run demo 2>&1 >/dev/null)" 'could not raise the captain item' "a refused item was silent"
+pass "the failure item is masked, and a refused one is reported"
+
+ready_home crash-job
+signal | deploy raise
+answer >/dev/null
+did=$(deploy open | jq -r .id)
+deploy fail "$did" >/dev/null
+jq -c '.state = "sent"' "$S/deploy/demo/jobs/$NEW.json" > "$FM_HOME/j" && cp "$FM_HOME/j" "$S/deploy/demo/jobs/$NEW.json"
+deploy fail "$did" >/dev/null
+is "$(jq -r .state "$S/deploy/demo/jobs/$NEW.json")" failed "a job left open by a crash was not finished"
+pass "a crash before the job was marked failed is repaired"
+
+ready_home says-data
+signal | deploy raise
+answer >/dev/null
+assert_contains "$(cat "$FM_HOME/sent-text")" '--data-changed' "the job does not ask about changed data"
+assert_contains "$(cat "$FM_HOME/sent-text")" '--data-change-unknown' "the job does not ask about data that might have changed"
+pass "the deploy job asks the estate to say whether data changed"
+
+# --- other answers, and questions for older commits ----------------------------
+ready_home other-answer
+plan '.project.deploy_ask = "always"'
+signal | deploy raise
+answer >/dev/null
+deploy daily-card >/dev/null
+answer_card "deploy-ask-demo-${NEW:0:12}" 'Yes, but after 6pm' || fail "answering failed"
+got=$(deploy run demo)
+assert_contains "$got" "another answer than \\\"Yes, deploy\\\" was given on task deploy-ask-demo-${NEW:0:12}" "another answer was not reported"
+is "$(jq -r .changed <<< "$got")" true "another answer was not reported as news"
+is "$(deploy run demo | jq -r .changed)" false "another answer was reported twice"
+is "$(sends) $(open_cards)" '0 0' "another answer deployed or asked again"
+FM_DEPLOY_NOW=$((NOW + 86400)) deploy daily-card >/dev/null || fail "another answer failed the next daily card"
+pass "any other answer holds the release and is reported once"
+
+ready_home superseded-ask
+plan '.project.deploy_ask = "always"'
+signal | deploy raise
+answer >/dev/null
+signal ".commit = \"$OLD\" | .merges[0].commit = \"$OLD\" | .merges[0].files = [\"README.md\"]" | deploy raise
+[ ! -e "$S/deploy/demo/pending-ask.json" ] || fail "a superseded question stayed queued"
+signal | deploy raise
+answer >/dev/null
+deploy daily-card >/dev/null
+is "$(open_cards)" 1 "no question was open"
+signal ".commit = \"$OLD\" | .merges[0].commit = \"$OLD\" | .merges[0].url = null" | deploy raise
+! bash "$ROOT/bin/fm-captain-hold.sh" open "deploy-ask-demo-${NEW:0:12}" || fail "a superseded question stayed open"
+pass "a newer commit withdraws the older question, even when it cannot deploy"
 
 # --- a bad caller ------------------------------------------------------------------------------
 ready_home bad
