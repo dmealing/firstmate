@@ -669,16 +669,20 @@ fi
 # 1 when it was not stopped (its handover state was unreadable, or it outlived
 # the stop), which leaves it to the plain attach below.
 take_over_cycle() {  # <watcher-pid> <identity>
-  local pid=$1 i owner_signal
+  local pid=$1 i owner_signal deadline
   cycle_begin "$pid" attached "$2"
   fm_recovery_marker_handover_snapshot "$STATE/.watcher-down" || return 1
   if attached_holder_live "$pid"; then
     kill -TERM "$pid" 2>/dev/null || true
   fi
-  i=0
-  while [ "$i" -lt 50 ] && fm_pid_alive "$pid"; do
+  # Bash runs the watcher's exit trap only after its current foreground command
+  # returns, so a stop can land seconds late, and attaching to that watcher would
+  # report its exit as downtime. 12s, the ledger wait below, and a fresh watcher's
+  # usual 10s confirmation (ARM_CONFIRM_DEFAULT) together stay inside the host's
+  # default 25s FM_SUPERVISION_HOST_READY_TIMEOUT.
+  deadline=$((SECONDS + 12))
+  while [ "$SECONDS" -lt "$deadline" ] && fm_pid_alive "$pid"; do
     sleep 0.1
-    i=$((i + 1))
   done
   if fm_pid_alive "$pid"; then
     return 1
