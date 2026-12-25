@@ -1351,7 +1351,7 @@ EOF
     episode_alerted=0
     if [ -e "$marker" ] || [ -L "$marker" ]; then
       [ -f "$marker" ] && [ ! -L "$marker" ] || return 1
-      episode_alerted=1
+      [ "$(cat "$marker" 2>/dev/null || true)" = "$row_key" ] && episode_alerted=1
     fi
     progress=$(cat "$progress_marker" 2>/dev/null || true)
     observed_at=${progress%%[[:space:]]*}
@@ -1365,9 +1365,12 @@ EOF
     case "$observed_key" in ''|*[!0-9-]*) observed_key= ;; esac
     if [ -z "$observed_at" ] || [ -z "$observed_key" ] \
       || [ "$now" -lt "$observed_at" ] || [ "$row_key" != "$observed_key" ]; then
-      fm_wake_secondmate_progress_marker_write "$task" "$now" "$row_key" || return 1
-      [ "$episode_alerted" -eq 0 ] || rm -f "$marker" || return 1
+      # Clear prior episode markers before recording the new progress row so a
+      # stop or crash mid-transition cannot leave an old stall marker paired
+      # with the new row key.
+      [ ! -e "$marker" ] || rm -f "$marker" || return 1
       rm -f "$ring_marker" || return 1
+      fm_wake_secondmate_progress_marker_write "$task" "$now" "$row_key" || return 1
       continue
     fi
     [ "$episode_alerted" -eq 0 ] || continue
