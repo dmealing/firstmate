@@ -1453,7 +1453,7 @@ The script's header owns the verdict line, the spacing, wait, and jitter rules, 
 The optional local, gitignored `config/auto-deploy` file is the switch that lets a project's merged work go live by itself.
 Each line is `<project> on|off [paused-with=<other project>]`; `paused-with` also holds the project while the other one is paused.
 Without the file, or without a line, a project is off, so every project starts off.
-A project that is off is still decided: `bin/fm-deploy.sh status` and the journal say what would have been deployed.
+A project that is off is still decided when the live checker reports settled merges: `bin/fm-deploy.sh status` records what would have been deployed and no wake is queued unless recording fails.
 Merged work that changes only documents or CI files starts no deploy.
 Only an ask of `never` deploys by itself; as a present limit, `risky only` is held like any other value.
 A deploy the estate declines and never runs keeps holding its project until `bin/fm-deploy.sh decline <deploy-id>` closes it; never use it for a deploy that ran, failed, or may still be running.

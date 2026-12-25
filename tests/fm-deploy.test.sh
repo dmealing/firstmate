@@ -218,16 +218,104 @@ pass "a burst of only documents and CI files needs no deploy"
 for line in none 'demo off' 'other on' 'demo yes' 'demo on please'; do
   ready_home "switch-$(tr -d ' ' <<< "$line")"
   if [ "$line" = none ]; then rm "$FM_HOME/config/auto-deploy"; else echo "$line" > "$FM_HOME/config/auto-deploy"; fi
-  signal | deploy raise
-  got=$(answer)
-  case "$line" in
-    none|*off|other*) assert_contains "$got" "off: demo ${NEW:0:12} would be deployed now" "'$line' does not show what would be deployed" ;;
-    *) assert_contains "$got" 'is not valid' "'$line' was accepted" ;;
-  esac
+  signal | deploy raise || fail "'$line' raise failed"
+  is "$(queued)" 0 "'$line' queued a wake"
   is "$(sends) $(deploy open)" '0 ' "'$line' deployed"
+  recorded=$(jq -r '.verdict + ": " + .summary' "$S/deploy/demo/last.json") || fail "'$line' recorded no decision"
+  case "$line" in
+    none|*off|other*) assert_contains "$recorded" "off: demo ${NEW:0:12} would be deployed now" "'$line' does not show what would be deployed" ;;
+    *) assert_contains "$recorded" 'held: ' "'$line' was accepted"; assert_contains "$recorded" 'is not valid' "'$line' did not say why" ;;
+  esac
   deploy status demo | grep -q demo || fail "status shows nothing for '$line'"
+  # Repeat pass within the repeat window does not re-check or queue a wake.
+  gh_before=$(grep -c . "$FM_HOME/gh.log" 2>/dev/null || true)
+  FM_DEPLOY_NOW=$((NOW + 60)) deploy raise < <(signal ".at = $((NOW + 60))") || fail "'$line' repeat raise failed"
+  is "$(queued)" 0 "'$line' repeat queued a wake"
+  is "$(grep -c . "$FM_HOME/gh.log" 2>/dev/null || true)" "$gh_before" "'$line' repeat re-checked within the repeat window"
+  # Calling run directly produces the same verdict and summary.
+  got=$(answer)
+  is "$got" "$recorded" "'$line' raise and run recorded different decisions"
 done
-pass "a project deploys only with its switch on, and off still says what would go live"
+pass "a project deploys only with its switch on, and off records the decision with no wake"
+
+# Switch off with and without a dispatcher starts no model turn; switch on still
+# reaches a model in a home without a dispatcher when held or failed.
+ready_home switch-off-no-dispatcher
+rm -f "$FM_HOME/config/dispatcher"
+echo 'demo off' > "$FM_HOME/config/auto-deploy"
+signal | deploy raise || fail "off-switch raise without dispatcher failed"
+is "$(queued) $(sends)" '0 0' "off switch without dispatcher queued a wake or deployed"
+assert_contains "$(deploy status demo)" "off  demo ${NEW:0:12} would be deployed now" "off switch without dispatcher did not record status"
+
+ready_home switch-off-with-dispatcher
+echo 'demo off' > "$FM_HOME/config/auto-deploy"
+signal | deploy raise || fail "off-switch raise with dispatcher failed"
+dispatcher once || fail "dispatcher pass after off-switch raise failed"
+is "$(queued) $(engine_calls) $(event_count) $(sends)" '0 0 0 0' "off switch with dispatcher started a wake or model turn"
+
+ready_home switch-off-stale
+echo 'demo off' > "$FM_HOME/config/auto-deploy"
+signal ".at = $((NOW - 1801))" | deploy raise || fail "stale off-switch raise failed"
+is "$(queued)" 0 "stale off-switch signal queued a wake"
+assert_contains "$(jq -r .summary "$S/deploy/demo/last.json")" 'too old' "stale off-switch signal was not recorded"
+FM_DEPLOY_NOW=$((NOW + 60)) deploy raise < <(signal ".at = $((NOW + 60))") || fail "fresh off-switch raise after stale failed"
+is "$(queued)" 0 "fresh off-switch signal queued a wake"
+assert_contains "$(jq -r '.verdict + ": " + .summary' "$S/deploy/demo/last.json")" "off: demo ${NEW:0:12} would be deployed now" "fresh off-switch signal did not replace stale decision immediately"
+
+ready_home switch-on-no-dispatcher-held
+rm -f "$FM_HOME/config/dispatcher"
+plan '.project.deploy_ask = "risky"'
+signal | deploy raise || fail "on-switch held raise failed"
+is "$(queued)" 1 "on-switch held deploy did not queue a wake"
+! bash "$ROOT/bin/fm-wake-drain.sh" --close-if-drain-only >/dev/null 2>&1 || fail "held deploy wake was closed without a model turn"
+assert_contains "$(bash "$ROOT/bin/fm-wake-drain.sh" 2>/dev/null)" 'deploy-ready:demo' "held deploy wake did not reach the supervisor queue"
+
+ready_home switch-on-no-dispatcher-failed
+rm -f "$FM_HOME/config/dispatcher"
+touch "$FM_HOME/send-down"
+signal | deploy raise || fail "on-switch raise before failed deploy failed"
+assert_contains "$(answer)" 'could not be handed to mate' "failed deploy was not reported as held"
+FM_DEPLOY_NOW=$((NOW + 60)) deploy raise < <(signal ".at = $((NOW + 60))") || fail "on-switch re-raise after failed deploy failed"
+is "$(queued)" 2 "failed deploy did not queue another wake"
+! bash "$ROOT/bin/fm-wake-drain.sh" --close-if-drain-only >/dev/null 2>&1 || fail "failed deploy wake was closed without a model turn"
+pass "off switch starts no model turn with or without a dispatcher; on switch still reaches a model when held or failed"
+
+# Turning the switch on later raises on the next pass without waiting for repeat.
+for before in none 'demo off' 'demo yes'; do
+  ready_home "switch-turn-on-$(tr -d ' ' <<< "$before")"
+  if [ "$before" = none ]; then rm "$FM_HOME/config/auto-deploy"; else echo "$before" > "$FM_HOME/config/auto-deploy"; fi
+  signal | deploy raise || fail "initial off raise ($before) failed"
+  is "$(queued)" 0 "initial off raise ($before) queued a wake"
+  echo 'demo on' > "$FM_HOME/config/auto-deploy"
+  FM_DEPLOY_NOW=$((NOW + 60)) deploy raise < <(signal ".at = $((NOW + 60))") || fail "raise after turning on ($before) failed"
+  is "$(queued)" 1 "turning switch on from '$before' did not raise before the repeat window"
+  assert_contains "$(cat "$S/.wake-queue")" 'deploy-ready:demo' "wake after turning on from '$before' did not name the project"
+  FM_DEPLOY_NOW=$((NOW + 120)) deploy raise < <(signal ".at = $((NOW + 120))") || fail "repeat on raise ($before) failed"
+  is "$(queued)" 1 "unchanged merges raised a second time after turning on from '$before'"
+done
+
+# Turning the switch on for a held project still journals once through the dispatcher.
+ready_home switch-turn-on-held-journal
+echo 'demo off' > "$FM_HOME/config/auto-deploy"
+plan '.project.deploy_ask = "risky"'
+signal | deploy raise || fail "held off raise failed"
+is "$(queued) $(journal_count)" '0 0' "held off raise queued or journaled"
+echo 'demo on' > "$FM_HOME/config/auto-deploy"
+FM_DEPLOY_NOW=$((NOW + 60)) deploy raise < <(signal ".at = $((NOW + 60))") || fail "held on raise failed"
+dispatcher once || fail "dispatcher pass after turning on held project failed"
+is "$(queued) $(journal_count) $(engine_calls)" '0 1 0' "held project turned on later was not journaled once"
+pass "a switch turned on later raises on the next pass without waiting for the repeat time"
+
+# If recording the off-switch decision fails, queue the wake rather than staying silent.
+ready_home switch-off-record-fails
+rm -f "$FM_HOME/config/dispatcher"
+echo 'demo off' > "$FM_HOME/config/auto-deploy"
+mkdir -p "$S/deploy/demo/last.json"
+signal | deploy raise 2>/dev/null || fail "raise failed instead of falling back to wake when last.json could not be written"
+is "$(queued) $(sends)" '1 0' "failed off-switch recording did not queue the fallback wake"
+assert_contains "$(cat "$S/.wake-queue")" 'deploy-ready:demo' "fallback wake did not name the project"
+! bash "$ROOT/bin/fm-wake-drain.sh" --close-if-drain-only >/dev/null 2>&1 || fail "fallback wake was closed without reaching a model"
+pass "an off-switch decision that cannot be recorded queues the wake instead of staying silent"
 
 # --- not ready ----------------------------------------------------------------------
 ready_home waits
