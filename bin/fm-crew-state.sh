@@ -24,7 +24,7 @@
 # Output is one stable, parseable, token-tight line firstmate can read every
 # heartbeat:
 #
-#   state: <working|parked|done|blocked|paused|failed|unknown> · source: <run-step|pane|status-log|remote-endpoint|idle-exit|review-park|none> · <detail>
+#   state: <working|parked|done|blocked|paused|failed|unknown> · source: <run-step|pane|status-log|remote-endpoint|idle-exit|review-park|plan-limit|none> · <detail>
 #
 # A run-step reading whose run came from inventory selection ends its detail
 # with a `run: <id>` field naming that run, and a terminal one appends
@@ -453,7 +453,7 @@ pane_readable() {  # <target>
     *) fm_backend_capture "$TASK_BACKEND" "$1" 1 "$EXPECTED_LABEL" >/dev/null 2>&1 ;;
   esac
 }
-# crew_busy_verdict: the crew's semantic busy state from the one contract
+# crew_busy_read: the crew's semantic busy state from the one contract
 # owner (bin/fm-busy-lib.sh), as "<busy|idle|unknown> <source>". A converted
 # adapter answers from its own lifecycle record; Grok answers from its
 # isolated rendered-tail fallback; a herdr crew's native `busy` is accepted
@@ -468,10 +468,11 @@ pane_readable() {  # <target>
 # A t3code crew's native busy AND idle are both accepted: the T3 server
 # reports its own session status and there is no shell in front of the agent
 # to misread.
-crew_busy_verdict() {  # <target>
-  local tail40
-  tail40=$(fm_backend_capture "$TASK_BACKEND" "$1" 40 "$EXPECTED_LABEL" 2>/dev/null) || tail40=''
-  fm_busy_classify "$TASK_BACKEND" "$1" "$HARNESS" "$ID" "$STATE" "$tail40"
+# Sets BUSY_VERDICT, and BUSY_TAIL to the capture it was read from so the
+# plan-limit check below judges the same screen.
+crew_busy_read() {  # <target>
+  BUSY_TAIL=$(fm_backend_capture "$TASK_BACKEND" "$1" 40 "$EXPECTED_LABEL" 2>/dev/null) || BUSY_TAIL=''
+  BUSY_VERDICT=$(fm_busy_classify "$TASK_BACKEND" "$1" "$HARNESS" "$ID" "$STATE" "$BUSY_TAIL")
 }
 
 # --- no-mistakes run lookup (authoritative when a run matches this branch) --
@@ -1651,7 +1652,15 @@ fi
 # verdict permits the status-log fallback below. Missing, malformed, stale, or
 # unverified semantic state remains unknown.
 if [ "$KIND" != secondmate ]; then
-  BUSY_VERDICT=$(crew_busy_verdict "$BACKEND_TARGET")
+  crew_busy_read "$BACKEND_TARGET"
+  # A Claude worker stopped at its plan's usage limit is waiting, not stuck
+  # (bin/fm-busy-lib.sh owns the recognizer and the wording). A finished task
+  # keeps its own outcome.
+  if [ "${BUSY_VERDICT%% *}" != busy ] && [ "$LOG_VERB" != "done" ] && [ "$LOG_VERB" != failed ] \
+    && fm_busy_plan_limit "$HARNESS" "$BUSY_TAIL"; then
+    fm_busy_plan_limit_text "$(meta_value account)"
+    emit paused plan-limit "$FM_BUSY_PLAN_LIMIT_TEXT"
+  fi
   case "${BUSY_VERDICT%% *}" in
     busy) emit working pane "harness busy (${BUSY_VERDICT#* })" ;;
     idle) ;;

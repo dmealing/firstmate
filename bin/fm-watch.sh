@@ -645,6 +645,37 @@ window_is_busy() {  # <window> <tail40>
   esac
 }
 
+# 0 when a pane already read as not busy shows its Claude worker stopped at a
+# plan usage limit; sets FM_BUSY_PLAN_LIMIT_TEXT (bin/fm-busy-lib.sh owns the
+# recognizer and wording). A task whose log ends done or failed keeps its own
+# stale handling.
+window_plan_limited() {  # <window> <task> <tail40>
+  local w=$1 task=$2 tail40=$3 last
+  [ -n "$task" ] && [ -f "$STATE/$task.meta" ] || return 1
+  fm_busy_plan_limit "$(window_harness "$w")" "$tail40" || return 1
+  last=$(last_status_line "$STATE/$task.status")
+  case "$(status_line_verb "$last")" in done | failed) return 1 ;; esac
+  fm_busy_plan_limit_text "$(window_meta_values "$STATE/$task.meta" account)"
+}
+
+# Report a plan-limited worker once, then at most once per PAUSE_RESURFACE_SECS
+# while the same limit stands, so a wait nothing continued is not forgotten. The
+# stop is a wait, so it never enters the wedge ladder, and the hash bookkeeping
+# is dropped so ordinary triage starts fresh once the screen moves on.
+handle_plan_limited() {  # <window> <task> <window-key>
+  local w=$1 task=$2 key=$3 reason
+  STALE_WAIT_DECLARATION="plan-limit:$task:$FM_BUSY_PLAN_LIMIT_TEXT"
+  clear_stale_hash_tracking "$key"
+  fm_rm_present "$STATE/.hash-$key" "$STATE/.count-$key"
+  if stale_wait_throttled "$key" "$STALE_WAIT_DECLARATION"; then
+    return 0
+  fi
+  reason="stale: $w ($FM_BUSY_PLAN_LIMIT_TEXT)"
+  fm_wake_append stale "$w" "$reason" || exit 1
+  stale_wait_record "$key"
+  wake "$reason"
+}
+
 # Every value of <key>= in <meta>, newline-separated, read with builtins: the
 # same result as grep '^<key>=' <meta> | cut -d= -f2-, without its two forks on
 # each of the per-window lookups below.
@@ -813,6 +844,10 @@ inbox_steer_check() {  # <window> <task>
       fi
     fi
     verb=escalate
+  elif window_plan_limited "$w" "$task" "$tail40"; then
+    # A doorbell would only restart or cancel the worker's own wait. The message
+    # stays queued and rings once the limit notice is gone.
+    return 0
   elif [ "$verb" != retry ] && ! fm_task_inbox_clear_busy "$STATE" "$task"; then
     reason="stale: $w (steering-inbox busy bookkeeping unwritable: ${rec%/*}/.busy-state cannot be reset after a non-busy check; inspect the inbox directory)"
     verb=escalate
@@ -5948,6 +5983,11 @@ EOF
     # reused below so a busy verdict is consistent within one cycle.
     if window_is_busy "$w" "$tail40"; then busy_now=0; else busy_now=1; fi
     [ "$busy_now" -ne 0 ] || fm_rm_present "$STATE/.agy-nudge-$key" "$STATE/.agy-nudge-escalated-$key"
+    if [ "$busy_now" -ne 0 ] && [ "$kind" != secondmate ] && ! captain_held_silenced "$last" \
+      && window_plan_limited "$w" "$task" "$tail40"; then
+      handle_plan_limited "$w" "$task" "$key"
+      continue
+    fi
     if [ "$h" = "$prev" ]; then
       n=$(( $(cat "$cf" 2>/dev/null || echo 0) + 1 ))
       echo "$n" > "$cf"

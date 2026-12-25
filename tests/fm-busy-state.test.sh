@@ -552,6 +552,116 @@ test_launch_prompt_requires_a_captured_tail() {
   pass "the launch-prompt backstop never runs without a captured tail"
 }
 
+# --- Claude plan limit ---------------------------------------------------------
+# The fixture screens are what Claude Code 2.1.358 really drew for a stubbed limit
+# (docs/verification/runtime-backends.md "Claude plan-limit screens").
+
+PLAN_LIMIT_SCREENS="$ROOT/tests/fixtures/claude-plan-limit-2.1.358"
+PLAN_RULE='────────────────────────────────────────'
+
+# A Claude pane: <conversation>, the composer, then <footer>.
+plan_pane() {  # <conversation> [footer]
+  printf '%s\n\n%s\n❯ \n%s\n%s\n' "$1" "$PLAN_RULE" "$PLAN_RULE" "${2:-  ? for shortcuts}"
+}
+
+expect_plan_limit() {  # <label> <screen> <kind> <reset>
+  fm_busy_plan_limit claude "$2" || fail "$1: not recognized as a plan limit"
+  [ "$FM_BUSY_PLAN_LIMIT_KIND|$FM_BUSY_PLAN_LIMIT_RESET" = "$3|$4" ] \
+    || fail "$1: expected '$3|$4', got '$FM_BUSY_PLAN_LIMIT_KIND|$FM_BUSY_PLAN_LIMIT_RESET'"
+}
+
+expect_no_plan_limit() {  # <label> <screen>
+  ! fm_busy_plan_limit claude "$2" || fail "$1: misread as a plan limit ($FM_BUSY_PLAN_LIMIT_KIND)"
+}
+
+test_plan_limit_real_screens() {
+  expect_plan_limit "waiting" "$(cat "$PLAN_LIMIT_SCREENS/5-hour-waiting.txt")" 5-hour '6:30am (America/New_York)'
+  expect_plan_limit "wait cancelled" "$(cat "$PLAN_LIMIT_SCREENS/5-hour-wait-cancelled.txt")" 5-hour '6:30am (America/New_York)'
+  expect_plan_limit "options menu" "$(cat "$PLAN_LIMIT_SCREENS/weekly-menu.txt")" weekly 'Dec 28 at 4:30am (America/New_York)'
+  expect_plan_limit "opus" "$(cat "$PLAN_LIMIT_SCREENS/opus.txt")" Opus 'Dec 28 at 4:30am (America/New_York)'
+  pass "every plan-limit screen Claude Code draws is recognized with its own reset time"
+}
+
+test_plan_limit_documented_wording() {
+  expect_plan_limit "session" "$(plan_pane "  ⎿  You've hit your session limit · resets 3:45pm")" session 3:45pm
+  expect_plan_limit "weekly" "$(plan_pane "  ⎿  You've hit your weekly limit · resets Mon 12:00am")" weekly 'Mon 12:00am'
+  expect_plan_limit "curly apostrophe" "$(plan_pane "  ⎿  You’ve hit your Sonnet limit · resets 3pm")" Sonnet 3pm
+  pass "the documented plan-limit wording is recognized"
+}
+
+# Each signal must carry the verdict alone, so one reworded string cannot blind it.
+test_plan_limit_either_signal_is_enough() {
+  local banner='  ⚠ Usage limit reached · limit resets 3:45pm
+    Continuing automatically at 3:45pm · esc to cancel'
+  expect_plan_limit "notice only" "$(plan_pane "  ⎿  You've hit your 5-hour limit · resets 3:45pm")" 5-hour 3:45pm
+  expect_plan_limit "banner only" "$(plan_pane "⏺ Some reworded notice" "$banner")" usage 3:45pm
+  pass "the notice and the banner each identify a plan limit alone"
+}
+
+test_plan_limit_unreadable_reset_is_unknown() {
+  expect_plan_limit "absent" "$(plan_pane "  ⎿  You've hit your session limit")" session unknown
+  expect_plan_limit "unreadable" "$(plan_pane "  ⎿  You've hit your weekly limit · resets soon-ish")" weekly unknown
+  expect_plan_limit "wrapped" "$(plan_pane "  ⎿  You've hit your weekly limit · resets Dec 28 at 4:30am
+     (America/New_York)")" weekly 'Dec 28 at 4:30am'
+  expect_plan_limit "cut mid-time" "$(plan_pane "  ⎿  You've hit your weekly limit · resets Dec 28
+     at 4:30am (America/New_York)")" weekly unknown
+  expect_plan_limit "banner without a time" "$(plan_pane "⏺ Working on it" "  ⚠ Usage limit reached")" usage unknown
+  fm_busy_plan_limit_text ''
+  assert_contains "$FM_BUSY_PLAN_LIMIT_TEXT" "reset time unknown" "an unread reset is reported as unknown"
+  pass "an absent or unreadable reset time is unknown, never guessed"
+}
+
+test_plan_limit_ignores_text_about_limits() {
+  local notice="You've hit your session limit · resets 3:45pm"
+  expect_no_plan_limit "prose" "$(plan_pane "⏺ When Claude says \"$notice\", wait for it.")"
+  expect_no_plan_limit "message that is only the words" "$(plan_pane "⏺ $notice")"
+  expect_no_plan_limit "quoted line" "$(plan_pane "⏺ The sample is:
+
+  $notice")"
+  expect_no_plan_limit "quoted banner" "$(plan_pane "⏺ The banner reads:
+
+  Usage limit reached · limit resets 3:45pm")"
+  expect_no_plan_limit "typed by the user" "$(plan_pane "❯ $notice")"
+  expect_no_plan_limit "tool output" "$(plan_pane "⏺ Bash(cat sample.txt)
+  ⎿  $notice")"
+  expect_no_plan_limit "wrapped tool header" "$(plan_pane "⏺ Bash(cat sample.txt
+      other.txt)
+  ⎿  $notice")"
+  expect_no_plan_limit "typed in the composer" "$PLAN_RULE
+❯ $notice
+$PLAN_RULE
+  ? for shortcuts"
+  expect_no_plan_limit "no composer on screen" "  ⎿  $notice"
+  pass "text that only mentions a limit is never read as the stopped state"
+}
+
+test_plan_limit_ignores_other_states() {
+  local notice="  ⎿  You've hit your session limit · resets 3:45pm"
+  expect_no_plan_limit "later reply" "$(plan_pane "$notice
+
+⏺ Back to work.")"
+  expect_no_plan_limit "later prompt" "$(plan_pane "$notice
+
+❯ continue")"
+  expect_no_plan_limit "usage warning" "$(plan_pane "⏺ Done." "  You've used 85% of your session limit · resets 3:45pm")"
+  expect_no_plan_limit "still finishing" "$(plan_pane "⏺ Done." "  ⚠ Usage limit reached · wrapping up")"
+  expect_no_plan_limit "already reset" "$(plan_pane "$notice" "  Your usage limit has reset")"
+  expect_no_plan_limit "spend limit" "$(plan_pane "  ⎿  You've hit your monthly spend limit · resets 3:45pm")"
+  expect_no_plan_limit "context limit" "$(plan_pane "  ⎿  Context limit reached · /compact or /clear to continue")"
+  ! fm_busy_plan_limit codex "$(plan_pane "$notice")" || fail "another harness must have no plan-limit reading"
+  pass "ended limits, warnings, other limits, and other harnesses are not a plan limit"
+}
+
+test_plan_limit_text_names_the_recorded_account() {
+  fm_busy_plan_limit claude "$(plan_pane "  ⎿  You've hit your weekly limit · resets Mon 12:00am")" || fail "setup: not recognized"
+  fm_busy_plan_limit_text /accounts/second
+  assert_contains "$FM_BUSY_PLAN_LIMIT_TEXT" "account /accounts/second; resets Mon 12:00am" "the report names account and reset"
+  assert_contains "$FM_BUSY_PLAN_LIMIT_TEXT" "do not nudge, relaunch, or switch account" "the report says to wait"
+  fm_busy_plan_limit_text ''
+  assert_contains "$FM_BUSY_PLAN_LIMIT_TEXT" "no account recorded for this task" "a missing account is said plainly"
+  pass "the plan-limit report names the task's recorded account, or says none is recorded"
+}
+
 test_grok_regex_isolated() {
   local state out
   state=$(new_state_dir grok-arm)
@@ -870,6 +980,13 @@ test_launch_prompt_never_shortens_a_working_launch
 test_launch_prompt_scoped_to_armed_harnesses
 test_launch_prompt_never_reclassifies_an_advanced_record
 test_launch_prompt_requires_a_captured_tail
+test_plan_limit_real_screens
+test_plan_limit_documented_wording
+test_plan_limit_either_signal_is_enough
+test_plan_limit_unreadable_reset_is_unknown
+test_plan_limit_ignores_text_about_limits
+test_plan_limit_ignores_other_states
+test_plan_limit_text_names_the_recorded_account
 test_grok_regex_isolated
 test_codex_unverified_gate
 test_kimi_unverified_gate

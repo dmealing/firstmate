@@ -90,6 +90,55 @@ test_pause_cadence_default_keeps_liveness_gate() {
   pass "without pause-cadence, new and existing homes retain both liveness gates and main's first-sight output"
 }
 
+# --- Claude plan limit --------------------------------------------------------
+# A worker stopped at its plan limit is reported once with its account and reset
+# time, stays quiet while the same limit stands, is mentioned again only on the
+# long pause cadence, and never enters the wedge ladder.
+test_claude_plan_limit_surfaces_once_and_never_wedges() {
+  local dir state fakebin out capture window key gen pid round expected
+  dir=$(make_case claude-plan-limit); state="$dir/state"; fakebin="$dir/fakebin"
+  out="$dir/watch.out"; capture="$dir/pane.txt"; window="test:fm-limited"
+  key=$(watch_window_key "$window")
+  cp "$ROOT/tests/fixtures/claude-plan-limit-2.1.358/5-hour-waiting.txt" "$capture"
+  printf 'window=%s\nkind=ship\nharness=claude\nbackend=tmux\naccount=/accounts/second\n' "$window" > "$state/limited.meta"
+  cp "$state/limited.meta" "$dir/meta.before"
+  printf 'working: implementing\n' > "$state/limited.status"
+  printf '%s' "$(seen_sig "$state/limited.status")" > "$state/.seen-limited_status"
+  gen=$("$ROOT/bin/fm-busy-event.sh" arm "$state" limited)
+  "$ROOT/bin/fm-busy-event.sh" apply "$state" limited idle --gen "$gen" --source claude-hook --event stop
+  expected="stale: $window (Claude plan limit: 5-hour limit reached; account /accounts/second; resets 6:30am (America/New_York); wait for the reset - do not nudge, relaunch, or switch account)"
+
+  plan_limit_watch() {
+    PATH="$fakebin:$PATH" FM_FAKE_TMUX_WINDOW="$window" FM_FAKE_TMUX_CAPTURE="$capture" \
+      FM_FAKE_CREW_STATE='state: paused · source: plan-limit · waiting' \
+      watch_bg "$state" "$fakebin" "$out" env FM_STALE_ESCALATE_SECS=0 FM_PAUSE_RESURFACE_SECS="$1"
+    pid=$!
+  }
+
+  plan_limit_watch 999
+  wait_for_exit "$pid" 100 || { reap "$pid"; fail "a plan limit did not surface"; }
+  grep -Fx "$expected" "$out" >/dev/null || fail "the plan limit was not reported plainly: $(cat "$out")"
+  ack_stopped_cycle "$state" || fail "could not acknowledge the plan-limit wake"
+
+  # The countdown and other repaints change the screen; the limit is the same one.
+  for round in 1 2; do
+    printf 'repaint %s\n' "$round" | cat - "$ROOT/tests/fixtures/claude-plan-limit-2.1.358/5-hour-waiting.txt" > "$capture"
+    plan_limit_watch 999
+    wait_poll_cycle "$state" "$pid" || { reap "$pid"; fail "round $round: a standing plan limit surfaced again: $(cat "$out")"; }
+    reap "$pid"
+    [ ! -s "$state/.wake-queue" ] || fail "round $round: a standing plan limit queued a wake"
+    [ ! -e "$state/.stale-since-$key" ] || fail "round $round: a plan limit started a wedge timer"
+    ack_stopped_cycle "$state" || fail "round $round: could not acknowledge the stopped cycle"
+  done
+
+  set_mtime "$(( $(date +%s) - 5000 ))" "$state/.paused-resurfaced-$key"
+  plan_limit_watch 60
+  wait_for_exit "$pid" 100 || { reap "$pid"; fail "a long plan-limit wait was forgotten"; }
+  grep -Fx "$expected" "$out" >/dev/null || fail "the recheck changed the report: $(cat "$out")"
+  cmp -s "$dir/meta.before" "$state/limited.meta" || fail "reporting a plan limit changed the task's recorded account or launch"
+  pass "a Claude plan limit surfaces once with account and reset, rechecks slowly, and never escalates as a wedge"
+}
+
 # --- non-terminal stale, crew NOT provably working: surfaced immediately ------
 # The key requirement: a crew with no running pipeline that has gone quiet (and is
 # not busy) has stopped - it may be done via interactive menus, waiting, or wedged.
@@ -2783,6 +2832,7 @@ fm_test_run \
   test_declared_wait_on_a_never_settling_pane_keeps_the_bounded_recheck \
   test_elapsed_until_on_a_never_settling_pane_is_rechecked_before_the_cadence \
   test_live_paused_until_controls_recheck_time \
+  test_claude_plan_limit_surfaces_once_and_never_wedges \
   test_open_captain_call_bounds_stale_churn \
   test_stale_churn_without_a_captain_call_still_alarms \
   test_failed_wake_append_does_not_arm_the_captain_hold_throttle \

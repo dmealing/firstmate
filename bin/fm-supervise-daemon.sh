@@ -1882,6 +1882,11 @@ handle_wake() {  # <reason> <state>
               decision=$(FM_STATUS_SPAN_ENDPOINT_FILE="$capture" classify_signal "$arg" "$state") ;;
     stale:*" (unread firstmate instruction: stuck-busy "*|stale:*" (steering-inbox busy bookkeeping unwritable: "*)
               decision="escalate|${reason#stale: }" ;;
+    # The watcher already recognized a Claude plan limit and bounds its own
+    # repeats: report it, and keep no wedge marker for a worker that is waiting.
+    stale:*" (Claude plan limit: "*)
+              kind=stale; arg="${reason#stale: }"; arg="${arg%% \(*}"
+              decision="escalate|${reason#stale: }" ;;
     stale:*)  kind=stale; arg="${reason#stale: }"; stale_detail="${arg#"$arg"}"
               case "$arg" in *" ("*) stale_detail="${arg#*" ("}"; arg="${arg%% \(*}" ;; esac
               dialog_name=$(stale_dialog_name "$stale_detail") || dialog_name=''
