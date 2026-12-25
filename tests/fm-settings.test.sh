@@ -564,6 +564,131 @@ EOF
   pass "queue-order reads active order, sets atomically with backup/audit, refuses bad ids/symlinks, and stays per-home"
 }
 
+test_switched_on_estate_routes_project_settings_to_plan() {
+  local h qd fakebin log out rc before
+  h=$(make_home plan-switched)
+  qd="$TMP_ROOT/plan-switched-qd"
+  fakebin="$TMP_ROOT/plan-switched-fakebin"
+  log="$TMP_ROOT/plan-switched-work-axi.log"
+  mkdir -p "$qd" "$fakebin"
+  : > "$log"
+
+  # Stand-in work-axi: records each argv (NUL-free, tab-separated) and, on
+  # success, rewrites the target line in data/projects.md as the real Plan does.
+  cat > "$fakebin/work-axi" <<'SH'
+#!/usr/bin/env bash
+set -u
+{
+  printf '%s' "$1"
+  shift
+  for a in "$@"; do printf '\t%s' "$a"; done
+  printf '\n'
+} >> "$FAKE_WORK_AXI_LOG"
+if [ -n "${FAKE_WORK_AXI_REFUSE:-}" ]; then
+  printf 'error: %s\n' "$FAKE_WORK_AXI_REFUSE" >&2
+  exit 1
+fi
+if [ -n "${FAKE_WORK_AXI_PRINT_HOME:-}" ]; then
+  # Args after shift above are not needed; re-parse from the last log line.
+  IFS=$'\t' read -r _cmd _sub proj _hflag _estate _dflag delivery < <(tail -n 1 "$FAKE_WORK_AXI_LOG")
+  if [ "${_cmd:-}" = project ] && [ "${_sub:-}" = set ]; then
+    awk -v n="$proj" -v del="$delivery" '
+      {
+        prefix = "- " n; plen = length(prefix)
+        if (substr($0, 1, plen) == prefix) {
+          after = substr($0, plen + 1)
+          if (after == "" || substr(after, 1, 2) == " [" || substr(after, 1, 3) == " - ") {
+            rest = after
+            if (substr(after, 1, 2) == " [") { c = index(after, "]"); rest = substr(after, c + 1) }
+            print prefix (del == "" ? "" : " [" del "]") rest
+            next
+          }
+        }
+        print
+      }' "$FAKE_WORK_AXI_PRINT_HOME/data/projects.md" > "$FAKE_WORK_AXI_PRINT_HOME/data/projects.md.tmp"
+    mv "$FAKE_WORK_AXI_PRINT_HOME/data/projects.md.tmp" "$FAKE_WORK_AXI_PRINT_HOME/data/projects.md"
+  fi
+fi
+exit 0
+SH
+  chmod +x "$fakebin/work-axi"
+
+  # 1. Not switched on (config lists another estate, not this home): edits file directly, never calls work-axi.
+  printf '{"fleetHomes":["Other=%s/other","Blackfelt=%s"],"listsSource":{"Other":"work-db"}}\n' "$TMP_ROOT" "$h" > "$qd/config.json"
+  out=$(PATH="$fakebin:$PATH" QUARTERDECK_HOME="$qd" FAKE_WORK_AXI_LOG="$log" st "$h" set project.app.mode no-mistakes)
+  assert_equals "true" "$(jf "$out" .changed)" "not-switched-on set changed"
+  assert_equals "" "$(cat "$log")" "not-switched-on estate called work-axi"
+  assert_equals "- app [no-mistakes branch=team/] - the app (added 2026-01-01)" "$(sed -n 1p "$h/data/projects.md")" \
+    "not-switched-on estate rewrote data/projects.md directly"
+  # Put app back to direct-PR for the switched-on checks.
+  PATH="$fakebin:$PATH" QUARTERDECK_HOME="$qd" FAKE_WORK_AXI_LOG="$log" st "$h" set project.app.mode direct-PR >/dev/null
+
+  # 2. Switched on: mode and yolo call work-axi project set with all bracket words, never rewriting data/projects.md directly.
+  printf '{"fleetHomes":["Blackfelt=%s"],"listsSource":{"Blackfelt":"work-db"}}\n' "$h" > "$qd/config.json"
+  # Dry-run validates without calling work-axi.
+  out=$(PATH="$fakebin:$PATH" QUARTERDECK_HOME="$qd" FAKE_WORK_AXI_LOG="$log" st "$h" set project.app.yolo on --captain --dry-run)
+  assert_equals "true true" "$(jf "$out" '"\(.changed) \(.dry_run)"')" "switched-on dry-run"
+  assert_equals "" "$(cat "$log")" "dry-run called work-axi"
+
+  out=$(PATH="$fakebin:$PATH" QUARTERDECK_HOME="$qd" FAKE_WORK_AXI_LOG="$log" FAKE_WORK_AXI_PRINT_HOME="$h" \
+    st "$h" set project.app.yolo on --captain)
+  assert_equals "true false off on" "$(jf "$out" '"\(.changed) \(.dry_run) \(.old) \(.new)"')" "switched-on yolo on result"
+  assert_equals "null" "$(jf "$out" '.backup // null')" "switched-on set made no file backup"
+  assert_equals $'project\tset\tapp\t--home\tBlackfelt\t--delivery\tdirect-PR branch=team/ +yolo' "$(tail -n 1 "$log")" \
+    "yolo on passed all bracket words to work-axi"
+
+  out=$(PATH="$fakebin:$PATH" QUARTERDECK_HOME="$qd" FAKE_WORK_AXI_LOG="$log" FAKE_WORK_AXI_PRINT_HOME="$h" \
+    st "$h" set project.app.mode no-mistakes)
+  assert_equals "true" "$(jf "$out" .changed)" "switched-on mode change result"
+  assert_equals $'project\tset\tapp\t--home\tBlackfelt\t--delivery\tno-mistakes branch=team/ +yolo' "$(tail -n 1 "$log")" \
+    "mode change passed all bracket words to work-axi"
+
+  # Spaced project name and clearing back to empty delivery.
+  PATH="$fakebin:$PATH" QUARTERDECK_HOME="$qd" FAKE_WORK_AXI_LOG="$log" FAKE_WORK_AXI_PRINT_HOME="$h" \
+    st "$h" set 'project.my tool.yolo' on --captain >/dev/null
+  assert_equals $'project\tset\tmy tool\t--home\tBlackfelt\t--delivery\t+yolo' "$(tail -n 1 "$log")" \
+    "spaced project name passed verbatim"
+  PATH="$fakebin:$PATH" QUARTERDECK_HOME="$qd" FAKE_WORK_AXI_LOG="$log" FAKE_WORK_AXI_PRINT_HOME="$h" \
+    st "$h" set 'project.my tool.yolo' off --captain >/dev/null
+  assert_equals $'project\tset\tmy tool\t--home\tBlackfelt\t--delivery\t' "$(tail -n 1 "$log")" \
+    "clearing last token passed empty delivery"
+
+  # 3. work-axi refusing: reports the error, exits 1, leaves data/projects.md and audit untouched.
+  before=$(cat "$h/data/projects.md")
+  local audit_lines
+  audit_lines=$(wc -l < "$h/data/settings-audit.jsonl" | tr -d ' ')
+  rc=0
+  out=$(PATH="$fakebin:$PATH" QUARTERDECK_HOME="$qd" FAKE_WORK_AXI_LOG="$log" \
+    FAKE_WORK_AXI_REFUSE="data/projects.md of Blackfelt was changed by hand; nothing was changed" \
+    st "$h" set project.app.mode direct-PR) || rc=$?
+  expect_code 1 "$rc" "work-axi refusal exits 1"
+  assert_equals fm-settings.error.v1 "$(jf "$out" .schema)" "work-axi refusal error schema"
+  assert_contains "$(jf "$out" .error)" "changed by hand" "work-axi refusal message preserved"
+  assert_equals "$before" "$(cat "$h/data/projects.md")" "work-axi refusal left data/projects.md unchanged"
+  assert_equals "$audit_lines" "$(wc -l < "$h/data/settings-audit.jsonl" | tr -d ' ')" "work-axi refusal wrote no audit line"
+
+  # 4. Present but malformed or unreadable Quarterdeck config stops the write without editing the file.
+  : > "$log"
+  printf '{broken-json\n' > "$qd/config.json"
+  rc=0
+  out=$(PATH="$fakebin:$PATH" QUARTERDECK_HOME="$qd" FAKE_WORK_AXI_LOG="$log" st "$h" set project.app.mode direct-PR) || rc=$?
+  expect_code 1 "$rc" "malformed Quarterdeck config exits 1"
+  assert_contains "$(jf "$out" .error)" "Quarterdeck config is unreadable" "malformed config plain message"
+  assert_equals "$before" "$(cat "$h/data/projects.md")" "malformed config left data/projects.md unchanged"
+  assert_equals "" "$(cat "$log")" "malformed config never called work-axi"
+
+  printf '{"fleetHomes":[]}\n' > "$qd/config.json"
+  chmod 000 "$qd/config.json"
+  rc=0
+  out=$(PATH="$fakebin:$PATH" QUARTERDECK_HOME="$qd" FAKE_WORK_AXI_LOG="$log" st "$h" set project.app.mode direct-PR) || rc=$?
+  chmod 600 "$qd/config.json"
+  expect_code 1 "$rc" "unreadable Quarterdeck config exits 1"
+  assert_contains "$(jf "$out" .error)" "Quarterdeck config is unreadable" "unreadable config plain message"
+  assert_equals "$before" "$(cat "$h/data/projects.md")" "unreadable config left data/projects.md unchanged"
+
+  pass "switched-on estate routes project mode and yolo to work-axi, and refuses on work-axi failure or unreadable Quarterdeck config"
+}
+
 fm_test_run \
   test_captain_only_list_matches_the_docs \
   test_catalog_lists_every_documented_config_file \
@@ -575,4 +700,5 @@ fm_test_run \
   test_confidential_values_stay_out_of_list_and_audit \
   test_set_refuses_reader_rejected_json_and_notes_a_missing_reader \
   test_dry_run_writes_nothing \
-  test_queue_order_read_set_refusals_and_atomic_write
+  test_queue_order_read_set_refusals_and_atomic_write \
+  test_switched_on_estate_routes_project_settings_to_plan

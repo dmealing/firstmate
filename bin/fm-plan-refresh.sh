@@ -21,7 +21,12 @@
 # last is never missed. state/.plan-refresh.lock names the running worker, and a
 # dead worker's lock is reclaimed. A 30-second limit bounds each import. A
 # failed import adds one line to state/plan-refresh.log, which is trimmed to its
-# newest lines, and is not retried here.
+# newest lines, and is not retried here. After its imports finish, the worker
+# runs `work-axi check <home> --home <label> --no-ledger --json` once (also
+# bounded at 30 seconds) and logs any differing lines whose field is `project`,
+# `project.name`, `project.origin`, `project.list`, `estate`, `estate.folder`,
+# or `approval`, naming each differing item; a reported difference is not a
+# failed refresh.
 set -u
 
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
@@ -75,8 +80,33 @@ refresh_import() {  # <label>
   fi
 }
 
+refresh_check() {  # <label>
+  local out rc=0 diffs line
+  out=$(fm_run_timed 30 work-axi check "$FM_HOME" --home "$1" --no-ledger --json 2>&1) || rc=$?
+  if [ "$rc" -eq 124 ]; then
+    refresh_log "check stopped at its 30-second limit"
+    return 0
+  fi
+  if [ -n "$out" ] && command -v jq >/dev/null 2>&1 \
+    && jq -e 'type == "object" and (.differences | type == "array")' <<<"$out" >/dev/null 2>&1; then
+    diffs=$(jq -r '
+      .differences[]
+      | select((.field // "") | IN("project", "project.name", "project.origin", "project.list", "estate", "estate.folder", "approval"))
+      | "check diff [\(.field)] \(.item // "unknown"): file=\(.file // "-" | tostring | gsub("[\t\r\n]+"; " ")) db=\(.db // "-" | tostring | gsub("[\t\r\n]+"; " "))"
+    ' <<<"$out" 2>/dev/null) || diffs=
+    while IFS= read -r line; do
+      [ -n "$line" ] || continue
+      refresh_log "$(printf '%s' "$line" | cut -c1-500)"
+    done <<<"$diffs"
+    return 0
+  fi
+  if [ "$rc" -ne 0 ]; then
+    refresh_log "check failed with exit $rc: $(printf '%s' "$out" | tr '\t\r\n' '   ' | cut -c1-500)"
+  fi
+}
+
 refresh_worker() {  # <label>
-  local wanted="$STATE/.plan-refresh.wanted" lock="$STATE/.plan-refresh.lock"
+  local wanted="$STATE/.plan-refresh.wanted" lock="$STATE/.plan-refresh.lock" did_import
   [ -d "$STATE" ] || return 0
   # shellcheck source=bin/fm-timeout-lib.sh disable=SC1091
   . "$SCRIPT_DIR/fm-timeout-lib.sh"
@@ -86,10 +116,13 @@ refresh_worker() {  # <label>
   # already gave up on the lock, so look again after releasing.
   while [ -e "$wanted" ]; do
     fm_lock_try_acquire "$lock" || return 0
+    did_import=0
     while [ -e "$wanted" ]; do
       rm -f -- "$wanted" || break 2
       refresh_import "$1"
+      did_import=1
     done
+    [ "$did_import" -eq 0 ] || refresh_check "$1"
     fm_lock_release "$lock"
   done
   fm_lock_release "$lock"
