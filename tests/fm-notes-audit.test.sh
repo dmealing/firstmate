@@ -47,6 +47,7 @@ SH
   cat > "$c/fakebin/pi" <<SH
 #!/usr/bin/env bash
 for a in "\$@"; do printf '%s\n' "\$a"; done > "$c/pi.args"
+cat > "$c/pi.stdin"
 [ ! -e "$c/pi-fail" ] || exit 7
 printf '%s\n' '# Notes audit' '' 'Summary: 0 duplicate, 0 contradiction, 0 likely stale, 0 demotion.' '' 'No flags.'
 SH
@@ -172,7 +173,7 @@ test_run_writes_only_the_report_with_read_only_tools() {
   for flag in --no-extensions --no-mcp --no-context-files --no-session; do
     grep -Fx -- "$flag" "$c/pi.args" >/dev/null || fail "pi launched without $flag"
   done
-  grep -F "$c/fmhome/data/learnings.md" "$c/pi.args" >/dev/null || fail "the prompt did not list the inventory"
+  grep -F "$c/fmhome/data/learnings.md" "$c/pi.stdin" >/dev/null || fail "the prompt did not list the inventory"
   after=$(cat "$c/fmhome/data/learnings.md" "$c/fmhome/data/captain.md")
   [ "$before" = "$after" ] || fail "the audit changed a note"
   [ "$(find "$c/fmhome/data/notes-audit" -type f | wc -l | tr -d ' ')" = 1 ] \
@@ -205,8 +206,36 @@ test_run_if_due_and_failures_write_no_report() {
   pass "an off-week, refused, or failed run writes no report"
 }
 
+test_run_handles_prompt_above_128kb() {
+  local c out rc report bytes pad i num
+  c=$(make_case run-large-prompt)
+  mkdir -p "$c/big-mem"
+  pad='aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa'
+  i=0
+  while [ "$i" -lt 1600 ]; do
+    printf -v num '%04d' "$i"
+    : > "$c/big-mem/note_${num}_${pad}.md"
+    i=$((i + 1))
+  done
+  printf '{"harness": "pi", "model": "local/qwen", "memory_dirs": ["%s"]}\n' "$c/big-mem" \
+    > "$c/fmhome/config/notes-audit.json"
+  report="$c/fmhome/data/notes-audit/$DUE_SUNDAY.md"
+  rc=0; out=$(run_audit "$c" run --date "$DUE_SUNDAY") || rc=$?
+  expect_code 0 "$rc" "a run with a prompt above 128 KB must succeed: $out"
+  assert_present "$report" "the large-prompt run did not write its report"
+  grep -F 'No flags.' "$report" >/dev/null || fail "the large-prompt report does not hold the model's answer"
+  bytes=$(wc -c < "$c/pi.stdin" | tr -d ' ')
+  [ "$bytes" -gt 131072 ] || fail "the prompt on stdin must exceed 128 KB, got $bytes bytes"
+  grep -F "$c/big-mem/note_0000_${pad}.md" "$c/pi.stdin" >/dev/null || fail "first memory note missing from prompt"
+  grep -F "$c/big-mem/note_1599_${pad}.md" "$c/pi.stdin" >/dev/null || fail "last memory note missing from prompt"
+  [ "$(find "$c/fmhome/data/notes-audit" -type f | wc -l | tr -d ' ')" = 1 ] \
+    || fail "the large-prompt run left more than its report behind"
+  pass "a run with a prompt above 128 KB finishes and writes its report"
+}
+
 fm_test_run test_due_only_on_every_second_sunday_and_once_per_day \
   test_check_refuses_without_a_reachable_local_model \
   test_inventory_covers_every_registered_home_and_memory \
   test_run_writes_only_the_report_with_read_only_tools \
-  test_run_if_due_and_failures_write_no_report
+  test_run_if_due_and_failures_write_no_report \
+  test_run_handles_prompt_above_128kb

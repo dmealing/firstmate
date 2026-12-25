@@ -5861,6 +5861,159 @@ test_body_reviewed_override() {
   pass "--body-reviewed records a logged override honored only for the same PR"
 }
 
+test_body_guard_caches_verified_login_and_reports_errors() {
+  local dir url=https://github.com/o/r/pull/9 ghe_url=https://ghe.example.test/o/r/pull/9
+  local cache ghe_cache
+  dir=$(make_case body-login-cache)
+  printf 'ghe.example.test\n' > "$dir/home/config/github-hosts"
+  cat > "$dir/fakebin/gh" <<'SH'
+#!/usr/bin/env bash
+printf '%s|%s\n' "${GH_HOST:-github.com}" "$*" >> "$FM_TEST_GH_LOG"
+case "${1:-} ${2:-}" in
+  "auth token")
+    [ -n "${FM_TEST_GH_AUTH_TOKEN:-}" ] || exit 1
+    printf '%s\n' "$FM_TEST_GH_AUTH_TOKEN"
+    exit 0
+    ;;
+  "api user")
+    if [ "${FM_TEST_GH_USER_FAIL:-0}" = 1 ]; then
+      printf 'HTTP/2.0 403 Forbidden\r\nX-Ratelimit-Remaining: %s\r\n' "${FM_TEST_GH_REMAINING:-0}"
+      [ -z "${FM_TEST_GH_RESET:-}" ] || printf 'X-Ratelimit-Reset: %s\r\n' "$FM_TEST_GH_RESET"
+      [ -z "${FM_TEST_GH_RETRY:-}" ] || printf 'Retry-After: %s\r\n' "$FM_TEST_GH_RETRY"
+      printf '\r\n{"message":"API rate limit exceeded"}\n'
+      printf '%s\n' "${FM_TEST_GH_ERR:-gh: API rate limit exceeded for user ID 12345. (HTTP 403)}" >&2
+      exit 1
+    fi
+    [ -n "${FM_TEST_GH_LOGIN:-}" ] || exit 1
+    printf 'HTTP/2.0 200 OK\r\nX-Ratelimit-Remaining: 4999\r\n\r\n%s\n' "$FM_TEST_GH_LOGIN"
+    exit 0
+    ;;
+  "api repos/"*)
+    [ "${3:-} ${4:-}" != "--jq .body" ] || printf '%s\n' "${FM_TEST_GH_BODY:-Clean body.}"
+    exit 0
+    ;;
+esac
+exit 0
+SH
+  chmod +x "$dir/fakebin/gh"
+  write_task_meta "$dir"
+  cache="$dir/home/state/.gh-login-github.com"
+  ghe_cache="$dir/home/state/.gh-login-ghe.example.test"
+
+  # 1. Failure prints the real GitHub error and quota reset time, refuses, and caches nothing.
+  (
+    unset GH_TOKEN GITHUB_TOKEN GH_ENTERPRISE_TOKEN GITHUB_ENTERPRISE_TOKEN
+    FM_TEST_GH_AUTH_TOKEN=tok-1 FM_TEST_GH_USER_FAIL=1 FM_TEST_GH_RESET=1798003600 \
+      run_check_entry "$dir" task-a "$url" > "$dir/out" 2> "$dir/err"
+  ) && fail "rate-limited api user lookup must refuse"
+  grep -qF 'API rate limit exceeded for user ID 12345. (HTTP 403)' "$dir/err" \
+    || fail "failure did not print the real GitHub error: $(cat "$dir/err")"
+  grep -qF 'quota resets at 2026-12-23T05:26:40Z (epoch 1798003600)' "$dir/err" \
+    || fail "failure did not print the UTC quota reset time: $(cat "$dir/err")"
+  ! grep -qF '(epoch 1798003600)2026' "$dir/err" \
+    || fail "failure duplicated the UTC quota reset time: $(cat "$dir/err")"
+  [ ! -e "$cache" ] || fail "failed lookup must not write a login cache"
+  ! grep -q '^pr=' "$dir/home/state/task-a.meta" || fail "failed lookup recorded pr="
+
+  # A secondary limit with quota left reports Retry-After, not the primary reset.
+  (
+    unset GH_TOKEN GITHUB_TOKEN GH_ENTERPRISE_TOKEN GITHUB_ENTERPRISE_TOKEN
+    FM_TEST_GH_AUTH_TOKEN=tok-1 FM_TEST_GH_USER_FAIL=1 FM_TEST_GH_RETRY=120 \
+      FM_TEST_GH_REMAINING=4900 FM_TEST_GH_RESET=1798003600 \
+      FM_TEST_GH_ERR='gh: You have exceeded a secondary rate limit (HTTP 403)' \
+      run_check_entry "$dir" task-a "$url" > "$dir/out" 2> "$dir/err"
+  ) && fail "secondary-rate-limited lookup must refuse"
+  grep -qF 'secondary rate limit' "$dir/err" || fail "secondary error missing: $(cat "$dir/err")"
+  grep -qF 'retry after 120s' "$dir/err" || fail "retry-after reset hint missing: $(cat "$dir/err")"
+  ! grep -qF 'quota resets at' "$dir/err" \
+    || fail "unexhausted quota reported a reset time over Retry-After: $(cat "$dir/err")"
+
+  # 2. Verified login is cached per host, mode 0600, and reused on subsequent calls.
+  : > "$dir/gh.log"
+  (
+    unset GH_TOKEN GITHUB_TOKEN GH_ENTERPRISE_TOKEN GITHUB_ENTERPRISE_TOKEN
+    FM_TEST_GH_AUTH_TOKEN=tok-1 FM_TEST_GH_LOGIN=me \
+      run_check_entry "$dir" task-a "$url" > "$dir/out" 2> "$dir/err"
+  ) || fail "first verified lookup failed: $(cat "$dir/err")"
+  [ -f "$cache" ] && [ ! -L "$cache" ] || fail "verified login cache was not written"
+  [ "$(file_mode "$cache")" = 600 ] || fail "login cache must be mode 600, got $(file_mode "$cache")"
+  [ "$(grep -c '^github\.com|api user' "$dir/gh.log")" = 1 ] || fail "expected 1 github.com api user call"
+
+  # Second call on github.com reuses the cached login even if live api user would fail.
+  (
+    unset GH_TOKEN GITHUB_TOKEN GH_ENTERPRISE_TOKEN GITHUB_ENTERPRISE_TOKEN
+    FM_TEST_GH_AUTH_TOKEN=tok-1 FM_TEST_GH_USER_FAIL=1 \
+      run_check_entry "$dir" task-a https://github.com/o/r/pull/10 > "$dir/out" 2> "$dir/err"
+  ) || fail "cached github.com login was not reused: $(cat "$dir/err")"
+  [ "$(grep -c '^github\.com|api user' "$dir/gh.log")" = 1 ] \
+    || fail "cached github.com login should not have called api user again"
+
+  # Separate host gets its own cache and does not reuse github.com's login.
+  (
+    unset GH_TOKEN GITHUB_TOKEN GH_ENTERPRISE_TOKEN GITHUB_ENTERPRISE_TOKEN
+    FM_TEST_GH_AUTH_TOKEN=tok-ghe FM_TEST_GH_LOGIN=ghe-user \
+      run_check_entry "$dir" task-a "$ghe_url" > "$dir/out" 2> "$dir/err"
+  ) || fail "first GHE lookup failed: $(cat "$dir/err")"
+  [ -f "$ghe_cache" ] && [ "$(file_mode "$ghe_cache")" = 600 ] || fail "GHE login cache missing or not mode 600"
+  [ "$(grep -c '^ghe\.example\.test|api user' "$dir/gh.log")" = 1 ] || fail "expected 1 GHE api user call"
+  (
+    unset GH_TOKEN GITHUB_TOKEN GH_ENTERPRISE_TOKEN GITHUB_ENTERPRISE_TOKEN
+    FM_TEST_GH_AUTH_TOKEN=tok-ghe FM_TEST_GH_USER_FAIL=1 \
+      run_check_entry "$dir" task-a https://ghe.example.test/o/r/pull/10 > "$dir/out" 2> "$dir/err"
+  ) || fail "cached GHE login was not reused: $(cat "$dir/err")"
+  [ "$(grep -c '^ghe\.example\.test|api user' "$dir/gh.log")" = 1 ] || fail "GHE cache should not call api user again"
+
+  # 3. Account switches invalidate the cache (gh auth switch, GH_TOKEN, logout).
+  (
+    unset GH_TOKEN GITHUB_TOKEN GH_ENTERPRISE_TOKEN GITHUB_ENTERPRISE_TOKEN
+    FM_TEST_GH_AUTH_TOKEN=tok-2 FM_TEST_GH_LOGIN=o FM_TEST_GH_BODY='## Intent' \
+      run_check_entry "$dir" task-a "$url" > "$dir/out" 2> "$dir/err"
+  ) || fail "account switch to owner 'o' did not refresh cached login: $(cat "$dir/err")"
+  [ "$(grep -c '^github\.com|api user' "$dir/gh.log")" = 2 ] \
+    || fail "switching gh auth token must invalidate cached login"
+
+  # GH_TOKEN overrides stored auth and invalidates the cache when changed.
+  (
+    unset GITHUB_TOKEN GH_ENTERPRISE_TOKEN GITHUB_ENTERPRISE_TOKEN
+    GH_TOKEN=env-a FM_TEST_GH_LOGIN=me FM_TEST_GH_BODY='## Intent' \
+      run_check_entry "$dir" task-a "$url" > "$dir/out" 2> "$dir/err"
+  ) && fail "GH_TOKEN switch to foreign user 'me' should have re-run body guard and refused"
+  [ "$(grep -c '^github\.com|api user' "$dir/gh.log")" = 3 ] || fail "GH_TOKEN must invalidate cached login"
+
+  # Logout (no token, live lookup fails) must never pass on the previously cached login.
+  (
+    unset GH_TOKEN GITHUB_TOKEN GH_ENTERPRISE_TOKEN GITHUB_ENTERPRISE_TOKEN
+    FM_TEST_GH_USER_FAIL=1 \
+      run_check_entry "$dir" task-a "$url" > "$dir/out" 2> "$dir/err"
+  ) && fail "logged-out account must not reuse previously cached login"
+
+  # Without a token fingerprint the live login is neither cached nor reused.
+  rm -f "$cache"
+  (
+    unset GH_TOKEN GITHUB_TOKEN GH_ENTERPRISE_TOKEN GITHUB_ENTERPRISE_TOKEN
+    FM_TEST_GH_LOGIN=o \
+      run_check_entry "$dir" task-a "$url" > "$dir/out" 2> "$dir/err"
+  ) || fail "lookup without a token failed: $(cat "$dir/err")"
+  [ ! -e "$cache" ] || fail "a login with no token fingerprint must not be cached"
+  (
+    unset GH_TOKEN GITHUB_TOKEN GH_ENTERPRISE_TOKEN GITHUB_ENTERPRISE_TOKEN
+    FM_TEST_GH_USER_FAIL=1 \
+      run_check_entry "$dir" task-a "$url" > "$dir/out" 2> "$dir/err"
+  ) && fail "a login with no token fingerprint must not be reused"
+
+  # Symlinked cache path is refused on read and never overwritten.
+  rm -f "$cache"
+  printf 'external\n' > "$dir/ext-cache"
+  ln -s "$dir/ext-cache" "$cache"
+  (
+    unset GH_TOKEN GITHUB_TOKEN GH_ENTERPRISE_TOKEN GITHUB_ENTERPRISE_TOKEN
+    FM_TEST_GH_AUTH_TOKEN=tok-3 FM_TEST_GH_LOGIN=me \
+      run_check_entry "$dir" task-a "$url" > "$dir/out" 2> "$dir/err"
+  ) || fail "symlinked login cache should fall back to live lookup: $(cat "$dir/err")"
+  [ "$(cat "$dir/ext-cache")" = external ] || fail "symlinked login cache target was overwritten"
+  pass "pr_body_guard caches verified logins per host (0600), invalidates on account change, and prints real GitHub errors with reset time"
+}
+
 test_parser_matrix
 test_github_enterprise_config_resolution
 test_github_enterprise_hosts
@@ -5876,6 +6029,7 @@ test_foreign_pr_body_guard
 test_same_owner_pr_skips_body_guard
 test_body_guard_refuses_unknown_owner
 test_body_reviewed_override
+test_body_guard_caches_verified_login_and_reports_errors
 test_merged_poll_retires_once
 test_merged_poll_reregistration_after_notification_is_absorbed
 test_merged_poll_retries_a_failed_upward_report

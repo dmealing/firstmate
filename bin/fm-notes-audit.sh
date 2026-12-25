@@ -298,8 +298,9 @@ parse_run_args() {
   days_from_civil "$DATE" >/dev/null || die_usage "--date must be YYYY-MM-DD"
 }
 
+AUDIT_PROMPT_TMP=
 run_audit() {
-  local out inventory files report tmp rc=0 timeout prompt
+  local out inventory files report tmp rc=0 timeout
   if [ "$IF_DUE" = 1 ]; then
     date_is_due "$DATE" >/dev/null || return 0
   fi
@@ -312,13 +313,17 @@ run_audit() {
   [ -n "$files" ] || { echo "error: nothing to audit: no curated notes or memory files were found" >&2; exit 1; }
   timeout=${FM_NOTES_AUDIT_TIMEOUT:-3600}
   case "$timeout" in ''|*[!0-9]*|0) die_usage "FM_NOTES_AUDIT_TIMEOUT must be a positive whole number of seconds" ;; esac
-  prompt=$(printf 'Run the notes audit described in the attached skill for %s, on the read-only tools you have.\nToday is %s.\nAudit exactly these files (label, tab, absolute path):\n%s\nReply with the complete report and nothing else.\n' \
-    "$FM_HOME" "$DATE" "$inventory")
+  AUDIT_PROMPT_TMP=$(mktemp "${TMPDIR:-/tmp}/fm-notes-audit-prompt.XXXXXX")
+  trap 'rm -f -- "${AUDIT_PROMPT_TMP:-}"' EXIT
+  printf 'Run the notes audit described in the attached skill for %s, on the read-only tools you have.\nToday is %s.\nAudit exactly these files (label, tab, absolute path):\n%s\nReply with the complete report and nothing else.\n' \
+    "$FM_HOME" "$DATE" "$inventory" > "$AUDIT_PROMPT_TMP"
   mkdir -p "$DATA/notes-audit"
   tmp=$(mktemp "$DATA/notes-audit/.$DATE.XXXXXX")
   out=$(cd "$FM_HOME" && fm_run_timed "$timeout" pi -p --no-session --offline \
       --no-extensions --no-mcp --no-skills --no-prompt-templates --no-context-files --no-approve \
-      --tools read,grep,find,ls --model "$MODEL" "@$SKILL_FILE" -- "$prompt") || rc=$?
+      --tools read,grep,find,ls --model "$MODEL" "@$SKILL_FILE" < "$AUDIT_PROMPT_TMP") || rc=$?
+  rm -f -- "$AUDIT_PROMPT_TMP"
+  AUDIT_PROMPT_TMP=
   if [ "$rc" -ne 0 ] || [ -z "$(printf '%s' "$out" | tr -d '[:space:]')" ]; then
     rm -f "$tmp"
     if fm_timed_out "$rc"; then

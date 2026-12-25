@@ -50,8 +50,13 @@
 # no poll is armed. HTML comments are ignored, so the hidden pipeline
 # attestation marker never trips it; a body carrying that marker is refused
 # when its visible no-mistakes attribution line is missing. A same-owner PR
-# and any non-GitHub forge request skip the guard. When the owner or the body
-# cannot be read, the PR is refused.
+# and any non-GitHub forge request skip the guard. Once GitHub confirms the
+# authenticated login for a host, it is cached per host in state/.gh-login-<host>
+# (mode 0600) bound to a SHA-256 fingerprint of the active gh token (from the
+# environment or gh auth token) so switching accounts invalidates it; with no
+# such token nothing is cached or reused. When the owner cannot be confirmed
+# (printing the GitHub error and the retry delay or quota reset time) or the
+# body cannot be read, the PR is refused.
 # --body-reviewed records that firstmate read the live body and accepted it:
 # the guard is skipped, the override is logged on stderr, and
 # pr_body_reviewed=<url> is kept in the task metadata so a later run for the
@@ -390,13 +395,104 @@ pr_body_problem() {
   return 1
 }
 
-pr_body_guard() {
-  local owner login raw_body problems=0
-  owner=${PROJECT_PATH%%/*}
-  if ! command -v gh >/dev/null 2>&1 \
-    || ! login=$(gh api user --jq .login 2>/dev/null) || [ -z "$login" ]; then
-    echo "error: could not read the authenticated GitHub user to check the body of $URL" >&2
+pr_body_sha256_stdin() {
+  local h
+  h=$({ sha256sum 2>/dev/null || shasum -a 256 2>/dev/null; } | awk '{ sub(/^\\/, "", $1); print $1 }')
+  [ -n "$h" ] && printf '%s\n' "$h"
+}
+
+pr_body_gh_auth_fingerprint() {
+  local token='' fp
+  case "$HOST" in
+    github.com|*.ghe.com) token=${GH_TOKEN:-${GITHUB_TOKEN:-}} ;;
+    *) token=${GH_ENTERPRISE_TOKEN:-${GITHUB_ENTERPRISE_TOKEN:-}} ;;
+  esac
+  if [ -n "$token" ]; then
+    fp=$(printf '%s' "$token" | pr_body_sha256_stdin) && printf 'env:%s\n' "$fp" && return 0
     return 1
+  fi
+  token=$(gh auth token --hostname "$HOST" 2>/dev/null) && [ -n "$token" ] || return 1
+  fp=$(printf '%s' "$token" | pr_body_sha256_stdin) && printf 'token:%s\n' "$fp"
+}
+
+pr_body_login_valid() {
+  case "${1:-}" in ''|*[!A-Za-z0-9._\[\]-]*) return 1 ;; esac
+  [ "${#1}" -le 64 ]
+}
+
+pr_body_cached_login() {  # read <cache> <fp> | write <cache> <fp> <login>
+  local op=$1 cache=$2 fp=$3 login=${4:-} line1 line2 extra tmp
+  if [ "$op" = read ]; then
+    [ -f "$cache" ] && [ ! -L "$cache" ] && [ "$(fm_pr_file_link_count "$cache")" = 1 ] || return 1
+    { IFS= read -r line1 && IFS= read -r line2 && ! IFS= read -r extra; } < "$cache" 2>/dev/null || return 1
+    [ "$line1" = "auth=$fp" ] && [[ $line2 == login=* ]] && pr_body_login_valid "${line2#login=}" || return 1
+    printf '%s\n' "${line2#login=}"
+  else
+    [ ! -L "$cache" ] && { [ ! -e "$cache" ] || [ "$(fm_pr_file_link_count "$cache")" = 1 ]; } || return 0
+    tmp=$(umask 077 && mktemp "$STATE/.gh-login.XXXXXX") || return 0
+    { printf 'auth=%s\nlogin=%s\n' "$fp" "$login" > "$tmp" && chmod 0600 "$tmp" && mv -f -- "$tmp" "$cache"; } || rm -f -- "$tmp"
+  fi
+}
+
+pr_body_format_reset() {  # <raw-stdout-file>
+  local hdr remaining reset retry iso='' note=''
+  head -c 5 "$1" 2>/dev/null | grep -q '^HTTP/' || return 1
+  hdr=$(awk '{
+    line = $0; sub(/\r$/, "", line); if (line == "") exit
+    i = index(line, ":"); if (!i) next
+    k = tolower(substr(line, 1, i - 1)); v = substr(line, i + 1); sub(/^[ \t]+/, "", v)
+    if (k == "x-ratelimit-remaining" && !m) m = v
+    if (k == "x-ratelimit-reset" && !r) r = v
+    if (k == "retry-after" && !a) a = v
+  } END { print m "|" r "|" a }' "$1" 2>/dev/null || true)
+  IFS='|' read -r remaining reset retry <<< "$hdr"
+  case "$reset" in ''|*[!0-9]*) reset='' ;; esac
+  case "$retry" in ''|*[!0-9]*) retry='' ;; esac
+  [ -z "$retry" ] || note="retry after ${retry}s"
+  if [ -n "$reset" ] && { [ -z "$retry" ] || [ "$remaining" = 0 ]; }; then
+    iso=$(date -u -d "@$reset" +%Y-%m-%dT%H:%M:%SZ 2>/dev/null || date -u -r "$reset" +%Y-%m-%dT%H:%M:%SZ 2>/dev/null || true)
+    note="${note:+$note; }quota resets at ${iso:+$iso (}epoch $reset${iso:+)}"
+  fi
+  [ -n "$note" ] && printf '%s\n' "$note"
+}
+
+pr_body_guard() {
+  local owner login='' raw_body problems=0 fp='' cache="$STATE/.gh-login-$HOST"
+  local out_file err_file gh_rc=0 gh_err='' reset_note='' detail=''
+  owner=${PROJECT_PATH%%/*}
+  command -v gh >/dev/null 2>&1 || { echo "error: could not read the authenticated GitHub user to check the body of $URL: gh not found" >&2; return 1; }
+  if fp=$(pr_body_gh_auth_fingerprint); then
+    login=$(pr_body_cached_login read "$cache" "$fp") || login=''
+  fi
+  if [ -z "$login" ]; then
+    out_file=$(umask 077 && mktemp "${TMPDIR:-/tmp}/fm-pr-gh-user.XXXXXX") || { echo "error: could not read the authenticated GitHub user to check the body of $URL" >&2; return 1; }
+    err_file="$out_file.err"
+    # Uncached, this check spent one user lookup on every registration and scan
+    # retry. It draws on the REST core allowance shared with other unbudgeted
+    # REST callers and tools on this account; the scripts do not prove which
+    # caller used it up.
+    gh api user --jq .login --include > "$out_file" 2> "$err_file" || gh_rc=$?
+    if [ "$gh_rc" -eq 0 ]; then
+      if head -c 5 "$out_file" 2>/dev/null | grep -q '^HTTP/'; then
+        login=$(awk '{ sub(/\r$/, ""); if (body) { print; exit } if ($0 == "") body = 1 }' "$out_file")
+      else
+        IFS= read -r login < "$out_file" || login=''
+        login=${login%$'\r'}
+      fi
+    fi
+    if [ "$gh_rc" -ne 0 ] || ! pr_body_login_valid "$login"; then
+      gh_err=$(sed -n '/[^[:space:]]/{p;q;}' "$err_file" 2>/dev/null | tr -d '\000-\037\177' | cut -c1-240 || true)
+      if [ -z "$gh_err" ] && head -c 5 "$out_file" 2>/dev/null | grep -q '^HTTP/'; then
+        gh_err=$(sed -n '1p' "$out_file" 2>/dev/null | tr -d '\000-\037\177' | cut -c1-120 || true)
+      fi
+      reset_note=$(pr_body_format_reset "$out_file") || reset_note=''
+      rm -f -- "$out_file" "$err_file"
+      detail="${gh_err}${reset_note:+${gh_err:+; }$reset_note}"
+      echo "error: could not read the authenticated GitHub user to check the body of $URL${detail:+: $detail}" >&2
+      return 1
+    fi
+    rm -f -- "$out_file" "$err_file"
+    [ -z "$fp" ] || pr_body_cached_login write "$cache" "$fp" "$login"
   fi
   [ "$(printf '%s' "$owner" | tr '[:upper:]' '[:lower:]')" != "$(printf '%s' "$login" | tr '[:upper:]' '[:lower:]')" ] || return 0
   if [ "$BODY_REVIEWED" = 1 ] || grep -qxF "pr_body_reviewed=$URL" "$META"; then
