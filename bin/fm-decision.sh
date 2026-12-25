@@ -473,7 +473,6 @@ decide() {
     "$SCRIPT_DIR/fm-wake-drain.sh" > "$DIR/drain" 2>&1 || exit 1
   fi
   # Read before anything is shown, so a change made meanwhile counts as one.
-  rm -f "$DIR/look"
   if [ "$TASK" != - ]; then
     "$SCRIPT_DIR/fm-look.sh" facts "$TASK" > "$DIR/look.tmp" 2>/dev/null && mv -f "$DIR/look.tmp" "$DIR/look"
     rm -f "$DIR/look.tmp"
@@ -556,12 +555,14 @@ stopped_on_purpose() {
 }
 
 settle_stopped() {
+  rm -f "$DIR/attempts"
   : > "$DIR/cursor"  # No status line was read, so none counts as presented.
   printf '{"verdict":"routine","summary":"the worker was stopped on purpose after this alarm","captain":"","started":[],"follow_ups":[]}\n' | write_outcome
 }
 
 if [ ! -s "$DIR/outcome.json" ]; then
   if [ ! -f "$DIR/no-fyi" ] && [ -z "$(rows_queued)" ]; then fm_dispatch_forget "$DIR"; exit 0; fi
+  rm -f "$DIR/look"
   case "$CLASS" in
     record|show) without_model ;;
     script) deploy_ready ;;

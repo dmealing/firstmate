@@ -222,7 +222,7 @@
 #                          rows do not feed this escalation; when that home's
 #                          background dispatcher owns its wakes
 #                          (bin/fm-dispatcher-lib.sh), the parent never rings
-#                          the chat and raises this alarm only if no finished
+#                          the chat and raises this alarm only if no model
 #                          decision has landed for
 #                          FM_SECONDMATE_DISPATCHER_STUCK_SECS while rows wait;
 #                          when config/dispatcher is enabled without state/.afk
@@ -545,7 +545,7 @@ case "$SECONDMATE_WAKE_STALL_SECS" in ''|*[!0-9]*|0) SECONDMATE_WAKE_STALL_SECS=
 # In a secondmate home whose background dispatcher owns the wake queue, a row
 # waiting past SECONDMATE_WAKE_STALL_SECS is normal while a decision runs. The
 # parent leaves the chat alone and raises the wake-loop stall alarm only once
-# rows have waited this long with no finished decision in the foreign ledger.
+# rows have waited this long with no model decision in the foreign ledger.
 SECONDMATE_DISPATCHER_STUCK_SECS=${FM_SECONDMATE_DISPATCHER_STUCK_SECS:-}
 case "$SECONDMATE_DISPATCHER_STUCK_SECS" in ''|*[!0-9]*|0) SECONDMATE_DISPATCHER_STUCK_SECS=1800 ;; esac
 # Secondmate ENDPOINT liveness (distinct from the wake-loop stall observation
@@ -1225,8 +1225,9 @@ secondmate_dispatcher_state() {  # <home>
 }
 
 # Print the latest epoch timestamp of a finished dispatcher decision in a
-# foreign home's fleet ledger, or 0 if none is recorded. Interrupted tries and
-# followup promise notes are not finished decisions. Nonzero on read/parse error.
+# foreign home's fleet ledger, or 0 if none is recorded. Only a decision a model
+# conversation or its give-up path produced counts, never an interrupted try.
+# Nonzero on read/parse error.
 secondmate_dispatcher_last_decision_ts() {  # <ledger-path>
   local ledger=$1 ts
   if [ ! -e "$ledger" ]; then
@@ -1239,8 +1240,9 @@ secondmate_dispatcher_last_decision_ts() {  # <ledger-path>
         reduce (inputs | fromjson?
           | select(type == "object"
                    and .event == "decision.made"
-                   and (.verdict // "") != "interrupted"
-                   and (.verdict // "") != "promise"
+                   and .class == "model"
+                   and .attempts > 0
+                   and .verdict != "interrupted"
                    and (.ts | type == "number")
                    and .ts >= 0)
           | (.ts | floor)) as $t (0; if $t > . then $t else . end)
@@ -1294,7 +1296,7 @@ secondmate_ring_to_drain() {  # <task> <window>
 # owns its wakes (fm_dispatcher_owns), a row older than
 # SECONDMATE_WAKE_STALL_SECS is normal while a decision runs: the chat is never
 # rung, and the parent alarm fires once per episode only if rows wait at least
-# SECONDMATE_DISPATCHER_STUCK_SECS with no finished decision in the foreign
+# SECONDMATE_DISPATCHER_STUCK_SECS with no model decision in the foreign
 # ledger. When config/dispatcher is enabled without state/.afk and readable
 # state shows the dispatcher stopped, the parent alarm fires at
 # SECONDMATE_WAKE_STALL_SECS without ringing the chat. Homes without a

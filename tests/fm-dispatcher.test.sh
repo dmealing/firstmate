@@ -1191,4 +1191,26 @@ pass_once 'a check together with news'
 is "$(engine_calls)$(looks_booked)" 20 "a check that comes due with other news goes to a model"
 is "$(bash "$ROOT/bin/fm-catch-up.sh" hook | grep -c 'script booked')" 0 "looks a script booked stay out of the catch-up"
 pass "only a look with nothing else in it is booked by script"
+
+looked_home look-gave-up
+echo silent > "$FM_HOME/stub-mode"
+transcript 202601010001
+notice stale
+for _ in 1 2 3; do dispatcher once 2>/dev/null; rm -f "$S"/dispatch/events/*/not-before; done
+wait_until 'the two unusable tries' no_events
+calls=$(engine_calls)
+echo decide > "$FM_HOME/stub-mode"
+notice stale
+pass_once 'the same notice after two unusable tries'
+is "$(engine_calls)$(looks_booked)" "$((calls + 1))0" "a notice no model judged goes to a model again"
+pass "a look that no model completed is not recorded"
+
+looked_home look-pinned
+mkdir -p "$FM_HOME/pinned/projects"
+mv "$looks_wt" "$FM_HOME/pinned/projects/"
+printf 'account=%s\n' "$FM_HOME/pinned" >> "$S/alpha.meta"
+come_due
+pass_once 'a check on a pinned-account worker'
+is "$(engine_calls)$(looks_booked)" 11 "the pinned store's transcript counts"
+pass "a pinned-account worker's facts are read from its own store"
 unset CLAUDE_CONFIG_DIR

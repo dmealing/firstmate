@@ -1316,7 +1316,7 @@ test_secondmate_dispatcher_alive_skips_drain_ring() {
 
   # Past the stuck window, a recently finished decision still proves progress.
   printf '1035\n' > "$sub/state/dispatch/beat"
-  printf '{"v":1,"ts":1020,"event":"decision.made","task":"t1","decision":"e1","verdict":"routine","summary":"done"}\n' \
+  printf '{"v":1,"ts":1020,"event":"decision.made","task":"t1","decision":"e1","class":"model","attempts":1,"verdict":"routine","summary":"done"}\n' \
     > "$sub/state/fleet-ledger.jsonl"
   printf '1040\n' > "$dir/now"
   PATH="$fakebin:$PATH" FM_FAKE_NOW_FILE="$dir/now" FM_HOME="$dir" FM_ROOT_OVERRIDE="$ROOT" \
@@ -1417,8 +1417,8 @@ test_secondmate_dispatcher_stopped_alarms_without_chat_ring() {
 }
 
 # An alive dispatcher that keeps beating while rows wait past
-# FM_SECONDMATE_DISPATCHER_STUCK_SECS with no finished decision (interrupted
-# tries and promise notes do not count as finished decisions) raises the
+# FM_SECONDMATE_DISPATCHER_STUCK_SECS with no finished model decision
+# (interrupted tries, promise notes, and script decisions do not count) raises the
 # existing parent alarm once per episode without messaging the chat.
 test_secondmate_dispatcher_stuck_alarms_once_without_chat_ring() {
   local dir state sub fakebin dpid row_before stall_count
@@ -1443,9 +1443,13 @@ test_secondmate_dispatcher_stuck_alarms_once_without_chat_ring() {
   seed_secondmate_live_dispatcher "$sub" 1000 || fail "could not seed live dispatcher"
   dpid=$SECONDMATE_DISPATCHER_PID
   cat > "$sub/state/fleet-ledger.jsonl" <<'EOF'
-{"v":1,"ts":500,"event":"decision.made","task":"t1","decision":"e1","verdict":"routine","summary":"old finished"}
-{"v":1,"ts":1034,"event":"decision.made","task":"t2","decision":"e2.s1","verdict":"interrupted","summary":"cut off"}
+{"v":1,"ts":500,"event":"decision.made","task":"t1","decision":"e1","class":"model","attempts":1,"verdict":"routine","summary":"old finished"}
+{"v":1,"ts":1034,"event":"decision.made","task":"t2","decision":"e2.s1","class":"model","attempts":1,"verdict":"interrupted","summary":"cut off"}
 {"v":1,"ts":1034,"event":"decision.made","task":"t2","decision":"note-1","class":"note","verdict":"promise","summary":"promise"}
+{"v":1,"ts":1034,"event":"decision.made","task":"t3","decision":"e3","class":"look","attempts":0,"verdict":"routine","summary":"booked again"}
+{"v":1,"ts":1034,"event":"decision.made","task":"t4","decision":"e4","class":"show","attempts":0,"verdict":"captain","summary":"shown"}
+{"v":1,"ts":1034,"event":"decision.made","task":"t5","decision":"e5","class":"script","attempts":0,"verdict":"routine","summary":"deployed"}
+{"v":1,"ts":1034,"event":"decision.made","task":"t6","decision":"e6","class":"model","attempts":0,"verdict":"routine","summary":"stopped on purpose"}
 EOF
 
   printf '1000\n' > "$dir/now"
