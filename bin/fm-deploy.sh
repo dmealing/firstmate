@@ -15,7 +15,8 @@
 #
 # raise   The live checker's entry. It keeps the project's latest signal,
 #         withdraws an approval question for any other commit, closes the deploys
-#         the checker has now seen live, and hands over an undo still waiting. If
+#         the checker has now seen live, hands over an undo still waiting, and
+#         raises or refreshes an active failure's captain item. If
 #         the signal names a deploy in `failed` that can still be failed, it
 #         queues `check deploy-ready:<project>` at once regardless of switch or
 #         repeat timing. Once the merges have settled (or, for `on_merge`, are
@@ -131,7 +132,9 @@
 #     answered-with` against exact `"Yes, deploy"` (never from prose). A recorded
 #     yes holds for that exact commit until it is live and is never asked again;
 #     it does not cover a different commit. Any other answer holds that commit
-#     without re-asking; one that is not `"Not yet"` is reported as such.
+#     without re-asking; one that is not `"Not yet"` is reported as such. A
+#     parked question is such an answer. A question closed without the captain's
+#     answer holds that commit too, and is reported as such.
 #   - A newer commit withdraws the question of an older one.
 # A commit with a job that is not `declined` is never deployed again, and a
 # project with a job that is `sending` or `sent` starts no other. A job is written
@@ -352,8 +355,8 @@ raise() {
   lock_project "$project"
   put "$DIR/signal.json" <<< "$signal" || die "cannot write $DIR"
   drop_superseded_ask "$project" "$(jq -r .commit <<< "$signal")"
-  if [ "$(jq -r .undo_state "$DIR/failure.json" 2>/dev/null)" = pending ]; then
-    send_undo
+  if [ -f "$DIR/failure.json" ]; then
+    [ "$(jq -r .undo_state "$DIR/failure.json" 2>/dev/null)" != pending ] || send_undo
     raise_failure_item "$project" refresh || true
   fi
   for job in "$DIR"/jobs/*.json; do
@@ -743,7 +746,7 @@ handle_failure() {
 
 ask_task_id() { printf 'deploy-ask-%s-%s' "$1" "${2:0:12}"; }
 
-# 0 = approved for this exact commit, 1 = answered with anything else, 2 = not answered yet.
+# 0 = approved for this exact commit, 1 = settled without approval (sets NOT_APPROVED), 2 = not answered yet.
 # Decides only from recorded approval files and fm-captain-hold.sh answered-with exit codes.
 check_approval() {  # <project> <commit>: caller holds lock_project
   local project=$1 commit=$2 task rc=0 approved_file
@@ -762,9 +765,15 @@ check_approval() {  # <project> <commit>: caller holds lock_project
     return 0
   fi
   [ "$rc" -eq 1 ] || return 2
-  hold_cmd answered-with "$task" --any >/dev/null 2>&1 || return 2
-  OTHER_ANSWER=0
-  hold_cmd answered-with "$task" "$DECLINE_TEXT" >/dev/null 2>&1 || OTHER_ANSWER=1
+  if hold_cmd answered-with "$task" "$DECLINE_TEXT" >/dev/null 2>&1; then
+    NOT_APPROVED="was declined ($DECLINE_TEXT)"
+  elif hold_cmd answered-with "$task" --any >/dev/null 2>&1; then
+    NOT_APPROVED="was not approved: another answer than \"$APPROVE_TEXT\" was given on task $task, which holds it"
+  elif hold_cmd answered-with "$task" --closed-unanswered >/dev/null 2>&1; then
+    NOT_APPROVED="was not approved: task $task was closed without the captain's answer, which holds it"
+  else
+    return 2
+  fi
   [ ! -f "$DIR/ask.json" ] || [ "$(jq -r .commit "$DIR/ask.json" 2>/dev/null)" != "$commit" ] || rm -f "$DIR/ask.json"
   [ ! -f "$DIR/pending-ask.json" ] || [ "$(jq -r .commit "$DIR/pending-ask.json" 2>/dev/null)" != "$commit" ] || rm -f "$DIR/pending-ask.json"
   return 1
@@ -959,12 +968,7 @@ decide() {  # <project> [keep-switch]: sets VERDICT, SUMMARY, COMMIT, PROOFS, SI
     if [ "$approval_rc" -eq 0 ]; then
       : # Captain approved this exact commit; proceed without asking again.
     elif [ "$approval_rc" -eq 1 ]; then
-      if [ "$OTHER_ANSWER" = 1 ]; then
-        r="was not approved: another answer than \"$APPROVE_TEXT\" was given on task $(ask_task_id "$project" "$COMMIT"), which holds it"
-      else
-        r="was declined ($DECLINE_TEXT)"
-      fi
-      REASONS=("${ASK_REASONS[@]}" "deploy of ${COMMIT:0:12} $r")
+      REASONS=("${ASK_REASONS[@]}" "deploy of ${COMMIT:0:12} $NOT_APPROVED")
       return
     else
       if [ "$SWITCH" = on ]; then

@@ -1086,6 +1086,19 @@ jq -c '.hold_task = "not a task id"' "$FM_HOME/f" > "$S/deploy/demo/failure.json
 assert_contains "$(deploy run demo 2>&1 >/dev/null)" 'could not raise the captain item' "a refused item was silent"
 pass "the failure item is masked, and a refused one is reported"
 
+ready_home item-retried
+signal | deploy raise
+answer >/dev/null
+did=$(deploy open | jq -r .id)
+mkdir -p "$FM_HOME/broken"
+printf '#!/bin/sh\nexit 1\n' > "$FM_HOME/broken/tasks-axi"
+chmod +x "$FM_HOME/broken/tasks-axi"
+PATH="$FM_HOME/broken:$PATH" deploy fail "$did" --data-changed >/dev/null 2>&1 || fail "fail errored"
+is "$(open_cards)" 0 "the broken backlog still raised an item"
+signal '.merges = []' | deploy raise
+is "$(open_cards)" 1 "a signal with nothing to deploy did not retry the item"
+pass "an item that could not be raised is raised at the next signal"
+
 ready_home crash-job
 signal | deploy raise
 answer >/dev/null
@@ -1117,6 +1130,28 @@ is "$(deploy run demo | jq -r .changed)" false "another answer was reported twic
 is "$(sends) $(open_cards)" '0 0' "another answer deployed or asked again"
 FM_DEPLOY_NOW=$((NOW + 86400)) deploy daily-card >/dev/null || fail "another answer failed the next daily card"
 pass "any other answer holds the release and is reported once"
+
+for how in parked closed; do
+  ready_home "ask-$how"
+  plan '.project.deploy_ask = "always"'
+  signal | deploy raise
+  answer >/dev/null
+  deploy daily-card >/dev/null
+  task="deploy-ask-demo-${NEW:0:12}"
+  echo 'Not sure I ever want this' > "$FM_HOME/words"
+  if [ "$how" = parked ]; then
+    bash "$ROOT/bin/fm-captain-hold.sh" park "$task" --decision-file "$FM_HOME/words" --source test >/dev/null || fail "park failed"
+    expected='another answer than'
+  else
+    bash "$ROOT/bin/fm-captain-hold.sh" reconcile close "$task" --evidence-file "$FM_HOME/words" --by firstmate >/dev/null || fail "reconcile close failed"
+    expected="closed without the captain's answer"
+  fi
+  assert_contains "$(answer)" "$expected" "a $how question was not reported"
+  is "$(sends) $(open_cards)" '0 0' "a $how question deployed or asked again"
+  [ ! -e "$S/deploy/demo/pending-ask.json" ] || fail "a $how question was queued again"
+  FM_DEPLOY_NOW=$((NOW + 86400)) deploy daily-card >/dev/null || fail "a $how question failed the next daily card"
+done
+pass "a parked or closed question holds the release and is reported"
 
 ready_home superseded-ask
 plan '.project.deploy_ask = "always"'

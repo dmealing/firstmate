@@ -42,7 +42,7 @@
 #   fm-captain-hold.sh complete <origin-id> (--none | <task-id>...)
 #   fm-captain-hold.sh verify <origin-id>
 #   fm-captain-hold.sh open <task-id> [--identity] [--distinguish-absent]
-#   fm-captain-hold.sh answered-with <task-id> <text | --any>
+#   fm-captain-hold.sh answered-with <task-id> <text | --any | --closed-unanswered>
 #   fm-captain-hold.sh diverged
 #   fm-captain-hold.sh reconcile list
 #   fm-captain-hold.sh reconcile close <task-id> --evidence-file <path> [--by <supervisor>]
@@ -355,7 +355,9 @@
 # is that answer exactly <text>? It compares the record's decision digest with
 # the digest of <text>, alone or as the keyed intake records it, so added words
 # never count as the same answer. `--any` in place of <text> asks only whether
-# the captain answered, in any words. It also reads the Done archive. Exit 0 means
+# the captain answered, in any words, a `park` included. `--closed-unanswered`
+# asks whether the call is no longer open and its newest record is not the
+# captain's (reconciled, superseded, or forge). It also reads the Done archive. Exit 0 means
 # yes, 1 means no (including an absent task and a call that is open again), and
 # 2 means the records could not be read.
 #
@@ -4216,7 +4218,12 @@ command_answered_with() {  # <task-id> <text>
   digest=$(printf '%s\n' "$record" | sed -n 's/^Decision digest: //p' | head -1)
   mode=$(printf '%s\n' "$record" | sed -n 's/^Resolution mode: //p' | head -1)
   source=$(printf '%s\n' "$record" | sed -n 's/^Answer source: //p' | head -1)
-  case "$mode" in answered|released|repaired) ;; *) return 1 ;; esac
+  case "$mode" in
+    answered|released|repaired) ;;
+    parked) [ "$text" = --any ] || return 1 ;;
+    reconciled|superseded|forge-closed|forge-released) [ "$text" = --closed-unanswered ]; return ;;
+    *) return 1 ;;
+  esac
   [ -n "$digest" ] && [ -n "$source" ] || return 1
   [ "$text" != --any ] || return 0
   [ "$digest" != "$(sha256_text "$text")" ] || return 0
