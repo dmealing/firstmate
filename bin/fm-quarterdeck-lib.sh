@@ -80,8 +80,9 @@
 #       the same task under the same non-zero hold-set stamp, that item's
 #       generation. `answer` and `park` write their resolution record before
 #       the task leaves the captain hold, so an interrupted one raises the
-#       counter while the stamp, and so the call, stay the same. An item whose
-#       occurrence records a replaced question is never reused.
+#       counter while the stamp, and so the call, stay the same. A hold with no
+#       stamp reuses only a reissued card's item for the same occurrence. An
+#       item whose occurrence records a replaced question is never reused.
 #
 #   fm_quarterdeck_reissued_occurrence <key-occurrence> <call-occurrence>
 #       The key occurrence for a new card of the same call, needed when the
@@ -358,21 +359,20 @@ fm_quarterdeck_call_generation() {  # <state> <record-json>
   local generation task stamp file name occ best='' best_file='' eff_occ
   generation=$(fm_quarterdeck_generation "$2") || return 1
   stamp=${generation#*:}
-  if [ "$stamp" != 0 ]; then
-    task=$(jq -r '.id // empty' <<<"$2")
-    for file in "$(fm_quarterdeck_items_dir "$1")/$task".*."$stamp".rec "$1/attention/items/$task".*."$stamp".rec; do
-      [ -e "$file" ] || continue
-      name=${file##*/}
-      name=${name%".$stamp.rec"}
-      occ=${name##*.}
-      [ "${name%.*}" = "$task" ] || continue
-      case "$occ" in ''|*[!0-9]*) continue ;; esac
-      if [ -z "$best" ] || [ "$occ" -gt "$best" ]; then
-        best=$occ
-        best_file=$file
-      fi
-    done
-  fi
+  task=$(jq -r '.id // empty' <<<"$2")
+  for file in "$(fm_quarterdeck_items_dir "$1")/$task".*."$stamp".rec "$1/attention/items/$task".*."$stamp".rec; do
+    [ -e "$file" ] || continue
+    name=${file##*/}
+    name=${name%".$stamp.rec"}
+    occ=${name##*.}
+    [ "${name%.*}" = "$task" ] || continue
+    case "$occ" in ''|*[!0-9]*) continue ;; esac
+    [ "$stamp" != 0 ] || [ "$(fm_quarterdeck_rec_get "$file" occurrence)" = "${generation%:*}" ] || continue
+    if [ -z "$best" ] || [ "$occ" -gt "$best" ]; then
+      best=$occ
+      best_file=$file
+    fi
+  done
   if [ -n "$best" ]; then
     eff_occ=$(fm_quarterdeck_rec_get "$best_file" occurrence)
     [ -n "$eff_occ" ] || eff_occ=$best

@@ -356,7 +356,7 @@ fi
 
 # --- projection: canonical snapshot -> fm-bearings.v1 model (JSON) ----------
 # The machine's local day when the snapshot was taken, as put-off dates are read.
-BEARINGS_TODAY=$(printf '%s' "$SNAP" | jq -r '.generated_epoch // empty | strflocaltime("%Y-%m-%d")' 2>/dev/null)
+BEARINGS_TODAY=$(printf '%s' "$SNAP" | jq -r '.generated | fromdateiso8601 | strflocaltime("%Y-%m-%d")' 2>/dev/null)
 [ -n "$BEARINGS_TODAY" ] || BEARINGS_TODAY=$(date +%Y-%m-%d)
 MODEL=$(printf '%s' "$SNAP" | jq \
   --arg home "$HOME_LABEL" \

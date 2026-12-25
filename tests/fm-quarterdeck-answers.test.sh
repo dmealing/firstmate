@@ -779,6 +779,57 @@ test_a_comment_on_a_card_the_page_keeps_open_keeps_that_card() {
   pass "a comment on a card the page keeps open leaves that card in place"
 }
 
+test_a_comment_waits_for_a_refused_later_on_the_same_date() {
+  local home key rec caps="action actions snooze wait response result-text"
+  home=$(page_home comment-after-later)
+  hold_todo "$home" chore
+  key=fm:testhome:chore:1:$STAMP
+  rec="$home/state/quarterdeck/items/chore.1.$STAMP.rec"
+  arm_listener "$home"
+  page_cli "$home" snooze "$key" --until 2099-02-03
+  fail_tasks_once "$home" "show chore"
+  FAKE_QUARTERDECK_CAPS=$caps run_listener_once "$home" quarterdeck-testhome >/dev/null
+  assert_contains "$(jq -r '.result' <<<"$(page_item "$home" "$key")")" "not applied:" "the Later was not refused"
+
+  page_cli "$home" answer "$key" "Just a note"
+  rm -f "$home/once.done"
+  FAKE_QUARTERDECK_CAPS=$caps run_listener_once "$home" quarterdeck-testhome >/dev/null
+  assert_equals answered "$(item_status "$home" "$key")" "the card with a pending Later was replaced"
+
+  sed -i.bak 's/^snooze_deferred_at=.*/snooze_deferred_at=0/' "$rec"
+  rm -f "$home/once.done"
+  FAKE_QUARTERDECK_CAPS=$caps run_listener_once "$home" quarterdeck-testhome >/dev/null
+  assert_equals "re-held until 2099-02-03" "$(jq -r '.result' <<<"$(page_item "$home" "$key")")" \
+    "the refused Later for the held date was not retried"
+
+  sed -i.bak 's/^deferred_at=.*/deferred_at=0/' "$rec"
+  rm -f "$home/once.done"
+  FAKE_QUARTERDECK_CAPS=$caps run_listener_once "$home" quarterdeck-testhome >/dev/null
+  assert_equals closed "$(item_status "$home" "$key")" "the commented card was not replaced"
+  assert_equals 2099-02-03 "$(jq -r '.[] | select(.status == "open") | .snoozedUntil' "$home/page.json")" \
+    "the new card lost the date"
+  pass "a comment keeps its card until a refused Later is applied"
+}
+
+test_a_comment_on_an_unstamped_hold_gets_a_new_card() {
+  local home old caps="action actions snooze wait response result-text"
+  home=$(page_home unstamped-comment)
+  mv "$home/config/quarterdeck" "$home/flag"
+  hold_todo "$home" chore
+  sed -i.bak '/Captain hold set: /d' "$home/data/backlog.md"
+  mv "$home/flag" "$home/config/quarterdeck"
+  FAKE_QUARTERDECK_CAPS=$caps quarterdeck "$home" sync >/dev/null || fail "sync failed"
+  old=fm:testhome:chore:1:0
+  arm_listener "$home"
+  page_cli "$home" answer "$old" "Just a note"
+  FAKE_QUARTERDECK_CAPS=$caps run_listener_once "$home" quarterdeck-testhome >/dev/null
+  FAKE_QUARTERDECK_CAPS=$caps quarterdeck "$home" sync >/dev/null || fail "second sync failed"
+  assert_equals closed "$(item_status "$home" "$old")" "the commented card was left answered"
+  assert_equals fm:testhome:chore:1001:0 "$(jq -r '.[] | select(.status == "open") | .key' "$home/page.json")" \
+    "the unstamped hold lost its new card"
+  pass "a comment on a hold with no stamp keeps one open card"
+}
+
 test_choices_on_a_todo_card_still_settle_it() {
   local home task caps="action actions already-done snooze wait response result-text"
   home=$(page_home todo-choices)
@@ -810,6 +861,8 @@ test_listener_applies_a_later_snooze
 test_a_repeated_later_date_is_confirmed_each_time
 test_a_comment_on_a_todo_card_is_recorded_and_the_task_stays_held
 test_a_comment_on_a_card_the_page_keeps_open_keeps_that_card
+test_a_comment_waits_for_a_refused_later_on_the_same_date
+test_a_comment_on_an_unstamped_hold_gets_a_new_card
 test_choices_on_a_todo_card_still_settle_it
 test_quiet_presses_stay_quiet_journal_once_and_keep_history
 test_waking_presses_mixed_captures_and_unmarked_done_start_a_model_once

@@ -349,14 +349,17 @@ poll_notice() {  # <item-json> <notice-id>
 
 # 0 when a Later still has to be applied. A press the page reports as not yet
 # acknowledged is always due, also when it repeats the date already held;
-# otherwise a held date is done with, and a refused one waits for its retry.
+# otherwise a refused date waits for its retry, also when it is the one held, and
+# any other held date is done with.
 snooze_due() {  # <item-json> <rec-file> <now> <retry-seconds>
   local date
   ! jq -e '.snoozeAcknowledged == false' <<<"$1" >/dev/null || return 0
   date=$(jq -r '.snoozedUntil | sub("T.*$"; "")' <<<"$1")
-  [ "$date" != "$(fm_quarterdeck_rec_get "$2" snoozed)" ] || return 1
-  [ "$date" != "$(fm_quarterdeck_rec_get "$2" snooze_deferred)" ] \
-    || [ $(($3 - $(deferred_since "$2" snooze_deferred_at))) -ge "$4" ]
+  if [ "$date" = "$(fm_quarterdeck_rec_get "$2" snooze_deferred)" ]; then
+    [ $(($3 - $(deferred_since "$2" snooze_deferred_at))) -ge "$4" ]
+  else
+    [ "$date" != "$(fm_quarterdeck_rec_get "$2" snoozed)" ]
+  fi
 }
 
 poll_triggers() {  # <page-json> <home-id>
@@ -507,6 +510,7 @@ poll_triggers() {  # <page-json> <home-id>
          | $said != "" and (["Done", (.options[]? | words)] | index([$said])) == null) as $comment
       | {key, task:$task, title:(.title // ""), occurrence:($occ | tonumber), trigger:$trigger,
        comment:$comment, cardOpen:(.status == "open"),
+       laterUnread:(.snoozeAcknowledged == false and .snoozedBy != "session" and (.snoozedUntil // "") != ""),
        mode:(if $mode == "release" then "release" else "done" end),
        orphan:($orphan == 1),
        answer:(if $trigger == "snooze" then ""
@@ -1205,7 +1209,8 @@ apply_someday() {  # <item-json>
 
 # Give a commented card back to the captain. The page cannot put an answered
 # card back, so the same held call gets a new card and the old one is closed. A
-# card that stayed open needs nothing. Safe to repeat until the old record is gone.
+# card that stayed open needs nothing. The old card stays while a Later on it is
+# still to be applied. Safe to repeat until the old record is gone.
 reissue_commented_card() {  # <item-json> <result-line>
   local key task file occ new_key new_file field value
   key=$(jq -r '.key' <<<"$1")
@@ -1215,6 +1220,8 @@ reissue_commented_card() {  # <item-json> <result-line>
     set_deferral "$key" deferred '' ''
     return
   fi
+  [ "$(jq -r '.laterUnread // false' <<<"$1")" != true ] \
+    && [ -z "$(fm_quarterdeck_rec_get "$file" snooze_deferred)" ] || return 1
   fm_quarterdeck_parse_key "$key" || return 1
   task=$FM_QUARTERDECK_KEY_TASK
   occ=$(fm_quarterdeck_rec_get "$file" occurrence)
@@ -1261,8 +1268,10 @@ apply_comment() {  # <item-json>
   tell_main "$item" "The captain commented on Quarterdeck on a to-do card. It is not an answer: the words are recorded and the task stays held. Reply to it. The captain's words: $(one_line "$(jq -r '.answer' <<<"$item")")"
   mark_needs_wake "$item" applied
   record_result "$key" "$line"
-  reissue_commented_card "$item" "$line" \
-    || printf 'fm-procevent-quarterdeck: the new card for %s is not up yet; will retry\n' "$task" >&2
+  if ! reissue_commented_card "$item" "$line"; then
+    set_deferral "$key" deferred "$(jq -r '.answeredAt' <<<"$item")" "$(date +%s)" || true
+    printf 'fm-procevent-quarterdeck: the new card for %s is not up yet; will retry\n' "$task" >&2
+  fi
 }
 
 apply_recheck() {  # <item-json>

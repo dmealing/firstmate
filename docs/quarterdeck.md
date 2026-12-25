@@ -174,6 +174,7 @@ A refused Drop leaves the task held and is not retried; the result line names th
 
 An answer or snooze on an item whose task now carries a newer captain call is not applied, and the next sync retires that item.
 A page that took a comment as the card's answer cannot put that card back, so the task gets a new card and the old one is closed.
+While a Later on the old card is not applied yet, the old card stays and the new one waits.
 A Later that is not applied yet keeps the captain's date on Quarterdeck while it waits for its retry, unless firstmate has since re-dated the hold itself.
 
 The listener writes back onto the item twice, with no model turn, so Quarterdeck can show that an answer is in flight and what became of it:
