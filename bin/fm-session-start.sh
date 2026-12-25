@@ -386,6 +386,8 @@ PRIMARY_HARNESS=$("$SCRIPT_DIR/fm-harness.sh" 2>/dev/null || printf unknown)
 . "$SCRIPT_DIR/fm-backend.sh"
 # shellcheck source=bin/fm-tasks-axi-lib.sh
 . "$SCRIPT_DIR/fm-tasks-axi-lib.sh"
+# shellcheck source=bin/fm-queue-order-lib.sh
+. "$SCRIPT_DIR/fm-queue-order-lib.sh"
 # shellcheck source=bin/fm-public-followup-lib.sh
 . "$SCRIPT_DIR/fm-public-followup-lib.sh"
 # shellcheck source=bin/fm-trace-context-lib.sh
@@ -396,6 +398,8 @@ PRIMARY_HARNESS=$("$SCRIPT_DIR/fm-harness.sh" 2>/dev/null || printf unknown)
 . "$SCRIPT_DIR/fm-line-cap-lib.sh"
 # shellcheck source=bin/fm-hold-reason-lib.sh
 . "$SCRIPT_DIR/fm-hold-reason-lib.sh"
+# shellcheck source=bin/fm-estate-hold-lib.sh
+. "$SCRIPT_DIR/fm-estate-hold-lib.sh"
 
 # One tasks-axi compatibility verdict per session start. The probe costs three
 # tasks-axi subprocesses and this digest needs the same answer twice - here for
@@ -522,9 +526,9 @@ strip_axi_help() {
   awk '/^help\[/ { exit } { print }'
 }
 
-# Bound the dispatchable-now listing, already in dispatch order (highest
-# priority first, fm_tasks_axi_ready_by_priority), without rewriting the tool's
-# own rendering:
+# Bound the dispatchable-now listing, already in dispatch order (explicit queue
+# order, then highest priority first, fm_tasks_axi_ready_by_priority), without
+# rewriting the tool's own rendering:
 # `tasks-axi ready` rows are the indented lines under its ready[N]{...} header,
 # and every other line it prints (its count, its public-followup line) passes
 # through untouched. Whatever is cut is disclosed exactly.
@@ -551,7 +555,7 @@ print_ready_queued_bounded() {
 }
 
 print_backlog_tasks_axi_compact() {
-  local path=$1 in_flight held blocked ready priorities err
+  local path=$1 in_flight held blocked ready priorities queue_order err
   if ! in_flight=$(tasks-axi list --file "$path" --state in_flight --fields "$BACKLOG_FIELDS" 2>&1); then
     err=$in_flight
   elif ! held=$(tasks-axi list --file "$path" --state held --fields "$BACKLOG_FIELDS" 2>&1); then
@@ -561,8 +565,13 @@ print_backlog_tasks_axi_compact() {
   elif ! ready=$(tasks-axi ready --file "$path" 2>&1); then
     err=$ready
   else
-    if priorities=$(tasks-axi list --file "$path" --state queued --fields priority 2>/dev/null); then
-      ready=$(fm_tasks_axi_ready_by_priority "$ready" "$priorities")
+    queue_order=$(fm_queue_order_read_raw "$DATA" 2>/dev/null || true)
+    priorities=$(tasks-axi list --file "$path" --state queued --fields priority 2>/dev/null) || priorities=
+    if [ -n "$priorities" ] || [ -n "$queue_order" ]; then
+      ready=$(fm_tasks_axi_ready_by_priority "$ready" "$priorities" "$queue_order")
+    fi
+    if [ -n "$queue_order" ]; then
+      held=$(fm_tasks_axi_order_task_list "$held" "$queue_order")
     fi
     printf 'compact backlog listing (tasks-axi; done rows omitted; every in-flight, held, and blocked row shown in full; ready queued bounded to %s; task bodies omitted)\n' \
       "$QUEUED_LIMIT"
@@ -1152,6 +1161,61 @@ else
   printf '%s\n' "$AFK_OUT"
 fi
 
+# Estate hold (state/estate-hold.json; bin/fm-estate-hold-lib.sh). Absent means
+# not on hold and prints nothing on a normal start so unheld homes stay
+# byte-identical to today; present surfaces mode, actor, time, reason, running
+# count, and any workers stopped by the hold.
+print_estate_hold_section() {
+  local rc=0 stopped_csv=''
+  fm_estate_hold_read "$STATE" || rc=$?
+  case "$rc" in
+    1) return 0 ;;
+    0)
+      fm_estate_hold_running_workers "$STATE"
+      printf 'active - mode=%s, set by %s at %s, running=%s\n' \
+        "$FM_ESTATE_HOLD_MODE" "$FM_ESTATE_HOLD_ACTOR" "$FM_ESTATE_HOLD_SET_AT" "$FM_ESTATE_HOLD_RUNNING_COUNT"
+      if [ "$FM_ESTATE_HOLD_HAS_REASON" = 1 ] && [ -n "$FM_ESTATE_HOLD_REASON" ]; then
+        printf 'reason: %s\n' "$FM_ESTATE_HOLD_REASON"
+      fi
+      if [ -n "$FM_ESTATE_HOLD_STOPPED_LIST" ]; then
+        stopped_csv=$(printf '%s\n' "$FM_ESTATE_HOLD_STOPPED_LIST" | paste -sd ',' - | sed 's/,/, /g')
+        printf 'stopped by hold: %s\n' "$stopped_csv"
+      fi
+      if [ "$FM_ESTATE_HOLD_STOPPED_VALIDATIONS_JSON" != '[]' ] && command -v jq >/dev/null 2>&1; then
+        stopped_csv=$(printf '%s\n' "$FM_ESTATE_HOLD_STOPPED_VALIDATIONS_JSON" \
+          | jq -r '[.[] | .task + " (" + .run_id + ")"] | join(", ")' 2>/dev/null || true)
+        [ -z "$stopped_csv" ] || printf 'stopped validations: %s\n' "$stopped_csv"
+      fi
+      if [ "$FM_ESTATE_HOLD_MODE" = stop ]; then
+        printf 'While on hold in stop mode, bin/fm-spawn.sh defers new ship/scout work and relaunches (exit 75).\n'
+      else
+        printf 'While on hold in finish mode, bin/fm-spawn.sh defers new ship/scout work (exit 75); running workers may finish and relaunch.\n'
+      fi
+      ;;
+    *)
+      printf 'error - estate hold record at %s is unreadable or malformed (%s); new spawns are refused until repaired or removed.\n' \
+        "$FM_ESTATE_HOLD_FILE" "$FM_ESTATE_HOLD_ERROR"
+      ;;
+  esac
+}
+ESTATE_HOLD_OUT=$(print_estate_hold_section)
+if digest_note estate-hold "${ESTATE_HOLD_OUT:-absent}"; then
+  if [ -n "$ESTATE_HOLD_OUT" ]; then
+    subsection "ESTATE HOLD"
+    printf '%s\n' "$DIGEST_UNCHANGED_NOTE"
+  fi
+elif [ -n "$ESTATE_HOLD_OUT" ]; then
+  subsection "ESTATE HOLD"
+  printf '%s\n' "$ESTATE_HOLD_OUT"
+elif [ "$REEMIT" -eq 1 ]; then
+  case $'\n'"$DIGEST_SUMS_PREV"$'\n' in
+    *$'\nestate-hold\t'*)
+      subsection "ESTATE HOLD"
+      printf 'cleared (not on hold)\n'
+      ;;
+  esac
+fi
+
 # Public commitments made through the myfirstmate relay. A promise to reply in a
 # public thread must survive compaction and restart, so it is surfaced from disk
 # here rather than from conversation memory. fm-public-followup-lib.sh owns both
@@ -1205,8 +1269,12 @@ if [ -e "$CONFIG/pr-follow" ]; then
   printf 'PR following is enabled: for follow or unfollow requests, read %s/docs/configuration.md (Explicit PR follows).\n' "$FM_ROOT"
 fi
 if [ -e "$CONFIG/quarterdeck" ] || [ -e "$CONFIG/attention-ledger" ]; then
+  quarterdeck_links=$(FM_HOME="$FM_HOME" FM_STATE_OVERRIDE="$STATE" FM_CONFIG_OVERRIDE="$CONFIG" "$SCRIPT_DIR/fm-quarterdeck.sh" url 2>/dev/null || true)
   printf 'Quarterdeck: %s (captain calls publish there; contract in %s/docs/quarterdeck.md).\n' \
-    "$(FM_HOME="$FM_HOME" FM_STATE_OVERRIDE="$STATE" FM_CONFIG_OVERRIDE="$CONFIG" "$SCRIPT_DIR/fm-quarterdeck.sh" url 2>/dev/null || true)" "$FM_ROOT"
+    "${quarterdeck_links%%$'\n'*}" "$FM_ROOT"
+  case "$quarterdeck_links" in
+    *$'\n'*) printf 'Quarterdeck %s\n' "${quarterdeck_links#*$'\n'}" ;;
+  esac
   printf 'Before every turn ends, declare what it waits on from the captain: hold each question you ask (bin/fm-captain-hold.sh hold, with --option and --recommend) and run bin/fm-turn-wait.sh on <task-id>, or run bin/fm-turn-wait.sh nothing. A question asked only in chat never reaches Quarterdeck.\n'
 fi
 

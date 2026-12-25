@@ -2459,6 +2459,69 @@ fm_composer_blocking_dialog() {  # <screen> -> dialog name
   _fm_composer_dialog_candidate "$plain" && _fm_composer_plain_blocking_dialog "$plain"
 }
 
+# fm_composer_claude_slash_menu: 0 when <screen> shows Claude Code's open
+# slash-command completion menu (2.1.x). Kept separate from
+# fm_composer_blocking_dialog so ordinary send/submit paths keep their Enter
+# retry behaviour while fm-control exit (for Claude) can detect and dismiss an
+# already-open menu before typing. Recognises the recorded shape: an optional
+# highlighted glyph row (`  ❯ /exit   Exit the CLI`) plus indented command rows
+# (`    /context   Visualize ...`) with a wide gap (two or more spaces) before
+# their descriptions, including truncated `…` command names and wrapped
+# description continuations, even on a short pane where the menu hides the
+# composer row entirely. Plain paths, bare path lists, single-space prose, bare
+# composer rows, and menu blocks stranded in scrollback above an idle or
+# non-slash composer or another harness's composer glyphs cannot match.
+fm_composer_claude_slash_menu() {  # <screen> -> exit 0 if open, 1 otherwise
+  local plain
+  plain=$(printf '%s\n' "${1-}" | fm_composer_strip_ansi)
+  # Every winning branch requires at least one indented `/` or `…` command row.
+  case "$plain" in
+    '/'*|' /'*|'  /'*|'   /'*|'    /'*|*$'\n/'*|*$'\n /'*|*$'\n  /'*|*$'\n   /'*|*$'\n    /'*) ;;
+    '…'*|' …'*|'  …'*|'   …'*|'    …'*|*$'\n…'*|*$'\n …'*|*$'\n  …'*|*$'\n   …'*|*$'\n    …'*) ;;
+    *) return 1 ;;
+  esac
+  printf '%s\n' "$plain" | LC_ALL=C awk '
+    {
+      row = $0
+      sub(/\r$/, "", row)
+      if (row ~ /^ ? ? ? ?[\200-\377][\200-\377]?[\200-\377]? ?(\/[!A-Za-z0-9]|…[A-Za-z0-9:_-])[A-Za-z0-9:_-]*   *[^ ]/) {
+        slash_selected++
+        slash_run++
+        slash_after = 0
+        if (slash_run > slash_maxrun) slash_maxrun = slash_run
+      } else if (row ~ /^ ? ? ? ?(\/[!A-Za-z0-9]|…[A-Za-z0-9:_-])[A-Za-z0-9:_-]*   *[^ ]/) {
+        slash_menu++
+        slash_run++
+        slash_after = 0
+        if (slash_run > slash_maxrun) slash_maxrun = slash_run
+      } else if (row ~ /^[ \t]*$/) {
+        slash_run = 0
+      } else if (slash_run > 0 && row ~ /^           *[^ ]/) {
+        # Wrapped description continuation of a menu entry; keep run alive.
+      } else {
+        slash_run = 0
+        if (slash_selected > 0 || slash_menu > 0) {
+          slash_after++
+          norm = row
+          gsub(/\302\240/, " ", norm)
+          if (slash_after > 4 \
+              || norm ~ /^[ \t]*❯[ \t]*$/ \
+              || norm ~ /^[ \t]*❯[ \t]+[^ \t\/]/ \
+              || row ~ /^[ \t]*(╭|╮|╰|╯|─|┃|›|⟩|→|❭)/) {
+            slash_selected = 0
+            slash_menu = 0
+            slash_maxrun = 0
+            slash_after = 0
+          }
+        }
+      }
+    }
+    END {
+      exit !((slash_selected >= 1 && slash_menu >= 1) || (slash_menu >= 3 && slash_maxrun >= 3) || slash_menu >= 4)
+    }
+  '
+}
+
 # fm_composer_blocking_dialog_noted: print the name the latest classify wrote
 # to the sink. Returns 1 when the sink is unset or empty.
 fm_composer_blocking_dialog_noted() {

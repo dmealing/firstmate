@@ -117,6 +117,16 @@ unset QUARTERDECK_SESSION QUARTERDECK_SESSION_LABEL \
   QUARTERDECK_WEB_HOST QUARTERDECK_WEB_ALLOWED_HOSTS QUARTERDECK_WEB_PROXY_BIND \
   QUARTERDECK_INBOX_HOME QUARTERDECK_INBOX_CMD
 
+# Clear inherited supervision-role and engine variables that a branch or
+# decision turn exports into child processes. Tests that exercise a specific
+# role or engine set them after sourcing this library.
+unset FM_SUPERVISION_ACTOR FM_SUPERVISION_ENGINE \
+  FM_LEASE_HOLDER_PID FM_DECISION_ROWS_FILE
+for _fm_test_sup_var in "${!FM_SUPERVISION_ENGINE_@}"; do
+  unset "$_fm_test_sup_var"
+done
+unset _fm_test_sup_var
+
 # Write the tracked default backlog configuration into a fixture home. Never copy
 # "$ROOT/.tasks.toml": an operator's primary checkout keeps a gitignored override
 # there (for example a beads backend at its live backlog), so a copy points the
@@ -762,6 +772,49 @@ SH
   done
 }
 
+# fm_fake_plan <dir> <home> puts <home> in a fake Quarterdeck Plan as "t": a deck
+# config, an empty store file, and <dir>/fakebin/work-axi. Run the script under
+# test with QUARTERDECK_HOME=<dir>/deck, WORK_DB_PATH=<dir>/work.sqlite, and that
+# fakebin first on PATH. Each import appends "start <args>" to <dir>/imports,
+# copies the home's backlog and task record names to <dir>/seen.*, waits while
+# <dir>/import-gate exists, fails when <dir>/import-fails does, and appends
+# "end". Every other call succeeds.
+fm_fake_plan() {
+  local dir=$1 home=$2 fakebin
+  fakebin=$(fm_fakebin "$dir")
+  mkdir -p "$dir/deck"
+  printf '{"fleetHomes": ["t=%s"]}\n' "$home" > "$dir/deck/config.json"
+  : > "$dir/work.sqlite"
+  : > "$dir/imports"
+  cat > "$fakebin/work-axi" <<SH
+#!/usr/bin/env bash
+[ "\$1" = import ] || exit 0
+printf 'start %s\n' "\$*" >> "$dir/imports"
+cp "$home/data/backlog.md" "$dir/seen.backlog"
+ls "$home/state" > "$dir/seen.state"
+while [ -e "$dir/import-gate" ]; do sleep 0.05; done
+[ ! -e "$dir/import-fails" ] || { echo "import exploded" >&2; echo end >> "$dir/imports"; exit 3; }
+echo end >> "$dir/imports"
+SH
+  chmod +x "$fakebin/work-axi"
+}
+
+# fm_wait_until <seconds> <command...> polls until the command succeeds.
+fm_wait_until() {
+  local tries=$(($1 * 20))
+  shift
+  while ! "$@"; do
+    tries=$((tries - 1))
+    [ "$tries" -gt 0 ] || return 1
+    sleep 0.05
+  done
+}
+
+# fm_plan_refresh_idle <state-dir>: no import is wanted or running there.
+fm_plan_refresh_idle() {
+  [ ! -e "$1/.plan-refresh.wanted" ] && [ ! -e "$1/.plan-refresh.lock" ] && [ ! -L "$1/.plan-refresh.lock" ]
+}
+
 # fm_gh_body_guard_prelude <file> writes a fake-gh prelude into <file>: the
 # shebang plus the two answers bin/fm-pr-check.sh's foreign-owner PR body guard
 # needs, so the guard stays inert in a fixture that is not testing it. The
@@ -874,6 +927,7 @@ fm_fake_blind_ancestry() {
   cat > "$fakebin/ps" <<SH
 #!/usr/bin/env bash
 case "\$*" in
+  '-ww -o ppid=FM_PPID '*) printf 'FM_PPID FM_COMM FM_ARGS\n      1 bash    bash\n' ;;
   '-o comm= -p '*) printf '%s\n' bash ;;
   '-o args= -p '*) printf '%s\n' bash ;;
   '-o ppid= -p '*) printf '%s\n' 1 ;;

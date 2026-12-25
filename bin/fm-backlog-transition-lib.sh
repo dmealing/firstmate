@@ -947,11 +947,18 @@ fm_backlog_dispatch_rollback() {
   return 0
 }
 
+# A close also hands the worker's check answers to the Plan
+# (bin/fm-plan-checks-lib.sh), which never fails the close. A caller discarding
+# the work sets FM_BACKLOG_CLOSE_DISCARDED=1, which the pending-close record keeps.
 fm_backlog_close_transition() {
   local meta=$1 marker=$2 data=$3 id=$4 state=$5
   shift 5
   [ -z "$meta" ] || fm_backlog_record_remove "$meta" "task record" "$state" || return 1
   fm_backlog_done "$data" "$id" "$@" || return 1
+  # Before the marker goes, so an interrupted hand-over is replayed with it.
+  # shellcheck source=bin/fm-plan-checks-lib.sh disable=SC1091
+  . "$(dirname "${BASH_SOURCE[0]}")/fm-plan-checks-lib.sh"
+  fm_plan_checks_finish "$data" "$state" "$id" "$@"
   fm_backlog_record_remove "$marker" "pending-close record" "$state"
 }
 
@@ -999,6 +1006,7 @@ fm_backlog_close_marker_validate() {  # <marker-path> <authorized-data-dir> <exp
   local id='' data='' marker_spawn_gen='' cleanup_incomplete=0 mode=close line raw_bytes arg_value
   local branch='' head='' reason='' copy_released=0
   local create_kind='' create_repo='' hold_until='' resume_note=''
+  local discarded=0 discarded_count=0
   local url_tail url_authority url_path url_host url_port host_rest host_label host_valid
   local percent_tail percent_valid
   local id_count=0 data_count=0 spawn_gen_count=0 cleanup_incomplete_count=0 mode_count=0
@@ -1010,6 +1018,7 @@ fm_backlog_close_marker_validate() {  # <marker-path> <authorized-data-dir> <exp
   FM_BACKLOG_CLOSE_VALIDATED_SPAWN_GEN=
   FM_BACKLOG_CLOSE_VALIDATED_CLEANUP_INCOMPLETE=0
   FM_BACKLOG_CLOSE_VALIDATED_MODE=close
+  FM_BACKLOG_CLOSE_VALIDATED_DISCARDED=0
   # shellcheck disable=SC2034 # Output globals, read by sourcing callers.
   FM_BACKLOG_CLOSE_VALIDATED_BRANCH=
   # shellcheck disable=SC2034 # Output globals, read by sourcing callers.
@@ -1043,6 +1052,7 @@ fm_backlog_close_marker_validate() {  # <marker-path> <authorized-data-dir> <exp
       spawn_gen=*) marker_spawn_gen=${line#spawn_gen=}; spawn_gen_count=$((spawn_gen_count + 1)) ;;
       cleanup_incomplete=*) cleanup_incomplete=${line#cleanup_incomplete=}; cleanup_incomplete_count=$((cleanup_incomplete_count + 1)) ;;
       mode=*) mode=${line#mode=}; mode_count=$((mode_count + 1)) ;;
+      discarded=*) discarded=${line#discarded=}; discarded_count=$((discarded_count + 1)) ;;
       branch=*) branch=${line#branch=}; branch_count=$((branch_count + 1)) ;;
       head=*) head=${line#head=}; head_count=$((head_count + 1)) ;;
       reason=*) reason=${line#reason=}; reason_count=$((reason_count + 1)) ;;
@@ -1165,6 +1175,10 @@ fm_backlog_close_marker_validate() {  # <marker-path> <authorized-data-dir> <exp
       return 1
       ;;
   esac
+  if [ "$discarded_count" -gt 1 ] || { [ "$discarded_count" -eq 1 ] && [ "$discarded" != 1 ]; }; then
+    FM_BACKLOG_TRANSITION_ERROR="invalid discard state in pending-close record $marker"
+    return 1
+  fi
   case "$data" in
     /*) ;;
     *) FM_BACKLOG_TRANSITION_ERROR="invalid data directory in pending-close record $marker"; return 1 ;;
@@ -1268,6 +1282,7 @@ fm_backlog_close_marker_validate() {  # <marker-path> <authorized-data-dir> <exp
   FM_BACKLOG_CLOSE_VALIDATED_SPAWN_GEN=$marker_spawn_gen
   FM_BACKLOG_CLOSE_VALIDATED_CLEANUP_INCOMPLETE=$cleanup_incomplete
   FM_BACKLOG_CLOSE_VALIDATED_MODE=$mode
+  FM_BACKLOG_CLOSE_VALIDATED_DISCARDED=$discarded
   # shellcheck disable=SC2034 # Output globals, read by sourcing callers.
   FM_BACKLOG_CLOSE_VALIDATED_BRANCH=$branch
   # shellcheck disable=SC2034 # Output globals, read by sourcing callers.
@@ -1353,6 +1368,7 @@ fm_backlog_close_marker_stage() {  # <temporary-path> <id> <data-dir> <spawn-gen
     printf 'spawn_gen=%s\n' "$spawn_gen"
     printf 'cleanup_incomplete=%s\n' "$cleanup_incomplete"
     [ "$mode" = close ] || printf 'mode=%s\n' "$mode"
+    [ "${FM_BACKLOG_CLOSE_DISCARDED:-0}" != 1 ] || printf 'discarded=1\n'
     if [ "$mode" = park ]; then
       printf 'branch=%s\n' "$branch"
       printf 'head=%s\n' "$head"
@@ -1436,6 +1452,7 @@ fm_backlog_close_marker_replay() {  # <state-dir> <marker-path> <authorized-data
   marker_spawn_gen=$FM_BACKLOG_CLOSE_VALIDATED_SPAWN_GEN
   cleanup_incomplete=$FM_BACKLOG_CLOSE_VALIDATED_CLEANUP_INCOMPLETE
   mode=$FM_BACKLOG_CLOSE_VALIDATED_MODE
+  local FM_BACKLOG_CLOSE_DISCARDED=$FM_BACKLOG_CLOSE_VALIDATED_DISCARDED
   branch=$FM_BACKLOG_CLOSE_VALIDATED_BRANCH
   head=$FM_BACKLOG_CLOSE_VALIDATED_HEAD
   stored_reason=$FM_BACKLOG_CLOSE_VALIDATED_REASON

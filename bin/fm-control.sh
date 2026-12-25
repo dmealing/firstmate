@@ -121,7 +121,9 @@
 #              live lanes fill it, or another spawn holds the project's
 #              admission lock, the launch is deferred, the lane stays parked
 #              with its instructions restored byte-exact, and relaunch exits
-#              75, so a retry leaves no progress note behind.
+#              75, so a retry leaves no progress note behind. A lane whose
+#              live agent this verb stopped keeps its place for a bounded time
+#              when the replacement does not launch.
 #              A secondmate relaunch holds that mate's liveness lock
 #              (bin/fm-secondmate-liveness-lib.sh) for the whole transaction,
 #              and refuses before anything is touched while a liveness episode
@@ -162,6 +164,11 @@
 #     proof `exit` describes, and refuses unless that proof settles it).
 #   - A composer that visibly holds pending text refuses before an exit command
 #     is typed, so existing text is preserved instead of being concatenated.
+#     When Claude's slash-command completion menu is open (including on a short
+#     pane where it hides the composer row), `exit` closes it with Escape (never
+#     Enter), re-reads the composer, and clears the leftover line only when its
+#     whole content is exactly the exit command this run would type; any other
+#     text stays untouched and refuses.
 #     --discard-composer is the explicit way past that refusal, for text that is
 #     not work (a session that died mid-typing, a leftover doorbell): it deletes
 #     only text the composer read proves `pending`, with the adapter's verified
@@ -229,6 +236,8 @@ DATA="${FM_DATA_OVERRIDE:-$FM_HOME/data}"
 . "$SCRIPT_DIR/fm-wake-lib.sh"
 # shellcheck source=bin/fm-project-capacity-lib.sh
 . "$SCRIPT_DIR/fm-project-capacity-lib.sh"
+# shellcheck source=bin/fm-estate-hold-lib.sh
+. "$SCRIPT_DIR/fm-estate-hold-lib.sh"
 # shellcheck source=bin/fm-worker-account-lib.sh
 . "$SCRIPT_DIR/fm-worker-account-lib.sh"
 # shellcheck source=bin/fm-omp-profile-lib.sh
@@ -861,46 +870,77 @@ clear_agy_doorbell() {
 # deliberate rather than stale, so its idle display is not re-alarmed. Only the
 # exit verb writes it; fm-spawn --relaunch drops it before any replacement starts, and
 # teardown removes it with the task's other records.
+# Under an estate stop hold (FM_CONTROL_PARK_HOLD=estate) an exit that is under
+# way but not proven is recorded too, as outcome=unconfirmed, because a repeated
+# stop then finds the agent gone and cannot tell that the hold ended it. That
+# outcome is not a proven stop, so stall recovery ignores it.
 record_control_park() {  # <outcome>
-  local park="$STATE/$ID.control-parked" tmp
+  local park="$STATE/$ID.control-parked" tmp mark=''
+  if [ "$1" = stopped ] || [ "$1" = unconfirmed ]; then
+    [ "${FM_CONTROL_PARK_HOLD:-}" != estate ] || mark=' hold=estate'
+  else
+    case " $(cat -- "$park" 2>/dev/null) " in *' hold=estate '*) mark=' hold=estate' ;; esac
+  fi
   tmp=$(mktemp "$STATE/.$ID.control-parked.XXXXXX") || return 1
-  if printf 'parked_at=%s outcome=%s\n' "$(date +%s)" "$1" > "$tmp" && mv -f "$tmp" "$park"; then
+  if printf 'parked_at=%s outcome=%s%s\n' "$(date +%s)" "$1" "$mark" > "$tmp" && mv -f "$tmp" "$park"; then
     return 0
   fi
   rm -f "$tmp"
   return 1
 }
 
-# --discard-composer: delete text the composer read proved pending, one clear
-# key per press until the composer reads empty. The text is captured and named
-# on stderr before any key is sent, so the discard is on record; text that
-# cannot be named is refused untouched. After each press the composer is
-# polled for up to SETTLE_WAIT to redraw: `empty` succeeds, `pending` earns the
-# next press once the settle runs out, and any other read refuses at once. A
-# harness or backend with no verified clear, and a composer that stays
-# non-empty, refuse with the agent left running.
-DISCARD_PRESSES=${FM_CONTROL_DISCARD_PRESSES:-20}
-discard_pending_composer() {
-  local key cap held i=0 state elapsed
-  key=$(fm_control_composer_discard_key "$HARNESS") \
-    || die "task $ID's composer holds pending text, but no composer clear is verified for $HARNESS; refusing to discard it blind. Clear it by hand, then retry '$VERB'"
-  fm_control_backend_supports_key "$BACKEND" "$key" \
-    || die "task $ID's composer holds pending text, but the $BACKEND backend cannot deliver $key to clear it; clear it by hand, then retry '$VERB'"
-  held=
-  if fm_backend_source "$BACKEND" \
-    && cap=$(fm_backend_capture "$BACKEND" "$T" "${FM_COMPOSER_CAPTURE_LINES:-20}" "$LABEL" 2>/dev/null); then
-    held=$(fm_composer_extract_selected_content styled=0 "$cap" 2>/dev/null) || held=
+record_unconfirmed_hold_exit() {
+  [ "${FM_CONTROL_PARK_HOLD:-}" = estate ] || return 0
+  record_control_park unconfirmed \
+    || echo "fm-control: warning: $ID's unconfirmed exit under the stop hold could not be recorded; its task record may be cleared after the hold ends" >&2
+}
+
+# capture_composer_content: read the selected composer's visible text for this
+# task. Herdr reads the full visible viewport with Claude's grey slash-command
+# allowance; every other backend uses the bounded plain capture shared with
+# --discard-composer.
+capture_composer_content() {
+  local cap
+  fm_backend_source "$BACKEND" || return 1
+  if [ "$BACKEND" = herdr ]; then
+    fm_backend_herdr_composer_content "$T" 2>/dev/null
+    return
   fi
-  [ -n "$held" ] \
-    || die "task $ID's composer holds pending text that could not be captured to name it; refusing to discard text off the record. Clear it by hand, then retry '$VERB'"
-  echo "fm-control: discarding $ID's pending composer text: $held" >&2
+  cap=$(fm_backend_capture "$BACKEND" "$T" "${FM_COMPOSER_CAPTURE_LINES:-20}" "$LABEL" 2>/dev/null) || return 1
+  fm_composer_extract_selected_content styled=0 "$cap" 2>/dev/null
+}
+
+exit_composer_state() {
+  local state held
+  state=$(fm_backend_composer_state "$BACKEND" "$T" "$LABEL" 2>/dev/null) || state=unknown
+  if [ "$state" = empty ] && [ "$BACKEND:$HARNESS" = herdr:claude ]; then
+    if ! held=$(capture_composer_content); then
+      state=unknown
+    elif [ -n "${held//[$' \t\r\n\v\f']/}" ]; then
+      state=pending
+    fi
+  fi
+  printf '%s' "$state"
+}
+
+# clear_pending_composer_keys <key>: press <key> up to DISCARD_PRESSES times
+# until the composer settles to `empty`. Polls for up to SETTLE_WAIT after each
+# press so a slow redraw does not spend extra presses; any non-pending,
+# non-empty verdict or blocking dialog refuses at once.
+DISCARD_PRESSES=${FM_CONTROL_DISCARD_PRESSES:-20}
+clear_pending_composer_keys() {  # <key>
+  local key=$1 i=0 state=unknown elapsed
   while [ "$i" -lt "$DISCARD_PRESSES" ]; do
     fm_backend_send_key "$BACKEND" "$T" "$key" "$LABEL" \
       || die "the composer clear key could not be sent to task $ID on $BACKEND"
     i=$((i + 1))
     elapsed=0
     while :; do
-      state=$(fm_backend_composer_state "$BACKEND" "$T" "$LABEL" 2>/dev/null) || state=unknown
+      : > "$FM_COMPOSER_DIALOG_SINK" || true
+      state=$(exit_composer_state)
+      if [ -s "${FM_COMPOSER_DIALOG_SINK:-}" ]; then
+        refuse_blocking_prompt "$(cat "$FM_COMPOSER_DIALOG_SINK")"
+      fi
       case "$state" in
         empty) return 0 ;;
         pending) ;;
@@ -912,6 +952,85 @@ discard_pending_composer() {
     done
   done
   die "task $ID's composer still reads '$state' after $i presses of $key; refusing to type the exit command onto what remains"
+}
+
+# --discard-composer: delete text the composer read proved pending, one clear
+# key per press until the composer reads empty. The text is captured and named
+# on stderr before any key is sent, so the discard is on record; text that
+# cannot be named is refused untouched. A harness or backend with no verified
+# clear, and a composer that stays non-empty, refuse with the agent left running.
+discard_pending_composer() {
+  local key held
+  key=$(fm_control_composer_discard_key "$HARNESS") \
+    || die "task $ID's composer holds pending text, but no composer clear is verified for $HARNESS; refusing to discard it blind. Clear it by hand, then retry '$VERB'"
+  fm_control_backend_supports_key "$BACKEND" "$key" \
+    || die "task $ID's composer holds pending text, but the $BACKEND backend cannot deliver $key to clear it; clear it by hand, then retry '$VERB'"
+  held=$(capture_composer_content) || held=
+  [ -n "$held" ] \
+    || die "task $ID's composer holds pending text that could not be captured to name it; refusing to discard text off the record. Clear it by hand, then retry '$VERB'"
+  echo "fm-control: discarding $ID's pending composer text: $held" >&2
+  clear_pending_composer_keys "$key"
+}
+
+# claude_slash_menu_open: 0 when this Claude pane's visible viewport shows
+# Claude's slash-command completion menu. Reads the visible viewport directly
+# instead of fm_backend_composer_state's dialog sink, so a fresh Herdr Claude
+# state-mod report (which skips screen classification) still detects an open
+# menu while ordinary send/submit paths keep their Enter retry behaviour.
+claude_slash_menu_open() {
+  local screen
+  [ "$HARNESS" = claude ] || return 1
+  if ! declare -F fm_composer_claude_slash_menu >/dev/null 2>&1; then
+    # shellcheck source=bin/fm-composer-lib.sh
+    . "$SCRIPT_DIR/fm-composer-lib.sh"
+  fi
+  screen=$(fm_backend_visible_capture "$BACKEND" "$T" "$LABEL" 2>/dev/null) || return 1
+  fm_composer_claude_slash_menu "$screen"
+}
+
+# dismiss_slash_completion_menu <exit-cmd>: close an open Claude slash-command
+# completion menu with one Escape (never Enter, which confirms the highlighted
+# row), wait for it to close, and re-read the composer. On a short pane the menu
+# can hide the composer row entirely until Escape dismisses it. If the composer
+# still reads pending afterwards, clear it ONLY when its whole content is
+# exactly <exit-cmd>; any other text stays untouched so the caller's normal
+# pending gate refuses (or --discard-composer handles it once without re-closing
+# the menu or clearing twice). Updates the caller's `composer_state`.
+dismiss_slash_completion_menu() {  # <exit-cmd>
+  local exit_cmd=$1 gap elapsed=0 open=1 held='' clear_key
+  fm_control_backend_supports_key "$BACKEND" Escape \
+    || die "task $ID shows the Claude slash-command completion menu, and the $BACKEND backend cannot deliver Escape to close it; nothing else was typed. Close it with Escape, never Enter, then retry '$VERB'"
+  gap=$(fm_control_interrupt_press_gap "$HARNESS")
+  fm_backend_send_key "$BACKEND" "$T" Escape "$LABEL" \
+    || die "task $ID shows the Claude slash-command completion menu, and Escape did not reach it; nothing else was typed. Close it with Escape, never Enter, then retry '$VERB'"
+  sleep "$gap"
+  while :; do
+    if ! claude_slash_menu_open; then
+      open=0
+      break
+    fi
+    awk -v e="$elapsed" -v t="$SETTLE_WAIT" 'BEGIN{exit !(e < t)}' || break
+    sleep "$POLL"
+    elapsed=$(awk -v e="$elapsed" -v p="$POLL" 'BEGIN{printf "%.3f", e + p}')
+  done
+  if [ "$open" = 1 ]; then
+    die "task $ID still shows the Claude slash-command completion menu after one Escape; nothing else was typed. Close it with Escape, never Enter, then retry '$VERB'"
+  fi
+  : > "$FM_COMPOSER_DIALOG_SINK" \
+    || die "task $ID's dialog check could not be recorded"
+  composer_state=$(exit_composer_state)
+  if [ -s "${FM_COMPOSER_DIALOG_SINK:-}" ]; then
+    refuse_blocking_prompt "$(cat "$FM_COMPOSER_DIALOG_SINK")"
+  fi
+  [ "$composer_state" = pending ] || return 0
+  held=$(capture_composer_content) || held=
+  [ "$held" = "$exit_cmd" ] || return 0
+  clear_key=$(fm_control_composer_discard_key "$HARNESS") \
+    || die "task $ID's composer holds leftover '$exit_cmd' after its slash-command completion menu was closed, but no composer clear is verified for $HARNESS; clear it by hand, then retry '$VERB'"
+  fm_control_backend_supports_key "$BACKEND" "$clear_key" \
+    || die "task $ID's composer holds leftover '$exit_cmd' after its slash-command completion menu was closed, but the $BACKEND backend cannot deliver $clear_key; clear it by hand, then retry '$VERB'"
+  clear_pending_composer_keys "$clear_key"
+  composer_state=empty
 }
 
 # do_exit: stop the running agent, preserving endpoint and worktree. Prints
@@ -977,8 +1096,14 @@ do_exit() {
           return 0
           ;;
         alive) interrupt_result="delivered verified=agent-alive cancel=$cancel" ;;
-        missing) die "task $ID's recorded endpoint disappeared after interrupt delivery, so exit cannot prove whether the agent stopped" ;;
-        *) die "task $ID's endpoint reads '$state' after interrupt delivery rather than a positively classified state; exit cannot prove whether the agent stopped" ;;
+        missing)
+          record_unconfirmed_hold_exit
+          die "task $ID's recorded endpoint disappeared after interrupt delivery, so exit cannot prove whether the agent stopped"
+          ;;
+        *)
+          record_unconfirmed_hold_exit
+          die "task $ID's endpoint reads '$state' after interrupt delivery rather than a positively classified state; exit cannot prove whether the agent stopped"
+          ;;
       esac
       ;;
   esac
@@ -990,13 +1115,15 @@ do_exit() {
   [ "$HARNESS" != agy ] || clear_agy_doorbell
   : > "$FM_COMPOSER_DIALOG_SINK" \
     || die "task $ID's dialog check could not be recorded"
-  composer_state=$(fm_backend_composer_state "$BACKEND" "$T" "$LABEL" 2>/dev/null) \
-    || composer_state=unknown
+  composer_state=$(exit_composer_state)
   # The classify that filled the sink ran in a subshell, so read the file
   # rather than a function that subshell sourced.
   if [ -s "${FM_COMPOSER_DIALOG_SINK:-}" ]; then
     dialog=$(cat "$FM_COMPOSER_DIALOG_SINK")
     refuse_blocking_prompt "$dialog"
+  fi
+  if claude_slash_menu_open; then
+    dismiss_slash_completion_menu "$cmd"
   fi
   case "$composer_state" in
     empty) ;;
@@ -1020,6 +1147,7 @@ do_exit() {
   # interacting with the typed submit verification. A Ctrl-C over leftover
   # composer text only clears it, so Ctrl-U clears the composer first and one
   # more Ctrl-C follows if the agent is still alive.
+  record_unconfirmed_hold_exit
   case "$cmd" in
     C-c)
       fm_backend_send_key "$BACKEND" "$T" C-u "$LABEL" \
@@ -1144,6 +1272,7 @@ relaunch_rollback() {
           if [ -n "$RELAUNCH_BRIEF" ] && [ -f "$BRIEF_PRIOR" ]; then
             cp -p "$BRIEF_PRIOR" "$RELAUNCH_BRIEF" 2>/dev/null || true
           fi
+          fm_relaunch_place_clear "$STATE" "$ID"
           journal_write "failed:$RELAUNCH_PHASE" "rollback=instructions-restored-agent-alive" || true
           echo "error: relaunch of $ID failed while stopping the old agent, which is still running; its original instructions were restored" >&2
           ;;
@@ -1458,8 +1587,23 @@ ask_harness_limit() {
 }
 
 do_relaunch() {
-  local exit_result state note_line spawn_status relaunch_place_held
+  local exit_result state note_line spawn_status relaunch_place_held estate_hold_rc=0
   local -a spawn_args
+
+  if [ "$KIND" != secondmate ]; then
+    fm_estate_hold_read "$STATE" || estate_hold_rc=$?
+    case "$estate_hold_rc" in
+      0)
+        if [ "$FM_ESTATE_HOLD_MODE" = stop ]; then
+          defer_start "$(fm_estate_hold_defer_reason)"
+        fi
+        ;;
+      1) ;;
+      *)
+        die "this home's estate hold record is unreadable or malformed ($FM_ESTATE_HOLD_ERROR); nothing was changed"
+        ;;
+    esac
+  fi
 
   require_state_verified_backend relaunch
   fm_control_backend_relaunch_supported "$BACKEND" \
@@ -1520,7 +1664,15 @@ do_relaunch() {
   journal_write noted "${CHECKPOINT_LINES[@]}" "$note_line"
 
   journal_write stopping "${CHECKPOINT_LINES[@]}" "$note_line"
+  # Written before the stop, so a relaunch killed after it still keeps the place.
+  if [ "$KIND" != secondmate ] && [ "$(agent_state)" = alive ]; then
+    fm_relaunch_place_write "$STATE" "$ID" "$PRIOR_RECORDED_HARNESS" \
+      || die "could not record the place $ID keeps while it is relaunched"
+  fi
   exit_result=$(do_exit)
+  if [ "$KIND" != secondmate ] && [ "$exit_result" = stopped ]; then
+    fm_relaunch_place_write "$STATE" "$ID" "$PRIOR_RECORDED_HARNESS" || true
+  fi
   journal_write exited "${CHECKPOINT_LINES[@]}" "$note_line" "exit_result=$exit_result"
 
   # The launch owner (fm-spawn --relaunch) clears the previous incarnation's
@@ -1574,9 +1726,9 @@ do_relaunch() {
       if [ -n "$RELAUNCH_BRIEF" ] && [ -f "$BRIEF_PRIOR" ]; then
         cp -p "$BRIEF_PRIOR" "$RELAUNCH_BRIEF" 2>/dev/null || true
       fi
-      journal_write "failed:$RELAUNCH_PHASE" "${CHECKPOINT_LINES[@]}" "$note_line" "rollback=deferred-at-capacity" || true
+      journal_write "failed:$RELAUNCH_PHASE" "${CHECKPOINT_LINES[@]}" "$note_line" "rollback=deferred" || true
       RELAUNCH_ACTIVE=0
-      echo "deferred: relaunch of $ID waits for its project's capacity admission; no agent is running, its work is preserved at $WT, and its instructions were restored unchanged" >&2
+      echo "deferred: relaunch of $ID was deferred, for the reason in the deferred: line above; no agent is running, its work is preserved at $WT, and its instructions were restored unchanged" >&2
       exit "$FM_PROJECT_CAPACITY_DEFER_EXIT"
     fi
     die "the replacement agent for $ID could not be launched on $TARGET_HARNESS"
@@ -1586,6 +1738,7 @@ do_relaunch() {
     die "the replacement agent for $ID did not come up within ${LAUNCH_WAIT}s (endpoint reads '$state')"
   }
   RELAUNCH_AGENT_CONFIRMED=1
+  fm_relaunch_place_clear "$STATE" "$ID"
 
   journal_write complete "${CHECKPOINT_LINES[@]}" "$note_line" "exit_result=$exit_result"
   RELAUNCH_ACTIVE=0
@@ -1613,6 +1766,7 @@ case "$VERB" in
     ;;
   exit)
     result=$(do_exit)
+    fm_relaunch_place_clear "$STATE" "$ID"
     record_control_park "$result" \
       || echo "fm-control: warning: $ID stopped, but its park record could not be written; the watcher may still alarm on its idle endpoint" >&2
     echo "$result $ID harness=$HARNESS backend=$BACKEND endpoint=$T worktree=$WT"

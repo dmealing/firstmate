@@ -20,6 +20,7 @@ For a Lavish board-backed handoff, pass the reply through `bin/fm-procevent-lavi
 Prefer holding the work item the question gates over minting a new row; create a new task only when no work item exists to hold.
 The originating investigation or review is never its own inventory entry, so hold a separate task for the call and pass `--origin <origin-id>` so `complete` can check it.
 A second open call from one origin is refused: add to the call it names, or pass `--separate-question` when the question is genuinely different.
+Questions from one origin show as one card; pass `--unrelated` for one that has nothing to do with the others.
 Put the question itself in `--reason`, with one held task per question so every card carries its own question, options, and recommendation; never bundle several questions into one hold that only points at a report file.
 For a question over about 300 characters, write the question on the first line, a blank line, then two to four short points (`hold` refuses a question over 300 characters with no line break).
 When a review or task has several questions, run `hold` once per question with its own task id, at least two `--option` values, and `--recommend`, passing `--separate-question` when they share an origin.

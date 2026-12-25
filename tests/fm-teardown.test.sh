@@ -1602,6 +1602,80 @@ test_secondmate_home_teardown_delivers_final_line_or_refuses() {
   pass "a secondmate home's teardown delivers the child's final line or refuses until it can"
 }
 
+test_teardown_fleet_sync_runs_guard_without_test_seam_skip() {
+  local case_dir rc
+  # Case 1: with FM_TEST_SEAM=1 and FM_GUARD_DONE=0, teardown must not prefix
+  # FM_GUARD_DONE=1 onto fm-fleet-sync.sh, so fleet-sync runs fm-guard.sh.
+  case_dir=$(make_case guard-no-prefix)
+  write_meta "$case_dir" no-mistakes ship
+  land_shippable_commit "$case_dir"
+  prepare_teardown_source_copy "$case_dir"
+  rm -f "$case_dir/test-root/bin/fm-guard.sh"
+  cat > "$case_dir/test-root/bin/fm-guard.sh" <<SH
+#!/usr/bin/env bash
+printf 'FM_GUARD_DONE=%s\n' "\${FM_GUARD_DONE:-unset}" >> "$case_dir/guard.log"
+SH
+  chmod +x "$case_dir/test-root/bin/fm-guard.sh"
+  : > "$case_dir/guard.log"
+
+  set +e
+  FM_HOME="$case_dir/home" \
+  FM_ROOT_OVERRIDE="$case_dir/test-root" \
+  FM_STATE_OVERRIDE="$case_dir/state" \
+  FM_DATA_OVERRIDE="$case_dir/data" \
+  FM_CONFIG_OVERRIDE="$case_dir/config" \
+  FM_TEST_HARNESS=unknown \
+  FM_SUPERVISION_MODEL=persistent \
+  FM_TEARDOWN_GUARD_DONE=1 \
+  FM_TEST_SEAM=1 \
+  FM_GUARD_DONE=0 \
+  FM_TEST_SKIP_HOME_SUMMARY=1 \
+  PATH="$case_dir/fakebin:$PATH" \
+    "$case_dir/test-root/bin/fm-teardown.sh" task-x1 > "$case_dir/stdout" 2> "$case_dir/stderr"
+  rc=$?
+  set -e
+
+  expect_code 0 "$rc" "guard-no-prefix: teardown should succeed: $(cat "$case_dir/stderr")"
+  grep -qx 'FM_GUARD_DONE=0' "$case_dir/guard.log" \
+    || fail "guard-no-prefix: teardown suppressed fleet-sync's fm-guard run ($(cat "$case_dir/guard.log"))"
+
+  # Case 2: outside FM_TEST_SEAM, even an inherited FM_GUARD_DONE=1 must not
+  # stop teardown's fleet-sync from running fm-guard.sh.
+  case_dir=$(make_case guard-prod)
+  write_meta "$case_dir" no-mistakes ship
+  land_shippable_commit "$case_dir"
+  prepare_teardown_source_copy "$case_dir"
+  rm -f "$case_dir/test-root/bin/fm-guard.sh"
+  cat > "$case_dir/test-root/bin/fm-guard.sh" <<SH
+#!/usr/bin/env bash
+printf 'FM_GUARD_DONE=%s\n' "\${FM_GUARD_DONE:-unset}" >> "$case_dir/guard.log"
+SH
+  chmod +x "$case_dir/test-root/bin/fm-guard.sh"
+  : > "$case_dir/guard.log"
+
+  set +e
+  env -u FM_TEST_SEAM \
+    FM_HOME="$case_dir/home" \
+    FM_ROOT_OVERRIDE="$case_dir/test-root" \
+    FM_STATE_OVERRIDE="$case_dir/state" \
+    FM_DATA_OVERRIDE="$case_dir/data" \
+    FM_CONFIG_OVERRIDE="$case_dir/config" \
+    FM_SUPERVISION_MODEL=persistent \
+    FM_TEARDOWN_GUARD_DONE=1 \
+    FM_GUARD_DONE=1 \
+    FM_TEST_SKIP_HOME_SUMMARY=1 \
+    PATH="$case_dir/fakebin:$PATH" \
+    "$case_dir/test-root/bin/fm-teardown.sh" task-x1 > "$case_dir/stdout" 2> "$case_dir/stderr"
+  rc=$?
+  set -e
+
+  expect_code 0 "$rc" "guard-prod: teardown should succeed: $(cat "$case_dir/stderr")"
+  grep -qx 'FM_GUARD_DONE=1' "$case_dir/guard.log" \
+    || fail "guard-prod: inherited FM_GUARD_DONE=1 without FM_TEST_SEAM suppressed fleet-sync's fm-guard ($(cat "$case_dir/guard.log"))"
+
+  pass "teardown's fleet-sync runs fm-guard without FM_TEST_SEAM=1 + FM_GUARD_DONE=1"
+}
+
 test_hidden_untracked_work_refuses_before_return
 test_content_fallback_git_capability_boundary
 test_local_only_fork_remote_allows
@@ -1653,3 +1727,4 @@ test_untracked_only_refusal_diagnostic
 test_tracked_edit_refusal_diagnostic
 test_mixed_refusal_diagnostic
 test_scout_nested_clone_returns_with_no_untracked_entries
+test_teardown_fleet_sync_runs_guard_without_test_seam_skip

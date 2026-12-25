@@ -326,7 +326,8 @@ fm_win_command() {  # <winpid>
 # environment signal tells the two apart there.
 FM_WIN_HARNESS_PID_VARS=(CLAUDE_PID)
 
-# Print this session's harness as one tagged Windows pid, or return 1.
+# Fill the ancestry walk globals with this session's harness as one tagged
+# Windows pid, or return 1.
 #
 # The published pid is a claim, not evidence, so it is never trusted on its own:
 # it is confirmed against the Windows process table, and accepted only when that
@@ -346,7 +347,10 @@ fm_win_harness_ancestry_pids() {
     fi
     comm=$(fm_win_command "$winpid") || continue
     fm_harness_process_matches "$comm" "$comm" || continue
-    printf '%s%s\n' "$FM_WIN_PID_PREFIX" "$winpid"
+    _FM_ANCESTRY_PIDS="${FM_WIN_PID_PREFIX}${winpid}"
+    if [ "$FM_HARNESS_IS_CLAUDE" -eq 1 ]; then
+      _FM_ANCESTRY_CLAUDE_PIDS=$_FM_ANCESTRY_PIDS
+    fi
     return 0
   done
   return 1
@@ -535,12 +539,140 @@ fm_proc_info() {  # <pid>
   return 0
 }
 
+_FM_PS_UNAME=
+_FM_PS_COMM_HDR=FM_COMM
+
+# Initialize the ps comm header width once per process without side effects on
+# source. Linux kernel comm is capped at 15 bytes and procps misaligns very
+# wide custom comm headers, so the short header uses procps's default 15-char
+# width. Darwin's ps reports full argv[0] for comm and caps non-last comm to 16
+# bytes unless its custom header is wider, so pad to PATH_MAX (1024).
+_fm_ps_init() {
+  [ -n "$_FM_PS_UNAME" ] && return 0
+  _FM_PS_UNAME=$(uname -s 2>/dev/null || printf unknown)
+  if [ "$_FM_PS_UNAME" = Darwin ]; then
+    local pad='________________________________________________________________'
+    pad="$pad$pad$pad$pad"
+    pad="$pad$pad$pad$pad"
+    _FM_PS_COMM_HDR="FM_COMM${pad:7}"
+  fi
+}
+
+_fm_str_is_ascii() {  # <string>
+  local LC_ALL=C
+  case "$1" in
+    *[![:print:]]*) return 1 ;;
+  esac
+  return 0
+}
+
+# Parse the two-line output of:
+#   ps -ww -o ppid=FM_PPID -o comm=<hdr> -o args=FM_ARGS -p <pid>
+# using the header column offsets so spaces inside comm and args survive
+# intact on both Linux and macOS. Returns 1 when output does not match that
+# exact aligned shape (for example a single-column test stub or multi-column
+# non-ASCII glyphs in comm), letting the caller fall back to single-field reads.
+_fm_proc_info_parse_combined() {  # <pid> <out> <comm_hdr>
+  local pid=$1 out=$2 comm_hdr=$3 hdr row prefix c_pos a_pos c_len ppid comm args
+  case $out in
+    *$'\n'*)
+      hdr=${out%%$'\n'*}
+      row=${out#*$'\n'}
+      ;;
+    *) return 1 ;;
+  esac
+  case $row in
+    *$'\n'*) return 1 ;;
+  esac
+  case $hdr in
+    *FM_PPID*" $comm_hdr"*" FM_ARGS") ;;
+    *) return 1 ;;
+  esac
+  prefix=${hdr%%"$comm_hdr"*}
+  c_pos=${#prefix}
+  prefix=${hdr%%FM_ARGS*}
+  a_pos=${#prefix}
+  c_len=$((a_pos - c_pos - 1))
+  [ "$c_pos" -ge 1 ] && [ "$c_len" -ge 1 ] || return 1
+  [ "${#row}" -ge "$c_pos" ] && [ "${row:c_pos-1:1}" = ' ' ] || return 1
+  if [ "${#row}" -ge "$a_pos" ] && [ "${row:a_pos-1:1}" != ' ' ]; then
+    return 1
+  fi
+  ppid=${row:0:c_pos}
+  ppid=${ppid//[[:space:]]/}
+  case "$ppid" in ''|*[!0-9]*) return 1 ;; esac
+  comm=${row:c_pos:c_len}
+  # Non-ASCII characters in comm can occupy != 1 display column in UTF-8 locales,
+  # shifting args relative to bash character offsets; fall back safely there.
+  _fm_str_is_ascii "$comm" || return 1
+  while [ "${comm%                                                                }" != "$comm" ]; do
+    comm=${comm%                                                                }
+  done
+  while [ "${comm%                }" != "$comm" ]; do
+    comm=${comm%                }
+  done
+  while [ "${comm%    }" != "$comm" ]; do
+    comm=${comm%    }
+  done
+  while [ "${comm% }" != "$comm" ]; do
+    comm=${comm% }
+  done
+  args=${row:a_pos}
+  # On Darwin, if comm filled the entire padded column, argv[0] may exceed
+  # PATH_MAX (1024) and have been truncated; re-read comm as the last column.
+  if [ "${#comm_hdr}" -ge 64 ] && [ "${#comm}" -ge "$c_len" ]; then
+    comm=$(ps -ww -o comm= -p "$pid" 2>/dev/null) || return 1
+  fi
+  FM_PROC_PPID=$ppid FM_PROC_COMM=$comm FM_PROC_ARGS=$args
+  return 0
+}
+
+_fm_proc_info_fields_legacy() {  # <pid>
+  local pid=$1 comm args ppid
+  # ps ran and named nothing. That is a real answer about a real
+  # process - a live process whose comm was emptied is still a live
+  # process - so it must NOT read as "the pid is gone". The callers
+  # below each need this distinction: the ancestry walk stops either
+  # way, but fm_session_lock_inspect separates "gone" (stale) from
+  # "present but not classifiable" (unknown), and collapsing the two
+  # here would report a live, unreadable pid as reclaimable and let a
+  # fresh process take over a lock whose owner is still running.
+  #
+  # The empty comm is still reported, not invented: FM_PROC_COMM stays
+  # empty and the matcher below rejects it, exactly as it rejects a
+  # comm it does not recognise.
+  comm=$(ps -o comm= -p "$pid" 2>/dev/null) || return 1
+  args=$(ps -o args= -p "$pid" 2>/dev/null) || return 1
+  # The ppid is a walk input, not an identity field. The identity the
+  # matcher reads is comm and args, and both of those are fail-closed
+  # above; a ppid that cannot be read only ends the ancestry walk one
+  # hop early, which is the conservative direction - the walk finds no
+  # harness and the session refuses the lock rather than taking one it
+  # cannot prove.
+  #
+  # The base read the ppid the same tolerant way, and the repository's
+  # grok and kimi harness suites pin that: their stubbed ps answers
+  # comm= and args= and refuses every other question, so a ppid read
+  # that failed had to leave the identity intact.
+  ppid=$(ps -o ppid= -p "$pid" 2>/dev/null | tr -d ' ')
+  case "$ppid" in ''|*[!0-9]*) ppid='' ;; esac
+  FM_PROC_COMM=$comm FM_PROC_ARGS=$args FM_PROC_PPID=$ppid
+  return 0
+}
+
 _fm_proc_info_fields() {  # <pid>
   local pid=$1 rc=0 out comm args ppid
   FM_PROC_COMM='' FM_PROC_ARGS='' FM_PROC_PPID=''
-  out=$(ps -o comm= -p "$pid" 2>/dev/null) || rc=$?
+  _fm_ps_init
+  out=$(ps -ww -o ppid=FM_PPID -o "comm=$_FM_PS_COMM_HDR" -o args=FM_ARGS -p "$pid" 2>/dev/null) || rc=$?
   case $rc in
-    0) ;;
+    0)
+      if _fm_proc_info_parse_combined "$pid" "$out" "$_FM_PS_COMM_HDR"; then
+        return 0
+      fi
+      _fm_proc_info_fields_legacy "$pid"
+      return $?
+      ;;
     1)
       # Linux/macOS: ps ran and named nothing. Cygwin-family: ps refused
       # -o, so use its fixed-column readers only on that platform route.
@@ -613,35 +745,6 @@ _fm_proc_info_fields() {  # <pid>
       return 1
       ;;
   esac
-  # ps ran and named nothing. That is a real answer about a real
-  # process - a live process whose comm was emptied is still a live
-  # process - so it must NOT read as "the pid is gone". The callers
-  # below each need this distinction: the ancestry walk stops either
-  # way, but fm_session_lock_inspect separates "gone" (stale) from
-  # "present but not classifiable" (unknown), and collapsing the two
-  # here would report a live, unreadable pid as reclaimable and let a
-  # fresh process take over a lock whose owner is still running.
-  #
-  # The empty comm is still reported, not invented: FM_PROC_COMM stays
-  # empty and the matcher below rejects it, exactly as it rejects a
-  # comm it does not recognise.
-  comm=$out
-  args=$(ps -o args= -p "$pid" 2>/dev/null) || return 1
-  # The ppid is a walk input, not an identity field. The identity the
-  # matcher reads is comm and args, and both of those are fail-closed
-  # above; a ppid that cannot be read only ends the ancestry walk one
-  # hop early, which is the conservative direction - the walk finds no
-  # harness and the session refuses the lock rather than taking one it
-  # cannot prove.
-  #
-  # The base read the ppid the same tolerant way, and the repository's
-  # grok and kimi harness suites pin that: their stubbed ps answers
-  # comm= and args= and refuses every other question, so a ppid read
-  # that failed had to leave the identity intact.
-  ppid=$(ps -o ppid= -p "$pid" 2>/dev/null | tr -d ' ')
-  case "$ppid" in ''|*[!0-9]*) ppid='' ;; esac
-  FM_PROC_COMM=$comm FM_PROC_ARGS=$args FM_PROC_PPID=$ppid
-  return 0
 }
 
 # Print the pid a session whose innermost harness match is <pid> anchors on.
@@ -663,8 +766,12 @@ fm_agy_sandbox_session_pid() {  # <pid>
   printf '%s\n' "$pid"
 }
 
-# Walk the current process ancestry (up to 16 hops) and print this session's
-# contiguous verified-harness ancestry, innermost pid first.
+# Walk the current process ancestry (up to 16 hops) into _FM_ANCESTRY_PIDS
+# (this session's contiguous verified-harness ancestry, innermost pid first) and
+# _FM_ANCESTRY_CLAUDE_PIDS (only those matched with FM_HARNESS_IS_CLAUDE=1).
+# Sets _FM_ANCESTRY_WALKED=1 on success. Never caches across calls: callers
+# that reuse a walk must pass its captured values explicitly and only where no
+# wait or lock acquisition occurred since the walk.
 #
 # The walk climbs freely until the first harness match, because the caller is
 # normally an ordinary shell several levels below its session. After that first
@@ -681,8 +788,14 @@ fm_agy_sandbox_session_pid() {  # <pid>
 # claude), with no non-harness process between them. Which pid in that run is the
 # session cannot be read off the ancestry at all, so the whole contiguous run is
 # reported and the callers below decide what they need from it.
-fm_harness_ancestry_pids() {
-  local pid=$$ extending=0 printed=0
+_FM_ANCESTRY_PIDS=
+_FM_ANCESTRY_CLAUDE_PIDS=
+_FM_ANCESTRY_WALKED=0
+_fm_harness_ancestry_walk() {
+  local pid=$$ extending=0 printed=0 nl=$'\n' anchor
+  _FM_ANCESTRY_PIDS=
+  _FM_ANCESTRY_CLAUDE_PIDS=
+  _FM_ANCESTRY_WALKED=0
   for _ in 1 2 3 4 5 6 7 8 9 10 11 12 13 14 15 16; do
     fm_proc_info "$pid" || break
     # An omp daemon worker ends the walk with no verdict: everything above it
@@ -691,11 +804,25 @@ fm_harness_ancestry_pids() {
     fm_omp_daemon_worker "$FM_PROC_ARGS" && break
     if fm_harness_process_matches "$FM_PROC_COMM" "$FM_PROC_ARGS" "$FM_PROC_ARGV0"; then
       if [ "$FM_HARNESS_IS_CLAUDE" -ne 1 ]; then
-        fm_agy_sandbox_session_pid "$pid"
+        anchor=$(fm_agy_sandbox_session_pid "$pid")
+        if [ -n "$_FM_ANCESTRY_PIDS" ]; then
+          _FM_ANCESTRY_PIDS="${_FM_ANCESTRY_PIDS}${nl}${anchor}"
+        else
+          _FM_ANCESTRY_PIDS=$anchor
+        fi
         printed=1
         break
       fi
-      printf '%s\n' "$pid"
+      if [ -n "$_FM_ANCESTRY_PIDS" ]; then
+        _FM_ANCESTRY_PIDS="${_FM_ANCESTRY_PIDS}${nl}${pid}"
+      else
+        _FM_ANCESTRY_PIDS=$pid
+      fi
+      if [ -n "$_FM_ANCESTRY_CLAUDE_PIDS" ]; then
+        _FM_ANCESTRY_CLAUDE_PIDS="${_FM_ANCESTRY_CLAUDE_PIDS}${nl}${pid}"
+      else
+        _FM_ANCESTRY_CLAUDE_PIDS=$pid
+      fi
       printed=1
       extending=1
     elif [ "$extending" -eq 1 ]; then
@@ -715,9 +842,16 @@ fm_harness_ancestry_pids() {
   # walk finds nothing, which on Cygwin is what the severed parent link
   # guarantees it will do.
   if [ "$printed" -eq 0 ] && fm_win_boundary_applies; then
-    fm_win_harness_ancestry_pids && return 0
+    fm_win_harness_ancestry_pids && printed=1
   fi
-  [ "$printed" -eq 1 ]
+  [ "$printed" -eq 1 ] || return 1
+  _FM_ANCESTRY_WALKED=1
+  return 0
+}
+
+fm_harness_ancestry_pids() {
+  _fm_harness_ancestry_walk || return 1
+  printf '%s\n' "$_FM_ANCESTRY_PIDS"
 }
 
 # True when this process's ancestry reaches an omp daemon worker before any
@@ -943,37 +1077,26 @@ fm_session_lock_pid_blocks_reclaim() {
 # non-goal. Two genuinely different live sessions sharing one id is not a
 # supported state (Claude refuses to resume a running session under its id).
 
-# Print the Claude session id this process may own with, or return 1. $1 is the
-# ancestry list an earlier walk already produced, so a caller that walked once
-# need not walk again.
-fm_session_lock_trusted_session_id() {  # [<ancestry-pids>]
-  local id=${CLAUDE_CODE_SESSION_ID:-} claude_pid=${CLAUDE_PID:-} pids=${1:-} pid
+# Print the trusted Claude session id from a walk's already-verified Claude pid
+# list ($1), avoiding a second fm_proc_info on CLAUDE_PID inside the same walk.
+_fm_session_lock_trusted_session_id_from_walk() {  # <claude-pids>
+  local id=${CLAUDE_CODE_SESSION_ID:-} claude_pid=${CLAUDE_PID:-} claude_pids=$1
   [ -n "$id" ] || return 1
   case "$id" in *$'\n'*|*$'\r'*) return 1 ;; esac
   case "$claude_pid" in ''|*[!0-9]*) return 1 ;; esac
-  if [ -z "$pids" ]; then
-    pids=$(fm_harness_ancestry_pids) || return 1
-  fi
-  while IFS= read -r pid; do
-    # On Windows the ancestry is the tagged pid the bridge already confirmed
-    # from CLAUDE_PID and this same id, so it is matched in that form.
-    case "$pid" in
-      "$claude_pid")
-        fm_proc_info "$pid" || return 1
-        fm_harness_process_matches "$FM_PROC_COMM" "$FM_PROC_ARGS" "$FM_PROC_ARGV0" || return 1
-        ;;
-      "$FM_WIN_PID_PREFIX$claude_pid")
-        fm_harness_pid_alive "$pid" || return 1
-        ;;
-      *) continue ;;
-    esac
-    [ "$FM_HARNESS_IS_CLAUDE" -eq 1 ] || return 1
+  [ -n "$claude_pids" ] || return 1
+  if fm_harness_pid_listed "$claude_pid" "$claude_pids" \
+    || fm_harness_pid_listed "$FM_WIN_PID_PREFIX$claude_pid" "$claude_pids"; then
     printf '%s\n' "$id"
     return 0
-  done <<EOF
-$pids
-EOF
+  fi
   return 1
+}
+
+# Print the Claude session id this process may own with, or return 1.
+fm_session_lock_trusted_session_id() {
+  _fm_harness_ancestry_walk || return 1
+  _fm_session_lock_trusted_session_id_from_walk "$_FM_ANCESTRY_CLAUDE_PIDS"
 }
 
 # Print the session id recorded beside the lock in state dir $1, or return 1.
@@ -989,14 +1112,29 @@ fm_session_lock_recorded_session_id() {  # <state>
   printf '%s\n' "$recorded"
 }
 
+_fm_session_lock_same_session_from_walk() {  # <state> <claude-pids>
+  local state=$1 claude_pids=$2 trusted recorded
+  trusted=$(_fm_session_lock_trusted_session_id_from_walk "$claude_pids") || return 1
+  recorded=$(fm_session_lock_recorded_session_id "$state") || return 1
+  [ "$recorded" = "$trusted" ]
+}
+
 # True when the lock in state dir $1 was recorded by this same Claude session:
 # the trusted id equals the id recorded beside the lock. No trusted id, no
 # sidecar, or a different recorded id is false.
-fm_session_lock_same_session() {  # <state> [<ancestry-pids>]
-  local state=$1 trusted recorded
-  trusted=$(fm_session_lock_trusted_session_id "${2:-}") || return 1
-  recorded=$(fm_session_lock_recorded_session_id "$state") || return 1
-  [ "$recorded" = "$trusted" ]
+fm_session_lock_same_session() {  # <state>
+  _fm_harness_ancestry_walk || return 1
+  _fm_session_lock_same_session_from_walk "$1" "$_FM_ANCESTRY_CLAUDE_PIDS"
+}
+
+_fm_session_lock_anchor_from_walk() {  # <ancestry-pids> <claude-pids>
+  local pids=$1 claude_pids=$2
+  if _fm_session_lock_trusted_session_id_from_walk "$claude_pids" >/dev/null \
+    && fm_harness_pid_listed "$CLAUDE_PID" "$pids"; then
+    printf '%s\n' "$CLAUDE_PID"
+    return 0
+  fi
+  _fm_harness_outermost_pid "$pids"
 }
 
 # Print the pid bin/fm-lock.sh records on lock line 1 for this session. For a
@@ -1009,14 +1147,8 @@ fm_session_lock_same_session() {  # <state> [<ancestry-pids>]
 # outermost pid of its contiguous run, exactly as before; a trusted Windows
 # session's run is its tagged CLAUDE_PID alone, so it records that tagged pid.
 fm_session_lock_anchor_pid() {
-  local pids
-  pids=$(fm_harness_ancestry_pids) || return 1
-  if fm_session_lock_trusted_session_id "$pids" >/dev/null \
-    && fm_harness_pid_listed "$CLAUDE_PID" "$pids"; then
-    printf '%s\n' "$CLAUDE_PID"
-    return 0
-  fi
-  _fm_harness_outermost_pid "$pids"
+  _fm_harness_ancestry_walk || return 1
+  _fm_session_lock_anchor_from_walk "$_FM_ANCESTRY_PIDS" "$_FM_ANCESTRY_CLAUDE_PIDS"
 }
 
 # An agy primary's detached rewaker (bin/fm-agy-rewake.sh) runs the supervision
@@ -1074,15 +1206,34 @@ fm_session_lock_agy_delegate() {  # <state> <lock-pid>
 # silently owned with a dead anchor. A missing lock, a malformed lock, a lock
 # held by a harness outside this ancestry under another (or no) session id, or
 # an ancestry that cannot be resolved all fail closed.
-fm_session_lock_owned_by_self() {
-  local state=$1 lock_pid pids
+_fm_session_lock_owned_by_self_from_walk() {  # <state> <lock-pid> <ancestry-pids> <claude-pids>
+  local state=$1 lock_pid=$2 pids=$3 claude_pids=$4
+  fm_harness_pid_listed "$lock_pid" "$pids" && return 0
+  _fm_session_lock_same_session_from_walk "$state" "$claude_pids" || return 1
+  fm_harness_pid_alive "$lock_pid"
+}
+
+# Same contract as fm_session_lock_owned_by_self, using an already-walked
+# ancestry ($2/$3) from the same process where no wait or lock acquisition
+# intervened. Always re-reads state/.lock and verifies the recorded lock holder
+# live through fm_harness_pid_alive / fm_session_lock_agy_delegate.
+_fm_session_lock_owned_by_self_with_walk() {  # <state> <ancestry-pids> <claude-pids>
+  local state=$1 pids=$2 claude_pids=$3 lock_pid
   lock_pid=$(cat "$state/.lock" 2>/dev/null || true)
   fm_session_pid_valid "$lock_pid" || return 1
   fm_session_lock_agy_delegate "$state" "$lock_pid" && return 0
-  pids=$(fm_harness_ancestry_pids) || return 1
-  fm_harness_pid_listed "$lock_pid" "$pids" && return 0
-  fm_session_lock_same_session "$state" "$pids" || return 1
-  fm_harness_pid_alive "$lock_pid"
+  [ -n "$pids" ] || return 1
+  _fm_session_lock_owned_by_self_from_walk "$state" "$lock_pid" "$pids" "$claude_pids"
+}
+
+fm_session_lock_owned_by_self() {
+  local state=$1 lock_pid
+  _FM_ANCESTRY_WALKED=0
+  lock_pid=$(cat "$state/.lock" 2>/dev/null || true)
+  fm_session_pid_valid "$lock_pid" || return 1
+  fm_session_lock_agy_delegate "$state" "$lock_pid" && return 0
+  _fm_harness_ancestry_walk || return 1
+  _fm_session_lock_owned_by_self_from_walk "$state" "$lock_pid" "$_FM_ANCESTRY_PIDS" "$_FM_ANCESTRY_CLAUDE_PIDS"
 }
 
 # True when state dir $1 records a lock owner outside this process's contiguous
@@ -1095,15 +1246,15 @@ fm_session_lock_owned_by_self() {
 # shellcheck disable=SC2034 # Output global, read by the sourcing guard caller.
 FM_SESSION_LOCK_FOREIGN_OWNER_PID=
 fm_session_lock_foreign_owner_live() {
-  local state=$1 lock_pid pids
+  local state=$1 lock_pid
   FM_SESSION_LOCK_FOREIGN_OWNER_PID=
   [ -f "$state/.lock" ] && [ ! -L "$state/.lock" ] || return 1
   lock_pid=$(cat "$state/.lock" 2>/dev/null || true)
   fm_session_pid_valid "$lock_pid" || return 1
   fm_session_lock_pid_blocks_reclaim "$lock_pid" || return 1
-  pids=$(fm_harness_ancestry_pids) || return 1
-  fm_harness_pid_listed "$lock_pid" "$pids" && return 1
-  fm_session_lock_same_session "$state" "$pids" && return 1
+  _fm_harness_ancestry_walk || return 1
+  fm_harness_pid_listed "$lock_pid" "$_FM_ANCESTRY_PIDS" && return 1
+  _fm_session_lock_same_session_from_walk "$state" "$_FM_ANCESTRY_CLAUDE_PIDS" && return 1
   # shellcheck disable=SC2034 # Output global, read by the sourcing guard caller.
   FM_SESSION_LOCK_FOREIGN_OWNER_PID=$lock_pid
   return 0

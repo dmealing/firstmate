@@ -13,6 +13,7 @@ The mechanics live in the script headers: [`bin/fm-dispatcher.sh`](../bin/fm-dis
 2. The dispatcher groups the queued rows of one task into one event.
 3. The router ([`bin/fm-router.sh`](../bin/fm-router.sh)) classes the event by fixed rules, and anything it does not know goes to a model.
 4. The event is recorded, shown on [Quarterdeck](quarterdeck.md), or given to one fresh conversation.
+   A `deploy-ready` event is given to [`bin/fm-deploy.sh`](../bin/fm-deploy.sh) instead, which decides whether merged work goes live by itself ([automatic deploys](configuration.md#automatic-deploys-configauto-deploy)).
 5. The result is written to the journal, and only then is the wake acknowledged.
    An event that is only recorded has the router's own ledger record as its line.
 
@@ -29,6 +30,17 @@ An attempt that failed or was killed after it ran a command leaves its own line 
 A status line its writer tagged for the captain is told by the script, whatever the conversation answered.
 News for the captain goes to Quarterdeck, unless the reply to the captain's own note already says it, and news Quarterdeck did not accept is kept and sent again.
 
+## Repeat looks
+
+Most repeat looks at a task find nothing new, so a script takes those: a follow-up that came due, an idle item, a quiet worker, or a turn that ended without a report.
+A look a model books keeps the facts it started from, and when it comes due the script compares them with what is recorded now.
+When all are the same it books the next look and writes one journal line with class `look`; when any differs, the event goes to a model as before.
+A model still looks once a task has gone four hours without one, and booking again never moves that limit.
+In doubt it is a model: a fact that cannot be read, no stored facts, no task, a wait for a state, an open question, blocker or failure, a second mate, or a promise to the captain.
+A timed follow-up counts as a check only when it names a state that would make it pointless; without one it must happen at its time, so a model does it.
+The script only books again: it closes, merges, and cancels nothing.
+[`bin/fm-look.sh`](../bin/fm-look.sh) owns the facts and the comparison, and [`bin/fm-dispatcher.sh`](../bin/fm-dispatcher.sh) the setting for the limit.
+
 ## Who owns the wakes
 
 The dispatcher owns the queue only while it is running, its heartbeat is fresh, the home is opted in, and no away or quiet record exists.
@@ -44,6 +56,8 @@ In every other state the ordinary supervision of the live session applies, with 
 A decision acts only through firstmate's commands and gains no authority from the dispatcher.
 The merge, teardown, discard, and captain-hold rules that bind firstmate bind it, and it cannot waive a check, force, or discard.
 A conversation declares whether its words for the captain ask anything, and a decision that does not say so is unusable.
+An event with no usable decision after two tries is handed to the live session, never put to the captain as a question.
+An alarm about a quiet or stopped worker that was stopped on purpose since the alarm was queued is settled with no conversation.
 A question becomes a captain hold with its options, never news, and one that could not be held is kept and tried again.
 It cannot override a quota limit, run `bin/fm-update.sh`, or restart a live second mate (or schedule a follow-up to do either): the engine is started with quota-override, update, and second-mate restart/relaunch commands denied, and the prompt also bars `bin/fm-control.sh` `relaunch` or `exit` on a second mate, leaving updates to report and restarts to the captain's word in the live session.
 A decision that merges a change also does that project's go-live step, such as install, restart, and check, and the journal says how.
@@ -52,11 +66,16 @@ Every worker start or relaunch by a decision passes the same home-local Claude C
 A cap that is only written in a preference file is not enforced: put it in [`config/project-capacity`](configuration.md#project-capacity-configproject-capacity).
 Follow-ups with the same task and trigger become one, and one its task has overtaken is dropped without a decision.
 A decision steers only the home or task its event concerns and never messages several homes; anything wider belongs in its summary or for the captain.
+A failed check on the home's own pull request is dealt with in that decision: it reads the failed job's log, gives a fault of the change to the task's worker, and otherwise sees that a fix task exists and re-runs the failed jobs once.
 While the captain is away or in quiet mode, the dispatcher stands down and today's supervision for that mode runs.
 
 ## The live session
 
-The session gets no wakes.
+The session gets no wakes, with one exception: an instruction a decision hands to it.
+Such an instruction is kept in the session's own steering inbox and rings the session within about a minute, or when its hook next waits at a turn end.
+It rings again while unread, on the steering inbox's own timing, and stops once the session acknowledges it; the same open instruction from a later decision does not ring again.
+The ring comes from the Stop hook that waits beside the dispatcher, so it types nothing into the session, is held in away and quiet mode, and never becomes a wake for the dispatcher.
+An instruction still unread after all its rings, or that no session was there to hear, becomes one item on Quarterdeck (`bin/fm-dispatcher-lib.sh`).
 A `--no-decision` note from the parent home still reaches it: once the note is overdue, the parent's watcher rings the session while it is idle (`bin/fm-task-inbox-lib.sh`).
 When the captain types, a prompt hook adds a catch-up of at most 1,500 characters, which is under 500 tokens, listing the decisions made since the last one.
 The session records a promise it makes to the captain with `bin/fm-followup.sh add` or `note` before its turn ends, so that later decisions see it.
@@ -73,7 +92,7 @@ The first update to a release with this step is run by the older release, so res
 
 The session's Stop hook waits beside a healthy dispatcher at no model cost.
 When the dispatcher is lost, that hook posts an item and arms ordinary supervision, which wakes the session with the queued rows.
-The hook can wait about eight hours; after that a detached lookout takes over, which can post the item but cannot wake an idle session.
+The hook can wait about eight hours; after that a detached lookout takes over, which can post the item but cannot wake an idle session or ring it for an instruction.
 In that case, type anything in the session.
 
 When three conversations in a row fail to answer, the dispatcher treats the engine as down, keeps the events queued, and tries one now and then.
@@ -130,9 +149,10 @@ A watcher the session had already armed may still deliver one last wake to the s
 - `bin/fm-dispatcher.sh status` prints who owns the wakes, the running decisions, and any news or questions still waiting, and exits 0 while the dispatcher owns them.
 - `bin/fm-followup.sh list` prints the waiting follow-ups.
 - `grep '"decision.made"' "$FM_HOME/state/fleet-ledger.jsonl" | tail` shows the latest decisions.
+- `grep '"decision.made"' "$FM_HOME/state/fleet-ledger.jsonl" | grep -c '"class":"look"'` counts the looks a script booked again.
 - `systemctl --user status fm-dispatcher-<home>.service` and `journalctl --user -u fm-dispatcher-<home>.service` show the service.
 
-Expect a `decision.made` record within a few minutes of the next worker event, and no wake in the live session.
+Expect a `decision.made` record within a few minutes of the next worker event, and no wake in the live session other than a ring for an instruction handed to it.
 
 Before you stop or kill the dispatcher on purpose, run `bin/fm-dispatcher.sh planned-test <minutes>`, and `planned-test off` afterwards.
 The notices it raises about itself in that time say "Planned test:" in their titles, so nobody mistakes them for a real failure.

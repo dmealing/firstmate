@@ -61,6 +61,7 @@ In a home without the dispatcher the router only logs: nothing it decides change
 `go_live` says how a change the decision merged went live, and `refused` lists the worker starts a gate refused, each with `task` and `reason`.
 `interrupted` marks an attempt that ended without a decision after it ran something: its `event` has a suffix of its own, it has no `wakes`, and the event's own record follows once it is decided.
 A promise noted with `bin/fm-followup.sh note` is a `decision.made` record too, with class `note` and verdict `promise`.
+A repeat look a script booked again without a conversation has class `look`, rule `facts-unchanged`, and verdict `routine`.
 An event the router only files writes no `decision.made`, because its `router.verdict` record already says so.
 
 `fyi.posted` members: `key` is the notice's Quarterdeck key (`fm-news:<home-id>:<id>`), `title` is its title, and `author` is who posted it (`dispatcher` when the dispatcher posted it, or the home id).

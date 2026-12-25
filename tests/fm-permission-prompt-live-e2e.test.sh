@@ -132,7 +132,7 @@ hooked() {
   jq -cn --arg result "${3:-}" '{type: "result", subtype: "success", is_error: false, result: $result}' >"$lab/fm/decision"
   printf '#!/bin/sh\ncat %s\n' "$lab/fm/decision" >"$lab/fm/engine"
   chmod +x "$lab/fm/engine"
-  jq -cn --arg hook "FM_HOME='$lab/fm' FM_SUPERVISION_ENGINE_CLAUDE_BIN='$lab/fm/engine' exec '$ROOT/bin/fm-permission-hook.sh' --task '$1'" \
+  jq -cn --arg hook "FM_HOME='$lab/fm' FM_SUPERVISION_ENGINE_CLAUDE_BIN='$lab/fm/engine' FM_PERMISSION_PUBLISH_AFTER=0 QUARTERDECK_HOME='$lab/ledger' exec '$ROOT/bin/fm-permission-hook.sh' --task '$1'" \
     '{skipDangerousModePermissionPrompt: true, hooks: {PermissionRequest: [{hooks: [{type: "command", command: $hook, timeout: 86400}]}]}}'
 }
 permission() { FM_HOME="$TMP_ROOT/lab/$1/fm" "$ROOT/bin/fm-permission.sh" "${@:2}"; }
@@ -209,3 +209,31 @@ done
 [ "$(permission screen-no log | jq -r '.entries[0].by')" = session ] || fail "claude $CLAUDE_VERSION: a prompt refused on screen stayed open"
 [ "$(notes screen-no)" = '1.md 2.md keep.md ' ] || fail "a removal refused on screen ran"
 pass "Claude Code $CLAUDE_VERSION: a prompt answered on screen closes its record"
+
+if command -v firstmate-quarterdeck >/dev/null 2>&1 \
+  && firstmate-quarterdeck add --help 2>/dev/null | grep -q -- '--several'; then
+  MIXED_SEVERAL='{"name":"AskUserQuestion","input":{"questions":[{"question":"Which color?","header":"Color","multiSelect":false,"options":[{"label":"Blue","description":"b"},{"label":"Green","description":"g"}]},{"question":"Which flavors?","header":"Flavors","multiSelect":true,"options":[{"label":"Alpha, beta","description":"ab"},{"label":"Gamma","description":"g"},{"label":"Delta","description":"d"}]}]}}'
+  mixed_settings=$(hooked mixed-several approve)
+  printf 'cli=firstmate-quarterdeck\nhome-id=live-several\nlabel=Live several\n' >"$TMP_ROOT/lab/mixed-several/fm/config/quarterdeck"
+  start_session mixed-several "$mixed_settings" '' "$MIXED_SEVERAL"
+  keys=()
+  for _ in $(seq 1 300); do
+    keys=()
+    while IFS= read -r k; do [ -z "$k" ] || keys+=("$k"); done \
+      < <(jq -r '.pageKeys[]?' "$TMP_ROOT"/lab/mixed-several/fm/state/permission-prompts/open/*/request.json 2>/dev/null || true)
+    [ "${#keys[@]}" -eq 2 ] && break
+    sleep 0.1
+  done
+  [ "${#keys[@]}" -eq 2 ] || { screen mixed-several >&2; fail "claude $CLAUDE_VERSION did not publish both cards for mixed-several"; }
+  QUARTERDECK_HOME="$TMP_ROOT/lab/mixed-several/ledger" firstmate-quarterdeck answer "${keys[0]}" Green >/dev/null \
+    || fail "firstmate-quarterdeck could not answer one-pick card"
+  QUARTERDECK_HOME="$TMP_ROOT/lab/mixed-several/ledger" firstmate-quarterdeck answer "${keys[1]}" --pick 'Alpha, beta' --pick 'Delta' >/dev/null \
+    || fail "firstmate-quarterdeck could not answer several-pick card"
+  expect_end mixed-several '1.md 2.md keep.md ' 'answered captain'
+  assert_contains "$RESULT" 'Your questions have been answered:' \
+    "claude $CLAUDE_VERSION did not accept the multiSelect picks as exact option matches: $RESULT"
+  assert_contains "$RESULT" 'Green' "claude $CLAUDE_VERSION did not receive the one-pick answer: $RESULT"
+  assert_contains "$RESULT" '\"Alpha, beta\", Delta' \
+    "claude $CLAUDE_VERSION did not receive the quoted comma-label picks: $RESULT"
+  pass "Claude Code $CLAUDE_VERSION: a mixed one-pick and several-pick form answered on Quarterdeck carries on with exact picks"
+fi

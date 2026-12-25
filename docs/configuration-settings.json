@@ -241,6 +241,18 @@
       "section": "Backlog backend (.tasks.toml / config/backlog-backend)"
     },
     {
+      "name": "queue-order",
+      "file": "data/queue-order",
+      "store": "data",
+      "group": "behaviour",
+      "type": "lines",
+      "default": null,
+      "applies": "next-use",
+      "captain": false,
+      "description": "Per-home explicit dispatch and display order of queued and held task ids, one per line",
+      "section": "Queue order (data/queue-order)"
+    },
+    {
       "name": "backend",
       "file": "config/backend",
       "group": "workers",
@@ -745,6 +757,17 @@
       "captain": false,
       "description": "Overrides validation-start headroom limits: optional max-load1 and min-avail-gb",
       "section": "Validation start spacing (config/validation-admit)"
+    },
+    {
+      "name": "auto-deploy",
+      "file": "config/auto-deploy",
+      "group": "pull-requests",
+      "type": "lines",
+      "default": null,
+      "applies": "next-use",
+      "captain": true,
+      "description": "Projects (one per line, on or off) whose merged work may be deployed without asking",
+      "section": "Automatic deploys (config/auto-deploy)"
     },
     {
       "name": "gate-skip-projects",
@@ -1291,9 +1314,21 @@
       "default": "300000",
       "applies": "next-spawn",
       "captain": false,
-      "description": "Claude worker auto-compact window in tokens (150000-1000000) or 'inherit'. Numeric windows below 150000 are refused at spawn (post-compaction floor 90000 plus 60000 headroom).",
+      "description": "Claude ship and scout auto-compact window in tokens (150000-1000000) or 'inherit'. Numeric windows below 150000 are refused at spawn (post-compaction floor 90000 plus 60000 headroom).",
       "section": "Claude worker compact window (config/claude-compact-window)",
       "pattern": "^(inherit|1[5-9][0-9]{4}|[2-9][0-9]{5}|1000000)$"
+    },
+    {
+      "name": "claude-secondmate-compact-window",
+      "file": "config/claude-secondmate-compact-window",
+      "group": "workers",
+      "type": "text",
+      "default": "300000",
+      "applies": "next-spawn",
+      "captain": false,
+      "description": "Claude secondmate auto-compact window in tokens (238000-1000000) or 'inherit'. Numeric windows below 238000 are refused at spawn (post-compaction floor 145000 plus 60000 headroom plus the 33000 below the window at which compaction starts).",
+      "section": "Claude worker compact window (config/claude-compact-window)",
+      "pattern": "^(inherit|23[89][0-9]{3}|2[4-9][0-9]{4}|[3-9][0-9]{5}|1000000)$"
     },
     {
       "name": "claude-worker-plugins-off",

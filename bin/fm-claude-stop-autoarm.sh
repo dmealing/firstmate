@@ -26,7 +26,9 @@
 #     A missing lock, a malformed record, or unresolved ancestry stays inert too,
 #     so a competing session never arms or rewakes.
 #   - Dispatcher: while the home's dispatcher runs (bin/fm-dispatcher-lib.sh)
-#     this hook waits without arming, and arms only once it is gone.
+#     this hook waits without arming, and arms only once it is gone. While it
+#     waits it also rings for instructions decisions handed to this session: one
+#     exit-2 rewake with the doorbell bin/fm-dispatcher-lib.sh prints.
 #   - AFK: while state/.afk exists the away daemon owns the watcher and triage;
 #     this hook exits 0 and NEVER rewakes the primary (checked again at
 #     translation time so a mid-cycle AFK transition is honored).
@@ -178,6 +180,20 @@ FM_ROOT="${FM_ROOT_OVERRIDE:-$(cd "$SCRIPT_DIR/.." && pwd)}"
 FM_HOME="${FM_HOME:-${FM_ROOT_OVERRIDE:-$FM_ROOT}}"
 STATE="${FM_STATE_OVERRIDE:-$FM_HOME/state}"
 CONFIG="${FM_CONFIG_OVERRIDE:-$FM_HOME/config}"
+# Say this hook is running before any library loads, so the guard firing on the
+# same Stop can tell a slow start from no start. It is not a claim: it never
+# lets a stop through by itself, and it is removed once this process exits.
+STARTING="$STATE/.claude-autoarm-starting"
+if [ -d "$STATE" ]; then
+  { printf '%s\n' "$$" > "$STARTING"; } 2>/dev/null || true
+fi
+# shellcheck disable=SC2329 # Invoked by the EXIT trap below.
+clear_starting() {
+  local pid=''
+  { IFS= read -r pid < "$STARTING"; } 2>/dev/null || return 0
+  [ "$pid" != "$$" ] || rm -f "$STARTING" 2>/dev/null || true
+}
+trap clear_starting EXIT
 OWNER_LOCK="$STATE/.claude-autoarm.lock"
 FAILURE_NOTICE="$STATE/.claude-autoarm-failure-notified"
 FAILURE_ALARM="$STATE/.claude-autoarm-failure-alarmed"
@@ -270,17 +286,23 @@ fm_primary_scope_matches "$FM_ROOT" "$STATE" || exit 0
 # idle or away home remains byte-for-byte inert. Missing or malformed locks are
 # uncertainty rather than stale-owner evidence and remain inert.
 RECOVER_SESSION_LOCK=0
+CLAIM_TRUSTED_ID_VALID=0
+CLAIM_TRUSTED_ID=
 if ! fm_session_lock_owned_by_self "$STATE"; then
   LOCK_PID=$(cat "$STATE/.lock" 2>/dev/null || true)
   fm_session_pid_valid "$LOCK_PID" || exit 0
   fm_session_lock_pid_blocks_reclaim "$LOCK_PID" && exit 0
   RECOVER_SESSION_LOCK=1
+elif [ "$_FM_ANCESTRY_WALKED" -eq 1 ]; then
+  CLAIM_TRUSTED_ID=$(_fm_session_lock_trusted_session_id_from_walk "$_FM_ANCESTRY_CLAUDE_PIDS" 2>/dev/null || true)
+  CLAIM_TRUSTED_ID_VALID=1
 fi
 
 # StopFailure skips the Stop phase (so fm-turnend-guard.sh never ran); release
 # any main leases left behind by the failed turn when this session owns .lock.
 if [ "$RECOVER_SESSION_LOCK" -eq 0 ] && [ "$HOOK_EVENT_NAME" = StopFailure ]; then
   fm_lease_release_main_if_owned "$STATE"
+  CLAIM_TRUSTED_ID_VALID=0
 fi
 
 # --- AFK: the away daemon owns the watcher and triage; never rewake ----------
@@ -292,8 +314,43 @@ fi
 # arms today's supervision below; any other result means a newer hook or the
 # detached lookout has taken over the wait.
 DISPATCHER_CONFIG=${FM_CONFIG_OVERRIDE:-$FM_HOME/config}
+
+# Wait out what remains of the last StopFailure rewake's cooldown (header
+# "StopFailure storm bound"). Fails when there was nothing to wait for. The wait
+# is interruptible so the signal traps still run promptly.
+stopfailure_wait() {
+  local m remaining
+  [ "$HOOK_EVENT_NAME" = StopFailure ] || return 1
+  m=$(fm_sup_stat_mtime "$STOPFAIL_REWAKE_MARKER" 2>/dev/null || true)
+  [ -n "$m" ] || return 1
+  remaining=$(( m + STOPFAIL_REWAKE_COOLDOWN - $(date +%s) ))
+  [ "$remaining" -gt 0 ] || return 1
+  sleep "$remaining" &
+  wait "$!" 2>/dev/null || true
+}
+
+stopfailure_paced() {
+  [ "$HOOK_EVENT_NAME" = StopFailure ] || return 0
+  : > "$STOPFAIL_REWAKE_MARKER" 2>/dev/null || true
+}
+
+# Everything is checked again after the pacing wait: by then the captain may be
+# away, another session may hold the lock, or a newer hook may have rung.
+ring_live_session() {
+  stopfailure_wait || true
+  [ ! -e "$STATE/.afk" ] || exit 0
+  [ "$RECOVER_SESSION_LOCK" -eq 0 ] || "$SCRIPT_DIR/fm-lock.sh" >/dev/null 2>&1 || exit 0
+  fm_session_lock_owned_by_self "$STATE" || exit 0
+  fm_dispatch_live_due "$STATE" && fm_dispatch_live_ring "$STATE" >&2 || exit 0
+  stopfailure_paced
+  exit 2
+}
+
 if fm_dispatcher_owns "$STATE" "$DISPATCHER_CONFIG"; then
-  fm_dispatcher_park "$STATE" "$DISPATCHER_CONFIG" "${FM_DISPATCHER_PARK_SECS:-28000}"
+  # Waiting on the dispatcher invalidates any pre-wait ancestry walk.
+  CLAIM_TRUSTED_ID_VALID=0
+  CLAIM_TRUSTED_ID=
+  fm_dispatcher_park "$STATE" "$DISPATCHER_CONFIG" "${FM_DISPATCHER_PARK_SECS:-28000}" ring
   case $? in
     0) ;;
     2)
@@ -302,12 +359,14 @@ if fm_dispatcher_owns "$STATE" "$DISPATCHER_CONFIG"; then
       nohup "$SCRIPT_DIR/fm-dispatcher.sh" lookout >/dev/null 2>&1 </dev/null &
       exit 0
       ;;
+    3) ring_live_session ;;
     *) exit 0 ;;
   esac
   [ -e "$STATE/.afk" ] && exit 0
   "$SCRIPT_DIR/fm-dispatcher.sh" notice-lost >/dev/null 2>&1 || true
 fi
 # Before anything below looks for a healthy watcher.
+[ ! -e "$STATE/dispatch/running" ] || CLAIM_TRUSTED_ID_VALID=0
 fm_dispatcher_hand_back "$STATE" "$DISPATCHER_CONFIG" || true
 
 # --- need: whatever bin/fm-supervision-lib.sh counts as supervision need ------
@@ -329,8 +388,14 @@ need_main() {
 # remain the single acquisition owner, then re-verify current-session identity
 # before touching any auto-arm state.
 if [ "$RECOVER_SESSION_LOCK" -eq 1 ]; then
+  CLAIM_TRUSTED_ID_VALID=0
+  CLAIM_TRUSTED_ID=
   "$SCRIPT_DIR/fm-lock.sh" >/dev/null 2>&1 || exit 0
   fm_session_lock_owned_by_self "$STATE" || exit 0
+  if [ "$_FM_ANCESTRY_WALKED" -eq 1 ]; then
+    CLAIM_TRUSTED_ID=$(_fm_session_lock_trusted_session_id_from_walk "$_FM_ANCESTRY_CLAUDE_PIDS" 2>/dev/null || true)
+    CLAIM_TRUSTED_ID_VALID=1
+  fi
 fi
 
 # --- single-flight generation claim --------------------------------------------
@@ -361,7 +426,11 @@ case "$HOOK_SESSION" in
   *[!A-Za-z0-9._-]*) HOOK_SESSION= ;;
 esac
 fm_autoarm_claim_open "$STATE" "$GRACE" "$HOOK_SESSION" && exit 0
-fm_autoarm_claim_next "$STATE" "$GRACE" "$HOOK_SESSION"
+if [ "$CLAIM_TRUSTED_ID_VALID" -eq 1 ]; then
+  fm_autoarm_claim_next "$STATE" "$GRACE" "$HOOK_SESSION" "$CLAIM_TRUSTED_ID"
+else
+  fm_autoarm_claim_next "$STATE" "$GRACE" "$HOOK_SESSION"
+fi
 CLAIM_RC=$?
 if [ "$CLAIM_RC" -ne 0 ]; then
   [ "$CLAIM_RC" -eq 2 ] && exit 0
@@ -407,18 +476,10 @@ autoarm_record() {  # <outcome>
 # Before a StopFailure-triggered commit that delivers an exit-2 continuation,
 # wait out whatever remains of the previous one's cooldown, and record the
 # committed one so the next is paced in turn (header "StopFailure storm
-# bound"). A Stop firing is never paced. The wait is interruptible so the
-# signal traps still run promptly, and a firing that waited goes silent when
+# bound"). A Stop firing is never paced. A firing that waited goes silent when
 # AFK appeared or main's need vanished meanwhile.
 stopfailure_pace() {
-  local m remaining
-  [ "$HOOK_EVENT_NAME" = StopFailure ] || return 0
-  m=$(fm_sup_stat_mtime "$STOPFAIL_REWAKE_MARKER" 2>/dev/null || true)
-  [ -n "$m" ] || return 0
-  remaining=$(( m + STOPFAIL_REWAKE_COOLDOWN - $(date +%s) ))
-  [ "$remaining" -gt 0 ] || return 0
-  sleep "$remaining" &
-  wait "$!" 2>/dev/null || true
+  stopfailure_wait || return 0
   if [ -e "$STATE/.afk" ]; then
     autoarm_record afk
   elif ! need_main; then
@@ -428,11 +489,6 @@ stopfailure_pace() {
   fi
   [ -z "${OUT:-}" ] || rm -f "$OUT" 2>/dev/null || true
   exit 0
-}
-
-stopfailure_paced() {
-  [ "$HOOK_EVENT_NAME" = StopFailure ] || return 0
-  : > "$STOPFAIL_REWAKE_MARKER" 2>/dev/null || true
 }
 
 # Commit this generation's terminal failed-suppressed outcome together with

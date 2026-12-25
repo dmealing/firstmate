@@ -75,7 +75,9 @@
 #      own under the shared ancestry-or-trusted-id verdict exits with a read-only
 #      diagnostic instead of blocking a session that cannot repair supervision
 #      without stealing ownership;
-#   3. otherwise wait briefly (FM_CLAUDE_AUTOARM_SYNC_WAIT_MS, default 800ms)
+#   3. otherwise wait briefly (FM_CLAUDE_AUTOARM_SYNC_WAIT_MS, default 800ms),
+#      and on while a started auto-arm (state/.claude-autoarm-starting) is
+#      still running, at most FM_CLAUDE_AUTOARM_START_WAIT_SECS (default 30),
 #      for the auto-arm to claim this home (a live OPEN generation claim in the
 #      state/.claude-autoarm-epoch ledger - fm_autoarm_claim_open - or a legacy
 #      build's lock-holding claim under the legacy abandonment proof) or to
@@ -111,9 +113,11 @@ AGY_MODE=0
 TURN_WAIT=
 RELEASE_MAIN_LEASES=0
 SYNC_WAIT_MS=${FM_CLAUDE_AUTOARM_SYNC_WAIT_MS:-800}
+START_WAIT_SECS=${FM_CLAUDE_AUTOARM_START_WAIT_SECS:-30}
 EPOCH_FRESH=${FM_CLAUDE_AUTOARM_EPOCH_FRESH:-15}
 BLOCK_BUDGET=${FM_CLAUDE_TURNEND_BLOCK_BUDGET:-3}
 case "$SYNC_WAIT_MS" in ''|*[!0-9]*) SYNC_WAIT_MS=800 ;; esac
+case "$START_WAIT_SECS" in ''|*[!0-9]*) START_WAIT_SECS=30 ;; esac
 case "$EPOCH_FRESH" in ''|*[!0-9]*|0) EPOCH_FRESH=15 ;; esac
 case "$BLOCK_BUDGET" in ''|*[!0-9]*|0) BLOCK_BUDGET=3 ;; esac
 
@@ -584,8 +588,18 @@ failure_episode_verified() {
   esac
 }
 
+# True while an auto-arm that recorded its start is still running and young
+# enough to be the one this Stop fired.
+autoarm_starting() {
+  local pid=''
+  { IFS= read -r pid < "$STATE/.claude-autoarm-starting"; } 2>/dev/null || return 1
+  fm_pid_alive "$pid" && [ "$(fm_path_age "$STATE/.claude-autoarm-starting")" -lt "$START_WAIT_SECS" ]
+}
+
 i=0
-while [ "$i" -lt $((SYNC_WAIT_MS / 100)) ]; do
+start_deadline=$((SECONDS + START_WAIT_SECS))
+while [ "$i" -lt $((SYNC_WAIT_MS / 100)) ] \
+  || { [ "$SECONDS" -lt "$start_deadline" ] && autoarm_starting; }; do
   if autoarm_owns_recovery; then
     if fm_watcher_healthy "$STATE" "$WATCH" "$GRACE" "$FM_HOME"; then
       fm_failure_episode_reset "$STATE" || exit 2

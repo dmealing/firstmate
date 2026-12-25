@@ -83,6 +83,12 @@ cmd_answer() {  # <id> <kind> <text>
     fi
     refuse 'that one can only be answered in the session itself'
   fi
+  if [ "$2" = question ] && jq -e '[.tool_input.questions[]? | .multiSelect == true] | any' "$open/payload.json" >/dev/null 2>&1; then
+    if fm_quarterdeck_enabled "$CONFIG"; then
+      refuse 'that question takes several picks; answer it on the Waiting on you page'
+    fi
+    refuse 'that one can only be answered in the session itself'
+  fi
   jq -cn --arg answer "$3" '{answer: $answer}' | fm_permission_put "$open/answer.json" 2>/dev/null || refuse "$gone"
   while [ "$i" -lt 100 ]; do
     entry=$(jq -cR --arg id "$1" 'fromjson? | select(.id == $id)' "$FM_PERMISSION_LOG" 2>/dev/null | tail -n 1)

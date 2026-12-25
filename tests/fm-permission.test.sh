@@ -21,15 +21,21 @@ FAKEBIN="$TMP_ROOT/fakebin"
 mkdir -p "$FAKEBIN"
 
 # The page: add, show, ack, result, resolve, with one file per item. Its --help
-# declares the flags the current page command does, or none with FAKE_PAGE_FLAGS=none.
+# declares the flags the current page command does, or none with FAKE_PAGE_FLAGS=none,
+# or all except --several with FAKE_PAGE_NO_SEVERAL=1.
 # A resolve fails once while $FAKE_RESOLVE_FAIL exists, and hangs while $FAKE_RESOLVE_HANG does.
+# Adding a second card (*:2) sleeps $FAKE_ADD_SECOND_SECONDS seconds when set.
 cat >"$FAKEBIN/fake-page" <<'EOF'
 #!/usr/bin/env bash
 set -eu
 if [ "${2:-}" = --help ]; then
   if [ "${FAKE_PAGE_FLAGS:-}" != none ]; then
     case "$1" in
-      add) echo '  --context <v>  JSON object'; echo '  --raised-at <v>  timestamp' ;;
+      add)
+        echo '  --context <v>  JSON object'
+        echo '  --raised-at <v>  timestamp'
+        [ "${FAKE_PAGE_NO_SEVERAL:-}" = 1 ] || echo '  --several  allow picking more than one option'
+        ;;
       result) echo '  --text <v>  reply'; echo '  --status <v>  done or failed' ;;
       resolve) echo '  --reason <v>  why'; echo '  --by <v>  who' ;;
     esac
@@ -42,9 +48,10 @@ file="$FAKE_PAGE/$(printf '%s' "$key" | tr ':' '_').json"
 edit() { jq "$@" "$file" >"$file.tmp.$$" && mv "$file.tmp.$$" "$file"; }
 case "$cmd" in
   add)
-    body=$(cat) options='[]' context=null
+    body=$(cat) options='[]' context=null several=false
     while [ "$#" -gt 0 ]; do
       case "$1" in
+        --several) several=true; shift; continue ;;
         --title) title=$2 ;;
         --session) session=$2 ;;
         --context) context=$2 ;;
@@ -52,9 +59,13 @@ case "$cmd" in
       esac
       shift 2
     done
+    case "$key" in
+      *:2) [ -z "${FAKE_ADD_SECOND_SECONDS:-}" ] || sleep "$FAKE_ADD_SECOND_SECONDS" ;;
+    esac
     jq -n --arg key "$key" --arg title "$title" --arg session "$session" --arg body "$body" \
-      --argjson context "$context" --argjson options "$options" \
-      '{item: {key: $key, status: "open", title: $title, session: $session, body: $body, context: $context, options: $options}}' >"$file"
+      --argjson context "$context" --argjson options "$options" --argjson several "$several" \
+      '{item: {key: $key, status: "open", title: $title, session: $session, body: $body, context: $context, options: $options, several: $several}}' \
+      >"$file.tmp.$$" && mv "$file.tmp.$$" "$file"
     ;;
   show) cat "$file" ;;
   ack) edit '.item.acknowledged = true' ;;
@@ -143,14 +154,47 @@ answer_card() {  # <key> <answer>
   file=$(card_file "$1")
   jq --arg a "$2" '.item.status = "answered" | .item.answer = $a' "$file" >"$file.new" && mv "$file.new" "$file"
 }
+answer_card_picks() {  # <key> <picks-json> [<answer-text>]
+  local file text
+  file=$(card_file "$1")
+  if [ "$#" -ge 3 ]; then
+    text=$3
+  else
+    text=$(jq -r 'if type == "array" then map(tostring) | join(", ") else "" end' <<<"$2")
+  fi
+  jq --argjson p "$2" --arg a "$text" '.item.status = "answered" | .item.picks = $p | .item.answer = $a' "$file" >"$file.new" \
+    && mv "$file.new" "$file"
+}
 card_keys() { jq -r '.pageKeys[]' "$CASE"/home/state/permission-prompts/open/*/request.json; }
-wait_cards() {  # <count>: the form's cards are up and their keys recorded
-  local got i=0
+page_cli() { sed -n 's/^cli=//p' "$CASE/home/config/quarterdeck" 2>/dev/null | tail -n 1; }
+wait_cards() {  # <count>: the form's cards are up on the page and their keys recorded
+  local want=$1 cli keys_text k shown recorded ready i=0
+  cli=$(page_cli)
   while :; do
-    got=$(jq -r '.pageKeys | length' "$CASE"/home/state/permission-prompts/open/*/request.json 2>/dev/null || printf 0)
-    [ "$got" -ge "$1" ] && return 0
+    keys_text=$(jq -r '.pageKeys[]?' "$CASE"/home/state/permission-prompts/open/*/request.json 2>/dev/null || true)
+    recorded=0 ready=0
+    if [ -n "$keys_text" ]; then
+      while IFS= read -r k; do
+        [ -n "$k" ] || continue
+        recorded=$((recorded + 1))
+      done <<<"$keys_text"
+    fi
+    if [ -n "$cli" ] && [ "$recorded" -ge "$want" ]; then
+      while IFS= read -r k; do
+        [ -n "$k" ] || continue
+        shown=$("$cli" show "$k" --json 2>/dev/null) || break
+        jq -se --arg k "$k" 'length == 1 and .[0].item.key == $k' <<<"$shown" >/dev/null 2>&1 || break
+        ready=$((ready + 1))
+      done <<<"$keys_text"
+    fi
+    [ "$recorded" -ge "$want" ] && [ "$ready" -eq "$recorded" ] && return 0
     i=$((i + 1))
-    [ "$i" -lt 150 ] || fail "timed out waiting for $1 cards: $(cat "$CASE/err" 2>/dev/null)"
+    [ "$i" -lt 150 ] || {
+      if [ "$recorded" -lt "$want" ]; then
+        fail "timed out waiting for $want cards ($recorded keys recorded): $(cat "$CASE/err" 2>/dev/null)"
+      fi
+      fail "timed out waiting for $want cards ($ready of $recorded on page): $(cat "$CASE/err" 2>/dev/null)"
+    }
     sleep 0.1
   done
 }
@@ -373,7 +417,7 @@ test_questions_wait_for_the_captain() {
 
   new_case questions approve
   call call_q AskUserQuestion "$two"
-  start_hook
+  FAKE_ADD_SECOND_SECONDS=0.5 start_hook
   wait_cards 2
   [ "$(command_run list | jq -r '.prompts[0].answerable')" = true ] || fail "a two-question form was not offered to the page"
   [ "$(on_page | wc -l)" = 2 ] || fail "the form did not get one card per question: $(on_page)"
@@ -397,33 +441,243 @@ test_questions_wait_for_the_captain() {
   pass "questions go to the page whatever the setting, one card per question, and the form is answered once"
 }
 
-test_a_several_pick_form_keeps_its_text() {
+test_several_pick_questions() {
+  # Claude Code's AskUserQuestion schema requires answers[question] to be a
+  # string. Empirically verified against Claude Code 2.1.358: interactive
+  # multiSelect formats each pick verbatim unless it contains `,` or `"`, in
+  # which case it is JSON-quoted, joined with ", "; passing that exact format
+  # from a PermissionRequest hook makes Claude match the picks as exact options.
+  local form comma_form quotes_form id key
+  form='{"questions":[{"question":"Which colors?","options":[{"label":"Blue"},{"label":"Green"},{"label":"Red"}],"multiSelect":true}]}'
+  comma_form='{"questions":[{"question":"Which flavors?","options":[{"label":"Alpha, beta"},{"label":"Gamma"},{"label":"Delta"}],"multiSelect":true}]}'
+  quotes_form='{"questions":[{"question":"Which labels?","options":[{"label":"Say \"hi\", now"},{"label":"Delta"}],"multiSelect":true}]}'
+
+  new_case multi-two approve
+  call call_q AskUserQuestion "$form"
+  start_hook
+  wait_for 'the several-pick card' on_page
+  [ "$(command_run list | jq -r '.prompts[0].answerable')" = true ] || fail "a several-pick question was not answerable"
+  [ "$(item .several)" = true ] || fail "a several-pick question was not published with --several: $(item '')"
+  [ "$(item '.options | join(",")')" = Blue,Green,Red ] || fail "the several-pick options: $(item .options)"
+  id=$(command_run list | jq -r '.prompts[0].id')
+  if command_run answer "$id" Blue >/dev/null; then fail "a several-pick question took a single-text command answer"; fi
+  key=$(card_keys)
+  answer_card_picks "$key" '["Blue","Red"]'
+  wait "$HOOK"
+  [ "$(decision behavior)" = allow ] || fail "two picks did not allow: $(cat "$CASE/out")"
+  [ "$(jq -c '.hookSpecificOutput.decision.updatedInput.answers' "$CASE/out")" = '{"Which colors?":"Blue, Red"}' ] \
+    || fail "two picks answers: $(cat "$CASE/out")"
+  [ "$(item .status) $(item .resultStatus)" = 'closed done' ] || fail "the card was not closed: $(item '')"
+
+  # A label containing a comma: Quarterdeck stores structured .item.picks and a
+  # flat display .item.answer ("Alpha, beta, Delta"). The hook must read picks
+  # directly (never splitting .item.answer on commas) and quote the comma label.
+  new_case multi-comma approve
+  call call_q AskUserQuestion "$comma_form"
+  start_hook
+  wait_for 'the comma-label card' on_page
+  key=$(card_keys)
+  answer_card_picks "$key" '["Alpha, beta","Delta"]' 'Alpha, beta, Delta'
+  wait "$HOOK"
+  [ "$(decision behavior)" = allow ] || fail "comma-label picks did not allow: $(cat "$CASE/out")"
+  [ "$(jq -r '.hookSpecificOutput.decision.updatedInput.answers["Which flavors?"]' "$CASE/out")" = '"Alpha, beta", Delta' ] \
+    || fail "comma-label picks format: $(cat "$CASE/out")"
+
+  # A single pick whose label contains a comma is still JSON-quoted, matching
+  # Claude Code's interactive multiSelect output.
+  new_case multi-single-comma approve
+  call call_q AskUserQuestion "$comma_form"
+  start_hook
+  wait_for 'the single comma-label card' on_page
+  key=$(card_keys)
+  answer_card_picks "$key" '["Alpha, beta"]' 'Alpha, beta'
+  wait "$HOOK"
+  [ "$(jq -r '.hookSpecificOutput.decision.updatedInput.answers["Which flavors?"]' "$CASE/out")" = '"Alpha, beta"' ] \
+    || fail "single comma-label pick format: $(cat "$CASE/out")"
+
+  # A label containing both quotes and a comma is JSON-quoted with escapes.
+  new_case multi-quotes approve
+  call call_q AskUserQuestion "$quotes_form"
+  start_hook
+  wait_for 'the quoted-label card' on_page
+  key=$(card_keys)
+  answer_card_picks "$key" '["Say \"hi\", now","Delta"]'
+  wait "$HOOK"
+  [ "$(jq -r '.hookSpecificOutput.decision.updatedInput.answers["Which labels?"]' "$CASE/out")" = '"Say \"hi\", now", Delta' ] \
+    || fail "quoted-label picks format: $(cat "$CASE/out")"
+  pass "several-pick questions publish with --several and return structured picks including comma labels"
+}
+
+test_mixed_one_pick_and_several_pick_form() {
+  local mixed k1 k2
+  local -a keys=()
+  mixed='{"questions":[{"question":"Which color?","options":[{"label":"Blue"},{"label":"Green"}],"multiSelect":false},{"question":"Which flavors?","options":[{"label":"Alpha, beta"},{"label":"Gamma"},{"label":"Delta"}],"multiSelect":true}]}'
+  new_case mixed-answerable approve
+  call call_q AskUserQuestion "$mixed"
+  start_hook
+  wait_cards 2
+  [ "$(command_run list | jq -r '.prompts[0].answerable')" = true ] || fail "a mixed form was not answerable"
+  [ "$(on_page | wc -l)" = 2 ] || fail "a mixed form did not get two cards: $(on_page)"
+  keys=()
+  while IFS= read -r k; do keys+=("$k"); done < <(card_keys)
+  k1=${keys[0]} k2=${keys[1]}
+  [ "$(card "$k1" .several)" = false ] || fail "the one-pick card in a mixed form got --several: $(card "$k1" '')"
+  [ "$(card "$k2" .several)" = true ] || fail "the several-pick card in a mixed form lacked --several: $(card "$k2" '')"
+  [ "$(card "$k1" '.options | join(",")')" = Blue,Green ] || fail "mixed card 1 options: $(card "$k1" .options)"
+  [ "$(card "$k2" '.options | join("|")')" = 'Alpha, beta|Gamma|Delta' ] || fail "mixed card 2 options: $(card "$k2" .options)"
+  answer_card "$k1" Green
+  sleep 1.5
+  [ ! -s "$CASE/out" ] || fail "a mixed form answered before the several-pick card had picks: $(cat "$CASE/out")"
+  answer_card_picks "$k2" '["Alpha, beta","Delta"]' 'Alpha, beta, Delta'
+  wait "$HOOK"
+  [ "$(decision behavior)" = allow ] || fail "a mixed form did not allow: $(cat "$CASE/out")"
+  [ "$(jq -r '.hookSpecificOutput.decision.updatedInput.answers["Which color?"]' "$CASE/out")" = Green ] \
+    || fail "mixed form one-pick answer: $(cat "$CASE/out")"
+  [ "$(jq -r '.hookSpecificOutput.decision.updatedInput.answers["Which flavors?"]' "$CASE/out")" = '"Alpha, beta", Delta' ] \
+    || fail "mixed form several-pick answer: $(cat "$CASE/out")"
+  [ "$(card "$k1" .status)$(card "$k2" .status)" = 'closedclosed' ] \
+    || fail "mixed form cards stayed open: $(card "$k1" .status) $(card "$k2" .status)"
+  pass "a form mixing one-pick and several-pick questions is answered in full from the page"
+}
+
+test_older_quarterdeck_keeps_several_pick_text_only() {
   local form mixed id
   form='{"questions":[{"question":"Which color?","options":[{"label":"Blue"},{"label":"Green"}],"multiSelect":true}]}'
   mixed='{"questions":[{"question":"Which color?","options":[{"label":"Blue"}]},{"question":"Pick toppings?","options":[{"label":"X"}],"multiSelect":true}]}'
-  new_case multiselect approve
+  new_case multiselect-old approve
   call call_q AskUserQuestion "$form"
-  start_hook
+  FAKE_PAGE_NO_SEVERAL=1 start_hook
   wait_for 'the form' on_page
-  [ "$(command_run list | jq -r '.prompts[0].answerable')" = false ] || fail "a several-pick form was offered as answerable"
-  [ "$(item '.options | length')" = 0 ] || fail "the several-pick form's card offered options: $(item .options)"
-  assert_contains "$(item .body)" 'Answer this one in the session itself.' "the several-pick form did not say to answer in the session"
+  [ "$(command_run list | jq -r '.prompts[0].answerable')" = false ] || fail "older Quarterdeck offered a several-pick form as answerable"
+  [ "$(item .several)" = false ] || fail "older Quarterdeck received --several: $(item '')"
+  [ "$(item '.options | length')" = 0 ] || fail "older Quarterdeck card offered options: $(item .options)"
+  assert_contains "$(item .body)" 'Answer this one in the session itself.' "older Quarterdeck did not say to answer in the session"
   id=$(command_run list | jq -r '.prompts[0].id')
   if command_run answer "$id" Blue >/dev/null; then fail "a several-pick form took a one-text answer"; fi
   settle_call call_q
   wait "$HOOK"
   [ "$(item .status)" = closed ] || fail "the several-pick form answered in the session stayed on the page"
 
-  new_case mixed approve
+  new_case mixed-old approve
   call call_q AskUserQuestion "$mixed"
-  start_hook
+  FAKE_PAGE_NO_SEVERAL=1 start_hook
   wait_for 'the mixed form' on_page
-  [ "$(command_run list | jq -r '.prompts[0].answerable')" = false ] || fail "a form with a several-pick question was offered as answerable"
-  [ "$(on_page | wc -l)" = 1 ] || fail "a form with a several-pick question got more than the one text card"
+  [ "$(command_run list | jq -r '.prompts[0].answerable')" = false ] || fail "older Quarterdeck offered a mixed form as answerable"
+  [ "$(on_page | wc -l)" = 1 ] || fail "older Quarterdeck gave a mixed form more than one text card"
+  [ "$(item .several)" = false ] || fail "older Quarterdeck mixed card received --several"
+  [ "$(item '.options | length')" = 0 ] || fail "older Quarterdeck mixed card offered options"
   settle_call call_q
   wait "$HOOK"
   [ "$(item .status)" = closed ] || fail "the mixed form answered in the session stayed on the page"
-  pass "a question that allows several picks keeps today's text card for the session"
+  pass "an older Quarterdeck lacking --several keeps today's text-only card for the whole form"
+}
+
+test_malformed_several_pick_answers_are_ignored() {
+  local form key file
+  form='{"questions":[{"question":"Which colors?","options":[{"label":"Blue"},{"label":"Green"},{"label":"Red"}],"multiSelect":true}]}'
+
+  # Every malformed shape is ignored while waiting, and a valid re-answer still works.
+  new_case multi-malformed approve
+  call call_q AskUserQuestion "$form"
+  start_hook
+  wait_for 'the card' on_page
+  key=$(card_keys)
+  file=$(card_file "$key")
+  cp "$file" "$CASE/card.open.json"
+
+  # 1. Unknown option pick
+  answer_card_picks "$key" '["Blue","Purple"]'
+  sleep 1.3
+  [ ! -s "$CASE/out" ] || fail "an unknown pick produced an answer: $(cat "$CASE/out")"
+
+  # 2. Empty pick list
+  answer_card_picks "$key" '[]' ''
+  sleep 1.3
+  [ ! -s "$CASE/out" ] || fail "an empty pick list produced an answer: $(cat "$CASE/out")"
+
+  # 3. Text-only answer with no picks array
+  cp "$CASE/card.open.json" "$file"
+  answer_card "$key" 'Blue, Red'
+  sleep 1.3
+  [ ! -s "$CASE/out" ] || fail "a text-only answer without picks was accepted for multiSelect: $(cat "$CASE/out")"
+
+  # 4. Non-array picks, non-string pick, and duplicate picks
+  for bad in '"Blue"' '["Blue",42]' '["Blue","Blue"]'; do
+    cp "$CASE/card.open.json" "$file"
+    answer_card_picks "$key" "$bad" 'Blue'
+    sleep 1.3
+    [ ! -s "$CASE/out" ] || fail "malformed picks ($bad) produced an answer: $(cat "$CASE/out")"
+  done
+
+  # 5. Malformed non-JSON record
+  printf 'not json\n' >"$file"
+  sleep 1.3
+  [ ! -s "$CASE/out" ] || fail "a malformed non-JSON record produced an answer: $(cat "$CASE/out")"
+
+  # Replacing with valid picks still succeeds.
+  cp "$CASE/card.open.json" "$file"
+  answer_card_picks "$key" '["Blue","Red"]'
+  wait "$HOOK"
+  [ "$(decision behavior)" = allow ] || fail "valid picks after malformed ones did not allow: $(cat "$CASE/out")"
+  [ "$(jq -r '.hookSpecificOutput.decision.updatedInput.answers["Which colors?"]' "$CASE/out")" = 'Blue, Red' ] \
+    || fail "valid picks answer after recovery: $(cat "$CASE/out")"
+
+  # Safe fallback: when a bad pick is never replaced and the session settles on
+  # screen, nothing is sent to Claude and the card closes cleanly.
+  new_case multi-bad-fallback approve
+  call call_q AskUserQuestion "$form"
+  start_hook
+  wait_for 'the fallback card' on_page
+  key=$(card_keys)
+  answer_card_picks "$key" '["Purple"]'
+  sleep 1.3
+  [ ! -s "$CASE/out" ] || fail "a bad pick produced an answer before fallback: $(cat "$CASE/out")"
+  settle_call call_q
+  wait "$HOOK"
+  [ ! -s "$CASE/out" ] || fail "a bad pick produced a decision on session settle: $(cat "$CASE/out")"
+  [ "$(item .status) $(logged)" = 'closed answered session' ] || fail "fallback close: $(item .status) $(logged)"
+  pass "unknown, empty, text-only, duplicate, and malformed pick records are never turned into answers"
+}
+
+test_real_quarterdeck_several_picks() {
+  local qd mixed k1 k2 show1 show2
+  local -a keys=()
+  qd=$(command -v firstmate-quarterdeck 2>/dev/null || true)
+  if [ -z "$qd" ] || ! "$qd" add --help 2>/dev/null | grep -q -- '--several'; then
+    pass "real firstmate-quarterdeck --several not installed (skipped live CLI integration)"
+    return 0
+  fi
+  mixed='{"questions":[{"question":"Which color?","options":[{"label":"Blue"},{"label":"Green"}],"multiSelect":false},{"question":"Which flavors?","options":[{"label":"Alpha, beta"},{"label":"Gamma"},{"label":"Delta"}],"multiSelect":true}]}'
+  new_case real-qd-mixed approve
+  printf 'cli=firstmate-quarterdeck\nhome-id=test-home\nlabel=Test home\n' >"$CASE/home/config/quarterdeck"
+  call call_q AskUserQuestion "$mixed"
+  start_hook
+  wait_cards 2
+  keys=()
+  while IFS= read -r k; do keys+=("$k"); done < <(card_keys)
+  k1=${keys[0]} k2=${keys[1]}
+  show1=$(QUARTERDECK_HOME="$CASE/ledger" "$qd" show "$k1" --json) || fail "show card 1 failed"
+  show2=$(QUARTERDECK_HOME="$CASE/ledger" "$qd" show "$k2" --json) || fail "show card 2 failed"
+  [ "$(jq -r '.item.several // false' <<<"$show1")" = false ] || fail "real Quarterdeck card 1 set several: $show1"
+  [ "$(jq -r '.item.several // false' <<<"$show2")" = true ] || fail "real Quarterdeck card 2 lacked several: $show2"
+  [ "$(jq -r '.item.options | join("|")' <<<"$show2")" = 'Alpha, beta|Gamma|Delta' ] \
+    || fail "real Quarterdeck card 2 options: $show2"
+  QUARTERDECK_HOME="$CASE/ledger" "$qd" answer "$k1" Green >/dev/null || fail "answer card 1 failed"
+  QUARTERDECK_HOME="$CASE/ledger" "$qd" answer "$k2" --pick 'Alpha, beta' --pick 'Delta' >/dev/null \
+    || fail "answer card 2 failed"
+  wait "$HOOK"
+  [ "$(decision behavior)" = allow ] || fail "real Quarterdeck mixed form did not allow: $(cat "$CASE/out")"
+  [ "$(jq -r '.hookSpecificOutput.decision.updatedInput.answers["Which color?"]' "$CASE/out")" = Green ] \
+    || fail "real Quarterdeck card 1 answer: $(cat "$CASE/out")"
+  [ "$(jq -r '.hookSpecificOutput.decision.updatedInput.answers["Which flavors?"]' "$CASE/out")" = '"Alpha, beta", Delta' ] \
+    || fail "real Quarterdeck card 2 answer: $(cat "$CASE/out")"
+  show1=$(QUARTERDECK_HOME="$CASE/ledger" "$qd" show "$k1" --json)
+  show2=$(QUARTERDECK_HOME="$CASE/ledger" "$qd" show "$k2" --json)
+  [ "$(jq -r '.item.status' <<<"$show1")$(jq -r '.item.status' <<<"$show2")" = 'closedclosed' ] \
+    || fail "real Quarterdeck cards stayed open: $show1 / $show2"
+  [ "$(jq -r '.item.resultStatus' <<<"$show1")$(jq -r '.item.resultStatus' <<<"$show2")" = 'donedone' ] \
+    || fail "real Quarterdeck cards lacked done result: $show1 / $show2"
+  pass "real firstmate-quarterdeck in an isolated QUARTERDECK_HOME round-trips a mixed form with comma labels"
 }
 
 test_a_form_answered_in_the_session_closes_its_cards() {
@@ -576,7 +830,11 @@ test_an_identical_earlier_call_is_not_this_one
 test_a_large_edit_is_shown_and_followed
 test_setting_change_applies_to_a_waiting_prompt
 test_questions_wait_for_the_captain
-test_a_several_pick_form_keeps_its_text
+test_several_pick_questions
+test_mixed_one_pick_and_several_pick_form
+test_older_quarterdeck_keeps_several_pick_text_only
+test_malformed_several_pick_answers_are_ignored
+test_real_quarterdeck_several_picks
 test_a_form_answered_in_the_session_closes_its_cards
 test_sweep_and_waiting_period
 test_a_page_that_fails_or_hangs

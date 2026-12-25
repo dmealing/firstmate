@@ -459,11 +459,17 @@ stop_engine_turn() {
 cleanup() {
   local rc=$? f
   trap - EXIT HUP TERM INT
-  # A signal can land inside the handled-turn settle, which holds the queue and
-  # marker locks; the grant release below needs the queue lock, so drop any of
-  # them this process still owns first (fm_lock_release ignores foreign owners).
-  fm_lock_release "$STATE/.watcher-down.lock" 2>/dev/null || true
-  fm_lock_release "$FM_WAKE_QUEUE_LOCK" 2>/dev/null || true
+  # A signal can land inside the handled-turn settle, which takes the queue and
+  # marker locks; the grant release below waits without limit for the queue
+  # lock, so drop any of them this process still owns first (fm_lock_release
+  # ignores foreign owners). Join an interrupted publication before that: its
+  # child could otherwise publish a lock naming this live host after the sweep,
+  # and the host would then wait on its own lock forever.
+  fm_lock_wait_pending_mutation
+  for f in "$STATE/.watcher-down.lock" "$FM_WAKE_QUEUE_LOCK"; do
+    fm_lock_release "$f" 2>/dev/null || true
+    fm_lock_release "$f.steal" 2>/dev/null || true
+  done
   if [ "$ENGINE_RUNNING" -eq 1 ]; then
     stop_engine_turn
   fi
@@ -1287,9 +1293,17 @@ if ! host_still_owner; then
   stand_down "this session does not own supervision"
 fi
 trap cleanup EXIT
-trap 'exit 129' HUP
-trap 'exit 143' TERM
-trap 'exit 130' INT
+# Exit with a status on a signal. The ")" line is never run: bash 5.2 can run a
+# trap while it is still expanding a command substitution, and then parses the
+# trap text up to that substitution's ")". Without one it reports a syntax error
+# and drops the exit, so the host ends with status 1 or ignores the stop.
+exit_on() {  # <signal> <status>
+  # shellcheck disable=SC2064 # The status is fixed when the trap is set.
+  trap "exit $2"$'\n)' "$1"
+}
+exit_on HUP 129
+exit_on TERM 143
+exit_on INT 130
 activate || { echo "supervision-host stood down: the host record could not be written"; exit 0; }
 log_line "start	gen=$GEN	primary=$PRIMARY"
 

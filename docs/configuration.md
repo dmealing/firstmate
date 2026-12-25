@@ -11,10 +11,11 @@ Start with the directory layout, then use the setting reference for the behavior
 | Task windows and worker tools | [Runtime backend](#runtime-backend-configbackend--fm_backend) and [harness support](#harness-support) |
 | Worker permissions, accounts, or environment | [Codex approval review](#codex-automatic-approval-review), [Claude permission mode](#claude-permission-mode-configclaude-permission-mode), [permission prompts](#permission-prompts-configpermission-prompts), [Codex permission mode](#codex-permission-mode-configcodex-permission-mode), [persistent managed-policy failover](#persistent-managed-policy-failover), [Claude worker compact window](#claude-worker-compact-window-configclaude-compact-window), [Claude worker start-prompt trim](#claude-worker-start-prompt-trim-configclaude-worker-plugins-off), [Claude lean worker profile](#claude-lean-worker-profile-configclaude-worker-lean), [Claude worker Remote Control](#claude-worker-remote-control-configworker-remote-control), [worker account pin](#worker-account-pin-configclaude-account-configpi-account), [several Claude accounts](#several-claude-accounts-configclaude-accounts), [several Codex accounts](#several-codex-accounts-configcodex-accounts), [worker tool exclusions](#worker-tool-exclusions-configcrew-exclude-tools), [worker launch environment](#worker-launch-environment-configlaunch-env-allowlist), and its [Orca environment source](#orca-environment-source-configlaunch-env-tmux-session) |
 | Launching a primary session or using a built-in skill | [Requirements](#requirements) and [built-in skills](#built-in-skills) |
-| Backlog, preferences, and memory | [Backlog backend](#backlog-backend-taskstoml--configbacklog-backend), [captain preferences](#captain-preferences-datacaptainmd--datacaptain-sharedmd), [external memory tiers](#external-memory-tiers-memory-layering-section), [record export](#record-export-configrecord-export-root), [local worker run log](#local-worker-run-log), [startup memory budget](#startup-memory-budget-configstartup-memory-budget), [stow guard](#stow-guard-configstow-guard), and [notes audit](#notes-audit-confignotes-auditjson) |
+| Backlog, preferences, and memory | [Backlog backend](#backlog-backend-taskstoml--configbacklog-backend), [queue order](#queue-order-dataqueue-order), [captain preferences](#captain-preferences-datacaptainmd--datacaptain-sharedmd), [external memory tiers](#external-memory-tiers-memory-layering-section), [record export](#record-export-configrecord-export-root), [local worker run log](#local-worker-run-log), [startup memory budget](#startup-memory-budget-configstartup-memory-budget), [stow guard](#stow-guard-configstow-guard), and [notes audit](#notes-audit-confignotes-auditjson) |
 | Supervision and presentation | [Pi supervision branch](#pi-supervision-branch), [supervisor session marker](#supervisor-session-marker-fm_supervisor_session), [supervision host](#supervision-host-configsupervision-host), [Codex native Stop park](#codex-native-stop-park-configcodex-stop-park), [away standing-order dispatch](#away-standing-order-dispatch-configaway-standing-dispatch), [warm-cache compaction](#warm-cache-compaction-configwarm-compact), [freshness gate](#freshness-gate-configfm-ask-freshness), and [Calm preference](#calm-preference-configcalm) |
-| Persistent secondmates | [Secondmate routes](#secondmate-routes-datasecondmatesmd) and [Claude lean secondmate profile](#claude-lean-secondmate-profile-configclaude-secondmate-lean) |
+| Persistent secondmates | [Secondmate routes](#secondmate-routes-datasecondmatesmd), [secondmate estate hold](#secondmate-estate-hold-stateestate-holdjson), and [Claude lean secondmate profile](#claude-lean-secondmate-profile-configclaude-secondmate-lean) |
 | Review bots on owned GitHub pull requests | [Contribution review bots](#contribution-review-bots-configcontribution-review-bots) |
+| Letting merged work go live by itself | [Automatic deploys](#automatic-deploys-configauto-deploy) |
 | Stopping idle workers and secondmates to free memory | [Idle session exit](#idle-session-exit-configidle-exit) |
 | Replies on GitHub issues the home opened | Enable [`config/contribution-issue-replies`](#issue-replies-configcontribution-issue-replies) only if you accept the prompt injection risk of letting anyone, including untrusted non-maintainers, wake the agent with a reply. |
 | Stopping idle workers while a PR awaits review, and cleanup on merge | [Park on review](#park-on-review) |
@@ -45,6 +46,7 @@ Each entry names the setting, its file, its group, its type, its default, when a
 A setting's name is its path under `config/`, such as `calm` or `crew-dispatch.json`.
 Per-secondmate account pins use the secondmate id in the name, such as `secondmate-accounts/<id>/claude-account`.
 A registered project's delivery mode and merge posture are `project.<name>.mode` and `project.<name>.yolo`, stored as that project's bracket tokens in `data/projects.md`.
+A home's explicit queue order is `queue-order`, stored in `data/queue-order` and validated against that home's open queued and held backlog items.
 `list` shows each template row once and then one row for each registered project and each existing per-secondmate directory.
 
 | Type | Value and file |
@@ -91,6 +93,7 @@ These settings are captain-only:
 
 - Account pins and account lists: `claude-account`, `pi-account`, `claude-accounts`, `codex-accounts`, `secondmate-accounts/<id>/*`, and `t3code-instances`.
 - Merge posture: `project.<name>.yolo`.
+- Deploy posture: `auto-deploy`.
 - Settings that run a command: `watch.env`, `wedge-alarm`, `nm-home-resolver`, `self-update-source`, and `watched-tools.json`.
 - Settings that loosen a safety boundary: `wedge-evidence-guards`, `claude-permission-mode`, `permission-prompts`, `codex-permission-mode`, `codex-approval-mode`, `launch-env-allowlist`, `dispatch-never-send`, `voice-read-deny`, `voice-read-scope`, `external-review-backup`, `crew-exclude-tools`, `claude-worker-plugins-off`, `herdr-lifecycle-spawn-guard`, `contribution-issue-replies`, `away-standing-dispatch`, and `gate-skip-projects`.
 
@@ -198,7 +201,7 @@ Each effective `FM_HOME` contains private operational directories.
 
 - Project and secondmate registries.
 - Captain preferences and optional shared captain preferences.
-- Learnings, backlog, briefs, scout reports, optional task status archives, and the optional per-task no-mistakes pipeline-spend ledger.
+- Learnings, backlog, explicit queue order (`data/queue-order`), briefs, scout reports, optional task status archives, and the optional per-task no-mistakes pipeline-spend ledger.
 - Explicitly installed content-addressed extension packages under `data/extensions/packages/`.
 - Backups and the audit log of changes made through the [settings command](#settings-command-binfm-settingssh).
 
@@ -213,6 +216,7 @@ Each effective `FM_HOME` contains private operational directories.
 - Private secondmate config-reread generations with their retry and quarantine state.
 - Per-task steering-inbox records under `state/<id>.inbox/` (`bin/fm-task-inbox-lib.sh`).
 - Parent-owned secondmate pending-reply records under `state/pending-replies/` (`bin/fm-pending-reply-lib.sh`).
+- Optional per-secondmate estate hold record at `state/estate-hold.json` (`bin/fm-estate-hold-lib.sh`).
 
 `config/` holds local gitignored operating choices, including explicit extension bindings under `config/extensions.d/`.
 
@@ -504,6 +508,7 @@ The file may be empty or hold one line with the Claude model name or alias for t
 It takes effect only while the dispatcher service runs, and it needs `config/fleet-ledger` and `config/quarterdeck` (or legacy `config/attention-ledger`).
 The model is read at each decision, and removing the file makes the service hand the wakes back and stop.
 Absent, supervision is unchanged.
+`FM_DISPATCHER_LOOK_LIMIT_SECS` in the service's environment sets how long a task can go without a model look (default 14400, four hours); `bin/fm-dispatcher.sh` documents it with the other settings.
 It is not inherited by secondmate homes, because each home is switched on by itself.
 Follow the [switch-on steps](dispatcher.md#switch-on) rather than creating the file alone.
 
@@ -523,7 +528,7 @@ A home that does not run the host behaves exactly as it does without it, and a P
 While the home runs the host, the primary's arm owner runs it in place of the watcher arm.
 The host handles wakes on the engine under the [posture rules](supervision-host.md#postures), including an away record and attended operation on a Claude or Cursor primary with a verified dialog mirror.
 On that home, `/afk` launches no away daemon; see [Quiet mode](supervision-host.md#quiet-mode) for `/quiet`'s attended statement and fallback.
-The same gate governs the primary's dialog-mirror hooks (`bin/fm-host-mirror.sh`), which record on a Claude or Cursor primary ([supervision-host.md](supervision-host.md#the-dialog-mirror)).
+The same gate governs a main home's dialog-mirror hooks (`bin/fm-host-mirror.sh`), which record on a Claude or Cursor primary ([supervision-host.md](supervision-host.md#the-dialog-mirror)); a secondmate home still records its turn-end final reply regardless of that gate ([turnend-guard.md](turnend-guard.md#second-mate-turn-end-reply-recording)).
 Grok's arm command is rendered at session start, so a change to its host mode takes effect at its next session start; the other arm owners check the gate at every arm.
 
 ### Engine selection
@@ -665,9 +670,24 @@ Either would place a row In flight without a task record, status file, or inbox,
 The wrapper still passes through the documented direct transition `tasks-axi start <id>`.
 Completion refuses to report success until the item is closed, and session start reconciles this home's own books after an interrupted run.
 
-Firstmate dispatches ready work in the order `bin/fm-tasks-axi.sh ready` lists it: highest backlog priority first (0, then 1, through 4), with an item that has no priority counted as normal (2) and backlog order kept within one priority.
-`tasks-axi ready` itself lists backlog order, so the wrapper and the session-start digest's ready group apply that order ([`bin/fm-tasks-axi-lib.sh`](../bin/fm-tasks-axi-lib.sh) `fm_tasks_axi_ready_by_priority`).
-The Quarterdeck answers that set a priority, and the priority each one sets, are owned by [Quarterdeck](quarterdeck.md).
+Firstmate dispatches ready work in the order `bin/fm-tasks-axi.sh ready` lists it: this home's explicit queue order (`data/queue-order`) first, then highest backlog priority first (0, then 1, through 4), with an item that has no priority counted as normal (2) and backlog order kept within one priority.
+`tasks-axi ready` itself lists backlog order, so the wrapper and the session-start digest's ready and held groups apply that order ([`bin/fm-tasks-axi-lib.sh`](../bin/fm-tasks-axi-lib.sh) `fm_tasks_axi_ready_by_priority` and `fm_tasks_axi_order_task_list`).
+The Quarterdeck answers that set a priority and update the queue order are owned by [Quarterdeck](quarterdeck.md).
+
+### Queue order (data/queue-order)
+
+Each home may keep a durable explicit order of queued and held task ids at `data/queue-order`, one task id per line.
+On read, blank lines and `#` comments are ignored, duplicate ids keep their first occurrence, and any id that has closed, moved to unheld in-flight work, or vanished from the backlog drops out silently.
+Items listed in `data/queue-order` come first in that exact order, ahead of any unlisted items regardless of backlog priority.
+Unlisted items keep their current order after the listed ones: highest backlog priority first (0 through 4, normal 2) and backlog order within a priority for ready work, or existing order for held work.
+
+When Quarterdeck applies a `Do it now` or `Next` release, it sets the backlog priority (0 or 1) and updates `data/queue-order` atomically under the shared queue-order lock (`bin/fm-queue-order-lib.sh`): `Do it now` moves the task to position 1, and `Next` places it right after any leading priority-0 tasks (or, when `data/queue-order` is currently empty, after any existing queued priority-0 tasks in backlog order).
+A later explicit reorder through `bin/fm-settings.sh set queue-order` replaces the whole order atomically, so moving a task ahead of an earlier `Do it now` or `Next` item takes effect without changing its backlog priority.
+
+Read the active order with `FM_HOME=<home> bin/fm-settings.sh get queue-order`, `FM_HOME=<home> bin/fm-fleet-read.sh queue-order`, or the `backlog.queue_order` member of `bin/fm-fleet-snapshot.sh` (and `queue_order` in `state/home-summary.json`).
+Replace the whole order atomically in one call with `FM_HOME=<home> bin/fm-settings.sh set queue-order -` (passing one task id per line on stdin, or an empty value or `--unset` to clear it).
+Validation refuses unknown ids, closed (`done`) ids, unheld in-flight ids, duplicates, and malformed or unsafe ids with a clear message before writing anything.
+The file is per-home under `data/` and is not inherited from the primary home by secondmates.
 
 When a spawn is interrupted after launch delivery began, its exit path re-reads the paired task record and the backlog row under the same per-task lock as the commit, repairs a row the commit believed it had moved, and reports only what was verified or honestly attempted, never intent phrased as outcome ([`bin/fm-spawn.sh`](../bin/fm-spawn.sh); [`tests/fm-backlog-atomicity.test.sh`](../tests/fm-backlog-atomicity.test.sh)).
 
@@ -1428,6 +1448,29 @@ The optional local, gitignored `config/validation-admit` file overrides either l
 The file may hold optional `key=value` lines (`max-load1=<number>` for an explicit 1-minute load limit, `min-avail-gb=<number>` for minimum available memory in GB); blank lines and `#` comments are ignored, and an unusable value keeps its default.
 The script's header owns the verdict line, the spacing, wait, and jitter rules, and the exit codes; `bin/fm-host-probe-lib.sh` owns the probes.
 
+## Automatic deploys (config/auto-deploy)
+
+The optional local, gitignored `config/auto-deploy` file is the switch that lets a project's merged work go live by itself.
+Each line is `<project> on|off [paused-with=<other project>]`; `paused-with` also holds the project while the other one is paused.
+Without the file, or without a line, a project is off, so every project starts off.
+A project that is off is still decided: `bin/fm-deploy.sh status` and the journal say what would have been deployed.
+Merged work that changes only documents or CI files starts no deploy.
+Only an ask of `never` deploys by itself; as a present limit, `risky only` is held like any other value.
+A deploy the estate declines and never runs keeps holding its project until `bin/fm-deploy.sh decline <deploy-id>` closes it; never use it for a deploy that ran, failed, or may still be running.
+Do not switch a project on until something undoes and reports its failed deploys, because `bin/fm-deploy.sh` does not.
+How a project deploys, its command, its undo, and whether to ask are the Plan's own settings (`work-axi project show <project>`) and are not repeated here.
+
+A pull request counts as having passed its checks under this rule:
+
+- When GitHub reports any check on its head, only GitHub counts, and a failed or running check blocks.
+- When GitHub reports none, no-mistakes' own record of the run on that head must show that both Test and Lint passed; skipped, warned, missing, or unreadable is not proof.
+- Only when no-mistakes' record was read and has no run for that pull request does the no-mistakes section of its text count; a missing or unreadable database holds the project.
+- One pull request without proof holds everything that would go live with it.
+
+The evidence used is recorded with each decision.
+The file belongs in the home whose dispatcher receives the live checker's signals; it is captain-only and not inherited by secondmate homes.
+[`bin/fm-deploy.sh`](../bin/fm-deploy.sh) owns the full list of what holds a deploy, the signal, and the records.
+
 ## Small-change gate skip (config/gate-skip-projects)
 
 The optional local, gitignored `config/gate-skip-projects` file lists registered project names, one per line, where `bin/fm-gate-skip.sh` may allow a small, safe change to skip the `no-mistakes` pipeline gate after running the default branch's configured test and lint commands.
@@ -1662,7 +1705,7 @@ Only explicit keys with valid source `[at=<epoch>]` timestamps can be aged.
 Repeats start at that interval, double after each repeat, and cap at `FM_OPEN_DECISION_BACKOFF_MAX_SECS`, which defaults to `14400` seconds.
 Both settings must be canonical positive integers of at most nine digits, with the cap at least the threshold.
 Invalid settings stop the watcher with an error when the flag is present.
-Pass them in the watcher's environment, or export them in `config/watch.env` for watchers started through `bin/fm-watch-arm.sh`.
+Pass them in the watcher's environment, or export them in `config/watch.env` for watchers started through `bin/fm-watch-arm.sh` or the dispatcher.
 The flag is home-local and is not inherited by secondmate homes.
 `bin/fm-watch.sh`'s `open_decision_reminder_tick` owns the per-key schedule, which persists across watcher restarts.
 
@@ -1753,12 +1796,12 @@ The [`fm-spawn.sh` header](../bin/fm-spawn.sh) owns the exact base rule, and the
 ## Gate defaults (.no-mistakes.yaml)
 
 The tracked [`.no-mistakes.yaml`](../.no-mistakes.yaml) sets `test.evidence.store_in_repo: true` and runs the canonical [shell/workflow lint](../bin/fm-lint.sh) followed by the [Pi production-consumer typecheck](../tests/fm-pi-primary-types.test.sh) in the compiler-owning lint phase.
-Its `commands.test` runs only the existing test scripts a change touches, through `bin/fm-test-run.sh --touched`, and `test.live_evidence: false` ends the Test step there when they pass, with no agent.
-Its `test.instructions` reach an agent only when that command fails, and keep it to repairing the failed script and off full-suite or family walks, which CI owns.
+Its `commands.test` runs no behavior test: `bin/fm-test-run.sh --check-coverage` proves in seconds that every test script belongs to a GitHub job, and `test.live_evidence: false` ends the Test step there when it passes, with no agent.
+Its `test.instructions` reach an agent only when that command fails, and keep it to repairing that coverage failure without running behavior tests.
 Storing evidence in the repo publishes each run's test artifacts to the orphan `no-mistakes/evidence` branch and links them from the PR body, instead of keeping them on local disk under the no-mistakes home.
 
 That branch shares no history with code branches, so evidence never enters a pushed feature branch or the default branch; the worktree's `.no-mistakes/` stays local and CI rejects tracked entries under that path.
-The [`firstmate-coding-guidelines` skill](../.agents/skills/firstmate-coding-guidelines/SKILL.md#no-mistakes-test-configuration) owns why `commands.test` stays this narrow.
+The [`firstmate-coding-guidelines` skill](../.agents/skills/firstmate-coding-guidelines/SKILL.md#no-mistakes-test-configuration) owns the test policy: what a worker runs before validation, and what GitHub runs.
 
 `commands.test` executes code, so no-mistakes honors it only from the default-branch copy of `.no-mistakes.yaml`; a pushed branch cannot change what the gate runs.
 See [CONTRIBUTING.md](../CONTRIBUTING.md) for the firstmate-specific local test policy and entry points.
@@ -1997,6 +2040,31 @@ This does not relax protection for any other untracked file.
 An existing linked-worktree home that predates this rule advances through its marker-only state during its next bootstrap or spawn local sync, after which Git ignores the marker normally.
 
 A local standalone-clone home cannot receive a primary-local commit through that no-fetch sync, so it receives the rule through `/updatefirstmate` instead.
+
+## Secondmate estate hold (state/estate-hold.json)
+
+A local secondmate home can be placed on hold and later resumed through [`bin/fm-estate-hold.sh`](../bin/fm-estate-hold.sh).
+The hold record lives inside the secondmate's own home at `state/estate-hold.json` (schema `fm-estate-hold.v1`; [`bin/fm-estate-hold-lib.sh`](../bin/fm-estate-hold-lib.sh) owns its exact format and read/write contract), so the mate's own scripts read it without asking another home.
+Because it lives under gitignored `state/`, the hold survives session restarts and `/updatefirstmate`.
+When the file is absent, the mate is not on hold and behaves identically to a home without one; an unreadable, symlinked, or malformed file fails closed and refuses spawns and relaunches until repaired or removed.
+
+The record stores `mode` (`finish` or `stop`), `actor`, `set_at` (UTC ISO-8601), `set_at_epoch`, optional `reason`, `stopped_workers` (the task ids stopped by `stop` mode), and `stopped_validations` (the `{task, run_id}` validation runs aborted by `stop` mode).
+
+- **`finish` (default):** `bin/fm-spawn.sh` defers every new ship or scout spawn in that home with one `deferred:` line and exit 75, leaving the backlog item queued, while running workers, their validation runs, merges, and relaunches continue undisturbed.
+- **`stop`:** `bin/fm-spawn.sh` and `bin/fm-control.sh relaunch` defer new ship/scout spawns and relaunches with exit 75, and `bin/fm-estate-hold.sh hold --mode stop` waits for spawns already in flight (up to `FM_ESTATE_HOLD_SPAWN_WAIT` seconds, default 300), exits each ship or scout worker through `bin/fm-control.sh <task> exit`, and then aborts any active or parked `no-mistakes` validation run owned by that worker's worktree and branch by verified run id (`bin/fm-nm-run-lib.sh`) and confirms it stopped.
+  Even when `fm-control.sh exit` fails for a worker, stop still aborts that worker's own validation run while still reporting the worker as failed and exiting non-zero.
+  Only `no-mistakes axi abort --run <id>` is used: nothing is torn down, deleted, forced, reset, discarded, or stashed, so commits, uncommitted changes, task records, and preserved pipeline commits remain recoverable.
+  Each stopped worker and aborted validation run is persisted to the hold record immediately.
+  An active run on the worker's branch that cannot be attributed to its worktree is not aborted and counts as a failure.
+  Any worker, in-flight spawn, or validation run that cannot be stopped or whose state cannot be read is reported by name (and run id when known), the hold remains in place, and the command exits non-zero.
+  Repeating `hold --mode stop` runs over the full ship/scout task list (retrying unreadable endpoints and still-active validations without lifting the hold) and prints `unchanged` only when nothing was stopped and nothing failed.
+
+While a `stop` hold stands, `bin/fm-progress-sweep.sh` does not report, clear, or restart any unfinished, unmerged ship or scout task in that home; after it, `--clear` still keeps each task whose worker the hold ended or tried to exit without confirmation, or whose validation run it aborted, until a relaunch or teardown.
+A worker exited by hand is still cleared.
+In both modes, the secondmate's own session stays running so it can still be talked to.
+`bin/fm-estate-hold.sh resume` removes the record and lists the workers and validation runs that `stop` ended without relaunching them automatically, noting that relaunched workers with aborted validations may need `no-mistakes axi sync --recover` before continuing.
+The mate sees an active hold in its session-start digest (`bin/fm-session-start.sh`), and external dashboards read it alongside the running worker count through `bin/fm-fleet-read.sh hold` ([fleet reads](fleet-reads.md#hold)) or `bin/fm-estate-hold.sh status`.
+Remote secondmates on another host are refused with a clear message on `hold`, `resume`, and single-mate `status`.
 
 ## Harness support
 
@@ -2584,20 +2652,33 @@ Nothing is exported, so a validation gate or any other separately launched Claud
 The default exists because context size drives most quota use: every call re-reads the whole context, and a smaller window keeps the per-call context near half of it.
 A secondmate's supervision state lives in durable files, so compaction loses little there.
 
-The optional local, gitignored `config/claude-compact-window` changes the window.
-Its whitespace-trimmed token is either a token count from 150000 to 1000000, which replaces the default, or `inherit`, which omits the key so every launch follows the captain's own Claude settings.
+Two optional local, gitignored files change the window: `config/claude-compact-window` for ship workers and scouts, and `config/claude-secondmate-compact-window` for secondmates.
+Neither file affects the other kind of launch.
+Each holds one whitespace-trimmed token: a token count from that kind's minimum below to 1000000, which replaces the default, or `inherit`, which omits the key so the launch follows the captain's own Claude settings.
 Use `inherit` to turn the cap off.
-Any other value or an unreadable file refuses every spawn from that home before any endpoint, worktree, or task record exists, and the diagnostic names the accepted values.
+Any other value or an unreadable file refuses every spawn of that kind from that home before any endpoint, worktree, or task record exists, and the diagnostic names the accepted values.
 
 Claude auto-compaction triggers roughly 33,000 tokens below the configured window, so a window set too close to the post-compaction context floor thrashes compaction on every turn.
-Before any endpoint, worktree, or task record exists, `bin/fm-spawn.sh` refuses to launch whenever the effective numeric compact window is below 150000 (a fixed 90000 post-compaction floor plus 60000 headroom), naming the rule, the floor, and the minimum in its diagnostic.
-`inherit` omits `autoCompactWindow` and is unaffected by the floor check.
-`bin/fm-spawn.sh` refuses below 150000, but the recommended size is 180,000 or more.
-Size the window at least 100,000 tokens above the post-compaction floor while that floor is above 80,000; 200000 is the standing choice.
+Before any endpoint, worktree, or task record exists, `bin/fm-spawn.sh` refuses a numeric window below the minimum for that kind, naming the rule, the floor, and the minimum in its diagnostic:
 
-`bin/fm-spawn.sh` reads the file on every spawn and relaunch, so a change reaches the next launch without a restart.
-The file is inherited into secondmate homes, so a secondmate's own Claude crewmates use the same window.
+- Ship workers and scouts: 150000, a 90000 post-compaction floor plus 60000 headroom.
+- Secondmates: 238000, a 145000 post-compaction floor plus 60000 headroom plus the 33000 below the window at which compaction starts, so the headroom is real working room.
+
+A long-lived secondmate holds far more after a compaction than a worker does: measured at 95,572 to 144,853 tokens against 50,675 to 79,361.
+`inherit` omits `autoCompactWindow` and is unaffected by the floor check.
+For ship workers and scouts the recommended size is 180,000 or more, and 200000 is the standing choice.
+
+`bin/fm-spawn.sh` reads the file on every spawn and relaunch, so a change reaches the next launch without a restart of the home; a running session keeps the window it launched with.
+Both files are inherited into secondmate homes, so a secondmate's own Claude crewmates use the same window.
 [`bin/fm-spawn.sh`](../bin/fm-spawn.sh)'s header owns the launch mechanics.
+
+### Compaction working room
+
+Each watcher check sweep measures the working room every local Claude task's session gets between compactions, from its transcript and with no model turn.
+A session whose median room over its last three automatic compactions is under 60,000 tokens queues one `check: compact-room <id>` wake naming the session and its room.
+It is not reported again until its room has recovered or the task runs a new session.
+Raising that kind's window and relaunching the task gives it more room.
+[`bin/fm-compact-room.sh`](../bin/fm-compact-room.sh)'s header owns the measurement; run it by hand to see every session it can judge.
 
 ## Claude worker start-prompt trim (config/claude-worker-plugins-off)
 
@@ -2825,7 +2906,7 @@ A project name may begin with `#` when that `#` is written immediately against t
 A name that is `#`, or that begins with `#` and a space, cannot be declared, because that line is a comment.
 A place is held by every ship or scout with a live session on that project, other than one whose recorded harness is exempt as described below, in the root home or any local secondmate home registered under it, including one working in a separate clone of the same origin, until its ready PR is recorded or it is cleaned up; a local-only ship or a scout holds its place until cleanup.
 A worker whose recorded harness is `gemini` or `agy` runs on a separate subscription outside the worker caps, so it holds no place and its own spawn is never deferred by this cap; the exemption covers only this project cap and not lane capacity or a worker tool limit.
-Capacity bounds live machine load, so a parked lane, whose session has exited and which keeps only its saved branch and local copy, holds no place and never blocks a new worker.
+Capacity bounds live machine load, so a parked lane, whose session has exited and which keeps only its saved branch and local copy, holds no place and never blocks a new worker, unless it is down for its own relaunch as described below.
 A lane whose session cannot be proven absent still holds its place, so an uncertain read never lets the machine go over its limit.
 A lane whose task record is locked by a spawn or lifecycle action in progress, such as a launch that has not reached its session yet, and a lane that `bin/fm-control.sh relaunch` is replacing while it holds the lane's control lock also keep their place.
 A tmux lane whose tmux server cannot be reached, such as a permission error, is not proven absent, so it also keeps its place.
@@ -2834,6 +2915,10 @@ A tmux server that reports `no server running`, or whose socket file is absent (
 A parked lane takes a place again when it goes live: `bin/fm-spawn.sh --relaunch` runs the same admission as a fresh worker and, when live lanes already fill the project, prints one `deferred:` line, exits 75, and leaves the lane parked.
 It defers the same way when another spawn or Treehouse slot return holds the project's shared lock.
 `bin/fm-control.sh relaunch` of a lane whose agent was alive is not counted a second time, because that lane already held its place, unless its prior harness is exempt, in which case it held no place and passes the admission like a parked lane; its relaunch of a lane that was already parked passes the admission, and a deferral there also prints a `deferred:` line, exits 75, leaves the lane parked, and restores its instructions unchanged, so retries add no progress notes.
+When that relaunch stops a live agent and the replacement does not launch, the lane keeps the place it held for 60 minutes from the stop: a new worker is still refused at the limit, and a relaunch of that lane through either command is admitted.
+The kept place counts only while the lane's agent is not confirmed running: once it is, the lane is counted by its current tool alone, like any live worker.
+A failed retry does not extend that time, and `bin/fm-control.sh exit`, idle exit, review park, cleanup, or a relaunch that confirms its replacement is running ends it early.
+`bin/fm-spawn.sh --relaunch` does not wait for its replacement, so it leaves the kept place in the record unless the replacement is already running.
 `bin/fm-park.sh` and `bin/fm-idle-exit.sh` treat that exit as a deferral, not a failure: the record stays and a later tick retries the relaunch.
 The declaration is matched by the spawning clone's directory name, so clones of the same origin share the cap only when they use that same directory name.
 A clone of that origin under a different directory name finds no declaration and is not capped, though its workers are still counted as holders for a same-origin clone that is capped.
@@ -2849,7 +2934,7 @@ harness/gemini+agy 3
 
 The names after `harness/` are recorded harness names joined by `+`, and a harness may appear in only one such line.
 Without such a line there is no such limit.
-Every live ship or scout on one of those tools holds a place until its session ends, even after its PR is recorded, and a parked or uncertain lane is judged as above.
+Every live ship or scout on one of those tools holds a place until its session ends, even after its PR is recorded, and a parked or uncertain lane, or one down for its own relaunch, is judged as above; a lane keeps a relaunch place only among the tools its stopped agent ran on.
 A spawn beyond the limit is deferred with exit 75 like one beyond a project's limit.
 `bin/fm-control.sh relaunch` onto such a tool asks before it stops the old agent, so a deferral there changes nothing.
 
@@ -2860,6 +2945,10 @@ A fresh ship or scout spawn also asks the Plan whether its queued task may start
 When the Plan refuses, the task stays queued with one `deferred:` line giving the Plan's reason, and the spawn exits 75 like a capacity deferral.
 A missing, older, or failed Plan check, or one the Plan cannot answer for this home, starts the task as before and records that it was skipped.
 A relaunch never asks the Plan and is never blocked by it. [`bin/fm-plan-start-lib.sh`](../bin/fm-plan-start-lib.sh) owns the exact check and its record.
+
+In a home the Plan lists, every ship or scout launch also shows the worker its task's numbered Plan checks, and finishing the task passes the worker's answers back, except for a task discarded, declined, or superseded.
+A check left open keeps the task open in the Plan and sends one notice naming it, and never stops cleanup.
+[`bin/fm-plan-checks-lib.sh`](../bin/fm-plan-checks-lib.sh) owns the answer file, the finishing paths, and what an older or missing Plan tool changes.
 
 ## Crew dispatch profiles (config/crew-dispatch.json)
 
@@ -3648,7 +3737,9 @@ The dashboard owns account creation, identity linking, bot installation, and tok
 
 The locked session-start bootstrap step turns the token into local generated state.
 It writes `state/x-watch.check.sh`, a byte-static identity shim for `bin/fm-x-poll.sh`, and `config/x-mode.env`, which exports `FM_CHECK_INTERVAL=30` for watcher processes in that home.
-Independent home-local watcher overrides belong in `config/watch.env` as exported shell assignments; `bin/fm-watch-arm.sh` loads it before `config/x-mode.env`, so Relay retains its required cadence and bootstrap never removes non-Relay tuning. Only watchers started through that arm read it: the Codex checkpoint route (`bin/fm-watch-checkpoint.sh` with no `config/supervision-host`) and the away-mode daemon (`bin/fm-supervise-daemon.sh`) start `bin/fm-watch.sh` directly and use the watcher defaults.
+Independent home-local watcher overrides belong in `config/watch.env` as exported shell assignments; `bin/fm-watch-arm.sh` and the dispatcher (`bin/fm-dispatcher.sh`, at each watcher start) load it before `config/x-mode.env`, so Relay retains its required cadence and bootstrap never removes non-Relay tuning.
+The dispatcher loads both files for its watcher only, not for its own process.
+Only watchers started through those two read it: the Codex checkpoint route (`bin/fm-watch-checkpoint.sh` with no `config/supervision-host`) and the away-mode daemon (`bin/fm-supervise-daemon.sh`) start `bin/fm-watch.sh` directly and use the watcher defaults.
 
 The watcher accepts the shim only when its bytes match the expected generated content, then invokes the trusted repository poll script directly instead of executing state-file source.
 This section owns the Relay cadence contract:
@@ -4290,6 +4381,7 @@ A runner is bound to the HOME that owns it, not to the one session that armed it
 That granularity is deliberate: a persistent source is meant to outlive the turn and the session that armed it, so binding a runner to its arming session would stop exactly the sources this mechanism exists to keep running.
 
 Any activity in the same home refreshes the lease, so a replacement session, another watcher, or an ordinary inspection command keeps a runner of that home alive; a runner whose SOURCE is no longer wanted in a live home is stopped by reconcile when that source is retired, independently of the lease.
+A live session that holds the home's lock also keeps its runners alive after the lease expires, because one long turn can outlast the lease while running nothing that refreshes it.
 The lease is therefore the backstop for a home that is GONE - the torn-down test sandbox this change exists to bound - and not a per-session ownership check.
 
 KNOWN LIMIT: while any activity continues in a home whose original owning session has ended, that activity refreshes the lease and a runner of that home keeps running until its source is retired or the home goes away.
@@ -4301,12 +4393,12 @@ Detaching a runner into its own process group is what lets a persistent source o
 - So a home's process-event state carries a lease that registration, attached start, reconciliation, acknowledgement, listing, and detached launch by a non-runner caller through `reconcile` or `ensure-listening` refresh, and the watcher's reconcile cycle is what keeps it fresh in a live home.
 - An attached public `start` continues refreshing the lease while its caller remains attached.
 - Each runner fails closed unless a small guard starts successfully beside it in a separate process group.
-- That guard accepts the lease only while the state root retains the device/inode identity recorded by the runner's claim, and initiates the verified stop after two consecutive reads cannot prove that identity and lease freshness, so one unreadable read cannot kill a live runner.
+- That guard accepts the lease, or once it is stale a live session holding the home's lock, only while the state root retains the device/inode identity recorded by the runner's claim, and initiates the verified stop after two consecutive reads cannot prove that identity and one of those two, so one unreadable read cannot kill a live runner.
 - Those two reads are spaced half a check interval apart, so the pair the debounce requires completes inside one check interval instead of costing two of them.
 
 **Detection and stop timing**
 
-For a runner whose ownership can still be proved, the nominal detection bound is the lease plus one check interval.
+For a runner whose ownership can still be proved, the nominal detection bound is the lease plus one check interval, counted from the end of the session when that comes after the lease expires.
 The verified stop then runs within its own grace period.
 The lease age is compared in whole seconds, so the configured lease is honoured until that age reads one second past it.
 
@@ -4326,7 +4418,7 @@ The group signal reaches the blocking child and everything under it exactly as r
 
 | Setting | Default | Range | Purpose |
 | --- | --- | --- | --- |
-| `FM_PROCEVENT_OWNER_LEASE_SECONDS` | 600 | 1..86400 | How long a runner continues without activity in its owning home. |
+| `FM_PROCEVENT_OWNER_LEASE_SECONDS` | 600 | 1..86400 | How long a runner continues without activity in its owning home once no live session holds that home's lock. |
 | `FM_PROCEVENT_OWNER_CHECK_SECONDS` | 15 | 1..3600 | Guard detection interval; it reads the lease and recorded state-root identity twice per interval, half an interval apart, so both debounce reads fit inside one interval. |
 | `FM_PROCEVENT_LAUNCH_FLOOR_SECONDS` | 1 | 1..3600 | Minimum time between consecutive launches of one registration generation's stored command; bounds immediately returning sources during the lease window. |
 
@@ -4400,7 +4492,7 @@ The runner proves exactly one durability boundary: output that reached the runne
 The spoken interface in [`docs/voice-relay.md`](voice-relay.md) and the model-backed subcommands of `bin/fm-inbox.sh` reach a paid API in a named account, so no region, model id or AWS profile is shipped as a tracked default.
 Each is one line in a local, gitignored `config/` file, with an environment variable that overrides it for a single run, and a missing required value refuses with the path to write rather than falling back to a value that belongs to another home.
 
-That configuration is the whole opt-in: an unconfigured home cannot start the relay and cannot run `fm-inbox.sh say` or `ask`, while `note`, `announce`, `reply`, `receipts`, `ready`, `status`, `list`, `drain` and `recheck` need no configuration at all because they make no model call.
+That configuration is the whole opt-in: an unconfigured home cannot start the relay and cannot run `fm-inbox.sh say` or `ask`, while `note`, `announce`, `reply`, `receipts`, `ready`, `status`, `list`, `drain`, `test-note` and `recheck` need no configuration at all because they make no model call.
 The voice handover depends on `note`, so it keeps working in a home that has configured nothing.
 
 | File | Environment | Holds |
@@ -4452,18 +4544,29 @@ Once `FM_PAUSE_RESURFACE_SECS` has passed since the park, it surfaces once per t
 A live agent at the endpoint ignores the record, any relaunch drops it, and teardown removes it ([`agent-control.md`](agent-control.md)).
 The flag is a home-local preference and is not inherited by secondmate homes.
 
+## Stalled workers
+
+In every home, each watcher check sweep looks for local ship and scout workers whose session is gone or that have made no progress for `FM_STALL_SECS`.
+Such a worker is relaunched once through `bin/fm-control.sh`; if that fails, or it makes no new progress, it is recorded as stalled and one `check: stalled <id>` wake is queued.
+A relaunch refused by a session or capacity limit is deferred and retried on a later pass, not counted as a failed restart.
+A declared wait that still holds, an open question or hold, a deliberate stop, and an active validation run are never treated as stalls.
+A gone session behind a pause with no `until` time is not relaunched: without `config/progress-sweep` it is recorded as stalled and reported once, and with it the heartbeat sweep owns it.
+The header of `bin/fm-progress-sweep.sh` owns the rules and the `state/<id>.stall` record, and `bin/fm-fleet-snapshot.sh` publishes it as each task's `stall` field.
+Secondmates and remote task records are out of scope.
+Set `FM_STALL_SECS=0` to turn this off.
+
 ## Heartbeat progress sweep (config/progress-sweep)
 
 The optional local, gitignored `config/progress-sweep` presence flag opts this home into the watcher heartbeat's orphan and auto-clear sweep.
 It is off by default: with the file absent, `bin/fm-watch.sh` never runs the sweep and its heartbeat behaves exactly as before.
 With it present, each heartbeat runs `bin/fm-progress-sweep.sh --clear --defer-refusal-mark` with no model call.
-`bin/fm-progress-sweep.sh` (read-only without `--clear`) is the single owner of which items are orphaned or auto-clearable: every In-flight item, and every Queued item `tasks-axi ready` lists, must carry exactly one typed reason it is not progressing (such as a blocker, a hold, a declared wait, a live working or paused worker, the grace window, or full capacity; the script header owns the full list), and an item with none is an orphan.
+`bin/fm-progress-sweep.sh` (read-only without `--clear`) is the single owner of which items are orphaned or auto-clearable: every In-flight item, and every Queued item `tasks-axi ready` lists, must carry exactly one typed reason it is not progressing (such as a blocker, a hold, a declared wait, a live working or paused worker, the grace window, a wait for approval, or full capacity; the script header owns the full list), and an item with none is an orphan.
 Under `--clear`, the sweep automatically puts away local paused or finished ship and scout jobs that have no live session - except jobs awaiting their own validation, an open PR or review, or an open captain question - by running `bin/fm-teardown.sh <id> --keep-branch --reason "<reason>"`, and automatically retries already-merged jobs whose earlier cleanup was refused through ordinary `bin/fm-teardown.sh <id>` once the merged proof holds.
 Cleared jobs leave their kept branch (saving detached-HEAD commits onto a named kept branch first), return their working copy, park or create their Queued backlog item with its existing reason and optional `--until` date, and keep their archived status log and resume notes under `data/<id>/` so a later start continues from the kept branch; successful clears emit no wake and spend no model call.
 Uncommitted or untracked work, or another genuine teardown refusal, never forces, stashes, or discards: the watcher queues `check: auto-clear-refused <id>: <reason>` once per refusal (tracked by `state/.auto-clear-refused-<id>`), and a failed read of live sessions leaves every task untouched.
 The heartbeat queues each remaining orphan once as `check: progress-orphan <id> <reason>` and re-queues it after firstmate acknowledged it without giving the item a reason; an orphan or refusal is never absorbed and resets the heartbeat backoff.
 A sweep that cannot read its structured sources, or that exceeds `FM_PROGRESS_SWEEP_TIMEOUT_SECS` (default 60), is itself queued once as `check: progress-sweep failed`.
-The read-only sweep never parses prose and makes no network calls; `--clear` invokes only the existing `bin/fm-teardown.sh` path.
+The read-only sweep never parses prose and makes no network calls (its approval question goes to the local Plan); `--clear` invokes only the existing `bin/fm-teardown.sh` path.
 Rows owned by secondmate homes and remote task records are out of scope.
 The flag is a home-local preference and is not inherited by secondmate homes.
 
@@ -4535,6 +4638,9 @@ FM_HEARTBEAT=600        # base seconds between heartbeat scans; no-change heartb
 FM_HEARTBEAT_MAX=7200   # heartbeat backoff cap
 FM_PROGRESS_SWEEP_TIMEOUT_SECS=20   # seconds bounding the whole heartbeat progress sweep in a home with config/progress-sweep; a cut sweep queues `check: progress-sweep failed`; invalid or zero values use 20
 FM_PROGRESS_GRACE_SECS=600   # seconds after the newest status-log, task-record, or steering-inbox write during which an In-flight item counts as progressing (grace) to bin/fm-progress-sweep.sh
+FM_STALL_SECS=$FM_BUSY_TURN_MAX_SECS   # seconds without progress before a live worker counts as stalled ("Stalled workers" above); 0 turns stall recovery off
+FM_STALL_ACTION_SECS=900   # seconds bounding one automatic relaunch of a stalled worker
+FM_STALL_WAIT_COMMANDS="no-mistakes fm-validation-admit.sh"   # command names that may wait without using CPU; a live worker running one is not stalled; add a machine-local queue client here (config/watch.env)
 FM_INACTIVE_RECONCILE_SECS=900  # 60..1800-second watcher cadence and inactivity threshold; locked session start also requests an immediate scan in the deferred worker
 FM_INACTIVE_RECONCILE_BUDGET_SECS=10  # 1..30-second scan deadline; wedged-scan kill backstop follows one second later
 FM_CHECK_INTERVAL=300   # seconds between slow checks (authenticated merge polls, custom checks, or Relay dispatch)
@@ -4556,7 +4662,7 @@ FM_TOOL_UPDATE_BUDGET_SECS=20   # 1..120 seconds allowed for a whole watched-too
 FM_TOOL_UPDATE_NOW=     # test override for the watched-tool sweep clock; the sweep budget still uses real time
 FM_PROCEVENT_MAX_OUTPUT_BYTES=1048576   # bound on one captured process-to-event result
 FM_PROCEVENT_CLAIM_ROOT=                # machine-wide source claim root; default $XDG_STATE_HOME/firstmate/procevent-claims
-FM_PROCEVENT_OWNER_LEASE_SECONDS=600    # how long a source runner keeps going with no activity in its owning home; 1..86400
+FM_PROCEVENT_OWNER_LEASE_SECONDS=600    # how long a source runner keeps going with no activity or live session in its owning home; 1..86400
 FM_PROCEVENT_OWNER_CHECK_SECONDS=15     # a runner guard's detection interval, read twice per interval; 1..3600
 FM_PROCEVENT_LAUNCH_FLOOR_SECONDS=1     # minimum interval between launches of one registration generation's source command; 1..3600
 FM_PROCEVENT_LAUNCH_CONFIRM_SECONDS=3   # how long reconcile waits for the runners it started to prove they are running; 1..600, keep well below FM_POLL
@@ -4597,6 +4703,7 @@ FM_GUARD_GRACE=300      # beacon freshness threshold for guard verdicts, arm hea
 FM_CLAUDE_AUTOARM_ATTEMPTS=2   # bounded hook-owned arm attempts per Claude auto-arm cycle; accepted values are 1, 2, or 3
 FM_CLAUDE_STOPFAILURE_REWAKE_COOLDOWN=300   # minimum seconds between StopFailure-driven exit-2 continuations; nonnegative integers accepted, invalid or empty values use 300; pacing mechanics: bin/fm-claude-stop-autoarm.sh header
 FM_CLAUDE_AUTOARM_SYNC_WAIT_MS=800   # milliseconds the --claude turn-end guard waits for watcher health, an open Stop auto-arm generation claim, or a fresh epoch before deciding recovery ownership or failure progression
+FM_CLAUDE_AUTOARM_START_WAIT_SECS=30   # longest that guard keeps waiting while a started auto-arm has not yet claimed the home
 FM_CLAUDE_AUTOARM_EPOCH_FRESH=15   # seconds a recorded auto-arm outcome remains eligible for the current event epoch's recovery or failure decision
 FM_CLAUDE_TURNEND_BLOCK_BUDGET=3   # consecutive --claude guard re-blocks before the verified one-time attended fail-open; safely below Claude Code's 8-block override
 FM_ARM_CONFIRM_TIMEOUT=300   # fresh-child confirmation backstop in seconds; default max(FM_GUARD_GRACE, 10), or max(FM_GUARD_GRACE, 30) on Git Bash/MSYS; positive overrides may be shorter; expiry still waits for safe interruption (docs/watcher-continuity.md "Startup interruption window")
@@ -4623,11 +4730,12 @@ FM_CAPTAIN_RE='done:|needs-decision:|blocked:|failed:|PR ready|checks green|read
 FM_CLASSIFY_PAUSED_VERB=paused     # leading declared-wait status verb; bin/fm-classify-lib.sh owns its meaning and legacy external-wait label; excluded from FM_CAPTAIN_RE and distinct from blocked
 FM_STALE_ESCALATE_SECS=240         # idle seconds before a provably-working stale pane escalates, unless that pane's own worker declared a wait that has not elapsed, its task is held for the captain in the backlog, or, where config/wedge-defer-worker-wait arms it, its worker's own newest line is a still-open `blocked:` or `needs-decision:` line, or, where config/wedge-defer-parked-gate arms it, that pane's crew is parked at a validation gate awaiting the supervisor's decision on it that the crew raised under that run's key and nobody has answered yet, or, where config/wedge-defer-validating arms it, that pane's crew has an attributed no-mistakes run whose step is running or fixing, any of which takes the FM_PAUSE_RESURFACE_SECS recheck below instead; stale panes whose crew is not provably working surface immediately unless admitted directly to the declared-wait cadence, while a live idle declared wait still surfaces once before that cadence bounds repeats; at that same escalation moment a recovery-grade agent-state probe (docs/architecture.md owns that dead-record contract) reports a pane whose endpoint is proven `dead` or `missing` once and stops re-escalating it while it stays that way
 FM_AGY_IDLE_NUDGE_GRACE_SECS=120   # seconds an agy ship or scout worker may stay idle after its one automatic Enter nudge before the single stale escalation; zero or invalid values use 120
-FM_BUSY_TURN_MAX_SECS=3600         # maximum age without a completed turn, explicit native-harness progress, or opted-in model progress (see the stream option above; bin/fm-watch.sh owns marker selection), before the same wedge escalation used for a provably-working non-busy stale takes over; inspection-only, never an automatic interrupt or restart; a declared external wait, an attended verified captain-held transfer, an attended backlog captain hold on the crew's task, or - where config/wedge-defer-worker-wait or config/wedge-defer-parked-gate arms it - the worker's own still-open newest `blocked:` or `needs-decision:` line or a validation gate of the crew's own awaiting the supervisor's still-unanswered decision, or - where config/wedge-defer-validating arms it - an attributed validation run that is running or fixing, takes the FM_PAUSE_RESURFACE_SECS recheck below instead
+FM_BUSY_TURN_MAX_SECS=3600         # maximum age without a completed turn, explicit native-harness progress, or opted-in model progress (see the stream option above; bin/fm-watch.sh owns marker selection), before the same wedge escalation used for a provably-working non-busy stale takes over; inspection-only (stalled-worker recovery, see FM_STALL_SECS, is separate); a declared external wait, an attended verified captain-held transfer, an attended backlog captain hold on the crew's task, or - where config/wedge-defer-worker-wait or config/wedge-defer-parked-gate arms it - the worker's own still-open newest `blocked:` or `needs-decision:` line or a validation gate of the crew's own awaiting the supervisor's still-unanswered decision, or - where config/wedge-defer-validating arms it - an attributed validation run that is running or fixing, takes the FM_PAUSE_RESURFACE_SECS recheck below instead
 FM_STREAM_SILENT_MAX_SECS=         # opt-in Pi worker foreground model-stream silence threshold; off by default; see the option above and bin/fm-busy-lib.sh
-FM_PAUSE_RESURFACE_SECS=14400      # four hours between bounded rechecks of a declared external wait or verified captain-held transfer, repeated new-hash stale alarms for an ordinary crew task with an open backlog captain call, and repeated first-sight alarms from an otherwise-unclassifiable pane whose recovery-grade endpoint probe proves its agent alive and whose own status log or task worktree was written within FM_STALE_ESCALATE_SECS (without that progress evidence every new hash still surfaces immediately); a structured until time can make an external-wait recheck occur sooner but cannot extend this bound; this includes a live idle pane after its first inconclusive stale wake, a provably-working pane whose own unelapsed declared wait, backlog captain hold, or, where config/wedge-defer-worker-wait or config/wedge-defer-parked-gate arms it, its worker's own still-open `blocked:` or `needs-decision:` line or unanswered supervisor-owed validation gate, or, where config/wedge-defer-validating arms it, attributed validation run that is running or fixing, defers its FM_STALE_ESCALATE_SECS escalation, and a live busy pane past FM_BUSY_TURN_MAX_SECS, while the away-mode daemon uses the same setting and ages its window against the crew's own latest status line rather than pane busy state; set it in config/watch.env for durable non-Relay tuning of watchers started through bin/fm-watch-arm.sh, while the Codex checkpoint route with no config/supervision-host and the away-mode daemon start the watcher directly and use the default; a captain-held transfer or backlog captain hold is never rechecked while the away-posture record exists, while an armed validation gate awaiting the supervisor's decision keeps this recheck in either posture
+FM_PAUSE_RESURFACE_SECS=14400      # four hours between bounded rechecks of a declared external wait or verified captain-held transfer, repeated new-hash stale alarms for an ordinary crew task with an open backlog captain call, and repeated first-sight alarms from an otherwise-unclassifiable pane whose recovery-grade endpoint probe proves its agent alive and whose own status log or task worktree was written within FM_STALE_ESCALATE_SECS (without that progress evidence every new hash still surfaces immediately); a structured until time can make an external-wait recheck occur sooner but cannot extend this bound; this includes a live idle pane after its first inconclusive stale wake, a provably-working pane whose own unelapsed declared wait, backlog captain hold, or, where config/wedge-defer-worker-wait or config/wedge-defer-parked-gate arms it, its worker's own still-open `blocked:` or `needs-decision:` line or unanswered supervisor-owed validation gate, or, where config/wedge-defer-validating arms it, attributed validation run that is running or fixing, defers its FM_STALE_ESCALATE_SECS escalation, and a live busy pane past FM_BUSY_TURN_MAX_SECS, while the away-mode daemon uses the same setting and ages its window against the crew's own latest status line rather than pane busy state; set it in config/watch.env for durable non-Relay tuning of watchers started through bin/fm-watch-arm.sh or the dispatcher, while the Codex checkpoint route with no config/supervision-host and the away-mode daemon start the watcher directly and use the default; a captain-held transfer or backlog captain hold is never rechecked while the away-posture record exists, while an armed validation gate awaiting the supervisor's decision keeps this recheck in either posture
 FM_PAUSE_UNDATED_MAX_SECS=86400   # seconds before an undated worker pause becomes overdue where config/pause-ceiling arms the pause ceiling; zero or invalid values use 86400; see "Pause ceiling (config/pause-ceiling)" above
-FM_SECONDMATE_WAKE_STALL_SECS=180  # minimum interval with no change of the oldest actionable foreign wake-queue row (it advances as the mate drains, and a queue reprovisioned under the same task id starts a fresh interval at whatever sequence it restarts) before an endpoint-recorded local secondmate produces one durable parent wake-loop-stall notification for that no-progress episode; a mate that is provably inside an active turn (an exact busy verdict) does not escalate until that same no-progress interval reaches FM_BUSY_TURN_MAX_SECS above; a mate whose busy class is exactly idle, whose agent is alive, and whose composer is not pending is rung once so its own home can drain, and the parent notification is withheld until that same row stays frozen for another stall interval; unknown or ring-unsafe panes keep the parent alarm; declared external-wait pause rows are excluded, and zero or invalid values use 180
+FM_SECONDMATE_WAKE_STALL_SECS=180  # minimum interval with no change of the oldest actionable foreign wake-queue row before an endpoint-recorded local secondmate produces one durable parent wake-loop-stall notification for that no-progress episode; a dispatcher-owned home never rings its chat and uses FM_SECONDMATE_DISPATCHER_STUCK_SECS below; the decision rules are in docs/architecture.md; zero or invalid values use 180
+FM_SECONDMATE_DISPATCHER_STUCK_SECS=1800  # minimum interval a local secondmate home's oldest actionable wake-queue row may wait with no finished model decision (or give-up after failed tries) in that home's fleet ledger while its background dispatcher is alive before the parent raises one durable wake-loop-stall alarm (without ringing the chat); zero or invalid values use 1800
 FM_SECONDMATE_LIVENESS_SECS=60   # seconds between watcher probes of each registered secondmate's recorded endpoint; bin/fm-secondmate-liveness-lib.sh owns recovery actions and refusal rules; zero or invalid values use 60
 FM_SECONDMATE_LIVENESS_TIMEOUT=120   # seconds allowed separately for a watcher-driven relaunch's per-home lock wait and its spawn execution; a lock-wait timeout skips recovery without touching the endpoint or recording an attempt; zero or invalid values use 120
 FM_SECONDMATE_LIVENESS_MAX_ATTEMPTS=3   # automatic relaunch attempts allowed per mate inside the window before the watcher parks auto-relaunch behind state/.secondmate-relaunch-bound-<id> and escalates once; a later live probe clears the marker and restores the full attempt budget (the ledger keeps its history behind a `rearmed` row); zero or invalid values use 3

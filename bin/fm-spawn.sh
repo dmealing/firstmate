@@ -248,7 +248,8 @@
 #   any project, Orca included, because an uncapped clone's worker still holds a
 #   place for a capped clone of the same origin - and holds it through metadata
 #   publication. Only a lane with a live session holds a place, so parked lanes
-#   (no live agent, only a saved branch and local copy) never block a spawn. A
+#   (no live agent, only a saved branch and local copy) never block a spawn,
+#   unless the lane keeps a relaunch place (bin/fm-project-capacity-lib.sh). A
 #   spawn that finds
 #   every place held prints one `deferred:` line and exits 75 before any brief
 #   render, endpoint, worktree, record, or backlog move exists, so the task stays
@@ -263,14 +264,20 @@
 #   and an unreadable declaration refuses with exit 1.
 #   Start gate: a start made by a dispatcher decision also passes the home's own
 #   start gate (bin/fm-start-gate-lib.sh), and is deferred the same way.
+#   Estate hold: when this home holds a state/estate-hold.json record
+#   (bin/fm-estate-hold-lib.sh), every fresh ship or scout spawn prints one
+#   `deferred:` line naming the hold and exits 75 with the item left queued.
+#   A --relaunch is allowed in `finish` mode and deferred with exit 75 in `stop`
+#   mode; an unreadable or malformed hold record refuses with exit 1.
 #   A batch reports such a pair as `batch: DEFERRED` and exits 75 when nothing
 #   else failed. A --relaunch of a parked lane takes a project-capacity place
 #   again when it goes live, so it passes the same project admission and is
 #   deferred with exit 75, leaving the lane parked, when live lanes fill that
 #   capacity or another spawn or slot return holds the project's shared lock; a
 #   relaunch that bin/fm-control.sh drives for a lane whose agent was alive
-#   keeps the place it already held and is not counted. A relaunch is
-#   never counted against lane capacity, and a --secondmate spawn is never
+#   keeps the place it already held and is not counted, and so is a relaunch of
+#   a lane that still keeps its relaunch place (bin/fm-project-capacity-lib.sh).
+#   A relaunch is never counted against lane capacity, and a --secondmate spawn is never
 #   counted against either capacity.
 #   Plan approval: a fresh ship or scout spawn first asks the Plan whether the
 #   item may start (bin/fm-plan-start-lib.sh runs `work-axi may-start`), and
@@ -281,6 +288,8 @@
 #   does not list, an item another home holds, or a failed call) starts the
 #   task as before and records the skip. A relaunch never asks and is never
 #   blocked; a secondmate is not a Plan item and never asks.
+#   Plan checks: every ship or scout launch, a relaunch included, lists the
+#   item's open Plan checks in the launch brief (bin/fm-plan-checks-lib.sh).
 #   With no harness arg, a crewmate/scout spawn resolves the CREW harness only when
 #   config/crew-dispatch.json is absent. When that file exists, crewmate/scout
 #   spawns require an explicit harness so firstmate cannot silently skip dispatch
@@ -594,24 +603,33 @@
 #   Pins are never inherited; remote per-mate overrides refuse locally.
 #   T3 Code refuses a pin because its provider instance owns the account.
 #   bin/fm-worker-account-lib.sh owns parsing, the check, and the shed list.
-# Claude worker compact window (config/claude-compact-window):
+# Claude worker compact window (config/claude-compact-window, and
+# config/claude-secondmate-compact-window for a secondmate):
 #   Claude ship, scout, and secondmate launches carry "autoCompactWindow" in
 #   their --settings value (inline JSON for a ship or scout, the
 #   state/<id>.claude-settings.json file for a secondmate), so the session and
 #   the helper subagents it runs in the same process compact at that context
 #   size instead of the captain's user-scope value. Flag settings outrank user,
 #   project, and local settings, and the key is never exported, so a validation
-#   gate or other separately launched claude keeps its own window. Absent file:
-#   FM_CLAUDE_COMPACT_WINDOW_DEFAULT (300000). The file's whitespace-trimmed
-#   token is either an integer from 150000 to 1000000, which replaces the
-#   default, or `inherit`, which omits the key so every launch follows the
-#   captain's own settings. Any numeric window must also be at least the
-#   post-compaction floor FM_CLAUDE_COMPACT_FLOOR (90000) plus
-#   FM_CLAUDE_COMPACT_MIN_HEADROOM (60000), a 150000 minimum window, so
-#   compaction cannot thrash against the floor. `inherit` omits
-#   autoCompactWindow and is unaffected by that guard. Any other value or
-#   violation refuses the spawn before any mutation. The file is read on every
-#   spawn and relaunch and inherited into secondmate homes.
+#   gate or other separately launched claude keeps its own window. The first
+#   file governs ship and scout launches only, the second secondmate launches
+#   only. Either one absent: FM_CLAUDE_COMPACT_WINDOW_DEFAULT (300000). The
+#   file's whitespace-trimmed token is either an integer from the minimum below
+#   to 1000000, which replaces the default, or `inherit`, which omits the key
+#   so the launch follows the captain's own settings. The minimum keeps
+#   compaction from thrashing against the context a session still holds right
+#   after one (the post-compaction floor):
+#     ship, scout  150000: FM_CLAUDE_COMPACT_FLOOR (90000) plus
+#                  FM_CLAUDE_COMPACT_MIN_HEADROOM (60000).
+#     secondmate   238000: FM_CLAUDE_MATE_COMPACT_FLOOR (145000, the largest
+#                  context measured in the first call after a compaction of a
+#                  long-lived secondmate, 2026-12-24) plus the same headroom
+#                  plus FM_CLAUDE_COMPACT_TRIGGER_MARGIN (33000): Claude
+#                  compacts about 33,000 tokens below the window, so without
+#                  that term the headroom would not be real working room.
+#   Any other value refuses the spawn before any mutation. The file is read on
+#   every spawn and relaunch, and both are inherited into secondmate homes.
+#   bin/fm-compact-room.sh measures the working room a running session gets.
 # Claude worker start-prompt trim (config/claude-worker-plugins-off):
 #   Claude ship and scout launches also carry "skillListingBudgetFraction"
 #   FM_CLAUDE_SKILL_LISTING_FRACTION (0.004, against Claude Code's 0.01
@@ -964,6 +982,8 @@ FM_HOME="${FM_HOME:-${FM_ROOT_OVERRIDE:-$FM_ROOT}}"
 . "$SCRIPT_DIR/fm-backlog-transition-lib.sh"
 # shellcheck source=bin/fm-plan-start-lib.sh
 . "$SCRIPT_DIR/fm-plan-start-lib.sh"
+# shellcheck source=bin/fm-plan-checks-lib.sh
+. "$SCRIPT_DIR/fm-plan-checks-lib.sh"
 # shellcheck source=bin/fm-watch-doorbell.sh
 . "$SCRIPT_DIR/fm-watch-doorbell.sh"
 
@@ -1128,41 +1148,46 @@ fi
 EXTERNAL_REVIEW=0
 EXTERNAL_BACKUP_REMOTE=
 EXTERNAL_BACKUP_PREFIX=
-# config/claude-compact-window (header above):
-# resolved before any mutation so a malformed file or a window too close to the
-# post-compaction floor refuses instead of launching a thrashing session.
+# Claude compact window (header above): called as soon as the launch kind is
+# known and before any mutation, so a malformed file or a window too close to
+# the post-compaction floor refuses instead of launching a thrashing session.
 FM_CLAUDE_COMPACT_WINDOW_DEFAULT=300000
 FM_CLAUDE_COMPACT_FLOOR=90000
 FM_CLAUDE_COMPACT_MIN_HEADROOM=60000
-CLAUDE_COMPACT_MIN=$((FM_CLAUDE_COMPACT_FLOOR + FM_CLAUDE_COMPACT_MIN_HEADROOM))
-if ! CLAUDE_COMPACT_PRESENT=$(fm_config_source_present "$CONFIG/claude-compact-window"); then
-  exit 1
-fi
-CLAUDE_COMPACT_WINDOW=$FM_CLAUDE_COMPACT_WINDOW_DEFAULT
-if [ "$CLAUDE_COMPACT_PRESENT" = 1 ]; then
-  if [ ! -f "$CONFIG/claude-compact-window" ] || [ ! -r "$CONFIG/claude-compact-window" ]; then
-    echo "error: config/claude-compact-window must be a readable regular file holding a token count (150000 to 1000000) or inherit" >&2
-    exit 1
-  fi
-  CLAUDE_COMPACT_WINDOW=$(tr -d '[:space:]' <"$CONFIG/claude-compact-window" || true)
-  case "$CLAUDE_COMPACT_WINDOW" in
-  inherit | [1-9][0-9][0-9][0-9][0-9][0-9] | 1000000) ;;
-  *)
-    echo "error: config/claude-compact-window holds '$CLAUDE_COMPACT_WINDOW'; accepted values are: a token count from 150000 to 1000000, or inherit (follow the captain's own Claude settings); absent means $FM_CLAUDE_COMPACT_WINDOW_DEFAULT" >&2
-    exit 1
-    ;;
-  esac
-fi
-if [ "$CLAUDE_COMPACT_WINDOW" != inherit ] && [ "$CLAUDE_COMPACT_WINDOW" -lt "$CLAUDE_COMPACT_MIN" ]; then
-  if [ "$CLAUDE_COMPACT_PRESENT" = 1 ]; then
-    echo "error: config/claude-compact-window holds '$CLAUDE_COMPACT_WINDOW', which is below the minimum $CLAUDE_COMPACT_MIN (post-compaction floor $FM_CLAUDE_COMPACT_FLOOR + $FM_CLAUDE_COMPACT_MIN_HEADROOM); a window too close to the post-compaction floor thrashes compaction (set config/claude-compact-window to at least $CLAUDE_COMPACT_MIN or inherit)" >&2
-  else
-    echo "error: the default Claude compact window ($CLAUDE_COMPACT_WINDOW) is below the minimum $CLAUDE_COMPACT_MIN (post-compaction floor $FM_CLAUDE_COMPACT_FLOOR + $FM_CLAUDE_COMPACT_MIN_HEADROOM); set config/claude-compact-window to at least $CLAUDE_COMPACT_MIN or inherit" >&2
-  fi
-  exit 1
-fi
+FM_CLAUDE_MATE_COMPACT_FLOOR=145000
+FM_CLAUDE_COMPACT_TRIGGER_MARGIN=33000
 CLAUDE_COMPACT_SETTING=
-[ "$CLAUDE_COMPACT_WINDOW" = inherit ] || CLAUDE_COMPACT_SETTING=",\"autoCompactWindow\":$CLAUDE_COMPACT_WINDOW"
+resolve_claude_compact_window() {  # <kind>
+  local file=claude-compact-window present window=$FM_CLAUDE_COMPACT_WINDOW_DEFAULT
+  local min=$((FM_CLAUDE_COMPACT_FLOOR + FM_CLAUDE_COMPACT_MIN_HEADROOM))
+  local rule="post-compaction floor $FM_CLAUDE_COMPACT_FLOOR + $FM_CLAUDE_COMPACT_MIN_HEADROOM"
+  if [ "$1" = secondmate ]; then
+    file=claude-secondmate-compact-window
+    min=$((FM_CLAUDE_MATE_COMPACT_FLOOR + FM_CLAUDE_COMPACT_MIN_HEADROOM + FM_CLAUDE_COMPACT_TRIGGER_MARGIN))
+    rule="second mate post-compaction floor $FM_CLAUDE_MATE_COMPACT_FLOOR + $FM_CLAUDE_COMPACT_MIN_HEADROOM, plus $FM_CLAUDE_COMPACT_TRIGGER_MARGIN because compaction starts that far below the window"
+  fi
+  present=$(fm_config_source_present "$CONFIG/$file") || return 1
+  if [ "$present" = 1 ]; then
+    if [ ! -f "$CONFIG/$file" ] || [ ! -r "$CONFIG/$file" ]; then
+      echo "error: config/$file must be a readable regular file holding a token count ($min to 1000000) or inherit" >&2
+      return 1
+    fi
+    window=$(tr -d '[:space:]' <"$CONFIG/$file" || true)
+    case "$window" in
+    inherit | [1-9][0-9][0-9][0-9][0-9][0-9] | 1000000) ;;
+    *)
+      echo "error: config/$file holds '$window'; accepted values are: a token count from $min to 1000000, or inherit (follow the captain's own Claude settings); absent means $FM_CLAUDE_COMPACT_WINDOW_DEFAULT" >&2
+      return 1
+      ;;
+    esac
+  fi
+  [ "$window" != inherit ] || return 0
+  if [ "$window" -lt "$min" ]; then
+    echo "error: config/$file holds '$window', which is below the minimum $min ($rule); a window too close to the post-compaction floor thrashes compaction (set config/$file to at least $min or inherit)" >&2
+    return 1
+  fi
+  CLAUDE_COMPACT_SETTING=",\"autoCompactWindow\":$window"
+}
 # Claude worker start-prompt trim (header above): config/claude-worker-plugins-off
 # is resolved before any mutation for the same reason.
 FM_CLAUDE_SKILL_LISTING_FRACTION=0.004
@@ -1327,6 +1352,8 @@ fm_backlog_directory_present "$STATE" "state directory" || {
 . "$SCRIPT_DIR/fm-timeout-lib.sh"
 # shellcheck source=bin/fm-project-capacity-lib.sh
 . "$SCRIPT_DIR/fm-project-capacity-lib.sh"
+# shellcheck source=bin/fm-estate-hold-lib.sh
+. "$SCRIPT_DIR/fm-estate-hold-lib.sh"
 # shellcheck source=bin/fm-worker-account-lib.sh
 . "$SCRIPT_DIR/fm-worker-account-lib.sh"
 # shellcheck source=bin/fm-omp-profile-lib.sh
@@ -1692,6 +1719,7 @@ if [ "$RELAUNCH" -eq 1 ]; then
     exit 1
   }
 else
+  resolve_claude_compact_window "$KIND" || exit 1
   # Delivery contract (AGENTS.md section 7). A ship task's mode and yolo are
   # firstmate's per-task decision, so they are required and closed-set validated
   # here rather than resolved from the project registry. Scouts deliver a report
@@ -2992,6 +3020,7 @@ if [ "$RELAUNCH" -eq 1 ]; then
   RELAUNCH_PRIOR_CLAUDE_SESSION=$(fm_meta_get "$RELAUNCH_META" claude_session_id)
   KIND=$(fm_meta_get "$RELAUNCH_META" kind)
   [ -n "$KIND" ] || KIND=ship
+  resolve_claude_compact_window "$KIND" || exit 1
   # A secondmate whose endpoint is gone already has ONE owner for that
   # recovery: the session-start liveness sweep respawns it with
   # `fm-spawn.sh <id> --secondmate`, which stands its home's own workspace back
@@ -4868,6 +4897,29 @@ spawn_defer() {  # <message>
   fm_start_gate_note "$ID" "${1#deferred: }"
   exit "$FM_PROJECT_CAPACITY_DEFER_EXIT"
 }
+# Estate hold admission (bin/fm-estate-hold-lib.sh owns the record format).
+# No record means not on hold (one file-existence check). While on hold, new
+# ship/scout work is deferred with exit 75 before any lock, brief render,
+# endpoint, worktree, record, or backlog move; relaunch is allowed in finish
+# mode and deferred in stop mode. A corrupt or unreadable record fails closed.
+if [ "$KIND" != secondmate ]; then
+  SPAWN_ESTATE_HOLD_RC=0
+  fm_estate_hold_read "$STATE" || SPAWN_ESTATE_HOLD_RC=$?
+  case "$SPAWN_ESTATE_HOLD_RC" in
+    0)
+      if [ "$RELAUNCH" -eq 0 ]; then
+        spawn_defer "deferred: $(fm_estate_hold_defer_reason); task $ID was not launched and its backlog item stays queued - resume the hold to dispatch new work"
+      elif [ "$FM_ESTATE_HOLD_MODE" = stop ]; then
+        spawn_defer "deferred: $(fm_estate_hold_defer_reason); task $ID was not relaunched and stays stopped - resume the hold to relaunch it"
+      fi
+      ;;
+    1) ;;
+    *)
+      echo "error: spawn refused: this home's estate hold record is unreadable or malformed ($FM_ESTATE_HOLD_ERROR); fix or remove it before spawning" >&2
+      exit 1
+      ;;
+  esac
+fi
 # Project capacity admission (bin/fm-project-capacity-lib.sh owns the
 # declaration, what holds a place, and why this is race-safe). A fresh worker
 # for a project whose declared capacity is already held is deferred here, before
@@ -4875,7 +4927,8 @@ spawn_defer() {  # <message>
 # deferral leaves the task exactly as queued as it was. A secondmate is not a
 # worker. A relaunch of a parked lane takes a place again when it goes live, so
 # it is admitted like a fresh spawn; only bin/fm-control.sh relaunch, which
-# stopped a lane that was alive and so still holds its place, skips the count.
+# stopped a lane that was alive and so still holds its place, and a relaunch of a
+# lane that keeps its relaunch place skip the count.
 # A relaunch that finds the shared project lock held is deferred the same way,
 # because the other spawn or slot return is temporary.
 SPAWN_PROJECT_CAPACITY=
@@ -4945,7 +4998,8 @@ if [ "$RELAUNCH" -eq 0 ] && [ "$KIND" != secondmate ] && [ "$BACKEND" != orca ];
     exit 1
   }
 fi
-if [ -n "$SPAWN_PROJECT_CAPACITY" ]; then
+if [ -n "$SPAWN_PROJECT_CAPACITY" ] &&
+  { [ "$RELAUNCH" -eq 0 ] || ! fm_relaunch_place_kept "$STATE" "$ID"; }; then
   if ! fm_project_capacity_occupants "$SPAWN_TREEHOUSE_PROJECT_LOCK" "$PROJ_ABS" "$STATE" "$ID"; then
     echo "error: spawn refused: project $(basename "$PROJ_ABS") declares a capacity of $SPAWN_PROJECT_CAPACITY, but this machine's task records cannot all be read to count it ($FM_PROJECT_CAPACITY_ERROR)" >&2
     exit 1
@@ -5117,6 +5171,8 @@ if [ "$KIND" = ship ] || [ "$KIND" = scout ]; then
           fi
         fi
       fi &&
+      # Before the intent overlay, whose captain's words run to the end.
+      fm_plan_checks_section "$DATA" "$ID" &&
       if [ "$KIND" = ship ] && [ "$MODE" = no-mistakes ]; then
         fm_brief_intent_overlay "$CAPTAIN_INTENT"
       fi
@@ -5684,7 +5740,7 @@ if fm_backlog_transition_applies "$CONFIG" "$DATA" "$KIND"; then
   if fm_backlog_row_probe "$DATA" "$ID"; then
     BACKLOG_ROW_STATE=$FM_BACKLOG_ROW_STATE
   elif [ "$FM_BACKLOG_ROW_RESULT" = not_found ]; then
-    echo "error: task $ID has no backlog item in this home, so dispatching it would leave a worker no record owns; add it first (bin/fm-tasks-axi.sh add $ID '<title>' --kind $KIND --epic <key> plus the write-up and reason its --help names) and re-run" >&2
+    echo "error: task $ID has no backlog item in this home, so dispatching it would leave a worker no record owns; add it first (bin/fm-tasks-axi.sh add $ID '<title>' --kind $KIND --epic <key>) and re-run" >&2
     exit 1
   else
     echo "error: task $ID's backlog item could not be read before dispatch ($FM_BACKLOG_ROW_ERROR)" >&2
@@ -9444,12 +9500,18 @@ if [ -n "$SPAWN_DEFERRED_SIGNAL" ]; then
 fi
 fm_lock_release "$SPAWN_META_LOCK"
 SPAWN_META_LOCK_HELD=0
+# The task record is published and the item is In flight: show it in the Plan.
+FM_HOME=$FM_HOME FM_STATE_OVERRIDE=$STATE FM_DATA_OVERRIDE=$DATA "$SCRIPT_DIR/fm-plan-refresh.sh" || true
 
 if [ "$T3CODE_LAUNCH_UNCONFIRMED" = 1 ]; then
   echo "error: the launch brief for $ID may already have been delivered to T3 thread $T: its outcome is unproven (a lost reply or a T3 error that can follow a commit). The task record is kept; inspect the thread in T3 Code, and if the brief is absent resend only the identical brief text, which reuses its request id within the hour" >&2
   exit 1
 fi
 
+# bin/fm-control.sh relaunch clears this itself, once it has seen the agent run.
+[ "$SPAWN_CONTROL_PARENT" -eq 1 ] ||
+  { [ "$RELAUNCH" -eq 1 ] && ! fm_relaunch_place_agent_alive "$STATE" "$ID"; } ||
+  fm_relaunch_place_clear "$STATE" "$ID"
 SPAWN_DELIVERY=
 [ -z "$MODE" ] || SPAWN_DELIVERY=" mode=$MODE yolo=$YOLO"
 SPAWN_ACCOUNT=

@@ -30,8 +30,10 @@
 #   generated: UTC observation time for this fresh command execution.
 #   fm_home: resolved operational home.
 #   roots: resolved root/config/data/state/projects directories.
-#   backlog: {path,present,records[]} where records are ordered as written in
-#     data/backlog.md and cover In flight, Queued, and Done.
+#   backlog: {path,present,queue_order[],records[]} where records are ordered as
+#     written in data/backlog.md and cover In flight, Queued, and Done, and
+#     queue_order lists active queued and held task ids in the home's explicit
+#     data/queue-order order (closed, running unheld, and vanished ids omitted).
 #     Canonical tasks-axi rows are structured; free-form non-empty lines in
 #     those sections are preserved as unstructured records.
 #     Structured rows preserve captain-hold metadata such as hold_kind,
@@ -43,7 +45,9 @@
 #     parallel to hold_options, possibly empty) and hold_documents (a list of
 #     `<type>:<label>=<source>` strings) read from the `Captain hold needs:`,
 #     `options:`, `consequences:`, and `documents:` body lines
-#     bin/fm-captain-hold.sh writes, plus hold_note (the first other body line,
+#     bin/fm-captain-hold.sh writes, plus hold_origin (the `origin:` line's task
+#     id, or null), hold_unrelated (true with a `topic: none` line),
+#     hold_note (the first other body line,
 #     or null) and hold_recommendation (the first `Recommendation:` line,
 #     or null). All look only above the body's first resolution record so an
 #     earlier lifecycle's values never leak into a new hold, and the last two
@@ -95,6 +99,11 @@
 #     endpoint.agent_alive is populated for local secondmates only, where it is
 #     useful return-channel supervision data; remote secondmates use "unknown"
 #     without a probe, and other tasks use "not_checked".
+#     stall is null, or {phase,reason,since,restarted_at,outcome} from the
+#     task's state/<id>.stall record, epochs as numbers and an absent field
+#     null. bin/fm-progress-sweep.sh owns the record and its values; phase
+#     "stalled" is a worker that automatic recovery could not get moving, and
+#     its unconfirmed "watching" phase is published as null.
 #   scout_reports[]: present data/<id>/report.md pointers.
 #   main_inventory: {valid,reason,orphan_in_flight[],unstructured_current_count} -
 #     main-home current-inventory checks shared with secondmate_home_summary_json
@@ -262,6 +271,8 @@ esac
 . "$SCRIPT_DIR/fm-merge-authority-lib.sh"
 # shellcheck source=bin/fm-hold-reason-lib.sh
 . "$SCRIPT_DIR/fm-hold-reason-lib.sh"
+# shellcheck source=bin/fm-queue-order-lib.sh
+. "$SCRIPT_DIR/fm-queue-order-lib.sh"
 
 usage() {
   cat <<'EOF'
@@ -422,16 +433,18 @@ first_pr_url_in_file() {  # <file>
 
 # Isolate this read-only projection from the fleet collector's shell state.
 backlog_json() (  # [<backlog-path>] - defaults to this home's $BACKLOG
-  local backlog=${1:-$BACKLOG}
+  local backlog=${1:-$BACKLOG} queue_order_raw
   if [ ! -f "$backlog" ]; then
-    jq -n --arg path "$backlog" '{path:$path,present:false,records:[]}'
+    jq -n --arg path "$backlog" '{path:$path,present:false,queue_order:[],records:[]}'
     return 0
   fi
+  queue_order_raw=$(fm_queue_order_read_raw "$(dirname "$backlog")" 2>/dev/null || true)
 
   set -o pipefail
   # shellcheck disable=SC2094
   jq -Rn --arg path "$backlog" --arg today "$SNAPSHOT_TODAY" --arg now "$SNAPSHOT_NOW" \
-    --argjson age_days "$FM_SNAPSHOT_UNDATED_HOLD_AGE_DAYS" '
+    --argjson age_days "$FM_SNAPSHOT_UNDATED_HOLD_AGE_DAYS" \
+    --arg queue_order_raw "$queue_order_raw" '
     def trim: gsub("^[[:space:]]+|[[:space:]]+$"; "");
     def timestamp_epoch($d):
       if ($d | type) != "string" then null
@@ -584,6 +597,9 @@ backlog_json() (  # [<backlog-path>] - defaults to this home's $BACKLOG
              | $lines[:$stop]) as $current
           | .hold_needs = ([$current[] | cap(.; "^Captain hold needs:[[:space:]]*(?<v>decision|action)$")
                             | select(. != null)] | .[0] // null)
+          | .hold_origin = ([$current[] | cap(.; "^Captain hold origin:[[:space:]]*(?<v>[A-Za-z0-9._-]+)$")
+                             | select(. != null)] | .[0] // null)
+          | .hold_unrelated = any($current[]; . == "Captain hold topic: none")
           | .hold_options = (([$current[] | cap(.; "^Captain hold options:[[:space:]]*(?<v>\\[.*\\])$")
                                | select(. != null)] | .[0]) as $options
               | if $options == null then []
@@ -643,6 +659,15 @@ backlog_json() (  # [<backlog-path>] - defaults to this home's $BACKLOG
                else "live" end)
           | .captain_actionable = (.hold_bucket == "live")
         else . end)
+    | .records as $final_records
+    | ($queue_order_raw | split("\n") | map(select(length > 0))) as $raw_order
+    | (reduce ($final_records[] | select(.structured)) as $r ({};
+         if ($r.state == "queued")
+            or ($r.state == "in_flight" and $r.hold_reason != null
+                and ($r.hold_kind == "captain" or $r.hold_until == null or $r.hold_until > $today))
+         then .[$r.id] = true else . end)) as $orderable
+    | .queue_order = (reduce $raw_order[] as $id ([];
+         if $orderable[$id] == true and (index($id) == null) then . + [$id] else . end))
     | del(.section,.order)
   ' < "$backlog" | fm_hold_reason_decode_stream json
 )
@@ -699,6 +724,16 @@ snapshot_task_generation_is_current() {  # <captured-meta> <id>
     current_contents=$(<"$current_meta") || return 1
     [ "$current_contents" = "$captured_contents" ]
   fi
+}
+
+# One task's stall record (bin/fm-progress-sweep.sh), or null.
+stall_json() {  # <id>
+  local file="$STATE/$1.stall"
+  if [ ! -f "$file" ] || [ -L "$file" ]; then printf 'null\n'; return 0; fi
+  jq -Rn '[inputs | capture("^(?<key>[a-z_]+)=(?<value>.*)$")] | from_entries
+    | if (.phase // "watching") == "watching" then null else
+        {phase,reason,since:(.since | tonumber? // null),
+         restarted_at:(.restarted_at | tonumber? // null),outcome} end' "$file" 2>/dev/null || printf 'null\n'
 }
 
 prefetch_task_observations() {  # <meta> <id>
@@ -1035,6 +1070,7 @@ task_json_row() {  # <captured-meta> <id>
     --argjson pending_decision "$(bool_json "$pending_decision")" \
     --argjson blocked_event "$(bool_json "$blocked_event")" \
     --argjson report_present "$(bool_json "$report_present")" \
+    --argjson stall "$(stall_json "$id")" \
     '{
       id:$id,
       kind:$kind,
@@ -1060,6 +1096,7 @@ task_json_row() {  # <captured-meta> <id>
                 elif $agent_alive == "alive" or $agent_alive == "dead" then $agent_alive
                 else "unknown" end),
         observed_at:$observed_at,freshness:"fresh"},
+      stall:$stall,
       pr:{url:($pr | if . == "" then null else . end),source:$pr_source,head:($pr_head | if . == "" then null else . end)},
       hints:{
         pending_decision:$pending_decision,
@@ -1147,12 +1184,26 @@ secondmate_home_summary_json() {  # <backlog-json-file> <tasks-json-file>
       | if ($filed | type) != "string" then null
         elif ($filed | test("T")) then try ($filed | fromdateiso8601) catch null
         else try (($filed + "T00:00:00Z") | fromdateiso8601) catch null end;
-    def newest_filed_first:
+    def newest_filed_first($order):
       to_entries
-      | sort_by((.value | filed_epoch) as $epoch
-          | if $epoch == null then [1, 0, .key] else [0, -$epoch, .key] end)
+      | sort_by(
+          .value.id as $id
+          | ($order | index($id)) as $pos
+          | (.value | filed_epoch) as $epoch
+          | if $pos != null then [0, $pos, 0, .key]
+            elif $epoch == null then [1, 0, 1, .key]
+            else [1, 0, 0, -$epoch, .key] end)
       | map(.value);
-    ([ $backlog.records[]?
+    def order_stable($order):
+      to_entries
+      | sort_by(
+          .value.id as $id
+          | ($order | index($id)) as $pos
+          | if $pos != null then [0, $pos, .key]
+            else [1, 0, .key] end)
+      | map(.value);
+    ($backlog.queue_order // []) as $queue_order
+    | ([ $backlog.records[]?
        | select((.state == "in_flight" or .state == "queued") and (.structured | not)) ]) as $unstructured_current
     | ([ $backlog.records[]? | select(.state == "in_flight" and .structured) ]) as $owned_in_flight
     | ([ $backlog.records[]?
@@ -1168,7 +1219,8 @@ secondmate_home_summary_json() {  # <backlog-json-file> <tasks-json-file>
              question:(.title + ": " + .hold_reason),
             hold_until:(.hold_until // null),
             hold_bucket:(.hold_bucket // null),
-            hold_age_days:(.hold_age_days // null),source:"backlog"} ]) as $captain_holds_all
+            hold_age_days:(.hold_age_days // null),source:"backlog"} ]
+       | order_stable($queue_order)) as $captain_holds_all
     | ([ $backlog.records[]? | select(landed_record)
          | {id:(.id | trunc(120)),title:(.title | trunc(120)),
             kind:((.kind // null) | if . == null then null else trunc(40) end),
@@ -1272,6 +1324,7 @@ secondmate_home_summary_json() {  # <backlog-json-file> <tasks-json-file>
         reason:$reason,
         invalidity:$invalidity,
         state:$state,
+        queue_order:$queue_order,
         active_children:$active_all[:$child_n],
         decisions_open:$decisions_all[:$decisions_n],
         holds:$holds_all[:$queued_n],
@@ -1290,11 +1343,11 @@ secondmate_home_summary_json() {  # <backlog-json-file> <tasks-json-file>
           repo:((.repo // null) | if . == null then null else trunc(120) end),
           kind:((.kind // null) | if . == null then null else trunc(40) end),
           since:((.since // null) | if . == null then null else trunc(40) end)}]
-          | ((map(select(.captain_actionable != true)) | newest_filed_first)
-             + (map(select(.captain_actionable == true)) | newest_filed_first))
+          | ((map(select(.captain_actionable != true)) | newest_filed_first($queue_order))
+             + (map(select(.captain_actionable == true)) | newest_filed_first($queue_order)))
           | .[:$queued_n]),
         landed:(if $landed_n == 0 then $landed_all else $landed_all[:$landed_n] end),
-        endpoints:([$tasks[] | {id,state:.current_state.state,source:.current_state.source,
+        endpoints:([$tasks[] | {id,state:.current_state.state,source:.current_state.source,stall,
           endpoint:(.endpoint + {target:((.endpoint.target // null) | if . == null then null else trunc(240) end)})}][:$child_n]),
         counts:{
           active_children:($active_all | length),

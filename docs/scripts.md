@@ -17,7 +17,7 @@ The shared no-mistakes gate lifecycle boundary is summarized in [architecture.md
 | [`fm-fleet-snapshot.sh`](../bin/fm-fleet-snapshot.sh) | Print structured fleet snapshots and home summaries |
 | `fm-home-summary-refresh.sh` | Atomically publish this home's structured summary ledger                         |
 | `fm-fleet-ledger.sh`     | Append the opt-in fleet activity ledger's records ([contract](fleet-ledger.md))      |
-| `fm-fleet-read.sh`       | Print read-only JSON of a task's screen, validation, commits, PR checks, or change digest, or a home's gate runs or change digests ([contract](fleet-reads.md)) |
+| `fm-fleet-read.sh`       | Print read-only JSON of a task's screen, validation, commits, PR checks, or change digest, or a home's gate runs, change digests, queue order, or estate hold status ([contract](fleet-reads.md)) |
 | `fm-settings.sh`         | List, read, validate, and change one home's documented settings as JSON or TOON ([contract](configuration.md#settings-command-binfm-settingssh)) |
 | `fm-fleet-view.sh`       | Render the fleet snapshot as a human Markdown view                                   |
 | `fm-state-card.sh`       | Print the bounded, byte-stable state card a fresh decision conversation reads, projected from the fleet snapshot's home summary |
@@ -27,6 +27,7 @@ The shared no-mistakes gate lifecycle boundary is summarized in [architecture.md
 | `fm-decision.sh`         | Decide one dispatched event, then journal and acknowledge it                          |
 | `fm-decision-lib.sh`     | Build a decision's message and read its result, shared by the live path and the replay |
 | `fm-followup.sh`         | Record, list, and fire what to look at again on a task's state or at a time           |
+| `fm-look.sh`             | Book a repeat look again by script when none of its recorded facts changed            |
 | `fm-start-gate-lib.sh`   | Run the home's own start gate for a worker start or relaunch made by a dispatcher decision |
 | `fm-catch-up.sh`         | Tell the live session, when the captain types, what was decided since                 |
 | `fm-decision-replay.sh`  | Replay a home's recorded wake events through fresh read-only decision conversations, logging commands instead of running them, within a spend budget |
@@ -34,9 +35,11 @@ The shared no-mistakes gate lifecycle boundary is summarized in [architecture.md
 | `fm-bearings-board.sh`   | Build and arm the stable interactive `/bearings lavish` fleet board                  |
 | `fm-lavish-url.sh`       | Capture a website into an armed Lavish review and route its feedback to a project backlog |
 | `fm-secondmate-reconcile.sh` | Queue Bearings reconcile requests for later supervision delivery and ask each mismatched home through its durable inbox with a per-home cooldown |
-| `fm-update.sh`           | Guarded self-update of firstmate and local or remote secondmate homes, reconciling redundant divergence and classifying every live mate left on the target commit for restart or fallback nudge |
+| `fm-update.sh`           | Guarded self-update of firstmate and local or remote secondmate homes, reconciling redundant divergence and classifying every live mate left on the target commit for restart or fallback nudge; `--live` only prints the commit each home runs |
 | `fm-secondmate-restart.sh` | Persist open conversational work, then restart eligible second mates or report the fallback outcome |
 | `fm-secondmate-restart-lib.sh` | Shared second-mate restart capability and persistence-request contract |
+| `fm-estate-hold.sh`      | Put a registered local second mate on hold (`finish` or `stop`), resume it, or report estate hold status ([configuration](configuration.md#secondmate-estate-hold-stateestate-holdjson)) |
+| `fm-estate-hold-lib.sh`  | Single owner of the per-secondmate `state/estate-hold.json` record, read/write/clear helpers, and running-worker count |
 | `fm-on.sh`               | Execute one tracked Firstmate command in a configured remote secondmate home, using its job worker except for the doctor bootstrap |
 | `fm-remote-job-lib.sh`   | Shared bounded remote job queue, worker readiness, LaunchAgent contract, and filesystem-composed PATH |
 | `fm-remote-job-worker.sh` | Long-lived remote queue worker for tracked `fm-*.sh` commands in the account runtime |
@@ -71,6 +74,7 @@ The shared no-mistakes gate lifecycle boundary is summarized in [architecture.md
 | `fm-capacity.sh`         | Report of open lanes against the optional `config/lane-capacity` target, or a measured `auto` budget, and host headroom for queued-work dispatch; `--publish` writes this home's `state/lane-capacity.json`, and `--spawn-gate` is the opt-in spawn check |
 | `fm-lane-vitals-lib.sh`  | Read-only host vitals and per-lane process attribution behind `fm-capacity.sh`'s auto budget (Linux, macOS, the Windows host from WSL2, and native Windows under Git Bash/MSYS) |
 | `fm-validation-admit.sh` | Bounded wait for machine headroom (a machine-wide start spacing, then load and available memory) that a ship worker runs before starting a new validation run, so runs that finish together do not all start at once; advice, never a stop |
+| `fm-deploy.sh`           | Decide whether a project's merged work goes live by itself, and hand the deploy to the estate that owns it ([switch](configuration.md#automatic-deploys-configauto-deploy)) |
 | `fm-gate-skip.sh`        | Decide whether a small, safe change in a `config/gate-skip-projects` project may skip the `no-mistakes` gate using triage's structured fields and default-branch tests/lint, and log every skip to `state/gate-skips.jsonl` (`check`, `record-pr`, `list`) |
 | `fm-host-probe-lib.sh`   | Shared host load, core, and memory probes for `fm-capacity.sh` and `fm-validation-admit.sh` |
 | `fm-guard.sh`            | Warn on primary-checkout tangles, main-session pending wakes, and unhealthy supervision |
@@ -81,7 +85,8 @@ The shared no-mistakes gate lifecycle boundary is summarized in [architecture.md
 | `fm-turn-wait.sh`        | Declare what a turn waits on from the captain, and check it when the turn ends        |
 | `fm-turnend-guard.sh`    | Shared primary turn-end guard predicate so no turn ends blind (docs/turnend-guard.md) |
 | `fm-turnend-guard-grok.sh` | Grok Stop-hook adapter for the primary turn-end guard                              |
-| `fm-progress-sweep.sh`   | Read-only orphan predicate and `--clear` heartbeat auto-clear for paused/finished jobs with no live session and refused merged cleanups in a home with `config/progress-sweep` |
+| `fm-progress-sweep.sh`   | Read-only orphan predicate and `--clear` heartbeat auto-clear for paused/finished jobs with no live session and refused merged cleanups in a home with `config/progress-sweep`; `--recover` relaunches a stalled worker once in every home and records it as stalled if that fails |
+| `fm-compact-room.sh`    | Read-only measurement of the working room each local Claude session gets between compactions, run by the watcher's check sweep (see [configuration.md](configuration.md#compaction-working-room)) |
 | `fm-kimi-turnend-hook.sh` | Surgically install or remove Kimi's guarded global crew turn-end hook                |
 | `fm-arm-pretool-check.sh` | Stable PreToolUse transport for the watcher-arm command policy (docs/arm-pretool-check.md) |
 | `fm-arm-command-policy.mjs` | Semantic owner of the watcher-arm PreToolUse policy (docs/arm-pretool-check.md)   |
@@ -138,6 +143,7 @@ The shared no-mistakes gate lifecycle boundary is summarized in [architecture.md
 | `fm-procevent-when.sh`   | Fire a trust-bound deterministic action at most once when its registered condition holds, then wake with the outcome |
 | `fm-procevent-quarterdeck.sh` | Run the per-home answer listener for opt-in Quarterdeck: relay captain answers into the keyed intake and write results back ([contract](quarterdeck.md)) |
 | `fm-quarterdeck.sh`      | Publish this home's captain calls to opt-in Quarterdeck, serve its server, and re-check aged calls ([contract](quarterdeck.md)) |
+| `fm-quarterdeck-install.sh` | Install one Quarterdeck commit, refusing an unapproved work database upgrade or a change with an open captain question ([contract](quarterdeck.md#installing-a-new-version)) |
 | `fm-quarterdeck-lib.sh`  | Shared helpers for Quarterdeck flag reading, home identity and its claim, CLI name, and item keys, sourced by `fm-quarterdeck.sh` and `fm-procevent-quarterdeck.sh` |
 | `fm-procevent-attention.sh` | One-release compatibility wrapper delegating to `fm-procevent-quarterdeck.sh` ([contract](quarterdeck.md)) |
 | `fm-attention.sh`        | One-release compatibility wrapper delegating to `fm-quarterdeck.sh` ([contract](quarterdeck.md)) |
@@ -170,8 +176,11 @@ The shared no-mistakes gate lifecycle boundary is summarized in [architecture.md
 | `fm-config-inherit-lib.sh` | Shared primary-to-secondmate inherited local-material propagation and config-reread delivery |
 | `fm-tasks-axi.sh`        | Run `tasks-axi` against this home's backlog from any working directory               |
 | `fm-plan-parent-lib.sh`  | Give a new backlog item its parent epic in the Quarterdeck Plan through `work-axi` |
+| `fm-plan-refresh.sh`     | Copy this home's records into the Quarterdeck Plan in the background, right after a change |
 | `fm-plan-start-lib.sh`   | Ask the Plan whether a queued task may start before it is spawned, and record every refusal and skipped check |
-| `fm-tasks-axi-lib.sh`    | Shared backlog-backend selector and `tasks-axi` compatibility probe                  |
+| `fm-plan-checks-lib.sh`  | List a task's Plan checks in its launch brief, and pass the worker's answers to the Plan when the task finishes |
+| `fm-tasks-axi-lib.sh`    | Shared backlog-backend selector, `tasks-axi` compatibility probe, and ready/held queue ordering |
+| `fm-queue-order-lib.sh`  | Shared reader, validator, lock, atomic writer, and Do-it-now/Next promoter for per-home `data/queue-order` ([contract](configuration.md#queue-order-dataqueue-order)) |
 | `fm-backlog-transition-lib.sh` | Pair task-record changes with their backlog transitions (close, retain, and keep-branch park) and replay interrupted transitions |
 | `fm-quota-axi-lib.sh`    | Shared `quota-axi` compatibility floor and quota snapshot schema validation           |
 | `fm-crew-dispatch-lib.sh` | Single owner of `config/crew-dispatch.json` validation, run by `fm-bootstrap.sh` at session start and by `fm-settings.sh` before a write |
@@ -196,7 +205,7 @@ The shared no-mistakes gate lifecycle boundary is summarized in [architecture.md
 | `fm-peek.sh`             | Print a bounded tail of a crewmate endpoint                                          |
 | `fm-check-register.sh`   | Bind an intentional custom watcher check to its current bytes                       |
 | `fm-check-unregister.sh` | Retire a custom watcher check and its trust binding by validated task id            |
-| `fm-check-lib.sh`        | Validate custom-check registrations and prepare private execution snapshots          |
+| `fm-check-lib.sh`        | Validate custom-check registrations, prepare private execution snapshots, and install an armed check with rollback on failure |
 | `fm-watched-tools-lib.sh` | Single owner of `config/watched-tools.json` validation, run by `fm-tool-update-check.sh` and by `fm-settings.sh` before a write |
 | `fm-tool-update-check.sh` | Report watched tooling with an update available, and updates installed but left inert by PATH order |
 | `fm-startup-growth-check.sh` | Daily metadata-only growth check for startup memory and tracked startup/instruction surfaces |
@@ -231,7 +240,7 @@ The shared no-mistakes gate lifecycle boundary is summarized in [architecture.md
 | `fm-public-followup.sh`  | Brief, reconcile, and deliver typed public commitments, surface refusals, then rechain or retire retained loops |
 | `fm-public-followup-emit.sh` | Validate and report one typed terminal work result into its owning home, or stage it when that home is remote |
 | `fm-public-followup-collect.sh` | Read and retire the typed terminal results a remote work home staged for the home that owes the public reply |
-| `fm-inbox.sh`            | The captain's out-of-band capture surface: queue a note (optionally idempotent by request id), announce or repair its wake, record durable primary replies, re-raise notes that still owe an answer, and emit bounded receipts and primary-readiness JSON |
+| `fm-inbox.sh`            | The captain's out-of-band capture surface: queue a note (optionally idempotent by request id, with optional `about`, `thread`, and `origin` headers), announce or repair its wake, record durable primary replies (with the same optional headers), re-raise notes that still owe an answer, and emit bounded receipts and primary-readiness JSON |
 | `fm-mail.sh`             | General-purpose mail plane: read unseen IMAP mail, send one SMTP message, or surface new mail as a `check` wake via `poll` (configuration in the home's gitignored `.env`) |
 | `fm-mail.py`             | The IMAP/SMTP engine behind `fm-mail.sh` |
 | `fm-mail-check.sh`       | Standing received-mail poll: `arm` registers a watcher check that runs `fm-mail.sh poll` on the watcher cadence (new mail still wakes via the poll; the check's own line also wakes unless the poll is a proven no-op), `disarm` removes it |

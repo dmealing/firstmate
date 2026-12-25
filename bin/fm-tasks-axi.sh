@@ -15,48 +15,42 @@
 # that same root.
 #
 # In a home the Plan copies (bin/fm-plan-parent-lib.sh owns that test), `add` of
-# a new task needs all of the following, and one refusal names everything that is
-# missing or wrong before the backlog row or the Plan item is written:
+# a new row takes exactly one of:
+#   --epic <key>                          an existing epic, or a task whose epic to share
+#   --new-epic "<name>" --initiative <key>  a new epic under an existing initiative
+#   --unsorted "<why>"                    its place is unclear
+# and records the row in the Plan under that parent. With none it refuses before
+# writing. If the Plan write fails the row stays, the finishing command is
+# printed, and the exit is 1. A row that already exists needs no flag, and neither
+# does a captain question (`--kind captain`). Elsewhere `add` is unchanged.
+# These flags never reach tasks-axi. The row's repository becomes its project in
+# the Plan when the Plan knows that project.
 #
-#   Its place, exactly one of:
-#     --epic <key>                          an existing epic, or a task whose epic to share
-#     --new-epic "<name>" --initiative <key>  a new epic under an existing initiative
-#     --unsorted "<why>"                    its place is unclear
-#   Its write-up:
-#     --description "<what is wanted and why>"  plain words, `-` reads stdin; a
-#                                           --body alone is not one
-#     --criterion "<check>"                 a check a person can answer yes or no; repeatable
-#   Why it is allowed in, exactly one of:
-#     --asked "<words, or card or note id>"   the captain asked for it
-#     --piece-of <task, card or note id>      a piece of work the captain approved
-#     --bug "<what is broken>"                a bug
-#     --urgent "<what broke, why it cannot wait>"  an urgent break
+# Every successful backlog change, `add` included, then starts
+# bin/fm-plan-refresh.sh, which copies it to the Plan in the background.
 #
-# An approved epic is not a reason, and neither is a yes from the main firstmate.
-# Anything else is an idea: it takes --benefit "<what the captain gets>",
-# --source <link> and --size <small|medium|large> in place of a reason, needs a
-# clear place, and waits for the captain's yes. These are work-axi's own flags;
-# work-axi add --help owns their values. --type <work type> is forwarded too, and
-# is bug by default with --bug or --urgent.
+# `add` also takes the Plan's --asked "<the captain's words>", which it forwards
+# to the Plan write and keeps from tasks-axi, never marking a task as asked for
+# unless the caller said so. work-axi add --help owns when the Plan takes a new
+# task straight in or waits as an idea. Without --asked, --unsorted files an
+# idea the Plan does not take, and so do --epic and --new-epic under a parent
+# that is closed or that the Plan does not count as approved; each is refused
+# before the backlog row, so a refused add leaves no row to finish. A task the
+# Plan already holds is moved or annotated instead.
 #
-# An installed work-axi whose `add` has no --piece-of and --bug cannot carry
-# those two reasons, and approves an idea because of its epic, so all three are
-# refused there.
-#
-# If work-axi refuses the values it is given, the new row is removed again and the
-# exit is 2. If the Plan write fails for another reason the row stays, the
-# finishing command is printed, and the exit is 1. A row that already exists needs
-# none of this without place flags, a task the Plan already holds is only moved or
-# annotated, and a captain question (`--kind captain`) is exempt. Elsewhere `add`
-# asks for nothing. In every home a description given without a body becomes the
-# row's body, checks included; the other flags above never reach tasks-axi.
+# In such a home a successful `done` (or `close`) also passes the worker's check
+# answers to the Plan (bin/fm-plan-checks-lib.sh), which never changes the exit
+# status.
 #
 # `show` (including `view`) and `list` decode stored captain-hold reasons
 # through bin/fm-hold-reason-lib.sh, which owns the field-only decoding contract.
 # Decoded reasons use quoted strings so embedded line breaks remain intact.
-# `ready` lists dispatchable work highest priority first, the order firstmate
+# `ready` lists dispatchable work in this home's explicit queue order
+# (data/queue-order) first and then highest priority first, the order firstmate
 # dispatches it in (fm_tasks_axi_ready_by_priority in bin/fm-tasks-axi-lib.sh
-# owns it); when the priorities cannot be read it prints tasks-axi's own order.
+# owns it); with --include-held, held rows follow the explicit queue order too.
+# When neither priorities nor the queue order can be read it prints tasks-axi's
+# own order.
 #
 # Why it exists: a bare `tasks-axi` resolves the tracked `.tasks.toml` paths
 # against its working directory, so from the code root it forks the queue
@@ -98,6 +92,12 @@
 #   - a markdown `<data>/backlog.md` that is itself a symlink, because the
 #     first write would replace the link with a private copy, exactly the fork
 #     this command exists to prevent. Lifecycle transitions refuse the same file.
+# A write whose title exceeds 70 characters prints one warning line to stderr
+# and still runs tasks-axi with its own exit status: the wrapper never refuses
+# and never shortens a title (AGENTS.md section 10 owns the plain-job-title
+# convention). The title is read the way tasks-axi reads it: --title, or for
+# add its first positional with --mint and its second without it.
+#
 # Otherwise the exit status is tasks-axi's own, unless decoding a read fails;
 # in that case the decoder's nonzero status is returned.
 set -u
@@ -108,12 +108,16 @@ FM_HOME="${FM_HOME:-${FM_ROOT_OVERRIDE:-$FM_ROOT}}"
 DATA="${FM_DATA_OVERRIDE:-$FM_HOME/data}"
 # shellcheck source=bin/fm-tasks-axi-lib.sh disable=SC1091
 . "$SCRIPT_DIR/fm-tasks-axi-lib.sh"
+# shellcheck source=bin/fm-queue-order-lib.sh disable=SC1091
+. "$SCRIPT_DIR/fm-queue-order-lib.sh"
 # shellcheck source=bin/fm-backlog-transition-lib.sh disable=SC1091
 . "$SCRIPT_DIR/fm-backlog-transition-lib.sh"
 # shellcheck source=bin/fm-hold-reason-lib.sh disable=SC1091
 . "$SCRIPT_DIR/fm-hold-reason-lib.sh"
 # shellcheck source=bin/fm-plan-parent-lib.sh disable=SC1091
 . "$SCRIPT_DIR/fm-plan-parent-lib.sh"
+# shellcheck source=bin/fm-plan-checks-lib.sh disable=SC1091
+. "$SCRIPT_DIR/fm-plan-checks-lib.sh"
 
 usage() {
   awk '
@@ -128,6 +132,67 @@ fail() {
   exit 2
 }
 
+# write_title_of <command> [args...]
+# Print the title an add/create/update/edit call will write, or nothing when
+# the call carries no title the wrapper can read. It mirrors tasks-axi's own
+# parsing: a value flag consumes its value, tokens that do not start with '-'
+# are positionals, add reads its title from --title or from the first
+# positional with --mint and the second without it, and update/edit read it
+# from --title alone.
+write_title_of() {
+  local cmd=$1; shift
+  local title='' title_seen=0 mint='' p1='' p2='' n=0 arg=''
+  case "$cmd" in
+    add|create)
+      while [ "$#" -gt 0 ]; do
+        arg=$1; shift
+        case "$arg" in
+          --title)
+            [ "$#" -gt 0 ] || return 0
+            if [ "$title_seen" = 0 ]; then title=$1; title_seen=1; fi
+            shift
+            ;;
+          --title=*)
+            if [ "$title_seen" = 0 ]; then title=${arg#*=}; title_seen=1; fi
+            ;;
+          --mint) mint=1 ;;
+          --kind|--repo|--body|--body-file|--pr|--report|--priority|--blocked-by|--prefix)
+            [ "$#" -gt 0 ] && shift
+            ;;
+          -*) : ;;
+          *)
+            n=$((n+1))
+            case "$n" in
+              1) p1=$arg ;;
+              2) p2=$arg ;;
+            esac
+            ;;
+        esac
+      done
+      if [ "$title_seen" = 0 ]; then
+        if [ "$mint" = 1 ]; then title=$p1; else title=$p2; fi
+      fi
+      ;;
+    update|edit)
+      while [ "$#" -gt 0 ]; do
+        arg=$1; shift
+        case "$arg" in
+          --title)
+            [ "$#" -gt 0 ] || return 0
+            if [ "$title_seen" = 0 ]; then title=$1; title_seen=1; fi
+            shift
+            ;;
+          --title=*)
+            if [ "$title_seen" = 0 ]; then title=${arg#*=}; title_seen=1; fi
+            ;;
+        esac
+      done
+      ;;
+  esac
+  if [ -n "$title" ]; then printf '%s' "$title"; fi
+  return 0
+}
+
 case "${1:-}" in
   -h|--help)
     usage
@@ -136,17 +201,15 @@ case "${1:-}" in
 esac
 
 CAPTAIN=0 EPIC='' NEW_EPIC='' INITIATIVE='' UNSORTED='' PARENT_FLAGS=0 ADD=0
-DESCRIPTION='' BODY_GIVEN=0 CRITERIA=() REASONS=() WORK_TYPE=''
-IDEA_FLAGS=() PLAN_BENEFIT='' PLAN_SOURCE='' PLAN_SIZE=''
+PLAN_FLAGS=()
 case "${1:-}" in
   add|create)
     ADD=1
     REST=()
     while [ "$#" -gt 0 ]; do
-      flag=${1%%=*}
-      case "$flag" in
-        --epic|--new-epic|--initiative|--unsorted|--description|--criterion|--type|\
-        --asked|--piece-of|--bug|--urgent|--benefit|--source|--size|--body|--body-file|--kind)
+      case "$1" in
+        --epic|--new-epic|--initiative|--unsorted|--epic=*|--new-epic=*|--initiative=*|--unsorted=*)
+          flag=${1%%=*}
           if [ "$flag" = "$1" ]; then
             [ "$#" -gt 1 ] || fail "$flag needs a value"
             value=$2
@@ -154,38 +217,32 @@ case "${1:-}" in
           else
             value=${1#*=}
           fi
+          [ -n "$value" ] || fail "$flag needs a value"
           case "$flag" in
-            --body|--body-file|--kind) ;;
-            *) [[ "$value" =~ [^[:space:]] ]] || fail "$flag needs a value" ;;
-          esac
-          case "$flag" in
-            --epic) EPIC=$value; PARENT_FLAGS=$((PARENT_FLAGS + 1)) ;;
-            --new-epic) NEW_EPIC=$value; PARENT_FLAGS=$((PARENT_FLAGS + 1)) ;;
-            --unsorted) UNSORTED=$value; PARENT_FLAGS=$((PARENT_FLAGS + 1)) ;;
+            --epic) EPIC=$value ;;
+            --new-epic) NEW_EPIC=$value ;;
             --initiative) INITIATIVE=$value ;;
-            --description) DESCRIPTION=$value ;;
-            --criterion) CRITERIA+=("$value") ;;
-            --type) WORK_TYPE=$value ;;
-            --asked|--piece-of|--bug|--urgent) REASONS+=("$flag" "$value") ;;
-            --benefit) PLAN_BENEFIT=$value; IDEA_FLAGS+=("$flag" "$value") ;;
-            --source) PLAN_SOURCE=$value; IDEA_FLAGS+=("$flag" "$value") ;;
-            --size) PLAN_SIZE=$value; IDEA_FLAGS+=("$flag" "$value") ;;
-            --body|--body-file) BODY_GIVEN=1; REST+=("$flag" "$value") ;;
-            --kind) [ "$value" != captain ] || CAPTAIN=1; REST+=("$flag" "$value") ;;
+            --unsorted) UNSORTED=$value ;;
           esac
+          [ "$flag" = --initiative ] || PARENT_FLAGS=$((PARENT_FLAGS + 1))
           ;;
+        --asked|--asked=*)
+          if [ "$1" = --asked ]; then
+            [ "$#" -gt 1 ] || fail "--asked needs a value"
+            value=$2
+            shift
+          else
+            value=${1#*=}
+          fi
+          [ -n "$value" ] || fail "--asked needs a value"
+          PLAN_FLAGS=(--asked "$value")
+          ;;
+        --kind=captain) CAPTAIN=1; REST+=("$1") ;;
+        --kind) [ "${2:-}" != captain ] || CAPTAIN=1; REST+=("$1") ;;
         *) REST+=("$1") ;;
       esac
       shift
     done
-    if [ "$DESCRIPTION" = - ]; then
-      DESCRIPTION=$(cat)
-    fi
-    if [ "$BODY_GIVEN" = 0 ] && [ -n "$DESCRIPTION" ]; then
-      body=$DESCRIPTION
-      [ "${#CRITERIA[@]}" -eq 0 ] || body+=$'\n\nDone when:'$(printf '\n- %s' "${CRITERIA[@]}")
-      REST+=(--body "$body")
-    fi
     set -- "${REST[@]}"
     ;;
 esac
@@ -363,8 +420,26 @@ PLAN_LABEL=
 if [ "$ADD" = 1 ] && [[ " $* " != *" --help "* ]]; then
   PLAN_LABEL=$(fm_plan_home_label "$FM_HOME" "$DATA") || PLAN_LABEL=
 fi
+FINISH_ID=
+case "${1:-}" in
+  done|close)
+    if [ "$guard_help" = 0 ] && [ -n "$guard_id" ] && fm_plan_home_label "$FM_HOME" "$DATA" >/dev/null; then
+      FINISH_ID=$guard_id
+      FINISH_DATA=$(cd "$DATA" && pwd) || fail "cannot enter $DATA"
+      FINISH_STATE=$(cd "${FM_STATE_OVERRIDE:-$FM_HOME/state}" 2>/dev/null && pwd) || FINISH_ID=
+    fi
+    ;;
+esac
 
 cd "$FM_BACKLOG_AXI_ROOT" || fail "cannot enter the backlog root $FM_BACKLOG_AXI_ROOT"
+case "${1:-}" in
+  add|create|update|edit)
+    write_title=$(write_title_of "$@")
+    if [ "${#write_title}" -gt 70 ]; then
+      printf 'fm-tasks-axi: warning: title is %s characters; file it as a plain job title of 70 characters or fewer and put detail in the body (the write proceeds)\n' "${#write_title}" >&2
+    fi
+    ;;
+esac
 case "${1:-}" in
   show|view|list)
     set -o pipefail
@@ -374,147 +449,145 @@ case "${1:-}" in
   ready)
     ready_rc=0
     ready_out=$(tasks-axi ${ARGS[@]+"${ARGS[@]}"}) || ready_rc=$?
-    if [ "$ready_rc" -eq 0 ] && priorities=$(tasks-axi list --state queued --fields priority 2>/dev/null); then
-      ready_out=$(fm_tasks_axi_ready_by_priority "$ready_out" "$priorities")
+    if [ "$ready_rc" -eq 0 ]; then
+      queue_order=$(fm_queue_order_read_raw "$DATA" 2>/dev/null || true)
+      priorities=$(tasks-axi list --state queued --fields priority 2>/dev/null) || priorities=
+      if [ -n "$priorities" ] || [ -n "$queue_order" ]; then
+        ready_out=$(fm_tasks_axi_ready_by_priority "$ready_out" "$priorities" "$queue_order")
+      fi
     fi
     [ -z "$ready_out" ] || printf '%s\n' "$ready_out"
     exit "$ready_rc"
     ;;
 esac
 
-[ -n "$PLAN_LABEL" ] || exec tasks-axi ${ARGS[@]+"${ARGS[@]}"}
+case "${1:-}" in
+  ''|-*|render|setup|public-followup) exec tasks-axi ${ARGS[@]+"${ARGS[@]}"} ;;
+esac
 
-# The id given, unless tasks-axi mints one.
-given_id=${2:-}
-case " $* " in *" --mint "*) given_id= ;; esac
-case "$given_id" in -*) given_id= ;; esac
-row_existed=0
-[ -z "$given_id" ] || ! tasks-axi show "$given_id" >/dev/null 2>&1 || row_existed=1
+# From the caller's directory, so a relative home still resolves.
+plan_refresh() {
+  (cd "$CALLER_DIR" && FM_HOME="$FM_HOME" FM_DATA_OVERRIDE="$DATA" "$SCRIPT_DIR/fm-plan-refresh.sh") || true
+}
 
-if [ "$PARENT_FLAGS" = 0 ]; then
-  # A captain question is not work, so it needs no place, and re-adding an
-  # existing row files nothing new.
-  [ "$CAPTAIN" = 0 ] && [ "$row_existed" = 0 ] || exec tasks-axi "${ARGS[@]}"
+# Run tasks-axi as given and exit with its status.
+change_backlog() {
+  local rc=0
+  tasks-axi "${ARGS[@]}" || rc=$?
+  [ "$rc" -ne 0 ] || plan_refresh
+  exit "$rc"
+}
+
+if [ -n "$FINISH_ID" ]; then
+  tasks-axi ${ARGS[@]+"${ARGS[@]}"} || exit $?
+  shift
+  fm_plan_checks_finish "$FINISH_DATA" "$FINISH_STATE" "$FINISH_ID" "$@"
+  plan_refresh
+  exit 0
 fi
 
-# Everything is checked before the first write, and one message names it all. A
-# Plan that cannot be read does not block the row; the write below then fails
-# and prints how to finish.
-PROBLEMS=() PLACE_PROBLEM=0 place=()
-if [ "$PARENT_FLAGS" != 1 ]; then
-  PROBLEMS+=("a new task names its epic with exactly one place") PLACE_PROBLEM=1
-elif [ -n "$INITIATIVE" ] && [ -z "$NEW_EPIC" ] || [ -z "$INITIATIVE" ] && [ -n "$NEW_EPIC" ]; then
-  PROBLEMS+=("--new-epic and --initiative go together") PLACE_PROBLEM=1
-elif [ -n "$EPIC" ]; then
+[ -n "$PLAN_LABEL" ] || change_backlog
+
+# The id is the first positional after `add`, wherever the flags sit; --mint has none.
+ID='' MINT=0 value_next=0
+for arg in "${ARGS[@]:1}"; do
+  if [ "$value_next" = 1 ]; then
+    value_next=0
+    continue
+  fi
+  case "$arg" in
+    --mint) MINT=1 ;;
+    --kind|--repo|--body|--body-file|--blocked-by|--pr|--report|--priority|--prefix) value_next=1 ;;
+    -*) ;;
+    *) [ -n "$ID" ] || ID=$arg ;;
+  esac
+done
+
+THREE_CHOICES=$(fm_plan_choices "$PLAN_LABEL")
+[ "$PARENT_FLAGS" -le 1 ] || fail "$THREE_CHOICES"
+if [ -n "$NEW_EPIC" ] || [ -n "$INITIATIVE" ]; then
+  [ -n "$NEW_EPIC" ] && [ -n "$INITIATIVE" ] || fail "--new-epic and --initiative go together; $THREE_CHOICES"
+fi
+if [ "$PARENT_FLAGS" = 0 ]; then
+  # A captain question is not work, so it needs no place.
+  [ "$CAPTAIN" = 0 ] || change_backlog
+  # Re-adding an existing row files nothing new.
+  [ "$MINT" = 1 ] || ! tasks-axi show "$ID" >/dev/null 2>&1 || change_backlog
+  fail "a new task names its epic: $THREE_CHOICES"
+fi
+
+# 1 when the Plan item in FM_PLAN_JSON is closed or its approval is not one of
+# <basis>, so the Plan would take a new task under it only as an idea.
+plan_parent_approves() {  # <basis>...
+  jq -e '.item | .closed_as == null and .closed_at == null and (.approval_basis | IN($ARGS.positional[]))' \
+    --args "$@" <<<"$FM_PLAN_JSON" >/dev/null
+}
+
+# Check the parent before writing. A Plan that cannot be read does not block the
+# row; the write below then fails and prints how to finish.
+files_idea=0
+if [ -n "$EPIC" ]; then
   plan_rc=0
   fm_plan_epic_of "$EPIC" || plan_rc=$?
-  if [ "$plan_rc" = 1 ]; then
-    PROBLEMS+=("--epic $EPIC names no epic (nor a task in one)") PLACE_PROBLEM=1
+  [ "$plan_rc" != 1 ] || fail "--epic $EPIC names no epic (nor a task in one); $THREE_CHOICES"
+  if [ "$plan_rc" = 0 ] && fm_plan_show "$FM_PLAN_EPIC"; then
+    plan_parent_approves earlier asked captain parent || files_idea=1
   fi
   place=(--parent "${FM_PLAN_EPIC:-$EPIC}")
 elif [ -n "$NEW_EPIC" ]; then
   plan_rc=0
   fm_plan_show "$INITIATIVE" || plan_rc=$?
   if [ "$plan_rc" = 1 ] || { [ "$plan_rc" = 0 ] && [ "$(jq -r .item.level <<<"$FM_PLAN_JSON")" != initiative ]; }; then
-    PROBLEMS+=("--initiative $INITIATIVE is not an initiative") PLACE_PROBLEM=1
+    fail "--initiative $INITIATIVE is not an initiative; $THREE_CHOICES"
   fi
+  [ "$plan_rc" != 0 ] || plan_parent_approves asked captain || files_idea=1
   place=(--new-epic "$NEW_EPIC" --initiative "$INITIATIVE")
 else
+  files_idea=1
   place=(--unsorted "$UNSORTED")
 fi
 
-PLAN_HOLDS=0
-if [ -n "$given_id" ] && fm_plan_show "$given_id"; then
-  PLAN_HOLDS=1
-  if ! fm_plan_is_task_of "$PLAN_LABEL"; then
-    PROBLEMS+=("the Plan already holds $given_id as another item; use another id")
+# A key the Plan already holds is moved or annotated by the Plan write itself,
+# so the idea rule does not reach it, and a Plan that cannot be read does not
+# block the row.
+if [ "${#PLAN_FLAGS[@]}" -eq 0 ] && [ "$files_idea" = 1 ]; then
+  plan_rc=1
+  if [ "$MINT" = 0 ]; then
+    plan_rc=0
+    fm_plan_show "$ID" || plan_rc=$?
   fi
-fi
-
-PLAN_FLAGS=()
-if [ "$CAPTAIN" = 0 ] && [ "$PLAN_HOLDS" = 0 ]; then
-  [[ "$DESCRIPTION" =~ [^[:space:]] ]] \
-    || PROBLEMS+=('missing a plain description: --description "<what is wanted and why>"')
-  [ "${#CRITERIA[@]}" -gt 0 ] \
-    || PROBLEMS+=('missing a check a person can answer yes or no: --criterion "<check>" (repeat for several)')
-
-  needs_reason_flags=
-  if [ "${#REASONS[@]}" -gt 2 ]; then
-    PROBLEMS+=("give one reason only: --asked, --piece-of, --bug or --urgent")
-  elif [ "${#REASONS[@]}" -eq 2 ]; then
-    case "${REASONS[0]}" in
-      --bug)
-        needs_reason_flags="the reason --bug"
-        [ "${WORK_TYPE:=bug}" = bug ] || PROBLEMS+=("--bug is only for --type bug")
-        ;;
-      --urgent)
-        case "${WORK_TYPE:=bug}" in
-          bug|operation) ;;
-          *) PROBLEMS+=("--urgent is only for --type bug or --type operation") ;;
-        esac
-        ;;
-      --piece-of) needs_reason_flags="the reason --piece-of" ;;
-    esac
-  elif [ "${#IDEA_FLAGS[@]}" -eq 0 ]; then
-    PROBLEMS+=('missing the reason it is allowed in (an approved epic is not one): --asked "<the captain'"'"'s words, or the card or note id that holds them>", --piece-of <the approved task, or the card or note id with the yes>, --bug "<what is broken>", or --urgent "<what broke and why it cannot wait>"; an idea that waits for the captain'"'"'s yes takes --benefit, --source and --size instead')
-  else
-    idea_missing=
-    [ -n "$PLAN_BENEFIT" ] || idea_missing="$idea_missing --benefit"
-    [ -n "$PLAN_SOURCE" ] || idea_missing="$idea_missing --source"
-    [ -n "$PLAN_SIZE" ] || idea_missing="$idea_missing --size"
-    [ -z "$idea_missing" ] || PROBLEMS+=("an idea needs$idea_missing, or one of the reasons --asked, --piece-of, --bug, --urgent")
-    [ -z "$UNSORTED" ] || PROBLEMS+=('an idea needs a clear place, not --unsorted; only a task with a reason such as --asked can be unsorted')
-    needs_reason_flags="an idea that is not recorded as approved"
-  fi
-  if [ -n "$needs_reason_flags" ] && ! fm_plan_takes_reasons; then
-    PROBLEMS+=("the installed work-axi cannot carry $needs_reason_flags (its add has no --piece-of and --bug); update Quarterdeck first")
-  fi
-
-  PLAN_FLAGS=(--description "$DESCRIPTION")
-  for criterion in ${CRITERIA[@]+"${CRITERIA[@]}"}; do
-    PLAN_FLAGS+=(--criterion "$criterion")
-  done
-  PLAN_FLAGS+=(${REASONS[@]+"${REASONS[@]}"} ${IDEA_FLAGS[@]+"${IDEA_FLAGS[@]}"})
-  [ -z "$WORK_TYPE" ] || PLAN_FLAGS+=(--type "$WORK_TYPE")
-fi
-
-if [ "${#PROBLEMS[@]}" -gt 0 ]; then
-  [ "$PLACE_PROBLEM" = 0 ] || PROBLEMS+=("$(fm_plan_choices "$PLAN_LABEL")")
-  fail "nothing was added:$(printf '\n- %s' "${PROBLEMS[@]}")"
+  [ "$plan_rc" != 1 ] ||
+    fail "this files an idea, which the Plan does not take as a new task: place it under an approved, open epic with --epic <key>, or pass --asked \"<the captain's words, or the card or note id that holds them>\""
 fi
 
 out=$(tasks-axi "${ARGS[@]}")
 rc=$?
-if [ "$rc" -ne 0 ]; then
-  printf '%s\n' "$out"
-  exit "$rc"
-fi
+printf '%s\n' "$out"
+[ "$rc" -eq 0 ] || exit "$rc"
+# Once the Plan write below is over, so the two do not race for one new row.
+trap plan_refresh EXIT
 if [[ " $* " == *" --json "* ]]; then
   id=$(jq -r '.task.id // empty' <<<"$out")
   title=$(jq -r '.task.title // empty' <<<"$out")
   kind=$(jq -r '.task.kind // empty' <<<"$out")
+  repo=$(jq -r '.task.repo // empty' <<<"$out")
 else
   id=$(sed -n 's/^  id: //p' <<<"$out" | head -1)
   title=$(tasks-axi show "$id" --full | sed -n 's/^  title: //p' | head -1)
   [[ "$title" != \"* ]] || title=$(jq -r . <<<"$title" 2>/dev/null || printf '%s' "$title")
   kind=$(sed -n 's/^  kind: //p' <<<"$out" | head -1)
+  repo=$(sed -n 's/^  repo: //p' <<<"$out" | head -1)
+  case "$repo" in
+    -|'"-"') repo='' ;;
+    \"*) repo=$(jq -r . <<<"$repo" 2>/dev/null) ;;
+  esac
 fi
 
 if [ -z "$id" ]; then
-  printf '%s\n' "$out"
   printf 'fm-tasks-axi: the row is added, but its id could not be read, so the Plan was not written; move it with work-axi move <id> --parent <epic>\n' >&2
   exit 1
 fi
-plan_rc=0
-fm_plan_record "$PLAN_LABEL" "$id" "$title" "$kind" "${place[@]}" ${PLAN_FLAGS[@]+"${PLAN_FLAGS[@]}"} || plan_rc=$?
-if [ "$plan_rc" = 2 ] && [ "$row_existed" = 0 ] && tasks-axi rm "$id" >/dev/null; then
-  fail "the Plan refused this task, so nothing was added"
-fi
-printf '%s\n' "$out"
-if [ "$plan_rc" = 0 ]; then
-  [ "$PLAN_HOLDS" = 0 ] || printf 'fm-tasks-axi: the Plan already held %s, so only its place was updated; its write-up and approval are as they were\n' "$id" >&2
-  exit 0
-fi
+fm_plan_record "$PLAN_LABEL" "$id" "$title" "$kind" "$repo" "${place[@]}" ${PLAN_FLAGS[@]+"${PLAN_FLAGS[@]}"} && exit 0
 printf 'fm-tasks-axi: the row is added, but the Plan was not written. Finish with:\n' >&2
 if [ "$FM_PLAN_KEY_TAKEN" = 1 ]; then
   # Another item holds this key, so no Plan write under this id can succeed.

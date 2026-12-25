@@ -534,6 +534,29 @@ test_event_hints_follow_reconciled_current_state() {
   pass "snapshot event hints follow reconciled current state"
 }
 
+test_stall_record_is_published() {
+  local home fakebin out id
+  home=$(make_home stall-record)
+  fakebin=$(make_fakebin "$home")
+  for id in healthy watched stuck; do
+    fm_write_meta "$home/state/$id.meta" "window=firstmate:fm-$id" "worktree=$home/projects/none" \
+      "project=alpha" "harness=claude" "kind=ship" "mode=ship"
+  done
+  printf 'phase=watching\nreason=no-progress\nsince=100\nsample=\n' > "$home/state/watched.stall"
+  printf 'phase=stalled\nreason=no-progress\nsince=100\nrestarted_at=200\noutcome=no-progress-after-restart\nnotified=1\n' \
+    > "$home/state/stuck.stall"
+  out=$(PATH="$fakebin:$PATH" FM_HOME="$home" "$SNAPSHOT" --json)
+  printf '%s' "$out" | jq -e '
+    [.tasks[] | {(.id):.stall}] | add == {healthy:null,watched:null,
+      stuck:{phase:"stalled",reason:"no-progress",since:100,restarted_at:200,outcome:"no-progress-after-restart"}}
+  ' >/dev/null || fail "each task row must publish its stall record"
+  out=$(PATH="$fakebin:$PATH" FM_HOME="$home" "$SNAPSHOT" --secondmate-home-summary)
+  printf '%s' "$out" | jq -e '
+    [.endpoints[] | select(.stall != null) | [.id,.stall.phase]] == [["stuck","stalled"]]
+  ' >/dev/null || fail "the home summary must publish the stall record"
+  pass "snapshot and home summary publish each task's stall record"
+}
+
 test_scout_reports_include_teardown_reports() {
   local home out
   home=$(make_home teardown-reports)
@@ -1162,6 +1185,66 @@ EOF
   pass "home-summary excludes kind=secondmate from unowned_current and terminal_in_flight"
 }
 
+test_snapshot_and_home_summary_expose_queue_order() {
+  local home fakebin out contrib summary
+  home=$(make_home queue-order-snapshot)
+  fakebin=$(make_fakebin "$home")
+  cat > "$home/data/backlog.md" <<'EOF'
+# Backlog
+
+## In flight
+- [ ] live-run - Running task (repo: alpha) (kind: ship) (since 2026-07-10)
+
+## Queued
+- [ ] q-old - Older queued task (repo: alpha) (kind: ship) (since 2026-07-01)
+- [ ] q-new - Newer queued task (repo: alpha) (kind: ship) (since 2026-07-12)
+- [ ] q-mid - Middle queued task (repo: alpha) (kind: ship) (since 2026-07-05)
+- [ ] hold-a - First held call (repo: alpha) (kind: ship) (since 2026-07-10) (hold: decide A) (hold-kind: captain)
+- [ ] hold-b - Second held call (repo: alpha) (kind: ship) (since 2026-07-11) (hold: decide B) (hold-kind: captain)
+
+## Done
+- [x] done-old - Finished work (repo: alpha) (kind: ship) (done 2026-07-09)
+EOF
+  fm_write_meta "$home/state/live-run.meta" \
+    "window=firstmate:fm-live-run" \
+    "worktree=$home/projects/alpha" \
+    "project=alpha" \
+    "harness=claude" \
+    "kind=ship" \
+    "mode=no-mistakes"
+  cat > "$home/data/queue-order" <<'EOF'
+# explicit captain order
+done-old
+vanished-id
+live-run
+q-old
+hold-b
+q-mid
+hold-a
+EOF
+  out=$(PATH="$fakebin:$PATH" FM_SNAPSHOT_NOW=2026-07-15T12:00:00Z FM_HOME="$home" "$SNAPSHOT" --json) || fail "fleet snapshot failed"
+  [ -n "$out" ] || fail "fleet snapshot produced empty output"
+  printf '%s' "$out" | jq -e '
+    .backlog.queue_order == ["q-old","hold-b","q-mid","hold-a"]
+  ' >/dev/null || fail "fleet snapshot backlog.queue_order mismatch: $out"
+
+  contrib=$(PATH="$fakebin:$PATH" FM_SNAPSHOT_NOW=2026-07-15T12:00:00Z FM_HOME="$home" "$SNAPSHOT" --contribution-input) || fail "contribution-input failed"
+  [ -n "$contrib" ] || fail "contribution-input produced empty output"
+  printf '%s' "$contrib" | jq -e '
+    .backlog.queue_order == ["q-old","hold-b","q-mid","hold-a"]
+  ' >/dev/null || fail "contribution-input backlog.queue_order mismatch: $contrib"
+
+  summary=$(PATH="$fakebin:$PATH" FM_SNAPSHOT_NOW=2026-07-15T12:00:00Z FM_HOME="$home" "$SNAPSHOT" --secondmate-home-summary) || fail "home-summary failed"
+  [ -n "$summary" ] || fail "home-summary produced empty output"
+  printf '%s' "$summary" | jq -e '
+    .queue_order == ["q-old","hold-b","q-mid","hold-a"]
+      and ([.queued[] | select(.captain_actionable != true) | .id] == ["q-old","q-mid","q-new"])
+      and ([.queued[] | select(.captain_actionable == true) | .id] == ["hold-b","hold-a"])
+      and ([.decisions_open[] | .id] == ["hold-b","hold-a"])
+  ' >/dev/null || fail "home-summary did not expose and honour queue_order: $summary"
+  pass "fleet snapshot, contribution-input, and home-summary expose active queue_order and honour it"
+}
+
 test_home_summary_pending_landing() {
   local home fakebin repo head id out
   home=$(make_home pending-landing)
@@ -1224,6 +1307,7 @@ fm_test_run \
   test_empty_fleet_json \
   test_fixture_snapshot_json \
   test_home_summary_excludes_secondmate_from_child_inventory \
+  test_snapshot_and_home_summary_expose_queue_order \
   test_undated_captain_hold_phrasing_and_aging \
   test_hold_buckets_are_total_and_text_blind \
   test_main_inventory_orphan_and_unstructured_disclosure \
@@ -1235,6 +1319,7 @@ fm_test_run \
   test_open_decision_clears_on_keyed_resolution \
   test_completed_scout_report_is_pointer_not_pending \
   test_parked_scout_decision_stays_pending \
+  test_stall_record_is_published \
   test_scout_reports_include_teardown_reports \
   test_backlog_tasks_axi_forms_and_overrides \
   test_view_renders_snapshot \

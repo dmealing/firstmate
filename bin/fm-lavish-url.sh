@@ -7,7 +7,7 @@
 #   fm-lavish-url.sh path <url>
 #   fm-lavish-url.sh resolve <url>
 #   fm-lavish-url.sh owns <source-id>
-#   fm-lavish-url.sh route <source-id> <sequence> [--file [<add flags>]]
+#   fm-lavish-url.sh route <source-id> <sequence> [--file [<placement>] [--asked "<words>"]]
 #
 # snapshot  Render <url> (http or https, public or local, no credentials) in a
 #           dedicated chrome-devtools-axi browser session, take its rendered
@@ -50,10 +50,12 @@
 #           `already-filed: <id>` on any repeat). --file refuses (exit 3,
 #           `not-filed: <reason>`) unless the route is `project`, the result is
 #           a complete feedback capture, and it carries at least one item.
-#           <add flags> are the place, write-up and reason flags that
-#           `bin/fm-tasks-axi.sh add` needs in a home the Plan copies; its
-#           header owns them, and what it refuses is `not-filed`. The captured
-#           feedback is the item's body, never its description.
+#           <placement> is --epic <key>, --new-epic "<name>" --initiative <key>,
+#           or --unsorted "<why>", and reaches `bin/fm-tasks-axi.sh add`, whose
+#           header owns the rule. In a home the Plan copies, a first filing
+#           needs exactly one of them. --asked "<the captain's words>" is passed
+#           on only when the caller gives it; that header says when a placement
+#           needs it.
 #           Filing queues work only: it never dispatches, holds, or answers
 #           anything, and the feedback text is quoted evidence, not authority.
 #
@@ -102,6 +104,8 @@ CONFIG="${FM_CONFIG_OVERRIDE:-$FM_HOME/config}"
 PROJECTS="${FM_PROJECTS_OVERRIDE:-$FM_HOME/projects}"
 SKILL_DIR="$FM_ROOT/.agents/skills/lavish-url"
 HELPER="$SCRIPT_DIR/fm-lavish-url.py"
+# shellcheck source=bin/fm-plan-parent-lib.sh disable=SC1091
+. "$SCRIPT_DIR/fm-plan-parent-lib.sh"
 SNAPSHOTS="$FM_HOME/.lavish/snapshots"
 export FM_HOME
 
@@ -390,21 +394,22 @@ not_filed() { printf 'not-filed: %s\n' "$1"; exit 3; }
 
 cmd_route() {
   local sid='' seq='' file=0 snap meta url result routed project lifecycle presentation
-  local claim filed title body task out items err errors add_rc add_flags=()
+  local claim filed title body task out items err errors label place=() asked=()
   while [ "$#" -gt 0 ]; do
     case "$1" in
       --file) file=1; shift ;;
-      --epic|--new-epic|--initiative|--unsorted|--description|--criterion|--type|\
-      --asked|--piece-of|--bug|--urgent|--benefit|--source|--size)
+      --epic|--new-epic|--initiative|--unsorted)
         [ "$#" -gt 1 ] || usage
-        add_flags+=("$1" "$2")
+        place+=("$1" "$2")
         shift 2
         ;;
-      --epic=*|--new-epic=*|--initiative=*|--unsorted=*|--description=*|--criterion=*|--type=*|\
-      --asked=*|--piece-of=*|--bug=*|--urgent=*|--benefit=*|--source=*|--size=*)
-        add_flags+=("$1")
-        shift
+      --epic=*|--new-epic=*|--initiative=*|--unsorted=*) place+=("$1"); shift ;;
+      --asked)
+        [ "$#" -gt 1 ] || usage
+        asked=("$1" "$2")
+        shift 2
         ;;
+      --asked=*) asked=("$1"); shift ;;
       --*) usage ;;
       *)
         if [ -z "$sid" ]; then sid=$1
@@ -447,6 +452,9 @@ cmd_route() {
   case "$items" in ''|0|*[!0-9]*) not_filed "the result carries no feedback items" ;; esac
 
   claim="$STATE/lavish-url/filed/$sid.$seq"
+  if [ ! -d "$claim" ] && [ "${#place[@]}" -eq 0 ] && label=$(fm_plan_home_label "$FM_HOME" "$DATA"); then
+    not_filed "a new task names its epic: $(fm_plan_choices "$label")"
+  fi
   mkdir -p "$STATE/lavish-url/filed" || die "cannot create $STATE/lavish-url/filed"
   if ! mkdir "$claim" 2>/dev/null; then
     filed=$(cat "$claim/task" 2>/dev/null || true)
@@ -474,16 +482,11 @@ PY
   # A nonzero exit with a task id means the row is filed and only its Plan write
   # failed; keep the row and pass the finishing command on.
   out=$("$SCRIPT_DIR/fm-tasks-axi.sh" add "$title" --mint --kind ship --repo "$project" \
-    --queue --body-file "$body" --json ${add_flags[@]+"${add_flags[@]}"} 2>"$err")
-  add_rc=$?
+    --queue --body-file "$body" --json ${place[@]+"${place[@]}"} ${asked[@]+"${asked[@]}"} 2>"$err") || true
   task=$(printf '%s\n' "$out" | jq -r '.task.id // empty' 2>/dev/null)
   errors=$(cat "$err")
   rm -f -- "$body" "$err"
-  if [ -z "$task" ]; then
-    rmdir "$claim" 2>/dev/null || true
-    [ "$add_rc" != 2 ] || not_filed "$errors"
-    die "cannot file the feedback: $out $errors"
-  fi
+  [ -n "$task" ] || { rmdir "$claim" 2>/dev/null || true; die "cannot file the feedback: $out $errors"; }
   [ -z "$errors" ] || printf '%s\n' "$errors" >&2
   printf '%s\n' "$task" > "$claim/task"
   printf 'filed: %s\n' "$task"

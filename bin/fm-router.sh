@@ -29,8 +29,10 @@
 #     check supervision-handoff:*                 script  host-handoff
 #     check captain-hold-due:*                    show    hold-due
 #     check quarterdeck-priority:* | attention-priority:*
+#           quarterdeck-queue-order:*
 #                                                 script  priority-reorder
 #     check followup:*                            model   follow-up-due
+#     check deploy-ready:*                        script  deploy-ready
 #     check any other key                         model   unknown-check
 #     signal *.turn-ended                         script  turn-ended-peek
 #     signal, no readable status line             model   unreadable-signal
@@ -196,8 +198,9 @@ route() {
         supervision-host-return:*) verdict show host-return ;;
         supervision-handoff:*) verdict script host-handoff ;;
         captain-hold-due:*) verdict show hold-due ;;
-        quarterdeck-priority:*|attention-priority:*) verdict script priority-reorder ;;
+        quarterdeck-priority:*|attention-priority:*|quarterdeck-queue-order:*) verdict script priority-reorder ;;
         followup:*) verdict model follow-up-due ;;
+        deploy-ready:*) verdict script deploy-ready ;;
         *) verdict model unknown-check ;;
       esac ;;
     signal)
@@ -221,7 +224,7 @@ check_task() {  # <key>
   local key=$1 task='' meta id
   case "$key" in
     merged-*) task=${key#merged-}; task=${task%%-http*} ;;
-    pr-follow:*|quarterdeck-priority:*|attention-priority:*|reconcile-request:*|progress-orphan:*|auto-clear-refused:*) task=${key#*:} ;;
+    pr-follow:*|quarterdeck-priority:*|attention-priority:*|quarterdeck-queue-order:*|reconcile-request:*|progress-orphan:*|auto-clear-refused:*) task=${key#*:} ;;
     captain-hold-due:*|hold-sibling:*|open-decision:*|followup:*) task=${key#*:}; task=${task%%:*} ;;
     */*.check.sh)
       task=${key##*/}; task=${task%.check.sh}

@@ -223,7 +223,8 @@
 # spawns - running with nobody left to reap it. So every runner starts a small
 # guard beside it, in its own separate process group, which re-reads the owning
 # state root's lease on a bounded cadence and stops the runner's whole process
-# group once that lease can no longer be proved fresh. Owner-presence operations
+# group once that lease can no longer be proved fresh and no live session holds
+# the home's lock, so one long turn never stops a source. Owner-presence operations
 # refresh the lease, an attached public start keeps it fresh while its caller
 # remains attached, and the watcher's reconcile cycle keeps it fresh in a live
 # home. A runner exports the inherited FM_PROCEVENT_IN_RUNNER marker and every
@@ -259,6 +260,8 @@ STATE="${FM_STATE_OVERRIDE:-$FM_HOME/state}"
 . "$SCRIPT_DIR/fm-wake-lib.sh"
 # shellcheck source=bin/fm-procevent-lib.sh
 . "$SCRIPT_DIR/fm-procevent-lib.sh"
+# shellcheck source=bin/fm-session-lock-lib.sh
+. "$SCRIPT_DIR/fm-session-lock-lib.sh"
 # shellcheck source=bin/fm-task-inbox-lib.sh
 . "$SCRIPT_DIR/fm-task-inbox-lib.sh"
 # shellcheck source=bin/fm-backend.sh
@@ -1619,11 +1622,12 @@ start_owner_guard() {  # <source-id>
 
 # The runner's owner guard, which bounds an accidentally orphaned detached
 # runner after its home ends. It revalidates the recorded physical state root
-# and its lease on a bounded cadence and, after two consecutive reads cannot prove
-# both, invokes the identity-gated stop for the runner's whole process group -
-# which is what reaches the blocking child and everything that child spawned,
-# exactly as retirement does. A failed verified stop stays on the retry cadence;
-# an absent leader ends the guard without signalling an ambiguous group.
+# and the home's activity (fm_procevent_home_active) on a bounded cadence and,
+# after two consecutive reads cannot prove both, invokes the identity-gated stop
+# for the runner's whole process group - which is what reaches the blocking
+# child and everything that child spawned, exactly as retirement does. A
+# failed verified stop stays on the retry cadence; an absent leader ends the
+# guard without signalling an ambiguous group.
 #
 # Those two reads are spaced HALF a check interval apart, so the pair completes
 # within one check interval rather than costing two. That keeps the debounce -
@@ -1690,7 +1694,7 @@ cmd_owner_watchdog() {  # <source-id> <runner-pid> <runner-identity> <ready-file
       || IFS=$'\t' read -r _ current_device current_inode _ _ <<< "$state_identity"
     if [ "$current_device" = "$state_device" ] \
       && [ "$current_inode" = "$state_inode" ] \
-      && fm_procevent_owner_alive "$STATE" "$lease"; then
+      && fm_procevent_home_active "$STATE" "$lease"; then
       misses=0
       continue
     fi

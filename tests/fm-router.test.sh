@@ -23,6 +23,7 @@ expect() {  # <expected class/rule> <classify args...>
 test_rule_table() {
   expect 'class=model rule=heartbeat-review' heartbeat heartbeat
   expect 'class=script rule=stale-peek' stale task.status
+  expect 'class=script rule=deploy-ready' check deploy-ready:demo
   expect 'class=model rule=captain-message' check inbox:12
   # A re-raise of an unanswered captain note rides the note's own key with a
   # reason suffix; the class must not change.
@@ -36,6 +37,7 @@ test_rule_table() {
   expect 'class=show rule=hold-due' check captain-hold-due:task:2027-01-01
   expect 'class=script rule=priority-reorder' check quarterdeck-priority:task
   expect 'class=script rule=priority-reorder' check attention-priority:task
+  expect 'class=script rule=priority-reorder' check quarterdeck-queue-order:task
   expect 'class=model rule=unknown-check' check something-new
   expect 'class=model rule=unknown-kind' surprise key
   expect 'class=script rule=turn-ended-peek' signal task.turn-ended

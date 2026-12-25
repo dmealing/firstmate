@@ -819,7 +819,7 @@ test_relaunch_serializes_concurrent_durable_metadata_publication() {
     FM_FAKE_TRACE_RELEASE="$launch_release" \
     run_control "$dir" rl28 relaunch --note "continue after publication" > "$dir/control.out" &
   control_pid=$!
-  while [ ! -e "$prepare" ] && [ "$i" -lt 500 ]; do
+  while [ ! -e "$prepare" ] && [ "$i" -lt 3000 ]; do
     /bin/sleep 0.01
     i=$((i + 1))
   done
@@ -838,7 +838,7 @@ test_relaunch_serializes_concurrent_durable_metadata_publication() {
       --carry-platform x --carry-max 280 > "$dir/link.out" 2>&1 &
   link_pid=$!
   i=0
-  while [ ! -e "$waiting" ] && [ "$i" -lt 500 ]; do
+  while [ ! -e "$waiting" ] && [ "$i" -lt 3000 ]; do
     /bin/sleep 0.01
     i=$((i + 1))
   done
@@ -851,7 +851,7 @@ test_relaunch_serializes_concurrent_durable_metadata_publication() {
   }
   : > "$launch_release"
   i=0
-  while [ ! -e "$ready" ] && [ "$i" -lt 500 ]; do
+  while [ ! -e "$ready" ] && [ "$i" -lt 3000 ]; do
     /bin/sleep 0.01
     i=$((i + 1))
   done
@@ -1029,7 +1029,7 @@ test_relaunch_of_a_parked_lane_is_deferred_at_capacity() {
     || fail "two deferred relaunches accumulated progress notes in the instructions"
   assert_contains "$out" "deferred:" "the deferred relaunch should say it was deferred"
   assert_not_contains "$out" "could not be launched" "a deferral is not a launch failure"
-  [ "$(journal_field "$dir" rl-cap rollback)" = deferred-at-capacity ] \
+  [ "$(journal_field "$dir" rl-cap rollback)" = deferred ] \
     || fail "the journal should record the deferral, got '$(journal_field "$dir" rl-cap rollback)'"
   assert_no_grep "Firstmate operational input waiting: read" "$dir/fake/literal" "a deferred relaunch launched a replacement"
   pass "fm-control relaunch: a parked lane's relaunch at capacity is deferred with exit 75 and leaves its instructions byte-identical"
@@ -1094,6 +1094,130 @@ test_relaunch_of_a_live_lane_keeps_its_place_at_capacity() {
   assert_not_contains "$out" "deferred:" "a live lane's relaunch was deferred"
   assert_grep "Firstmate operational input waiting: read" "$dir/fake/literal" "the live lane's replacement was not launched"
   pass "fm-control relaunch: a live lane's relaunch at capacity is not counted a second time"
+}
+
+# A relaunch that stops a live agent and then fails to launch leaves the lane with
+# no agent. Its place stays its own for a bounded time
+# (bin/fm-project-capacity-lib.sh "Relaunch place").
+place_file() { printf '%s\n' "$1/home/state/$2.relaunch-place"; }
+
+fail_a_live_relaunch() {  # <case-dir> <id>
+  local out rc
+  printf 'zsh' > "$1/fake/becomes"
+  out=$(run_control "$1" "$2" relaunch --note "resume the live work"); rc=$?
+  expect_code 1 "$rc" "a replacement that never comes up should fail the relaunch"$'\n'"$out"
+  [ "$(cat "$1/fake/command")" = zsh ] || fail "the fixture should leave the lane with no agent"
+  printf 'claude' > "$1/fake/becomes"
+}
+
+start_fresh() {  # <case-dir> <id> <id-to-copy-the-brief-of>
+  mkdir -p "$1/home/data/$2"
+  sed "s/for .*\./for $2./" "$1/home/data/$3/brief.md" > "$1/home/data/$2/brief.md"
+  run_spawn "$1" "$2" "$1/proj" --harness claude --mode no-mistakes --yolo off
+}
+
+test_failed_relaunch_keeps_its_place_for_the_retry() {
+  local dir out rc
+  dir=$(new_case keep-place rl-keep)
+  add_ship_task "$dir" rl-keep
+  mkdir -p "$dir/home/config"
+  printf 'proj 1\nharness/claude+agy 1\n' > "$dir/home/config/project-capacity"
+  fail_a_live_relaunch "$dir" rl-keep
+  out=$(start_fresh "$dir" newcomer rl-keep); rc=$?
+  expect_code 75 "$rc" "a new start took the place of a worker that is down for its relaunch"$'\n'"$out"
+  assert_contains "$out" "(rl-keep)" "the refusal should name the lane that keeps its place"
+  assert_absent "$dir/home/state/newcomer.meta" "a refused new start published a record"
+  # Even with the project and the tool filled by someone else, the retry is admitted.
+  printf 'project=%s\nkind=ship\nharness=claude\n' "$dir/proj" > "$dir/home/state/holder.meta"
+  out=$(run_control "$dir" rl-keep relaunch --note "second try"); rc=$?
+  expect_code 0 "$rc" "the retried relaunch lost the place its worker held"$'\n'"$out"
+  assert_absent "$(place_file "$dir" rl-keep)" "a successful relaunch left its place record behind"
+  pass "fm-control relaunch: a failed launch keeps the lane's place, so a new start is refused and the retry is admitted"
+}
+
+test_direct_relaunch_uses_the_kept_place() {
+  local dir out rc
+  dir=$(new_case keep-direct rl-direct)
+  add_ship_task "$dir" rl-direct
+  mkdir -p "$dir/home/config"
+  printf 'proj 1\nharness/claude+agy 1\n' > "$dir/home/config/project-capacity"
+  fail_a_live_relaunch "$dir" rl-direct
+  printf 'project=%s\nkind=ship\nharness=claude\n' "$dir/proj" > "$dir/home/state/holder.meta"
+  out=$(run_spawn "$dir" rl-direct --relaunch); rc=$?
+  expect_code 0 "$rc" "a direct relaunch lost the place its worker held"$'\n'"$out"
+  assert_absent "$(place_file "$dir" rl-direct)" "a successful direct relaunch left its place record behind"
+  pass "fm-spawn --relaunch: a lane down for its relaunch is admitted on the place it kept"
+}
+
+test_direct_relaunch_whose_agent_dies_keeps_its_place() {
+  local dir out rc
+  dir=$(new_case keep-died rl-died)
+  add_ship_task "$dir" rl-died
+  mkdir -p "$dir/home/config"
+  printf 'proj 1\n' > "$dir/home/config/project-capacity"
+  fail_a_live_relaunch "$dir" rl-died
+  printf 'zsh' > "$dir/fake/becomes"
+  out=$(run_spawn "$dir" rl-died --relaunch); rc=$?
+  expect_code 0 "$rc" "the direct relaunch should deliver its launch"$'\n'"$out"
+  assert_present "$(place_file "$dir" rl-died)" "a replacement that died at startup lost the kept place"
+  printf 'claude' > "$dir/fake/becomes"
+  out=$(start_fresh "$dir" newcomer rl-died); rc=$?
+  expect_code 75 "$rc" "a new start took the place of a lane whose replacement died"$'\n'"$out"
+  assert_contains "$out" "(rl-died)" "the refusal should name the lane that keeps its place"
+  pass "fm-spawn --relaunch: a replacement that dies at startup leaves the lane its place"
+}
+
+# A transaction that dies right after the stop has already written the record.
+test_interrupted_stop_keeps_the_place() {
+  local dir out rc
+  dir=$(new_case keep-stop rl-stop)
+  add_ship_task "$dir" rl-stop
+  mkdir -p "$dir/home/config"
+  printf 'proj 1\n' > "$dir/home/config/project-capacity"
+  out=$(FM_FAKE_EXIT_TRANSPORT_FAIL_AFTER_STOP=1 \
+    run_control "$dir" rl-stop relaunch --note "stop fails late"); rc=$?
+  expect_code 1 "$rc" "the fixture should fail between the stop and the launch"$'\n'"$out"
+  printf 'project=%s\nkind=ship\n' "$dir/proj" > "$dir/home/state/holder.meta"
+  out=$(run_control "$dir" rl-stop relaunch --note "second try"); rc=$?
+  expect_code 0 "$rc" "a relaunch interrupted after its stop lost its place"$'\n'"$out"
+  pass "fm-control relaunch: the place is recorded before the agent is stopped"
+}
+
+test_kept_place_expires_and_a_failed_retry_never_extends_it() {
+  local dir out rc file before
+  dir=$(new_case keep-expiry rl-exp)
+  add_ship_task "$dir" rl-exp
+  mkdir -p "$dir/home/config"
+  printf 'proj 1\n' > "$dir/home/config/project-capacity"
+  fail_a_live_relaunch "$dir" rl-exp
+  file=$(place_file "$dir" rl-exp)
+  sed -i.bak "s/^stopped_at=.*/stopped_at=$(($(date +%s) - 1800))/" "$file" && rm -f "$file.bak"
+  before=$(cat "$file")
+  fail_a_live_relaunch "$dir" rl-exp
+  assert_equals "$before" "$(cat "$file")" "a failed retry moved the time the place is kept from"
+  sed -i.bak "s/^stopped_at=.*/stopped_at=$(($(date +%s) - 3601))/" "$file" && rm -f "$file.bak"
+  printf 'project=%s\nkind=ship\n' "$dir/proj" > "$dir/home/state/holder.meta"
+  out=$(run_control "$dir" rl-exp relaunch --note "too late"); rc=$?
+  expect_code 75 "$rc" "an expired place still admitted the relaunch"$'\n'"$out"
+  pass "fm-control relaunch: a kept place expires and a failed retry does not extend it"
+}
+
+test_deliberate_exit_frees_the_kept_place() {
+  local dir out rc
+  dir=$(new_case keep-exit rl-exit)
+  add_ship_task "$dir" rl-exit
+  mkdir -p "$dir/home/config"
+  printf 'proj 1\n' > "$dir/home/config/project-capacity"
+  fail_a_live_relaunch "$dir" rl-exit
+  assert_present "$(place_file "$dir" rl-exit)" "the failed relaunch kept no place"
+  out=$(run_control "$dir" rl-exit exit); rc=$?
+  expect_code 0 "$rc" "exit of the stopped lane should succeed"$'\n'"$out"
+  assert_absent "$(place_file "$dir" rl-exit)" "a deliberate exit left the place taken"
+  printf 'project=%s\nkind=ship\n' "$dir/proj" > "$dir/home/state/holder.meta"
+  out=$(run_control "$dir" rl-exit relaunch --note "back again"); rc=$?
+  expect_code 75 "$rc" "a deliberately stopped lane kept a place"$'\n'"$out"
+  assert_absent "$(place_file "$dir" rl-exit)" "a parked lane's relaunch attempt gained a place"
+  pass "fm-control exit: a deliberate exit frees the place a failed relaunch kept"
 }
 
 # A lane on an exempt harness (gemini or agy) holds no project capacity place,
@@ -1947,6 +2071,45 @@ test_secondmate_claude_relaunch_keeps_local_settings() {
   [ ! -e "$dir/smhome/.fm-busy-stop" ] \
     || fail "relaunch left the retired Stop pointer in the mate home"
   pass "fm-control relaunch: a claude secondmate keeps settings.local.json and retires the state settings file and the Stop pointer"
+}
+
+# A restarted secondmate gets the window its home is configured with now, not
+# the one its settings file was first written with.
+test_secondmate_claude_relaunch_carries_the_new_compact_window() {
+  local dir home out rc
+  dir=$(new_case smwindow smw)
+  home="$dir/home"
+  mkdir -p "$home/config" "$home/data/smw"
+  printf 'claude\n' > "$home/config/secondmate-harness"
+  printf '200000\n' > "$home/config/claude-compact-window"
+  printf '350000\n' > "$home/config/claude-secondmate-compact-window"
+  printf '# secondmate brief\n' > "$home/data/smw/brief.md"
+  fm_git_worktree "$dir/proj" "$dir/smhome" sm-window-branch
+  mkdir -p "$dir/smhome/state" "$dir/smhome/data" "$dir/smhome/bin"
+  printf 'smw\n' > "$dir/smhome/.fm-secondmate-home"
+  printf '# agents\n' > "$dir/smhome/AGENTS.md"
+  printf '%s\n' '{"autoCompactWindow":200000}' > "$home/state/smw.claude-settings.json"
+  {
+    echo "window=fmses:fm-smw"
+    echo "endpoint_task_id=smw"
+    echo "worktree=$dir/smhome"
+    echo "project=$dir/smhome"
+    echo "harness=claude"
+    echo "kind=secondmate"
+    echo "mode=secondmate"
+    echo "yolo=off"
+    echo "model=default"
+    echo "effort=default"
+    echo "home=$dir/smhome"
+  } > "$home/state/smw.meta"
+  printf '%s\n' "fm-smw" > "$dir/fake/windows"
+  printf '%s' "$dir/smhome" > "$dir/fake/cwd"
+  printf 'claude' > "$dir/fake/becomes"
+  out=$(run_control "$dir" smw relaunch); rc=$?
+  expect_code 0 "$rc" "a claude secondmate should relaunch"$'\n'"$out"
+  [ "$(jq -c '.autoCompactWindow' "$home/state/smw.claude-settings.json")" = 350000 ] \
+    || fail "the relaunch did not carry the new window: $(cat "$home/state/smw.claude-settings.json")"
+  pass "fm-control relaunch: a claude secondmate restarts with the currently configured compact window"
 }
 
 # The captain's per-mate override line must win at the relaunch decision, so a
@@ -4094,6 +4257,12 @@ test_relaunch_requires_a_note_for_a_ship_task
 test_relaunch_of_a_parked_lane_is_deferred_at_capacity
 test_relaunch_of_a_parked_lane_is_deferred_while_the_project_lock_is_held
 test_relaunch_of_a_live_lane_keeps_its_place_at_capacity
+test_failed_relaunch_keeps_its_place_for_the_retry
+test_direct_relaunch_uses_the_kept_place
+test_direct_relaunch_whose_agent_dies_keeps_its_place
+test_interrupted_stop_keeps_the_place
+test_kept_place_expires_and_a_failed_retry_never_extends_it
+test_deliberate_exit_frees_the_kept_place
 test_relaunch_of_an_exempt_lane_onto_a_counted_harness_is_deferred_at_capacity
 test_relaunch_onto_a_full_worker_tool_changes_nothing
 test_relaunch_onto_a_limited_tool_walks_secondmate_registry
@@ -4123,6 +4292,7 @@ test_wiring_removal_failure_refuses_before_replacement_arm
 test_turnend_auth_paths_are_owned_by_the_control_adapter
 test_secondmate_relaunch_picks_up_the_configured_harness_pin
 test_secondmate_claude_relaunch_keeps_local_settings
+test_secondmate_claude_relaunch_carries_the_new_compact_window
 test_secondmate_relaunch_lands_on_the_per_mate_pin
 test_secondmate_relaunch_uses_the_default_for_an_unpinned_mate
 test_secondmate_relaunch_with_a_legacy_pin_file_uses_the_first_line

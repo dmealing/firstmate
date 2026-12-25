@@ -468,6 +468,21 @@ test_failed_first_arm_leaves_the_home_plainly_unarmed() {
   [ -z "$leftover" ] || fail "a failed arm leaked its staged shim: $leftover"
 }
 
+test_failed_arm_keeps_a_symlink_at_the_binding_path() {
+  local rec root home target status=0
+  rec=$(make_world arm-symlink)
+  root=${rec%%|*}
+  home=${rec#*|}
+  target="$TMP_ROOT/arm-symlink/not-the-binding"
+  printf 'untouched\n' > "$target"
+  ln -s "$target" "$home/state/startup-growth.check-trust"
+  FM_ROOT_OVERRIDE="$root" FM_HOME="$home" "$ROOT/bin/fm-startup-growth-check.sh" arm >/dev/null 2>&1 || status=$?
+  [ "$status" != 0 ] || fail "arm succeeded over a symlinked binding"
+  assert_absent "$home/state/startup-growth.check.sh" "a failed arm left an unbound check behind"
+  [ -L "$home/state/startup-growth.check-trust" ] || fail "a failed arm removed a symlink it did not write"
+  assert_equals untouched "$(cat "$target")" "a failed arm wrote through the symlink"
+}
+
 test_failed_rearm_keeps_the_previously_armed_shim_and_trust() {
   local rec root home bin good bad shim trust status=0 out
   rec=$(make_world rearm-fail)
@@ -627,5 +642,6 @@ test_orphan_sweep_stays_inside_the_daily_cadence
 test_arm_and_disarm_use_authenticated_custom_check
 test_rearming_an_unchanged_binding_does_not_replace_the_shim
 test_failed_first_arm_leaves_the_home_plainly_unarmed
+test_failed_arm_keeps_a_symlink_at_the_binding_path
 test_failed_rearm_keeps_the_previously_armed_shim_and_trust
 pass "fm-startup-growth-check"

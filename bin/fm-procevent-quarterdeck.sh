@@ -79,13 +79,17 @@
 #            was skipped or refused stays answered on Quarterdeck to be retried
 #            later. Once the intake has recorded a Do it now or Next release,
 #            and only then, the task's backlog priority is set through
-#            `fm-tasks-axi.sh update --priority` (0 for Do it now, 1 for Next),
-#            so firstmate's ready list and dispatch take it ahead of other
-#            queued work; a refused, superseded, or skipped answer never touches
-#            the priority, a replay sets the same priority again, and a priority
-#            that could not be set is named in the result line and queued to
-#            firstmate as a check wake to set by hand, because the recorded
-#            release has already retired the item. Drop is refused, leaving the
+#            `fm-tasks-axi.sh update --priority` (0 for Do it now, 1 for Next)
+#            and the task is placed in data/queue-order via
+#            fm_queue_order_promote (position 1 for Do it now; right after
+#            leading priority-0 items for Next), so firstmate's ready list and
+#            dispatch take it ahead of other queued work even when an explicit
+#            queue order already exists; a refused, superseded, or skipped
+#            answer never touches the priority or queue order, a replay is
+#            idempotent, and a priority or queue-order update that could not be
+#            applied is named in the result line and queued to firstmate as a
+#            check wake to set by hand, because the recorded release has
+#            already retired the item. Drop is refused, leaving the
 #            call held and not retried, while another open task is blocked by
 #            this one, while the task is in flight with a worker record
 #            (state/<task>.meta), or while it has a pull
@@ -129,10 +133,13 @@
 #            `notice.missed` ledger event with key, title, and author, runs a
 #            decision on that notice in which `fyi` is disallowed to hold a
 #            question with real options, and resolves the old notice once the
-#            new question is held (idempotent across repeated deliveries). One
-#            that did not get that far is reported again after
-#            FM_QUARTERDECK_RETRY_SECONDS, and handing the same one over twice
-#            makes one note.
+#            new question is on the page (idempotent across repeated
+#            deliveries). A decision that ends unasked hands the live firstmate
+#            the question's id, and the notice stays open until that question
+#            is on the page; an ask that fails is handed over too. One that did
+#            not get that far is reported again after
+#            FM_QUARTERDECK_RETRY_SECONDS, or as soon as that question shows,
+#            and handing the same one over twice makes one note.
 #            A release stays refused while the away record exists; the answer
 #            waits on Quarterdeck until the captain is back.
 #            While this home's session is closed on purpose, the records are
@@ -164,6 +171,8 @@ usage() { sed -n '2,/^set -u$/p' "${BASH_SOURCE[0]}" | sed '$d; s/^# \{0,1\}//';
 
 # shellcheck source=bin/fm-quarterdeck-lib.sh
 . "$SCRIPT_DIR/fm-quarterdeck-lib.sh"
+# shellcheck source=bin/fm-queue-order-lib.sh
+. "$SCRIPT_DIR/fm-queue-order-lib.sh"
 # shellcheck source=bin/fm-timeout-lib.sh
 . "$SCRIPT_DIR/fm-timeout-lib.sh"
 # shellcheck source=bin/fm-parent-channel-lib.sh
@@ -247,7 +256,8 @@ poll_entries() {  # <page-json>
 }
 
 # A notice that is not closed yet: when it was last tried, the response, and
-# `told` once its inbox note was delivered.
+# `told` once its inbox note was delivered or `unasked` while the question it
+# became is not on the page.
 notice_retry_file() { printf '%s/quarterdeck/notice-retry/%s\n' "$STATE" "$1"; }
 notice_retry_write() {  # <file> <epoch> <response-id> <told>
   (umask 077; mkdir -p "${1%/*}") && printf '%s\n%s\n%s\n' "$2" "$3" "$4" > "$1"
@@ -281,7 +291,8 @@ poll_notice() {  # <item-json> <notice-id>
   [ -n "$out" ] || return 0
   if [ -n "$retry" ]; then
     [ "$retry" != "$(jq -r '.responseId' <<<"$out")" ] \
-      || [ $(($(date +%s) - $(head -n 1 "$file"))) -ge "${FM_QUARTERDECK_RETRY_SECONDS:-${FM_ATTENTION_RETRY_SECONDS:-1800}}" ] || return 0
+      || [ $(($(date +%s) - $(head -n 1 "$file"))) -ge "${FM_QUARTERDECK_RETRY_SECONDS:-${FM_ATTENTION_RETRY_SECONDS:-1800}}" ] \
+      || { [ "$(sed -n 3p "$file")" = unasked ] && fm_quarterdeck_card_open "$STATE" "ask-needs-answer-$2"; } || return 0
   fi
   if cli=$(fm_quarterdeck_cli "$CONFIG") && shown=$(fm_run_timed 20 "$cli" show "$(jq -r '.key' <<<"$out")" --full --json 2>/dev/null); then
     out=$(jq -c --argjson shown "$shown" '.title = ($shown.item.title // .title) | .body = ($shown.item.body // .body)' <<<"$out" 2>/dev/null) || return 0
@@ -841,7 +852,7 @@ refuse_answer() {  # <item-json>
 }
 
 apply_answer() {  # <source-id> <sequence> <item-json>
-  local sid=$1 seq=$2 item=$3 task occ key mode action answer origin outcome reason done_line priority='' err='' refusal rc
+  local sid=$1 seq=$2 item=$3 task occ key mode action answer origin outcome reason done_line priority='' err='' refusal rc pending owed
   task=$(jq -r '.task' <<<"$item")
   occ=$(jq -r '.occurrence' <<<"$item")
   key=$(jq -r '.key' <<<"$item")
@@ -882,20 +893,36 @@ apply_answer() {  # <source-id> <sequence> <item-json>
     "closed: $task")
       set_deferral "$key" deferred '' '' || true
       # Only after the release is recorded, so a refused or skipped answer
-      # never leaves a priority behind.
-      if [ -n "$priority" ] \
-        && ! err=$(home_env "$SCRIPT_DIR/fm-tasks-axi.sh" update "$task" --priority "$priority" 2>&1 >/dev/null); then
-        if fm_parent_channel_session_closed "$FM_HOME"; then
-          tell_main "$item" "The captain answered on Quarterdeck, and the answer is recorded: $answer" \
-            "Its queue priority is not set. That home sets it with: fm-tasks-axi.sh update $task --priority $priority"
-        else
-          wake_lib
-          fm_wake_append check "quarterdeck-priority:$task" \
-            "check: quarterdeck-priority $task: the captain's release is recorded but its queue priority is not set; run fm-tasks-axi.sh update $task --priority $priority" \
-            >/dev/null || die "cannot queue the priority notice for $task"
+      # never leaves a priority behind. A failed priority write does not skip
+      # the queue-order placement.
+      pending='' owed=''
+      if [ -n "$priority" ]; then
+        if ! err=$(home_env "$SCRIPT_DIR/fm-tasks-axi.sh" update "$task" --priority "$priority" 2>&1 >/dev/null); then
+          pending="queue priority could not be set ($(refusal_reason "$err"))"
+          owed="Its queue priority is not set. That home sets it with: fm-tasks-axi.sh update $task --priority $priority"
+          if ! fm_parent_channel_session_closed "$FM_HOME"; then
+            wake_lib
+            fm_wake_append check "quarterdeck-priority:$task" \
+              "check: quarterdeck-priority $task: the captain's release is recorded but its queue priority is not set; run fm-tasks-axi.sh update $task --priority $priority" \
+              >/dev/null || die "cannot queue the priority notice for $task"
+          fi
         fi
-        record_result "$key" "released, but its queue priority could not be set ($(refusal_reason "$err")); firstmate will set it"
-        home_env "$SCRIPT_DIR/fm-quarterdeck.sh" settle "$task" "$occ" --reason "captain released on Quarterdeck (priority pending)" --by captain --decision "$answer" >/dev/null 2>&1 || true
+        if ! err=$(fm_queue_order_promote "$FM_HOME" "$DATA" "$CONFIG" "$task" "$action" 2>&1 >/dev/null); then
+          pending="${pending:+$pending and its }queue order could not be updated ($(refusal_reason "$err"))"
+          owed="${owed:+$owed
+}Its queue order is not set. That home places $task with: fm-settings.sh set queue-order"
+          if ! fm_parent_channel_session_closed "$FM_HOME"; then
+            wake_lib
+            fm_wake_append check "quarterdeck-queue-order:$task" \
+              "check: quarterdeck-queue-order $task: the captain's release is recorded but data/queue-order could not be updated; place $task in data/queue-order via fm-settings.sh set queue-order" \
+              >/dev/null || die "cannot queue the queue-order notice for $task"
+          fi
+        fi
+      fi
+      if [ -n "$pending" ]; then
+        tell_main "$item" "The captain answered on Quarterdeck, and the answer is recorded: $answer" "$owed"
+        record_result "$key" "released, but its $pending; firstmate will set it"
+        home_env "$SCRIPT_DIR/fm-quarterdeck.sh" settle "$task" "$occ" --reason "captain released on Quarterdeck (queue placement pending)" --by captain --decision "$answer" >/dev/null 2>&1 || true
         return 0
       fi
       ! answer_needs_work "$action" "$answer" \
@@ -1004,11 +1031,46 @@ notice_missed_already() {  # <key>
       | jq -Rne --arg key "$1" '[inputs | fromjson? | select(.key == $key)] | length > 0' >/dev/null 2>&1
 }
 
+# Whether the question a notice became is on the page, or was there and has been
+# settled since. Otherwise prints why not.
+notice_question_shown() {  # <task-id>
+  local rc=0 error
+  home_env "$SCRIPT_DIR/fm-captain-hold.sh" open "$1" >/dev/null 2>&1 || rc=$?
+  case "$rc" in
+    0)
+      error=$(home_env "$SCRIPT_DIR/fm-quarterdeck.sh" publish "$1" 2>&1 >/dev/null) && return 0
+      printf 'question %s is held, but the page did not take it: %s\n' "$1" "$(one_line "$error")" ;;
+    1)
+      ! home_env "$SCRIPT_DIR/fm-tasks-axi.sh" show "$1" --full 2>/dev/null \
+        | grep -q 'Resolution recorded by fm-captain-hold' || return 0
+      printf 'nobody has asked its question yet; hold it as captain question %s\n' "$1" ;;
+    *) printf 'the backlog could not be read for question %s\n' "$1" ;;
+  esac
+  return 1
+}
+
+# Keep a notice open whose question is not on the page, and tell the live
+# firstmate why when a reason is given.
+notice_unasked() {  # <key> <notice> [<reason>]
+  notice_retry_write "$(notice_retry_file "$2")" "$(date +%s)" "${RESPONSE_ID:-none}" unasked || true
+  [ -z "${3:-}" ] || (
+    wake_lib
+    # shellcheck source=bin/fm-dispatcher-lib.sh
+    . "$SCRIPT_DIR/fm-dispatcher-lib.sh"
+    fm_dispatch_live_hand "$STATE" "Notice $1 needs an answer and is still open: $3. It is checked again on its own, and closes once the question is on the page."
+  ) || printf 'fm-procevent-quarterdeck: the live firstmate could not be told about %s\n' "$1" >&2
+  printf 'fm-procevent-quarterdeck: the question for %s is not on the page yet; will retry\n' "$1" >&2
+}
+
 # Handle the structured action="needs-answer" button on a notice: log one
 # notice.missed event, run a no-fyi decision to hold a real question with
 # options, then ack and resolve the old notice so only one card remains.
+# The conversion record holds the state and, once a decision asked it, the
+# question's id. A decision that ended unasked leaves no id: the live firstmate
+# was handed the question under the decision's own id for it.
 apply_notice_needs_answer() {  # <item-json>
   local item=$1 key notice title body conv_file state='' author ev_id ev_dir outbox_file tries
+  local question why='' just_handed=0
   key=$(jq -r '.key' <<<"$item")
   notice=$(jq -r '.notice' <<<"$item")
   title=$(jq -r '.title // ""' <<<"$item")
@@ -1056,22 +1118,37 @@ apply_notice_needs_answer() {  # <item-json>
       printf 'Notice key: %s\nTitle: %s\n\n%s\n' "$key" "$title" "$body" > "$ev_dir/notice-body"
     fi
     tries=0
+    [ ! -d "$ev_dir" ] || just_handed=1
     while [ -d "$ev_dir" ] && [ "$tries" -lt 3 ]; do
       rm -f "$ev_dir/not-before"
       home_env "$SCRIPT_DIR/fm-decision.sh" run "$ev_id" >/dev/null 2>&1 || true
       tries=$((tries + 1))
     done
+    if [ -d "$ev_dir" ]; then
+      printf 'fm-procevent-quarterdeck: conversion decision for %s is not finished yet; will retry\n' "$key" >&2
+      return 1
+    fi
     # A decided event is never run again, even if another flush holds its question.
-    [ -d "$ev_dir" ] || printf 'asked\n' > "$conv_file" || true
-    [ ! -f "$outbox_file" ] || home_env "$SCRIPT_DIR/fm-decision.sh" flush >/dev/null 2>&1 || true
-    if [ -d "$ev_dir" ] || [ -f "$outbox_file" ]; then
-      printf 'fm-procevent-quarterdeck: conversion decision for %s has not held a question yet; will retry\n' "$key" >&2
+    [ "$(head -n 1 "$conv_file" 2>/dev/null)" = asked ] || printf 'asked\n' > "$conv_file" || true
+    if [ -f "$outbox_file" ]; then
+      why=$(home_env "$SCRIPT_DIR/fm-decision.sh" flush 2>&1 >/dev/null \
+        | sed -n "s/^fm-decision: question $ev_id was not held: //p" | head -n 1) || true
+      if [ -f "$outbox_file" ]; then
+        notice_unasked "$key" "$notice" "${why:+its question could not be held: $why}"
+        return 1
+      fi
+    fi
+    question=$(sed -n 2p "$conv_file" 2>/dev/null)
+    [ -z "$question" ] || just_handed=0
+    if ! why=$(notice_question_shown "${question:-ask-$ev_id}"); then
+      [ "$just_handed" = 0 ] || why=''
+      notice_unasked "$key" "$notice" "$why"
       return 1
     fi
     printf 'held\n' > "$conv_file" || true
   fi
 
-  # 3. Resolve the old notice only after the new question is held.
+  # 3. Resolve the old notice only after the new question is on the page.
   if page_ack "$key"; then
     if page_resolve "$key" "converted to a held question" quarterdeck; then
       printf 'done\n' > "$conv_file" || true

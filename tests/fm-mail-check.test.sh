@@ -129,6 +129,27 @@ test_arm_refuses_a_symlink_at_the_shim_path() {
   pass "fm-mail-check: arm refuses a symlink at the shim path"
 }
 
+test_failed_rearm_leaves_neither_shim_nor_trust_binding() {
+  local home fake rc=0
+  home=$(make_home rearm-fail)
+  write_env "$home"
+  FM_HOME="$home" "$CHECK" arm >/dev/null 2>&1 || fail "the first arm must succeed"
+  assert_present "$home/state/mail.check-trust" "the first arm binds the shim"
+
+  # With no working hash tool the register stops before it replaces the old
+  # binding, and the restored shim cannot be verified against it either.
+  fake="$TMP_ROOT/rearm-fail-hash"
+  mkdir -p "$fake"
+  printf '#!/usr/bin/env bash\nexit 1\n' > "$fake/shasum"
+  printf '#!/usr/bin/env bash\nexit 1\n' > "$fake/sha256sum"
+  chmod 0755 "$fake/shasum" "$fake/sha256sum"
+  FM_HOME="$home" PATH="$fake:$PATH" "$CHECK" arm >/dev/null 2>&1 || rc=$?
+  expect_code 1 "$rc" "a re-arm that cannot hash must fail"
+  assert_absent "$home/state/mail.check.sh" "a failed re-arm leaves no shim behind"
+  assert_absent "$home/state/mail.check-trust" "a failed re-arm leaves no trust binding behind"
+  pass "fm-mail-check: a failed re-arm leaves neither a shim nor a trust binding"
+}
+
 test_arm_refuses_without_the_mail_plane() {
   local tmpbin home out rc=0
   # A copy of the check tool with no fm-mail.sh beside it is a home whose mail
@@ -565,6 +586,7 @@ test_help_and_usage
 test_arm_writes_and_binds_the_check_and_disarm_removes_it
 test_arm_resolves_a_relative_home_into_the_shim
 test_arm_refuses_a_symlink_at_the_shim_path
+test_failed_rearm_leaves_neither_shim_nor_trust_binding
 test_arm_refuses_without_the_mail_plane
 test_successful_poll_with_new_mail_emits_one_wake_line
 test_failure_is_reported_once_until_it_changes

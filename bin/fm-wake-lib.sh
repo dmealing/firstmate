@@ -255,6 +255,17 @@ fm_poll_derived_grace() {
   printf '%s\n' "$derived"
 }
 
+# Load a home's watcher settings into this shell, for whoever starts the watcher.
+# Home-local tuning (watch.env) is independent of Relay's generated cadence
+# artifact (x-mode.env), which is sourced second so its required 30s cadence
+# remains authoritative for an opted-in home.
+fm_watch_load_settings() {  # <config-dir>
+  # shellcheck source=/dev/null
+  [ ! -f "$1/watch.env" ] || . "$1/watch.env"
+  # shellcheck source=/dev/null
+  [ ! -f "$1/x-mode.env" ] || . "$1/x-mode.env"
+}
+
 # fm_watcher_stall_bound [poll-seconds]
 # Hard bound on a live watcher holder's beacon age: FM_WATCHER_STALL_BOUND,
 # defaulting to 3x the watcher's stale grace (FM_WATCHER_STALE_GRACE, else
@@ -816,12 +827,12 @@ fm_lock_wait_pending_mutation() {
   fi
   [ -n "$pending" ] || return 0
   [ "$pending" != "$FM_LOCK_PENDING_PREVIOUS_PID" ] || return 0
-  # During an interrupted read, bash has not yet registered its process
-  # substitution as waitable. It still exposes $!, and reaps it on SIGCHLD.
-  # Join that child by liveness if wait cannot join it yet.
-  if ! wait "$pending" 2>/dev/null; then
-    while kill -0 "$pending" 2>/dev/null; do sleep 0.01; done
-  fi
+  # Join by liveness, never with a second wait. Bash can reap the child inside
+  # the very wait a signal interrupts and lose the result, and a second wait
+  # then blocks for as long as any other child lives (the host's watcher arm),
+  # with this process still holding the lock. Each foreground sleep reaps the
+  # child, so a finished one does not keep looking alive.
+  while kill -0 "$pending" 2>/dev/null; do sleep 0.01; done
 }
 
 fm_lock_try_create() {
@@ -2545,7 +2556,7 @@ fm_autoarm_session_matches() {  # <state-dir> <identity> [recorded-session-id]
 # FM_AUTOARM_MY_GEN set on success, 2 when a competing claimant won the race
 # (the ledger holds a claim open to this session), and 1 when the micro-mutex
 # is contended, the mandatory identity cannot be computed, or the write failed.
-fm_autoarm_claim_next() {  # <state-dir> [grace] [claude-session]
+fm_autoarm_claim_next() {  # <state-dir> [grace] [claude-session] [trusted-session-id]
   local state=$1 grace=${2:-${FM_GUARD_GRACE:-300}} claude_session=${3:-} lock epoch pid gen identity session_id lock_pid lock_identity tmp interrupted_identity interrupted_session
   lock="$state/.claude-autoarm.lock"
   epoch="$state/.claude-autoarm-epoch"
@@ -2560,7 +2571,11 @@ fm_autoarm_claim_next() {  # <state-dir> [grace] [claude-session]
   identity=$(fm_pid_identity "$pid" 2>/dev/null) || return 1
   [ -n "$identity" ] || return 1
   _fm_wake_require_session_lock
-  session_id=$(fm_session_lock_trusted_session_id 2>/dev/null || true)
+  if [ "$#" -ge 4 ]; then
+    session_id=$4
+  else
+    session_id=$(fm_session_lock_trusted_session_id 2>/dev/null || true)
+  fi
   case "$session_id" in
     *[![:alnum:]_.-]*) session_id= ;;
   esac

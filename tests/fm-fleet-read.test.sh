@@ -480,6 +480,97 @@ test_refusals() {
   pass 'bad input is refused and missing sources report unavailable'
 }
 
+test_queue_order_reads_active_order_without_writing() {
+  local d out before
+  d=$(make_case queue-order)
+  cat > "$d/fmhome/data/backlog.md" <<'EOF'
+# Backlog
+
+## In flight
+- [ ] live-run - Running ship (repo: app) (since 2026-12-20)
+- [ ] live-held - Running held task (repo: app) (since 2026-12-20) (hold: decide) (hold-kind: captain)
+
+## Queued
+- [ ] q-1 - First queued (repo: app) (since 2026-12-20)
+- [ ] q-2 - Second queued (repo: app) (since 2026-12-20)
+- [ ] h-1 - Held queued (repo: app) (since 2026-12-20) (hold: confirm) (hold-kind: captain)
+
+## Done
+- [x] closed-1 - Finished (done 2026-12-20)
+EOF
+  before=$(home_digest "$d")
+  out=$(rd "$d" queue-order)
+  assert_equals '"fm-fleet-read.queue-order.v1"' "$(field "$out" .schema)" 'schema'
+  assert_equals '{"available":true,"order":[],"present":false}' "$(field "$out" '{available,present,order}')" 'absent queue-order'
+  assert_equals "$before" "$(home_digest "$d")" 'absent read wrote nothing'
+
+  cat > "$d/fmhome/data/queue-order" <<'EOF'
+# explicit order
+closed-1
+vanished
+live-run
+q-2
+h-1
+live-held
+q-2
+q-1
+EOF
+  before=$(home_digest "$d")
+  out=$(rd "$d" queue-order)
+  assert_equals '{"available":true,"order":["q-2","h-1","live-held","q-1"],"present":true}' \
+    "$(field "$out" '{available,present,order}')" 'active queue-order filtered'
+  assert_equals "$before" "$(home_digest "$d")" 'present read wrote nothing'
+
+  rm -f "$d/fmhome/data/queue-order"
+  ln -s "$d/fmhome/data/backlog.md" "$d/fmhome/data/queue-order"
+  out=$(rd "$d" queue-order)
+  assert_equals '{"available":false,"reason":"unreadable"}' "$(field "$out" '{available,reason}')" 'symlink unavailable'
+  pass 'queue-order returns active queued and held ids read-only and marks symlinks unreadable'
+}
+
+test_hold_reads_estate_hold_record_and_running_count() {
+  local d out before
+  d=$(make_case hold)
+  # Extend fake tmux so hold's read-only liveness probe sees task running.
+  cat > "$d/fakebin/tmux" <<'SH'
+#!/usr/bin/env bash
+printf '%s\n' "$*" >> "$FAKE_LOG"
+[ "$1" != -S ] || shift 2
+case "$1" in
+  display-message)
+    case "$*" in
+      *"#{pane_current_command}"*) printf 'codex\n' ;;
+      *) printf 'fmsess\n' ;;
+    esac
+    ;;
+  list-windows) printf 'fm-task\n' ;;
+  *) exit 1 ;;
+esac
+SH
+  chmod +x "$d/fakebin/tmux"
+  before=$(home_digest "$d")
+  out=$(rd "$d" hold)
+  assert_equals '"fm-fleet-read.hold.v1"' "$(field "$out" .schema)" 'hold schema'
+  assert_equals '{"available":true,"held":false,"mode":null,"running":1,"running_workers":["task"],"stopped_validations":[],"stopped_workers":[]}' \
+    "$(field "$out" '{available,held,mode,running,running_workers,stopped_validations,stopped_workers}')" 'no hold record'
+  assert_equals "$before" "$(home_digest "$d")" 'hold read wrote to the home'
+
+  cat > "$d/fmhome/state/estate-hold.json" <<'EOF'
+{"schema":"fm-estate-hold.v1","mode":"finish","actor":"captain","set_at":"2026-12-22T18:00:00Z","set_at_epoch":1797962400,"reason":"pause queue","stopped_workers":["old-task"],"stopped_validations":[{"task":"old-task","run_id":"run-9"}]}
+EOF
+  before=$(home_digest "$d")
+  out=$(rd "$d" hold)
+  assert_equals '{"actor":"captain","available":true,"held":true,"mode":"finish","reason":"pause queue","running":1,"running_workers":["task"],"set_at":"2026-12-22T18:00:00Z","stopped_validations":[{"run_id":"run-9","task":"old-task"}],"stopped_workers":["old-task"]}' \
+    "$(field "$out" '{actor,available,held,mode,reason,running,running_workers,set_at,stopped_validations,stopped_workers}')" 'active hold record'
+  assert_equals "$before" "$(home_digest "$d")" 'active hold read wrote to the home'
+
+  printf 'not json\n' > "$d/fmhome/state/estate-hold.json"
+  out=$(rd "$d" hold)
+  assert_equals '{"available":false,"reason":"hold-unreadable"}' \
+    "$(field "$out" '{available,reason}')" 'malformed hold record'
+  pass 'hold reports estate hold state, running count, and unreadable records without writing'
+}
+
 fm_test_run \
   test_screen_reads_the_backend_capture_and_sends_no_keys \
   test_screen_ansi_lines_for_herdr_failure_and_unsupported_runtime \
@@ -489,4 +580,6 @@ fm_test_run \
   test_gate_runs_cover_this_home_within_the_window \
   test_digest_shows_one_task_with_measured_lines \
   test_digests_list_recent_digests \
-  test_refusals
+  test_refusals \
+  test_queue_order_reads_active_order_without_writing \
+  test_hold_reads_estate_hold_record_and_running_count

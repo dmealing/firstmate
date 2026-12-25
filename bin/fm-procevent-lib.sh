@@ -114,8 +114,10 @@ fm_procevent_any_registered() {
 # refresh it, an attached public start keeps it fresh while its caller remains
 # attached, and the watcher's reconcile cycle keeps it fresh in a live home.
 # A guard proves the runner's owner is still there by reading that lease from
-# the physical state root recorded in the claim. After two consecutive checks
-# cannot prove both the root identity and a fresh lease, it stops the runner's
+# the physical state root recorded in the claim. A turn that runs longer than
+# the lease refreshes nothing, so once the lease is stale the guard also accepts
+# a live session holding the home's lock. After two consecutive checks cannot
+# prove both the root identity and one of those two, it stops the runner's
 # process group. The lease is keyed by state root, so another home's live runner
 # is untouched: that home refreshes its own lease. Nothing here keys on a script
 # name, a command line, or a process name, all of which are shared across homes.
@@ -320,6 +322,16 @@ fm_procevent_owner_alive() {  # <state-root> <lease-seconds>
   local age
   age=$(fm_procevent_owner_lease_age "$1") || return 1
   [ "$age" -le "$2" ]
+}
+
+# True while the lease is fresh or a live verified session holds the home's
+# lock. Only the running guard asks this: starting a runner still needs a fresh
+# lease. It writes nothing, so it never renews the lease. The caller sources
+# bin/fm-session-lock-lib.sh.
+fm_procevent_home_active() {  # <state-root> <lease-seconds>
+  fm_procevent_owner_alive "$1" "$2" && return 0
+  fm_session_lock_inspect "$1"
+  [ "$FM_LOCK_INSPECT_STATE" = held ]
 }
 
 # --- ownership --------------------------------------------------------------
