@@ -1657,7 +1657,7 @@ if [ "$KIND" != secondmate ]; then
   # (bin/fm-busy-lib.sh owns the recognizer and the wording). A finished task
   # keeps its own outcome.
   if [ "${BUSY_VERDICT%% *}" != busy ] && [ "$LOG_VERB" != "done" ] && [ "$LOG_VERB" != failed ] \
-    && fm_busy_plan_limit "$HARNESS" "$BUSY_TAIL"; then
+    && fm_busy_task_plan_limit "$STATE" "$ID" "$HARNESS" "$BUSY_TAIL"; then
     fm_busy_plan_limit_text "$(meta_value account)"
     emit paused plan-limit "$FM_BUSY_PLAN_LIMIT_TEXT"
   fi

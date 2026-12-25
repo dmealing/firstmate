@@ -646,13 +646,13 @@ window_is_busy() {  # <window> <tail40>
 }
 
 # 0 when a pane already read as not busy shows its Claude worker stopped at a
-# plan usage limit; sets FM_BUSY_PLAN_LIMIT_TEXT (bin/fm-busy-lib.sh owns the
+# plan usage limit that has not reset yet; sets FM_BUSY_PLAN_LIMIT_TEXT (bin/fm-busy-lib.sh owns the
 # recognizer and wording). A task whose log ends done or failed keeps its own
 # stale handling.
 window_plan_limited() {  # <window> <task> <tail40>
   local w=$1 task=$2 tail40=$3 last
   [ -n "$task" ] && [ -f "$STATE/$task.meta" ] || return 1
-  fm_busy_plan_limit "$(window_harness "$w")" "$tail40" || return 1
+  fm_busy_task_plan_limit "$STATE" "$task" "$(window_harness "$w")" "$tail40" || return 1
   last=$(last_status_line "$STATE/$task.status")
   case "$(status_line_verb "$last")" in done | failed) return 1 ;; esac
   fm_busy_plan_limit_text "$(window_meta_values "$STATE/$task.meta" account)"
@@ -846,7 +846,7 @@ inbox_steer_check() {  # <window> <task>
     verb=escalate
   elif window_plan_limited "$w" "$task" "$tail40"; then
     # A doorbell would only restart or cancel the worker's own wait. The message
-    # stays queued and rings once the limit notice is gone.
+    # stays queued and rings once the limit notice is gone or its reset has passed.
     return 0
   elif [ "$verb" != retry ] && ! fm_task_inbox_clear_busy "$STATE" "$task"; then
     reason="stale: $w (steering-inbox busy bookkeeping unwritable: ${rec%/*}/.busy-state cannot be reset after a non-busy check; inspect the inbox directory)"

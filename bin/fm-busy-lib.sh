@@ -1162,7 +1162,7 @@ fm_busy_launch_prompt_parked() {  # <harness>
   esac
 }
 
-# --- Claude plan limit (fm_busy_plan_limit) ---------------------------------
+# --- Claude plan limit (fm_busy_task_plan_limit) ----------------------------
 #
 # The one recognizer for a Claude worker stopped at its plan's usage limit,
 # shared by fm-crew-state.sh, the watcher, and (through the watcher's wake
@@ -1176,19 +1176,21 @@ fm_busy_launch_prompt_parked() {  # <harness>
 # docs/verification/runtime-backends.md "Claude plan-limit screens" holds the
 # dated record and names the live guard that refreshes it.
 #
-# Two independent signals, either one enough, each read only from the place
-# Claude Code shows its current stopped state:
-#   notice  "You've hit your 5-hour|session|weekly|Opus|Sonnet limit" in the
-#           gutter of the LAST conversation block above the composer (or above
-#           the limit-options menu that replaces it), followed by nothing but
-#           Claude's own hint lines.
-#   banner  "Usage limit reached - limit resets <time>" (Claude separates with a
-#           middle dot) below the composer's lower rule, where no conversation
-#           text is ever drawn.
-# Quoted text, a notice with later conversation under it, usage warnings, spend
-# limits, and the "wrapping up" banner of a worker still finishing its turn all
-# fail to match. A reset time that is absent or not a recognized clock shape is
+# The one signal is the notice "You've hit your 5-hour|session|weekly|Opus|
+# Sonnet limit", read only where Claude Code shows its current stopped state: in
+# the gutter of the LAST conversation block above the composer (or above the
+# limit-options menu that replaces it), followed by nothing but Claude's own hint
+# lines. Quoted text, tool output, a notice with later conversation under it,
+# usage warnings, spend limits, and a worker still wrapping up its turn all fail
+# to match. A reset time that is absent or not a recognized clock shape is
 # reported as unknown, never guessed.
+#
+# The limit stands until its shown reset has passed. The shown time carries no
+# year and often no date, so it is resolved against the moment the wait began:
+# the task's own turn-end record (state/<id>.busy-state, reading idle), which
+# Claude's StopFailure hook writes as the limit is hit. Without that record the
+# reset is unknown and the wait stands. A passed reset only ends this reading, so
+# ordinary supervision applies again; nothing here resumes the worker.
 
 # Set FM_BUSY_PLAN_LIMIT_RESET from the text after "resets ", or leave it.
 _fm_busy_plan_limit_reset() {  # <text>
@@ -1199,15 +1201,15 @@ _fm_busy_plan_limit_reset() {  # <text>
 }
 
 # 0 when <tail> shows a Claude pane stopped at a plan limit. Sets
-# FM_BUSY_PLAN_LIMIT_KIND (5-hour|session|weekly|Opus|Sonnet, or usage when only
-# the banner is visible) and FM_BUSY_PLAN_LIMIT_RESET (Claude's own wording, or
-# unknown). Reads with builtins only, so an ordinary poll costs no fork.
+# FM_BUSY_PLAN_LIMIT_KIND (5-hour|session|weekly|Opus|Sonnet) and
+# FM_BUSY_PLAN_LIMIT_RESET (Claude's own wording, or unknown). Reads with
+# builtins only, so an ordinary poll costs no fork.
 fm_busy_claude_plan_limit_tail() {  # <tail>
   local tail=$1 line trimmed body i n=0 end=-1 prompt=-1 bottom=-1 upper=-1 notice=-1 in_notice=0 tool_head=0
   local -a lines=()
   FM_BUSY_PLAN_LIMIT_KIND='' FM_BUSY_PLAN_LIMIT_RESET=unknown
   case "$tail" in
-    *'hit your '*' limit'* | *'Usage limit reached'*) ;;
+    *'hit your '*' limit'*) ;;
     *) return 1 ;;
   esac
   tail=${tail//$'\302\240'/ }
@@ -1243,22 +1245,16 @@ EOF
       trimmed=${lines[i]#"${lines[i]%%[![:space:]]*}"}
       trimmed=${trimmed#'⚠ '}
       case "$trimmed" in
-        'Your usage limit has reset'*) return 1 ;;
-        'Usage limit reached · wrapping up'*) return 1 ;;
-        'Usage limit reached · limit resets '*)
-          FM_BUSY_PLAN_LIMIT_KIND=usage
-          _fm_busy_plan_limit_reset "${trimmed#'Usage limit reached · limit resets '}"
-          ;;
-        'Usage limit reached' | 'Usage limit reached · '* | 'Usage limit reached again · '*)
-          FM_BUSY_PLAN_LIMIT_KIND=usage
-          ;;
+        'Your usage limit has reset'* | 'Usage limit reached · wrapping up'*) return 1 ;;
       esac
     done
   fi
   # The last conversation block: find the newest notice line, then require that
   # only its own wrapped or hint lines and Claude's status lines follow it. The
-  # notice always sits in the gutter; the same words anywhere else are prose,
-  # and a gutter line under a tool header is that tool's output.
+  # notice always sits in the gutter; the same words anywhere else are prose.
+  # The first gutter line under a tool header opens that tool's output, whose
+  # further lines are indented deeper; Claude draws its own notice after them, at
+  # the gutter's own indent.
   for ((i = 0; i < end; i++)); do
     line=${lines[i]}
     trimmed=${line#"${line%%[![:space:]]*}"}
@@ -1270,7 +1266,9 @@ EOF
       '⎿ '*)
         body=${trimmed#* }
         body=${body#"${body%%[![:space:]]*}"}
-        if [ "$tool_head" -eq 0 ] \
+        if [ "$tool_head" -eq 1 ]; then
+          tool_head=0
+        elif [[ $line == '  ⎿ '* ]] \
           && [[ $body =~ ^You\'ve\ hit\ your\ (5-hour|session|weekly|Opus|Sonnet)\ limit(\ ·\ .*)?[[:space:]]*$ ]]; then
           notice=$i in_notice=1
           continue
@@ -1285,7 +1283,7 @@ EOF
     fi
     case "$trimmed" in
       ──────────* | ▔▔▔▔▔▔▔▔▔▔*) ;;
-      '∷ Usage limit reached · '* | '∷ Usage limit reached again · '* | '∷ Automatic continue '*) ;;
+      '∷ Usage limit reached · '* | '∷ Automatic continue '*) ;;
       '✻ '* | '✢ '* | '✳ '* | '✶ '* | '✽ '*) ;;
       *)
         # Hints Claude right-aligns above the composer are not conversation.
@@ -1293,14 +1291,12 @@ EOF
         ;;
     esac
   done
-  if [ "$notice" -ge 0 ]; then
-    body=${lines[notice]#*"hit your "}
-    FM_BUSY_PLAN_LIMIT_KIND=${body%%' limit'*}
-    case "$body" in
-      *' · resets '*) _fm_busy_plan_limit_reset "${body#*' · resets '}" ;;
-    esac
-  fi
-  [ -n "$FM_BUSY_PLAN_LIMIT_KIND" ]
+  [ "$notice" -ge 0 ] || return 1
+  body=${lines[notice]#*"hit your "}
+  FM_BUSY_PLAN_LIMIT_KIND=${body%%' limit'*}
+  case "$body" in
+    *' · resets '*) _fm_busy_plan_limit_reset "${body#*' · resets '}" ;;
+  esac
 }
 
 # fm_busy_plan_limit: the harness-scoped entry point. Only Claude has a
@@ -1312,12 +1308,94 @@ fm_busy_plan_limit() {  # <harness> <tail>
   esac
 }
 
+# Print the epoch second at which the shown minute of <reset> is over, read in
+# its shown zone (this machine's zone when none is shown): the first such moment
+# after <seen> for a time or weekday, the nearest one for a month and day. Fails
+# on an impossible time or a zone this machine does not know.
+_fm_busy_plan_limit_reset_epoch() (  # <reset> <seen-epoch>
+  re='^((Mon|Tue|Wed|Thu|Fri|Sat|Sun)|(Jan|Feb|Mar|Apr|May|Jun|Jul|Aug|Sep|Oct|Nov|Dec) ([0-9]+))?,? ?(at )?([0-9]+)(:([0-9]+))?(am|pm)( \((.+)\))?$'
+  [[ $1 =~ $re ]] || return 1
+  weekday=${BASH_REMATCH[2]} month=${BASH_REMATCH[3]} mday=${BASH_REMATCH[4]}
+  hour=$((10#${BASH_REMATCH[6]})) minute=$((10#${BASH_REMATCH[8]:-0}))
+  half=${BASH_REMATCH[9]} zone=${BASH_REMATCH[11]} seen=$2
+  [ "$hour" -ge 1 ] && [ "$hour" -le 12 ] && [ "$minute" -le 59 ] || return 1
+  hour=$((hour % 12))
+  [ "$half" = am ] || hour=$((hour + 12))
+  if [ -n "$zone" ]; then
+    case "$zone" in /*) return 1 ;; esac
+    [ -f "${TZDIR:-/usr/share/zoneinfo}/$zone" ] || return 1
+    export TZ=$zone
+  fi
+  export LC_ALL=C
+  day_of() {  # <epoch>: "<year>-<month>-<day> <weekday 1-7>"
+    date -d "@$1" '+%Y-%m-%d %u' 2>/dev/null || date -r "$1" '+%Y-%m-%d %u' 2>/dev/null
+  }
+  epoch_of() {  # <year>-<month>-<day> <HH:MM:SS>
+    date -j -f '%Y-%m-%d %H:%M:%S' "$1 $2" +%s 2>/dev/null || date -d "$1 $2" +%s 2>/dev/null
+  }
+  clock=$(printf '%02d:%02d:00' "$hour" "$minute")
+  day=$(day_of "$seen") || return 1
+  if [ -n "$month" ]; then
+    names=JanFebMarAprMayJunJulAugSepOctNovDec
+    names=${names%%"$month"*}
+    month=$((${#names} / 3 + 1)) best=''
+    for year in $((${day%%-*} - 1)) "${day%%-*}" $((${day%%-*} + 1)); do
+      at=$(epoch_of "$(printf '%s-%02d-%02d' "$year" "$month" "$((10#$mday))")" "$clock") || continue
+      gap=$((at > seen ? at - seen : seen - at))
+      if [ -z "$best" ] || [ "$gap" -lt "$best_gap" ]; then best=$at best_gap=$gap; fi
+    done
+    [ -n "$best" ] || return 1
+    printf '%s' "$((best + 60))"
+    return 0
+  fi
+  step=1 ahead=0
+  if [ -n "$weekday" ]; then
+    names=MonTueWedThuFriSatSun
+    names=${names%%"$weekday"*}
+    step=7 ahead=$(((${#names} / 3 + 1 - ${day#* } + 7) % 7))
+  fi
+  # Days are counted from noon, so a clock change never lands on the wrong date.
+  noon=$(epoch_of "${day% *}" 12:00:00) || return 1
+  while :; do
+    day=$(day_of $((noon + ahead * 86400))) && at=$(epoch_of "${day% *}" "$clock") || return 1
+    [ $((at + 60)) -le "$seen" ] || break
+    [ "$ahead" -lt "$step" ] || return 1
+    ahead=$((ahead + step))
+  done
+  printf '%s' "$((at + 60))"
+)
+
+# Print when the task's last turn ended: the timestamp of its current record when
+# that record reads idle. Fails when no valid idle record says so.
+_fm_busy_idle_since() {  # <state-dir> <id>
+  local line
+  case "$(fm_busy_record_read "$1" "$2")" in 'idle '*) ;; *) return 1 ;; esac
+  IFS= read -r line < "$(fm_busy_record_path "$1" "$2")" || return 1
+  line=${line#* ts=}
+  printf '%s' "${line%% *}"
+}
+
+# fm_busy_task_plan_limit: 0 while the task's pane shows a plan limit whose reset
+# has not passed. Sets the same variables as the recognizer, with the reset
+# unknown when it cannot be placed in time. <now> defaults to the clock.
+fm_busy_task_plan_limit() {  # <state-dir> <id> <harness> <tail> [now]
+  local seen over
+  fm_busy_plan_limit "$3" "$4" || return 1
+  [ "$FM_BUSY_PLAN_LIMIT_RESET" != unknown ] || return 0
+  if seen=$(_fm_busy_idle_since "$1" "$2") \
+    && over=$(_fm_busy_plan_limit_reset_epoch "$FM_BUSY_PLAN_LIMIT_RESET" "$seen"); then
+    [ "$over" -gt "${5:-$(date +%s)}" ]
+    return
+  fi
+  FM_BUSY_PLAN_LIMIT_RESET=unknown
+}
+
 # fm_busy_plan_limit_text: the one supervisor-facing sentence for the match just
 # made, naming the account the task itself recorded (`account=` in its meta).
 # Sets FM_BUSY_PLAN_LIMIT_TEXT.
 fm_busy_plan_limit_text() {  # <recorded-account>
   local account="account $1" reset="resets $FM_BUSY_PLAN_LIMIT_RESET"
-  [ -n "$1" ] || account='no account recorded for this task'
+  [ -n "$1" ] || account="no account recorded for this task; it uses this home's default Claude login"
   [ "$FM_BUSY_PLAN_LIMIT_RESET" != unknown ] || reset='reset time unknown'
   # shellcheck disable=SC2034 # Read by callers that source this library.
   FM_BUSY_PLAN_LIMIT_TEXT="Claude plan limit: $FM_BUSY_PLAN_LIMIT_KIND limit reached; $account; $reset; wait for the reset - do not nudge, relaunch, or switch account"

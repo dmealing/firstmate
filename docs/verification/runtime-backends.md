@@ -766,27 +766,31 @@ bin/fm-test-run.sh tests/fm-claude-tool-exclude-live.test.sh
 
 ## Claude plan-limit screens
 
-`bin/fm-busy-lib.sh` (`fm_busy_plan_limit`) owns the recognizer for a Claude worker stopped at its plan's usage limit; this record owns what Claude Code draws.
-Verified 2026-12-25 with Claude Code 2.1.358 on macOS, interactive launches with `--dangerously-skip-permissions` against a local server that answers every model request with a 429 plan-limit refusal, so no model is called and no plan is used.
+`bin/fm-busy-lib.sh` (`fm_busy_task_plan_limit`) owns the recognizer for a Claude worker stopped at its plan's usage limit; this record owns what Claude Code draws.
+Verified 2026-12-25 with Claude Code 2.1.358 on macOS, interactive launches with `--dangerously-skip-permissions` against a local server that answers every model request with a 429 plan-limit refusal (after one stubbed `Write` call for the second row), so no model is called and no plan is used.
 Claude Code's [error reference](https://code.claude.com/docs/en/errors) documents the notice wording, and its [interactive mode guide](https://code.claude.com/docs/en/interactive-mode) documents the waiting banner.
 
 | Limit | Screen after the refusal |
 | --- | --- |
 | 5-hour, waiting | `⎿  You've hit your 5-hour limit · resets 6:30am (America/New_York)` in the conversation, and `⚠ Usage limit reached · limit resets 6:30am` with `Continuing automatically at 6:30am · esc to cancel` below the composer |
-| 5-hour, wait cancelled with Esc | the same notice, then `/upgrade` and `∷ Automatic continue cancelled` hints, and no banner |
+| 5-hour, reached right after a tool call | the same as above, with the notice drawn directly under the tool's own output in the same block: `⏺ Write(notes.txt)`, `⎿  Wrote 1 line to notes.txt`, `1 ready`, then the notice |
+| 5-hour, wait cancelled with Esc | the notice, then `/upgrade` and `∷ Automatic continue cancelled` hints, and no banner |
 | weekly, more than a day away | `⎿  You've hit your weekly limit · resets Dec 28 at 4:30am (America/New_York)`, then a `What do you want to do?` menu in place of the composer |
 | Opus, after answering that menu | `⎿  You've hit your Opus limit · resets Dec 28 at 4:30am (America/New_York)` above the composer, and no banner |
 
 The documentation says `session limit` where this release draws `5-hour limit`, so both are recognized.
-The portable regressions in `tests/fm-busy-state.test.sh` read these four screens from `tests/fixtures/claude-plan-limit-2.1.358/`, with blank runs shortened and the project path replaced.
-The token-free live guard refreshes the first three and fails naming the Claude Code version when a screen is no longer drawn or recognized:
+Every screen carries the notice, so the notice alone is recognized; the banner is drawn only while Claude waits by itself and is not read as a limit.
+Claude's `StopFailure` hook fired within the same second as the notice on the waiting, after-tool, cancelled, and weekly screens, with no later hook, so the task's turn-end record dates the start of the wait.
+The portable regressions in `tests/fm-busy-state.test.sh` read these five screens from `tests/fixtures/claude-plan-limit-2.1.358/`, with blank runs shortened and the project path replaced.
+The token-free live guard refreshes the first four and fails naming the Claude Code version when a screen is no longer drawn or recognized:
 
 ```sh
 bin/fm-test-run.sh tests/fm-claude-plan-limit-live-e2e.test.sh
 ```
 
 ```text
-ok - claude 2.1.358 (Claude Code): a waiting plan limit is recognized with its reset time, by either signal
+ok - claude 2.1.358 (Claude Code): a waiting plan limit is recognized until its reset time
+ok - claude 2.1.358 (Claude Code): a plan limit drawn under a tool's output is recognized
 ok - claude 2.1.358 (Claude Code): a plan limit whose wait was cancelled is still recognized
 ok - claude 2.1.358 (Claude Code): the plan-limit options menu is recognized with its reset time
 ```

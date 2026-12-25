@@ -6,8 +6,8 @@
 # layout still match. tests/fixtures/fm-claude-plan-limit-render.py launches the
 # installed `claude` against a local server that refuses with a limit, using a
 # throwaway home and a synthetic token: no model is called, no plan is used, and
-# no login is read. Each screen must be recognized with its reset time, and must
-# still be recognized with either of its two signals removed where both are drawn.
+# no login is read. Each screen must be recognized by its notice, with a reset time
+# that the library can place in the future.
 #
 # Enabled by default wherever claude and python3 are installed; an undrawn limit
 # always fails, because a reworded screen looks the same as a missing one.
@@ -26,8 +26,10 @@ TMP_ROOT=$(fm_test_tmproot fm-claude-plan-limit)
 CLAUDE_VERSION=$(claude --version 2>/dev/null | head -n 1)
 RENDER="$ROOT/tests/fixtures/fm-claude-plan-limit-render.py"
 
+NOW=$(date +%s)
 # The screens are independent launches, so they draw at the same time.
 python3 -I "$RENDER" five_hour 7200 "$TMP_ROOT/five-hour.txt" & five_pid=$!
+python3 -I "$RENDER" --after-tool five_hour 7200 "$TMP_ROOT/after-tool.txt" & tool_pid=$!
 python3 -I "$RENDER" five_hour 7200 "$TMP_ROOT/cancelled.txt" $'\033' & cancelled_pid=$!
 python3 -I "$RENDER" seven_day 266400 "$TMP_ROOT/weekly.txt" & weekly_pid=$!
 
@@ -39,24 +41,33 @@ rendered() {  # <pid> <label>
 
 FAILED=''
 rendered "$five_pid" five-hour
+rendered "$tool_pid" after-tool
 rendered "$cancelled_pid" cancelled
 rendered "$weekly_pid" weekly
 [ -z "$FAILED" ] || fail "claude $CLAUDE_VERSION: no plan-limit screen for $FAILED"
 
+# A turn-end record written now, as Claude's StopFailure hook writes it.
+gen=$("$ROOT/bin/fm-busy-event.sh" arm "$TMP_ROOT" worker)
+"$ROOT/bin/fm-busy-event.sh" apply "$TMP_ROOT" worker idle --gen "$gen" --source claude-hook --event stop-failure
+
 expect_limit() {  # <label> <screen> <kind>
-  fm_busy_plan_limit claude "$2" \
+  fm_busy_task_plan_limit "$TMP_ROOT" worker claude "$2" "$NOW" \
     || fail "claude $CLAUDE_VERSION: $1 is no longer recognized as a plan limit:"$'\n'"$2"
   [ "$FM_BUSY_PLAN_LIMIT_KIND" = "$3" ] \
     || fail "claude $CLAUDE_VERSION: $1 read as '$FM_BUSY_PLAN_LIMIT_KIND', expected '$3'"
   [ "$FM_BUSY_PLAN_LIMIT_RESET" != unknown ] \
     || fail "claude $CLAUDE_VERSION: $1 lost its reset time:"$'\n'"$2"
+  ! fm_busy_task_plan_limit "$TMP_ROOT" worker claude "$2" "$((NOW + 5 * 86400))" \
+    || fail "claude $CLAUDE_VERSION: $1 still reads as a plan limit after its reset"
 }
 
-five=$(cat "$TMP_ROOT/five-hour.txt")
-expect_limit "the waiting screen" "$five" 5-hour
-expect_limit "the waiting screen without its notice" "$(printf '%s\n' "$five" | grep -v 'hit your')" usage
-expect_limit "the waiting screen without its banner" "$(printf '%s\n' "$five" | grep -v 'limit resets')" 5-hour
-pass "claude $CLAUDE_VERSION: a waiting plan limit is recognized with its reset time, by either signal"
+expect_limit "the waiting screen" "$(cat "$TMP_ROOT/five-hour.txt")" 5-hour
+pass "claude $CLAUDE_VERSION: a waiting plan limit is recognized until its reset time"
+
+tool=$(cat "$TMP_ROOT/after-tool.txt")
+assert_contains "$tool" "Wrote 1 line to" "claude $CLAUDE_VERSION: the stubbed tool call was not drawn"
+expect_limit "a limit reached after a tool call" "$tool" 5-hour
+pass "claude $CLAUDE_VERSION: a plan limit drawn under a tool's output is recognized"
 
 expect_limit "the cancelled wait" "$(cat "$TMP_ROOT/cancelled.txt")" 5-hour
 pass "claude $CLAUDE_VERSION: a plan limit whose wait was cancelled is still recognized"

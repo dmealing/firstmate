@@ -18,7 +18,7 @@ A lane parked on review (`bin/fm-crew-state.sh` reads `source: review-park`) sto
 A Claude worker stopped at its plan's usage limit (`bin/fm-crew-state.sh` reads `source: plan-limit`, or the stale wake says `Claude plan limit`) is not a recovery case.
 Report which account ran out and when it resets, then wait for that reset: do not nudge, steer, interrupt, or relaunch the worker, and never switch its account or turn on paid extra usage.
 When the reset time is unknown, wait for the next notification rather than guessing one.
-Use this playbook only if the worker is still stopped after the stated reset has passed, and keep its recorded account when you do.
+The plan-limit reading ends by itself once the stated reset has passed; use this playbook only if the worker is still stopped then, and keep its recorded account when you do.
 
 Follow the crew-hosted Lavish board contract in [`docs/configuration.md`](../../../docs/configuration.md#crew-hosted-lavish-review-boards) when recovering a worker that hosts a board.
 

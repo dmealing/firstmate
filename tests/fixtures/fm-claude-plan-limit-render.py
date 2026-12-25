@@ -1,14 +1,16 @@
 #!/usr/bin/env python3
 """Draw the installed Claude Code's own plan-limit screen, token-free.
 
-Usage: fm-claude-plan-limit-render.py <claim> <reset-in-secs> <screen-file> [keys]
+Usage: fm-claude-plan-limit-render.py [--after-tool] <claim> <reset-in-secs> <screen-file> [keys]
 
 Launches `claude` in a private pty with an empty environment, a throwaway home
 and config directory, and a synthetic token, pointed at a local server that
 answers every model request with a plan-limit refusal for <claim> (five_hour,
-seven_day, seven_day_opus). No model is called and no login is read. [keys] are
-typed once the limit is on screen. Writes the final screen to <screen-file> and
-exits 0 when a limit was drawn, 3 when none was within the time bound.
+seven_day, seven_day_opus). No model is called and no login is read. With
+--after-tool the first answer is one Write call into the throwaway project, so
+the refusal is drawn under that tool's own output. [keys] are typed once the
+limit is on screen. Writes the final screen to <screen-file> and exits 0 when a
+limit was drawn, 3 when none was within the time bound.
 """
 import codecs, fcntl, http.server, json, os, pty, re, select, shutil, signal
 import struct, subprocess, sys, tempfile, termios, threading, time, unicodedata
@@ -17,7 +19,25 @@ COLS, ROWS = 160, 40
 DRAW_SECS, SETTLE_SECS = 40, 2
 
 
-def limit_server(claim, reset_in):
+def tool_call_stream():
+    """The event stream of a model turn that only writes notes.txt."""
+    call = json.dumps({"file_path": "notes.txt", "content": "ready\n"})
+    events = [
+        {"type": "message_start", "message": {
+            "id": "msg_stub", "type": "message", "role": "assistant", "model": "stub", "content": [],
+            "stop_reason": None, "stop_sequence": None, "usage": {"input_tokens": 1, "output_tokens": 1}}},
+        {"type": "content_block_start", "index": 0, "content_block": {
+            "type": "tool_use", "id": "toolu_stub", "name": "Write", "input": {}}},
+        {"type": "content_block_delta", "index": 0, "delta": {"type": "input_json_delta", "partial_json": call}},
+        {"type": "content_block_stop", "index": 0},
+        {"type": "message_delta", "delta": {"stop_reason": "tool_use", "stop_sequence": None},
+         "usage": {"output_tokens": 1}},
+        {"type": "message_stop"},
+    ]
+    return "".join(f"event: {event['type']}\ndata: {json.dumps(event)}\n\n" for event in events).encode()
+
+
+def limit_server(claim, reset_in, after_tool):
     reset = (int(time.time()) + reset_in) // 900 * 900
     refusal = {
         "anthropic-ratelimit-unified-status": "rejected",
@@ -36,14 +56,19 @@ def limit_server(claim, reset_in):
             pass
 
         def answer(self):
-            self.rfile.read(int(self.headers.get("content-length") or 0))
+            sent = self.rfile.read(int(self.headers.get("content-length") or 0))
             model = self.path.startswith("/v1/messages")
+            if model and after_tool and b'"name":"Write"' in sent and b'"tool_result"' not in sent:
+                self.reply(200, {"content-type": "text/event-stream"}, tool_call_stream())
+                return
             body = {"type": "error", "error": {"type": "rate_limit_error", "message": "stub"}} if model else {}
-            data = json.dumps(body).encode()
-            self.send_response(429 if model else 404)
-            for name, value in (refusal if model else {}).items():
+            headers = dict(refusal if model else {}, **{"content-type": "application/json"})
+            self.reply(429 if model else 404, headers, json.dumps(body).encode())
+
+        def reply(self, status, headers, data):
+            self.send_response(status)
+            for name, value in headers.items():
                 self.send_header(name, value)
-            self.send_header("content-type", "application/json")
             self.send_header("content-length", str(len(data)))
             self.end_headers()
             if self.command != "HEAD":
@@ -189,9 +214,12 @@ def launch(root, port):
 
 
 def main():
-    claim, reset_in, out = sys.argv[1], int(sys.argv[2]), sys.argv[3]
-    keys = sys.argv[4].encode() if len(sys.argv) > 4 else b""
-    server = limit_server(claim, reset_in)
+    args = sys.argv[1:]
+    after_tool = args[0] == "--after-tool"
+    args = args[after_tool:]
+    claim, reset_in, out = args[0], int(args[1]), args[2]
+    keys = args[3].encode() if len(args) > 3 else b""
+    server = limit_server(claim, reset_in, after_tool)
     root = os.path.realpath(tempfile.mkdtemp(prefix="fm-claude-plan-limit."))
     screen, decoder = Screen(), codecs.getincrementaldecoder("utf-8")("replace")
     pid, seen = 0, None

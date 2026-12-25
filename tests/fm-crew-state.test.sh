@@ -2997,21 +2997,29 @@ test_no_run_claude_plan_limit_is_paused() {
   make_fakebin "$d" >/dev/null
   fm_write_meta "$d/state/feat-pl.meta" "window=fm:fm-feat-pl" "worktree=$d/wt" "kind=ship" "harness=claude" "account=/accounts/second"
   gen=$("$ROOT/bin/fm-busy-event.sh" arm "$d/state" feat-pl)
-  "$ROOT/bin/fm-busy-event.sh" apply "$d/state" feat-pl idle --gen "$gen" --source claude-hook --event stop
+  "$ROOT/bin/fm-busy-event.sh" apply "$d/state" feat-pl idle --gen "$gen" --source claude-hook --event stop-failure
+  # A turn end an hour from now keeps the undated reset ahead of the real clock.
+  fm_shift_busy_ts "$d/state/feat-pl.busy-state" 3600
   printf 'working: implementing\n' > "$d/state/feat-pl.status"
   FM_FAKE_AXI_STATUS=""
   FM_FAKE_RUNS_LIST=""
   FM_FAKE_BUSY=1
-  FM_FAKE_BUSY_TEXT=$(cat "$ROOT/tests/fixtures/claude-plan-limit-2.1.358/weekly-menu.txt")
+  FM_FAKE_BUSY_TEXT=$(cat "$ROOT/tests/fixtures/claude-plan-limit-2.1.358/5-hour-waiting.txt")
   export FM_FAKE_BUSY_TEXT
   out=$(run_crew_state "$d" feat-pl)
   assert_contains "$out" "state: paused · source: plan-limit" "a plan-limited worker reads as waiting"
-  assert_contains "$out" "weekly limit reached; account /accounts/second; resets Dec 28 at 4:30am (America/New_York)" \
+  assert_contains "$out" "5-hour limit reached; account /accounts/second; resets 6:30am (America/New_York)" \
     "the reading names the limit, the account and the reset"
 
   fm_write_meta "$d/state/feat-pl.meta" "window=fm:fm-feat-pl" "worktree=$d/wt" "kind=ship" "harness=claude"
   out=$(run_crew_state "$d" feat-pl)
-  assert_contains "$out" "no account recorded for this task" "a task without a recorded account says so"
+  assert_contains "$out" "no account recorded for this task; it uses this home's default Claude login" \
+    "a task without a recorded account says so"
+
+  fm_shift_busy_ts "$d/state/feat-pl.busy-state" -172800
+  out=$(run_crew_state "$d" feat-pl)
+  assert_not_contains "$out" "plan-limit" "a limit whose reset has passed is no longer a wait"
+  fm_shift_busy_ts "$d/state/feat-pl.busy-state" 3600
 
   printf 'done: PR https://example.invalid/pull/1 checks green\n' >> "$d/state/feat-pl.status"
   out=$(run_crew_state "$d" feat-pl)

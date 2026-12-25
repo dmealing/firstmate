@@ -93,7 +93,8 @@ test_pause_cadence_default_keeps_liveness_gate() {
 # --- Claude plan limit --------------------------------------------------------
 # A worker stopped at its plan limit is reported once with its account and reset
 # time, stays quiet while the same limit stands, is mentioned again only on the
-# long pause cadence, and never enters the wedge ladder.
+# long pause cadence, and never enters the wedge ladder. Once its reset has passed
+# the same screen is an ordinary stopped worker again.
 test_claude_plan_limit_surfaces_once_and_never_wedges() {
   local dir state fakebin out capture window key gen pid round expected
   dir=$(make_case claude-plan-limit); state="$dir/state"; fakebin="$dir/fakebin"
@@ -105,7 +106,9 @@ test_claude_plan_limit_surfaces_once_and_never_wedges() {
   printf 'working: implementing\n' > "$state/limited.status"
   printf '%s' "$(seen_sig "$state/limited.status")" > "$state/.seen-limited_status"
   gen=$("$ROOT/bin/fm-busy-event.sh" arm "$state" limited)
-  "$ROOT/bin/fm-busy-event.sh" apply "$state" limited idle --gen "$gen" --source claude-hook --event stop
+  "$ROOT/bin/fm-busy-event.sh" apply "$state" limited idle --gen "$gen" --source claude-hook --event stop-failure
+  # A turn end an hour from now keeps the undated reset ahead of the real clock.
+  fm_shift_busy_ts "$state/limited.busy-state" 3600
   expected="stale: $window (Claude plan limit: 5-hour limit reached; account /accounts/second; resets 6:30am (America/New_York); wait for the reset - do not nudge, relaunch, or switch account)"
 
   plan_limit_watch() {
@@ -135,6 +138,13 @@ test_claude_plan_limit_surfaces_once_and_never_wedges() {
   plan_limit_watch 60
   wait_for_exit "$pid" 100 || { reap "$pid"; fail "a long plan-limit wait was forgotten"; }
   grep -Fx "$expected" "$out" >/dev/null || fail "the recheck changed the report: $(cat "$out")"
+  ack_stopped_cycle "$state" || fail "could not acknowledge the recheck wake"
+
+  fm_shift_busy_ts "$state/limited.busy-state" -172800
+  plan_limit_watch 999
+  wait_for_exit "$pid" 100 || { reap "$pid"; fail "a worker still stopped after its reset was never surfaced"; }
+  assert_contains "$(cat "$out")" "stale: $window" "a worker still stopped after its reset is an ordinary stale one"
+  assert_not_contains "$(cat "$out")" "Claude plan limit" "a passed reset is no longer reported as a plan limit"
   cmp -s "$dir/meta.before" "$state/limited.meta" || fail "reporting a plan limit changed the task's recorded account or launch"
   pass "a Claude plan limit surfaces once with account and reset, rechecks slowly, and never escalates as a wedge"
 }

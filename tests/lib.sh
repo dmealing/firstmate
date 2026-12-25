@@ -1187,6 +1187,12 @@ fm_write_meta() {
   done
 }
 
+# fm_shift_busy_ts <busy-state-file> <secs-from-now>: move a busy record's own
+# timestamp, so a test can place a turn's end in the past or the future.
+fm_shift_busy_ts() {
+  sed "s/ ts=[0-9]*/ ts=$(($(date +%s) + $2))/" "$1" > "$1.shifted" && mv "$1.shifted" "$1"
+}
+
 # fm_write_secondmate_meta <file> <home> [window] [projects] [harness]: write the
 # standard kind=secondmate meta block used across the secondmate suites. Window
 # defaults to firstmate:fm-<id>, projects defaults to alpha, and harness defaults

@@ -2361,7 +2361,7 @@ test_claude_plan_limit_escalates_without_wedge_marker() {
   dir=$(make_supercase stale-plan-limit)
   state="$dir/state"
   win="sess:fm-limited-n8"
-  detail='Claude plan limit: weekly limit reached; no account recorded for this task; resets Dec 28 at 4:30am (America/New_York); wait for the reset - do not nudge, relaunch, or switch account'
+  detail='Claude plan limit: weekly limit reached; no account recorded for this task; it uses this home'\''s default Claude login; resets Dec 28 at 4:30am (America/New_York); wait for the reset - do not nudge, relaunch, or switch account'
   printf 'working: implementing\n' > "$state/limited-n8.status"
   key=$(printf '%s' "limited-n8" | tr ':/.' '___')
   echo $(( $(date +%s) - 500 )) > "$state/.subsuper-stale-$key"
