@@ -513,7 +513,10 @@ case "$1" in
     case "$2" in idea*) [ -e "$home/approved-$2" ] || exit 1 ;; esac
     printf '{"home":{"name":"Main"}}\n'
     ;;
-  list) printf '{"count":0,"items":[]}\n' ;;
+  list)
+    [ "${FM_FAKE_PLAN_LIST_DOWN:-}" != 1 ] || { echo "error: database is locked"; exit 1; }
+    printf '{"count":0,"items":[]}\n'
+    ;;
   wave) printf '{"ideas":[{"key":"idea-unit","home":"Main"}]}\n' ;;
 esac
 SH
@@ -539,6 +542,9 @@ test_sweep_queued_idea_waits_for_approval() {
   assert_equals "progressing waiting-approval" "$(row_of "$out" idea-unit)" "an unapproved idea waits for approval"
   assert_equals "orphan queued-ready" "$(row_of "$out" next-unit)" "approved work nobody started is stalled"
   assert_absent "$home/state/plan-start-checks.jsonl" "the sweep must not record start checks"
+
+  out=$(run_plan_sweep "$home" FM_FAKE_PLAN_LIST_DOWN=1)
+  assert_equals "progressing waiting-approval" "$(row_of "$out" idea-unit)" "a failing list alone does not skip the approval check"
 
   : > "$home/approved-idea-unit"
   out=$(run_plan_sweep "$home")
@@ -634,7 +640,7 @@ test_sweep_without_a_readable_plan_is_unchanged() {
   out=$(run_plan_sweep "$home" FM_FAKE_PLAN_DOWN=1)
   assert_equals "orphan queued-ready" "$(row_of "$out" idea-one)" "an unreadable Plan leaves the row stalled as before"
   assert_equals "orphan queued-ready" "$(row_of "$out" idea-two)" "every row is judged as before"
-  assert_equals 1 "$(grep -vc '^home list' "$home/plan-calls")" "a failing Plan is asked only once per sweep"
+  assert_equals 1 "$(grep -c '^may-start ' "$home/plan-calls")" "a failing Plan is asked to start only once per sweep"
   assert_absent "$home/state/plan-start-checks.jsonl" "the sweep must not record skipped checks"
   pass "sweep: without a readable Plan queued rows are judged as before"
 }

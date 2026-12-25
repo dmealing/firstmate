@@ -27,10 +27,12 @@
 # secondmate is not a Plan item, so neither ever asks.
 # bin/fm-progress-sweep.sh asks the same question about Queued rows with
 # FM_PLAN_START_NO_RECORD=1, which keeps that read from writing anything.
-# bin/fm-tasks-axi.sh `ready` calls fm_plan_ready_held_ids to omit tasks
-# stopped by an open non-capacity Plan hold: one `work-axi list` finds ready
-# rows whose `waiting_on` is `hold`, `person`, or `dependency`, and `work-axi
-# show` + fm_plan_show_hold_reason decides each candidate.
+# bin/fm-tasks-axi.sh `ready` and the bin/fm-session-start.sh digest call
+# fm_plan_ready_held_ids to omit tasks stopped by an open non-capacity Plan
+# hold: one `work-axi list` finds ready rows whose `waiting_on` is `hold`,
+# `person`, or `dependency`, or whose `stage` is `building`, `validating`, or
+# `review`, and `work-axi show` + fm_plan_show_hold_reason decides each
+# candidate. FM_PLAN_READY_TIMEOUT bounds that whole filter, in seconds.
 #
 # VERDICT. fm_plan_start_check sets FM_PLAN_START_REASON to the plain reason
 # behind its answer and returns 0 when the start may proceed (allowed or
@@ -65,6 +67,8 @@
 
 # How long one Plan call may take before the check gives up and skips.
 FM_PLAN_START_TIMEOUT=30
+# How long all the Plan calls of one ready-list filter may take together.
+FM_PLAN_READY_TIMEOUT=${FM_PLAN_READY_TIMEOUT:-20}
 
 # Output global for the sourcing caller: the plain reason behind the answer.
 # shellcheck disable=SC2034 # Output global, read by the sourcing caller.
@@ -151,58 +155,63 @@ fm_plan_show_hold_reason() {  # <show-json> [<task-id>]
   return 1
 }
 
+# Run one Plan call within what is left before <deadline> (in $SECONDS).
+# Returns 124 without running it when nothing is left.
+fm_plan_run_by() {  # <deadline> <command...>
+  local left=$(($1 - SECONDS))
+  shift
+  [ "$left" -gt 0 ] || return 124
+  fm_run_timed "$left" "$@"
+}
+
 # Print newline-separated task ids from <ready-ids> that are stopped by an open
 # non-capacity Plan hold on the task, its epic, or its initiative. Calls
 # `work-axi list` once and runs `work-axi show` + fm_plan_show_hold_reason only
-# on ready rows whose waiting_on is hold, person, or dependency. If the Plan
-# cannot be read (list or show fails, times out, or is malformed), warns on
-# stderr and keeps the affected rows in the ready list.
+# on candidate ready rows (see the header). All calls share one
+# FM_PLAN_READY_TIMEOUT deadline. If the Plan cannot be read (list or show
+# fails, times out, or is malformed), warns once on stderr and keeps the
+# affected rows in the ready list; after a timeout no further `show` runs.
 fm_plan_ready_held_ids() {  # <home> <data-dir> <ready-ids>
   local home=$1 data=$2 ready_ids=$3
-  local label list_out list_rc=0 candidates cid show_out show_rc show_home hold_rc msg
+  local label list_out list_rc=0 candidates cid show_out show_rc show_home hold_rc why='' unread=''
+  local deadline=$((SECONDS + FM_PLAN_READY_TIMEOUT))
   [ -n "$ready_ids" ] || return 0
-  label=$(fm_plan_home_label "$home" "$data") || return 0
-  list_out=$(fm_run_timed "$FM_PLAN_START_TIMEOUT" work-axi list --home "$label" --level task --json 2>&1) || list_rc=$?
+  label=$(FM_PLAN_HOME_LABEL_TIMEOUT=$FM_PLAN_READY_TIMEOUT fm_plan_home_label "$home" "$data") || return 0
+  list_out=$(fm_plan_run_by "$deadline" work-axi list --home "$label" --level task --json 2>&1) || list_rc=$?
   case "$list_rc" in
-    0) ;;
-    124)
-      printf 'fm-tasks-axi: warning: could not read the Plan (the Plan did not answer in time); listing ready tasks without Plan hold filtering\n' >&2
-      return 0
+    0)
+      if ! candidates=$(jq -rs --arg ids "$ready_ids" '
+        ($ids | split("\n") | map(select(length > 0)) | map({(.): true}) | add // {}) as $want
+        | if length != 1 or (.[0] | type != "object" or (.items | type) != "array")
+          then error("unreadable list json") else .[0].items[] end
+        | select(type == "object"
+            and (.key | type) == "string"
+            and ($want[.key] == true)
+            and (.waiting_on == "hold" or .waiting_on == "person" or .waiting_on == "dependency"
+              or .stage == "building" or .stage == "validating" or .stage == "review"))
+        | .key
+      ' <<<"$list_out" 2>/dev/null); then
+        why="the Plan's list answer could not be read"
+      fi
       ;;
-    *)
-      msg=$(printf '%s' "$list_out" | head -n 1 | cut -c1-200)
-      printf 'fm-tasks-axi: warning: could not read the Plan (work-axi list failed: %s); listing ready tasks without Plan hold filtering\n' "$msg" >&2
-      return 0
-      ;;
+    124) why="the Plan did not answer in time" ;;
+    *) why="work-axi list failed: $(printf '%s' "$list_out" | head -n 1 | cut -c1-200)" ;;
   esac
-  if ! jq -se 'length == 1 and (.[0] | type == "object" and (.items | type) == "array")' \
-    <<<"$list_out" >/dev/null 2>&1; then
-    printf 'fm-tasks-axi: warning: could not read the Plan (the Plan'\''s list answer could not be read); listing ready tasks without Plan hold filtering\n' >&2
+  if [ -n "$why" ]; then
+    printf 'fm-tasks-axi: warning: could not read the Plan (%s); listing ready tasks without Plan hold filtering\n' "$why" >&2
     return 0
   fi
-  if ! candidates=$(jq -r --arg ids "$ready_ids" '
-    ($ids | split("\n") | map(select(length > 0)) | map({(.): true}) | add // {}) as $want
-    | .items[]?
-    | select(type == "object"
-        and (.key | type) == "string"
-        and ($want[.key] == true)
-        and (.waiting_on == "hold" or .waiting_on == "person" or .waiting_on == "dependency"))
-    | .key
-  ' <<<"$list_out" 2>/dev/null); then
-    printf 'fm-tasks-axi: warning: could not read the Plan (the Plan'\''s list answer could not be read); listing ready tasks without Plan hold filtering\n' >&2
-    return 0
-  fi
-  [ -n "$candidates" ] || return 0
   while IFS= read -r cid; do
     [ -n "$cid" ] || continue
     show_rc=0
-    show_out=$(fm_run_timed "$FM_PLAN_START_TIMEOUT" work-axi show "$cid" --json 2>&1) || show_rc=$?
+    show_out=$(fm_plan_run_by "$deadline" work-axi show "$cid" --json 2>&1) || show_rc=$?
     if [ "$show_rc" -eq 124 ]; then
-      printf 'fm-tasks-axi: warning: could not read the Plan for %s (the Plan did not answer in time); keeping %s in ready list\n' "$cid" "$cid" >&2
-      continue
+      why="the Plan did not answer in time"
+      unread="$unread $cid"
+      break
     elif [ "$show_rc" -ne 0 ]; then
-      msg=$(printf '%s' "$show_out" | head -n 1 | cut -c1-200)
-      printf 'fm-tasks-axi: warning: could not read the Plan for %s (work-axi show failed: %s); keeping %s in ready list\n' "$cid" "$msg" "$cid" >&2
+      why="work-axi show failed: $(printf '%s' "$show_out" | head -n 1 | cut -c1-200)"
+      unread="$unread $cid"
       continue
     fi
     show_home=$(jq -r '.home.name // empty' <<<"$show_out" 2>/dev/null) || show_home=
@@ -215,10 +224,13 @@ fm_plan_ready_held_ids() {  # <home> <data-dir> <ready-ids>
       0) printf '%s\n' "$cid" ;;
       1) ;;
       *)
-        printf 'fm-tasks-axi: warning: could not read the Plan for %s (the Plan'\''s show answer could not be read); keeping %s in ready list\n' "$cid" "$cid" >&2
+        why="the Plan's show answer could not be read"
+        unread="$unread $cid"
         ;;
     esac
   done <<<"$candidates"
+  [ -z "$unread" ] ||
+    printf 'fm-tasks-axi: warning: could not read the Plan for%s (%s); keeping unchecked rows in the ready list\n' "$unread" "$why" >&2
   return 0
 }
 
@@ -257,13 +269,19 @@ fm_plan_start_skip() {  # <state-dir> <task-id> <reason>
   fm_plan_start_record "$1" "$2" skipped "$3"
 }
 
+# Record a skip because the Plan could not be read, and say so on stderr.
+fm_plan_start_unread() {  # <state-dir> <task-id> <reason>
+  printf 'warning: could not read the Plan for %s (%s); proceeding with start\n' "$2" "$3" >&2
+  fm_plan_start_skip "$1" "$2" "$3"
+}
+
 # Check one start. Returns 0 when the start may proceed (allowed or skipped)
 # and 1 when the Plan refuses it. See the header for the verdict globals.
 # shellcheck disable=SC2034 # Sets output globals read by the sourcing caller.
 fm_plan_start_check() {  # <home> <data-dir> <state-dir> <task-id>
   local home=$1 data=$2 state=$3 id=$4
   local out rc=0 parsed known may_start reason label item wave_item item_home
-  local show_rc=0 wave_rc=0 from_show=0 hold_rc=0 skip_reason=
+  local show_rc=0 wave_rc=0 from_show=0 hold_rc=2 skip_reason=
   FM_PLAN_START_REASON=
   FM_PLAN_START_UNAVAILABLE=1
   command -v work-axi >/dev/null 2>&1 || {
@@ -284,18 +302,15 @@ fm_plan_start_check() {  # <home> <data-dir> <state-dir> <task-id>
   case "$rc" in
     0) ;;
     124)
-      skip_reason="the Plan did not answer in time"
-      printf 'warning: could not read the Plan for %s (%s); proceeding with start\n' "$id" "$skip_reason" >&2
-      fm_plan_start_skip "$state" "$id" "$skip_reason"
+      fm_plan_start_unread "$state" "$id" "the Plan did not answer in time"
       return 0
       ;;
     *)
       if printf '%s' "$out" | grep -Fq 'unknown command'; then
         fm_plan_start_skip "$state" "$id" "this work-axi build has no may-start command"
       else
-        skip_reason="the Plan check failed: $(printf '%s' "$out" | head -n 1 | cut -c1-200)"
-        printf 'warning: could not read the Plan for %s (%s); proceeding with start\n' "$id" "$skip_reason" >&2
-        fm_plan_start_skip "$state" "$id" "$skip_reason"
+        fm_plan_start_unread "$state" "$id" \
+          "the Plan check failed: $(printf '%s' "$out" | head -n 1 | cut -c1-200)"
       fi
       return 0
       ;;
@@ -304,9 +319,7 @@ fm_plan_start_check() {  # <home> <data-dir> <state-dir> <task-id>
   # failed check, never a verdict.
   if ! parsed=$(jq -r '[(.known | type), (.may_start | type)] | . == ["boolean", "boolean"]' \
     <<<"$out" 2>/dev/null) || [ "$parsed" != true ]; then
-    skip_reason="the Plan's may-start answer could not be read"
-    printf 'warning: could not read the Plan for %s (%s); proceeding with start\n' "$id" "$skip_reason" >&2
-    fm_plan_start_skip "$state" "$id" "$skip_reason"
+    fm_plan_start_unread "$state" "$id" "the Plan's may-start answer could not be read"
     return 0
   fi
   known=$(jq -r '.known' <<<"$out" 2>/dev/null)
@@ -342,9 +355,10 @@ fm_plan_start_check() {  # <home> <data-dir> <state-dir> <task-id>
     [ "$show_rc" -eq 124 ] || [ "$wave_rc" -ne 0 ] || FM_PLAN_START_UNAVAILABLE=0
     skip_reason="the Plan item's owning home could not be read"
     if [ "$show_rc" -eq 124 ] || [ "$wave_rc" -ne 0 ] || [ "$may_start" = true ] || { [ "$show_rc" -eq 0 ] && [ -n "$item" ]; }; then
-      printf 'warning: could not read the Plan for %s (%s); proceeding with start\n' "$id" "$skip_reason" >&2
+      fm_plan_start_unread "$state" "$id" "$skip_reason"
+    else
+      fm_plan_start_skip "$state" "$id" "$skip_reason"
     fi
-    fm_plan_start_skip "$state" "$id" "$skip_reason"
     return 0
   fi
   FM_PLAN_START_UNAVAILABLE=0
@@ -357,26 +371,19 @@ fm_plan_start_check() {  # <home> <data-dir> <state-dir> <task-id>
       if [ "$from_show" -eq 1 ]; then
         hold_rc=0
         fm_plan_show_hold_reason "$item" "$id" || hold_rc=$?
-        case "$hold_rc" in
-          0)
-            FM_PLAN_START_REASON=$FM_PLAN_HOLD_REASON
-            fm_plan_start_record "$state" "$id" refused "$FM_PLAN_START_REASON"
-            return 1
-            ;;
-          1) ;;
-          *)
-            skip_reason="the Plan's show answer could not be read"
-            printf 'warning: could not read the Plan for %s (%s); proceeding with start\n' "$id" "$skip_reason" >&2
-            fm_plan_start_skip "$state" "$id" "$skip_reason"
-            return 0
-            ;;
-        esac
-      else
-        skip_reason="the Plan's show answer could not be read"
-        printf 'warning: could not read the Plan for %s (%s); proceeding with start\n' "$id" "$skip_reason" >&2
-        fm_plan_start_skip "$state" "$id" "$skip_reason"
-        return 0
       fi
+      case "$hold_rc" in
+        0)
+          FM_PLAN_START_REASON=$FM_PLAN_HOLD_REASON
+          fm_plan_start_record "$state" "$id" refused "$FM_PLAN_START_REASON"
+          return 1
+          ;;
+        1) ;;
+        *)
+          fm_plan_start_unread "$state" "$id" "the Plan's show answer could not be read"
+          return 0
+          ;;
+      esac
       FM_PLAN_START_REASON=${reason:-the Plan allows the start}
       return 0
       ;;
@@ -386,9 +393,7 @@ fm_plan_start_check() {  # <home> <data-dir> <state-dir> <task-id>
       return 1
       ;;
     *)
-      skip_reason="the Plan's may-start answer could not be read"
-      printf 'warning: could not read the Plan for %s (%s); proceeding with start\n' "$id" "$skip_reason" >&2
-      fm_plan_start_skip "$state" "$id" "$skip_reason"
+      fm_plan_start_unread "$state" "$id" "the Plan's may-start answer could not be read"
       return 0
       ;;
   esac

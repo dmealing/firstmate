@@ -1297,6 +1297,54 @@ SH
 
 [ "$HAVE_TASKS_AXI" = 0 ] || test_ready_filters_plan_holds_and_handles_capacity_shadowing_and_unreadable
 
+# A stand-in work-axi: every listed row is under way (stage review, waiting_on
+# null) under a held epic. FM_FAKE_SHOW_SLEEP makes `show` slow.
+test_ready_checks_under_way_rows_within_one_deadline() {
+  local dir out ids
+  if ! command -v jq >/dev/null 2>&1; then
+    pass "skip: ready Plan hold deadline needs jq"
+    return 0
+  fi
+  dir=$(make_split ready-plan-deadline)
+  mkdir -p "$dir/deck" "$dir/fakebin"
+  jq -n --arg h "t=$dir/home" '{fleetHomes: [$h]}' > "$dir/deck/config.json"
+  : > "$dir/work.sqlite"
+  cat > "$dir/fakebin/work-axi" <<SH
+#!/usr/bin/env bash
+case "\$1" in
+  list) printf '{"items":[{"key":"r-one","stage":"review","waiting_on":null},{"key":"r-two","stage":"building","waiting_on":null}]}\n' ;;
+  show)
+    printf '%s\n' "\$2" >> "$dir/shows"
+    sleep "\${FM_FAKE_SHOW_SLEEP:-0}"
+    printf '{"home":{"name":"t"},"holds":[],"holdsAbove":[{"key":"ep","level":"epic","name":"Parked","kind":"parked","reason":"paused","released_at":null}]}\n'
+    ;;
+esac
+SH
+  chmod +x "$dir/fakebin/work-axi"
+  for id in r-one r-two; do
+    wrapper_from_code "$dir" add "$id" "task $id" >/dev/null || fail "add $id failed"
+  done
+
+  # shellcheck disable=SC2030,SC2031 # each case's environment ends with it
+  (
+    export WORK_DB_PATH="$dir/work.sqlite" QUARTERDECK_HOME="$dir/deck"
+    export PATH="$dir/fakebin:$PATH"
+    out=$(wrapper_from_code "$dir" ready 2>"$dir/held.err") || fail "ready failed"
+    assert_contains "$out" "count: 0" "under-way rows below a held epic stayed ready: $out"
+
+    : > "$dir/shows"
+    out=$(FM_FAKE_SHOW_SLEEP=30 FM_PLAN_READY_TIMEOUT=3 wrapper_from_code "$dir" ready 2>"$dir/slow.err") \
+      || fail "ready failed with a slow Plan"
+    assert_contains "$out" "count: 2" "a slow Plan dropped rows: $out"
+    ids=$(wc -l < "$dir/shows" | tr -d ' ')
+    assert_equals 1 "$ids" "ready kept calling show after a timeout"
+    assert_equals 1 "$(grep -c 'could not read the Plan' "$dir/slow.err")" "a slow Plan did not warn exactly once"
+  ) || exit 1
+  pass "fm-tasks-axi.sh ready checks under-way rows and stops at one overall deadline"
+}
+
+[ "$HAVE_TASKS_AXI" = 0 ] || test_ready_checks_under_way_rows_within_one_deadline
+
 test_guard_reports_regular_code_root_backlog
 test_guard_reports_foreign_link_and_archive
 test_guard_silent_for_single_home

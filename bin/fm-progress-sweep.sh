@@ -274,6 +274,7 @@ done
 . "$SCRIPT_DIR/fm-plan-start-lib.sh"
 # Shorter than a spawn's bound: the heartbeat bounds the whole sweep.
 FM_PLAN_START_TIMEOUT=5
+export FM_PLAN_READY_TIMEOUT=10
 # shellcheck source=bin/fm-estate-hold-lib.sh
 . "$SCRIPT_DIR/fm-estate-hold-lib.sh"
 # shellcheck source=bin/fm-control-lib.sh
@@ -1297,9 +1298,6 @@ project_full() {  # <repo>
 }
 
 plan_unavailable=0
-case "$ready_out" in
-  *"fm-tasks-axi: warning: could not read the Plan ("*) plan_unavailable=1 ;;
-esac
 while IFS=$'\t' read -r id kind repo _title; do
   [ -n "$id" ] || continue
   [ "$kind" != secondmate ] || continue
