@@ -677,6 +677,51 @@ SH
   pass "add names its Plan parent"
 }
 
+# The Plan may know a home by another name than fleetHomes does: the Plan name
+# is found by the home's records path, else the fleetHomes name stands.
+test_add_uses_the_plan_name_of_this_home() {
+  local dir
+  if ! command -v work-axi >/dev/null 2>&1 || ! command -v jq >/dev/null 2>&1; then
+    pass "skip: Plan home name rule needs work-axi and jq"
+    return 0
+  fi
+  dir=$(make_split plan-name)
+  mkdir -p "$dir/deck"
+  jq -n --arg h "t=$dir/home" '{fleetHomes: [$h]}' > "$dir/deck/config.json"
+  # shellcheck disable=SC2030,SC2031 # each case's environment ends with it
+  (
+    export WORK_DB_PATH="$dir/work.sqlite" QUARTERDECK_HOME="$dir/deck"
+    mkdir -p "$dir/plainbin" "$dir/nolist"
+    # shellcheck disable=SC2016 # the stub expands $1 and $@ when it runs, not here
+    printf '#!/usr/bin/env bash\n[ "$1" != import ] || exit 0\nexec %q "$@"\n' \
+      "$(command -v work-axi)" > "$dir/plainbin/work-axi"
+    # shellcheck disable=SC2016 # the stub expands $1 and $@ when it runs, not here
+    printf '#!/usr/bin/env bash\n[ "$1" != home ] || exit 1\nexec %q "$@"\n' \
+      "$dir/plainbin/work-axi" > "$dir/nolist/work-axi"
+    chmod +x "$dir/plainbin/work-axi" "$dir/nolist/work-axi"
+    PATH="$dir/plainbin:$PATH"
+    # shellcheck source=bin/fm-plan-parent-lib.sh disable=SC1091
+    . "$ROOT/bin/fm-plan-parent-lib.sh"
+    label() { fm_plan_home_label "$dir/home" "$dir/home/data"; }
+
+    work-axi home add t --role first_mate >/dev/null
+    work-axi home add far --role second_mate --host elsewhere --records-path "$dir/home" >/dev/null
+    assert_equals t "$(label)" "with no records path the fleetHomes name must stand"
+    work-axi home add t --role first_mate --records-path "$dir/home" >/dev/null
+    assert_equals t "$(label)" "a matching name changed"
+
+    rm -f "$WORK_DB_PATH"*
+    work-axi home add "Main (laptop)" --role first_mate --records-path "$dir/home" >/dev/null
+    work-axi add initiative ini --name Ini --home "Main (laptop)" --asked "test fixture" >/dev/null
+    work-axi add epic ep --parent ini --name Ep --home "Main (laptop)" >/dev/null
+    wrapper_from_code "$dir" add t1 "fix a crash" --epic ep --asked "test fixture" >/dev/null \
+      || fail "--epic add failed under a differing Plan name"
+    assert_equals "Main (laptop)" "$(work-axi show t1 --json | jq -r .home.name)" "the task is under the wrong home"
+    assert_equals t "$(PATH="$dir/nolist:$PATH" label)" "a failed home list must keep the fleetHomes name"
+  ) || exit 1
+  pass "add uses this home's Plan name"
+}
+
 # Passing each reason records it on the task in the Plan, and an add with no
 # reason keeps the backlog row while reporting in plain words that the Plan
 # holds the task back (based on what work-axi reports, never on words in the
@@ -846,6 +891,7 @@ SH
 }
 
 test_add_names_its_plan_parent
+test_add_uses_the_plan_name_of_this_home
 test_add_passes_reasons_and_reports_held_back
 
 # A backlog change starts one background import of this home, over a fake Plan.
