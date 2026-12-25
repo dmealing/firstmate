@@ -153,8 +153,8 @@ EOF
 # window holds only the calls the command under test made.
 count_file=$FM_FAKE_SSH_COUNT
 [ "$command_name" != fm-remote-delta-read.sh ] || count_file=$FM_FAKE_SSH_COUNT.reply-source
-count=$(cat "$count_file" 2>/dev/null || echo 0)
-printf '%s\n' "$((count + 1))" > "$count_file"
+# One appended line per call, so calls at the same time cannot lose a count.
+printf 'call\n' >> "$count_file"
 while [ "$#" -gt 0 ]; do
   case "$1" in -o) shift 2 ;; --) shift; break ;; *) exit 90 ;; esac
 done
@@ -299,7 +299,11 @@ esac
 SH
 chmod +x "$FAKEBIN/fake-ssh"
 
-# The counted windows below compare $SSH_COUNT before and after a command, so
+ssh_calls() { # <count file> -> calls recorded there, 0 when none were
+  if [ -e "$1" ]; then wc -l < "$1" | tr -d ' '; else printf '0\n'; fi
+}
+
+# The counted windows below compare the calls in $SSH_COUNT before and after a command, so
 # the fake transport must count every call that command makes and none of the
 # background reply source's reads. A wrong host makes each probe exit before
 # it reaches the remote side.
@@ -311,11 +315,42 @@ fake_ssh_probe() { # <remote command name>
 fake_ssh_probe fm-remote-delta-read.sh
 fake_ssh_probe fm-remote-delta-read.sh
 fake_ssh_probe fm-remote-secondmate-control.sh
-[ "$(cat "$TMP_ROOT/probe.count")" = 1 ] \
+[ "$(ssh_calls "$TMP_ROOT/probe.count")" = 1 ] \
   || fail "the fake ssh counted reply-source reads as calls by the command under test"
-[ "$(cat "$TMP_ROOT/probe.count.reply-source")" = 2 ] \
+[ "$(ssh_calls "$TMP_ROOT/probe.count.reply-source")" = 2 ] \
   || fail "the fake ssh lost count of the reply source's reads"
 pass "the fake ssh counts the reply source's reads apart from every other call"
+
+# Overlapping calls must each be counted. Every call decodes its argv with perl
+# before it counts, so a perl that holds until all calls have arrived makes them
+# count at the same moment.
+PROBE_BARRIER="$TMP_ROOT/probe-barrier"
+mkdir -p "$PROBE_BARRIER/bin" "$PROBE_BARRIER/arrived"
+cat > "$PROBE_BARRIER/bin/perl" <<SH
+#!/usr/bin/env bash
+: > "$PROBE_BARRIER/arrived/\$\$"
+i=0
+while [ ! -e "$PROBE_BARRIER/release" ] && [ "\$i" -lt 500 ]; do sleep 0.02; i=\$((i + 1)); done
+exec "$(command -v perl)" "\$@"
+SH
+chmod +x "$PROBE_BARRIER/bin/perl"
+rm -f "$TMP_ROOT/probe.count"
+probe_pids=()
+for _ in 1 2 3 4 5 6 7 8; do
+  PATH="$PROBE_BARRIER/bin:$PATH" fake_ssh_probe fm-remote-secondmate-control.sh &
+  probe_pids+=("$!")
+done
+i=0
+while [ "$(find "$PROBE_BARRIER/arrived" -type f | wc -l | tr -d ' ')" != 8 ] && [ "$i" -lt 500 ]; do
+  sleep 0.02
+  i=$((i + 1))
+done
+[ "$i" -lt 500 ] || fail "the overlapping fake ssh calls never all started"
+touch "$PROBE_BARRIER/release"
+for pid in "${probe_pids[@]}"; do wait "$pid" 2>/dev/null || true; done
+[ "$(ssh_calls "$TMP_ROOT/probe.count")" = 8 ] \
+  || fail "the fake ssh counted $(ssh_calls "$TMP_ROOT/probe.count") of 8 overlapping calls"
+pass "the fake ssh counts every one of several overlapping calls"
 
 publish_healthy_watcher_identity() { # <state> <home> <watch-script>
   local state=$1 home=$2 watch=$3 identity
@@ -1077,7 +1112,7 @@ pass "remote spawn serializes inheritance through launch publication"
 # ONE record; the send reports itself unconfirmed with a correlation-preserving
 # resend command, and the expectation resolves only after the correlated remote log
 # delta is ingested.
-ssh_before_send=$(cat "$SSH_COUNT")
+ssh_before_send=$(ssh_calls "$SSH_COUNT")
 records_before_send=$(find "$PARENT_ROUTE_INBOX" -maxdepth 1 -name '*.msg' 2>/dev/null | wc -l | tr -d ' ')
 set +e
 FM_FAKE_SSH_MODE=ambiguous remote_env "$ROOT/bin/fm-send.sh" fm-ios \
@@ -1087,7 +1122,7 @@ set -e
 [ "$send_rc" -ne 0 ] || fail "ambiguous remote send claimed definite delivery"
 assert_grep 'Only the correlation-reusing resend below is idempotent' "$TMP_ROOT/send.err" "ambiguous remote send did not state the correlation-preserving resend boundary"
 assert_no_grep 'do not resend' "$TMP_ROOT/send.err" "ambiguous remote send kept the deleted do-not-resend trap"
-ssh_after_send=$(cat "$SSH_COUNT")
+ssh_after_send=$(ssh_calls "$SSH_COUNT")
 [ "$ssh_after_send" -eq $((ssh_before_send + 2)) ] \
   || fail "ambiguous remote send was not retried exactly once (ssh calls: $((ssh_after_send - ssh_before_send)))"
 records_after_send=$(find "$PARENT_ROUTE_INBOX" -maxdepth 1 -name '*.msg' | wc -l | tr -d ' ')
@@ -1405,7 +1440,7 @@ WATCH_STATE_UNREACHABLE="$TMP_ROOT/watch-liveness-unreachable"
 mkdir -p "$WATCH_STATE_UNREACHABLE"
 cp "$WATCH_STATE/ios.meta" "$WATCH_STATE_UNREACHABLE/ios.meta"
 touch "$WATCH_STATE_UNREACHABLE/home-summary.json"
-ssh_before=$(cat "$SSH_COUNT" 2>/dev/null || printf '0')
+ssh_before=$(ssh_calls "$SSH_COUNT")
 FM_FAKE_SSH_MODE=unreachable FM_STATE_OVERRIDE="$WATCH_STATE_UNREACHABLE" \
   FM_SECONDMATE_LIVENESS_SECS=1 FM_POLL=1 FM_SIGNAL_GRACE=0 \
   FM_CHECK_INTERVAL=999999 FM_HEARTBEAT=999999 \
@@ -1435,13 +1470,13 @@ kill "$watch_pid" 2>/dev/null || true
 wait "$watch_pid" 2>/dev/null || true
 watch_pid=''
 sleep 1
-ssh_after=$(cat "$SSH_COUNT" 2>/dev/null || printf '0')
+ssh_after=$(ssh_calls "$SSH_COUNT")
 [ "$ssh_after" -gt "$ssh_before" ] || fail "the unreachable remote endpoint was never probed"
 # A watcher that survives this stop keeps probing into the fixture root until
 # the EXIT trap races its removal, so prove nothing polls past a few cycles.
 touch "$TMP_ROOT/watch-unreachable.stopped"
 sleep 3
-[ "$(cat "$SSH_COUNT" 2>/dev/null || printf '0')" = "$ssh_after" ] \
+[ "$(ssh_calls "$SSH_COUNT")" = "$ssh_after" ] \
   || fail "the stopped unreachable watcher kept probing the remote endpoint"
 [ -z "$(find "$WATCH_STATE_UNREACHABLE" -newer "$TMP_ROOT/watch-unreachable.stopped" -print)" ] \
   || fail "the stopped unreachable watcher kept writing its state"
@@ -1529,13 +1564,13 @@ cmp -s "$TMP_ROOT/parent-ios-before-old-rex.meta" "$PARENT/state/ios.meta" \
   || fail "the refused rex spawn rewrote the recorded route"
 
 # An explicit backend outside {herdr, rex} is refused before any remote call.
-ssh_before=$(cat "$SSH_COUNT")
+ssh_before=$(ssh_calls "$SSH_COUNT")
 if remote_env "$ROOT/bin/fm-spawn.sh" ios --secondmate --backend tmux >"$TMP_ROOT/spawn-tmux-backend.out" 2>&1; then
   fail "an unknown remote backend was accepted"
 fi
 assert_grep 'runs only on the herdr or rex backend' "$TMP_ROOT/spawn-tmux-backend.out" \
   "an unknown remote backend did not fail with the backend refusal"
-[ "$(cat "$SSH_COUNT")" = "$ssh_before" ] || fail "an unknown remote backend still made a remote call"
+[ "$(ssh_calls "$SSH_COUNT")" = "$ssh_before" ] || fail "an unknown remote backend still made a remote call"
 
 # A rex route reply that breaks the contract at the parent boundary is refused
 # and leaves the recorded route untouched: a non-local server, or a target

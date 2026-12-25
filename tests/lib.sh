@@ -927,6 +927,7 @@ fm_fake_blind_ancestry() {
   cat > "$fakebin/ps" <<SH
 #!/usr/bin/env bash
 case "\$*" in
+  '-ww -o ppid=FM_PPID '*) printf 'FM_PPID FM_COMM FM_ARGS\n      1 bash    bash\n' ;;
   '-o comm= -p '*) printf '%s\n' bash ;;
   '-o args= -p '*) printf '%s\n' bash ;;
   '-o ppid= -p '*) printf '%s\n' 1 ;;

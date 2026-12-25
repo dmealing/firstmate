@@ -1677,6 +1677,49 @@ SH
   pass "session-lock: a waiting confirmation does not steal another session's lock"
 }
 
+# The sidecar is judged by what is true after the claim-lock wait. The stand-in
+# sleep ends the wait and, in the same step, makes ps stop naming the Claude
+# process.
+test_same_session_confirmation_drops_the_id_when_claude_exits_during_the_wait() {
+  local dir fakebin real_ps real_sleep out
+  dir="$TMP_ROOT/confirm-claude-gone"
+  fakebin=$(fm_fakebin "$dir")
+  mkdir -p "$dir/state"
+  real_ps=$(command -v ps) || fail "setup: could not locate ps on PATH"
+  real_sleep=$(command -v sleep) || fail "setup: could not locate sleep on PATH"
+  cat > "$fakebin/ps" <<SH
+#!/usr/bin/env bash
+if [ -e "$dir/claude-gone" ] && [ "\${!#}" = "\$(cat "$dir/state/.lock")" ]; then
+  exit 1
+fi
+exec "$real_ps" "\$@"
+SH
+  cat > "$fakebin/sleep" <<SH
+#!/usr/bin/env bash
+if [ -d "$dir/state/.lock.acquire" ]; then
+  : > "$dir/claude-gone"
+  rm -rf "$dir/state/.lock.acquire"
+fi
+exec "$real_sleep" "\$@"
+SH
+  chmod +x "$fakebin/ps" "$fakebin/sleep"
+  printf 'S1\n' > "$dir/state/.lock-session"
+
+  out=$(env -u CLAUDE_CODE_SESSION_ID -u CLAUDE_PID \
+    FM_HOME="$dir" FM_LOCK="$ROOT/bin/fm-lock.sh" FAKEPATH="$fakebin" \
+    "$NAMED_CLAUDE" -c '
+      printf "%s\n" "$$" > "$FM_HOME/state/.lock"
+      mkdir "$FM_HOME/state/.lock.acquire"
+      printf "%s\n" "$$" > "$FM_HOME/state/.lock.acquire/pid"
+      PATH="$FAKEPATH:$PATH" CLAUDE_CODE_SESSION_ID=S2 CLAUDE_PID=$$ "$FM_LOCK" 2>&1
+      exit $?
+    ') || fail "the confirmation failed: $out"
+  [ -e "$dir/claude-gone" ] || fail "setup: the confirmation never waited for the claim lock"
+  [ ! -e "$dir/state/.lock-session" ] \
+    || fail "the sidecar names $(cat "$dir/state/.lock-session") for a Claude process that exited during the wait"
+  pass "session-lock: a confirmation records no session id for a Claude process gone after the wait"
+}
+
 # A failed line-1 write after publishing a new id must restore the previous
 # sidecar, not leave the new id beside the unclaimed pid.
 test_failed_lock_write_restores_previous_sidecar() {
@@ -2010,6 +2053,7 @@ test_e2e_daemon_parented_version_named_session_keeps_its_lock
 test_e2e_background_session_keeps_its_lock_across_a_recycled_chain
 test_same_session_confirmation_refreshes_rekeyed_id_under_claim_lock
 test_same_session_confirmation_does_not_steal_after_wait
+test_same_session_confirmation_drops_the_id_when_claude_exits_during_the_wait
 test_failed_lock_write_restores_previous_sidecar
 test_failed_lock_write_removes_new_sidecar_when_none_existed
 test_verified_reclaim_keeps_new_sidecar

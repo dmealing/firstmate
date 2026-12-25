@@ -2558,6 +2558,53 @@ SH
   pass "auto-arm: host-off Stop hook closes a drain-only wake mechanically, logs it, and re-arms without waking Claude"
 }
 
+test_lock_recovery_bounds_ps_calls() {
+  local dir count_bin real_ps ps_log out status recorded replacement_pid ps_calls
+  dir=$(make_primary_dir "$TMP_ROOT/lock-recovery-ps-count")
+  : > "$dir/state/task.meta"
+  write_arm_fixture "$dir" actionable
+
+  real_ps=$(command -v ps) || fail "setup: could not locate ps on PATH"
+  count_bin="$TMP_ROOT/lock-recovery-ps-count-bin"
+  mkdir -p "$count_bin"
+  ps_log="$dir/state/ps-calls.log"
+  : > "$ps_log"
+  cat > "$count_bin/ps" <<SH
+#!/usr/bin/env bash
+printf '%s\n' "\$*" >> "$ps_log"
+exec "$real_ps" "\$@"
+SH
+  chmod +x "$count_bin/ps"
+
+  # Leave a dead prior session holding state/.lock under the same session id so
+  # the replacement Stop hook runs stale-lock recovery through fm-lock.sh.
+  printf 'sess-count-recovery\n' > "$dir/state/.lock-session"
+  FM_HOME="$dir" "$FAKE_CLAUDE" -c 'printf "%s\n" "$$" > "$FM_HOME/state/.lock"'
+
+  : > "$ps_log"
+  out=$(
+    printf '%s\n' '{"session_id":"sess-count-recovery","stop_hook_active":false}' \
+      | PATH="$count_bin:$PATH" FM_HOME="$dir" CLAUDE_CODE_SESSION_ID=sess-count-recovery \
+        "$FAKE_CLAUDE" -c '
+          export CLAUDE_PID=$$
+          printf "%s\n" "$$" > "$FM_HOME/state/replacement-claude-pid"
+          "$FM_HOME/bin/fm-claude-stop-autoarm.sh"
+        ' 2>&1
+  ); status=$?
+  expect_code 2 "$status" "replacement hook lock recovery must rewake (out=$out)"
+  replacement_pid=$(cat "$dir/state/replacement-claude-pid" 2>/dev/null || true)
+  recorded=$(sed -n '1p' "$dir/state/.lock" 2>/dev/null || true)
+  [ -n "$replacement_pid" ] && [ "$recorded" = "$replacement_pid" ] \
+    || fail "expected lock to move to replacement pid '$replacement_pid', got '$recorded'"
+
+  ps_calls=$(wc -l < "$ps_log" | tr -d '[:space:]')
+  [ "${ps_calls:-0}" -gt 0 ] \
+    || fail "counting ps stand-in recorded zero calls; test is vacuous"
+  [ "$ps_calls" -le 35 ] \
+    || fail "replacement lock recovery made $ps_calls ps calls (expected <= 35)"
+  pass "auto-arm: stale lock recovery bounds ps calls ($ps_calls calls)"
+}
+
 test_inert_in_child_worktree
 test_inert_without_session_lock
 test_reclaims_stale_session_lock_before_arming
@@ -2632,3 +2679,4 @@ test_arguments_never_arm
 test_fm_lock_status_still_works_with_shared_lib
 test_stands_down_only_on_pi_code_transcript_path
 test_host_off_skips_drain_only_wake_logs_and_rearms
+test_lock_recovery_bounds_ps_calls

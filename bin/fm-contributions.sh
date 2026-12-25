@@ -238,6 +238,8 @@ case "$CONFIG" in /*) ;; *) CONFIG="$(pwd -P)/$CONFIG" ;; esac
 export FM_HOME FM_STATE_OVERRIDE="$STATE"
 # shellcheck source=bin/fm-pr-lib.sh
 . "$SCRIPT_DIR/fm-pr-lib.sh"
+# shellcheck source=bin/fm-check-lib.sh
+. "$SCRIPT_DIR/fm-check-lib.sh"
 # shellcheck source=bin/fm-timeout-lib.sh
 . "$SCRIPT_DIR/fm-timeout-lib.sh"
 # shellcheck source=bin/fm-path-lib.sh
@@ -1024,7 +1026,6 @@ poll() {
 }
 
 arm() {
-  local device staged
   local -a shim
   acquire
   if [ "${1:-}" = --if-owned ]; then
@@ -1034,9 +1035,6 @@ arm() {
       return 0
     fi
   fi
-  device=$(fm_pr_file_device "$STATE")
-  fm_pr_regular_destination_on_device_or_absent "$STATE/contributions.check.sh" "$device" || fail 'unsafe check destination'
-  staged=$(umask 077; mktemp "$STATE/.contributions-check.XXXXXX")
   shim=('#!/usr/bin/env bash'
     "export FM_HOME=$(printf '%q' "$FM_HOME")"
     "export FM_STATE_OVERRIDE=$(printf '%q' "$STATE")"
@@ -1052,10 +1050,8 @@ arm() {
     shim+=("export FM_CONTRIBUTIONS_RERAISE_INTERVAL=$(printf '%q' "$FM_CONTRIBUTIONS_RERAISE_INTERVAL")")
   fi
   shim+=("exec $(printf '%q' "$SCRIPT_DIR/fm-contributions.sh") poll")
-  printf '%s\n' "${shim[@]}" > "$staged"
-  chmod 700 "$staged"
-  mv -f -- "$staged" "$STATE/contributions.check.sh"
-  "$SCRIPT_DIR/fm-check-register.sh" contributions
+  printf '%s\n' "${shim[@]}" | fm_custom_check_install "$STATE" contributions \
+    || fail 'the contribution check could not be armed'
 }
 
 case "${1:-}" in

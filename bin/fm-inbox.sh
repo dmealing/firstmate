@@ -35,6 +35,7 @@
 #   fm-inbox.sh list
 #   fm-inbox.sh drain [--ack <id>...]
 #   fm-inbox.sh drain --ack [--no-answer "<reason>"] <id>...
+#   fm-inbox.sh test-note expect|clear <token>
 #
 # `note --request-id` is the idempotent capture path: a repeat of the same
 # request id returns the original note instead of creating a second one, and
@@ -63,6 +64,12 @@
 # machine notes; they are told apart by that recorded field, never by matching
 # words in the body. The writer of a machine note sets the flag; a captain's own
 # note never carries it.
+# `test-note expect <token>` announces one test note to this home, so a caller can
+# prove that notes sent some other way arrive here. A note whose whole text is an
+# expected token is recorded with `machine=1` and `test=<token>`, and that field
+# keeps it from waking firstmate. The token has the form of a request id.
+# `test-note clear <token>` stops expecting it and acknowledges the note that
+# arrived: exit 0 when one did, 3 when none did.
 # `announce` repairs the wake for an already-saved note without creating another.
 # A note already acknowledged (in handled/) gets no wake from `announce` or a
 # request-id replay; both report it as acknowledged and exit 0.
@@ -122,8 +129,8 @@
 # An absent profile means the call uses whatever credentials are already in the
 # environment, which is also what FM_INBOX_PROFILE= (empty) forces.
 #
-# `note`, `announce`, `reply`, `receipts`, `ready`, `status`, `list`, `drain`
-# and `recheck` need NO configuration at all, because they make no model call.
+# `note`, `announce`, `reply`, `receipts`, `ready`, `status`, `list`, `drain`,
+# `test-note` and `recheck` need NO configuration at all, because they make no model call.
 # The voice handover depends on `note`, so it keeps working in a home that has
 # configured nothing. `--json` / `receipts` / `ready` require python3, which a
 # firstmate home already uses for other tools.
@@ -132,8 +139,8 @@
 #   FM_HOME              operational home whose state/ and data/ are used.
 #
 # PRIVACY: `say` sends your audio and `ask` sends your question to Bedrock.
-# `note`, `announce`, `reply`, `receipts`, `ready`, `status`, `list`, `drain`
-# and `recheck` make no network call at all.
+# `note`, `announce`, `reply`, `receipts`, `ready`, `status`, `list`, `drain`,
+# `test-note` and `recheck` make no network call at all.
 #
 # `note` is also the queueing half of the spoken interface: when the voice agent
 # in bin/fm-voice-relay.py hands real work over to firstmate, it runs this
@@ -237,6 +244,7 @@ aws_call() {
 REQUESTS="$INBOX/.requests"
 ANNOUNCED_DIR="$INBOX/.announced"
 REPLIES="$INBOX/.replies"
+TEST_NOTES="$INBOX/.test-notes"
 
 REPLY_SEQ_LOCK="$INBOX/.replies.lock"
 
@@ -374,6 +382,11 @@ note_is_machine() {  # <path>
   [ -n "$(sed -n '/^--$/q;/^machine=1$/p' "$1")" ]
 }
 
+# Print the token of the test note recorded at <path>, or nothing.
+note_test_token() {  # <path>
+  sed -n '/^--$/q;s/^test=//p' "$1"
+}
+
 # none | owed | answered, derived from a note's reply records: no reply, a
 # latest reply that is a --more-coming stub, or a settled latest reply. The
 # first reply lives at .replies/<id>, later ones at .r2, .r3, ...; a record
@@ -465,12 +478,14 @@ PY
 #
 # Returns 2 without waking when the note is no longer pending: firstmate has
 # already acknowledged it, so a wake would only spend a turn on an empty inbox.
+# Returns 3 without waking for a test note, which asks nothing of firstmate.
 announce_note() {  # <id> <summary>
   local id=$1 summary=$2 lib="$FM_ROOT/bin/fm-wake-lib.sh" status=0
   if note_announced "$id"; then
     return 0
   fi
   [ -f "$INBOX/$id.note" ] || return 2
+  [ -z "$(note_test_token "$INBOX/$id.note")" ] || return 3
   if [ ! -r "$lib" ]; then
     printf 'fm-inbox: note saved but NOT announced (missing %s)\n' "$lib" >&2
     return 1
@@ -496,11 +511,12 @@ announce_note() {  # <id> <summary>
 
 finish_note_result() {  # <outcome> <id> <request-id> <json> <strict-exit> <summary>
   local outcome=$1 id=$2 request_id=$3 json=$4 strict=$5 summary=$6
-  local announced=0 acknowledged=0 path="$INBOX/$id.note" rc=0
+  local announced=0 acknowledged=0 test_note=0 path="$INBOX/$id.note" rc=0
   announce_note "$id" "$summary" || rc=$?
   case "$rc" in
     0) announced=1 ;;
     2) acknowledged=1 ;;
+    3) test_note=1 ;;
   esac
   [ -f "$INBOX/handled/$id.note" ] && path="$INBOX/handled/$id.note"
   if [ "$json" -eq 1 ]; then
@@ -516,9 +532,11 @@ finish_note_result() {  # <outcome> <id> <request-id> <json> <strict-exit> <summ
       printf '  firstmate will pick this up at its next check.\n'
     elif [ "$acknowledged" -eq 1 ]; then
       printf '  firstmate has already acknowledged this note.\n'
+    elif [ "$test_note" -eq 1 ]; then
+      printf '  this is a test note, so firstmate is not told.\n'
     fi
   fi
-  if [ "$announced" -eq 1 ] || [ "$acknowledged" -eq 1 ]; then
+  if [ "$announced" -eq 1 ] || [ "$acknowledged" -eq 1 ] || [ "$test_note" -eq 1 ]; then
     return 0
   fi
   if [ "$strict" -eq 1 ]; then
@@ -652,6 +670,9 @@ cmd_note() {
   if [ "$machine" -eq 1 ]; then
     extra="machine=1"
   fi
+  if valid_request_id "$body" && [ -f "$TEST_NOTES/$body" ]; then
+    extra="machine=1"$'\n'"test=$body"
+  fi
   queue_note text "$body" "$extra" "$request_id" "$json" "$about" "$thread" "$origin"
 }
 
@@ -689,6 +710,7 @@ cmd_announce() {
       ;;
   esac
   announce_note "$id" "$summary" || rc=$?
+  [ "$rc" -ne 3 ] || die "note $id is a test note, so it wakes nobody"
   if [ "$rc" -eq 0 ]; then
     if [ "$json" -eq 1 ]; then
       emit_note_json created "$id" "" 1 1 "$path"
@@ -1439,6 +1461,32 @@ cmd_drain() {
   printf '\nAck with: fm-inbox.sh drain --ack <id>...\n'
 }
 
+# ---------------------------------------------------------------- test-note
+
+cmd_test_note() {
+  local action=${1:-} token=${2:-} f arrived=3
+  local usage="usage: fm-inbox.sh test-note expect|clear <token>"
+  [ "$#" -eq 2 ] || die "$usage"
+  valid_request_id "$token" || die "$usage"
+  case "$action" in
+    expect)
+      mkdir -p "$TEST_NOTES"
+      : >"$TEST_NOTES/$token"
+      ;;
+    clear)
+      rm -f -- "$TEST_NOTES/$token"
+      for f in "$INBOX"/*.note; do
+        [ -f "$f" ] || continue
+        [ "$(note_test_token "$f")" = "$token" ] || continue
+        cmd_drain --ack "$(basename "$f" .note)"
+        arrived=0
+      done
+      return "$arrived"
+      ;;
+    *) die "$usage" ;;
+  esac
+}
+
 # ---------------------------------------------------------------- recheck
 
 # Raise the check-lane wakes for captain notes that still owe an answer: a
@@ -1543,6 +1591,7 @@ case "${1:-}" in
   ask)      shift; cmd_ask "$@" ;;
   list)     shift; cmd_list ;;
   drain)    shift; cmd_drain "$@" ;;
+  test-note) shift; cmd_test_note "$@" ;;
   ''|-h|--help|help)
     # The whole header block, found rather than counted: everything after the
     # shebang up to the first line that is not a comment. A fixed line range

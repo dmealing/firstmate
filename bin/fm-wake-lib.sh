@@ -2556,7 +2556,7 @@ fm_autoarm_session_matches() {  # <state-dir> <identity> [recorded-session-id]
 # FM_AUTOARM_MY_GEN set on success, 2 when a competing claimant won the race
 # (the ledger holds a claim open to this session), and 1 when the micro-mutex
 # is contended, the mandatory identity cannot be computed, or the write failed.
-fm_autoarm_claim_next() {  # <state-dir> [grace] [claude-session]
+fm_autoarm_claim_next() {  # <state-dir> [grace] [claude-session] [trusted-session-id]
   local state=$1 grace=${2:-${FM_GUARD_GRACE:-300}} claude_session=${3:-} lock epoch pid gen identity session_id lock_pid lock_identity tmp interrupted_identity interrupted_session
   lock="$state/.claude-autoarm.lock"
   epoch="$state/.claude-autoarm-epoch"
@@ -2571,7 +2571,11 @@ fm_autoarm_claim_next() {  # <state-dir> [grace] [claude-session]
   identity=$(fm_pid_identity "$pid" 2>/dev/null) || return 1
   [ -n "$identity" ] || return 1
   _fm_wake_require_session_lock
-  session_id=$(fm_session_lock_trusted_session_id 2>/dev/null || true)
+  if [ "$#" -ge 4 ]; then
+    session_id=$4
+  else
+    session_id=$(fm_session_lock_trusted_session_id 2>/dev/null || true)
+  fi
   case "$session_id" in
     *[![:alnum:]_.-]*) session_id= ;;
   esac

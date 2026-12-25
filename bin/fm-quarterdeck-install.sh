@@ -18,7 +18,14 @@
 # Anything that cannot be read refuses. An install then backs up the database and
 # the installed package under data/quarterdeck-installs/, rehearses the import of
 # every fleet home on a copy of the database, checks both rules again, installs,
-# restarts the service, and checks the page.
+# upgrades the live database with the new package's `work-axi upgrade`, restarts
+# the service, and checks the page. A package without that command upgrades the
+# database itself when the service restarts.
+#
+# Last, it posts one test note through the page and fails unless the note reaches
+# the main home, the first fleet home the build lists, and no other. Every fleet
+# home and the calling home expect that note first (`fm-inbox.sh test-note`), so
+# it wakes nobody wherever it lands, and it is cleared afterwards.
 #
 # --check      Print the verdict and stop. It builds in the temporary directory
 #              and changes nothing else.
@@ -107,11 +114,48 @@ fi
 
 WORK=$(mktemp -d "${TMPDIR:-/tmp}/fm-quarterdeck-install.XXXXXX") \
   || refuse "A temporary directory is needed to build in."
-trap 'rm -rf -- "${WORK:?}"' EXIT
+TEST_NOTE='' ARRIVED=''
+NOTE_HOMES=() NOTE_STATES=()
+# shellcheck disable=SC2329  # Invoked by the trap.
+cleanup() {
+  collect_test_note
+  rm -rf -- "${WORK:?}"
+}
+trap cleanup EXIT
 SRC="$WORK/src"
 LOG="$WORK/log"
 
 show_log() { tail -n 20 "$LOG" >&2; }
+
+# The main home's note command, the one the page runs, on another home's inbox.
+note_command() {  # <home> <state> <args...>
+  local home=$1 state=$2
+  shift 2
+  (fm_quarterdeck_without_home env FM_HOME="$home" FM_STATE_OVERRIDE="$state" "$MAIN/bin/fm-inbox.sh" "$@")
+}
+
+expect_test_note() {  # <home> <state>
+  local known
+  [ -d "$2" ] || return 1
+  for known in ${NOTE_STATES[@]+"${NOTE_STATES[@]}"}; do
+    [ ! "$known" -ef "$2" ] || return 0
+  done
+  note_command "$1" "$2" test-note expect "$TEST_NOTE" >"$LOG" 2>&1 || return 1
+  NOTE_HOMES+=("$1")
+  NOTE_STATES+=("$2")
+}
+
+# Clear the test note everywhere and set ARRIVED to the homes it had reached.
+collect_test_note() {
+  local i
+  ARRIVED=''
+  for ((i = 0; i < ${#NOTE_HOMES[@]}; i++)); do
+    if note_command "${NOTE_HOMES[i]}" "${NOTE_STATES[i]}" test-note clear "$TEST_NOTE" >/dev/null 2>"$LOG"; then
+      ARRIVED="${ARRIVED:+$ARRIVED, }${NOTE_HOMES[i]}"
+    fi
+  done
+  NOTE_HOMES=() NOTE_STATES=()
+}
 
 gh repo clone "$REPO" "$SRC" -- -q >"$LOG" 2>&1 \
   || { show_log; refuse "The Quarterdeck repository must be readable with gh."; }
@@ -217,6 +261,14 @@ if [ "$CHECK" = 1 ]; then
 fi
 
 [ -n "$HOMES" ] || refuse "List the fleet homes in Quarterdeck's config.json so the install can be rehearsed."
+IFS=$'\t' read -r _ MAIN <<<"$HOMES"
+
+# An older package exits 2 for a command it does not have.
+UPGRADES=1
+WORK_DB_PATH="$WORK/none.sqlite" node "$SRC/dist/src/work-cli.js" upgrade --help </dev/null >"$LOG" 2>&1 || case "$?" in
+  2) UPGRADES=0 ;;
+  *) show_log; refuse "Commit $COMMIT must be able to say whether it has an upgrade command." ;;
+esac
 TARBALL=$(cd "$SRC" && npm pack --silent 2>"$LOG" | tail -1) && [ -f "$SRC/$TARBALL" ] \
   || { show_log; refuse "Commit $COMMIT must pack before it can be installed."; }
 
@@ -243,6 +295,14 @@ done <<<"$HOMES"
   || failed "The rehearsal did not reach database version $NEW, so nothing was installed."
 printf 'rehearsed: every fleet home on a copy of the database\n'
 
+TEST_NOTE="quarterdeck-install-test-$(date +%s)-${WORK##*.}"
+expect_test_note "$MAIN" "$MAIN/state" \
+  || { show_log; failed "The main home $MAIN cannot expect a test note, so nothing was installed; update that home first."; }
+while IFS=$'\t' read -r _ path; do
+  expect_test_note "$path" "$path/state" || true
+done <<<"$HOMES"
+expect_test_note "$FM_HOME" "$STATE" || true
+
 # Building and rehearsing take minutes, and a question can open meanwhile.
 judge || exit 1
 
@@ -250,6 +310,11 @@ npm install -g "$SRC/$TARBALL" >"$LOG" 2>&1 \
   || { show_log; failed "npm could not install the package; the previous one is in $BACKUP/package."; }
 printf '%s\n' "$COMMIT" > "$RECORD" \
   || failed "The package was installed but its commit could not be recorded in $RECORD."
+if [ "$UPGRADES" = 1 ]; then
+  { WORK_DB_PATH="$DB" node "$PACKAGE/dist/src/work-cli.js" upgrade </dev/null >"$LOG" 2>&1 \
+    && [ "$(db_version "$DB")" = "$NEW" ]; } \
+    || { show_log; failed "Commit $COMMIT was installed but the work database was not upgraded to version $NEW, so $UNIT was not restarted; the backup is $BACKUP."; }
+fi
 systemctl --user restart "$UNIT" >"$LOG" 2>&1 \
   || { show_log; failed "Commit $COMMIT was installed but $UNIT did not restart; the backup is $BACKUP."; }
 node "$PACKAGE/dist/src/work-cli.js" setup >"$LOG" 2>&1 \
@@ -261,4 +326,14 @@ for page in / /api/plan /api/prs /api/fleet /api/items; do
   curl -sf -o /dev/null --max-time 30 --retry 10 --retry-delay 2 --retry-all-errors "http://127.0.0.1:$PORT$page" \
     || failed "Commit $COMMIT was installed but $page does not answer; the backup is $BACKUP."
 done
+
+# Where the note arrived decides, not what the page answered.
+curl -sf -o /dev/null --max-time 30 -H 'Content-Type: application/json' \
+  --data "{\"text\":\"$TEST_NOTE\"}" "http://127.0.0.1:$PORT/api/inbox" || true
+collect_test_note
+[ -n "$ARRIVED" ] \
+  || failed "Commit $COMMIT was installed but a test note from the page did not reach the main home $MAIN or any other fleet home; the backup is $BACKUP."
+[ "$ARRIVED" = "$MAIN" ] \
+  || failed "Commit $COMMIT was installed but a test note from the page reached $ARRIVED instead of only the main home $MAIN; the backup is $BACKUP."
+printf 'notes: a test note from the page reached the main home\n'
 printf 'installed: %s\n' "$COMMIT"

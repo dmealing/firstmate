@@ -127,7 +127,7 @@ SH
       cat > "$dir/bin/fm-watch-arm.sh" <<'SH'
 #!/usr/bin/env bash
 printf '%s\n' "$$" >> "$FM_HOME/state/arm-ran"
-sleep 1.5
+sleep 1
 printf 'watcher: FAILED - cycle ended without an actionable reason\n'
 exit 1
 SH
@@ -298,7 +298,7 @@ run_agy_stop() {
     printf "%s\n" "$$" > "$FM_HOME/state/.lock"
     "$FM_HOME/bin/fm-turnend-guard-agy.sh"
   '
-  printf '%s' "$payload" | run_under_agy FM_HOME="$dir" FM_AGY_PARK_POLL=1 2>/dev/null
+  printf '%s' "$payload" | run_under_agy FM_HOME="$dir" FM_AGY_PARK_POLL="${FM_AGY_PARK_POLL:-1}" 2>/dev/null
 }
 
 test_turnend_guard_agy_actionable_wake_followup() {
@@ -364,7 +364,15 @@ test_turnend_guard_agy_park_timeout_rearms() {
   dir=$(make_primary_dir "$TMP_ROOT/stop-timeout-total")
   : > "$dir/state/task1.meta"
   write_arm_fixture "$dir" slow-failed
-  out=$(FM_AGY_PARK_TIMEOUT=2 run_agy_stop "$dir" "$payload")
+  # Use one 3s poll equal to the 3s park budget while slow-failed exits after
+  # 1s, so Poll 1 overhead cannot push Poll 2 past slow-failed's exit before
+  # the budget is spent, and the child still exits before the inner kill path.
+  out=$(FM_AGY_PARK_POLL=3 FM_AGY_PARK_TIMEOUT=3 run_agy_stop "$dir" "$payload")
+  case "$out" in
+    *"[supervision-park]"*)
+      fail "slow-failed must exit before the inner timeout kill so the outer total-park budget is tested"
+      ;;
+  esac
   [ "$(wc -l < "$dir/state/arm-ran")" -eq 1 ] \
     || fail "FM_AGY_PARK_TIMEOUT must bound the total park, not grant each arm attempt a fresh budget"
   pass "fm-turnend-guard-agy: park timeout stops the arm and returns continue with [supervision-park]"
@@ -507,6 +515,12 @@ SH
   chmod +x "$dir/fake-agentapi"
 }
 
+# Shared wake-message pattern for both ASYNC_CHILD_CMD's bounded wait and
+# assert_two_async_wakes: each wake spans multiple lines, so counting lines
+# with wc -l ends after the first wake and races rewaker 2's pidfile release.
+ASYNC_WAKE_PATTERN='agentapi send-message .*c-async firstmate watcher wake'
+export ASYNC_WAKE_PATTERN
+
 # The primary session: register on the first turn end, end the second at once,
 # then run the handling turn's Stop hook while the first wake is still sending
 # and release a second watcher close.
@@ -525,7 +539,13 @@ ASYNC_CHILD_CMD='
   : > "$FM_HOME/state/send-ack"
   : > "$FM_HOME/state/release-arm"
   i=0
-  while [ "$(wc -l < "$FM_HOME/state/sent" 2>/dev/null || echo 0)" -lt 2 ] && [ "$i" -lt 100 ]; do sleep 0.2; i=$((i + 1)); done
+  while [ "$i" -lt 100 ]; do
+    wakes=$(grep -c -- "${ASYNC_WAKE_PATTERN:?}" "$FM_HOME/state/sent" 2>/dev/null || true)
+    case "$wakes" in ""|*[!0-9]*) wakes=0 ;; esac
+    [ "$wakes" -lt 2 ] || break
+    sleep 0.2
+    i=$((i + 1))
+  done
   i=0
   while [ -e "$FM_HOME/state/.agy-rewake.pid" ] && [ "$i" -lt 50 ]; do sleep 0.2; i=$((i + 1)); done
 '
@@ -545,7 +565,7 @@ assert_two_async_wakes() {  # <dir> <label>
   assert_equals "{}" "$out2" "$label: a registered conversation must end the turn at once"
   assert_equals "{}" "$out3" "$label: the handling turn must end at once while the wake is delivered"
   sent=$(cat "$dir/state/sent" 2>/dev/null || true)
-  assert_equals "2" "$(printf '%s\n' "$sent" | grep -c 'agentapi send-message .*c-async firstmate watcher wake')" \
+  assert_equals "2" "$(printf '%s\n' "$sent" | grep -c -- "$ASYNC_WAKE_PATTERN" || true)" \
     "$label: the handling turn's Stop must start a second cycle that delivers a second wake"
   assert_contains "$sent" "signal: state/task1.status" "$label: the delivered wake must carry the watcher reason"
   [ ! -e "$dir/state/.agy-rewake.pid" ] || fail "$label: the rewaker must exit after its delivered wake"
@@ -639,8 +659,11 @@ SH
       ANTIGRAVITY_AGENTAPI_EXE="$FM_HOME/fake-agentapi" "$FM_HOME/bin/fm-agy-rewake.sh" register > /dev/null
     printf "%s" "$payload" | "$FM_HOME/bin/fm-turnend-guard-agy.sh" > "$FM_HOME/state/out1"
     : > "$FM_HOME/state/release-arm"
+    # record_delivery_failure writes .agy-rewake-delivery-failed before removing
+    # .agy-rewake-channel/.agy-rewake-asked, while .agy-rewake.pid was already
+    # released before the final send attempt; wait for both notice and cleanup.
     i=0
-    while [ ! -e "$FM_HOME/state/.agy-rewake-delivery-failed" ] && [ "$i" -lt 100 ]; do sleep 0.2; i=$((i + 1)); done
+    while { [ ! -e "$FM_HOME/state/.agy-rewake-delivery-failed" ] || [ -e "$FM_HOME/state/.agy-rewake-channel" ] || [ -e "$FM_HOME/state/.agy-rewake-asked" ]; } && [ "$i" -lt 100 ]; do sleep 0.2; i=$((i + 1)); done
     i=0
     while [ -e "$FM_HOME/state/.agy-rewake.pid" ] && [ "$i" -lt 50 ]; do sleep 0.2; i=$((i + 1)); done
     [ ! -e "$FM_HOME/state/.agy-rewake-channel" ] || exit 21

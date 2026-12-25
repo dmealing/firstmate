@@ -367,6 +367,103 @@ SH
   pass "a waiting needs-answer conversion is left to the listener"
 }
 
+# A home whose notice <id> the captain marked needs-answer, with an engine that
+# prints <engine-text>.
+marked_notice_home() {  # <name> <id> <engine-text>
+  local home
+  home=$(page_home "$1")
+  printf 'Pick one.\n' | quarterdeck "$home" fyi --author dispatcher "$2" "Pick one" || return 1
+  printf '%s\n' "$3" > "$home/engine-text"
+  cat > "$home/fakebin/claude" <<SH
+#!/usr/bin/env bash
+echo call >> "$home/engine-calls"
+jq -Rcn '{type:"result",is_error:false,num_turns:1,total_cost_usd:0,result:input}' "$home/engine-text"
+SH
+  chmod +x "$home/fakebin/claude"
+  page_cli "$home" answer "fm-news:testhome:$2" "This needs my answer" --action needs-answer || return 1
+  arm_listener "$home" >/dev/null || return 1
+  printf '%s\n' "$home"
+}
+
+listen_again() {  # <home>
+  rm -f -- "$1/once.done"
+  FM_SUPERVISION_ENGINE_CLAUDE_BIN="$1/fakebin/claude" run_listener_once "$1" quarterdeck-testhome >/dev/null 2>&1
+}
+
+live_instructions() { cat "$1"/state/dispatch/live.inbox/*.msg 2>/dev/null; }
+
+ASKING_DECISION='DECISION {"verdict":"captain","summary":"pick","captain":"Pick one.","kind":"question","asks":{"question":"Which?","options":[{"choice":"A","consequence":"ships A"},{"choice":"B","consequence":"ships B"}],"recommend":"A","task":""},"started":[],"follow_ups":[]}'
+
+test_a_handed_over_notice_closes_only_once_its_question_is_on_the_page() {
+  local home key=fm-news:testhome:handed question=ask-needs-answer-handed item
+  export FAKE_QUARTERDECK_CAPS="wait response result-text resolve-reason"
+  home=$(marked_notice_home needs-answer-handed handed 'I could not decide.') || fail "could not set up the marked notice"
+  listen_again "$home"
+  assert_equals 2 "$(grep -c . "$home/engine-calls")" "the decision was not given its two tries"
+  assert_contains "$(live_instructions "$home")" "hold it as captain question $question" "the hand-over does not name the question"
+  assert_equals 1 "$(find "$home/state/dispatch/live.inbox" -maxdepth 1 -name '*.msg' | grep -c .)" "the hand-over was told twice"
+  item=$(page_item "$home" "$key")
+  assert_equals "answered|" "$(jq -r '[.status, .closeReason // ""] | join("|")' <<<"$item")" "the notice closed before its question was asked"
+
+  # Never asked: the notice stays open and the live firstmate is reminded.
+  FM_QUARTERDECK_RETRY_SECONDS=0 listen_again "$home"
+  assert_contains "$(live_instructions "$home")" "nobody has asked its question yet" "an unasked question was not brought up again"
+  assert_equals answered "$(jq -r .status <<<"$(page_item "$home" "$key")")" "an unasked notice closed on a later pass"
+
+  captain "$home" hold "$question" --title "Pick one" --reason "Which?" --needs decision \
+    --option "A => ships A" --option "B => ships B" --recommend A >/dev/null || fail "the live firstmate could not ask"
+  listen_again "$home"
+  item=$(page_item "$home" "$key")
+  assert_equals "closed|converted to a held question" "$(jq -r '[.status, .closeReason // ""] | join("|")' <<<"$item")" \
+    "the notice did not close once its question was on the page: $item"
+  assert_equals 1 "$(open_items "$home")" "the question is not the one open card"
+  assert_equals 2 "$(grep -c . "$home/engine-calls")" "the decision ran again"
+  unset FAKE_QUARTERDECK_CAPS
+  pass "a notice handed to the live firstmate closes only once its question is on the page"
+}
+
+test_a_notice_whose_question_could_not_be_asked_stays_open() {
+  local home key
+  export FAKE_QUARTERDECK_CAPS="wait response result-text resolve-reason"
+
+  # The backlog refuses the question.
+  key=fm-news:testhome:unheld
+  home=$(marked_notice_home needs-answer-unheld unheld "$ASKING_DECISION") || fail "could not set up the marked notice"
+  mv "$home/data/backlog.md" "$home/data/backlog.kept"
+  mkdir "$home/data/backlog.md"
+  listen_again "$home"
+  assert_equals answered "$(jq -r .status <<<"$(page_item "$home" "$key")")" "the notice closed though its question was not held"
+  assert_contains "$(live_instructions "$home")" "Notice $key needs an answer and is still open: its question could not be held" \
+    "the live firstmate was not told the question was not held"
+  rmdir "$home/data/backlog.md"
+  mv "$home/data/backlog.kept" "$home/data/backlog.md"
+  FM_QUARTERDECK_RETRY_SECONDS=0 listen_again "$home"
+  assert_equals closed "$(jq -r .status <<<"$(page_item "$home" "$key")")" "the notice did not close once its question was held"
+  assert_equals 1 "$(open_items "$home")" "the retried question is not on the page"
+
+  # The question is held, but the page refuses its card.
+  key=fm-news:testhome:unshown
+  home=$(marked_notice_home needs-answer-unshown unshown "$ASKING_DECISION") || fail "could not set up the marked notice"
+  mv "$home/fakebin/firstmate-quarterdeck" "$home/fakebin/page-real"
+  cat > "$home/fakebin/firstmate-quarterdeck" <<SH
+#!/usr/bin/env bash
+[ "\$1" != add ] || exit 1
+exec "$home/fakebin/page-real" "\$@"
+SH
+  chmod +x "$home/fakebin/firstmate-quarterdeck"
+  listen_again "$home"
+  captain "$home" open ask-needs-answer-unshown || fail "the question is not held"
+  assert_equals answered "$(jq -r .status <<<"$(page_item "$home" "$key")")" "the notice closed though its question is not on the page"
+  assert_contains "$(live_instructions "$home")" "the page did not take it" "the live firstmate was not told the page refused the question"
+  mv "$home/fakebin/page-real" "$home/fakebin/firstmate-quarterdeck"
+  FM_QUARTERDECK_RETRY_SECONDS=0 listen_again "$home"
+  assert_equals closed "$(jq -r .status <<<"$(page_item "$home" "$key")")" "the notice did not close once its question was shown"
+  assert_equals 1 "$(open_items "$home")" "the held question is not on the page"
+  assert_equals 1 "$(grep -c . "$home/engine-calls")" "the decision ran again"
+  unset FAKE_QUARTERDECK_CAPS
+  pass "a notice whose question could not be asked stays open and the live firstmate is told"
+}
+
 test_what_the_captain_does_on_a_notice_reaches_firstmate
 test_a_notice_reply_is_kept_until_it_is_handed_over
 test_answers_to_a_closed_home_are_applied_without_its_session
@@ -378,4 +475,6 @@ test_a_declared_question_answered_on_the_page_reaches_the_session
 test_a_relayed_secondmate_question_stays_one_item
 test_needs_answer_button_converts_notice_once
 test_needs_answer_conversion_is_not_run_by_the_dispatcher
+test_a_handed_over_notice_closes_only_once_its_question_is_on_the_page
+test_a_notice_whose_question_could_not_be_asked_stays_open
 require_no_writes_outside_quarterdeck_home
