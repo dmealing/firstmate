@@ -418,6 +418,29 @@ test_a_long_answer_is_recorded_whole_or_refused() {
   pass "a long answer is recorded whole, and one over the limit is refused and reported as failed"
 }
 
+test_over_limit_refusal_alone_wakes_open_home() {
+  local home over key
+  home=$(page_home over-limit-wake)
+  captain "$home" hold over-only --title "over-only" --reason "Settle over-only." --repo sample --needs action >/dev/null || fail "hold failed"
+  over=$(jq -rn '("\u00e9" * 4094) + "end.x"')
+  [ "$(printf '%s' "$over" | wc -c | tr -d ' ')" = 8193 ] || fail "the test answer is not 8193 bytes"
+  key="fm:testhome:over-only:1:$STAMP"
+  page_cli "$home" answer "$key" "$over"
+  arm_listener "$home"
+  rm -f "$home/state/.wake-queue"
+  FAKE_QUARTERDECK_CAPS='response result-text result-status' run_listener_once "$home" quarterdeck-testhome >/dev/null
+  assert_contains "$(tasks_in "$home" show over-only --full)" "hold_kind: captain" \
+    "an over-limit answer closed the captain hold"
+  assert_equals "not applied: the answer exceeds 8192 bytes; it stays held" \
+    "$(jq -r '.result' <<<"$(page_item "$home" "$key")")" \
+    "the over-limit refusal did not reach the card"
+  assert_equals failed "$(jq -r '.resultStatus' <<<"$(page_item "$home" "$key")")" \
+    "the over-limit refusal was not reported as failed"
+  assert_equals 1 "$(grep -Fc 'check: procevent quarterdeck quarterdeck-testhome' "$home/state/.wake-queue" || true)" \
+    "an over-limit refusal alone did not wake the open home: $(cat "$home/state/.wake-queue" 2>/dev/null)"
+  pass "an over-limit refusal alone stays held, reports failed, and wakes the open home"
+}
+
 test_answer_settles_and_new_question_guard() {
   local home decision out item
   home=$(page_home settle)
@@ -758,6 +781,7 @@ test_large_backlog_still_publishes
 test_sparse_call_says_no_more_context
 test_action_kind_and_capabilities
 test_a_long_answer_is_recorded_whole_or_refused
+test_over_limit_refusal_alone_wakes_open_home
 test_answer_settles_and_new_question_guard
 test_shape_is_kept_on_repeat_and_dropped_on_new_lifecycle
 test_sync_resolves_closed_calls_and_snoozes_dated_ones
