@@ -668,7 +668,7 @@ fi
 # to exit (header, --take-over). Returns 3 after printing the reason that cycle
 # delivered before the stop landed, 0 once it stopped without delivering, and
 # 1 when it was not stopped (its handover state was unreadable, or it outlived
-# the stop), which leaves it to the plain attach below.
+# the stall bound), which leaves it to the plain attach below.
 take_over_cycle() {  # <watcher-pid> <identity>
   local pid=$1 i owner_signal deadline
   cycle_begin "$pid" attached "$2"
