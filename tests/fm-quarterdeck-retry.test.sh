@@ -198,7 +198,7 @@ test_a_failed_later_never_outlives_a_new_date() {
     home=$(page_home "later-overtaken-$next")
     cat > "$home/fakebin/date" <<SH
 #!/usr/bin/env bash
-[ "\$*" != "-u +%Y-%m-%d" ] || { echo $today; exit 0; }
+[ "\$*" != "+%Y-%m-%d" ] || { echo $today; exit 0; }
 exec "$real_date" "\$@"
 SH
     chmod +x "$home/fakebin/date"

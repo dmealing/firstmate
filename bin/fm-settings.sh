@@ -43,7 +43,11 @@
 # primary's copy overwrites it. Per-project delivery mode and merge posture live
 # in the data/projects.md registry; set rewrites only that project's bracket
 # tokens and refuses any result bin/fm-project-mode.sh would refuse or resolve
-# differently. The per-home explicit queue order lives in data/queue-order
+# differently. On an estate switched on in Quarterdeck (`listsSource` in
+# $QUARTERDECK_HOME/config.json), set updates the Plan through
+# `work-axi project set <project> --home <estate> --delivery "<tokens>"`
+# instead of editing data/projects.md, and refuses on an unreadable config or a
+# work-axi error without touching the file. The per-home explicit queue order lives in data/queue-order
 # ("store": "data"); get reads only active queued and held ids, validate and
 # set refuse unknown, closed, unheld in-flight, duplicate, or unsafe task ids
 # and write atomically under the shared queue-order lock.
@@ -55,6 +59,8 @@ SELF="${BASH_SOURCE[0]}"
 
 # shellcheck source=bin/fm-queue-order-lib.sh
 . "$SCRIPT_DIR/fm-queue-order-lib.sh"
+# shellcheck source=bin/fm-plan-parent-lib.sh
+. "$SCRIPT_DIR/fm-plan-parent-lib.sh"
 
 TOON=0
 emit_raw() {  # <json>: print as JSON or TOON
@@ -564,16 +570,18 @@ check_pair() {
 }
 
 # --- registry rewriting ---------------------------------------------------
-# registry_rewrite <project> <field: mode|yolo> <value>: print data/projects.md
-# with only that project's bracket tokens changed; exit 1 if the project is absent.
+# registry_rewrite <project> <field: mode|yolo> <value> [tokens-only: 0|1]:
+# print data/projects.md with only that project's bracket tokens changed (or,
+# with tokens-only=1, print just the resulting bracket words); exit 1 if the
+# project is absent.
 registry_rewrite() {
-  awk -v n="$1" -v field="$2" -v val="$3" '
+  awk -v n="$1" -v field="$2" -v val="$3" -v tokens_only="${4:-0}" '
     BEGIN { found = 0 }
     {
       prefix = "- " n; plen = length(prefix)
-      if (found || substr($0, 1, plen) != prefix) { print; next }
+      if (found || substr($0, 1, plen) != prefix) { if (!tokens_only) print; next }
       after = substr($0, plen + 1)
-      if (after != "" && substr(after, 1, 2) != " [" && substr(after, 1, 3) != " - ") { print; next }
+      if (after != "" && substr(after, 1, 2) != " [" && substr(after, 1, 3) != " - ") { if (!tokens_only) print; next }
       found = 1; tokens = ""; rest = after
       if (substr(after, 1, 2) == " [") {
         c = index(after, "]")
@@ -592,6 +600,7 @@ registry_rewrite() {
       }
       if (field == "mode" && !have_mode) out = val (out == "" ? "" : " " out)
       if (field == "yolo" && val == "on") out = out (out == "" ? "" : " ") "+yolo"
+      if (tokens_only) { print out; exit 0 }
       print prefix (out == "" ? "" : " [" out "]") rest
     }
     END { exit found ? 0 : 1 }' "$REGISTRY"
@@ -864,6 +873,7 @@ write_atomic() {  # <path> <content>: replace by rename, keeping an existing fil
 
 cmd_set() {
   local e reason captain store type path file old_json bak='' changed applies content
+  local proj lists_rc delivery plan_out plan_msg
   resolve_entry
   e=$ENTRY
   run_check "$e"
@@ -924,14 +934,34 @@ cmd_set() {
       + (if $ch | not then {note: "already set; no change"} else {} end)')"
   }
   if [ "$changed" = false ]; then result false "$([ "$OPT_DRY" -eq 1 ] && echo true || echo false)"; exit 0; fi
+  lists_rc=1
+  if [ "$store" = registry ]; then
+    lists_rc=0
+    fm_plan_lists_estate "$FM_HOME" "$DATA" >/dev/null 2>&1 || lists_rc=$?
+    if [ "$lists_rc" -eq 2 ]; then
+      err 1 "$FM_PLAN_LISTS_ERROR; nothing changed"
+    fi
+  fi
   if [ "$OPT_DRY" -eq 1 ]; then result true true; exit 0; fi
 
   if [ "$store" = registry ]; then
-    content=$(registry_rewrite "$(jq -r .param <<<"$e")" "${NAME##*.}" "$VALUE" && printf x) \
-      || err 1 "refused: project '$(jq -r .param <<<"$e")' is not registered"
-    content=${content%x}
-    bak=$(backup "$path" "$file") || err 1 "could not back up $file; nothing changed"
-    write_atomic "$path" "$content" || err 1 "could not write $file; nothing changed"
+    proj=$(jq -r .param <<<"$e")
+    if [ "$lists_rc" -eq 0 ]; then
+      delivery=$(registry_rewrite "$proj" "${NAME##*.}" "$VALUE" 1) \
+        || err 1 "refused: project '$proj' is not registered"
+      command -v work-axi >/dev/null 2>&1 \
+        || err 1 "work-axi not found; cannot update project '$proj' in the Plan for $FM_PLAN_LISTS_ESTATE"
+      if ! plan_out=$(work-axi project set "$proj" --home "$FM_PLAN_LISTS_ESTATE" --delivery "$delivery" 2>&1); then
+        plan_msg=$(printf '%s\n' "$plan_out" | sed -n '/[^[:space:]]/{p;q;}' | cut -c1-300)
+        err 1 "work-axi refused to update project '$proj' for $FM_PLAN_LISTS_ESTATE${plan_msg:+: $plan_msg}"
+      fi
+    else
+      content=$(registry_rewrite "$proj" "${NAME##*.}" "$VALUE" && printf x) \
+        || err 1 "refused: project '$proj' is not registered"
+      content=${content%x}
+      bak=$(backup "$path" "$file") || err 1 "could not back up $file; nothing changed"
+      write_atomic "$path" "$content" || err 1 "could not write $file; nothing changed"
+    fi
   else
     if [ -e "$path" ]; then
       bak=$(backup "$path" "$file") || err 1 "could not back up $file; nothing changed"

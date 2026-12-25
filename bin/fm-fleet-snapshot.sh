@@ -186,11 +186,10 @@ case "$SNAPSHOT_EPOCH" in ''|*[!0-9]*) SNAPSHOT_EPOCH=$(date +%s) ;; esac
 # The observation date gates captain-hold deferral: a `hold-until` date still in
 # the future keeps a captain hold out of captain_actionable until it is due
 # (tasks-axi's own contract: the hold is inactive on and after that date).
-SNAPSHOT_TODAY=${SNAPSHOT_NOW%%T*}
-case "$SNAPSHOT_TODAY" in
-  [0-9][0-9][0-9][0-9]-[0-9][0-9]-[0-9][0-9]) : ;;
-  *) SNAPSHOT_TODAY=$(date -u +%Y-%m-%d) ;;
-esac
+# It is the machine's local day at the observed instant; timestamps stay UTC.
+SNAPSHOT_TODAY=$(date -d "@$SNAPSHOT_EPOCH" +%Y-%m-%d 2>/dev/null \
+  || date -r "$SNAPSHOT_EPOCH" +%Y-%m-%d 2>/dev/null \
+  || date +%Y-%m-%d)
 
 # Cross-home bounds are explicit so one broken or unexpectedly large home cannot
 # hang or explode the parent snapshot.

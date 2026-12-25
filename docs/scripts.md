@@ -175,8 +175,8 @@ The shared no-mistakes gate lifecycle boundary is summarized in [architecture.md
 | `fm-lock-lib.sh`         | Shared "is this git lock provably abandoned?" proof used by teardown and fleet-sync   |
 | `fm-config-inherit-lib.sh` | Shared primary-to-secondmate inherited local-material propagation and config-reread delivery |
 | `fm-tasks-axi.sh`        | Run `tasks-axi` against this home's backlog from any working directory               |
-| `fm-plan-parent-lib.sh`  | Give a new backlog item its parent epic in the Quarterdeck Plan through `work-axi` |
-| `fm-plan-refresh.sh`     | Copy this home's records into the Quarterdeck Plan in the background, right after a change |
+| `fm-plan-parent-lib.sh`  | Give a new backlog item its parent epic in the Quarterdeck Plan through `work-axi`, and report whether an estate's project list is owned by the Plan |
+| `fm-plan-refresh.sh`     | Copy this home's records into the Quarterdeck Plan in the background, right after a change, then log each differing project, estate, or approval item by name |
 | `fm-plan-start-lib.sh`   | Ask the Plan whether a queued task may start before it is spawned, and record every refusal and skipped check |
 | `fm-plan-checks-lib.sh`  | List a task's Plan checks in its launch brief, and pass the worker's answers to the Plan when the task finishes |
 | `fm-tasks-axi-lib.sh`    | Shared backlog-backend selector, `tasks-axi` compatibility probe, and ready/held queue ordering |

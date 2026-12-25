@@ -42,13 +42,18 @@
 #            such record. An answer or snooze that could not be applied is
 #            reported again after FM_QUARTERDECK_RETRY_SECONDS (default 1800;
 #            legacy FM_ATTENTION_RETRY_SECONDS also accepted), or at once when
-#            the captain changes it. Each printed item carries its key, task,
+#            the captain changes it. A Later the page reports as not yet
+#            acknowledged is always reported, also when it repeats the date
+#            already held. Each printed item carries its key, task,
 #            occurrence, trigger (answer, snooze, or reopen), close mode,
-#            answer text, structured answer action, and snooze date, so the
-#            capture is self-contained. A notice carries its notice id, title,
-#            and body instead of a task and occurrence, so the intakes below
-#            skip it.
-# answers    Keyed answers for bin/fm-captain-hold.sh's one intake: a plain
+#            answer text, structured answer action, and snooze date, and
+#            whether it is a `comment`: on a to-do (action) card, text with no
+#            action and no pick that is neither one of the card's options nor
+#            the Done button's own text. So the capture is self-contained. A
+#            notice carries its notice id, title, and body instead of a task and
+#            occurrence, so the intakes below skip it.
+# answers    Keyed answers for bin/fm-captain-hold.sh's one intake, never a
+#            comment: a plain
 #            answer (an option, typed text, or Done) with the recorded close
 #            mode; the Backlog, Do it now, and Next answers as a release whose
 #            text says how to queue it. Drop is left to autohandle, which must
@@ -105,6 +110,10 @@
 #            call stays held, the result line says so, and it is not retried
 #            until the captain answers again. A snooze
 #            moves only the hold date, through `fm-captain-hold.sh defer`. A
+#            comment is recorded through `fm-captain-hold.sh comment`: the task
+#            stays held with its date, and the capture wakes the owner to reply.
+#            A page that took the comment as the card's answer cannot put that
+#            card back, so the call gets a new card and the old one is closed. A
 #            `reopen` trigger (captain overruled a supervisor close) restores
 #            the captain call on that task through `fm-captain-hold.sh reopen`
 #            with the captain's words recorded as his, acknowledges the reopen,
@@ -122,8 +131,8 @@
 #            one result line onto the item through `fm-quarterdeck.sh result`:
 #            closed, closed as already done, released, released to the backlog,
 #            released to start now, released to go next, dropped, parked,
-#            re-held until a date, re-checking, or not applied with the
-#            reason. When Quarterdeck sends a response id with an answer or snooze, ack and result pass
+#            re-held until a date, re-checking, comment recorded, or not
+#            applied with the reason. When Quarterdeck sends a response id with an answer or snooze, ack and result pass
 #            it as --response wherever the installed page command declares that
 #            flag, and otherwise use the forms above. Finally `fm-procevent.sh
 #            handled` records the capture.
@@ -158,7 +167,8 @@
 #            `needs-answer` is the conversion decision's own record. Words are
 #            typed when the answer is neither empty nor the page's own text for
 #            the recorded action; Snooze carries none. Do it now,
-#            Next, an offered option, typed text (including unmarked "done"),
+#            Next, an offered option, typed text (including unmarked "done"
+#            and a comment),
 #            a re-check, Overrule/reopen, an orphan response, and any press
 #            that was refused or could not finish (including a refused Drop)
 #            need a model; a capture mixing quiet and non-quiet presses also
@@ -274,6 +284,7 @@ poll_entries() {  # <page-json>
        elif $e.trigger == "reopen" and $e.text != null then {answer: $e.text, reopenedText: $e.text}
        else {} end)
     + (if $e.action != null then {answerAction: $e.action} else {} end)
+    + (if $e.picks != null then {picks: $e.picks} else {} end)
     + (if $e.answeredAt != null then {answeredAt: $e.answeredAt}
        elif $e.trigger == "recheck" and $e.recheckRequestedAt != null then {answeredAt: $e.recheckRequestedAt}
        else {} end)
@@ -336,9 +347,24 @@ poll_notice() {  # <item-json> <notice-id>
   printf '%s\n' "$out"
 }
 
+# 0 when a Later still has to be applied. A press the page reports as not yet
+# acknowledged is always due, also when it repeats the date already held;
+# otherwise a refused date waits for its retry, also when it is the one held, and
+# any other held date is done with.
+snooze_due() {  # <item-json> <rec-file> <now> <retry-seconds>
+  local date
+  ! jq -e '.snoozeAcknowledged == false' <<<"$1" >/dev/null || return 0
+  date=$(jq -r '.snoozedUntil | sub("T.*$"; "")' <<<"$1")
+  if [ "$date" = "$(fm_quarterdeck_rec_get "$2" snooze_deferred)" ]; then
+    [ $(($3 - $(deferred_since "$2" snooze_deferred_at))) -ge "$4" ]
+  else
+    [ "$date" != "$(fm_quarterdeck_rec_get "$2" snoozed)" ]
+  fi
+}
+
 poll_triggers() {  # <page-json> <home-id>
   local json=$1 home_id=$2 now retry item key file event_trigger status trigger
-  local answered_at recheck_at snoozed rec_snoozed is_recheck
+  local answered_at recheck_at is_recheck
   now=$(date +%s)
   retry=${FM_QUARTERDECK_RETRY_SECONDS:-${FM_ATTENTION_RETRY_SECONDS:-1800}}
   while IFS= read -r item; do
@@ -430,13 +456,7 @@ poll_triggers() {  # <page-json> <home-id>
           ;;
         snooze)
           if jq -e '(.snoozedUntil | type) == "string" and (.snoozedUntil | length) > 0' <<<"$item" >/dev/null; then
-            snoozed=$(jq -r '.snoozedUntil' <<<"$item")
-            snoozed=${snoozed%%T*}
-            rec_snoozed=$(fm_quarterdeck_rec_get "$file" snoozed)
-            [ "$snoozed" = "$rec_snoozed" ] \
-              || { [ "$(fm_quarterdeck_rec_get "$file" snooze_deferred)" = "$snoozed" ] \
-                && [ $((now - $(deferred_since "$file" snooze_deferred_at))) -lt "$retry" ]; } \
-              || trigger=snooze
+            ! snooze_due "$item" "$file" "$now" "$retry" || trigger=snooze
           fi
           ;;
         '')
@@ -460,24 +480,37 @@ poll_triggers() {  # <page-json> <home-id>
               is_recheck=1
             fi
           fi
+          # A comment on a card that stayed open is retried like an answer.
+          if [ -z "$trigger" ] && [ "$status" = open ]; then
+            answered_at=$(jq -r '.answeredAt // ""' <<<"$item")
+            if [ -n "$answered_at" ] && [ "$(fm_quarterdeck_rec_get "$file" deferred)" = "$answered_at" ] \
+              && [ $((now - $(deferred_since "$file" deferred_at))) -ge "$retry" ]; then
+              trigger=answer
+            fi
+          fi
           if [ -z "$trigger" ] && jq -e '.snoozedBy != "session" and (.snoozedUntil | type) == "string" and (.snoozedUntil | length) > 0' <<<"$item" >/dev/null; then
-            snoozed=$(jq -r '.snoozedUntil' <<<"$item")
-            snoozed=${snoozed%%T*}
-            rec_snoozed=$(fm_quarterdeck_rec_get "$file" snoozed)
-            [ "$snoozed" = "$rec_snoozed" ] \
-              || { [ "$(fm_quarterdeck_rec_get "$file" snooze_deferred)" = "$snoozed" ] \
-                && [ $((now - $(deferred_since "$file" snooze_deferred_at))) -lt "$retry" ]; } \
-              || trigger=snooze
+            ! snooze_due "$item" "$file" "$now" "$retry" || trigger=snooze
           fi
           ;;
         *) continue ;;
       esac
     fi
     [ -n "$trigger" ] || continue
-    jq -c --arg task "$FM_QUARTERDECK_KEY_TASK" --arg occ "$FM_QUARTERDECK_KEY_OCCURRENCE" \
+    jq -c --arg task "$FM_QUARTERDECK_KEY_TASK" --arg occ "$(fm_quarterdeck_call_occurrence "$FM_QUARTERDECK_KEY_OCCURRENCE")" \
       --arg trigger "$trigger" --arg mode "$(fm_quarterdeck_rec_get "$file" mode)" \
       --argjson recheck "$is_recheck" --argjson orphan "$is_orphan" '
-      {key, task:$task, title:(.title // ""), occurrence:($occ | tonumber), trigger:$trigger,
+      def words: tostring | gsub("^\\s+|\\s+$"; "");
+      # On a to-do card, text with no action, no pick, and no matching choice is
+      # a comment. Done is a choice of every such card: its button sends that text.
+      ($trigger == "answer" and $recheck == 0 and $orphan == 0
+       and (.kind == "action" or .needs == "action")
+       and ((.answerAction // .action // "none") | . == "" or . == "none")
+       and ((.picks // []) | length) == 0
+       and ((.answer // "") | words) as $said
+         | $said != "" and (["Done", (.options[]? | words)] | index([$said])) == null) as $comment
+      | {key, task:$task, title:(.title // ""), occurrence:($occ | tonumber), trigger:$trigger,
+       comment:$comment, cardOpen:(.status == "open"),
+       laterUnread:(.snoozeAcknowledged == false and .snoozedBy != "session" and (.snoozedUntil // "") != ""),
        mode:(if $mode == "release" then "release" else "done" end),
        orphan:($orphan == 1),
        answer:(if $trigger == "snooze" then ""
@@ -664,6 +697,7 @@ cmd_answers() {
   while IFS= read -r item; do
     [ "$(jq -r '.trigger' <<<"$item")" = answer ] || continue
     [ "$(jq -r '.orphan // false' <<<"$item")" != true ] || continue
+    [ "$(jq -r '.comment // false' <<<"$item")" != true ] || continue
     task=$(jq -r '.task' <<<"$item")
     fm_quarterdeck_slug_valid "$task" || continue
     current_item "$item" || continue
@@ -699,6 +733,7 @@ cmd_read() {
       elif .orphan == true and (.reopenedAt // "") != "" then "- task \(.task) (occurrence \(.occurrence)): \(.trigger) + earlier reopen (no local card record; act on the latest answer first, then the earlier overrule words)"
       elif .orphan == true then "- task \(.task) (occurrence \(.occurrence)): \(.trigger) (no local card record; review the captain\u0027s words below)"
       elif .trigger == "reopen" then "- task \(.task) (occurrence \(.occurrence)): reopen (captain overruled supervisor close; act on the captain\u0027s words and ask again only when they do not settle it)"
+      elif .comment == true then "- task \(.task) (occurrence \(.occurrence)): comment (not an answer; the task stays held, so reply to it)"
       else "- task \(.task) (occurrence \(.occurrence)): \(.trigger)" end)
     + (if .action != "" then ", action \(.action)" else "" end)
     + (if .snoozedUntil != "" and .trigger == "snooze" then ", until \(.snoozedUntil)" else "" end)
@@ -1170,6 +1205,73 @@ apply_someday() {  # <item-json>
     mark_needs_wake "$item" not-applied
   fi
   rm -f -- "$tmp"
+}
+
+# Give a commented card back to the captain. The page cannot put an answered
+# card back, so the same held call gets a new card and the old one is closed. A
+# card that stayed open needs nothing. The old card stays while a Later on it is
+# still to be applied. Safe to repeat until the old record is gone.
+reissue_commented_card() {  # <item-json> <result-line>
+  local key task file occ new_key new_file field value
+  key=$(jq -r '.key' <<<"$1")
+  file=$(fm_quarterdeck_rec_path "$STATE" "$key") || return 1
+  [ -f "$file" ] || return 0
+  if [ "$(jq -r '.cardOpen // false' <<<"$1")" = true ]; then
+    set_deferral "$key" deferred '' ''
+    return
+  fi
+  [ "$(jq -r '.laterUnread // false' <<<"$1")" != true ] \
+    && [ -z "$(fm_quarterdeck_rec_get "$file" snooze_deferred)" ] || return 1
+  fm_quarterdeck_parse_key "$key" || return 1
+  task=$FM_QUARTERDECK_KEY_TASK
+  occ=$(fm_quarterdeck_rec_get "$file" occurrence)
+  [ -n "$occ" ] || occ=$(fm_quarterdeck_call_occurrence "$FM_QUARTERDECK_KEY_OCCURRENCE")
+  new_key=$(fm_quarterdeck_key "$FM_QUARTERDECK_KEY_HOME" "$task" \
+    "$(fm_quarterdeck_reissued_occurrence "$FM_QUARTERDECK_KEY_OCCURRENCE" "$occ"):$FM_QUARTERDECK_KEY_STAMP") || return 1
+  new_file=$(fm_quarterdeck_rec_path "$STATE" "$new_key") || return 1
+  rec_lock || return 1
+  if [ ! -f "$new_file" ]; then
+    for field in mode created_row heading; do
+      value=$(fm_quarterdeck_rec_get "$file" "$field")
+      [ -z "$value" ] || fm_quarterdeck_rec_set "$new_file" "$field" "$value"
+    done
+    fm_quarterdeck_rec_set "$new_file" occurrence "$occ"
+    fm_quarterdeck_rec_set "$new_file" result "$2"
+    fm_quarterdeck_rec_set "$new_file" key "$new_key" \
+      || { rm -f -- "$new_file"; fm_quarterdeck_unlock "$STATE"; return 1; }
+  fi
+  fm_quarterdeck_unlock "$STATE"
+  home_env "$SCRIPT_DIR/fm-quarterdeck.sh" publish "$task" >/dev/null 2>&1 || return 1
+  page_resolve "$key" "$2" captain "$(one_line "$(jq -r '.answer' <<<"$1")")" || return 1
+  rm -f -- "$file"
+}
+
+# Words on a to-do card that choose nothing: recorded on the task, which stays
+# held with its date.
+apply_comment() {  # <item-json>
+  local item=$1 task key tmp err='' rc=0 line='your comment is recorded; the task stays open'
+  task=$(jq -r '.task' <<<"$item")
+  key=$(jq -r '.key' <<<"$item")
+  if ! press_already_applied "$item"; then
+    tmp=$(umask 077; mktemp "${TMPDIR:-/tmp}/fm-quarterdeck-comment.XXXXXX") || return 1
+    jq -r '.answer' <<<"$item" > "$tmp"
+    err=$(home_env "$SCRIPT_DIR/fm-captain-hold.sh" comment "$task" --words-file "$tmp" \
+      --source Quarterdeck --comment-id "$RESPONSE_ID" 2>&1 >/dev/null) || rc=$?
+    rm -f -- "$tmp"
+    if [ "$rc" -ne 0 ]; then
+      record_failure "$item" "$(refusal_reason "$err")"
+      mark_needs_wake "$item" not-applied
+      return 0
+    fi
+    mark_press_applied "$item"
+  fi
+  tell_main "$item" "The captain commented on Quarterdeck on a to-do card. It is not an answer: the words are recorded and the task stays held. Reply to it. The captain's words: $(one_line "$(jq -r '.answer' <<<"$item")")"
+  mark_needs_wake "$item" applied
+  record_result "$key" "$line"
+  if ! reissue_commented_card "$item" "$line"; then
+    set_deferral "$key" deferred "$(jq -r '.answeredAt' <<<"$item")" "$(date +%s)" || true
+    printf 'fm-procevent-quarterdeck: the new card for %s is not up yet; will retry\n' "$task" >&2
+  fi
 }
 
 apply_recheck() {  # <item-json>
@@ -1715,6 +1817,12 @@ cmd_autohandle() {
       continue
     fi
     mark_received "$item"
+    # A comment already recorded has given its card a new key, so it is finished
+    # before the check that would call the old key replaced.
+    if [ "$(jq -r '.comment // false' <<<"$item")" = true ] && press_already_applied "$item"; then
+      apply_comment "$item"
+      continue
+    fi
     rc=0
     superseded "$key" || rc=$?
     if [ "$rc" -eq 2 ]; then
@@ -1737,7 +1845,11 @@ cmd_autohandle() {
       snooze:*) apply_snooze "$item" ;;
       answer:someday) apply_someday "$item" ;;
       answer:recheck) apply_recheck "$item" ;;
-      answer:*) apply_answer "$sid" "$seq" "$item" "$result" ;;
+      answer:*) if [ "$(jq -r '.comment // false' <<<"$item")" = true ]; then
+          apply_comment "$item"
+        else
+          apply_answer "$sid" "$seq" "$item" "$result"
+        fi ;;
     esac
   done < <(result_items "$result")
   [ -z "$MAIN_UNTOLD" ] || die "the answer is recorded, but the main home could not be told; this capture stays unacknowledged"
