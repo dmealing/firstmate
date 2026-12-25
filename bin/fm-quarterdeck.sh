@@ -66,8 +66,9 @@
 # serve    Make sure exactly one machine-wide Quarterdeck server is up: adopt
 #          an active user service, start an installed one, reuse a healthy
 #          listener on the port, otherwise start the web command detached under
-#          a machine-wide lock. Prints `page: <url>`, then the remote line
-#          `url` describes when there is one.
+#          a machine-wide lock and without this home's own settings
+#          (fm_quarterdeck_without_home). Prints `page: <url>`, then the
+#          remote line `url` describes when there is one.
 # listen   Bind and register this home's answer listener
 #          (bin/fm-procevent-quarterdeck.sh, source `quarterdeck-<home-id>`)
 #          when neither it nor a legacy `attention-<home-id>` listener is
@@ -820,7 +821,8 @@ ensure_server() {
     return 0
   fi
   command -v setsid >/dev/null 2>&1 && detach=(setsid)
-  QUARTERDECK_WEB_PORT=$port ATTENTION_AXI_WEB_PORT=$port ${detach[@]+"${detach[@]}"} nohup "$web" </dev/null >/dev/null 2>&1 &
+  QUARTERDECK_WEB_PORT=$port ATTENTION_AXI_WEB_PORT=$port \
+    fm_quarterdeck_without_home ${detach[@]+"${detach[@]}"} nohup "$web" </dev/null >/dev/null 2>&1 &
   waited=0
   while [ "$waited" -lt 50 ] && ! port_healthy "$port"; do
     sleep 0.1

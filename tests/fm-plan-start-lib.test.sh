@@ -403,6 +403,41 @@ test_refused_relaunch_is_never_blocked() {
   pass "a relaunch of work already under way is never blocked by the Plan check"
 }
 
+# The launch brief lists the item's open Plan checks under the Plan's own
+# numbers, before the captain's words that run to the end of the brief, and a
+# relaunch reads the Plan again (bin/fm-plan-checks-lib.sh).
+test_launch_lists_the_plan_checks_and_relaunch_reads_them_again() {
+  local case_dir id out launch
+  id=plan-checks-launch-b1
+  case_dir=$(make_home plan-checks-launch "$id")
+  add_item "$case_dir" "$id"
+  launch="$(home_of "$case_dir")/data/$id/launch-brief.md"
+  printf '%s\n' '{"known":true,"may_start":true,"reason":"requested work"}' > "$case_dir/answer.json"
+  printf '%s\n' '{"item":{"level":"task","closed_as":null},"home":{"name":"Main"},"criteria":[
+    {"position":1,"text":"Seen before","met_at":"2026-01-01"},
+    {"position":3,"text":"The list\nloads","met_at":null}]}' > "$case_dir/item.json"
+  make_work_axi_stub "$case_dir" "$id" "$case_dir/answer.json"
+  out=$(run_ship_spawn "$case_dir" "$id") || fail "spawn failed: $out"
+  assert_grep "3. The list loads" "$launch" "the launch brief does not list the open check"
+  assert_no_grep "Seen before" "$launch" "the launch brief asks for a met check"
+  assert_grep "/data/$id/checks.tsv" "$launch" "the launch brief does not say where answers go"
+  awk '/^# Checks to prove/ { checks = NR } { last = $0 } /Exercise the Plan approval check/ { words = NR }
+    END { exit !(checks && words > checks) }' "$launch" \
+    || fail "the checks sit inside the captain's words at the end of the brief"
+
+  printf '%s\n' '{"item":{"level":"task","closed_as":null},"home":{"name":"Main"},"criteria":[
+    {"position":5,"text":"Added later","met_at":null}]}' > "$case_dir/item.json"
+  out=$(run_spawn "$case_dir" "$id" --relaunch) || fail "relaunch failed: $out"
+  assert_grep "5. Added later" "$launch" "the relaunch did not read the checks again"
+  assert_no_grep "The list loads" "$launch" "the relaunch kept an old check"
+
+  rm "$case_dir/fakebin/work-axi"
+  printf '{"fleetHomes": []}\n' > "$case_dir/qd/config.json"
+  out=$(run_spawn "$case_dir" "$id" --relaunch) || fail "relaunch outside the Plan failed: $out"
+  assert_no_grep "Checks to prove" "$launch" "a home outside the Plan got a checks section"
+  pass "a launch lists the numbered open checks, a relaunch reads them again, and a home outside the Plan gets none"
+}
+
 main() {
   test_plan_allows_a_started_item
   test_plan_refusal_keeps_the_item_queued_and_recorded
@@ -414,6 +449,7 @@ main() {
   test_absent_work_axi_skips_and_starts
   test_failed_check_skips_and_starts
   test_refused_relaunch_is_never_blocked
+  test_launch_lists_the_plan_checks_and_relaunch_reads_them_again
 }
 
 main "$@"

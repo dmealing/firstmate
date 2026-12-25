@@ -3,6 +3,8 @@
 set -eu
 # shellcheck source=tests/lib.sh
 . "$(dirname "${BASH_SOURCE[0]}")/lib.sh"
+# shellcheck source=tests/check-arm-helpers.sh
+. "$(dirname "${BASH_SOURCE[0]}")/check-arm-helpers.sh"
 TMP_ROOT=$(fm_test_tmproot fm-pr-follow)
 home="$TMP_ROOT/home"
 mkdir -p "$home/state" "$home/data" "$home/config" "$TMP_ROOT/tools"
@@ -229,3 +231,6 @@ rm "$home/data/pr-follows.json"
 ln -s "$TMP_ROOT/safe.json" "$home/data/pr-follows.json"
 if follow add "$url" --requested 'Follow this' > "$TMP_ROOT/out" 2>&1; then fail 'symlinked follow store accepted'; fi
 pass 'enrollment requires explicit request, canonical URL, and a safe durable record'
+
+assert_failed_arm_is_undone "$TMP_ROOT" "$home/state" pr-follow follow arm
+pass 'a PR follow check that fails to arm leaves nothing half set up'

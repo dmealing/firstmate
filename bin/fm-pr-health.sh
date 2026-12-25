@@ -102,8 +102,8 @@
 # the two repeats one wake rather than losing it. An unreadable fingerprint
 # file is reported once and replaced.
 #
-# arm writes state/pr-health.check.sh, binds it through fm-check-register.sh,
-# and arms the contribution observer that reads the PRs poll enrolls.
+# arm first arms the contribution observer that reads the PRs poll enrolls, then
+# installs state/pr-health.check.sh through fm_custom_check_install.
 # The monitor never comments on, edits, or fixes a PR.
 # GraphQL, jq and bash -c programs below are literal, not shell expressions.
 # shellcheck disable=SC2016
@@ -117,6 +117,8 @@ CONFIG="${FM_CONFIG_OVERRIDE:-$FM_HOME/config}"
 export FM_HOME FM_STATE_OVERRIDE="$STATE" FM_DATA_OVERRIDE="$DATA"
 # shellcheck source=bin/fm-pr-lib.sh
 . "$SCRIPT_DIR/fm-pr-lib.sh"
+# shellcheck source=bin/fm-check-lib.sh
+. "$SCRIPT_DIR/fm-check-lib.sh"
 # shellcheck source=bin/fm-timeout-lib.sh
 . "$SCRIPT_DIR/fm-timeout-lib.sh"
 # shellcheck source=bin/fm-gh-budget-lib.sh
@@ -622,22 +624,16 @@ poll() {
 }
 
 arm() {
-  local staged
   flag_on || fail 'config/pr-health-monitor is absent; the PR health monitor stays off'
   [ -d "$STATE" ] && [ ! -L "$STATE" ] || fail 'state directory unavailable'
-  fm_pr_regular_destination_on_device_or_absent "$STATE/pr-health.check.sh" "$(fm_pr_file_device "$STATE")" \
-    || fail 'unsafe check destination'
-  staged=$(umask 077; mktemp "$STATE/.pr-health-check.XXXXXX")
+  "$SCRIPT_DIR/fm-contributions.sh" arm >/dev/null || fail 'the contribution observer could not be armed'
   printf '%s\n' '#!/usr/bin/env bash' \
     "export FM_HOME=$(printf '%q' "$FM_HOME")" \
     "export FM_STATE_OVERRIDE=$(printf '%q' "$STATE")" \
     "export FM_DATA_OVERRIDE=$(printf '%q' "$DATA")" \
     "export FM_CONFIG_OVERRIDE=$(printf '%q' "$CONFIG")" \
-    "exec $(printf '%q' "$SCRIPT_DIR/fm-pr-health.sh") poll" > "$staged"
-  chmod 700 "$staged"
-  mv -f -- "$staged" "$STATE/pr-health.check.sh"
-  "$SCRIPT_DIR/fm-check-register.sh" pr-health
-  "$SCRIPT_DIR/fm-contributions.sh" arm >/dev/null || fail 'the contribution observer could not be armed'
+    "exec $(printf '%q' "$SCRIPT_DIR/fm-pr-health.sh") poll" \
+    | fm_custom_check_install "$STATE" pr-health || fail 'the PR health check could not be armed'
 }
 
 case "${1:-}" in

@@ -272,17 +272,23 @@ fm_primary_scope_matches "$FM_ROOT" "$STATE" || exit 0
 # idle or away home remains byte-for-byte inert. Missing or malformed locks are
 # uncertainty rather than stale-owner evidence and remain inert.
 RECOVER_SESSION_LOCK=0
+CLAIM_TRUSTED_ID_VALID=0
+CLAIM_TRUSTED_ID=
 if ! fm_session_lock_owned_by_self "$STATE"; then
   LOCK_PID=$(cat "$STATE/.lock" 2>/dev/null || true)
   fm_session_pid_valid "$LOCK_PID" || exit 0
   fm_session_lock_pid_blocks_reclaim "$LOCK_PID" && exit 0
   RECOVER_SESSION_LOCK=1
+elif [ "$_FM_ANCESTRY_WALKED" -eq 1 ]; then
+  CLAIM_TRUSTED_ID=$(_fm_session_lock_trusted_session_id_from_walk "$_FM_ANCESTRY_CLAUDE_PIDS" 2>/dev/null || true)
+  CLAIM_TRUSTED_ID_VALID=1
 fi
 
 # StopFailure skips the Stop phase (so fm-turnend-guard.sh never ran); release
 # any main leases left behind by the failed turn when this session owns .lock.
 if [ "$RECOVER_SESSION_LOCK" -eq 0 ] && [ "$HOOK_EVENT_NAME" = StopFailure ]; then
   fm_lease_release_main_if_owned "$STATE"
+  CLAIM_TRUSTED_ID_VALID=0
 fi
 
 # --- AFK: the away daemon owns the watcher and triage; never rewake ----------
@@ -327,6 +333,9 @@ ring_live_session() {
 }
 
 if fm_dispatcher_owns "$STATE" "$DISPATCHER_CONFIG"; then
+  # Waiting on the dispatcher invalidates any pre-wait ancestry walk.
+  CLAIM_TRUSTED_ID_VALID=0
+  CLAIM_TRUSTED_ID=
   fm_dispatcher_park "$STATE" "$DISPATCHER_CONFIG" "${FM_DISPATCHER_PARK_SECS:-28000}" ring
   case $? in
     0) ;;
@@ -343,6 +352,7 @@ if fm_dispatcher_owns "$STATE" "$DISPATCHER_CONFIG"; then
   "$SCRIPT_DIR/fm-dispatcher.sh" notice-lost >/dev/null 2>&1 || true
 fi
 # Before anything below looks for a healthy watcher.
+[ ! -e "$STATE/dispatch/running" ] || CLAIM_TRUSTED_ID_VALID=0
 fm_dispatcher_hand_back "$STATE" "$DISPATCHER_CONFIG" || true
 
 # --- need: whatever bin/fm-supervision-lib.sh counts as supervision need ------
@@ -364,8 +374,14 @@ need_main() {
 # remain the single acquisition owner, then re-verify current-session identity
 # before touching any auto-arm state.
 if [ "$RECOVER_SESSION_LOCK" -eq 1 ]; then
+  CLAIM_TRUSTED_ID_VALID=0
+  CLAIM_TRUSTED_ID=
   "$SCRIPT_DIR/fm-lock.sh" >/dev/null 2>&1 || exit 0
   fm_session_lock_owned_by_self "$STATE" || exit 0
+  if [ "$_FM_ANCESTRY_WALKED" -eq 1 ]; then
+    CLAIM_TRUSTED_ID=$(_fm_session_lock_trusted_session_id_from_walk "$_FM_ANCESTRY_CLAUDE_PIDS" 2>/dev/null || true)
+    CLAIM_TRUSTED_ID_VALID=1
+  fi
 fi
 
 # --- single-flight generation claim --------------------------------------------
@@ -396,7 +412,11 @@ case "$HOOK_SESSION" in
   *[!A-Za-z0-9._-]*) HOOK_SESSION= ;;
 esac
 fm_autoarm_claim_open "$STATE" "$GRACE" "$HOOK_SESSION" && exit 0
-fm_autoarm_claim_next "$STATE" "$GRACE" "$HOOK_SESSION"
+if [ "$CLAIM_TRUSTED_ID_VALID" -eq 1 ]; then
+  fm_autoarm_claim_next "$STATE" "$GRACE" "$HOOK_SESSION" "$CLAIM_TRUSTED_ID"
+else
+  fm_autoarm_claim_next "$STATE" "$GRACE" "$HOOK_SESSION"
+fi
 CLAIM_RC=$?
 if [ "$CLAIM_RC" -ne 0 ]; then
   [ "$CLAIM_RC" -eq 2 ] && exit 0

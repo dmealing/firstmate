@@ -530,6 +530,39 @@ SH
   pass "serve adopts an active page service and prints the link"
 }
 
+test_serve_starts_the_page_without_the_callers_settings() {
+  local home port name
+  command -v python3 >/dev/null 2>&1 || { pass "skip: python3 not found, so no fake page can listen"; return 0; }
+  home=$(page_home cleanstart)
+  port=$(python3 -c 'import socket; s = socket.socket(); s.bind(("127.0.0.1", 0)); print(s.getsockname()[1])')
+  printf 'home-id=testhome\nport=%s\n' "$port" > "$home/config/quarterdeck"
+  # A page that records its settings and listens until serve has seen it twice.
+  cat > "$home/fakebin/firstmate-quarterdeck-web" <<SH
+#!/usr/bin/env bash
+env > "$home/page.env"
+exec python3 -c 'import socket, sys
+s = socket.socket()
+s.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
+s.bind(("127.0.0.1", int(sys.argv[1])))
+s.listen(8)
+s.settimeout(20)
+s.accept()
+s.accept()' "\$QUARTERDECK_WEB_PORT"
+SH
+  chmod +x "$home/fakebin/firstmate-quarterdeck-web"
+  FM_ROOT_OVERRIDE="$ROOT" FM_PROJECTS_OVERRIDE="$home/projects" STATE="$home/state" DATA="$home/data" \
+    CONFIG="$home/config" FM_ROOT="$ROOT" FM_WAKE_QUEUE="$home/state/.wake-queue" \
+    FM_WAKE_QUEUE_LOCK="$home/state/.wake-queue.lock" FM_QUARTERDECK_RUNTIME_DIR="$home" \
+    quarterdeck "$home" serve >/dev/null || fail "serve did not start the page"
+  for name in FM_HOME FM_ROOT_OVERRIDE FM_STATE_OVERRIDE FM_DATA_OVERRIDE FM_CONFIG_OVERRIDE FM_PROJECTS_OVERRIDE \
+    FM_ROOT STATE DATA CONFIG FM_WAKE_QUEUE FM_WAKE_QUEUE_LOCK; do
+    ! grep -q "^$name=" "$home/page.env" || fail "the page kept the caller's $name"
+  done
+  grep -qx "QUARTERDECK_HOME=$home/ledger" "$home/page.env" || fail "the page lost its ledger"
+  grep -qx "QUARTERDECK_WEB_PORT=$port" "$home/page.env" || fail "the page lost its port"
+  pass "a page started from another home's session carries none of that home's settings"
+}
+
 test_a_new_hold_lifecycle_gets_a_new_item() {
   local home first second item
   home=$(page_home lifecycle)
@@ -650,6 +683,7 @@ test_park_records_and_replays
 test_cleanup_raises_sibling_notices
 test_the_link_is_localhost_and_tailscale_is_only_an_extra
 test_serve_adopts_an_active_service
+test_serve_starts_the_page_without_the_callers_settings
 test_a_new_hold_lifecycle_gets_a_new_item
 test_sync_rebuilds_a_lost_page_and_registers_the_listener
 test_start_syncs_although_the_server_cannot_start

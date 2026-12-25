@@ -138,7 +138,9 @@ If a home still has the pre-rename `attention-<home-id>` listener registered, `l
 The listener keeps collecting through a long turn, even while the home's supervision cycle is down, for as long as the session that holds the home's lock is alive.
 For a captain call it reports only answers to keys this home published and still records, so each home feeds only its own backlog.
 A notice the home posted with `fyi` belongs to no task, so what the captain does on one goes to firstmate instead: a reply, a snooze, or a re-check becomes one inbox note (`bin/fm-inbox.sh`) that holds the captain's words and the notice's title and body.
-When the captain presses "This needs my answer", Quarterdeck delivers an ordinary answer with the structured field `action: "needs-answer"`; the listener acts on that field only, logs one `notice.missed` event in the fleet ledger with key, title, and author, runs a decision on that notice with `fyi` disallowed to hold a question with real options, and resolves the old notice once the new question is held, making repeated deliveries idempotent.
+When the captain presses "This needs my answer", Quarterdeck delivers an ordinary answer with the structured field `action: "needs-answer"`; the listener acts on that field only, logs one `notice.missed` event in the fleet ledger with key, title, and author, runs a decision on that notice with `fyi` disallowed to hold a question with real options, and resolves the old notice once the new question is on the page, making repeated deliveries idempotent.
+When that decision ends without asking, the live firstmate is handed the id to hold the question under, and the notice stays open until that question is on the page.
+When the question cannot be held or the page does not take it, the notice stays open, the live firstmate is told why, and it is tried again.
 Already done asks for nothing, so its note says that and the notice closes.
 The note wakes the live session, or the dispatcher when it owns the wakes, and the notice then gets a result line and closes.
 A reply that could not be handed over stays on the page and is tried again.
@@ -206,6 +208,7 @@ There is one server per machine, shared by every home:
 2. An installed but stopped one is started.
 3. A healthy listener on the port is reused.
 4. Otherwise the server command starts detached under a machine-wide lock, so two homes never start two servers.
+   It starts without the calling home's own settings, so it behaves the same whichever home starts it, and Quarterdeck's `config.json` must name the main home as `inboxHome`.
 
 That server shows the default ledger.
 A home whose `QUARTERDECK_HOME` names another ledger never uses the service units or port 4380, and needs its own `port` to be served.
@@ -213,7 +216,7 @@ A home whose `QUARTERDECK_HOME` names another ledger never uses the service unit
 ## Installing a new version
 
 `bin/fm-quarterdeck-install.sh <commit>` replaces the installed Quarterdeck with the build of one full commit id, and `--check` prints the verdict without changing anything.
-Every home on the machine shares one work database, and a new version upgrades it as soon as the server restarts, so the command refuses in two cases:
+Every home on the machine shares one work database, and installing a new version upgrades it, so the command refuses in two cases:
 
 - **The database would be upgraded without the captain's answer.**
   Ask with the task id and option the command looks for, where `<N>` is the version its refusal names:
@@ -231,6 +234,9 @@ Every home on the machine shares one work database, and a new version upgrades i
   A question that mentions a pull request only in its words is not seen, so link the pull request on the task.
 
 The command also refuses when it cannot read a version, an answer, a question, or a pull request list.
+After the restart the command sends one test note through the page, and it reports a failure when the note does not reach the main home.
+The test note wakes no home and is cleared at once.
+
 The first install through the command needs `--installed <commit>`, and so does the first one after an install made some other way, because the recorded commit lives inside the installed package.
 `bin/fm-quarterdeck-install.sh --help` owns the steps, settings, and exit codes.
 This command is the one part of firstmate that opens Quarterdeck's database and package directly.

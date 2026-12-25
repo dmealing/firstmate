@@ -476,7 +476,9 @@ for _teardown_source in \
   fm-wake-lib.sh \
   fm-path-lib.sh \
   fm-lease-lib.sh \
-  fm-local-run-log-lib.sh
+  fm-local-run-log-lib.sh \
+  fm-plan-parent-lib.sh \
+  fm-plan-checks-lib.sh
 do
   teardown_require_source "$SCRIPT_DIR/$_teardown_source"
 done
@@ -5136,6 +5138,16 @@ if [ "$KIND" = scout ] && [ "$FORCE" != "--force" ] && [ "$KEEP_BRANCH" != 1 ]; 
 fi
 
 require_recorded_pr_merged || exit 1
+
+# A forced cleanup discards the work unless its recorded PR is verified merged.
+# Read before anything removes the merge marker; it never refuses the cleanup.
+if [ "$FORCE" = "--force" ]; then
+  FM_BACKLOG_CLOSE_DISCARDED=1
+  if [ "$KIND" != scout ] && [ -n "$PR_URL" ] && fm_pr_url_parse "$PR_URL" \
+     && recorded_pr_merge_verified; then
+    FM_BACKLOG_CLOSE_DISCARDED=0
+  fi
+fi
 
 # A public commitment is not kept until its final reply lands in the ORIGINAL
 # thread, and this cleanup removes the task records that make the promise

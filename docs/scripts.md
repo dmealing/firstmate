@@ -177,6 +177,7 @@ The shared no-mistakes gate lifecycle boundary is summarized in [architecture.md
 | `fm-plan-parent-lib.sh`  | Give a new backlog item its parent epic in the Quarterdeck Plan through `work-axi` |
 | `fm-plan-refresh.sh`     | Copy this home's records into the Quarterdeck Plan in the background, right after a change |
 | `fm-plan-start-lib.sh`   | Ask the Plan whether a queued task may start before it is spawned, and record every refusal and skipped check |
+| `fm-plan-checks-lib.sh`  | List a task's Plan checks in its launch brief, and pass the worker's answers to the Plan when the task finishes |
 | `fm-tasks-axi-lib.sh`    | Shared backlog-backend selector, `tasks-axi` compatibility probe, and ready/held queue ordering |
 | `fm-queue-order-lib.sh`  | Shared reader, validator, lock, atomic writer, and Do-it-now/Next promoter for per-home `data/queue-order` ([contract](configuration.md#queue-order-dataqueue-order)) |
 | `fm-backlog-transition-lib.sh` | Pair task-record changes with their backlog transitions (close, retain, and keep-branch park) and replay interrupted transitions |
@@ -203,7 +204,7 @@ The shared no-mistakes gate lifecycle boundary is summarized in [architecture.md
 | `fm-peek.sh`             | Print a bounded tail of a crewmate endpoint                                          |
 | `fm-check-register.sh`   | Bind an intentional custom watcher check to its current bytes                       |
 | `fm-check-unregister.sh` | Retire a custom watcher check and its trust binding by validated task id            |
-| `fm-check-lib.sh`        | Validate custom-check registrations and prepare private execution snapshots          |
+| `fm-check-lib.sh`        | Validate custom-check registrations, prepare private execution snapshots, and install an armed check with rollback on failure |
 | `fm-watched-tools-lib.sh` | Single owner of `config/watched-tools.json` validation, run by `fm-tool-update-check.sh` and by `fm-settings.sh` before a write |
 | `fm-tool-update-check.sh` | Report watched tooling with an update available, and updates installed but left inert by PATH order |
 | `fm-startup-growth-check.sh` | Daily metadata-only growth check for startup memory and tracked startup/instruction surfaces |
