@@ -395,10 +395,11 @@ read_digest() {
   elif [ "$live" != null ]; then
     prov=$live source='"live"'
   fi
-  emit --slurpfile d "$(fm_change_digest_path "$DATA" "$TASK")" \
-    --argjson prov "$prov" --argjson source "$source" \
+  printf '%s\n' "$prov" | emit --slurpfile d "$(fm_change_digest_path "$DATA" "$TASK")" \
+    --argjson source "$source" \
     --arg want "$FM_CHANGE_DIGEST_SCHEMA" '
-    $d[0] as $dg
+    input as $prov
+    | $d[0] as $dg
     | (($prov.files // null) | if . == null then null else map({key: .path, value: .}) | from_entries end) as $byfile
     | def paths: [(.files // [])[]? | strings];
       ([$dg.groups // [] | .[]? | select(type == "object") | paths[]]) as $listed
