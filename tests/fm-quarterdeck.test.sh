@@ -699,6 +699,27 @@ test_a_removed_date_clears_the_page_snooze() {
   pass "a date set by the home is not read back, and removing it unsnoozes the item"
 }
 
+test_explicit_topic_and_title_without_origin() {
+  local home
+  home=$(page_home explicit-topic)
+  export FAKE_QUARTERDECK_CAPS="topic"
+  captain "$home" hold daily-p1 --title "Deploy alpha?" --reason "Deploy alpha?" \
+    --topic deploy-daily-2026-12-25 --topic-title "Deploys waiting for approval (2026-12-25)" \
+    --option "Yes, deploy" --option "Not yet" --recommend "Yes, deploy" >/dev/null || fail "first explicit topic hold failed"
+  captain "$home" hold daily-p2 --title "Deploy beta?" --reason "Deploy beta?" \
+    --topic deploy-daily-2026-12-25 --topic-title "Deploys waiting for approval (2026-12-25)" \
+    --option "Yes, deploy" --option "Not yet" --recommend "Yes, deploy" >/dev/null || fail "second explicit topic hold failed"
+  assert_equals "deploy-daily-2026-12-25|Deploys waiting for approval (2026-12-25)" \
+    "$(topic_of "$home" "fm:testhome:daily-p1:1:$STAMP")" "first explicit topic"
+  assert_equals "deploy-daily-2026-12-25|Deploys waiting for approval (2026-12-25)" \
+    "$(topic_of "$home" "fm:testhome:daily-p2:1:$STAMP")" "second explicit topic"
+  assert_not_contains "$(jq -r .body <<<"$(page_item "$home" "fm:testhome:daily-p1:1:$STAMP")")" \
+    "Captain hold topic" "explicit topic header leaked into card body"
+  ! captain "$home" hold bad-combo --title "Bad?" --reason "Bad?" --topic deploy-daily-2026-12-25 --unrelated \
+    --option A --option B --recommend A >/dev/null 2>&1 || fail "combining --topic and --unrelated was allowed"
+  pass "explicit --topic and --topic-title group questions onto one card without an origin row"
+}
+
 test_suite_wrote_nothing_outside_temp_quarterdeck_home() {
   require_no_writes_outside_quarterdeck_home
   pass "the quarterdeck suite wrote nothing outside the temp QUARTERDECK_HOME and never reached a real CLI or server"
@@ -730,4 +751,5 @@ test_a_new_hold_lifecycle_gets_a_new_item
 test_sync_rebuilds_a_lost_page_and_registers_the_listener
 test_start_syncs_although_the_server_cannot_start
 test_a_removed_date_clears_the_page_snooze
+test_explicit_topic_and_title_without_origin
 test_suite_wrote_nothing_outside_temp_quarterdeck_home

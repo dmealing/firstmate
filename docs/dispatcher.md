@@ -13,7 +13,7 @@ The mechanics live in the script headers: [`bin/fm-dispatcher.sh`](../bin/fm-dis
 2. The dispatcher groups the queued rows of one task into one event.
 3. The router ([`bin/fm-router.sh`](../bin/fm-router.sh)) classes the event by fixed rules, and anything it does not know goes to a model.
 4. The event is recorded, shown on [Quarterdeck](quarterdeck.md), or given to one fresh conversation.
-   A `deploy-ready` event is given to [`bin/fm-deploy.sh`](../bin/fm-deploy.sh) instead, which decides whether merged work goes live by itself ([automatic deploys](configuration.md#automatic-deploys-configauto-deploy)); projects whose switch is off record their decision without queueing one.
+   A `deploy-ready` event is given to [`bin/fm-deploy.sh`](../bin/fm-deploy.sh) instead, which decides whether merged work goes live by itself ([automatic deploys](configuration.md#automatic-deploys-configauto-deploy)); projects whose switch is off record their decision without queueing one, and the dispatcher publishes at most one daily approval card per day when ordinary releases wait for a yes.
 5. The result is written to the journal, and only then is the wake acknowledged.
    An event that is only recorded has the router's own ledger record as its line.
 
