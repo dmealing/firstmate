@@ -1700,8 +1700,8 @@ test_attached_arm_exits_when_its_root_is_removed() {
 
 # A take-over still waiting for the watcher it stopped must end the same way
 # when the root is removed: one typed failure, not a second one from the
-# plain-attach or fresh-start path. A held command substitution delays the
-# watcher's exit, and the taking arm's first sleep shows that it is waiting.
+# plain-attach or fresh-start path. The watcher is held so that its exit is
+# late, and the taking arm's first sleep shows that it is waiting.
 test_take_over_exits_when_its_root_is_removed() {
   local dir repo state fakebin ownerout armout owner taker status
   dir=$(make_case take-over-root-removed)
@@ -1715,21 +1715,13 @@ test_take_over_exits_when_its_root_is_removed() {
   fm_test_track_watcher_state "$state"
   WATCH_ARM="$repo/bin/fm-watch-arm.sh" start_owned_watcher "$repo" "$state" "$fakebin" "$ownerout"
   owner=$ARM_PID
-  cat > "$fakebin/date" <<SH
-#!/usr/bin/env bash
-if [ "\$PPID" = "$WATCH_PID" ]; then
-  : > "$dir/held"
-  while [ -d "$dir" ] && [ ! -e "$dir/release" ]; do sleep 0.1; done
-fi
-exec /bin/date "\$@"
-SH
+  fm_test_hold_watcher "$WATCH_PID" "$fakebin" "$dir/release"
   cat > "$dir/takerbin/sleep" <<SH
 #!/usr/bin/env bash
 : > "$dir/waiting"
 exec /bin/sleep "\$@"
 SH
-  chmod +x "$fakebin/date" "$dir/takerbin/sleep"
-  fm_wait_until 30 test -e "$dir/held" || fail "fixture: the watcher never entered the held command"
+  chmod +x "$dir/takerbin/sleep"
   PATH="$dir/takerbin:$fakebin:$PATH" FM_HOME="$repo" FM_STATE_OVERRIDE="$state" FM_POLL=1 \
     FM_ARM_ATTACH_POLL=0.1 FM_ARM_CONFIRM_TIMEOUT=60 \
     "$repo/bin/fm-watch-arm.sh" --take-over "$owner" > "$armout" 2>&1 &

@@ -804,34 +804,25 @@ test_next_park_takes_over_the_cycle_a_pass_through_left_for_main() {
 }
 
 
-# The left watcher is inside a slow command substitution when the take-over's
-# TERM arrives. Bash 3.2 holds the stop until that substitution's child exits,
-# so the watcher exits seconds late, and that is still the take-over's own
+# When the take-over's TERM arrives while the left watcher runs a slow command
+# substitution, bash 3.2 holds the stop until that substitution's child exits.
+# The watcher then exits seconds late, and that is still the take-over's own
 # stop, not downtime. The delay (16s) is chosen to outlast the old fixed 12s
 # wait that take_over_cycle used before it started following the same
 # identity-matched watcher up to the stall bound instead: this must fail
 # against that older, fixed-deadline code. The delay is faked for that one
-# watcher and counted from the take-over's start.
+# watcher, on every bash, and counted from the take-over's start.
 test_next_park_waits_for_a_left_watcher_that_is_slow_to_exit() {
   local home
   home=$(make_primary_home hook-takeover-slow-exit)
   leave_a_cycle_for_main_and_restart "$home"
-  cat > "$home/fakebin/date" <<SH
-#!/usr/bin/env bash
-if [ "\$PPID" = "$LEFT_WATCHER" ]; then
-  : > "$home/slow-command"
-  while [ -d "$home" ] && [ ! -e "$home/slow-command-release" ]; do sleep 0.1; done
-fi
-exec /bin/date "\$@"
-SH
-  chmod +x "$home/fakebin/date"
-  wait_until_deadline 30 test -e "$home/slow-command" || fail "fixture: the left watcher never entered the slow command"
+  fm_test_hold_watcher "$LEFT_WATCHER" "$home/fakebin" "$home/watcher-release"
   turn_end "$home"
   wait_until_deadline 30 grep -q "	take-over	arm=$LEFT_ARM\$" "$home/state/.supervision-host.log" \
     || fail "slow exit: the park did not start a take-over of $LEFT_ARM: $(cat "$home/state/.supervision-host.log")"
   sleep 16
   kill -0 "$LEFT_WATCHER" 2>/dev/null || fail "fixture: the left watcher did not outlast its stop"
-  : > "$home/slow-command-release"
+  : > "$home/watcher-release"
   wait_until_deadline 30 host_owns_the_only_cycle "$home" \
     || fail "slow exit: the park did not own the home's only watcher cycle: $(cat "$home/hook.err")"$'\n'"$(home_arms "$home")"$'\n'"$(cat "$home/state/.supervision-host.log")"
   sleep 2
@@ -857,22 +848,13 @@ test_next_park_falls_back_once_a_left_watcher_passes_the_stall_bound() {
   # whatever default it loaded at its own start.
   mkdir -p "$home/config"
   printf 'FM_WATCHER_STALL_BOUND=2\n' > "$home/config/watch.env"
-  cat > "$home/fakebin/date" <<SH
-#!/usr/bin/env bash
-if [ "\$PPID" = "$LEFT_WATCHER" ]; then
-  : > "$home/slow-command"
-  while [ -d "$home" ] && [ ! -e "$home/slow-command-release" ]; do sleep 0.1; done
-fi
-exec /bin/date "\$@"
-SH
-  chmod +x "$home/fakebin/date"
-  wait_until_deadline 30 test -e "$home/slow-command" || fail "fixture: the left watcher never entered the slow command"
+  fm_test_hold_watcher "$LEFT_WATCHER" "$home/fakebin" "$home/watcher-release"
   turn_end "$home"
   wait_until_deadline 30 grep -q "	take-over	arm=$LEFT_ARM\$" "$home/state/.supervision-host.log" \
     || fail "stall bound: the park did not start a take-over of $LEFT_ARM: $(cat "$home/state/.supervision-host.log")"
   wait_until_deadline 18 grep -rqs --include='.supervision-host-arm.*' "^watcher: attached pid=$LEFT_WATCHER" "$home/state" \
     || fail "stall bound: the take-over did not fall back to a plain attach within the short stall bound: $(cat "$home"/state/.supervision-host-arm.* 2>/dev/null)"
-  : > "$home/slow-command-release"
+  : > "$home/watcher-release"
   stop_home_processes "$home"
   pass "host+hook: a left watcher that passes the stall bound falls back to a plain attach instead of hanging"
 }
