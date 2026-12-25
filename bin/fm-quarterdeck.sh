@@ -930,7 +930,7 @@ cmd_result() {
     case "$help" in *'--response'*) [ -z "$response" ] || extra=(--response "$response") ;; esac
     case "$help" in *'--status'*) case "$line" in
       'not applied: '*) extra+=(--status failed) ;;
-      *) extra+=(--status done) ;;
+      *) extra+=(--status 'done') ;;
     esac ;; esac
     case "$help" in
       *'--text'*) line_arg=(--text "$line") ;;
