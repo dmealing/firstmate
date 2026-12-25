@@ -38,6 +38,10 @@
 #   FM_DISPATCHER_SETTLE_SECS (default 10) so a burst becomes one event.
 #   A row a live session has drained but not acknowledged is left to it for
 #   FM_DISPATCHER_CLAIM_SECS (default 900).
+#   A repeat look whose recorded facts have not changed starts no conversation: it
+#   is booked again (bin/fm-look.sh). A model still looks once a task has gone
+#   FM_DISPATCHER_LOOK_LIMIT_SECS (default 14400, four hours; 0 for a model every
+#   time) without one.
 # At most FM_DISPATCHER_MAX (default 2) decisions run at once in the home;
 # bin/fm-decision.sh owns the machine-wide cap and everything after the start.
 # A script's event (deploy-ready) starts beside them: it runs no conversation, so
@@ -250,6 +254,8 @@ take_group() {  # <group> <task> <rows: epoch seq class rule kind lines>
   rm -rf "$d"
   if [ -d "$dir" ]; then cp -R "$dir" "$d"; else mkdir -p "$d"; fi || return 1
   class=$(cat "$d/class" 2>/dev/null) rule=$(cat "$d/rule" 2>/dev/null)
+  # More rows joined it, so it is compared again below.
+  [ "$class" != look ] || class=model rule=look-due
   while IFS=$'\t' read -r _ seq row_class row_rule _; do
     printf '%s\n' "$seq" >> "$d/rows"
     awk -F '\t' -v s="$seq" '$2 == s' "$STATE/.wake-queue" >> "$d/queue"
@@ -278,6 +284,8 @@ $(awk -F '\t' '$4 ~ /^followup:/ { n = split($4, part, ":"); print part[n] }' "$
   fi
   printf '%s\n' "$group" > "$d/group"
   printf '%s\n' "$task" > "$d/task"
+  if [ "$class" = model ] && "$SCRIPT_DIR/fm-look.sh" unchanged "$d" 2>/dev/null; then class=look rule=facts-unchanged; fi
+  beat
   printf '%s\n' "$class" > "$d/class"
   printf '%s\n' "$rule" > "$d/rule"
   # A crash between these two leaves the rows in the queue to be taken again.

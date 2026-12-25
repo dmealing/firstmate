@@ -714,7 +714,8 @@ stall_worktree_recent() {  # <id> <seconds>
   return "$rc"
 }
 
-# 0 when a transcript, subagents included, was written in the last <seconds>.
+# 0 when a transcript, subagents included, was written in the last <seconds>,
+# or that cannot be told.
 stall_transcript_recent() {  # <meta> <seconds>
   local dir hit
   while IFS= read -r dir; do

@@ -1840,6 +1840,66 @@ SH
   chmod +x "$dir/bin/fm-watch-arm.sh"
 }
 
+# A restarted session's first Stop: the previous session's finished claim is in
+# the ledger, the beacon is stale, and the real auto-arm fires beside the guard
+# but is slow to reach its claim. The delay is a sleep in a library only the
+# auto-arm sources, so nothing loads the machine.
+run_restarted_first_stop() {  # <dir> <autoarm-start-delay-seconds>
+  local dir=$1 delay=$2 home
+  home=$(cd "$dir" && pwd)
+  # shellcheck disable=SC2016 # the fake harness expands these inside its child shell.
+  FM_HOME="$home" FIXTURE_START_DELAY="$delay" CLAUDECODE=1 "$dir/fake-claude" -c '
+    printf "%s\n" "$$" > "$FM_HOME/state/.lock"
+    payload="{\"session_id\":\"sess-claude-mode\",\"stop_hook_active\":false}"
+    printf "%s" "$payload" | "$FM_HOME/bin/fm-claude-stop-autoarm.sh" >/dev/null 2>&1 &
+    autoarm=$!
+    printf "%s" "$payload" | bash "$FM_HOME/bin/fm-turnend-guard.sh" --claude 2>&1
+    status=$?
+    kill "$autoarm" 2>/dev/null
+    wait "$autoarm" 2>/dev/null
+    exit "$status"
+  ' 2>&1
+}
+
+make_restarted_dir() {  # <name>
+  local dir
+  dir=$(make_primary_dir "$TMP_ROOT/$1")
+  : > "$dir/state/task1.meta"
+  printf 'epoch=7 owner_pid=999999 outcome=rewake updated_at=1\n' > "$dir/state/.claude-autoarm-epoch"
+  touch -t 202001010000 "$dir/state/.claude-autoarm-epoch" "$dir/state/.last-watcher-beat"
+  install_integrated_autoarm "$dir"
+  # shellcheck disable=SC2016 # expanded by the sourcing auto-arm.
+  printf 'sleep "${FIXTURE_START_DELAY:-0}"\n' >> "$dir/bin/fm-supervision-engine-lib.sh"
+  printf '#!/usr/bin/env bash\nexec sleep 30\n' > "$dir/bin/fm-watch-arm.sh"
+  chmod +x "$dir/bin/fm-watch-arm.sh"
+  printf '%s\n' "$dir"
+}
+
+test_hook_claude_mode_allows_slow_starting_autoarm() {
+  local dir out status
+  dir=$(make_restarted_dir hook-claude-slow-start)
+  out=$(run_restarted_first_stop "$dir" 3); status=$?
+  expect_code 0 "$status" "a first stop beside a slow-starting auto-arm must end: $out"
+  assert_not_contains "$out" "TURN WOULD END BLIND" "a starting auto-arm drew the blind-turn warning"
+  pass "fm-turnend-guard --claude: waits for a slow-starting auto-arm to claim the home"
+}
+
+test_hook_claude_mode_blocks_when_starting_autoarm_never_claims() {
+  local dir out status
+  dir=$(make_restarted_dir hook-claude-start-hung)
+  out=$(FM_CLAUDE_AUTOARM_START_WAIT_SECS=2 run_restarted_first_stop "$dir" 20); status=$?
+  expect_code 2 "$status" "an auto-arm that never claims must still be refused"
+  assert_contains "$out" "TURN WOULD END BLIND" "hung auto-arm start lost the blind-turn banner"
+
+  dir=$(make_restarted_dir hook-claude-start-died)
+  printf 'exit 0\n' >> "$dir/bin/fm-supervision-engine-lib.sh"
+  out=$(run_restarted_first_stop "$dir" 0); status=$?
+  expect_code 2 "$status" "an auto-arm that exits without claiming must be refused"
+  assert_contains "$out" "TURN WOULD END BLIND" "dead auto-arm start lost the blind-turn banner"
+  assert_absent "$dir/state/.claude-autoarm-starting" "an exited auto-arm left its start record"
+  pass "fm-turnend-guard --claude: a start that never becomes a claim is still refused"
+}
+
 # The 2026-07-21 incident regression: after a spent forced continuation the old
 # one-shot loop guard ALLOWED a blind stop (stop_hook_active=true) while the
 # watcher was already dead. In --claude mode the guard must re-block instead.
@@ -3051,6 +3111,8 @@ test_hook_claude_mode_fail_open_requires_notice_and_failure_epoch
 test_hook_claude_mode_away_mode_never_uses_stop_autoarm_fail_open
 test_hook_claude_mode_allow_resets_budget
 test_hook_claude_mode_waits_for_late_claim
+test_hook_claude_mode_allows_slow_starting_autoarm
+test_hook_claude_mode_blocks_when_starting_autoarm_never_claims
 test_hook_claude_mode_secondmate_reblocks_like_primary
 test_hook_away_daemon_allows_between_watcher_cycles
 test_hook_away_daemon_allows_over_dead_watcher_lock

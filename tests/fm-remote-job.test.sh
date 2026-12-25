@@ -33,6 +33,8 @@ RECLAIM_FIRST_PID=
 RECLAIM_SECOND_PID=
 QUIET_WORKER_PID=
 SCAN_LANE_PID=
+RECLAIM_PEER_PID=
+RECLAIM_LOCK="$TMP_ROOT/reclaim-state/worker.lock"
 mkdir -p "$REMOTE_ROOT/bin" "$REMOTE_HOME" "$ACCOUNT_HOME" "$RUNTIME_BIN"
 
 # worker.pid records the serving child, not its restart supervisor, so stopping
@@ -43,6 +45,8 @@ cleanup_remote_job_fixture() {
   [ -z "$RECOVERY_WORKER_PID" ] || kill "$RECOVERY_WORKER_PID" 2>/dev/null || true
   [ -z "$REPEAT_WORKER_PID" ] || kill "$REPEAT_WORKER_PID" 2>/dev/null || true
   [ -z "$RESTART_SUPERVISOR_PID" ] || kill -KILL "$RESTART_SUPERVISOR_PID" 2>/dev/null || true
+  [ -z "$RECLAIM_PEER_PID" ] || kill -KILL "$RECLAIM_PEER_PID" 2>/dev/null || true
+  [ ! -f "$RECLAIM_LOCK/pid" ] || kill -KILL "$(cat "$RECLAIM_LOCK/pid")" 2>/dev/null || true
   [ -z "$LOST_TERM_PID" ] || kill -KILL "$LOST_TERM_PID" 2>/dev/null || true
   [ -z "$REPLACEMENT_OWNER_PID" ] || kill -KILL "$REPLACEMENT_OWNER_PID" 2>/dev/null || true
   [ -z "$QUIET_WORKER_PID" ] || kill -KILL "$QUIET_WORKER_PID" 2>/dev/null || true
@@ -1788,5 +1792,56 @@ RESTART_SUPERVISOR_PID=
 assert_grep "remote job worker exited 3 times; stopping the supervisor" "$TMP_ROOT/restart-supervisor.err" \
   "the restart guard did not explain why it stopped"
 pass "barely healthy worker failures remain bounded by the restart guard"
+
+# A supervisor clears the lock its dead child left behind while other starters
+# may be replacing that same lock. This test is such a peer: it holds the reclaim
+# mutex, replaces the dead lock, and only then lets the supervisor go on.
+start_reclaim_worker() { # [worker args...]
+  HOME="$ACCOUNT_HOME" FM_ROOT_OVERRIDE="$REMOTE_ROOT" \
+    FM_REMOTE_JOB_STATE_ROOT="${RECLAIM_LOCK%/*}" FM_REMOTE_JOB_PLATFORM_OVERRIDE=Linux \
+    "$REMOTE_ROOT/bin/fm-remote-job-worker.sh" "$@" >> "$TMP_ROOT/reclaim-worker.log" 2>&1 &
+}
+reclaim_owner() { cat "$RECLAIM_LOCK/pid" 2>/dev/null || true; }
+await_reclaim_owner() { # <failure message>
+  local _
+  for _ in $(seq 1 150); do
+    [ ! -f "${RECLAIM_LOCK%/*}/worker.ready" ] || [ -z "$(reclaim_owner)" ] || return 0
+    sleep 0.1
+  done
+  fail "$1"
+}
+reclaim_waiters() { find "${RECLAIM_LOCK%/*}" -maxdepth 1 -name 'worker.reclaim.owner.*' | wc -l | tr -d ' '; }
+
+start_reclaim_worker
+RESTART_SUPERVISOR_PID=$!
+await_reclaim_owner "the supervised worker did not become ready"
+RECLAIM_DEAD_PID=$(reclaim_owner)
+fm_remote_job_reload_lock_acquire "${RECLAIM_LOCK%/*}/worker.reclaim" || fail "the peer could not take the reclaim mutex"
+kill -KILL "$RECLAIM_DEAD_PID"
+for _ in $(seq 1 150); do
+  [ "$(reclaim_owner)" = "$RECLAIM_DEAD_PID" ] && [ "$(reclaim_waiters)" -lt 2 ] || break
+  sleep 0.1
+done
+[ "$(reclaim_owner)" = "$RECLAIM_DEAD_PID" ] \
+  || fail "the supervisor removed its dead child's lock while a peer was reclaiming it"
+[ "$(reclaim_waiters)" -eq 2 ] || fail "the supervisor never waited to clear its dead child's lock"
+rm -f -- "$RECLAIM_LOCK/pid" "$RECLAIM_LOCK/start" "$RECLAIM_LOCK/command" "${RECLAIM_LOCK%/*}/worker.ready"
+rmdir "$RECLAIM_LOCK"
+start_reclaim_worker --serve
+RECLAIM_PEER_PID=$!
+await_reclaim_owner "the replacement worker did not become ready"
+fm_remote_job_reload_lock_release "${RECLAIM_LOCK%/*}/worker.reclaim" || fail "the peer could not release the reclaim mutex"
+for _ in $(seq 1 150); do
+  kill -0 "$RESTART_SUPERVISOR_PID" 2>/dev/null || break
+  sleep 0.1
+done
+[ "$(reclaim_owner)" = "$RECLAIM_PEER_PID" ] || fail "the supervisor removed the lock of its dead child's replacement"
+! kill -0 "$RESTART_SUPERVISOR_PID" 2>/dev/null || fail "the supervisor kept a second worker beside the replacement"
+wait "$RESTART_SUPERVISOR_PID" || fail "the supervisor did not leave cleanly for the replacement worker"
+RESTART_SUPERVISOR_PID=
+kill -TERM "$RECLAIM_PEER_PID"
+await_term "$RECLAIM_PEER_PID" "$TMP_ROOT/reclaim-worker.log"
+RECLAIM_PEER_PID=
+pass "a supervisor clearing its dead child's lock leaves the replacement's lock alone"
 
 echo "ALL TESTS PASSED"

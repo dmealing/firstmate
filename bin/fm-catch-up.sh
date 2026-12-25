@@ -11,8 +11,8 @@
 # decisions the session has not seen. Otherwise it prints the decisions in the
 # journal (`decision.made` in state/fleet-ledger.jsonl) made since the last
 # catch-up, those the captain was told about first in line for the space, and
-# how to record a promise made in the reply. state/dispatch/catch-up-seen holds
-# the newest one shown.
+# how to record a promise made in the reply. Looks a script only booked again
+# are left out. state/dispatch/catch-up-seen holds the newest one shown.
 #
 # The whole output is at most 1,500 characters, which is under 500 tokens.
 # Always exits 0: a prompt is never held up for it.
@@ -43,7 +43,7 @@ SEEN="$STATE/dispatch/catch-up-seen"
 owns=no
 ! fm_dispatcher_owns "$STATE" "$CONFIG" || owns=yes
 seen=$(cat "$SEEN" 2>/dev/null) || seen=
-out=$(tail -n 20000 "$STATE/fleet-ledger.jsonl" 2>/dev/null | grep -F '"event":"decision.made"' | tail -n 500 \
+out=$(tail -n 20000 "$STATE/fleet-ledger.jsonl" 2>/dev/null | grep -F '"event":"decision.made"' | grep -vF '"class":"look"' | tail -n 500 \
   | jq -Rsr --arg seen "$seen" --arg owns "$owns" '
     def line: "- " + ((.ts // 0) | strftime("%H:%MZ")) + " " + (.task // "fleet") + ": " + (.summary // "")[0:170]
       + (if (.hand_to_live // "") != "" then " [for live firstmate: " + .hand_to_live[0:180] + "]"

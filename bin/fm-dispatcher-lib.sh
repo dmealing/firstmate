@@ -23,7 +23,8 @@
 #   events/<id>/         one event being handled:
 #     rows               its wake sequence numbers, one a line
 #     queue              those queue rows, verbatim
-#     task class rule    single values ("-" when the event names no task)
+#     task class rule    single values ("-" when the event names no task); class
+#                        is the router's, or `look` when a script books it again
 #     group              what later rows must match to join this event
 #     follow-ups         ids of the follow-ups this event fires
 #     worker             the decision worker's pid and process identity
@@ -32,6 +33,7 @@
 #     not-before         epoch before which no worker is started
 #     cursor lines       the status span the decision was shown
 #     outcome.json       what was decided; from here on no model is needed
+#     look               the task's recorded facts as the latest try started
 #     message prompt closing result.json errors
 #                        the conversation, rewritten by each try
 #     try                the running or cut-off try's session id; gone once
@@ -47,6 +49,8 @@
 #                        filed yet: {title, body} with, for a question, asks,
 #                        task (the event's) and, while it is being filed, target
 #   followups/<id>.json  waiting follow-ups (bin/fm-followup.sh)
+#   looks/<task>.json    what a model's last look at a task had before it: when, the
+#                        facts, and the notices it was about (bin/fm-look.sh)
 #   engine-failures      one byte per engine failure since the last success
 #   stalled              news of a stuck event is out; gone once none is stuck
 #   catch-up-seen        how much of the journal the session has been shown
