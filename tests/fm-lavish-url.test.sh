@@ -442,7 +442,7 @@ test_feedback_notification_routes_to_the_project_backlog_once() {
 }
 
 test_route_file_names_a_plan_place() {
-  local home out snap sid task rc
+  local home out err snap sid task asked_task rc
   if ! command -v work-axi >/dev/null 2>&1; then
     pass "skip: route --file placement needs work-axi"
     return 0
@@ -479,21 +479,100 @@ test_route_file_names_a_plan_place() {
     rc=0; lu "$home" route "$sid" 1 --file --unsorted why >/dev/null 2>&1 || rc=$?
     expect_code 1 "$rc" "unsorted feedback nobody asked for was filed"
     assert_no_grep "Lavish review feedback" "$home/data/backlog.md" "a refused filing wrote a row"
-    cp "$home/data/backlog.md" "$home/backlog.before"
-    out=$(lu "$home" route "$sid" 1 --file --unsorted why --asked "test fixture") || fail "filing as asked failed: $out"
+    assert_absent "$home/state/lavish-url/filed/$sid.1" "a refused filing left a claim"
+
+    rc=0; out=$(lu "$home" route "$sid" 1 --file --epic ep --asked "do it" --bug "broken" 2>&1) || rc=$?
+    expect_code 1 "$rc" "conflicting reasons were accepted"
+    assert_contains "$out" "give one reason only" "conflicting-reason refusal dropped add's message: $out"
+    assert_no_grep "Lavish review feedback" "$home/data/backlog.md" "a refused filing wrote a row"
+    assert_absent "$home/state/lavish-url/filed/$sid.1" "a refused filing left a claim"
+
+    rc=0; out=$(lu "$home" route "$sid" 1 --file --epic ep --type feature --bug "broken" 2>&1) || rc=$?
+    expect_code 1 "$rc" "wrong work type for --bug was accepted"
+    assert_contains "$out" "--bug is only for --type bug" "wrong-type refusal dropped add's message: $out"
+    assert_no_grep "Lavish review feedback" "$home/data/backlog.md" "a refused filing wrote a row"
+    assert_absent "$home/state/lavish-url/filed/$sid.1" "a refused filing left a claim"
+
+    out=$(lu "$home" route "$sid" 1 --file --unsorted why --asked "test fixture" 2>"$home/unsorted.err") \
+      || fail "filing as asked failed: $out $(cat "$home/unsorted.err")"
+    assert_equals "" "$(cat "$home/unsorted.err")" "filing --unsorted --asked drew unexpected stderr"
     task=$(field "$out" filed)
     assert_equals unsorted-t "$(work-axi show "$task" --json | jq -r .parent.key)" "--asked did not reach the Plan"
-    cp "$home/backlog.before" "$home/data/backlog.md"
+    assert_equals asked "$(work-axi show "$task" --json | jq -r .item.approval_basis)" "--asked did not record basis"
     rm -rf "${home:?}/state/lavish-url/filed/$sid.1"
-    work-axi rm "$task" >/dev/null 2>&1 || true
 
-    out=$(lu "$home" route "$sid" 1 --file --epic ep) || fail "filing with an epic failed: $out"
+    # Without a reason, --epic and --new-epic keep the backlog row, never make
+    # up a reason, and pass add's held-back notice through on stderr.
+    out=$(lu "$home" route "$sid" 1 --file --epic ep 2>"$home/held-epic.err") \
+      || fail "no-reason --epic filing failed: $out $(cat "$home/held-epic.err")"
     task=$(field "$out" filed)
-    assert_equals ep "$(work-axi show "$task" --json | jq -r .parent.key)" "the filed feedback is not in its epic"
+    assert_grep "$task" "$home/data/backlog.md" "a held-back --epic filing lost its backlog row"
+    err=$(cat "$home/held-epic.err")
+    assert_contains "$err" "holds $task back" "no-reason --epic filing dropped add's held-back message: $err"
+    assert_contains "$err" "--asked" "held-back message did not name --asked: $err"
+    assert_contains "$err" "--piece-of" "held-back message did not name --piece-of: $err"
+    assert_contains "$err" "--type bug --bug" "held-back message did not name --type bug --bug: $err"
+    assert_contains "$err" "--urgent" "held-back message did not name --urgent: $err"
+    ! work-axi show "$task" >/dev/null 2>&1 || fail "a no-reason --epic filing was added as an approved Plan item"
+    assert_equals false "$(work-axi may-start "$task" --json | jq -r .may_start)" "a no-reason --epic filing may start"
+    assert_equals waiting "$(work-axi wave list --json | jq -r --arg k "$task" '.ideas[] | select(.key == $k) | .state')" \
+      "a no-reason --epic filing is not waiting in the Next wave card"
+    rm -rf "${home:?}/state/lavish-url/filed/$sid.1"
+
+    out=$(lu "$home" route "$sid" 1 --file --new-epic "Fresh Area" --initiative ini 2>"$home/held-new.err") \
+      || fail "no-reason --new-epic filing failed: $out $(cat "$home/held-new.err")"
+    task=$(field "$out" filed)
+    assert_grep "$task" "$home/data/backlog.md" "a held-back --new-epic filing lost its backlog row"
+    err=$(cat "$home/held-new.err")
+    assert_contains "$err" "holds $task back" "no-reason --new-epic filing dropped add's held-back message: $err"
+    assert_equals false "$(work-axi may-start "$task" --json | jq -r .may_start)" "a no-reason --new-epic filing may start"
+    rm -rf "${home:?}/state/lavish-url/filed/$sid.1"
+
+    # Each Plan reason option reaches add and lets the task into the Plan.
+    out=$(lu "$home" route "$sid" 1 --file --epic ep --asked "please update the price" 2>"$home/asked.err") \
+      || fail "filing with --epic and --asked failed: $out $(cat "$home/asked.err")"
+    assert_equals "" "$(cat "$home/asked.err")" "--epic --asked drew unexpected stderr"
+    asked_task=$(field "$out" filed)
+    assert_equals ep "$(work-axi show "$asked_task" --json | jq -r .parent.key)" "the filed feedback is not in its epic"
+    assert_equals asked "$(work-axi show "$asked_task" --json | jq -r .item.approval_basis)" "--asked did not record basis"
+    assert_equals "please update the price" "$(work-axi show "$asked_task" --json | jq -r .item.approval_evidence)" "--asked lost evidence"
+    assert_equals true "$(work-axi may-start "$asked_task" --json | jq -r .may_start)" "--asked task cannot start"
+    rm -rf "${home:?}/state/lavish-url/filed/$sid.1"
+
+    out=$(lu "$home" route "$sid" 1 --file --epic ep --piece-of "$asked_task" 2>"$home/piece.err") \
+      || fail "filing with --piece-of failed: $out $(cat "$home/piece.err")"
+    assert_equals "" "$(cat "$home/piece.err")" "--piece-of drew unexpected stderr"
+    task=$(field "$out" filed)
+    assert_equals ep "$(work-axi show "$task" --json | jq -r .parent.key)" "--piece-of task is not in its epic"
+    assert_equals piece "$(work-axi show "$task" --json | jq -r .item.approval_basis)" "--piece-of did not record basis"
+    assert_equals "$asked_task" "$(work-axi show "$task" --json | jq -r .item.approval_evidence)" "--piece-of lost evidence"
+    assert_equals true "$(work-axi may-start "$task" --json | jq -r .may_start)" "--piece-of task cannot start"
+    rm -rf "${home:?}/state/lavish-url/filed/$sid.1"
+
+    out=$(lu "$home" route "$sid" 1 --file --epic ep --type bug --bug "price is stale" 2>"$home/bug.err") \
+      || fail "filing with --type bug --bug failed: $out $(cat "$home/bug.err")"
+    assert_equals "" "$(cat "$home/bug.err")" "--type bug --bug drew unexpected stderr"
+    task=$(field "$out" filed)
+    assert_equals ep "$(work-axi show "$task" --json | jq -r .parent.key)" "--bug task is not in its epic"
+    assert_equals bug "$(work-axi show "$task" --json | jq -r .item.work_type)" "--type bug was not recorded"
+    assert_equals bug "$(work-axi show "$task" --json | jq -r .item.approval_basis)" "--bug did not record basis"
+    assert_equals "price is stale" "$(work-axi show "$task" --json | jq -r .item.approval_evidence)" "--bug lost evidence"
+    assert_equals true "$(work-axi may-start "$task" --json | jq -r .may_start)" "--bug task cannot start"
+    rm -rf "${home:?}/state/lavish-url/filed/$sid.1"
+
+    out=$(lu "$home" route "$sid" 1 --file --epic ep --type=operation --urgent="storefront price wrong" 2>"$home/urgent.err") \
+      || fail "filing with --urgent failed: $out $(cat "$home/urgent.err")"
+    assert_equals "" "$(cat "$home/urgent.err")" "--urgent drew unexpected stderr"
+    task=$(field "$out" filed)
+    assert_equals ep "$(work-axi show "$task" --json | jq -r .parent.key)" "--urgent task is not in its epic"
+    assert_equals operation "$(work-axi show "$task" --json | jq -r .item.work_type)" "--type=operation was not recorded"
+    assert_equals urgent "$(work-axi show "$task" --json | jq -r .item.approval_basis)" "--urgent did not record basis"
+    assert_equals true "$(work-axi may-start "$task" --json | jq -r .may_start)" "--urgent task cannot start"
+
     out=$(lu "$home" route "$sid" 1 --file) || fail "a repeat needed a place: $out"
     assert_equals "$task" "$(field "$out" already-filed)" "a repeat filed the feedback twice"
   ) || exit 1
-  pass "route --file names the filed task's place in the Plan"
+  pass "route --file names the filed task's place and reason in the Plan"
 }
 
 test_route_refuses_to_file_unresolved_routes() {
