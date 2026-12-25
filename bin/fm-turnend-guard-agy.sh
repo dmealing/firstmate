@@ -33,6 +33,9 @@
 #     other than NO_TOOL_CALL) with {} without parking.
 #   - Verify session-lock ownership via bin/fm-session-lock-lib.sh so a
 #     read-only or foreign session never steals supervision.
+#   - Record the turn's final assistant reply in state/.host-mirror.jsonl via
+#     bin/fm-host-mirror.sh hook agy (non-blocking and fail-silent) in both
+#     main and secondmate homes.
 #   - At executionNum == the loop ceiling (default 180, overridable via
 #     FM_AGY_TURNEND_LOOP_CEILING) with supervision still needed, return one
 #     loud ceiling notice; past the ceiling, pass through with {}.
@@ -96,6 +99,10 @@ if ! fm_session_lock_owned_by_self "$STATE"; then
   fm_harness_pid_alive "$LOCK_PID" && allow_stop
   "$SCRIPT_DIR/fm-lock.sh" >/dev/null 2>&1 || allow_stop
   fm_session_lock_owned_by_self "$STATE" || allow_stop
+fi
+
+if [ -x "$SCRIPT_DIR/fm-host-mirror.sh" ]; then
+  printf '%s' "$PAYLOAD" | "$SCRIPT_DIR/fm-host-mirror.sh" hook agy >/dev/null 2>&1 || true
 fi
 
 # A turn must say what it waits on from the captain before the park starts.
