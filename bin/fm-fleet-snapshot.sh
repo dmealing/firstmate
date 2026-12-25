@@ -600,6 +600,10 @@ backlog_json() (  # [<backlog-path>] - defaults to this home's $BACKLOG
           | .hold_origin = ([$current[] | cap(.; "^Captain hold origin:[[:space:]]*(?<v>[A-Za-z0-9._-]+)$")
                              | select(. != null)] | .[0] // null)
           | .hold_unrelated = any($current[]; . == "Captain hold topic: none")
+          | .hold_topic = ([$current[] | cap(.; "^Captain hold topic:[[:space:]]*(?<v>[A-Za-z0-9._-]+)$")
+                            | select(. != null and . != "none")] | .[0] // null)
+          | .hold_topic_title = ([$current[] | cap(.; "^Captain hold topic title:[[:space:]]*(?<v>.+)$")
+                                  | select(. != null)] | .[0] // null)
           | .hold_options = (([$current[] | cap(.; "^Captain hold options:[[:space:]]*(?<v>\\[.*\\])$")
                                | select(. != null)] | .[0]) as $options
               | if $options == null then []
@@ -621,7 +625,7 @@ backlog_json() (  # [<backlog-path>] - defaults to this home's $BACKLOG
           | ($current[:([range(0; $current | length) as $i
                 | select($current[$i] | test("^Captain hold reconciled: ")) | $i][0]
               // ($current | length))]) as $question
-          | .hold_note = ([$question[] | select(test("^(Captain hold [a-z]+:|Origin:|Recommendation:)") | not)] | .[0] // null)
+          | .hold_note = ([$question[] | select(test("^(Captain hold [a-z]+( [a-z]+)?:|Origin:|Recommendation:)") | not)] | .[0] // null)
           | .hold_recommendation = ([$question[] | select(test("^Recommendation: "))] | .[0] // null)
           | .local_note = (.local_note
               // (if any(.body_lines[];

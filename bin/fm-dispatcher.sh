@@ -413,6 +413,21 @@ start_events() {
   fi
 }
 
+maybe_daily_deploy_card() {
+  local pending='' ts today hour daily_hour
+  for pending in "$STATE"/deploy/*/pending-ask.json; do
+    [ -f "$pending" ] || continue
+    ts=$(number "${FM_DEPLOY_NOW:-}" "$(now)")
+    daily_hour=$(number "${FM_DEPLOY_DAILY_HOUR:-}" 13)
+    today=$(date -u -d "@$ts" '+%Y-%m-%d' 2>/dev/null || date -u -r "$ts" '+%Y-%m-%d' 2>/dev/null || date -u '+%Y-%m-%d')
+    hour=$(date -u -d "@$ts" '+%H' 2>/dev/null || date -u -r "$ts" '+%H' 2>/dev/null || date -u '+%H')
+    if [ $((10#$hour)) -ge $((10#$daily_hour)) ] && [ "$(cat "$STATE/deploy/daily-card-last" 2>/dev/null)" != "$today" ]; then
+      "$SCRIPT_DIR/fm-deploy.sh" daily-card >/dev/null 2>> "$DISPATCH/worker.log" || log "daily deploy card could not be published"
+    fi
+    break
+  done
+}
+
 pass() {
   beat
   "$SCRIPT_DIR/fm-router.sh" log-queue >/dev/null 2>&1 || true
@@ -422,6 +437,7 @@ pass() {
   make_events
   beat
   start_events
+  maybe_daily_deploy_card
   beat
   [ "$(wc -c < "$DISPATCH/worker.log" 2>/dev/null || echo 0)" -le 1000000 ] || : > "$DISPATCH/worker.log"
 }
