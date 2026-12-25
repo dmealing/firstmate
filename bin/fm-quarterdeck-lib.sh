@@ -83,6 +83,15 @@
 #       counter while the stamp, and so the call, stay the same. An item whose
 #       occurrence records a replaced question is never reused.
 #
+#   fm_quarterdeck_reissued_occurrence <key-occurrence> <call-occurrence>
+#       The key occurrence for a new card of the same call, needed when the
+#       page cannot put the old card back: <call-occurrence> times 1000, plus
+#       how many times the call was given a new card. That stays clear of the
+#       counter fm_quarterdeck_generation uses for the task's later calls.
+#
+#   fm_quarterdeck_call_occurrence <key-occurrence>
+#       The call's own occurrence behind a key occurrence of either form.
+#
 #   fm_quarterdeck_replaced <record-json> <occurrence>
 #       0 when the record's resolution for <occurrence> is the reconcile
 #       bin/fm-captain-hold.sh writes for a replaced question, 1 else.
@@ -373,6 +382,18 @@ fm_quarterdeck_call_generation() {  # <state> <record-json>
     fi
   fi
   printf '%s\n' "$generation"
+}
+
+fm_quarterdeck_reissued_occurrence() {  # <key-occurrence> <call-occurrence>
+  if [ "$1" -ge $(($2 * 1000)) ]; then
+    printf '%s\n' $(($1 + 1))
+  else
+    printf '%s\n' $(($2 * 1000 + 1))
+  fi
+}
+
+fm_quarterdeck_call_occurrence() {  # <key-occurrence>
+  if [ "$1" -ge 1000 ]; then printf '%s\n' $(($1 / 1000)); else printf '%s\n' "$1"; fi
 }
 
 fm_quarterdeck_replaced() {  # <record-json> <occurrence>

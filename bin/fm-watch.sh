@@ -3419,18 +3419,23 @@ task_captain_call_open() {  # <task>
   return 0
 }
 
-# 0 while a relayed captain hold stays exempt: undated (`-`), or before 00:00
-# UTC on its well-formed [until=] date. A malformed (`?`) or unreadable date
-# re-arms the key, so a bad field never silences it.
+local_day_of() {  # <epoch>
+  date -d "@$1" +%Y-%m-%d 2>/dev/null || date -r "$1" +%Y-%m-%d 2>/dev/null
+}
+
+# 0 while a relayed captain hold stays exempt: undated (`-`), or before its
+# well-formed [until=] date on this machine's local calendar. A malformed (`?`)
+# or unreadable date re-arms the key, so a bad field never silences it.
 open_decision_hold_deferred() {  # <until-column> <now-epoch>
-  local until=$1 now=$2 rearm
+  local until=$1 now=$2 today
   case "$until" in
     -) return 0 ;;
     [0-9][0-9][0-9][0-9]-[0-1][0-9]-[0-3][0-9]) ;;
     *) return 1 ;;
   esac
-  rearm=$(fm_utc_iso_to_epoch "${until}T00:00:00Z") || return 1
-  [ "$now" -lt "$rearm" ]
+  fm_utc_iso_to_epoch "${until}T00:00:00Z" >/dev/null || return 1
+  today=$(local_day_of "$now") || return 1
+  [[ "$until" > "$today" ]]
 }
 
 # Opt-in durable decision-age backstop. The shared fold owns all transitions;
@@ -3447,7 +3452,7 @@ open_decision_hold_deferred() {  # <until-column> <now-epoch>
 # A `captain-hold-` key is a child home's captain hold relayed on its parent
 # channel (bin/fm-captain-hold.sh), already in the captain's hands, so it is
 # exempt by that key prefix alone. Its optional structured [until=YYYY-MM-DD]
-# field (`hold --until`) re-arms it from 00:00 UTC on that date; a malformed
+# field (`hold --until`) re-arms it when that local day starts; a malformed
 # field re-arms it at once rather than silencing it. Note text is never read
 # for either decision.
 # FM_OPEN_DECISION_OVERDUE_SECS defaults to 1800; repeats start at that delay,
@@ -3556,7 +3561,7 @@ captain_hold_due_tick() {  # [now-epoch], for deterministic clock callers
   if [ "$last" -ne 0 ] && [ "$now" -ge "$last" ] && [ "$((now - last))" -lt "$CAPTAIN_HOLD_DUE_READ_SECS" ]; then
     return 0
   fi
-  today=$(date -u -d "@$now" +%Y-%m-%d 2>/dev/null || date -u -r "$now" +%Y-%m-%d 2>/dev/null) || return 0
+  today=$(local_day_of "$now") || return 0
   ledger="$STATE/.captain-hold-due"
   if [ -e "$ledger" ] || [ -L "$ledger" ]; then
     [ -f "$ledger" ] && [ -r "$ledger" ] && [ ! -L "$ledger" ] || return 1

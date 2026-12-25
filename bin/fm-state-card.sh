@@ -135,7 +135,8 @@ printf '%s' "$summary" | jq -r \
   def opened: if .source == "status" then (.opened_epoch // null)
               elif (.hold_age_days | type) == "number" then $now - (.hold_age_days * 86400)
               else null end;
-  ($now | strftime("%Y-%m-%d")) as $today
+  # Put-off dates come due on the local day of this machine.
+  ($now | strflocaltime("%Y-%m-%d")) as $today
   | def past_due: (.hold_until // "") as $d | $d != "" and $d <= $today;
   def aged_out: ((.hold_until // null) == null or (.source == "status" and (past_due | not)))
     and (age_days | type) == "number" and age_days >= $max_age;
