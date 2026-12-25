@@ -488,6 +488,7 @@ family_for_basename() {
     fm-extension-binding.test.sh|fm-gate-skip.test.sh|fm-gitignore-config.test.sh|\
     fm-no-require-no-mistakes.test.sh|fm-peek-remote.test.sh|\
     fm-pending-reply.test.sh|fm-pi-branch-extension.test.sh|fm-private-names.test.sh|\
+    fm-public-privacy.test.sh|\
     fm-procevent-extension-errors.test.sh|fm-procevent-quota.test.sh|fm-procevent-when.test.sh|fm-procevent.test.sh|\
     fm-live-gate.test.sh|\
     fm-project-origin.test.sh|fm-public-followup.test.sh|fm-quota-choose.test.sh|\

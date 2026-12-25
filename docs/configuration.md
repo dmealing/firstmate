@@ -1483,12 +1483,13 @@ Every allowed skip appends one JSON line to `state/gate-skips.jsonl`, inspectabl
 ## Private-names list (config/private-names-list)
 
 The optional local, gitignored `config/private-names-list` file holds the path to a newline-delimited extended-regex private-names list.
-When the file is absent, `bin/fm-private-names.sh` does nothing.
+When the file is absent, `bin/fm-private-names.sh` does nothing unless the machine-wide check (`bin/fm-public-privacy.sh`) is installed, in which case a missing or unreadable list refuses publication to public or unknown repositories in every mode.
 When the list cannot be read, or matches what a public repository would receive, these refuse and report only file and line numbers: the per-task pre-push hook that `bin/fm-git-strip-ai-trailers.sh install` writes, `bin/fm-validation-admit.sh`, `bin/fm-gate-skip.sh check`, and `bin/fm-pr-merge.sh`.
+[`bin/fm-public-privacy.sh`](../bin/fm-public-privacy.sh) installs the machine-wide Git 2.54+ hooks (covering validation-service pushes, commits, branch names, home paths, host name, and account name, report-only outside `axi-toolkit` until `hook.fm-public-privacy.enforce` changes) and the `gh` wrapper that blanks private text in public pull request titles and descriptions.
 The check reads the added lines, added or renamed file names, and message of every commit, and the merge step also reads the pull request's title and body and the caller's merge arguments.
 All four stops share one visibility lookup for GitHub, GitLab, and Forgejo (using origin's visibility for local path or `file://` push destinations): private repositories are skipped, and public or unknown ones are checked.
 On GitLab and Forgejo, the merge check requires the pull request head to exist in the local worktree and refuses otherwise.
-It does not cover Gerrit publishing, external-review uploads, or pushes the validation service makes itself.
+The per-task hooks do not cover Gerrit publishing or external-review uploads; pushes the validation service makes itself are covered once `bin/fm-public-privacy.sh install` is active.
 Secondmate homes inherit the file, which carries only the path, so the path must be readable in each home.
 The file is captain-only, no list ships in tracked code, and [`bin/fm-private-names.sh`](../bin/fm-private-names.sh) owns exact flags, visibility checks, and exit codes.
 

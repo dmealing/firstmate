@@ -1,0 +1,448 @@
+#!/usr/bin/env bash
+# Behavior tests for bin/fm-public-privacy.sh and the unified privacy checks in
+# bin/fm-private-names.sh:
+# - Git 2.54+ hook.<name>.event/.command install, status, remove via GIT_CONFIG_GLOBAL
+#   (never writing core.hooksPath; works alongside worktree config.worktree core.hooksPath)
+# - pre-commit, commit-msg, and pre-push refusal on public/unknown repos for listed
+#   words (sample-shop), home paths, hostname, and account name across added lines,
+#   added/renamed filenames, commit messages, and branch names, never printing the word
+# - report-only everywhere by default, refusing only axi-toolkit, flipped by one setting
+# - no bypass switch (--enforce off/none/false refused)
+# - gh wrapper blanking private details in public PR titles/descriptions (flags, files,
+#   and stdin) while passing private repos and non-PR commands untouched
+# - fail-closed refusal when list is missing/empty on an installed computer in every mode
+#   (including report-only, fm-private-names.sh, and gh wrapper), while staying a no-op
+#   for unconfigured computers without the hook installed and for private repositories
+# - binary-safe scanning: real PNG, ZIP, and gzip files containing private text do not
+#   raise false alarms, while binary filenames and plain text files still stop leaks
+set -u
+
+# shellcheck source=tests/lib.sh
+. "$(dirname "${BASH_SOURCE[0]}")/lib.sh"
+
+PUB="$ROOT/bin/fm-public-privacy.sh"
+PN="$ROOT/bin/fm-private-names.sh"
+TMP_ROOT=$(fm_test_tmproot fm-public-privacy)
+fm_git_identity fmtest fmtest@example.invalid
+HOME_ROOT="/$(printf '%s' home)"
+
+# Build an isolated environment with fake hostname, id, and gh binaries.
+make_env() {  # <name> [host] [acct]
+  local name=$1 host=${2:-cedar-box.local} acct=${3:-mira_acct} d fb real_gh_dir
+  d="$TMP_ROOT/$name"
+  fb="$d/fakebin"
+  real_gh_dir="$d/real-gh-bin"
+  mkdir -p "$d/home/config" "$d/home/data" "$d/home/state" "$fb" "$real_gh_dir" "$d/gh-wrap-bin"
+  cat > "$fb/hostname" <<SH
+#!/usr/bin/env bash
+printf '%s\n' '$host'
+SH
+  cat > "$fb/id" <<SH
+#!/usr/bin/env bash
+printf '%s\n' '$acct'
+SH
+  cat > "$real_gh_dir/gh" <<'SH'
+#!/usr/bin/env bash
+if [ "${1:-}" = api ]; then
+  case "${2:-}" in
+    repos/*/private-*|repos/*/*-private) printf 'true\n'; exit 0 ;;
+    repos/*/unknown-*) exit 1 ;;
+    *) printf 'false\n'; exit 0 ;;
+  esac
+fi
+if [ -n "${FAKE_GH_LOG:-}" ]; then
+  {
+    printf 'ARGS:'
+    for a in "$@"; do printf ' [%s]' "$a"; done
+    printf '\n'
+    i=1
+    while [ "$i" -le "$#" ]; do
+      arg="${!i}"
+      case "$arg" in
+        -F|--body-file)
+          nxt=$((i + 1))
+          val="${!nxt}"
+          if [ "$val" = "-" ]; then
+            printf 'BODY_STDIN:%s\n' "$(cat)"
+          else
+            printf 'BODY_FILE:%s\n' "$(cat "$val")"
+          fi
+          ;;
+        --body-file=*)
+          val=${arg#--body-file=}
+          if [ "$val" = "-" ]; then
+            printf 'BODY_STDIN:%s\n' "$(cat)"
+          else
+            printf 'BODY_FILE:%s\n' "$(cat "$val")"
+          fi
+          ;;
+      esac
+      i=$((i + 1))
+    done
+  } >> "$FAKE_GH_LOG"
+fi
+printf 'https://github.com/example/axi-toolkit/pull/99\n'
+SH
+  chmod +x "$fb/hostname" "$fb/id" "$real_gh_dir/gh"
+  printf 'sample-shop\n' > "$d/list.txt"
+  printf '%s\n' "$d/list.txt" > "$d/home/config/private-names-list"
+  printf '%s\n' "$d"
+}
+
+run_in_env() {  # <env-dir> <cmd...>
+  local d=$1; shift
+  GIT_CONFIG_GLOBAL="$d/gitconfig" \
+  HOME="$HOME_ROOT/mira_home" \
+  USER="mira_acct" \
+  LOGNAME="mira_acct" \
+  FM_HOME="$d/home" \
+  FM_CONFIG_OVERRIDE="$d/home/config" \
+  PATH="$d/gh-wrap-bin:$d/fakebin:$d/real-gh-bin:$PATH" \
+  "$@"
+}
+
+init_repo() {  # <dir> <origin-url>
+  local r=$1 url=$2
+  mkdir -p "$r"
+  git -C "$r" init -q -b main
+  git -C "$r" config user.email test@example.test
+  git -C "$r" config user.name Test
+  [ -z "$url" ] || git -C "$r" remote add origin "$url"
+  printf 'base clean line\n' > "$r/base.txt"
+  git -C "$r" add base.txt
+  GIT_CONFIG_GLOBAL=/dev/null git -C "$r" commit -qm "initial"
+}
+
+test_install_status_remove_and_no_bypass() {
+  local d out rc
+  d=$(make_env lifecycle)
+
+  # Before install: status exits 1 and says installed: no.
+  out=$(run_in_env "$d" bash "$PUB" status --gh-dir "$d/gh-wrap-bin" 2>&1); rc=$?
+  expect_code 1 "$rc" "status before install must exit 1"
+  assert_contains "$out" "installed: no" "status reports not installed"
+
+  # No bypass switch allowed on install.
+  for bad in off none false 0 disable; do
+    out=$(run_in_env "$d" bash "$PUB" install --config "$d/home/config" --enforce "$bad" 2>&1); rc=$?
+    expect_code 2 "$rc" "install --enforce $bad must be refused"
+    assert_contains "$out" "no bypass switch" "refusal explains no bypass switch"
+  done
+
+  # Install hooks + gh wrapper symlink into throwaway GIT_CONFIG_GLOBAL.
+  out=$(run_in_env "$d" bash "$PUB" install --config "$d/home/config" --gh-dir "$d/gh-wrap-bin" 2>&1); rc=$?
+  expect_code 0 "$rc" "install must succeed: $out"
+  assert_contains "$out" "installed: yes" "install reports installed"
+  assert_contains "$out" "enforce: axi-toolkit" "default enforce is axi-toolkit"
+
+  # Verify Git 2.54+ hook.<name>.event/.command entries exist and core.hooksPath is NEVER set.
+  out=$(GIT_CONFIG_GLOBAL="$d/gitconfig" git config --global --get-regexp '^hook\.' 2>&1)
+  assert_contains "$out" "hook.fm-public-privacy-pre-commit.event pre-commit" "pre-commit event registered"
+  assert_contains "$out" "hook.fm-public-privacy-commit-msg.event commit-msg" "commit-msg event registered"
+  assert_contains "$out" "hook.fm-public-privacy-pre-push.event pre-push" "pre-push event registered"
+  if GIT_CONFIG_GLOBAL="$d/gitconfig" git config --global --get core.hooksPath >/dev/null 2>&1; then
+    fail "install must never set core.hooksPath"
+  fi
+
+  # Status after install: exit 0, list present, gh wrapper active.
+  out=$(run_in_env "$d" bash "$PUB" status --gh-dir "$d/gh-wrap-bin" 2>&1); rc=$?
+  expect_code 0 "$rc" "status after install must exit 0: $out"
+  assert_contains "$out" "installed: yes" "status reports installed"
+  assert_contains "$out" "list: present" "status reports list present"
+  assert_contains "$out" "gh_wrapper: active" "status reports gh wrapper active"
+  assert_not_contains "$out" "sample-shop" "status must never print list entries"
+
+  # Remove cleans git config entries and gh wrapper symlink without touching non-wrapper binaries.
+  out=$(run_in_env "$d" bash "$PUB" remove --gh-dir "$d/gh-wrap-bin" 2>&1); rc=$?
+  expect_code 0 "$rc" "remove must succeed"
+  assert_contains "$out" "installed: no" "remove reports uninstalled"
+  [ ! -e "$d/gh-wrap-bin/gh" ] || fail "remove must delete wrapper symlink"
+  if GIT_CONFIG_GLOBAL="$d/gitconfig" git config --global --get-regexp '^hook\.fm-public-privacy' >/dev/null 2>&1; then
+    fail "remove left hook entries behind"
+  fi
+  # Refuse to overwrite an existing non-wrapper gh binary.
+  printf '#!/bin/sh\necho real\n' > "$d/gh-wrap-bin/gh"
+  chmod +x "$d/gh-wrap-bin/gh"
+  out=$(run_in_env "$d" bash "$PUB" install --config "$d/home/config" --gh-dir "$d/gh-wrap-bin" 2>&1); rc=$?
+  expect_code 1 "$rc" "install must refuse to overwrite a non-wrapper gh binary"
+  assert_contains "$out" "refusing to overwrite" "overwrite refusal explains why"
+
+  pass "install, status, remove use Git 2.54+ hook config, never core.hooksPath, and forbid bypass"
+}
+
+test_commit_push_all_kinds_and_worktree_hookspath() {
+  local d r bare out rc
+  d=$(make_env hooks)
+  run_in_env "$d" bash "$PUB" install --config "$d/home/config" >/dev/null 2>&1 || fail "install failed"
+
+  # Public axi-toolkit repo (enforced by default).
+  r="$d/axi-toolkit"
+  bare="$d/axi-toolkit.git"
+  git init -q --bare "$bare"
+  init_repo "$r" "git@github.com:dmealing/axi-toolkit.git"
+  git -C "$r" remote add dest "$bare"
+  GIT_CONFIG_GLOBAL=/dev/null git -C "$r" push -q dest main
+
+  # 1. pre-commit stops listed word, home path, hostname, account name in added lines and filename.
+  git -C "$r" checkout -q -b feature/ok
+  printf 'listed sample-shop\npath %s/mira_home/file\nhost cedar-box\nacct mira_acct\n' "$HOME_ROOT" > "$r/doc.txt"
+  : > "$r/named-sample-shop.txt"
+  git -C "$r" add doc.txt named-sample-shop.txt
+  out=$(run_in_env "$d" git -C "$r" commit -m "clean msg" 2>&1); rc=$?
+  expect_code 1 "$rc" "pre-commit must stop public axi-toolkit commit with private details"
+  assert_contains "$out" "project=dmealing/axi-toolkit" "reports project"
+  assert_contains "$out" "private-list=" "reports private-list kind and count"
+  assert_contains "$out" "home-path=" "reports home-path kind and count"
+  assert_contains "$out" "host-name=" "reports host-name kind and count"
+  assert_contains "$out" "account-name=" "reports account-name kind and count"
+  assert_contains "$out" "(added-file-name):0: private-list" "redacts private filename"
+  assert_contains "$out" "doc.txt:1: private-list" "reports file:line"
+  assert_not_contains "$out" "sample-shop" "never prints listed word"
+  assert_not_contains "$out" "cedar-box" "never prints hostname"
+  assert_not_contains "$out" "mira_acct" "never prints account name"
+  assert_not_contains "$out" "mira_home" "never prints home path"
+  git -C "$r" reset -q HEAD doc.txt named-sample-shop.txt
+  rm -f "$r/doc.txt" "$r/named-sample-shop.txt"
+
+  # 2. commit-msg stops private word and home path in commit message.
+  printf 'clean content\n' > "$r/clean.txt"
+  git -C "$r" add clean.txt
+  out=$(run_in_env "$d" git -C "$r" commit -m "mentions sample-shop and ~/secret" 2>&1); rc=$?
+  expect_code 1 "$rc" "commit-msg must stop private details in commit message"
+  assert_contains "$out" "commit-message:1: private-list" "reports commit-message finding"
+  assert_contains "$out" "commit-message:1: home-path" "reports home-path in prose"
+  assert_not_contains "$out" "sample-shop" "never prints listed word in commit-msg refusal"
+
+  # 3. pre-commit stops private branch name without printing the branch name.
+  git -C "$r" checkout -q -b feat/sample-shop-work
+  out=$(run_in_env "$d" git -C "$r" commit -m "clean message" 2>&1); rc=$?
+  expect_code 1 "$rc" "pre-commit must stop private branch name"
+  assert_contains "$out" "(branch-name):0: private-list" "reports redacted branch-name finding"
+  assert_not_contains "$out" "sample-shop" "never prints private branch name"
+
+  # 4. Simulate no-mistakes worktree with config.worktree core.hooksPath override pushing
+  #    a detached SHA to a URL-style remote (<sha>:refs/heads/<branch>).
+  git -C "$r" checkout -q -b fm/leak-push
+  printf 'clean\n' > "$r/clean.txt"
+  git -C "$r" add clean.txt
+  GIT_CONFIG_GLOBAL=/dev/null git -C "$r" commit -qm "clean commit"
+  printf 'bad sample-shop\n' > "$r/leak.txt"
+  git -C "$r" add leak.txt
+  GIT_CONFIG_GLOBAL=/dev/null git -C "$r" commit -qm "add leak"
+  local sha; sha=$(git -C "$r" rev-parse HEAD)
+  git -C "$r" config extensions.worktreeConfig true
+  mkdir -p "$d/empty-hooks"
+  git -C "$r" config --worktree core.hooksPath "$d/empty-hooks"
+  out=$(run_in_env "$d" git -C "$r" push "$bare" "$sha:refs/heads/fm/sample-shop-branch" 2>&1); rc=$?
+  expect_code 1 "$rc" "pre-push must still run and refuse even when config.worktree overrides core.hooksPath"
+  assert_contains "$out" "hook=pre-push" "identifies pre-push hook"
+  assert_contains "$out" "leak.txt:1: private-list" "reports leaked file:line"
+  assert_contains "$out" "(branch-name):0: private-list" "reports leaked pushed branch name"
+  assert_not_contains "$out" "sample-shop" "never prints listed word on push refusal"
+  if git -C "$bare" rev-parse --verify --quiet refs/heads/fm/sample-shop-branch >/dev/null 2>&1; then
+    fail "refused push must not reach remote"
+  fi
+
+  # 5. Allow-list clears exact host/account match, never private-list or home-path.
+  printf 'cedar-box # allowed machine label\n' > "$d/home/config/public-privacy-allow"
+  git -C "$r" checkout -q -b fm/allow-test main
+  printf 'mentions cedar-box cleanly\n' > "$r/ok-host.txt"
+  git -C "$r" add ok-host.txt
+  out=$(run_in_env "$d" git -C "$r" commit -m "allowed host" 2>&1); rc=$?
+  expect_code 0 "$rc" "allow-list must clear allowed host-name: $out"
+
+  pass "hooks catch all 4 kinds across added lines, filenames, commit messages, and branch names even with worktree core.hooksPath"
+}
+
+test_report_only_default_and_one_setting_flip() {
+  local d r out rc
+  d=$(make_env report-only)
+  run_in_env "$d" bash "$PUB" install --config "$d/home/config" >/dev/null 2>&1 || fail "install failed"
+
+  # Non-axi-toolkit public repo: report-only by default (reports findings, exits 0).
+  r="$d/other-public"
+  init_repo "$r" "git@github.com:dmealing/other-public.git"
+  git -C "$r" checkout -q -b feat/check
+  printf 'has sample-shop\n' > "$r/a.txt"
+  git -C "$r" add a.txt
+  out=$(run_in_env "$d" git -C "$r" commit -m "clean" 2>&1); rc=$?
+  expect_code 0 "$rc" "non-axi-toolkit public repo must be report-only by default: $out"
+  assert_contains "$out" "project=dmealing/other-public" "report-only names project"
+  assert_contains "$out" "mode=report-only" "report-only states mode"
+  assert_contains "$out" "private-list=1" "report-only reports kind and count"
+  assert_not_contains "$out" "sample-shop" "report-only never prints matched word"
+
+  # Flip the ONE setting to enforce everywhere.
+  GIT_CONFIG_GLOBAL="$d/gitconfig" git config --global hook.fm-public-privacy.enforce all
+  printf 'another sample-shop\n' > "$r/b.txt"
+  git -C "$r" add b.txt
+  out=$(run_in_env "$d" git -C "$r" commit -m "clean" 2>&1); rc=$?
+  expect_code 1 "$rc" "setting hook.fm-public-privacy.enforce=all must refuse on other public repos"
+  assert_contains "$out" "mode=enforce" "enforced mode stated"
+  assert_not_contains "$out" "sample-shop" "never prints matched word"
+
+  pass "report-only outside axi-toolkit by default; one git config setting enforces everywhere"
+}
+
+test_gh_wrapper_blanks_public_pr_text_and_skips_private() {
+  local d out rc log
+  d=$(make_env gh-wrap)
+  run_in_env "$d" bash "$PUB" install --config "$d/home/config" --gh-dir "$d/gh-wrap-bin" >/dev/null 2>&1 || fail "install failed"
+  log="$d/gh.log"
+
+  # 1. Public PR create with inline title + stdin body-file (-F -): private parts blanked, text passes, count printed.
+  printf 'Fix for sample-shop at %s/mira_home/work on cedar-box by mira_acct\n' "$HOME_ROOT" > "$d/in-body.txt"
+  out=$(FAKE_GH_LOG="$log" run_in_env "$d" gh pr create --repo dmealing/axi-toolkit \
+    --title "Update sample-shop helper" --body-file - < "$d/in-body.txt" 2>&1); rc=$?
+  expect_code 0 "$rc" "public gh pr create must pass after blanking: $out"
+  assert_contains "$out" "blanked 5 private match(es) in PR text" "prints blanked count"
+  assert_contains "$out" "project=dmealing/axi-toolkit" "names project in blanking summary"
+  assert_not_contains "$out" "sample-shop" "never prints private word in stderr"
+  assert_not_contains "$out" "cedar-box" "never prints hostname in stderr"
+  assert_grep '[Update [redacted] helper]' "$log" "title passed to real gh is blanked"
+  assert_grep 'BODY_STDIN:Fix for [redacted] at [redacted] on [redacted] by [redacted]' "$log" "stdin body passed to real gh is blanked"
+  assert_no_regex 'sample-shop|cedar-box|mira_acct|mira_home' "$log" "real gh never receives private details"
+
+  # 2. Public PR edit with --body-file <path>: original file stays untouched, temp blanked file sent to real gh.
+  : > "$log"
+  printf 'Notes about sample-shop\n' > "$d/orig-body.md"
+  out=$(FAKE_GH_LOG="$log" run_in_env "$d" gh pr edit 42 --repo dmealing/axi-toolkit --body-file "$d/orig-body.md" 2>&1); rc=$?
+  expect_code 0 "$rc" "public gh pr edit must pass after blanking: $out"
+  assert_contains "$out" "blanked 1 private match(es)" "prints blanked count on edit"
+  assert_grep 'BODY_FILE:Notes about [redacted]' "$log" "body file passed to real gh is blanked"
+  assert_grep 'sample-shop' "$d/orig-body.md" "caller original body file is not mutated"
+
+  # 3. Private repo PR create passes through completely untouched (no blanking).
+  : > "$log"
+  out=$(FAKE_GH_LOG="$log" run_in_env "$d" gh pr create --repo dmealing/private-app \
+    --title "Private sample-shop" --body "Runs on cedar-box" 2>&1); rc=$?
+  expect_code 0 "$rc" "private gh pr create must pass untouched: $out"
+  assert_not_contains "$out" "blanked" "private PR prints no blanking notice"
+  assert_grep '[Private sample-shop]' "$log" "private PR title is untouched"
+  assert_grep '[Runs on cedar-box]' "$log" "private PR body is untouched"
+
+  # 4. Non-PR gh commands pass straight through untouched.
+  : > "$log"
+  out=$(FAKE_GH_LOG="$log" run_in_env "$d" gh issue list --repo dmealing/axi-toolkit 2>&1); rc=$?
+  expect_code 0 "$rc" "non-PR gh command passes through"
+  assert_grep '[issue] [list]' "$log" "real gh received non-PR command"
+
+  pass "gh wrapper blanks private details in public PR titles/descriptions, prints count, and skips private repos"
+}
+
+test_missing_list_refuses_when_installed_and_spares_private_and_uninstalled() {
+  local d r_pub r_priv bare_priv out rc log
+  d=$(make_env no-list)
+  run_in_env "$d" bash "$PUB" install --config "$d/home/config" --gh-dir "$d/gh-wrap-bin" >/dev/null 2>&1 || fail "install failed"
+  # Remove the list setting completely.
+  rm -f "$d/home/config/private-names-list" "$d/list.txt"
+  log="$d/gh.log"
+
+  # 1. Installed computer without list refuses public commit EVEN in report-only repo.
+  r_pub="$d/other-public"
+  init_repo "$r_pub" "git@github.com:dmealing/other-public.git"
+  printf 'completely clean\n' > "$r_pub/clean.txt"
+  git -C "$r_pub" add clean.txt
+  out=$(run_in_env "$d" git -C "$r_pub" commit -m "clean" 2>&1); rc=$?
+  expect_code 1 "$rc" "missing list must refuse even in report-only mode"
+  assert_contains "$out" "refusing to publish to a public project" "missing-list message is clear"
+
+  # 2. Installed computer without list refuses bin/fm-private-names.sh on public repo.
+  GIT_CONFIG_GLOBAL=/dev/null git -C "$r_pub" commit -qm "clean"
+  out=$(run_in_env "$d" bash "$PN" "$r_pub" main~1..HEAD 2>&1); rc=$?
+  expect_code 1 "$rc" "fm-private-names.sh must refuse without list when check is installed"
+
+  # 3. Installed computer without list refuses gh pr create on public repo before calling real gh.
+  : > "$log"
+  out=$(FAKE_GH_LOG="$log" run_in_env "$d" gh pr create --repo dmealing/other-public --title "Clean" --body "Clean" 2>&1); rc=$?
+  expect_code 1 "$rc" "gh wrapper must refuse public PR without list"
+  [ ! -s "$log" ] || fail "real gh must not be called when list is missing"
+
+  # 4. Private repository STILL works cleanly on an installed computer without list!
+  r_priv="$d/private-app"
+  bare_priv="$d/private-app.git"
+  git init -q --bare "$bare_priv"
+  init_repo "$r_priv" "git@github.com:dmealing/private-app.git"
+  git -C "$r_priv" remote add dest "$bare_priv"
+  printf 'contains sample-shop and cedar-box\n' > "$r_priv/work.txt"
+  git -C "$r_priv" add work.txt
+  out=$(run_in_env "$d" git -C "$r_priv" commit -m "private commit with sample-shop" 2>&1); rc=$?
+  expect_code 0 "$rc" "private repo commit must pass even without list: $out"
+  out=$(run_in_env "$d" git -C "$r_priv" push -q dest main 2>&1); rc=$?
+  expect_code 0 "$rc" "private repo push must pass even without list: $out"
+  out=$(FAKE_GH_LOG="$log" run_in_env "$d" gh pr create --repo dmealing/private-app --title "Private" --body "Private" 2>&1); rc=$?
+  expect_code 0 "$rc" "private repo gh pr create must pass even without list: $out"
+
+  # 5. Uninstalled computer (other users of public code) without list: fm-private-names.sh still skips cleanly.
+  run_in_env "$d" bash "$PUB" remove --gh-dir "$d/gh-wrap-bin" >/dev/null 2>&1 || fail "remove failed"
+  out=$(run_in_env "$d" bash "$PN" "$r_pub" main~1..HEAD 2>&1); rc=$?
+  expect_code 0 "$rc" "uninstalled computer without list must keep skipping cleanly: $out"
+  assert_contains "$out" "no private-names list configured" "uninstalled notice preserved"
+
+  pass "missing list refuses public publishing in every mode when installed, spares private repos and uninstalled users"
+}
+
+test_binary_images_and_archives_no_false_alarm() {
+  local d r bare out rc
+  d=$(make_env binary)
+  run_in_env "$d" bash "$PUB" install --config "$d/home/config" --enforce all >/dev/null 2>&1 || fail "install failed"
+
+  r="$d/axi-toolkit"
+  bare="$d/axi-toolkit.git"
+  git init -q --bare "$bare"
+  init_repo "$r" "git@github.com:dmealing/axi-toolkit.git"
+  git -C "$r" remote add dest "$bare"
+  GIT_CONFIG_GLOBAL=/dev/null git -C "$r" push -q dest main
+  git -C "$r" checkout -q -b feat/assets
+
+  # Generate a real PNG, a real ZIP archive, and a real gzip archive whose bytes contain sample-shop + host/acct/home.
+  python3 - "$r" "$HOME_ROOT" <<'PY'
+import gzip, os, struct, sys, zipfile, zlib
+repo, hroot = sys.argv[1:3]
+payload = f"sample-shop cedar-box mira_acct {hroot}/mira_home".encode()
+# Valid 1x1 PNG with uncompressed tEXt chunk carrying the payload bytes verbatim.
+def chunk(t, b): return struct.pack(">I", len(b)) + t + b + struct.pack(">I", zlib.crc32(t + b) & 0xffffffff)
+ihdr = struct.pack(">IIBBBBB", 1, 1, 8, 2, 0, 0, 0)
+idat = zlib.compress(b"\x00\x00\x00\x00")
+png = b"\x89PNG\r\n\x1a\n" + chunk(b"IHDR", ihdr) + chunk(b"tEXt", b"Comment\x00" + payload) + chunk(b"IDAT", idat) + chunk(b"IEND", b"")
+open(os.path.join(repo, "logo.png"), "wb").write(png)
+# Valid ZIP archive (stored uncompressed so payload bytes appear verbatim inside).
+with zipfile.ZipFile(os.path.join(repo, "bundle.zip"), "w", compression=zipfile.ZIP_STORED) as zf:
+    zf.writestr("meta.txt", payload)
+# Valid gzip archive.
+with gzip.open(os.path.join(repo, "data.gz"), "wb") as gf:
+    gf.write(payload)
+PY
+  git -C "$r" add logo.png bundle.zip data.gz
+  out=$(run_in_env "$d" git -C "$r" commit -m "add binary image and archives" 2>&1); rc=$?
+  expect_code 0 "$rc" "binary PNG/ZIP/gzip must not raise a false alarm on pre-commit: $out"
+  out=$(run_in_env "$d" git -C "$r" push -q dest feat/assets 2>&1); rc=$?
+  expect_code 0 "$rc" "binary PNG/ZIP/gzip must not raise a false alarm on pre-push: $out"
+
+  # A binary image whose FILENAME contains a private word MUST still be caught (without printing the filename).
+  cp "$r/logo.png" "$r/sample-shop.png"
+  git -C "$r" add sample-shop.png
+  out=$(run_in_env "$d" git -C "$r" commit -m "bad binary filename" 2>&1); rc=$?
+  expect_code 1 "$rc" "private word in binary filename must still be caught"
+  assert_contains "$out" "(added-file-name):0: private-list" "binary filename hit is redacted"
+  assert_not_contains "$out" "sample-shop" "never prints private binary filename"
+  git -C "$r" reset -q HEAD sample-shop.png && rm -f "$r/sample-shop.png"
+
+  # Plain text file with private detail is STILL stopped in the same public repo.
+  printf 'plain text with sample-shop\n' > "$r/notes.txt"
+  git -C "$r" add notes.txt
+  out=$(run_in_env "$d" git -C "$r" commit -m "plain leak" 2>&1); rc=$?
+  expect_code 1 "$rc" "plain text with private detail must still stop"
+  assert_contains "$out" "notes.txt:1: private-list" "reports plain text file:line"
+
+  pass "images and archives raise no false alarms while private binary filenames and plain text leaks still stop"
+}
+
+test_install_status_remove_and_no_bypass
+test_commit_push_all_kinds_and_worktree_hookspath
+test_report_only_default_and_one_setting_flip
+test_gh_wrapper_blanks_public_pr_text_and_skips_private
+test_missing_list_refuses_when_installed_and_spares_private_and_uninstalled
+test_binary_images_and_archives_no_false_alarm
+
+echo '# all fm-public-privacy tests passed'
