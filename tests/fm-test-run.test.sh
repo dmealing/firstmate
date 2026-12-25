@@ -412,6 +412,8 @@ tests/herdr-claude-state-mod-fixture.sh fm-herdr-claude-state-mod-live-e2e
 .claude/mods/firstmate-usage-line/hooks/register.ts fm-usage-line-mod-plugin
 bin/fm-bearings-board.sh fm-bearings-board-lavish-live-e2e
 tests/fixtures/fm-claude-request-capture.py fm-claude-tool-exclude-live
+bin/fm-busy-lib.sh fm-claude-plan-limit-live-e2e
+tests/fixtures/fm-claude-plan-limit-render.py fm-claude-plan-limit-live-e2e
 tests/fixtures/fm-claude-scripted-model.py fm-permission-prompt-live-e2e
 bin/fm-permission-hook.sh fm-permission-prompt-live-e2e
 bin/fm-permission.sh fm-permission-prompt-live-e2e

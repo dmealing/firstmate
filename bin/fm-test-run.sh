@@ -1276,6 +1276,7 @@ live_tests_for_touched_path() {
     .claude/mods/firstmate-calm/*|.agents/skills/firstmate-calm) tests=(fm-calm-claude-mod-plugin) ;;
     .claude/mods/firstmate-usage-line/*) tests=(fm-usage-line-mod-plugin) ;;
     bin/fm-bearings-board.sh) tests=(fm-bearings-board-lavish-live-e2e) ;;
+    bin/fm-busy-lib.sh) tests=(fm-claude-plan-limit-live-e2e) ;;
     .opencode/plugins/*|tests/opencode-v2-live-fixture.py|bin/fm-operational-input.sh|\
     bin/fm-primary-scope-lib.sh|bin/fm-gate-refuse-lib.sh|bin/fm-cd-pretool-check.sh|\
     bin/fm-arm-pretool-check.sh|bin/fm-sessionstart-nudge.sh|bin/fm-turnend-guard.sh|\
