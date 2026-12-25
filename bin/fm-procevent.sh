@@ -957,13 +957,13 @@ EOF
     key="procevent:$id:$seq"
     payload="check: $line"
     if [ ! -e "${FM_CONFIG_OVERRIDE:-$FM_HOME/config}/procevent-publish-once" ] \
-      && ! adapter_self_announcing "$adapter"; then
+      && [ "$adapter" != quarterdeck ] && [ "$adapter" != attention ]; then
       # Default: republish on every call, exactly as before the opt-in.
       if fm_wake_append check "$key" "$payload"; then
         status=0
       fi
-    # Opt-in (config/procevent-publish-once, docs/configuration.md) and
-    # self-announcing adapters: a queued copy already owns delivery for this
+    # Opt-in (config/procevent-publish-once, docs/configuration.md) and the
+    # Quarterdeck adapter under either name: a queued copy already owns delivery for this
     # result. Check and append under the queue lock so publishers and drain
     # acknowledgements cannot race, and a duplicate never reopens the recovery
     # episode.

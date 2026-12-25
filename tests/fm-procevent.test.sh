@@ -777,10 +777,10 @@ assert_contains "$out" "not-autohandled: self-src" "a failed self-announcing app
 assert_absent "$HSELF/state/procevent-inbox/self-src.2.handled" "a failed self-announcing application was acknowledged anyway"
 assert_contains "$(wake_payloads "$HSELF")" "procevent selfann self-src 2" \
   "a capture the self-announcing adapter could not apply lost its check-wake announcement"
-# A second reconcile on an already-queued self-announcing capture never duplicates it.
-out=$(pe_adapter "$HSELF" reconcile)
-[ "$(grep -Fc 'procevent selfann self-src 2' "$HSELF/state/.wake-queue" || true)" = 1 ] \
-  || fail "reconcile duplicated an already-queued self-announcing capture: $(cat "$HSELF/state/.wake-queue")"
+# Without the opt-in, another self-announcing adapter keeps republishing.
+pe_adapter "$HSELF" reconcile >/dev/null
+[ "$(grep -Fc 'procevent selfann self-src 2' "$HSELF/state/.wake-queue" || true)" = 2 ] \
+  || fail "reconcile did not republish an unhandled self-announcing capture: $(cat "$HSELF/state/.wake-queue")"
 rm -f "$HSELF/state/selfann-fail"
 pass "a self-announcing adapter applies quietly and still publishes what it could not apply"
 
@@ -824,10 +824,22 @@ out=$(pe_adapter "$HSLOW" reconcile)
 assert_contains "$out" "published=1" "reconcile did not recover a dead runner's autohandling capture: $out"
 assert_absent "$HSLOW/state/procevent-inbox/slow-src.9.autohandling" "stale autohandling marker was not removed"
 assert_contains "$(wake_payloads "$HSLOW")" "procevent slowself slow-src 9" "recovered self-announcing capture was not published"
-pe_adapter "$HSLOW" reconcile >/dev/null
-[ "$(grep -Fc 'procevent slowself slow-src 9' "$HSLOW/state/.wake-queue" || true)" = 1 ] \
-  || fail "reconcile duplicated a recovered self-announcing capture"
-pass "concurrent reconcile waits for an active self-announcing autohandle and recovers a dead one once"
+pass "concurrent reconcile waits for an active self-announcing autohandle and recovers a dead one"
+
+# One Quarterdeck press makes one event, so its queued wake is never duplicated
+# even without config/procevent-publish-once.
+for name in quarterdeck attention; do
+  HQD="$TMP_ROOT/h-$name"; new_home "$HQD"
+  mkdir -p "$HQD/state/procevent-inbox"
+  printf 'unhandled press\n' > "$HQD/state/procevent-inbox/qd-src.1.result"
+  printf '%s\n' "$name" > "$HQD/state/procevent-inbox/qd-src.1.adapter"
+  chmod 0600 "$HQD/state/procevent-inbox/qd-src.1."*
+  pe "$HQD" reconcile >/dev/null
+  pe "$HQD" reconcile >/dev/null
+  [ "$(grep -Fc "procevent $name qd-src 1" "$HQD/state/.wake-queue" || true)" = 1 ] \
+    || fail "$name capture was not published exactly once: $(cat "$HQD/state/.wake-queue" 2>/dev/null)"
+done
+pass "a Quarterdeck capture is queued once without config/procevent-publish-once"
 
 HTERM="$TMP_ROOT/hterm"; new_home "$HTERM"
 fm_test_track_procevent_home "$HTERM"

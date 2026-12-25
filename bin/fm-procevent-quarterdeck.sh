@@ -70,8 +70,10 @@
 #            nobody is journaled and queues no wake in open, dispatcher, or
 #            closed homes; a capture with any item that leaves work, was
 #            refused, or could not finish queues one deduplicated wake in an
-#            open or dispatcher home. A closed home queues no wake; `autohandle`
-#            below says what it tells the main home.
+#            open or dispatcher home. A closed home queues no wake for a capture
+#            that is acknowledged; `autohandle` below says what it tells the
+#            main home. A capture left unacknowledged still gets the runner's
+#            ordinary wake.
 # autohandle Apply what the intake does not own, then acknowledge the capture.
 #            Every captured answer or snooze is first acknowledged on
 #            Quarterdeck (received), with no model turn. A plain or Backlog
@@ -165,11 +167,13 @@
 #            home's session is closed on purpose, applied work, an unknown
 #            answer, a refused Drop, a declined reopen, and a handed-over notice
 #            each become one inbox note in the main home, which decides whether
-#            to open this one; a failed or superseded press there queues no wake
-#            and sends no note.
+#            to open this one; in an acknowledged capture, a failed or
+#            superseded press there queues no wake and sends no note.
 #            The note is keyed by the response, so a replay adds no second one.
-#            An answer the main home could not be told about leaves the capture
-#            unacknowledged, and its ordinary wake then opens this home.
+#            A capture left unacknowledged - a reopen or orphan response that
+#            could not be applied, or an answer the main home could not be told
+#            about - still gets the runner's ordinary wake, which opens this
+#            home.
 # retire     Retire this home's source registration (both `quarterdeck-<home-id>`
 #            and any legacy `attention-<home-id>` registration).
 #
@@ -886,7 +890,8 @@ press_hash() {  # <item-json>
   spec=$(jq -r '[.key // "", .trigger // "",
     (if (.responseId // "") != "" then .responseId
      elif .trigger == "snooze" then (.snoozedUntil // "")
-     else ((.answeredAt // "") + "\u001f" + (.action // "") + "\u001f" + (.answer // "")) end)] | join("\u001f")' <<<"$1")
+     else ((.answeredAt // "") + "\u001f" + (.action // "") + "\u001f" + (.answer // "")) end),
+    .reopenedAt // ""] | join("\u001f")' <<<"$1")
   printf '%s' "$spec" | { sha256sum 2>/dev/null || shasum -a 256 2>/dev/null; } | awk '{print substr($1, 1, 24)}'
 }
 
@@ -1541,7 +1546,9 @@ apply_orphan_response() {  # <item-json> <result-file>
   key=$(jq -r '.key' <<<"$item")
   trigger=$(jq -r '.trigger' <<<"$item")
   action=$(jq -r '.action // ""' <<<"$item")
-  if press_already_applied "$item"; then
+  reopened_at=$(jq -r '.reopenedAt // ""' <<<"$item")
+  reopened_text=$(jq -r '.reopenedText // ""' <<<"$item")
+  if [ -z "$reopened_at" ] && press_already_applied "$item"; then
     page_ack "$key" || true
     if [ "$trigger" = answer ] && [ "$action" != recheck ]; then
       page_resolve "$key" "already applied" captain || true
@@ -1550,8 +1557,6 @@ apply_orphan_response() {  # <item-json> <result-file>
   fi
   answer=$(jq -r '.answer // ""' <<<"$item")
   until=$(jq -r '.snoozedUntil // ""' <<<"$item")
-  reopened_at=$(jq -r '.reopenedAt // ""' <<<"$item")
-  reopened_text=$(jq -r '.reopenedText // ""' <<<"$item")
   if [ "$trigger" = snooze ]; then
     latest_words="Snoozed until ${until:-later}"
   elif [ "$action" = recheck ]; then
