@@ -1,12 +1,13 @@
 # shellcheck shell=bash
-# fm-plan-parent-lib.sh - give a new backlog item its parent in the Quarterdeck Plan.
+# fm-plan-parent-lib.sh - give a new backlog item its parent in the Quarterdeck Plan
+# and report whether an estate's project list is owned by the Plan.
 #
 # Sourced by bin/fm-tasks-axi.sh (every `add`), bin/fm-captain-hold.sh (a new
-# captain question), bin/fm-lavish-url.sh (`route --file`), and
-# bin/fm-plan-refresh.sh, which copies every other backlog change right after it
-# is made. The Plan is written only through `work-axi`, under the backlog id and
-# this home's Plan label; its backlog copy never changes the parent of an item it
-# already holds.
+# captain question), bin/fm-lavish-url.sh (`route --file`),
+# bin/fm-plan-refresh.sh (which copies every other backlog change right after it
+# is made), bin/fm-settings.sh, and bin/fm-home-seed.sh. The Plan is written
+# only through `work-axi`, under the backlog id and this home's Plan label; its
+# backlog copy never changes the parent of an item it already holds.
 #
 # A home is in the Plan only when work-axi and jq are on PATH, the store exists
 # (WORK_DB_PATH, default ~/.local/state/firstmate/work.sqlite), and Quarterdeck's
@@ -47,6 +48,78 @@ fm_plan_home_label() {  # <home> <data-dir>
       return 0
     fi
   done < <(jq -r '.fleetHomes[]? | strings' "$config" 2>/dev/null)
+  return 1
+}
+
+# Answer whether <home> has its project list owned by the Quarterdeck Plan
+# (`listsSource` in $QUARTERDECK_HOME/config.json).
+#   0: switched on; prints the estate name to stdout and sets FM_PLAN_LISTS_ESTATE.
+#   1: not switched on (missing config.json, missing listsSource key, or this
+#      home is not switched on).
+#   2: config.json is present but unreadable or malformed; prints a plain error
+#      to stderr and sets FM_PLAN_LISTS_ERROR. Callers must stop any write to
+#      data/projects.md rather than falling back to editing the file.
+# shellcheck disable=SC2034 # Sets output globals read by the sourcing caller.
+fm_plan_lists_estate() {  # <home> [data-dir]
+  local home=$1 data=${2:-} config switched fleet_entries key entry matched_fleet unresolved homes name records
+  FM_PLAN_LISTS_ESTATE=
+  FM_PLAN_LISTS_ERROR=
+  if [ -n "$data" ] && [ ! "$data" -ef "$home/data" ]; then
+    return 1
+  fi
+  config=${QUARTERDECK_HOME:-${XDG_DATA_HOME:-${HOME:-}/.local/share}/firstmate-quarterdeck}/config.json
+  if [ ! -e "$config" ] && [ ! -L "$config" ]; then
+    return 1
+  fi
+  if [ ! -f "$config" ] || [ ! -r "$config" ]; then
+    FM_PLAN_LISTS_ERROR="Quarterdeck config is unreadable: $config"
+    printf '%s\n' "$FM_PLAN_LISTS_ERROR" >&2
+    return 2
+  fi
+  if ! command -v jq >/dev/null 2>&1; then
+    FM_PLAN_LISTS_ERROR="jq is required to read Quarterdeck config: $config"
+    printf '%s\n' "$FM_PLAN_LISTS_ERROR" >&2
+    return 2
+  fi
+  if ! jq -e 'type == "object"
+    and (.fleetHomes == null or (.fleetHomes | type == "array"))
+    and (.listsSource == null or (.listsSource | type == "object"))' "$config" >/dev/null 2>&1; then
+    FM_PLAN_LISTS_ERROR="Quarterdeck config is unreadable or malformed: $config"
+    printf '%s\n' "$FM_PLAN_LISTS_ERROR" >&2
+    return 2
+  fi
+  switched=$(jq -r '.listsSource // {} | to_entries[] | select(.value == "work-db") | .key' "$config")
+  [ -n "$switched" ] || return 1
+
+  fleet_entries=$(jq -r '.fleetHomes[]? | strings' "$config")
+  unresolved=0
+  while IFS= read -r key; do
+    [ -n "$key" ] || continue
+    matched_fleet=0
+    while IFS= read -r entry; do
+      if [[ "$entry" == *=* ]] && [ "${entry%%=*}" = "$key" ]; then
+        matched_fleet=1
+        if [ "${entry#*=}" -ef "$home" ]; then
+          FM_PLAN_LISTS_ESTATE=$key
+          printf '%s\n' "$key"
+          return 0
+        fi
+      fi
+    done <<<"$fleet_entries"
+    [ "$matched_fleet" -eq 1 ] || unresolved=1
+  done <<<"$switched"
+
+  if [ "$unresolved" -eq 1 ] && command -v work-axi >/dev/null 2>&1; then
+    homes=$(fm_run_timed "$FM_PLAN_HOME_LABEL_TIMEOUT" work-axi home list --json 2>/dev/null) || homes=
+    while IFS=$'\t' read -r name records; do
+      if [ "$records" -ef "$home" ] \
+        && jq -e --arg n "$name" '.listsSource[$n] == "work-db"' "$config" >/dev/null 2>&1; then
+        FM_PLAN_LISTS_ESTATE=$name
+        printf '%s\n' "$name"
+        return 0
+      fi
+    done < <(jq -r '.homes[]? | select(.host == null and .records_path != null) | [.name, .records_path] | @tsv' <<<"$homes" 2>/dev/null)
+  fi
   return 1
 }
 

@@ -982,6 +982,113 @@ import_count_is() { [ "$(grep -c '^start' "$1/imports")" = "$2" ]; }
 
 [ "$HAVE_TASKS_AXI" = 0 ] || test_backlog_changes_reach_the_plan_at_once
 
+test_plan_refresh_runs_check_and_reports_listed_differences() {
+  local dir
+  if ! command -v jq >/dev/null 2>&1; then
+    pass "skip: the Plan refresh check needs jq"
+    return 0
+  fi
+  dir=$(make_split plan-refresh-check)
+  fm_fake_plan "$dir" "$dir/home"
+  : > "$dir/checks"
+  cat > "$dir/fakebin/work-axi" <<SH
+#!/usr/bin/env bash
+case "\$1" in
+  import)
+    printf 'start %s\n' "\$*" >> "$dir/imports"
+    while [ -e "$dir/import-gate" ]; do sleep 0.05; done
+    echo end >> "$dir/imports"
+    exit 0
+    ;;
+  check)
+    printf '%s\n' "\$*" >> "$dir/checks"
+    cat "$dir/check.out"
+    exit "\$(cat "$dir/check.rc")"
+    ;;
+  *) exit 0 ;;
+esac
+SH
+  chmod +x "$dir/fakebin/work-axi"
+  # shellcheck disable=SC2030,SC2031 # each case's environment ends with it
+  (
+    export WORK_DB_PATH="$dir/work.sqlite" QUARTERDECK_HOME="$dir/deck" PATH="$dir/fakebin:$PATH"
+    settled() { fm_wait_until 15 fm_plan_refresh_idle "$dir/home/state" || fail "the refresh never finished: $1"; }
+
+    # 1. Clean check (exit 0, no differences) writes nothing to plan-refresh.log.
+    printf '{"ok":true,"differences":[]}\n' > "$dir/check.out"
+    printf '0\n' > "$dir/check.rc"
+    FM_HOME="$dir/home" FM_STATE_OVERRIDE="$dir/home/state" FM_DATA_OVERRIDE="$dir/home/data" \
+      "$ROOT/bin/fm-plan-refresh.sh" || fail "clean refresh failed"
+    settled clean
+    assert_equals "check $dir/home --home t --no-ledger --json" "$(cat "$dir/checks")" \
+      "refresh did not run work-axi check with the expected arguments"
+    assert_absent "$dir/home/state/plan-refresh.log" "clean check wrote to plan-refresh.log"
+
+    # 2. Differing lines across all seven watched fields are reported by name;
+    # unrelated fields are ignored, and exit 1 from check is a report, not a failure.
+    cat > "$dir/check.out" <<'JSON'
+{
+  "ok": false,
+  "differences": [
+    {"item": "p-missing", "field": "project", "file": "acme/p-missing", "db": "missing"},
+    {"item": "p-renamed", "field": "project.name", "file": "old-name", "db": "new-name"},
+    {"item": "p-origin", "field": "project.origin", "file": "acme/old", "db": "acme/new"},
+    {"item": "p-listed", "field": "project.list", "file": "t: - p-listed [direct-PR]", "db": "- p-listed [no-mistakes]"},
+    {"item": "Blackfelt", "field": "estate", "file": "second_mate", "db": "missing"},
+    {"item": "Main", "field": "estate.folder", "file": "/a", "db": "/b"},
+    {"item": "data/projects.md", "field": "project.list", "issue": "t: the lines are in another order than in the Plan"},
+    {"item": "task-app", "field": "approval", "db": "approved", "issue": "task-parent is not approved now"},
+    {"item": "task-ignored", "field": "task", "file": "queued", "db": "building"}
+  ]
+}
+JSON
+    printf '1\n' > "$dir/check.rc"
+    : > "$dir/checks"
+    : > "$dir/imports"
+    : > "$dir/import-gate"
+    FM_HOME="$dir/home" FM_STATE_OVERRIDE="$dir/home/state" FM_DATA_OVERRIDE="$dir/home/data" \
+      "$ROOT/bin/fm-plan-refresh.sh" || fail "refresh with differences failed"
+    fm_wait_until 15 import_count_is "$dir" 1 || fail "first import never started"
+    # Queue a second import during the first; check still runs once after both imports finish.
+    FM_HOME="$dir/home" FM_STATE_OVERRIDE="$dir/home/state" FM_DATA_OVERRIDE="$dir/home/data" \
+      "$ROOT/bin/fm-plan-refresh.sh" || fail "second queued refresh failed"
+    rm -f "$dir/import-gate"
+    settled diffs
+    assert_equals 2 "$(grep -c '^start' "$dir/imports")" "burst did not run two imports"
+    assert_equals 1 "$(wc -l < "$dir/checks" | tr -d ' ')" "check did not run once after the imports"
+    for want in \
+      "check diff [project] p-missing:" \
+      "check diff [project.name] p-renamed:" \
+      "check diff [project.origin] p-origin:" \
+      "check diff [project.list] p-listed:" \
+      "check diff [estate] Blackfelt:" \
+      "check diff [estate.folder] Main:" \
+      "check diff [approval] task-app:" \
+      "issue=t: the lines are in another order than in the Plan" \
+      "issue=task-parent is not approved now"; do
+      assert_grep "$want" "$dir/home/state/plan-refresh.log" \
+        "missing reported difference: $want"
+    done
+    assert_no_grep "task-ignored" "$dir/home/state/plan-refresh.log" "unlisted field was reported"
+    assert_no_grep "check failed" "$dir/home/state/plan-refresh.log" "differences were logged as a check failure"
+
+    # 3. Genuine check error (no differences array) logs a check failure and still exits 0.
+    rm -f "$dir/home/state/plan-refresh.log"
+    printf '{"error":"work database does not exist"}\n' > "$dir/check.out"
+    printf '1\n' > "$dir/check.rc"
+    FM_HOME="$dir/home" FM_STATE_OVERRIDE="$dir/home/state" FM_DATA_OVERRIDE="$dir/home/data" \
+      "$ROOT/bin/fm-plan-refresh.sh" || fail "refresh on check error failed"
+    settled error
+    assert_grep "check failed with exit 1:" "$dir/home/state/plan-refresh.log" \
+      "genuine check failure was not logged"
+    assert_grep "work database does not exist" "$dir/home/state/plan-refresh.log" \
+      "genuine check failure lost the error message"
+  ) || exit 1
+  pass "plan refresh runs work-axi check once after imports and reports differing watched fields by name"
+}
+
+[ "$HAVE_TASKS_AXI" = 0 ] || test_plan_refresh_runs_check_and_reports_listed_differences
+
 test_wrapper_refuses_unhold_and_done_on_open_captain_hold() {
   local dir out rc before
   dir=$(make_split wrapper-captain-guard)
