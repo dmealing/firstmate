@@ -52,10 +52,11 @@
 # when its visible no-mistakes attribution line is missing. A same-owner PR
 # and any non-GitHub forge request skip the guard. Once GitHub confirms the
 # authenticated login for a host, it is cached per host in state/.gh-login-<host>
-# (mode 0600) bound to a SHA-256 fingerprint of the active gh credentials so
-# switching accounts invalidates it. When the owner cannot be confirmed (printing
-# the GitHub error and quota reset time) or the body cannot be read, the PR is
-# refused.
+# (mode 0600) bound to a SHA-256 fingerprint of the active gh token (from the
+# environment or gh auth token) so switching accounts invalidates it; with no
+# such token nothing is cached or reused. When the owner cannot be confirmed
+# (printing the GitHub error and the retry delay or quota reset time) or the
+# body cannot be read, the PR is refused.
 # --body-reviewed records that firstmate read the live body and accepted it:
 # the guard is skipped, the override is logged on stderr, and
 # pr_body_reviewed=<url> is kept in the task metadata so a later run for the
@@ -401,7 +402,7 @@ pr_body_sha256_stdin() {
 }
 
 pr_body_gh_auth_fingerprint() {
-  local token='' hosts_file fp
+  local token='' fp
   case "$HOST" in
     github.com|*.ghe.com) token=${GH_TOKEN:-${GITHUB_TOKEN:-}} ;;
     *) token=${GH_ENTERPRISE_TOKEN:-${GITHUB_ENTERPRISE_TOKEN:-}} ;;
@@ -410,16 +411,8 @@ pr_body_gh_auth_fingerprint() {
     fp=$(printf '%s' "$token" | pr_body_sha256_stdin) && printf 'env:%s\n' "$fp" && return 0
     return 1
   fi
-  if token=$(gh auth token --hostname "$HOST" 2>/dev/null) && [ -n "$token" ]; then
-    fp=$(printf '%s' "$token" | pr_body_sha256_stdin) && printf 'token:%s\n' "$fp" && return 0
-    return 1
-  fi
-  hosts_file="${GH_CONFIG_DIR:-${XDG_CONFIG_HOME:-$HOME/.config}/gh}/hosts.yml"
-  if [ -f "$hosts_file" ] && [ ! -L "$hosts_file" ]; then
-    fp=$(fm_pr_sha256 "$hosts_file") && printf 'hosts:%s\n' "$fp" && return 0
-    return 1
-  fi
-  printf 'none\n'
+  token=$(gh auth token --hostname "$HOST" 2>/dev/null) && [ -n "$token" ] || return 1
+  fp=$(printf '%s' "$token" | pr_body_sha256_stdin) && printf 'token:%s\n' "$fp"
 }
 
 pr_body_login_valid() {
@@ -442,30 +435,25 @@ pr_body_cached_login() {  # read <cache> <fp> | write <cache> <fp> <login>
 }
 
 pr_body_format_reset() {  # <raw-stdout-file>
-  local hdr reset='' retry='' iso=''
+  local hdr remaining reset retry iso='' note=''
   head -c 5 "$1" 2>/dev/null | grep -q '^HTTP/' || return 1
   hdr=$(awk '{
     line = $0; sub(/\r$/, "", line); if (line == "") exit
     i = index(line, ":"); if (!i) next
     k = tolower(substr(line, 1, i - 1)); v = substr(line, i + 1); sub(/^[ \t]+/, "", v)
+    if (k == "x-ratelimit-remaining" && !m) m = v
     if (k == "x-ratelimit-reset" && !r) r = v
     if (k == "retry-after" && !a) a = v
-  } END { print r "\t" a }' "$1" 2>/dev/null || true)
-  reset=${hdr%%$'\t'*}; retry=${hdr#*$'\t'}
+  } END { print m "|" r "|" a }' "$1" 2>/dev/null || true)
+  IFS='|' read -r remaining reset retry <<< "$hdr"
   case "$reset" in ''|*[!0-9]*) reset='' ;; esac
   case "$retry" in ''|*[!0-9]*) retry='' ;; esac
-  if [ -n "$reset" ]; then
+  [ -z "$retry" ] || note="retry after ${retry}s"
+  if [ -n "$reset" ] && { [ -z "$retry" ] || [ "$remaining" = 0 ]; }; then
     iso=$(date -u -d "@$reset" +%Y-%m-%dT%H:%M:%SZ 2>/dev/null || date -u -r "$reset" +%Y-%m-%dT%H:%M:%SZ 2>/dev/null || true)
-    if [ -n "$iso" ]; then
-      printf 'quota resets at %s (epoch %s)\n' "$iso" "$reset"
-    else
-      printf 'quota resets at epoch %s\n' "$reset"
-    fi
-  elif [ -n "$retry" ]; then
-    printf 'retry after %ss\n' "$retry"
-  else
-    return 1
+    note="${note:+$note; }quota resets at ${iso:+$iso (}epoch $reset${iso:+)}"
   fi
+  [ -n "$note" ] && printf '%s\n' "$note"
 }
 
 pr_body_guard() {
@@ -479,6 +467,10 @@ pr_body_guard() {
   if [ -z "$login" ]; then
     out_file=$(umask 077 && mktemp "${TMPDIR:-/tmp}/fm-pr-gh-user.XXXXXX") || { echo "error: could not read the authenticated GitHub user to check the body of $URL" >&2; return 1; }
     err_file="$out_file.err"
+    # Uncached, this check spent one user lookup on every registration and scan
+    # retry. It draws on the REST core allowance shared with other unbudgeted
+    # REST callers and tools on this account; the scripts do not prove which
+    # caller used it up.
     gh api user --jq .login --include > "$out_file" 2> "$err_file" || gh_rc=$?
     if [ "$gh_rc" -eq 0 ]; then
       if head -c 5 "$out_file" 2>/dev/null | grep -q '^HTTP/'; then
