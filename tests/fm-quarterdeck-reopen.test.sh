@@ -467,6 +467,93 @@ test_orphan_responses_without_record_file_are_never_dropped() {
   pass "unacknowledged answer, re-check, and snooze on cards with no local record (including answered reopen) are handed over once and never dropped"
 }
 
+# The press was applied but its acknowledgement was lost, so the next read sees it
+# again, now with the captain's later Overrule. The old press must not be replayed,
+# re-deferred, or placed ahead of the new Overrule words.
+test_an_overrule_after_an_applied_press_with_a_lost_ack_is_not_dropped() {
+  local home press key words result read_out show item wake_before
+  local caps="action actions priority-actions wait response result-text resolve-reason resolve-decision"
+  for press in backlog 'done' recheck snooze; do
+    home=$(page_home "overrule-after-$press")
+    key="fm:testhome:late-$press:1:$STAMP"
+    words="Stop, look again after $press"
+    FAKE_QUARTERDECK_CAPS=$caps captain "$home" hold "late-$press" --title "Late" --reason "captain must decide" \
+      --repo sample --needs decision --option yes --option no --recommend yes >/dev/null || fail "hold late-$press failed"
+    arm_listener "$home"
+    if [ "$press" = snooze ]; then
+      FAKE_QUARTERDECK_NOW="2026-01-05T01:00:00Z" FAKE_QUARTERDECK_CAPS=$caps \
+        page_cli "$home" snooze "$key" --until 2099-03-04
+    elif [ "$press" = 'done' ]; then
+      FAKE_QUARTERDECK_NOW="2026-01-05T01:00:00Z" FAKE_QUARTERDECK_CAPS=$caps \
+        page_cli "$home" answer "$key" "Done" --action 'done'
+    elif [ "$press" = recheck ]; then
+      FAKE_QUARTERDECK_NOW="2026-01-05T01:00:00Z" FAKE_QUARTERDECK_CAPS=$caps \
+        page_cli "$home" answer "$key" "Check if still open" --action recheck
+    else
+      FAKE_QUARTERDECK_NOW="2026-01-05T01:00:00Z" FAKE_QUARTERDECK_CAPS=$caps \
+        page_cli "$home" answer "$key" "$press" --action "$press"
+    fi
+    FAKE_QUARTERDECK_CAPS=$caps run_listener_once "$home" quarterdeck-testhome >/dev/null
+    if [ "$press" = recheck ] || [ "$press" = snooze ]; then
+      printf 'Closed by supervisor.\n' > "$home/ev.txt"
+      FAKE_QUARTERDECK_CAPS=$caps captain "$home" reconcile close "late-$press" --evidence-file "$home/ev.txt" \
+        --by firstmate >/dev/null || fail "reconcile close late-$press failed"
+    fi
+    jq -c --arg k "$key" 'map(if .key == $k then .acknowledged = false
+      | (if .recheckRequestedAt != null then .recheckAcknowledged = false else . end)
+      | (if .snoozedAt != null then .snoozeAcknowledged = false else . end) else . end)' \
+      "$home/page.json" > "$home/page.json.tmp" && mv "$home/page.json.tmp" "$home/page.json"
+    FAKE_QUARTERDECK_NOW="2026-01-05T02:00:00Z" FAKE_QUARTERDECK_CAPS=$caps \
+      page_cli "$home" reopen "$key" "$words"
+    rm -f "$home/once.done" "$home/state/.wake-queue"
+    : > "$home/page.log"
+    FAKE_QUARTERDECK_ARRIVES_IN_WAIT=1 FAKE_QUARTERDECK_CAPS=$caps run_listener_once "$home" quarterdeck-testhome >/dev/null
+    assert_equals 1 "$(grep -Fc 'check: procevent quarterdeck quarterdeck-testhome' "$home/state/.wake-queue" || true)" \
+      "the Overrule after an applied $press queued no wake"
+    result=$(grep -l "$words" "$home"/state/procevent-inbox/*.result | head -n 1)
+    [ -n "$result" ] || fail "no capture carried the Overrule after $press"
+    read_out=$(page_env "$home" env PATH="$home/fakebin:$PATH" FM_HOME="$home" \
+      "$ROOT/bin/fm-procevent-quarterdeck.sh" read "$result") || fail "read failed after $press"
+    assert_contains "$read_out" "CAPTAIN ANSWER: $words" "read output after $press did not lead with Overrule words: $read_out"
+    assert_not_contains "$read_out" "EARLIER OVERRULE:" "read output after $press demoted Overrule as earlier: $read_out"
+    assert_not_contains "$read_out" "act on the latest answer first" "read output after $press told owner to act on stale press first: $read_out"
+    item=$(page_item "$home" "$key")
+    assert_not_contains "$(jq -r '.result // ""' <<<"$item")" "already applied" \
+      "the Overrule after $press was closed as already applied"
+    assert_equals "true" "$(jq -r '.reopenedAcknowledged' <<<"$item")" "the Overrule after $press was not acked: $item"
+    if [ "$press" = recheck ] || [ "$press" = snooze ]; then
+      show=$(tasks_in "$home" show "late-$press" --full)
+      assert_contains "$show" "hold_kind: captain" "the Overrule after $press did not restore captain hold: $show"
+      assert_contains "$show" "$words" "the Overrule after $press was not recorded on the reopened call: $show"
+      assert_not_contains "$show" "Earlier overrule:" "the Overrule after $press demoted Overrule behind stale $press: $show"
+      assert_equals "open" "$(jq -r '.status' <<<"$item")" "the Overrule after $press did not leave card open: $item"
+      if [ "$press" = recheck ]; then
+        assert_equals "true" "$(jq -r '.recheckAcknowledged' <<<"$item")" "stale recheck was not acked: $item"
+        assert_not_contains "$show" "Check if still open" "stale recheck text led the reopened call: $show"
+        assert_not_contains "$read_out" "Check if still open" "stale recheck text appeared in capture read: $read_out"
+      else
+        assert_equals "true" "$(jq -r '.snoozeAcknowledged' <<<"$item")" "stale snooze was not acked: $item"
+        assert_not_contains "$show" "hold_until: 2099-03-04" "stale snooze re-deferred the reopened call: $show"
+        assert_not_contains "$show" "Snoozed until" "stale snooze text led the reopened call: $show"
+        assert_not_contains "$read_out" "2099-03-04" "stale snooze date appeared in capture read: $read_out"
+      fi
+    else
+      assert_equals "true" "$(jq -r '.acknowledged' <<<"$item")" "stale $press was not acked: $item"
+      assert_contains "$(jq -r '.result // ""' <<<"$item")" "your words were sent to the owner" \
+        "the Overrule words after $press were not handed to the owner: $item"
+      assert_not_contains "$read_out" "CAPTAIN ANSWER: Done" "stale Done appeared in capture read: $read_out"
+      assert_not_contains "$read_out" "action $press" "stale action $press appeared in capture read: $read_out"
+    fi
+    wake_before=$(cat "$home/state/.wake-queue" 2>/dev/null || true)
+    rm -f "$home/once.done"
+    FAKE_QUARTERDECK_CAPS=$caps run_listener_once "$home" quarterdeck-testhome >/dev/null
+    assert_equals "$wake_before" "$(cat "$home/state/.wake-queue" 2>/dev/null || true)" \
+      "the Overrule after $press double-woke on a second read"
+  done
+  pass "an Overrule that follows an applied press with a lost ack still reaches the owner without replaying the old press"
+}
+
+test_an_overrule_after_an_applied_press_with_a_lost_ack_is_not_dropped
 test_overrule_reopen_restores_captain_call_and_wakes_owner
 test_overrule_currency_replay_and_sibling_ids
 test_orphan_responses_without_record_file_are_never_dropped
