@@ -66,7 +66,7 @@ The stamp names the call: an answer or park writes its resolution record before 
 | actions | `backlog`, `someday`, and `recheck`, when the command offers standard answers; `now`, `next`, `drop`, and `already_done` too when the `--action` line of its `add --help` names them. |
 | snoozed until | A dated hold's `--until` date, when the command offers snoozing. |
 | raised at | The hold's own recorded `Captain hold set:` timestamp (`--raised-at`), when the command offers it and the hold recorded one; omitted when unknown. |
-| topic | The task on the hold's `Captain hold origin:` line, with that task's title as the heading, when the command offers `--topic`; open questions with one topic show as one card, each with its own answer. None without an origin or when held with `--unrelated`. A heading is never a task id: an origin with no title on the backlog keeps the heading last sent, else `Related questions`. |
+| topic | The task on the hold's `Captain hold origin:` line, with that task's title as the heading, when the command offers `--topic`; open questions with one topic show as one card, each with its own answer. None without an origin or when held with `--unrelated`. A heading is never a task id: an origin with no title on the backlog keeps the heading last sent, else `Related questions`; see [Topics](#topics). |
 | made row | Sent (`--made-row`) only when recording the hold is what added the backlog row, and only when the command offers it. Quarterdeck then treats the row as the question; without the mark the row stays a task. A row that was already there never gets it. |
 | body | The question, then a context block, described below. |
 
@@ -85,13 +85,28 @@ The body leads with the hold reason, then a `Context` block built only from stru
 A call with none of the optional parts says `No more context recorded.` rather than inventing any.
 The Quarterdeck command has no separate context field yet, so the block lives in the body; a structured `context` field that Quarterdeck shows on hover or click is the change wanted on the Quarterdeck side.
 
+## Topics
+
+One topic is one card: give every question of a review the same `--origin`, and never raise a second card about something already on one.
+Each question stays its own item with its own key, options, and recommendation; only the page groups them, by the topic they carry.
+The topic is the origin's task id, and its title is that task's title; when the origin has no title on the backlog, the card keeps the heading last sent to any open question of that topic, else `Related questions`.
+A question held without an origin, held with `--unrelated`, or sent to a page command without `--topic`, gives one card per question as before.
+
+A reply to the whole card is recorded as the same answer on every question of it that is still open, and each question closes with that answer.
+The listener collects those answers into one capture, so firstmate is woken once and makes one decision for the topic.
+A card-level reply covers everything in the topic: settle any question of it that is still open with that reply, and never ask it again on its own.
+To ask again after such a reply, hold the new question on the same origin, so it comes back as one card.
+
+`bin/fm-quarterdeck.sh sync` regroups what is already open: it republishes this home's open captain questions with their topics and keeps their age, answers, and drafts.
+The supervision cycle does this by itself once the installed page command offers `--topic`; after an update, a home can run the command by hand to regroup at once, and repeating it changes nothing.
+
 ## Publishing and settling
 
 `bin/fm-captain-hold.sh` calls `bin/fm-quarterdeck.sh` itself, so nothing depends on an agent remembering:
 
 - `hold` publishes the item after the hold is recorded.
   With `config/quarterdeck` (or legacy `config/attention-ledger`) present, a new captain hold must declare what it asks before anything is written: a decision needs at least two `--option` values and `--recommend`, `--needs action` needs neither, and any local file under this home's `data/` named in the reason, options, consequences, or recommendation must be attached with `--document` (folders cannot be attached and are always refused).
-  Put the question itself in `--reason`, and when there are several questions run `hold` once per question with its own task id, options, and recommendation, passing `--separate-question` when they share an origin.
+  Put the question itself in `--reason`, and when there are several questions run `hold` once per question with its own task id, options, and recommendation, giving every question of one topic the same `--origin`.
   Repeating an already-open captain hold keeps working without those flags, and older undeclared captain holds stay on Quarterdeck; changing `--reason` on an open captain card records a replaced-question reconcile under the acting supervisor and closes the old card, while repeating the identical `--reason` adds no record.
   Paused or queued work that asks nothing of the captain uses `bin/fm-captain-hold.sh pause`, which holds it as `parked` and never publishes to Quarterdeck.
 - Every resolution that publishes a `resolved` parent line settles the item: an answer from any channel (recorded with its source), `park`, PR settlement, and a `reconcile close` (board-requested or supervisor-initiated with `--by <supervisor>`).
@@ -193,6 +208,7 @@ While the home's session is open, every captured answer also reaches firstmate a
 When a second mate's session stops because it is idle, the main home's watcher keeps that home's listener running ([Idle session exit](configuration.md#idle-session-exit-configidle-exit)).
 An answer is applied to the second mate's own records at once, and its session is not started.
 An answer that leaves work to do, such as "Do it now", typed text, a re-check, an answer this home does not know, or anything but Already done on a notice, also becomes one inbox note in the main home, which decides whether to open the second mate.
+The questions of one topic that got the same reply share one note.
 When the main home cannot be told, the answer opens the second mate instead.
 Each answer is applied and handed over once, including when the session comes back.
 `bin/fm-procevent-quarterdeck.sh` owns which answers need work.

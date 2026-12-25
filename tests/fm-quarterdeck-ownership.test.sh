@@ -240,7 +240,7 @@ test_new_hold_requires_declaration_when_quarterdeck_flag_present() {
   assert_contains "$out" "--needs action" "refusal did not name --needs action: $out"
   assert_contains "$out" "--option" "refusal did not name --option: $out"
   assert_contains "$out" "--recommend" "refusal did not name --recommend: $out"
-  assert_contains "$out" "--separate-question" "refusal did not explain --separate-question: $out"
+  assert_contains "$out" "the same --origin" "refusal did not explain sharing a card: $out"
   assert_contains "$out" "fm-captain-hold.sh pause" "refusal did not point to pause: $out"
   if tasks_in "$home" show brand-new --full >/dev/null 2>&1; then
     fail "refused undeclared hold still created task brand-new"
@@ -277,7 +277,7 @@ test_new_hold_requires_declaration_when_quarterdeck_flag_present() {
   fi
   assert_contains "$out" "data/review-pack/report.md" "refusal did not name unattached file: $out"
   assert_contains "$out" "--document" "file refusal did not mention --document: $out"
-  assert_contains "$out" "--separate-question" "file refusal did not mention --separate-question: $out"
+  assert_contains "$out" "the same --origin" "file refusal did not explain sharing a card: $out"
   ! tasks_in "$home" show ref-file --full >/dev/null 2>&1 || fail "refused local-file hold created task"
   if out=$(captain "$home" hold ref-file --reason "See data/review-pack/report.md" --option A --option B --recommend A --check 2>&1); then
     fail "--check accepted unattached local file under data/: $out"
@@ -305,10 +305,10 @@ test_new_hold_requires_declaration_when_quarterdeck_flag_present() {
     --repo sample --option A --option B --recommend A \
     --document "markdown:Review report=$home/data/review-pack/report.md" >/dev/null \
     || fail "attached data/ file or non-existent path was refused"
-  # Multiple questions sharing an origin: one hold per question with --separate-question.
-  captain "$home" hold ref-file-q2 --title "Second question" --origin ref-file --separate-question \
+  # Several questions of one topic: one hold per question, all with the same origin.
+  captain "$home" hold ref-file-q2 --title "Second question" --origin ref-file \
     --reason "Second choice?" --repo sample --option X --option Y --recommend X >/dev/null \
-    || fail "second question with --separate-question was refused"
+    || fail "a second question of the topic was refused"
 
   # 2. Existing unheld open task without --needs or --option: refused before writing anything.
   (cd "$home" && tasks-axi add existing-work "Existing work" --kind ship --repo sample --body "Original work body.") >/dev/null \

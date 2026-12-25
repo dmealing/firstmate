@@ -81,7 +81,7 @@ test_questions_from_one_origin_share_a_topic() {
   tasks_in "$home" add report-storage "Storage design report" --kind scout --repo sample >/dev/null || fail "could not add the origin"
   captain "$home" hold storage-q1 --title "Which storage?" --reason "Which storage?" --origin report-storage \
     --option A --option B --recommend A >/dev/null || fail "first hold failed"
-  captain "$home" hold storage-q2 --title "Which region?" --reason "Which region?" --origin report-storage --separate-question \
+  captain "$home" hold storage-q2 --title "Which region?" --reason "Which region?" --origin report-storage \
     --option A --option B --recommend A >/dev/null || fail "second hold failed"
   captain "$home" hold storage-q3 --title "Which lunch?" --reason "Which lunch?" --origin report-storage --unrelated \
     --option A --option B --recommend A >/dev/null || fail "unrelated hold failed"
@@ -104,7 +104,7 @@ test_questions_from_one_origin_share_a_topic() {
 
   # A new question for that same archived origin still joins the topic with
   # the heading the first question was sent with, not the raw origin id.
-  captain "$home" hold storage-q4 --title "Which disk?" --reason "Which disk?" --origin report-storage --separate-question \
+  captain "$home" hold storage-q4 --title "Which disk?" --reason "Which disk?" --origin report-storage \
     --option A --option B --recommend A >/dev/null || fail "fourth hold failed"
   assert_equals "report-storage|Storage design report" "$(topic_of "$home" "fm:testhome:storage-q4:1:$STAMP")" \
     "a new question for an archived origin did not reuse the heading already sent"
@@ -145,25 +145,64 @@ test_unrelated_mark_follows_its_question() {
 }
 
 test_page_without_topics_still_gets_every_question() {
-  local home
+  local home before
   home=$(page_home topic-old)
   export FAKE_QUARTERDECK_CAPS=""
   tasks_in "$home" add report-storage "Storage design report" --kind scout --repo sample >/dev/null || fail "could not add the origin"
   captain "$home" hold storage-q1 --title "Which storage?" --reason "Which storage?" --origin report-storage \
     --option A --option B --recommend A >/dev/null || fail "first hold failed"
-  captain "$home" hold storage-q2 --title "Which region?" --reason "Which region?" --origin report-storage --separate-question \
+  captain "$home" hold storage-q2 --title "Which region?" --reason "Which region?" --origin report-storage \
     --option A --option B --recommend A >/dev/null || fail "second hold failed"
   captain "$home" hold storage-q3 --title "Which lunch?" --reason "Which lunch?" --origin report-storage --unrelated \
     --option A --option B --recommend A >/dev/null || fail "unrelated hold failed"
   assert_equals "Which lunch?,Which region?,Which storage?" \
     "$(jq -r '[.[] | select(.status == "open") | .title] | sort | join(",")' "$home/page.json")" "an older page lost a question"
   assert_no_grep "--topic" "$home/page.log" "an older page was sent a topic"
+  page_cli "$home" answer "fm:testhome:storage-q2:1:$STAMP" "A"
+  before=$(jq -cS 'map(del(.topic, .topicTitle)) | sort_by(.key)' "$home/page.json")
   export FAKE_QUARTERDECK_CAPS="topic"
   quarterdeck "$home" sync || fail "sync failed"
   assert_equals "report-storage|Storage design report" "$(topic_of "$home" "fm:testhome:storage-q1:1:$STAMP")" \
     "an upgraded page did not get the topic"
+  assert_equals "report-storage|Storage design report" "$(topic_of "$home" "fm:testhome:storage-q2:1:$STAMP")" \
+    "the second question is not on the same card"
+  assert_equals "|" "$(topic_of "$home" "fm:testhome:storage-q3:1:$STAMP")" \
+    "the unrelated question was grouped onto the card"
+  assert_equals "$before" "$(jq -cS 'map(del(.topic, .topicTitle)) | sort_by(.key)' "$home/page.json")" \
+    "regrouping changed an open item"
+  : > "$home/page.log"
+  quarterdeck "$home" sync || fail "a repeated sync failed"
+  assert_not_contains "$(cat "$home/page.log")" "add fm:" "a repeated sync republished an unchanged item"
   export FAKE_QUARTERDECK_CAPS=""
   pass "a page without topics still gets every question"
+}
+
+test_one_reply_to_a_topic_is_one_wake() {
+  local home task capture out
+  home=$(page_home topic-reply)
+  export FAKE_QUARTERDECK_CAPS=topic
+  tasks_in "$home" add big-review "Design review" --kind scout --repo sample >/dev/null || fail "could not add big-review"
+  for task in rev-a rev-b rev-c; do
+    captain "$home" hold "$task" --title "Title of $task" --reason "captain must decide $task" --repo sample --origin big-review \
+      --option yes --option no --recommend yes >/dev/null || fail "could not hold $task for big-review"
+  done
+  page_cli "$home" answer "fm:testhome:rev-a:1:$STAMP" "rethink all of it"
+  page_cli "$home" answer "fm:testhome:rev-b:1:$STAMP" "rethink all of it"
+  rm -f -- "$home/state/.wake-queue"
+  arm_listener "$home"
+  # The third answer of the same reply lands after the listener's first look.
+  FAKE_QUARTERDECK_LATE="fm:testhome:rev-c:1:$STAMP=rethink all of it" FM_QUARTERDECK_TOPIC_SETTLE_SECONDS=0 \
+    run_listener_once "$home" quarterdeck-testhome >/dev/null
+  export FAKE_QUARTERDECK_CAPS=""
+  for task in rev-a rev-b rev-c; do
+    assert_contains "$(tasks_in "$home" show "$task" --full)" "Answer: rethink all of it" "$task did not close with the reply"
+  done
+  assert_equals 1 "$(grep -c 'procevent quarterdeck' "$home/state/.wake-queue")" "one reply woke firstmate more than once"
+  capture=$(find "$home/state" -type f -name '*.result' | head -n 1)
+  out=$("$ROOT/bin/fm-procevent-quarterdeck.sh" read "$capture") || fail "the capture could not be read"
+  assert_contains "$out" "ONE REPLY: tasks rev-a, rev-b, rev-c are one card about Design review (origin big-review); make one decision for all of them." \
+    "the handler is not told it is one decision: $out"
+  pass "one reply to a topic closes each question and wakes firstmate once"
 }
 
 test_only_a_created_row_is_marked() {
@@ -710,6 +749,7 @@ test_documents_reach_the_page_and_stay
 test_questions_from_one_origin_share_a_topic
 test_unrelated_mark_follows_its_question
 test_page_without_topics_still_gets_every_question
+test_one_reply_to_a_topic_is_one_wake
 test_only_a_created_row_is_marked
 test_page_without_the_row_mark_still_gets_the_question
 test_picture_paths_and_missing_documents_are_refused

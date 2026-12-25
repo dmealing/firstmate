@@ -16,6 +16,12 @@ test_answers_to_a_closed_home_are_applied_without_its_session() {
     captain "$home" hold "$task" --title "Title of $task" --reason "captain must decide $task" --repo sample \
       --needs decision --option yes --option no --recommend yes >/dev/null || fail "hold failed"
   done
+  tasks_in "$home" add big-review "Design review" --kind scout --repo sample >/dev/null || fail "could not add big-review"
+  for task in topic-e topic-f; do
+    FAKE_QUARTERDECK_CAPS=topic captain "$home" hold "$task" --title "Title of $task" --reason "captain must decide $task" \
+      --repo sample --origin big-review --option yes --option no --recommend yes >/dev/null || fail "hold failed"
+    page_cli "$home" answer "fm:testhome:$task:1:$STAMP" "rethink the whole design"
+  done
   FAKE_QUARTERDECK_ACTION=now page_cli "$home" answer "fm:testhome:now-a:1:$STAMP" "Do it now"
   page_cli "$home" answer "fm:testhome:text-b:1:$STAMP" "use the blue one"
   FAKE_QUARTERDECK_ACTION=backlog page_cli "$home" answer "fm:testhome:later-c:1:$STAMP" "queue it"
@@ -33,6 +39,9 @@ test_answers_to_a_closed_home_are_applied_without_its_session() {
   assert_contains "$notes" "second mate mate" "the main home is not told whose answer it is: $notes"
   assert_contains "$notes" "now-a - Title of now-a" "Do it now never reached the main home: $notes"
   assert_contains "$notes" "use the blue one" "free text never reached the main home: $notes"
+  assert_equals 1 "$(grep -o 'rethink the whole design' <<<"$notes" | wc -l | tr -d ' ')" "one reply to a topic became several notes: $notes"
+  assert_contains "$notes" "topic-e - Title of topic-e" "the topic's note lost its first question: $notes"
+  assert_contains "$notes" "topic-f - Title of topic-f" "the topic's note lost its second question: $notes"
   assert_not_contains "$notes" later-c "a backlog answer needs nobody: $notes"
   assert_not_contains "$notes" done-d "Done needs nobody: $notes"
   [ -f "$main/state/mate.idle-exit" ] || fail "applying an answer opened the closed home"

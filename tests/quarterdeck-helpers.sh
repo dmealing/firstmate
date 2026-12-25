@@ -193,6 +193,15 @@ case "$cmd" in
       printf '{"count":0,"total":0,"items":[]}\n'
       exit 0
     fi
+    # FAKE_QUARTERDECK_LATE=<key>=<answer> is an answer that lands after the first list.
+    if [ -n "${FAKE_QUARTERDECK_LATE:-}" ]; then
+      if [ -e "$store.listed" ]; then
+        late=$FAKE_QUARTERDECK_LATE
+        FAKE_QUARTERDECK_LATE='' "$0" answer "${late%%=*}" "${late#*=}"
+      else
+        : > "$store.listed"
+      fi
+    fi
     jq -c --arg s "$session" --arg st "$status" '
       (now | strftime("%Y-%m-%d")) as $today
       | [.[] | select($s == "" or .session == $s)
