@@ -143,8 +143,9 @@
 # FAILURE PATH. A release fails when its own check reports `fail <deploy-id>`,
 # when the live checker names a deploy in `signal.failed`, or, for a project
 # with `deploy_how=on_merge`, when merged work is still not live
-# FM_DEPLOY_MERGE_FAIL_SECS (default 1800) after the oldest such merge that has
-# not already failed. A deploy named in both `arrived` and `failed` has failed.
+# FM_DEPLOY_MERGE_FAIL_SECS (default 1800) after the oldest unfailed merge that
+# changes something other than documents or CI files (same rule as NO_DEPLOY).
+# A deploy named in both `arrived` and `failed` has failed.
 #   - Undo runs at most once, and only when the project's settings hold a usable
 #     undo command, no data change rode along (`data_change == "none"`), and a
 #     single local estate owns the project. If data changed, whether data
@@ -206,13 +207,18 @@ RISKS='
       then "live infrastructure"
     else empty end;'
 
-# True when no merge changes anything that needs a deploy.
+# Shared rule for merges that change only documents or CI files (never a
+# changelog), used by both NO_DEPLOY and merge_overdue.
 # shellcheck disable=SC2016 # The $ are jq's patterns' own.
-NO_DEPLOY='
+DOCUMENT_MERGE='
   def document:
     (test("(^|/)changelog(\\.[a-z]+)?$"; "i") | not)
     and test("^(readme(\\.txt)?|[^/]+\\.(md|rst|adoc))$|^docs/|^\\.github/workflows/[^/]+\\.ya?ml$"; "i");
-  .merges != null and all(.merges[]; .files != null and all(.files[]; document))'
+  def docs_only: .files != null and all(.files[]; document);'
+
+# True when no merge changes anything that needs a deploy.
+NO_DEPLOY="$DOCUMENT_MERGE"'
+  .merges != null and all(.merges[]; docs_only)'
 
 # Classify whether a signal's merges carry a data change from recorded fields
 # only: "none", "changed", or "unknown".
@@ -326,13 +332,15 @@ signal_failed_job() {  # <signal-json>
 # shellcheck disable=SC2016 # The $ is jq's.
 SETTLED_AT='if any(.merges[]?.tasks[]; .urgent) then 0 else ([.merges[]?.merged_at // 0] | max // 0) + $settle end'
 
-# True when the oldest merge that has not already failed is MERGE_FAIL old.
+# True when the oldest unfailed merge that changes something other than
+# documents or CI files (same rule as NO_DEPLOY) is MERGE_FAIL old.
 merge_overdue() {  # <signal>: caller holds lock_project
   local commit at oldest=''
   while IFS=$'\t' read -r commit at; do
     ! release_failed "$commit" || continue
     [ -n "$oldest" ] && [ "$oldest" -le "$at" ] || oldest=$at
-  done < <(jq -r '.merges[]? | select(.merged_at != null) | [.commit, (.merged_at | floor)] | @tsv' <<< "$1")
+  done < <(jq -r "$DOCUMENT_MERGE"'
+    .merges[]? | select(.merged_at != null and (docs_only | not)) | [.commit, (.merged_at | floor)] | @tsv' <<< "$1")
   [ -n "$oldest" ] && [ "$(now)" -ge $((oldest + MERGE_FAIL)) ]
 }
 
@@ -902,7 +910,7 @@ decide() {  # <project> [keep-switch]: sets VERDICT, SUMMARY, COMMIT, PROOFS, SI
       fi
       if ! merge_overdue "$signal"; then
         rm -f "$DIR/raised"
-        no "$project releases on merge and is not $((MERGE_FAIL / 60)) minutes past its oldest merge that is not live yet"
+        no "$project releases on merge and is not $((MERGE_FAIL / 60)) minutes past its oldest merge that needs a deploy yet"
         return
       fi
       if [ "$SWITCH" != on ]; then

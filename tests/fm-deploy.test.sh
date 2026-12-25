@@ -1027,7 +1027,22 @@ signal "$two | .merges[0].files = [\"db/migrations/1.sql\"]" | deploy raise
 is "$(queued)" 1 "an overdue merge under a fresh one raised no wake"
 assert_contains "$(answer)" 'failed: ' "a fresh merge restarted the 30 minutes"
 is "$(sends)" 0 "an older data change did not stop the undo"
-pass "on_merge measures from the oldest merge that is not live"
+
+ready_home on-merge-docs-then-code
+plan '.project.deploy_how = "on_merge" | .project.deploy_command = null | .project.deploy_undo = "./undo-merge"'
+signal ".commit = \"$OLD\" | .merges[0].merged_at = $((NOW - 7200)) | .merges[0].files = [\"README.md\"] | .merges += [.merges[0] | .commit = \"$OLD\" | .merged_at = $((NOW - 60)) | .files = [\"src/app.py\"]]" | deploy raise
+is "$(queued)" 0 "an old docs-only merge before a fresh code merge raised a failure wake"
+assert_contains "$(answer)" 'not 30 minutes past its oldest merge' "an old docs-only merge started the failure clock"
+is "$(sends) $(open_cards)" '0 0' "an old docs-only merge before a fresh code merge ran undo or raised an item"
+[ ! -e "$S/deploy/demo/failure.json" ] || fail "an old docs-only merge before a fresh code merge stopped the project"
+
+ready_home on-merge-code-then-code
+plan '.project.deploy_how = "on_merge" | .project.deploy_command = null | .project.deploy_undo = "./undo-merge"'
+signal ".commit = \"$OLD\" | .merges[0].merged_at = $((NOW - 2400)) | .merges[0].files = [\"src/old.py\"] | .merges += [.merges[0] | .commit = \"$OLD\" | .merged_at = $((NOW - 60)) | .files = [\"src/new.py\"]]" | deploy raise
+is "$(queued)" 1 "an overdue code merge followed by a fresh code merge raised no wake"
+assert_contains "$(answer)" 'failed: ' "a newer code merge restarted the clock on an overdue code merge"
+is "$(sends) $(open_cards)" '1 1' "an overdue code merge under a fresh code merge did not undo once and raise one item"
+pass "on_merge measures from the oldest non-document merge that is not live"
 
 # --- a release seen live can still be failed -----------------------------------
 ready_home live-fails
