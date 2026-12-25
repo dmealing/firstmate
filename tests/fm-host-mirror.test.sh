@@ -51,6 +51,7 @@ as_session() {  # <home> <script>
 # The command string one tracked registration runs.
 claude_cmd() { jq -r --arg e "$1" '.hooks[$e][].hooks[] | select(.command | contains("fm-host-mirror.sh")) | .command' "$ROOT/.claude/settings.json"; }
 cursor_cmd() { jq -r --arg e "$1" '.hooks[$e][] | select(.command | contains("fm-host-mirror.sh")) | .command' "$ROOT/.cursor/hooks.json"; }
+agy_stop_cmd() { jq -r '.firstmate.Stop[0].command' "$ROOT/.agents/hooks.json"; }
 
 # Inside an as_session script: one Claude prompt-submit (captain) or Stop
 # (main) hook payload carrying <text>, through the mirror's hook writer.
@@ -506,7 +507,7 @@ test_only_proven_writers_are_verified() {
   for harness in claude cursor; do
     "$MIRROR" verified "$harness" || fail "$harness has proven writers but is not verified"
   done
-  for harness in codex grok opencode omp pi kimi unknown; do
+  for harness in codex grok opencode omp pi kimi agy unknown; do
     if "$MIRROR" verified "$harness"; then
       fail "$harness has no proven writer but is verified"
     fi
@@ -710,6 +711,260 @@ test_contested_lock_returns_promptly_without_blocking() {
   pass "mirror: a contested lock exits 0 silently within its bound without blocking turn end"
 }
 
+# Build an agy Stop payload matching the observed agy 1.6.4 hook shape.
+agy_stop_payload() {  # <cid> <transcript> [<terminationReason>] [<thread>] [<origin>]
+  jq -cn --arg cid "$1" --arg tp "$2" --arg reason "${3:-NO_TOOL_CALL}" \
+    --arg thread "${4:-}" --arg origin "${5:-}" '
+    {
+      hookEventName: "Stop",
+      conversationId: $cid,
+      executionNum: 0,
+      continuationActive: false,
+      fullyIdle: true,
+      error: "",
+      terminationReason: $reason,
+      transcriptPath: $tp
+    }
+    + (if $thread != "" then {thread: $thread} else {} end)
+    + (if $origin != "" then {origin: $origin} else {} end)'
+}
+
+test_agy_records_main_and_secondmate_turn_end_replies() {
+  local main_home wt tx_main tx_sm stop_cmd out
+  stop_cmd=$(agy_stop_cmd)
+  [ -n "$stop_cmd" ] || fail "tracked .agents/hooks.json Stop command missing"
+
+  tx_main="$TMP_ROOT/agy-main-transcript.jsonl"
+  cat > "$tx_main" <<'JSONL'
+{"step_index":0,"source":"USER_EXPLICIT","type":"USER_INPUT","status":"DONE","content":"<USER_REQUEST>\nstatus?\n</USER_REQUEST>"}
+{"step_index":1,"source":"SYSTEM_SDK","type":"SYSTEM_MESSAGE","status":"DONE","content":"Session start digest."}
+{"step_index":2,"source":"MODEL","type":"PLANNER_RESPONSE","status":"DONE","response_id":"resp-tool-1","content":"Checking fleet.","tool_calls":[{"name":"run_command","args":{"CommandLine":"true"}}]}
+{"step_index":3,"source":"MODEL","type":"GENERIC","status":"DONE","exit_code":0,"content":"Command exited with code 0."}
+{"step_index":4,"source":"MODEL","type":"PLANNER_RESPONSE","status":"DONE","response_id":"resp-main-1","content":"Fleet is clear.  \n  Next check ready. \n\t"}
+JSONL
+
+  # Main home without config/supervision-host and main home with
+  # config/supervision-host-off both record agy turn-end replies without
+  # about/thread/origin, through the tracked .agents/hooks.json Stop hook.
+  for main_home in "$(make_home agy-main-default 0)" "$(make_home agy-main-off off)"; do
+    out=$(AGY_STOP="$stop_cmd" PAYLOAD=$(agy_stop_payload "conv-main-1" "$tx_main" NO_TOOL_CALL "ignored-thread" "ignored-origin") \
+      PATH="$JQ_SHIM:$PATH" as_session "$main_home" '
+        printf "%s" "$PAYLOAD" | (cd "$PRIMARY_ROOT" && eval "$AGY_STOP")
+      ' 2>&1) || fail "agy Stop hook failed in main home $main_home: $out"
+    assert_equals "{}" "$out" "agy Stop hook must still allow normal stop with {}"
+    assert_equals "$(printf 'main|conv-main-1:4:resp-main-1|Fleet is clear.  \n  Next check ready.')" \
+      "$(jq -r '"\(.tag)|\(.id)|\(.text)"' "$main_home/state/.host-mirror.jsonl")" \
+      "agy main home must record the final PLANNER_RESPONSE verbatim minus trailing whitespace"
+    jq -se 'all(.[]; (has("about") | not) and (has("thread") | not) and (has("origin") | not))' \
+      "$main_home/state/.host-mirror.jsonl" >/dev/null \
+      || fail "agy main-home entries must never carry about, thread, or origin"
+    as_session "$main_home" '"$MIRROR" check' || fail "agy main-home mirror failed check"
+    [ -s "$main_home/jq-argv.log" ] || fail "agy writer must have run through recording jq"
+    ! grep -q 'Fleet is clear' "$main_home/jq-argv.log" \
+      || fail "agy reply text must never enter a jq argument list"
+  done
+
+  # Second-mate home with config/supervision-host-off records with about=<estate>
+  # and optional record-supplied thread/origin.
+  wt=$(make_secondmate_worktree sm-agy harbor-estate off)
+  tx_sm="$TMP_ROOT/agy-sm-transcript.jsonl"
+  cat > "$tx_sm" <<'JSONL'
+{"step_index":0,"source":"USER_EXPLICIT","type":"USER_INPUT","status":"DONE","content":"<USER_REQUEST>\nupdate?\n</USER_REQUEST>"}
+{"step_index":1,"source":"MODEL","type":"PLANNER_RESPONSE","status":"DONE","response_id":"resp-sm-1","content":"Second mate reply."}
+JSONL
+  out=$(AGY_STOP="$stop_cmd" PAYLOAD=$(agy_stop_payload "conv-sm-1" "$tx_sm" NO_TOOL_CALL " estate-thread " " msg-9 ") \
+    as_secondmate_session "$wt" '
+      printf "%s" "$PAYLOAD" | (cd "$SM_ROOT" && eval "$AGY_STOP")
+    ' 2>&1) || fail "agy Stop hook failed in secondmate home: $out"
+  assert_equals "{}" "$out" "agy Stop hook in secondmate home must return {}"
+  assert_equals "main|harbor-estate|estate-thread|msg-9|conv-sm-1:1:resp-sm-1|Second mate reply." \
+    "$(jq -r '"\(.tag)|\(.about)|\(.thread // "NONE")|\(.origin // "NONE")|\(.id)|\(.text)"' "$wt/state/.host-mirror.jsonl")" \
+    "agy secondmate home must record final reply with about=<estate> and record-supplied metadata"
+  as_secondmate_session "$wt" '"$MIRROR" check' || fail "agy secondmate mirror failed check"
+  pass "mirror: agy Stop hook records final replies in both main homes and secondmate homes with proper field scoping"
+}
+
+test_agy_deduplicates_repeated_turn_and_blocks_stale_replies() {
+  local home tx
+  home=$(make_home agy-stale 0)
+  tx="$TMP_ROOT/agy-turns.jsonl"
+  cat > "$tx" <<'JSONL'
+{"step_index":0,"source":"USER_EXPLICIT","type":"USER_INPUT","status":"DONE","content":"<USER_REQUEST>\nturn 1\n</USER_REQUEST>"}
+{"step_index":1,"source":"MODEL","type":"PLANNER_RESPONSE","status":"DONE","response_id":"resp-1","content":"Done."}
+JSONL
+
+  TX="$tx" as_session "$home" '
+    run() {
+      jq -cn --arg tp "$TX" --arg reason "${1:-NO_TOOL_CALL}" \
+        "{hookEventName:\"Stop\",conversationId:\"conv-1\",terminationReason:\$reason,transcriptPath:\$tp}" \
+        | FM_ROOT_OVERRIDE="$PRIMARY_ROOT" "$MIRROR" hook agy
+    }
+    # Repeated Stop on the same turn records only once.
+    run NO_TOOL_CALL
+    run NO_TOOL_CALL
+    # Abnormal termination must never record even when transcript ends on a PLANNER_RESPONSE.
+    run ERROR
+    run USER_CANCELED
+    run TERMINAL_CUSTOM_HOOK
+    run MAX_INVOCATIONS
+  ' || fail "agy repeated/abnormal Stop probe failed"
+  assert_equals "main|conv-1:1:resp-1|Done." \
+    "$(jq -r '"\(.tag)|\(.id)|\(.text)"' "$home/state/.host-mirror.jsonl")" \
+    "repeated Stop for the same turn must record once"
+
+  # Turn 2 begins and stops after a tool call with no final PLANNER_RESPONSE:
+  # neither Turn 1 nor the intermediate narration may be recorded.
+  cat >> "$tx" <<'JSONL'
+{"step_index":2,"source":"USER_EXPLICIT","type":"USER_INPUT","status":"DONE","content":"<USER_REQUEST>\nturn 2\n</USER_REQUEST>"}
+{"step_index":3,"source":"MODEL","type":"PLANNER_RESPONSE","status":"DONE","response_id":"resp-2a","content":"Interim narration.","tool_calls":[{"name":"run_command","args":{"CommandLine":"false"}}]}
+{"step_index":4,"source":"MODEL","type":"GENERIC","status":"DONE","exit_code":1,"content":"Command exited with code 1."}
+JSONL
+  TX="$tx" as_session "$home" '
+    jq -cn --arg tp "$TX" \
+      "{hookEventName:\"Stop\",conversationId:\"conv-1\",terminationReason:\"NO_TOOL_CALL\",transcriptPath:\$tp}" \
+      | FM_ROOT_OVERRIDE="$PRIMARY_ROOT" "$MIRROR" hook agy
+  ' || fail "agy stale-turn probe failed"
+
+  # An incomplete (RUNNING) or empty PLANNER_RESPONSE must also record nothing.
+  printf '%s\n' '{"step_index":5,"source":"MODEL","type":"PLANNER_RESPONSE","status":"RUNNING","response_id":"resp-2b","content":"Partial."}' >> "$tx"
+  TX="$tx" as_session "$home" '
+    jq -cn --arg tp "$TX" \
+      "{hookEventName:\"Stop\",conversationId:\"conv-1\",terminationReason:\"NO_TOOL_CALL\",transcriptPath:\$tp}" \
+      | FM_ROOT_OVERRIDE="$PRIMARY_ROOT" "$MIRROR" hook agy
+  ' || fail "agy incomplete-step probe failed"
+  printf '%s\n' '{"step_index":6,"source":"MODEL","type":"PLANNER_RESPONSE","status":"DONE","response_id":"resp-2c","content":"   \n"}' >> "$tx"
+  TX="$tx" as_session "$home" '
+    jq -cn --arg tp "$TX" \
+      "{hookEventName:\"Stop\",conversationId:\"conv-1\",terminationReason:\"NO_TOOL_CALL\",transcriptPath:\$tp}" \
+      | FM_ROOT_OVERRIDE="$PRIMARY_ROOT" "$MIRROR" hook agy
+  ' || fail "agy empty-reply probe failed"
+
+  assert_equals "main|conv-1:1:resp-1|Done." \
+    "$(jq -r '"\(.tag)|\(.id)|\(.text)"' "$home/state/.host-mirror.jsonl")" \
+    "incomplete turns must never record a stale reply or interim narration"
+
+  # Turn 3 finishes with the exact same reply text under a new step_index and
+  # response_id: it must be recorded as a distinct turn.
+  cat >> "$tx" <<'JSONL'
+{"step_index":7,"source":"USER_EXPLICIT","type":"USER_INPUT","status":"DONE","content":"<USER_REQUEST>\nturn 3\n</USER_REQUEST>"}
+{"step_index":8,"source":"MODEL","type":"PLANNER_RESPONSE","status":"DONE","response_id":"resp-3","content":"Done."}
+JSONL
+  TX="$tx" as_session "$home" '
+    jq -cn --arg tp "$TX" \
+      "{hookEventName:\"Stop\",conversationId:\"conv-1\",terminationReason:\"NO_TOOL_CALL\",transcriptPath:\$tp}" \
+      | FM_ROOT_OVERRIDE="$PRIMARY_ROOT" "$MIRROR" hook agy
+  ' || fail "agy new-turn same-text probe failed"
+  assert_equals "main|conv-1:1:resp-1|Done.
+main|conv-1:8:resp-3|Done." \
+    "$(jq -r '"\(.tag)|\(.id)|\(.text)"' "$home/state/.host-mirror.jsonl")" \
+    "a later turn with identical reply text must be recorded under its new step and response id"
+  pass "mirror: agy deduplicates repeated turns, ignores stale/incomplete/abnormal turns, and records later turns with identical text"
+}
+
+test_agy_excludes_workers_scouts_and_foreign_sessions() {
+  local main_home wt worker_wt other tx stop_cmd out
+  stop_cmd=$(agy_stop_cmd)
+  tx="$TMP_ROOT/agy-worker-transcript.jsonl"
+  printf '%s\n' '{"step_index":1,"source":"MODEL","type":"PLANNER_RESPONSE","status":"DONE","response_id":"r-w","content":"Worker reply."}' > "$tx"
+
+  main_home=$(make_home agy-worker-main 0)
+  wt=$(make_secondmate_worktree sm-agy-exclude harbor-estate off)
+
+  out=$(AGY_STOP="$stop_cmd" PAYLOAD=$(agy_stop_payload "conv-w1" "$tx") \
+    as_session "$main_home" '
+      printf "%s" "$PAYLOAD" | env FM_TASK_ID="task-worker-1" bash -c "cd \"$PRIMARY_ROOT\" && eval \"\$AGY_STOP\""
+      printf "%s" "$PAYLOAD" | FM_TASK_ID="scout-1" FM_ROOT_OVERRIDE="$PRIMARY_ROOT" "$MIRROR" hook agy
+    ' 2>&1) || fail "agy worker probe in main home failed"
+  assert_equals "{}" "$out" "agy Stop hook must still return {} for a task worker"
+  assert_absent "$main_home/state/.host-mirror.jsonl" "agy task workers and scouts must never be recorded in a main home"
+
+  out=$(AGY_STOP="$stop_cmd" PAYLOAD=$(agy_stop_payload "conv-w2" "$tx") \
+    as_secondmate_session "$wt" '
+      printf "%s" "$PAYLOAD" | env FM_TASK_ID="task-worker-2" bash -c "cd \"$SM_ROOT\" && eval \"\$AGY_STOP\""
+      printf "%s" "$PAYLOAD" | FM_TASK_ID="scout-2" "$MIRROR" hook agy
+    ' 2>&1) || fail "agy worker probe in secondmate home failed"
+  assert_equals "{}" "$out" "agy Stop hook must still return {} for a secondmate task worker"
+  assert_absent "$wt/state/.host-mirror.jsonl" "agy task workers and scouts must never be recorded in a secondmate home"
+
+  # Linked task worktree without .fm-secondmate-home stays inert even without FM_TASK_ID.
+  worker_wt="$TMP_ROOT/sm-agy-exclude-task-wt"
+  git -C "$TMP_ROOT/sm-agy-exclude-base" worktree add -q --detach "$worker_wt"
+  : > "$worker_wt/AGENTS.md"
+  ln -s "$ROOT/bin" "$worker_wt/bin"
+  PAYLOAD=$(agy_stop_payload "conv-w3" "$tx") \
+    as_secondmate_session "$wt" "
+      printf '%s' \"\$PAYLOAD\" | FM_ROOT_OVERRIDE='$worker_wt' \"\$MIRROR\" hook agy
+    " || fail "agy unmarked linked worktree probe failed"
+  assert_absent "$wt/state/.host-mirror.jsonl" "an unmarked linked worktree must never record an agy reply"
+
+  # Foreign session that does not own state/.lock records nothing.
+  other=$(make_home agy-foreign 0)
+  sleep 30 &
+  printf '%s\n' "$!" > "$other/state/.lock"
+  agy_stop_payload "conv-f1" "$tx" \
+    | FM_HOME="$other" FM_ROOT_OVERRIDE="$PRIMARY_ROOT" "$FAKE_CLAUDE" -c '"$0" hook agy' "$MIRROR"
+  kill "$(cat "$other/state/.lock")" 2>/dev/null || true
+  assert_absent "$other/state/.host-mirror.jsonl" "a foreign agy session without the lock must record nothing"
+  pass "mirror: agy excludes task workers, scouts, unmarked linked worktrees, and foreign sessions"
+}
+
+test_agy_missing_or_unreadable_transcript_is_silent_and_nonblocking() {
+  local home stop_cmd empty_tx corrupt_tx fifo_tx unreadable_tx out start elapsed
+  home=$(make_home agy-missing 0)
+  stop_cmd=$(agy_stop_cmd)
+
+  empty_tx="$TMP_ROOT/agy-empty.jsonl"
+  : > "$empty_tx"
+
+  corrupt_tx="$TMP_ROOT/agy-corrupt.jsonl"
+  cat > "$corrupt_tx" <<'JSONL'
+{"step_index":1,"source":"MODEL","type":"PLANNER_RESPONSE","status":"DONE","response_id":"r-old","content":"Old reply."}
+{"step_index":2,"source":"MODEL","type":"PLANNER_RESPONSE","status":"DONE","content":"truncated
+JSONL
+
+  fifo_tx="$TMP_ROOT/agy-fifo.jsonl"
+  mkfifo "$fifo_tx"
+
+  unreadable_tx="$TMP_ROOT/agy-unreadable.jsonl"
+  printf '%s\n' '{"step_index":1,"source":"MODEL","type":"PLANNER_RESPONSE","status":"DONE","response_id":"r-u","content":"Hidden."}' > "$unreadable_tx"
+  chmod 000 "$unreadable_tx"
+
+  start=$(date +%s)
+  out=$(AGY_STOP="$stop_cmd" EMPTY_TX="$empty_tx" CORRUPT_TX="$corrupt_tx" \
+    FIFO_TX="$fifo_tx" UNREADABLE_TX="$unreadable_tx" MISSING_TX="$TMP_ROOT/no-such-transcript.jsonl" \
+    DIR_TX="$TMP_ROOT" \
+    as_session "$home" '
+      run_hook() { printf "%s" "$1" | (cd "$PRIMARY_ROOT" && eval "$AGY_STOP"); }
+      # Missing transcriptPath
+      run_hook "{\"hookEventName\":\"Stop\",\"conversationId\":\"c1\",\"terminationReason\":\"NO_TOOL_CALL\"}"
+      # Non-existent file
+      run_hook "{\"hookEventName\":\"Stop\",\"conversationId\":\"c1\",\"terminationReason\":\"NO_TOOL_CALL\",\"transcriptPath\":\"$MISSING_TX\"}"
+      # Directory path
+      run_hook "{\"hookEventName\":\"Stop\",\"conversationId\":\"c1\",\"terminationReason\":\"NO_TOOL_CALL\",\"transcriptPath\":\"$DIR_TX\"}"
+      # Empty transcript
+      run_hook "{\"hookEventName\":\"Stop\",\"conversationId\":\"c1\",\"terminationReason\":\"NO_TOOL_CALL\",\"transcriptPath\":\"$EMPTY_TX\"}"
+      # Corrupt/truncated final line (must not fall back to earlier reply)
+      run_hook "{\"hookEventName\":\"Stop\",\"conversationId\":\"c1\",\"terminationReason\":\"NO_TOOL_CALL\",\"transcriptPath\":\"$CORRUPT_TX\"}"
+      # FIFO (must not block)
+      run_hook "{\"hookEventName\":\"Stop\",\"conversationId\":\"c1\",\"terminationReason\":\"NO_TOOL_CALL\",\"transcriptPath\":\"$FIFO_TX\"}"
+      # Unreadable file (when not running as root)
+      if [ "$(id -u)" -ne 0 ]; then
+        run_hook "{\"hookEventName\":\"Stop\",\"conversationId\":\"c1\",\"terminationReason\":\"NO_TOOL_CALL\",\"transcriptPath\":\"$UNREADABLE_TX\"}"
+      fi
+    ' 2>&1) || fail "agy missing/unreadable transcript probe failed: $out"
+  elapsed=$(( $(date +%s) - start ))
+  chmod 600 "$unreadable_tx" 2>/dev/null || true
+
+  [ "$elapsed" -le 5 ] || fail "agy missing/unreadable transcript delayed turn end by ${elapsed}s"
+  if [ "$(id -u)" -ne 0 ]; then
+    assert_equals "$(printf '{}\n{}\n{}\n{}\n{}\n{}\n{}')" "$out" "every missing/unreadable case must still return {} cleanly"
+  else
+    assert_equals "$(printf '{}\n{}\n{}\n{}\n{}\n{}')" "$out" "every missing/unreadable case must still return {} cleanly"
+  fi
+  assert_absent "$home/state/.host-mirror.jsonl" "missing, unreadable, empty, corrupt, or non-regular transcripts must record nothing"
+  pass "mirror: agy missing, unreadable, empty, corrupt, and non-regular transcripts fail silently without delaying the turn"
+}
+
 test_every_harness_registration_writes_the_mirror
 test_writers_are_inert_on_a_home_that_opted_out
 test_only_proven_writers_are_verified
@@ -734,3 +989,7 @@ test_secondmate_with_host_enabled_records_about_and_feeds
 test_secondmate_optional_thread_and_origin_fields
 test_secondmate_excludes_workers_scouts_and_invalid_markers
 test_contested_lock_returns_promptly_without_blocking
+test_agy_records_main_and_secondmate_turn_end_replies
+test_agy_deduplicates_repeated_turn_and_blocks_stale_replies
+test_agy_excludes_workers_scouts_and_foreign_sessions
+test_agy_missing_or_unreadable_transcript_is_silent_and_nonblocking
