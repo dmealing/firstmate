@@ -1034,7 +1034,7 @@ SH
     {"item": "p-renamed", "field": "project.name", "file": "old-name", "db": "new-name"},
     {"item": "p-origin", "field": "project.origin", "file": "acme/old", "db": "acme/new"},
     {"item": "p-listed", "field": "project.list", "file": "t: - p-listed [direct-PR]", "db": "- p-listed [no-mistakes]"},
-    {"item": "Blackfelt", "field": "estate", "file": "second_mate", "db": "missing"},
+    {"item": "sample-shop", "field": "estate", "file": "second_mate", "db": "missing"},
     {"item": "Main", "field": "estate.folder", "file": "/a", "db": "/b"},
     {"item": "data/projects.md", "field": "project.list", "issue": "t: the lines are in another order than in the Plan"},
     {"item": "task-app", "field": "approval", "db": "approved", "issue": "task-parent is not approved now"},
@@ -1061,7 +1061,7 @@ JSON
       "check diff [project.name] p-renamed:" \
       "check diff [project.origin] p-origin:" \
       "check diff [project.list] p-listed:" \
-      "check diff [estate] Blackfelt:" \
+      "check diff [estate] sample-shop:" \
       "check diff [estate.folder] Main:" \
       "check diff [approval] task-app:" \
       "issue=t: the lines are in another order than in the Plan" \

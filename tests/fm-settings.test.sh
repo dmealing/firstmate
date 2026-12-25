@@ -614,7 +614,7 @@ SH
   chmod +x "$fakebin/work-axi"
 
   # 1. Not switched on (config lists another estate, not this home): edits file directly, never calls work-axi.
-  printf '{"fleetHomes":["Other=%s/other","Blackfelt=%s"],"listsSource":{"Other":"work-db"}}\n' "$TMP_ROOT" "$h" > "$qd/config.json"
+  printf '{"fleetHomes":["Other=%s/other","sample-shop=%s"],"listsSource":{"Other":"work-db"}}\n' "$TMP_ROOT" "$h" > "$qd/config.json"
   out=$(PATH="$fakebin:$PATH" QUARTERDECK_HOME="$qd" FAKE_WORK_AXI_LOG="$log" st "$h" set project.app.mode no-mistakes)
   assert_equals "true" "$(jf "$out" .changed)" "not-switched-on set changed"
   assert_equals "" "$(cat "$log")" "not-switched-on estate called work-axi"
@@ -624,7 +624,7 @@ SH
   PATH="$fakebin:$PATH" QUARTERDECK_HOME="$qd" FAKE_WORK_AXI_LOG="$log" st "$h" set project.app.mode direct-PR >/dev/null
 
   # 2. Switched on: mode and yolo call work-axi project set with all bracket words, never rewriting data/projects.md directly.
-  printf '{"fleetHomes":["Blackfelt=%s"],"listsSource":{"Blackfelt":"work-db"}}\n' "$h" > "$qd/config.json"
+  printf '{"fleetHomes":["sample-shop=%s"],"listsSource":{"sample-shop":"work-db"}}\n' "$h" > "$qd/config.json"
   # Dry-run validates without calling work-axi.
   out=$(PATH="$fakebin:$PATH" QUARTERDECK_HOME="$qd" FAKE_WORK_AXI_LOG="$log" st "$h" set project.app.yolo on --captain --dry-run)
   assert_equals "true true" "$(jf "$out" '"\(.changed) \(.dry_run)"')" "switched-on dry-run"
@@ -634,23 +634,23 @@ SH
     st "$h" set project.app.yolo on --captain)
   assert_equals "true false off on" "$(jf "$out" '"\(.changed) \(.dry_run) \(.old) \(.new)"')" "switched-on yolo on result"
   assert_equals "null" "$(jf "$out" '.backup // null')" "switched-on set made no file backup"
-  assert_equals $'project\tset\tapp\t--home\tBlackfelt\t--delivery\tdirect-PR branch=team/ +yolo' "$(tail -n 1 "$log")" \
+  assert_equals $'project\tset\tapp\t--home\tsample-shop\t--delivery\tdirect-PR branch=team/ +yolo' "$(tail -n 1 "$log")" \
     "yolo on passed all bracket words to work-axi"
 
   out=$(PATH="$fakebin:$PATH" QUARTERDECK_HOME="$qd" FAKE_WORK_AXI_LOG="$log" FAKE_WORK_AXI_PRINT_HOME="$h" \
     st "$h" set project.app.mode no-mistakes)
   assert_equals "true" "$(jf "$out" .changed)" "switched-on mode change result"
-  assert_equals $'project\tset\tapp\t--home\tBlackfelt\t--delivery\tno-mistakes branch=team/ +yolo' "$(tail -n 1 "$log")" \
+  assert_equals $'project\tset\tapp\t--home\tsample-shop\t--delivery\tno-mistakes branch=team/ +yolo' "$(tail -n 1 "$log")" \
     "mode change passed all bracket words to work-axi"
 
   # Spaced project name and clearing back to empty delivery.
   PATH="$fakebin:$PATH" QUARTERDECK_HOME="$qd" FAKE_WORK_AXI_LOG="$log" FAKE_WORK_AXI_PRINT_HOME="$h" \
     st "$h" set 'project.my tool.yolo' on --captain >/dev/null
-  assert_equals $'project\tset\tmy tool\t--home\tBlackfelt\t--delivery\t+yolo' "$(tail -n 1 "$log")" \
+  assert_equals $'project\tset\tmy tool\t--home\tsample-shop\t--delivery\t+yolo' "$(tail -n 1 "$log")" \
     "spaced project name passed verbatim"
   PATH="$fakebin:$PATH" QUARTERDECK_HOME="$qd" FAKE_WORK_AXI_LOG="$log" FAKE_WORK_AXI_PRINT_HOME="$h" \
     st "$h" set 'project.my tool.yolo' off --captain >/dev/null
-  assert_equals $'project\tset\tmy tool\t--home\tBlackfelt\t--delivery\t' "$(tail -n 1 "$log")" \
+  assert_equals $'project\tset\tmy tool\t--home\tsample-shop\t--delivery\t' "$(tail -n 1 "$log")" \
     "clearing last token passed empty delivery"
 
   # 3. work-axi refusing: reports the error, exits 1, leaves data/projects.md and audit untouched.
@@ -659,7 +659,7 @@ SH
   audit_lines=$(wc -l < "$h/data/settings-audit.jsonl" | tr -d ' ')
   rc=0
   out=$(PATH="$fakebin:$PATH" QUARTERDECK_HOME="$qd" FAKE_WORK_AXI_LOG="$log" \
-    FAKE_WORK_AXI_REFUSE="data/projects.md of Blackfelt was changed by hand; nothing was changed" \
+    FAKE_WORK_AXI_REFUSE="data/projects.md of sample-shop was changed by hand; nothing was changed" \
     st "$h" set project.app.mode direct-PR) || rc=$?
   expect_code 1 "$rc" "work-axi refusal exits 1"
   assert_equals fm-settings.error.v1 "$(jf "$out" .schema)" "work-axi refusal error schema"

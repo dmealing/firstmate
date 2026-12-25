@@ -95,7 +95,7 @@ These settings are captain-only:
 - Merge posture: `project.<name>.yolo`.
 - Deploy posture: `auto-deploy`.
 - Settings that run a command: `watch.env`, `wedge-alarm`, `nm-home-resolver`, `self-update-source`, and `watched-tools.json`.
-- Settings that loosen a safety boundary: `wedge-evidence-guards`, `claude-permission-mode`, `permission-prompts`, `codex-permission-mode`, `codex-approval-mode`, `launch-env-allowlist`, `dispatch-never-send`, `voice-read-deny`, `voice-read-scope`, `external-review-backup`, `crew-exclude-tools`, `claude-worker-plugins-off`, `herdr-lifecycle-spawn-guard`, `contribution-issue-replies`, `away-standing-dispatch`, and `gate-skip-projects`.
+- Settings that loosen a safety boundary: `wedge-evidence-guards`, `claude-permission-mode`, `permission-prompts`, `codex-permission-mode`, `codex-approval-mode`, `launch-env-allowlist`, `dispatch-never-send`, `voice-read-deny`, `voice-read-scope`, `external-review-backup`, `crew-exclude-tools`, `claude-worker-plugins-off`, `herdr-lifecycle-spawn-guard`, `contribution-issue-replies`, `away-standing-dispatch`, `gate-skip-projects`, and `private-names-list`.
 
 `set` refuses them without an explicit `--captain` flag, which a caller passes only on the captain's own instruction, as the captain's own settings page does.
 This list and the catalog's `captain` field must agree; `tests/fm-settings.test.sh` fails when a setting is in one and not the other.
@@ -1438,11 +1438,11 @@ Routine replies do not display the overall label, even when recording is enabled
 
 ## Validation start spacing (config/validation-admit)
 
-Every no-mistakes ship brief tells its worker to run `bin/fm-validation-admit.sh --wait 480` before the `no-mistakes axi run` that starts a new run, and to go on when it returns.
+Every no-mistakes ship brief tells its worker to run `bin/fm-validation-admit.sh --wait 480` before the `no-mistakes axi run` that starts a new run, and to go on when it returns an admit or defer verdict; its one refusal is the [private-names check](#private-names-list-configprivate-names-list).
 The check first spaces starts, then judges host load and available memory.
 Start spacing: one machine-wide file (`FM_VALIDATION_START_FILE`, default `${XDG_STATE_HOME:-$HOME/.local/state}/firstmate/validation-start`) holds the latest reserved start slot, and a run waits until 90 seconds (`FM_VALIDATION_START_SPACING`) after it, because the 1-minute load average lags a freshly started run by about a minute and cannot see it.
 Start spacing is not a run queue: it keeps no order, no waiting list, and no per-project or per-home state, and a missing, unreadable, malformed, or out-of-range file never blocks a run.
-It then waits, with jitter, while this host's 1-minute load average is over 2.5 times its logical core count or available memory (`MemAvailable` on Linux, available memory from `hw.memsize` and `kern.memorystatus_level` on macOS) is under 8 GB; an unreadable probe is not judged and admits, and it never forbids a start.
+It then waits, with jitter, while this host's 1-minute load average is over 2.5 times its logical core count or available memory (`MemAvailable` on Linux, available memory from `hw.memsize` and `kern.memorystatus_level` on macOS) is under 8 GB; an unreadable probe is not judged and admits, and the headroom judgement never forbids a start.
 
 The optional local, gitignored `config/validation-admit` file overrides either limit for this home and is not inherited by secondmate homes.
 The file may hold optional `key=value` lines (`max-load1=<number>` for an explicit 1-minute load limit, `min-avail-gb=<number>` for minimum available memory in GB); blank lines and `#` comments are ignored, and an unusable value keeps its default.
@@ -1479,6 +1479,18 @@ The optional local, gitignored `config/gate-skip-projects` file lists registered
 When the file is absent, no project may skip the gate through `bin/fm-gate-skip.sh`.
 The file is home-local, captain-only, and not inherited by secondmate homes; real project names belong only in this private file, never in tracked files.
 Every allowed skip appends one JSON line to `state/gate-skips.jsonl`, inspectable with `bin/fm-gate-skip.sh list`; `bin/fm-gate-skip.sh` owns the safety checks, log fields, and exit codes.
+
+## Private-names list (config/private-names-list)
+
+The optional local, gitignored `config/private-names-list` file holds the path to a newline-delimited extended-regex private-names list.
+When the file is absent, `bin/fm-private-names.sh` does nothing.
+When the list cannot be read, or matches what a public repository would receive, these refuse and report only file and line numbers: the per-task pre-push hook that `bin/fm-git-strip-ai-trailers.sh install` writes, `bin/fm-validation-admit.sh`, `bin/fm-gate-skip.sh check`, and `bin/fm-pr-merge.sh`.
+The check reads the added lines, added or renamed file names, and message of every commit, and the merge step also reads the pull request's title and body and the caller's merge arguments.
+All four stops share one visibility lookup for GitHub, GitLab, and Forgejo (using origin's visibility for local path or `file://` push destinations): private repositories are skipped, and public or unknown ones are checked.
+On GitLab and Forgejo, the merge check requires the pull request head to exist in the local worktree and refuses otherwise.
+It does not cover Gerrit publishing, external-review uploads, or pushes the validation service makes itself.
+Secondmate homes inherit the file, which carries only the path, so the path must be readable in each home.
+The file is captain-only, no list ships in tracked code, and [`bin/fm-private-names.sh`](../bin/fm-private-names.sh) owns exact flags, visibility checks, and exit codes.
 
 ## PR-ready line after green (config/ready-after-green)
 
@@ -2884,6 +2896,7 @@ With the flag absent, every Claude command line Firstmate builds carries inline 
 The entry follows any `GIT_CONFIG_*` entries the worker inherits, so an inherited scoped `credential.helper` still applies to the worker and to the repository's own hooks, such as a git-lfs `pre-push`; an inherited `GIT_CONFIG_COUNT` that is not a decimal number, or that leaves no room for another entry within Git's signed int, stops the launch before the worker runs.
 T3 Code owns its provider command and cannot carry Claude's inline setting, but its per-worktree environment overlay selects the same Git hook; [`t3code-backend.md`](t3code-backend.md#active-limits) owns that backend limit.
 When the flag is present, Claude launches omit those attribution-off settings, Devin worker configs keep the user config's `attribution` setting (Devin's default is on), and fleet launches do not install or select the strip hooks, so Git uses the repository's configured hooks directly.
+A configured [private-names list](#private-names-list-configprivate-names-list) still installs the per-task hooks, for its pre-push check only.
 Cortex Code has no attribution switch and its model writes a `Generated with Snowflake CoCo` line and a `Co-authored-by: Snowflake CoCo` trailer itself, so the strip hooks are the only mechanism that removes them from a Cortex worker's commits.
 `bin/fm-git-strip-ai-trailers.sh` owns the identities, the install, and chaining the hooks of whichever repository git is running in, including when `git -c core.hooksPath` supplies the pane's hook override, so a project hook such as husky still runs when stripping is enabled.
 A repository whose config sets `core.hooksPath` to the empty string runs no project hook, as in plain git; if the wrapper otherwise cannot resolve that repository's hooks directory, the git operation fails rather than silently skipping a project hook such as a pre-push guard.
