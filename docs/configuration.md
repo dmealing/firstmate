@@ -95,7 +95,7 @@ These settings are captain-only:
 - Merge posture: `project.<name>.yolo`.
 - Deploy posture: `auto-deploy`.
 - Settings that run a command: `watch.env`, `wedge-alarm`, `nm-home-resolver`, `self-update-source`, and `watched-tools.json`.
-- Settings that loosen a safety boundary: `wedge-evidence-guards`, `claude-permission-mode`, `permission-prompts`, `codex-permission-mode`, `codex-approval-mode`, `launch-env-allowlist`, `dispatch-never-send`, `voice-read-deny`, `voice-read-scope`, `external-review-backup`, `crew-exclude-tools`, `claude-worker-plugins-off`, `herdr-lifecycle-spawn-guard`, `contribution-issue-replies`, `away-standing-dispatch`, and `gate-skip-projects`.
+- Settings that loosen a safety boundary: `wedge-evidence-guards`, `claude-permission-mode`, `permission-prompts`, `codex-permission-mode`, `codex-approval-mode`, `launch-env-allowlist`, `dispatch-never-send`, `voice-read-deny`, `voice-read-scope`, `external-review-backup`, `crew-exclude-tools`, `claude-worker-plugins-off`, `herdr-lifecycle-spawn-guard`, `contribution-issue-replies`, `away-standing-dispatch`, `gate-skip-projects`, and `private-names-list`.
 
 `set` refuses them without an explicit `--captain` flag, which a caller passes only on the captain's own instruction, as the captain's own settings page does.
 This list and the catalog's `captain` field must agree; `tests/fm-settings.test.sh` fails when a setting is in one and not the other.
@@ -1479,6 +1479,12 @@ The optional local, gitignored `config/gate-skip-projects` file lists registered
 When the file is absent, no project may skip the gate through `bin/fm-gate-skip.sh`.
 The file is home-local, captain-only, and not inherited by secondmate homes; real project names belong only in this private file, never in tracked files.
 Every allowed skip appends one JSON line to `state/gate-skips.jsonl`, inspectable with `bin/fm-gate-skip.sh list`; `bin/fm-gate-skip.sh` owns the safety checks, log fields, and exit codes.
+
+## Private-names list (config/private-names-list)
+
+The optional local, gitignored `config/private-names-list` file holds the path to a newline-delimited extended-regex private-names list used when `METAFORGE_DENYLIST` is unset.
+When neither is configured, `bin/fm-private-names.sh` does nothing; when a configured list cannot be read or matches added lines, added/renamed file names, or commit messages on a public repository, `bin/fm-validation-admit.sh`, `bin/fm-gate-skip.sh check`, and `bin/fm-pr-merge.sh` refuse and report only file and line numbers.
+The file is captain-only and never ships a list in tracked code; [`bin/fm-private-names.sh`](../bin/fm-private-names.sh) owns exact flags, visibility checks, and exit codes.
 
 ## PR-ready line after green (config/ready-after-green)
 

@@ -562,7 +562,7 @@ ${pr_return_line}Whenever a drive call returns without a gate or an outcome - it
   cat <<EOF
 You drive no-mistakes by responding to its gates, not by implementing fixes.
 Before the \`no-mistakes axi run\` that starts a NEW run - never before reattaching to a run that already exists - do these, in order:
-1. Run \`$admit_q --wait 480\` ${admit_shape}, and go on when it returns, whatever its verdict: it waits, at most eight minutes, while the machine is too loaded for another validation run, so runs that finish together do not all start at once; it never forbids a start.
+1. Run \`$admit_q --wait 480\` ${admit_shape}: if it prints \`validation-admit: refuse\` (exit 1, private-names check failed or list unreadable), stop and do not start \`no-mistakes axi run\`; otherwise go on when it returns, whatever its admit/defer verdict (it waits, at most eight minutes, while the machine is too loaded for another validation run, so runs that finish together do not all start at once).
 2. Then, immediately before \`no-mistakes axi run\` and where the installed no-mistakes has \`no-mistakes axi triage\`, run \`no-mistakes axi triage --conflicts\`, so it judges the base and the branches in validation as they are after the wait.
    When it reports a conflict with the base branch, main has moved under you: merge or rebase the current base into your branch, regenerate any generated file the conflict touched with the project's own generator, rerun the project's tests, commit, and check again, so the run does not meet a conflict main already made.
    When it reports a conflict with a branch in validation, do not start: append \`needs-decision [at=<epoch>] [key=nm-triage-stop]: {the conflicting branch and the files}\` and stop.

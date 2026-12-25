@@ -1412,6 +1412,66 @@ test_github_stale_base_refuses_and_override_waives() {
   pass "fm-pr-merge refuses a head behind the base branch on GitHub and honours the attended override"
 }
 
+test_github_private_names_refuses_public_and_skips_private() {
+  local case_dir head rc list="$TMP_ROOT/pn-merge-list.txt"
+  printf 'zircon-vault\n' > "$list"
+
+  # 1. Public PR checked via local worktree: added private name refuses before gh pr merge.
+  case_dir=$(make_case github-pn-local)
+  git -C "$case_dir/wt" checkout -qb fm/pn
+  printf 'ok\ncontains ZIRCON-VAULT\n' > "$case_dir/wt/leaked.txt"
+  git -C "$case_dir/wt" add leaked.txt && git -C "$case_dir/wt" commit -qm "add file"
+  head=$(git -C "$case_dir/wt" rev-parse HEAD)
+  add_gh_mocks "$case_dir" "$head"
+  set +e
+  FM_TEST_METAFORGE_DENYLIST="$list" run_pr_merge "$case_dir" task-x1 https://github.com/example/repo/pull/130 \
+    > "$case_dir/stdout" 2> "$case_dir/stderr"
+  rc=$?
+  set -e
+  expect_code 1 "$rc" "github-pn-local: private name in public PR must refuse"
+  assert_grep 'leaked.txt:2' "$case_dir/stderr" "github-pn-local: must print file:line"
+  assert_no_grep 'ZIRCON-VAULT' "$case_dir/stderr" "github-pn-local: must never print the private name"
+  assert_no_grep 'pr merge' "$case_dir/gh.log" "github-pn-local: gh pr merge ran despite private name"
+
+  # 2. Public PR whose head is only on the forge: falls back to compare diff and still refuses.
+  case_dir=$(make_case github-pn-remote)
+  head=1212121212121212121212121212121212121212
+  add_gh_mocks "$case_dir" "$head"
+  cat > "$case_dir/github-compare.diff" <<'DIFF'
+diff --git a/remote.txt b/remote.txt
+--- /dev/null
++++ b/remote.txt
+@@ -0,0 +1,2 @@
++line one
++hit zircon-vault here
+DIFF
+  : > "$case_dir/github-compare-commits"
+  set +e
+  FM_TEST_METAFORGE_DENYLIST="$list" run_pr_merge "$case_dir" task-x1 https://github.com/example/repo/pull/131 \
+    > "$case_dir/stdout" 2> "$case_dir/stderr"
+  rc=$?
+  set -e
+  expect_code 1 "$rc" "github-pn-remote: private name in forge diff must refuse"
+  assert_grep 'remote.txt:2' "$case_dir/stderr" "github-pn-remote: must print file:line"
+  assert_no_grep 'zircon-vault' "$case_dir/stderr" "github-pn-remote: must never print the private name"
+  assert_no_grep 'pr merge' "$case_dir/gh.log" "github-pn-remote: gh pr merge ran despite forge diff hit"
+
+  # 3. Private GitHub repo skips private-names check and merges normally.
+  case_dir=$(make_case github-pn-private)
+  git -C "$case_dir/wt" checkout -qb fm/pn-priv
+  printf 'zircon-vault\n' > "$case_dir/wt/priv.txt"
+  git -C "$case_dir/wt" add priv.txt && git -C "$case_dir/wt" commit -qm "private ok"
+  head=$(git -C "$case_dir/wt" rev-parse HEAD)
+  add_gh_mocks "$case_dir" "$head"
+  : > "$case_dir/github-repo-private"
+  FM_TEST_METAFORGE_DENYLIST="$list" run_pr_merge "$case_dir" task-x1 https://github.com/example/repo/pull/132 \
+    > "$case_dir/stdout" 2> "$case_dir/stderr" \
+    || fail "github-pn-private: private repo must merge"$'\n'"$(cat "$case_dir/stderr")"
+  assert_logged_gh_merge "$case_dir" 132 example/repo --squash
+
+  pass "fm-pr-merge refuses private names on public PRs (local and forge diff) and skips private repos"
+}
+
 test_github_updated_head_other_refusals_stop_waiting
 test_github_behind_update_refuses_concurrent_head_change
 test_github_zero_exit_queue_required_refuses_with_exact_retry
@@ -1448,3 +1508,4 @@ test_required_partial_reads_report_all_failures
 test_allow_red_refused_on_forgejo
 test_allow_missing_refused_on_forgejo
 test_github_stale_base_refuses_and_override_waives
+test_github_private_names_refuses_public_and_skips_private

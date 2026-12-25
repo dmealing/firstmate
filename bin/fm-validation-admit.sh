@@ -4,6 +4,7 @@
 #
 # Usage:
 #   fm-validation-admit.sh [--wait <seconds>] [--interval <seconds>]
+#                          [--repo <dir>] [--base-branch <branch>]
 #
 # A worker runs it immediately before the `no-mistakes axi run` that starts a
 # NEW run (never before reattaching to a run that already exists), as its
@@ -54,8 +55,8 @@
 # config/validation-admit; FM_VALIDATION_START_FILE and
 # FM_VALIDATION_START_SPACING set the start-spacing file and window.
 #
-# Exit status: 0 admit, 75 defer (still deferred when --wait ran out), 2 a
-# usage error.
+# Exit status: 0 admit, 1 refuse (private-names check failed or configured list
+# unreadable), 75 defer (still deferred when --wait ran out), 2 a usage error.
 set -u
 export LC_ALL=C
 
@@ -71,7 +72,7 @@ ADMIT_CONFIG="$CONFIG/validation-admit"
 DEFAULT_LOAD_PER_CORE=2.5
 DEFAULT_MIN_AVAIL_GB=8
 
-usage() { echo "usage: fm-validation-admit.sh [--wait <seconds>] [--interval <seconds>]" >&2; exit 2; }
+usage() { echo "usage: fm-validation-admit.sh [--wait <seconds>] [--interval <seconds>] [--repo <dir>] [--base-branch <branch>]" >&2; exit 2; }
 
 is_num() {  # non-negative decimal
   case "${1:-}" in ''|*[!0-9.]*|*.*.*|.*|*.) return 1 ;; esac
@@ -106,16 +107,39 @@ load_config() {
 
 wait_s=
 interval=60
+repo_arg=
+base_branch=
 while [ "$#" -gt 0 ]; do
   case "$1" in
     -h|--help) sed -n '2,/^set -u/p' "$0" | sed '$d; s/^# \{0,1\}//'; exit 0 ;;
     --wait) [ "$#" -ge 2 ] || usage; wait_s=$2; shift 2 ;;
     --interval) [ "$#" -ge 2 ] || usage; interval=$2; shift 2 ;;
+    --repo) [ "$#" -ge 2 ] || usage; repo_arg=$2; shift 2 ;;
+    --base-branch) [ "$#" -ge 2 ] || usage; base_branch=$2; shift 2 ;;
     *) usage ;;
   esac
 done
 if [ -n "$wait_s" ]; then fm_host_probe_uint "$wait_s" || usage; fi
 fm_host_probe_uint "$interval" || usage
+
+check_private_names() {
+  local repo=${repo_arg:-$PWD} pn_out pn_rc=0
+  local -a extra=()
+  FM_HOME="$FM_HOME" FM_CONFIG_OVERRIDE="$CONFIG" "$SCRIPT_DIR/fm-private-names.sh" --list-configured || return 0
+  if ! git -C "$repo" rev-parse --verify HEAD >/dev/null 2>&1; then
+    [ -z "$repo_arg" ] && return 0
+    echo "validation-admit: refuse reason=private-names"; exit 1
+  fi
+  [ -z "$base_branch" ] || extra=(--base-branch "$base_branch")
+  pn_out=$(FM_HOME="$FM_HOME" FM_CONFIG_OVERRIDE="$CONFIG" \
+    "$SCRIPT_DIR/fm-private-names.sh" --quiet-no-list "${extra[@]+"${extra[@]}"}" "$repo" "..HEAD" 2>&1) || pn_rc=$?
+  if [ "$pn_rc" -ne 0 ]; then
+    [ -z "$pn_out" ] || printf '%s\n' "$pn_out" >&2
+    echo "validation-admit: refuse reason=private-names"
+    exit 1
+  fi
+}
+check_private_names
 
 # judge: sets verdict, reason, max_load1, avail_gb, min_avail_gb from a fresh probe.
 judge() {

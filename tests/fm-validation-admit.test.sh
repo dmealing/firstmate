@@ -81,7 +81,8 @@ make_home() {  # <name>
 run_admit() {  # <home> <fakebin> [args...]
   local home=$1 fakebin=$2
   shift 2
-  PATH="$fakebin:$BASE_PATH" FM_VALIDATION_START_FILE="${FM_VALIDATION_START_FILE:-$home/start-slot}" \
+  METAFORGE_DENYLIST="${FM_TEST_METAFORGE_DENYLIST:-}" PATH="$fakebin:$BASE_PATH" \
+    FM_VALIDATION_START_FILE="${FM_VALIDATION_START_FILE:-$home/start-slot}" \
     FM_HOME="$home" FM_CONFIG_OVERRIDE="${FM_CONFIG_OVERRIDE:-$home/config}" "$ADMIT" "$@" 2>&1
 }
 
@@ -325,11 +326,50 @@ test_usage_errors() {
 
 test_real_host_smoke() {
   local out rc
-  out=$(FM_HOME="$TMP_ROOT/real-home" FM_CONFIG_OVERRIDE="$TMP_ROOT/real-home/config" "$ADMIT"); rc=$?
+  out=$(METAFORGE_DENYLIST='' FM_HOME="$TMP_ROOT/real-home" FM_CONFIG_OVERRIDE="$TMP_ROOT/real-home/config" "$ADMIT"); rc=$?
   case "$rc" in 0|75) ;; *) fail "the real host must admit or defer, got exit $rc: $out" ;; esac
   printf '%s\n' "$out" | grep -Eq '^validation-admit: (admit|defer) reason=[a-z,]+ load1=([0-9.]+|unknown) cores=([0-9]+|unknown) max_load1=([0-9.]+|unknown) avail_gb=([0-9.]+|unknown) min_avail_gb=[0-9.]+ waited_s=[0-9]+$' ||
     fail "the real host report must be well formed: $out"
   pass "real host probes produce a well-formed verdict"
+}
+
+test_private_names_refusal() {
+  local home fakebin repo="$TMP_ROOT/pn-repo" list="$TMP_ROOT/pn-list.txt" out rc
+  home=$(make_home private-names)
+  fakebin=$(make_probes "$TMP_ROOT/p-pn" 1.00 50 8)
+  mkdir -p "$repo" "$home/config"
+  git -C "$repo" init -q -b main
+  git -C "$repo" config user.email test@example.test
+  git -C "$repo" config user.name Test
+  printf 'clean\n' > "$repo/a.txt"
+  git -C "$repo" add a.txt && git -C "$repo" commit -qm init
+  git -C "$repo" update-ref refs/remotes/origin/main HEAD
+  git -C "$repo" checkout -qb fm/work
+  printf 'zircon-vault\n' > "$list"
+  printf '%s\n' "$list" > "$home/config/private-names-list"
+
+  # Clean branch admits normally.
+  printf 'safe\n' >> "$repo/a.txt"
+  git -C "$repo" add a.txt && git -C "$repo" commit -qm safe
+  out=$(run_admit "$home" "$fakebin" --repo "$repo"); rc=$?
+  expect_code 0 "$rc" "clean branch with list configured must admit"
+
+  # Added private name refuses with exit 1, prints file:line only, never prints the name, never sleeps.
+  printf 'contains ZIRCON-VAULT here\n' >> "$repo/a.txt"
+  git -C "$repo" add a.txt && git -C "$repo" commit -qm add-hit
+  out=$(run_admit "$home" "$fakebin" --wait 60 --repo "$repo"); rc=$?
+  expect_code 1 "$rc" "branch with private name must refuse"
+  assert_contains "$out" 'validation-admit: refuse reason=private-names' "must print refusal verdict"
+  assert_contains "$out" 'a.txt:3' "must print file:line"
+  assert_not_contains "$out" 'ZIRCON-VAULT' "must never print the private name"
+  [ ! -e "$fakebin/slept" ] || fail "private-names refusal must stop before waiting"
+
+  # Configured list unreadable -> refuse.
+  printf '%s\n' "$TMP_ROOT/missing-list.txt" > "$home/config/private-names-list"
+  out=$(run_admit "$home" "$fakebin" --repo "$repo"); rc=$?
+  expect_code 1 "$rc" "unreadable list must refuse"
+  assert_contains "$out" 'validation-admit: refuse reason=private-names' "unreadable list prints refusal verdict"
+  pass "fm-validation-admit refuses private-names matches and unreadable lists before waiting"
 }
 
 test_load_verdicts
@@ -343,5 +383,6 @@ test_start_spacing_skips_a_held_lock
 test_start_spacing_never_blocks_on_an_unreadable_record
 test_usage_errors
 test_real_host_smoke
+test_private_names_refusal
 
 echo '# all fm-validation-admit tests passed'

@@ -3098,12 +3098,12 @@ EOF
 - alpha [direct-PR] - old alpha (added 2026-01-01)
 EOF
 
-  # 1. Not switched on (another estate switched on, not Blackfelt): writes file directly, never calls work-axi.
-  printf '{"fleetHomes":["Other=%s/other","Blackfelt=%s"],"listsSource":{"Other":"work-db"}}\n' "$TMP_ROOT" "$subhome" > "$qd/config.json"
+  # 1. Not switched on (another estate switched on, not sample-shop): writes file directly, never calls work-axi.
+  printf '{"fleetHomes":["Other=%s/other","sample-shop=%s"],"listsSource":{"Other":"work-db"}}\n' "$TMP_ROOT" "$subhome" > "$qd/config.json"
   : > "$log"
   PATH="$fakebin:$PATH" QUARTERDECK_HOME="$qd" FAKE_WORK_AXI_LOG="$log" FAKE_WORK_AXI_SUBHOME="$subhome" \
-    FM_HOME="$home" FM_SECONDMATE_CHARTER='blackfelt scope' FM_SECONDMATE_SCOPE='blackfelt scope' \
-    "$ROOT/bin/fm-home-seed.sh" blackfelt "$subhome" alpha >/dev/null \
+    FM_HOME="$home" FM_SECONDMATE_CHARTER='sample-shop scope' FM_SECONDMATE_SCOPE='sample-shop scope' \
+    "$ROOT/bin/fm-home-seed.sh" sample-shop "$subhome" alpha >/dev/null \
     || fail "seed failed when estate was not switched on"
   [ ! -s "$log" ] || fail "not-switched-on seed called work-axi: $(cat "$log")"
   assert_grep '- alpha [direct-PR +yolo] - new alpha (added 2026-02-01)' "$subhome/data/projects.md" \
@@ -3114,15 +3114,15 @@ EOF
 - keep [direct-PR] - keep untouched (added 2026-01-01)
 - alpha [direct-PR] - old alpha (added 2026-01-01)
 EOF
-  printf '{"fleetHomes":["Blackfelt=%s"],"listsSource":{"Blackfelt":"work-db"}}\n' "$subhome" > "$qd/config.json"
+  printf '{"fleetHomes":["sample-shop=%s"],"listsSource":{"sample-shop":"work-db"}}\n' "$subhome" > "$qd/config.json"
   : > "$log"
   PATH="$fakebin:$PATH" QUARTERDECK_HOME="$qd" FAKE_WORK_AXI_LOG="$log" FAKE_WORK_AXI_SUBHOME="$subhome" \
-    FM_HOME="$home" FM_SECONDMATE_CHARTER='blackfelt scope' FM_SECONDMATE_SCOPE='blackfelt scope' \
-    "$ROOT/bin/fm-home-seed.sh" blackfelt "$subhome" alpha beta >/dev/null \
+    FM_HOME="$home" FM_SECONDMATE_CHARTER='sample-shop scope' FM_SECONDMATE_SCOPE='sample-shop scope' \
+    "$ROOT/bin/fm-home-seed.sh" sample-shop "$subhome" alpha beta >/dev/null \
     || fail "seed failed for switched-on estate"
-  grep -Fx $'project\tset\talpha\t--home\tBlackfelt\t--delivery\tdirect-PR +yolo\t--about\tnew alpha (added 2026-02-01)' "$log" >/dev/null \
+  grep -Fx $'project\tset\talpha\t--home\tsample-shop\t--delivery\tdirect-PR +yolo\t--about\tnew alpha (added 2026-02-01)' "$log" >/dev/null \
     || fail "switched-on seed did not set alpha with expected flags: $(cat "$log")"
-  grep -Fx $'project\tset\tbeta\t--home\tBlackfelt\t--delivery\tdirect-PR\t--about\tnew beta (added 2026-02-02)' "$log" >/dev/null \
+  grep -Fx $'project\tset\tbeta\t--home\tsample-shop\t--delivery\tdirect-PR\t--about\tnew beta (added 2026-02-02)' "$log" >/dev/null \
     || fail "switched-on seed did not set beta with expected flags: $(cat "$log")"
   assert_grep '- keep [direct-PR] - keep untouched (added 2026-01-01)' "$subhome/data/projects.md" \
     "switched-on seed dropped untouched project"
@@ -3144,13 +3144,13 @@ EOF
   : > "$nm_log"
   if PATH="$fakebin:$nmbin:$PATH" QUARTERDECK_HOME="$qd" FAKE_WORK_AXI_LOG="$log" FAKE_WORK_AXI_SUBHOME="$subhome" \
     FM_FAKE_NO_MISTAKES_LOG="$nm_log" FM_FAKE_NO_MISTAKES_FAIL_PROJECT=beta \
-    FM_HOME="$home" FM_SECONDMATE_CHARTER='blackfelt scope' FM_SECONDMATE_SCOPE='blackfelt scope' \
-    "$ROOT/bin/fm-home-seed.sh" blackfelt "$subhome" alpha beta >/dev/null 2>"$err"; then
+    FM_HOME="$home" FM_SECONDMATE_CHARTER='sample-shop scope' FM_SECONDMATE_SCOPE='sample-shop scope' \
+    "$ROOT/bin/fm-home-seed.sh" sample-shop "$subhome" alpha beta >/dev/null 2>"$err"; then
     fail "seed succeeded despite no-mistakes init failure for beta"
   fi
-  grep -Fx $'project\tset\talpha\t--home\tBlackfelt\t--delivery\tno-mistakes\t--about\tearlier alpha (added 2026-01-10)' "$log" >/dev/null \
+  grep -Fx $'project\tset\talpha\t--home\tsample-shop\t--delivery\tno-mistakes\t--about\tearlier alpha (added 2026-01-10)' "$log" >/dev/null \
     || fail "rollback did not restore earlier alpha via work-axi: $(cat "$log")"
-  grep -Fx $'project\tunlist\tbeta\t--home\tBlackfelt' "$log" >/dev/null \
+  grep -Fx $'project\tunlist\tbeta\t--home\tsample-shop' "$log" >/dev/null \
     || fail "rollback did not unlist added beta via work-axi: $(cat "$log")"
   ! grep -F $'\tkeep\t' "$log" >/dev/null \
     || fail "rollback touched untouched project keep: $(cat "$log")"
@@ -3167,13 +3167,13 @@ EOF
   : > "$log"
   if PATH="$fakebin:$nmbin:$PATH" QUARTERDECK_HOME="$qd" FAKE_WORK_AXI_LOG="$log" FAKE_WORK_AXI_SUBHOME="$subhome" \
     FAKE_WORK_AXI_REFUSE_PROJECT=beta \
-    FM_HOME="$home" FM_SECONDMATE_CHARTER='blackfelt scope' FM_SECONDMATE_SCOPE='blackfelt scope' \
-    "$ROOT/bin/fm-home-seed.sh" blackfelt "$subhome" alpha beta >/dev/null 2>"$err"; then
+    FM_HOME="$home" FM_SECONDMATE_CHARTER='sample-shop scope' FM_SECONDMATE_SCOPE='sample-shop scope' \
+    "$ROOT/bin/fm-home-seed.sh" sample-shop "$subhome" alpha beta >/dev/null 2>"$err"; then
     fail "seed succeeded when work-axi refused beta"
   fi
   grep -F 'plan refused beta' "$err" >/dev/null \
     || fail "seed did not report work-axi refusal: $(cat "$err")"
-  grep -Fx $'project\tset\talpha\t--home\tBlackfelt\t--delivery\tno-mistakes\t--about\tearlier alpha (added 2026-01-10)' "$log" >/dev/null \
+  grep -Fx $'project\tset\talpha\t--home\tsample-shop\t--delivery\tno-mistakes\t--about\tearlier alpha (added 2026-01-10)' "$log" >/dev/null \
     || fail "rollback after work-axi refusal did not restore alpha: $(cat "$log")"
   ! grep -F $'project\tunlist\tbeta' "$log" >/dev/null \
     || fail "rollback tried to unlist refused project beta: $(cat "$log")"
@@ -3184,8 +3184,8 @@ EOF
   : > "$log"
   if PATH="$fakebin:$nmbin:$PATH" QUARTERDECK_HOME="$qd" FAKE_WORK_AXI_LOG="$log" FAKE_WORK_AXI_SUBHOME="$subhome" \
     FAKE_WORK_AXI_REFUSE_PROJECT=alpha \
-    FM_HOME="$home" FM_SECONDMATE_CHARTER='blackfelt scope' FM_SECONDMATE_SCOPE='blackfelt scope' \
-    "$ROOT/bin/fm-home-seed.sh" blackfelt "$subhome" alpha >/dev/null 2>"$err"; then
+    FM_HOME="$home" FM_SECONDMATE_CHARTER='sample-shop scope' FM_SECONDMATE_SCOPE='sample-shop scope' \
+    "$ROOT/bin/fm-home-seed.sh" sample-shop "$subhome" alpha >/dev/null 2>"$err"; then
     fail "seed succeeded when work-axi refused alpha"
   fi
   grep -F 'plan refused alpha' "$err" >/dev/null \
@@ -3197,8 +3197,8 @@ EOF
   : > "$log"
   printf '{broken-json\n' > "$qd/config.json"
   if PATH="$fakebin:$nmbin:$PATH" QUARTERDECK_HOME="$qd" FAKE_WORK_AXI_LOG="$log" FAKE_WORK_AXI_SUBHOME="$subhome" \
-    FM_HOME="$home" FM_SECONDMATE_CHARTER='blackfelt scope' FM_SECONDMATE_SCOPE='blackfelt scope' \
-    "$ROOT/bin/fm-home-seed.sh" blackfelt "$subhome" alpha >/dev/null 2>"$err"; then
+    FM_HOME="$home" FM_SECONDMATE_CHARTER='sample-shop scope' FM_SECONDMATE_SCOPE='sample-shop scope' \
+    "$ROOT/bin/fm-home-seed.sh" sample-shop "$subhome" alpha >/dev/null 2>"$err"; then
     fail "seed succeeded with malformed Quarterdeck config"
   fi
   grep -F 'Quarterdeck config is unreadable' "$err" >/dev/null \

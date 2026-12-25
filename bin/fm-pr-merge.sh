@@ -990,6 +990,7 @@ FIELDS
       "$URL" "$live_head" >&2
   fi
   FM_PR_MERGE_HEAD=$live_head
+  FM_PR_GITLAB_BASE=$target
   FM_PR_GITLAB_ASYNC_CONFIGURED=$async_configured
 }
 
@@ -1186,6 +1187,7 @@ FIELDS
         "$URL" "$live_head" >&2
     fi
     FM_PR_MERGE_HEAD=$live_head
+    FM_PR_FORGEJO_BASE=$base_ref
     return 0
   done
 }
@@ -1250,6 +1252,7 @@ github_verify_mergeable() {
   FM_PR_GITHUB_OTHER_REFUSAL=false
   FM_PR_GITHUB_UNREPORTED=false
   FM_PR_GITHUB_LIVE_HEAD=
+  FM_PR_MERGE_BASE_SHA=
 
   if ! json=$(gh pr view "$URL" --json state,isDraft,mergeable,mergeStateStatus,headRefOid,baseRefName,statusCheckRollup 2>/dev/null) \
     || [ -z "$json" ]; then
@@ -1397,7 +1400,7 @@ EOF
   if compare=$(gh api "repos/$PR_OWNER/$PR_REPO/compare/$base...$live_head" 2>/dev/null) \
     && behind=$(printf '%s' "$compare" | jq -er \
       'if (.behind_by | type) == "number" then .behind_by | tostring else error("no count") end' 2>/dev/null); then
-    :
+    FM_PR_MERGE_BASE_SHA=$(printf '%s' "$compare" | jq -r '.merge_base_commit.sha // ""' 2>/dev/null || true)
   else
     behind=unreadable
   fi
@@ -1963,6 +1966,41 @@ forgejo_confirm_merged() {
   [ "$merged" = true ]
 }
 
+FM_PR_MERGE_BASE_SHA=
+FM_PR_GITLAB_BASE=
+FM_PR_FORGEJO_BASE=
+check_private_names_for_pr() {
+  local base_ref=$1 head_sha=$2 cfg="${FM_CONFIG_OVERRIDE:-$FM_HOME/config}" wt local_base='' cand pn_out pn_rc=0 tmp=''
+  FM_HOME="$FM_HOME" FM_CONFIG_OVERRIDE="$cfg" "$SCRIPT_DIR/fm-private-names.sh" --list-configured || return 0
+  case "$PROVIDER" in
+    github) [ "$(gh api "repos/$PR_OWNER/$PR_REPO" --jq '.private' 2>/dev/null || true)" != true ] || return 0 ;;
+    gitlab) [ "$(GITLAB_HOST="$FM_PR_HOST" glab api "projects/${PR_PATH//\//%2F}" 2>/dev/null | jq -r '.visibility // ""' 2>/dev/null || true)" != private ] || return 0 ;;
+    forgejo) [ "$(tea api --login "$FORGEJO_LOGIN" --repo "$PR_OWNER/$PR_REPO" "/repos/{owner}/{repo}" 2>/dev/null | jq -r '.private // ""' 2>/dev/null || true)" != true ] || return 0 ;;
+  esac
+  wt=$(grep '^worktree=' "$META" | tail -1 | cut -d= -f2- || true)
+  if [ -n "$wt" ] && [ -d "$wt" ] && git -C "$wt" cat-file -e "${head_sha}^{commit}" 2>/dev/null; then
+    for cand in "${FM_PR_MERGE_BASE_SHA:-}" "refs/remotes/origin/$base_ref" "origin/$base_ref" "$base_ref"; do
+      [ -n "$cand" ] && git -C "$wt" rev-parse --verify --quiet "${cand}^{commit}" >/dev/null 2>&1 && { local_base=$cand; break; }
+    done
+  fi
+  if [ -n "$local_base" ]; then
+    pn_out=$(FM_HOME="$FM_HOME" FM_CONFIG_OVERRIDE="$cfg" "$SCRIPT_DIR/fm-private-names.sh" --public "$wt" "$local_base..$head_sha" 2>&1) || pn_rc=$?
+  elif [ "$PROVIDER" = github ] && tmp=$(mktemp -d "${TMPDIR:-/tmp}/fm-pr-merge-pn.XXXXXX") \
+    && gh api "repos/$PR_OWNER/$PR_REPO/compare/$base_ref...$head_sha" -H "Accept: application/vnd.github.diff" > "$tmp/d" 2>/dev/null \
+    && gh api "repos/$PR_OWNER/$PR_REPO/compare/$base_ref...$head_sha" --jq '.commits[]? | "===COMMIT " + (.sha[0:8] // "unknown") + "===\n" + (.commit.message // "")' > "$tmp/c" 2>/dev/null; then
+    pn_out=$(FM_HOME="$FM_HOME" FM_CONFIG_OVERRIDE="$cfg" "$SCRIPT_DIR/fm-private-names.sh" --diff --commits-file "$tmp/c" < "$tmp/d" 2>&1) || pn_rc=$?
+    rm -rf "$tmp"
+  else
+    [ -z "$tmp" ] || rm -rf "$tmp"
+    echo "error: refusing to merge $URL: could not inspect PR diff for private-names check" >&2
+    return 1
+  fi
+  [ "$pn_rc" -eq 0 ] && return 0
+  [ -z "$pn_out" ] || printf '%s\n' "$pn_out" >&2
+  echo "error: refusing to merge $URL: private-names check failed" >&2
+  return 1
+}
+
 # Record before either forge call. This arms the merge poll without claiming a
 # landed outcome, so even a provider read failure after a real merge cannot
 # leave teardown without the PR identity it needs to verify the result.
@@ -2026,6 +2064,7 @@ case "$PROVIDER" in
       fi
       github_update_behind_branch || exit 1
     fi
+    check_private_names_for_pr "$FM_PR_GITHUB_BASE" "$FM_PR_MERGE_HEAD" || exit 1
     merge_status=0
     merge_output=$(gh pr merge "$PR_NUMBER" --repo "$PR_OWNER/$PR_REPO" \
       --match-head-commit "$FM_PR_MERGE_HEAD" \
@@ -2080,6 +2119,7 @@ case "$PROVIDER" in
     away_status=0
     require_current_away_authority || away_status=$?
     [ "$away_status" -eq 0 ] || exit "$away_status"
+    check_private_names_for_pr "$FM_PR_GITLAB_BASE" "$FM_PR_MERGE_HEAD" || exit 1
     merge_status=0
     gitlab_merge_args=()
     if [ "$FM_PR_AWAY_POSTURE" = true ]; then
@@ -2112,6 +2152,7 @@ case "$PROVIDER" in
     away_status=0
     require_current_away_authority || away_status=$?
     [ "$away_status" -eq 0 ] || exit "$away_status"
+    check_private_names_for_pr "$FM_PR_FORGEJO_BASE" "$FM_PR_MERGE_HEAD" || exit 1
     # head_commit_id binds the merge to the head this run verified: Forgejo's
     # REST API rejects a mismatched value with "head out of date" (verified
     # against a real instance), matching --match-head-commit/--sha above. tea

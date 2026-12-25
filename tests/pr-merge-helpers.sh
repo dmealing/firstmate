@@ -217,6 +217,18 @@ case "${1:-} ${2:-}" in
           *) exit 1 ;;
         esac
         [ ! -f "${FM_TEST_GH_COMPARE_FAIL:-}" ] || exit 1
+        case "$*" in
+          *application/vnd.github.diff*)
+            [ -f "${FM_TEST_GH_COMPARE_DIFF:-}" ] || exit 1
+            cat "$FM_TEST_GH_COMPARE_DIFF"
+            exit 0
+            ;;
+          *"--jq "*)
+            [ -f "${FM_TEST_GH_COMPARE_COMMITS:-}" ] || exit 1
+            cat "$FM_TEST_GH_COMPARE_COMMITS"
+            exit 0
+            ;;
+        esac
         # GitHub reads a head as BEHIND only when it lacks base commits, so the
         # default compare agrees with the merge state the last view served.
         if [ -f "${FM_TEST_GH_COMPARE:-}" ]; then
@@ -225,6 +237,14 @@ case "${1:-} ${2:-}" in
           printf '{"status":"diverged","ahead_by":1,"behind_by":2}\n'
         else
           printf '{"status":"ahead","behind_by":0}\n'
+        fi
+        exit 0
+        ;;
+      *" repos/"*" --jq .private "*)
+        if [ -f "${FM_TEST_GH_REPO_PRIVATE:-}" ]; then
+          printf 'true\n'
+        else
+          printf 'false\n'
         fi
         exit 0
         ;;
@@ -849,6 +869,10 @@ run_pr_merge() {
   FM_TEST_GH_BRANCH="$case_dir/github-branch.json" \
   FM_TEST_GH_COMPARE="$case_dir/github-compare.json" \
   FM_TEST_GH_COMPARE_FAIL="$case_dir/github-compare-fail" \
+  FM_TEST_GH_COMPARE_DIFF="$case_dir/github-compare.diff" \
+  FM_TEST_GH_COMPARE_COMMITS="$case_dir/github-compare-commits" \
+  FM_TEST_GH_REPO_PRIVATE="$case_dir/github-repo-private" \
+  METAFORGE_DENYLIST="${FM_TEST_METAFORGE_DENYLIST:-}" \
   FM_TEST_GH_BRANCH_FAIL="$case_dir/github-branch-fail" \
   FM_TEST_GH_REQUIRED_RULES="$case_dir/github-required-rules.json" \
   FM_TEST_GH_REQUIRED_RULES_FAIL="$case_dir/github-required-rules-fail" \
