@@ -15,9 +15,9 @@
 # home is left alone.
 
 # How long the `work-axi home list` lookup may take before falling back to the
-# fleetHomes name. Every caller of fm_plan_home_label is itself a Plan call
-# this bounds (directly, or via fm_run_timed), so this must stay well under
-# theirs.
+# fleetHomes name. The launch-path callers (bin/fm-plan-start-lib.sh,
+# bin/fm-plan-checks-lib.sh) bound each of their own Plan calls with
+# fm_run_timed, so this must stay well under their bounds.
 FM_PLAN_HOME_LABEL_TIMEOUT=10
 
 # shellcheck source=bin/fm-timeout-lib.sh disable=SC1091
