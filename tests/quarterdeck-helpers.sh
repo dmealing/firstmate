@@ -83,7 +83,7 @@ replay_tasks_axi_probes "$TMP_ROOT/replaybin"
 export PATH="$GUARD_BIN:$TMP_ROOT/replaybin:$PATH"
 
 # The fake page command. FAKE_QUARTERDECK_CAPS lists the optional features its
-# help declares (action, actions, priority-actions, snooze, raised-at, topic, wait,
+# help declares (action, actions, priority-actions, snooze, raised-at, topic, made-row, wait,
 # response, result-text); every call is logged. Like the real command, it refuses a
 # standard answer its help omits. A result-text command requires --text and
 # refuses a positional result line, like the current real one; a result
@@ -110,6 +110,7 @@ case "$cmd ${1:-}" in
     case "$caps" in *" snooze "*) printf '  --snoozed-until <v>  date\n' ;; esac
     case "$caps" in *" documents "*) printf '  --document <v>  <type>:<label>=<path or URL>\n' ;; esac
     case "$caps" in *" raised-at "*) printf '  --raised-at <v>  ISO-8601 timestamp\n' ;; esac
+    case "$caps" in *" made-row "*) printf '  --made-row  this ask added the row\n' ;; esac
     case "$caps" in *" topic "*) printf '  --topic <v>  short id\n  --topic-title <v>  plain title\n' ;; esac
     exit 0 ;;
   "wait --help") case "$caps" in *" wait "*) exit 0 ;; *) exit 2 ;; esac ;;
@@ -166,6 +167,9 @@ case "$cmd" in
         --kind|--session|--label|--title)
           f=${1#--}; [ "$f" = label ] && f=sessionLabel
           item=$(jq -c --arg f "$f" --arg v "$2" '.[$f] = $v' <<<"$item"); shift 2 ;;
+        --made-row)
+          case "$caps" in *" made-row "*) ;; *) echo "unknown flag --made-row" >&2; exit 2 ;; esac
+          item=$(jq -c '.madeRow = true' <<<"$item"); shift ;;
         --json) shift ;;
         *) echo "unknown flag $1" >&2; exit 2 ;;
       esac
