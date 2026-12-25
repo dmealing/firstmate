@@ -157,6 +157,26 @@ plan '.project.deploy_command = "./other"'
 assert_contains "$(answer)" 'started: ' "settings changed after a refused send held the project"
 assert_contains "$(cat "$FM_HOME/sent-text")" './other' "the new command was not sent"
 
+ready_home lease-refused
+signal | deploy raise
+echo 6 > "$FM_HOME/send-down"
+assert_contains "$(answer)" 'could not be handed to mate' "a lease-refused send was reported as started"
+is "$(deploy open)" '' "a lease-refused job is still open"
+rm "$FM_HOME/send-down"
+signal | deploy raise
+is "$(queued)" 2 "a lease-refused deploy did not queue a retry on the next signal"
+assert_contains "$(answer)" "started: demo ${NEW:0:12}" "a lease-refused deploy was not retried on the next signal"
+is "$(sends)" 1 "a lease-refused deploy was not handed over once cleared"
+
+ready_home lease-refused-next-commit
+signal | deploy raise
+echo 6 > "$FM_HOME/send-down"
+answer >/dev/null
+is "$(deploy open)" '' "a lease-refused job stayed open before the next commit"
+rm "$FM_HOME/send-down"
+next_commit
+assert_contains "$(answer)" "started: demo ${OLD:0:12}" "a lease-refused job held the next commit"
+
 ready_home uncertain
 signal | deploy raise
 echo 3 > "$FM_HOME/send-down"
@@ -165,6 +185,9 @@ is "$(deploy open | jq -r .state)" sending "a possibly delivered job was dropped
 echo 1 > "$FM_HOME/send-down"
 answer >/dev/null
 is "$(deploy open | jq -r .state)" sending "a later refusal dropped a possibly delivered job"
+echo 6 > "$FM_HOME/send-down"
+answer >/dev/null
+is "$(deploy open | jq -r .state)" sending "a later lease refusal dropped a possibly delivered job"
 rm "$FM_HOME/send-down"
 next_commit
 assert_contains "$(answer)" "the deploy of ${NEW:0:12} is not live yet" "a second deploy started beside a possibly delivered one"

@@ -84,9 +84,9 @@
 # A commit with a job that is not `declined` is never deployed again, and a
 # project with a job that is `sending` or `sent` starts no other. A job is written
 # before it is sent and is sent with the same delivery id every time, so a restart
-# in between cannot send it twice. A job whose first send fm-send.sh refused (exit
-# 1: nothing was delivered) is dropped; any other failure may have delivered it,
-# so it stays.
+# in between cannot send it twice. A job whose first send fm-send.sh refused
+# before delivery (exit 1, or exit 6 when another actor holds the lease) is
+# dropped; any other failure may have delivered it, so it stays.
 #
 # FAILURES ARE NOT HANDLED HERE. A deploy that never arrives stays `sent`, and so
 # holds its project. Undoing, stopping the project and telling the captain attach
@@ -463,7 +463,7 @@ decide() {  # <project> [keep-switch]: sets VERDICT, SUMMARY, COMMIT, PROOFS, SI
   "$SCRIPT_DIR/fm-send.sh" "$id" --fire-and-forget "$(jq -r .id <<< "$job")" "$(job_text "$job")" >/dev/null 2>"$DIR/send.err" || sent=$?
   if [ "$sent" -ne 0 ]; then
     rm -f "$DIR/raised"
-    if [ "$sent" -eq 1 ] && [ "$fresh" -eq 1 ]; then
+    if { [ "$sent" -eq 1 ] || [ "$sent" -eq 6 ]; } && [ "$fresh" -eq 1 ]; then
       if [ -n "$prior" ]; then put "$file" <<< "$prior" || die "cannot write $DIR/jobs"; else rm -f "$file"; fi
     fi
     no "it could not be handed to $id; it will be tried again"
