@@ -59,7 +59,7 @@
 #                        format of bin/fm-task-inbox-lib.sh (THE LIVE SESSION'S
 #                        INSTRUCTIONS below), plus two marks of its own:
 #     .rung              the newest record a ring has named
-#     .told              the newest record the captain was told is unread
+#     .told              the newest record a notice to the captain covered
 #   list taken journaled snapshot, watcher.out, watcher.err, worker.log
 #                        scratch and logs, rewritten or appended as it runs
 
@@ -251,8 +251,9 @@ fm_dispatch_reopen_rows() {  # <state-dir>
 # doorbell as its wake, so nothing is typed into the session's composer and no
 # wake is queued for the dispatcher. A record no ring has named yet rings at
 # once; after that the inbox's own grace, spacing, and ring limit apply. Away and
-# quiet mode hold every ring. A record still unread when the rings are spent, or
-# when no hook was there to ring, is news for the captain once.
+# quiet mode hold every ring. The notice has its own limit, far longer than the
+# rings take, because a busy session often reads late: a record still unread
+# after an hour, rung or not, is news for the captain once.
 # Each function that needs the inbox library loads it in a subshell, so a home
 # with nothing waiting pays one file test.
 fm_dispatch_live_open() {  # <state-dir>
@@ -311,21 +312,28 @@ fm_dispatch_live_ring() (  # <state-dir>
     "$dir" "'$_FM_DISPATCHER_LIB_DIR/fm-task-inbox-ack.sh'" "$dir"
 )
 
-# Tell the captain, once a record, about an instruction left unread for longer
-# than every ring takes.
+# Tell the captain about instructions left unread for an hour: one notice for all
+# that are waiting then, and none again for the same records.
 fm_dispatch_live_overdue() (  # <state-dir>
   fm_dispatch_live_open "$1" || exit 0
   # shellcheck source=bin/fm-task-inbox-lib.sh
   . "$_FM_DISPATCHER_LIB_DIR/fm-task-inbox-lib.sh"
   dir="$1/dispatch/live.inbox" told=$(_fm_dispatch_live_mark "$1/dispatch/live.inbox" .told)
-  limit=$(( $(fm_task_inbox_grace_secs) * ($(fm_task_inbox_ring_max) + 1) ))
+  limit=3600 due=0 count=0 newest=0 bodies=
   for rec in "$dir"/*.msg; do
     n=$(fm_task_inbox_seq_of "${rec##*/}") && [ "$n" -gt "$told" ] && [ -f "$rec" ] || continue
-    [ "$(fm_path_age "$rec")" -ge "$limit" ] || continue
-    fm_dispatch_news "$1" "live-${rec##*/}" "Firstmate's main session has not picked up an instruction" \
-      "Firstmate's main session has not read this for $((limit / 60)) minutes; it may be closed or busy. The instruction is kept for it. $(fm_task_inbox_body "$rec")" || exit 1
-    fm_dispatch_put "$dir/.told" "${rec##*/}" || exit 1
+    [ "$(fm_path_age "$rec")" -lt "$limit" ] || due=1
+    count=$((count + 1))
+    bodies="$bodies"$'\n\n'"$(fm_task_inbox_body "$rec")"
+    [ "$n" -le "$newest" ] || newest=$n
   done
+  [ "$due" = 1 ] || exit 0
+  what='an instruction' oldest='' kept='The instruction is'
+  [ "$count" = 1 ] || what="$count instructions" oldest=', the oldest' kept='They are'
+  newest=$(printf '%03d.msg' "$newest")
+  fm_dispatch_news "$1" "live-$newest" "Firstmate's main session has not picked up $what" \
+    "Firstmate's main session has left $what unread$oldest for over $((limit / 60)) minutes; it may be closed or busy. $kept kept for it.$bodies" || exit 1
+  fm_dispatch_put "$dir/.told" "$newest"
 )
 
 # Wait while the dispatcher owns the home. One waiter per home: the newest names
