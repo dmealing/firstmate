@@ -1040,8 +1040,8 @@ The flag is a home-local preference and is not inherited by secondmate homes.
 ## Process-event publish once (config/procevent-publish-once)
 
 The optional local, gitignored `config/procevent-publish-once` presence flag opts this home into publishing a queued process-event result once.
-It is off by default: with the file absent, `bin/fm-procevent.sh reconcile` republishes every captured result without a handled acknowledgement on every call, as before.
-With it present, `reconcile` checks under the wake-queue lock for a `check` row with the same source, sequence, and payload and appends only when none is queued, so a duplicate never reopens the watcher-down recovery marker and a row that is gone is published again until the handled acknowledgement arrives.
+It is off by default for most sources: with the file absent, `bin/fm-procevent.sh reconcile` republishes every non-Quarterdeck captured result without a handled acknowledgement on every call, while Quarterdeck captures (`quarterdeck`, or legacy `attention` while registered) always deduplicate against an identical still-queued wake so one press makes one event.
+With it present, `reconcile` checks under the wake-queue lock for a `check` row with the same source, sequence, and payload for every source and appends only when none is queued, so a duplicate never reopens the watcher-down recovery marker and a row that is gone is published again until the handled acknowledgement arrives.
 The flag is a home-local preference and is not inherited by secondmate homes.
 
 ## Status-then-work brief opening (config/brief-status-first)
@@ -4207,7 +4207,7 @@ Discovery is never a timer.
 Each registered source has its own child process blocking on that source.
 On every cycle, the watcher's `reconcile`:
 
-- Republishes every captured result without a durable handled acknowledgement, regardless of earlier publication; with [`config/procevent-publish-once`](#process-event-publish-once-configprocevent-publish-once), it skips a result whose identical `check` wake is still queued.
+- Republishes every captured result without a durable handled acknowledgement, except Quarterdeck captures (`quarterdeck`, or legacy `attention` while registered) and homes with [`config/procevent-publish-once`](#process-event-publish-once-configprocevent-publish-once), which skip a result whose identical `check` wake is still queued.
 - Restarts a source whose owner is gone.
 - Stops this home's runner if its registration disappeared unexpectedly.
 

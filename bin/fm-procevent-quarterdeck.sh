@@ -895,6 +895,18 @@ press_hash() {  # <item-json>
   printf '%s' "$spec" | { sha256sum 2>/dev/null || shasum -a 256 2>/dev/null; } | awk '{print substr($1, 1, 24)}'
 }
 
+# Identity of the underlying press without any merged Overrule timestamp, so
+# an already-applied press whose acknowledgement was lost is still recognized
+# as already applied when a later Overrule arrives alongside it.
+applied_press_hash() {  # <item-json>
+  local spec
+  spec=$(jq -r '[.key // "", .trigger // "",
+    (if (.responseId // "") != "" then .responseId
+     elif .trigger == "snooze" then (.snoozedUntil // "")
+     else ((.answeredAt // "") + "\u001f" + (.action // "") + "\u001f" + (.answer // "")) end)] | join("\u001f")' <<<"$1")
+  printf '%s' "$spec" | { sha256sum 2>/dev/null || shasum -a 256 2>/dev/null; } | awk '{print substr($1, 1, 24)}'
+}
+
 # Append one decision.made journal line (attempts: 0) for a press carried out
 # without starting a model. Idempotent per event id so a repeat read adds none.
 journal_quiet_press() {  # <task-or-dash> <event-id> <summary>
@@ -916,22 +928,40 @@ WAKE_ANNOUNCE_MARKS=()
 
 announced_file() { printf '%s/quarterdeck/announced/%s.%s\n' "$STATE" "$1" "$2"; }
 applied_file() { printf '%s/quarterdeck/applied/%s\n' "$STATE" "$1"; }
+applied_pair_file() { printf '%s/quarterdeck/applied/with-reopen-%s\n' "$STATE" "$1"; }
 
 # Record that this exact press was applied, so a repeat read arriving after
 # settle removed the item's .rec file is recognized as already applied instead
-# of being treated as a fresh orphan response.
+# of being treated as a fresh orphan response. When a press arrived merged
+# with an earlier Overrule and both were applied together, also record the
+# combined pair so a later Overrule stays distinguishable from a replay.
 mark_press_applied() {  # <item-json>
-  local h mark
-  h=$(press_hash "$1")
-  [ -n "$h" ] || return 0
-  mark=$(applied_file "$h")
-  (umask 077; mkdir -p "${mark%/*}" && : > "$mark") || true
+  local h mark reopened_at pair_h pair_mark
+  h=$(applied_press_hash "$1")
+  if [ -n "$h" ]; then
+    mark=$(applied_file "$h")
+    (umask 077; mkdir -p "${mark%/*}" && : > "$mark") || true
+  fi
+  reopened_at=$(jq -r '.reopenedAt // ""' <<<"$1")
+  if [ -n "$reopened_at" ]; then
+    pair_h=$(press_hash "$1")
+    if [ -n "$pair_h" ]; then
+      pair_mark=$(applied_pair_file "$pair_h")
+      (umask 077; mkdir -p "${pair_mark%/*}" && : > "$pair_mark") || true
+    fi
+  fi
 }
 
 press_already_applied() {  # <item-json>
   local h
-  h=$(press_hash "$1")
+  h=$(applied_press_hash "$1")
   [ -n "$h" ] && [ -f "$(applied_file "$h")" ]
+}
+
+press_reopen_pair_applied() {  # <item-json>
+  local h
+  h=$(press_hash "$1")
+  [ -n "$h" ] && [ -f "$(applied_pair_file "$h")" ]
 }
 
 # Mark that this capture needs a model wake in an open or dispatcher home,
@@ -1438,6 +1468,32 @@ mark_result_item_declined() {  # <result-file> <key> <response-id> <reason>
   return 1
 }
 
+# Rewrite an orphan item whose underlying press was already applied so the
+# capture read shows only the later Overrule and its words.
+mark_result_item_reopen_only() {  # <result-file> <key> <response-id>
+  local file=$1 key=$2 rid=$3 tmp
+  [ -f "$file" ] && [ -w "$file" ] || return 1
+  tmp=$(umask 077; mktemp "${file}.XXXXXX") || return 1
+  if jq -c --arg k "$key" --arg r "$rid" '
+    .items = ((.items // []) | map(
+      if .key == $k and ((.responseId // "") == $r or $r == "") then
+        .trigger = "reopen"
+        | .orphan = false
+        | .action = ""
+        | .answer = (.reopenedText // "")
+        | .answeredAt = (.reopenedAt // "")
+        | .snoozedUntil = ""
+        | .responseId = (.reopenedAt // "")
+        | .reopenedAt = ""
+        | .reopenedText = ""
+      else . end))
+  ' "$file" > "$tmp" && mv -f -- "$tmp" "$file"; then
+    return 0
+  fi
+  rm -f -- "$tmp"
+  return 1
+}
+
 # Close a declined Overrule or orphan card back down with one plain sentence,
 # claiming words reached the owner only when they actually did.
 decline_reopen_card() {  # <item-json> <result-file> <words> <why> [reopened-at-to-ack]
@@ -1542,6 +1598,7 @@ apply_reopen() {  # <item-json> <result-file> [words-override] [source-override]
 apply_orphan_response() {  # <item-json> <result-file>
   local item=$1 result_file=$2 task key trigger action answer until reopened_at reopened_text
   local latest_words combined_words task_open=0 close_answered=0 extra_ack='' show='' actor
+  local saved_rid reopen_item rc=0
   task=$(jq -r '.task' <<<"$item")
   key=$(jq -r '.key' <<<"$item")
   trigger=$(jq -r '.trigger' <<<"$item")
@@ -1554,6 +1611,41 @@ apply_orphan_response() {  # <item-json> <result-file>
       page_resolve "$key" "already applied" captain || true
     fi
     return 0
+  fi
+  if [ -n "$reopened_at" ] && press_reopen_pair_applied "$item"; then
+    page_ack "$key" || true
+    if [ "$reopened_at" != "$RESPONSE_ID" ]; then
+      saved_rid=$RESPONSE_ID
+      RESPONSE_ID=$reopened_at
+      page_ack "$key" || true
+      RESPONSE_ID=$saved_rid
+    fi
+    if [ "$trigger" = answer ] && [ "$action" != recheck ]; then
+      page_resolve "$key" "already applied" captain || true
+    fi
+    return 0
+  fi
+  if [ -n "$reopened_at" ] && press_already_applied "$item"; then
+    # The underlying press was already applied; ack its lost receipt and
+    # handle the later Overrule on its own instead of replaying the old press.
+    page_ack "$key" || true
+    mark_result_item_reopen_only "$result_file" "$key" "$RESPONSE_ID" || true
+    reopen_item=$(jq -c '
+      .trigger = "reopen"
+      | .orphan = false
+      | .action = ""
+      | .answer = (.reopenedText // "")
+      | .answeredAt = (.reopenedAt // "")
+      | .snoozedUntil = ""
+      | .responseId = (.reopenedAt // "")
+      | .reopenedAt = ""
+      | .reopenedText = ""
+    ' <<<"$item")
+    saved_rid=$RESPONSE_ID
+    RESPONSE_ID=$reopened_at
+    apply_reopen "$reopen_item" "$result_file" "$reopened_text" "Quarterdeck overrule" "" 0 || rc=$?
+    RESPONSE_ID=$saved_rid
+    return "$rc"
   fi
   answer=$(jq -r '.answer // ""' <<<"$item")
   until=$(jq -r '.snoozedUntil // ""' <<<"$item")
