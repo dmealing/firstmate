@@ -218,6 +218,10 @@ case "${1:-} ${2:-}" in
         esac
         [ ! -f "${FM_TEST_GH_COMPARE_FAIL:-}" ] || exit 1
         case "$*" in
+          *application/vnd.github.patch*)
+            [ ! -f "${FM_TEST_GH_COMPARE_PATCH:-}" ] || cat "$FM_TEST_GH_COMPARE_PATCH"
+            exit 0
+            ;;
           *application/vnd.github.diff*)
             [ -f "${FM_TEST_GH_COMPARE_DIFF:-}" ] || exit 1
             cat "$FM_TEST_GH_COMPARE_DIFF"
@@ -870,9 +874,9 @@ run_pr_merge() {
   FM_TEST_GH_COMPARE="$case_dir/github-compare.json" \
   FM_TEST_GH_COMPARE_FAIL="$case_dir/github-compare-fail" \
   FM_TEST_GH_COMPARE_DIFF="$case_dir/github-compare.diff" \
+  FM_TEST_GH_COMPARE_PATCH="$case_dir/github-compare.patch" \
   FM_TEST_GH_COMPARE_COMMITS="$case_dir/github-compare-commits" \
   FM_TEST_GH_REPO_PRIVATE="$case_dir/github-repo-private" \
-  METAFORGE_DENYLIST="${FM_TEST_METAFORGE_DENYLIST:-}" \
   FM_TEST_GH_BRANCH_FAIL="$case_dir/github-branch-fail" \
   FM_TEST_GH_REQUIRED_RULES="$case_dir/github-required-rules.json" \
   FM_TEST_GH_REQUIRED_RULES_FAIL="$case_dir/github-required-rules-fail" \

@@ -62,8 +62,7 @@ SH
 run_skip() {  # <home> <stub> [args...]
   local h=$1 stub=$2
   shift 2
-  METAFORGE_DENYLIST="${FM_TEST_METAFORGE_DENYLIST:-}" FM_HOME="$h" \
-    FM_CONFIG_OVERRIDE="$h/config" FM_STATE_OVERRIDE="$h/state" \
+  FM_HOME="$h" FM_CONFIG_OVERRIDE="$h/config" FM_STATE_OVERRIDE="$h/state" \
     FM_GATE_SKIP_TRIAGE_BIN="$stub" bash "$SCRIPT" "$@" 2>&1
 }
 
@@ -500,14 +499,16 @@ TOON
   printf 'zircon-vault\n' > "$list"
   printf 'added zircon-vault line\n' >> "$r/app.sh"
   git -C "$r" add app.sh && git -C "$r" commit -qm "add hit"
-  out=$(FM_TEST_METAFORGE_DENYLIST="$list" run_skip "$h" "$stub" check --project demo --task t1 --repo "$r"); rc=$?
+  printf '%s\n' "$list" > "$h/config/private-names-list"
+  out=$(run_skip "$h" "$stub" check --project demo --task t1 --repo "$r"); rc=$?
   expect_code 1 "$rc" "private name match must deny skip"
   assert_contains "$out" 'gate-skip: no reason=private-names' "must report private-names denial"
   assert_contains "$out" 'app.sh:3' "must report file:line"
   assert_not_contains "$out" 'zircon-vault' "must never print the private name"
   [ ! -e "$h/state/gate-skips.jsonl" ] || fail "denied private-names check must not write audit log"
 
-  out=$(FM_TEST_METAFORGE_DENYLIST="$TMP_ROOT/missing-list.txt" run_skip "$h" "$stub" check --project demo --task t1 --repo "$r"); rc=$?
+  printf '%s\n' "$TMP_ROOT/missing-list.txt" > "$h/config/private-names-list"
+  out=$(run_skip "$h" "$stub" check --project demo --task t1 --repo "$r"); rc=$?
   expect_code 1 "$rc" "unreadable list must deny skip"
   assert_contains "$out" 'gate-skip: no reason=private-names' "unreadable list denies with private-names"
   pass "private-names match and unreadable list deny gate-skip without printing the name"

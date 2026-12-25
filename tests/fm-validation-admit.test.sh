@@ -81,8 +81,7 @@ make_home() {  # <name>
 run_admit() {  # <home> <fakebin> [args...]
   local home=$1 fakebin=$2
   shift 2
-  METAFORGE_DENYLIST="${FM_TEST_METAFORGE_DENYLIST:-}" PATH="$fakebin:$BASE_PATH" \
-    FM_VALIDATION_START_FILE="${FM_VALIDATION_START_FILE:-$home/start-slot}" \
+  PATH="$fakebin:$BASE_PATH" FM_VALIDATION_START_FILE="${FM_VALIDATION_START_FILE:-$home/start-slot}" \
     FM_HOME="$home" FM_CONFIG_OVERRIDE="${FM_CONFIG_OVERRIDE:-$home/config}" "$ADMIT" "$@" 2>&1
 }
 
@@ -326,7 +325,7 @@ test_usage_errors() {
 
 test_real_host_smoke() {
   local out rc
-  out=$(METAFORGE_DENYLIST='' FM_HOME="$TMP_ROOT/real-home" FM_CONFIG_OVERRIDE="$TMP_ROOT/real-home/config" "$ADMIT"); rc=$?
+  out=$(FM_HOME="$TMP_ROOT/real-home" FM_CONFIG_OVERRIDE="$TMP_ROOT/real-home/config" "$ADMIT"); rc=$?
   case "$rc" in 0|75) ;; *) fail "the real host must admit or defer, got exit $rc: $out" ;; esac
   printf '%s\n' "$out" | grep -Eq '^validation-admit: (admit|defer) reason=[a-z,]+ load1=([0-9.]+|unknown) cores=([0-9]+|unknown) max_load1=([0-9.]+|unknown) avail_gb=([0-9.]+|unknown) min_avail_gb=[0-9.]+ waited_s=[0-9]+$' ||
     fail "the real host report must be well formed: $out"
@@ -348,16 +347,18 @@ test_private_names_refusal() {
   printf 'zircon-vault\n' > "$list"
   printf '%s\n' "$list" > "$home/config/private-names-list"
 
+  cd "$repo" || fail "cannot enter the test repository"
+
   # Clean branch admits normally.
   printf 'safe\n' >> "$repo/a.txt"
   git -C "$repo" add a.txt && git -C "$repo" commit -qm safe
-  out=$(run_admit "$home" "$fakebin" --repo "$repo"); rc=$?
+  out=$(run_admit "$home" "$fakebin"); rc=$?
   expect_code 0 "$rc" "clean branch with list configured must admit"
 
   # Added private name refuses with exit 1, prints file:line only, never prints the name, never sleeps.
   printf 'contains ZIRCON-VAULT here\n' >> "$repo/a.txt"
   git -C "$repo" add a.txt && git -C "$repo" commit -qm add-hit
-  out=$(run_admit "$home" "$fakebin" --wait 60 --repo "$repo"); rc=$?
+  out=$(run_admit "$home" "$fakebin" --wait 60); rc=$?
   expect_code 1 "$rc" "branch with private name must refuse"
   assert_contains "$out" 'validation-admit: refuse reason=private-names' "must print refusal verdict"
   assert_contains "$out" 'a.txt:3' "must print file:line"
@@ -366,9 +367,10 @@ test_private_names_refusal() {
 
   # Configured list unreadable -> refuse.
   printf '%s\n' "$TMP_ROOT/missing-list.txt" > "$home/config/private-names-list"
-  out=$(run_admit "$home" "$fakebin" --repo "$repo"); rc=$?
+  out=$(run_admit "$home" "$fakebin"); rc=$?
   expect_code 1 "$rc" "unreadable list must refuse"
   assert_contains "$out" 'validation-admit: refuse reason=private-names' "unreadable list prints refusal verdict"
+  cd "$ROOT" || fail "cannot leave the test repository"
   pass "fm-validation-admit refuses private-names matches and unreadable lists before waiting"
 }
 

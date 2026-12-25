@@ -991,6 +991,7 @@ FIELDS
   fi
   FM_PR_MERGE_HEAD=$live_head
   FM_PR_GITLAB_BASE=$target
+  FM_PR_TEXT_JSON=$json
   FM_PR_GITLAB_ASYNC_CONFIGURED=$async_configured
 }
 
@@ -1188,6 +1189,7 @@ FIELDS
     fi
     FM_PR_MERGE_HEAD=$live_head
     FM_PR_FORGEJO_BASE=$base_ref
+    FM_PR_TEXT_JSON=$pr_json
     return 0
   done
 }
@@ -1969,8 +1971,38 @@ forgejo_confirm_merged() {
 FM_PR_MERGE_BASE_SHA=
 FM_PR_GITLAB_BASE=
 FM_PR_FORGEJO_BASE=
+FM_PR_TEXT_JSON=
+# The texts that can become commit text on the base branch, each under the label
+# a refusal reports: the pull request's title and body, the caller's own merge
+# arguments, and a --body-file they name.
+private_names_merge_texts() {
+  local arg body_file='' want_file=false
+  printf '\001pr-title\n'
+  printf '%s' "$FM_PR_TEXT_JSON" | jq -r '.title // ""' || return 1
+  printf '\001pr-body\n'
+  printf '%s' "$FM_PR_TEXT_JSON" | jq -r '.body // .description // ""' || return 1
+  printf '\001merge-arguments\n'
+  for arg in "$@"; do
+    printf '%s\n' "$arg"
+    if [ "$want_file" = true ]; then
+      body_file=$arg want_file=false
+      continue
+    fi
+    case "$arg" in
+      --body-file|-F) want_file=true ;;
+      --body-file=*) body_file=${arg#--body-file=} ;;
+      -F?*) body_file=${arg#-F} ;;
+    esac
+  done
+  [ -n "$body_file" ] || return 0
+  [ -f "$body_file" ] || return 1
+  printf '\001merge-body-file\n'
+  cat -- "$body_file"
+}
+
 check_private_names_for_pr() {
-  local base_ref=$1 head_sha=$2 cfg="${FM_CONFIG_OVERRIDE:-$FM_HOME/config}" wt local_base='' cand pn_out pn_rc=0 tmp=''
+  local base_ref=$1 head_sha=$2 cfg="${FM_CONFIG_OVERRIDE:-$FM_HOME/config}" wt local_base='' cand pn_out text_out pn_rc=0 text_rc=0 tmp accept
+  shift 2
   FM_HOME="$FM_HOME" FM_CONFIG_OVERRIDE="$cfg" "$SCRIPT_DIR/fm-private-names.sh" --list-configured || return 0
   case "$PROVIDER" in
     github) [ "$(gh api "repos/$PR_OWNER/$PR_REPO" --jq '.private' 2>/dev/null || true)" != true ] || return 0 ;;
@@ -1983,19 +2015,36 @@ check_private_names_for_pr() {
       [ -n "$cand" ] && git -C "$wt" rev-parse --verify --quiet "${cand}^{commit}" >/dev/null 2>&1 && { local_base=$cand; break; }
     done
   fi
-  if [ -n "$local_base" ]; then
-    pn_out=$(FM_HOME="$FM_HOME" FM_CONFIG_OVERRIDE="$cfg" "$SCRIPT_DIR/fm-private-names.sh" --public "$wt" "$local_base..$head_sha" 2>&1) || pn_rc=$?
-  elif [ "$PROVIDER" = github ] && tmp=$(mktemp -d "${TMPDIR:-/tmp}/fm-pr-merge-pn.XXXXXX") \
-    && gh api "repos/$PR_OWNER/$PR_REPO/compare/$base_ref...$head_sha" -H "Accept: application/vnd.github.diff" > "$tmp/d" 2>/dev/null \
-    && gh api "repos/$PR_OWNER/$PR_REPO/compare/$base_ref...$head_sha" --jq '.commits[]? | "===COMMIT " + (.sha[0:8] // "unknown") + "===\n" + (.commit.message // "")' > "$tmp/c" 2>/dev/null; then
-    pn_out=$(FM_HOME="$FM_HOME" FM_CONFIG_OVERRIDE="$cfg" "$SCRIPT_DIR/fm-private-names.sh" --diff --commits-file "$tmp/c" < "$tmp/d" 2>&1) || pn_rc=$?
+  tmp=$(mktemp -d "${TMPDIR:-/tmp}/fm-pr-merge-pn.XXXXXX") || return 1
+  if { [ "$PROVIDER" = github ] && ! FM_PR_TEXT_JSON=$(gh pr view "$URL" --json title,body 2>/dev/null); } \
+    || ! private_names_merge_texts "$@" > "$tmp/t"; then
     rm -rf "$tmp"
-  else
-    [ -z "$tmp" ] || rm -rf "$tmp"
-    echo "error: refusing to merge $URL: could not inspect PR diff for private-names check" >&2
+    echo "error: refusing to merge $URL: could not read the merge commit text for private-names check" >&2
     return 1
   fi
-  [ "$pn_rc" -eq 0 ] && return 0
+  text_out=$(FM_HOME="$FM_HOME" FM_CONFIG_OVERRIDE="$cfg" "$SCRIPT_DIR/fm-private-names.sh" --diff --commits-file "$tmp/t" < /dev/null 2>&1) || text_rc=$?
+  if [ -n "$local_base" ]; then
+    pn_out=$(FM_HOME="$FM_HOME" FM_CONFIG_OVERRIDE="$cfg" "$SCRIPT_DIR/fm-private-names.sh" --public "$wt" "$local_base..$head_sha" 2>&1) || pn_rc=$?
+  else
+    # The patch form holds each commit's own lines; the diff form also holds
+    # what a merge commit changed, which the patch form leaves out.
+    : > "$tmp/d"
+    for accept in patch diff; do
+      [ "$PROVIDER" = github ] \
+        && gh api "repos/$PR_OWNER/$PR_REPO/compare/$base_ref...$head_sha" -H "Accept: application/vnd.github.$accept" >> "$tmp/d" 2>/dev/null \
+        || pn_rc=1
+    done
+    if [ "$pn_rc" -ne 0 ] \
+      || ! gh api "repos/$PR_OWNER/$PR_REPO/compare/$base_ref...$head_sha" --jq '.commits[]? | "\u0001commit:" + (.sha[0:8] // "unknown") + "\n" + (.commit.message // "")' > "$tmp/c" 2>/dev/null; then
+      rm -rf "$tmp"
+      echo "error: refusing to merge $URL: could not inspect PR diff for private-names check" >&2
+      return 1
+    fi
+    pn_out=$(FM_HOME="$FM_HOME" FM_CONFIG_OVERRIDE="$cfg" "$SCRIPT_DIR/fm-private-names.sh" --diff --commits-file "$tmp/c" < "$tmp/d" 2>&1) || pn_rc=$?
+  fi
+  rm -rf "$tmp"
+  [ "$pn_rc" -eq 0 ] && [ "$text_rc" -eq 0 ] && return 0
+  [ -z "$text_out" ] || printf '%s\n' "$text_out" >&2
   [ -z "$pn_out" ] || printf '%s\n' "$pn_out" >&2
   echo "error: refusing to merge $URL: private-names check failed" >&2
   return 1
@@ -2064,7 +2113,7 @@ case "$PROVIDER" in
       fi
       github_update_behind_branch || exit 1
     fi
-    check_private_names_for_pr "$FM_PR_GITHUB_BASE" "$FM_PR_MERGE_HEAD" || exit 1
+    check_private_names_for_pr "$FM_PR_GITHUB_BASE" "$FM_PR_MERGE_HEAD" "$@" || exit 1
     merge_status=0
     merge_output=$(gh pr merge "$PR_NUMBER" --repo "$PR_OWNER/$PR_REPO" \
       --match-head-commit "$FM_PR_MERGE_HEAD" \
@@ -2119,7 +2168,7 @@ case "$PROVIDER" in
     away_status=0
     require_current_away_authority || away_status=$?
     [ "$away_status" -eq 0 ] || exit "$away_status"
-    check_private_names_for_pr "$FM_PR_GITLAB_BASE" "$FM_PR_MERGE_HEAD" || exit 1
+    check_private_names_for_pr "$FM_PR_GITLAB_BASE" "$FM_PR_MERGE_HEAD" "$@" || exit 1
     merge_status=0
     gitlab_merge_args=()
     if [ "$FM_PR_AWAY_POSTURE" = true ]; then
@@ -2152,7 +2201,7 @@ case "$PROVIDER" in
     away_status=0
     require_current_away_authority || away_status=$?
     [ "$away_status" -eq 0 ] || exit "$away_status"
-    check_private_names_for_pr "$FM_PR_FORGEJO_BASE" "$FM_PR_MERGE_HEAD" || exit 1
+    check_private_names_for_pr "$FM_PR_FORGEJO_BASE" "$FM_PR_MERGE_HEAD" "$@" || exit 1
     # head_commit_id binds the merge to the head this run verified: Forgejo's
     # REST API rejects a mismatched value with "head out of date" (verified
     # against a real instance), matching --match-head-commit/--sha above. tea

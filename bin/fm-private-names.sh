@@ -1,11 +1,15 @@
 #!/usr/bin/env bash
 # fm-private-names.sh - check added lines, added/renamed file names, and commit
-# messages in a public repo range against a private-names list; print file:line
-# only, never a list entry.
-# Usage: fm-private-names.sh [--public] [--quiet-no-list] [--base-branch <b>] <repo> <base>..<head>
+# messages of every commit in a public repo range against a private-names list;
+# print file:line only, never a list entry.
+# Usage: fm-private-names.sh [--public] [--quiet-no-list] <repo> <base>..<head>
+#        fm-private-names.sh --pre-push [--quiet-no-list] <remote-name> <remote-url>
 #        fm-private-names.sh --diff [--quiet-no-list] [--commits-file <path>]
 #        fm-private-names.sh --list-configured | -h | --help
-# List: METAFORGE_DENYLIST, else first non-empty non-# line of config/private-names-list.
+# --pre-push runs in the pushing repository with git's pre-push ref lines on
+# stdin and checks the commits the destination does not have yet.
+# A --commits-file holds texts, each headed by a \001<label> line.
+# List: the first non-empty non-# line of config/private-names-list is its path.
 # Unconfigured: one stderr notice (unless --quiet-no-list), exit 0. Unreadable/invalid: exit 1.
 set -u
 export LC_ALL=C
@@ -20,7 +24,6 @@ die() { printf 'fm-private-names: %s\n' "$1" >&2; exit "${2:-1}"; }
 
 LIST_CONFIGURED=0 LIST_PATH=''
 resolve_list() {
-  if [ -n "${METAFORGE_DENYLIST:-}" ]; then LIST_CONFIGURED=1 LIST_PATH=$METAFORGE_DENYLIST; return 0; fi
   [ -e "$CONFIG_FILE" ] || [ -L "$CONFIG_FILE" ] || return 0
   LIST_CONFIGURED=1
   [ -f "$CONFIG_FILE" ] && [ -r "$CONFIG_FILE" ] || die "configured list setting cannot be read"
@@ -34,9 +37,8 @@ resolve_list() {
   die "configured list setting is empty"
 }
 
-repo_is_private() {
-  local url host path priv
-  url=$(git -C "$1" remote get-url origin 2>/dev/null || true)
+repo_is_private() {  # <url>
+  local url=$1 host path priv
   case "$url" in
     https://*|http://*) host=${url#*://}; path=${host#*/}; host=${host%%/*} ;;
     ssh://*) host=${url#ssh://}; host=${host#*@}; path=${host#*/}; host=${host%%/*}; host=${host%%:*} ;;
@@ -53,13 +55,9 @@ repo_is_private() {
 }
 
 resolve_auto_base() {
-  local r=$1 b=${2:-} ref list
-  if [ -n "$b" ]; then list="refs/remotes/origin/$b origin/$b $b"
-  else
-    ref=$(git -C "$r" symbolic-ref --quiet refs/remotes/origin/HEAD 2>/dev/null || true)
-    list="$ref refs/remotes/origin/main refs/remotes/origin/master refs/heads/main refs/heads/master"
-  fi
-  for ref in $list; do
+  local r=$1 ref
+  ref=$(git -C "$r" symbolic-ref --quiet refs/remotes/origin/HEAD 2>/dev/null || true)
+  for ref in $ref refs/remotes/origin/main refs/remotes/origin/master refs/heads/main refs/heads/master; do
     git -C "$r" rev-parse --verify --quiet "${ref}^{commit}" >/dev/null 2>&1 && { printf '%s' "$ref"; return 0; }
   done
   return 1
@@ -68,6 +66,20 @@ resolve_auto_base() {
 parse_diff() {
   awk -v mf="$1" -v tf="$2" -v nf="$3" '
     function rst() { cur = ""; in_h = 0; orem = 0; nrem = 0 }
+    function unq(p,   o, i, d, c) {
+      sub(/\t$/, "", p)
+      if (p !~ /^".*"$/) return p
+      p = substr(p, 2, length(p) - 2)
+      while ((i = index(p, "\\"))) {
+        o = o substr(p, 1, i - 1); p = substr(p, i + 1); d = substr(p, 1, 3)
+        if (d ~ /^[23][0-7][0-7]$/) {
+          o = o sprintf("%c", substr(d, 1, 1) * 64 + substr(d, 2, 1) * 8 + substr(d, 3, 1)); p = substr(p, 4)
+        } else {
+          c = substr(p, 1, 1); o = o ((c == "\"" || c == "\\") ? c : "\\" c); p = substr(p, 2)
+        }
+      }
+      return o p
+    }
     BEGIN { rst(); is_new = 0; cand = "" }
     in_h {
       c = substr($0, 1, 1)
@@ -78,29 +90,38 @@ parse_diff() {
       if (in_h && orem <= 0 && nrem <= 0) in_h = 0
       if (in_h || c == "+" || c == "-" || c == " " || c == "\\") next
     }
-    /^diff --git / { rst(); is_new = 0; cand = $0; sub(/^diff --git a\/.* b\//, "", cand); next }
+    /^diff --git / {
+      rst(); is_new = 0; cand = $0
+      if (match(cand, / "b\/.*"$/)) { cand = unq(substr(cand, RSTART + 1)); sub(/^b\//, "", cand) }
+      else sub(/^diff --git a\/.* b\//, "", cand)
+      next
+    }
     /^new file mode / { is_new = 1; if (cand != "") print cand >> nf; next }
-    /^rename to / { print substr($0, 11) >> nf; next }
-    /^copy to / { print substr($0, 9) >> nf; next }
+    /^rename to / { print unq(substr($0, 11)) >> nf; next }
+    /^copy to / { print unq(substr($0, 9)) >> nf; next }
     /^\+\+\+ \/dev\/null$/ { rst(); next }
-    /^\+\+\+ b\// { cur = substr($0, 7); if (is_new) { print cur >> nf; is_new = 0 }; next }
+    /^\+\+\+ / {
+      path = unq(substr($0, 5))
+      if (sub(/^b\//, "", path)) { cur = path; if (is_new) { print cur >> nf; is_new = 0 } }
+      next
+    }
     /^@@ -[0-9]+(,[0-9]+)? \+[0-9]+(,[0-9]+)? @@/ {
-      if (cur == "") next
       h = $0; sub(/^@@ -/, "", h); sub(/ @@.*$/, "", h); split(h, p, " \\+")
       orem = (split(p[1], o, ",") == 2) ? o[2] + 0 : 1
       nc = split(p[2], nw, ","); ln = nw[1] + 0; nrem = (nc == 2) ? nw[2] + 0 : 1
+      if (nrem > 0 && cur == "") exit 1
       in_h = (orem > 0 || nrem > 0)
     }'
 }
 
 parse_commits() {
   awk -v mf="$1" -v tf="$2" '
-    BEGIN { sha = "commit-message"; ln = 0 }
-    /^===COMMIT [^=]+===$/ { sha = "commit:" substr($0, 11, length($0) - 13); ln = 0; next }
-    { ln++; printf "%s\t%d\n", sha, ln >> mf; printf "%s\n", $0 >> tf }'
+    BEGIN { label = "commit-message"; ln = 0 }
+    /^\001/ { label = substr($0, 2); ln = 0; next }
+    { ln++; printf "%s\t%d\n", label, ln >> mf; printf "%s\n", $0 >> tf }'
 }
 
-mode='git' force_public=0 quiet_no_list=0 commits_file='' base_branch=''
+mode='git' force_public=0 quiet_no_list=0 commits_file=''
 while [ "$#" -gt 0 ]; do
   case "$1" in
     -h|--help) usage; exit 0 ;;
@@ -108,7 +129,7 @@ while [ "$#" -gt 0 ]; do
     --quiet-no-list) quiet_no_list=1; shift ;;
     --diff) mode='diff'; shift ;;
     --commits-file) [ "$#" -ge 2 ] || { usage >&2; exit 2; }; commits_file=$2; shift 2 ;;
-    --base-branch) [ "$#" -ge 2 ] || { usage >&2; exit 2; }; base_branch=$2; shift 2 ;;
+    --pre-push) mode='push'; shift ;;
     --list-configured) mode='list-configured'; shift ;;
     --) shift; break ;;
     -*) usage >&2; exit 2 ;;
@@ -118,11 +139,14 @@ done
 
 if [ "$mode" = list-configured ]; then
   [ "$#" -eq 0 ] || { usage >&2; exit 2; }
-  [ -n "${METAFORGE_DENYLIST:-}" ] || [ -e "$CONFIG_FILE" ] || [ -L "$CONFIG_FILE" ]
+  [ -e "$CONFIG_FILE" ] || [ -L "$CONFIG_FILE" ]
   exit $?
 fi
-if [ "$mode" = git ]; then [ "$#" -eq 2 ] || { usage >&2; exit 2; }; repo=$1 range=$2
-else [ "$#" -eq 0 ] || { usage >&2; exit 2; }; fi
+case "$mode" in
+  git) [ "$#" -eq 2 ] || { usage >&2; exit 2; }; repo=$1 range=$2 ;;
+  push) [ "$#" -eq 2 ] || { usage >&2; exit 2; }; repo=. remote_name=$1 remote_url=$2 ;;
+  diff) [ "$#" -eq 0 ] || { usage >&2; exit 2; } ;;
+esac
 
 resolve_list || exit 1
 if [ "$LIST_CONFIGURED" -eq 0 ]; then
@@ -139,28 +163,47 @@ printf '' | grep -a -E -i -q -f "$tmp/pat" 2>/dev/null
 case "$?" in 0|1) ;; *) die "configured private-names list has an invalid pattern" ;; esac
 
 : > "$tmp/meta"; : > "$tmp/text"; : > "$tmp/names"; : > "$tmp/bad"
-if [ "$mode" = git ]; then
-  [ -d "$repo" ] || die "invalid repository"
-  [ "$force_public" -eq 0 ] && repo_is_private "$repo" && exit 0
-  case "$range" in
-    *...*) base_ref=${range%%...*}; head_ref=${range#*...} ;;
-    *..*) base_ref=${range%%..*}; head_ref=${range#*..} ;;
-    *) die "range must be <base>..<head>" 2 ;;
-  esac
-  [ -n "$head_ref" ] || die "range must be <base>..<head>" 2
-  [ -n "$base_ref" ] || base_ref=$(resolve_auto_base "$repo" "$base_branch") || die "cannot resolve base revision"
-  base_sha=$(git -C "$repo" rev-parse --verify --quiet "${base_ref}^{commit}" 2>/dev/null) || die "cannot resolve base revision"
-  head_sha=$(git -C "$repo" rev-parse --verify --quiet "${head_ref}^{commit}" 2>/dev/null) || die "cannot resolve head revision"
-  mb=$(git -C "$repo" merge-base "$base_sha" "$head_sha" 2>/dev/null || printf '%s' "$base_sha")
-  git -C "$repo" -c core.quotePath=false diff --name-only --diff-filter=ACR "$mb" "$head_sha" > "$tmp/names" || exit 1
-  git -C "$repo" -c core.quotePath=false diff -U0 --no-color --no-ext-diff "$mb" "$head_sha" | parse_diff "$tmp/meta" "$tmp/text" /dev/null || exit 1
-  git -C "$repo" log --format='===COMMIT %h===%n%B' "$base_sha..$head_sha" | parse_commits "$tmp/meta" "$tmp/text" || exit 1
-else
-  parse_diff "$tmp/meta" "$tmp/text" "$tmp/names" || exit 1
+if [ "$mode" = diff ]; then
+  parse_diff "$tmp/meta" "$tmp/text" "$tmp/names" || die "cannot read a changed path in the diff"
   if [ -n "$commits_file" ]; then
     [ -r "$commits_file" ] || die "commits file cannot be read"
     parse_commits "$tmp/meta" "$tmp/text" < "$commits_file" || exit 1
   fi
+else
+  [ -d "$repo" ] || die "invalid repository"
+  origin_url=$(git -C "$repo" remote get-url origin 2>/dev/null || true)
+  if [ "$mode" = git ]; then
+    [ "$force_public" -eq 0 ] && repo_is_private "$origin_url" && exit 0
+    case "$range" in
+      *...*) base_ref=${range%%...*}; head_ref=${range#*...} ;;
+      *..*) base_ref=${range%%..*}; head_ref=${range#*..} ;;
+      *) die "range must be <base>..<head>" 2 ;;
+    esac
+    [ -n "$head_ref" ] || die "range must be <base>..<head>" 2
+    [ -n "$base_ref" ] || base_ref=$(resolve_auto_base "$repo") || die "cannot resolve base revision"
+    base_sha=$(git -C "$repo" rev-parse --verify --quiet "${base_ref}^{commit}" 2>/dev/null) || die "cannot resolve base revision"
+    head_sha=$(git -C "$repo" rev-parse --verify --quiet "${head_ref}^{commit}" 2>/dev/null) || die "cannot resolve head revision"
+    revs=("$base_sha..$head_sha")
+  else
+    repo_is_private "$remote_url" && exit 0
+    revs=() remote_has=()
+    while read -r _ local_oid _ remote_oid || [ -n "${local_oid:-}" ]; do
+      [ -n "${local_oid//0/}" ] || continue
+      revs+=("$local_oid")
+      ! git cat-file -e "${remote_oid}^{commit}" 2>/dev/null || remote_has+=("$remote_oid")
+    done
+    [ "${#revs[@]}" -gt 0 ] || exit 0
+    revs+=(--not "--remotes=$remote_name" "${remote_has[@]+"${remote_has[@]}"}")
+    repo_is_private "$origin_url" || revs+=(--remotes=origin)
+  fi
+  log=(git -C "$repo" -c core.quotePath=false log --no-show-signature)
+  changes=("${log[@]}" --root --diff-merges=remerge --format=)
+  "${changes[@]}" --name-only --diff-filter=ACR "${revs[@]}" > "$tmp/names" || die "cannot list the commits"
+  "${changes[@]}" -p -U0 --inter-hunk-context=0 --no-color --no-ext-diff --no-textconv --text \
+    --src-prefix=a/ --dst-prefix=b/ "${revs[@]}" > "$tmp/patch" || die "cannot read the commits"
+  parse_diff "$tmp/meta" "$tmp/text" /dev/null < "$tmp/patch" || die "cannot read a changed path in the diff"
+  "${log[@]}" --format='%x01commit:%h%n%B' "${revs[@]}" > "$tmp/messages" || die "cannot read the commit messages"
+  parse_commits "$tmp/meta" "$tmp/text" < "$tmp/messages" || exit 1
 fi
 
 match_paths() {
@@ -186,4 +229,6 @@ if [ -s "$tmp/text" ]; then
       h[FNR] { print (($1 in bad) ? "(redacted-file)" : $1) ":" $2 }' - "$tmp/meta"
   fi
 fi
-[ "$found" -eq 0 ]
+[ "$found" -ne 0 ] || exit 0
+[ "$mode" != push ] || echo "fm-private-names: push refused: rewrite the unpushed commits to remove the name at each file and line; a fix-up commit still publishes it" >&2
+exit 1

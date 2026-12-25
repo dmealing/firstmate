@@ -788,7 +788,7 @@
       "default": null,
       "applies": "next-use",
       "captain": true,
-      "description": "Path to a private-names regex list checked by bin/fm-private-names.sh on public repos when METAFORGE_DENYLIST is unset",
+      "description": "Path to a private-names regex list checked by bin/fm-private-names.sh on public repos",
       "section": "Private-names list (config/private-names-list)"
     },
     {

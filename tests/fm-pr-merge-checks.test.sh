@@ -1415,16 +1415,21 @@ test_github_stale_base_refuses_and_override_waives() {
 test_github_private_names_refuses_public_and_skips_private() {
   local case_dir head rc list="$TMP_ROOT/pn-merge-list.txt"
   printf 'zircon-vault\n' > "$list"
+  use_list() {
+    mkdir -p "$1/home/config" && printf '%s\n' "$list" > "$1/home/config/private-names-list"
+    printf '{"title":"plain","body":"plain"}\n' > "$1/github-text.json"
+  }
 
   # 1. Public PR checked via local worktree: added private name refuses before gh pr merge.
   case_dir=$(make_case github-pn-local)
+  use_list "$case_dir"
   git -C "$case_dir/wt" checkout -qb fm/pn
   printf 'ok\ncontains ZIRCON-VAULT\n' > "$case_dir/wt/leaked.txt"
   git -C "$case_dir/wt" add leaked.txt && git -C "$case_dir/wt" commit -qm "add file"
   head=$(git -C "$case_dir/wt" rev-parse HEAD)
   add_gh_mocks "$case_dir" "$head"
   set +e
-  FM_TEST_METAFORGE_DENYLIST="$list" run_pr_merge "$case_dir" task-x1 https://github.com/example/repo/pull/130 \
+  run_pr_merge "$case_dir" task-x1 https://github.com/example/repo/pull/130 \
     > "$case_dir/stdout" 2> "$case_dir/stderr"
   rc=$?
   set -e
@@ -1435,6 +1440,7 @@ test_github_private_names_refuses_public_and_skips_private() {
 
   # 2. Public PR whose head is only on the forge: falls back to compare diff and still refuses.
   case_dir=$(make_case github-pn-remote)
+  use_list "$case_dir"
   head=1212121212121212121212121212121212121212
   add_gh_mocks "$case_dir" "$head"
   cat > "$case_dir/github-compare.diff" <<'DIFF'
@@ -1447,7 +1453,7 @@ diff --git a/remote.txt b/remote.txt
 DIFF
   : > "$case_dir/github-compare-commits"
   set +e
-  FM_TEST_METAFORGE_DENYLIST="$list" run_pr_merge "$case_dir" task-x1 https://github.com/example/repo/pull/131 \
+  run_pr_merge "$case_dir" task-x1 https://github.com/example/repo/pull/131 \
     > "$case_dir/stdout" 2> "$case_dir/stderr"
   rc=$?
   set -e
@@ -1458,18 +1464,88 @@ DIFF
 
   # 3. Private GitHub repo skips private-names check and merges normally.
   case_dir=$(make_case github-pn-private)
+  use_list "$case_dir"
   git -C "$case_dir/wt" checkout -qb fm/pn-priv
   printf 'zircon-vault\n' > "$case_dir/wt/priv.txt"
   git -C "$case_dir/wt" add priv.txt && git -C "$case_dir/wt" commit -qm "private ok"
   head=$(git -C "$case_dir/wt" rev-parse HEAD)
   add_gh_mocks "$case_dir" "$head"
   : > "$case_dir/github-repo-private"
-  FM_TEST_METAFORGE_DENYLIST="$list" run_pr_merge "$case_dir" task-x1 https://github.com/example/repo/pull/132 \
+  run_pr_merge "$case_dir" task-x1 https://github.com/example/repo/pull/132 \
     > "$case_dir/stdout" 2> "$case_dir/stderr" \
     || fail "github-pn-private: private repo must merge"$'\n'"$(cat "$case_dir/stderr")"
   assert_logged_gh_merge "$case_dir" 132 example/repo --squash
 
-  pass "fm-pr-merge refuses private names on public PRs (local and forge diff) and skips private repos"
+  # 4. A name one commit adds and a later one removes is absent from the net
+  # diff but still in that commit's own patch.
+  case_dir=$(make_case github-pn-history)
+  use_list "$case_dir"
+  head=1313131313131313131313131313131313131313
+  add_gh_mocks "$case_dir" "$head"
+  cat > "$case_dir/github-compare.patch" <<'PATCH'
+From 1111111111111111111111111111111111111111 Mon Sep 17 00:00:00 2001
+Subject: [PATCH] add
+
+---
+diff --git a/gone.txt b/gone.txt
+new file mode 100644
+--- /dev/null
++++ b/gone.txt
+@@ -0,0 +1 @@
++zircon-vault
+PATCH
+  : > "$case_dir/github-compare.diff"
+  : > "$case_dir/github-compare-commits"
+  set +e
+  run_pr_merge "$case_dir" task-x1 https://github.com/example/repo/pull/133 \
+    > "$case_dir/stdout" 2> "$case_dir/stderr"
+  rc=$?
+  set -e
+  expect_code 1 "$rc" "github-pn-history: a name in an earlier commit must refuse"
+  assert_grep 'gone.txt:1' "$case_dir/stderr" "github-pn-history: must print file:line"
+  assert_no_grep 'pr merge' "$case_dir/gh.log" "github-pn-history: gh pr merge ran"
+
+  # 5. Commit text typed only at merge time.
+  case_dir=$(make_case github-pn-subject)
+  use_list "$case_dir"
+  git -C "$case_dir/wt" checkout -qb fm/pn-subject
+  printf 'clean\n' > "$case_dir/wt/clean.txt"
+  git -C "$case_dir/wt" add clean.txt && git -C "$case_dir/wt" commit -qm clean
+  head=$(git -C "$case_dir/wt" rev-parse HEAD)
+  add_gh_mocks "$case_dir" "$head"
+  printf 'intro\nabout zircon-vault\n' > "$case_dir/body.txt"
+  set +e
+  run_pr_merge "$case_dir" task-x1 https://github.com/example/repo/pull/134 \
+    -- --squash --subject 'ship zircon-vault' --body-file "$case_dir/body.txt" \
+    > "$case_dir/stdout" 2> "$case_dir/stderr"
+  rc=$?
+  set -e
+  expect_code 1 "$rc" "github-pn-subject: a private name in the commit text must refuse"
+  assert_grep 'merge-arguments:3' "$case_dir/stderr" "github-pn-subject: must name the argument line"
+  assert_grep 'merge-body-file:2' "$case_dir/stderr" "github-pn-subject: must name the body file line"
+  assert_no_grep 'zircon-vault' "$case_dir/stderr" "github-pn-subject: must never print the private name"
+  assert_no_grep 'pr merge' "$case_dir/gh.log" "github-pn-subject: gh pr merge ran"
+
+  # 6. The pull request title becomes commit text too.
+  case_dir=$(make_case github-pn-title)
+  use_list "$case_dir"
+  git -C "$case_dir/wt" checkout -qb fm/pn-title
+  printf 'clean\n' > "$case_dir/wt/clean.txt"
+  git -C "$case_dir/wt" add clean.txt && git -C "$case_dir/wt" commit -qm clean
+  head=$(git -C "$case_dir/wt" rev-parse HEAD)
+  add_gh_mocks "$case_dir" "$head"
+  printf '{"title":"ship zircon-vault","body":"plain"}\n' > "$case_dir/github-text.json"
+  set +e
+  run_pr_merge "$case_dir" task-x1 https://github.com/example/repo/pull/135 \
+    > "$case_dir/stdout" 2> "$case_dir/stderr"
+  rc=$?
+  set -e
+  expect_code 1 "$rc" "github-pn-title: a private name in the PR title must refuse"
+  assert_grep 'pr-title:1' "$case_dir/stderr" "github-pn-title: must name the text and line"
+  assert_no_grep 'zircon-vault' "$case_dir/stderr" "github-pn-title: must never print the private name"
+  assert_no_grep 'pr merge' "$case_dir/gh.log" "github-pn-title: gh pr merge ran"
+
+  pass "fm-pr-merge refuses private names in public PR commits and merge text, and skips private repos"
 }
 
 test_github_updated_head_other_refusals_stop_waiting
