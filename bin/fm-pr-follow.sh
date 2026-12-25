@@ -46,6 +46,8 @@ export FM_HOME FM_STATE_OVERRIDE="$STATE" FM_DATA_OVERRIDE="$DATA" FM_CONFIG_OVE
 . "$SCRIPT_DIR/fm-wake-lib.sh"
 # shellcheck source=bin/fm-pr-lib.sh
 . "$SCRIPT_DIR/fm-pr-lib.sh"
+# shellcheck source=bin/fm-check-lib.sh
+. "$SCRIPT_DIR/fm-check-lib.sh"
 # shellcheck source=bin/fm-timeout-lib.sh
 . "$SCRIPT_DIR/fm-timeout-lib.sh"
 
@@ -133,19 +135,14 @@ snapshot() {
 }
 
 arm() {
-  local staged
   [ -e "$CONFIG/pr-follow" ] || fail 'config/pr-follow is absent; following is off'
-  fm_pr_regular_destination_on_device_or_absent "$STATE/pr-follow.check.sh" "$(fm_pr_file_device "$STATE")" || fail 'unsafe check destination'
-  staged=$(umask 077; mktemp "$STATE/.pr-follow-check.XXXXXX")
   printf '%s\n' '#!/usr/bin/env bash' \
     "export FM_HOME=$(printf '%q' "$FM_HOME")" \
     "export FM_STATE_OVERRIDE=$(printf '%q' "$STATE")" \
     "export FM_DATA_OVERRIDE=$(printf '%q' "$DATA")" \
     "export FM_CONFIG_OVERRIDE=$(printf '%q' "$CONFIG")" \
-    "exec $(printf '%q' "$SCRIPT_DIR/fm-pr-follow.sh") poll" > "$staged"
-  chmod 700 "$staged"
-  mv -f -- "$staged" "$STATE/pr-follow.check.sh"
-  "$SCRIPT_DIR/fm-check-register.sh" pr-follow
+    "exec $(printf '%q' "$SCRIPT_DIR/fm-pr-follow.sh") poll" \
+    | fm_custom_check_install "$STATE" pr-follow || fail 'the PR follow check could not be armed'
 }
 
 action_tasks() {
