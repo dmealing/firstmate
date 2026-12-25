@@ -62,15 +62,33 @@ fm_plan_epic_of() {  # <key>
 # left off otherwise. A task the Plan already holds as this home's task is moved
 # there, or for `--unsorted` gets the reason as a note. A key held by anything
 # else is left alone and sets FM_PLAN_KEY_TAKEN=1.
+# Further work-axi add flags (such as --asked, --piece-of, --bug, --urgent, and
+# --type) may follow the place; they reach a new task only. When work-axi holds
+# a new task back as a waiting idea instead of adding it to the Plan,
+# FM_PLAN_HELD_BACK=1 is set and fm_plan_record returns 0.
 # FM_PLAN_ADD holds the work-axi arguments that add it. Prints work-axi's error on
 # failure.
-fm_plan_record() {  # <label> <id> <title> <kind> <repo> <place-flag> <value> [--initiative <key>]
-  local label=$1 id=$2 repo=$5 out rc=0
+fm_plan_record() {  # <label> <id> <title> <kind> <repo> <place-flag> <value> [--initiative <key>] [<add-flag>...]
+  local label=$1 id=$2 repo=$5 out rc=0 arg type='' skip_next=0
   # shellcheck disable=SC2034 # Read by bin/fm-tasks-axi.sh.
   FM_PLAN_KEY_TAKEN=0
+  # shellcheck disable=SC2034 # Read by bin/fm-tasks-axi.sh.
+  FM_PLAN_HELD_BACK=0
   FM_PLAN_ADD=(add task "$id" --name "${3:0:120}" --home "$label" --by firstmate)
-  [ "$4" != scout ] || FM_PLAN_ADD+=(--type research)
+  [ "$4" != scout ] || type=research
   shift 5
+  for arg in "$@"; do
+    if [ "$skip_next" = 1 ]; then
+      skip_next=0
+      continue
+    fi
+    case "$arg" in
+      --type) type=''; skip_next=1 ;;
+      --type=*) type='' ;;
+      --*) skip_next=1 ;;
+    esac
+  done
+  [ -z "$type" ] || FM_PLAN_ADD+=(--type "$type")
   FM_PLAN_ADD+=("$@")
   if [ -n "$repo" ]; then
     out=$(work-axi "${FM_PLAN_ADD[@]}" --project "$repo" --json 2>&1) || rc=$?
@@ -85,6 +103,11 @@ fm_plan_record() {  # <label> <id> <title> <kind> <repo> <place-flag> <value> [-
     out=$(work-axi "${FM_PLAN_ADD[@]}" --json 2>&1) || rc=$?
   fi
   if [ "$rc" -eq 0 ]; then
+    if jq -e '(.result == "suggested" or .result == "already_suggested") or (.idea != null and .item == null)' <<<"$out" >/dev/null 2>&1; then
+      # shellcheck disable=SC2034 # Read by bin/fm-tasks-axi.sh.
+      FM_PLAN_HELD_BACK=1
+      return 0
+    fi
     [ "$1" = --unsorted ] && jq -e '.created == false' <<<"$out" >/dev/null 2>&1 || return 0
   elif ! fm_plan_show "$id"; then
     printf '%s\n' "$out" >&2
