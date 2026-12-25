@@ -1345,6 +1345,80 @@ SH
 
 [ "$HAVE_TASKS_AXI" = 0 ] || test_ready_checks_under_way_rows_within_one_deadline
 
+test_ready_hold_until_dates_and_slow_home_lookup() {
+  local dir out err ids today past future
+  if ! command -v jq >/dev/null 2>&1; then
+    pass "skip: ready hold until date and slow home lookup need jq"
+    return 0
+  fi
+  today=$(date +%Y-%m-%d)
+  past='2000-01-01'
+  future='2099-12-31'
+  dir=$(make_split ready-until-and-slow-home)
+  mkdir -p "$dir/deck" "$dir/fakebin"
+  jq -n --arg h "t=$dir/home" '{fleetHomes: [$h]}' > "$dir/deck/config.json"
+  : > "$dir/work.sqlite"
+  cat > "$dir/fakebin/work-axi" <<SH
+#!/usr/bin/env bash
+printf '%s\n' "\$*" >> "$dir/calls"
+case "\$1" in
+  home)
+    sleep "\${FM_FAKE_HOME_SLEEP:-0}"
+    printf '{"homes":[{"name":"t","host":null,"records_path":"%s"}]}\n' "$dir/home"
+    ;;
+  list)
+    printf '%s\n' '{"items":[{"key":"u-task-past","waiting_on":"hold"},{"key":"u-task-today","waiting_on":"hold"},{"key":"u-task-future","waiting_on":"hold"},{"key":"u-task-nodate","waiting_on":"hold"},{"key":"u-epic-past","waiting_on":"hold"},{"key":"u-epic-future","waiting_on":"hold"},{"key":"u-init-future","waiting_on":"hold"}]}'
+    ;;
+  show)
+    case "\$2" in
+      u-task-past)   printf '{"home":{"name":"t"},"holds":[{"kind":"future","reason":"past","until":"$past","released_at":null}],"holdsAbove":[]}\n' ;;
+      u-task-today)  printf '{"home":{"name":"t"},"holds":[{"kind":"future","reason":"today","until":"$today","released_at":null}],"holdsAbove":[]}\n' ;;
+      u-task-future) printf '{"home":{"name":"t"},"holds":[{"kind":"future","reason":"ahead","until":"$future","released_at":null}],"holdsAbove":[]}\n' ;;
+      u-task-nodate) printf '{"home":{"name":"t"},"holds":[{"kind":"future","reason":"open","until":null,"released_at":null}],"holdsAbove":[]}\n' ;;
+      u-epic-past)   printf '{"home":{"name":"t"},"holds":[],"holdsAbove":[{"key":"ep-p","level":"epic","name":"Past","kind":"future","reason":"past","until":"$past"}]}\n' ;;
+      u-epic-future) printf '{"home":{"name":"t"},"holds":[],"holdsAbove":[{"key":"ep-f","level":"epic","name":"Future","kind":"future","reason":"ahead","until":"$future"}]}\n' ;;
+      u-init-future) printf '{"home":{"name":"t"},"holds":[],"holdsAbove":[{"key":"in-f","level":"initiative","name":"Future","kind":"future","reason":"ahead","until":"$future"}]}\n' ;;
+    esac
+    ;;
+esac
+SH
+  chmod +x "$dir/fakebin/work-axi"
+  for id in u-task-past u-task-today u-task-future u-task-nodate u-epic-past u-epic-future u-init-future; do
+    wrapper_from_code "$dir" add "$id" "task $id" >/dev/null || fail "add $id failed"
+  done
+
+  # shellcheck disable=SC2030,SC2031 # each case's environment ends with it
+  (
+    export WORK_DB_PATH="$dir/work.sqlite" QUARTERDECK_HOME="$dir/deck"
+    export PATH="$dir/fakebin:$PATH"
+
+    # 1. Holds whose until date has passed or is today remain ready; future and undated holds are omitted.
+    : > "$dir/calls"
+    out=$(wrapper_from_code "$dir" ready 2>"$dir/until.err") || fail "ready failed"
+    err=$(cat "$dir/until.err")
+    assert_equals "" "$err" "ready with until dates printed unexpected stderr: $err"
+    ids=$(printf '%s\n' "$out" | awk '/^ready\[/ { r = 1; next } r && /^[[:space:]]/ { sub(/^[[:space:]]+/, ""); sub(/,.*/, ""); print; next } { r = 0 }' | tr '\n' ' ')
+    assert_equals "u-task-past u-task-today u-epic-past " "$ids" \
+      "ready filtered until-date holds wrongly: $ids"
+    assert_contains "$out" "count: 3" "ready count did not reflect expired until dates: $out"
+
+    # 2. A hanging home-name lookup is capped at half of FM_PLAN_READY_TIMEOUT so `list` still runs and filters.
+    : > "$dir/calls"
+    out=$(FM_FAKE_HOME_SLEEP=30 FM_PLAN_READY_TIMEOUT=4 wrapper_from_code "$dir" ready 2>"$dir/slow-home.err") \
+      || fail "ready failed with a slow home lookup"
+    err=$(cat "$dir/slow-home.err")
+    assert_equals "" "$err" "slow home lookup starved list and warned: $err"
+    assert_grep 'list --home t --level task --json' "$dir/calls" \
+      "list did not run after the slow home lookup hit its half-budget cap"
+    ids=$(printf '%s\n' "$out" | awk '/^ready\[/ { r = 1; next } r && /^[[:space:]]/ { sub(/^[[:space:]]+/, ""); sub(/,.*/, ""); print; next } { r = 0 }' | tr '\n' ' ')
+    assert_equals "u-task-past u-task-today u-epic-past " "$ids" \
+      "slow home lookup prevented ready hold filtering: $ids"
+  ) || exit 1
+  pass "fm-tasks-axi.sh ready honours hold until dates and caps home lookup at half of FM_PLAN_READY_TIMEOUT"
+}
+
+[ "$HAVE_TASKS_AXI" = 0 ] || test_ready_hold_until_dates_and_slow_home_lookup
+
 test_guard_reports_regular_code_root_backlog
 test_guard_reports_foreign_link_and_archive
 test_guard_silent_for_single_home

@@ -586,7 +586,7 @@ test_real_work_axi_holds_and_release() {
     pass "skip: real work-axi end-to-end hold test needs work-axi"
     return 0
   fi
-  id=real-plan-hold-b1
+  id='real-plan-hold-b1'
   case_dir=$(make_home real-plan-hold "$id")
   add_item "$case_dir" "$id"
   db="$case_dir/work-store.sqlite"
@@ -635,6 +635,110 @@ SH
   pass "real work-axi refuses task, epic, and initiative holds and allows start once lifted (even with capacity hold)"
 }
 
+test_hold_until_date_rule_on_task_epic_and_initiative() {
+  local case_dir id out rc today past future
+  today=$(date +%Y-%m-%d)
+  past='2000-01-01'
+  future='2099-12-31'
+
+  # 1. Task hold whose until date has passed starts (released_at stays null).
+  id='plan-until-task-past-b1'
+  case_dir=$(make_home plan-until-task-past "$id")
+  add_item "$case_dir" "$id"
+  printf '%s\n' '{"known":true,"may_start":true,"reason":"The captain asked for it."}' > "$case_dir/answer.json"
+  printf '{"item":{"key":"%s"},"home":{"name":"Main"},"holds":[{"kind":"future","reason":"wait until past","until":"%s","released_at":null}],"holdsAbove":[]}\n' \
+    "$id" "$past" > "$case_dir/item.json"
+  make_work_axi_stub "$case_dir" "$id" "$case_dir/answer.json"
+  out=$(run_ship_spawn "$case_dir" "$id") || fail "a hold with a passed until date blocked start: $out"
+  assert_contains "$out" "spawned $id" "a hold with a passed until date did not start"
+
+  # 2. Task hold whose until date is today starts (same day rule as tasks-axi ready: inactive on and after until).
+  id='plan-until-task-today-b1'
+  case_dir=$(make_home plan-until-task-today "$id")
+  add_item "$case_dir" "$id"
+  printf '%s\n' '{"known":true,"may_start":true,"reason":"The captain asked for it."}' > "$case_dir/answer.json"
+  printf '{"item":{"key":"%s"},"home":{"name":"Main"},"holds":[{"kind":"future","reason":"wait until today","until":"%s","released_at":null}],"holdsAbove":[]}\n' \
+    "$id" "$today" > "$case_dir/item.json"
+  make_work_axi_stub "$case_dir" "$id" "$case_dir/answer.json"
+  out=$(run_ship_spawn "$case_dir" "$id") || fail "a hold whose until date is today blocked start: $out"
+  assert_contains "$out" "spawned $id" "a hold whose until date is today did not start"
+
+  # 3. Task hold whose until date is ahead refuses.
+  id='plan-until-task-future-b1'
+  case_dir=$(make_home plan-until-task-future "$id")
+  add_item "$case_dir" "$id"
+  printf '%s\n' '{"known":true,"may_start":true,"reason":"The captain asked for it."}' > "$case_dir/answer.json"
+  printf '{"item":{"key":"%s"},"home":{"name":"Main"},"holds":[{"kind":"future","reason":"wait for launch","until":"%s","released_at":null}],"holdsAbove":[]}\n' \
+    "$id" "$future" > "$case_dir/item.json"
+  make_work_axi_stub "$case_dir" "$id" "$case_dir/answer.json"
+  rc=0; out=$(run_ship_spawn "$case_dir" "$id") || rc=$?
+  expect_code 75 "$rc" "a task hold with a future until date must defer with exit 75"
+  assert_contains "$out" "task $id" "future task hold did not name the task"
+  assert_contains "$out" "wait for launch" "future task hold lost the reason"
+
+  # 4. Task hold with no until date refuses.
+  id='plan-until-task-nodate-b1'
+  case_dir=$(make_home plan-until-task-nodate "$id")
+  add_item "$case_dir" "$id"
+  printf '%s\n' '{"known":true,"may_start":true,"reason":"The captain asked for it."}' > "$case_dir/answer.json"
+  printf '{"item":{"key":"%s"},"home":{"name":"Main"},"holds":[{"kind":"future","reason":"undated wait","until":null,"released_at":null}],"holdsAbove":[]}\n' \
+    "$id" > "$case_dir/item.json"
+  make_work_axi_stub "$case_dir" "$id" "$case_dir/answer.json"
+  rc=0; out=$(run_ship_spawn "$case_dir" "$id") || rc=$?
+  expect_code 75 "$rc" "a task hold with no until date must defer with exit 75"
+  assert_contains "$out" "undated wait" "undated task hold lost the reason"
+
+  # 5. Epic and initiative holds with passed or today until dates start.
+  id='plan-until-group-past-b1'
+  case_dir=$(make_home plan-until-group-past "$id")
+  add_item "$case_dir" "$id"
+  printf '%s\n' '{"known":true,"may_start":true,"reason":"The captain asked for it."}' > "$case_dir/answer.json"
+  printf '{"item":{"key":"%s"},"home":{"name":"Main"},"holds":[],"holdsAbove":[{"key":"ep-past","level":"epic","name":"Past Epic","kind":"future","reason":"epic done waiting","until":"%s"},{"key":"init-today","level":"initiative","name":"Today Init","kind":"future","reason":"init starts today","until":"%s"}]}\n' \
+    "$id" "$past" "$today" > "$case_dir/item.json"
+  make_work_axi_stub "$case_dir" "$id" "$case_dir/answer.json"
+  out=$(run_ship_spawn "$case_dir" "$id") || fail "expired epic/initiative holds blocked start: $out"
+  assert_contains "$out" "spawned $id" "expired epic/initiative holds did not start"
+
+  # 6. Epic hold with until ahead refuses (even when task hold has passed).
+  id='plan-until-epic-future-b1'
+  case_dir=$(make_home plan-until-epic-future "$id")
+  add_item "$case_dir" "$id"
+  printf '%s\n' '{"known":true,"may_start":true,"reason":"The captain asked for it."}' > "$case_dir/answer.json"
+  printf '{"item":{"key":"%s"},"home":{"name":"Main"},"holds":[{"kind":"future","reason":"old task hold","until":"%s","released_at":null}],"holdsAbove":[{"key":"ep-fut","level":"epic","name":"Future Epic","kind":"future","reason":"epic waits for Q4","until":"%s"}]}\n' \
+    "$id" "$past" "$future" > "$case_dir/item.json"
+  make_work_axi_stub "$case_dir" "$id" "$case_dir/answer.json"
+  rc=0; out=$(run_ship_spawn "$case_dir" "$id") || rc=$?
+  expect_code 75 "$rc" "an epic hold with a future until date must defer with exit 75"
+  assert_contains "$out" "epic Future Epic (ep-fut)" "future epic hold did not name the epic"
+  assert_contains "$out" "epic waits for Q4" "future epic hold lost the reason"
+
+  # 7. Initiative hold with until ahead refuses; initiative hold with no until refuses.
+  id='plan-until-init-future-b1'
+  case_dir=$(make_home plan-until-init-future "$id")
+  add_item "$case_dir" "$id"
+  printf '%s\n' '{"known":true,"may_start":true,"reason":"The captain asked for it."}' > "$case_dir/answer.json"
+  printf '{"item":{"key":"%s"},"home":{"name":"Main"},"holds":[],"holdsAbove":[{"key":"init-fut","level":"initiative","name":"Future Init","kind":"future","reason":"initiative waits","until":"%s"}]}\n' \
+    "$id" "$future" > "$case_dir/item.json"
+  make_work_axi_stub "$case_dir" "$id" "$case_dir/answer.json"
+  rc=0; out=$(run_ship_spawn "$case_dir" "$id") || rc=$?
+  expect_code 75 "$rc" "an initiative hold with a future until date must defer with exit 75"
+  assert_contains "$out" "initiative Future Init (init-fut)" "future initiative hold did not name the initiative"
+  assert_contains "$out" "initiative waits" "future initiative hold lost the reason"
+
+  id='plan-until-init-nodate-b1'
+  case_dir=$(make_home plan-until-init-nodate "$id")
+  add_item "$case_dir" "$id"
+  printf '%s\n' '{"known":true,"may_start":true,"reason":"The captain asked for it."}' > "$case_dir/answer.json"
+  printf '{"item":{"key":"%s"},"home":{"name":"Main"},"holds":[],"holdsAbove":[{"key":"init-open","level":"initiative","name":"Open Hold Init","kind":"future","reason":"indefinite init hold","until":null}]}\n' \
+    "$id" > "$case_dir/item.json"
+  make_work_axi_stub "$case_dir" "$id" "$case_dir/answer.json"
+  rc=0; out=$(run_ship_spawn "$case_dir" "$id") || rc=$?
+  expect_code 75 "$rc" "an initiative hold with no until date must defer with exit 75"
+  assert_contains "$out" "initiative Open Hold Init (init-open)" "undated initiative hold did not name the initiative"
+  assert_contains "$out" "indefinite init hold" "undated initiative hold lost the reason"
+  pass "hold until dates: passed and today start, future and undated refuse for task, epic, and initiative"
+}
+
 main() {
   test_plan_allows_a_started_item
   test_plan_refusal_keeps_the_item_queued_and_recorded
@@ -652,6 +756,7 @@ main() {
   test_capacity_hold_allows_start_and_capacity_plus_parked_refuses
   test_unreadable_plan_warns_and_allows_start
   test_real_work_axi_holds_and_release
+  test_hold_until_date_rule_on_task_epic_and_initiative
 }
 
 main "$@"

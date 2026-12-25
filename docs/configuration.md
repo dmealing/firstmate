@@ -2945,6 +2945,7 @@ Firstmate cannot see which part of a worker's life uses the resource, so the num
 
 A fresh ship or scout spawn also asks the Plan whether its queued task may start, and only an item this home holds in the Plan is honoured.
 The same spawn is also refused while the task, its epic, or its initiative has an open Plan hold of any kind except `capacity` ("Waits its turn"); a `capacity` hold alone never stops a start.
+An open hold with an `until` date is in force only while that date is after today's local date, matching `tasks-axi ready`.
 Lifting the hold lets the task start with no other step.
 `bin/fm-tasks-axi.sh ready` and the session-start digest's ready group leave out the same held tasks.
 When the Plan refuses, the task stays queued with one `deferred:` line giving the Plan's reason, and the spawn exits 75 like a capacity deferral.

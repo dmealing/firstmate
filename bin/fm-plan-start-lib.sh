@@ -16,9 +16,11 @@
 # (bin/fm-tasks-axi.sh ready) so both always give one answer. Any open hold
 # on the task, its epic, or its initiative whose kind is not `capacity` stops
 # the start and leaves the task out of `ready`, naming what is on hold and its
-# reason. A `capacity` hold ("Waits its turn") never refuses a start and never
-# hides a task from `ready`; a `capacity` hold paired with any other open kind
-# still stops it.
+# reason, provided the hold has no `until` date or its `until` date is strictly
+# after today's local calendar date (YYYY-MM-DD, the same day rule `tasks-axi
+# ready` uses: inactive on and after `until`). A `capacity` hold ("Waits its
+# turn") never refuses a start and never hides a task from `ready`; a
+# `capacity` hold paired with any other active open kind still stops it.
 #
 # WHAT RUNS. bin/fm-spawn.sh calls fm_plan_start_check on every FRESH ship or
 # scout spawn, before any endpoint, worktree, or record exists, so the
@@ -83,18 +85,31 @@ FM_PLAN_HOLD_REASON=
 # shellcheck source=bin/fm-plan-parent-lib.sh disable=SC1091
 . "$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)/fm-plan-parent-lib.sh"
 
-# Inspect a `work-axi show <id> --json` payload for an open non-capacity hold
+# Inspect a `work-axi show <id> --json` payload for an active non-capacity hold
 # on the task itself (.holds with released_at == null) or any epic/initiative
 # above it (.holdsAbove). Capacity holds ("Waits its turn") never block; any
-# other open hold kind does, even alongside a capacity hold.
+# other open hold kind does, even alongside a capacity hold, while it has no
+# `until` date or its `until` date is strictly after today's local calendar
+# date (YYYY-MM-DD, matching `tasks-axi ready`: inactive on and after `until`).
 #   0: blocking hold found; FM_PLAN_HOLD_REASON names what is held and why.
 #   1: readable JSON with no blocking non-capacity hold.
 #   2: payload could not be read as a valid show JSON object.
 fm_plan_show_hold_reason() {  # <show-json> [<task-id>]
-  local json=$1 id=${2:-} out rc=0
+  local json=$1 id=${2:-} today out rc=0
   FM_PLAN_HOLD_REASON=
-  out=$(jq -rs --arg id "$id" '
+  today=$(date +%Y-%m-%d)
+  out=$(jq -rs --arg id "$id" --arg today "$today" '
     def clean: tostring | gsub("[\r\n\t]+"; " ") | gsub("^ +| +$"; "");
+    def active_hold:
+      type == "object"
+      and (.released_at // null) == null
+      and ((.kind // "") != "capacity")
+      and (
+        (if (.until | type) == "string" then (.until | clean) else "" end) as $u
+        | ($u == "")
+          or (($u | test("^[0-9]{4}-[0-9]{2}-[0-9]{2}$")) | not)
+          or ($u > $today)
+      );
     if length != 1 or (.[0] | type != "object")
       or (.[0].holds != null and (.[0].holds | type) != "array")
       or (.[0].holdsAbove != null and (.[0].holdsAbove | type) != "array")
@@ -105,7 +120,7 @@ fm_plan_show_hold_reason() {  # <show-json> [<task-id>]
       | ((.item.key // $id) | clean) as $item_key
       | (
           [ (.holds // [])[]
-            | select(type == "object" and (.released_at // null) == null and ((.kind // "") != "capacity"))
+            | select(active_hold)
             | {
                 level: "task",
                 key: $item_key,
@@ -114,7 +129,7 @@ fm_plan_show_hold_reason() {  # <show-json> [<task-id>]
               }
           ]
           + [ (.holdsAbove // [])[]
-            | select(type == "object" and (.released_at // null) == null and ((.kind // "") != "capacity"))
+            | select(active_hold)
             | {
                 level: ((.level // "group") | clean),
                 key: ((.key // "") | clean),
@@ -168,15 +183,19 @@ fm_plan_run_by() {  # <deadline> <command...>
 # non-capacity Plan hold on the task, its epic, or its initiative. Calls
 # `work-axi list` once and runs `work-axi show` + fm_plan_show_hold_reason only
 # on candidate ready rows (see the header). All calls share one
-# FM_PLAN_READY_TIMEOUT deadline. If the Plan cannot be read (list or show
-# fails, times out, or is malformed), warns once on stderr and keeps the
-# affected rows in the ready list; after a timeout no further `show` runs.
+# FM_PLAN_READY_TIMEOUT deadline, with the home-name lookup capped at half of
+# FM_PLAN_READY_TIMEOUT so `list` still gets its time. If the Plan cannot be
+# read (list or show fails, times out, or is malformed), warns once on stderr
+# and keeps the affected rows in the ready list; after a timeout no further
+# `show` runs.
 fm_plan_ready_held_ids() {  # <home> <data-dir> <ready-ids>
   local home=$1 data=$2 ready_ids=$3
-  local label list_out list_rc=0 candidates cid show_out show_rc show_home hold_rc why='' unread=''
+  local label label_timeout list_out list_rc=0 candidates cid show_out show_rc show_home hold_rc why='' unread=''
   local deadline=$((SECONDS + FM_PLAN_READY_TIMEOUT))
   [ -n "$ready_ids" ] || return 0
-  label=$(FM_PLAN_HOME_LABEL_TIMEOUT=$FM_PLAN_READY_TIMEOUT fm_plan_home_label "$home" "$data") || return 0
+  label_timeout=$((FM_PLAN_READY_TIMEOUT / 2))
+  [ "$label_timeout" -ge 1 ] || label_timeout=1
+  label=$(FM_PLAN_HOME_LABEL_TIMEOUT=$label_timeout fm_plan_home_label "$home" "$data") || return 0
   list_out=$(fm_plan_run_by "$deadline" work-axi list --home "$label" --level task --json 2>&1) || list_rc=$?
   case "$list_rc" in
     0)
