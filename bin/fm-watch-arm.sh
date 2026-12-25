@@ -675,11 +675,9 @@ take_over_cycle() {  # <watcher-pid> <identity>
   if attached_holder_live "$pid"; then
     kill -TERM "$pid" 2>/dev/null || true
   fi
-  # Bash runs the watcher's exit trap only after its current foreground command
-  # returns, so a stop can land seconds late, and attaching to that watcher would
-  # report its exit as downtime. 12s, the ledger wait below, and a fresh watcher's
-  # usual 10s confirmation (ARM_CONFIRM_DEFAULT) together stay inside the host's
-  # default 25s FM_SUPERVISION_HOST_READY_TIMEOUT.
+  # Bash 3.2 holds a stop signal until a running command substitution's child
+  # exits (bin/fm-watch.sh watcher_stop_signals), so a stop can land seconds
+  # late, and attaching to that watcher would report its exit as downtime.
   deadline=$((SECONDS + 12))
   while [ "$SECONDS" -lt "$deadline" ] && fm_pid_alive "$pid"; do
     sleep 0.1
