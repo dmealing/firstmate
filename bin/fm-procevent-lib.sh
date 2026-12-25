@@ -1108,7 +1108,7 @@ fm_procevent_capture_reservation_remove_claim() {  # <state> <claim-token>
 fm_procevent_capture() {
   local state=$1 id=$2 adapter=$3 src=$4 extension_id=${5-} extension_version=${6-}
   local capability_version=${7-} package_digest=${8-} binding_digest=${9-} task_owner=${5-}
-  local inbox seq dest tmp adapter_dest adapter_tmp owner_dest='' owner_tmp='' extension_dest='' extension_tmp=''
+  local inbox seq dest tmp adapter_dest adapter_tmp owner_dest='' owner_tmp='' extension_dest='' extension_tmp='' autohandle_dest='' autohandle_tmp=''
   [ "$#" -eq 4 ] || [ "$#" -eq 5 ] || [ "$#" -eq 9 ] || return 1
   fm_procevent_source_id_valid "$id" || return 1
   fm_procevent_adapter_valid "$adapter" || return 1
@@ -1146,6 +1146,9 @@ fm_procevent_capture() {
   if [ "$#" -eq 5 ]; then
     owner_dest="$inbox/$id.$seq.owner-task"
   fi
+  if [ "$#" -ne 9 ] && [ -n "${FM_PROCEVENT_AUTOHANDLE_PID:-}" ] && [ -n "${FM_PROCEVENT_AUTOHANDLE_IDENTITY:-}" ]; then
+    autohandle_dest="$inbox/$id.$seq.autohandling"
+  fi
   if [ "$#" -eq 9 ]; then
     [ ! -e "$dest" ] && [ ! -L "$dest" ] \
       && [ ! -e "$adapter_dest" ] && [ ! -L "$adapter_dest" ] || return 1
@@ -1155,19 +1158,27 @@ fm_procevent_capture() {
   if [ "$#" -eq 5 ]; then
     owner_tmp=$(umask 077; mktemp "$inbox/.owner-task.XXXXXX") || { rm -f -- "$tmp" "$adapter_tmp"; return 1; }
   fi
+  if [ -n "$autohandle_dest" ]; then
+    autohandle_tmp=$(umask 077; mktemp "$inbox/.autohandling.XXXXXX") \
+      || { rm -f -- "$tmp" "$adapter_tmp" "$owner_tmp"; return 1; }
+  fi
   if [ "$#" -eq 9 ]; then
     extension_dest="$inbox/$id.$seq.extension"
     [ ! -e "$extension_dest" ] && [ ! -L "$extension_dest" ] || {
-      rm -f -- "$tmp" "$adapter_tmp" "$owner_tmp"
+      rm -f -- "$tmp" "$adapter_tmp" "$owner_tmp" "$autohandle_tmp"
       return 1
     }
     extension_tmp=$(umask 077; mktemp "$inbox/.extension.XXXXXX") \
-      || { rm -f -- "$tmp" "$adapter_tmp" "$owner_tmp"; return 1; }
+      || { rm -f -- "$tmp" "$adapter_tmp" "$owner_tmp" "$autohandle_tmp"; return 1; }
   fi
-  if ! cat "$src" > "$tmp"; then rm -f -- "$tmp" "$adapter_tmp" "$owner_tmp" "$extension_tmp"; return 1; fi
-  if ! printf '%s\n' "$adapter" > "$adapter_tmp"; then rm -f -- "$tmp" "$adapter_tmp" "$owner_tmp" "$extension_tmp"; return 1; fi
+  if ! cat "$src" > "$tmp"; then rm -f -- "$tmp" "$adapter_tmp" "$owner_tmp" "$extension_tmp" "$autohandle_tmp"; return 1; fi
+  if ! printf '%s\n' "$adapter" > "$adapter_tmp"; then rm -f -- "$tmp" "$adapter_tmp" "$owner_tmp" "$extension_tmp" "$autohandle_tmp"; return 1; fi
   if [ "$#" -eq 5 ] && ! printf '%s\n' "$task_owner" > "$owner_tmp"; then
-    rm -f -- "$tmp" "$adapter_tmp" "$owner_tmp" "$extension_tmp"
+    rm -f -- "$tmp" "$adapter_tmp" "$owner_tmp" "$extension_tmp" "$autohandle_tmp"
+    return 1
+  fi
+  if [ -n "$autohandle_dest" ] && ! printf '%s\n%s\n' "$FM_PROCEVENT_AUTOHANDLE_PID" "$FM_PROCEVENT_AUTOHANDLE_IDENTITY" > "$autohandle_tmp"; then
+    rm -f -- "$tmp" "$adapter_tmp" "$owner_tmp" "$extension_tmp" "$autohandle_tmp"
     return 1
   fi
   if [ "$#" -eq 9 ] && ! {
@@ -1178,32 +1189,40 @@ fm_procevent_capture() {
     printf 'package_digest=%s\n' "$package_digest"
     printf 'binding_digest=%s\n' "$binding_digest"
   } > "$extension_tmp"; then
-    rm -f -- "$tmp" "$adapter_tmp" "$owner_tmp" "$extension_tmp"
+    rm -f -- "$tmp" "$adapter_tmp" "$owner_tmp" "$extension_tmp" "$autohandle_tmp"
     return 1
   fi
   if ! chmod 0600 "$tmp" "$adapter_tmp"; then
-    rm -f -- "$tmp" "$adapter_tmp" "$owner_tmp" "$extension_tmp"
+    rm -f -- "$tmp" "$adapter_tmp" "$owner_tmp" "$extension_tmp" "$autohandle_tmp"
     return 1
   fi
   if [ "$#" -eq 5 ] && ! chmod 0600 "$owner_tmp"; then
-    rm -f -- "$tmp" "$adapter_tmp" "$owner_tmp" "$extension_tmp"
+    rm -f -- "$tmp" "$adapter_tmp" "$owner_tmp" "$extension_tmp" "$autohandle_tmp"
+    return 1
+  fi
+  if [ -n "$autohandle_dest" ] && ! chmod 0600 "$autohandle_tmp"; then
+    rm -f -- "$tmp" "$adapter_tmp" "$owner_tmp" "$extension_tmp" "$autohandle_tmp"
     return 1
   fi
   if [ "$#" -eq 9 ] && ! chmod 0600 "$extension_tmp"; then
-    rm -f -- "$tmp" "$adapter_tmp" "$owner_tmp" "$extension_tmp"
+    rm -f -- "$tmp" "$adapter_tmp" "$owner_tmp" "$extension_tmp" "$autohandle_tmp"
     return 1
   fi
-  if ! mv -f -- "$adapter_tmp" "$adapter_dest"; then rm -f -- "$tmp" "$adapter_tmp" "$owner_tmp" "$extension_tmp"; return 1; fi
+  if ! mv -f -- "$adapter_tmp" "$adapter_dest"; then rm -f -- "$tmp" "$adapter_tmp" "$owner_tmp" "$extension_tmp" "$autohandle_tmp"; return 1; fi
   if [ "$#" -eq 5 ] && ! mv -f -- "$owner_tmp" "$owner_dest"; then
-    rm -f -- "$tmp" "$adapter_dest" "$owner_tmp" "$extension_tmp"
+    rm -f -- "$tmp" "$adapter_dest" "$owner_tmp" "$extension_tmp" "$autohandle_tmp"
+    return 1
+  fi
+  if [ -n "$autohandle_dest" ] && ! mv -f -- "$autohandle_tmp" "$autohandle_dest"; then
+    rm -f -- "$tmp" "$adapter_dest" "$owner_dest" "$autohandle_tmp" "$extension_tmp"
     return 1
   fi
   if [ "$#" -eq 9 ] && ! mv -f -- "$extension_tmp" "$extension_dest"; then
-    rm -f -- "$tmp" "$adapter_dest" "$owner_dest" "$extension_tmp"
+    rm -f -- "$tmp" "$adapter_dest" "$owner_dest" "$extension_tmp" "$autohandle_dest"
     return 1
   fi
   if ! mv -f -- "$tmp" "$dest"; then
-    rm -f -- "$tmp" "$adapter_dest" "$owner_dest"
+    rm -f -- "$tmp" "$adapter_dest" "$owner_dest" "$autohandle_dest"
     [ -z "$extension_dest" ] || rm -f -- "$extension_dest"
     return 1
   fi

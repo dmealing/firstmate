@@ -217,12 +217,13 @@ test_an_answer_this_home_does_not_know_stays_held_and_says_so() {
   pass "an answer this home does not know, or one with no text, stays held and says it was not applied"
 }
 
-# Already done on a notice closes it. An open home is told, with nothing to do;
-# a home closed on purpose needs nobody.
+# Already done on a notice closes it quietly in both open and closed homes,
+# with one journal line and no wake or inbox note.
 test_already_done_on_a_notice_asks_for_nothing() {
-  local home main="" where caps="wait response result-text" key=fm-news:testhome:crash notes
+  local home main="" where caps="wait response result-text" key=fm-news:testhome:crash notes ledger
   for where in open closed; do
     home=$(page_home "notice-done-$where")
+    : > "$home/config/fleet-ledger"
     [ "$where" = open ] || main=$(close_home "$home")
     printf 'Body.\n' | FAKE_QUARTERDECK_CAPS=$caps quarterdeck "$home" fyi crash "Title" || fail "could not post the notice"
     FAKE_QUARTERDECK_CAPS=$caps page_cli "$home" answer "$key" "Already done: restarted it" --action already_done
@@ -232,16 +233,15 @@ test_already_done_on_a_notice_asks_for_nothing() {
     jq -e '.status == "closed" and .result == "closed as already done" and .ackedResponse == .responseId' \
       <<<"$(page_item "$home" "$key")" >/dev/null || fail "the notice was not settled: $(page_item "$home" "$key")"
     notes=$(inbox_notes "$home")
-    if [ "$where" = open ]; then
-      assert_contains "$notes" "restarted it" "the captain's words on the notice were lost: $notes"
-      assert_not_contains "$notes" "act on it" "Already done was handed over as work: $notes"
-    else
-      assert_not_contains "$notes" "restarted it" "a closed home was handed a settled notice: $notes"
-      assert_not_contains "$(inbox_notes "$main")" "restarted it" "the main home was told of a settled notice"
-      [ ! -s "$home/state/.wake-queue" ] || fail "a settled notice woke the closed home: $(cat "$home/state/.wake-queue")"
-    fi
+    assert_not_contains "$notes" "restarted it" "a settled notice was handed to the $where home: $notes"
+    [ ! -s "$home/state/.wake-queue" ] || fail "a settled notice woke the $where home: $(cat "$home/state/.wake-queue")"
+    [ "$where" = open ] || assert_not_contains "$(inbox_notes "$main")" "restarted it" "the main home was told of a settled notice"
+    ledger=$(grep -F '"event":"decision.made"' "$home/state/fleet-ledger.jsonl" 2>/dev/null || true)
+    assert_equals 1 "$(printf '%s\n' "$ledger" | grep -c .)" "expected one journal line for notice Already done ($where): $ledger"
+    jq -e '.attempts == 0 and .class == "script" and .rule == "quarterdeck-applied" and .verdict == "routine"' <<<"$ledger" >/dev/null \
+      || fail "notice Already done journal shape wrong ($where): $ledger"
   done
-  pass "Already done on a notice settles it and asks nobody for work"
+  pass "Already done on a notice settles quietly, journals once, and asks nobody for work"
 }
 
 test_listener_applies_a_later_snooze() {
@@ -259,6 +259,258 @@ test_listener_applies_a_later_snooze() {
   pass "a Later snooze on the page defers the hold with the same reason"
 }
 
+test_quiet_presses_stay_quiet_journal_once_and_keep_history() {
+  local home caps="action actions priority-actions already-done snooze wait response result-text"
+  local task key show capture ledger count
+  home=$(page_home quiet-presses)
+  : > "$home/config/fleet-ledger"
+  for task in q-backlog q-drop q-already q-done q-someday q-snooze; do
+    (cd "$home" && tasks-axi add "$task" "Task $task" --kind ship --repo sample) >/dev/null || fail "could not add $task"
+    FAKE_QUARTERDECK_CAPS=$caps captain "$home" hold "$task" --reason "captain must decide $task" \
+      --needs decision --option yes --option no --recommend yes >/dev/null || fail "hold $task failed"
+  done
+  arm_listener "$home"
+
+  # Run each covered press in its own capture so none can mask another.
+  FAKE_QUARTERDECK_NOW="2026-01-02T10:01:00Z" FAKE_QUARTERDECK_CAPS=$caps \
+    page_cli "$home" answer "fm:testhome:q-backlog:1:$STAMP" "Backlog" --action backlog
+  rm -f "$home/once.done" "$home/state/.wake-queue"
+  FAKE_QUARTERDECK_CAPS=$caps run_listener_once "$home" quarterdeck-testhome >/dev/null
+  [ ! -s "$home/state/.wake-queue" ] || fail "Backlog woke an open home: $(cat "$home/state/.wake-queue")"
+  show=$(tasks_in "$home" show q-backlog --full)
+  assert_contains "$show" "Resolution mode: released" "Backlog missing from item history: $show"
+  assert_contains "$show" "Backlog: queue it" "Backlog text missing from item history: $show"
+
+  FAKE_QUARTERDECK_NOW="2026-01-02T10:02:00Z" FAKE_QUARTERDECK_CAPS=$caps \
+    page_cli "$home" answer "fm:testhome:q-drop:1:$STAMP" "Drop it: I do not want this done" --action drop
+  rm -f "$home/once.done"
+  FAKE_QUARTERDECK_CAPS=$caps run_listener_once "$home" quarterdeck-testhome >/dev/null
+  [ ! -s "$home/state/.wake-queue" ] || fail "Drop woke an open home: $(cat "$home/state/.wake-queue")"
+  show=$(tasks_in "$home" show q-drop --full)
+  assert_contains "$show" "state: done" "Drop missing from item history: $show"
+  assert_contains "$show" "Drop: close it" "Drop text missing from item history: $show"
+
+  FAKE_QUARTERDECK_NOW="2026-01-02T10:03:00Z" FAKE_QUARTERDECK_CAPS=$caps \
+    page_cli "$home" answer "fm:testhome:q-already:1:$STAMP" "Already done: this work is already finished" --action already_done
+  rm -f "$home/once.done"
+  FAKE_QUARTERDECK_CAPS=$caps run_listener_once "$home" quarterdeck-testhome >/dev/null
+  [ ! -s "$home/state/.wake-queue" ] || fail "Already done woke an open home: $(cat "$home/state/.wake-queue")"
+  show=$(tasks_in "$home" show q-already --full)
+  assert_contains "$show" "state: done" "Already done missing from item history: $show"
+  assert_contains "$show" "Already done: close it as finished" "Already done text missing from item history: $show"
+
+  FAKE_QUARTERDECK_NOW="2026-01-02T10:04:00Z" FAKE_QUARTERDECK_CAPS=$caps \
+    page_cli "$home" answer "fm:testhome:q-done:1:$STAMP" "Done" --action 'done'
+  rm -f "$home/once.done"
+  FAKE_QUARTERDECK_CAPS=$caps run_listener_once "$home" quarterdeck-testhome >/dev/null
+  [ ! -s "$home/state/.wake-queue" ] || fail "structured Done woke an open home: $(cat "$home/state/.wake-queue")"
+  show=$(tasks_in "$home" show q-done --full)
+  assert_contains "$show" "Resolution mode: released" "structured Done missing from item history: $show"
+  assert_contains "$show" "Answer: Done" "structured Done answer missing from item history: $show"
+
+  FAKE_QUARTERDECK_NOW="2026-01-02T10:05:00Z" FAKE_QUARTERDECK_CAPS=$caps \
+    page_cli "$home" answer "fm:testhome:q-someday:1:$STAMP" "Not sure I ever want this" --action someday
+  rm -f "$home/once.done"
+  FAKE_QUARTERDECK_CAPS=$caps run_listener_once "$home" quarterdeck-testhome >/dev/null
+  [ ! -s "$home/state/.wake-queue" ] || fail "Not sure I ever want this woke an open home: $(cat "$home/state/.wake-queue")"
+  show=$(tasks_in "$home" show q-someday --full)
+  assert_contains "$show" "hold_kind: parked" "someday missing from item history: $show"
+  assert_contains "$show" "Resolution mode: parked" "someday resolution missing from item history: $show"
+
+  FAKE_QUARTERDECK_NOW="2026-01-02T10:06:00Z" FAKE_QUARTERDECK_CAPS=$caps \
+    page_cli "$home" snooze "fm:testhome:q-snooze:1:$STAMP" --until 2099-04-05
+  rm -f "$home/once.done"
+  FAKE_QUARTERDECK_CAPS=$caps run_listener_once "$home" quarterdeck-testhome >/dev/null
+  [ ! -s "$home/state/.wake-queue" ] || fail "Snooze woke an open home: $(cat "$home/state/.wake-queue")"
+  show=$(tasks_in "$home" show q-snooze --full)
+  assert_contains "$show" "hold_until: 2099-04-05" "Snooze missing from item history: $show"
+  [ "$(jq -r '.result // ""' <<<"$(page_item "$home" "fm:testhome:q-snooze:1:$STAMP")")" = "re-held until 2099-04-05" ] \
+    || fail "Snooze result missing on page: $(page_item "$home" "fm:testhome:q-snooze:1:$STAMP")"
+
+  # Exactly one journal line per press (attempts: 0, class: script, rule: quarterdeck-applied).
+  ledger=$(grep -F '"event":"decision.made"' "$home/state/fleet-ledger.jsonl" 2>/dev/null || true)
+  assert_equals 6 "$(printf '%s\n' "$ledger" | grep -c .)" "expected 6 journal lines for 6 quiet presses: $ledger"
+  for task in q-backlog q-drop q-already q-done q-someday q-snooze; do
+    count=$(jq -Rc --arg t "$task" 'fromjson? | select(.task == $t and .attempts == 0 and .class == "script" and .rule == "quarterdeck-applied" and .verdict == "routine")' <<<"$ledger" | grep -c . || true)
+    assert_equals 1 "$count" "expected 1 quiet journal line for $task: $ledger"
+  done
+
+  # Reading the same quiet press twice produces no second journal line and no wake.
+  capture=$(find "$home/state/procevent-inbox" -maxdepth 1 -name '*.result' -exec grep -l 'q-backlog' {} + | head -n 1)
+  [ -n "$capture" ] || fail "missing capture for q-backlog"
+  FAKE_QUARTERDECK_CAPS=$caps replay_capture "$home" "$(cat "$capture")" >/dev/null 2>&1 || true
+  [ ! -s "$home/state/.wake-queue" ] || fail "replaying quiet Backlog woke an open home"
+  assert_equals 6 "$(grep -Fc '"event":"decision.made"' "$home/state/fleet-ledger.jsonl")" \
+    "replaying quiet Backlog wrote a second journal line"
+
+  pass "every covered quiet press starts no model, journals once, keeps item history, and stays idempotent on repeat read"
+}
+
+test_waking_presses_mixed_captures_and_unmarked_done_start_a_model_once() {
+  local home caps="action actions priority-actions already-done snooze wait response result-text"
+  local task wake_count before_wakes
+  home=$(page_home waking-presses)
+  : > "$home/config/fleet-ledger"
+  for task in w-typed w-option w-unmarked-done w-unmarked-lower w-now w-next w-drop-busy w-mix-quiet w-mix-loud; do
+    (cd "$home" && tasks-axi add "$task" "Task $task" --kind ship --repo sample) >/dev/null || fail "could not add $task"
+    if [ "$task" = w-drop-busy ]; then
+      (cd "$home" && tasks-axi start "$task") >/dev/null || fail "could not start $task"
+      printf 'kind=ship\nproject=sample\n' > "$home/state/$task.meta"
+    fi
+    FAKE_QUARTERDECK_CAPS=$caps captain "$home" hold "$task" --reason "captain must decide $task" \
+      --needs decision --option north --option south --recommend north >/dev/null || fail "hold $task failed"
+  done
+  arm_listener "$home"
+
+  # 1. Typed words
+  FAKE_QUARTERDECK_NOW="2026-01-02T11:01:00Z" FAKE_QUARTERDECK_CAPS=$caps \
+    page_cli "$home" answer "fm:testhome:w-typed:1:$STAMP" "build it with caching"
+  rm -f "$home/once.done" "$home/state/.wake-queue"
+  FAKE_QUARTERDECK_CAPS=$caps run_listener_once "$home" quarterdeck-testhome >/dev/null
+  assert_equals 1 "$(grep -Fc 'check: procevent quarterdeck quarterdeck-testhome' "$home/state/.wake-queue" || true)" \
+    "typed answer did not produce 1 wake: $(cat "$home/state/.wake-queue" 2>/dev/null)"
+
+  # Same waking press read a second time in a new capture must NOT produce a second wake.
+  jq -c --arg k "fm:testhome:w-typed:1:$STAMP" 'map(if .key == $k then .status = "answered" | .acknowledged = false else . end)' \
+    "$home/page.json" > "$home/page.json.tmp" && mv "$home/page.json.tmp" "$home/page.json"
+  rm -f "$home/once.done"
+  FAKE_QUARTERDECK_CAPS=$caps run_listener_once "$home" quarterdeck-testhome >/dev/null
+  assert_equals 1 "$(grep -Fc 'check: procevent quarterdeck quarterdeck-testhome' "$home/state/.wake-queue" || true)" \
+    "reading the same typed press twice produced a second wake: $(cat "$home/state/.wake-queue" 2>/dev/null)"
+
+  # 2. Offered option
+  FAKE_QUARTERDECK_NOW="2026-01-02T11:02:00Z" FAKE_QUARTERDECK_CAPS=$caps \
+    page_cli "$home" answer "fm:testhome:w-option:1:$STAMP" "north"
+  rm -f "$home/once.done" "$home/state/.wake-queue"
+  FAKE_QUARTERDECK_CAPS=$caps run_listener_once "$home" quarterdeck-testhome >/dev/null
+  assert_equals 1 "$(grep -Fc 'check: procevent quarterdeck quarterdeck-testhome' "$home/state/.wake-queue" || true)" \
+    "offered option did not produce 1 wake"
+
+  # 3. Unmarked "Done" and "done" (no action field) MUST start a model, never decided by words.
+  for task in w-unmarked-done w-unmarked-lower; do
+    local word=Done
+    [ "$task" = w-unmarked-done ] || word='done'
+    FAKE_QUARTERDECK_NOW="2026-01-02T11:03:00Z" FAKE_QUARTERDECK_CAPS=$caps \
+      page_cli "$home" answer "fm:testhome:$task:1:$STAMP" "$word"
+    rm -f "$home/once.done" "$home/state/.wake-queue"
+    FAKE_QUARTERDECK_CAPS=$caps run_listener_once "$home" quarterdeck-testhome >/dev/null
+    assert_equals 1 "$(grep -Fc 'check: procevent quarterdeck quarterdeck-testhome' "$home/state/.wake-queue" || true)" \
+      "unmarked '$word' ($task) did not start a model"
+  done
+
+  # 4. Do it now & 5. Next up
+  FAKE_QUARTERDECK_NOW="2026-01-02T11:04:00Z" FAKE_QUARTERDECK_CAPS=$caps \
+    page_cli "$home" answer "fm:testhome:w-now:1:$STAMP" "Do it now" --action now
+  rm -f "$home/once.done" "$home/state/.wake-queue"
+  FAKE_QUARTERDECK_CAPS=$caps run_listener_once "$home" quarterdeck-testhome >/dev/null
+  assert_equals 1 "$(grep -Fc 'check: procevent quarterdeck quarterdeck-testhome' "$home/state/.wake-queue" || true)" \
+    "Do it now did not produce 1 wake"
+
+  FAKE_QUARTERDECK_NOW="2026-01-02T11:05:00Z" FAKE_QUARTERDECK_CAPS=$caps \
+    page_cli "$home" answer "fm:testhome:w-next:1:$STAMP" "Next up" --action next
+  rm -f "$home/once.done" "$home/state/.wake-queue"
+  FAKE_QUARTERDECK_CAPS=$caps run_listener_once "$home" quarterdeck-testhome >/dev/null
+  assert_equals 1 "$(grep -Fc 'check: procevent quarterdeck quarterdeck-testhome' "$home/state/.wake-queue" || true)" \
+    "Next up did not produce 1 wake"
+
+  # 6. Refused Drop on work a worker holds: stays held AND starts a model.
+  FAKE_QUARTERDECK_NOW="2026-01-02T11:06:00Z" FAKE_QUARTERDECK_CAPS=$caps \
+    page_cli "$home" answer "fm:testhome:w-drop-busy:1:$STAMP" "Drop" --action drop
+  rm -f "$home/once.done" "$home/state/.wake-queue"
+  FAKE_QUARTERDECK_CAPS=$caps run_listener_once "$home" quarterdeck-testhome >/dev/null
+  assert_contains "$(tasks_in "$home" show w-drop-busy --full)" "hold_kind: captain" \
+    "refused Drop on in-flight work released the hold"
+  assert_equals 1 "$(grep -Fc 'check: procevent quarterdeck quarterdeck-testhome' "$home/state/.wake-queue" || true)" \
+    "refused Drop on in-flight work did not produce 1 wake"
+
+  # 7. Mixed capture (quiet Backlog + typed words) starts a model and still journals the quiet press.
+  FAKE_QUARTERDECK_NOW="2026-01-02T11:07:00Z" FAKE_QUARTERDECK_CAPS=$caps \
+    page_cli "$home" answer "fm:testhome:w-mix-quiet:1:$STAMP" "Backlog" --action backlog
+  FAKE_QUARTERDECK_NOW="2026-01-02T11:07:01Z" FAKE_QUARTERDECK_CAPS=$caps \
+    page_cli "$home" answer "fm:testhome:w-mix-loud:1:$STAMP" "use option north with retries"
+  rm -f "$home/once.done" "$home/state/.wake-queue"
+  FAKE_QUARTERDECK_CAPS=$caps run_listener_once "$home" quarterdeck-testhome >/dev/null
+  wake_count=$(grep -Fc 'check: procevent quarterdeck quarterdeck-testhome' "$home/state/.wake-queue" || true)
+  assert_equals 1 "$wake_count" "mixed quiet+waking capture did not produce 1 wake"
+  before_wakes=$(grep -F '"event":"decision.made"' "$home/state/fleet-ledger.jsonl" | grep -Fc '"task":"w-mix-quiet"' || true)
+  assert_equals 1 "$before_wakes" "quiet press inside mixed capture was not journaled"
+
+  pass "typed words, offered options, unmarked Done, Do it now, Next up, refused Drop, and mixed captures start a model once"
+}
+
+test_dispatcher_home_runs_no_model_for_quiet_presses_and_follows_up_refused_drop_and_typed() {
+  local home stub caps="action actions priority-actions already-done snooze wait response result-text"
+  local task calls catch_up
+  home=$(page_home dispatcher-quiet)
+  : > "$home/config/fleet-ledger"
+  : > "$home/config/dispatcher"
+  mkdir -p "$home/state/dispatch" "$home/slots"
+  stub="$home/fakebin/claude"
+  cat > "$stub" <<SH
+#!/usr/bin/env bash
+echo call >> "$home/engine-calls"
+jq -cn --arg t 'DECISION {"verdict":"routine","summary":"followed up","captain":"","started":[],"follow_ups":[]}' \
+  '{type:"result",is_error:false,num_turns:1,total_cost_usd:0,result:\$t}'
+SH
+  chmod +x "$stub"
+  for task in d-snooze d-backlog d-busy d-typed; do
+    (cd "$home" && tasks-axi add "$task" "Task $task" --kind ship --repo sample) >/dev/null || fail "could not add $task"
+    if [ "$task" = d-busy ]; then
+      (cd "$home" && tasks-axi start "$task") >/dev/null || fail "could not start $task"
+      printf 'kind=ship\nproject=sample\n' > "$home/state/$task.meta"
+    fi
+    FAKE_QUARTERDECK_CAPS=$caps captain "$home" hold "$task" --reason "captain must decide $task" \
+      --needs decision --option north --option south --recommend north >/dev/null || fail "hold $task failed"
+  done
+  arm_listener "$home"
+
+  run_disp_once() {
+    page_env "$home" env PATH="$home/fakebin:$PATH" REAL_TASKS_AXI="$TASKS_AXI_BIN" FM_ROOT_OVERRIDE="$ROOT" \
+      FM_HOME="$home" FM_STATE_OVERRIDE="$home/state" FM_DATA_OVERRIDE="$home/data" FM_CONFIG_OVERRIDE="$home/config" \
+      FM_DISPATCHER_SLOT_DIR="$home/slots" FM_DISPATCHER_SETTLE_SECS=0 FM_DISPATCHER_TICK=0.2 \
+      FM_SUPERVISION_ENGINE_CLAUDE_BIN="$stub" FM_TEST_HARNESS=claude \
+      bash "$ROOT/bin/fm-dispatcher.sh" once >/dev/null 2>&1 || fail "dispatcher once failed"
+  }
+
+  # Quiet presses (Snooze + Backlog) in a dispatcher home: cards change at once, 0 AI calls, 2 attempts=0 journal lines.
+  FAKE_QUARTERDECK_NOW="2026-01-02T12:01:00Z" FAKE_QUARTERDECK_CAPS=$caps \
+    page_cli "$home" snooze "fm:testhome:d-snooze:1:$STAMP" --until 2099-05-06
+  FAKE_QUARTERDECK_NOW="2026-01-02T12:02:00Z" FAKE_QUARTERDECK_CAPS=$caps \
+    page_cli "$home" answer "fm:testhome:d-backlog:1:$STAMP" "Backlog" --action backlog
+  rm -f "$home/once.done" "$home/state/.wake-queue"
+  FAKE_QUARTERDECK_CAPS=$caps run_listener_once "$home" quarterdeck-testhome >/dev/null
+  run_disp_once
+  [ ! -e "$home/engine-calls" ] || fail "dispatcher started a model for Snooze/Backlog: $(cat "$home/engine-calls")"
+  assert_contains "$(tasks_in "$home" show d-snooze --full)" "hold_until: 2099-05-06" "Snooze did not defer d-snooze"
+  assert_contains "$(tasks_in "$home" show d-backlog --full)" "Resolution mode: released" "Backlog did not release d-backlog"
+  assert_equals 2 "$(grep -F '"event":"decision.made"' "$home/state/fleet-ledger.jsonl" | jq -Rc 'fromjson? | select(.attempts == 0)' | grep -c .)" \
+    "expected 2 attempts=0 journal lines for Snooze and Backlog"
+  catch_up=$(FM_HOME="$home" FM_STATE_OVERRIDE="$home/state" FM_CONFIG_OVERRIDE="$home/config" bash "$ROOT/bin/fm-catch-up.sh" hook)
+  assert_contains "$catch_up" "d-snooze" "catch-up missed quiet Snooze: $catch_up"
+  assert_contains "$catch_up" "d-backlog" "catch-up missed quiet Backlog: $catch_up"
+
+  # Refused Drop on in-flight work: NOT dropped silently, dispatcher starts 1 model to follow up.
+  FAKE_QUARTERDECK_NOW="2026-01-02T12:03:00Z" FAKE_QUARTERDECK_CAPS=$caps \
+    page_cli "$home" answer "fm:testhome:d-busy:1:$STAMP" "Drop" --action drop
+  rm -f "$home/once.done"
+  FAKE_QUARTERDECK_CAPS=$caps run_listener_once "$home" quarterdeck-testhome >/dev/null
+  run_disp_once
+  assert_contains "$(tasks_in "$home" show d-busy --full)" "hold_kind: captain" "refused Drop closed d-busy"
+  calls=$(grep -c . "$home/engine-calls" 2>/dev/null || echo 0)
+  assert_equals 1 "$calls" "dispatcher did not start 1 model for refused Drop on busy work"
+
+  # Typed answer: dispatcher starts 1 model to pick it up.
+  FAKE_QUARTERDECK_NOW="2026-01-02T12:04:00Z" FAKE_QUARTERDECK_CAPS=$caps \
+    page_cli "$home" answer "fm:testhome:d-typed:1:$STAMP" "ship north after the release"
+  rm -f "$home/once.done"
+  FAKE_QUARTERDECK_CAPS=$caps run_listener_once "$home" quarterdeck-testhome >/dev/null
+  run_disp_once
+  calls=$(grep -c . "$home/engine-calls" 2>/dev/null || echo 0)
+  assert_equals 2 "$calls" "dispatcher did not start 1 model for typed answer"
+
+  pass "dispatcher home starts no model for Snooze/Backlog and starts a model for refused Drop and typed answers"
+}
+
 test_listener_applies_page_answers
 test_listener_applies_now_next_and_drop
 test_listener_closes_already_done_as_done
@@ -266,4 +518,7 @@ test_an_answer_this_home_does_not_know_stays_held_and_says_so
 test_already_done_on_a_notice_asks_for_nothing
 test_page_button_text_is_never_a_captain_note
 test_listener_applies_a_later_snooze
+test_quiet_presses_stay_quiet_journal_once_and_keep_history
+test_waking_presses_mixed_captures_and_unmarked_done_start_a_model_once
+test_dispatcher_home_runs_no_model_for_quiet_presses_and_follows_up_refused_drop_and_typed
 require_no_writes_outside_quarterdeck_home

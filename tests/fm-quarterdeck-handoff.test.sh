@@ -12,18 +12,19 @@ test_answers_to_a_closed_home_are_applied_without_its_session() {
   local home main task notes capture before
   home=$(page_home closed-home)
   main=$(close_home "$home")
-  for task in now-a text-b later-c done-d; do
+  for task in now-a text-b later-c done-d done-typed; do
     captain "$home" hold "$task" --title "Title of $task" --reason "captain must decide $task" --repo sample \
       --needs decision --option yes --option no --recommend yes >/dev/null || fail "hold failed"
   done
   FAKE_QUARTERDECK_ACTION=now page_cli "$home" answer "fm:testhome:now-a:1:$STAMP" "Do it now"
   page_cli "$home" answer "fm:testhome:text-b:1:$STAMP" "use the blue one"
   FAKE_QUARTERDECK_ACTION=backlog page_cli "$home" answer "fm:testhome:later-c:1:$STAMP" "queue it"
-  page_cli "$home" answer "fm:testhome:done-d:1:$STAMP" "Done"
+  FAKE_QUARTERDECK_ACTION='done' page_cli "$home" answer "fm:testhome:done-d:1:$STAMP" "Done"
+  page_cli "$home" answer "fm:testhome:done-typed:1:$STAMP" "Done"
   rm -f -- "$home/state/.wake-queue"
   arm_listener "$home"
   run_listener_once "$home" quarterdeck-testhome >/dev/null
-  for task in now-a text-b later-c done-d; do
+  for task in now-a text-b later-c done-d done-typed; do
     [ "$(item_status "$home" "fm:testhome:$task:1:$STAMP")" = closed ] || fail "the answer to $task was not applied"
   done
   assert_contains "$(tasks_in "$home" show text-b --full)" "Answer: use the blue one" "the closed home's record lacks the answer"
@@ -33,8 +34,9 @@ test_answers_to_a_closed_home_are_applied_without_its_session() {
   assert_contains "$notes" "second mate mate" "the main home is not told whose answer it is: $notes"
   assert_contains "$notes" "now-a - Title of now-a" "Do it now never reached the main home: $notes"
   assert_contains "$notes" "use the blue one" "free text never reached the main home: $notes"
+  assert_contains "$notes" "done-typed - Title of done-typed" "unmarked typed Done must reach the main home: $notes"
   assert_not_contains "$notes" later-c "a backlog answer needs nobody: $notes"
-  assert_not_contains "$notes" done-d "Done needs nobody: $notes"
+  assert_not_contains "$notes" done-d "structured Done needs nobody: $notes"
   [ -f "$main/state/mate.idle-exit" ] || fail "applying an answer opened the closed home"
 
   # The session comes back and another listener sees the same capture.
@@ -150,6 +152,8 @@ test_what_the_captain_does_on_a_notice_reaches_firstmate() {
     assert_contains "$notes" "until 2099-02-03" "the snooze on a notice never reached firstmate: $notes"
     assert_contains "$notes" "asked on Quarterdeck for this notice to be checked again" "the re-check on a notice never reached firstmate: $notes"
     [ "$(grep -c "$(printf '\tcheck\tinbox:')" "$home/state/.wake-queue")" -eq 3 ] || fail "the notes did not wake firstmate once each"
+    [ "$(grep -Fc 'procevent quarterdeck' "$home/state/.wake-queue" || true)" -eq 0 ] \
+      || fail "notice replies also added a duplicate procevent wake: $(cat "$home/state/.wake-queue")"
     for id in crash later check; do
       item=$(page_item "$home" "fm-news:testhome:$id")
       jq -e '.status == "closed" and (.result | length) > 0 and .ackedResponse == .responseId' <<<"$item" >/dev/null \
@@ -317,8 +321,13 @@ SH
   held_key=$(jq -r '[.[] | select(.status == "open" and (.key | startswith("fm:testhome:")))] | .[0].key // ""' "$home/page.json")
   [ -n "$held_key" ] || fail "converted question was not published to Quarterdeck"
   assert_equals 1 "$(open_items "$home")" "expected only the new question open on Quarterdeck"
+  assert_equals 0 "$(grep -Fc 'procevent quarterdeck' "$home/state/.wake-queue" 2>/dev/null || true)" \
+    "needs-answer added a duplicate procevent wake: $(cat "$home/state/.wake-queue" 2>/dev/null)"
+  assert_equals 1 "$(grep -F '"event":"decision.made"' "$home/state/fleet-ledger.jsonl" | grep -Fc 'needs-answer-two-ways' || true)" \
+    "expected one decision.made journal line for needs-answer conversion"
 
-  # Repeated delivery of the same needs-answer event must NOT create a second miss or question.
+  # Repeated delivery of the same needs-answer event must NOT create a second miss, question, journal line, or wake.
+  rm -f -- "$home/state/.wake-queue"
   FAKE_QUARTERDECK_CAPS=$caps page_cli "$home" answer "$key" "This needs my answer" --action needs-answer
   rm -f -- "$home/once.done"
   FM_SUPERVISION_ENGINE_CLAUDE_BIN="$stub" FAKE_QUARTERDECK_CAPS=$caps \
@@ -329,9 +338,13 @@ SH
     "repeated delivery created a second held question"
   assert_equals 2 "$(cat "$home/engine-calls")" \
     "repeated delivery ran the decision engine again"
+  assert_equals 1 "$(grep -F '"event":"decision.made"' "$home/state/fleet-ledger.jsonl" | grep -Fc 'needs-answer-two-ways' || true)" \
+    "repeated delivery wrote a second decision.made journal line"
+  [ ! -s "$home/state/.wake-queue" ] \
+    || fail "repeated delivery of already-recorded needs-answer woke the home: $(cat "$home/state/.wake-queue")"
   [ "$(jq -r .status <<<"$(page_item "$home" "$key")")" = closed ] \
     || fail "repeated delivery left old notice open"
-  pass "needs-answer button converts notice once with one miss and ignores plain text without action"
+  pass "needs-answer button converts notice once with one miss, stays quiet once recorded, and ignores plain text without action"
 }
 
 test_needs_answer_conversion_is_not_run_by_the_dispatcher() {

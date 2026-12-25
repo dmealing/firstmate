@@ -23,6 +23,7 @@
 #   bin/fm-decision.sh           decision_made (the dispatcher's journal)
 #   bin/fm-quarterdeck.sh        fyi_posted (author of each posted FYI notice)
 #   bin/fm-procevent-quarterdeck.sh  notice_missed (notice marked needs-answer)
+#                                and decision_made (quietly applied presses)
 #
 # Usage:
 #   fm-fleet-ledger.sh dispatched <task> <kind> <project> <harness> <model>

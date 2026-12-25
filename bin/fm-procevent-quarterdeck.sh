@@ -66,10 +66,12 @@
 # silent     Exit 0 only for a capture that carries no items.
 # relisten   Exit 0: the runner keeps polling after a capture.
 # self-announcing
-#            Exit 0 only while this home's session is closed on purpose
-#            (fm_parent_channel_session_closed). The runner then applies a
-#            capture before it announces one, and an applied capture queues no
-#            wake here, because a queued wake would start the session again.
+#            Exit 0: the runner applies a capture before deciding whether to
+#            announce it. A capture whose items were all applied and need
+#            nobody is journaled and queues no wake in open, dispatcher, or
+#            closed homes; a capture with any item that leaves work, was
+#            refused, or could not finish queues one deduplicated wake in an
+#            open or dispatcher home, or tells the main home when closed.
 # autohandle Apply what the intake does not own, then acknowledge the capture.
 #            Every captured answer or snooze is first acknowledged on
 #            Quarterdeck (received), with no model turn. A plain or Backlog
@@ -124,17 +126,19 @@
 #            flag, and otherwise use the forms above. Finally `fm-procevent.sh
 #            handled` records the capture.
 #            A reply, re-check, or snooze on a notice settles no task: it is
-#            handed to firstmate as one inbox note (`fm-inbox.sh note`) that
-#            carries what the captain did and the notice's title and body, then
-#            acknowledged, given a result line, and closed. Already done asks
-#            for nothing, so its note says so, and a home whose session is
-#            closed on purpose hands none over. A structured `action` of
+#            handed to firstmate as one deduplicated inbox note (`fm-inbox.sh
+#            note`) that carries what the captain did and the notice's title
+#            and body, then acknowledged, given a result line, and closed, with
+#            no second `procevent` wake. Already done asks for nothing, so it
+#            closes quietly with one journal line and hands no note over in
+#            open or closed homes. A structured `action` of
 #            `needs-answer` on a notice acts on that field only: it logs one
 #            `notice.missed` ledger event with key, title, and author, runs a
 #            decision on that notice in which `fyi` is disallowed to hold a
 #            question with real options, and resolves the old notice once the
 #            new question is on the page (idempotent across repeated
-#            deliveries). A decision that ends unasked hands the live firstmate
+#            deliveries), staying quiet with no extra wake once recorded. A
+#            decision that ends unasked hands the live firstmate
 #            the question's id, and the notice stays open until that question
 #            is on the page; an ask that fails is handed over too. One that did
 #            not get that far is reported again after
@@ -142,13 +146,19 @@
 #            and handing the same one over twice makes one note.
 #            A release stays refused while the away record exists; the answer
 #            waits on Quarterdeck until the captain is back.
-#            While this home's session is closed on purpose, the records are
-#            applied exactly as above, and an answer that needs work done also
-#            becomes one inbox note in the main home, which decides whether to
-#            open this one: Do it now, Next, an option or typed text other than
-#            Done, a re-check, an answer this home does not know, and anything
-#            but Already done on a notice. Backlog, Drop, "Not sure I ever want
-#            this", Done, Already done, and a snoozed call need nobody.
+#            A fully applied Backlog, Drop, Already done, structured Done
+#            (`action: "done"`), "Not sure I ever want this", Snooze, notice
+#            Already done, or already-recorded notice `needs-answer` needs
+#            nobody: it writes one `decision.made` journal line (when
+#            config/fleet-ledger is enabled) and queues no wake. Do it now,
+#            Next, an offered option, typed text (including unmarked "done"),
+#            a re-check, Overrule/reopen, an orphan response, and any press
+#            that was refused or could not finish (including a refused Drop)
+#            need a model; a capture mixing quiet and non-quiet presses also
+#            starts a model. In an open or dispatcher home that capture queues
+#            one wake (deduplicated per press and queued row); while this
+#            home's session is closed on purpose, it becomes one inbox note in
+#            the main home, which decides whether to open this one.
 #            The note is keyed by the response, so a replay adds no second one.
 #            An answer the main home could not be told about leaves the capture
 #            unacknowledged, and its ordinary wake then opens this home.
@@ -590,6 +600,7 @@ keyed_answer() {  # <item-json>
   KEYED_MODE=$(jq -r '.mode' <<<"$1")
   case "$(jq -r '.action' <<<"$1")" in
     ''|none) KEYED_ANSWER=$typed ;;
+    done) KEYED_ANSWER=${typed:-Done} ;;
     backlog) KEYED_ANSWER=$BACKLOG_ANSWER; KEYED_MODE=release ;;
     now) fixed=$NOW_ANSWER; page_texts=$NOW_PAGE_TEXTS; KEYED_MODE=release ;;
     next) fixed=$NEXT_ANSWER; page_texts=$NEXT_PAGE_TEXTS; KEYED_MODE=release ;;
@@ -828,12 +839,100 @@ $3}" || MAIN_UNTOLD=1
 }
 
 # True for an answer that leaves work to do once it is recorded.
-answer_needs_work() {  # <action> <answer-text>
+# Decided strictly from the recorded structured action, never from words.
+answer_needs_work() {  # <action>
   case "$1" in
-    now|next) return 0 ;;
-    ''|none) [ "$(printf '%s' "$2" | tr '[:upper:]' '[:lower:]')" != 'done' ] ;;
-    *) return 1 ;;
+    backlog|drop|already_done|done|someday) return 1 ;;
+    *) return 0 ;;
   esac
+}
+
+# Stable 24-hex identity for one captured press, used to deduplicate journal
+# entries and wakes when the same press is read more than once.
+press_hash() {  # <item-json>
+  local spec
+  spec=$(jq -r '[.key // "", .trigger // "",
+    (if (.responseId // "") != "" then .responseId
+     elif .trigger == "snooze" then (.snoozedUntil // "")
+     else ((.answeredAt // "") + "\u001f" + (.action // "") + "\u001f" + (.answer // "")) end)] | join("\u001f")' <<<"$1")
+  printf '%s' "$spec" | { sha256sum 2>/dev/null || shasum -a 256 2>/dev/null; } | awk '{print substr($1, 1, 24)}'
+}
+
+# Append one decision.made journal line (attempts: 0) for a press carried out
+# without starting a model. Idempotent per event id so a repeat read adds none.
+journal_quiet_press() {  # <task-or-dash> <event-id> <summary>
+  local task=$1 ev_id=$2 summary=$3 now
+  [ -e "$CONFIG/fleet-ledger" ] || return 0
+  if [ -f "$STATE/fleet-ledger.jsonl" ] \
+    && grep -F '"event":"decision.made"' "$STATE/fleet-ledger.jsonl" 2>/dev/null \
+      | grep -qF "\"decision\":\"$ev_id\""; then
+    return 0
+  fi
+  now=$(date +%s)
+  jq -cn --arg id "$ev_id" --argjson woke "$now" --arg summary "$summary" \
+    '{event: $id, woke: $woke, wakes: [], class: "script", rule: "quarterdeck-applied", attempts: 0, verdict: "routine", summary: ($summary | gsub("[\\t\\n\\r]+"; " "))[0:200], started: []}' \
+    | home_env "$SCRIPT_DIR/fm-fleet-ledger.sh" decision_made "$task" >/dev/null 2>&1 || true
+}
+
+NEEDS_WAKE=0
+WAKE_ANNOUNCE_MARKS=()
+
+announced_file() { printf '%s/quarterdeck/announced/%s.%s\n' "$STATE" "$1" "$2"; }
+applied_file() { printf '%s/quarterdeck/applied/%s\n' "$STATE" "$1"; }
+
+# Record that this exact press was applied, so a repeat read arriving after
+# settle removed the item's .rec file is recognized as already applied instead
+# of being treated as a fresh orphan response.
+mark_press_applied() {  # <item-json>
+  local h mark
+  h=$(press_hash "$1")
+  [ -n "$h" ] || return 0
+  mark=$(applied_file "$h")
+  (umask 077; mkdir -p "${mark%/*}" && : > "$mark") || true
+}
+
+press_already_applied() {  # <item-json>
+  local h
+  h=$(press_hash "$1")
+  [ -n "$h" ] && [ -f "$(applied_file "$h")" ]
+}
+
+# Mark that this capture needs a model wake in an open or dispatcher home,
+# unless this exact press and outcome state was already announced.
+mark_needs_wake() {  # <item-json> <applied|not-applied>
+  local h mark
+  ! fm_parent_channel_session_closed "$FM_HOME" || return 0
+  h=$(press_hash "$1")
+  [ -n "$h" ] || { NEEDS_WAKE=1; return 0; }
+  mark=$(announced_file "$h" "$2")
+  [ ! -f "$mark" ] || return 0
+  NEEDS_WAKE=1
+  WAKE_ANNOUNCE_MARKS+=("$mark")
+}
+
+# Publish one check wake for this captured result, deduplicated under the
+# wake-queue lock (the same check config/procevent-publish-once uses).
+publish_capture_wake() {  # <source-id> <sequence> <result-file>
+  local sid=$1 seq=$2 result=$3 adapter=quarterdeck adapter_file key payload
+  adapter_file="${result%.result}.adapter"
+  if [ -f "$adapter_file" ] && [ ! -L "$adapter_file" ]; then
+    IFS= read -r adapter < "$adapter_file" 2>/dev/null || adapter=quarterdeck
+    [ -n "$adapter" ] || adapter=quarterdeck
+  fi
+  key="procevent:$sid:$seq"
+  payload="check: procevent $adapter $sid $seq"
+  wake_lib
+  fm_lock_acquire_wait "$FM_WAKE_QUEUE_LOCK" || return 1
+  if awk -F '\t' -v key="$key" -v payload="$payload" '
+    $3 == "check" && $4 == key && $5 == payload { found=1 }
+    END { exit !found }
+  ' "$FM_WAKE_QUEUE" 2>/dev/null \
+    || fm_wake_append_locked check "$key" "$payload"; then
+    fm_lock_release "$FM_WAKE_QUEUE_LOCK"
+    return 0
+  fi
+  fm_lock_release "$FM_WAKE_QUEUE_LOCK"
+  return 1
 }
 
 # An answer that maps to nothing this home can record: say so on the item and
@@ -849,10 +948,11 @@ refuse_answer() {  # <item-json>
   set_deferral "$key" deferred '' '' || true
   tell_main "$1" "The captain answered on Quarterdeck, but nothing was recorded and the question is still held: $reason. The captain's words: $(one_line "$(jq -r '.answer' <<<"$1")")"
   record_result "$key" "not applied: $reason; it stays held"
+  mark_needs_wake "$1" not-applied
 }
 
-apply_answer() {  # <source-id> <sequence> <item-json>
-  local sid=$1 seq=$2 item=$3 task occ key mode action answer origin outcome reason done_line priority='' err='' refusal rc pending owed
+apply_answer() {  # <source-id> <sequence> <item-json> <result-file>
+  local sid=$1 seq=$2 item=$3 result_file=$4 task occ key mode action answer origin outcome reason done_line press_label priority='' err='' refusal rc pending owed
   task=$(jq -r '.task' <<<"$item")
   occ=$(jq -r '.occurrence' <<<"$item")
   key=$(jq -r '.key' <<<"$item")
@@ -870,6 +970,7 @@ apply_answer() {  # <source-id> <sequence> <item-json>
   origin=$(home_env "$SCRIPT_DIR/fm-captain-hold.sh" binding "$sid" 2>/dev/null) || origin=''
   if [ -z "$origin" ]; then
     record_failure "$item" "this home's answer listener is not bound"
+    mark_needs_wake "$item" not-applied
     return 0
   fi
   if [ "$action" = drop ]; then
@@ -877,12 +978,16 @@ apply_answer() {  # <source-id> <sequence> <item-json>
     refusal=$(drop_refusal "$task") || rc=$?
     if [ "$rc" -ne 0 ]; then
       record_failure "$item" "this home's backlog could not be read"
+      mark_needs_wake "$item" not-applied
       return 0
     fi
     if [ -n "$refusal" ]; then
       # A standing refusal: not retried, until the captain answers again.
       set_deferral "$key" deferred '' '' || true
+      mark_result_item_declined "$result_file" "$key" "$RESPONSE_ID" "$refusal" || true
+      tell_main "$item" "The captain pressed Drop on Quarterdeck, but it was not applied ($refusal) and the question stays held."
       record_result "$key" "not applied: $refusal; it stays held"
+      mark_needs_wake "$item" not-applied
       return 0
     fi
   fi
@@ -920,13 +1025,14 @@ apply_answer() {  # <source-id> <sequence> <item-json>
         fi
       fi
       if [ -n "$pending" ]; then
+        mark_press_applied "$item"
         tell_main "$item" "The captain answered on Quarterdeck, and the answer is recorded: $answer" "$owed"
+        mark_needs_wake "$item" applied
         record_result "$key" "released, but its $pending; firstmate will set it"
         home_env "$SCRIPT_DIR/fm-quarterdeck.sh" settle "$task" "$occ" --reason "captain released on Quarterdeck (queue placement pending)" --by captain --decision "$answer" >/dev/null 2>&1 || true
         return 0
       fi
-      ! answer_needs_work "$action" "$answer" \
-        || tell_main "$item" "The captain answered on Quarterdeck, and the answer is recorded: $answer"
+      mark_press_applied "$item"
       case "$action:$mode" in
         backlog:*) done_line='released to the backlog; it goes ahead when there is room' ;;
         now:*) done_line='released to start now; it is first in the queue' ;;
@@ -936,6 +1042,19 @@ apply_answer() {  # <source-id> <sequence> <item-json>
         *:release) done_line='released; the held work can go ahead' ;;
         *) done_line='closed; your answer is recorded' ;;
       esac
+      if answer_needs_work "$action"; then
+        tell_main "$item" "The captain answered on Quarterdeck, and the answer is recorded: $answer"
+        mark_needs_wake "$item" applied
+      else
+        case "$action" in
+          backlog) press_label='Backlog' ;;
+          drop) press_label='Drop' ;;
+          already_done) press_label='Already done' ;;
+          done) press_label='Done' ;;
+          *) press_label=$action ;;
+        esac
+        journal_quiet_press "$task" "qd-$(press_hash "$item")" "Quarterdeck $press_label: $done_line"
+      fi
       record_result "$key" "$done_line"
       home_env "$SCRIPT_DIR/fm-quarterdeck.sh" settle "$task" "$occ" --reason "$done_line" --by captain --decision "$answer" >/dev/null 2>&1 || true
       ;;
@@ -946,6 +1065,7 @@ apply_answer() {  # <source-id> <sequence> <item-json>
       reason=${reason%)}
       [ -n "$reason" ] || reason='the backlog did not record it'
       record_failure "$item" "$reason"
+      mark_needs_wake "$item" not-applied
       ;;
   esac
 }
@@ -965,10 +1085,13 @@ apply_someday() {  # <item-json>
   } > "$tmp"
   if err=$(home_env "$SCRIPT_DIR/fm-captain-hold.sh" park "$task" --decision-file "$tmp" --source "Quarterdeck" 2>&1 >/dev/null); then
     set_deferral "$key" deferred '' '' || true
+    mark_press_applied "$item"
+    journal_quiet_press "$task" "qd-$(press_hash "$item")" "Quarterdeck $SOMEDAY_ANSWER: parked; it stays in the backlog and is not asked again"
     record_result "$key" "parked; it stays in the backlog and is not asked again"
     home_env "$SCRIPT_DIR/fm-quarterdeck.sh" settle "$task" "$occ" --reason "parked by captain on Quarterdeck" --by captain --decision "${answer:-$SOMEDAY_ANSWER}" >/dev/null 2>&1 || true
   else
     record_failure "$item" "$(refusal_reason "$err")"
+    mark_needs_wake "$item" not-applied
   fi
   rm -f -- "$tmp"
 }
@@ -979,10 +1102,13 @@ apply_recheck() {  # <item-json>
   key=$(jq -r '.key' <<<"$item")
   if [ ! -f "$STATE/reconcile-requests/$task.request" ]; then
     record_failure "$item" "the re-check request could not be filed"
+    mark_needs_wake "$item" not-applied
     return 0
   fi
   set_deferral "$key" deferred '' '' || true
+  mark_press_applied "$item"
   tell_main "$item" "The captain asked on Quarterdeck whether this is still open; the re-check request is on file. The captain's words: $(one_line "$(jq -r '.answer' <<<"$item")")"
+  mark_needs_wake "$item" applied
   record_result "$key" "re-checking whether this is still open"
 }
 
@@ -993,7 +1119,7 @@ apply_snooze() {  # <item-json>
   until=$(jq -r '.snoozedUntil' <<<"$item")
   case "$until" in
     [0-9][0-9][0-9][0-9]-[0-9][0-9]-[0-9][0-9]) ;;
-    *) record_failure "$item" "Quarterdeck sent no readable date"; return 0 ;;
+    *) record_failure "$item" "Quarterdeck sent no readable date"; mark_needs_wake "$item" not-applied; return 0 ;;
   esac
   if err=$(home_env "$SCRIPT_DIR/fm-captain-hold.sh" defer "$task" --until "$until" 2>&1 >/dev/null); then
     file=$(fm_quarterdeck_rec_path "$STATE" "$key")
@@ -1004,9 +1130,12 @@ apply_snooze() {  # <item-json>
       fi
       fm_quarterdeck_unlock "$STATE"
     fi
+    mark_press_applied "$item"
+    journal_quiet_press "$task" "qd-$(press_hash "$item")" "Quarterdeck Snooze: re-held until $until"
     record_result "$key" "re-held until $until"
   else
     record_failure "$item" "$(refusal_reason "$err")"
+    mark_needs_wake "$item" not-applied
   fi
 }
 
@@ -1167,8 +1296,12 @@ apply_notice() {  # <item-json>
   key=$(jq -r '.key' <<<"$item")
   notice=$(jq -r '.notice' <<<"$item")
   if [ "$(jq -r '.action // ""' <<<"$item")" = needs-answer ]; then
-    apply_notice_needs_answer "$item"
-    return $?
+    if apply_notice_needs_answer "$item"; then
+      journal_quiet_press "-" "needs-answer-$notice" "Quarterdeck notice $notice needs-answer: converted to a held question"
+      return 0
+    fi
+    mark_needs_wake "$item" not-applied
+    return 1
   fi
   file=$(notice_retry_file "$notice")
   case "$(jq -r '.trigger + ":" + .action' <<<"$item")" in
@@ -1180,7 +1313,7 @@ apply_notice() {  # <item-json>
       text=$(jq -r '"The captain asked on Quarterdeck for this notice to be checked again. Find out whether it is still true, act on what you find, and tell the captain.\n\nThe captain'"'"'s words: \(.answer)"' <<<"$item") ;;
     *:already_done)
       line="closed as already done"
-      ! fm_parent_channel_session_closed "$FM_HOME" || needs_nobody=1
+      needs_nobody=1
       text=$(jq -r '"The captain marked this notice as already done on Quarterdeck. Nothing is asked for: do not start work on it.\n\nThe captain'"'"'s words: \(.answer)"' <<<"$item") ;;
     *)
       line="passed to firstmate to act on"
@@ -1198,11 +1331,15 @@ apply_notice() {  # <item-json>
   if [ -n "$told" ] && page_ack "$key"; then
     record_result "$key" "$line"
     if page_resolve "$key" "$line" captain; then
+      [ -z "$needs_nobody" ] || journal_quiet_press "-" "qd-$(press_hash "$item")" "Quarterdeck notice $notice Already done: $line"
       rm -f -- "$file"
       return 0
     fi
   fi
   notice_retry_write "$file" "$(date +%s)" "$response" "$told"
+  if [ -n "$needs_nobody" ] || [ -z "$told" ]; then
+    mark_needs_wake "$item" not-applied
+  fi
   printf 'fm-procevent-quarterdeck: the reply on %s was not handed over, acknowledged, and closed; it will be retried\n' "$key" >&2
 }
 
@@ -1262,6 +1399,7 @@ decline_reopen_card() {  # <item-json> <result-file> <words> <why> [reopened-at-
   elif mark_result_item_declined "$result_file" "$key" "$RESPONSE_ID" "$why"; then
     told=1
   fi
+  mark_needs_wake "$item" not-applied
   if [ "$told" -eq 1 ]; then
     close_line="Not reopened: $why; your words were sent to the owner."
   else
@@ -1317,12 +1455,15 @@ apply_reopen() {  # <item-json> <result-file> [words-override] [source-override]
     case "$out" in
       "replayed: "*) return 0 ;;
     esac
+    mark_press_applied "$item"
     if [ "$close_answered" = 1 ]; then
       tell_main "$item" "The captain responded on Quarterdeck (latest answer first): $(one_line "$reopen_words")"
+      mark_needs_wake "$item" applied
       record_result "$key" "received your response; owner woken to act on it"
       page_resolve "$key" "captain answered on Quarterdeck" captain "${latest_answer:-$(one_line "$reopen_words")}" || true
     else
       tell_main "$item" "The captain overruled a supervisor close on Quarterdeck and reopened this question. Act on the captain's words; ask again only when they do not settle it. The captain's words: $(one_line "$reopen_words")"
+      mark_needs_wake "$item" applied
       record_result "$key" "reopened with your words; owner woken to act on them"
     fi
     return 0
@@ -1345,6 +1486,13 @@ apply_orphan_response() {  # <item-json> <result-file>
   key=$(jq -r '.key' <<<"$item")
   trigger=$(jq -r '.trigger' <<<"$item")
   action=$(jq -r '.action // ""' <<<"$item")
+  if press_already_applied "$item"; then
+    page_ack "$key" || true
+    if [ "$trigger" = answer ] && [ "$action" != recheck ]; then
+      page_resolve "$key" "already applied" captain || true
+    fi
+    return 0
+  fi
   answer=$(jq -r '.answer // ""' <<<"$item")
   until=$(jq -r '.snoozedUntil // ""' <<<"$item")
   reopened_at=$(jq -r '.reopenedAt // ""' <<<"$item")
@@ -1383,6 +1531,7 @@ apply_orphan_response() {  # <item-json> <result-file>
   # hand words to the owner, ack exact response, record result, and close card.
   page_ack "$key" || true
   tell_main "$item" "The captain responded on Quarterdeck to card $key (no local card record; task is already closed). Review his words: $(one_line "$combined_words")"
+  mark_needs_wake "$item" applied
   record_result "$key" "received your response; sent to the owner"
   if [ "$close_answered" = 1 ]; then
     page_resolve "$key" "captain answered on Quarterdeck; sent to owner" captain "$latest_words" || true
@@ -1393,9 +1542,11 @@ apply_orphan_response() {  # <item-json> <result-file>
 }
 
 cmd_autohandle() {
-  local sid=${1:-} seq=${2:-} result=${3:-} item trigger action key orphan rc
+  local sid=${1:-} seq=${2:-} result=${3:-} item trigger action key orphan rc mark
   [ "$#" -eq 3 ] || usage
   [ -f "$result" ] || die "no such result: $result"
+  NEEDS_WAKE=0
+  WAKE_ANNOUNCE_MARKS=()
   while IFS= read -r item; do
     trigger=$(jq -r '.trigger' <<<"$item")
     action=$(jq -r '.action' <<<"$item")
@@ -1420,6 +1571,7 @@ cmd_autohandle() {
     superseded "$key" || rc=$?
     if [ "$rc" -eq 2 ]; then
       record_failure "$item" "this home's backlog could not be read"
+      mark_needs_wake "$item" not-applied
       continue
     fi
     if [ "$rc" -eq 0 ]; then
@@ -1430,16 +1582,23 @@ cmd_autohandle() {
         set_deferral "$key" deferred '' '' || true
       fi
       record_result "$key" "not applied: a newer question replaced this one"
+      mark_needs_wake "$item" not-applied
       continue
     fi
     case "$trigger:$action" in
       snooze:*) apply_snooze "$item" ;;
       answer:someday) apply_someday "$item" ;;
       answer:recheck) apply_recheck "$item" ;;
-      answer:*) apply_answer "$sid" "$seq" "$item" ;;
+      answer:*) apply_answer "$sid" "$seq" "$item" "$result" ;;
     esac
   done < <(result_items "$result")
   [ -z "$MAIN_UNTOLD" ] || die "the answer is recorded, but the main home could not be told; this capture stays unacknowledged"
+  if [ "$NEEDS_WAKE" -eq 1 ] && ! fm_parent_channel_session_closed "$FM_HOME"; then
+    publish_capture_wake "$sid" "$seq" "$result" || die "cannot queue the Quarterdeck wake for $sid $seq"
+    for mark in "${WAKE_ANNOUNCE_MARKS[@]+"${WAKE_ANNOUNCE_MARKS[@]}"}"; do
+      (umask 077; mkdir -p "${mark%/*}" && : > "$mark") || true
+    done
+  fi
   home_env "$SCRIPT_DIR/fm-procevent.sh" handled "$sid" "$seq" >/dev/null
 }
 
@@ -1463,7 +1622,7 @@ case "${1:-}" in
   terminal) jq -e '.off == true' "${2:-}" >/dev/null 2>&1; exit $? ;;
   silent) shift; cmd_silent "$@" ;;
   relisten) exit 0 ;;
-  self-announcing) fm_parent_channel_session_closed "$FM_HOME"; exit $? ;;
+  self-announcing) exit 0 ;;
   autohandle) shift; cmd_autohandle "$@" ;;
   retire) shift; cmd_retire ;;
   *) usage ;;

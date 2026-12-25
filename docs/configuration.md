@@ -4266,7 +4266,7 @@ The built-in `bin/fm-procevent-<adapter>.sh self-announcing` command declares an
 | Any other response | Keep strict publish-before-apply ordering; autohandle runs only after this capture's own wake was successfully appended to the durable queue. |
 
 The remote-secondmate reply adapter declares itself self-announcing: a captured reply reaches its local status mirror and settles its correlated pending-reply expectation without any handler step, the mirrored status bytes are the single wake for one remote note through the same signal classification a local secondmate's append gets, and only a capture the adapter could not fully apply is published as a `check` wake, whose adapter handling remains idempotent.
-The Quarterdeck answer adapter declares itself self-announcing only while its home's session is closed on purpose, so an applied answer queues no wake that would open it.
+The Quarterdeck answer adapter declares itself self-announcing so it applies captured presses first, records quiet applied presses in the journal without waking a model, and announces one deduplicated wake only when a press leaves work, failed, or was refused (or in a closed home, when the main home could not be told).
 The [remote-secondmate channel contract](remote-secondmates.md#normal-operation) owns replay suppression and its bounded upgrade exception; a replay that adds no mirror bytes stays quiet.
 
 **Feed keyed captain answers**

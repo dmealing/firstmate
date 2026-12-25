@@ -851,6 +851,7 @@ cmd_register_extension() {
 publish_result() {  # <result-file>
   local result=$1 id seq adapter line status=1 owner_task='' message='' record='' key payload
   local ring_backend ring_target ring_meta inbox_dir handled_dir pre_existing existing new_record
+  local ah_file ah_pid ah_ident ah_state
   id=$(fm_procevent_result_source_id "$result")
   seq=$(fm_procevent_result_sequence "$result")
   fm_procevent_source_id_valid "$id" || return 1
@@ -860,6 +861,28 @@ publish_result() {  # <result-file>
   owner_task=$(fm_procevent_result_owner_task "$result" 2>/dev/null || true)
   fm_procevent_source_lock_acquire "$id" || return 1
   if ! fm_procevent_is_handled "$STATE" "$id" "$seq"; then
+    # A self-announcing runner writes a pid-bound .autohandling marker before
+    # the capture becomes visible and removes it once autohandle ends. While
+    # that runner is alive, concurrent reconcile must not race autohandle and
+    # publish a premature wake; a dead runner's marker is cleared so recovery
+    # still publishes the capture.
+    ah_file="${result%.result}.autohandling"
+    if [ -f "$ah_file" ] && [ ! -L "$ah_file" ]; then
+      ah_pid='' ah_ident='' ah_state=1
+      { IFS= read -r ah_pid && IFS= read -r ah_ident; } < "$ah_file" 2>/dev/null || true
+      case "$ah_pid" in
+        ''|*[!0-9]*) ah_state=1 ;;
+        *)
+          fm_procevent_pid_state "$ah_pid" "$ah_ident"
+          ah_state=$?
+          ;;
+      esac
+      if [ "$ah_state" -eq 0 ]; then
+        fm_procevent_source_lock_release "$id"
+        return 1
+      fi
+      [ "$ah_state" -ne 1 ] || rm -f -- "$ah_file"
+    fi
     if [ -n "$owner_task" ]; then
       if adapter_result_is_terminal "$adapter" "$result"; then
         message="Lavish review result $id sequence $seq is terminal at $result. Read it with bin/fm-procevent-lavish.sh read $result, stop and conclude the review, and do not re-arm the board. The board stays yours until you acknowledge this round with bin/fm-procevent.sh handled $id $seq, which retires it."
@@ -933,15 +956,17 @@ EOF
     unset FM_PROCEVENT_CAPTURE_SOURCE_LOCK_HELD
     key="procevent:$id:$seq"
     payload="check: $line"
-    if [ ! -e "${FM_CONFIG_OVERRIDE:-$FM_HOME/config}/procevent-publish-once" ]; then
+    if [ ! -e "${FM_CONFIG_OVERRIDE:-$FM_HOME/config}/procevent-publish-once" ] \
+      && ! adapter_self_announcing "$adapter"; then
       # Default: republish on every call, exactly as before the opt-in.
       if fm_wake_append check "$key" "$payload"; then
         status=0
       fi
-    # Opt-in (config/procevent-publish-once, docs/configuration.md): a queued
-    # copy already owns delivery for this result. Check and append under the
-    # queue lock so publishers and drain acknowledgements cannot race, and a
-    # duplicate never reopens the recovery episode.
+    # Opt-in (config/procevent-publish-once, docs/configuration.md) and
+    # self-announcing adapters: a queued copy already owns delivery for this
+    # result. Check and append under the queue lock so publishers and drain
+    # acknowledgements cannot race, and a duplicate never reopens the recovery
+    # episode.
     elif fm_lock_acquire_wait "$FM_WAKE_QUEUE_LOCK"; then
       if awk -F '\t' -v key="$key" -v payload="$payload" '
         $3 == "check" && $4 == key && $5 == payload { found=1 }
@@ -1169,6 +1194,7 @@ cmd_start() {
   CLAIM_STATE_DEVICE=$FM_PROCEVENT_CLAIM_STATE_DEVICE
   CLAIM_STATE_INODE=$FM_PROCEVENT_CLAIM_STATE_INODE
   STAGED_OUTPUT=
+  AUTOHANDLING_FILE=
   # Exit cleanup must not wait for the source lock: retire and reconcile hold it
   # while waiting for this runner, so blocking here creates a circular wait
   # broken only by KILL. On contention, leave the generation-bound claim for
@@ -1176,6 +1202,7 @@ cmd_start() {
   release_start_claim() {
     extension_lifecycle_lock_release 2>/dev/null || true
     [ -z "$STAGED_OUTPUT" ] || rm -f -- "$STAGED_OUTPUT"
+    [ -z "$AUTOHANDLING_FILE" ] || rm -f -- "$AUTOHANDLING_FILE"
     fm_procevent_source_lock_try_acquire "$CLAIM_ID" 2>/dev/null || return 0
     if fm_procevent_claim_load_locked "$CLAIM_ID" 2>/dev/null \
       && [ "$FM_PROCEVENT_CLAIM_HOME" = "$CLAIM_HOME" ] \
@@ -1472,8 +1499,29 @@ EOF
     durable="./$durable"
   fi
 
+  # A self-announcing adapter's autohandle announces through its own durable
+  # downstream channel, so publication waits until after application and covers
+  # only what remains unhandled; every other adapter keeps the strict
+  # publish-before-apply order (announcement-ownership note in the header).
+  # Decide before capture so the pid-bound .autohandling marker is written
+  # before the result file becomes visible to concurrent reconcile calls.
+  if [ "$extension_owner" -eq 0 ] && adapter_self_announcing "$adapter"; then
+    self_announcing=1
+  fi
+
   if [ "$extension_owner" -eq 1 ]; then
     :
+  elif [ "$self_announcing" -eq 1 ]; then
+    if [ -n "$task_owner" ]; then
+      durable=$(FM_PROCEVENT_AUTOHANDLE_PID="$$" FM_PROCEVENT_AUTOHANDLE_IDENTITY="$(fm_pid_identity "$$")" \
+        fm_procevent_capture "$STATE" "$id" "$adapter" "$out" "$task_owner") \
+        || { rm -f -- "$out"; die "cannot durably capture the result"; }
+    else
+      durable=$(FM_PROCEVENT_AUTOHANDLE_PID="$$" FM_PROCEVENT_AUTOHANDLE_IDENTITY="$(fm_pid_identity "$$")" \
+        fm_procevent_capture "$STATE" "$id" "$adapter" "$out") \
+        || { rm -f -- "$out"; die "cannot durably capture the result"; }
+    fi
+    AUTOHANDLING_FILE="${durable%.result}.autohandling"
   else
     if [ -n "$task_owner" ]; then
       durable=$(fm_procevent_capture "$STATE" "$id" "$adapter" "$out" "$task_owner") \
@@ -1498,13 +1546,7 @@ EOF
     printf 'answers-fed: %s\n' "$id"
   fi
 
-  # A self-announcing adapter's autohandle announces through its own durable
-  # downstream channel, so publication waits until after application and covers
-  # only what remains unhandled; every other adapter keeps the strict
-  # publish-before-apply order (announcement-ownership note in the header).
-  if [ "$extension_owner" -eq 0 ] && adapter_self_announcing "$adapter"; then
-    self_announcing=1
-  else
+  if [ "$self_announcing" -eq 0 ]; then
     if publish_result "$durable"; then
       published_capture=1
     elif fm_procevent_is_handled "$STATE" "$id" "$(fm_procevent_result_sequence "$durable")"; then
@@ -1519,6 +1561,10 @@ EOF
       printf 'autohandled: %s\n' "$id"
     else
       printf 'not-autohandled: %s (left for the handler; still unacknowledged)\n' "$id" >&2
+    fi
+    if [ -n "$AUTOHANDLING_FILE" ]; then
+      rm -f -- "$AUTOHANDLING_FILE"
+      AUTOHANDLING_FILE=
     fi
     # publish_result's own handled guard keeps a fully autohandled capture
     # quiet here; anything the adapter left unhandled is announced exactly as
