@@ -3536,15 +3536,16 @@ EOF
 
 # Opt-in wake for a main-home captain hold whose `hold --until` date has
 # arrived (bin/fm-captain-hold.sh). The date is read from the backlog's
-# structured hold_until field only, never from note text, and counts from 00:00
-# UTC like the relayed-key re-arm above. A hold past its date is no longer held
-# to tasks-axi, so the read lists every row and keeps captain-kind rows with a
-# well-formed date on or before today. Each (task, date) fires once;
-# STATE/.captain-hold-due keeps those pairs across watcher restarts and drops a
-# pair once its row no longer qualifies, so a hold re-dated or answered starts
-# clean. An undated hold never fires, and an unreadable backlog changes
-# nothing. The backlog is read at most every CAPTAIN_HOLD_DUE_READ_SECS, failed
-# attempts included, and one read is bounded by CAPTAIN_HOLD_DUE_READ_TIMEOUT_SECS.
+# structured hold_until field only, never from note text, and counts from the
+# start of its local day like the relayed-key re-arm above. A hold past its
+# date is no longer held to tasks-axi, so the read lists every row and keeps
+# captain-kind rows with a well-formed date on or before today. Each (task,
+# date) fires once; STATE/.captain-hold-due keeps those pairs across watcher
+# restarts and drops a pair once its row no longer qualifies, so a hold
+# re-dated or answered starts clean. An undated hold never fires, and an
+# unreadable backlog changes nothing. The backlog is read at most every
+# CAPTAIN_HOLD_DUE_READ_SECS, failed attempts included, and one read is bounded
+# by CAPTAIN_HOLD_DUE_READ_TIMEOUT_SECS.
 CAPTAIN_HOLD_DUE_READ_SECS=300
 CAPTAIN_HOLD_DUE_READ_TIMEOUT_SECS=${CAPTAIN_HOLD_DUE_READ_TIMEOUT_SECS:-20}
 CAPTAIN_HOLD_DUE_REMINDER=
