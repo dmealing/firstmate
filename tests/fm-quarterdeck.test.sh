@@ -379,6 +379,45 @@ test_action_kind_and_capabilities() {
   pass "an action call publishes as an action item only when the page command offers it"
 }
 
+# Two-byte characters, so a limit counted or cut in characters would not match.
+test_a_long_answer_is_recorded_whole_or_refused() {
+  local home long at over id key show
+  home=$(page_home answer-limit)
+  for id in long at-limit phrase over-limit; do
+    captain "$home" hold "$id" --title "$id" --reason "Settle $id." --repo sample --needs action >/dev/null || fail "hold failed"
+  done
+  long=$(jq -rn '("\u00e9" * 1996) + "end."')
+  at=$(jq -rn '("\u00e9" * 4094) + "end."')
+  [ "$(printf '%s' "$at" | wc -c | tr -d ' ')" = 8192 ] || fail "the test answer is not exactly 8192 bytes"
+  over="${at}x"
+  page_cli "$home" answer "fm:testhome:long:1:$STAMP" "$long"
+  page_cli "$home" answer "fm:testhome:at-limit:1:$STAMP" "$at"
+  page_cli "$home" answer "fm:testhome:phrase:1:$STAMP" "$at. Captain note: tail"
+  page_cli "$home" answer "fm:testhome:over-limit:1:$STAMP" "$over"
+  arm_listener "$home"
+  FAKE_QUARTERDECK_CAPS='response result-text result-status' run_listener_once "$home" quarterdeck-testhome >/dev/null
+  show=$(tasks_in "$home" show long --full)
+  assert_contains "$show" "Answer: $long\n" "a 2000-character answer was not recorded unchanged"
+  show=$(tasks_in "$home" show at-limit --full)
+  assert_contains "$show" "state: done" "an answer of exactly 8192 bytes did not close the call"
+  assert_contains "$show" "$at" "an answer of exactly 8192 bytes was not recorded whole"
+  assert_not_contains "$(tasks_in "$home" show phrase --full)" "state: done" "an over-long answer quoting the note marker closed the call"
+  assert_equals "not applied: the answer exceeds 8192 bytes; it stays held" \
+    "$(jq -r '.result' <<<"$(page_item "$home" "fm:testhome:phrase:1:$STAMP")")" \
+    "an over-long answer quoting the note marker did not get the standing refusal"
+  show=$(tasks_in "$home" show over-limit --full)
+  assert_not_contains "$show" "state: done" "an answer of 8193 bytes closed the call"
+  assert_not_contains "$show" "Resolution mode:" "an answer of 8193 bytes was recorded"
+  key="fm:testhome:over-limit:1:$STAMP"
+  assert_equals "not applied: the answer exceeds 8192 bytes; it stays held" \
+    "$(jq -r '.result' <<<"$(page_item "$home" "$key")")" "the refusal did not reach the card with its reason"
+  assert_equals failed "$(jq -r '.resultStatus' <<<"$(page_item "$home" "$key")")" \
+    "an answer that was not applied was not reported as failed"
+  assert_equals 'done' "$(jq -r '.resultStatus' <<<"$(page_item "$home" "fm:testhome:long:1:$STAMP")")" \
+    "an applied answer was not reported as done"
+  pass "a long answer is recorded whole, and one over the limit is refused and reported as failed"
+}
+
 test_answer_settles_and_new_question_guard() {
   local home decision out item
   home=$(page_home settle)
@@ -718,6 +757,7 @@ test_news_must_say_it_asks_nothing
 test_large_backlog_still_publishes
 test_sparse_call_says_no_more_context
 test_action_kind_and_capabilities
+test_a_long_answer_is_recorded_whole_or_refused
 test_answer_settles_and_new_question_guard
 test_shape_is_kept_on_repeat_and_dropped_on_new_lifecycle
 test_sync_resolves_closed_calls_and_snoozes_dated_ones

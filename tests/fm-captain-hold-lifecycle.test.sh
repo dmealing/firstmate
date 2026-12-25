@@ -2495,6 +2495,17 @@ SH
     fail "opt-in chat intake closed a call with a bare option"
   fi
   assert_grep "could not be closed" "$home/opt-in-chat.err" "chat lost the failed-close diagnostic"
+  run_captain "$home" hold sample-chat-long --title "Explain the start state" \
+    --reason "Say how to start." --repo sample >/dev/null \
+    || fail "could not register the long-answer chat call"
+  if env PATH="$fb:$PATH" FM_ROOT_OVERRIDE="$home" FM_HOME="$home" \
+    FM_STATE_OVERRIDE="$home/state" FM_DATA_OVERRIDE="$home/data" \
+    FM_SEND_LOG="$home/send.log" FM_SEND_SETTLE=0 \
+    "$ROOT/bin/fm-send.sh" "$id" --resolve-key sample-chat-long "$(printf '%08193d' 0)" \
+    > "$home/long-chat.out" 2> "$home/long-chat.err"; then
+    fail "chat intake closed a call with an over-long answer"
+  fi
+  assert_grep "the answer exceeds 8192 bytes" "$home/long-chat.err" "chat lost the refusal reason"
   show=$(tasks_in "$home" show sample-chat-opt-in --full)
   assert_contains "$show" "held: yes" "opt-in bare chat answer released the call"
   env PATH="$fb:$PATH" FM_ROOT_OVERRIDE="$home" FM_HOME="$home" \
