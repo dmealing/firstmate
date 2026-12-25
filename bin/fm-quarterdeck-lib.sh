@@ -50,6 +50,14 @@
 #       PATH, else the first of `firstmate-quarterdeck` and `attention-axi` on
 #       PATH. Returns 1 when none is installed.
 #
+#   fm_quarterdeck_without_home <command> [<args>...]
+#       Replaces the calling shell, so call it in a subshell or background job,
+#       with the command without the caller's home settings, listed once in
+#       FM_QUARTERDECK_HOME_SETTINGS: every variable that bin/fm-inbox.sh and
+#       the scripts it loads read to choose a home, state, data, config, or code
+#       folder. The page serves every home, so a page that kept them would send
+#       the captain's notes to the home that happened to start it.
+#
 #   fm_quarterdeck_actor <home>
 #       Prints who is closing a card when the captain is not: `dispatcher` for
 #       the unattended dispatcher, else the second mate identity in
@@ -146,6 +154,16 @@ FM_QUARTERDECK_KEY_OCCURRENCE=
 FM_QUARTERDECK_KEY_STAMP=
 # shellcheck disable=SC2034
 FM_QUARTERDECK_NOTICE_ID=
+
+FM_QUARTERDECK_HOME_SETTINGS=(
+  FM_HOME FM_ROOT_OVERRIDE FM_STATE_OVERRIDE FM_DATA_OVERRIDE FM_CONFIG_OVERRIDE FM_PROJECTS_OVERRIDE
+  FM_ROOT STATE DATA CONFIG FM_WAKE_QUEUE FM_WAKE_QUEUE_LOCK
+)
+
+fm_quarterdeck_without_home() {  # <command> [<args>...]
+  unset "${FM_QUARTERDECK_HOME_SETTINGS[@]}"
+  exec "$@"
+}
 
 # A separate ledger must hold whichever page command is installed and wherever
 # it is run from: the legacy command and server read only ATTENTION_AXI_HOME,
