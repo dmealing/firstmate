@@ -837,12 +837,13 @@ age 8 001.msg
 dispatcher once || fail "a pass with an instruction unread for 8 minutes failed"
 [ ! -s "$FM_HOME/page.log" ] || fail "the captain was told before the hour was up"
 cp "$S/dispatch/live.inbox/001.msg" "$S/dispatch/live.inbox/002.msg"
-age 70 001.msg
-age 61 002.msg
+age 61 001.msg
+age 1 002.msg
 dispatcher once || fail "a pass with overdue instructions failed"
 dispatcher once || fail "a second pass with overdue instructions failed"
 is "$(grep -c . "$FM_HOME/page.log")" 1 "instructions nobody reads are one notice"
 assert_contains "$(cat "$FM_HOME/page.log")" 'picked up 2 instructions' "which covers all of them"
+assert_contains "$(cat "$FM_HOME/page.log")" 'left 2 instructions unread, the oldest for over 60 minutes' "giving the age of the oldest only"
 is "$(queued) $(engine_calls)" '0 1' "and never an event of its own"
 pass "instructions unread for an hour reach the captain in one notice"
 
