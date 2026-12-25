@@ -70,7 +70,8 @@
 #            nobody is journaled and queues no wake in open, dispatcher, or
 #            closed homes; a capture with any item that leaves work, was
 #            refused, or could not finish queues one deduplicated wake in an
-#            open or dispatcher home, or tells the main home when closed.
+#            open or dispatcher home. A closed home queues no wake; `autohandle`
+#            below says what it tells the main home.
 # autohandle Apply what the intake does not own, then acknowledge the capture.
 #            Every captured answer or snooze is first acknowledged on
 #            Quarterdeck (received), with no model turn. A plain or Backlog
@@ -160,9 +161,12 @@
 #            that was refused or could not finish (including a refused Drop)
 #            need a model; a capture mixing quiet and non-quiet presses also
 #            starts a model. In an open or dispatcher home that capture queues
-#            one wake (deduplicated per press and queued row); while this
-#            home's session is closed on purpose, it becomes one inbox note in
-#            the main home, which decides whether to open this one.
+#            one wake (deduplicated per press and queued row). While this
+#            home's session is closed on purpose, applied work, an unknown
+#            answer, a refused Drop, a declined reopen, and a handed-over notice
+#            each become one inbox note in the main home, which decides whether
+#            to open this one; a failed or superseded press there queues no wake
+#            and sends no note.
 #            The note is keyed by the response, so a replay adds no second one.
 #            An answer the main home could not be told about leaves the capture
 #            unacknowledged, and its ordinary wake then opens this home.
