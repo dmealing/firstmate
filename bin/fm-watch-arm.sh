@@ -94,8 +94,9 @@
 # arm would, and otherwise this arm owns a fresh cycle as a plain arm does.
 # Recovery restoration follows docs/watcher-continuity.md "Generation reuse";
 # an unconfirmed stop leaves downtime for the fresh cycle's recovery check.
-# Any other watcher, or one that outlives the stop,
-# is attached to exactly as a plain arm attaches.
+# The stop is followed for as long as the same identity-matched watcher stays
+# alive, up to fm_watcher_stall_bound. Any other watcher, or one whose
+# identity outlives that bound, is attached to exactly as a plain arm attaches.
 #
 # --stop: the same home-scoped stop without re-arming, for an owner that ends
 # its own supervision cycle on purpose (the supervision host's park boundary,
@@ -678,11 +679,18 @@ take_over_cycle() {  # <watcher-pid> <identity>
   # Bash 3.2 holds a stop signal until a running command substitution's child
   # exits (bin/fm-watch.sh watcher_stop_signals), so a stop can land seconds
   # late, and attaching to that watcher would report its exit as downtime.
-  deadline=$((SECONDS + 12))
-  while [ "$SECONDS" -lt "$deadline" ] && fm_pid_alive "$pid"; do
+  # Keep following the same identity-matched holder, as attach_and_wait does
+  # for a slow cycle, up to the stall bound; a pid later reused under a
+  # different identity counts as the old watcher having exited.
+  deadline=$((SECONDS + STALL_BOUND))
+  while [ "$SECONDS" -lt "$deadline" ] && attached_holder_live "$pid"; do
+    if arm_ground_gone; then
+      fail_arm_ground_gone
+      return 1
+    fi
     sleep 0.1
   done
-  if fm_pid_alive "$pid"; then
+  if attached_holder_live "$pid"; then
     return 1
   fi
   if cycle_delivered_reason; then
