@@ -899,12 +899,7 @@ press_hash() {  # <item-json>
 # an already-applied press whose acknowledgement was lost is still recognized
 # as already applied when a later Overrule arrives alongside it.
 applied_press_hash() {  # <item-json>
-  local spec
-  spec=$(jq -r '[.key // "", .trigger // "",
-    (if (.responseId // "") != "" then .responseId
-     elif .trigger == "snooze" then (.snoozedUntil // "")
-     else ((.answeredAt // "") + "\u001f" + (.action // "") + "\u001f" + (.answer // "")) end)] | join("\u001f")' <<<"$1")
-  printf '%s' "$spec" | { sha256sum 2>/dev/null || shasum -a 256 2>/dev/null; } | awk '{print substr($1, 1, 24)}'
+  press_hash "$(jq -c '.reopenedAt = ""' <<<"$1")"
 }
 
 # Append one decision.made journal line (attempts: 0) for a press carried out
@@ -1468,24 +1463,28 @@ mark_result_item_declined() {  # <result-file> <key> <response-id> <reason>
   return 1
 }
 
+# An item reduced to its later Overrule alone.
+REOPEN_ONLY_JQ='def reopen_only:
+  .trigger = "reopen"
+  | .orphan = false
+  | .action = ""
+  | .answer = (.reopenedText // "")
+  | .answeredAt = (.reopenedAt // "")
+  | .snoozedUntil = ""
+  | .responseId = (.reopenedAt // "")
+  | .reopenedAt = ""
+  | .reopenedText = "";'
+
 # Rewrite an orphan item whose underlying press was already applied so the
 # capture read shows only the later Overrule and its words.
 mark_result_item_reopen_only() {  # <result-file> <key> <response-id>
   local file=$1 key=$2 rid=$3 tmp
   [ -f "$file" ] && [ -w "$file" ] || return 1
   tmp=$(umask 077; mktemp "${file}.XXXXXX") || return 1
-  if jq -c --arg k "$key" --arg r "$rid" '
+  if jq -c --arg k "$key" --arg r "$rid" "$REOPEN_ONLY_JQ"'
     .items = ((.items // []) | map(
       if .key == $k and ((.responseId // "") == $r or $r == "") then
-        .trigger = "reopen"
-        | .orphan = false
-        | .action = ""
-        | .answer = (.reopenedText // "")
-        | .answeredAt = (.reopenedAt // "")
-        | .snoozedUntil = ""
-        | .responseId = (.reopenedAt // "")
-        | .reopenedAt = ""
-        | .reopenedText = ""
+        reopen_only
       else . end))
   ' "$file" > "$tmp" && mv -f -- "$tmp" "$file"; then
     return 0
@@ -1630,17 +1629,7 @@ apply_orphan_response() {  # <item-json> <result-file>
     # handle the later Overrule on its own instead of replaying the old press.
     page_ack "$key" || true
     mark_result_item_reopen_only "$result_file" "$key" "$RESPONSE_ID" || true
-    reopen_item=$(jq -c '
-      .trigger = "reopen"
-      | .orphan = false
-      | .action = ""
-      | .answer = (.reopenedText // "")
-      | .answeredAt = (.reopenedAt // "")
-      | .snoozedUntil = ""
-      | .responseId = (.reopenedAt // "")
-      | .reopenedAt = ""
-      | .reopenedText = ""
-    ' <<<"$item")
+    reopen_item=$(jq -c "$REOPEN_ONLY_JQ"' reopen_only' <<<"$item")
     saved_rid=$RESPONSE_ID
     RESPONSE_ID=$reopened_at
     apply_reopen "$reopen_item" "$result_file" "$reopened_text" "Quarterdeck overrule" "" 0 || rc=$?
