@@ -10,9 +10,11 @@
 #
 # WRITERS. Code-owned turn surfaces append here, never the model: Claude
 # through its prompt-submit and Stop hooks, Cursor through its
-# beforeSubmitPrompt and afterAgentResponse hooks, and Pi / pi-signed through
+# beforeSubmitPrompt and afterAgentResponse hooks, Pi / pi-signed through
 # .pi/extensions/fm-primary-turnend-guard.ts on agent_settled (secondmate homes
-# only). Codex, Grok, OpenCode, omp, and agy have no writer
+# only), and Antigravity (agy) through its Stop hook (bin/fm-turnend-guard-agy.sh),
+# reading the final PLANNER_RESPONSE from the Stop payload's transcriptPath.
+# Codex, Grok, OpenCode, and omp have no writer
 # (docs/supervision-host.md "The dialog mirror", docs/turnend-guard.md
 # "Second-mate turn-end reply recording"). A writer
 # appends captain text (the submitted prompt) and MAIN text (the turn's final
@@ -32,7 +34,11 @@
 # the fleet lock, so a home that opted out or never opted in, a crewmate
 # worktree, and a read-only second session write nothing and print nothing;
 # Pi's agent_settled writer stays a silent no-op in a main home because Pi's
-# in-process branch owns main-home mirroring.
+# in-process branch owns main-home mirroring. Antigravity's Stop writer records
+# turn-end final replies (tag "main") in both main homes and secondmate homes
+# regardless of the supervision-host gate (never captain prompts, so agy stays
+# outside VERIFIED WRITERS), while keeping the same primary-scope, session-lock,
+# worker-exclusion, and main-home field rules.
 # In a secondmate home (valid .fm-secondmate-home marker in FM_HOME, else
 # FM_ROOT), turn-end final replies (tag "main") are always recorded in that
 # home's own mirror regardless of the supervision-host gate, tagged with
@@ -158,8 +164,9 @@ case "${1:-}" in
     fm_supervision_host_enabled "$CONFIG" "${2:-}" && HOST_ON=1
     # In a main home, the home gate runs before anything else is sourced or
     # created so a home that does not run the host stays inert. Pi's writer
-    # records only in secondmate homes.
-    if [ -z "$ESTATE" ]; then
+    # records only in secondmate homes; agy records turn-end replies in both
+    # main and secondmate homes regardless of the supervision-host gate.
+    if [ -z "$ESTATE" ] && [ "${2:-}" != agy ]; then
       [ "$HOST_ON" -eq 1 ] || exit 0
       [ "${2:-}" != pi ] || exit 0
     fi
@@ -299,6 +306,68 @@ case "$1" in
       . "$SCRIPT_DIR/fm-hook-host-lib.sh"
       # Cursor loads the tracked Claude settings too; its own entries mirror it.
       fm_hook_payload_is_foreign_host "$PAYLOAD" && exit 0
+    fi
+    if [ "$2" = agy ]; then
+      AGY_META=$(printf '%s' "$PAYLOAD" | jq -r '
+        def meta_str:
+          if type == "string" then
+            gsub("^[ \\t]+|[ \\t]+$"; "")
+            | if test("[\\r\\n]") or . == "" then "" else . end
+          else "" end;
+        if type != "object" then empty
+        elif ((.hookEventName // "") | tostring) != "Stop" then empty
+        elif ((.terminationReason // "") | tostring) != "NO_TOOL_CALL" then empty
+        else
+          ((.transcriptPath // "") | if type == "string" then . else "" end) as $tp
+          | if $tp == "" or ($tp | test("[\\r\\n]")) then empty
+            else
+              ((.conversationId // "") | if type == "string" then gsub("[\\r\\n]+"; "") else "" end) as $cid
+              | (.thread | meta_str) as $thread
+              | (.origin | meta_str) as $origin
+              | "\($tp)\n\($cid)\n\($thread)\n\($origin)"
+            end
+        end' 2>/dev/null) || exit 0
+      [ -n "$AGY_META" ] || exit 0
+      TRANSCRIPT_PATH=$(printf '%s\n' "$AGY_META" | sed -n '1p')
+      CONV_ID=$(printf '%s\n' "$AGY_META" | sed -n '2p')
+      THREAD=$(printf '%s\n' "$AGY_META" | sed -n '3p')
+      ORIGIN=$(printf '%s\n' "$AGY_META" | sed -n '4p')
+      writer_in_scope || exit 0
+      [ -f "$TRANSCRIPT_PATH" ] && [ -r "$TRANSCRIPT_PATH" ] || exit 0
+      PARSED=$(tail -n 5 -- "$TRANSCRIPT_PATH" 2>/dev/null | jq -Rrs --arg cid "$CONV_ID" '
+        split("\n")
+        | map(select(test("\\S")))
+        | if length == 0 then empty else .[-1] end
+        | fromjson
+        | if type != "object"
+            or .type != "PLANNER_RESPONSE"
+            or .source != "MODEL"
+            or .status != "DONE"
+            or (((.tool_calls // []) | (type != "array" or length > 0)))
+            or ((.content | type) != "string")
+          then empty
+          else
+            (.content | sub("\\s+\\z"; "")) as $text
+            | if $text == "" then empty
+              else
+                (if (.step_index | type) == "number" then (.step_index | floor | tostring) else "" end) as $sidx
+                | (if (.response_id | type) == "string" then (.response_id | gsub("[\\r\\n]+"; "")) else "" end) as $rid
+                | (if $sidx != "" and $rid != "" then "\($sidx):\($rid)"
+                   elif $rid != "" then $rid
+                   elif $sidx != "" then "step:\($sidx)"
+                   else "" end) as $entry_id
+                | (if $cid != "" and $entry_id != "" then "\($cid):\($entry_id)"
+                   elif $entry_id != "" then $entry_id
+                   else $cid end) as $id
+                | "\($id)\n\($text)"
+              end
+          end' 2>/dev/null) || exit 0
+      [ -n "$PARSED" ] || exit 0
+      ID=$(printf '%s\n' "$PARSED" | sed -n '1p')
+      TEXT=$(printf '%s\n' "$PARSED" | sed '1d')
+      [ -n "$TEXT" ] || exit 0
+      append_entry main "$TEXT" "$ID" "$ESTATE" "$THREAD" "$ORIGIN"
+      exit 0
     fi
     # Four single-line headers (tag, id, thread, origin), then the text as the remainder.
     PARSED=$(printf '%s' "$PAYLOAD" | jq -r --arg harness "$2" '
