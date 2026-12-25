@@ -9,6 +9,82 @@ set -u
 . "$(dirname "${BASH_SOURCE[0]}")/dispatcher-helpers.sh"
 trap fm_test_cleanup EXIT
 command -v python3 >/dev/null 2>&1 || { echo "skip: python3 not found"; exit 0; }
+command -v tasks-axi >/dev/null 2>&1 || { echo "skip: tasks-axi not found"; exit 0; }
+
+# Stateful fake Quarterdeck CLI backed by $FM_HOME/page.json, also logging each
+# `add` line to $FM_HOME/page.log for dispatcher assertions.
+cat > "$FAKEBIN/firstmate-quarterdeck" <<'SH'
+#!/usr/bin/env bash
+set -u
+cmd=${1:-}; shift || true
+case "$cmd ${1:-}" in
+  "add --help")
+    printf 'flags:\n  --kind <v>  question, action, or info\n  --label <v>  label\n  --action <v>  (backlog, someday, recheck, now, next, drop, already_done)\n  --raised-at <v>  ts\n  --topic <v>  short id\n  --topic-title <v>  plain title\n  --made-row  created row\n'
+    exit 0 ;;
+  "resolve --help")
+    printf 'flags:\n  --reason <v>  reason\n  --by <v>  who\n  --decision <v>  decision\n'
+    exit 0 ;;
+  "wait --help") exit 0 ;;
+esac
+[ ! -e "$FM_HOME/page-down" ] || exit 1
+store="$FM_HOME/page.json"
+[ -f "$store" ] || printf '[]\n' > "$store"
+case "$cmd" in
+  add)
+    key=$1; shift
+    title='' kind='question' session='' topic='' topic_title='' body=''
+    options=()
+    while [ "$#" -gt 0 ]; do
+      case "$1" in
+        --title) title=$2; shift 2 ;;
+        --kind) kind=$2; shift 2 ;;
+        --session) session=$2; shift 2 ;;
+        --topic) topic=$2; shift 2 ;;
+        --topic-title) topic_title=$2; shift 2 ;;
+        --option) options+=("$2"); shift 2 ;;
+        --body) [ "$2" = - ] && body=$(cat) || body=$2; shift 2 ;;
+        --label|--action|--link|--document|--snoozed-until|--raised-at|--about|--context) shift 2 ;;
+        --made-row|--several|--no-several|--json) shift ;;
+        *) shift ;;
+      esac
+    done
+    printf 'add %s --title %s\t%s\n' "$key" "$title" "$(tr '\n' ' ' <<< "$body")" >> "$FM_HOME/page.log"
+    opts_json=$(jq -cn '$ARGS.positional' --args ${options[@]+"${options[@]}"})
+    jq -c --arg k "$key" --arg t "$title" --arg kind "$kind" --arg s "$session" \
+      --arg topic "$topic" --arg tt "$topic_title" --arg b "$body" --argjson opts "$opts_json" '
+      (. | map(select(.key != $k))) + [{key: $k, title: $t, kind: $kind, session: $s,
+        topic: $topic, topicTitle: $tt, options: $opts, body: $b, status: "open", answer: ""}]' \
+      "$store" > "$store.tmp" && mv -f "$store.tmp" "$store"
+    ;;
+  show)
+    key=$1
+    item=$(jq -c --arg k "$key" '[.[] | select(.key == $k)][0] // empty' "$store")
+    [ -n "$item" ] || { printf 'no item with key %s\n' "$key" >&2; exit 1; }
+    jq -cn --argjson item "$item" '{item: $item}'
+    ;;
+  list)
+    status=open
+    while [ "$#" -gt 0 ]; do
+      case "$1" in
+        --status) status=$2; shift 2 ;;
+        *) shift ;;
+      esac
+    done
+    if [ "$status" = all ]; then
+      jq -c '{items: .}' "$store"
+    else
+      jq -c --arg st "$status" '{items: [.[] | select(.status == $st)]}' "$store"
+    fi
+    ;;
+  resolve)
+    key=$1
+    jq -c --arg k "$key" 'map(if .key == $k then .status = "closed" else . end)' "$store" > "$store.tmp" && mv -f "$store.tmp" "$store"
+    ;;
+  ack|result) ;;
+esac
+exit 0
+SH
+chmod +x "$FAKEBIN/firstmate-quarterdeck"
 
 # The real scripts, with only the steer replaced: it records each delivery id
 # and text, send-down makes it fail with the status it holds (1 when empty), and
@@ -571,6 +647,178 @@ printf '...' > "$S/dispatch/engine-failures"
 dispatcher once || fail "a pass during an engine outage failed"
 is "$(sends)" 1 "an engine outage held a script's work"
 pass "a deploy decision runs beside the conversations and needs no engine"
+
+# --- failure path -------------------------------------------------------------------
+open_cards() {
+  jq -r '[.[] | select(.status == "open")] | length' "$FM_HOME/page.json" 2>/dev/null || echo 0
+}
+open_card_bodies() {
+  jq -r '.[] | select(.status == "open") | .title + "\n" + .body' "$FM_HOME/page.json" 2>/dev/null
+}
+
+# Command deploy fails with written undo and no data change -> undo runs once,
+# project stops until fixed, other project keeps deploying, repeated signals give one item.
+ready_home fail-undo-once
+signal | deploy raise
+assert_contains "$(answer)" 'started: ' "initial deploy did not start"
+did=$(deploy open | jq -r .id)
+fail_out=$(deploy fail "$did" --reason 'health check returned 500') || fail "deploy fail exited nonzero"
+assert_contains "$(jq -r .verdict <<< "$fail_out")" 'failed' "fail did not report failed verdict"
+is "$(jq -r .undo_state <<< "$fail_out")" 'sent' "undo was not handed to the estate"
+is "$(sends)" 2 "deploy + single undo should be 2 sends"
+assert_contains "$(cat "$FM_HOME/sent-text")" './ship-it --previous' "undo job did not use project setting command"
+is "$(deploy open)" '' "a failed deploy should not remain open"
+! deploy decline "$did" 2>/dev/null || fail "a failed deploy could be declined"
+is "$(open_cards)" 1 "failure did not raise exactly one open item"
+assert_contains "$(open_card_bodies)" 'health check returned 500' "failure item did not say what failed"
+assert_contains "$(open_card_bodies)" 'Undo was handed to mate once' "failure item did not say it was undone"
+assert_contains "$(open_card_bodies)" 'Fix forward or leave it?' "failure item did not offer fix or leave choice"
+
+# Repeated fail and repeated signals for new commits keep one item and never run undo twice.
+deploy fail "$did" --reason 'health check returned 500' >/dev/null || fail "repeated fail errored"
+next_commit
+assert_contains "$(answer)" 'unfixed deploy failure' "failed project was not held on new commit"
+FM_DEPLOY_NOW=$((NOW + 3600)) deploy raise < <(signal ".at = $((NOW + 3600)) | .commit = \"$OLD\" | .merges[0].commit = \"$OLD\"")
+assert_contains "$(answer)" 'unfixed deploy failure' "repeated signal did not stay held"
+is "$(sends)" 2 "repeated failure signals ran undo or another deploy"
+is "$(open_cards)" 1 "repeated failure signals raised a second item"
+
+# Another project keeps deploying while demo is stopped.
+echo 'other on' >> "$FM_HOME/config/auto-deploy"
+jq -c '.project.name = "other" | .project.deploy_command = "./ship-other" | .project.deploy_undo = "./undo-other"' \
+  "$FM_HOME/plan/demo.json" > "$FM_HOME/plan/other.json"
+github 8 "$OLD"
+signal ".project = \"other\" | .commit = \"$OLD\" | .merges[0].commit = \"$OLD\" | .merges[0].url = \"$PR/8\"" | deploy raise
+assert_contains "$(deploy run other | jq -r '.verdict + ": " + .summary')" "started: other ${OLD:0:12}" "other project was blocked by demo failure"
+is "$(sends)" 3 "other project did not deploy"
+
+# undo-result ok refreshes the single open item without retrying undo.
+uid=$(jq -r .undo_id "$S/deploy/demo/failure.json")
+is "$(deploy undo-result "$uid" ok | jq -r .undo_state)" 'succeeded' "undo-result ok was not recorded"
+is "$(open_cards)" 1 "undo-result ok left more than one open item"
+assert_contains "$(open_card_bodies)" 'Undo succeeded' "refreshed item did not report undo success"
+is "$(sends)" 3 "undo-result sent another job"
+
+# Marking demo fixed lets a new commit deploy again.
+deploy fixed demo >/dev/null || fail "deploy fixed demo failed"
+[ ! -e "$S/deploy/demo/failure.json" ] || fail "failure.json remained after fixed"
+next_commit
+assert_contains "$(answer)" "started: demo ${OLD:0:12}" "fixed project did not deploy new commit"
+is "$(sends)" 4 "fixed project did not hand over new deploy"
+pass "failed deploy with written undo and no data change undoes once, stops project until fixed, and lets other projects run"
+
+# Live checker reporting failure in signal.failed triggers the failure path through dispatcher.
+ready_home fail-live-checker
+signal | deploy raise
+dispatcher once || fail "initial dispatch failed"
+did=$(deploy open | jq -r .id)
+is "$(sends)" 1 "initial deploy did not send"
+signal ".at = $((NOW + 60)) | .failed = [{\"id\": \"$did\", \"reason\": \"live version stayed old\"}]" | deploy raise
+is "$(queued)" 1 "live checker failure signal did not queue wake"
+dispatcher once || fail "failure dispatch failed"
+is "$(sends)" 2 "live checker failure did not run undo once"
+is "$(open_cards)" 1 "live checker failure did not raise one item"
+assert_contains "$(open_card_bodies)" 'live version stayed old' "item did not carry live checker reason"
+pass "live checker failure signal runs the failure path once"
+
+# Crash right after recording undo-tried never runs undo a second time on restart.
+ready_home fail-crash-undo
+signal | deploy raise
+answer >/dev/null
+did=$(deploy open | jq -r .id)
+FM_DEPLOY_CRASH_AFTER=undo-sending deploy fail "$did" --reason 'check failed' >/dev/null 2>&1
+is "$(sends)" 1 "crash before undo send still sent undo"
+[ -f "$S/deploy/demo/failure.json" ] || fail "failure.json was not written before undo send"
+is "$(jq -r .undo_state "$S/deploy/demo/failure.json")" 'sending' "undo_state was not recorded before send"
+deploy fail "$did" --reason 'check failed' >/dev/null || fail "recovery fail errored"
+is "$(sends)" 1 "restart after undo-sending ran undo a second time"
+is "$(open_cards)" 1 "recovery did not finish raising the one item"
+pass "recording undo before running it prevents double undo across a crash"
+
+# Failed undo send and failed undo-result are reported and never retried.
+ready_home fail-undo-fails
+signal | deploy raise
+answer >/dev/null
+did=$(deploy open | jq -r .id)
+echo 1 > "$FM_HOME/send-down"
+fail_out=$(deploy fail "$did" --reason 'check failed') || fail "fail with broken undo send errored"
+is "$(jq -r .undo_state <<< "$fail_out")" 'failed' "failed undo send was not recorded as failed"
+rm "$FM_HOME/send-down"
+deploy fail "$did" --reason 'check failed' >/dev/null
+is "$(sends)" 1 "a failed undo send was retried"
+is "$(open_cards)" 1 "failed undo raised more than one item"
+assert_contains "$(open_card_bodies)" 'Undo failed and was not retried' "item did not say undo failed"
+
+ready_home fail-undo-result-failed
+signal | deploy raise
+answer >/dev/null
+did=$(deploy open | jq -r .id)
+deploy fail "$did" --reason 'check failed' >/dev/null
+is "$(sends)" 2 "initial undo did not send"
+uid=$(jq -r .undo_id "$S/deploy/demo/failure.json")
+is "$(deploy undo-result "$uid" failed --reason 'rollback script exited 2' | jq -r .undo_state)" 'failed' "undo-result failed not recorded"
+is "$(sends)" 2 "failed undo-result retried undo"
+is "$(open_cards)" 1 "failed undo-result opened a second item"
+assert_contains "$(open_card_bodies)" 'rollback script exited 2' "item did not report why undo failed"
+pass "a failed undo is reported and never retried"
+
+# Data change, unknown data change, or missing/cannot-be-undone undo runs no undo and says so.
+ready_home fail-data-changed
+signal | deploy raise
+answer >/dev/null
+did=$(deploy open | jq -r .id)
+fail_out=$(deploy fail "$did" --reason 'migration failed' --data-changed) || fail "fail --data-changed errored"
+is "$(jq -r .undo_state <<< "$fail_out")" 'none' "undo ran despite data change"
+is "$(sends)" 1 "undo send happened despite data change"
+is "$(open_cards)" 1 "data-change failure did not raise one item"
+assert_contains "$(open_card_bodies)" 'data changed in this release, so nothing was undone' "item did not say data changed"
+
+ready_home fail-data-unknown
+signal | deploy raise
+answer >/dev/null
+did=$(deploy open | jq -r .id)
+fail_out=$(deploy fail "$did" --reason 'check failed' --data-change-unknown) || fail "fail --data-change-unknown errored"
+is "$(jq -r .undo_state <<< "$fail_out")" 'none' "undo ran when data change unknown"
+is "$(sends)" 1 "undo send happened when data change unknown"
+assert_contains "$(open_card_bodies)" 'whether data changed is not known, so nothing was undone' "item did not say data change unknown"
+
+ready_home fail-no-undo
+signal | deploy raise
+answer >/dev/null
+did=$(deploy open | jq -r .id)
+plan '.project.deploy_undo = null'
+fail_out=$(deploy fail "$did" --reason 'check failed') || fail "fail with no undo errored"
+is "$(jq -r .undo_state <<< "$fail_out")" 'none' "undo ran with no undo written"
+is "$(sends)" 1 "undo send happened with no undo written"
+assert_contains "$(open_card_bodies)" 'no undo is written for demo, so nothing was undone' "item did not say no undo written"
+pass "data change, unknown data change, or missing undo runs no undo and tells the item why"
+
+# on_merge project: not live 30 minutes after merge is a failure; under 30 min is not.
+ready_home fail-on-merge
+plan '.project.deploy_how = "on_merge" | .project.deploy_command = null | .project.deploy_undo = "./undo-merge"'
+signal ".merges[0].merged_at = $((NOW - 600)) | .merges[0].tasks[0].urgent = true" | deploy raise
+assert_contains "$(answer)" 'not 30 minutes past the last merge yet' "on_merge failed before 30 minutes"
+is "$(sends) $(open_cards)" '0 0' "on_merge acted before 30 minutes"
+FM_DEPLOY_NOW=$((NOW + 1200)) deploy raise < <(signal ".at = $((NOW + 1200)) | .merges[0].merged_at = $((NOW - 600)) | .merges[0].tasks[0].urgent = true")
+got=$(FM_DEPLOY_NOW=$((NOW + 1200)) answer)
+assert_contains "$got" 'failed: ' "on_merge did not fail 30 minutes after merge"
+is "$(sends)" 1 "on_merge failure did not hand undo once"
+assert_contains "$(cat "$FM_HOME/sent-text")" './undo-merge' "on_merge undo did not use project setting"
+is "$(open_cards)" 1 "on_merge failure did not raise one item"
+assert_contains "$(open_card_bodies)" 'not live 30 minutes after merge' "on_merge item did not state 30-minute timeout"
+# Repeated signal does not undo again or raise a second item.
+FM_DEPLOY_NOW=$((NOW + 2400)) deploy raise < <(signal ".at = $((NOW + 2400)) | .merges[0].merged_at = $((NOW - 600))")
+assert_contains "$(FM_DEPLOY_NOW=$((NOW + 2400)) answer)" 'unfixed deploy failure' "on_merge did not stay stopped"
+is "$(sends) $(open_cards)" '1 1' "repeated on_merge failure ran undo twice or raised second item"
+
+ready_home fail-on-merge-data-change
+plan '.project.deploy_how = "on_merge" | .project.deploy_command = null | .project.deploy_undo = "./undo-merge"'
+signal '.merges[0].files = ["db/migrations/1.sql"]' | deploy raise
+assert_contains "$(answer)" 'failed: ' "on_merge data-change did not fail after 30 min"
+is "$(sends)" 0 "on_merge with data change still ran undo"
+is "$(open_cards)" 1 "on_merge data-change did not raise one item"
+assert_contains "$(open_card_bodies)" 'data changed in this release, so nothing was undone' "on_merge data-change item did not say data changed"
+pass "on_merge project fails 30 minutes after merge and obeys undo and data-change rules"
 
 # --- a bad caller ------------------------------------------------------------------------------
 ready_home bad

@@ -1457,7 +1457,7 @@ A project that is off is still decided when the live checker reports settled mer
 Merged work that changes only documents or CI files starts no deploy.
 Only an ask of `never` deploys by itself; as a present limit, `risky only` is held like any other value.
 A deploy the estate declines and never runs keeps holding its project until `bin/fm-deploy.sh decline <deploy-id>` closes it; never use it for a deploy that ran, failed, or may still be running.
-Do not switch a project on until something undoes and reports its failed deploys, because `bin/fm-deploy.sh` does not.
+When a deploy fails (reported by `bin/fm-deploy.sh fail`, by the live checker, or when an `on_merge` project is still not live 30 minutes after merge), `bin/fm-deploy.sh` runs the project's undo at most once if an undo is written and no data change rode along, stops further automatic deploys of that project until `bin/fm-deploy.sh fixed <project>` clears it, and raises one captain item.
 How a project deploys, its command, its undo, and whether to ask are the Plan's own settings (`work-axi project show <project>`) and are not repeated here.
 
 A pull request counts as having passed its checks under this rule:

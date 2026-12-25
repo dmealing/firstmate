@@ -6,11 +6,16 @@
 #   fm-deploy.sh raise < signal.json
 #   fm-deploy.sh run <project> [--event <event-id>]
 #   fm-deploy.sh decline <deploy-id>
+#   fm-deploy.sh fail <deploy-id> [--reason <why>] [--data-changed | --data-change-unknown]
+#   fm-deploy.sh undo-result <undo-id> ok|failed [--reason <why>]
+#   fm-deploy.sh fixed <project>
 #   fm-deploy.sh open
 #   fm-deploy.sh status [<project>]
 #
 # raise   The live checker's entry. It keeps the project's latest signal and
-#         closes the deploys the checker has now seen live. Once the merges
+#         closes the deploys the checker has now seen live. If the signal names
+#         an open deploy in `failed`, it queues `check deploy-ready:<project>`
+#         at once regardless of switch or repeat timing. Once the merges
 #         have settled, when the project's switch is on it queues one
 #         `check deploy-ready:<project>` wake; when the switch is off it
 #         records the same decision `run` records and queues no wake, falling
@@ -24,6 +29,7 @@
 #           held     something below forbids it; the summary says what
 #           off      it would have been deployed, but the switch is off
 #           started  the deploy was handed to the owning estate
+#           failed   a deploy failed and the failure path ran
 #           nothing  nothing merged waits for a deploy
 #         Exit 75 when another run holds the project, 1 when nothing could be
 #         recorded.
@@ -31,8 +37,16 @@
 #         Never for one that ran, failed, or may still be running. It no longer
 #         holds its project, and its commit may be decided again under a new id.
 #         Nothing else closes a job that is not seen live.
+# fail    Records that a deploy failed (called after the deploy's own check or
+#         the live checker decides it failed), runs the failure path once, stops
+#         further automatic deploys of that project, and raises one captain item.
+# undo-result
+#         Records the final outcome (`ok` or `failed`) of an undo job sent by
+#         the failure path; a failed undo is reported, never retried.
+# fixed   Records that a project's active deploy failure is fixed, archives its
+#         failure record, and lets future automatic deploys of that project run.
 # open    One JSON line {id, project, commit, state} for each deploy not yet seen
-#         live, for the live checker to look for.
+#         live, declined, or failed, for the live checker to look for.
 # status  The last decision for each project, or for one.
 #
 # THE SWITCH. config/auto-deploy, one line for each project, `#` for comments:
@@ -79,8 +93,11 @@
 #   signal.json       the checker's latest facts
 #   raised            <epoch> <digest> of the last wake or off-switch decision
 #   last.json         the last decision, with its reasons and evidence
-#   jobs/<commit>.json  one deploy: {id, project, commit, estate, command, undo,
-#                     items, state, at}. States: sending, sent, live, declined.
+#   failure.json      the active unfixed deploy failure, when one exists
+#   failures/<id>.json archived fixed failures
+#   jobs/<commit>.json  one deploy: {id, project, commit, live, estate, command,
+#                     undo, items, data_change, state, at}. States: sending,
+#                     sent, live, declined, failed, fixed.
 # A commit with a job that is not `declined` is never deployed again, and a
 # project with a job that is `sending` or `sent` starts no other. A job is written
 # before it is sent and is sent with the same delivery id every time, so a restart
@@ -88,16 +105,30 @@
 # before delivery (exit 1, or exit 6 when another actor holds the lease) is
 # dropped; any other failure may have delivered it, so it stays.
 #
-# FAILURES ARE NOT HANDLED HERE. A deploy that never arrives stays `sent`, and so
-# holds its project. Undoing, stopping the project and telling the captain attach
-# there: `open` lists those jobs, each job holds the undo, and any state other
-# than `live` or `declined` keeps the project held.
+# FAILURE PATH. A release fails when its own check reports `fail <deploy-id>`,
+# when the live checker names an open deploy in `signal.failed`, or, for a
+# project with `deploy_how=on_merge`, when merged work is still not live
+# FM_DEPLOY_MERGE_FAIL_SECS (default 1800) after the newest merge.
+#   - Undo runs at most once, and only when the project's settings hold a usable
+#     undo command, no data change rode along (`data_change == "none"`), and a
+#     single local estate owns the project. If data changed, whether data
+#     changed is not known, or no undo is written, nothing is undone and the
+#     item says so.
+#   - `failure.json` records that undo was tried before calling `fm-send.sh`, so
+#     a restart or repeated signal never runs undo twice. A failed undo is
+#     reported and never retried.
+#   - While `failure.json` exists, automatic deploys of that project are stopped
+#     until `fm-deploy.sh fixed <project>` clears it; other projects continue.
+#   - One captain hold item (via bin/fm-captain-hold.sh) is raised per failure,
+#     naming what failed, whether it was undone, and the choice to fix forward
+#     or leave it. Repeated failure signals keep that single item.
 #
 # Signal (stdin of raise), schema fm-deploy-ready.v1:
 #   {schema, project, at: <epoch>, live: <commit>, commit: <newest commit>,
 #    merges: null | [{commit, url: null|<pull request>, merged_at: null|<epoch>,
 #                     files: null|[<path>], tasks: [{key, type, urgent, waits: [<key>]}]}],
-#    arrived: [<deploy id>]}
+#    arrived: [<deploy id>],
+#    failed?: [<deploy id> | {id: <deploy id>, reason?: <string>}]}
 #   null means it could not be read. A signal older than FM_DEPLOY_SIGNAL_MAX_AGE
 #   (default 1800) decides nothing, because more may have merged since.
 set -u
@@ -145,11 +176,32 @@ NO_DEPLOY='
     and test("^(readme(\\.txt)?|[^/]+\\.(md|rst|adoc))$|^docs/|^\\.github/workflows/[^/]+\\.ya?ml$"; "i");
   .merges != null and all(.merges[]; .files != null and all(.files[]; document))'
 
+# Classify whether a signal's merges carry a data change from recorded fields
+# only: "none", "changed", or "unknown".
+# shellcheck disable=SC2016 # The $ are jq's patterns' own.
+DATA_CHANGE='
+  def data_file:
+    if test("\\.(md|rst|adoc)$|^tests?/"; "i") then false
+    elif test("repair|backfill|one-?off|(^|/)fix-?data"; "i") then true
+    elif test("migrat|(^|/|[_-])(alembic|seeds?|schemas?)([_.-]|/|$)|\\.sql$"; "i") then true
+    else false end;
+  if .merges == null or (.merges | length) == 0 then "unknown"
+  elif any(.merges[]; .files == null) then "unknown"
+  elif any(.merges[].tasks[]; .type == "operation" or .type == null) then "unknown"
+  elif any(.merges[].files[]; data_file) then "changed"
+  else "none" end'
+
 usage() { sed -n '2,/^set -u$/p' "${BASH_SOURCE[0]}" | sed '$d; s/^# \{0,1\}//'; }
 die() { printf 'fm-deploy: %s\n' "$1" >&2; exit "${2:-1}"; }
 seconds() { case "$1" in ''|*[!0-9]*) printf '%s' "$2" ;; *) printf '%s' "$1" ;; esac; }
 now() { seconds "${FM_DEPLOY_NOW:-}" "$(date +%s)"; }
+fmt_utc() {  # <epoch>
+  date -u -d "@$1" '+%Y-%m-%dT%H:%M:%SZ' 2>/dev/null \
+    || date -u -r "$1" '+%Y-%m-%dT%H:%M:%SZ' 2>/dev/null \
+    || date -u '+%Y-%m-%dT%H:%M:%SZ'
+}
 SETTLE=$(seconds "${FM_DEPLOY_SETTLE_SECS:-}" 1800)
+MERGE_FAIL=$(seconds "${FM_DEPLOY_MERGE_FAIL_SECS:-}" 1800)
 REPEAT=$(seconds "${FM_DEPLOY_REPEAT_SECS:-}" 3600)
 MAX_AGE=$(seconds "${FM_DEPLOY_SIGNAL_MAX_AGE:-}" 1800)
 project_name() { case "$1" in ''|.*|-*|*[!A-Za-z0-9._-]*) return 1 ;; esac; }
@@ -173,11 +225,35 @@ signal_valid() {
   jq -e '.schema == "fm-deploy-ready.v1" and (.project | type == "string") and (.at | type == "number")
     and ([.commit, .live] | all(type == "string" and test("^[0-9a-f]{40}$")))
     and (.arrived | type == "array" and all(type == "string"))
+    and (.failed == null or (.failed | type == "array" and all(
+      (type == "string") or (type == "object" and (.id | type == "string")
+        and (.reason == null or (.reason | type == "string"))))))
     and (.merges == null or (.merges | type == "array" and all(
       (.commit | type == "string") and (.url == null or (.url | type == "string"))
       and (.merged_at == null or (.merged_at | type == "number"))
       and (.files == null or (.files | type == "array" and all(type == "string")))
       and (.tasks | type == "array" and all((.key | type == "string") and (.urgent | type == "boolean") and (.waits | type == "array"))))))' >/dev/null 2>&1
+}
+
+# Print `<job-file>\t<deploy-id>\t<reason>` for the first open job named in signal.failed.
+signal_failed_job() {  # <signal-json>
+  local signal=$1 job id state reason
+  for job in "$DIR"/jobs/*.json; do
+    [ -f "$job" ] || continue
+    state=$(jq -r .state "$job" 2>/dev/null)
+    case "$state" in sending|sent) ;; *) continue ;; esac
+    id=$(jq -r .id "$job" 2>/dev/null)
+    [ -n "$id" ] || continue
+    if reason=$(jq -re --arg id "$id" '
+      (.failed // [])[]
+      | if type == "string" then select(. == $id) | "the live checker reported the deploy failed"
+        else select(.id == $id) | (.reason // "the live checker reported the deploy failed") end' <<< "$signal" 2>/dev/null | head -n 1) \
+      && [ -n "$reason" ]; then
+      printf '%s\t%s\t%s\n' "$job" "$id" "$reason"
+      return 0
+    fi
+  done
+  return 1
 }
 
 # The epoch from which the merges count as settled; 0 for an urgent fix.
@@ -196,6 +272,12 @@ raise() {
     jq -e --argjson s "$signal" '.state != "live" and (.id | IN($s.arrived[]))' "$job" >/dev/null 2>&1 || continue
     jq -c --argjson at "$(now)" '.state = "live" | .live_at = $at' "$job" | put "$job" || die "cannot write $job"
   done
+  if [ ! -f "$DIR/failure.json" ] && signal_failed_job "$signal" >/dev/null; then
+    fm_wake_append check "deploy-ready:$project" "check: $project has a failed deploy; bin/fm-deploy.sh run $project decides" \
+      || die "cannot queue the wake"
+    rm -f "$DIR/raised"
+    return 0
+  fi
   [ "$(jq "$NO_DEPLOY" <<< "$signal")" = false ] || return 0
   time=$(now)
   [ "$time" -ge "$(jq --argjson settle "$SETTLE" "$SETTLED_AT" <<< "$signal")" ] || return 0
@@ -385,17 +467,170 @@ Command, run from an up-to-date copy of the project at exactly that commit: \(.c
 Tasks it takes live: \(if .items == [] then "none on record" else .items | join(", ") end)
 Before running it, confirm that the default branch still ends at that commit and that nothing is on hold. If either is not so, do not deploy.
 If you do not run the command at all, report this deploy id as declined, so that bin/fm-deploy.sh decline \(.id) closes it. Never report a command that started as declined.
-Run the command once, then its own check. If it fails or asks for anything, stop there, change nothing more, and report it as blocked with what you saw. The recorded undo is: \(.undo)
+Run the command once, then its own check. If it fails or asks for anything, stop there, change nothing more, and report this deploy id as failed with what you saw, so that bin/fm-deploy.sh fail \(.id) handles it. Do not run the undo yourself unless asked.
 Deploy id: \(.id)"' <<< "$1"
+}
+
+undo_usable() {  # <undo-string>: 0 when non-empty and not "cannot be undone..."
+  [ -n "$1" ] && ! printf '%s' "$1" | grep -Eiq '^cannot be undone'
+}
+
+undo_job_text() {  # <failure-json>
+  jq -r '"Undo a failed deploy of \(.project) as an ordinary job.
+Failed commit: \(.commit)
+Previous live commit: \(if .live == "" then "unknown" else .live end)
+Command, run from an up-to-date copy of the project: \(.undo_command)
+Run the undo command once. Never retry it if it fails or asks for anything.
+If it succeeds, report this undo id as succeeded so bin/fm-deploy.sh undo-result \(.undo_id) ok records it.
+If it fails or stops for anything, stop there, change nothing more, and report it as failed so bin/fm-deploy.sh undo-result \(.undo_id) failed --reason \"<what you saw>\" records it.
+Undo id: \(.undo_id)"' <<< "$1"
+}
+
+hold_cmd() {  # <args...>: invoke fm-captain-hold.sh with deterministic time when FM_DEPLOY_NOW is set
+  local hold_now=${FM_CAPTAIN_HOLD_NOW:-}
+  [ -n "$hold_now" ] || [ -z "${FM_DEPLOY_NOW:-}" ] || hold_now=$(fmt_utc "$(now)")
+  if [ -n "$hold_now" ]; then
+    FM_CAPTAIN_HOLD_NOW="$hold_now" "$SCRIPT_DIR/fm-captain-hold.sh" "$@"
+  else
+    "$SCRIPT_DIR/fm-captain-hold.sh" "$@"
+  fi
+}
+
+failure_item_reason() {  # <failure-json>
+  jq -r '
+    (if .undo_state == "sent" then "Undo was handed to \(.estate) once (undo id \(.undo_id))."
+     elif .undo_state == "sending" then "Undo was recorded as tried once for \(.estate) (undo id \(.undo_id)) and was not retried."
+     elif .undo_state == "succeeded" then "Undo succeeded in \(.estate) (undo id \(.undo_id)); earlier version restored."
+     elif .undo_state == "failed" then "Undo failed and was not retried: \(.undo_reason)."
+     else "Nothing was undone: \(.undo_reason)." end) as $undo
+    | "Deploy failed for \(.project) (\(.commit[0:12])): \(.reason).\n\n- \($undo)\n- Automatic deploys for \(.project) are stopped until this failure is marked fixed.\n- Fix forward or leave it?"' <<< "$1"
+}
+
+raise_failure_item() {  # <project> [refresh]: caller holds lock_project
+  local project=$1 refresh=${2:-} failure task reason
+  [ -f "$DIR/failure.json" ] || return 1
+  failure=$(cat "$DIR/failure.json") || return 1
+  task=$(jq -r .hold_task <<< "$failure")
+  if [ "$refresh" != refresh ] && [ "$(jq -r '.item_raised // false' <<< "$failure")" = true ]; then
+    return 0
+  fi
+  if [ "$refresh" = refresh ] && ! hold_cmd open "$task" >/dev/null 2>&1; then
+    return 0
+  fi
+  reason=$(failure_item_reason "$failure") || return 1
+  if hold_cmd hold "$task" \
+    --title "Deploy failed for $project" \
+    --repo "$project" \
+    --reason "$reason" \
+    --option "Fix it forward => Keep automatic deploys stopped until a fix is live and marked fixed" \
+    --option "Leave it => Keep this version as-is and clear the failure hold when ready" \
+    --recommend "Fix it forward" \
+    --unrelated >/dev/null 2>&1; then
+    jq -c '.item_raised = true' <<< "$failure" | put "$DIR/failure.json" || return 1
+    return 0
+  fi
+  return 1
+}
+
+# Handle a release failure for <project>. Caller holds lock_project.
+# Sets VERDICT=failed, SUMMARY, FAILURE_JSON.
+# Args: <project> <commit> <live> <deploy-id-or-empty> <job-file-or-empty> <reason> <data-change: none|changed|unknown>
+handle_failure() {
+  local project=$1 commit=$2 live=$3 deploy_id=$4 job_file=$5 reason=$6 data_change=$7
+  local fail_id undo_id='' undo_cmd='' undo_state=none undo_reason='' estate='' at hold_task failure rc=0
+  if [ -f "$DIR/failure.json" ]; then
+    raise_failure_item "$project" || true
+    FAILURE_JSON=$(cat "$DIR/failure.json")
+    fail_id=$(jq -r .id <<< "$FAILURE_JSON")
+    VERDICT=held SUMMARY="$project is not deployed: $project has an unfixed deploy failure ($fail_id); automatic deploys are stopped until it is marked fixed"
+    return 0
+  fi
+  at=$(now)
+  fail_id=$(printf '%s' "$project:$commit:$deploy_id" | sha256 | cut -c1-16)
+  hold_task="deploy-fail-$project-$fail_id"
+
+  local settings_ok=0 owner_ok=0
+  if settings "$project"; then settings_ok=1; undo_cmd=$SETTING_UNDO; fi
+  if owner "$project"; then owner_ok=1; estate=$OWNER; fi
+
+  if [ "$data_change" = changed ]; then
+    undo_reason="data changed in this release, so nothing was undone"
+  elif [ "$data_change" = unknown ]; then
+    undo_reason="whether data changed is not known, so nothing was undone"
+  elif [ "$settings_ok" = 0 ]; then
+    undo_reason="the deploy settings of $project could not be read, so nothing was undone"
+  elif ! undo_usable "$undo_cmd"; then
+    undo_reason="no undo is written for $project, so nothing was undone"
+  elif [ "$owner_ok" = 0 ]; then
+    undo_reason="no single estate on this machine owns $project, so nothing was undone"
+  else
+    undo_state=sending
+    undo_id=$(printf '%s' "undo:$project:$commit:$fail_id" | sha256 | cut -c1-16)
+  fi
+
+  failure=$(jq -cn --arg id "$fail_id" --arg p "$project" --arg c "$commit" --arg l "$live" \
+    --arg did "$deploy_id" --arg estate "$estate" --arg r "$reason" --argjson at "$at" \
+    --arg dc "$data_change" --arg uc "$undo_cmd" --arg us "$undo_state" --arg uid "$undo_id" \
+    --arg ur "$undo_reason" --arg ht "$hold_task" \
+    '{id: $id, project: $p, commit: $c, live: $l, deploy_id: $did, estate: $estate, reason: $r,
+      detected_at: $at, data_change: $dc, undo_command: $uc, undo_state: $us, undo_id: $uid,
+      undo_tried_at: (if $us == "sending" then $at else null end), undo_reason: $ur,
+      hold_task: $ht, item_raised: false}')
+  # Record that undo was tried BEFORE running it so a restart or repeat never runs it twice.
+  put "$DIR/failure.json" <<< "$failure" || die "cannot write $DIR/failure.json"
+  if [ -n "$job_file" ] && [ -f "$job_file" ]; then
+    jq -c --arg fid "$fail_id" --arg r "$reason" --argjson at "$at" \
+      '.state = "failed" | .failed_at = $at | .failure_id = $fid | .failure_reason = $r' "$job_file" \
+      | put "$job_file" || die "cannot write $job_file"
+  fi
+  crash_point undo-sending
+
+  if [ "$undo_state" = sending ]; then
+    "$SCRIPT_DIR/fm-send.sh" "$estate" --fire-and-forget "$undo_id" "$(undo_job_text "$failure")" >/dev/null 2>"$DIR/undo-send.err" || rc=$?
+    if [ "$rc" -eq 0 ]; then
+      failure=$(jq -c '.undo_state = "sent"' <<< "$failure")
+    else
+      failure=$(jq -c --arg ur "could not hand undo to $estate (exit $rc)" \
+        '.undo_state = "failed" | .undo_reason = $ur' <<< "$failure")
+    fi
+    put "$DIR/failure.json" <<< "$failure" || die "cannot write $DIR/failure.json"
+    crash_point undo-sent
+  fi
+
+  raise_failure_item "$project" || true
+  FAILURE_JSON=$(cat "$DIR/failure.json")
+  undo_state=$(jq -r .undo_state <<< "$FAILURE_JSON")
+  undo_reason=$(jq -r .undo_reason <<< "$FAILURE_JSON")
+  VERDICT=failed
+  case "$undo_state" in
+    sent) SUMMARY="$project ${commit:0:12} deploy failed ($reason); undo handed to $estate once; automatic deploys stopped until fixed" ;;
+    failed) SUMMARY="$project ${commit:0:12} deploy failed ($reason); undo failed ($undo_reason) and was not retried; automatic deploys stopped until fixed" ;;
+    *) SUMMARY="$project ${commit:0:12} deploy failed ($reason); $undo_reason; automatic deploys stopped until fixed" ;;
+  esac
 }
 
 decide() {  # <project> [keep-switch]: sets VERDICT, SUMMARY, COMMIT, PROOFS, SIGNAL_STALE
   local project=$1 keep_switch=${2:-} signal job state commands undo from='' id file prior='' fresh=1 sent=0
+  local fail_info fail_job fail_id fail_reason fail_commit fail_live fail_dc newest_merge
   REASONS=() VERDICT=held SUMMARY='' COMMIT='' PROOFS='[]' SIGNAL_STALE=0
   if ! signal=$(jq -c . "$DIR/signal.json" 2>/dev/null) || ! signal_valid <<< "$signal"; then
     no 'the ready signal could not be read'; return
   fi
   COMMIT=$(jq -r .commit <<< "$signal")
+  if [ -f "$DIR/failure.json" ]; then
+    raise_failure_item "$project" || true
+    fail_id=$(jq -r .id "$DIR/failure.json" 2>/dev/null)
+    no "$project has an unfixed deploy failure ($fail_id); automatic deploys are stopped until it is marked fixed"
+    return
+  fi
+  if fail_info=$(signal_failed_job "$signal"); then
+    IFS=$'\t' read -r fail_job fail_id fail_reason <<< "$fail_info"
+    fail_commit=$(jq -r .commit "$fail_job" 2>/dev/null)
+    fail_live=$(jq -r '.live // ""' "$fail_job" 2>/dev/null)
+    fail_dc=$(jq -r '.data_change // "unknown"' "$fail_job" 2>/dev/null)
+    handle_failure "$project" "$fail_commit" "$fail_live" "$fail_id" "$fail_job" "$fail_reason" "$fail_dc"
+    return
+  fi
   if [ "$(jq "$NO_DEPLOY" <<< "$signal")" = true ]; then VERDICT=nothing SUMMARY="$project has nothing waiting that needs a deploy"; return; fi
   if [ "$(now)" -gt $(($(jq '.at | floor' <<< "$signal") + MAX_AGE)) ]; then
     rm -f "$DIR/raised"
@@ -411,7 +646,7 @@ decide() {  # <project> [keep-switch]: sets VERDICT, SUMMARY, COMMIT, PROOFS, SI
     [ "$state" != declined ] || continue
     if [ "$job" = "$DIR/jobs/$COMMIT.json" ]; then
       [ "$state" = sending ] || { no "commit ${COMMIT:0:12} was already handed over for a deploy"; return; }
-    elif [ "$state" != live ]; then
+    elif [ "$state" != live ] && [ "$state" != fixed ]; then
       no "the deploy of $(basename "$job" .json | cut -c1-12) is not live yet"; return
     fi
   done
@@ -421,6 +656,26 @@ decide() {  # <project> [keep-switch]: sets VERDICT, SUMMARY, COMMIT, PROOFS, SI
     no "the deploy settings of $project could not be read"
   else
     commands=$SETTING_COMMAND undo=$SETTING_UNDO
+    if [ "$SETTING_HOW" = on_merge ]; then
+      if [ "$(jq '.merges == null or (.merges | length) == 0 or any(.merges[]; .merged_at == null)' <<< "$signal")" = true ]; then
+        no 'the merge time could not be read'
+        return
+      fi
+      newest_merge=$(jq '[.merges[].merged_at] | max | floor' <<< "$signal")
+      if [ "$(now)" -lt $((newest_merge + MERGE_FAIL)) ]; then
+        rm -f "$DIR/raised"
+        no "$project releases on merge and is not $((MERGE_FAIL / 60)) minutes past the last merge yet"
+        return
+      fi
+      if [ "$SWITCH" != on ]; then
+        VERDICT=off SUMMARY="$project ${COMMIT:0:12} has been not live for over $((MERGE_FAIL / 60)) minutes after merge, but its switch is off"
+        return
+      fi
+      fail_dc=$(jq -r "$DATA_CHANGE" <<< "$signal")
+      fail_live=$(jq -r .live <<< "$signal")
+      handle_failure "$project" "$COMMIT" "$fail_live" "" "" "not live $((MERGE_FAIL / 60)) minutes after merge" "$fail_dc"
+      return
+    fi
     case "$SETTING_HOW" in
       command) [ -n "$commands" ] || no 'no deploy command is written down' ;;
       '') no 'how it deploys is not written down' ;;
@@ -448,10 +703,11 @@ decide() {  # <project> [keep-switch]: sets VERDICT, SUMMARY, COMMIT, PROOFS, SI
   fi
   file="$DIR/jobs/$COMMIT.json"
   [ ! -f "$file" ] || prior=$(cat "$file")
+  fail_dc=$(jq -r "$DATA_CHANGE" <<< "$signal")
   job=$(jq -cn --argjson s "$signal" --arg id "$(printf '%s' "$project:$COMMIT:$(jq -r .id <<< "$prior")" | sha256 | cut -c1-16)" --arg estate "$id" \
-    --arg command "$commands" --arg undo "$undo" --argjson at "$(now)" --argjson proofs "$PROOFS" \
-    '{id: $id, project: $s.project, commit: $s.commit, estate: $estate, command: $command, undo: $undo,
-      items: ([$s.merges[].tasks[].key] | unique), checks: $proofs, state: "sending", at: $at}')
+    --arg command "$commands" --arg undo "$undo" --arg dc "$fail_dc" --argjson at "$(now)" --argjson proofs "$PROOFS" \
+    '{id: $id, project: $s.project, commit: $s.commit, live: $s.live, estate: $estate, command: $command, undo: $undo,
+      data_change: $dc, items: ([$s.merges[].tasks[].key] | unique), checks: $proofs, state: "sending", at: $at}')
   # A job already written may already have been sent: only the same one may go again.
   if [ "$(jq -r .state <<< "$prior")" = sending ]; then
     fresh=0
@@ -510,20 +766,117 @@ decline() {  # <deploy-id>
   for job in "$DEPLOYS"/*/jobs/*.json; do
     [ -f "$job" ] && [ "$(jq -r .id "$job" 2>/dev/null)" = "$1" ] || continue
     lock_project "$(basename "${job%/jobs/*}")"
-    jq -ce --arg id "$1" --argjson at "$(now)" 'select(.id == $id and .state != "live") | .state = "declined" | .declined_at = $at' "$job" \
-      | put "$job" || die "deploy $1 is live, or could not be closed"
+    jq -ce --arg id "$1" --argjson at "$(now)" 'select(.id == $id and (.state == "sending" or .state == "sent")) | .state = "declined" | .declined_at = $at' "$job" \
+      | put "$job" || die "deploy $1 cannot be declined (it is live, failed, or already closed)"
     return 0
   done
   die "no deploy has the id $1"
+}
+
+cmd_fail() {  # <deploy-id> [--reason <why>] [--data-changed | --data-change-unknown]
+  local id=${1:-} reason='the deploy check failed' dc_override='' job project state commit live dc decision
+  [ -n "$id" ] || die 'usage: fm-deploy.sh fail <deploy-id> [--reason <why>] [--data-changed | --data-change-unknown]' 2
+  shift
+  while [ "$#" -gt 0 ]; do
+    case "$1" in
+      --reason) [ "$#" -ge 2 ] || die 'usage: fm-deploy.sh fail <deploy-id> [--reason <why>] [--data-changed | --data-change-unknown]' 2; reason=$2; shift 2 ;;
+      --data-changed) [ -z "$dc_override" ] || die 'choose at most one of --data-changed or --data-change-unknown' 2; dc_override=changed; shift ;;
+      --data-change-unknown) [ -z "$dc_override" ] || die 'choose at most one of --data-changed or --data-change-unknown' 2; dc_override=unknown; shift ;;
+      *) die 'usage: fm-deploy.sh fail <deploy-id> [--reason <why>] [--data-changed | --data-change-unknown]' 2 ;;
+    esac
+  done
+  for job in "$DEPLOYS"/*/jobs/*.json; do
+    [ -f "$job" ] && [ "$(jq -r .id "$job" 2>/dev/null)" = "$id" ] || continue
+    project=$(basename "${job%/jobs/*}")
+    lock_project "$project"
+    state=$(jq -r .state "$job" 2>/dev/null)
+    case "$state" in
+      live) die "deploy $id is already live" ;;
+      declined) die "deploy $id was declined and never ran" ;;
+    esac
+    commit=$(jq -r .commit "$job")
+    live=$(jq -r '.live // ""' "$job")
+    dc=${dc_override:-$(jq -r '.data_change // "unknown"' "$job")}
+    handle_failure "$project" "$commit" "$live" "$id" "$job" "$reason" "$dc"
+    decision=$(jq -cn --arg p "$project" --arg v "$VERDICT" --arg s "$SUMMARY" --arg c "$commit" --argjson at "$(now)" \
+      '{project: $p, at: $at, event: "", verdict: $v, commit: $c, summary: $s, reasons: [], checks: [], changed: true}')
+    put "$DIR/last.json" <<< "$decision" || die "cannot write $DIR/last.json"
+    jq -c --arg v "$VERDICT" --arg s "$SUMMARY" \
+      '{verdict: $v, summary: $s, failure_id: .id, undo_state, hold_task}' <<< "$FAILURE_JSON"
+    return 0
+  done
+  die "no deploy has the id $id"
+}
+
+cmd_undo_result() {  # <undo-id> ok|failed [--reason <why>]
+  local uid=${1:-} outcome=${2:-} reason='undo failed' ffile project cur_state new_state
+  case "$outcome" in ok|failed) ;; *) die 'usage: fm-deploy.sh undo-result <undo-id> ok|failed [--reason <why>]' 2 ;; esac
+  [ -n "$uid" ] || die 'usage: fm-deploy.sh undo-result <undo-id> ok|failed [--reason <why>]' 2
+  shift 2
+  while [ "$#" -gt 0 ]; do
+    case "$1" in
+      --reason) [ "$#" -ge 2 ] || die 'usage: fm-deploy.sh undo-result <undo-id> ok|failed [--reason <why>]' 2; reason=$2; shift 2 ;;
+      *) die 'usage: fm-deploy.sh undo-result <undo-id> ok|failed [--reason <why>]' 2 ;;
+    esac
+  done
+  [ "$outcome" = ok ] && new_state=succeeded || new_state=failed
+  for ffile in "$DEPLOYS"/*/failure.json; do
+    [ -f "$ffile" ] && [ "$(jq -r .undo_id "$ffile" 2>/dev/null)" = "$uid" ] || continue
+    project=$(basename "${ffile%/failure.json}")
+    lock_project "$project"
+    cur_state=$(jq -r .undo_state "$DIR/failure.json" 2>/dev/null)
+    if [ "$cur_state" = "$new_state" ]; then
+      jq -c '{project, failure_id: .id, undo_id, undo_state}' "$DIR/failure.json"
+      return 0
+    fi
+    case "$cur_state" in
+      sending|sent) ;;
+      *) die "undo $uid is already $cur_state" ;;
+    esac
+    if [ "$new_state" = succeeded ]; then
+      jq -c --argjson at "$(now)" '.undo_state = "succeeded" | .undo_finished_at = $at | .undo_reason = ""' "$DIR/failure.json" \
+        | put "$DIR/failure.json" || die "cannot write $DIR/failure.json"
+    else
+      jq -c --arg r "$reason" --argjson at "$(now)" '.undo_state = "failed" | .undo_finished_at = $at | .undo_reason = $r' "$DIR/failure.json" \
+        | put "$DIR/failure.json" || die "cannot write $DIR/failure.json"
+    fi
+    raise_failure_item "$project" refresh || true
+    jq -c '{project, failure_id: .id, undo_id, undo_state}' "$DIR/failure.json"
+    return 0
+  done
+  die "no active undo has the id $uid"
+}
+
+cmd_fixed() {  # <project>
+  local project=${1:-} at fail_id commit deploy_id job
+  project_name "$project" || die 'usage: fm-deploy.sh fixed <project>' 2
+  lock_project "$project"
+  [ -f "$DIR/failure.json" ] || die "no unfixed deploy failure for $project"
+  at=$(now)
+  fail_id=$(jq -r .id "$DIR/failure.json")
+  commit=$(jq -r .commit "$DIR/failure.json")
+  deploy_id=$(jq -r '.deploy_id // ""' "$DIR/failure.json")
+  mkdir -p "$DIR/failures" || die "cannot write $DIR/failures"
+  jq -c --argjson at "$at" '.fixed_at = $at' "$DIR/failure.json" \
+    | put "$DIR/failures/$fail_id.json" || die "cannot archive $DIR/failure.json"
+  job="$DIR/jobs/$commit.json"
+  if [ -n "$deploy_id" ] && [ -f "$job" ] && [ "$(jq -r '.id + ":" + .state' "$job" 2>/dev/null)" = "$deploy_id:failed" ]; then
+    jq -c --argjson at "$at" '.state = "fixed" | .fixed_at = $at' "$job" | put "$job" || die "cannot write $job"
+  fi
+  rm -f "$DIR/failure.json" "$DIR/raised"
+  jq -cn --arg p "$project" --arg fid "$fail_id" --argjson at "$at" '{project: $p, failure_id: $fid, fixed_at: $at}'
 }
 
 case "${1:-}" in
   raise) [ "$#" -eq 1 ] || die 'usage: fm-deploy.sh raise < signal.json' 2; raise ;;
   run) shift; run "$@" ;;
   decline) [ "$#" -eq 2 ] || die 'usage: fm-deploy.sh decline <deploy-id>' 2; decline "$2" ;;
+  fail) shift; cmd_fail "$@" ;;
+  undo-result) shift; cmd_undo_result "$@" ;;
+  fixed) [ "$#" -eq 2 ] || die 'usage: fm-deploy.sh fixed <project>' 2; cmd_fixed "$2" ;;
   open)
     for job in "$DEPLOYS"/*/jobs/*.json; do
-      [ ! -f "$job" ] || jq -c 'select(.state != "live" and .state != "declined") | {id, project, commit, state}' "$job"
+      [ ! -f "$job" ] || jq -c 'select(.state == "sending" or .state == "sent") | {id, project, commit, state}' "$job"
     done ;;
   status)
     for last in "$DEPLOYS"/${2:-*}/last.json; do
