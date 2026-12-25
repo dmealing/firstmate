@@ -180,12 +180,14 @@ The listener writes back onto the item twice, with no model turn, so Quarterdeck
 2. **Result.** When the home has acted, it writes one line saying so: closed, closed as already done, released, released to the backlog, released to start now, released to go next, dropped, parked, re-held until a date, re-checking, or not applied with the reason.
    A command that offers a `result` subcommand takes the line there, as `--text <line>` where the command declares that flag - the current Quarterdeck command requires it and refuses a positional line - and positionally where it does not.
    A command with no `result` subcommand gets the line as the item body's final `Result: <line>` line through `add`, replacing any earlier one, which also works on a resolved item.
+   Where the command declares `--status`, a `not applied` line is sent with `--status failed` and every other line with `--status done`.
    A result Quarterdeck does not take never fails the capture: the answer stays applied, and the failure is reported on stderr where the write is rerun, so a break in the command stays visible.
 
 When Quarterdeck sends a response id with an answer or snooze, both writes name that response with `--response <id>` wherever the installed command declares the flag, and use the forms above otherwise.
 
 An answer that closes the call retires its item.
-An answer or snooze that is refused keeps its `not applied` result on Quarterdeck and is retried after half an hour, or at once when the captain changes it; the listener keeps that retry on its own per-key record because the answer is already acknowledged.
+An answer over the [recorded limit](captain-hold-lifecycle.md#answer-time-resolution) leaves the task held, says so on the result line, and is not retried until the captain answers again.
+Any other answer or snooze that is refused keeps its `not applied` result on Quarterdeck and is retried after half an hour, or at once when the captain changes it; the listener keeps that retry on its own per-key record because the answer is already acknowledged.
 A release is refused while the away-posture record exists, exactly as in every other channel, so such an answer waits on Quarterdeck until the captain is back; whether a Quarterdeck answer should count as attended is an open security decision, because the tailnet is Quarterdeck's only login.
 While the home's session is open (or run by the dispatcher), a capture in which every press was fully applied and needs nobody - Backlog, Drop, Already done, structured Done (`action: "done"`), "Not sure I ever want this", Later snooze, notice Already done, or a `needs-answer` notice, each with no typed words - raises no wake, so no model starts and the supervisor sees the press at its next look.
 When `config/fleet-ledger` is enabled, each such press leaves one `decision.made` journal line: an `attempts: 0` line from the listener, or for `needs-answer` the conversion decision's own record.
