@@ -36,7 +36,7 @@ Most repeat looks at a task find nothing new, so a script takes those: a follow-
 A look a model books keeps the facts it started from, and when it comes due the script compares them with what is recorded now.
 When all are the same it books the next look and writes one journal line with class `look`; when any differs, the event goes to a model as before.
 A model still looks once a task has gone four hours without one, and booking again never moves that limit.
-In doubt it is a model: a fact that cannot be read, no stored facts, no task, a wait for a state, an open question, blocker or failure, or a promise to the captain.
+In doubt it is a model: a fact that cannot be read, no stored facts, no task, a wait for a state, an open question, blocker or failure, a second mate, or a promise to the captain.
 A timed follow-up counts as a check only when it names a state that would make it pointless; without one it must happen at its time, so a model does it.
 The script only books again: it closes, merges, and cancels nothing.
 [`bin/fm-look.sh`](../bin/fm-look.sh) owns the facts and the comparison, and [`bin/fm-dispatcher.sh`](../bin/fm-dispatcher.sh) the setting for the limit.
