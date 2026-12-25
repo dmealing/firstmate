@@ -328,7 +328,7 @@ fm_dispatch_live_overdue() (  # <state-dir>
     [ "$n" -le "$newest" ] || newest=$n
   done
   [ "$due" = 1 ] || exit 0
-  what='an instruction' oldest= kept='The instruction is'
+  what='an instruction' oldest='' kept='The instruction is'
   [ "$count" = 1 ] || what="$count instructions" oldest=', the oldest' kept='They are'
   newest=$(printf '%03d.msg' "$newest")
   fm_dispatch_news "$1" "live-$newest" "Firstmate's main session has not picked up $what" \
