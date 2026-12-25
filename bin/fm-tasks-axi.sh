@@ -55,7 +55,10 @@
 # dispatches it in (fm_tasks_axi_ready_by_priority in bin/fm-tasks-axi-lib.sh
 # owns it); with --include-held, held rows follow the explicit queue order too.
 # When neither priorities nor the queue order can be read it prints tasks-axi's
-# own order.
+# own order. In a home the Plan copies, `ready` also leaves out any task
+# stopped by an open non-capacity Plan hold on the task, its epic, or its
+# initiative (bin/fm-plan-start-lib.sh owns that rule); if the Plan cannot be
+# read, a warning goes to stderr and the listing keeps tasks-axi's rows intact.
 #
 # Why it exists: a bare `tasks-axi` resolves the tracked `.tasks.toml` paths
 # against its working directory, so from the code root it forks the queue
@@ -121,6 +124,8 @@ DATA="${FM_DATA_OVERRIDE:-$FM_HOME/data}"
 . "$SCRIPT_DIR/fm-hold-reason-lib.sh"
 # shellcheck source=bin/fm-plan-parent-lib.sh disable=SC1091
 . "$SCRIPT_DIR/fm-plan-parent-lib.sh"
+# shellcheck source=bin/fm-plan-start-lib.sh disable=SC1091
+. "$SCRIPT_DIR/fm-plan-start-lib.sh"
 # shellcheck source=bin/fm-plan-checks-lib.sh disable=SC1091
 . "$SCRIPT_DIR/fm-plan-checks-lib.sh"
 
@@ -464,6 +469,13 @@ case "${1:-}" in
       priorities=$(tasks-axi list --state queued --fields priority 2>/dev/null) || priorities=
       if [ -n "$priorities" ] || [ -n "$queue_order" ]; then
         ready_out=$(fm_tasks_axi_ready_by_priority "$ready_out" "$priorities" "$queue_order")
+      fi
+      ready_ids=$(fm_tasks_axi_ready_ids "$ready_out")
+      if [ -n "$ready_ids" ]; then
+        drop_ids=$(cd "$CALLER_DIR" && fm_plan_ready_held_ids "$FM_HOME" "$DATA" "$ready_ids")
+        if [ -n "$drop_ids" ]; then
+          ready_out=$(fm_tasks_axi_ready_drop_ids "$ready_out" "$drop_ids")
+        fi
       fi
     fi
     [ -z "$ready_out" ] || printf '%s\n' "$ready_out"
