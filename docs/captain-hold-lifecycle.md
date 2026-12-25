@@ -576,7 +576,8 @@ It then finishes any still-recorded dependency-edge cleanup without rewriting th
 
 ## Verification record
 
-The focused end-to-end regression suite is `tests/fm-captain-hold-lifecycle.test.sh`, using only synthetic identities and decision text.
+The focused end-to-end regression suite uses only synthetic identities and decision text.
+It runs as separate scripts so they can run side by side: `tests/fm-captain-hold-lifecycle.test.sh`, `tests/fm-captain-hold-answers.test.sh`, `tests/fm-captain-hold-channels.test.sh`, `tests/fm-captain-hold-reconcile.test.sh`, and `tests/fm-captain-hold-records.test.sh`.
 It proves the behaviors below.
 The suite does not test the accepted merge-to-cleanup re-hold window or asynchronous queued-forge landing because those events occur after the locally serialized merge command has returned.
 
@@ -736,7 +737,7 @@ Projection and decision-text rendering regressions live in three suites:
 The exact commands and their summarized outputs are recorded in the shipping PR's evidence.
 To refresh this record, run:
 
-- The four suites above: `tests/fm-captain-hold-lifecycle.test.sh`, `tests/fm-classify-decision-key.test.sh`, `tests/fm-fleet-snapshot-view.test.sh`, and `tests/fm-bearings-snapshot.test.sh`.
+- The suites above: `tests/fm-captain-hold-lifecycle.test.sh`, `tests/fm-captain-hold-answers.test.sh`, `tests/fm-captain-hold-channels.test.sh`, `tests/fm-captain-hold-reconcile.test.sh`, `tests/fm-captain-hold-records.test.sh`, `tests/fm-classify-decision-key.test.sh`, `tests/fm-fleet-snapshot-view.test.sh`, and `tests/fm-bearings-snapshot.test.sh`.
 - `tests/fm-send-resolve-key.test.sh`, `tests/fm-bearings-board.test.sh`, `tests/fm-bearings-board-render.test.sh`, and `tests/fm-procevent.test.sh`.
 - `bin/fm-lint.sh`.
 
