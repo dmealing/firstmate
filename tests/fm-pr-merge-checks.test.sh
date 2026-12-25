@@ -1412,6 +1412,193 @@ test_github_stale_base_refuses_and_override_waives() {
   pass "fm-pr-merge refuses a head behind the base branch on GitHub and honours the attended override"
 }
 
+test_github_private_names_refuses_public_and_skips_private() {
+  local case_dir head rc list="$TMP_ROOT/pn-merge-list.txt"
+  printf 'zircon-vault\n' > "$list"
+  use_list() {
+    mkdir -p "$1/home/config" && printf '%s\n' "$list" > "$1/home/config/private-names-list"
+    printf '{"title":"plain","body":"plain"}\n' > "$1/github-text.json"
+  }
+
+  # 1. Public PR checked via local worktree: added private name refuses before gh pr merge.
+  case_dir=$(make_case github-pn-local)
+  use_list "$case_dir"
+  git -C "$case_dir/wt" checkout -qb fm/pn
+  printf 'ok\ncontains ZIRCON-VAULT\n' > "$case_dir/wt/leaked.txt"
+  git -C "$case_dir/wt" add leaked.txt && git -C "$case_dir/wt" commit -qm "add file"
+  head=$(git -C "$case_dir/wt" rev-parse HEAD)
+  add_gh_mocks "$case_dir" "$head"
+  set +e
+  run_pr_merge "$case_dir" task-x1 https://github.com/example/repo/pull/130 \
+    > "$case_dir/stdout" 2> "$case_dir/stderr"
+  rc=$?
+  set -e
+  expect_code 1 "$rc" "github-pn-local: private name in public PR must refuse"
+  assert_grep 'leaked.txt:2' "$case_dir/stderr" "github-pn-local: must print file:line"
+  assert_no_grep 'ZIRCON-VAULT' "$case_dir/stderr" "github-pn-local: must never print the private name"
+  assert_no_grep 'pr merge' "$case_dir/gh.log" "github-pn-local: gh pr merge ran despite private name"
+
+  # 2. Public PR whose head is only on the forge: falls back to compare diff and still refuses.
+  case_dir=$(make_case github-pn-remote)
+  use_list "$case_dir"
+  head=1212121212121212121212121212121212121212
+  add_gh_mocks "$case_dir" "$head"
+  cat > "$case_dir/github-compare.diff" <<'DIFF'
+diff --git a/remote.txt b/remote.txt
+--- /dev/null
++++ b/remote.txt
+@@ -0,0 +1,2 @@
++line one
++hit zircon-vault here
+DIFF
+  : > "$case_dir/github-compare-commits"
+  set +e
+  run_pr_merge "$case_dir" task-x1 https://github.com/example/repo/pull/131 \
+    > "$case_dir/stdout" 2> "$case_dir/stderr"
+  rc=$?
+  set -e
+  expect_code 1 "$rc" "github-pn-remote: private name in forge diff must refuse"
+  assert_grep 'remote.txt:2' "$case_dir/stderr" "github-pn-remote: must print file:line"
+  assert_no_grep 'zircon-vault' "$case_dir/stderr" "github-pn-remote: must never print the private name"
+  assert_no_grep 'pr merge' "$case_dir/gh.log" "github-pn-remote: gh pr merge ran despite forge diff hit"
+
+  # 3. Private GitHub repo skips private-names check and merges normally.
+  case_dir=$(make_case github-pn-private)
+  use_list "$case_dir"
+  git -C "$case_dir/wt" checkout -qb fm/pn-priv
+  printf 'zircon-vault\n' > "$case_dir/wt/priv.txt"
+  git -C "$case_dir/wt" add priv.txt && git -C "$case_dir/wt" commit -qm "private ok"
+  head=$(git -C "$case_dir/wt" rev-parse HEAD)
+  add_gh_mocks "$case_dir" "$head"
+  : > "$case_dir/github-repo-private"
+  run_pr_merge "$case_dir" task-x1 https://github.com/example/repo/pull/132 \
+    > "$case_dir/stdout" 2> "$case_dir/stderr" \
+    || fail "github-pn-private: private repo must merge"$'\n'"$(cat "$case_dir/stderr")"
+  assert_logged_gh_merge "$case_dir" 132 example/repo --squash
+
+  # 4. A name one commit adds and a later one removes is absent from the net
+  # diff but still in that commit's own patch.
+  case_dir=$(make_case github-pn-history)
+  use_list "$case_dir"
+  head=1313131313131313131313131313131313131313
+  add_gh_mocks "$case_dir" "$head"
+  cat > "$case_dir/github-compare.patch" <<'PATCH'
+From 1111111111111111111111111111111111111111 Mon Sep 17 00:00:00 2001
+Subject: [PATCH] add
+
+---
+diff --git a/gone.txt b/gone.txt
+new file mode 100644
+--- /dev/null
++++ b/gone.txt
+@@ -0,0 +1 @@
++zircon-vault
+PATCH
+  : > "$case_dir/github-compare.diff"
+  : > "$case_dir/github-compare-commits"
+  set +e
+  run_pr_merge "$case_dir" task-x1 https://github.com/example/repo/pull/133 \
+    > "$case_dir/stdout" 2> "$case_dir/stderr"
+  rc=$?
+  set -e
+  expect_code 1 "$rc" "github-pn-history: a name in an earlier commit must refuse"
+  assert_grep 'gone.txt:1' "$case_dir/stderr" "github-pn-history: must print file:line"
+  assert_no_grep 'pr merge' "$case_dir/gh.log" "github-pn-history: gh pr merge ran"
+
+  # 5. Commit text typed only at merge time.
+  case_dir=$(make_case github-pn-subject)
+  use_list "$case_dir"
+  git -C "$case_dir/wt" checkout -qb fm/pn-subject
+  printf 'clean\n' > "$case_dir/wt/clean.txt"
+  git -C "$case_dir/wt" add clean.txt && git -C "$case_dir/wt" commit -qm clean
+  head=$(git -C "$case_dir/wt" rev-parse HEAD)
+  add_gh_mocks "$case_dir" "$head"
+  printf 'intro\nabout zircon-vault\n' > "$case_dir/body.txt"
+  set +e
+  run_pr_merge "$case_dir" task-x1 https://github.com/example/repo/pull/134 \
+    -- --squash --subject 'ship zircon-vault' --body-file "$case_dir/body.txt" \
+    > "$case_dir/stdout" 2> "$case_dir/stderr"
+  rc=$?
+  set -e
+  expect_code 1 "$rc" "github-pn-subject: a private name in the commit text must refuse"
+  assert_grep 'merge-arguments:3' "$case_dir/stderr" "github-pn-subject: must name the argument line"
+  assert_grep 'merge-body-file:2' "$case_dir/stderr" "github-pn-subject: must name the body file line"
+  assert_no_grep 'zircon-vault' "$case_dir/stderr" "github-pn-subject: must never print the private name"
+  assert_no_grep 'pr merge' "$case_dir/gh.log" "github-pn-subject: gh pr merge ran"
+
+  # gh reads -F from inside a short-option cluster, attached or as the next word.
+  # The file name has no d or R, which the merge-argument guards refuse.
+  local form
+  cp "$case_dir/body.txt" "$case_dir/msg.txt"
+  for form in '-sFmsg.txt' '-sF=msg.txt' '-sF msg.txt'; do
+    : > "$case_dir/gh.log"
+    set +e
+    # shellcheck disable=SC2086 # The separated form is two arguments.
+    (cd "$case_dir" && run_pr_merge "$case_dir" task-x1 https://github.com/example/repo/pull/134 \
+      -- $form) > "$case_dir/stdout" 2> "$case_dir/stderr"
+    rc=$?
+    set -e
+    expect_code 1 "$rc" "github-pn-cluster $form: a name in the body file must refuse"
+    assert_grep 'merge-body-file:2' "$case_dir/stderr" "github-pn-cluster $form: must name the body file line"
+    assert_no_grep 'pr merge' "$case_dir/gh.log" "github-pn-cluster $form: gh pr merge ran"
+  done
+
+  # 6. The pull request title becomes commit text too.
+  case_dir=$(make_case github-pn-title)
+  use_list "$case_dir"
+  git -C "$case_dir/wt" checkout -qb fm/pn-title
+  printf 'clean\n' > "$case_dir/wt/clean.txt"
+  git -C "$case_dir/wt" add clean.txt && git -C "$case_dir/wt" commit -qm clean
+  head=$(git -C "$case_dir/wt" rev-parse HEAD)
+  add_gh_mocks "$case_dir" "$head"
+  printf '{"title":"ship zircon-vault","body":"plain"}\n' > "$case_dir/github-text.json"
+  set +e
+  run_pr_merge "$case_dir" task-x1 https://github.com/example/repo/pull/135 \
+    > "$case_dir/stdout" 2> "$case_dir/stderr"
+  rc=$?
+  set -e
+  expect_code 1 "$rc" "github-pn-title: a private name in the PR title must refuse"
+  assert_grep 'pr-title:1' "$case_dir/stderr" "github-pn-title: must name the text and line"
+  assert_no_grep 'zircon-vault' "$case_dir/stderr" "github-pn-title: must never print the private name"
+  assert_no_grep 'pr merge' "$case_dir/gh.log" "github-pn-title: gh pr merge ran"
+
+  # 7. Private GitLab and Forgejo repos skip via shared visibility; public ones
+  # whose head is absent from the local copy refuse cleanly.
+  case_dir=$(make_gitlab_case gitlab-pn-private)
+  use_list "$case_dir"
+  printf '{"visibility":"private"}\n' > "$case_dir/glab-project.json"
+  run_pr_merge "$case_dir" task-x1 "$MR_URL" > "$case_dir/stdout" 2> "$case_dir/stderr" \
+    || fail "gitlab-pn-private: private GitLab repo must merge"$'\n'"$(cat "$case_dir/stderr")"
+
+  case_dir=$(make_gitlab_case gitlab-pn-public-missing-head)
+  use_list "$case_dir"
+  printf '{"visibility":"public"}\n' > "$case_dir/glab-project.json"
+  set +e
+  run_pr_merge "$case_dir" task-x1 "$MR_URL" > "$case_dir/stdout" 2> "$case_dir/stderr"
+  rc=$?
+  set -e
+  expect_code 1 "$rc" "gitlab-pn-public-missing-head: public GitLab MR without local head must refuse"
+  assert_grep 'could not inspect PR diff' "$case_dir/stderr" "gitlab-pn-public-missing-head: refusal must name missing diff"
+
+  case_dir=$(make_forgejo_case forgejo-pn-private)
+  use_list "$case_dir"
+  printf '{"default_merge_style":"merge","private":true}\n' > "$case_dir/tea-repo.json"
+  run_pr_merge "$case_dir" task-x1 "$FJ_URL" > "$case_dir/stdout" 2> "$case_dir/stderr" \
+    || fail "forgejo-pn-private: private Forgejo repo must merge"$'\n'"$(cat "$case_dir/stderr")"
+
+  case_dir=$(make_forgejo_case forgejo-pn-public-missing-head)
+  use_list "$case_dir"
+  printf '{"default_merge_style":"merge","private":false}\n' > "$case_dir/tea-repo.json"
+  set +e
+  run_pr_merge "$case_dir" task-x1 "$FJ_URL" > "$case_dir/stdout" 2> "$case_dir/stderr"
+  rc=$?
+  set -e
+  expect_code 1 "$rc" "forgejo-pn-public-missing-head: public Forgejo PR without local head must refuse"
+  assert_grep 'could not inspect PR diff' "$case_dir/stderr" "forgejo-pn-public-missing-head: refusal must name missing diff"
+
+  pass "fm-pr-merge refuses private names in public PR commits and merge text, and skips private repos"
+}
+
 test_github_updated_head_other_refusals_stop_waiting
 test_github_behind_update_refuses_concurrent_head_change
 test_github_zero_exit_queue_required_refuses_with_exact_retry
@@ -1448,3 +1635,4 @@ test_required_partial_reads_report_all_failures
 test_allow_red_refused_on_forgejo
 test_allow_missing_refused_on_forgejo
 test_github_stale_base_refuses_and_override_waives
+test_github_private_names_refuses_public_and_skips_private

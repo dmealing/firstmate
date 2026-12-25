@@ -34,7 +34,9 @@
 #   7. Both `commands.test` and `commands.lint` from `.no-mistakes.yaml` as
 #      committed on the default/base branch exist and pass on the clean
 #      committed HEAD.
-#   8. One JSON line is appended to state/gate-skips.jsonl (refusing symlinks);
+#   8. `bin/fm-private-names.sh` reports no private-names matches (and no
+#      unreadable configured list) for `<merge-base>..<HEAD>` on a public repo.
+#   9. One JSON line is appended to state/gate-skips.jsonl (refusing symlinks);
 #      if the log line cannot be written, skip is refused.
 #
 # `record-pr` updates the matching skip entry in state/gate-skips.jsonl with
@@ -345,6 +347,15 @@ cmd_check() {
   [ -z "$tree_status" ] || deny dirty-worktree
   base_ref=$(resolve_base_ref "$repo" "$base_branch") || deny missing-base-ref
   merge_base=$(git -C "$repo" merge-base "$base_ref" HEAD 2>/dev/null) || deny missing-merge-base
+
+  # Private-names guard before allowing any direct push without validation.
+  local pn_out pn_rc=0
+  pn_out=$(FM_HOME="$FM_HOME" FM_CONFIG_OVERRIDE="$CONFIG" \
+    "$SCRIPT_DIR/fm-private-names.sh" --quiet-no-list "$repo" "$merge_base..$head" 2>&1) || pn_rc=$?
+  if [ "$pn_rc" -ne 0 ]; then
+    [ -z "$pn_out" ] || printf '%s\n' "$pn_out" >&2
+    deny private-names
+  fi
 
   # 6. No workflow in the repository uses require-no-mistakes.
   local wf

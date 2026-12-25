@@ -781,6 +781,17 @@
       "section": "Small-change gate skip (config/gate-skip-projects)"
     },
     {
+      "name": "private-names-list",
+      "file": "config/private-names-list",
+      "group": "pull-requests",
+      "type": "text",
+      "default": null,
+      "applies": "next-use",
+      "captain": true,
+      "description": "Path to a private-names regex list checked by bin/fm-private-names.sh on public repos",
+      "section": "Private-names list (config/private-names-list)"
+    },
+    {
       "name": "reply-child-state",
       "file": "config/reply-child-state",
       "group": "workers",

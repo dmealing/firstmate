@@ -10,8 +10,10 @@
 # generated instructions say. It is not a run queue: it keeps no order, no
 # waiting list, and no per-project or per-home state. A deferral is advice
 # with a bounded wait, never a stop: the worker starts its run once this
-# returns, whatever the verdict, so a host that stays busy delays a start but
-# never strands it.
+# returns admit or defer, so a host that stays busy delays a start but never
+# strands it. The one stop is the private-names check: before any wait, when a
+# list is configured, bin/fm-private-names.sh checks the commits under HEAD,
+# and a refusal prints `validation-admit: refuse reason=private-names`.
 #
 # Start spacing (with --wait only): the 1-minute load average lags a freshly
 # started run by about a minute, so load alone cannot see a start that just
@@ -54,8 +56,8 @@
 # config/validation-admit; FM_VALIDATION_START_FILE and
 # FM_VALIDATION_START_SPACING set the start-spacing file and window.
 #
-# Exit status: 0 admit, 75 defer (still deferred when --wait ran out), 2 a
-# usage error.
+# Exit status: 0 admit, 1 refuse (private-names check failed or configured list
+# unreadable), 75 defer (still deferred when --wait ran out), 2 a usage error.
 set -u
 export LC_ALL=C
 
@@ -116,6 +118,20 @@ while [ "$#" -gt 0 ]; do
 done
 if [ -n "$wait_s" ]; then fm_host_probe_uint "$wait_s" || usage; fi
 fm_host_probe_uint "$interval" || usage
+
+check_private_names() {
+  local pn_out pn_rc=0
+  FM_HOME="$FM_HOME" FM_CONFIG_OVERRIDE="$CONFIG" "$SCRIPT_DIR/fm-private-names.sh" --list-configured || return 0
+  git rev-parse --verify HEAD >/dev/null 2>&1 || return 0
+  pn_out=$(FM_HOME="$FM_HOME" FM_CONFIG_OVERRIDE="$CONFIG" \
+    "$SCRIPT_DIR/fm-private-names.sh" --quiet-no-list "$PWD" "..HEAD" 2>&1) || pn_rc=$?
+  if [ "$pn_rc" -ne 0 ]; then
+    [ -z "$pn_out" ] || printf '%s\n' "$pn_out" >&2
+    echo "validation-admit: refuse reason=private-names"
+    exit 1
+  fi
+}
+check_private_names
 
 # judge: sets verdict, reason, max_load1, avail_gb, min_avail_gb from a fresh probe.
 judge() {

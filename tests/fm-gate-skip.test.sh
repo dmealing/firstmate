@@ -482,6 +482,38 @@ TOON
   pass "untracked files, renamed or less common manifests, and unreadable workflows deny skip"
 }
 
+test_private_names_denies_skip() {
+  local h r stub list="$TMP_ROOT/pn-list.txt" out rc
+  h=$(make_home private-names demo)
+  r=$(make_repo private-names)
+  stub=$(make_triage_stub private-names 0 <<'TOON'
+triage:
+  branch: fm/t1
+  tier: CODE
+  gate: review
+  production_lines: 5
+conflicts: none
+verdict: go
+TOON
+  )
+  printf 'zircon-vault\n' > "$list"
+  printf 'added zircon-vault line\n' >> "$r/app.sh"
+  git -C "$r" add app.sh && git -C "$r" commit -qm "add hit"
+  printf '%s\n' "$list" > "$h/config/private-names-list"
+  out=$(run_skip "$h" "$stub" check --project demo --task t1 --repo "$r"); rc=$?
+  expect_code 1 "$rc" "private name match must deny skip"
+  assert_contains "$out" 'gate-skip: no reason=private-names' "must report private-names denial"
+  assert_contains "$out" 'app.sh:3' "must report file:line"
+  assert_not_contains "$out" 'zircon-vault' "must never print the private name"
+  [ ! -e "$h/state/gate-skips.jsonl" ] || fail "denied private-names check must not write audit log"
+
+  printf '%s\n' "$TMP_ROOT/missing-list.txt" > "$h/config/private-names-list"
+  out=$(run_skip "$h" "$stub" check --project demo --task t1 --repo "$r"); rc=$?
+  expect_code 1 "$rc" "unreadable list must deny skip"
+  assert_contains "$out" 'gate-skip: no reason=private-names' "unreadable list denies with private-names"
+  pass "private-names match and unreadable list deny gate-skip without printing the name"
+}
+
 test_100_lines_skips_and_logs_and_records_pr
 test_unprovable_trees_deny
 test_101_lines_denies
@@ -491,5 +523,6 @@ test_conflict_and_stop_rules
 test_unlisted_project_and_require_workflow
 test_default_branch_commands_and_failures
 test_unwritable_log_denies
+test_private_names_denies_skip
 
 echo '# all fm-gate-skip tests passed'
