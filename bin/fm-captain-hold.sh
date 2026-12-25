@@ -446,6 +446,8 @@ CONFIG="${FM_CONFIG_OVERRIDE:-$FM_HOME/config}"
 . "$SCRIPT_DIR/fm-afk-contract.sh"
 # shellcheck source=bin/fm-plan-parent-lib.sh disable=SC1091
 . "$SCRIPT_DIR/fm-plan-parent-lib.sh"
+# shellcheck source=bin/fm-plan-checks-lib.sh disable=SC1091
+. "$SCRIPT_DIR/fm-plan-checks-lib.sh"
 
 PARENT_HOLD_PUBLISHED=0
 publish_parent_hold() {  # <task-id> <occurrence> <verb> <note> [until-date] [settle-reason] [settle-by] [settle-decision]
@@ -2465,7 +2467,8 @@ close_answered() {  # <task-id> <release-0-or-1>
     tasks_axi unhold "$1" >/dev/null
   else
     apply_pending_retained_artifact "$1" || return 1
-    tasks_axi "done" "$1" "${RETAINED_CLOSE_ARGS[@]+"${RETAINED_CLOSE_ARGS[@]}"}" >/dev/null
+    tasks_axi "done" "$1" "${RETAINED_CLOSE_ARGS[@]+"${RETAINED_CLOSE_ARGS[@]}"}" >/dev/null || return
+    fm_plan_checks_finish "$DATA" "$STATE" "$1" "${RETAINED_CLOSE_ARGS[@]+"${RETAINED_CLOSE_ARGS[@]}"}"
   fi
 }
 
@@ -2965,6 +2968,7 @@ command_supersede() {
       return 0
     fi
     if [ "$state" != "done" ]; then
+      FM_BACKLOG_CLOSE_DISCARDED=1
       close_answered "$id" 0 || fail "could not close superseded captain-held task $id"
     fi
     remove_interrupted_answer_stamp "$id"
@@ -3004,6 +3008,7 @@ command_supersede() {
   [ "$hold_kind" = captain ] \
     || fail "task $id is not held for the captain; hold it first or name the right task"
   write_superseded_record "$id" "$target" "$body"
+  FM_BACKLOG_CLOSE_DISCARDED=1
   close_answered "$id" 0 || fail "could not close superseded captain-held task $id"
   remove_interrupted_answer_stamp "$id"
   task_show "$id" || fail "task $id disappeared after closing"
@@ -3645,6 +3650,7 @@ Settlement policy: $(jq -r .on "$policy") -> $action"
     fi
     write_resolution_record "$id" "$mode" "$body"
   fi
+  [ "$event" = merged ] || FM_BACKLOG_CLOSE_DISCARDED=1
   if [ "$action" = close ]; then close_answered "$id" 0
   else tasks_axi unhold "$id" >/dev/null; fi
   remove_interrupted_answer_stamp "$id"

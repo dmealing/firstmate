@@ -28,7 +28,7 @@ PR_BASE=https://github.com/example/quarterdeck/pull
 
 # --- fixture Quarterdeck repository -----------------------------------------
 # Each commit is one pull request: 10 at database version 3, then 11 at version
-# 3, 12 at version 4, and 13 at version 4.
+# 3, 12 at version 4, and 13 at version 4 with an `upgrade` command.
 
 SOURCE="$TMP_ROOT/source"
 mkdir -p "$SOURCE/dist/src"
@@ -40,13 +40,16 @@ cat > "$SOURCE/dist/src/work-questions.js" <<'JS'
 export const resolveQuestionsConfig = () => ({ workDbPath: process.env.FIXTURE_DB });
 JS
 cat > "$SOURCE/dist/src/fleet.js" <<'JS'
-export const resolveFleetHomes = () => [{ estate: "main", path: "/fixture/main" }, { path: "/fixture/other" }];
+export const resolveFleetHomes = () => [
+  { estate: "main", path: process.env.FIXTURE_MAIN }, { estate: "other", path: process.env.FIXTURE_OTHER }];
 JS
-# Upgrades the database it is pointed at, as opening it with a new build does.
+# `import` upgrades the database it is pointed at, as opening a copy does. Like the
+# real one, a build without `upgrade` exits 2 for it.
 cat > "$SOURCE/dist/src/work-cli.js" <<'JS'
 import { appendFileSync, copyFileSync } from "node:fs";
 import { execFileSync } from "node:child_process";
-import { CURRENT_WORK_SCHEMA_VERSION as v } from "./work-db.js";
+import * as db from "./work-db.js";
+const v = db.CURRENT_WORK_SCHEMA_VERSION;
 const args = process.argv.slice(2);
 appendFileSync(process.env.FIXTURE_LOG, `work-axi ${args.join(" ")}\n`);
 if (args[0] === "import") {
@@ -54,9 +57,16 @@ if (args[0] === "import") {
   execFileSync("sqlite3", [process.env.WORK_DB_PATH, `PRAGMA user_version = ${v};`]);
   if (process.env.FIXTURE_LATE_CARD) copyFileSync(process.env.FIXTURE_LATE_CARD, process.env.FIXTURE_CARDS);
 }
+if (args[0] === "upgrade") {
+  if (!db.UPGRADE_COMMAND) process.exit(2);
+  if (args[1] === "--help") process.exit(process.env.FIXTURE_UPGRADE === "unknown" ? 1 : 0);
+  if (process.env.FIXTURE_UPGRADE === "fail") process.exit(1);
+  execFileSync("sqlite3", [process.env.WORK_DB_PATH, `PRAGMA user_version = ${v};`]);
+}
 JS
-commit_version() {  # <pr> <version>
+commit_version() {  # <pr> <version> [<more of work-db.js>]
   printf 'export const CURRENT_WORK_SCHEMA_VERSION = %s; // %s\n' "$2" "$1" > "$SOURCE/dist/src/work-db.js"
+  printf '%s\n' "${3:-}" >> "$SOURCE/dist/src/work-db.js"
   git -C "$SOURCE" add -A
   git -C "$SOURCE" commit -qm "change $1"
   git -C "$SOURCE" rev-parse HEAD
@@ -64,7 +74,7 @@ commit_version() {  # <pr> <version>
 C10=$(commit_version 10 3)
 C11=$(commit_version 11 3)
 C12=$(commit_version 12 4)
-C13=$(commit_version 13 4)
+C13=$(commit_version 13 4 'export const UPGRADE_COMMAND = true;')
 printf '%s 10\n%s 11\n%s 12\n%s 13\n' "$C10" "$C11" "$C12" "$C13" > "$TMP_ROOT/pulls"
 
 # --- one throwaway home with its fakes ---------------------------------------
@@ -75,7 +85,10 @@ new_home() {  # <name>; sets H and the FIXTURE_* paths
   mkdir -p "$QUARTERDECK_HOME"
   export FIXTURE_DB="$H/work.sqlite" FIXTURE_LOG="$H/calls.log" FIXTURE_CARDS="$H/cards.json"
   export FIXTURE_PACKAGES="$H/packages" FIXTURE_SOURCE="$SOURCE" FIXTURE_PULLS="$TMP_ROOT/pulls"
-  unset FIXTURE_REHEARSAL FIXTURE_LATE_CARD
+  export FIXTURE_MAIN="$H/main-home" FIXTURE_OTHER="$H/other-home"
+  mkdir -p "$FIXTURE_MAIN/state" "$FIXTURE_OTHER/state"
+  ln -s "$ROOT/bin" "$FIXTURE_MAIN/bin"
+  unset FIXTURE_REHEARSAL FIXTURE_LATE_CARD FIXTURE_UPGRADE FIXTURE_NOTE_HOME
   : > "$FIXTURE_LOG"
   printf '{"items":[]}\n' > "$FIXTURE_CARDS"
   sqlite3 "$FIXTURE_DB" 'CREATE TABLE t(x); INSERT INTO t VALUES (1); PRAGMA user_version = 3;'
@@ -114,6 +127,16 @@ SH
   cat > "$H/fakebin/curl" <<'SH'
 #!/usr/bin/env bash
 printf 'curl %s\n' "${!#}" >> "$FIXTURE_LOG"
+# The page hands a note to the main home's command; FIXTURE_NOTE_HOME is the home
+# whose settings the page was started with.
+case "${!#}" in
+  */api/inbox)
+    while [ "$1" != --data ]; do shift; done
+    home=${FIXTURE_NOTE_HOME:-$FIXTURE_MAIN}
+    [ "$home" != none ] || exit 22
+    FM_HOME="$home" FM_STATE_OVERRIDE="$home/state" FM_DATA_OVERRIDE="$home/data" FM_CONFIG_OVERRIDE="$home/config" \
+      "$FIXTURE_MAIN/bin/fm-inbox.sh" note "$(jq -r .text <<<"$2")" >/dev/null ;;
+esac
 SH
   cat > "$H/fakebin/firstmate-quarterdeck" <<'SH'
 #!/usr/bin/env bash
@@ -321,13 +344,95 @@ test_install() {
     || fail "the installed commit was not recorded"
   [ "$(sed 's/ .*//' "$FIXTURE_LOG" | uniq | tr '\n' ' ')" = "work-axi npm systemctl work-axi curl " ] \
     || fail "the steps ran out of order: $(cat "$FIXTURE_LOG")"
-  assert_grep "import /fixture/main --home main --host rehearsal" "$FIXTURE_LOG" "a home was not rehearsed as a copy"
+  assert_grep "import $FIXTURE_MAIN --home main --host rehearsal" "$FIXTURE_LOG" "a home was not rehearsed as a copy"
   assert_grep "systemctl --user restart fixture-web.service" "$FIXTURE_LOG" "the service was not restarted"
   # Pull request 12 is installed now, so a question about it no longer counts.
   sqlite3 "$FIXTURE_DB" 'PRAGMA user_version = 4;'
   card question open "$PR_BASE/12" > "$FIXTURE_CARDS"
   expect_clear "the next install" --check "$C13"
   pass "an install backs up, rehearses on a copy, installs, restarts, checks the page and records the commit"
+}
+
+test_install_upgrades_by_command() {
+  local backup
+  new_home upgrades
+  expect_refused "an upgrade without the captain's answer" "$WORDS4" "$C13"
+  assert_no_grep "work-axi upgrade" "$FIXTURE_LOG" "the upgrade ran without the captain's answer"
+  ask 4
+  answer 4 "$WORDS4"
+  FIXTURE_UPGRADE=unknown expect_refused "a build that cannot say" "whether it has an upgrade command" "$C13"
+  : > "$FIXTURE_LOG"
+  install_cmd "$C13"
+  [ "$RC" -eq 0 ] || fail "the install failed: $OUT"
+  [ "$(sqlite3 "$FIXTURE_DB" 'PRAGMA user_version;')" = 4 ] || fail "the live database was not upgraded"
+  backup=$(printf '%s\n' "$OUT" | sed -n 's/^backup: //p')
+  [ "$(sqlite3 "$backup/work.sqlite" 'PRAGMA user_version;')" = 3 ] || fail "the backup was not made before the upgrade"
+  [ "$(grep -v '^curl' "$FIXTURE_LOG" | cut -d' ' -f1,2 | uniq | tr '\n' ';')" \
+    = "work-axi upgrade;work-axi import;npm install;work-axi upgrade;systemctl --user;work-axi setup;" ] \
+    || fail "the steps ran out of order: $(cat "$FIXTURE_LOG")"
+
+  new_home upgrades-current
+  sqlite3 "$FIXTURE_DB" 'PRAGMA user_version = 4;'
+  install_cmd "$C13"
+  [ "$RC" -eq 0 ] || fail "an install on a current database failed: $OUT"
+  assert_contains "$OUT" "installed: $C13" "current database"
+
+  new_home upgrades-fails
+  ask 4
+  answer 4 "$WORDS4"
+  FIXTURE_UPGRADE=fail install_cmd "$C13"
+  [ "$RC" -eq 1 ] || fail "a failed upgrade passed as an install: $OUT"
+  assert_contains "$OUT" "the work database was not upgraded" "failed upgrade"
+  assert_no_grep "systemctl" "$FIXTURE_LOG" "the service was restarted on a database that was not upgraded"
+  pass "a build with an upgrade command upgrades the live database after the backup and before the restart"
+}
+
+# No home was woken, holds a waiting note, or still expects a test note.
+assert_no_note_left() {  # <what>
+  local home
+  for home in "$H" "$FIXTURE_MAIN" "$FIXTURE_OTHER"; do
+    [ ! -s "$home/state/.wake-queue" ] || fail "$1: a home was woken: $(cat "$home/state/.wake-queue")"
+    [ -z "$(find "$home/state/inbox" -maxdepth 1 -name '*.note' 2>/dev/null)" ] || fail "$1: a note still waits in $home"
+    [ -z "$(find "$home/state/inbox/.test-notes" -type f 2>/dev/null)" ] || fail "$1: $home still expects a test note"
+  done
+}
+
+test_install_proves_notes_arrive() {
+  new_home notes
+  install_cmd "$C11"
+  [ "$RC" -eq 0 ] || fail "the install failed: $OUT"
+  assert_contains "$OUT" "notes: a test note from the page reached the main home" "delivered note"
+  [ -n "$(find "$FIXTURE_MAIN/state/inbox/handled" -name '*.note')" ] || fail "the test note never reached the main home"
+  assert_no_note_left "a delivered test note"
+
+  new_home notes-caller
+  FIXTURE_NOTE_HOME="$H" install_cmd "$C11"
+  [ "$RC" -eq 1 ] || fail "a note in the caller's home passed: $OUT"
+  assert_contains "$OUT" "reached $H instead of only the main home $FIXTURE_MAIN" "note in the caller's home"
+  assert_no_note_left "a test note in the caller's home"
+
+  new_home notes-other
+  FIXTURE_NOTE_HOME="$FIXTURE_OTHER" install_cmd "$C11"
+  [ "$RC" -eq 1 ] || fail "a note in another home passed: $OUT"
+  assert_contains "$OUT" "reached $FIXTURE_OTHER instead" "note in another home"
+  assert_no_note_left "a test note in another home"
+
+  new_home notes-lost
+  FIXTURE_NOTE_HOME=none install_cmd "$C11"
+  [ "$RC" -eq 1 ] || fail "a lost note passed: $OUT"
+  assert_contains "$OUT" "did not reach the main home" "lost note"
+  assert_no_note_left "a lost test note"
+
+  new_home notes-old-main
+  rm -f -- "$FIXTURE_MAIN/bin"
+  mkdir "$FIXTURE_MAIN/bin"
+  printf '#!/usr/bin/env bash\nexit 1\n' > "$FIXTURE_MAIN/bin/fm-inbox.sh"
+  chmod +x "$FIXTURE_MAIN/bin/fm-inbox.sh"
+  install_cmd "$C11"
+  [ "$RC" -eq 1 ] || fail "a main home that cannot expect a test note passed: $OUT"
+  assert_contains "$OUT" "so nothing was installed" "main home without test notes"
+  assert_untouched "a main home without test notes"
+  pass "an install passes only when a test note reaches the main home, and the note wakes nobody"
 }
 
 test_stops_before_installing() {
@@ -353,4 +458,6 @@ test_open_page_card_refuses
 test_open_backlog_hold_refuses
 test_unreadable_refuses
 test_install
+test_install_upgrades_by_command
+test_install_proves_notes_arrive
 test_stops_before_installing
