@@ -14,9 +14,21 @@
 # this home in `fleetHomes` with its data directory at <home>/data. Every other
 # home is left alone.
 
+# How long the `work-axi home list` lookup may take before falling back to the
+# fleetHomes name. The launch-path callers (bin/fm-plan-start-lib.sh,
+# bin/fm-plan-checks-lib.sh) bound each of their own Plan calls with
+# fm_run_timed, so this must stay well under their bounds.
+FM_PLAN_HOME_LABEL_TIMEOUT=10
+
+# shellcheck source=bin/fm-timeout-lib.sh disable=SC1091
+. "$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)/fm-timeout-lib.sh"
+
 # Print this home's Plan label, or return 1 when the home is not in the Plan.
+# The label is the name of the local Plan home whose records_path is <home>, or
+# the `fleetHomes` name when none matches, work-axi cannot list homes, or the
+# listing times out.
 fm_plan_home_label() {  # <home> <data-dir>
-  local config entry
+  local config entry name records homes
   command -v work-axi >/dev/null 2>&1 && command -v jq >/dev/null 2>&1 || return 1
   [ -f "${WORK_DB_PATH:-${HOME:-}/.local/state/firstmate/work.sqlite}" ] || return 1
   [ "$2" -ef "$1/data" ] || return 1
@@ -24,6 +36,13 @@ fm_plan_home_label() {  # <home> <data-dir>
   [ -f "$config" ] || return 1
   while IFS= read -r entry; do
     if [[ "$entry" == *=* ]] && [ "${entry#*=}" -ef "$1" ]; then
+      homes=$(fm_run_timed "$FM_PLAN_HOME_LABEL_TIMEOUT" work-axi home list --json 2>/dev/null) || homes=
+      while IFS=$'\t' read -r name records; do
+        if [ "$records" -ef "$1" ]; then
+          printf '%s\n' "$name"
+          return 0
+        fi
+      done < <(jq -r '.homes[]? | select(.host == null and .records_path != null) | [.name, .records_path] | @tsv' <<<"$homes" 2>/dev/null)
       printf '%s\n' "${entry%%=*}"
       return 0
     fi

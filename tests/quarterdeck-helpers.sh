@@ -84,7 +84,7 @@ export PATH="$GUARD_BIN:$TMP_ROOT/replaybin:$PATH"
 
 # The fake page command. FAKE_QUARTERDECK_CAPS lists the optional features its
 # help declares (action, actions, priority-actions, snooze, raised-at, topic, made-row, wait,
-# response, result-text); every call is logged. Like the real command, it refuses a
+# response, result-text, result-status); every call is logged. Like the real command, it refuses a
 # standard answer its help omits. A result-text command requires --text and
 # refuses a positional result line, like the current real one; a result
 # command without it takes the line positionally, like an older one.
@@ -121,6 +121,7 @@ case "$cmd ${1:-}" in
   "result --help")
     case "$caps" in *" response "*) ;; *) exit 2 ;; esac
     case "$caps" in *" result-text "*) printf '  --text <v>  the result line (required)\n' ;; esac
+    case "$caps" in *" result-status "*) printf '  --status <v>  done or failed\n' ;; esac
     printf '  --response <id>\n'
     exit 0 ;;
   "resolve --help")
@@ -306,7 +307,7 @@ case "$cmd" in
           else . end)' "$store")" ;;
   result)
     case "$caps" in *" response "*) ;; *) echo "unknown command result" >&2; exit 2 ;; esac
-    k=$1; shift; r=''; t=''
+    k=$1; shift; r=''; t=''; st=''
     while [ "$#" -gt 0 ]; do
       case "$1" in
         --response)
@@ -316,6 +317,10 @@ case "$cmd" in
           case "$caps" in *" result-text "*) ;; *) echo "error: unknown flag --text for 'result'" >&2; exit 2 ;; esac
           [ "$#" -ge 2 ] || { echo "error: --text requires a value" >&2; exit 2; }
           t=$2; shift 2 ;;
+        --status)
+          case "$caps" in *" result-status "*) ;; *) echo "error: unknown flag --status for 'result'" >&2; exit 2 ;; esac
+          [ "$#" -ge 2 ] || { echo "error: --status requires a value" >&2; exit 2; }
+          st=$2; shift 2 ;;
         --*) echo "error: unknown flag $1 for 'result'" >&2; exit 2 ;;
         *)
           case "$caps" in
@@ -328,7 +333,8 @@ case "$cmd" in
     case "$caps" in
       *" result-text "*) [ -n "$t" ] || { echo "error: --text is required for 'result'" >&2; exit 2; } ;;
     esac
-    save "$(jq -c --arg k "$k" --arg r "$r" --arg l "$t" 'map(if .key == $k then .result = $l
+    save "$(jq -c --arg k "$k" --arg r "$r" --arg l "$t" --arg st "$st" 'map(if .key == $k then .result = $l
+      | (if $st != "" then .resultStatus = $st else del(.resultStatus) end)
       | (if $r != "" then .resultResponse = $r else . end) else . end)' "$store")" ;;
   resolve)
     k=$1; shift

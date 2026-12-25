@@ -66,7 +66,7 @@ The stamp names the call: an answer or park writes its resolution record before 
 | actions | `backlog`, `someday`, and `recheck`, when the command offers standard answers; `now`, `next`, `drop`, and `already_done` too when the `--action` line of its `add --help` names them. |
 | snoozed until | A dated hold's `--until` date, when the command offers snoozing. |
 | raised at | The hold's own recorded `Captain hold set:` timestamp (`--raised-at`), when the command offers it and the hold recorded one; omitted when unknown. |
-| topic | The task on the hold's `Captain hold origin:` line, with that task's title as the heading, when the command offers `--topic`; open questions with one topic show as one card, each with its own answer. None without an origin or when held with `--unrelated`. A heading is never a task id: an origin with no title on the backlog keeps the heading last sent, else `Related questions`; see [Topics](#topics). |
+| topic | The hold's explicit `--topic` (with `--topic-title` as the heading), else the task on `Captain hold origin:` with that task's title as the heading, when the command offers `--topic`; open questions with one topic show as one card, each with its own answer. None without a topic or origin, or when held with `--unrelated`. A heading is never a task id: an origin with no title on the backlog keeps the heading last sent, else `Related questions`; see [Topics](#topics). |
 | made row | Sent (`--made-row`) only when recording the hold is what added the backlog row, and only when the command offers it. Quarterdeck then treats the row as the question; without the mark the row stays a task. A row that was already there never gets it. |
 | body | The question, then a context block, described below. |
 
@@ -89,8 +89,8 @@ The Quarterdeck command has no separate context field yet, so the block lives in
 
 One topic is one card: give every question of a review the same `--origin`, and never raise a second card about something already on one.
 Each question stays its own item with its own key, options, and recommendation; only the page groups them, by the topic they carry.
-The topic is the origin's task id, and its title is that task's title; when the origin has no title on the backlog, the card keeps the heading last sent to any open question of that topic, else `Related questions`.
-A question held without an origin, held with `--unrelated`, or sent to a page command without `--topic`, gives one card per question as before.
+The topic is the hold's explicit `--topic` with its `--topic-title`, else the origin's task id with that task's title; when the origin has no title on the backlog, the card keeps the heading last sent to any open question of that topic, else `Related questions`.
+A question held without a topic or an origin, held with `--unrelated`, or sent to a page command without `--topic`, gives one card per question as before.
 
 A reply to the whole card is recorded as the same answer on every question of it that is still open, and each question closes with that answer.
 The listener collects those answers into one capture, so firstmate is woken once and makes one decision for the topic.
@@ -195,12 +195,14 @@ The listener writes back onto the item twice, with no model turn, so Quarterdeck
 2. **Result.** When the home has acted, it writes one line saying so: closed, closed as already done, released, released to the backlog, released to start now, released to go next, dropped, parked, re-held until a date, re-checking, or not applied with the reason.
    A command that offers a `result` subcommand takes the line there, as `--text <line>` where the command declares that flag - the current Quarterdeck command requires it and refuses a positional line - and positionally where it does not.
    A command with no `result` subcommand gets the line as the item body's final `Result: <line>` line through `add`, replacing any earlier one, which also works on a resolved item.
+   Where the command declares `--status`, a `not applied` line is sent with `--status failed` and every other line with `--status done`.
    A result Quarterdeck does not take never fails the capture: the answer stays applied, and the failure is reported on stderr where the write is rerun, so a break in the command stays visible.
 
 When Quarterdeck sends a response id with an answer or snooze, both writes name that response with `--response <id>` wherever the installed command declares the flag, and use the forms above otherwise.
 
 An answer that closes the call retires its item.
-An answer or snooze that is refused keeps its `not applied` result on Quarterdeck and is retried after half an hour, or at once when the captain changes it; the listener keeps that retry on its own per-key record because the answer is already acknowledged.
+An answer over the [recorded limit](captain-hold-lifecycle.md#answer-time-resolution) leaves the task held, says so on the result line, and is not retried until the captain answers again.
+Any other answer or snooze that is refused keeps its `not applied` result on Quarterdeck and is retried after half an hour, or at once when the captain changes it; the listener keeps that retry on its own per-key record because the answer is already acknowledged.
 A release is refused while the away-posture record exists, exactly as in every other channel, so such an answer waits on Quarterdeck until the captain is back; whether a Quarterdeck answer should count as attended is an open security decision, because the tailnet is Quarterdeck's only login.
 While the home's session is open (or run by the dispatcher), a capture in which every press was fully applied and needs nobody - Backlog, Drop, Already done, structured Done (`action: "done"`), "Not sure I ever want this", Later snooze, notice Already done, or a `needs-answer` notice, each with no typed words - raises no wake, so no model starts and the supervisor sees the press at its next look.
 When `config/fleet-ledger` is enabled, each such press leaves one `decision.made` journal line: an `attempts: 0` line from the listener, or for `needs-answer` the conversion decision's own record.

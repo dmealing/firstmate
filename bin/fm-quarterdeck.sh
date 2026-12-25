@@ -95,8 +95,10 @@
 #          command, the line goes there as `--text <line>` where that command
 #          declares the flag - the current page command requires it and refuses
 #          a positional line - and positionally where it does not, with
-#          `--response <id>` when that command declares it. Otherwise it
-#          becomes the body's final `Result: <line>` line, replacing any
+#          `--response <id>` when that command declares it, and `--status`
+#          when it declares that: `failed` when the line says `not applied:
+#          ...`, `done` otherwise. Otherwise it becomes the body's final
+#          `Result: <line>` line, replacing any
 #          earlier one: written directly, so it also works after the item was
 #          resolved, and kept on the record of a still-open item so a later
 #          publish keeps it. bin/fm-procevent-quarterdeck.sh calls this; a
@@ -255,7 +257,7 @@ item_json() {  # <record-json> <result>
     | ($r.hold_option_consequences // []) as $consequences
     | ([$all[0][] | select((.blocked_by_ids // []) | index($r.id)) | select(.state != "done")
         | "- " + .id + (if .title then " (" + .title + ")" else "" end)]) as $blocks
-    | (if $r.hold_unrelated then "" else $r.hold_origin // "" end) as $topic
+    | (if $r.hold_unrelated then "" else ($r.hold_topic // $r.hold_origin // "") end) as $topic
     | ([$r.links[]? | select(test("^https?://"))] | unique) as $links
     | ([
         (if $r.hold_note then "Task note: " + $r.hold_note else empty end),
@@ -286,7 +288,9 @@ item_json() {  # <record-json> <result>
         links: $links,
         documents: ($r.hold_documents // []),
         topic: $topic,
-        topic_title: ([$all[0][] | select(.id == $topic) | .title // "" | select(. != "" and . != $topic)][0] // ""),
+        topic_title: (if $r.hold_unrelated then ""
+                      elif ($r.hold_topic_title // "") != "" then $r.hold_topic_title
+                      else ([$all[0][] | select(.id == $topic) | .title // "" | select(. != "" and . != $topic)][0] // "") end),
         body: ([
           ($r.hold_reason // ""),
           "",
@@ -931,6 +935,10 @@ cmd_result() {
     # requires it and refuses a positional one - and positionally where it does
     # not, so an older command still takes the line.
     case "$help" in *'--response'*) [ -z "$response" ] || extra=(--response "$response") ;; esac
+    case "$help" in *'--status'*) case "$line" in
+      'not applied: '*) extra+=(--status failed) ;;
+      *) extra+=(--status 'done') ;;
+    esac ;; esac
     case "$help" in
       *'--text'*) line_arg=(--text "$line") ;;
       *) line_arg=("$line") ;;

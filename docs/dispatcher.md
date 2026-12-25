@@ -13,7 +13,7 @@ The mechanics live in the script headers: [`bin/fm-dispatcher.sh`](../bin/fm-dis
 2. The dispatcher groups the queued rows of one task into one event.
 3. The router ([`bin/fm-router.sh`](../bin/fm-router.sh)) classes the event by fixed rules, and anything it does not know goes to a model.
 4. The event is recorded, shown on [Quarterdeck](quarterdeck.md), or given to one fresh conversation.
-   A `deploy-ready` event is given to [`bin/fm-deploy.sh`](../bin/fm-deploy.sh) instead, which decides whether merged work goes live by itself ([automatic deploys](configuration.md#automatic-deploys-configauto-deploy)); projects whose switch is off record their decision without queueing one.
+   A `deploy-ready` event is given to [`bin/fm-deploy.sh`](../bin/fm-deploy.sh) instead, which decides whether merged work goes live by itself ([automatic deploys](configuration.md#automatic-deploys-configauto-deploy)); projects whose switch is off record their decision without queueing one, and the dispatcher publishes at most one daily approval card per day when ordinary releases wait for a yes.
 5. The result is written to the journal, and only then is the wake acknowledged.
    An event that is only recorded has the router's own ledger record as its line.
 
@@ -75,7 +75,7 @@ The session gets no wakes, with one exception: an instruction a decision hands t
 Such an instruction is kept in the session's own steering inbox and rings the session within about a minute, or when its hook next waits at a turn end.
 It rings again while unread, on the steering inbox's own timing, and stops once the session acknowledges it; the same open instruction from a later decision does not ring again.
 The ring comes from the Stop hook that waits beside the dispatcher, so it types nothing into the session, is held in away and quiet mode, and never becomes a wake for the dispatcher.
-An instruction still unread after all its rings, or that no session was there to hear, becomes one item on Quarterdeck (`bin/fm-dispatcher-lib.sh`).
+An instruction still unread after 60 minutes becomes news on Quarterdeck: one item for all instructions waiting then, not repeated for them (`bin/fm-dispatcher-lib.sh`).
 A `--no-decision` note from the parent home still reaches it: once the note is overdue, the parent's watcher rings the session while it is idle (`bin/fm-task-inbox-lib.sh`).
 When the captain types, a prompt hook adds a catch-up of at most 1,500 characters, which is under 500 tokens, listing the decisions made since the last one.
 The session records a promise it makes to the captain with `bin/fm-followup.sh add` or `note` before its turn ends, so that later decisions see it.

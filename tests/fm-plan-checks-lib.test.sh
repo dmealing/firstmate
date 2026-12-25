@@ -188,7 +188,7 @@ test_done_command_passes_the_answers() {
   : > "$case_dir/work-axi.log"
   ! run_home_script "$case_dir" fm-tasks-axi.sh "done" no-such-task > /dev/null 2>&1 \
     || fail "closing an unknown row succeeded"
-  assert_equals 0 "$(grep -c . "$case_dir/work-axi.log")" "a failed close still asked the Plan"
+  assert_equals 0 "$(grep -vc "^home list" "$case_dir/work-axi.log")" "a failed close still asked the Plan"
   pass "closing a row by hand passes the answers"
 }
 
