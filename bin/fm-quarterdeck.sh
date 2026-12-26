@@ -33,7 +33,8 @@
 #          card for that task (with its recorded resolution, or as superseded
 #          by the new card under the acting supervisor when an older kept card
 #          has no resolution). A task that is not an open captain call publishes
-#          nothing. bin/fm-captain-hold.sh calls this after `hold`, with
+#          nothing, and neither does a call whose card the captain already
+#          replied to in words. bin/fm-captain-hold.sh calls this after `hold`, with
 #          `created-row` only when that hold itself added the backlog row, so
 #          Quarterdeck knows the row is the question and not a job. The mark is
 #          kept in the item's record until a command that offers `--made-row`
@@ -116,7 +117,9 @@
 #
 # Item state lives under state/quarterdeck/: one record per published key with
 # its digest, close mode (done for a decision-only task, release for a work
-# item held for the captain), and the result line the listener attached. Exit
+# item held for the captain), the result line the listener attached, and
+# `captain_replied` once the captain's own words took the card off the waiting
+# list, after which that key is never published again. Exit
 # status: 0 on success, 1 when Quarterdeck could not be reached or updated
 # (callers report and continue), 2 on usage errors.
 set -u
@@ -320,13 +323,15 @@ list_page_keys() {
 # Upsert one record's item when its content changed. Caller holds the lock.
 publish_record() {  # <record-json>
   local record=$1 id generation key file item digest kind body title mode sent result document
-  local today pending recorded keep_snooze raised_at topic heading='' sibling stored
+  local today pending recorded keep_snooze raised_at topic heading='' sibling stored question
   local -a args=()
   id=$(jq -r '.id' <<<"$record")
   fm_quarterdeck_slug_valid "$id" || return 0
   generation=$(fm_quarterdeck_call_generation "$STATE" "$record")
   key=$(fm_quarterdeck_key "$HOME_ID" "$id" "$generation")
   file=$(rec_path "$key") || return 1
+  # The captain already replied on this card; only a new question asks again.
+  [ -z "$(rec_get "$file" captain_replied)" ] || return 0
   result=$(rec_get "$file" result)
   item=$(item_json "$record" "$result") || return 1
   probe_capabilities
@@ -397,13 +402,14 @@ publish_record() {  # <record-json>
   if [ "$CAP_MADE_ROW" = 1 ] && [ "$(rec_get "$file" created_row)" = 1 ]; then
     args+=(--made-row)
   fi
-  digest=$(printf '%s\n' "${args[@]}" "$body" | cksum | tr -d ' ')
+  question=$(fm_quarterdeck_question "$(jq -r '.hold_reason // ""' <<<"$record")")
+  digest=$(printf '%s\n' "${args[@]}" "$body" "$question" | cksum | tr -d ' ')
   if [ "$(rec_get "$file" digest)" = "$digest" ] \
     && { [ "$PAGE_LISTED" = 0 ] || grep -Fxq -- "$key" <<<"$PAGE_KEYS"; }; then
     return 0
   fi
   printf '%s\n' "$body" | axi "${args[@]}" >/dev/null 2>&1 || return 1
-  rec_set "$file" key "$key" && rec_set "$file" mode "$mode" \
+  rec_set "$file" key "$key" && rec_set "$file" mode "$mode" && rec_set "$file" question "$question" \
     && { [ "$CAP_SNOOZE" = 0 ] || [ "$keep_snooze" = 1 ] \
       || { { [ "$sent" = "$recorded" ] || rec_set "$file" snooze_deferred ''; } && rec_set "$file" snoozed "$sent"; }; } \
     && { [ "$CAP_TOPIC" = 0 ] || { rec_set "$file" heading "$topic $heading" && rec_set "$file" topic "$topic" && rec_set "$file" topic_title "$heading"; }; } \
@@ -524,11 +530,10 @@ retire_older_for_current() {  # <record-json> <new-key>
   generation=$(fm_quarterdeck_generation "$record")
   for file in "$ITEMS_DIR/$id".*.rec; do
     [ -e "$file" ] || continue
-    rec_name "$file" && [ "$REC_ID" = "$id" ] || continue
+    rec_name "$file" && [ "$REC_ID" = "$id" ] && [ "$file" != "$new_file" ] || continue
     rec_occ=$(rec_get "$file" occurrence)
     [ -n "$rec_occ" ] || rec_occ=$REC_OCCURRENCE
     if fm_quarterdeck_same_call "$rec_occ" "$REC_STAMP" "$generation"; then
-      [ "$file" != "$new_file" ] || continue
       fm_quarterdeck_replaced "$record" "$rec_occ" || continue
     else
       [ "$REC_STAMP" -lt "${generation#*:}" ] \

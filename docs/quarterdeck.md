@@ -168,7 +168,7 @@ The table below is about captain calls.
 | On Quarterdeck | What happens in the holding home |
 | --- | --- |
 | An option, typed text, or Done | A keyed answer through the intake, with the close mode recorded at publish time: `done` for a decision-only task, `release` for a work item held for the captain. |
-| Typed text on a to-do card that is not one of its choices | A comment, not an answer: `fm-captain-hold.sh comment` records the words, the task stays held with its date, and the owner is woken to reply. |
+| Typed text on a to-do card that is not one of its choices | A comment, not an answer: `fm-captain-hold.sh comment` records the words, the task stays held with its date, the card leaves the waiting list, and the owner is woken to act on the words. |
 | Backlog | A keyed answer with mode `release` and the text "Backlog: queue it; ask me only if it cannot proceed without a choice". |
 | Do it now | A keyed answer with mode `release` and the text "Do it now: start it next, ahead of everything else queued", with backlog priority 0 and position 1 in `data/queue-order`, which firstmate's ready list and dispatch order put first. |
 | Next | A keyed answer with mode `release` and the text "Next: queue it at the top, ahead of other queued work", with backlog priority 1 and placed in `data/queue-order` right after any leading priority-0 work, ahead of other queued work. |
@@ -190,14 +190,17 @@ It is refused while another open task is blocked by this one, while the task is 
 A refused Drop leaves the task held and is not retried; the result line names the reason, for example "Another task depends on this (b-task); park it instead", and the captain can answer again.
 
 An answer or snooze on an item whose task now carries a newer captain call is not applied, and the next sync retires that item.
-A page that took a comment as the card's answer cannot put that card back, so the task gets a new card and the old one is closed.
-While a Later on the old card is not applied yet, the old card stays and the new one waits.
+After a comment the card leaves the waiting list with the result "the team has your answer", and no sync, note, restart, or changed task body puts it back.
+The captain sees a card for that task again only when the team asks a new question, by holding it with a changed `--reason`.
+Holding it with the same `--reason`, also after its date has passed, publishes nothing and says that the captain already answered.
+A card the page kept open after a comment is closed once every word and Later sent on it is recorded.
+A Later on a commented card is still applied.
 A Later that is not applied yet keeps the captain's date on Quarterdeck while it waits for its retry, unless firstmate has since re-dated the hold itself.
 
 The listener writes back onto the item twice, with no model turn, so Quarterdeck can show that an answer is in flight and what became of it:
 
 1. **Received.** As soon as the listener holds an answer or a Later, it acknowledges the item through the Quarterdeck command's `ack`, which sets the item's `acknowledged` flag.
-2. **Result.** When the home has acted, it writes one line saying so: closed, closed as already done, released, released to the backlog, released to start now, released to go next, dropped, parked, re-held until a date, re-checking, comment recorded, or not applied with the reason.
+2. **Result.** When the home has acted, it writes one line saying so: closed, closed as already done, released, released to the backlog, released to start now, released to go next, dropped, parked, re-held until a date, re-checking, the team has your answer, or not applied with the reason.
    A command that offers a `result` subcommand takes the line there, as `--text <line>` where the command declares that flag - the current Quarterdeck command requires it and refuses a positional line - and positionally where it does not.
    A command with no `result` subcommand gets the line as the item body's final `Result: <line>` line through `add`, replacing any earlier one, which also works on a resolved item.
    Where the command declares `--status`, a `not applied` line is sent with `--status failed` and every other line with `--status done`.
