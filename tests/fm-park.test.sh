@@ -1443,7 +1443,7 @@ SH
 }
 
 test_pending_land_retries_after_control_lock_refusal() {
-  local w out
+  local w out want="cleaned up lane: PR $GH_URL merged; lane torn down and its working copy returned" reported=0
   w=$(make_world land-lock-retry "$GH_URL"); gh_fixture "$w/gh.1.json"
   : > "$w/config/auto-land"
   printf 'pr=%s\n' "$GH_URL" > "$w/state/lane.review-park-land"
@@ -1461,17 +1461,31 @@ SH
   [ "$(cat "$w/teardown.count")" = 1 ] || fail "land-lock-retry: first teardown did not run"
   # A tick skips the lane while the first attempt still holds it, and drains
   # any report it published, so tick until the retry runs: every tick must stay
-  # silent and the pending request must survive the refusal.
+  # silent and the pending request must survive the refusal, unless the retry
+  # already finished and that tick reported its success.
   for _ in $(seq 1 200); do
     [ "$(cat "$w/teardown.count")" = 1 ] || break
     out=$(run_park "$w" tick 2>&1)
-    [ -z "$out" ] || fail "land-lock-retry: the lock refusal was reported as an outcome: $out"
+    if [ -n "$out" ]; then
+      if [ "$(cat "$w/teardown.count")" = 2 ] && [ "$out" = "$want" ]; then
+        reported=1
+        break
+      fi
+      fail "land-lock-retry: the lock refusal was reported as an outcome: $out"
+    fi
     sleep 0.1
   done
   [ "$(cat "$w/teardown.count")" = 2 ] || fail "land-lock-retry: the pending request was never retried"
-  wait_land_settled "$w" land-lock-retry
-  out=$(run_park "$w" tick 2>&1)
-  [ "$out" = "cleaned up lane: PR $GH_URL merged; lane torn down and its working copy returned" ] || fail "land-lock-retry: outcome: $out"
+  if [ "$reported" = 1 ]; then
+    for _ in $(seq 1 200); do [ -e "$w/state/lane.review-park-land" ] || break; sleep 0.1; done
+    [ ! -e "$w/state/lane.review-park-land" ] || fail "land-lock-retry: the pending cleanup request was not cleared within 20s"
+    out=$(run_park "$w" tick 2>&1)
+    [ -z "$out" ] || fail "land-lock-retry: outcome reported twice: $out"
+  else
+    wait_land_settled "$w" land-lock-retry
+    out=$(run_park "$w" tick 2>&1)
+    [ "$out" = "$want" ] || fail "land-lock-retry: outcome: $out"
+  fi
   [ "$(cat "$w/teardown.count")" = 2 ] || fail "land-lock-retry: teardown calls: $(cat "$w/teardown.count")"
   pass "a temporary control-lock refusal stays pending and retries to one reported cleanup outcome"
 }

@@ -159,7 +159,8 @@ hold_question() {  # <outbox-file>
   fi
   question_args "$item"
   [ "$target" != "$own" ] || more+=(--title "$(jq -r '.title' <<< "$item")")
-  [ -z "$origin" ] || more+=(--origin "$origin")
+  # A page that cannot group refuses a second question from one origin, and a question must never be lost to that.
+  [ -z "$origin" ] || more+=(--origin "$origin" --separate-question)
   error=$(hold_tool hold "$target" "${HOLD_ARGS[@]}" "${more[@]+"${more[@]}"}" 2>&1 >/dev/null) \
     && { name_notice_question "$id" "$target" && rm -f "$1"; return; }
   printf 'fm-decision: question %s was not held: %s\n' "$id" "$error" >&2
