@@ -2721,6 +2721,7 @@ restore_reopened_quarterdeck_rec() {  # <key> <kind> <occurrence>
     fm_quarterdeck_rec_set "$file" key "$qd_key" \
       && fm_quarterdeck_rec_set "$file" mode "$mode" \
       && fm_quarterdeck_rec_set "$file" occurrence "$occ" \
+      && fm_quarterdeck_rec_set "$file" captain_replied '' \
       && fm_quarterdeck_rec_set "$file" digest ''
     rc=$?
     fm_quarterdeck_unlock "$STATE"

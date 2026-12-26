@@ -718,7 +718,7 @@ hold_todo() {
 }
 
 test_a_comment_on_a_todo_card_is_recorded_and_the_task_stays_held() {
-  local home old new show item result words caps="action actions already-done snooze wait response result-text"
+  local home old show result words caps="action actions already-done snooze wait response result-text"
   home=$(page_home todo-comment)
   words="Why is this still here? Done is not what I mean."
   hold_todo "$home" chore
@@ -736,32 +736,92 @@ test_a_comment_on_a_todo_card_is_recorded_and_the_task_stays_held() {
   result=$(grep -l "$words" "$home"/state/procevent-inbox/*.result | head -n 1)
   assert_contains "$("$ROOT/bin/fm-procevent-quarterdeck.sh" read "$result")" "comment (not an answer" \
     "the team is not told this is a comment"
-  assert_equals closed "$(item_status "$home" "$old")" "the commented card was left answered"
-  item=$(jq -c '[.[] | select(.status == "open")]' "$home/page.json")
-  assert_equals 1 "$(jq length <<<"$item")" "the task does not have exactly one open card: $item"
-  assert_equals 2099-02-03 "$(jq -r '.[0].snoozedUntil' <<<"$item")" "the new card lost the date: $item"
-  new=$(jq -r '.[0].key' <<<"$item")
+  assert_contains "$("$ROOT/bin/fm-procevent-quarterdeck.sh" read "$result")" "sees no card for this task until you ask again with a new reason" \
+    "the team is not told that the captain sees no card"
+  assert_answered_card_stays "$home" "$old"
 
   # Redelivery and a sync change nothing.
   replay_capture "$home" "$(cat "$result")" >/dev/null 2>&1
   FAKE_QUARTERDECK_CAPS=$caps quarterdeck "$home" sync >/dev/null || fail "sync failed"
   assert_equals 1 "$(tasks_in "$home" show chore --full | grep -o "> $words" | wc -l | tr -d ' ')" "a replay recorded the comment twice"
-  assert_equals "$new" "$(jq -r '.[] | select(.status == "open") | .key' "$home/page.json")" "the new card did not last"
+  assert_answered_card_stays "$home" "$old"
 
-  # The new card takes a second comment, then an answer that closes the task.
-  FAKE_QUARTERDECK_NOW=2099-01-01T00:00:00Z page_cli "$home" answer "$new" "And one more thing"
+  # More words, then a real answer, sent on the same answered card still count.
+  FAKE_QUARTERDECK_NOW=2099-01-01T00:00:00Z page_cli "$home" answer "$old" "And one more thing"
   rm -f "$home/once.done"
   FAKE_QUARTERDECK_CAPS=$caps run_listener_once "$home" quarterdeck-testhome >/dev/null
   assert_contains "$(tasks_in "$home" show chore --full)" "> And one more thing" "the second comment was not recorded"
-  new=$(jq -r '.[] | select(.status == "open") | .key' "$home/page.json")
-  page_cli "$home" answer "$new" "Done"
+  assert_answered_card_stays "$home" "$old"
+  page_cli "$home" answer "$old" "Done"
   rm -f "$home/once.done"
   FAKE_QUARTERDECK_CAPS=$caps run_listener_once "$home" quarterdeck-testhome >/dev/null
   show=$(tasks_in "$home" show chore --full)
-  assert_contains "$show" "state: done" "Done on the new card did not close the task: $show"
+  assert_contains "$show" "state: done" "Done on the answered card did not close the task: $show"
   assert_contains "$show" "> $words" "closing lost the comment: $show"
-  assert_equals closed "$(item_status "$home" "$new")" "the closed task kept its card"
+  assert_equals closed "$(item_status "$home" "$old")" "the closed task kept its card"
   pass "a comment on a to-do card is recorded, reaches the team, and leaves the task held"
+}
+
+# The page holds one card, <key>, answered, acknowledged, and saying so.
+assert_answered_card_stays() {  # <home> <key>
+  assert_equals "$2 answered true the team has your answer" \
+    "$(jq -r '.[] | "\(.key) \(.status) \(.acknowledged) \(.result)"' "$1/page.json")" \
+    "the answered card did not stay the only card"
+}
+
+test_an_answered_todo_comes_back_only_with_a_new_question() {
+  local home key new caps="action actions already-done snooze wait response result-text" turn
+  home=$(page_home todo-stays-answered)
+  hold_todo "$home" chore
+  key=fm:testhome:chore:1:$STAMP
+  arm_listener "$home"
+  page_cli "$home" answer "$key" "I sent it yesterday, look in the shared folder"
+  FAKE_QUARTERDECK_CAPS=$caps run_listener_once "$home" quarterdeck-testhome >/dev/null
+  assert_answered_card_stays "$home" "$key"
+
+  # The team works on it: the task body changes, syncs run, the listener
+  # restarts with every retry already due, and the call is re-checked.
+  for turn in 1 2 3; do
+    sed "s/^\( *\)> I sent it.*/&\n\1Team progress $turn/" "$home/data/backlog.md" > "$home/backlog.new"
+    mv "$home/backlog.new" "$home/data/backlog.md"
+    assert_contains "$(tasks_in "$home" show chore --full)" "Team progress $turn" "the task body did not change"
+    FAKE_QUARTERDECK_CAPS=$caps quarterdeck "$home" sync >/dev/null || fail "sync $turn failed"
+    rm -f "$home/once.done"
+    FM_QUARTERDECK_RETRY_SECONDS=0 FAKE_QUARTERDECK_CAPS=$caps run_listener_once "$home" quarterdeck-testhome >/dev/null
+    assert_answered_card_stays "$home" "$key"
+  done
+  FAKE_QUARTERDECK_CAPS=$caps quarterdeck "$home" note chore >/dev/null || fail "note failed"
+  hold_todo "$home" chore
+  assert_answered_card_stays "$home" "$key"
+  assert_equals 1 "$(grep -Fc 'check: procevent quarterdeck quarterdeck-testhome' "$home/state/.wake-queue" || true)" \
+    "the words did not reach the team exactly once"
+  assert_equals 1 "$(tasks_in "$home" show chore --full | grep -o "> I sent it yesterday" | wc -l | tr -d ' ')" \
+    "the words are not on the task exactly once"
+
+  # A body rewritten whole, without the hold's own lines, changes nothing.
+  printf 'Working on it.\n' > "$home/progress.txt"
+  tasks_in "$home" update chore --body-file "$home/progress.txt" >/dev/null || fail "could not rewrite the task body"
+  FAKE_QUARTERDECK_CAPS=$caps quarterdeck "$home" sync >/dev/null || fail "sync after a rewritten body failed"
+  assert_answered_card_stays "$home" "$key"
+  FM_CAPTAIN_HOLD_NOW=2026-01-02T04:00:00Z hold_todo "$home" chore
+  assert_answered_card_stays "$home" "$key"
+
+  # Even a page that lost the card does not get it back.
+  cp "$home/page.json" "$home/page.saved"
+  printf '[]\n' > "$home/page.json"
+  FAKE_QUARTERDECK_CAPS=$caps quarterdeck "$home" sync >/dev/null || fail "sync after a lost card failed"
+  assert_equals 0 "$(jq length "$home/page.json")" "a sync put the answered card back"
+  mv "$home/page.saved" "$home/page.json"
+
+  FAKE_QUARTERDECK_CAPS=$caps captain "$home" hold chore --reason "the folder is empty; where is the file?" \
+    --needs action >/dev/null || fail "the new question failed"
+  FAKE_QUARTERDECK_CAPS=$caps quarterdeck "$home" sync >/dev/null || fail "sync after the new question failed"
+  new=$(jq -r '.[] | select(.status == "open") | .key' "$home/page.json")
+  assert_equals "fm:testhome:chore:2:20260102040000" "$new" "the new question does not have exactly one new card"
+  assert_contains "$(jq -r '.body' <<<"$(page_item "$home" "$new")")" "the folder is empty" "the new card does not ask the new question"
+  assert_equals closed "$(item_status "$home" "$key")" "the answered card outlived the new question"
+  assert_equals 2 "$(jq length "$home/page.json")" "more than one new card was made"
+  pass "an answered to-do stays off the waiting list until the team asks a new question"
 }
 
 test_a_comment_on_a_card_the_page_keeps_open_keeps_that_card() {
@@ -779,7 +839,7 @@ test_a_comment_on_a_card_the_page_keeps_open_keeps_that_card() {
   pass "a comment on a card the page keeps open leaves that card in place"
 }
 
-test_a_comment_waits_for_a_refused_later_on_the_same_date() {
+test_a_refused_later_is_applied_after_a_comment() {
   local home key rec caps="action actions snooze wait response result-text"
   home=$(page_home comment-after-later)
   hold_todo "$home" chore
@@ -794,7 +854,7 @@ test_a_comment_waits_for_a_refused_later_on_the_same_date() {
   page_cli "$home" answer "$key" "Just a note"
   rm -f "$home/once.done"
   FAKE_QUARTERDECK_CAPS=$caps run_listener_once "$home" quarterdeck-testhome >/dev/null
-  assert_equals answered "$(item_status "$home" "$key")" "the card with a pending Later was replaced"
+  assert_equals answered "$(item_status "$home" "$key")" "the commented card did not stay answered"
 
   sed -i.bak 's/^snooze_deferred_at=.*/snooze_deferred_at=0/' "$rec"
   rm -f "$home/once.done"
@@ -802,32 +862,27 @@ test_a_comment_waits_for_a_refused_later_on_the_same_date() {
   assert_equals "re-held until 2099-02-03" "$(jq -r '.result' <<<"$(page_item "$home" "$key")")" \
     "the refused Later for the held date was not retried"
 
-  sed -i.bak 's/^deferred_at=.*/deferred_at=0/' "$rec"
-  rm -f "$home/once.done"
-  FAKE_QUARTERDECK_CAPS=$caps run_listener_once "$home" quarterdeck-testhome >/dev/null
-  assert_equals closed "$(item_status "$home" "$key")" "the commented card was not replaced"
-  assert_equals 2099-02-03 "$(jq -r '.[] | select(.status == "open") | .snoozedUntil' "$home/page.json")" \
-    "the new card lost the date"
-  pass "a comment keeps its card until a refused Later is applied"
+  assert_equals answered "$(item_status "$home" "$key")" "applying the Later put the commented card back"
+  assert_equals 1 "$(jq length "$home/page.json")" "applying the Later made a second card"
+  assert_contains "$(tasks_in "$home" show chore --full)" "> Just a note" "the comment was not recorded"
+  pass "a refused Later is still applied after a comment on the same card"
 }
 
-test_a_comment_on_an_unstamped_hold_gets_a_new_card() {
-  local home old caps="action actions snooze wait response result-text"
+test_a_comment_on_an_unstamped_hold_keeps_its_card_answered() {
+  local home key caps="action actions snooze wait response result-text"
   home=$(page_home unstamped-comment)
   mv "$home/config/quarterdeck" "$home/flag"
   hold_todo "$home" chore
   sed -i.bak '/Captain hold set: /d' "$home/data/backlog.md"
   mv "$home/flag" "$home/config/quarterdeck"
   FAKE_QUARTERDECK_CAPS=$caps quarterdeck "$home" sync >/dev/null || fail "sync failed"
-  old=fm:testhome:chore:1:0
+  key=fm:testhome:chore:1:0
   arm_listener "$home"
-  page_cli "$home" answer "$old" "Just a note"
+  page_cli "$home" answer "$key" "Just a note"
   FAKE_QUARTERDECK_CAPS=$caps run_listener_once "$home" quarterdeck-testhome >/dev/null
   FAKE_QUARTERDECK_CAPS=$caps quarterdeck "$home" sync >/dev/null || fail "second sync failed"
-  assert_equals closed "$(item_status "$home" "$old")" "the commented card was left answered"
-  assert_equals fm:testhome:chore:1001:0 "$(jq -r '.[] | select(.status == "open") | .key' "$home/page.json")" \
-    "the unstamped hold lost its new card"
-  pass "a comment on a hold with no stamp keeps one open card"
+  assert_answered_card_stays "$home" "$key"
+  pass "a comment on a hold with no stamp keeps its card answered"
 }
 
 test_choices_on_a_todo_card_still_settle_it() {
@@ -860,9 +915,10 @@ test_page_button_text_is_never_a_captain_note
 test_listener_applies_a_later_snooze
 test_a_repeated_later_date_is_confirmed_each_time
 test_a_comment_on_a_todo_card_is_recorded_and_the_task_stays_held
+test_an_answered_todo_comes_back_only_with_a_new_question
 test_a_comment_on_a_card_the_page_keeps_open_keeps_that_card
-test_a_comment_waits_for_a_refused_later_on_the_same_date
-test_a_comment_on_an_unstamped_hold_gets_a_new_card
+test_a_refused_later_is_applied_after_a_comment
+test_a_comment_on_an_unstamped_hold_keeps_its_card_answered
 test_choices_on_a_todo_card_still_settle_it
 test_quiet_presses_stay_quiet_journal_once_and_keep_history
 test_waking_presses_mixed_captures_and_unmarked_done_start_a_model_once

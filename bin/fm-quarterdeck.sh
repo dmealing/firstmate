@@ -33,7 +33,8 @@
 #          card for that task (with its recorded resolution, or as superseded
 #          by the new card under the acting supervisor when an older kept card
 #          has no resolution). A task that is not an open captain call publishes
-#          nothing. bin/fm-captain-hold.sh calls this after `hold`, with
+#          nothing, and neither does a call whose card the captain already
+#          replied to in words. bin/fm-captain-hold.sh calls this after `hold`, with
 #          `created-row` only when that hold itself added the backlog row, so
 #          Quarterdeck knows the row is the question and not a job. The mark is
 #          kept in the item's record until a command that offers `--made-row`
@@ -116,7 +117,9 @@
 #
 # Item state lives under state/quarterdeck/: one record per published key with
 # its digest, close mode (done for a decision-only task, release for a work
-# item held for the captain), and the result line the listener attached. Exit
+# item held for the captain), the result line the listener attached, and
+# `captain_replied` once the captain's own words took the card off the waiting
+# list, after which that key is never published again. Exit
 # status: 0 on success, 1 when Quarterdeck could not be reached or updated
 # (callers report and continue), 2 on usage errors.
 set -u
@@ -327,6 +330,8 @@ publish_record() {  # <record-json>
   generation=$(fm_quarterdeck_call_generation "$STATE" "$record")
   key=$(fm_quarterdeck_key "$HOME_ID" "$id" "$generation")
   file=$(rec_path "$key") || return 1
+  # The captain already replied on this card; only a new question asks again.
+  [ -z "$(rec_get "$file" captain_replied)" ] || return 0
   result=$(rec_get "$file" result)
   item=$(item_json "$record" "$result") || return 1
   probe_capabilities
