@@ -2026,7 +2026,7 @@ check_private_names_for_pr() {
     echo "error: refusing to merge $URL: could not read the merge commit text for private-names check" >&2
     return 1
   fi
-  text_out=$(FM_HOME="$FM_HOME" FM_CONFIG_OVERRIDE="$cfg" "$SCRIPT_DIR/fm-private-names.sh" --diff --commits-file "$tmp/t" < /dev/null 2>&1) || text_rc=$?
+  text_out=$(FM_HOME="$FM_HOME" FM_CONFIG_OVERRIDE="$cfg" "$SCRIPT_DIR/fm-private-names.sh" --diff --pr-url "$URL" --commits-file "$tmp/t" < /dev/null 2>&1) || text_rc=$?
   if [ -n "$local_base" ]; then
     pn_out=$(FM_HOME="$FM_HOME" FM_CONFIG_OVERRIDE="$cfg" "$SCRIPT_DIR/fm-private-names.sh" --public "$wt" "$local_base..$head_sha" 2>&1) || pn_rc=$?
   else
@@ -2053,9 +2053,9 @@ check_private_names_for_pr() {
   fi
   rm -rf "$tmp"
   [ "$pn_rc" -eq 0 ] && [ "$text_rc" -eq 0 ] && return 0
+  echo "error: refusing to merge $URL: private-names check failed" >&2
   [ -z "$text_out" ] || printf '%s\n' "$text_out" >&2
   [ -z "$pn_out" ] || printf '%s\n' "$pn_out" >&2
-  echo "error: refusing to merge $URL: private-names check failed" >&2
   return 1
 }
 

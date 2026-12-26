@@ -1437,6 +1437,17 @@ test_github_private_names_refuses_public_and_skips_private() {
   assert_grep 'leaked.txt:2' "$case_dir/stderr" "github-pn-local: must print file:line"
   assert_no_grep 'ZIRCON-VAULT' "$case_dir/stderr" "github-pn-local: must never print the private name"
   assert_no_grep 'pr merge' "$case_dir/gh.log" "github-pn-local: gh pr merge ran despite private name"
+  assert_contains "$(tail -n 1 "$case_dir/stderr")" "fm-private-names.sh allow leaked.txt:2 --reason" \
+    "github-pn-local: stderr must end with exact allow command"
+
+  # Allowing that exact line lets fm-pr-merge proceed without rewording.
+  FM_HOME="$case_dir/home" FM_CONFIG_OVERRIDE="$case_dir/home/config" FM_STATE_OVERRIDE="$case_dir/state" \
+    bash "$ROOT/bin/fm-private-names.sh" allow leaked.txt:2 --repo "$case_dir/wt" --reason "test fixture false match" \
+    >/dev/null 2>&1 || fail "github-pn-local: allow failed"
+  run_pr_merge "$case_dir" task-x1 https://github.com/example/repo/pull/130 \
+    > "$case_dir/stdout" 2> "$case_dir/stderr" \
+    || fail "github-pn-local: allowed line must let PR merge"$'\n'"$(cat "$case_dir/stderr")"
+  assert_logged_gh_merge "$case_dir" 130 example/repo --squash
 
   # 2. Public PR whose head is only on the forge: falls back to compare diff and still refuses.
   case_dir=$(make_case github-pn-remote)
@@ -1561,6 +1572,16 @@ PATCH
   assert_grep 'pr-title:1' "$case_dir/stderr" "github-pn-title: must name the text and line"
   assert_no_grep 'zircon-vault' "$case_dir/stderr" "github-pn-title: must never print the private name"
   assert_no_grep 'pr merge' "$case_dir/gh.log" "github-pn-title: gh pr merge ran"
+  assert_contains "$(tail -n 1 "$case_dir/stderr")" "fm-private-names.sh allow pr-title:1 --pr https://github.com/example/repo/pull/135 --reason" \
+    "github-pn-title: stderr must end with exact allow --pr command"
+  PATH="$case_dir/fakebin:$PATH" FM_TEST_GH_TEXT_JSON="$case_dir/github-text.json" \
+    FM_HOME="$case_dir/home" FM_CONFIG_OVERRIDE="$case_dir/home/config" FM_STATE_OVERRIDE="$case_dir/state" \
+    bash "$ROOT/bin/fm-private-names.sh" allow pr-title:1 --pr https://github.com/example/repo/pull/135 --reason "generic title" \
+    >/dev/null 2>&1 || fail "github-pn-title: allow pr-title:1 failed"
+  run_pr_merge "$case_dir" task-x1 https://github.com/example/repo/pull/135 \
+    > "$case_dir/stdout" 2> "$case_dir/stderr" \
+    || fail "github-pn-title: allowed PR title must let PR merge"$'\n'"$(cat "$case_dir/stderr")"
+  assert_logged_gh_merge "$case_dir" 135 example/repo --squash
 
   # 7. Private GitLab and Forgejo repos skip via shared visibility; public ones
   # whose head is absent from the local copy refuse cleanly.

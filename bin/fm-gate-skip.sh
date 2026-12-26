@@ -353,8 +353,9 @@ cmd_check() {
   pn_out=$(FM_HOME="$FM_HOME" FM_CONFIG_OVERRIDE="$CONFIG" \
     "$SCRIPT_DIR/fm-private-names.sh" --quiet-no-list "$repo" "$merge_base..$head" 2>&1) || pn_rc=$?
   if [ "$pn_rc" -ne 0 ]; then
+    printf 'gate-skip: no reason=private-names\n'
     [ -z "$pn_out" ] || printf '%s\n' "$pn_out" >&2
-    deny private-names
+    exit 1
   fi
 
   # 6. No workflow in the repository uses require-no-mistakes.

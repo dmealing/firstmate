@@ -9,11 +9,15 @@
 #        fm-private-names.sh --is-private <remote-url>
 #        fm-private-names.sh --pre-commit|--commit-msg <file> [--full] [<repo>]
 #        fm-private-names.sh --redact | --redact-gh <tmp-dir> [--project <name>] [--] <gh-args...>
+#        fm-private-names.sh allow <label>:<line> --reason "<why>" [--repo <dir>] [--file <path>] [--pr <url>] [--task <id>] [--text <line>]
 #        fm-private-names.sh --list-configured | -h | --help
 # --full also checks home paths, host/account names (config/public-privacy-allow
 # clears host/account), and branch names, exiting 3 on findings. Real binary
 # payloads (NUL bytes) are skipped. When bin/fm-public-privacy.sh is installed,
 # a missing/empty/unreadable list refuses on public/unknown targets in every mode.
+# allow records a SHA-256 hash of (normalized label, exact line text) with reason,
+# UTC time, and task in one machine-wide private state file (state/private-names-allow.jsonl,
+# mode 0600), never storing the line text or any list entry; every stop reads it.
 # --pre-push runs in the pushing repository with git's pre-push ref lines on
 # stdin and checks the commits the destination does not have yet. For a local
 # path or file:// destination, visibility comes from origin.
@@ -26,12 +30,22 @@ set -u
 export LC_ALL=C
 
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+SCRIPT_SELF="$SCRIPT_DIR/$(basename "${BASH_SOURCE[0]}")"
 FM_ROOT="${FM_ROOT_OVERRIDE:-$(cd "$SCRIPT_DIR/.." && pwd)}"
 FM_HOME="${FM_HOME:-${FM_ROOT_OVERRIDE:-$FM_ROOT}}"
+HOOK_CFG="$(git config --global --get hook.fm-public-privacy.config </dev/null 2>/dev/null || true)"
 CONFIG="${FM_CONFIG_OVERRIDE:-}"
 if [ -z "$CONFIG" ]; then
   if [ -e "$FM_HOME/config/private-names-list" ]; then CONFIG="$FM_HOME/config"
-  else CONFIG="$(git config --global --get hook.fm-public-privacy.config </dev/null 2>/dev/null || true)"; CONFIG="${CONFIG:-$FM_HOME/config}"; fi
+  else CONFIG="${HOOK_CFG:-$FM_HOME/config}"; fi
+fi
+if [ -n "${FM_PRIVATE_NAMES_ALLOW_STATE:-}" ]; then
+  ALLOW_STATE_FILE="$FM_PRIVATE_NAMES_ALLOW_STATE"
+else
+  ALLOW_STATE_DIR="${HOOK_CFG:+$(dirname "$HOOK_CFG")/state}"
+  [ -n "$ALLOW_STATE_DIR" ] || ALLOW_STATE_DIR="${FM_STATE_OVERRIDE:-}"
+  [ -n "$ALLOW_STATE_DIR" ] || { case "$CONFIG" in */config) ALLOW_STATE_DIR="${CONFIG%/config}/state" ;; *) ALLOW_STATE_DIR="$FM_HOME/state" ;; esac; }
+  ALLOW_STATE_FILE="$ALLOW_STATE_DIR/private-names-allow.jsonl"
 fi
 CONFIG_FILE="$CONFIG/private-names-list"
 ALLOW_FILE="$CONFIG/public-privacy-allow"
@@ -238,13 +252,89 @@ open(dst, "wb").write(b"".join(
 PY
 }
 
-mode='git' force_public=0 quiet_no_list=0 full_mode=0 commits_file='' provider='' project_label='' hook_label='' mode_label='enforce' redact_tmp=''
+if [ "${1:-}" = allow ]; then
+  shift
+  for _a in "$@"; do [ "$_a" != -h ] && [ "$_a" != --help ] || { usage; exit 0; }; done
+  python3 - "$ALLOW_STATE_FILE" "${FM_TASK_ID:-}" "$@" <<'PY'
+import argparse, hashlib, json, os, subprocess, sys, time
+state_file, default_task = sys.argv[1], sys.argv[2]
+def err(msg, rc=1): sys.stderr.write(f"fm-private-names: {msg}\n"); sys.exit(rc)
+ap = argparse.ArgumentParser(add_help=False)
+ap.add_argument("target", nargs="?")
+ap.add_argument("--reason", default=""); ap.add_argument("--repo", default="."); ap.add_argument("--file", dest="src_file", default="")
+ap.add_argument("--pr", dest="pr_url", default=""); ap.add_argument("--task", default=default_task); ap.add_argument("--text", default=None)
+ns, extra = ap.parse_known_args(sys.argv[3:])
+if extra or not ns.target: err('usage: fm-private-names.sh allow <file>:<line> --reason "<why it is not a private name>"', 2)
+if not ns.reason.strip(): err('allow requires --reason "<why it is not a private name>"', 2)
+target, reason, repo, src_file, pr_url, task, has_text, direct_text = ns.target, ns.reason, ns.repo, ns.src_file, ns.pr_url, ns.task, ns.text is not None, ns.text or ""
+if ":" not in target: err("allow target must be <file>:<line>", 2)
+label, lno_s = target.rsplit(":", 1)
+if not label or not lno_s.isdigit() or int(lno_s) < 1 or label in ("(added-file-name)", "(branch-name)", "(redacted-file)"):
+    err("allow target must be a concrete <label>:<line> with line >= 1", 2)
+lno = int(lno_s)
+def pick(raw, desc):
+    lines = [l.rstrip("\r") for l in raw.split("\n")]
+    if raw.endswith("\n"): lines.pop()
+    if lno > len(lines): err(f"line {lno} out of range for {desc}")
+    return lines[lno - 1]
+def run_out(cmd, cwd=None):
+    p = subprocess.run(cmd, cwd=cwd, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL)
+    return p.stdout.decode("utf-8", errors="surrogateescape") if p.returncode == 0 else None
+def read_f(p):
+    try: return open(p, "r", encoding="utf-8", errors="surrogateescape").read()
+    except OSError: err(f"cannot read {p}")
+norm_lbl = lambda t: "commit-message" if (t == "commit-message" or t.startswith("commit:")) else (t[2:] if t.startswith("./") else t)
+if has_text: line_txt, key_lbl = direct_text.rstrip("\r\n"), norm_lbl(label)
+elif src_file: line_txt, key_lbl = pick(read_f(src_file), src_file), norm_lbl(label)
+elif label.startswith("commit:"):
+    raw = run_out(["git", "-C", repo, "log", "-1", "--format=%B", label.split(":", 1)[1]])
+    line_txt, key_lbl = pick(raw if raw is not None else err(f"cannot read commit message for {label}"), label), "commit-message"
+elif label == "commit-message":
+    gp = (run_out(["git", "-C", repo, "rev-parse", "--git-path", "COMMIT_EDITMSG"]) or "").strip()
+    cmsg = os.path.join(repo, gp) if gp and not os.path.isabs(gp) else gp
+    raw = read_f(cmsg) if cmsg and os.path.isfile(cmsg) else run_out(["git", "-C", repo, "log", "-1", "--format=%B", "HEAD"])
+    line_txt, key_lbl = pick(raw if raw is not None else err("cannot read commit message; pass --file <path> or --text <line>"), label), "commit-message"
+elif label in ("pr-title", "pr-body"):
+    raw_j = run_out(["gh", "pr", "view"] + ([pr_url] if pr_url else []) + ["--json", "title,body"], cwd=None if pr_url else repo)
+    if raw_j is None: err(f"cannot read {label}; pass --pr <url>, --file <path>, or --text <line>")
+    try: data = json.loads(raw_j)
+    except json.JSONDecodeError: err(f"cannot parse PR metadata for {label}")
+    line_txt, key_lbl = pick(data.get("title" if label == "pr-title" else "body") or "", label), label
+elif label in ("merge-arguments", "merge-body-file"): err(f"{label} requires --file <path> or --text <line>", 2)
+else:
+    top = (run_out(["git", "-C", repo, "rev-parse", "--show-toplevel"]) or "").strip()
+    cands = [label] if os.path.isabs(label) else ([os.path.join(repo, label)] + ([os.path.join(top, label)] if top else []))
+    fpath = next((p for p in cands if os.path.isfile(p)), "")
+    if fpath:
+        raw, rel = read_f(fpath), (os.path.relpath(os.path.realpath(fpath), os.path.realpath(top)) if top else "")
+        key_lbl = rel.replace(os.sep, "/") if rel and not rel.startswith("../") and rel != ".." else norm_lbl(label)
+    elif top:
+        key_lbl = norm_lbl(label)
+        raw = run_out(["git", "-C", top, "show", f":{key_lbl}"]) or run_out(["git", "-C", top, "show", f"HEAD:{key_lbl}"])
+        if raw is None: err(f"cannot read {label}")
+    else: err(f"cannot read {label}")
+    line_txt = pick(raw, label)
+digest = hashlib.sha256(f"{key_lbl}\0{line_txt}".encode("utf-8", errors="surrogateescape")).hexdigest()
+os.makedirs(os.path.dirname(os.path.abspath(state_file)), exist_ok=True)
+fd = os.open(state_file, os.O_WRONLY | os.O_CREAT | os.O_APPEND, 0o600)
+try:
+    os.fchmod(fd, 0o600)
+    rec = {"hash": digest, "reason": reason.strip(), "time": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime()), "task": task or "unknown"}
+    os.write(fd, (json.dumps(rec, separators=(",", ":")) + "\n").encode("utf-8"))
+finally: os.close(fd)
+print(f"fm-private-names: allowed {label}:{lno} (hash {digest[:12]})")
+PY
+  exit $?
+fi
+
+mode='git' force_public=0 quiet_no_list=0 full_mode=0 commits_file='' provider='' project_label='' hook_label='' mode_label='enforce' redact_tmp='' pr_url_hint=''
 while [ "$#" -gt 0 ]; do
   case "$1" in
     -h|--help) usage; exit 0 ;;
     --public) force_public=1; shift ;;
     --full) full_mode=1; shift ;; --project) [ "$#" -ge 2 ] || { usage >&2; exit 2; }; project_label=$2; shift 2 ;;
     --hook) [ "$#" -ge 2 ] || { usage >&2; exit 2; }; hook_label=$2; shift 2 ;; --mode) [ "$#" -ge 2 ] || { usage >&2; exit 2; }; mode_label=$2; shift 2 ;;
+    --pr-url) [ "$#" -ge 2 ] || { usage >&2; exit 2; }; pr_url_hint=$2; shift 2 ;;
     --quiet-no-list) quiet_no_list=1; shift ;;
     --diff) mode='diff'; shift ;;
     --commits-file) [ "$#" -ge 2 ] || { usage >&2; exit 2; }; commits_file=$2; shift 2 ;;
@@ -375,11 +465,13 @@ HOST_NAME=$(hostname 2>/dev/null || uname -n 2>/dev/null || true)
 ACCOUNT_NAME=$(id -un 2>/dev/null || printf '%s' "${USER:-${LOGNAME:-}}")
 py_rc=0
 python3 - "$mode" "$full_mode" "$REQUIRE_LIST" "$LIST_PATH" "$allow_path" "${HOME:-}" "$HOST_NAME" "$ACCOUNT_NAME" \
-  "$tmp/meta" "$tmp/text" "$tmp/names" "$tmp/branches" "$project_label" "$hook_label" "$mode_label" "$redact_tmp" "$tmp/in" "$@" <<'PY' || py_rc=$?
-import os, re, sys
+  "$tmp/meta" "$tmp/text" "$tmp/names" "$tmp/branches" "$project_label" "$hook_label" "$mode_label" "$redact_tmp" "$tmp/in" \
+  "$ALLOW_STATE_FILE" "$SCRIPT_SELF" "$pr_url_hint" "$@" <<'PY' || py_rc=$?
+import hashlib, json, os, re, shlex, sys
 (mode, full_arg, req_arg, list_path, allow_path, home_dir, host_name, acct_name,
- meta_path, text_path, names_path, branches_path, proj_lbl, hook_lbl, mode_lbl, redact_tmp, stdin_src) = sys.argv[1:18]
-extra, full = sys.argv[18:], (full_arg == "1" or mode in ("redact", "redact-gh"))
+ meta_path, text_path, names_path, branches_path, proj_lbl, hook_lbl, mode_lbl, redact_tmp, stdin_src,
+ allow_state_path, self_bin, pr_url_hint) = sys.argv[1:21]
+extra, full = sys.argv[21:], (full_arg == "1" or mode in ("redact", "redact-gh"))
 def err(msg): sys.stderr.write(f"fm-private-names: {msg}\n"); sys.exit(1)
 entries = [l.rstrip("\r\n") for l in open(list_path, "r", encoding="utf-8", errors="replace") if l.strip() and not l.lstrip().startswith("#")]
 if not entries:
@@ -454,6 +546,20 @@ if mode == "redact-gh":
         pstr = f"project={proj_lbl}, " if proj_lbl else ""
         sys.stderr.write(f"fm-public-privacy: blanked {sum(tot.values())} private match(es) in PR text ({pstr}{', '.join(f'{k}={tot[k]}' for k in sorted(tot))})\n")
     sys.stdout.buffer.write(("\0".join(out_a) + ("\0" if out_a else "")).encode("utf-8", errors="surrogateescape")); sys.exit(0)
+allowed_hashes = set()
+if allow_state_path and os.path.exists(allow_state_path):
+    try:
+        with open(allow_state_path, "r", encoding="utf-8") as af:
+            for raw in af:
+                raw = raw.strip()
+                if not raw: continue
+                hval = json.loads(raw).get("hash")
+                if isinstance(hval, str) and len(hval) == 64: allowed_hashes.add(hval)
+    except (OSError, json.JSONDecodeError):
+        err("private-names allow state file cannot be read")
+def line_hash(t, txt):
+    nl = "commit-message" if (t == "commit-message" or t.startswith("commit:")) else (t[2:] if t.startswith("./") else t)
+    return hashlib.sha256(f"{nl}\0{txt}".encode("utf-8", errors="surrogateescape")).hexdigest()
 def kinds_for(txt, shape):
     ks = []
     if full:
@@ -473,24 +579,36 @@ for nm in sorted(set(l.rstrip("\n") for l in open(names_path, "r", encoding="utf
 with open(meta_path, "r", encoding="utf-8", errors="surrogateescape") as fm, open(text_path, "r", encoding="utf-8", errors="surrogateescape") as ft:
     for ml, tl in zip(fm, ft):
         t, _, ln = ml.rstrip("\n").partition("\t")
-        for k in kinds_for(tl.rstrip("\r\n"), "prose" if t.startswith(("commit:", "commit-message", "pr-", "merge-")) else "added"): add(t, ln, k)
+        line_txt = tl.rstrip("\r\n")
+        ks = kinds_for(line_txt, "prose" if t.startswith(("commit:", "commit-message", "pr-", "merge-")) else "added")
+        if ks and line_hash(t, line_txt) not in allowed_hashes:
+            for k in ks: add(t, ln, k)
 if full:
     for br in sorted(set(l.strip() for l in open(branches_path, "r", encoding="utf-8", errors="surrogateescape") if l.strip())):
         for k in kinds_for(br, "path"): add("(branch-name)", "0", k)
 if not findings: sys.exit(0)
 for t, _, _ in findings:
     if t not in ("(added-file-name)", "(branch-name)") and not t.startswith(("commit:", "commit-message", "pr-", "merge-")) and kinds_for(t, "path"): bad.add(t)
+first_t = next((f"{t}:{ln}" for t, ln, _ in findings if t not in bad and t not in ("(added-file-name)", "(branch-name)") and ln != "0"), "<file>:<line>")
+pr_opt = f" --pr {shlex.quote(pr_url_hint)}" if pr_url_hint and first_t.startswith(("pr-title:", "pr-body:")) else ""
+allow_hint = f"Use only when the line holds no real private name: {shlex.quote(self_bin)} allow {shlex.quote(first_t)}{pr_opt} --reason \"<why it is not a private name>\"\n"
 if full:
     cnt = {}
     for _, _, k in findings: cnt[k] = cnt.get(k, 0) + 1
     sys.stderr.buffer.write(f"fm-public-privacy: project={proj_lbl or 'unknown'}{f' hook={hook_lbl}' if hook_lbl else ''} mode={mode_lbl} findings={len(findings)} ({', '.join(f'{k}={cnt[k]}' for k in sorted(cnt))})\n".encode("utf-8", errors="surrogateescape"))
     for t, ln, k in findings: sys.stderr.buffer.write(f"{'(redacted-file)' if t in bad else t}:{ln}: {k}\n".encode("utf-8", errors="surrogateescape"))
+    sys.stderr.buffer.write(allow_hint.encode("utf-8", errors="surrogateescape"))
     sys.exit(3)
 for t, ln, _ in findings: sys.stdout.buffer.write(f"{'(redacted-file)' if t in bad else t}:{ln}\n".encode("utf-8", errors="surrogateescape"))
+sys.stdout.buffer.flush()
+if mode == "push":
+    sys.stderr.buffer.write(b"fm-private-names: push refused: rewrite the unpushed commits to remove the name at each file and line; a fix-up commit still publishes it\n")
+sys.stderr.buffer.write(allow_hint.encode("utf-8", errors="surrogateescape"))
+sys.stderr.buffer.flush()
 sys.exit(3)
 PY
 case "$py_rc" in
   0) exit 0 ;;
-  3) [ "$full_mode" -eq 0 ] || exit 3; [ "$mode" != push ] || echo "fm-private-names: push refused: rewrite the unpushed commits to remove the name at each file and line; a fix-up commit still publishes it" >&2; exit 1 ;;
+  3) [ "$full_mode" -eq 0 ] || exit 3; exit 1 ;;
   *) exit "$py_rc" ;;
 esac

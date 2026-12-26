@@ -438,11 +438,138 @@ PY
   pass "images and archives raise no false alarms while private binary filenames and plain text leaks still stop"
 }
 
+test_false_match_allow_override_across_all_stops() {
+  local d r bare hooks out rc state_file perms sm_home sha
+  d=$(make_env allow-override)
+  run_in_env "$d" bash "$PUB" install --config "$d/home/config" --enforce all >/dev/null 2>&1 || fail "install failed"
+  state_file="$d/home/state/private-names-allow.jsonl"
+
+  r="$d/axi-toolkit"
+  bare="$d/axi-toolkit.git"
+  git init -q --bare "$bare"
+  init_repo "$r" "git@github.com:dmealing/axi-toolkit.git"
+  git -C "$r" remote add dest "$bare"
+  GIT_CONFIG_GLOBAL=/dev/null git -C "$r" push -q dest main
+  git -C "$r" update-ref refs/remotes/origin/main main
+  git -C "$r" checkout -q -b feat/false-match
+
+  # 1. Without --reason (or blank reason), allow refuses cleanly.
+  printf 'clean\nfalse hit sample-shop in test fixture\n' > "$r/fixture.txt"
+  out=$(run_in_env "$d" bash "$PN" allow fixture.txt:2 --repo "$r" 2>&1); rc=$?
+  expect_code 2 "$rc" "allow without --reason must refuse"
+  assert_contains "$out" "--reason" "refusal explains --reason requirement"
+  out=$(run_in_env "$d" bash "$PN" allow fixture.txt:2 --repo "$r" --reason "   " 2>&1); rc=$?
+  expect_code 2 "$rc" "allow with whitespace-only --reason must refuse"
+  [ ! -e "$state_file" ] || fail "refused allow must not create state file"
+
+  # 2. Match stops at pre-commit and ends with exact allow command + warning.
+  git -C "$r" add fixture.txt
+  out=$(run_in_env "$d" git -C "$r" commit -m "clean subject" 2>&1); rc=$?
+  expect_code 1 "$rc" "match must stop at pre-commit before allow"
+  local last_line
+  last_line=$(printf '%s\n' "$out" | tail -n 1)
+  assert_contains "$last_line" "Use only when the line holds no real private name:" "stop ends with safety warning"
+  assert_contains "$last_line" "fm-private-names.sh allow fixture.txt:2 --reason" "stop ends with exact allow command"
+
+  # 3. Allow with a reason writes hashed record (0600, no matched text, no list entry) and passes pre-commit + commit-msg.
+  out=$(FM_TASK_ID="task-override-1" run_in_env "$d" bash "$PN" allow fixture.txt:2 --repo "$r" --reason "test fixture label, not a real name" 2>&1); rc=$?
+  expect_code 0 "$rc" "allow with reason must succeed: $out"
+  assert_not_contains "$out" "sample-shop" "allow stdout must never print matched text"
+  [ -f "$state_file" ] || fail "allow must create machine-wide state file"
+  perms=$(python3 -c 'import os,sys; print(oct(os.stat(sys.argv[1]).st_mode & 0o777))' "$state_file")
+  assert_equals "0o600" "$perms" "allow state file must be private (0600)"
+  assert_not_contains "$(cat "$state_file")" "sample-shop" "state record must never hold matched text or list entry"
+  assert_not_contains "$(cat "$state_file")" "false hit" "state record must never hold line text"
+  assert_contains "$(cat "$state_file")" '"reason":"test fixture label, not a real name"' "state record stores reason"
+  assert_contains "$(cat "$state_file")" '"task":"task-override-1"' "state record stores task"
+  assert_contains "$(cat "$state_file")" '"time":"' "state record stores timestamp"
+
+  # Commit now passes pre-commit, AND commit-msg false match can be overridden too.
+  out=$(run_in_env "$d" git -C "$r" commit -m "document sample-shop fixture" 2>&1); rc=$?
+  expect_code 1 "$rc" "commit-msg match must still stop until overridden"
+  last_line=$(printf '%s\n' "$out" | tail -n 1)
+  assert_contains "$last_line" "fm-private-names.sh allow commit-message:1 --reason" "commit-msg stop ends with exact allow command"
+  out=$(FM_TASK_ID="task-override-1" run_in_env "$d" bash "$PN" allow commit-message:1 --repo "$r" --reason "generic doc term" 2>&1); rc=$?
+  expect_code 0 "$rc" "allow commit-message:1 must succeed: $out"
+  out=$(run_in_env "$d" git -C "$r" commit -m "document sample-shop fixture" 2>&1); rc=$?
+  expect_code 0 "$rc" "commit passes after allowing both file line and commit message: $out"
+
+  # 4. Same allowed lines now pass at: machine-wide pre-push, per-task pre-push, validation-admit, gate-skip, and merge!
+  out=$(run_in_env "$d" git -C "$r" push -q dest feat/false-match 2>&1); rc=$?
+  expect_code 0 "$rc" "machine-wide pre-push must pass after allow: $out"
+
+  # Per-task pre-push hook (even from a secondmate home with its own FM_HOME/FM_STATE_OVERRIDE).
+  sm_home="$d/secondmate-home"
+  mkdir -p "$sm_home/config" "$sm_home/state"
+  printf '%s\n' "$d/list.txt" > "$sm_home/config/private-names-list"
+  hooks="$d/per-task-hooks"
+  FM_HOME="$sm_home" FM_CONFIG_OVERRIDE="$sm_home/config" "$ROOT/bin/fm-git-strip-ai-trailers.sh" install "$hooks" "$r" || fail "per-task hook install failed"
+  out=$(FM_HOME="$sm_home" FM_STATE_OVERRIDE="$sm_home/state" GIT_CONFIG_GLOBAL="$d/gitconfig" PATH="$d/fakebin:$d/real-gh-bin:$PATH" \
+    git -C "$r" -c core.hooksPath="$hooks" push -q dest feat/false-match 2>&1); rc=$?
+  expect_code 0 "$rc" "per-task pre-push in secondmate home must share machine-wide allow state: $out"
+
+  # Validation start (fm-validation-admit.sh).
+  local probe_bin="$d/probe-bin"
+  mkdir -p "$probe_bin"
+  printf '#!/usr/bin/env bash\nprintf "load averages: 0.50 0.50 0.50\\n"\n' > "$probe_bin/uptime"
+  printf '#!/usr/bin/env bash\nprintf "4\\n"\n' > "$probe_bin/nproc"
+  printf '#!/usr/bin/env bash\nprintf "Mem: 16384 1024 8192 0 0 8192\\n"\n' > "$probe_bin/free"
+  chmod +x "$probe_bin/uptime" "$probe_bin/nproc" "$probe_bin/free"
+  out=$(cd "$r" && FM_HOME="$sm_home" FM_CONFIG_OVERRIDE="$sm_home/config" FM_STATE_OVERRIDE="$sm_home/state" \
+    GIT_CONFIG_GLOBAL="$d/gitconfig" PATH="$probe_bin:$d/fakebin:$d/real-gh-bin:$PATH" \
+    bash "$ROOT/bin/fm-validation-admit.sh" 2>&1); rc=$?
+  expect_code 0 "$rc" "validation-admit must pass after allow: $out"
+  assert_contains "$out" "validation-admit: admit" "validation-admit admits allowed lines"
+
+  # Merge step (fm-pr-merge.sh check path: public worktree diff + PR title/body text).
+  sha=$(git -C "$r" rev-parse HEAD)
+  out=$(FM_HOME="$sm_home" FM_CONFIG_OVERRIDE="$sm_home/config" FM_STATE_OVERRIDE="$sm_home/state" \
+    GIT_CONFIG_GLOBAL="$d/gitconfig" PATH="$d/fakebin:$d/real-gh-bin:$PATH" \
+    bash "$PN" --public "$r" main.."$sha" 2>&1); rc=$?
+  expect_code 0 "$rc" "merge worktree scan must pass after allow: $out"
+
+  # PR text label (pr-title:1) stops at merge diff check with exact --pr allow command, then passes after allow.
+  printf '\001pr-title\nUpdate sample-shop helper\n' > "$d/pr-text.txt"
+  out=$(run_in_env "$d" bash "$PN" --diff --pr-url "https://github.com/dmealing/axi-toolkit/pull/99" --commits-file "$d/pr-text.txt" < /dev/null 2>&1); rc=$?
+  expect_code 1 "$rc" "PR title false match must stop before allow"
+  last_line=$(printf '%s\n' "$out" | tail -n 1)
+  assert_contains "$last_line" "fm-private-names.sh allow pr-title:1 --pr https://github.com/dmealing/axi-toolkit/pull/99 --reason" \
+    "PR text stop ends with exact allow --pr command"
+  out=$(run_in_env "$d" bash "$PN" allow pr-title:1 --text "Update sample-shop helper" --reason "generic doc title" 2>&1); rc=$?
+  expect_code 0 "$rc" "allow pr-title:1 must succeed: $out"
+  out=$(run_in_env "$d" bash "$PN" --diff --pr-url "https://github.com/dmealing/axi-toolkit/pull/99" --commits-file "$d/pr-text.txt" < /dev/null 2>&1); rc=$?
+  expect_code 0 "$rc" "PR title passes at merge after allow: $out"
+
+  # 5. Changed line is checked again and stops at commit, validation, and merge!
+  printf 'clean\nfalse hit sample-shop edited\n' > "$r/fixture.txt"
+  git -C "$r" add fixture.txt
+  out=$(run_in_env "$d" git -C "$r" commit -m "edit line" 2>&1); rc=$?
+  expect_code 1 "$rc" "changed line must stop again at pre-commit"
+  assert_contains "$out" "fixture.txt:2: private-list" "changed line reports file:line"
+  GIT_CONFIG_GLOBAL=/dev/null git -C "$r" commit -qm "bypass commit to test validation and merge"
+  out=$(cd "$r" && FM_HOME="$sm_home" FM_CONFIG_OVERRIDE="$sm_home/config" FM_STATE_OVERRIDE="$sm_home/state" \
+    GIT_CONFIG_GLOBAL="$d/gitconfig" PATH="$probe_bin:$d/fakebin:$d/real-gh-bin:$PATH" \
+    bash "$ROOT/bin/fm-validation-admit.sh" 2>&1); rc=$?
+  expect_code 1 "$rc" "changed line must stop again at validation-admit"
+  last_line=$(printf '%s\n' "$out" | tail -n 1)
+  assert_contains "$last_line" "Use only when the line holds no real private name:" "validation-admit ends with allow warning"
+  assert_contains "$last_line" "fm-private-names.sh allow fixture.txt:2 --reason" "validation-admit ends with exact allow command"
+
+  # 6. Unreadable list still stops even when allow state exists!
+  printf '%s\n' "$d/missing-list.txt" > "$d/home/config/private-names-list"
+  out=$(run_in_env "$d" bash "$PN" --public "$r" main..HEAD 2>&1); rc=$?
+  expect_code 1 "$rc" "unreadable list must still stop even with allow state present"
+  assert_contains "$out" "cannot be read" "unreadable list explains refusal"
+
+  pass "allow override passes exact line across all stops, re-checks changed lines, refuses empty reason, keeps state text-free, and keeps unreadable list fatal"
+}
+
 test_install_status_remove_and_no_bypass
 test_commit_push_all_kinds_and_worktree_hookspath
 test_report_only_default_and_one_setting_flip
 test_gh_wrapper_blanks_public_pr_text_and_skips_private
 test_missing_list_refuses_when_installed_and_spares_private_and_uninstalled
 test_binary_images_and_archives_no_false_alarm
+test_false_match_allow_override_across_all_stops
 
 echo '# all fm-public-privacy tests passed'
