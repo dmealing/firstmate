@@ -166,9 +166,9 @@ test_isolation_blocks_real_ledger_and_detects_outside_writes() {
   # Every test suite sourcing tests/lib.sh overrides ambient ledger env vars to
   # temporary paths so no suite can write to an operator's real ledger.
   lib_env=$(QUARTERDECK_HOME=/host/real/qd ATTENTION_AXI_HOME=/host/real/aa \
-    FM_QUARTERDECK_RUNTIME_DIR=/host/real/rt FM_ATTENTION_RUNTIME_DIR=/host/real/rt \
+    FM_QUARTERDECK_RUNTIME_DIR=/host/real/rt \
     ATTENTION_AXI_WEB_PORT=4380 QUARTERDECK_WEB_PORT=4380 \
-    bash -c '. "$1" && printf "%s\n%s\n%s\n%s\n%s\n%s\n" "$QUARTERDECK_HOME" "$ATTENTION_AXI_HOME" "$FM_QUARTERDECK_RUNTIME_DIR" "$FM_ATTENTION_RUNTIME_DIR" "$ATTENTION_AXI_WEB_PORT" "$QUARTERDECK_WEB_PORT"' \
+    bash -c '. "$1" && printf "%s\n%s\n%s\n%s\n%s\n" "$QUARTERDECK_HOME" "$ATTENTION_AXI_HOME" "$FM_QUARTERDECK_RUNTIME_DIR" "$ATTENTION_AXI_WEB_PORT" "$QUARTERDECK_WEB_PORT"' \
     _ "$ROOT/tests/lib.sh") || fail "tests/lib.sh failed to isolate quarterdeck env vars"
   case "$lib_env" in
     */host/real/*|*4380*) fail "tests/lib.sh leaked ambient quarterdeck ledger/server env: $lib_env" ;;
@@ -575,128 +575,30 @@ test_legacy_config_only_publishes_guards_syncs_and_precedence() {
   pass "a home with only config/attention-ledger keeps publishing, guarding, flushing news, and syncing, while config/quarterdeck takes precedence when both exist"
 }
 
-test_legacy_command_and_library_wrappers() {
-  local home out lib_out key
-  home=$(page_home legacy-wrappers)
-  captain "$home" hold wrap-call --title "Wrap call" --reason "captain must decide" --repo sample \
-    --needs decision --option yes --option no --recommend yes >/dev/null || fail "hold failed"
-  key="fm:testhome:wrap-call:1:$STAMP"
-
-  # 1. bin/fm-attention.sh delegates to bin/fm-quarterdeck.sh.
-  out=$(page_env "$home" env PATH="$home/fakebin:$PATH" FM_HOME="$home" FM_STATE_OVERRIDE="$home/state" \
-    FM_DATA_OVERRIDE="$home/data" FM_CONFIG_OVERRIDE="$home/config" \
-    FM_PROCEVENT_CLAIM_ROOT="$home/procevent-claims" "$ROOT/bin/fm-attention.sh" url) \
-    || fail "fm-attention.sh url failed"
-  assert_equals "http://127.0.0.1:4999/" "$out" "fm-attention.sh url returned wrong value: $out"
-  printf 'Wrapper news body.\n' | page_env "$home" env PATH="$home/fakebin:$PATH" FM_HOME="$home" \
-    FM_STATE_OVERRIDE="$home/state" FM_DATA_OVERRIDE="$home/data" FM_CONFIG_OVERRIDE="$home/config" \
-    "$ROOT/bin/fm-attention.sh" fyi wrap-news "Wrap news" || fail "fm-attention.sh fyi failed"
-  assert_equals "Wrap news" "$(jq -r '.title' <<<"$(page_item "$home" "fm-news:testhome:wrap-news")")" \
-    "fm-attention.sh news did not publish"
-  page_env "$home" env PATH="$home/fakebin:$PATH" FM_HOME="$home" FM_STATE_OVERRIDE="$home/state" \
-    FM_DATA_OVERRIDE="$home/data" FM_CONFIG_OVERRIDE="$home/config" \
-    "$ROOT/bin/fm-attention.sh" result "$key" "checked via wrapper" || fail "fm-attention.sh result failed"
-  assert_result_key "$home" "$key" "checked via wrapper"
-
-  # 2. bin/fm-attention-lib.sh keeps legacy fm_attention_* helpers and FM_ATTENTION_KEY_* variables working.
-  lib_out=$(bash -c '
-    . "$1"
-    fm_attention_parse_key "$2" || exit 1
-    printf "%s|%s|%s|%s|%s|%s\n" \
-      "$FM_ATTENTION_KEY_HOME" "$FM_ATTENTION_KEY_TASK" "$FM_ATTENTION_KEY_OCCURRENCE" "$FM_ATTENTION_KEY_STAMP" \
-      "$(fm_attention_home_id "$3" "$3/config")" "$(fm_attention_items_dir "$3/state")"
-  ' _ "$ROOT/bin/fm-attention-lib.sh" "$key" "$home") || fail "fm-attention-lib.sh failed"
-  assert_equals "testhome|wrap-call|1|$STAMP|testhome|$home/state/quarterdeck/items" "$lib_out" \
-    "fm-attention-lib.sh returned unexpected values: $lib_out"
-
-  # 3. bin/fm-procevent-attention.sh delegates to bin/fm-procevent-quarterdeck.sh.
-  "$ROOT/bin/fm-procevent-attention.sh" relisten || fail "fm-procevent-attention.sh relisten failed"
-  printf '{"items":[],"off":true}\n' > "$home/off.json"
-  "$ROOT/bin/fm-procevent-attention.sh" terminal "$home/off.json" || fail "fm-procevent-attention.sh terminal failed"
-  "$ROOT/bin/fm-procevent-attention.sh" silent "$home/off.json" || fail "fm-procevent-attention.sh silent failed"
-  out=$("$ROOT/bin/fm-procevent-attention.sh" read "$home/off.json") || fail "fm-procevent-attention.sh read failed"
-  assert_equals "items: 0" "$out" "fm-procevent-attention.sh read returned wrong output: $out"
-
-  pass "legacy fm-attention.sh, fm-attention-lib.sh, and fm-procevent-attention.sh wrappers keep working"
-}
-
-test_legacy_registered_listener_keeps_working_and_migrates_state() {
-  local home key aged_key list out show queue
-  home=$(make_home legacy-listener)
-  write_fake_page "$home"
-  printf 'home-id=testhome\nlabel=Test home\nport=1\nurl=http://127.0.0.1:4999/\nauto-recheck-days=7\n' \
-    > "$home/config/attention-ledger"
-  fm_test_track_procevent_home "$home" "$home/procevent-claims"
-
-  # Simulate a home upgraded mid-flight: old attention-testhome listener is still
-  # bound and registered using bin/fm-procevent-attention.sh, and its published
-  # item record still lives under legacy state/attention/items/.
+test_items_stored_under_the_old_name_are_migrated() {
+  local home key out
+  home=$(page_home old-items)
   captain "$home" hold live-call --title "Live call" --reason "captain must pick" --repo sample \
-    --option north --option south --recommend north >/dev/null || fail "hold live-call failed"
-  FM_CAPTAIN_HOLD_NOW=2020-01-01T00:00:00Z captain "$home" hold old-call --title "Old call" \
-    --reason "captain must decide" --repo sample --needs decision --option yes --option no --recommend yes >/dev/null || fail "hold old-call failed"
+    --needs decision --option north --option south --recommend north >/dev/null || fail "hold live-call failed"
   key="fm:testhome:live-call:1:$STAMP"
-  aged_key="fm:testhome:old-call:1:20200101000000"
   mkdir -p "$home/state/attention/items"
   mv "$home/state/quarterdeck/items/"*.rec "$home/state/attention/items/"
   rm -rf "$home/state/quarterdeck"
 
-  captain "$home" bind attention-testhome >/dev/null || fail "could not bind legacy listener"
-  cat > "$home/legacy-once.sh" <<SH
-#!/usr/bin/env bash
-if [ ! -e "$home/legacy-once.done" ]; then
-  : > "$home/legacy-once.done"
-  FM_ATTENTION_WAIT_SECONDS=2 FM_ATTENTION_POLL_SECONDS=1 exec "$ROOT/bin/fm-procevent-attention.sh" poll \\
-    --home "$home" --state "$home/state" --config "$home/config"
-fi
-exit 3
-SH
-  chmod +x "$home/legacy-once.sh"
-  run_procevent "$home" register attention attention-testhome -- "$home/legacy-once.sh" >/dev/null \
-    || fail "could not register legacy listener"
-
-  # 1. listen and sync keep the existing attention-testhome listener without
-  # registering a duplicate quarterdeck-testhome, migrate legacy state/attention/items,
-  # and auto-recheck uses the bound attention-testhome source id.
-  quarterdeck "$home" listen || fail "listen failed with legacy listener registered"
-  quarterdeck "$home" sync || fail "sync failed with legacy listener registered"
-  list=$(run_procevent "$home" list)
-  assert_contains "$list" "attention-testhome" "legacy listener disappeared after sync: $list"
-  assert_not_contains "$list" "quarterdeck-testhome" "sync registered a duplicate quarterdeck listener beside legacy attention listener: $list"
+  quarterdeck "$home" sync || fail "sync failed with items stored under the old name"
   [ -f "$home/state/quarterdeck/items/live-call.1.$STAMP.rec" ] \
     || fail "legacy item record was not migrated to state/quarterdeck/items"
   [ ! -d "$home/state/attention/items" ] \
     || fail "legacy state/attention/items directory was left behind after migration"
-  [ -f "$home/state/reconcile-requests/old-call.request" ] \
-    || fail "auto-recheck failed to use the bound legacy attention-testhome listener"
-  [ -n "$(page_item "$home" "$aged_key")" ] || fail "aged item disappeared during sync"
 
-  # 2. An answer arriving on Quarterdeck is collected, fed, autohandled, and settled
-  # by the still-registered attention-testhome listener.
+  # A migrated item still takes its answer.
   page_cli "$home" answer "$key" north
-  out=$(run_listener_once "$home" attention-testhome)
-  assert_contains "$out" "answers-fed: attention-testhome" "legacy listener did not feed answers: $out"
-  assert_contains "$out" "autohandled: attention-testhome" "legacy listener did not autohandle capture: $out"
-  show=$(tasks_in "$home" show live-call --full)
-  assert_contains "$show" "state: done" "legacy listener answer did not close task: $show"
-  assert_contains "$show" "Answer: north" "legacy listener answer lost choice: $show"
-  assert_equals "closed" "$(item_status "$home" "$key")" "legacy listener did not settle item"
-  assert_result_key "$home" "$key" "closed; your answer is recorded"
-  queue=$(cat "$home/state/.wake-queue" 2>/dev/null || true)
-  assert_contains "$queue" "check: procevent attention attention-testhome 1" \
-    "legacy listener did not publish its wake: $queue"
-
-  # 3. Removing config/attention-ledger retires attention-testhome cleanly; then
-  # enabling config/quarterdeck registers the new quarterdeck-testhome listener.
-  rm -f "$home/config/attention-ledger" "$home/legacy-once.done"
-  out=$(run_listener_once "$home" attention-testhome)
-  assert_contains "$out" "retired: attention-testhome" "legacy listener did not retire when flag was removed: $out"
-  printf 'home-id=testhome\nlabel=Test home\nport=1\nurl=http://127.0.0.1:4999/\n' > "$home/config/quarterdeck"
-  quarterdeck "$home" listen >/dev/null || fail "listen failed after legacy listener retired"
-  list=$(run_procevent "$home" list)
-  assert_contains "$list" "quarterdeck-testhome" "listen did not register quarterdeck-testhome after legacy retirement: $list"
-
-  pass "a home whose legacy attention-<home-id> listener is still registered keeps working without duplication, migrates item state, and switches cleanly after retirement"
+  arm_listener "$home"
+  out=$(run_listener_once "$home" quarterdeck-testhome)
+  assert_contains "$out" "answers-fed: quarterdeck-testhome" "the answer to a migrated item was not fed: $out"
+  assert_contains "$(tasks_in "$home" show live-call --full)" "state: done" "the answer did not close the migrated call"
+  assert_equals "closed" "$(item_status "$home" "$key")" "the migrated item was not settled"
+  pass "items stored under state/attention/items are migrated and still take their answers"
 }
 
 # An ordinary captain hold, its output in <home>/hold.out.
@@ -815,9 +717,9 @@ test_only_one_of_many_simultaneous_claims_wins() {
 test_a_separate_ledger_isolates_every_page_command() {
   local home out
   home=$(page_home separate)
-  cat > "$home/fakebin/attention-axi" <<SH
+  cat > "$home/fakebin/firstmate-quarterdeck" <<SH
 #!/usr/bin/env bash
-printf '%s|%s\n' "\$QUARTERDECK_HOME" "\$ATTENTION_AXI_HOME" >> "$home/ledgers.log"
+printf '%s\n' "\$QUARTERDECK_HOME" >> "$home/ledgers.log"
 SH
   rm -f "$home/fakebin/systemctl"
   cat > "$home/fakebin/systemctl" <<SH
@@ -825,19 +727,19 @@ SH
 printf '%s\n' "\$*" >> "$home/systemctl.log"
 echo active
 SH
-  chmod +x "$home/fakebin/attention-axi" "$home/fakebin/systemctl"
-  printf 'home-id=testhome\ncli=attention-axi\n' > "$home/config/quarterdeck"
+  chmod +x "$home/fakebin/firstmate-quarterdeck" "$home/fakebin/systemctl"
+  printf 'home-id=testhome\n' > "$home/config/quarterdeck"
   ( cd "$home" && printf 'Body.\n' | SHARED_LEDGER=relative-ledger quarterdeck "$home" fyi note Title ) \
     || fail "fyi on a separate ledger failed"
-  [ "$(sort -u "$home/ledgers.log")" = "$home/relative-ledger|$home/relative-ledger" ] \
-    || fail "the legacy page command was not given the separate ledger: $(cat "$home/ledgers.log")"
+  [ "$(sort -u "$home/ledgers.log")" = "$home/relative-ledger" ] \
+    || fail "the page command was not given the separate ledger: $(cat "$home/ledgers.log")"
 
   if out=$(QUARTERDECK_WEB_PORT=4380 quarterdeck "$home" serve 2>&1); then
     fail "a separate ledger used the shared page server: $out"
   fi
   assert_contains "$out" "port=" "the refusal does not say how to serve a separate ledger: $out"
   [ ! -e "$home/systemctl.log" ] || fail "a separate ledger touched the shared user services: $(cat "$home/systemctl.log")"
-  pass "a separate ledger reaches the legacy page command and never uses the shared server"
+  pass "a separate ledger reaches the page command and never uses the shared server"
 }
 
 test_raised_at_is_passed_when_supported_and_omitted_when_unsupported_or_unknown
@@ -845,8 +747,7 @@ test_new_hold_requires_declaration_when_quarterdeck_flag_present
 test_pause_uses_parked_hold_and_never_publishes
 test_undeclared_older_captain_holds_stay_published_while_parked_never_do
 test_legacy_config_only_publishes_guards_syncs_and_precedence
-test_legacy_command_and_library_wrappers
-test_legacy_registered_listener_keeps_working_and_migrates_state
+test_items_stored_under_the_old_name_are_migrated
 test_now_and_next_update_explicit_queue_order
 test_isolation_blocks_real_ledger_and_detects_outside_writes
 test_a_second_home_cannot_use_a_claimed_id

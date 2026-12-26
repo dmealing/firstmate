@@ -49,7 +49,7 @@ An item, or every card of a question form, closes when the prompt is answered an
 An action approved on the session's own screen closes its item when the action finishes.
 The hook prints its decision first and then closes the item, and each page command is held to `FM_PERMISSION_CLI_TIMEOUT` seconds (default 20).
 When the page does not take the close, the record stays, marked settled, no longer listed or answerable, and the next `bin/fm-permission.sh sweep` retries it.
-Only the page command's declared flags are passed, so the older `attention-axi` shows the item without the context fields.
+Only the page command's declared flags are passed, so an older one shows the item without the context fields.
 
 With the page off, a waiting prompt stays on the session's screen and `bin/fm-permission.sh` still answers a permission prompt or a single one-pick question.
 

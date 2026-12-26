@@ -508,7 +508,6 @@ _fm_test_quarterdeck_env=$(fm_test_tmproot fm-quarterdeck-env) || return 1
 QUARTERDECK_HOME="$_fm_test_quarterdeck_env/quarterdeck" && export QUARTERDECK_HOME
 ATTENTION_AXI_HOME="$_fm_test_quarterdeck_env/attention-axi" && export ATTENTION_AXI_HOME
 FM_QUARTERDECK_RUNTIME_DIR="$_fm_test_quarterdeck_env/runtime" && export FM_QUARTERDECK_RUNTIME_DIR
-FM_ATTENTION_RUNTIME_DIR="$_fm_test_quarterdeck_env/runtime" && export FM_ATTENTION_RUNTIME_DIR
 ATTENTION_AXI_WEB_PORT=1 && export ATTENTION_AXI_WEB_PORT
 QUARTERDECK_WEB_PORT=1 && export QUARTERDECK_WEB_PORT
 mkdir -p "$FM_QUARTERDECK_RUNTIME_DIR"

@@ -18,17 +18,15 @@ Optional `key=value` lines tune it; blank lines and `#` comments are ignored, an
 
 | Key | Default | Meaning |
 | --- | --- | --- |
-| `cli` | `firstmate-quarterdeck`, then `attention-axi` | The Quarterdeck command, a name on `PATH`. |
-| `web` | `firstmate-quarterdeck-web`, then `attention-axi-web` | The Quarterdeck server command, a name on `PATH`. |
-| `unit` | `firstmate-quarterdeck-web.service attention-axi-web.service` | User service units to adopt or start, space-separated. |
+| `cli` | `firstmate-quarterdeck` | The Quarterdeck command, a name on `PATH`. |
+| `web` | `firstmate-quarterdeck-web` | The Quarterdeck server command, a name on `PATH`. |
+| `unit` | `firstmate-quarterdeck-web.service` | User service units to adopt or start, space-separated. |
 | `port` | `4380` | The server's port. |
 | `url` | `http://127.0.0.1:<port>/`, plus a separate remote link while Tailscale is up | The link firstmate prints first; setting it makes it the only link and drops the remote one. |
 | `home-id` | the second mate identity, else `main` | This home's id in item keys and as the Quarterdeck session. |
 | `label` | the home id | The plain name Quarterdeck shows for this home. |
 | `repo` | none | The GitHub repository, `<owner>/<name>`, that [installs](#installing-a-new-version) come from. |
 | `auto-recheck-days` | off | File one re-check request per aged call at most every N days. Each newly filed request raises one `check: reconcile-request <id>` notification. |
-
-For one release, the old command names (`bin/fm-attention.sh`, `bin/fm-attention-lib.sh`, and `bin/fm-procevent-attention.sh`), the legacy `FM_ATTENTION_*` environment overrides, and any already-registered `attention-<home-id>` listener continue working alongside the `quarterdeck` names.
 
 ## One home per id
 
@@ -152,7 +150,6 @@ When a session relays a question that a second mate's own page item already carr
 ## Answers coming back
 
 Each flagged home binds and registers one process-event source, `quarterdeck-<home-id>`, run by `bin/fm-procevent-quarterdeck.sh`.
-If a home still has the pre-rename `attention-<home-id>` listener registered, `listen` and `sync` leave it in place rather than registering a duplicate, and `bin/fm-procevent-attention.sh` delegates to `bin/fm-procevent-quarterdeck.sh` until that listener is retired and replaced by `quarterdeck-<home-id>`.
 The listener keeps collecting through a long turn, even while the home's supervision cycle is down, for as long as the session that holds the home's lock is alive.
 For a captain call it reports only answers to keys this home published and still records, so each home feeds only its own backlog.
 A notice the home posted with `fyi` belongs to no task, so what the captain does on one goes to firstmate instead: a reply, a snooze, or a re-check becomes one deduplicated inbox note (`bin/fm-inbox.sh`) that holds the captain's words and the notice's title and body, with no second process-event wake.

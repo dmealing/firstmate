@@ -5397,7 +5397,7 @@ while :; do
   fi
   # Opt-in Quarterdeck: off costs one file test.
   if { [ -e "$CONFIG/quarterdeck" ] || [ -e "$CONFIG/attention-ledger" ]; } \
-    && [ "$(age_of "$STATE/.quarterdeck-sync")" -ge "${FM_QUARTERDECK_SYNC_SECONDS:-${FM_ATTENTION_SYNC_SECONDS:-60}}" ]; then
+    && [ "$(age_of "$STATE/.quarterdeck-sync")" -ge "${FM_QUARTERDECK_SYNC_SECONDS:-60}" ]; then
     quarterdeck_detached sync QUARTERDECK_SYNC_PID
   fi
 

@@ -1957,7 +1957,7 @@ refuse_unapplied_answer() {  # <task-id>
   ( . "$SCRIPT_DIR/fm-quarterdeck-lib.sh"
     . "$SCRIPT_DIR/fm-timeout-lib.sh"
     fm_quarterdeck_task_answers "$STATE" "$CONFIG" \
-      "${FM_QUARTERDECK_CLI_TIMEOUT:-${FM_ATTENTION_CLI_TIMEOUT:-20}}" "$1" ) || rc=$?
+      "${FM_QUARTERDECK_CLI_TIMEOUT:-20}" "$1" ) || rc=$?
   case "$rc" in
     0) return 0 ;;
     1) fail "the captain's answer on task $1 is waiting to be applied; nothing was changed. Let the listener apply it first. If the task is no longer held, restore the old question with bin/fm-tasks-axi.sh hold $1 --reason \"<old question>\" --kind captain" ;;
@@ -1972,7 +1972,7 @@ page_cannot_group() {
   ( . "$SCRIPT_DIR/fm-quarterdeck-lib.sh"
     . "$SCRIPT_DIR/fm-timeout-lib.sh"
     cli=$(fm_quarterdeck_cli "$CONFIG") || exit 0
-    help=$(fm_run_timed "${FM_QUARTERDECK_CLI_TIMEOUT:-${FM_ATTENTION_CLI_TIMEOUT:-20}}" "$cli" add --help 2>/dev/null) || help=
+    help=$(fm_run_timed "${FM_QUARTERDECK_CLI_TIMEOUT:-20}" "$cli" add --help 2>/dev/null) || help=
     ! fm_quarterdeck_help_has_topic "$help" )
 }
 

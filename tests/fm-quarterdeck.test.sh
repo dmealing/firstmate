@@ -687,7 +687,7 @@ test_serve_adopts_an_active_service() {
 #!/usr/bin/env bash
 printf '%s\n' "\$*" >> "$home/systemctl.log"
 case "\$*" in
-  "--user is-active attention-axi-web.service") echo active; exit 0 ;;
+  "--user is-active firstmate-quarterdeck-web.service") echo active; exit 0 ;;
   *) echo inactive; exit 3 ;;
 esac
 SH
@@ -798,8 +798,7 @@ exit 3
 SH
   chmod +x "$home/fakebin/systemctl"
   printf '#!/usr/bin/env bash\nexit 127\n' > "$home/fakebin/firstmate-quarterdeck-web"
-  cp "$home/fakebin/firstmate-quarterdeck-web" "$home/fakebin/attention-axi-web"
-  chmod +x "$home/fakebin/firstmate-quarterdeck-web" "$home/fakebin/attention-axi-web"
+  chmod +x "$home/fakebin/firstmate-quarterdeck-web"
   if FM_QUARTERDECK_RUNTIME_DIR="$home" quarterdeck "$home" start >/dev/null 2>&1; then
     fail "start reported success although the server cannot start"
   fi

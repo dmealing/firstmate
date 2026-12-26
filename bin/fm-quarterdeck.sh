@@ -80,9 +80,8 @@
 #          remote line `url` describes when there is one.
 # listen   Bind and register this home's answer listener
 #          (bin/fm-procevent-quarterdeck.sh, source `quarterdeck-<home-id>`)
-#          when neither it nor a legacy `attention-<home-id>` listener is
-#          registered yet; the supervision cycle starts it. With --start it
-#          also starts that listener when it is not running and keeps it
+#          when it is not registered yet; the supervision cycle starts it.
+#          With --start it also starts that listener when it is not running and keeps it
 #          running, for a home whose own supervision cycle is stopped
 #          (bin/fm-idle-exit.sh).
 # start    Session start: serve, then sync. Each step is best-effort.
@@ -150,7 +149,7 @@ fi
 . "$SCRIPT_DIR/fm-wake-lib.sh"
 
 ITEMS_DIR=$(fm_quarterdeck_items_dir "$STATE")
-CLI_TIMEOUT=${FM_QUARTERDECK_CLI_TIMEOUT:-${FM_ATTENTION_CLI_TIMEOUT:-20}}
+CLI_TIMEOUT=${FM_QUARTERDECK_CLI_TIMEOUT:-20}
 HOME_ID=
 LABEL=
 CLI=
@@ -177,7 +176,7 @@ home_identity() {
 need_cli() {
   [ -n "$CLI" ] && return 0
   CLI=$(fm_quarterdeck_cli "$CONFIG") \
-    || die "the Quarterdeck command is not installed (firstmate-quarterdeck or attention-axi, or cli= in config/quarterdeck)"
+    || die "the Quarterdeck command is not installed (firstmate-quarterdeck, or cli= in config/quarterdeck)"
 }
 
 axi() { fm_run_timed "$CLI_TIMEOUT" "$CLI" "$@"; }
@@ -636,23 +635,6 @@ cmd_settle() {
   [ "$rc" -eq 0 ] || die "Quarterdeck did not retire every item for $id"
 }
 
-# The bound listener source id this home is currently running: the new
-# quarterdeck-<home-id>, else the legacy attention-<home-id> while an older
-# listener is still registered.
-active_source_id() {
-  local sid legacy listed
-  sid=$(fm_quarterdeck_source_id "$HOME_ID")
-  legacy=$(fm_quarterdeck_legacy_source_id "$HOME_ID")
-  listed=$(FM_HOME="$FM_HOME" FM_STATE_OVERRIDE="$STATE" "$SCRIPT_DIR/fm-procevent.sh" list 2>/dev/null || true)
-  if awk -v id="$sid" '$1 == id { found = 1 } END { exit !found }' <<<"$listed"; then
-    printf '%s\n' "$sid"
-  elif awk -v id="$legacy" '$1 == id { found = 1 } END { exit !found }' <<<"$listed"; then
-    printf '%s\n' "$legacy"
-  else
-    printf '%s\n' "$sid"
-  fi
-}
-
 cmd_sync() {
   local records record file id key current_keys open_rc rc=0 days stamp now due entry fresh=' ' rec_occ cause
   local -a recheck=() pending=()
@@ -729,7 +711,7 @@ cmd_sync() {
     # Outside the lock: the request intake takes each task's control lock.
     json=$(printf '%s\n' "${recheck[@]}" \
       | FM_HOME="$FM_HOME" FM_STATE_OVERRIDE="$STATE" FM_DATA_OVERRIDE="$DATA" FM_CONFIG_OVERRIDE="$CONFIG" \
-        "$SCRIPT_DIR/fm-captain-hold.sh" reconcile-requests --source-id "$(active_source_id)" \
+        "$SCRIPT_DIR/fm-captain-hold.sh" reconcile-requests --source-id "$(fm_quarterdeck_source_id "$HOME_ID")" \
           --source "Quarterdeck's automatic re-check after $days days" 2>/dev/null) || rc=1
     lock_items
     for entry in "${pending[@]}"; do
@@ -755,7 +737,7 @@ cmd_sync() {
 page_port() {
   local port
   port=$(fm_quarterdeck_conf "$CONFIG" port)
-  case "$port" in ''|*[!0-9]*) port=${QUARTERDECK_WEB_PORT:-${ATTENTION_AXI_WEB_PORT:-4380}} ;; esac
+  case "$port" in ''|*[!0-9]*) port=${QUARTERDECK_WEB_PORT:-4380} ;; esac
   printf '%s\n' "$port"
 }
 
@@ -794,7 +776,7 @@ user_unit_installed() {  # <unit>
 
 web_command() {
   local name
-  for name in $(fm_quarterdeck_conf "$CONFIG" web) firstmate-quarterdeck-web attention-axi-web; do
+  for name in $(fm_quarterdeck_conf "$CONFIG" web) firstmate-quarterdeck-web; do
     case "$name" in */*|-*) continue ;; esac
     if command -v "$name" >/dev/null 2>&1; then
       printf '%s\n' "$name"
@@ -810,7 +792,7 @@ ensure_server() {
   port=$(page_port)
   if fm_quarterdeck_ledger_is_default; then
     units=$(fm_quarterdeck_conf "$CONFIG" unit)
-    [ -n "$units" ] || units='firstmate-quarterdeck-web.service attention-axi-web.service'
+    [ -n "$units" ] || units=firstmate-quarterdeck-web.service
   else
     # The user units and the shared port serve the default ledger.
     units=''
@@ -826,8 +808,8 @@ ensure_server() {
     return 0
   done
   port_healthy "$port" && return 0
-  web=$(web_command) || die "the Quarterdeck server is not installed (firstmate-quarterdeck-web or attention-axi-web, or web= in config/quarterdeck)"
-  runtime=${FM_QUARTERDECK_RUNTIME_DIR:-${FM_ATTENTION_RUNTIME_DIR:-${XDG_RUNTIME_DIR:-/tmp}}}
+  web=$(web_command) || die "the Quarterdeck server is not installed (firstmate-quarterdeck-web, or web= in config/quarterdeck)"
+  runtime=${FM_QUARTERDECK_RUNTIME_DIR:-${XDG_RUNTIME_DIR:-/tmp}}
   lock="$runtime/fm-quarterdeck-web-$port.lock"
   if ! mkdir "$lock" 2>/dev/null; then
     # Another home is starting it; a lock older than a minute is abandoned.
@@ -843,7 +825,7 @@ ensure_server() {
     return 0
   fi
   command -v setsid >/dev/null 2>&1 && detach=(setsid)
-  QUARTERDECK_WEB_PORT=$port ATTENTION_AXI_WEB_PORT=$port \
+  QUARTERDECK_WEB_PORT=$port \
     fm_quarterdeck_without_home ${detach[@]+"${detach[@]}"} nohup "$web" </dev/null >/dev/null 2>&1 &
   waited=0
   while [ "$waited" -lt 50 ] && ! port_healthy "$port"; do
@@ -861,15 +843,14 @@ cmd_serve() {
 }
 
 cmd_listen() {
-  local source_id legacy_id registered home start='' rc=0
+  local source_id registered home start='' rc=0
   [ "${1:-}" != --start ] || { start=1; shift; }
   [ "$#" -eq 0 ] || usage
   home_identity
   source_id=$(fm_quarterdeck_source_id "$HOME_ID")
-  legacy_id=$(fm_quarterdeck_legacy_source_id "$HOME_ID")
   # `list` also renews the owner lease the running listener depends on.
   registered=$(FM_HOME="$FM_HOME" FM_STATE_OVERRIDE="$STATE" "$SCRIPT_DIR/fm-procevent.sh" list 2>/dev/null \
-    | awk -v id="$source_id" -v leg="$legacy_id" '$1 == id || $1 == leg { print $1; exit }')
+    | awk -v id="$source_id" '$1 == id { print $1; exit }')
   if [ -z "$registered" ]; then
     register_listener "$source_id"
     registered=$source_id

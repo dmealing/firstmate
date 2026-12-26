@@ -47,8 +47,8 @@
 #
 #   fm_quarterdeck_cli <config-dir>
 #       Prints Quarterdeck's AXI command: the flag file's `cli=` when set and on
-#       PATH, else the first of `firstmate-quarterdeck` and `attention-axi` on
-#       PATH. Returns 1 when none is installed.
+#       PATH, else `firstmate-quarterdeck` when it is on PATH. Returns 1 when
+#       neither is installed.
 #
 #   fm_quarterdeck_without_home <command> [<args>...]
 #       Replaces the calling shell, so call it in a subshell or background job,
@@ -129,11 +129,6 @@
 #       Prints the answer listener's process-event source id,
 #       `quarterdeck-<home-id>`.
 #
-#   fm_quarterdeck_legacy_source_id <home-id>
-#       Prints the legacy pre-rename source id, `attention-<home-id>`, kept for
-#       one release so already-registered listeners keep working without
-#       duplication.
-#
 #   fm_quarterdeck_items_dir <state>, fm_quarterdeck_rec_path <state> <key>
 #       The per-key item records under state/quarterdeck/items/, one
 #       `<task>.<occurrence>.<stamp>.rec` file of `field=value` lines per
@@ -175,12 +170,11 @@ fm_quarterdeck_without_home() {  # <command> [<args>...]
   exec "$@"
 }
 
-# A separate ledger must hold whichever page command is installed and wherever
-# it is run from: the legacy command and server read only ATTENTION_AXI_HOME,
-# and a relative path would name a new ledger in each directory.
+# A separate ledger must hold wherever the page command is run from: a relative
+# path would name a new ledger in each directory.
 if [ -n "${QUARTERDECK_HOME:-}" ]; then
   case "$QUARTERDECK_HOME" in /*) ;; *) QUARTERDECK_HOME="$PWD/$QUARTERDECK_HOME" ;; esac
-  export QUARTERDECK_HOME ATTENTION_AXI_HOME="$QUARTERDECK_HOME"
+  export QUARTERDECK_HOME
 fi
 
 fm_quarterdeck_slug_valid() {  # <value>
@@ -316,7 +310,7 @@ fm_quarterdeck_claim() {  # <home> <home-id>
   fm_quarterdeck_claim_check "$dir/$2" "$home" || rc=$?
   [ "$rc" -eq 3 ] || return "$rc"
   (umask 077; mkdir -p "$dir") 2>/dev/null || return 2
-  fm_lock_acquire_wait_max "$dir/.lock" "${FM_QUARTERDECK_LOCK_SECONDS:-${FM_ATTENTION_LOCK_SECONDS:-30}}" || return 2
+  fm_lock_acquire_wait_max "$dir/.lock" "${FM_QUARTERDECK_LOCK_SECONDS:-30}" || return 2
   rc=0
   fm_quarterdeck_claim_check "$dir/$2" "$home" || rc=$?
   if [ "$rc" -eq 3 ]; then
@@ -344,7 +338,7 @@ fm_quarterdeck_label() {  # <home> <config-dir>
 fm_quarterdeck_cli() {  # <config-dir>
   local configured name
   configured=$(fm_quarterdeck_conf "$1" cli)
-  for name in $configured firstmate-quarterdeck attention-axi; do
+  for name in $configured firstmate-quarterdeck; do
     case "$name" in */*|-*) continue ;; esac
     if command -v "$name" >/dev/null 2>&1; then
       printf '%s\n' "$name"
@@ -503,10 +497,6 @@ fm_quarterdeck_source_id() {  # <home-id>
   printf 'quarterdeck-%s\n' "$1"
 }
 
-fm_quarterdeck_legacy_source_id() {  # <home-id>
-  printf 'attention-%s\n' "$1"
-}
-
 fm_quarterdeck_items_dir() { printf '%s/quarterdeck/items\n' "$1"; }
 
 fm_quarterdeck_card_open() {  # <state> <task-id> [<occurrence>]
@@ -572,7 +562,7 @@ fm_quarterdeck_migrate_items() {  # <state> (caller holds fm_quarterdeck_lock)
 fm_quarterdeck_lock() {  # <state>
   (umask 077; mkdir -p "$(fm_quarterdeck_items_dir "$1")") || return 1
   fm_lock_acquire_wait_max "$1/quarterdeck/.lock" \
-    "${FM_QUARTERDECK_LOCK_SECONDS:-${FM_ATTENTION_LOCK_SECONDS:-30}}" || return 1
+    "${FM_QUARTERDECK_LOCK_SECONDS:-30}" || return 1
   if ! fm_quarterdeck_migrate_items "$1"; then
     fm_quarterdeck_unlock "$1"
     return 1

@@ -20,7 +20,6 @@ export QUARTERDECK_HOME="$TMP_ROOT/quarterdeck"
 export ATTENTION_AXI_HOME="$TMP_ROOT/attention-axi"
 export XDG_DATA_HOME="$TMP_ROOT/xdg-data"
 export FM_QUARTERDECK_RUNTIME_DIR="$TMP_ROOT/runtime"
-export FM_ATTENTION_RUNTIME_DIR="$TMP_ROOT/runtime"
 export ATTENTION_AXI_WEB_PORT=1
 export QUARTERDECK_WEB_PORT=1
 mkdir -p "$XDG_DATA_HOME" "$FM_QUARTERDECK_RUNTIME_DIR" "$TMP_ROOT/user-home"
@@ -383,7 +382,6 @@ case "$cmd" in
 esac
 SH
   chmod +x "$home/fakebin/firstmate-quarterdeck"
-  ln -sf firstmate-quarterdeck "$home/fakebin/attention-axi"
   cat > "$home/fakebin/systemctl" <<'SH'
 #!/usr/bin/env bash
 exit 3
@@ -392,13 +390,12 @@ SH
 #!/usr/bin/env bash
 exit 127
 SH
-  cp "$home/fakebin/firstmate-quarterdeck-web" "$home/fakebin/attention-axi-web"
   cat > "$home/fakebin/tailscale" <<'SH'
 #!/usr/bin/env bash
 exit 1
 SH
   chmod +x "$home/fakebin/systemctl" "$home/fakebin/firstmate-quarterdeck-web" \
-    "$home/fakebin/attention-axi-web" "$home/fakebin/tailscale"
+    "$home/fakebin/tailscale"
 }
 
 page_home() {  # <name> [flag-file-lines]
