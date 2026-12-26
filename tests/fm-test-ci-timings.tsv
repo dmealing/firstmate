@@ -208,7 +208,6 @@ tests/fm-opencode-abs-cwd-rail-live-e2e.test.sh	225
 tests/fm-opencode-primary-live-e2e.test.sh	209
 tests/fm-operational-input.test.sh	1344
 tests/fm-osc7501.test.sh	83799
-tests/fm-overlap-check.test.sh	432
 tests/fm-parent-channel-scan-exclusion.test.sh	3508
 tests/fm-park.test.sh	68531
 tests/fm-peek-remote.test.sh	1335
