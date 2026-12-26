@@ -2043,7 +2043,7 @@ command_hold() {
   local id=${1:-} title='' reason='' repo='' origin='' until='' show state existing_title body='' hold_kind hold_set occurrence
   local existing_hold_kind='' existing_held='' preserve_hold_set=0 stored_reason original_body='' hold_status=0
   local existing_stored_reason='' existing_reason='' existing_until='' prior_occ='' replaced_text='' kept_origin=''
-  local needs='' new_question=0 options_given=0 options_json='' consequences_json='' option recorded recommend=''
+  local replied=0 needs='' new_question=0 options_given=0 options_json='' consequences_json='' option recorded recommend=''
   local documents_json='' kept_documents='' document pictures='' all_text='' separate=0 topic='' topic_title='' unrelated=0 check=0 header replaced=''
   local one_card=0
   local -a row_mark=()
@@ -2248,7 +2248,13 @@ $(local_pictures "$(sed -n 's/^Recommendation: //p' <<<"$header")")"
   # stored question differs by exact equality). Write the reconcile record only
   # AFTER the new hold is verified so a failed hold never leaves a record that
   # would let sync close the old card with nothing replacing it.
-  if [ "$preserve_hold_set" = 0 ]; then
+  # A question the captain already replied to is neither replaced nor asked
+  # again.
+  # shellcheck disable=SC1091 # Linted on its own.
+  if ( . "$SCRIPT_DIR/fm-quarterdeck-lib.sh"
+    fm_quarterdeck_replied "$STATE" "$id" "$reason" >/dev/null ); then
+    replied=1
+  elif [ "$preserve_hold_set" = 0 ]; then
     # shellcheck disable=SC1091 # Linted on its own.
     if ( . "$SCRIPT_DIR/fm-quarterdeck-lib.sh"
       fm_quarterdeck_card_open "$STATE" "$id" "$prior_occ" ); then
@@ -2332,6 +2338,8 @@ $(local_pictures "$(sed -n 's/^Recommendation: //p' <<<"$header")")"
   write_hold_shape "$id" "$(show_field "$show" body)" "$needs" "$options_given" "$options_json" \
     "$consequences_json" "$preserve_hold_set" "$recommend" "$documents_json" "$topic" "$topic_title" || exit $?
   quarterdeck_page publish "$id" "${row_mark[@]+"${row_mark[@]}"}"
+  [ "$replied" = 0 ] \
+    || printf 'the captain already answered this; read the answer on task %s, and ask a new question if one is left\n' "$id" >&2
   printf '%s\n' "$id"
 }
 

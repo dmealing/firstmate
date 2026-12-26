@@ -323,7 +323,7 @@ list_page_keys() {
 # Upsert one record's item when its content changed. Caller holds the lock.
 publish_record() {  # <record-json>
   local record=$1 id generation key file item digest kind body title mode sent result document
-  local today pending recorded keep_snooze raised_at topic heading='' sibling stored
+  local today pending recorded keep_snooze raised_at topic heading='' sibling stored question
   local -a args=()
   id=$(jq -r '.id' <<<"$record")
   fm_quarterdeck_slug_valid "$id" || return 0
@@ -402,13 +402,14 @@ publish_record() {  # <record-json>
   if [ "$CAP_MADE_ROW" = 1 ] && [ "$(rec_get "$file" created_row)" = 1 ]; then
     args+=(--made-row)
   fi
-  digest=$(printf '%s\n' "${args[@]}" "$body" | cksum | tr -d ' ')
+  question=$(fm_quarterdeck_question "$(jq -r '.hold_reason // ""' <<<"$record")")
+  digest=$(printf '%s\n' "${args[@]}" "$body" "$question" | cksum | tr -d ' ')
   if [ "$(rec_get "$file" digest)" = "$digest" ] \
     && { [ "$PAGE_LISTED" = 0 ] || grep -Fxq -- "$key" <<<"$PAGE_KEYS"; }; then
     return 0
   fi
   printf '%s\n' "$body" | axi "${args[@]}" >/dev/null 2>&1 || return 1
-  rec_set "$file" key "$key" && rec_set "$file" mode "$mode" \
+  rec_set "$file" key "$key" && rec_set "$file" mode "$mode" && rec_set "$file" question "$question" \
     && { [ "$CAP_SNOOZE" = 0 ] || [ "$keep_snooze" = 1 ] \
       || { { [ "$sent" = "$recorded" ] || rec_set "$file" snooze_deferred ''; } && rec_set "$file" snoozed "$sent"; }; } \
     && { [ "$CAP_TOPIC" = 0 ] || { rec_set "$file" heading "$topic $heading" && rec_set "$file" topic "$topic" && rec_set "$file" topic_title "$heading"; }; } \
@@ -529,11 +530,10 @@ retire_older_for_current() {  # <record-json> <new-key>
   generation=$(fm_quarterdeck_generation "$record")
   for file in "$ITEMS_DIR/$id".*.rec; do
     [ -e "$file" ] || continue
-    rec_name "$file" && [ "$REC_ID" = "$id" ] || continue
+    rec_name "$file" && [ "$REC_ID" = "$id" ] && [ "$file" != "$new_file" ] || continue
     rec_occ=$(rec_get "$file" occurrence)
     [ -n "$rec_occ" ] || rec_occ=$REC_OCCURRENCE
     if fm_quarterdeck_same_call "$rec_occ" "$REC_STAMP" "$generation"; then
-      [ "$file" != "$new_file" ] || continue
       fm_quarterdeck_replaced "$record" "$rec_occ" || continue
     else
       [ "$REC_STAMP" -lt "${generation#*:}" ] \
