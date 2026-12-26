@@ -368,7 +368,6 @@ tests/fm-timeout-lib.test.sh	33393
 tests/fm-tmux-agent-liveness.test.sh	6372
 tests/fm-tmux-submit-busy.test.sh	2412
 tests/fm-tool-update-check.test.sh	27397
-tests/fm-topic.test.sh	5158
 tests/fm-trace-context-lib.test.sh	411
 tests/fm-trace-context-spawn.test.sh	57532
 tests/fm-transition-lib.test.sh	304
