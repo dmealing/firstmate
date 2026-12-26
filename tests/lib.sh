@@ -1287,7 +1287,7 @@ assert_present() {
 # assertions that simulate a tool as absent - every other case keeps using
 # bare BASE_PATH.
 fm_test_base_path_sans() {
-  local base_path=$1 dir src entry name tool skip
+  local base_path=$1 dir src entry name tool skip batch
   shift
   local tools=("$@")
   dir=$(fm_test_tmproot fm-base-path-sans) || return 1
@@ -1295,6 +1295,7 @@ fm_test_base_path_sans() {
   IFS=: read -ra dirs <<< "$base_path"
   for src in "${dirs[@]}"; do
     [ -d "$src" ] || continue
+    batch=()
     for entry in "$src"/*; do
       [ -e "$entry" ] || [ -L "$entry" ] || continue
       name=${entry##*/}
@@ -1307,8 +1308,10 @@ fm_test_base_path_sans() {
         fi
       done
       [ "$skip" -eq 1 ] && continue
-      ln -s "$entry" "$dir/$name" 2>/dev/null || true
+      batch+=("$entry")
     done
+    # One ln per source directory: a system directory holds thousands of tools.
+    [ "${#batch[@]}" -eq 0 ] || ln -s "${batch[@]}" "$dir/" 2>/dev/null || true
   done
   printf '%s\n' "$dir"
 }

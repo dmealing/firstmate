@@ -60,6 +60,24 @@ case "${1:-}" in
       '#{pane_current_command}') [ -n "${FM_FAKE_PANE_CMD:-}" ] && printf '%s\n' "$FM_FAKE_PANE_CMD" && exit 0 ;;
     esac
     ;;
+  capture-pane)
+    t=''
+    shift
+    while [ $# -gt 0 ]; do
+      case "$1" in
+        -t) t=${2:-}; shift 2 ;;
+        *) shift ;;
+      esac
+    done
+    key=$(printf '%s' "$t" | tr -c 'A-Za-z0-9' '_')
+    var="FM_FAKE_CAPTURE_$key"
+    if [ -n "${!var:-}" ]; then
+      printf '%s\n' "${!var}"
+    else
+      printf '%s\n' "${FM_FAKE_PANE_TAIL:-prompt> }"
+    fi
+    exit 0
+    ;;
 esac
 exit 1
 SH
@@ -947,7 +965,15 @@ add_clear_task() {  # <home> <id> <kind> <mode> <branch|DETACHED> <status-line> 
     "yolo=off"
   [ "$branch" = DETACHED ] || printf 'branch=%s\n' "$branch" >> "$home/state/$id.meta"
   [ -z "$status_line" ] || printf '%s\n' "$status_line" > "$home/state/$id.status"
+  printf 'harness=claude\n' >> "$home/state/$id.meta"
+  set_busy "$home" "$id" idle
   age_anchors "$home" "$id"
+}
+
+set_busy() {  # <home> <id> <busy|idle>
+  printf 'gen1\n' > "$1/state/$2.busy-gen"
+  printf 'v1 gen=gen1 seq=3 state=%s source=claude-hook event=Test ts=%s\n' "$3" "$(date +%s)" \
+    > "$1/state/$2.busy-state"
 }
 
 commit_in_wt() {  # <wt> <file> <content> <msg>
@@ -1176,6 +1202,543 @@ SH
   pass "clear: a merged job whose first cleanup refused retries automatically once the merged proof holds"
 }
 
+seed_merged_ship() {  # <home> <id> <pr-num> <merge-epoch> [skip-backlog:0|1]
+  local home=$1 id=$2 num=$3 merge_ts=$4 skip_bl=${5:-0} head_sha url
+  url="https://github.com/example/repo/pull/$num"
+  add_clear_task "$home" "$id" ship no-mistakes "fm/$id" "done [at=$OLD]: PR $url checks green" "$skip_bl"
+  commit_in_wt "$home/wts/$id" "ship-$id.txt" "v1-$id" "merged feature $id"
+  head_sha=$(git -C "$home/wts/$id" rev-parse HEAD)
+  git -C "$home/projects/demo" merge -q --ff-only "$head_sha"
+  git -C "$home/projects/demo" push -q origin main
+  printf 'pr=%s\n' "$url" >> "$home/state/$id.meta"
+  age_anchors "$home" "$id"
+  printf '%s\n%s\n%s\n%s\n%s\n' \
+    fm-pr-poll-merge-notified-v1 github github.com example/repo "$num" \
+    > "$home/state/$id.pr-poll-merge-notified"
+  chmod 0600 "$home/state/$id.pr-poll-merge-notified"
+  fm_touch_epoch "$merge_ts" "$home/state/$id.pr-poll-merge-notified"
+  printf '%s\t%s\t%s\n' "$num" "$head_sha" "$url" >> "$home/merged-prs.tsv"
+  cat > "$home/fakebin/gh-axi" <<SH
+#!/usr/bin/env bash
+case "\${1:-} \${2:-}" in
+  "pr list")
+    printf 'count: 1 (showing first 1)\npull_requests[1]{number,state}:\n  %s,merged\n' "\$(awk -F '\t' 'NR == 1 { print \$1 }' "$home/merged-prs.tsv")"
+    exit 0
+    ;;
+  "pr view")
+    num=\${3:-}
+    num=\${num##*/}
+    printf 'pull_request:\n  number: %s\n  state: merged\n  merged: "2026-12-21T00:00:00Z"\n' "\$num"
+    exit 0
+    ;;
+esac
+exit 0
+SH
+  cat > "$home/fakebin/gh" <<SH
+#!/usr/bin/env bash
+case "\${1:-} \${2:-}" in
+  "pr view")
+    target=\${3:-}
+    num=\${target##*/}
+    row=\$(awk -F '\t' -v n="\$num" '\$1 == n { print \$2 "\t" \$3; exit }' "$home/merged-prs.tsv")
+    [ -n "\$row" ] || exit 1
+    sha=\${row%%\$'\t'*}
+    pr_url=\${row#*\$'\t'}
+    case " \$* " in
+      *"state,headRefOid,url"*) printf 'MERGED\t%s\t%s\n' "\$sha" "\$pr_url"; exit 0 ;;
+      *"headRefOid"*) printf '%s\n' "\$sha"; exit 0 ;;
+    esac
+    ;;
+esac
+exit 1
+SH
+  chmod +x "$home/fakebin/gh-axi" "$home/fakebin/gh"
+}
+
+test_clear_spares_post_merge_working_and_waiting() {
+  local home now merge_ts status_ts out id
+  home=$(setup_clear_home clear-post-merge-active)
+  now=$(date +%s)
+  merge_ts=$((now - 90))
+  status_ts=$((now - 30))
+
+  # Replay: merge recorded; worker writes "working: stage 1 of deploy", then
+  # "working: stage 2: deploying"; sweep runs with --clear under two minutes later.
+  seed_merged_ship "$home" deploy-live 11 "$merge_ts"
+  printf 'working: stage 1 of deploy\nworking: stage 2: deploying\n' >> "$home/state/deploy-live.status"
+  fm_touch_epoch "$status_ts" "$home/state/deploy-live.status"
+
+  # Same sequence on a local task record with no In-flight backlog row (second loop).
+  seed_merged_ship "$home" deploy-no-row 12 "$merge_ts" 1
+  printf 'working: stage 1 of deploy\nworking: stage 2: deploying\n' >> "$home/state/deploy-no-row.status"
+  fm_touch_epoch "$status_ts" "$home/state/deploy-no-row.status"
+
+  # Waiting states written after the merge: paused, blocked, needs-decision.
+  seed_merged_ship "$home" post-paused 13 "$merge_ts"
+  printf 'paused: waiting for deploy window\n' >> "$home/state/post-paused.status"
+  fm_touch_epoch "$status_ts" "$home/state/post-paused.status"
+
+  seed_merged_ship "$home" post-blocked 14 "$merge_ts"
+  printf 'blocked: deploy credentials expired\n' >> "$home/state/post-blocked.status"
+  fm_touch_epoch "$status_ts" "$home/state/post-blocked.status"
+
+  seed_merged_ship "$home" post-decision 15 "$merge_ts"
+  printf 'needs-decision: roll back or retry deploy?\n' >> "$home/state/post-decision.status"
+  fm_touch_epoch "$status_ts" "$home/state/post-decision.status"
+
+  out=$(run_clear_sweep "$home" \
+    FM_FAKE_WINDOWS="fm-deploy-live fm-deploy-no-row fm-post-paused fm-post-blocked fm-post-decision" \
+    FM_FAKE_PANE_CMD="claude") || fail "clear sweep on post-merge working/waiting failed: $out"
+
+  for id in deploy-live deploy-no-row post-paused post-blocked post-decision; do
+    assert_present "$home/state/$id.meta" "$id must be left alone while working or waiting after merge"
+    assert_not_contains "$(row_of "$out" "$id")" "cleared " "$id must not be cleared while working or waiting after merge"
+  done
+
+  # Even after the grace window has elapsed, live post-merge working/waiting
+  # workers must still never be cleaned up.
+  out=$(run_clear_sweep "$home" FM_PROGRESS_GRACE_SECS=0 \
+    FM_FAKE_WINDOWS="fm-deploy-live fm-deploy-no-row fm-post-paused fm-post-blocked fm-post-decision" \
+    FM_FAKE_PANE_CMD="claude") || fail "post-grace clear sweep failed: $out"
+
+  for id in deploy-live deploy-no-row post-paused post-blocked post-decision; do
+    assert_present "$home/state/$id.meta" "$id must still be left alone past grace while working or waiting"
+    assert_not_contains "$(row_of "$out" "$id")" "cleared " "$id must not be cleared past grace"
+  done
+
+  pass "clear: spares workers whose newest status after merge is working, paused, blocked, or needs-decision"
+}
+
+test_clear_post_merge_done_ended_dead_mid_work_and_notice() {
+  local home now merge_ts status_ts out reason rc=0
+  home=$(setup_clear_home clear-post-merge-lifecycle)
+  now=$(date +%s)
+  merge_ts=$((now - 90))
+  status_ts=$((now - 30))
+
+  # 1. Done after the merge (live session) -> cleaned up with one cleared line.
+  seed_merged_ship "$home" post-done 21 "$merge_ts"
+  printf 'working: stage 1 of deploy\ndone: deploy finished\n' >> "$home/state/post-done.status"
+  fm_touch_epoch "$status_ts" "$home/state/post-done.status"
+
+  # 2. Session ended with nothing outstanding (pre-merge done, dead session) -> cleaned up.
+  seed_merged_ship "$home" ended-clean 22 "$merge_ts"
+
+  # 3. Session died in the middle of post-merge work (In-flight and non-In-flight) -> reported, not cleaned up.
+  seed_merged_ship "$home" dead-mid 23 "$merge_ts"
+  printf 'working: stage 1 of deploy\nworking: stage 2: deploying\n' >> "$home/state/dead-mid.status"
+  fm_touch_epoch "$status_ts" "$home/state/dead-mid.status"
+
+  seed_merged_ship "$home" dead-mid-no-row 24 "$merge_ts" 1
+  printf 'working: stage 1 of deploy\nworking: stage 2: deploying\n' >> "$home/state/dead-mid-no-row.status"
+  fm_touch_epoch "$status_ts" "$home/state/dead-mid-no-row.status"
+
+  # 4. Live worker with pre-merge done on first sight under grace -> left alone until grace elapses.
+  seed_merged_ship "$home" fresh-live 25 "$merge_ts"
+
+  # Run WITHOUT --all so we also verify cleared rows are printed by default.
+  out=$(env PATH="$home/fakebin:$PATH" FM_HOME="$home" FM_STATE_OVERRIDE="$home/state" \
+    FM_DATA_OVERRIDE="$home/data" FM_CONFIG_OVERRIDE="$home/config" \
+    FM_CREW_STATE_BIN="$home/fakebin/fm-crew-state.sh" \
+    FM_FAKE_WINDOWS="fm-post-done fm-fresh-live" FM_FAKE_PANE_CMD="claude" \
+    "$SWEEP" --clear) || fail "clear sweep failed: $out"
+
+  assert_equals "cleared merged-done" "$(row_of "$out" post-done)" "done after merge must clear and emit a cleared line"
+  assert_absent "$home/state/post-done.meta" "post-done meta must be removed"
+  assert_equals "cleared merged-session-ended" "$(row_of "$out" ended-clean)" "ended session with nothing outstanding must clear"
+  assert_absent "$home/state/ended-clean.meta" "ended-clean meta must be removed"
+
+  assert_equals "orphan worker-dead-post-merge" "$(row_of "$out" dead-mid)" "session dead mid-work must be reported as an orphan"
+  assert_present "$home/state/dead-mid.meta" "session dead mid-work must not be cleaned up"
+  assert_equals "orphan worker-dead-post-merge" "$(row_of "$out" dead-mid-no-row)" "non-In-flight session dead mid-work must be reported"
+  assert_present "$home/state/dead-mid-no-row.meta" "non-In-flight session dead mid-work must not be cleaned up"
+
+  assert_equals "" "$(row_of "$out" fresh-live)" "freshly merged live worker under grace must stay quiet on first sight"
+  assert_present "$home/state/fresh-live.meta" "freshly merged live worker under grace must not be cleared on first sight"
+
+  # 5. Watcher queues one line naming the worker and why for every sweep removal,
+  #    and reports dead-mid-work to the home's mate without cleaning it up.
+  seed_merged_ship "$home" notice-job 26 "$merge_ts"
+  printf 'working: stage 1 of deploy\ndone: deploy finished\n' >> "$home/state/notice-job.status"
+  fm_touch_epoch "$status_ts" "$home/state/notice-job.status"
+
+  reason=$(
+    export PATH="$home/fakebin:$PATH" FM_HOME="$home" FM_STATE_OVERRIDE="$home/state" \
+      FM_DATA_OVERRIDE="$home/data" FM_CONFIG_OVERRIDE="$home/config" \
+      FM_CREW_STATE_BIN="$home/fakebin/fm-crew-state.sh" \
+      FM_FAKE_WINDOWS="fm-notice-job fm-fresh-live" FM_FAKE_PANE_CMD="claude"
+    # shellcheck source=/dev/null
+    . "$WATCH"
+    progress_orphans_enqueue || exit $?
+    printf '%s\n' "$PROGRESS_ORPHAN_REASON"
+  ) || fail "watcher sweep should report removal and dead-mid-work: $reason"
+
+  assert_absent "$home/state/notice-job.meta" "watcher sweep must clean up post-merge done worker"
+  assert_present "$home/state/dead-mid.meta" "watcher sweep must not clean up dead-mid-work worker"
+  assert_grep '	check	auto-cleared:notice-job	check: auto-cleared notice-job: merged-done' \
+    "$home/state/.wake-queue" "watcher must queue one line naming the cleared worker and why"
+  assert_grep '	check	progress-orphan:dead-mid	check: progress-orphan dead-mid worker-dead-post-merge' \
+    "$home/state/.wake-queue" "watcher must report dead-mid-work worker to the home's mate"
+
+  # Re-running after clearing notice-job does not re-queue auto-cleared:notice-job.
+  rc=0
+  (
+    export PATH="$home/fakebin:$PATH" FM_HOME="$home" FM_STATE_OVERRIDE="$home/state" \
+      FM_DATA_OVERRIDE="$home/data" FM_CONFIG_OVERRIDE="$home/config" \
+      FM_CREW_STATE_BIN="$home/fakebin/fm-crew-state.sh" \
+      FM_FAKE_WINDOWS="fm-fresh-live" FM_FAKE_PANE_CMD="claude"
+    # shellcheck source=/dev/null
+    . "$WATCH"
+    progress_orphans_enqueue
+  ) || rc=$?
+  assert_equals 1 "$(awk -F '\t' '$4 == "auto-cleared:notice-job"' "$home/state/.wake-queue" | wc -l | tr -d ' ')" \
+    "auto-cleared notice must be queued exactly once"
+
+  pass "clear: cleans post-merge done and ended sessions with one-line notice and reports sessions dead mid-work"
+}
+
+test_clear_spares_busy_live_and_reports_dead_before_marker() {
+  local home now out id
+  home=$(setup_clear_home clear-busy-dead)
+  now=$(date +%s)
+
+  seed_merged_ship "$home" busy-deploy 41 "$((now - 7000))"
+  set_busy "$home" busy-deploy busy
+  seed_merged_ship "$home" idle-done 43 "$((now - 7000))"
+
+  for id in dead-working dead-paused; do
+    seed_merged_ship "$home" "$id" "$([ "$id" = dead-working ] && echo 44 || echo 45)" "$((now - 60))"
+    printf '%s [at=%s]: deploying\n' "${id#dead-}" "$((now - 600))" >> "$home/state/$id.status"
+    fm_touch_epoch "$((now - 600))" "$home/state/$id.status"
+  done
+
+  out=$(run_clear_sweep "$home" FM_FAKE_WINDOWS="fm-busy-deploy fm-idle-done" \
+    FM_FAKE_PANE_CMD="claude") || fail "clear sweep failed: $out"
+
+  assert_equals "progressing post-merge-busy" "$(row_of "$out" busy-deploy)" "a busy worker with an old done line must stay progressing"
+  assert_present "$home/state/busy-deploy.meta" "a busy worker with an old done line must be left alone"
+  assert_equals "cleared merged-cleanup" "$(row_of "$out" idle-done)" "a done and idle worker must be cleaned up"
+  for id in dead-working dead-paused; do
+    assert_equals "orphan worker-dead-post-merge" "$(row_of "$out" "$id")" "$id died before the merge marker and must be reported"
+    assert_present "$home/state/$id.meta" "$id must not be cleaned up"
+  done
+
+  pass "clear: spares busy live workers and reports ones that died before the merge was recorded"
+}
+
+# A merged job whose worker is still left alone is never offered for landing,
+# and a saved cleanup request alone neither skips grace nor counts as a retry.
+test_clear_merged_live_worker_is_never_offered_for_landing() {
+  local home now merge_ts out id
+  home=$(setup_clear_home clear-merged-fall-through)
+  now=$(date +%s)
+  merge_ts=$((now - 7000))
+
+  seed_merged_ship "$home" unread-job 71 "$merge_ts"
+  mkdir -p "$home/state/unread-job.inbox"
+  printf 'one more thing\n' > "$home/state/unread-job.inbox/1.msg"
+
+  seed_merged_ship "$home" asked-job 72 "$merge_ts"
+  printf 'needs-decision [key=ship] [at=%s]: ship it?\n' "$OLD" >> "$home/state/asked-job.status"
+  fm_touch_epoch "$OLD" "$home/state/asked-job.status"
+
+  seed_merged_ship "$home" queued-job 73 "$((now - 60))"
+  printf 'pr=https://github.com/example/repo/pull/73\n' > "$home/state/queued-job.review-park-land"
+
+  out=$(run_clear_sweep "$home" FM_FAKE_WINDOWS="fm-unread-job fm-asked-job fm-queued-job" FM_FAKE_PANE_CMD="claude" \
+    FM_FAKE_CREW_STATE_unread_job="state: done · source: status-log · PR ready" \
+    FM_FAKE_CREW_STATE_asked_job="state: done · source: status-log · PR ready") || fail "clear sweep failed: $out"
+
+  assert_equals "progressing post-merge-pending-inbox" "$(row_of "$out" unread-job)" "an unread instruction must not be offered for landing"
+  assert_equals "progressing post-merge-open-decision" "$(row_of "$out" asked-job)" "an open question must not be offered for landing"
+  assert_equals "progressing grace" "$(row_of "$out" queued-job)" "a saved cleanup request must not skip grace"
+  for id in unread-job asked-job queued-job; do
+    assert_present "$home/state/$id.meta" "$id must not be cleaned up"
+  done
+  pass "clear: a left-alone merged worker is never offered for landing and a cleanup request keeps grace"
+}
+
+set_task_harness() {  # <home> <id> <harness>
+  local meta="$1/state/$2.meta"
+  grep -v '^harness=' "$meta" > "$meta.tmp" && mv -f -- "$meta.tmp" "$meta"
+  printf 'harness=%s\n' "$3" >> "$meta"
+  fm_touch_epoch "$OLD" "$meta"
+}
+
+test_clear_merged_removal_table_harnesses_and_stops() {
+  local home now merge_ts after_ts before_ts out park_out park_rc
+  home=$(setup_clear_home clear-removal-table)
+  now=$(date +%s)
+  merge_ts=$((now - 7000))
+  after_ts=$((now - 30))
+  before_ts=$((now - 8000))
+
+  # 1. Live Codex, done after merge, no busy record -> removed as merged-done.
+  seed_merged_ship "$home" codex-done 61 "$merge_ts"
+  set_task_harness "$home" codex-done codex
+  rm -f -- "$home/state/codex-done.busy-state" "$home/state/codex-done.busy-gen"
+  printf 'done [at=%s]: deploy finished\n' "$after_ts" >> "$home/state/codex-done.status"
+  fm_touch_epoch "$after_ts" "$home/state/codex-done.status"
+
+  # 2a. Live agy, pre-merge done, tail without busy marker, past grace -> removed as merged-cleanup.
+  seed_merged_ship "$home" agy-idle 62 "$merge_ts"
+  set_task_harness "$home" agy-idle agy
+  rm -f -- "$home/state/agy-idle.busy-state" "$home/state/agy-idle.busy-gen"
+
+  # 2b. Live agy, pre-merge done, tail with `esc to cancel` -> left alone.
+  seed_merged_ship "$home" agy-busy 63 "$merge_ts"
+  set_task_harness "$home" agy-busy agy
+  rm -f -- "$home/state/agy-busy.busy-state" "$home/state/agy-busy.busy-gen"
+
+  # 3a. Live pi with idle pi-ext -> removed.
+  seed_merged_ship "$home" pi-idle 64 "$merge_ts"
+  set_task_harness "$home" pi-idle pi
+  printf 'gen1\n' > "$home/state/pi-idle.busy-gen"
+  printf 'v1 gen=gen1 seq=3 state=idle source=pi-ext event=agent_settled ts=%s\n' "$now" \
+    > "$home/state/pi-idle.busy-state"
+  printf 'done [at=%s]: deploy finished\n' "$after_ts" >> "$home/state/pi-idle.status"
+  fm_touch_epoch "$after_ts" "$home/state/pi-idle.status"
+
+  # 3b. Live pi with busy pi-ext -> left alone.
+  seed_merged_ship "$home" pi-busy 65 "$merge_ts"
+  set_task_harness "$home" pi-busy pi
+  printf 'gen1\n' > "$home/state/pi-busy.busy-gen"
+  printf 'v1 gen=gen1 seq=3 state=busy source=pi-ext event=agent_start ts=%s\n' "$now" \
+    > "$home/state/pi-busy.busy-state"
+  printf 'done [at=%s]: deploy finished\n' "$after_ts" >> "$home/state/pi-busy.status"
+  fm_touch_epoch "$after_ts" "$home/state/pi-busy.status"
+
+  # 4. Live Claude, record generation mismatch (unknown), done after merge -> removed.
+  seed_merged_ship "$home" claude-gen 66 "$merge_ts"
+  printf 'gen2\n' > "$home/state/claude-gen.busy-gen"
+  printf 'v1 gen=gen1 seq=3 state=busy source=claude-hook event=Test ts=%s\n' "$now" \
+    > "$home/state/claude-gen.busy-state"
+  printf 'done [at=%s]: deploy finished\n' "$after_ts" >> "$home/state/claude-gen.status"
+  fm_touch_epoch "$after_ts" "$home/state/claude-gen.status"
+
+  # 5a & 5b. Gone, .idle-exit present, newest paused [until=...], before and after marker -> left alone.
+  seed_merged_ship "$home" asleep-before 67 "$merge_ts"
+  printf 'paused [until=2099-01-01] [at=%s]: deploy window\n' "$before_ts" >> "$home/state/asleep-before.status"
+  fm_touch_epoch "$before_ts" "$home/state/asleep-before.status"
+  printf 'wait=paused: deploy window\n' > "$home/state/asleep-before.idle-exit"
+
+  seed_merged_ship "$home" asleep-after 68 "$merge_ts"
+  printf 'paused [until=2099-01-01] [at=%s]: deploy window\n' "$after_ts" >> "$home/state/asleep-after.status"
+  fm_touch_epoch "$after_ts" "$home/state/asleep-after.status"
+  printf 'wait=paused: deploy window\n' > "$home/state/asleep-after.idle-exit"
+
+  # 6. Gone, .idle-exit present, open needs-decision -> left alone, not reported.
+  seed_merged_ship "$home" asleep-dec 69 "$merge_ts"
+  printf 'needs-decision [at=%s]: pick rollout target\n' "$before_ts" >> "$home/state/asleep-dec.status"
+  fm_touch_epoch "$before_ts" "$home/state/asleep-dec.status"
+  printf 'wait=needs-decision: open question\n' > "$home/state/asleep-dec.idle-exit"
+
+  # 7. Gone, no record, newest resolved or captain-held before marker -> reported, not removed.
+  seed_merged_ship "$home" dead-resolved 70 "$merge_ts"
+  printf 'resolved [at=%s]: ready to deploy\n' "$before_ts" >> "$home/state/dead-resolved.status"
+  fm_touch_epoch "$before_ts" "$home/state/dead-resolved.status"
+
+  seed_merged_ship "$home" dead-cap-held 71 "$merge_ts"
+  printf 'captain-held [at=%s]: awaiting answer\n' "$before_ts" >> "$home/state/dead-cap-held.status"
+  fm_touch_epoch "$before_ts" "$home/state/dead-cap-held.status"
+
+  # 8a. Gone, review park, pre-merge paused -> still removed.
+  seed_merged_ship "$home" park-clean 72 "$merge_ts"
+  printf 'paused [at=%s]: parked for review\n' "$before_ts" >> "$home/state/park-clean.status"
+  fm_touch_epoch "$before_ts" "$home/state/park-clean.status"
+  printf 'pr=https://github.com/example/repo/pull/72\n' > "$home/state/park-clean.review-park"
+
+  # 8b. Gone, review park, open question -> left alone.
+  seed_merged_ship "$home" park-dec 73 "$merge_ts"
+  printf 'needs-decision [at=%s]: pick rollout target\n' "$before_ts" >> "$home/state/park-dec.status"
+  fm_touch_epoch "$before_ts" "$home/state/park-dec.status"
+  printf 'pr=https://github.com/example/repo/pull/73\n' > "$home/state/park-dec.review-park"
+
+  out=$(run_clear_sweep "$home" \
+    FM_FAKE_WINDOWS="fm-codex-done fm-agy-idle fm-agy-busy fm-pi-idle fm-pi-busy fm-claude-gen" \
+    FM_FAKE_PANE_CMD="claude" \
+    FM_FAKE_CAPTURE_firstmate_fm_agy_busy="running deploy step\nesc to cancel") \
+    || fail "removal-table sweep failed: $out"
+
+  assert_equals "cleared merged-done" "$(row_of "$out" codex-done)" "live Codex done after merge must clear as merged-done"
+  assert_absent "$home/state/codex-done.meta" "codex-done meta must be removed"
+
+  assert_equals "cleared merged-cleanup" "$(row_of "$out" agy-idle)" "live agy past grace with no busy marker must clear as merged-cleanup"
+  assert_absent "$home/state/agy-idle.meta" "agy-idle meta must be removed"
+  assert_equals "progressing post-merge-busy" "$(row_of "$out" agy-busy)" "live agy showing esc to cancel must stay alone"
+  assert_present "$home/state/agy-busy.meta" "agy-busy meta must stay"
+
+  assert_equals "cleared merged-done" "$(row_of "$out" pi-idle)" "live pi with idle pi-ext must clear"
+  assert_absent "$home/state/pi-idle.meta" "pi-idle meta must be removed"
+  assert_equals "progressing post-merge-busy" "$(row_of "$out" pi-busy)" "live pi with busy pi-ext must stay alone"
+  assert_present "$home/state/pi-busy.meta" "pi-busy meta must stay"
+
+  assert_equals "cleared merged-done" "$(row_of "$out" claude-gen)" "live Claude with gen-mismatch done after merge must clear"
+  assert_absent "$home/state/claude-gen.meta" "claude-gen meta must be removed"
+
+  assert_equals "progressing post-merge-waiting-idle-exit" "$(row_of "$out" asleep-before)" "idle-exit paused before marker must stay progressing"
+  assert_present "$home/state/asleep-before.meta" "asleep-before meta must stay"
+  assert_equals "progressing post-merge-waiting-idle-exit" "$(row_of "$out" asleep-after)" "idle-exit paused after marker must stay progressing"
+  assert_present "$home/state/asleep-after.meta" "asleep-after meta must stay"
+
+  assert_equals "progressing post-merge-open-decision" "$(row_of "$out" asleep-dec)" "idle-exit with open needs-decision must stay alone"
+  assert_present "$home/state/asleep-dec.meta" "asleep-dec meta must stay"
+
+  assert_equals "orphan worker-dead-post-merge" "$(row_of "$out" dead-resolved)" "gone resolved before marker must be reported"
+  assert_present "$home/state/dead-resolved.meta" "dead-resolved meta must stay"
+  assert_equals "orphan worker-dead-post-merge" "$(row_of "$out" dead-cap-held)" "gone captain-held before marker must be reported"
+  assert_present "$home/state/dead-cap-held.meta" "dead-cap-held meta must stay"
+
+  assert_equals "cleared merged-session-ended" "$(row_of "$out" park-clean)" "review-parked pre-merge paused must still be removed"
+  assert_absent "$home/state/park-clean.meta" "park-clean meta must be removed"
+  assert_equals "progressing post-merge-open-decision" "$(row_of "$out" park-dec)" "review-parked with open question must stay alone"
+  assert_present "$home/state/park-dec.meta" "park-dec meta must stay"
+
+  # 9. fm-park.sh land on case 1 cleans up; on case 5 prints cleanup-deferred, not cleanup-refused.
+  seed_merged_ship "$home" land-codex 74 "$merge_ts"
+  set_task_harness "$home" land-codex codex
+  rm -f -- "$home/state/land-codex.busy-state" "$home/state/land-codex.busy-gen"
+  printf 'done [at=%s]: deploy finished\n' "$after_ts" >> "$home/state/land-codex.status"
+  fm_touch_epoch "$after_ts" "$home/state/land-codex.status"
+
+  park_out=$(env PATH="$home/fakebin:$PATH" FM_HOME="$home" FM_STATE_OVERRIDE="$home/state" \
+    FM_DATA_OVERRIDE="$home/data" FM_CONFIG_OVERRIDE="$home/config" \
+    FM_FAKE_WINDOWS="fm-land-codex" FM_FAKE_PANE_CMD="claude" \
+    "$ROOT/bin/fm-park.sh" land land-codex 2>&1) || fail "fm-park.sh land on live Codex done failed: $park_out"
+  assert_contains "$park_out" "cleaned up land-codex:" "fm-park.sh land must clean up live Codex done after merge"
+  assert_absent "$home/state/land-codex.meta" "fm-park.sh land must remove land-codex meta"
+
+  park_rc=0
+  park_out=$(env PATH="$home/fakebin:$PATH" FM_HOME="$home" FM_STATE_OVERRIDE="$home/state" \
+    FM_DATA_OVERRIDE="$home/data" FM_CONFIG_OVERRIDE="$home/config" \
+    FM_FAKE_WINDOWS="" FM_FAKE_PANE_CMD="claude" \
+    "$ROOT/bin/fm-park.sh" land asleep-before 2>&1) || park_rc=$?
+  [ "$park_rc" -ne 0 ] || fail "fm-park.sh land on asleep-before must defer rather than succeed: $park_out"
+  assert_contains "$park_out" "cleanup-deferred asleep-before:" "fm-park.sh land on idle-exit paused must print cleanup-deferred"
+  assert_not_contains "$park_out" "cleanup-refused" "fm-park.sh land on idle-exit paused must not print cleanup-refused"
+  assert_present "$home/state/asleep-before.meta" "fm-park.sh land must leave asleep-before meta intact"
+
+  pass "clear: removal table handles codex, agy, pi, claude gen-mismatch, idle-exit, dead unresolved, review-park, and fm-park land"
+}
+
+test_heartbeat_reports_removals_of_a_cut_off_sweep() {
+  local home now reason
+  home=$(setup_clear_home hb-cut-off)
+  now=$(date +%s)
+  seed_merged_ship "$home" a-first 51 "$((now - 7000))"
+  seed_merged_ship "$home" b-hung 52 "$((now - 7000))"
+  cat > "$home/fakebin/teardown-stub" <<SH
+#!/usr/bin/env bash
+rm -f -- "$home/state/\$1.meta"
+[ "\$1" != b-hung ] || sleep 60
+SH
+  chmod +x "$home/fakebin/teardown-stub"
+
+  reason=$(
+    export PATH="$home/fakebin:$PATH" FM_HOME="$home" FM_STATE_OVERRIDE="$home/state" \
+      FM_DATA_OVERRIDE="$home/data" FM_CONFIG_OVERRIDE="$home/config" \
+      FM_CREW_STATE_BIN="$home/fakebin/fm-crew-state.sh" \
+      FM_PROGRESS_TEARDOWN_BIN="$home/fakebin/teardown-stub" FM_PROGRESS_SWEEP_TIMEOUT_SECS=15 \
+      FM_FAKE_WINDOWS="fm-a-first fm-b-hung" FM_FAKE_PANE_CMD="claude"
+    # shellcheck source=/dev/null
+    . "$WATCH"
+    progress_orphans_enqueue || exit $?
+    printf '%s\n' "$PROGRESS_ORPHAN_REASON"
+    progress_orphans_enqueue || true
+  ) || fail "cut-off sweep should still wake: $reason"
+
+  assert_contains "$reason" "progress-sweep failed: timed out after 15s" "the cut-off must be reported"
+  assert_grep '	check	auto-cleared:a-first	check: auto-cleared a-first: merged-cleanup' \
+    "$home/state/.wake-queue" "a removal printed before the cut must be queued"
+  assert_grep '	check	auto-cleared:b-hung	check: auto-cleared b-hung: merged-cleanup' \
+    "$home/state/.wake-queue" "a removal cut off mid-teardown must be reported by the next sweep"
+
+  pass "heartbeat: reports every removal of a cut-off sweep"
+}
+
+test_merge_watch_spares_working_worker() {
+  local home state url head_sha out pid i
+  home=$(setup_clear_home merge-watch-working)
+  state="$home/state"
+  : > "$home/config/auto-land"
+  url=https://github.com/example/repo/pull/31
+  add_clear_task "$home" watch-busy ship no-mistakes fm/watch-busy "working: stage 1 of deploy"
+  commit_in_wt "$home/wts/watch-busy" feature.txt v1 "feature commit"
+  head_sha=$(git -C "$home/wts/watch-busy" rev-parse HEAD)
+  git -C "$home/projects/demo" merge -q --ff-only "$head_sha"
+  git -C "$home/projects/demo" push -q origin main
+  printf 'pr=%s\n' "$url" >> "$state/watch-busy.meta"
+
+  # Fake gh reporting MERGED and a teardown stub that records any attempt.
+  cat > "$home/fakebin/gh" <<'SH'
+#!/usr/bin/env bash
+case "${1:-} ${2:-}" in
+  "api user")
+    printf 'example\n'
+    exit 0
+    ;;
+  "pr view")
+    case " $* " in
+      *"--jq"*) printf 'MERGED\n'; exit 0 ;;
+    esac
+    printf '{"state":"MERGED"}\n'
+    exit 0
+    ;;
+esac
+printf '{"state":"MERGED"}\n'
+SH
+  cat > "$home/fakebin/teardown-stub" <<SH
+#!/usr/bin/env bash
+printf '%s\n' "\$*" >> "$home/teardown.log"
+SH
+  chmod +x "$home/fakebin/gh" "$home/fakebin/teardown-stub"
+
+  # Arm a real merge poll through bin/fm-pr-check.sh, retire the unrelated
+  # contributions observer that sorts before watch-busy.check.sh, and settle
+  # existing status history so the watcher advances straight to watch-busy.
+  FM_HOME="$home" FM_STATE_OVERRIDE="$state" FM_CONFIG_OVERRIDE="$home/config" \
+    PATH="$home/fakebin:$PATH" "$ROOT/bin/fm-pr-check.sh" watch-busy "$url" >/dev/null 2>&1 \
+    || fail "could not arm merge poll for watch-busy"
+  rm -f "$state/contributions.check.sh" "$state/contributions.check-trust"
+  settle_status_history "$home"
+  fm_test_track_watcher_state "$state"
+
+  # Run one watcher cycle while watch-busy is live and working.
+  out="$home/watch.out"
+  FM_HOME="$home" FM_STATE_OVERRIDE="$state" FM_DATA_OVERRIDE="$home/data" \
+    FM_CONFIG_OVERRIDE="$home/config" FM_CREW_STATE_BIN="$home/fakebin/fm-crew-state.sh" \
+    FM_POLL=1 FM_SIGNAL_GRACE=1 FM_CHECK_INTERVAL=1 FM_HEARTBEAT=999999 \
+    FM_SECONDMATE_LIVENESS_SECS=99999999 \
+    FM_PARK_TEARDOWN_BIN="$home/fakebin/teardown-stub" \
+    FM_FAKE_WINDOWS="fm-watch-busy" FM_FAKE_PANE_CMD="claude" \
+    PATH="$home/fakebin:$PATH" "$WATCH" > "$out" 2>"$home/watch.err" &
+  pid=$!
+  i=0
+  while [ "$i" -lt 300 ] && kill -0 "$pid" 2>/dev/null; do sleep 0.1; i=$((i + 1)); done
+  if kill -0 "$pid" 2>/dev/null; then
+    reap "$pid"
+    fail "merge watch did not complete within 30s: $(cat "$home/watch.err")"
+  fi
+  wait "$pid" 2>/dev/null || true
+
+  assert_present "$state/watch-busy.pr-poll-merge-notified" "merge watch must still record the merge outcome"
+  assert_absent "$state/watch-busy.check.sh" "merge watch must retire the merged poll"
+  sleep 0.5
+  assert_absent "$home/teardown.log" "merge watch must not start teardown while worker is still working"
+  assert_present "$state/watch-busy.meta" "merge watch must leave the live working worker intact"
+
+  # Once the worker writes done after the merge, fm-park.sh tick cleans it up.
+  printf 'done: deploy finished\n' >> "$state/watch-busy.status"
+  FM_HOME="$home" FM_STATE_OVERRIDE="$state" FM_CONFIG_OVERRIDE="$home/config" \
+    FM_PARK_TEARDOWN_BIN="$home/fakebin/teardown-stub" \
+    FM_FAKE_WINDOWS="fm-watch-busy" FM_FAKE_PANE_CMD="claude" \
+    PATH="$home/fakebin:$PATH" "$ROOT/bin/fm-park.sh" tick >/dev/null 2>&1 || true
+  for _ in $(seq 1 100); do [ -e "$home/teardown.log" ] && break; sleep 0.1; done
+  assert_present "$home/teardown.log" "once post-merge work says done, tick must run teardown"
+
+  pass "merge watch: spares a live working worker on merge and cleans it up once it says done"
+}
+
 test_clear_dirty_refusal_reports_once_and_failed_session_read_does_nothing() {
   local home out reason rc=0
   home=$(setup_clear_home clear-refuse-and-unreadable)
@@ -1196,8 +1759,9 @@ test_clear_dirty_refusal_reports_once_and_failed_session_read_does_nothing() {
   assert_present "$home/state/dirty-job.meta" "failed session read must not clear dirty-job"
   assert_absent "$home/state/.auto-clear-refused-dirty-job" "failed session read must not write refusal marker"
 
-  # With live sessions readable, watcher's progress_orphans_enqueue clears clean-job silently
-  # and queues dirty-job's refusal ONCE without modifying its files.
+  # With live sessions readable, watcher's progress_orphans_enqueue clears clean-job
+  # (queueing one auto-cleared notice) and queues dirty-job's refusal ONCE without
+  # modifying its files.
   reason=$(
     export PATH="$home/fakebin:$PATH" FM_HOME="$home" FM_STATE_OVERRIDE="$home/state" \
       FM_DATA_OVERRIDE="$home/data" FM_CONFIG_OVERRIDE="$home/config" \
@@ -1206,9 +1770,12 @@ test_clear_dirty_refusal_reports_once_and_failed_session_read_does_nothing() {
     . "$WATCH"
     progress_orphans_enqueue || exit $?
     printf '%s\n' "$PROGRESS_ORPHAN_REASON"
-  ) || fail "watcher sweep should report dirty-job's refusal once"
-  assert_contains "$reason" "check: auto-clear-refused dirty-job:" "watcher must surface dirty refusal once"
-  assert_absent "$home/state/clean-job.meta" "watcher sweep must silently clear clean-job"
+  ) || fail "watcher sweep should report clean-job removal and dirty-job refusal"
+  assert_grep '	check	auto-cleared:clean-job	check: auto-cleared clean-job: paused-no-session' \
+    "$home/state/.wake-queue" "watcher must queue one-line notice for clean-job removal"
+  assert_grep '	check	auto-clear-refused:dirty-job	check: auto-clear-refused dirty-job:' \
+    "$home/state/.wake-queue" "watcher must surface dirty refusal once"
+  assert_absent "$home/state/clean-job.meta" "watcher sweep must clear clean-job"
   assert_present "$home/state/dirty-job.meta" "dirty refusal must keep meta"
   assert_equals "edited" "$(cat "$home/wts/dirty-job/tracked.txt")" "dirty refusal must never discard tracked edit"
   assert_present "$home/wts/dirty-job/extra.txt" "dirty refusal must never discard untracked file"
@@ -1230,26 +1797,27 @@ test_clear_dirty_refusal_reports_once_and_failed_session_read_does_nothing() {
   assert_equals 1 "$(awk -F '\t' '$4 == "auto-clear-refused:dirty-job"' "$home/state/.wake-queue" | wc -l | tr -d ' ')" \
     "repeat sweep must not queue a second refusal wake"
 
-  # Once cleaned, next sweep clears dirty-job silently with no wake.
+  # Once cleaned, next sweep clears dirty-job and queues one auto-cleared notice.
   git -C "$home/wts/dirty-job" checkout -- tracked.txt
   rm -f "$home/wts/dirty-job/extra.txt"
-  rc=0
-  (
+  reason=$(
     export PATH="$home/fakebin:$PATH" FM_HOME="$home" FM_STATE_OVERRIDE="$home/state" \
       FM_DATA_OVERRIDE="$home/data" FM_CONFIG_OVERRIDE="$home/config" \
       FM_CREW_STATE_BIN="$home/fakebin/fm-crew-state.sh"
     # shellcheck source=/dev/null
     . "$WATCH"
-    progress_orphans_enqueue
-  ) || rc=$?
-  expect_code 1 "$rc" "cleaning dirty-job must allow silent auto-clear with no wake"
+    progress_orphans_enqueue || exit $?
+    printf '%s\n' "$PROGRESS_ORPHAN_REASON"
+  ) || fail "cleaning dirty-job must report its auto-clear notice"
+  assert_equals "check: auto-cleared dirty-job: paused-no-session" "$reason" \
+    "cleaning dirty-job must emit one line naming the worker and why"
   assert_absent "$home/state/dirty-job.meta" "cleaned job must now be cleared"
   assert_absent "$home/state/.auto-clear-refused-dirty-job" "refusal marker must clear on success"
 
   pass "clear: dirty work refuses once without discarding and failed live-session reads do nothing"
 }
 
-test_heartbeat_clears_paused_jobs_silently_without_wake() {
+test_heartbeat_clears_paused_jobs_and_notifies_mate() {
   local home out pid i sha show
   home=$(setup_clear_home hb-auto-clear)
   add_clear_task "$home" quiet-paused ship local-only fm/quiet-paused "paused [at=$OLD]: parked for later"
@@ -1262,15 +1830,14 @@ test_heartbeat_clears_paused_jobs_silently_without_wake() {
   i=0
   while [ "$i" -lt 300 ]; do
     kill -0 "$pid" 2>/dev/null || break
-    if [ ! -e "$home/state/quiet-paused.meta" ] \
-       && [ "$(cat "$home/state/.heartbeat-streak" 2>/dev/null || echo 0)" -ge 4 ]; then
-      break
-    fi
     sleep 0.1
     i=$((i + 1))
   done
-  kill -0 "$pid" 2>/dev/null || fail "heartbeat woke instead of clearing paused job silently: $(cat "$out")"
-  reap "$pid"
+  if kill -0 "$pid" 2>/dev/null; then
+    reap "$pid"
+    fail "heartbeat did not wake with the auto-cleared notice"
+  fi
+  wait "$pid" 2>/dev/null || true
 
   assert_absent "$home/state/quiet-paused.meta" "heartbeat must clear dead-session paused job automatically"
   assert_equals "$sha" "$(git -C "$home/projects/demo" rev-parse refs/heads/fm/quiet-paused)" \
@@ -1281,11 +1848,11 @@ test_heartbeat_clears_paused_jobs_silently_without_wake() {
   assert_contains "$show" "state: queued" "heartbeat auto-clear must return item to Queued"
   assert_contains "$show" "hold_kind: parked" "heartbeat auto-clear must park item"
   assert_contains "$show" "parked for later" "heartbeat auto-clear must keep pause reason"
-  [ ! -s "$out" ] || fail "silent auto-clear must not print a wake reason: $(cat "$out")"
-  if [ -f "$home/state/.wake-queue" ]; then
-    assert_no_grep "quiet-paused" "$home/state/.wake-queue" "silent auto-clear must not queue any wake"
-  fi
-  pass "heartbeat: clears dead-session paused work automatically with no wake or model call"
+  assert_equals "check: auto-cleared quiet-paused: paused-no-session" "$(cat "$out")" \
+    "heartbeat auto-clear must wake the mate with one line naming the worker and why"
+  assert_grep '	check	auto-cleared:quiet-paused	check: auto-cleared quiet-paused: paused-no-session' \
+    "$home/state/.wake-queue" "heartbeat auto-clear must queue the one-line notice"
+  pass "heartbeat: clears dead-session paused work automatically and gives the mate a one-line notice"
 }
 
 # --- stall recovery -----------------------------------------------------------
@@ -1726,8 +2293,15 @@ fm_test_run \
   test_clear_scout_before_report_and_detached_commits \
   test_clear_record_without_backlog_item_creates_parked_row \
   test_clear_retries_refused_merged_job_once_proof_holds \
+  test_clear_spares_post_merge_working_and_waiting \
+  test_clear_post_merge_done_ended_dead_mid_work_and_notice \
+  test_clear_spares_busy_live_and_reports_dead_before_marker \
+  test_clear_merged_live_worker_is_never_offered_for_landing \
+  test_clear_merged_removal_table_harnesses_and_stops \
+  test_heartbeat_reports_removals_of_a_cut_off_sweep \
+  test_merge_watch_spares_working_worker \
   test_clear_dirty_refusal_reports_once_and_failed_session_read_does_nothing \
-  test_heartbeat_clears_paused_jobs_silently_without_wake \
+  test_heartbeat_clears_paused_jobs_and_notifies_mate \
   test_recover_restarts_a_gone_session_once_then_records_stalled \
   test_recover_restarts_a_silent_live_worker \
   test_recover_leaves_real_waits_and_stops_alone \

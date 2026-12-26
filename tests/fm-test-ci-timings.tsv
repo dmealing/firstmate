@@ -9,6 +9,10 @@
 #   fm-pr-merge.test.sh + fm-pr-merge-away.test.sh + fm-pr-merge-checks.test.sh + fm-pr-merge-forges.test.sh (apportioned from 588735ms)
 #   fm-teardown.test.sh + fm-teardown-herdr-archive.test.sh + fm-teardown-locks-slots.test.sh + fm-teardown-keep-branch.test.sh (apportioned from 475647ms)
 #   fm-test-run.test.sh + fm-test-run-lanes.test.sh (apportioned from 480559ms)
+#   fm-backend-t3code.test.sh + fm-backend-t3code-spawn.test.sh + fm-backend-t3code-teardown.test.sh (apportioned from 183282ms)
+#   fm-captain-hold-lifecycle.test.sh + fm-captain-hold-answers.test.sh + fm-captain-hold-channels.test.sh + fm-captain-hold-reconcile.test.sh + fm-captain-hold-records.test.sh (apportioned from 267266ms)
+#   fm-pr-check-security.test.sh + fm-pr-check-forge.test.sh + fm-pr-check-merged.test.sh + fm-pr-check-poll.test.sh + fm-pr-check-scan.test.sh (apportioned from 615954ms)
+#   fm-quarterdeck.test.sh + fm-quarterdeck-answers.test.sh + fm-quarterdeck-closing.test.sh + fm-quarterdeck-handoff.test.sh + fm-quarterdeck-ownership.test.sh + fm-quarterdeck-release.test.sh + fm-quarterdeck-reopen.test.sh + fm-quarterdeck-retry.test.sh (provisional local hints awaiting next CI refresh)
 path	duration_ms
 tests/fm-abacusai-harness.test.sh	46387
 tests/fm-abacusai-signals-live-e2e.test.sh	229
@@ -54,7 +58,9 @@ tests/fm-backend-rex-smoke.test.sh	31
 tests/fm-backend-rex.test.sh	26391
 tests/fm-backend-t3code-live-e2e.test.sh	166
 tests/fm-backend-t3code-pr-tools-live-e2e.test.sh	194
-tests/fm-backend-t3code.test.sh	183282
+tests/fm-backend-t3code-spawn.test.sh	57714
+tests/fm-backend-t3code-teardown.test.sh	36656
+tests/fm-backend-t3code.test.sh	88912
 tests/fm-backend-tern-smoke.test.sh	16
 tests/fm-backend-tern.test.sh	19366
 tests/fm-backend-tmux-smoke.test.sh	902
@@ -81,7 +87,11 @@ tests/fm-calm-pi-extension.test.sh	61713
 tests/fm-calm-pi-queue-retention-live-e2e.test.sh	1320
 tests/fm-capacity-auto.test.sh	15024
 tests/fm-capacity.test.sh	6995
-tests/fm-captain-hold-lifecycle.test.sh	267266
+tests/fm-captain-hold-answers.test.sh	61596
+tests/fm-captain-hold-channels.test.sh	59508
+tests/fm-captain-hold-lifecycle.test.sh	39674
+tests/fm-captain-hold-reconcile.test.sh	56376
+tests/fm-captain-hold-records.test.sh	50112
 tests/fm-captain-hold-teardown.test.sh	377320
 tests/fm-cd-pretool-check.test.sh	19132
 tests/fm-check-unregister.test.sh	694
@@ -217,7 +227,11 @@ tests/fm-pi-worker-stream-live-e2e.test.sh	4510
 tests/fm-pipeline-spend.test.sh	2111
 tests/fm-polytoken-harness.test.sh	22520
 tests/fm-polytoken-signals-live-e2e.test.sh	185
-tests/fm-pr-check-security.test.sh	615954
+tests/fm-pr-check-forge.test.sh	76618
+tests/fm-pr-check-merged.test.sh	148730
+tests/fm-pr-check-poll.test.sh	139716
+tests/fm-pr-check-scan.test.sh	139716
+tests/fm-pr-check-security.test.sh	111174
 tests/fm-pr-follow-live-e2e.test.sh	10860
 tests/fm-pr-follow.test.sh	7617
 tests/fm-pr-health.test.sh	124585
@@ -239,6 +253,14 @@ tests/fm-project-capacity.test.sh	94794
 tests/fm-project-mode.test.sh	661
 tests/fm-project-origin.test.sh	227
 tests/fm-public-followup.test.sh	331335
+tests/fm-quarterdeck-answers.test.sh	145455
+tests/fm-quarterdeck-closing.test.sh	116068
+tests/fm-quarterdeck-handoff.test.sh	127779
+tests/fm-quarterdeck-ownership.test.sh	112127
+tests/fm-quarterdeck-release.test.sh	118378
+tests/fm-quarterdeck-reopen.test.sh	107435
+tests/fm-quarterdeck-retry.test.sh	177466
+tests/fm-quarterdeck.test.sh	172626
 tests/fm-quota-array-dispatch-live-e2e.test.sh	242
 tests/fm-quota-choose.test.sh	2116
 tests/fm-read-repetition-live.test.sh	1110

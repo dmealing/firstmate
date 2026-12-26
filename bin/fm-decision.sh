@@ -61,9 +61,9 @@
 #   Words that ask something are never news: this script holds the question with
 #   its options, on the task it names, or as a captain item of its own when that
 #   task is closed or already holds one, or none is named. A question the
-#   conversation held itself is not held again, and one an open call from the same
-#   origin already asks is journaled as `already asked: <task>`. A question that
-#   could not be held is kept and tried again like undelivered news.
+#   conversation held itself is not held again, and one from the same origin as
+#   an open call joins that call's card. A question that could not be held is
+#   kept and tried again like undelivered news.
 #
 # flush  Send the news Quarterdeck has not taken yet and hold the questions not
 #        held yet (state/dispatch/outbox/).
@@ -132,7 +132,7 @@ name_notice_question() {  # <event-id> <task>
 # Hold one question of the outbox. `target` is on record while the hold runs, so
 # a run killed in between repeats that hold and never opens a second one.
 hold_question() {  # <outbox-file>
-  local item id own task target origin error rc
+  local item id own task target origin error
   local -a more=()
   item=$(cat "$1") && [ -n "$item" ] || return 1
   id=${1##*/}; id=${id%.json}; own="ask-$id"
@@ -149,31 +149,20 @@ hold_question() {  # <outbox-file>
     if [ -n "$task" ]; then
       hold_tool open "$task" --distinguish-absent >/dev/null 2>&1
       case "$?" in
-        0) more=(--separate-question) ;;
         1) "$SCRIPT_DIR/fm-tasks-axi.sh" show "$task" 2>/dev/null | grep -q '^ *state: done$' || target=$task ;;
-        3) ;;
+        0|3) ;;
         *) return 1 ;;
       esac
     fi
-    item=$(jq -c --arg t "$target" --argjson separate "${#more[@]}" '.target = $t | .separate = ($separate > 0)' <<< "$item") \
+    item=$(jq -c --arg t "$target" '.target = $t' <<< "$item") \
       && printf '%s\n' "$item" > "$1.tmp" && mv -f "$1.tmp" "$1" || return 1
   fi
-  more=()
-  [ "$(jq -r '.separate // false' <<< "$item")" != true ] || more=(--separate-question)
   question_args "$item"
   [ "$target" != "$own" ] || more+=(--title "$(jq -r '.title' <<< "$item")")
-  [ -z "$origin" ] || more+=(--origin "$origin")
-  error=$(hold_tool hold "$target" "${HOLD_ARGS[@]}" "${more[@]+"${more[@]}"}" 2>&1 >/dev/null); rc=$?
-  if [ "$rc" = 3 ]; then
-    if ! fm_dispatch_journaled "$STATE" "$id.asked"; then
-      jq -cn --arg id "$id.asked" --arg s "$(sed -n 's/.*\(already asked: [^ ]*\).*/\1/p' <<< "$error" | head -n 1)" \
-        '{event: $id, verdict: "routine", summary: $s, started: []}' \
-        | "$SCRIPT_DIR/fm-fleet-ledger.sh" decision_made "${origin:--}" || return 1
-    fi
-    target=$(sed -n 's/.*already asked: \([A-Za-z0-9._-]*\).*/\1/p' <<< "$error" | head -n 1)
-    rc=0
-  fi
-  [ "$rc" != 0 ] || { name_notice_question "$id" "$target" && rm -f "$1"; return; }
+  # A page that cannot group refuses a second question from one origin, and a question must never be lost to that.
+  [ -z "$origin" ] || more+=(--origin "$origin" --separate-question)
+  error=$(hold_tool hold "$target" "${HOLD_ARGS[@]}" "${more[@]+"${more[@]}"}" 2>&1 >/dev/null) \
+    && { name_notice_question "$id" "$target" && rm -f "$1"; return; }
   printf 'fm-decision: question %s was not held: %s\n' "$id" "$error" >&2
   jq -c 'del(.target)' <<< "$item" > "$1.tmp" && mv -f "$1.tmp" "$1"
   return 1

@@ -200,6 +200,10 @@ test_candidates_exclude_serial_classes() {
     tests/fm-afk-inject-e2e.test.sh \
     tests/fm-pi-primary-live-e2e.test.sh \
     tests/fm-pr-check-security.test.sh \
+    tests/fm-pr-check-forge.test.sh \
+    tests/fm-pr-check-merged.test.sh \
+    tests/fm-pr-check-poll.test.sh \
+    tests/fm-pr-check-scan.test.sh \
     tests/fm-backend-cmux-smoke.test.sh; do
     printf '%s\n' "$listed" | grep -Fxq "$banned" \
       && fail "serial-class script must not be a parallel candidate: $banned"

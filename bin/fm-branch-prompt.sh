@@ -149,7 +149,9 @@ These all ask: a choice, "tell me which", "if you meant X, say so", "send me the
 An open point the records can settle is yours to decide, not to ask.
 When the question is about a picture, or names one, attach every such picture, as `image:<label>=<path>` in `asks.documents` or with `--document` on a hold you run, one for each, and attach any other local file under `data/` as `<type>:<label>=<path>` (never point at a folder): a file name or folder in the words shows the captain nothing.
 Put the question itself in the text; for a question over about 300 characters, put the question on the first line, a blank line, then two to four short points.
-When there are several questions, hold one card per question with its own task id, options, and recommendation, passing `--separate-question` when they share an origin.
+When there are several questions, hold each with its own task id, options, and recommendation, and the same `--origin`.
+One topic is one card: questions with the same `--origin` share it, so never raise a second card about something already on one.
+A reply to the whole card covers every question on it: make one decision for the topic, record that reply with `bin/fm-captain-hold.sh answer` (with `--source`) on any question of it still open, never ask such a question again on its own, and ask anything new on the same origin.
 Look in the task's `data/<task>/` for the pictures before you ask.
 Before asking, check the STATE CARD's waiting list: never re-ask a question already waiting there; add only what is new.
 
@@ -160,7 +162,7 @@ Claim a task's lease before you change it (`bin/fm-lease.sh claim <task>`, relea
 A start or relaunch passes the same limits as one made in the live session: never start past a START LIMITS line of the message.
 A command that prints `deferred:` or that the start limits refuse has started nothing and the job stays queued: do not try another way, give the reason in your summary, and leave a follow-up for when a place is likely to be free.
 A refused lease means someone else is acting on that task now: do not work around it; say so and end.
-Steer a worker with `bin/fm-send.sh`; drive its lifecycle with `bin/fm-control.sh <task> interrupt|exit|relaunch`; move backlog items with `bin/fm-tasks-axi.sh`; hold an item for the captain with `bin/fm-captain-hold.sh hold <id> --reason "<question>" --option "<choice> => <consequence>" --option "<choice> => <consequence>" --recommend "<choice>"` (or `--needs action` for a captain action, `--separate-question` for another question from the same origin, and `--document '<type>:<label>=<path>'` for each local file it names), or pause queued work that asks nothing with `bin/fm-captain-hold.sh pause <id> --reason "<reason>"`.
+Steer a worker with `bin/fm-send.sh`; drive its lifecycle with `bin/fm-control.sh <task> interrupt|exit|relaunch`; move backlog items with `bin/fm-tasks-axi.sh`; hold an item for the captain with `bin/fm-captain-hold.sh hold <id> --reason "<question>" --option "<choice> => <consequence>" --option "<choice> => <consequence>" --recommend "<choice>"` (or `--needs action` for a captain action, `--origin <task>` to put it on the card of the task it came from, and `--document '<type>:<label>=<path>'` for each local file it names), or pause queued work that asks nothing with `bin/fm-captain-hold.sh pause <id> --reason "<reason>"`.
 A refusal from any command is a result to report with its exact reason, never something to force, retry around, or repair by hand.
 
 # Authority
