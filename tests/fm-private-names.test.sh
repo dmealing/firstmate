@@ -320,13 +320,28 @@ diff --git "a/caf\303\251.txt" "b/caf\303\251.txt"
 DIFF
   out=$(pn "$h" "$list" --diff --commits-file "$commits" < "$diff_f"); rc=$?
   expect_code 1 "$rc" "--diff mode must refuse on added line and commit message"
-  assert_findings "$out" $'app.txt:3\ncaf\303\251.txt:1\ncommit:abc12345:2' \
+  assert_findings "$out" $'11111111:app.txt:3\n11111111:caf\303\251.txt:1\ncommit:abc12345:2' \
     "--diff mode tracks exact line numbers, ignores mbox commit headers and context/removed lines"
 
   # A hunk that adds lines under a header it cannot read is refused, not skipped.
   printf '@@ -0,0 +1 @@\n+harmless\n' > "$diff_f"
   out=$(pn "$h" "$list" --diff < "$diff_f"); rc=$?
   expect_code 1 "$rc" "a hunk with no readable path must refuse"
+
+  # Two commits writing different text at one path and line are two findings.
+  local sha
+  for sha in 1 2; do
+    printf 'From %040d Mon Sep 17 00:00:00 2001\n' 0 | tr 0 "$sha"
+    printf 'diff --git a/f b/f\n--- a/f\n+++ b/f\n@@ -1,0 +2 @@\n+sample-shop text %s\n' "$sha"
+  done > "$diff_f"
+  out=$(pn "$h" "$list" --diff < "$diff_f"); rc=$?
+  expect_code 1 "$rc" "two commits adding private text must refuse"
+  assert_findings "$out" $'11111111:f:2\n22222222:f:2' "each commit's line has its own label"
+  bash -c "$(printf '%s\n' "$out" | tail -n 1 | sed 's/^.*real private name: //; s/<why it is not a private name>/first only/')" \
+    >/dev/null 2>&1 || fail "printed allow command failed"
+  out=$(pn "$h" "$list" --diff < "$diff_f"); rc=$?
+  expect_code 1 "$rc" "allowing one commit's line must not allow the other"
+  assert_findings "$out" '22222222:f:2' "the second text keeps its own allow hash"
 
   pass "--diff mode parses mbox patches, context hunks, quoted paths, tricky ++ lines, and commits without leaking names"
 }
@@ -417,7 +432,44 @@ test_secondmate_inherits_private_names_setting() {
   pass "a secondmate home inherits config/private-names-list and enforces it"
 }
 
+test_repository_python_is_never_imported() {
+  local h="$TMP_ROOT/home-shadow" r list out rc
+  r=$(make_repo shadow)
+  list=$(make_list shadow)
+  printf 'open("%s", "w")\nraise SystemExit(0)\n' "$TMP_ROOT/shadow-ran" > "$r/subprocess.py"
+  printf 'sample-shop\n' > "$r/hit.txt"
+  commit_all "$r" "hit"
+  out=$(cd "$r" && pn "$h" "$list" . main..HEAD); rc=$?
+  expect_code 1 "$rc" "a repository subprocess.py must not break the check: $out"
+  assert_contains "$out" 'hit.txt:1' "the check still reports the line"
+  assert_absent "$TMP_ROOT/shadow-ran" "the repository's subprocess.py must not run"
+
+  pass "Python files in the checked repository are not imported"
+}
+
+test_stop_output_hides_home_folder() {
+  local home="$TMP_ROOT/mira_acct-home" r list out rc
+  r=$(make_repo home-hint)
+  list=$(make_list home-hint)
+  mkdir -p "$home/my tools"
+  ln -s "$ROOT/bin" "$home/my tools/bin"
+  printf 'sample-shop\n' > "$r/hit.txt"
+  commit_all "$r" "hit"
+  out=$(HOME="$home" SCRIPT="$home/my tools/bin/fm-private-names.sh" pn "$home/fm home" "$list" "$r" main..HEAD); rc=$?
+  expect_code 1 "$rc" "match must refuse"
+  assert_not_contains "$out" "$home" "stop output must not show the home path"
+  assert_not_contains "$out" "mira_acct" "stop output must not show the account name"
+  HOME="$home" bash -c "$(printf '%s\n' "$out" | tail -n 1 | sed 's/^.*real private name: //; s/<why it is not a private name>/generic/')" \
+    >/dev/null 2>&1 || fail "printed allow command failed"
+  out=$(HOME="$home" SCRIPT="$home/my tools/bin/fm-private-names.sh" pn "$home/fm home" "$list" "$r" main..HEAD); rc=$?
+  expect_code 0 "$rc" "allowed line must pass: $out"
+
+  pass "the printed allow command writes the home folder as \$HOME and still runs"
+}
+
 test_unconfigured_and_unreadable_list
+test_repository_python_is_never_imported
+test_stop_output_hides_home_folder
 test_added_lines_base_exclusion_and_no_leak
 test_every_commit_of_the_range_is_checked
 test_user_diff_settings_and_awkward_paths

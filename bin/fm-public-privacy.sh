@@ -13,7 +13,7 @@
 set -u
 export LC_ALL=C
 
-real_path() { python3 -c 'import os,sys; print(os.path.realpath(sys.argv[1]))' "$1"; }
+real_path() { python3 -I -c 'import os,sys; print(os.path.realpath(sys.argv[1]))' "$1"; }
 SELF=$(real_path "${BASH_SOURCE[0]}")
 SCANNER="$(dirname "$SELF")/fm-private-names.sh"
 FM_ROOT="${FM_ROOT_OVERRIDE:-$(dirname "$(dirname "$SELF")")}"

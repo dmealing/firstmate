@@ -1502,7 +1502,8 @@ new file mode 100644
 @@ -0,0 +1 @@
 +zircon-vault
 PATCH
-  : > "$case_dir/github-compare.diff"
+  printf 'diff --git a/gone.txt b/gone.txt\n--- /dev/null\n+++ b/gone.txt\n@@ -0,0 +1 @@\n+merged zircon-vault\n' \
+    > "$case_dir/github-compare.diff"
   : > "$case_dir/github-compare-commits"
   set +e
   run_pr_merge "$case_dir" task-x1 https://github.com/example/repo/pull/133 \
@@ -1510,7 +1511,8 @@ PATCH
   rc=$?
   set -e
   expect_code 1 "$rc" "github-pn-history: a name in an earlier commit must refuse"
-  assert_grep 'gone.txt:1' "$case_dir/stderr" "github-pn-history: must print file:line"
+  assert_grep '11111111:gone.txt:1' "$case_dir/stderr" "github-pn-history: must name the commit's line"
+  assert_grep 'net-diff:gone.txt:1' "$case_dir/stderr" "github-pn-history: must name the net diff's line apart"
   assert_no_grep 'pr merge' "$case_dir/gh.log" "github-pn-history: gh pr merge ran"
 
   # 5. Commit text typed only at merge time.

@@ -190,7 +190,7 @@ parse_diff() {
       if (in_h || c == "+" || c == "-" || c == " " || c == "\\") next
     }
     /^\001commit:/ { rst(); is_new = 0; cand = ""; in_mbox = 0; com = substr($0, 9); next }
-    /^From [0-9a-f]{40} / { rst(); is_new = 0; cand = ""; in_mbox = 1; next }
+    /^From [0-9a-f]{40} / { rst(); is_new = 0; cand = ""; in_mbox = 1; com = substr($2, 1, 8); next }
     /^diff --git / {
       rst(); is_new = 0; in_mbox = 0; cand = $0
       if (match(cand, / "b\/.*"$/)) { cand = unq(substr(cand, RSTART + 1)); sub(/^b\//, "", cand) }
@@ -232,7 +232,7 @@ parse_commits() {
 
 strip_binary_sections() {  # <repo-or-empty> <in-patch> <out-patch>
   [ -s "$2" ] || { : > "$3"; return 0; }
-  python3 - "$1" "$2" "$3" <<'PY'
+  python3 -I - "$1" "$2" "$3" <<'PY'
 import re, subprocess, sys
 repo, src, dst = sys.argv[1:4]
 secs = [s for s in re.split(rb"(?m)^(?=diff --git |From [0-9a-f]{40} |\x01commit:)", open(src, "rb").read()) if s]
@@ -258,7 +258,7 @@ PY
 if [ "${1:-}" = allow ]; then
   shift
   for _a in "$@"; do [ "$_a" != -h ] && [ "$_a" != --help ] || { usage; exit 0; }; done
-  python3 - "$ALLOW_STATE_FILE" "${FM_TASK_ID:-}" "$@" <<'PY'
+  python3 -I - "$ALLOW_STATE_FILE" "${FM_TASK_ID:-}" "$@" <<'PY'
 import argparse, json, os, re, sys, time
 state_file, default_task = sys.argv[1], sys.argv[2]
 def err(msg): sys.stderr.write(f"fm-private-names: {msg}\n"); sys.exit(2)
@@ -425,7 +425,7 @@ fi
 HOST_NAME=$(hostname 2>/dev/null || uname -n 2>/dev/null || true)
 ACCOUNT_NAME=$(id -un 2>/dev/null || printf '%s' "${USER:-${LOGNAME:-}}")
 py_rc=0
-python3 - "$mode" "$full_mode" "$tmp/pat" "$allow_path" "${HOME:-}" "$HOST_NAME" "$ACCOUNT_NAME" \
+python3 -I - "$mode" "$full_mode" "$tmp/pat" "$allow_path" "${HOME:-}" "$HOST_NAME" "$ACCOUNT_NAME" \
   "$tmp/meta" "$tmp/text" "$tmp/names" "$tmp/branches" "$project_label" "$hook_label" "$mode_label" "$redact_tmp" "$tmp/in" \
   "$ALLOW_STATE_FILE" "$SCRIPT_SELF" "$@" <<'PY' || py_rc=$?
 import collections, hashlib, json, os, re, shlex, subprocess, sys
@@ -567,7 +567,12 @@ for i, br in enumerate(branches, 1): check(br, "path", "(branch-name)", "(branch
 findings = list(findings.values())
 if not findings: sys.exit(0)
 first_t, first_ln, _, first_digest = findings[0]
-allow_hint = f"Use only when the line holds no real private name: FM_PRIVATE_NAMES_ALLOW_STATE={shlex.quote(os.path.abspath(allow_state_path))} {shlex.quote(self_bin)} allow {first_digest} --reason \"<why it is not a private name>\"  # {first_t}:{first_ln}\n"
+def sh_path(p):
+    for home in (home_dir, home_dir and os.path.realpath(home_dir)):
+        home = home.rstrip("/")
+        if home and p.startswith(home + "/"): return '"$HOME"' + shlex.quote(p[len(home):])
+    return shlex.quote(p)
+allow_hint = f"Use only when the line holds no real private name: FM_PRIVATE_NAMES_ALLOW_STATE={sh_path(os.path.abspath(allow_state_path))} {sh_path(self_bin)} allow {first_digest} --reason \"<why it is not a private name>\"  # {first_t}:{first_ln}\n"
 if full:
     cnt = {}
     for _, _, k, _ in findings: cnt[k] = cnt.get(k, 0) + 1

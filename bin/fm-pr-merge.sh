@@ -2034,6 +2034,7 @@ check_private_names_for_pr() {
     # what a merge commit changed, which the patch form leaves out.
     : > "$tmp/d"
     for accept in patch diff; do
+      [ "$accept" != diff ] || printf '\001commit:net-diff\n' >> "$tmp/d"
       if [ "$PROVIDER" = github ] \
         && gh api "repos/$PR_OWNER/$PR_REPO/compare/$base_ref...$head_sha" -H "Accept: application/vnd.github.$accept" >> "$tmp/d" 2>/dev/null; then
         printf '\n' >> "$tmp/d"
