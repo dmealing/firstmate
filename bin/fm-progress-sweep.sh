@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # fm-progress-sweep.sh - which of this home's backlog items are orphaned, and
 # (with --clear) model-free automatic clearing of paused, finished-kept, and
-# merged-retry jobs through bin/fm-teardown.sh.
+# merged jobs through bin/fm-teardown.sh.
 #
 # Every backlog item that should be progressing - In flight, or Queued and
 # dispatchable now - must at every moment carry exactly one typed reason it is
@@ -9,7 +9,8 @@
 # This command is the single owner of that predicate: the watcher's heartbeat
 # (bin/fm-watch.sh) runs it with `--clear --defer-refusal-mark` in a home with
 # the opt-in config/progress-sweep flag, clearing eligible paused, finished,
-# and merged-retry jobs with no model call, reporting each removal as one line
+# and merged jobs (first removal or retry; live working ones are left alone)
+# with no model call, reporting each removal as one line
 # `check: auto-cleared <id>: <reason>`, reporting each refusal once as
 # `check: auto-clear-refused <id>: <reason>`, and queueing remaining orphans as
 # `check: progress-orphan <id> <reason>`.

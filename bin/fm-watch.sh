@@ -4491,7 +4491,8 @@ heartbeat_scan_finds_actionable() {
 
 # Heartbeat orphan sweep: bin/fm-progress-sweep.sh owns which of this home's
 # backlog items are idle with no typed reason and (with --clear) clears
-# eligible paused, finished-kept, and merged-retry jobs through
+# eligible paused, finished-kept, and merged jobs (first removal or retry;
+# live working ones are left alone) through
 # bin/fm-teardown.sh with no model call. Every removal is queued as one line
 # `check: auto-cleared <id>: <reason>` so no worker is ever removed silently.
 # Each newly refused auto-clear is queued once as
