@@ -11,7 +11,7 @@ Start with the directory layout, then use the setting reference for the behavior
 | Task windows and worker tools | [Runtime backend](#runtime-backend-configbackend--fm_backend) and [harness support](#harness-support) |
 | Worker permissions, accounts, or environment | [Codex approval review](#codex-automatic-approval-review), [Claude permission mode](#claude-permission-mode-configclaude-permission-mode), [permission prompts](#permission-prompts-configpermission-prompts), [Codex permission mode](#codex-permission-mode-configcodex-permission-mode), [persistent managed-policy failover](#persistent-managed-policy-failover), [Claude worker compact window](#claude-worker-compact-window-configclaude-compact-window), [Claude worker start-prompt trim](#claude-worker-start-prompt-trim-configclaude-worker-plugins-off), [Claude lean worker profile](#claude-lean-worker-profile-configclaude-worker-lean), [Claude worker Remote Control](#claude-worker-remote-control-configworker-remote-control), [worker account pin](#worker-account-pin-configclaude-account-configpi-account), [several Claude accounts](#several-claude-accounts-configclaude-accounts), [several Codex accounts](#several-codex-accounts-configcodex-accounts), [worker tool exclusions](#worker-tool-exclusions-configcrew-exclude-tools), [worker launch environment](#worker-launch-environment-configlaunch-env-allowlist), and its [Orca environment source](#orca-environment-source-configlaunch-env-tmux-session) |
 | Launching a primary session or using a built-in skill | [Requirements](#requirements) and [built-in skills](#built-in-skills) |
-| Backlog, preferences, and memory | [Backlog backend](#backlog-backend-taskstoml--configbacklog-backend), [queue order](#queue-order-dataqueue-order), [captain preferences](#captain-preferences-datacaptainmd--datacaptain-sharedmd), [external memory tiers](#external-memory-tiers-memory-layering-section), [record export](#record-export-configrecord-export-root), [local worker run log](#local-worker-run-log), [startup memory budget](#startup-memory-budget-configstartup-memory-budget), [stow guard](#stow-guard-configstow-guard), and [notes audit](#notes-audit-confignotes-auditjson) |
+| Backlog, preferences, and memory | [Backlog backend](#backlog-backend-taskstoml--configbacklog-backend), [queue order](#queue-order-dataqueue-order), [captain preferences](#captain-preferences-datacaptainmd--datacaptain-sharedmd), [external memory tiers](#external-memory-tiers-memory-layering-section), [record export](#record-export-configrecord-export-root), [local worker run log](#local-worker-run-log), [startup memory budget](#startup-memory-budget-configstartup-memory-budget), and [stow guard](#stow-guard-configstow-guard) |
 | Supervision and presentation | [Pi supervision branch](#pi-supervision-branch), [supervisor session marker](#supervisor-session-marker-fm_supervisor_session), [supervision host](#supervision-host-configsupervision-host), [Codex native Stop park](#codex-native-stop-park-configcodex-stop-park), [away standing-order dispatch](#away-standing-order-dispatch-configaway-standing-dispatch), [warm-cache compaction](#warm-cache-compaction-configwarm-compact), [freshness gate](#freshness-gate-configfm-ask-freshness), and [Calm preference](#calm-preference-configcalm) |
 | Persistent secondmates | [Secondmate routes](#secondmate-routes-datasecondmatesmd), [secondmate estate hold](#secondmate-estate-hold-stateestate-holdjson), and [Claude lean secondmate profile](#claude-lean-secondmate-profile-configclaude-secondmate-lean) |
 | Review bots on owned GitHub pull requests | [Contribution review bots](#contribution-review-bots-configcontribution-review-bots) |
@@ -1939,61 +1939,6 @@ Optional lines are `tokens=<n>` and `hours=<n>`.
 An unusable value keeps its default.
 Remove the file to turn the ask off.
 The script header owns the transcript read, the state file, and the block message.
-
-## Notes audit (config/notes-audit.json)
-
-The notes audit is a report-only review of every curated note this home and its local secondmate homes keep, plus the operator's agent memory, run on a local model with no paid API.
-The [`notes-audit` skill](../.agents/skills/notes-audit/SKILL.md) owns the audit procedure, and [`bin/fm-notes-audit.sh`](../bin/fm-notes-audit.sh)'s header owns its local-model gate, inventory, cadence check, and report path.
-Without `config/notes-audit.json` the audit refuses to run, and nothing else changes.
-
-```json
-{
-  "harness": "pi",
-  "model": "<pi provider>/<model id>",
-  "anchor": "2026-01-04",
-  "memory_dirs": ["<absolute directory holding a memory index and notes>"],
-  "local_hosts": ["<hostname of a machine you run>"]
-}
-```
-
-| Field | Meaning |
-| --- | --- |
-| `harness` | Optional; must be `pi`, the default. |
-| `model` | Required; a model of a provider that this machine's pi `models.json` declares with a `baseUrl` on a local address. |
-| `anchor` | Optional Sunday the fortnight counts from; default `2026-01-04`. |
-| `memory_dirs` | Optional extra memory directories; each one's `*.md` files are audited. |
-| `local_hosts` | Optional hostnames to treat as local besides loopback and private address literals. |
-
-Run `bin/fm-notes-audit.sh profile` to check the profile's shape and the model reference without contacting a server.
-Run `bin/fm-notes-audit.sh check` to confirm the model is local and its server answers.
-The audit writes `data/notes-audit/<date>.md` and never changes a note.
-
-Firstmate never installs the schedule; the operator installs one that fires every Sunday and lets `run --if-due` skip the off-week.
-A crontab line, with the home and code paths filled in:
-
-```cron
-0 7 * * 0 FM_HOME=<home> <firstmate>/bin/fm-notes-audit.sh run --if-due
-```
-
-Or a systemd user timer and service pair:
-
-```ini
-# ~/.config/systemd/user/fm-notes-audit.timer
-[Timer]
-OnCalendar=Sun *-*-* 07:00:00
-Persistent=true
-
-[Install]
-WantedBy=timers.target
-
-# ~/.config/systemd/user/fm-notes-audit.service
-[Service]
-Type=oneshot
-Environment=FM_HOME=<home>
-ExecStart=<firstmate>/bin/fm-notes-audit.sh run --if-due
-```
-
-Enable the pair with `systemctl --user enable --now fm-notes-audit.timer`.
 
 ## Self-update source (config/self-update-source)
 

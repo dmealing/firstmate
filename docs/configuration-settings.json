@@ -1064,17 +1064,6 @@
       "section": "Stow guard (config/stow-guard)"
     },
     {
-      "name": "notes-audit.json",
-      "file": "config/notes-audit.json",
-      "group": "memory",
-      "type": "json",
-      "default": null,
-      "applies": "next-use",
-      "captain": false,
-      "description": "Settings for the report-only local-model audit of curated notes.",
-      "section": "Notes audit (config/notes-audit.json)"
-    },
-    {
       "name": "self-update-source",
       "file": "config/self-update-source",
       "group": "behaviour",
