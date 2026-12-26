@@ -11,7 +11,7 @@ Start with the directory layout, then use the setting reference for the behavior
 | Task windows and worker tools | [Runtime backend](#runtime-backend-configbackend--fm_backend) and [harness support](#harness-support) |
 | Worker permissions, accounts, or environment | [Codex approval review](#codex-automatic-approval-review), [Claude permission mode](#claude-permission-mode-configclaude-permission-mode), [permission prompts](#permission-prompts-configpermission-prompts), [Codex permission mode](#codex-permission-mode-configcodex-permission-mode), [persistent managed-policy failover](#persistent-managed-policy-failover), [Claude worker compact window](#claude-worker-compact-window-configclaude-compact-window), [Claude worker start-prompt trim](#claude-worker-start-prompt-trim-configclaude-worker-plugins-off), [Claude lean worker profile](#claude-lean-worker-profile-configclaude-worker-lean), [Claude worker Remote Control](#claude-worker-remote-control-configworker-remote-control), [worker account pin](#worker-account-pin-configclaude-account-configpi-account), [several Claude accounts](#several-claude-accounts-configclaude-accounts), [several Codex accounts](#several-codex-accounts-configcodex-accounts), [worker tool exclusions](#worker-tool-exclusions-configcrew-exclude-tools), [worker launch environment](#worker-launch-environment-configlaunch-env-allowlist), and its [Orca environment source](#orca-environment-source-configlaunch-env-tmux-session) |
 | Launching a primary session or using a built-in skill | [Requirements](#requirements) and [built-in skills](#built-in-skills) |
-| Backlog, preferences, and memory | [Backlog backend](#backlog-backend-taskstoml--configbacklog-backend), [queue order](#queue-order-dataqueue-order), [captain preferences](#captain-preferences-datacaptainmd--datacaptain-sharedmd), [external memory tiers](#external-memory-tiers-memory-layering-section), [record export](#record-export-configrecord-export-root), [local worker run log](#local-worker-run-log), [startup memory budget](#startup-memory-budget-configstartup-memory-budget), and [stow guard](#stow-guard-configstow-guard) |
+| Backlog, preferences, and memory | [Backlog backend](#backlog-backend-taskstoml--configbacklog-backend), [queue order](#queue-order-dataqueue-order), [captain preferences](#captain-preferences-datacaptainmd--datacaptain-sharedmd), [external memory tiers](#external-memory-tiers-memory-layering-section), [record export](#record-export-configrecord-export-root), [startup memory budget](#startup-memory-budget-configstartup-memory-budget), and [stow guard](#stow-guard-configstow-guard) |
 | Supervision and presentation | [Pi supervision branch](#pi-supervision-branch), [supervisor session marker](#supervisor-session-marker-fm_supervisor_session), [supervision host](#supervision-host-configsupervision-host), [Codex native Stop park](#codex-native-stop-park-configcodex-stop-park), [away standing-order dispatch](#away-standing-order-dispatch-configaway-standing-dispatch), [warm-cache compaction](#warm-cache-compaction-configwarm-compact), [freshness gate](#freshness-gate-configfm-ask-freshness), and [Calm preference](#calm-preference-configcalm) |
 | Persistent secondmates | [Secondmate routes](#secondmate-routes-datasecondmatesmd), [secondmate estate hold](#secondmate-estate-hold-stateestate-holdjson), and [Claude lean secondmate profile](#claude-lean-secondmate-profile-configclaude-secondmate-lean) |
 | Review bots on owned GitHub pull requests | [Contribution review bots](#contribution-review-bots-configcontribution-review-bots) |
@@ -1332,19 +1332,6 @@ The file is a home-local choice and is not inherited by secondmate homes.
 The optional local, gitignored `config/pipeline-spend` presence flag opts this home into recording per-task no-mistakes pipeline spend in `data/pipeline-spend.jsonl` during teardown.
 When the flag is absent, teardown skips recording and the recorder exits before reading task metadata, no-mistakes state, or the spend ledger.
 An existing ledger is left untouched while recording is disabled.
-
-## Local worker run log
-
-Firstmate automatically logs ship and scout tasks that run on `pi` or `pi-signed` into one shared append-only JSONL ledger (`fm-local-run.v1`).
-When `bin/fm-spawn.sh` overwrites an existing task record on relaunch or harness switch, it preserves the original spawn epoch (`first_spawn_epoch`) and prior harness and model history (`prior_harnesses`), and appends a `switched` entry if the task moves off `pi` or `pi-signed`.
-`bin/fm-park.sh` appends a `park` entry when a qualifying lane parks on review, and `bin/fm-teardown.sh` appends a `teardown` entry under the task metadata lock immediately before removing the steering inbox and task record.
-
-Every home on the machine appends to `${XDG_STATE_HOME:-$HOME/.local/state}/firstmate/local-worker-runs.jsonl`.
-No per-home setting redirects or disables the ledger.
-
-Writes serialize on `<ledger>.lock` with a bounded 5-second wait and refuse symlinked ledger targets.
-Logging is best effort: an unwritable path, missing `jq`, or lock timeout warns on stderr and never blocks or fails spawn, park, or teardown.
-[`bin/fm-local-run-log-lib.sh`](../bin/fm-local-run-log-lib.sh) owns the exact `fm-local-run.v1` field schema and writer mechanics.
 
 ## No-mistakes home resolver (config/nm-home-resolver)
 
