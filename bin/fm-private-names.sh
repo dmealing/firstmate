@@ -8,23 +8,27 @@
 #        fm-private-names.sh --is-private [--provider <github|gitlab|forgejo>] <host> <path>
 #        fm-private-names.sh --is-private <remote-url>
 #        fm-private-names.sh --pre-commit|--commit-msg <file> [--full] [<repo>]
-#        fm-private-names.sh --redact | --redact-gh <tmp-dir> [--project <name>] [--] <gh-args...>
-#        fm-private-names.sh allow <label>:<line> --reason "<why>" [--repo <dir>] [--file <path>] [--pr <url>] [--task <id>] [--text <line>]
+#        fm-private-names.sh --redact-gh <tmp-dir> [--project <name>] [--] <gh-args...>
+#        fm-private-names.sh allow <hash> --reason "<why>" [--task <id>]
 #        fm-private-names.sh --list-configured | -h | --help
-# --full also checks home paths, host/account names (config/public-privacy-allow
-# clears host/account), and branch names, exiting 3 on findings. Real binary
-# payloads (NUL bytes) are skipped. When bin/fm-public-privacy.sh is installed,
-# a missing/empty/unreadable list refuses on public/unknown targets in every mode.
-# allow records a SHA-256 hash of (normalized label, exact line text) with reason,
-# UTC time, and task in one machine-wide private state file (state/private-names-allow.jsonl,
-# mode 0600), never storing the line text or any list entry; every stop reads it.
+# --full also checks home paths, host/account names, and branch names, exiting 3
+# on findings. Real binary payloads (NUL bytes) are skipped. When
+# bin/fm-public-privacy.sh is installed, a missing/empty/unreadable list refuses
+# on public/unknown targets in every mode.
+# Every stop ends with an allow command for its first finding. allow records that
+# SHA-256 hash of (label, exact line, file name, or branch name) with reason, UTC
+# time, and task in one machine-wide private state file
+# (state/private-names-allow.jsonl, mode 0600), never storing the matched text or
+# any list entry; every stop reads it.
 # --pre-push runs in the pushing repository with git's pre-push ref lines on
 # stdin and checks the commits the destination does not have yet. For a local
 # path or file:// destination, visibility comes from origin.
 # --is-private exits 0 when the repository is proven private on GitHub, GitLab,
 # or Forgejo, and 1 when public or unknown.
 # A --commits-file holds texts, each headed by a \001<label> line.
-# List: the first non-empty non-# line of config/private-names-list is its path.
+# List: the first non-empty non-# line of config/private-names-list is its path;
+# a config directory without that file uses the installed check's directory.
+# Entries are matched with grep -E -i, one line at a time.
 # Unconfigured: one stderr notice (unless --quiet-no-list), exit 0. Unreadable/invalid: exit 1.
 set -u
 export LC_ALL=C
@@ -34,11 +38,7 @@ SCRIPT_SELF="$SCRIPT_DIR/$(basename "${BASH_SOURCE[0]}")"
 FM_ROOT="${FM_ROOT_OVERRIDE:-$(cd "$SCRIPT_DIR/.." && pwd)}"
 FM_HOME="${FM_HOME:-${FM_ROOT_OVERRIDE:-$FM_ROOT}}"
 HOOK_CFG="$(git config --global --get hook.fm-public-privacy.config </dev/null 2>/dev/null || true)"
-CONFIG="${FM_CONFIG_OVERRIDE:-}"
-if [ -z "$CONFIG" ]; then
-  if [ -e "$FM_HOME/config/private-names-list" ]; then CONFIG="$FM_HOME/config"
-  else CONFIG="${HOOK_CFG:-$FM_HOME/config}"; fi
-fi
+CONFIG="${FM_CONFIG_OVERRIDE:-$FM_HOME/config}"
 if [ -n "${FM_PRIVATE_NAMES_ALLOW_STATE:-}" ]; then
   ALLOW_STATE_FILE="$FM_PRIVATE_NAMES_ALLOW_STATE"
 else
@@ -48,7 +48,7 @@ else
   ALLOW_STATE_FILE="$ALLOW_STATE_DIR/private-names-allow.jsonl"
 fi
 CONFIG_FILE="$CONFIG/private-names-list"
-ALLOW_FILE="$CONFIG/public-privacy-allow"
+[ -e "$CONFIG_FILE" ] || [ -L "$CONFIG_FILE" ] || [ -z "$HOOK_CFG" ] || CONFIG_FILE="$HOOK_CFG/private-names-list"
 # shellcheck source=bin/fm-pr-lib.sh
 . "$SCRIPT_DIR/fm-pr-lib.sh"
 
@@ -256,90 +256,38 @@ if [ "${1:-}" = allow ]; then
   shift
   for _a in "$@"; do [ "$_a" != -h ] && [ "$_a" != --help ] || { usage; exit 0; }; done
   python3 - "$ALLOW_STATE_FILE" "${FM_TASK_ID:-}" "$@" <<'PY'
-import argparse, hashlib, json, os, subprocess, sys, time
+import argparse, json, os, re, sys, time
 state_file, default_task = sys.argv[1], sys.argv[2]
-def err(msg, rc=1): sys.stderr.write(f"fm-private-names: {msg}\n"); sys.exit(rc)
+def err(msg): sys.stderr.write(f"fm-private-names: {msg}\n"); sys.exit(2)
 ap = argparse.ArgumentParser(add_help=False)
-ap.add_argument("target", nargs="?")
-ap.add_argument("--reason", default=""); ap.add_argument("--repo", default="."); ap.add_argument("--file", dest="src_file", default="")
-ap.add_argument("--pr", dest="pr_url", default=""); ap.add_argument("--task", default=default_task); ap.add_argument("--text", default=None)
+ap.add_argument("digest", nargs="?", default=""); ap.add_argument("--reason", default=""); ap.add_argument("--task", default=default_task)
 ns, extra = ap.parse_known_args(sys.argv[3:])
-if extra or not ns.target: err('usage: fm-private-names.sh allow <file>:<line> --reason "<why it is not a private name>"', 2)
-if not ns.reason.strip(): err('allow requires --reason "<why it is not a private name>"', 2)
-target, reason, repo, src_file, pr_url, task, has_text, direct_text = ns.target, ns.reason, ns.repo, ns.src_file, ns.pr_url, ns.task, ns.text is not None, ns.text or ""
-if ":" not in target: err("allow target must be <file>:<line>", 2)
-label, lno_s = target.rsplit(":", 1)
-if not label or not lno_s.isdigit() or int(lno_s) < 1 or label in ("(added-file-name)", "(branch-name)", "(redacted-file)"):
-    err("allow target must be a concrete <label>:<line> with line >= 1", 2)
-lno = int(lno_s)
-def pick(raw, desc):
-    lines = [l.rstrip("\r") for l in raw.split("\n")]
-    if raw.endswith("\n"): lines.pop()
-    if lno > len(lines): err(f"line {lno} out of range for {desc}")
-    return lines[lno - 1]
-def run_out(cmd, cwd=None):
-    p = subprocess.run(cmd, cwd=cwd, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL)
-    return p.stdout.decode("utf-8", errors="surrogateescape") if p.returncode == 0 else None
-def read_f(p):
-    try: return open(p, "r", encoding="utf-8", errors="surrogateescape").read()
-    except OSError: err(f"cannot read {p}")
-norm_lbl = lambda t: "commit-message" if (t == "commit-message" or t.startswith("commit:")) else (t[2:] if t.startswith("./") else t)
-if has_text: line_txt, key_lbl = direct_text.rstrip("\r\n"), norm_lbl(label)
-elif src_file: line_txt, key_lbl = pick(read_f(src_file), src_file), norm_lbl(label)
-elif label.startswith("commit:"):
-    raw = run_out(["git", "-C", repo, "log", "-1", "--format=%B", label.split(":", 1)[1]])
-    line_txt, key_lbl = pick(raw if raw is not None else err(f"cannot read commit message for {label}"), label), "commit-message"
-elif label == "commit-message":
-    gp = (run_out(["git", "-C", repo, "rev-parse", "--git-path", "COMMIT_EDITMSG"]) or "").strip()
-    cmsg = os.path.join(repo, gp) if gp and not os.path.isabs(gp) else gp
-    raw = read_f(cmsg) if cmsg and os.path.isfile(cmsg) else run_out(["git", "-C", repo, "log", "-1", "--format=%B", "HEAD"])
-    line_txt, key_lbl = pick(raw if raw is not None else err("cannot read commit message; pass --file <path> or --text <line>"), label), "commit-message"
-elif label in ("pr-title", "pr-body"):
-    raw_j = run_out(["gh", "pr", "view"] + ([pr_url] if pr_url else []) + ["--json", "title,body"], cwd=None if pr_url else repo)
-    if raw_j is None: err(f"cannot read {label}; pass --pr <url>, --file <path>, or --text <line>")
-    try: data = json.loads(raw_j)
-    except json.JSONDecodeError: err(f"cannot parse PR metadata for {label}")
-    line_txt, key_lbl = pick(data.get("title" if label == "pr-title" else "body") or "", label), label
-elif label in ("merge-arguments", "merge-body-file"): err(f"{label} requires --file <path> or --text <line>", 2)
-else:
-    top = (run_out(["git", "-C", repo, "rev-parse", "--show-toplevel"]) or "").strip()
-    cands = [label] if os.path.isabs(label) else ([os.path.join(repo, label)] + ([os.path.join(top, label)] if top else []))
-    fpath = next((p for p in cands if os.path.isfile(p)), "")
-    if fpath:
-        raw, rel = read_f(fpath), (os.path.relpath(os.path.realpath(fpath), os.path.realpath(top)) if top else "")
-        key_lbl = rel.replace(os.sep, "/") if rel and not rel.startswith("../") and rel != ".." else norm_lbl(label)
-    elif top:
-        key_lbl = norm_lbl(label)
-        raw = run_out(["git", "-C", top, "show", f":{key_lbl}"]) or run_out(["git", "-C", top, "show", f"HEAD:{key_lbl}"])
-        if raw is None: err(f"cannot read {label}")
-    else: err(f"cannot read {label}")
-    line_txt = pick(raw, label)
-digest = hashlib.sha256(f"{key_lbl}\0{line_txt}".encode("utf-8", errors="surrogateescape")).hexdigest()
+if extra or not re.fullmatch(r"[0-9a-f]{64}", ns.digest): err('usage: fm-private-names.sh allow <hash> --reason "<why it is not a private name>" (the stop message prints the command)')
+if not ns.reason.strip(): err('allow requires --reason "<why it is not a private name>"')
 os.makedirs(os.path.dirname(os.path.abspath(state_file)), exist_ok=True)
 fd = os.open(state_file, os.O_WRONLY | os.O_CREAT | os.O_APPEND, 0o600)
 try:
     os.fchmod(fd, 0o600)
-    rec = {"hash": digest, "reason": reason.strip(), "time": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime()), "task": task or "unknown"}
+    rec = {"hash": ns.digest, "reason": ns.reason.strip(), "time": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime()), "task": ns.task or "unknown"}
     os.write(fd, (json.dumps(rec, separators=(",", ":")) + "\n").encode("utf-8"))
 finally: os.close(fd)
-print(f"fm-private-names: allowed {label}:{lno} (hash {digest[:12]})")
+print(f"fm-private-names: allowed hash {ns.digest[:12]}")
 PY
   exit $?
 fi
 
-mode='git' force_public=0 quiet_no_list=0 full_mode=0 commits_file='' provider='' project_label='' hook_label='' mode_label='enforce' redact_tmp='' pr_url_hint=''
+mode='git' force_public=0 quiet_no_list=0 full_mode=0 commits_file='' provider='' project_label='' hook_label='' mode_label='enforce' redact_tmp=''
 while [ "$#" -gt 0 ]; do
   case "$1" in
     -h|--help) usage; exit 0 ;;
     --public) force_public=1; shift ;;
     --full) full_mode=1; shift ;; --project) [ "$#" -ge 2 ] || { usage >&2; exit 2; }; project_label=$2; shift 2 ;;
     --hook) [ "$#" -ge 2 ] || { usage >&2; exit 2; }; hook_label=$2; shift 2 ;; --mode) [ "$#" -ge 2 ] || { usage >&2; exit 2; }; mode_label=$2; shift 2 ;;
-    --pr-url) [ "$#" -ge 2 ] || { usage >&2; exit 2; }; pr_url_hint=$2; shift 2 ;;
     --quiet-no-list) quiet_no_list=1; shift ;;
     --diff) mode='diff'; shift ;;
     --commits-file) [ "$#" -ge 2 ] || { usage >&2; exit 2; }; commits_file=$2; shift 2 ;;
     --pre-push) mode='push'; shift ;; --pre-commit) mode='pre-commit'; shift ;; --commit-msg) mode='commit-msg'; shift ;;
-    --redact) mode='redact'; shift ;; --redact-gh) [ "$#" -ge 2 ] || { usage >&2; exit 2; }; mode='redact-gh'; redact_tmp=$2; shift 2 ;;
+    --redact-gh) [ "$#" -ge 2 ] || { usage >&2; exit 2; }; mode='redact-gh'; redact_tmp=$2; shift 2 ;;
     --is-private) mode='is-private'; shift ;;
     --provider) [ "$#" -ge 2 ] || { usage >&2; exit 2; }; provider=$2; shift 2 ;;
     --list-configured) mode='list-configured'; shift ;;
@@ -370,7 +318,7 @@ case "$mode" in
   push) [ "$#" -eq 2 ] || { usage >&2; exit 2; }; repo=. remote_name=$1 remote_url=$2 ;;
   pre-commit) [ "$#" -le 1 ] || { usage >&2; exit 2; }; repo=${1:-.} ;;
   commit-msg) [ "$#" -ge 1 ] && [ "$#" -le 2 ] || { usage >&2; exit 2; }; msg_file=$1 repo=${2:-.} ;;
-  diff|redact) [ "$#" -eq 0 ] || { usage >&2; exit 2; } ;;
+  diff) [ "$#" -eq 0 ] || { usage >&2; exit 2; } ;;
   redact-gh) ;;
 esac
 
@@ -389,16 +337,20 @@ resolve_list || exit 1
 if [ "$LIST_CONFIGURED" -eq 0 ]; then
   [ "$REQUIRE_LIST" -eq 0 ] || die "no private-names list configured; refusing to publish to a public project"
   [ "$quiet_no_list" -eq 1 ] || echo "fm-private-names: no private-names list configured; skipping" >&2
-  [ "$mode" != redact ] || cat
   [ "$mode" != redact-gh ] || printf '%s\0' "$@"
   exit 0
 fi
 [ -f "$LIST_PATH" ] && [ -r "$LIST_PATH" ] || die "configured private-names list cannot be read"
-allow_path=''
-if [ -e "$ALLOW_FILE" ] || [ -L "$ALLOW_FILE" ]; then { [ -f "$ALLOW_FILE" ] && [ -r "$ALLOW_FILE" ]; } || die "configured public-privacy-allow list cannot be read"; allow_path=$ALLOW_FILE; fi
-
 tmp=$(mktemp -d "${TMPDIR:-/tmp}/fm-private-names.XXXXXX") || exit 1
 trap 'rm -rf "$tmp"' EXIT
+tr -d '\r' < "$LIST_PATH" | awk '!/^[[:space:]]*(#|$)/' > "$tmp/pat" || die "configured private-names list cannot be read"
+if [ ! -s "$tmp/pat" ]; then
+  [ "$REQUIRE_LIST" -eq 0 ] || die "configured private-names list is empty; refusing to publish to a public project"
+  [ "$mode" != redact-gh ] || printf '%s\0' "$@"
+  exit 0
+fi
+printf '' | grep -a -E -i -q -f "$tmp/pat" 2>/dev/null
+[ "$?" -le 1 ] || die "configured private-names list has an invalid pattern"
 
 : > "$tmp/meta"; : > "$tmp/text"; : > "$tmp/names"; : > "$tmp/branches"
 if [ "$mode" = diff ]; then
@@ -418,9 +370,13 @@ elif [ "$mode" = pre-commit ]; then
 elif [ "$mode" = commit-msg ]; then
   [ -f "$msg_file" ] && [ -r "$msg_file" ] || die "commit message file cannot be read"
   br=$(git -C "$repo" symbolic-ref --quiet --short HEAD 2>/dev/null || true); [ -z "$br" ] || printf '%s\n' "$br" > "$tmp/branches"
-  { printf '\001commit-message\n'; cat -- "$msg_file"; } | parse_commits "$tmp/meta" "$tmp/text" || exit 1
-elif [ "$mode" = redact ]; then
-  cat > "$tmp/in"
+  { printf '\001commit-message\n'
+    if [ "${GIT_EDITOR:-}" = : ]; then cat -- "$msg_file"
+    else
+      cc=$(git -C "$repo" config --get core.commentChar 2>/dev/null || echo '#'); [ "$cc" != auto ] || cc='#'
+      awk -v c="$cc" 'index($0, c " ------------------------ >8 ------------------------") == 1 { exit } index($0, c) == 1 { $0 = "" } { print }' < "$msg_file"
+    fi
+  } | parse_commits "$tmp/meta" "$tmp/text" || exit 1
 elif [ "$mode" = redact-gh ]; then
   want_stdin=0 prev=''
   for a in "$@"; do case "$prev:$a" in -*F:-|*--body-file:-) want_stdin=1 ;; esac; case "$a" in --body-file=-|-*F-|-*F=-) want_stdin=1 ;; esac; prev=$a; done
@@ -464,29 +420,24 @@ fi
 HOST_NAME=$(hostname 2>/dev/null || uname -n 2>/dev/null || true)
 ACCOUNT_NAME=$(id -un 2>/dev/null || printf '%s' "${USER:-${LOGNAME:-}}")
 py_rc=0
-python3 - "$mode" "$full_mode" "$REQUIRE_LIST" "$LIST_PATH" "$allow_path" "${HOME:-}" "$HOST_NAME" "$ACCOUNT_NAME" \
+python3 - "$mode" "$full_mode" "$tmp/pat" "${HOME:-}" "$HOST_NAME" "$ACCOUNT_NAME" \
   "$tmp/meta" "$tmp/text" "$tmp/names" "$tmp/branches" "$project_label" "$hook_label" "$mode_label" "$redact_tmp" "$tmp/in" \
-  "$ALLOW_STATE_FILE" "$SCRIPT_SELF" "$pr_url_hint" "$@" <<'PY' || py_rc=$?
-import hashlib, json, os, re, shlex, sys
-(mode, full_arg, req_arg, list_path, allow_path, home_dir, host_name, acct_name,
+  "$ALLOW_STATE_FILE" "$SCRIPT_SELF" "$@" <<'PY' || py_rc=$?
+import collections, hashlib, json, os, re, shlex, subprocess, sys
+(mode, full_arg, pat_path, home_dir, host_name, acct_name,
  meta_path, text_path, names_path, branches_path, proj_lbl, hook_lbl, mode_lbl, redact_tmp, stdin_src,
- allow_state_path, self_bin, pr_url_hint) = sys.argv[1:21]
-extra, full = sys.argv[21:], (full_arg == "1" or mode in ("redact", "redact-gh"))
+ allow_state_path, self_bin) = sys.argv[1:18]
+extra, full = sys.argv[18:], (full_arg == "1" or mode == "redact-gh")
 def err(msg): sys.stderr.write(f"fm-private-names: {msg}\n"); sys.exit(1)
-entries = [l.rstrip("\r\n") for l in open(list_path, "r", encoding="utf-8", errors="replace") if l.strip() and not l.lstrip().startswith("#")]
-if not entries:
-    if req_arg == "1": err("configured private-names list is empty; refusing to publish to a public project")
-    if mode == "redact": sys.stdout.write(open(stdin_src, "r", encoding="utf-8", errors="replace").read() if os.path.exists(stdin_src) else "")
-    elif mode == "redact-gh": sys.stdout.write("\0".join(extra) + ("\0" if extra else ""))
-    sys.exit(0)
-try: priv_res = [re.compile(p, re.IGNORECASE) for p in entries]
-except re.error: err("configured private-names list has an invalid pattern")
-allow = {re.sub(r"\s+", " ", re.split(r"\s+#", l.strip(), maxsplit=1)[0]).strip().lower()
-         for l in (open(allow_path, "r", encoding="utf-8", errors="replace") if allow_path else ()) if l.strip() and not l.lstrip().startswith("#")}
+enc = lambda v: v.encode("utf-8", errors="surrogateescape")
+def grep(opts, data):
+    p = subprocess.run(["grep", "-a", "-E", "-i", *opts, "-f", pat_path], input=data, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL)
+    if p.returncode > 1: err("private-names pattern check failed")
+    return p.stdout.split(b"\n")[:-1]
 tok_re = lambda vs: re.compile(r"(?<![A-Za-z0-9])(?:" + "|".join(re.escape(v) for v in sorted(vs, key=len, reverse=True)) + r")(?![A-Za-z0-9])", re.IGNORECASE) if vs else None
 h = host_name.strip().rstrip(".")
-hc = list(dict.fromkeys(c.lower() for c in ([h, h.split(".", 1)[0]] if "." in h else [h]) if len(c) >= 2 and c.lower() not in {"localhost", "localhost.localdomain", "localdomain"} and c.lower() not in allow))
-ac = [acct_name.strip().lower()] if len(acct_name.strip()) >= 2 and acct_name.strip().lower() not in allow else []
+hc = list(dict.fromkeys(c.lower() for c in ([h, h.split(".", 1)[0]] if "." in h else [h]) if len(c) >= 2 and c.lower() not in {"localhost", "localhost.localdomain", "localdomain"}))
+ac = [acct_name.strip().lower()] if len(acct_name.strip()) >= 2 else []
 host_re, acct_re = (tok_re(hc), tok_re(ac)) if full else (None, None)
 sl, td = "/", "~"
 hr, ur, wr = sl + "home" + sl, sl + "Users" + sl, r"[A-Za-z]:[\\/]+[Uu]sers[\\/]+"
@@ -505,17 +456,18 @@ if full:
     redact_h += [re.compile(p.pattern + tail) for p in broad_h]
 prose_h = broad_h + narrow_h
 def redact(txt):
-    cnt, out = {}, txt
-    for k, rxs in (("home-path", redact_h), ("private-list", priv_res), ("host-name", [host_re] if host_re else []), ("account-name", [acct_re] if acct_re else [])):
-        for rx in rxs:
-            out, n = rx.subn("[redacted]", out)
-            if n: cnt[k] = cnt.get(k, 0) + n
-    return out, cnt
-if mode == "redact":
-    out, cnt = redact(open(stdin_src, "r", encoding="utf-8", errors="replace").read() if os.path.exists(stdin_src) else "")
-    sys.stdout.buffer.write(out.encode("utf-8", errors="surrogateescape"))
-    if cnt: sys.stderr.write(f"fm-public-privacy: blanked {sum(cnt.values())} private match(es) ({', '.join(f'{k}={cnt[k]}' for k in sorted(cnt))})\n")
-    sys.exit(0)
+    cnt, out = collections.Counter(), txt
+    for rx in redact_h:
+        out, n = rx.subn("[redacted]", out); cnt["home-path"] += n
+    data, parts, pos = enc(out), [], 0
+    for hit in grep(["-b", "-o"], data.replace(b"\r", b"\n")):
+        off, found = hit.split(b":", 1)
+        parts += [data[pos:int(off)], b"[redacted]"]; pos = int(off) + len(found); cnt["private-list"] += 1
+    out = b"".join(parts + [data[pos:]]).decode("utf-8", errors="surrogateescape")
+    for k, rx in (("host-name", host_re), ("account-name", acct_re)):
+        if rx:
+            out, n = rx.subn("[redacted]", out); cnt[k] += n
+    return out, +cnt
 if mode == "redact-gh":
     tot, out_a, i, fidx, dd = {}, [], 0, [0], False
     def add_c(c):
@@ -523,12 +475,12 @@ if mode == "redact-gh":
     def bval(fl, v):
         if fl != "F": o, c = redact(v); add_c(c); return o
         if v == "-":
-            o, c = redact(open(stdin_src, "r", encoding="utf-8", errors="replace").read() if os.path.exists(stdin_src) else ""); add_c(c); open(os.path.join(redact_tmp, "stdin"), "w", encoding="utf-8").write(o); return "-"
+            o, c = redact(open(stdin_src, "r", encoding="utf-8", errors="replace").read() if os.path.exists(stdin_src) else ""); add_c(c); open(os.path.join(redact_tmp, "stdin"), "w", encoding="utf-8", errors="surrogateescape").write(o); return "-"
         try: raw = open(v, "r", encoding="utf-8", errors="replace").read()
         except OSError: err("PR body file cannot be read")
         o, c = redact(raw); add_c(c)
         if not c: return v
-        fidx[0] += 1; dst = os.path.join(redact_tmp, f"body-{fidx[0]}"); open(dst, "w", encoding="utf-8").write(o); return dst
+        fidx[0] += 1; dst = os.path.join(redact_tmp, f"body-{fidx[0]}"); open(dst, "w", encoding="utf-8", errors="surrogateescape").write(o); return dst
     while i < len(extra):
         a = extra[i]
         if dd or a == "--": dd = True; out_a.append(a); i += 1; continue
@@ -536,7 +488,7 @@ if mode == "redact-gh":
             out_a += [a, bval("F" if a in ("-F", "--body-file") else "t", extra[i + 1])]; i += 2; continue
         if a.startswith(("--title=", "--body=", "--body-file=")):
             k, v = a.split("=", 1); out_a.append(f"{k}={bval('F' if k == '--body-file' else 't', v)}"); i += 1; continue
-        m = re.match(r"^(-[A-Za-z]*?)([tbF])(=?)(.*)$", a) if a.startswith("-") and not a.startswith("--") and len(a) > 2 else None
+        m = re.match(r"^(-[dfwe]*)([tbF])(=?)(.*)$", a) if a.startswith("-") and not a.startswith("--") and len(a) > 2 else None
         if m:
             pre, fl, eq, val = m.groups()
             if val: out_a.append(f"{pre}{fl}{eq}{bval(fl, val)}"); i += 1; continue
@@ -558,48 +510,46 @@ if allow_state_path and os.path.exists(allow_state_path):
     except (OSError, json.JSONDecodeError):
         err("private-names allow state file cannot be read")
 def line_hash(t, txt):
-    nl = "commit-message" if (t == "commit-message" or t.startswith("commit:")) else (t[2:] if t.startswith("./") else t)
-    return hashlib.sha256(f"{nl}\0{txt}".encode("utf-8", errors="surrogateescape")).hexdigest()
+    return hashlib.sha256(enc(f"{'commit-message' if t.startswith('commit:') else t}\0{txt}")).hexdigest()
+def is_prose(t): return t.startswith("commit:") or t in ("commit-message", "pr-title", "pr-body", "merge-arguments", "merge-body-file")
+def read_lines(path): return open(path, "r", encoding="utf-8", errors="surrogateescape", newline="\n")
+names = sorted(set(l.rstrip("\n") for l in read_lines(names_path) if l.rstrip("\n")))
+branches = sorted(set(l.strip() for l in read_lines(branches_path) if l.strip())) if full else []
+rows = [(*ml.rstrip("\n").partition("\t")[::2], tl.rstrip("\r\n")) for ml, tl in zip(read_lines(meta_path), read_lines(text_path))]
+paths = sorted({t for t, _, _ in rows if not is_prose(t)})
+subjects = names + branches + paths + [txt for _, _, txt in rows]
+listed = {subjects[int(hit.split(b":", 1)[0]) - 1] for hit in grep(["-n"], b"".join(enc(v) + b"\n" for v in subjects))}
 def kinds_for(txt, shape):
     ks = []
     if full:
         if any(p.search(txt) for p in (prose_h if shape == "prose" else narrow_h)): ks.append("home-path")
         if host_re and host_re.search(txt): ks.append("host-name")
         if acct_re and acct_re.search(txt): ks.append("account-name")
-    if any(p.search(txt) for p in priv_res): ks.append("private-list")
+    if txt in listed: ks.append("private-list")
     return ks
-findings, seen, bad = [], set(), set()
-def add(t, ln, k):
-    key = (t, ln, k) if full else (t, ln, "")
-    if key not in seen: seen.add(key); findings.append((t, ln, k))
-for nm in sorted(set(l.rstrip("\n") for l in open(names_path, "r", encoding="utf-8", errors="surrogateescape") if l.rstrip("\n"))):
-    if ks := kinds_for(nm, "path"):
-        bad.add(nm)
-        for k in ks: add("(added-file-name)", "0", k)
-with open(meta_path, "r", encoding="utf-8", errors="surrogateescape") as fm, open(text_path, "r", encoding="utf-8", errors="surrogateescape") as ft:
-    for ml, tl in zip(fm, ft):
-        t, _, ln = ml.rstrip("\n").partition("\t")
-        line_txt = tl.rstrip("\r\n")
-        ks = kinds_for(line_txt, "prose" if t.startswith(("commit:", "commit-message", "pr-", "merge-")) else "added")
-        if ks and line_hash(t, line_txt) not in allowed_hashes:
-            for k in ks: add(t, ln, k)
-if full:
-    for br in sorted(set(l.strip() for l in open(branches_path, "r", encoding="utf-8", errors="surrogateescape") if l.strip())):
-        for k in kinds_for(br, "path"): add("(branch-name)", "0", k)
+findings = {}
+def check(txt, shape, t, label, ln):
+    ks = kinds_for(txt, shape)
+    if not ks: return
+    digest = line_hash(t, txt)
+    if digest in allowed_hashes: return
+    for k in ks: findings.setdefault((label, ln, k if full else ""), (label, ln, k, digest))
+for i, nm in enumerate(names, 1): check(nm, "path", "(added-file-name)", "(added-file-name)", str(i))
+bad = {p: f"(redacted-file-{i})" for i, p in enumerate(paths, 1) if kinds_for(p, "path")}
+for t, ln, txt in rows: check(txt, "prose" if is_prose(t) else "added", t, bad.get(t, t), ln)
+for i, br in enumerate(branches, 1): check(br, "path", "(branch-name)", "(branch-name)", str(i))
+findings = list(findings.values())
 if not findings: sys.exit(0)
-for t, _, _ in findings:
-    if t not in ("(added-file-name)", "(branch-name)") and not t.startswith(("commit:", "commit-message", "pr-", "merge-")) and kinds_for(t, "path"): bad.add(t)
-first_t = next((f"{t}:{ln}" for t, ln, _ in findings if t not in bad and t not in ("(added-file-name)", "(branch-name)") and ln != "0"), "<file>:<line>")
-pr_opt = f" --pr {shlex.quote(pr_url_hint)}" if pr_url_hint and first_t.startswith(("pr-title:", "pr-body:")) else ""
-allow_hint = f"Use only when the line holds no real private name: {shlex.quote(self_bin)} allow {shlex.quote(first_t)}{pr_opt} --reason \"<why it is not a private name>\"\n"
+first_t, first_ln, _, first_digest = findings[0]
+allow_hint = f"Use only when the line holds no real private name: FM_PRIVATE_NAMES_ALLOW_STATE={shlex.quote(os.path.abspath(allow_state_path))} {shlex.quote(self_bin)} allow {first_digest} --reason \"<why it is not a private name>\"  # {first_t}:{first_ln}\n"
 if full:
     cnt = {}
-    for _, _, k in findings: cnt[k] = cnt.get(k, 0) + 1
+    for _, _, k, _ in findings: cnt[k] = cnt.get(k, 0) + 1
     sys.stderr.buffer.write(f"fm-public-privacy: project={proj_lbl or 'unknown'}{f' hook={hook_lbl}' if hook_lbl else ''} mode={mode_lbl} findings={len(findings)} ({', '.join(f'{k}={cnt[k]}' for k in sorted(cnt))})\n".encode("utf-8", errors="surrogateescape"))
-    for t, ln, k in findings: sys.stderr.buffer.write(f"{'(redacted-file)' if t in bad else t}:{ln}: {k}\n".encode("utf-8", errors="surrogateescape"))
+    for t, ln, k, _ in findings: sys.stderr.buffer.write(enc(f"{t}:{ln}: {k}\n"))
     sys.stderr.buffer.write(allow_hint.encode("utf-8", errors="surrogateescape"))
     sys.exit(3)
-for t, ln, _ in findings: sys.stdout.buffer.write(f"{'(redacted-file)' if t in bad else t}:{ln}\n".encode("utf-8", errors="surrogateescape"))
+for t, ln, _, _ in findings: sys.stdout.buffer.write(enc(f"{t}:{ln}\n"))
 sys.stdout.buffer.flush()
 if mode == "push":
     sys.stderr.buffer.write(b"fm-private-names: push refused: rewrite the unpushed commits to remove the name at each file and line; a fix-up commit still publishes it\n")

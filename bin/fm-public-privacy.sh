@@ -4,7 +4,9 @@
 # Usage: fm-public-privacy.sh install [--config <dir>] [--enforce <axi-toolkit|all|list>] [--gh-dir <dir>]
 #        fm-public-privacy.sh status|remove [--gh-dir <dir>]
 #        fm-public-privacy.sh hook <pre-commit|commit-msg|pre-push> [git-args...]
-#        fm-public-privacy.sh gh-wrap [gh-args...]  (or via a symlink named `gh`)
+# A symlink named `gh` runs the wrapper. On a public or unknown target it
+# refuses `pr create` without --title and --body/--body-file or with --web,
+# --editor or --recover, and `pr edit` that would prompt.
 # Uses Git 2.54+ hook.<name>.event/.command in global git config, never core.hooksPath.
 # Report-only everywhere by default, enforcing only on axi-toolkit; set
 # hook.fm-public-privacy.enforce=all to enforce everywhere. No bypass switch.
@@ -30,10 +32,9 @@ resolve_project() {
 is_enforced() {
   local p b item e; p=$(printf '%s' "$1" | tr '[:upper:]' '[:lower:]'); b=${p##*/}
   e=$(printf '%s' "${2:-axi-toolkit}" | tr '[:upper:],' '[:lower:] ')
-  for item in $e; do case "$item" in all|'*'|"$p"|"$b") return 0 ;; esac; done; return 1
+  for item in $e; do case "$item" in all|"$p"|"$b") return 0 ;; esac; done; return 1
 }
 find_real_gh() {
-  if [ -n "${FM_GH_REAL:-}" ]; then [ -x "$FM_GH_REAL" ] || die "FM_GH_REAL not executable" 127; printf '%s' "$FM_GH_REAL"; return 0; fi
   local d cand IFS=':'
   for d in $PATH; do
     cand="${d:-.}/gh"
@@ -72,7 +73,7 @@ cmd_status() {
   git_ge_254 || ok=0
   for ev in pre-commit commit-msg pre-push; do [ "$(git config --global --get "hook.fm-public-privacy-$ev.event" 2>/dev/null || true)" = "$ev" ] && [ -n "$(git config --global --get "hook.fm-public-privacy-$ev.command" 2>/dev/null || true)" ] || ok=0; done
   cfg=$(cfg_dir); enforce=$(git config --global --get hook.fm-public-privacy.enforce 2>/dev/null || echo axi-toolkit)
-  if FM_CONFIG_OVERRIDE="$cfg" bash "$SCANNER" --full --redact </dev/null >/dev/null 2>&1; then list_st='present'; fi
+  if FM_CONFIG_OVERRIDE="$cfg" bash "$SCANNER" --full --diff </dev/null >/dev/null 2>&1; then list_st='present'; fi
   gb=$([ -n "$gh_dir" ] && printf '%s/gh' "$gh_dir" || command -v gh 2>/dev/null || true)
   [ -n "$gb" ] && [ "$(real_path "$gb" 2>/dev/null || true)" = "$SELF" ] && gh_st="active ($gb)"
   printf 'git: %s\ninstalled: %s\nenforce: %s\nconfig: %s\nlist: %s\ngh_wrapper: %s\n' "$(git --version 2>/dev/null || echo unknown)" "$([ "$ok" -eq 1 ] && echo yes || echo no)" "$enforce" "$cfg" "$list_st" "$gh_st"
@@ -99,18 +100,39 @@ cmd_hook() {
   case "$rc" in 0) return 0 ;; 3) [ "$ml" = enforce ] && return 1 || return 0 ;; *) return 1 ;; esac
 }
 cmd_gh_wrap() {
-  local real_gh sub1='' sub2='' rarg='' uarg='' a wr=0 sv=0 cfg turl='' proj rc=0 new_args=() spec
+  local real_gh sub1='' sub2='' rarg='' uarg='' a f rest val_of='' title=0 body=0 unread=0 change=0 help=0 cfg turl='' proj rc=0 new_args=() spec
   real_gh=$(find_real_gh) || exit $?
   for a in "$@"; do
-    if [ "$wr" -eq 1 ]; then rarg=$a wr=0; continue; fi; if [ "$sv" -eq 1 ]; then sv=0; continue; fi
-    case "$a" in -R|--repo) wr=1; continue ;; --repo=*) rarg=${a#--repo=}; continue ;; -R*) rarg=${a#-R}; continue ;; -t|--title|-b|--body|-F|--body-file|-B|--base|-H|--head|-a|--assignee|-l|--label|-m|--milestone|-p|--project|-r|--reviewer|-T|--template) sv=1; continue ;; -*) continue ;; esac
-    if [ -z "$sub1" ]; then sub1=$a; elif [ -z "$sub2" ]; then sub2=$a; elif [ -z "$uarg" ]; then uarg=$a; fi
+    if [ -n "$val_of" ]; then [ "$val_of" != R ] || rarg=$a; val_of=''; continue; fi
+    case "$a" in
+      --) ;;
+      --help) help=1 ;;
+      --repo) val_of=R ;;
+      --repo=*) rarg=${a#--repo=} ;;
+      --*)
+        change=1
+        case "${a%%=*}" in --title) title=1 ;; --body|--body-file) body=1 ;; --web|--editor|--recover) unread=1 ;; esac
+        case "$a" in *=*) ;; --title|--body|--body-file|--base|--head|--assignee|--label|--milestone|--project|--reviewer|--template|--recover|--add-*|--remove-assignee|--remove-label|--remove-project|--remove-reviewer) val_of=long ;; esac ;;
+      -?*)
+        rest=${a#-}
+        while [ -n "$rest" ]; do
+          f=${rest:0:1}; rest=${rest:1}
+          [ "$f" = R ] || change=1
+          case "$f" in t) title=1 ;; b|F) body=1 ;; w|e) unread=1 ;; esac
+          case "$f" in [aBbFHlmprTtR]) rest=${rest#=}; if [ -z "$rest" ]; then val_of=$f; elif [ "$f" = R ]; then rarg=$rest; fi; break ;; esac
+        done ;;
+      *) if [ -z "$sub1" ]; then sub1=$a; elif [ -z "$sub2" ]; then sub2=$a; elif [ -z "$uarg" ]; then uarg=$a; fi ;;
+    esac
   done
-  if [ "$sub1" != pr ] || { [ "$sub2" != create ] && [ "$sub2" != edit ]; }; then exec "$real_gh" "$@"; fi
+  [ "$sub2" != new ] || sub2=create
+  if [ "$sub1" != pr ] || [ "$help" -eq 1 ] || { [ "$sub2" != create ] && [ "$sub2" != edit ]; }; then exec "$real_gh" "$@"; fi
   cfg=$(cfg_dir); spec=${rarg:-${GH_REPO:-}}
   if [ -n "$spec" ]; then case "$spec" in *://*|*@*:*) turl=$spec ;; */*/*) turl="https://$spec" ;; */*) turl="https://${GH_HOST:-github.com}/$spec" ;; *) turl=$spec ;; esac
   else case "$uarg" in https://*/pull/*|http://*/pull/*) turl=${uarg%/pull/*} ;; *) turl=$(git remote get-url origin </dev/null 2>/dev/null || true) ;; esac; fi
   [ -n "$turl" ] && FM_CONFIG_OVERRIDE="$cfg" bash "$SCANNER" --is-private "$turl" && exec "$real_gh" "$@"
+  if [ "$unread" -eq 1 ] || { [ "$sub2" = create ] && [ "$title$body" != 11 ]; } || { [ "$sub2" = edit ] && [ "$change" -eq 0 ]; }; then
+    die "refusing gh pr $sub2 on a public project: pass --title and --body or --body-file (no --web, --editor or --recover)"
+  fi
   proj=$(resolve_project "$turl"); FM_GH_WRAP_TMP=$(mktemp -d "${TMPDIR:-/tmp}/fm-gh-privacy.XXXXXX") || exit 1
   trap 'rm -rf "${FM_GH_WRAP_TMP:-}"' EXIT
   FM_CONFIG_OVERRIDE="$cfg" bash "$SCANNER" --full --redact-gh "$FM_GH_WRAP_TMP" --project "$proj" -- "$@" > "$FM_GH_WRAP_TMP/args.z" || rc=$?
@@ -122,5 +144,5 @@ cmd_gh_wrap() {
 CMD=${1:-}
 case "$CMD" in
   install) shift; cmd_install "$@" ;; status) shift; cmd_status "$@" ;; remove) shift; cmd_remove "$@" ;;
-  hook) shift; cmd_hook "$@" ;; gh-wrap) shift; cmd_gh_wrap "$@" ;; -h|--help|'') usage; [ -n "$CMD" ] || exit 2 ;; *) die "unknown command: $CMD" 2 ;;
+  hook) shift; cmd_hook "$@" ;; -h|--help|'') usage; [ -n "$CMD" ] || exit 2 ;; *) die "unknown command: $CMD" 2 ;;
 esac

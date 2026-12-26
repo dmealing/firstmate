@@ -58,6 +58,8 @@ sample-shop
 zircon-vault
 pluto[0-9]+
 cobalt_secret
+acme[[:space:]]+corp
+\<quartz\>
 LIST
   printf '%s\n' "$f"
 }
@@ -110,11 +112,11 @@ test_added_lines_base_exclusion_and_no_leak() {
   expect_code 0 "$rc" "line already on merge-base must never count when base moved"
 
   # Adding lines with different case / ERE patterns must stop and print only file:line.
-  printf 'ok\nAdded SAMPLE-SHOP here\nstill ok\nref PLUTO42 end\n' > "$r/new.txt"
+  printf 'ok\nAdded SAMPLE-SHOP here\nstill ok\nref PLUTO42 end\nAcme  Corp\na\rQUARTZ\n' > "$r/new.txt"
   commit_all "$r" "add file"
   out=$(pn "$h" "$list" "$r" main..HEAD); rc=$?
   expect_code 1 "$rc" "added lines matching list must refuse"
-  assert_findings "$out" $'new.txt:2\nnew.txt:4' "output must be exact file:line only"
+  assert_findings "$out" $'new.txt:2\nnew.txt:4\nnew.txt:5\nnew.txt:6' "output must be exact file:line only"
   assert_not_contains "$out" "SAMPLE-SHOP" "output must never print the private name"
 
   pass "added lines are caught by ERE/case-insensitively, base lines excluded, output is file:line only"
@@ -182,7 +184,7 @@ test_filenames_and_commit_messages() {
   commit_all "$r" "empty file"
   out=$(pn "$h" "$list" "$r" main..HEAD); rc=$?
   expect_code 1 "$rc" "added filename matching list must refuse"
-  assert_findings "$out" "(added-file-name):0" "matching filename must be redacted"
+  assert_findings "$out" "(added-file-name):1" "matching filename must be redacted"
   assert_not_contains "$out" "sample-shop" "allow hint must never leak redacted filename"
 
   # Commit message matching list.

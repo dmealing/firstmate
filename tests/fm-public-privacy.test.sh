@@ -89,6 +89,12 @@ SH
   printf '%s\n' "$d"
 }
 
+allow_from_stop() {  # <env-dir> <stop-output> [reason]
+  local cmd
+  cmd=$(printf '%s\n' "$2" | tail -n 1 | sed "s/^.*real private name: //; s/<why it is not a private name>/${3:-generic word}/")
+  run_in_env "$1" bash -c "$cmd" 2>&1
+}
+
 run_in_env() {  # <env-dir> <cmd...>
   local d=$1; shift
   GIT_CONFIG_GLOBAL="$d/gitconfig" \
@@ -195,7 +201,7 @@ test_commit_push_all_kinds_and_worktree_hookspath() {
   assert_contains "$out" "home-path=" "reports home-path kind and count"
   assert_contains "$out" "host-name=" "reports host-name kind and count"
   assert_contains "$out" "account-name=" "reports account-name kind and count"
-  assert_contains "$out" "(added-file-name):0: private-list" "redacts private filename"
+  assert_contains "$out" "(added-file-name):2: private-list" "redacts private filename"
   assert_contains "$out" "doc.txt:1: private-list" "reports file:line"
   assert_not_contains "$out" "sample-shop" "never prints listed word"
   assert_not_contains "$out" "cedar-box" "never prints hostname"
@@ -217,7 +223,7 @@ test_commit_push_all_kinds_and_worktree_hookspath() {
   git -C "$r" checkout -q -b feat/sample-shop-work
   out=$(run_in_env "$d" git -C "$r" commit -m "clean message" 2>&1); rc=$?
   expect_code 1 "$rc" "pre-commit must stop private branch name"
-  assert_contains "$out" "(branch-name):0: private-list" "reports redacted branch-name finding"
+  assert_contains "$out" "(branch-name):1: private-list" "reports redacted branch-name finding"
   assert_not_contains "$out" "sample-shop" "never prints private branch name"
 
   # 4. Simulate no-mistakes worktree with config.worktree core.hooksPath override pushing
@@ -237,19 +243,11 @@ test_commit_push_all_kinds_and_worktree_hookspath() {
   expect_code 1 "$rc" "pre-push must still run and refuse even when config.worktree overrides core.hooksPath"
   assert_contains "$out" "hook=pre-push" "identifies pre-push hook"
   assert_contains "$out" "leak.txt:1: private-list" "reports leaked file:line"
-  assert_contains "$out" "(branch-name):0: private-list" "reports leaked pushed branch name"
+  assert_contains "$out" "(branch-name):1: private-list" "reports leaked pushed branch name"
   assert_not_contains "$out" "sample-shop" "never prints listed word on push refusal"
   if git -C "$bare" rev-parse --verify --quiet refs/heads/fm/sample-shop-branch >/dev/null 2>&1; then
     fail "refused push must not reach remote"
   fi
-
-  # 5. Allow-list clears exact host/account match, never private-list or home-path.
-  printf 'cedar-box # allowed machine label\n' > "$d/home/config/public-privacy-allow"
-  git -C "$r" checkout -q -b fm/allow-test main
-  printf 'mentions cedar-box cleanly\n' > "$r/ok-host.txt"
-  git -C "$r" add ok-host.txt
-  out=$(run_in_env "$d" git -C "$r" commit -m "allowed host" 2>&1); rc=$?
-  expect_code 0 "$rc" "allow-list must clear allowed host-name: $out"
 
   pass "hooks catch all 4 kinds across added lines, filenames, commit messages, and branch names even with worktree core.hooksPath"
 }
@@ -326,6 +324,29 @@ test_gh_wrapper_blanks_public_pr_text_and_skips_private() {
   out=$(FAKE_GH_LOG="$log" run_in_env "$d" gh issue list --repo dmealing/axi-toolkit 2>&1); rc=$?
   expect_code 0 "$rc" "non-PR gh command passes through"
   assert_grep '[issue] [list]' "$log" "real gh received non-PR command"
+
+  # 5. A public PR whose text comes from a source the wrapper does not read is refused.
+  local args
+  for args in 'create --fill' 'new --title T --fill' 'create -t T -b B --web' 'create -t T -b B -de' \
+    'create --title T --body B --recover f.json' 'create --template x.md --title T' 'create' 'edit 42'; do
+    : > "$log"
+    # shellcheck disable=SC2086
+    out=$(FAKE_GH_LOG="$log" run_in_env "$d" gh pr $args --repo dmealing/axi-toolkit 2>&1); rc=$?
+    expect_code 1 "$rc" "public gh pr $args must be refused: $out"
+    assert_contains "$out" "pass --title and --body or --body-file" "refusal says what to pass"
+    [ ! -s "$log" ] || fail "real gh must not run for gh pr $args"
+  done
+  out=$(FAKE_GH_LOG="$log" run_in_env "$d" gh pr edit 42 --add-label bug --repo dmealing/axi-toolkit 2>&1); rc=$?
+  expect_code 0 "$rc" "an edit that changes no text passes: $out"
+  out=$(FAKE_GH_LOG="$log" run_in_env "$d" gh pr create --fill --repo dmealing/private-app 2>&1); rc=$?
+  expect_code 0 "$rc" "private targets are unchanged: $out"
+  : > "$log"
+  printf 'first line\nsee sample-shop\nlast\n' > "$d/multi.md"
+  printf 'sample-shop$\n' > "$d/list.txt"
+  out=$(FAKE_GH_LOG="$log" run_in_env "$d" gh pr new -dt "Clean" -F "$d/multi.md" --repo dmealing/axi-toolkit 2>&1); rc=$?
+  expect_code 0 "$rc" "gh pr new blanks like create: $out"
+  assert_grep 'see [redacted]' "$log" "a line anchor applies to each body line"
+  assert_no_grep 'sample-shop' "$log" "real gh never receives the listed word"
 
   pass "gh wrapper blanks private details in public PR titles/descriptions, prints count, and skips private repos"
 }
@@ -424,7 +445,7 @@ PY
   git -C "$r" add sample-shop.png
   out=$(run_in_env "$d" git -C "$r" commit -m "bad binary filename" 2>&1); rc=$?
   expect_code 1 "$rc" "private word in binary filename must still be caught"
-  assert_contains "$out" "(added-file-name):0: private-list" "binary filename hit is redacted"
+  assert_contains "$out" "(added-file-name):1: private-list" "binary filename hit is redacted"
   assert_not_contains "$out" "sample-shop" "never prints private binary filename"
   git -C "$r" reset -q HEAD sample-shop.png && rm -f "$r/sample-shop.png"
 
@@ -439,7 +460,7 @@ PY
 }
 
 test_false_match_allow_override_across_all_stops() {
-  local d r bare hooks out rc state_file perms sm_home sha
+  local d r bare hooks out rc state_file perms sm_home sha hash
   d=$(make_env allow-override)
   run_in_env "$d" bash "$PUB" install --config "$d/home/config" --enforce all >/dev/null 2>&1 || fail "install failed"
   state_file="$d/home/state/private-names-allow.jsonl"
@@ -455,10 +476,11 @@ test_false_match_allow_override_across_all_stops() {
 
   # 1. Without --reason (or blank reason), allow refuses cleanly.
   printf 'clean\nfalse hit sample-shop in test fixture\n' > "$r/fixture.txt"
-  out=$(run_in_env "$d" bash "$PN" allow fixture.txt:2 --repo "$r" 2>&1); rc=$?
+  hash=$(printf '%064d' 0)
+  out=$(run_in_env "$d" bash "$PN" allow "$hash" 2>&1); rc=$?
   expect_code 2 "$rc" "allow without --reason must refuse"
   assert_contains "$out" "--reason" "refusal explains --reason requirement"
-  out=$(run_in_env "$d" bash "$PN" allow fixture.txt:2 --repo "$r" --reason "   " 2>&1); rc=$?
+  out=$(run_in_env "$d" bash "$PN" allow "$hash" --reason "   " 2>&1); rc=$?
   expect_code 2 "$rc" "allow with whitespace-only --reason must refuse"
   [ ! -e "$state_file" ] || fail "refused allow must not create state file"
 
@@ -469,10 +491,10 @@ test_false_match_allow_override_across_all_stops() {
   local last_line
   last_line=$(printf '%s\n' "$out" | tail -n 1)
   assert_contains "$last_line" "Use only when the line holds no real private name:" "stop ends with safety warning"
-  assert_contains "$last_line" "fm-private-names.sh allow fixture.txt:2 --reason" "stop ends with exact allow command"
+  assert_contains "$last_line" "# fixture.txt:2" "stop names the finding its allow command covers"
 
   # 3. Allow with a reason writes hashed record (0600, no matched text, no list entry) and passes pre-commit + commit-msg.
-  out=$(FM_TASK_ID="task-override-1" run_in_env "$d" bash "$PN" allow fixture.txt:2 --repo "$r" --reason "test fixture label, not a real name" 2>&1); rc=$?
+  out=$(FM_TASK_ID="task-override-1" allow_from_stop "$d" "$out" "test fixture label, not a real name"); rc=$?
   expect_code 0 "$rc" "allow with reason must succeed: $out"
   assert_not_contains "$out" "sample-shop" "allow stdout must never print matched text"
   [ -f "$state_file" ] || fail "allow must create machine-wide state file"
@@ -488,8 +510,8 @@ test_false_match_allow_override_across_all_stops() {
   out=$(run_in_env "$d" git -C "$r" commit -m "document sample-shop fixture" 2>&1); rc=$?
   expect_code 1 "$rc" "commit-msg match must still stop until overridden"
   last_line=$(printf '%s\n' "$out" | tail -n 1)
-  assert_contains "$last_line" "fm-private-names.sh allow commit-message:1 --reason" "commit-msg stop ends with exact allow command"
-  out=$(FM_TASK_ID="task-override-1" run_in_env "$d" bash "$PN" allow commit-message:1 --repo "$r" --reason "generic doc term" 2>&1); rc=$?
+  assert_contains "$last_line" "# commit-message:1" "commit-msg stop names its finding"
+  out=$(FM_TASK_ID="task-override-1" allow_from_stop "$d" "$out"); rc=$?
   expect_code 0 "$rc" "allow commit-message:1 must succeed: $out"
   out=$(run_in_env "$d" git -C "$r" commit -m "document sample-shop fixture" 2>&1); rc=$?
   expect_code 0 "$rc" "commit passes after allowing both file line and commit message: $out"
@@ -528,16 +550,13 @@ test_false_match_allow_override_across_all_stops() {
     bash "$PN" --public "$r" main.."$sha" 2>&1); rc=$?
   expect_code 0 "$rc" "merge worktree scan must pass after allow: $out"
 
-  # PR text label (pr-title:1) stops at merge diff check with exact --pr allow command, then passes after allow.
+  # PR text stops at the merge diff check, then passes after its printed allow command.
   printf '\001pr-title\nUpdate sample-shop helper\n' > "$d/pr-text.txt"
-  out=$(run_in_env "$d" bash "$PN" --diff --pr-url "https://github.com/dmealing/axi-toolkit/pull/99" --commits-file "$d/pr-text.txt" < /dev/null 2>&1); rc=$?
+  out=$(run_in_env "$d" bash "$PN" --diff --commits-file "$d/pr-text.txt" < /dev/null 2>&1); rc=$?
   expect_code 1 "$rc" "PR title false match must stop before allow"
-  last_line=$(printf '%s\n' "$out" | tail -n 1)
-  assert_contains "$last_line" "fm-private-names.sh allow pr-title:1 --pr https://github.com/dmealing/axi-toolkit/pull/99 --reason" \
-    "PR text stop ends with exact allow --pr command"
-  out=$(run_in_env "$d" bash "$PN" allow pr-title:1 --text "Update sample-shop helper" --reason "generic doc title" 2>&1); rc=$?
-  expect_code 0 "$rc" "allow pr-title:1 must succeed: $out"
-  out=$(run_in_env "$d" bash "$PN" --diff --pr-url "https://github.com/dmealing/axi-toolkit/pull/99" --commits-file "$d/pr-text.txt" < /dev/null 2>&1); rc=$?
+  out=$(allow_from_stop "$d" "$out"); rc=$?
+  expect_code 0 "$rc" "allow for the PR title must succeed: $out"
+  out=$(run_in_env "$d" bash "$PN" --diff --commits-file "$d/pr-text.txt" < /dev/null 2>&1); rc=$?
   expect_code 0 "$rc" "PR title passes at merge after allow: $out"
 
   # 5. Changed line is checked again and stops at commit, validation, and merge!
@@ -553,7 +572,7 @@ test_false_match_allow_override_across_all_stops() {
   expect_code 1 "$rc" "changed line must stop again at validation-admit"
   last_line=$(printf '%s\n' "$out" | tail -n 1)
   assert_contains "$last_line" "Use only when the line holds no real private name:" "validation-admit ends with allow warning"
-  assert_contains "$last_line" "fm-private-names.sh allow fixture.txt:2 --reason" "validation-admit ends with exact allow command"
+  assert_contains "$last_line" "# fixture.txt:2" "validation-admit ends with the allow command for the changed line"
 
   # 6. Unreadable list still stops even when allow state exists!
   printf '%s\n' "$d/missing-list.txt" > "$d/home/config/private-names-list"
@@ -564,6 +583,56 @@ test_false_match_allow_override_across_all_stops() {
   pass "allow override passes exact line across all stops, re-checks changed lines, refuses empty reason, keeps state text-free, and keeps unreadable list fatal"
 }
 
+# A false match on a file name or branch name is overridable and re-checked on
+# change; editor commits ignore git's comment template.
+test_name_allow_and_editor_comments() {
+  local d r out rc
+  d=$(make_env name-allow)
+  run_in_env "$d" bash "$PUB" install --config "$d/home/config" --enforce all >/dev/null 2>&1 || fail "install failed"
+  r="$d/axi-toolkit"
+  init_repo "$r" "git@github.com:dmealing/axi-toolkit.git"
+
+  git -C "$r" checkout -q -b feat/names
+  printf 'clean\n' > "$r/sample-shop.py"
+  git -C "$r" add sample-shop.py
+  out=$(run_in_env "$d" git -C "$r" commit -m "add" 2>&1); rc=$?
+  expect_code 1 "$rc" "file name match stops: $out"
+  assert_not_contains "$out" "sample-shop" "file name is never printed"
+  out=$(allow_from_stop "$d" "$out"); rc=$?
+  expect_code 0 "$rc" "printed allow command works for a file name: $out"
+  out=$(run_in_env "$d" git -C "$r" commit -m "add" 2>&1); rc=$?
+  expect_code 0 "$rc" "allowed file name passes: $out"
+  git -C "$r" mv sample-shop.py sample-shop2.py
+  out=$(run_in_env "$d" git -C "$r" commit -m "rename" 2>&1); rc=$?
+  expect_code 1 "$rc" "a changed file name stops again: $out"
+  git -C "$r" reset -q --hard
+
+  git -C "$r" checkout -q -b feat/sample-shop
+  printf 'more\n' >> "$r/base.txt"
+  git -C "$r" add base.txt
+  out=$(run_in_env "$d" git -C "$r" commit -m "branch" 2>&1); rc=$?
+  expect_code 1 "$rc" "branch name match stops: $out"
+  out=$(allow_from_stop "$d" "$out"); rc=$?
+  expect_code 0 "$rc" "printed allow command works for a branch name: $out"
+  out=$(run_in_env "$d" git -C "$r" commit -m "branch" 2>&1); rc=$?
+  expect_code 0 "$rc" "allowed branch name passes: $out"
+  git -C "$r" checkout -q -b feat/sample-shop-2
+  printf 'again\n' >> "$r/base.txt"
+  git -C "$r" add base.txt
+  out=$(run_in_env "$d" git -C "$r" commit -m "branch" 2>&1); rc=$?
+  expect_code 1 "$rc" "a changed branch name stops again: $out"
+
+  git -C "$r" checkout -q -b feat/editor
+  printf '#!/bin/sh\n{ echo clean subject; cat "$1"; } > "$1.new" && mv "$1.new" "$1"\n' > "$d/editor"
+  chmod +x "$d/editor"
+  git -C "$r" rm -qf sample-shop.py
+  out=$(GIT_EDITOR="$d/editor" run_in_env "$d" git -C "$r" commit -v 2>&1); rc=$?
+  expect_code 0 "$rc" "git's comments and scissors section are not scanned: $out"
+
+  pass "file and branch name matches are overridable until changed; editor comments are ignored"
+}
+
+test_name_allow_and_editor_comments
 test_install_status_remove_and_no_bypass
 test_commit_push_all_kinds_and_worktree_hookspath
 test_report_only_default_and_one_setting_flip

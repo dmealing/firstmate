@@ -504,13 +504,12 @@ TOON
   expect_code 1 "$rc" "private name match must deny skip"
   assert_contains "$out" 'gate-skip: no reason=private-names' "must report private-names denial"
   assert_contains "$out" 'app.sh:3' "must report file:line"
-  assert_contains "$(printf '%s\n' "$out" | tail -n 1)" 'fm-private-names.sh allow app.sh:3 --reason' \
-    "gate-skip refusal must end with exact allow command"
+  local allow_cmd
+  allow_cmd=$(printf '%s\n' "$out" | tail -n 1 | sed 's/^.*real private name: //; s/<why it is not a private name>/generic word/')
   assert_not_contains "$out" 'zircon-vault' "must never print the private name"
   [ ! -e "$h/state/gate-skips.jsonl" ] || fail "denied private-names check must not write audit log"
 
-  FM_HOME="$h" FM_CONFIG_OVERRIDE="$h/config" bash "$ROOT/bin/fm-private-names.sh" \
-    allow app.sh:3 --repo "$r" --reason "generic word in test" >/dev/null 2>&1 || fail "allow failed"
+  bash -c "$allow_cmd" >/dev/null 2>&1 || fail "printed allow command failed"
   out=$(run_skip "$h" "$stub" check --project demo --task t1 --repo "$r"); rc=$?
   expect_code 0 "$rc" "allowed false match must allow gate-skip: $out"
   assert_contains "$out" 'gate-skip: skip' "gate-skip succeeds after allow"
