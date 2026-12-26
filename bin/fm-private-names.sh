@@ -11,10 +11,10 @@
 #        fm-private-names.sh --redact-gh <tmp-dir> [--project <name>] [--] <gh-args...>
 #        fm-private-names.sh allow <hash> --reason "<why>" [--task <id>]
 #        fm-private-names.sh --list-configured | -h | --help
-# --full also checks home paths, host/account names, and branch names, exiting 3
-# on findings. Real binary payloads (NUL bytes) are skipped. When
-# bin/fm-public-privacy.sh is installed, a missing/empty/unreadable list refuses
-# on public/unknown targets in every mode.
+# --full also checks home paths, host/account names (config/public-privacy-allow
+# clears host/account), and branch names, exiting 3 on findings. Real binary
+# payloads (NUL bytes) are skipped. When bin/fm-public-privacy.sh is installed,
+# a missing/empty/unreadable list refuses on public/unknown targets in every mode.
 # Every stop ends with an allow command for its first finding. allow records that
 # SHA-256 hash of (label, exact line, file name, or branch name) with reason, UTC
 # time, and task in one machine-wide private state file
@@ -49,6 +49,8 @@ else
 fi
 CONFIG_FILE="$CONFIG/private-names-list"
 [ -e "$CONFIG_FILE" ] || [ -L "$CONFIG_FILE" ] || [ -z "$HOOK_CFG" ] || CONFIG_FILE="$HOOK_CFG/private-names-list"
+ALLOW_FILE="$CONFIG/public-privacy-allow"
+[ -e "$ALLOW_FILE" ] || [ -L "$ALLOW_FILE" ] || [ -z "$HOOK_CFG" ] || ALLOW_FILE="$HOOK_CFG/public-privacy-allow"
 # shellcheck source=bin/fm-pr-lib.sh
 . "$SCRIPT_DIR/fm-pr-lib.sh"
 
@@ -177,16 +179,17 @@ parse_diff() {
       }
       o = o p; gsub(/\t/, "\\t", o); return o
     }
-    BEGIN { rst(); is_new = 0; cand = ""; in_mbox = 0 }
+    BEGIN { rst(); is_new = 0; cand = ""; in_mbox = 0; com = "" }
     in_h {
       c = substr($0, 1, 1)
-      if (c == "+") { printf "%s\t%d\n", cur, ln >> mf; printf "%s\n", substr($0, 2) >> tf; ln++; nrem-- }
+      if (c == "+") { printf "%s\t%d\t%s\n", cur, ln, com >> mf; printf "%s\n", substr($0, 2) >> tf; ln++; nrem-- }
       else if (c == "-") orem--
       else if (c == " ") { ln++; orem--; nrem-- }
       else if (c != "\\") in_h = 0
       if (in_h && orem <= 0 && nrem <= 0) in_h = 0
       if (in_h || c == "+" || c == "-" || c == " " || c == "\\") next
     }
+    /^\001commit:/ { rst(); is_new = 0; cand = ""; in_mbox = 0; com = substr($0, 9); next }
     /^From [0-9a-f]{40} / { rst(); is_new = 0; cand = ""; in_mbox = 1; next }
     /^diff --git / {
       rst(); is_new = 0; in_mbox = 0; cand = $0
@@ -224,7 +227,7 @@ parse_commits() {
   awk -v mf="$1" -v tf="$2" '
     BEGIN { label = "commit-message"; ln = 0 }
     /^\001/ { label = substr($0, 2); ln = 0; next }
-    { ln++; printf "%s\t%d\n", label, ln >> mf; printf "%s\n", $0 >> tf }'
+    { ln++; printf "%s\t%d\t\n", label, ln >> mf; printf "%s\n", $0 >> tf }'
 }
 
 strip_binary_sections() {  # <repo-or-empty> <in-patch> <out-patch>
@@ -232,9 +235,9 @@ strip_binary_sections() {  # <repo-or-empty> <in-patch> <out-patch>
   python3 - "$1" "$2" "$3" <<'PY'
 import re, subprocess, sys
 repo, src, dst = sys.argv[1:4]
-secs = [s for s in re.split(rb"(?m)^(?=diff --git |From [0-9a-f]{40} )", open(src, "rb").read()) if s]
+secs = [s for s in re.split(rb"(?m)^(?=diff --git |From [0-9a-f]{40} |\x01commit:)", open(src, "rb").read()) if s]
 idx_oid = lambda s: (m.group(1).decode("ascii") if (m := re.search(rb"(?m)^index [0-9a-f]+\.\.([0-9a-f]+)", s)) and set(m.group(1)) != {ord("0")} else "")
-need = sorted({o for s in secs if not s.startswith(b"From ") and b"\x00" not in s and (o := idx_oid(s))}) if repo else []
+need = sorted({o for s in secs if s.startswith(b"diff --git ") and b"\x00" not in s and (o := idx_oid(s))}) if repo else []
 bcache = {}
 if need:
     p = subprocess.Popen(["git", "-C", repo, "cat-file", "--batch"], stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL)
@@ -248,7 +251,7 @@ if need:
     p.wait()
 open(dst, "wb").write(b"".join(
     b"\n".join(l for l in s.split(b"\n@@ ", 1)[0].split(b"\n") if not l.startswith(b"+++ ") and b"\x00" not in l) + b"\n"
-    if not s.startswith(b"From ") and (b"\x00" in s or bcache.get(idx_oid(s), False)) else s for s in secs))
+    if s.startswith(b"diff --git ") and (b"\x00" in s or bcache.get(idx_oid(s), False)) else s for s in secs))
 PY
 }
 
@@ -341,6 +344,8 @@ if [ "$LIST_CONFIGURED" -eq 0 ]; then
   exit 0
 fi
 [ -f "$LIST_PATH" ] && [ -r "$LIST_PATH" ] || die "configured private-names list cannot be read"
+allow_path=''
+if [ -e "$ALLOW_FILE" ] || [ -L "$ALLOW_FILE" ]; then { [ -f "$ALLOW_FILE" ] && [ -r "$ALLOW_FILE" ]; } || die "configured public-privacy-allow list cannot be read"; allow_path=$ALLOW_FILE; fi
 tmp=$(mktemp -d "${TMPDIR:-/tmp}/fm-private-names.XXXXXX") || exit 1
 trap 'rm -rf "$tmp"' EXIT
 tr -d '\r' < "$LIST_PATH" | awk '!/^[[:space:]]*(#|$)/' > "$tmp/pat" || die "configured private-names list cannot be read"
@@ -409,7 +414,7 @@ else
   changes=("${log[@]}" --root --diff-merges=remerge --format=)
   "${changes[@]}" --name-only -z --diff-filter=ACR "${revs[@]}" > "$tmp/names.z" || die "cannot list the commits"
   tr '\0' '\n' < "$tmp/names.z" | awk 'NF' > "$tmp/names"
-  "${changes[@]}" -p -U0 --inter-hunk-context=0 --no-color --no-ext-diff --no-textconv --text \
+  "${log[@]}" --root --diff-merges=remerge --format='%x01commit:%h' -p -U0 --inter-hunk-context=0 --no-color --no-ext-diff --no-textconv --text \
     --no-relative --src-prefix=a/ --dst-prefix=b/ "${revs[@]}" > "$tmp/patch.raw" || die "cannot read the commits"
   strip_binary_sections "$repo" "$tmp/patch.raw" "$tmp/patch"
   parse_diff "$tmp/meta" "$tmp/text" /dev/null < "$tmp/patch" || die "cannot read a changed path in the diff"
@@ -420,24 +425,28 @@ fi
 HOST_NAME=$(hostname 2>/dev/null || uname -n 2>/dev/null || true)
 ACCOUNT_NAME=$(id -un 2>/dev/null || printf '%s' "${USER:-${LOGNAME:-}}")
 py_rc=0
-python3 - "$mode" "$full_mode" "$tmp/pat" "${HOME:-}" "$HOST_NAME" "$ACCOUNT_NAME" \
+python3 - "$mode" "$full_mode" "$tmp/pat" "$allow_path" "${HOME:-}" "$HOST_NAME" "$ACCOUNT_NAME" \
   "$tmp/meta" "$tmp/text" "$tmp/names" "$tmp/branches" "$project_label" "$hook_label" "$mode_label" "$redact_tmp" "$tmp/in" \
   "$ALLOW_STATE_FILE" "$SCRIPT_SELF" "$@" <<'PY' || py_rc=$?
 import collections, hashlib, json, os, re, shlex, subprocess, sys
-(mode, full_arg, pat_path, home_dir, host_name, acct_name,
+(mode, full_arg, pat_path, allow_path, home_dir, host_name, acct_name,
  meta_path, text_path, names_path, branches_path, proj_lbl, hook_lbl, mode_lbl, redact_tmp, stdin_src,
- allow_state_path, self_bin) = sys.argv[1:18]
-extra, full = sys.argv[18:], (full_arg == "1" or mode == "redact-gh")
+ allow_state_path, self_bin) = sys.argv[1:19]
+extra, full = sys.argv[19:], (full_arg == "1" or mode == "redact-gh")
 def err(msg): sys.stderr.write(f"fm-private-names: {msg}\n"); sys.exit(1)
 enc = lambda v: v.encode("utf-8", errors="surrogateescape")
-def grep(opts, data):
-    p = subprocess.run(["grep", "-a", "-E", "-i", *opts, "-f", pat_path], input=data, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL)
+def read_lines(path): return open(path, "r", encoding="utf-8", errors="surrogateescape", newline="\n")
+def grep(opts, data, use_file=True):
+    cmd = ["grep", "-a", "-E", "-i", *opts] + (["-f", pat_path] if use_file else [])
+    p = subprocess.run(cmd, input=data, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL)
     if p.returncode > 1: err("private-names pattern check failed")
     return p.stdout.split(b"\n")[:-1]
+allow = {re.sub(r"\s+", " ", re.split(r"\s+#", l.strip(), maxsplit=1)[0]).strip().lower()
+         for l in (open(allow_path, "r", encoding="utf-8", errors="replace") if allow_path else ()) if l.strip() and not l.lstrip().startswith("#")}
 tok_re = lambda vs: re.compile(r"(?<![A-Za-z0-9])(?:" + "|".join(re.escape(v) for v in sorted(vs, key=len, reverse=True)) + r")(?![A-Za-z0-9])", re.IGNORECASE) if vs else None
 h = host_name.strip().rstrip(".")
-hc = list(dict.fromkeys(c.lower() for c in ([h, h.split(".", 1)[0]] if "." in h else [h]) if len(c) >= 2 and c.lower() not in {"localhost", "localhost.localdomain", "localdomain"}))
-ac = [acct_name.strip().lower()] if len(acct_name.strip()) >= 2 else []
+hc = list(dict.fromkeys(c.lower() for c in ([h, h.split(".", 1)[0]] if "." in h else [h]) if len(c) >= 2 and c.lower() not in {"localhost", "localhost.localdomain", "localdomain"} and c.lower() not in allow))
+ac = [acct_name.strip().lower()] if len(acct_name.strip()) >= 2 and acct_name.strip().lower() not in allow else []
 host_re, acct_re = (tok_re(hc), tok_re(ac)) if full else (None, None)
 sl, td = "/", "~"
 hr, ur, wr = sl + "home" + sl, sl + "Users" + sl, r"[A-Za-z]:[\\/]+[Uu]sers[\\/]+"
@@ -455,15 +464,27 @@ if full:
                re.compile(r"file://(?:" + re.escape(hr) + "|" + re.escape(ur) + ")")]
     redact_h += [re.compile(p.pattern + tail) for p in broad_h]
 prose_h = broad_h + narrow_h
+pats = [l.rstrip("\n") for l in read_lines(pat_path) if l.rstrip("\n")]
 def redact(txt):
     cnt, out = collections.Counter(), txt
     for rx in redact_h:
         out, n = rx.subn("[redacted]", out); cnt["home-path"] += n
-    data, parts, pos = enc(out), [], 0
-    for hit in grep(["-b", "-o"], data.replace(b"\r", b"\n")):
-        off, found = hit.split(b":", 1)
-        parts += [data[pos:int(off)], b"[redacted]"]; pos = int(off) + len(found); cnt["private-list"] += 1
-    out = b"".join(parts + [data[pos:]]).decode("utf-8", errors="surrogateescape")
+    data = enc(out)
+    norm = data.replace(b"\r", b"\n")
+    if grep(["-l"], norm):
+        spans = []
+        for pat in pats:
+            for hit in grep(["-b", "-o", "-e", pat], norm, use_file=False):
+                off, found = hit.split(b":", 1)
+                if found: spans.append((int(off), int(off) + len(found)))
+        merged = []
+        for s, e in sorted(spans):
+            if merged and s <= merged[-1][1]: merged[-1] = (merged[-1][0], max(merged[-1][1], e))
+            else: merged.append((s, e))
+        parts, pos = [], 0
+        for s, e in merged:
+            parts += [data[pos:s], b"[redacted]"]; pos = e; cnt["private-list"] += 1
+        out = b"".join(parts + [data[pos:]]).decode("utf-8", errors="surrogateescape")
     for k, rx in (("host-name", host_re), ("account-name", acct_re)):
         if rx:
             out, n = rx.subn("[redacted]", out); cnt[k] += n
@@ -512,12 +533,14 @@ if allow_state_path and os.path.exists(allow_state_path):
 def line_hash(t, txt):
     return hashlib.sha256(enc(f"{'commit-message' if t.startswith('commit:') else t}\0{txt}")).hexdigest()
 def is_prose(t): return t.startswith("commit:") or t in ("commit-message", "pr-title", "pr-body", "merge-arguments", "merge-body-file")
-def read_lines(path): return open(path, "r", encoding="utf-8", errors="surrogateescape", newline="\n")
 names = sorted(set(l.rstrip("\n") for l in read_lines(names_path) if l.rstrip("\n")))
 branches = sorted(set(l.strip() for l in read_lines(branches_path) if l.strip())) if full else []
-rows = [(*ml.rstrip("\n").partition("\t")[::2], tl.rstrip("\r\n")) for ml, tl in zip(read_lines(meta_path), read_lines(text_path))]
-paths = sorted({t for t, _, _ in rows if not is_prose(t)})
-subjects = names + branches + paths + [txt for _, _, txt in rows]
+def parse_meta(ml):
+    parts = ml.rstrip("\n").split("\t")
+    return parts[0], parts[1], (parts[2] if len(parts) > 2 else "")
+rows = [(*parse_meta(ml), tl.rstrip("\r\n")) for ml, tl in zip(read_lines(meta_path), read_lines(text_path))]
+paths = sorted({t for t, _, _, _ in rows if not is_prose(t)})
+subjects = names + branches + paths + [txt for _, _, _, txt in rows]
 listed = {subjects[int(hit.split(b":", 1)[0]) - 1] for hit in grep(["-n"], b"".join(enc(v) + b"\n" for v in subjects))}
 def kinds_for(txt, shape):
     ks = []
@@ -536,7 +559,10 @@ def check(txt, shape, t, label, ln):
     for k in ks: findings.setdefault((label, ln, k if full else ""), (label, ln, k, digest))
 for i, nm in enumerate(names, 1): check(nm, "path", "(added-file-name)", "(added-file-name)", str(i))
 bad = {p: f"(redacted-file-{i})" for i, p in enumerate(paths, 1) if kinds_for(p, "path")}
-for t, ln, txt in rows: check(txt, "prose" if is_prose(t) else "added", t, bad.get(t, t), ln)
+for t, ln, com, txt in rows:
+    base_lbl = bad.get(t, t)
+    lbl = f"{com}:{base_lbl}" if com else base_lbl
+    check(txt, "prose" if is_prose(t) else "added", t, lbl, ln)
 for i, br in enumerate(branches, 1): check(br, "path", "(branch-name)", "(branch-name)", str(i))
 findings = list(findings.values())
 if not findings: sys.exit(0)

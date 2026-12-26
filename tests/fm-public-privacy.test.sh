@@ -91,7 +91,7 @@ SH
 
 allow_from_stop() {  # <env-dir> <stop-output> [reason]
   local cmd
-  cmd=$(printf '%s\n' "$2" | tail -n 1 | sed "s/^.*real private name: //; s/<why it is not a private name>/${3:-generic word}/")
+  cmd=$(printf '%s\n' "$2" | grep 'Use only when the line holds no real private name:' | tail -n 1 | sed "s/^.*real private name: //; s/<why it is not a private name>/${3:-generic word}/")
   run_in_env "$1" bash -c "$cmd" 2>&1
 }
 
@@ -235,19 +235,27 @@ test_commit_push_all_kinds_and_worktree_hookspath() {
   printf 'bad sample-shop\n' > "$r/leak.txt"
   git -C "$r" add leak.txt
   GIT_CONFIG_GLOBAL=/dev/null git -C "$r" commit -qm "add leak"
-  local sha; sha=$(git -C "$r" rev-parse HEAD)
+  local sha short_sha; sha=$(git -C "$r" rev-parse HEAD); short_sha=$(git -C "$r" rev-parse --short HEAD)
   git -C "$r" config extensions.worktreeConfig true
   mkdir -p "$d/empty-hooks"
   git -C "$r" config --worktree core.hooksPath "$d/empty-hooks"
   out=$(run_in_env "$d" git -C "$r" push "$bare" "$sha:refs/heads/fm/sample-shop-branch" 2>&1); rc=$?
   expect_code 1 "$rc" "pre-push must still run and refuse even when config.worktree overrides core.hooksPath"
   assert_contains "$out" "hook=pre-push" "identifies pre-push hook"
-  assert_contains "$out" "leak.txt:1: private-list" "reports leaked file:line"
+  assert_contains "$out" "$short_sha:leak.txt:1: private-list" "reports leaked commit:file:line"
   assert_contains "$out" "(branch-name):1: private-list" "reports leaked pushed branch name"
   assert_not_contains "$out" "sample-shop" "never prints listed word on push refusal"
   if git -C "$bare" rev-parse --verify --quiet refs/heads/fm/sample-shop-branch >/dev/null 2>&1; then
     fail "refused push must not reach remote"
   fi
+
+  # 5. config/public-privacy-allow clears an allowed host or account name globally.
+  printf 'cedar-box # allowed machine label\n' > "$d/home/config/public-privacy-allow"
+  git -C "$r" checkout -q -b fm/allow-test main
+  printf 'mentions cedar-box cleanly\n' > "$r/ok-host.txt"
+  git -C "$r" add ok-host.txt
+  out=$(run_in_env "$d" git -C "$r" commit -m "allowed host" 2>&1); rc=$?
+  expect_code 0 "$rc" "allow-list must clear allowed host-name: $out"
 
   pass "hooks catch all 4 kinds across added lines, filenames, commit messages, and branch names even with worktree core.hooksPath"
 }
@@ -347,6 +355,45 @@ test_gh_wrapper_blanks_public_pr_text_and_skips_private() {
   expect_code 0 "$rc" "gh pr new blanks like create: $out"
   assert_grep 'see [redacted]' "$log" "a line anchor applies to each body line"
   assert_no_grep 'sample-shop' "$log" "real gh never receives the listed word"
+
+  # 6. PR URL argument beats GH_REPO and -R; remote fallback treats public/unknown upstream as public.
+  printf 'sample-shop\nshop-admin\nacme[[:space:]]+corp\n' > "$d/list.txt"
+  : > "$log"
+  out=$(FAKE_GH_LOG="$log" GH_REPO="dmealing/private-app" run_in_env "$d" \
+    gh pr edit https://github.com/dmealing/axi-toolkit/pull/1 --body "has sample-shop and Acme  Corp" 2>&1); rc=$?
+  expect_code 0 "$rc" "public PR URL must beat private GH_REPO: $out"
+  assert_grep '[has [redacted] and [redacted]]' "$log" "PR URL target blanks even with private GH_REPO and grep -E classes"
+  assert_no_regex 'sample-shop|Acme  Corp' "$log" "real gh never receives unblanked text for public PR URL"
+
+  : > "$log"
+  out=$(FAKE_GH_LOG="$log" run_in_env "$d" \
+    gh pr edit -R dmealing/private-app https://github.com/dmealing/axi-toolkit/pull/1 --body "has sample-shop" 2>&1); rc=$?
+  expect_code 0 "$rc" "public PR URL must beat private -R: $out"
+  assert_grep '[has [redacted]]' "$log" "PR URL target blanks even with private -R"
+
+  local r_fork="$d/fork-repo"
+  init_repo "$r_fork" "git@github.com:dmealing/private-fork.git"
+  git -C "$r_fork" remote add upstream "git@github.com:dmealing/axi-toolkit.git"
+  : > "$log"
+  out=$(cd "$r_fork" && FAKE_GH_LOG="$log" run_in_env "$d" \
+    gh pr create --title "Fork PR" --body "mentions sample-shop" 2>&1); rc=$?
+  expect_code 0 "$rc" "private origin with public upstream must blank PR text: $out"
+  assert_grep '[mentions [redacted]]' "$log" "public upstream forces blanking on remote fallback"
+  git -C "$r_fork" remote set-url upstream "git@github.com:dmealing/private-upstream.git"
+  : > "$log"
+  out=$(cd "$r_fork" && FAKE_GH_LOG="$log" run_in_env "$d" \
+    gh pr create --title "Private fork PR" --body "mentions sample-shop" 2>&1); rc=$?
+  expect_code 0 "$rc" "private origin with private upstream stays untouched: $out"
+  assert_grep '[mentions sample-shop]' "$log" "both remotes private passes untouched"
+
+  # 7. Overlapping list matches merge spans so the whole union is blanked.
+  : > "$log"
+  out=$(FAKE_GH_LOG="$log" run_in_env "$d" gh pr create --repo dmealing/axi-toolkit \
+    --title "Fix sample-shop-admin" --body "see sample-shop-admin here" 2>&1); rc=$?
+  expect_code 0 "$rc" "overlapping list patterns must pass after union blanking: $out"
+  assert_grep '[Fix [redacted]]' "$log" "title blanks whole overlapping union"
+  assert_grep '[see [redacted] here]' "$log" "body blanks whole overlapping union without leaving -admin"
+  assert_no_regex 'sample-shop|shop-admin|-admin' "$log" "overlapping match leaves no trailing fragment"
 
   pass "gh wrapper blanks private details in public PR titles/descriptions, prints count, and skips private repos"
 }
@@ -566,13 +613,14 @@ test_false_match_allow_override_across_all_stops() {
   expect_code 1 "$rc" "changed line must stop again at pre-commit"
   assert_contains "$out" "fixture.txt:2: private-list" "changed line reports file:line"
   GIT_CONFIG_GLOBAL=/dev/null git -C "$r" commit -qm "bypass commit to test validation and merge"
+  local sha_edit; sha_edit=$(git -C "$r" rev-parse --short HEAD)
   out=$(cd "$r" && FM_HOME="$sm_home" FM_CONFIG_OVERRIDE="$sm_home/config" FM_STATE_OVERRIDE="$sm_home/state" \
     GIT_CONFIG_GLOBAL="$d/gitconfig" PATH="$probe_bin:$d/fakebin:$d/real-gh-bin:$PATH" \
     bash "$ROOT/bin/fm-validation-admit.sh" 2>&1); rc=$?
   expect_code 1 "$rc" "changed line must stop again at validation-admit"
   last_line=$(printf '%s\n' "$out" | tail -n 1)
   assert_contains "$last_line" "Use only when the line holds no real private name:" "validation-admit ends with allow warning"
-  assert_contains "$last_line" "# fixture.txt:2" "validation-admit ends with the allow command for the changed line"
+  assert_contains "$last_line" "# $sha_edit:fixture.txt:2" "validation-admit ends with the allow command for the changed line and commit"
 
   # 6. Unreadable list still stops even when allow state exists!
   printf '%s\n' "$d/missing-list.txt" > "$d/home/config/private-names-list"
@@ -623,7 +671,10 @@ test_name_allow_and_editor_comments() {
   expect_code 1 "$rc" "a changed branch name stops again: $out"
 
   git -C "$r" checkout -q -b feat/editor
-  printf '#!/bin/sh\n{ echo clean subject; cat "$1"; } > "$1.new" && mv "$1.new" "$1"\n' > "$d/editor"
+  cat > "$d/editor" <<'SH'
+#!/bin/sh
+{ echo clean subject; cat "$1"; } > "$1.new" && mv "$1.new" "$1"
+SH
   chmod +x "$d/editor"
   git -C "$r" rm -qf sample-shop.py
   out=$(GIT_EDITOR="$d/editor" run_in_env "$d" git -C "$r" commit -v 2>&1); rc=$?
@@ -632,7 +683,100 @@ test_name_allow_and_editor_comments() {
   pass "file and branch name matches are overridable until changed; editor comments are ignored"
 }
 
+# Two unpushed commits touching the same path and line give two separate stops
+# carrying their short commits, and printed allow commands work as printed for
+# both normal files and lines inside hidden-named files.
+test_two_commits_same_line_and_hidden_file_allow() {
+  local d r bare c1 c2 c3 c4 out rc
+  d=$(make_env two-commits)
+  run_in_env "$d" bash "$PUB" install --config "$d/home/config" --enforce all >/dev/null 2>&1 || fail "install failed"
+  printf 'sample-shop\nacme[[:space:]]+corp\nclient-[[:digit:]]+\n\\<quartz\\>\n' > "$d/list.txt"
+
+  r="$d/axi-toolkit"
+  bare="$d/axi-toolkit.git"
+  git init -q --bare "$bare"
+  init_repo "$r" "git@github.com:dmealing/axi-toolkit.git"
+  git -C "$r" remote add dest "$bare"
+  GIT_CONFIG_GLOBAL=/dev/null git -C "$r" push -q dest main
+  git -C "$r" checkout -q -b feat/two-commits
+
+  # Verify grep -E POSIX classes and word boundaries in pre-commit (plain file:line label).
+  printf 'ok\nAcme  Corp client-7 quartz\n' > "$r/ere.txt"
+  git -C "$r" add ere.txt
+  out=$(run_in_env "$d" git -C "$r" commit -m "ere test" 2>&1); rc=$?
+  expect_code 1 "$rc" "grep -E POSIX classes must stop on pre-commit"
+  assert_contains "$out" "ere.txt:2: private-list" "pre-commit keeps plain file:line label"
+  git -C "$r" reset -q HEAD ere.txt && rm -f "$r/ere.txt"
+
+  # Two commits writing different text to fixture.txt:2 must produce two separate stops with short commits.
+  printf 'line1\nfirst commit sample-shop\n' > "$r/fixture.txt"
+  git -C "$r" add fixture.txt
+  GIT_CONFIG_GLOBAL=/dev/null git -C "$r" commit -qm "c1"
+  c1=$(git -C "$r" rev-parse --short HEAD)
+  printf 'line1\nsecond commit sample-shop\n' > "$r/fixture.txt"
+  git -C "$r" add fixture.txt
+  GIT_CONFIG_GLOBAL=/dev/null git -C "$r" commit -qm "c2"
+  c2=$(git -C "$r" rev-parse --short HEAD)
+
+  out=$(run_in_env "$d" git -C "$r" push -q dest feat/two-commits 2>&1); rc=$?
+  expect_code 1 "$rc" "two commits on same path:line must stop on pre-push"
+  assert_contains "$out" "$c2:fixture.txt:2: private-list" "newer commit has its own commit:file:line stop"
+  assert_contains "$out" "$c1:fixture.txt:2: private-list" "older commit has its own commit:file:line stop"
+  assert_contains "$out" "# $c2:fixture.txt:2" "hint names exact commit and line"
+  assert_not_contains "$out" "sample-shop" "never prints matched text"
+
+  # Allowing c2 leaves c1 stopped with c1's own commit hint.
+  out=$(allow_from_stop "$d" "$out" "c2 false match"); rc=$?
+  expect_code 0 "$rc" "printed allow command for c2 must succeed: $out"
+  out=$(run_in_env "$d" git -C "$r" push -q dest feat/two-commits 2>&1); rc=$?
+  expect_code 1 "$rc" "older commit c1 must stay stopped after c2 is allowed"
+  assert_not_contains "$out" "$c2:fixture.txt:2" "allowed c2 is no longer listed"
+  assert_contains "$out" "$c1:fixture.txt:2: private-list" "older commit c1 still stops"
+  assert_contains "$out" "# $c1:fixture.txt:2" "hint now names c1 commit and line"
+
+  # Allowing c1's printed command lets the push succeed.
+  out=$(allow_from_stop "$d" "$out" "c1 false match"); rc=$?
+  expect_code 0 "$rc" "printed allow command for c1 must succeed: $out"
+  out=$(run_in_env "$d" git -C "$r" push -q dest feat/two-commits 2>&1); rc=$?
+  expect_code 0 "$rc" "push passes once both commit lines are allowed: $out"
+
+  # Hidden-named file touched in two commits: filename + two separate redacted-file commit stops, all overridable as printed.
+  git -C "$r" checkout -q -b feat/hidden-file main
+  printf 'hidden first sample-shop\n' > "$r/sample-shop.py"
+  git -C "$r" add sample-shop.py
+  GIT_CONFIG_GLOBAL=/dev/null git -C "$r" commit -qm "c3"
+  c3=$(git -C "$r" rev-parse --short HEAD)
+  printf 'hidden second sample-shop\n' > "$r/sample-shop.py"
+  git -C "$r" add sample-shop.py
+  GIT_CONFIG_GLOBAL=/dev/null git -C "$r" commit -qm "c4"
+  c4=$(git -C "$r" rev-parse --short HEAD)
+
+  out=$(run_in_env "$d" git -C "$r" push -q dest feat/hidden-file 2>&1); rc=$?
+  expect_code 1 "$rc" "hidden-named file with two commits must stop"
+  assert_contains "$out" "(added-file-name):1: private-list" "stops on hidden file name"
+  assert_contains "$out" "$c4:(redacted-file-1):1: private-list" "stops on c4 line in hidden file with short commit"
+  assert_contains "$out" "$c3:(redacted-file-1):1: private-list" "stops on c3 line in hidden file with short commit"
+  assert_not_contains "$out" "sample-shop" "never prints hidden file name or content"
+  out=$(allow_from_stop "$d" "$out" "allow hidden filename"); rc=$?
+  expect_code 0 "$rc" "printed allow works for hidden file name: $out"
+  out=$(run_in_env "$d" git -C "$r" push -q dest feat/hidden-file 2>&1); rc=$?
+  expect_code 1 "$rc" "c4 and c3 lines still stop after filename allow"
+  assert_contains "$out" "# $c4:(redacted-file-1):1" "hint names c4 redacted-file line"
+  out=$(allow_from_stop "$d" "$out" "allow c4 hidden line"); rc=$?
+  expect_code 0 "$rc" "printed allow works for c4 hidden-file line: $out"
+  out=$(run_in_env "$d" git -C "$r" push -q dest feat/hidden-file 2>&1); rc=$?
+  expect_code 1 "$rc" "c3 hidden-file line still stops after c4 allow"
+  assert_contains "$out" "# $c3:(redacted-file-1):1" "hint names c3 redacted-file line"
+  out=$(allow_from_stop "$d" "$out" "allow c3 hidden line"); rc=$?
+  expect_code 0 "$rc" "printed allow works for c3 hidden-file line: $out"
+  out=$(run_in_env "$d" git -C "$r" push -q dest feat/hidden-file 2>&1); rc=$?
+  expect_code 0 "$rc" "push passes once hidden filename and both commit lines are allowed: $out"
+
+  pass "two commits on the same path:line and hidden-named files report separate commit-tagged stops and pass via printed allow commands"
+}
+
 test_name_allow_and_editor_comments
+test_two_commits_same_line_and_hidden_file_allow
 test_install_status_remove_and_no_bypass
 test_commit_push_all_kinds_and_worktree_hookspath
 test_report_only_default_and_one_setting_flip

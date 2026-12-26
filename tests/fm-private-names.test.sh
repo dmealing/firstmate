@@ -92,7 +92,7 @@ test_unconfigured_and_unreadable_list() {
 }
 
 test_added_lines_base_exclusion_and_no_leak() {
-  local h="$TMP_ROOT/home-lines" r list out rc
+  local h="$TMP_ROOT/home-lines" r list out rc sha
   r=$(make_repo lines)
   list=$(make_list lines)
 
@@ -111,28 +111,30 @@ test_added_lines_base_exclusion_and_no_leak() {
   out=$(pn "$h" "$list" "$r" main..HEAD); rc=$?
   expect_code 0 "$rc" "line already on merge-base must never count when base moved"
 
-  # Adding lines with different case / ERE patterns must stop and print only file:line.
+  # Adding lines with different case / ERE patterns must stop and print only commit:file:line.
   printf 'ok\nAdded SAMPLE-SHOP here\nstill ok\nref PLUTO42 end\nAcme  Corp\na\rQUARTZ\n' > "$r/new.txt"
   commit_all "$r" "add file"
+  sha=$(git -C "$r" rev-parse --short HEAD)
   out=$(pn "$h" "$list" "$r" main..HEAD); rc=$?
   expect_code 1 "$rc" "added lines matching list must refuse"
-  assert_findings "$out" $'new.txt:2\nnew.txt:4\nnew.txt:5\nnew.txt:6' "output must be exact file:line only"
+  assert_findings "$out" "$sha:new.txt:2"$'\n'"$sha:new.txt:4"$'\n'"$sha:new.txt:5"$'\n'"$sha:new.txt:6" "output must be exact commit:file:line only"
   assert_not_contains "$out" "SAMPLE-SHOP" "output must never print the private name"
 
-  pass "added lines are caught by ERE/case-insensitively, base lines excluded, output is file:line only"
+  pass "added lines are caught by ERE/case-insensitively, base lines excluded, output is commit:file:line only"
 }
 
 # A push publishes every commit, so a later commit cannot undo an earlier one.
 test_every_commit_of_the_range_is_checked() {
-  local h="$TMP_ROOT/home-history" r list out rc
+  local h="$TMP_ROOT/home-history" r list out rc sha
   r=$(make_repo history)
   list=$(make_list history)
   printf 'ok\nsample-shop\n' > "$r/temp.txt"
   commit_all "$r" "add"
+  sha=$(git -C "$r" rev-parse --short HEAD)
   git -C "$r" rm -q temp.txt && git -C "$r" commit -qm "remove again"
   out=$(pn "$h" "$list" "$r" main..HEAD); rc=$?
   expect_code 1 "$rc" "a name added then removed is still published"
-  assert_findings "$out" "temp.txt:2" "the earlier commit's line is reported"
+  assert_findings "$out" "$sha:temp.txt:2" "the earlier commit's line is reported"
   assert_not_contains "$out" "sample-shop" "refusal must never print the name"
 
   # A name written only while resolving a merge is published too.
@@ -146,15 +148,16 @@ test_every_commit_of_the_range_is_checked() {
   git -C "$r" merge -q main >/dev/null 2>&1 && fail "fixture merge must conflict"
   printf 'resolved\nsample-shop\n' > "$r/both.txt"
   commit_all "$r" "resolve"
+  sha=$(git -C "$r" rev-parse --short HEAD)
   out=$(pn "$h" "$list" "$r" main..HEAD); rc=$?
   expect_code 1 "$rc" "a name added by a merge resolution must refuse"
-  assert_findings "$out" "both.txt:2" "merge resolution reports file:line"
+  assert_findings "$out" "$sha:both.txt:2" "merge resolution reports commit:file:line"
 
   pass "every commit of the range is checked, merge resolutions included"
 }
 
 test_user_diff_settings_and_awkward_paths() {
-  local h="$TMP_ROOT/home-paths" r list out rc
+  local h="$TMP_ROOT/home-paths" r list out rc sha
   r=$(make_repo paths)
   list=$(make_list paths)
   git -C "$r" config diff.noprefix true
@@ -165,13 +168,14 @@ test_user_diff_settings_and_awkward_paths() {
   printf 'sample-shop\n' > "$r/with space.txt"
   printf 'sample-shop\n' > "$r/quo\"te.txt"
   commit_all "$r" "awkward files"
+  sha=$(git -C "$r" rev-parse --short HEAD)
   out=$(pn "$h" "$list" "$r" main..HEAD); rc=$?
   expect_code 1 "$rc" "user diff settings must not hide added lines"
-  assert_findings "$out" $'blob.dat:1\nquo"te.txt:1\nwith space.txt:1' \
-    "binary-marked, quoted, and spaced paths report file:line" 1
+  assert_findings "$out" "$sha:blob.dat:1"$'\n'"$sha:quo\"te.txt:1"$'\n'"$sha:with space.txt:1" \
+    "binary-marked, quoted, and spaced paths report commit:file:line" 1
   assert_not_contains "$out" "sample-shop" "refusal must never print the name"
 
-  pass "diff settings, -diff attributes, and awkward paths still report file:line"
+  pass "diff settings, -diff attributes, and awkward paths still report commit:file:line"
 }
 
 test_filenames_and_commit_messages() {
@@ -227,7 +231,7 @@ SH
 }
 
 test_public_vs_private_visibility() {
-  local h="$TMP_ROOT/home-vis" r list fakebin out rc
+  local h="$TMP_ROOT/home-vis" r list fakebin out rc sha
   list=$(make_list vis)
   fakebin=$(make_forge_vis_fakebin "$TMP_ROOT/forge-vis")
 
@@ -236,27 +240,29 @@ test_public_vs_private_visibility() {
   git -C "$r" remote add origin "git@github.com:example/sample.git"
   printf 'sample-shop\n' > "$r/hit.txt"
   commit_all "$r" "hit"
+  sha=$(git -C "$r" rev-parse --short HEAD)
 
   out=$(PATH="$fakebin:$PATH" FAKE_GH_PRIVATE=true pn "$h" "$list" "$r" main..HEAD); rc=$?
   expect_code 0 "$rc" "private GitHub repo must skip check"
   out=$(PATH="$fakebin:$PATH" FAKE_GH_PRIVATE=false pn "$h" "$list" "$r" main..HEAD); rc=$?
   expect_code 1 "$rc" "public GitHub repo must refuse"
-  assert_findings "$out" "hit.txt:1" "public GitHub repo reports file:line"
+  assert_findings "$out" "$sha:hit.txt:1" "public GitHub repo reports commit:file:line"
   out=$(PATH="$fakebin:$PATH" FAKE_GH_PRIVATE='' pn "$h" "$list" "$r" main..HEAD); rc=$?
   expect_code 1 "$rc" "unknown GitHub visibility must fail closed and refuse"
-  assert_findings "$out" "hit.txt:1" "unknown visibility reports file:line"
+  assert_findings "$out" "$sha:hit.txt:1" "unknown visibility reports commit:file:line"
 
   # GitLab: private skips, public or internal refuses.
   r=$(make_repo vis-gl)
   git -C "$r" remote add origin "https://gitlab.example/group/subgroup/proj.git"
   printf 'sample-shop\n' > "$r/hit.txt"
   commit_all "$r" "hit"
+  sha=$(git -C "$r" rev-parse --short HEAD)
 
   out=$(PATH="$fakebin:$PATH" FAKE_GLAB_VISIBILITY=private pn "$h" "$list" "$r" main..HEAD); rc=$?
   expect_code 0 "$rc" "private GitLab repo must skip check"
   out=$(PATH="$fakebin:$PATH" FAKE_GLAB_VISIBILITY=public pn "$h" "$list" "$r" main..HEAD); rc=$?
   expect_code 1 "$rc" "public GitLab repo must refuse"
-  assert_findings "$out" "hit.txt:1" "public GitLab repo reports file:line"
+  assert_findings "$out" "$sha:hit.txt:1" "public GitLab repo reports commit:file:line"
   out=$(PATH="$fakebin:$PATH" FAKE_GLAB_VISIBILITY=internal pn "$h" "$list" "$r" main..HEAD); rc=$?
   expect_code 1 "$rc" "internal GitLab repo must refuse"
 
@@ -265,12 +271,13 @@ test_public_vs_private_visibility() {
   git -C "$r" remote add origin "ssh://git@forgejo.example:2222/owner/repo.git"
   printf 'sample-shop\n' > "$r/hit.txt"
   commit_all "$r" "hit"
+  sha=$(git -C "$r" rev-parse --short HEAD)
 
   out=$(PATH="$fakebin:$PATH" FAKE_TEA_PRIVATE=true pn "$h" "$list" "$r" main..HEAD); rc=$?
   expect_code 0 "$rc" "private Forgejo repo must skip check"
   out=$(PATH="$fakebin:$PATH" FAKE_TEA_PRIVATE=false pn "$h" "$list" "$r" main..HEAD); rc=$?
   expect_code 1 "$rc" "public Forgejo repo must refuse"
-  assert_findings "$out" "hit.txt:1" "public Forgejo repo reports file:line"
+  assert_findings "$out" "$sha:hit.txt:1" "public Forgejo repo reports commit:file:line"
   out=$(PATH="$fakebin:$PATH" FAKE_TEA_PRIVATE='' pn "$h" "$list" "$r" main..HEAD); rc=$?
   expect_code 1 "$rc" "unknown Forgejo visibility must fail closed and refuse"
 
@@ -384,7 +391,7 @@ test_pre_push_hook() {
 }
 
 test_secondmate_inherits_private_names_setting() {
-  local primary="$TMP_ROOT/home-primary" sm="$TMP_ROOT/home-sm" list r out rc
+  local primary="$TMP_ROOT/home-primary" sm="$TMP_ROOT/home-sm" list r out rc sha
   list=$(make_list inherit)
   r=$(make_repo inherit)
   mkdir -p "$primary/config" "$sm/config"
@@ -401,9 +408,10 @@ test_secondmate_inherits_private_names_setting() {
 
   printf 'sample-shop\n' > "$r/sm-hit.txt"
   commit_all "$r" "sm hit"
+  sha=$(git -C "$r" rev-parse --short HEAD)
   out=$(FM_HOME="$sm" FM_CONFIG_OVERRIDE="$sm/config" bash "$SCRIPT" "$r" main..HEAD 2>&1); rc=$?
   expect_code 1 "$rc" "secondmate home enforces the inherited private-names list"
-  assert_findings "$out" "sm-hit.txt:1" "secondmate refusal prints file:line only"
+  assert_findings "$out" "$sha:sm-hit.txt:1" "secondmate refusal prints commit:file:line only"
   assert_not_contains "$out" "sample-shop" "secondmate refusal never prints the name"
 
   pass "a secondmate home inherits config/private-names-list and enforces it"

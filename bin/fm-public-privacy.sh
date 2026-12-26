@@ -126,10 +126,29 @@ cmd_gh_wrap() {
   done
   [ "$sub2" != new ] || sub2=create
   if [ "$sub1" != pr ] || [ "$help" -eq 1 ] || { [ "$sub2" != create ] && [ "$sub2" != edit ]; }; then exec "$real_gh" "$@"; fi
-  cfg=$(cfg_dir); spec=${rarg:-${GH_REPO:-}}
-  if [ -n "$spec" ]; then case "$spec" in *://*|*@*:*) turl=$spec ;; */*/*) turl="https://$spec" ;; */*) turl="https://${GH_HOST:-github.com}/$spec" ;; *) turl=$spec ;; esac
-  else case "$uarg" in https://*/pull/*|http://*/pull/*) turl=${uarg%/pull/*} ;; *) turl=$(git remote get-url origin </dev/null 2>/dev/null || true) ;; esac; fi
-  [ -n "$turl" ] && FM_CONFIG_OVERRIDE="$cfg" bash "$SCANNER" --is-private "$turl" && exec "$real_gh" "$@"
+  local is_priv=0 origin_u='' upstream_u=''
+  cfg=$(cfg_dir)
+  case "$uarg" in
+    https://*/pull/*|http://*/pull/*) turl=${uarg%/pull/*} ;;
+    *)
+      spec=${rarg:-${GH_REPO:-}}
+      if [ -n "$spec" ]; then
+        case "$spec" in *://*|*@*:*) turl=$spec ;; */*/*) turl="https://$spec" ;; */*) turl="https://${GH_HOST:-github.com}/$spec" ;; *) turl=$spec ;; esac
+      fi ;;
+  esac
+  if [ -n "$turl" ]; then
+    FM_CONFIG_OVERRIDE="$cfg" bash "$SCANNER" --is-private "$turl" && is_priv=1
+  else
+    origin_u=$(git remote get-url origin </dev/null 2>/dev/null || true)
+    upstream_u=$(git remote get-url upstream </dev/null 2>/dev/null || true)
+    if [ -n "$origin_u" ] || [ -n "$upstream_u" ]; then
+      is_priv=1
+      if [ -n "$origin_u" ] && ! FM_CONFIG_OVERRIDE="$cfg" bash "$SCANNER" --is-private "$origin_u"; then is_priv=0; turl=$origin_u; fi
+      if [ -n "$upstream_u" ] && ! FM_CONFIG_OVERRIDE="$cfg" bash "$SCANNER" --is-private "$upstream_u"; then is_priv=0; turl=$upstream_u; fi
+      [ -n "$turl" ] || turl=${upstream_u:-$origin_u}
+    fi
+  fi
+  [ "$is_priv" -eq 1 ] && exec "$real_gh" "$@"
   if [ "$unread" -eq 1 ] || { [ "$sub2" = create ] && [ "$title$body" != 11 ]; } || { [ "$sub2" = edit ] && [ "$change" -eq 0 ]; }; then
     die "refusing gh pr $sub2 on a public project: pass --title and --body or --body-file (no --web, --editor or --recover)"
   fi
