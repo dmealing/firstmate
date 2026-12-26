@@ -207,7 +207,7 @@ probe_capabilities() {
   case "$help" in *'--snoozed-until'*) CAP_SNOOZE=1 ;; esac
   case "$help" in *'--raised-at'*) CAP_RAISED_AT=1 ;; esac
   case "$help" in *'--document'*) CAP_DOCUMENT=1 ;; esac
-  case "$help" in *'--topic '*'--topic-title '*) CAP_TOPIC=1 ;; esac
+  ! fm_quarterdeck_help_has_topic "$help" || CAP_TOPIC=1
   case "$help" in *'--made-row'*) CAP_MADE_ROW=1 ;; esac
 }
 

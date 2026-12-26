@@ -90,7 +90,9 @@ The Quarterdeck command has no separate context field yet, so the block lives in
 One topic is one card: give every question of a review the same `--origin`, and never raise a second card about something already on one.
 Each question stays its own item with its own key, options, and recommendation; only the page groups them, by the topic they carry.
 The topic is the hold's explicit `--topic` with its `--topic-title`, else the origin's task id with that task's title; when the origin has no title on the backlog, the card keeps the heading last sent to any open question of that topic, else `Related questions`.
-A question held without a topic or an origin, held with `--unrelated`, or sent to a page command without `--topic`, gives one card per question as before.
+A question held without a topic or an origin, or held with `--unrelated`, gets its own card.
+A page command without `--topic` cannot group, so there `hold` refuses a second open question from the same origin (exit 3, naming the first).
+Repeat that hold with the fuller question, or pass `--separate-question` for a genuinely different one, which gets its own card.
 
 A reply to the whole card is recorded as the same answer on every question of it that is still open, and each question closes with that answer.
 The listener collects those answers into one capture, so firstmate is woken once and makes one decision for the topic.

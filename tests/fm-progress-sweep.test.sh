@@ -1426,6 +1426,38 @@ test_clear_spares_busy_live_and_reports_dead_before_marker() {
   pass "clear: spares busy live workers and reports ones that died before the merge was recorded"
 }
 
+# A merged job whose worker is still left alone is never offered for landing,
+# and a saved cleanup request alone neither skips grace nor counts as a retry.
+test_clear_merged_live_worker_is_never_offered_for_landing() {
+  local home now merge_ts out id
+  home=$(setup_clear_home clear-merged-fall-through)
+  now=$(date +%s)
+  merge_ts=$((now - 7000))
+
+  seed_merged_ship "$home" unread-job 71 "$merge_ts"
+  mkdir -p "$home/state/unread-job.inbox"
+  printf 'one more thing\n' > "$home/state/unread-job.inbox/1.msg"
+
+  seed_merged_ship "$home" asked-job 72 "$merge_ts"
+  printf 'needs-decision [key=ship] [at=%s]: ship it?\n' "$OLD" >> "$home/state/asked-job.status"
+  fm_touch_epoch "$OLD" "$home/state/asked-job.status"
+
+  seed_merged_ship "$home" queued-job 73 "$((now - 60))"
+  printf 'pr=https://github.com/example/repo/pull/73\n' > "$home/state/queued-job.review-park-land"
+
+  out=$(run_clear_sweep "$home" FM_FAKE_WINDOWS="fm-unread-job fm-asked-job fm-queued-job" FM_FAKE_PANE_CMD="claude" \
+    FM_FAKE_CREW_STATE_unread_job="state: done · source: status-log · PR ready" \
+    FM_FAKE_CREW_STATE_asked_job="state: done · source: status-log · PR ready") || fail "clear sweep failed: $out"
+
+  assert_equals "progressing post-merge-pending-inbox" "$(row_of "$out" unread-job)" "an unread instruction must not be offered for landing"
+  assert_equals "progressing post-merge-open-decision" "$(row_of "$out" asked-job)" "an open question must not be offered for landing"
+  assert_equals "progressing grace" "$(row_of "$out" queued-job)" "a saved cleanup request must not skip grace"
+  for id in unread-job asked-job queued-job; do
+    assert_present "$home/state/$id.meta" "$id must not be cleaned up"
+  done
+  pass "clear: a left-alone merged worker is never offered for landing and a cleanup request keeps grace"
+}
+
 set_task_harness() {  # <home> <id> <harness>
   local meta="$1/state/$2.meta"
   grep -v '^harness=' "$meta" > "$meta.tmp" && mv -f -- "$meta.tmp" "$meta"
@@ -2264,6 +2296,7 @@ fm_test_run \
   test_clear_spares_post_merge_working_and_waiting \
   test_clear_post_merge_done_ended_dead_mid_work_and_notice \
   test_clear_spares_busy_live_and_reports_dead_before_marker \
+  test_clear_merged_live_worker_is_never_offered_for_landing \
   test_clear_merged_removal_table_harnesses_and_stops \
   test_heartbeat_reports_removals_of_a_cut_off_sweep \
   test_merge_watch_spares_working_worker \

@@ -39,7 +39,12 @@
 # an open decision or unfinished status and no stop-on-purpose record; remove
 # pre-merge review-parked workers with no open decision, gone sessions with
 # nothing outstanding, and live workers with nothing outstanding whose busy
-# reading is idle or unknown.
+# reading is idle or unknown. A busy read that exceeds its bound
+# (FM_PARK_READ_SECS, default 15) leaves the worker as unreadable. A live worker
+# with no post-merge `done:` and no review park is removed only once both the
+# merge marker and its newest status, task-record, or steering-inbox write are
+# FM_PROGRESS_GRACE_SECS (default 600) old; a cleanup already refused once
+# (state/.auto-clear-refused-<id>) retries without that wait.
 
 _FM_MERGE_OUTCOME_LIB_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 # shellcheck source=bin/fm-pr-lib.sh
@@ -151,23 +156,67 @@ _fm_merge_require_backend() {
   fi
 }
 
-# A positive busy reading spares a live worker; idle or unknown leaves an
-# eligible verdict intact.
-_fm_merged_cleanup_spare_busy() {  # <state> <id>
-  local state=$1 id=$2 busy
-  [ "$FM_MERGED_CLEANUP_LIVENESS" = alive ] || return 0
+_fm_merged_busy_read() {  # <state> <id>
+  _fm_merge_require_wake "$1"
   _fm_merge_require_backend
   if ! command -v fm_busy_classify_meta >/dev/null 2>&1; then
     # shellcheck source=bin/fm-busy-lib.sh
     . "$_FM_MERGE_OUTCOME_LIB_DIR/fm-busy-lib.sh"
   fi
-  busy=$(fm_busy_classify_meta "$state/$id.meta" "$id" "$state")
+  fm_busy_classify_meta "$1/$2.meta" "$2" "$1"
+}
+
+# A positive busy reading spares a live worker; idle or unknown leaves an
+# eligible verdict intact. The read is bounded so a hung backend cannot stall
+# supervision.
+_fm_merged_cleanup_spare_busy() {  # <state> <id>
+  local state=$1 id=$2 busy rc=0
+  [ "$FM_MERGED_CLEANUP_LIVENESS" = alive ] || return 0
+  if ! command -v fm_run_timed >/dev/null 2>&1; then
+    # shellcheck source=bin/fm-timeout-lib.sh
+    . "$_FM_MERGE_OUTCOME_LIB_DIR/fm-timeout-lib.sh"
+  fi
+  # shellcheck disable=SC2016  # The inner script expands after bash -c receives positional args.
+  busy=$(fm_run_timed "${FM_PARK_READ_SECS:-15}" bash -c '. "$1"; _fm_merged_busy_read "$2" "$3"' _ \
+    "$_FM_MERGE_OUTCOME_LIB_DIR/fm-merge-outcome-lib.sh" "$state" "$id") || rc=$?
+  if fm_timed_out "$rc"; then
+    FM_MERGED_CLEANUP_DETAIL="busy-unreadable"
+    FM_MERGED_CLEANUP_VERDICT="unreadable"
+    return 0
+  fi
   case "$busy" in
     busy\ *)
       FM_MERGED_CLEANUP_DETAIL="busy"
       FM_MERGED_CLEANUP_VERDICT="active"
       ;;
   esac
+}
+
+# Seconds since the newest grace anchor: the status log, the task record, or
+# any steering-inbox message (pending or handled). 999999 when none exists.
+fm_merged_anchor_age() {  # <state> <id>
+  local state=$1 id=$2 path age best=999999
+  for path in "$state/$id.status" "$state/$id.meta" "$state/$id.inbox"/*.msg "$state/$id.inbox"/handled/*.msg; do
+    [ -e "$path" ] || continue
+    age=$(fm_path_age "$path")
+    [ "$age" -lt "$best" ] && best=$age
+  done
+  printf '%s\n' "$best"
+}
+
+# Grace lets post-merge work, or the mate's own handling, start before a live
+# worker that only declared `done:` before the merge is removed.
+_fm_merged_cleanup_spare_grace() {  # <state> <id>
+  local state=$1 id=$2 grace=${FM_PROGRESS_GRACE_SECS:-600} marker_age=999999
+  [ "$FM_MERGED_CLEANUP_LIVENESS" = alive ] || return 0
+  [ ! -e "$state/$id.review-park" ] || return 0
+  [ ! -f "$state/.auto-clear-refused-$id" ] || return 0
+  case "$grace" in ''|*[!0-9]*) grace=600 ;; esac
+  [ -z "$FM_MERGED_CLEANUP_MARKER" ] || marker_age=$(fm_path_age "$FM_MERGED_CLEANUP_MARKER")
+  if [ "$(fm_merged_anchor_age "$state" "$id")" -lt "$grace" ] || [ "$marker_age" -lt "$grace" ]; then
+    FM_MERGED_CLEANUP_DETAIL="grace"
+    FM_MERGED_CLEANUP_VERDICT="active"
+  fi
 }
 
 # Live-session probe: prints `alive`, `dead`, or `unreadable`. A failed read of
@@ -434,5 +483,6 @@ fm_merged_cleanup_check() {  # <state> <id> [<liveness>]
     fi
   fi
   _fm_merged_cleanup_spare_busy "$state" "$id"
+  [ "$FM_MERGED_CLEANUP_VERDICT" != eligible ] || _fm_merged_cleanup_spare_grace "$state" "$id"
   return 0
 }

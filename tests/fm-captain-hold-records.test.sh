@@ -381,13 +381,12 @@ test_questions_of_one_origin_all_open() {
   run_captain "$home" hold ask-a --reason "Which, and why?" --origin same-origin >/dev/null \
     || fail "an open question could not be updated"
   run_captain "$home" hold ask-c --title "Other" --reason "Where?" --repo sample --origin same-origin --separate-question >/dev/null \
-    || fail "the retired flag of an older caller was refused"
+    || fail "a question flagged as separate was refused"
   for id in ask-a ask-b ask-c; do
     run_captain "$home" open "$id" >/dev/null || fail "$id is not open"
     assert_equals 1 "$(tasks_in "$home" show "$id" --full | grep -o 'Captain hold origin: same-origin' | wc -l | tr -d ' ')" \
       "$id does not record its origin once"
   done
-  assert_not_contains "$(run_captain "$home" --help)" "--separate-question" "the help still offers the retired flag"
   pass "every question of one origin opens and joins it"
 }
 

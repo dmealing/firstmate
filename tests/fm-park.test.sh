@@ -124,6 +124,7 @@ SH
 [ ! -e "$world/tmux.unreadable" ] || { echo "lost server" >&2; exit 1; }
 [ -e "$world/agent.alive" ] || { echo "no server running on /tmp/tmux-fake/default" >&2; exit 1; }
 case "\$1" in
+  capture-pane) [ ! -e "$world/capture.hang" ] || sleep 30; exit 1 ;;
   list-windows) echo fm-lane ;;
   display-message) echo /dev/ttysfake ;;
   *) exit 1 ;;
@@ -1641,6 +1642,58 @@ test_land_spares_post_merge_working_waiting_and_reports_dead_mid_work() {
   pass "merge-time land spares post-merge working and waiting workers, reports dead mid-work, and cleans up once done"
 }
 
+# A live idle worker that said done before the merge gets the same grace from
+# land, land --detach, and tick as from the sweep, and is removed once it passes.
+test_land_waits_out_grace_for_a_live_worker_done_before_the_merge() {
+  local w out rc old marker
+  w=$(make_world land-grace "$GH_URL"); gh_fixture "$w/gh.1.json"
+  : > "$w/config/auto-land"
+  : > "$w/agent.alive"
+  marker="$w/state/lane.pr-poll-merge-notified"
+  printf '%s\n%s\n%s\n%s\n%s\n' \
+    fm-pr-poll-merge-notified-v1 github github.com example/repo 7 > "$marker"
+  chmod 0600 "$marker"
+
+  out=$(run_park "$w" land lane --if-eligible 2>&1) || fail "land --if-eligible inside grace failed: $out"
+  [ -z "$out" ] || fail "land --if-eligible inside grace printed: $out"
+  out=$(run_park "$w" land lane --if-eligible --detach 2>&1) || fail "land --detach inside grace failed: $out"
+  [ -z "$out" ] || fail "land --detach started teardown inside grace: $out"
+  rc=0; out=$(run_park "$w" land lane 2>&1) || rc=$?
+  [ "$rc" -ne 0 ] || fail "direct land inside grace unexpectedly succeeded: $out"
+  assert_equals "cleanup-deferred lane: PR $GH_URL merged; waiting out the grace period" "$out" "direct land inside grace"
+  out=$(run_park "$w" tick 2>&1) || fail "tick inside grace failed: $out"
+  [ -z "$out" ] || fail "tick inside grace printed: $out"
+  sleep 0.2
+  assert_absent "$w/teardown.log" "teardown ran inside the grace window"
+
+  old=$(( $(date +%s) - 7200 ))
+  fm_touch_epoch "$old" "$w/state/lane.meta" "$w/state/lane.status" "$marker" "$w/state/lane.review-park-land"
+  out=$(run_park "$w" tick 2>&1) || fail "tick after grace failed: $out"
+  wait_land_settled "$w" land-grace
+  [ "$(cat "$w/teardown.log")" = lane ] || fail "after grace: teardown calls: $(cat "$w/teardown.log")"
+  pass "merge-time land, --detach, and tick wait out the grace window, then clean up"
+}
+
+# A busy read that never returns is cut at its bound and leaves the worker.
+test_land_leaves_a_worker_whose_busy_read_hangs() {
+  local w out rc started
+  w=$(make_world land-busy-hang "$GH_URL"); gh_fixture "$w/gh.1.json"
+  : > "$w/agent.alive"
+  : > "$w/capture.hang"
+  grep -v '^harness=' "$w/state/lane.meta" > "$w/lane.meta" && mv "$w/lane.meta" "$w/state/lane.meta"
+  printf 'harness=grok\n' >> "$w/state/lane.meta"
+  rm -f "$w/state/lane.busy-gen" "$w/state/lane.busy-state"
+
+  started=$SECONDS
+  rc=0; out=$(FM_PARK_READ_SECS=2 run_park "$w" land lane 2>&1) || rc=$?
+  [ $(( SECONDS - started )) -lt 20 ] || fail "land waited on the hung busy read: $(( SECONDS - started ))s"
+  [ "$rc" -ne 0 ] || fail "land unexpectedly succeeded on an unreadable busy state: $out"
+  assert_equals "cleanup-deferred lane: PR $GH_URL merged; session state could not be read (busy-unreadable)" "$out" \
+    "hung busy read"
+  assert_absent "$w/teardown.log" "teardown ran on a worker whose busy state could not be read"
+  pass "a hung busy read is bounded and leaves the worker in place"
+}
+
 fm_test_run \
   test_github_gate_clean_and_each_unclean_condition \
   test_github_gate_uses_merge_guard_check_supersession \
@@ -1689,4 +1742,6 @@ fm_test_run \
   test_stale_cleanup_request_for_another_pr_is_dropped \
   test_reports_survive_until_their_wake_is_recorded \
   test_land_waits_for_an_action_under_way \
-  test_land_spares_post_merge_working_waiting_and_reports_dead_mid_work
+  test_land_spares_post_merge_working_waiting_and_reports_dead_mid_work \
+  test_land_waits_out_grace_for_a_live_worker_done_before_the_merge \
+  test_land_leaves_a_worker_whose_busy_read_hangs

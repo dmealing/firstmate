@@ -151,8 +151,14 @@ test_page_without_topics_still_gets_every_question() {
   tasks_in "$home" add report-storage "Storage design report" --kind scout --repo sample >/dev/null || fail "could not add the origin"
   captain "$home" hold storage-q1 --title "Which storage?" --reason "Which storage?" --origin report-storage \
     --option A --option B --recommend A >/dev/null || fail "first hold failed"
+  local out rc=0
+  out=$(captain "$home" hold storage-q2 --title "Which region?" --reason "Which region?" --origin report-storage \
+    --option A --option B --recommend A 2>&1) || rc=$?
+  expect_code 3 "$rc" "a second open question on a page that cannot group"
+  assert_contains "$out" "already asked: storage-q1 (fm:testhome:storage-q1:1:$STAMP)" "the refusal did not name the first question"
+  ! tasks_in "$home" show storage-q2 >/dev/null 2>&1 || fail "a refused question still created its task"
   captain "$home" hold storage-q2 --title "Which region?" --reason "Which region?" --origin report-storage \
-    --option A --option B --recommend A >/dev/null || fail "second hold failed"
+    --separate-question --option A --option B --recommend A >/dev/null || fail "separate question was refused"
   captain "$home" hold storage-q3 --title "Which lunch?" --reason "Which lunch?" --origin report-storage --unrelated \
     --option A --option B --recommend A >/dev/null || fail "unrelated hold failed"
   assert_equals "Which lunch?,Which region?,Which storage?" \

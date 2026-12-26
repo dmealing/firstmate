@@ -77,7 +77,7 @@
 #                   (state/<id>.pr-poll-merge-notified or review-park-land) and
 #                   that passes the shared post-merge cleanup check
 #                   (fm_merged_cleanup_check in bin/fm-merge-outcome-lib.sh)
-#                   plus grace on first sight of a live worker; `--clear`
+#                   (grace included); `--clear`
 #                   cleans it up through ordinary `bin/fm-teardown.sh <id>`
 #                   (never --force) and prints one `cleared` line
 #   worker-dead-post-merge
@@ -306,16 +306,8 @@ emit() {  # <orphan|progressing|refused|cleared> <id> <reason>
   printf '%s\t%s\t%s\n' "$1" "$2" "$3"
 }
 
-# Seconds since the newest grace anchor: the status log, the task record, or
-# any steering-inbox message (pending or handled). 999999 when none exists.
 newest_anchor_age() {  # <id>
-  local id=$1 path age best=999999
-  for path in "$STATE/$id.status" "$STATE/$id.meta" "$STATE/$id.inbox"/*.msg "$STATE/$id.inbox"/handled/*.msg; do
-    [ -e "$path" ] || continue
-    age=$(fm_path_age "$path")
-    [ "$age" -lt "$best" ] && best=$age
-  done
-  printf '%s\n' "$best"
+  fm_merged_anchor_age "$STATE" "$1"
 }
 
 # The current-state verb from bin/fm-crew-state.sh, or unknown. Only the
@@ -547,9 +539,10 @@ clear_merged_job() {  # <id> <meta> <reason>
 
 # Handle a merged ship record (shared by the In-flight and non-In-flight loops).
 # Returns 0 when handled (caller continues), 1 to fall through to ordinary
-# non-merged supervision in the In-flight loop.
+# non-merged supervision in the In-flight loop, leaving MERGED_ACTIVE_DETAIL set
+# so that path never offers the merged work for landing.
 handle_merged_cleanup() {  # <id> <meta> <in_flight:0|1>
-  local id=$1 meta=$2 in_flight=$3 liveness verdict detail reason is_retry=0 marker_age
+  local id=$1 meta=$2 in_flight=$3 liveness verdict detail reason is_retry=0
   liveness=$(session_liveness "$meta")
   fm_merged_cleanup_check "$STATE" "$id" "$liveness"
   verdict=$FM_MERGED_CLEANUP_VERDICT
@@ -560,9 +553,16 @@ handle_merged_cleanup() {  # <id> <meta> <in_flight:0|1>
       return 0
       ;;
     active)
-      if [ "$in_flight" -eq 1 ] && [ "$liveness" = alive ] && [ "$detail" != busy ]; then
-        return 1
-      fi
+      case "$detail" in
+        grace) emit progressing "$id" grace; return 0 ;;
+        busy|pending-inbox) ;;
+        *)
+          if [ "$in_flight" -eq 1 ] && [ "$liveness" = alive ]; then
+            MERGED_ACTIVE_DETAIL=$detail
+            return 1
+          fi
+          ;;
+      esac
       emit progressing "$id" "post-merge-$detail"
       return 0
       ;;
@@ -576,22 +576,7 @@ handle_merged_cleanup() {  # <id> <meta> <in_flight:0|1>
       ;;
   esac
 
-  if [ -f "$STATE/.auto-clear-refused-$id" ] \
-     || { [ -f "$STATE/$id.review-park-land" ] && [ ! -L "$STATE/$id.review-park-land" ]; }; then
-    is_retry=1
-  fi
-
-  # On first sight of a live worker with no post-merge `done:` declaration,
-  # honor the grace window before auto-clearing so post-merge work or the
-  # mate's own handling can start first.
-  if [ "$verdict" = eligible ] && [ "$liveness" = alive ] && [ "$is_retry" -eq 0 ]; then
-    marker_age=999999
-    [ -z "$FM_MERGED_CLEANUP_MARKER" ] || marker_age=$(fm_path_age "$FM_MERGED_CLEANUP_MARKER")
-    if [ "$(newest_anchor_age "$id")" -lt "$GRACE" ] || [ "$marker_age" -lt "$GRACE" ]; then
-      emit progressing "$id" grace
-      return 0
-    fi
-  fi
+  [ ! -f "$STATE/.auto-clear-refused-$id" ] || is_retry=1
 
   if [ "$is_retry" -eq 1 ]; then
     reason=merged-retry-cleanup
@@ -1104,6 +1089,7 @@ while IFS=$'\t' read -r id kind _repo blocked held hold_kind hold_until; do
   [ -n "$id" ] || continue
   [ "$kind" != secondmate ] || continue
   SEEN_META_IDS="${SEEN_META_IDS}${id}"$'\n'
+  MERGED_ACTIVE_DETAIL=
   meta="$STATE/$id.meta"
   meta_kind=$kind
   if [ -f "$meta" ]; then
@@ -1214,7 +1200,9 @@ while IFS=$'\t' read -r id kind _repo blocked held hold_kind hold_until; do
     continue
   fi
   if [ "$verb" = "done" ]; then
-    if [ "$(fm_meta_get "$meta" yolo)" = on ]; then
+    if [ -n "$MERGED_ACTIVE_DETAIL" ]; then
+      emit progressing "$id" "post-merge-$MERGED_ACTIVE_DETAIL"
+    elif [ "$(fm_meta_get "$meta" yolo)" = on ]; then
       emit orphan "$id" ready-to-land
     else
       emit orphan "$id" finished-needs-landing-call

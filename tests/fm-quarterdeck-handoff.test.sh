@@ -106,6 +106,33 @@ test_a_closed_home_whose_main_home_cannot_be_told_falls_back() {
   pass "an answer the main home cannot be told about opens the closed home instead"
 }
 
+# A later item that cannot be applied ends the run, and the retry reports the
+# earlier one as already applied, so its note must reach the main home first.
+test_a_later_failure_keeps_the_earlier_main_home_note() {
+  local home main capture
+  home=$(page_home closed-partial)
+  main=$(close_home "$home")
+  for task in pick-a pick-b; do
+    captain "$home" hold "$task" --title "Title of $task" --reason "captain must decide $task" --repo sample \
+      --needs decision --option yes --option no --recommend yes >/dev/null || fail "hold failed"
+  done
+  arm_listener "$home"
+  cat > "$home/fakebin/tasks-axi" <<SH
+#!/usr/bin/env bash
+case " \$* " in *" pick-b "*) exit 124 ;; esac
+exec "$TASKS_AXI_BIN" "\$@"
+SH
+  chmod +x "$home/fakebin/tasks-axi"
+  capture=$(jq -cn --arg st "$STAMP" '{items: [
+    {key:"fm:testhome:pick-a:1:\($st)", task:"pick-a", occurrence:1, trigger:"answer", mode:"done",
+      answer:"use the blue one", action:"", answeredAt:"2026-01-02T03:05:00Z", snoozedUntil:"", responseId:"r1"},
+    {key:"fm:testhome:pick-b:1:\($st)", task:"pick-b", occurrence:1, trigger:"reopen", mode:"done",
+      answer:"look again", action:"", answeredAt:"2026-01-02T03:06:00Z", snoozedUntil:"", responseId:"r2"}]}')
+  ! replay_capture "$home" "$capture" >/dev/null 2>&1 || fail "the fixture's second item did not fail"
+  assert_contains "$(inbox_notes "$main")" "use the blue one" "the earlier answer never reached the main home"
+  pass "a failure on a later item keeps the earlier item's note to the main home"
+}
+
 # A notice reply already handed to the main home is not handed over again by
 # the session that comes back before the notice is closed.
 test_a_closed_homes_notice_reply_is_handed_over_once() {
@@ -492,6 +519,7 @@ test_answers_to_a_closed_home_are_applied_without_its_session
 test_a_started_listener_serves_a_closed_home
 test_a_closed_home_whose_main_home_cannot_be_told_falls_back
 test_a_closed_homes_notice_reply_is_handed_over_once
+test_a_later_failure_keeps_the_earlier_main_home_note
 test_a_question_a_turn_ends_on_is_one_item
 test_a_declared_question_answered_on_the_page_reaches_the_session
 test_a_relayed_secondmate_question_stays_one_item

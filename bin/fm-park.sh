@@ -92,8 +92,8 @@
 #
 # land waits for any other park action on the lane to finish, checks the shared
 # post-merge cleanup gate (fm_merged_cleanup_check in
-# bin/fm-merge-outcome-lib.sh) so a worker still working or waiting is left
-# alone and a session that died mid-post-merge work is reported rather than
+# bin/fm-merge-outcome-lib.sh) so a worker still working, waiting, or inside
+# the grace window is left alone (cleanup-deferred) and a session that died mid-post-merge work is reported rather than
 # torn down, runs bin/fm-teardown.sh <task-id> (never --force), so every
 # teardown gate still applies, and prints one outcome line naming the lane and
 # its PR. With
@@ -841,7 +841,9 @@ cmd_land() {
       ;;
     active)
       [ "$eligible" = 1 ] && return 0
-      printf 'cleanup-deferred %s: PR %s merged; worker is still %s\n' "$id" "$pr" "$FM_MERGED_CLEANUP_DETAIL"
+      why="worker is still $FM_MERGED_CLEANUP_DETAIL"
+      [ "$FM_MERGED_CLEANUP_DETAIL" != grace ] || why="waiting out the grace period"
+      printf 'cleanup-deferred %s: PR %s merged; %s\n' "$id" "$pr" "$why"
       return 1
       ;;
     dead-mid-work)

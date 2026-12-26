@@ -973,6 +973,13 @@ send_main_notes() {
   return "$rc"
 }
 
+# A retry reports an already-applied item as replayed and tells nobody, so the
+# notes collected for earlier items are sent before giving up on a later one.
+die_after_notes() {  # <message>
+  send_main_notes || true
+  die "$1"
+}
+
 # True for an answer that leaves work to do once it is recorded.
 # Decided strictly from the recorded structured action, never from words.
 answer_needs_work() {  # <action>
@@ -1171,7 +1178,7 @@ apply_answer() {  # <source-id> <sequence> <item-json> <result-file>
             wake_lib
             fm_wake_append check "quarterdeck-priority:$task" \
               "check: quarterdeck-priority $task: the captain's release is recorded but its queue priority is not set; run fm-tasks-axi.sh update $task --priority $priority" \
-              >/dev/null || die "cannot queue the priority notice for $task"
+              >/dev/null || die_after_notes "cannot queue the priority notice for $task"
           fi
         fi
         if ! err=$(fm_queue_order_promote "$FM_HOME" "$DATA" "$CONFIG" "$task" "$action" 2>&1 >/dev/null); then
@@ -1182,7 +1189,7 @@ apply_answer() {  # <source-id> <sequence> <item-json> <result-file>
             wake_lib
             fm_wake_append check "quarterdeck-queue-order:$task" \
               "check: quarterdeck-queue-order $task: the captain's release is recorded but data/queue-order could not be updated; place $task in data/queue-order via fm-settings.sh set queue-order" \
-              >/dev/null || die "cannot queue the queue-order notice for $task"
+              >/dev/null || die_after_notes "cannot queue the queue-order notice for $task"
           fi
         fi
       fi
@@ -1875,11 +1882,11 @@ cmd_autohandle() {
     fi
     fm_quarterdeck_slug_valid "$(jq -r '.task' <<<"$item")" || continue
     if [ "$trigger" = reopen ]; then
-      apply_reopen "$item" "$result" || die "the reopen on $key could not be applied; will retry"
+      apply_reopen "$item" "$result" || die_after_notes "the reopen on $key could not be applied; will retry"
       continue
     fi
     if [ "$orphan" = true ]; then
-      apply_orphan_response "$item" "$result" || die "the response on $key could not be applied; will retry"
+      apply_orphan_response "$item" "$result" || die_after_notes "the response on $key could not be applied; will retry"
       continue
     fi
     mark_received "$item"

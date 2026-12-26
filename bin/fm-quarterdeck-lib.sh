@@ -329,6 +329,11 @@ fm_quarterdeck_claim() {  # <home> <home-id>
   return "$rc"
 }
 
+# 0 when the page command's `add --help` text declares the topic flags.
+fm_quarterdeck_help_has_topic() {  # <help-text>
+  case "$1" in *'--topic '*'--topic-title '*) return 0 ;; *) return 1 ;; esac
+}
+
 fm_quarterdeck_label() {  # <home> <config-dir>
   local label
   label=$(fm_quarterdeck_conf "$2" label)
