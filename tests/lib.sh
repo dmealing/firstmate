@@ -810,6 +810,26 @@ fm_wait_until() {
   done
 }
 
+# fm_test_hold_watcher <watcher-pid> <bin-dir> <release-file> freezes a running
+# watcher at its next `date` call and returns once it is held, so a stop sent to
+# it lands only after <release-file> exists. SIGSTOP makes that true on every
+# bash; a slow child alone delays a stop only on bash 3.2. <bin-dir> must be on
+# the watcher's PATH. The hold also ends when <bin-dir> or the suite is gone.
+fm_test_hold_watcher() {
+  local pid=$1 bindir=$2 release=$3
+  cat > "$bindir/date" <<SH
+#!/usr/bin/env bash
+if [ "\$PPID" = "$pid" ] && [ ! -e "$release" ]; then
+  trap 'kill -CONT "$pid"' EXIT
+  kill -STOP "$pid" && : > "$release.held"
+  while [ ! -e "$release" ] && [ -d "$bindir" ] && kill -0 "$FM_TEST_SUITE_PID" 2>/dev/null; do sleep 0.1; done
+fi
+/bin/date "\$@"
+SH
+  chmod +x "$bindir/date"
+  fm_wait_until 30 test -e "$release.held" || fail "fixture: watcher pid $pid never reached the hold"
+}
+
 # fm_plan_refresh_idle <state-dir>: no import is wanted or running there.
 fm_plan_refresh_idle() {
   [ ! -e "$1/.plan-refresh.wanted" ] && [ ! -e "$1/.plan-refresh.lock" ] && [ ! -L "$1/.plan-refresh.lock" ]

@@ -1698,6 +1698,50 @@ test_attached_arm_exits_when_its_root_is_removed() {
   pass "watch-arm: an attached arm exits within its bound when its root is removed"
 }
 
+# A take-over still waiting for the watcher it stopped must end the same way
+# when the root is removed: one typed failure, not a second one from the
+# plain-attach or fresh-start path. The watcher is held so that its exit is
+# late, and the taking arm's first sleep shows that it is waiting.
+test_take_over_exits_when_its_root_is_removed() {
+  local dir repo state fakebin ownerout armout owner taker status
+  dir=$(make_case take-over-root-removed)
+  repo="$dir/repo"
+  state="$repo/state"
+  fakebin="$dir/fakebin"
+  ownerout="$dir/owner.out"
+  armout="$dir/arm.out"
+  mkdir -p "$repo/data" "$dir/takerbin"
+  ln -s "$ROOT/bin" "$repo/bin"
+  fm_test_track_watcher_state "$state"
+  WATCH_ARM="$repo/bin/fm-watch-arm.sh" start_owned_watcher "$repo" "$state" "$fakebin" "$ownerout"
+  owner=$ARM_PID
+  fm_test_hold_watcher "$WATCH_PID" "$fakebin" "$dir/release"
+  cat > "$dir/takerbin/sleep" <<SH
+#!/usr/bin/env bash
+: > "$dir/waiting"
+exec /bin/sleep "\$@"
+SH
+  chmod +x "$dir/takerbin/sleep"
+  PATH="$dir/takerbin:$fakebin:$PATH" FM_HOME="$repo" FM_STATE_OVERRIDE="$state" FM_POLL=1 \
+    FM_ARM_ATTACH_POLL=0.1 FM_ARM_CONFIRM_TIMEOUT=60 \
+    "$repo/bin/fm-watch-arm.sh" --take-over "$owner" > "$armout" 2>&1 &
+  taker=$!
+  fm_wait_until 30 test -e "$dir/waiting" || fail "the take-over never waited for the held watcher: $(cat "$armout")"
+
+  mv "$repo" "$dir/removed-repo" || fail "could not remove the repository pathname"
+  wait_for_exit "$taker" 100
+  status=$?
+  : > "$dir/release"
+  wait_for_exit "$owner" 400 >/dev/null 2>&1 || true
+  expect_code 1 "$status" "a take-over whose root was removed must exit 1: $(cat "$armout")"
+  [ "$(cat "$armout")" = "watcher: FAILED - arm ground removed: $repo/bin/fm-watch-arm.sh no longer exists" ] \
+    || fail "the take-over did not report its removed ground exactly once: $(cat "$armout")"
+  wait_for_pid_gone "$WATCH_PID" 400 \
+    || { kill -TERM "$WATCH_PID" 2>/dev/null; fail "watcher pid $WATCH_PID outlived its deleted repository"; }
+  rm -rf "$dir/removed-repo"
+  pass "watch-arm: a waiting take-over exits once with the typed failure when its root is removed"
+}
+
 # tests/lib.sh's exit-time reaper must stop a watcher a suite armed for a
 # temporary home, through the home-scoped stop, so no test leaves one behind.
 # The reaper is driven with a private registry so this suite's own registry
@@ -1976,6 +2020,7 @@ test_arm_refuses_a_disposable_validation_checkout
 test_watcher_exits_when_its_state_directory_is_removed
 test_watcher_exits_when_its_home_is_removed
 test_attached_arm_exits_when_its_root_is_removed
+test_take_over_exits_when_its_root_is_removed
 test_reaper_stops_a_tracked_watcher
 test_attached_arm_still_fails_on_a_wake_it_did_not_deliver
 test_attached_arm_follows_a_slow_live_holder
