@@ -90,9 +90,13 @@
 # keeps the record with resume_error=, which crew state reports as blocked and
 # which stops tick retrying until resume runs by hand.
 #
-# land waits for any other park action on the lane to finish, runs
-# bin/fm-teardown.sh <task-id> (never --force), so every teardown gate still
-# applies, and prints one outcome line naming the lane and its PR. With
+# land waits for any other park action on the lane to finish, checks the shared
+# post-merge cleanup gate (fm_merged_cleanup_check in
+# bin/fm-merge-outcome-lib.sh) so a worker still working, waiting, or inside
+# the grace window is left alone (cleanup-deferred) and a session that died mid-post-merge work is reported rather than
+# torn down, runs bin/fm-teardown.sh <task-id> (never --force), so every
+# teardown gate still applies, and prints one outcome line naming the lane and
+# its PR. With
 # --if-eligible it does nothing unless the lane is eligible for merge-time
 # cleanup (land_eligible below: parked, or config/auto-land present). With
 # --detach it starts the land as a detached action (below), prints "automatic
@@ -176,6 +180,8 @@ export FM_HOME FM_STATE_OVERRIDE="$STATE" FM_CONFIG_OVERRIDE="$CONFIG"
 
 # shellcheck source=bin/fm-pr-lib.sh
 . "$SCRIPT_DIR/fm-pr-lib.sh"
+# shellcheck source=bin/fm-merge-outcome-lib.sh
+. "$SCRIPT_DIR/fm-merge-outcome-lib.sh"
 # shellcheck source=bin/fm-wake-lib.sh
 . "$SCRIPT_DIR/fm-wake-lib.sh"
 # shellcheck source=bin/fm-task-inbox-lib.sh
@@ -759,8 +765,22 @@ land_eligible() {  # <id>
   [ -e "$(record_path "$1")" ] || [ -e "$CONFIG/auto-land" ]
 }
 
+# Bounded live-session probe shared with bin/fm-progress-sweep.sh via
+# bin/fm-merge-outcome-lib.sh.
+land_session_liveness() {  # <id>
+  local secs meta="$STATE/$1.meta" out
+  secs=$(step_secs "$READ_SECS") || { printf 'unreadable\n'; return 0; }
+  # shellcheck disable=SC2016  # The inner script expands after bash -c receives positional args.
+  out=$(fm_run_timed "$secs" bash -c '. "$1"; fm_merged_session_liveness "$2"' _ \
+    "$SCRIPT_DIR/fm-merge-outcome-lib.sh" "$meta" 2>/dev/null) || out=unreadable
+  case "$out" in
+    alive|dead) printf '%s\n' "$out" ;;
+    *) printf 'unreadable\n' ;;
+  esac
+}
+
 cmd_land() {
-  local id=${1-} eligible=0 detach=0 queue=0 pr out rc=0 why tmp
+  local id=${1-} eligible=0 detach=0 queue=0 pr out rc=0 why tmp liveness
   task_id_ok "$id" || die "usage: fm-park.sh land <task-id> [--if-eligible] [--detach] [--queue]" 2
   shift
   while [ "$#" -gt 0 ]; do
@@ -774,19 +794,29 @@ cmd_land() {
   done
   [ "$eligible" = 0 ] || land_eligible "$id" || return 0
   [ -f "$STATE/$id.meta" ] || return 0
+  pr=$(fm_meta_get "$STATE/$id.meta" pr)
   if [ "$queue" = 1 ] || [ "$detach" = 1 ]; then
-    tmp=$(mktemp "$STATE/.review-park.XXXXXX") || die "cannot create cleanup request"
-    if ! { printf 'pr=%s\n' "$(fm_meta_get "$STATE/$id.meta" pr)" > "$tmp" && chmod 0600 "$tmp" \
-      && mv -f -- "$tmp" "$STATE/$id.review-park-land"; }; then
-      rm -f -- "$tmp"
-      die "cannot publish cleanup request"
+    # Preserve an existing matching request so its original merge-request mtime
+    # stays intact when --detach follows --queue.
+    if [ ! -f "$STATE/$id.review-park-land" ] || [ -L "$STATE/$id.review-park-land" ] \
+       || [ "$(fm_meta_get "$STATE/$id.review-park-land" pr)" != "$pr" ]; then
+      tmp=$(mktemp "$STATE/.review-park.XXXXXX") || die "cannot create cleanup request"
+      if ! { printf 'pr=%s\n' "$pr" > "$tmp" && chmod 0600 "$tmp" \
+        && mv -f -- "$tmp" "$STATE/$id.review-park-land"; }; then
+        rm -f -- "$tmp"
+        die "cannot publish cleanup request"
+      fi
     fi
     [ "$detach" = 1 ] || return 0
+    liveness=$(land_session_liveness "$id")
+    fm_merged_cleanup_check "$STATE" "$id" "$liveness"
+    case "$FM_MERGED_CLEANUP_VERDICT" in
+      active|unreadable) return 0 ;;
+    esac
     action_start "$id" land
     printf 'automatic cleanup started\n'
     return 0
   fi
-  pr=$(fm_meta_get "$STATE/$id.meta" pr)
   # A park or relaunch under way finishes first; each is bounded by the same
   # backstop, so this wait is too.
   if ! fm_lock_acquire_wait_max "$(lane_lock "$id")" "$ACTION_SECS"; then
@@ -801,6 +831,26 @@ cmd_land() {
     rm -f -- "$STATE/$id.review-park-land"
     return 0
   fi
+  liveness=$(land_session_liveness "$id")
+  fm_merged_cleanup_check "$STATE" "$id" "$liveness"
+  case "$FM_MERGED_CLEANUP_VERDICT" in
+    unreadable)
+      [ "$eligible" = 1 ] && return 0
+      printf 'cleanup-deferred %s: PR %s merged; session state could not be read (%s)\n' "$id" "$pr" "$FM_MERGED_CLEANUP_DETAIL"
+      return 1
+      ;;
+    active)
+      [ "$eligible" = 1 ] && return 0
+      why="worker is still $FM_MERGED_CLEANUP_DETAIL"
+      [ "$FM_MERGED_CLEANUP_DETAIL" != grace ] || why="waiting out the grace period"
+      printf 'cleanup-deferred %s: PR %s merged; %s\n' "$id" "$pr" "$why"
+      return 1
+      ;;
+    dead-mid-work)
+      printf 'cleanup-refused %s: PR %s merged; worker session ended during post-merge work (%s)\n' "$id" "$pr" "$FM_MERGED_CLEANUP_DETAIL"
+      return 1
+      ;;
+  esac
   out=$(FM_HOME=$FM_HOME fm_run_timed "$ACTION_SECS" "$TEARDOWN_BIN" "$id" 2>&1) || rc=$?
   case "$rc" in
     0) printf 'cleaned up %s: PR %s merged; lane torn down and its working copy returned\n' "$id" "$pr" ;;
@@ -825,7 +875,7 @@ cmd_run() {
   shift 2
   out=$( LOCKS_HELD=; trap release_locks EXIT; "cmd_$verb" "$id" "$@" 2>/dev/null ) || true
   if [ -n "$out" ]; then
-    case "$out" in *"another lifecycle action is already running"*|*"another park action still holds"*) return 0 ;; esac
+    case "$out" in *"another lifecycle action is already running"*|*"another park action still holds"*|"cleanup-deferred "*) return 0 ;; esac
     report_write "$id" "$out" || return 1
     [ "$verb" != land ] || rm -f -- "$STATE/$id.review-park-land"
   elif [ "$verb" = land ] && [ ! -e "$STATE/$id.meta" ]; then
@@ -926,7 +976,7 @@ settle_pending() {  # <id>
 }
 
 cmd_tick() {
-  local rec id meta any=0
+  local rec id meta any=0 liveness
   local -a parked=() unparked=()
   for rec in "$STATE"/*.review-park "$STATE"/*.review-park-land "$STATE"/.review-park-report-*; do [ -e "$rec" ] && any=1 && break; done
   [ "$any" = 1 ] || [ -e "$CONFIG/park-on-review" ] || [ -e "$CONFIG/auto-land" ] || return 0
@@ -944,7 +994,13 @@ cmd_tick() {
     [ -e "$rec" ] || continue
     id=$(basename "$rec" .review-park-land)
     fm_pr_task_id_valid "$id" && [ -f "$STATE/$id.meta" ] || { rm -f -- "$rec"; continue; }
-    lane_busy "$id" || action_start "$id" land
+    lane_busy "$id" && continue
+    liveness=$(land_session_liveness "$id")
+    fm_merged_cleanup_check "$STATE" "$id" "$liveness"
+    case "$FM_MERGED_CLEANUP_VERDICT" in
+      active|unreadable) continue ;;
+    esac
+    action_start "$id" land
   done
   for rec in "$STATE"/*.review-park; do
     [ -e "$rec" ] || continue

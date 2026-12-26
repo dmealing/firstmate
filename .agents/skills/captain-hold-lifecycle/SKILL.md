@@ -19,11 +19,12 @@ Every unresolved question that belongs to the captain and is discovered while pr
 For a Lavish board-backed handoff, pass the reply through `bin/fm-procevent-lavish.sh arm --agent-reply-file` before appending the status; the adapter owns version-specific acceptance ordering.
 Prefer holding the work item the question gates over minting a new row; create a new task only when no work item exists to hold.
 The originating investigation or review is never its own inventory entry, so hold a separate task for the call and pass `--origin <origin-id>` so `complete` can check it.
-A second open call from one origin is refused: add to the call it names, or pass `--separate-question` when the question is genuinely different.
-Questions from one origin show as one card; pass `--unrelated` for one that has nothing to do with the others.
-Put the question itself in `--reason`, with one held task per question so every card carries its own question, options, and recommendation; never bundle several questions into one hold that only points at a report file.
+One topic is one card: give every question of a review the same `--origin`, and never raise a second card about something already on one ([Topics](../../../docs/quarterdeck.md#topics)).
+Pass `--unrelated` only for a question that has nothing to do with its origin's other questions, so it keeps a card of its own.
+A reply to the whole card covers everything in it: make one decision for the topic, record that reply with `answer` (with `--source`) on any question of it that is still open, never ask such a question again on its own, and ask anything new on the same origin.
+Put the question itself in `--reason`, with one held task per question so each keeps its own options and recommendation; never bundle several questions into one hold that only points at a report file.
 For a question over about 300 characters, write the question on the first line, a blank line, then two to four short points (`hold` refuses a question over 300 characters with no line break).
-When a review or task has several questions, run `hold` once per question with its own task id, at least two `--option` values, and `--recommend`, passing `--separate-question` when they share an origin.
+When a review or task has several questions, run `hold` once per question with its own task id, at least two `--option` values, and `--recommend`.
 Register or re-hold through `bin/fm-captain-hold.sh hold`, which is idempotent per task id; when Quarterdeck is on, a new decision hold requires at least two `--option` values and `--recommend`, `--needs action` needs neither, and paused or queued work that asks nothing of the captain uses `bin/fm-captain-hold.sh pause`, never a captain hold.
 Anything that recommends, offers, gives two ways forward, or wants anything done is never an FYI (`bin/fm-quarterdeck.sh fyi`); hold it with `bin/fm-captain-hold.sh hold` instead.
 An engineering choice settled by records or rules is decided and done, not posted, and words meant for another home go in the status report to it, never in a captain card.

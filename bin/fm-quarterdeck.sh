@@ -37,7 +37,10 @@
 #          `created-row` only when that hold itself added the backlog row, so
 #          Quarterdeck knows the row is the question and not a job. The mark is
 #          kept in the item's record until a command that offers `--made-row`
-#          has it; without that flag the question is sent all the same.
+#          has it; without that flag the question is sent all the same. When
+#          the page command declares `--topic` and `--topic-title`, a call that
+#          records an origin (unless held with `--unrelated`) carries it as its
+#          topic so one origin's questions share a card.
 # settle   Retire every item this home published for <task-id> up to and
 #          including <occurrence>: an answered item not yet acknowledged is
 #          acknowledged first, then the item is resolved, passing `--reason`,
@@ -66,7 +69,9 @@
 #          reports it; an undecidable check leaves it alone), and, with
 #          `auto-recheck-days=N`, file one re-check request per aged call at
 #          most every N days, raising one `check: reconcile-request <id>`
-#          notification for each newly filed request.
+#          notification for each newly filed request. Run by hand, it also
+#          regroups the open calls by topic right after an update, keeping
+#          their age, answers, and drafts.
 # serve    Make sure exactly one machine-wide Quarterdeck server is up: adopt
 #          an active user service, start an installed one, reuse a healthy
 #          listener on the port, otherwise start the web command detached under
@@ -202,7 +207,7 @@ probe_capabilities() {
   case "$help" in *'--snoozed-until'*) CAP_SNOOZE=1 ;; esac
   case "$help" in *'--raised-at'*) CAP_RAISED_AT=1 ;; esac
   case "$help" in *'--document'*) CAP_DOCUMENT=1 ;; esac
-  case "$help" in *'--topic '*'--topic-title '*) CAP_TOPIC=1 ;; esac
+  ! fm_quarterdeck_help_has_topic "$help" || CAP_TOPIC=1
   case "$help" in *'--made-row'*) CAP_MADE_ROW=1 ;; esac
 }
 
@@ -401,7 +406,7 @@ publish_record() {  # <record-json>
   rec_set "$file" key "$key" && rec_set "$file" mode "$mode" \
     && { [ "$CAP_SNOOZE" = 0 ] || [ "$keep_snooze" = 1 ] \
       || { { [ "$sent" = "$recorded" ] || rec_set "$file" snooze_deferred ''; } && rec_set "$file" snoozed "$sent"; }; } \
-    && { [ "$CAP_TOPIC" = 0 ] || rec_set "$file" heading "$topic $heading"; } \
+    && { [ "$CAP_TOPIC" = 0 ] || { rec_set "$file" heading "$topic $heading" && rec_set "$file" topic "$topic" && rec_set "$file" topic_title "$heading"; }; } \
     && rec_set "$file" digest "$digest"
 }
 

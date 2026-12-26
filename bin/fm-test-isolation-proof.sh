@@ -109,7 +109,8 @@ exclusion_reason() {
     fm-spawn-dispatch-profile.test.sh|fm-spawn-worktree-settle.test.sh|fm-trace-context-spawn.test.sh)
       printf '%s\n' 'real isolated git worktrees plus spawn settle loops; gray zone until dedicated proof'
       ;;
-    fm-pr-check-security.test.sh)
+    fm-pr-check-security.test.sh|fm-pr-check-forge.test.sh|fm-pr-check-merged.test.sh|\
+    fm-pr-check-poll.test.sh|fm-pr-check-scan.test.sh)
       printf '%s\n' 'watcher lock / migration / poll security surface; intentional shared-lock class'
       ;;
     fm-teardown.test.sh|fm-teardown-herdr-archive.test.sh|fm-teardown-locks-slots.test.sh|fm-teardown-keep-branch.test.sh)
@@ -170,10 +171,16 @@ list_parallel_candidates() {
   cat <<'EOF'
 tests/fm-arm-pretool-check.test.sh
 tests/fm-backend-herdr.test.sh
+tests/fm-backend-t3code-spawn.test.sh
+tests/fm-backend-t3code-teardown.test.sh
 tests/fm-backend-t3code.test.sh
 tests/fm-bootstrap.test.sh
 tests/fm-brief.test.sh
+tests/fm-captain-hold-answers.test.sh
+tests/fm-captain-hold-channels.test.sh
 tests/fm-captain-hold-lifecycle.test.sh
+tests/fm-captain-hold-reconcile.test.sh
+tests/fm-captain-hold-records.test.sh
 tests/fm-cd-pretool-check.test.sh
 tests/fm-composer-ghost.test.sh
 tests/fm-composer-lib.test.sh
@@ -189,6 +196,14 @@ tests/fm-pr-merge-away.test.sh
 tests/fm-pr-merge-checks.test.sh
 tests/fm-pr-merge-forges.test.sh
 tests/fm-pr-merge.test.sh
+tests/fm-quarterdeck-answers.test.sh
+tests/fm-quarterdeck-closing.test.sh
+tests/fm-quarterdeck-handoff.test.sh
+tests/fm-quarterdeck-ownership.test.sh
+tests/fm-quarterdeck-release.test.sh
+tests/fm-quarterdeck-reopen.test.sh
+tests/fm-quarterdeck-retry.test.sh
+tests/fm-quarterdeck.test.sh
 tests/fm-review-diff.test.sh
 tests/fm-send-popup-settle.test.sh
 tests/fm-send-settle.test.sh
@@ -221,6 +236,10 @@ fm-spawn-dispatch-profile.test.sh
 fm-spawn-worktree-settle.test.sh
 fm-trace-context-spawn.test.sh
 fm-pr-check-security.test.sh
+fm-pr-check-forge.test.sh
+fm-pr-check-merged.test.sh
+fm-pr-check-poll.test.sh
+fm-pr-check-scan.test.sh
 fm-teardown.test.sh
 fm-teardown-herdr-archive.test.sh
 fm-teardown-locks-slots.test.sh

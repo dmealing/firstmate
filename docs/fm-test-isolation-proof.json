@@ -1,221 +1,305 @@
 {
   "concurrency": 4,
-  "finished_at": "2026-12-23T19:21:38Z",
+  "finished_at": "2026-12-25T07:18:35Z",
   "fm_test_run_jobs_enabled": false,
   "kind": "isolation-proof",
   "pool": "portable",
   "production_sharding_enabled": false,
-  "run_id": "fm-isolation-1798052329355-1132822",
+  "run_id": "fm-isolation-1798182019740-95440",
   "scripts": [
     {
-      "duration_ms": 65517,
+      "duration_ms": 52812,
       "exit": 0,
       "path": "tests/fm-arm-pretool-check.test.sh",
-      "worker": 16
+      "worker": 30
     },
     {
-      "duration_ms": 108460,
+      "duration_ms": 99550,
       "exit": 0,
       "path": "tests/fm-backend-herdr.test.sh",
-      "worker": 14
+      "worker": 26
     },
     {
-      "duration_ms": 430023,
+      "duration_ms": 124932,
       "exit": 0,
-      "path": "tests/fm-backend-t3code.test.sh",
-      "worker": 5
-    },
-    {
-      "duration_ms": 353630,
-      "exit": 0,
-      "path": "tests/fm-bootstrap.test.sh",
-      "worker": 10
-    },
-    {
-      "duration_ms": 43198,
-      "exit": 0,
-      "path": "tests/fm-brief.test.sh",
-      "worker": 23
-    },
-    {
-      "duration_ms": 863053,
-      "exit": 0,
-      "path": "tests/fm-captain-hold-lifecycle.test.sh",
-      "worker": 2
-    },
-    {
-      "duration_ms": 71961,
-      "exit": 0,
-      "path": "tests/fm-cd-pretool-check.test.sh",
+      "path": "tests/fm-backend-t3code-spawn.test.sh",
       "worker": 21
     },
     {
-      "duration_ms": 7209,
+      "duration_ms": 53911,
       "exit": 0,
-      "path": "tests/fm-composer-ghost.test.sh",
-      "worker": 31
+      "path": "tests/fm-backend-t3code-teardown.test.sh",
+      "worker": 29
     },
     {
-      "duration_ms": 37326,
+      "duration_ms": 172488,
       "exit": 0,
-      "path": "tests/fm-composer-lib.test.sh",
-      "worker": 18
+      "path": "tests/fm-backend-t3code.test.sh",
+      "worker": 16
     },
     {
-      "duration_ms": 273712,
+      "duration_ms": 105765,
       "exit": 0,
-      "path": "tests/fm-crew-state.test.sh",
-      "worker": 11
+      "path": "tests/fm-bootstrap.test.sh",
+      "worker": 14
     },
     {
-      "duration_ms": 3419,
+      "duration_ms": 20279,
       "exit": 0,
-      "path": "tests/fm-ensure-agents-md.test.sh",
-      "worker": 33
+      "path": "tests/fm-brief.test.sh",
+      "worker": 37
     },
     {
-      "duration_ms": 128373,
+      "duration_ms": 111245,
       "exit": 0,
-      "path": "tests/fm-fleet-sync.test.sh",
-      "worker": 13
+      "path": "tests/fm-captain-hold-answers.test.sh",
+      "worker": 19
     },
     {
-      "duration_ms": 18278,
+      "duration_ms": 99019,
       "exit": 0,
-      "path": "tests/fm-grok-harness.test.sh",
-      "worker": 25
-    },
-    {
-      "duration_ms": 41760,
-      "exit": 0,
-      "path": "tests/fm-herdr-lab.test.sh",
+      "path": "tests/fm-captain-hold-channels.test.sh",
       "worker": 20
     },
     {
-      "duration_ms": 1164250,
+      "duration_ms": 82771,
+      "exit": 0,
+      "path": "tests/fm-captain-hold-lifecycle.test.sh",
+      "worker": 27
+    },
+    {
+      "duration_ms": 86064,
+      "exit": 0,
+      "path": "tests/fm-captain-hold-reconcile.test.sh",
+      "worker": 22
+    },
+    {
+      "duration_ms": 65159,
+      "exit": 0,
+      "path": "tests/fm-captain-hold-records.test.sh",
+      "worker": 23
+    },
+    {
+      "duration_ms": 46597,
+      "exit": 0,
+      "path": "tests/fm-cd-pretool-check.test.sh",
+      "worker": 35
+    },
+    {
+      "duration_ms": 7456,
+      "exit": 0,
+      "path": "tests/fm-composer-ghost.test.sh",
+      "worker": 45
+    },
+    {
+      "duration_ms": 22647,
+      "exit": 0,
+      "path": "tests/fm-composer-lib.test.sh",
+      "worker": 32
+    },
+    {
+      "duration_ms": 177114,
+      "exit": 0,
+      "path": "tests/fm-crew-state.test.sh",
+      "worker": 15
+    },
+    {
+      "duration_ms": 3327,
+      "exit": 0,
+      "path": "tests/fm-ensure-agents-md.test.sh",
+      "worker": 47
+    },
+    {
+      "duration_ms": 123255,
+      "exit": 0,
+      "path": "tests/fm-fleet-sync.test.sh",
+      "worker": 25
+    },
+    {
+      "duration_ms": 16263,
+      "exit": 0,
+      "path": "tests/fm-grok-harness.test.sh",
+      "worker": 39
+    },
+    {
+      "duration_ms": 32366,
+      "exit": 0,
+      "path": "tests/fm-herdr-lab.test.sh",
+      "worker": 34
+    },
+    {
+      "duration_ms": 713274,
       "exit": 0,
       "path": "tests/fm-lint.test.sh",
       "worker": 1
     },
     {
-      "duration_ms": 257659,
+      "duration_ms": 207200,
       "exit": 0,
       "path": "tests/fm-park.test.sh",
+      "worker": 18
+    },
+    {
+      "duration_ms": 17949,
+      "exit": 0,
+      "path": "tests/fm-pi-primary-types.test.sh",
+      "worker": 33
+    },
+    {
+      "duration_ms": 75690,
+      "exit": 0,
+      "path": "tests/fm-pr-merge-away.test.sh",
       "worker": 12
     },
     {
-      "duration_ms": 34338,
-      "exit": 0,
-      "path": "tests/fm-pi-primary-types.test.sh",
-      "worker": 19
-    },
-    {
-      "duration_ms": 238890,
-      "exit": 0,
-      "path": "tests/fm-pr-merge-away.test.sh",
-      "worker": 9
-    },
-    {
-      "duration_ms": 270474,
+      "duration_ms": 161770,
       "exit": 0,
       "path": "tests/fm-pr-merge-checks.test.sh",
-      "worker": 6
+      "worker": 4
     },
     {
-      "duration_ms": 269560,
+      "duration_ms": 107636,
       "exit": 0,
       "path": "tests/fm-pr-merge-forges.test.sh",
       "worker": 8
     },
     {
-      "duration_ms": 236873,
+      "duration_ms": 111364,
       "exit": 0,
       "path": "tests/fm-pr-merge.test.sh",
-      "worker": 7
+      "worker": 6
     },
     {
-      "duration_ms": 79338,
+      "duration_ms": 145455,
       "exit": 0,
-      "path": "tests/fm-review-diff.test.sh",
-      "worker": 22
-    },
-    {
-      "duration_ms": 49354,
-      "exit": 0,
-      "path": "tests/fm-send-popup-settle.test.sh",
-      "worker": 26
-    },
-    {
-      "duration_ms": 19052,
-      "exit": 0,
-      "path": "tests/fm-send-settle.test.sh",
-      "worker": 29
-    },
-    {
-      "duration_ms": 37168,
-      "exit": 0,
-      "path": "tests/fm-send-strict.test.sh",
-      "worker": 27
-    },
-    {
-      "duration_ms": 16908,
-      "exit": 0,
-      "path": "tests/fm-spawn-batch.test.sh",
-      "worker": 28
-    },
-    {
-      "duration_ms": 4113,
-      "exit": 0,
-      "path": "tests/fm-supervision-instructions.test.sh",
-      "worker": 32
-    },
-    {
-      "duration_ms": 38909,
-      "exit": 0,
-      "path": "tests/fm-t3-mcp.test.sh",
+      "path": "tests/fm-quarterdeck-answers.test.sh",
       "worker": 17
     },
     {
-      "duration_ms": 56233,
+      "duration_ms": 116068,
       "exit": 0,
-      "path": "tests/fm-test-fixtures.test.sh",
+      "path": "tests/fm-quarterdeck-closing.test.sh",
+      "worker": 7
+    },
+    {
+      "duration_ms": 127779,
+      "exit": 0,
+      "path": "tests/fm-quarterdeck-handoff.test.sh",
+      "worker": 9
+    },
+    {
+      "duration_ms": 112127,
+      "exit": 0,
+      "path": "tests/fm-quarterdeck-ownership.test.sh",
+      "worker": 10
+    },
+    {
+      "duration_ms": 118378,
+      "exit": 0,
+      "path": "tests/fm-quarterdeck-release.test.sh",
       "worker": 24
     },
     {
-      "duration_ms": 89279,
+      "duration_ms": 107435,
       "exit": 0,
-      "path": "tests/fm-test-run-lanes.test.sh",
-      "worker": 4
+      "path": "tests/fm-quarterdeck-reopen.test.sh",
+      "worker": 11
     },
     {
-      "duration_ms": 57920,
+      "duration_ms": 177466,
       "exit": 0,
-      "path": "tests/fm-test-run.test.sh",
+      "path": "tests/fm-quarterdeck-retry.test.sh",
+      "worker": 13
+    },
+    {
+      "duration_ms": 172626,
+      "exit": 0,
+      "path": "tests/fm-quarterdeck.test.sh",
+      "worker": 5
+    },
+    {
+      "duration_ms": 49210,
+      "exit": 0,
+      "path": "tests/fm-review-diff.test.sh",
+      "worker": 36
+    },
+    {
+      "duration_ms": 38480,
+      "exit": 0,
+      "path": "tests/fm-send-popup-settle.test.sh",
+      "worker": 40
+    },
+    {
+      "duration_ms": 15906,
+      "exit": 0,
+      "path": "tests/fm-send-settle.test.sh",
+      "worker": 43
+    },
+    {
+      "duration_ms": 28740,
+      "exit": 0,
+      "path": "tests/fm-send-strict.test.sh",
+      "worker": 41
+    },
+    {
+      "duration_ms": 14671,
+      "exit": 0,
+      "path": "tests/fm-spawn-batch.test.sh",
+      "worker": 42
+    },
+    {
+      "duration_ms": 4071,
+      "exit": 0,
+      "path": "tests/fm-supervision-instructions.test.sh",
+      "worker": 46
+    },
+    {
+      "duration_ms": 34493,
+      "exit": 0,
+      "path": "tests/fm-t3-mcp.test.sh",
+      "worker": 31
+    },
+    {
+      "duration_ms": 32731,
+      "exit": 0,
+      "path": "tests/fm-test-fixtures.test.sh",
+      "worker": 38
+    },
+    {
+      "duration_ms": 52822,
+      "exit": 0,
+      "path": "tests/fm-test-run-lanes.test.sh",
       "worker": 3
     },
     {
-      "duration_ms": 3454,
+      "duration_ms": 52333,
+      "exit": 0,
+      "path": "tests/fm-test-run.test.sh",
+      "worker": 2
+    },
+    {
+      "duration_ms": 3287,
       "exit": 0,
       "path": "tests/fm-tmux-submit-busy.test.sh",
-      "worker": 30
+      "worker": 44
     },
     {
-      "duration_ms": 2798,
+      "duration_ms": 2764,
       "exit": 0,
       "path": "tests/fm-transition-lib.test.sh",
-      "worker": 34
+      "worker": 48
     },
     {
-      "duration_ms": 87397,
+      "duration_ms": 66323,
       "exit": 0,
       "path": "tests/fm-x-mode.test.sh",
-      "worker": 15
+      "worker": 28
     }
   ],
-  "started_at": "2026-12-23T18:58:49Z",
+  "started_at": "2026-12-25T07:00:19Z",
   "summary": {
-    "duration_ms": 1368761,
+    "duration_ms": 1095623,
     "failed": 0,
-    "total": 34
+    "total": 48
   }
 }

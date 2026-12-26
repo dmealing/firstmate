@@ -124,6 +124,7 @@ SH
 [ ! -e "$world/tmux.unreadable" ] || { echo "lost server" >&2; exit 1; }
 [ -e "$world/agent.alive" ] || { echo "no server running on /tmp/tmux-fake/default" >&2; exit 1; }
 case "\$1" in
+  capture-pane) [ ! -e "$world/capture.hang" ] || sleep 30; exit 1 ;;
   list-windows) echo fm-lane ;;
   display-message) echo /dev/ttysfake ;;
   *) exit 1 ;;
@@ -1451,6 +1452,7 @@ test_pending_land_retries_after_control_lock_refusal() {
 n=\$(cat "$w/teardown.count" 2>/dev/null || echo 0)
 n=\$((n + 1)); printf '%s\\n' "\$n" > "$w/teardown.count"
 [ "\$n" != 1 ] || { echo 'error: another lifecycle action is already running for task lane; nothing was changed'; exit 1; }
+i=0; while [ ! -e "$w/teardown.release" ] && [ "\$i" -lt 200 ]; do sleep 0.1; i=\$((i + 1)); done
 echo "Torn down \$1"
 SH
   chmod +x "$w/fakebin/fm-teardown.sh"
@@ -1468,9 +1470,12 @@ SH
     sleep 0.1
   done
   [ "$(cat "$w/teardown.count")" = 2 ] || fail "land-lock-retry: the pending request was never retried"
+  : > "$w/teardown.release"
   wait_land_settled "$w" land-lock-retry
   out=$(run_park "$w" tick 2>&1)
   [ "$out" = "cleaned up lane: PR $GH_URL merged; lane torn down and its working copy returned" ] || fail "land-lock-retry: outcome: $out"
+  out=$(run_park "$w" tick 2>&1)
+  [ -z "$out" ] || fail "land-lock-retry: outcome reported twice: $out"
   [ "$(cat "$w/teardown.count")" = 2 ] || fail "land-lock-retry: teardown calls: $(cat "$w/teardown.count")"
   pass "a temporary control-lock refusal stays pending and retries to one reported cleanup outcome"
 }
@@ -1496,6 +1501,7 @@ if [ "\$n" = 1 ]; then
   : > "$w/teardown.started"
   sleep 30
 fi
+i=0; while [ ! -e "$w/teardown.release" ] && [ "\$i" -lt 200 ]; do sleep 0.1; i=\$((i + 1)); done
 echo "Torn down \$1"
 SH
   chmod +x "$w/fakebin/fm-teardown.sh"
@@ -1515,6 +1521,7 @@ SH
     sleep 0.1
   done
   [ "$(cat "$w/teardown.count")" = 2 ] || fail "land-killed: the killed cleanup was never retried"
+  : > "$w/teardown.release"
   wait_land_settled "$w" land-killed
   out=$(run_park "$w" tick 2>&1)
   [ "$out" = "cleaned up lane: PR $GH_URL merged; lane torn down and its working copy returned" ] || fail "land-killed: outcome: $out"
@@ -1573,7 +1580,7 @@ test_land_waits_for_an_action_under_way() {
   local w out
   w=$(make_world land-waits "$GH_URL"); gh_fixture "$w/gh.1.json"; park_world "$w"
   gh_fixture "$w/gh.1.json" 'rollup="FAILURE"'
-  printf '#!/usr/bin/env bash\nsleep 3\nprintf "%%s\\n" "$*" >> "%s/order.log"\n' "$w" > "$w/fakebin/fm-control.sh"
+  printf '#!/usr/bin/env bash\nsleep 3\nprintf "%%s\\n" "$*" >> "%s/order.log"\nprintf "done [at=2]: PR checks green\\n" >> "%s/state/lane.status"\n' "$w" "$w" > "$w/fakebin/fm-control.sh"
   printf '#!/usr/bin/env bash\nprintf "teardown\\n" >> "%s/order.log"\n' "$w" > "$w/fakebin/fm-teardown.sh"
   out=$(run_park "$w" tick 2>&1)
   [ -z "$out" ] || fail "land-waits: the starting tick printed: $out"
@@ -1584,6 +1591,113 @@ test_land_waits_for_an_action_under_way() {
   [ "$(cut -d' ' -f1-2 "$w/order.log" | paste -sd, -)" = "lane relaunch,teardown" ] \
     || fail "land-waits: the teardown did not wait for the relaunch: $(cat "$w/order.log")"
   pass "a merge-time cleanup waits for a relaunch of the same lane that is under way"
+}
+
+# Merge-time cleanup shares the post-merge active-work check with the sweep:
+# a live worker whose newest status after merge is working or waiting is left
+# alone across land, --if-eligible, --detach, and tick; once it says done it
+# cleans up; and a session that died mid-post-merge work is reported, never
+# torn down.
+test_land_spares_post_merge_working_waiting_and_reports_dead_mid_work() {
+  local w out rc status_line
+  w=$(make_world land-post-merge "$GH_URL"); gh_fixture "$w/gh.1.json"
+  : > "$w/config/auto-land"
+  : > "$w/agent.alive"
+  printf '%s\n%s\n%s\n%s\n%s\n' \
+    fm-pr-poll-merge-notified-v1 github github.com example/repo 7 \
+    > "$w/state/lane.pr-poll-merge-notified"
+  chmod 0600 "$w/state/lane.pr-poll-merge-notified"
+
+  for status_line in \
+    "working: stage 2: deploying" \
+    "paused: waiting for deploy window" \
+    "blocked: deploy credentials expired" \
+    "needs-decision: roll back or continue?"; do
+    printf '%s\n' "$status_line" >> "$w/state/lane.status"
+    out=$(run_park "$w" land lane --if-eligible 2>&1) || fail "land --if-eligible failed on '$status_line': $out"
+    [ -z "$out" ] && [ ! -e "$w/teardown.log" ] || fail "land --if-eligible tore down on '$status_line': $out"
+    out=$(run_park "$w" land lane --if-eligible --detach 2>&1) || fail "land --detach failed on '$status_line': $out"
+    [ -z "$out" ] || fail "land --detach started teardown on '$status_line': $out"
+    rc=0; out=$(run_park "$w" land lane 2>&1) || rc=$?
+    [ "$rc" -ne 0 ] || fail "direct land unexpectedly succeeded on '$status_line': $out"
+    case "$out" in "cleanup-deferred lane: "*) ;; *) fail "direct land output on '$status_line': $out" ;; esac
+    out=$(run_park "$w" tick 2>&1) || fail "tick failed on '$status_line': $out"
+    [ -z "$out" ] || fail "tick printed while worker was '$status_line': $out"
+    sleep 0.2
+    [ ! -e "$w/teardown.log" ] || fail "teardown ran while worker was '$status_line': $(cat "$w/teardown.log")"
+    [ -e "$w/state/lane.review-park-land" ] || fail "pending request dropped while worker was '$status_line'"
+  done
+
+  # A session that died in the middle of post-merge work is reported, not torn down.
+  printf 'working: stage 2: deploying\n' >> "$w/state/lane.status"
+  rm -f "$w/agent.alive"
+  rc=0; out=$(run_park "$w" land lane 2>&1) || rc=$?
+  [ "$rc" -ne 0 ] || fail "dead-mid-work: land unexpectedly succeeded: $out"
+  case "$out" in "cleanup-refused lane: PR $GH_URL merged; worker session ended during post-merge work (open-decision)") ;; *) fail "dead-mid-work: $out" ;; esac
+  [ ! -e "$w/teardown.log" ] || fail "dead-mid-work: teardown ran on dead post-merge worker"
+
+  # Once the worker says done after the merge, tick cleans it up and reports once.
+  : > "$w/agent.alive"
+  printf 'done: deploy finished\n' >> "$w/state/lane.status"
+  out=$(run_park "$w" tick 2>&1)
+  [ -z "$out" ] || fail "post-merge-done: starting tick printed: $out"
+  wait_land_settled "$w" land-post-merge
+  [ "$(cat "$w/teardown.log")" = lane ] || fail "post-merge-done: teardown calls: $(cat "$w/teardown.log")"
+  out=$(run_park "$w" tick 2>&1)
+  [ "$out" = "cleaned up lane: PR $GH_URL merged; lane torn down and its working copy returned" ] || fail "post-merge-done: report: $out"
+  pass "merge-time land spares post-merge working and waiting workers, reports dead mid-work, and cleans up once done"
+}
+
+# A live idle worker that said done before the merge gets the same grace from
+# land, land --detach, and tick as from the sweep, and is removed once it passes.
+test_land_waits_out_grace_for_a_live_worker_done_before_the_merge() {
+  local w out rc old marker
+  w=$(make_world land-grace "$GH_URL"); gh_fixture "$w/gh.1.json"
+  : > "$w/config/auto-land"
+  : > "$w/agent.alive"
+  marker="$w/state/lane.pr-poll-merge-notified"
+  printf '%s\n%s\n%s\n%s\n%s\n' \
+    fm-pr-poll-merge-notified-v1 github github.com example/repo 7 > "$marker"
+  chmod 0600 "$marker"
+
+  out=$(run_park "$w" land lane --if-eligible 2>&1) || fail "land --if-eligible inside grace failed: $out"
+  [ -z "$out" ] || fail "land --if-eligible inside grace printed: $out"
+  out=$(run_park "$w" land lane --if-eligible --detach 2>&1) || fail "land --detach inside grace failed: $out"
+  [ -z "$out" ] || fail "land --detach started teardown inside grace: $out"
+  rc=0; out=$(run_park "$w" land lane 2>&1) || rc=$?
+  [ "$rc" -ne 0 ] || fail "direct land inside grace unexpectedly succeeded: $out"
+  assert_equals "cleanup-deferred lane: PR $GH_URL merged; waiting out the grace period" "$out" "direct land inside grace"
+  out=$(run_park "$w" tick 2>&1) || fail "tick inside grace failed: $out"
+  [ -z "$out" ] || fail "tick inside grace printed: $out"
+  sleep 0.2
+  assert_absent "$w/teardown.log" "teardown ran inside the grace window"
+
+  old=$(( $(date +%s) - 7200 ))
+  fm_touch_epoch "$old" "$w/state/lane.meta" "$w/state/lane.status" "$marker" "$w/state/lane.review-park-land"
+  out=$(run_park "$w" tick 2>&1) || fail "tick after grace failed: $out"
+  wait_land_settled "$w" land-grace
+  [ "$(cat "$w/teardown.log")" = lane ] || fail "after grace: teardown calls: $(cat "$w/teardown.log")"
+  pass "merge-time land, --detach, and tick wait out the grace window, then clean up"
+}
+
+# A busy read that never returns is cut at its bound and leaves the worker.
+test_land_leaves_a_worker_whose_busy_read_hangs() {
+  local w out rc started
+  w=$(make_world land-busy-hang "$GH_URL"); gh_fixture "$w/gh.1.json"
+  : > "$w/agent.alive"
+  : > "$w/capture.hang"
+  grep -v '^harness=' "$w/state/lane.meta" > "$w/lane.meta" && mv "$w/lane.meta" "$w/state/lane.meta"
+  printf 'harness=grok\n' >> "$w/state/lane.meta"
+  rm -f "$w/state/lane.busy-gen" "$w/state/lane.busy-state"
+
+  started=$SECONDS
+  rc=0; out=$(FM_PARK_READ_SECS=2 run_park "$w" land lane 2>&1) || rc=$?
+  [ $(( SECONDS - started )) -lt 20 ] || fail "land waited on the hung busy read: $(( SECONDS - started ))s"
+  [ "$rc" -ne 0 ] || fail "land unexpectedly succeeded on an unreadable busy state: $out"
+  assert_equals "cleanup-deferred lane: PR $GH_URL merged; session state could not be read (busy-unreadable)" "$out" \
+    "hung busy read"
+  assert_absent "$w/teardown.log" "teardown ran on a worker whose busy state could not be read"
+  pass "a hung busy read is bounded and leaves the worker in place"
 }
 
 fm_test_run \
@@ -1633,4 +1747,7 @@ fm_test_run \
   test_killed_cleanup_is_retried_and_reported_once \
   test_stale_cleanup_request_for_another_pr_is_dropped \
   test_reports_survive_until_their_wake_is_recorded \
-  test_land_waits_for_an_action_under_way
+  test_land_waits_for_an_action_under_way \
+  test_land_spares_post_merge_working_waiting_and_reports_dead_mid_work \
+  test_land_waits_out_grace_for_a_live_worker_done_before_the_merge \
+  test_land_leaves_a_worker_whose_busy_read_hangs

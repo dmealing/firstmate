@@ -4491,14 +4491,18 @@ heartbeat_scan_finds_actionable() {
 
 # Heartbeat orphan sweep: bin/fm-progress-sweep.sh owns which of this home's
 # backlog items are idle with no typed reason and (with --clear) clears
-# eligible paused, finished-kept, and merged-retry jobs through
-# bin/fm-teardown.sh with no model call. Each newly refused auto-clear is
-# queued once as `check: auto-clear-refused <id>: <reason>` (and marked in
+# eligible paused, finished-kept, and merged jobs (first removal or retry;
+# live working ones are left alone) through
+# bin/fm-teardown.sh with no model call. Every removal is queued as one line
+# `check: auto-cleared <id>: <reason>` so no worker is ever removed silently.
+# Each newly refused auto-clear is queued once as
+# `check: auto-clear-refused <id>: <reason>` (and marked in
 # state/.auto-clear-refused-<id> only after the wake lands). Each remaining
 # orphan is queued once as `check: progress-orphan <id> <reason>`, keyed so an
 # unacknowledged row is not duplicated, and re-queued on a later heartbeat once
-# firstmate acknowledged it without giving the item a reason. A sweep that
-# cannot read its sources is itself queued once, because a silent guardrail is
+# firstmate acknowledged it without giving the item a reason. Rows printed
+# before a sweep failed or was cut off are queued before the failure is. A sweep
+# that cannot read its sources is itself queued once, because a silent guardrail is
 # the failure it exists to stop. The whole sweep is bounded by
 # FM_PROGRESS_SWEEP_TIMEOUT_SECS (default 60s, far under the watcher stall
 # bound), so a slow read cannot hold event scanning or the beacon; a timeout is
@@ -4510,7 +4514,7 @@ PROGRESS_ORPHAN_REASON=
 PROGRESS_SWEEP_TIMEOUT=${FM_PROGRESS_SWEEP_TIMEOUT_SECS:-60}
 case "$PROGRESS_SWEEP_TIMEOUT" in ''|*[!0-9]*|0) PROGRESS_SWEEP_TIMEOUT=60 ;; esac
 progress_orphans_enqueue() {
-  local out rc queued cls id reason line count=0 tmp marker
+  local out rc queued cls id reason line count=0 tmp marker failure
   PROGRESS_ORPHAN_REASON=
   # Opt-in (config/progress-sweep, docs/configuration.md): without the presence
   # flag the heartbeat never runs the sweep and behaves exactly as before.
@@ -4519,15 +4523,6 @@ progress_orphans_enqueue() {
   queued=$'\n'$(fm_wake_queued_keys check)$'\n'
   out=$(fm_run_timed "$PROGRESS_SWEEP_TIMEOUT" env FM_STATE_OVERRIDE="$STATE" FM_HOME="$FM_HOME" \
     "$SCRIPT_DIR/fm-progress-sweep.sh" --clear --defer-refusal-mark 2>&1); rc=$?
-  if [ "$rc" -ne 0 ]; then
-    fm_timed_out "$rc" && out="timed out after ${PROGRESS_SWEEP_TIMEOUT}s"
-    PROGRESS_ORPHAN_REASON="check: progress-sweep failed: $(printf '%s\n' "$out" | sed -n '1p')"
-    case "$queued" in
-      *$'\n'progress-sweep-error$'\n'*) ;;
-      *) fm_wake_append check progress-sweep-error "$PROGRESS_ORPHAN_REASON" || return 2 ;;
-    esac
-    return 0
-  fi
   while IFS=$'\t' read -r cls id reason; do
     [ -n "$id" ] || continue
     case "$cls" in
@@ -4553,11 +4548,35 @@ progress_orphans_enqueue() {
         else
           rm -f -- "$tmp"
         fi
+        rm -f -- "$STATE/.auto-cleared-${id:?}"
+        ;;
+      cleared)
+        line="check: auto-cleared $id: $reason"
+        count=$((count + 1))
+        [ -n "$PROGRESS_ORPHAN_REASON" ] || PROGRESS_ORPHAN_REASON=$line
+        case "$queued" in
+          *$'\n'"auto-cleared:$id"$'\n'*) ;;
+          *) fm_wake_append check "auto-cleared:$id" "$line" || return 2 ;;
+        esac
+        rm -f -- "$STATE/.auto-cleared-${id:?}"
         ;;
     esac
   done <<EOF
 $out
 EOF
+  if [ "$rc" -ne 0 ]; then
+    if fm_timed_out "$rc"; then
+      failure="timed out after ${PROGRESS_SWEEP_TIMEOUT}s"
+    else
+      failure=$(printf '%s\n' "$out" | grep -v -m1 -E $'^(orphan|refused|cleared)\t')
+    fi
+    PROGRESS_ORPHAN_REASON="check: progress-sweep failed: $failure"
+    case "$queued" in
+      *$'\n'progress-sweep-error$'\n'*) ;;
+      *) fm_wake_append check progress-sweep-error "$PROGRESS_ORPHAN_REASON" || return 2 ;;
+    esac
+    return 0
+  fi
   [ "$count" -gt 0 ] || return 1
   [ "$count" -eq 1 ] || PROGRESS_ORPHAN_REASON="$PROGRESS_ORPHAN_REASON (+$((count - 1)) more)"
   triage_log "progress sweep: $count item(s) to report"
