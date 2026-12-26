@@ -1438,6 +1438,14 @@ test_github_private_names_refuses_public_and_skips_private() {
   assert_no_grep 'ZIRCON-VAULT' "$case_dir/stderr" "github-pn-local: must never print the private name"
   assert_no_grep 'pr merge' "$case_dir/gh.log" "github-pn-local: gh pr merge ran despite private name"
 
+  # Allowing that exact line lets fm-pr-merge proceed without rewording.
+  bash -c "$(tail -n 1 "$case_dir/stderr" | sed 's/^.*real private name: //; s/<why it is not a private name>/false match/')" \
+    >/dev/null 2>&1 || fail "github-pn-local: printed allow command failed"
+  run_pr_merge "$case_dir" task-x1 https://github.com/example/repo/pull/130 \
+    > "$case_dir/stdout" 2> "$case_dir/stderr" \
+    || fail "github-pn-local: allowed line must let PR merge"$'\n'"$(cat "$case_dir/stderr")"
+  assert_logged_gh_merge "$case_dir" 130 example/repo --squash
+
   # 2. Public PR whose head is only on the forge: falls back to compare diff and still refuses.
   case_dir=$(make_case github-pn-remote)
   use_list "$case_dir"
@@ -1494,7 +1502,8 @@ new file mode 100644
 @@ -0,0 +1 @@
 +zircon-vault
 PATCH
-  : > "$case_dir/github-compare.diff"
+  printf 'diff --git a/gone.txt b/gone.txt\n--- /dev/null\n+++ b/gone.txt\n@@ -0,0 +1 @@\n+merged zircon-vault\n' \
+    > "$case_dir/github-compare.diff"
   : > "$case_dir/github-compare-commits"
   set +e
   run_pr_merge "$case_dir" task-x1 https://github.com/example/repo/pull/133 \
@@ -1502,7 +1511,8 @@ PATCH
   rc=$?
   set -e
   expect_code 1 "$rc" "github-pn-history: a name in an earlier commit must refuse"
-  assert_grep 'gone.txt:1' "$case_dir/stderr" "github-pn-history: must print file:line"
+  assert_grep '11111111:gone.txt:1' "$case_dir/stderr" "github-pn-history: must name the commit's line"
+  assert_grep 'net-diff:gone.txt:1' "$case_dir/stderr" "github-pn-history: must name the net diff's line apart"
   assert_no_grep 'pr merge' "$case_dir/gh.log" "github-pn-history: gh pr merge ran"
 
   # 5. Commit text typed only at merge time.
@@ -1561,6 +1571,12 @@ PATCH
   assert_grep 'pr-title:1' "$case_dir/stderr" "github-pn-title: must name the text and line"
   assert_no_grep 'zircon-vault' "$case_dir/stderr" "github-pn-title: must never print the private name"
   assert_no_grep 'pr merge' "$case_dir/gh.log" "github-pn-title: gh pr merge ran"
+  bash -c "$(tail -n 1 "$case_dir/stderr" | sed 's/^.*real private name: //; s/<why it is not a private name>/generic title/')" \
+    >/dev/null 2>&1 || fail "github-pn-title: printed allow command failed"
+  run_pr_merge "$case_dir" task-x1 https://github.com/example/repo/pull/135 \
+    > "$case_dir/stdout" 2> "$case_dir/stderr" \
+    || fail "github-pn-title: allowed PR title must let PR merge"$'\n'"$(cat "$case_dir/stderr")"
+  assert_logged_gh_merge "$case_dir" 135 example/repo --squash
 
   # 7. Private GitLab and Forgejo repos skip via shared visibility; public ones
   # whose head is absent from the local copy refuse cleanly.

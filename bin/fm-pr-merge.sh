@@ -2034,6 +2034,7 @@ check_private_names_for_pr() {
     # what a merge commit changed, which the patch form leaves out.
     : > "$tmp/d"
     for accept in patch diff; do
+      [ "$accept" != diff ] || printf '\001commit:net-diff\n' >> "$tmp/d"
       if [ "$PROVIDER" = github ] \
         && gh api "repos/$PR_OWNER/$PR_REPO/compare/$base_ref...$head_sha" -H "Accept: application/vnd.github.$accept" >> "$tmp/d" 2>/dev/null; then
         printf '\n' >> "$tmp/d"
@@ -2053,9 +2054,9 @@ check_private_names_for_pr() {
   fi
   rm -rf "$tmp"
   [ "$pn_rc" -eq 0 ] && [ "$text_rc" -eq 0 ] && return 0
+  echo "error: refusing to merge $URL: private-names check failed" >&2
   [ -z "$text_out" ] || printf '%s\n' "$text_out" >&2
   [ -z "$pn_out" ] || printf '%s\n' "$pn_out" >&2
-  echo "error: refusing to merge $URL: private-names check failed" >&2
   return 1
 }
 

@@ -792,6 +792,17 @@
       "section": "Private-names list (config/private-names-list)"
     },
     {
+      "name": "public-privacy-allow",
+      "file": "config/public-privacy-allow",
+      "group": "pull-requests",
+      "type": "lines",
+      "default": null,
+      "applies": "next-use",
+      "captain": true,
+      "description": "Harmless host or account names (one per line) cleared globally by bin/fm-private-names.sh",
+      "section": "Private-names list (config/private-names-list)"
+    },
+    {
       "name": "reply-child-state",
       "file": "config/reply-child-state",
       "group": "workers",

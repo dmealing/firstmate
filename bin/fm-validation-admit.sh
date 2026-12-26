@@ -126,8 +126,8 @@ check_private_names() {
   pn_out=$(FM_HOME="$FM_HOME" FM_CONFIG_OVERRIDE="$CONFIG" \
     "$SCRIPT_DIR/fm-private-names.sh" --quiet-no-list "$PWD" "..HEAD" 2>&1) || pn_rc=$?
   if [ "$pn_rc" -ne 0 ]; then
-    [ -z "$pn_out" ] || printf '%s\n' "$pn_out" >&2
     echo "validation-admit: refuse reason=private-names"
+    [ -z "$pn_out" ] || printf '%s\n' "$pn_out" >&2
     exit 1
   fi
 }
