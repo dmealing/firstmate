@@ -1443,7 +1443,7 @@ SH
 }
 
 test_pending_land_retries_after_control_lock_refusal() {
-  local w out want="cleaned up lane: PR $GH_URL merged; lane torn down and its working copy returned" reported=0
+  local w out
   w=$(make_world land-lock-retry "$GH_URL"); gh_fixture "$w/gh.1.json"
   : > "$w/config/auto-land"
   printf 'pr=%s\n' "$GH_URL" > "$w/state/lane.review-park-land"
@@ -1452,6 +1452,7 @@ test_pending_land_retries_after_control_lock_refusal() {
 n=\$(cat "$w/teardown.count" 2>/dev/null || echo 0)
 n=\$((n + 1)); printf '%s\\n' "\$n" > "$w/teardown.count"
 [ "\$n" != 1 ] || { echo 'error: another lifecycle action is already running for task lane; nothing was changed'; exit 1; }
+i=0; while [ ! -e "$w/teardown.release" ] && [ "\$i" -lt 200 ]; do sleep 0.1; i=\$((i + 1)); done
 echo "Torn down \$1"
 SH
   chmod +x "$w/fakebin/fm-teardown.sh"
@@ -1461,31 +1462,20 @@ SH
   [ "$(cat "$w/teardown.count")" = 1 ] || fail "land-lock-retry: first teardown did not run"
   # A tick skips the lane while the first attempt still holds it, and drains
   # any report it published, so tick until the retry runs: every tick must stay
-  # silent and the pending request must survive the refusal, unless the retry
-  # already finished and that tick reported its success.
+  # silent and the pending request must survive the refusal.
   for _ in $(seq 1 200); do
     [ "$(cat "$w/teardown.count")" = 1 ] || break
     out=$(run_park "$w" tick 2>&1)
-    if [ -n "$out" ]; then
-      if [ "$(cat "$w/teardown.count")" = 2 ] && [ "$out" = "$want" ]; then
-        reported=1
-        break
-      fi
-      fail "land-lock-retry: the lock refusal was reported as an outcome: $out"
-    fi
+    [ -z "$out" ] || fail "land-lock-retry: the lock refusal was reported as an outcome: $out"
     sleep 0.1
   done
   [ "$(cat "$w/teardown.count")" = 2 ] || fail "land-lock-retry: the pending request was never retried"
-  if [ "$reported" = 1 ]; then
-    for _ in $(seq 1 200); do [ -e "$w/state/lane.review-park-land" ] || break; sleep 0.1; done
-    [ ! -e "$w/state/lane.review-park-land" ] || fail "land-lock-retry: the pending cleanup request was not cleared within 20s"
-    out=$(run_park "$w" tick 2>&1)
-    [ -z "$out" ] || fail "land-lock-retry: outcome reported twice: $out"
-  else
-    wait_land_settled "$w" land-lock-retry
-    out=$(run_park "$w" tick 2>&1)
-    [ "$out" = "$want" ] || fail "land-lock-retry: outcome: $out"
-  fi
+  : > "$w/teardown.release"
+  wait_land_settled "$w" land-lock-retry
+  out=$(run_park "$w" tick 2>&1)
+  [ "$out" = "cleaned up lane: PR $GH_URL merged; lane torn down and its working copy returned" ] || fail "land-lock-retry: outcome: $out"
+  out=$(run_park "$w" tick 2>&1)
+  [ -z "$out" ] || fail "land-lock-retry: outcome reported twice: $out"
   [ "$(cat "$w/teardown.count")" = 2 ] || fail "land-lock-retry: teardown calls: $(cat "$w/teardown.count")"
   pass "a temporary control-lock refusal stays pending and retries to one reported cleanup outcome"
 }
@@ -1511,6 +1501,7 @@ if [ "\$n" = 1 ]; then
   : > "$w/teardown.started"
   sleep 30
 fi
+i=0; while [ ! -e "$w/teardown.release" ] && [ "\$i" -lt 200 ]; do sleep 0.1; i=\$((i + 1)); done
 echo "Torn down \$1"
 SH
   chmod +x "$w/fakebin/fm-teardown.sh"
@@ -1530,6 +1521,7 @@ SH
     sleep 0.1
   done
   [ "$(cat "$w/teardown.count")" = 2 ] || fail "land-killed: the killed cleanup was never retried"
+  : > "$w/teardown.release"
   wait_land_settled "$w" land-killed
   out=$(run_park "$w" tick 2>&1)
   [ "$out" = "cleaned up lane: PR $GH_URL merged; lane torn down and its working copy returned" ] || fail "land-killed: outcome: $out"
