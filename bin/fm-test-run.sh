@@ -422,7 +422,7 @@ family_for_basename() {
     fm-herdr-submit-confirm-live-e2e.test.sh|\
     fm-backend-rex-composer-live-e2e.test.sh|\
     fm-watch-wedge-cap-live.test.sh|fm-read-repetition-live.test.sh|\
-    fm-claude-tool-exclude-live.test.sh|fm-permission-prompt-live-e2e.test.sh)
+    fm-claude-tool-exclude-live.test.sh|fm-claude-plan-limit-live-e2e.test.sh|fm-permission-prompt-live-e2e.test.sh)
       printf '%s\n' live-harness-optin
       ;;
     fm-backend-herdr.test.sh|fm-backend-tmux-smoke.test.sh|fm-backend.test.sh|\
@@ -1294,6 +1294,7 @@ live_tests_for_touched_path() {
     .claude/mods/firstmate-calm/*|.agents/skills/firstmate-calm) tests=(fm-calm-claude-mod-plugin) ;;
     .claude/mods/firstmate-usage-line/*) tests=(fm-usage-line-mod-plugin) ;;
     bin/fm-bearings-board.sh) tests=(fm-bearings-board-lavish-live-e2e) ;;
+    bin/fm-busy-lib.sh) tests=(fm-claude-plan-limit-live-e2e) ;;
     .opencode/plugins/*|tests/opencode-v2-live-fixture.py|bin/fm-operational-input.sh|\
     bin/fm-primary-scope-lib.sh|bin/fm-gate-refuse-lib.sh|bin/fm-cd-pretool-check.sh|\
     bin/fm-arm-pretool-check.sh|bin/fm-sessionstart-nudge.sh|bin/fm-turnend-guard.sh|\
@@ -1539,6 +1540,9 @@ families_for_changed_path() {
     bin/fm-permission-hook.sh|bin/fm-permission.sh|bin/fm-permission-lib.sh)
       printf '%s\n' __script__:fm-permission.test.sh
       printf '%s\n' __script__:fm-permission-prompt-live-e2e.test.sh
+      ;;
+    tests/fixtures/fm-claude-plan-limit-render.py)
+      printf '%s\n' __script__:fm-claude-plan-limit-live-e2e.test.sh
       ;;
     tests/fixtures/fm-claude-request-capture.py)
       printf '%s\n' __script__:fm-claude-tool-exclude-live.test.sh
