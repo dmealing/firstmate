@@ -25,7 +25,7 @@
 #     Queue head                                          3 lines
 #     Last decisions                                      5 lines
 #     Notice misses in last 7 days (omitted when 0)       4 lines
-#   --told, which the decision worker and the replay pass, takes the last
+#   --told, which the decision worker passes, takes the last
 #   decisions from the decision journal as well as the outcome store and says
 #   of each whether the captain was told (fm_decision_history in
 #   bin/fm-decision-lib.sh); decisions after --now are left out.

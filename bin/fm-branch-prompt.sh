@@ -49,8 +49,7 @@
 # for the model to read when a rule sends it there, rather than inlining them.
 # The dispatcher drains before the conversation and acknowledges after it, so
 # the variant never tells the model to drain or acknowledge, and the model
-# ends with one DECISION line the dispatcher records. bin/fm-decision.sh runs
-# it live, and bin/fm-decision-replay.sh against past events.
+# ends with one DECISION line the dispatcher records (bin/fm-decision.sh).
 #
 # Usage: fm-branch-prompt.sh [--decision]   (stdout is the complete system prompt)
 set -eu

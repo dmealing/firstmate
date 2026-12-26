@@ -1,8 +1,7 @@
 #!/usr/bin/env bash
 # fm-decision-lib.sh - what a fresh decision conversation is told, and how its
-# answer is read. Shared by the decision worker (bin/fm-decision.sh) and the
-# replay (bin/fm-decision-replay.sh), so a replay measures the message the
-# dispatcher sends. Sourced after bin/fm-classify-lib.sh.
+# answer is read. The decision worker (bin/fm-decision.sh) sources it after
+# bin/fm-classify-lib.sh.
 #
 # The fixed instructions are `bin/fm-branch-prompt.sh --decision`; everything
 # here belongs to the first message, which carries what differs by home or event.
@@ -82,7 +81,6 @@ fm_decision_history() {  # <state-dir> [<before-epoch>]
     | select($before == 0 or .epoch < $before)' 2>/dev/null | jq -sc 'sort_by(.epoch)[]'
 }
 
-# <status-file> may be a cut copy, so a replay shows the task as it was.
 # Lines of <event-lines-file> are in the event already, so the card leaves them out.
 fm_decision_task_card() {  # <home-dir> <state-dir> <task> <status-file> [<before-epoch>] [<event-lines-file>]
   local home=$1 state=$2 task=$3 status=$4 before=${5:-} event=${6:-/dev/null} kind project pr yolo title open n brief intent history urls line

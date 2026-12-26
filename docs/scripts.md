@@ -25,12 +25,11 @@ The shared no-mistakes gate lifecycle boundary is summarized in [architecture.md
 | `fm-dispatcher.sh`       | Run the opt-in, model-free service that gives each wake to a script or to one fresh decision conversation ([contract](dispatcher.md)) |
 | `fm-dispatcher-lib.sh`   | One owner of the rule for who owns a home's wakes, and of the dispatcher's records    |
 | `fm-decision.sh`         | Decide one dispatched event, then journal and acknowledge it                          |
-| `fm-decision-lib.sh`     | Build a decision's message and read its result, shared by the live path and the replay |
+| `fm-decision-lib.sh`     | Build a decision's message and read its result |
 | `fm-followup.sh`         | Record, list, and fire what to look at again on a task's state or at a time           |
 | `fm-look.sh`             | Book a repeat look again by script when none of its recorded facts changed            |
 | `fm-start-gate-lib.sh`   | Run the home's own start gate for a worker start or relaunch made by a dispatcher decision |
 | `fm-catch-up.sh`         | Tell the live session, when the captain types, what was decided since                 |
-| `fm-decision-replay.sh`  | Replay a home's recorded wake events through fresh read-only decision conversations, logging commands instead of running them, within a spend budget |
 | `fm-bearings-snapshot.sh` | Project the bounded remote-ledger fleet snapshot to compact TOON; `--include-prs` adds live GitHub enrichment |
 | `fm-bearings-board.sh`   | Build and arm the stable interactive `/bearings lavish` fleet board                  |
 | `fm-lavish-url.sh`       | Capture a website into an armed Lavish review and route its feedback to a project backlog |

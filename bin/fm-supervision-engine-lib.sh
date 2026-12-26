@@ -46,7 +46,7 @@
 # CLI would otherwise run unasked, so each command the engine asks to run is
 # refused unrun and listed in the result's permission_denials. The deny rule is
 # Bash(**): a bare Bash deny withholds the tool, leaving nothing to record. The
-# decision replay (bin/fm-decision-replay.sh) uses it; the host never sets it.
+# permission hook (bin/fm-permission-hook.sh) uses it; the host never sets it.
 #
 # Test seams: FM_SUPERVISION_ENGINE_CLAUDE_BIN names the claude executable
 # (default: claude on PATH), so a hermetic test can run a stub engine through
