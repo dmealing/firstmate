@@ -373,9 +373,6 @@ tests/fm-transition-lib.test.sh	304
 tests/fm-turnend-foreign-owner-arm-fix.test.sh	4097
 tests/fm-turnend-guard.test.sh	87993
 tests/fm-update.test.sh	27338
-tests/fm-usage-line-mod-live-e2e.test.sh	210
-tests/fm-usage-line-mod-plugin.test.sh	187
-tests/fm-usage-line-mod.test.sh	381
 tests/fm-usage-warner.test.sh	24202
 tests/fm-validation-admit.test.sh	5867
 tests/fm-vendor-auth-probe.test.sh	43154
