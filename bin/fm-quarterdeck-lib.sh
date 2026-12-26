@@ -81,17 +81,22 @@
 #       generation. `answer` and `park` write their resolution record before
 #       the task leaves the captain hold, so an interrupted one raises the
 #       counter while the stamp, and so the call, stay the same. A hold with no
-#       stamp reuses only a reissued card's item for the same occurrence. An
+#       stamp reuses only an item that records the same occurrence. An
 #       item whose occurrence records a replaced question is never reused.
+#       An item the captain replied to in words is the call for as long as the
+#       task asks that exact question, whatever its stamp and occurrence.
 #
-#   fm_quarterdeck_reissued_occurrence <key-occurrence> <call-occurrence>
-#       The key occurrence for a new card of the same call, needed when the
-#       page cannot put the old card back: <call-occurrence> times 1000, plus
-#       how many times the call was given a new card. That stays clear of the
-#       counter fm_quarterdeck_generation uses for the task's later calls.
+#   fm_quarterdeck_question <question>
+#       The form of a question an item record keeps, for exact comparison.
+#
+#   fm_quarterdeck_replied <state> <task-id> <question>
+#       Prints `<key-occurrence>:<stamp>` of the item of <task-id> on which the
+#       captain replied to exactly <question>, 1 when there is none.
 #
 #   fm_quarterdeck_call_occurrence <key-occurrence>
-#       The call's own occurrence behind a key occurrence of either form.
+#       The call's own occurrence behind a key occurrence. A key of 1000 or
+#       more is a card an earlier version published again for the same call:
+#       the call's occurrence times 1000, plus a count.
 #
 #   fm_quarterdeck_replaced <record-json> <occurrence>
 #       0 when the record's resolution for <occurrence> is the reconcile
@@ -360,11 +365,30 @@ fm_quarterdeck_generation() {  # <record-json>
     + ":" + ((.hold_set // "") | gsub("[^0-9]"; "") | if . == "" then "0" else . end)' <<<"$1"
 }
 
+fm_quarterdeck_question() {  # <question>
+  printf '%s' "$(printf '%s' "$1")" | cksum | tr -d ' '
+}
+
+fm_quarterdeck_replied() {  # <state> <task-id> <question>
+  local file question
+  question=$(fm_quarterdeck_question "$3")
+  for file in "$(fm_quarterdeck_items_dir "$1")/$2".*.*.rec; do
+    [ -n "$(fm_quarterdeck_rec_get "$file" captain_replied)" ] || continue
+    [ "$(fm_quarterdeck_rec_get "$file" question)" = "$question" ] || continue
+    fm_quarterdeck_parse_key "$(fm_quarterdeck_rec_get "$file" key)" || continue
+    [ "$FM_QUARTERDECK_KEY_TASK" = "$2" ] || continue
+    printf '%s:%s\n' "$FM_QUARTERDECK_KEY_OCCURRENCE" "$FM_QUARTERDECK_KEY_STAMP"
+    return 0
+  done
+  return 1
+}
+
 fm_quarterdeck_call_generation() {  # <state> <record-json>
   local generation task stamp file name occ best='' best_file='' eff_occ
   generation=$(fm_quarterdeck_generation "$2") || return 1
   stamp=${generation#*:}
   task=$(jq -r '.id // empty' <<<"$2")
+  ! fm_quarterdeck_replied "$1" "$task" "$(jq -r '.hold_reason // ""' <<<"$2")" || return 0
   for file in "$(fm_quarterdeck_items_dir "$1")/$task".*."$stamp".rec "$1/attention/items/$task".*."$stamp".rec; do
     [ -e "$file" ] || continue
     name=${file##*/}
@@ -387,14 +411,6 @@ fm_quarterdeck_call_generation() {  # <state> <record-json>
     fi
   fi
   printf '%s\n' "$generation"
-}
-
-fm_quarterdeck_reissued_occurrence() {  # <key-occurrence> <call-occurrence>
-  if [ "$1" -ge $(($2 * 1000)) ]; then
-    printf '%s\n' $(($1 + 1))
-  else
-    printf '%s\n' $(($2 * 1000 + 1))
-  fi
 }
 
 fm_quarterdeck_call_occurrence() {  # <key-occurrence>
