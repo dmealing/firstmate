@@ -20,6 +20,10 @@
 #       trimmed, or nothing. The flag file's presence turns Quarterdeck on; its
 #       optional lines tune it. Blank lines and `#` comments are ignored.
 #
+#   fm_quarterdeck_questions_in_plan <config-dir>
+#       0 when Quarterdeck is on and its flag file says `questions=plan`, so
+#       questions, answers and holds are written straight to the Plan.
+#
 #   fm_quarterdeck_home_id <home> <config-dir>
 #       Prints this home's id: the flag file's `home-id=` when set, else the
 #       second mate identity in <home>/.fm-secondmate-home, else `main`.
@@ -229,6 +233,10 @@ fm_quarterdeck_conf() {  # <config-dir> <key>
     }
     END { if (found != "") print found }
   ' "$file"
+}
+
+fm_quarterdeck_questions_in_plan() {  # <config-dir>
+  fm_quarterdeck_enabled "$1" && [ "$(fm_quarterdeck_conf "$1" questions)" = plan ]
 }
 
 fm_quarterdeck_home_id() {  # <home> <config-dir>

@@ -134,6 +134,7 @@ SH
   ln -s "$ROOT/bin/fm-backlog-transition-lib.sh" "$fake/bin/fm-backlog-transition-lib.sh"
   ln -s "$ROOT/bin/fm-plan-parent-lib.sh" "$fake/bin/fm-plan-parent-lib.sh"
   ln -s "$ROOT/bin/fm-plan-checks-lib.sh" "$fake/bin/fm-plan-checks-lib.sh"
+  ln -s "$ROOT/bin/fm-plan-session-lib.sh" "$fake/bin/fm-plan-session-lib.sh"
   # Meta with a nonexistent worktree so the dirty/treehouse blocks skip.
   cat > "$fake/state/$id.meta" <<META
 window=fakeses:fm-$id
@@ -244,6 +245,7 @@ SH
   ln -s "$ROOT/bin/fm-backlog-transition-lib.sh" "$fake/bin/fm-backlog-transition-lib.sh"
   ln -s "$ROOT/bin/fm-plan-parent-lib.sh" "$fake/bin/fm-plan-parent-lib.sh"
   ln -s "$ROOT/bin/fm-plan-checks-lib.sh" "$fake/bin/fm-plan-checks-lib.sh"
+  ln -s "$ROOT/bin/fm-plan-session-lib.sh" "$fake/bin/fm-plan-session-lib.sh"
   # No tasktmp= line at all.
   cat > "$fake/state/$id.meta" <<META
 window=fakeses:fm-$id

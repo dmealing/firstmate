@@ -43,7 +43,7 @@ install_guard_bin() {  # <dir> <log-file>
   local dir=$1 log=$2 cmd
   mkdir -p "$dir"
   for cmd in firstmate-quarterdeck attention-axi firstmate-quarterdeck-web \
-    attention-axi-web systemctl tailscale; do
+    attention-axi-web work-axi systemctl tailscale; do
     {
       printf '#!/usr/bin/env bash\n'
       printf 'printf '\''%%s %%s\\n'\'' %q "$*" >> %q\n' "$cmd" "$log"
@@ -84,7 +84,7 @@ export PATH="$GUARD_BIN:$TMP_ROOT/replaybin:$PATH"
 
 # The fake page command. FAKE_QUARTERDECK_CAPS lists the optional features its
 # help declares (action, actions, priority-actions, snooze, raised-at, topic, made-row, wait,
-# response, result-text, result-status); every call is logged. Like the real command, it refuses a
+# response, result-text, result-status, context, about); every call is logged. Like the real command, it refuses a
 # standard answer its help omits. A result-text command requires --text and
 # refuses a positional result line, like the current real one; a result
 # command without it takes the line positionally, like an older one.
@@ -96,6 +96,7 @@ store=${FAKE_QUARTERDECK_STORE:?}
 log=${FAKE_QUARTERDECK_LOG:?}
 printf '%s\n' "$*" >> "$log"
 [ -f "$store" ] || printf '[]\n' > "$store"
+[ ! -e "${store%/*}/plan-down" ] || { echo "error: database is locked" >&2; exit 1; }
 caps=" ${FAKE_QUARTERDECK_CAPS:-} "
 cmd=${1:-}
 shift || true
@@ -111,6 +112,9 @@ case "$cmd ${1:-}" in
     case "$caps" in *" documents "*) printf '  --document <v>  <type>:<label>=<path or URL>\n' ;; esac
     case "$caps" in *" raised-at "*) printf '  --raised-at <v>  ISO-8601 timestamp\n' ;; esac
     case "$caps" in *" made-row "*) printf '  --made-row  this ask added the row\n' ;; esac
+    case "$caps" in *" context "*) printf '  --context <v>  question and option meanings as JSON\n' ;; esac
+    case "$caps" in *" about "*) printf '  --about <v>  the work item it is about\n' ;; esac
+    case "$caps" in *" needs-words "*) printf '  --needs-words <v>  option label that needs words\n' ;; esac
     case "$caps" in *" topic "*) printf '  --topic <v>  short id\n  --topic-title <v>  plain title\n' ;; esac
     exit 0 ;;
   "wait --help") case "$caps" in *" wait "*) exit 0 ;; *) exit 2 ;; esac ;;
@@ -171,6 +175,12 @@ case "$cmd" in
         --made-row)
           case "$caps" in *" made-row "*) ;; *) echo "unknown flag --made-row" >&2; exit 2 ;; esac
           item=$(jq -c '.madeRow = true' <<<"$item"); shift ;;
+        --needs-words)
+          case "$caps" in *" needs-words "*) ;; *) echo "unknown flag $1" >&2; exit 2 ;; esac
+          item=$(jq -c --arg v "$2" '.needsWords += [$v]' <<<"$item"); shift 2 ;;
+        --context|--about)
+          case "$caps" in *" ${1#--} "*) ;; *) echo "unknown flag $1" >&2; exit 2 ;; esac
+          item=$(jq -c --arg f "${1#--}" --arg v "$2" '.[$f] = $v' <<<"$item"); shift 2 ;;
         --json) shift ;;
         *) echo "unknown flag $1" >&2; exit 2 ;;
       esac
@@ -456,6 +466,118 @@ page_cli() {  # <home> <args...>
   local home=$1
   shift
   page_env "$home" "$home/fakebin/firstmate-quarterdeck" "$@" >/dev/null
+}
+
+# A stand-in Plan for homes with `questions=plan`. Its questions are the fake
+# page's own items, as in the real store; its work and holds are in
+# <home>/plan.json. <home>/plan-down makes it and the page fail, and
+# <home>/plan-slow makes it hang. Tests never reach the real Plan: the guard
+# directory holds a tripwire of the same name.
+plan_home() {  # <name> [<known-work-id>...]
+  local home
+  home=$(page_home "$1" $'home-id=testhome\nlabel=Test home\nport=1\nurl=http://127.0.0.1:4999/\nquestions=plan')
+  shift
+  mkdir -p "$home/ledger"
+  jq -cn --arg entry "Test=$home" '{questionsSource: "work-db", fleetHomes: [$entry]}' > "$home/ledger/config.json"
+  : > "$home/work.sqlite"
+  jq -cn '[$ARGS.positional[] | {key: ., value: {holds: []}}] | from_entries' --args -- "$@" > "$home/plan.json"
+  cat > "$home/fakebin/work-axi" <<'SH'
+#!/usr/bin/env bash
+home=$(cd "$(dirname "$0")/.." && pwd)
+store=$home/page.json plan=$home/plan.json
+case " $* " in *" --help "*)
+  [ "$1" != ask ] || [ ! -e "$home/plan-needs-words" ] || echo '  --needs-words <v>  option label that needs words'
+  exit 0 ;;
+esac
+printf '%s\n' "$*" >> "$home/plan.log"
+[ ! -e "$home/plan-slow" ] || exec sleep 30
+[ ! -e "$home/plan-down" ] || { echo "error: database is locked" >&2; exit 1; }
+[ -f "$store" ] || printf '[]\n' > "$store"
+save() { printf '%s\n' "$2" > "$1.tmp" && mv "$1.tmp" "$1"; }
+item() { jq -c --arg k "$1" '[.[] | select(.key == $k)][0] // empty' "$store"; }
+patch() { save "$store" "$(jq -c --arg k "$1" --argjson p "$2" 'map(if .key == $k then . + $p else . end)' "$store")"; }
+known() { jq -e --arg k "$1" 'has($k)' "$plan" >/dev/null || { echo "error: unknown work item \"$1\"" >&2; exit 1; }; }
+decision() {
+  local it
+  it=$(item "$1")
+  [ -n "$it" ] || { echo "error: unknown decision \"$1\"" >&2; exit 1; }
+  jq -c '{decision: {public_key: .key, answer, answered_at: .answeredAt,
+    state: (if .status == "closed" then (if .answer == null then "withdrawn" else "answered" end) else .status end)}}' <<<"$it"
+}
+cmd=$1; shift
+ref=${1:-}
+case "$cmd" in
+  home) jq -cn --arg p "$home" '{homes: [{name: "Test", host: null, records_path: $p}]}'; exit 0 ;;
+  decision) decision "$2"; exit 0 ;;
+esac
+shift
+declare -A f=()
+options='[]'
+while [ "$#" -gt 0 ]; do
+  case "$1" in
+    --json) shift ;;
+    --option) options=$(jq -c --arg v "$2" '. + [$v]' <<<"$options"); shift 2 ;;
+    --needs-words) words=$(jq -c --arg v "$2" '. + [$v]' <<<"${words:-[]}"); shift 2 ;;
+    --*) f[${1#--}]=$2; shift 2 ;;
+    *) f[kind]=$1; shift ;;
+  esac
+done
+case "$cmd" in
+  ask)
+    known "$ref"
+    k=${f[public-key]}
+    new=$(jq -cn --arg k "$k" --arg w "$ref" --arg t "${f[title]}" --arg q "${f[question]}" --arg n "${f[needs]:-decision}" \
+      --argjson o "$options" --argjson nw "${words:-null}" '{key: $k, work: $w, title: $t, question: $q, needs: $n, meanings: $o}
+        + if $nw then {needsWords: $nw} else {} end')
+    old=$(item "$k")
+    if [ -n "$old" ]; then
+      jq -en --argjson a "$old" --argjson b "$new" '$a + $b == $a and $a.status == "open"' >/dev/null \
+        || { echo 'error: UNIQUE constraint failed: decisions.public_key' >&2; exit 1; }
+      echo '{"created":false}'
+      exit 0
+    fi
+    save "$store" "$(jq -c --argjson n "$new" '. + [$n + {status: "open", acknowledged: false, answer: null, options: [], links: [], actions: []}]' "$store")"
+    echo '{"created":true}' ;;
+  answer)
+    decision "$ref" >/dev/null || exit 1
+    patch "$ref" "$(jq -cn --arg a "${f[answer]}" '{status: "answered", answer: $a, answeredAt: (now | todate), acknowledged: false}')"
+    decision "$ref" ;;
+  snooze) decision "$ref" >/dev/null || exit 1; patch "$ref" "$(jq -cn --arg u "${f[until]}" '{snoozedUntil: $u, snoozedBy: "session"}')"; echo '{}' ;;
+  withdraw)
+    decision "$ref" | jq -e '.decision.state == "open"' >/dev/null || { echo "error: not open" >&2; exit 1; }
+    patch "$ref" "$(jq -cn --arg r "${f[reason]}" --arg b "${f[by]}" --arg d "${f[decision]:-}" '{status: "closed", closeReason: $r, closedBy: $b, closedDecision: $d}')"
+    echo '{}' ;;
+  result) decision "$ref" >/dev/null || exit 1; patch "$ref" "$(jq -cn --arg t "${f[text]}" '{result: $t}')"; echo '{}' ;;
+  show) known "$ref"; jq -c --arg k "$ref" '{item: {key: $k}, holds: .[$k].holds}' "$plan" ;;
+  hold)
+    known "$ref"
+    save "$plan" "$(jq -c --arg k "$ref" --arg kind "${f[kind]}" --arg r "${f[reason]}" --arg u "${f[until]:-}" '
+      .[$k].holds += [{kind: $kind, reason: $r, until: (if $u == "" then null else $u end), released_at: null}]' "$plan")"
+    echo '{}' ;;
+  release)
+    known "$ref"
+    save "$plan" "$(jq -c --arg k "$ref" --arg kind "${f[kind]}" '
+      .[$k].holds |= map(if .kind == $kind and .released_at == null then .released_at = "2026-01-02T03:04:05Z" else . end)' "$plan")"
+    echo '{}' ;;
+  import|check) echo '{}' ;;
+  ready) [ -e "$home/plan-ready.json" ] || { echo "error: unknown command $cmd" >&2; exit 2; }; cat "$home/plan-ready.json" ;;
+  *) echo "error: unknown command $cmd" >&2; exit 2 ;;
+esac
+SH
+  chmod +x "$home/fakebin/work-axi"
+  printf '%s\n' "$home"
+}
+
+# <args...> run with this home's stand-in Plan in reach.
+in_plan() {  # <home> <function> <args...>
+  local home=$1 fn=$2
+  shift 2
+  WORK_DB_PATH="$home/work.sqlite" FAKE_QUARTERDECK_CAPS="${FAKE_QUARTERDECK_CAPS:-wait response snooze context about resolve-reason resolve-decision result-text}" \
+    "$fn" "$home" "$@"
+}
+
+plan_open_holds() {  # <home> <work-id>: reasons, one per line
+  jq -r --arg k "$2" '.[$k].holds[] | select(.released_at == null) | .reason' "$1/plan.json"
 }
 
 ready_ids_in() {  # <home>

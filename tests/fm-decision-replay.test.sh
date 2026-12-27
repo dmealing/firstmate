@@ -184,6 +184,22 @@ test_task_card_caps_open_questions() {
   pass "the task card shows the newest open questions and counts the rest"
 }
 
+test_task_card_shows_real_merge_setting() {
+  local home=$TMP_ROOT/yolo/home card
+  mkdir -p "$home/state" "$home/data"
+  printf '%s\n' '- sample [no-mistakes +yolo] - a sample (added 2026-01-01)' > "$home/data/projects.md"
+  jq -cn '{queued: [{id: "new", project: "sample"}, {id: "loose"}, {id: "stray", project: "unlisted"}]}' > "$home/state/home-summary.json"
+  printf 'kind=ship\nproject=sample\nyolo=off\n' > "$home/state/old.meta"
+  card=$( . "$ROOT/bin/fm-decision-lib.sh"
+    fm_decision_task_card "$home" "$home/state" new /dev/null; fm_decision_task_card "$home" "$home/state" old /dev/null
+    fm_decision_task_card "$home" "$home/state" loose /dev/null; fm_decision_task_card "$home" "$home/state" stray /dev/null)
+  assert_contains "$card" "task=new kind=unknown project=sample yolo=on pr=none" "an unstarted job shows its project's setting"
+  assert_contains "$card" "task=old kind=ship project=sample yolo=off pr=none" "a started job keeps its own setting"
+  assert_contains "$card" "task=loose kind=unknown project=unknown pr=none" "a job with no project shows no setting"
+  assert_contains "$card" "task=stray kind=unknown project=unlisted pr=none" "an unregistered project shows no setting"
+  pass "the task card shows a new job's real merge setting and a started job's own"
+}
+
 test_failed_decisions_are_charged_the_reserve() {
   local dir=$TMP_ROOT/fail home=$TMP_ROOT/fail/home out=$TMP_ROOT/fail/out stub=$TMP_ROOT/fail/claude
   make_home "$home"
@@ -259,6 +275,7 @@ fm_test_run test_dry_run_reads_the_home_without_writing
 fm_test_run test_events_are_recorded_wakes
 fm_test_run test_wake_time_skips_absorbed_lines
 fm_test_run test_task_card_caps_open_questions
+fm_test_run test_task_card_shows_real_merge_setting
 fm_test_run test_failed_decisions_are_charged_the_reserve
 fm_test_run test_decisions_record_commands_and_stop_before_the_budget
 fm_test_run test_a_wake_splits_into_bursts_at_the_queue_time

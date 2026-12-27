@@ -26,6 +26,7 @@ Optional `key=value` lines tune it; blank lines and `#` comments are ignored, an
 | `home-id` | the second mate identity, else `main` | This home's id in item keys and as the Quarterdeck session. |
 | `label` | the home id | The plain name Quarterdeck shows for this home. |
 | `repo` | none | The GitHub repository, `<owner>/<name>`, that [installs](#installing-a-new-version) come from. |
+| `questions` | off | `plan` writes this home's questions, answers and holds straight to the Plan; see [Questions in the Plan](#questions-in-the-plan). |
 | `auto-recheck-days` | off | File one re-check request per aged call at most every N days. Each newly filed request raises one `check: reconcile-request <id>` notification. |
 
 For one release, the old command names (`bin/fm-attention.sh`, `bin/fm-attention-lib.sh`, and `bin/fm-procevent-attention.sh`), the legacy `FM_ATTENTION_*` environment overrides, and any already-registered `attention-<home-id>` listener continue working alongside the `quarterdeck` names.
@@ -50,6 +51,7 @@ It reads the command's `add --help` and `resolve --help` once per run and passes
 ## Items
 
 The backlog owns every captain call; Quarterdeck is a view that `bin/fm-quarterdeck.sh sync` can rebuild at any time.
+With `questions=plan` the Plan owns them instead; see [Questions in the Plan](#questions-in-the-plan).
 There is one item per captain-held task, keyed `fm:<home-id>:<task-id>:<occurrence>:<stamp>`, where the occurrence is the same counter the hold tool uses for its parent-channel key and the stamp is the digits of the task's `Captain hold set:` time, or `0` without one.
 A task held again, after an answer or after being unheld some other way, therefore gets a new key, which is how a re-opened call reappears.
 A closed item comes back only through Overrule, which restores the card under its own key (see [the Overrule row](#answers-coming-back)).
@@ -110,7 +112,7 @@ The supervision cycle does this by itself once the installed page command offers
   With `config/quarterdeck` (or legacy `config/attention-ledger`) present, a new captain hold must declare what it asks before anything is written: a decision needs at least two `--option` values and `--recommend`, `--needs action` needs neither, and any local file under this home's `data/` named in the reason, options, consequences, or recommendation must be attached with `--document` (folders cannot be attached and are always refused).
   Put the question itself in `--reason`, and when there are several questions run `hold` once per question with its own task id, options, and recommendation, giving every question of one topic the same `--origin`.
   Repeating an already-open captain hold keeps working without those flags, and older undeclared captain holds stay on Quarterdeck; changing `--reason` on an open captain card records a replaced-question reconcile under the acting supervisor and closes the old card, while repeating the identical `--reason` adds no record.
-  Paused or queued work that asks nothing of the captain uses `bin/fm-captain-hold.sh pause`, which holds it as `parked` and never publishes to Quarterdeck.
+  Paused or queued work that asks nothing of the captain uses `bin/fm-captain-hold.sh pause`, which holds it as `parked` and never raises a card.
 - Every resolution that publishes a `resolved` parent line settles the item: an answer from any channel (recorded with its source), `park`, PR settlement, and a `reconcile close` (board-requested or supervisor-initiated with `--by <supervisor>`).
   An open captain card closes only as the [lifecycle policy](../.agents/skills/captain-hold-lifecycle/SKILL.md#policy) allows; the commands that refuse while it is open are listed in [captain-hold-lifecycle](captain-hold-lifecycle.md#answering-a-call-answer).
   Settling acknowledges an answered item first, then resolves it, passing `--reason`, `--by`, and `--decision` (what was decided, when recorded) when `resolve --help` declares them.
@@ -119,7 +121,7 @@ The supervision cycle does this by itself once the installed page command offers
 The supervision cycle runs `sync` about once a minute, detached from the cycle itself.
 It first registers the answer listener when it is not registered.
 It lists this home's Quarterdeck keys once, publishes every open captain call whose item changed or is missing from Quarterdeck, writes nothing for the others, and resolves an item of a task that is no longer an open captain call only when a resolution is recorded for that item's occurrence; when the hold tool cannot tell, it leaves the item alone.
-An item with no recorded resolution, such as one whose task was closed or unheld outside the hold tool, stays up and raises one `check: card-unrecorded <id>` notification that says how to record one.
+An item with no recorded resolution, such as one whose task was closed or unheld outside the hold tool, stays up and raises one `check: card-unrecorded <id>` notification that says how to record one, unless the captain already replied on that card.
 Holding a task with an older kept card again through `bin/fm-captain-hold.sh hold` first records a reconcile for the old question, naming its replacement and the acting supervisor, then closes the older card with that cause and publishes the new card, so only the new card stays open and an answer typed on the old card is never applied to the new question.
 If that record cannot be written, the hold fails and the old card stays up.
 A hold that would replace a question also fails, changing nothing, while the captain's answer on that task's card is not yet applied or the card status cannot be read.
@@ -134,6 +136,44 @@ An engineering choice the records or rules settle is decided and done, not poste
 `sync` leaves FYI items alone, and posting the same id again changes the item instead of adding one.
 
 When a task is cleaned up, `bin/fm-teardown.sh` raises one `check: hold-sibling <id>` notification for each open captain call whose recorded origin is that task, so a call its finished work left behind is re-checked instead of lingering.
+
+## Questions in the Plan
+
+With `questions=plan` in `config/quarterdeck`, a home saves each captain question, answer and hold to Quarterdeck's work database, the Plan, in the command that records it, through `work-axi`.
+Without the line nothing in this section happens, and a home without Quarterdeck never reads it.
+
+- A question is saved with its options, their meanings, the recommendation and the task it is about, under the item key as its public key, so a repeat never makes a second one.
+  It is about the held task, else its `--origin`; when the Plan knows neither, it goes under the estate's own Questions group.
+  It is never saved as a task.
+- The captain's answer is saved in full, and a supervisor's close is saved as a withdrawal with its reason and decision.
+  An answer already in the Plan stands.
+- `pause`, `park` and work left open by a settled question save a parked hold, which `bin/fm-tasks-axi.sh unhold` lifts.
+- Settling a question leaves the work it sits on open, under a parked hold, so nothing starts or closes until firstmate acts.
+  Only a row that is itself the question (`--kind captain`), or that finished cleanup kept for the question alone, closes.
+  Backlog, Do it now, Next and `answer --release` are the captain's word to go on, so they still free the work.
+  Who may answer or close a question does not change.
+- The hold on the backlog row is still written, as the printout of the question, and the Plan refresh makes no second question from it.
+  The hold commands still read that row to tell whether a call is open here, and `sync` uses it to refresh a card's text and to publish again after the switch is removed.
+
+### While the Plan is away
+
+The Plan is away when `work-axi` is missing, fails, or takes over 5 seconds, or when the Plan does not know this home (`fleetHomes` in Quarterdeck's `config.json`).
+The record then goes into `state/plan-waiting.jsonl`, and a new question is reported as `actionable:` and as one `check: plan-waiting <id>` notification, so firstmate shows it to the captain at once.
+`sync`, and every later write, reads the file back in order.
+Each line is applied once by its key; a line the Plan does not take stays, and so does every later line with that key, so an answer never goes before its question.
+Session-end records (`fm-plan-session-lib.sh`) use the same file when the Plan is away.
+`state/plan-waiting.log.jsonl` has one line for every record written to the file and one for every record read back.
+`bin/fm-plan-questions-lib.sh` owns both line formats.
+
+### Switching a home on and back
+
+1. Check that `work-axi home list` names the home.
+2. Add the line `questions=plan` to its `config/quarterdeck`.
+3. Run `bin/fm-quarterdeck.sh sync`, which saves the questions already open, under the keys they have.
+
+To switch back, remove the line and run `sync` again.
+Open questions keep their rows, keys and cards, and lines still in the waiting file are read back.
+Work left open under a parked hold stays that way.
 
 ## Questions a turn ends on
 
@@ -170,7 +210,7 @@ The table below is about captain calls.
 | An option, typed text, or Done | A keyed answer through the intake, with the close mode recorded at publish time: `done` for a decision-only task, `release` for a work item held for the captain. |
 | Typed text on a to-do card that is not one of its choices | A comment, not an answer: `fm-captain-hold.sh comment` records the words, the task stays held with its date, the card leaves the waiting list, and the owner is woken to act on the words. |
 | Backlog | A keyed answer with mode `release` and the text "Backlog: queue it; ask me only if it cannot proceed without a choice". |
-| Do it now | A keyed answer with mode `release` and the text "Do it now: start it next, ahead of everything else queued", with backlog priority 0 and position 1 in `data/queue-order`, which firstmate's ready list and dispatch order put first. |
+| Do it now | A keyed answer with mode `release` and the text "Do it now: start it next, ahead of everything else queued", with backlog priority 0 and position 1 in `data/queue-order`, which firstmate's ready list and dispatch order put first after the Plan's ready tasks. |
 | Next | A keyed answer with mode `release` and the text "Next: queue it at the top, ahead of other queued work", with backlog priority 1 and placed in `data/queue-order` right after any leading priority-0 work, ahead of other queued work. |
 | Drop | A keyed answer with mode `done` and the text "Drop: close it; this will not be done", which closes the task as will not do, unless Drop is refused as described below. |
 | Already done | A keyed answer with the text "Already done: close it as finished", which always closes the task as done, never as dropped and never as a release, whatever close mode was recorded. |

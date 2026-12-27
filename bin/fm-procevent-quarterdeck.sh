@@ -217,6 +217,8 @@ usage() { sed -n '2,/^set -u$/p' "${BASH_SOURCE[0]}" | sed '$d; s/^# \{0,1\}//';
 . "$SCRIPT_DIR/fm-timeout-lib.sh"
 # shellcheck source=bin/fm-parent-channel-lib.sh
 . "$SCRIPT_DIR/fm-parent-channel-lib.sh"
+# shellcheck source=bin/fm-plan-questions-lib.sh
+. "$SCRIPT_DIR/fm-plan-questions-lib.sh"
 
 BACKLOG_ANSWER='Backlog: queue it; ask me only if it cannot proceed without a choice'
 SOMEDAY_ANSWER='Not sure I ever want this'
@@ -386,6 +388,10 @@ poll_triggers() {  # <page-json> <home-id>
     [ "$FM_QUARTERDECK_KEY_HOME" = "$home_id" ] || continue
     file=$(fm_quarterdeck_rec_path "$STATE" "$key")
     event_trigger=$(jq -r '._eventTrigger // empty' <<<"$item")
+    # An answer this home wrote to the Plan itself is recorded here already.
+    case "$event_trigger" in
+      ''|answer) ! fm_plan_own_answer "$STATE" "$key" "$(jq -r '.answer // empty' <<<"$item")" "$(jq -r '.answeredAt // empty' <<<"$item")" || continue ;;
+    esac
     status=$(jq -r '.status // empty' <<<"$item")
     trigger=''
     is_recheck=0
@@ -993,6 +999,12 @@ answer_needs_work() {  # <action>
   esac
 }
 
+# True when settling the question on this task left the task itself open.
+work_left_open() {  # <task>
+  fm_quarterdeck_questions_in_plan "$CONFIG" || return 1
+  home_env "$SCRIPT_DIR/fm-tasks-axi.sh" show "$1" 2>/dev/null | grep -Eq '^  state: *"?(queued|in_flight|blocked)'
+}
+
 # Stable 24-hex identity for one captured press, used to deduplicate journal
 # entries and wakes when the same press is read more than once.
 press_hash() {  # <item-json>
@@ -1124,7 +1136,7 @@ refuse_answer() {  # <item-json>
 }
 
 apply_answer() {  # <source-id> <sequence> <item-json> <result-file>
-  local sid=$1 seq=$2 item=$3 result_file=$4 task occ key mode action answer origin outcome reason done_line press_label priority='' err='' refusal rc pending owed typed
+  local sid=$1 seq=$2 item=$3 result_file=$4 task occ key mode action answer origin outcome reason done_line press_label priority='' err='' refusal rc pending owed typed left_open
   task=$(jq -r '.task' <<<"$item")
   occ=$(jq -r '.occurrence' <<<"$item")
   key=$(jq -r '.key' <<<"$item")
@@ -1215,7 +1227,14 @@ apply_answer() {  # <source-id> <sequence> <item-json> <result-file>
         *:release) done_line='released; the held work can go ahead' ;;
         *) done_line='closed; your answer is recorded' ;;
       esac
-      if answer_needs_work "$action" || [ -n "$typed" ]; then
+      # Work a question sat on stays open when questions are in the Plan, so an
+      # answer that ends it needs firstmate to do that.
+      left_open=0
+      if [ "$mode" != release ] && work_left_open "$task"; then
+        left_open=1
+        done_line='your answer is recorded; the work stays open until firstmate acts on it'
+      fi
+      if [ "$left_open" = 1 ] || answer_needs_work "$action" || [ -n "$typed" ]; then
         tell_main "$item" "The captain answered on Quarterdeck, and the answer is recorded: $answer"
         mark_needs_wake "$item" applied
       else

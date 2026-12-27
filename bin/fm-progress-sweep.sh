@@ -18,7 +18,7 @@
 # Without --clear it is a pure read of structured state only, writes nothing,
 # and makes no network call:
 #   - the local Plan's start answer for each dispatchable Queued row, in a home
-#     that is in the Plan;
+#     that is in the Plan, from one task list where it answers the row;
 #   - this home's backlog rows, through bin/fm-tasks-axi.sh `list` and `ready`
 #     (state, kind, repo, blocked, held, hold_kind, hold_until - never prose);
 #   - state/<id>.meta (kind, yolo, remote_host, pr, review, cleanup_recovery,
@@ -1320,11 +1320,22 @@ project_full() {  # <repo>
 }
 
 plan_unavailable=0
+# One Plan list answers every row it knows, so many waiting rows no longer cost
+# two Plan calls each: a ready row may start, and a row waiting on a hold, a
+# person, another job, or the Later line waits. Only the rest are asked one by one.
+plan_ready='' plan_waiting=''
+if [ -n "$ready_out" ] && plan_label=$(FM_PLAN_HOME_LABEL_TIMEOUT=5 fm_plan_home_label "$HOME_DIR" "$DATA" 2>/dev/null) \
+  && plan_list=$(fm_run_timed "$FM_PLAN_READY_TIMEOUT" work-axi list --home "$plan_label" --level task --json 2>/dev/null </dev/null); then
+  plan_ready=$(jq -r '.items[]? | select(.ready == 1) | .key' <<<"$plan_list" 2>/dev/null) || plan_ready=''
+  plan_waiting=$(jq -r '.items[]? | select(.ready != 1 and (((.waiting_on // "") | IN("hold", "person", "dependency"))
+    or .plan_group == "later")) | .key' <<<"$plan_list" 2>/dev/null) || plan_waiting=''
+fi
 while IFS=$'\t' read -r id kind repo _title; do
   [ -n "$id" ] || continue
   [ "$kind" != secondmate ] || continue
   if [ "$estate_held" -eq 1 ]; then emit progressing "$id" estate-hold; continue; fi
-  if [ "$plan_unavailable" -eq 0 ]; then
+  if grep -Fxq -- "$id" <<<"$plan_waiting"; then emit progressing "$id" waiting-approval; continue; fi
+  if [ "$plan_unavailable" -eq 0 ] && ! grep -Fxq -- "$id" <<<"$plan_ready"; then
     if ! FM_PLAN_START_NO_RECORD=1 fm_plan_start_check "$HOME_DIR" "$DATA" "$STATE" "$id" </dev/null; then
       emit progressing "$id" waiting-approval
       continue
