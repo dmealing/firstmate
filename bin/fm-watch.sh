@@ -1235,7 +1235,8 @@ secondmate_dispatcher_last_decision_ts() {  # <ledger-path>
     return 0
   fi
   [ -f "$ledger" ] && [ -r "$ledger" ] || return 1
-  ts=$(grep -F '"decision.made"' "$ledger" 2>/dev/null \
+  ts=$(grep -aF '"decision.made"' "$ledger" 2>/dev/null \
+    | LC_ALL=C tr -d '\000' \
     | jq -Rrn '
         reduce (inputs | fromjson?
           | select(type == "object"

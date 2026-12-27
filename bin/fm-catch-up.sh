@@ -43,12 +43,13 @@ SEEN="$STATE/dispatch/catch-up-seen"
 owns=no
 ! fm_dispatcher_owns "$STATE" "$CONFIG" || owns=yes
 seen=$(cat "$SEEN" 2>/dev/null) || seen=
-out=$(tail -n 20000 "$STATE/fleet-ledger.jsonl" 2>/dev/null | grep -F '"event":"decision.made"' | grep -vF '"class":"look"' | tail -n 500 \
+out=$(tail -n 20000 "$STATE/fleet-ledger.jsonl" 2>/dev/null | grep -aF '"event":"decision.made"' | grep -avF '"class":"look"' | tail -n 500 \
+  | LC_ALL=C tr -d '\000' \
   | jq -Rsr --arg seen "$seen" --arg owns "$owns" '
     def line: "- " + ((.ts // 0) | strftime("%H:%MZ")) + " " + (.task // "fleet") + ": " + (.summary // "")[0:170]
       + (if (.hand_to_live // "") != "" then " [for live firstmate: " + .hand_to_live[0:180] + "]"
          elif .verdict == "failed" then " [not handled]" elif .verdict == "interrupted" then " [cut off]" elif .verdict == "captain" then " [told]" else "" end);
-    [split("\n")[] | fromjson? | select(.class != "note")] as $all
+    [split("\n")[] | fromjson? | select(type == "object" and .class != "note")] as $all
     | (if $seen == "" then [$all[] | select(.ts >= now - 86400)]
        else ([$all | to_entries[] | select(.value.decision == $seen) | .key] | last) as $at
          | if $at == null then [$all[] | select(.ts >= now - 86400)] else $all[$at + 1:] end end) as $new

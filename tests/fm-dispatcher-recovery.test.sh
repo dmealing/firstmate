@@ -134,6 +134,26 @@ dispatcher once || fail "the pass over a journaled row failed"
 is "$(engine_calls) $(queued) $(journal_count)" '1 0 1' "a row the journal already answers for is only acknowledged"
 pass "a duplicate of a journaled event is harmless"
 
+new_home nul-journal
+say_status alpha 'done [at=1]: built alpha'
+alpha_row=$(cat "$S/.wake-queue")
+dispatcher once || fail "the pass before NUL bytes failed"
+is "$(engine_calls) $(queued)" '1 0' "first event settled before NUL bytes"
+dd if=/dev/zero bs=1 count=180 2>/dev/null >> "$S/fleet-ledger.jsonl"
+say_status beta 'done [at=2]: built beta'
+beta_row=$(cat "$S/.wake-queue")
+dispatcher once || fail "the pass on a line starting with NUL bytes failed"
+is "$(engine_calls) $(queued)" '2 0' "event on line with leading NUL bytes is found in journal and settled"
+printf '{"v":1,"event":"decision.made","broken\n' >> "$S/fleet-ledger.jsonl"
+say_status gamma 'done [at=3]: built gamma'
+gamma_row=$(cat "$S/.wake-queue")
+dispatcher once || fail "the pass after NUL bytes and a broken line failed"
+is "$(engine_calls) $(queued)" '3 0' "event after NUL bytes is found in journal and settled"
+printf '%s\n%s\n%s\n' "$alpha_row" "$beta_row" "$gamma_row" > "$S/.wake-queue"
+dispatcher once || fail "the pass over finished rows with NUL bytes in the ledger failed"
+is "$(engine_calls) $(queued) $(event_count)" '3 0 0' "finished events before, on, and after NUL bytes are not decided again"
+pass "a fleet ledger with NUL bytes and a broken line still recognizes finished decisions"
+
 # --- a killed try ---------------------------------------------------------------
 new_home killed
 echo held > "$FM_HOME/stub-mode"

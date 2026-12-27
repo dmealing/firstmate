@@ -96,8 +96,9 @@ epoch_of() {  # <UTC time or epoch>
 
 # Whether the journal holds <event> for <task>, at or after <epoch> when given.
 journal_has() {  # <event> <task> [<epoch>]
-  grep -F "\"event\":\"$1\"" "$STATE/fleet-ledger.jsonl" 2>/dev/null | grep -F "\"task\":\"$2\"" \
-    | jq -Rne --argjson since "${3:-0}" '[inputs | fromjson? | select(.ts >= $since)] | length > 0' >/dev/null
+  grep -aF "\"event\":\"$1\"" "$STATE/fleet-ledger.jsonl" 2>/dev/null | grep -aF "\"task\":\"$2\"" \
+    | LC_ALL=C tr -d '\000' \
+    | jq -Rne --argjson since "${3:-0}" '[inputs | fromjson? | select(type == "object" and (.ts | type) == "number" and .ts >= $since)] | length > 0' >/dev/null
 }
 
 status_size() {  # <task>

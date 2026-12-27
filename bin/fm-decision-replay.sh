@@ -297,8 +297,9 @@ done
 # When wakes were queued, "<task> TAB <epoch>", for ledgers that recorded it.
 : > "$OUT/.woke"
 [ ! -f "$HOME_DIR/state/fleet-ledger.jsonl" ] \
-  || grep -F '"event":"router.verdict"' "$HOME_DIR/state/fleet-ledger.jsonl" \
-  | jq -Rr 'fromjson? | select(.task != null and (.woke | type) == "number") | "\(.task)\t\(.woke)"' > "$OUT/.woke"
+  || grep -aF '"event":"router.verdict"' "$HOME_DIR/state/fleet-ledger.jsonl" 2>/dev/null \
+  | LC_ALL=C tr -d '\000' \
+  | jq -Rr 'fromjson? | select(type == "object" and .task != null and (.woke | type) == "number") | "\(.task)\t\(.woke)"' > "$OUT/.woke"
 
 meta_field() {  # <task> <field>
   fm_decision_meta "$HOME_DIR/state" "$1" "$2"
@@ -435,7 +436,8 @@ jq -c --argjson s "$((SINCE - 86400))" --argjson u "$UNTIL" \
   'select((.epoch // 0) >= $s and (.epoch // 0) <= $u)' "$OUTCOMES" > "$OUT/.outcomes-before"
 : > "$OUT/.decisions-before"
 [ ! -f "$HOME_DIR/state/fleet-ledger.jsonl" ] \
-  || grep -F '"event":"decision.made"' "$HOME_DIR/state/fleet-ledger.jsonl" > "$OUT/.decisions-before"
+  || grep -aF '"event":"decision.made"' "$HOME_DIR/state/fleet-ledger.jsonl" 2>/dev/null \
+  | LC_ALL=C tr -d '\000' > "$OUT/.decisions-before"
 if [ -s "$HOME_DIR/state/home-summary.json" ]; then
   FM_STATE_OVERRIDE="$HOME_DIR/state" FM_CONFIG_OVERRIDE="$HOME_DIR/config" "$SCRIPT_DIR/fm-state-card.sh" \
     --summary "$HOME_DIR/state/home-summary.json" --now "$UNTIL" > "$OUT/card.txt" 2>/dev/null || : > "$OUT/card.txt"
@@ -459,7 +461,7 @@ view_of() {  # <event> <time> <upto> <task> -> path
   [ "${#links[@]}" -eq 0 ] || ln -sf "${links[@]}" "$view/" || return 1
   [ ! -f "$HOME_DIR/state/$task.meta" ] || cp "$HOME_DIR/state/$task.meta" "$view/" || return 1
   jq -c --argjson e "$at" 'select((.epoch // 0) < $e)' "$OUT/.outcomes-before" > "$view/branch-outcomes.jsonl" 2>/dev/null
-  jq -Rc --argjson e "$at" 'fromjson? | select((.ts // 0) < $e)' "$OUT/.decisions-before" > "$view/fleet-ledger.jsonl" 2>/dev/null
+  jq -Rc --argjson e "$at" 'fromjson? | select(type == "object" and (.ts // 0) < $e)' "$OUT/.decisions-before" > "$view/fleet-ledger.jsonl" 2>/dev/null
   if [ -s "$OUT/status/$task" ]; then
     last=$(awk -F'\t' -v b="$upto" '$1 <= b && $2 > n { n = $2 } END { print n + 0 }' "$OUT/status/$task")
     head -n "$last" "$HOME_DIR/state/$task.status" > "$view/.cut" && mv -f "$view/.cut" "$view/$task.status"
