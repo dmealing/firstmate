@@ -29,6 +29,7 @@ FM_PLAN_WRITE_TIMEOUT=${FM_PLAN_WRITE_TIMEOUT:-5}
 FM_PLAN_WRITE_ERROR=
 FM_PLAN_WRITE_OUTCOME=
 FM_PLAN_WRITE_LABEL=
+# shellcheck disable=SC2034 # Output global read by bin/fm-quarterdeck.sh.
 FM_PLAN_WRITE_WORK=
 FM_PLAN_AWAY=
 
@@ -72,7 +73,7 @@ fm_plan_reachable() {
     FM_PLAN_AWAY=$FM_PLAN_WRITE_ERROR
     return 1
   fi
-  if ! FM_PLAN_WRITE_LABEL=$(export FM_PLAN_HOME_LABEL_TIMEOUT=$FM_PLAN_WRITE_TIMEOUT; fm_plan_home_label "$FM_HOME" "$DATA"); then
+  if ! FM_PLAN_WRITE_LABEL=$(FM_PLAN_HOME_LABEL_TIMEOUT=$FM_PLAN_WRITE_TIMEOUT fm_plan_home_label "$FM_HOME" "$DATA"); then
     FM_PLAN_WRITE_LABEL=''
     FM_PLAN_WRITE_ERROR='this home is not in the Plan (fleetHomes in its config.json)'
     FM_PLAN_AWAY=$FM_PLAN_WRITE_ERROR
@@ -115,6 +116,7 @@ fm_plan_apply() {  # <line>
   local line=$1 kind key work state answer text
   local -a args=() works=() fallback=()
   FM_PLAN_WRITE_OUTCOME=applied
+  # shellcheck disable=SC2034 # Output global read by bin/fm-quarterdeck.sh.
   FM_PLAN_WRITE_WORK=
   fm_plan_reachable || return 1
   kind=$(jq -r '.kind' <<<"$line")
@@ -126,10 +128,12 @@ fm_plan_apply() {  # <line>
       for work in "${works[@]+"${works[@]}"}"; do
         if fm_plan_call work-axi ask "$work" "${args[@]}" --home "$FM_PLAN_WRITE_LABEL" --json; then
           ! jq -e '.created == false' <<<"$FM_PLAN_WRITE_OUT" >/dev/null 2>&1 || FM_PLAN_WRITE_OUTCOME=already_recorded
+          # shellcheck disable=SC2034 # Output global read by bin/fm-quarterdeck.sh.
           FM_PLAN_WRITE_WORK=$work
           return 0
         fi
         case "$FM_PLAN_WRITE_OUT" in *'unknown work item'*) continue ;; esac
+        # shellcheck disable=SC2034 # Output global read by bin/fm-quarterdeck.sh.
         FM_PLAN_WRITE_WORK=$work
         fm_plan_question_known "$key"
         return

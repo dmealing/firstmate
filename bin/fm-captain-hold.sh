@@ -2640,8 +2640,13 @@ remove_interrupted_answer_stamp() {  # <task-id>
   local id=$1 show body existing tmp
   task_show_or_fail "$id" "task $id disappeared after closing"
   # tasks-axi keeps a hold through a close, so a reopen would ask the question
-  # again without its choices. Every close and every retry of one passes here.
-  if [ "$(show_field "$show" state)" = "done" ] && [ "$(show_field_value "$show" hold_kind)" = captain ]; then
+  # again without its choices. A captain-kind row still identifies as a question
+  # after unhold; non-captain work closed by a non-release answer keeps
+  # hold_kind=captain as the mark separating it from delivered work. Every close
+  # and retry of one passes here.
+  if [ "$(show_field "$show" state)" = "done" ] \
+    && [ "$(show_field_value "$show" kind)" = captain ] \
+    && [ "$(show_field_value "$show" hold_kind)" = captain ]; then
     tasks_axi unhold "$id" >/dev/null || fail "could not end the captain hold on closed task $id"
   fi
   body=$(decode_shown_value "$(show_field "$show" body)") \
@@ -3045,7 +3050,7 @@ command_reopen() {
       saved_until=$(sed -n 's/^Captain hold until: //p' <<<"$header" | head -1)
     fi
   fi
-  [ -n "$until" ] || until=$saved_until
+  [ "$comment" -eq 0 ] || [ -n "$until" ] || until=$saved_until
   if is_blank "$stored_reason"; then
     if ! is_blank "$fallback_reason"; then
       stored_reason=$(fm_hold_reason_encode "$fallback_reason") || fail "could not encode the hold reason"

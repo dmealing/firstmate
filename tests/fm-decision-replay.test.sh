@@ -190,7 +190,7 @@ test_task_card_shows_real_merge_setting() {
   printf '%s\n' '- sample [no-mistakes +yolo] - a sample (added 2026-01-01)' > "$home/data/projects.md"
   jq -cn '{queued: [{id: "new", project: "sample"}, {id: "loose"}, {id: "stray", project: "unlisted"}]}' > "$home/state/home-summary.json"
   printf 'kind=ship\nproject=sample\nyolo=off\n' > "$home/state/old.meta"
-  card=$( . "$ROOT/bin/fm-decision-lib.sh"; FM_HOME=$home
+  card=$( . "$ROOT/bin/fm-decision-lib.sh"
     fm_decision_task_card "$home" "$home/state" new /dev/null; fm_decision_task_card "$home" "$home/state" old /dev/null
     fm_decision_task_card "$home" "$home/state" loose /dev/null; fm_decision_task_card "$home" "$home/state" stray /dev/null)
   assert_contains "$card" "task=new kind=unknown project=sample yolo=on pr=none" "an unstarted job shows its project's setting"

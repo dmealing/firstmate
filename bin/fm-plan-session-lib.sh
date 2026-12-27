@@ -98,7 +98,7 @@ fm_plan_session_end() {  # <home> <state-dir> <config-dir> <launch-key> [<reason
   case "$timeout" in
     ''|0|*[!0-9]*) timeout=5 ;;
   esac
-  if label=$(export FM_PLAN_HOME_LABEL_TIMEOUT=$timeout; fm_plan_home_label "$home" "$home/data") \
+  if label=$(FM_PLAN_HOME_LABEL_TIMEOUT=$timeout fm_plan_home_label "$home" "$home/data") \
     && fm_run_timed "$timeout" work-axi session end "$launch_key" --home "$label" --reason "$reason" </dev/null >/dev/null 2>&1; then
     return 0
   fi
