@@ -478,7 +478,8 @@ for _teardown_source in \
   fm-lease-lib.sh \
   fm-local-run-log-lib.sh \
   fm-plan-parent-lib.sh \
-  fm-plan-checks-lib.sh
+  fm-plan-checks-lib.sh \
+  fm-plan-session-lib.sh
 do
   teardown_require_source "$SCRIPT_DIR/$_teardown_source"
 done
@@ -799,6 +800,8 @@ fm_backlog_directory_present "$STATE" "state directory" || {
 . "$SCRIPT_DIR/fm-wake-lib.sh"
 # shellcheck source=bin/fm-local-run-log-lib.sh
 . "$SCRIPT_DIR/fm-local-run-log-lib.sh"
+# shellcheck source=bin/fm-plan-session-lib.sh
+. "$SCRIPT_DIR/fm-plan-session-lib.sh"
 # Supervision lease guard: post-landing cleanup is overlap territory between
 # the two Pi supervision actors; refuse while the OTHER actor holds this
 # task's live lease (contract: bin/fm-lease-lib.sh; no-op in homes without
@@ -1559,6 +1562,7 @@ remote_secondmate_teardown() {
   mv -f -- "$tmp" "$SECONDMATE_REG"
   [ ! -e "$CONFIG/fleet-ledger" ] || FM_HOME=$FM_HOME FM_STATE_OVERRIDE=$STATE FM_CONFIG_OVERRIDE=$CONFIG "$SCRIPT_DIR/fm-fleet-ledger.sh" cleaned_up "$ID" || true
   teardown_retire_status "$STATE" "$ID" || return 1
+  fm_plan_session_end "$FM_HOME" "$STATE" "$CONFIG" "$(fm_meta_get "$META" spawn_gen)" stopped
   fm_backlog_atomic_transition remove "$STATE/$ID.meta" "task record" "$STATE" || return 1
   rm -f -- "$STATE/$ID.turn-ended" "$STATE/$ID.progress" \
     "$(fm_wake_signal_seen_path "$STATE" "$STATE/$ID.turn-ended")" \
@@ -1638,6 +1642,7 @@ BUSY_GEN=$(fm_meta_get "$META" busy_gen)
 if [ -z "$BUSY_GEN" ]; then
   BUSY_GEN=$(cat "$STATE/$ID.busy-gen" 2>/dev/null || true)
 fi
+TEARDOWN_SESSION_LAUNCH_KEY=$(fm_meta_get "$META" spawn_gen)
 ORCA_WORKTREE_ID=$(fm_meta_get "$META" orca_worktree_id)
 ORCA_PATH_MATCH_VERIFIED=0
 CLEANUP_RECOVERY=$TEARDOWN_CLEANUP_RECOVERY
@@ -5037,6 +5042,7 @@ cleanup_firstmate_home_children() {
       fm_local_run_log_record "$home" "$sub_state" "$child_id" teardown \
         discarded "$(meta_value "$child_meta" pr)" || true
     fi
+    fm_plan_session_end "$home" "$sub_state" "$home/config" "$(meta_value "$child_meta" spawn_gen)" stopped
     fm_backlog_atomic_transition remove "$sub_state/$child_id.meta" "task record" "$sub_state" || return 1
     rm -f "$sub_state/$child_id.turn-ended" "$sub_state/$child_id.progress" \
       "$sub_state/$child_id.stall" \
@@ -5835,6 +5841,15 @@ if [ -e "$HERDR_PRESENTATION_JOURNAL" ] || [ -L "$HERDR_PRESENTATION_JOURNAL" ];
     echo "warning: retaining herdr presentation journal for $ID; it still names a projected workspace the session-start sweep owns, not the closed endpoint" >&2
   fi
 fi
+# Record the session's end in the Quarterdeck Plan before removing
+# state/<id>.meta (bin/fm-plan-session-lib.sh); best-effort, never blocks.
+if [ "$KIND" = secondmate ] || [ "$KEEP_BRANCH" = 1 ] \
+   || { [ "$FORCE" = "--force" ] && [ "${FM_BACKLOG_CLOSE_DISCARDED:-1}" = 1 ]; }; then
+  TEARDOWN_SESSION_END_REASON=stopped
+else
+  TEARDOWN_SESSION_END_REASON=completed
+fi
+fm_plan_session_end "$FM_HOME" "$STATE" "$CONFIG" "$TEARDOWN_SESSION_LAUNCH_KEY" "$TEARDOWN_SESSION_END_REASON"
 # The record is gone, so the backlog must not still show this task in flight
 # when teardown reports success. Still under this task's meta lock, so a steer
 # racing the same id stays serialized exactly as it was before. A captain-held
