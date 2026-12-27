@@ -121,7 +121,7 @@ The supervision cycle does this by itself once the installed page command offers
 The supervision cycle runs `sync` about once a minute, detached from the cycle itself.
 It first registers the answer listener when it is not registered.
 It lists this home's Quarterdeck keys once, publishes every open captain call whose item changed or is missing from Quarterdeck, writes nothing for the others, and resolves an item of a task that is no longer an open captain call only when a resolution is recorded for that item's occurrence; when the hold tool cannot tell, it leaves the item alone.
-An item with no recorded resolution, such as one whose task was closed or unheld outside the hold tool, stays up and raises one `check: card-unrecorded <id>` notification that says how to record one.
+An item with no recorded resolution, such as one whose task was closed or unheld outside the hold tool, stays up and raises one `check: card-unrecorded <id>` notification that says how to record one, unless the captain already replied on that card.
 Holding a task with an older kept card again through `bin/fm-captain-hold.sh hold` first records a reconcile for the old question, naming its replacement and the acting supervisor, then closes the older card with that cause and publishes the new card, so only the new card stays open and an answer typed on the old card is never applied to the new question.
 If that record cannot be written, the hold fails and the old card stays up.
 A hold that would replace a question also fails, changing nothing, while the captain's answer on that task's card is not yet applied or the card status cannot be read.
@@ -161,6 +161,7 @@ The Plan is away when `work-axi` is missing, fails, or takes over 5 seconds, or 
 The record then goes into `state/plan-waiting.jsonl`, and a new question is reported as `actionable:` and as one `check: plan-waiting <id>` notification, so firstmate shows it to the captain at once.
 `sync`, and every later write, reads the file back in order.
 Each line is applied once by its key; a line the Plan does not take stays, and so does every later line with that key, so an answer never goes before its question.
+Session-end records (`fm-plan-session-lib.sh`) use the same file when the Plan is away.
 `state/plan-waiting.log.jsonl` has one line for every record written to the file and one for every record read back.
 `bin/fm-plan-questions-lib.sh` owns both line formats.
 
@@ -209,7 +210,7 @@ The table below is about captain calls.
 | An option, typed text, or Done | A keyed answer through the intake, with the close mode recorded at publish time: `done` for a decision-only task, `release` for a work item held for the captain. |
 | Typed text on a to-do card that is not one of its choices | A comment, not an answer: `fm-captain-hold.sh comment` records the words, the task stays held with its date, the card leaves the waiting list, and the owner is woken to act on the words. |
 | Backlog | A keyed answer with mode `release` and the text "Backlog: queue it; ask me only if it cannot proceed without a choice". |
-| Do it now | A keyed answer with mode `release` and the text "Do it now: start it next, ahead of everything else queued", with backlog priority 0 and position 1 in `data/queue-order`, which firstmate's ready list and dispatch order put first. |
+| Do it now | A keyed answer with mode `release` and the text "Do it now: start it next, ahead of everything else queued", with backlog priority 0 and position 1 in `data/queue-order`, which firstmate's ready list and dispatch order put first after the Plan's ready tasks. |
 | Next | A keyed answer with mode `release` and the text "Next: queue it at the top, ahead of other queued work", with backlog priority 1 and placed in `data/queue-order` right after any leading priority-0 work, ahead of other queued work. |
 | Drop | A keyed answer with mode `done` and the text "Drop: close it; this will not be done", which closes the task as will not do, unless Drop is refused as described below. |
 | Already done | A keyed answer with the text "Already done: close it as finished", which always closes the task as done, never as dropped and never as a release, whatever close mode was recorded. |

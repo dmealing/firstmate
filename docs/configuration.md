@@ -670,7 +670,7 @@ Either would place a row In flight without a task record, status file, or inbox,
 The wrapper still passes through the documented direct transition `tasks-axi start <id>`.
 Completion refuses to report success until the item is closed, and session start reconciles this home's own books after an interrupted run.
 
-Firstmate dispatches ready work in the order `bin/fm-tasks-axi.sh ready` lists it: this home's explicit queue order (`data/queue-order`) first, then highest backlog priority first (0, then 1, through 4), with an item that has no priority counted as normal (2) and backlog order kept within one priority.
+Firstmate dispatches ready work in the order `bin/fm-tasks-axi.sh ready` lists it: in a home the Plan copies, the tasks the Plan lists as ready first, in the Plan's order; then this home's explicit queue order (`data/queue-order`); then highest backlog priority first (0, then 1, through 4), with an item that has no priority counted as normal (2) and backlog order kept within one priority.
 `tasks-axi ready` itself lists backlog order, so the wrapper and the session-start digest's ready and held groups apply that order ([`bin/fm-tasks-axi-lib.sh`](../bin/fm-tasks-axi-lib.sh) `fm_tasks_axi_ready_by_priority` and `fm_tasks_axi_order_task_list`).
 The Quarterdeck answers that set a priority and update the queue order are owned by [Quarterdeck](quarterdeck.md).
 
@@ -678,7 +678,7 @@ The Quarterdeck answers that set a priority and update the queue order are owned
 
 Each home may keep a durable explicit order of queued and held task ids at `data/queue-order`, one task id per line.
 On read, blank lines and `#` comments are ignored, duplicate ids keep their first occurrence, and any id that has closed, moved to unheld in-flight work, or vanished from the backlog drops out silently.
-Items listed in `data/queue-order` come first in that exact order, ahead of any unlisted items regardless of backlog priority.
+Items listed in `data/queue-order` come first in that exact order, ahead of any unlisted items regardless of backlog priority, and after the Plan's ready tasks where the Plan copies this home.
 Unlisted items keep their current order after the listed ones: highest backlog priority first (0 through 4, normal 2) and backlog order within a priority for ready work, or existing order for held work.
 
 When Quarterdeck applies a `Do it now` or `Next` release, it sets the backlog priority (0 or 1) and updates `data/queue-order` atomically under the shared queue-order lock (`bin/fm-queue-order-lib.sh`): `Do it now` moves the task to position 1, and `Next` places it right after any leading priority-0 tasks (or, when `data/queue-order` is currently empty, after any existing queued priority-0 tasks in backlog order).
