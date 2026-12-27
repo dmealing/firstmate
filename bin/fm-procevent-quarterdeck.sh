@@ -1030,8 +1030,8 @@ journal_quiet_press() {  # <task-or-dash> <event-id> <summary>
   local task=$1 ev_id=$2 summary=$3 now
   [ -e "$CONFIG/fleet-ledger" ] || return 0
   if [ -f "$STATE/fleet-ledger.jsonl" ] \
-    && grep -F '"event":"decision.made"' "$STATE/fleet-ledger.jsonl" 2>/dev/null \
-      | grep -qF "\"decision\":\"$ev_id\""; then
+    && grep -aF '"event":"decision.made"' "$STATE/fleet-ledger.jsonl" 2>/dev/null \
+      | grep -aqF "\"decision\":\"$ev_id\""; then
     return 0
   fi
   now=$(date +%s)
@@ -1408,8 +1408,9 @@ notice_converted_file() { printf '%s/quarterdeck/notice-converted/%s\n' "$STATE"
 notice_author_for_key() {  # <key>
   local key=$1 author='' home_id=''
   if [ -f "$STATE/fleet-ledger.jsonl" ]; then
-    author=$(grep -F '"event":"fyi.posted"' "$STATE/fleet-ledger.jsonl" 2>/dev/null \
-      | jq -Rr --arg key "$key" 'fromjson? | select(.key == $key) | .author // empty' 2>/dev/null | tail -n 1)
+    author=$(grep -aF '"event":"fyi.posted"' "$STATE/fleet-ledger.jsonl" 2>/dev/null \
+      | LC_ALL=C tr -d '\000' \
+      | jq -Rr --arg key "$key" 'fromjson? | select(type == "object" and .key == $key) | .author // empty' 2>/dev/null | tail -n 1)
   fi
   if [ -z "$author" ]; then
     home_id=$(fm_quarterdeck_home_id "$FM_HOME" "$CONFIG" 2>/dev/null) || home_id=unknown
@@ -1420,8 +1421,9 @@ notice_author_for_key() {  # <key>
 
 notice_missed_already() {  # <key>
   [ -f "$STATE/fleet-ledger.jsonl" ] \
-    && grep -F '"event":"notice.missed"' "$STATE/fleet-ledger.jsonl" 2>/dev/null \
-      | jq -Rne --arg key "$1" '[inputs | fromjson? | select(.key == $key)] | length > 0' >/dev/null 2>&1
+    && grep -aF '"event":"notice.missed"' "$STATE/fleet-ledger.jsonl" 2>/dev/null \
+      | LC_ALL=C tr -d '\000' \
+      | jq -Rne --arg key "$1" '[inputs | fromjson? | select(type == "object" and .key == $key)] | length > 0' >/dev/null 2>&1
 }
 
 # Whether the question a notice became is on the page, or was there and has been

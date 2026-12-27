@@ -71,7 +71,7 @@ fm_decision_history() {  # <state-dir> [<before-epoch>]
   done
   {
     [ ! -f "$state/branch-outcomes.jsonl" ] || tail -n 200 "$state/branch-outcomes.jsonl"
-    [ ! -f "$state/fleet-ledger.jsonl" ] || tail -n 5000 "$state/fleet-ledger.jsonl" | grep '"event":"decision.made"' | grep -v '"class":"look"' | tail -n 200
+    [ ! -f "$state/fleet-ledger.jsonl" ] || tail -n 5000 "$state/fleet-ledger.jsonl" | grep -aF '"event":"decision.made"' | grep -avF '"class":"look"' | tail -n 200 | LC_ALL=C tr -d '\000'
   } | jq -Rc --arg pending "$pending" --argjson before "${before:-0}" '
     ($pending | split(" ")) as $waiting
     | fromjson? | select(type == "object")

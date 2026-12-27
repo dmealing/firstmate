@@ -205,8 +205,9 @@ free_rows() {
   if fm_wake_branch_grant_live "$STATE/.branch-eligible-rows" "$STATE/.branch-eligible-owner"; then
     cat "$STATE/.branch-eligible-rows" >> "$taken"
   fi
-  grep -F '"event":"decision.made"' "$STATE/fleet-ledger.jsonl" 2>/dev/null \
-    | jq -r '.wakes[]? // empty' 2>/dev/null > "$DISPATCH/journaled"
+  grep -aF '"event":"decision.made"' "$STATE/fleet-ledger.jsonl" 2>/dev/null \
+    | LC_ALL=C tr -d '\000' \
+    | jq -Rr 'fromjson? | select(type == "object") | .wakes[]? // empty' 2>/dev/null > "$DISPATCH/journaled"
   mark=$(number "$(cat "$STATE/.router-verdict-seq" 2>/dev/null)" 0)
   # shellcheck disable=SC2154 # Set by fm-dispatcher-lib.sh.
   awk -F '\t' -v OFS='\t' -v taken="$taken" -v journaled="$DISPATCH/journaled" -v mark="$mark" '

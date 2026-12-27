@@ -354,8 +354,9 @@ add_go_live() {
     ran=$({ cat "$DIR/tried" 2>/dev/null; fm_supervision_engine_commands "$DIR/stream" | jq -r '.[]'; } | grep -E 'fm-(pr-merge|merge-local)\.sh')
     since=$(head -n 1 "$DIR/queue" | cut -f1)
     if [ -n "$ran" ]; then
-      merged=$(grep -F '"event":"task.merged"' "$STATE/fleet-ledger.jsonl" 2>/dev/null \
-        | jq -Rrn --argjson since "$since" --arg ran "$ran" '[inputs | fromjson? | select(.ts >= $since) | .task // empty] | unique[]
+      merged=$(grep -aF '"event":"task.merged"' "$STATE/fleet-ledger.jsonl" 2>/dev/null \
+        | LC_ALL=C tr -d '\000' \
+        | jq -Rrn --argjson since "$since" --arg ran "$ran" '[inputs | fromjson? | select(type == "object" and (.ts | type) == "number" and .ts >= $since) | .task // empty] | unique[]
             | select(. as $t | $ran | [splits("[^A-Za-z0-9._-]+")] | index($t))')
       out=$(jq -c --arg merged "$merged" --argjson now "$(date +%s)" '.follow_ups += [$merged | split("\n")[] | select(. != "")
         | {at: $now, task: ., consider: "The change of \(.) was merged and no go-live step was recorded. Find how its project goes live (install, restart, check), do it or have it done, and check that it is live; if nothing is needed, say so."}]' <<< "$out") || return 1
