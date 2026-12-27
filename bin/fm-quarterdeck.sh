@@ -244,8 +244,8 @@ probe_capabilities() {
   case "$help" in *'--about'*) CAP_ABOUT=1 ;; esac
   case "$help" in *'--context'*) CAP_CONTEXT=1 ;; esac
   case "$help" in *'--needs-words'*) CAP_NEEDS_WORDS=1 ;; esac
-  [ "$PLAN_ON" = 1 ] && fm_plan_call work-axi ask --help \
-    && case "$FM_PLAN_WRITE_OUT" in *'--needs-words'*) CAP_ASK_NEEDS_WORDS=1 ;; esac
+  [ "$PLAN_ON" = 1 ] \
+    && case "$(fm_run_timed "$FM_PLAN_WRITE_TIMEOUT" work-axi ask --help </dev/null 2>/dev/null)" in *'--needs-words'*) CAP_ASK_NEEDS_WORDS=1 ;; esac
 }
 
 lock_items() { fm_quarterdeck_lock "$STATE" || die "another Quarterdeck update is still running"; }
@@ -390,7 +390,7 @@ plan_question() {  # <task-id> <key> <record-file> <item-json> <question> <until
   fm_plan_write question "$key" \
     "$(jq -c --argjson fallback "$fallback" '{work: .works, fallback: $fallback}' <<<"$item")" "${ask[@]}" || rc=$?
   case "$rc" in
-    0) rec_set "$file" planned 1 || return 1 ;;
+    0) rec_set "$file" about "$FM_PLAN_WRITE_WORK" && rec_set "$file" planned 1 || return 1 ;;
     3)
       if [ -z "$(rec_get "$file" waiting_told)" ]; then
         printf 'actionable: the Plan is away (%s), so the question on %s is not on Quarterdeck yet; show it to the captain now. It is saved in state/plan-waiting.jsonl and goes to the Plan by itself.\n' \
@@ -407,7 +407,7 @@ plan_question() {  # <task-id> <key> <record-file> <item-json> <question> <until
 # Upsert one record's item when its content changed. Caller holds the lock.
 publish_record() {  # <record-json>
   local record=$1 id generation key file item digest kind body title mode sent result document
-  local today pending recorded keep_snooze raised_at topic heading='' sibling stored question rc
+  local today pending recorded keep_snooze raised_at topic heading='' sibling stored question rc about
   local -a args=()
   id=$(jq -r '.id' <<<"$record")
   fm_quarterdeck_slug_valid "$id" || return 0
@@ -491,7 +491,6 @@ publish_record() {  # <record-json>
     args+=(--made-row)
   fi
   if [ "$PLAN_ON" = 1 ]; then
-    [ "$CAP_ABOUT" = 0 ] || [ "$(jq '.works | length' <<<"$item")" = 0 ] || args+=(--about "$(jq -r '.works[0]' <<<"$item")")
     # The Plan drops an option's meaning when a later update leaves it out.
     [ "$CAP_CONTEXT" = 0 ] || args+=(--context "$(jq -c --arg question "$(jq -r '.hold_reason // ""' <<<"$record")" \
       '{question: $question, options: .meanings} + (if .recommendation == "" then {} else {recommendation: .recommendation} end)' <<<"$item")")
@@ -510,6 +509,8 @@ publish_record() {  # <record-json>
     # Waiting is not a failure: the next sync finishes the page.
     [ "$rc" -ne 3 ] || return 0
     [ "$rc" -eq 0 ] || return 1
+    about=$(rec_get "$file" about)
+    [ "$CAP_ABOUT" = 0 ] || [ -z "$about" ] || args+=(--about "$about")
   fi
   printf '%s\n' "$body" | axi "${args[@]}" >/dev/null 2>&1 || return 1
   rec_set "$file" key "$key" && rec_set "$file" mode "$mode" && rec_set "$file" question "$question" \

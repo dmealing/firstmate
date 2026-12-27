@@ -94,8 +94,10 @@ fm_decision_task_card() {  # <home-dir> <state-dir> <task> <status-file> [<befor
   # registered merge setting, or none, never a guessed off.
   [ -n "$project" ] || project=$(jq -r --arg id "$task" '[(.queued // [])[] | select(.id == $id) | .project // .repo // empty] | first // empty' \
     "$state/home-summary.json" 2>/dev/null)
-  [ -n "$yolo" ] || [ -z "$project" ] \
-    || yolo=$(FM_HOME=$home "${BASH_SOURCE[0]%/*}/fm-project-mode.sh" "$project" 2>/dev/null | awk '{ print $2 }')
+  if [ -z "$yolo" ] && [ -n "$project" ]; then
+    yolo=$(FM_HOME=$home "${BASH_SOURCE[0]%/*}/fm-project-mode.sh" "$project" 2>&1) || yolo=
+    case "$yolo" in *'; defaulting'*) yolo= ;; *) yolo=${yolo##* } ;; esac
+  fi
   printf '\n# TASK CARD\n\ntask=%s kind=%s project=%s%s pr=%s\n' "$task" "${kind:-unknown}" "${project:-unknown}" "${yolo:+ yolo=$yolo}" "${pr:-none}"
   title=$(jq -r --arg id "$task" '[(.queued // [])[], (.active_children // [])[] | select(.id == $id) | .title // .name // empty] | first // empty' \
     "$state/home-summary.json" 2>/dev/null)

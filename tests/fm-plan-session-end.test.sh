@@ -26,6 +26,14 @@ command -v jq >/dev/null 2>&1 || {
   exit 0
 }
 
+export QUARTERDECK_HOME="$TMP_ROOT/quarterdeck" WORK_DB_PATH="$TMP_ROOT/work.sqlite"
+mkdir -p "$QUARTERDECK_HOME"
+: > "$WORK_DB_PATH"
+
+list_in_plan() {  # <name=home>...
+  jq -cn '{fleetHomes: $ARGS.positional}' --args -- "$@" > "$QUARTERDECK_HOME/config.json"
+}
+
 # Build a stub work-axi in <fakebin> that logs every call, verifies that
 # FM_TEST_EXPECT_META_PRESENT (when set) still exists when `session end` runs,
 # and supports modes:
@@ -75,7 +83,8 @@ SH
 
 enable_quarterdeck_for_case() {  # <case-dir> [<home-label>]
   local case_dir=$1 label=${2:-}
-  mkdir -p "$case_dir/home/config" "$case_dir/config"
+  mkdir -p "$case_dir/home/config" "$case_dir/home/data" "$case_dir/config"
+  list_in_plan "${label:-main}=$case_dir/home"
   if [ -n "$label" ]; then
     printf 'home-id=%s\n' "$label" > "$case_dir/config/quarterdeck"
     printf 'home-id=%s\n' "$label" > "$case_dir/home/config/quarterdeck"
@@ -299,13 +308,13 @@ test_keep_branch_records_stopped() {
 # --- 7. Estate clean-up (secondmate home job + forced secondmate retirement) -
 
 test_estate_cleanup_records_session_end() {
-  # (a) An estate (secondmate home) cleaning up its own worker job resolves its
-  # home name from .fm-secondmate-home (even with an empty config/quarterdeck).
+  # (a) An estate (secondmate home) cleaning up its own worker job is named as
+  # the Plan lists it.
   local case_dir rc log key="s1798247527.888.999"
   case_dir=$(make_case estate-own-job)
   printf 'manual\n' > "$case_dir/config/backlog-backend"
   printf 'exampleestate\n' > "$case_dir/home/.fm-secondmate-home"
-  enable_quarterdeck_for_case "$case_dir"
+  enable_quarterdeck_for_case "$case_dir" exampleestate
   write_meta "$case_dir" no-mistakes ship
   printf 'spawn_gen=%s\n' "$key" >> "$case_dir/state/task-x1.meta"
   land_shippable_commit "$case_dir"
@@ -330,6 +339,7 @@ test_estate_cleanup_records_session_end() {
   printf 'exampleestate\n' > "$sm_home/.fm-secondmate-home"
   printf '%s\n' "$sm_case/home" > "$sm_home/.fm-secondmate-parent"
   : > "$sm_home/config/quarterdeck"
+  list_in_plan "main=$sm_case/home" "exampleestate=$sm_home"
   cat > "$sm_home/state/child-1.meta" <<META
 window=fakeses:fm-child-1
 worktree=$sm_case/nonexistent-child-wt
@@ -390,6 +400,7 @@ make_relaunch_fixture() {  # <name> <task-id> <prior-spawn-gen> <mode>
   printf 'manual\n' > "$home/config/backlog-backend"
   printf 'home-id=firstmate\n' > "$home/config/quarterdeck"
   printf '{"fleetHomes": ["firstmate=%s"]}\n' "$home" > "$case_dir/qd/config.json"
+  : > "$case_dir/work.sqlite"
   cat > "$home/data/$id/brief.md" <<EOF
 # Task
 ## Captain's intent
@@ -502,6 +513,8 @@ test_repeat_changes_nothing() {
   fakebin=$(fm_fakebin "$case_dir")
   mkdir -p "$state" "$config"
   printf 'home-id=firstmate\n' > "$config/quarterdeck"
+  mkdir -p "$home/data"
+  list_in_plan "firstmate=$home"
 
   # (a) Plan up: repeat-safe stub leaves stored ended state identical.
   log="$case_dir/ok.log"
@@ -535,6 +548,9 @@ test_repeat_changes_nothing() {
   [ "$(wc -l < "$waiting" | tr -d ' ')" = 3 ] \
     || fail "repeat-away-distinct: expected 3 lines, got: $(cat "$waiting")"
   assert_waiting_line_json "$waiting" 3 "s1798247602.3.3" replaced "repeat-away-distinct"
+  [ "$(jq -r '.kind + ":" + .key + ":" + .outcome' "$state/plan-waiting.log.jsonl" | tr '\n' ' ')" \
+    = 'session-end:s1798247601.2.2:waiting session-end:s1798247602.3.3:waiting ' ] \
+    || fail "repeat-away: each waiting session end is not logged once: $(cat "$state/plan-waiting.log.jsonl")"
   pass "a repeat changes nothing when Plan is up or away"
 }
 

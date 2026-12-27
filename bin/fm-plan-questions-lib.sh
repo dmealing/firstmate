@@ -29,6 +29,8 @@ FM_PLAN_WRITE_TIMEOUT=${FM_PLAN_WRITE_TIMEOUT:-5}
 FM_PLAN_WRITE_ERROR=
 FM_PLAN_WRITE_OUTCOME=
 FM_PLAN_WRITE_LABEL=
+FM_PLAN_WRITE_WORK=
+FM_PLAN_AWAY=
 
 fm_plan_waiting_file() { printf '%s/plan-waiting.jsonl\n' "$STATE"; }
 fm_plan_waiting_log() { printf '%s/plan-waiting.log.jsonl\n' "$STATE"; }
@@ -38,6 +40,10 @@ fm_plan_now() { date -u +%Y-%m-%dT%H:%M:%SZ; }
 # failure is FM_PLAN_WRITE_ERROR.
 fm_plan_call() {  # <command> [<args>...]
   local rc=0
+  if [ -n "$FM_PLAN_AWAY" ]; then
+    FM_PLAN_WRITE_OUT='' FM_PLAN_WRITE_ERROR=$FM_PLAN_AWAY
+    return 124
+  fi
   if ! command -v "$1" >/dev/null 2>&1; then
     FM_PLAN_WRITE_OUT='' FM_PLAN_WRITE_ERROR="$1 is not installed"
     return 127
@@ -45,19 +51,31 @@ fm_plan_call() {  # <command> [<args>...]
   FM_PLAN_WRITE_OUT=$(fm_run_timed "$FM_PLAN_WRITE_TIMEOUT" "$@" </dev/null 2>&1) || rc=$?
   case "$rc" in
     0) FM_PLAN_WRITE_ERROR='' ;;
-    124) FM_PLAN_WRITE_ERROR="$1 took over $FM_PLAN_WRITE_TIMEOUT seconds" ;;
+    124)
+      FM_PLAN_WRITE_ERROR="$1 took over $FM_PLAN_WRITE_TIMEOUT seconds"
+      FM_PLAN_AWAY=$FM_PLAN_WRITE_ERROR
+      ;;
     *) FM_PLAN_WRITE_ERROR=$(printf '%s' "${FM_PLAN_WRITE_OUT:-$1 exited $rc}" | tr '\t\r\n' '   ' | cut -c1-300) ;;
   esac
   return "$rc"
 }
 
-# True when the Plan answers and knows this home.
+# True when the Plan answers and knows this home. Once it hangs or cannot be
+# reached, this command asks it nothing more.
 fm_plan_reachable() {
+  if [ -n "$FM_PLAN_AWAY" ]; then
+    FM_PLAN_WRITE_ERROR=$FM_PLAN_AWAY
+    return 1
+  fi
   [ -z "$FM_PLAN_WRITE_LABEL" ] || return 0
-  fm_plan_call work-axi home list --json || return 1
+  if ! fm_plan_call work-axi home list --json; then
+    FM_PLAN_AWAY=$FM_PLAN_WRITE_ERROR
+    return 1
+  fi
   if ! FM_PLAN_WRITE_LABEL=$(export FM_PLAN_HOME_LABEL_TIMEOUT=$FM_PLAN_WRITE_TIMEOUT; fm_plan_home_label "$FM_HOME" "$DATA"); then
     FM_PLAN_WRITE_LABEL=''
     FM_PLAN_WRITE_ERROR='this home is not in the Plan (fleetHomes in its config.json)'
+    FM_PLAN_AWAY=$FM_PLAN_WRITE_ERROR
     return 1
   fi
 }
@@ -92,10 +110,12 @@ fm_plan_mark_answer() {  # <key> <answer> <answered-at>
 
 # Apply one line to the Plan. Sets FM_PLAN_WRITE_OUTCOME to applied or
 # already_recorded; returns 1 with FM_PLAN_WRITE_ERROR when it did not take it.
+# For a question, FM_PLAN_WRITE_WORK is the work the Plan put it on, if any.
 fm_plan_apply() {  # <line>
   local line=$1 kind key work state answer text
   local -a args=() works=() fallback=()
   FM_PLAN_WRITE_OUTCOME=applied
+  FM_PLAN_WRITE_WORK=
   fm_plan_reachable || return 1
   kind=$(jq -r '.kind' <<<"$line")
   key=$(jq -r '.key' <<<"$line")
@@ -106,9 +126,11 @@ fm_plan_apply() {  # <line>
       for work in "${works[@]+"${works[@]}"}"; do
         if fm_plan_call work-axi ask "$work" "${args[@]}" --home "$FM_PLAN_WRITE_LABEL" --json; then
           ! jq -e '.created == false' <<<"$FM_PLAN_WRITE_OUT" >/dev/null 2>&1 || FM_PLAN_WRITE_OUTCOME=already_recorded
+          FM_PLAN_WRITE_WORK=$work
           return 0
         fi
         case "$FM_PLAN_WRITE_OUT" in *'unknown work item'*) continue ;; esac
+        FM_PLAN_WRITE_WORK=$work
         fm_plan_question_known "$key"
         return
       done

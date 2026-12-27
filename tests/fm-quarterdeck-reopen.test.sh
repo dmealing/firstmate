@@ -26,6 +26,12 @@ test_take_down_ends_the_hold() {
   (cd "$home" && tasks-axi hold again --kind captain --reason "Ship it?") >/dev/null || fail "could not put the hold back"
   captain "$home" answer again --decision-file "$home/decision.txt" --source "captain chat" >/dev/null || fail "the retry failed"
   assert_contains "$(cd "$home" && tasks-axi show again --full)" "held: no" "the retried take-down left the hold"
+  captain "$home" hold down --title "Down" --reason "Ship it?" --repo sample \
+    --needs decision --option yes --option no --recommend yes >/dev/null || fail "third hold failed"
+  captain "$home" reconcile close down --evidence-file "$home/decision.txt" --by firstmate >/dev/null || fail "the close failed"
+  captain "$home" reopen down --words-file "$home/decision.txt" >/dev/null || fail "the reopen failed"
+  assert_contains "$(cd "$home" && tasks-axi show down --full)" "hold_reason: \"fm-hold-v1:$(printf 'Ship it?' | base64)\"" \
+    "the reopened task lost its question"
   pass "taking a question down ends its hold, also on a retry, so a reopened task asks nothing"
 }
 

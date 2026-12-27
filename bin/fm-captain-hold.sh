@@ -904,7 +904,17 @@ closed_answer_replay_mode_compatible() {  # <mode> <task-body>
 # The record's label is what keeps an evidence-backed reconciliation from
 # reading as the captain's own words. Reconciliation modes carry evidence;
 # answer modes carry what the captain said.
-resolution_block() {  # <mode>
+# The question a record takes down, kept in it so `reopen` can ask it again.
+held_question_lines() {  # <task-id>
+  local until
+  task_show "$1" || return 0
+  [ "$(show_field_value "$TASK_SHOW_OUTPUT" hold_kind)" = captain ] || return 0
+  printf 'Captain hold reason: %s\n' "$(show_field_value "$TASK_SHOW_OUTPUT" hold_reason)"
+  until=$(show_field_value "$TASK_SHOW_OUTPUT" hold_until)
+  [ -z "$until" ] || printf 'Captain hold until: %s\n' "$until"
+}
+
+resolution_block() {  # <mode> <task-id>
   local label='Captain decision:'
   local selected='' lines
   case "$1" in
@@ -920,6 +930,7 @@ resolution_block() {  # <mode>
       [ -z "$RESOLUTION_SOURCE" ] || printf 'Answer source: %s\n' "$RESOLUTION_SOURCE"
       ;;
   esac
+  held_question_lines "$2"
   printf '\n%s\n%s\n' "$label" "$DECISION_TEXT"
   [ -f "$CONFIG/hold-answer-words" ] || return 0
   case "$1" in
@@ -985,9 +996,10 @@ recorded_superseded_by() {  # <shown-body>
   body_superseded_by "$body"
 }
 
-superseded_block() {  # <target-id>
+superseded_block() {  # <target-id> <task-id>
   printf 'Resolution recorded by fm-captain-hold.\nResolution mode: superseded\nSuperseded by: %s\nReconciled by: %s\n' \
     "$1" "$RESOLUTION_BY"
+  held_question_lines "$2"
   printf '\nReconciliation evidence:\nReplaced by the captain question on task %s.\n' "$1"
 }
 
@@ -1634,7 +1646,7 @@ write_archived_superseded_record() {  # <task-id> <target-id> <shown-body>
       $'\n'*) body=${body#$'\n'} ;;
     esac
   fi
-  new_body=$(superseded_block "$target")
+  new_body=$(superseded_block "$target" "$id")
   if [ -n "$body" ]; then
     new_body=$(printf '%s\n\n%s' "$new_body" "$body")
   fi
@@ -2480,7 +2492,7 @@ write_hold_shape() {  # <task-id> <shown-body> <needs-or-empty> <options-given-0
 # Successful closure removes the stamp to restore resolution-first ordering.
 write_resolution_record() {  # <task-id> <mode> <shown-body>
   local id=$1 mode=$2 body=$3 new_body tmp hold_set
-  new_body=$(resolution_block "$mode")
+  new_body=$(resolution_block "$mode" "$id")
   body=$(decode_shown_value "$body") \
     || fail "could not decode the existing body for $id"
   hold_set=$(body_hold_set_timestamp "$body")
@@ -2510,7 +2522,7 @@ write_resolution_record() {  # <task-id> <mode> <shown-body>
 
 write_superseded_record() {  # <task-id> <target-id> <shown-body>
   local id=$1 target=$2 body=$3 new_body tmp hold_set
-  new_body=$(superseded_block "$target")
+  new_body=$(superseded_block "$target" "$id")
   body=$(decode_shown_value "$body") \
     || fail "could not decode the existing body for $id"
   hold_set=$(body_hold_set_timestamp "$body")
@@ -2830,6 +2842,7 @@ command_reopen() {
   local id=${1:-} words_file='' overrule_source='' hold_set='' fallback_reason='' qd_key='' overrule_id=''
   local comment=0 until='' note_lead='Captain overruled supervisor close'
   local words digest show state kind hold_kind stored_reason plain_reason decoded res_count occurrence
+  local saved_reason saved_until
   local above below header note_key above_other existing_stamp orig_origin orig_needs orig_options orig_consequences orig_documents orig_topic orig_topic_title orig_recommend orig_words
   local key_meta='' key_task='' key_occ='' key_number='' key_stamp='' newest_mode='' resume=0
   local first_line rest_lines note_block new_body tmp record_re='^Resolution recorded by fm-(captain|decision)-hold[.]$'
@@ -3023,8 +3036,16 @@ command_reopen() {
     [ "$(show_field "$show" state)" != "done" ] || fail "task $id stayed closed after reopen"
   fi
   stored_reason=$(show_field_value "$show" hold_reason)
-  [ "$comment" -eq 0 ] || [ -n "$until" ] || until=$(show_field_value "$show" hold_until)
-  [ "$until" != - ] || until=''
+  saved_until=$(show_field_value "$show" hold_until)
+  if [ "$(show_field_value "$show" hold_kind)" != captain ]; then
+    header=$(printf '%s\n' "$below" | awk '!NF { exit } { print }')
+    saved_reason=$(sed -n 's/^Captain hold reason: //p' <<<"$header" | head -1)
+    if [ -n "$saved_reason" ]; then
+      stored_reason=$saved_reason
+      saved_until=$(sed -n 's/^Captain hold until: //p' <<<"$header" | head -1)
+    fi
+  fi
+  [ -n "$until" ] || until=$saved_until
   if is_blank "$stored_reason"; then
     if ! is_blank "$fallback_reason"; then
       stored_reason=$(fm_hold_reason_encode "$fallback_reason") || fail "could not encode the hold reason"
@@ -3097,6 +3118,7 @@ command_reopen() {
   fi
   task_show_or_fail "$id" "task $id disappeared while restoring its captain hold"
   [ "$(show_field_value "$show" hold_kind)" = captain ] || fail "task $id did not retain its captain hold"
+  [ "$hold_kind" != parked ] || quarterdeck_page work-release "$id"
   occurrence=$(( $(resolution_record_count "$(show_field "$show" body)") + 1 ))
   restore_reopened_quarterdeck_rec "$qd_key" "$kind" "$occurrence"
   publish_parent_hold "$id" "$occurrence" needs-decision "$plain_reason" "$until"

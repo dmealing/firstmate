@@ -188,14 +188,15 @@ test_task_card_shows_real_merge_setting() {
   local home=$TMP_ROOT/yolo/home card
   mkdir -p "$home/state" "$home/data"
   printf '%s\n' '- sample [no-mistakes +yolo] - a sample (added 2026-01-01)' > "$home/data/projects.md"
-  jq -cn '{queued: [{id: "new", project: "sample"}, {id: "loose"}]}' > "$home/state/home-summary.json"
+  jq -cn '{queued: [{id: "new", project: "sample"}, {id: "loose"}, {id: "stray", project: "unlisted"}]}' > "$home/state/home-summary.json"
   printf 'kind=ship\nproject=sample\nyolo=off\n' > "$home/state/old.meta"
   card=$( . "$ROOT/bin/fm-decision-lib.sh"; FM_HOME=$home
     fm_decision_task_card "$home" "$home/state" new /dev/null; fm_decision_task_card "$home" "$home/state" old /dev/null
-    fm_decision_task_card "$home" "$home/state" loose /dev/null)
+    fm_decision_task_card "$home" "$home/state" loose /dev/null; fm_decision_task_card "$home" "$home/state" stray /dev/null)
   assert_contains "$card" "task=new kind=unknown project=sample yolo=on pr=none" "an unstarted job shows its project's setting"
   assert_contains "$card" "task=old kind=ship project=sample yolo=off pr=none" "a started job keeps its own setting"
   assert_contains "$card" "task=loose kind=unknown project=unknown pr=none" "a job with no project shows no setting"
+  assert_contains "$card" "task=stray kind=unknown project=unlisted pr=none" "an unregistered project shows no setting"
   pass "the task card shows a new job's real merge setting and a started job's own"
 }
 

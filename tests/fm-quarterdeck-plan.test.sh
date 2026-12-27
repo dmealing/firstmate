@@ -290,6 +290,22 @@ test_marked_answer_needs_words() {
   pass "a marked answer reaches Quarterdeck on that option only, survives an edit, and an older Quarterdeck still gets the card"
 }
 
+test_overrule_on_open_work_restores_the_question() {
+  local home show
+  home=$(plan_home overrule work-a)
+  add_work "$home" work-a
+  ask_on "$home" work-a >/dev/null || fail "the hold failed"
+  printf 'the route no longer matters\n' > "$home/evidence.txt"
+  in_plan "$home" captain reconcile close work-a --evidence-file "$home/evidence.txt" --by firstmate >/dev/null || fail "the close failed"
+  [ -n "$(plan_open_holds "$home" work-a)" ] || fail "the closed question left no hold in the Plan"
+  printf 'still ask me\n' > "$home/words.txt"
+  in_plan "$home" captain reopen work-a --words-file "$home/words.txt" >/dev/null || fail "the reopen failed"
+  show=$(tasks_in "$home" show work-a --full)
+  assert_contains "$show" "hold_reason: \"fm-hold-v1:$(printf '%s' "$QUESTION" | base64 | tr -d '\n')\"" "the question was lost: $show"
+  [ -z "$(plan_open_holds "$home" work-a)" ] || fail "the reopened question left the work parked in the Plan"
+  pass "reopening a question on open work asks the original question and lifts the Plan hold"
+}
+
 plan_ready_ids() {  # <home>
   QUARTERDECK_HOME="$1/ledger" PATH="$1/fakebin:$PATH" in_plan "$1" ready_ids_in 2>/dev/null
 }
@@ -302,8 +318,10 @@ test_ready_follows_the_plan_order() {
   add_work "$home" work-c
   [ "$(plan_ready_ids "$home")" = 'work-a work-b work-c ' ] || fail "without a Plan order the list changed"
   jq -cn '{ready: [{key: "work-c"}, {key: "work-a"}]}' > "$home/plan-ready.json"
-  [ "$(plan_ready_ids "$home")" = 'work-c work-a ' ] || fail "the ready list does not follow the Plan: $(plan_ready_ids "$home")"
-  pass "the ready list shows the Plan's order and leaves out what the Plan does not list as ready"
+  [ "$(plan_ready_ids "$home")" = 'work-c work-a work-b ' ] || fail "the ready list does not follow the Plan: $(plan_ready_ids "$home")"
+  add_work "$home" work-d
+  [ "$(plan_ready_ids "$home")" = 'work-c work-a work-b work-d ' ] || fail "a task just added is not ready: $(plan_ready_ids "$home")"
+  pass "the ready list shows the Plan's order first and keeps what the Plan does not list yet"
 }
 
 test_question_lands_on_its_work
@@ -319,5 +337,6 @@ test_page_answer_is_heard_once
 test_drop_on_the_page_leaves_work_open
 test_switching_back_keeps_open_questions
 test_switched_off_never_calls_the_plan
+test_overrule_on_open_work_restores_the_question
 test_ready_follows_the_plan_order
 require_no_writes_outside_quarterdeck_home
