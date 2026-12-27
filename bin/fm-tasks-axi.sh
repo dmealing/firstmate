@@ -27,7 +27,9 @@
 # the Plan when the Plan knows that project.
 #
 # Every successful backlog change, `add` included, then starts
-# bin/fm-plan-refresh.sh, which copies it to the Plan in the background.
+# bin/fm-plan-refresh.sh, which copies it to the Plan in the background. In a
+# home that writes its questions to the Plan, a successful `unhold` also lifts
+# the hold bin/fm-captain-hold.sh put there (bin/fm-quarterdeck.sh work-release).
 #
 # `add` also takes the Plan's reason flags - at most one of --asked "<words, or
 # card or note id>", --piece-of <task, card or note id>, --bug "<what is
@@ -446,6 +448,8 @@ case "${1:-}" in
     ;;
 esac
 
+CALLER_CONFIG="${FM_CONFIG_OVERRIDE:-$FM_HOME/config}"
+[[ "$CALLER_CONFIG" == /* ]] || CALLER_CONFIG="$CALLER_DIR/$CALLER_CONFIG"
 cd "$FM_BACKLOG_AXI_ROOT" || fail "cannot enter the backlog root $FM_BACKLOG_AXI_ROOT"
 case "${1:-}" in
   add|create|update|edit)
@@ -496,7 +500,15 @@ plan_refresh() {
 change_backlog() {
   local rc=0
   tasks-axi "${ARGS[@]}" || rc=$?
-  [ "$rc" -ne 0 ] || plan_refresh
+  if [ "$rc" -eq 0 ]; then
+    if [ "${ARGS[0]}" = unhold ] && [ "$guard_help" = 0 ] && [ -n "$guard_id" ] \
+      && [ -e "$CALLER_CONFIG/quarterdeck" ]; then
+      (cd "$CALLER_DIR" && FM_HOME="$FM_HOME" FM_DATA_OVERRIDE="$DATA" \
+        "$SCRIPT_DIR/fm-quarterdeck.sh" work-release "$guard_id" >/dev/null) \
+        || printf 'fm-tasks-axi: warning: the hold on %s may still show in the Plan\n' "$guard_id" >&2
+    fi
+    plan_refresh
+  fi
   exit "$rc"
 }
 

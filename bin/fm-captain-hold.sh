@@ -154,8 +154,8 @@
 # `pause` holds existing open work with `tasks-axi hold --kind parked`,
 # encoding the reason through bin/fm-hold-reason-lib.sh like the other writers,
 # with an optional `--until YYYY-MM-DD` date gate. It records no captain
-# resolution (that is what `park` does), publishes nothing to Quarterdeck, and
-# publishes nothing on the parent channel. Repeating `pause` is
+# resolution (that is what `park` does) and publishes nothing on the parent
+# channel. With questions in the Plan it also records the hold there. Repeating `pause` is
 # idempotent and may change the reason or date. A blank reason is refused here, by
 # `hold`, and by a `defer` of a record that has none. Missing tasks, closed tasks,
 # and tasks under an open captain hold are refused so pausing never silently
@@ -191,7 +191,10 @@
 # before anything is written, so an unattended supervisor cannot free held work
 # with its own words and then steer it; the captain releases the hold in an
 # attended session. A closing answer without `--release` is not gated by
-# posture. An exact retry also completes unfinished ordering normalization and
+# posture. With questions in the Plan (docs/quarterdeck.md), an answer, a
+# reconcile close, or a PR settlement without release closes only a row that is
+# itself the question (`--kind captain`); work a question sits on stays open
+# under a parked hold, and an exact retry of that is a no-op. An exact retry also completes unfinished ordering normalization and
 # is idempotent only when its requested close mode matches the newest record;
 # a changed decision or a mode mismatch is rejected.
 # A re-held task may record a new answer on top. On a task already closed outside this script,
@@ -494,6 +497,8 @@ publish_parent_hold() {  # <task-id> <occurrence> <verb> <note> [until-date] [se
     [ -z "$settle_reason" ] || settle_args+=(--reason "$settle_reason")
     [ -z "$settle_by" ] || settle_args+=(--by "$settle_by")
     [ -z "$settle_decision" ] || settle_args+=(--decision "$settle_decision")
+    [ "$settle_by" != captain ] || is_blank "$DECISION_TEXT" \
+      || settle_args+=(--words "$(decision_words_from_text "$DECISION_TEXT")")
     quarterdeck_page "${settle_args[@]}"
   fi
 }
@@ -505,6 +510,15 @@ default_supervisor_actor() {
 }
 
 quarterdeck_enabled() { [ -e "$CONFIG/quarterdeck" ] || [ -e "$CONFIG/attention-ledger" ]; }
+
+# True when this home writes its questions straight to the Plan
+# (docs/quarterdeck.md, "Questions in the Plan").
+questions_in_plan() {
+  quarterdeck_enabled || return 1
+  # shellcheck disable=SC1091 # Linted on its own.
+  ( . "$SCRIPT_DIR/fm-quarterdeck-lib.sh"
+    fm_quarterdeck_questions_in_plan "$CONFIG" )
+}
 
 # Opt-in Quarterdeck (docs/quarterdeck.md) is a view rebuilt from
 # this backlog, so a failure to update it is reported and never fatal.
@@ -848,10 +862,9 @@ first_non_empty_line() {  # <text>
   done <<<"$1"
 }
 
-# One-line summary of a recorded decision file for Quarterdeck's --decision:
-# prefer the displayed option label, else the Answer line, else the first
-# non-empty line. Never invents text when blank.
-decision_summary_from_text() {  # <text>
+# The captain's words in a recorded decision, whole: the displayed option label,
+# else the Answer line, else the text itself.
+decision_words_from_text() {  # <text>
   local lines=$'\n'$1 picked=''
   case "$lines" in
     *$'\nAnswer as shown to the captain: '*)
@@ -861,11 +874,21 @@ decision_summary_from_text() {  # <text>
       picked=${lines##*$'\nAnswer: '}
       picked=${picked%%$'\n'*} ;;
   esac
-  if ! is_blank "$picked"; then
-    sanitize_field "$picked" | cut -c1-240
-    return 0
+  ! is_blank "$picked" || picked=$1
+  printf '%s\n' "$picked"
+}
+
+# One-line summary of a recorded decision file for Quarterdeck's --decision:
+# those words, or the first non-empty line of a text with neither line. Never
+# invents text when blank.
+decision_summary_from_text() {  # <text>
+  local words
+  words=$(decision_words_from_text "$1")
+  if [ "$words" = "$1" ]; then
+    first_non_empty_line "$1"
+  else
+    sanitize_field "$words" | cut -c1-240
   fi
-  first_non_empty_line "$1"
 }
 
 closed_answer_replay_mode_compatible() {  # <mode> <task-body>
@@ -2228,7 +2251,9 @@ $(local_pictures "$(sed -n 's/^Recommendation: //p' <<<"$header")")"
     row_mark=(created-row)
     # The question shares its origin's epic in the Plan when that is known. Best
     # effort: a question is never refused or lost for want of an epic.
-    if [ -n "$origin" ]; then
+    # With questions in the Plan the question itself is saved there instead,
+    # on the work it is about, and never as an item.
+    if [ -n "$origin" ] && ! questions_in_plan; then
       (
         label=$(fm_plan_home_label "$FM_HOME" "$DATA") && fm_plan_epic_of "$origin" \
           && fm_plan_record "$label" "$id" "$title" captain "$repo" --parent "$FM_PLAN_EPIC"
@@ -2337,6 +2362,9 @@ $(local_pictures "$(sed -n 's/^Recommendation: //p' <<<"$header")")"
   fi
   write_hold_shape "$id" "$(show_field "$show" body)" "$needs" "$options_given" "$options_json" \
     "$consequences_json" "$preserve_hold_set" "$recommend" "$documents_json" "$topic" "$topic_title" || exit $?
+  # The captain hold took the place of a parked one, which only the script that
+  # wrote it to the Plan can lift there.
+  [ "$existing_hold_kind" != parked ] || quarterdeck_page work-release "$id"
   quarterdeck_page publish "$id" "${row_mark[@]+"${row_mark[@]}"}"
   [ "$replied" = 0 ] \
     || printf 'the captain already answered this; read the answer on task %s, and ask a new question if one is left\n' "$id" >&2
@@ -2537,10 +2565,44 @@ release_attended() {
   ! fm_afk_contract_away_present "$STATE"
 }
 
+# With questions in the Plan, settling a question never closes the work it sits
+# on: the captain hold becomes a parked hold, so the work neither starts nor
+# closes until firstmate decides. A row that is only a question still closes,
+# and so does work whose cleanup already finished and kept the row for the
+# question alone (a `retain` close marker).
+SETTLED_WORK_REASON='the question on it is settled; the work stays open until firstmate starts it or closes it'
+settles_only_question() {  # <task-show>
+  questions_in_plan && [ "$(show_field "$1" state)" != "done" ] && [ "$(show_field_value "$1" kind)" != captain ]
+}
+
+# An answer already recorded on work it left open: nothing is left to close.
+settled_and_open() {  # <task-show>
+  settles_only_question "$1" && [ "$(show_field_value "$1" hold_kind)" != captain ]
+}
+
+leave_work_open() {  # <task-id>; 1 when this row closes instead, 2 on failure
+  local id=$1 marker stored
+  task_show "$id" || return 2
+  settles_only_question "$TASK_SHOW_OUTPUT" || return 1
+  [ "$(show_field_value "$TASK_SHOW_OUTPUT" hold_kind)" = captain ] || return 0
+  marker=$(fm_backlog_close_marker_path "$STATE" "$id") || return 2
+  if [ -e "$marker" ] || [ -L "$marker" ]; then
+    fm_backlog_close_marker_validate "$marker" "$DATA" "$id" "$STATE" || return 2
+    [ "$FM_BACKLOG_CLOSE_VALIDATED_MODE" != retain ] || return 1
+  fi
+  stored=$(fm_hold_reason_encode "$SETTLED_WORK_REASON") || return 2
+  tasks_axi hold "$id" --reason "$stored" --kind parked >/dev/null || return 2
+  quarterdeck_page work-hold "$id" "$SETTLED_WORK_REASON"
+}
+
 close_answered() {  # <task-id> <release-0-or-1>
+  local rc=0
   if [ "$2" = 1 ]; then
     tasks_axi unhold "$1" >/dev/null
   else
+    leave_work_open "$1" || rc=$?
+    [ "$rc" -ne 0 ] || return 0
+    [ "$rc" -eq 1 ] || return 1
     apply_pending_retained_artifact "$1" || return 1
     tasks_axi "done" "$1" "${RETAINED_CLOSE_ARGS[@]+"${RETAINED_CLOSE_ARGS[@]}"}" >/dev/null || return
     fm_plan_checks_finish "$DATA" "$STATE" "$1" "${RETAINED_CLOSE_ARGS[@]+"${RETAINED_CLOSE_ARGS[@]}"}"
@@ -2701,11 +2763,19 @@ command_answer() {
     return 0
   fi
 
-  # Not held and not closed: only an already-recorded release replays cleanly.
+  # Not held and not closed: only an already-recorded release, or an answer that
+  # left the work open, replays cleanly.
   if body_has_resolution_record "$body"; then
     recorded_mode=$(recorded_resolution_mode "$body" || true)
     [ "$(recorded_decision_digest "$body" || true)" = "$DECISION_DIGEST" ] \
       || fail "task $id records a different captain decision with mode ${recorded_mode:-unknown}"
+    if [ "$release" = 0 ] && closed_answer_replay_mode_compatible "$recorded_mode" "$body" && settled_and_open "$show"; then
+      remove_interrupted_answer_stamp "$id"
+      settle_reason="captain answered${answer_source:+ ($answer_source)}"
+      publish_parent_resolution_then_retire "$id" $((occurrence - 1)) answered "$settle_reason" captain "$settle_decision"
+      printf 'answered: %s\n' "$id"
+      return 0
+    fi
     [ "$recorded_mode" = released ] && [ "$release" = 1 ] \
       || fail "task $id records this answer with mode ${recorded_mode:-unknown}; replay requires matching --release"
     remove_interrupted_answer_stamp "$id"
@@ -3246,6 +3316,7 @@ command_pause() {
   fi
   task_show_or_fail "$id" "task $id disappeared while pausing it"
   [ "$(show_field_value "$show" hold_kind)" = parked ] || fail "task $id did not retain its parked hold"
+  quarterdeck_page work-hold "$id" "$reason" ${until:+"$until"}
   printf 'paused: %s\n' "$id"
 }
 
@@ -3312,6 +3383,7 @@ command_park() {
   [ "$(show_field_value "$show" hold_kind)" = parked ] || fail "task $id did not retain its parked hold"
   body_has_resolution_record "$(show_field "$show" body)" \
     || fail "parked task $id did not retain its durable resolution record"
+  quarterdeck_page work-hold "$id" "captain $today: not sure I ever want this"
   publish_parent_resolution_then_retire "$id" "$occurrence" parked "$settle_reason" captain "$settle_decision"
   printf 'parked: %s\n' "$id"
 }
@@ -3534,7 +3606,7 @@ command_answers() {
       && { [ "$recorded_digest" = "$digest" ] \
         || { case "$body" in *"Resolution recorded by fm-decision-hold."*) true ;; *) false ;; esac \
           && [ -n "$legacy_digest" ] && [ "$recorded_digest" = "$legacy_digest" ]; }; }; then
-      if { [ -z "$release_flag" ] && [ "$state" = "done" ] \
+      if { [ -z "$release_flag" ] && { [ "$state" = "done" ] || settled_and_open "$show"; } \
           && closed_answer_replay_mode_compatible "$recorded_mode" "$body"; } \
         || { [ "$release_flag" = --release ] && [ "$state" != "done" ] \
           && [ "$hold_kind" != captain ] && [ "$recorded_mode" = released ]; }; then
@@ -3901,7 +3973,9 @@ reconcile_close() {
   hold_kind=$(show_field_value "$show" hold_kind)
   body=$(show_field "$show" body)
   occurrence=$(( $(resolution_record_count "$body") + 1 ))
-  if [ "$state" = "done" ]; then
+  if [ "$state" = "done" ] \
+    || { settled_and_open "$show" && [ "$(recorded_resolution_mode "$body" || true)" = reconciled ] \
+      && [ "$(recorded_decision_digest "$body" || true)" = "$DECISION_DIGEST" ]; }; then
     # An exact retry finishes an interrupted close and stays idempotent; a
     # different evidence text on an already closed call is refused.
     body_has_resolution_record "$body" \

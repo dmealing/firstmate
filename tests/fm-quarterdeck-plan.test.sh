@@ -1,0 +1,279 @@
+#!/usr/bin/env bash
+# tests/fm-quarterdeck-plan.test.sh - questions, answers and holds written
+# straight to the Quarterdeck Plan (`questions=plan`), and the waiting file that
+# keeps them while the Plan is away. The Plan is the stand-in work-axi from
+# tests/quarterdeck-helpers.sh.
+set -u
+
+# shellcheck source=tests/quarterdeck-helpers.sh
+. "$(dirname "${BASH_SOURCE[0]}")/quarterdeck-helpers.sh"
+
+QUESTION='Which route should the widget take?'
+
+add_work() {  # <home> <id>
+  tasks_in "$1" add "$2" "Build $2" --kind ship --repo sample >/dev/null || fail "could not add $2"
+}
+
+ask_on() {  # <home> <id>
+  in_plan "$1" captain hold "$2" --reason "$QUESTION" --needs decision \
+    --option 'north => takes a week' --option 'south => ships today' --recommend south
+}
+
+answer_file() {  # <home> <words>
+  printf 'Answer: %s\n' "$2" > "$1/decision.txt"
+  printf '%s\n' "$1/decision.txt"
+}
+
+waiting_kinds() {  # <home>
+  jq -r 'select(.args != null) | .kind' "$1/state/plan-waiting.jsonl" 2>/dev/null | tr '\n' ' '
+}
+
+asks_count() { jq 'length' "$1/page.json"; }
+
+test_question_lands_on_its_work() {
+  local home item key log
+  home=$(plan_home on-work work-a)
+  add_work "$home" work-a
+  ask_on "$home" work-a >/dev/null || fail "the hold failed"
+  key="fm:testhome:work-a:1:$STAMP"
+  item=$(page_item "$home" "$key")
+  [ "$(jq -r '.work' <<<"$item")" = work-a ] || fail "the question is not on its work: $item"
+  [ "$(jq -r '.question' <<<"$item")" = "$QUESTION" ] || fail "the question changed: $item"
+  [ "$(jq -c '.meanings' <<<"$item")" = '["north=takes a week","south=ships today"]' ] \
+    || fail "the options lost their meanings: $item"
+  [ "$(jq -c '.context | fromjson | .options[0]' <<<"$item")" = '{"label":"north","meaning":"takes a week"}' ] \
+    || fail "the page update would wipe the meanings: $item"
+  log=$(cat "$home/plan.log")
+  assert_not_contains "$log" $'\nadd ' "the question was filed as a task"
+  [ "$(jq -r 'keys | join(" ")' "$home/plan.json")" = work-a ] || fail "the question made work"
+  ask_on "$home" work-a >/dev/null || fail "the repeated hold failed"
+  in_plan "$home" quarterdeck sync >/dev/null 2>&1 || fail "sync failed"
+  [ "$(asks_count "$home")" = 1 ] || fail "a repeat made a second question"
+  [ "$(grep -c '^ask ' "$home/plan.log")" = 1 ] || fail "a repeat asked again"
+  [ ! -s "$home/state/plan-waiting.jsonl" ] || fail "the waiting file was used with the Plan up"
+  pass "a question lands on the work it is about, with its meanings, once, and makes no task"
+}
+
+test_question_row_uses_its_origin() {
+  local home out
+  home=$(plan_home origin work-a)
+  add_work "$home" work-a
+  out=$(in_plan "$home" captain hold which-route --title "Pick a route" --reason "$QUESTION" --repo sample --origin work-a \
+    --needs decision --option north --option south --recommend north 2>&1) || fail "the hold failed: $out"
+  [ "$(jq -r '.work' <<<"$(page_item "$home" "fm:testhome:which-route:1:$STAMP")")" = work-a ] \
+    || fail "a separate question is not on its origin's work"
+  assert_not_contains "$(cat "$home/plan.log")" $'\nadd ' "the question row was recorded as Plan work"
+  pass "a question with its own list line lands on the work it came from"
+}
+
+test_plan_away_then_back() {
+  local home out key queue lines
+  home=$(plan_home away work-a)
+  add_work "$home" work-a
+  key="fm:testhome:work-a:1:$STAMP"
+  printf '%s\n' '{"v":1,"kind":"session-end","key":"other","reason":"x","at":"2026-01-01T00:00:00Z"}' > "$home/state/plan-waiting.jsonl"
+  : > "$home/plan-down"
+  out=$(ask_on "$home" work-a 2>&1) || fail "the hold failed with the Plan away: $out"
+  assert_contains "$out" "show it to the captain now" "nobody was told to show the question: $out"
+  queue=$(cat "$home/state/.wake-queue" 2>/dev/null || true)
+  assert_contains "$queue" "plan-waiting work-a" "the waiting question woke nobody: $queue"
+  [ "$(waiting_kinds "$home")" = 'question ' ] || fail "the question does not wait: $(cat "$home/state/plan-waiting.jsonl")"
+  ask_on "$home" work-a >/dev/null 2>&1 || fail "the repeated hold failed"
+  in_plan "$home" quarterdeck sync >/dev/null 2>&1 || true
+  [ "$(waiting_kinds "$home")" = 'question ' ] || fail "a repeat waits twice"
+  in_plan "$home" captain answer work-a --decision-file "$(answer_file "$home" 'south, and tell the team')" --source 'captain chat' >/dev/null 2>&1 \
+    || fail "the answer failed with the Plan away"
+  [ "$(waiting_kinds "$home")" = 'question hold answer ' ] || fail "the answer does not wait behind its question: $(waiting_kinds "$home")"
+  rm -f -- "$home/plan-down"
+  in_plan "$home" quarterdeck sync >/dev/null 2>&1 || fail "sync failed after the Plan came back"
+  [ "$(asks_count "$home")" = 1 ] || fail "the Plan holds $(asks_count "$home") questions"
+  [ "$(jq -r '.answer' <<<"$(page_item "$home" "$key")")" = 'south, and tell the team' ] \
+    || fail "the answer was lost: $(page_item "$home" "$key")"
+  [ "$(waiting_kinds "$home")" = '' ] || fail "lines were left waiting"
+  assert_contains "$(plan_open_holds "$home" work-a)" "the question on it is settled" "the hold on the settled work was lost"
+  assert_contains "$(cat "$home/state/plan-waiting.jsonl")" session-end "another writer's line was removed"
+  lines=$(jq -r 'select(.key == "'"$key"'") | .kind + ":" + .outcome' "$home/state/plan-waiting.log.jsonl" | tr '\n' ' ')
+  [ "$lines" = 'question:waiting answer:waiting question:applied answer:applied ' ] || fail "the log is wrong: $lines"
+  in_plan "$home" quarterdeck sync >/dev/null 2>&1 || fail "a second sync failed"
+  [ "$(asks_count "$home")" = 1 ] || fail "a second read-back doubled the question"
+  pass "a question and its answer given while the Plan is away reach it once, in order, and every use is logged"
+}
+
+test_slow_or_missing_plan_waits() {
+  local home out
+  home=$(plan_home slow work-a)
+  add_work "$home" work-a
+  : > "$home/plan-slow"
+  out=$(FM_PLAN_WRITE_TIMEOUT=1 ask_on "$home" work-a 2>&1) || fail "the hold failed with a slow Plan: $out"
+  assert_contains "$out" "took over 1 seconds" "the wait does not say why: $out"
+  [ "$(waiting_kinds "$home")" = 'question ' ] || fail "the question does not wait for a slow Plan"
+  rm -f -- "$home/plan-slow"
+  home=$(plan_home unlisted work-a)
+  add_work "$home" work-a
+  printf '{"fleetHomes":[]}\n' > "$home/ledger/config.json"
+  out=$(ask_on "$home" work-a 2>&1) || fail "the hold failed for an unlisted home: $out"
+  assert_contains "$out" "this home is not in the Plan" "the wait does not name the missing home: $out"
+  pass "a question waits when the Plan is slow or does not know this home"
+}
+
+test_failing_line_stays() {
+  local home file
+  home=$(plan_home failing work-a)
+  file="$home/state/plan-waiting.jsonl"
+  jq -cn '{v:1,kind:"answer",key:"fm:testhome:gone:1:1",reason:"x",at:"t",args:["answer","fm:testhome:gone:1:1","--answer","yes"]},
+    {v:1,kind:"hold",key:"work:work-a",reason:"x",at:"t",args:["hold","work-a","parked","--reason","later"]}' > "$file"
+  if in_plan "$home" quarterdeck sync >/dev/null 2>&1; then fail "sync hid a line it could not apply"; fi
+  [ "$(waiting_kinds "$home")" = 'answer ' ] || fail "the failing line did not stay alone: $(cat "$file")"
+  [ "$(plan_open_holds "$home" work-a)" = later ] || fail "a failing line stopped the ones after it"
+  pass "a line the Plan refuses stays in the file and does not stop the others"
+}
+
+test_settling_leaves_work_open() {
+  local home show decision id
+  home=$(plan_home settle work-a work-b)
+  for id in work-a work-b; do
+    add_work "$home" "$id"
+    ask_on "$home" "$id" >/dev/null || fail "the hold failed"
+  done
+  decision=$(answer_file "$home" south)
+  in_plan "$home" captain answer work-a --decision-file "$decision" --source 'captain chat' >/dev/null || fail "the answer failed"
+  show=$(tasks_in "$home" show work-a --full)
+  assert_contains "$show" "state: queued" "settling the question closed or started its work: $show"
+  assert_contains "$show" "hold_kind: parked" "the settled work may start by itself: $show"
+  assert_contains "$(plan_open_holds "$home" work-a)" "the question on it is settled" "the Plan does not hold the work"
+  [ "$(jq -r '.answer' <<<"$(page_item "$home" "fm:testhome:work-a:1:$STAMP")")" = south ] || fail "the answer is not in the Plan"
+  in_plan "$home" captain answer work-a --decision-file "$decision" --source 'captain chat' >/dev/null || fail "the same answer twice failed"
+  [ "$(tasks_in "$home" show work-a --full | grep -o 'Resolution mode:' | wc -l)" -eq 1 ] || fail "the repeated answer was recorded twice"
+  [ "$(plan_open_holds "$home" work-a | wc -l)" -eq 1 ] || fail "the repeated answer held the work twice"
+  in_plan "$home" run_tasks unhold work-a >/dev/null || fail "the work could not be freed"
+  [ -z "$(plan_open_holds "$home" work-a)" ] || fail "freed work is still held in the Plan"
+  in_plan "$home" captain answer work-b --decision-file "$decision" --source 'captain chat' --release >/dev/null || fail "the release failed"
+  show=$(tasks_in "$home" show work-b --full)
+  assert_contains "$show" "held: no" "the release left the work held: $show"
+  [ -z "$(plan_open_holds "$home" work-b)" ] || fail "released work is held in the Plan"
+  pass "settling a question leaves its work open and held until firstmate acts, and a repeat changes nothing"
+}
+
+run_tasks() {  # <home> <args...>
+  local home=$1
+  shift
+  page_env "$home" env PATH="$home/fakebin:$PATH" FM_ROOT_OVERRIDE="$ROOT" FM_HOME="$home" \
+    FM_STATE_OVERRIDE="$home/state" FM_DATA_OVERRIDE="$home/data" FM_CONFIG_OVERRIDE="$home/config" "$ROOT/bin/fm-tasks-axi.sh" "$@"
+}
+
+test_question_only_row_closes() {
+  local home
+  home=$(plan_home only-row work-a)
+  add_work "$home" work-a
+  in_plan "$home" captain hold which-route --title "Pick a route" --reason "$QUESTION" --repo sample --origin work-a \
+    --needs decision --option north --option south --recommend north >/dev/null || fail "the hold failed"
+  in_plan "$home" captain answer which-route --decision-file "$(answer_file "$home" north)" --source 'captain chat' >/dev/null || fail "the answer failed"
+  assert_contains "$(tasks_in "$home" show which-route --full)" "state: done" "a line that is only a question stayed open"
+  assert_contains "$(tasks_in "$home" show work-a --full)" "state: queued" "the origin's work changed"
+  pass "a list line that is only a question closes with its answer"
+}
+
+test_pause_and_park_reach_the_plan() {
+  local home
+  home=$(plan_home pause work-a)
+  add_work "$home" work-a
+  in_plan "$home" captain pause work-a --reason "after the move" --until 2099-01-01 >/dev/null || fail "the pause failed"
+  [ "$(plan_open_holds "$home" work-a)" = "after the move" ] || fail "the pause is not in the Plan"
+  in_plan "$home" captain pause work-a --reason "after the move" --until 2099-01-01 >/dev/null || fail "the repeated pause failed"
+  [ "$(jq '."work-a".holds | length' "$home/plan.json")" = 1 ] || fail "a repeated pause held the work twice"
+  in_plan "$home" captain pause work-a --reason "after the sale" >/dev/null || fail "the changed pause failed"
+  [ "$(plan_open_holds "$home" work-a)" = "after the sale" ] || fail "a changed pause did not replace the old one"
+  ask_on "$home" work-a >/dev/null || fail "the hold failed"
+  [ -z "$(plan_open_holds "$home" work-a)" ] || fail "the question left the old pause in the Plan"
+  pass "a pause is saved to the Plan once, replaced when it changes, and lifted by a question"
+}
+
+test_page_answer_is_heard_once() {
+  local home key out show queue
+  home=$(plan_home page-answer work-a work-b)
+  for id in work-a work-b; do
+    add_work "$home" "$id"
+    ask_on "$home" "$id" >/dev/null || fail "the hold failed"
+  done
+  key="fm:testhome:work-a:1:$STAMP"
+  in_plan "$home" page_cli answer "$key" north
+  in_plan "$home" captain answer work-b --decision-file "$(answer_file "$home" south)" --source 'captain chat' >/dev/null || fail "the answer failed"
+  # As if the listener read it before the item was retired.
+  jq -c 'map(if .key | contains("work-b") then .status = "answered" | .acknowledged = false else . end)' "$home/page.json" > "$home/page.new" \
+    && mv "$home/page.new" "$home/page.json"
+  arm_listener "$home"
+  out=$(in_plan "$home" run_listener_once quarterdeck-testhome)
+  assert_contains "$out" "autohandled: quarterdeck-testhome" "the listener did not apply its capture: $out"
+  show=$(tasks_in "$home" show work-a --full)
+  assert_contains "$show" "Answer: north" "the page answer was not recorded: $show"
+  queue=$(cat "$home/state/.wake-queue" 2>/dev/null || true)
+  assert_contains "$queue" "quarterdeck-testhome" "the answer on open work woke nobody: $queue"
+  assert_not_contains "$(cat "$home"/state/procevent-inbox/quarterdeck-testhome.*.result)" "work-b" "an answer this home wrote itself was heard back"
+  [ "$(tasks_in "$home" show work-b --full | grep -o 'Resolution mode:' | wc -l)" -eq 1 ] || fail "the home's own answer was applied twice"
+  pass "an answer pressed on the page is applied once, and this home's own answers are not heard back"
+}
+
+test_drop_on_the_page_leaves_work_open() {
+  local home key show
+  home=$(plan_home drop work-a)
+  add_work "$home" work-a
+  ask_on "$home" work-a >/dev/null || fail "the hold failed"
+  key="fm:testhome:work-a:1:$STAMP"
+  FAKE_QUARTERDECK_ACTION=drop in_plan "$home" page_cli answer "$key" "not needed"
+  arm_listener "$home"
+  in_plan "$home" run_listener_once quarterdeck-testhome >/dev/null
+  show=$(tasks_in "$home" show work-a --full)
+  assert_contains "$show" "state: queued" "Drop closed the work by itself: $show"
+  assert_contains "$show" "Captain note: not needed" "Drop lost the words: $show"
+  assert_contains "$(page_item "$home" "$key")" "the work stays open until firstmate acts on it" "the page claims the work is closed"
+  assert_contains "$(cat "$home/state/.wake-queue")" "quarterdeck-testhome" "Drop woke nobody"
+  pass "Drop on the page settles the question, says the work is open, and wakes firstmate"
+}
+
+test_switching_back_keeps_open_questions() {
+  local home key
+  home=$(plan_home back work-a work-b)
+  add_work "$home" work-a
+  add_work "$home" work-b
+  ask_on "$home" work-a >/dev/null || fail "the hold failed"
+  : > "$home/plan-down"
+  ask_on "$home" work-b >/dev/null 2>&1 || fail "the hold failed with the Plan away"
+  rm -f -- "$home/plan-down"
+  sed -i.bak '/^questions=/d' "$home/config/quarterdeck"
+  in_plan "$home" quarterdeck sync >/dev/null 2>&1 || fail "sync failed after switching back"
+  [ "$(asks_count "$home")" = 2 ] || fail "switching back left $(asks_count "$home") questions"
+  for key in work-a work-b; do
+    [ "$(item_status "$home" "fm:testhome:$key:1:$STAMP")" = open ] || fail "switching back lost the question on $key"
+  done
+  [ "$(waiting_kinds "$home")" = '' ] || fail "a waiting line was stranded by switching back"
+  in_plan "$home" captain answer work-a --decision-file "$(answer_file "$home" south)" --source 'captain chat' >/dev/null || fail "the answer failed"
+  assert_contains "$(tasks_in "$home" show work-a --full)" "state: done" "switched back, an answer no longer closes the row as before"
+  pass "switching back keeps every open question, once, and restores the old closing"
+}
+
+test_switched_off_never_calls_the_plan() {
+  local home
+  home=$(plan_home off work-a)
+  sed -i.bak '/^questions=/d' "$home/config/quarterdeck"
+  add_work "$home" work-a
+  ask_on "$home" work-a >/dev/null || fail "the hold failed"
+  in_plan "$home" captain answer work-a --decision-file "$(answer_file "$home" south)" --source 'captain chat' >/dev/null || fail "the answer failed"
+  assert_contains "$(tasks_in "$home" show work-a --full)" "state: done" "the answer did not close the row"
+  assert_not_contains "$(grep -E '^(ask|answer|hold|release|withdraw|snooze) ' "$home/plan.log" 2>/dev/null)" ' ' "the Plan was written with the switch off"
+  [ ! -e "$home/state/plan-waiting.jsonl" ] || fail "the waiting file was made with the switch off"
+  pass "with the switch off nothing is written to the Plan and an answer closes as before"
+}
+
+test_question_lands_on_its_work
+test_question_row_uses_its_origin
+test_plan_away_then_back
+test_slow_or_missing_plan_waits
+test_failing_line_stays
+test_settling_leaves_work_open
+test_question_only_row_closes
+test_pause_and_park_reach_the_plan
+test_page_answer_is_heard_once
+test_drop_on_the_page_leaves_work_open
+test_switching_back_keeps_open_questions
+test_switched_off_never_calls_the_plan
+require_no_writes_outside_quarterdeck_home
