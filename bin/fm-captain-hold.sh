@@ -2627,6 +2627,11 @@ close_answered() {  # <task-id> <release-0-or-1>
 remove_interrupted_answer_stamp() {  # <task-id>
   local id=$1 show body existing tmp
   task_show_or_fail "$id" "task $id disappeared after closing"
+  # tasks-axi keeps a hold through a close, so a reopen would ask the question
+  # again without its choices. Every close and every retry of one passes here.
+  if [ "$(show_field "$show" state)" = done ] && [ "$(show_field_value "$show" hold_kind)" = captain ]; then
+    tasks_axi unhold "$id" >/dev/null || fail "could not end the captain hold on closed task $id"
+  fi
   body=$(decode_shown_value "$(show_field "$show" body)") \
     || fail "could not decode the closed body for $id"
   existing=$(body_hold_set_timestamp "$body")
