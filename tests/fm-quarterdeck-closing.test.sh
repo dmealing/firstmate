@@ -272,14 +272,14 @@ test_a_replied_card_released_without_answer_sends_no_wake() {
   captain "$home" hold replied --title "Replied" --reason "Pick A or B?" --repo sample \
     --needs decision --option A --option B --recommend A >/dev/null || fail "hold failed"
   key=fm:testhome:replied:1:$STAMP
-  rec=$(ls "$home"/state/quarterdeck/items/replied.1.*.rec 2>/dev/null | head -1)
+  rec=$(find "$home/state/quarterdeck/items" -name 'replied.1.*.rec' 2>/dev/null | head -1)
   [ -n "$rec" ] || fail "no item record for the card"
   printf 'captain_replied=1\n' >> "$rec"
   (cd "$home" && tasks-axi unhold replied) >/dev/null || fail "could not unhold"
   quarterdeck "$home" sync || fail "sync failed"
   assert_not_contains "$(cat "$home/state/.wake-queue" 2>/dev/null)" "card-unrecorded replied" \
     "a card the captain replied on still told the team it is unrecorded"
-  [ -e "$rec" ] && grep -q 'captain_replied' "$rec" || fail "the reply record was not kept"
+  grep -q 'captain_replied' "$rec" 2>/dev/null || fail "the reply record was not kept"
   quarterdeck "$home" publish replied >/dev/null 2>&1 || true
   assert_equals 1 "$(jq --arg k "$key" '[.[] | select(.key == $k)] | length' "$home/page.json")" "the question was asked again"
   pass "a replied card whose task is released with no answer sends the team no message and keeps its reply record"

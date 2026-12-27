@@ -274,7 +274,9 @@ test_marked_answer_needs_words() {
     --needs decision --option 'north => takes a week' --option 'change something' --needs-words 'change something' \
     --recommend north >/dev/null || fail "the marked hold failed"
   item=$(page_item "$home" "$key")
-  [ "$(jq -c '.needsWords | unique' <<<"$item")" = '["change something"]' ] && grep -q -- '--needs-words change something' "$home/plan.log" || fail "the mark did not reach the Plan or page: $item"
+  [ "$(jq -c '.needsWords | unique' <<<"$item")" = '["change something"]' ] \
+    || fail "the mark did not reach the Plan or page: $item"
+  grep -q -- '--needs-words change something' "$home/plan.log" || fail "the mark did not reach the Plan or page: $item"
   [ "$(jq -c '.context | fromjson | [.options[].needsWords]' <<<"$item")" = '[null,true]' ] \
     || fail "the mark is not on that option only: $item"
   in_plan "$home" captain hold work-a --reason 'Which route now?' >/dev/null || fail "the edited hold failed"
