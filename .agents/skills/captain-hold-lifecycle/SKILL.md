@@ -25,6 +25,7 @@ A reply to the whole card covers everything in it: make one decision for the top
 Put the question itself in `--reason`, with one held task per question so each keeps its own options and recommendation; never bundle several questions into one hold that only points at a report file.
 For a question over about 300 characters, write the question on the first line, a blank line, then two to four short points (`hold` refuses a question over 300 characters with no line break).
 When a review or task has several questions, run `hold` once per question with its own task id, at least two `--option` values, and `--recommend`.
+Mark with `--needs-words <choice>` every option whose answer is worthless without the captain's own words, such as "Change something", "No, because" or "Other", so Quarterdeck opens a text field for it.
 Register or re-hold through `bin/fm-captain-hold.sh hold`, which is idempotent per task id; when Quarterdeck is on, a new decision hold requires at least two `--option` values and `--recommend`, `--needs action` needs neither, and paused or queued work that asks nothing of the captain uses `bin/fm-captain-hold.sh pause`, never a captain hold.
 Anything that recommends, offers, gives two ways forward, or wants anything done is never an FYI (`bin/fm-quarterdeck.sh fyi`); hold it with `bin/fm-captain-hold.sh hold` instead.
 An engineering choice settled by records or rules is decided and done, not posted, and words meant for another home go in the status report to it, never in a captain card.

@@ -22,7 +22,7 @@
 # Usage:
 #   fm-captain-hold.sh hold <task-id> --reason <reason> \
 #     [--title <title>] [--repo <repo>] [--origin <origin-id>] [--until YYYY-MM-DD] \
-#     [--needs decision|action] [--option <text>]... [--recommend <text>] [--new-question] \
+#     [--needs decision|action] [--option <text>]... [--needs-words <choice>]... [--recommend <text>] [--new-question] \
 #     [--document <type>:<label>=<path-or-url>]... [--separate-question] [--topic <slug>] [--topic-title <title>] [--unrelated] [--check]
 #   fm-captain-hold.sh mask   (text on stdin; unattachable local paths and pictures replaced)
 #   fm-captain-hold.sh ready <task-id>
@@ -81,7 +81,10 @@
 # `<choice> => <consequence>` records only <choice> as the clickable answer and
 # keeps <consequence> in a parallel `Captain hold consequences:` JSON array (an
 # empty string where an option has none), which Quarterdeck shows as
-# context. These lines sit in
+# context. Each repeatable `--needs-words` names one <choice> whose answer needs
+# the captain's own words, on a `Captain hold needs words:` JSON array that
+# Quarterdeck gets as the option's `needsWords` mark; without it a repeated hold
+# keeps the marks whose choice is still offered. These lines sit in
 # the hold's leading header, before any resolution record, which is the only
 # place bin/fm-fleet-snapshot.sh reads them; no prose is matched to guess them.
 # Each repeatable `--document` attaches something the captain should see with the
@@ -2068,9 +2071,9 @@ command_hold() {
   local existing_stored_reason='' existing_reason='' existing_until='' prior_occ='' replaced_text='' kept_origin=''
   local replied=0 needs='' new_question=0 options_given=0 options_json='' consequences_json='' option recorded recommend=''
   local documents_json='' kept_documents='' document pictures='' all_text='' separate=0 topic='' topic_title='' unrelated=0 check=0 header replaced=''
-  local one_card=0
+  local one_card=0 needs_words_json=''
   local -a row_mark=()
-  local -a options=() documents=() asked=("$@")
+  local -a options=() documents=() needs_words=() asked=("$@")
   [ "$#" -ge 1 ] || { usage >&2; exit 2; }
   shift
   while [ "$#" -gt 0 ]; do
@@ -2082,6 +2085,7 @@ command_hold() {
       --until) shift; until=${1:-} ;;
       --needs) shift; needs=${1:-} ;;
       --option) shift; options+=("${1:-}"); options_given=1 ;;
+      --needs-words) shift; needs_words+=("${1:-}") ;;
       --document) shift; documents+=("${1:-}") ;;
       --recommend)
         shift
@@ -2144,6 +2148,11 @@ command_hold() {
         | if all(. == "") then empty else . end' --args "${options[@]}") \
       || fail "could not encode the hold option consequences"
     jq -e 'all(. != "")' <<<"$options_json" >/dev/null || fail "an --option must name a choice before =>"
+  fi
+  if [ "${#needs_words[@]}" -gt 0 ]; then
+    needs_words_json=$(jq -cn '$ARGS.positional | unique' --args "${needs_words[@]}") || fail "could not encode --needs-words"
+    jq -e --argjson o "${options_json:-[]}" 'all(. as $w | $o | index([$w]))' <<<"$needs_words_json" >/dev/null \
+      || fail "each --needs-words must name a choice given with --option"
   fi
   # bin/fm-hold-reason-lib.sh owns the storage constraint and reversible encoding.
   stored_reason=$(fm_hold_reason_encode "$reason") || fail "could not encode the hold reason"
@@ -2353,6 +2362,7 @@ $(local_pictures "$(sed -n 's/^Recommendation: //p' <<<"$header")")"
     [ -n "$documents_json" ] || documents_json=$(sed -n 's/^Captain hold documents: //p' <<<"$header" | head -1)
     [ -n "$topic" ] || topic=$(sed -n 's/^Captain hold topic: //p' <<<"$header" | head -1)
     [ "$topic" = none ] || [ -n "$topic_title" ] || topic_title=$(sed -n 's/^Captain hold topic title: //p' <<<"$header" | head -1)
+    [ -n "$needs_words_json" ] || needs_words_json=$(sed -n 's/^Captain hold needs words: //p' <<<"$header" | head -1)
     if [ "$options_given" = 0 ]; then
       options_json=$(sed -n 's/^Captain hold options: //p' <<<"$header" | head -1)
       consequences_json=$(sed -n 's/^Captain hold consequences: //p' <<<"$header" | head -1)
@@ -2361,7 +2371,7 @@ $(local_pictures "$(sed -n 's/^Recommendation: //p' <<<"$header")")"
     [ -n "$recommend" ] || recommend=$(sed -n 's/^Recommendation: //p' <<<"$header" | head -1)
   fi
   write_hold_shape "$id" "$(show_field "$show" body)" "$needs" "$options_given" "$options_json" \
-    "$consequences_json" "$preserve_hold_set" "$recommend" "$documents_json" "$topic" "$topic_title" || exit $?
+    "$consequences_json" "$preserve_hold_set" "$recommend" "$documents_json" "$topic" "$topic_title" "$needs_words_json" || exit $?
   # The captain hold took the place of a parked one, which only the script that
   # wrote it to the Plan can lift there.
   [ "$existing_hold_kind" != parked ] || quarterdeck_page work-release "$id"
@@ -2398,8 +2408,8 @@ newest_recorded_answer() {  # <shown-body>
 # and an earlier lifecycle's values further down are never read or rewritten.
 # With <keep> 1 a value not passed keeps what the current hold records; with 0
 # (a new hold lifecycle) every value not passed is dropped.
-write_hold_shape() {  # <task-id> <shown-body> <needs-or-empty> <options-given-0-or-1> <options-json> <consequences-json> <keep-0-or-1> <recommendation-or-empty> <documents-json-or-empty> <topic-or-empty> [<topic-title-or-empty>]
-  local id=$1 body=$2 needs=$3 options_given=$4 options_json=$5 consequences_json=$6 keep=$7 recommend=$8 documents_json=$9 topic=${10} topic_title=${11:-} current rest header middle
+write_hold_shape() {  # <task-id> <shown-body> <needs-or-empty> <options-given-0-or-1> <options-json> <consequences-json> <keep-0-or-1> <recommendation-or-empty> <documents-json-or-empty> <topic-or-empty> [<topic-title-or-empty>] [<needs-words-json-or-empty>]
+  local id=$1 body=$2 needs=$3 options_given=$4 options_json=$5 consequences_json=$6 keep=$7 recommend=$8 documents_json=$9 topic=${10} topic_title=${11:-} words=${12:-} old_words current rest header middle
   local old_needs old_options old_consequences old_documents old_topic old_topic_title new_body tmp record_re='^Resolution recorded by fm-(captain|decision)-hold[.]$'
   body=$(decode_shown_value "$body") \
     || fail "could not decode the existing body for $id"
@@ -2413,6 +2423,7 @@ write_hold_shape() {  # <task-id> <shown-body> <needs-or-empty> <options-given-0
   old_documents=$(printf '%s\n' "$current" | sed -n 's/^Captain hold documents: //p' | head -1)
   old_topic=$(printf '%s\n' "$current" | sed -n 's/^Captain hold topic: //p' | head -1)
   old_topic_title=$(printf '%s\n' "$current" | sed -n 's/^Captain hold topic title: //p' | head -1)
+  old_words=$(printf '%s\n' "$current" | sed -n 's/^Captain hold needs words: //p' | head -1)
   if [ "$keep" = 1 ]; then
     [ -n "$needs" ] || needs=$old_needs
     [ -n "$documents_json" ] || documents_json=$old_documents
@@ -2422,16 +2433,19 @@ write_hold_shape() {  # <task-id> <shown-body> <needs-or-empty> <options-given-0
       options_json=$old_options
       consequences_json=$old_consequences
     fi
+    [ -n "$words" ] || words=$old_words
   fi
+  # A mark stays only on a choice still offered.
+  [ -z "$words" ] || words=$(jq -c --argjson o "${options_json:-[]}" 'map(select(. as $w | $o | index([$w]))) | select(length > 0)' <<<"$words" 2>/dev/null)
   [ "$topic" != none ] || topic_title=''
   [ -z "$recommend" ] \
     || [ "$recommend" != "$(printf '%s\n' "$current" | sed -n 's/^Recommendation: //p' | head -1)" ] \
     || recommend=
-  [ "$needs" != "$old_needs" ] || [ "$options_json" != "$old_options" ] \
+  [ "$needs" != "$old_needs" ] || [ "$options_json" != "$old_options" ] || [ "$words" != "$old_words" ] \
     || [ "$consequences_json" != "$old_consequences" ] || [ "$documents_json" != "$old_documents" ] \
     || [ "$topic" != "$old_topic" ] || [ "$topic_title" != "$old_topic_title" ] || [ -n "$recommend" ] || return 0
   [ -z "$recommend" ] || current=$(printf '%s\n' "$current" | awk '!/^Recommendation: /')
-  current=$(printf '%s\n' "$current" | awk '!/^Captain hold (needs|options|consequences|documents|topic|topic title): /')
+  current=$(printf '%s\n' "$current" | awk '!/^Captain hold (needs|needs words|options|consequences|documents|topic|topic title): /')
   header=$(printf '%s\n' "$current" | awk '!NF { exit } { print }')
   middle=$(printf '%s\n' "$current" | awk 'started { print; next } !NF { started = 1 }' \
     | awk 'NF || begun { begun = 1; print }')
@@ -2440,6 +2454,7 @@ write_hold_shape() {  # <task-id> <shown-body> <needs-or-empty> <options-given-0
   [ -z "$options_json" ] || new_body=$(printf '%s\nCaptain hold options: %s' "$new_body" "$options_json")
   [ -z "$consequences_json" ] \
     || new_body=$(printf '%s\nCaptain hold consequences: %s' "$new_body" "$consequences_json")
+  [ -z "$words" ] || new_body=$(printf '%s\nCaptain hold needs words: %s' "$new_body" "$words")
   [ -z "$documents_json" ] || new_body=$(printf '%s\nCaptain hold documents: %s' "$new_body" "$documents_json")
   [ -z "$topic" ] || new_body=$(printf '%s\nCaptain hold topic: %s' "$new_body" "$topic")
   [ -z "$topic_title" ] || new_body=$(printf '%s\nCaptain hold topic title: %s' "$new_body" "$topic_title")
@@ -2810,7 +2825,7 @@ command_reopen() {
   local id=${1:-} words_file='' overrule_source='' hold_set='' fallback_reason='' qd_key='' overrule_id=''
   local comment=0 until='' note_lead='Captain overruled supervisor close'
   local words digest show state kind hold_kind stored_reason plain_reason decoded res_count occurrence
-  local above below header note_key above_other existing_stamp orig_origin orig_needs orig_options orig_consequences orig_documents orig_topic orig_topic_title orig_recommend
+  local above below header note_key above_other existing_stamp orig_origin orig_needs orig_options orig_consequences orig_documents orig_topic orig_topic_title orig_recommend orig_words
   local key_meta='' key_task='' key_occ='' key_number='' key_stamp='' newest_mode='' resume=0
   local first_line rest_lines note_block new_body tmp record_re='^Resolution recorded by fm-(captain|decision)-hold[.]$'
   [ "$#" -ge 1 ] || { usage >&2; exit 2; }
@@ -3032,12 +3047,13 @@ command_reopen() {
     orig_needs=$(printf '%s\n' "$header" | sed -n 's/^Captain hold needs: //p' | head -1)
     orig_options=$(printf '%s\n' "$header" | sed -n 's/^Captain hold options: //p' | head -1)
     orig_consequences=$(printf '%s\n' "$header" | sed -n 's/^Captain hold consequences: //p' | head -1)
+    orig_words=$(printf '%s\n' "$header" | sed -n 's/^Captain hold needs words: //p' | head -1)
     orig_documents=$(printf '%s\n' "$header" | sed -n 's/^Captain hold documents: //p' | head -1)
     orig_topic=$(printf '%s\n' "$header" | sed -n 's/^Captain hold topic: //p' | head -1)
     orig_topic_title=$(printf '%s\n' "$header" | sed -n 's/^Captain hold topic title: //p' | head -1)
     orig_recommend=$(printf '%s\n' "$header" | sed -n 's/^Recommendation: //p' | head -1)
     above_other=$(printf '%s\n' "$above" \
-      | awk '!/^(Captain hold (set|origin|needs|options|consequences|documents|topic|topic title)|Recommendation): /' \
+      | awk '!/^(Captain hold (set|origin|needs|needs words|options|consequences|documents|topic|topic title)|Recommendation): /' \
       | awk 'NF || started { started = 1; print }')
     first_line=$(first_non_empty_line "$words")
     rest_lines=$(printf '%s\n' "$words" | awk '
@@ -3053,6 +3069,7 @@ command_reopen() {
     [ -z "$orig_needs" ] || new_body=$(printf '%s\nCaptain hold needs: %s' "$new_body" "$orig_needs")
     [ -z "$orig_options" ] || new_body=$(printf '%s\nCaptain hold options: %s' "$new_body" "$orig_options")
     [ -z "$orig_consequences" ] || new_body=$(printf '%s\nCaptain hold consequences: %s' "$new_body" "$orig_consequences")
+    [ -z "$orig_words" ] || new_body=$(printf '%s\nCaptain hold needs words: %s' "$new_body" "$orig_words")
     [ -z "$orig_documents" ] || new_body=$(printf '%s\nCaptain hold documents: %s' "$new_body" "$orig_documents")
     [ -z "$orig_topic" ] || new_body=$(printf '%s\nCaptain hold topic: %s' "$new_body" "$orig_topic")
     [ -z "$orig_topic_title" ] || new_body=$(printf '%s\nCaptain hold topic title: %s' "$new_body" "$orig_topic_title")

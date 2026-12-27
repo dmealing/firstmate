@@ -264,7 +264,34 @@ test_switched_off_never_calls_the_plan() {
   pass "with the switch off nothing is written to the Plan and an answer closes as before"
 }
 
+test_marked_answer_needs_words() {
+  local home key item
+  home=$(plan_home words work-a)
+  : > "$home/plan-needs-words"
+  add_work "$home" work-a
+  key="fm:testhome:work-a:1:$STAMP"
+  FAKE_QUARTERDECK_CAPS="wait response snooze context about needs-words" in_plan "$home" captain hold work-a --reason "$QUESTION" \
+    --needs decision --option 'north => takes a week' --option 'change something' --needs-words 'change something' \
+    --recommend north >/dev/null || fail "the marked hold failed"
+  item=$(page_item "$home" "$key")
+  [ "$(jq -c '.needsWords | unique' <<<"$item")" = '["change something"]' ] && grep -q -- '--needs-words change something' "$home/plan.log" || fail "the mark did not reach the Plan or page: $item"
+  [ "$(jq -c '.context | fromjson | [.options[].needsWords]' <<<"$item")" = '[null,true]' ] \
+    || fail "the mark is not on that option only: $item"
+  in_plan "$home" captain hold work-a --reason 'Which route now?' >/dev/null || fail "the edited hold failed"
+  assert_contains "$(tasks_in "$home" show work-a --full)" 'Captain hold needs words: [\"change something\"]' "an edit lost the mark"
+  home=$(plan_home older work-a)
+  add_work "$home" work-a
+  in_plan "$home" captain hold work-a --reason "$QUESTION" --needs decision --option north --option other \
+    --needs-words other --recommend north >/dev/null || fail "an older Quarterdeck refused the marked hold"
+  item=$(page_item "$home" "$key")
+  [ "$(jq -r '.question' <<<"$item")" = "$QUESTION" ] || fail "an older Quarterdeck did not get the card: $item"
+  [ "$(jq -c '.context | fromjson | .options[1]' <<<"$item")" = '{"label":"other","meaning":"","needsWords":true}' ] \
+    || fail "the context lost the mark: $item"
+  pass "a marked answer reaches Quarterdeck on that option only, survives an edit, and an older Quarterdeck still gets the card"
+}
+
 test_question_lands_on_its_work
+test_marked_answer_needs_words
 test_question_row_uses_its_origin
 test_plan_away_then_back
 test_slow_or_missing_plan_waits

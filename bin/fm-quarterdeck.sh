@@ -189,6 +189,9 @@ CAP_TOPIC=0
 CAP_MADE_ROW=0
 CAP_ABOUT=0
 CAP_CONTEXT=0
+# An older Quarterdeck without --needs-words still gets the card, unmarked.
+CAP_NEEDS_WORDS=0
+CAP_ASK_NEEDS_WORDS=0
 STANDARD_ACTIONS='backlog someday recheck'
 
 home_identity() {
@@ -239,6 +242,9 @@ probe_capabilities() {
   case "$help" in *'--made-row'*) CAP_MADE_ROW=1 ;; esac
   case "$help" in *'--about'*) CAP_ABOUT=1 ;; esac
   case "$help" in *'--context'*) CAP_CONTEXT=1 ;; esac
+  case "$help" in *'--needs-words'*) CAP_NEEDS_WORDS=1 ;; esac
+  [ "$PLAN_ON" = 1 ] && fm_plan_call work-axi ask --help \
+    && case "$FM_PLAN_WRITE_OUT" in *'--needs-words'*) CAP_ASK_NEEDS_WORDS=1 ;; esac
 }
 
 lock_items() { fm_quarterdeck_lock "$STATE" || die "another Quarterdeck update is still running"; }
@@ -315,7 +321,8 @@ item_json() {  # <record-json> <result>
         kind: (if $r.hold_needs == "action" then "action" else "question" end),
         mode: (if $r.kind == "captain" then "done" else "release" end),
         options: $options,
-        meanings: [$options | to_entries[] | {label: .value, meaning: ($consequences[.key] // "")}],
+        meanings: [$options | to_entries[] | {label: .value, meaning: ($consequences[.key] // "")}
+          + (.value as $o | if ($r.hold_needs_words // []) | index([$o]) then {needsWords: true} else {} end)],
         recommendation: (($r.hold_recommendation // "") | sub("^Recommendation: *"; "")),
         works: ([(if $r.kind == "captain" then empty else $r.id end), $r.hold_origin | select((. // "") != "")] | unique_by(. != $r.id)),
         links: $links,
@@ -369,6 +376,10 @@ plan_question() {  # <task-id> <key> <record-file> <item-json> <question> <until
   while IFS= read -r value; do
     ask+=(--option "$value")
   done < <(jq -r '.meanings[] | (.label | gsub("="; "-")) + "=" + (if .meaning == "" then .label else .meaning end)' <<<"$item")
+  if [ "$CAP_ASK_NEEDS_WORDS" = 1 ]; then
+    while IFS= read -r value; do ask+=(--needs-words "$value"); done \
+      < <(jq -r '.meanings[] | select(.needsWords) | .label | gsub("="; "-")' <<<"$item")
+  fi
   while IFS= read -r value; do ask+=(--link "$value"); done < <(jq -r '.links[]' <<<"$item")
   while IFS= read -r value; do ask+=(--document "$value"); done < <(jq -r '.documents[]' <<<"$item")
   value=$(jq -r '.recommendation' <<<"$item")
@@ -416,6 +427,10 @@ publish_record() {  # <record-json>
   while IFS= read -r option; do
     [ -z "$option" ] || args+=(--option "$option")
   done < <(jq -r '.options[]' <<<"$item")
+  if [ "$CAP_NEEDS_WORDS" = 1 ]; then
+    while IFS= read -r option; do args+=(--needs-words "$option"); done \
+      < <(jq -r '.meanings[] | select(.needsWords) | .label' <<<"$item")
+  fi
   while IFS= read -r link; do
     [ -z "$link" ] || args+=(--link "$link")
   done < <(jq -r '.links[]' <<<"$item")

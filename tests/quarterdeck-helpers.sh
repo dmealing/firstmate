@@ -114,6 +114,7 @@ case "$cmd ${1:-}" in
     case "$caps" in *" made-row "*) printf '  --made-row  this ask added the row\n' ;; esac
     case "$caps" in *" context "*) printf '  --context <v>  question and option meanings as JSON\n' ;; esac
     case "$caps" in *" about "*) printf '  --about <v>  the work item it is about\n' ;; esac
+    case "$caps" in *" needs-words "*) printf '  --needs-words <v>  option label that needs words\n' ;; esac
     case "$caps" in *" topic "*) printf '  --topic <v>  short id\n  --topic-title <v>  plain title\n' ;; esac
     exit 0 ;;
   "wait --help") case "$caps" in *" wait "*) exit 0 ;; *) exit 2 ;; esac ;;
@@ -174,6 +175,9 @@ case "$cmd" in
         --made-row)
           case "$caps" in *" made-row "*) ;; *) echo "unknown flag --made-row" >&2; exit 2 ;; esac
           item=$(jq -c '.madeRow = true' <<<"$item"); shift ;;
+        --needs-words)
+          case "$caps" in *" needs-words "*) ;; *) echo "unknown flag $1" >&2; exit 2 ;; esac
+          item=$(jq -c --arg v "$2" '.needsWords += [$v]' <<<"$item"); shift 2 ;;
         --context|--about)
           case "$caps" in *" ${1#--} "*) ;; *) echo "unknown flag $1" >&2; exit 2 ;; esac
           item=$(jq -c --arg f "${1#--}" --arg v "$2" '.[$f] = $v' <<<"$item"); shift 2 ;;
@@ -481,6 +485,10 @@ plan_home() {  # <name> [<known-work-id>...]
 #!/usr/bin/env bash
 home=$(cd "$(dirname "$0")/.." && pwd)
 store=$home/page.json plan=$home/plan.json
+case " $* " in *" --help "*)
+  [ "$1" != ask ] || [ ! -e "$home/plan-needs-words" ] || echo '  --needs-words <v>  option label that needs words'
+  exit 0 ;;
+esac
 printf '%s\n' "$*" >> "$home/plan.log"
 [ ! -e "$home/plan-slow" ] || exec sleep 30
 [ ! -e "$home/plan-down" ] || { echo "error: database is locked" >&2; exit 1; }
@@ -509,6 +517,7 @@ while [ "$#" -gt 0 ]; do
   case "$1" in
     --json) shift ;;
     --option) options=$(jq -c --arg v "$2" '. + [$v]' <<<"$options"); shift 2 ;;
+    --needs-words) words=$(jq -c --arg v "$2" '. + [$v]' <<<"${words:-[]}"); shift 2 ;;
     --*) f[${1#--}]=$2; shift 2 ;;
     *) f[kind]=$1; shift ;;
   esac
@@ -518,7 +527,8 @@ case "$cmd" in
     known "$ref"
     k=${f[public-key]}
     new=$(jq -cn --arg k "$k" --arg w "$ref" --arg t "${f[title]}" --arg q "${f[question]}" --arg n "${f[needs]:-decision}" \
-      --argjson o "$options" '{key: $k, work: $w, title: $t, question: $q, needs: $n, meanings: $o}')
+      --argjson o "$options" --argjson nw "${words:-null}" '{key: $k, work: $w, title: $t, question: $q, needs: $n, meanings: $o}
+        + if $nw then {needsWords: $nw} else {} end')
     old=$(item "$k")
     if [ -n "$old" ]; then
       jq -en --argjson a "$old" --argjson b "$new" '$a + $b == $a and $a.status == "open"' >/dev/null \
