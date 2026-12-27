@@ -266,6 +266,25 @@ test_only_a_resolution_for_this_question_closes_its_card() {
   pass "a card closes only on a resolution recorded for its own question, and settling needs --source"
 }
 
+test_a_replied_card_released_without_answer_sends_no_wake() {
+  local home key rec
+  home=$(page_home replied-release)
+  captain "$home" hold replied --title "Replied" --reason "Pick A or B?" --repo sample \
+    --needs decision --option A --option B --recommend A >/dev/null || fail "hold failed"
+  key=fm:testhome:replied:1:$STAMP
+  rec=$(ls "$home"/state/quarterdeck/items/replied.1.*.rec 2>/dev/null | head -1)
+  [ -n "$rec" ] || fail "no item record for the card"
+  printf 'captain_replied=1\n' >> "$rec"
+  (cd "$home" && tasks-axi unhold replied) >/dev/null || fail "could not unhold"
+  quarterdeck "$home" sync || fail "sync failed"
+  assert_not_contains "$(cat "$home/state/.wake-queue" 2>/dev/null)" "card-unrecorded replied" \
+    "a card the captain replied on still told the team it is unrecorded"
+  [ -e "$rec" ] && grep -q 'captain_replied' "$rec" || fail "the reply record was not kept"
+  quarterdeck "$home" publish replied >/dev/null 2>&1 || true
+  assert_equals 1 "$(jq --arg k "$key" '[.[] | select(.key == $k)] | length' "$home/page.json")" "the question was asked again"
+  pass "a replied card whose task is released with no answer sends the team no message and keeps its reply record"
+}
+
 test_an_unapplied_answer_refuses_a_replacement() {
   local home key decision before out show
   home=$(page_home unapplied)
@@ -643,6 +662,7 @@ test_close_paths_send_decision_when_supported_and_omit_otherwise() {
 
 test_retire_passes_reason_and_by_when_supported_and_falls_back_otherwise
 test_only_a_resolution_for_this_question_closes_its_card
+test_a_replied_card_released_without_answer_sends_no_wake
 test_an_unapplied_answer_refuses_a_replacement
 test_a_failed_settle_never_reuses_a_replaced_card
 test_settle_never_credits_an_older_card_to_the_captain

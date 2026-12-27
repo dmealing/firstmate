@@ -76,7 +76,8 @@
 #          item of a task that is no longer an open captain call only when a
 #          resolution is recorded for that item's occurrence (without one the
 #          item stays up and one `check: card-unrecorded <id>` notification
-#          reports it; an undecidable check leaves it alone), and, with
+#          reports it, unless the captain already replied on that card; an
+#          undecidable check leaves it alone), and, with
 #          `auto-recheck-days=N`, file one re-check request per aged call at
 #          most every N days, raising one `check: reconcile-request <id>`
 #          notification for each newly filed request. Run by hand, it also
@@ -628,6 +629,9 @@ retire_cause_from_records() {  # <task-id> <occurrence>
 report_unrecorded() {  # <rec-file> <task-id>
   local remedy rec_occ
   [ -z "$(rec_get "$1" unrecorded_reported)" ] || return 0
+  # The captain already replied on that card: nothing is missing, and the kept
+  # record keeps the question off the captain's list.
+  [ -z "$(rec_get "$1" captain_replied)" ] || return 0
   rec_occ=$(rec_get "$1" occurrence)
   [ -n "$rec_occ" ] || rec_occ=$REC_OCCURRENCE
   if jq -e --arg id "$2" 'any(.[]; .id == $id and .state == "done" and .hold_kind == "captain")' \
