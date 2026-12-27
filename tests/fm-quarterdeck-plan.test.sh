@@ -290,6 +290,22 @@ test_marked_answer_needs_words() {
   pass "a marked answer reaches Quarterdeck on that option only, survives an edit, and an older Quarterdeck still gets the card"
 }
 
+plan_ready_ids() {  # <home>
+  QUARTERDECK_HOME="$1/ledger" PATH="$1/fakebin:$PATH" in_plan "$1" ready_ids_in 2>/dev/null
+}
+
+test_ready_follows_the_plan_order() {
+  local home
+  home=$(plan_home order work-a work-b work-c)
+  add_work "$home" work-a
+  add_work "$home" work-b
+  add_work "$home" work-c
+  [ "$(plan_ready_ids "$home")" = 'work-a work-b work-c ' ] || fail "without a Plan order the list changed"
+  jq -cn '{ready: [{key: "work-c"}, {key: "work-a"}]}' > "$home/plan-ready.json"
+  [ "$(plan_ready_ids "$home")" = 'work-c work-a ' ] || fail "the ready list does not follow the Plan: $(plan_ready_ids "$home")"
+  pass "the ready list shows the Plan's order and leaves out what the Plan does not list as ready"
+}
+
 test_question_lands_on_its_work
 test_marked_answer_needs_words
 test_question_row_uses_its_origin
@@ -303,4 +319,5 @@ test_page_answer_is_heard_once
 test_drop_on_the_page_leaves_work_open
 test_switching_back_keeps_open_questions
 test_switched_off_never_calls_the_plan
+test_ready_follows_the_plan_order
 require_no_writes_outside_quarterdeck_home

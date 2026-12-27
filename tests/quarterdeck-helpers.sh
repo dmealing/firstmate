@@ -560,6 +560,7 @@ case "$cmd" in
       .[$k].holds |= map(if .kind == $kind and .released_at == null then .released_at = "2026-01-02T03:04:05Z" else . end)' "$plan")"
     echo '{}' ;;
   import|check) echo '{}' ;;
+  ready) [ -e "$home/plan-ready.json" ] || { echo "error: unknown command $cmd" >&2; exit 2; }; cat "$home/plan-ready.json" ;;
   *) echo "error: unknown command $cmd" >&2; exit 2 ;;
 esac
 SH

@@ -57,7 +57,9 @@
 # dispatches it in (fm_tasks_axi_ready_by_priority in bin/fm-tasks-axi-lib.sh
 # owns it); with --include-held, held rows follow the explicit queue order too.
 # When neither priorities nor the queue order can be read it prints tasks-axi's
-# own order. In a home the Plan copies, `ready` also leaves out any task
+# own order. In a home the Plan copies, the Plan's order (`work-axi ready`)
+# takes the queue order's place and a task the Plan does not list as ready is
+# left out; a Plan that cannot be read changes nothing. `ready` also leaves out any task
 # stopped by an open non-capacity Plan hold on the task, its epic, or its
 # initiative (bin/fm-plan-start-lib.sh owns that rule); if the Plan cannot be
 # read, a warning goes to stderr and the listing keeps tasks-axi's rows intact.
@@ -470,11 +472,26 @@ case "${1:-}" in
     ready_out=$(tasks-axi ${ARGS[@]+"${ARGS[@]}"}) || ready_rc=$?
     if [ "$ready_rc" -eq 0 ]; then
       queue_order=$(fm_queue_order_read_raw "$DATA" 2>/dev/null || true)
+      # A home in the Plan takes its order from the Plan and lists only what the
+      # Plan lists as ready; a Plan that cannot be read changes nothing.
+      plan_keys=-
+      if plan_label=$(cd "$CALLER_DIR" && FM_PLAN_HOME_LABEL_TIMEOUT=5 fm_plan_home_label "$FM_HOME" "$DATA" 2>/dev/null) \
+        && plan_json=$(cd "$CALLER_DIR" && fm_run_timed "${FM_PLAN_READY_TIMEOUT:-10}" work-axi ready --home "$plan_label" --json 2>/dev/null </dev/null) \
+        && plan_keys=$(jq -er '.ready | map(.key | strings) | join("\n")' <<<"$plan_json" 2>/dev/null); then
+        queue_order=$plan_keys
+      else
+        plan_keys=-
+      fi
       priorities=$(tasks-axi list --state queued --fields priority 2>/dev/null) || priorities=
       if [ -n "$priorities" ] || [ -n "$queue_order" ]; then
         ready_out=$(fm_tasks_axi_ready_by_priority "$ready_out" "$priorities" "$queue_order")
       fi
       ready_ids=$(fm_tasks_axi_ready_ids "$ready_out")
+      if [ -n "$ready_ids" ] && [ "$plan_keys" != - ]; then
+        drop_ids=$(grep -Fvx -f <(printf '%s\n' "$plan_keys") <<<"$ready_ids" || true)
+        [ -z "$drop_ids" ] || ready_out=$(fm_tasks_axi_ready_drop_ids "$ready_out" "$drop_ids")
+        ready_ids=$(fm_tasks_axi_ready_ids "$ready_out")
+      fi
       if [ -n "$ready_ids" ]; then
         drop_ids=$(cd "$CALLER_DIR" && fm_plan_ready_held_ids "$FM_HOME" "$DATA" "$ready_ids")
         if [ -n "$drop_ids" ]; then
