@@ -21,19 +21,24 @@
 #         its turn ended), or `any`. The time is 2030-01-31T09:00Z or epoch
 #         seconds. Prints the id; adding the same --id again changes nothing.
 #         --unless <state> makes a timed follow-up lapse once its task has
-#         reached that state (done, failed, blocked, needs-decision, merged).
+#         reached that state (done, failed, blocked, needs-decision, merged);
+#         `must-run` stores no end state, so it always runs at its time.
 # note    Record a promise made to the captain that has no time or trigger, as a
 #         line in the home's journal, so later decisions and catch-ups see it.
 # import  Add what a decision asked for: each entry is {"task","state","consider"}
 #         or {"at","task","unless","consider"}. An entry that is neither, such as
 #         a bare sentence, is kept and comes back four hours later.
+#         An entry that gives both a valid time and a task but no `unless`
+#         defaults to `done` with `unless_defaulted: true` recorded; `must-run`
+#         stores no end state, so it always runs at its time. No other entry has
+#         an `unless` filled in.
 #         <status bytes> is how much of <task>'s status log the decision was
 #         shown: a state it was looking at when it asked is not what it waits
 #         for, so only a later line fires that entry.
 #         <look-file> holds the facts the decision's look at <task> started from
 #         (bin/fm-look.sh). They are stored with each timed entry on <task> that
-#         has an `unless`, which marks it as a check: without one it must happen
-#         at its time whatever the task does.
+#         has an `unless`, which marks it as a check: `must-run` stores none so
+#         it runs at its time whatever the task does.
 # list    One line per waiting follow-up.
 # match   Print the ids that <task> reaching any of <state>... fires.
 # queue-due  Queue a `check followup:<task>:<id>` notification for each follow-up
@@ -137,15 +142,17 @@ passed_since() {  # <task> <state> <epoch> <seen>
   return 1
 }
 
-store() {  # <id> <task> <state> <at-epoch> <consider> [<unless> [<seen> [<look-json>]]]
-  local state=$3 at=$4 seen=${7:-}
+store() {  # <id> <task> <state> <at-epoch> <consider> [<unless> [<seen> [<look-json> [<unless-defaulted>]]]]
+  local state=$3 at=$4 seen=${7:-} defaulted=${9:-}
   [ ! -e "$DIR/$1.json" ] || return 0
   mkdir -p "$DIR" || return 1
   if [ -n "$state" ] && reached_now "$2" "$state" "$seen"; then state='' at=$(date +%s); fi
   [ -n "$seen" ] || [ -z "$2" ] || seen=$(status_size "$2")
-  jq -cn --arg id "$1" --arg task "$2" --arg state "$state" --arg at "$at" --arg consider "$5" --arg unless "${6:-}" --arg seen "$seen" --argjson look "${8:-null}" \
+  jq -cn --arg id "$1" --arg task "$2" --arg state "$state" --arg at "$at" --arg consider "$5" --arg unless "${6:-}" --arg seen "$seen" --argjson look "${8:-null}" --arg defaulted "$defaulted" \
     '{id: $id, task: $task, state: $state, at: ($at | if . == "" then null else tonumber end), consider: $consider[0:500], created: (now | floor)}
-      + (if $unless == "" then {} else {unless: $unless} end) + (if $seen == "" then {} else {seen: ($seen | tonumber)} end)
+      + (if $unless == "" then {} else {unless: $unless} end)
+      + (if $defaulted == "1" then {unless_defaulted: true} else {} end)
+      + (if $seen == "" then {} else {seen: ($seen | tonumber)} end)
       + (if $look == null then {} else {look: ($look + {every: (($at | tonumber) - (now | floor))})} end)' \
     > "$DIR/$1.tmp.$$" && mv -f "$DIR/$1.tmp.$$" "$DIR/$1.json"
 }
@@ -222,6 +229,7 @@ case "$cmd" in
     else [ -n "$task" ] && [ -n "$state" ] || bad "--when <task> <state> or --at <time> is required"; fi
     case "$state$unless" in *[!a-z-]*) bad "invalid state $state$unless" ;; esac
     [ -z "$unless" ] || { [ -n "$at" ] && [ -n "$task" ]; } || bad "--unless goes with --at and --task"
+    [ "$unless" != must-run ] || unless=''
     [ -n "$id" ] || id="f$(date +%s)-$$"
     id_ok "$id" || bad "invalid id $id"
     store "$id" "$task" "$state" "$at" "$consider" "$unless" || fail "could not record the follow-up"
@@ -250,17 +258,24 @@ case "$cmd" in
       consider=$(jq -r 'if type == "object" then (.consider // tojson) | tostring else tostring end' <<< "$entry")
       unless=$(jq -r 'if type == "object" then .unless // "" | tostring else "" end' <<< "$entry")
       id_ok "$task" || task=''
+      timed_task=${at:+$task}
       case "$state" in *[!a-z-]*) state='' ;; esac
       case "$unless" in *[!a-z-]*) unless='' ;; esac
       if [ -n "$at" ]; then state=''
       elif [ -z "$task" ] || [ -z "$state" ]; then state='' at=$(( $(date +%s) + 14400 )); fi
-      seen='' task=${task:-$own}
+      seen='' task=${task:-$own} unless_defaulted=''
+      if [ "$unless" = must-run ] || [ -z "$at" ] || [ -z "$task" ]; then
+        unless=''
+      elif [ -z "$unless" ] && [ -n "$timed_task" ]; then
+        unless='done'
+        unless_defaulted=1
+      fi
       [ -z "$task" ] || [ "$task" != "$own" ] || seen=$shown
       look=''
       if [ -s "$look_file" ] && [ -n "$own" ] && [ "$task" = "$own" ] && [ -n "$unless" ] && [ "${at:-0}" -gt "$(date +%s)" ]; then
         look=$(cat "$look_file")
       fi
-      store "$prefix-$n" "$task" "$state" "$at" "$consider" "$unless" "$seen" "$look" || fail "could not record follow-up $n"
+      store "$prefix-$n" "$task" "$state" "$at" "$consider" "$unless" "$seen" "$look" "$unless_defaulted" || fail "could not record follow-up $n"
     done < <(jq -c 'if type == "array" then .[] else empty end' 2>/dev/null)
     ;;
   list)

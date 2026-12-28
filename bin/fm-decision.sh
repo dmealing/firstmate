@@ -359,7 +359,7 @@ add_go_live() {
         | jq -Rrn --argjson since "$since" --arg ran "$ran" '[inputs | fromjson? | select(type == "object" and (.ts | type) == "number" and .ts >= $since) | .task // empty] | unique[]
             | select(. as $t | $ran | [splits("[^A-Za-z0-9._-]+")] | index($t))')
       out=$(jq -c --arg merged "$merged" --argjson now "$(date +%s)" '.follow_ups += [$merged | split("\n")[] | select(. != "")
-        | {at: $now, task: ., consider: "The change of \(.) was merged and no go-live step was recorded. Find how its project goes live (install, restart, check), do it or have it done, and check that it is live; if nothing is needed, say so."}]' <<< "$out") || return 1
+        | {at: $now, task: ., unless: "must-run", consider: "The change of \(.) was merged and no go-live step was recorded. Find how its project goes live (install, restart, check), do it or have it done, and check that it is live; if nothing is needed, say so."}]' <<< "$out") || return 1
     fi
   fi
   printf '%s\n' "$out"
