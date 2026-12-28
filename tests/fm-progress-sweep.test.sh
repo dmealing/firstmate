@@ -533,7 +533,7 @@ case "$1" in
     ;;
   list)
     [ "${FM_FAKE_PLAN_LIST_DOWN:-}" != 1 ] || { echo "error: database is locked"; exit 1; }
-    printf '{"count":0,"items":[]}\n'
+    if [ -e "$home/plan-list.json" ]; then cat "$home/plan-list.json"; else printf '{"count":0,"items":[]}\n'; fi
     ;;
   wave) printf '{"ideas":[{"key":"idea-unit","home":"Main"}]}\n' ;;
 esac
@@ -661,6 +661,22 @@ test_sweep_without_a_readable_plan_is_unchanged() {
   assert_equals 1 "$(grep -c '^may-start ' "$home/plan-calls")" "a failing Plan is asked to start only once per sweep"
   assert_absent "$home/state/plan-start-checks.jsonl" "the sweep must not record skipped checks"
   pass "sweep: without a readable Plan queued rows are judged as before"
+}
+
+test_sweep_asks_the_plan_once_for_many_rows() {
+  local home out i
+  home=$(make_home pred-many)
+  seed_plan "$home"
+  for i in $(seq 1 30); do axi "$home" add "wait-$i" "Waiting $i" --kind ship --repo demo; done
+  axi "$home" add stuck-one "Stuck" --kind ship --repo demo
+  jq -cn '{items: ([range(1; 31) | {key: "wait-\(.)", ready: 0, waiting_on: null, plan_group: "later"}]
+    + [{key: "stuck-one", ready: 1, waiting_on: null, plan_group: "next"}])}' > "$home/plan-list.json"
+  out=$(run_plan_sweep "$home") || fail "sweep failed: $out"
+  assert_equals "orphan queued-ready" "$(row_of "$out" stuck-one)" "the stuck row is reported"
+  assert_equals "progressing waiting-approval" "$(row_of "$out" wait-17)" "a row below the Later line waits"
+  assert_equals 0 "$(grep -cE '^(may-start|show) ' "$home/plan-calls")" "no row is asked about one by one"
+  [ "$(grep -c '^list ' "$home/plan-calls")" -le 2 ] || fail "the Plan is listed more than once by the sweep and once by ready"
+  pass "sweep: one Plan list answers 30 waiting rows and still reports the stuck one"
 }
 
 # tasks-axi `ready` also prints delivery-ready public-followup obligations as a
@@ -2280,6 +2296,7 @@ fm_test_run \
   test_sweep_estate_hold_is_a_reason \
   test_clear_keeps_the_worker_a_stop_hold_ended \
   test_sweep_without_a_readable_plan_is_unchanged \
+  test_sweep_asks_the_plan_once_for_many_rows \
   test_sweep_ignores_ready_public_followups \
   test_sweep_unquotes_numeric_and_boolean_ids \
   test_sweep_full_lane_capacity_is_a_reason \

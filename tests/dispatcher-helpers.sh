@@ -112,7 +112,7 @@ decision() { bash "$ROOT/bin/fm-decision.sh" "$@"; }
 followup() { bash "$ROOT/bin/fm-followup.sh" "$@"; }
 engine_calls() { find "$FM_HOME/engine" -name '*.d' 2>/dev/null | wc -l | tr -d ' '; }
 queued() { cat "$S/.wake-queue" 2>/dev/null | grep -c . || true; }
-journal() { grep -F '"event":"decision.made"' "$S/fleet-ledger.jsonl" 2>/dev/null; }
+journal() { grep -aF '"event":"decision.made"' "$S/fleet-ledger.jsonl" 2>/dev/null; }
 journal_count() { journal | wc -l | tr -d ' '; }
 event_count() { find "$S/dispatch/events" -mindepth 1 -maxdepth 1 -type d 2>/dev/null | wc -l | tr -d ' '; }
 is() { [ "$1" = "$2" ] || fail "$3: expected '$2', got '$1'"; }

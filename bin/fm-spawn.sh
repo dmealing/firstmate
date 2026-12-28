@@ -1358,6 +1358,8 @@ fm_backlog_directory_present "$STATE" "state directory" || {
 . "$SCRIPT_DIR/fm-worker-account-lib.sh"
 # shellcheck source=bin/fm-omp-profile-lib.sh
 . "$SCRIPT_DIR/fm-omp-profile-lib.sh"
+# shellcheck source=bin/fm-plan-session-lib.sh
+. "$SCRIPT_DIR/fm-plan-session-lib.sh"
 # Fail closed before any fleet mutation: a no-mistakes gate agent must never spawn
 # a direct report (see bin/fm-gate-refuse-lib.sh).
 fm_refuse_if_gate_agent
@@ -8357,6 +8359,16 @@ if [ "$SPAWN_META_LOCK_HELD" != 1 ]; then
   fm_lock_acquire_wait "$SPAWN_META_LOCK"
   SPAWN_META_LOCK_HELD=1
 fi
+SPAWN_PRIOR_META=
+if [ "$RELAUNCH" -eq 1 ]; then
+  SPAWN_PRIOR_META=$RELAUNCH_META
+elif [ -f "$STATE/$ID.meta" ] && [ ! -L "$STATE/$ID.meta" ]; then
+  SPAWN_PRIOR_META="$STATE/$ID.meta"
+fi
+SPAWN_PRIOR_GEN=
+if [ -n "$SPAWN_PRIOR_META" ]; then
+  SPAWN_PRIOR_GEN=$(fm_meta_get "$SPAWN_PRIOR_META" spawn_gen)
+fi
 if [ "$RELAUNCH" -eq 1 ]; then
   SPAWN_META_TMP="$STATE/.$ID.meta.relaunch.${BASHPID:-$$}"
 else
@@ -8563,6 +8575,9 @@ if [ "$RELAUNCH" -eq 1 ]; then
   RELAUNCH_REPLACEMENT_PENDING=0
   SPAWN_META_PUBLISH_STARTED=0
   SPAWN_META_TMP=
+fi
+if [ -n "$SPAWN_PRIOR_GEN" ] && [ "$SPAWN_PRIOR_GEN" != "$SPAWN_GEN" ]; then
+  fm_plan_session_end "$FM_HOME" "$STATE" "$CONFIG" "$SPAWN_PRIOR_GEN" replaced
 fi
 # A dispatch or relaunch keeps the per-task meta lock through launch delivery.
 # The backlog mutation is deliberately the final fallible commit below, so

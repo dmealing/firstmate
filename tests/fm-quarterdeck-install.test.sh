@@ -75,7 +75,13 @@ C10=$(commit_version 10 3)
 C11=$(commit_version 11 3)
 C12=$(commit_version 12 4)
 C13=$(commit_version 13 4 'export const UPGRADE_COMMAND = true;')
-printf '%s 10\n%s 11\n%s 12\n%s 13\n' "$C10" "$C11" "$C12" "$C13" > "$TMP_ROOT/pulls"
+cat > "$SOURCE/dist/src/round-trip.js" <<'JS'
+import { appendFileSync } from "node:fs";
+appendFileSync(process.env.FIXTURE_LOG, `round-trip ${process.argv.slice(2).join(" ")}\n`);
+if (process.env.FIXTURE_ROUND_TRIP === "fail") process.exit(1);
+JS
+C14=$(commit_version 14 3)
+printf '%s 10\n%s 11\n%s 12\n%s 13\n%s 14\n' "$C10" "$C11" "$C12" "$C13" "$C14" > "$TMP_ROOT/pulls"
 
 # --- one throwaway home with its fakes ---------------------------------------
 
@@ -88,7 +94,7 @@ new_home() {  # <name>; sets H and the FIXTURE_* paths
   export FIXTURE_MAIN="$H/main-home" FIXTURE_OTHER="$H/other-home"
   mkdir -p "$FIXTURE_MAIN/state" "$FIXTURE_OTHER/state"
   ln -s "$ROOT/bin" "$FIXTURE_MAIN/bin"
-  unset FIXTURE_REHEARSAL FIXTURE_LATE_CARD FIXTURE_UPGRADE FIXTURE_NOTE_HOME
+  unset FIXTURE_REHEARSAL FIXTURE_LATE_CARD FIXTURE_UPGRADE FIXTURE_NOTE_HOME FIXTURE_ROUND_TRIP
   : > "$FIXTURE_LOG"
   printf '{"items":[]}\n' > "$FIXTURE_CARDS"
   sqlite3 "$FIXTURE_DB" 'CREATE TABLE t(x); INSERT INTO t VALUES (1); PRAGMA user_version = 3;'
@@ -435,6 +441,18 @@ test_install_proves_notes_arrive() {
   pass "an install passes only when a test note reaches the main home, and the note wakes nobody"
 }
 
+test_failed_round_trip_stops_the_install() {
+  new_home round-trip
+  export FIXTURE_ROUND_TRIP=fail
+  install_cmd "$C14"
+  [ "$RC" -eq 1 ] || fail "a failed round-trip check still installed: $OUT"
+  assert_contains "$OUT" "failed: The round-trip check failed" "failed round trip"
+  assert_grep "round-trip --firstmate $ROOT --db " "$FIXTURE_LOG" "the round-trip check did not run on the copy"
+  assert_untouched "a failed round-trip check"
+  unset FIXTURE_ROUND_TRIP
+  pass "a failed round-trip check on the copy stops before the install"
+}
+
 test_stops_before_installing() {
   new_home stops
   export FIXTURE_REHEARSAL=fail
@@ -449,6 +467,7 @@ test_stops_before_installing() {
   pass "a failed rehearsal or a question opened meanwhile stops before the install"
 }
 
+test_failed_round_trip_stops_the_install
 test_check_changes_nothing
 test_upgrade_needs_the_exact_answer
 test_upgrade_with_the_answer

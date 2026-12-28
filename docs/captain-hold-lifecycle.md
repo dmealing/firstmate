@@ -101,7 +101,7 @@ The `answer` subcommand records the captain's exact words and resolves the call 
 
 | Form | Effect |
 | --- | --- |
-| `answer` | Closes a question-shaped call. |
+| `answer` | Closes a question-shaped call. In a home with [questions in the Plan](quarterdeck.md#questions-in-the-plan), work the question sits on stays open instead. |
 | `answer --release` | Frees a captain-gated work item to proceed without completing it. |
 
 It requires a non-empty captain decision file of at most 12800 bytes, and takes `--source <provenance>` recording where the captain's words came from (`Answer source:`); while the captain call is open, `answer` and `park` refuse without it.
@@ -126,7 +126,8 @@ A matching retry also completes any resolution-first normalization left unfinish
 ### Pausing work (`pause`)
 
 `pause` holds existing open work with `tasks-axi hold --kind parked` and an optional `--until YYYY-MM-DD` date gate, encoding the reason through `bin/fm-hold-reason-lib.sh` like the other writers.
-Unlike `park`, it records no captain resolution, publishes nothing to Quarterdeck, and publishes nothing on the parent channel.
+Unlike `park`, it records no captain resolution and publishes nothing on the parent channel.
+It raises no Quarterdeck card; with [questions in the Plan](quarterdeck.md#questions-in-the-plan) the hold is saved there.
 Repeating `pause` is idempotent and may update the reason or date.
 It refuses missing tasks, closed tasks, and tasks under an open captain hold, so pausing never silently withdraws an open question.
 To retire a finished or paused unmerged ship or scout task whose work is only being kept, use `bin/fm-teardown.sh <task-id> --keep-branch --reason "<plain reason>"` (with optional `--until YYYY-MM-DD`) instead of leaving an in-flight copy behind: it saves any detached-HEAD commits onto a named kept branch, allows clean scouts with no commits of their own before a report exists, preserves `data/<id>/status.log` and `data/<id>/resume.md` so a later start continues from the kept branch, removes the copy and task record, and parks or creates the backlog item with that same `parked` hold mechanism (see [`bin/fm-teardown.sh`](../bin/fm-teardown.sh) and [`bin/fm-backlog-transition-lib.sh`](../bin/fm-backlog-transition-lib.sh)).

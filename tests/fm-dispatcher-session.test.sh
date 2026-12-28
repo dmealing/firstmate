@@ -121,6 +121,28 @@ dispatcher once || fail "the pass after switching on again failed"
 is "$(engine_calls) $(queued) $(ids)" '0 0 disk ' "switching on again puts it back, with no decision"
 pass "a follow-up queued before its time goes back to wait"
 
+new_home nul-readers
+now=$(date +%s)
+mkdir -p "$S/dispatch"
+task alpha 'working: started'
+followup add --at 2099-01-01T00:00Z --task alpha --unless 'done' --consider 'check alpha' --id after-nul > /dev/null || fail "could not add follow-up"
+{
+  printf '{"v":1,"ts":%s,"event":"decision.made","task":"alpha","decision":"d1","class":"model","rule":"r","attempts":1,"verdict":"routine","summary":"before empty bytes","started":[]}\n' "$now"
+  dd if=/dev/zero bs=1 count=180 2>/dev/null
+  printf '{"v":1,"ts":%s,"event":"decision.made","task":"beta","decision":"d2","class":"model","rule":"r","attempts":1,"verdict":"routine","summary":"on nul line","started":[]}\n' "$now"
+  printf '{"v":1,"ts":%s,"event":"decision.made","broken\n' "$now"
+  printf '{"v":1,"ts":%s,"event":"decision.made","task":"gamma","decision":"d3","class":"model","rule":"r","attempts":1,"verdict":"routine","summary":"after empty bytes","started":[]}\n' "$now"
+  dd if=/dev/zero bs=1 count=180 2>/dev/null
+  printf '{"v":1,"ts":%s,"event":"task.merged","task":"alpha","via":"local"}\n' "$now"
+} > "$S/fleet-ledger.jsonl"
+out=$(catch_up)
+assert_contains "$out" 'before empty bytes' "catch-up missed the decision before NUL bytes"
+assert_contains "$out" 'on nul line' "catch-up missed the decision on the line starting with NUL bytes"
+assert_contains "$out" 'after empty bytes' "catch-up missed the decision after NUL bytes and a broken line"
+followup queue-due || fail "followup queue-due failed on a ledger with NUL bytes"
+is "$(ids)" '' "followup missed task.merged after leading NUL bytes"
+pass "catch-up and follow-up read past NUL bytes and unreadable lines in the fleet ledger"
+
 # --- catch-up -------------------------------------------------------------------
 new_home catch
 long=$(printf 'word %.0s' $(seq 1 40))

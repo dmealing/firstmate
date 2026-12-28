@@ -27,7 +27,9 @@
 # the Plan when the Plan knows that project.
 #
 # Every successful backlog change, `add` included, then starts
-# bin/fm-plan-refresh.sh, which copies it to the Plan in the background.
+# bin/fm-plan-refresh.sh, which copies it to the Plan in the background. In a
+# home that writes its questions to the Plan, a successful `unhold` also lifts
+# the hold bin/fm-captain-hold.sh put there (bin/fm-quarterdeck.sh work-release).
 #
 # `add` also takes the Plan's reason flags - at most one of --asked "<words, or
 # card or note id>", --piece-of <task, card or note id>, --bug "<what is
@@ -55,7 +57,9 @@
 # dispatches it in (fm_tasks_axi_ready_by_priority in bin/fm-tasks-axi-lib.sh
 # owns it); with --include-held, held rows follow the explicit queue order too.
 # When neither priorities nor the queue order can be read it prints tasks-axi's
-# own order. In a home the Plan copies, `ready` also leaves out any task
+# own order. In a home the Plan copies, the tasks the Plan lists as ready
+# (`work-axi ready`) come first in its order and the rest follow in the order
+# above; a Plan that cannot be read changes nothing. `ready` also leaves out any task
 # stopped by an open non-capacity Plan hold on the task, its epic, or its
 # initiative (bin/fm-plan-start-lib.sh owns that rule); if the Plan cannot be
 # read, a warning goes to stderr and the listing keeps tasks-axi's rows intact.
@@ -466,6 +470,11 @@ case "${1:-}" in
     ready_out=$(tasks-axi ${ARGS[@]+"${ARGS[@]}"}) || ready_rc=$?
     if [ "$ready_rc" -eq 0 ]; then
       queue_order=$(fm_queue_order_read_raw "$DATA" 2>/dev/null || true)
+      if plan_label=$(cd "$CALLER_DIR" && FM_PLAN_HOME_LABEL_TIMEOUT=5 fm_plan_home_label "$FM_HOME" "$DATA" 2>/dev/null) \
+        && plan_json=$(cd "$CALLER_DIR" && fm_run_timed "${FM_PLAN_READY_TIMEOUT:-10}" work-axi ready --home "$plan_label" --json 2>/dev/null </dev/null) \
+        && plan_keys=$(jq -er '.ready | map(.key | strings) | join("\n")' <<<"$plan_json" 2>/dev/null); then
+        queue_order=$plan_keys$'\n'$queue_order
+      fi
       priorities=$(tasks-axi list --state queued --fields priority 2>/dev/null) || priorities=
       if [ -n "$priorities" ] || [ -n "$queue_order" ]; then
         ready_out=$(fm_tasks_axi_ready_by_priority "$ready_out" "$priorities" "$queue_order")
@@ -496,7 +505,14 @@ plan_refresh() {
 change_backlog() {
   local rc=0
   tasks-axi "${ARGS[@]}" || rc=$?
-  [ "$rc" -ne 0 ] || plan_refresh
+  if [ "$rc" -eq 0 ]; then
+    if [ "${ARGS[0]}" = unhold ] && [ "$guard_help" = 0 ] && [ -n "$guard_id" ]; then
+      (cd "$CALLER_DIR" && FM_HOME="$FM_HOME" FM_DATA_OVERRIDE="$DATA" \
+        "$SCRIPT_DIR/fm-quarterdeck.sh" work-release "$guard_id" >/dev/null) \
+        || printf 'fm-tasks-axi: warning: the hold on %s may still show in the Plan\n' "$guard_id" >&2
+    fi
+    plan_refresh
+  fi
   exit "$rc"
 }
 

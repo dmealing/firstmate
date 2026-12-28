@@ -172,6 +172,8 @@ The shared no-mistakes gate lifecycle boundary is summarized in [architecture.md
 | `fm-config-inherit-lib.sh` | Shared primary-to-secondmate inherited local-material propagation and config-reread delivery |
 | `fm-tasks-axi.sh`        | Run `tasks-axi` against this home's backlog from any working directory               |
 | `fm-plan-parent-lib.sh`  | Give a new backlog item its parent epic in the Quarterdeck Plan through `work-axi`, and report whether an estate's project list is owned by the Plan |
+| `fm-plan-questions-lib.sh` | Write captain questions, answers and holds straight to the Quarterdeck Plan, with the waiting file for when it is away ([contract](quarterdeck.md#questions-in-the-plan)) |
+| `fm-plan-session-lib.sh` | Record a session's end in the Quarterdeck Plan before teardown or relaunch, falling back to the waiting file |
 | `fm-plan-refresh.sh`     | Copy this home's records into the Quarterdeck Plan in the background, right after a change, then log each differing project, estate, or approval item by name |
 | `fm-plan-start-lib.sh`   | Ask the Plan whether a queued task may start before it is spawned, and record every refusal and skipped check |
 | `fm-plan-checks-lib.sh`  | List a task's Plan checks in its launch brief, and pass the worker's answers to the Plan when the task finishes |

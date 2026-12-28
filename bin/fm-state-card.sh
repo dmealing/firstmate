@@ -109,7 +109,7 @@ pace=''
 [ -f "$STATE/pace-line" ] && pace=$(head -n 1 "$STATE/pace-line" 2>/dev/null)
 notice_misses=''
 if [ -f "$STATE/fleet-ledger.jsonl" ]; then
-  notice_misses=$(grep -F '"event":"notice.missed"' "$STATE/fleet-ledger.jsonl" 2>/dev/null || true)
+  notice_misses=$(grep -aF '"event":"notice.missed"' "$STATE/fleet-ledger.jsonl" 2>/dev/null | LC_ALL=C tr -d '\000' || true)
 fi
 born=$(printf '%s' "$summary" | jq -r '.active_children[]?.id' | while IFS= read -r id; do
   case "$id" in (''|.*|*/*) continue ;; esac

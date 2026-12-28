@@ -70,7 +70,7 @@ fm_decision_history() {  # <state-dir> [<before-epoch>]
   done
   {
     [ ! -f "$state/branch-outcomes.jsonl" ] || tail -n 200 "$state/branch-outcomes.jsonl"
-    [ ! -f "$state/fleet-ledger.jsonl" ] || tail -n 5000 "$state/fleet-ledger.jsonl" | grep '"event":"decision.made"' | grep -v '"class":"look"' | tail -n 200
+    [ ! -f "$state/fleet-ledger.jsonl" ] || tail -n 5000 "$state/fleet-ledger.jsonl" | grep -aF '"event":"decision.made"' | grep -avF '"class":"look"' | tail -n 200 | LC_ALL=C tr -d '\000'
   } | jq -Rc --arg pending "$pending" --argjson before "${before:-0}" '
     ($pending | split(" ")) as $waiting
     | fromjson? | select(type == "object")
@@ -88,7 +88,15 @@ fm_decision_task_card() {  # <home-dir> <state-dir> <task> <status-file> [<befor
   project=$(fm_decision_meta "$state" "$task" project)
   pr=$(fm_decision_meta "$state" "$task" pr)
   yolo=$(fm_decision_meta "$state" "$task" yolo)
-  printf '\n# TASK CARD\n\ntask=%s kind=%s project=%s yolo=%s pr=%s\n' "$task" "${kind:-unknown}" "${project:-unknown}" "${yolo:-off}" "${pr:-none}"
+  # A job not started yet has no record of its own: show its project's
+  # registered merge setting, or none, never a guessed off.
+  [ -n "$project" ] || project=$(jq -r --arg id "$task" '[(.queued // [])[] | select(.id == $id) | .project // .repo // empty] | first // empty' \
+    "$state/home-summary.json" 2>/dev/null)
+  if [ -z "$yolo" ] && [ -n "$project" ]; then
+    yolo=$(FM_HOME=$home "${BASH_SOURCE[0]%/*}/fm-project-mode.sh" "$project" 2>&1) || yolo=
+    case "$yolo" in *'; defaulting'*) yolo= ;; *) yolo=${yolo##* } ;; esac
+  fi
+  printf '\n# TASK CARD\n\ntask=%s kind=%s project=%s%s pr=%s\n' "$task" "${kind:-unknown}" "${project:-unknown}" "${yolo:+ yolo=$yolo}" "${pr:-none}"
   title=$(jq -r --arg id "$task" '[(.queued // [])[], (.active_children // [])[] | select(.id == $id) | .title // .name // empty] | first // empty' \
     "$state/home-summary.json" 2>/dev/null)
   [ -z "$title" ] || printf 'title=%s\n' "$title"

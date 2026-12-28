@@ -6,6 +6,35 @@ set -u
 # shellcheck source=tests/quarterdeck-helpers.sh
 . "$(dirname "${BASH_SOURCE[0]}")/quarterdeck-helpers.sh"
 
+test_take_down_ends_the_hold() {
+  local home show
+  home=$(page_home take-down)
+  printf 'Answer: yes\n' > "$home/decision.txt"
+  captain "$home" hold gone --title "Gone" --reason "Ship it?" --repo sample \
+    --needs decision --option yes --option no --recommend yes >/dev/null || fail "hold failed"
+  captain "$home" answer gone --decision-file "$home/decision.txt" --source "captain chat" >/dev/null || fail "answer failed"
+  (cd "$home" && tasks-axi reopen gone) >/dev/null || fail "could not reopen"
+  show=$(cd "$home" && tasks-axi show gone --full)
+  assert_contains "$show" "held: no" "a reopened task whose question was taken down is still held"
+  quarterdeck "$home" sync >/dev/null 2>&1 || true
+  assert_equals 0 "$(jq '[.[] | select(.status == "open" and (.key | startswith("fm:testhome:gone:")))] | length' "$home/page.json")" \
+    "the reopened task asked its question again"
+  captain "$home" hold again --title "Again" --reason "Ship it?" --repo sample \
+    --needs decision --option yes --option no --recommend yes >/dev/null || fail "second hold failed"
+  captain "$home" answer again --decision-file "$home/decision.txt" --source "captain chat" >/dev/null || fail "second answer failed"
+  # A take-down cut off before the hold ended.
+  (cd "$home" && tasks-axi hold again --kind captain --reason "Ship it?") >/dev/null || fail "could not put the hold back"
+  captain "$home" answer again --decision-file "$home/decision.txt" --source "captain chat" >/dev/null || fail "the retry failed"
+  assert_contains "$(cd "$home" && tasks-axi show again --full)" "held: no" "the retried take-down left the hold"
+  captain "$home" hold down --title "Down" --reason "Ship it?" --repo sample \
+    --needs decision --option yes --option no --recommend yes >/dev/null || fail "third hold failed"
+  captain "$home" reconcile close down --evidence-file "$home/decision.txt" --by firstmate >/dev/null || fail "the close failed"
+  captain "$home" reopen down --words-file "$home/decision.txt" >/dev/null || fail "the reopen failed"
+  assert_contains "$(cd "$home" && tasks-axi show down --full)" "hold_reason: \"fm-hold-v1:$(printf 'Ship it?' | base64)\"" \
+    "the reopened task lost its question"
+  pass "taking a question down ends its hold, also on a retry, so a reopened task asks nothing"
+}
+
 test_overrule_reopen_restores_captain_call_and_wakes_owner() {
   local home ev key show item read_out result_file caps="wait response result-text resolve-reason resolve-decision"
   home=$(page_home overrule-reopen)
@@ -586,4 +615,5 @@ test_overrule_reopen_restores_captain_call_and_wakes_owner
 test_overrule_currency_replay_and_sibling_ids
 test_orphan_responses_without_record_file_are_never_dropped
 test_reopen_comment_restores_a_task_a_comment_closed
+test_take_down_ends_the_hold
 require_no_writes_outside_quarterdeck_home

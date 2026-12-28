@@ -502,6 +502,8 @@ FM_GH_STATE_DIR=$(fm_test_tmproot fm-gh-state) && export FM_GH_STATE_DIR
 # Keep machine-wide state out of the operator's real XDG state dir: each suite
 # gets its own XDG state home.
 XDG_STATE_HOME=$(fm_test_tmproot fm-xdg-state) && export XDG_STATE_HOME
+# Keep any unstubbed work-axi invocation out of the operator's live Plan store.
+WORK_DB_PATH="$XDG_STATE_HOME/firstmate/work.sqlite" && export WORK_DB_PATH
 # Keep the Quarterdeck ledgers (firstmate-quarterdeck and legacy attention-axi)
 # and server lock directory out of the operator's real ledger and port 4380 server.
 _fm_test_quarterdeck_env=$(fm_test_tmproot fm-quarterdeck-env) || return 1
