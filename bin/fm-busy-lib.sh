@@ -325,15 +325,16 @@ fm_busy_transcript_ts() {  # <meta>
 # read-only from ~/.gemini/antigravity-cli/conversation_summaries.db and the
 # matching brain/<id>/.system_generated/logs/transcript.jsonl. Matches on the
 # worker's own worktree and a modification time at or after spawn_gen, since
-# worktrees are reused. Fails closed when the endpoint is gone, the record is
-# missing or unreadable, or the latest matching run is not running, was killed,
-# or has waiting steps.
+# worktrees are reused. Fails closed when the endpoint is gone or holds no live
+# agent, the record is missing or unreadable, or the latest matching run is not
+# running, was killed, or has waiting steps.
 fm_busy_agy_transcript_ts() {  # <id> <meta>
   local id=$1 meta=$2 backend target wt spawn_gen started agy_dir db
   backend=$(fm_backend_of_meta "$meta")
   target=$(fm_backend_target_of_meta "$meta")
   [ -n "$target" ] || return 1
   fm_backend_on_meta_socket "$meta" fm_backend_target_exists "$backend" "$target" "fm-$id" >/dev/null 2>&1 || return 1
+  [ "$(fm_backend_on_meta_socket "$meta" fm_backend_agent_alive "$backend" "$target" 2>/dev/null)" = alive ] || return 1
   wt=$(fm_meta_get "$meta" worktree)
   [ -n "$wt" ] || return 1
   spawn_gen=$(fm_meta_get "$meta" spawn_gen)
@@ -359,35 +360,15 @@ def norm_path(p):
     return p.rstrip("/") or "/"
 
 def parse_ts(val):
-    if isinstance(val, (int, float)):
-        return float(val)
     if not isinstance(val, str):
         return None
-    s = val.strip()
-    if s.isdigit():
-        return float(int(s))
-    m = re.match(
-        r"^(\d{4}-\d{2}-\d{2})[ T](\d{2}:\d{2}:\d{2})(\.\d+)?(Z|[+-]\d{2}:?\d{2})?$",
-        s,
-    )
+    m = re.fullmatch(r"(\d{4}-\d{2}-\d{2} \d{2}:\d{2}:\d{2})(\.\d+)(\+00:00)", val)
     if not m:
         return None
-    frac = float("0" + m.group(3)) if m.group(3) else 0.0
-    tz = m.group(4) or "+00:00"
-    if tz == "Z":
-        tz = "+00:00"
-    elif len(tz) == 5:
-        tz = tz[:3] + ":" + tz[3:]
-    return datetime.fromisoformat(f"{m.group(1)}T{m.group(2)}{tz}").timestamp() + frac
+    return datetime.fromisoformat(m.group(1) + m.group(3)).timestamp() + float(m.group(2))
 
 def is_zero_flag(val):
-    if isinstance(val, bool):
-        return not val
-    if isinstance(val, (int, float)):
-        return val == 0
-    if isinstance(val, str):
-        return val.strip().lower() in ("0", "false")
-    return False
+    return isinstance(val, int) and val == 0
 
 wt_norm = norm_path(wt)
 wt_real = norm_path(os.path.realpath(wt))

@@ -28,10 +28,10 @@
 # import  Add what a decision asked for: each entry is {"task","state","consider"}
 #         or {"at","task","unless","consider"}. An entry that is neither, such as
 #         a bare sentence, is kept and comes back four hours later.
-#         A timed entry with a task and no `unless` defaults to `done` with
-#         `unless_defaulted: true` recorded; `must-run` stores no end state, so
-#         it always runs at its time. Entries with no task or on a state stay as
-#         they are.
+#         An entry that gives both a valid time and a task but no `unless`
+#         defaults to `done` with `unless_defaulted: true` recorded; `must-run`
+#         stores no end state, so it always runs at its time. No other entry has
+#         an `unless` filled in.
 #         <status bytes> is how much of <task>'s status log the decision was
 #         shown: a state it was looking at when it asked is not what it waits
 #         for, so only a later line fires that entry.
@@ -258,20 +258,17 @@ case "$cmd" in
       consider=$(jq -r 'if type == "object" then (.consider // tojson) | tostring else tostring end' <<< "$entry")
       unless=$(jq -r 'if type == "object" then .unless // "" | tostring else "" end' <<< "$entry")
       id_ok "$task" || task=''
+      timed_task=${at:+$task}
       case "$state" in *[!a-z-]*) state='' ;; esac
       case "$unless" in *[!a-z-]*) unless='' ;; esac
       if [ -n "$at" ]; then state=''
       elif [ -z "$task" ] || [ -z "$state" ]; then state='' at=$(( $(date +%s) + 14400 )); fi
       seen='' task=${task:-$own} unless_defaulted=''
-      if [ -n "$at" ] && [ -n "$task" ]; then
-        if [ "$unless" = must-run ]; then
-          unless=''
-        elif [ -z "$unless" ]; then
-          unless='done'
-          unless_defaulted=1
-        fi
-      else
+      if [ "$unless" = must-run ] || [ -z "$at" ] || [ -z "$task" ]; then
         unless=''
+      elif [ -z "$unless" ] && [ -n "$timed_task" ]; then
+        unless='done'
+        unless_defaulted=1
       fi
       [ -z "$task" ] || [ "$task" != "$own" ] || seen=$shown
       look=''

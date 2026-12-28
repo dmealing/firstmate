@@ -1110,6 +1110,10 @@ append_line() { echo "$1" >> "$S/alpha.status"; }
 looked_home look-changed
 changed_look 'a new status line' append_line 'working [at=2]: testing'
 changed_look 'a grown transcript' transcript 202601010001
+transcript "$(date -d '-120 seconds' +%Y%m%d%H%M.%S 2>/dev/null || date -v-120S +%Y%m%d%H%M.%S)"
+come_due
+pass_once 'a look at a freshly written transcript'
+changed_look 'a Claude transcript that grew just now' transcript "$(date +%Y%m%d%H%M.%S)"
 changed_look 'a new head' observe_pr 2 "$checked"
 changed_look 'a changed check' observe_pr 2 '[{"name":"ci","status":"completed","conclusion":"failure","started_at":"2026-01-01T00:00:00Z","id":1}]'
 changed_look 'a hold' axi hold alpha --reason 'waits for the vendor' --kind external
@@ -1259,7 +1263,17 @@ printf '%s\n' '[{"at":"2099-01-01T00:00Z","consider":"fleet check"},{"task":"bet
 is "$(jq -c '[.task, has("unless"), has("unless_defaulted")]' "$S/dispatch/followups/imp-1.json")" '["",false,false]' "a timed follow-up with no task stays as it is"
 is "$(jq -c '[.task, .state, has("unless"), has("unless_defaulted")]' "$S/dispatch/followups/imp-2.json")" '["beta","done",false,false]' "a state follow-up stays as it is"
 is "$(jq -c '[.task, .unless, has("unless_defaulted")]' "$S/dispatch/followups/imp-3.json")" '["beta","merged",false]' "an explicit unless is preserved without unless_defaulted"
-pass "timed task follow-ups default to done with a note, must-run always runs, and taskless or state entries stay unchanged"
+new_home look-import-fallback
+task alpha 'working: started'
+printf '%s\n' '["Install it on the host after the merge",{"task":"alpha","consider":"no state given"}]' \
+  | followup import fb alpha || fail "followup import of fallback entries failed"
+is "$(cat "$S"/dispatch/followups/fb-*.json | jq -sc '[.[] | [.task, has("unless"), has("unless_defaulted")]]')" \
+  '[["alpha",false,false],["alpha",false,false]]' "a bare sentence and a task with no state or time get no end state"
+task alpha 'done [at=9]: finished'
+followup queue-due || fail "queue-due for fallback entries failed"
+is "$(cat "$S"/dispatch/followups/fb-*.json | jq -r '.consider, (.also // [])[]' | LC_ALL=C sort)" \
+  "$(printf 'Install it on the host after the merge\nno state given')" "fallback entries do not lapse when their task reaches done"
+pass "timed task follow-ups default to done with a note, must-run always runs, and fallback, taskless, or state entries stay unchanged"
 
 # --- Google (agy) worker progress record in fm-look ---------------------------
 agy_write_record() {  # <db> <agy-dir> <cid> <worktree> <status> <lmt-epoch> <killed> <waiting> <tr-epoch-or-none> [non-top-level]
@@ -1313,15 +1327,19 @@ agy_home() {  # <name> <spawn-epoch>
   mkdir -p "$agy_dir" "$agy_bin" "$agy_wt"
   cat > "$agy_bin/tmux" <<'SH'
 #!/usr/bin/env bash
-if [ -e "$FM_HOME/endpoint-alive" ]; then
-  printf '%%1\n'
-  exit 0
-fi
-exit 1
+[ -e "$FM_HOME/endpoint-alive" ] || exit 1
+running=agy
+[ ! -e "$FM_HOME/agent-gone" ] || running=bash
+case "$*" in
+  list-windows*) echo fm-alpha ;;
+  *pane_current_command*) echo "$running" ;;
+  *pane_tty*) ;;
+  *) echo '%1' ;;
+esac
 SH
   chmod +x "$agy_bin/tmux"
   : > "$FM_HOME/endpoint-alive"
-  printf 'kind=ship\nproject=demo\nharness=agy\nwindow=%%1\nworktree=%s\nspawn_gen=s%s.1.1\npr=%s\n' "$agy_wt" "$2" "$pr_url" > "$S/alpha.meta"
+  printf 'kind=ship\nproject=demo\nharness=agy\nwindow=firstmate:fm-alpha\nworktree=%s\nspawn_gen=s%s.1.1\npr=%s\n' "$agy_wt" "$2" "$pr_url" > "$S/alpha.meta"
   observe_pr 1 "$checked"
   axi add alpha 'the work' --start
   echo text > "$FM_HOME/stub-mode"
@@ -1403,6 +1421,15 @@ rm -f "$FM_HOME/endpoint-alive"
 come_due
 agy_pass 'agy dead endpoint'
 is "$(engine_calls)" "$((calls + 1))" "agy worker with dead endpoint wakes a session"
+
+# Live pane with no agent in it: must wake even when record says running and fresh.
+agy_reset_active no-agent
+calls=$(engine_calls)
+: > "$FM_HOME/agent-gone"
+come_due
+agy_pass 'agy agent gone'
+is "$(engine_calls)" "$((calls + 1))" "agy pane with no agent left in it wakes a session"
+rm -f "$FM_HOME/agent-gone"
 
 # Missing transcript file: must wake.
 agy_reset_active missing-transcript

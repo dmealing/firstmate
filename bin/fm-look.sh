@@ -12,11 +12,12 @@
 # (bin/fm-decision.sh) call it; bin/fm-dispatcher-lib.sh owns the records.
 #
 # facts      Print {"looked": <epoch>, "facts": {...}} for a task as recorded now.
-#            The facts are the last line of its status log, whether its worker's
-#            transcript grew within the existing stall limit (FM_STALL_SECS,
-#            default FM_BUSY_TURN_MAX_SECS, else 3600s: `active`, or
-#            `quiet:<epoch>` once past it), the head and checks of its PRs as
-#            the contribution poll recorded them, and its hold and dependencies.
+#            The facts are the last line of its status log, when its worker's
+#            transcript last grew, the head and checks of its PRs as the
+#            contribution poll recorded them, and its hold and dependencies.
+#            For an agy worker the transcript fact is instead `active` while it
+#            grew within the existing stall limit (FM_STALL_SECS, default
+#            FM_BUSY_TURN_MAX_SECS, else 3600s), and `quiet:<epoch>` past it.
 #            Exits 1 when one cannot be read, and when the task has an open
 #            question or blocker, has failed, or is a second mate: then only a
 #            model may look.
@@ -80,11 +81,12 @@ facts() {  # <task>
   if [ -f "$meta" ]; then
     [ "$(fm_meta_get "$meta" kind)" != secondmate ] && [ -z "$(fm_meta_get "$meta" remote_host)" ] || return 1
     grew=$(fm_busy_transcript_grew_ts "$STATE" "$id" "$meta") || return 1
-    case "$grew" in ''|*[!0-9]*) return 1 ;; esac
-    if [ $((looked - grew)) -lt "$(stall_limit)" ]; then
-      grew=active
-    else
-      grew="quiet:$grew"
+    if [ "$(fm_meta_get "$meta" harness)" = agy ]; then
+      if [ $((looked - grew)) -lt "$(stall_limit)" ]; then
+        grew=active
+      else
+        grew="quiet:$grew"
+      fi
     fi
     pr=$(fm_meta_get "$meta" pr)
   fi
