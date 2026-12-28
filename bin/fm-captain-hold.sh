@@ -444,7 +444,7 @@
 # cannot be reached, the backlog record stays durable and a warning is reported
 # as `actionable:` on stderr so the next sync retries it; when Quarterdeck
 # answers and refuses a question (exit 2), `hold` undoes the backlog change,
-# prints the refusal reason and what to do, and exits non-zero. With neither
+# prints the refusal reason, and exits non-zero. With neither
 # flag present each hook is one file test.
 set -eu
 
@@ -2386,7 +2386,7 @@ $(local_pictures "$(sed -n 's/^Recommendation: //p' <<<"$header")")"
     if [ "$publish_rc" -eq 2 ]; then
       # Quarterdeck explicitly refused the question: undo the backlog change so
       # no hold or newly created row is left behind. fm-quarterdeck.sh already
-      # printed the refusal reason and what to do to stderr.
+      # printed the refusal reason to stderr.
       if [ "${#row_mark[@]}" -gt 0 ]; then
         if ! tasks_axi rm "$id" >/dev/null 2>&1; then
           if tasks_axi unhold "$id" >/dev/null 2>&1; then
