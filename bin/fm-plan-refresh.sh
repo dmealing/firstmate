@@ -3,7 +3,7 @@
 #
 # Usage: fm-plan-refresh.sh
 #
-# Starts `work-axi import <home> --home <label> --no-ledger --json` in the
+# Starts `work-axi import <home> --home <label> --json` in the
 # background and returns at once, so a change this home just recorded shows in
 # the Plan without waiting for Quarterdeck's own timed refresh, which stays the
 # backstop. Called after their own records are written by bin/fm-tasks-axi.sh
@@ -22,11 +22,16 @@
 # dead worker's lock is reclaimed. A 30-second limit bounds each import. A
 # failed import adds one line to state/plan-refresh.log, which is trimmed to its
 # newest lines, and is not retried here. After its imports finish, the worker
-# runs `work-axi check <home> --home <label> --no-ledger --json` once (also
+# runs `work-axi check <home> --home <label> --json` once (also
 # bounded at 30 seconds) and logs any differing lines whose field is `project`,
 # `project.name`, `project.origin`, `project.list`, `estate`, `estate.folder`,
 # or `approval`, naming each differing item; a reported difference is not a
 # failed refresh.
+#
+# Both calls read work-axi's default question ledger (QUARTERDECK_HOME, the one
+# this home's Quarterdeck uses), so a held task whose question is there is not
+# reported as having none. A home whose questions live in the Plan
+# (`questions=plan`, bin/fm-quarterdeck-lib.sh) adds `--no-ledger` to both.
 set -u
 
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
@@ -38,6 +43,12 @@ DATA="${FM_DATA_OVERRIDE:-$FM_HOME/data}"
 refresh_start() {
   local label home state fd
   local -a detach=()
+  # The worker runs from /, so a relative config or ledger folder is made
+  # absolute here; sourcing the Quarterdeck library does that for the ledger.
+  # shellcheck source=bin/fm-quarterdeck-lib.sh disable=SC1091
+  . "$SCRIPT_DIR/fm-quarterdeck-lib.sh"
+  local config=${FM_CONFIG_OVERRIDE:-$FM_HOME/config}
+  case "$config" in /*) ;; *) config=$PWD/$config ;; esac
   # shellcheck source=bin/fm-plan-parent-lib.sh disable=SC1091
   . "$SCRIPT_DIR/fm-plan-parent-lib.sh"
   label=$(fm_plan_home_label "$FM_HOME" "$DATA") || return 0
@@ -56,7 +67,7 @@ refresh_start() {
       fd=${fd##*/}
       case "$fd" in 0|1|2|255|*[!0-9]*) ;; *) eval "exec $fd>&-" ;; esac
     done
-    FM_HOME=$home FM_STATE_OVERRIDE=$state \
+    FM_HOME=$home FM_STATE_OVERRIDE=$state FM_CONFIG_OVERRIDE=$config \
       ${detach[@]+"${detach[@]}"} "$SCRIPT_DIR/fm-plan-refresh.sh" --_worker "$label" &
   )
 }
@@ -70,9 +81,16 @@ refresh_log() {  # <text>
   tail -n 200 "$log" > "$log.tmp" && mv -f -- "$log.tmp" "$log"
 }
 
+# Set LEDGER_ARGS to what keeps work-axi off a ledger that owns no questions.
+ledger_args() {
+  LEDGER_ARGS=()
+  ! fm_quarterdeck_questions_in_plan "${FM_CONFIG_OVERRIDE:-$FM_HOME/config}" || LEDGER_ARGS=(--no-ledger)
+}
+
 refresh_import() {  # <label>
   local out rc=0
-  out=$(fm_run_timed 30 work-axi import "$FM_HOME" --home "$1" --no-ledger --json 2>&1) || rc=$?
+  ledger_args
+  out=$(fm_run_timed 30 work-axi import "$FM_HOME" --home "$1" ${LEDGER_ARGS[@]+"${LEDGER_ARGS[@]}"} --json 2>&1) || rc=$?
   if [ "$rc" -eq 124 ]; then
     refresh_log "import stopped at its 30-second limit"
   elif [ "$rc" -ne 0 ]; then
@@ -82,7 +100,8 @@ refresh_import() {  # <label>
 
 refresh_check() {  # <label>
   local out rc=0 diffs line
-  out=$(fm_run_timed 30 work-axi check "$FM_HOME" --home "$1" --no-ledger --json 2>&1) || rc=$?
+  ledger_args
+  out=$(fm_run_timed 30 work-axi check "$FM_HOME" --home "$1" ${LEDGER_ARGS[@]+"${LEDGER_ARGS[@]}"} --json 2>&1) || rc=$?
   if [ "$rc" -eq 124 ]; then
     refresh_log "check stopped at its 30-second limit"
     return 0
@@ -110,6 +129,8 @@ refresh_worker() {  # <label>
   [ -d "$STATE" ] || return 0
   # shellcheck source=bin/fm-timeout-lib.sh disable=SC1091
   . "$SCRIPT_DIR/fm-timeout-lib.sh"
+  # shellcheck source=bin/fm-quarterdeck-lib.sh disable=SC1091
+  . "$SCRIPT_DIR/fm-quarterdeck-lib.sh"
   # shellcheck source=bin/fm-wake-lib.sh disable=SC1091
   . "$SCRIPT_DIR/fm-wake-lib.sh"
   # A mark left between the last look and the release belongs to a worker that
