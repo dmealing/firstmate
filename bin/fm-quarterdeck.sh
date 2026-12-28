@@ -348,6 +348,7 @@ item_json() {  # <record-json> <result>
 # again although its content did not change.
 PAGE_KEYS=
 PAGE_LISTED=0
+PUBLISH_ERROR=
 
 list_page_keys() {
   local json
@@ -390,6 +391,10 @@ plan_question() {  # <task-id> <key> <record-file> <item-json> <question> <until
     "$(jq -c --argjson fallback "$fallback" '{work: .works, fallback: $fallback}' <<<"$item")" "${ask[@]}" || rc=$?
   case "$rc" in
     0) rec_set "$file" about "$FM_PLAN_WRITE_WORK" && rec_set "$file" planned 1 || return 1 ;;
+    2)
+      PUBLISH_ERROR=${FM_PLAN_REFUSAL_ERROR:-$FM_PLAN_WRITE_ERROR}
+      return 2
+      ;;
     3)
       if [ -z "$(rec_get "$file" waiting_told)" ]; then
         printf 'actionable: the Plan is away (%s), so the question on %s is not on Quarterdeck yet; show it to the captain now. It is saved in state/plan-waiting.jsonl and goes to the Plan by itself.\n' \
@@ -407,12 +412,15 @@ plan_question() {  # <task-id> <key> <record-file> <item-json> <question> <until
 publish_record() {  # <record-json>
   local record=$1 id generation key file item digest kind body title mode sent result document
   local today pending recorded keep_snooze raised_at topic heading='' sibling stored question rc about
+  local was_published=0 axi_rc=0 axi_out=''
   local -a args=()
+  PUBLISH_ERROR=
   id=$(jq -r '.id' <<<"$record")
   fm_quarterdeck_slug_valid "$id" || return 0
   generation=$(fm_quarterdeck_call_generation "$STATE" "$record")
   key=$(fm_quarterdeck_key "$HOME_ID" "$id" "$generation")
   file=$(rec_path "$key") || return 1
+  [ -z "$(rec_get "$file" digest)" ] || was_published=1
   # The captain already replied on this card; only a new question asks again.
   [ -z "$(rec_get "$file" captain_replied)" ] || return 0
   result=$(rec_get "$file" result)
@@ -502,16 +510,32 @@ publish_record() {  # <record-json>
   fi
   if [ "$PLAN_ON" = 1 ]; then
     rc=0
-    rec_set "$file" key "$key" && rec_set "$file" mode "$mode" && rec_set "$file" question "$question" || return 1
     plan_question "$id" "$key" "$file" "$item" "$(jq -r '.hold_reason // .title // ""' <<<"$record")" \
       "$(jq -r '.hold_until // ""' <<<"$record")" "${args[@]}" || rc=$?
+    if [ "$rc" -eq 2 ]; then
+      [ "$was_published" = 1 ] || rm -f -- "$file"
+      return 2
+    fi
     # Waiting is not a failure: the next sync finishes the page.
-    [ "$rc" -ne 3 ] || return 0
+    if [ "$rc" -eq 3 ]; then
+      rec_set "$file" key "$key" && rec_set "$file" mode "$mode" && rec_set "$file" question "$question" || return 1
+      return 0
+    fi
     [ "$rc" -eq 0 ] || return 1
+    rec_set "$file" key "$key" && rec_set "$file" mode "$mode" && rec_set "$file" question "$question" || return 1
     about=$(rec_get "$file" about)
     [ "$CAP_ABOUT" = 0 ] || [ -z "$about" ] || args+=(--about "$about")
   fi
-  printf '%s\n' "$body" | axi "${args[@]}" >/dev/null 2>&1 || return 1
+  axi_rc=0
+  axi_out=$(printf '%s\n' "$body" | axi "${args[@]}" 2>&1) || axi_rc=$?
+  if [ "$axi_rc" -ne 0 ]; then
+    PUBLISH_ERROR=$(fm_plan_format_error "$axi_out" "$CLI exited $axi_rc")
+    if fm_plan_is_refusal "$axi_rc" "$axi_out"; then
+      [ "$was_published" = 1 ] || rm -f -- "$file"
+      return 2
+    fi
+    return 1
+  fi
   rec_set "$file" key "$key" && rec_set "$file" mode "$mode" && rec_set "$file" question "$question" \
     && { [ "$CAP_SNOOZE" = 0 ] || [ "$keep_snooze" = 1 ] \
       || { { [ "$sent" = "$recorded" ] || rec_set "$file" snooze_deferred ''; } && rec_set "$file" snoozed "$sent"; }; } \
@@ -684,7 +708,7 @@ note_result() {  # <record-json>
 }
 
 publish_task() {  # <task-id> [note|created-row]
-  local id=$1 records record key file result
+  local id=$1 records record key file='' result pub_rc=0
   fm_quarterdeck_slug_valid "$id" || die "invalid task id: $id"
   home_identity
   need_cli
@@ -705,7 +729,19 @@ publish_task() {  # <task-id> [note|created-row]
     { file=$(rec_path "$key") && rec_set "$file" created_row 1; } || true
   fi
   list_page_keys
-  publish_record "$record" || { unlock_items; die "Quarterdeck did not accept $id"; }
+  publish_record "$record" || pub_rc=$?
+  if [ "$pub_rc" -eq 2 ]; then
+    [ -z "$file" ] || [ -n "$(rec_get "$file" digest)" ] || rm -f -- "$file"
+    unlock_items
+    printf 'fm-quarterdeck: Quarterdeck refused %s: %s\n' "$id" "${PUBLISH_ERROR:-refused}" >&2
+    exit 2
+  elif [ "$pub_rc" -ne 0 ]; then
+    unlock_items
+    if [ -n "$PUBLISH_ERROR" ]; then
+      die "Quarterdeck did not accept $id: $PUBLISH_ERROR"
+    fi
+    die "Quarterdeck did not accept $id"
+  fi
   key=$(fm_quarterdeck_key "$HOME_ID" "$id" "$(fm_quarterdeck_call_generation "$STATE" "$record")")
   retire_older_for_current "$record" "$key" || { unlock_items; die "Quarterdeck did not retire an older card for $id"; }
   unlock_items
@@ -808,6 +844,7 @@ cmd_sync() {
         retire_older_for_current "$record" "$key" || rc=1
       fi
     else
+      [ -z "$PUBLISH_ERROR" ] || printf 'fm-quarterdeck: %s\n' "$PUBLISH_ERROR" >&2
       rc=1
     fi
   done < <(jq -c '.[]' <<<"$records")

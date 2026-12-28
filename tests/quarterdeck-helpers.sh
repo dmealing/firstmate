@@ -141,6 +141,11 @@ esac
 save() { printf '%s\n' "$1" > "$store.tmp" && mv "$store.tmp" "$store"; }
 case "$cmd" in
   add)
+    if [ -f "${store%/*}/page-refuse" ]; then
+      rc=$(sed -n '1p' "${store%/*}/page-refuse")
+      tail -n +2 "${store%/*}/page-refuse"
+      exit "${rc:-2}"
+    fi
     key=$1; shift
     item=$(jq -c --arg k "$key" '[.[] | select(.key == $k)][0] // {key:$k,status:"open",acknowledged:false,answer:null,options:[],links:[],actions:[]}' "$store")
     seen=' '
@@ -522,6 +527,11 @@ done
 case "$cmd" in
   ask)
     known "$ref"
+    if [ -f "$home/plan-refuse" ]; then
+      rc=$(sed -n '1p' "$home/plan-refuse")
+      tail -n +2 "$home/plan-refuse"
+      exit "${rc:-2}"
+    fi
     k=${f[public-key]}
     new=$(jq -cn --arg k "$k" --arg w "$ref" --arg t "${f[title]}" --arg q "${f[question]}" --arg n "${f[needs]:-decision}" \
       --argjson o "$options" --argjson nw "${words:-null}" '{key: $k, work: $w, title: $t, question: $q, needs: $n, meanings: $o}

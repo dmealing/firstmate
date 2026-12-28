@@ -27,6 +27,8 @@
 # shellcheck disable=SC2153 # STATE and the rest are set by the sourcing script.
 FM_PLAN_WRITE_TIMEOUT=${FM_PLAN_WRITE_TIMEOUT:-5}
 FM_PLAN_WRITE_ERROR=
+# shellcheck disable=SC2034 # Output global read by bin/fm-quarterdeck.sh.
+FM_PLAN_REFUSAL_ERROR=
 FM_PLAN_WRITE_OUTCOME=
 FM_PLAN_WRITE_LABEL=
 # shellcheck disable=SC2034 # Output global read by bin/fm-quarterdeck.sh.
@@ -37,10 +39,38 @@ fm_plan_waiting_file() { printf '%s/plan-waiting.jsonl\n' "$STATE"; }
 fm_plan_waiting_log() { printf '%s/plan-waiting.log.jsonl\n' "$STATE"; }
 fm_plan_now() { date -u +%Y-%m-%dT%H:%M:%SZ; }
 
+# True when the Plan or Quarterdeck answered and refused the call (exit 2, the
+# CLI validation/usage refusal code, or structured JSON `"refused": true`),
+# rather than being unreachable, timed out, or hitting a database/IO error.
+fm_plan_is_refusal() {  # <exit-code> <raw-output>
+  [ "$1" -eq 2 ] && return 0
+  [ -n "$2" ] && jq -e 'type == "object" and .refused == true' <<<"$2" >/dev/null 2>&1
+}
+
+# Render a CLI error for stderr: pull .error and optional .help from JSON
+# output, else keep the raw output or fallback text.
+fm_plan_format_error() {  # <raw-output> <fallback>
+  local raw=$1 fallback=$2 msg
+  if [ -n "$raw" ] && msg=$(jq -r 'if type == "object" and (.error | type) == "string" then
+        .error + (if (.help | type) == "string" and .help != "" then "\nhelp: " + .help else "" end)
+      else empty end' <<<"$raw" 2>/dev/null) && [ -n "$msg" ]; then
+    printf '%s\n' "$msg"
+    return 0
+  fi
+  if [ -n "$raw" ]; then
+    printf '%s\n' "$raw"
+    return 0
+  fi
+  printf '%s\n' "$fallback"
+}
+
 # Bounded work-axi call. Its output is FM_PLAN_WRITE_OUT, a short reason for a
-# failure is FM_PLAN_WRITE_ERROR.
+# failure is FM_PLAN_WRITE_ERROR, and the untruncated refusal message is
+# FM_PLAN_REFUSAL_ERROR.
 fm_plan_call() {  # <command> [<args>...]
-  local rc=0
+  local rc=0 formatted
+  # shellcheck disable=SC2034 # Output global read by bin/fm-quarterdeck.sh.
+  FM_PLAN_REFUSAL_ERROR=''
   if [ -n "$FM_PLAN_AWAY" ]; then
     FM_PLAN_WRITE_OUT='' FM_PLAN_WRITE_ERROR=$FM_PLAN_AWAY
     return 124
@@ -56,7 +86,12 @@ fm_plan_call() {  # <command> [<args>...]
       FM_PLAN_WRITE_ERROR="$1 took over $FM_PLAN_WRITE_TIMEOUT seconds"
       FM_PLAN_AWAY=$FM_PLAN_WRITE_ERROR
       ;;
-    *) FM_PLAN_WRITE_ERROR=$(printf '%s' "${FM_PLAN_WRITE_OUT:-$1 exited $rc}" | tr '\t\r\n' '   ' | cut -c1-300) ;;
+    *)
+      formatted=$(fm_plan_format_error "$FM_PLAN_WRITE_OUT" "$1 exited $rc")
+      # shellcheck disable=SC2034 # Output global read by bin/fm-quarterdeck.sh.
+      FM_PLAN_REFUSAL_ERROR=$formatted
+      FM_PLAN_WRITE_ERROR=$(printf '%s' "$formatted" | tr '\t\r\n' '   ' | cut -c1-300)
+      ;;
   esac
   return "$rc"
 }
@@ -110,10 +145,12 @@ fm_plan_mark_answer() {  # <key> <answer> <answered-at>
 }
 
 # Apply one line to the Plan. Sets FM_PLAN_WRITE_OUTCOME to applied or
-# already_recorded; returns 1 with FM_PLAN_WRITE_ERROR when it did not take it.
+# already_recorded; returns 2 when the Plan or Quarterdeck explicitly refused
+# it (FM_PLAN_REFUSAL_ERROR says why), and 1 with FM_PLAN_WRITE_ERROR when it
+# could not be reached or failed transiently.
 # For a question, FM_PLAN_WRITE_WORK is the work the Plan put it on, if any.
 fm_plan_apply() {  # <line>
-  local line=$1 kind key work state answer text
+  local line=$1 kind key work state answer text call_rc
   local -a args=() works=() fallback=()
   FM_PLAN_WRITE_OUTCOME=applied
   # shellcheck disable=SC2034 # Output global read by bin/fm-quarterdeck.sh.
@@ -126,12 +163,16 @@ fm_plan_apply() {  # <line>
   case "$kind" in
     question)
       for work in "${works[@]+"${works[@]}"}"; do
+        call_rc=0
         if fm_plan_call work-axi ask "$work" "${args[@]}" --home "$FM_PLAN_WRITE_LABEL" --json; then
           ! jq -e '.created == false' <<<"$FM_PLAN_WRITE_OUT" >/dev/null 2>&1 || FM_PLAN_WRITE_OUTCOME=already_recorded
           # shellcheck disable=SC2034 # Output global read by bin/fm-quarterdeck.sh.
           FM_PLAN_WRITE_WORK=$work
           return 0
+        else
+          call_rc=$?
         fi
+        ! fm_plan_is_refusal "$call_rc" "$FM_PLAN_WRITE_OUT" || return 2
         case "$FM_PLAN_WRITE_OUT" in *'unknown work item'*) continue ;; esac
         # shellcheck disable=SC2034 # Output global read by bin/fm-quarterdeck.sh.
         FM_PLAN_WRITE_WORK=$work
@@ -141,7 +182,9 @@ fm_plan_apply() {  # <line>
       # The Plan knows no work this is about: its page command files the
       # question under the estate's own Questions group, never as a task.
       text=$(fm_quarterdeck_cli "$CONFIG") || { FM_PLAN_WRITE_ERROR='the Quarterdeck command is not installed'; return 1; }
-      fm_plan_call "$text" "${fallback[@]}" && return 0
+      call_rc=0
+      fm_plan_call "$text" "${fallback[@]}" && return 0 || call_rc=$?
+      ! fm_plan_is_refusal "$call_rc" "$FM_PLAN_WRITE_OUT" || return 2
       fm_plan_question_known "$key"
       ;;
     answer)
@@ -271,10 +314,12 @@ fm_plan_read_back() {
   return "$rc"
 }
 
-# Write one record to the Plan now, or to the waiting file when the Plan does
-# not take it. Returns 0 when the Plan has it, 3 when it waits (FM_PLAN_WRITE_ERROR
-# says why), and 1 when neither took it. <extra> is a JSON object merged into
-# the line.
+# Write one record to the Plan now, or to the waiting file when the Plan could
+# not be reached. Returns 0 when the Plan has it, 2 when the Plan or
+# Quarterdeck explicitly refused it (never saved to the waiting file;
+# FM_PLAN_REFUSAL_ERROR / FM_PLAN_WRITE_ERROR says why), 3 when it waits
+# (FM_PLAN_WRITE_ERROR says why), and 1 when neither took it. <extra> is a JSON
+# object merged into the line.
 fm_plan_write() {  # <kind> <key> <extra-json> <work-axi-args>...
   local kind=$1 key=$2 extra=$3 line rc=0 file
   shift 3
@@ -286,7 +331,11 @@ fm_plan_write() {  # <kind> <key> <extra-json> <work-axi-args>...
     [ -n "$FM_PLAN_WRITE_ERROR" ] || FM_PLAN_WRITE_ERROR='an earlier record for it still waits'
     rc=1
   else
-    fm_plan_apply "$line" || rc=1
+    fm_plan_apply "$line" || rc=$?
+  fi
+  if [ "$rc" -eq 2 ]; then
+    fm_plan_waiting_unlock
+    return 2
   fi
   if [ "$rc" -ne 0 ]; then
     line=$(jq -c --arg reason "$FM_PLAN_WRITE_ERROR" '.reason = $reason' <<<"$line")

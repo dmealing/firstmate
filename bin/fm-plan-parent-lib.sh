@@ -2,8 +2,7 @@
 # fm-plan-parent-lib.sh - give a new backlog item its parent in the Quarterdeck Plan
 # and report whether an estate's project list is owned by the Plan.
 #
-# Sourced by bin/fm-tasks-axi.sh (every `add`), bin/fm-captain-hold.sh (a new
-# captain question), bin/fm-lavish-url.sh (`route --file`),
+# Sourced by bin/fm-tasks-axi.sh (every `add`), bin/fm-lavish-url.sh (`route --file`),
 # bin/fm-plan-refresh.sh (which copies every other backlog change right after it
 # is made), bin/fm-settings.sh, bin/fm-home-seed.sh, and bin/fm-quarterdeck.sh
 # (only for this home's Plan label). The Plan is written
