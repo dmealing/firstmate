@@ -862,8 +862,10 @@ if [ "$HEALTHY" -eq 1 ]; then
 fi
 
 # After either alarm writer has consumed the episode's attended fail-open,
-# do not create another exit-2 continuation that could defeat it.
-if [ -e "$FAILURE_ALARM" ]; then
+# do not create another non-actionable exit-2 continuation that could defeat
+# it. A real actionable event proves monitoring works, so it clears the episode
+# and delivers instead of being dropped.
+if [ "$ACTIONABLE" -ne 1 ] && [ -e "$FAILURE_ALARM" ]; then
   printf 'firstmate watcher auto-arm suppressed - the attended failure alarm is already committed for this episode, so this suppressed continuation emits no further rewake.\n' >&2
   autoarm_record failed-suppressed
   [ -z "$OUT" ] || rm -f "$OUT" 2>/dev/null || true
@@ -897,6 +899,9 @@ if [ "$ACTIONABLE" -eq 1 ]; then
     [ -z "$SUCCESSOR_FAILURE" ] || printf '%s\n' "$SUCCESSOR_FAILURE"
   } >&2
   if autoarm_commit rewake; then
+    if [ -e "$FAILURE_ALARM" ] || [ -e "$FAILURE_NOTICE" ] || [ -e "$BUDGET_FILE" ]; then
+      fm_autoarm_reset_owned "$STATE" "$MY_GEN" >/dev/null 2>&1 || true
+    fi
     [ -z "$OUT" ] || rm -f "$OUT" 2>/dev/null || true
     exit 2
   fi

@@ -860,21 +860,117 @@ test_unverified_clean_close_exhausts_retries() {
   pass "auto-arm: unverified clean close exhausts retries and fails closed"
 }
 
-test_post_alarm_actionable_close_is_suppressed() {
+test_post_alarm_failed_close_is_suppressed() {
   local dir out status
-  dir=$(make_primary_dir "$TMP_ROOT/post-alarm-actionable")
+  dir=$(make_primary_dir "$TMP_ROOT/post-alarm-failed")
   : > "$dir/state/task.meta"
   : > "$dir/state/.claude-autoarm-failure-notified"
   : > "$dir/state/.claude-autoarm-failure-alarmed"
-  write_arm_fixture "$dir" actionable
+  write_arm_fixture "$dir" failed
   out=$(run_autoarm "$dir" 2>/dev/null); status=$?
-  expect_code 0 "$status" "an actionable result after attended fail-open must not continue"
+  expect_code 0 "$status" "a failed result after attended fail-open must not continue"
   assert_contains "$out" "suppressed continuation" "a suppressed post-alarm result did not carry its one-line reason: $out"
   assert_not_contains "$out" "automatic supervision mechanism is broken" "post-alarm result repeated the operator notice: $out"
-  assert_present "$dir/state/.claude-autoarm-failure-notified" "post-alarm actionable result cleared the failure notice"
-  assert_present "$dir/state/.claude-autoarm-failure-alarmed" "post-alarm actionable result cleared the attended alarm"
-  [ "$(epoch_outcome "$dir")" = failed-suppressed ] || fail "post-alarm actionable result must record failed-suppressed"
-  pass "auto-arm: post-alarm actionable outcomes cannot continue or reset failure state"
+  assert_present "$dir/state/.claude-autoarm-failure-notified" "post-alarm failed result cleared the failure notice"
+  assert_present "$dir/state/.claude-autoarm-failure-alarmed" "post-alarm failed result cleared the attended alarm"
+  [ "$(epoch_outcome "$dir")" = failed-suppressed ] || fail "post-alarm failed result must record failed-suppressed"
+  pass "auto-arm: post-alarm non-actionable failures cannot continue or reset failure state"
+}
+
+# Reproduces the 27 December sequence where two restarts left main deaf:
+# 1. Hook is stopped by TERM (first restart) -> failure notice recorded.
+# 2. Turn ends exhaust the session's block budget.
+# 3. Hook is stopped by TERM again (second restart) -> attended alarm set.
+# 4. Monitoring returns a real actionable event -> must clear the failure
+#    episode and deliver the wake (exit 2), both with and without the
+#    supervision host.
+test_actionable_event_clears_alarm_after_two_restarts() {
+  local mode dir out hook_pid host_pid status i
+  for mode in plain host; do
+    dir=$(make_primary_dir "$TMP_ROOT/two-restarts-$mode")
+    : > "$dir/state/task.meta"
+    if [ "$mode" = host ]; then
+      rm -f "$dir/config/supervision-host-off"
+      write_host_fixture "$dir" blocking
+    else
+      write_arm_fixture "$dir" blocking-actionable
+    fi
+
+    # 1. First restart: TERM stops the waiting hook and records the failure notice.
+    out="$dir/state/restart1.out"
+    run_autoarm_bg "$dir" "$out" sess-autoarm
+    if [ "$mode" = host ]; then
+      i=0
+      while [ "$i" -lt 250 ] && [ ! -s "$dir/state/host-ran" ]; do sleep 0.02; i=$((i + 1)); done
+      [ -s "$dir/state/host-ran" ] || fail "$mode restart 1: host never started"
+      hook_pid=$(epoch_field "$dir" owner_pid)
+      host_pid=$(tail -n 1 "$dir/state/host-ran")
+      kill -TERM "$hook_pid" "$host_pid" 2>/dev/null || fail "$mode restart 1: could not TERM hook/host"
+    else
+      wait_for_autoarm_park "$dir" "$RUN_AUTOARM_BG_PID" "$out" "$mode restart 1"
+      hook_pid=$WAIT_HOOK_PID
+      kill -TERM "$hook_pid" 2>/dev/null || fail "$mode restart 1: could not TERM hook"
+    fi
+    status=0
+    wait "$RUN_AUTOARM_BG_PID" || status=$?
+    expect_code 2 "$status" "$mode restart 1: TERM must commit the failure notice and exit 2"
+    assert_present "$dir/state/.claude-autoarm-failure-notified" "$mode restart 1: failure notice not recorded"
+    assert_absent "$dir/state/.claude-autoarm-failure-alarmed" "$mode restart 1: alarm set too early"
+
+    # 2. Turn ends exhaust this session's block budget (> default budget of 3).
+    printf 'session=sess-autoarm\ncount=4\nepoch=%s\n' "$(epoch_field "$dir" epoch)" > "$dir/state/.turnend-claude-blocks"
+
+    # 3. Second restart: TERM stops the hook with budget exhausted -> alarm set.
+    rm -f "$dir/state/arm-ran" "$dir/state/host-ran"
+    out="$dir/state/restart2.out"
+    run_autoarm_bg "$dir" "$out" sess-autoarm
+    if [ "$mode" = host ]; then
+      i=0
+      while [ "$i" -lt 250 ] && [ ! -s "$dir/state/host-ran" ]; do sleep 0.02; i=$((i + 1)); done
+      [ -s "$dir/state/host-ran" ] || fail "$mode restart 2: host never started"
+      hook_pid=$(epoch_field "$dir" owner_pid)
+      host_pid=$(tail -n 1 "$dir/state/host-ran")
+      kill -TERM "$hook_pid" "$host_pid" 2>/dev/null || fail "$mode restart 2: could not TERM hook/host"
+    else
+      wait_for_autoarm_park "$dir" "$RUN_AUTOARM_BG_PID" "$out" "$mode restart 2"
+      hook_pid=$WAIT_HOOK_PID
+      kill -TERM "$hook_pid" 2>/dev/null || fail "$mode restart 2: could not TERM hook"
+    fi
+    status=0
+    wait "$RUN_AUTOARM_BG_PID" || status=$?
+    expect_code 2 "$status" "$mode restart 2: TERM with exhausted budget must deliver the attended alarm"
+    assert_present "$dir/state/.claude-autoarm-failure-alarmed" "$mode restart 2: attended alarm not set"
+    assert_contains "$(cat "$out")" "FIRSTMATE SUPERVISION IS GENUINELY DOWN" "$mode restart 2: alarm banner missing"
+
+    # 4. Monitoring now returns a real actionable event in the same session:
+    #    must clear the failure episode and deliver the wake instead of dropping it.
+    if [ "$mode" = host ]; then
+      write_host_fixture "$dir" handed-back
+    else
+      write_arm_fixture "$dir" actionable
+    fi
+    out=$(
+      printf '%s\n' '{"session_id":"sess-autoarm","stop_hook_active":false}' \
+        | FM_HOME="$dir" "$FAKE_CLAUDE" -c '
+            printf "%s\n" "$$" > "$FM_HOME/state/.lock"
+            export CLAUDE_CODE_SESSION_ID=sess-autoarm CLAUDE_PID=$$
+            printf "sess-autoarm\n" > "$FM_HOME/state/.lock-session"
+            "$FM_HOME/bin/fm-claude-stop-autoarm.sh"
+          ' 2>&1
+    ); status=$?
+    expect_code 2 "$status" "$mode: a real actionable event after the alarm must still wake main (out=$out)"
+    assert_contains "$out" "firstmate watcher wake" "$mode: wake banner missing after alarm: $out"
+    if [ "$mode" = host ]; then
+      assert_contains "$out" "signal: fixture.status" "$mode: host wake reason missing after alarm: $out"
+    else
+      assert_contains "$out" "stale: fixture-win actionable" "$mode: arm wake reason missing after alarm: $out"
+    fi
+    [ "$(epoch_outcome "$dir")" = rewake ] || fail "$mode: expected outcome=rewake, got: $(epoch_outcome "$dir")"
+    assert_absent "$dir/state/.claude-autoarm-failure-alarmed" "$mode: real event left the failure alarm set"
+    assert_absent "$dir/state/.claude-autoarm-failure-notified" "$mode: real event left the failure notice set"
+    assert_absent "$dir/state/.turnend-claude-blocks" "$mode: real event left the exhausted block budget"
+  done
+  pass "auto-arm: a real actionable event after two restarts clears the failure episode and wakes main (plain and host)"
 }
 
 test_benign_cycle_end_with_live_watcher_is_silent() {
@@ -2206,6 +2302,9 @@ printf 'supervision-host: the away session could not take this wake: fixture; re
 for i in 1 2 3 4 5 6 7 8 9 10; do printf 'supervision-host: outcome %s for demo [routine]: fixture %s\n' "$i" "$i"; done
 SH
         ;;
+      blocking)
+        printf 'exec sleep 6\n'
+        ;;
       crash)
         printf 'kill -KILL "$$"\n'
         ;;
@@ -2624,7 +2723,8 @@ test_failed_close_rewakes_with_failure_banner
 test_failed_cycles_notify_once_and_keep_retrying
 test_failure_notice_marker_write_refuses_delivery_and_retries
 test_unverified_clean_close_exhausts_retries
-test_post_alarm_actionable_close_is_suppressed
+test_post_alarm_failed_close_is_suppressed
+test_actionable_event_clears_alarm_after_two_restarts
 test_benign_cycle_end_with_live_watcher_is_silent
 test_positive_recovery_budget_contention_preserves_episode
 test_owner_mutex_contention_preserves_failure_episode_reset
