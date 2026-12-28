@@ -493,7 +493,6 @@ Two writers can commit `state/.claude-autoarm-failure-alarmed`, both under the s
 
 After that alarm, the Stop auto-arm suppresses non-actionable exit-2 continuations until the episode resets, so the final fail-open remains reachable.
 A real actionable event proves monitoring works, clears the failure episode through the owned reset, and delivers the wake.
-A lost supervision-host hand-back after that alarm cannot commit its rewake, so it records `failed` and still exits 2 to deliver the wake.
 [Failure progression and block budget](#failure-progression-and-block-budget) owns the reset boundaries, including positive watcher recovery and replacement-session isolation of an interrupted episode.
 The alarm cannot repeat during that failure episode, and a later unhealthy stop blocks again.
 Every suppressed continuation in the episode emits one reason line instead of an empty rewake body, stating why no operator notice repeats and whether a Stop-owned retry stays scheduled.

@@ -2539,21 +2539,6 @@ test_host_lost_announced_handback_notifies_once_per_episode() {
   pass "auto-arm: a lost host hand-back on an announced marker notifies once per failure episode"
 }
 
-test_host_lost_handback_reaches_main_after_the_alarm() {
-  local dir out status
-  dir=$(make_primary_dir "$TMP_ROOT/host-alarmed-lost-handback")
-  mkdir -p "$dir/config"
-  rm -f "$dir/config/supervision-host-off"
-  : > "$dir/state/task.meta"
-  : > "$dir/state/.claude-autoarm-failure-notified"
-  : > "$dir/state/.claude-autoarm-failure-alarmed"
-  write_host_fixture "$dir" lost-handback
-  out=$(run_autoarm "$dir" 2>&1); status=$?
-  expect_code 2 "$status" "an actionable hand-back must reach main after the alarm: $out"
-  assert_contains "$out" "signal: fixture.status" "the alarmed hand-back did not carry the host's wake line"
-  pass "auto-arm: a lost host hand-back still reaches main after the attended alarm"
-}
-
 test_host_crash_is_retried_then_reported() {
   local dir out status
   dir=$(make_primary_dir "$TMP_ROOT/host-crash")
@@ -2789,7 +2774,6 @@ test_host_branch_outcome_rewakes_after_the_need_vanished
 test_host_benign_rewake_refusal_opens_no_failure_episode
 test_host_lost_handback_notifies_once_per_episode
 test_host_lost_announced_handback_notifies_once_per_episode
-test_host_lost_handback_reaches_main_after_the_alarm
 test_host_crash_is_retried_then_reported
 test_arguments_never_arm
 test_fm_lock_status_still_works_with_shared_lib

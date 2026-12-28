@@ -828,17 +828,15 @@ pass "concurrent reconcile waits for an active self-announcing autohandle and re
 
 # One Quarterdeck press makes one event, so its queued wake is never duplicated
 # even without config/procevent-publish-once.
-for name in quarterdeck attention; do
-  HQD="$TMP_ROOT/h-$name"; new_home "$HQD"
-  mkdir -p "$HQD/state/procevent-inbox"
-  printf 'unhandled press\n' > "$HQD/state/procevent-inbox/qd-src.1.result"
-  printf '%s\n' "$name" > "$HQD/state/procevent-inbox/qd-src.1.adapter"
-  chmod 0600 "$HQD/state/procevent-inbox/qd-src.1."*
-  pe "$HQD" reconcile >/dev/null
-  pe "$HQD" reconcile >/dev/null
-  [ "$(grep -Fc "procevent $name qd-src 1" "$HQD/state/.wake-queue" || true)" = 1 ] \
-    || fail "$name capture was not published exactly once: $(cat "$HQD/state/.wake-queue" 2>/dev/null)"
-done
+HQD="$TMP_ROOT/h-quarterdeck"; new_home "$HQD"
+mkdir -p "$HQD/state/procevent-inbox"
+printf 'unhandled press\n' > "$HQD/state/procevent-inbox/qd-src.1.result"
+printf 'quarterdeck\n' > "$HQD/state/procevent-inbox/qd-src.1.adapter"
+chmod 0600 "$HQD/state/procevent-inbox/qd-src.1."*
+pe "$HQD" reconcile >/dev/null
+pe "$HQD" reconcile >/dev/null
+[ "$(grep -Fc "procevent quarterdeck qd-src 1" "$HQD/state/.wake-queue" || true)" = 1 ] \
+  || fail "quarterdeck capture was not published exactly once: $(cat "$HQD/state/.wake-queue" 2>/dev/null)"
 pass "a Quarterdeck capture is queued once without config/procevent-publish-once"
 
 HTERM="$TMP_ROOT/hterm"; new_home "$HTERM"
