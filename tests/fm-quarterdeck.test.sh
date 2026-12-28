@@ -734,6 +734,52 @@ SH
   pass "a page started from another home's session carries none of that home's settings"
 }
 
+test_serve_detaches_the_page_without_setsid() {
+  local home port bindir tool path caller pid session='' rc=0
+  command -v python3 >/dev/null 2>&1 || { pass "skip: python3 not found, so no fake page can listen"; return 0; }
+  command -v perl >/dev/null 2>&1 || { pass "skip: perl not found"; return 0; }
+  home=$(page_home nosetsid)
+  port=$(python3 -c 'import socket; s = socket.socket(); s.bind(("127.0.0.1", 0)); print(s.getsockname()[1])')
+  printf 'home-id=testhome\nport=%s\n' "$port" > "$home/config/quarterdeck"
+  # A page that records its pid and listens, and ends by itself if left behind.
+  cat > "$home/fakebin/firstmate-quarterdeck-web" <<SH
+#!/usr/bin/env bash
+echo \$\$ > "$home/page.pid"
+exec python3 -c 'import socket, sys, time
+s = socket.socket()
+s.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
+s.bind(("127.0.0.1", int(sys.argv[1])))
+s.listen(8)
+time.sleep(30)' "\$QUARTERDECK_WEB_PORT"
+SH
+  chmod +x "$home/fakebin/firstmate-quarterdeck-web"
+  # A PATH that holds the tools the command needs, and no setsid.
+  bindir="$home/no-setsid"
+  mkdir -p "$bindir"
+  for tool in bash env dirname basename sed grep awk cat tail head tr jq perl python3 nohup sleep find date uname mktemp rm rmdir mkdir readlink stat; do
+    path=$(command -v "$tool") || fail "no $tool for the no-setsid PATH"
+    ln -s "$path" "$bindir/$tool"
+  done
+  # Job control gives the caller its own process group, as a tool shell has.
+  set -m
+  PATH="$bindir" FM_QUARTERDECK_RUNTIME_DIR="$home" quarterdeck "$home" serve >/dev/null 2>"$home/serve.err" &
+  caller=$!
+  set +m
+  wait "$caller" || rc=$?
+  kill -TERM -- "-$caller" 2>/dev/null || true
+  sleep 0.5
+  pid=$(cat "$home/page.pid" 2>/dev/null) || pid=''
+  if [ -n "$pid" ]; then
+    session=$(python3 -c 'import os, sys; print(os.getsid(int(sys.argv[1])))' "$pid" 2>/dev/null) || session=''
+    kill "$pid" 2>/dev/null || true
+  fi
+  [ "$rc" -eq 0 ] || fail "serve did not start the page: $(cat "$home/serve.err")"
+  [ -n "$pid" ] || fail "the page never started"
+  [ -n "$session" ] || fail "the page died with its caller's process group"
+  [ "$session" = "$pid" ] || fail "the page is not in its own session"
+  pass "without setsid a page started by serve outlives its caller's process group"
+}
+
 test_a_new_hold_lifecycle_gets_a_new_item() {
   local home first second item
   home=$(page_home lifecycle)
@@ -881,6 +927,7 @@ test_cleanup_raises_sibling_notices
 test_the_link_is_localhost_and_tailscale_is_only_an_extra
 test_serve_adopts_an_active_service
 test_serve_starts_the_page_without_the_callers_settings
+test_serve_detaches_the_page_without_setsid
 test_a_new_hold_lifecycle_gets_a_new_item
 test_sync_rebuilds_a_lost_page_and_registers_the_listener
 test_start_syncs_although_the_server_cannot_start
