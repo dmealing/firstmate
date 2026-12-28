@@ -850,7 +850,15 @@ cmd_sync() {
         retire_older_for_current "$record" "$key" || rc=1
       fi
     elif [ "$pub_rc" -eq 2 ]; then
-      printf 'fm-quarterdeck: Quarterdeck refused %s: %s\n' "$(jq -r '.id' <<<"$record")" "${PUBLISH_ERROR:-refused}" >&2
+      id=$(jq -r '.id' <<<"$record")
+      printf 'fm-quarterdeck: Quarterdeck refused %s: %s\n' "$id" "${PUBLISH_ERROR:-refused}" >&2
+      if fm_quarterdeck_slug_valid "$id"; then
+        key=$(fm_quarterdeck_key "$HOME_ID" "$id" "$(fm_quarterdeck_call_generation "$STATE" "$record")")
+        # shellcheck disable=SC2034 # Read by fm_plan_report_refusal in bin/fm-plan-questions-lib.sh.
+        FM_PLAN_REFUSAL_ERROR=${PUBLISH_ERROR:-refused}
+        fm_plan_report_refusal "$(jq -cn --arg key "$key" --arg q "$(jq -r '.hold_reason // .title // ""' <<<"$record")" \
+          '{kind: "question", key: $key, args: ["--question", $q]}')" || rc=1
+      fi
       refused=1
     else
       [ -z "$PUBLISH_ERROR" ] || printf 'fm-quarterdeck: %s\n' "$PUBLISH_ERROR" >&2

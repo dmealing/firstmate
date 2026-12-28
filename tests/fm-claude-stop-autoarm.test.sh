@@ -2554,6 +2554,57 @@ test_host_lost_handback_reaches_main_after_the_alarm() {
   pass "auto-arm: a lost host hand-back still reaches main after the attended alarm"
 }
 
+test_host_lost_handback_after_alarm_preserves_notice_session_binding() {
+  local dir out status before after
+  dir=$(make_primary_dir "$TMP_ROOT/host-alarmed-preserves-binding")
+  mkdir -p "$dir/config"
+  rm -f "$dir/config/supervision-host-off"
+  : > "$dir/state/task.meta"
+  write_host_fixture "$dir" lost-handback
+  # Session A holds an interrupted failure notice carrying its session binding,
+  # plus the attended alarm and exhausted budget.
+  out=$(
+    printf '%s\n' '{"session_id":"sess-A","stop_hook_active":false}' \
+      | FM_HOME="$dir" "$FAKE_CLAUDE" -c '
+          printf "%s\n" "$$" > "$FM_HOME/state/.lock"
+          export CLAUDE_CODE_SESSION_ID=sess-A CLAUDE_PID=$$
+          printf "sess-A\n" > "$FM_HOME/state/.lock-session"
+          . "$FM_HOME/bin/fm-wake-lib.sh"
+          . "$FM_HOME/bin/fm-session-lock-lib.sh"
+          identity=$(fm_session_pid_identity "$$")
+          [ -n "$identity" ] || exit 91
+          printf "session_identity=%s\nsession_id=sess-A\n" "$identity" > "$FM_HOME/state/.claude-autoarm-failure-notified"
+          : > "$FM_HOME/state/.claude-autoarm-failure-alarmed"
+          printf "session=sess-A\ncount=4\nepoch=1\n" > "$FM_HOME/state/.turnend-claude-blocks"
+          cp "$FM_HOME/state/.claude-autoarm-failure-notified" "$FM_HOME/state/notice-before"
+          "$FM_HOME/bin/fm-claude-stop-autoarm.sh"
+        ' 2>&1
+  ); status=$?
+  expect_code 2 "$status" "post-alarm lost hand-back must still deliver exit 2: $out"
+  assert_contains "$out" "signal: fixture.status" "post-alarm lost hand-back dropped wake lines: $out"
+  before=$(cat "$dir/state/notice-before")
+  after=$(cat "$dir/state/.claude-autoarm-failure-notified")
+  [ "$before" = "$after" ] \
+    || fail "post-alarm lost hand-back altered or truncated the session-bound notice: before=[$before] after=[$after]"
+  # Session B now replaces session A and takes a claim: because session A's
+  # binding survived in the notice, session B resets the interrupted episode.
+  write_host_fixture "$dir" stood-down
+  out=$(
+    printf '%s\n' '{"session_id":"sess-B","stop_hook_active":false}' \
+      | FM_HOME="$dir" "$FAKE_CLAUDE" -c '
+          printf "%s\n" "$$" > "$FM_HOME/state/.lock"
+          export CLAUDE_CODE_SESSION_ID=sess-B CLAUDE_PID=$$
+          printf "sess-B\n" > "$FM_HOME/state/.lock-session"
+          "$FM_HOME/bin/fm-claude-stop-autoarm.sh"
+        ' 2>&1
+  ); status=$?
+  expect_code 0 "$status" "replacement session B stand-down failed: $out"
+  assert_absent "$dir/state/.claude-autoarm-failure-notified" "replacement session B did not clear session A notice"
+  assert_absent "$dir/state/.claude-autoarm-failure-alarmed" "replacement session B did not clear session A alarm"
+  assert_absent "$dir/state/.turnend-claude-blocks" "replacement session B did not clear session A budget"
+  pass "auto-arm: post-alarm lost hand-back preserves notice session binding so a replacement session still resets"
+}
+
 test_host_crash_is_retried_then_reported() {
   local dir out status
   dir=$(make_primary_dir "$TMP_ROOT/host-crash")
@@ -2790,6 +2841,7 @@ test_host_benign_rewake_refusal_opens_no_failure_episode
 test_host_lost_handback_notifies_once_per_episode
 test_host_lost_announced_handback_notifies_once_per_episode
 test_host_lost_handback_reaches_main_after_the_alarm
+test_host_lost_handback_after_alarm_preserves_notice_session_binding
 test_host_crash_is_retried_then_reported
 test_arguments_never_arm
 test_fm_lock_status_still_works_with_shared_lib

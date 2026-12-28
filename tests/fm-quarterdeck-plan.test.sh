@@ -465,6 +465,40 @@ test_question_with_origin_adds_no_plan_task() {
   pass "a question with an origin adds no task to the Plan even with questions=plan off"
 }
 
+test_sync_refusal_lifts_hold_and_wakes_main_while_exit1_keeps_hold() {
+  local home out queue
+  # Home without questions=plan: hold succeeds while Quarterdeck is down (exit 1).
+  home=$(plan_home sync-refuse work-a work-b)
+  sed -i.bak '/^questions=/d' "$home/config/quarterdeck"
+  add_work "$home" work-a
+  add_work "$home" work-b
+  : > "$home/plan-down"
+  ask_on "$home" work-a >/dev/null 2>&1 || fail "hold while Quarterdeck is down must succeed"
+  ask_on "$home" work-b >/dev/null 2>&1 || fail "hold on work-b while Quarterdeck is down must succeed"
+  # 1. Transient exit-1 failure on sync keeps both holds and wakes nobody with plan-refused.
+  if in_plan "$home" quarterdeck sync >/dev/null 2>&1; then
+    fail "sync succeeded while Quarterdeck returned exit 1"
+  fi
+  assert_contains "$(tasks_in "$home" show work-a --full)" "hold_kind: captain" "exit 1 on sync lifted hold on work-a"
+  assert_contains "$(tasks_in "$home" show work-b --full)" "hold_kind: captain" "exit 1 on sync lifted hold on work-b"
+  assert_not_contains "$(cat "$home/state/.wake-queue" 2>/dev/null || true)" "plan-refused" \
+    "exit 1 on sync falsely emitted a plan-refused wake"
+  # 2. Quarterdeck comes back and explicitly refuses with exit 2 on sync:
+  #    lifts the hold and wakes main with the refusal reason.
+  rm -f -- "$home/plan-down"
+  printf '2\nerror: Lavish page Review board has no listener\n' > "$home/page-refuse"
+  if out=$(in_plan "$home" quarterdeck sync 2>&1); then
+    fail "sync succeeded despite an exit-2 refusal: $out"
+  fi
+  assert_contains "$out" "Lavish page Review board has no listener" "sync omitted refusal reason: $out"
+  assert_contains "$(tasks_in "$home" show work-a --full)" "held: no" "exit-2 refusal on sync did not lift hold on work-a"
+  assert_contains "$(tasks_in "$home" show work-b --full)" "held: no" "exit-2 refusal on sync did not lift hold on work-b"
+  queue=$(cat "$home/state/.wake-queue" 2>/dev/null || true)
+  assert_contains "$queue" "plan-refused work-a" "exit-2 refusal on sync did not wake main for work-a: $queue"
+  assert_contains "$queue" "Lavish page Review board has no listener" "sync refusal wake omitted reason: $queue"
+  pass "sync lifts the hold and wakes main on an explicit refusal, while exit 1 keeps the hold for retry"
+}
+
 test_question_lands_on_its_work
 test_marked_answer_needs_words
 test_question_row_uses_its_origin
@@ -483,4 +517,5 @@ test_ready_follows_the_plan_order
 test_refused_question_is_not_saved_and_leaves_no_hold
 test_waiting_question_refused_on_read_back_is_dropped_and_reported
 test_question_with_origin_adds_no_plan_task
+test_sync_refusal_lifts_hold_and_wakes_main_while_exit1_keeps_hold
 require_no_writes_outside_quarterdeck_home

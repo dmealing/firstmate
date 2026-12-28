@@ -916,7 +916,9 @@ if [ "$ACTIONABLE" -eq 1 ]; then
     [ ! -e "$FAILURE_NOTICE" ] || [ -e "$FAILURE_ALARM" ] \
       || autoarm_exit_suppressed 'firstmate watcher auto-arm hand-back still uncommitted - the supervision host returned an actionable wake, but its rewake could not be committed, and the failure episode notice was already consumed'
     printf 'firstmate watcher auto-arm FAILED - the supervision host returned an actionable wake, but its rewake could not be committed.\n' >&2
-    if autoarm_commit failed "$FAILURE_NOTICE"; then
+    HAND_BACK_MARKER=''
+    [ -e "$FAILURE_NOTICE" ] || HAND_BACK_MARKER=$FAILURE_NOTICE
+    if autoarm_commit failed "$HAND_BACK_MARKER"; then
       [ -z "$OUT" ] || rm -f "$OUT" 2>/dev/null || true
       exit 2
     fi

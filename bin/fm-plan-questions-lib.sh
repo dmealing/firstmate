@@ -272,16 +272,19 @@ fm_plan_waiting_unlock() { fm_lock_release "$STATE/.plan-waiting.lock" 2>/dev/nu
 # or is being asked (<asking>, its line). Returns non-zero when the wake could
 # not be written.
 fm_plan_report_refusal() {  # <line> [<asking-line>]
-  local line=$1 asking=${2:-} key task question reason hold newest
+  local line=$1 asking=${2:-} key task question reason hold newest='' waiting_file
   key=$(jq -r '.key' <<<"$line")
   question=$(jq -r '.args as $a | $a[($a | index("--question")) + 1]' <<<"$line")
   reason=${FM_PLAN_REFUSAL_ERROR:-$FM_PLAN_WRITE_ERROR}
   fm_quarterdeck_parse_key "$key" || return 1
   task=$FM_QUARTERDECK_KEY_TASK
-  newest=$(jq -Rrn --arg task "${key%:*:*}:" '[inputs | fromjson? | objects
-    | select(.kind == "question" and (.key | type) == "string" and (.key | startswith($task)))] | last | .key // empty' \
-    "$(fm_plan_waiting_file)")
-  if [ "$newest" != "$key" ] || { [ -n "$asking" ] && jq -e --argjson old "$line" --arg task "${key%:*:*}:" \
+  waiting_file=$(fm_plan_waiting_file)
+  if [ -s "$waiting_file" ]; then
+    newest=$(jq -Rrn --arg task "${key%:*:*}:" '[inputs | fromjson? | objects
+      | select(.kind == "question" and (.key | type) == "string" and (.key | startswith($task)))] | last | .key // empty' \
+      "$waiting_file")
+  fi
+  if { [ -n "$newest" ] && [ "$newest" != "$key" ]; } || { [ -n "$asking" ] && jq -e --argjson old "$line" --arg task "${key%:*:*}:" \
     '.kind == "question" and (.key | startswith($task)) and .args != $old.args' <<<"$asking" >/dev/null 2>&1; }; then
     hold='a newer question for the task decides its hold'
   else
