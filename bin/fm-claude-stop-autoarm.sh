@@ -118,7 +118,9 @@
 #     that knows no automatic continuation remains, so once this session's
 #     consumed block count is over the guard's budget it commits the alarm in
 #     the same owned critical section as its failed-suppressed write and
-#     delivers the one loud final rewake; later generations exit 0.
+#     delivers the one loud final rewake; later generations exit 0, except one
+#     carrying a real event (including a lost supervision-host hand-back),
+#     which still exits 2.
 #   - StopFailure storm bound: an error-ended turn can precede another error
 #     end when the API is still down, and no Stop phase runs to charge the
 #     guard's block budget, so every StopFailure-triggered exit-2
@@ -569,11 +571,13 @@ autoarm_alarm_banner() {
 
 # The one terminal exhaustion decision every failed-suppressed continuation
 # goes through - the ordinary exhausted failure, a lost supervision-host
-# hand-back, an interruption, and a refused healthy-watcher reset alike - so
-# none of them can commit another retry once the episode's attended alarm is
-# due (bin/fm-turnend-guard.sh --claude steps aside for every open claim, so a
-# path that skipped this decision could burn the block budget forever with no
-# participant alarming). In order: commit the attended alarm with the one loud
+# hand-back before the alarm, an interruption, and a refused healthy-watcher
+# reset alike - so none of them can commit another retry once the episode's
+# attended alarm is due (bin/fm-turnend-guard.sh --claude steps aside for every
+# open claim, so a path that skipped this decision could burn the block budget
+# forever with no participant alarming). A lost hand-back after the alarm skips
+# it, because a real event must still be delivered. In order: commit the
+# attended alarm with the one loud
 # final rewake; close clean when a verified healthy watcher lets the episode
 # reset; otherwise commit failed-suppressed. <cause> says why this continuation
 # is suppressed, and the appended clause states the outcome the commit actually
