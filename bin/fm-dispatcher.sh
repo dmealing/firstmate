@@ -25,8 +25,7 @@
 # docs/dispatcher.md owns the design and the switch-on, check, and switch-back
 # steps; bin/fm-dispatcher-lib.sh owns the opt-in, the ownership rule, and the
 # records. `run` refuses to start unless the home has config/dispatcher,
-# config/fleet-ledger (the journal) and config/quarterdeck (Quarterdeck;
-# legacy config/attention-ledger is also accepted for one release).
+# config/fleet-ledger (the journal) and config/quarterdeck (Quarterdeck).
 #
 # EACH PASS: write the beat; keep bin/fm-watch.sh running; have bin/fm-router.sh
 # log and class the queue; queue the follow-ups that are due; make news of an
@@ -111,7 +110,7 @@ fingerprint() {
   local name
   {
     cat "$SCRIPT_DIR"/*.sh "$SCRIPT_DIR"/backends/*.sh 2>/dev/null
-    for name in dispatcher fleet-ledger quarterdeck attention-ledger; do
+    for name in dispatcher fleet-ledger quarterdeck; do
       [ ! -e "$CONFIG/$name" ] || { printf '%s\n' "$name"; cat "$CONFIG/$name" 2>/dev/null; }
     done
   } | cksum
@@ -141,7 +140,7 @@ planned_test() {  # <minutes>|off
 missing_setting() {
   fm_dispatcher_enabled "$CONFIG" || { printf 'config/dispatcher is absent'; return 0; }
   [ -e "$CONFIG/fleet-ledger" ] || { printf 'config/fleet-ledger is absent, so there is no journal'; return 0; }
-  [ -e "$CONFIG/quarterdeck" ] || [ -e "$CONFIG/attention-ledger" ] || { printf 'config/quarterdeck is absent, so news has nowhere to go'; return 0; }
+  [ -e "$CONFIG/quarterdeck" ] || { printf 'config/quarterdeck is absent, so news has nowhere to go'; return 0; }
   return 1
 }
 

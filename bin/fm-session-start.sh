@@ -66,7 +66,7 @@
 #                       always safe, always runs. With config/pr-follow
 #                       present, one line then points to the follow rules
 #                       in docs/configuration.md. With
-#                       config/quarterdeck (or legacy config/attention-ledger)
+#                       config/quarterdeck
 #                       present, one line prints the Quarterdeck link; a full
 #                       locked start also runs bin/fm-quarterdeck.sh start
 #                       detached at step 1.
@@ -842,7 +842,7 @@ if [ "$READ_ONLY" -eq 0 ]; then
   # Opt-in Quarterdeck (docs/quarterdeck.md): make sure its server is
   # up, its answer listener is registered, and its items are current, detached
   # so the digest never waits on it. Off costs one file test.
-  if [ "$REEMIT" -eq 0 ] && { [ -e "$CONFIG/quarterdeck" ] || [ -e "$CONFIG/attention-ledger" ]; }; then
+  if [ "$REEMIT" -eq 0 ] && [ -e "$CONFIG/quarterdeck" ]; then
     FM_HOME="$FM_HOME" FM_STATE_OVERRIDE="$STATE" FM_CONFIG_OVERRIDE="$CONFIG" \
       "$SCRIPT_DIR/fm-quarterdeck.sh" start </dev/null >/dev/null 2>&1 &
   fi
@@ -1275,7 +1275,7 @@ print_file_or_absent "$DATA/learnings.md" "data/learnings.md"
 if [ -e "$CONFIG/pr-follow" ]; then
   printf 'PR following is enabled: for follow or unfollow requests, read %s/docs/configuration.md (Explicit PR follows).\n' "$FM_ROOT"
 fi
-if [ -e "$CONFIG/quarterdeck" ] || [ -e "$CONFIG/attention-ledger" ]; then
+if [ -e "$CONFIG/quarterdeck" ]; then
   quarterdeck_links=$(FM_HOME="$FM_HOME" FM_STATE_OVERRIDE="$STATE" FM_CONFIG_OVERRIDE="$CONFIG" "$SCRIPT_DIR/fm-quarterdeck.sh" url 2>/dev/null || true)
   printf 'Quarterdeck: %s (captain calls publish there; contract in %s/docs/quarterdeck.md).\n' \
     "${quarterdeck_links%%$'\n'*}" "$FM_ROOT"

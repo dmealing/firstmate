@@ -104,7 +104,7 @@ When a waiting task's lease is held, that item names the lease, and the event ca
 
 - A Claude primary, because the Stop and prompt hooks above are Claude's.
 - `config/fleet-ledger`, which holds the journal.
-- `config/quarterdeck` (or legacy `config/attention-ledger`), with a Quarterdeck command that accepts `info` items.
+- `config/quarterdeck`, with a Quarterdeck command that accepts `info` items.
 
 The service refuses to start without either file.
 
@@ -112,25 +112,17 @@ The service refuses to start without either file.
 
 Do this for one home at a time, from that home's directory, with `FM_HOME` set to it.
 
-1. Read the replay for this home first.
-   `bin/fm-decision-replay.sh --help` explains how to replay recorded wakes without running any command, and the judge sheet it writes is for someone who did not build the change.
-   Do not switch on while a judged replay shows an event the captain needed and was not told about.
-2. Create the two required files if they are absent, then opt in:
+1. Create the two required files if they are absent, then opt in:
 
    ```sh
    touch "$FM_HOME/config/fleet-ledger"
-   [ -e "$FM_HOME/config/attention-ledger" ] && [ ! -e "$FM_HOME/config/quarterdeck" ] \
-     && mv "$FM_HOME/config/attention-ledger" "$FM_HOME/config/quarterdeck"
    touch "$FM_HOME/config/quarterdeck"
    touch "$FM_HOME/config/dispatcher"
    ```
 
-   If `config/attention-ledger` exists, the `mv` keeps its settings.
-   A new empty `config/quarterdeck` beside it would shadow it and change the home id.
-
    [`configuration.md`](configuration.md#dispatcher-configdispatcher) describes what the file may hold.
-3. Restart the home's primary session, so it runs the current hooks.
-4. Install the service, with one unit name per home:
+2. Restart the home's primary session, so it runs the current hooks.
+3. Install the service, with one unit name per home:
 
    ```sh
    bin/fm-dispatcher.sh unit > ~/.config/systemd/user/fm-dispatcher-<home>.service

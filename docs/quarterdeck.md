@@ -7,20 +7,18 @@ This page is the contract between firstmate and Quarterdeck.
 ## Turning it on and off
 
 Create `config/quarterdeck` in a firstmate home to turn Quarterdeck on for that home, and delete it to turn it off.
-If the home has `config/attention-ledger`, run `mv config/attention-ledger config/quarterdeck` instead of creating a new file; an empty `config/quarterdeck` shadows the old file and drops its settings, including the home id.
-For one release, `config/attention-ledger` remains accepted as a compatibility alias when `config/quarterdeck` is absent so existing homes keep publishing without interruption; when both exist, `config/quarterdeck` takes precedence.
 The flag is local, gitignored, per home, and not inherited by second mate homes, so each home that should publish needs its own flag.
-While both files are absent, each producer performs one file-existence test and nothing else.
-A listener registered earlier sees that both files are gone and retires its own source without raising a notification.
+While the file is absent, each producer performs one file-existence test and nothing else.
+A listener registered earlier sees that the file is gone and retires its own source without raising a notification.
 
 The file may stay empty.
 Optional `key=value` lines tune it; blank lines and `#` comments are ignored, and the last value of a key wins:
 
 | Key | Default | Meaning |
 | --- | --- | --- |
-| `cli` | `firstmate-quarterdeck`, then `attention-axi` | The Quarterdeck command, a name on `PATH`. |
-| `web` | `firstmate-quarterdeck-web`, then `attention-axi-web` | The Quarterdeck server command, a name on `PATH`. |
-| `unit` | `firstmate-quarterdeck-web.service attention-axi-web.service` | User service units to adopt or start, space-separated. |
+| `cli` | `firstmate-quarterdeck` | The Quarterdeck command, a name on `PATH`. |
+| `web` | `firstmate-quarterdeck-web` | The Quarterdeck server command, a name on `PATH`. |
+| `unit` | `firstmate-quarterdeck-web.service` | User service units to adopt or start, space-separated. |
 | `port` | `4380` | The server's port. |
 | `url` | `http://127.0.0.1:<port>/`, plus a separate remote link while Tailscale is up | The link firstmate prints first; setting it makes it the only link and drops the remote one. |
 | `home-id` | the second mate identity, else `main` | This home's id in item keys and as the Quarterdeck session. |
@@ -28,8 +26,6 @@ Optional `key=value` lines tune it; blank lines and `#` comments are ignored, an
 | `repo` | none | The GitHub repository, `<owner>/<name>`, that [installs](#installing-a-new-version) come from. |
 | `questions` | off | `plan` writes this home's questions, answers and holds straight to the Plan; see [Questions in the Plan](#questions-in-the-plan). |
 | `auto-recheck-days` | off | File one re-check request per aged call at most every N days. Each newly filed request raises one `check: reconcile-request <id>` notification. |
-
-For one release, the old command names (`bin/fm-attention.sh`, `bin/fm-attention-lib.sh`, and `bin/fm-procevent-attention.sh`), the legacy `FM_ATTENTION_*` environment overrides, and any already-registered `attention-<home-id>` listener continue working alongside the `quarterdeck` names.
 
 ## One home per id
 
@@ -109,7 +105,7 @@ The supervision cycle does this by itself once the installed page command offers
 `bin/fm-captain-hold.sh` calls `bin/fm-quarterdeck.sh` itself, so nothing depends on an agent remembering:
 
 - `hold` publishes the item after the hold is recorded.
-  With `config/quarterdeck` (or legacy `config/attention-ledger`) present, a new captain hold must declare what it asks before anything is written: a decision needs at least two `--option` values and `--recommend`, `--needs action` needs neither, and any local file under this home's `data/` named in the reason, options, consequences, or recommendation must be attached with `--document` (folders cannot be attached and are always refused).
+  With `config/quarterdeck` present, a new captain hold must declare what it asks before anything is written: a decision needs at least two `--option` values and `--recommend`, `--needs action` needs neither, and any local file under this home's `data/` named in the reason, options, consequences, or recommendation must be attached with `--document` (folders cannot be attached and are always refused).
   Put the question itself in `--reason`, and when there are several questions run `hold` once per question with its own task id, options, and recommendation, giving every question of one topic the same `--origin`.
   Repeating an already-open captain hold keeps working without those flags, and older undeclared captain holds stay on Quarterdeck; changing `--reason` on an open captain card records a replaced-question reconcile under the acting supervisor and closes the old card, while repeating the identical `--reason` adds no record.
   Paused or queued work that asks nothing of the captain uses `bin/fm-captain-hold.sh pause`, which holds it as `parked` and never raises a card.
@@ -157,8 +153,12 @@ Without the line nothing in this section happens, and a home without Quarterdeck
 
 ### While the Plan is away
 
-The Plan is away when `work-axi` is missing, fails, or takes over 5 seconds, or when the Plan does not know this home (`fleetHomes` in Quarterdeck's `config.json`).
-The record then goes into `state/plan-waiting.jsonl`, and a new question is reported as `actionable:` and as one `check: plan-waiting <id>` notification, so firstmate shows it to the captain at once.
+The Plan is away when `work-axi` is missing, fails transiently, or takes over 5 seconds, or when the Plan does not know this home (`fleetHomes` in Quarterdeck's `config.json`).
+When the Plan or Quarterdeck answers and refuses a question (exit code 2 or structured JSON `"refused": true`), it is not saved to `state/plan-waiting.jsonl`, leaves no hold behind, prints the reason, and exits non-zero.
+Every other failure, including an exit 1 without that field, saves the question for later.
+A waiting question that is refused when it is read back leaves the file, is logged as `refused`, has its hold lifted unless a newer question for the task decides it, and raises one `check: plan-refused <task>` notification with the key, the question, the reason and what happened to the hold.
+If that notification cannot be written, the line stays.
+A saved record then goes into `state/plan-waiting.jsonl`, and a new question is reported as `actionable:` and as one `check: plan-waiting <id>` notification, so firstmate shows it to the captain at once.
 `sync`, and every later write, reads the file back in order.
 Each line is applied once by its key; a line the Plan does not take stays, and so does every later line with that key, so an answer never goes before its question.
 Session-end records (`fm-plan-session-lib.sh`) use the same file when the Plan is away.
@@ -192,7 +192,6 @@ When a session relays a question that a second mate's own page item already carr
 ## Answers coming back
 
 Each flagged home binds and registers one process-event source, `quarterdeck-<home-id>`, run by `bin/fm-procevent-quarterdeck.sh`.
-If a home still has the pre-rename `attention-<home-id>` listener registered, `listen` and `sync` leave it in place rather than registering a duplicate, and `bin/fm-procevent-attention.sh` delegates to `bin/fm-procevent-quarterdeck.sh` until that listener is retired and replaced by `quarterdeck-<home-id>`.
 The listener keeps collecting through a long turn, even while the home's supervision cycle is down, for as long as the session that holds the home's lock is alive.
 For a captain call it reports only answers to keys this home published and still records, so each home feeds only its own backlog.
 A notice the home posted with `fyi` belongs to no task, so what the captain does on one goes to firstmate instead: a reply, a snooze, or a re-check becomes one deduplicated inbox note (`bin/fm-inbox.sh`) that holds the captain's words and the notice's title and body, with no second process-event wake.

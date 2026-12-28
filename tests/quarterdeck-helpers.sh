@@ -20,7 +20,6 @@ export QUARTERDECK_HOME="$TMP_ROOT/quarterdeck"
 export ATTENTION_AXI_HOME="$TMP_ROOT/attention-axi"
 export XDG_DATA_HOME="$TMP_ROOT/xdg-data"
 export FM_QUARTERDECK_RUNTIME_DIR="$TMP_ROOT/runtime"
-export FM_ATTENTION_RUNTIME_DIR="$TMP_ROOT/runtime"
 export ATTENTION_AXI_WEB_PORT=1
 export QUARTERDECK_WEB_PORT=1
 mkdir -p "$XDG_DATA_HOME" "$FM_QUARTERDECK_RUNTIME_DIR" "$TMP_ROOT/user-home"
@@ -142,6 +141,11 @@ esac
 save() { printf '%s\n' "$1" > "$store.tmp" && mv "$store.tmp" "$store"; }
 case "$cmd" in
   add)
+    if [ -f "${store%/*}/page-refuse" ]; then
+      rc=$(sed -n '1p' "${store%/*}/page-refuse")
+      tail -n +2 "${store%/*}/page-refuse"
+      exit "${rc:-2}"
+    fi
     key=$1; shift
     item=$(jq -c --arg k "$key" '[.[] | select(.key == $k)][0] // {key:$k,status:"open",acknowledged:false,answer:null,options:[],links:[],actions:[]}' "$store")
     seen=' '
@@ -393,7 +397,6 @@ case "$cmd" in
 esac
 SH
   chmod +x "$home/fakebin/firstmate-quarterdeck"
-  ln -sf firstmate-quarterdeck "$home/fakebin/attention-axi"
   cat > "$home/fakebin/systemctl" <<'SH'
 #!/usr/bin/env bash
 exit 3
@@ -402,13 +405,12 @@ SH
 #!/usr/bin/env bash
 exit 127
 SH
-  cp "$home/fakebin/firstmate-quarterdeck-web" "$home/fakebin/attention-axi-web"
   cat > "$home/fakebin/tailscale" <<'SH'
 #!/usr/bin/env bash
 exit 1
 SH
   chmod +x "$home/fakebin/systemctl" "$home/fakebin/firstmate-quarterdeck-web" \
-    "$home/fakebin/attention-axi-web" "$home/fakebin/tailscale"
+    "$home/fakebin/tailscale"
 }
 
 page_home() {  # <name> [flag-file-lines]
@@ -525,6 +527,11 @@ done
 case "$cmd" in
   ask)
     known "$ref"
+    if [ -f "$home/plan-refuse" ]; then
+      rc=$(sed -n '1p' "$home/plan-refuse")
+      tail -n +2 "$home/plan-refuse"
+      exit "${rc:-2}"
+    fi
     k=${f[public-key]}
     new=$(jq -cn --arg k "$k" --arg w "$ref" --arg t "${f[title]}" --arg q "${f[question]}" --arg n "${f[needs]:-decision}" \
       --argjson o "$options" --argjson nw "${words:-null}" '{key: $k, work: $w, title: $t, question: $q, needs: $n, meanings: $o}

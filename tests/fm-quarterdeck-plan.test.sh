@@ -326,6 +326,179 @@ test_ready_follows_the_plan_order() {
   pass "the ready list shows the Plan's order first and keeps what the Plan does not list yet"
 }
 
+test_refused_question_is_not_saved_and_leaves_no_hold() {
+  local home out err rc show
+  # 1. questions=plan ON, existing work item: work-axi ask refuses with exit 2.
+  home=$(plan_home refuse-on-work work-a)
+  add_work "$home" work-a
+  printf '2\n{"error":"Lavish page Review board has no listener","help":"run bin/fm-procevent-lavish.sh arm <page file>, then ask again"}\n' \
+    > "$home/plan-refuse"
+  rc=0
+  out=$(ask_on "$home" work-a 2>"$home/refuse.err") || rc=$?
+  err=$(cat "$home/refuse.err")
+  [ "$rc" -ne 0 ] || fail "refused work-axi ask exited 0 (out=$out err=$err)"
+  [ -z "$out" ] || fail "refused hold printed task id to stdout: $out"
+  assert_contains "$err" "Lavish page Review board has no listener" "stderr omitted refusal reason: $err"
+  assert_contains "$err" "fm-procevent-lavish.sh arm" "stderr omitted what to do: $err"
+  assert_not_contains "$err" "the Plan is away" "refusal was misreported as the Plan being away: $err"
+  [ ! -s "$home/state/plan-waiting.jsonl" ] || fail "refused question was saved to plan-waiting.jsonl: $(cat "$home/state/plan-waiting.jsonl")"
+  [ ! -s "$home/state/plan-waiting.log.jsonl" ] || fail "refused question was logged as waiting: $(cat "$home/state/plan-waiting.log.jsonl")"
+  assert_not_contains "$(cat "$home/state/.wake-queue" 2>/dev/null || true)" "plan-waiting" "refused question appended a plan-waiting wake"
+  show=$(tasks_in "$home" show work-a --full)
+  assert_contains "$show" "held: no" "refused question left a hold behind on work-a: $show"
+  [ -z "$(find "$home/state/quarterdeck/items" -name '*.rec' 2>/dev/null)" ] \
+    || fail "refused question left a quarterdeck .rec file behind"
+
+  # 2. questions=plan ON, existing work item: exit 1 with structured {"refused":true}.
+  printf '1\n{"refused":true,"error":"card rejected by validator","help":"fix the attached page first"}\n' \
+    > "$home/plan-refuse"
+  rc=0
+  out=$(ask_on "$home" work-a 2>"$home/refuse-json.err") || rc=$?
+  err=$(cat "$home/refuse-json.err")
+  [ "$rc" -ne 0 ] || fail "structured-refusal ask exited 0 (out=$out err=$err)"
+  [ -z "$out" ] || fail "structured-refusal hold printed stdout: $out"
+  assert_contains "$err" "card rejected by validator" "stderr omitted structured refusal reason: $err"
+  assert_contains "$err" "fix the attached page first" "stderr omitted structured refusal help: $err"
+  [ ! -s "$home/state/plan-waiting.jsonl" ] || fail "structured refusal was saved to plan-waiting.jsonl"
+  assert_contains "$(tasks_in "$home" show work-a --full)" "held: no" "structured refusal left a hold behind"
+
+  # 3. Contrast: exit 1 with no refused field (even if message looks similar) still waits.
+  printf '1\n{"error":"temporary backend lock"}\n' > "$home/plan-refuse"
+  rc=0
+  out=$(ask_on "$home" work-a 2>"$home/away.err") || rc=$?
+  [ "$rc" -eq 0 ] || fail "transient exit 1 did not save for retry (rc=$rc err=$(cat "$home/away.err"))"
+  [ "$(waiting_kinds "$home")" = 'question ' ] || fail "transient exit 1 did not save to plan-waiting.jsonl"
+  rm -f -- "$home/plan-refuse"
+
+  # 4. questions=plan ON, new captain-only row via firstmate-quarterdeck fallback refusing (exit 2).
+  home=$(plan_home refuse-on-new)
+  printf '2\nerror: Lavish page Review board has no listener\nhelp: run bin/fm-procevent-lavish.sh arm <page file>, then ask again\n' \
+    > "$home/page-refuse"
+  rc=0
+  out=$(in_plan "$home" captain hold q-on-new --title "Review board" --reason "$QUESTION" \
+    --needs decision --option yes --option no --recommend yes 2>"$home/refuse-new.err") || rc=$?
+  err=$(cat "$home/refuse-new.err")
+  [ "$rc" -ne 0 ] || fail "refused new captain row exited 0 (out=$out err=$err)"
+  [ -z "$out" ] || fail "refused new captain row printed stdout: $out"
+  assert_contains "$err" "Lavish page Review board has no listener" "fallback refusal omitted reason: $err"
+  assert_contains "$err" "fm-procevent-lavish.sh arm" "fallback refusal omitted what to do: $err"
+  [ ! -s "$home/state/plan-waiting.jsonl" ] || fail "fallback refusal was saved to plan-waiting.jsonl"
+  if tasks_in "$home" show q-on-new >/dev/null 2>&1; then
+    fail "refused new captain row left q-on-new in the backlog"
+  fi
+  [ -z "$(find "$home/state/quarterdeck/items" -name '*.rec' 2>/dev/null)" ] \
+    || fail "fallback refusal left a .rec file behind"
+
+  # 5. questions=plan OFF: refusal on a new row removes it, and refusal on a
+  #    previously parked work item restores its parked hold instead of leaving a captain hold.
+  home=$(plan_home refuse-off work-parked)
+  sed -i.bak '/^questions=/d' "$home/config/quarterdeck"
+  add_work "$home" work-parked
+  tasks_in "$home" hold work-parked --reason "waiting on upstream" --kind parked --until 2099-05-01 >/dev/null \
+    || fail "could not set initial parked hold"
+  printf '2\nerror: Lavish page Review board has no listener\nhelp: run bin/fm-procevent-lavish.sh arm <page file>, then ask again\n' \
+    > "$home/page-refuse"
+  rc=0
+  out=$(in_plan "$home" captain hold q-off-new --title "Review board" --reason "$QUESTION" \
+    --needs decision --option yes --option no --recommend yes 2>"$home/refuse-off-new.err") || rc=$?
+  err=$(cat "$home/refuse-off-new.err")
+  [ "$rc" -ne 0 ] || fail "questions=plan OFF refused new row exited 0"
+  [ -z "$out" ] || fail "questions=plan OFF refused new row printed stdout: $out"
+  assert_contains "$err" "Lavish page Review board has no listener" "questions=plan OFF omitted reason: $err"
+  assert_contains "$err" "fm-procevent-lavish.sh arm" "questions=plan OFF omitted what to do: $err"
+  if tasks_in "$home" show q-off-new >/dev/null 2>&1; then
+    fail "questions=plan OFF refused new row left q-off-new in the backlog"
+  fi
+  rc=0
+  out=$(ask_on "$home" work-parked 2>"$home/refuse-off-parked.err") || rc=$?
+  [ "$rc" -ne 0 ] || fail "questions=plan OFF refused existing parked row exited 0"
+  show=$(tasks_in "$home" show work-parked --full)
+  assert_contains "$show" "hold_kind: parked" "refusal on parked row did not restore hold_kind: $show"
+  assert_contains "$show" "hold_until: 2099-05-01" "refusal on parked row did not restore hold_until: $show"
+  assert_contains "$show" "waiting on upstream" "refusal on parked row did not restore hold reason: $show"
+  pass "a refused question is not queued, leaves no hold behind, exits non-zero, and prints reason and remedy"
+}
+
+test_waiting_question_refused_on_read_back_is_dropped_and_reported() {
+  local home key queue
+  home=$(plan_home refuse-read-back work-a)
+  add_work "$home" work-a
+  : > "$home/plan-down"
+  ask_on "$home" work-a >/dev/null 2>&1 || fail "the hold failed with the Plan away"
+  key=$(jq -r 'select(.kind == "question") | .key' "$home/state/plan-waiting.jsonl")
+  rm -f -- "$home/plan-down"
+  printf '2\n{"error":"Lavish page Review board has no listener"}\n' > "$home/plan-refuse"
+
+  in_plan "$home" quarterdeck sync >/dev/null 2>&1 || fail "sync failed after reporting the refusal"
+  in_plan "$home" quarterdeck sync >/dev/null 2>&1 || fail "the next sync failed"
+  [ "$(waiting_kinds "$home")" = '' ] || fail "the refused question still waits"
+  [ "$(jq -r 'select(.outcome == "refused") | .key' "$home/state/plan-waiting.log.jsonl")" = "$key" ] \
+    || fail "the refusal was not logged: $(cat "$home/state/plan-waiting.log.jsonl")"
+  assert_contains "$(tasks_in "$home" show work-a --full)" "held: no" "the refused question left its hold"
+  queue=$(grep 'plan-refused' "$home/state/.wake-queue" || true)
+  [ "$(grep -c . <<<"$queue")" = 1 ] || fail "main was not woken exactly once: $queue"
+  assert_contains "$queue" "$key" "the wake omitted the key: $queue"
+  assert_contains "$queue" "$QUESTION" "the wake omitted the question: $queue"
+  assert_contains "$queue" "Lavish page Review board has no listener" "the wake omitted the reason: $queue"
+
+  rm -f -- "$home/plan-refuse"
+  ask_on "$home" work-a >/dev/null 2>&1 || fail "a corrected question was not accepted"
+  [ "$(asks_count "$home")" = 1 ] || fail "the corrected question did not reach the Plan"
+  assert_contains "$(tasks_in "$home" show work-a --full)" "hold_kind: captain" "the corrected question holds nothing"
+  pass "a waiting question refused on read-back is dropped, its hold lifted, and main woken once"
+}
+
+test_question_with_origin_adds_no_plan_task() {
+  local home out
+  home=$(plan_home origin-no-task work-a)
+  # Switch questions=plan OFF to prove hold never records a question as a Plan
+  # task even without questions=plan.
+  sed -i.bak '/^questions=/d' "$home/config/quarterdeck"
+  add_work "$home" work-a
+  out=$(in_plan "$home" captain hold q-from-origin --title "Pick a route" --reason "$QUESTION" \
+    --repo sample --origin work-a --needs decision --option north --option south --recommend north 2>&1) \
+    || fail "hold with origin failed: $out"
+  assert_not_contains "$(cat "$home/plan.log" 2>/dev/null || true)" "add " \
+    "a question with an origin tried to add a task in the Plan: $(cat "$home/plan.log" 2>/dev/null || true)"
+  [ "$(jq -r 'keys | join(" ")' "$home/plan.json")" = work-a ] \
+    || fail "a question with an origin added a Plan task: $(cat "$home/plan.json")"
+  pass "a question with an origin adds no task to the Plan even with questions=plan off"
+}
+
+test_sync_refusal_lifts_hold_and_wakes_main_while_exit1_keeps_hold() {
+  local home out queue
+  # Home without questions=plan: hold succeeds while Quarterdeck is down (exit 1).
+  home=$(plan_home sync-refuse work-a work-b)
+  sed -i.bak '/^questions=/d' "$home/config/quarterdeck"
+  add_work "$home" work-a
+  add_work "$home" work-b
+  : > "$home/plan-down"
+  ask_on "$home" work-a >/dev/null 2>&1 || fail "hold while Quarterdeck is down must succeed"
+  ask_on "$home" work-b >/dev/null 2>&1 || fail "hold on work-b while Quarterdeck is down must succeed"
+  # 1. Transient exit-1 failure on sync keeps both holds and wakes nobody with plan-refused.
+  if in_plan "$home" quarterdeck sync >/dev/null 2>&1; then
+    fail "sync succeeded while Quarterdeck returned exit 1"
+  fi
+  assert_contains "$(tasks_in "$home" show work-a --full)" "hold_kind: captain" "exit 1 on sync lifted hold on work-a"
+  assert_contains "$(tasks_in "$home" show work-b --full)" "hold_kind: captain" "exit 1 on sync lifted hold on work-b"
+  assert_not_contains "$(cat "$home/state/.wake-queue" 2>/dev/null || true)" "plan-refused" \
+    "exit 1 on sync falsely emitted a plan-refused wake"
+  # 2. Quarterdeck comes back and explicitly refuses with exit 2 on sync:
+  #    lifts the hold and wakes main with the refusal reason.
+  rm -f -- "$home/plan-down"
+  printf '2\nerror: Lavish page Review board has no listener\n' > "$home/page-refuse"
+  if out=$(in_plan "$home" quarterdeck sync 2>&1); then
+    fail "sync succeeded despite an exit-2 refusal: $out"
+  fi
+  assert_contains "$out" "Lavish page Review board has no listener" "sync omitted refusal reason: $out"
+  assert_contains "$(tasks_in "$home" show work-a --full)" "held: no" "exit-2 refusal on sync did not lift hold on work-a"
+  assert_contains "$(tasks_in "$home" show work-b --full)" "held: no" "exit-2 refusal on sync did not lift hold on work-b"
+  queue=$(cat "$home/state/.wake-queue" 2>/dev/null || true)
+  assert_contains "$queue" "plan-refused work-a" "exit-2 refusal on sync did not wake main for work-a: $queue"
+  assert_contains "$queue" "Lavish page Review board has no listener" "sync refusal wake omitted reason: $queue"
+  pass "sync lifts the hold and wakes main on an explicit refusal, while exit 1 keeps the hold for retry"
+}
+
 test_question_lands_on_its_work
 test_marked_answer_needs_words
 test_question_row_uses_its_origin
@@ -341,4 +514,8 @@ test_switching_back_keeps_open_questions
 test_switched_off_never_calls_the_plan
 test_overrule_on_open_work_restores_the_question
 test_ready_follows_the_plan_order
+test_refused_question_is_not_saved_and_leaves_no_hold
+test_waiting_question_refused_on_read_back_is_dropped_and_reported
+test_question_with_origin_adds_no_plan_task
+test_sync_refusal_lifts_hold_and_wakes_main_while_exit1_keeps_hold
 require_no_writes_outside_quarterdeck_home

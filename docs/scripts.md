@@ -25,12 +25,11 @@ The shared no-mistakes gate lifecycle boundary is summarized in [architecture.md
 | `fm-dispatcher.sh`       | Run the opt-in, model-free service that gives each wake to a script or to one fresh decision conversation ([contract](dispatcher.md)) |
 | `fm-dispatcher-lib.sh`   | One owner of the rule for who owns a home's wakes, and of the dispatcher's records    |
 | `fm-decision.sh`         | Decide one dispatched event, then journal and acknowledge it                          |
-| `fm-decision-lib.sh`     | Build a decision's message and read its result, shared by the live path and the replay |
+| `fm-decision-lib.sh`     | Build a decision's message and read its result |
 | `fm-followup.sh`         | Record, list, and fire what to look at again on a task's state or at a time           |
 | `fm-look.sh`             | Book a repeat look again by script when none of its recorded facts changed            |
 | `fm-start-gate-lib.sh`   | Run the home's own start gate for a worker start or relaunch made by a dispatcher decision |
 | `fm-catch-up.sh`         | Tell the live session, when the captain types, what was decided since                 |
-| `fm-decision-replay.sh`  | Replay a home's recorded wake events through fresh read-only decision conversations, logging commands instead of running them, within a spend budget |
 | `fm-bearings-snapshot.sh` | Project the bounded remote-ledger fleet snapshot to compact TOON; `--include-prs` adds live GitHub enrichment |
 | `fm-bearings-board.sh`   | Build and arm the stable interactive `/bearings lavish` fleet board                  |
 | `fm-lavish-url.sh`       | Capture a website into an armed Lavish review and route its feedback to a project backlog |
@@ -49,7 +48,6 @@ The shared no-mistakes gate lifecycle boundary is summarized in [architecture.md
 | `fm-backlog-receive.sh`  | Idempotently ingest one confined remote handoff outbox through tasks-axi             |
 | `fm-captain-hold.sh`     | Hold tasks for the captain, record the captain's answers, gate investigation completion, settle declared holds from forge PR evidence, and report record divergence between the status log and the backlog |
 | `fm-decision-hold.sh`    | One-release compatibility shim mapping the retired decision commands onto fm-captain-hold.sh |
-| `fm-notes-audit.sh`      | Run the report-only notes audit on the home's local pi model, refusing without one, and say when the biweekly Sunday run is due |
 | `fm-ask-freshness.sh`    | Check, when the opt-in freshness gate is enabled, that every triage-report row's timestamp is within the allowed age before the row becomes a captain ask |
 | `fm-brief.sh`            | Scaffold ship (explicit `--mode`, plus the project's registered `--forge` and `--pr`), scout, secondmate-charter, and Herdr-lab briefs, with Captain's intent and Firstmate spec subsections on ship/scout |
 | [`fm-change-digest-lib.sh`](../bin/fm-change-digest-lib.sh) | Own the ship worker's change digest instruction, the default change types, the merge-time flag read, and firstmate-measured provenance ([meaning](change-digest.md)) |
@@ -147,9 +145,6 @@ The shared no-mistakes gate lifecycle boundary is summarized in [architecture.md
 | `fm-quarterdeck.sh`      | Publish this home's captain calls to opt-in Quarterdeck, serve its server, and re-check aged calls ([contract](quarterdeck.md)) |
 | `fm-quarterdeck-install.sh` | Install one Quarterdeck commit, refusing an unapproved work database upgrade or a change with an open captain question ([contract](quarterdeck.md#installing-a-new-version)) |
 | `fm-quarterdeck-lib.sh`  | Shared helpers for Quarterdeck flag reading, home identity and its claim, CLI name, and item keys, sourced by `fm-quarterdeck.sh` and `fm-procevent-quarterdeck.sh` |
-| `fm-procevent-attention.sh` | One-release compatibility wrapper delegating to `fm-procevent-quarterdeck.sh` ([contract](quarterdeck.md)) |
-| `fm-attention.sh`        | One-release compatibility wrapper delegating to `fm-quarterdeck.sh` ([contract](quarterdeck.md)) |
-| `fm-attention-lib.sh`    | One-release compatibility wrapper exposing legacy `fm_attention_*` helpers backed by `fm-quarterdeck-lib.sh` ([contract](quarterdeck.md)) |
 | `fm-gate-refuse-lib.sh`  | Shared gate-context lifecycle boundary for real and lab homes                      |
 | `fm-watch-arm.sh`        | Verified home-scoped watcher arm wrapper with loud cycle endings and bounded lifecycle ledger |
 | `fm-codex-stop-park.sh`  | Register native Codex sessions under the [Stop park configuration](configuration.md#codex-native-stop-park-configcodex-stop-park) and park supervision in the asynchronous Stop hook, delivering wakes through the native thread queue |
@@ -167,7 +162,6 @@ The shared no-mistakes gate lifecycle boundary is summarized in [architecture.md
 | `fm-crew-state.sh`       | Print one deterministic current-state line for a crew                                |
 | `fm-nm-run-lib.sh`       | Single owner of shared no-mistakes run-attribution primitives and rules             |
 | `fm-pipeline-spend.sh`   | Attribute a task's no-mistakes pipeline spend to the task and keep it in the private spend ledger |
-| `fm-local-run-log-lib.sh` | Single owner of the `fm-local-run.v1` ledger of local-model (pi) worker runs ([configuration.md](configuration.md#local-worker-run-log)) |
 | `fm-tangle-lib.sh`       | Shared default-branch resolution and primary-checkout tangle classification          |
 | `fm-timeout-lib.sh`      | Single owner of hard-bounded command execution and its fallback watchdog |
 | `fm-gh-budget-lib.sh`    | Single owner of the machine-wide GitHub poll budget, rate-limit back-off, and conditional-read cache |
@@ -248,7 +242,6 @@ The shared no-mistakes gate lifecycle boundary is summarized in [architecture.md
 | `fm-mail.sh`             | General-purpose mail plane: read unseen IMAP mail, send one SMTP message, or surface new mail as a `check` wake via `poll` (configuration in the home's gitignored `.env`) |
 | `fm-mail.py`             | The IMAP/SMTP engine behind `fm-mail.sh` |
 | `fm-mail-check.sh`       | Standing received-mail poll: `arm` registers a watcher check that runs `fm-mail.sh poll` on the watcher cadence (new mail still wakes via the poll; the check's own line also wakes unless the poll is a proven no-op), `disarm` removes it |
-| `fm-topic.sh`            | Give a topic session a clean channel to firstmate: queue an origin-tagged request through `fm-inbox.sh` and read firstmate's answer back ([topic-sessions.md](topic-sessions.md)) |
 | `fm-voice-relay.py`      | Hold the spoken conversation on this host, answer from the records, and hand real work to `fm-inbox.sh` ([voice-relay.md](voice-relay.md)) |
 | `fm-voice-client.py`     | The laptop end of the spoken interface: capture, playback, and turn timing over SSH; audio devices unverified |
 | `fm_voice_frame.py`      | The wire format both machines share, copied to the laptop beside the client          |

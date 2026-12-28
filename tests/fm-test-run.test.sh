@@ -409,7 +409,6 @@ bin/fm-spawn.sh fm-herdr-projected-cd-live-e2e
 tests/herdr-claude-state-mod-fixture.sh fm-herdr-claude-state-mod-live-e2e
 .claude/mods/firstmate-calm/hooks/register.ts fm-calm-claude-mod-plugin
 .agents/skills/firstmate-calm fm-calm-claude-mod-plugin
-.claude/mods/firstmate-usage-line/hooks/register.ts fm-usage-line-mod-plugin
 bin/fm-bearings-board.sh fm-bearings-board-lavish-live-e2e
 tests/fixtures/fm-claude-request-capture.py fm-claude-tool-exclude-live
 tests/fixtures/fm-claude-scripted-model.py fm-permission-prompt-live-e2e

@@ -626,10 +626,6 @@
       "audience": "maintainer-verification"
     },
     {
-      "path": "docs/usage-line.md",
-      "audience": "operator-current"
-    },
-    {
       "path": "docs/usage-warner.md",
       "audience": "operator-current"
     },
@@ -714,10 +710,6 @@
       "audience": "maintainer-verification"
     },
     {
-      "path": "docs/topic-sessions.md",
-      "audience": "operator-current"
-    },
-    {
       "path": "docs/voice-relay.md",
       "audience": "operator-current"
     },
@@ -735,10 +727,6 @@
     },
     {
       "path": "skills/stow/SKILL.md",
-      "audience": "public-product"
-    },
-    {
-      "path": "skills/topic-session/SKILL.md",
       "audience": "public-product"
     },
     {
@@ -771,10 +759,6 @@
     },
     {
       "path": ".agents/skills/lavish-url/SKILL.md",
-      "audience": "agent-runtime"
-    },
-    {
-      "path": ".agents/skills/notes-audit/SKILL.md",
       "audience": "agent-runtime"
     },
     {

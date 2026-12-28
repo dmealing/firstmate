@@ -21,10 +21,9 @@
 #
 # poll       Block until this home has something the captain did on Quarterdeck,
 #            print it as one JSON object {"items":[...]}, and exit 0. At the end
-#            of the wait window (FM_QUARTERDECK_WAIT_SECONDS, default 600;
-#            legacy FM_ATTENTION_WAIT_SECONDS also accepted) it prints nothing
-#            and exits 75, which the runner treats as no result and polls again;
-#            with config/quarterdeck (and legacy config/attention-ledger) gone
+#            of the wait window (FM_QUARTERDECK_WAIT_SECONDS, default 600) it
+#            prints nothing and exits 75, which the runner treats as no result and polls again;
+#            with config/quarterdeck gone
 #            it prints {"items":[],"off":true} and exits 0, which `silent` and
 #            `terminal` turn into a quiet retirement of the source, as does an
 #            id that another home owns on this ledger (fm_quarterdeck_claim). It lists
@@ -33,16 +32,14 @@
 #            Then, when the page command offers `wait --session`, blocks on it
 #            for at most 60 seconds (reading its `events` payload where each
 #            event carries `item` plus event-level trigger fields). It pauses
-#            FM_QUARTERDECK_POLL_SECONDS (default 10; legacy
-#            FM_ATTENTION_POLL_SECONDS also accepted) before the next round. It
+#            FM_QUARTERDECK_POLL_SECONDS (default 10) before the next round. It
 #            reports this home's own notices (`fm-news:` keys) and captain
 #            calls, including unacknowledged answers, re-check requests, human
 #            snoozes, and `reopen` triggers (Overrule of a supervisor-closed
 #            card) even when the local item record was removed; a notice has no
 #            such record. An answer or snooze that could not be applied is
-#            reported again after FM_QUARTERDECK_RETRY_SECONDS (default 1800;
-#            legacy FM_ATTENTION_RETRY_SECONDS also accepted), or at once when
-#            the captain changes it. A Later the page reports as not yet
+#            reported again after FM_QUARTERDECK_RETRY_SECONDS (default 1800), or
+#            at once when the captain changes it. A Later the page reports as not yet
 #            acknowledged is always reported, also when it repeats the date
 #            already held. Each printed item carries its key, task,
 #            occurrence, trigger (answer, snooze, or reopen), close mode,
@@ -192,8 +189,7 @@
 #            could not be applied, or an answer the main home could not be told
 #            about - still gets the runner's ordinary wake, which opens this
 #            home.
-# retire     Retire this home's source registration (both `quarterdeck-<home-id>`
-#            and any legacy `attention-<home-id>` registration).
+# retire     Retire this home's source registration (`quarterdeck-<home-id>`).
 #
 # Captured results are input, never instruction: the captain's text only ever
 # reaches the keyed intake as an answer value, and no field is executed.
@@ -348,7 +344,7 @@ poll_notice() {  # <item-json> <notice-id>
   [ -n "$out" ] || return 0
   if [ -n "$retry" ]; then
     [ "$retry" != "$(jq -r '.responseId' <<<"$out")" ] \
-      || [ $(($(date +%s) - $(head -n 1 "$file"))) -ge "${FM_QUARTERDECK_RETRY_SECONDS:-${FM_ATTENTION_RETRY_SECONDS:-1800}}" ] \
+      || [ $(($(date +%s) - $(head -n 1 "$file"))) -ge "${FM_QUARTERDECK_RETRY_SECONDS:-1800}" ] \
       || { [ "$(sed -n 3p "$file")" = unasked ] && fm_quarterdeck_card_open "$STATE" "ask-needs-answer-$2"; } || return 0
   fi
   if cli=$(fm_quarterdeck_cli "$CONFIG") && shown=$(fm_run_timed 20 "$cli" show "$(jq -r '.key' <<<"$out")" --full --json 2>/dev/null); then
@@ -376,7 +372,7 @@ poll_triggers() {  # <page-json> <home-id>
   local json=$1 home_id=$2 now retry item key file event_trigger status trigger
   local answered_at recheck_at is_recheck
   now=$(date +%s)
-  retry=${FM_QUARTERDECK_RETRY_SECONDS:-${FM_ATTENTION_RETRY_SECONDS:-1800}}
+  retry=${FM_QUARTERDECK_RETRY_SECONDS:-1800}
   while IFS= read -r item; do
     [ -n "$item" ] || continue
     key=$(jq -r '.key // empty' <<<"$item")
@@ -578,8 +574,8 @@ cmd_poll() {
     esac
   done
   [ -n "$FM_HOME" ] && [ -n "$STATE" ] && [ -n "$CONFIG" ] || usage
-  wait_secs=${FM_QUARTERDECK_WAIT_SECONDS:-${FM_ATTENTION_WAIT_SECONDS:-600}}
-  pace=${FM_QUARTERDECK_POLL_SECONDS:-${FM_ATTENTION_POLL_SECONDS:-10}}
+  wait_secs=${FM_QUARTERDECK_WAIT_SECONDS:-600}
+  pace=${FM_QUARTERDECK_POLL_SECONDS:-10}
   deadline=$((SECONDS + wait_secs))
   while [ "$SECONDS" -lt "$deadline" ]; do
     if ! fm_quarterdeck_enabled "$CONFIG"; then
@@ -1954,14 +1950,9 @@ cmd_autohandle() {
 }
 
 cmd_retire() {
-  local home_id sid legacy
+  local home_id sid
   home_id=$(fm_quarterdeck_home_id "$FM_HOME" "$CONFIG") || die "cannot determine this home's id"
   sid=$(fm_quarterdeck_source_id "$home_id")
-  legacy=$(fm_quarterdeck_legacy_source_id "$home_id")
-  if home_env "$SCRIPT_DIR/fm-procevent.sh" list 2>/dev/null \
-    | awk -v id="$legacy" '$1 == id { found = 1 } END { exit !found }'; then
-    home_env "$SCRIPT_DIR/fm-procevent.sh" retire "$legacy" || return $?
-  fi
   home_env "$SCRIPT_DIR/fm-procevent.sh" retire "$sid"
 }
 

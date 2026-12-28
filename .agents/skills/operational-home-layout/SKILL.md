@@ -16,7 +16,7 @@ README.md            public overview and development notes
 .tasks.toml          tracked tasks-axi markdown backend config for the default backlog backend (section 10)
 .agents/skills/      firstmate-loaded internal skills, committed; each carries metadata.internal=true for installers
 .claude/skills       symlink to .agents/skills for claude compatibility
-.claude/mods/        Claude Code mods (function-hooks plugins, on by default since Claude Code 2.1.287), committed; Calm activates only when CLAUDE_CODE_ENABLE_FUNCTION_HOOKS is exactly "1" and is otherwise a complete no-op (docs/calm.md); firstmate-herdr-state loads into every Claude session fm-spawn launches through --plugin-dir and reports agent and composer state to the session's herdr pane, a no-op elsewhere (docs/herdr-backend.md "Claude Code state mod"); firstmate-usage-line loads through the .claude/skills entry and leaves a context and quota notice under each answer in this repository's sessions (docs/usage-line.md); the engine's generated types and tsconfig.json inside a mod folder are gitignored
+.claude/mods/        Claude Code mods (function-hooks plugins, on by default since Claude Code 2.1.287), committed; Calm activates only when CLAUDE_CODE_ENABLE_FUNCTION_HOOKS is exactly "1" and is otherwise a complete no-op (docs/calm.md); firstmate-herdr-state loads into every Claude session fm-spawn launches through --plugin-dir and reports agent and composer state to the session's herdr pane, a no-op elsewhere (docs/herdr-backend.md "Claude Code state mod"); the engine's generated types and tsconfig.json inside a mod folder are gitignored
 skills/              standalone public installer-facing skills, committed; not loaded by firstmate
 bin/                 helper scripts, committed; read each script's header before first use
 .env                 optional Relay pairing token (presence-gates section 14), mail-plane credentials (schema: docs/configuration.md "Mail plane"), and typed dispatch provider, model, and key settings (docs/configuration.md "Typed dispatch resolution"); LOCAL, gitignored
@@ -65,7 +65,7 @@ config/lavish-axi-host  optional one-line per-machine Lavish server address; LOC
 config/brief-include.md  optional standing worker instructions appended verbatim as the last section of every ship and scout scaffold; LOCAL, gitignored, and not inherited; keep its text out of `## Firstmate spec`; see docs/configuration.md "Home brief include"
 config/branch-prompt-include.md  optional standing home rules appended verbatim as the last section of the supervision branch prompt; LOCAL, gitignored, and not inherited; see docs/configuration.md "Home branch prompt include"
 config/herdr-lifecycle-spawn-guard  optional presence flag opting this home into the default-off spawn refusal of a ship or scout brief that names a Herdr lifecycle command without the Herdr isolation contract; LOCAL, gitignored, and not inherited; see docs/configuration.md "Herdr lifecycle spawn guard"
-config/quarterdeck  optional presence flag opting this home into Quarterdeck: its captain calls publish there, its answers come back, and its server is kept running; legacy config/attention-ledger stays accepted for one release; LOCAL, gitignored, and not inherited; see docs/quarterdeck.md
+config/quarterdeck  optional presence flag opting this home into Quarterdeck: its captain calls publish there, its answers come back, and its server is kept running; LOCAL, gitignored, and not inherited; see docs/quarterdeck.md
 config/fleet-ledger  optional presence flag opting this home in to the default-off fleet activity ledger state/fleet-ledger.jsonl that outside tools can follow; LOCAL, gitignored, and not inherited; see docs/fleet-ledger.md
 config/firstmate-role  optional LOCAL, gitignored firstmate-repository publication role; see docs/configuration.md "Firstmate role" for operator opt-in and secondmate inheritance
 config/wait-no-turns  optional presence flag opting this home into default-off waiting-worker behavior (brief waiting section, foreground pipeline drive, pending-reply hold, one fire-and-forget retry ring); LOCAL, gitignored, and not inherited; see docs/configuration.md "Waiting worker spends no turns"
@@ -107,7 +107,6 @@ config/watched-tools.json  optional list of the tools this home depends on, read
 config/self-update-source  optional one-line "<remote> <branch>" that /updatefirstmate follows instead of origin, and nothing else does; LOCAL, gitignored, and not inherited; an unusable file stops the update, so report it to the captain and never edit or remove it; see docs/configuration.md "Self-update source"
 config/watch.env     optional home-local watcher tuning as exported shell assignments; LOCAL, gitignored, never removed by bootstrap; loaded by bin/fm-watch-arm.sh and bin/fm-dispatcher.sh before x-mode.env; see docs/configuration.md "Relay (.env)"
 config/usage-warner  optional Claude usage-window thresholds for the opt-in macOS threshold warner armed with bin/fm-usage-warner.sh; LOCAL, gitignored, and NOT inherited by secondmate homes; see docs/configuration.md "Local Claude usage warner"
-config/notes-audit.json  optional local-model profile for the report-only notes audit; LOCAL, gitignored, and not inherited; absent means the audit refuses to run; see docs/configuration.md "Notes audit"
 config/x-mode.env    generated Relay watcher cadence; LOCAL, gitignored; source before arming watcher when present
 data/                personal fleet records; LOCAL, gitignored as a whole
   backlog.md         task queue, dependencies, history
@@ -120,7 +119,6 @@ data/                personal fleet records; LOCAL, gitignored as a whole
   <id>/report.md     scout task deliverable, written by the crewmate; survives teardown
   <id>/status.log <id>/status.<N>.log <id>/children/<child>/...  optional teardown archives; see docs/architecture.md "Task status archives"
   pipeline-spend.jsonl  optional per-task no-mistakes pipeline spend, written only when config/pipeline-spend is present; bin/fm-pipeline-spend.sh owns the schema
-  notes-audit/<date>.md  report-only notes audit written by bin/fm-notes-audit.sh run; see .agents/skills/notes-audit/SKILL.md
   pr-follows.json    the captain's explicit PR follow requests and each one's last forge observation, kept across restarts and present only after a follow is added; bin/fm-pr-follow.sh owns the format
 projects/            cloned repos; gitignored; read-only except under hard rule 1's concrete captain-approved project operation exception
 state/               runtime records and signals; gitignored

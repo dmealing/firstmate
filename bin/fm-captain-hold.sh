@@ -106,7 +106,7 @@
 # `ready` succeeds only for an open captain hold that can be put to the captain
 # as it stands: an action, or a decision with at least two options and a
 # recommendation. It names what is missing and changes nothing.
-# With config/quarterdeck (or legacy config/attention-ledger) present, a new
+# With config/quarterdeck present, a new
 # captain hold is checked before writing anything: an action needs `--needs
 # action`; a decision must declare what it asks and pass the same `ready` check
 # (at least two `--option` values and a `--recommend`); and any existing local
@@ -118,7 +118,7 @@
 # every question of one topic the same `--origin`. Repeating an already-open
 # captain hold keeps working without those flags, and with neither flag file
 # present behaviour is unchanged.
-# With config/quarterdeck (or legacy config/attention-ledger) present, holding
+# With config/quarterdeck present, holding
 # a task that is not already held for the captain but already records a captain
 # resolution is refused, printing the newest recorded answer, unless
 # `--new-question` says this is a genuinely new question; this keeps a sweep
@@ -127,7 +127,7 @@
 # One topic is one card: open captain calls that record the same `--origin` share
 # a card, so a further question from that origin joins it. Holding a task id that
 # is already held updates that question. Words are never compared.
-# With config/quarterdeck (or legacy config/attention-ledger) present and a page
+# With config/quarterdeck present and a page
 # command that cannot group (no `--topic`), one question gets one card instead: a
 # new captain hold with `--origin` exits 3 without writing while another open
 # captain call records the same origin, and names that call as
@@ -436,15 +436,16 @@
 # cannot be written is reported as `actionable:` on stderr rather than undoing
 # the record; bin/fm-inactive-reconcile.sh's diagnostics name a broken binding.
 #
-# Quarterdeck: with config/quarterdeck (or legacy config/attention-ledger)
+# Quarterdeck: with config/quarterdeck
 # present, every resolution that publishes a `resolved` parent line (answer,
 # answers, park, PR settlement, and both reconcile outcomes that close) also
 # settles the call's Quarterdeck item, `reconcile note` refreshes it, and
-# `hold` publishes it, all through bin/fm-quarterdeck.sh. Like the parent
-# channel, Quarterdeck is a view of a record already durable here, so a page
-# that cannot be updated is reported as `actionable:` on stderr and never
-# undoes the backlog change. With neither flag present each hook is one file
-# test.
+# `hold` publishes it, all through bin/fm-quarterdeck.sh. When Quarterdeck
+# cannot be reached, the backlog record stays durable and a warning is reported
+# as `actionable:` on stderr so the next sync retries it; when Quarterdeck
+# answers and refuses a question (exit 2), `hold` undoes the backlog change,
+# prints the refusal reason, and exits non-zero. With neither
+# flag present each hook is one file test.
 set -eu
 
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
@@ -475,8 +476,6 @@ CONFIG="${FM_CONFIG_OVERRIDE:-$FM_HOME/config}"
 # shellcheck source=bin/fm-afk-contract.sh
 # shellcheck disable=SC1091
 . "$SCRIPT_DIR/fm-afk-contract.sh"
-# shellcheck source=bin/fm-plan-parent-lib.sh disable=SC1091
-. "$SCRIPT_DIR/fm-plan-parent-lib.sh"
 # shellcheck source=bin/fm-plan-checks-lib.sh disable=SC1091
 . "$SCRIPT_DIR/fm-plan-checks-lib.sh"
 
@@ -512,7 +511,7 @@ default_supervisor_actor() {
     fm_quarterdeck_actor "$FM_HOME" )
 }
 
-quarterdeck_enabled() { [ -e "$CONFIG/quarterdeck" ] || [ -e "$CONFIG/attention-ledger" ]; }
+quarterdeck_enabled() { [ -e "$CONFIG/quarterdeck" ]; }
 
 # True when this home writes its questions straight to the Plan
 # (docs/quarterdeck.md, "Questions in the Plan").
@@ -526,11 +525,16 @@ questions_in_plan() {
 # Opt-in Quarterdeck (docs/quarterdeck.md) is a view rebuilt from
 # this backlog, so a failure to update it is reported and never fatal.
 quarterdeck_page() {  # <subcommand> <args...>
+  local rc=0
   quarterdeck_enabled || return 0
   FM_HOME="$FM_HOME" FM_STATE_OVERRIDE="$STATE" FM_DATA_OVERRIDE="$DATA" \
-    FM_CONFIG_OVERRIDE="$CONFIG" "$SCRIPT_DIR/fm-quarterdeck.sh" "$@" </dev/null >/dev/null \
-    || printf 'actionable: Quarterdeck was not updated for %s %s; the next supervision sync retries it\n' \
-      "$1" "${2:-}" >&2
+    FM_CONFIG_OVERRIDE="$CONFIG" "$SCRIPT_DIR/fm-quarterdeck.sh" "$@" </dev/null >/dev/null || rc=$?
+  case "$rc" in
+    0) ;;
+    2) printf 'actionable: Quarterdeck refused %s %s; the reason is above\n' "$1" "${2:-}" >&2 ;;
+    *) printf 'actionable: Quarterdeck was not updated for %s %s; the next supervision sync retries it\n' \
+      "$1" "${2:-}" >&2 ;;
+  esac
 }
 
 CAPTAIN_META_LOCK=
@@ -1995,7 +1999,7 @@ refuse_unapplied_answer() {  # <task-id>
   ( . "$SCRIPT_DIR/fm-quarterdeck-lib.sh"
     . "$SCRIPT_DIR/fm-timeout-lib.sh"
     fm_quarterdeck_task_answers "$STATE" "$CONFIG" \
-      "${FM_QUARTERDECK_CLI_TIMEOUT:-${FM_ATTENTION_CLI_TIMEOUT:-20}}" "$1" ) || rc=$?
+      "${FM_QUARTERDECK_CLI_TIMEOUT:-20}" "$1" ) || rc=$?
   case "$rc" in
     0) return 0 ;;
     1) fail "the captain's answer on task $1 is waiting to be applied; nothing was changed. Let the listener apply it first. If the task is no longer held, restore the old question with bin/fm-tasks-axi.sh hold $1 --reason \"<old question>\" --kind captain" ;;
@@ -2010,7 +2014,7 @@ page_cannot_group() {
   ( . "$SCRIPT_DIR/fm-quarterdeck-lib.sh"
     . "$SCRIPT_DIR/fm-timeout-lib.sh"
     cli=$(fm_quarterdeck_cli "$CONFIG") || exit 0
-    help=$(fm_run_timed "${FM_QUARTERDECK_CLI_TIMEOUT:-${FM_ATTENTION_CLI_TIMEOUT:-20}}" "$cli" add --help 2>/dev/null) || help=
+    help=$(fm_run_timed "${FM_QUARTERDECK_CLI_TIMEOUT:-20}" "$cli" add --help 2>/dev/null) || help=
     ! fm_quarterdeck_help_has_topic "$help" )
 }
 
@@ -2083,7 +2087,7 @@ command_hold() {
   local existing_stored_reason='' existing_reason='' existing_until='' prior_occ='' replaced_text='' kept_origin=''
   local replied=0 needs='' new_question=0 options_given=0 options_json='' consequences_json='' option recorded recommend=''
   local documents_json='' kept_documents='' document pictures='' all_text='' separate=0 topic='' topic_title='' unrelated=0 check=0 header replaced=''
-  local one_card=0 needs_words_json=''
+  local one_card=0 needs_words_json='' publish_rc=0
   local -a row_mark=()
   local -a options=() documents=() needs_words=() asked=("$@")
   [ "$#" -ge 1 ] || { usage >&2; exit 2; }
@@ -2206,10 +2210,12 @@ command_hold() {
       || fail "task $id is already closed; a new captain call needs its own task"
     existing_hold_kind=$(show_field_value "$show" hold_kind)
     existing_held=$(show_field_value "$show" held)
-    if [ "$existing_hold_kind" = captain ] && [ "$existing_held" = yes ]; then
-      preserve_hold_set=1
+    if [ "$existing_held" = yes ]; then
       existing_stored_reason=$(show_field_value "$show" hold_reason)
       existing_until=$(show_field_value "$show" hold_until)
+    fi
+    if [ "$existing_hold_kind" = captain ] && [ "$existing_held" = yes ]; then
+      preserve_hold_set=1
       existing_reason=$(jq -cn --arg r "$existing_stored_reason" '{records:[{hold_reason:$r}]}' \
         | fm_hold_reason_decode_stream json | jq -r '.records[0].hold_reason') \
         || existing_reason=$existing_stored_reason
@@ -2270,19 +2276,7 @@ $(local_pictures "$(sed -n 's/^Recommendation: //p' <<<"$header")")"
         || fail "could not create task $id"
     fi
     row_mark=(created-row)
-    # The question shares its origin's epic in the Plan when that is known. Best
-    # effort: a question is never refused or lost for want of an epic.
-    # With questions in the Plan the question itself is saved there instead,
-    # on the work it is about, and never as an item.
-    if [ -n "$origin" ] && ! questions_in_plan; then
-      (
-        label=$(fm_plan_home_label "$FM_HOME" "$DATA") && fm_plan_epic_of "$origin" \
-          && fm_plan_record "$label" "$id" "$title" captain "$repo" --parent "$FM_PLAN_EPIC"
-      ) >/dev/null 2>&1 || true
-    fi
   fi
-  # A repeated hold may ask a different question even if it keeps its timestamp.
-  rm -f -- "$DATA/$id/hold-pr-policy.json"
   # Publish the timestamp before the captain-hold annotation. A concurrent
   # snapshot may see the harmless stamp by itself, but can never see a newly
   # held task without the timestamp that defines this hold lifecycle's age.
@@ -2357,10 +2351,10 @@ $(local_pictures "$(sed -n 's/^Recommendation: //p' <<<"$header")")"
       fail "could not record the replaced question on $id; old card stays up"
     fi
     task_show_or_fail "$id" "task $id disappeared while recording its replaced question"
-    publish_parent_hold "$id" "$replaced" resolved reconciled '' "reconciled: $DECISION_TEXT" "$RESOLUTION_BY" "$DECISION_TEXT"
+    quarterdeck_enabled || publish_parent_hold "$id" "$replaced" resolved reconciled '' "reconciled: $DECISION_TEXT" "$RESOLUTION_BY" "$DECISION_TEXT"
   fi
   occurrence=$(( $(resolution_record_count "$(show_field "$show" body)") + 1 ))
-  publish_parent_hold "$id" "$occurrence" needs-decision "$reason" "$until"
+  quarterdeck_enabled || publish_parent_hold "$id" "$occurrence" needs-decision "$reason" "$until"
   if [ -n "$origin" ]; then
     write_hold_origin "$id" "$(show_field "$show" body)" "$origin" || exit $?
   elif [ "$preserve_hold_set" = 1 ] && [ -n "$replaced" ]; then
@@ -2384,10 +2378,49 @@ $(local_pictures "$(sed -n 's/^Recommendation: //p' <<<"$header")")"
   fi
   write_hold_shape "$id" "$(show_field "$show" body)" "$needs" "$options_given" "$options_json" \
     "$consequences_json" "$preserve_hold_set" "$recommend" "$documents_json" "$topic" "$topic_title" "$needs_words_json" || exit $?
+  if quarterdeck_enabled; then
+    publish_rc=0
+    FM_HOME="$FM_HOME" FM_STATE_OVERRIDE="$STATE" FM_DATA_OVERRIDE="$DATA" \
+      FM_CONFIG_OVERRIDE="$CONFIG" "$SCRIPT_DIR/fm-quarterdeck.sh" publish "$id" "${row_mark[@]+"${row_mark[@]}"}" </dev/null >/dev/null \
+      || publish_rc=$?
+    if [ "$publish_rc" -eq 2 ]; then
+      # Quarterdeck explicitly refused the question: undo the backlog change so
+      # no hold or newly created row is left behind. fm-quarterdeck.sh already
+      # printed the refusal reason to stderr.
+      if [ "${#row_mark[@]}" -gt 0 ]; then
+        if ! tasks_axi rm "$id" >/dev/null 2>&1; then
+          if tasks_axi unhold "$id" >/dev/null 2>&1; then
+            printf 'actionable: the question was refused but its new task %s could not be removed; it is left unheld in the backlog\n' "$id" >&2
+          else
+            printf 'actionable: the question was refused but the captain hold on new task %s is STILL THERE; remove the task from the backlog root with: tasks-axi rm %s\n' "$id" "$id" >&2
+          fi
+        fi
+      elif [ "$existing_held" = yes ]; then
+        local -a rehold=(hold "$id" --reason "$existing_stored_reason" --kind "$existing_hold_kind")
+        [ -z "$existing_until" ] || rehold+=(--until "$existing_until")
+        tasks_axi "${rehold[@]}" >/dev/null 2>&1 \
+          || printf 'actionable: the question was refused but its captain hold on task %s is STILL THERE; restore the earlier %s hold, reason: %s\n' "$id" "$existing_hold_kind" "$existing_stored_reason" >&2
+        restore_hold_body "$id" "$original_body" || true
+      else
+        tasks_axi unhold "$id" >/dev/null 2>&1 \
+          || printf 'actionable: the question was refused but the captain hold on task %s is STILL THERE; lift it from the backlog root with: tasks-axi unhold %s\n' "$id" "$id" >&2
+        restore_hold_body "$id" "$original_body" || true
+      fi
+      CAPTAIN_BACKLOG_CHANGED=0
+      exit 1
+    elif [ "$publish_rc" -ne 0 ]; then
+      printf 'actionable: Quarterdeck was not updated for publish %s; the next supervision sync retries it\n' "$id" >&2
+    fi
+    if [ -n "$replaced" ]; then
+      publish_parent_hold "$id" "$replaced" resolved reconciled '' "reconciled: $DECISION_TEXT" "$RESOLUTION_BY" "$DECISION_TEXT"
+    fi
+    publish_parent_hold "$id" "$occurrence" needs-decision "$reason" "$until"
+  fi
+  # A repeated hold may ask a different question even if it keeps its timestamp.
+  rm -f -- "$DATA/$id/hold-pr-policy.json"
   # The captain hold took the place of a parked one, which only the script that
   # wrote it to the Plan can lift there.
   [ "$existing_hold_kind" != parked ] || quarterdeck_page work-release "$id"
-  quarterdeck_page publish "$id" "${row_mark[@]+"${row_mark[@]}"}"
   [ "$replied" = 0 ] \
     || printf 'the captain already answered this; read the answer on task %s, and ask a new question if one is left\n' "$id" >&2
   printf '%s\n' "$id"

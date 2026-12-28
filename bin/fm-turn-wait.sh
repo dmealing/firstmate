@@ -60,7 +60,7 @@ case "$MAX_BLOCKS" in ''|*[!0-9]*) MAX_BLOCKS=2 ;; esac
 die() { printf 'fm-turn-wait: %s\n' "$1" >&2; exit 1; }
 usage() { sed -n '2,/^set -u$/p' "${BASH_SOURCE[0]}" | sed '$d; s/^# \{0,1\}//'; exit "${1:-2}"; }
 
-publishes() { [ -e "$1/quarterdeck" ] || [ -e "$1/attention-ledger" ]; }  # <config-dir>
+publishes() { [ -e "$1/quarterdeck" ]; }  # <config-dir>
 
 # Only the home's own main session is asked, whichever hook runs this.
 applies() {
@@ -120,16 +120,21 @@ If you still wait on it, name it: bin/fm-turn-wait.sh on $left"
 }
 
 cmd_on() {
-  local call
+  local call rc
   [ "$#" -gt 0 ] || usage
   publishes "$CONFIG" || die "this home does not publish to the captain's page; nothing to declare"
   for call in "$@"; do (hold_for "$call" ready) || exit 1; done
   refuse_unsettled "$@"
   for call in "$@"; do
     case "$call" in */*) continue ;; esac
+    rc=0
     FM_HOME="$FM_HOME" FM_STATE_OVERRIDE="$STATE" FM_DATA_OVERRIDE="$DATA" FM_CONFIG_OVERRIDE="$CONFIG" \
-      "$SCRIPT_DIR/fm-quarterdeck.sh" publish "$call" </dev/null >/dev/null \
-      || printf 'fm-turn-wait: the page did not take %s yet; the next supervision sync retries it\n' "$call" >&2
+      "$SCRIPT_DIR/fm-quarterdeck.sh" publish "$call" </dev/null >/dev/null || rc=$?
+    case "$rc" in
+      0) ;;
+      2) printf 'fm-turn-wait: the page refused %s; the reason is above\n' "$call" >&2 ;;
+      *) printf 'fm-turn-wait: the page did not take %s yet; the next supervision sync retries it\n' "$call" >&2 ;;
+    esac
   done
   # Listening is also what makes an otherwise idle home need a watcher.
   FM_HOME="$FM_HOME" FM_STATE_OVERRIDE="$STATE" FM_DATA_OVERRIDE="$DATA" FM_CONFIG_OVERRIDE="$CONFIG" \

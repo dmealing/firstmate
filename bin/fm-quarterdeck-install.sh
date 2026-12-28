@@ -91,7 +91,7 @@ CLI=$(fm_quarterdeck_cli "$CONFIG") \
 
 UNITS=$(fm_quarterdeck_conf "$CONFIG" unit)
 UNIT=''
-for unit in ${UNITS:-firstmate-quarterdeck-web.service attention-axi-web.service}; do
+for unit in ${UNITS:-firstmate-quarterdeck-web.service}; do
   if fm_run_timed 10 systemctl --user cat "$unit" >/dev/null 2>&1; then UNIT=$unit; break; fi
 done
 [ -n "$UNIT" ] || refuse "Set unit= in config/quarterdeck to the installed service that serves Quarterdeck."

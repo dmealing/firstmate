@@ -11,7 +11,7 @@ Start with the directory layout, then use the setting reference for the behavior
 | Task windows and worker tools | [Runtime backend](#runtime-backend-configbackend--fm_backend) and [harness support](#harness-support) |
 | Worker permissions, accounts, or environment | [Codex approval review](#codex-automatic-approval-review), [Claude permission mode](#claude-permission-mode-configclaude-permission-mode), [permission prompts](#permission-prompts-configpermission-prompts), [Codex permission mode](#codex-permission-mode-configcodex-permission-mode), [persistent managed-policy failover](#persistent-managed-policy-failover), [Claude worker compact window](#claude-worker-compact-window-configclaude-compact-window), [Claude worker start-prompt trim](#claude-worker-start-prompt-trim-configclaude-worker-plugins-off), [Claude lean worker profile](#claude-lean-worker-profile-configclaude-worker-lean), [Claude worker Remote Control](#claude-worker-remote-control-configworker-remote-control), [worker account pin](#worker-account-pin-configclaude-account-configpi-account), [several Claude accounts](#several-claude-accounts-configclaude-accounts), [several Codex accounts](#several-codex-accounts-configcodex-accounts), [worker tool exclusions](#worker-tool-exclusions-configcrew-exclude-tools), [worker launch environment](#worker-launch-environment-configlaunch-env-allowlist), and its [Orca environment source](#orca-environment-source-configlaunch-env-tmux-session) |
 | Launching a primary session or using a built-in skill | [Requirements](#requirements) and [built-in skills](#built-in-skills) |
-| Backlog, preferences, and memory | [Backlog backend](#backlog-backend-taskstoml--configbacklog-backend), [queue order](#queue-order-dataqueue-order), [captain preferences](#captain-preferences-datacaptainmd--datacaptain-sharedmd), [external memory tiers](#external-memory-tiers-memory-layering-section), [record export](#record-export-configrecord-export-root), [local worker run log](#local-worker-run-log), [startup memory budget](#startup-memory-budget-configstartup-memory-budget), [stow guard](#stow-guard-configstow-guard), and [notes audit](#notes-audit-confignotes-auditjson) |
+| Backlog, preferences, and memory | [Backlog backend](#backlog-backend-taskstoml--configbacklog-backend), [queue order](#queue-order-dataqueue-order), [captain preferences](#captain-preferences-datacaptainmd--datacaptain-sharedmd), [external memory tiers](#external-memory-tiers-memory-layering-section), [record export](#record-export-configrecord-export-root), [startup memory budget](#startup-memory-budget-configstartup-memory-budget), and [stow guard](#stow-guard-configstow-guard) |
 | Supervision and presentation | [Pi supervision branch](#pi-supervision-branch), [supervisor session marker](#supervisor-session-marker-fm_supervisor_session), [supervision host](#supervision-host-configsupervision-host), [Codex native Stop park](#codex-native-stop-park-configcodex-stop-park), [away standing-order dispatch](#away-standing-order-dispatch-configaway-standing-dispatch), [warm-cache compaction](#warm-cache-compaction-configwarm-compact), [freshness gate](#freshness-gate-configfm-ask-freshness), and [Calm preference](#calm-preference-configcalm) |
 | Persistent secondmates | [Secondmate routes](#secondmate-routes-datasecondmatesmd), [secondmate estate hold](#secondmate-estate-hold-stateestate-holdjson), and [Claude lean secondmate profile](#claude-lean-secondmate-profile-configclaude-secondmate-lean) |
 | Review bots on owned GitHub pull requests | [Contribution review bots](#contribution-review-bots-configcontribution-review-bots) |
@@ -505,7 +505,7 @@ Both choices are local to each Firstmate home and are not part of secondmate inh
 
 The optional, local, gitignored `config/dispatcher` file opts this home in to the [dispatcher](dispatcher.md), which gives each wake to a script or to one fresh decision conversation instead of the live session.
 The file may be empty or hold one line with the Claude model name or alias for the decisions; an empty file means `opus`.
-It takes effect only while the dispatcher service runs, and it needs `config/fleet-ledger` and `config/quarterdeck` (or legacy `config/attention-ledger`).
+It takes effect only while the dispatcher service runs, and it needs `config/fleet-ledger` and `config/quarterdeck`.
 The model is read at each decision, and removing the file makes the service hand the wakes back and stop.
 Absent, supervision is unchanged.
 `FM_DISPATCHER_LOOK_LIMIT_SECS` in the service's environment sets how long a task can go without a model look (default 14400, four hours); `bin/fm-dispatcher.sh` documents it with the other settings.
@@ -973,9 +973,7 @@ See [`fleet-ledger.md`](fleet-ledger.md) for the opt-in setup, record contract, 
 
 The presence of `config/quarterdeck` publishes this home's captain calls to Quarterdeck, carries the captain's answers from it back into the backlog, and has firstmate keep the page's server running.
 Its optional `key=value` lines tune the page command, server, link, home identity, automatic re-check, and whether questions are written [straight to the Plan](quarterdeck.md#questions-in-the-plan); see [`quarterdeck.md`](quarterdeck.md) for the settings, the contract, and its limits.
-`config/attention-ledger` remains accepted as a compatibility alias for one release when `config/quarterdeck` is absent.
-Move it with `mv config/attention-ledger config/quarterdeck` rather than creating an empty `config/quarterdeck`, which shadows the old file and drops its settings.
-Absent both files, each producer performs one file test and nothing else.
+Absent the file, each producer performs one file test and nothing else.
 
 ## Firstmate role (config/firstmate-role)
 
@@ -1040,7 +1038,7 @@ The flag is a home-local preference and is not inherited by secondmate homes.
 ## Process-event publish once (config/procevent-publish-once)
 
 The optional local, gitignored `config/procevent-publish-once` presence flag opts this home into publishing a queued process-event result once.
-It is off by default for most sources: with the file absent, `bin/fm-procevent.sh reconcile` republishes every non-Quarterdeck captured result without a handled acknowledgement on every call, while Quarterdeck captures (`quarterdeck`, or legacy `attention` while registered) always deduplicate against an identical still-queued wake so one press makes one event.
+It is off by default for most sources: with the file absent, `bin/fm-procevent.sh reconcile` republishes every non-Quarterdeck captured result without a handled acknowledgement on every call, while Quarterdeck captures always deduplicate against an identical still-queued wake so one press makes one event.
 With it present, `reconcile` checks under the wake-queue lock for a `check` row with the same source, sequence, and payload for every source and appends only when none is queued, so a duplicate never reopens the watcher-down recovery marker and a row that is gone is published again until the handled acknowledgement arrives.
 The flag is a home-local preference and is not inherited by secondmate homes.
 
@@ -1332,19 +1330,6 @@ The file is a home-local choice and is not inherited by secondmate homes.
 The optional local, gitignored `config/pipeline-spend` presence flag opts this home into recording per-task no-mistakes pipeline spend in `data/pipeline-spend.jsonl` during teardown.
 When the flag is absent, teardown skips recording and the recorder exits before reading task metadata, no-mistakes state, or the spend ledger.
 An existing ledger is left untouched while recording is disabled.
-
-## Local worker run log
-
-Firstmate automatically logs ship and scout tasks that run on `pi` or `pi-signed` into one shared append-only JSONL ledger (`fm-local-run.v1`).
-When `bin/fm-spawn.sh` overwrites an existing task record on relaunch or harness switch, it preserves the original spawn epoch (`first_spawn_epoch`) and prior harness and model history (`prior_harnesses`), and appends a `switched` entry if the task moves off `pi` or `pi-signed`.
-`bin/fm-park.sh` appends a `park` entry when a qualifying lane parks on review, and `bin/fm-teardown.sh` appends a `teardown` entry under the task metadata lock immediately before removing the steering inbox and task record.
-
-Every home on the machine appends to `${XDG_STATE_HOME:-$HOME/.local/state}/firstmate/local-worker-runs.jsonl`.
-No per-home setting redirects or disables the ledger.
-
-Writes serialize on `<ledger>.lock` with a bounded 5-second wait and refuse symlinked ledger targets.
-Logging is best effort: an unwritable path, missing `jq`, or lock timeout warns on stderr and never blocks or fails spawn, park, or teardown.
-[`bin/fm-local-run-log-lib.sh`](../bin/fm-local-run-log-lib.sh) owns the exact `fm-local-run.v1` field schema and writer mechanics.
 
 ## No-mistakes home resolver (config/nm-home-resolver)
 
@@ -1939,61 +1924,6 @@ Optional lines are `tokens=<n>` and `hours=<n>`.
 An unusable value keeps its default.
 Remove the file to turn the ask off.
 The script header owns the transcript read, the state file, and the block message.
-
-## Notes audit (config/notes-audit.json)
-
-The notes audit is a report-only review of every curated note this home and its local secondmate homes keep, plus the operator's agent memory, run on a local model with no paid API.
-The [`notes-audit` skill](../.agents/skills/notes-audit/SKILL.md) owns the audit procedure, and [`bin/fm-notes-audit.sh`](../bin/fm-notes-audit.sh)'s header owns its local-model gate, inventory, cadence check, and report path.
-Without `config/notes-audit.json` the audit refuses to run, and nothing else changes.
-
-```json
-{
-  "harness": "pi",
-  "model": "<pi provider>/<model id>",
-  "anchor": "2026-01-04",
-  "memory_dirs": ["<absolute directory holding a memory index and notes>"],
-  "local_hosts": ["<hostname of a machine you run>"]
-}
-```
-
-| Field | Meaning |
-| --- | --- |
-| `harness` | Optional; must be `pi`, the default. |
-| `model` | Required; a model of a provider that this machine's pi `models.json` declares with a `baseUrl` on a local address. |
-| `anchor` | Optional Sunday the fortnight counts from; default `2026-01-04`. |
-| `memory_dirs` | Optional extra memory directories; each one's `*.md` files are audited. |
-| `local_hosts` | Optional hostnames to treat as local besides loopback and private address literals. |
-
-Run `bin/fm-notes-audit.sh profile` to check the profile's shape and the model reference without contacting a server.
-Run `bin/fm-notes-audit.sh check` to confirm the model is local and its server answers.
-The audit writes `data/notes-audit/<date>.md` and never changes a note.
-
-Firstmate never installs the schedule; the operator installs one that fires every Sunday and lets `run --if-due` skip the off-week.
-A crontab line, with the home and code paths filled in:
-
-```cron
-0 7 * * 0 FM_HOME=<home> <firstmate>/bin/fm-notes-audit.sh run --if-due
-```
-
-Or a systemd user timer and service pair:
-
-```ini
-# ~/.config/systemd/user/fm-notes-audit.timer
-[Timer]
-OnCalendar=Sun *-*-* 07:00:00
-Persistent=true
-
-[Install]
-WantedBy=timers.target
-
-# ~/.config/systemd/user/fm-notes-audit.service
-[Service]
-Type=oneshot
-Environment=FM_HOME=<home>
-ExecStart=<firstmate>/bin/fm-notes-audit.sh run --if-due
-```
-
-Enable the pair with `systemctl --user enable --now fm-notes-audit.timer`.
 
 ## Self-update source (config/self-update-source)
 
@@ -4229,7 +4159,7 @@ Discovery is never a timer.
 Each registered source has its own child process blocking on that source.
 On every cycle, the watcher's `reconcile`:
 
-- Republishes every captured result without a durable handled acknowledgement, except Quarterdeck captures (`quarterdeck`, or legacy `attention` while registered) and homes with [`config/procevent-publish-once`](#process-event-publish-once-configprocevent-publish-once), which skip a result whose identical `check` wake is still queued.
+- Republishes every captured result without a durable handled acknowledgement, except Quarterdeck captures and homes with [`config/procevent-publish-once`](#process-event-publish-once-configprocevent-publish-once), which skip a result whose identical `check` wake is still queued.
 - Restarts a source whose owner is gone.
 - Stops this home's runner if its registration disappeared unexpectedly.
 
@@ -4906,10 +4836,9 @@ Firstmate's skills live in two separate places with different audiences:
   Every one of these assumes a live firstmate home and is meaningless, or actively misleading, installed anywhere else, so each carries `metadata.internal: true` in its frontmatter.
   That flag hides them from installer discovery (tools like the [skills.sh](https://skills.sh) `npx skills add` installer) without affecting how firstmate itself loads them - frontmatter metadata is inert to the agent's own skill loader.
 - `skills/` - public, installer-facing skills meant to be installed standalone into any project, independent of firstmate.
-  Each one except `skills/topic-session` (below) is a self-contained skill with no dependency on firstmate's paths, tools, or vocabulary.
-  The generic one is `skills/stow`, a session-knowledge-sweep skill that routes findings by explicit instruction first, then existing local conventions, then a private `.stow-notes.md` fallback, and curates tiered entries through decay, local archival, and user-approved on-demand offload proposals.
+  Each one is a self-contained skill with no dependency on firstmate's paths, tools, or vocabulary.
+  Today that is `skills/stow`, a session-knowledge-sweep skill that routes findings by explicit instruction first, then existing local conventions, then a private `.stow-notes.md` fallback, and curates tiered entries through decay, local archival, and user-approved on-demand offload proposals.
   It intentionally shares no code with the firstmate-internal `.agents/skills/stow` it is named after, so the two can evolve independently.
-  `skills/topic-session` is the one public skill that needs a firstmate: it drives `bin/fm-topic.sh` for a topic chat ([docs/topic-sessions.md](topic-sessions.md)).
 
 ## Related documentation
 
@@ -4917,7 +4846,6 @@ Firstmate's skills live in two separate places with different audiences:
 - [docs/extension-bindings.md](extension-bindings.md) - maintainer architecture for the narrow trusted external `process-event-adapter/1` package, binding, handshake, and evidence boundary.
 - [docs/remote-secondmates.md](remote-secondmates.md) - current setup, routing, transfer, recovery, and safety behavior for whole-home remote second mates.
 - [docs/calm.md](calm.md) - current `/calm` behavior on Pi and Claude Code and its supported presentation limits.
-- [docs/topic-sessions.md](topic-sessions.md) - topic sessions: a clean chat that hands requests to firstmate through the captain inbox and reads the answer back, with the trust rule for relayed requests.
 - [docs/voice-relay.md](voice-relay.md) - the optional spoken interface: setup on both machines, measured round-trip cost, what a spoken answer may read, and what this build does not do yet.
 - [docs/dispatcher.md](dispatcher.md) - the opt-in dispatcher that gives each wake to a script or one fresh decision conversation, with its switch-on, check, and switch-back steps.
 - [docs/fleet-ledger.md](fleet-ledger.md) - the opt-in activity ledger outside tools can read to follow a home's tasks, and its record contract.

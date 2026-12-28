@@ -265,8 +265,6 @@ project-capacity|app zero
 watched-tools.json|{"tools":[{"name":"x"}]}
 watched-tools.json|{"tools":[{"name":"x","command":"x","announce_pattern":"("}]}
 dispatch-credential-sources.json|{"typesafe":{"source":"env"}}
-notes-audit.json|{"model":"local/qwen","anchor":"2026-01-05"}
-notes-audit.json|{"harness":"claude","model":"local/qwen"}
 EOF
   while IFS='|' read -r name value; do
     out=$(printf '%b' "$value" | st "$h" set "$name" - --captain --dry-run) || fail "$name $value refused: $out"
@@ -294,7 +292,6 @@ secondmate-harness|agy\nignored second line
 project-capacity|app 2
 watched-tools.json|{"tools":[{"name":"x","command":"x"}]}
 dispatch-credential-sources.json|{"typesafe":{"source":"macos-keychain","service":"typesafe-api-key"}}
-notes-audit.json|{"model":"local/qwen","anchor":"2026-01-04"}
 EOF
   st "$h" set launch-env-allowlist HOME --captain >/dev/null
   st "$h" set launch-env-tmux-session fleet >/dev/null

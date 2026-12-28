@@ -200,7 +200,6 @@ tests/fm-muse-harness.test.sh	55220
 tests/fm-muse-signals-live-e2e.test.sh	169
 tests/fm-nm-test-contract.test.sh	1214
 tests/fm-no-require-no-mistakes.test.sh	200
-tests/fm-notes-audit.test.sh	759
 tests/fm-omp-harness.test.sh	82154
 tests/fm-omp-primary-live-e2e.test.sh	137
 tests/fm-on.test.sh	17641
@@ -208,7 +207,6 @@ tests/fm-opencode-abs-cwd-rail-live-e2e.test.sh	225
 tests/fm-opencode-primary-live-e2e.test.sh	209
 tests/fm-operational-input.test.sh	1344
 tests/fm-osc7501.test.sh	83799
-tests/fm-overlap-check.test.sh	432
 tests/fm-parent-channel-scan-exclusion.test.sh	3508
 tests/fm-park.test.sh	68531
 tests/fm-peek-remote.test.sh	1335
@@ -369,16 +367,12 @@ tests/fm-timeout-lib.test.sh	33393
 tests/fm-tmux-agent-liveness.test.sh	6372
 tests/fm-tmux-submit-busy.test.sh	2412
 tests/fm-tool-update-check.test.sh	27397
-tests/fm-topic.test.sh	5158
 tests/fm-trace-context-lib.test.sh	411
 tests/fm-trace-context-spawn.test.sh	57532
 tests/fm-transition-lib.test.sh	304
 tests/fm-turnend-foreign-owner-arm-fix.test.sh	4097
 tests/fm-turnend-guard.test.sh	87993
 tests/fm-update.test.sh	27338
-tests/fm-usage-line-mod-live-e2e.test.sh	210
-tests/fm-usage-line-mod-plugin.test.sh	187
-tests/fm-usage-line-mod.test.sh	381
 tests/fm-usage-warner.test.sh	24202
 tests/fm-validation-admit.test.sh	5867
 tests/fm-vendor-auth-probe.test.sh	43154
