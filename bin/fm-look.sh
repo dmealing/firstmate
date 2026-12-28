@@ -17,7 +17,8 @@
 #            contribution poll recorded them, and its hold and dependencies.
 #            For an agy worker the transcript fact is instead `active` while it
 #            grew within the existing stall limit (FM_STALL_SECS, default
-#            FM_BUSY_TURN_MAX_SECS, else 3600s), and `quiet:<epoch>` past it.
+#            FM_BUSY_TURN_MAX_SECS, else 3600s; a value of 0 also means 3600s
+#            here), and `quiet:<epoch>` past it.
 #            Exits 1 when one cannot be read, and when the task has an open
 #            question or blocker, has failed, or is a second mate: then only a
 #            model may look.

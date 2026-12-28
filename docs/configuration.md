@@ -4505,7 +4505,7 @@ A declared wait that still holds, an open question or hold, a deliberate stop, a
 A gone session behind a pause with no `until` time is not relaunched: without `config/progress-sweep` it is recorded as stalled and reported once, and with it the heartbeat sweep owns it.
 The header of `bin/fm-progress-sweep.sh` owns the rules and the `state/<id>.stall` record, and `bin/fm-fleet-snapshot.sh` publishes it as each task's `stall` field.
 Secondmates and remote task records are out of scope.
-Set `FM_STALL_SECS=0` to turn this off.
+Set `FM_STALL_SECS=0` to turn this off; `bin/fm-look.sh` still uses 3600 seconds then, so a stuck agy worker is never hidden.
 
 ## Heartbeat progress sweep (config/progress-sweep)
 
@@ -4592,7 +4592,7 @@ FM_HEARTBEAT=600        # base seconds between heartbeat scans; no-change heartb
 FM_HEARTBEAT_MAX=7200   # heartbeat backoff cap
 FM_PROGRESS_SWEEP_TIMEOUT_SECS=20   # seconds bounding the whole heartbeat progress sweep in a home with config/progress-sweep; a cut sweep queues `check: progress-sweep failed`; invalid or zero values use 20
 FM_PROGRESS_GRACE_SECS=600   # seconds after the newest status-log, task-record, or steering-inbox write during which an In-flight item counts as progressing (grace) to bin/fm-progress-sweep.sh, and a live merged worker is not removed
-FM_STALL_SECS=$FM_BUSY_TURN_MAX_SECS   # seconds without progress before a live worker counts as stalled ("Stalled workers" above); 0 turns stall recovery off
+FM_STALL_SECS=$FM_BUSY_TURN_MAX_SECS   # seconds without progress before a live worker counts as stalled ("Stalled workers" above); 0 turns stall recovery off (fm-look still uses 3600)
 FM_STALL_ACTION_SECS=900   # seconds bounding one automatic relaunch of a stalled worker
 FM_STALL_WAIT_COMMANDS="no-mistakes fm-validation-admit.sh"   # command names that may wait without using CPU; a live worker running one is not stalled; add a machine-local queue client here (config/watch.env)
 FM_INACTIVE_RECONCILE_SECS=900  # 60..1800-second watcher cadence and inactivity threshold; locked session start also requests an immediate scan in the deferred worker
