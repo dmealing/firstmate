@@ -2460,7 +2460,7 @@ test_hook_claude_mode_concurrent_recovery_resets_are_idempotent() {
 # guard deterministically takes its step-aside observe branch: one failure
 # notice, then reasoned suppressed continuations, then exactly one loud final
 # rewake carrying the alarm the auto-arm wrote, and quiet suppressed
-# generations after it. <variant> picks the terminal path: arm (the watcher
+# generations after it unless one carries a real wake. <variant> picks the terminal path: arm (the watcher
 # arm keeps failing), lost-handback / lost-announced-handback (the supervision
 # host hands back a wake but leaves a pending or announced handling marker, so
 # no rewake can commit), or signal (the hook is TERMed mid-arm).
@@ -2597,7 +2597,13 @@ SH
   esac
   [ "$alarmed" -ge 2 ] || fail "the alarm cannot precede the consumed failure notice, it fired at stop $alarmed ($variant)"
   for i in $(seq $((alarmed + 1)) 7); do
-    expect_code 0 "$(cat "$dir/auto-$i.status")" "a post-alarm generation must stay suppressed, not rewake ($variant, stop $i)"
+    case "$variant" in
+      lost-handback|lost-announced-handback)
+        expect_code 2 "$(cat "$dir/auto-$i.status")" "a post-alarm hand-back must still reach main ($variant, stop $i)"
+        assert_contains "$(cat "$dir/auto-$i.out")" 'signal: fixture.status' "a post-alarm hand-back dropped the host's wake line ($variant, stop $i)"
+        ;;
+      *) expect_code 0 "$(cat "$dir/auto-$i.status")" "a post-alarm generation must stay suppressed, not rewake ($variant, stop $i)" ;;
+    esac
     assert_not_contains "$(cat "$dir/auto-$i.out")" 'FIRSTMATE SUPERVISION IS GENUINELY DOWN' "the attended alarm repeated after commit ($variant, stop $i)"
   done
   # Positive recovery clears the whole episode - notice, alarm, and budget - so
