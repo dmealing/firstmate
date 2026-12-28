@@ -7,11 +7,9 @@ This page is the contract between firstmate and Quarterdeck.
 ## Turning it on and off
 
 Create `config/quarterdeck` in a firstmate home to turn Quarterdeck on for that home, and delete it to turn it off.
-If the home has `config/attention-ledger`, run `mv config/attention-ledger config/quarterdeck` instead of creating a new file; an empty `config/quarterdeck` shadows the old file and drops its settings, including the home id.
-For one release, `config/attention-ledger` remains accepted as a compatibility alias when `config/quarterdeck` is absent so existing homes keep publishing without interruption; when both exist, `config/quarterdeck` takes precedence.
 The flag is local, gitignored, per home, and not inherited by second mate homes, so each home that should publish needs its own flag.
-While both files are absent, each producer performs one file-existence test and nothing else.
-A listener registered earlier sees that both files are gone and retires its own source without raising a notification.
+While the file is absent, each producer performs one file-existence test and nothing else.
+A listener registered earlier sees that the file is gone and retires its own source without raising a notification.
 
 The file may stay empty.
 Optional `key=value` lines tune it; blank lines and `#` comments are ignored, and the last value of a key wins:
@@ -107,7 +105,7 @@ The supervision cycle does this by itself once the installed page command offers
 `bin/fm-captain-hold.sh` calls `bin/fm-quarterdeck.sh` itself, so nothing depends on an agent remembering:
 
 - `hold` publishes the item after the hold is recorded.
-  With `config/quarterdeck` (or legacy `config/attention-ledger`) present, a new captain hold must declare what it asks before anything is written: a decision needs at least two `--option` values and `--recommend`, `--needs action` needs neither, and any local file under this home's `data/` named in the reason, options, consequences, or recommendation must be attached with `--document` (folders cannot be attached and are always refused).
+  With `config/quarterdeck` present, a new captain hold must declare what it asks before anything is written: a decision needs at least two `--option` values and `--recommend`, `--needs action` needs neither, and any local file under this home's `data/` named in the reason, options, consequences, or recommendation must be attached with `--document` (folders cannot be attached and are always refused).
   Put the question itself in `--reason`, and when there are several questions run `hold` once per question with its own task id, options, and recommendation, giving every question of one topic the same `--origin`.
   Repeating an already-open captain hold keeps working without those flags, and older undeclared captain holds stay on Quarterdeck; changing `--reason` on an open captain card records a replaced-question reconcile under the acting supervisor and closes the old card, while repeating the identical `--reason` adds no record.
   Paused or queued work that asks nothing of the captain uses `bin/fm-captain-hold.sh pause`, which holds it as `parked` and never raises a card.
@@ -157,7 +155,11 @@ Without the line nothing in this section happens, and a home without Quarterdeck
 
 The Plan is away when `work-axi` is missing, fails transiently, or takes over 5 seconds, or when the Plan does not know this home (`fleetHomes` in Quarterdeck's `config.json`).
 When the Plan or Quarterdeck answers and refuses a question (exit code 2 or structured JSON `"refused": true`), it is not saved to `state/plan-waiting.jsonl`, leaves no hold behind, prints the reason and what to do, and exits non-zero.
-The record then goes into `state/plan-waiting.jsonl`, and a new question is reported as `actionable:` and as one `check: plan-waiting <id>` notification, so firstmate shows it to the captain at once.
+A hold that cannot be lifted is named in that output.
+Every other failure, including an exit 1 without that field, saves the question for later.
+A waiting question that is refused when it is read back leaves the file, is logged as `refused`, has its hold lifted unless a newer question for the task decides it, and raises one `check: plan-refused <task>` notification with the key, the question, the reason and what happened to the hold.
+If that notification cannot be written, the line stays.
+A saved record then goes into `state/plan-waiting.jsonl`, and a new question is reported as `actionable:` and as one `check: plan-waiting <id>` notification, so firstmate shows it to the captain at once.
 `sync`, and every later write, reads the file back in order.
 Each line is applied once by its key; a line the Plan does not take stays, and so does every later line with that key, so an answer never goes before its question.
 Session-end records (`fm-plan-session-lib.sh`) use the same file when the Plan is away.

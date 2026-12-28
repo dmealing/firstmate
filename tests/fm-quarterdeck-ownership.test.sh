@@ -519,62 +519,6 @@ test_undeclared_older_captain_holds_stay_published_while_parked_never_do() {
   pass "older undeclared captain holds stay published and repeatable while parked holds never publish"
 }
 
-test_legacy_config_only_publishes_guards_syncs_and_precedence() {
-  local home out item decision list
-  home=$(make_home legacy-config-only)
-  write_fake_page "$home"
-  printf 'home-id=testhome\nlabel=Legacy home\nport=1\nurl=http://127.0.0.1:4888/\n' \
-    > "$home/config/attention-ledger"
-  [ ! -e "$home/config/quarterdeck" ] || fail "fixture should have only config/attention-ledger"
-
-  # 1. Declaration guard, publish, url, sync, and settle all work with only config/attention-ledger.
-  if out=$(captain "$home" hold undeclared --title "Undeclared" --reason "missing ask" --repo sample 2>&1); then
-    fail "undeclared new hold succeeded with only config/attention-ledger: $out"
-  fi
-  assert_contains "$out" "--needs decision|action" "legacy config guard did not require --needs/--option: $out"
-
-  captain "$home" hold legacy-call --title "Legacy call" --reason "captain must decide" --repo sample \
-    --needs decision --option yes --option no --recommend yes >/dev/null || fail "hold failed with only config/attention-ledger"
-  item=$(page_item "$home" "fm:testhome:legacy-call:1:$STAMP")
-  [ -n "$item" ] || fail "hold did not publish with only config/attention-ledger"
-  assert_equals "Legacy home" "$(jq -r '.sessionLabel' <<<"$item")" "legacy config label was not read"
-  assert_equals "http://127.0.0.1:4888/" "$(quarterdeck "$home" url)" "legacy config url was not read"
-
-  quarterdeck "$home" sync || fail "sync failed with only config/attention-ledger"
-  list=$(run_procevent "$home" list)
-  assert_contains "$list" "quarterdeck-testhome" "sync with legacy config did not register listener: $list"
-
-  # 2. Dispatcher news outbox flush accepts config/attention-ledger alone.
-  mkdir -p "$home/state/dispatch/outbox"
-  jq -cn '{title:"Legacy news", body:"News from legacy-only home."}' \
-    > "$home/state/dispatch/outbox/legacy-item.json"
-  page_env "$home" env PATH="$home/fakebin:$PATH" FM_HOME="$home" FM_STATE_OVERRIDE="$home/state" \
-    FM_DATA_OVERRIDE="$home/data" FM_CONFIG_OVERRIDE="$home/config" \
-    "$ROOT/bin/fm-decision.sh" flush || fail "fm-decision.sh flush failed with only config/attention-ledger"
-  [ ! -e "$home/state/dispatch/outbox/legacy-item.json" ] || fail "flush did not remove delivered outbox item"
-  assert_equals "Legacy news" "$(jq -r '.title' <<<"$(page_item "$home" "fm-news:testhome:legacy-item")")" \
-    "flush did not deliver news with only config/attention-ledger"
-
-  # 3. Answer settles the item cleanly.
-  decision="$home/decision.txt"
-  printf 'Go ahead.\n' > "$decision"
-  captain "$home" answer legacy-call --decision-file "$decision" --source "captain chat" >/dev/null || fail "answer failed"
-  assert_equals "closed" "$(item_status "$home" "fm:testhome:legacy-call:1:$STAMP")" \
-    "answer did not settle item under legacy config"
-
-  # 4. When both config/quarterdeck and config/attention-ledger exist, config/quarterdeck wins.
-  printf 'home-id=testhome\nlabel=New home\nport=1\nurl=http://127.0.0.1:4999/\n' \
-    > "$home/config/quarterdeck"
-  assert_equals "http://127.0.0.1:4999/" "$(quarterdeck "$home" url)" \
-    "config/quarterdeck did not take precedence over config/attention-ledger"
-  captain "$home" hold new-call --title "New call" --reason "captain must decide" --repo sample \
-    --needs decision --option yes --option no --recommend yes >/dev/null || fail "hold failed with both configs"
-  assert_equals "New home" "$(jq -r '.sessionLabel' <<<"$(page_item "$home" "fm:testhome:new-call:1:$STAMP")")" \
-    "config/quarterdeck label did not take precedence over config/attention-ledger"
-
-  pass "a home with only config/attention-ledger keeps publishing, guarding, flushing news, and syncing, while config/quarterdeck takes precedence when both exist"
-}
-
 test_items_stored_under_the_old_name_are_migrated() {
   local home key out
   home=$(page_home old-items)
@@ -746,7 +690,6 @@ test_raised_at_is_passed_when_supported_and_omitted_when_unsupported_or_unknown
 test_new_hold_requires_declaration_when_quarterdeck_flag_present
 test_pause_uses_parked_hold_and_never_publishes
 test_undeclared_older_captain_holds_stay_published_while_parked_never_do
-test_legacy_config_only_publishes_guards_syncs_and_precedence
 test_items_stored_under_the_old_name_are_migrated
 test_now_and_next_update_explicit_queue_order
 test_isolation_blocks_real_ledger_and_detects_outside_writes

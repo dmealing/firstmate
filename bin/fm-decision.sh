@@ -103,7 +103,7 @@ usage() { sed -n '2,/^set -u$/p' "${BASH_SOURCE[0]}" | sed '$d; s/^# \{0,1\}//';
 
 send_news() {  # <outbox-file>
   local id title
-  [ -e "$CONFIG/quarterdeck" ] || [ -e "$CONFIG/attention-ledger" ] || return 1
+  [ -e "$CONFIG/quarterdeck" ] || return 1
   id=${1##*/}; id=${id%.json}
   title=$(jq -r '.title' "$1") && [ -n "$title" ] || return 1
   jq -r '.body' "$1" | "$SCRIPT_DIR/fm-quarterdeck.sh" fyi --author dispatcher "$id" "$title" >/dev/null 2>&1 && rm -f "$1"

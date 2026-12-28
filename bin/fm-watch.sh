@@ -5397,7 +5397,7 @@ while :; do
     lane_capacity_publish_detached
   fi
   # Opt-in Quarterdeck: off costs one file test.
-  if { [ -e "$CONFIG/quarterdeck" ] || [ -e "$CONFIG/attention-ledger" ]; } \
+  if [ -e "$CONFIG/quarterdeck" ] \
     && [ "$(age_of "$STATE/.quarterdeck-sync")" -ge "${FM_QUARTERDECK_SYNC_SECONDS:-60}" ]; then
     quarterdeck_detached sync QUARTERDECK_SYNC_PID
   fi
@@ -6332,7 +6332,7 @@ EOF
   [ "$hb" -gt "$HEARTBEAT_MAX" ] && hb=$HEARTBEAT_MAX
   if [ "$(age_of "$STATE/.last-heartbeat")" -ge "$hb" ]; then
     # Opt-in Quarterdeck: restart its server if it died. Off costs one file test.
-    if [ -e "$CONFIG/quarterdeck" ] || [ -e "$CONFIG/attention-ledger" ]; then
+    if [ -e "$CONFIG/quarterdeck" ]; then
       quarterdeck_detached serve QUARTERDECK_SERVE_PID
     fi
     if [ "$hygiene_enabled" = 1 ] && [ -e "$hygiene_running" ]; then

@@ -6,7 +6,7 @@
 #     before state/<id>.meta is removed
 #   - Plan away (failing, missing, or slow past the timeout) appends one JSON line
 #     to state/plan-waiting.jsonl and lets clean-up finish promptly
-#   - a home without config/quarterdeck (or legacy config/attention-ledger)
+#   - a home without config/quarterdeck
 #     cleans up unchanged with no work-axi call and no waiting file
 #   - --keep-branch clean-up records reason `stopped` (and queues when Plan is away)
 #   - estate clean-up (a secondmate home cleaning up its own job, and retiring a
@@ -237,8 +237,8 @@ test_home_without_quarterdeck_unchanged() {
   local case_dir rc log key="s1798247524.555.666"
   case_dir=$(make_case no-quarterdeck)
   printf 'manual\n' > "$case_dir/config/backlog-backend"
-  rm -f "$case_dir/config/quarterdeck" "$case_dir/config/attention-ledger" \
-    "$case_dir/home/config/quarterdeck" "$case_dir/home/config/attention-ledger"
+  rm -f "$case_dir/config/quarterdeck" \
+    "$case_dir/home/config/quarterdeck"
   write_meta "$case_dir" no-mistakes ship
   printf 'spawn_gen=%s\n' "$key" >> "$case_dir/state/task-x1.meta"
   land_shippable_commit "$case_dir"

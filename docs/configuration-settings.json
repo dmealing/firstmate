@@ -394,17 +394,6 @@
       "section": "Quarterdeck (config/quarterdeck)"
     },
     {
-      "name": "attention-ledger",
-      "file": "config/attention-ledger",
-      "group": "quarterdeck",
-      "type": "lines",
-      "default": null,
-      "applies": "next-use",
-      "captain": false,
-      "description": "Legacy compatibility alias for config/quarterdeck (accepted for one release when config/quarterdeck is absent)",
-      "section": "Quarterdeck (config/quarterdeck)"
-    },
-    {
       "name": "firstmate-role",
       "file": "config/firstmate-role",
       "group": "behaviour",

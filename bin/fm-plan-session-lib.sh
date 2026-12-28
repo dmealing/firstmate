@@ -5,8 +5,8 @@
 # clean-up, --keep-branch, and estate clean-up) and bin/fm-spawn.sh (when a
 # relaunch replaces an earlier launch).
 #
-# Opt-in per home: does nothing unless config/quarterdeck (or its compatibility
-# alias config/attention-ledger) exists. When enabled, runs:
+# Opt-in per home: does nothing unless config/quarterdeck exists. When enabled,
+# runs:
 #   work-axi session end <launch-key> --home <home> --reason <reason>
 # bounded at FM_PLAN_SESSION_END_TIMEOUT seconds (default 5), with <home> named
 # by fm_plan_home_label. When the home is not in the Plan, or work-axi is
@@ -86,7 +86,7 @@ fm_plan_session_end() {  # <home> <state-dir> <config-dir> <launch-key> [<reason
   local home=${1:-} state=${2:-} config=${3:-} launch_key=${4:-} reason=${5:-completed}
   local timeout label
   [ -n "$config" ] || return 0
-  [ -e "$config/quarterdeck" ] || [ -e "$config/attention-ledger" ] || return 0
+  [ -e "$config/quarterdeck" ] || return 0
   case "$launch_key" in
     ''|legacy-*) return 0 ;;
   esac

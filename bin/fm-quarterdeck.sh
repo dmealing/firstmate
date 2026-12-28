@@ -17,8 +17,7 @@
 #   fm-quarterdeck.sh url
 #
 # Opt-in per home: every command exits 0 doing nothing unless
-# config/quarterdeck (or its one-release compatibility alias
-# config/attention-ledger) exists, so a producer that calls this pays one file
+# config/quarterdeck exists, so a producer that calls this pays one file
 # test when Quarterdeck is off. docs/quarterdeck.md owns the contract, the
 # item fields, and the flag file's optional settings; docs/configuration.md
 # owns the flag entry.
@@ -156,7 +155,7 @@ case "${1:-}" in
 esac
 COMMAND=$1
 shift
-if [ ! -e "$CONFIG/quarterdeck" ] && [ ! -e "$CONFIG/attention-ledger" ]; then
+if [ ! -e "$CONFIG/quarterdeck" ]; then
   exit 0
 fi
 
@@ -168,6 +167,10 @@ fi
 . "$SCRIPT_DIR/fm-wake-lib.sh"
 # shellcheck source=bin/fm-plan-parent-lib.sh
 . "$SCRIPT_DIR/fm-plan-parent-lib.sh"
+# shellcheck source=bin/fm-tasks-axi-lib.sh
+. "$SCRIPT_DIR/fm-tasks-axi-lib.sh"
+# shellcheck source=bin/fm-backlog-transition-lib.sh
+. "$SCRIPT_DIR/fm-backlog-transition-lib.sh"
 # shellcheck source=bin/fm-plan-questions-lib.sh
 . "$SCRIPT_DIR/fm-plan-questions-lib.sh"
 
@@ -820,6 +823,7 @@ cmd_work_hold() {  # <task-id> [<reason> [<until>]]; no reason releases
 cmd_sync() {
   local records record file id key current_keys open_rc rc=0 days stamp now due entry fresh=' ' rec_occ cause
   local -a recheck=() pending=()
+  local pub_rc refused=0
   home_identity
   # Before anything that needs Quarterdeck, so answers are heard even when the
   # flag was turned on mid-session or an earlier registration failed.
@@ -837,12 +841,17 @@ cmd_sync() {
   current_keys=$(jq -r '.[] | .id' <<<"$records")
   while IFS= read -r record; do
     [ -n "$record" ] || continue
-    if publish_record "$record"; then
+    pub_rc=0
+    publish_record "$record" || pub_rc=$?
+    if [ "$pub_rc" -eq 0 ]; then
       id=$(jq -r '.id' <<<"$record")
       if fm_quarterdeck_slug_valid "$id"; then
         key=$(fm_quarterdeck_key "$HOME_ID" "$id" "$(fm_quarterdeck_call_generation "$STATE" "$record")")
         retire_older_for_current "$record" "$key" || rc=1
       fi
+    elif [ "$pub_rc" -eq 2 ]; then
+      printf 'fm-quarterdeck: Quarterdeck refused %s: %s\n' "$(jq -r '.id' <<<"$record")" "${PUBLISH_ERROR:-refused}" >&2
+      refused=1
     else
       [ -z "$PUBLISH_ERROR" ] || printf 'fm-quarterdeck: %s\n' "$PUBLISH_ERROR" >&2
       rc=1
@@ -917,6 +926,7 @@ cmd_sync() {
     unlock_items
   fi
   [ "$rc" -eq 0 ] || die "some Quarterdeck updates did not apply; the next sync retries them"
+  [ "$refused" = 0 ] || die "Quarterdeck refused a question; correct it and ask again"
 }
 
 # --- the page server --------------------------------------------------------

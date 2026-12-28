@@ -23,7 +23,7 @@
 #            print it as one JSON object {"items":[...]}, and exit 0. At the end
 #            of the wait window (FM_QUARTERDECK_WAIT_SECONDS, default 600) it
 #            prints nothing and exits 75, which the runner treats as no result and polls again;
-#            with config/quarterdeck (and legacy config/attention-ledger) gone
+#            with config/quarterdeck gone
 #            it prints {"items":[],"off":true} and exits 0, which `silent` and
 #            `terminal` turn into a quiet retirement of the source, as does an
 #            id that another home owns on this ledger (fm_quarterdeck_claim). It lists

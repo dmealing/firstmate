@@ -505,7 +505,7 @@ Both choices are local to each Firstmate home and are not part of secondmate inh
 
 The optional, local, gitignored `config/dispatcher` file opts this home in to the [dispatcher](dispatcher.md), which gives each wake to a script or to one fresh decision conversation instead of the live session.
 The file may be empty or hold one line with the Claude model name or alias for the decisions; an empty file means `opus`.
-It takes effect only while the dispatcher service runs, and it needs `config/fleet-ledger` and `config/quarterdeck` (or legacy `config/attention-ledger`).
+It takes effect only while the dispatcher service runs, and it needs `config/fleet-ledger` and `config/quarterdeck`.
 The model is read at each decision, and removing the file makes the service hand the wakes back and stop.
 Absent, supervision is unchanged.
 `FM_DISPATCHER_LOOK_LIMIT_SECS` in the service's environment sets how long a task can go without a model look (default 14400, four hours); `bin/fm-dispatcher.sh` documents it with the other settings.
@@ -973,9 +973,7 @@ See [`fleet-ledger.md`](fleet-ledger.md) for the opt-in setup, record contract, 
 
 The presence of `config/quarterdeck` publishes this home's captain calls to Quarterdeck, carries the captain's answers from it back into the backlog, and has firstmate keep the page's server running.
 Its optional `key=value` lines tune the page command, server, link, home identity, automatic re-check, and whether questions are written [straight to the Plan](quarterdeck.md#questions-in-the-plan); see [`quarterdeck.md`](quarterdeck.md) for the settings, the contract, and its limits.
-`config/attention-ledger` remains accepted as a compatibility alias for one release when `config/quarterdeck` is absent.
-Move it with `mv config/attention-ledger config/quarterdeck` rather than creating an empty `config/quarterdeck`, which shadows the old file and drops its settings.
-Absent both files, each producer performs one file test and nothing else.
+Absent the file, each producer performs one file test and nothing else.
 
 ## Firstmate role (config/firstmate-role)
 

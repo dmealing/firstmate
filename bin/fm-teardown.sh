@@ -5743,7 +5743,7 @@ retire_busy_state "$STATE" "$ID" "$BUSY_GEN" || exit 1
 [ ! -e "$CONFIG/fleet-ledger" ] || FM_HOME=$FM_HOME FM_STATE_OVERRIDE=$STATE FM_CONFIG_OVERRIDE=$CONFIG "$SCRIPT_DIR/fm-fleet-ledger.sh" cleaned_up "$ID" || true
 # Opt-in Quarterdeck (docs/quarterdeck.md): ask for a re-check of every
 # open captain call this task originated; off costs one file test.
-if [ -e "$CONFIG/quarterdeck" ] || [ -e "$CONFIG/attention-ledger" ]; then
+if [ -e "$CONFIG/quarterdeck" ]; then
   FM_HOME=$FM_HOME FM_STATE_OVERRIDE=$STATE FM_DATA_OVERRIDE=$DATA FM_CONFIG_OVERRIDE=$CONFIG "$SCRIPT_DIR/fm-quarterdeck.sh" siblings "$ID" || true
 fi
 TEARDOWN_LAST_STATUS_LINE=

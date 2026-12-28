@@ -419,6 +419,35 @@ test_refused_question_is_not_saved_and_leaves_no_hold() {
   pass "a refused question is not queued, leaves no hold behind, exits non-zero, and prints reason and remedy"
 }
 
+test_waiting_question_refused_on_read_back_is_dropped_and_reported() {
+  local home key queue
+  home=$(plan_home refuse-read-back work-a)
+  add_work "$home" work-a
+  : > "$home/plan-down"
+  ask_on "$home" work-a >/dev/null 2>&1 || fail "the hold failed with the Plan away"
+  key=$(jq -r 'select(.kind == "question") | .key' "$home/state/plan-waiting.jsonl")
+  rm -f -- "$home/plan-down"
+  printf '2\n{"error":"Lavish page Review board has no listener"}\n' > "$home/plan-refuse"
+
+  in_plan "$home" quarterdeck sync >/dev/null 2>&1 || fail "sync failed after reporting the refusal"
+  in_plan "$home" quarterdeck sync >/dev/null 2>&1 || fail "the next sync failed"
+  [ "$(waiting_kinds "$home")" = '' ] || fail "the refused question still waits"
+  [ "$(jq -r 'select(.outcome == "refused") | .key' "$home/state/plan-waiting.log.jsonl")" = "$key" ] \
+    || fail "the refusal was not logged: $(cat "$home/state/plan-waiting.log.jsonl")"
+  assert_contains "$(tasks_in "$home" show work-a --full)" "held: no" "the refused question left its hold"
+  queue=$(grep 'plan-refused' "$home/state/.wake-queue" || true)
+  [ "$(grep -c . <<<"$queue")" = 1 ] || fail "main was not woken exactly once: $queue"
+  assert_contains "$queue" "$key" "the wake omitted the key: $queue"
+  assert_contains "$queue" "$QUESTION" "the wake omitted the question: $queue"
+  assert_contains "$queue" "Lavish page Review board has no listener" "the wake omitted the reason: $queue"
+
+  rm -f -- "$home/plan-refuse"
+  ask_on "$home" work-a >/dev/null 2>&1 || fail "a corrected question was not accepted"
+  [ "$(asks_count "$home")" = 1 ] || fail "the corrected question did not reach the Plan"
+  assert_contains "$(tasks_in "$home" show work-a --full)" "hold_kind: captain" "the corrected question holds nothing"
+  pass "a waiting question refused on read-back is dropped, its hold lifted, and main woken once"
+}
+
 test_question_with_origin_adds_no_plan_task() {
   local home out
   home=$(plan_home origin-no-task work-a)
@@ -452,5 +481,6 @@ test_switched_off_never_calls_the_plan
 test_overrule_on_open_work_restores_the_question
 test_ready_follows_the_plan_order
 test_refused_question_is_not_saved_and_leaves_no_hold
+test_waiting_question_refused_on_read_back_is_dropped_and_reported
 test_question_with_origin_adds_no_plan_task
 require_no_writes_outside_quarterdeck_home

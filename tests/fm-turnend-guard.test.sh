@@ -345,8 +345,7 @@ test_hook_declaration_check_is_bounded_and_leaves_others_alone() {
   local dir out status i
   dir=$(make_primary_dir "$TMP_ROOT/turn-wait-bounds")
   mkdir -p "$dir/config"
-  # The older flag name still counts.
-  : > "$dir/config/attention-ledger"
+  : > "$dir/config/quarterdeck"
   for i in 1 2; do
     run_hook "$dir" false >/dev/null; status=$?
     expect_code 2 "$status" "miss $i must hold the turn"

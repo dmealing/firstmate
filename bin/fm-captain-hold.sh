@@ -106,7 +106,7 @@
 # `ready` succeeds only for an open captain hold that can be put to the captain
 # as it stands: an action, or a decision with at least two options and a
 # recommendation. It names what is missing and changes nothing.
-# With config/quarterdeck (or legacy config/attention-ledger) present, a new
+# With config/quarterdeck present, a new
 # captain hold is checked before writing anything: an action needs `--needs
 # action`; a decision must declare what it asks and pass the same `ready` check
 # (at least two `--option` values and a `--recommend`); and any existing local
@@ -118,7 +118,7 @@
 # every question of one topic the same `--origin`. Repeating an already-open
 # captain hold keeps working without those flags, and with neither flag file
 # present behaviour is unchanged.
-# With config/quarterdeck (or legacy config/attention-ledger) present, holding
+# With config/quarterdeck present, holding
 # a task that is not already held for the captain but already records a captain
 # resolution is refused, printing the newest recorded answer, unless
 # `--new-question` says this is a genuinely new question; this keeps a sweep
@@ -127,7 +127,7 @@
 # One topic is one card: open captain calls that record the same `--origin` share
 # a card, so a further question from that origin joins it. Holding a task id that
 # is already held updates that question. Words are never compared.
-# With config/quarterdeck (or legacy config/attention-ledger) present and a page
+# With config/quarterdeck present and a page
 # command that cannot group (no `--topic`), one question gets one card instead: a
 # new captain hold with `--origin` exits 3 without writing while another open
 # captain call records the same origin, and names that call as
@@ -436,7 +436,7 @@
 # cannot be written is reported as `actionable:` on stderr rather than undoing
 # the record; bin/fm-inactive-reconcile.sh's diagnostics name a broken binding.
 #
-# Quarterdeck: with config/quarterdeck (or legacy config/attention-ledger)
+# Quarterdeck: with config/quarterdeck
 # present, every resolution that publishes a `resolved` parent line (answer,
 # answers, park, PR settlement, and both reconcile outcomes that close) also
 # settles the call's Quarterdeck item, `reconcile note` refreshes it, and
@@ -511,7 +511,7 @@ default_supervisor_actor() {
     fm_quarterdeck_actor "$FM_HOME" )
 }
 
-quarterdeck_enabled() { [ -e "$CONFIG/quarterdeck" ] || [ -e "$CONFIG/attention-ledger" ]; }
+quarterdeck_enabled() { [ -e "$CONFIG/quarterdeck" ]; }
 
 # True when this home writes its questions straight to the Plan
 # (docs/quarterdeck.md, "Questions in the Plan").
@@ -525,11 +525,16 @@ questions_in_plan() {
 # Opt-in Quarterdeck (docs/quarterdeck.md) is a view rebuilt from
 # this backlog, so a failure to update it is reported and never fatal.
 quarterdeck_page() {  # <subcommand> <args...>
+  local rc=0
   quarterdeck_enabled || return 0
   FM_HOME="$FM_HOME" FM_STATE_OVERRIDE="$STATE" FM_DATA_OVERRIDE="$DATA" \
-    FM_CONFIG_OVERRIDE="$CONFIG" "$SCRIPT_DIR/fm-quarterdeck.sh" "$@" </dev/null >/dev/null \
-    || printf 'actionable: Quarterdeck was not updated for %s %s; the next supervision sync retries it\n' \
-      "$1" "${2:-}" >&2
+    FM_CONFIG_OVERRIDE="$CONFIG" "$SCRIPT_DIR/fm-quarterdeck.sh" "$@" </dev/null >/dev/null || rc=$?
+  case "$rc" in
+    0) ;;
+    2) printf 'actionable: Quarterdeck refused %s %s; the reason is above\n' "$1" "${2:-}" >&2 ;;
+    *) printf 'actionable: Quarterdeck was not updated for %s %s; the next supervision sync retries it\n' \
+      "$1" "${2:-}" >&2 ;;
+  esac
 }
 
 CAPTAIN_META_LOCK=
@@ -2383,16 +2388,22 @@ $(local_pictures "$(sed -n 's/^Recommendation: //p' <<<"$header")")"
       # no hold or newly created row is left behind. fm-quarterdeck.sh already
       # printed the refusal reason and what to do to stderr.
       if [ "${#row_mark[@]}" -gt 0 ]; then
-        tasks_axi rm "$id" >/dev/null 2>&1 || { tasks_axi unhold "$id" >/dev/null 2>&1 || true; }
-      elif [ "$existing_held" = yes ]; then
-        if [ -n "$existing_until" ]; then
-          tasks_axi hold "$id" --reason "$existing_stored_reason" --kind "$existing_hold_kind" --until "$existing_until" >/dev/null 2>&1 || true
-        else
-          tasks_axi hold "$id" --reason "$existing_stored_reason" --kind "$existing_hold_kind" >/dev/null 2>&1 || true
+        if ! tasks_axi rm "$id" >/dev/null 2>&1; then
+          if tasks_axi unhold "$id" >/dev/null 2>&1; then
+            printf 'actionable: the question was refused but its new task %s could not be removed; it is left unheld in the backlog\n' "$id" >&2
+          else
+            printf 'actionable: the question was refused but the captain hold on new task %s is STILL THERE; remove the task from the backlog root with: tasks-axi rm %s\n' "$id" "$id" >&2
+          fi
         fi
+      elif [ "$existing_held" = yes ]; then
+        local -a rehold=(hold "$id" --reason "$existing_stored_reason" --kind "$existing_hold_kind")
+        [ -z "$existing_until" ] || rehold+=(--until "$existing_until")
+        tasks_axi "${rehold[@]}" >/dev/null 2>&1 \
+          || printf 'actionable: the question was refused but its captain hold on task %s is STILL THERE; restore the earlier %s hold, reason: %s\n' "$id" "$existing_hold_kind" "$existing_stored_reason" >&2
         restore_hold_body "$id" "$original_body" || true
       else
-        tasks_axi unhold "$id" >/dev/null 2>&1 || true
+        tasks_axi unhold "$id" >/dev/null 2>&1 \
+          || printf 'actionable: the question was refused but the captain hold on task %s is STILL THERE; lift it from the backlog root with: tasks-axi unhold %s\n' "$id" "$id" >&2
         restore_hold_body "$id" "$original_body" || true
       fi
       CAPTAIN_BACKLOG_CHANGED=0

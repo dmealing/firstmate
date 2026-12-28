@@ -8,12 +8,11 @@
 # docs/quarterdeck.md owns the contract these helpers implement.
 #
 #   fm_quarterdeck_config_file <config-dir>
-#       Prints the active flag file path: config/quarterdeck when present, else
-#       the one-release compatibility alias config/attention-ledger when
-#       present; returns 1 when neither exists.
+#       Prints the flag file path config/quarterdeck; returns 1 when it does not
+#       exist.
 #
 #   fm_quarterdeck_enabled <config-dir>
-#       0 when config/quarterdeck or config/attention-ledger exists, 1 else.
+#       0 when config/quarterdeck exists, 1 else.
 #
 #   fm_quarterdeck_conf <config-dir> <key>
 #       Prints the last `<key>=<value>` setting in the active flag file,
@@ -194,17 +193,12 @@ fm_quarterdeck_slug_valid() {  # <value>
 }
 
 fm_quarterdeck_config_file() {  # <config-dir>
-  if [ -e "$1/quarterdeck" ]; then
-    printf '%s/quarterdeck\n' "$1"
-  elif [ -e "$1/attention-ledger" ]; then
-    printf '%s/attention-ledger\n' "$1"
-  else
-    return 1
-  fi
+  [ -e "$1/quarterdeck" ] || return 1
+  printf '%s/quarterdeck\n' "$1"
 }
 
 fm_quarterdeck_enabled() {  # <config-dir>
-  [ -e "$1/quarterdeck" ] || [ -e "$1/attention-ledger" ]
+  [ -e "$1/quarterdeck" ]
 }
 
 fm_quarterdeck_conf() {  # <config-dir> <key>
