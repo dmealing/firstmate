@@ -1151,7 +1151,8 @@ looked_home look-state '{"task":"alpha","state":"stopped","consider":"see why it
 notice stale
 pass_once 'a follow-up that waits for a state'
 is "$(engine_calls)$(looks_booked)" 20 "a follow-up that waits for a state goes to a model"
-looked_home look-must '{"at":"2099-01-01T00:00Z","task":"alpha","unless":"","consider":"install it"}'
+looked_home look-must '{"at":"2099-01-01T00:00Z","task":"alpha","unless":"must-run","consider":"install it"}'
+is "$(jq -c '[has("unless"), has("unless_defaulted"), .look]' "$(only_followup)")" '[false,false,null]' "must-run stores no end state, no defaulted note, and no stored facts"
 come_due
 pass_once 'a follow-up that must happen'
 is "$(engine_calls)$(looks_booked)" 20 "a follow-up that must happen at its time goes to a model"
@@ -1226,3 +1227,206 @@ pass_once 'a check on a pinned-account worker'
 is "$(engine_calls)$(looks_booked)" 11 "the pinned store's transcript counts"
 pass "a pinned-account worker's facts are read from its own store"
 unset CLAUDE_CONFIG_DIR
+
+# --- timed follow-up default `done` and `must-run` ----------------------------
+assert_contains "$decision_prompt_full" 'Do not book a timed check only to watch a live worker or a running validation' "decision prompt forbids polling live workers or running validation"
+assert_contains "$decision_prompt_full" 'must-run' "decision prompt documents must-run"
+
+looked_home look-default-unless '{"at":"2099-01-01T00:00Z","task":"alpha","consider":"is it still working?"}'
+is "$(engine_calls)" 1 "a timed follow-up with no unless is accepted in one model call, not rejected"
+is "$(jq -c '[.unless, .unless_defaulted, (.look.facts != null)]' "$(only_followup)")" '["done",true,true]' "missing unless defaults to done, records that it was filled in, and stores facts"
+come_due
+pass_once 'defaulted unless unchanged check'
+is "$(engine_calls)$(looks_booked)" 11 "a defaulted timed follow-up skips a second model call when nothing changed"
+task alpha 'done [at=9]: finished'
+followup queue-due || fail "queue-due after done failed"
+is "$(only_followup)" '' "a defaulted timed follow-up lapses when its task reaches done"
+
+looked_home look-empty-unless '{"at":"2099-01-01T00:00Z","task":"alpha","unless":"","consider":"still going?"}'
+is "$(engine_calls)" 1 "an empty unless is accepted in one model call"
+is "$(jq -c '[.unless, .unless_defaulted, (.look.facts != null)]' "$(only_followup)")" '["done",true,true]' "empty unless also defaults to done with unless_defaulted recorded"
+
+looked_home look-must-survives '{"at":"2099-01-01T00:00Z","task":"alpha","unless":"must-run","consider":"run at noon"}'
+task alpha 'done [at=9]: finished'
+followup queue-due || fail "queue-due for must-run after done failed"
+[ -n "$(only_followup)" ] || fail "must-run lapsed when its task reached done"
+is "$(jq -c '[has("unless"), has("unless_defaulted")]' "$(only_followup)")" '[false,false]' "must-run stores no end state"
+
+new_home look-import-unchanged
+task beta 'working: started'
+printf '%s\n' '[{"at":"2099-01-01T00:00Z","consider":"fleet check"},{"task":"beta","state":"done","consider":"after beta"},{"at":"2099-01-01T00:00Z","task":"beta","unless":"merged","consider":"after merge"}]' \
+  | followup import imp || fail "followup import failed"
+is "$(jq -c '[.task, has("unless"), has("unless_defaulted")]' "$S/dispatch/followups/imp-1.json")" '["",false,false]' "a timed follow-up with no task stays as it is"
+is "$(jq -c '[.task, .state, has("unless"), has("unless_defaulted")]' "$S/dispatch/followups/imp-2.json")" '["beta","done",false,false]' "a state follow-up stays as it is"
+is "$(jq -c '[.task, .unless, has("unless_defaulted")]' "$S/dispatch/followups/imp-3.json")" '["beta","merged",false]' "an explicit unless is preserved without unless_defaulted"
+pass "timed task follow-ups default to done with a note, must-run always runs, and taskless or state entries stay unchanged"
+
+# --- Google (agy) worker progress record in fm-look ---------------------------
+agy_write_record() {  # <db> <agy-dir> <cid> <worktree> <status> <lmt-epoch> <killed> <waiting> <tr-epoch-or-none> [non-top-level]
+  python3 - "$@" <<'PY'
+import json, os, sqlite3, sys
+from datetime import datetime, timezone
+from pathlib import Path
+
+db, agy_dir, cid, wt, status, lmt_raw, killed, waiting, tr_raw = sys.argv[1:10]
+non_top = int(sys.argv[10]) if len(sys.argv) > 10 else 0
+Path(db).parent.mkdir(parents=True, exist_ok=True)
+conn = sqlite3.connect(db)
+conn.execute("""
+  CREATE TABLE IF NOT EXISTS conversation_summaries (
+    conversation_id text PRIMARY KEY,
+    status text NOT NULL DEFAULT '',
+    step_count integer NOT NULL DEFAULT 0,
+    last_modified_time datetime NOT NULL,
+    killed numeric NOT NULL DEFAULT false,
+    has_waiting_steps numeric NOT NULL DEFAULT 0,
+    workspace_uris text NOT NULL,
+    non_top_level numeric NOT NULL DEFAULT 0
+  )
+""")
+lmt_str = datetime.fromtimestamp(int(lmt_raw), tz=timezone.utc).strftime("%Y-%m-%d %H:%M:%S.123456789+00:00")
+conn.execute(
+  "INSERT OR REPLACE INTO conversation_summaries (conversation_id, status, step_count, last_modified_time, killed, has_waiting_steps, workspace_uris, non_top_level) VALUES (?, ?, 5, ?, ?, ?, ?, ?)",
+  (cid, status, lmt_str, int(killed), int(waiting), json.dumps([f"file://{wt}"]), non_top),
+)
+conn.commit()
+conn.close()
+tr = Path(agy_dir) / "brain" / cid / ".system_generated" / "logs" / "transcript.jsonl"
+if tr_raw == "none":
+    if tr.exists():
+        tr.unlink()
+else:
+    tr.parent.mkdir(parents=True, exist_ok=True)
+    tr.write_text('{"step":1}\n')
+    t = int(tr_raw)
+    os.utime(tr, (t, t))
+PY
+}
+
+agy_home() {  # <name> <spawn-epoch>
+  new_home "$1"
+  agy_fake_home="$FM_HOME/agy-home"
+  agy_dir="$agy_fake_home/.gemini/antigravity-cli"
+  agy_db="$agy_dir/conversation_summaries.db"
+  agy_bin="$FM_HOME/agy-bin"
+  agy_wt="$FM_HOME/wt"
+  mkdir -p "$agy_dir" "$agy_bin" "$agy_wt"
+  cat > "$agy_bin/tmux" <<'SH'
+#!/usr/bin/env bash
+if [ -e "$FM_HOME/endpoint-alive" ]; then
+  printf '%%1\n'
+  exit 0
+fi
+exit 1
+SH
+  chmod +x "$agy_bin/tmux"
+  : > "$FM_HOME/endpoint-alive"
+  printf 'kind=ship\nproject=demo\nharness=agy\nwindow=%%1\nworktree=%s\nspawn_gen=s%s.1.1\npr=%s\n' "$agy_wt" "$2" "$pr_url" > "$S/alpha.meta"
+  observe_pr 1 "$checked"
+  axi add alpha 'the work' --start
+  echo text > "$FM_HOME/stub-mode"
+  printf 'DECISION {"verdict":"routine","summary":"looked","captain":"","started":[],"follow_ups":[{"at":"2099-01-01T00:00Z","task":"alpha","unless":"done","consider":"is it still working?"}]}\n' > "$FM_HOME/stub-text"
+  say_status alpha 'working [at=1]: building'
+  notice turn-ended
+}
+
+agy_pass() {  # <label>
+  HOME="$agy_fake_home" PATH="$agy_bin:$PATH" dispatcher once || fail "$1: pass failed"
+  wait_until "$1" no_events
+}
+
+now_ep=$(date +%s)
+spawn_ep=$((now_ep - 600))
+agy_home agy-progress "$spawn_ep"
+agy_write_record "$agy_db" "$agy_dir" conv-old "$agy_wt" CASCADE_RUN_STATUS_IDLE "$((spawn_ep - 300))" 0 0 "$((spawn_ep - 300))"
+agy_write_record "$agy_db" "$agy_dir" conv-live "$agy_wt" CASCADE_RUN_STATUS_RUNNING "$((now_ep - 60))" 0 0 "$((now_ep - 60))"
+agy_write_record "$agy_db" "$agy_dir" conv-sub "$agy_wt" CASCADE_RUN_STATUS_IDLE "$((now_ep - 5))" 0 0 "$((now_ep - 5))" 1
+agy_pass 'agy initial look'
+is "$(engine_calls)" 1 "agy: a model looks first"
+is "$(jq -r '.look.facts.grew' "$(only_followup)")" active "running fresh agy worker records active progress"
+
+# Running and fresh: one more step written still counts as unchanged (no model).
+agy_write_record "$agy_db" "$agy_dir" conv-live "$agy_wt" CASCADE_RUN_STATUS_RUNNING "$((now_ep - 10))" 0 0 "$((now_ep - 10))"
+come_due
+agy_pass 'agy running and fresh after another step'
+is "$(engine_calls)$(looks_booked)" 11 "running fresh agy worker that wrote another step starts no model session"
+
+# Running but old (past the existing stall limit): must wake a session.
+old_tr=$((now_ep - 4000))
+agy_write_record "$agy_db" "$agy_dir" conv-live "$agy_wt" CASCADE_RUN_STATUS_RUNNING "$((now_ep - 10))" 0 0 "$old_tr"
+come_due
+agy_pass 'agy running but old'
+is "$(engine_calls)" 2 "running agy worker with an old transcript wakes a session"
+is "$(jq -r '.look.facts.grew' "$(only_followup)")" "quiet:$old_tr" "old transcript is recorded as quiet since its write time"
+
+# Reset to active before testing each fail-closed condition.
+agy_reset_active() {
+  local calls
+  calls=$(engine_calls)
+  agy_write_record "$agy_db" "$agy_dir" conv-live "$agy_wt" CASCADE_RUN_STATUS_RUNNING "$((now_ep - 10))" 0 0 "$((now_ep - 10))"
+  : > "$FM_HOME/endpoint-alive"
+  come_due
+  agy_pass "agy reset active ($1)"
+  is "$(engine_calls)" "$((calls + 1))" "reset to active looked once ($1)"
+  is "$(jq -r '.look.facts.grew' "$(only_followup)")" active "reset stored active ($1)"
+}
+
+# Idle: must wake.
+agy_reset_active idle
+calls=$(engine_calls)
+agy_write_record "$agy_db" "$agy_dir" conv-live "$agy_wt" CASCADE_RUN_STATUS_IDLE "$((now_ep - 5))" 0 0 "$((now_ep - 5))"
+come_due
+agy_pass 'agy idle'
+is "$(engine_calls)" "$((calls + 1))" "idle agy worker wakes a session"
+is "$(jq -c .look "$(only_followup)")" null "idle agy worker stores no look facts"
+
+# Waiting on a step: must wake.
+agy_reset_active waiting
+calls=$(engine_calls)
+agy_write_record "$agy_db" "$agy_dir" conv-live "$agy_wt" CASCADE_RUN_STATUS_RUNNING "$((now_ep - 5))" 0 1 "$((now_ep - 5))"
+come_due
+agy_pass 'agy waiting'
+is "$(engine_calls)" "$((calls + 1))" "waiting agy worker wakes a session"
+
+# Killed: must wake.
+agy_reset_active killed
+calls=$(engine_calls)
+agy_write_record "$agy_db" "$agy_dir" conv-live "$agy_wt" CASCADE_RUN_STATUS_RUNNING "$((now_ep - 5))" 1 0 "$((now_ep - 5))"
+come_due
+agy_pass 'agy killed'
+is "$(engine_calls)" "$((calls + 1))" "killed agy worker wakes a session"
+
+# Dead endpoint: must wake even when record says running and fresh.
+agy_reset_active dead-endpoint
+calls=$(engine_calls)
+rm -f "$FM_HOME/endpoint-alive"
+come_due
+agy_pass 'agy dead endpoint'
+is "$(engine_calls)" "$((calls + 1))" "agy worker with dead endpoint wakes a session"
+
+# Missing transcript file: must wake.
+agy_reset_active missing-transcript
+calls=$(engine_calls)
+agy_write_record "$agy_db" "$agy_dir" conv-live "$agy_wt" CASCADE_RUN_STATUS_RUNNING "$((now_ep - 5))" 0 0 none
+come_due
+agy_pass 'agy missing transcript'
+is "$(engine_calls)" "$((calls + 1))" "agy worker with missing transcript wakes a session"
+
+# Missing database record: must wake.
+agy_reset_active missing-db
+calls=$(engine_calls)
+rm -f "$agy_db"
+come_due
+agy_pass 'agy missing db'
+is "$(engine_calls)" "$((calls + 1))" "agy worker with missing progress database wakes a session"
+
+# Older task's row for the same worktree copy: must wake (never matches row before spawn_gen).
+agy_home agy-older-row "$now_ep"
+agy_write_record "$agy_db" "$agy_dir" conv-prior "$agy_wt" CASCADE_RUN_STATUS_RUNNING "$((now_ep - 60))" 0 0 "$((now_ep - 10))"
+agy_pass 'agy older task row initial look'
+is "$(engine_calls)" 1 "initial look ran"
+is "$(jq -c .look "$(only_followup)")" null "an older task's row for the same worktree is rejected and stores no look facts"
+come_due
+agy_pass 'agy older task row due check'
+is "$(engine_calls)" 2 "an older task's row for the same worktree still wakes a session"
+pass "agy worker progress record skips unchanged active looks and wakes on old, idle, waiting, killed, dead, missing, or prior-task records"

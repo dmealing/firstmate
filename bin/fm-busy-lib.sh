@@ -321,13 +321,148 @@ fm_busy_transcript_ts() {  # <meta>
   printf '%s' "$all" | sort -n | tail -n 1
 }
 
+# Epoch of the last transcript write for a genuinely running agy worker, read
+# read-only from ~/.gemini/antigravity-cli/conversation_summaries.db and the
+# matching brain/<id>/.system_generated/logs/transcript.jsonl. Matches on the
+# worker's own worktree and a modification time at or after spawn_gen, since
+# worktrees are reused. Fails closed when the endpoint is gone, the record is
+# missing or unreadable, or the latest matching run is not running, was killed,
+# or has waiting steps.
+fm_busy_agy_transcript_ts() {  # <id> <meta>
+  local id=$1 meta=$2 backend target wt spawn_gen started agy_dir db
+  backend=$(fm_backend_of_meta "$meta")
+  target=$(fm_backend_target_of_meta "$meta")
+  [ -n "$target" ] || return 1
+  fm_backend_on_meta_socket "$meta" fm_backend_target_exists "$backend" "$target" "fm-$id" >/dev/null 2>&1 || return 1
+  wt=$(fm_meta_get "$meta" worktree)
+  [ -n "$wt" ] || return 1
+  spawn_gen=$(fm_meta_get "$meta" spawn_gen)
+  case "$spawn_gen" in
+    s[0-9]*) started=${spawn_gen#s}; started=${started%%.*} ;;
+    *) return 1 ;;
+  esac
+  case "$started" in ''|*[!0-9]*) return 1 ;; esac
+  agy_dir="$HOME/.gemini/antigravity-cli"
+  db="$agy_dir/conversation_summaries.db"
+  [ -f "$db" ] && [ -r "$db" ] || return 1
+  command -v python3 >/dev/null 2>&1 || return 1
+  fm_run_timed 10 python3 - "$db" "$agy_dir" "$wt" "$started" <<'PY' 2>/dev/null
+import json, os, re, sqlite3, sys
+from contextlib import closing
+from datetime import datetime
+from pathlib import Path
+
+db_path, agy_dir, wt, started_raw = sys.argv[1:5]
+started = int(started_raw)
+
+def norm_path(p):
+    return p.rstrip("/") or "/"
+
+def parse_ts(val):
+    if isinstance(val, (int, float)):
+        return float(val)
+    if not isinstance(val, str):
+        return None
+    s = val.strip()
+    if s.isdigit():
+        return float(int(s))
+    m = re.match(
+        r"^(\d{4}-\d{2}-\d{2})[ T](\d{2}:\d{2}:\d{2})(\.\d+)?(Z|[+-]\d{2}:?\d{2})?$",
+        s,
+    )
+    if not m:
+        return None
+    frac = float("0" + m.group(3)) if m.group(3) else 0.0
+    tz = m.group(4) or "+00:00"
+    if tz == "Z":
+        tz = "+00:00"
+    elif len(tz) == 5:
+        tz = tz[:3] + ":" + tz[3:]
+    return datetime.fromisoformat(f"{m.group(1)}T{m.group(2)}{tz}").timestamp() + frac
+
+def is_zero_flag(val):
+    if isinstance(val, bool):
+        return not val
+    if isinstance(val, (int, float)):
+        return val == 0
+    if isinstance(val, str):
+        return val.strip().lower() in ("0", "false")
+    return False
+
+wt_norm = norm_path(wt)
+wt_real = norm_path(os.path.realpath(wt))
+wanted = {
+    f"file://{wt_norm}",
+    f"file://{wt_real}",
+    Path(wt_norm).as_uri(),
+    Path(wt_real).as_uri(),
+}
+
+try:
+    uri = Path(db_path).resolve().as_uri() + "?mode=ro"
+    with closing(sqlite3.connect(uri, uri=True, timeout=5)) as conn:
+        cols = {row[1] for row in conn.execute("PRAGMA table_info(conversation_summaries)")}
+        where = " WHERE non_top_level = 0" if "non_top_level" in cols else ""
+        sql = (
+            "SELECT conversation_id, status, last_modified_time, killed, has_waiting_steps, workspace_uris "
+            "FROM conversation_summaries" + where
+        )
+        best = None
+        for cid, status, lmt, killed, waiting, uris_raw in conn.execute(sql):
+            try:
+                uris = json.loads(uris_raw)
+            except (TypeError, ValueError):
+                continue
+            if not isinstance(uris, list):
+                continue
+            if not any(
+                isinstance(u, str) and (u if u == "file:///" else u.rstrip("/")) in wanted
+                for u in uris
+            ):
+                continue
+            mod_ts = parse_ts(lmt)
+            if mod_ts is None or int(mod_ts) < started:
+                continue
+            key = (mod_ts, str(cid or ""))
+            if best is None or key > best[0]:
+                best = (key, cid, status, killed, waiting)
+except (OSError, sqlite3.Error, ValueError):
+    sys.exit(1)
+
+if best is None:
+    sys.exit(1)
+
+_, cid, status, killed, waiting = best
+if (
+    not isinstance(cid, str)
+    or not re.fullmatch(r"[A-Za-z0-9._-]+", cid)
+    or cid in (".", "..")
+    or status != "CASCADE_RUN_STATUS_RUNNING"
+    or not is_zero_flag(killed)
+    or not is_zero_flag(waiting)
+):
+    sys.exit(1)
+
+transcript = Path(agy_dir) / "brain" / cid / ".system_generated" / "logs" / "transcript.jsonl"
+try:
+    if not transcript.is_file() or not os.access(transcript, os.R_OK):
+        sys.exit(1)
+    print(int(transcript.stat().st_mtime))
+except OSError:
+    sys.exit(1)
+PY
+}
+
 # Epoch at which the worker's transcript last grew, from whichever record its
 # harness leaves. Fails when it leaves none.
 fm_busy_transcript_grew_ts() {  # <state-dir> <id> <meta>
-  local ts
-  if ! ts=$(fm_busy_model_progress_ts "$1" "$2" "$(fm_meta_get "$3" harness)"); then
-    ts=$(fm_busy_transcript_ts "$3") || return 1
-  fi
+  local harness ts
+  harness=$(fm_meta_get "$3" harness)
+  case "$harness" in
+    pi|pi-signed) ts=$(fm_busy_model_progress_ts "$1" "$2" "$harness") || return 1 ;;
+    agy) ts=$(fm_busy_agy_transcript_ts "$2" "$3") || return 1 ;;
+    *) ts=$(fm_busy_transcript_ts "$3") || return 1 ;;
+  esac
   [ -n "$ts" ] && printf '%s\n' "$ts"
 }
 

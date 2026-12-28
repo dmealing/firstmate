@@ -206,7 +206,7 @@ When genuinely in doubt whether the captain needs it, write it: a spurious note 
 # Ending
 
 End with exactly one line, the last line of your final message, starting `DECISION ` and followed by one JSON object:
-`DECISION {"verdict":"routine|captain","kind":"question|action|fyi","summary":"<at most 200 characters>","captain":"<words for the captain, or empty>","hand_to_live":"<already-approved instruction only the live session can run, or empty>","started":["<each command you ran that changed something>"],"follow_ups":[{"task":"<task>","state":"<done|failed|blocked|merged|stopped|any>","consider":"<what to do then>"},{"at":"<UTC time, 2030-01-31T09:00Z>","task":"<task>","unless":"<done|failed|blocked|merged, or empty>","consider":"<what to check>"}],"go_live":"<only when you merged a change: how it went live, who does it, or why nothing is needed>"}`
+`DECISION {"verdict":"routine|captain","kind":"question|action|fyi","summary":"<at most 200 characters>","captain":"<words for the captain, or empty>","hand_to_live":"<already-approved instruction only the live session can run, or empty>","started":["<each command you ran that changed something>"],"follow_ups":[{"task":"<task>","state":"<done|failed|blocked|merged|stopped|any>","consider":"<what to do then>"},{"at":"<UTC time, 2030-01-31T09:00Z>","task":"<task>","unless":"<done|failed|blocked|merged|must-run>","consider":"<what to check>"}],"go_live":"<only when you merged a change: how it went live, who does it, or why nothing is needed>"}`
 `verdict` is captain exactly when `captain` is not empty.
 `kind` is required whenever `captain` is not empty, and the line is unusable without it: `"question"` (a choice), `"action"` (something only the captain can do), or `"fyi"` (asks nothing; must carry no options, recommendation, or requested action).
 Leave `kind` out when `captain` is empty.
@@ -220,7 +220,7 @@ Never tell the captain to type, paste, or say anything to firstmate.
 `started` lists only commands that ran and succeeded; one that was refused, failed, or never ran belongs in the summary or in `captain`.
 `follow_ups` replaces the intentions a long conversation would keep in its head: each names either a task and the state that should bring it back, or a time; leave it empty when nothing is pending.
 A state means the next time the task reports it, not what this event already shows.
-Give a timed check on a task the state that would make it pointless in `unless`, such as `done` for "is it still working?": it then lapses by itself; leave `unless` empty for something that must happen at that time whatever the task does.
+Do not book a timed check only to watch a live worker or a running validation; on a timed task follow-up set `unless` to the state that makes it pointless (omitting it defaults to `done`), or `must-run` when it must happen at that time whatever the task does.
 A script books a check with an `unless` again, without a conversation, while nothing recorded about the task has changed.
 Stay terse: every token here is paid for, and the next event gets a fresh conversation of its own.
 PROMPT
