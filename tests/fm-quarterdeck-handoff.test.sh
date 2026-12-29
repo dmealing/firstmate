@@ -268,6 +268,90 @@ test_a_declared_question_answered_on_the_page_reaches_the_session() {
   pass "a declared question answered on the page reaches the session and stops being asked"
 }
 
+# A home with a question on the page whose answer listener stopped by itself:
+# the owner lease it depends on ran out, as it does when the computer sleeps.
+listening_home() {  # <name>
+  local home
+  home=$(page_home "$1")
+  fm_test_track_procevent_home "$home" "$home/procevent-claims"
+  captain "$home" hold pick-route --title "Pick a route" --reason "North or south?" --repo sample --option north --option south --recommend north >/dev/null \
+    || fail "hold failed"
+  FM_PROCEVENT_OWNER_LEASE_SECONDS=3 FM_PROCEVENT_OWNER_CHECK_SECONDS=1 FM_QUARTERDECK_WAIT_SECONDS=2 FM_QUARTERDECK_POLL_SECONDS=1 \
+    FM_ROOT_OVERRIDE="$ROOT" quarterdeck "$home" listen --start >/dev/null || fail "the listener did not start"
+  printf '%s\n' "$home"
+}
+
+# The answer is given only once the listener and everything it ran are gone.
+answer_while_the_listener_is_down() {  # <home>
+  local home=$1 pid i=0
+  pid=$(sed -n 2p "$home/procevent-claims/quarterdeck-testhome.claim")
+  [ -n "$pid" ] || fail "the fixture listener never ran"
+  while kill -0 -- "-$pid" 2>/dev/null; do
+    [ "$i" -lt 300 ] || fail "the fixture listener never stopped"
+    sleep 0.1; i=$((i + 1))
+  done
+  page_cli "$home" answer "fm:testhome:pick-route:1:$STAMP" north
+}
+
+assert_answer_arrives_once() {  # <home>
+  local home=$1 i=0
+  while [ "$(item_status "$home" "fm:testhome:pick-route:1:$STAMP")" != closed ] && [ "$i" -lt 150 ]; do sleep 0.1; i=$((i + 1)); done
+  # Two more rounds of the listener, which must not deliver it again.
+  sleep 3
+  assert_equals 1 "$(tasks_in "$home" show pick-route --full | grep -c 'Answer: north')" "the answer given while the listener was down was not recorded exactly once"
+  assert_equals 1 "$(find "$home/state/procevent-inbox" -name '*.result' | wc -l | tr -d ' ')" "the answer was not captured exactly once"
+}
+
+end_turn() {  # <home>
+  local root
+  turn_wait "$1" nothing >/dev/null || fail "the turn could not be declared"
+  # The turn-end check skips a linked worktree, which this suite may run from.
+  root="$1/primary-root"
+  git init -q "$root" || fail "could not set up the primary root"
+  : > "$root/AGENTS.md"
+  ln -s "$ROOT/bin" "$root/bin"
+  FM_ROOT_OVERRIDE="$root" FM_QUARTERDECK_WAIT_SECONDS=2 FM_QUARTERDECK_POLL_SECONDS=1 turn_wait "$1" check >/dev/null \
+    || fail "the turn could not end"
+}
+
+test_a_listener_lost_during_a_turn_is_back_by_its_end() {
+  local home
+  home=$(listening_home lost-midturn)
+  turn_wait "$home" reset
+  answer_while_the_listener_is_down "$home"
+  end_turn "$home"
+  assert_answer_arrives_once "$home"
+  pass "a listener that dies during a turn is started again by its end, and the answer arrives once"
+}
+
+test_a_listener_down_before_a_turn_is_back_by_its_end() {
+  local home
+  home=$(listening_home lost-before)
+  answer_while_the_listener_is_down "$home"
+  turn_wait "$home" reset
+  end_turn "$home"
+  assert_answer_arrives_once "$home"
+  pass "a listener already down when a turn begins is started again by its end, and the answer arrives once"
+}
+
+# The second mate's session is open but idle, so no turn ends in its home. The
+# main home's watcher runs the tick; exits are off to leave only the listener.
+test_an_idle_second_mates_listener_restarts_by_itself() {
+  local home main
+  home=$(listening_home lost-idle)
+  main=$(make_home lost-idle-main)
+  printf 'secondmates=off\n' > "$main/config/idle-exit"
+  printf 'kind=secondmate\nhome=%s\n' "$home" > "$main/state/mate.meta"
+  answer_while_the_listener_is_down "$home"
+  page_env "$home" env PATH="$home/fakebin:$PATH" REAL_TASKS_AXI="$TASKS_AXI_BIN" FM_ROOT_OVERRIDE="$ROOT" \
+    FM_HOME="$main" FM_STATE_OVERRIDE="$main/state" FM_DATA_OVERRIDE="$main/data" FM_CONFIG_OVERRIDE="$main/config" \
+    FM_PROCEVENT_CLAIM_ROOT="$home/procevent-claims" FM_QUARTERDECK_WAIT_SECONDS=2 FM_QUARTERDECK_POLL_SECONDS=1 \
+    "$ROOT/bin/fm-idle-exit.sh" tick >/dev/null || fail "the tick failed"
+  assert_answer_arrives_once "$home"
+  assert_absent "$main/state/mate.idle-exit" "keeping an open home listening recorded it as stopped"
+  pass "an idle second mate's listener starts again by itself, and the answer arrives once"
+}
+
 test_a_relayed_secondmate_question_stays_one_item() {
   local home mate out
   home=$(page_home turn-wait-main)
@@ -522,6 +606,9 @@ test_a_closed_homes_notice_reply_is_handed_over_once
 test_a_later_failure_keeps_the_earlier_main_home_note
 test_a_question_a_turn_ends_on_is_one_item
 test_a_declared_question_answered_on_the_page_reaches_the_session
+test_a_listener_lost_during_a_turn_is_back_by_its_end
+test_a_listener_down_before_a_turn_is_back_by_its_end
+test_an_idle_second_mates_listener_restarts_by_itself
 test_a_relayed_secondmate_question_stays_one_item
 test_needs_answer_button_converts_notice_once
 test_needs_answer_conversion_is_not_run_by_the_dispatcher

@@ -575,9 +575,10 @@ test_secondmate_routed_message_relaunches() {
   pass "secondmate: a routed message relaunches a stopped mate"
 }
 
-# A closed home still hears page answers: each tick keeps its listener running
-# without starting its session, and says once when it cannot.
-test_closed_secondmate_keeps_its_answer_listener() {
+# A second mate's home still hears page answers: each tick keeps its listener
+# running, whether its session is open or closed, without starting a session. It
+# says once when it cannot for a closed one.
+test_secondmate_keeps_its_answer_listener() {
   local w out
   w=$(make_world sm-listen)
   add_secondmate "$w"
@@ -588,6 +589,21 @@ printf '%s %s\n' "\$FM_HOME" "\$*" >> "$w/listen.log"
 SH
   chmod +x "$w/fakebin/listen"
   export FM_IDLE_EXIT_LISTEN_BIN="$w/fakebin/listen"
+  run_idle "$w" tick
+  assert_absent "$w/listen.log" "an open home without the page has no listener to keep"
+  : > "$w/sm1home/config/quarterdeck"
+  run_idle "$w" tick
+  assert_equals "$w/sm1home listen --start" "$(cat "$w/listen.log")" "the tick keeps the open home listening as that home"
+  : > "$w/listen.fail"
+  assert_equals '' "$(run_idle "$w" tick)" "an open home's failure is left to the next tick"
+  assert_absent "$w/state/sm1.idle-exit" "an open home that cannot listen is not recorded as stopped"
+  printf 'remote_host=elsewhere\n' >> "$w/state/sm1.meta"
+  rm -f -- "$w/listen.log" "$w/listen.fail"
+  run_idle "$w" tick
+  assert_absent "$w/listen.log" "a remote home's listener is not this computer's to start"
+  sed '/^remote_host=/d' "$w/state/sm1.meta" > "$w/sm1.meta.local"
+  mv "$w/sm1.meta.local" "$w/state/sm1.meta"
+  rm -f -- "$w/sm1home/config/quarterdeck"
   stop_secondmate "$w"
   run_idle "$w" tick
   assert_absent "$w/listen.log" "a home without the page has no listener to keep"
@@ -603,7 +619,34 @@ SH
   assert_no_grep listen_error "$w/state/sm1.idle-exit" "a listener that runs again clears the failure"
   assert_not_contains "$(control_log "$w")" relaunch "keeping the listener must not start the session"
   unset FM_IDLE_EXIT_LISTEN_BIN
-  pass "secondmate: a stopped mate keeps hearing page answers without its session"
+  pass "secondmate: an open or stopped mate keeps hearing page answers without starting its session"
+}
+
+# Answer listeners that hang while starting must not hold the watcher's sweep:
+# the homes a spent budget did not reach, open or closed, come first next time.
+test_answer_listener_starts_are_budgeted_and_resume() {
+  local w id
+  w=$(make_world sm-listen-budget)
+  for id in sm1 sm2 sm3; do
+    add_named_secondmate "$w" "$id"
+    : > "$w/${id}home/config/quarterdeck"
+  done
+  cat > "$w/fakebin/listen" <<SH
+#!/usr/bin/env bash
+printf '%s\n' "\${FM_HOME##*/}" >> "$w/listen.log"
+sleep 3
+SH
+  chmod +x "$w/fakebin/listen"
+  printf 'secondmates=off\n' > "$w/config/idle-exit"
+  printf 'kind=secondmate\nexited_at=%s\n' "$(date +%s)" > "$w/state/sm2.idle-exit"
+  printf 'zsh\n' > "$w/pane.sm2"
+  for id in sm1 sm2 sm3; do
+    : > "$w/listen.log"
+    FM_IDLE_EXIT_LISTEN_BIN="$w/fakebin/listen" FM_IDLE_EXIT_TICK_SECS=2 run_idle "$w" tick
+    assert_equals "${id}home" "$(cat "$w/listen.log")" "one tick starts what its budget allows, then the next continues"
+  done
+  assert_present "$w/state/sm2.idle-exit" "the closed home stays closed"
+  pass "secondmate: answer listener starts share the tick budget and resume where it ran out"
 }
 
 test_secondmate_failed_relaunch_hands_back_to_liveness() {
@@ -1384,7 +1427,8 @@ test_secondmate_idle_threshold_both_sides
 test_secondmate_with_work_keeps_running
 test_liveness_leaves_deliberate_stop_down_and_relaunches_crash
 test_secondmate_routed_message_relaunches
-test_closed_secondmate_keeps_its_answer_listener
+test_secondmate_keeps_its_answer_listener
+test_answer_listener_starts_are_budgeted_and_resume
 test_secondmate_failed_relaunch_hands_back_to_liveness
 test_worker_with_background_child_is_not_stopped
 test_worker_without_child_is_stopped

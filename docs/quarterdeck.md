@@ -193,6 +193,7 @@ When a session relays a question that a second mate's own page item already carr
 
 Each flagged home binds and registers one process-event source, `quarterdeck-<home-id>`, run by `bin/fm-procevent-quarterdeck.sh`.
 The listener keeps collecting through a long turn, even while the home's supervision cycle is down, for as long as the session that holds the home's lock is alive.
+A listener that stopped anyway, for example because the computer slept, is started again when a turn ends, and answers given meanwhile are collected then.
 For a captain call it reports only answers to keys this home published and still records, so each home feeds only its own backlog.
 A notice the home posted with `fyi` belongs to no task, so what the captain does on one goes to firstmate instead: a reply, a snooze, or a re-check becomes one deduplicated inbox note (`bin/fm-inbox.sh`) that holds the captain's words and the notice's title and body, with no second process-event wake.
 When the captain presses "This needs my answer", Quarterdeck delivers an ordinary answer with the structured field `action: "needs-answer"`; the listener acts on that field only, logs one `notice.missed` event in the fleet ledger with key, title, and author, runs a decision on that notice with `fyi` disallowed to hold a question with real options, and resolves the old notice once the new question is on the page, making repeated deliveries idempotent and quiet once recorded.
@@ -258,7 +259,7 @@ Typed words with any press (including unmarked "done"), an offered option, Do it
 
 ## Answers to a second mate whose session is closed
 
-When a second mate's session stops because it is idle, the main home's watcher keeps that home's listener running ([Idle session exit](configuration.md#idle-session-exit-configidle-exit)).
+While a second mate sits idle, and after its session stops because it is idle, the main home's watcher keeps that home's listener running ([Idle session exit](configuration.md#idle-session-exit-configidle-exit)).
 An answer is applied to the second mate's own records at once, and its session is not started.
 An answer that leaves work to do, such as "Do it now", typed text, a re-check, an answer this home does not know, any press with typed words, or anything but Already done on a notice, also becomes one inbox note in the main home, which decides whether to open the second mate.
 The questions of one topic that got the same reply share one note.
