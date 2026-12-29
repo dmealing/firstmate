@@ -35,9 +35,9 @@
 # a job below the line in the Plan: `work-axi may-start` answers
 # `may_start: false` and either its `.reason` says `below the line in the Plan`
 # (case-insensitively), or, because `may-start` gives another reason first,
-# `work-axi show` has `.item.plan_group` `later` on the job or on any
-# `.parent.key` above it. A Plan hold or any other reason for a no never
-# blocks a relaunch, and a secondmate is not a Plan item and never asks.
+# `work-axi show` puts it below the Plan's own line (fm_plan_item_is_later).
+# A Plan hold or any other reason for a no never blocks a relaunch, and a
+# secondmate is not a Plan item and never asks.
 # bin/fm-progress-sweep.sh asks the same start question about Queued rows with
 # FM_PLAN_START_NO_RECORD=1, which keeps that read from writing anything.
 # bin/fm-tasks-axi.sh `ready` and the bin/fm-session-start.sh digest call
@@ -320,24 +320,38 @@ fm_plan_reason_is_below_line() {  # <reason>
   return 1
 }
 
-# Walk `work-axi show` from <task-id> up its parents looking for a Later group.
-# All calls share one FM_PLAN_START_TIMEOUT deadline.
-#   0: the job or a parent is Later; FM_PLAN_START_REASON names which.
-#   1: nothing up to the top is Later.
+# Walk `work-axi show` from <task-id> up its parents, applying the Plan's own
+# line: a job that is closed, landed (merged, accepted, live), or in group
+# `next` and marked "Do this next" (priority 0) is not below it; otherwise any
+# group but `next`, on the job or a parent, is below it. A dropped parent hands
+# nothing down. All calls share one FM_PLAN_START_TIMEOUT deadline.
+#   0: the job is below the line; FM_PLAN_START_REASON says why.
+#   1: the job is not below the line.
 #   2: the Plan could not be read, or the parents do not end.
 #   124: the Plan did not answer in time.
 fm_plan_item_is_later() {  # <task-id>
-  local key=$1 out row group rc depth deadline=$((SECONDS + FM_PLAN_START_TIMEOUT))
+  local key=$1 out row place rc depth deadline=$((SECONDS + FM_PLAN_START_TIMEOUT))
   for depth in 1 2 3 4 5 6 7 8; do
     rc=0
     out=$(fm_plan_run_by "$deadline" work-axi show "$key" --json 2>/dev/null) || rc=$?
     [ "$rc" -ne 124 ] || return 124
     [ "$rc" -eq 0 ] || return 2
-    row=$(jq -r 'if (.item.plan_group | type) != "string" or (.parent != null and (.parent.key | type) != "string")
-      then error("unreadable show json") else [.item.plan_group, (.parent.key // "")] | @tsv end' <<<"$out" 2>/dev/null) || return 2
+    row=$(jq -r --argjson depth "$depth" '
+      ($depth == 1) as $job |
+      if (.item.plan_group | type) != "string" or (.parent != null and (.parent.key | type) != "string")
+      then error("unreadable show json")
+      else
+        [ (if $job and (.item.closed_as != null or (.item.stage | . == "merged" or . == "accepted" or . == "live")) then "above"
+           elif ($job | not) and .item.closed_as == "dropped" then "above"
+           elif .item.plan_group != "next" then "below"
+           elif $job and .item.priority == 0 then "above"
+           else "up" end),
+          (.parent.key // "") ] | @tsv
+      end' <<<"$out" 2>/dev/null) || return 2
     [ -n "$row" ] || return 2
-    IFS=$'\t' read -r group key <<<"$row"
-    if [ "$group" = later ]; then
+    IFS=$'\t' read -r place key <<<"$row"
+    [ "$place" != above ] || return 1
+    if [ "$place" = below ]; then
       if [ "$depth" -eq 1 ]; then
         FM_PLAN_START_REASON="it is Later, below the line in the Plan"
       else

@@ -4459,28 +4459,40 @@ test_relaunch_allows_plan_hold_and_non_line_refusal_and_asks_only_once() {
 }
 
 test_relaunch_lost_approval_below_the_line_still_refuses() {
-  local dir out rc where
-  for where in job parent; do
+  local dir out rc where item parent want
+  for where in job maybe parent marked landed closed dropped-parent; do
     dir=$(new_case "plan-lost-$where" "rl-lost-$where")
     add_ship_task "$dir" "rl-lost-$where" claude
     seed_relaunch_plan "$dir" '{"known":true,"may_start":false,"reason":"The captain said not now."}'
-    if [ "$where" = job ]; then
-      printf '%s\n' '{"item":{"plan_group":"later"},"home":{"name":"Main"}}' > "$dir/plan-show.json"
-    else
-      printf '%s\n' '{"item":{"plan_group":"next"},"home":{"name":"Main"},"parent":{"key":"later-epic"}}' > "$dir/plan-show.json"
-      printf '%s\n' '{"item":{"plan_group":"later"},"parent":null}' > "$dir/plan-show-later-epic.json"
-      sed -i.bak "s|^  show).*|  show) if [ \"\$2\" = later-epic ]; then cat '$dir/plan-show-later-epic.json'; else cat '$dir/plan-show.json'; fi; exit 0 ;;|" "$dir/fakebin/work-axi"
-    fi
+    item='{"plan_group":"next","priority":1,"stage":"building"}'
+    parent='{"plan_group":"later"}'
+    want=0
+    case "$where" in
+      job) item='{"plan_group":"later","priority":0,"stage":"building"}'; parent='{"plan_group":"next"}'; want=75 ;;
+      maybe) item='{"plan_group":"maybe","priority":1,"stage":"building"}'; parent='{"plan_group":"next"}'; want=75 ;;
+      parent) want=75 ;;
+      marked) item='{"plan_group":"next","priority":0,"stage":"building"}' ;;
+      landed) item='{"plan_group":"next","priority":1,"stage":"merged"}' ;;
+      closed) item='{"plan_group":"next","priority":1,"stage":"building","closed_as":"completed"}' ;;
+      dropped-parent) parent='{"plan_group":"later","closed_as":"dropped"}' ;;
+    esac
+    printf '{"item":%s,"home":{"name":"Main"},"parent":{"key":"the-epic"}}\n' "$item" > "$dir/plan-show.json"
+    printf '{"item":%s,"parent":null}\n' "$parent" > "$dir/plan-show-epic.json"
+    sed -i.bak "s|^  show).*|  show) if [ \"\$2\" = the-epic ]; then cat '$dir/plan-show-epic.json'; else cat '$dir/plan-show.json'; fi; exit 0 ;;|" "$dir/fakebin/work-axi"
 
     out=$(QUARTERDECK_HOME="$dir/qd" WORK_DB_PATH="$dir/work-store.sqlite" \
-      run_control "$dir" "rl-lost-$where" relaunch --note "should never land"); rc=$?
-    expect_code 75 "$rc" "lost approval below the line ($where) must defer"$'\n'"$out"
-    assert_contains "$out" "below the line in the Plan" "$where refusal must name the Plan line"
-    [ "$(cat "$dir/fake/command")" = claude ] || fail "$where refusal stopped the running worker"
-    assert_equals refused "$(jq -r '.verdict' "$dir/home/state/plan-start-checks.jsonl")" \
-      "$where refusal was not recorded"
+      run_control "$dir" "rl-lost-$where" relaunch --note "lost approval"); rc=$?
+    expect_code "$want" "$rc" "lost approval relaunch ($where)"$'\n'"$out"
+    if [ "$want" = 75 ]; then
+      assert_contains "$out" "below the line in the Plan" "$where refusal must name the Plan line"
+      [ "$(cat "$dir/fake/command")" = claude ] || fail "$where refusal stopped the running worker"
+      assert_equals refused "$(jq -r '.verdict' "$dir/home/state/plan-start-checks.jsonl")" \
+        "$where refusal was not recorded"
+    else
+      assert_contains "$out" "relaunched rl-lost-$where" "$where relaunch did not complete"
+    fi
   done
-  pass "fm-control relaunch: a job that lost approval and is below the line, itself or through a parent, is refused"
+  pass "fm-control relaunch: a job that lost approval is refused only when it is below the Plan's own line"
 }
 
 test_relaunch_unreadable_plan_warns_records_skip_and_proceeds() {

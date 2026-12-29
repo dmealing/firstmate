@@ -127,6 +127,26 @@ LOOSENING_CASES = [
     ("L29 eslint.config raise rule limit in code", "eslint.config.mjs",
      'export default [{ rules: { complexity: ["error", 10] } }];\n',
      'export default [{ rules: { complexity: ["error", 100] } }];\n'),
+    ("L30 eslintrc raise max-len code option", ".eslintrc.json",
+     '{"rules": {"max-len": ["error", {"code": 80}]}}', '{"rules": {"max-len": ["error", {"code": 500}]}}'),
+    ("L31 eslintrc lower max-len tabWidth", ".eslintrc.json",
+     '{"rules": {"max-len": ["error", {"code": 80, "tabWidth": 4}]}}',
+     '{"rules": {"max-len": ["error", {"code": 80, "tabWidth": 1}]}}'),
+    ("L32 eslintrc drop complexity limit", ".eslintrc.json",
+     '{"rules": {"complexity": ["error", 5]}}', '{"rules": {"complexity": "error"}}'),
+    ("L33 eslintrc drop plugin max rule option", ".eslintrc.json",
+     '{"rules": {"@typescript-eslint/max-params": ["error", {"max": 3}]}}',
+     '{"rules": {"@typescript-eslint/max-params": ["error"]}}'),
+    ("L34 eslintrc lower min rule limit", ".eslintrc.json",
+     '{"rules": {"sample/min-length": ["error", 3]}}', '{"rules": {"sample/min-length": ["error", 1]}}'),
+    ("L35 eslint.config drop complexity limit", "eslint.config.mjs",
+     'export default [{ rules: { complexity: ["error", 5] } }];\n',
+     'export default [{ rules: { complexity: "error" } }];\n'),
+    ("L36 eslint.config raise max-len code option", "eslint.config.mjs",
+     'export default [{ rules: { "max-len": ["error", {code:80}] } }];\n',
+     'export default [{ rules: { "max-len": ["error", {code:500}] } }];\n'),
+    ("L37 eslintrc replace extends preset in a list", ".eslintrc.json",
+     '{"extends": "eslint:recommended"}', '{"extends": ["plugin:x/loose"]}'),
 ]
 
 ORDINARY_CASES = [
@@ -188,6 +208,14 @@ ORDINARY_CASES = [
      '{"rules": {}}', '{"rules": {"no-unused-vars": ["error", {"args": "none"}]}}'),
     ("O21 mypy.ini drop a disabled error code", "mypy.ini",
      '[mypy]\ndisable_error_code = arg-type, attr-defined\n', '[mypy]\ndisable_error_code = arg-type\n'),
+    ("O22 eslintrc add to extends as a list", ".eslintrc.json",
+     '{"extends": "eslint:recommended"}', '{"extends": ["eslint:recommended", "plugin:x/strict"]}'),
+    ("O23 eslintrc tighten max-len options and severity number", ".eslintrc.json",
+     '{"rules": {"max-len": ["error", {"code": 100, "tabWidth": 2}], "max-depth": 1, "complexity": ["error", 10]}}',
+     '{"rules": {"max-len": ["error", {"code": 80, "tabWidth": 4}], "max-depth": 2, "complexity": ["error", {"max": 5}]}}'),
+    ("O24 eslint.config tighten limit option in code", "eslint.config.mjs",
+     'export default [{ rules: { "max-depth": ["error", { max: 2 }] } }];\n',
+     'export default [{ rules: { "max-depth": ["error", { max: 1 }] } }];\n'),
 ]
 
 PW = '''import { defineConfig, devices } from "@playwright/test";

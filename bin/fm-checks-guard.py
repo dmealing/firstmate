@@ -310,6 +310,27 @@ def _sev(v, num_rule=False):
     return SEV.get(v.lower()) if isinstance(v, str) else None
 
 
+def _limits(value):
+    out = {}
+    def walk(v, at):
+        if isinstance(v, dict):
+            for k, x in v.items(): walk(x, nk(k))
+        elif isinstance(v, (int, float)) and not isinstance(v, bool):
+            out["limit" if at in (0, "max", "maximum", "min", "code") else at] = v
+    if isinstance(value, list):
+        for i, x in enumerate(value[1:]): walk(x, i)
+    elif isinstance(value, dict): walk(value, "")
+    return out
+
+
+def _limit_loosened(rule, old, new):
+    name = nk(rule).rsplit("/", 1)[-1]
+    if not (name.startswith(("max_", "min_")) or name.endswith("complexity")) or _sev(old, True) == 0: return False
+    was, now = _limits(old), _limits(new)
+    up = -1 if name.startswith("min_") else 1
+    return any(k not in now or (now[k] - x) * (-up if k == "tabwidth" else up) > 0 for k, x in was.items())
+
+
 def _pytest_opts(old, new):
     import shlex
     toks = lambda v: shlex.split(v) if isinstance(v, str) else ([str(x) for x in v] if isinstance(v, list) else [])
@@ -329,6 +350,10 @@ def _pytest_opts(old, new):
 def diff_loosen(old, new, path=(), kind=""):
     if old == new: return None
     last, in_rules, in_cov = (nk(path[-1]) if path else ""), any(nk(p) in ("rules", "lints") for p in path), any("cov" in nk(p) for p in path)
+    if last in IGNORE_K | INCLUDE_K:
+        if isinstance(old, str) and isinstance(new, list): old = [old]
+        if isinstance(new, str) and isinstance(old, list): new = [new]
+    if any(nk(p) in ("rules", "lints") for p in path[:-1]) and _limit_loosened(path[-1], old, new): return f"loosened rule {'.'.join(path)}"
     if isinstance(old, dict) and isinstance(new, dict):
         if kind == "xml" and last == "_mods":
             for k in old:
@@ -382,8 +407,8 @@ def diff_loosen(old, new, path=(), kind=""):
             osv, nsv = _sev(old, True), _sev(new, True)
             if osv is not None and nsv is not None and nsv < osv: return f"weakened rule {'.'.join(path)}"
             for o, n in zip(old[1:], new[1:]):
-                if isinstance(o, dict) and isinstance(n, dict): o, n = ({k: v for k, v in d.items() if not isinstance(v, bool)} for d in (o, n))
-                r = diff_loosen(o, n, path[-1:], kind)
+                if not (isinstance(o, dict) and isinstance(n, dict)): continue
+                r = diff_loosen(*({k: v for k, v in d.items() if not isinstance(v, bool)} for d in (o, n)), path[-1:], kind)
                 if r: return r
         for item in new:
             if isinstance(item, dict) and item not in old:
@@ -395,7 +420,8 @@ def diff_loosen(old, new, path=(), kind=""):
         if last not in PERM_BOOL and last not in NONCHECK_BOOL and old and not new: return f"turned off {'.'.join(path)}"
         return None
     if isinstance(old, (int, float)) and isinstance(new, (int, float)) and not isinstance(old, bool) and not isinstance(new, bool):
-        if in_rules and _sev(old, True) is not None and _sev(new, True) is not None and _sev(new, True) < _sev(old, True): return f"weakened rule {'.'.join(path)}"
+        if len(path) > 1 and nk(path[-2]) == "rules" and _sev(old, True) is not None and _sev(new, True) is not None:
+            return f"weakened rule {'.'.join(path)}" if _sev(new, True) < _sev(old, True) else None
         if (last in MIN_NUM or (in_cov and last in COV_SUB) or last.startswith("min_")) and new < old: return f"lowered {'.'.join(path)} ({old} -> {new})"
         if (last in RETRY_K or last in MAX_NUM or last.startswith(("max_", "too_many_")) or last.endswith("complexity") or (last == "threshold" and not in_cov)) and new > old: return f"increased {'.'.join(path)} ({old} -> {new})"
         return None
@@ -500,6 +526,9 @@ def code_loosen(before, after, is_new):
                 for y in (ns_ if "*" in part else [max(ns_)]): x *= y
                 best = x if best is None else max(best, x)
         return best
+    def value(v):
+        try: return _scalar(re.sub(r":(?=\S)", ": ", v))
+        except (ParseErr, ValueError): return None
     lits = lambda v: set(re.findall(r"\"[^\"\n]*\"|'[^'\n]*'|`[^`]*`|/(?:\\.|[^/\n])+/[a-z]*", v))
     if ns > os_: return "added a skipped test"
     if any(np.count(x) < op.count(x) for x in op): return "removed a shared rule set"
@@ -522,12 +551,11 @@ def code_loosen(before, after, is_new):
                 if x is None and (limit or y > 0): return f"added {name}"
                 if x is not None and y > x and not (limit and x == 0): return f"increased {name} ({o} -> {a})"
             elif "rules" in up:
+                if up[-1] != "rules": continue
                 sev = lambda v: _sev(re.sub(r"^\[\s*", "", v).split(",")[0].strip().strip("\"'`") if not re.match(r"^\[?\s*\d", v) else int(nums(v)[0]), True)
                 so, sn = (sev(o) if o is not None else None), (sev(a) if a is not None else None)
                 if a is None and (so or 0) > 0: return f"removed rule {k}"
-                sign = -1 if nk(k).startswith("min_") else 1
-                limits = lambda v: nums(v.split(",", 1)[1]) if v.startswith("[") and "," in v else []
-                if o and a and (nk(k).startswith(("max_", "min_")) or nk(k).endswith("complexity")) and any(sign * (y - x) > 0 for x, y in zip(limits(o), limits(a))): return f"loosened rule {k}"
+                if o and a and _limit_loosened(k, value(o), value(a)): return f"loosened rule {k}"
                 if o is None and sn == 0: return f"disabled rule {k}"
                 if so is not None and sn is not None and sn < so: return f"weakened rule {k}"
             elif kl in COV_SUB and any("cov" in p or "threshold" in p for p in up):
