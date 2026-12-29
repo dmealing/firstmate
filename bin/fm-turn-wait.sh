@@ -25,6 +25,9 @@
 #       For turn-end hooks. Exit 0 lets the turn end and uses up its
 #       declaration; exit 2 prints what to do, because nothing was declared.
 #       --continued says the harness cannot be held again: never exit 2.
+#       A turn it lets end first starts the home's answer listener if that is
+#       down, so answers given meanwhile are collected. This is bounded, and a
+#       listener that cannot be started never holds the turn.
 #   fm-turn-wait.sh reset
 #       For prompt hooks: a new prompt starts, so an earlier declaration that
 #       no turn end used up is void.
@@ -153,6 +156,15 @@ cmd_nothing() {
   printf 'This turn waits on nothing.\n'
 }
 
+# The listener can stop by itself, and nothing else in the home may be running
+# to notice (docs/quarterdeck.md "Answers coming back").
+start_listener() (
+  # shellcheck source=bin/fm-timeout-lib.sh
+  . "$SCRIPT_DIR/fm-timeout-lib.sh"
+  FM_HOME="$FM_HOME" FM_STATE_OVERRIDE="$STATE" FM_DATA_OVERRIDE="$DATA" FM_CONFIG_OVERRIDE="$CONFIG" \
+    fm_run_timed 15 "$SCRIPT_DIR/fm-quarterdeck.sh" listen --start
+) </dev/null >/dev/null 2>&1
+
 cmd_check() {
   local continued=0 misses
   case "${1:-}" in '') ;; --continued) continued=1 ;; *) usage ;; esac
@@ -161,6 +173,7 @@ cmd_check() {
   case "$misses" in ''|*[!0-9]*) misses=0 ;; esac
   if [ -s "$DIR/declared" ] || [ "$continued" -eq 1 ] || [ "$misses" -ge "$MAX_BLOCKS" ]; then
     rm -f -- "${DIR:?}/declared" "${DIR:?}/misses"
+    start_listener || true
     return 0
   fi
   # A miss that cannot be counted could hold the session for ever.

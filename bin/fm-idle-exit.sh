@@ -143,17 +143,20 @@
 # (pause elapsed, inbox arrived, busy/working, or a new active child), or a
 # parked child's validated PR poll reports merged/degraded or
 # bin/fm-park.sh triggers prints a relaunch trigger or unreported close for it.
-# Those per-lane reads, and each awake mate's checks (its own first, then its
-# child lanes), share one budget of FM_IDLE_EXIT_TICK_SECS per tick. A tick that
-# runs out saves where to resume (state/.idle-exit-tick-next): the lane or mate
-# it did not reach, or an awake mate it cut short after others had used part of
-# the budget. A mate whose checks cannot finish within one budget stays awake.
+# Those per-lane reads, each awake mate's checks (its own first, then its
+# child lanes), and the answer listener starts below share one budget of
+# FM_IDLE_EXIT_TICK_SECS per tick. A tick that runs out saves where to resume
+# (state/.idle-exit-tick-next): the lane or mate it did not reach, or an awake
+# mate it cut short after others had used part of the budget. A mate whose
+# checks cannot finish within one budget stays awake.
 #
 # A stopped secondmate whose home uses Quarterdeck keeps listening for the
 # captain's answers: each tick runs `fm-quarterdeck.sh listen --start` in that
 # home, and bin/fm-procevent-quarterdeck.sh applies an answer without a wake
 # there, so an answer never starts the session by itself. A listener that cannot
-# be started is reported once.
+# be started is reported once. Each tick does the same for a local secondmate
+# whose session is open, because its listener can stop while the session sits
+# idle; one that cannot be started there is only tried again at the next tick.
 #
 # tick is what bin/fm-watch.sh runs on each check sweep. With both behaviors on
 # by default it evaluates every local task record in this home; it holds
@@ -185,7 +188,7 @@
 # FM_IDLE_EXIT_PR_POLL_BIN, FM_IDLE_EXIT_PARK_BIN, FM_IDLE_EXIT_LISTEN_BIN,
 # FM_IDLE_EXIT_ACTION_SECS (default 900, the bound on each lifecycle call and on
 # lock waits), FM_IDLE_EXIT_HELPER_GRACE_SECS (default 180, the grace window
-# above), FM_IDLE_EXIT_TICK_SECS (default 30, the secondmate read budget above),
+# above), FM_IDLE_EXIT_TICK_SECS (default 30, the secondmate budget above),
 # and FM_IDLE_EXIT_INLINE=1, which runs tick actions in the foreground.
 set -eu
 
@@ -1303,9 +1306,10 @@ recorded_trigger() {  # <id>
   fi
 }
 
-# A stopped secondmate's supervision cycle is what kept its Quarterdeck answer
-# listener running, so the tick does that instead. A failure is printed once and
-# kept in the record until a later tick succeeds.
+# A stopped secondmate has no supervision cycle to keep its Quarterdeck answer
+# listener running, and an open idle one may have lost its cycle, so the tick
+# does that instead. A failure is printed once and kept in the record until a
+# later tick succeeds; an open secondmate has no record, so nothing is printed.
 keep_listening() {  # <id> <home>
   local id=$1 home=$2 out
   [ -e "$home/config/quarterdeck" ] || return 0
@@ -1314,6 +1318,7 @@ keep_listening() {  # <id> <home>
     [ -z "$(record_get "$id" listen_error)" ] || record_rewrite_without "$id" listen_error || true
     return 0
   fi
+  record_exists "$id" || return 0
   [ -z "$(record_get "$id" listen_error)" ] || return 0
   record_rewrite_without "$id" listen_error "listen_error=$(date +%s)" || true
   printf 'the closed home %s is not listening for Quarterdeck answers: %s\n' "$id" \
@@ -1344,7 +1349,7 @@ tick_recorded() {  # <id>
     action_start "$id" wake --trigger "$trigger"
   elif [ "$(record_get "$id" kind)" = secondmate ]; then
     home=$(sm_home "$id")
-    keep_listening "$id" "$home"
+    LANES+=("$id")
     for m in "$home/state"/*.meta; do
       [ -e "$m" ] || [ -L "$m" ] || continue
       m=${m##*/}
@@ -1382,7 +1387,10 @@ visit_lane() {  # <id>[/<cid>]
   VISITS=$((VISITS + 1))
   case "$1" in
     */*) visit_sleeping_lane "$1" ;;
-    *) visit_awake_mate "$1" ;;
+    *)
+      [ -n "$(fm_meta_get "$(meta_of "$1")" remote_host)" ] || keep_listening "$1" "$(sm_home "$1")"
+      record_exists "$1" || [ "$SECONDMATES_ON" != 1 ] || visit_awake_mate "$1"
+      ;;
   esac
 }
 
@@ -1435,7 +1443,7 @@ cmd_tick() {
         worker_preflight "$id" >/dev/null || continue
         action_start "$id" exit
         ;;
-      secondmate) [ "$SECONDMATES_ON" != 1 ] || LANES+=("$id") ;;
+      secondmate) LANES+=("$id") ;;
     esac
   done
   DEADLINE=$(( $(date +%s) + TICK_SECS ))
