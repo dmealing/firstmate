@@ -8974,6 +8974,10 @@ fi
 # On a relaunch with config/checks-guard off, clear any hook.fm-checks-guard.*
 # entries left in the reused pane shell unless explicit --launch-env sets them.
 if [ "$CHECKS_GUARD" = 1 ] && { [ "$KIND" = ship ] || [ "$KIND" = scout ]; }; then
+  read -r git_major git_minor <<<"$(git --version 2>/dev/null | sed -n 's/^git version \([0-9][0-9]*\)\.\([0-9][0-9]*\).*/\1 \2/p')"
+  if [ "${git_major:-0}" -lt 2 ] || { [ "$git_major" -eq 2 ] && [ "$git_minor" -lt 54 ]; }; then
+    echo "warning: config/checks-guard is on but this Git is older than 2.54, so $ID starts without the rule-check guard" >&2
+  fi
   CHECKS_GUARD_ENV_FILE=$(shell_quote "$LAUNCH_DIR/checks-guard.$SPAWN_GEN.sh")
   LAUNCH="python3 $(shell_quote "$FM_ROOT/bin/fm-checks-guard.py") --env-file $CHECKS_GUARD_ENV_FILE && . $CHECKS_GUARD_ENV_FILE || return 1 2>/dev/null || exit 1; $LAUNCH"
 elif [ "$RELAUNCH" -eq 1 ] && { [ "$KIND" = ship ] || [ "$KIND" = scout ]; }; then

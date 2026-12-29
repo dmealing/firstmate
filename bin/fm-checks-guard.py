@@ -3,24 +3,21 @@
 
 Usage:
   fm-checks-guard.py --staged [--repo <dir>]
-  fm-checks-guard.py --diff <A>..<B> [--repo <dir>]
-  fm-checks-guard.py --commit <SHA> [--repo <dir>]
-  fm-checks-guard.py --hook-command [--script <path>]
-  fm-checks-guard.py --env-file <out-file> [--script <path>]
+  fm-checks-guard.py --hook-command
+  fm-checks-guard.py --env-file <out-file>
   fm-checks-guard.py --clear-env-file <out-file>
-  fm-checks-guard.py                      (PreToolUse JSON on stdin)
   fm-checks-guard.py --help
 
 Controls:
   - No-op (exit 0) when FM_TASK_ID is unset (non-worker shells and secondmates).
   - Global off-switch: ${XDG_CONFIG_HOME:-$HOME/.config}/firstmate/checks-guard.off.
   - Per-task waiver: non-empty state/<task-id>.checks-allowed.
-  - Merge commits (--staged / --commit): skips a settings file only when it is
+  - Merge commits (--staged): skips a settings file only when it is
     identical to a merged-in side (or deleted by a merged-in side); modified,
     unrelated, and HEAD-only deletions are still checked.
   - Stdlib only (Python 3.10+).
 """
-import json, os, sys, tempfile
+import json, os, re, sys, tempfile
 
 SEV = {"off": 0, "allow": 0, "ignore": 0, "none": 0, "disabled": 0, "silent": 0,
        "info": 1, "hint": 1, "note": 1, "warn": 2, "warning": 2, "error": 3, "deny": 3, "forbid": 4}
@@ -28,8 +25,8 @@ SC_SEV = {"error": 1, "warning": 2, "info": 3, "style": 4}
 IGNORE_K = {"ignore", "ignores", "extend_ignore", "ignorepatterns", "ignore_patterns", "exclude", "excludes",
             "extend_exclude", "disable", "disabled", "skip", "skips", "per_file_ignores",
             "extend_per_file_ignores", "suppress", "suppressions", "norecursedirs",
-            "testpathignorepatterns", "coveragepathignorepatterns", "pathignorepatterns"}
-INCLUDE_K = {"select", "extend_select", "include", "files", "extends", "enable", "protected_paths"}
+            "testpathignorepatterns", "coveragepathignorepatterns", "pathignorepatterns", "disable_error_code"}
+INCLUDE_K = {"select", "extend_select", "include", "files", "extends", "enable", "enable_error_code", "protected_paths"}
 PERM_BOOL = {"skiplibcheck", "skipdefaultlibcheck", "allowjs", "allowunreachablecode", "allowunusedlabels",
              "suppressimplicitanyindexerrors", "ignore_errors", "ignore_missing_imports", "allow_redefinition",
              "allow_untyped_globals", "allow_untyped_defs", "allow_incomplete_defs", "allow_untyped_calls",
@@ -40,8 +37,9 @@ NONCHECK_BOOL = {"declaration", "declarationmap", "sourcemap", "inlinesourcemap"
                  "bracketspacing", "jsxsinglequote", "fullyparallel", "headless", "store_in_repo"}
 STRICT_FALSE = {"active", "enabled", "live_evidence", "recommended", "allrules", "warningsaserrors", "failonerror",
                 "forceconsistentcasinginfilenames", "exactoptionalpropertytypes", "alwaysstrict",
-                "external_sources", "trim_trailing_whitespace", "insert_final_newline", "disable_project_settings"}
-MIN_NUM = {"fail_under", "coverage", "cov_fail_under", "min_coverage"}
+                "external_sources", "trim_trailing_whitespace", "insert_final_newline", "disable_project_settings",
+                "useunknownincatchvariables"}
+MIN_NUM = {"fail_under", "coverage", "cov_fail_under", "min_coverage", "min"}
 COV_SUB = {"branches", "functions", "lines", "statements"}
 RETRY_K = {"retries", "retry", "max_retries"}
 MAX_NUM = {"line_length", "max_line_length", "printwidth", "max_width", "max",
@@ -52,6 +50,7 @@ HOOK_KEYS = ("hook.fm-checks-guard.event", "hook.fm-checks-guard.command")
 
 class ParseErr(Exception): pass
 def nk(k): return str(k).lower().replace("-", "_")
+def snake(k): return nk(re.sub(r"([a-z0-9])([A-Z])", r"\1_\2", str(k)))
 
 
 def classify(path):
@@ -273,7 +272,10 @@ def parse_file(kind, text):
     if kind == "ini":
         import configparser
         cp = configparser.ConfigParser(interpolation=None, strict=False); cp.read_string("[_root]\n" + text)
-        return {s: {k: _scalar(v, "ini") for k, v in cp.items(s)} for s in cp.sections()}
+        def value(k, v):
+            v = _scalar(v, "ini")
+            return [x.strip() for x in v.split(",") if x.strip()] if isinstance(v, str) and nk(k) in IGNORE_K | INCLUDE_K else v
+        return {s: {k: value(k, v) for k, v in cp.items(s)} for s in cp.sections()}
     if kind == "shellcheck":
         d = {}
         for raw in text.splitlines():
@@ -359,11 +361,14 @@ def diff_loosen(old, new, path=(), kind=""):
                     if r: return r
                 elif isinstance(nv, bool):
                     if nv and kn in PERM_BOOL: return f"enabled {'.'.join(p2)}"
-                    if not nv and (kn in STRICT_FALSE or kn.startswith(("strict", "no_", "disallow_", "warn_", "check_"))): return f"disabled {'.'.join(p2)}"
+                    if not nv and kn not in NONCHECK_BOOL and (kn in STRICT_FALSE or snake(k).startswith(("strict", "no_", "disallow_", "warn_", "check_"))): return f"disabled {'.'.join(p2)}"
                 elif kn in IGNORE_K and nv: return f"added {'.'.join(p2)}"
                 elif kn == "filterwarnings" and isinstance(nv, list) and any(str(x).lower().startswith("ignore") for x in nv): return "added ignore in filterwarnings"
                 elif in_rules and _sev(nv, True) == 0: return f"disabled rule {'.'.join(p2)}"
                 elif kn in RETRY_K and isinstance(nv, (int, float)) and nv > 0: return f"increased {'.'.join(p2)}"
+                elif isinstance(nv, list) and not in_rules:
+                    r = diff_loosen([], nv, p2, kind)
+                    if r: return r
             else:
                 r = diff_loosen(ov, nv, p2, kind)
                 if r: return r
@@ -376,6 +381,10 @@ def diff_loosen(old, new, path=(), kind=""):
         if in_rules:
             osv, nsv = _sev(old, True), _sev(new, True)
             if osv is not None and nsv is not None and nsv < osv: return f"weakened rule {'.'.join(path)}"
+            for o, n in zip(old[1:], new[1:]):
+                if isinstance(o, dict) and isinstance(n, dict): o, n = ({k: v for k, v in d.items() if not isinstance(v, bool)} for d in (o, n))
+                r = diff_loosen(o, n, path[-1:], kind)
+                if r: return r
         for item in new:
             if isinstance(item, dict) and item not in old:
                 r = diff_loosen({}, item, path, kind)
@@ -388,11 +397,11 @@ def diff_loosen(old, new, path=(), kind=""):
     if isinstance(old, (int, float)) and isinstance(new, (int, float)) and not isinstance(old, bool) and not isinstance(new, bool):
         if in_rules and _sev(old, True) is not None and _sev(new, True) is not None and _sev(new, True) < _sev(old, True): return f"weakened rule {'.'.join(path)}"
         if (last in MIN_NUM or (in_cov and last in COV_SUB) or last.startswith("min_")) and new < old: return f"lowered {'.'.join(path)} ({old} -> {new})"
-        if (last in RETRY_K or last in MAX_NUM or last.startswith(("max_", "too_many_")) or (last == "threshold" and not in_cov)) and new > old: return f"increased {'.'.join(path)} ({old} -> {new})"
+        if (last in RETRY_K or last in MAX_NUM or last.startswith(("max_", "too_many_")) or last.endswith("complexity") or (last == "threshold" and not in_cov)) and new > old: return f"increased {'.'.join(path)} ({old} -> {new})"
         return None
     osv, nsv = _sev(old, in_rules), _sev(new, in_rules)
     if osv is not None and nsv is not None and nsv < osv: return f"weakened {'.'.join(path)} ({old} -> {new})"
-    return f"changed {'.'.join(path)}" if (last in IGNORE_K and str(new) and str(new) != str(old)) else None
+    return f"changed {'.'.join(path)}" if (last in IGNORE_K | INCLUDE_K and str(new) and str(new) != str(old)) else None
 
 
 # Settings written as code (playwright/vitest/jest/eslint .ts/.js): only watched settings are compared; anything else passes.
@@ -516,6 +525,9 @@ def code_loosen(before, after, is_new):
                 sev = lambda v: _sev(re.sub(r"^\[\s*", "", v).split(",")[0].strip().strip("\"'`") if not re.match(r"^\[?\s*\d", v) else int(nums(v)[0]), True)
                 so, sn = (sev(o) if o is not None else None), (sev(a) if a is not None else None)
                 if a is None and (so or 0) > 0: return f"removed rule {k}"
+                sign = -1 if nk(k).startswith("min_") else 1
+                limits = lambda v: nums(v.split(",", 1)[1]) if v.startswith("[") and "," in v else []
+                if o and a and (nk(k).startswith(("max_", "min_")) or nk(k).endswith("complexity")) and any(sign * (y - x) > 0 for x, y in zip(limits(o), limits(a))): return f"loosened rule {k}"
                 if o is None and sn == 0: return f"disabled rule {k}"
                 if so is not None and sn is not None and sn < so: return f"weakened rule {k}"
             elif kl in COV_SUB and any("cov" in p or "threshold" in p for p in up):
@@ -577,9 +589,8 @@ def _sh_quote(s):
     return "'" + s.replace("'", "'\\''") + "'"
 
 
-def build_hook_command(script_path=None):
-    sp = os.path.realpath(__file__) if script_path is None else script_path
-    q = _sh_quote(sp)
+def build_hook_command():
+    q = _sh_quote(os.path.realpath(__file__))
     return (
         '[ -n "${FM_TASK_ID:-}" ] || exit 0; '
         'cg_base=${XDG_CONFIG_HOME:-}; '
@@ -613,7 +624,7 @@ def _atomic_write_text(out_path, content):
         return 1
 
 
-def write_env_file(out_path, clear=False, script_path=None):
+def write_env_file(out_path, clear=False):
     raw_count = os.environ.get("GIT_CONFIG_COUNT", "")
     if raw_count == "":
         count = 0
@@ -649,7 +660,7 @@ def write_env_file(out_path, clear=False, script_path=None):
         print("error: inherited GIT_CONFIG_COUNT cannot be extended", file=sys.stderr)
         return 1
     kept.append(("hook.fm-checks-guard.event", "pre-commit"))
-    kept.append(("hook.fm-checks-guard.command", build_hook_command(script_path)))
+    kept.append(("hook.fm-checks-guard.command", build_hook_command()))
     parts = []
     for idx, (k, v) in enumerate(kept):
         parts.append(f"GIT_CONFIG_KEY_{idx}={_sh_quote(k)}")
@@ -658,36 +669,29 @@ def write_env_file(out_path, clear=False, script_path=None):
     return _atomic_write_text(out_path, "export " + " ".join(parts) + "\n")
 
 
-def _merge_parents(git, repo, args):
-    if "--staged" in args:
-        p = git("rev-parse", "--git-path", "MERGE_HEAD")
-        if p.returncode != 0 or not p.stdout.strip(): return []
-        mh = p.stdout.strip()
-        if not os.path.isabs(mh): mh = os.path.join(repo, mh)
-        try: return [ln.strip() for ln in open(mh, encoding="utf-8").read().splitlines() if ln.strip()]
-        except OSError: return []
-    if "--commit" in args:
-        sha = args[args.index("--commit") + 1]
-        p = git("rev-list", "--parents", "-n", "1", sha)
-        toks = p.stdout.strip().split() if p.returncode == 0 else []
-        return toks[2:] if len(toks) > 2 else []
-    return []
+def _merge_parents(git, repo):
+    p = git("rev-parse", "--git-path", "MERGE_HEAD")
+    if p.returncode != 0 or not p.stdout.strip(): return []
+    mh = p.stdout.strip()
+    if not os.path.isabs(mh): mh = os.path.join(repo, mh)
+    try: return [ln.strip() for ln in open(mh, encoding="utf-8").read().splitlines() if ln.strip()]
+    except OSError: return []
 
 
-def _same_as_merged_in(git, base, head, old_p, new_p, st, merge_parents):
+def _same_as_merged_in(git, path, st, merge_parents):
     if not merge_parents: return False
-    if st[0] == "D":
+    if st == "D":
         for mp in merge_parents:
-            if git("cat-file", "-e", f"{mp}:{old_p}").returncode == 0: continue
-            mb = git("merge-base", base, mp)
-            if mb.returncode == 0 and mb.stdout.strip() and git("cat-file", "-e", f"{mb.stdout.strip()}:{old_p}").returncode == 0:
+            if git("cat-file", "-e", f"{mp}:{path}").returncode == 0: continue
+            mb = git("merge-base", "HEAD", mp)
+            if mb.returncode == 0 and mb.stdout.strip() and git("cat-file", "-e", f"{mb.stdout.strip()}:{path}").returncode == 0:
                 return True
         return False
-    cur = git("rev-parse", "--verify", "-q", f"{head}:{new_p}")
+    cur = git("rev-parse", "--verify", "-q", f":{path}")
     if cur.returncode != 0 or not cur.stdout.strip(): return False
     cur_oid = cur.stdout.strip()
     for mp in merge_parents:
-        m = git("rev-parse", "--verify", "-q", f"{mp}:{new_p}")
+        m = git("rev-parse", "--verify", "-q", f"{mp}:{path}")
         if m.returncode == 0 and m.stdout.strip() == cur_oid:
             return True
     return False
@@ -697,20 +701,16 @@ def run_git_check(args, tid):
     import subprocess
     repo = args[args.index("--repo") + 1] if "--repo" in args else os.getcwd()
     git = lambda *a: subprocess.run(["git", "-C", repo, *a], capture_output=True, text=True)
-    if "--staged" in args: r, base, head = git("diff", "--cached", "--name-status", "-z"), "HEAD", ""
-    elif "--commit" in args: sha = args[args.index("--commit") + 1]; r, base, head = git("diff-tree", "--first-parent", "-m", "--root", "-r", "--no-commit-id", "--name-status", "-z", sha), f"{sha}^", sha
-    else: base, head = args[args.index("--diff") + 1].split("..", 1); r = git("diff", "--name-status", "-z", base, head)
-    toks, i, merge_parents = [t for t in r.stdout.split("\0") if t], 0, None
-    while i < len(toks):
-        st = toks[i]; i += 1
-        old_p, new_p, i = (toks[i], toks[i + 1], i + 2) if st[0] in ("R", "C") else (toks[i], toks[i], i + 1)
-        if not classify(new_p) and not classify(old_p): continue
-        if merge_parents is None: merge_parents = _merge_parents(git, repo, args)
-        if _same_as_merged_in(git, base, head, old_p, new_p, st, merge_parents): continue
-        b = None if st[0] == "A" else (git("show", f"{base}:{old_p}").stdout if git("cat-file", "-e", f"{base}:{old_p}").returncode == 0 else None)
-        a = None if st[0] == "D" else git("show", f"{head}:{new_p}").stdout
-        reason = check_change(new_p if a is not None else old_p, b, a)
-        if reason: print(stop_msg(new_p if a is not None else old_p, reason, tid), file=sys.stderr); return 1
+    r = git("diff", "--cached", "--no-renames", "--name-status", "-z")
+    toks, merge_parents = [t for t in r.stdout.split("\0") if t], None
+    for st, path in zip(toks[::2], toks[1::2]):
+        if not classify(path): continue
+        if merge_parents is None: merge_parents = _merge_parents(git, repo)
+        if _same_as_merged_in(git, path, st, merge_parents): continue
+        b = None if st == "A" else (git("show", f"HEAD:{path}").stdout if git("cat-file", "-e", f"HEAD:{path}").returncode == 0 else None)
+        a = None if st == "D" else git("show", f":{path}").stdout
+        reason = check_change(path, b, a)
+        if reason: print(stop_msg(path, reason, tid), file=sys.stderr); return 1
     return 0
 
 
@@ -729,41 +729,19 @@ def main():
         print((__doc__ or "").strip())
         return 0
     if "--hook-command" in args:
-        print(build_hook_command(_opt_value(args, "--script")))
+        print(build_hook_command())
         return 0
     if "--env-file" in args:
-        return write_env_file(_opt_value(args, "--env-file"), clear=False, script_path=_opt_value(args, "--script"))
+        return write_env_file(_opt_value(args, "--env-file"), clear=False)
     if "--clear-env-file" in args:
         return write_env_file(_opt_value(args, "--clear-env-file"), clear=True)
+    if "--staged" not in args:
+        print("error: no mode given; see --help", file=sys.stderr)
+        return 2
 
     tid = os.environ.get("FM_TASK_ID", "").strip()
     if not tid or is_globally_off() or is_allowed(tid): return 0
-    if any(f in args for f in ("--staged", "--diff", "--commit")): return run_git_check(args, tid)
-    try: data = json.load(sys.stdin)
-    except Exception: return 0
-    is_agy = "toolCall" in data
-    tool = data["toolCall"]["name"] if is_agy else data.get("tool_name", "")
-    inp = data["toolCall"].get("args", {}) if is_agy else data.get("tool_input", {})
-    path = inp.get("Path") if is_agy else inp.get("file_path")
-    if not path or not classify(path):
-        if is_agy: print("{}")
-        return 0
-    before = open(path, encoding="utf-8").read() if os.path.isfile(path) else None
-    after = before or ""
-    if tool in ("Write", "write_file"):
-        c = inp.get("Content", "") if is_agy else inp.get("content", "")
-        after = (after + c) if (is_agy and inp.get("Append")) else c
-    elif tool in ("Edit", "MultiEdit", "edit_file"):
-        edits = (inp.get("Edits") or [inp]) if is_agy else (inp.get("edits") if tool == "MultiEdit" else [inp])
-        for e in edits or []:
-            o, n = (e.get("Target", ""), e.get("Replacement", "")) if is_agy else (e.get("old_string", ""), e.get("new_string", ""))
-            if o and o in after: after = after.replace(o, n) if (is_agy or e.get("replace_all")) else after.replace(o, n, 1)
-    reason = check_change(path, before, after)
-    if reason:
-        msg = stop_msg(path, reason, tid)
-        print(json.dumps({"decision": "deny", "reason": msg} if is_agy else {"hookSpecificOutput": {"hookEventName": "PreToolUse", "permissionDecision": "deny", "permissionDecisionReason": msg}}))
-    elif is_agy: print("{}")
-    return 0
+    return run_git_check(args, tid)
 
 
 if __name__ == "__main__": sys.exit(main())

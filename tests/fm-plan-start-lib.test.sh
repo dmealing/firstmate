@@ -450,7 +450,8 @@ test_direct_relaunch_refuses_only_below_the_line_and_allows_holds_and_other_reas
   assert_equals refused "$(record_verdict "$case_dir" "$id")" \
     "the refused relaunch was not recorded as refused"
 
-  # 2. A non-line may_start:false refusal must NOT block a relaunch.
+  # 2. A non-line may_start:false refusal must NOT block a relaunch above the line.
+  printf '%s\n' '{"item":{"plan_group":"next"},"home":{"name":"Other"}}' > "$case_dir/item.json"
   printf '%s\n' '{"known":true,"may_start":false,"reason":"stopped by the captain"}' \
     > "$case_dir/answer-no.json"
   make_work_axi_stub "$case_dir" "$id" "$case_dir/answer-no.json"

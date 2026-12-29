@@ -3,13 +3,13 @@
 # bin/fm-spawn.sh and bin/fm-control.sh relaunch:
 # - Loosening vs ordinary/stricter edits across JSONC, TOML, YAML, INI,
 #   ShellCheck, XML, and JS/TS code-settings files (Playwright/Vitest/ESLint)
-# - Merge commits in linked worktrees (--staged, live git commit, --commit):
+# - Merge commits in linked worktrees (--staged and live git commit):
 #   files identical to (or deleted by) a merged-in side are skipped; modified,
 #   unrelated, and HEAD-only deletions are still blocked
-# - PreToolUse (Claude and agy), per-task state/<id>.checks-allowed waiver,
+# - A renamed or moved settings file, per-task state/<id>.checks-allowed waiver,
 #   global ${XDG_CONFIG_HOME:-$HOME/.config}/firstmate/checks-guard.off switch,
 #   empty-HOME and unreadable-script step-aside, non-worker (FM_TASK_ID unset)
-#   and secondmate no-op
+#   and secondmate no-op, and the spawn warning on Git older than 2.54
 # - Git 2.54+ hook.fm-checks-guard.* chaining with bin/fm-git-strip-ai-trailers.sh,
 #   bin/fm-public-privacy.sh, bin/fm-private-names.sh, and husky repo hooks
 # - env-file / clear-env-file resilience (order, duplicate, cut-off halfway)
@@ -103,6 +103,30 @@ LOOSENING_CASES = [
     ("L20 .editorconfig disable trim_trailing_whitespace", ".editorconfig",
      'root = true\n[*]\ntrim_trailing_whitespace = true\n',
      'root = true\n[*]\ntrim_trailing_whitespace = false\n'),
+    ("L21 tsconfig add noImplicitAny false under strict", "tsconfig.json",
+     '{"compilerOptions": {"strict": true}}',
+     '{"compilerOptions": {"strict": true, "noImplicitAny": false}}'),
+    ("L22 tsconfig add useUnknownInCatchVariables false", "tsconfig.json",
+     '{"compilerOptions": {"strict": true}}',
+     '{"compilerOptions": {"strict": true, "useUnknownInCatchVariables": false}}'),
+    ("L23 eslintrc new overrides list turns a rule off", ".eslintrc.json",
+     '{"rules": {"no-eval": "error"}}',
+     '{"rules": {"no-eval": "error"}, "overrides": [{"files": ["src/**"], "rules": {"no-eval": "off"}}]}'),
+    ("L24 pyproject new mypy overrides ignore_errors", "pyproject.toml",
+     '[tool.mypy]\nstrict = true\n',
+     '[tool.mypy]\nstrict = true\n[[tool.mypy.overrides]]\nmodule = "app.*"\nignore_errors = true\n'),
+    ("L25 mypy.ini add disable_error_code", "mypy.ini",
+     '[mypy]\nstrict = True\n',
+     '[mypy]\nstrict = True\ndisable_error_code = arg-type\n'),
+    ("L26 tsconfig change extends", "tsconfig.json",
+     '{"extends": "./strict.json"}', '{"extends": "./loose.json"}'),
+    ("L27 eslintrc raise positional rule limit", ".eslintrc.json",
+     '{"rules": {"complexity": ["error", 10]}}', '{"rules": {"complexity": ["error", 100]}}'),
+    ("L28 eslintrc raise rule option limit", ".eslintrc.json",
+     '{"rules": {"max-lines": ["error", {"max": 10}]}}', '{"rules": {"max-lines": ["error", {"max": 100}]}}'),
+    ("L29 eslint.config raise rule limit in code", "eslint.config.mjs",
+     'export default [{ rules: { complexity: ["error", 10] } }];\n',
+     'export default [{ rules: { complexity: ["error", 100] } }];\n'),
 ]
 
 ORDINARY_CASES = [
@@ -157,6 +181,13 @@ ORDINARY_CASES = [
      '{"singleQuote": true, "printWidth": 80}'),
     ("O18 playwright.config.ts unchanged no-op", "playwright.config.ts",
      'export default { retries: 0 };\n', 'export default { retries: 0 };\n'),
+    ("O19 eslintrc tighten rule limits", ".eslintrc.json",
+     '{"rules": {"max-depth": ["error", 2], "max-lines": ["error", {"max": 2, "skipBlankLines": true}]}}',
+     '{"rules": {"max-depth": ["error", 1], "max-lines": ["error", {"max": 1, "skipBlankLines": false}]}}'),
+    ("O20 eslintrc add rule with options", ".eslintrc.json",
+     '{"rules": {}}', '{"rules": {"no-unused-vars": ["error", {"args": "none"}]}}'),
+    ("O21 mypy.ini drop a disabled error code", "mypy.ini",
+     '[mypy]\ndisable_error_code = arg-type, attr-defined\n', '[mypy]\ndisable_error_code = arg-type\n'),
 ]
 
 PW = '''import { defineConfig, devices } from "@playwright/test";
@@ -390,9 +421,6 @@ with tempfile.TemporaryDirectory(dir=tmp_root) as td:
     assert r.returncode == 0, f"expected identical merge-in to pass --staged: {r.stderr}"
     r_c = g(wt, "commit", "-q", "-m", "merge main verbatim", env=w_env, check=False)
     assert r_c.returncode == 0, f"expected verbatim merge commit to pass hook: {r_c.stderr}"
-    merge_sha = g(wt, "rev-parse", "HEAD").stdout.strip()
-    r_sha = subprocess.run([sys.executable, guard, "--commit", merge_sha, "--repo", wt], env=w_env, capture_output=True, text=True)
-    assert r_sha.returncode == 0, f"expected --commit on verbatim merge to pass: {r_sha.stderr}"
 
     # 2a. Merge where worker modifies .no-mistakes.yaml so it differs from main -> BLOCKED
     g(wt, "reset", "--hard", "-q", "HEAD^")
@@ -403,13 +431,9 @@ with tempfile.TemporaryDirectory(dir=tmp_root) as td:
     assert r.returncode == 1 and "Blocked: .no-mistakes.yaml" in r.stderr, f"expected modified merge file to block: {r.stderr}"
     r_c = g(wt, "commit", "-q", "-m", "sneaky merge", env=w_env, check=False)
     assert r_c.returncode != 0 and "Blocked: .no-mistakes.yaml" in r_c.stderr
-    g(wt, "commit", "-q", "--no-verify", "-m", "sneaky merge bypassed")
-    sneaky_sha = g(wt, "rev-parse", "HEAD").stdout.strip()
-    r_s = subprocess.run([sys.executable, guard, "--commit", sneaky_sha, "--repo", wt], env=w_env, capture_output=True, text=True)
-    assert r_s.returncode == 1 and "Blocked: .no-mistakes.yaml" in r_s.stderr, f"expected --commit on sneaky merge to block: {r_s.stderr}"
 
     # 2b. Merge where .no-mistakes.yaml is verbatim, but worker loosens unrelated tsconfig.json -> BLOCKED
-    g(wt, "reset", "--hard", "-q", "HEAD^")
+    g(wt, "merge", "--abort")
     g(wt, "merge", "--no-commit", "--no-ff", "main")
     open(os.path.join(wt, "tsconfig.json"), "w").write('{"compilerOptions": {"strict": false}}\n')
     g(wt, "add", "tsconfig.json")
@@ -432,10 +456,10 @@ PY
   pass "merge-commit checks skip identical/merged-in-delete files and block modified, unrelated, and HEAD-only deletes"
 }
 
-test_pretool_waiver_off_switch_and_step_aside() {
+test_rename_waiver_off_switch_and_step_aside() {
   local out rc
   out=$(python3 - "$GUARD" "$TMP_ROOT" <<'PY' 2>&1
-import json, os, stat, subprocess, sys, tempfile
+import os, shutil, subprocess, sys, tempfile
 
 guard, tmp_root = sys.argv[1], sys.argv[2]
 
@@ -446,66 +470,73 @@ with tempfile.TemporaryDirectory(dir=tmp_root) as td:
     xdg_home = os.path.join(td, "xdg")
     os.makedirs(user_home)
     os.makedirs(xdg_home)
-    ts = os.path.join(td, "tsconfig.json")
-    src = os.path.join(td, "app.ts")
-    open(ts, "w").write('{"compilerOptions": {"strict": true}}\n')
-    open(src, "w").write("export const x = 1;\n")
+    staged = os.path.join(td, "staged")
+    os.makedirs(staged)
+    staged_env = {k: v for k, v in os.environ.items() if not k.startswith(("FM_", "GIT_CONFIG_", "XDG_CONFIG_HOME"))}
+    staged_env.update({
+        "GIT_CONFIG_GLOBAL": "/dev/null",
+        "GIT_CONFIG_NOSYSTEM": "1",
+        "GIT_AUTHOR_NAME": "Test Worker",
+        "GIT_AUTHOR_EMAIL": "worker@example.invalid",
+        "GIT_COMMITTER_NAME": "Test Worker",
+        "GIT_COMMITTER_EMAIL": "worker@example.invalid",
+        "HOME": user_home,
+    })
 
-    def call_pretool(payload, tid=None, xdg=None, home=user_home):
-        env = {k: v for k, v in os.environ.items() if not k.startswith(("FM_", "XDG_CONFIG_HOME"))}
-        env["HOME"] = home
-        env["FM_HOME"] = fm_home
+    def sg(*a):
+        subprocess.run(["git", "-C", staged, *a], env=staged_env, capture_output=True, text=True, check=True)
+
+    def check(tid=None, xdg=None):
+        env = dict(staged_env, FM_HOME=fm_home)
         if xdg is not None:
             env["XDG_CONFIG_HOME"] = xdg
         if tid:
             env["FM_TASK_ID"] = tid
-        p = subprocess.run([sys.executable, guard], input=json.dumps(payload),
-                           text=True, capture_output=True, env=env, check=True)
-        return p.stdout.strip()
+        return subprocess.run([sys.executable, guard, "--staged", "--repo", staged],
+                              text=True, capture_output=True, env=env)
 
-    claude_edit = {"tool_name": "Edit", "tool_input": {"file_path": ts, "old_string": '"strict": true', "new_string": '"strict": false'}}
-    agy_edit = {"toolCall": {"name": "edit_file", "args": {"Path": ts, "Target": '"strict": true', "Replacement": '"strict": false'}}}
+    sg("init", "-q", "-b", "main")
+    open(os.path.join(staged, ".eslintrc.json"), "w").write('{"rules": {"no-eval": "error"}}\n')
+    open(os.path.join(staged, "tsconfig.json"), "w").write('{"compilerOptions": {"strict": true}}\n')
+    sg("add", ".")
+    sg("commit", "-q", "-m", "init")
 
-    # Claude Edit / MultiEdit / Write and agy edit_file deny loosening
-    r1 = json.loads(call_pretool(claude_edit, "task-a"))
-    assert r1["hookSpecificOutput"]["permissionDecision"] == "deny"
-    assert len(r1["hookSpecificOutput"]["permissionDecisionReason"].splitlines()) == 2
-    r2 = json.loads(call_pretool({"tool_name": "MultiEdit", "tool_input": {"file_path": ts, "edits": [{"old_string": "true", "new_string": "false"}]}}, "task-a"))
-    assert r2["hookSpecificOutput"]["permissionDecision"] == "deny"
-    r3 = json.loads(call_pretool({"tool_name": "Write", "tool_input": {"file_path": ts, "content": '{"compilerOptions": {"strict": false}}'}}, "task-a"))
-    assert r3["hookSpecificOutput"]["permissionDecision"] == "deny"
-    r4 = json.loads(call_pretool(agy_edit, "task-a"))
-    assert r4["decision"] == "deny" and len(r4["reason"].splitlines()) == 2
+    # A renamed or moved settings file counts as deleted
+    os.makedirs(os.path.join(staged, "old"))
+    for src, dst in ((".eslintrc.json", "eslintrc.bak"), ("tsconfig.json", "old/tsconfig.json")):
+        sg("mv", src, dst)
+        r = check("task-a")
+        assert r.returncode == 1 and f"Blocked: {src} deleted settings file" in r.stderr, f"{src} -> {dst}: {r.stderr!r}"
+        sg("mv", dst, src)
 
-    # Ordinary edit passes for Claude & agy
-    assert call_pretool({"tool_name": "Edit", "tool_input": {"file_path": src, "old_string": "1", "new_string": "2"}}, "task-a") == ""
-    assert json.loads(call_pretool({"toolCall": {"name": "edit_file", "args": {"Path": src, "Target": "1", "Replacement": "2"}}}, "task-a")) == {}
+    open(os.path.join(staged, "tsconfig.json"), "w").write('{"compilerOptions": {"strict": false}}\n')
+    sg("add", "tsconfig.json")
 
     # Non-worker (FM_TASK_ID unset) is a no-op
-    assert call_pretool(claude_edit, None) == ""
+    assert check(None).returncode == 0
 
     # Empty waiver does NOT allow; non-empty waiver allows only that task
     waiver = os.path.join(fm_home, "state", "task-a.checks-allowed")
     open(waiver, "w").write("  \n")
-    assert json.loads(call_pretool(claude_edit, "task-a"))["hookSpecificOutput"]["permissionDecision"] == "deny"
+    assert check("task-a").returncode == 1
     open(waiver, "w").write("Task intentionally updates compiler rules.\n")
-    assert call_pretool(claude_edit, "task-a") == ""
-    assert json.loads(call_pretool(claude_edit, "task-b"))["hookSpecificOutput"]["permissionDecision"] == "deny"
+    assert check("task-a").returncode == 0
+    assert check("task-b").returncode == 1
     os.unlink(waiver)
 
     # Global off-switch via XDG_CONFIG_HOME
     xdg_off = os.path.join(xdg_home, "firstmate", "checks-guard.off")
     os.makedirs(os.path.dirname(xdg_off))
     open(xdg_off, "w").close()
-    assert call_pretool(claude_edit, "task-b", xdg=xdg_home) == ""
+    assert check("task-b", xdg=xdg_home).returncode == 0
     os.unlink(xdg_off)
-    assert json.loads(call_pretool(claude_edit, "task-b", xdg=xdg_home))["hookSpecificOutput"]["permissionDecision"] == "deny"
+    assert check("task-b", xdg=xdg_home).returncode == 1
 
     # Global off-switch via default $HOME/.config/firstmate/checks-guard.off
     home_off = os.path.join(user_home, ".config", "firstmate", "checks-guard.off")
     os.makedirs(os.path.dirname(home_off))
     open(home_off, "w").close()
-    assert call_pretool(claude_edit, "task-b", xdg=None) == ""
+    assert check("task-b").returncode == 0
     os.unlink(home_off)
 
     # Git hook command: off-switch, empty HOME, non-worker, and unreadable script step-aside
@@ -532,7 +563,10 @@ with tempfile.TemporaryDirectory(dir=tmp_root) as td:
     subprocess.run(["git", "-C", repo, "add", "tsconfig.json"], env=base_git_env, check=True)
 
     # With missing/unreadable script path, hook steps aside cleanly (exit 0)
-    missing_cmd = subprocess.check_output([sys.executable, guard, "--hook-command", "--script", os.path.join(td, "does-not-exist.py")], text=True).strip()
+    gone = os.path.join(td, "gone-guard.py")
+    shutil.copy(guard, gone)
+    missing_cmd = subprocess.check_output([sys.executable, gone, "--hook-command"], text=True).strip()
+    os.unlink(gone)
     step_env = dict(
         base_git_env,
         FM_HOME=fm_home,
@@ -585,11 +619,11 @@ with tempfile.TemporaryDirectory(dir=tmp_root) as td:
     empty_live_env = dict(live_env, HOME=base_git_env["HOME"])
     r_ord = subprocess.run(["git", "-C", repo, "commit", "-q", "-m", "ordinary empty home"], env=empty_live_env, capture_output=True, text=True)
     assert r_ord.returncode == 0, f"empty HOME ordinary commit must pass: {r_ord.stderr}"
-    print("pretool/waiver/off-switch/step-aside OK")
+    print("rename/waiver/off-switch/step-aside OK")
 PY
   ); rc=$?
-  expect_code 0 "$rc" "pretool/waiver/off-switch/step-aside failed"$'\n'"$out"
-  pass "PreToolUse, waivers, global off-switch, non-worker no-op, empty HOME, and unreadable-script step-aside work"
+  expect_code 0 "$rc" "rename/waiver/off-switch/step-aside failed"$'\n'"$out"
+  pass "renamed settings files, waivers, global off-switch, non-worker no-op, empty HOME, and unreadable-script step-aside work"
 }
 
 test_env_file_resilience_order_duplicate_cutoff() {
@@ -853,6 +887,29 @@ SH
   git -C "$wt" reset -q HEAD tsconfig.json
   git -C "$wt" checkout -q -- tsconfig.json
 
+  # An older Git ignores config hooks: the start warns and proceeds; 2.54 does not warn
+  local real_git old_id old_version
+  real_git=$(command -v git)
+  for old_version in 2.53.0 2.54.0; do
+    cat > "$fakebin/git" <<SH
+#!/usr/bin/env bash
+[ "\${1:-}" != --version ] || { echo 'git version $old_version'; exit 0; }
+exec '$real_git' "\$@"
+SH
+    chmod +x "$fakebin/git"
+    old_id="cg-git-${old_version//./-}"
+    fm_test_spawn_brief "$home" "$old_id" "Test checks-guard Git version."
+    printf '\n# Definition of done\nDelivery contract: mode=direct-PR\n' >> "$home/data/$old_id/brief.md"
+    out=$(run_sp "$old_id" "$proj" --mode direct-PR --yolo off --harness claude 2>&1); rc=$?
+    expect_code 0 "$rc" "spawn on Git $old_version must proceed"$'\n'"$out"
+    if [ "$old_version" = 2.53.0 ]; then
+      assert_contains "$out" "older than 2.54" "spawn on Git $old_version must warn"
+    else
+      assert_not_contains "$out" "older than 2.54" "spawn on Git $old_version must not warn"
+    fi
+    rm -f "$fakebin/git"
+  done
+
   # 3. config/checks-guard ON + scout spawn injects hook.fm-checks-guard.* too
   fm_fake_exit0 "$fakebin" claude
   fm_test_spawn_brief "$home" cg-scout "Test scout checks-guard."
@@ -996,7 +1053,7 @@ SH
 
 test_unit_and_code_settings_matrix
 test_merge_commits_in_linked_worktree
-test_pretool_waiver_off_switch_and_step_aside
+test_rename_waiver_off_switch_and_step_aside
 test_env_file_resilience_order_duplicate_cutoff
 test_chaining_with_trailers_public_privacy_and_husky
 test_spawn_and_relaunch_config_wiring

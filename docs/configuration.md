@@ -2847,6 +2847,7 @@ Creating `${XDG_CONFIG_HOME:-$HOME/.config}/firstmate/checks-guard.off` disables
 If the guard script path cannot be read (for example in an isolated environment), the hook steps aside cleanly with exit 0 rather than failing commits.
 The flag is inherited into secondmate homes under the [`secondmate-provisioning`](../.agents/skills/secondmate-provisioning/SKILL.md) inherited-local-material contract so their ship and scout workers receive the same guard.
 [`bin/fm-checks-guard.py`](../bin/fm-checks-guard.py) (`--help`) owns the supported settings files, JS/TS code-settings comparison, merge-commit rules, and CLI modes.
+On Git older than 2.54, a ship or scout start warns that it runs without the guard and proceeds.
 
 ## Project capacity (config/project-capacity)
 

@@ -4360,7 +4360,7 @@ test_herdr_rebind_failure_from_a_plain_shell_names_the_real_cause
 # --- Plan Later-line gate on relaunch ---------------------------------------
 
 seed_relaunch_plan() {  # <case-dir> <may-start-body> [<show-body>] [<may-start-rc>]
-  local dir=$1 body=$2 show_body=${3:-'{"home":{"name":"Main"}}'} rc=${4:-0}
+  local dir=$1 body=$2 show_body=${3:-'{"item":{"plan_group":"next"},"home":{"name":"Main"}}'} rc=${4:-0}
   mkdir -p "$dir/qd"
   printf '{"fleetHomes": ["Main=%s/home"]}\n' "$dir" > "$dir/qd/config.json"
   : > "$dir/work-store.sqlite"
@@ -4439,7 +4439,7 @@ test_relaunch_allows_plan_hold_and_non_line_refusal_and_asks_only_once() {
   dir=$(new_case plan-hold-relaunch rl-hold1)
   add_ship_task "$dir" rl-hold1 claude
   seed_relaunch_plan "$dir" '{"known":true,"may_start":true,"reason":"The captain asked for it."}' \
-    '{"item":{"key":"rl-hold1"},"home":{"name":"Main"},"holds":[{"kind":"parked","reason":"waiting on parked validation","released_at":null}],"holdsAbove":[]}'
+    '{"item":{"key":"rl-hold1","plan_group":"next"},"home":{"name":"Main"},"holds":[{"kind":"parked","reason":"waiting on parked validation","released_at":null}],"holdsAbove":[]}'
   out=$(FM_FAKE_PLAN_FLIP_AFTER_FIRST=1 QUARTERDECK_HOME="$dir/qd" WORK_DB_PATH="$dir/work-store.sqlite" \
     run_control "$dir" rl-hold1 relaunch --note "answer parked validation"); rc=$?
   expect_code 0 "$rc" "Plan hold relaunch should succeed and not ask a second time after stop"$'\n'"$out"
@@ -4456,6 +4456,31 @@ test_relaunch_allows_plan_hold_and_non_line_refusal_and_asks_only_once() {
   expect_code 0 "$rc" "a non-line Plan no must not block relaunch"$'\n'"$out"
   assert_contains "$out" "relaunched rl-other1" "non-line refusal blocked relaunch"
   pass "fm-control relaunch: allows Plan holds and non-line refusals, and asks may-start only once"
+}
+
+test_relaunch_lost_approval_below_the_line_still_refuses() {
+  local dir out rc where
+  for where in job parent; do
+    dir=$(new_case "plan-lost-$where" "rl-lost-$where")
+    add_ship_task "$dir" "rl-lost-$where" claude
+    seed_relaunch_plan "$dir" '{"known":true,"may_start":false,"reason":"The captain said not now."}'
+    if [ "$where" = job ]; then
+      printf '%s\n' '{"item":{"plan_group":"later"},"home":{"name":"Main"}}' > "$dir/plan-show.json"
+    else
+      printf '%s\n' '{"item":{"plan_group":"next"},"home":{"name":"Main"},"parent":{"key":"later-epic"}}' > "$dir/plan-show.json"
+      printf '%s\n' '{"item":{"plan_group":"later"},"parent":null}' > "$dir/plan-show-later-epic.json"
+      sed -i.bak "s|^  show).*|  show) if [ \"\$2\" = later-epic ]; then cat '$dir/plan-show-later-epic.json'; else cat '$dir/plan-show.json'; fi; exit 0 ;;|" "$dir/fakebin/work-axi"
+    fi
+
+    out=$(QUARTERDECK_HOME="$dir/qd" WORK_DB_PATH="$dir/work-store.sqlite" \
+      run_control "$dir" "rl-lost-$where" relaunch --note "should never land"); rc=$?
+    expect_code 75 "$rc" "lost approval below the line ($where) must defer"$'\n'"$out"
+    assert_contains "$out" "below the line in the Plan" "$where refusal must name the Plan line"
+    [ "$(cat "$dir/fake/command")" = claude ] || fail "$where refusal stopped the running worker"
+    assert_equals refused "$(jq -r '.verdict' "$dir/home/state/plan-start-checks.jsonl")" \
+      "$where refusal was not recorded"
+  done
+  pass "fm-control relaunch: a job that lost approval and is below the line, itself or through a parent, is refused"
 }
 
 test_relaunch_unreadable_plan_warns_records_skip_and_proceeds() {
@@ -4548,6 +4573,7 @@ test_relaunch_moves_a_drifted_item_back_in_flight
 test_away_branch_relaunch_accepts_existing_dispatchable_items
 test_relaunch_below_the_line_refuses_before_touching_worker_instructions_or_records
 test_relaunch_allows_plan_hold_and_non_line_refusal_and_asks_only_once
+test_relaunch_lost_approval_below_the_line_still_refuses
 test_relaunch_unreadable_plan_warns_records_skip_and_proceeds
 test_relaunch_secondmate_never_asks_the_plan
 test_relaunch_cut_off_after_stop_then_moved_below_line_refuses_cleanly

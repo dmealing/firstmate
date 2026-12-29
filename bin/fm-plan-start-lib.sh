@@ -32,11 +32,11 @@
 # scout before anything is touched, and direct bin/fm-spawn.sh --relaunch calls
 # it when not driven by bin/fm-control.sh (so a relaunch never asks a second
 # time after its old worker was stopped). fm_plan_relaunch_check refuses ONLY
-# when `work-axi may-start` answers `may_start: false` because the item is
-# below the line in the Plan (matching `below the line in the Plan`
-# case-insensitively in `.reason`): `may-start` owns ancestor line inheritance
-# across task, epic, and initiative, whereas `work-axi show` carries only the
-# task's own `plan_group`. A Plan hold or any other reason for a no never
+# a job below the line in the Plan: `work-axi may-start` answers
+# `may_start: false` and either its `.reason` says `below the line in the Plan`
+# (case-insensitively), or, because `may-start` gives another reason first,
+# `work-axi show` has `.item.plan_group` `later` on the job or on any
+# `.parent.key` above it. A Plan hold or any other reason for a no never
 # blocks a relaunch, and a secondmate is not a Plan item and never asks.
 # bin/fm-progress-sweep.sh asks the same start question about Queued rows with
 # FM_PLAN_START_NO_RECORD=1, which keeps that read from writing anything.
@@ -320,13 +320,43 @@ fm_plan_reason_is_below_line() {  # <reason>
   return 1
 }
 
+# Walk `work-axi show` from <task-id> up its parents looking for a Later group.
+# All calls share one FM_PLAN_START_TIMEOUT deadline.
+#   0: the job or a parent is Later; FM_PLAN_START_REASON names which.
+#   1: nothing up to the top is Later.
+#   2: the Plan could not be read, or the parents do not end.
+#   124: the Plan did not answer in time.
+fm_plan_item_is_later() {  # <task-id>
+  local key=$1 out row group rc depth deadline=$((SECONDS + FM_PLAN_START_TIMEOUT))
+  for depth in 1 2 3 4 5 6 7 8; do
+    rc=0
+    out=$(fm_plan_run_by "$deadline" work-axi show "$key" --json 2>/dev/null) || rc=$?
+    [ "$rc" -ne 124 ] || return 124
+    [ "$rc" -eq 0 ] || return 2
+    row=$(jq -r 'if (.item.plan_group | type) != "string" or (.parent != null and (.parent.key | type) != "string")
+      then error("unreadable show json") else [.item.plan_group, (.parent.key // "")] | @tsv end' <<<"$out" 2>/dev/null) || return 2
+    [ -n "$row" ] || return 2
+    IFS=$'\t' read -r group key <<<"$row"
+    if [ "$group" = later ]; then
+      if [ "$depth" -eq 1 ]; then
+        FM_PLAN_START_REASON="it is Later, below the line in the Plan"
+      else
+        FM_PLAN_START_REASON="it is in a Later group, below the line in the Plan"
+      fi
+      return 0
+    fi
+    [ -n "$key" ] || return 1
+  done
+  return 2
+}
+
 # Shared implementation for fm_plan_start_check (mode=start) and
 # fm_plan_relaunch_check (mode=relaunch). Returns 0 when the action may proceed
 # (allowed or skipped) and 1 when the Plan refuses it.
 # shellcheck disable=SC2034 # Sets output globals read by the sourcing caller.
 fm_plan_check() {  # <mode: start|relaunch> <home> <data-dir> <state-dir> <task-id>
   local mode=$1 home=$2 data=$3 state=$4 id=$5
-  local out rc=0 parsed known may_start reason item show_rc=0 hold_rc=2
+  local out rc=0 parsed known may_start reason item show_rc=0 hold_rc=2 later_rc=0
   FM_PLAN_START_REASON=
   FM_PLAN_START_UNAVAILABLE=1
   command -v work-axi >/dev/null 2>&1 || {
@@ -384,7 +414,16 @@ fm_plan_check() {  # <mode: start|relaunch> <home> <data-dir> <state-dir> <task-
           fm_plan_start_record "$state" "$id" refused "$FM_PLAN_START_REASON"
           return 1
         fi
-        FM_PLAN_START_REASON=${reason:-the Plan allows the relaunch}
+        fm_plan_item_is_later "$id" || later_rc=$?
+        case "$later_rc" in
+          0)
+            fm_plan_start_record "$state" "$id" refused "$FM_PLAN_START_REASON"
+            return 1
+            ;;
+          1) FM_PLAN_START_REASON=${reason:-the Plan allows the relaunch} ;;
+          124) fm_plan_start_unread "$state" "$id" "the Plan did not answer in time" relaunch ;;
+          *) fm_plan_start_unread "$state" "$id" "the Plan's show answer could not be read" relaunch ;;
+        esac
         return 0
         ;;
       true)
