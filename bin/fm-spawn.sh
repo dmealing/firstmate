@@ -279,15 +279,22 @@
 #   a lane that still keeps its relaunch place (bin/fm-project-capacity-lib.sh).
 #   A relaunch is never counted against lane capacity, and a --secondmate spawn is never
 #   counted against either capacity.
-#   Plan approval: a fresh ship or scout spawn first asks the Plan whether the
-#   item may start (bin/fm-plan-start-lib.sh runs `work-axi may-start`), and
-#   only an item this home holds in the Plan is honoured. The Plan refusing
-#   keeps the task exactly as queued - one `deferred:` line and exit 75, like a
-#   capacity deferral - and the reason is recorded; a check the store cannot
-#   answer for this home (no Plan tool, no may-start command, a home the Plan
-#   does not list, an item another home holds, or a failed call) starts the
-#   task as before and records the skip. A relaunch never asks and is never
-#   blocked; a secondmate is not a Plan item and never asks.
+#   Plan approval and Later line: a fresh ship or scout spawn first asks the
+#   Plan whether the item may start (bin/fm-plan-start-lib.sh runs
+#   `work-axi may-start` and checks open non-capacity holds in `work-axi show`),
+#   honouring the Plan's answer and holds whichever estate owns the item. The
+#   Plan refusing keeps the task exactly as queued - one `deferred:` line and
+#   exit 75, like a capacity deferral - and the reason is recorded; a check the
+#   store cannot answer (no Plan tool, no may-start command, a home the Plan
+#   does not list, an item the Plan does not hold, or a failed or timed-out
+#   call) starts the task as before and records the skip. A direct --relaunch of
+#   a ship or scout asks the Plan too (fm_plan_relaunch_check) before rendering
+#   instructions or taking locks, and defers with exit 75 leaving everything
+#   unchanged only when the job is below the line in the Plan (Plan holds and
+#   other non-line reasons never block a relaunch); when bin/fm-control.sh
+#   drives the relaunch, it already asked before touching the running worker, so
+#   --relaunch does not ask a second time. A secondmate is not a Plan item and
+#   never asks.
 #   Plan checks: every ship or scout launch, a relaunch included, lists the
 #   item's open Plan checks in the launch brief (bin/fm-plan-checks-lib.sh).
 #   With no harness arg, a crewmate/scout spawn resolves the CREW harness only when
@@ -4920,6 +4927,17 @@ if [ "$KIND" != secondmate ]; then
       ;;
   esac
 fi
+# Plan Later-line check on direct relaunch (bin/fm-plan-start-lib.sh): a ship
+# or scout job below the line in the Plan is deferred before any launch-brief
+# render, lock, endpoint, or metadata change. When bin/fm-control.sh drives the
+# relaunch (SPAWN_CONTROL_PARENT=1), it already asked before touching the
+# running worker, so this does not ask a second time after the old agent stops.
+# Secondmates are not Plan items and never ask.
+if [ "$RELAUNCH" -eq 1 ] && [ "$KIND" != secondmate ] && [ "$SPAWN_CONTROL_PARENT" -ne 1 ]; then
+  if ! fm_plan_relaunch_check "$FM_HOME" "$DATA" "$STATE" "$ID"; then
+    spawn_defer "deferred: task $ID was not relaunched and nothing was changed - it is below the line in the Plan (${FM_PLAN_START_REASON}); the refusal is recorded in the start-check log"
+  fi
+fi
 # Project capacity admission (bin/fm-project-capacity-lib.sh owns the
 # declaration, what holds a place, and why this is race-safe). A fresh worker
 # for a project whose declared capacity is already held is deferred here, before
@@ -5756,11 +5774,12 @@ else
 fi
 
 # Plan approval check (bin/fm-plan-start-lib.sh): before a queued task starts,
-# ask the Plan whether the item may start, so an idea still waiting for the
-# captain's yes does not start on its own. Fresh spawns only: a relaunch of
-# work already under way is never blocked, and a secondmate is not a Plan
-# item. Like every preflight above, this runs before any endpoint, worktree,
-# or record exists, so a refusal leaves the task exactly as queued.
+# ask the Plan whether the item may start, honouring the Plan's answer and open
+# non-capacity holds whichever estate owns the item. Fresh spawns only here
+# (direct relaunches check only the Later line earlier, before rendering the
+# launch brief or taking locks; secondmates are not Plan items). Like every
+# preflight above, this runs before any endpoint, worktree, or record exists,
+# so a refusal leaves the task exactly as queued.
 if [ "$RELAUNCH" -ne 1 ] && [ "$KIND" != secondmate ]; then
   if ! fm_plan_start_check "$FM_HOME" "$DATA" "$STATE" "$ID"; then
     spawn_defer "deferred: task $ID may not start yet - the Plan says ${FM_PLAN_START_REASON}; its backlog item stays queued and the refusal is recorded in the start-check log"

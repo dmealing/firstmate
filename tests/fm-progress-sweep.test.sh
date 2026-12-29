@@ -522,13 +522,20 @@ printf '%s %s\n' "$1" "$2" >> "$home/plan-calls"
 [ "${FM_FAKE_PLAN_DOWN:-}" != 1 ] || { echo "error: database is locked"; exit 1; }
 case "$1" in
   may-start)
+    case "$2" in
+      unknown-*) printf '{"known":false,"may_start":false,"reason":""}\n'; exit 0 ;;
+      foreign-later) printf '{"known":true,"may_start":false,"reason":"it is Later, below the line in the Plan, so it starts nothing"}\n'; exit 0 ;;
+    esac
     may=true
     case "$2" in idea*) [ -e "$home/approved-$2" ] || may=false ;; esac
     printf '{"known":true,"may_start":%s,"reason":"fake"}\n' "$may"
     ;;
   show)
-    # As the real store: a waiting idea is not an item yet.
-    case "$2" in idea*) [ -e "$home/approved-$2" ] || exit 1 ;; esac
+    case "$2" in
+      idea*) [ -e "$home/approved-$2" ] || exit 1 ;;
+      foreign-held) printf '{"item":{"key":"foreign-held"},"home":{"name":"Other"},"holds":[{"kind":"parked","reason":"paused in other estate","released_at":null}],"holdsAbove":[]}\n'; exit 0 ;;
+      foreign-ok) printf '{"item":{"key":"foreign-ok"},"home":{"name":"Other"},"holds":[],"holdsAbove":[]}\n'; exit 0 ;;
+    esac
     printf '{"home":{"name":"Main"}}\n'
     ;;
   list)
@@ -551,14 +558,20 @@ test_sweep_queued_idea_waits_for_approval() {
   local home out
   home=$(make_home pred-approval)
   seed_plan "$home"
-  axi "$home" add idea-lost "Idea with no home in the Plan" --kind ship --repo demo
+  axi "$home" add unknown-item "Item the Plan does not hold" --kind ship --repo demo
   axi "$home" add idea-unit "Waiting idea" --kind ship --repo demo
   axi "$home" add next-unit "Approved work" --kind ship --repo demo
+  axi "$home" add foreign-later "Other estate job below the line" --kind ship --repo demo
+  axi "$home" add foreign-held "Other estate held job" --kind ship --repo demo
+  axi "$home" add foreign-ok "Other estate allowed job" --kind ship --repo demo
 
   out=$(run_plan_sweep "$home")
-  assert_equals "orphan queued-ready" "$(row_of "$out" idea-lost)" "an item the Plan has no home for is judged as before"
+  assert_equals "orphan queued-ready" "$(row_of "$out" unknown-item)" "an item the Plan does not hold is judged as before"
   assert_equals "progressing waiting-approval" "$(row_of "$out" idea-unit)" "an unapproved idea waits for approval"
   assert_equals "orphan queued-ready" "$(row_of "$out" next-unit)" "approved work nobody started is stalled"
+  assert_equals "progressing waiting-approval" "$(row_of "$out" foreign-later)" "another estate's item refused by the Plan waits instead of waking as an orphan"
+  assert_equals "progressing waiting-approval" "$(row_of "$out" foreign-held)" "another estate's held item waits instead of waking as an orphan"
+  assert_equals "orphan queued-ready" "$(row_of "$out" foreign-ok)" "another estate's allowed, unheld item is judged dispatchable"
   assert_absent "$home/state/plan-start-checks.jsonl" "the sweep must not record start checks"
 
   out=$(run_plan_sweep "$home" FM_FAKE_PLAN_LIST_DOWN=1)
@@ -567,7 +580,7 @@ test_sweep_queued_idea_waits_for_approval() {
   : > "$home/approved-idea-unit"
   out=$(run_plan_sweep "$home")
   assert_equals "orphan queued-ready" "$(row_of "$out" idea-unit)" "an approved idea is judged like any queued task"
-  pass "sweep: a queued idea waits for approval until the Plan allows its start"
+  pass "sweep: queued ideas and another estate's refused or held items wait until the Plan allows them"
 }
 
 write_hold() {  # <home> <mode> <stopped-json>

@@ -1,18 +1,22 @@
 #!/usr/bin/env bash
-# Behavior tests for the Plan approval check in the shared start path
-# (bin/fm-plan-start-lib.sh, called by bin/fm-spawn.sh before any endpoint,
-# worktree, or record exists):
+# Behavior tests for the Plan approval and Later-line checks in the shared
+# start and relaunch path (bin/fm-plan-start-lib.sh, called by bin/fm-spawn.sh
+# and bin/fm-control.sh before any endpoint, worktree, or record is changed):
 #   allowed    the Plan's may_start:true starts the task exactly as before.
-#   refused    may_start:false refuses with the reason, leaves the item
-#              queued, publishes no record, and records the refusal.
+#   refused    may_start:false (or an open non-capacity Plan hold) refuses with
+#              the reason, leaves the item queued, publishes no record, and
+#              records the refusal - whichever estate owns the item.
+#   relaunch   a direct fm-spawn.sh --relaunch refuses ONLY when the job is
+#              below the Later line in the Plan, leaving instructions and
+#              records untouched; Plan holds and other non-line reasons allow
+#              the relaunch.
 #   skipped    every answer the check cannot give - an item the Plan does not
-#              hold, a home the Plan does not list, an item another home
-#              holds, a work-axi build without may-start, an absent work-axi,
-#              a failed call - starts the task as before and records the skip.
-# Only an item this home holds in the Plan is honoured: the home's registered
-# label and the item's owning home are compared through the Plan's records.
-# The Plan itself is faked with a stand-in work-axi: the real store command is
-# being built beside this check, and the check's contract is the JSON answer.
+#              hold, a home the Plan does not list, a work-axi build without
+#              may-start, an absent work-axi, a failed or timed-out call -
+#              starts or relaunches as before and records the skip.
+# The Plan itself is faked with a stand-in work-axi: the real store command's
+# begun-job Later-line change lives in a separate Quarterdeck branch, and the
+# check's contract is the JSON answer.
 set -u
 
 # shellcheck source=tests/lib.sh disable=SC1091
@@ -338,26 +342,55 @@ test_failed_check_skips_and_starts() {
   pass "a failed check starts the task as before with the skip recorded"
 }
 
-test_other_home_refusal_does_not_block() {
-  local case_dir id out
-  id=plan-start-foreign-b1
-  case_dir=$(make_home plan-start-foreign "$id")
+test_other_home_item_is_checked_for_refusal_and_holds() {
+  local case_dir id out rc=0
+  # 1. Another estate's item refused by may-start (e.g. below the line) blocks start.
+  id=plan-start-foreign-line-b1
+  case_dir=$(make_home plan-start-foreign-line "$id")
   add_item "$case_dir" "$id"
-  printf '%s\n' '{"known":true,"may_start":false,"reason":"waiting for the captain to approve it"}' \
+  printf '%s\n' '{"known":true,"may_start":false,"reason":"it is Later, below the line in the Plan, so it starts nothing"}' \
     > "$case_dir/answer.json"
   make_work_axi_stub "$case_dir" "$id" "$case_dir/answer.json"
-  # The Plan item belongs to another home: its refusal is not this start's.
   printf '%s\n' '{"home":{"name":"Other"}}' > "$case_dir/item.json"
 
-  out=$(run_ship_spawn "$case_dir" "$id") || fail "the foreign-item spawn failed: $out"
-  assert_contains "$out" "spawned $id" "another home's refusal did not start the task as before"
+  out=$(run_ship_spawn "$case_dir" "$id") || rc=$?
+  expect_code 75 "$rc" "another estate's refused item must defer with exit 75"
+  assert_contains "$out" "may not start yet" "the refusal did not say the task may not start"
+  assert_contains "$out" "below the line in the Plan" "the refusal lost the Plan's reason"
+  [ "$(row_state "$case_dir" "$id")" = queued ] \
+    || fail "another estate's refused item left the queue: $(row_state "$case_dir" "$id")"
+  assert_absent "$(home_of "$case_dir")/state/$id.meta" \
+    "another estate's refused spawn published a task record"
+  assert_equals refused "$(record_verdict "$case_dir" "$id")" \
+    "another estate's refusal was not recorded as refused"
+
+  # 2. Another estate's item with an open non-capacity Plan hold blocks start too.
+  id=plan-start-foreign-hold-b1
+  case_dir=$(make_home plan-start-foreign-hold "$id")
+  add_item "$case_dir" "$id"
+  printf '%s\n' '{"known":true,"may_start":true,"reason":"The captain asked for it."}' \
+    > "$case_dir/answer.json"
+  printf '%s\n' '{"item":{"key":"plan-start-foreign-hold-b1"},"home":{"name":"Other"},"holds":[{"kind":"parked","reason":"held in other estate","released_at":null}],"holdsAbove":[]}' \
+    > "$case_dir/item.json"
+  make_work_axi_stub "$case_dir" "$id" "$case_dir/answer.json"
+
+  rc=0
+  out=$(run_ship_spawn "$case_dir" "$id") || rc=$?
+  expect_code 75 "$rc" "another estate's held item must defer with exit 75"
+  assert_contains "$out" "held in other estate" "the foreign hold refusal lost the hold reason"
+  [ "$(row_state "$case_dir" "$id")" = queued ] \
+    || fail "another estate's held item left the queue: $(row_state "$case_dir" "$id")"
+  assert_equals refused "$(record_verdict "$case_dir" "$id")" \
+    "another estate's hold refusal was not recorded as refused"
+
+  # 3. Another estate's allowed, unheld item starts cleanly.
+  printf '%s\n' '{"item":{"key":"plan-start-foreign-hold-b1"},"home":{"name":"Other"},"holds":[],"holdsAbove":[]}' \
+    > "$case_dir/item.json"
+  out=$(run_ship_spawn "$case_dir" "$id") || fail "another estate's allowed item failed to start: $out"
+  assert_contains "$out" "spawned $id" "another estate's allowed item did not start"
   [ "$(row_state "$case_dir" "$id")" = in_flight ] \
-    || fail "the foreign-item case did not reach In flight: $(row_state "$case_dir" "$id")"
-  assert_equals skipped "$(record_verdict "$case_dir" "$id")" \
-    "another home's refusal did not record a skipped check"
-  assert_contains "$(record_reason "$case_dir" "$id")" "another home" \
-    "the skip did not name the other home"
-  pass "another home's refused item does not block this home's start"
+    || fail "another estate's allowed item did not reach In flight: $(row_state "$case_dir" "$id")"
+  pass "an item owned by another estate honours Plan refusals and holds, and starts when allowed"
 }
 
 test_home_not_in_plan_skips_and_starts() {
@@ -378,8 +411,8 @@ test_home_not_in_plan_skips_and_starts() {
   pass "a home the Plan does not list starts the task as before with the skip recorded"
 }
 
-test_refused_relaunch_is_never_blocked() {
-  local case_dir id out rc=0
+test_direct_relaunch_refuses_only_below_the_line_and_allows_holds_and_other_reasons() {
+  local case_dir id out rc=0 brief_before launch_before meta_before
   id=plan-start-relaunch-b1
   case_dir=$(make_home plan-start-relaunch "$id")
   add_item "$case_dir" "$id"
@@ -390,17 +423,138 @@ test_refused_relaunch_is_never_blocked() {
   out=$(run_ship_spawn "$case_dir" "$id") || fail "first spawn failed: $out"
   assert_contains "$out" "spawned $id" "the first spawn did not report success"
 
-  # The Plan now refuses the same key: a relaunch of work already under way
-  # must not ask, and must never be blocked by the answer.
+  # 1. Below the line (also owned by another estate) refuses direct --relaunch
+  #    with exit 75, leaving instructions, launch-brief, meta, and park record untouched.
+  printf '%s\n' '{"home":{"name":"Other"}}' > "$case_dir/item.json"
+  printf 'parked_at=1 outcome=stopped\n' > "$(home_of "$case_dir")/state/$id.control-parked"
+  brief_before=$(cat "$(home_of "$case_dir")/data/$id/brief.md")
+  launch_before=$(cat "$(home_of "$case_dir")/data/$id/launch-brief.md")
+  meta_before=$(cat "$(home_of "$case_dir")/state/$id.meta")
+  printf '%s\n' '{"known":true,"may_start":false,"reason":"it is Later, below the line in the Plan, so it starts nothing"}' \
+    > "$case_dir/answer-later.json"
+  make_work_axi_stub "$case_dir" "$id" "$case_dir/answer-later.json"
+
+  rc=0
+  out=$(run_spawn "$case_dir" "$id" --relaunch) || rc=$?
+  expect_code 75 "$rc" "a direct relaunch below the line must defer with exit 75"
+  assert_contains "$out" "below the line in the Plan" "the relaunch refusal did not name the Plan line"
+  assert_contains "$out" "nothing was changed" "the relaunch refusal did not say nothing was changed"
+  [ "$(cat "$(home_of "$case_dir")/data/$id/brief.md")" = "$brief_before" ] \
+    || fail "a refused direct relaunch modified brief.md"
+  [ "$(cat "$(home_of "$case_dir")/data/$id/launch-brief.md")" = "$launch_before" ] \
+    || fail "a refused direct relaunch rewrote launch-brief.md"
+  [ "$(cat "$(home_of "$case_dir")/state/$id.meta")" = "$meta_before" ] \
+    || fail "a refused direct relaunch modified state/$id.meta"
+  assert_present "$(home_of "$case_dir")/state/$id.control-parked" \
+    "a refused direct relaunch dropped the park record"
+  assert_equals refused "$(record_verdict "$case_dir" "$id")" \
+    "the refused relaunch was not recorded as refused"
+
+  # 2. A non-line may_start:false refusal must NOT block a relaunch.
   printf '%s\n' '{"known":true,"may_start":false,"reason":"stopped by the captain"}' \
     > "$case_dir/answer-no.json"
   make_work_axi_stub "$case_dir" "$id" "$case_dir/answer-no.json"
-
+  rc=0
   out=$(run_spawn "$case_dir" "$id" --relaunch) || rc=$?
-  assert_not_contains "$out" "may not start yet" \
-    "the relaunch was blocked by the Plan check"
-  [ "$rc" -eq 0 ] || fail "the relaunch failed for another reason: $out"
-  pass "a relaunch of work already under way is never blocked by the Plan check"
+  expect_code 0 "$rc" "a non-line Plan refusal must not block relaunch: $out"
+
+  # 3. An open non-capacity Plan hold must NOT block a relaunch.
+  printf '%s\n' '{"item":{"key":"plan-start-relaunch-b1"},"home":{"name":"Main"},"holds":[{"kind":"parked","reason":"waiting on parked validation","released_at":null}],"holdsAbove":[]}' \
+    > "$case_dir/item.json"
+  make_work_axi_stub "$case_dir" "$id" "$case_dir/answer-yes.json"
+  rc=0
+  out=$(run_spawn "$case_dir" "$id" --relaunch) || rc=$?
+  expect_code 0 "$rc" "a Plan hold must not block relaunch: $out"
+
+  # 4. An unreadable Plan warns, records a skip, and allows the relaunch.
+  printf 'not json\n' > "$case_dir/answer-bad.json"
+  make_work_axi_stub "$case_dir" "$id" "$case_dir/answer-bad.json" 1
+  rc=0
+  out=$(run_spawn "$case_dir" "$id" --relaunch) || rc=$?
+  expect_code 0 "$rc" "an unreadable Plan must not block relaunch: $out"
+  assert_contains "$out" "could not read the Plan" "unreadable Plan on relaunch did not warn"
+  assert_equals skipped "$(jq -r --arg t "$id" 'select(.task == $t) | .verdict' "$(record_of "$case_dir")" | tail -1)" \
+    "unreadable Plan on relaunch did not record a skip"
+  pass "direct --relaunch refuses only below the line (including other estates), allows holds and other no reasons, and proceeds on unreadable Plan"
+}
+
+test_record_resilience_order_duplicate_and_cutoff() {
+  local case_dir home state id_a id_b out rc lines dec_dir
+  id_a=plan-rec-a-b1
+  id_b=plan-rec-b-b1
+  case_dir=$(make_home plan-rec-resilience "$id_a")
+  home=$(home_of "$case_dir")
+  state="$home/state"
+  mkdir -p "$home/data/$id_b"
+  cp "$home/data/$id_a/brief.md" "$home/data/$id_b/brief.md"
+  add_item "$case_dir" "$id_a"
+  add_item "$case_dir" "$id_b"
+
+  # Stub handles both task ids with per-id answer files.
+  cat > "$case_dir/fakebin/work-axi" <<SH
+#!/usr/bin/env bash
+case "\$1" in
+  may-start)
+    cat "$case_dir/answer-\$2.json" 2>/dev/null || exit 1
+    ;;
+  show)
+    cat "$case_dir/item.json" 2>/dev/null || exit 1
+    ;;
+  import) exit 0 ;;
+  *) exit 64 ;;
+esac
+SH
+  chmod +x "$case_dir/fakebin/work-axi"
+
+  # 1. Steps arriving in another order on state/plan-start-checks.jsonl and decision refused log:
+  #    task B refused first, then task A skipped (unknown), then task A refused below the line.
+  dec_dir="$case_dir/decision-run"
+  mkdir -p "$dec_dir"
+  printf '%s\n' '{"known":true,"may_start":false,"reason":"It is Later, below the line in the Plan, so it starts nothing."}' \
+    > "$case_dir/answer-$id_b.json"
+  printf '%s\n' '{"known":false,"may_start":false,"reason":""}' \
+    > "$case_dir/answer-$id_a.json"
+
+  rc=0
+  out=$(FM_SUPERVISION_ACTOR=decision FM_LEASE_HOLDER_PID=$$ FM_DECISION_ROWS_FILE="$dec_dir/rows" run_ship_spawn "$case_dir" "$id_b") || rc=$?
+  expect_code 75 "$rc" "task B refusal should exit 75"
+
+  # Run task A directly through the library check (skip), then refuse task A below the line.
+  (
+    # shellcheck source=/dev/null
+    . "$ROOT/bin/fm-plan-start-lib.sh"
+    PATH="$case_dir/fakebin:$PATH" QUARTERDECK_HOME="$case_dir/qd" WORK_DB_PATH="$case_dir/work-store.sqlite" \
+      fm_plan_start_check "$home" "$home/data" "$state" "$id_a"
+  ) || fail "unknown task A skip should return 0"
+
+  printf '%s\n' '{"known":true,"may_start":false,"reason":"it is Later, below the line in the Plan, so it starts nothing"}' \
+    > "$case_dir/answer-$id_a.json"
+  rc=0
+  out=$(FM_SUPERVISION_ACTOR=decision FM_LEASE_HOLDER_PID=$$ FM_DECISION_ROWS_FILE="$dec_dir/rows" run_ship_spawn "$case_dir" "$id_a") || rc=$?
+  expect_code 75 "$rc" "task A refusal should exit 75"
+
+  # 2. Same step arriving twice (duplicate refusal of task A): both exit 75, valid JSONL lines, nothing mutated.
+  rc=0
+  out=$(FM_SUPERVISION_ACTOR=decision FM_LEASE_HOLDER_PID=$$ FM_DECISION_ROWS_FILE="$dec_dir/rows" run_ship_spawn "$case_dir" "$id_a") || rc=$?
+  expect_code 75 "$rc" "duplicate task A refusal should still exit 75"
+  assert_absent "$state/$id_a.meta" "duplicate refusal must not publish metadata"
+  jq -e . "$(record_of "$case_dir")" >/dev/null || fail "plan-start-checks.jsonl has invalid JSON after out-of-order and duplicate writes"
+  lines=$(wc -l < "$(record_of "$case_dir")" | tr -d ' ')
+  assert_equals 4 "$lines" "expected 4 JSONL entries (B refused, A skipped, A refused x2)"
+  jq -e . "$dec_dir/refused" >/dev/null || fail "decision refused log has invalid JSON after out-of-order and duplicate writes"
+  assert_equals 3 "$(wc -l < "$dec_dir/refused" | tr -d ' ')" "expected 3 decision refused entries (B once, A twice)"
+
+  # 3. Cut off halfway: symlink/unwritable plan-start-checks.jsonl and unwritable decision refused path
+  #    must warn/ignore without corrupting task state, and a refused check still refuses with exit 75.
+  rm -f "$(record_of "$case_dir")"
+  ln -s "$case_dir/outside.log" "$(record_of "$case_dir")"
+  rc=0
+  out=$(FM_SUPERVISION_ACTOR=decision FM_LEASE_HOLDER_PID=$$ FM_DECISION_ROWS_FILE="$case_dir/no-such-dir/rows" run_ship_spawn "$case_dir" "$id_a") || rc=$?
+  expect_code 75 "$rc" "symlink log and unwritable refused path must still refuse below-the-line start"
+  assert_contains "$out" "refusing to write the Plan start-check log through a symlink" "symlink warning missing"
+  assert_absent "$case_dir/outside.log" "must not write through symlink"
+  assert_absent "$state/$id_a.meta" "refused spawn must leave no metadata"
+  pass "records (plan-start-checks.jsonl and decision refused) handle out-of-order, duplicate, and cut-off writes safely"
 }
 
 # The launch brief lists the item's open Plan checks under the Plan's own
@@ -605,7 +759,8 @@ SH
   WORK_DB_PATH="$db" "$real_work_axi" add task "$id" --parent epic-real --name "Real Task" --home Main --by captain --asked "captain asked for task" >/dev/null
 
   # 1. Direct task hold refuses.
-  WORK_DB_PATH="$db" "$real_work_axi" hold "$id" parked --reason "task paused directly" >/dev/null
+  WORK_DB_PATH="$db" "$real_work_axi" hold "$id" parked --reason "task paused directly" --asked "pause this task" >/dev/null 2>&1 \
+    || WORK_DB_PATH="$db" "$real_work_axi" hold "$id" parked --reason "task paused directly" >/dev/null
   rc=0; out=$(run_ship_spawn "$case_dir" "$id") || rc=$?
   expect_code 75 "$rc" "real work-axi direct hold must refuse"
   assert_contains "$out" "task $id" "real direct hold did not name task: $out"
@@ -613,7 +768,8 @@ SH
   WORK_DB_PATH="$db" "$real_work_axi" release "$id" >/dev/null
 
   # 2. Epic hold refuses.
-  WORK_DB_PATH="$db" "$real_work_axi" hold epic-real parked --reason "epic paused in Plan" >/dev/null
+  WORK_DB_PATH="$db" "$real_work_axi" hold epic-real parked --reason "epic paused in Plan" --asked "pause this epic" >/dev/null 2>&1 \
+    || WORK_DB_PATH="$db" "$real_work_axi" hold epic-real parked --reason "epic paused in Plan" >/dev/null
   rc=0; out=$(run_ship_spawn "$case_dir" "$id") || rc=$?
   expect_code 75 "$rc" "real work-axi epic hold must refuse"
   assert_contains "$out" "epic Real Epic (epic-real)" "real epic hold did not name epic: $out"
@@ -743,13 +899,14 @@ main() {
   test_plan_allows_a_started_item
   test_plan_refusal_keeps_the_item_queued_and_recorded
   test_waiting_idea_is_refused
-  test_other_home_refusal_does_not_block
+  test_other_home_item_is_checked_for_refusal_and_holds
   test_home_not_in_plan_skips_and_starts
   test_unknown_item_skips_and_starts
   test_old_work_axi_skips_and_starts
   test_absent_work_axi_skips_and_starts
   test_failed_check_skips_and_starts
-  test_refused_relaunch_is_never_blocked
+  test_direct_relaunch_refuses_only_below_the_line_and_allows_holds_and_other_reasons
+  test_record_resilience_order_duplicate_and_cutoff
   test_launch_lists_the_plan_checks_and_relaunch_reads_them_again
   test_direct_task_hold_refuses_and_lifted_hold_starts
   test_epic_and_initiative_holds_refuse_naming_group_and_reason

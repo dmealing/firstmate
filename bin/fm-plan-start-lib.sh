@@ -1,13 +1,16 @@
 # shellcheck shell=bash
-# fm-plan-start-lib.sh - ask the Plan whether a queued task may start.
+# fm-plan-start-lib.sh - ask the Plan whether a task may start or relaunch.
 #
 # WHY. A home files and dispatches approved work only (AGENTS.md section 10):
 # what the captain asked for, the pieces it breaks into, and bug fixes. An
-# idea still waiting for the captain's yes, or work stopped by an open Plan
-# hold on the task, its epic, or its initiative, must not start on its own.
-# The Plan store answers approval with `work-axi may-start <key> --json`,
-# which prints {"known":bool,"may_start":bool,"reason":"..."} and exits 0 for
-# any readable answer, and exposes open holds on the item (`.holds` with
+# idea still waiting for the captain's yes, work below the Later line, or work
+# stopped by an open Plan hold on the task, its epic, or its initiative, must
+# not start on its own; begun work below the Later line must not relaunch
+# either.
+# The Plan store answers approval and the Later line with
+# `work-axi may-start <key> --json`, which prints
+# {"known":bool,"may_start":bool,"reason":"..."} and exits 0 for any readable
+# answer, and exposes open holds on the item (`.holds` with
 # `released_at == null`) and its ancestors (`.holdsAbove`) in `work-axi show
 # <key> --json`.
 #
@@ -24,10 +27,18 @@
 #
 # WHAT RUNS. bin/fm-spawn.sh calls fm_plan_start_check on every FRESH ship or
 # scout spawn, before any endpoint, worktree, or record exists, so the
-# dispatcher and a person starting work both pass through one check. A
-# relaunch of work already under way never asks and is never blocked, and a
-# secondmate is not a Plan item, so neither ever asks.
-# bin/fm-progress-sweep.sh asks the same question about Queued rows with
+# dispatcher and a person starting work both pass through one check.
+# bin/fm-control.sh <id> relaunch calls fm_plan_relaunch_check on a ship or
+# scout before anything is touched, and direct bin/fm-spawn.sh --relaunch calls
+# it when not driven by bin/fm-control.sh (so a relaunch never asks a second
+# time after its old worker was stopped). fm_plan_relaunch_check refuses ONLY
+# when `work-axi may-start` answers `may_start: false` because the item is
+# below the line in the Plan (matching `below the line in the Plan`
+# case-insensitively in `.reason`): `may-start` owns ancestor line inheritance
+# across task, epic, and initiative, whereas `work-axi show` carries only the
+# task's own `plan_group`. A Plan hold or any other reason for a no never
+# blocks a relaunch, and a secondmate is not a Plan item and never asks.
+# bin/fm-progress-sweep.sh asks the same start question about Queued rows with
 # FM_PLAN_START_NO_RECORD=1, which keeps that read from writing anything.
 # bin/fm-tasks-axi.sh `ready` and the bin/fm-session-start.sh digest call
 # fm_plan_ready_held_ids to omit tasks stopped by an open non-capacity Plan
@@ -36,29 +47,30 @@
 # `review`, and `work-axi show` + fm_plan_show_hold_reason decides each
 # candidate. FM_PLAN_READY_TIMEOUT bounds that whole filter, in seconds.
 #
-# VERDICT. fm_plan_start_check sets FM_PLAN_START_REASON to the plain reason
-# behind its answer and returns 0 when the start may proceed (allowed or
-# skipped) and 1 when refused; the verdict itself lives in the record line.
-# Every answer the check cannot give - work-axi missing, a build without the
-# may-start command, an item the Plan does not hold, a call that fails or
-# times out - is a skip: the start proceeds exactly as before. When the Plan
-# cannot be read (failed, timed-out, or unreadable output), a warning goes to
-# stderr while the start or row proceeds; only the Plan's own refusal or open
-# non-capacity hold stops a start.
+# VERDICT. fm_plan_start_check and fm_plan_relaunch_check set
+# FM_PLAN_START_REASON to the plain reason behind their answer and return 0
+# when the start or relaunch may proceed (allowed or skipped) and 1 when
+# refused; the verdict itself lives in the record line. Every answer the check
+# cannot give - work-axi missing, a build without the may-start command, an
+# item the Plan does not hold, a call that fails or times out - is a skip: the
+# start or relaunch proceeds exactly as before. When the Plan cannot be read
+# (failed, timed-out, or unreadable output), a warning goes to stderr while
+# the start, relaunch, or row proceeds; only the Plan's own refusal or open
+# non-capacity hold (start), or the Plan's Later-line refusal (relaunch), stops
+# it.
 #
-# SCOPE. Only an answer about an item this home holds in the Plan is honoured:
-# the home's registered label and the item's owning home are compared through
-# the Plan's own records. A home the Plan does not list, an item another home
-# holds, or an item whose owning home cannot be read is a skip recorded with
-# that reason, and the start proceeds exactly as before.
+# SCOPE. This home must be listed in the Plan (a home the Plan does not list
+# skips the check with that reason). Once it is, the Plan's answer and open
+# non-capacity holds are honoured whichever estate owns the item.
 #
-# RECORD. Refusals and skips append one JSON line to
+# RECORD. Refusals and skips from starts and relaunches append one JSON line to
 # <state-dir>/plan-start-checks.jsonl:
 # {"time":...,"task":...,"verdict":"refused"|"skipped","reason":...}. An
-# allowed start records nothing. The fresh-spawn caller holds the home's
-# task-set lock across the check, so appends need no lock of their own. A
-# line that cannot be written is announced on stderr and the start proceeds;
-# the record is never the reason work stops.
+# allowed start or relaunch records nothing. Each line is short (reason capped
+# at 300 chars) and written with a single O_APPEND write, so concurrent fresh
+# starts and relaunches do not interleave bytes. A line that cannot be written
+# is announced on stderr and the start or relaunch proceeds; the record is
+# never the reason work stops.
 #
 # FM_PLAN_START_UNAVAILABLE is 1 after a skip that would repeat for any other
 # item (no Plan for this home, or a call that failed, timed out, or could not
@@ -289,18 +301,32 @@ fm_plan_start_skip() {  # <state-dir> <task-id> <reason>
 }
 
 # Record a skip because the Plan could not be read, and say so on stderr.
-fm_plan_start_unread() {  # <state-dir> <task-id> <reason>
-  printf 'warning: could not read the Plan for %s (%s); proceeding with start\n' "$2" "$3" >&2
+fm_plan_start_unread() {  # <state-dir> <task-id> <reason> [<action>]
+  printf 'warning: could not read the Plan for %s (%s); proceeding with %s\n' "$2" "$3" "${4:-start}" >&2
   fm_plan_start_skip "$1" "$2" "$3"
 }
 
-# Check one start. Returns 0 when the start may proceed (allowed or skipped)
-# and 1 when the Plan refuses it. See the header for the verdict globals.
+# 0 when a `work-axi may-start` refusal reason says the item is below the
+# Later line in the Plan. `may-start` owns ancestor line inheritance across
+# task, epic, and initiative, so checking its refusal reason catches jobs
+# placed below the line directly or through a Later epic or initiative without
+# blocking on holds or other non-line refusals.
+fm_plan_reason_is_below_line() {  # <reason>
+  local lower
+  lower=$(printf '%s' "$1" | tr '[:upper:]' '[:lower:]')
+  case "$lower" in
+    *"below the line in the plan"*) return 0 ;;
+  esac
+  return 1
+}
+
+# Shared implementation for fm_plan_start_check (mode=start) and
+# fm_plan_relaunch_check (mode=relaunch). Returns 0 when the action may proceed
+# (allowed or skipped) and 1 when the Plan refuses it.
 # shellcheck disable=SC2034 # Sets output globals read by the sourcing caller.
-fm_plan_start_check() {  # <home> <data-dir> <state-dir> <task-id>
-  local home=$1 data=$2 state=$3 id=$4
-  local out rc=0 parsed known may_start reason label item wave_item item_home
-  local show_rc=0 wave_rc=0 from_show=0 hold_rc=2 skip_reason=
+fm_plan_check() {  # <mode: start|relaunch> <home> <data-dir> <state-dir> <task-id>
+  local mode=$1 home=$2 data=$3 state=$4 id=$5
+  local out rc=0 parsed known may_start reason item show_rc=0 hold_rc=2
   FM_PLAN_START_REASON=
   FM_PLAN_START_UNAVAILABLE=1
   command -v work-axi >/dev/null 2>&1 || {
@@ -311,9 +337,9 @@ fm_plan_start_check() {  # <home> <data-dir> <state-dir> <task-id>
     fm_plan_start_skip "$state" "$id" "the Plan check needs jq, which is not installed"
     return 0
   }
-  # Only this home's own items are honoured: a home the Plan does not list
-  # skips the check with its reason instead of asking about anyone else's.
-  if ! label=$(fm_plan_home_label "$home" "$data"); then
+  # A home the Plan does not list skips the check with its reason instead of
+  # asking about a Plan store it does not belong to.
+  if ! fm_plan_home_label "$home" "$data" >/dev/null; then
     fm_plan_start_skip "$state" "$id" "this home is not in the Plan"
     return 0
   fi
@@ -321,7 +347,7 @@ fm_plan_start_check() {  # <home> <data-dir> <state-dir> <task-id>
   case "$rc" in
     0) ;;
     124)
-      fm_plan_start_unread "$state" "$id" "the Plan did not answer in time"
+      fm_plan_start_unread "$state" "$id" "the Plan did not answer in time" "$mode"
       return 0
       ;;
     *)
@@ -329,7 +355,7 @@ fm_plan_start_check() {  # <home> <data-dir> <state-dir> <task-id>
         fm_plan_start_skip "$state" "$id" "this work-axi build has no may-start command"
       else
         fm_plan_start_unread "$state" "$id" \
-          "the Plan check failed: $(printf '%s' "$out" | head -n 1 | cut -c1-200)"
+          "the Plan check failed: $(printf '%s' "$out" | head -n 1 | cut -c1-200)" "$mode"
       fi
       return 0
       ;;
@@ -338,59 +364,58 @@ fm_plan_start_check() {  # <home> <data-dir> <state-dir> <task-id>
   # failed check, never a verdict.
   if ! parsed=$(jq -r '[(.known | type), (.may_start | type)] | . == ["boolean", "boolean"]' \
     <<<"$out" 2>/dev/null) || [ "$parsed" != true ]; then
-    fm_plan_start_unread "$state" "$id" "the Plan's may-start answer could not be read"
+    fm_plan_start_unread "$state" "$id" "the Plan's may-start answer could not be read" "$mode"
     return 0
   fi
-  known=$(jq -r '.known' <<<"$out" 2>/dev/null)
-  may_start=$(jq -r '.may_start' <<<"$out" 2>/dev/null)
-  reason=$(jq -r '.reason // empty' <<<"$out" 2>/dev/null)
+  known=$(jq -r '.known' <<<"$out" 2>/dev/null) || known=
+  may_start=$(jq -r '.may_start' <<<"$out" 2>/dev/null) || may_start=
+  reason=$(jq -r '.reason // empty' <<<"$out" 2>/dev/null) || reason=
   if [ "$known" != true ]; then
     FM_PLAN_START_UNAVAILABLE=0
     fm_plan_start_skip "$state" "$id" "the Plan holds no such item${reason:+ ($reason)}"
     return 0
   fi
-  # The item must belong to this home: another home's answer, or an answer
-  # whose owning home cannot be read, is a skip, never this start's verdict.
-  item=$(fm_run_timed "$FM_PLAN_START_TIMEOUT" work-axi show "$id" --json 2>/dev/null) || {
-    show_rc=$?
-    item=
-  }
-  item_home=$(jq -r '.home.name // empty' <<<"$item" 2>/dev/null)
-  if [ -n "$item_home" ]; then
-    from_show=1
-  else
-    # An idea still waiting for the captain's yes, or stopped, is not an item yet:
-    # `show` does not know it, and its owning home is on its wave entry.
-    wave_item=$(fm_run_timed "$FM_PLAN_START_TIMEOUT" work-axi wave list --all --json 2>/dev/null) || {
-      wave_rc=$?
-      wave_item=
-    }
-    item_home=$(jq -r --arg key "$id" 'first(.ideas[]? | select(.key == $key) | .home) // empty' \
-      <<<"$wave_item" 2>/dev/null) || wave_rc=1
+  if [ "$mode" = relaunch ]; then
+    FM_PLAN_START_UNAVAILABLE=0
+    case "$may_start" in
+      false)
+        if fm_plan_reason_is_below_line "$reason"; then
+          FM_PLAN_START_REASON=$reason
+          fm_plan_start_record "$state" "$id" refused "$FM_PLAN_START_REASON"
+          return 1
+        fi
+        FM_PLAN_START_REASON=${reason:-the Plan allows the relaunch}
+        return 0
+        ;;
+      true)
+        FM_PLAN_START_REASON=${reason:-the Plan allows the relaunch}
+        return 0
+        ;;
+      *)
+        fm_plan_start_unread "$state" "$id" "the Plan's may-start answer could not be read" relaunch
+        return 0
+        ;;
+    esac
   fi
-  if [ -z "$item_home" ]; then
-    # `show` exits nonzero for an item it does not hold, so only its timeout
-    # counts as a failed call.
-    [ "$show_rc" -eq 124 ] || [ "$wave_rc" -ne 0 ] || FM_PLAN_START_UNAVAILABLE=0
-    skip_reason="the Plan item's owning home could not be read"
-    if [ "$show_rc" -eq 124 ] || [ "$wave_rc" -ne 0 ] || [ "$may_start" = true ] || { [ "$show_rc" -eq 0 ] && [ -n "$item" ]; }; then
-      fm_plan_start_unread "$state" "$id" "$skip_reason"
-    else
-      fm_plan_start_skip "$state" "$id" "$skip_reason"
-    fi
-    return 0
-  fi
-  FM_PLAN_START_UNAVAILABLE=0
-  if [ "$item_home" != "$label" ]; then
-    fm_plan_start_skip "$state" "$id" "the Plan item belongs to another home"
-    return 0
-  fi
+  # Fresh start: honour the Plan's answer and open non-capacity holds whichever
+  # estate owns the item.
   case "$may_start" in
     true)
-      if [ "$from_show" -eq 1 ]; then
-        hold_rc=0
-        fm_plan_show_hold_reason "$item" "$id" || hold_rc=$?
+      item=$(fm_run_timed "$FM_PLAN_START_TIMEOUT" work-axi show "$id" --json 2>/dev/null) || {
+        show_rc=$?
+        item=
+      }
+      if [ "$show_rc" -eq 124 ]; then
+        fm_plan_start_unread "$state" "$id" "the Plan did not answer in time" start
+        return 0
       fi
+      if [ "$show_rc" -ne 0 ] || [ -z "$item" ]; then
+        fm_plan_start_unread "$state" "$id" "the Plan's show answer could not be read" start
+        return 0
+      fi
+      FM_PLAN_START_UNAVAILABLE=0
+      hold_rc=0
+      fm_plan_show_hold_reason "$item" "$id" || hold_rc=$?
       case "$hold_rc" in
         0)
           FM_PLAN_START_REASON=$FM_PLAN_HOLD_REASON
@@ -399,7 +424,7 @@ fm_plan_start_check() {  # <home> <data-dir> <state-dir> <task-id>
           ;;
         1) ;;
         *)
-          fm_plan_start_unread "$state" "$id" "the Plan's show answer could not be read"
+          fm_plan_start_unread "$state" "$id" "the Plan's show answer could not be read" start
           return 0
           ;;
       esac
@@ -407,13 +432,28 @@ fm_plan_start_check() {  # <home> <data-dir> <state-dir> <task-id>
       return 0
       ;;
     false)
+      FM_PLAN_START_UNAVAILABLE=0
       FM_PLAN_START_REASON=${reason:-the Plan gave no reason}
       fm_plan_start_record "$state" "$id" refused "$FM_PLAN_START_REASON"
       return 1
       ;;
     *)
-      fm_plan_start_unread "$state" "$id" "the Plan's may-start answer could not be read"
+      fm_plan_start_unread "$state" "$id" "the Plan's may-start answer could not be read" start
       return 0
       ;;
   esac
+}
+
+# Check one fresh start. Returns 0 when the start may proceed (allowed or
+# skipped) and 1 when the Plan refuses it. See the header for the verdict
+# globals.
+fm_plan_start_check() {  # <home> <data-dir> <state-dir> <task-id>
+  fm_plan_check start "$@"
+}
+
+# Check one relaunch. Refuses (returns 1) only when the Plan says the job is
+# below the Later line; Plan holds and other non-line reasons allow the
+# relaunch. See the header for the verdict globals.
+fm_plan_relaunch_check() {  # <home> <data-dir> <state-dir> <task-id>
+  fm_plan_check relaunch "$@"
 }

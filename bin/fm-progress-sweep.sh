@@ -200,8 +200,9 @@
 #                 during a turn), or not-restarted-declared-wait (its session is
 #                 gone behind a declared pause with no `until` time)
 #   sample, notified   this script's own bookkeeping
-# deferred means the relaunch was refused by a capacity or session limit: that
-# is not a failed restart, and the next pass tries again. A restarted or
+# deferred means the relaunch was refused by a capacity or session limit,
+# estate hold, or the Plan's Later line: that is not a failed restart, and the
+# next pass tries again. A restarted or
 # stalled record is removed by new progress (a status line, a report, or a
 # worktree write newer than the record) or with the task at teardown; until
 # then the worker is not relaunched again. bin/fm-fleet-snapshot.sh publishes
