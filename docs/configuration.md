@@ -2837,6 +2837,17 @@ When stripping is enabled, the hooks directory is read-only, so a hook manager r
 The flag is a home-wide attribution choice, so it is inherited into secondmate homes under the [`secondmate-provisioning`](../.agents/skills/secondmate-provisioning/SKILL.md) inherited-local-material contract and a secondmate's own workers keep AI trailers too.
 Per-machine Cursor `cli-config.json` attribution-off is not this contract: it does not travel with Firstmate, defaults back to on when unset, and only feeds the CLI's request to the server, so it suppresses the trailer rather than preventing it.
 
+### Rule-check guard (config/checks-guard)
+
+The optional local, gitignored `config/checks-guard` presence flag opts this home's ship and scout workers into a pre-commit guard that stops commits loosening lint, compiler, test, or validation settings.
+With the flag absent, launches are unchanged; when present, [`bin/fm-spawn.sh`](../bin/fm-spawn.sh) injects Git 2.54+ config-based hook entries (`hook.fm-checks-guard.event=pre-commit` and `hook.fm-checks-guard.command`) through `GIT_CONFIG_*` on every ship and scout start path (single spawns, batches, `backend=t3code`, and `bin/fm-control.sh relaunch`), without modifying `core.hooksPath` or global git config.
+The hook runs alongside `bin/fm-git-strip-ai-trailers.sh`, `bin/fm-public-privacy.sh`, `bin/fm-private-names.sh`, and repository hooks such as husky, while leaving non-worker shells (`FM_TASK_ID` unset) and secondmates untouched.
+During a merge commit, a settings file identical to a merged-in side (or deleted by a merged-in side) is skipped, while any modified, unrelated, or HEAD-only deletion is still checked.
+Creating `${XDG_CONFIG_HOME:-$HOME/.config}/firstmate/checks-guard.off` disables the guard immediately for every worker on the machine, and writing a non-empty reason to `state/<task-id>.checks-allowed` waives one task.
+If the guard script path cannot be read (for example in an isolated environment), the hook steps aside cleanly with exit 0 rather than failing commits.
+The flag is inherited into secondmate homes under the [`secondmate-provisioning`](../.agents/skills/secondmate-provisioning/SKILL.md) inherited-local-material contract so their ship and scout workers receive the same guard.
+[`bin/fm-checks-guard.py`](../bin/fm-checks-guard.py) (`--help`) owns the supported settings files, JS/TS code-settings comparison, merge-commit rules, and CLI modes.
+
 ## Project capacity (config/project-capacity)
 
 The optional local, gitignored `config/project-capacity` tells Firstmate how many workers a project can run at once on this machine, for a project whose machine-local resource - a heavy test suite, a local editor stack, a device - only serves a few workers at a time.

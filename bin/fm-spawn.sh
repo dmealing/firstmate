@@ -924,6 +924,10 @@
 # config/keep-ai-trailers, because its pre-push wrapper carries the push guard.
 # T3 Code owns its provider command, so it cannot receive Claude's inline
 # attribution settings; the Git hook and environment overlay still apply.
+# When config/checks-guard is present, every ship and scout launch (including
+# batches, T3 Code, and relaunches) also injects Git 2.54+ hook.fm-checks-guard.*
+# pre-commit config entries via bin/fm-checks-guard.py without modifying
+# core.hooksPath or global git config; secondmates never receive it.
 # Publishing the record and moving this home's backlog item to In flight are one
 # step, not two: bin/fm-backlog-transition-lib.sh owns that invariant, and this
 # script performs the transition under the task's own meta lock before it reports
@@ -1149,6 +1153,9 @@ if [ "$LAVISH_AXI_HOST_CONFIG_PRESENT" = 1 ]; then
   esac
 fi
 if ! KEEP_AI_TRAILERS=$(fm_config_source_present "$CONFIG/keep-ai-trailers"); then
+  exit 1
+fi
+if ! CHECKS_GUARD=$(fm_config_source_present "$CONFIG/checks-guard"); then
   exit 1
 fi
 # Set by the forge agreement below for a forge=external ship.
@@ -8959,6 +8966,28 @@ if [ "$GIT_HOOKS_INSTALLED" = 1 ]; then
   GIT_CONFIG_ENV_FILE=$(shell_quote "$LAUNCH_DIR/git-config.$SPAWN_GEN.sh")
   LAUNCH="$(shell_quote "$FM_ROOT/bin/fm-git-strip-ai-trailers.sh") env-file $(shell_quote "$GIT_HOOKS_DIR") $GIT_CONFIG_ENV_FILE && . $GIT_CONFIG_ENV_FILE || return 1 2>/dev/null || exit 1; $LAUNCH"
 fi
+# Opt-in rule-check guard (config/checks-guard): inject Git 2.54+
+# hook.fm-checks-guard.* pre-commit config entries for ship and scout workers
+# without touching core.hooksPath, global git config, or secondmates. Runs
+# before fm-git-strip-ai-trailers.sh env-file so core.hooksPath appends cleanly
+# after it, and replaces any prior hook.fm-checks-guard.* entries on relaunch.
+# On a relaunch with config/checks-guard off, clear any hook.fm-checks-guard.*
+# entries left in the reused pane shell unless explicit --launch-env sets them.
+if [ "$CHECKS_GUARD" = 1 ] && { [ "$KIND" = ship ] || [ "$KIND" = scout ]; }; then
+  CHECKS_GUARD_ENV_FILE=$(shell_quote "$LAUNCH_DIR/checks-guard.$SPAWN_GEN.sh")
+  LAUNCH="python3 $(shell_quote "$FM_ROOT/bin/fm-checks-guard.py") --env-file $CHECKS_GUARD_ENV_FILE && . $CHECKS_GUARD_ENV_FILE || return 1 2>/dev/null || exit 1; $LAUNCH"
+elif [ "$RELAUNCH" -eq 1 ] && { [ "$KIND" = ship ] || [ "$KIND" = scout ]; }; then
+  checks_guard_manual=0
+  for launch_env_pair in ${LAUNCH_ENV_PAIRS[@]+"${LAUNCH_ENV_PAIRS[@]}"}; do
+    case "${launch_env_pair#*=}" in
+      hook.fm-checks-guard.event|hook.fm-checks-guard.command) checks_guard_manual=1 ;;
+    esac
+  done
+  if [ "$checks_guard_manual" = 0 ]; then
+    CHECKS_GUARD_CLEAR_FILE=$(shell_quote "$LAUNCH_DIR/checks-guard-clear.$SPAWN_GEN.sh")
+    LAUNCH="python3 $(shell_quote "$FM_ROOT/bin/fm-checks-guard.py") --clear-env-file $CHECKS_GUARD_CLEAR_FILE && . $CHECKS_GUARD_CLEAR_FILE || return 1 2>/dev/null || exit 1; $LAUNCH"
+  fi
+fi
 # Every agent this fleet launches - crewmate, scout, and secondmate, on a fresh
 # spawn and on a relaunch alike - runs with the compact-adviser kill switch on.
 # This is an export statement rather than a forwarded ambient name or a
@@ -9075,8 +9104,29 @@ if [ "$BACKEND" = t3code ]; then
   # record exists, the same delivered-implies-recorded invariant the pane path
   # keeps by unsetting it when the record fails.
   T3CODE_ENV=("GOTMPDIR=$TASK_TMP/gotmp" COMPACT_ADVISER_DISABLE=1 "FM_TASK_INBOX=$STATE_REAL/$ID.inbox")
+  t3_git_idx=0
+  if [ "$CHECKS_GUARD" = 1 ] && { [ "$KIND" = ship ] || [ "$KIND" = scout ]; }; then
+    CHECKS_GUARD_HOOK_CMD=$(python3 "$FM_ROOT/bin/fm-checks-guard.py" --hook-command) || {
+      echo "error: could not resolve the checks-guard hook command for $ID" >&2
+      exit 1
+    }
+    T3CODE_ENV+=(
+      "GIT_CONFIG_KEY_${t3_git_idx}=hook.fm-checks-guard.event"
+      "GIT_CONFIG_VALUE_${t3_git_idx}=pre-commit"
+      "GIT_CONFIG_KEY_$((t3_git_idx + 1))=hook.fm-checks-guard.command"
+      "GIT_CONFIG_VALUE_$((t3_git_idx + 1))=$CHECKS_GUARD_HOOK_CMD"
+    )
+    t3_git_idx=$((t3_git_idx + 2))
+  fi
   if [ "$GIT_HOOKS_INSTALLED" = 1 ]; then
-    T3CODE_ENV+=(GIT_CONFIG_COUNT=1 GIT_CONFIG_KEY_0=core.hooksPath "GIT_CONFIG_VALUE_0=$GIT_HOOKS_DIR")
+    T3CODE_ENV+=(
+      "GIT_CONFIG_KEY_${t3_git_idx}=core.hooksPath"
+      "GIT_CONFIG_VALUE_${t3_git_idx}=$GIT_HOOKS_DIR"
+    )
+    t3_git_idx=$((t3_git_idx + 1))
+  fi
+  if [ "$t3_git_idx" -gt 0 ]; then
+    T3CODE_ENV+=("GIT_CONFIG_COUNT=$t3_git_idx")
   fi
   if [ "$LAVISH_AXI_HOST_CONFIG_PRESENT" = 1 ]; then
     T3CODE_ENV+=("LAVISH_AXI_HOST=$LAVISH_AXI_HOST")
