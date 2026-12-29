@@ -1029,7 +1029,13 @@ ensure_server() {
     rmdir "$lock" 2>/dev/null || true
     return 0
   fi
-  command -v setsid >/dev/null 2>&1 && detach=(setsid)
+  # A new session, so the page outlives a caller whose process group is stopped.
+  if command -v setsid >/dev/null 2>&1; then
+    detach=(setsid)
+  elif command -v perl >/dev/null 2>&1; then
+    # shellcheck disable=SC2016 # Perl expands @ARGV.
+    detach=(perl -MPOSIX -e 'POSIX::setsid(); exec @ARGV')
+  fi
   QUARTERDECK_WEB_PORT=$port \
     fm_quarterdeck_without_home ${detach[@]+"${detach[@]}"} nohup "$web" </dev/null >/dev/null 2>&1 &
   waited=0
