@@ -1235,7 +1235,8 @@ secondmate_dispatcher_last_decision_ts() {  # <ledger-path>
     return 0
   fi
   [ -f "$ledger" ] && [ -r "$ledger" ] || return 1
-  ts=$(grep -F '"decision.made"' "$ledger" 2>/dev/null \
+  ts=$(grep -aF '"decision.made"' "$ledger" 2>/dev/null \
+    | LC_ALL=C tr -d '\000' \
     | jq -Rrn '
         reduce (inputs | fromjson?
           | select(type == "object"
@@ -1351,7 +1352,7 @@ EOF
     episode_alerted=0
     if [ -e "$marker" ] || [ -L "$marker" ]; then
       [ -f "$marker" ] && [ ! -L "$marker" ] || return 1
-      episode_alerted=1
+      [ "$(cat "$marker" 2>/dev/null || true)" = "$row_key" ] && episode_alerted=1
     fi
     progress=$(cat "$progress_marker" 2>/dev/null || true)
     observed_at=${progress%%[[:space:]]*}
@@ -1365,9 +1366,12 @@ EOF
     case "$observed_key" in ''|*[!0-9-]*) observed_key= ;; esac
     if [ -z "$observed_at" ] || [ -z "$observed_key" ] \
       || [ "$now" -lt "$observed_at" ] || [ "$row_key" != "$observed_key" ]; then
-      fm_wake_secondmate_progress_marker_write "$task" "$now" "$row_key" || return 1
-      [ "$episode_alerted" -eq 0 ] || rm -f "$marker" || return 1
+      # Clear prior episode markers before recording the new progress row so a
+      # stop or crash mid-transition cannot leave an old stall marker paired
+      # with the new row key.
+      [ ! -e "$marker" ] || rm -f "$marker" || return 1
       rm -f "$ring_marker" || return 1
+      fm_wake_secondmate_progress_marker_write "$task" "$now" "$row_key" || return 1
       continue
     fi
     [ "$episode_alerted" -eq 0 ] || continue
@@ -3419,18 +3423,23 @@ task_captain_call_open() {  # <task>
   return 0
 }
 
-# 0 while a relayed captain hold stays exempt: undated (`-`), or before 00:00
-# UTC on its well-formed [until=] date. A malformed (`?`) or unreadable date
-# re-arms the key, so a bad field never silences it.
+local_day_of() {  # <epoch>
+  date -d "@$1" +%Y-%m-%d 2>/dev/null || date -r "$1" +%Y-%m-%d 2>/dev/null
+}
+
+# 0 while a relayed captain hold stays exempt: undated (`-`), or before its
+# well-formed [until=] date on this machine's local calendar. A malformed (`?`)
+# or unreadable date re-arms the key, so a bad field never silences it.
 open_decision_hold_deferred() {  # <until-column> <now-epoch>
-  local until=$1 now=$2 rearm
+  local until=$1 now=$2 today
   case "$until" in
     -) return 0 ;;
     [0-9][0-9][0-9][0-9]-[0-1][0-9]-[0-3][0-9]) ;;
     *) return 1 ;;
   esac
-  rearm=$(fm_utc_iso_to_epoch "${until}T00:00:00Z") || return 1
-  [ "$now" -lt "$rearm" ]
+  fm_utc_iso_to_epoch "${until}T00:00:00Z" >/dev/null || return 1
+  today=$(local_day_of "$now") || return 1
+  [[ "$until" > "$today" ]]
 }
 
 # Opt-in durable decision-age backstop. The shared fold owns all transitions;
@@ -3447,7 +3456,7 @@ open_decision_hold_deferred() {  # <until-column> <now-epoch>
 # A `captain-hold-` key is a child home's captain hold relayed on its parent
 # channel (bin/fm-captain-hold.sh), already in the captain's hands, so it is
 # exempt by that key prefix alone. Its optional structured [until=YYYY-MM-DD]
-# field (`hold --until`) re-arms it from 00:00 UTC on that date; a malformed
+# field (`hold --until`) re-arms it when that local day starts; a malformed
 # field re-arms it at once rather than silencing it. Note text is never read
 # for either decision.
 # FM_OPEN_DECISION_OVERDUE_SECS defaults to 1800; repeats start at that delay,
@@ -3531,15 +3540,16 @@ EOF
 
 # Opt-in wake for a main-home captain hold whose `hold --until` date has
 # arrived (bin/fm-captain-hold.sh). The date is read from the backlog's
-# structured hold_until field only, never from note text, and counts from 00:00
-# UTC like the relayed-key re-arm above. A hold past its date is no longer held
-# to tasks-axi, so the read lists every row and keeps captain-kind rows with a
-# well-formed date on or before today. Each (task, date) fires once;
-# STATE/.captain-hold-due keeps those pairs across watcher restarts and drops a
-# pair once its row no longer qualifies, so a hold re-dated or answered starts
-# clean. An undated hold never fires, and an unreadable backlog changes
-# nothing. The backlog is read at most every CAPTAIN_HOLD_DUE_READ_SECS, failed
-# attempts included, and one read is bounded by CAPTAIN_HOLD_DUE_READ_TIMEOUT_SECS.
+# structured hold_until field only, never from note text, and counts from the
+# start of its local day like the relayed-key re-arm above. A hold past its
+# date is no longer held to tasks-axi, so the read lists every row and keeps
+# captain-kind rows with a well-formed date on or before today. Each (task,
+# date) fires once; STATE/.captain-hold-due keeps those pairs across watcher
+# restarts and drops a pair once its row no longer qualifies, so a hold
+# re-dated or answered starts clean. An undated hold never fires, and an
+# unreadable backlog changes nothing. The backlog is read at most every
+# CAPTAIN_HOLD_DUE_READ_SECS, failed attempts included, and one read is bounded
+# by CAPTAIN_HOLD_DUE_READ_TIMEOUT_SECS.
 CAPTAIN_HOLD_DUE_READ_SECS=300
 CAPTAIN_HOLD_DUE_READ_TIMEOUT_SECS=${CAPTAIN_HOLD_DUE_READ_TIMEOUT_SECS:-20}
 CAPTAIN_HOLD_DUE_REMINDER=
@@ -3556,7 +3566,7 @@ captain_hold_due_tick() {  # [now-epoch], for deterministic clock callers
   if [ "$last" -ne 0 ] && [ "$now" -ge "$last" ] && [ "$((now - last))" -lt "$CAPTAIN_HOLD_DUE_READ_SECS" ]; then
     return 0
   fi
-  today=$(date -u -d "@$now" +%Y-%m-%d 2>/dev/null || date -u -r "$now" +%Y-%m-%d 2>/dev/null) || return 0
+  today=$(local_day_of "$now") || return 0
   ledger="$STATE/.captain-hold-due"
   if [ -e "$ledger" ] || [ -L "$ledger" ]; then
     [ -f "$ledger" ] && [ -r "$ledger" ] && [ ! -L "$ledger" ] || return 1
@@ -4238,12 +4248,16 @@ _FM_DOORBELL_TRAP_FIRED=0
 # Sleep up to <seconds>, returning early with FM_DOORBELL_RUNG=1 when
 # config/watch-fast-wake is enabled and state/.watch-doorbell advances or
 # SIGUSR1 interrupts `wait`. Sleep is forked before the USR1 trap and second
-# token check, and the trap terminates FM_SLEEP_PID directly so a signal between
-# the second check and `wait` cannot strand `wait` for the full interval. Zero
-# command substitutions run while the USR1 trap is armed so Bash 5.2 cannot
-# parse a substitution with a pending trap.
+# token check, and the trap terminates FM_SLEEP_PID with SIGKILL directly so a
+# signal between the second check and `wait` cannot strand `wait` for the full
+# interval. SIGKILL is required because `trap watcher_cleanup EXIT` installs
+# Bash's internal SIGTERM handler; a forked child signaled with SIGTERM before
+# `execve` finishes catches it in that handler and wipes the pending flag on
+# `execve`, leaving `sleep` alive for the whole interval while `wait` blocks
+# with SIGUSR1 ignored. Zero command substitutions run while the USR1 trap is
+# armed so Bash 5.2 cannot parse a substitution with a pending trap.
 doorbell_sleep() {  # <seconds>
-  local secs=$1 cur
+  local secs=$1 cur wait_rc=0
   if [ "${FAST_WAKE_ENABLED:-0}" != 1 ]; then
     sleep "$secs"
     return 0
@@ -4258,22 +4272,24 @@ doorbell_sleep() {  # <seconds>
   { sleep "$secs" >/dev/null 2>&1 & } 2>/dev/null
   FM_SLEEP_PID=$!
   _FM_DOORBELL_TRAP_FIRED=0
-  trap 'FM_DOORBELL_RUNG=1; _FM_DOORBELL_TRAP_FIRED=1; [ -z "${FM_SLEEP_PID:-}" ] || kill "$FM_SLEEP_PID" 2>/dev/null || true' USR1
+  trap 'FM_DOORBELL_RUNG=1; _FM_DOORBELL_TRAP_FIRED=1; [ -z "${FM_SLEEP_PID:-}" ] || kill -KILL "$FM_SLEEP_PID" 2>/dev/null || true' USR1
   cur=
   { IFS= read -r cur < "$STATE/.watch-doorbell"; } 2>/dev/null || cur=
   if [ "$cur" != "${WATCH_DOORBELL_SEEN:-}" ] || [ "$_FM_DOORBELL_TRAP_FIRED" -eq 1 ]; then
     trap '' USR1
     [ "$cur" = "${WATCH_DOORBELL_SEEN:-}" ] || WATCH_DOORBELL_SEEN=$cur
     FM_DOORBELL_RUNG=1
-    kill "$FM_SLEEP_PID" 2>/dev/null || true
+    kill -KILL "$FM_SLEEP_PID" 2>/dev/null || true
     wait "$FM_SLEEP_PID" 2>/dev/null || true
     FM_SLEEP_PID=
     return 0
   fi
-  wait "$FM_SLEEP_PID" 2>/dev/null || true
+  wait "$FM_SLEEP_PID" 2>/dev/null || wait_rc=$?
   trap '' USR1
-  kill "$FM_SLEEP_PID" 2>/dev/null || true
-  wait "$FM_SLEEP_PID" 2>/dev/null || true
+  if [ "$_FM_DOORBELL_TRAP_FIRED" -eq 1 ] && [ "$wait_rc" -ne 0 ] && [ "$wait_rc" -ne 137 ]; then
+    kill -KILL "$FM_SLEEP_PID" 2>/dev/null || true
+    wait "$FM_SLEEP_PID" 2>/dev/null || true
+  fi
   FM_SLEEP_PID=
   cur=
   { IFS= read -r cur < "$STATE/.watch-doorbell"; } 2>/dev/null || cur=
@@ -4476,14 +4492,18 @@ heartbeat_scan_finds_actionable() {
 
 # Heartbeat orphan sweep: bin/fm-progress-sweep.sh owns which of this home's
 # backlog items are idle with no typed reason and (with --clear) clears
-# eligible paused, finished-kept, and merged-retry jobs through
-# bin/fm-teardown.sh with no model call. Each newly refused auto-clear is
-# queued once as `check: auto-clear-refused <id>: <reason>` (and marked in
+# eligible paused, finished-kept, and merged jobs (first removal or retry;
+# live working ones are left alone) through
+# bin/fm-teardown.sh with no model call. Every removal is queued as one line
+# `check: auto-cleared <id>: <reason>` so no worker is ever removed silently.
+# Each newly refused auto-clear is queued once as
+# `check: auto-clear-refused <id>: <reason>` (and marked in
 # state/.auto-clear-refused-<id> only after the wake lands). Each remaining
 # orphan is queued once as `check: progress-orphan <id> <reason>`, keyed so an
 # unacknowledged row is not duplicated, and re-queued on a later heartbeat once
-# firstmate acknowledged it without giving the item a reason. A sweep that
-# cannot read its sources is itself queued once, because a silent guardrail is
+# firstmate acknowledged it without giving the item a reason. Rows printed
+# before a sweep failed or was cut off are queued before the failure is. A sweep
+# that cannot read its sources is itself queued once, because a silent guardrail is
 # the failure it exists to stop. The whole sweep is bounded by
 # FM_PROGRESS_SWEEP_TIMEOUT_SECS (default 60s, far under the watcher stall
 # bound), so a slow read cannot hold event scanning or the beacon; a timeout is
@@ -4495,7 +4515,7 @@ PROGRESS_ORPHAN_REASON=
 PROGRESS_SWEEP_TIMEOUT=${FM_PROGRESS_SWEEP_TIMEOUT_SECS:-60}
 case "$PROGRESS_SWEEP_TIMEOUT" in ''|*[!0-9]*|0) PROGRESS_SWEEP_TIMEOUT=60 ;; esac
 progress_orphans_enqueue() {
-  local out rc queued cls id reason line count=0 tmp marker
+  local out rc queued cls id reason line count=0 tmp marker failure
   PROGRESS_ORPHAN_REASON=
   # Opt-in (config/progress-sweep, docs/configuration.md): without the presence
   # flag the heartbeat never runs the sweep and behaves exactly as before.
@@ -4504,15 +4524,6 @@ progress_orphans_enqueue() {
   queued=$'\n'$(fm_wake_queued_keys check)$'\n'
   out=$(fm_run_timed "$PROGRESS_SWEEP_TIMEOUT" env FM_STATE_OVERRIDE="$STATE" FM_HOME="$FM_HOME" \
     "$SCRIPT_DIR/fm-progress-sweep.sh" --clear --defer-refusal-mark 2>&1); rc=$?
-  if [ "$rc" -ne 0 ]; then
-    fm_timed_out "$rc" && out="timed out after ${PROGRESS_SWEEP_TIMEOUT}s"
-    PROGRESS_ORPHAN_REASON="check: progress-sweep failed: $(printf '%s\n' "$out" | sed -n '1p')"
-    case "$queued" in
-      *$'\n'progress-sweep-error$'\n'*) ;;
-      *) fm_wake_append check progress-sweep-error "$PROGRESS_ORPHAN_REASON" || return 2 ;;
-    esac
-    return 0
-  fi
   while IFS=$'\t' read -r cls id reason; do
     [ -n "$id" ] || continue
     case "$cls" in
@@ -4538,11 +4549,35 @@ progress_orphans_enqueue() {
         else
           rm -f -- "$tmp"
         fi
+        rm -f -- "$STATE/.auto-cleared-${id:?}"
+        ;;
+      cleared)
+        line="check: auto-cleared $id: $reason"
+        count=$((count + 1))
+        [ -n "$PROGRESS_ORPHAN_REASON" ] || PROGRESS_ORPHAN_REASON=$line
+        case "$queued" in
+          *$'\n'"auto-cleared:$id"$'\n'*) ;;
+          *) fm_wake_append check "auto-cleared:$id" "$line" || return 2 ;;
+        esac
+        rm -f -- "$STATE/.auto-cleared-${id:?}"
         ;;
     esac
   done <<EOF
 $out
 EOF
+  if [ "$rc" -ne 0 ]; then
+    if fm_timed_out "$rc"; then
+      failure="timed out after ${PROGRESS_SWEEP_TIMEOUT}s"
+    else
+      failure=$(printf '%s\n' "$out" | grep -v -m1 -E $'^(orphan|refused|cleared)\t')
+    fi
+    PROGRESS_ORPHAN_REASON="check: progress-sweep failed: $failure"
+    case "$queued" in
+      *$'\n'progress-sweep-error$'\n'*) ;;
+      *) fm_wake_append check progress-sweep-error "$PROGRESS_ORPHAN_REASON" || return 2 ;;
+    esac
+    return 0
+  fi
   [ "$count" -gt 0 ] || return 1
   [ "$count" -eq 1 ] || PROGRESS_ORPHAN_REASON="$PROGRESS_ORPHAN_REASON (+$((count - 1)) more)"
   triage_log "progress sweep: $count item(s) to report"
@@ -5042,7 +5077,7 @@ watcher_cleanup() {
   # Quietly: a stop usually lands inside the waited event wait, and bash would
   # report the group it kills here as a "Terminated" job line on stderr.
   if [ -n "${FM_SLEEP_PID:-}" ]; then
-    kill "$FM_SLEEP_PID" 2>/dev/null || true
+    kill -KILL "$FM_SLEEP_PID" 2>/dev/null || true
     wait "$FM_SLEEP_PID" 2>/dev/null || true
     FM_SLEEP_PID=
   fi
@@ -5362,8 +5397,8 @@ while :; do
     lane_capacity_publish_detached
   fi
   # Opt-in Quarterdeck: off costs one file test.
-  if { [ -e "$CONFIG/quarterdeck" ] || [ -e "$CONFIG/attention-ledger" ]; } \
-    && [ "$(age_of "$STATE/.quarterdeck-sync")" -ge "${FM_QUARTERDECK_SYNC_SECONDS:-${FM_ATTENTION_SYNC_SECONDS:-60}}" ]; then
+  if [ -e "$CONFIG/quarterdeck" ] \
+    && [ "$(age_of "$STATE/.quarterdeck-sync")" -ge "${FM_QUARTERDECK_SYNC_SECONDS:-60}" ]; then
     quarterdeck_detached sync QUARTERDECK_SYNC_PID
   fi
 
@@ -6297,7 +6332,7 @@ EOF
   [ "$hb" -gt "$HEARTBEAT_MAX" ] && hb=$HEARTBEAT_MAX
   if [ "$(age_of "$STATE/.last-heartbeat")" -ge "$hb" ]; then
     # Opt-in Quarterdeck: restart its server if it died. Off costs one file test.
-    if [ -e "$CONFIG/quarterdeck" ] || [ -e "$CONFIG/attention-ledger" ]; then
+    if [ -e "$CONFIG/quarterdeck" ]; then
       quarterdeck_detached serve QUARTERDECK_SERVE_PID
     fi
     if [ "$hygiene_enabled" = 1 ] && [ -e "$hygiene_running" ]; then

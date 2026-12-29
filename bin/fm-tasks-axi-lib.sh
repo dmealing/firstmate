@@ -333,6 +333,91 @@ fm_tasks_axi_ready_by_priority() {  # <ready-output> <priority-list-output> [<qu
   fi
 }
 
+# Print the task ids listed under `ready[N]{...}` in a `tasks-axi ready` output,
+# one per line. Ignores `held[...]` and `ready_public_followups[...]`.
+fm_tasks_axi_ready_ids() {  # <ready-output>
+  awk '
+    /^ready\[[0-9]+\]/ { rows = 1; next }
+    rows && /^[[:space:]]/ {
+      id = $0
+      sub(/^[[:space:]]+/, "", id)
+      sub(/,.*/, "", id)
+      if (id != "") print id
+      next
+    }
+    { rows = 0 }
+  ' <<<"$1"
+}
+
+# Remove newline-separated <drop-ids> from the `ready[N]{...}` section of a
+# `tasks-axi ready` output, updating `count:` and `ready[N]` (or writing
+# `ready: 0 unblocked queued tasks` when none remain) while keeping `held[...]`,
+# `ready_public_followups`, and `help[...]` intact. Falls back to the input
+# unchanged if awk fails.
+fm_tasks_axi_ready_drop_ids() {  # <ready-output> <drop-ids>
+  local filtered
+  [ -n "${2:-}" ] || { printf '%s\n' "$1"; return 0; }
+  if filtered=$(FM_READY_DROP_IDS=$2 awk '
+    BEGIN {
+      nd = split(ENVIRON["FM_READY_DROP_IDS"], d, "\n")
+      for (i = 1; i <= nd; i++) {
+        if (d[i] != "") drop[d[i]] = 1
+      }
+    }
+    { lines[++total] = $0 }
+    END {
+      in_ready = 0
+      kept = 0
+      ready_hdr = 0
+      for (i = 1; i <= total; i++) {
+        line = lines[i]
+        if (line ~ /^ready\[[0-9]+\]/) {
+          in_ready = 1
+          ready_hdr = i
+          keep[i] = 1
+          continue
+        }
+        if (in_ready && line ~ /^[[:space:]]/) {
+          id = line
+          sub(/^[[:space:]]+/, "", id)
+          sub(/,.*/, "", id)
+          if (id in drop) {
+            keep[i] = 0
+          } else {
+            keep[i] = 1
+            kept++
+          }
+          continue
+        }
+        in_ready = 0
+        keep[i] = 1
+      }
+      for (i = 1; i <= total; i++) {
+        if (!keep[i]) continue
+        line = lines[i]
+        if (ready_hdr > 0 && line ~ /^count:[[:space:]]*[0-9]+[[:space:]]*$/) {
+          printf "count: %d\n", kept
+          continue
+        }
+        if (i == ready_hdr) {
+          if (kept == 0) {
+            print "ready: 0 unblocked queued tasks"
+          } else {
+            sub(/^ready\[[0-9]+\]/, "ready[" kept "]", line)
+            print line
+          }
+          continue
+        }
+        print line
+      }
+    }
+  ' <<<"$1"); then
+    printf '%s\n' "$filtered"
+  else
+    printf '%s\n' "$1"
+  fi
+}
+
 # Reorder rows under `tasks[N]{...}` in a `tasks-axi list` output (such as the
 # session-start held group) by explicit queue order first, keeping unlisted
 # rows in their existing order after the listed ones.

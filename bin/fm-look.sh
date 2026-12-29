@@ -15,6 +15,10 @@
 #            The facts are the last line of its status log, when its worker's
 #            transcript last grew, the head and checks of its PRs as the
 #            contribution poll recorded them, and its hold and dependencies.
+#            For an agy worker the transcript fact is instead `active` while it
+#            grew within the existing stall limit (FM_STALL_SECS, default
+#            FM_BUSY_TURN_MAX_SECS, else 3600s; a value of 0 also means 3600s
+#            here), and `quiet:<epoch>` past it.
 #            Exits 1 when one cannot be read, and when the task has an open
 #            question or blocker, has failed, or is a second mate: then only a
 #            model may look.
@@ -67,6 +71,10 @@ usage() { sed -n '2,/^set -u$/p' "${BASH_SOURCE[0]}" | sed '$d; s/^# \{0,1\}//';
 limit() {
   case "${FM_DISPATCHER_LOOK_LIMIT_SECS:-}" in ''|*[!0-9]*) echo 14400 ;; *) echo "$FM_DISPATCHER_LOOK_LIMIT_SECS" ;; esac
 }
+stall_limit() {
+  local v=${FM_STALL_SECS:-${FM_BUSY_TURN_MAX_SECS:-3600}}
+  case "$v" in ''|*[!0-9]*|0) echo 3600 ;; *) echo "$v" ;; esac
+}
 
 facts() {  # <task>
   local id=$1 meta="$STATE/$1.meta" status="$STATE/$1.status" looked line verb grew='' pr='' prs hold rc=0
@@ -74,6 +82,13 @@ facts() {  # <task>
   if [ -f "$meta" ]; then
     [ "$(fm_meta_get "$meta" kind)" != secondmate ] && [ -z "$(fm_meta_get "$meta" remote_host)" ] || return 1
     grew=$(fm_busy_transcript_grew_ts "$STATE" "$id" "$meta") || return 1
+    if [ "$(fm_meta_get "$meta" harness)" = agy ]; then
+      if [ $((looked - grew)) -lt "$(stall_limit)" ]; then
+        grew=active
+      else
+        grew="quiet:$grew"
+      fi
+    fi
     pr=$(fm_meta_get "$meta" pr)
   fi
 

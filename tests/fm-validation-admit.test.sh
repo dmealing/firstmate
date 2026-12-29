@@ -332,6 +332,48 @@ test_real_host_smoke() {
   pass "real host probes produce a well-formed verdict"
 }
 
+test_private_names_refusal() {
+  local home fakebin repo="$TMP_ROOT/pn-repo" list="$TMP_ROOT/pn-list.txt" out rc
+  home=$(make_home private-names)
+  fakebin=$(make_probes "$TMP_ROOT/p-pn" 1.00 50 8)
+  mkdir -p "$repo" "$home/config"
+  git -C "$repo" init -q -b main
+  git -C "$repo" config user.email test@example.test
+  git -C "$repo" config user.name Test
+  printf 'clean\n' > "$repo/a.txt"
+  git -C "$repo" add a.txt && git -C "$repo" commit -qm init
+  git -C "$repo" update-ref refs/remotes/origin/main HEAD
+  git -C "$repo" checkout -qb fm/work
+  printf 'zircon-vault\n' > "$list"
+  printf '%s\n' "$list" > "$home/config/private-names-list"
+
+  cd "$repo" || fail "cannot enter the test repository"
+
+  # Clean branch admits normally.
+  printf 'safe\n' >> "$repo/a.txt"
+  git -C "$repo" add a.txt && git -C "$repo" commit -qm safe
+  out=$(run_admit "$home" "$fakebin"); rc=$?
+  expect_code 0 "$rc" "clean branch with list configured must admit"
+
+  # Added private name refuses with exit 1, prints file:line only, never prints the name, never sleeps.
+  printf 'contains ZIRCON-VAULT here\n' >> "$repo/a.txt"
+  git -C "$repo" add a.txt && git -C "$repo" commit -qm add-hit
+  out=$(run_admit "$home" "$fakebin" --wait 60); rc=$?
+  expect_code 1 "$rc" "branch with private name must refuse"
+  assert_contains "$out" 'validation-admit: refuse reason=private-names' "must print refusal verdict"
+  assert_contains "$out" 'a.txt:3' "must print file:line"
+  assert_not_contains "$out" 'ZIRCON-VAULT' "must never print the private name"
+  [ ! -e "$fakebin/slept" ] || fail "private-names refusal must stop before waiting"
+
+  # Configured list unreadable -> refuse.
+  printf '%s\n' "$TMP_ROOT/missing-list.txt" > "$home/config/private-names-list"
+  out=$(run_admit "$home" "$fakebin"); rc=$?
+  expect_code 1 "$rc" "unreadable list must refuse"
+  assert_contains "$out" 'validation-admit: refuse reason=private-names' "unreadable list prints refusal verdict"
+  cd "$ROOT" || fail "cannot leave the test repository"
+  pass "fm-validation-admit refuses private-names matches and unreadable lists before waiting"
+}
+
 test_load_verdicts
 test_memory_verdicts
 test_unknown_probes_step_aside
@@ -343,5 +385,6 @@ test_start_spacing_skips_a_held_lock
 test_start_spacing_never_blocks_on_an_unreadable_record
 test_usage_errors
 test_real_host_smoke
+test_private_names_refusal
 
 echo '# all fm-validation-admit tests passed'

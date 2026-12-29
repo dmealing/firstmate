@@ -1,7 +1,8 @@
 #!/usr/bin/env bash
 # End-to-end tests for captain-held teardown, merge entrypoints, origin
-# inventory, and archived-answer recovery. Core hold/answer/release coverage
-# stays in fm-captain-hold-lifecycle.test.sh. Shared fixtures live in
+# inventory, and archived-answer recovery. Core hold coverage stays in
+# fm-captain-hold-lifecycle.test.sh and answer/release coverage in
+# fm-captain-hold-answers.test.sh. Shared fixtures live in
 # tests/captain-hold-helpers.sh.
 set -u
 

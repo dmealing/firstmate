@@ -1401,6 +1401,8 @@ test_secondmate_dispatcher_stopped_alarms_without_chat_ring() {
     FM_SECONDMATE_WAKE_STALL_SECS=1 FM_SECONDMATE_DISPATCHER_STUCK_SECS=30 \
     FM_POLL=1 FM_SIGNAL_GRACE=0 FM_CHECK_INTERVAL=999999 FM_HEARTBEAT=999999 \
     secondmate_stall_watch_leg "$dir" "stale-first" progress mate "$(printf '1000\t200-8')"
+  [ ! -e "$state/.secondmate-wake-stall-mate" ] \
+    || fail "stale-first published the new progress row before clearing the prior episode's stall marker"
   printf '1002\n' > "$dir/now"
   PATH="$fakebin:$PATH" FM_FAKE_NOW_FILE="$dir/now" FM_HOME="$dir" FM_ROOT_OVERRIDE="$ROOT" \
     FM_STATE_OVERRIDE="$state" FM_FAKE_TMUX_SENT="$dir/sent" \

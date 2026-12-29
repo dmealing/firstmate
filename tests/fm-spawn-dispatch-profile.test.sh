@@ -2389,6 +2389,18 @@ test_keep_ai_trailers_omits_attribution_settings_and_strip_hooks() {
     "opted-in launch still overrides the repository hooksPath"
   [ ! -e "$HOME_DIR/state/$id.git-hooks" ] \
     || fail "opted-in launch installed AI trailer strip hooks"
+
+  # A private-names list needs the pre-push hook even when trailers are kept.
+  id=profile-claude-keep-names-z28
+  rec=$(make_spawn_case profile-claude-keep-names claude "$id")
+  read_case_record "$rec"
+  : > "$HOME_DIR/config/keep-ai-trailers"
+  printf '%s\n' "$HOME_DIR/names.txt" > "$HOME_DIR/config/private-names-list"
+  out=$(run_ship_spawn "$HOME_DIR" "$WT_DIR" "$FAKEBIN_DIR" "$LAUNCH_LOG" "$id" "$PROJ_DIR")
+  status=$?
+  expect_code 0 "$status" "claude spawn with a private-names list should succeed"$'\n'"$out"
+  [ -x "$HOME_DIR/state/$id.git-hooks/pre-push" ] \
+    || fail "a private-names list did not install the pre-push check under keep-ai-trailers"
   pass "keep-ai-trailers omits Claude attribution settings and the pane strip hooks"
 }
 

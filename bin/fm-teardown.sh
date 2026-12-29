@@ -476,9 +476,9 @@ for _teardown_source in \
   fm-wake-lib.sh \
   fm-path-lib.sh \
   fm-lease-lib.sh \
-  fm-local-run-log-lib.sh \
   fm-plan-parent-lib.sh \
-  fm-plan-checks-lib.sh
+  fm-plan-checks-lib.sh \
+  fm-plan-session-lib.sh
 do
   teardown_require_source "$SCRIPT_DIR/$_teardown_source"
 done
@@ -797,8 +797,8 @@ fm_backlog_directory_present "$STATE" "state directory" || {
 }
 # shellcheck source=bin/fm-wake-lib.sh
 . "$SCRIPT_DIR/fm-wake-lib.sh"
-# shellcheck source=bin/fm-local-run-log-lib.sh
-. "$SCRIPT_DIR/fm-local-run-log-lib.sh"
+# shellcheck source=bin/fm-plan-session-lib.sh
+. "$SCRIPT_DIR/fm-plan-session-lib.sh"
 # Supervision lease guard: post-landing cleanup is overlap territory between
 # the two Pi supervision actors; refuse while the OTHER actor holds this
 # task's live lease (contract: bin/fm-lease-lib.sh; no-op in homes without
@@ -1559,6 +1559,7 @@ remote_secondmate_teardown() {
   mv -f -- "$tmp" "$SECONDMATE_REG"
   [ ! -e "$CONFIG/fleet-ledger" ] || FM_HOME=$FM_HOME FM_STATE_OVERRIDE=$STATE FM_CONFIG_OVERRIDE=$CONFIG "$SCRIPT_DIR/fm-fleet-ledger.sh" cleaned_up "$ID" || true
   teardown_retire_status "$STATE" "$ID" || return 1
+  fm_plan_session_end "$FM_HOME" "$STATE" "$CONFIG" "$(fm_meta_get "$META" spawn_gen)" stopped
   fm_backlog_atomic_transition remove "$STATE/$ID.meta" "task record" "$STATE" || return 1
   rm -f -- "$STATE/$ID.turn-ended" "$STATE/$ID.progress" \
     "$(fm_wake_signal_seen_path "$STATE" "$STATE/$ID.turn-ended")" \
@@ -1638,6 +1639,7 @@ BUSY_GEN=$(fm_meta_get "$META" busy_gen)
 if [ -z "$BUSY_GEN" ]; then
   BUSY_GEN=$(cat "$STATE/$ID.busy-gen" 2>/dev/null || true)
 fi
+TEARDOWN_SESSION_LAUNCH_KEY=$(fm_meta_get "$META" spawn_gen)
 ORCA_WORKTREE_ID=$(fm_meta_get "$META" orca_worktree_id)
 ORCA_PATH_MATCH_VERIFIED=0
 CLEANUP_RECOVERY=$TEARDOWN_CLEANUP_RECOVERY
@@ -2076,7 +2078,6 @@ gitlab_mr_landing_opted_in() {
   [ -e "$CONFIG/park-on-review" ] || [ -e "$CONFIG/auto-land" ]
 }
 
-PR_MERGE_VERIFIED=0
 pr_is_merged() {
   local branch=$1 target view state remainder head resolved_url current landed=0
   if [ -n "$PR_URL" ]; then
@@ -2123,7 +2124,6 @@ pr_is_merged() {
     [ -n "$resolved_url" ] || return 1
     PR_URL=$resolved_url
   fi
-  PR_MERGE_VERIFIED=1
   return 0
 }
 
@@ -2400,7 +2400,6 @@ validated_pr_is_landed() {  # <branch>
     VALIDATED_PR_REFUSAL_REASON="validation run $run_id's pushed_head ($pushed_head) does not match recorded PR $PR_URL head ($pr_head)"
     return 1
   fi
-  PR_MERGE_VERIFIED=1
   return 0
 }
 
@@ -2480,7 +2479,6 @@ require_recorded_pr_merged() {
     *) return 0 ;;
   esac
   recorded_pr_merge_verified || verified=$?
-  [ "$verified" -ne 0 ] || PR_MERGE_VERIFIED=1
   [ "$verified" -eq 1 ] || return 0
   echo "REFUSED: task $ID's recorded PR $PR_URL is not verified merged (forge state: $RECORDED_PR_FORGE_STATE); a pushed branch alone is not landed work for a PR-based ship." >&2
   echo "If bin/fm-pr-merge.sh ran just before this cleanup, its refusal may have been masked by a pipe or ';' chain: run it on its own and act on its exit status." >&2
@@ -5033,10 +5031,7 @@ cleanup_firstmate_home_children() {
     retire_busy_state "$sub_state" "$child_id" "$child_busy_gen" || return 1
     teardown_retire_status "$sub_state" "$child_id" "$archive_parent/children/$child_id" || return 1
     fm_wake_queue_prune_task "$sub_state" "$child_id" "$child_t" 2>/dev/null || true
-    if [ "$child_kind" != secondmate ]; then
-      fm_local_run_log_record "$home" "$sub_state" "$child_id" teardown \
-        discarded "$(meta_value "$child_meta" pr)" || true
-    fi
+    fm_plan_session_end "$home" "$sub_state" "$home/config" "$(meta_value "$child_meta" spawn_gen)" stopped
     fm_backlog_atomic_transition remove "$sub_state/$child_id.meta" "task record" "$sub_state" || return 1
     rm -f "$sub_state/$child_id.turn-ended" "$sub_state/$child_id.progress" \
       "$sub_state/$child_id.stall" \
@@ -5748,7 +5743,7 @@ retire_busy_state "$STATE" "$ID" "$BUSY_GEN" || exit 1
 [ ! -e "$CONFIG/fleet-ledger" ] || FM_HOME=$FM_HOME FM_STATE_OVERRIDE=$STATE FM_CONFIG_OVERRIDE=$CONFIG "$SCRIPT_DIR/fm-fleet-ledger.sh" cleaned_up "$ID" || true
 # Opt-in Quarterdeck (docs/quarterdeck.md): ask for a re-check of every
 # open captain call this task originated; off costs one file test.
-if [ -e "$CONFIG/quarterdeck" ] || [ -e "$CONFIG/attention-ledger" ]; then
+if [ -e "$CONFIG/quarterdeck" ]; then
   FM_HOME=$FM_HOME FM_STATE_OVERRIDE=$STATE FM_DATA_OVERRIDE=$DATA FM_CONFIG_OVERRIDE=$CONFIG "$SCRIPT_DIR/fm-quarterdeck.sh" siblings "$ID" || true
 fi
 TEARDOWN_LAST_STATUS_LINE=
@@ -5799,26 +5794,6 @@ chmod u+w "$STATE/$ID.git-hooks" 2>/dev/null || true
 # and the git-hooks dir rather than the flat file list above.
 # state/<id>.cortex-plugin is the per-task Cortex Code plugin directory
 # (bin/fm-cortex-plugin.sh) carrying the busy-state hooks.
-# Record local-model (pi) worker runs under the task meta lock before the
-# steering inbox and state/<id>.meta are deleted (bin/fm-local-run-log-lib.sh).
-# Best effort: never blocks or fails cleanup.
-if [ "$KIND" != secondmate ]; then
-  if [ "$FORCE" = "--force" ]; then
-    TEARDOWN_LOCAL_RUN_OUTCOME=discarded
-  elif [ "$KEEP_BRANCH" = 1 ]; then
-    TEARDOWN_LOCAL_RUN_OUTCOME=parked
-  elif [ "$KIND" = scout ]; then
-    TEARDOWN_LOCAL_RUN_OUTCOME=completed
-  elif [ "${MODE:-}" = local-only ]; then
-    TEARDOWN_LOCAL_RUN_OUTCOME=local-main
-  elif [ "$PR_MERGE_VERIFIED" = 1 ]; then
-    TEARDOWN_LOCAL_RUN_OUTCOME=merged
-  else
-    TEARDOWN_LOCAL_RUN_OUTCOME=landed
-  fi
-  fm_local_run_log_record "$FM_HOME" "$STATE" "$ID" teardown \
-    "$TEARDOWN_LOCAL_RUN_OUTCOME" "${PR_URL:-}" || true
-fi
 rm -rf "$STATE/$ID.inbox" "$STATE/$ID.git-hooks" "$STATE/$ID.push-guard" \
   "$STATE/$ID.cortex-plugin" "$STATE/$ID.hermes-hooks" \
   "$STATE/$ID.polytoken-config" \
@@ -5835,6 +5810,15 @@ if [ -e "$HERDR_PRESENTATION_JOURNAL" ] || [ -L "$HERDR_PRESENTATION_JOURNAL" ];
     echo "warning: retaining herdr presentation journal for $ID; it still names a projected workspace the session-start sweep owns, not the closed endpoint" >&2
   fi
 fi
+# Record the session's end in the Quarterdeck Plan before removing
+# state/<id>.meta (bin/fm-plan-session-lib.sh); best-effort, never blocks.
+if [ "$KIND" = secondmate ] || [ "$KEEP_BRANCH" = 1 ] \
+   || { [ "$FORCE" = "--force" ] && [ "${FM_BACKLOG_CLOSE_DISCARDED:-1}" = 1 ]; }; then
+  TEARDOWN_SESSION_END_REASON=stopped
+else
+  TEARDOWN_SESSION_END_REASON=completed
+fi
+fm_plan_session_end "$FM_HOME" "$STATE" "$CONFIG" "$TEARDOWN_SESSION_LAUNCH_KEY" "$TEARDOWN_SESSION_END_REASON"
 # The record is gone, so the backlog must not still show this task in flight
 # when teardown reports success. Still under this task's meta lock, so a steer
 # racing the same id stays serialized exactly as it was before. A captain-held

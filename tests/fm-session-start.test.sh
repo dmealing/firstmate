@@ -2196,6 +2196,46 @@ EOF
   pass "the startup backlog bound cuts only dispatchable queued rows and discloses the remainder exactly"
 }
 
+test_backlog_ready_leaves_out_plan_held_tasks() {
+  local rec root home fakebin out
+  rec=$(new_world backlog-plan-held)
+  IFS='|' read -r root home fakebin <<EOF
+$rec
+EOF
+  make_fake_toolchain "$fakebin"
+  make_fake_tasks_axi_compact "$fakebin"
+  make_fake_ps_claude "$fakebin"
+  write_long_body_backlog "$home/data/backlog.md"
+  mkdir -p "$home/qd"
+  printf '{"fleetHomes": ["Main=%s"]}\n' "$home" > "$home/qd/config.json"
+  : > "$home/work.sqlite"
+  cat > "$fakebin/work-axi" <<'SH'
+#!/usr/bin/env bash
+case "$1" in
+  list)
+    [ "${FM_FAKE_PLAN_DOWN:-}" != 1 ] || { echo "error: database is locked"; exit 1; }
+    printf '{"items":[{"key":"ready-1","waiting_on":"hold"}]}\n'
+    ;;
+  show) printf '{"home":{"name":"Main"},"holds":[],"holdsAbove":[{"key":"ep","level":"epic","kind":"parked","reason":"paused","released_at":null}]}\n' ;;
+esac
+SH
+  chmod +x "$fakebin/work-axi"
+
+  out=$(QUARTERDECK_HOME="$home/qd" WORK_DB_PATH="$home/work.sqlite" \
+    run_session_start "$home" "$root" "$fakebin:$BASE_PATH")
+  assert_not_contains "$out" "ready-1,queued" "the digest listed a Plan-held task as dispatchable"
+  assert_contains "$out" "ready-2,queued,ship,firstmate,Ready item 2" "the digest dropped an unheld task"
+  assert_contains "$out" "(shown 1 of 1 ready queued item(s))" "the digest counted a Plan-held task"
+
+  out=$(FM_FAKE_PLAN_DOWN=1 QUARTERDECK_HOME="$home/qd" WORK_DB_PATH="$home/work.sqlite" \
+    run_session_start "$home" "$root" "$fakebin:$BASE_PATH")
+  assert_contains "$out" "ready-1,queued" "an unreadable Plan removed a ready row"
+  assert_equals 1 "$(printf '%s\n' "$out" | grep -c 'could not read the Plan')" \
+    "the digest did not say once that the Plan could not be read"
+
+  pass "the startup digest leaves out Plan-held ready tasks and keeps them, saying so, when the Plan cannot be read"
+}
+
 test_backlog_compact_manual_backend_skips_indented_bodies() {
   local rec root home fakebin out
   rec=$(new_world backlog-compact-manual)
@@ -3383,6 +3423,7 @@ test_non_pi_session_start_leaves_branch_state_untouched
 test_session_start_seeds_the_outcome_display_tail_while_away
 test_backlog_compact_tasks_axi_omits_bodies_and_keeps_metadata
 test_backlog_queued_bound_discloses_its_remainder
+test_backlog_ready_leaves_out_plan_held_tasks
 test_backlog_compact_manual_backend_skips_indented_bodies
 test_backlog_compact_tasks_axi_unavailable_uses_manual_fallback
 test_fleet_digest_empty_fleet

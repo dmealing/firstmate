@@ -118,7 +118,9 @@
 #     that knows no automatic continuation remains, so once this session's
 #     consumed block count is over the guard's budget it commits the alarm in
 #     the same owned critical section as its failed-suppressed write and
-#     delivers the one loud final rewake; later generations exit 0.
+#     delivers the one loud final rewake; later generations exit 0, except one
+#     carrying a real event (including a lost supervision-host hand-back),
+#     which still exits 2.
 #   - StopFailure storm bound: an error-ended turn can precede another error
 #     end when the API is still down, and no Stop phase runs to charge the
 #     guard's block budget, so every StopFailure-triggered exit-2
@@ -569,11 +571,13 @@ autoarm_alarm_banner() {
 
 # The one terminal exhaustion decision every failed-suppressed continuation
 # goes through - the ordinary exhausted failure, a lost supervision-host
-# hand-back, an interruption, and a refused healthy-watcher reset alike - so
-# none of them can commit another retry once the episode's attended alarm is
-# due (bin/fm-turnend-guard.sh --claude steps aside for every open claim, so a
-# path that skipped this decision could burn the block budget forever with no
-# participant alarming). In order: commit the attended alarm with the one loud
+# hand-back before the alarm, an interruption, and a refused healthy-watcher
+# reset alike - so none of them can commit another retry once the episode's
+# attended alarm is due (bin/fm-turnend-guard.sh --claude steps aside for every
+# open claim, so a path that skipped this decision could burn the block budget
+# forever with no participant alarming). A lost hand-back after the alarm skips
+# it, because a real event must still be delivered. In order: commit the
+# attended alarm with the one loud
 # final rewake; close clean when a verified healthy watcher lets the episode
 # reset; otherwise commit failed-suppressed. <cause> says why this continuation
 # is suppressed, and the appended clause states the outcome the commit actually
@@ -862,8 +866,10 @@ if [ "$HEALTHY" -eq 1 ]; then
 fi
 
 # After either alarm writer has consumed the episode's attended fail-open,
-# do not create another exit-2 continuation that could defeat it.
-if [ -e "$FAILURE_ALARM" ]; then
+# do not create another non-actionable exit-2 continuation that could defeat
+# it. A real actionable event proves monitoring works, so it clears the episode
+# and delivers instead of being dropped.
+if [ "$ACTIONABLE" -ne 1 ] && [ -e "$FAILURE_ALARM" ]; then
   printf 'firstmate watcher auto-arm suppressed - the attended failure alarm is already committed for this episode, so this suppressed continuation emits no further rewake.\n' >&2
   autoarm_record failed-suppressed
   [ -z "$OUT" ] || rm -f "$OUT" 2>/dev/null || true
@@ -897,6 +903,9 @@ if [ "$ACTIONABLE" -eq 1 ]; then
     [ -z "$SUCCESSOR_FAILURE" ] || printf '%s\n' "$SUCCESSOR_FAILURE"
   } >&2
   if autoarm_commit rewake; then
+    if [ -e "$FAILURE_ALARM" ] || [ -e "$FAILURE_NOTICE" ] || [ -e "$BUDGET_FILE" ]; then
+      fm_autoarm_reset_owned "$STATE" "$MY_GEN" >/dev/null 2>&1 || true
+    fi
     [ -z "$OUT" ] || rm -f "$OUT" 2>/dev/null || true
     exit 2
   fi
@@ -904,10 +913,12 @@ if [ "$ACTIONABLE" -eq 1 ]; then
     && fm_recovery_marker_snapshot "$STATE/.watcher-down" \
     && [[ "$FM_RECOVERY_MARKER_TOKEN" == pending:handling:* || "$FM_RECOVERY_MARKER_TOKEN" == announced:handling:* ]] \
     && ! fm_watcher_healthy "$STATE" "$SCRIPT_DIR/fm-watch.sh" "$GRACE" "$FM_HOME"; then
-    [ ! -e "$FAILURE_NOTICE" ] \
+    [ ! -e "$FAILURE_NOTICE" ] || [ -e "$FAILURE_ALARM" ] \
       || autoarm_exit_suppressed 'firstmate watcher auto-arm hand-back still uncommitted - the supervision host returned an actionable wake, but its rewake could not be committed, and the failure episode notice was already consumed'
     printf 'firstmate watcher auto-arm FAILED - the supervision host returned an actionable wake, but its rewake could not be committed.\n' >&2
-    if autoarm_commit failed "$FAILURE_NOTICE"; then
+    HAND_BACK_MARKER=''
+    [ -e "$FAILURE_NOTICE" ] || HAND_BACK_MARKER=$FAILURE_NOTICE
+    if autoarm_commit failed "$HAND_BACK_MARKER"; then
       [ -z "$OUT" ] || rm -f "$OUT" 2>/dev/null || true
       exit 2
     fi

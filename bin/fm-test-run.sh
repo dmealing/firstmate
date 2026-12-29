@@ -313,6 +313,8 @@ family_for_basename() {
     fm-classify-decision-key.test.sh|\
     fm-composer-ghost.test.sh|fm-composer-lib.test.sh|\
     fm-crew-state.test.sh|fm-captain-hold-lifecycle.test.sh|\
+    fm-captain-hold-answers.test.sh|fm-captain-hold-channels.test.sh|\
+    fm-captain-hold-reconcile.test.sh|fm-captain-hold-records.test.sh|\
     fm-captain-hold-teardown.test.sh|\
     fm-documentation-audiences.test.sh|fm-ensure-agents-md.test.sh|fm-forge-detect.test.sh|fm-grok-harness.test.sh|\
     fm-fork-free-helpers.test.sh|\
@@ -320,7 +322,7 @@ family_for_basename() {
     fm-kimi-harness.test.sh|fm-devin-harness.test.sh|fm-commandcode-harness.test.sh|fm-cortex-harness.test.sh|fm-abacusai-harness.test.sh|fm-hermes-harness.test.sh|fm-muse-harness.test.sh|fm-rovo-harness.test.sh|fm-agy-harness.test.sh|fm-kiro-harness.test.sh|fm-omp-harness.test.sh|fm-polytoken-harness.test.sh|fm-herdr-lab.test.sh|fm-lint.test.sh|\
     fm-lint-workflows.test.sh|\
     fm-operational-input.test.sh|fm-pi-primary-types.test.sh|fm-read-repetition.test.sh|\
-    fm-calm-claude-mod.test.sh|fm-usage-line-mod.test.sh|\
+    fm-calm-claude-mod.test.sh|\
     fm-harness-adapter-references.test.sh|fm-project-mode.test.sh|\
     fm-send-popup-settle.test.sh|fm-send-settle.test.sh|\
     fm-subagent-pretool-check.test.sh|\
@@ -416,7 +418,6 @@ family_for_basename() {
     fm-calm-pi-queue-retention-live-e2e.test.sh|\
     fm-herdr-claude-state-mod-plugin.test.sh|fm-herdr-claude-state-mod-live-e2e.test.sh|\
     fm-herdr-claude-state-mod-turn-live-e2e.test.sh|\
-    fm-usage-line-mod-plugin.test.sh|fm-usage-line-mod-live-e2e.test.sh|\
     fm-herdr-submit-confirm-live-e2e.test.sh|\
     fm-backend-rex-composer-live-e2e.test.sh|\
     fm-watch-wedge-cap-live.test.sh|fm-read-repetition-live.test.sh|\
@@ -424,7 +425,8 @@ family_for_basename() {
       printf '%s\n' live-harness-optin
       ;;
     fm-backend-herdr.test.sh|fm-backend-tmux-smoke.test.sh|fm-backend.test.sh|\
-    fm-backend-t3code.test.sh|fm-t3-mcp.test.sh|fm-tmux-agent-liveness.test.sh|\
+    fm-backend-t3code.test.sh|fm-backend-t3code-spawn.test.sh|fm-backend-t3code-teardown.test.sh|\
+    fm-t3-mcp.test.sh|fm-tmux-agent-liveness.test.sh|\
     fm-control.test.sh|fm-control-relaunch.test.sh|fm-idle-exit.test.sh|\
     fm-herdr-session-cleanup.test.sh|fm-send-resolve-key.test.sh|fm-send-strict.test.sh|\
     fm-send-inbox.test.sh|fm-spawn-batch.test.sh|\
@@ -440,6 +442,7 @@ family_for_basename() {
       printf '%s\n' backend-dispatch
       ;;
     fm-check-unregister.test.sh|fm-park.test.sh|fm-pipeline-spend.test.sh|fm-pr-check-security.test.sh|\
+    fm-pr-check-forge.test.sh|fm-pr-check-merged.test.sh|fm-pr-check-poll.test.sh|fm-pr-check-scan.test.sh|\
     fm-pr-follow.test.sh|fm-pr-health.test.sh|\
     fm-pr-merge.test.sh|fm-pr-merge-away.test.sh|fm-pr-merge-checks.test.sh|fm-pr-merge-forges.test.sh|\
     fm-pr-reviewers.test.sh|fm-pr-state.test.sh|\
@@ -487,7 +490,8 @@ family_for_basename() {
     fm-dispatch-resolve.test.sh|\
     fm-extension-binding.test.sh|fm-gate-skip.test.sh|fm-gitignore-config.test.sh|\
     fm-no-require-no-mistakes.test.sh|fm-peek-remote.test.sh|\
-    fm-pending-reply.test.sh|fm-pi-branch-extension.test.sh|\
+    fm-pending-reply.test.sh|fm-pi-branch-extension.test.sh|fm-private-names.test.sh|\
+    fm-public-privacy.test.sh|\
     fm-procevent-extension-errors.test.sh|fm-procevent-quota.test.sh|fm-procevent-when.test.sh|fm-procevent.test.sh|\
     fm-live-gate.test.sh|\
     fm-project-origin.test.sh|fm-public-followup.test.sh|fm-quota-choose.test.sh|\
@@ -558,10 +562,16 @@ list_proven_isolated() {
   cat <<'EOF'
 tests/fm-arm-pretool-check.test.sh
 tests/fm-backend-herdr.test.sh
+tests/fm-backend-t3code-spawn.test.sh
+tests/fm-backend-t3code-teardown.test.sh
 tests/fm-backend-t3code.test.sh
 tests/fm-bootstrap.test.sh
 tests/fm-brief.test.sh
+tests/fm-captain-hold-answers.test.sh
+tests/fm-captain-hold-channels.test.sh
 tests/fm-captain-hold-lifecycle.test.sh
+tests/fm-captain-hold-reconcile.test.sh
+tests/fm-captain-hold-records.test.sh
 tests/fm-cd-pretool-check.test.sh
 tests/fm-composer-ghost.test.sh
 tests/fm-composer-lib.test.sh
@@ -577,6 +587,14 @@ tests/fm-pr-merge-away.test.sh
 tests/fm-pr-merge-checks.test.sh
 tests/fm-pr-merge-forges.test.sh
 tests/fm-pr-merge.test.sh
+tests/fm-quarterdeck-answers.test.sh
+tests/fm-quarterdeck-closing.test.sh
+tests/fm-quarterdeck-handoff.test.sh
+tests/fm-quarterdeck-ownership.test.sh
+tests/fm-quarterdeck-release.test.sh
+tests/fm-quarterdeck-reopen.test.sh
+tests/fm-quarterdeck-retry.test.sh
+tests/fm-quarterdeck.test.sh
 tests/fm-review-diff.test.sh
 tests/fm-send-popup-settle.test.sh
 tests/fm-send-settle.test.sh
@@ -1274,7 +1292,6 @@ live_tests_for_touched_path() {
       ;;
     tests/herdr-claude-state-mod-fixture.sh) tests=(fm-herdr-claude-state-mod-live-e2e) ;;
     .claude/mods/firstmate-calm/*|.agents/skills/firstmate-calm) tests=(fm-calm-claude-mod-plugin) ;;
-    .claude/mods/firstmate-usage-line/*) tests=(fm-usage-line-mod-plugin) ;;
     bin/fm-bearings-board.sh) tests=(fm-bearings-board-lavish-live-e2e) ;;
     .opencode/plugins/*|tests/opencode-v2-live-fixture.py|bin/fm-operational-input.sh|\
     bin/fm-primary-scope-lib.sh|bin/fm-gate-refuse-lib.sh|bin/fm-cd-pretool-check.sh|\
@@ -1404,6 +1421,8 @@ families_for_changed_path() {
     bin/fm-watch*|bin/fm-classify-lib.sh)
       printf '%s\n' watcher-wake-lock
       printf '%s\n' "__script__:fm-backend-t3code.test.sh"
+      printf '%s\n' "__script__:fm-backend-t3code-spawn.test.sh"
+      printf '%s\n' "__script__:fm-backend-t3code-teardown.test.sh"
       ;;
     bin/fm-wake*|bin/fm-inactive-reconcile.sh|\
     bin/fm-daemon*|bin/fm-turnend-guard*|bin/fm-guard.sh|bin/fm-progress-sweep.sh|\
@@ -1435,6 +1454,8 @@ families_for_changed_path() {
     bin/fm-secondmate*)
       printf '%s\n' secondmate
       printf '%s\n' "__script__:fm-backend-t3code.test.sh"
+      printf '%s\n' "__script__:fm-backend-t3code-spawn.test.sh"
+      printf '%s\n' "__script__:fm-backend-t3code-teardown.test.sh"
       ;;
     bin/fm-remote*|bin/fm-on.sh|bin/fm-home-seed.sh|\
     bin/fm-backlog-handoff.sh|bin/fm-backlog-receive.sh|bin/fm-procevent-remote-reply.sh|\
@@ -1555,12 +1576,6 @@ families_for_changed_path() {
       printf '%s\n' __script__:fm-pi-primary-types.test.sh
       printf '%s\n' live-harness-optin
       ;;
-    .claude/mods/firstmate-usage-line/*|.agents/skills/firstmate-usage-line)
-      # The Claude Code usage-line mod: its portable shape and text checks, and the
-      # Claude-dependent plugin and live guards.
-      printf '%s\n' __script__:fm-usage-line-mod.test.sh
-      printf '%s\n' live-harness-optin
-      ;;
     .claude/mods/firstmate-herdr-state/*)
       # The Claude Code herdr state mod: Firstmate's herdr adapter that reads its
       # reports back, and the Claude-dependent plugin and live guards.
@@ -1618,6 +1633,8 @@ families_for_changed_path() {
     bin/fm-teardown.sh)
       printf '%s\n' pr-forge
       printf '%s\n' "__script__:fm-backend-t3code.test.sh"
+      printf '%s\n' "__script__:fm-backend-t3code-spawn.test.sh"
+      printf '%s\n' "__script__:fm-backend-t3code-teardown.test.sh"
       printf '%s\n' "__script__:fm-teardown-herdr-archive.test.sh"
       printf '%s\n' "__script__:fm-teardown-locks-slots.test.sh"
       printf '%s\n' "__script__:fm-teardown-keep-branch.test.sh"
@@ -1698,6 +1715,13 @@ families_for_changed_path() {
       printf '%s\n' pure-contract-unit
       printf '%s\n' snapshot-bearings
       printf '%s\n' "__script__:fm-quarterdeck.test.sh"
+      printf '%s\n' "__script__:fm-quarterdeck-answers.test.sh"
+      printf '%s\n' "__script__:fm-quarterdeck-closing.test.sh"
+      printf '%s\n' "__script__:fm-quarterdeck-handoff.test.sh"
+      printf '%s\n' "__script__:fm-quarterdeck-ownership.test.sh"
+      printf '%s\n' "__script__:fm-quarterdeck-release.test.sh"
+      printf '%s\n' "__script__:fm-quarterdeck-reopen.test.sh"
+      printf '%s\n' "__script__:fm-quarterdeck-retry.test.sh"
       ;;
     .agents/skills/quota-array-dispatch/SKILL.md)
       printf '%s\n' pure-contract-unit

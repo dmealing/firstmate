@@ -25,7 +25,7 @@
 #     Queue head                                          3 lines
 #     Last decisions                                      5 lines
 #     Notice misses in last 7 days (omitted when 0)       4 lines
-#   --told, which the decision worker and the replay pass, takes the last
+#   --told, which the decision worker passes, takes the last
 #   decisions from the decision journal as well as the outcome store and says
 #   of each whether the captain was told (fm_decision_history in
 #   bin/fm-decision-lib.sh); decisions after --now are left out.
@@ -109,7 +109,7 @@ pace=''
 [ -f "$STATE/pace-line" ] && pace=$(head -n 1 "$STATE/pace-line" 2>/dev/null)
 notice_misses=''
 if [ -f "$STATE/fleet-ledger.jsonl" ]; then
-  notice_misses=$(grep -F '"event":"notice.missed"' "$STATE/fleet-ledger.jsonl" 2>/dev/null || true)
+  notice_misses=$(grep -aF '"event":"notice.missed"' "$STATE/fleet-ledger.jsonl" 2>/dev/null | LC_ALL=C tr -d '\000' || true)
 fi
 born=$(printf '%s' "$summary" | jq -r '.active_children[]?.id' | while IFS= read -r id; do
   case "$id" in (''|.*|*/*) continue ;; esac
@@ -135,7 +135,8 @@ printf '%s' "$summary" | jq -r \
   def opened: if .source == "status" then (.opened_epoch // null)
               elif (.hold_age_days | type) == "number" then $now - (.hold_age_days * 86400)
               else null end;
-  ($now | strftime("%Y-%m-%d")) as $today
+  # Put-off dates come due on the local day of this machine.
+  ($now | strflocaltime("%Y-%m-%d")) as $today
   | def past_due: (.hold_until // "") as $d | $d != "" and $d <= $today;
   def aged_out: ((.hold_until // null) == null or (.source == "status" and (past_due | not)))
     and (age_days | type) == "number" and age_days >= $max_age;

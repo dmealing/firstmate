@@ -176,6 +176,15 @@ test_replayed_close_passes_the_answers() {
   pass "a close finished after an interrupted cleanup passes the answers too"
 }
 
+wait_plan_refresh_idle() {  # <case-dir>
+  local i=0
+  while [ -e "$1/state/.plan-refresh.wanted" ] || [ -e "$1/state/.plan-refresh.lock" ]; do
+    i=$((i + 1))
+    [ "$i" -lt 100 ] || fail "plan refresh did not finish within 10s"
+    sleep 0.1
+  done
+}
+
 test_done_command_passes_the_answers() {
   local case_dir
   case_dir=$(plan_case finish-done ship)
@@ -185,6 +194,7 @@ test_done_command_passes_the_answers() {
   assert_equals "done" "$(backlog_row_state "$case_dir")" "the row did not close"
   assert_finished "$case_dir" "$PR" "done"
   # A command that does not close the row reaches no Plan write.
+  wait_plan_refresh_idle "$case_dir"
   : > "$case_dir/work-axi.log"
   ! run_home_script "$case_dir" fm-tasks-axi.sh "done" no-such-task > /dev/null 2>&1 \
     || fail "closing an unknown row succeeded"

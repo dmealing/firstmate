@@ -11,7 +11,7 @@ Start with the directory layout, then use the setting reference for the behavior
 | Task windows and worker tools | [Runtime backend](#runtime-backend-configbackend--fm_backend) and [harness support](#harness-support) |
 | Worker permissions, accounts, or environment | [Codex approval review](#codex-automatic-approval-review), [Claude permission mode](#claude-permission-mode-configclaude-permission-mode), [permission prompts](#permission-prompts-configpermission-prompts), [Codex permission mode](#codex-permission-mode-configcodex-permission-mode), [persistent managed-policy failover](#persistent-managed-policy-failover), [Claude worker compact window](#claude-worker-compact-window-configclaude-compact-window), [Claude worker start-prompt trim](#claude-worker-start-prompt-trim-configclaude-worker-plugins-off), [Claude lean worker profile](#claude-lean-worker-profile-configclaude-worker-lean), [Claude worker Remote Control](#claude-worker-remote-control-configworker-remote-control), [worker account pin](#worker-account-pin-configclaude-account-configpi-account), [several Claude accounts](#several-claude-accounts-configclaude-accounts), [several Codex accounts](#several-codex-accounts-configcodex-accounts), [worker tool exclusions](#worker-tool-exclusions-configcrew-exclude-tools), [worker launch environment](#worker-launch-environment-configlaunch-env-allowlist), and its [Orca environment source](#orca-environment-source-configlaunch-env-tmux-session) |
 | Launching a primary session or using a built-in skill | [Requirements](#requirements) and [built-in skills](#built-in-skills) |
-| Backlog, preferences, and memory | [Backlog backend](#backlog-backend-taskstoml--configbacklog-backend), [queue order](#queue-order-dataqueue-order), [captain preferences](#captain-preferences-datacaptainmd--datacaptain-sharedmd), [external memory tiers](#external-memory-tiers-memory-layering-section), [record export](#record-export-configrecord-export-root), [local worker run log](#local-worker-run-log), [startup memory budget](#startup-memory-budget-configstartup-memory-budget), [stow guard](#stow-guard-configstow-guard), and [notes audit](#notes-audit-confignotes-auditjson) |
+| Backlog, preferences, and memory | [Backlog backend](#backlog-backend-taskstoml--configbacklog-backend), [queue order](#queue-order-dataqueue-order), [captain preferences](#captain-preferences-datacaptainmd--datacaptain-sharedmd), [external memory tiers](#external-memory-tiers-memory-layering-section), [record export](#record-export-configrecord-export-root), [startup memory budget](#startup-memory-budget-configstartup-memory-budget), and [stow guard](#stow-guard-configstow-guard) |
 | Supervision and presentation | [Pi supervision branch](#pi-supervision-branch), [supervisor session marker](#supervisor-session-marker-fm_supervisor_session), [supervision host](#supervision-host-configsupervision-host), [Codex native Stop park](#codex-native-stop-park-configcodex-stop-park), [away standing-order dispatch](#away-standing-order-dispatch-configaway-standing-dispatch), [warm-cache compaction](#warm-cache-compaction-configwarm-compact), [freshness gate](#freshness-gate-configfm-ask-freshness), and [Calm preference](#calm-preference-configcalm) |
 | Persistent secondmates | [Secondmate routes](#secondmate-routes-datasecondmatesmd), [secondmate estate hold](#secondmate-estate-hold-stateestate-holdjson), and [Claude lean secondmate profile](#claude-lean-secondmate-profile-configclaude-secondmate-lean) |
 | Review bots on owned GitHub pull requests | [Contribution review bots](#contribution-review-bots-configcontribution-review-bots) |
@@ -95,7 +95,7 @@ These settings are captain-only:
 - Merge posture: `project.<name>.yolo`.
 - Deploy posture: `auto-deploy`.
 - Settings that run a command: `watch.env`, `wedge-alarm`, `nm-home-resolver`, `self-update-source`, and `watched-tools.json`.
-- Settings that loosen a safety boundary: `wedge-evidence-guards`, `claude-permission-mode`, `permission-prompts`, `codex-permission-mode`, `codex-approval-mode`, `launch-env-allowlist`, `dispatch-never-send`, `voice-read-deny`, `voice-read-scope`, `external-review-backup`, `crew-exclude-tools`, `claude-worker-plugins-off`, `herdr-lifecycle-spawn-guard`, `contribution-issue-replies`, `away-standing-dispatch`, and `gate-skip-projects`.
+- Settings that loosen a safety boundary: `wedge-evidence-guards`, `claude-permission-mode`, `permission-prompts`, `codex-permission-mode`, `codex-approval-mode`, `launch-env-allowlist`, `dispatch-never-send`, `voice-read-deny`, `voice-read-scope`, `external-review-backup`, `crew-exclude-tools`, `claude-worker-plugins-off`, `herdr-lifecycle-spawn-guard`, `contribution-issue-replies`, `away-standing-dispatch`, `gate-skip-projects`, `private-names-list`, and `public-privacy-allow`.
 
 `set` refuses them without an explicit `--captain` flag, which a caller passes only on the captain's own instruction, as the captain's own settings page does.
 This list and the catalog's `captain` field must agree; `tests/fm-settings.test.sh` fails when a setting is in one and not the other.
@@ -505,7 +505,7 @@ Both choices are local to each Firstmate home and are not part of secondmate inh
 
 The optional, local, gitignored `config/dispatcher` file opts this home in to the [dispatcher](dispatcher.md), which gives each wake to a script or to one fresh decision conversation instead of the live session.
 The file may be empty or hold one line with the Claude model name or alias for the decisions; an empty file means `opus`.
-It takes effect only while the dispatcher service runs, and it needs `config/fleet-ledger` and `config/quarterdeck` (or legacy `config/attention-ledger`).
+It takes effect only while the dispatcher service runs, and it needs `config/fleet-ledger` and `config/quarterdeck`.
 The model is read at each decision, and removing the file makes the service hand the wakes back and stop.
 Absent, supervision is unchanged.
 `FM_DISPATCHER_LOOK_LIMIT_SECS` in the service's environment sets how long a task can go without a model look (default 14400, four hours); `bin/fm-dispatcher.sh` documents it with the other settings.
@@ -670,7 +670,7 @@ Either would place a row In flight without a task record, status file, or inbox,
 The wrapper still passes through the documented direct transition `tasks-axi start <id>`.
 Completion refuses to report success until the item is closed, and session start reconciles this home's own books after an interrupted run.
 
-Firstmate dispatches ready work in the order `bin/fm-tasks-axi.sh ready` lists it: this home's explicit queue order (`data/queue-order`) first, then highest backlog priority first (0, then 1, through 4), with an item that has no priority counted as normal (2) and backlog order kept within one priority.
+Firstmate dispatches ready work in the order `bin/fm-tasks-axi.sh ready` lists it: in a home the Plan copies, the tasks the Plan lists as ready first, in the Plan's order; then this home's explicit queue order (`data/queue-order`); then highest backlog priority first (0, then 1, through 4), with an item that has no priority counted as normal (2) and backlog order kept within one priority.
 `tasks-axi ready` itself lists backlog order, so the wrapper and the session-start digest's ready and held groups apply that order ([`bin/fm-tasks-axi-lib.sh`](../bin/fm-tasks-axi-lib.sh) `fm_tasks_axi_ready_by_priority` and `fm_tasks_axi_order_task_list`).
 The Quarterdeck answers that set a priority and update the queue order are owned by [Quarterdeck](quarterdeck.md).
 
@@ -678,7 +678,7 @@ The Quarterdeck answers that set a priority and update the queue order are owned
 
 Each home may keep a durable explicit order of queued and held task ids at `data/queue-order`, one task id per line.
 On read, blank lines and `#` comments are ignored, duplicate ids keep their first occurrence, and any id that has closed, moved to unheld in-flight work, or vanished from the backlog drops out silently.
-Items listed in `data/queue-order` come first in that exact order, ahead of any unlisted items regardless of backlog priority.
+Items listed in `data/queue-order` come first in that exact order, ahead of any unlisted items regardless of backlog priority, and after the Plan's ready tasks where the Plan copies this home.
 Unlisted items keep their current order after the listed ones: highest backlog priority first (0 through 4, normal 2) and backlog order within a priority for ready work, or existing order for held work.
 
 When Quarterdeck applies a `Do it now` or `Next` release, it sets the backlog priority (0 or 1) and updates `data/queue-order` atomically under the shared queue-order lock (`bin/fm-queue-order-lib.sh`): `Do it now` moves the task to position 1, and `Next` places it right after any leading priority-0 tasks (or, when `data/queue-order` is currently empty, after any existing queued priority-0 tasks in backlog order).
@@ -972,10 +972,8 @@ See [`fleet-ledger.md`](fleet-ledger.md) for the opt-in setup, record contract, 
 ## Quarterdeck (config/quarterdeck)
 
 The presence of `config/quarterdeck` publishes this home's captain calls to Quarterdeck, carries the captain's answers from it back into the backlog, and has firstmate keep the page's server running.
-Its optional `key=value` lines tune the page command, server, link, home identity, and automatic re-check; see [`quarterdeck.md`](quarterdeck.md) for the settings, the contract, and its limits.
-`config/attention-ledger` remains accepted as a compatibility alias for one release when `config/quarterdeck` is absent.
-Move it with `mv config/attention-ledger config/quarterdeck` rather than creating an empty `config/quarterdeck`, which shadows the old file and drops its settings.
-Absent both files, each producer performs one file test and nothing else.
+Its optional `key=value` lines tune the page command, server, link, home identity, automatic re-check, and whether questions are written [straight to the Plan](quarterdeck.md#questions-in-the-plan); see [`quarterdeck.md`](quarterdeck.md) for the settings, the contract, and its limits.
+Absent the file, each producer performs one file test and nothing else.
 
 ## Firstmate role (config/firstmate-role)
 
@@ -1040,7 +1038,7 @@ The flag is a home-local preference and is not inherited by secondmate homes.
 ## Process-event publish once (config/procevent-publish-once)
 
 The optional local, gitignored `config/procevent-publish-once` presence flag opts this home into publishing a queued process-event result once.
-It is off by default for most sources: with the file absent, `bin/fm-procevent.sh reconcile` republishes every non-Quarterdeck captured result without a handled acknowledgement on every call, while Quarterdeck captures (`quarterdeck`, or legacy `attention` while registered) always deduplicate against an identical still-queued wake so one press makes one event.
+It is off by default for most sources: with the file absent, `bin/fm-procevent.sh reconcile` republishes every non-Quarterdeck captured result without a handled acknowledgement on every call, while Quarterdeck captures always deduplicate against an identical still-queued wake so one press makes one event.
 With it present, `reconcile` checks under the wake-queue lock for a `check` row with the same source, sequence, and payload for every source and appends only when none is queued, so a duplicate never reopens the watcher-down recovery marker and a row that is gone is published again until the handled acknowledgement arrives.
 The flag is a home-local preference and is not inherited by secondmate homes.
 
@@ -1333,19 +1331,6 @@ The optional local, gitignored `config/pipeline-spend` presence flag opts this h
 When the flag is absent, teardown skips recording and the recorder exits before reading task metadata, no-mistakes state, or the spend ledger.
 An existing ledger is left untouched while recording is disabled.
 
-## Local worker run log
-
-Firstmate automatically logs ship and scout tasks that run on `pi` or `pi-signed` into one shared append-only JSONL ledger (`fm-local-run.v1`).
-When `bin/fm-spawn.sh` overwrites an existing task record on relaunch or harness switch, it preserves the original spawn epoch (`first_spawn_epoch`) and prior harness and model history (`prior_harnesses`), and appends a `switched` entry if the task moves off `pi` or `pi-signed`.
-`bin/fm-park.sh` appends a `park` entry when a qualifying lane parks on review, and `bin/fm-teardown.sh` appends a `teardown` entry under the task metadata lock immediately before removing the steering inbox and task record.
-
-Every home on the machine appends to `${XDG_STATE_HOME:-$HOME/.local/state}/firstmate/local-worker-runs.jsonl`.
-No per-home setting redirects or disables the ledger.
-
-Writes serialize on `<ledger>.lock` with a bounded 5-second wait and refuse symlinked ledger targets.
-Logging is best effort: an unwritable path, missing `jq`, or lock timeout warns on stderr and never blocks or fails spawn, park, or teardown.
-[`bin/fm-local-run-log-lib.sh`](../bin/fm-local-run-log-lib.sh) owns the exact `fm-local-run.v1` field schema and writer mechanics.
-
 ## No-mistakes home resolver (config/nm-home-resolver)
 
 The optional local, gitignored `config/nm-home-resolver` file opts this home into finding each task's no-mistakes home through a site-provided resolver, for sites that run one no-mistakes daemon per isolated workspace, each against its own `NM_HOME`.
@@ -1438,11 +1423,11 @@ Routine replies do not display the overall label, even when recording is enabled
 
 ## Validation start spacing (config/validation-admit)
 
-Every no-mistakes ship brief tells its worker to run `bin/fm-validation-admit.sh --wait 480` before the `no-mistakes axi run` that starts a new run, and to go on when it returns.
+Every no-mistakes ship brief tells its worker to run `bin/fm-validation-admit.sh --wait 480` before the `no-mistakes axi run` that starts a new run, and to go on when it returns an admit or defer verdict; its one refusal is the [private-names check](#private-names-list-configprivate-names-list).
 The check first spaces starts, then judges host load and available memory.
 Start spacing: one machine-wide file (`FM_VALIDATION_START_FILE`, default `${XDG_STATE_HOME:-$HOME/.local/state}/firstmate/validation-start`) holds the latest reserved start slot, and a run waits until 90 seconds (`FM_VALIDATION_START_SPACING`) after it, because the 1-minute load average lags a freshly started run by about a minute and cannot see it.
 Start spacing is not a run queue: it keeps no order, no waiting list, and no per-project or per-home state, and a missing, unreadable, malformed, or out-of-range file never blocks a run.
-It then waits, with jitter, while this host's 1-minute load average is over 2.5 times its logical core count or available memory (`MemAvailable` on Linux, available memory from `hw.memsize` and `kern.memorystatus_level` on macOS) is under 8 GB; an unreadable probe is not judged and admits, and it never forbids a start.
+It then waits, with jitter, while this host's 1-minute load average is over 2.5 times its logical core count or available memory (`MemAvailable` on Linux, available memory from `hw.memsize` and `kern.memorystatus_level` on macOS) is under 8 GB; an unreadable probe is not judged and admits, and the headroom judgement never forbids a start.
 
 The optional local, gitignored `config/validation-admit` file overrides either limit for this home and is not inherited by secondmate homes.
 The file may hold optional `key=value` lines (`max-load1=<number>` for an explicit 1-minute load limit, `min-avail-gb=<number>` for minimum available memory in GB); blank lines and `#` comments are ignored, and an unusable value keeps its default.
@@ -1479,6 +1464,21 @@ The optional local, gitignored `config/gate-skip-projects` file lists registered
 When the file is absent, no project may skip the gate through `bin/fm-gate-skip.sh`.
 The file is home-local, captain-only, and not inherited by secondmate homes; real project names belong only in this private file, never in tracked files.
 Every allowed skip appends one JSON line to `state/gate-skips.jsonl`, inspectable with `bin/fm-gate-skip.sh list`; `bin/fm-gate-skip.sh` owns the safety checks, log fields, and exit codes.
+
+## Private-names list (config/private-names-list)
+
+The optional local, gitignored `config/private-names-list` file holds the path to a newline-delimited extended-regex private-names list.
+When the file is absent, `bin/fm-private-names.sh` does nothing unless the machine-wide check (`bin/fm-public-privacy.sh`) is installed, in which case a missing or unreadable list refuses publication to public or unknown repositories in every mode.
+When the list cannot be read, or matches what a public repository would receive, these refuse and report only file and line numbers: the per-task pre-push hook that `bin/fm-git-strip-ai-trailers.sh install` writes, `bin/fm-validation-admit.sh`, `bin/fm-gate-skip.sh check`, and `bin/fm-pr-merge.sh`.
+A false match on a line, file name, or branch name can be overridden with the `bin/fm-private-names.sh allow <hash> --reason "<why>"` command that the stop message prints, which stores only that hash with reason, time, and task in one machine-wide private `state/private-names-allow.jsonl` file read by every stop; a changed line or name is checked again.
+The optional local, gitignored `config/public-privacy-allow` file clears harmless host or account names globally so they do not trigger repeated false stops.
+[`bin/fm-public-privacy.sh`](../bin/fm-public-privacy.sh) installs the machine-wide Git 2.54+ hooks (covering validation-service pushes, commits, branch names, home paths, host name, and account name, report-only outside `axi-toolkit` until `hook.fm-public-privacy.enforce` changes) and the `gh` wrapper that blanks private text in public pull request titles and descriptions, and refuses a public `gh pr create` or `gh pr edit` whose text it cannot read.
+The check reads the added lines, added or renamed file names, and message of every commit, and the merge step also reads the pull request's title and body and the caller's merge arguments.
+All four stops share one visibility lookup for GitHub, GitLab, and Forgejo (using origin's visibility for local path or `file://` push destinations): private repositories are skipped, and public or unknown ones are checked.
+On GitLab and Forgejo, the merge check requires the pull request head to exist in the local worktree and refuses otherwise.
+The per-task hooks do not cover Gerrit publishing or external-review uploads; pushes the validation service makes itself are covered once `bin/fm-public-privacy.sh install` is active.
+Secondmate homes inherit the file, which carries only the path, so the path must be readable in each home.
+The file is captain-only, no list ships in tracked code, and [`bin/fm-private-names.sh`](../bin/fm-private-names.sh) owns exact flags, visibility checks, and exit codes.
 
 ## PR-ready line after green (config/ready-after-green)
 
@@ -1693,9 +1693,9 @@ The optional local, gitignored `config/open-decision-reminders` presence flag en
 On each poll, the watcher queues at most one `check: open decision overdue: <task> key=<key> age=<seconds>s` wake for the oldest eligible overdue key, independently of pane state or supervision-branch classification.
 Declared `paused:` waits and tasks already held for the captain are exempt.
 A `captain-hold-<task>-<n>` key, which a secondmate's `bin/fm-captain-hold.sh hold` relays on its parent channel, is exempt by that key prefix alone, because the captain already holds that decision.
-When that hold was set with `--until YYYY-MM-DD`, the relayed line carries a structured `[until=YYYY-MM-DD]` field before its first colon, and the key re-arms from 00:00 UTC on that date; a malformed field re-arms it at once.
+When that hold was set with `--until YYYY-MM-DD`, the relayed line carries a structured `[until=YYYY-MM-DD]` field before its first colon, and the key re-arms when that date starts on the machine's local calendar; a malformed field re-arms it at once.
 Note text never decides either exemption.
-With the flag present, the watcher also queues one `check: captain hold <task> recheck due <YYYY-MM-DD>` wake per main-home captain hold and `--until` date, once that date arrives (00:00 UTC), so the first mate can re-validate the deferred call.
+With the flag present, the watcher also queues one `check: captain hold <task> recheck due <YYYY-MM-DD>` wake per main-home captain hold and `--until` date, once that date starts on the machine's local calendar, so the first mate can re-validate the deferred call.
 The date comes from the backlog's structured `hold_until` field of a `captain`-kind hold, never from note text; undated holds and answered (Done) rows never fire.
 Each task-and-date pair fires once and survives watcher restarts, and a hold re-held with a new date fires again on that date.
 The backlog is read at most every five minutes.
@@ -1924,61 +1924,6 @@ Optional lines are `tokens=<n>` and `hours=<n>`.
 An unusable value keeps its default.
 Remove the file to turn the ask off.
 The script header owns the transcript read, the state file, and the block message.
-
-## Notes audit (config/notes-audit.json)
-
-The notes audit is a report-only review of every curated note this home and its local secondmate homes keep, plus the operator's agent memory, run on a local model with no paid API.
-The [`notes-audit` skill](../.agents/skills/notes-audit/SKILL.md) owns the audit procedure, and [`bin/fm-notes-audit.sh`](../bin/fm-notes-audit.sh)'s header owns its local-model gate, inventory, cadence check, and report path.
-Without `config/notes-audit.json` the audit refuses to run, and nothing else changes.
-
-```json
-{
-  "harness": "pi",
-  "model": "<pi provider>/<model id>",
-  "anchor": "2026-01-04",
-  "memory_dirs": ["<absolute directory holding a memory index and notes>"],
-  "local_hosts": ["<hostname of a machine you run>"]
-}
-```
-
-| Field | Meaning |
-| --- | --- |
-| `harness` | Optional; must be `pi`, the default. |
-| `model` | Required; a model of a provider that this machine's pi `models.json` declares with a `baseUrl` on a local address. |
-| `anchor` | Optional Sunday the fortnight counts from; default `2026-01-04`. |
-| `memory_dirs` | Optional extra memory directories; each one's `*.md` files are audited. |
-| `local_hosts` | Optional hostnames to treat as local besides loopback and private address literals. |
-
-Run `bin/fm-notes-audit.sh profile` to check the profile's shape and the model reference without contacting a server.
-Run `bin/fm-notes-audit.sh check` to confirm the model is local and its server answers.
-The audit writes `data/notes-audit/<date>.md` and never changes a note.
-
-Firstmate never installs the schedule; the operator installs one that fires every Sunday and lets `run --if-due` skip the off-week.
-A crontab line, with the home and code paths filled in:
-
-```cron
-0 7 * * 0 FM_HOME=<home> <firstmate>/bin/fm-notes-audit.sh run --if-due
-```
-
-Or a systemd user timer and service pair:
-
-```ini
-# ~/.config/systemd/user/fm-notes-audit.timer
-[Timer]
-OnCalendar=Sun *-*-* 07:00:00
-Persistent=true
-
-[Install]
-WantedBy=timers.target
-
-# ~/.config/systemd/user/fm-notes-audit.service
-[Service]
-Type=oneshot
-Environment=FM_HOME=<home>
-ExecStart=<firstmate>/bin/fm-notes-audit.sh run --if-due
-```
-
-Enable the pair with `systemctl --user enable --now fm-notes-audit.timer`.
 
 ## Self-update source (config/self-update-source)
 
@@ -2884,6 +2829,7 @@ With the flag absent, every Claude command line Firstmate builds carries inline 
 The entry follows any `GIT_CONFIG_*` entries the worker inherits, so an inherited scoped `credential.helper` still applies to the worker and to the repository's own hooks, such as a git-lfs `pre-push`; an inherited `GIT_CONFIG_COUNT` that is not a decimal number, or that leaves no room for another entry within Git's signed int, stops the launch before the worker runs.
 T3 Code owns its provider command and cannot carry Claude's inline setting, but its per-worktree environment overlay selects the same Git hook; [`t3code-backend.md`](t3code-backend.md#active-limits) owns that backend limit.
 When the flag is present, Claude launches omit those attribution-off settings, Devin worker configs keep the user config's `attribution` setting (Devin's default is on), and fleet launches do not install or select the strip hooks, so Git uses the repository's configured hooks directly.
+A configured [private-names list](#private-names-list-configprivate-names-list) still installs the per-task hooks, for its pre-push check only.
 Cortex Code has no attribution switch and its model writes a `Generated with Snowflake CoCo` line and a `Co-authored-by: Snowflake CoCo` trailer itself, so the strip hooks are the only mechanism that removes them from a Cortex worker's commits.
 `bin/fm-git-strip-ai-trailers.sh` owns the identities, the install, and chaining the hooks of whichever repository git is running in, including when `git -c core.hooksPath` supplies the pane's hook override, so a project hook such as husky still runs when stripping is enabled.
 A repository whose config sets `core.hooksPath` to the empty string runs no project hook, as in plain git; if the wrapper otherwise cannot resolve that repository's hooks directory, the git operation fails rather than silently skipping a project hook such as a pre-push guard.
@@ -2944,8 +2890,12 @@ Firstmate cannot see which part of a worker's life uses the resource, so the num
 [`bin/fm-project-capacity-lib.sh`](../bin/fm-project-capacity-lib.sh) owns the file format, what holds a place, and why concurrent spawns cannot both take the last one.
 
 A fresh ship or scout spawn also asks the Plan whether its queued task may start, and only an item this home holds in the Plan is honoured.
+The same spawn is also refused while the task, its epic, or its initiative has an open Plan hold of any kind except `capacity` ("Waits its turn"); a `capacity` hold alone never stops a start.
+An open hold with an `until` date is in force only while that date is after today's local date, matching `tasks-axi ready`.
+Lifting the hold lets the task start with no other step.
+`bin/fm-tasks-axi.sh ready` and the session-start digest's ready group leave out the same held tasks.
 When the Plan refuses, the task stays queued with one `deferred:` line giving the Plan's reason, and the spawn exits 75 like a capacity deferral.
-A missing, older, or failed Plan check, or one the Plan cannot answer for this home, starts the task as before and records that it was skipped.
+A missing, older, or failed Plan check, or one the Plan cannot answer for this home, starts the task as before and records that it was skipped; a start or the ready list that cannot read the Plan warns once on stderr and goes on as before.
 A relaunch never asks the Plan and is never blocked by it. [`bin/fm-plan-start-lib.sh`](../bin/fm-plan-start-lib.sh) owns the exact check and its record.
 
 In a home the Plan lists, every ship or scout launch also shows the worker its task's numbered Plan checks, and finishing the task passes the worker's answers back, except for a task discarded, declined, or superseded.
@@ -4209,7 +4159,7 @@ Discovery is never a timer.
 Each registered source has its own child process blocking on that source.
 On every cycle, the watcher's `reconcile`:
 
-- Republishes every captured result without a durable handled acknowledgement, except Quarterdeck captures (`quarterdeck`, or legacy `attention` while registered) and homes with [`config/procevent-publish-once`](#process-event-publish-once-configprocevent-publish-once), which skip a result whose identical `check` wake is still queued.
+- Republishes every captured result without a durable handled acknowledgement, except Quarterdeck captures and homes with [`config/procevent-publish-once`](#process-event-publish-once-configprocevent-publish-once), which skip a result whose identical `check` wake is still queued.
 - Restarts a source whose owner is gone.
 - Stops this home's runner if its registration disappeared unexpectedly.
 
@@ -4555,7 +4505,7 @@ A declared wait that still holds, an open question or hold, a deliberate stop, a
 A gone session behind a pause with no `until` time is not relaunched: without `config/progress-sweep` it is recorded as stalled and reported once, and with it the heartbeat sweep owns it.
 The header of `bin/fm-progress-sweep.sh` owns the rules and the `state/<id>.stall` record, and `bin/fm-fleet-snapshot.sh` publishes it as each task's `stall` field.
 Secondmates and remote task records are out of scope.
-Set `FM_STALL_SECS=0` to turn this off.
+Set `FM_STALL_SECS=0` to turn this off; `bin/fm-look.sh` still uses 3600 seconds then, so a stuck agy worker is never hidden.
 
 ## Heartbeat progress sweep (config/progress-sweep)
 
@@ -4563,8 +4513,10 @@ The optional local, gitignored `config/progress-sweep` presence flag opts this h
 It is off by default: with the file absent, `bin/fm-watch.sh` never runs the sweep and its heartbeat behaves exactly as before.
 With it present, each heartbeat runs `bin/fm-progress-sweep.sh --clear --defer-refusal-mark` with no model call.
 `bin/fm-progress-sweep.sh` (read-only without `--clear`) is the single owner of which items are orphaned or auto-clearable: every In-flight item, and every Queued item `tasks-axi ready` lists, must carry exactly one typed reason it is not progressing (such as a blocker, a hold, a declared wait, a live working or paused worker, the grace window, a wait for approval, or full capacity; the script header owns the full list), and an item with none is an orphan.
-Under `--clear`, the sweep automatically puts away local paused or finished ship and scout jobs that have no live session - except jobs awaiting their own validation, an open PR or review, or an open captain question - by running `bin/fm-teardown.sh <id> --keep-branch --reason "<reason>"`, and automatically retries already-merged jobs whose earlier cleanup was refused through ordinary `bin/fm-teardown.sh <id>` once the merged proof holds.
-Cleared jobs leave their kept branch (saving detached-HEAD commits onto a named kept branch first), return their working copy, park or create their Queued backlog item with its existing reason and optional `--until` date, and keep their archived status log and resume notes under `data/<id>/` so a later start continues from the kept branch; successful clears emit no wake and spend no model call.
+Under `--clear`, the sweep automatically puts away local paused or finished ship and scout jobs that have no live session - except jobs awaiting their own validation, an open PR or review, or an open captain question - by running `bin/fm-teardown.sh <id> --keep-branch --reason "<reason>"`, and automatically cleans up eligible merged jobs through ordinary `bin/fm-teardown.sh <id>` once the merged proof holds.
+A merged worker with an unfinished status (working, paused, blocked, needs-decision, captain-held, resolved, or any non-done line written after the merge) while alive or asleep under idle exit, an open decision while alive or stopped on purpose, an unread steering instruction while alive, or a positive busy reading (`bin/fm-busy-lib.sh`) while alive is left alone until it says done or ends with nothing outstanding; a session that died unfinished or with an open decision and no stop-on-purpose record (review park or idle exit) is reported as `worker-dead-post-merge`, not cleaned up (`fm_merged_cleanup_check` in `bin/fm-merge-outcome-lib.sh` is shared with `bin/fm-park.sh` and the merge watch).
+A busy read that exceeds its bound leaves the worker as unreadable, and a live worker with no post-merge `done:` and no review park is removed only after the `FM_PROGRESS_GRACE_SECS` window, whichever of those callers asks.
+Cleared jobs leave their kept branch (saving detached-HEAD commits onto a named kept branch first), return their working copy, park or create their Queued backlog item with its existing reason and optional `--until` date, and keep their archived status log and resume notes under `data/<id>/` so a later start continues from the kept branch; every removal queues one line `check: auto-cleared <id>: <reason>` for the home's mate, and `state/.auto-cleared-<id>` keeps that line due until it is queued, so a cut-off sweep still reports it.
 Uncommitted or untracked work, or another genuine teardown refusal, never forces, stashes, or discards: the watcher queues `check: auto-clear-refused <id>: <reason>` once per refusal (tracked by `state/.auto-clear-refused-<id>`), and a failed read of live sessions leaves every task untouched.
 The heartbeat queues each remaining orphan once as `check: progress-orphan <id> <reason>` and re-queues it after firstmate acknowledged it without giving the item a reason; an orphan or refusal is never absorbed and resets the heartbeat backoff.
 A sweep that cannot read its structured sources, or that exceeds `FM_PROGRESS_SWEEP_TIMEOUT_SECS` (default 60), is itself queued once as `check: progress-sweep failed`.
@@ -4639,8 +4591,8 @@ FM_RECONCILE_REQUEST_MAX_BYTES=1048576   # maximum captured Bearings or fleet sn
 FM_HEARTBEAT=600        # base seconds between heartbeat scans; no-change heartbeats are absorbed while idle
 FM_HEARTBEAT_MAX=7200   # heartbeat backoff cap
 FM_PROGRESS_SWEEP_TIMEOUT_SECS=20   # seconds bounding the whole heartbeat progress sweep in a home with config/progress-sweep; a cut sweep queues `check: progress-sweep failed`; invalid or zero values use 20
-FM_PROGRESS_GRACE_SECS=600   # seconds after the newest status-log, task-record, or steering-inbox write during which an In-flight item counts as progressing (grace) to bin/fm-progress-sweep.sh
-FM_STALL_SECS=$FM_BUSY_TURN_MAX_SECS   # seconds without progress before a live worker counts as stalled ("Stalled workers" above); 0 turns stall recovery off
+FM_PROGRESS_GRACE_SECS=600   # seconds after the newest status-log, task-record, or steering-inbox write during which an In-flight item counts as progressing (grace) to bin/fm-progress-sweep.sh, and a live merged worker is not removed
+FM_STALL_SECS=$FM_BUSY_TURN_MAX_SECS   # seconds without progress before a live worker counts as stalled ("Stalled workers" above); 0 turns stall recovery off (fm-look still uses 3600)
 FM_STALL_ACTION_SECS=900   # seconds bounding one automatic relaunch of a stalled worker
 FM_STALL_WAIT_COMMANDS="no-mistakes fm-validation-admit.sh"   # command names that may wait without using CPU; a live worker running one is not stalled; add a machine-local queue client here (config/watch.env)
 FM_INACTIVE_RECONCILE_SECS=900  # 60..1800-second watcher cadence and inactivity threshold; locked session start also requests an immediate scan in the deferred worker
@@ -4884,10 +4836,9 @@ Firstmate's skills live in two separate places with different audiences:
   Every one of these assumes a live firstmate home and is meaningless, or actively misleading, installed anywhere else, so each carries `metadata.internal: true` in its frontmatter.
   That flag hides them from installer discovery (tools like the [skills.sh](https://skills.sh) `npx skills add` installer) without affecting how firstmate itself loads them - frontmatter metadata is inert to the agent's own skill loader.
 - `skills/` - public, installer-facing skills meant to be installed standalone into any project, independent of firstmate.
-  Each one except `skills/topic-session` (below) is a self-contained skill with no dependency on firstmate's paths, tools, or vocabulary.
-  The generic one is `skills/stow`, a session-knowledge-sweep skill that routes findings by explicit instruction first, then existing local conventions, then a private `.stow-notes.md` fallback, and curates tiered entries through decay, local archival, and user-approved on-demand offload proposals.
+  Each one is a self-contained skill with no dependency on firstmate's paths, tools, or vocabulary.
+  Today that is `skills/stow`, a session-knowledge-sweep skill that routes findings by explicit instruction first, then existing local conventions, then a private `.stow-notes.md` fallback, and curates tiered entries through decay, local archival, and user-approved on-demand offload proposals.
   It intentionally shares no code with the firstmate-internal `.agents/skills/stow` it is named after, so the two can evolve independently.
-  `skills/topic-session` is the one public skill that needs a firstmate: it drives `bin/fm-topic.sh` for a topic chat ([docs/topic-sessions.md](topic-sessions.md)).
 
 ## Related documentation
 
@@ -4895,7 +4846,6 @@ Firstmate's skills live in two separate places with different audiences:
 - [docs/extension-bindings.md](extension-bindings.md) - maintainer architecture for the narrow trusted external `process-event-adapter/1` package, binding, handshake, and evidence boundary.
 - [docs/remote-secondmates.md](remote-secondmates.md) - current setup, routing, transfer, recovery, and safety behavior for whole-home remote second mates.
 - [docs/calm.md](calm.md) - current `/calm` behavior on Pi and Claude Code and its supported presentation limits.
-- [docs/topic-sessions.md](topic-sessions.md) - topic sessions: a clean chat that hands requests to firstmate through the captain inbox and reads the answer back, with the trust rule for relayed requests.
 - [docs/voice-relay.md](voice-relay.md) - the optional spoken interface: setup on both machines, measured round-trip cost, what a spoken answer may read, and what this build does not do yet.
 - [docs/dispatcher.md](dispatcher.md) - the opt-in dispatcher that gives each wake to a script or one fresh decision conversation, with its switch-on, check, and switch-back steps.
 - [docs/fleet-ledger.md](fleet-ledger.md) - the opt-in activity ledger outside tools can read to follow a home's tasks, and its record contract.

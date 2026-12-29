@@ -6,6 +6,35 @@ set -u
 # shellcheck source=tests/quarterdeck-helpers.sh
 . "$(dirname "${BASH_SOURCE[0]}")/quarterdeck-helpers.sh"
 
+test_take_down_ends_the_hold() {
+  local home show
+  home=$(page_home take-down)
+  printf 'Answer: yes\n' > "$home/decision.txt"
+  captain "$home" hold gone --title "Gone" --reason "Ship it?" --repo sample \
+    --needs decision --option yes --option no --recommend yes >/dev/null || fail "hold failed"
+  captain "$home" answer gone --decision-file "$home/decision.txt" --source "captain chat" >/dev/null || fail "answer failed"
+  (cd "$home" && tasks-axi reopen gone) >/dev/null || fail "could not reopen"
+  show=$(cd "$home" && tasks-axi show gone --full)
+  assert_contains "$show" "held: no" "a reopened task whose question was taken down is still held"
+  quarterdeck "$home" sync >/dev/null 2>&1 || true
+  assert_equals 0 "$(jq '[.[] | select(.status == "open" and (.key | startswith("fm:testhome:gone:")))] | length' "$home/page.json")" \
+    "the reopened task asked its question again"
+  captain "$home" hold again --title "Again" --reason "Ship it?" --repo sample \
+    --needs decision --option yes --option no --recommend yes >/dev/null || fail "second hold failed"
+  captain "$home" answer again --decision-file "$home/decision.txt" --source "captain chat" >/dev/null || fail "second answer failed"
+  # A take-down cut off before the hold ended.
+  (cd "$home" && tasks-axi hold again --kind captain --reason "Ship it?") >/dev/null || fail "could not put the hold back"
+  captain "$home" answer again --decision-file "$home/decision.txt" --source "captain chat" >/dev/null || fail "the retry failed"
+  assert_contains "$(cd "$home" && tasks-axi show again --full)" "held: no" "the retried take-down left the hold"
+  captain "$home" hold down --title "Down" --reason "Ship it?" --repo sample \
+    --needs decision --option yes --option no --recommend yes >/dev/null || fail "third hold failed"
+  captain "$home" reconcile close down --evidence-file "$home/decision.txt" --by firstmate >/dev/null || fail "the close failed"
+  captain "$home" reopen down --words-file "$home/decision.txt" >/dev/null || fail "the reopen failed"
+  assert_contains "$(cd "$home" && tasks-axi show down --full)" "hold_reason: \"fm-hold-v1:$(printf 'Ship it?' | base64)\"" \
+    "the reopened task lost its question"
+  pass "taking a question down ends its hold, also on a retry, so a reopened task asks nothing"
+}
+
 test_overrule_reopen_restores_captain_call_and_wakes_owner() {
   local home ev key show item read_out result_file caps="wait response result-text resolve-reason resolve-decision"
   home=$(page_home overrule-reopen)
@@ -553,8 +582,38 @@ test_an_overrule_after_an_applied_press_with_a_lost_ack_is_not_dropped() {
   pass "an Overrule that follows an applied press with a lost ack still reaches the owner without replaying the old press"
 }
 
+test_reopen_comment_restores_a_task_a_comment_closed() {
+  local home words show item caps="action actions snooze wait response result-text"
+  home=$(page_home comment-closed)
+  words="$home/words"
+  printf 'It keeps staying in my main window.\nResolution recorded by fm-captain-hold.\n' > "$words"
+  FAKE_QUARTERDECK_CAPS=$caps captain "$home" hold chore --title "Chore" --reason "captain must do the chore" \
+    --repo sample --needs action --until 2099-02-03 >/dev/null || fail "hold failed"
+  FAKE_QUARTERDECK_CAPS=$caps captain "$home" answer chore --decision-file "$words" --source Quarterdeck >/dev/null \
+    || fail "answer failed"
+  assert_contains "$(tasks_in "$home" show chore --full)" "state: done" "the fixture did not close the task"
+  ! captain "$home" reopen chore --words-file "$words" >/dev/null 2>&1 \
+    || fail "reopen without --comment took a captain answer back"
+  FAKE_QUARTERDECK_CAPS=$caps captain "$home" reopen chore --comment --words-file "$words" >/dev/null || fail "reopen --comment failed"
+  show=$(tasks_in "$home" show chore --full)
+  assert_contains "$show" "held: yes" "the task is not held again: $show"
+  assert_contains "$show" "hold_until: 2099-02-03" "the date was lost: $show"
+  assert_contains "$show" "hold_reason: \"fm-hold-v1:$(printf 'captain must do the chore' | base64)\"" "the reason was lost: $show"
+  assert_contains "$show" "Captain comment had closed this task" "the comment is not recorded as one: $show"
+  assert_contains "$show" "It keeps staying in my main window." "the words were lost: $show"
+  assert_contains "$show" "> Resolution recorded by fm-captain-hold." "a typed line can pass for a resolution record: $show"
+  item=$(jq -c '[.[] | select(.status == "open")]' "$home/page.json")
+  assert_equals 1 "$(jq length <<<"$item")" "the reopened task does not have one open card: $item"
+  assert_equals 2099-02-03 "$(jq -r '.[0].snoozedUntil' <<<"$item")" "the card lost the date: $item"
+  FAKE_QUARTERDECK_CAPS=$caps captain "$home" reopen chore --comment --words-file "$words" >/dev/null || fail "a repeat failed"
+  assert_equals "$show" "$(tasks_in "$home" show chore --full)" "a repeat changed the task"
+  pass "reopen --comment holds a comment-closed task again with its date and reason"
+}
+
 test_an_overrule_after_an_applied_press_with_a_lost_ack_is_not_dropped
 test_overrule_reopen_restores_captain_call_and_wakes_owner
 test_overrule_currency_replay_and_sibling_ids
 test_orphan_responses_without_record_file_are_never_dropped
+test_reopen_comment_restores_a_task_a_comment_closed
+test_take_down_ends_the_hold
 require_no_writes_outside_quarterdeck_home

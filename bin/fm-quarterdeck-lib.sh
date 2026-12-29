@@ -8,17 +8,20 @@
 # docs/quarterdeck.md owns the contract these helpers implement.
 #
 #   fm_quarterdeck_config_file <config-dir>
-#       Prints the active flag file path: config/quarterdeck when present, else
-#       the one-release compatibility alias config/attention-ledger when
-#       present; returns 1 when neither exists.
+#       Prints the flag file path config/quarterdeck; returns 1 when it does not
+#       exist.
 #
 #   fm_quarterdeck_enabled <config-dir>
-#       0 when config/quarterdeck or config/attention-ledger exists, 1 else.
+#       0 when config/quarterdeck exists, 1 else.
 #
 #   fm_quarterdeck_conf <config-dir> <key>
 #       Prints the last `<key>=<value>` setting in the active flag file,
 #       trimmed, or nothing. The flag file's presence turns Quarterdeck on; its
 #       optional lines tune it. Blank lines and `#` comments are ignored.
+#
+#   fm_quarterdeck_questions_in_plan <config-dir>
+#       0 when Quarterdeck is on and its flag file says `questions=plan`, so
+#       questions, answers and holds are written straight to the Plan.
 #
 #   fm_quarterdeck_home_id <home> <config-dir>
 #       Prints this home's id: the flag file's `home-id=` when set, else the
@@ -47,8 +50,8 @@
 #
 #   fm_quarterdeck_cli <config-dir>
 #       Prints Quarterdeck's AXI command: the flag file's `cli=` when set and on
-#       PATH, else the first of `firstmate-quarterdeck` and `attention-axi` on
-#       PATH. Returns 1 when none is installed.
+#       PATH, else `firstmate-quarterdeck` when it is on PATH. Returns 1 when
+#       neither is installed.
 #
 #   fm_quarterdeck_without_home <command> [<args>...]
 #       Replaces the calling shell, so call it in a subshell or background job,
@@ -80,8 +83,23 @@
 #       the same task under the same non-zero hold-set stamp, that item's
 #       generation. `answer` and `park` write their resolution record before
 #       the task leaves the captain hold, so an interrupted one raises the
-#       counter while the stamp, and so the call, stay the same. An item whose
-#       occurrence records a replaced question is never reused.
+#       counter while the stamp, and so the call, stay the same. A hold with no
+#       stamp reuses only an item that records the same occurrence. An
+#       item whose occurrence records a replaced question is never reused.
+#       An item the captain replied to in words is the call for as long as the
+#       task asks that exact question, whatever its stamp and occurrence.
+#
+#   fm_quarterdeck_question <question>
+#       The form of a question an item record keeps, for exact comparison.
+#
+#   fm_quarterdeck_replied <state> <task-id> <question>
+#       Prints `<key-occurrence>:<stamp>` of the item of <task-id> on which the
+#       captain replied to exactly <question>, 1 when there is none.
+#
+#   fm_quarterdeck_call_occurrence <key-occurrence>
+#       The call's own occurrence behind a key occurrence. A key of 1000 or
+#       more is a card an earlier version published again for the same call:
+#       the call's occurrence times 1000, plus a count.
 #
 #   fm_quarterdeck_replaced <record-json> <occurrence>
 #       0 when the record's resolution for <occurrence> is the reconcile
@@ -118,11 +136,6 @@
 #   fm_quarterdeck_source_id <home-id>
 #       Prints the answer listener's process-event source id,
 #       `quarterdeck-<home-id>`.
-#
-#   fm_quarterdeck_legacy_source_id <home-id>
-#       Prints the legacy pre-rename source id, `attention-<home-id>`, kept for
-#       one release so already-registered listeners keep working without
-#       duplication.
 #
 #   fm_quarterdeck_items_dir <state>, fm_quarterdeck_rec_path <state> <key>
 #       The per-key item records under state/quarterdeck/items/, one
@@ -165,12 +178,11 @@ fm_quarterdeck_without_home() {  # <command> [<args>...]
   exec "$@"
 }
 
-# A separate ledger must hold whichever page command is installed and wherever
-# it is run from: the legacy command and server read only ATTENTION_AXI_HOME,
-# and a relative path would name a new ledger in each directory.
+# A separate ledger must hold wherever the page command is run from: a relative
+# path would name a new ledger in each directory.
 if [ -n "${QUARTERDECK_HOME:-}" ]; then
   case "$QUARTERDECK_HOME" in /*) ;; *) QUARTERDECK_HOME="$PWD/$QUARTERDECK_HOME" ;; esac
-  export QUARTERDECK_HOME ATTENTION_AXI_HOME="$QUARTERDECK_HOME"
+  export QUARTERDECK_HOME
 fi
 
 fm_quarterdeck_slug_valid() {  # <value>
@@ -181,17 +193,12 @@ fm_quarterdeck_slug_valid() {  # <value>
 }
 
 fm_quarterdeck_config_file() {  # <config-dir>
-  if [ -e "$1/quarterdeck" ]; then
-    printf '%s/quarterdeck\n' "$1"
-  elif [ -e "$1/attention-ledger" ]; then
-    printf '%s/attention-ledger\n' "$1"
-  else
-    return 1
-  fi
+  [ -e "$1/quarterdeck" ] || return 1
+  printf '%s/quarterdeck\n' "$1"
 }
 
 fm_quarterdeck_enabled() {  # <config-dir>
-  [ -e "$1/quarterdeck" ] || [ -e "$1/attention-ledger" ]
+  [ -e "$1/quarterdeck" ]
 }
 
 fm_quarterdeck_conf() {  # <config-dir> <key>
@@ -214,6 +221,10 @@ fm_quarterdeck_conf() {  # <config-dir> <key>
     }
     END { if (found != "") print found }
   ' "$file"
+}
+
+fm_quarterdeck_questions_in_plan() {  # <config-dir>
+  fm_quarterdeck_enabled "$1" && [ "$(fm_quarterdeck_conf "$1" questions)" = plan ]
 }
 
 fm_quarterdeck_home_id() {  # <home> <config-dir>
@@ -306,7 +317,7 @@ fm_quarterdeck_claim() {  # <home> <home-id>
   fm_quarterdeck_claim_check "$dir/$2" "$home" || rc=$?
   [ "$rc" -eq 3 ] || return "$rc"
   (umask 077; mkdir -p "$dir") 2>/dev/null || return 2
-  fm_lock_acquire_wait_max "$dir/.lock" "${FM_QUARTERDECK_LOCK_SECONDS:-${FM_ATTENTION_LOCK_SECONDS:-30}}" || return 2
+  fm_lock_acquire_wait_max "$dir/.lock" "${FM_QUARTERDECK_LOCK_SECONDS:-30}" || return 2
   rc=0
   fm_quarterdeck_claim_check "$dir/$2" "$home" || rc=$?
   if [ "$rc" -eq 3 ]; then
@@ -319,6 +330,11 @@ fm_quarterdeck_claim() {  # <home> <home-id>
   return "$rc"
 }
 
+# 0 when the page command's `add --help` text declares the topic flags.
+fm_quarterdeck_help_has_topic() {  # <help-text>
+  case "$1" in *'--topic '*'--topic-title '*) return 0 ;; *) return 1 ;; esac
+}
+
 fm_quarterdeck_label() {  # <home> <config-dir>
   local label
   label=$(fm_quarterdeck_conf "$2" label)
@@ -329,7 +345,7 @@ fm_quarterdeck_label() {  # <home> <config-dir>
 fm_quarterdeck_cli() {  # <config-dir>
   local configured name
   configured=$(fm_quarterdeck_conf "$1" cli)
-  for name in $configured firstmate-quarterdeck attention-axi; do
+  for name in $configured firstmate-quarterdeck; do
     case "$name" in */*|-*) continue ;; esac
     if command -v "$name" >/dev/null 2>&1; then
       printf '%s\n' "$name"
@@ -345,25 +361,43 @@ fm_quarterdeck_generation() {  # <record-json>
     + ":" + ((.hold_set // "") | gsub("[^0-9]"; "") | if . == "" then "0" else . end)' <<<"$1"
 }
 
+fm_quarterdeck_question() {  # <question>
+  printf '%s' "$(printf '%s' "$1")" | cksum | tr -d ' '
+}
+
+fm_quarterdeck_replied() {  # <state> <task-id> <question>
+  local file question
+  question=$(fm_quarterdeck_question "$3")
+  for file in "$(fm_quarterdeck_items_dir "$1")/$2".*.*.rec; do
+    [ -n "$(fm_quarterdeck_rec_get "$file" captain_replied)" ] || continue
+    [ "$(fm_quarterdeck_rec_get "$file" question)" = "$question" ] || continue
+    fm_quarterdeck_parse_key "$(fm_quarterdeck_rec_get "$file" key)" || continue
+    [ "$FM_QUARTERDECK_KEY_TASK" = "$2" ] || continue
+    printf '%s:%s\n' "$FM_QUARTERDECK_KEY_OCCURRENCE" "$FM_QUARTERDECK_KEY_STAMP"
+    return 0
+  done
+  return 1
+}
+
 fm_quarterdeck_call_generation() {  # <state> <record-json>
   local generation task stamp file name occ best='' best_file='' eff_occ
   generation=$(fm_quarterdeck_generation "$2") || return 1
   stamp=${generation#*:}
-  if [ "$stamp" != 0 ]; then
-    task=$(jq -r '.id // empty' <<<"$2")
-    for file in "$(fm_quarterdeck_items_dir "$1")/$task".*."$stamp".rec "$1/attention/items/$task".*."$stamp".rec; do
-      [ -e "$file" ] || continue
-      name=${file##*/}
-      name=${name%".$stamp.rec"}
-      occ=${name##*.}
-      [ "${name%.*}" = "$task" ] || continue
-      case "$occ" in ''|*[!0-9]*) continue ;; esac
-      if [ -z "$best" ] || [ "$occ" -gt "$best" ]; then
-        best=$occ
-        best_file=$file
-      fi
-    done
-  fi
+  task=$(jq -r '.id // empty' <<<"$2")
+  ! fm_quarterdeck_replied "$1" "$task" "$(jq -r '.hold_reason // ""' <<<"$2")" || return 0
+  for file in "$(fm_quarterdeck_items_dir "$1")/$task".*."$stamp".rec "$1/attention/items/$task".*."$stamp".rec; do
+    [ -e "$file" ] || continue
+    name=${file##*/}
+    name=${name%".$stamp.rec"}
+    occ=${name##*.}
+    [ "${name%.*}" = "$task" ] || continue
+    case "$occ" in ''|*[!0-9]*) continue ;; esac
+    [ "$stamp" != 0 ] || [ "$(fm_quarterdeck_rec_get "$file" occurrence)" = "${generation%:*}" ] || continue
+    if [ -z "$best" ] || [ "$occ" -gt "$best" ]; then
+      best=$occ
+      best_file=$file
+    fi
+  done
   if [ -n "$best" ]; then
     eff_occ=$(fm_quarterdeck_rec_get "$best_file" occurrence)
     [ -n "$eff_occ" ] || eff_occ=$best
@@ -373,6 +407,10 @@ fm_quarterdeck_call_generation() {  # <state> <record-json>
     fi
   fi
   printf '%s\n' "$generation"
+}
+
+fm_quarterdeck_call_occurrence() {  # <key-occurrence>
+  if [ "$1" -ge 1000 ]; then printf '%s\n' $(($1 / 1000)); else printf '%s\n' "$1"; fi
 }
 
 fm_quarterdeck_replaced() {  # <record-json> <occurrence>
@@ -477,10 +515,6 @@ fm_quarterdeck_source_id() {  # <home-id>
   printf 'quarterdeck-%s\n' "$1"
 }
 
-fm_quarterdeck_legacy_source_id() {  # <home-id>
-  printf 'attention-%s\n' "$1"
-}
-
 fm_quarterdeck_items_dir() { printf '%s/quarterdeck/items\n' "$1"; }
 
 fm_quarterdeck_card_open() {  # <state> <task-id> [<occurrence>]
@@ -546,7 +580,7 @@ fm_quarterdeck_migrate_items() {  # <state> (caller holds fm_quarterdeck_lock)
 fm_quarterdeck_lock() {  # <state>
   (umask 077; mkdir -p "$(fm_quarterdeck_items_dir "$1")") || return 1
   fm_lock_acquire_wait_max "$1/quarterdeck/.lock" \
-    "${FM_QUARTERDECK_LOCK_SECONDS:-${FM_ATTENTION_LOCK_SECONDS:-30}}" || return 1
+    "${FM_QUARTERDECK_LOCK_SECONDS:-30}" || return 1
   if ! fm_quarterdeck_migrate_items "$1"; then
     fm_quarterdeck_unlock "$1"
     return 1

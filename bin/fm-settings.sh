@@ -464,8 +464,6 @@ run_reader() {
       problem=$(fm_watched_tools_problem "$tmp/$base")
       [ -n "$problem" ] || problem=$(fm_watched_tools_announce_problem "$tmp/$base")
       [ -z "$problem" ] || { echo "$problem" >&2; false; } ;;
-    notes-audit.json)
-      FM_HOME="$FM_HOME" FM_CONFIG_OVERRIDE="$tmp" "$SCRIPT_DIR/fm-notes-audit.sh" profile >/dev/null ;;
     read-repetition.json)
       # The policy is TypeScript, so its reader needs a node that strips types
       # (22.18+ or 23.6+). A tiny TypeScript probe proves that first. Only a
@@ -516,7 +514,7 @@ check_reader() {
   base=${rel##*/}
   case "$base" in
     claude-account|pi-account|claude-accounts|codex-accounts|omp-profile|crew-exclude-tools|supervision-host|secondmate-harness|project-capacity) ;;
-    crew-dispatch.json|dispatch-credential-sources.json|watched-tools.json|notes-audit.json|read-repetition.json) ;;
+    crew-dispatch.json|dispatch-credential-sources.json|watched-tools.json|read-repetition.json) ;;
     *) return 0 ;;
   esac
   tmp=$(mktemp -d "${TMPDIR:-/tmp}/fm-settings.XXXXXX") || { echo "cannot create a temporary directory"; return; }

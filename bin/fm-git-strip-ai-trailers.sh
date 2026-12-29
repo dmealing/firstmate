@@ -25,6 +25,9 @@
 #       repository hook, as in plain git; any other failed lookup exits
 #       nonzero rather than skipping the repository's hook. Does not touch the
 #       project's git config; the caller prefixes the pane with env-file below.
+#       The pre-push wrapper also runs bin/fm-private-names.sh --pre-push on
+#       git's ref lines, with the config directory in effect at install time,
+#       and a refusal stops the push before the repository's hook.
 #       --no-strip writes a commit-msg wrapper that only chains, for a home that
 #       keeps trailers but still needs the directory for the push guard.
 #       --push-guard copies <guard-file> into <hooks-dir> read-only and makes
@@ -282,7 +285,7 @@ write_env_file() {
 }
 
 install_hooks() {
-  local hooks_dir=$1 wt=$2 strip=${3:-1} guard_src=${4:-} name strip_line guard_file guard_cmd
+  local hooks_dir=$1 wt=$2 strip=${3:-1} guard_src=${4:-} name strip_line guard_file guard_line config_dir
   [ -n "$hooks_dir" ] && [ -n "$wt" ] || usage
   if [ -n "$guard_src" ] && { [ ! -f "$guard_src" ] || [ ! -r "$guard_src" ]; }; then
     echo "error: push guard file is not a readable regular file: $guard_src" >&2
@@ -311,29 +314,31 @@ $strip_line
 $(runtime_chain_body "$hooks_dir")
 EOF
 
+  guard_line=
   if [ -n "$guard_src" ]; then
     guard_file="$hooks_dir/fm-push-guard"
     { cp "$guard_src" "$guard_file" && chmod 400 "$guard_file"; } || return 1
-    guard_cmd="$(quote_for_hook "${SELF%/*}/fm-git-push-guard.sh") $(quote_for_hook "$guard_file")"
-    # git passes the refs being pushed on stdin; the guard reads them, so they
-    # are captured once and replayed to the repository's own pre-push hook.
-    write_executable "$hooks_dir/pre-push" <<EOF
+    guard_line="$(quote_for_hook "${SELF%/*}/fm-git-push-guard.sh") $(quote_for_hook "$guard_file") \"\$@\" <<<\"\$refs\" || exit 1"
+  fi
+  config_dir=${FM_CONFIG_OVERRIDE:-${FM_HOME:-${FM_ROOT_OVERRIDE:-${SELF%/bin/*}}}/config}
+  # git passes the refs being pushed on stdin; the checks read them, so they are
+  # captured once and replayed to the repository's own pre-push hook.
+  write_executable "$hooks_dir/pre-push" <<EOF
 #!/usr/bin/env bash
 set -u
 refs=\$(cat)
+$guard_line
+FM_CONFIG_OVERRIDE=$(quote_for_hook "$config_dir") $(quote_for_hook "${SELF%/*}/fm-private-names.sh") --pre-push --quiet-no-list "\$@" <<<"\$refs" || exit 1
 if [ -n "\$refs" ]; then
-  printf '%s\\n' "\$refs" | $guard_cmd "\$@" || exit 1
   exec 0<<<"\$refs"
 else
-  $guard_cmd "\$@" </dev/null || exit 1
   exec 0</dev/null
 fi
 $(runtime_chain_body "$hooks_dir")
 EOF
-  fi
 
   for name in $FM_GIT_CLIENT_HOOKS; do
-    [ -z "$guard_src" ] || [ "$name" != pre-push ] || continue
+    [ "$name" != pre-push ] || continue
     write_executable "$hooks_dir/$name" <<EOF
 #!/usr/bin/env bash
 set -u

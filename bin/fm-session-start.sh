@@ -66,7 +66,7 @@
 #                       always safe, always runs. With config/pr-follow
 #                       present, one line then points to the follow rules
 #                       in docs/configuration.md. With
-#                       config/quarterdeck (or legacy config/attention-ledger)
+#                       config/quarterdeck
 #                       present, one line prints the Quarterdeck link; a full
 #                       locked start also runs bin/fm-quarterdeck.sh start
 #                       detached at step 1.
@@ -386,6 +386,8 @@ PRIMARY_HARNESS=$("$SCRIPT_DIR/fm-harness.sh" 2>/dev/null || printf unknown)
 . "$SCRIPT_DIR/fm-backend.sh"
 # shellcheck source=bin/fm-tasks-axi-lib.sh
 . "$SCRIPT_DIR/fm-tasks-axi-lib.sh"
+# shellcheck source=bin/fm-plan-start-lib.sh disable=SC1091
+. "$SCRIPT_DIR/fm-plan-start-lib.sh"
 # shellcheck source=bin/fm-queue-order-lib.sh
 . "$SCRIPT_DIR/fm-queue-order-lib.sh"
 # shellcheck source=bin/fm-public-followup-lib.sh
@@ -555,7 +557,7 @@ print_ready_queued_bounded() {
 }
 
 print_backlog_tasks_axi_compact() {
-  local path=$1 in_flight held blocked ready priorities queue_order err
+  local path=$1 in_flight held blocked ready ready_ids drop_ids priorities queue_order err
   if ! in_flight=$(tasks-axi list --file "$path" --state in_flight --fields "$BACKLOG_FIELDS" 2>&1); then
     err=$in_flight
   elif ! held=$(tasks-axi list --file "$path" --state held --fields "$BACKLOG_FIELDS" 2>&1); then
@@ -582,6 +584,11 @@ print_backlog_tasks_axi_compact() {
     printf '\nblocked queued:\n'
     printf '%s\n' "$blocked" | fm_hold_reason_decode_stream | strip_axi_help
     printf '\nready queued (dispatchable now):\n'
+    ready_ids=$(fm_tasks_axi_ready_ids "$ready")
+    if [ -n "$ready_ids" ]; then
+      { drop_ids=$(fm_plan_ready_held_ids "$FM_HOME" "$DATA" "$ready_ids" 2>&3); } 3>&1
+      ready=$(fm_tasks_axi_ready_drop_ids "$ready" "$drop_ids")
+    fi
     print_ready_queued_bounded "$ready"
     return 0
   fi
@@ -835,7 +842,7 @@ if [ "$READ_ONLY" -eq 0 ]; then
   # Opt-in Quarterdeck (docs/quarterdeck.md): make sure its server is
   # up, its answer listener is registered, and its items are current, detached
   # so the digest never waits on it. Off costs one file test.
-  if [ "$REEMIT" -eq 0 ] && { [ -e "$CONFIG/quarterdeck" ] || [ -e "$CONFIG/attention-ledger" ]; }; then
+  if [ "$REEMIT" -eq 0 ] && [ -e "$CONFIG/quarterdeck" ]; then
     FM_HOME="$FM_HOME" FM_STATE_OVERRIDE="$STATE" FM_CONFIG_OVERRIDE="$CONFIG" \
       "$SCRIPT_DIR/fm-quarterdeck.sh" start </dev/null >/dev/null 2>&1 &
   fi
@@ -1268,7 +1275,7 @@ print_file_or_absent "$DATA/learnings.md" "data/learnings.md"
 if [ -e "$CONFIG/pr-follow" ]; then
   printf 'PR following is enabled: for follow or unfollow requests, read %s/docs/configuration.md (Explicit PR follows).\n' "$FM_ROOT"
 fi
-if [ -e "$CONFIG/quarterdeck" ] || [ -e "$CONFIG/attention-ledger" ]; then
+if [ -e "$CONFIG/quarterdeck" ]; then
   quarterdeck_links=$(FM_HOME="$FM_HOME" FM_STATE_OVERRIDE="$STATE" FM_CONFIG_OVERRIDE="$CONFIG" "$SCRIPT_DIR/fm-quarterdeck.sh" url 2>/dev/null || true)
   printf 'Quarterdeck: %s (captain calls publish there; contract in %s/docs/quarterdeck.md).\n' \
     "${quarterdeck_links%%$'\n'*}" "$FM_ROOT"

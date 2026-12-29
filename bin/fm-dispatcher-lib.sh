@@ -363,5 +363,5 @@ fm_dispatcher_park() {  # <state-dir> <config-dir> <seconds> [ring]
 # Whether the journal already holds a decision naming <id>: an event id, or one
 # wake row as <epoch>-<seq>.
 fm_dispatch_journaled() {  # <state-dir> <id>
-  grep -F '"event":"decision.made"' "$1/fleet-ledger.jsonl" 2>/dev/null | grep -qF "\"$2\""
+  grep -aF '"event":"decision.made"' "$1/fleet-ledger.jsonl" 2>/dev/null | grep -aqF "\"$2\""
 }
