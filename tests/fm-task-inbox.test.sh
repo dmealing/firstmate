@@ -1140,6 +1140,28 @@ test_watcher_waits_on_busy_pane() {
   pass "watcher: busy deferrals survive restart, escalate once at the bound, and never type"
 }
 
+# A doorbell typed at a plan-limited worker is a nudge: the message must wait,
+# unrung and unlost, and ring once the limit is over.
+test_watcher_never_rings_a_plan_limited_worker() {
+  local dir gen
+  dir=$(busy_case planlimit)
+  fm_write_meta "$dir/state/t1.meta" "window=sess:fm-t1" "kind=ship" "harness=claude"
+  gen=$("$ROOT/bin/fm-busy-event.sh" arm "$dir/state" t1)
+  "$ROOT/bin/fm-busy-event.sh" apply "$dir/state" t1 idle --gen "$gen" --source claude-hook --event stop-failure
+  # A turn end an hour from now keeps the undated reset ahead of the real clock.
+  fm_shift_busy_ts "$dir/state/t1.busy-state" 3600
+  : > "$dir/send.log"
+  busy_steer_check "$dir" "$ROOT/tests/fixtures/claude-plan-limit-2.1.358/5-hour-waiting.txt"
+  busy_steer_check "$dir" "$ROOT/tests/fixtures/claude-plan-limit-2.1.358/5-hour-after-tool.txt"
+  [ ! -s "$dir/send.log" ] || fail "a plan-limited worker was nudged: $(cat "$dir/send.log")"
+  [ ! -s "$dir/state/.wake-queue" ] || fail "a waiting message escalated: $(cat "$dir/state/.wake-queue")"
+  [ -f "$dir/state/t1.inbox/001.msg" ] || fail "the plan limit lost the message"
+  fm_shift_busy_ts "$dir/state/t1.busy-state" -172800
+  busy_steer_check "$dir" "$ROOT/tests/fixtures/claude-plan-limit-2.1.358/5-hour-waiting.txt"
+  [ -s "$dir/send.log" ] || fail "the message never rang after the reset passed: $(cat "$dir/check.out")"
+  pass "watcher: a plan-limited worker is never rung, and its message rings once the reset has passed"
+}
+
 test_watcher_busy_bound_poll_loop() {
   local dir state pid i count=0
   dir=$(busy_case busy-bound-loop)
@@ -1808,6 +1830,7 @@ test_fire_and_forget_retry_is_quiet_without_the_flag
 test_ring_ladder_policy
 test_watcher_rerings_idle_pane_quietly
 test_watcher_waits_on_busy_pane
+test_watcher_never_rings_a_plan_limited_worker
 test_watcher_busy_bound_poll_loop
 test_watcher_busy_time_bound
 test_watcher_busy_time_bound 60 99
