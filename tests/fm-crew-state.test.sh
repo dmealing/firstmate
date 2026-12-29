@@ -2961,7 +2961,7 @@ EOF
 # whenever THIS script reports `state: working · source: pane`, so if this
 # authoritative read still said working, the watcher would silently swallow
 # the wake even though bin/fm-busy-lib.sh's own classifier had already flipped
-# to unknown launch-prompt. crew_busy_verdict must therefore capture a real
+# to unknown launch-prompt. crew_busy_read must therefore capture a real
 # tail for every harness, not only grok, so the backstop's own tail-based
 # check ever runs here at all.
 test_no_run_launch_prompt_parked_is_not_working() {
@@ -2986,6 +2986,45 @@ Enter to confirm . Esc to cancel'
   assert_contains "$out" "state: unknown" "a parked launch reads unknown, not busy or idle"
   assert_contains "$out" "launch-prompt" "the unknown verdict names the launch-prompt backstop as its source"
   pass "a launch parked on a recognized interactive prompt never reads working, closing the absorb path a stale watcher poll depends on"
+}
+
+# A Claude worker stopped at its plan's usage limit is a declared wait, not an
+# idle or stuck worker, and the reading names the task's own recorded account.
+test_no_run_claude_plan_limit_is_paused() {
+  reset_fakes
+  local d out gen; d=$(new_case plan-limit)
+  make_repo_on_branch "$d/wt" fm/feat-pl
+  make_fakebin "$d" >/dev/null
+  fm_write_meta "$d/state/feat-pl.meta" "window=fm:fm-feat-pl" "worktree=$d/wt" "kind=ship" "harness=claude" "account=/accounts/second"
+  gen=$("$ROOT/bin/fm-busy-event.sh" arm "$d/state" feat-pl)
+  "$ROOT/bin/fm-busy-event.sh" apply "$d/state" feat-pl idle --gen "$gen" --source claude-hook --event stop-failure
+  # A turn end an hour from now keeps the undated reset ahead of the real clock.
+  fm_shift_busy_ts "$d/state/feat-pl.busy-state" 3600
+  printf 'working: implementing\n' > "$d/state/feat-pl.status"
+  FM_FAKE_AXI_STATUS=""
+  FM_FAKE_RUNS_LIST=""
+  FM_FAKE_BUSY=1
+  FM_FAKE_BUSY_TEXT=$(cat "$ROOT/tests/fixtures/claude-plan-limit-2.1.358/5-hour-waiting.txt")
+  export FM_FAKE_BUSY_TEXT
+  out=$(run_crew_state "$d" feat-pl)
+  assert_contains "$out" "state: paused · source: plan-limit" "a plan-limited worker reads as waiting"
+  assert_contains "$out" "5-hour limit reached; account /accounts/second; resets 6:30am (America/New_York)" \
+    "the reading names the limit, the account and the reset"
+
+  fm_write_meta "$d/state/feat-pl.meta" "window=fm:fm-feat-pl" "worktree=$d/wt" "kind=ship" "harness=claude"
+  out=$(run_crew_state "$d" feat-pl)
+  assert_contains "$out" "no account recorded for this task; it uses this home's default Claude login" \
+    "a task without a recorded account says so"
+
+  fm_shift_busy_ts "$d/state/feat-pl.busy-state" -172800
+  out=$(run_crew_state "$d" feat-pl)
+  assert_not_contains "$out" "plan-limit" "a limit whose reset has passed is no longer a wait"
+  fm_shift_busy_ts "$d/state/feat-pl.busy-state" 3600
+
+  printf 'done: PR https://example.invalid/pull/1 checks green\n' >> "$d/state/feat-pl.status"
+  out=$(run_crew_state "$d" feat-pl)
+  assert_not_contains "$out" "plan-limit" "a finished task keeps its own outcome"
+  pass "a Claude worker stopped at its plan limit reads paused, with its account and reset time"
 }
 
 # A converted adapter must NOT read working from rendered footer text: the
@@ -7081,6 +7120,7 @@ test_external_review_done_reads_ready
 test_no_run_busy_pane
 test_no_run_overview_zero_branch_falls_through
 test_no_run_launch_prompt_parked_is_not_working
+test_no_run_claude_plan_limit_is_paused
 test_no_run_footer_text_alone_is_not_working
 test_no_run_grok_uses_isolated_fallback
 test_no_run_herdr_unknown_uses_backend_capture

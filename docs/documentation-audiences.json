@@ -422,6 +422,10 @@
       "audience": "maintainer-architecture"
     },
     {
+      "path": "docs/fork-direction.md",
+      "audience": "agent-runtime"
+    },
+    {
       "path": "docs/documentation-audiences.md",
       "audience": "maintainer-architecture"
     },
@@ -735,6 +739,26 @@
     },
     {
       "path": "tests/captures/kimi-code-2.3.0/README.md",
+      "audience": "maintainer-verification"
+    },
+    {
+      "path": "tests/fixtures/claude-plan-limit-2.1.358/5-hour-after-tool.txt",
+      "audience": "maintainer-verification"
+    },
+    {
+      "path": "tests/fixtures/claude-plan-limit-2.1.358/5-hour-wait-cancelled.txt",
+      "audience": "maintainer-verification"
+    },
+    {
+      "path": "tests/fixtures/claude-plan-limit-2.1.358/5-hour-waiting.txt",
+      "audience": "maintainer-verification"
+    },
+    {
+      "path": "tests/fixtures/claude-plan-limit-2.1.358/opus.txt",
+      "audience": "maintainer-verification"
+    },
+    {
+      "path": "tests/fixtures/claude-plan-limit-2.1.358/weekly-menu.txt",
       "audience": "maintainer-verification"
     },
     {

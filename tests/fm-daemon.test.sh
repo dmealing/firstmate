@@ -2354,6 +2354,28 @@ test_terminal_stale_escalate_leaves_no_marker() {
   pass "terminal-stale escalate removes its marker so housekeeping does not re-escalate"
 }
 
+# The watcher already recognized the limit and bounds its repeats, so away mode
+# reports it once and keeps no marker that would later call the wait a wedge.
+test_claude_plan_limit_escalates_without_wedge_marker() {
+  local dir state win key detail
+  dir=$(make_supercase stale-plan-limit)
+  state="$dir/state"
+  win="sess:fm-limited-n8"
+  detail='Claude plan limit: weekly limit reached; no account recorded for this task; it uses this home'\''s default Claude login; resets Dec 28 at 4:30am (America/New_York); wait for the reset - do not nudge, relaunch, or switch account'
+  printf 'working: implementing\n' > "$state/limited-n8.status"
+  key=$(printf '%s' "limited-n8" | tr ':/.' '___')
+  echo $(( $(date +%s) - 500 )) > "$state/.subsuper-stale-$key"
+  FM_STATE_OVERRIDE="$state" handle_wake "stale: $win ($detail)" "$state"
+  [ "$(grep -cF "$win ($detail)" "$state/.subsuper-escalations")" -eq 1 ] \
+    || fail "the plan limit was not reported once and whole: $(cat "$state/.subsuper-escalations" 2>/dev/null)"
+  [ ! -e "$state/.subsuper-stale-$key" ] || fail "a plan limit left a wedge marker"
+  : > "$state/.subsuper-escalations"
+  rm -f "$state/.subsuper-last-scan"
+  FM_STATE_OVERRIDE="$state" FM_STALE_ESCALATE_SECS=240 housekeeping "$state"
+  [ ! -s "$state/.subsuper-escalations" ] || fail "housekeeping re-escalated a plan limit as a wedge"
+  pass "away mode reports a Claude plan limit once and never as a wedge"
+}
+
 test_signal_escalate_marks_seen_no_catchall_refire() {
   local dir state key
   dir=$(make_supercase signal-seen)
@@ -3997,6 +4019,7 @@ test_captain_held_decision_owned_row_is_self_handled
 test_inject_skip_forces_self
 test_is_wake_reason_distinguishes_status_stdout
 test_terminal_stale_escalate_leaves_no_marker
+test_claude_plan_limit_escalates_without_wedge_marker
 test_signal_escalate_marks_seen_no_catchall_refire
 test_collapse_newlines_pure
 test_afk_absent_daemon_does_not_inject

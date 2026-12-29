@@ -1,0 +1,20 @@
+ ▐▛███▛█   Claude Code v2.1.358
+▝▜██████▀  Sonnet 5.6 · Claude subscription
+ ▝▝   ▝▝   /work/project
+
+❯ say hello
+
+⏺ Write(notes.txt)
+  ⎿  Wrote 1 line to notes.txt
+      1 ready
+  ⎿  You've hit your 5-hour limit · resets 8am (America/New_York)
+
+∷ Usage limit reached · set to continue automatically at 8am
+
+                                                                                                                                            ◐ medium · /effort
+────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────
+❯
+────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────
+  ⚠ Usage limit reached · limit resets 8am
+    Continuing automatically at 8am · esc to cancel
+  ⏵⏵ bypass permissions on (shift+tab to cycle) · ← for agents
