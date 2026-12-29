@@ -4357,6 +4357,235 @@ test_rex_claude_resume_is_off_unless_the_home_opts_in
 test_herdr_reclaim_keeps_the_task_whole
 test_herdr_reclaim_of_a_secondmate_names_its_own_owner
 test_herdr_rebind_failure_from_a_plain_shell_names_the_real_cause
+# --- Plan Later-line gate on relaunch ---------------------------------------
+
+seed_relaunch_plan() {  # <case-dir> <may-start-body> [<show-body>] [<may-start-rc>]
+  local dir=$1 body=$2 show_body=${3:-'{"item":{"plan_group":"next"},"home":{"name":"Main"}}'} rc=${4:-0}
+  mkdir -p "$dir/qd"
+  printf '{"fleetHomes": ["Main=%s/home"]}\n' "$dir" > "$dir/qd/config.json"
+  : > "$dir/work-store.sqlite"
+  printf '%s\n' "$body" > "$dir/plan-may-start.json"
+  printf '%s\n' "$show_body" > "$dir/plan-show.json"
+  cat > "$dir/fakebin/work-axi" <<SH
+#!/usr/bin/env bash
+printf '%s\n' "\$*" >> "$dir/plan-calls.log"
+case "\${1:-}" in
+  may-start)
+    if [ -n "\${FM_FAKE_PLAN_FLIP_AFTER_FIRST:-}" ] && [ -e "$dir/plan-called-once" ]; then
+      printf '{"known":true,"may_start":false,"reason":"It is Later, below the line in the Plan, so it starts nothing."}\n'
+      exit 0
+    fi
+    : > "$dir/plan-called-once"
+    cat "$dir/plan-may-start.json"
+    exit $rc
+    ;;
+  show) cat "$dir/plan-show.json"; exit 0 ;;
+  home) printf '{"homes":[{"name":"Main","host":null,"records_path":"%s/home"}]}\n' "$dir"; exit 0 ;;
+  import) exit 0 ;;
+  *) exit 0 ;;
+esac
+SH
+  chmod +x "$dir/fakebin/work-axi"
+}
+
+test_relaunch_below_the_line_refuses_before_touching_worker_instructions_or_records() {
+  local dir out rc brief_before meta_before kind
+  for kind in ship scout; do
+    dir=$(new_case "plan-line-$kind" "rl-line-$kind")
+    add_ship_task "$dir" "rl-line-$kind" claude
+    [ "$kind" = ship ] || sed -i.bak 's/^kind=ship$/kind=scout/' "$dir/home/state/rl-line-$kind.meta"
+    seed_relaunch_plan "$dir" '{"known":true,"may_start":false,"reason":"it is Later, below the line in the Plan, so it starts nothing"}' '{"home":{"name":"Other"}}'
+    brief_before=$(cat "$dir/home/data/rl-line-$kind/brief.md")
+    meta_before=$(cat "$dir/home/state/rl-line-$kind.meta")
+
+    out=$(QUARTERDECK_HOME="$dir/qd" WORK_DB_PATH="$dir/work-store.sqlite" \
+      run_control "$dir" "rl-line-$kind" relaunch --note "should never land"); rc=$?
+    expect_code 75 "$rc" "$kind relaunch below the line must defer with exit 75"$'\n'"$out"
+    assert_contains "$out" "below the line in the Plan" "$kind refusal must name the Plan line"
+    assert_contains "$out" "nothing was changed" "$kind refusal must say nothing was changed"
+    [ "$(cat "$dir/fake/command")" = claude ] \
+      || fail "$kind relaunch below the line stopped the running worker"
+    assert_no_grep "/exit" "$dir/fake/literal" "$kind relaunch below the line sent /exit"
+    assert_no_grep "Firstmate operational input waiting: read" "$dir/fake/literal" "$kind relaunch below the line launched a replacement"
+    [ "$(cat "$dir/home/data/rl-line-$kind/brief.md")" = "$brief_before" ] \
+      || fail "$kind relaunch below the line modified brief.md"
+    [ "$(cat "$dir/home/state/rl-line-$kind.meta")" = "$meta_before" ] \
+      || fail "$kind relaunch below the line modified state/rl-line-$kind.meta"
+    assert_absent "$dir/home/state/rl-line-$kind.control-relaunch" \
+      "$kind relaunch below the line created a relaunch journal"
+    assert_absent "$dir/home/state/rl-line-$kind.relaunch-place" \
+      "$kind relaunch below the line wrote a relaunch-place record"
+    assert_equals refused "$(jq -r '.verdict' "$dir/home/state/plan-start-checks.jsonl")" \
+      "$kind relaunch below the line did not record the refusal"
+
+    # Duplicate step: running the same refused relaunch twice changes nothing and appends cleanly.
+    out=$(QUARTERDECK_HOME="$dir/qd" WORK_DB_PATH="$dir/work-store.sqlite" \
+      run_control "$dir" "rl-line-$kind" relaunch --note "should never land twice"); rc=$?
+    expect_code 75 "$rc" "duplicate $kind relaunch below the line must still defer with exit 75"
+    [ "$(cat "$dir/fake/command")" = claude ] || fail "duplicate refusal touched the worker"
+    [ "$(cat "$dir/home/data/rl-line-$kind/brief.md")" = "$brief_before" ] || fail "duplicate refusal touched brief.md"
+    assert_equals 2 "$(wc -l < "$dir/home/state/plan-start-checks.jsonl" | tr -d ' ')" \
+      "duplicate refusal should append a second valid JSONL line"
+    jq -e . "$dir/home/state/plan-start-checks.jsonl" >/dev/null || fail "plan-start-checks.jsonl invalid after duplicate refusal"
+  done
+  pass "fm-control relaunch: ship and scout jobs below the line are refused before touching worker, instructions, or records"
+}
+
+test_relaunch_allows_plan_hold_and_non_line_refusal_and_asks_only_once() {
+  local dir out rc calls
+
+  # 1. Open Plan hold must NOT block relaunch (and must not ask twice when the
+  #    item flips below the line after fm-control already stopped the old worker).
+  dir=$(new_case plan-hold-relaunch rl-hold1)
+  add_ship_task "$dir" rl-hold1 claude
+  seed_relaunch_plan "$dir" '{"known":true,"may_start":true,"reason":"The captain asked for it."}' \
+    '{"item":{"key":"rl-hold1","plan_group":"next"},"home":{"name":"Main"},"holds":[{"kind":"parked","reason":"waiting on parked validation","released_at":null}],"holdsAbove":[]}'
+  out=$(FM_FAKE_PLAN_FLIP_AFTER_FIRST=1 QUARTERDECK_HOME="$dir/qd" WORK_DB_PATH="$dir/work-store.sqlite" \
+    run_control "$dir" rl-hold1 relaunch --note "answer parked validation"); rc=$?
+  expect_code 0 "$rc" "Plan hold relaunch should succeed and not ask a second time after stop"$'\n'"$out"
+  assert_contains "$out" "relaunched rl-hold1" "held relaunch did not complete"
+  calls=$(grep -c '^may-start ' "$dir/plan-calls.log" 2>/dev/null || printf '0')
+  assert_equals 1 "$calls" "fm-control relaunch must ask may-start exactly once so fm-spawn does not refuse after stop"
+
+  # 2. A non-line may_start:false reason must NOT block relaunch.
+  dir=$(new_case plan-other-no rl-other1)
+  add_ship_task "$dir" rl-other1 claude
+  seed_relaunch_plan "$dir" '{"known":true,"may_start":false,"reason":"waiting for the captain to approve it"}'
+  out=$(QUARTERDECK_HOME="$dir/qd" WORK_DB_PATH="$dir/work-store.sqlite" \
+    run_control "$dir" rl-other1 relaunch --note "continue work"); rc=$?
+  expect_code 0 "$rc" "a non-line Plan no must not block relaunch"$'\n'"$out"
+  assert_contains "$out" "relaunched rl-other1" "non-line refusal blocked relaunch"
+  pass "fm-control relaunch: allows Plan holds and non-line refusals, and asks may-start only once"
+}
+
+test_relaunch_lost_approval_below_the_line_still_refuses() {
+  local dir out rc where item parent want
+  for where in job maybe parent marked landed closed dropped-parent; do
+    dir=$(new_case "plan-lost-$where" "rl-lost-$where")
+    add_ship_task "$dir" "rl-lost-$where" claude
+    seed_relaunch_plan "$dir" '{"known":true,"may_start":false,"reason":"The captain said not now."}'
+    item='{"plan_group":"next","priority":1,"stage":"building"}'
+    parent='{"plan_group":"later"}'
+    want=0
+    case "$where" in
+      job) item='{"plan_group":"later","priority":0,"stage":"building"}'; parent='{"plan_group":"next"}'; want=75 ;;
+      maybe) item='{"plan_group":"maybe","priority":1,"stage":"building"}'; parent='{"plan_group":"next"}'; want=75 ;;
+      parent) want=75 ;;
+      marked) item='{"plan_group":"next","priority":0,"stage":"building"}' ;;
+      landed) item='{"plan_group":"next","priority":1,"stage":"merged"}' ;;
+      closed) item='{"plan_group":"next","priority":1,"stage":"building","closed_as":"completed"}' ;;
+      dropped-parent) parent='{"plan_group":"later","closed_as":"dropped"}' ;;
+    esac
+    printf '{"item":%s,"home":{"name":"Main"},"parent":{"key":"the-epic"}}\n' "$item" > "$dir/plan-show.json"
+    printf '{"item":%s,"parent":null}\n' "$parent" > "$dir/plan-show-epic.json"
+    sed -i.bak "s|^  show).*|  show) if [ \"\$2\" = the-epic ]; then cat '$dir/plan-show-epic.json'; else cat '$dir/plan-show.json'; fi; exit 0 ;;|" "$dir/fakebin/work-axi"
+
+    out=$(QUARTERDECK_HOME="$dir/qd" WORK_DB_PATH="$dir/work-store.sqlite" \
+      run_control "$dir" "rl-lost-$where" relaunch --note "lost approval"); rc=$?
+    expect_code "$want" "$rc" "lost approval relaunch ($where)"$'\n'"$out"
+    if [ "$want" = 75 ]; then
+      assert_contains "$out" "below the line in the Plan" "$where refusal must name the Plan line"
+      [ "$(cat "$dir/fake/command")" = claude ] || fail "$where refusal stopped the running worker"
+      assert_equals refused "$(jq -r '.verdict' "$dir/home/state/plan-start-checks.jsonl")" \
+        "$where refusal was not recorded"
+    else
+      assert_contains "$out" "relaunched rl-lost-$where" "$where relaunch did not complete"
+    fi
+  done
+  pass "fm-control relaunch: a job that lost approval is refused only when it is below the Plan's own line"
+}
+
+test_relaunch_unreadable_plan_warns_records_skip_and_proceeds() {
+  local dir out rc
+  dir=$(new_case plan-unread-rl rl-unread1)
+  add_ship_task "$dir" rl-unread1 claude
+  seed_relaunch_plan "$dir" 'not json' '{"home":{"name":"Main"}}' 1
+  out=$(QUARTERDECK_HOME="$dir/qd" WORK_DB_PATH="$dir/work-store.sqlite" \
+    run_control "$dir" rl-unread1 relaunch --note "continue despite unreadable Plan"); rc=$?
+  expect_code 0 "$rc" "an unreadable Plan must not block relaunch"$'\n'"$out"
+  assert_contains "$out" "could not read the Plan" "unreadable Plan on relaunch did not warn"
+  assert_contains "$out" "relaunched rl-unread1" "unreadable Plan prevented relaunch"
+  assert_equals skipped "$(jq -r '.verdict' "$dir/home/state/plan-start-checks.jsonl" | tail -1)" \
+    "unreadable Plan on relaunch did not record a skip"
+  pass "fm-control relaunch: an unreadable Plan warns, records a skip, and proceeds"
+}
+
+test_relaunch_secondmate_never_asks_the_plan() {
+  local dir home out rc
+  dir=$(new_case sm-plan sm-plan1)
+  home="$dir/home"
+  mkdir -p "$home/config"
+  printf 'claude\n' > "$home/config/secondmate-harness"
+  fm_git_worktree "$dir/proj" "$dir/smhome" sm-plan-branch
+  mkdir -p "$dir/smhome/state" "$dir/smhome/data" "$dir/smhome/bin"
+  printf 'sm-plan1\n' > "$dir/smhome/.fm-secondmate-home"
+  printf '# charter\n' > "$dir/smhome/data/charter.md"
+  printf '# agents\n' > "$dir/smhome/AGENTS.md"
+  {
+    echo "window=fmses:fm-sm-plan1"
+    echo "endpoint_task_id=sm-plan1"
+    echo "worktree=$dir/smhome"
+    echo "project=$dir/smhome"
+    echo "harness=claude"
+    echo "kind=secondmate"
+    echo "mode=secondmate"
+    echo "yolo=off"
+    echo "model=default"
+    echo "effort=default"
+    echo "home=$dir/smhome"
+    echo "projects="
+  } > "$home/state/sm-plan1.meta"
+  printf '%s\n' "fm-sm-plan1" > "$dir/fake/windows"
+  printf '%s' "$dir/smhome" > "$dir/fake/cwd"
+  seed_relaunch_plan "$dir" '{"known":true,"may_start":false,"reason":"It is Later, below the line in the Plan, so it starts nothing."}'
+
+  out=$(QUARTERDECK_HOME="$dir/qd" WORK_DB_PATH="$dir/work-store.sqlite" \
+    run_control "$dir" sm-plan1 relaunch); rc=$?
+  expect_code 0 "$rc" "a secondmate relaunch must never be blocked by the Plan"$'\n'"$out"
+  assert_contains "$out" "relaunched sm-plan1" "secondmate relaunch did not complete"
+  if [ -f "$dir/plan-calls.log" ]; then
+    assert_no_grep '^may-start ' "$dir/plan-calls.log" "a secondmate relaunch must never ask work-axi may-start"
+  fi
+  assert_absent "$home/state/plan-start-checks.jsonl" "a secondmate relaunch must not write plan-start-checks.jsonl"
+  pass "fm-control relaunch: second mates never ask the Plan and are never blocked"
+}
+
+test_relaunch_cut_off_after_stop_then_moved_below_line_refuses_cleanly() {
+  local dir out rc brief_before meta_before dec_dir
+  dir=$(new_case plan-cutoff rl-cut1)
+  add_ship_task "$dir" rl-cut1 claude
+  # Simulate a prior relaunch cut off halfway (after stopping the worker, before launching).
+  printf 'zsh' > "$dir/fake/command"
+  printf 'v1\ntask=rl-cut1\nphase=exited\n' > "$dir/home/state/rl-cut1.control-relaunch"
+  brief_before=$(cat "$dir/home/data/rl-cut1/brief.md")
+  meta_before=$(cat "$dir/home/state/rl-cut1.meta")
+  seed_relaunch_plan "$dir" '{"known":true,"may_start":false,"reason":"It is Later, below the line in the Plan, so it starts nothing."}'
+  dec_dir="$dir/decision-run"
+  mkdir -p "$dec_dir"
+
+  out=$(FM_SUPERVISION_ACTOR=decision FM_LEASE_HOLDER_PID=$$ FM_DECISION_ROWS_FILE="$dec_dir/rows" \
+    QUARTERDECK_HOME="$dir/qd" WORK_DB_PATH="$dir/work-store.sqlite" \
+    run_control "$dir" rl-cut1 relaunch --note "retry after cutoff"); rc=$?
+  expect_code 75 "$rc" "relaunch after cutoff when below the line must defer with exit 75"$'\n'"$out"
+  [ "$(cat "$dir/home/data/rl-cut1/brief.md")" = "$brief_before" ] \
+    || fail "refused retry after cutoff modified brief.md"
+  [ "$(cat "$dir/home/state/rl-cut1.meta")" = "$meta_before" ] \
+    || fail "refused retry after cutoff modified state/rl-cut1.meta"
+  assert_no_grep "Firstmate operational input waiting: read" "$dir/fake/literal" \
+    "refused retry after cutoff launched a worker"
+  jq -e . "$dir/home/state/plan-start-checks.jsonl" >/dev/null || fail "plan-start-checks.jsonl invalid"
+  jq -e . "$dec_dir/refused" >/dev/null || fail "decision refused log invalid"
+  assert_contains "$(jq -r '.reason' "$dec_dir/refused")" "below the line in the Plan" \
+    "decision refused record lost the below-the-line reason"
+  pass "fm-control relaunch: a relaunch cut off after stop then moved below the line refuses cleanly on retry"
+}
+
 test_relaunch_reverifies_an_already_in_flight_item_instead_of_rewriting_it
 test_relaunch_moves_a_drifted_item_back_in_flight
 test_away_branch_relaunch_accepts_existing_dispatchable_items
+test_relaunch_below_the_line_refuses_before_touching_worker_instructions_or_records
+test_relaunch_allows_plan_hold_and_non_line_refusal_and_asks_only_once
+test_relaunch_lost_approval_below_the_line_still_refuses
+test_relaunch_unreadable_plan_warns_records_skip_and_proceeds
+test_relaunch_secondmate_never_asks_the_plan
+test_relaunch_cut_off_after_stop_then_moved_below_line_refuses_cleanly

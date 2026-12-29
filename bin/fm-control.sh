@@ -103,6 +103,12 @@
 #              The same pre-stop refusal applies to this home's worker tool
 #              exclusions (bin/fm-exclude-tools-lib.sh): a malformed list, or a
 #              replacement runtime that cannot hide the listed tools.
+#              A ship or scout job that is below the Later line in the Plan
+#              (bin/fm-plan-start-lib.sh) is deferred with exit 75 before
+#              anything is touched, leaving the running worker, its
+#              instructions, and its records unchanged; Plan holds and other
+#              non-line reasons never block a relaunch, and secondmates are not
+#              Plan items and never ask.
 #              Refused on t3code before anything is stopped: a T3 thread
 #              keeps its conversation, so a new turn or a provider change on
 #              it continues the same agent rather than a fresh one
@@ -238,6 +244,8 @@ DATA="${FM_DATA_OVERRIDE:-$FM_HOME/data}"
 . "$SCRIPT_DIR/fm-project-capacity-lib.sh"
 # shellcheck source=bin/fm-estate-hold-lib.sh
 . "$SCRIPT_DIR/fm-estate-hold-lib.sh"
+# shellcheck source=bin/fm-plan-start-lib.sh
+. "$SCRIPT_DIR/fm-plan-start-lib.sh"
 # shellcheck source=bin/fm-worker-account-lib.sh
 . "$SCRIPT_DIR/fm-worker-account-lib.sh"
 # shellcheck source=bin/fm-omp-profile-lib.sh
@@ -1645,6 +1653,15 @@ do_relaunch() {
     note_line="note=none"
   fi
   safe_checkpoint
+  # A ship or scout job below the Later line in the Plan is deferred before
+  # anything is touched (bin/fm-plan-start-lib.sh); bin/fm-spawn.sh --relaunch
+  # sees SPAWN_CONTROL_PARENT=1 and does not ask a second time after the old
+  # agent stops. Secondmates are not Plan items and never ask.
+  if [ "$KIND" != secondmate ]; then
+    if ! fm_plan_relaunch_check "$FM_HOME" "$DATA" "$STATE" "$ID"; then
+      defer_start "it is below the line in the Plan (${FM_PLAN_START_REASON}); the refusal is recorded in the start-check log"
+    fi
+  fi
   # A dispatcher decision passes the home's own start gate before anything
   # changes, and keeps the lock until the new record is published.
   if fm_start_gate_applies; then

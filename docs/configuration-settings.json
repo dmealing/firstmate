@@ -1441,6 +1441,18 @@
       "section": "Commit attribution"
     },
     {
+      "name": "checks-guard",
+      "file": "config/checks-guard",
+      "group": "workers",
+      "type": "flag",
+      "on_value": "",
+      "default": "off",
+      "applies": "next-spawn",
+      "captain": false,
+      "description": "Block ship and scout worker commits that loosen lint, compiler, test, or validation settings.",
+      "section": "Rule-check guard (config/checks-guard)"
+    },
+    {
       "name": "project-capacity",
       "file": "config/project-capacity",
       "group": "capacity",

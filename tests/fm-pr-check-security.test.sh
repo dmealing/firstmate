@@ -1061,6 +1061,7 @@ test_teardown_removes_poll_artifacts() {
   printf 'trust\n' > "$dir/home/state/task-a.check-trust"
   printf 'https://github.com/o/r/pull/9\n' > "$dir/home/state/task-a.pr-register-refused"
   printf 'https://github.com/o/r/pull/9\n' > "$dir/home/state/task-a.pr-register-timed-out"
+  printf 'Task intentionally updates lint rules.\n' > "$dir/home/state/task-a.checks-allowed"
   cat > "$fakebin/tmux" <<'SH'
 #!/usr/bin/env bash
 exit 0
@@ -1078,6 +1079,7 @@ SH
   [ ! -e "$dir/home/state/task-a.check-trust" ] || fail "teardown left the custom check registration"
   [ ! -e "$dir/home/state/task-a.pr-register-refused" ] || fail "teardown left the PR registration refusal marker"
   [ ! -e "$dir/home/state/task-a.pr-register-timed-out" ] || fail "teardown left the PR registration timeout marker"
+  [ ! -e "$dir/home/state/task-a.checks-allowed" ] || fail "teardown left the rule-check waiver"
 
   dir=$(make_case teardown-retirement-receipt)
   fakebin="$dir/fakebin"

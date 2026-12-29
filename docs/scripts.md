@@ -104,6 +104,7 @@ The shared no-mistakes gate lifecycle boundary is summarized in [architecture.md
 | `fm-spawn.sh`            | Spawn crewmates, scouts, `id=repo` batches, and secondmates on the resolved harness and runtime backend |
 | [`fm-approval-failover.sh`](../bin/fm-approval-failover.sh) | Save a captain-approved managed-approval fallback and recover a worker after observed defeated bypass |
 | `fm-git-strip-ai-trailers.sh` | Strip known AI commit trailers at commit-msg time and install that hook, plus any forge=external push guard and the private-names pre-push check, for a fleet launch |
+| `fm-checks-guard.py`     | Stdlib-only worker guard that stops loosening edits to lint, compiler, test, and validation settings at git pre-commit (`--staged`), and emits Git 2.54+ `hook.fm-checks-guard.*` launch env exports when `config/checks-guard` is enabled |
 | `fm-git-push-guard.sh`  | Refuse a forge=external task's pushes to the shared origin and of task-prefixed branches, and write its per-task guard record ([design](external-review-forge.md)) |
 | `fm-backend.sh`          | Runtime-backend selection, meta helpers, selector resolution, and operation dispatch |
 | `fm-backend-hometag-lib.sh` | Shared per-installation home-tag derivation for zellij tab, cmux workspace, and tern session titles |
@@ -175,7 +176,7 @@ The shared no-mistakes gate lifecycle boundary is summarized in [architecture.md
 | `fm-plan-questions-lib.sh` | Write captain questions, answers and holds straight to the Quarterdeck Plan, with the waiting file for when it is away ([contract](quarterdeck.md#questions-in-the-plan)) |
 | `fm-plan-session-lib.sh` | Record a session's end in the Quarterdeck Plan before teardown or relaunch, falling back to the waiting file |
 | `fm-plan-refresh.sh`     | Copy this home's records into the Quarterdeck Plan in the background, right after a change, then log each differing project, estate, or approval item by name |
-| `fm-plan-start-lib.sh`   | Ask the Plan whether a queued task may start before it is spawned, and record every refusal and skipped check |
+| `fm-plan-start-lib.sh`   | Ask the Plan whether a task may start or relaunch before spawning, and record every refusal and skipped check |
 | `fm-plan-checks-lib.sh`  | List a task's Plan checks in its launch brief, and pass the worker's answers to the Plan when the task finishes |
 | `fm-tasks-axi-lib.sh`    | Shared backlog-backend selector, `tasks-axi` compatibility probe, and ready/held queue ordering |
 | `fm-queue-order-lib.sh`  | Shared reader, validator, lock, atomic writer, and Do-it-now/Next promoter for per-home `data/queue-order` ([contract](configuration.md#queue-order-dataqueue-order)) |

@@ -2838,6 +2838,18 @@ When stripping is enabled, the hooks directory is read-only, so a hook manager r
 The flag is a home-wide attribution choice, so it is inherited into secondmate homes under the [`secondmate-provisioning`](../.agents/skills/secondmate-provisioning/SKILL.md) inherited-local-material contract and a secondmate's own workers keep AI trailers too.
 Per-machine Cursor `cli-config.json` attribution-off is not this contract: it does not travel with Firstmate, defaults back to on when unset, and only feeds the CLI's request to the server, so it suppresses the trailer rather than preventing it.
 
+### Rule-check guard (config/checks-guard)
+
+The optional local, gitignored `config/checks-guard` presence flag opts this home's ship and scout workers into a pre-commit guard that stops commits loosening lint, compiler, test, or validation settings.
+With the flag absent, launches are unchanged; when present, [`bin/fm-spawn.sh`](../bin/fm-spawn.sh) injects Git 2.54+ config-based hook entries (`hook.fm-checks-guard.event=pre-commit` and `hook.fm-checks-guard.command`) through `GIT_CONFIG_*` on every ship and scout start path (single spawns, batches, `backend=t3code`, and `bin/fm-control.sh relaunch`), without modifying `core.hooksPath` or global git config.
+The hook runs alongside `bin/fm-git-strip-ai-trailers.sh`, `bin/fm-public-privacy.sh`, `bin/fm-private-names.sh`, and repository hooks such as husky, while leaving non-worker shells (`FM_TASK_ID` unset) and secondmates untouched.
+During a merge commit, a settings file identical to a merged-in side (or deleted by a merged-in side) is skipped, while any modified, unrelated, or HEAD-only deletion is still checked.
+Creating `${XDG_CONFIG_HOME:-$HOME/.config}/firstmate/checks-guard.off` disables the guard immediately for every worker on the machine, and writing a non-empty reason to `state/<task-id>.checks-allowed` waives one task.
+If the guard script path cannot be read (for example in an isolated environment), the hook steps aside cleanly with exit 0 rather than failing commits.
+The flag is inherited into secondmate homes under the [`secondmate-provisioning`](../.agents/skills/secondmate-provisioning/SKILL.md) inherited-local-material contract so their ship and scout workers receive the same guard.
+[`bin/fm-checks-guard.py`](../bin/fm-checks-guard.py) (`--help`) owns the supported settings files, JS/TS code-settings comparison, merge-commit rules, and CLI modes.
+On Git older than 2.54, a ship or scout start warns that it runs without the guard and proceeds.
+
 ## Project capacity (config/project-capacity)
 
 The optional local, gitignored `config/project-capacity` tells Firstmate how many workers a project can run at once on this machine, for a project whose machine-local resource - a heavy test suite, a local editor stack, a device - only serves a few workers at a time.
@@ -2890,14 +2902,15 @@ A spawn beyond the limit is deferred with exit 75 like one beyond a project's li
 Firstmate cannot see which part of a worker's life uses the resource, so the number bounds whole workers from launch to handoff, and the tightest resource every worker needs should decide it.
 [`bin/fm-project-capacity-lib.sh`](../bin/fm-project-capacity-lib.sh) owns the file format, what holds a place, and why concurrent spawns cannot both take the last one.
 
-A fresh ship or scout spawn also asks the Plan whether its queued task may start, and only an item this home holds in the Plan is honoured.
-The same spawn is also refused while the task, its epic, or its initiative has an open Plan hold of any kind except `capacity` ("Waits its turn"); a `capacity` hold alone never stops a start.
+A fresh ship or scout spawn also asks the Plan whether its queued task may start, honouring the Plan's answer whichever estate owns the item (while still skipping when this home is not in the Plan).
+The same spawn is also refused while the task, its epic, or its initiative has an open Plan hold of any kind except `capacity` ("Waits its turn"), whichever estate owns the item; a `capacity` hold alone never stops a start.
 An open hold with an `until` date is in force only while that date is after today's local date, matching `tasks-axi ready`.
 Lifting the hold lets the task start with no other step.
-`bin/fm-tasks-axi.sh ready` and the session-start digest's ready group leave out the same held tasks.
+`bin/fm-tasks-axi.sh ready` and the session-start digest's ready group leave out the same held tasks, whichever estate owns the item.
 When the Plan refuses, the task stays queued with one `deferred:` line giving the Plan's reason, and the spawn exits 75 like a capacity deferral.
-A missing, older, or failed Plan check, or one the Plan cannot answer for this home, starts the task as before and records that it was skipped; a start or the ready list that cannot read the Plan warns once on stderr and goes on as before.
-A relaunch never asks the Plan and is never blocked by it. [`bin/fm-plan-start-lib.sh`](../bin/fm-plan-start-lib.sh) owns the exact check and its record.
+A missing, older, or failed Plan check, or one the Plan cannot answer (including a home the Plan does not list or an item it does not hold), starts or relaunches the task as before and records that it was skipped; a start, relaunch, or ready list that cannot read the Plan warns once on stderr and goes on as before.
+A ship or scout relaunch (`bin/fm-control.sh relaunch` before touching the running worker, and direct `bin/fm-spawn.sh --relaunch`) also asks the Plan and is deferred with exit 75 when the job is below the line in the Plan, while Plan holds and other non-line reasons never block a relaunch and second mates never ask.
+[`bin/fm-plan-start-lib.sh`](../bin/fm-plan-start-lib.sh) owns the exact check and its record.
 
 In a home the Plan lists, every ship or scout launch also shows the worker its task's numbered Plan checks, and finishing the task passes the worker's answers back, except for a task discarded, declined, or superseded.
 A check left open keeps the task open in the Plan and sends one notice naming it, and never stops cleanup.

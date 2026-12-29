@@ -103,8 +103,9 @@ With `config/rex-claude-resume` set to `on`, any other Claude worker relaunched 
    Under a declared [Claude](configuration.md#several-claude-accounts-configclaude-accounts) or [Codex](configuration.md#several-codex-accounts-configcodex-accounts) account list, a Claude or Codex ship or scout keeps its recorded account, and `--account <entry>` moves it to another declared one after the same check.
    An omp secondmate replacement likewise passes its [per-secondmate omp profile](configuration.md#per-secondmate-omp-profile) file check before the old agent stops.
    Ship and scout replacements also pass the [worker tool exclusion checks](configuration.md#worker-tool-exclusions-configcrew-exclude-tools) at this step.
-2. **Safe checkpoint.**
+2. **Safe checkpoint and Plan line check.**
    The recorded worktree must exist and be a worktree root; its head and dirty state are recorded.
+   For a ship or scout, `bin/fm-plan-start-lib.sh` also checks whether the job is below the Later line in the Plan and defers with exit 75 before anything is touched, leaving the running worker, its instructions, and its records unchanged; Plan holds and other non-line reasons never block a relaunch, `bin/fm-spawn.sh --relaunch` does not ask a second time once `fm-control.sh` has asked, and second mates never ask.
    For a `kind=secondmate` task, the home's identity marker must match and its child records must be readable, so a relaunch can never strand child work behind an unreadable home.
    A secondmate's own crewmates run in their own endpoints and outlive its relaunch; the relaunched secondmate reconciles them from its home's durable records at startup.
    A local secondmate relaunch also takes that mate's liveness lock here and holds it until the transaction ends, so the watcher's liveness tick and the session-start sweep skip the mate while its endpoint reads `dead` on purpose instead of racing a second replacement; while one of those episodes holds the lock, the relaunch refuses with nothing changed.

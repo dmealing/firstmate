@@ -279,15 +279,22 @@
 #   a lane that still keeps its relaunch place (bin/fm-project-capacity-lib.sh).
 #   A relaunch is never counted against lane capacity, and a --secondmate spawn is never
 #   counted against either capacity.
-#   Plan approval: a fresh ship or scout spawn first asks the Plan whether the
-#   item may start (bin/fm-plan-start-lib.sh runs `work-axi may-start`), and
-#   only an item this home holds in the Plan is honoured. The Plan refusing
-#   keeps the task exactly as queued - one `deferred:` line and exit 75, like a
-#   capacity deferral - and the reason is recorded; a check the store cannot
-#   answer for this home (no Plan tool, no may-start command, a home the Plan
-#   does not list, an item another home holds, or a failed call) starts the
-#   task as before and records the skip. A relaunch never asks and is never
-#   blocked; a secondmate is not a Plan item and never asks.
+#   Plan approval and Later line: a fresh ship or scout spawn first asks the
+#   Plan whether the item may start (bin/fm-plan-start-lib.sh runs
+#   `work-axi may-start` and checks open non-capacity holds in `work-axi show`),
+#   honouring the Plan's answer and holds whichever estate owns the item. The
+#   Plan refusing keeps the task exactly as queued - one `deferred:` line and
+#   exit 75, like a capacity deferral - and the reason is recorded; a check the
+#   store cannot answer (no Plan tool, no may-start command, a home the Plan
+#   does not list, an item the Plan does not hold, or a failed or timed-out
+#   call) starts the task as before and records the skip. A direct --relaunch of
+#   a ship or scout asks the Plan too (fm_plan_relaunch_check) before rendering
+#   instructions or taking locks, and defers with exit 75 leaving everything
+#   unchanged only when the job is below the line in the Plan (Plan holds and
+#   other non-line reasons never block a relaunch); when bin/fm-control.sh
+#   drives the relaunch, it already asked before touching the running worker, so
+#   --relaunch does not ask a second time. A secondmate is not a Plan item and
+#   never asks.
 #   Plan checks: every ship or scout launch, a relaunch included, lists the
 #   item's open Plan checks in the launch brief (bin/fm-plan-checks-lib.sh).
 #   With no harness arg, a crewmate/scout spawn resolves the CREW harness only when
@@ -917,6 +924,10 @@
 # config/keep-ai-trailers, because its pre-push wrapper carries the push guard.
 # T3 Code owns its provider command, so it cannot receive Claude's inline
 # attribution settings; the Git hook and environment overlay still apply.
+# When config/checks-guard is present, every ship and scout launch (including
+# batches, T3 Code, and relaunches) also injects Git 2.54+ hook.fm-checks-guard.*
+# pre-commit config entries via bin/fm-checks-guard.py without modifying
+# core.hooksPath or global git config; secondmates never receive it.
 # Publishing the record and moving this home's backlog item to In flight are one
 # step, not two: bin/fm-backlog-transition-lib.sh owns that invariant, and this
 # script performs the transition under the task's own meta lock before it reports
@@ -1142,6 +1153,9 @@ if [ "$LAVISH_AXI_HOST_CONFIG_PRESENT" = 1 ]; then
   esac
 fi
 if ! KEEP_AI_TRAILERS=$(fm_config_source_present "$CONFIG/keep-ai-trailers"); then
+  exit 1
+fi
+if ! CHECKS_GUARD=$(fm_config_source_present "$CONFIG/checks-guard"); then
   exit 1
 fi
 # Set by the forge agreement below for a forge=external ship.
@@ -4920,6 +4934,17 @@ if [ "$KIND" != secondmate ]; then
       ;;
   esac
 fi
+# Plan Later-line check on direct relaunch (bin/fm-plan-start-lib.sh): a ship
+# or scout job below the line in the Plan is deferred before any launch-brief
+# render, lock, endpoint, or metadata change. When bin/fm-control.sh drives the
+# relaunch (SPAWN_CONTROL_PARENT=1), it already asked before touching the
+# running worker, so this does not ask a second time after the old agent stops.
+# Secondmates are not Plan items and never ask.
+if [ "$RELAUNCH" -eq 1 ] && [ "$KIND" != secondmate ] && [ "$SPAWN_CONTROL_PARENT" -ne 1 ]; then
+  if ! fm_plan_relaunch_check "$FM_HOME" "$DATA" "$STATE" "$ID"; then
+    spawn_defer "deferred: task $ID was not relaunched and nothing was changed - it is below the line in the Plan (${FM_PLAN_START_REASON}); the refusal is recorded in the start-check log"
+  fi
+fi
 # Project capacity admission (bin/fm-project-capacity-lib.sh owns the
 # declaration, what holds a place, and why this is race-safe). A fresh worker
 # for a project whose declared capacity is already held is deferred here, before
@@ -5756,11 +5781,12 @@ else
 fi
 
 # Plan approval check (bin/fm-plan-start-lib.sh): before a queued task starts,
-# ask the Plan whether the item may start, so an idea still waiting for the
-# captain's yes does not start on its own. Fresh spawns only: a relaunch of
-# work already under way is never blocked, and a secondmate is not a Plan
-# item. Like every preflight above, this runs before any endpoint, worktree,
-# or record exists, so a refusal leaves the task exactly as queued.
+# ask the Plan whether the item may start, honouring the Plan's answer and open
+# non-capacity holds whichever estate owns the item. Fresh spawns only here
+# (direct relaunches check only the Later line earlier, before rendering the
+# launch brief or taking locks; secondmates are not Plan items). Like every
+# preflight above, this runs before any endpoint, worktree, or record exists,
+# so a refusal leaves the task exactly as queued.
 if [ "$RELAUNCH" -ne 1 ] && [ "$KIND" != secondmate ]; then
   if ! fm_plan_start_check "$FM_HOME" "$DATA" "$STATE" "$ID"; then
     spawn_defer "deferred: task $ID may not start yet - the Plan says ${FM_PLAN_START_REASON}; its backlog item stays queued and the refusal is recorded in the start-check log"
@@ -8940,6 +8966,32 @@ if [ "$GIT_HOOKS_INSTALLED" = 1 ]; then
   GIT_CONFIG_ENV_FILE=$(shell_quote "$LAUNCH_DIR/git-config.$SPAWN_GEN.sh")
   LAUNCH="$(shell_quote "$FM_ROOT/bin/fm-git-strip-ai-trailers.sh") env-file $(shell_quote "$GIT_HOOKS_DIR") $GIT_CONFIG_ENV_FILE && . $GIT_CONFIG_ENV_FILE || return 1 2>/dev/null || exit 1; $LAUNCH"
 fi
+# Opt-in rule-check guard (config/checks-guard): inject Git 2.54+
+# hook.fm-checks-guard.* pre-commit config entries for ship and scout workers
+# without touching core.hooksPath, global git config, or secondmates. Runs
+# before fm-git-strip-ai-trailers.sh env-file so core.hooksPath appends cleanly
+# after it, and replaces any prior hook.fm-checks-guard.* entries on relaunch.
+# On a relaunch with config/checks-guard off, clear any hook.fm-checks-guard.*
+# entries left in the reused pane shell unless explicit --launch-env sets them.
+if [ "$CHECKS_GUARD" = 1 ] && { [ "$KIND" = ship ] || [ "$KIND" = scout ]; }; then
+  read -r git_major git_minor <<<"$(git --version 2>/dev/null | sed -n 's/^git version \([0-9][0-9]*\)\.\([0-9][0-9]*\).*/\1 \2/p')"
+  if [ "${git_major:-0}" -lt 2 ] || { [ "$git_major" -eq 2 ] && [ "$git_minor" -lt 54 ]; }; then
+    echo "warning: config/checks-guard is on but this Git is older than 2.54, so $ID starts without the rule-check guard" >&2
+  fi
+  CHECKS_GUARD_ENV_FILE=$(shell_quote "$LAUNCH_DIR/checks-guard.$SPAWN_GEN.sh")
+  LAUNCH="python3 $(shell_quote "$FM_ROOT/bin/fm-checks-guard.py") --env-file $CHECKS_GUARD_ENV_FILE && . $CHECKS_GUARD_ENV_FILE || return 1 2>/dev/null || exit 1; $LAUNCH"
+elif [ "$RELAUNCH" -eq 1 ] && { [ "$KIND" = ship ] || [ "$KIND" = scout ]; }; then
+  checks_guard_manual=0
+  for launch_env_pair in ${LAUNCH_ENV_PAIRS[@]+"${LAUNCH_ENV_PAIRS[@]}"}; do
+    case "${launch_env_pair#*=}" in
+      hook.fm-checks-guard.event|hook.fm-checks-guard.command) checks_guard_manual=1 ;;
+    esac
+  done
+  if [ "$checks_guard_manual" = 0 ]; then
+    CHECKS_GUARD_CLEAR_FILE=$(shell_quote "$LAUNCH_DIR/checks-guard-clear.$SPAWN_GEN.sh")
+    LAUNCH="python3 $(shell_quote "$FM_ROOT/bin/fm-checks-guard.py") --clear-env-file $CHECKS_GUARD_CLEAR_FILE && . $CHECKS_GUARD_CLEAR_FILE || return 1 2>/dev/null || exit 1; $LAUNCH"
+  fi
+fi
 # Every agent this fleet launches - crewmate, scout, and secondmate, on a fresh
 # spawn and on a relaunch alike - runs with the compact-adviser kill switch on.
 # This is an export statement rather than a forwarded ambient name or a
@@ -9056,8 +9108,29 @@ if [ "$BACKEND" = t3code ]; then
   # record exists, the same delivered-implies-recorded invariant the pane path
   # keeps by unsetting it when the record fails.
   T3CODE_ENV=("GOTMPDIR=$TASK_TMP/gotmp" COMPACT_ADVISER_DISABLE=1 "FM_TASK_INBOX=$STATE_REAL/$ID.inbox")
+  t3_git_idx=0
+  if [ "$CHECKS_GUARD" = 1 ] && { [ "$KIND" = ship ] || [ "$KIND" = scout ]; }; then
+    CHECKS_GUARD_HOOK_CMD=$(python3 "$FM_ROOT/bin/fm-checks-guard.py" --hook-command) || {
+      echo "error: could not resolve the checks-guard hook command for $ID" >&2
+      exit 1
+    }
+    T3CODE_ENV+=(
+      "GIT_CONFIG_KEY_${t3_git_idx}=hook.fm-checks-guard.event"
+      "GIT_CONFIG_VALUE_${t3_git_idx}=pre-commit"
+      "GIT_CONFIG_KEY_$((t3_git_idx + 1))=hook.fm-checks-guard.command"
+      "GIT_CONFIG_VALUE_$((t3_git_idx + 1))=$CHECKS_GUARD_HOOK_CMD"
+    )
+    t3_git_idx=$((t3_git_idx + 2))
+  fi
   if [ "$GIT_HOOKS_INSTALLED" = 1 ]; then
-    T3CODE_ENV+=(GIT_CONFIG_COUNT=1 GIT_CONFIG_KEY_0=core.hooksPath "GIT_CONFIG_VALUE_0=$GIT_HOOKS_DIR")
+    T3CODE_ENV+=(
+      "GIT_CONFIG_KEY_${t3_git_idx}=core.hooksPath"
+      "GIT_CONFIG_VALUE_${t3_git_idx}=$GIT_HOOKS_DIR"
+    )
+    t3_git_idx=$((t3_git_idx + 1))
+  fi
+  if [ "$t3_git_idx" -gt 0 ]; then
+    T3CODE_ENV+=("GIT_CONFIG_COUNT=$t3_git_idx")
   fi
   if [ "$LAVISH_AXI_HOST_CONFIG_PRESENT" = 1 ]; then
     T3CODE_ENV+=("LAVISH_AXI_HOST=$LAVISH_AXI_HOST")
