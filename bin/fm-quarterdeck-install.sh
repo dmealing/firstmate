@@ -17,7 +17,9 @@
 #
 # Anything that cannot be read refuses. An install then backs up the database and
 # the installed package under data/quarterdeck-installs/, rehearses the import of
-# every fleet home on a copy of the database, checks both rules again, installs,
+# every fleet home on a copy of the database, runs the build's round-trip check
+# (src/round-trip.ts) on that copy when it has one and stops if it fails, checks
+# both rules again, installs,
 # upgrades the live database with the new package's `work-axi upgrade`, restarts
 # the service, and checks the page. A package without that command upgrades the
 # database itself when the service restarts.
@@ -89,7 +91,7 @@ CLI=$(fm_quarterdeck_cli "$CONFIG") \
 
 UNITS=$(fm_quarterdeck_conf "$CONFIG" unit)
 UNIT=''
-for unit in ${UNITS:-firstmate-quarterdeck-web.service attention-axi-web.service}; do
+for unit in ${UNITS:-firstmate-quarterdeck-web.service}; do
   if fm_run_timed 10 systemctl --user cat "$unit" >/dev/null 2>&1; then UNIT=$unit; break; fi
 done
 [ -n "$UNIT" ] || refuse "Set unit= in config/quarterdeck to the installed service that serves Quarterdeck."
@@ -294,6 +296,13 @@ done <<<"$HOMES"
 [ "$(db_version "$COPY")" = "$NEW" ] \
   || failed "The rehearsal did not reach database version $NEW, so nothing was installed."
 printf 'rehearsed: every fleet home on a copy of the database\n'
+# A build that has the round-trip check proves on the copy that a question
+# reaches the captain and the answer comes back; an older build has none.
+if [ -f "$SRC/dist/src/round-trip.js" ]; then
+  node "$SRC/dist/src/round-trip.js" --firstmate "$FM_ROOT" --db "$COPY" </dev/null >"$LOG" 2>&1 \
+    || { show_log; failed "The round-trip check failed on the copy, so nothing was installed."; }
+  printf 'round trip: a question and its answer went through on the copy\n'
+fi
 
 TEST_NOTE="quarterdeck-install-test-$(date +%s)-${WORK##*.}"
 expect_test_note "$MAIN" "$MAIN/state" \

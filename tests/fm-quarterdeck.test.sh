@@ -81,7 +81,7 @@ test_questions_from_one_origin_share_a_topic() {
   tasks_in "$home" add report-storage "Storage design report" --kind scout --repo sample >/dev/null || fail "could not add the origin"
   captain "$home" hold storage-q1 --title "Which storage?" --reason "Which storage?" --origin report-storage \
     --option A --option B --recommend A >/dev/null || fail "first hold failed"
-  captain "$home" hold storage-q2 --title "Which region?" --reason "Which region?" --origin report-storage --separate-question \
+  captain "$home" hold storage-q2 --title "Which region?" --reason "Which region?" --origin report-storage \
     --option A --option B --recommend A >/dev/null || fail "second hold failed"
   captain "$home" hold storage-q3 --title "Which lunch?" --reason "Which lunch?" --origin report-storage --unrelated \
     --option A --option B --recommend A >/dev/null || fail "unrelated hold failed"
@@ -104,7 +104,7 @@ test_questions_from_one_origin_share_a_topic() {
 
   # A new question for that same archived origin still joins the topic with
   # the heading the first question was sent with, not the raw origin id.
-  captain "$home" hold storage-q4 --title "Which disk?" --reason "Which disk?" --origin report-storage --separate-question \
+  captain "$home" hold storage-q4 --title "Which disk?" --reason "Which disk?" --origin report-storage \
     --option A --option B --recommend A >/dev/null || fail "fourth hold failed"
   assert_equals "report-storage|Storage design report" "$(topic_of "$home" "fm:testhome:storage-q4:1:$STAMP")" \
     "a new question for an archived origin did not reuse the heading already sent"
@@ -145,25 +145,94 @@ test_unrelated_mark_follows_its_question() {
 }
 
 test_page_without_topics_still_gets_every_question() {
-  local home
+  local home before
   home=$(page_home topic-old)
   export FAKE_QUARTERDECK_CAPS=""
   tasks_in "$home" add report-storage "Storage design report" --kind scout --repo sample >/dev/null || fail "could not add the origin"
   captain "$home" hold storage-q1 --title "Which storage?" --reason "Which storage?" --origin report-storage \
     --option A --option B --recommend A >/dev/null || fail "first hold failed"
-  captain "$home" hold storage-q2 --title "Which region?" --reason "Which region?" --origin report-storage --separate-question \
-    --option A --option B --recommend A >/dev/null || fail "second hold failed"
+  local out rc=0
+  out=$(captain "$home" hold storage-q2 --title "Which region?" --reason "Which region?" --origin report-storage \
+    --option A --option B --recommend A 2>&1) || rc=$?
+  expect_code 3 "$rc" "a second open question on a page that cannot group"
+  assert_contains "$out" "already asked: storage-q1 (fm:testhome:storage-q1:1:$STAMP)" "the refusal did not name the first question"
+  ! tasks_in "$home" show storage-q2 >/dev/null 2>&1 || fail "a refused question still created its task"
+  captain "$home" hold storage-q2 --title "Which region?" --reason "Which region?" --origin report-storage \
+    --separate-question --option A --option B --recommend A >/dev/null || fail "separate question was refused"
   captain "$home" hold storage-q3 --title "Which lunch?" --reason "Which lunch?" --origin report-storage --unrelated \
     --option A --option B --recommend A >/dev/null || fail "unrelated hold failed"
   assert_equals "Which lunch?,Which region?,Which storage?" \
     "$(jq -r '[.[] | select(.status == "open") | .title] | sort | join(",")' "$home/page.json")" "an older page lost a question"
   assert_no_grep "--topic" "$home/page.log" "an older page was sent a topic"
+  page_cli "$home" answer "fm:testhome:storage-q2:1:$STAMP" "A"
+  before=$(jq -cS 'map(del(.topic, .topicTitle)) | sort_by(.key)' "$home/page.json")
   export FAKE_QUARTERDECK_CAPS="topic"
   quarterdeck "$home" sync || fail "sync failed"
   assert_equals "report-storage|Storage design report" "$(topic_of "$home" "fm:testhome:storage-q1:1:$STAMP")" \
     "an upgraded page did not get the topic"
+  assert_equals "report-storage|Storage design report" "$(topic_of "$home" "fm:testhome:storage-q2:1:$STAMP")" \
+    "the second question is not on the same card"
+  assert_equals "|" "$(topic_of "$home" "fm:testhome:storage-q3:1:$STAMP")" \
+    "the unrelated question was grouped onto the card"
+  assert_equals "$before" "$(jq -cS 'map(del(.topic, .topicTitle)) | sort_by(.key)' "$home/page.json")" \
+    "regrouping changed an open item"
+  : > "$home/page.log"
+  quarterdeck "$home" sync || fail "a repeated sync failed"
+  assert_not_contains "$(cat "$home/page.log")" "add fm:" "a repeated sync republished an unchanged item"
   export FAKE_QUARTERDECK_CAPS=""
   pass "a page without topics still gets every question"
+}
+
+test_one_reply_to_a_topic_is_one_wake() {
+  local home task capture out
+  home=$(page_home topic-reply)
+  export FAKE_QUARTERDECK_CAPS=topic
+  tasks_in "$home" add big-review "Design review" --kind scout --repo sample >/dev/null || fail "could not add big-review"
+  for task in rev-a rev-b rev-c; do
+    captain "$home" hold "$task" --title "Title of $task" --reason "captain must decide $task" --repo sample --origin big-review \
+      --option yes --option no --recommend yes >/dev/null || fail "could not hold $task for big-review"
+  done
+  page_cli "$home" answer "fm:testhome:rev-a:1:$STAMP" "rethink all of it"
+  page_cli "$home" answer "fm:testhome:rev-b:1:$STAMP" "rethink all of it"
+  rm -f -- "$home/state/.wake-queue"
+  arm_listener "$home"
+  # The third answer of the same reply lands after the listener's first look.
+  FAKE_QUARTERDECK_LATE="fm:testhome:rev-c:1:$STAMP=rethink all of it" FM_QUARTERDECK_TOPIC_SETTLE_SECONDS=0 \
+    run_listener_once "$home" quarterdeck-testhome >/dev/null
+  export FAKE_QUARTERDECK_CAPS=""
+  for task in rev-a rev-b rev-c; do
+    assert_contains "$(tasks_in "$home" show "$task" --full)" "Answer: rethink all of it" "$task did not close with the reply"
+  done
+  assert_equals 1 "$(grep -c 'procevent quarterdeck' "$home/state/.wake-queue")" "one reply woke firstmate more than once"
+  capture=$(find "$home/state" -type f -name '*.result' | head -n 1)
+  out=$("$ROOT/bin/fm-procevent-quarterdeck.sh" read "$capture") || fail "the capture could not be read"
+  assert_contains "$out" "SAME TOPIC, SAME ANSWER: tasks rev-a, rev-b, rev-c are on one card about Design review (origin big-review)." \
+    "the handler is not told the questions share a topic and an answer: $out"
+  pass "one reply to a topic closes each question and wakes firstmate once"
+}
+
+test_same_answer_to_two_questions_is_not_one_decision() {
+  local home capture out
+  home=$(page_home topic-two-yes)
+  export FAKE_QUARTERDECK_CAPS=topic
+  tasks_in "$home" add ops-review "Operations review" --kind scout --repo sample >/dev/null || fail "could not add ops-review"
+  captain "$home" hold deploy-prod --title "Deploy to production?" --reason "Deploy to production?" --repo sample --origin ops-review \
+    --option yes --option no --recommend yes >/dev/null || fail "could not hold deploy-prod"
+  captain "$home" hold drop-db --title "Delete the old database?" --reason "Delete the old database?" --repo sample --origin ops-review \
+    --option yes --option no --recommend no >/dev/null || fail "could not hold drop-db"
+  page_cli "$home" answer "fm:testhome:deploy-prod:1:$STAMP" "yes"
+  page_cli "$home" answer "fm:testhome:drop-db:1:$STAMP" "yes"
+  arm_listener "$home"
+  FM_QUARTERDECK_TOPIC_SETTLE_SECONDS=0 run_listener_once "$home" quarterdeck-testhome >/dev/null
+  export FAKE_QUARTERDECK_CAPS=""
+  capture=$(find "$home/state" -type f -name '*.result' | head -n 1)
+  out=$("$ROOT/bin/fm-procevent-quarterdeck.sh" read "$capture") || fail "the capture could not be read"
+  assert_contains "$out" "task deploy-prod" "the first question is not listed by its task id: $out"
+  assert_contains "$out" "task drop-db" "the second question is not listed by its task id: $out"
+  assert_contains "$out" "SAME TOPIC, SAME ANSWER: tasks deploy-prod, drop-db" "the shared topic is not named: $out"
+  assert_not_contains "$out" "ONE REPLY" "two separate answers were called one reply: $out"
+  assert_not_contains "$out" "one decision" "two separate approvals were merged: $out"
+  pass "two questions answered alike stay two decisions"
 }
 
 test_only_a_created_row_is_marked() {
@@ -379,6 +448,68 @@ test_action_kind_and_capabilities() {
   pass "an action call publishes as an action item only when the page command offers it"
 }
 
+# Two-byte characters, so a limit counted or cut in characters would not match.
+test_a_long_answer_is_recorded_whole_or_refused() {
+  local home long at over id key show
+  home=$(page_home answer-limit)
+  for id in long at-limit phrase over-limit; do
+    captain "$home" hold "$id" --title "$id" --reason "Settle $id." --repo sample --needs action >/dev/null || fail "hold failed"
+  done
+  long=$(jq -rn '("\u00e9" * 1996) + "end."')
+  at=$(jq -rn '("\u00e9" * 4094) + "end."')
+  [ "$(printf '%s' "$at" | wc -c | tr -d ' ')" = 8192 ] || fail "the test answer is not exactly 8192 bytes"
+  over="${at}x"
+  page_cli "$home" answer "fm:testhome:long:1:$STAMP" "$long"
+  page_cli "$home" answer "fm:testhome:at-limit:1:$STAMP" "$at"
+  page_cli "$home" answer "fm:testhome:phrase:1:$STAMP" "$at. Captain note: tail"
+  page_cli "$home" answer "fm:testhome:over-limit:1:$STAMP" "$over"
+  arm_listener "$home"
+  FAKE_QUARTERDECK_CAPS='response result-text result-status' run_listener_once "$home" quarterdeck-testhome >/dev/null
+  show=$(tasks_in "$home" show long --full)
+  assert_contains "$show" "Answer: $long\n" "a 2000-character answer was not recorded unchanged"
+  show=$(tasks_in "$home" show at-limit --full)
+  assert_contains "$show" "state: done" "an answer of exactly 8192 bytes did not close the call"
+  assert_contains "$show" "$at" "an answer of exactly 8192 bytes was not recorded whole"
+  assert_not_contains "$(tasks_in "$home" show phrase --full)" "state: done" "an over-long answer quoting the note marker closed the call"
+  assert_equals "not applied: the answer exceeds 8192 bytes; it stays held" \
+    "$(jq -r '.result' <<<"$(page_item "$home" "fm:testhome:phrase:1:$STAMP")")" \
+    "an over-long answer quoting the note marker did not get the standing refusal"
+  show=$(tasks_in "$home" show over-limit --full)
+  assert_not_contains "$show" "state: done" "an answer of 8193 bytes closed the call"
+  assert_not_contains "$show" "Resolution mode:" "an answer of 8193 bytes was recorded"
+  key="fm:testhome:over-limit:1:$STAMP"
+  assert_equals "not applied: the answer exceeds 8192 bytes; it stays held" \
+    "$(jq -r '.result' <<<"$(page_item "$home" "$key")")" "the refusal did not reach the card with its reason"
+  assert_equals failed "$(jq -r '.resultStatus' <<<"$(page_item "$home" "$key")")" \
+    "an answer that was not applied was not reported as failed"
+  assert_equals 'done' "$(jq -r '.resultStatus' <<<"$(page_item "$home" "fm:testhome:long:1:$STAMP")")" \
+    "an applied answer was not reported as done"
+  pass "a long answer is recorded whole, and one over the limit is refused and reported as failed"
+}
+
+test_over_limit_refusal_alone_wakes_open_home() {
+  local home over key
+  home=$(page_home over-limit-wake)
+  captain "$home" hold over-only --title "over-only" --reason "Settle over-only." --repo sample --needs action >/dev/null || fail "hold failed"
+  over=$(jq -rn '("\u00e9" * 4094) + "end.x"')
+  [ "$(printf '%s' "$over" | wc -c | tr -d ' ')" = 8193 ] || fail "the test answer is not 8193 bytes"
+  key="fm:testhome:over-only:1:$STAMP"
+  page_cli "$home" answer "$key" "$over"
+  arm_listener "$home"
+  rm -f "$home/state/.wake-queue"
+  FAKE_QUARTERDECK_CAPS='response result-text result-status' run_listener_once "$home" quarterdeck-testhome >/dev/null
+  assert_contains "$(tasks_in "$home" show over-only --full)" "hold_kind: captain" \
+    "an over-limit answer closed the captain hold"
+  assert_equals "not applied: the answer exceeds 8192 bytes; it stays held" \
+    "$(jq -r '.result' <<<"$(page_item "$home" "$key")")" \
+    "the over-limit refusal did not reach the card"
+  assert_equals failed "$(jq -r '.resultStatus' <<<"$(page_item "$home" "$key")")" \
+    "the over-limit refusal was not reported as failed"
+  assert_equals 1 "$(grep -Fc 'check: procevent quarterdeck quarterdeck-testhome' "$home/state/.wake-queue" || true)" \
+    "an over-limit refusal alone did not wake the open home: $(cat "$home/state/.wake-queue" 2>/dev/null)"
+  pass "an over-limit refusal alone stays held, reports failed, and wakes the open home"
+}
+
 test_answer_settles_and_new_question_guard() {
   local home decision out item
   home=$(page_home settle)
@@ -556,7 +687,7 @@ test_serve_adopts_an_active_service() {
 #!/usr/bin/env bash
 printf '%s\n' "\$*" >> "$home/systemctl.log"
 case "\$*" in
-  "--user is-active attention-axi-web.service") echo active; exit 0 ;;
+  "--user is-active firstmate-quarterdeck-web.service") echo active; exit 0 ;;
   *) echo inactive; exit 3 ;;
 esac
 SH
@@ -601,6 +732,52 @@ SH
   grep -qx "QUARTERDECK_HOME=$home/ledger" "$home/page.env" || fail "the page lost its ledger"
   grep -qx "QUARTERDECK_WEB_PORT=$port" "$home/page.env" || fail "the page lost its port"
   pass "a page started from another home's session carries none of that home's settings"
+}
+
+test_serve_detaches_the_page_without_setsid() {
+  local home port bindir tool path caller pid session='' rc=0
+  command -v python3 >/dev/null 2>&1 || { pass "skip: python3 not found, so no fake page can listen"; return 0; }
+  command -v perl >/dev/null 2>&1 || { pass "skip: perl not found"; return 0; }
+  home=$(page_home nosetsid)
+  port=$(python3 -c 'import socket; s = socket.socket(); s.bind(("127.0.0.1", 0)); print(s.getsockname()[1])')
+  printf 'home-id=testhome\nport=%s\n' "$port" > "$home/config/quarterdeck"
+  # A page that records its pid and listens, and ends by itself if left behind.
+  cat > "$home/fakebin/firstmate-quarterdeck-web" <<SH
+#!/usr/bin/env bash
+echo \$\$ > "$home/page.pid"
+exec python3 -c 'import socket, sys, time
+s = socket.socket()
+s.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
+s.bind(("127.0.0.1", int(sys.argv[1])))
+s.listen(8)
+time.sleep(30)' "\$QUARTERDECK_WEB_PORT"
+SH
+  chmod +x "$home/fakebin/firstmate-quarterdeck-web"
+  # A PATH that holds the tools the command needs, and no setsid.
+  bindir="$home/no-setsid"
+  mkdir -p "$bindir"
+  for tool in bash env dirname basename sed grep awk cat tail head tr jq perl python3 nohup sleep find date uname mktemp rm rmdir mkdir readlink stat; do
+    path=$(command -v "$tool") || fail "no $tool for the no-setsid PATH"
+    ln -s "$path" "$bindir/$tool"
+  done
+  # Job control gives the caller its own process group, as a tool shell has.
+  set -m
+  PATH="$bindir" FM_QUARTERDECK_RUNTIME_DIR="$home" quarterdeck "$home" serve >/dev/null 2>"$home/serve.err" &
+  caller=$!
+  set +m
+  wait "$caller" || rc=$?
+  kill -TERM -- "-$caller" 2>/dev/null || true
+  sleep 0.5
+  pid=$(cat "$home/page.pid" 2>/dev/null) || pid=''
+  if [ -n "$pid" ]; then
+    session=$(python3 -c 'import os, sys; print(os.getsid(int(sys.argv[1])))' "$pid" 2>/dev/null) || session=''
+    kill "$pid" 2>/dev/null || true
+  fi
+  [ "$rc" -eq 0 ] || fail "serve did not start the page: $(cat "$home/serve.err")"
+  [ -n "$pid" ] || fail "the page never started"
+  [ -n "$session" ] || fail "the page died with its caller's process group"
+  [ "$session" = "$pid" ] || fail "the page is not in its own session"
+  pass "without setsid a page started by serve outlives its caller's process group"
 }
 
 test_a_new_hold_lifecycle_gets_a_new_item() {
@@ -667,8 +844,7 @@ exit 3
 SH
   chmod +x "$home/fakebin/systemctl"
   printf '#!/usr/bin/env bash\nexit 127\n' > "$home/fakebin/firstmate-quarterdeck-web"
-  cp "$home/fakebin/firstmate-quarterdeck-web" "$home/fakebin/attention-axi-web"
-  chmod +x "$home/fakebin/firstmate-quarterdeck-web" "$home/fakebin/attention-axi-web"
+  chmod +x "$home/fakebin/firstmate-quarterdeck-web"
   if FM_QUARTERDECK_RUNTIME_DIR="$home" quarterdeck "$home" start >/dev/null 2>&1; then
     fail "start reported success although the server cannot start"
   fi
@@ -731,6 +907,8 @@ test_documents_reach_the_page_and_stay
 test_questions_from_one_origin_share_a_topic
 test_unrelated_mark_follows_its_question
 test_page_without_topics_still_gets_every_question
+test_one_reply_to_a_topic_is_one_wake
+test_same_answer_to_two_questions_is_not_one_decision
 test_only_a_created_row_is_marked
 test_page_without_the_row_mark_still_gets_the_question
 test_picture_paths_and_missing_documents_are_refused
@@ -739,6 +917,8 @@ test_news_must_say_it_asks_nothing
 test_large_backlog_still_publishes
 test_sparse_call_says_no_more_context
 test_action_kind_and_capabilities
+test_a_long_answer_is_recorded_whole_or_refused
+test_over_limit_refusal_alone_wakes_open_home
 test_answer_settles_and_new_question_guard
 test_shape_is_kept_on_repeat_and_dropped_on_new_lifecycle
 test_sync_resolves_closed_calls_and_snoozes_dated_ones
@@ -747,6 +927,7 @@ test_cleanup_raises_sibling_notices
 test_the_link_is_localhost_and_tailscale_is_only_an_extra
 test_serve_adopts_an_active_service
 test_serve_starts_the_page_without_the_callers_settings
+test_serve_detaches_the_page_without_setsid
 test_a_new_hold_lifecycle_gets_a_new_item
 test_sync_rebuilds_a_lost_page_and_registers_the_listener
 test_start_syncs_although_the_server_cannot_start

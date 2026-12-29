@@ -399,6 +399,122 @@ test_pre_wait_usr1_between_second_token_check_and_wait() {
   pass "doorbell_sleep + watcher_waited: pre-wait SIGUSR1 between second token read and wait returns immediately"
 }
 
+test_doorbell_sleep_exit_trap_never_swallows_stop() {
+  local dir="$TMP_ROOT/exit-trap-stop" state cfg out rc=0
+  state="$dir/state"
+  cfg="$dir/config"
+  mkdir -p "$state/.watch.lock" "$cfg"
+  : > "$cfg/watch-fast-wake"
+
+  # Match bin/fm-watch.sh's EXIT-trap and stop-signal disposition so Bash
+  # installs its internal SIGTERM handler; rapid rings landing in the
+  # fork-to-exec window of `sleep 15 &` must never leave `wait` stranded for
+  # the full interval.
+  out=$(FM_HOME="$dir" FM_STATE_OVERRIDE="$state" FM_CONFIG_OVERRIDE="$cfg" \
+    python3 - "$BASH" "$WATCH" "$dir" "$state" 2>&1 <<'PY'
+import os, signal, subprocess, sys, time
+
+bash_bin, watch_sh, work_dir, state_dir = sys.argv[1:5]
+iters = 80
+script = r"""
+set -u
+. "$1"
+cleanup() { :; }
+trap cleanup EXIT
+watcher_stop_signals
+FAST_WAKE_ENABLED=1
+WATCH_DOORBELL_SEEN=
+FM_DOORBELL_RUNG=0
+printf '%s\n' "$$" > "$2/pid.tmp" && mv -f "$2/pid.tmp" "$2/pid"
+i=1
+while [ "$i" -le "$3" ]; do
+  printf '%s\n' "$i" > "$2/ready.tmp" && mv -f "$2/ready.tmp" "$2/ready"
+  doorbell_sleep 15
+  i=$((i + 1))
+done
+printf 'done\n' > "$2/done"
+"""
+p = subprocess.Popen(
+    [bash_bin, "-c", script, "_", watch_sh, work_dir, str(iters)],
+    stdout=subprocess.PIPE,
+    stderr=subprocess.PIPE,
+    text=True,
+)
+deadline = time.monotonic() + 12.0
+pid = None
+while time.monotonic() < deadline:
+    if p.poll() is not None:
+        print(f"child exited early rc={p.returncode}: {p.stderr.read().strip()}")
+        sys.exit(1)
+    pid_path = os.path.join(work_dir, "pid")
+    if os.path.exists(pid_path):
+        txt = open(pid_path).read().strip()
+        if txt.isdigit():
+            pid = int(txt)
+            break
+    time.sleep(0.005)
+if pid is None:
+    p.kill()
+    p.wait()
+    print("child never published pid")
+    sys.exit(1)
+
+last_i = 0
+ready_path = os.path.join(work_dir, "ready")
+doorbell_tmp = os.path.join(state_dir, ".watch-doorbell.tmp")
+doorbell_path = os.path.join(state_dir, ".watch-doorbell")
+max_iter_s = 0.0
+for _ in range(iters):
+    iter_start = time.monotonic()
+    while True:
+        if p.poll() is not None:
+            print(f"child exited early at iter {last_i} rc={p.returncode}: {p.stderr.read().strip()}")
+            sys.exit(1)
+        if time.monotonic() - iter_start > 2.5 or time.monotonic() > deadline:
+            p.kill()
+            p.wait()
+            print(f"doorbell_sleep hung after iter {last_i} ({time.monotonic() - iter_start:.2f}s)")
+            sys.exit(1)
+        if os.path.exists(ready_path):
+            txt = open(ready_path).read().strip()
+            if txt.isdigit() and int(txt) > last_i:
+                last_i = int(txt)
+                break
+        time.sleep(0.0002)
+    iter_dt = time.monotonic() - iter_start
+    if last_i > 1:
+        max_iter_s = max(max_iter_s, iter_dt)
+        if iter_dt > 1.5:
+            p.kill()
+            p.wait()
+            print(f"doorbell_sleep iter {last_i - 1} took {iter_dt:.3f}s")
+            sys.exit(1)
+    time.sleep((last_i % 10) * 0.00005)
+    with open(doorbell_tmp, "w") as f:
+        f.write(f"tok-{last_i}\n")
+    os.replace(doorbell_tmp, doorbell_path)
+    try:
+        os.kill(pid, signal.SIGUSR1)
+    except ProcessLookupError:
+        pass
+
+try:
+    p.wait(timeout=2.5)
+except subprocess.TimeoutExpired:
+    p.kill()
+    p.wait()
+    print(f"doorbell_sleep hung on final iter {last_i}")
+    sys.exit(1)
+if p.returncode != 0 or not os.path.exists(os.path.join(work_dir, "done")):
+    print(f"child failed rc={p.returncode}: {p.stderr.read().strip()}")
+    sys.exit(1)
+print(f"ok max_iter_ms={int(max_iter_s * 1000)}")
+PY
+  ) || rc=$?
+  expect_code 0 "$rc" "doorbell_sleep with EXIT trap lost a wakeup: $out"
+  pass "doorbell_sleep: EXIT trap never lets SIGTERM vanish before sleep exec ($out)"
+}
+
 test_env_override_without_flag_file_across_generated_commands() {
   local dir="$TMP_ROOT/env-override" home proj proj_grok wt_codex wt_grok fakebin launch_log grok_home
   local brief_cmd launch codex_notify_cmd grok_hook token
@@ -561,6 +677,7 @@ test_doorbell_sleep_usr1_and_dekker_prewait_wakeup
 test_push_event_wait_interrupts_without_cap_failure
 test_herdr_live_stream_breaks_out_only_on_dirty_signals
 test_pre_wait_usr1_between_second_token_check_and_wait
+test_doorbell_sleep_exit_trap_never_swallows_stop
 test_env_override_without_flag_file_across_generated_commands
 test_kimi_legacy_registration_only_touches_marker
 test_pi_and_omp_marker_rings_after_idle

@@ -35,8 +35,9 @@ It never reads report bodies, review artifacts, terminal output, or chat.
 | --- | --- | --- |
 | `hold` | Creates or reuses a task and holds it for the captain. | [Creating a hold](#creating-a-hold-hold) |
 | `answer` | Records the captain's exact words and resolves the call. | [Answering a call](#answering-a-call-answer) |
-| `reopen` | Restores a call a supervisor closed when the captain overrules it, recording his words. | [Overrule](quarterdeck.md#answers-coming-back) |
+| `reopen` | Restores a call a supervisor closed when the captain overrules it, or with `--comment` one that a comment closed by mistake, recording his words. | [Overrule](quarterdeck.md#answers-coming-back) |
 | `supersede` | Points a replaced captain question to the replacement question holding or awaiting the captain's answer, including when already archived. | [Superseding a replaced call](#superseding-a-replaced-call-supersede) |
+| `comment` | Records words that do not answer an open captain call, which stays held with its date. | [Comments](quarterdeck.md#answers-coming-back) |
 | `defer` | Moves only the date of an open captain call. | [Creating a hold](#creating-a-hold-hold) |
 | `pause` | Holds open work as `parked` without a captain resolution, page item, or parent-channel line. | [Pausing work](#pausing-work-pause) |
 | `park` | Records "not sure I ever want this" and parks the task instead of closing it. | [Parking a call](#parking-a-call-park) |
@@ -69,7 +70,7 @@ Repeat and edge cases:
 
 - Retries of an active hold preserve its hold-set timestamp.
 - Re-holding released work starts a new timestamped lifecycle.
-- A closed task is refused rather than reopened by `hold`; only an Overrule through `reopen` restores a closed call ([Quarterdeck](quarterdeck.md#answers-coming-back)).
+- A closed task is refused rather than reopened by `hold`; only `reopen`, after an Overrule or for a comment that closed the call, restores a closed call ([Quarterdeck](quarterdeck.md#answers-coming-back)).
 - `--until` stores the captain's own deferral date through tasks-axi's date gate.
 - `defer <task-id> --until <date>` changes only that date on an open captain call, so its stamp, body, reason, and PR settlement policy stay.
 - `--needs decision|action`, repeatable `--option`, and `--recommend` record what the call asks of the captain on structured body lines beside the stamp; `bin/fm-captain-hold.sh --help` owns their format and repeat rules, and the [fleet snapshot](#fleet-snapshot-buckets) exposes them.
@@ -100,10 +101,10 @@ The `answer` subcommand records the captain's exact words and resolves the call 
 
 | Form | Effect |
 | --- | --- |
-| `answer` | Closes a question-shaped call. |
+| `answer` | Closes a question-shaped call. In a home with [questions in the Plan](quarterdeck.md#questions-in-the-plan), work the question sits on stays open instead. |
 | `answer --release` | Frees a captain-gated work item to proceed without completing it. |
 
-It requires a non-empty captain decision file of at most 8192 bytes, and takes `--source <provenance>` recording where the captain's words came from (`Answer source:`); while the captain call is open, `answer` and `park` refuse without it.
+It requires a non-empty captain decision file of at most 12800 bytes, and takes `--source <provenance>` recording where the captain's words came from (`Answer source:`); while the captain call is open, `answer` and `park` refuse without it.
 `bin/fm-tasks-axi.sh` refuses `unhold`, `done`, `close`, `rm`, `delete`, a `hold` without `--kind captain`, and a `hold --kind captain` with a different `--reason` while a captain hold is open, leaving everything unchanged and printing the `bin/fm-captain-hold.sh` commands to use; pause holds (`hold_kind = parked`) are unaffected.
 `bin/fm-send.sh --resolve-key` and `bin/fm-backlog-handoff.sh` refuse with that same message while a captain card for that task is open.
 With [answer words enabled](configuration.md#answer-words-confighold-answer-words), it also refuses a file containing only an option selection, such as `A`.
@@ -125,7 +126,8 @@ A matching retry also completes any resolution-first normalization left unfinish
 ### Pausing work (`pause`)
 
 `pause` holds existing open work with `tasks-axi hold --kind parked` and an optional `--until YYYY-MM-DD` date gate, encoding the reason through `bin/fm-hold-reason-lib.sh` like the other writers.
-Unlike `park`, it records no captain resolution, publishes nothing to Quarterdeck, and publishes nothing on the parent channel.
+Unlike `park`, it records no captain resolution and publishes nothing on the parent channel.
+It raises no Quarterdeck card; with [questions in the Plan](quarterdeck.md#questions-in-the-plan) the hold is saved there.
 Repeating `pause` is idempotent and may update the reason or date.
 It refuses missing tasks, closed tasks, and tasks under an open captain hold, so pausing never silently withdraws an open question.
 To retire a finished or paused unmerged ship or scout task whose work is only being kept, use `bin/fm-teardown.sh <task-id> --keep-branch --reason "<plain reason>"` (with optional `--until YYYY-MM-DD`) instead of leaving an in-flight copy behind: it saves any detached-HEAD commits onto a named kept branch, allows clean scouts with no commits of their own before a report exists, preserves `data/<id>/status.log` and `data/<id>/resume.md` so a later start continues from the kept branch, removes the copy and task record, and parks or creates the backlog item with that same `parked` hold mechanism (see [`bin/fm-teardown.sh`](../bin/fm-teardown.sh) and [`bin/fm-backlog-transition-lib.sh`](../bin/fm-backlog-transition-lib.sh)).
@@ -272,6 +274,7 @@ Each key is reported as follows:
 
 | Key | Result |
 | --- | --- |
+| Carries an answer longer than 8192 bytes as one line | Reported as `skipped:` naming the limit, and feeds nothing, because an answer is never shortened. |
 | Names no task, names a task that is not captain-held, or names a task already closed | Reported as `skipped:` and feeds nothing. |
 | With answer words enabled, carries only an option selection with an empty or blank label | Reported as `skipped:` naming the missing displayed meaning, and feeds nothing, because the option words are never inferred. |
 | A replay whose answer and requested close mode match the newest record | An idempotent `closed:`. |
@@ -576,7 +579,8 @@ It then finishes any still-recorded dependency-edge cleanup without rewriting th
 
 ## Verification record
 
-The focused end-to-end regression suite is `tests/fm-captain-hold-lifecycle.test.sh`, using only synthetic identities and decision text.
+The focused end-to-end regression suite uses only synthetic identities and decision text.
+It runs as separate scripts so they can run side by side: `tests/fm-captain-hold-lifecycle.test.sh`, `tests/fm-captain-hold-answers.test.sh`, `tests/fm-captain-hold-channels.test.sh`, `tests/fm-captain-hold-reconcile.test.sh`, and `tests/fm-captain-hold-records.test.sh`.
 It proves the behaviors below.
 The suite does not test the accepted merge-to-cleanup re-hold window or asynchronous queued-forge landing because those events occur after the locally serialized merge command has returned.
 
@@ -736,7 +740,7 @@ Projection and decision-text rendering regressions live in three suites:
 The exact commands and their summarized outputs are recorded in the shipping PR's evidence.
 To refresh this record, run:
 
-- The four suites above: `tests/fm-captain-hold-lifecycle.test.sh`, `tests/fm-classify-decision-key.test.sh`, `tests/fm-fleet-snapshot-view.test.sh`, and `tests/fm-bearings-snapshot.test.sh`.
+- The suites above: `tests/fm-captain-hold-lifecycle.test.sh`, `tests/fm-captain-hold-answers.test.sh`, `tests/fm-captain-hold-channels.test.sh`, `tests/fm-captain-hold-reconcile.test.sh`, `tests/fm-captain-hold-records.test.sh`, `tests/fm-classify-decision-key.test.sh`, `tests/fm-fleet-snapshot-view.test.sh`, and `tests/fm-bearings-snapshot.test.sh`.
 - `tests/fm-send-resolve-key.test.sh`, `tests/fm-bearings-board.test.sh`, `tests/fm-bearings-board-render.test.sh`, and `tests/fm-procevent.test.sh`.
 - `bin/fm-lint.sh`.
 

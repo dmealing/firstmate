@@ -20,7 +20,11 @@
 #       the .fm-secondmate-home identity marker, and data/secondmates.md is updated.
 #       Seeding is transactional: on validation, clone, init, or registry failure,
 #       generated briefs, new homes, new project clones, and registry edits are
-#       rolled back. Treehouse-acquired homes are returned only when the rollback
+#       rolled back. When the seeded estate is switched on in Quarterdeck
+#       (`listsSource` in $QUARTERDECK_HOME/config.json), its project list is
+#       updated through `work-axi project set` per project instead of rewriting
+#       data/projects.md, and rollback unlists added projects and restores
+#       earlier values of changed projects through `work-axi`. Treehouse-acquired homes are returned only when the rollback
 #       target is safe; a failed return warns because the lease may still be held.
 #       Set FM_SECONDMATE_CHARTER='<charter>' to seed from inline charter text
 #       when no filled charter brief exists. Set FM_SECONDMATE_SCOPE='<scope>'
@@ -49,6 +53,8 @@ SUB_HOME_PARENT_MARKER=".fm-secondmate-parent"
 . "$SCRIPT_DIR/fm-secondmate-charter-lib.sh"
 # shellcheck source=bin/fm-wake-lib.sh
 . "$SCRIPT_DIR/fm-wake-lib.sh"
+# shellcheck source=bin/fm-plan-parent-lib.sh
+. "$SCRIPT_DIR/fm-plan-parent-lib.sh"
 
 usage() {
   echo "usage: fm-home-seed.sh <id> <home|-> {<project>...|--no-projects}" >&2
@@ -542,6 +548,9 @@ SEED_PARENT_BRIEF=
 SEED_PARENT_BRIEF_CREATED=0
 SEED_PARENT_BRIEF_DIR_CREATED=0
 SEED_SUB_REG_EXISTED=0
+SEED_SUB_REG_FILE_WRITTEN=0
+SEED_SUB_REG_PLAN_ESTATE=
+SEED_PLAN_REG_OPS_FILE=
 SEED_CHARTER_EXISTED=0
 SEED_MARKER_EXISTED=0
 SEED_PARENT_MARKER_EXISTED=0
@@ -666,9 +675,12 @@ seed_rollback() {
         restore_seed_file "$SEED_MARKER_EXISTED" "$SEED_BACKUP_DIR/marker" "$SEED_HOME/$SUB_HOME_MARKER"
         restore_seed_file "$SEED_PARENT_MARKER_EXISTED" "$SEED_BACKUP_DIR/parent-marker" "$SEED_HOME/$SUB_HOME_PARENT_MARKER"
         restore_seed_file "$SEED_CHARTER_EXISTED" "$SEED_BACKUP_DIR/charter.md" "$SEED_HOME/data/charter.md"
-        restore_seed_file "$SEED_SUB_REG_EXISTED" "$SEED_BACKUP_DIR/sub-projects.md" "$SEED_HOME/data/projects.md"
+        if [ "${SEED_SUB_REG_FILE_WRITTEN:-0}" = 1 ]; then
+          restore_seed_file "$SEED_SUB_REG_EXISTED" "$SEED_BACKUP_DIR/sub-projects.md" "$SEED_HOME/data/projects.md"
+        fi
       fi
     fi
+    restore_plan_project_registry
   fi
 
   if [ -n "${SEED_BACKUP_DIR:-}" ]; then
@@ -689,14 +701,82 @@ REGISTRY_ROW_IS_AWK='
   }
 '
 
-registry_line_for_project() {
-  local project=$1 line
-  [ -f "$DATA/projects.md" ] || return 1
+registry_line_in_file() {
+  local file=$1 project=$2 line
+  [ -f "$file" ] || return 1
   line=$(awk -v n="$project" "$REGISTRY_ROW_IS_AWK"'
     row_is(n) { print; exit }
-  ' "$DATA/projects.md")
+  ' "$file")
   [ -n "$line" ] || return 1
   printf '%s\n' "$line"
+}
+
+registry_line_for_project() {
+  registry_line_in_file "$DATA/projects.md" "$1"
+}
+
+parse_registry_line() {  # <project> <line>: set PARSED_DELIVERY and PARSED_ABOUT
+  local project=$1 line=$2 prefix after rest
+  PARSED_DELIVERY=
+  PARSED_ABOUT=
+  prefix="- $project"
+  after=${line#"$prefix"}
+  case "$after" in
+    " ["*"]"*)
+      rest=${after#" ["}
+      PARSED_DELIVERY=${rest%%"]"*}
+      after=${rest#*"]"}
+      ;;
+  esac
+  case "$after" in
+    " - "*)
+      PARSED_ABOUT=${after#" - "}
+      ;;
+  esac
+}
+
+plan_registry_op_recorded() {  # <project>
+  local project=$1
+  [ -n "${SEED_PLAN_REG_OPS_FILE:-}" ] && [ -f "$SEED_PLAN_REG_OPS_FILE" ] || return 1
+  awk -F '\t' -v p="$project" '$2 == p { found = 1; exit } END { exit found ? 0 : 1 }' "$SEED_PLAN_REG_OPS_FILE"
+}
+
+restore_plan_project_registry() {
+  local estate=${SEED_SUB_REG_PLAN_ESTATE:-} op project old_line out msg
+  [ -n "$estate" ] || return 0
+  [ -n "${SEED_PLAN_REG_OPS_FILE:-}" ] && [ -f "$SEED_PLAN_REG_OPS_FILE" ] && [ -s "$SEED_PLAN_REG_OPS_FILE" ] || return 0
+  if ! command -v work-axi >/dev/null 2>&1; then
+    echo "warning: work-axi not found; could not restore project list in the Plan for $estate during seed rollback" >&2
+    return 0
+  fi
+  while IFS=$'\t' read -r op project old_line || [ -n "$op" ]; do
+    [ -n "$op" ] && [ -n "$project" ] || continue
+    case "$op" in
+      unlist)
+        if ! out=$(work-axi project unlist "$project" --home "$estate" 2>&1); then
+          msg=$(printf '%s\n' "$out" | sed -n '/[^[:space:]]/{p;q;}' | cut -c1-300)
+          printf 'warning: failed to unlist %s from %s during seed rollback%s\n' \
+            "$project" "$estate" "${msg:+: $msg}" >&2
+        fi
+        ;;
+      restore)
+        parse_registry_line "$project" "$old_line"
+        if [ -n "$PARSED_ABOUT" ]; then
+          if ! out=$(work-axi project set "$project" --home "$estate" --delivery "$PARSED_DELIVERY" --about "$PARSED_ABOUT" 2>&1); then
+            msg=$(printf '%s\n' "$out" | sed -n '/[^[:space:]]/{p;q;}' | cut -c1-300)
+            printf 'warning: failed to restore %s in %s during seed rollback%s\n' \
+              "$project" "$estate" "${msg:+: $msg}" >&2
+          fi
+        else
+          if ! out=$(work-axi project set "$project" --home "$estate" --delivery "$PARSED_DELIVERY" 2>&1); then
+            msg=$(printf '%s\n' "$out" | sed -n '/[^[:space:]]/{p;q;}' | cut -c1-300)
+            printf 'warning: failed to restore %s in %s during seed rollback%s\n' \
+              "$project" "$estate" "${msg:+: $msg}" >&2
+          fi
+        fi
+        ;;
+    esac
+  done < "$SEED_PLAN_REG_OPS_FILE"
 }
 
 project_mode_in_home() {
@@ -712,9 +792,52 @@ EOF
 }
 
 sync_project_registry() {
-  local home=$1 sub_reg tmp project line today names
+  local home=$1 sub_reg tmp project line today names lists_rc=0 estate old_line about out msg
   shift
   sub_reg="$home/data/projects.md"
+  today=$(date +%F)
+  fm_plan_lists_estate "$home" >/dev/null 2>&1 || lists_rc=$?
+  if [ "$lists_rc" -eq 2 ]; then
+    printf 'error: %s\n' "$FM_PLAN_LISTS_ERROR" >&2
+    return 1
+  fi
+  if [ "$lists_rc" -eq 0 ]; then
+    estate=$FM_PLAN_LISTS_ESTATE
+    SEED_SUB_REG_PLAN_ESTATE=$estate
+    [ $# -gt 0 ] || return 0
+    command -v work-axi >/dev/null 2>&1 || {
+      printf 'error: work-axi not found; cannot update project list in the Plan for %s\n' "$estate" >&2
+      return 1
+    }
+    for project in "$@"; do
+      line=$(registry_line_for_project "$project" || true)
+      if [ -z "$line" ]; then
+        line="- $project - cloned project (added $today)"
+      fi
+      parse_registry_line "$project" "$line"
+      about=$PARSED_ABOUT
+      [ -n "$about" ] || about="cloned project (added $today)"
+      old_line=
+      if [ "${SEED_SUB_REG_EXISTED:-0}" = 1 ] && [ -f "$SEED_BACKUP_DIR/sub-projects.md" ]; then
+        old_line=$(registry_line_in_file "$SEED_BACKUP_DIR/sub-projects.md" "$project" || true)
+      fi
+      if ! out=$(work-axi project set "$project" --home "$estate" --delivery "$PARSED_DELIVERY" --about "$about" 2>&1); then
+        msg=$(printf '%s\n' "$out" | sed -n '/[^[:space:]]/{p;q;}' | cut -c1-300)
+        printf 'error: work-axi refused to update project %s for %s%s\n' \
+          "$project" "$estate" "${msg:+: $msg}" >&2
+        return 1
+      fi
+      if [ -n "${SEED_PLAN_REG_OPS_FILE:-}" ] && ! plan_registry_op_recorded "$project"; then
+        if [ -n "$old_line" ]; then
+          printf 'restore\t%s\t%s\n' "$project" "$old_line" >> "$SEED_PLAN_REG_OPS_FILE"
+        else
+          printf 'unlist\t%s\n' "$project" >> "$SEED_PLAN_REG_OPS_FILE"
+        fi
+      fi
+    done
+    return 0
+  fi
+
   tmp="$sub_reg.tmp.$$"
   names=$(printf '%s\n' "$@" | awk '{ printf "%s%s", sep, $0; sep="\034" }')
   if [ -f "$sub_reg" ]; then
@@ -725,7 +848,6 @@ sync_project_registry() {
   else
     : > "$tmp"
   fi
-  today=$(date +%F)
   for project in "$@"; do
     line=$(registry_line_for_project "$project" || true)
     if [ -z "$line" ]; then
@@ -734,6 +856,7 @@ sync_project_registry() {
     printf '%s\n' "$line" >> "$tmp"
   done
   mv "$tmp" "$sub_reg"
+  SEED_SUB_REG_FILE_WRITTEN=1
 }
 
 initialize_no_mistakes_project() {
@@ -888,6 +1011,10 @@ seed_home() {
   SEED_PARENT_BRIEF_CREATED=0
   SEED_PARENT_BRIEF_DIR_CREATED=0
   SEED_SUB_REG_EXISTED=0
+  SEED_SUB_REG_FILE_WRITTEN=0
+  SEED_SUB_REG_PLAN_ESTATE=
+  SEED_PLAN_REG_OPS_FILE="$SEED_BACKUP_DIR/plan-registry-ops"
+  : > "$SEED_PLAN_REG_OPS_FILE"
   SEED_CHARTER_EXISTED=0
   SEED_MARKER_EXISTED=0
   if [ -f "$REG" ]; then

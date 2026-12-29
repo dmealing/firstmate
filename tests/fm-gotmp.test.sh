@@ -71,7 +71,6 @@ SH
   ln -s "$ROOT/bin/fm-lock-lib.sh" "$fake/bin/fm-lock-lib.sh"
   # fm-lease-lib.sh: teardown sources it for the supervision lease guard.
   ln -s "$ROOT/bin/fm-lease-lib.sh" "$fake/bin/fm-lease-lib.sh"
-  ln -s "$ROOT/bin/fm-local-run-log-lib.sh" "$fake/bin/fm-local-run-log-lib.sh"
   # Lifecycle serialization, status presentation retirement, and shared adapter
   # ownership are sourced by teardown.
   ln -s "$ROOT/bin/fm-control-lib.sh" "$fake/bin/fm-control-lib.sh"
@@ -134,6 +133,7 @@ SH
   ln -s "$ROOT/bin/fm-backlog-transition-lib.sh" "$fake/bin/fm-backlog-transition-lib.sh"
   ln -s "$ROOT/bin/fm-plan-parent-lib.sh" "$fake/bin/fm-plan-parent-lib.sh"
   ln -s "$ROOT/bin/fm-plan-checks-lib.sh" "$fake/bin/fm-plan-checks-lib.sh"
+  ln -s "$ROOT/bin/fm-plan-session-lib.sh" "$fake/bin/fm-plan-session-lib.sh"
   # Meta with a nonexistent worktree so the dirty/treehouse blocks skip.
   cat > "$fake/state/$id.meta" <<META
 window=fakeses:fm-$id
@@ -191,7 +191,6 @@ SH
   ln -s "$ROOT/bin/fm-lock-lib.sh" "$fake/bin/fm-lock-lib.sh"
   # fm-lease-lib.sh: teardown sources it for the supervision lease guard.
   ln -s "$ROOT/bin/fm-lease-lib.sh" "$fake/bin/fm-lease-lib.sh"
-  ln -s "$ROOT/bin/fm-local-run-log-lib.sh" "$fake/bin/fm-local-run-log-lib.sh"
   ln -s "$ROOT/bin/fm-control-lib.sh" "$fake/bin/fm-control-lib.sh"
   ln -s "$ROOT/bin/fm-classify-lib.sh" "$fake/bin/fm-classify-lib.sh"
   # fm-timeout-lib.sh: the shared hard bound fm-classify-lib.sh sources for the
@@ -244,6 +243,7 @@ SH
   ln -s "$ROOT/bin/fm-backlog-transition-lib.sh" "$fake/bin/fm-backlog-transition-lib.sh"
   ln -s "$ROOT/bin/fm-plan-parent-lib.sh" "$fake/bin/fm-plan-parent-lib.sh"
   ln -s "$ROOT/bin/fm-plan-checks-lib.sh" "$fake/bin/fm-plan-checks-lib.sh"
+  ln -s "$ROOT/bin/fm-plan-session-lib.sh" "$fake/bin/fm-plan-session-lib.sh"
   # No tasktmp= line at all.
   cat > "$fake/state/$id.meta" <<META
 window=fakeses:fm-$id

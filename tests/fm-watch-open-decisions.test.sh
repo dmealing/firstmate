@@ -161,11 +161,12 @@ test_relayed_captain_hold_is_exempt_by_key() {
 }
 
 # The structured [until=YYYY-MM-DD] field hold --until publishes re-arms the
-# relayed key from 00:00 UTC on that date; prose and malformed fields never
+# relayed key when that local day starts; prose and malformed fields never
 # silence a key.
 test_relayed_captain_hold_until_rearms() {
   reset_case
   touch "$CONFIG/open-decision-reminders"
+  local -x TZ=UTC
   # 1970-01-02T00:00:00Z is epoch 86400.
   printf 'needs-decision [key=captain-hold-api-1] [until=1970-01-02] [at=1000]: captain hold api: choose\n' > "$STATE/dated.status"
   printf 'needs-decision [key=captain-hold-api-2] [at=1000]: captain hold api: revisit [until=1970-01-01]\n' > "$STATE/prose.status"
@@ -181,6 +182,19 @@ test_relayed_captain_hold_until_rearms() {
   open_decision_reminder_tick 86400
   [ "$(count_wakes)" = 2 ] || fail "a malformed [until=] field silenced a relayed hold"
   pass "a structured [until=] date re-arms a relayed hold; prose never does and a malformed one re-arms at once"
+}
+
+test_relayed_captain_hold_waits_for_the_local_day() {
+  reset_case
+  touch "$CONFIG/open-decision-reminders"
+  local -x TZ=EST5
+  printf 'needs-decision [key=captain-hold-api-1] [until=1970-01-02] [at=1000]: captain hold api: choose\n' > "$STATE/dated.status"
+  printf 'needs-decision [key=captain-hold-api-2] [until=1970-02-31] [at=1000]: captain hold api: choose\n' > "$STATE/impossible.status"
+  open_decision_reminder_tick 104399
+  [ "$(count_wakes)" = 1 ] || fail "a hold came due the evening before its local day, or an impossible date hid one"
+  open_decision_reminder_tick 104400
+  [ "$(count_wakes)" = 2 ] || fail "a hold did not come due when its local day started"
+  pass "a put-off date comes due when the local day starts"
 }
 
 # A still-open key republished with only a new [at=] keeps its backoff instead
@@ -252,6 +266,7 @@ test_resolved_same_text_reopen_starts_fresh() {
 test_republish_updates_until_date() {
   reset_case
   touch "$CONFIG/open-decision-reminders"
+  local -x TZ=UTC
   # 1970-01-02T00:00:00Z is epoch 86400; 1970-01-03T00:00:00Z is 172800.
   printf 'needs-decision [key=captain-hold-api-1] [until=1970-01-03] [at=1000]: captain hold api: choose\n' > "$STATE/mate.status"
   open_decision_reminder_tick 86400
@@ -349,6 +364,7 @@ seed_hold_backlog() {  # <hold-line>...
 }
 
 test_captain_hold_due_wakes_once() {
+  local -x TZ=UTC
   command -v tasks-axi >/dev/null 2>&1 || { pass "skipped: tasks-axi not found"; return; }
   reset_case
   seed_hold_backlog \
@@ -378,6 +394,7 @@ test_captain_hold_due_wakes_once() {
 }
 
 test_captain_hold_done_row_stays_quiet() {
+  local -x TZ=UTC
   command -v tasks-axi >/dev/null 2>&1 || { pass "skipped: tasks-axi not found"; return; }
   reset_case
   seed_hold_backlog
@@ -389,6 +406,7 @@ test_captain_hold_done_row_stays_quiet() {
 }
 
 test_captain_hold_redate_fires_again() {
+  local -x TZ=UTC
   command -v tasks-axi >/dev/null 2>&1 || { pass "skipped: tasks-axi not found"; return; }
   reset_case
   touch "$CONFIG/open-decision-reminders"
@@ -402,6 +420,20 @@ test_captain_hold_redate_fires_again() {
   captain_hold_due_tick 1796083200
   [ "$(count_wakes)" = 2 ] || fail "a re-dated hold did not fire on its new date"
   pass "a re-dated hold fires again on its new date"
+}
+
+test_captain_hold_due_waits_for_the_local_day() {
+  command -v tasks-axi >/dev/null 2>&1 || { pass "skipped: tasks-axi not found"; return; }
+  reset_case
+  local -x TZ=EST5
+  touch "$CONFIG/open-decision-reminders"
+  seed_hold_backlog '- [ ] due-a - Due (since 2026-11-01) (hold: pick) (hold-kind: captain) (hold-until: 2026-11-14)'
+  captain_hold_due_tick 1794632399
+  [ "$(count_wakes)" = 0 ] || fail "a hold came due the evening before its local day"
+  rm -f -- "$STATE/.captain-hold-due-checked"
+  captain_hold_due_tick 1794632400
+  [ "$(count_wakes)" = 1 ] || fail "a hold did not come due when its local day started"
+  pass "a held call is due when its local day starts"
 }
 
 test_captain_hold_failed_read_is_throttled() {
@@ -440,9 +472,10 @@ test_captain_hold_hung_read_is_bounded() {
 fm_test_run test_disabled test_oldest_and_backoff test_numeric_keys_are_distinct \
   test_numeric_tasks_are_distinct test_resolution_and_reopen \
   test_wait_exemptions test_relayed_captain_hold_is_exempt_by_key \
-  test_relayed_captain_hold_until_rearms test_unchanged_republish_keeps_backoff \
+  test_relayed_captain_hold_until_rearms test_relayed_captain_hold_waits_for_the_local_day test_unchanged_republish_keeps_backoff \
   test_resolved_same_text_reopen_starts_fresh test_republish_updates_until_date \
   test_unknown_times_and_keyless test_timed_fold_is_incremental \
   test_invalid_settings test_timed_cursor_retirement test_watcher_loop \
-  test_captain_hold_due_wakes_once test_captain_hold_done_row_stays_quiet test_captain_hold_redate_fires_again \
+  test_captain_hold_due_wakes_once test_captain_hold_done_row_stays_quiet test_captain_hold_due_waits_for_the_local_day \
+  test_captain_hold_redate_fires_again \
   test_captain_hold_failed_read_is_throttled test_captain_hold_hung_read_is_bounded

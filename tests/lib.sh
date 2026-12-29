@@ -499,16 +499,17 @@ trap 'fm_test_cleanup; exit 131' QUIT
 # its own directory, and a case needing a separate one sets FM_GH_STATE_DIR.
 unset FM_GH_POLL_HOURLY FM_GH_POLL_RESERVE FM_GH_BACKOFF
 FM_GH_STATE_DIR=$(fm_test_tmproot fm-gh-state) && export FM_GH_STATE_DIR
-# Keep the shared local-worker run ledger (bin/fm-local-run-log-lib.sh) out of
-# the operator's real XDG state dir: each suite gets its own XDG state home.
+# Keep machine-wide state out of the operator's real XDG state dir: each suite
+# gets its own XDG state home.
 XDG_STATE_HOME=$(fm_test_tmproot fm-xdg-state) && export XDG_STATE_HOME
+# Keep any unstubbed work-axi invocation out of the operator's live Plan store.
+WORK_DB_PATH="$XDG_STATE_HOME/firstmate/work.sqlite" && export WORK_DB_PATH
 # Keep the Quarterdeck ledgers (firstmate-quarterdeck and legacy attention-axi)
 # and server lock directory out of the operator's real ledger and port 4380 server.
 _fm_test_quarterdeck_env=$(fm_test_tmproot fm-quarterdeck-env) || return 1
 QUARTERDECK_HOME="$_fm_test_quarterdeck_env/quarterdeck" && export QUARTERDECK_HOME
 ATTENTION_AXI_HOME="$_fm_test_quarterdeck_env/attention-axi" && export ATTENTION_AXI_HOME
 FM_QUARTERDECK_RUNTIME_DIR="$_fm_test_quarterdeck_env/runtime" && export FM_QUARTERDECK_RUNTIME_DIR
-FM_ATTENTION_RUNTIME_DIR="$_fm_test_quarterdeck_env/runtime" && export FM_ATTENTION_RUNTIME_DIR
 ATTENTION_AXI_WEB_PORT=1 && export ATTENTION_AXI_WEB_PORT
 QUARTERDECK_WEB_PORT=1 && export QUARTERDECK_WEB_PORT
 mkdir -p "$FM_QUARTERDECK_RUNTIME_DIR"
@@ -808,6 +809,26 @@ fm_wait_until() {
     [ "$tries" -gt 0 ] || return 1
     sleep 0.05
   done
+}
+
+# fm_test_hold_watcher <watcher-pid> <bin-dir> <release-file> freezes a running
+# watcher at its next `date` call and returns once it is held, so a stop sent to
+# it lands only after <release-file> exists. SIGSTOP makes that true on every
+# bash; a slow child alone delays a stop only on bash 3.2. <bin-dir> must be on
+# the watcher's PATH. The hold also ends when <bin-dir> or the suite is gone.
+fm_test_hold_watcher() {
+  local pid=$1 bindir=$2 release=$3
+  cat > "$bindir/date" <<SH
+#!/usr/bin/env bash
+if [ "\$PPID" = "$pid" ] && [ ! -e "$release" ]; then
+  trap 'kill -CONT "$pid"' EXIT
+  kill -STOP "$pid" && : > "$release.held"
+  while [ ! -e "$release" ] && [ -d "$bindir" ] && kill -0 "$FM_TEST_SUITE_PID" 2>/dev/null; do sleep 0.1; done
+fi
+/bin/date "\$@"
+SH
+  chmod +x "$bindir/date"
+  fm_wait_until 30 test -e "$release.held" || fail "fixture: watcher pid $pid never reached the hold"
 }
 
 # fm_plan_refresh_idle <state-dir>: no import is wanted or running there.
@@ -1293,7 +1314,7 @@ assert_present() {
 # assertions that simulate a tool as absent - every other case keeps using
 # bare BASE_PATH.
 fm_test_base_path_sans() {
-  local base_path=$1 dir src entry name tool skip
+  local base_path=$1 dir src entry name tool skip batch
   shift
   local tools=("$@")
   dir=$(fm_test_tmproot fm-base-path-sans) || return 1
@@ -1301,6 +1322,7 @@ fm_test_base_path_sans() {
   IFS=: read -ra dirs <<< "$base_path"
   for src in "${dirs[@]}"; do
     [ -d "$src" ] || continue
+    batch=()
     for entry in "$src"/*; do
       [ -e "$entry" ] || [ -L "$entry" ] || continue
       name=${entry##*/}
@@ -1313,8 +1335,10 @@ fm_test_base_path_sans() {
         fi
       done
       [ "$skip" -eq 1 ] && continue
-      ln -s "$entry" "$dir/$name" 2>/dev/null || true
+      batch+=("$entry")
     done
+    # One ln per source directory: a system directory holds thousands of tools.
+    [ "${#batch[@]}" -eq 0 ] || ln -s "${batch[@]}" "$dir/" 2>/dev/null || true
   done
   printf '%s\n' "$dir"
 }

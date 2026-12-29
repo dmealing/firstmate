@@ -433,6 +433,37 @@ test_digest_shows_one_task_with_measured_lines() {
   pass 'digest shows the worker digest with firstmate-measured provenance and line counts'
 }
 
+test_digest_handles_large_provenance_over_380kb() {
+  local d out before ppath bytes
+  d=$(make_case digest-large-prov)
+  rm -f "$d/fmhome/state/task.meta"
+  mkdir -p "$d/fmhome/data/task"
+  cat > "$d/fmhome/data/task/change-digest.json" <<'JSON'
+{"schema":"fm-change-digest.v1","task":"task","pr_url":null,"forge":"none",
+ "summary":["Large file list."],
+ "groups":[{"type":"mechanics","why":"bulk update","files":["dir/sub/file_00000.txt"],"size":"large","risk":"low","confidence":"high"}],
+ "absent_expected":[],"flags":[]}
+JSON
+  ppath="$d/fmhome/data/task/change-digest.provenance.json"
+  python3 - "$ppath" <<'PY'
+import json, sys
+files = [{"path": f"dir/sub/file_{i:05d}.txt", "added": 1, "removed": 0, "binary": False} for i in range(5500)]
+prov = {"schema": "fm-change-digest-provenance.v1", "task": "task", "model": "opus",
+        "lines": {"files": len(files), "added": len(files), "removed": 0}, "files": files}
+with open(sys.argv[1], "w", encoding="utf-8") as fh:
+    json.dump(prov, fh)
+PY
+  bytes=$(wc -c < "$ppath" | tr -d ' ')
+  [ "$bytes" -gt 389120 ] || fail "test fixture must exceed 380 KB, got $bytes bytes"
+  before=$(home_digest "$d")
+  out=$(rd "$d" digest task)
+  assert_equals '{"available":true,"files":5500,"group_added":1,"source":"recorded","unlisted":5499}' \
+    "$(field "$out" '{available,source:.provenance_source,files:.provenance.lines.files,group_added:.group_lines[0].added,unlisted:(.unlisted_files|length)}')" \
+    'large provenance digest'
+  assert_equals "$before" "$(home_digest "$d")" 'large digest wrote to the home or task copy'
+  pass 'digest answers for a provenance record larger than 380 KB'
+}
+
 test_digests_list_recent_digests() {
   local d out before
   d=$(make_case digests)
@@ -579,6 +610,7 @@ fm_test_run \
   test_checks_summarize_and_cache_the_recorded_pr \
   test_gate_runs_cover_this_home_within_the_window \
   test_digest_shows_one_task_with_measured_lines \
+  test_digest_handles_large_provenance_over_380kb \
   test_digests_list_recent_digests \
   test_refusals \
   test_queue_order_reads_active_order_without_writing \

@@ -10,6 +10,7 @@ metadata:
 # firstmate-coding-guidelines
 
 Load this before changing firstmate's shared, tracked material, as defined by `AGENTS.md` section 1.
+Read [`docs/fork-direction.md`](../../../docs/fork-direction.md) before planning or making any firstmate change.
 It exists because `AGENTS.md` grows whenever conditional detail is added inline instead of routed to its right home.
 Applying the rules below on every change is what keeps that from happening again.
 

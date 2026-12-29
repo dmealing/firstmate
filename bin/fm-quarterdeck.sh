@@ -3,7 +3,9 @@
 #
 # Usage:
 #   fm-quarterdeck.sh publish <task-id> [created-row]
-#   fm-quarterdeck.sh settle <task-id> <occurrence> [--reason <reason>] [--by <by>] [--decision <decision>]
+#   fm-quarterdeck.sh settle <task-id> <occurrence> [--reason <reason>] [--by <by>] [--decision <decision>] [--words <words>]
+#   fm-quarterdeck.sh work-hold <task-id> <reason> [<until>]
+#   fm-quarterdeck.sh work-release <task-id>
 #   fm-quarterdeck.sh note <task-id>
 #   fm-quarterdeck.sh fyi [--author <author>] <id> <title> < <body>
 #   fm-quarterdeck.sh sync
@@ -15,8 +17,7 @@
 #   fm-quarterdeck.sh url
 #
 # Opt-in per home: every command exits 0 doing nothing unless
-# config/quarterdeck (or its one-release compatibility alias
-# config/attention-ledger) exists, so a producer that calls this pays one file
+# config/quarterdeck exists, so a producer that calls this pays one file
 # test when Quarterdeck is off. docs/quarterdeck.md owns the contract, the
 # item fields, and the flag file's optional settings; docs/configuration.md
 # owns the flag entry.
@@ -33,11 +34,15 @@
 #          card for that task (with its recorded resolution, or as superseded
 #          by the new card under the acting supervisor when an older kept card
 #          has no resolution). A task that is not an open captain call publishes
-#          nothing. bin/fm-captain-hold.sh calls this after `hold`, with
+#          nothing, and neither does a call whose card the captain already
+#          replied to in words. bin/fm-captain-hold.sh calls this after `hold`, with
 #          `created-row` only when that hold itself added the backlog row, so
 #          Quarterdeck knows the row is the question and not a job. The mark is
 #          kept in the item's record until a command that offers `--made-row`
-#          has it; without that flag the question is sent all the same.
+#          has it; without that flag the question is sent all the same. When
+#          the page command declares `--topic` and `--topic-title`, a call that
+#          records an origin (unless held with `--unrelated`) carries it as its
+#          topic so one origin's questions share a card.
 # settle   Retire every item this home published for <task-id> up to and
 #          including <occurrence>: an answered item not yet acknowledged is
 #          acknowledged first, then the item is resolved, passing `--reason`,
@@ -47,6 +52,13 @@
 #          was decided as one short sentence the captain can read.
 #          bin/fm-captain-hold.sh calls this whenever it publishes a `resolved`
 #          parent line.
+#          With `questions=plan`, `--words` is the captain's full answer; it is
+#          written to the Plan first, or a supervisor's close is, and then the
+#          item is retired. While the Plan is away the record stays for sync.
+# work-hold, work-release
+#          With `questions=plan`, record or lift a parked hold on a task in the
+#          Plan; without it, do nothing. A task the Plan does not know is left
+#          to the Plan refresh.
 # note     Refresh one task's item after a reconcile note, replacing its result
 #          line with `still open (checked <date>): <note>`.
 # fyi      Post one FYI item that asks nothing, keyed fm-news:<home-id>:<id>,
@@ -63,10 +75,13 @@
 #          item of a task that is no longer an open captain call only when a
 #          resolution is recorded for that item's occurrence (without one the
 #          item stays up and one `check: card-unrecorded <id>` notification
-#          reports it; an undecidable check leaves it alone), and, with
+#          reports it, unless the captain already replied on that card; an
+#          undecidable check leaves it alone), and, with
 #          `auto-recheck-days=N`, file one re-check request per aged call at
 #          most every N days, raising one `check: reconcile-request <id>`
-#          notification for each newly filed request.
+#          notification for each newly filed request. Run by hand, it also
+#          regroups the open calls by topic right after an update, keeping
+#          their age, answers, and drafts.
 # serve    Make sure exactly one machine-wide Quarterdeck server is up: adopt
 #          an active user service, start an installed one, reuse a healthy
 #          listener on the port, otherwise start the web command detached under
@@ -75,9 +90,8 @@
 #          remote line `url` describes when there is one.
 # listen   Bind and register this home's answer listener
 #          (bin/fm-procevent-quarterdeck.sh, source `quarterdeck-<home-id>`)
-#          when neither it nor a legacy `attention-<home-id>` listener is
-#          registered yet; the supervision cycle starts it. With --start it
-#          also starts that listener when it is not running and keeps it
+#          when it is not registered yet; the supervision cycle starts it.
+#          With --start it also starts that listener when it is not running and keeps it
 #          running, for a home whose own supervision cycle is stopped
 #          (bin/fm-idle-exit.sh).
 # start    Session start: serve, then sync. Each step is best-effort.
@@ -90,8 +104,10 @@
 #          command, the line goes there as `--text <line>` where that command
 #          declares the flag - the current page command requires it and refuses
 #          a positional line - and positionally where it does not, with
-#          `--response <id>` when that command declares it. Otherwise it
-#          becomes the body's final `Result: <line>` line, replacing any
+#          `--response <id>` when that command declares it, and `--status`
+#          when it declares that: `failed` when the line says `not applied:
+#          ...`, `done` otherwise. Otherwise it becomes the body's final
+#          `Result: <line>` line, replacing any
 #          earlier one: written directly, so it also works after the item was
 #          resolved, and kept on the record of a still-open item so a later
 #          publish keeps it. bin/fm-procevent-quarterdeck.sh calls this; a
@@ -103,13 +119,21 @@
 #          setting, and only while Tailscale is up, a second line reads
 #          `remote (while Tailscale is up): <url>`.
 #
+# With `questions=plan` in config/quarterdeck, publish, settle and result write
+# the Plan directly through bin/fm-plan-questions-lib.sh, which owns the
+# waiting file used while the Plan is away, and sync first reads that file
+# back. Each command to the Plan is then bounded at 5 seconds. sync reads left
+# over lines back after the setting is removed, too.
+#
 # Every command that writes to the page or listens first claims this home's id on
 # the ledger (fm_quarterdeck_claim); a home whose id another home owns does
 # neither and exits 1 with one error.
 #
 # Item state lives under state/quarterdeck/: one record per published key with
 # its digest, close mode (done for a decision-only task, release for a work
-# item held for the captain), and the result line the listener attached. Exit
+# item held for the captain), the result line the listener attached, and
+# `captain_replied` once the captain's own words took the card off the waiting
+# list, after which that key is never published again. Exit
 # status: 0 on success, 1 when Quarterdeck could not be reached or updated
 # (callers report and continue), 2 on usage errors.
 set -u
@@ -125,13 +149,13 @@ die() { printf 'fm-quarterdeck: %s\n' "$1" >&2; exit 1; }
 usage() { sed -n '2,/^set -u$/p' "${BASH_SOURCE[0]}" | sed '$d; s/^# \{0,1\}//'; exit 2; }
 
 case "${1:-}" in
-  publish|settle|note|fyi|news|sync|serve|listen|start|siblings|result|url) ;;
+  publish|settle|work-hold|work-release|note|fyi|news|sync|serve|listen|start|siblings|result|url) ;;
   -h|--help|help) usage ;;
   *) usage ;;
 esac
 COMMAND=$1
 shift
-if [ ! -e "$CONFIG/quarterdeck" ] && [ ! -e "$CONFIG/attention-ledger" ]; then
+if [ ! -e "$CONFIG/quarterdeck" ]; then
   exit 0
 fi
 
@@ -141,9 +165,20 @@ fi
 . "$SCRIPT_DIR/fm-timeout-lib.sh"
 # shellcheck source=bin/fm-wake-lib.sh
 . "$SCRIPT_DIR/fm-wake-lib.sh"
+# shellcheck source=bin/fm-plan-parent-lib.sh
+. "$SCRIPT_DIR/fm-plan-parent-lib.sh"
+# shellcheck source=bin/fm-tasks-axi-lib.sh
+. "$SCRIPT_DIR/fm-tasks-axi-lib.sh"
+# shellcheck source=bin/fm-backlog-transition-lib.sh
+. "$SCRIPT_DIR/fm-backlog-transition-lib.sh"
+# shellcheck source=bin/fm-plan-questions-lib.sh
+. "$SCRIPT_DIR/fm-plan-questions-lib.sh"
 
+PLAN_ON=0
+! fm_quarterdeck_questions_in_plan "$CONFIG" || PLAN_ON=1
 ITEMS_DIR=$(fm_quarterdeck_items_dir "$STATE")
-CLI_TIMEOUT=${FM_QUARTERDECK_CLI_TIMEOUT:-${FM_ATTENTION_CLI_TIMEOUT:-20}}
+CLI_TIMEOUT=${FM_QUARTERDECK_CLI_TIMEOUT:-20}
+[ "$PLAN_ON" = 0 ] || CLI_TIMEOUT=$FM_PLAN_WRITE_TIMEOUT
 HOME_ID=
 LABEL=
 CLI=
@@ -155,6 +190,11 @@ CAP_RAISED_AT=0
 CAP_DOCUMENT=0
 CAP_TOPIC=0
 CAP_MADE_ROW=0
+CAP_ABOUT=0
+CAP_CONTEXT=0
+# An older Quarterdeck without --needs-words still gets the card, unmarked.
+CAP_NEEDS_WORDS=0
+CAP_ASK_NEEDS_WORDS=0
 STANDARD_ACTIONS='backlog someday recheck'
 
 home_identity() {
@@ -169,11 +209,12 @@ home_identity() {
 
 need_cli() {
   [ -n "$CLI" ] && return 0
-  CLI=$(fm_quarterdeck_cli "$CONFIG") \
-    || die "the Quarterdeck command is not installed (firstmate-quarterdeck or attention-axi, or cli= in config/quarterdeck)"
+  # A question still has to be saved while the page command is missing.
+  CLI=$(fm_quarterdeck_cli "$CONFIG") || [ "$PLAN_ON" = 1 ] \
+    || die "the Quarterdeck command is not installed (firstmate-quarterdeck, or cli= in config/quarterdeck)"
 }
 
-axi() { fm_run_timed "$CLI_TIMEOUT" "$CLI" "$@"; }
+axi() { [ -n "$CLI" ] || return 127; fm_run_timed "$CLI_TIMEOUT" "$CLI" "$@"; }
 
 # Pass only flags the installed command declares, so this works with the
 # current page command and starts using action items, standard answers, and
@@ -200,8 +241,13 @@ probe_capabilities() {
   case "$help" in *'--snoozed-until'*) CAP_SNOOZE=1 ;; esac
   case "$help" in *'--raised-at'*) CAP_RAISED_AT=1 ;; esac
   case "$help" in *'--document'*) CAP_DOCUMENT=1 ;; esac
-  case "$help" in *'--topic '*'--topic-title '*) CAP_TOPIC=1 ;; esac
+  ! fm_quarterdeck_help_has_topic "$help" || CAP_TOPIC=1
   case "$help" in *'--made-row'*) CAP_MADE_ROW=1 ;; esac
+  case "$help" in *'--about'*) CAP_ABOUT=1 ;; esac
+  case "$help" in *'--context'*) CAP_CONTEXT=1 ;; esac
+  case "$help" in *'--needs-words'*) CAP_NEEDS_WORDS=1 ;; esac
+  [ "$PLAN_ON" = 1 ] \
+    && case "$(fm_run_timed "$FM_PLAN_WRITE_TIMEOUT" work-axi ask --help </dev/null 2>/dev/null)" in *'--needs-words'*) CAP_ASK_NEEDS_WORDS=1 ;; esac
 }
 
 lock_items() { fm_quarterdeck_lock "$STATE" || die "another Quarterdeck update is still running"; }
@@ -278,6 +324,10 @@ item_json() {  # <record-json> <result>
         kind: (if $r.hold_needs == "action" then "action" else "question" end),
         mode: (if $r.kind == "captain" then "done" else "release" end),
         options: $options,
+        meanings: [$options | to_entries[] | {label: .value, meaning: ($consequences[.key] // "")}
+          + (.value as $o | if ($r.hold_needs_words // []) | index([$o]) then {needsWords: true} else {} end)],
+        recommendation: (($r.hold_recommendation // "") | sub("^Recommendation: *"; "")),
+        works: ([(if $r.kind == "captain" then empty else $r.id end), $r.hold_origin | select((. // "") != "")] | unique_by(. != $r.id)),
         links: $links,
         documents: ($r.hold_documents // []),
         topic: $topic,
@@ -301,6 +351,7 @@ item_json() {  # <record-json> <result>
 # again although its content did not change.
 PAGE_KEYS=
 PAGE_LISTED=0
+PUBLISH_ERROR=
 
 list_page_keys() {
   local json
@@ -310,16 +361,71 @@ list_page_keys() {
   fi
 }
 
+# Save one question, or its new date, to the Plan before the page is updated.
+# Returns 0 when the Plan has it and 3 when it is in the waiting file, which is
+# then said once so the question still reaches the captain now.
+plan_question() {  # <task-id> <key> <record-file> <item-json> <question> <until> <page-args>...
+  local id=$1 key=$2 file=$3 item=$4 question=$5 until=$6 body rc=0 value fallback
+  local -a ask=()
+  shift 6
+  if [ "$(rec_get "$file" planned)" = 1 ]; then
+    [ -n "$until" ] && [ "$until" != "$(rec_get "$file" snoozed)" ] || return 0
+    fm_plan_write snooze "$key" '{}' snooze "$key" --until "$until" --by session
+    return
+  fi
+  body=$(jq -r '.body' <<<"$item")
+  ask=(--key "${key#"fm:$HOME_ID:"}" --public-key "$key" --title "$(jq -r '.title' <<<"$item")" --question "$question" --context "$body" --by firstmate)
+  [ "$(jq -r '.kind' <<<"$item")" != action ] || ask+=(--needs action)
+  # work-axi splits an option at its first `=` and refuses an empty meaning.
+  while IFS= read -r value; do
+    ask+=(--option "$value")
+  done < <(jq -r '.meanings[] | (.label | gsub("="; "-")) + "=" + (if .meaning == "" then .label else .meaning end)' <<<"$item")
+  if [ "$CAP_ASK_NEEDS_WORDS" = 1 ]; then
+    while IFS= read -r value; do ask+=(--needs-words "$value"); done \
+      < <(jq -r '.meanings[] | select(.needsWords) | .label | gsub("="; "-")' <<<"$item")
+  fi
+  while IFS= read -r value; do ask+=(--link "$value"); done < <(jq -r '.links[]' <<<"$item")
+  while IFS= read -r value; do ask+=(--document "$value"); done < <(jq -r '.documents[]' <<<"$item")
+  value=$(jq -r '.recommendation' <<<"$item")
+  [ -z "$value" ] || ask+=(--recommendation "$value")
+  [ -z "$until" ] || ask+=(--until "$until")
+  fallback=$(jq -cn --arg body "$body" '$ARGS.positional | .[index("--body") + 1] = $body' --args -- "$@") || return 1
+  fm_plan_write question "$key" \
+    "$(jq -c --argjson fallback "$fallback" '{work: .works, fallback: $fallback}' <<<"$item")" "${ask[@]}" || rc=$?
+  case "$rc" in
+    0) rec_set "$file" about "$FM_PLAN_WRITE_WORK" && rec_set "$file" planned 1 || return 1 ;;
+    2)
+      PUBLISH_ERROR=${FM_PLAN_REFUSAL_ERROR:-$FM_PLAN_WRITE_ERROR}
+      return 2
+      ;;
+    3)
+      if [ -z "$(rec_get "$file" waiting_told)" ]; then
+        printf 'actionable: the Plan is away (%s), so the question on %s is not on Quarterdeck yet; show it to the captain now. It is saved in state/plan-waiting.jsonl and goes to the Plan by itself.\n' \
+          "$FM_PLAN_WRITE_ERROR" "$id" >&2
+        fm_wake_append check "plan-waiting:$key" \
+          "check: plan-waiting $id: the Plan is away, so this captain question is not on Quarterdeck yet; show it to the captain now" \
+          >/dev/null && rec_set "$file" waiting_told 1
+      fi
+      ;;
+  esac
+  return "$rc"
+}
+
 # Upsert one record's item when its content changed. Caller holds the lock.
 publish_record() {  # <record-json>
   local record=$1 id generation key file item digest kind body title mode sent result document
-  local today pending recorded keep_snooze raised_at topic heading='' sibling stored
+  local today pending recorded keep_snooze raised_at topic heading='' sibling stored question rc about
+  local was_published=0 axi_rc=0 axi_out=''
   local -a args=()
+  PUBLISH_ERROR=
   id=$(jq -r '.id' <<<"$record")
   fm_quarterdeck_slug_valid "$id" || return 0
   generation=$(fm_quarterdeck_call_generation "$STATE" "$record")
   key=$(fm_quarterdeck_key "$HOME_ID" "$id" "$generation")
   file=$(rec_path "$key") || return 1
+  [ -z "$(rec_get "$file" digest)" ] || was_published=1
+  # The captain already replied on this card; only a new question asks again.
+  [ -z "$(rec_get "$file" captain_replied)" ] || return 0
   result=$(rec_get "$file" result)
   item=$(item_json "$record" "$result") || return 1
   probe_capabilities
@@ -332,6 +438,10 @@ publish_record() {  # <record-json>
   while IFS= read -r option; do
     [ -z "$option" ] || args+=(--option "$option")
   done < <(jq -r '.options[]' <<<"$item")
+  if [ "$CAP_NEEDS_WORDS" = 1 ]; then
+    while IFS= read -r option; do args+=(--needs-words "$option"); done \
+      < <(jq -r '.meanings[] | select(.needsWords) | .label' <<<"$item")
+  fi
   while IFS= read -r link; do
     [ -z "$link" ] || args+=(--link "$link")
   done < <(jq -r '.links[]' <<<"$item")
@@ -358,7 +468,7 @@ publish_record() {  # <record-json>
       sent=''
     elif [ -z "$sent" ]; then
       sent=$recorded
-      today=$(date -u +%Y-%m-%d)
+      today=$(date +%Y-%m-%d)
       [[ -z "$sent" || ! "$sent" > "$today" ]] || sent=$today
     fi
     [ -z "$sent" ] || args+=(--snoozed-until "$sent")
@@ -390,24 +500,78 @@ publish_record() {  # <record-json>
   if [ "$CAP_MADE_ROW" = 1 ] && [ "$(rec_get "$file" created_row)" = 1 ]; then
     args+=(--made-row)
   fi
-  digest=$(printf '%s\n' "${args[@]}" "$body" | cksum | tr -d ' ')
+  if [ "$PLAN_ON" = 1 ]; then
+    # The Plan drops an option's meaning when a later update leaves it out.
+    [ "$CAP_CONTEXT" = 0 ] || args+=(--context "$(jq -c --arg question "$(jq -r '.hold_reason // ""' <<<"$record")" \
+      '{question: $question, options: .meanings} + (if .recommendation == "" then {} else {recommendation: .recommendation} end)' <<<"$item")")
+  fi
+  question=$(fm_quarterdeck_question "$(jq -r '.hold_reason // ""' <<<"$record")")
+  digest=$(printf '%s\n' "${args[@]}" "$body" "$question" | cksum | tr -d ' ')
   if [ "$(rec_get "$file" digest)" = "$digest" ] \
     && { [ "$PAGE_LISTED" = 0 ] || grep -Fxq -- "$key" <<<"$PAGE_KEYS"; }; then
     return 0
   fi
-  printf '%s\n' "$body" | axi "${args[@]}" >/dev/null 2>&1 || return 1
-  rec_set "$file" key "$key" && rec_set "$file" mode "$mode" \
+  if [ "$PLAN_ON" = 1 ]; then
+    rc=0
+    plan_question "$id" "$key" "$file" "$item" "$(jq -r '.hold_reason // .title // ""' <<<"$record")" \
+      "$(jq -r '.hold_until // ""' <<<"$record")" "${args[@]}" || rc=$?
+    if [ "$rc" -eq 2 ]; then
+      [ "$was_published" = 1 ] || rm -f -- "$file"
+      return 2
+    fi
+    # Waiting is not a failure: the next sync finishes the page.
+    if [ "$rc" -eq 3 ]; then
+      rec_set "$file" key "$key" && rec_set "$file" mode "$mode" && rec_set "$file" question "$question" || return 1
+      return 0
+    fi
+    [ "$rc" -eq 0 ] || return 1
+    rec_set "$file" key "$key" && rec_set "$file" mode "$mode" && rec_set "$file" question "$question" || return 1
+    about=$(rec_get "$file" about)
+    [ "$CAP_ABOUT" = 0 ] || [ -z "$about" ] || args+=(--about "$about")
+  fi
+  axi_rc=0
+  axi_out=$(printf '%s\n' "$body" | axi "${args[@]}" 2>&1) || axi_rc=$?
+  if [ "$axi_rc" -ne 0 ]; then
+    PUBLISH_ERROR=$(fm_plan_format_error "$axi_out" "$CLI exited $axi_rc")
+    if fm_plan_is_refusal "$axi_rc" "$axi_out"; then
+      [ "$was_published" = 1 ] || rm -f -- "$file"
+      return 2
+    fi
+    return 1
+  fi
+  rec_set "$file" key "$key" && rec_set "$file" mode "$mode" && rec_set "$file" question "$question" \
     && { [ "$CAP_SNOOZE" = 0 ] || [ "$keep_snooze" = 1 ] \
       || { { [ "$sent" = "$recorded" ] || rec_set "$file" snooze_deferred ''; } && rec_set "$file" snoozed "$sent"; }; } \
-    && { [ "$CAP_TOPIC" = 0 ] || rec_set "$file" heading "$topic $heading"; } \
+    && { [ "$CAP_TOPIC" = 0 ] || { rec_set "$file" heading "$topic $heading" && rec_set "$file" topic "$topic" && rec_set "$file" topic_title "$heading"; }; } \
     && rec_set "$file" digest "$digest"
 }
 
+# Save the end of one question to the Plan: the captain's words as its answer,
+# or a supervisor's close as a withdrawal. Returns 0 when the Plan has it, 3
+# when it waits.
+plan_close() {  # <key> <reason> <by> <decision> <words>
+  local show
+  if [ "$3" = captain ]; then
+    fm_plan_write answer "$1" '{}' answer "$1" --answer "${5:-${4:-$2}}"
+    return
+  fi
+  if show=$(axi show "$1" --json 2>/dev/null); then
+    [ "$(jq -r '.item.status // empty' <<<"$show")" = open ] || return 0
+  fi
+  fm_plan_write withdraw "$1" '{}' withdraw "$1" --reason "${2:-$4}" --by "$3" --decision "${4:-$2}"
+}
+
 # Retire one published key and forget it. Caller holds the lock.
-retire_key() {  # <rec-file> [<reason>] [<by>] [<decision>]
-  local file=$1 reason=${2:-} by=${3:-} decision=${4:-} key status acknowledged show pending=0
+retire_key() {  # <rec-file> [<reason>] [<by>] [<decision>] [<words>]
+  local file=$1 reason=${2:-} by=${3:-} decision=${4:-} key status acknowledged show pending=0 rc=0
   key=$(rec_get "$file" key)
   [ -n "$key" ] || { rm -f -- "$file"; return 0; }
+  if [ "$PLAN_ON" = 1 ] && [ -n "$by" ]; then
+    plan_close "$key" "$reason" "$by" "$decision" "${5:-}" || rc=$?
+    # Kept for the next sync, which finishes it once the Plan has the line.
+    [ "$rc" -ne 3 ] || return 0
+    [ "$rc" -eq 0 ] || return 1
+  fi
   if ! show=$(axi show "$key" --json 2>&1); then
     # An item the page no longer knows needs no retirement; any other failure
     # keeps the record so the next sync retries.
@@ -492,6 +656,9 @@ retire_cause_from_records() {  # <task-id> <occurrence>
 report_unrecorded() {  # <rec-file> <task-id>
   local remedy rec_occ
   [ -z "$(rec_get "$1" unrecorded_reported)" ] || return 0
+  # The captain already replied on that card: nothing is missing, and the kept
+  # record keeps the question off the captain's list.
+  [ -z "$(rec_get "$1" captain_replied)" ] || return 0
   rec_occ=$(rec_get "$1" occurrence)
   [ -n "$rec_occ" ] || rec_occ=$REC_OCCURRENCE
   if jq -e --arg id "$2" 'any(.[]; .id == $id and .state == "done" and .hold_kind == "captain")' \
@@ -517,11 +684,10 @@ retire_older_for_current() {  # <record-json> <new-key>
   generation=$(fm_quarterdeck_generation "$record")
   for file in "$ITEMS_DIR/$id".*.rec; do
     [ -e "$file" ] || continue
-    rec_name "$file" && [ "$REC_ID" = "$id" ] || continue
+    rec_name "$file" && [ "$REC_ID" = "$id" ] && [ "$file" != "$new_file" ] || continue
     rec_occ=$(rec_get "$file" occurrence)
     [ -n "$rec_occ" ] || rec_occ=$REC_OCCURRENCE
     if fm_quarterdeck_same_call "$rec_occ" "$REC_STAMP" "$generation"; then
-      [ "$file" != "$new_file" ] || continue
       fm_quarterdeck_replaced "$record" "$rec_occ" || continue
     else
       [ "$REC_STAMP" -lt "${generation#*:}" ] \
@@ -545,7 +711,7 @@ note_result() {  # <record-json>
 }
 
 publish_task() {  # <task-id> [note|created-row]
-  local id=$1 records record key file result
+  local id=$1 records record key file='' result pub_rc=0
   fm_quarterdeck_slug_valid "$id" || die "invalid task id: $id"
   home_identity
   need_cli
@@ -566,7 +732,19 @@ publish_task() {  # <task-id> [note|created-row]
     { file=$(rec_path "$key") && rec_set "$file" created_row 1; } || true
   fi
   list_page_keys
-  publish_record "$record" || { unlock_items; die "Quarterdeck did not accept $id"; }
+  publish_record "$record" || pub_rc=$?
+  if [ "$pub_rc" -eq 2 ]; then
+    [ -z "$file" ] || [ -n "$(rec_get "$file" digest)" ] || rm -f -- "$file"
+    unlock_items
+    printf 'fm-quarterdeck: Quarterdeck refused %s: %s\n' "$id" "${PUBLISH_ERROR:-refused}" >&2
+    exit 2
+  elif [ "$pub_rc" -ne 0 ]; then
+    unlock_items
+    if [ -n "$PUBLISH_ERROR" ]; then
+      die "Quarterdeck did not accept $id: $PUBLISH_ERROR"
+    fi
+    die "Quarterdeck did not accept $id"
+  fi
   key=$(fm_quarterdeck_key "$HOME_ID" "$id" "$(fm_quarterdeck_call_generation "$STATE" "$record")")
   retire_older_for_current "$record" "$key" || { unlock_items; die "Quarterdeck did not retire an older card for $id"; }
   unlock_items
@@ -585,12 +763,13 @@ rec_name() {  # <rec-file>
 }
 
 cmd_settle() {
-  local id='' occ='' reason='' by='' decision='' by_low='' file rec_occ cause rc=0
+  local id='' occ='' reason='' by='' decision='' full_words='' by_low='' file rec_occ cause rc=0
   while [ "$#" -gt 0 ]; do
     case "$1" in
       --reason) [ "$#" -ge 2 ] || usage; reason=$2; shift 2 ;;
       --by) [ "$#" -ge 2 ] || usage; by=$2; shift 2 ;;
       --decision) [ "$#" -ge 2 ] || usage; decision=$2; shift 2 ;;
+      --words) [ "$#" -ge 2 ] || usage; full_words=$2; shift 2 ;;
       -*) usage ;;
       *)
         if [ -z "$id" ]; then id=$1
@@ -618,7 +797,7 @@ cmd_settle() {
     [ -n "$rec_occ" ] || rec_occ=$REC_OCCURRENCE
     [ "$rec_occ" -le "$occ" ] || continue
     if [ "$rec_occ" -eq "$occ" ]; then
-      retire_key "$file" "$reason" "$by" "$decision" || rc=1
+      retire_key "$file" "$reason" "$by" "$decision" "$full_words" || rc=1
       continue
     fi
     [ -n "$ALL_RECORDS_FILE" ] || load_records || continue
@@ -629,30 +808,30 @@ cmd_settle() {
   [ "$rc" -eq 0 ] || die "Quarterdeck did not retire every item for $id"
 }
 
-# The bound listener source id this home is currently running: the new
-# quarterdeck-<home-id>, else the legacy attention-<home-id> while an older
-# listener is still registered.
-active_source_id() {
-  local sid legacy listed
-  sid=$(fm_quarterdeck_source_id "$HOME_ID")
-  legacy=$(fm_quarterdeck_legacy_source_id "$HOME_ID")
-  listed=$(FM_HOME="$FM_HOME" FM_STATE_OVERRIDE="$STATE" "$SCRIPT_DIR/fm-procevent.sh" list 2>/dev/null || true)
-  if awk -v id="$sid" '$1 == id { found = 1 } END { exit !found }' <<<"$listed"; then
-    printf '%s\n' "$sid"
-  elif awk -v id="$legacy" '$1 == id { found = 1 } END { exit !found }' <<<"$listed"; then
-    printf '%s\n' "$legacy"
-  else
-    printf '%s\n' "$sid"
+cmd_work_hold() {  # <task-id> [<reason> [<until>]]; no reason releases
+  local id=$1 rc=0
+  local -a args=(release "$1" --kind parked)
+  [ "$PLAN_ON" = 1 ] || return 0
+  fm_quarterdeck_slug_valid "$id" || die "invalid task id: $id"
+  if [ "$#" -gt 1 ]; then
+    args=(hold "$id" parked --reason "$2")
+    [ -z "${3:-}" ] || args+=(--until "$3")
   fi
+  fm_plan_write "${args[0]}" "work:$id" '{}' "${args[@]}" || rc=$?
+  [ "$rc" -eq 0 ] || [ "$rc" -eq 3 ] || die "the hold on $id could not be saved: $FM_PLAN_WRITE_ERROR"
 }
-
 cmd_sync() {
   local records record file id key current_keys open_rc rc=0 days stamp now due entry fresh=' ' rec_occ cause
   local -a recheck=() pending=()
+  local pub_rc refused=0
   home_identity
   # Before anything that needs Quarterdeck, so answers are heard even when the
   # flag was turned on mid-session or an earlier registration failed.
   ( cmd_listen ) >/dev/null || rc=1
+  if ! fm_plan_read_back; then
+    printf 'fm-quarterdeck: records still wait for the Plan in state/plan-waiting.jsonl: %s\n' "$FM_PLAN_WRITE_ERROR" >&2
+    rc=1
+  fi
   need_cli
   "$SCRIPT_DIR/fm-permission.sh" sweep >/dev/null || rc=1
   lock_items
@@ -662,13 +841,27 @@ cmd_sync() {
   current_keys=$(jq -r '.[] | .id' <<<"$records")
   while IFS= read -r record; do
     [ -n "$record" ] || continue
-    if publish_record "$record"; then
+    pub_rc=0
+    publish_record "$record" || pub_rc=$?
+    if [ "$pub_rc" -eq 0 ]; then
       id=$(jq -r '.id' <<<"$record")
       if fm_quarterdeck_slug_valid "$id"; then
         key=$(fm_quarterdeck_key "$HOME_ID" "$id" "$(fm_quarterdeck_call_generation "$STATE" "$record")")
         retire_older_for_current "$record" "$key" || rc=1
       fi
+    elif [ "$pub_rc" -eq 2 ]; then
+      id=$(jq -r '.id' <<<"$record")
+      printf 'fm-quarterdeck: Quarterdeck refused %s: %s\n' "$id" "${PUBLISH_ERROR:-refused}" >&2
+      if fm_quarterdeck_slug_valid "$id"; then
+        key=$(fm_quarterdeck_key "$HOME_ID" "$id" "$(fm_quarterdeck_call_generation "$STATE" "$record")")
+        # shellcheck disable=SC2034 # Read by fm_plan_report_refusal in bin/fm-plan-questions-lib.sh.
+        FM_PLAN_REFUSAL_ERROR=${PUBLISH_ERROR:-refused}
+        fm_plan_report_refusal "$(jq -cn --arg key "$key" --arg q "$(jq -r '.hold_reason // .title // ""' <<<"$record")" \
+          '{kind: "question", key: $key, args: ["--question", $q]}')" || rc=1
+      fi
+      refused=1
     else
+      [ -z "$PUBLISH_ERROR" ] || printf 'fm-quarterdeck: %s\n' "$PUBLISH_ERROR" >&2
       rc=1
     fi
   done < <(jq -c '.[]' <<<"$records")
@@ -722,7 +915,7 @@ cmd_sync() {
     # Outside the lock: the request intake takes each task's control lock.
     json=$(printf '%s\n' "${recheck[@]}" \
       | FM_HOME="$FM_HOME" FM_STATE_OVERRIDE="$STATE" FM_DATA_OVERRIDE="$DATA" FM_CONFIG_OVERRIDE="$CONFIG" \
-        "$SCRIPT_DIR/fm-captain-hold.sh" reconcile-requests --source-id "$(active_source_id)" \
+        "$SCRIPT_DIR/fm-captain-hold.sh" reconcile-requests --source-id "$(fm_quarterdeck_source_id "$HOME_ID")" \
           --source "Quarterdeck's automatic re-check after $days days" 2>/dev/null) || rc=1
     lock_items
     for entry in "${pending[@]}"; do
@@ -741,6 +934,7 @@ cmd_sync() {
     unlock_items
   fi
   [ "$rc" -eq 0 ] || die "some Quarterdeck updates did not apply; the next sync retries them"
+  [ "$refused" = 0 ] || die "Quarterdeck refused a question; correct it and ask again"
 }
 
 # --- the page server --------------------------------------------------------
@@ -748,7 +942,7 @@ cmd_sync() {
 page_port() {
   local port
   port=$(fm_quarterdeck_conf "$CONFIG" port)
-  case "$port" in ''|*[!0-9]*) port=${QUARTERDECK_WEB_PORT:-${ATTENTION_AXI_WEB_PORT:-4380}} ;; esac
+  case "$port" in ''|*[!0-9]*) port=${QUARTERDECK_WEB_PORT:-4380} ;; esac
   printf '%s\n' "$port"
 }
 
@@ -787,7 +981,7 @@ user_unit_installed() {  # <unit>
 
 web_command() {
   local name
-  for name in $(fm_quarterdeck_conf "$CONFIG" web) firstmate-quarterdeck-web attention-axi-web; do
+  for name in $(fm_quarterdeck_conf "$CONFIG" web) firstmate-quarterdeck-web; do
     case "$name" in */*|-*) continue ;; esac
     if command -v "$name" >/dev/null 2>&1; then
       printf '%s\n' "$name"
@@ -803,7 +997,7 @@ ensure_server() {
   port=$(page_port)
   if fm_quarterdeck_ledger_is_default; then
     units=$(fm_quarterdeck_conf "$CONFIG" unit)
-    [ -n "$units" ] || units='firstmate-quarterdeck-web.service attention-axi-web.service'
+    [ -n "$units" ] || units=firstmate-quarterdeck-web.service
   else
     # The user units and the shared port serve the default ledger.
     units=''
@@ -819,8 +1013,8 @@ ensure_server() {
     return 0
   done
   port_healthy "$port" && return 0
-  web=$(web_command) || die "the Quarterdeck server is not installed (firstmate-quarterdeck-web or attention-axi-web, or web= in config/quarterdeck)"
-  runtime=${FM_QUARTERDECK_RUNTIME_DIR:-${FM_ATTENTION_RUNTIME_DIR:-${XDG_RUNTIME_DIR:-/tmp}}}
+  web=$(web_command) || die "the Quarterdeck server is not installed (firstmate-quarterdeck-web, or web= in config/quarterdeck)"
+  runtime=${FM_QUARTERDECK_RUNTIME_DIR:-${XDG_RUNTIME_DIR:-/tmp}}
   lock="$runtime/fm-quarterdeck-web-$port.lock"
   if ! mkdir "$lock" 2>/dev/null; then
     # Another home is starting it; a lock older than a minute is abandoned.
@@ -835,8 +1029,14 @@ ensure_server() {
     rmdir "$lock" 2>/dev/null || true
     return 0
   fi
-  command -v setsid >/dev/null 2>&1 && detach=(setsid)
-  QUARTERDECK_WEB_PORT=$port ATTENTION_AXI_WEB_PORT=$port \
+  # A new session, so the page outlives a caller whose process group is stopped.
+  if command -v setsid >/dev/null 2>&1; then
+    detach=(setsid)
+  elif command -v perl >/dev/null 2>&1; then
+    # shellcheck disable=SC2016 # Perl expands @ARGV.
+    detach=(perl -MPOSIX -e 'POSIX::setsid(); exec @ARGV')
+  fi
+  QUARTERDECK_WEB_PORT=$port \
     fm_quarterdeck_without_home ${detach[@]+"${detach[@]}"} nohup "$web" </dev/null >/dev/null 2>&1 &
   waited=0
   while [ "$waited" -lt 50 ] && ! port_healthy "$port"; do
@@ -854,15 +1054,14 @@ cmd_serve() {
 }
 
 cmd_listen() {
-  local source_id legacy_id registered home start='' rc=0
+  local source_id registered home start='' rc=0
   [ "${1:-}" != --start ] || { start=1; shift; }
   [ "$#" -eq 0 ] || usage
   home_identity
   source_id=$(fm_quarterdeck_source_id "$HOME_ID")
-  legacy_id=$(fm_quarterdeck_legacy_source_id "$HOME_ID")
   # `list` also renews the owner lease the running listener depends on.
   registered=$(FM_HOME="$FM_HOME" FM_STATE_OVERRIDE="$STATE" "$SCRIPT_DIR/fm-procevent.sh" list 2>/dev/null \
-    | awk -v id="$source_id" -v leg="$legacy_id" '$1 == id || $1 == leg { print $1; exit }')
+    | awk -v id="$source_id" '$1 == id { print $1; exit }')
   if [ -z "$registered" ]; then
     register_listener "$source_id"
     registered=$source_id
@@ -907,7 +1106,7 @@ cmd_siblings() {
 }
 
 cmd_result() {
-  local response='' key line file show body help err
+  local response='' key line file show body help err rc status
   local -a extra=() line_arg=()
   if [ "${1:-}" = --response ]; then
     response=${2:-}
@@ -921,6 +1120,14 @@ cmd_result() {
   [ -n "$line" ] || die "empty result line"
   home_identity
   need_cli
+  if [ "$PLAN_ON" = 1 ] && fm_quarterdeck_parse_key "$key" && ! fm_plan_reachable; then
+    rc=0
+    status='done'
+    case "$line" in 'not applied: '*) status=failed ;; esac
+    fm_plan_write result "$key" '{}' result "$key" --result "$status" --text "$line" --by firstmate || rc=$?
+    [ "$rc" -eq 0 ] || [ "$rc" -eq 3 ] || die "the result for $key could not be saved: $FM_PLAN_WRITE_ERROR"
+    return 0
+  fi
   file=$(rec_path "$key") || file=''
   if help=$(axi result --help 2>/dev/null); then
     # Quarterdeck shows the result itself; the body stays the question. Pass the
@@ -928,6 +1135,10 @@ cmd_result() {
     # requires it and refuses a positional one - and positionally where it does
     # not, so an older command still takes the line.
     case "$help" in *'--response'*) [ -z "$response" ] || extra=(--response "$response") ;; esac
+    case "$help" in *'--status'*) case "$line" in
+      'not applied: '*) extra+=(--status failed) ;;
+      *) extra+=(--status 'done') ;;
+    esac ;; esac
     case "$help" in
       *'--text'*) line_arg=(--text "$line") ;;
       *) line_arg=("$line") ;;
@@ -1003,6 +1214,8 @@ case "$COMMAND" in
     ;;
   note) [ "$#" -eq 1 ] || usage; publish_task "$1" note ;;
   settle) cmd_settle "$@" ;;
+  work-hold) case "$#" in 2|3) cmd_work_hold "$@" ;; *) usage ;; esac ;;
+  work-release) [ "$#" -eq 1 ] || usage; cmd_work_hold "$1" ;;
   sync) [ "$#" -eq 0 ] || usage; cmd_sync ;;
   serve) [ "$#" -eq 0 ] || usage; cmd_serve ;;
   listen) cmd_listen "$@" ;;

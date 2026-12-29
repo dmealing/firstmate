@@ -94,8 +94,9 @@
 # arm would, and otherwise this arm owns a fresh cycle as a plain arm does.
 # Recovery restoration follows docs/watcher-continuity.md "Generation reuse";
 # an unconfirmed stop leaves downtime for the fresh cycle's recovery check.
-# Any other watcher, or one that outlives the stop,
-# is attached to exactly as a plain arm attaches.
+# The stop is followed for as long as the same identity-matched watcher stays
+# alive, up to fm_watcher_stall_bound. Any other watcher, or one whose
+# identity outlives that bound, is attached to exactly as a plain arm attaches.
 #
 # --stop: the same home-scoped stop without re-arming, for an owner that ends
 # its own supervision cycle on purpose (the supervision host's park boundary,
@@ -667,22 +668,31 @@ fi
 # to exit (header, --take-over). Returns 3 after printing the reason that cycle
 # delivered before the stop landed, 0 once it stopped without delivering, and
 # 1 when it was not stopped (its handover state was unreadable, or it outlived
-# the stop), which leaves it to the plain attach below.
+# the stall bound), which leaves it to the plain attach below. A home removed
+# during the wait ends the arm here, as it does on the attach path.
 take_over_cycle() {  # <watcher-pid> <identity>
-  local pid=$1 i owner_signal
+  local pid=$1 i owner_signal deadline
   cycle_begin "$pid" attached "$2"
   fm_recovery_marker_handover_snapshot "$STATE/.watcher-down" || return 1
   if attached_holder_live "$pid"; then
     kill -TERM "$pid" 2>/dev/null || true
   fi
-  i=0
-  while [ "$i" -lt 50 ] && fm_pid_alive "$pid"; do
-    sleep 0.1
-    i=$((i + 1))
+  # Bash 3.2 holds a stop signal until a running command substitution's child
+  # exits (bin/fm-watch.sh watcher_stop_signals), so a stop can land seconds
+  # late, and attaching to that watcher would report its exit as downtime.
+  # Keep following the same identity-matched holder, as attach_and_wait does
+  # for a slow cycle, up to the stall bound; a pid later reused under a
+  # different identity counts as the old watcher having exited.
+  deadline=$((SECONDS + STALL_BOUND))
+  while :; do
+    if arm_ground_gone; then
+      fail_arm_ground_gone
+      exit 1
+    fi
+    attached_holder_live "$pid" || break
+    [ "$SECONDS" -lt "$deadline" ] || return 1
+    sleep "$ATTACH_POLL"
   done
-  if fm_pid_alive "$pid"; then
-    return 1
-  fi
   if cycle_delivered_reason; then
     cycle_log_append unknown unknown taken-over-delivered-wake none
     printf '%s\n' "$DELIVERED_REASON"

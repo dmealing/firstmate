@@ -2279,6 +2279,45 @@ test_slash_completion_menu_shape_and_ordinary_submit_retry() {
   pass "the Claude slash-command completion menu is recognised for exit without stopping ordinary submit Enter retries"
 }
 
+test_selected_claude_input_clean_when_unscanned_or_after_agy() {
+  local agy claude out rc
+  agy=$(agy_screen "$(agy_composer_row)")
+  claude=$(printf '%s\n' '────────────────────────' '❯ fix the bug' '────────────────────────')
+
+  # No earlier screen scan under bash -u: must return 1 cleanly with no error.
+  out=$(bash -u -c '. "$1/bin/fm-composer-lib.sh"; fm_composer_selected_claude_input "$2"' _ "$ROOT" "$agy" 2>&1); rc=$?
+  [ "$rc" -eq 1 ] && [ -z "$out" ] \
+    || fail "unscanned agy screen must return 1 silently under bash -u, got rc=$rc out='$out'"
+  out=$(bash -u -c '. "$1/bin/fm-composer-lib.sh"; fm_composer_selected_claude_input "$2"' _ "$ROOT" "$claude" 2>&1); rc=$?
+  [ "$rc" -eq 1 ] && [ -z "$out" ] \
+    || fail "unscanned claude screen must return 1 silently under bash -u, got rc=$rc out='$out'"
+
+  # Other scan-global readers must also stay clean under bash -u before any scan.
+  out=$(bash -u -c '. "$1/bin/fm-composer-lib.sh"; _fm_composer_bare_rule_sandwich "$2" 1' _ "$ROOT" "$claude" 2>&1); rc=$?
+  [ "$rc" -eq 1 ] && [ -z "$out" ] \
+    || fail "unscanned _fm_composer_bare_rule_sandwich must return 1 silently under bash -u, got rc=$rc out='$out'"
+  out=$(bash -u -c '. "$1/bin/fm-composer-lib.sh"; _fm_composer_classify_pi_rows "$2" 0' _ "$ROOT" "$claude" 2>&1); rc=$?
+  [ "$rc" -eq 0 ] && [ "$out" = unknown ] \
+    || fail "unscanned _fm_composer_classify_pi_rows must answer unknown under bash -u, got rc=$rc out='$out'"
+
+  # Scanning a Claude screen and then extracting an agy (Gemini) screen in the
+  # same shell must never leave Claude's scan/selection values behind.
+  out=$(bash -u -c '
+    . "$1/bin/fm-composer-lib.sh"
+    held=
+    fm_composer_extract_selected_content styled=0 "$2" held || exit 10
+    claude_in=$(fm_composer_selected_claude_input "$2") || exit 11
+    [ -n "$claude_in" ] || exit 12
+    FM_COMPOSER_HARNESS=agy fm_composer_extract_selected_content styled=0 "$3" held || exit 13
+    if fm_composer_selected_claude_input "$3"; then
+      exit 14
+    fi
+  ' _ "$ROOT" "$claude" "$agy" 2>&1); rc=$?
+  [ "$rc" -eq 0 ] && [ -z "$out" ] \
+    || fail "agy extract after a Claude scan must clear prior scan state under bash -u, got rc=$rc out='$out'"
+  pass "fm_composer_selected_claude_input: clean miss when unscanned under bash -u and never reuses a prior worker's scan"
+}
+
 test_background_exit_picker_stays_pending_and_blocks_retry
 test_slash_completion_menu_shape_and_ordinary_submit_retry
 test_codex_hook_screens_hide_the_composer
@@ -2289,3 +2328,4 @@ test_kiro_near_gray_ghost_is_stripped_and_real_text_survives
 test_kiro_palette_gray_ghost_is_stripped_and_chromatic_indexes_survive
 test_composer_widening_is_kiro_only
 test_agy_composer_is_read_only_under_the_agy_scope
+test_selected_claude_input_clean_when_unscanned_or_after_agy

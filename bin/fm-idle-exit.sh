@@ -1308,7 +1308,7 @@ recorded_trigger() {  # <id>
 # kept in the record until a later tick succeeds.
 keep_listening() {  # <id> <home>
   local id=$1 home=$2 out
-  [ -e "$home/config/quarterdeck" ] || [ -e "$home/config/attention-ledger" ] || return 0
+  [ -e "$home/config/quarterdeck" ] || return 0
   if out=$(FM_HOME="$home" FM_STATE_OVERRIDE="$home/state" FM_CONFIG_OVERRIDE="$home/config" \
     FM_DATA_OVERRIDE="$home/data" fm_run_timed 15 "$LISTEN_BIN" listen --start 2>&1 >/dev/null); then
     [ -z "$(record_get "$id" listen_error)" ] || record_rewrite_without "$id" listen_error || true

@@ -295,13 +295,29 @@ test_codex_unarmed_done_coalesces_with_notify_turnend() {
   pass "config/watch-fast-wake: unarmed Codex done: coalesces with notify turn-end (${elapsed}ms)"
 }
 
+wait_window_count() {  # <state> <window-key> <min-count> <pid>
+  local state=$1 key=$2 min=$3 pid=$4 i=0 cur
+  while [ "$i" -lt 200 ]; do
+    kill -0 "$pid" 2>/dev/null || return 1
+    cur=$(cat "$state/.count-$key" 2>/dev/null || true)
+    case "$cur" in
+      ''|*[!0-9]*) ;;
+      *) [ "$cur" -ge "$min" ] && return 0 ;;
+    esac
+    sleep 0.05
+    i=$((i + 1))
+  done
+  return 1
+}
+
 test_pi_bare_turnend_survives_delayed_agent_settled_idle() {
-  local grace=$1 dir state cfg out window gen t0 t1 elapsed i
+  local grace=$1 dir state cfg out window key gen t0 t1 elapsed
   dir=$(make_case "pi-bare-delayed-idle-$grace")
   state="$dir/state"
   cfg="$dir/config"
   out="$dir/watch.out"
   window="test:fm-pi-bare"
+  key=$(watch_window_key "$window")
   mkdir -p "$cfg" "$dir/data"
   : > "$cfg/watch-fast-wake"
   printf 'pi awaiting reply\n' > "$dir/pane.txt"
@@ -310,35 +326,42 @@ test_pi_bare_turnend_survives_delayed_agent_settled_idle() {
   printf '%s' "$(seen_sig "$state/pibare1.status")" > "$state/.seen-pibare1_status"
   # Prime stale suppressor on the rendered pane so only the bare .turn-ended
   # signal can wake the watcher within FM_POLL=15.
-  printf '%s' "$(hash_text "pi awaiting reply")" > "$state/.stale-$(watch_window_key "$window")"
+  printf '%s' "$(hash_text "pi awaiting reply")" > "$state/.stale-$key"
   gen=$("$BUSY_EVENT" arm "$state" pibare1)
   "$BUSY_EVENT" apply "$state" pibare1 busy --gen "$gen" --source pi-ext --event agent-start
 
   start_fast_watcher "$dir" "$out" FM_SIGNAL_GRACE="$grace" \
     FM_FAKE_TMUX_WINDOW="$window" FM_FAKE_TMUX_CAPTURE="$dir/pane.txt"
+  wait_window_count "$state" "$key" 0 "$FAST_WATCH_PID" \
+    || { reap "$FAST_WATCH_PID"; fail "watcher did not finish initial cycle"; }
   touch "$state/pibare1.turn-ended"
   "$DOORBELL" "$state" "$cfg"
-  if [ "$grace" -eq 1 ]; then sleep 1.6; else sleep 0.5; fi
+  if [ "$grace" -eq 1 ]; then
+    wait_window_count "$state" "$key" 1 "$FAST_WATCH_PID" \
+      || { reap "$FAST_WATCH_PID"; fail "watcher did not finish post-grace cycle for busy Pi task"; }
+  else
+    sleep 0.5
+  fi
   kill -0 "$FAST_WATCH_PID" 2>/dev/null || fail "watcher woke for a still-busy Pi task"
   assert_absent "$state/.seen-pibare1_turn-ended" "grace expiry consumed the pending Pi marker"
 
   printf 'done [at=1700000000]: unrelated task completed\n' > "$state/other.status"
   t0=$(now_ms)
   "$DOORBELL" "$state" "$cfg"
-  i=0
-  while [ ! -s "$out" ] && [ "$i" -lt 50 ]; do
-    sleep 0.02
-    i=$((i + 1))
-  done
-  elapsed=$(($(now_ms) - t0))
-  wait_for_exit "$FAST_WATCH_PID" 13 || fail "unrelated completion did not wake the watcher"
-  [ "$elapsed" -lt 1000 ] || fail "unrelated completion took ${elapsed}ms (FM_SIGNAL_GRACE=$grace)"
+  wait_for_exit "$FAST_WATCH_PID" 80 \
+    || { reap "$FAST_WATCH_PID"; fail "unrelated completion did not wake the watcher"; }
+  t1=$(now_ms)
+  elapsed=$((t1 - t0))
+  [ "$elapsed" -lt 4500 ] || fail "unrelated completion took ${elapsed}ms (FM_SIGNAL_GRACE=$grace)"
   assert_contains "$(cat "$out")" "other.status" "wake omitted unrelated completion"
   assert_absent "$state/.seen-pibare1_turn-ended" "unrelated wake consumed the pending Pi marker"
   case "$(cat "$state/.wake-queue")" in *pibare1.turn-ended*) fail "unrelated wake queued the pending Pi marker" ;; esac
   ack_stopped_cycle "$state" >/dev/null || fail "could not acknowledge unrelated wake"
+  rm -f "$state/.hash-$key" "$state/.count-$key"
   start_fast_watcher "$dir" "$out" FM_SIGNAL_GRACE=1 FM_WATCH_HANDLING_SUCCESSOR=1 \
     FM_FAKE_TMUX_WINDOW="$window" FM_FAKE_TMUX_CAPTURE="$dir/pane.txt"
+  wait_window_count "$state" "$key" 0 "$FAST_WATCH_PID" \
+    || { reap "$FAST_WATCH_PID"; fail "successor watcher did not finish initial cycle"; }
 
   t0=$(now_ms)
   FM_HOME="$dir" "$BUSY_EVENT" apply "$state" pibare1 idle --gen "$gen" \
@@ -347,7 +370,7 @@ test_pi_bare_turnend_survives_delayed_agent_settled_idle() {
     || { reap "$FAST_WATCH_PID"; fail "bare .turn-ended was swallowed across delayed busy->idle transition: $(cat "$out")"; }
   t1=$(now_ms)
   elapsed=$((t1 - t0))
-  [ "$elapsed" -lt 1000 ] \
+  [ "$elapsed" -lt 4500 ] \
     || fail "bare .turn-ended after delayed idle took ${elapsed}ms (FM_POLL=15)"
   assert_contains "$(cat "$out")" "signal:" "delayed-idle bare .turn-ended did not emit signal: wake"
   assert_contains "$(cat "$out")" "pibare1.turn-ended" "delayed-idle wake omitted pibare1.turn-ended"

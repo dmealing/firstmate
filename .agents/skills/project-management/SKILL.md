@@ -19,6 +19,9 @@ It does not replace `secondmate-provisioning`, which owns project clones inside 
 
 Projects live flat under `projects/`, and `data/projects.md` is the private fleet registry.
 Use the registry format and parser contract owned by the header of `bin/fm-project-mode.sh`.
+When this estate is switched on in Quarterdeck (`listsSource` in `$QUARTERDECK_HOME/config.json`, by default `${XDG_DATA_HOME:-~/.local/share}/firstmate-quarterdeck/config.json`, maps the estate to `"work-db"`), `data/projects.md` is a printout of the Plan and must not be edited directly.
+On a switched-on estate, add or update an entry with `work-axi project set <project> --origin <owner/name> --home <estate> --about "<desc> (added <date>)" --delivery "<bracket words>"` (omit `--origin` when there is no remote; when no bracket words apply, omit `--delivery` for a new entry or pass `--delivery ""` to clear an existing one), and take one off with `work-axi project unlist <project> --home <estate>`; both commands reprint `data/projects.md`.
+Every other estate edits `data/projects.md` directly as before.
 Keep each registry description useful for identifying the project, but keep delivery posture, captain-private state, and detailed project knowledge in their existing designated homes.
 Do not turn the registry into project documentation.
 
@@ -65,7 +68,7 @@ The optional `pr=manual` token marks a `no-mistakes` project whose PR title and 
 ## Add or clone an existing project
 
 Confirm the source URL, local project name, delivery posture, and autonomy posture, stating the resolved default for each rather than asking the captain to invent one.
-Clone into `projects/<name>` and add the registry entry only after the destination is known to be unused.
+Clone into `projects/<name>` and add the registry entry (via `work-axi project set` on a switched-on estate, or in `data/projects.md` otherwise) only after the destination is known to be unused.
 A `no-mistakes` or `no-mistakes-prod-only` project must have an `origin` remote and must complete the initialization procedure below, because a conditional policy's product-facing work runs the pipeline while its internal-only work still takes the direct PR.
 A `direct-PR` project needs an `origin` remote but skips no-mistakes initialization.
 A `local-only` project may have no remote and skips no-mistakes initialization.
@@ -103,5 +106,5 @@ Project removal is destructive.
 First obtain the captain's explicit removal decision, then inspect the current digest and authoritative repositories for in-flight or queued work, registered secondmate clones, linked worktrees, dirty files, unpushed commits, and any other unlanded work.
 If any dependency or unlanded work exists, stop and report it before changing anything.
 Never issue a raw removal command from Firstmate.
-Once that preflight confirms none of the above and the captain's approval is concrete, AGENTS.md hard rule 1's captain-approved project operation exception authorizes firstmate to remove the clone directly and update its registry entry to match.
-When a clone has already been removed through an approved removal, or the registry is provably stale because no clone exists, remove its registry line so navigation matches reality.
+Once that preflight confirms none of the above and the captain's approval is concrete, AGENTS.md hard rule 1's captain-approved project operation exception authorizes firstmate to remove the clone directly and update its registry entry to match (via `work-axi project unlist` on a switched-on estate, or in `data/projects.md` otherwise).
+When a clone has already been removed through an approved removal, or the registry is provably stale because no clone exists, take it off the list (`work-axi project unlist` on a switched-on estate, or remove its `data/projects.md` line otherwise) so navigation matches reality.

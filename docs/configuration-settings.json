@@ -394,17 +394,6 @@
       "section": "Quarterdeck (config/quarterdeck)"
     },
     {
-      "name": "attention-ledger",
-      "file": "config/attention-ledger",
-      "group": "quarterdeck",
-      "type": "lines",
-      "default": null,
-      "applies": "next-use",
-      "captain": false,
-      "description": "Legacy compatibility alias for config/quarterdeck (accepted for one release when config/quarterdeck is absent)",
-      "section": "Quarterdeck (config/quarterdeck)"
-    },
-    {
       "name": "firstmate-role",
       "file": "config/firstmate-role",
       "group": "behaviour",
@@ -781,6 +770,28 @@
       "section": "Small-change gate skip (config/gate-skip-projects)"
     },
     {
+      "name": "private-names-list",
+      "file": "config/private-names-list",
+      "group": "pull-requests",
+      "type": "text",
+      "default": null,
+      "applies": "next-use",
+      "captain": true,
+      "description": "Path to a private-names regex list checked by bin/fm-private-names.sh on public repos",
+      "section": "Private-names list (config/private-names-list)"
+    },
+    {
+      "name": "public-privacy-allow",
+      "file": "config/public-privacy-allow",
+      "group": "pull-requests",
+      "type": "lines",
+      "default": null,
+      "applies": "next-use",
+      "captain": true,
+      "description": "Harmless host or account names (one per line) cleared globally by bin/fm-private-names.sh",
+      "section": "Private-names list (config/private-names-list)"
+    },
+    {
       "name": "reply-child-state",
       "file": "config/reply-child-state",
       "group": "workers",
@@ -1040,17 +1051,6 @@
       "captain": false,
       "description": "Ask a Claude primary to run /stow before context compaction; optional tokens= and hours= lines.",
       "section": "Stow guard (config/stow-guard)"
-    },
-    {
-      "name": "notes-audit.json",
-      "file": "config/notes-audit.json",
-      "group": "memory",
-      "type": "json",
-      "default": null,
-      "applies": "next-use",
-      "captain": false,
-      "description": "Settings for the report-only local-model audit of curated notes.",
-      "section": "Notes audit (config/notes-audit.json)"
     },
     {
       "name": "self-update-source",

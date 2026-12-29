@@ -24,10 +24,16 @@ This record owns concurrent isolation evidence for the portable parallel candida
 
 - `tests/fm-arm-pretool-check.test.sh`
 - `tests/fm-backend-herdr.test.sh`
+- `tests/fm-backend-t3code-spawn.test.sh`
+- `tests/fm-backend-t3code-teardown.test.sh`
 - `tests/fm-backend-t3code.test.sh`
 - `tests/fm-bootstrap.test.sh`
 - `tests/fm-brief.test.sh`
+- `tests/fm-captain-hold-answers.test.sh`
+- `tests/fm-captain-hold-channels.test.sh`
 - `tests/fm-captain-hold-lifecycle.test.sh`
+- `tests/fm-captain-hold-reconcile.test.sh`
+- `tests/fm-captain-hold-records.test.sh`
 - `tests/fm-cd-pretool-check.test.sh`
 - `tests/fm-composer-ghost.test.sh`
 - `tests/fm-composer-lib.test.sh`
@@ -43,6 +49,14 @@ This record owns concurrent isolation evidence for the portable parallel candida
 - `tests/fm-pr-merge-checks.test.sh`
 - `tests/fm-pr-merge-forges.test.sh`
 - `tests/fm-pr-merge.test.sh`
+- `tests/fm-quarterdeck-answers.test.sh`
+- `tests/fm-quarterdeck-closing.test.sh`
+- `tests/fm-quarterdeck-handoff.test.sh`
+- `tests/fm-quarterdeck-ownership.test.sh`
+- `tests/fm-quarterdeck-release.test.sh`
+- `tests/fm-quarterdeck-reopen.test.sh`
+- `tests/fm-quarterdeck-retry.test.sh`
+- `tests/fm-quarterdeck.test.sh`
 - `tests/fm-review-diff.test.sh`
 - `tests/fm-send-popup-settle.test.sh`
 - `tests/fm-send-settle.test.sh`
@@ -126,6 +140,18 @@ Each suite isolates its temporary repositories, homes, and forge mocks under `fm
 - Result: `FM_ISOLATION_SUMMARY total=34 failed=0 concurrency=4 duration_ms=1368761`
 - `tests/fm-pr-merge.test.sh` exit 0 (236873 ms), `tests/fm-pr-merge-away.test.sh` exit 0 (238890 ms), `tests/fm-pr-merge-forges.test.sh` exit 0 (269560 ms), and `tests/fm-pr-merge-checks.test.sh` exit 0 (270474 ms).
 - `docs/fm-test-isolation-proof.json` now holds this clean 34-candidate Linux artifact.
+
+## 2026-12-25: Split T3 Code, captain-hold, and Quarterdeck suites added
+
+`tests/fm-backend-t3code-spawn.test.sh`, `tests/fm-backend-t3code-teardown.test.sh`, `tests/fm-captain-hold-answers.test.sh`, `tests/fm-captain-hold-channels.test.sh`, `tests/fm-captain-hold-reconcile.test.sh`, `tests/fm-captain-hold-records.test.sh`, `tests/fm-quarterdeck.test.sh`, and its seven split suites (`answers`, `closing`, `handoff`, `ownership`, `release`, `reopen`, `retry`) joined the portable candidate set alongside `tests/fm-backend-t3code.test.sh` and `tests/fm-captain-hold-lifecycle.test.sh`.
+Each suite isolates its temporary homes, repositories, Quarterdeck home, and stub toolchains under `fm_test_tmproot` and mutates no global Git configuration or shared runtime endpoint.
+
+- Command: `bin/fm-test-isolation-proof.sh --jobs 4 --json docs/fm-test-isolation-proof.json` (run `fm-isolation-1798182019740-95440`, 2026-12-25T07:00:19Z to 07:18:35Z, Linux with Bash 5 and tmux)
+- Result: `FM_ISOLATION_SUMMARY total=48 failed=0 concurrency=4 duration_ms=1095623`
+- T3 Code parts: `tests/fm-backend-t3code.test.sh` exit 0 (172488 ms), `tests/fm-backend-t3code-spawn.test.sh` exit 0 (124932 ms), and `tests/fm-backend-t3code-teardown.test.sh` exit 0 (53911 ms).
+- Captain-hold parts: `tests/fm-captain-hold-lifecycle.test.sh` exit 0 (82771 ms), `tests/fm-captain-hold-answers.test.sh` exit 0 (111245 ms), `tests/fm-captain-hold-channels.test.sh` exit 0 (99019 ms), `tests/fm-captain-hold-reconcile.test.sh` exit 0 (86064 ms), and `tests/fm-captain-hold-records.test.sh` exit 0 (65159 ms).
+- Quarterdeck parts: `tests/fm-quarterdeck.test.sh` exit 0 (172626 ms), `tests/fm-quarterdeck-answers.test.sh` exit 0 (145455 ms), `tests/fm-quarterdeck-closing.test.sh` exit 0 (116068 ms), `tests/fm-quarterdeck-handoff.test.sh` exit 0 (127779 ms), `tests/fm-quarterdeck-ownership.test.sh` exit 0 (112127 ms), `tests/fm-quarterdeck-release.test.sh` exit 0 (118378 ms), `tests/fm-quarterdeck-reopen.test.sh` exit 0 (107435 ms), and `tests/fm-quarterdeck-retry.test.sh` exit 0 (177466 ms).
+- `docs/fm-test-isolation-proof.json` now holds this clean 48-candidate Linux artifact.
 
 ## Family concurrency proofs
 
@@ -214,6 +240,7 @@ A third run taken between them also reported `total=8 failed=0 concurrency=4 dur
 That its duration landed within 3% of the two clean runs is evidence the elevated figure was a lagging load average rather than real competition for the machine.
 
 `tests/fm-pr-health.test.sh` joined this family after the date above, so that result does not cover it.
+The `tests/fm-pr-check-forge.test.sh`, `tests/fm-pr-check-merged.test.sh`, `tests/fm-pr-check-poll.test.sh`, and `tests/fm-pr-check-scan.test.sh` suites were split from `tests/fm-pr-check-security.test.sh` and joined this family later, so no family proof here covers them either.
 
 These durations are not comparable with the six-member run above: that measurement was taken on a different machine state, and the gap is far larger than two short scripts can account for, so it is not evidence about the two new members.
 For the same reason the 1.72x four-worker figure recorded above is left as a statement about that measurement rather than restated as current.
