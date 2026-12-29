@@ -2905,7 +2905,7 @@ A fresh ship or scout spawn also asks the Plan whether its queued task may start
 The same spawn is also refused while the task, its epic, or its initiative has an open Plan hold of any kind except `capacity` ("Waits its turn"), whichever estate owns the item; a `capacity` hold alone never stops a start.
 An open hold with an `until` date is in force only while that date is after today's local date, matching `tasks-axi ready`.
 Lifting the hold lets the task start with no other step.
-`bin/fm-tasks-axi.sh ready` and the session-start digest's ready group leave out held tasks this home owns; a held task another estate owns can still be listed there and is refused at spawn.
+`bin/fm-tasks-axi.sh ready` and the session-start digest's ready group leave out the same held tasks, whichever estate owns the item.
 When the Plan refuses, the task stays queued with one `deferred:` line giving the Plan's reason, and the spawn exits 75 like a capacity deferral.
 A missing, older, or failed Plan check, or one the Plan cannot answer (including a home the Plan does not list or an item it does not hold), starts or relaunches the task as before and records that it was skipped; a start, relaunch, or ready list that cannot read the Plan warns once on stderr and goes on as before.
 A ship or scout relaunch (`bin/fm-control.sh relaunch` before touching the running worker, and direct `bin/fm-spawn.sh --relaunch`) also asks the Plan and is deferred with exit 75 when the job is below the line in the Plan, while Plan holds and other non-line reasons never block a relaunch and second mates never ask.
