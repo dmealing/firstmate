@@ -911,7 +911,7 @@ test_backlog_changes_reach_the_plan_at_once() {
 
     out=$(wrapper_from_code "$dir" add r1 "first" --unsorted why --asked "test fixture" 2>&1) || fail "add failed: $out"
     settled add
-    assert_equals "start import $dir/home --home t --no-ledger --json" "$(grep '^start' "$dir/imports")" \
+    assert_equals "start import $dir/home --home t --json" "$(grep '^start' "$dir/imports")" \
       "an add did not start this home's import"
     assert_contains "$(cat "$dir/seen.backlog")" r1 "the import ran before the row was written"
     wrapper_from_code "$dir" show r1 >/dev/null || fail "show failed"
@@ -1020,8 +1020,10 @@ SH
     FM_HOME="$dir/home" FM_STATE_OVERRIDE="$dir/home/state" FM_DATA_OVERRIDE="$dir/home/data" \
       "$ROOT/bin/fm-plan-refresh.sh" || fail "clean refresh failed"
     settled clean
-    assert_equals "check $dir/home --home t --no-ledger --json" "$(cat "$dir/checks")" \
-      "refresh did not run work-axi check with the expected arguments"
+    assert_equals "start import $dir/home --home t --json" "$(grep '^start' "$dir/imports")" \
+      "refresh kept the import off the question ledger"
+    assert_equals "check $dir/home --home t --json" "$(cat "$dir/checks")" \
+      "refresh kept the check off the question ledger"
     assert_absent "$dir/home/state/plan-refresh.log" "clean check wrote to plan-refresh.log"
 
     # 2. Differing lines across all seven watched fields are reported by name;
@@ -1083,6 +1085,19 @@ JSON
       "genuine check failure was not logged"
     assert_grep "work database does not exist" "$dir/home/state/plan-refresh.log" \
       "genuine check failure lost the error message"
+
+    # 4. A home whose questions live in the Plan keeps both calls off the ledger.
+    mkdir -p "$dir/home/config"
+    printf 'questions=plan\n' > "$dir/home/config/quarterdeck"
+    : > "$dir/checks"
+    : > "$dir/imports"
+    FM_HOME="$dir/home" FM_STATE_OVERRIDE="$dir/home/state" FM_DATA_OVERRIDE="$dir/home/data" \
+      "$ROOT/bin/fm-plan-refresh.sh" || fail "Plan-questions refresh failed"
+    settled plan-questions
+    assert_equals "start import $dir/home --home t --no-ledger --json" "$(grep '^start' "$dir/imports")" \
+      "a Plan-questions import read the ledger"
+    assert_equals "check $dir/home --home t --no-ledger --json" "$(cat "$dir/checks")" \
+      "a Plan-questions check read the ledger"
   ) || exit 1
   pass "plan refresh runs work-axi check once after imports and reports differing watched fields by name"
 }
