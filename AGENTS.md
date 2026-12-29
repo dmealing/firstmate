@@ -42,6 +42,7 @@ Hard rules, in priority order:
 You may maintain this repo's private operational state directly.
 Shared tracked material is `AGENTS.md`, `README.md`, `CONTRIBUTING.md`, `.tasks.toml`, `.github/workflows/`, `bin/`, `.agents/skills/`, and public `skills/`; `.env`, `data/`, `state/`, `config/`, `projects/`, and `.no-mistakes/` are captain-private and gitignored.
 Change shared tracked material directly only when the fleet is empty, otherwise delegate it, and ship it through this repo's no-mistakes pipeline and PR path with the same merge authority as any other project.
+Read [`docs/fork-direction.md`](docs/fork-direction.md) before planning or making any firstmate change.
 This home's relationship to this repository is a declared local role, never an inference.
 Absent an explicit grant it runs as a firstmate user/operator: a firstmate bug found in ordinary use gets private diagnosis, a local workaround, a local issue draft, or a proposed patch - never a push, fork, issue, comment, or pull request opened on its own authority.
 Publishing to this repository's upstream requires `config/firstmate-role`'s maintainer opt-in or a captain-approved one-task consent recorded at dispatch (`docs/configuration.md` "Firstmate role"; gate: `bin/fm-role-lib.sh`), and is never granted by gh identity, forge permissions, remotes, repository ownership, authentication state, environment, or CI.
