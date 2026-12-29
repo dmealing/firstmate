@@ -1016,15 +1016,21 @@ EOF
 # Wait until <dir> holds <count> entries. Forty workers poll this at once, so
 # the count is a builtin glob rather than a find pipeline (no process per
 # poll), and the wait ends early once the directory is gone, the suite has
-# died, or FM_TEST_STUB_MAX_BLOCK_SECONDS has passed, so an interrupted run
-# cannot leave forty pollers spinning under init.
+# died, or no entry has arrived for FM_TEST_STUB_MAX_BLOCK_SECONDS, so an
+# interrupted run cannot leave forty pollers spinning under init. The bound
+# restarts at each arrival: a worker that stopped waiting while others were
+# still queued would exit, and its lock would then be free to take over.
 lock_concurrency_barrier() {  # <dir> <count>
-  local dir=$1 want=$2 start=$SECONDS entries
+  local dir=$1 want=$2 start=$SECONDS seen=0 entries
   while [ -d "$dir" ] && kill -0 "$FM_TEST_SUITE_PID" 2>/dev/null \
     && [ $((SECONDS - start)) -lt "$FM_TEST_STUB_MAX_BLOCK_SECONDS" ]; do
     entries=("$dir"/*)
     [ -e "${entries[0]}" ] || entries=()
     [ "${#entries[@]}" -lt "$want" ] || return 0
+    if [ "${#entries[@]}" -ne "$seen" ]; then
+      seen=${#entries[@]}
+      start=$SECONDS
+    fi
     sleep 0.05
   done
   return 1
@@ -1085,7 +1091,7 @@ SH
         printf '%s\n' "$harness_pid" >> "$winners"
       fi
       : > "$completed/$i"
-      lock_concurrency_barrier "$completed" 40
+      lock_concurrency_barrier "$completed" 40 || : > "$home/left-early"
     ) &
     pids="$pids $!"
     i=$((i + 1))
@@ -1093,6 +1099,7 @@ SH
   for pid in $pids; do
     wait "$pid" 2>/dev/null || true
   done
+  [ ! -e "$home/left-early" ] || fail "a worker exited before every contender had tried the session lock"
   count=$(awk 'NF { count++ } END { print count + 0 }' "$winners")
   [ "$count" -eq 1 ] || fail "concurrent session-lock acquisition produced $count winners"
 

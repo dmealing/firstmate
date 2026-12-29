@@ -891,7 +891,9 @@ fm_lock_try_create() {
 
 fm_lock_remove_path() {
   local lockdir=$1 ownerdir
-  if [ "${2:-}" = stale ] && [ -d "$lockdir" ] && [ ! -L "$lockdir" ]; then
+  # A stale removal clears only a dead real directory, never a link: a link
+  # here is a newer claim, and its owner has not been judged.
+  if [ "${2:-}" = stale ]; then
     fm_lock_reap_dead_directory "$lockdir"
     return
   fi
@@ -1705,7 +1707,14 @@ fm_lock_try_acquire() {
     FM_LOCK_OWNER_DIR=
     return 1
   fi
-  fm_lock_remove_path "$lockdir" stale || true
+  # Remove only the record judged stale above. When the lock had already been
+  # released, a new claimant may have linked its own live record since, and
+  # removing that one would let both hold the lock.
+  if [ -n "$primary_owner" ]; then
+    ! fm_lock_points_to_owner "$lockdir" "$primary_owner" || fm_lock_remove_path "$lockdir" || true
+  elif [ -d "$lockdir" ]; then
+    fm_lock_remove_path "$lockdir" stale || true
+  fi
   rc=1
   if fm_lock_try_create "$lockdir" "$steal_owner"; then
     rc=0

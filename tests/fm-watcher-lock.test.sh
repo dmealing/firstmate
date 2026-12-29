@@ -827,6 +827,87 @@ test_lock_directory_reap_cannot_remove_successor() {
   test_lock_steal_reap_cannot_remove_successor directory
 }
 
+test_lock_steal_keeps_a_new_live_claim() {
+  # A holder releases just after one contender was refused, so that contender
+  # finds no lock and goes on to steal. A second contender links its own live
+  # claim before the first one clears the way; only one may hold the lock.
+  local dir state lockdir sync holder stealer claimant won i
+  dir=$(make_case lock-steal-new-claim)
+  state="$dir/state"
+  lockdir="$state/.contend.lock"
+  sync="$dir/sync"
+  mkdir "$sync"
+  cat > "$dir/contender.sh" <<'SH'
+#!/usr/bin/env bash
+. "$1"
+role=$2 lockdir=$3 sync=$4
+await() {
+  while [ ! -e "$sync/$1" ]; do
+    kill -0 "$FM_TEST_SUITE_PID" 2>/dev/null \
+      && [ "$SECONDS" -lt "$FM_TEST_STUB_MAX_BLOCK_SECONDS" ] \
+      || { : > "$sync/schedule-broken"; exit 1; }
+    sleep 0.05
+  done
+}
+eval "real_try_create() $(declare -f fm_lock_try_create | tail -n +2)"
+eval "real_recheck() $(declare -f fm_lock_recheck_stale_owner | tail -n +2)"
+eval "real_blocked() $(declare -f fm_lock_claim_blocked_by_steal | tail -n +2)"
+case "$role" in
+  stealer)
+    fm_lock_try_create() {
+      real_try_create "$@" && return 0
+      if [ ! -e "$sync/release" ]; then
+        : > "$sync/release"
+        await released
+      fi
+      return 1
+    }
+    fm_lock_recheck_stale_owner() {
+      real_recheck "$@" || return 1
+      : > "$sync/judged"
+      await linked
+    }
+    ;;
+  claimant)
+    fm_lock_claim_blocked_by_steal() {
+      : > "$sync/linked"
+      await stealer.done
+      real_blocked "$@"
+    }
+    ;;
+esac
+if fm_lock_try_acquire "$lockdir"; then
+  : > "$sync/$role.won"
+  [ "$role" != holder ] || {
+    await release
+    fm_lock_release "$lockdir"
+    : > "$sync/released"
+    exit 0
+  }
+fi
+: > "$sync/$role.done"
+await finish
+SH
+  FM_STATE_OVERRIDE="$state" bash "$dir/contender.sh" "$LIB" holder "$lockdir" "$sync" &
+  holder=$!
+  fm_wait_until 60 test -e "$sync/holder.won" || fail "the first holder never took the lock"
+  FM_STATE_OVERRIDE="$state" bash "$dir/contender.sh" "$LIB" stealer "$lockdir" "$sync" &
+  stealer=$!
+  fm_wait_until 60 test -e "$sync/judged" || fail "the stealing contender never judged the released lock"
+  FM_STATE_OVERRIDE="$state" bash "$dir/contender.sh" "$LIB" claimant "$lockdir" "$sync" &
+  claimant=$!
+  fm_wait_until 60 test -e "$sync/claimant.done" || fail "the new claimant never finished its attempt"
+  won=0
+  for i in stealer claimant; do
+    [ ! -e "$sync/$i.won" ] || won=$((won + 1))
+  done
+  : > "$sync/finish"
+  wait "$holder" "$stealer" "$claimant" 2>/dev/null || true
+  [ ! -e "$sync/schedule-broken" ] || fail "the forced lock schedule did not complete"
+  [ "$won" -eq 1 ] || fail "expected one holder after a steal met a new live claim, got $won"
+  pass "a stealing contender leaves a new live claim in place"
+}
+
 test_lock_stale_steal_single_winner_under_concurrency() {
   local dir state lockdir dead marker gate hold attempts i pids pid waiter winner wins ready
   dir=$(make_case lock-stale-concurrency)
@@ -2949,6 +3030,7 @@ test_watch_replaced_holder_stands_down_after_successor_exits
 test_guard_warnings
 test_lock_single_winner_under_concurrency
 test_lock_steals_dead_pid_lock
+test_lock_steal_keeps_a_new_live_claim
 test_lock_stale_steal_single_winner_under_concurrency
 test_lock_reclaims_dead_steal_owner_without_nested_markers
 test_lock_recovers_dead_nested_steal_chain
