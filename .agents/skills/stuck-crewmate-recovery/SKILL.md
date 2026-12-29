@@ -15,6 +15,11 @@ A stale or dead-endpoint report for a worker whose pull request has already land
 A worker or local secondmate stopped while idle (`bin/fm-crew-state.sh` reads `source: idle-exit`) is not a recovery case: a steer through `bin/fm-send.sh` relaunches it, and `bin/fm-idle-exit.sh wake <id> --trigger <text>` relaunches one by hand.
 A lane parked on review (`bin/fm-crew-state.sh` reads `source: review-park`) stopped its agent on purpose and is not a recovery case; relaunch it only through `bin/fm-park.sh resume`.
 
+A Claude worker stopped at its plan's usage limit (`bin/fm-crew-state.sh` reads `source: plan-limit`, or the stale wake says `Claude plan limit`) is not a recovery case.
+Report which account ran out and when it resets, then wait for that reset: do not nudge, steer, interrupt, or relaunch the worker, and never switch its account or turn on paid extra usage.
+When the reset time is unknown, wait for the next notification rather than guessing one.
+The plan-limit reading ends by itself once the stated reset has passed; use this playbook only if the worker is still stopped then, and keep its recorded account when you do.
+
 Follow the crew-hosted Lavish board contract in [`docs/configuration.md`](../../../docs/configuration.md#crew-hosted-lavish-review-boards) when recovering a worker that hosts a board.
 
 Interrupt, stop, and relaunch a worker through `bin/fm-control.sh <task-id> interrupt|exit|relaunch`, which resolves the recorded runtime itself, verifies each action, and never tears down or discards anything ([`docs/agent-control.md`](../../../docs/agent-control.md)).
