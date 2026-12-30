@@ -287,6 +287,7 @@ case "$cmd" in
                 .status = (if $keep == 1 then "open" else "answered" end)
                 | (if $picks != null then .picks = $picks else del(.picks) end)
                 | .answer = $a | .acknowledged = false
+                | del(.result, .resultStatus, .resultResponse)
                 | (if $has_wait == 1 then .responseId = $ts elif $resp != "" then .responseId = $resp else . end)
                 | .answeredAt = $ts
                 | (if $act != "" then .answerAction = $act else del(.answerAction) end)

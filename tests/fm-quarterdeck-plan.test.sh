@@ -213,6 +213,33 @@ test_page_answer_is_heard_once() {
   pass "an answer pressed on the page is applied once, and this home's own answers are not heard back"
 }
 
+test_a_comment_keeps_its_plan_question_open() {
+  local home key
+  home=$(plan_home comment work-a)
+  add_work "$home" work-a
+  ask_on "$home" work-a >/dev/null || fail "the hold failed"
+  key="fm:testhome:work-a:1:$STAMP"
+  arm_listener "$home"
+  in_plan "$home" page_cli answer "$key" "Is it ready?" --keep-open
+  # Not on the task yet: a close by firstmate must not take the question away.
+  in_plan "$home" quarterdeck settle work-a 1 --by firstmate --reason "moot" --decision "not needed" >/dev/null 2>&1
+  [ "$(item_status "$home" "$key")" = open ] || fail "an unrecorded comment lost its question"
+  in_plan "$home" run_listener_once quarterdeck-testhome >/dev/null
+  assert_contains "$(tasks_in "$home" show work-a --full)" "hold_kind: captain" "a comment let the work go"
+  assert_contains "$(tasks_in "$home" show work-a --full)" "> Is it ready?" "the comment is not on the work"
+  in_plan "$home" quarterdeck sync >/dev/null || fail "sync failed"
+  [ "$(jq -r '"\(length) \(.[0].status) \(.[0].result)"' "$home/page.json")" = "1 open null" ] || fail "the comment changed the question: $(cat "$home/page.json")"
+  in_plan "$home" quarterdeck reply work-a "Yes, since noon" >/dev/null || fail "the reply failed"
+  [ "$(jq -r '"\(length) \(.[0].status) \(.[0].result)"' "$home/page.json")" = "1 open Yes, since noon" ] || fail "the reply is not on the same question"
+  FAKE_QUARTERDECK_NOW=2099-01-01T00:00:00Z in_plan "$home" page_cli answer "$key" "And the south?" --keep-open
+  rm -f "$home/once.done"
+  in_plan "$home" run_listener_once quarterdeck-testhome >/dev/null
+  in_plan "$home" quarterdeck settle work-a 1 --by firstmate --reason "moot" --decision "not needed" >/dev/null 2>&1
+  [ "$(item_status "$home" "$key")" = closed ] || fail "firstmate could not close the recorded question"
+  [ "$(grep -c 'check: comment-unanswered work-a' "$home/state/.wake-queue")" -eq 1 ] || fail "the unanswered comment was not reported once"
+  pass "a comment keeps its Plan question open until it is answered, and closing over it is reported"
+}
+
 test_drop_on_the_page_leaves_work_open() {
   local home key show
   home=$(plan_home drop work-a)
@@ -509,6 +536,7 @@ test_settling_leaves_work_open
 test_question_only_row_closes
 test_pause_and_park_reach_the_plan
 test_page_answer_is_heard_once
+test_a_comment_keeps_its_plan_question_open
 test_drop_on_the_page_leaves_work_open
 test_switching_back_keeps_open_questions
 test_switched_off_never_calls_the_plan

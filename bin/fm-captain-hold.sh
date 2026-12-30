@@ -2422,7 +2422,7 @@ $(local_pictures "$(sed -n 's/^Recommendation: //p' <<<"$header")")"
   # wrote it to the Plan can lift there.
   [ "$existing_hold_kind" != parked ] || quarterdeck_page work-release "$id"
   [ "$replied" = 0 ] \
-    || printf 'the captain already answered this; read the answer on task %s, and ask a new question if one is left\n' "$id" >&2
+    || printf 'the captain already answered this; read the answer on task %s, and ask a new question if one is left. If the words were a comment, answer on the same card with bin/fm-quarterdeck.sh reply %s "<answer>"\n' "$id" "$id" >&2
   printf '%s\n' "$id"
 }
 
@@ -2870,6 +2870,7 @@ restore_reopened_quarterdeck_rec() {  # <key> <kind> <occurrence>
       && fm_quarterdeck_rec_set "$file" mode "$mode" \
       && fm_quarterdeck_rec_set "$file" occurrence "$occ" \
       && fm_quarterdeck_rec_set "$file" captain_replied '' \
+      && fm_quarterdeck_rec_set "$file" owed '' \
       && fm_quarterdeck_rec_set "$file" digest ''
     rc=$?
     fm_quarterdeck_unlock "$STATE"
