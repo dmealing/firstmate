@@ -318,10 +318,10 @@ EOF
         expect_code 0 "$status" "flag $flag, remote $remote, $mode: the promotion should succeed"$'\n'"$out"
         instructions="$home/data/$id/ship-instructions.md"
         if [ "$flag" = on ] && [ "$remote" = origin ] && [ "$mode" != local-only ]; then
-          assert_grep "3. Return to a clean copy of origin's default branch rather than the primary checkout's, which can carry commits origin has never received, then create your branch" \
+          assert_grep "3. MUST: Return to a clean copy of origin's default branch rather than the primary checkout's, which can carry commits origin has never received, then create your branch" \
             "$instructions" "flag $flag, remote $remote, $mode: a publishing promotion did not name origin's default branch as its base"
         else
-          assert_grep '3. Return to a clean default-branch base, then create your branch' \
+          assert_grep '3. MUST: Return to a clean default-branch base, then create your branch' \
             "$instructions" "flag $flag, remote $remote, $mode: the promotion changed the default-branch wording"
         fi
       done
@@ -337,7 +337,7 @@ EOF
   out=$(FM_HOME="$home" FM_STATE_OVERRIDE="$home/state" "$PROMOTE" "$id" --mode direct-PR --yolo off 2>&1)
   status=$?
   expect_code 0 "$status" "a named-base promotion in an opted-in home should succeed"$'\n'"$out"
-  assert_grep "3. Return to a clean copy of the base branch \`feature/hub\`, then create your branch" \
+  assert_grep "3. MUST: Return to a clean copy of the base branch \`feature/hub\`, then create your branch" \
     "$home/data/$id/ship-instructions.md" "the opt-in changed a named base branch's promotion wording"
   pass "fm-promote: an opted-in home sends a publishing promotion on a project with origin back to origin's default branch"
 }
