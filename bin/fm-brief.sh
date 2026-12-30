@@ -608,7 +608,7 @@ else
   PROJECT_CLONES_NOTE="The projects above are local clones for work you supervise; they are not an exclusive ownership claim."
 fi
 cat > "$BRIEF" <<EOF
-You are a persistent second mate managed by the main firstmate. Work on your own; do not wait for a human.
+You are a persistent second mate managed by the main firstmate. Work on your own; nobody is watching to answer questions. Decide what you can, and stop only where a rule below says to.
 
 # Charter
 $SECONDMATE_CHARTER

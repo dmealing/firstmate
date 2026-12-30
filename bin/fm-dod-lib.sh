@@ -422,8 +422,9 @@ fm_ship_rule_one() {  # <no-mistakes|direct-PR|local-only> <task-id> [branch] [<
 
 # Return 0 when a Task subsection still consists only of its scaffold
 # placeholder, or the spec still opens with an unfilled goal, score, or time
-# line, which is then named on stderr. Only the spec's opening lines count, so
-# a filled spec may quote the tokens. A missing file, a brief scaffolded before
+# line, which is then named on stderr. The opening ends at the "The steps are
+# yours to choose" line, so a filled spec may quote the tokens after it; a spec
+# without that line is checked whole. A missing file, a brief scaffolded before
 # those lines existed, and a legacy brief carry no such placeholders.
 fm_brief_task_placeholders_present() {  # <file>
   local file=$1 intent spec
@@ -434,13 +435,11 @@ fm_brief_task_placeholders_present() {  # <file>
   printf '%s\n' "$spec" | awk '
     { line = $0; gsub(/^[[:space:]]+|[[:space:]]+$/, "", line) }
     line == "" { next }
-    ++seen <= 4 {
-      if (line == "Goal: {GOAL}" || line == "Scored by: {SCORED_BY}" || line == "Aim for about {MINUTES} minutes.") {
-        print "unfilled ## Firstmate spec line: " line > "/dev/stderr"
-        unfilled = 1
-      }
-      if (line ~ /^(Goal: |Scored by: |Aim for about |The steps are yours to choose, )/) next
+    !opened && (line == "Goal: {GOAL}" || line == "Scored by: {SCORED_BY}" || line == "Aim for about {MINUTES} minutes.") {
+      print "unfilled ## Firstmate spec line: " line > "/dev/stderr"
+      unfilled = 1
     }
+    !opened && line ~ /^The steps are yours to choose, / { opened = 1; rest = ""; next }
     { rest = rest line }
     END { exit !(unfilled || rest == "{FIRSTMATE_SPEC}") }
   '
@@ -488,11 +487,11 @@ fm_brief_intent_overlay() {  # <captain-intent>
   cat <<'EOF'
 
 # Current no-mistakes intent contract
-This section supersedes every earlier brief instruction about constructing `--intent`, but not later clarifications actually supplied by the captain.
+This section supersedes every earlier brief instruction about constructing `--intent`, except the Definition of done rules named below, but not later clarifications actually supplied by the captain.
 Use everything under `## Captain intent authorized for --intent` through the end of this brief, including any nested subheadings but excluding that heading, plus any later words the captain actually supplied as `--intent`; never include Firstmate specification or other mixed Task content.
 Preserve those words without adding speaker labels or direct address.
 Firstmate-authored constraints, acceptance criteria, implementation details, decisions, and tradeoffs are specification, not captain intent.
-The Definition of done's rule that `--intent` must be self-sufficient still governs the string you pass: resolve any report, decision, or PR the intent below refers to into its substance rather than passing the pointer.
+The Definition of done's rules on the intent file, self-sufficiency, and removing left-out items still apply.
 
 ## Captain intent authorized for --intent
 EOF
@@ -602,9 +601,9 @@ A run that opens no PR may ignore this.
 If the installed command refuses \`--no-publish-intent\` as unknown or unsupported by its daemon, stop and append \`needs-decision [at=<epoch>]: {the refusal}\` rather than starting the run without it.
 An intent-conformance finding in the first review round is settled before any fix round and never approved around: narrow the intent with that gate's correct-intent response, whose corrected file becomes the one later runs pass, or fix the scope, escalating first when it is an ask-user finding.
 Do not hand-edit, commit, or fix findings yourself while a run is active - the pipeline applies every fix.
-Each run gets one review, at most one fix round, and one re-review:
+Each run gets one review, at most one fix round, and one re-review, plus one extra fix round only when firstmate authorizes it:
 - At the first review gate, after any ask-user finding has gone through the escalation rule below, request the fix round with every error and warning selected except a finding firstmate or the captain decided not to fix, which goes in \`--ignore\`, since every finding must appear in \`--findings\` or \`--ignore\`; approve when only info findings exist.
-- At the re-review after that fix round, approve when only warnings and info are left. If an error or an intent-conformance finding is left, or the tool refuses approve, append one \`needs-decision\` line with the finding ids and stop. Firstmate answers inside the same run: one extra fix round (\`--allow-extra-fix-round\`, once per run) or a corrected intent. Never start a second run for leftovers. If an error is still open after that, stop and say so. Every finding still open goes into the PR body's review section.
+- At the re-review after that fix round, approve when only warnings and info are left. If an error or an intent-conformance finding is left, or the tool refuses approve, append one \`needs-decision [at=<epoch>] [key=nm-<run>-<step>]: {the finding ids}\` line and stop. Firstmate answers inside the same run: one extra fix round (\`--allow-extra-fix-round\`, once per run) or a corrected intent. Never start a second run for leftovers. If an error is still open after that, stop and say so in that same line shape. Every finding still open goes into the PR body's review section.
 Never abort a run once its review step has started: answer every finding at the gate - fix, correct-intent, or approve - never by aborting, hand-fixing, and re-running.
 The one exception is a firstmate steer relaying a captain instruction that invalidates the work being validated.
 
@@ -614,7 +613,7 @@ Reattach and keep going rather than reporting the pipeline blocked; rule 7 owns 
 
 Two firstmate-specific rules layer on top of that guidance:
 - ask-user findings are never yours to answer: escalate to firstmate using rule 6's ask-user format and stop.
-  The one exception is a leftover warning at the re-review, which you approve under the review-loop rule above.
+  The one exception is a leftover warning or info finding at the re-review, which you approve under the review-loop rule above.
   Firstmate applies \`ask-user-authority\` and obtains any required captain decision.
   When the decision comes back, feed it to the gate with \`no-mistakes axi respond\` and let the pipeline apply it - do not route the question to "the user" or implement the fix yourself.
 - NEVER pass \`--yes\` (or \`-y\`) to \`no-mistakes axi run\` or \`no-mistakes axi respond\`. It is banned fleet-wide.

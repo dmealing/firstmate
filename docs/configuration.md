@@ -4765,7 +4765,7 @@ FM_LOG_KEEP_LINES=2000             # daemon log lines kept when trimming
 FM_SUPERVISION_HOST_PARK_SECONDS=27000   # the host ends its park with a cycle-boundary wake after this long, under the Stop hook's 28800 s timeout
 FM_SUPERVISION_HOST_TURN_TIMEOUT=1200    # bound on one engine turn; a turn that hits it hands its wake to main
 FM_SUPERVISION_HOST_ROTATE_TURNS=20      # the engine conversation starts fresh after this many turns (and at every main session start)
-FM_SUPERVISION_ENGINE_EFFORT=medium      # effort of every headless engine turn: low|medium|high|xhigh|max; see supervision-host.md "Model, effort, and engine selection"
+FM_SUPERVISION_ENGINE_EFFORT=            # effort of every headless engine turn: low|medium|high|xhigh|max, unset = no --effort flag; see supervision-host.md "Model, effort, and engine selection"
 FM_SUPERVISION_HOST_SMALL_EFFORT=        # effort of host turns whose wakes are all check or stale; unset = the engine effort above
 FM_SUPERVISION_ENGINE_GRACE=30           # seconds between TERM and KILL when an engine turn is stopped
 FM_SUPERVISION_HANDOFF_RETRY_SECONDS=300 # with config/supervision-handoff-ack, seconds between the detached owner's delivery retries of an unacknowledged hand-back

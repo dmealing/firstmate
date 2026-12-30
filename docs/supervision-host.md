@@ -455,8 +455,8 @@ Such a process is never recorded and survives the turn, the same residual `bin/f
 The default model is `sonnet`, which handled every measured wake correctly at a fraction of a larger model's cost.
 `config/supervision-host` can name another.
 
-Every engine turn passes an explicit effort, `medium` unless `FM_SUPERVISION_ENGINE_EFFORT` names another level.
-`medium` is also what Claude Code 2.1.358 sends for Sonnet, Opus, and Haiku with `--safe-mode` and no effort flag, whatever effort the user's own settings name, so an unset home keeps the effort it had.
+An engine turn passes `--effort` only when `FM_SUPERVISION_ENGINE_EFFORT` names a level.
+Unset, no effort flag is passed, so the turn runs at the engine's own default for its model.
 `FM_SUPERVISION_HOST_SMALL_EFFORT` sets a separate effort for host turns whose wakes are all `check` or `stale`; it is off when unset, and a turn that also carries any other wake keeps the ordinary effort.
 The host resumes one conversation across turns, and a changed effort can invalidate part of its prompt cache, so measure before keeping a different small-event effort.
 A value that is not `low`, `medium`, `high`, `xhigh`, or `max` is ignored.

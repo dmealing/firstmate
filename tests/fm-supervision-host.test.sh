@@ -777,7 +777,7 @@ test_away_wake_is_handled_on_the_engine_and_never_reaches_main() {
   assert_re '^arg=--safe-mode$' "$first" "the engine must load none of the home's hooks"
   assert_re '^arg=dontAsk$' "$first" "the engine must never prompt"
   assert_re '^arg=sonnet$' "$first" "the engine must default to its default model"
-  [ "$(sed -n '/^arg=--effort$/{n;p;}' "$first")" = arg=medium ] || fail "an unset effort must be sent as medium"
+  assert_no_grep 'arg=--effort' "$first" "an unset effort must pass no effort flag"
   assert_re '^arg=--session-id$' "$first" "the first turn must open a new conversation"
   assert_re '^POSTURE: AWAY\.' "$first" "the wake must carry the away tail"
   assert_grep 'keep the export worker on low effort' "$home/state/.host-mirror.jsonl" "fixture: the captain's dialog was not mirrored"
@@ -829,12 +829,12 @@ test_small_event_effort_applies_only_to_check_and_stale_turns() {
     done
     FM_SUPERVISION_HOST_SMALL_EFFORT="$small" FM_SUPERVISION_ENGINE_EFFORT="$engine" start_host "$home"
     wait_until 250 test -s "$home/engine-call.1" || fail "$case_name: no engine turn ran: $(cat "$home/host.out")"
-    [ "$(sed -n '/^arg=--effort$/{n;p;}' "$home/engine-call.1")" = "arg=$want" ] \
-      || fail "$case_name: wanted effort $want: $(cat "$home/engine-call.1")"
+    [ "$(sed -n '/^arg=--effort$/{n;p;}' "$home/engine-call.1")" = "${want:+arg=$want}" ] \
+      || fail "$case_name: wanted effort ${want:-unset}: $(cat "$home/engine-call.1")"
   done <<'ROWS'
 small|check stale|low||low
 mixed|check signal|low|high|high
-invalid|check|tiny|huge|medium
+invalid|check|tiny|huge|
 ROWS
   pass "host: a small-event effort applies only to turns made of check and stale wakes"
 }

@@ -994,6 +994,19 @@ EOF
     assert_absent "$home/state/$id.meta" "an unfilled spec line wrote task metadata"
   done
 
+  # Wrapped opening values do not push an unfilled line or spec out of reach.
+  for spec_body in \
+    $'Goal: Two\nlines.\nScored by: The test.\nThe steps are yours to choose, unless one is marked MUST.\n\n{FIRSTMATE_SPEC}' \
+    $'Goal: Two\nlines.\nScored by: Two\nlines.\nAim for about {MINUTES} minutes.\nThe steps are yours to choose, unless one is marked MUST.\n\nBuild it.'; do
+    write_brief "$home" "$id" direct-PR
+    brief=$(cat "$home/data/$id/brief.md")
+    printf '%s\n' "${brief/Verify the selected delivery behavior./$spec_body}" > "$home/data/$id/brief.md"
+    out=$(run_spawn "$home" "$fakebin" "$id" "$proj" claude --mode direct-PR --yolo off)
+    assert_contains "$out" "still contains {TASK} or {FIRSTMATE_SPEC}" \
+      "a spec behind wrapped opening values was accepted unfilled: $spec_body"
+    assert_absent "$home/state/$id.meta" "an unfilled wrapped spec wrote task metadata"
+  done
+
   id=delivery-legacy-fenced-headings
   mkdir -p "$home/data/$id"
   cat > "$home/data/$id/brief.md" <<'EOF'
@@ -1074,9 +1087,9 @@ EOF
   assert_grep "plus any later words the captain actually supplied" \
     "$home/data/$id/launch-brief.md" \
     "migrated launch contract excluded later captain clarifications"
-  assert_grep "The Definition of done's rule that \`--intent\` must be self-sufficient still governs" \
+  assert_grep "The Definition of done's rules on the intent file, self-sufficiency, and removing left-out items still apply." \
     "$home/data/$id/launch-brief.md" \
-    "migrated launch contract's overlay dropped the self-sufficiency pointer"
+    "migrated launch contract's overlay dropped the pointer to the Definition of done's intent rules"
 
   id=delivery-legacy-unmarked-no-mistakes
   mkdir -p "$home/data/$id"
@@ -1198,8 +1211,10 @@ EOF
   assert_no_grep "Ship the identity-check fix without adding a classifier." "$brief" \
     "promotion reused the scout-time Firstmate spec as ship instructions"
   spec_body=$(awk '$0 == "## Firstmate spec" { emit=1; next } emit && /^# / { exit } emit { print }' "$brief")
-  assert_contains "$spec_body" "Verify isolation before anything else" \
+  assert_contains "$spec_body" "1. MUST: **Verify isolation before anything else" \
     "promotion did not place its ship-time instructions in Firstmate spec"
+  assert_contains "$spec_body" "The steps are yours to choose, unless one is marked MUST." \
+    "promotion's spec did not open with the steps line"
   assert_no_grep "SCOUT task" "$brief" \
     "promotion copied the scout Setup/Rules contract into Firstmate spec"
   assert_no_grep "# Setup" "$brief" \
