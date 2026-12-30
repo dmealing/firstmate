@@ -191,7 +191,10 @@
 # the boundary), FM_SUPERVISION_HOST_TURN_TIMEOUT (1200), FM_SUPERVISION_HOST_ROTATE_TURNS (20:
 # a new engine conversation after this many turns; every main session start
 # also opens a new one), FM_SUPERVISION_HOST_READY_TIMEOUT (25: how long a
-# successor cycle may take to verify), FM_SUPERVISION_HOST_POLL (1).
+# successor cycle may take to verify), FM_SUPERVISION_HOST_POLL (1),
+# FM_SUPERVISION_HOST_SMALL_EFFORT (unset: the engine effort for a turn whose
+# rows are all check or stale wakes, over FM_SUPERVISION_ENGINE_EFFORT, which
+# every other turn keeps; a value that is not a known level is ignored).
 # Park duration uses Bash's process-relative SECONDS counter (including Bash
 # 3.2), while durable timestamps still use epoch time. This is not a portable
 # monotonic-clock guarantee. Arm exit probes use ordinary 0.5-second child
@@ -1074,6 +1077,17 @@ health_record() {  # <engine-error 0|1> <reports>
   health_save
 }
 
+# True when a small-event effort is set and every given queue row is a check or
+# stale wake. One row of another kind keeps the whole turn at the usual effort.
+small_event_turn() {  # <rows>
+  fm_supervision_engine_effort_valid "${FM_SUPERVISION_HOST_SMALL_EFFORT:-}" || return 1
+  awk -F '\t' -v seqs="$1" '
+    BEGIN { n = split(seqs, list, " "); for (i = 1; i <= n; i++) want[list[i]] = 1 }
+    NF >= 5 && ($2 in want) { if ($3 == "check" || $3 == "stale") small++ }
+    END { exit !(n > 0 && small == n) }
+  ' "$FM_WAKE_QUEUE" 2>/dev/null
+}
+
 # Handle one close on the engine, in the posture the record gives when the
 # turn starts (TURN_POSTURE). Returns 0 when the wake is handled (or held
 # nothing the branch may claim), 2 with ATTENDED_WHY set when the turn starts
@@ -1206,6 +1220,7 @@ handle_wake() {  # <reason-lines>
     export FM_LEASE_HOLDER_PID
     export FM_SUPERVISION_PRIMARY_HARNESS="$PRIMARY"
     export FM_BRANCH_REPORT_TURN="$turn"
+    ! small_event_turn "$rows" || FM_SUPERVISION_ENGINE_EFFORT=$FM_SUPERVISION_HOST_SMALL_EFFORT
     fm_supervision_engine_turn "$FM_SUPERVISION_ENGINE" "$FM_SUPERVISION_ENGINE_MODEL" \
       "$PROMPT_FILE" "$WAKE_FILE" "$ENGINE_SESSION" "$ENGINE_MODE" "$TURN_TIMEOUT" \
       "$result" "$errors" "$ENGINE_PID_FILE"

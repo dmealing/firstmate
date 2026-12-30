@@ -3220,6 +3220,9 @@ test_worker_launch_delivers_role_scope() {
       brief="$HOME_DIR/data/$id/brief.md"
       content=$(cat "$brief")
       content=${content//'{TASK}'/brief for $id}
+      content=${content//'{GOAL}'/The behavior under test holds.}
+      content=${content//'{SCORED_BY}'/The named test passes.}
+      content=${content//'{MINUTES}'/10}
       content=${content//'{FIRSTMATE_SPEC}'/Exercise the spawn behavior under test.}
       printf '%s\n' "$content" > "$brief"
     fi

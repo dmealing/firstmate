@@ -57,6 +57,9 @@ fill_brief_subsections() {  # <file> <intent> <spec>
   local file=$1 intent=$2 spec=$3 content
   content=$(cat "$file")
   content=${content//'{TASK}'/$intent}
+  content=${content//'{GOAL}'/The behavior under test holds.}
+  content=${content//'{SCORED_BY}'/The named test passes.}
+  content=${content//'{MINUTES}'/10}
   content=${content//'{FIRSTMATE_SPEC}'/$spec}
   printf '%s\n' "$content" > "$file"
 }
@@ -315,10 +318,10 @@ EOF
         expect_code 0 "$status" "flag $flag, remote $remote, $mode: the promotion should succeed"$'\n'"$out"
         instructions="$home/data/$id/ship-instructions.md"
         if [ "$flag" = on ] && [ "$remote" = origin ] && [ "$mode" != local-only ]; then
-          assert_grep "3. Return to a clean copy of origin's default branch rather than the primary checkout's, which can carry commits origin has never received, then create your branch" \
+          assert_grep "3. MUST: Return to a clean copy of origin's default branch rather than the primary checkout's, which can carry commits origin has never received, then create your branch" \
             "$instructions" "flag $flag, remote $remote, $mode: a publishing promotion did not name origin's default branch as its base"
         else
-          assert_grep '3. Return to a clean default-branch base, then create your branch' \
+          assert_grep '3. MUST: Return to a clean default-branch base, then create your branch' \
             "$instructions" "flag $flag, remote $remote, $mode: the promotion changed the default-branch wording"
         fi
       done
@@ -334,7 +337,7 @@ EOF
   out=$(FM_HOME="$home" FM_STATE_OVERRIDE="$home/state" "$PROMOTE" "$id" --mode direct-PR --yolo off 2>&1)
   status=$?
   expect_code 0 "$status" "a named-base promotion in an opted-in home should succeed"$'\n'"$out"
-  assert_grep "3. Return to a clean copy of the base branch \`feature/hub\`, then create your branch" \
+  assert_grep "3. MUST: Return to a clean copy of the base branch \`feature/hub\`, then create your branch" \
     "$home/data/$id/ship-instructions.md" "the opt-in changed a named base branch's promotion wording"
   pass "fm-promote: an opted-in home sends a publishing promotion on a project with origin back to origin's default branch"
 }
@@ -437,14 +440,16 @@ STUB
     # Compare the public outputs of both real generation paths. The promoted
     # payload ends at its Definition of done, as does an ordinary generated
     # brief, so identical suffixes prove both workers receive the same contract.
+    # A no-mistakes payload then carries the intent contract, which an ordinary
+    # brief gets from bin/fm-spawn.sh instead.
     rm "$home/data/$id/brief.md"
     FM_HOME="$home" "$BRIEF" "$id" fixture-project --mode "$mode" >/dev/null 2>&1 \
       || fail "$mode: ordinary ship brief generation should succeed"
     brief_dod="$TMP_ROOT/promote-dod/brief-dod-$id"
     delivered_dod="$TMP_ROOT/promote-dod/delivered-dod-$id"
     awk '/^# Definition of done$/ { emit=1 } emit' "$home/data/$id/brief.md" > "$brief_dod"
-    awk '/^# Definition of done$/ { emit=1 } emit' "$payload" > "$delivered_dod"
-    cmp -s "$brief_dod" "$delivered_dod" \
+    awk '/^# Current no-mistakes intent contract$/ { exit } /^# Definition of done$/ { emit=1 } emit' "$payload" > "$delivered_dod"
+    [ "$(cat "$brief_dod")" = "$(cat "$delivered_dod")" ] \
       || fail "$mode: promotion and ordinary brief generation delivered different Definitions of done"
   done
 
@@ -868,8 +873,8 @@ STUB
   FM_HOME="$home" "$BRIEF" "$id" proj --mode no-mistakes --pr manual >/dev/null 2>&1 \
     || fail "ordinary pr=manual ship brief generation should succeed"
   awk '/^# Definition of done$/ { emit=1 } emit' "$home/data/$id/brief.md" > "$TMP_ROOT/pr-manual-promote/brief-dod"
-  awk '/^# Definition of done$/ { emit=1 } emit' "$payload" > "$TMP_ROOT/pr-manual-promote/delivered-dod"
-  cmp -s "$TMP_ROOT/pr-manual-promote/brief-dod" "$TMP_ROOT/pr-manual-promote/delivered-dod" \
+  awk '/^# Current no-mistakes intent contract$/ { exit } /^# Definition of done$/ { emit=1 } emit' "$payload" > "$TMP_ROOT/pr-manual-promote/delivered-dod"
+  [ "$(cat "$TMP_ROOT/pr-manual-promote/brief-dod")" = "$(cat "$TMP_ROOT/pr-manual-promote/delivered-dod")" ] \
     || fail "promotion and ordinary brief generation delivered different pr=manual contracts"
 
   # direct-PR already leaves the text to the worker, so a conditional-policy
@@ -963,6 +968,45 @@ EOF
   assert_not_contains "$out" "must contain nonempty" \
     "a filled ship brief mentioning placeholder tokens failed content validation"
 
+  # A brief scaffolded before the goal, score and time lines existed has none of
+  # them, and a filled spec may drop the time line or quote the tokens.
+  id=delivery-spec-lines
+  for spec_body in $'Build it.\nThe scaffold opens with Goal: {GOAL}' \
+    $'Goal: Fill `{GOAL}` safely.\nScored by: The test.\nThe steps are yours to choose, unless one is marked MUST.\n\nBuild it.'; do
+    write_brief "$home" "$id" direct-PR
+    brief=$(cat "$home/data/$id/brief.md")
+    printf '%s\n' "${brief/Verify the selected delivery behavior./$spec_body}" > "$home/data/$id/brief.md"
+    out=$(run_spawn "$home" "$fakebin" "$id" "$proj" claude --mode direct-PR --yolo off)
+    assert_not_contains "$out" "still contains {TASK} or {FIRSTMATE_SPEC}" \
+      "a filled or older spec was refused as unfilled: $spec_body"
+  done
+
+  # Each opening line left unfilled is refused by name, though all else is filled.
+  for spec_body in 'Goal: {GOAL}' 'Scored by: {SCORED_BY}' 'Aim for about {MINUTES} minutes.'; do
+    write_brief "$home" "$id" direct-PR
+    brief=$(cat "$home/data/$id/brief.md")
+    printf '%s\n' "${brief/Verify the selected/$spec_body$'\n'Verify the selected}" > "$home/data/$id/brief.md"
+    out=$(run_spawn "$home" "$fakebin" "$id" "$proj" claude --mode direct-PR --yolo off)
+    status=$?
+    [ "$status" -ne 0 ] || fail "a spec with an unfilled line should be refused: $spec_body"
+    assert_contains "$out" "unfilled ## Firstmate spec line: $spec_body" \
+      "the refusal did not name the unfilled spec line"
+    assert_absent "$home/state/$id.meta" "an unfilled spec line wrote task metadata"
+  done
+
+  # Wrapped opening values do not push an unfilled line or spec out of reach.
+  for spec_body in \
+    $'Goal: Two\nlines.\nScored by: The test.\nThe steps are yours to choose, unless one is marked MUST.\n\n{FIRSTMATE_SPEC}' \
+    $'Goal: Two\nlines.\nScored by: Two\nlines.\nAim for about {MINUTES} minutes.\nThe steps are yours to choose, unless one is marked MUST.\n\nBuild it.'; do
+    write_brief "$home" "$id" direct-PR
+    brief=$(cat "$home/data/$id/brief.md")
+    printf '%s\n' "${brief/Verify the selected delivery behavior./$spec_body}" > "$home/data/$id/brief.md"
+    out=$(run_spawn "$home" "$fakebin" "$id" "$proj" claude --mode direct-PR --yolo off)
+    assert_contains "$out" "still contains {TASK} or {FIRSTMATE_SPEC}" \
+      "a spec behind wrapped opening values was accepted unfilled: $spec_body"
+    assert_absent "$home/state/$id.meta" "an unfilled wrapped spec wrote task metadata"
+  done
+
   id=delivery-legacy-fenced-headings
   mkdir -p "$home/data/$id"
   cat > "$home/data/$id/brief.md" <<'EOF'
@@ -1043,9 +1087,9 @@ EOF
   assert_grep "plus any later words the captain actually supplied" \
     "$home/data/$id/launch-brief.md" \
     "migrated launch contract excluded later captain clarifications"
-  assert_grep "The Definition of done's rule that \`--intent\` must be self-sufficient still governs" \
+  assert_grep "The Definition of done's rules on the intent file, self-sufficiency, and removing left-out items still apply." \
     "$home/data/$id/launch-brief.md" \
-    "migrated launch contract's overlay dropped the self-sufficiency pointer"
+    "migrated launch contract's overlay dropped the pointer to the Definition of done's intent rules"
 
   id=delivery-legacy-unmarked-no-mistakes
   mkdir -p "$home/data/$id"
@@ -1160,11 +1204,17 @@ EOF
   brief="$home/data/$id/ship-instructions.md"
   assert_grep "Investigate why the identity check is failing." "$brief" \
     "promotion did not preserve the original Captain's intent"
+  [ "$(grep -cxF '# Current no-mistakes intent contract' "$brief")" = 1 ] \
+    || fail "a no-mistakes promotion must state the intent contract its delivery text points to, once"
+  assert_contains "$(sed -n '/^# Current no-mistakes intent contract$/,$p' "$brief")" \
+    "Investigate why the identity check is failing." "the promoted intent contract dropped the captain's words"
   assert_no_grep "Ship the identity-check fix without adding a classifier." "$brief" \
     "promotion reused the scout-time Firstmate spec as ship instructions"
   spec_body=$(awk '$0 == "## Firstmate spec" { emit=1; next } emit && /^# / { exit } emit { print }' "$brief")
-  assert_contains "$spec_body" "Verify isolation before anything else" \
+  assert_contains "$spec_body" "1. MUST: **Verify isolation before anything else" \
     "promotion did not place its ship-time instructions in Firstmate spec"
+  assert_contains "$spec_body" "The steps are yours to choose, unless one is marked MUST." \
+    "promotion's spec did not open with the steps line"
   assert_no_grep "SCOUT task" "$brief" \
     "promotion copied the scout Setup/Rules contract into Firstmate spec"
   assert_no_grep "# Setup" "$brief" \
@@ -1896,8 +1946,8 @@ STUB
   FM_HOME="$home" "$BRIEF" "$id" proj --mode no-mistakes --forge gerrit >/dev/null 2>&1 \
     || fail "ordinary gerrit ship brief generation should succeed"
   awk '/^# Definition of done$/ { emit=1 } emit' "$home/data/$id/brief.md" > "$TMP_ROOT/forge-promote/brief-dod"
-  awk '/^# Definition of done$/ { emit=1 } emit' "$payload" > "$TMP_ROOT/forge-promote/delivered-dod"
-  cmp -s "$TMP_ROOT/forge-promote/brief-dod" "$TMP_ROOT/forge-promote/delivered-dod" \
+  awk '/^# Current no-mistakes intent contract$/ { exit } /^# Definition of done$/ { emit=1 } emit' "$payload" > "$TMP_ROOT/forge-promote/delivered-dod"
+  [ "$(cat "$TMP_ROOT/forge-promote/brief-dod")" = "$(cat "$TMP_ROOT/forge-promote/delivered-dod")" ] \
     || fail "promotion and ordinary brief generation delivered different gerrit contracts"
   pass "fm-promote: a promoted worker receives the project's registered forge contract with no flag to remember"
 }

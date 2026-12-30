@@ -777,6 +777,7 @@ test_away_wake_is_handled_on_the_engine_and_never_reaches_main() {
   assert_re '^arg=--safe-mode$' "$first" "the engine must load none of the home's hooks"
   assert_re '^arg=dontAsk$' "$first" "the engine must never prompt"
   assert_re '^arg=sonnet$' "$first" "the engine must default to its default model"
+  assert_no_grep 'arg=--effort' "$first" "an unset effort must pass no effort flag"
   assert_re '^arg=--session-id$' "$first" "the first turn must open a new conversation"
   assert_re '^POSTURE: AWAY\.' "$first" "the wake must carry the away tail"
   assert_grep 'keep the export worker on low effort' "$home/state/.host-mirror.jsonl" "fixture: the captain's dialog was not mirrored"
@@ -812,6 +813,30 @@ test_away_wake_is_handled_on_the_engine_and_never_reaches_main() {
   wait_until 100 sh -c '! kill -0 "$1" 2>/dev/null' _ "$watcher" || fail "a stopped host left its watcher running"
   assert_absent "$home/state/.supervision-host" "a stopped host left its record"
   pass "host: an away wake is handled on the engine through the branch contract and never reaches main"
+}
+
+# The small-event effort reaches a turn whose rows are all check or stale; one
+# signal row keeps the ordinary effort, and an unknown level is ignored.
+test_small_event_effort_applies_only_to_check_and_stale_turns() {
+  local home case_name kinds small engine want kind key
+  while IFS='|' read -r case_name kinds small engine want; do
+    home=$(make_home "effort-$case_name" away)
+    for kind in $kinds; do
+      key=fm-demo
+      [ "$kind" != signal ] || key=demo.status
+      FM_HOME="$home" bash -c '. "$1"; fm_wake_append "$2" "$3" "$2: probe"' _ "$ROOT/bin/fm-wake-lib.sh" "$kind" "$key" \
+        || fail "$case_name: could not queue the $kind wake"
+    done
+    FM_SUPERVISION_HOST_SMALL_EFFORT="$small" FM_SUPERVISION_ENGINE_EFFORT="$engine" start_host "$home"
+    wait_until 250 test -s "$home/engine-call.1" || fail "$case_name: no engine turn ran: $(cat "$home/host.out")"
+    [ "$(sed -n '/^arg=--effort$/{n;p;}' "$home/engine-call.1")" = "${want:+arg=$want}" ] \
+      || fail "$case_name: wanted effort ${want:-unset}: $(cat "$home/engine-call.1")"
+  done <<'ROWS'
+small|check stale|low||low
+mixed|check signal|low|high|high
+invalid|check|tiny|huge|
+ROWS
+  pass "host: a small-event effort applies only to turns made of check and stale wakes"
 }
 
 test_away_turn_without_a_report_hands_the_wake_to_main() {
@@ -1181,6 +1206,7 @@ fm_test_run \
   test_undelivered_dialog_is_fed_again_on_the_next_turn \
   test_attended_wake_with_an_unreadable_mirror_reaches_main \
   test_away_wake_is_handled_on_the_engine_and_never_reaches_main \
+  test_small_event_effort_applies_only_to_check_and_stale_turns \
   test_away_turn_without_a_report_hands_the_wake_to_main \
   test_return_during_an_engine_turn_hands_its_outcomes_to_main \
   test_silent_outcomes_are_not_relayed_when_the_captain_returns \
