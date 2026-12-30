@@ -450,10 +450,17 @@ The reap is best-effort for what it observed, not a bound.
 A process escapes it when a tool detaches it into a process group of its own and it loses its ancestry to the engine between two snapshots.
 Such a process is never recorded and survives the turn, the same residual `bin/fm-timeout-lib.sh` names.
 
-### Model and engine selection
+### Model, effort, and engine selection
 
 The default model is `sonnet`, which handled every measured wake correctly at a fraction of a larger model's cost.
 `config/supervision-host` can name another.
+
+Every engine turn passes an explicit effort, `medium` unless `FM_SUPERVISION_ENGINE_EFFORT` names another level.
+`medium` is also what Claude Code 2.1.358 sends for Sonnet, Opus, and Haiku with `--safe-mode` and no effort flag, whatever effort the user's own settings name, so an unset home keeps the effort it had.
+`FM_SUPERVISION_HOST_SMALL_EFFORT` sets a separate effort for host turns whose wakes are all `check` or `stale`; it is off when unset, and a turn that also carries any other wake keeps the ordinary effort.
+The host resumes one conversation across turns, and a changed effort can invalidate part of its prompt cache, so measure before keeping a different small-event effort.
+A value that is not `low`, `medium`, `high`, `xhigh`, or `max` is ignored.
+A `CLAUDE_CODE_EFFORT_LEVEL` in the host's environment overrides both, because Claude Code reads it ahead of the flag.
 
 The Claude engine runs beside any of the seven primaries, but only a Claude primary selects it by default when the host is enabled, even with no file.
 A Cursor, OpenCode, omp, Grok, Codex, or agy home names it (`claude`, optionally with a model) in `config/supervision-host`.

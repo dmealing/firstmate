@@ -133,7 +133,11 @@
 # on its return, because each poll in between resends the worker's whole context.
 # This file is the one owner of the no-mistakes `--intent` contract: only the
 # brief's `## Captain's intent` subsection plus later captain words, never
-# `## Firstmate spec` and never the worker's own tradeoffs.
+# `## Firstmate spec` and never the worker's own tradeoffs. The overlay
+# fm_brief_intent_overlay prints states that rule once, last in the text the
+# worker reads: bin/fm-spawn.sh appends it to a launch brief and
+# bin/fm-promote.sh to a promoted scout's ship instructions. The block below
+# only points there.
 # Author the subsection body and later relays as the actual words, without
 # adding speaker labels or direct address: the heading supplies provenance and
 # is not part of --intent. A legacy mixed Task instead marks each captain line
@@ -152,7 +156,8 @@
 # skips `pr` may ignore this, and an unknown-flag or daemon refusal stops with
 # `needs-decision` rather than starting without it.
 # bin/fm-brief.sh scaffolds those two `# Task` subsections; bin/fm-spawn.sh and
-# bin/fm-promote.sh refuse leftover `{TASK}` / `{FIRSTMATE_SPEC}` placeholders
+# bin/fm-promote.sh refuse leftover placeholders (`{TASK}`, `{FIRSTMATE_SPEC}`,
+# and the spec's opening `{GOAL}`, `{SCORED_BY}`, and `{MINUTES}` lines)
 # and a `## Captain's intent` line opening with a Captain label or address
 # through the helpers below. Other mentions of `--intent` point here rather than
 # restating the rule.
@@ -416,15 +421,29 @@ fm_ship_rule_one() {  # <no-mistakes|direct-PR|local-only> <task-id> [branch] [<
 }
 
 # Return 0 when a Task subsection still consists only of its scaffold
-# placeholder. A missing file and legacy briefs carry no such placeholders.
+# placeholder, or the spec still opens with an unfilled goal, score, or time
+# line, which is then named on stderr. Only the spec's opening lines count, so
+# a filled spec may quote the tokens. A missing file, a brief scaffolded before
+# those lines existed, and a legacy brief carry no such placeholders.
 fm_brief_task_placeholders_present() {  # <file>
   local file=$1 intent spec
   [ -f "$file" ] || return 1
   intent=$(fm_brief_task_heading_body "$file" "## Captain's intent")
   spec=$(fm_brief_task_heading_body "$file" "## Firstmate spec")
   [ "$(printf '%s' "$intent" | tr -d '[:space:]')" = '{TASK}' ] && return 0
-  [ "$(printf '%s' "$spec" | tr -d '[:space:]')" = '{FIRSTMATE_SPEC}' ] && return 0
-  return 1
+  printf '%s\n' "$spec" | awk '
+    { line = $0; gsub(/^[[:space:]]+|[[:space:]]+$/, "", line) }
+    line == "" { next }
+    ++seen <= 4 {
+      if (line == "Goal: {GOAL}" || line == "Scored by: {SCORED_BY}" || line == "Aim for about {MINUTES} minutes.") {
+        print "unfilled ## Firstmate spec line: " line > "/dev/stderr"
+        unfilled = 1
+      }
+      if (line ~ /^(Goal: |Scored by: |Aim for about |The steps are yours to choose, )/) next
+    }
+    { rest = rest line }
+    END { exit !(unfilled || rest == "{FIRSTMATE_SPEC}") }
+  '
 }
 
 # Print the words of every provenance-marked line in a legacy `# Task` body.
@@ -572,16 +591,11 @@ Before the \`no-mistakes axi run\` that starts a NEW run - never before reattach
    Never pass \`--triage-override\` on your own judgement; pass it only when firstmate's reply for this run tells you to, with the reason that reply gives.
 
 Follow the guidance no-mistakes itself provides for the mechanics: it loads when you invoke /no-mistakes, and \`no-mistakes axi run --help\` plus the \`help\` lines in each \`axi\` response are authoritative and version-matched to the installed binary.
-When starting no-mistakes, pass \`--intent\` as only this brief's \`## Captain's intent\` subsection body, not its heading, plus any later words the captain actually said.
-Preserve the actual words without adding speaker labels or direct address; the subsection heading supplies provenance outside the pipeline input.
-For a legacy brief with no such subsection, include only words on lines marked \`[captain] \`, excluding that metadata prefix; never copy its mixed \`# Task\` wholesale.
-If it has no provenance-marked captain words, stop and ask firstmate instead of starting no-mistakes.
-Do not include \`## Firstmate spec\`, later Firstmate build constraints, or your own decisions and tradeoffs.
+When starting no-mistakes, build the intent as \`# Current no-mistakes intent contract\` at the end of this brief describes.
 Keep the intent private to your task: write it to a file inside your own task data directory and pass it with \`--intent-file\`, never at a fixed shared path such as \`/tmp/intent.txt\`, because concurrent workers would overwrite each other's intent and a gate run would review the wrong one.
 A later run on this branch passes that same file, byte for byte, unless firstmate relays new captain words or a gate accepted a corrected intent, because a changed intent forces a full review again.
 The \`--intent\` string you pass must be self-sufficient: that string plus the codebase must let a reader reconstruct roughly the same specification, without depending on a separate report, a PR, or context that lives only in this conversation.
 When the captain's intent refers to a report, decision, or PR ("do items 1, 2, 3, and 7 of the report"), write the substance of the referenced items into \`--intent\` in the captain's terms, not only the pointer; that substance is the captain's ask by reference, while Firstmate's build instructions and your own decisions still stay out.
-This replaces the no-mistakes skill's advice to enrich \`--intent\` with decisions and tradeoffs; that advice does not apply to Firstmate-dispatched work.
 Before starting, compare that intent with \`git diff --stat main...HEAD\` and remove whole any item the change deliberately leaves out, without rewording the rest.
 Before starting a new run that opens a PR (including one started from the command triage printed), check whether the repository the PR targets is public with \`$forge_cli\`; when it is public or its visibility cannot be established, pass \`--no-publish-intent\` on that run as a flag this contract requires, and omit it on a private repository.
 A run that opens no PR may ignore this.
@@ -589,9 +603,8 @@ If the installed command refuses \`--no-publish-intent\` as unknown or unsupport
 An intent-conformance finding in the first review round is settled before any fix round and never approved around: narrow the intent with that gate's correct-intent response, whose corrected file becomes the one later runs pass, or fix the scope, escalating first when it is an ask-user finding.
 Do not hand-edit, commit, or fix findings yourself while a run is active - the pipeline applies every fix.
 Each run gets one review, at most one fix round, and one re-review:
-- At the first review gate, after any ask-user finding has gone through the escalation rule below, request the fix round with every error and warning selected except a finding firstmate or the captain decided not to fix, which goes in \`--ignore\`, since every finding must appear in \`--findings\` or \`--ignore\`; approve when only info findings exist. The changes-only run in the last item below is the one exception.
-- At the re-review after that fix round, approve whatever is left: never answer fix again to restart the loop, and do not escalate a leftover ask-user finding; every finding still open goes into the PR body's review section, which you write in yourself wherever you write the PR body.
-- If an approved leftover has severity \`error\`, the task is not done: once the run has finished and returned the branch, fix those errors by hand on your branch, commit, and run the gate once more, whose review then covers only the new changes; if that run's first review gate reports an error, append \`needs-decision [at=<epoch>]: {the open errors}\` and stop at that gate instead of requesting a fix round or fixing again.
+- At the first review gate, after any ask-user finding has gone through the escalation rule below, request the fix round with every error and warning selected except a finding firstmate or the captain decided not to fix, which goes in \`--ignore\`, since every finding must appear in \`--findings\` or \`--ignore\`; approve when only info findings exist.
+- At the re-review after that fix round, approve when only warnings and info are left. If an error or an intent-conformance finding is left, or the tool refuses approve, append one \`needs-decision\` line with the finding ids and stop. Firstmate answers inside the same run: one extra fix round (\`--allow-extra-fix-round\`, once per run) or a corrected intent. Never start a second run for leftovers. If an error is still open after that, stop and say so. Every finding still open goes into the PR body's review section.
 Never abort a run once its review step has started: answer every finding at the gate - fix, correct-intent, or approve - never by aborting, hand-fixing, and re-running.
 The one exception is a firstmate steer relaying a captain instruction that invalidates the work being validated.
 
@@ -601,7 +614,7 @@ Reattach and keep going rather than reporting the pipeline blocked; rule 7 owns 
 
 Two firstmate-specific rules layer on top of that guidance:
 - ask-user findings are never yours to answer: escalate to firstmate using rule 6's ask-user format and stop.
-  The one exception is a leftover at the re-review, which you approve under the review-loop rule above.
+  The one exception is a leftover warning at the re-review, which you approve under the review-loop rule above.
   Firstmate applies \`ask-user-authority\` and obtains any required captain decision.
   When the decision comes back, feed it to the gate with \`no-mistakes axi respond\` and let the pipeline apply it - do not route the question to "the user" or implement the fix yourself.
 - NEVER pass \`--yes\` (or \`-y\`) to \`no-mistakes axi run\` or \`no-mistakes axi respond\`. It is banned fleet-wide.

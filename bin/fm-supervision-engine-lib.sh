@@ -337,6 +337,11 @@ _fm_engine_reap() {
   done
 }
 
+fm_supervision_engine_effort_valid() {  # <effort>
+  case "$1" in low|medium|high|xhigh|max) return 0 ;; esac
+  return 1
+}
+
 # fm_supervision_engine_turn <engine> <model> <prompt-file> <message-file>
 #     <session-id> <new|resume> <timeout-seconds> <result-file> <error-file>
 #     [<pid-file>]
@@ -348,6 +353,9 @@ _fm_engine_reap() {
 # an engine its crashed predecessor left running.
 # FM_SUPERVISION_ENGINE_MAX_TURNS bounds the turn's model calls: a turn stopped
 # there exits non-zero with result subtype "error_max_turns" and can be resumed.
+# FM_SUPERVISION_ENGINE_EFFORT sets the turn's effort; unset or not a known
+# level, it is medium (docs/supervision-host.md "Model, effort, and engine
+# selection").
 # FM_SUPERVISION_ENGINE_DENY names permission rules, one a line, that the turn may
 # never use.
 # FM_SUPERVISION_ENGINE_STREAM names a file that gets the turn's events as they
@@ -358,6 +366,8 @@ fm_supervision_engine_turn() {
   local engine=$1 model=$2 prompt=$3 message=$4 session=$5 mode=$6 timeout=$7 result=$8 errors=$9
   local pid_file=${10:-} bin grace i ledger watched rc home_phys root_phys state_phys identity recorded
   local stream=${FM_SUPERVISION_ENGINE_STREAM:-} before=0 output
+  local effort=${FM_SUPERVISION_ENGINE_EFFORT:-medium}
+  fm_supervision_engine_effort_valid "$effort" || effort=medium
   local -a args format=(--output-format json)
   [ -z "$stream" ] || format=(--output-format stream-json --verbose)
   bin=$(fm_supervision_engine_bin "$engine" 2>"$errors") || return 127
@@ -378,7 +388,7 @@ fm_supervision_engine_turn() {
       # shellcheck disable=SC2054 # Bash,Read is one --tools value.
       args=(-p "$(cat "$message")" --safe-mode --system-prompt-file "$prompt"
         --tools Bash,Read --permission-mode dontAsk "${permissions[@]}"
-        --model "$model" "${format[@]}")
+        --model "$model" --effort "$effort" "${format[@]}")
       case "${FM_SUPERVISION_ENGINE_MAX_TURNS:-}" in
         ''|0*|*[!0-9]*) ;;
         *) args+=(--max-turns "$FM_SUPERVISION_ENGINE_MAX_TURNS") ;;

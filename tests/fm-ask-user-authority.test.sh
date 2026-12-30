@@ -48,19 +48,24 @@ test_no_mistakes_brief_bounds_the_review_loop() {
   ship="$home/data/loop-worker/brief.md"
   assert_grep 'Each run gets one review, at most one fix round, and one re-review' "$ship" \
     "generated brief does not cap the review fix loop"
-  assert_grep 'never answer fix again to restart the loop, and do not escalate a leftover ask-user finding' "$ship" \
+  # shellcheck disable=SC2016 # Backticks are literal generated brief text.
+  assert_grep 'approve when only warnings and info are left. If an error or an intent-conformance finding is left, or the tool refuses approve, append one `needs-decision` line with the finding ids and stop' "$ship" \
     "generated brief lets a leftover finding restart the fix loop"
-  assert_grep "every finding still open goes into the PR body's review section" "$ship" \
+  assert_grep "Every finding still open goes into the PR body's review section" "$ship" \
     "generated brief does not record leftover findings in the PR body"
   assert_grep "except a finding firstmate or the captain decided not to fix, which goes in \`--ignore\`" "$ship" \
     "generated brief does not route a decided do-not-fix finding to --ignore"
-  assert_grep 'The changes-only run in the last item below is the one exception' "$ship" \
-    "generated brief's first-review rule contradicts the changes-only stop"
-  assert_grep "if that run's first review gate reports an error, append \`needs-decision" "$ship" \
-    "generated brief does not stop after one changes-only re-run with an open error"
+  # shellcheck disable=SC2016 # Backticks are literal generated brief text.
+  assert_grep 'one extra fix round (`--allow-extra-fix-round`, once per run) or a corrected intent. Never start a second run for leftovers' "$ship" \
+    "generated brief does not keep the leftover answer inside the same run"
+  assert_grep 'If an error is still open after that, stop and say so' "$ship" \
+    "generated brief does not stop on an error left after the extra round"
+  assert_no_grep 'run the gate once more' "$ship" \
+    "generated brief still starts a second run for leftovers"
+  assert_no_grep 'changes-only' "$ship" "generated brief still names the retired changes-only run"
   assert_grep 'Never abort a run once its review step has started' "$ship" \
     "generated brief still allows an abort after review started"
-  assert_grep 'The one exception is a leftover at the re-review' "$ship" \
+  assert_grep 'The one exception is a leftover warning at the re-review' "$ship" \
     "generated brief's ask-user rule contradicts approving re-review leftovers"
   assert_grep 'A later run on this branch passes that same file, byte for byte' "$ship" \
     "generated brief does not pin the intent file across re-runs"

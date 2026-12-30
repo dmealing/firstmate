@@ -389,7 +389,12 @@ EOF
 $PROMOTION_SHIP_SPEC
 
 EOF
-  promote_delivery_contract
+  promote_delivery_contract &&
+  # Last, because its captain's words run to the end. A relaunch gets the same
+  # section from bin/fm-spawn.sh, so the promoted brief below omits it.
+  if [ "$MODE" = no-mistakes ]; then
+    fm_brief_intent_overlay "$INTENT_BODY"
+  fi
 } > "$TMP" || { echo "error: could not render ship instructions for mode=$MODE" >&2; exit 1; }
 mv "$TMP" "$INSTRUCTIONS"
 TMP=
