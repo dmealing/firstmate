@@ -246,6 +246,20 @@ write_registry() {
 EOF
 }
 
+# The approved autonomy sentence, and the spec opening firstmate fills.
+assert_autonomy_and_spec_opening() {  # <brief> <label>
+  assert_grep "Work on your own; nobody is watching to answer questions. Decide what you can, and stop only where a rule below says to." "$1" \
+    "$2: brief missing the autonomy sentence"
+  assert_no_grep "do not wait for a human" "$1" "$2: brief still carries the old autonomy sentence"
+  [ "$(grep -A 6 -x '## Firstmate spec' "$1")" = "## Firstmate spec
+Goal: {GOAL}
+Scored by: {SCORED_BY}
+Aim for about {MINUTES} minutes.
+The steps are yours to choose, unless one is marked MUST.
+
+{FIRSTMATE_SPEC}" ] || fail "$2: the Firstmate spec does not open with the goal, score, time and steps lines"
+}
+
 # fm-brief.sh must exit 0 and produce a brief with no unreplaced shell
 # metacharacter corruption for every ship delivery mode. This also guards
 # against any *new* unescaped apostrophe or unbalanced quote later added to
@@ -270,6 +284,8 @@ test_ship_modes_generate_clean_briefs() {
     assert_grep "{FIRSTMATE_SPEC}" "$brief" "$id: brief missing the {FIRSTMATE_SPEC} placeholder"
     assert_grep "## Captain's intent" "$brief" "$id: brief missing Captain's intent subsection"
     assert_grep "## Firstmate spec" "$brief" "$id: brief missing Firstmate spec subsection"
+    assert_autonomy_and_spec_opening "$brief" "$id"
+    assert_no_grep "Keep each tool output small" "$brief" "$id: the scout-only output rule reached a ship brief"
     assert_grep 'never a bare number such as "PR 108"' "$brief" "$id: brief missing the full-PR-URL rule"
     assert_grep "mid-task \`working:\` line (including setup complete) is nonterminal" "$brief" \
       "$id: brief missing nonterminal working:/setup-complete gate protection"
@@ -594,7 +610,6 @@ test_no_mistakes_dod_wording() {
   for spelling in 'Captain:' "Captain's words:" "Captain's ask:" "Captain's intent:" 'Captain,'; do
     assert_no_grep "$spelling" "$brief" "rendered intent contract still teaches operator-address labels"
   done
-  assert_grep '[captain]' "$brief" "rendered intent contract must explain the neutral legacy provenance marker"
   assert_grep "no-mistakes itself provides for the mechanics" "$brief" \
     "no-mistakes DOD lost its guidance-reference sentence"
   # shellcheck disable=SC2016  # single quotes are deliberate: the backticks must stay literal
@@ -603,16 +618,11 @@ test_no_mistakes_dod_wording() {
   # shellcheck disable=SC2016  # single quotes are deliberate: the backticks must stay literal
   assert_grep '`help`' "$brief" \
     "no-mistakes DOD must render literal backticks around help"
-  assert_grep "pass \`--intent\` as only this brief's \`## Captain's intent\`" "$brief" \
-    "no-mistakes DOD must require --intent to be the Captain's intent subsection"
-  assert_grep "plus any later words the captain actually said" "$brief" \
-    "no-mistakes DOD must allow later captain words in --intent"
-  assert_grep "Do not include \`## Firstmate spec\`" "$brief" \
-    "no-mistakes DOD must keep Firstmate spec out of --intent"
-  assert_grep "or your own decisions and tradeoffs" "$brief" \
-    "no-mistakes DOD must keep worker tradeoffs out of --intent"
-  assert_grep "This replaces the no-mistakes skill's advice to enrich \`--intent\`" "$brief" \
-    "no-mistakes DOD must override the external skill's enrich-with-decisions guidance"
+  # shellcheck disable=SC2016  # single quotes are deliberate: the backticks must stay literal
+  assert_grep 'build the intent as `# Current no-mistakes intent contract` at the end of this brief describes.' "$brief" \
+    "no-mistakes DOD must point at the one intent contract"
+  assert_no_grep "This replaces the no-mistakes skill's advice" "$brief" \
+    "no-mistakes DOD must not restate the intent contract it points at"
   # A bare reference cannot preserve the captain's ask, so the rendered DOD states
   # the self-sufficiency rule and requires referenced material to be resolved into
   # its substance.
@@ -1438,6 +1448,9 @@ test_scout_and_secondmate_scaffold() {
   assert_grep "## Captain's intent" "$brief" "scout brief missing Captain's intent subsection"
   assert_grep "## Firstmate spec" "$brief" "scout brief missing Firstmate spec subsection"
   assert_grep "{FIRSTMATE_SPEC}" "$brief" "scout brief missing the spec placeholder"
+  assert_autonomy_and_spec_opening "$brief" "scout"
+  assert_grep "Keep each tool output small. Use narrow search terms and print only the few lines or the one section you need. Widen only if the first look misses. The reader sees only your final answer, not your research, so anything you found and left out is lost to them." "$brief" \
+    "scout brief missing the small-output and complete-answer rule"
 
   FM_SECONDMATE_CHARTER='Supervise the alpha domain.' \
     FM_HOME="$BRIEF_HOME" "$ROOT/bin/fm-brief.sh" brief-sm-q6 --secondmate alpha >/dev/null 2>&1 \

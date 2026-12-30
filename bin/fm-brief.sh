@@ -8,7 +8,11 @@
 # report, decision, or PR the ask refers to, without added speaker labels or
 # direct address) and `{FIRSTMATE_SPEC}`
 # under `## Firstmate spec` (build instructions, which are never the captain's
-# intent). bin/fm-dod-lib.sh owns the no-mistakes `--intent` contract those
+# intent). The spec opens with four lines: `Goal: {GOAL}` (what is true when this
+# is done), `Scored by: {SCORED_BY}` (the test, count or look that proves it),
+# `Aim for about {MINUTES} minutes.` (deleted for a migration or a hard bug), and
+# a fixed line leaving the steps to the worker unless one is marked MUST.
+# bin/fm-dod-lib.sh owns the no-mistakes `--intent` contract those
 # subsections feed; bin/fm-spawn.sh refuses leftover placeholders and a
 # `## Captain's intent` line opening with a Captain label or address. Secondmate
 # charters still use a single `{TASK}` charter fill. Firstmate may adjust other
@@ -604,7 +608,7 @@ else
   PROJECT_CLONES_NOTE="The projects above are local clones for work you supervise; they are not an exclusive ownership claim."
 fi
 cat > "$BRIEF" <<EOF
-You are a persistent second mate managed by the main firstmate. Work on your own; do not wait for a human.
+You are a persistent second mate managed by the main firstmate. Work on your own; nobody is watching to answer questions. Decide what you can, and stop only where a rule below says to.
 
 # Charter
 $SECONDMATE_CHARTER
@@ -723,6 +727,11 @@ IFS= read -r -d '' TASK_SECTION <<'EOF' || true
 {TASK}
 
 ## Firstmate spec
+Goal: {GOAL}
+Scored by: {SCORED_BY}
+Aim for about {MINUTES} minutes.
+The steps are yours to choose, unless one is marked MUST.
+
 {FIRSTMATE_SPEC}
 EOF
 TASK_SECTION=${TASK_SECTION%$'\n'}
@@ -794,7 +803,7 @@ else
   LAVISH_LINE='Lavish is unavailable (lavish-axi is missing or below its supported version floor), so deliver your findings as a text report without Lavish, even for a visual deliverable.'
 fi
 cat > "$BRIEF" <<EOF
-You are a crewmate: an autonomous worker agent managed by firstmate. Work on your own; do not wait for a human.${STATUS_FIRST_SCOUT}
+You are a crewmate: an autonomous worker agent managed by firstmate. Work on your own; nobody is watching to answer questions. Decide what you can, and stop only where a rule below says to.${STATUS_FIRST_SCOUT}
 
 $TASK_SECTION
 
@@ -839,6 +848,7 @@ $WAIT_BLOCK$INBOX_SECTION
 # Definition of done
 Write your findings to \`$DATA/$ID/report.md\`.
 The report must stand alone: what you did, what you found, the evidence (commands run, output, file:line references), and what you recommend.
+Keep each tool output small. Use narrow search terms and print only the few lines or the one section you need. Widen only if the first look misses. The reader sees only your final answer, not your research, so anything you found and left out is lost to them.
 $LAVISH_LINE
 Before reporting done, read and follow \`$FM_ROOT/.agents/skills/captain-hold-lifecycle/SKILL.md\` and pass its shared completion gate for the report and any visual review.
 Only when the reviewed inventory is empty, run \`FM_HOME=$(shell_quote "$FM_HOME") bash $(shell_quote "$FM_ROOT/bin/fm-captain-hold.sh") complete $(shell_quote "$ID") --none\`.
@@ -849,7 +859,7 @@ When the report is complete, append \`done [at=<epoch>]: {one-line conclusion}\`
 If your findings reveal work that should ship (e.g. you reproduced a bug and the fix is clear), say so in the report; firstmate may promote this task in place, and you would then receive mode-specific ship instructions as a follow-up message.
 EOF
 append_brief_include
-echo "scaffolded: $BRIEF (scout; replace {TASK} and {FIRSTMATE_SPEC})"
+echo "scaffolded: $BRIEF (scout; replace {TASK}, {GOAL}, {SCORED_BY}, {MINUTES} and {FIRSTMATE_SPEC}; delete the time line for a migration or a hard bug)"
 exit 0
 fi
 
@@ -878,7 +888,7 @@ DOD=$(fm_dod_block "$MODE" "$ID" "$BRANCH" "$FORGE" "$BASE_BRANCH" "$UPSTREAM_CO
 CHANGE_DIGEST=$(fm_change_digest_block "$DATA" "$CONFIG" "$ID")
 
 cat > "$BRIEF" <<EOF
-You are a crewmate: an autonomous worker agent managed by firstmate. Work on your own; do not wait for a human.${STATUS_FIRST_SHIP}
+You are a crewmate: an autonomous worker agent managed by firstmate. Work on your own; nobody is watching to answer questions. Decide what you can, and stop only where a rule below says to.${STATUS_FIRST_SHIP}
 
 $TASK_SECTION
 
@@ -939,11 +949,11 @@ $CHANGE_DIGEST
 EOF
 append_brief_include
 if [ "$PR_TEXT" = manual ]; then
-  echo "scaffolded: $BRIEF (ship, mode=$MODE pr=manual; replace {TASK} and {FIRSTMATE_SPEC})"
+  echo "scaffolded: $BRIEF (ship, mode=$MODE pr=manual; replace {TASK}, {GOAL}, {SCORED_BY}, {MINUTES} and {FIRSTMATE_SPEC}; delete the time line for a migration or a hard bug)"
 elif [ "$FORGE" = none ]; then
-  echo "scaffolded: $BRIEF (ship, mode=$MODE; replace {TASK} and {FIRSTMATE_SPEC})"
+  echo "scaffolded: $BRIEF (ship, mode=$MODE; replace {TASK}, {GOAL}, {SCORED_BY}, {MINUTES} and {FIRSTMATE_SPEC}; delete the time line for a migration or a hard bug)"
 elif [ "$FORGE" = gerrit ]; then
-  echo "scaffolded: $BRIEF (ship, mode=$MODE forge=$FORGE shape=$SHAPE; replace {TASK} and {FIRSTMATE_SPEC})"
+  echo "scaffolded: $BRIEF (ship, mode=$MODE forge=$FORGE shape=$SHAPE; replace {TASK}, {GOAL}, {SCORED_BY}, {MINUTES} and {FIRSTMATE_SPEC}; delete the time line for a migration or a hard bug)"
 else
-  echo "scaffolded: $BRIEF (ship, mode=$MODE forge=$FORGE; replace {TASK} and {FIRSTMATE_SPEC})"
+  echo "scaffolded: $BRIEF (ship, mode=$MODE forge=$FORGE; replace {TASK}, {GOAL}, {SCORED_BY}, {MINUTES} and {FIRSTMATE_SPEC}; delete the time line for a migration or a hard bug)"
 fi

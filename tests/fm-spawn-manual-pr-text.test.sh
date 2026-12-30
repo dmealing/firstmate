@@ -37,6 +37,9 @@ make_case() {
     || fail "the brief for $id should scaffold"
   content=$(cat "$HOME_DIR/data/$id/brief.md")
   content=${content//'{TASK}'/Write the PR text by hand.}
+  content=${content//'{GOAL}'/The behavior under test holds.}
+  content=${content//'{SCORED_BY}'/The named test passes.}
+  content=${content//'{MINUTES}'/10}
   content=${content//'{FIRSTMATE_SPEC}'/Exercise the spawn path.}
   printf '%s\n' "$content" > "$HOME_DIR/data/$id/brief.md"
 }

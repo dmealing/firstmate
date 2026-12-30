@@ -464,7 +464,14 @@ spawn_worker() {
 import os, sys
 path = sys.argv[1]
 text = open(path, encoding="utf-8").read()
-text = text.replace("{TASK}", os.environ["TASK_TEXT"], 1).replace("{FIRSTMATE_SPEC}", os.environ["SPEC_TEXT"], 1)
+for token, value in (
+    ("{TASK}", os.environ["TASK_TEXT"]),
+    ("{GOAL}", "count_notes() is committed after the gated resume."),
+    ("{SCORED_BY}", "python3 -m unittest discover -s tests"),
+    ("{MINUTES}", "10"),
+    ("{FIRSTMATE_SPEC}", os.environ["SPEC_TEXT"]),
+):
+    text = text.replace(token, value, 1)
 open(path, "w", encoding="utf-8").write(text)
 PY
   (cd "$LAB" && lab_run FM_HOME="$LAB" "$LAB/bin/fm-tasks-axi.sh" add "$WORKER_ID" "lab gated worker" --kind ship --repo notes) >/dev/null || return 1

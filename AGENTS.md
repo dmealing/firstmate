@@ -339,7 +339,7 @@ Preserve durable identifiers, dependencies, and completion artifact links, and r
 
 `bin/fm-brief.sh` and its help own scaffold syntax, variants, status protocol, delivery-mode definitions of done, and safety mechanics; the scaffold is a safety contract, not a suggestion.
 Fill `## Captain's intent` (`{TASK}`) with the captain's own ask and stated boundaries, plus the context needed to read it, including the substance of any report, decision, or PR it refers to; never widen it into a general goal or coverage list, because the reviewer treats it as acceptance criteria.
-Fill `## Firstmate spec` (`{FIRSTMATE_SPEC}`) with only the build instructions that ask requires, naming what stays out of scope when the ask is narrow; an unrequested generalization, sweep, or hardening is not scope but a `Found, not done` line (section 10).
+Fill `## Firstmate spec` with its goal, how it is scored and an aimed time in minutes (delete the time line for a migration or a hard bug), then (`{FIRSTMATE_SPEC}`) only the build instructions that ask requires, naming what stays out of scope when the ask is narrow; an unrequested generalization, sweep, or hardening is not scope but a `Found, not done` line (section 10).
 `bin/fm-dod-lib.sh` owns intent authoring, provenance markers, and what a no-mistakes worker may pass as `--intent`.
 Keep additions task-specific, and alter generated sections only when the task genuinely differs from the standard shape.
 
