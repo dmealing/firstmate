@@ -75,10 +75,15 @@ C10=$(commit_version 10 3)
 C11=$(commit_version 11 3)
 C12=$(commit_version 12 4)
 C13=$(commit_version 13 4 'export const UPGRADE_COMMAND = true;')
+# A failed check prints a log longer than the 20 lines the command shows, so the
+# kept full log and the printed tail can be told apart.
 cat > "$SOURCE/dist/src/round-trip.js" <<'JS'
 import { appendFileSync } from "node:fs";
 appendFileSync(process.env.FIXTURE_LOG, `round-trip ${process.argv.slice(2).join(" ")}\n`);
-if (process.env.FIXTURE_ROUND_TRIP === "fail") process.exit(1);
+if (process.env.FIXTURE_ROUND_TRIP === "fail") {
+  for (let i = 1; i <= 25; i++) console.error(`round-trip log line ${String(i).padStart(3, "0")}`);
+  process.exit(1);
+}
 JS
 C14=$(commit_version 14 3)
 printf '%s 10\n%s 11\n%s 12\n%s 13\n%s 14\n' "$C10" "$C11" "$C12" "$C13" "$C14" > "$TMP_ROOT/pulls"
@@ -453,6 +458,28 @@ test_failed_round_trip_stops_the_install() {
   pass "a failed round-trip check on the copy stops before the install"
 }
 
+test_failed_round_trip_keeps_its_full_log() {
+  local backup kept lines
+  new_home round-trip-log
+  export FIXTURE_ROUND_TRIP=fail
+  install_cmd "$C14"
+  [ "$RC" -eq 1 ] || fail "a failed round-trip check still installed: $OUT"
+  backup=$(printf '%s\n' "$OUT" | sed -n 's/^backup: //p')
+  [ -n "$backup" ] || fail "the install named no backup directory: $OUT"
+  kept="$backup/install.log"
+  assert_present "$kept" "the full log was not kept beside the backup"
+  lines=$(wc -l < "$kept")
+  [ "$lines" -gt 20 ] || fail "the kept log holds only $lines lines, not the full log"
+  assert_grep "round-trip log line 001" "$kept" "the kept log misses the lines the tail dropped"
+  assert_grep "round-trip log line 025" "$kept" "the kept log misses the end of the log"
+  assert_contains "$OUT" "$kept" "the failure message does not name the kept log"
+  assert_contains "$OUT" "round-trip log line 025" "the printed tail lost its last lines"
+  assert_not_contains "$OUT" "round-trip log line 001" "the printed tail showed more than the last 20 lines"
+  assert_untouched "a failed round-trip check"
+  unset FIXTURE_ROUND_TRIP
+  pass "a failed round-trip check keeps the full log in the backup directory and names its path"
+}
+
 test_stops_before_installing() {
   new_home stops
   export FIXTURE_REHEARSAL=fail
@@ -468,6 +495,7 @@ test_stops_before_installing() {
 }
 
 test_failed_round_trip_stops_the_install
+test_failed_round_trip_keeps_its_full_log
 test_check_changes_nothing
 test_upgrade_needs_the_exact_answer
 test_upgrade_with_the_answer
