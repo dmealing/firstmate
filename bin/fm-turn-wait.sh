@@ -135,7 +135,7 @@ cmd_on() {
       "$SCRIPT_DIR/fm-quarterdeck.sh" publish "$call" </dev/null >/dev/null || rc=$?
     case "$rc" in
       0) ;;
-      2) printf 'fm-turn-wait: the page refused %s; the reason is above\n' "$call" >&2 ;;
+      2) printf 'fm-turn-wait: the page refused %s for the reason above; correct the question and ask again\n' "$call" >&2 ;;
       *) printf 'fm-turn-wait: the page did not take %s yet; the next supervision sync retries it\n' "$call" >&2 ;;
     esac
   done

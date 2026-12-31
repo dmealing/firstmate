@@ -157,7 +157,11 @@ Without the line nothing in this section happens, and a home without Quarterdeck
 The Plan is away when `work-axi` is missing, fails transiently, or takes over 5 seconds, or when the Plan does not know this home (`fleetHomes` in Quarterdeck's `config.json`).
 When the Plan or Quarterdeck answers and refuses a question (exit code 2 or structured JSON `"refused": true`), it is not saved to `state/plan-waiting.jsonl`, leaves no hold behind, prints the reason, and exits non-zero.
 Every other failure, including an exit 1 without that field, saves the question for later.
-A waiting question that is refused when it is read back leaves the file, is logged as `refused`, has its hold lifted unless a newer question for the task decides it, and raises one `check: plan-refused <task>` notification with the key, the question, the reason and what happened to the hold.
+A question the Plan took and the page then refused is withdrawn from the Plan.
+A waiting question that is refused when it is read back leaves the file together with its saved answer, snooze and withdrawal, each logged as `refused`.
+Its hold is lifted and the task's text goes back to what it was, unless a newer question for the task decides the hold.
+One `check: plan-refused <task>` notification names the key, the question, the reason, any answer the captain already gave, and what happened to the hold.
+When a hold cannot be lifted, the command exits non-zero and names the task still held and the command that lifts it.
 If that notification cannot be written, the line stays.
 A saved record then goes into `state/plan-waiting.jsonl`, and a new question is reported as `actionable:` and as one `check: plan-waiting <id>` notification, so firstmate shows it to the captain at once.
 `sync`, and every later write, reads the file back in order.

@@ -536,7 +536,12 @@ quarterdeck_page() {  # <subcommand> <args...>
     FM_CONFIG_OVERRIDE="$CONFIG" "$SCRIPT_DIR/fm-quarterdeck.sh" "$@" </dev/null >/dev/null || rc=$?
   case "$rc" in
     0) ;;
-    2) printf 'actionable: Quarterdeck refused %s %s; the reason is above\n' "$1" "${2:-}" >&2 ;;
+    2)
+      case "$1" in
+        work-*) printf 'actionable: Quarterdeck refused %s %s for the reason above; correct what it names and give the command again\n' "$1" "${2:-}" >&2 ;;
+        *) printf 'actionable: Quarterdeck refused %s %s for the reason above; correct the question and ask again\n' "$1" "${2:-}" >&2 ;;
+      esac
+      ;;
     *) printf 'actionable: Quarterdeck was not updated for %s %s; the next supervision sync retries it\n' \
       "$1" "${2:-}" >&2 ;;
   esac
@@ -1496,21 +1501,27 @@ write_hold_origin() {  # <task-id> <shown-body> <origin>
   rm -f -- "$tmp"
 }
 
-# Best-effort restoration removes a refused hold attempt's stamp while
-# preserving the prior body; the new origin has not been published yet.
-# tasks-axi cannot write an empty body, and a task that began empty carries no
-# earlier answer for a stale stamp to mislabel, so that case keeps its body.
+# Put back the text a task had before a hold that did not go through.
 restore_hold_body() {  # <task-id> <shown-original-body>
-  local id=$1 body tmp
+  local id=$1 body
   body=$(decode_shown_value "$2") || return 1
-  [ -n "$body" ] || return 0
-  tmp=$(umask 077; mktemp "${TMPDIR:-/tmp}/fm-captain-hold-restore.XXXXXX") || return 1
-  if ! printf '%s\n' "$body" > "$tmp" || ! tasks_axi update "$id" --body-file "$tmp" >/dev/null; then
-    rm -f -- "$tmp"
-    printf 'fm-captain-hold: could not restore the body of %s after an incomplete hold\n' "$id" >&2
-    return 1
-  fi
-  rm -f -- "$tmp"
+  fm_backlog_restore_body "$DATA" "$id" "$body" && return 0
+  printf 'fm-captain-hold: could not restore the body of %s after an incomplete hold\n' "$id" >&2
+  return 1
+}
+
+# The line of the question on <task-id> that waits for the Plan, if any, and
+# whether the Plan has refused that line since.
+waiting_question_line() {  # <task-id>
+  [ ! -s "$STATE/plan-waiting.jsonl" ] || jq -Rcn --arg id "$1" '[inputs | fromjson? | objects
+    | select(.kind == "question" and (.key | type) == "string" and (.key | split(":")[2]) == $id)] | last // empty
+    | {key, at}' "$STATE/plan-waiting.jsonl" 2>/dev/null
+}
+
+waiting_line_refused() {  # <line-or-empty>
+  [ -n "$1" ] && jq -Rn --argjson line "$1" -e 'any(inputs | fromjson? | objects;
+    .outcome == "refused" and .kind == "question" and .key == $line.key and .at == $line.at)' \
+    "$STATE/plan-waiting.log.jsonl" >/dev/null 2>&1
 }
 
 refuse_self_inventory() {
@@ -2098,7 +2109,7 @@ command_hold() {
   local existing_stored_reason='' existing_reason='' existing_until='' prior_occ='' replaced_text='' kept_origin=''
   local replied=0 needs='' new_question=0 options_given=0 options_json='' consequences_json='' option recorded recommend=''
   local documents_json='' kept_documents='' document pictures='' all_text='' separate=0 topic='' topic_title='' unrelated=0 check=0 header replaced=''
-  local one_card=0 needs_words_json='' publish_rc=0
+  local one_card=0 needs_words_json='' publish_rc=0 earlier_line=''
   local -a row_mark=()
   local -a options=() documents=() needs_words=() asked=("$@")
   [ "$#" -ge 1 ] || { usage >&2; exit 2; }
@@ -2391,6 +2402,7 @@ $(local_pictures "$(sed -n 's/^Recommendation: //p' <<<"$header")")"
     "$consequences_json" "$preserve_hold_set" "$recommend" "$documents_json" "$topic" "$topic_title" "$needs_words_json" || exit $?
   if quarterdeck_enabled; then
     publish_rc=0
+    earlier_line=$(waiting_question_line "$id")
     FM_HOME="$FM_HOME" FM_STATE_OVERRIDE="$STATE" FM_DATA_OVERRIDE="$DATA" \
       FM_CONFIG_OVERRIDE="$CONFIG" "$SCRIPT_DIR/fm-quarterdeck.sh" publish "$id" "${row_mark[@]+"${row_mark[@]}"}" </dev/null >/dev/null \
       || publish_rc=$?
@@ -2406,17 +2418,21 @@ $(local_pictures "$(sed -n 's/^Recommendation: //p' <<<"$header")")"
             printf 'actionable: the question was refused but the captain hold on new task %s is STILL THERE; remove the task from the backlog root with: tasks-axi rm %s\n' "$id" "$id" >&2
           fi
         fi
-      elif [ "$existing_held" = yes ]; then
+      elif [ "$existing_held" = yes ] && ! { [ "$existing_hold_kind" = captain ] && waiting_line_refused "$earlier_line"; }; then
         local -a rehold=(hold "$id" --reason "$existing_stored_reason" --kind "$existing_hold_kind")
         [ -z "$existing_until" ] || rehold+=(--until "$existing_until")
         tasks_axi "${rehold[@]}" >/dev/null 2>&1 \
-          || printf 'actionable: the question was refused but its captain hold on task %s is STILL THERE; restore the earlier %s hold, reason: %s\n' "$id" "$existing_hold_kind" "$existing_stored_reason" >&2
+          || printf 'actionable: the question was refused but its captain hold on task %s is STILL THERE; put the earlier hold back from the backlog root with: tasks-axi %s\n' "$id" "$(printf '%q ' "${rehold[@]}")" >&2
         restore_hold_body "$id" "$original_body" || true
       else
+        # Nothing held the task before, or only a question refused just now.
+        [ "$existing_held" != yes ] \
+          || original_body=$(fm_backlog_body_without_hold "$(decode_shown_value "$original_body")" | jq -Rs 'rtrimstr("\n")')
         tasks_axi unhold "$id" >/dev/null 2>&1 \
           || printf 'actionable: the question was refused but the captain hold on task %s is STILL THERE; lift it from the backlog root with: tasks-axi unhold %s\n' "$id" "$id" >&2
         restore_hold_body "$id" "$original_body" || true
       fi
+      printf 'fm-captain-hold: the question on %s was refused for the reason above and nothing waits for the captain; correct the question and ask again\n' "$id" >&2
       CAPTAIN_BACKLOG_CHANGED=0
       exit 1
     elif [ "$publish_rc" -ne 0 ]; then
@@ -3379,7 +3395,7 @@ command_comment() {
 }
 
 command_pause() {
-  local id=${1:-} reason='' until='' asked='' show state hold_kind stored_reason
+  local id=${1:-} reason='' until='' ask_words='' show state hold_kind stored_reason
   local -a ends=()
   [ "$#" -ge 1 ] || { usage >&2; exit 2; }
   shift
@@ -3387,8 +3403,8 @@ command_pause() {
     case "$1" in
       --reason) [ "$#" -ge 2 ] || { usage >&2; exit 2; }; shift; reason=${1:-} ;;
       --until) [ "$#" -ge 2 ] || { usage >&2; exit 2; }; shift; until=${1:-} ;;
-      --asked) [ "$#" -ge 2 ] || { usage >&2; exit 2; }; shift; asked=${1:-}
-        ! is_blank "$asked" || fail "--asked needs the captain's own words" ;;
+      --asked) [ "$#" -ge 2 ] || { usage >&2; exit 2; }; shift; ask_words=${1:-}
+        ! is_blank "$ask_words" || fail "--asked needs the captain's own words" ;;
       *) usage >&2; exit 2 ;;
     esac
     shift
@@ -3403,7 +3419,7 @@ command_pause() {
     esac
   fi
   if questions_in_plan; then
-    [ -n "$until$asked" ] \
+    [ -n "$until$ask_words" ] \
       || fail "a pause needs what ends it: --until YYYY-MM-DD, the day the work is looked at again, or --asked \"<their words>\" when the captain asked for it; when it waits for another task, use: work-axi needs $id <other task>"
     [ -z "$until" ] || [[ "$until" > "$(date +%Y-%m-%d)" ]] || fail "--until $until has come already: give a later day"
   fi
@@ -3424,7 +3440,7 @@ command_pause() {
   fi
   task_show_or_fail "$id" "task $id disappeared while pausing it"
   [ "$(show_field_value "$show" hold_kind)" = parked ] || fail "task $id did not retain its parked hold"
-  if [ -n "$asked" ]; then ends=(--asked "$asked"); else ends=(--stopped-by-team); fi
+  if [ -n "$ask_words" ]; then ends=(--asked "$ask_words"); else ends=(--stopped-by-team); fi
   [ -z "$until" ] || ends+=(--until "$until")
   quarterdeck_page work-hold "$id" "$reason" "${ends[@]}"
   printf 'paused: %s\n' "$id"

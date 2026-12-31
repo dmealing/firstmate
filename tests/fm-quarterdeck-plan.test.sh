@@ -597,6 +597,175 @@ test_question_with_origin_adds_no_plan_task() {
   pass "a question with an origin adds no task to the Plan even with questions=plan off"
 }
 
+body_of() {  # <home> <id>
+  tasks_in "$1" show "$2" --full | sed -n 's/^  body: //p'
+}
+
+refuse_plan() { printf '2\n{"error":"Lavish page Review board has no listener"}\n' > "$1/plan-refuse"; }
+
+test_a_refused_waiting_question_takes_its_answer_along() {
+  local home wake key
+  home=$(plan_home refuse-answered work-a)
+  add_work "$home" work-a
+  : > "$home/plan-down"
+  ask_on "$home" work-a >/dev/null 2>&1 || fail "the hold failed with the Plan away"
+  key=$(jq -r 'select(.kind == "question") | .key' "$home/state/plan-waiting.jsonl")
+  in_plan "$home" captain answer work-a --decision-file "$(answer_file "$home" 'south, before Friday')" --source 'captain chat' >/dev/null 2>&1 \
+    || fail "the answer failed with the Plan away"
+  jq -cn --arg k "$key" '{v:1,kind:"snooze",key:$k,reason:"x",at:"t",args:["snooze",$k,"--until","2099-01-01"]},
+    {v:1,kind:"withdraw",key:$k,reason:"x",at:"t",args:["withdraw",$k,"--reason","r"]}' >> "$home/state/plan-waiting.jsonl"
+  assert_equals 'question hold answer snooze withdraw ' "$(waiting_kinds "$home")" "the records that wait"
+  rm -f -- "$home/plan-down"
+  refuse_plan "$home"
+  in_plan "$home" quarterdeck sync >/dev/null 2>&1 || fail "the sync after the refusal did not end clean"
+  assert_equals '' "$(waiting_kinds "$home")" "records of the refused question still wait"
+  assert_equals 'question answer snooze withdraw ' "$(jq -r 'select(.outcome == "refused") | .kind' "$home/state/plan-waiting.log.jsonl" | tr '\n' ' ')" \
+    "the dropped records in the log"
+  wake=$(grep plan-refused "$home/state/.wake-queue")
+  assert_contains "$wake" 'south, before Friday' "the wake lost the captain's answer: $wake"
+  assert_contains "$wake" 'correct the question and ask again' "the wake names no next step: $wake"
+  in_plan "$home" quarterdeck sync >/dev/null 2>&1 || fail "the next sync did not end clean"
+  assert_equals 1 "$(grep -c plan-refused "$home/state/.wake-queue")" "a second sync reported it again"
+  pass "a refused waiting question takes its saved answer, snooze and withdrawal along, and names the answer"
+}
+
+test_an_answer_given_as_its_question_is_refused_is_reported() {
+  local home
+  home=$(plan_home refuse-while-answering work-a)
+  add_work "$home" work-a
+  : > "$home/plan-down"
+  ask_on "$home" work-a >/dev/null 2>&1 || fail "the hold failed with the Plan away"
+  rm -f -- "$home/plan-down"
+  refuse_plan "$home"
+  in_plan "$home" captain answer work-a --decision-file "$(answer_file "$home" 'south')" --source 'captain chat' >/dev/null 2>&1 \
+    || fail "the answer failed"
+  assert_equals '' "$(waiting_kinds "$home")" "the answer waits for a question that is gone"
+  assert_contains "$(grep plan-refused "$home/state/.wake-queue")" '"south"' "the wake lost the answer"
+  assert_contains "$(body_of "$home" work-a)" south "the answer is not on the task"
+  in_plan "$home" quarterdeck sync >/dev/null 2>&1 || fail "the next sync did not end clean"
+  pass "an answer given while its question is refused is reported, not left waiting"
+}
+
+test_no_task_stays_held_for_a_refused_question() {
+  local home rc=0 out
+  home=$(plan_home refuse-twice work-a work-b)
+  add_work "$home" work-a
+  tasks_in "$home" update work-a --body "Paint it blue." >/dev/null || fail "no text"
+  : > "$home/plan-down"
+  ask_on "$home" work-a >/dev/null 2>&1 || fail "the hold failed with the Plan away"
+  rm -f -- "$home/plan-down"
+  refuse_plan "$home"
+  out=$(in_plan "$home" captain hold work-a --reason "Which route, now corrected?" --needs decision \
+    --option north --option south --recommend south 2>&1) || rc=$?
+  [ "$rc" -ne 0 ] || fail "the corrected question was refused and exited 0"
+  assert_contains "$out" 'correct the question and ask again' "the refusal names no next step: $out"
+  assert_contains "$(tasks_in "$home" show work-a --full)" "held: no" "the task is held for a refused question"
+  assert_equals 'Paint it blue.' "$(body_of "$home" work-a)" "the text after both refusals"
+  in_plan "$home" quarterdeck sync >/dev/null 2>&1 || fail "the next sync did not end clean"
+
+  # A newer question's hold outlives the refusal of the older one.
+  add_work "$home" work-b
+  : > "$home/plan-down"
+  rm -f -- "$home/plan-refuse"
+  ask_on "$home" work-b >/dev/null 2>&1 || fail "the hold failed with the Plan away"
+  tasks_in "$home" hold work-b --kind captain --reason "A newer question?" >/dev/null || fail "no newer question"
+  rm -f -- "$home/plan-down"
+  refuse_plan "$home"
+  in_plan "$home" quarterdeck sync >/dev/null 2>&1 || true
+  assert_contains "$(grep 'plan-refused work-b' "$home/state/.wake-queue" | head -1)" 'a newer question for the task decides its hold' \
+    "the wake says the wrong thing about the hold"
+  pass "no task stays held for a refused question, and a newer question keeps its hold"
+}
+
+test_a_sync_keeps_the_hold_of_a_newer_question() {
+  local home
+  home=$(plan_home refuse-newer work-a)
+  add_work "$home" work-a
+  : > "$home/plan-down"
+  ask_on "$home" work-a >/dev/null 2>&1 || fail "the hold failed with the Plan away"
+  # Only the older line is refused: the newer question goes in under its own words.
+  tasks_in "$home" hold work-a --kind captain --reason "A newer question?" >/dev/null || fail "no newer question"
+  rm -f -- "$home/plan-down"
+  refuse_plan "$home"
+  cat > "$home/fakebin/work-axi.sh" <<'SH'
+#!/usr/bin/env bash
+home=$(cd "$(dirname "$0")/.." && pwd)
+case " $* " in *'A newer question?'*) rm -f -- "$home/plan-refuse" ;; esac
+exec "$home/fakebin/work-axi.real" "$@"
+SH
+  mv "$home/fakebin/work-axi" "$home/fakebin/work-axi.real"
+  mv "$home/fakebin/work-axi.sh" "$home/fakebin/work-axi"
+  chmod +x "$home/fakebin/work-axi"
+  in_plan "$home" quarterdeck sync >/dev/null 2>&1 || fail "the sync failed"
+  assert_contains "$(tasks_in "$home" show work-a --full)" "hold_reason: A newer question?" "the sync lifted a newer question's hold"
+  assert_equals 1 "$(asks_count "$home")" "the newer question is not on the page"
+  pass "a sync drops the refused question and keeps the hold of the newer one"
+}
+
+test_a_hold_that_cannot_be_lifted_is_named() {
+  local home rc=0 out
+  home=$(plan_home refuse-stuck work-a)
+  add_work "$home" work-a
+  : > "$home/plan-down"
+  ask_on "$home" work-a >/dev/null 2>&1 || fail "the hold failed with the Plan away"
+  rm -f -- "$home/plan-down"
+  refuse_plan "$home"
+  cat > "$home/fakebin/tasks-axi" <<SH
+#!/usr/bin/env bash
+[ "\$1" != unhold ] || { echo 'error: the list is read only' >&2; exit 1; }
+exec "$TASKS_AXI_BIN" "\$@"
+SH
+  chmod +x "$home/fakebin/tasks-axi"
+  out=$(in_plan "$home" quarterdeck sync 2>&1) || rc=$?
+  [ "$rc" -ne 0 ] || fail "a hold that stayed left the sync green: $out"
+  assert_contains "$out" 'work-a' "the task still held is not named: $out"
+  assert_contains "$out" 'tasks-axi unhold work-a' "the command that lifts it is not named: $out"
+  assert_contains "$(grep plan-refused "$home/state/.wake-queue")" 'tasks-axi unhold work-a' "the wake does not name the command"
+  rc=0
+  tasks_in "$home" unhold work-a >/dev/null || fail "could not lift it by hand"
+  out=$(ask_on "$home" work-a 2>&1) || rc=$?
+  [ "$rc" -ne 0 ] || fail "a refused question whose hold stayed exited 0"
+  assert_contains "$out" 'tasks-axi unhold work-a' "the refused hold does not name the command: $out"
+  pass "a hold that cannot be lifted fails the command and names the task and what lifts it"
+}
+
+test_a_refusal_leaves_the_text_as_it_was() {
+  local home before id
+  home=$(plan_home refuse-text work-a work-b work-c)
+  for id in work-a work-b work-c; do add_work "$home" "$id"; done
+  tasks_in "$home" update work-b --body $'First line.\n\nSecond part.' >/dev/null || fail "no text"
+  # tasks-axi moves the blank lines between rows on every write.
+  list_text() { grep -v '^$' "$home/data/backlog.md"; }
+  before=$(list_text)
+  refuse_plan "$home"
+  for id in work-a work-b; do ask_on "$home" "$id" >/dev/null 2>&1 && fail "$id was not refused"; done
+  assert_equals "$before" "$(list_text)" "the list after a direct refusal"
+  # The same when the question waited first.
+  rm -f -- "$home/plan-refuse"
+  : > "$home/plan-down"
+  for id in work-a work-b; do ask_on "$home" "$id" >/dev/null 2>&1 || fail "$id did not wait"; done
+  rm -f -- "$home/plan-down"
+  refuse_plan "$home"
+  in_plan "$home" quarterdeck sync >/dev/null 2>&1 || fail "the sync failed"
+  assert_equals "$before" "$(list_text)" "the list after a late refusal"
+  pass "a refusal leaves a task's text as it was, also an empty one"
+}
+
+test_a_question_only_the_page_refuses_leaves_the_plan() {
+  local home out rc=0
+  home=$(plan_home refuse-page work-a)
+  add_work "$home" work-a
+  printf '2\nerror: the page takes no such card\n' > "$home/page-refuse"
+  out=$(ask_on "$home" work-a 2>&1) || rc=$?
+  [ "$rc" -ne 0 ] || fail "the refused question exited 0"
+  assert_contains "$out" 'the page takes no such card' "the reason is missing: $out"
+  assert_contains "$out" 'correct the question and ask again' "the next step is missing: $out"
+  jq -e 'length == 1 and .[0].status == "closed" and .[0].answer == null' "$home/page.json" >/dev/null \
+    || fail "the Plan still asks it: $(cat "$home/page.json")"
+  assert_contains "$(tasks_in "$home" show work-a --full)" "held: no" "the refused question left its hold"
+  pass "a question the Plan took and the page refused is withdrawn from the Plan"
+}
+
 test_sync_refusal_lifts_hold_and_wakes_main_while_exit1_keeps_hold() {
   local home out queue
   # Home without questions=plan: hold succeeds while Quarterdeck is down (exit 1).
@@ -653,6 +822,13 @@ test_ready_follows_the_plan_order
 test_a_taken_back_question_leaves_the_page_and_keeps_the_job
 test_refused_question_is_not_saved_and_leaves_no_hold
 test_waiting_question_refused_on_read_back_is_dropped_and_reported
+test_a_refused_waiting_question_takes_its_answer_along
+test_an_answer_given_as_its_question_is_refused_is_reported
+test_no_task_stays_held_for_a_refused_question
+test_a_sync_keeps_the_hold_of_a_newer_question
+test_a_hold_that_cannot_be_lifted_is_named
+test_a_refusal_leaves_the_text_as_it_was
+test_a_question_only_the_page_refuses_leaves_the_plan
 test_question_with_origin_adds_no_plan_task
 test_sync_refusal_lifts_hold_and_wakes_main_while_exit1_keeps_hold
 require_no_writes_outside_quarterdeck_home

@@ -183,6 +183,8 @@ fi
 . "$SCRIPT_DIR/fm-backlog-transition-lib.sh"
 # shellcheck source=bin/fm-plan-questions-lib.sh
 . "$SCRIPT_DIR/fm-plan-questions-lib.sh"
+# shellcheck source=bin/fm-hold-reason-lib.sh
+. "$SCRIPT_DIR/fm-hold-reason-lib.sh"
 
 PLAN_ON=0
 ! fm_quarterdeck_questions_in_plan "$CONFIG" || PLAN_ON=1
@@ -544,7 +546,12 @@ publish_record() {  # <record-json>
   if [ "$axi_rc" -ne 0 ]; then
     PUBLISH_ERROR=$(fm_plan_format_error "$axi_out" "$CLI exited $axi_rc")
     if fm_plan_is_refusal "$axi_rc" "$axi_out"; then
-      [ "$was_published" = 1 ] || rm -f -- "$file"
+      if [ "$was_published" = 0 ]; then
+        # The Plan took what the page turned down, so nobody would see it there.
+        [ "$PLAN_ON" = 0 ] || fm_plan_write withdraw "$key" '{}' withdraw "$key" --reason 'the page refused the question' \
+          --by firstmate --decision 'Not asked: the page refused the question.' || true
+        rm -f -- "$file"
+      fi
       return 2
     fi
     return 1
@@ -762,7 +769,7 @@ publish_task() {  # <task-id> [note|created-row]
   if [ "$pub_rc" -eq 2 ]; then
     [ -z "$file" ] || [ -n "$(rec_get "$file" digest)" ] || rm -f -- "$file"
     unlock_items
-    printf 'fm-quarterdeck: Quarterdeck refused %s: %s\n' "$id" "${PUBLISH_ERROR:-refused}" >&2
+    printf 'fm-quarterdeck: Quarterdeck refused the question on %s: %s; correct the question and ask again\n' "$id" "${PUBLISH_ERROR:-refused}" >&2
     exit 2
   elif [ "$pub_rc" -ne 0 ]; then
     unlock_items
@@ -892,7 +899,7 @@ cmd_sync() {
       fi
     elif [ "$pub_rc" -eq 2 ]; then
       id=$(jq -r '.id' <<<"$record")
-      printf 'fm-quarterdeck: Quarterdeck refused %s: %s\n' "$id" "${PUBLISH_ERROR:-refused}" >&2
+      printf 'fm-quarterdeck: Quarterdeck refused the question on %s: %s; correct the question and ask again\n' "$id" "${PUBLISH_ERROR:-refused}" >&2
       if fm_quarterdeck_slug_valid "$id"; then
         key=$(fm_quarterdeck_key "$HOME_ID" "$id" "$(fm_quarterdeck_call_generation "$STATE" "$record")")
         # shellcheck disable=SC2034 # Read by fm_plan_report_refusal in bin/fm-plan-questions-lib.sh.
@@ -974,8 +981,9 @@ cmd_sync() {
     done
     unlock_items
   fi
+  [ -z "$FM_PLAN_STILL_HELD" ] || die "a refused question still holds:$FM_PLAN_STILL_HELD; lift each from the backlog root with: tasks-axi unhold <task>"
   [ "$rc" -eq 0 ] || die "some Quarterdeck updates did not apply; the next sync retries them"
-  [ "$refused" = 0 ] || die "Quarterdeck refused a question; correct it and ask again"
+  [ "$refused" = 0 ] || die "Quarterdeck refused a question; correct the question and ask again"
 }
 
 # --- the page server --------------------------------------------------------
