@@ -140,6 +140,9 @@
 #                          answer, the row is judged as if it were not asked,
 #                          and after a failure that would repeat no further row
 #                          is asked in that sweep
+#   usage-limit            the Plan lists it as Throttled and waiting for
+#                          nothing else, so it starts by itself (read once per
+#                          sweep; a Plan without that list changes nothing)
 #   away-capacity-full     the away-posture spend cap is reached
 #   lane-capacity-full     bin/fm-capacity.sh reports free_lanes=0: the
 #                          config/lane-capacity cap is reached or a host
@@ -1405,18 +1408,21 @@ plan_unavailable=0
 # One Plan list answers every row it knows, so many waiting rows no longer cost
 # two Plan calls each: a ready row may start, and a row waiting on a hold, a
 # person, another job, or the Later line waits. Only the rest are asked one by one.
-plan_ready='' plan_waiting=''
+plan_ready='' plan_waiting='' plan_throttled=''
 if [ -n "$ready_out" ] && plan_label=$(FM_PLAN_HOME_LABEL_TIMEOUT=5 fm_plan_home_label "$HOME_DIR" "$DATA" 2>/dev/null) \
   && plan_list=$(fm_run_timed "$FM_PLAN_READY_TIMEOUT" work-axi list --home "$plan_label" --level task --json 2>/dev/null </dev/null); then
   plan_ready=$(jq -r '.items[]? | select(.ready == 1) | .key' <<<"$plan_list" 2>/dev/null) || plan_ready=''
   plan_waiting=$(jq -r '.items[]? | select(.ready != 1 and (((.waiting_on // "") | IN("hold", "person", "dependency"))
     or .plan_group == "later")) | .key' <<<"$plan_list" 2>/dev/null) || plan_waiting=''
+  plan_throttled=$(fm_run_timed "$FM_PLAN_READY_TIMEOUT" work-axi throttled --home "$plan_label" --json 2>/dev/null </dev/null \
+    | jq -r '.items[]? | select(.waitsFor == []) | .key' 2>/dev/null) || plan_throttled=''
 fi
 while IFS=$'\t' read -r id kind repo _title; do
   [ -n "$id" ] || continue
   [ "$kind" != secondmate ] || continue
   if [ "$estate_held" -eq 1 ]; then emit progressing "$id" estate-hold; continue; fi
   if grep -Fxq -- "$id" <<<"$plan_waiting"; then emit progressing "$id" waiting-approval; continue; fi
+  if grep -Fxq -- "$id" <<<"$plan_throttled"; then emit progressing "$id" usage-limit; continue; fi
   if [ "$plan_unavailable" -eq 0 ] && ! grep -Fxq -- "$id" <<<"$plan_ready"; then
     if ! FM_PLAN_START_NO_RECORD=1 fm_plan_start_check "$HOME_DIR" "$DATA" "$STATE" "$id" </dev/null; then
       emit progressing "$id" waiting-approval

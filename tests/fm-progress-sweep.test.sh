@@ -542,6 +542,10 @@ case "$1" in
     [ "${FM_FAKE_PLAN_LIST_DOWN:-}" != 1 ] || { echo "error: database is locked"; exit 1; }
     if [ -e "$home/plan-list.json" ]; then cat "$home/plan-list.json"; else printf '{"count":0,"items":[]}\n'; fi
     ;;
+  throttled)
+    [ -e "$home/plan-throttled.json" ] || { echo "error: unknown command"; exit 2; }
+    cat "$home/plan-throttled.json"
+    ;;
   wave) printf '{"ideas":[{"key":"idea-unit","home":"Main"}]}\n' ;;
 esac
 SH
@@ -690,6 +694,27 @@ test_sweep_asks_the_plan_once_for_many_rows() {
   assert_equals 0 "$(grep -cE '^(may-start|show) ' "$home/plan-calls")" "no row is asked about one by one"
   [ "$(grep -c '^list ' "$home/plan-calls")" -le 2 ] || fail "the Plan is listed more than once by the sweep and once by ready"
   pass "sweep: one Plan list answers 30 waiting rows and still reports the stuck one"
+}
+
+test_sweep_leaves_work_that_waits_only_for_the_pace() {
+  local home out id
+  home=$(make_home pred-pace)
+  seed_plan "$home"
+  for id in paced-one paced-two begun-one stuck-one; do axi "$home" add "$id" "Job $id" --kind ship --repo demo; done
+  jq -cn '{items: [("paced-one", "paced-two", "begun-one", "stuck-one") | {key: ., ready: 1, waiting_on: null, plan_group: "next"}]}' > "$home/plan-list.json"
+  out=$(run_plan_sweep "$home") || fail "sweep failed: $out"
+  assert_equals "orphan queued-ready" "$(row_of "$out" paced-one)" "a Plan without the Throttled list is judged as before"
+
+  : > "$home/plan-calls"
+  jq -cn '{items: [{key: "paced-one", limit: "pace_hold", waitsFor: []}, {key: "paced-two", limit: "pace_hold", waitsFor: []},
+    {key: "begun-one", limit: "pace_hold", waitsFor: ["session"]}]}' > "$home/plan-throttled.json"
+  out=$(run_plan_sweep "$home") || fail "sweep failed: $out"
+  assert_equals "progressing usage-limit" "$(row_of "$out" paced-one)" "work that waits only for the pace is not reported"
+  assert_equals "progressing usage-limit" "$(row_of "$out" paced-two)" "every such row is covered"
+  assert_equals "orphan queued-ready" "$(row_of "$out" begun-one)" "work that waits for more than the pace is still reported"
+  assert_equals "orphan queued-ready" "$(row_of "$out" stuck-one)" "work nothing holds back is still reported"
+  assert_equals 1 "$(grep -c '^throttled ' "$home/plan-calls")" "the pace is read once per sweep"
+  pass "sweep: planned work that waits only for the pace is not reported"
 }
 
 # tasks-axi `ready` also prints delivery-ready public-followup obligations as a
