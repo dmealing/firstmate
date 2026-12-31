@@ -319,6 +319,7 @@ Every home on the machine shares one work database, and installing a new version
 The command also refuses when it cannot read a version, an answer, a question, or a pull request list.
 After the restart the command sends one test note through the page, and it reports a failure when the note does not reach the main home.
 The test note wakes no home and is cleared at once.
+A failure after the backup directory exists keeps the whole install log there as `install.log`, and the failure message names its path.
 
 The first install through the command needs `--installed <commit>`, and so does the first one after an install made some other way, because the recorded commit lives inside the installed package.
 `bin/fm-quarterdeck-install.sh --help` owns the steps, settings, and exit codes.
