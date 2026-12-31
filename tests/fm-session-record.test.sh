@@ -292,6 +292,33 @@ test_claude_raw_session_file_lookup() {
   pass "claude fallback: reads sessions/<pid>.json matched by both pid and cwd"
 }
 
+test_raw_launch_account_override_records_not_known() {
+  local out
+  make_case raw-account claude on
+  out=$(in_home "$ROOT/bin/fm-spawn.sh" "$TASK" "$PROJ_DIR" \
+    "CLAUDE_CONFIG_DIR=$HOME_DIR/user-home/.claude-alt claude" --mode direct-PR --yolo off 2>&1) \
+    || fail "raw claude spawn failed: $out"
+  assert_equals "not known" "$(fm_meta_get "$HOME_DIR/state/$TASK.meta" session_account)" \
+    "a raw command's own account folder must not be recorded as the default"
+  assert_equals '"not known"' \
+    "$(jq -c 'select(.event == "task.session") | .session_account' "$HOME_DIR/state/fleet-ledger.jsonl")" \
+    "raw launch ledger account"
+  pass "raw launch: a command that sets the account folder records session_account=not known"
+}
+
+test_failed_launch_gate_still_records_session() {
+  local out
+  make_case gate-fail rovo on
+  fm_fake_exit0 "$FAKEBIN" rovo
+  out=$(in_home env FM_ROVO_READY_POLLS=1 FM_ROVO_POLL_INTERVAL=0 \
+    "$ROOT/bin/fm-spawn.sh" "$TASK" "$PROJ_DIR" --mode direct-PR --yolo off 2>&1) \
+    && fail "rovo spawn without a ready signal should fail: $out"
+  assert_equals "[\"$TASK\",\"rovo\",\"not known\"]" \
+    "$(jq -c 'select(.event == "task.session") | [.task, .harness, .session_id]' "$HOME_DIR/state/fleet-ledger.jsonl")" \
+    "a launched worker is recorded once even when the spawn then fails: $out"
+  pass "a spawn that fails after launch still appends task.session"
+}
+
 test_agy_process_fd_db_and_periodic_backfill() {
   local dir agy_dir proc_dir fake_pid=88442 now_epoch now_iso cid1 cid2 got rc=0 meta out
   make_case agy-backfill agy on
@@ -621,6 +648,8 @@ test_claude_spawn_and_relaunch_record_session_and_ledger
 test_pi_spawn_with_session_id_flag
 test_pi_legacy_lookup_and_ambiguity_refusal
 test_claude_raw_session_file_lookup
+test_raw_launch_account_override_records_not_known
+test_failed_launch_gate_still_records_session
 test_agy_process_fd_db_and_periodic_backfill
 test_home_summary_backfills_without_fleet_ledger
 test_codex_and_other_tools_record_not_known

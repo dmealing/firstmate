@@ -2204,6 +2204,18 @@ GIT_HOOKS_DIR=
 SPAWN_LAUNCH_SENT=0
 SPAWN_ENDPOINT_CLOSED=0
 SPAWN_STAGED_LAUNCH_FILE=
+SPAWN_SESSION_RECORD_DUE=0
+
+spawn_record_session() {
+  local relaunch_flag=
+  [ "$SPAWN_SESSION_RECORD_DUE" = 1 ] || return 0
+  SPAWN_SESSION_RECORD_DUE=0
+  [ "$RELAUNCH" -ne 1 ] || relaunch_flag=--relaunch
+  FM_HOME=$FM_HOME FM_STATE_OVERRIDE=$STATE FM_CONFIG_OVERRIDE=$CONFIG \
+    FM_SESSION_RECORD_META_LOCK_HELD=$SPAWN_META_LOCK_HELD \
+    FM_SESSION_PRIOR_IDS="${RELAUNCH_PRIOR_SESSION_ID:-}" \
+    "$SCRIPT_DIR/fm-session-record.sh" on-spawn "$ID" ${relaunch_flag:+"$relaunch_flag"} || true
+}
 
 spawn_fresh_commit_rollback() {
   if fm_backlog_atomic_transition rollback "$STATE/$ID.meta" \
@@ -2247,6 +2259,7 @@ spawn_orca_reclaim_launch_file() {
 
 spawn_abort_cleanup() {
   local status=$?
+  spawn_record_session
   if [ "$RELAUNCH_REPLACEMENT_PENDING" = 1 ] &&
     [ "$SPAWN_META_PUBLISH_STARTED" = 1 ] &&
     [ -n "$SPAWN_META_TMP" ] &&
@@ -8447,6 +8460,14 @@ elif [ "$RELAUNCH" -eq 1 ]; then
   [ -z "$REX_CLAUDE_RESUME_ID" ] || CLAUDE_RESUME_ARGS="--resume $(shell_quote "$REX_CLAUDE_RESUME_ID") "
 fi
 SESSION_ACCOUNT=$(fm_session_account_resolve "$HARNESS" "${WORKER_ACCOUNT_DECLARED:-}" "${WORKER_ACCOUNT_ROOT:-}" "$BACKEND" "${HERMES_PROFILE_HOME:-}" "${OMP_PROFILE_PIN:-}" "${LAUNCH_ENV_PAIRS[@]+"${LAUNCH_ENV_PAIRS[@]}"}") || SESSION_ACCOUNT="$FM_SESSION_UNKNOWN"
+if [ "$RAW_LAUNCH" = 1 ]; then
+  case "$HARNESS:$RAW_COMMAND" in
+    claude:*CLAUDE_CONFIG_DIR* | codex:*CODEX_HOME* | pi:*PI_CODING_AGENT_DIR* | pi-signed:*PI_CODING_AGENT_DIR* | \
+      gemini:*GEMINI_CLI_HOME* | grok:*GROK_HOME* | opencode:*XDG_CONFIG_HOME* | hermes:*HERMES_HOME*)
+      SESSION_ACCOUNT=$FM_SESSION_UNKNOWN
+      ;;
+  esac
+fi
 SESSION_ID=$FM_SESSION_UNKNOWN
 CLAUDE_SESSION_ID_ARGS=
 PI_SESSION_ID_ARGS=
@@ -9406,6 +9427,7 @@ else
     trap - HUP INT TERM
   fi
 fi
+SPAWN_SESSION_RECORD_DUE=1
 if [ "$HARNESS" = hermes ] && [ "$RAW_LAUNCH" -eq 0 ]; then
   HERMES_READY=0
   HERMES_DECLINED=0
@@ -9573,6 +9595,7 @@ else
 fi
 if [ "$SPAWN_BACKLOG_COMMIT_STATUS" -ne 0 ]; then
   if [ "$RELAUNCH" -eq 0 ]; then
+    spawn_record_session
     if spawn_fresh_commit_rollback; then
       echo "error: task $ID's backlog item could not be moved to In flight ($FM_BACKLOG_TRANSITION_ERROR); its record was removed so no worker is left that the backlog does not own - close out endpoint $T and local copy $WT by hand, then re-run the spawn" >&2
     else
@@ -9626,11 +9649,7 @@ SPAWN_ACCOUNT=
 [ ! -e "$CONFIG/fleet-ledger" ] || [ "$RELAUNCH" -eq 1 ] || FM_HOME=$FM_HOME FM_STATE_OVERRIDE=$STATE FM_CONFIG_OVERRIDE=$CONFIG "$SCRIPT_DIR/fm-fleet-ledger.sh" dispatched "$ID" "$KIND" "${PROJ_ABS##*/}" "$HARNESS" "$MODEL" || true
 # Record the session id and account in the task record (backfill marker when
 # delayed) and opt-in fleet ledger (every start and restart). Never fails spawn.
-SPAWN_SESSION_RELAUNCH_FLAG=
-[ "$RELAUNCH" -ne 1 ] || SPAWN_SESSION_RELAUNCH_FLAG=--relaunch
-FM_HOME=$FM_HOME FM_STATE_OVERRIDE=$STATE FM_CONFIG_OVERRIDE=$CONFIG \
-  FM_SESSION_PRIOR_IDS="${RELAUNCH_PRIOR_SESSION_ID:-}" \
-  "$SCRIPT_DIR/fm-session-record.sh" on-spawn "$ID" ${SPAWN_SESSION_RELAUNCH_FLAG:+"$SPAWN_SESSION_RELAUNCH_FLAG"} || true
+spawn_record_session
 # Opt-in Herdr project groups (docs/herdr-backend.md "Project groups") tag the
 # new endpoint now rather than at the next watcher poll; off costs one file test.
 [ ! -e "$CONFIG/herdr-project-groups" ] || [ "$BACKEND" != herdr ] || FM_HOME=$FM_HOME FM_STATE_OVERRIDE=$STATE FM_CONFIG_OVERRIDE=$CONFIG "$SCRIPT_DIR/fm-herdr-groups.sh" sync "$ID" || true
