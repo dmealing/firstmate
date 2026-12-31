@@ -4,8 +4,8 @@
 # Usage:
 #   fm-quarterdeck.sh publish <task-id> [created-row]
 #   fm-quarterdeck.sh settle <task-id> <occurrence> [--reason <reason>] [--by <by>] [--decision <decision>] [--words <words>]
-#   fm-quarterdeck.sh work-hold <task-id> <reason> [<until>]
-#   fm-quarterdeck.sh work-release <task-id>
+#   fm-quarterdeck.sh work-hold <task-id> <reason> [--kind <kind>] [--until YYYY-MM-DD] [--asked <words> | --stopped-by-team]
+#   fm-quarterdeck.sh work-release <task-id> [<kind>]
 #   fm-quarterdeck.sh note <task-id>
 #   fm-quarterdeck.sh fyi [--author <author>] <id> <title> < <body>
 #   fm-quarterdeck.sh sync
@@ -57,8 +57,9 @@
 #          written to the Plan first, or a supervisor's close is, and then the
 #          item is retired. While the Plan is away the record stays for sync.
 # work-hold, work-release
-#          With `questions=plan`, record or lift a parked hold on a task in the
-#          Plan; without it, do nothing. A task the Plan does not know is left
+#          With `questions=plan`, record a hold on a task in the Plan with what
+#          ends it, or lift its holds of one kind (`parked` unless named);
+#          without it, do nothing. A task the Plan does not know is left
 #          to the Plan refresh.
 # note     Refresh one task's item after a reconcile note, replacing its result
 #          line with `still open (checked <date>): <note>`.
@@ -833,18 +834,33 @@ cmd_settle() {
   [ "$rc" -eq 0 ] || die "Quarterdeck did not retire every item for $id"
 }
 
-cmd_work_hold() {  # <task-id> [<reason> [<until>]]; no reason releases
+save_work_hold() {  # <task-id> <work-axi-args>...
   local id=$1 rc=0
-  local -a args=(release "$1" --kind parked)
+  shift
+  local -a args=("$@")
   [ "$PLAN_ON" = 1 ] || return 0
   fm_quarterdeck_slug_valid "$id" || die "invalid task id: $id"
-  if [ "$#" -gt 1 ]; then
-    args=(hold "$id" parked --reason "$2")
-    [ -z "${3:-}" ] || args+=(--until "$3")
-  fi
   fm_plan_write "${args[0]}" "work:$id" '{}' "${args[@]}" || rc=$?
   [ "$rc" -eq 0 ] || [ "$rc" -eq 3 ] || die "the hold on $id could not be saved: $FM_PLAN_WRITE_ERROR"
 }
+
+cmd_work_hold() {  # <task-id> <reason> [--kind <kind>] [--until <day>] [--asked <words> | --stopped-by-team]
+  local id=$1 kind=parked
+  local -a rest=()
+  local reason=$2
+  shift 2
+  while [ "$#" -gt 0 ]; do
+    case "$1" in
+      --stopped-by-team) rest+=("$1") ;;
+      --kind) [ "$#" -ge 2 ] || usage; kind=$2; shift ;;
+      --until|--asked) [ "$#" -ge 2 ] || usage; rest+=("$1" "$2"); shift ;;
+      *) usage ;;
+    esac
+    shift
+  done
+  save_work_hold "$id" hold "$id" "$kind" --reason "$reason" ${rest[@]+"${rest[@]}"}
+}
+
 cmd_sync() {
   local records record file id key current_keys open_rc rc=0 days stamp now due entry fresh=' ' rec_occ cause
   local -a recheck=() pending=()
@@ -1261,8 +1277,8 @@ case "$COMMAND" in
     ;;
   note) [ "$#" -eq 1 ] || usage; publish_task "$1" note ;;
   settle) cmd_settle "$@" ;;
-  work-hold) case "$#" in 2|3) cmd_work_hold "$@" ;; *) usage ;; esac ;;
-  work-release) [ "$#" -eq 1 ] || usage; cmd_work_hold "$1" ;;
+  work-hold) [ "$#" -ge 2 ] || usage; cmd_work_hold "$@" ;;
+  work-release) case "$#" in 1|2) save_work_hold "$1" release "$1" --kind "${2:-parked}" ;; *) usage ;; esac ;;
   sync) [ "$#" -eq 0 ] || usage; cmd_sync ;;
   serve) [ "$#" -eq 0 ] || usage; cmd_serve ;;
   listen) cmd_listen "$@" ;;

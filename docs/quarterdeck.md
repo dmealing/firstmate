@@ -143,8 +143,9 @@ Without the line nothing in this section happens, and a home without Quarterdeck
   It is never saved as a task.
 - The captain's answer is saved in full, and a supervisor's close is saved as a withdrawal with its reason and decision.
   An answer already in the Plan stands.
-- `pause`, `park` and work left open by a settled question save a parked hold, which `bin/fm-tasks-axi.sh unhold` lifts.
-- Settling a question leaves the work it sits on open, under a parked hold, so nothing starts or closes until firstmate acts.
+- `pause`, `park` and `bin/fm-tasks-axi.sh hold` save the hold with what ends it: a day, or the captain's own words.
+  `bin/fm-tasks-axi.sh unhold` lifts any of them.
+- Settling a question leaves the work it sits on open, under a hold of seven days, so nothing starts or closes until firstmate acts, and work nobody acted on is ready again by itself.
   Only a row that is itself the question (`--kind captain`), or that finished cleanup kept for the question alone, closes.
   Backlog, Do it now, Next and `answer --release` are the captain's word to go on, so they still free the work.
   Who may answer or close a question does not change.

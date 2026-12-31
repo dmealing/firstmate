@@ -23,7 +23,8 @@
 # Log: state/plan-waiting.log.jsonl gets one line when a line is written
 # (outcome `waiting`) and one when it is read back (`applied`, or
 # `already_recorded` when the Plan had it, `not_in_plan` for a hold on a task
-# the Plan does not know, or `refused` for a question the Plan turned down).
+# the Plan does not know, `ended` for a hold whose day came while it waited, or
+# `refused` for a question the Plan turned down).
 
 # shellcheck disable=SC2153 # STATE and the rest are set by the sourcing script.
 FM_PLAN_WRITE_TIMEOUT=${FM_PLAN_WRITE_TIMEOUT:-5}
@@ -39,6 +40,11 @@ FM_PLAN_AWAY=
 fm_plan_waiting_file() { printf '%s/plan-waiting.jsonl\n' "$STATE"; }
 fm_plan_waiting_log() { printf '%s/plan-waiting.log.jsonl\n' "$STATE"; }
 fm_plan_now() { date -u +%Y-%m-%dT%H:%M:%SZ; }
+# The day a pause ends when nobody named one.
+FM_PLAN_PAUSE_DAYS=7
+fm_plan_day_after() {  # <days>
+  date -d "+$1 days" +%Y-%m-%d 2>/dev/null || date -v "+$1d" +%Y-%m-%d
+}
 
 # True when the Plan or Quarterdeck answered and refused the call (exit 2, the
 # CLI validation/usage refusal code, or structured JSON `"refused": true`).
@@ -217,21 +223,58 @@ fm_plan_apply() {  # <line>
         fm_plan_call work-axi "${args[@]}" --json
         return
       fi
-      # One parked hold at a time: a changed reason or date replaces the old one.
-      text=$(jq -r --arg reason "${args[4]}" --arg until "${args[6]:-}" '
-        [.holds[]? | select(.kind == "parked" and .released_at == null)] as $open
-        | if ($open | length) == 0 then "none"
-          elif all($open[]; .reason == $reason and (.until // "") == $until) then "same"
-          else "other" end' <<<"$FM_PLAN_WRITE_OUT" 2>/dev/null)
-      case "$text" in
-        same) FM_PLAN_WRITE_OUTCOME=already_recorded; return 0 ;;
-        other) fm_plan_call work-axi release "${args[1]}" --kind parked --json || return 1 ;;
-      esac
-      fm_plan_call work-axi "${args[@]}" --json
+      fm_plan_apply_hold "${args[@]}"
       ;;
     result) fm_plan_call work-axi "${args[@]}" --json ;;
     *) FM_PLAN_WRITE_ERROR="unknown kind $kind"; return 1 ;;
   esac
+}
+
+# Record one hold on a task FM_PLAN_WRITE_OUT describes. A changed reason, date
+# or kind replaces the pause that was there, but only the captain's own words
+# replace one of theirs. A hold whose day came while it waited has ended.
+fm_plan_apply_hold() {  # hold <task-id> <kind> --reason <r> [--until <day>] [--asked <words> | --stopped-by-team]
+  local task=$2 kind=$3 reason='' until='' asked='' basis=0 open ids id rc=0
+  local -a call=("$@")
+  shift 3
+  while [ "$#" -gt 0 ]; do
+    case "$1" in
+      --reason) reason=${2:-}; shift ;;
+      --until) until=${2:-}; shift ;;
+      --asked) asked=${2:-} basis=1; shift ;;
+      --stopped-by-team) basis=1 ;;
+    esac
+    shift
+  done
+  open=$(jq -c --arg kind "$kind" '[.holds[]? | select(.released_at == null and (.kind | IN("parked", "future", $kind)))]' \
+    <<<"$FM_PLAN_WRITE_OUT" 2>/dev/null) || open='[]'
+  # A line saved before a pause had to say who stopped it and until when.
+  if [ "$kind" = parked ] && [ "$basis" = 0 ]; then
+    call+=(--stopped-by-team)
+    if [ -z "$until" ]; then
+      until=$(jq -r --arg reason "$reason" '[.[] | select(.kind == "parked" and .reason == $reason)][0].until // empty' <<<"$open")
+      [ -n "$until" ] || until=$(fm_plan_day_after "$FM_PLAN_PAUSE_DAYS") || return 1
+      call+=(--until "$until")
+    fi
+  fi
+  ids=$(jq -r --arg kind "$kind" --arg reason "$reason" --arg until "$until" --arg asked "$asked" '
+    def same: .kind == $kind and .reason == $reason and (.until // "") == $until and ($asked == "" or .asked == $asked);
+    if any(.[]; same) then "same" else empty end,
+    (.[] | select((same | not) and ($asked != "" or .asked == null)) | .id // empty)' <<<"$open")
+  for id in $ids; do
+    [ "$id" != same ] || continue
+    fm_plan_call work-axi release "$task" --id "$id" --json || return 1
+  done
+  if [[ $'\n'"$ids"$'\n' == *$'\nsame\n'* ]]; then
+    FM_PLAN_WRITE_OUTCOME=already_recorded
+    return 0
+  fi
+  fm_plan_call work-axi "${call[@]}" --json || rc=$?
+  case "$rc:$FM_PLAN_WRITE_OUT" in
+    0:*) ;;
+    *'has come already'*) FM_PLAN_WRITE_OUTCOME=ended; rc=0 ;;
+  esac
+  return "$rc"
 }
 
 # A question refused because the Plan already holds its key, whatever has

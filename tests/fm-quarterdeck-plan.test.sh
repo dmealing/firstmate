@@ -5,6 +5,8 @@
 # tests/quarterdeck-helpers.sh.
 set -u
 
+# Found before the helpers put a tripwire in its place.
+REAL_WORK_AXI=$(command -v work-axi || true)
 # shellcheck source=tests/quarterdeck-helpers.sh
 . "$(dirname "${BASH_SOURCE[0]}")/quarterdeck-helpers.sh"
 
@@ -17,6 +19,14 @@ add_work() {  # <home> <id>
 ask_on() {  # <home> <id>
   in_plan "$1" captain hold "$2" --reason "$QUESTION" --needs decision \
     --option 'north => takes a week' --option 'south => ships today' --recommend south
+}
+
+# The list command an agent uses, on this home.
+run_list_command() {  # <home> <args...>
+  local home=$1
+  shift
+  page_env "$home" env PATH="$home/fakebin:$PATH" FM_ROOT_OVERRIDE="$ROOT" FM_HOME="$home" FM_STATE_OVERRIDE="$home/state" \
+    FM_DATA_OVERRIDE="$home/data" FM_CONFIG_OVERRIDE="$home/config" FM_PLAN_REFRESH=0 "$ROOT/bin/fm-tasks-axi.sh" "$@"
 }
 
 answer_file() {  # <home> <words>
@@ -139,7 +149,8 @@ test_settling_leaves_work_open() {
   in_plan "$home" captain answer work-a --decision-file "$decision" --source 'captain chat' >/dev/null || fail "the answer failed"
   show=$(tasks_in "$home" show work-a --full)
   assert_contains "$show" "state: queued" "settling the question closed or started its work: $show"
-  assert_contains "$show" "hold_kind: parked" "the settled work may start by itself: $show"
+  assert_contains "$show" "hold_kind: future" "the settled work may start by itself: $show"
+  assert_contains "$show" "hold_until: $(jq -r '."work-a".holds[-1].until' "$home/plan.json")" "the list and the Plan hold the settled work until different days: $show"
   assert_contains "$(plan_open_holds "$home" work-a)" "the question on it is settled" "the Plan does not hold the work"
   [ "$(jq -r '.answer' <<<"$(page_item "$home" "fm:testhome:work-a:1:$STAMP")")" = south ] || fail "the answer is not in the Plan"
   in_plan "$home" captain answer work-a --decision-file "$decision" --source 'captain chat' >/dev/null || fail "the same answer twice failed"
@@ -181,11 +192,84 @@ test_pause_and_park_reach_the_plan() {
   [ "$(plan_open_holds "$home" work-a)" = "after the move" ] || fail "the pause is not in the Plan"
   in_plan "$home" captain pause work-a --reason "after the move" --until 2099-01-01 >/dev/null || fail "the repeated pause failed"
   [ "$(jq '."work-a".holds | length' "$home/plan.json")" = 1 ] || fail "a repeated pause held the work twice"
-  in_plan "$home" captain pause work-a --reason "after the sale" >/dev/null || fail "the changed pause failed"
+  in_plan "$home" captain pause work-a --reason "after the sale" --asked "wait for the sale" >/dev/null || fail "the changed pause failed"
   [ "$(plan_open_holds "$home" work-a)" = "after the sale" ] || fail "a changed pause did not replace the old one"
+  in_plan "$home" captain pause work-a --reason "our own stop" --until 2099-02-01 >/dev/null || fail "a later pause failed"
+  assert_contains "$(plan_open_holds "$home" work-a)" "after the sale" "a team's pause took off the captain's own"
   ask_on "$home" work-a >/dev/null || fail "the hold failed"
   [ -z "$(plan_open_holds "$home" work-a)" ] || fail "the question left the old pause in the Plan"
   pass "a pause is saved to the Plan once, replaced when it changes, and lifted by a question"
+}
+
+test_a_pause_without_an_end_is_refused_before_anything_changes() {
+  local home before out args
+  home=$(plan_home pause-end work-a)
+  add_work "$home" work-a
+  before=$(cat "$home/data/backlog.md")
+  for args in "" "--until 2020-01-01" "--asked "; do
+    # shellcheck disable=SC2086 # each case is its own words
+    ! out=$(in_plan "$home" captain pause work-a --reason "later" ${args:+${args%% *} "${args#* }"} 2>&1) || fail "a pause with '$args' was taken: $out"
+    assert_contains "$out" "--" "the refusal does not say what to give: $out"
+  done
+  assert_equals "$before" "$(cat "$home/data/backlog.md")" "a refused pause changed the list"
+  [ -z "$(plan_open_holds "$home" work-a)" ] || fail "a refused pause reached the Plan"
+  pass "a pause that names nothing to end it is refused before anything changes"
+}
+
+test_a_pause_that_waits_past_its_day_ends() {
+  local home
+  home=$(plan_home pause-late work-a work-b)
+  jq -cn '{v:1,kind:"hold",key:"work:work-a",reason:"x",at:"t",args:["hold","work-a","parked","--reason","soon","--stopped-by-team","--until","2020-01-01"]},
+    {v:1,kind:"hold",key:"work:work-b",reason:"x",at:"t",args:["hold","work-b","parked","--reason","old line"]}' > "$home/state/plan-waiting.jsonl"
+  in_plan "$home" quarterdeck sync >/dev/null || fail "the sync failed"
+  [ ! -s "$home/state/plan-waiting.jsonl" ] || fail "a hold still waits: $(cat "$home/state/plan-waiting.jsonl")"
+  assert_contains "$(cat "$home/state/plan-waiting.log.jsonl")" '"outcome":"ended"' "the ended hold is not in the log"
+  [ -z "$(plan_open_holds "$home" work-a)" ] || fail "a hold past its day was set"
+  jq -e '."work-b".holds == [{id: 1, kind: "parked", reason: "old line", until: ."work-b".holds[0].until, asked: null, released_at: null}] and ."work-b".holds[0].until != null' \
+    "$home/plan.json" >/dev/null || fail "a line saved by the version before got no end: $(cat "$home/plan.json")"
+  pass "a pause whose day came while it waited is dropped, and an older line gets an end"
+}
+
+# The real command, on a scratch database: the stand-in above only repeats its rules.
+test_real_plan_takes_every_pause_first_time() {
+  local home real id
+  real=$REAL_WORK_AXI
+  [ -n "$real" ] || { pass "skip: the real Plan test needs work-axi"; return 0; }
+  home=$(plan_home real-pause)
+  rm -f "$home/work.sqlite"
+  printf '#!/usr/bin/env bash\nexec "%s" "$@"\n' "$real" > "$home/fakebin/work-axi"
+  real() { WORK_DB_PATH="$home/work.sqlite" QUARTERDECK_HOME="$home/ledger" "$real" "$@"; }
+  real home add Test --role first_mate --records-path "$home" >/dev/null || fail "no scratch Plan"
+  real add initiative i --name I --home Test --asked "test fixture" >/dev/null || fail "no initiative"
+  real add epic e --parent i --name E --home Test --asked "test fixture" >/dev/null || fail "no epic"
+  for id in work-pause work-asked work-park work-settled work-listed; do
+    add_work "$home" "$id"
+    real add task "$id" --parent e --name "$id" --home Test --asked "test fixture" >/dev/null || fail "no task $id"
+  done
+  tasks_wrapper() { in_plan "$home" run_list_command "$@"; }
+  ! tasks_wrapper hold work-listed --reason "later" --kind parked >/dev/null 2>&1 || fail "the list command took a hold with no end"
+  tasks_wrapper hold work-listed --reason "later" --kind parked --asked "not this month" >/dev/null || fail "the list command's hold failed"
+  open_hold() { real show "$1" --json | jq -c '[.holds[] | select(.released_at == null) | {kind, reason, asked, dated: (.until != null)}]'; }
+  in_plan "$home" captain pause work-pause --reason "waits (for the move); then goes on" --until 2099-01-01 >/dev/null || fail "the pause failed"
+  in_plan "$home" captain pause work-asked --reason "after the sale" --asked "wait for the sale" >/dev/null || fail "the asked pause failed"
+  assert_equals '[{"kind":"parked","reason":"later","asked":"not this month","dated":false}]' "$(open_hold work-listed)" "the list command's hold"
+  tasks_wrapper unhold work-listed >/dev/null || fail "the list command's unhold failed"
+  assert_equals '[]' "$(open_hold work-listed)" "the lifted hold"
+  ask_on "$home" work-park >/dev/null || fail "asking failed"
+  in_plan "$home" captain park work-park --decision-file "$(answer_file "$home" "I may never want this")" --source 'captain chat' >/dev/null || fail "the park failed"
+  ask_on "$home" work-settled >/dev/null || fail "asking failed"
+  in_plan "$home" captain answer work-settled --decision-file "$(answer_file "$home" north)" --source 'captain chat' >/dev/null || fail "the answer failed"
+  assert_equals '[{"kind":"parked","reason":"waits (for the move); then goes on","asked":null,"dated":true}]' "$(open_hold work-pause)" "the pause"
+  assert_equals '[{"kind":"parked","reason":"after the sale","asked":"wait for the sale","dated":false}]' "$(open_hold work-asked)" "the captain's pause"
+  open_hold work-park | jq -e 'length == 1 and .[0].kind == "parked" and (.[0].reason | test("not sure I ever want this")) and (.[0].asked | test("I may never want this"))' >/dev/null || fail "the park: $(open_hold work-park)"
+  open_hold work-settled | jq -e 'length == 1 and .[0].kind == "future" and (.[0].reason | test("question on it is settled")) and .[0].dated' >/dev/null || fail "the settled question: $(open_hold work-settled)"
+  [ ! -s "$home/state/plan-waiting.jsonl" ] || fail "something waits for the Plan: $(cat "$home/state/plan-waiting.jsonl")"
+  # The next import finds each hold there and sets no second one.
+  real import "$home" --home Test --no-ledger >/dev/null || fail "the import failed"
+  for id in work-pause work-asked work-park work-settled; do
+    [ "$(open_hold "$id" | jq length)" = 1 ] || fail "an import held $id twice: $(open_hold "$id")"
+  done
+  pass "the real Plan takes a pause, a park and a settled question at the first try, with the reason"
 }
 
 test_page_answer_is_heard_once() {
@@ -556,6 +640,9 @@ test_failing_line_stays
 test_settling_leaves_work_open
 test_question_only_row_closes
 test_pause_and_park_reach_the_plan
+test_a_pause_without_an_end_is_refused_before_anything_changes
+test_a_pause_that_waits_past_its_day_ends
+test_real_plan_takes_every_pause_first_time
 test_page_answer_is_heard_once
 test_a_comment_keeps_its_plan_question_open
 test_drop_on_the_page_leaves_work_open

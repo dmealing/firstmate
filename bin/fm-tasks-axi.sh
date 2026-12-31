@@ -99,6 +99,11 @@
 #     everything unchanged and printing the exact `bin/fm-captain-hold.sh`
 #     command to use; a pause hold (`hold_kind = parked`) that asks nothing is
 #     unaffected;
+#   - with questions in the Plan (docs/quarterdeck.md), a `hold` of kind parked,
+#     future or external that names nothing to end it: a later day in `--until`,
+#     or, except for external, the captain's own words in `--asked`. The hold is
+#     then saved to the Plan with that end as well; `--asked` is not given to
+#     tasks-axi. A `load` or captain hold needs neither;
 #   - a data directory that cannot be resolved, or whose backend configuration
 #     cannot be read (bin/fm-tasks-axi-lib.sh owns that diagnostic);
 #   - a markdown `<data>/backlog.md` that is itself a symlink, because the
@@ -132,6 +137,8 @@ DATA="${FM_DATA_OVERRIDE:-$FM_HOME/data}"
 . "$SCRIPT_DIR/fm-plan-start-lib.sh"
 # shellcheck source=bin/fm-plan-checks-lib.sh disable=SC1091
 . "$SCRIPT_DIR/fm-plan-checks-lib.sh"
+# shellcheck source=bin/fm-quarterdeck-lib.sh disable=SC1091
+. "$SCRIPT_DIR/fm-quarterdeck-lib.sh"
 
 usage() {
   awk '
@@ -379,7 +386,7 @@ case "${1:-}" in
           guard_reason=${arg#*=}
           guard_reason_given=1
           ;;
-        --pr|--report|--note|--keep|--backend|--until)
+        --pr|--report|--note|--keep|--backend|--until|--asked)
           guard_skip_next=1
           ;;
         -*)
@@ -427,6 +434,43 @@ case "${1:-}" in
     fi
     ;;
 esac
+
+# With questions in the Plan a pause names what ends it, and is saved there too.
+PLAN_HOLD=()
+if [ "${ARGS[0]:-}" = hold ] && [ "$guard_help" = 0 ] && [ -n "$guard_id" ] \
+  && fm_quarterdeck_questions_in_plan "${FM_CONFIG_OVERRIDE:-$FM_HOME/config}"; then
+  case "${guard_kind:-parked}" in
+    parked|future|external)
+      hold_until='' hold_asked='' hold_next=''
+      kept_args=()
+      for arg in "${ARGS[@]}"; do
+        case "$hold_next:$arg" in
+          asked:*) hold_asked=$arg hold_next=''; continue ;;
+          until:*) hold_until=$arg hold_next='' ;;
+          :--asked) hold_next=asked; continue ;;
+          :--asked=*) hold_asked=${arg#*=}; continue ;;
+          :--until) hold_next=until ;;
+          :--until=*) hold_until=${arg#*=} ;;
+        esac
+        kept_args+=("$arg")
+      done
+      ARGS=("${kept_args[@]}")
+      if [ -z "$hold_until" ] && { [ -z "$hold_asked" ] || [ "$guard_kind" = external ]; }; then
+        hold_words=''
+        [ "$guard_kind" = external ] || hold_words=', or --asked "<their words>" when the captain asked for it'
+        fail "a hold needs what ends it: --until YYYY-MM-DD, the day the work is looked at again$hold_words; when it waits for another task, use: work-axi needs $guard_id <other task>"
+      fi
+      [ -z "$hold_until" ] || [[ "$hold_until" > "$(date +%Y-%m-%d)" ]] || fail "--until $hold_until has come already: give a later day"
+      PLAN_HOLD=(work-hold "$guard_id" "$guard_reason" --kind "${guard_kind:-parked}")
+      [ -z "$hold_until" ] || PLAN_HOLD+=(--until "$hold_until")
+      if [ -n "$hold_asked" ]; then
+        PLAN_HOLD+=(--asked "$hold_asked")
+      elif [ "${guard_kind:-parked}" = parked ]; then
+        PLAN_HOLD+=(--stopped-by-team)
+      fi
+      ;;
+  esac
+fi
 
 if [ -n "$FM_BACKLOG_AXI_FILE" ]; then
   export TASKS_AXI_FILE="$FM_BACKLOG_AXI_FILE"
@@ -512,9 +556,16 @@ change_backlog() {
   local rc=0
   tasks-axi "${ARGS[@]}" || rc=$?
   if [ "$rc" -eq 0 ]; then
-    if [ "${ARGS[0]}" = unhold ] && [ "$guard_help" = 0 ] && [ -n "$guard_id" ]; then
+    if [ "${#PLAN_HOLD[@]}" -gt 0 ]; then
       (cd "$CALLER_DIR" && FM_HOME="$FM_HOME" FM_DATA_OVERRIDE="$DATA" \
-        "$SCRIPT_DIR/fm-quarterdeck.sh" work-release "$guard_id" >/dev/null) \
+        "$SCRIPT_DIR/fm-quarterdeck.sh" "${PLAN_HOLD[@]}" >/dev/null) \
+        || printf 'fm-tasks-axi: warning: the hold on %s is in the list but could not be saved to the Plan\n' "$guard_id" >&2
+    fi
+    if [ "${ARGS[0]}" = unhold ] && [ "$guard_help" = 0 ] && [ -n "$guard_id" ]; then
+      unhold_kind=parked
+      [ "$FM_BACKLOG_ROW_HOLD_KIND" != future ] || unhold_kind=future
+      (cd "$CALLER_DIR" && FM_HOME="$FM_HOME" FM_DATA_OVERRIDE="$DATA" \
+        "$SCRIPT_DIR/fm-quarterdeck.sh" work-release "$guard_id" "$unhold_kind" >/dev/null) \
         || printf 'fm-tasks-axi: warning: the hold on %s may still show in the Plan\n' "$guard_id" >&2
     fi
     plan_refresh
