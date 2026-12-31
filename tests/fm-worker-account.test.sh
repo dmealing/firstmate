@@ -152,7 +152,7 @@ test_absent_pin_keeps_the_launch_unchanged() {
   out=$(spawn_ship "$id"); rc=$?
   expect_code 0 "$rc" "an unpinned Claude spawn should succeed: $out"
   assert_not_contains "$out" "account=" "an unpinned spawn must not report an account"
-  assert_no_grep "account=" "$HOME_DIR/state/$id.meta" "an unpinned task record must not carry an account"
+  assert_no_regex "^account=" "$HOME_DIR/state/$id.meta" "an unpinned task record must not carry an account"
   assert_absent "$CASE/claude-checks" "an unpinned spawn must not run a sign-in check"
   run_pane
   assert_grep "CLAUDE_CONFIG_DIR=$CASE/ambient-claude" "$CASE/claude-worker" \
@@ -533,7 +533,7 @@ test_no_account_list_keeps_today_and_refuses_account() {
   out=$(spawn_ship "$id"); rc=$?
   expect_code 0 "$rc" "a Claude spawn in a home without a list should succeed: $out"
   assert_not_contains "$out" "account=" "a home without a list must not report an account"
-  assert_no_grep "account=" "$HOME_DIR/state/$id.meta" "a home without a list must not record an account"
+  assert_no_regex "^account=" "$HOME_DIR/state/$id.meta" "a home without a list must not record an account"
   assert_absent "$CASE/claude-checks" "a home without a list must not run a sign-in check"
   run_pane
   assert_grep "CLAUDE_CONFIG_DIR=$CASE/ambient-claude" "$CASE/claude-worker" \
@@ -664,7 +664,7 @@ test_no_codex_account_list_keeps_today() {
   out=$(spawn_ship "$id"); rc=$?
   expect_code 0 "$rc" "a Codex spawn in a home without a list should succeed: $out"
   assert_not_contains "$out" "account=" "a home without a list must not report an account"
-  assert_no_grep "account=" "$HOME_DIR/state/$id.meta" "a home without a list must not record an account"
+  assert_no_regex "^account=" "$HOME_DIR/state/$id.meta" "a home without a list must not record an account"
   assert_absent "$CASE/codex-checks" "a home without a list must not run a sign-in check"
   assert_not_contains "$(cat "$CASE/launch.log")" "CODEX_HOME" "a home without a list must not touch CODEX_HOME"
   run_pane

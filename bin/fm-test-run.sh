@@ -432,6 +432,7 @@ family_for_basename() {
     fm-send-inbox.test.sh|fm-spawn-batch.test.sh|\
     fm-spawn-dispatch-profile.test.sh|fm-claude-trust.test.sh|\
     fm-worker-account.test.sh|\
+    fm-session-record.test.sh|\
     fm-git-strip-ai-trailers.test.sh|\
     fm-checks-guard.test.sh|\
     fm-trace-context-spawn.test.sh|fm-spawn-worktree-settle.test.sh|\
@@ -1543,6 +1544,10 @@ families_for_changed_path() {
       ;;
     bin/fm-checks-guard.py)
       printf '%s\n' __script__:fm-checks-guard.test.sh
+      ;;
+    bin/fm-session-id-lib.sh|bin/fm-session-record.sh)
+      printf '%s\n' __script__:fm-session-record.test.sh
+      printf '%s\n' __script__:fm-fleet-ledger.test.sh
       ;;
     tests/fixtures/fm-claude-plan-limit-render.py)
       printf '%s\n' __script__:fm-claude-plan-limit-live-e2e.test.sh

@@ -3325,13 +3325,15 @@ claude_worker_add_dirs() {  # <home> <id>
 }
 
 claude_expected_launch() {  # <launch> <home> <id> <permission-flag>
-  local doorbell quoted mode=bypassPermissions
+  local doorbell quoted mode=bypassPermissions sid session_flag=''
   [ "$4" = "--permission-mode auto" ] && mode=auto
   doorbell=$(claude_launch_brief_arg "$1")
   [ "$(printf '%s' "$doorbell" | "$ROOT/bin/fm-operational-input.sh" doorbell-kind)" = launch-brief ] \
     || doorbell="not a launch-brief doorbell"
   quoted="'$(printf '%s' "$doorbell" | sed "s/'/'\\\\''/g")'"
-  printf '%s' "export COMPACT_ADVISER_DISABLE=1; $(task_inbox_export "$2" "$3")$(fm_test_launch_git_prefix "$1")unset FM_SUPERVISOR_SESSION; export FM_HOME='$2'; env -u CURSOR_AGENT -u CURSOR_INVOKED_AS -u GEMINI_CLI CLAUDE_CODE_ENABLE_PROMPT_SUGGESTION=false CLAUDE_CODE_SEND_FEEDBACK=0 claude $4 $(claude_worker_add_dirs "$2" "$3")--settings '{\"feedbackDrafts\":\"off\",\"attribution\":{\"commit\":\"\",\"pr\":\"\",\"sessionUrl\":false},\"remoteControlAtStartup\":false,\"permissions\":{\"defaultMode\":\"$mode\"},\"autoCompactWindow\":300000,\"skillListingBudgetFraction\":0.004}' --name 'worker · $3' --plugin-dir '$ROOT/.claude/mods/firstmate-herdr-state' $CLAUDE_CONTROL_CHANNEL_FLAG $quoted"
+  sid=$(awk -F= '$1 == "session_id" { val = $2 } END { print val }' "$2/state/$3.meta" 2>/dev/null || true)
+  [ -z "$sid" ] || [ "$sid" = "not known" ] || session_flag="--session-id '$sid' "
+  printf '%s' "export COMPACT_ADVISER_DISABLE=1; $(task_inbox_export "$2" "$3")$(fm_test_launch_git_prefix "$1")unset FM_SUPERVISOR_SESSION; export FM_HOME='$2'; env -u CURSOR_AGENT -u CURSOR_INVOKED_AS -u GEMINI_CLI CLAUDE_CODE_ENABLE_PROMPT_SUGGESTION=false CLAUDE_CODE_SEND_FEEDBACK=0 claude $4 $(claude_worker_add_dirs "$2" "$3")--settings '{\"feedbackDrafts\":\"off\",\"attribution\":{\"commit\":\"\",\"pr\":\"\",\"sessionUrl\":false},\"remoteControlAtStartup\":false,\"permissions\":{\"defaultMode\":\"$mode\"},\"autoCompactWindow\":300000,\"skillListingBudgetFraction\":0.004}' --name 'worker · $3' --plugin-dir '$ROOT/.claude/mods/firstmate-herdr-state' $CLAUDE_CONTROL_CHANNEL_FLAG ${session_flag}$quoted"
 }
 
 test_claude_permission_mode_absent_defaults_to_bypass() {

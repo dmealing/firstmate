@@ -5738,6 +5738,10 @@ if [ -n "$LAUNCH_HOME_TOKEN" ]; then
 fi
 remove_pr_poll_artifacts "$STATE" "$ID" || exit 1
 retire_busy_state "$STATE" "$ID" "$BUSY_GEN" || exit 1
+# Final non-blocking backfill for any delayed session id before cleanup removes
+# the task record and logs task.cleaned_up. Teardown already holds META_LOCK,
+# so tell the child not to re-acquire or release it.
+[ ! -f "$STATE/.$ID.session-pending" ] || FM_HOME=$FM_HOME FM_STATE_OVERRIDE=$STATE FM_CONFIG_OVERRIDE=$CONFIG FM_SESSION_RECORD_META_LOCK_HELD=1 "$SCRIPT_DIR/fm-session-record.sh" backfill --final "$ID" >/dev/null 2>&1 || true
 # Opt-in fleet activity ledger (docs/fleet-ledger.md), before the status log is
 # retired so its last lines are captured; off costs one file test.
 [ ! -e "$CONFIG/fleet-ledger" ] || FM_HOME=$FM_HOME FM_STATE_OVERRIDE=$STATE FM_CONFIG_OVERRIDE=$CONFIG "$SCRIPT_DIR/fm-fleet-ledger.sh" cleaned_up "$ID" || true
@@ -5776,7 +5780,8 @@ rm -f "$STATE/$ID.turn-ended" "$STATE/$ID.progress" \
   "$STATE/.$ID.branch-outcome-index" "$STATE/.parked-gate-wake-$ID" "$STATE/.local-gate-wake-$ID" \
   "$STATE/.secondmate-relaunch-$ID" "$STATE/.secondmate-relaunch-bound-$ID" \
   "$STATE/$ID.keep-branch-resume" "$STATE/.auto-clear-refused-$ID" \
-  "$STATE/$ID.checks-allowed" "$STATE/.compact-room-$ID"
+  "$STATE/$ID.checks-allowed" "$STATE/.compact-room-$ID" \
+  "$STATE/.$ID.session-pending"
 # kiro's per-task home is a directory (its relocated KIRO_HOME holds the hook
 # agent config, the trust setting, and this task's sessions), so it needs a
 # recursive removal rather than the file rm above.

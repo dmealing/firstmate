@@ -124,6 +124,14 @@ home_summary_refresh_once() {
     return 1
   }
 
+  for _pending in "$STATE"/.*.session-pending; do
+    if [ -f "$_pending" ] && [ ! -L "$_pending" ]; then
+      FM_HOME="$FM_HOME" FM_STATE_OVERRIDE="$STATE" FM_CONFIG_OVERRIDE="$CONFIG" \
+        "$SCRIPT_DIR/fm-session-record.sh" backfill >/dev/null 2>&1 || true
+      break
+    fi
+  done
+
   if env \
     FM_ROOT_OVERRIDE="$FM_ROOT" \
     FM_HOME="$FM_HOME" \
