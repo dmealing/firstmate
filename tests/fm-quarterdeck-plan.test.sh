@@ -309,6 +309,52 @@ test_real_plan_keeps_a_parked_job_planned() {
   pass "the real Plan keeps a parked job planned after an import, with its reason as the hold"
 }
 
+# A job that waits for a bundle stays finished when the bundle's pull request
+# merges, because the Plan was given the commits. The Plan takes no pause on such
+# finished work: that is said once and does not wait to be tried again.
+test_real_plan_finds_a_waiting_job_in_its_bundle() {
+  local home real id out url=https://github.com/example/sample/pull/7
+  real=$REAL_WORK_AXI
+  [ -n "$real" ] || { pass "skip: the real Plan test needs work-axi"; return 0; }
+  "$real" wait --help 2>&1 | grep -q -- --bundle || { pass "skip: this work-axi has no wait for a bundle"; return 0; }
+  home=$(plan_home real-bundle)
+  rm -f "$home/work.sqlite"
+  printf '#!/usr/bin/env bash\nexec "%s" "$@"\n' "$real" > "$home/fakebin/work-axi"
+  real() { WORK_DB_PATH="$home/work.sqlite" QUARTERDECK_HOME="$home/ledger" "$real" "$@"; }
+  real home add Test --role first_mate --records-path "$home" >/dev/null || fail "no scratch Plan"
+  real project set sample --origin https://github.com/example/sample.git >/dev/null || fail "no project"
+  real add initiative i --name I --home Test --asked "test fixture" >/dev/null || fail "no initiative"
+  real add epic e --parent i --name E --home Test --asked "test fixture" >/dev/null || fail "no epic"
+  for id in bundle carried left-out; do
+    add_work "$home" "$id"
+    real add task "$id" --parent e --name "$id" --home Test --project sample --asked "test fixture" >/dev/null || fail "no task $id"
+    real stage "$id" review --evidence "a branch" >/dev/null || fail "no review stage for $id"
+  done
+  real wait carried --bundle bundle --commit abcdef1234 >/dev/null || fail "the wait on the bundle failed"
+  real wait left-out --bundle bundle --commit 1234567abc >/dev/null || fail "the second wait failed"
+  record() {  # <home>
+    # shellcheck disable=SC2016 # The inner shell expands its own arguments.
+    QUARTERDECK_HOME="$1/ledger" PATH="$1/fakebin:$PATH" bash -c '. "$1/bin/fm-plan-checks-lib.sh"; fm_plan_checks_pull_request "$2/data" bundle "$3" "$4"' \
+      _ "$ROOT" "$1" "$url" abcdef1234abcdef1234abcdef1234abcdef1234
+  }
+  for id in once again; do
+    out=$(in_plan "$home" record 2>&1) && [ -z "$out" ] || fail "recording $id failed: $out"
+  done
+  # The import tells the Plan of the merge and names no commits.
+  real pr record bundle --project sample --url "$url" --state merged >/dev/null || fail "the merge was not recorded"
+  stage() { real show "$1" --json | jq -r .item.stage; }
+  [ "$(stage carried)" != planned ] || fail "a job the bundle carried was sent back"
+  assert_equals planned "$(stage left-out)" "a job the bundle left out"
+  in_plan "$home" record 2>/dev/null
+  assert_equals merged "$(real show bundle --json | jq -r '.pullRequests[0].state')" "recording after the merge"
+  if out=$(in_plan "$home" quarterdeck work-hold carried "kept for later" --stopped-by-team --until 2099-01-01 2>&1); then
+    fail "a pause on finished work was taken: $out"
+  fi
+  assert_contains "$out" "parked hold" "the refusal does not say why"
+  [ ! -s "$home/state/plan-waiting.jsonl" ] || fail "the refused pause waits to be tried again"
+  pass "the real Plan finds a waiting job in its bundle by commit, and a refused pause is not tried again"
+}
+
 test_page_answer_is_heard_once() {
   local home key out show queue
   home=$(plan_home page-answer work-a work-b)
@@ -850,6 +896,7 @@ test_a_pause_without_an_end_is_refused_before_anything_changes
 test_a_pause_that_waits_past_its_day_ends
 test_real_plan_takes_every_pause_first_time
 test_real_plan_keeps_a_parked_job_planned
+test_real_plan_finds_a_waiting_job_in_its_bundle
 test_page_answer_is_heard_once
 test_a_comment_keeps_its_plan_question_open
 test_drop_on_the_page_leaves_work_open

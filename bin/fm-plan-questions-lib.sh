@@ -238,7 +238,9 @@ fm_plan_apply() {  # <line>
 
 # Record one hold on a task FM_PLAN_WRITE_OUT describes. A changed reason, date
 # or kind replaces the pause that was there, but only the captain's own words
-# replace one of theirs. A hold whose day came while it waited has ended.
+# replace one of theirs. A hold whose day came while it waited has ended. The
+# Plan takes no pause on finished work, now or later, so that is a refusal
+# (return 2); its text names the command for what the work waits for instead.
 fm_plan_apply_hold() {  # hold <task-id> <kind> --reason <r> [--until <day>] [--asked <words> | --stopped-by-team]
   local task=$2 kind=$3 reason='' until='' asked='' basis=0 open ids id rc=0
   local -a call=("$@")
@@ -279,6 +281,7 @@ fm_plan_apply_hold() {  # hold <task-id> <kind> --reason <r> [--until <day>] [--
   case "$rc:$FM_PLAN_WRITE_OUT" in
     0:*) ;;
     *'has come already'*) FM_PLAN_WRITE_OUTCOME=ended; rc=0 ;;
+    *'parked hold is not allowed'* | *'cannot take a parked hold'*) rc=2 ;;
   esac
   return "$rc"
 }

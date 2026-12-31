@@ -1139,7 +1139,63 @@ SH
   pass "poll retirement preserves a replacement authority record"
 }
 
+# The Plan learns which commits a pull request carries when it is registered, so
+# a job waiting for this work is found in it. A Plan that is away, too old, or
+# not this home's never holds up the registration.
+test_registration_gives_the_plan_the_commits() {
+  local dir state url=https://github.com/o/r/pull/7 first second
+  dir=$(make_case plan-commits)
+  state="$dir/home/state"
+  write_task_meta "$dir"
+  git -C "$dir/wt" commit -q --allow-empty -m one
+  first=$(git -C "$dir/wt" rev-parse HEAD)
+  git -C "$dir/wt" commit -q --allow-empty -m two
+  second=$(git -C "$dir/wt" rev-parse HEAD)
+  git -C "$dir/wt" update-ref refs/remotes/origin/task "$second"
+  git -C "$dir/wt" symbolic-ref refs/remotes/origin/HEAD refs/remotes/origin/main
+  mkdir -p "$dir/deck"
+  printf '{"fleetHomes": ["t=%s"]}\n' "$dir/home" > "$dir/deck/config.json"
+  : > "$dir/work.sqlite"
+  cat > "$dir/fakebin/work-axi" <<'SH'
+#!/usr/bin/env bash
+dir=$(cd "$(dirname "$0")/.." && pwd)
+case "$*" in
+  *--help) [ -e "$dir/old-tool" ] || echo "--commits <v>"; exit 0 ;;
+  show*) [ ! -e "$dir/plan-down" ] || { echo "error: database is locked" >&2; exit 1; }
+    echo '{"item":{"level":"task","closed_as":null},"home":{"name":"t"},"project":{"name":"sample"}}' ;;
+  pr*) printf '%s\n' "$*" >> "$dir/recorded" ;;
+esac
+SH
+  chmod +x "$dir/fakebin/work-axi"
+  register() {
+    rm -f "$dir/recorded"
+    FM_TEST_GH_HEAD=$second QUARTERDECK_HOME="$dir/deck" WORK_DB_PATH="$dir/work.sqlite" \
+      run_check_entry "$dir" task-a "$url" > /dev/null 2> "$dir/stderr" || fail "$1: the registration failed: $(cat "$dir/stderr")"
+    assert_grep "pr=$url" "$state/task-a.meta" "$1: the pull request was not recorded"
+  }
+  register first
+  assert_equals "pr record task-a --project sample --url $url --commits $second,$first --json" "$(cat "$dir/recorded" 2>/dev/null)" "the Plan's record"
+  register again
+  assert_grep "--commits $second,$first" "$dir/recorded" "the second registration did not give the same record"
+  : > "$dir/plan-down"
+  register away
+  assert_absent "$dir/recorded" "a Plan that is away was written"
+  assert_grep "the Plan could not be read" "$dir/stderr" "a Plan that is away was not named"
+  rm -f "$dir/plan-down"
+  : > "$dir/old-tool"
+  register old
+  assert_absent "$dir/recorded" "an old command was given an option it does not know"
+  assert_grep "cannot record the commits" "$dir/stderr" "the missing option was not named"
+  rm -f "$dir/old-tool"
+  printf '{"fleetHomes": []}\n' > "$dir/deck/config.json"
+  register outside
+  assert_absent "$dir/recorded" "a home outside the Plan wrote to it"
+  assert_no_grep "plan-checks" "$dir/stderr" "a home outside the Plan was told about it"
+  pass "registering a pull request gives the Plan its commits, and never waits on the Plan"
+}
+
 test_merged_poll_retires_once
+test_registration_gives_the_plan_the_commits
 test_merged_poll_reregistration_after_notification_is_absorbed
 test_merged_poll_retries_a_failed_upward_report
 test_self_merged_lane_is_still_cleaned_up_by_the_poll

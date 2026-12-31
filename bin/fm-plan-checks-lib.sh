@@ -48,6 +48,16 @@
 # about; cleanup leaves it alone, so neither a retry nor removal of the task
 # record repeats the notice.
 #
+# PULL REQUEST. bin/fm-pr-check.sh calls fm_plan_checks_pull_request when it
+# records a task's pull request, again just before the merge. It gives the Plan
+# the pull request with the commits it carries, so a job that waits for this
+# work to merge is found in it by its own commit; the import of this home's
+# records knows no commits, and would send that job back to be done again. The
+# Plan adds the commits to the ones it has and keeps the pull request's state,
+# so a repeat changes nothing. A work-axi whose `pr record --help` lacks
+# --commits, and a Plan that refuses or cannot be reached, get one line on
+# stderr.
+#
 # NEVER BLOCKS. No caller fails on the Plan: the functions return 0, and
 # fm_plan_checks_park returns 2 only to say the Plan could not be reached. A home outside
 # the Plan (bin/fm-plan-parent-lib.sh owns that test, a missing work-axi
@@ -88,6 +98,31 @@ fm_plan_checks_read() {  # <data-dir> <id>
 fm_plan_checks_open() {
   jq -r '.criteria[]? | select(.met_at == null)
     | "\(.position). \(.text | gsub("\\s+"; " "))"' <<<"$FM_PLAN_CHECKS_ITEM" 2>/dev/null
+}
+
+# Record task <id>'s pull request in the Plan with its commits.
+fm_plan_checks_pull_request() {  # <data-dir> <id> <url> <comma-separated-commits>
+  local rc=0 project help out
+  [ -n "$4" ] || return 0
+  fm_plan_checks_read "$1" "$2" || rc=$?
+  [ "$rc" -ne 1 ] || return 0
+  if [ "$rc" -ne 0 ]; then
+    printf 'plan-checks: %s: the Plan could not be read, so it does not know the commits of %s\n' "$2" "$3" >&2
+    return 0
+  fi
+  project=$(jq -r '.project.name // empty' <<<"$FM_PLAN_CHECKS_ITEM")
+  [ -n "$project" ] || project=$(sed -E 's#^https?://[^/]+/##; s#/(-/)?(pull|merge_requests)/.*##' <<<"$3")
+  help=$(fm_run_timed "$FM_PLAN_CHECKS_TIMEOUT" work-axi pr record --help 2>&1) || help=
+  case "$help" in
+    *--commits*) ;;
+    *)
+      printf 'plan-checks: %s: this work-axi cannot record the commits of a pull request; update Quarterdeck, or a job waiting for %s is sent back when it merges\n' "$2" "$3" >&2
+      return 0
+      ;;
+  esac
+  out=$(fm_run_timed "$FM_PLAN_CHECKS_TIMEOUT" work-axi pr record "$2" --project "$project" --url "$3" --commits "$4" --json 2>&1) \
+    || printf 'plan-checks: %s: the Plan did not take the commits of %s: %s\n' "$2" "$3" "$(tr '\n' ' ' <<<"$out" | cut -c1-300)" >&2
+  return 0
 }
 
 # Print the launch-brief section for task <id>, or nothing.

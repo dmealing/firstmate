@@ -36,6 +36,9 @@
 # makes no forge read the merge's own live reads would duplicate.
 # The recorded pr= also frees the task's place in a declared project capacity
 # (bin/fm-project-capacity-lib.sh).
+# Every registration also gives the Plan the pull request with the commits its
+# copy and the recorded head have beyond the base branch (fm_plan_checks_pull_request in
+# bin/fm-plan-checks-lib.sh), best effort; it never refuses the registration.
 # Every successful registration of a ship task, the merge-time re-record
 # included, also refreshes the firstmate-measured provenance beside the task's
 # change digest (fm_change_digest_stamp in bin/fm-change-digest-lib.sh), best
@@ -120,6 +123,8 @@ DEGRADED_WATCH_ENABLED=0
 . "$SCRIPT_DIR/fm-timeout-lib.sh"
 # shellcheck source=bin/fm-change-digest-lib.sh
 . "$SCRIPT_DIR/fm-change-digest-lib.sh"
+# shellcheck source=bin/fm-plan-checks-lib.sh disable=SC1091
+. "$SCRIPT_DIR/fm-plan-checks-lib.sh"
 
 pr_check_reported_url() (  # <status-file>
   local line url rest='' n wait word edge named words waits=()
@@ -820,6 +825,14 @@ fi
   || FM_HOME=$FM_HOME FM_STATE_OVERRIDE=$STATE "$SCRIPT_DIR/fm-fleet-ledger.sh" pr_ready "$ID" "$URL" || true
 fm_change_digest_stamp "${FM_DATA_OVERRIDE:-$FM_HOME/data}" "$ID" "$META" \
   "${FM_CONFIG_OVERRIDE:-$FM_HOME/config}" 2>/dev/null || true
+PLAN_HEADS=(HEAD)
+if [ -n "$PR_HEAD" ] && git -C "$WT" --no-optional-locks cat-file -e "$PR_HEAD^{commit}" 2>/dev/null; then
+  PLAN_HEADS+=("$PR_HEAD")
+fi
+if [ -d "$WT" ] && PLAN_BASE=$(fm_task_base_ref "$META" "$WT" HEAD "${FM_CONFIG_OVERRIDE:-$FM_HOME/config}"); then
+  fm_plan_checks_pull_request "${FM_DATA_OVERRIDE:-$FM_HOME/data}" "$ID" "$URL" \
+    "$(git -C "$WT" --no-optional-locks rev-list "${PLAN_HEADS[@]}" "^$PLAN_BASE" 2>/dev/null | paste -sd, -)"
+fi
 # The contribution observer uses the same authenticated check mechanism and
 # owns verdict freshness, required actors and external feedback separately from
 # the exact merged-state poll. Registration is local and performs no forge read.
