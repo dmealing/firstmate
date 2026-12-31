@@ -575,7 +575,7 @@ if ! done_step follow-ups; then
     "$SCRIPT_DIR/fm-look.sh" book "$DIR" || exit 1
   elif [ "$PREFILTER" = capacity-full ]; then
     # shellcheck disable=SC2046 # Ids are one word each.
-    "$SCRIPT_DIR/fm-followup.sh" defer "$(fm_dispatch_capacity_defer_secs)" $(cat "$DIR/follow-ups" 2>/dev/null) || exit 1
+    "$SCRIPT_DIR/fm-followup.sh" defer "$FM_DISPATCH_DEFER_SECS" $(cat "$DIR/follow-ups" 2>/dev/null) || exit 1
   else
     # What the captain asked or was told may rest on a follow-up, so it is a
     # model's to keep.

@@ -861,9 +861,13 @@ fm_task_inbox_due_action() {  # <state-dir> <task-id>
   dir=$(fm_task_inbox_dir "$1" "$2")
   if ! oldest=$(fm_task_inbox_oldest_unhandled "$1" "$2"); then
     # Normally all absent; test first so an idle poll forks no rm per task.
-    for mark in "$dir/.ring-state" "$dir/.escalated" "$dir/.busy-state" "$dir/.quiet-told" "$dir/.agy-look"; do
+    for mark in "$dir/.ring-state" "$dir/.escalated" "$dir/.busy-state" "$dir/.quiet-told"; do
       if [ -e "$mark" ] || [ -L "$mark" ]; then rm -f "$mark" 2>/dev/null || true; fi
     done
+    # A queued doorbell may name a fire-and-forget record, which the ladder skips.
+    if [ -e "$dir/.agy-look" ] && ! fm_task_inbox_oldest_waking "$1" "$2" >/dev/null; then
+      rm -f "$dir/.agy-look" 2>/dev/null || true
+    fi
     # The one retry ring exists only while config/wait-no-turns is present, or
     # for a ring a busy agy pane put off. Otherwise a mark is left untouched and
     # the inbox stays quiet.

@@ -230,15 +230,15 @@ printf '2\n' > "$FM_HOME/config/lane-capacity"
 printf 'kind=ship\nproject=demo\nharness=claude\nwindow=firstmate:fm-beta\nworktree=%s\n' "$CREW_WT" > "$S/beta.meta"
 followup add --id stuck-work-check --at 1 --consider 'Check whether queued work can be dispatched' >/dev/null || fail "add stuck-work-check failed"
 before_now=$(date +%s)
-FM_DISPATCHER_CAPACITY_DEFER_SECS=600 run_crew_dispatcher || fail "cap-lane-full pass failed"
+run_crew_dispatcher || fail "cap-lane-full pass failed"
 is "$(engine_calls) $(queued) $(event_count)" '0 0 0' "stuck-work-check at lane cap starts no model turn"
 is "$(journal | jq -r '.class + " " + .rule + " " + (.attempts | tostring)')" 'script follow-up-due 0' "capacity deferral journals script decision"
 [ -f "$S/dispatch/followups/stuck-work-check.json" ] || fail "deferred follow-up was dropped instead of re-booked"
 is "$(jq -r '.queued // "none"' "$S/dispatch/followups/stuck-work-check.json")" none "deferred follow-up cleared queued flag"
 new_at=$(jq -r '.at' "$S/dispatch/followups/stuck-work-check.json")
-[ "$new_at" -ge $((before_now + 595)) ] || fail "deferred follow-up was not pushed into the future (got $new_at vs $before_now)"
+[ "$new_at" -ge $((before_now + 895)) ] || fail "deferred follow-up was not pushed into the future (got $new_at vs $before_now)"
 # Next pass does not re-queue it prematurely
-FM_DISPATCHER_CAPACITY_DEFER_SECS=600 run_crew_dispatcher || fail "second pass after deferral failed"
+run_crew_dispatcher || fail "second pass after deferral failed"
 is "$(engine_calls) $(queued)" '0 0' "deferred follow-up waits until its new due time"
 pass "stuck-work-check follow-up at lane capacity defers by script without invoking a model"
 
@@ -249,7 +249,7 @@ git -C "$FM_HOME/projects/demo" init -q
 printf 'demo 1\n' > "$FM_HOME/config/project-capacity"
 printf 'kind=ship\nproject=%s\nharness=claude\nwindow=firstmate:fm-alpha\nworktree=%s\n' "$FM_HOME/projects/demo" "$CREW_WT" > "$S/alpha.meta"
 followup add --id capacity-fill-1 --at 1 --consider 'Check if project capacity opened up to dispatch queued work' >/dev/null || fail "add capacity-fill-1 failed"
-FM_DISPATCHER_CAPACITY_DEFER_SECS=600 run_crew_dispatcher || fail "cap-project-full pass failed"
+run_crew_dispatcher || fail "cap-project-full pass failed"
 is "$(engine_calls) $(queued)" '0 0' "capacity-fill at project cap starts no model turn"
 [ -f "$S/dispatch/followups/capacity-fill-1.json" ] || fail "project-cap deferred follow-up missing"
 is "$(jq -r '.queued // "none"' "$S/dispatch/followups/capacity-fill-1.json")" none "project-cap follow-up cleared queued flag"
@@ -347,19 +347,14 @@ wake signal alpha.status 'signal: alpha.status'
 dispatcher once || fail "expired done-review pass failed"
 is "$(engine_calls) $(queued)" '3 0' "done-review past dedup window invokes a model"
 
-# 3d. Disabled dedup (FM_DISPATCHER_DONE_DEDUP_SECS=0) -> invokes model
-wake signal alpha.status 'signal: alpha.status'
-FM_DISPATCHER_DONE_DEDUP_SECS=0 dispatcher once || fail "disabled done-review dedup pass failed"
-is "$(engine_calls) $(queued)" '4 0' "FM_DISPATCHER_DONE_DEDUP_SECS=0 disables suppression"
-
-# 3e. Replaced status file with identical byte size (new inode/ident) -> invokes model
+# 3d. Replaced status file with identical byte size (new inode/ident) -> invokes model
 cp "$S/alpha.status" "$S/alpha.status.new"
 mv -f "$S/alpha.status.new" "$S/alpha.status"
 wake signal alpha.status 'signal: alpha.status'
 dispatcher once || fail "replaced status file pass failed"
-is "$(engine_calls) $(queued)" '5 0' "replaced status file of identical size invokes a model"
+is "$(engine_calls) $(queued)" '4 0' "replaced status file of identical size invokes a model"
 
-# 3f. Two unusable attempts (give-up) do NOT write done-reviewed
+# 3e. Two unusable attempts (give-up) do NOT write done-reviewed
 new_home done-dedup-gaveup
 echo silent > "$FM_HOME/stub-mode"
 say_status alpha 'done [at=1]: built it'
@@ -417,7 +412,7 @@ pass "pre-filtered stale-peek recovers cleanly from a crash at every settle step
 setup_crew_env defer-safety
 printf '1\n' > "$FM_HOME/config/lane-capacity"
 followup add --id stuck-work-check --at 1 --consider 'Check whether queued work can be dispatched' >/dev/null || fail "add failed"
-FM_DISPATCHER_CAPACITY_DEFER_SECS=600 FM_DECISION_CRASH_AFTER=follow-ups run_crew_dispatcher 2>/dev/null
+FM_DECISION_CRASH_AFTER=follow-ups run_crew_dispatcher 2>/dev/null
 is "$(engine_calls) $(queued)" '0 1' "crash after defer: zero model calls, row still queued"
 first_at=$(jq -r '.at' "$S/dispatch/followups/stuck-work-check.json")
 # Out-of-order: queue-due runs BEFORE ack while deferred follow-up is unqueued and in the future
@@ -425,13 +420,13 @@ followup queue-due || fail "queue-due before ack failed"
 [ -f "$S/dispatch/followups/stuck-work-check.json" ] || fail "queue-due before ack deleted deferred follow-up"
 is "$(jq -r '.queued // "none"' "$S/dispatch/followups/stuck-work-check.json")" none "queue-due before ack did not re-queue deferred follow-up"
 # Same step twice: running defer again on an already-unqueued follow-up is a no-op
-FM_DISPATCHER_CAPACITY_DEFER_SECS=900 followup defer 900 stuck-work-check || fail "repeat defer failed"
+followup defer 900 stuck-work-check || fail "repeat defer failed"
 is "$(jq -r '.at' "$S/dispatch/followups/stuck-work-check.json")" "$first_at" "repeat defer changed .at on an already-deferred follow-up"
 # Out-of-order: defer on a missing follow-up exits 0 cleanly
 followup defer 600 nonexistent-followup || fail "defer on missing follow-up failed"
 # Resume after crash: finishes journal + ack with zero model calls and preserves first_at
 rm -f "$S"/dispatch/events/*/not-before
-FM_DISPATCHER_CAPACITY_DEFER_SECS=600 run_crew_dispatcher || fail "recovery after defer crash failed"
+run_crew_dispatcher || fail "recovery after defer crash failed"
 is "$(engine_calls) $(queued) $(journal_count) $(event_count)" '0 0 1 0' "defer crash recovery finished cleanly"
 is "$(jq -r '.at' "$S/dispatch/followups/stuck-work-check.json")" "$first_at" "defer crash recovery did not re-shift .at"
 pass "follow-up defer record is safe under twice, out-of-order queue-due/missing, and crash halfway"

@@ -32,40 +32,19 @@
 #      state/dispatch/done-reviewed/<task>.json at the exact same status-file
 #      byte size and file identity (with zero unread status bytes and no open
 #      decisions) is settled mechanically without starting a second model turn.
-#
-# Settings:
-#   FM_DISPATCHER_CAPACITY_DEFER_SECS  default deferral window in seconds for
-#                                      capacity-full follow-ups (default 900)
-#   FM_DISPATCHER_DONE_DEDUP_SECS      recency window in seconds for suppressing
-#                                      redundant done-review wakes (default
-#                                      14400; 0 disables)
 
 _FM_DISPATCH_PREFILTER_LIB_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 
-_fm_prefilter_uint() {  # <value> <default>
-  case "${1:-}" in
-    ''|*[!0-9]*) printf '%s\n' "$2" ;;
-    *) printf '%s\n' "$1" ;;
-  esac
-}
-
-fm_dispatch_capacity_defer_secs() {
-  local v
-  v=$(_fm_prefilter_uint "${FM_DISPATCHER_CAPACITY_DEFER_SECS:-}" 900)
-  [ "$v" -gt 0 ] || v=900
-  printf '%s\n' "$v"
-}
-
-fm_dispatch_done_dedup_secs() {
-  _fm_prefilter_uint "${FM_DISPATCHER_DONE_DEDUP_SECS:-}" 14400
-}
+# shellcheck disable=SC2034 # Read by bin/fm-decision.sh.
+FM_DISPATCH_DEFER_SECS=900
+FM_DISPATCH_DEDUP_SECS=14400
 
 # Record that a real model decision reviewed <task>'s status file through the
 # size and identity recorded in <cursor-file>. Monotonic per file identity: an
 # out-of-order older event with a smaller byte offset never regresses a newer
 # record for the same file identity. Safe to repeat and atomic on disk.
 fm_dispatch_record_done_review() {  # <state-dir> <task> <event-id> <cursor-file>
-  local state_dir=$1 task=$2 event_id=$3 cursor_file=$4 dir file size ident now existing tmp dedup_secs
+  local state_dir=$1 task=$2 event_id=$3 cursor_file=$4 dir file size ident now existing tmp
   case "$task" in ''|-|.*|*[!A-Za-z0-9._-]*) return 0 ;; esac
   [ -s "$cursor_file" ] || return 0
   IFS=$'\t' read -r _ size ident < "$cursor_file" || return 0
@@ -94,10 +73,7 @@ fm_dispatch_record_done_review() {  # <state-dir> <task> <event-id> <cursor-file
     return 1
   fi
   mv -f "$tmp" "$file" || { rm -f "$tmp"; return 1; }
-  dedup_secs=$(fm_dispatch_done_dedup_secs)
-  if [ "$dedup_secs" -gt 0 ]; then
-    find "$dir" -name '*.json' -mmin "+$((dedup_secs / 60 + 1))" -exec rm -f {} + 2>/dev/null || true
-  fi
+  find "$dir" -name '*.json' -mmin "+$((FM_DISPATCH_DEDUP_SECS / 60 + 1))" -exec rm -f {} + 2>/dev/null || true
   return 0
 }
 
@@ -374,16 +350,13 @@ _fm_prefilter_capacity_followup() {
 
 # Filter 3: redundant done-review suppression.
 _fm_prefilter_redundant_done_review() {
-  local dedup_secs rec now snap cur_bytes cur_ident kind prior_event prior_bytes
+  local rec now snap cur_bytes cur_ident kind prior_event prior_bytes
   [ "$RULE" = done-review ] || return 1
   [ -n "$TASK" ] && [ "$TASK" != - ] || return 1
   [ -n "$STATUS_FILE" ] && [ -f "$STATUS_FILE" ] && [ ! -L "$STATUS_FILE" ] || return 1
   [ ! -s "$DIR/follow-ups" ] || return 1
   [ -s "$DIR/queue" ] || return 1
   awk -F '\t' -v key="$TASK.status" '!($3 == "signal" && $4 == key) { bad = 1 } END { exit bad || !NR }' "$DIR/queue" || return 1
-
-  dedup_secs=$(fm_dispatch_done_dedup_secs)
-  [ "$dedup_secs" -gt 0 ] || return 1
 
   rec="$STATE/dispatch/done-reviewed/$TASK.json"
   [ -s "$rec" ] && [ ! -L "$rec" ] || return 1
@@ -402,7 +375,7 @@ _fm_prefilter_redundant_done_review() {
   [ -n "$cur_ident" ] || return 1
 
   now=$(date +%s)
-  jq -en --slurpfile r "$rec" --argjson now "$now" --argjson limit "$dedup_secs" \
+  jq -en --slurpfile r "$rec" --argjson now "$now" --argjson limit "$FM_DISPATCH_DEDUP_SECS" \
     --argjson bytes "$cur_bytes" --arg ident "$cur_ident" '
     ($r[0] | type) == "object"
     and ($r[0].at | type) == "number"

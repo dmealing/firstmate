@@ -60,7 +60,7 @@
 #          With `questions=plan`, record a hold on a task in the Plan with what
 #          ends it, or lift its holds of one kind (`parked` unless named);
 #          without it, do nothing. A task the Plan does not know is left
-#          to the Plan refresh.
+#          to the Plan refresh. A refusal by the Plan exits 2.
 # note     Refresh one task's item after a reconcile note, replacing its result
 #          line with `still open (checked <date>): <note>`.
 # fyi      Post one FYI item that asks nothing, keyed fm-news:<home-id>:<id>,
@@ -848,6 +848,10 @@ save_work_hold() {  # <task-id> <work-axi-args>...
   [ "$PLAN_ON" = 1 ] || return 0
   fm_quarterdeck_slug_valid "$id" || die "invalid task id: $id"
   fm_plan_write "${args[0]}" "work:$id" '{}' "${args[@]}" || rc=$?
+  if [ "$rc" -eq 2 ]; then
+    printf 'fm-quarterdeck: the hold on %s was refused: %s\n' "$id" "${FM_PLAN_REFUSAL_ERROR:-$FM_PLAN_WRITE_ERROR}" >&2
+    exit 2
+  fi
   [ "$rc" -eq 0 ] || [ "$rc" -eq 3 ] || die "the hold on $id could not be saved: $FM_PLAN_WRITE_ERROR"
 }
 

@@ -1268,6 +1268,19 @@ test_queued_agy_doorbell_is_cleared_once() {
   pass "watcher: a queued agy doorbell on an unchanged screen is interrupted and submitted once"
 }
 
+test_queued_agy_doorbell_for_a_one_time_message_is_cleared() {
+  local dir rec line
+  dir=$(agy_case agy-one-time)
+  mv "$dir/state/t1.inbox/001.msg" "$dir/state/t1.inbox/handled/"
+  rec=$(inbox_lib "$dir/state" fm_task_inbox_write "$dir/state" t1 nudge fire-and-forget)
+  line=$(inbox_lib "$dir/state" fm_task_inbox_doorbell_line "$rec")
+  agy_screen "$(agy_composer_row "$line")" '' > "$dir/restored.capture"
+  agy_look "$dir"; agy_look "$dir"
+  [ "$(cat "$dir/control.log")" = 't1 interrupt' ] || fail "expected one interrupt, got: $(cat "$dir/control.log")"
+  [ "$(cat "$dir/keys.log")" = Enter ] || fail "expected one Enter, got: $(cat "$dir/keys.log")"
+  pass "watcher: a queued agy doorbell for a one-time message is cleared too"
+}
+
 test_repeated_agy_doorbells_are_submitted_together() {
   local dir line
   dir=$(agy_case agy-twice)
@@ -2071,6 +2084,7 @@ test_ring_leaves_a_busy_agy_pane_alone
 test_ring_reaches_a_parked_agy_mate
 test_fire_and_forget_put_off_by_busy_agy_rings_later
 test_queued_agy_doorbell_is_cleared_once
+test_queued_agy_doorbell_for_a_one_time_message_is_cleared
 test_repeated_agy_doorbells_are_submitted_together
 test_working_agy_pane_is_never_interrupted
 test_failed_agy_recovery_reports_once

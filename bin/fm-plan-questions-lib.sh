@@ -242,7 +242,7 @@ fm_plan_apply() {  # <line>
 # Plan takes no pause on finished work, now or later, so that is a refusal
 # (return 2); its text names the command for what the work waits for instead.
 fm_plan_apply_hold() {  # hold <task-id> <kind> --reason <r> [--until <day>] [--asked <words> | --stopped-by-team]
-  local task=$2 kind=$3 reason='' until='' asked='' basis=0 open ids id rc=0
+  local task=$2 kind=$3 reason='' until='' asked='' basis=0 open ids id kept='' rc=0
   local -a call=("$@")
   shift 3
   while [ "$#" -gt 0 ]; do
@@ -254,7 +254,7 @@ fm_plan_apply_hold() {  # hold <task-id> <kind> --reason <r> [--until <day>] [--
     esac
     shift
   done
-  open=$(jq -c --arg kind "$kind" '[.holds[]? | select(.released_at == null and (.kind | IN("parked", "future", $kind)))]' \
+  open=$(jq -c --arg kind "$kind" '[.holds[]? | select(.released_at == null and (.kind | IN("parked", "future", "external", $kind)))]' \
     <<<"$FM_PLAN_WRITE_OUT" 2>/dev/null) || open='[]'
   # A line saved before a pause had to say who stopped it and until when.
   if [ "$kind" = parked ] && [ "$basis" = 0 ]; then
@@ -269,21 +269,23 @@ fm_plan_apply_hold() {  # hold <task-id> <kind> --reason <r> [--until <day>] [--
     def same: .kind == $kind and .reason == $reason and (.until // "") == $until and ($asked == "" or .asked == $asked);
     if any(.[]; same) then "same" else empty end,
     (.[] | select((same | not) and ($asked != "" or .asked == null)) | .id // empty)' <<<"$open")
-  for id in $ids; do
-    [ "$id" != same ] || continue
-    fm_plan_call work-axi release "$task" --id "$id" --json || return 1
-  done
   if [[ $'\n'"$ids"$'\n' == *$'\nsame\n'* ]]; then
     FM_PLAN_WRITE_OUTCOME=already_recorded
-    return 0
+  else
+    fm_plan_call work-axi "${call[@]}" --json || rc=$?
+    case "$rc:$FM_PLAN_WRITE_OUT" in
+      0:*) ;;
+      *'has come already'*) FM_PLAN_WRITE_OUTCOME=ended; rc=0 ;;
+      *'parked hold is not allowed'* | *'cannot take a parked hold'*) rc=2 ;;
+    esac
+    [ "$rc" -eq 0 ] || return "$rc"
+    kept=$(jq -r '.hold.id // empty' <<<"$FM_PLAN_WRITE_OUT" 2>/dev/null) || kept=''
   fi
-  fm_plan_call work-axi "${call[@]}" --json || rc=$?
-  case "$rc:$FM_PLAN_WRITE_OUT" in
-    0:*) ;;
-    *'has come already'*) FM_PLAN_WRITE_OUTCOME=ended; rc=0 ;;
-    *'parked hold is not allowed'* | *'cannot take a parked hold'*) rc=2 ;;
-  esac
-  return "$rc"
+  # Only now: a refused hold leaves the earlier ones as they were.
+  for id in $ids; do
+    [ "$id" != same ] && [ "$id" != "$kept" ] || continue
+    fm_plan_call work-axi release "$task" --id "$id" --json || return 1
+  done
 }
 
 # A question refused because the Plan already holds its key, whatever has

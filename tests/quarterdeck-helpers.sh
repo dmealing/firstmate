@@ -561,6 +561,7 @@ case "$cmd" in
   hold)
     known "$ref"
     refuse() { jq -cn --arg e "$1" '{error: $e}'; exit 2; }
+    [ ! -f "$home/hold-refuse" ] || refuse "$(cat "$home/hold-refuse")"
     [ -z "${f[until]:-}" ] || [[ "${f[until]}" > "$(date +%Y-%m-%d)" ]] || refuse "--until ${f[until]} has come already: give a later day"
     [ -n "${f[until]:-}" ] || { [ -n "${f[asked]:-}" ] && [ "${f[kind]}" != external ]; } || refuse 'a hold needs what ends it'
     [ "${f[kind]}" != parked ] || [ -n "${f[team]:-}${f[asked]:-}" ] || refuse 'a parked hold needs who stopped it'

@@ -554,13 +554,19 @@ plan_refresh() {
 # Run tasks-axi as given and exit with its status.
 change_backlog() {
   local rc=0
+  # The Plan is asked first, so a hold it refuses never reaches the list.
+  if [ "${#PLAN_HOLD[@]}" -gt 0 ] && [ "${guard_state:-done}" != "done" ]; then
+    (cd "$CALLER_DIR" && FM_HOME="$FM_HOME" FM_DATA_OVERRIDE="$DATA" \
+      "$SCRIPT_DIR/fm-quarterdeck.sh" "${PLAN_HOLD[@]}" >/dev/null) || rc=$?
+    case "$rc" in
+      0) ;;
+      2) fail "$guard_id was not held: the Plan refused it for the reason above" ;;
+      *) printf 'fm-tasks-axi: warning: the hold on %s could not be saved to the Plan\n' "$guard_id" >&2 ;;
+    esac
+    rc=0
+  fi
   tasks-axi "${ARGS[@]}" || rc=$?
   if [ "$rc" -eq 0 ]; then
-    if [ "${#PLAN_HOLD[@]}" -gt 0 ]; then
-      (cd "$CALLER_DIR" && FM_HOME="$FM_HOME" FM_DATA_OVERRIDE="$DATA" \
-        "$SCRIPT_DIR/fm-quarterdeck.sh" "${PLAN_HOLD[@]}" >/dev/null) \
-        || printf 'fm-tasks-axi: warning: the hold on %s is in the list but could not be saved to the Plan\n' "$guard_id" >&2
-    fi
     if [ "${ARGS[0]}" = unhold ] && [ "$guard_help" = 0 ] && [ -n "$guard_id" ]; then
       unhold_kind=parked
       case "$FM_BACKLOG_ROW_HOLD_KIND" in future|external) unhold_kind=$FM_BACKLOG_ROW_HOLD_KIND ;; esac

@@ -216,6 +216,44 @@ test_a_pause_without_an_end_is_refused_before_anything_changes() {
   pass "a pause that names nothing to end it is refused before anything changes"
 }
 
+test_a_refused_pause_fails_and_leaves_both_lists_as_they_were() {
+  local home before out command why='record the bundle it waits for instead'
+  home=$(plan_home pause-refused work-a)
+  add_work "$home" work-a
+  in_plan "$home" captain pause work-a --reason "after the move" --until 2099-01-01 >/dev/null || fail "the pause failed"
+  before=$(cat "$home/data/backlog.md")
+  printf 'work-a is finished work and cannot take a parked hold: %s\n' "$why" > "$home/hold-refuse"
+  for command in "captain pause work-a" "run_list_command hold work-a --kind parked"; do
+    # shellcheck disable=SC2086 # each case is its own words
+    ! out=$(in_plan "$home" ${command%% *} ${command#* } --reason "for the bundle" --until 2099-02-01 2>&1) \
+      || fail "$command took a refused pause: $out"
+    assert_contains "$out" "$why" "$command does not say what to record instead"
+    assert_not_contains "$out" "retries" "$command promises a retry of a refused pause"
+  done
+  assert_equals "$before" "$(cat "$home/data/backlog.md")" "a refused pause changed the list"
+  assert_equals "after the move" "$(plan_open_holds "$home" work-a)" "a refused pause changed the Plan"
+  [ ! -s "$home/state/plan-waiting.jsonl" ] || fail "a refused pause waits to be tried again"
+  pass "a pause the Plan refuses fails in both commands and leaves the earlier hold"
+}
+
+test_a_refused_reask_keeps_a_put_off_question_whose_day_came() {
+  local home out show
+  home=$(plan_home refuse-put-off work-a)
+  add_work "$home" work-a
+  ask_on "$home" work-a >/dev/null || fail "the hold failed"
+  in_plan "$home" captain hold work-a --reason "$QUESTION" --needs decision --until 2020-01-01 >/dev/null || fail "putting it off failed"
+  refuse_plan "$home"
+  ! out=$(in_plan "$home" captain hold work-a --reason "Which way, after all?" --needs decision \
+    --option north --option south --recommend north 2>&1) \
+    || fail "a refused question was taken: $out"
+  assert_contains "$out" "the earlier question still stands" "the refusal says nothing waits"
+  show=$(in_plan "$home" run_list_command show work-a --full)
+  assert_contains "$show" "hold_kind: captain" "the earlier question lost its hold"
+  assert_contains "$show" "$QUESTION" "the earlier question lost its words"
+  assert_contains "$show" "2020-01-01" "the earlier question lost its day"
+  pass "a refused second question keeps the put-off question whose day has come"
+}
+
 test_a_pause_that_waits_past_its_day_ends() {
   local home
   home=$(plan_home pause-late work-a work-b)
@@ -260,6 +298,9 @@ test_real_plan_takes_every_pause_first_time() {
   tasks_wrapper unhold work-listed >/dev/null || fail "lifting the external hold failed"
   assert_equals '[]' "$(open_hold work-listed)" "the lifted external hold"
   tasks_wrapper hold work-listed --reason "the supplier" --kind external --until 2099-01-01 >/dev/null || fail "the second external hold failed"
+  in_plan "$home" captain pause work-listed --reason "after the supplier" --until 2099-01-01 >/dev/null || fail "pausing externally held work failed"
+  assert_equals '[{"kind":"parked","reason":"after the supplier","asked":null,"dated":true}]' "$(open_hold work-listed)" "the external hold a pause took the place of"
+  tasks_wrapper hold work-listed --reason "the supplier" --kind external --until 2099-01-01 >/dev/null || fail "the third external hold failed"
   ask_on "$home" work-listed >/dev/null || fail "asking on externally held work failed"
   assert_equals '[]' "$(open_hold work-listed)" "the external hold a question took the place of"
   ask_on "$home" work-park >/dev/null || fail "asking failed"
@@ -900,6 +941,8 @@ test_settling_leaves_work_open
 test_question_only_row_closes
 test_pause_and_park_reach_the_plan
 test_a_pause_without_an_end_is_refused_before_anything_changes
+test_a_refused_pause_fails_and_leaves_both_lists_as_they_were
+test_a_refused_reask_keeps_a_put_off_question_whose_day_came
 test_a_pause_that_waits_past_its_day_ends
 test_real_plan_takes_every_pause_first_time
 test_real_plan_keeps_a_parked_job_planned

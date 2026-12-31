@@ -529,6 +529,7 @@ questions_in_plan() {
 
 # Opt-in Quarterdeck (docs/quarterdeck.md) is a view rebuilt from
 # this backlog, so a failure to update it is reported and never fatal.
+QUARTERDECK_REFUSED=0
 quarterdeck_page() {  # <subcommand> <args...>
   local rc=0
   quarterdeck_enabled || return 0
@@ -537,6 +538,7 @@ quarterdeck_page() {  # <subcommand> <args...>
   case "$rc" in
     0) ;;
     2)
+      QUARTERDECK_REFUSED=1
       case "$1" in
         work-*) printf 'actionable: Quarterdeck refused %s %s for the reason above; correct what it names and give the command again\n' "$1" "${2:-}" >&2 ;;
         *) printf 'actionable: Quarterdeck refused %s %s for the reason above; correct the question and ask again\n' "$1" "${2:-}" >&2 ;;
@@ -2232,7 +2234,8 @@ command_hold() {
       || fail "task $id is already closed; a new captain call needs its own task"
     existing_hold_kind=$(show_field_value "$show" hold_kind)
     existing_held=$(show_field_value "$show" held)
-    if [ "$existing_held" = yes ]; then
+    # A put-off captain question is still open once its day has come.
+    if [ "$existing_held" = yes ] || [ "$existing_hold_kind" = captain ]; then
       existing_stored_reason=$(show_field_value "$show" hold_reason)
       existing_until=$(show_field_value "$show" hold_until)
     fi
@@ -2359,7 +2362,7 @@ $(local_pictures "$(sed -n 's/^Recommendation: //p' <<<"$header")")"
     DECISION_DIGEST=$(sha256_text "$DECISION_TEXT")
     RESOLUTION_BY=$(default_supervisor_actor)
     if ! ( write_resolution_record "$id" reconciled "$(show_field "$show" body)" ); then
-      if [ "$preserve_hold_set" = 1 ]; then
+      if [ "$existing_hold_kind" = captain ]; then
         if [ -n "$existing_until" ]; then
           tasks_axi hold "$id" --reason "$existing_stored_reason" --kind captain --until "$existing_until" >/dev/null 2>&1 || true
         else
@@ -2410,29 +2413,37 @@ $(local_pictures "$(sed -n 's/^Recommendation: //p' <<<"$header")")"
       # Quarterdeck explicitly refused the question: undo the backlog change so
       # no hold or newly created row is left behind. fm-quarterdeck.sh already
       # printed the refusal reason to stderr.
+      local left='nothing waits for the captain' still='its captain hold is still there'
       if [ "${#row_mark[@]}" -gt 0 ]; then
         if ! tasks_axi rm "$id" >/dev/null 2>&1; then
           if tasks_axi unhold "$id" >/dev/null 2>&1; then
             printf 'actionable: the question was refused but its new task %s could not be removed; it is left unheld in the backlog\n' "$id" >&2
           else
+            left=$still
             printf 'actionable: the question was refused but the captain hold on new task %s is STILL THERE; remove the task from the backlog root with: tasks-axi rm %s\n' "$id" "$id" >&2
           fi
         fi
-      elif [ "$existing_held" = yes ] && ! { [ "$existing_hold_kind" = captain ] && waiting_line_refused "$earlier_line"; }; then
+      elif { [ "$existing_held" = yes ] || [ "$existing_hold_kind" = captain ]; } && ! { [ "$existing_hold_kind" = captain ] && waiting_line_refused "$earlier_line"; }; then
         local -a rehold=(hold "$id" --reason "$existing_stored_reason" --kind "$existing_hold_kind")
         [ -z "$existing_until" ] || rehold+=(--until "$existing_until")
-        tasks_axi "${rehold[@]}" >/dev/null 2>&1 \
-          || printf 'actionable: the question was refused but its captain hold on task %s is STILL THERE; put the earlier hold back from the backlog root with: tasks-axi %s\n' "$id" "$(printf '%q ' "${rehold[@]}")" >&2
+        if ! tasks_axi "${rehold[@]}" >/dev/null 2>&1; then
+          left=$still
+          printf 'actionable: the question was refused but its captain hold on task %s is STILL THERE; put the earlier hold back from the backlog root with: tasks-axi %s\n' "$id" "$(printf '%q ' "${rehold[@]}")" >&2
+        elif [ "$existing_hold_kind" = captain ]; then
+          left='the earlier question still stands'
+        fi
         restore_hold_body "$id" "$original_body" || true
       else
         # Nothing held the task before, or only a question refused just now.
-        [ "$existing_held" != yes ] \
+        [ "$existing_held" != yes ] && [ "$existing_hold_kind" != captain ] \
           || original_body=$(fm_backlog_body_without_hold "$(decode_shown_value "$original_body")" | jq -Rs 'rtrimstr("\n")')
-        tasks_axi unhold "$id" >/dev/null 2>&1 \
-          || printf 'actionable: the question was refused but the captain hold on task %s is STILL THERE; lift it from the backlog root with: tasks-axi unhold %s\n' "$id" "$id" >&2
+        if ! tasks_axi unhold "$id" >/dev/null 2>&1; then
+          left=$still
+          printf 'actionable: the question was refused but the captain hold on task %s is STILL THERE; lift it from the backlog root with: tasks-axi unhold %s\n' "$id" "$id" >&2
+        fi
         restore_hold_body "$id" "$original_body" || true
       fi
-      printf 'fm-captain-hold: the question on %s was refused for the reason above and nothing waits for the captain; correct the question and ask again\n' "$id" >&2
+      printf 'fm-captain-hold: the question on %s was refused for the reason above and %s; correct the question and ask again\n' "$id" "$left" >&2
       CAPTAIN_BACKLOG_CHANGED=0
       exit 1
     elif [ "$publish_rc" -ne 0 ]; then
@@ -3431,6 +3442,11 @@ command_pause() {
   hold_kind=$(show_field_value "$show" hold_kind)
   [ "$hold_kind" != captain ] \
     || fail "task $id is under an open captain hold; answer it or park it first so pausing does not silently withdraw a question"
+  if [ -n "$ask_words" ]; then ends=(--asked "$ask_words"); else ends=(--stopped-by-team); fi
+  [ -z "$until" ] || ends+=(--until "$until")
+  # The Plan is asked first, so a pause it refuses leaves the list as it was.
+  quarterdeck_page work-hold "$id" "$reason" "${ends[@]}"
+  [ "$QUARTERDECK_REFUSED" = 0 ] || fail "task $id was not paused: the Plan refused it for the reason above"
   if [ -n "$until" ]; then
     tasks_axi hold "$id" --reason "$stored_reason" --kind parked --until "$until" >/dev/null \
       || fail "could not pause task $id"
@@ -3440,9 +3456,6 @@ command_pause() {
   fi
   task_show_or_fail "$id" "task $id disappeared while pausing it"
   [ "$(show_field_value "$show" hold_kind)" = parked ] || fail "task $id did not retain its parked hold"
-  if [ -n "$ask_words" ]; then ends=(--asked "$ask_words"); else ends=(--stopped-by-team); fi
-  [ -z "$until" ] || ends+=(--until "$until")
-  quarterdeck_page work-hold "$id" "$reason" "${ends[@]}"
   printf 'paused: %s\n' "$id"
 }
 
