@@ -126,7 +126,9 @@
 #     instead. Any other hold stays: one a lead or the
 #     captain set, a kept branch with its own reason, every dated one, and the
 #     hold on a row that cleanup itself had to file, which nobody approved;
-#   - a `ref=<path>` pointer is taken out of the reason of a hold that stays.
+#   - a `ref=<path>` pointer is taken out of the reason of a hold that stays;
+#   - a job its cleanup parked while the Plan was away, or before cleanup told
+#     the Plan, goes back to `planned` there (bin/fm-plan-checks-lib.sh PARK).
 # A Queued row that `tasks-axi ready` lists (unblocked, unheld, no active date
 # gate) is progressing while this home is on hold, while the Plan refuses its
 # start, or else only while capacity is genuinely full:
@@ -296,6 +298,8 @@ done
 . "$SCRIPT_DIR/fm-agent-process-lib.sh"
 # shellcheck source=bin/fm-plan-start-lib.sh
 . "$SCRIPT_DIR/fm-plan-start-lib.sh"
+# shellcheck source=bin/fm-plan-checks-lib.sh
+. "$SCRIPT_DIR/fm-plan-checks-lib.sh"
 # Shorter than a spawn's bound: the heartbeat bounds the whole sweep.
 FM_PLAN_START_TIMEOUT=5
 export FM_PLAN_READY_TIMEOUT=10
@@ -726,8 +730,12 @@ archived_wait_line() {  # <id>
 # Settle Queued rows whose worker is gone ("Rows a closed worker left" in the
 # header). Repeat-safe: each step acts only on what is still wrong.
 settle_parked_rows() {
-  local rows id kind held hold_kind hold_until hold_reason reason clean wait_line said until flags rewritten=0
+  local rows label stages='' id kind held hold_kind hold_until hold_reason reason clean wait_line said until flags rewritten=0
   rows=$(tasks_axi list --state queued --fields held,hold_kind,hold_until,hold_reason --limit 100000 2>/dev/null) || return 0
+  if label=$(FM_PLAN_HOME_LABEL_TIMEOUT=5 fm_plan_home_label "$HOME_DIR" "$DATA" 2>/dev/null); then
+    stages=$(fm_run_timed "$FM_PLAN_READY_TIMEOUT" work-axi list --home "$label" --level task --json 2>/dev/null </dev/null \
+      | jq -r '.items[]? | select(.stage | IN("building", "validating", "review", "failed")) | .key' 2>/dev/null) || stages=''
+  fi
   while IFS=$'\t' read -r id kind _repo held hold_kind hold_until hold_reason; do
     case "$kind" in ship|scout) ;; *) continue ;; esac
     fm_task_id_path_safe "$id" && [ ! -e "$STATE/$id.meta" ] && [ ! -e "$STATE/$id.backlog-close" ] || continue
@@ -756,6 +764,9 @@ settle_parked_rows() {
       if [ -n "$flags" ] && clean=$(fm_hold_reason_encode "$clean"); then
         ! fm_backlog_mutate "$DATA" hold "$id" --kind parked --reason "$clean" ${until:+--until "$until"} || rewritten=1
       fi
+    fi
+    if [ -n "$stages" ] && grep -Fxq -- "$id" <<<"$stages"; then
+      fm_plan_checks_park "$DATA" "$STATE" "$id" quiet || stages=
     fi
   done < <(printf '%s\n' "$rows" | listing_rows tasks 4)
   [ "$rewritten" = 0 ] || FM_HOME="$HOME_DIR" FM_STATE_OVERRIDE="$STATE" FM_DATA_OVERRIDE="$DATA" "$SCRIPT_DIR/fm-plan-refresh.sh" || true

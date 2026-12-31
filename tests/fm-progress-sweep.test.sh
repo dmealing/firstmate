@@ -1188,6 +1188,39 @@ test_clear_ends_only_the_closed_workers_own_pause() {
   pass "clear: a closed worker's own pause ends; a lead's hold, a kept branch's reason, and a dated wait stay"
 }
 
+test_clear_tells_the_plan_about_jobs_parked_before() {
+  local home
+  home=$(setup_clear_home clear-plan-parked)
+  seed_plan "$home"
+  cat > "$home/fakebin/work-axi" <<'SH'
+#!/usr/bin/env bash
+home=$(cd "$(dirname "$0")/.." && pwd)
+case "$1" in
+  home) printf '{"homes":[]}\n' ;;
+  may-start) printf '{"known":true,"may_start":true,"reason":""}\n' ;;
+  list) jq -n --arg s "$(cat "$home/stage")" '{items:[{key:"old-park",stage:$s}]}' ;;
+  show) jq -n --arg s "$(cat "$home/stage")" '{item:{key:"old-park",level:"task",stage:$s,stage_since:"2026-01-01T00:00:00Z",closed_as:null},home:{name:"Main"},criteria:[],pullRequests:[],holds:[],holdsAbove:[]}' ;;
+  stage) [ ! -e "$home/stage-fails" ] || exit 1; printf '%s\n' "$3" > "$home/stage" ;;
+esac
+SH
+  printf 'building\n' > "$home/stage"
+  axi "$home" add old-park "Parked before" --kind scout --repo demo
+  axi "$home" hold old-park --kind parked --reason "kept for later"
+  mkdir -p "$home/data/old-park"
+  printf -- '- parked_at: 2026-06-01T00:00:00Z\n- reason: kept for later\n- last_status: paused: x\n' > "$home/data/old-park/resume.md"
+  sweep_plan() { run_clear_sweep "$home" QUARTERDECK_HOME="$home/qd" WORK_DB_PATH="$home/work.sqlite" >/dev/null || fail "clear sweep failed"; }
+  : > "$home/stage-fails"
+  sweep_plan
+  assert_equals building "$(cat "$home/stage")" "the stand-in Plan did not refuse"
+  rm "$home/stage-fails"
+  sweep_plan
+  assert_equals planned "$(cat "$home/stage")" "a job parked earlier must go back to planned"
+  printf 'building\n' > "$home/stage"
+  sweep_plan
+  assert_equals building "$(cat "$home/stage")" "a settled job must not be moved again"
+  pass "clear: a job parked while the Plan was away, or before it was told, goes back to planned once"
+}
+
 test_clear_record_without_backlog_item_creates_parked_row() {
   local home out show sha
   home=$(setup_clear_home clear-no-backlog)
@@ -2371,6 +2404,7 @@ fm_test_run \
   test_clear_paused_jobs_and_respects_exclusions \
   test_clear_scout_before_report_and_detached_commits \
   test_clear_ends_only_the_closed_workers_own_pause \
+  test_clear_tells_the_plan_about_jobs_parked_before \
   test_clear_record_without_backlog_item_creates_parked_row \
   test_clear_retries_refused_merged_job_once_proof_holds \
   test_clear_spares_post_merge_working_and_waiting \

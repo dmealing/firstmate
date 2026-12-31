@@ -1020,6 +1020,10 @@ fm_backlog_park_transition() {
   shift 7
   [ -z "$meta" ] || fm_backlog_record_remove "$meta" "task record" "$state" || return 1
   fm_backlog_park "$data" "$id" "$branch" "$stored_reason" "$@" || return 1
+  # Before the marker goes, so an interrupted hand-over is replayed with it.
+  # shellcheck source=bin/fm-plan-checks-lib.sh disable=SC1091
+  . "$(dirname "${BASH_SOURCE[0]}")/fm-plan-checks-lib.sh"
+  fm_plan_checks_park "$data" "$state" "$id" || true
   fm_backlog_record_remove "$marker" "pending-close record" "$state"
 }
 

@@ -272,6 +272,43 @@ test_real_plan_takes_every_pause_first_time() {
   pass "the real Plan takes a pause, a park and a settled question at the first try, with the reason"
 }
 
+# A parked job goes back to planned in the real Plan, and an import leaves it there.
+test_real_plan_keeps_a_parked_job_planned() {
+  local home real id
+  real=$REAL_WORK_AXI
+  [ -n "$real" ] || { pass "skip: the real Plan test needs work-axi"; return 0; }
+  home=$(plan_home real-park)
+  rm -f "$home/work.sqlite"
+  printf '#!/usr/bin/env bash\nexec "%s" "$@"\n' "$real" > "$home/fakebin/work-axi"
+  real() { WORK_DB_PATH="$home/work.sqlite" QUARTERDECK_HOME="$home/ledger" "$real" "$@"; }
+  real home add Test --role first_mate --records-path "$home" >/dev/null || fail "no scratch Plan"
+  real add initiative i --name I --home Test --asked "test fixture" >/dev/null || fail "no initiative"
+  real add epic e --parent i --name E --home Test --asked "test fixture" >/dev/null || fail "no epic"
+  for id in park-review park-pr; do
+    add_work "$home" "$id"
+    real add task "$id" --parent e --name "$id" --home Test --asked "test fixture" >/dev/null || fail "no task $id"
+    real stage "$id" review --evidence "a branch" >/dev/null || fail "no review stage for $id"
+    tasks_in "$home" hold "$id" --kind parked --reason "kept for later" >/dev/null || fail "no list hold on $id"
+    mkdir -p "$home/data/$id"
+    printf -- '- parked_at: 2999-01-01T00:00:00Z\n- reason: kept for later\n- last_status: paused: x\n' > "$home/data/$id/resume.md"
+  done
+  real project set sample --origin https://github.com/example/sample.git >/dev/null || fail "no project"
+  real pr record park-pr --project sample --url https://github.com/example/sample/pull/7 --state open >/dev/null || fail "no pull request on park-pr"
+  park() {  # <home> <id>
+    # shellcheck disable=SC2016 # The inner shell expands its own arguments.
+    QUARTERDECK_HOME="$1/ledger" PATH="$1/fakebin:$PATH" bash -c '. "$1/bin/fm-plan-checks-lib.sh"; fm_plan_checks_park "$2/data" "$2/state" "$3"' _ "$ROOT" "$1" "$2"
+  }
+  stage() { real show "$1" --json | jq -r .item.stage; }
+  for id in park-review park-pr; do in_plan "$home" park "$id" || fail "parking $id failed"; done
+  assert_equals planned "$(stage park-review)" "a parked job without a pull request"
+  assert_equals review "$(stage park-pr)" "a parked job with an open pull request"
+  real import "$home" --home Test --no-ledger >/dev/null || fail "the import failed"
+  assert_equals planned "$(stage park-review)" "an import moved the parked job back"
+  assert_equals review "$(stage park-pr)" "an import moved the job with a pull request"
+  assert_equals "kept for later" "$(real show park-review --json | jq -r '[.holds[] | select(.released_at == null) | .reason] | join("|")')" "the parked job's hold"
+  pass "the real Plan keeps a parked job planned after an import, with its reason as the hold"
+}
+
 test_page_answer_is_heard_once() {
   local home key out show queue
   home=$(plan_home page-answer work-a work-b)
@@ -812,6 +849,7 @@ test_pause_and_park_reach_the_plan
 test_a_pause_without_an_end_is_refused_before_anything_changes
 test_a_pause_that_waits_past_its_day_ends
 test_real_plan_takes_every_pause_first_time
+test_real_plan_keeps_a_parked_job_planned
 test_page_answer_is_heard_once
 test_a_comment_keeps_its_plan_question_open
 test_drop_on_the_page_leaves_work_open

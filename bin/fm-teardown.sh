@@ -273,6 +273,8 @@
 #   already merged (its recorded PR open, merged, or unreadable, or a
 #   pr-poll/check.sh/review-park/review= watch present, unless the PR is
 #   confirmed closed unmerged), or an already-Done backlog row.
+#   In a home the Plan copies, the item also goes back to `planned` there
+#   (bin/fm-plan-checks-lib.sh "PARK").
 #   Ordinary non-forced scout cleanup also protects commits of its own on a
 #   detached HEAD (or named branch) by saving and marking a kept branch in the
 #   project repo before returning the copy instead of discarding them.
