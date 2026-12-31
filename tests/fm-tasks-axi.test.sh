@@ -553,18 +553,25 @@ test_add_names_its_plan_parent() {
     assert_equals unsorted-t "$(parent_of t4)" "--unsorted did not file under Unsorted"
     assert_contains "$(work-axi show t4 --json)" "Unsorted: no area fits" "--unsorted lost its reason"
     # Without a reason, --new-epic under an approved initiative keeps the row,
-    # never marks the task as approved, and reports when the Plan holds it back.
-    out=$(wrapper_from_code "$dir" add t8 "approved area" --new-epic "Approved Area" --initiative ini 2>&1) \
-      || fail "--new-epic under an approved initiative failed: $out"
-    grep -q 't8' "$dir/home/data/backlog.md" || fail "a held-back --new-epic add lost its row"
+    # never marks the task as approved, and reports when the Plan holds it back
+    # (work-axi before 0.2) or does not take it (0.2 on).
+    rc=0
+    out=$(wrapper_from_code "$dir" add t8 "approved area" --new-epic "Approved Area" --initiative ini 2>&1) || rc=$?
+    grep -q 't8' "$dir/home/data/backlog.md" || fail "a --new-epic add without a reason lost its row"
     if work-axi show t8 >/dev/null 2>&1; then
+      assert_equals 0 "$rc" "a --new-epic add the Plan took failed: $out"
       assert_equals approved-area "$(parent_of t8)" "--new-epic did not create the parent"
       assert_equals parent "$(work-axi show t8 --json | jq -r .item.approval_basis)" \
         "a task filed without --asked was marked as asked for"
-    else
+    elif [ "$rc" -eq 0 ]; then
       assert_contains "$out" "holds t8 back" "a held-back --new-epic add did not report being held back: $out"
       assert_equals false "$(work-axi may-start t8 --json | jq -r .may_start)" \
         "a task filed with no reason was recorded as approved"
+    else
+      assert_equals 1 "$rc" "a --new-epic add the Plan refused has the wrong exit"
+      assert_contains "$out" "the row is added, but the Plan was not written" "the refused Plan write was not reported: $out"
+      assert_contains "$out" "--asked" "the refused Plan write does not name the reasons to give: $out"
+      ! work-axi show approved-area >/dev/null 2>&1 || fail "a refused task still left its new epic in the Plan"
     fi
     # What the Plan would not take refuses before the backlog row.
     work-axi add initiative waiting --name Waiting --home t --benefit b --source s --size small --about-tasks 2 >/dev/null
@@ -831,29 +838,39 @@ test_add_passes_reasons_and_reports_held_back() {
     assert_equals 2 "$rc" "must refuse --unsorted with --type alone and no reason"
     assert_equals "$before" "$(cat "$dir/home/data/backlog.md")" "a refused reason add changed the backlog"
 
-    # 7. No reason under an approved epic keeps the backlog row, prints one
-    # plain line on stderr naming the options that let it in, keeps --json
-    # stdout valid, and never records the task as approved - even when the title
-    # mentions a bug or request.
-    out=$(wrapper_from_code "$dir" add r-held "captain asked to fix a crash" --epic ep 2>"$dir/held.err") \
-      || fail "no-reason add failed: $(cat "$dir/held.err")"
-    grep -q 'r-held' "$dir/home/data/backlog.md" || fail "a no-reason add lost its backlog row"
-    err=$(cat "$dir/held.err")
-    assert_equals 1 "$(printf '%s\n' "$err" | wc -l | tr -d ' ')" "expected one held-back line, got: $err"
-    assert_contains "$err" "holds r-held back" "held-back message did not name the task: $err"
-    assert_contains "$err" "--asked" "held-back message did not name --asked: $err"
-    assert_contains "$err" "--piece-of" "held-back message did not name --piece-of: $err"
-    assert_contains "$err" "--type bug --bug" "held-back message did not name --type bug --bug: $err"
-    assert_contains "$err" "--urgent" "held-back message did not name --urgent: $err"
-    ! work-axi show r-held >/dev/null 2>&1 || fail "a task with no reason was added as an approved Plan item"
-    assert_equals false "$(work-axi may-start r-held --json | jq -r .may_start)" "a task with no reason may start"
-    assert_equals waiting "$(work-axi wave list --json | jq -r '.ideas[] | select(.key == "r-held") | .state')" \
-      "a task with no reason is not waiting in the Next wave card"
-
-    out=$(wrapper_from_code "$dir" add r-held-json "another unapproved idea" --epic ep --json 2>"$dir/held-json.err") \
-      || fail "no-reason --json add failed: $(cat "$dir/held-json.err")"
-    assert_equals r-held-json "$(jq -r '.task.id' <<<"$out")" "the held-back notice corrupted --json stdout: $out"
-    assert_contains "$(cat "$dir/held-json.err")" "holds r-held-json back" "no-reason --json add missed held-back stderr"
+    # 7. No reason under an approved epic keeps the backlog row, names the
+    # options that let it in, and never records the task as approved - even when
+    # the title mentions a bug or request. A Plan that keeps ideas holds it back
+    # (one line, exit 0); one that asks more of an idea refuses it (exit 1).
+    no_reason_add() {  # <id> <title> [<flag>]; leaves its stdout in $out
+      rc=0
+      out=$(wrapper_from_code "$dir" add "$1" "$2" --epic ep ${3:+"$3"} 2>"$dir/held.err") || rc=$?
+      err=$(cat "$dir/held.err")
+      grep -q "$1" "$dir/home/data/backlog.md" || fail "a no-reason add lost its backlog row: $err"
+      case "$rc" in
+        0)
+          assert_equals 1 "$(printf '%s\n' "$err" | wc -l | tr -d ' ')" "expected one held-back line, got: $err"
+          assert_contains "$err" "holds $1 back" "held-back message did not name the task: $err"
+          assert_contains "$err" "--type bug --bug" "held-back message did not name --type bug --bug: $err"
+          assert_equals waiting "$(work-axi wave list --json | jq -r --arg id "$1" '.ideas[] | select(.key == $id) | .state')" \
+            "a task with no reason is not waiting in the Next wave card"
+          ;;
+        1)
+          assert_contains "$err" "the row is added, but the Plan was not written" "the refusal did not say what was saved: $err"
+          assert_contains "$err" "$1" "the refusal did not name the task: $err"
+          assert_contains "$err" "--bug" "the refusal did not name --bug: $err"
+          ;;
+        *) fail "no-reason add of $1 exited $rc: $err" ;;
+      esac
+      assert_contains "$err" "--asked" "the message did not name --asked: $err"
+      assert_contains "$err" "--piece-of" "the message did not name --piece-of: $err"
+      assert_contains "$err" "--urgent" "the message did not name --urgent: $err"
+      ! work-axi show "$1" >/dev/null 2>&1 || fail "a task with no reason was added as an approved Plan item"
+      assert_equals false "$(work-axi may-start "$1" --json | jq -r .may_start)" "a task with no reason may start"
+    }
+    no_reason_add r-held "captain asked to fix a crash"
+    no_reason_add r-held-json "another unapproved idea" --json
+    [ "$rc" -ne 0 ] || assert_equals r-held-json "$(jq -r '.task.id' <<<"$out")" "the held-back notice corrupted --json stdout: $out"
 
     # 8. Held-back reporting follows what work-axi reports, not the caller's flags.
     mkdir -p "$dir/stub-in" "$dir/stub-held"
@@ -1189,10 +1206,12 @@ test_ready_filters_plan_holds_and_handles_capacity_shadowing_and_unreadable() {
   jq -n --arg h "t=$dir/home" '{fleetHomes: [$h]}' > "$dir/deck/config.json"
 
   # Logging wrapper around real work-axi (no-ops import, logs every other call).
+  # It has no ready list, which leaves the Plan's holds to decide.
   cat > "$dir/logbin/work-axi" <<SH
 #!/usr/bin/env bash
 [ "\${1:-}" != import ] || exit 0
 printf '%s\n' "\$*" >> "$dir/work-axi.log"
+[ "\${1:-}" != ready ] || { echo "error: unknown command ready" >&2; exit 1; }
 exec "$real_work_axi" "\$@"
 SH
   # Broken list wrapper to simulate an unreadable Plan.
@@ -1200,7 +1219,7 @@ SH
 #!/usr/bin/env bash
 case "\${1:-}" in
   import) exit 0 ;;
-  list) echo "error: database is locked" >&2; exit 1 ;;
+  list|ready) echo "error: database is locked" >&2; exit 1 ;;
   *) exec "$real_work_axi" "\$@" ;;
 esac
 SH
@@ -1210,6 +1229,7 @@ SH
 case "\${1:-} \${2:-}" in
   "import "*) exit 0 ;;
   "show r-task-held") echo "not json" ; exit 0 ;;
+  "ready "*) echo "error: unknown command ready" >&2; exit 1 ;;
   *) exec "$real_work_axi" "\$@" ;;
 esac
 SH
@@ -1239,12 +1259,18 @@ SH
     wrapper_from_code "$dir" hold r-backlog-held --reason "paused in backlog" >/dev/null || fail "hold r-backlog-held failed"
 
     # Put Plan holds, asks, and dependencies in place.
-    "$real_work_axi" hold r-task-held parked --reason "task paused" >/dev/null
-    "$real_work_axi" hold ep-held parked --reason "epic paused" >/dev/null
-    "$real_work_axi" hold init-held external --reason "initiative waiting" >/dev/null
-    "$real_work_axi" hold r-cap-only capacity --reason "slots full" >/dev/null
-    "$real_work_axi" hold r-cap-parked capacity --reason "slots full" >/dev/null
-    "$real_work_axi" hold r-cap-parked parked --reason "also parked" >/dev/null
+    "$real_work_axi" hold r-task-held parked --reason "task paused" --asked "pause this one" >/dev/null
+    "$real_work_axi" hold ep-held parked --reason "epic paused" --asked "pause this epic" >/dev/null
+    "$real_work_axi" hold init-held external --reason "initiative waiting" --until 2099-01-01 >/dev/null
+    # The Plan takes no new capacity hold; an older store still has some.
+    for id in r-cap-only r-cap-parked; do
+      "$real_work_axi" hold "$id" parked --reason "slots full" --asked "wait for a slot" >/dev/null || fail "hold $id failed"
+      python3 -c 'import sqlite3, sys
+db = sqlite3.connect(sys.argv[1])
+assert db.execute("UPDATE holds SET kind = ? WHERE reason = ?", ("capacity", "slots full")).rowcount
+db.commit()' "$WORK_DB_PATH" || fail "could not write the older capacity hold on $id"
+    done
+    "$real_work_axi" hold r-cap-parked parked --reason "also parked" --asked "park it too" >/dev/null || fail "hold r-cap-parked failed"
     "$real_work_axi" ask r-person-only --key q-open --question "Need input?" --by firstmate >/dev/null
     "$real_work_axi" ask r-person-and-hold --key q-held --question "Need input too?" --by firstmate >/dev/null
     "$real_work_axi" needs r-dep-only r-plain >/dev/null
@@ -1300,8 +1326,8 @@ SH
     assert_contains "$out" "count: 10" "lifting holds did not restore all tasks to ready: $out"
 
     # When every ready row is stopped by a hold above it, ready prints the empty format.
-    "$real_work_axi" hold init-open parked --reason "pause everything" >/dev/null
-    "$real_work_axi" hold init-held parked --reason "pause rest" >/dev/null
+    "$real_work_axi" hold init-open parked --reason "pause everything" --asked "pause it all" >/dev/null
+    "$real_work_axi" hold init-held parked --reason "pause rest" --asked "pause the rest" >/dev/null
     out=$(wrapper_from_code "$dir" ready 2>"$dir/empty.err") || fail "ready when all held failed"
     assert_contains "$out" "count: 0" "all-held ready did not report count: 0: $out"
     assert_contains "$out" "ready: 0 unblocked queued tasks" "all-held ready did not print empty ready line: $out"

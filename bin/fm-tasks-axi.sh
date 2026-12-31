@@ -57,12 +57,12 @@
 # dispatches it in (fm_tasks_axi_ready_by_priority in bin/fm-tasks-axi-lib.sh
 # owns it); with --include-held, held rows follow the explicit queue order too.
 # When neither priorities nor the queue order can be read it prints tasks-axi's
-# own order. In a home the Plan copies, the tasks the Plan lists as ready
-# (`work-axi ready`) come first in its order and the rest follow in the order
-# above; a Plan that cannot be read changes nothing. `ready` also leaves out any task
-# stopped by an open non-capacity Plan hold on the task, its epic, or its
-# initiative (bin/fm-plan-start-lib.sh owns that rule); if the Plan cannot be
-# read, a warning goes to stderr and the listing keeps tasks-axi's rows intact.
+# own order. In a home the Plan copies, only the tasks the Plan lists as ready
+# (`work-axi ready`) are listed, in its order. When that list cannot be read, the
+# order above stands and `ready` still leaves out any task stopped by an open
+# non-capacity Plan hold on the task, its epic, or its initiative
+# (bin/fm-plan-start-lib.sh owns that rule); if the Plan's holds cannot be read
+# either, a warning goes to stderr and the listing keeps tasks-axi's rows intact.
 #
 # Why it exists: a bare `tasks-axi` resolves the tracked `.tasks.toml` paths
 # against its working directory, so from the code root it forks the queue
@@ -466,14 +466,16 @@ case "${1:-}" in
     exit $?
     ;;
   ready)
-    ready_rc=0
+    ready_rc=0 plan_read=0 plan_keys=''
     ready_out=$(tasks-axi ${ARGS[@]+"${ARGS[@]}"}) || ready_rc=$?
     if [ "$ready_rc" -eq 0 ]; then
       queue_order=$(fm_queue_order_read_raw "$DATA" 2>/dev/null || true)
       if plan_label=$(cd "$CALLER_DIR" && FM_PLAN_HOME_LABEL_TIMEOUT=5 fm_plan_home_label "$FM_HOME" "$DATA" 2>/dev/null) \
         && plan_json=$(cd "$CALLER_DIR" && fm_run_timed "${FM_PLAN_READY_TIMEOUT:-10}" work-axi ready --home "$plan_label" --json 2>/dev/null </dev/null) \
+        && [ -n "$plan_json" ] \
         && plan_keys=$(jq -er '.ready | map(.key | strings) | join("\n")' <<<"$plan_json" 2>/dev/null); then
         queue_order=$plan_keys$'\n'$queue_order
+        plan_read=1
       fi
       priorities=$(tasks-axi list --state queued --fields priority 2>/dev/null) || priorities=
       if [ -n "$priorities" ] || [ -n "$queue_order" ]; then
@@ -481,7 +483,11 @@ case "${1:-}" in
       fi
       ready_ids=$(fm_tasks_axi_ready_ids "$ready_out")
       if [ -n "$ready_ids" ]; then
-        drop_ids=$(cd "$CALLER_DIR" && fm_plan_ready_held_ids "$FM_HOME" "$DATA" "$ready_ids")
+        if [ "$plan_read" = 1 ]; then
+          drop_ids=$(grep -vxF -e "$plan_keys" <<<"$ready_ids" || true)
+        else
+          drop_ids=$(cd "$CALLER_DIR" && fm_plan_ready_held_ids "$FM_HOME" "$DATA" "$ready_ids")
+        fi
         if [ -n "$drop_ids" ]; then
           ready_out=$(fm_tasks_axi_ready_drop_ids "$ready_out" "$drop_ids")
         fi

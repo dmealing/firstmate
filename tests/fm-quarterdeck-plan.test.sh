@@ -347,10 +347,13 @@ test_ready_follows_the_plan_order() {
   add_work "$home" work-c
   [ "$(plan_ready_ids "$home")" = 'work-a work-b work-c ' ] || fail "without a Plan order the list changed"
   jq -cn '{ready: [{key: "work-c"}, {key: "work-a"}]}' > "$home/plan-ready.json"
-  [ "$(plan_ready_ids "$home")" = 'work-c work-a work-b ' ] || fail "the ready list does not follow the Plan: $(plan_ready_ids "$home")"
-  add_work "$home" work-d
-  [ "$(plan_ready_ids "$home")" = 'work-c work-a work-b work-d ' ] || fail "a task just added is not ready: $(plan_ready_ids "$home")"
-  pass "the ready list shows the Plan's order first and keeps what the Plan does not list yet"
+  [ "$(plan_ready_ids "$home")" = 'work-c work-a ' ] \
+    || fail "the ready list is not what the Plan lists, in its order: $(plan_ready_ids "$home")"
+  jq -cn '{ready: []}' > "$home/plan-ready.json"
+  [ -z "$(plan_ready_ids "$home")" ] || fail "a task the Plan does not list as ready is listed: $(plan_ready_ids "$home")"
+  printf 'not a list\n' > "$home/plan-ready.json"
+  [ "$(plan_ready_ids "$home")" = 'work-a work-b work-c ' ] || fail "an unreadable Plan list changed the ready list: $(plan_ready_ids "$home")"
+  pass "the ready list shows only what the Plan lists as ready, in its order, and an unreadable Plan list changes nothing"
 }
 
 test_refused_question_is_not_saved_and_leaves_no_hold() {

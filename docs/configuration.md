@@ -670,7 +670,7 @@ Either would place a row In flight without a task record, status file, or inbox,
 The wrapper still passes through the documented direct transition `tasks-axi start <id>`.
 Completion refuses to report success until the item is closed, and session start reconciles this home's own books after an interrupted run.
 
-Firstmate dispatches ready work in the order `bin/fm-tasks-axi.sh ready` lists it: in a home the Plan copies, the tasks the Plan lists as ready first, in the Plan's order; then this home's explicit queue order (`data/queue-order`); then highest backlog priority first (0, then 1, through 4), with an item that has no priority counted as normal (2) and backlog order kept within one priority.
+Firstmate dispatches ready work in the order `bin/fm-tasks-axi.sh ready` lists it: in a home the Plan copies, only the tasks the Plan lists as ready, in the Plan's order; elsewhere, or when that list cannot be read, this home's explicit queue order (`data/queue-order`); then highest backlog priority first (0, then 1, through 4), with an item that has no priority counted as normal (2) and backlog order kept within one priority.
 `tasks-axi ready` itself lists backlog order, so the wrapper and the session-start digest's ready and held groups apply that order ([`bin/fm-tasks-axi-lib.sh`](../bin/fm-tasks-axi-lib.sh) `fm_tasks_axi_ready_by_priority` and `fm_tasks_axi_order_task_list`).
 The Quarterdeck answers that set a priority and update the queue order are owned by [Quarterdeck](quarterdeck.md).
 
