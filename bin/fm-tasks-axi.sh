@@ -563,7 +563,7 @@ change_backlog() {
     fi
     if [ "${ARGS[0]}" = unhold ] && [ "$guard_help" = 0 ] && [ -n "$guard_id" ]; then
       unhold_kind=parked
-      [ "$FM_BACKLOG_ROW_HOLD_KIND" != future ] || unhold_kind=future
+      case "$FM_BACKLOG_ROW_HOLD_KIND" in future|external) unhold_kind=$FM_BACKLOG_ROW_HOLD_KIND ;; esac
       (cd "$CALLER_DIR" && FM_HOME="$FM_HOME" FM_DATA_OVERRIDE="$DATA" \
         "$SCRIPT_DIR/fm-quarterdeck.sh" work-release "$guard_id" "$unhold_kind" >/dev/null) \
         || printf 'fm-tasks-axi: warning: the hold on %s may still show in the Plan\n' "$guard_id" >&2

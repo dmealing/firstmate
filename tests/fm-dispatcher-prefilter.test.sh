@@ -255,6 +255,26 @@ is "$(engine_calls) $(queued)" '0 0' "capacity-fill at project cap starts no mod
 is "$(jq -r '.queued // "none"' "$S/dispatch/followups/capacity-fill-1.json")" none "project-cap follow-up cleared queued flag"
 pass "capacity-fill follow-up at project capacity defers by script without invoking a model"
 
+# 2b'. A project with no cap has room, whatever the capped ones hold
+mkdir -p "$FM_HOME/projects/uncapped"
+git -C "$FM_HOME/projects/uncapped" init -q
+followup add --id capacity-fill-2 --at 1 --consider 'Check if project capacity opened up to dispatch queued work' >/dev/null || fail "add capacity-fill-2 failed"
+run_crew_dispatcher || fail "cap-project-uncapped pass failed"
+is "$(engine_calls) $(queued)" '1 0' "a project with no cap must leave the check to a model"
+pass "a full project cap does not defer the check while another project has no cap"
+
+# 2b''. config/lane-capacity auto: full defers, room or a dead lane does not
+setup_crew_env cap-auto-full
+printf 'auto\nmin-avail-gb 999999\n' > "$FM_HOME/config/lane-capacity"
+followup add --id stuck-work-check --at 1 --consider 'Check whether queued work can be dispatched' >/dev/null || fail "add failed"
+run_crew_dispatcher || fail "cap-auto-full pass failed"
+is "$(engine_calls) $(queued)" '0 0' "an auto cap that admits no lane starts no model turn"
+printf 'dead\n' > "$FM_HOME/tmux-state"
+followup add --id stuck-work-again --at 1 --consider 'Check whether queued work can be dispatched' >/dev/null || fail "add failed"
+run_crew_dispatcher || fail "cap-auto-dead pass failed"
+is "$(engine_calls) $(queued)" '1 0' "a dead lane under an auto cap must reach a model"
+pass "an auto lane cap defers the check only while live workers hold every lane"
+
 # 2c. Below capacity -> invokes model
 setup_crew_env cap-lane-under
 printf '2\n' > "$FM_HOME/config/lane-capacity"

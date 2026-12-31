@@ -21,7 +21,8 @@
 #   2. capacity-fill / stuck-work-check: a pure follow-up-due wake carrying
 #      only timed, non-state capacity-fill or stuck-work-check follow-ups when
 #      the home's active live workers are already at or above the home's
-#      declared capacity (config/lane-capacity or config/project-capacity) is
+#      declared capacity (config/lane-capacity, or config/project-capacity when
+#      every project of the home has a cap there) is
 #      deferred mechanically via bin/fm-followup.sh defer without starting a
 #      model turn. State transitions, captain promises, non-capacity checks,
 #      dead uncleaned lanes holding slots, and malformed capacity configs always
@@ -261,8 +262,7 @@ _fm_prefilter_followup_is_capacity_check() {  # <followup-json>
 # shellcheck disable=SC1091 # Linted on their own.
 _fm_prefilter_at_capacity() (
   local doc cap_status cap_mode target total_lanes active_lanes reasons
-  local cap_config projects_dir proj lock checked=0 full=1 entry limit group
-  local -a declared=()
+  local cap_config projects_dir proj lock path checked=0
   projects_dir="${FM_PROJECTS_OVERRIDE:-$FM_HOME/projects}"
   . "$_FM_DISPATCH_PREFILTER_LIB_DIR/fm-secondmate-registry-lib.sh"
   . "$_FM_DISPATCH_PREFILTER_LIB_DIR/fm-backend.sh"
@@ -303,8 +303,8 @@ _fm_prefilter_at_capacity() (
         return 0
       fi
     elif [ "$cap_mode" = auto ]; then
-      if [ "$(jq -r '.verdict.admit // true' <<< "$doc" 2>/dev/null)" = false ] \
-        && [ "$active_lanes" -ge "$total_lanes" ]; then
+      if [ "$(jq -r '.verdict.admit' <<< "$doc" 2>/dev/null)" = false ] \
+        && [ "$active_lanes" -gt 0 ] && [ "$active_lanes" -ge "$total_lanes" ]; then
         reasons=$(jq -r '(.verdict.reasons // []) | join(", ")' <<< "$doc" 2>/dev/null)
         printf 'lane capacity full (auto: %s active%s)\n' "$active_lanes" "${reasons:+; $reasons}"
         return 0
@@ -337,43 +337,21 @@ _fm_prefilter_at_capacity() (
     return 1
   fi
 
-  declared=("${FM_PROJECT_CAPACITY_DECLARED[@]+"${FM_PROJECT_CAPACITY_DECLARED[@]}"}")
-  if [ "${#declared[@]}" -gt 0 ]; then
-    for proj in "${declared[@]}"; do
-      [ -d "$projects_dir/$proj" ] || continue
-      fm_project_capacity_lookup "$cap_config" "$proj" || return 1
-      lock=$(fm_treehouse_project_lock_path "$projects_dir/$proj" 2>/dev/null) || return 1
-      fm_project_capacity_occupants "$lock" "$projects_dir/$proj" "$STATE" "" || return 1
-      checked=$((checked + 1))
-      if [ "$FM_PROJECT_CAPACITY_OCCUPANTS" -lt "$FM_PROJECT_CAPACITY" ]; then
-        full=0
-        break
-      fi
-    done
-    if [ "$checked" -gt 0 ] && [ "$full" -eq 1 ]; then
-      printf 'all %s declared project cap(s) full\n' "$checked"
-      return 0
-    fi
-    return 1
-  fi
-
-  if [ "${#FM_HARNESS_LIMITS[@]}" -gt 0 ]; then
-    for entry in "${FM_HARNESS_LIMITS[@]}"; do
-      limit=${entry##* }
-      group=${entry% *}
-      fm_harness_limit_occupants "$group" "$STATE" "" || return 1
-      checked=$((checked + 1))
-      if [ "$FM_PROJECT_CAPACITY_OCCUPANTS" -lt "$limit" ]; then
-        full=0
-        break
-      fi
-    done
-    if [ "$checked" -gt 0 ] && [ "$full" -eq 1 ]; then
-      printf 'all %s declared worker tool limit(s) full\n' "$checked"
-      return 0
-    fi
-  fi
-  return 1
+  # Only when every project here has a cap and every cap is full: a project with
+  # no cap always has room.
+  for path in "$projects_dir"/*/; do
+    [ -d "$path" ] || continue
+    path=${path%/}
+    proj=${path##*/}
+    fm_project_capacity_lookup "$cap_config" "$proj" || return 1
+    [ -n "$FM_PROJECT_CAPACITY" ] || return 1
+    lock=$(fm_treehouse_project_lock_path "$path" 2>/dev/null) || return 1
+    fm_project_capacity_occupants "$lock" "$path" "$STATE" "" || return 1
+    [ "$FM_PROJECT_CAPACITY_OCCUPANTS" -ge "$FM_PROJECT_CAPACITY" ] || return 1
+    checked=$((checked + 1))
+  done
+  [ "$checked" -gt 0 ] || return 1
+  printf 'all %s project cap(s) full\n' "$checked"
 )
 
 # Filter 2: mechanical capacity-fill / stuck-work-check follow-up pre-filter.

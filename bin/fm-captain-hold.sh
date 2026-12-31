@@ -550,7 +550,7 @@ quarterdeck_page() {  # <subcommand> <args...>
 # Lift the pause a question took the place of; the Plan refresh only lifts holds
 # it copied itself.
 release_plan_pause() {  # <task-id> <replaced-hold-kind>
-  case "$2" in parked|future) quarterdeck_page work-release "$1" "$2" ;; esac
+  case "$2" in parked|future|external) quarterdeck_page work-release "$1" "$2" ;; esac
 }
 
 CAPTAIN_META_LOCK=

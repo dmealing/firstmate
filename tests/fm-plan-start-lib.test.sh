@@ -778,7 +778,8 @@ SH
   WORK_DB_PATH="$db" "$real_work_axi" release epic-real >/dev/null
 
   # 3. Initiative hold refuses.
-  WORK_DB_PATH="$db" "$real_work_axi" hold init-real external --reason "waiting on external launch" >/dev/null
+  WORK_DB_PATH="$db" "$real_work_axi" hold init-real external --reason "waiting on external launch" --until 2099-01-01 >/dev/null \
+    || fail "real work-axi refused the initiative hold"
   rc=0; out=$(run_ship_spawn "$case_dir" "$id") || rc=$?
   expect_code 75 "$rc" "real work-axi initiative hold must refuse"
   assert_contains "$out" "initiative Real Init (init-real)" "real initiative hold did not name initiative: $out"
