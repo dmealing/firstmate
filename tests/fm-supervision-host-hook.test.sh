@@ -815,6 +815,7 @@ test_next_park_takes_over_the_cycle_a_pass_through_left_for_main() {
 test_next_park_waits_for_a_left_watcher_that_is_slow_to_exit() {
   local home
   home=$(make_primary_home hook-takeover-slow-exit)
+  fm_test_prepare_watcher_hold "$home/fakebin"
   leave_a_cycle_for_main_and_restart "$home"
   fm_test_hold_watcher "$LEFT_WATCHER" "$home/fakebin" "$home/watcher-release"
   turn_end "$home"
@@ -842,6 +843,7 @@ test_next_park_waits_for_a_left_watcher_that_is_slow_to_exit() {
 test_next_park_falls_back_once_a_left_watcher_passes_the_stall_bound() {
   local home
   home=$(make_primary_home hook-takeover-stall-bound)
+  fm_test_prepare_watcher_hold "$home/fakebin"
   leave_a_cycle_for_main_and_restart "$home"
   # Written after the left watcher already started, so only the take-over
   # arm's own fresh process reads this short bound; the left watcher keeps

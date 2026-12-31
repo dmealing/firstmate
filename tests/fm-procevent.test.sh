@@ -4362,10 +4362,17 @@ KEEP_PID=$(cat "$HKEEP/state/procevent/keep-src.runner")
 ORPHAN_DESCENDANT=$(cat "$TMP_ROOT/orphan-dead.descendant")
 
 # The reproduction condition itself: the listener is already an orphan in the
-# kernel's sense before anything is asserted about reaping it.
+# kernel's sense before anything is asserted about reaping it. Its new parent is
+# init, or a nearer child subreaper such as a desktop's `systemd --user`, so ask
+# this host where a known orphan of this shell goes.
+known_orphan=$(sh -c 'sleep 30 >/dev/null 2>&1 & echo "$!"')
+reaper_pid=$(ps -o ppid= -p "$known_orphan" 2>/dev/null | tr -d '[:space:]')
+kill "$known_orphan" 2>/dev/null || true
+[ -n "$reaper_pid" ] && [ "$reaper_pid" != "$$" ] \
+  || fail "fixture: this host did not reparent a known orphan (ppid $reaper_pid)"
 orphan_ppid=$(ps -o ppid= -p "$ORPHAN_PID" 2>/dev/null | tr -d '[:space:]')
-[ "$orphan_ppid" = 1 ] \
-  || fail "the listener under test was not reparented away from its session (ppid $orphan_ppid)"
+[ "$orphan_ppid" = "$reaper_pid" ] \
+  || fail "the listener under test was not reparented away from its session (ppid $orphan_ppid, expected $reaper_pid)"
 kill -0 -"$ORPHAN_PID" 2>/dev/null \
   || fail "the listener's process group was not running"
 kill -0 "$ORPHAN_DESCENDANT" 2>/dev/null \

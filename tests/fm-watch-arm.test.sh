@@ -1713,6 +1713,7 @@ test_take_over_exits_when_its_root_is_removed() {
   mkdir -p "$repo/data" "$dir/takerbin"
   ln -s "$ROOT/bin" "$repo/bin"
   fm_test_track_watcher_state "$state"
+  fm_test_prepare_watcher_hold "$fakebin"
   WATCH_ARM="$repo/bin/fm-watch-arm.sh" start_owned_watcher "$repo" "$state" "$fakebin" "$ownerout"
   owner=$ARM_PID
   fm_test_hold_watcher "$WATCH_PID" "$fakebin" "$dir/release"
