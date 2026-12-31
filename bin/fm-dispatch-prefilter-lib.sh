@@ -291,8 +291,9 @@ _fm_prefilter_at_capacity() (
   if [ -e "$CONFIG/lane-capacity" ] || [ -L "$CONFIG/lane-capacity" ]; then
     doc=$("$_FM_DISPATCH_PREFILTER_LIB_DIR/fm-capacity.sh" --json 2>/dev/null) || return 1
     cap_status=$(jq -r '.cap.status // ""' <<< "$doc" 2>/dev/null) || return 1
-    [ "$cap_status" = ok ] || return 1
     cap_mode=$(jq -r '.cap.mode // "fixed"' <<< "$doc" 2>/dev/null)
+    # An auto cap with no max-lanes ceiling has no target, so its status is none.
+    case "$cap_mode:$cap_status" in *:ok|auto:none) ;; *) return 1 ;; esac
     target=$(jq -r '.cap.target // ""' <<< "$doc" 2>/dev/null)
     total_lanes=$(jq -r '.lanes.count // 0' <<< "$doc" 2>/dev/null)
     active_lanes=$(count_active_lanes)
