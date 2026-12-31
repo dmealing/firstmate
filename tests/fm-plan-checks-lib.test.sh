@@ -56,7 +56,18 @@ case "$1 $2" in
       [ -e "$dir/no-not-confirmed" ] || printf '  --not-confirmed <v>  number\n'
     fi
     exit 0 ;;
-  "stage task-x1") ;;
+  "criterion meet")
+    [ "$3" = task-x1 ] && [ "$5" = --evidence ] || { echo "unexpected call: $*" >&2; exit 64; }
+    item=$(jq --argjson n "$4" --arg text "$6" \
+      '(.criteria[] | select(.position == $n)) |= (.met_at = "now" | .evidence = $text)' "$dir/item.json")
+    printf '%s\n' "$item" > "$dir/item.json"
+    exit 0 ;;
+  "stage task-x1")
+    [ "$3" != planned ] || {
+      item=$(jq --arg e "$5" '.item.stage = "planned" | .item.evidence = $e' "$dir/item.json")
+      printf '%s\n' "$item" > "$dir/item.json"
+      exit 0
+    } ;;
   *) echo "unexpected call: $*" >&2; exit 64 ;;
 esac
 [ ! -e "$dir/refuse" ] || { echo "error: the Plan says no" >&2; exit 1; }
@@ -139,6 +150,99 @@ assert_cleaned() {  # <case-dir> <label>
   assert_absent "$1/state/task-x1.meta" "$2: cleanup left the task record"
   assert_absent "$1/state/task-x1.backlog-close" "$2: cleanup left its pending close"
   assert_equals "done" "$(backlog_row_state "$1")" "$2: cleanup did not close the row"
+}
+
+# Park task-x1, whose worker reported <status>, with the Plan item at <stage>.
+park_case() {  # <name> <ship|scout> <stage> <status-line>
+  local case_dir
+  case_dir=$(plan_case "$1" "$2")
+  rm -f "$case_dir/data/task-x1/report.md"
+  grep -v '^pr=' "$case_dir/state/task-x1.meta" > "$case_dir/meta" && mv "$case_dir/meta" "$case_dir/state/task-x1.meta"
+  jq --arg s "$3" '.item.stage = $s | .item.stage_since = "2026-01-01T00:00:00Z" | .pullRequests = []' \
+    "$case_dir/item.json" > "$case_dir/item" && mv "$case_dir/item" "$case_dir/item.json"
+  printf '%s\n' "$4" > "$case_dir/state/task-x1.status"
+  printf '%s\n' "$case_dir"
+}
+
+run_park() {  # <case-dir>
+  in_plan "$1" run_teardown "$1" --keep-branch --reason "waits for the vendor" > "$1/out" 2>&1 \
+    || fail "parking failed: $(cat "$1/out")"
+  assert_absent "$1/state/task-x1.meta" "parking left the task record"
+  assert_absent "$1/state/task-x1.backlog-close" "parking left its pending record"
+}
+
+park_again() {  # <case-dir>
+  # shellcheck disable=SC2016 # The inner shell expands its own arguments.
+  in_plan "$1" env PATH="$1/fakebin:$PATH" bash -c '
+    . "$1/bin/fm-plan-checks-lib.sh"; fm_plan_checks_park "$2/data" "$2/state" task-x1 quiet
+  ' _ "$ROOT" "$1" 2>> "$1/out"
+}
+
+test_parked_job_goes_back_to_planned() {
+  local kind case_dir
+  for kind in ship scout; do
+    case_dir=$(park_case "park-$kind" "$kind" review "paused [at=1]: waiting")
+    printf '1\tmet\tran the list test\n' > "$case_dir/data/task-x1/checks.tsv"
+    run_park "$case_dir"
+    assert_equals planned "$(plan_get "$case_dir" .item.stage)" "$kind: a parked job still reads as in review"
+    assert_equals "parked: waits for the vendor" "$(plan_get "$case_dir" .item.evidence)" "$kind: the Plan does not say why"
+    assert_equals "ran the list test" "$(plan_get "$case_dir" '.criteria[0].evidence')" "$kind: a met check was lost"
+    assert_equals null "$(plan_get "$case_dir" '.criteria[2].met_at')" "$kind: an unanswered check was marked met"
+    assert_equals 0 "$(notices "$case_dir")" "$kind: a paused job sent a notice"
+    assert_grep "plan_stage: planned" "$case_dir/data/task-x1/resume.md" "$kind: the resume notes do not record it"
+    # The same step again, after somebody moved the job on, changes nothing.
+    jq '.item.stage = "building"' "$case_dir/item.json" > "$case_dir/item" && mv "$case_dir/item" "$case_dir/item.json"
+    park_again "$case_dir" || fail "$kind: the second step failed"
+    assert_equals building "$(plan_get "$case_dir" .item.stage)" "$kind: a settled job was moved a second time"
+  done
+  pass "a parked ship or scout goes back to planned once, with its reason and its met checks"
+}
+
+test_parked_job_keeps_a_stage_that_still_holds() {
+  local mode case_dir want
+  for mode in open merged closed later accepted; do
+    case_dir=$(park_case "park-keep-$mode" ship review "paused [at=1]: waiting")
+    want=review
+    case "$mode" in
+      open|merged) jq --arg s "$mode" '.pullRequests = [{"url":"u","state":$s}]' "$case_dir/item.json" ;;
+      closed) want=planned; jq '.pullRequests = [{"url":"u","state":"closed"}]' "$case_dir/item.json" ;;
+      later) jq '.item.stage_since = "2999-01-01T00:00:00Z"' "$case_dir/item.json" ;;
+      accepted) want=accepted; jq '.item.stage = "accepted"' "$case_dir/item.json" ;;
+    esac > "$case_dir/item" && mv "$case_dir/item" "$case_dir/item.json"
+    run_park "$case_dir"
+    assert_equals "$want" "$(plan_get "$case_dir" .item.stage)" "$mode: wrong stage after parking"
+  done
+  pass "a parked job keeps its stage with an open or merged pull request, a later change, or a finished stage"
+}
+
+test_park_survives_an_unreachable_plan() {
+  local case_dir
+  case_dir=$(park_case park-down ship building "paused [at=1]: waiting")
+  : > "$case_dir/plan-down"
+  run_park "$case_dir"
+  assert_grep "the next progress sweep asks again" "$case_dir/out" "cleanup did not say the Plan was away"
+  assert_no_grep "plan_stage" "$case_dir/data/task-x1/resume.md" "an unanswered hand-over was marked settled"
+  ! park_again "$case_dir" || fail "an unreachable Plan was reported as reached"
+  rm "$case_dir/plan-down"
+  park_again "$case_dir" || fail "the later try failed"
+  assert_equals planned "$(plan_get "$case_dir" .item.stage)" "the later try did not move the job"
+  pass "parking succeeds without the Plan, and a later try settles it"
+}
+
+test_finished_parked_job_names_its_open_checks_once() {
+  local case_dir line
+  case_dir=$(park_case park-done ship review "done [at=1]: branch ready")
+  printf '1\tmet\tran the list test\n' > "$case_dir/data/task-x1/checks.tsv"
+  run_park "$case_dir"
+  assert_equals 1 "$(notices "$case_dir")" "a finished parked job did not send one notice"
+  line=$(grep $'\tplan-checks-' "$case_dir/state/.wake-queue")
+  assert_contains "$line" "4. The page shows it" "the notice does not name the open check"
+  assert_not_contains "$line" "The list loads" "the notice names a met check"
+  assert_contains "$line" "work-axi criterion meet task-x1" "the notice does not say what to do"
+  assert_contains "$line" "--hand-over" "the notice leaves out moving a check"
+  park_again "$case_dir" || fail "the second step failed"
+  assert_equals 1 "$(notices "$case_dir")" "the notice was repeated"
+  pass "a finished job kept for later names its open checks once, with the choices"
 }
 
 test_ship_and_scout_cleanup_pass_the_answers() {
@@ -540,6 +644,10 @@ test_notice_keeps_caller_globals_and_targets_given_state() {
   pass "recording a Plan notice keeps caller globals intact and writes to the given state dir"
 }
 
+test_parked_job_goes_back_to_planned
+test_parked_job_keeps_a_stage_that_still_holds
+test_park_survives_an_unreachable_plan
+test_finished_parked_job_names_its_open_checks_once
 test_ship_and_scout_cleanup_pass_the_answers
 test_replayed_close_passes_the_answers
 test_done_command_passes_the_answers

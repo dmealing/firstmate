@@ -1,0 +1,7 @@
+{
+  "private": true,
+  "description": "The Pi package GitHub's test jobs install; package-lock.json fixes it and everything under it.",
+  "dependencies": {
+    "@earendil-works/pi-coding-agent": "1.12.0"
+  }
+}

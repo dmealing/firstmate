@@ -191,7 +191,7 @@ test_listener_closes_already_done_as_done() {
 
 # An answer action newer than this home, and an answer that carries no text.
 test_an_answer_this_home_does_not_know_stays_held_and_says_so() {
-  local home main show notes
+  local home main show
   home=$(page_home unknown-answer)
   main=$(close_home "$home")
   captain "$home" hold pick-a --title "Pick a" --reason "captain must decide a" --repo sample --needs decision --option yes --option no --recommend yes >/dev/null \
@@ -204,11 +204,10 @@ test_an_answer_this_home_does_not_know_stays_held_and_says_so() {
   assert_not_contains "$show" "Resolution mode:" "an unknown answer was recorded as applied: $show"
   assert_result "$home" pick-a 'not applied: this home does not know the answer "teleport"; it stays held'
   [ "$(item_status "$home" "fm:testhome:pick-a:1:$STAMP")" = answered ] || fail "an unknown answer retired its item"
-  notes=$(inbox_notes "$main")
-  assert_contains "$notes" "Move it to the other yard" "the main home never heard of an answer nobody applied: $notes"
-  rm -f "$home/once.done"
+  assert_closed_home_starts "$main" "$home" "an answer nobody could apply"
+  rm -f "$home/once.done" "$home/state/.wake-queue"
   FM_QUARTERDECK_RETRY_SECONDS=0 run_listener_once "$home" quarterdeck-testhome >/dev/null
-  assert_equals "$notes" "$(inbox_notes "$main")" "an unknown answer was handed over again on a retry"
+  [ ! -s "$home/state/.wake-queue" ] || fail "an unknown answer was handed over again on a retry"
   replay_capture "$home" "$(jq -cn --arg st "$STAMP" '{items: [{key:"fm:testhome:pick-a:1:\($st)", task:"pick-a",
     occurrence:1, trigger:"answer", mode:"done", answer:"", action:"", answeredAt:"", snoozedUntil:"", responseId:""}]}')" \
     >/dev/null 2>&1 || true
@@ -244,10 +243,9 @@ test_already_done_on_a_notice_asks_for_nothing() {
   pass "Already done on a notice settles quietly, journals once, and asks nobody for work"
 }
 
-# Words typed with a notice press reach the session that can act on them: this
-# home's while open, the main home's while closed.
+# Words typed with a notice press reach this home's session, open or closed.
 test_words_typed_with_a_notice_press_are_handed_over() {
-  local home main="" where action words target notes caps="wait response result-text" key=fm-news:testhome:crash
+  local home main="" where action words notes caps="wait response result-text" key=fm-news:testhome:crash
   for where in open closed; do
     for action in already_done needs-answer; do
       words="Already done: restarted it"
@@ -258,9 +256,8 @@ test_words_typed_with_a_notice_press_are_handed_over() {
       FAKE_QUARTERDECK_CAPS=$caps page_cli "$home" answer "$key" "$words" --action "$action"
       arm_listener "$home"
       FAKE_QUARTERDECK_CAPS=$caps run_listener_once "$home" quarterdeck-testhome >/dev/null
-      target=$home
-      [ "$where" = open ] || target=$main
-      notes=$(inbox_notes "$target")
+      [ "$where" = open ] || assert_equals "" "$(find "$main/state/inbox" -type f 2>/dev/null)" "the main home was told instead"
+      notes=$(inbox_notes "$home")
       assert_contains "$notes" "$words" "the words typed with a notice $action were lost ($where)"
       if [ "$action" = needs-answer ]; then
         assert_not_contains "$notes" "now closed on the page" "needs-answer note falsely claimed the notice was already closed ($where)"
@@ -335,12 +332,12 @@ SH
   pass "every ACTION_META label and default text stays quiet and records no Captain note"
 }
 
-# A needs-answer with typed words on a closed second mate sends its note once to
-# the main home; if conversion does not finish and the mate opens before retry,
+# A needs-answer with typed words on a closed second mate leaves its note once in
+# the mate's inbox; if conversion does not finish and the mate opens before retry,
 # the sent marker survives notice_unasked and the mate never gets a second copy.
 test_needs_answer_typed_words_not_sent_twice_across_home_open() {
   local home main caps="wait response result-text resolve-reason" key=fm-news:testhome:na-retry
-  local question=ask-needs-answer-na-retry stub words="also inspect the nightly job" main_notes
+  local question=ask-needs-answer-na-retry stub words="also inspect the nightly job" notes
   home=$(page_home na-typed-retry)
   main=$(close_home "$home")
   printf 'Body.\n' | FAKE_QUARTERDECK_CAPS=$caps quarterdeck "$home" fyi --author dispatcher na-retry "Title" || fail "could not post na-retry"
@@ -354,17 +351,17 @@ SH
     page_cli "$home" answer "$key" "$words" --action needs-answer
   arm_listener "$home"
   FM_SUPERVISION_ENGINE_CLAUDE_BIN="$stub" FAKE_QUARTERDECK_CAPS=$caps run_listener_once "$home" quarterdeck-testhome >/dev/null
-  main_notes=$(inbox_notes "$main")
-  assert_contains "$main_notes" "$words" "closed mate needs-answer typed words never reached main: $main_notes"
-  assert_contains "$main_notes" "still being converted" "needs-answer note did not state conversion is still running"
+  notes=$(inbox_notes "$home")
+  assert_contains "$notes" "$words" "closed mate needs-answer typed words never reached its inbox: $notes"
+  assert_equals "" "$(find "$main/state/inbox" -type f 2>/dev/null)" "the main home was told instead"
+  assert_contains "$notes" "still being converted" "needs-answer note did not state conversion is still running"
   [ "$(item_status "$home" "$key")" = answered ] || fail "unfinished conversion closed notice early"
 
   # Main opens the second mate, then a retry runs while the notice is still unasked.
   rm -f -- "$main/state/mate.idle-exit" "$home/once.done"
   FM_QUARTERDECK_RETRY_SECONDS=0 FM_SUPERVISION_ENGINE_CLAUDE_BIN="$stub" FAKE_QUARTERDECK_CAPS=$caps \
     run_listener_once "$home" quarterdeck-testhome >/dev/null
-  assert_not_contains "$(inbox_notes "$home")" "$words" "retry after mate opened delivered typed words a second time to the mate"
-  assert_equals "$main_notes" "$(inbox_notes "$main")" "retry sent a second copy to main"
+  assert_equals 1 "$(inbox_notes "$home" | grep -c "$words")" "retry after mate opened delivered typed words a second time"
 
   # Once the question is held, the next retry closes the notice and cleans up the sent marker.
   FAKE_QUARTERDECK_CAPS=$caps captain "$home" hold "$question" --title "Title" --reason "Which?" --needs decision \
@@ -373,7 +370,7 @@ SH
   FM_QUARTERDECK_RETRY_SECONDS=0 FM_SUPERVISION_ENGINE_CLAUDE_BIN="$stub" FAKE_QUARTERDECK_CAPS=$caps \
     run_listener_once "$home" quarterdeck-testhome >/dev/null
   [ "$(item_status "$home" "$key")" = closed ] || fail "notice did not close after question was shown"
-  assert_not_contains "$(inbox_notes "$home")" "$words" "closing retry delivered typed words to the mate"
+  assert_equals 1 "$(inbox_notes "$home" | grep -c "$words")" "closing retry delivered typed words again"
   [ ! -e "$home/state/quarterdeck/notice-told/na-retry" ] || fail "notice-told marker was not cleaned up after close"
   pass "needs-answer typed-words note survives retry writes and is not delivered twice after home opens"
 }
@@ -713,7 +710,7 @@ test_a_repeated_later_date_is_confirmed_each_time() {
 
 # hold_todo <home> <task>: a to-do card with a date and one option.
 hold_todo() {
-  FAKE_QUARTERDECK_CAPS=$caps captain "$1" hold "$2" --title "Chore $2" --reason "captain must do $2" \
+  FAKE_QUARTERDECK_CAPS=${caps:-$COMMENT_CAPS} captain "$1" hold "$2" --title "Chore $2" --reason "captain must do $2" \
     --repo sample --needs action --option "Send it" --until 2099-02-03 >/dev/null || fail "hold $2 failed"
 }
 
@@ -736,8 +733,8 @@ test_a_comment_on_a_todo_card_is_recorded_and_the_task_stays_held() {
   result=$(grep -l "$words" "$home"/state/procevent-inbox/*.result | head -n 1)
   assert_contains "$("$ROOT/bin/fm-procevent-quarterdeck.sh" read "$result")" "comment (not an answer" \
     "the team is not told this is a comment"
-  assert_contains "$("$ROOT/bin/fm-procevent-quarterdeck.sh" read "$result")" "sees no card for this task until you ask again with a new reason" \
-    "the team is not told that the captain sees no card"
+  assert_contains "$("$ROOT/bin/fm-procevent-quarterdeck.sh" read "$result")" "bin/fm-quarterdeck.sh reply" \
+    "the team is not told how to answer on the card"
   assert_answered_card_stays "$home" "$old"
 
   # Redelivery and a sync change nothing.
@@ -824,39 +821,227 @@ test_an_answered_todo_comes_back_only_with_a_new_question() {
   pass "an answered to-do stays off the waiting list until the team asks a new question"
 }
 
-# The page closed its one card, <key>, saying the team has the words, the task
-# is still held, and a sync publishes nothing.
-assert_kept_open_card_left() {  # <home> <key>
-  local adds caps="action actions snooze wait response result-text"
-  assert_equals "$2 closed the team has your answer" \
-    "$(jq -r '.[] | "\(.key) \(.status) \(.result)"' "$1/page.json")" "the card stayed on the waiting list"
-  assert_contains "$(tasks_in "$1" show chore --full)" "hold_kind: captain" "the words ended the captain hold"
-  adds=$(grep -c '^add fm:' "$1/page.log")
-  FAKE_QUARTERDECK_CAPS=$caps quarterdeck "$1" sync >/dev/null || fail "sync failed"
-  assert_equals "$adds" "$(grep -c '^add fm:' "$1/page.log")" "a sync published the card again"
-  assert_equals closed "$(item_status "$1" "$2")" "a sync put the card back"
+COMMENT_CAPS="action actions snooze wait response result-text resolve-reason"
+
+listen() {  # <home>
+  rm -f "$1/once.done"
+  FM_QUARTERDECK_RETRY_SECONDS=0 FAKE_QUARTERDECK_CAPS=$COMMENT_CAPS run_listener_once "$1" quarterdeck-testhome
 }
 
-test_words_on_a_card_the_page_keeps_open_take_it_off_the_list() {
-  local home key caps="action actions snooze wait response result-text"
-  home=$(page_home kept-open)
+# hold_choice <home> <task>: queued work held for a decision between two choices.
+hold_choice() {
+  tasks_in "$1" add "$2" "Work $2" --repo sample >/dev/null || fail "could not add $2"
+  FAKE_QUARTERDECK_CAPS=$COMMENT_CAPS captain "$1" hold "$2" --reason "which one for $2?" --needs decision \
+    --option "North => ships north" --option "South => ships south" --recommend North >/dev/null || fail "hold $2 failed"
+}
+
+owed_on() {  # <home> <task>
+  sed -n 's/^owed=//p' "$1/state/quarterdeck/items/$2".*.rec
+}
+
+wakes_in() {  # <home> <text>
+  grep -Fc "$2" "$1/state/.wake-queue" 2>/dev/null || true
+}
+
+# The one card, <key>, is up without a result and owed an answer; its task is
+# still held and has the words exactly once.
+assert_card_owed() {  # <home> <task> <words>
+  local show
+  assert_equals "fm:testhome:$2:1:$STAMP open true null" \
+    "$(jq -r '.[] | "\(.key) \(.status) \(.acknowledged) \(.result)"' "$1/page.json")" "the commented card is not the one open card"
+  [ -n "$(owed_on "$1" "$2")" ] || fail "the card is not marked as owed an answer"
+  show=$(tasks_in "$1" show "$2" --full)
+  assert_contains "$show" "hold_kind: captain" "the comment let the task go: $show"
+  assert_not_contains "$show" "Resolution" "the comment was taken as the answer: $show"
+  assert_equals 1 "$(grep -Fo "> $3" <<<"$show" | wc -l | tr -d ' ')" "the words are not on the task exactly once: $show"
+}
+
+test_a_comment_keeps_its_card_open_and_owed() {
+  local home task words result out turn adds
+  for task in todo choice; do
+    home=$(page_home "owed-$task")
+    if [ "$task" = todo ]; then
+      hold_todo "$home" todo
+      words="do we have a bug??"
+    else
+      hold_choice "$home" choice
+      words="Comment: I also want this on the other list, does this all tie together?"
+    fi
+    arm_listener "$home"
+    comment_on "$home" "fm:testhome:$task:1:$STAMP" "$words"
+    listen "$home" >/dev/null
+    assert_card_owed "$home" "$task" "$words"
+    [ "$task" != todo ] \
+      || assert_contains "$(tasks_in "$home" show todo --full)" "hold_until: 2099-02-03" "the comment lost the date"
+    result=$(grep -l "does this all tie\|have a bug" "$home"/state/procevent-inbox/*.result | head -n 1)
+    out=$("$ROOT/bin/fm-procevent-quarterdeck.sh" read "$result")
+    assert_contains "$out" "comment (not an answer" "the team is not told this is a comment: $out"
+    assert_contains "$out" "waits on us" "the team is not told the card waits on it: $out"
+    assert_contains "$out" "bin/fm-quarterdeck.sh reply" "the team is not told how to answer: $out"
+
+    # Redelivery, syncs, restarts, edited bodies, notes, and the same hold again.
+    adds=$(grep -c '^add ' "$home/page.log")
+    replay_capture "$home" "$(cat "$result")" >/dev/null 2>&1
+    for turn in 1 2; do
+      awk -v t="$turn" '{ print } index($0, "> ") && !d { match($0, /^ */); printf "%sTeam progress %s\n", substr($0, 1, RLENGTH), t; d = 1 }' \
+        "$home/data/backlog.md" > "$home/backlog.new"
+      mv "$home/backlog.new" "$home/data/backlog.md"
+      assert_contains "$(tasks_in "$home" show "$task" --full)" "Team progress $turn" "the task body did not change"
+      FAKE_QUARTERDECK_CAPS=$COMMENT_CAPS quarterdeck "$home" sync >/dev/null || fail "sync $turn failed"
+      listen "$home" >/dev/null
+    done
+    FAKE_QUARTERDECK_CAPS=$COMMENT_CAPS quarterdeck "$home" note "$task" >/dev/null || fail "note failed"
+    assert_card_owed "$home" "$task" "$words"
+    if [ "$task" = todo ]; then
+      out=$(FAKE_QUARTERDECK_CAPS=$COMMENT_CAPS captain "$home" hold todo --reason "captain must do todo" --needs action \
+        --option "Send it" --until 2099-02-03 2>&1) || fail "the repeated hold failed: $out"
+      assert_contains "$out" "fm-quarterdeck.sh reply todo" "the repeated hold does not say how to answer: $out"
+      assert_card_owed "$home" "$task" "$words"
+    fi
+    printf 'Working on it.\n' > "$home/progress.txt"
+    tasks_in "$home" update "$task" --body-file "$home/progress.txt" >/dev/null || fail "could not rewrite the body"
+    FAKE_QUARTERDECK_CAPS=$COMMENT_CAPS quarterdeck "$home" sync >/dev/null || fail "sync after a rewritten body failed"
+    assert_equals "1 open" "$(jq -r '"\(length) \(.[0].status)"' "$home/page.json")" "a rewritten body changed the cards"
+    assert_equals "$adds" "$(grep -c '^add ' "$home/page.log")" "the commented card was published again"
+    assert_equals 1 "$(wakes_in "$home" 'check: procevent quarterdeck quarterdeck-testhome')" "the comment did not wake the team once"
+  done
+  pass "a question or a comment keeps its one card open, owed an answer, and leaves the task held"
+}
+
+test_the_team_answers_a_comment_on_the_same_card() {
+  local home key result out
+  home=$(page_home reply)
+  hold_choice "$home" choice
+  key=fm:testhome:choice:1:$STAMP
+  arm_listener "$home"
+  out=$(FAKE_QUARTERDECK_CAPS=$COMMENT_CAPS quarterdeck "$home" reply choice "Too early" 2>&1) && fail "a reply to nothing succeeded"
+  assert_contains "$out" "no comment on task choice waits for an answer" "an early reply does not say why it is refused"
+  comment_on "$home" "$key" "Is it ready?" 2099-01-01T00:00:00Z
+  listen "$home" >/dev/null
+  result=$(grep -l "Is it ready" "$home"/state/procevent-inbox/*.result | head -n 1)
+
+  # The page does not take the reply: still owed, and the same command finishes.
+  FAKE_QUARTERDECK_CAPS="wait response" quarterdeck "$home" reply choice "" >/dev/null 2>&1 && fail "an empty reply succeeded"
+  mv "$home/fakebin/firstmate-quarterdeck" "$home/page-cli"
+  cat > "$home/fakebin/firstmate-quarterdeck" <<'SH'
+#!/usr/bin/env bash
+case "$1 ${2:-}" in "result --help") echo "--response --text" ;; *) echo down; exit 1 ;; esac
+SH
+  chmod +x "$home/fakebin/firstmate-quarterdeck"
+  FAKE_QUARTERDECK_CAPS=$COMMENT_CAPS quarterdeck "$home" reply choice "Yes, since noon" >/dev/null 2>&1 && fail "a refused reply succeeded"
+  mv "$home/page-cli" "$home/fakebin/firstmate-quarterdeck"
+  assert_card_owed "$home" choice "Is it ready?"
+  FAKE_QUARTERDECK_CAPS=$COMMENT_CAPS quarterdeck "$home" reply choice "Yes, since noon" >/dev/null || fail "the reply failed"
+  assert_equals "$key open Yes, since noon 2099-01-01T00:00:00Z" \
+    "$(jq -r '.[] | "\(.key) \(.status) \(.result) \(.resultResponse)"' "$home/page.json")" "the answer is not on the same open card"
+  assert_equals "" "$(owed_on "$home" choice)" "the answered card is still owed"
+  assert_contains "$(tasks_in "$home" show choice --full)" "hold_kind: captain" "the reply let the task go"
+
+  # Cut off after the page took the reply: the same command only clears the mark.
+  sed -i.bak 's/^owed=.*/owed=2099-01-01T00:00:00Z/' "$home/state/quarterdeck/items/choice.1.$STAMP.rec"
+  [ -n "$(owed_on "$home" choice)" ] || printf 'owed=2099-01-01T00:00:00Z\n' >> "$home/state/quarterdeck/items/choice.1.$STAMP.rec"
+  FAKE_QUARTERDECK_CAPS=$COMMENT_CAPS quarterdeck "$home" reply choice "Yes, since noon" >/dev/null || fail "the repeated reply failed"
+  assert_equals "1 open Yes, since noon" "$(jq -r '"\(length) \(.[0].status) \(.[0].result)"' "$home/page.json")" \
+    "finishing a cut-off reply changed the card"
+  assert_equals "" "$(owed_on "$home" choice)" "finishing a cut-off reply left the card owed"
+
+  # The same reply again, and the comment delivered again, change nothing.
+  FAKE_QUARTERDECK_CAPS=$COMMENT_CAPS quarterdeck "$home" reply choice "Yes, twice" >/dev/null 2>&1 && fail "a second reply succeeded"
+  replay_capture "$home" "$(cat "$result")" >/dev/null 2>&1
+  FAKE_QUARTERDECK_CAPS=$COMMENT_CAPS quarterdeck "$home" sync >/dev/null || fail "sync failed"
+  assert_equals "1 open Yes, since noon" "$(jq -r '"\(length) \(.[0].status) \(.[0].result)"' "$home/page.json")" \
+    "a repeat replaced the answer or the card"
+  assert_equals "" "$(owed_on "$home" choice)" "a repeat marked the answered card owed again"
+
+  # A second comment is owed in turn, and a choice then settles the card.
+  comment_on "$home" "$key" "And the south?" 2099-01-01T00:05:00Z
+  listen "$home" >/dev/null
+  assert_card_owed "$home" choice "And the south?"
+  FAKE_QUARTERDECK_NOW=2099-01-01T00:06:00Z page_cli "$home" answer "$key" "South" --pick South
+  listen "$home" >/dev/null
+  assert_contains "$(tasks_in "$home" show choice --full)" "Resolution mode: released" "a choice after a comment did not settle the task"
+  assert_equals "1 closed" "$(jq -r '"\(length) \(.[0].status)"' "$home/page.json")" "a choice after a comment left the card up"
+  assert_equals 0 "$(wakes_in "$home" 'comment-unanswered')" "the captain's own choice was reported as an unanswered comment"
+  pass "the team's answer lands on the commented card, once, and a choice still settles it"
+}
+
+test_a_comment_cut_off_halfway_is_finished_by_the_retry() {
+  local home key adds
+  home=$(page_home comment-cut-off)
   hold_todo "$home" chore
   key=fm:testhome:chore:1:$STAMP
   arm_listener "$home"
-  page_cli "$home" answer "$key" "Just a note" --keep-open
-  FAKE_QUARTERDECK_CAPS=$caps run_listener_once "$home" quarterdeck-testhome >/dev/null
-  assert_contains "$(tasks_in "$home" show chore --full)" "> Just a note" "the comment was not recorded"
-  assert_kept_open_card_left "$home" "$key"
-  pass "words on a card the page keeps open take it off the waiting list"
+  comment_on "$home" "$key" "Is it ready?"
+  fail_tasks_once "$home" "update chore"
+  listen "$home" >/dev/null
+  assert_absent "$home/fail-once" "the backlog write never failed"
+  assert_equals "open null" "$(jq -r '.[0] | "\(.status) \(.result)"' "$home/page.json")" "a failed write closed or answered the card"
+  assert_equals "" "$(owed_on "$home" chore)" "words that are not on the task were marked owed"
+  adds=$(grep -c '^add ' "$home/page.log")
+
+  # Not on the task yet, so nothing but the captain may close the card.
+  FAKE_QUARTERDECK_CAPS=$COMMENT_CAPS quarterdeck "$home" settle chore 1 --by firstmate --reason "supervisor close" --decision "not needed" >/dev/null 2>&1
+  assert_equals open "$(item_status "$home" "$key")" "the card closed over words that are not recorded"
+  listen "$home" >/dev/null
+  assert_card_owed "$home" chore "Is it ready?"
+
+  # Cut off after the task had the words, before the card was marked.
+  sed -i.bak -e 's/^owed=.*/owed=/' -e 's/^captain_replied=.*/captain_replied=/' "$home/state/quarterdeck/items/chore.1.$STAMP.rec"
+  rm -rf -- "${home:?}/state/quarterdeck/applied"
+  jq -c 'map(.acknowledged = false)' "$home/page.json" > "$home/page.new"
+  mv "$home/page.new" "$home/page.json"
+  listen "$home" >/dev/null
+  assert_card_owed "$home" chore "Is it ready?"
+  assert_equals "$adds" "$(grep -c '^add ' "$home/page.log")" "a retry published the card again"
+  pass "a comment cut off halfway is recorded once and its card marked by the retry"
 }
 
-test_a_kept_open_card_stays_up_until_every_message_is_recorded() {
-  local home key show caps="action actions snooze wait response result-text"
+test_a_comment_keeps_its_card_after_the_record_is_lost() {
+  local home
+  home=$(page_home comment-lost-record)
+  hold_todo "$home" chore
+  arm_listener "$home"
+  comment_on "$home" "fm:testhome:chore:1:$STAMP" "Is it ready?"
+  rm -f -- "${home:?}/state/quarterdeck/items/chore.1.$STAMP.rec"
+  listen "$home" >/dev/null
+  assert_card_owed "$home" chore "Is it ready?"
+  pass "a comment on a card whose record was lost keeps that card open and owed"
+}
+
+test_closing_over_an_unanswered_comment_is_reported_once() {
+  local home key turn
+  home=$(page_home comment-unanswered)
+  hold_todo "$home" chore
+  key=fm:testhome:chore:1:$STAMP
+  arm_listener "$home"
+  comment_on "$home" "$key" "Is it ready?"
+  listen "$home" >/dev/null
+  # The first close is cut off: the wake is out, but the page refuses the close.
+  mv "$home/fakebin/firstmate-quarterdeck" "$home/page-cli"
+  cat > "$home/fakebin/firstmate-quarterdeck" <<'SH'
+#!/usr/bin/env bash
+case "$1 ${2:-}" in "resolve --help") ;; "resolve "*) echo down; exit 1 ;; esac
+exec "$(dirname "$0")/../page-cli" "$@"
+SH
+  chmod +x "$home/fakebin/firstmate-quarterdeck"
+  FAKE_QUARTERDECK_CAPS=$COMMENT_CAPS quarterdeck "$home" settle chore 1 --by firstmate --reason "no longer needed" --decision "not needed" >/dev/null 2>&1
+  assert_equals "open 1" "$(item_status "$home" "$key") $(wakes_in "$home" 'check: comment-unanswered chore')" "a refused close was not reported once"
+  mv "$home/page-cli" "$home/fakebin/firstmate-quarterdeck"
+  for turn in 1 2; do
+    FAKE_QUARTERDECK_CAPS=$COMMENT_CAPS quarterdeck "$home" settle chore 1 --by firstmate --reason "no longer needed" --decision "not needed" >/dev/null 2>&1
+  done
+  assert_equals closed "$(item_status "$home" "$key")" "the settled card stayed up"
+  assert_equals 1 "$(wakes_in "$home" 'check: comment-unanswered chore')" "closing over a comment was not reported exactly once"
+  pass "closing a commented card without an answer is reported once"
+}
+
+test_two_comments_are_both_recorded_and_the_newest_is_owed() {
+  local home key show
   home=$(page_home kept-open-twice)
   hold_todo "$home" chore
   key=fm:testhome:chore:1:$STAMP
   arm_listener "$home"
-  FAKE_QUARTERDECK_NOW=2099-01-01T00:00:00Z page_cli "$home" answer "$key" "First note" --keep-open
+  comment_on "$home" "$key" "First note" 2099-01-01T00:00:00Z
   # The second message lands while the first is being recorded.
   cat > "$home/fakebin/tasks-axi" <<'SH'
 #!/usr/bin/env bash
@@ -869,16 +1054,19 @@ fi
 exec "${REAL_TASKS_AXI:?}" "$@"
 SH
   chmod +x "$home/fakebin/tasks-axi"
-  STAMP=$STAMP FAKE_QUARTERDECK_CAPS=$caps run_listener_once "$home" quarterdeck-testhome >/dev/null
+  export STAMP
+  listen "$home" >/dev/null
   assert_present "$home/second.sent" "the second message was never sent"
-  assert_equals open "$(item_status "$home" "$key")" "the card closed over an unread message"
-  rm -f "$home/once.done"
-  FAKE_QUARTERDECK_CAPS=$caps run_listener_once "$home" quarterdeck-testhome >/dev/null
+  # Answering the first now leaves the second to be answered.
+  FAKE_QUARTERDECK_CAPS=$COMMENT_CAPS quarterdeck "$home" reply chore "To the first" >/dev/null || fail "the first reply failed"
+  listen "$home" >/dev/null
   show=$(tasks_in "$home" show chore --full)
   assert_contains "$show" "> First note" "the first message was lost"
   assert_contains "$show" "> Second note" "the second message was lost"
-  assert_kept_open_card_left "$home" "$key"
-  pass "a card the page keeps open closes only after every message is recorded"
+  assert_equals 2099-01-01T00:01:00Z "$(owed_on "$home" chore)" "the second message is not owed an answer"
+  assert_equals "1 open" "$(jq -r '"\(length) \(.[0].status)"' "$home/page.json")" "two comments did not keep the one card open"
+  assert_contains "$show" "hold_kind: captain" "the comments let the task go"
+  pass "two comments are both recorded and the newest is owed an answer"
 }
 
 # answer_in_words <home> <key>: the captain's words on the card reach the task.
@@ -1013,8 +1201,12 @@ test_listener_applies_a_later_snooze
 test_a_repeated_later_date_is_confirmed_each_time
 test_a_comment_on_a_todo_card_is_recorded_and_the_task_stays_held
 test_an_answered_todo_comes_back_only_with_a_new_question
-test_words_on_a_card_the_page_keeps_open_take_it_off_the_list
-test_a_kept_open_card_stays_up_until_every_message_is_recorded
+test_a_comment_keeps_its_card_open_and_owed
+test_the_team_answers_a_comment_on_the_same_card
+test_a_comment_cut_off_halfway_is_finished_by_the_retry
+test_a_comment_keeps_its_card_after_the_record_is_lost
+test_closing_over_an_unanswered_comment_is_reported_once
+test_two_comments_are_both_recorded_and_the_newest_is_owed
 test_the_same_question_is_not_asked_again_after_its_date
 test_the_same_later_question_survives_a_rewritten_body
 test_a_refused_later_is_applied_after_a_comment

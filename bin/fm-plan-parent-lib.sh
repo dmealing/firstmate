@@ -4,8 +4,9 @@
 #
 # Sourced by bin/fm-tasks-axi.sh (every `add`), bin/fm-lavish-url.sh (`route --file`),
 # bin/fm-plan-refresh.sh (which copies every other backlog change right after it
-# is made), bin/fm-settings.sh, bin/fm-home-seed.sh, and bin/fm-quarterdeck.sh
-# (only for this home's Plan label). The Plan is written
+# is made), bin/fm-settings.sh, bin/fm-home-seed.sh, bin/fm-quarterdeck.sh,
+# bin/fm-brief.sh, and bin/fm-watch.sh (the last three only for this home's
+# Plan label). The Plan is written
 # only through `work-axi`, under the backlog id and this home's Plan label; its
 # backlog copy never changes the parent of an item it already holds.
 #

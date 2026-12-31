@@ -37,6 +37,8 @@
 #                              so later polls suppress another escalation
 #   <task>.inbox/.quiet-told   newest no-decision record already reported to
 #                              firstmate because its session is closed
+#   <task>.inbox/.wait-asked   the wait the watcher last asked the worker to name
+#                              (ask_unnamed_wait in bin/fm-watch.sh)
 #   <task>.inbox/.retry-ring   name of a fire-and-forget record still owed its
 #                              one retry ring (fm_task_inbox_mark_retry)
 #
@@ -82,8 +84,17 @@
 # crash or marker failure may produce a rare duplicate rather than silently lose
 # a wake.
 #
+# Queued agy doorbell (fm_task_inbox_agy_look): text typed into a busy agy pane
+# waits in agy's own queue and may never be read. The watcher takes two looks at
+# such a pane, at least FM_TASK_INBOX_GRACE_SECS apart. A look counts only while
+# agy's queued-messages line shows, a message is unread, and the last 40 rows
+# are the same as in the look before; only the braille spinner glyphs and
+# trailing blanks are left out of that comparison. inbox_agy_queued_check in
+# bin/fm-watch.sh then proves that nothing is running, and once per message
+# interrupts and sends one Enter; a failure goes to firstmate.
+#
 # Retry ring (fm_task_inbox_mark_retry): only while config/wait-no-turns is
-# present. A fire-and-forget record never enters the ladder, but when
+# present, or when a busy agy pane put the ring off. A fire-and-forget record never enters the ladder, but when
 # fm-send's ring at enqueue did not land
 # (fm_task_inbox_ring returned 1 or 2) it marks the record, and one grace later
 # the due action is `retry`: once the worker has no open decision of its own,
@@ -478,6 +489,12 @@ fm_task_inbox_doorbell_line() {  # <record-path>
 # send failed, 3 skipped because the endpoint is positively dead or missing
 # (nothing typed; recovery owns the record). No return value is delivery
 # proof; the acknowledgement move is the only delivery signal.
+# Returns 4, with nothing typed, for a busy agy pane: agy queues text typed
+# while it is busy, and the queued line can stay unread for good. The record
+# waits for the watcher's ring once the pane is idle. Two cases are still typed:
+# a mate parked in its turn-end wait (fm_task_inbox_agy_parked), which reads busy
+# for the whole wait and would otherwise never be rung, and a caller that sets
+# FM_TASK_INBOX_RING_BUSY=1 because no watcher there rings again.
 # The skip is deliberately narrow: only an exact `pending` verdict can defer,
 # because there our Enter could submit someone's real half-typed content.
 # `pending-unproven` and `unknown` still ring - the worst outcome is a garbled
@@ -498,6 +515,8 @@ fm_task_inbox_ring() {  # <backend> <target> <record-path> [expected-label]
   if ! line=$(fm_task_inbox_doorbell_line "$rec"); then
     return 2
   fi
+  [ "${FM_TASK_INBOX_RING_BUSY:-0}" = 1 ] \
+    || ! fm_task_inbox_agy_busy "$backend" "$target" "$rec" "$label" || return 4
   cstate=$(fm_backend_composer_state "$backend" "$target" "$label" 2>/dev/null) || cstate=unknown
   case "$cstate" in
     pending)
@@ -550,7 +569,47 @@ fm_task_inbox_ring_busy() {  # <backend> <target> <record-path> [expected-label]
   fm_busy_is_busy "$1" "$2" "$harness" "$task" "$state" "$tail40" 2>/dev/null
 }
 
-# Whether the composer holds the doorbell described by <line>.
+# Whether the record's task is an agy session at work: busy by the shared
+# classifier, and not a mate that is only parked between turns.
+fm_task_inbox_agy_busy() {  # <backend> <target> <record-path> [expected-label]
+  local dir=${3%/*} state task meta tail40
+  dir=${dir%/handled}
+  task=${dir##*/}
+  task=${task%.inbox}
+  state=${dir%/*}
+  meta="$state/$task.meta"
+  [ -n "$task" ] && [ -f "$meta" ] && [ "$(fm_meta_get "$meta" harness)" = agy ] || return 1
+  ! fm_task_inbox_agy_parked "$meta" || return 1
+  if ! declare -F fm_busy_classify >/dev/null; then
+    # shellcheck source=/dev/null
+    . "$_FM_TASK_INBOX_LIB_DIR/fm-busy-lib.sh" || return 1
+  fi
+  tail40=$(fm_backend_capture "$1" "$2" 40 "${4:-}" 2>/dev/null) || tail40=
+  case "$(fm_busy_classify "$1" "$2" agy "$task" "$state" "$tail40" 2>/dev/null)" in
+    busy\ *) return 0 ;;
+  esac
+  return 1
+}
+
+# Whether an agy mate is parked in its turn-end wait: the claim that
+# bin/fm-turnend-guard-agy.sh writes in the mate's home names a live hook. The
+# mate is doing nothing then, though its pane shows the busy footer.
+fm_task_inbox_agy_parked() {  # <meta>
+  local home owner
+  [ "$(fm_meta_get "$1" kind)" = secondmate ] || return 1
+  [ -z "$(fm_meta_get "$1" remote_host)" ] || return 1
+  home=$(fm_meta_get "$1" home)
+  [ -n "$home" ] || return 1
+  owner=$(cat "$home/state/.agy-park-owner" 2>/dev/null) || return 1
+  owner=${owner%%:*}
+  case "$owner" in ''|*[!0-9]*) return 1 ;; esac
+  case "$(ps -o args= -p "$owner" 2>/dev/null)" in *fm-turnend-guard-agy*) return 0 ;; esac
+  return 1
+}
+
+# Whether the composer holds the doorbell described by <line> and nothing else.
+# With FM_TASK_INBOX_COMPOSER_REPEATS=1 the same line several times over counts
+# too: agy gives back every doorbell queued behind one turn together.
 fm_task_inbox_composer_holds() (  # <backend> <target> <line> [expected-label]
   local cap held want input head identity
   local blank_row=$'[^[:space:]][[:space:]]*\n[[:space:]]*\n[[:space:]]*[^[:space:]]'
@@ -560,7 +619,9 @@ fm_task_inbox_composer_holds() (  # <backend> <target> <line> [expected-label]
   [ -n "$held" ] || return 1
   held=$(printf '%s' "$held" | tr -d '[:space:]')
   want=$(printf '%s' "$3" | tr -d '[:space:]')
+  [ -n "$want" ] || return 1
   [ "$held" != "$want" ] || return 0
+  [ "${FM_TASK_INBOX_COMPOSER_REPEATS:-0}" != 1 ] || [ -n "${held//"$want"/}" ] || return 0
   [ "$1" = herdr ] || return 1
   input=$(fm_composer_selected_claude_input "$cap") || return 1
   fm_composer_normalize_spaces_var input
@@ -609,6 +670,60 @@ fm_task_inbox_has_waking_pending() {  # <state-dir> <task-id>
     return 0
   done
   return 1
+}
+
+# Oldest unread message that is owed a doorbell, of any delivery mode that rings.
+fm_task_inbox_oldest_waking() {  # <state-dir> <task-id>
+  local dir f n best='' best_n=0
+  dir=$(fm_task_inbox_dir "$1" "$2")
+  for f in "$dir"/*.msg; do
+    [ -e "$f" ] || continue
+    n=$(fm_task_inbox_seq_of "${f##*/}") || continue
+    fm_task_inbox_is_no_decision "$f" && continue
+    if [ -z "$best" ] || [ "$n" -lt "$best_n" ]; then best=$f; best_n=$n; fi
+  done
+  [ -n "$best" ] || return 1
+  printf '%s' "$best"
+}
+
+# One look at an agy pane for the oldest unread message (header "Queued agy
+# doorbell"). Prints `none`, `first <epoch>` for a new or changed screen, `same
+# <epoch>` while the unchanged screen is younger than the grace, or `due
+# <epoch>`; <epoch> is when this screen was first seen. A message already
+# recovered once always reads `none`.
+fm_task_inbox_agy_look() {  # <state-dir> <task-id> <record-path> <tail40>
+  local dir base sum now prev since old
+  dir=$(fm_task_inbox_dir "$1" "$2")
+  base=${3##*/}
+  prev='' since='' old=''
+  { IFS=$(printf '\t') read -r prev since old < "$dir/.agy-look"; } 2>/dev/null || true
+  if [ "$prev" = "$base" ] && [ "$old" = tried ]; then printf 'none'; return 0; fi
+  if ! printf '%s\n' "$4" | grep -v '^[[:space:]]*$' | tail -n 12 \
+    | grep -q 'to edit queued messages'; then
+    [ ! -e "$dir/.agy-look" ] || rm -f "$dir/.agy-look" 2>/dev/null || true
+    printf 'none'
+    return 0
+  fi
+  sum=$(printf '%s\n' "$4" \
+    | LC_ALL=C sed -e $'s/\xe2[\xa0-\xa3][\x80-\xbf]//g' -e 's/[[:space:]]*$//' | cksum | tr ' \t' '--') || sum=
+  # A screen that cannot be compared never counts as unchanged.
+  case "$sum" in ''|*-0) printf 'none'; return 0 ;; esac
+  now=$(date +%s)
+  case "$since" in ''|*[!0-9]*) since=$now; old= ;; esac
+  if [ "$prev" != "$base" ] || [ "$old" != "$sum" ] || [ "$since" -gt "$now" ]; then
+    { printf '%s\t%s\t%s\n' "$base" "$now" "$sum" > "$dir/.agy-look"; } 2>/dev/null \
+      || { printf 'none'; return 0; }
+    printf 'first %s' "$now"
+  elif [ "$((now - since))" -lt "$(fm_task_inbox_grace_secs)" ]; then
+    printf 'same %s' "$since"
+  else
+    printf 'due %s' "$since"
+  fi
+}
+
+# Spend a message's one recovery, before it is tried, so a crash cannot repeat it.
+fm_task_inbox_agy_look_tried() {  # <state-dir> <task-id> <record-path>
+  { printf '%s\t0\ttried\n' "${3##*/}" > "$(fm_task_inbox_dir "$1" "$2")/.agy-look"; } 2>/dev/null
 }
 
 # Present every pending delivery=no-decision record in <inbox-dir> in one
@@ -713,10 +828,11 @@ fm_task_inbox_record_quiet_told() {  # <state-dir> <task-id> <record-path>
 
 # Owe a fire-and-forget record its one retry ring (see the header). A newer
 # mark replaces an older one: a ring names the whole inbox, not one record.
-fm_task_inbox_mark_retry() {  # <state-dir> <task-id> <record-path>
+# "busy" marks a ring put off by a busy agy pane, owed whatever the settings.
+fm_task_inbox_mark_retry() {  # <state-dir> <task-id> <record-path> [busy]
   local dir
   dir=$(fm_task_inbox_dir "$1" "$2")
-  { printf '%s\n' "${3##*/}" > "$dir/.retry-ring"; } 2>/dev/null
+  { printf '%s%s\n' "${3##*/}" "${4:+ $4}" > "$dir/.retry-ring"; } 2>/dev/null
 }
 
 # Spend the retry mark after its ring, only while it still names that record:
@@ -725,7 +841,10 @@ fm_task_inbox_mark_retry() {  # <state-dir> <task-id> <record-path>
 fm_task_inbox_clear_retry() {  # <state-dir> <task-id> <record-path>
   local dir
   dir=$(fm_task_inbox_dir "$1" "$2")
-  [ "$(cat "$dir/.retry-ring" 2>/dev/null)" = "${3##*/}" ] || return 0
+  case "$(cat "$dir/.retry-ring" 2>/dev/null)" in
+    "${3##*/}"|"${3##*/} busy") ;;
+    *) return 0 ;;
+  esac
   rm -f "$dir/.retry-ring" 2>/dev/null
 }
 
@@ -745,10 +864,18 @@ fm_task_inbox_due_action() {  # <state-dir> <task-id>
     for mark in "$dir/.ring-state" "$dir/.escalated" "$dir/.busy-state" "$dir/.quiet-told"; do
       if [ -e "$mark" ] || [ -L "$mark" ]; then rm -f "$mark" 2>/dev/null || true; fi
     done
-    # The one retry ring exists only while config/wait-no-turns is present.
-    # Absent, a mark is left untouched and the inbox stays quiet, as before.
-    if [ -e "${FM_CONFIG_OVERRIDE:-${FM_HOME:-}/config}/wait-no-turns" ]; then
-      base=$(cat "$dir/.retry-ring" 2>/dev/null || true)
+    # A queued doorbell may name a fire-and-forget record, which the ladder skips.
+    if [ -e "$dir/.agy-look" ] && ! fm_task_inbox_oldest_waking "$1" "$2" >/dev/null; then
+      rm -f "$dir/.agy-look" 2>/dev/null || true
+    fi
+    # The one retry ring exists only while config/wait-no-turns is present, or
+    # for a ring a busy agy pane put off. Otherwise a mark is left untouched and
+    # the inbox stays quiet.
+    base=
+    [ ! -e "$dir/.retry-ring" ] || base=$(cat "$dir/.retry-ring" 2>/dev/null || true)
+    if [ "$base" != "${base% busy}" ] \
+      || [ -e "${FM_CONFIG_OVERRIDE:-${FM_HOME:-}/config}/wait-no-turns" ]; then
+      base=${base% busy}
       if ! fm_task_inbox_seq_of "$base" >/dev/null || [ ! -f "$dir/$base" ]; then
         rm -f "$dir/.retry-ring" 2>/dev/null || true
       elif [ "$(fm_path_age "$dir/.retry-ring")" -ge "$(fm_task_inbox_grace_secs)" ]; then

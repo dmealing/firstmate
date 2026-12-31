@@ -297,6 +297,47 @@ fm_backlog_tasks_axi_addressing() {  # <data-dir>
   fi
 }
 
+# Give a row the text it had before a question was asked on it. tasks-axi takes
+# no empty text, so on a markdown backlog an empty one is written by removing the
+# row's text lines; another backend keeps the text it has and this returns 3.
+fm_backlog_restore_body() {  # <data-dir> <id> <text>
+  local data=$1 id=$2 text=$3 tmp file rc=0
+  fm_backlog_tasks_axi_addressing "$data" || return 1
+  file=$FM_BACKLOG_AXI_FILE
+  if [[ "$text" == *[![:space:]]* ]]; then
+    tmp=$(umask 077; mktemp "${TMPDIR:-/tmp}/fm-backlog-body.XXXXXX") || return 1
+    printf '%s\n' "$text" > "$tmp" \
+      && (cd "$FM_BACKLOG_AXI_ROOT" && tasks-axi update "$id" --body-file "$tmp" ${file:+--file "$file"}) >/dev/null 2>&1 || rc=1
+    rm -f -- "$tmp"
+    return "$rc"
+  fi
+  [ -n "$file" ] || return 3
+  [ ! -L "$file" ] || file=$(readlink -f "$file") || return 1
+  tmp=$(mktemp "$file.XXXXXX") || return 1
+  # The copy keeps the file's mode; the row's text ends at the next row or heading.
+  if cp -p -- "$file" "$tmp" && awk -v id="$id" '
+      /^[-*] \[.\] / { inside = ($4 == id); if (inside) { print; next } }
+      /^#/ { inside = 0 }
+      inside && /^[[:space:]]+[^[:space:]]/ { next }
+      inside && !NF { next }
+      { print }' "$file" > "$tmp" && mv -f -- "$tmp" "$file"; then
+    return 0
+  fi
+  rm -f -- "$tmp"
+  return 1
+}
+
+# The text without what bin/fm-captain-hold.sh wrote above it for an open
+# question: its stamp and the lines that say what the hold needs.
+fm_backlog_body_without_hold() {  # <text>
+  printf '%s\n' "$1" | awk '
+    NR == 1 { held = /^Captain hold set: / }
+    held && !past && !NF { past = 1; next }
+    held && !past && /^(Captain hold (set|origin|needs|needs words|options|consequences|documents|topic|topic title)|Recommendation): / { next }
+    held && past && !begun && (!NF || /^Captain hold (needs|needs words|options|consequences|documents|topic|topic title): /) { next }
+    { begun = 1; print }'
+}
+
 fm_backlog_transition_applies() {  # <config-dir> <data-dir> <kind>
   local config=$1 data authorized_data=$2 kind=$3 file root backend authorized_root
   FM_BACKLOG_TRANSITION_SKIP=
@@ -979,6 +1020,10 @@ fm_backlog_park_transition() {
   shift 7
   [ -z "$meta" ] || fm_backlog_record_remove "$meta" "task record" "$state" || return 1
   fm_backlog_park "$data" "$id" "$branch" "$stored_reason" "$@" || return 1
+  # Before the marker goes, so an interrupted hand-over is replayed with it.
+  # shellcheck source=bin/fm-plan-checks-lib.sh disable=SC1091
+  . "$(dirname "${BASH_SOURCE[0]}")/fm-plan-checks-lib.sh"
+  fm_plan_checks_park "$data" "$state" "$id" || true
   fm_backlog_record_remove "$marker" "pending-close record" "$state"
 }
 

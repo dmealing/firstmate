@@ -30,13 +30,36 @@
 # work-axi that lacks `--not-confirmed`, since the Plan refuses the whole call
 # while an open check is unnamed.
 #
+# PARK. Cleanup that keeps a job for later (fm-teardown.sh --keep-branch) calls
+# fm_plan_checks_park from the park transition instead, its replay included. It
+# marks each check the worker answered `met`, and puts the item back to
+# `planned`, so a parked job no longer reads as under way or ready for review.
+# The hold itself reaches the Plan through the import of the backlog. The stage
+# stays when the item has an open or merged pull request, when it already is
+# past review, or when it changed after the job was parked. The answer is
+# written once into data/<id>/resume.md as `- plan_stage: planned|kept`, which
+# the next park rewrites. Without that line, because the Plan could not be
+# reached or the job was parked by an older version, bin/fm-progress-sweep.sh
+# --clear asks again. A finished job with an open check gets the notice below.
+#
 # NOTICE. When a check is still open afterwards, or the Plan could not be read
 # or written, the reason goes to stderr and one durable `check` wake is queued
 # per task. <state-dir>/plan-checks-notices holds one line per task already told
 # about; cleanup leaves it alone, so neither a retry nor removal of the task
 # record repeats the notice.
 #
-# NEVER BLOCKS. Both functions return 0 whatever the Plan does. A home outside
+# PULL REQUEST. bin/fm-pr-check.sh calls fm_plan_checks_pull_request when it
+# records a task's pull request, again just before the merge. It gives the Plan
+# the pull request with the commits it carries, so a job that waits for this
+# work to merge is found in it by its own commit; the import of this home's
+# records knows no commits, and would send that job back to be done again. The
+# Plan adds the commits to the ones it has and keeps the pull request's state,
+# so a repeat changes nothing. A work-axi whose `pr record --help` lacks
+# --commits, and a Plan that refuses or cannot be reached, get one line on
+# stderr.
+#
+# NEVER BLOCKS. No caller fails on the Plan: the functions return 0, and
+# fm_plan_checks_park returns 2 only to say the Plan could not be reached. A home outside
 # the Plan (bin/fm-plan-parent-lib.sh owns that test, a missing work-axi
 # included), an item the Plan does not hold as this home's open task, and a task
 # with no open check get nothing: no section, no write, no message. A work-axi
@@ -75,6 +98,31 @@ fm_plan_checks_read() {  # <data-dir> <id>
 fm_plan_checks_open() {
   jq -r '.criteria[]? | select(.met_at == null)
     | "\(.position). \(.text | gsub("\\s+"; " "))"' <<<"$FM_PLAN_CHECKS_ITEM" 2>/dev/null
+}
+
+# Record task <id>'s pull request in the Plan with its commits.
+fm_plan_checks_pull_request() {  # <data-dir> <id> <url> <comma-separated-commits>
+  local rc=0 project help out
+  [ -n "$4" ] || return 0
+  fm_plan_checks_read "$1" "$2" || rc=$?
+  [ "$rc" -ne 1 ] || return 0
+  if [ "$rc" -ne 0 ]; then
+    printf 'plan-checks: %s: the Plan could not be read, so it does not know the commits of %s\n' "$2" "$3" >&2
+    return 0
+  fi
+  project=$(jq -r '.project.name // empty' <<<"$FM_PLAN_CHECKS_ITEM")
+  [ -n "$project" ] || project=$(sed -E 's#^https?://[^/]+/##; s#/(-/)?(pull|merge_requests)/.*##' <<<"$3")
+  help=$(fm_run_timed "$FM_PLAN_CHECKS_TIMEOUT" work-axi pr record --help 2>&1) || help=
+  case "$help" in
+    *--commits*) ;;
+    *)
+      printf 'plan-checks: %s: this work-axi cannot record the commits of a pull request; update Quarterdeck, or a job waiting for %s is sent back when it merges\n' "$2" "$3" >&2
+      return 0
+      ;;
+  esac
+  out=$(fm_run_timed "$FM_PLAN_CHECKS_TIMEOUT" work-axi pr record "$2" --project "$project" --url "$3" --commits "$4" --json 2>&1) \
+    || printf 'plan-checks: %s: the Plan did not take the commits of %s: %s\n' "$2" "$3" "$(tr '\n' ' ' <<<"$out" | cut -c1-300)" >&2
+  return 0
 }
 
 # Print the launch-brief section for task <id>, or nothing.
@@ -129,6 +177,80 @@ fm_plan_checks_notice() {  # <state-dir> <subject> <message>
   return 0
 }
 
+# Print the worker's answer for check <number> as "met|not-met<TAB>text", or nothing.
+_fm_plan_checks_answer() {  # <checks.tsv> <number>
+  [ -f "$1" ] || return 0
+  awk -F '\t' -v n="$2" '
+    { sub(/\r$/, "") }
+    $1 == n && ($2 == "met" || $2 == "not-met") {
+      text = $0
+      sub(/^[^\t]*\t[^\t]*\t?/, "", text)
+      gsub(/[[:space:]]+/, " ", text)
+      gsub(/^ | $/, "", text)
+      if (text != "") found = $2 "\t" text
+    }
+    END { if (found != "") print found }' "$1"
+}
+
+# What can be done with each open check of <id>, as one line.
+_fm_plan_checks_choices() {  # <id>
+  printf 'For each one: it is met (work-axi criterion meet %s <n> --evidence "<what you saw>"), it moves to another open task (work-axi stage %s <stage> --evidence "<proof>" --hand-over "<n>=<task>"), the job goes back to planned (work-axi stage %s planned), or the job waits (work-axi hold %s future --reason "<why>" --until <YYYY-MM-DD>, or work-axi needs %s <other task>)' \
+    "$1" "$1" "$1" "$1" "$1"
+}
+
+# FM_PLAN_CHECKS_ITEM's open checks on one short line.
+_fm_plan_checks_open_line() {
+  fm_plan_checks_open | cut -c1-200 | awk '{ printf "%s%s", sep, $0; sep = "; " }'
+}
+
+# Settle the parked task <id> in the Plan (PARK above). <quiet> sends no notice.
+# Returns 2 when the Plan could not be reached and should be asked again.
+fm_plan_checks_park() {  # <data-dir> <state-dir> <id> [quiet]
+  local data=$1 state=$2 id=$3 quiet=${4:-} read_rc=0 resume parked_at finished=0 settled=kept reason='' open number answer line
+  resume="$data/$id/resume.md"
+  [ -f "$resume" ] && [ ! -L "$resume" ] || return 0
+  ! grep -q '^- plan_stage: ' "$resume" || return 0
+  case "$(sed -n 's/^- last_status: //p' "$resume" | head -1)" in done:*|done\ *) finished=1 ;; esac
+  fm_plan_checks_read "$data" "$id" || read_rc=$?
+  [ "$read_rc" -ne 1 ] || return 0
+  if [ "$read_rc" -eq 0 ]; then
+    open=$(fm_plan_checks_open) || open=
+    while IFS= read -r line; do
+      number=${line%%.*}
+      answer=$(_fm_plan_checks_answer "$data/$id/checks.tsv" "$number") || answer=
+      case "$answer" in met$'\t'*) ;; *) continue ;; esac
+      fm_run_timed "$FM_PLAN_CHECKS_TIMEOUT" work-axi criterion meet "$id" "$number" \
+        --evidence "${answer#*$'\t'}" --by worker </dev/null >/dev/null 2>&1 || read_rc=2
+    done <<<"$open"
+    parked_at=$(sed -n 's/^- parked_at: //p' "$resume" | head -1)
+    if jq -e --arg parked "$parked_at" '
+        (.item.stage | IN("building", "validating", "review", "failed"))
+        and ((.item.stage_since // "") <= $parked)
+        and ([.pullRequests[]? | select(.state != "closed")] | length == 0)' \
+        >/dev/null 2>&1 <<<"$FM_PLAN_CHECKS_ITEM"; then
+      settled=planned
+      fm_run_timed "$FM_PLAN_CHECKS_TIMEOUT" work-axi stage "$id" planned \
+        --evidence "parked: $(sed -n 's/^- reason: //p' "$resume" | head -1)" </dev/null >/dev/null 2>&1 || read_rc=2
+    fi
+  fi
+  if [ "$read_rc" -eq 0 ]; then
+    printf -- '- plan_stage: %s\n' "$settled" >> "$resume" || read_rc=2
+  else
+    printf 'plan-checks: %s: the Plan could not be told that this job is parked; the next progress sweep asks again\n' "$id" >&2
+  fi
+  [ -z "$quiet" ] && [ "$finished" = 1 ] || return "$read_rc"
+  if [ "$read_rc" -ne 0 ]; then
+    reason="its work is finished and kept for later, but the Plan could not take the worker's answers"
+  elif fm_plan_checks_read "$data" "$id" && open=$(_fm_plan_checks_open_line) && [ -n "$open" ]; then
+    reason="its work is finished and kept for later, with checks still open in the Plan: $open"
+  fi
+  [ -n "$reason" ] || return "$read_rc"
+  reason="$reason. $(_fm_plan_checks_choices "$id")"
+  printf 'plan-checks: %s: %s\n' "$id" "$reason" >&2
+  fm_plan_checks_notice "$state" "$id" "$reason"
+  return "$read_rc"
+}
+
 # Pass the worker's answers for the finished task <id> to the Plan. The flags
 # are the ones its backlog row was closed with and supply the evidence.
 fm_plan_checks_finish() {  # <data-dir> <state-dir> <id> [--pr <url>|--report <path>|--note <text>]...
@@ -168,17 +290,7 @@ fm_plan_checks_finish() {  # <data-dir> <state-dir> <id> [--pr <url>|--report <p
     stage=$(jq -r 'if .item.stage == "live" then "live" else "accepted" end' <<<"$FM_PLAN_CHECKS_ITEM")
     while IFS= read -r line; do
       number=${line%%.*}
-      answer=
-      [ ! -f "$data/$id/checks.tsv" ] || answer=$(awk -F '\t' -v n="$number" '
-        { sub(/\r$/, "") }
-        $1 == n && ($2 == "met" || $2 == "not-met") {
-          text = $0
-          sub(/^[^\t]*\t[^\t]*\t?/, "", text)
-          gsub(/[[:space:]]+/, " ", text)
-          gsub(/^ | $/, "", text)
-          if (text != "") found = $2 "\t" text
-        }
-        END { if (found != "") print found }' "$data/$id/checks.tsv") || answer=
+      answer=$(_fm_plan_checks_answer "$data/$id/checks.tsv" "$number") || answer=
       text=${answer#*$'\t'}
       case "$answer" in
         met$'\t'*) args+=(--met "$number=$text") ;;
@@ -203,9 +315,9 @@ fm_plan_checks_finish() {  # <data-dir> <state-dir> <id> [--pr <url>|--report <p
       return 0
     fi
     [ -n "$open" ] || return 0
-    reason="${reason:+$reason; }still open in the Plan: $(printf '%s\n' "$open" | cut -c1-200 | awk '{ printf "%s%s", sep, $0; sep = "; " }')"
+    reason="${reason:+$reason; }still open in the Plan: $(_fm_plan_checks_open_line)"
   fi
-  reason="$reason. Correct data/$id/checks.tsv and run bin/fm-tasks-axi.sh done $id again, or mark the check in the Plan"
+  reason="$reason. Correct data/$id/checks.tsv and run bin/fm-tasks-axi.sh done $id again, or settle the check in the Plan. $(_fm_plan_checks_choices "$id")"
   printf 'plan-checks: %s: %s\n' "$id" "$reason" >&2
   fm_plan_checks_notice "$state" "$id" "$reason"
 }

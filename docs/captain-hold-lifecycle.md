@@ -37,7 +37,7 @@ It never reads report bodies, review artifacts, terminal output, or chat.
 | `answer` | Records the captain's exact words and resolves the call. | [Answering a call](#answering-a-call-answer) |
 | `reopen` | Restores a call a supervisor closed when the captain overrules it, or with `--comment` one that a comment closed by mistake, recording his words. | [Overrule](quarterdeck.md#answers-coming-back) |
 | `supersede` | Points a replaced captain question to the replacement question holding or awaiting the captain's answer, including when already archived. | [Superseding a replaced call](#superseding-a-replaced-call-supersede) |
-| `comment` | Records words that do not answer an open captain call, which stays held with its date. | [Comments](quarterdeck.md#answers-coming-back) |
+| `comment` | Records words that do not answer an open captain call, which stays held with its date; `bin/fm-quarterdeck.sh reply` answers them on the card. | [Comments](quarterdeck.md#answers-coming-back) |
 | `defer` | Moves only the date of an open captain call. | [Creating a hold](#creating-a-hold-hold) |
 | `pause` | Holds open work as `parked` without a captain resolution, page item, or parent-channel line. | [Pausing work](#pausing-work-pause) |
 | `park` | Records "not sure I ever want this" and parks the task instead of closing it. | [Parking a call](#parking-a-call-park) |
@@ -127,7 +127,7 @@ A matching retry also completes any resolution-first normalization left unfinish
 
 `pause` holds existing open work with `tasks-axi hold --kind parked` and an optional `--until YYYY-MM-DD` date gate, encoding the reason through `bin/fm-hold-reason-lib.sh` like the other writers.
 Unlike `park`, it records no captain resolution and publishes nothing on the parent channel.
-It raises no Quarterdeck card; with [questions in the Plan](quarterdeck.md#questions-in-the-plan) the hold is saved there.
+It raises no Quarterdeck card; with [questions in the Plan](quarterdeck.md#questions-in-the-plan) the hold is saved there, and `pause` then needs what ends it: a later day in `--until`, or the captain's own words in `--asked`.
 Repeating `pause` is idempotent and may update the reason or date.
 It refuses missing tasks, closed tasks, and tasks under an open captain hold, so pausing never silently withdraws an open question.
 To retire a finished or paused unmerged ship or scout task whose work is only being kept, use `bin/fm-teardown.sh <task-id> --keep-branch --reason "<plain reason>"` (with optional `--until YYYY-MM-DD`) instead of leaving an in-flight copy behind: it saves any detached-HEAD commits onto a named kept branch, allows clean scouts with no commits of their own before a report exists, preserves `data/<id>/status.log` and `data/<id>/resume.md` so a later start continues from the kept branch, removes the copy and task record, and parks or creates the backlog item with that same `parked` hold mechanism (see [`bin/fm-teardown.sh`](../bin/fm-teardown.sh) and [`bin/fm-backlog-transition-lib.sh`](../bin/fm-backlog-transition-lib.sh)).
@@ -370,6 +370,7 @@ Verification resolves a call through one of two outcomes:
   It writes a resolution record whose mode is `reconciled`, carrying `Reconciled by: <supervisor>` and the supplied EVIDENCE under a `Reconciliation evidence:` label, then closes the task and retires any pending request.
   The first non-empty line of that evidence is also sent to Quarterdeck as what was decided, so the closed card shows it.
   The distinct mode, actor, and label keep the record honest: it says a supervisor closed the call against verified evidence, and it never claims the captain answered.
+  With `--release` it takes back only the question: the hold is lifted and the job stays open where it was; the script header owns its rules.
 - `reconcile note <task-id> --note-file <path>` is the still-active outcome, and still requires a pending board-created request.
   It appends one dated `Captain hold reconciled:` note to the task body, leaves the hold in place, and retires the request.
   The call stays the captain's, now carrying what the re-check found.

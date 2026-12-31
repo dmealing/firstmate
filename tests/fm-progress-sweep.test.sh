@@ -542,6 +542,10 @@ case "$1" in
     [ "${FM_FAKE_PLAN_LIST_DOWN:-}" != 1 ] || { echo "error: database is locked"; exit 1; }
     if [ -e "$home/plan-list.json" ]; then cat "$home/plan-list.json"; else printf '{"count":0,"items":[]}\n'; fi
     ;;
+  throttled)
+    [ -e "$home/plan-throttled.json" ] || { echo "error: unknown command"; exit 2; }
+    cat "$home/plan-throttled.json"
+    ;;
   wave) printf '{"ideas":[{"key":"idea-unit","home":"Main"}]}\n' ;;
 esac
 SH
@@ -690,6 +694,27 @@ test_sweep_asks_the_plan_once_for_many_rows() {
   assert_equals 0 "$(grep -cE '^(may-start|show) ' "$home/plan-calls")" "no row is asked about one by one"
   [ "$(grep -c '^list ' "$home/plan-calls")" -le 2 ] || fail "the Plan is listed more than once by the sweep and once by ready"
   pass "sweep: one Plan list answers 30 waiting rows and still reports the stuck one"
+}
+
+test_sweep_leaves_work_that_waits_only_for_the_pace() {
+  local home out id
+  home=$(make_home pred-pace)
+  seed_plan "$home"
+  for id in paced-one paced-two begun-one stuck-one; do axi "$home" add "$id" "Job $id" --kind ship --repo demo; done
+  jq -cn '{items: [("paced-one", "paced-two", "begun-one", "stuck-one") | {key: ., ready: 1, waiting_on: null, plan_group: "next"}]}' > "$home/plan-list.json"
+  out=$(run_plan_sweep "$home") || fail "sweep failed: $out"
+  assert_equals "orphan queued-ready" "$(row_of "$out" paced-one)" "a Plan without the Throttled list is judged as before"
+
+  : > "$home/plan-calls"
+  jq -cn '{items: [{key: "paced-one", limit: "pace_hold", waitsFor: []}, {key: "paced-two", limit: "pace_hold", waitsFor: []},
+    {key: "begun-one", limit: "pace_hold", waitsFor: ["session"]}]}' > "$home/plan-throttled.json"
+  out=$(run_plan_sweep "$home") || fail "sweep failed: $out"
+  assert_equals "progressing usage-limit" "$(row_of "$out" paced-one)" "work that waits only for the pace is not reported"
+  assert_equals "progressing usage-limit" "$(row_of "$out" paced-two)" "every such row is covered"
+  assert_equals "orphan queued-ready" "$(row_of "$out" begun-one)" "work that waits for more than the pace is still reported"
+  assert_equals "orphan queued-ready" "$(row_of "$out" stuck-one)" "work nothing holds back is still reported"
+  assert_equals 1 "$(grep -c '^throttled ' "$home/plan-calls")" "the pace is read once per sweep"
+  pass "sweep: planned work that waits only for the pace is not reported"
 }
 
 # tasks-axi `ready` also prints delivery-ready public-followup obligations as a
@@ -1081,8 +1106,8 @@ test_clear_paused_jobs_and_respects_exclusions() {
 
   show=$(FM_HOME="$home" FM_DATA_OVERRIDE="$home/data" "$ROOT/bin/fm-tasks-axi.sh" show declared-pause --full)
   assert_contains "$show" "state: queued" "declared-pause must return to Queued"
-  assert_contains "$show" "hold_kind: parked" "declared-pause must be parked"
-  assert_contains "$show" "waiting for test env" "declared-pause must keep its declared pause reason"
+  assert_contains "$show" "held: no" "the pause of a closed worker must end"
+  assert_grep "reason: waiting for test env" "$home/data/declared-pause/resume.md" "the resume notes must keep the declared pause reason"
 
   # Exclusions remain untouched.
   assert_present "$home/state/val-wait.meta" "validation wait must not be cleared"
@@ -1127,8 +1152,8 @@ test_clear_scout_before_report_and_detached_commits() {
   assert_present "$home/data/scout-clean/resume.md" "scout-clean resume notes must be written"
   show=$(FM_HOME="$home" FM_DATA_OVERRIDE="$home/data" "$ROOT/bin/fm-tasks-axi.sh" show scout-clean --full)
   assert_contains "$show" "state: queued" "scout-clean must return to Queued"
-  assert_contains "$show" "hold_kind: parked" "scout-clean must be parked"
-  assert_contains "$show" "awaiting access" "scout-clean must preserve pause reason"
+  assert_contains "$show" "held: no" "the pause of a closed scout must end"
+  assert_grep "reason: awaiting access" "$home/data/scout-clean/resume.md" "the resume notes must keep the pause reason"
 
   assert_equals "$ship_sha" "$(git -C "$home/projects/demo" rev-parse refs/heads/fm/ship-detached)" \
     "detached ship commits must be saved onto fm/ship-detached"
@@ -1140,6 +1165,85 @@ test_clear_scout_before_report_and_detached_commits() {
     "saved scout branch must be marked firstmate-keep"
 
   pass "clear: retires clean paused scouts before report and saves detached-HEAD commits on named kept branches"
+}
+
+test_clear_ends_only_the_closed_workers_own_pause() {
+  local home out show id
+  home=$(setup_clear_home clear-own-pause)
+  add_clear_task "$home" own-dated ship local-only fm/own-dated "paused [at=$OLD] until 2099-01-01T10:00Z: vendor window"
+  add_clear_task "$home" own-past ship local-only fm/own-past "paused [at=$OLD] until 2001-01-01T10:00Z: old window"
+
+  # Rows whose worker closed earlier: <id> <hold reason> <worker's last line>.
+  left() {
+    axi "$home" add "$1" "Task $1" --kind ship --repo demo
+    axi "$home" hold "$1" --kind parked --reason "$2" ${4:+--until "$4"}
+    mkdir -p "$home/data/$1"
+    printf 'working [at=1]: start\n%s\n' "$3" > "$home/data/$1/status.log"
+  }
+  left old-own "waiting for a slot" "paused [at=$OLD]: waiting for a slot"
+  left old-ref "waiting for a slot ref=/x/state/old-ref.status" "paused [at=$OLD]: waiting for a slot ref=/x/state/old-ref.status"
+  left lead-set "the captain wants this later" "paused [at=$OLD]: waiting for a slot"
+  left lead-ref "kept for later ref=/x/state/lead-ref.status" "paused [at=$OLD]: waiting for a slot"
+  left finished "branch ready" "done [at=$OLD]: branch ready"
+  left dated "waiting for a slot" "paused [at=$OLD]: waiting for a slot" 2099-02-03
+  # A reused id: only the newest archived log counts.
+  left reused "first wait" "paused [at=$OLD]: first wait"
+  printf 'paused [at=%s]: second wait\n' "$OLD" > "$home/data/reused/status.2.log"
+
+  out=$(run_clear_sweep "$home") || fail "clear sweep failed: $out"
+  row() { FM_HOME="$home" FM_DATA_OVERRIDE="$home/data" "$ROOT/bin/fm-tasks-axi.sh" show "$1" --full; }
+  for id in old-own old-ref own-past; do
+    assert_contains "$(row "$id")" "held: no" "$id: the closed worker's own pause must end"
+  done
+  for id in lead-set lead-ref finished dated reused own-dated; do
+    assert_contains "$(row "$id")" "hold_kind: parked" "$id: this hold must stay"
+  done
+  assert_contains "$(row dated)" "hold_until: 2099-02-03" "a dated wait must keep its date"
+  assert_contains "$(row own-dated)" "hold_until: 2099-01-02" "a worker's dated wait must keep a date"
+  assert_contains "$(row lead-ref)" "kept for later" "the reason of a kept hold was lost"
+  assert_not_contains "$(row lead-ref)" "ref=" "a kept hold still shows a file path"
+
+  # Again: nothing changes.
+  cp "$home/data/backlog.md" "$home/before"
+  out=$(run_clear_sweep "$home") || fail "second clear sweep failed"
+  for id in old-own old-ref own-past; do
+    assert_equals "orphan queued-ready" "$(row_of "$out" "$id")" "$id: the freed job must be offered as startable"
+  done
+  cmp -s "$home/before" "$home/data/backlog.md" || fail "a second sweep changed the backlog"
+  pass "clear: a closed worker's own pause ends; a lead's hold, a kept branch's reason, and a dated wait stay"
+}
+
+test_clear_tells_the_plan_about_jobs_parked_before() {
+  local home
+  home=$(setup_clear_home clear-plan-parked)
+  seed_plan "$home"
+  cat > "$home/fakebin/work-axi" <<'SH'
+#!/usr/bin/env bash
+home=$(cd "$(dirname "$0")/.." && pwd)
+case "$1" in
+  home) printf '{"homes":[]}\n' ;;
+  may-start) printf '{"known":true,"may_start":true,"reason":""}\n' ;;
+  list) jq -n --arg s "$(cat "$home/stage")" '{items:[{key:"old-park",stage:$s}]}' ;;
+  show) jq -n --arg s "$(cat "$home/stage")" '{item:{key:"old-park",level:"task",stage:$s,stage_since:"2026-01-01T00:00:00Z",closed_as:null},home:{name:"Main"},criteria:[],pullRequests:[],holds:[],holdsAbove:[]}' ;;
+  stage) [ ! -e "$home/stage-fails" ] || exit 1; printf '%s\n' "$3" > "$home/stage" ;;
+esac
+SH
+  printf 'building\n' > "$home/stage"
+  axi "$home" add old-park "Parked before" --kind scout --repo demo
+  axi "$home" hold old-park --kind parked --reason "kept for later"
+  mkdir -p "$home/data/old-park"
+  printf -- '- parked_at: 2026-06-01T00:00:00Z\n- reason: kept for later\n- last_status: paused: x\n' > "$home/data/old-park/resume.md"
+  sweep_plan() { run_clear_sweep "$home" QUARTERDECK_HOME="$home/qd" WORK_DB_PATH="$home/work.sqlite" >/dev/null || fail "clear sweep failed"; }
+  : > "$home/stage-fails"
+  sweep_plan
+  assert_equals building "$(cat "$home/stage")" "the stand-in Plan did not refuse"
+  rm "$home/stage-fails"
+  sweep_plan
+  assert_equals planned "$(cat "$home/stage")" "a job parked earlier must go back to planned"
+  printf 'building\n' > "$home/stage"
+  sweep_plan
+  assert_equals building "$(cat "$home/stage")" "a settled job must not be moved again"
+  pass "clear: a job parked while the Plan was away, or before it was told, goes back to planned once"
 }
 
 test_clear_record_without_backlog_item_creates_parked_row() {
@@ -1779,6 +1883,9 @@ test_clear_dirty_refusal_reports_once_and_failed_session_read_does_nothing() {
 
   add_clear_task "$home" clean-job ship local-only fm/clean-job "paused [at=$OLD]: clean paused"
   commit_in_wt "$home/wts/clean-job" ok.txt v1 "clean commit"
+  # A lead's own hold stays, so the cleared job is not offered as startable work.
+  FM_HOME="$home" FM_STATE_OVERRIDE="$home/state" FM_DATA_OVERRIDE="$home/data" FM_CONFIG_OVERRIDE="$home/config" \
+    "$ROOT/bin/fm-captain-hold.sh" pause clean-job --reason "kept by the lead" --until 2099-01-01 >/dev/null
 
   # Failed read of live sessions -> do NOTHING (neither clear clean-job nor refuse dirty-job).
   out=$(run_clear_sweep "$home" FM_FAKE_INVENTORY_DOWN=1) || fail "sweep with unreadable inventory failed: $out"
@@ -1875,8 +1982,8 @@ test_heartbeat_clears_paused_jobs_and_notifies_mate() {
   assert_present "$home/data/quiet-paused/resume.md" "heartbeat auto-clear must write resume notes"
   show=$(FM_HOME="$home" FM_DATA_OVERRIDE="$home/data" "$ROOT/bin/fm-tasks-axi.sh" show quiet-paused --full)
   assert_contains "$show" "state: queued" "heartbeat auto-clear must return item to Queued"
-  assert_contains "$show" "hold_kind: parked" "heartbeat auto-clear must park item"
-  assert_contains "$show" "parked for later" "heartbeat auto-clear must keep pause reason"
+  assert_contains "$show" "held: no" "heartbeat auto-clear must end the closed worker's own pause"
+  assert_grep "reason: parked for later" "$home/data/quiet-paused/resume.md" "heartbeat auto-clear must keep pause reason"
   assert_equals "check: auto-cleared quiet-paused: paused-no-session" "$(cat "$out")" \
     "heartbeat auto-clear must wake the mate with one line naming the worker and why"
   assert_grep '	check	auto-cleared:quiet-paused	check: auto-cleared quiet-paused: paused-no-session' \
@@ -2321,6 +2428,8 @@ fm_test_run \
   test_heartbeat_sweep_is_off_without_the_switch \
   test_clear_paused_jobs_and_respects_exclusions \
   test_clear_scout_before_report_and_detached_commits \
+  test_clear_ends_only_the_closed_workers_own_pause \
+  test_clear_tells_the_plan_about_jobs_parked_before \
   test_clear_record_without_backlog_item_creates_parked_row \
   test_clear_retries_refused_merged_job_once_proof_holds \
   test_clear_spares_post_merge_working_and_waiting \

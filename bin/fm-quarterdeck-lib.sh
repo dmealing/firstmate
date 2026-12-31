@@ -107,8 +107,8 @@
 #
 #   fm_quarterdeck_answer_pending <rec-file> <show-json>
 #       0 when the shown item holds a captain answer this home has not applied
-#       (answered and unacknowledged, or deferred for a retry), 1 when it does
-#       not, 2 when the status cannot be read.
+#       (an answer, or a comment on an open card, that is unacknowledged or
+#       deferred for a retry), 1 when it does not, 2 when the status cannot be read.
 #
 #   fm_quarterdeck_task_answers <state> <config-dir> <seconds> <task-id>
 #       0 when none of the task's items holds a pending answer, 1 when one
@@ -429,7 +429,8 @@ fm_quarterdeck_replaced() {  # <record-json> <occurrence>
 
 fm_quarterdeck_answer_pending() {  # <rec-file> <show-json>
   local state
-  state=$(jq -r '.item | select(.status != null) | "\(.status) \(.acknowledged // false)"' <<<"$2" 2>/dev/null) || return 2
+  state=$(jq -r '.item | select(.status != null)
+    | (if .status == "open" and (.answer // "") != "" then "answered" else .status end) + " \(.acknowledged // false)"' <<<"$2" 2>/dev/null) || return 2
   case "$state" in
     '') return 2 ;;
     'answered true') [ -n "$(fm_quarterdeck_rec_get "$1" deferred)" ] ;;

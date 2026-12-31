@@ -48,7 +48,16 @@ WORKSPACE=$(cd "$LAB/workspace" && pwd -P) || fail "could not resolve the isolat
 AGY_HOME="$LAB/home"
 mkdir -p "$AGY_HOME" || fail "could not create the throwaway agy HOME"
 [ -d "$HOME/.gemini" ] || fail "no ~/.gemini to stage for the throwaway agy HOME"
-cp -R "$HOME/.gemini" "$AGY_HOME/.gemini" || fail "could not stage the throwaway agy credential copy"
+# Past conversations stay behind: they are not needed to sign in, can be many
+# gigabytes, and change under the copy while another agy session runs.
+mkdir -p "$AGY_HOME/.gemini/antigravity-cli" || fail "could not create the throwaway agy store"
+for entry in "$HOME"/.gemini/* "$HOME"/.gemini/antigravity-cli/*; do
+  [ -e "$entry" ] || continue
+  case "${entry##*/}" in
+    antigravity-cli|brain|conversations|conversation_summaries*|log) continue ;;
+  esac
+  cp -R "$entry" "$AGY_HOME${entry#"$HOME"}" || fail "could not stage the throwaway agy credential copy"
+done
 
 # shellcheck source=/dev/null
 . "$ROOT/bin/fm-busy-lib.sh"
@@ -197,6 +206,45 @@ for _ in $(seq 1 120); do
 done
 [ -n "$cancelled" ] || fail "a single Escape never cancelled the real agy turn"
 pass "a single Escape cancels the real agy turn"
+
+# Text sent mid-turn waits in agy's own queue under a hint row, and one Escape
+# gives it back to the composer: what fm_task_inbox_agy_look and
+# inbox_agy_queued_check rest on.
+for _ in $(seq 1 120); do
+  [ "$(composer)" != empty ] || break
+  sleep 0.5
+done
+"$REAL_TMUX" -L "$SOCKET" send-keys -t "$TARGET" -l "Write a 1500-word essay on the history of paper" \
+  || fail "could not type the second long agy prompt"
+"$REAL_TMUX" -L "$SOCKET" send-keys -t "$TARGET" Enter || fail "could not submit the second long agy prompt"
+for _ in $(seq 1 100); do
+  screen=$(capture)
+  printf '%s' "$screen" | fm_busy_agy_tail_busy && break
+  sleep 0.5
+done
+printf '%s' "$screen" | fm_busy_agy_tail_busy || fail "the second long agy turn never showed its busy footer"
+"$REAL_TMUX" -L "$SOCKET" send-keys -t "$TARGET" -l "queued-line-probe" || fail "could not type the queued agy line"
+sleep 1
+"$REAL_TMUX" -L "$SOCKET" send-keys -t "$TARGET" Enter || fail "could not queue the agy line"
+queued=
+for _ in $(seq 1 40); do
+  mkdir -p "$LAB/state/t1.inbox" && : > "$LAB/state/t1.inbox/001.msg"
+  look=$(bash -c '. "$1"; fm_task_inbox_agy_look "$2" t1 "$2/t1.inbox/001.msg" "$3"' _ \
+    "$ROOT/bin/fm-task-inbox-lib.sh" "$LAB/state" "$(capture | tail -n 40)")
+  case "$look" in first\ *|same\ *) queued=1; break ;; esac
+  sleep 0.5
+done
+[ -n "$queued" ] || fail "agy $AGY_VERSION shows no queued-messages line this adapter knows"
+"$REAL_TMUX" -L "$SOCKET" send-keys -t "$TARGET" Escape || fail "could not send Escape to the queued agy turn"
+restored=
+for _ in $(seq 1 60); do
+  if [ "$(composer)" = pending ] && capture | tail -n 12 | grep -q 'queued-line-probe'; then restored=1; break; fi
+  sleep 0.5
+done
+[ -n "$restored" ] || fail "agy $AGY_VERSION did not give the queued line back to the composer"
+"$REAL_TMUX" -L "$SOCKET" send-keys -t "$TARGET" C-u || fail "could not clear the restored agy line"
+sleep 1
+pass "agy $AGY_VERSION shows a queued line and gives it back after one Escape"
 
 "$REAL_TMUX" -L "$SOCKET" send-keys -t "$TARGET" -l "/quit" \
   || fail "could not type the agy exit command"

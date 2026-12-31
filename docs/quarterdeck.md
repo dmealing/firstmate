@@ -143,8 +143,10 @@ Without the line nothing in this section happens, and a home without Quarterdeck
   It is never saved as a task.
 - The captain's answer is saved in full, and a supervisor's close is saved as a withdrawal with its reason and decision.
   An answer already in the Plan stands.
-- `pause`, `park` and work left open by a settled question save a parked hold, which `bin/fm-tasks-axi.sh unhold` lifts.
-- Settling a question leaves the work it sits on open, under a parked hold, so nothing starts or closes until firstmate acts.
+- `pause`, `park` and `bin/fm-tasks-axi.sh hold` save the hold with what ends it: a day, or the captain's own words.
+  `bin/fm-tasks-axi.sh unhold` lifts any of them.
+  The Plan takes no pause on finished work: the command fails and names what to record instead, and nothing is kept to try again.
+- Settling a question leaves the work it sits on open, under a hold of seven days, so nothing starts or closes until firstmate acts, and work nobody acted on is ready again by itself.
   Only a row that is itself the question (`--kind captain`), or that finished cleanup kept for the question alone, closes.
   Backlog, Do it now, Next and `answer --release` are the captain's word to go on, so they still free the work.
   Who may answer or close a question does not change.
@@ -156,7 +158,11 @@ Without the line nothing in this section happens, and a home without Quarterdeck
 The Plan is away when `work-axi` is missing, fails transiently, or takes over 5 seconds, or when the Plan does not know this home (`fleetHomes` in Quarterdeck's `config.json`).
 When the Plan or Quarterdeck answers and refuses a question (exit code 2 or structured JSON `"refused": true`), it is not saved to `state/plan-waiting.jsonl`, leaves no hold behind, prints the reason, and exits non-zero.
 Every other failure, including an exit 1 without that field, saves the question for later.
-A waiting question that is refused when it is read back leaves the file, is logged as `refused`, has its hold lifted unless a newer question for the task decides it, and raises one `check: plan-refused <task>` notification with the key, the question, the reason and what happened to the hold.
+A question the Plan took and the page then refused is withdrawn from the Plan.
+A waiting question that is refused when it is read back leaves the file together with its saved answer, snooze and withdrawal, each logged as `refused`.
+Its hold is lifted and the task's text goes back to what it was, unless a newer question for the task decides the hold.
+One `check: plan-refused <task>` notification names the key, the question, the reason, any answer the captain already gave, and what happened to the hold.
+When a hold cannot be lifted, the command exits non-zero and names the task still held and the command that lifts it.
 If that notification cannot be written, the line stays.
 A saved record then goes into `state/plan-waiting.jsonl`, and a new question is reported as `actionable:` and as one `check: plan-waiting <id>` notification, so firstmate shows it to the captain at once.
 `sync`, and every later write, reads the file back in order.
@@ -208,7 +214,7 @@ The table below is about captain calls.
 | On Quarterdeck | What happens in the holding home |
 | --- | --- |
 | An option, typed text, or Done | A keyed answer through the intake, with the close mode recorded at publish time: `done` for a decision-only task, `release` for a work item held for the captain. |
-| Typed text on a to-do card that is not one of its choices | A comment, not an answer: `fm-captain-hold.sh comment` records the words, the task stays held with its date, the card leaves the waiting list, and the owner is woken to act on the words. |
+| A question or a comment: words on a card Quarterdeck keeps open, or typed text on a to-do card that is not one of its choices | Not an answer: `fm-captain-hold.sh comment` records the words, the task stays held with its date, the same card stays up and is marked as owed an answer, and the owner is woken once to answer on it. |
 | Backlog | A keyed answer with mode `release` and the text "Backlog: queue it; ask me only if it cannot proceed without a choice". |
 | Do it now | A keyed answer with mode `release` and the text "Do it now: start it next, ahead of everything else queued", with backlog priority 0 and position 1 in `data/queue-order`, which firstmate's ready list and dispatch order put first after the Plan's ready tasks. |
 | Next | A keyed answer with mode `release` and the text "Next: queue it at the top, ahead of other queued work", with backlog priority 1 and placed in `data/queue-order` right after any leading priority-0 work, ahead of other queued work. |
@@ -230,10 +236,16 @@ It is refused while another open task is blocked by this one, while the task is 
 A refused Drop leaves the task held and is not retried; the result line names the reason, for example "Another task depends on this (b-task); park it instead", and the captain can answer again.
 
 An answer or snooze on an item whose task now carries a newer captain call is not applied, and the next sync retires that item.
-After a comment the card leaves the waiting list with the result "the team has your answer", and no sync, note, restart, or changed task body puts it back.
-The captain sees a card for that task again only when the team asks a new question, by holding it with a changed `--reason`.
+Firstmate tells a comment from an answer by what Quarterdeck did with the card: a real answer or a pressed choice makes the card answered, and a question or a comment leaves it open.
+On a to-do card that Quarterdeck marked answered, text that is none of the card's choices is a comment too; nothing is ever read from question marks or wording.
+A commented card stays up and waits on the team, and no sync, note, restart, or changed task body makes a second card for the same question.
+`bin/fm-quarterdeck.sh reply <task-id> "<answer>"` puts the team's answer on that same card, which then waits on the captain again while its question is open.
+Until then the card carries no result line, so Quarterdeck does not show the comment as dealt with; a card Quarterdeck itself marked answered says "the team has your answer" until the reply replaces it.
+A real answer or a pressed choice after a comment settles the card as usual.
+When anyone but the captain closes or replaces a card whose comment has no answer, one `comment-unanswered` check wake says so.
+A comment that is not on the task yet keeps its card up until the listener has recorded it, and one that could not be recorded is retried like a refused answer but writes no `not applied` line on an open card.
+The captain sees another card for that task only when the team asks a new question, by holding it with a changed `--reason`.
 Holding it with the same `--reason`, also after its date has passed, publishes nothing and says that the captain already answered.
-A card the page kept open after a comment is closed once every word and Later sent on it is recorded.
 A Later on a commented card is still applied.
 A Later that is not applied yet keeps the captain's date on Quarterdeck while it waits for its retry, unless firstmate has since re-dated the hold itself.
 
@@ -260,12 +272,12 @@ Typed words with any press (including unmarked "done"), an offered option, Do it
 ## Answers to a second mate whose session is closed
 
 While a second mate sits idle, and after its session stops because it is idle, the main home's watcher keeps that home's listener running ([Idle session exit](configuration.md#idle-session-exit-configidle-exit)).
-An answer is applied to the second mate's own records at once, and its session is not started.
-An answer that leaves work to do, such as "Do it now", typed text, a re-check, an answer this home does not know, any press with typed words, or anything but Already done on a notice, also becomes one inbox note in the main home, which decides whether to open the second mate.
-The questions of one topic that got the same reply share one note.
-When the main home cannot be told, the answer opens the second mate instead.
+An answer is applied to the second mate's own records at once, and its wake is queued in that home with the captain's words.
+The main home's next check starts the session on that queued wake, as it does for a note or a Plan button sent to that home.
+This holds for every answer, comment, re-check, Overrule and Drop, also for the presses that start no model in an open home, because a stopped session has nobody to act on what they changed.
+Only a Later snooze, and Already done on a notice with no typed words, leave the session stopped.
 Each answer is applied and handed over once, including when the session comes back.
-`bin/fm-procevent-quarterdeck.sh` owns which answers need work.
+`bin/fm-procevent-quarterdeck.sh` owns the exact rules.
 
 ## The server
 
@@ -307,6 +319,7 @@ Every home on the machine shares one work database, and installing a new version
 The command also refuses when it cannot read a version, an answer, a question, or a pull request list.
 After the restart the command sends one test note through the page, and it reports a failure when the note does not reach the main home.
 The test note wakes no home and is cleared at once.
+A failure after the backup directory exists keeps the whole install log there as `install.log`, and the failure message names its path.
 
 The first install through the command needs `--installed <commit>`, and so does the first one after an install made some other way, because the recorded commit lives inside the installed package.
 `bin/fm-quarterdeck-install.sh --help` owns the steps, settings, and exit codes.

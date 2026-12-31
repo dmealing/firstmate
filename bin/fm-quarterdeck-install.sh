@@ -41,7 +41,8 @@
 #
 # Exit: 0 clear or installed, 1 refused or failed, 2 usage. A refusal is one
 # `refused: <sentence>` line per reason; a failure after the rules passed is a
-# `failed: <sentence>` line on stderr.
+# `failed: <sentence>` line on stderr, and a failure after the backup directory
+# was made also keeps the whole log as install.log inside it and names its path.
 # docs/quarterdeck.md "Installing a new version" owns how to ask the captain.
 set -uo pipefail
 
@@ -62,7 +63,16 @@ export FM_HOME FM_STATE_OVERRIDE="$STATE" FM_DATA_OVERRIDE="$DATA" FM_CONFIG_OVE
 
 usage() { sed -n '2,/^set -uo/p' "${BASH_SOURCE[0]}" | sed '$d; s/^# \{0,1\}//'; }
 refuse() { printf 'refused: %s\n' "$1"; exit 1; }
-failed() { printf 'failed: %s\n' "$1" >&2; exit 1; }
+# A failure after the backup exists keeps its whole log beside the backup, so the
+# failed step can be found; when the copy itself fails the failure stands alone.
+failed() {
+  local message=$1
+  if [ -n "${BACKUP:-}" ] && [ -f "$LOG" ] && cp -- "$LOG" "$BACKUP/install.log" 2>/dev/null; then
+    message="$message The full log is in $BACKUP/install.log."
+  fi
+  printf 'failed: %s\n' "$message" >&2
+  exit 1
+}
 is_commit() { [[ $1 =~ ^[0-9a-f]{40}$ ]]; }
 
 CHECK=0 STATED='' COMMIT=''

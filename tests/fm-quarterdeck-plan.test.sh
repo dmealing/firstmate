@@ -5,6 +5,8 @@
 # tests/quarterdeck-helpers.sh.
 set -u
 
+# Found before the helpers put a tripwire in its place.
+REAL_WORK_AXI=$(command -v work-axi || true)
 # shellcheck source=tests/quarterdeck-helpers.sh
 . "$(dirname "${BASH_SOURCE[0]}")/quarterdeck-helpers.sh"
 
@@ -17,6 +19,14 @@ add_work() {  # <home> <id>
 ask_on() {  # <home> <id>
   in_plan "$1" captain hold "$2" --reason "$QUESTION" --needs decision \
     --option 'north => takes a week' --option 'south => ships today' --recommend south
+}
+
+# The list command an agent uses, on this home.
+run_list_command() {  # <home> <args...>
+  local home=$1
+  shift
+  page_env "$home" env PATH="$home/fakebin:$PATH" FM_ROOT_OVERRIDE="$ROOT" FM_HOME="$home" FM_STATE_OVERRIDE="$home/state" \
+    FM_DATA_OVERRIDE="$home/data" FM_CONFIG_OVERRIDE="$home/config" FM_PLAN_REFRESH=0 "$ROOT/bin/fm-tasks-axi.sh" "$@"
 }
 
 answer_file() {  # <home> <words>
@@ -139,7 +149,8 @@ test_settling_leaves_work_open() {
   in_plan "$home" captain answer work-a --decision-file "$decision" --source 'captain chat' >/dev/null || fail "the answer failed"
   show=$(tasks_in "$home" show work-a --full)
   assert_contains "$show" "state: queued" "settling the question closed or started its work: $show"
-  assert_contains "$show" "hold_kind: parked" "the settled work may start by itself: $show"
+  assert_contains "$show" "hold_kind: future" "the settled work may start by itself: $show"
+  assert_contains "$show" "hold_until: $(jq -r '."work-a".holds[-1].until' "$home/plan.json")" "the list and the Plan hold the settled work until different days: $show"
   assert_contains "$(plan_open_holds "$home" work-a)" "the question on it is settled" "the Plan does not hold the work"
   [ "$(jq -r '.answer' <<<"$(page_item "$home" "fm:testhome:work-a:1:$STAMP")")" = south ] || fail "the answer is not in the Plan"
   in_plan "$home" captain answer work-a --decision-file "$decision" --source 'captain chat' >/dev/null || fail "the same answer twice failed"
@@ -181,11 +192,215 @@ test_pause_and_park_reach_the_plan() {
   [ "$(plan_open_holds "$home" work-a)" = "after the move" ] || fail "the pause is not in the Plan"
   in_plan "$home" captain pause work-a --reason "after the move" --until 2099-01-01 >/dev/null || fail "the repeated pause failed"
   [ "$(jq '."work-a".holds | length' "$home/plan.json")" = 1 ] || fail "a repeated pause held the work twice"
-  in_plan "$home" captain pause work-a --reason "after the sale" >/dev/null || fail "the changed pause failed"
+  in_plan "$home" captain pause work-a --reason "after the sale" --asked "wait for the sale" >/dev/null || fail "the changed pause failed"
   [ "$(plan_open_holds "$home" work-a)" = "after the sale" ] || fail "a changed pause did not replace the old one"
+  in_plan "$home" captain pause work-a --reason "our own stop" --until 2099-02-01 >/dev/null || fail "a later pause failed"
+  assert_contains "$(plan_open_holds "$home" work-a)" "after the sale" "a team's pause took off the captain's own"
   ask_on "$home" work-a >/dev/null || fail "the hold failed"
   [ -z "$(plan_open_holds "$home" work-a)" ] || fail "the question left the old pause in the Plan"
   pass "a pause is saved to the Plan once, replaced when it changes, and lifted by a question"
+}
+
+test_a_pause_without_an_end_is_refused_before_anything_changes() {
+  local home before out args
+  home=$(plan_home pause-end work-a)
+  add_work "$home" work-a
+  before=$(cat "$home/data/backlog.md")
+  for args in "" "--until 2020-01-01" "--asked "; do
+    # shellcheck disable=SC2086 # each case is its own words
+    ! out=$(in_plan "$home" captain pause work-a --reason "later" ${args:+${args%% *} "${args#* }"} 2>&1) || fail "a pause with '$args' was taken: $out"
+    assert_contains "$out" "--" "the refusal does not say what to give: $out"
+  done
+  assert_equals "$before" "$(cat "$home/data/backlog.md")" "a refused pause changed the list"
+  [ -z "$(plan_open_holds "$home" work-a)" ] || fail "a refused pause reached the Plan"
+  pass "a pause that names nothing to end it is refused before anything changes"
+}
+
+test_a_refused_pause_fails_and_leaves_both_lists_as_they_were() {
+  local home before out command why='record the bundle it waits for instead'
+  home=$(plan_home pause-refused work-a)
+  add_work "$home" work-a
+  in_plan "$home" captain pause work-a --reason "after the move" --until 2099-01-01 >/dev/null || fail "the pause failed"
+  before=$(cat "$home/data/backlog.md")
+  printf 'work-a is finished work and cannot take a parked hold: %s\n' "$why" > "$home/hold-refuse"
+  for command in "captain pause work-a" "run_list_command hold work-a --kind parked"; do
+    # shellcheck disable=SC2086 # each case is its own words
+    ! out=$(in_plan "$home" ${command%% *} ${command#* } --reason "for the bundle" --until 2099-02-01 2>&1) \
+      || fail "$command took a refused pause: $out"
+    assert_contains "$out" "$why" "$command does not say what to record instead"
+    assert_not_contains "$out" "retries" "$command promises a retry of a refused pause"
+  done
+  assert_equals "$before" "$(cat "$home/data/backlog.md")" "a refused pause changed the list"
+  assert_equals "after the move" "$(plan_open_holds "$home" work-a)" "a refused pause changed the Plan"
+  [ ! -s "$home/state/plan-waiting.jsonl" ] || fail "a refused pause waits to be tried again"
+  pass "a pause the Plan refuses fails in both commands and leaves the earlier hold"
+}
+
+test_a_refused_reask_keeps_a_put_off_question_whose_day_came() {
+  local home out show
+  home=$(plan_home refuse-put-off work-a)
+  add_work "$home" work-a
+  ask_on "$home" work-a >/dev/null || fail "the hold failed"
+  in_plan "$home" captain hold work-a --reason "$QUESTION" --needs decision --until 2020-01-01 >/dev/null || fail "putting it off failed"
+  refuse_plan "$home"
+  ! out=$(in_plan "$home" captain hold work-a --reason "Which way, after all?" --needs decision \
+    --option north --option south --recommend north 2>&1) \
+    || fail "a refused question was taken: $out"
+  assert_contains "$out" "the earlier question still stands" "the refusal says nothing waits"
+  show=$(in_plan "$home" run_list_command show work-a --full)
+  assert_contains "$show" "hold_kind: captain" "the earlier question lost its hold"
+  assert_contains "$show" "$QUESTION" "the earlier question lost its words"
+  assert_contains "$show" "2020-01-01" "the earlier question lost its day"
+  pass "a refused second question keeps the put-off question whose day has come"
+}
+
+test_a_pause_that_waits_past_its_day_ends() {
+  local home
+  home=$(plan_home pause-late work-a work-b)
+  jq -cn '{v:1,kind:"hold",key:"work:work-a",reason:"x",at:"t",args:["hold","work-a","parked","--reason","soon","--stopped-by-team","--until","2020-01-01"]},
+    {v:1,kind:"hold",key:"work:work-b",reason:"x",at:"t",args:["hold","work-b","parked","--reason","old line"]}' > "$home/state/plan-waiting.jsonl"
+  in_plan "$home" quarterdeck sync >/dev/null || fail "the sync failed"
+  [ ! -s "$home/state/plan-waiting.jsonl" ] || fail "a hold still waits: $(cat "$home/state/plan-waiting.jsonl")"
+  assert_contains "$(cat "$home/state/plan-waiting.log.jsonl")" '"outcome":"ended"' "the ended hold is not in the log"
+  [ -z "$(plan_open_holds "$home" work-a)" ] || fail "a hold past its day was set"
+  jq -e '."work-b".holds == [{id: 1, kind: "parked", reason: "old line", until: ."work-b".holds[0].until, asked: null, released_at: null}] and ."work-b".holds[0].until != null' \
+    "$home/plan.json" >/dev/null || fail "a line saved by the version before got no end: $(cat "$home/plan.json")"
+  pass "a pause whose day came while it waited is dropped, and an older line gets an end"
+}
+
+# The real command, on a scratch database: the stand-in above only repeats its rules.
+test_real_plan_takes_every_pause_first_time() {
+  local home real id
+  real=$REAL_WORK_AXI
+  [ -n "$real" ] || { pass "skip: the real Plan test needs work-axi"; return 0; }
+  home=$(plan_home real-pause)
+  rm -f "$home/work.sqlite"
+  printf '#!/usr/bin/env bash\nexec "%s" "$@"\n' "$real" > "$home/fakebin/work-axi"
+  real() { WORK_DB_PATH="$home/work.sqlite" QUARTERDECK_HOME="$home/ledger" "$real" "$@"; }
+  real home add Test --role first_mate --records-path "$home" >/dev/null || fail "no scratch Plan"
+  real add initiative i --name I --home Test --asked "test fixture" >/dev/null || fail "no initiative"
+  real add epic e --parent i --name E --home Test --asked "test fixture" >/dev/null || fail "no epic"
+  for id in work-pause work-asked work-park work-settled work-listed; do
+    add_work "$home" "$id"
+    real add task "$id" --parent e --name "$id" --home Test --asked "test fixture" >/dev/null || fail "no task $id"
+  done
+  tasks_wrapper() { in_plan "$home" run_list_command "$@"; }
+  ! tasks_wrapper hold work-listed --reason "later" --kind parked >/dev/null 2>&1 || fail "the list command took a hold with no end"
+  tasks_wrapper hold work-listed --reason "later" --kind parked --asked "not this month" >/dev/null || fail "the list command's hold failed"
+  open_hold() { real show "$1" --json | jq -c '[.holds[] | select(.released_at == null) | {kind, reason, asked, dated: (.until != null)}]'; }
+  in_plan "$home" captain pause work-pause --reason "waits (for the move); then goes on" --until 2099-01-01 >/dev/null || fail "the pause failed"
+  in_plan "$home" captain pause work-asked --reason "after the sale" --asked "wait for the sale" >/dev/null || fail "the asked pause failed"
+  assert_equals '[{"kind":"parked","reason":"later","asked":"not this month","dated":false}]' "$(open_hold work-listed)" "the list command's hold"
+  tasks_wrapper unhold work-listed >/dev/null || fail "the list command's unhold failed"
+  assert_equals '[]' "$(open_hold work-listed)" "the lifted hold"
+  tasks_wrapper hold work-listed --reason "the supplier" --kind external --until 2099-01-01 >/dev/null || fail "the external hold failed"
+  assert_equals '[{"kind":"external","reason":"the supplier","asked":null,"dated":true}]' "$(open_hold work-listed)" "the external hold"
+  tasks_wrapper unhold work-listed >/dev/null || fail "lifting the external hold failed"
+  assert_equals '[]' "$(open_hold work-listed)" "the lifted external hold"
+  tasks_wrapper hold work-listed --reason "the supplier" --kind external --until 2099-01-01 >/dev/null || fail "the second external hold failed"
+  in_plan "$home" captain pause work-listed --reason "after the supplier" --until 2099-01-01 >/dev/null || fail "pausing externally held work failed"
+  assert_equals '[{"kind":"parked","reason":"after the supplier","asked":null,"dated":true}]' "$(open_hold work-listed)" "the external hold a pause took the place of"
+  tasks_wrapper hold work-listed --reason "the supplier" --kind external --until 2099-01-01 >/dev/null || fail "the third external hold failed"
+  ask_on "$home" work-listed >/dev/null || fail "asking on externally held work failed"
+  assert_equals '[]' "$(open_hold work-listed)" "the external hold a question took the place of"
+  ask_on "$home" work-park >/dev/null || fail "asking failed"
+  in_plan "$home" captain park work-park --decision-file "$(answer_file "$home" "I may never want this")" --source 'captain chat' >/dev/null || fail "the park failed"
+  ask_on "$home" work-settled >/dev/null || fail "asking failed"
+  in_plan "$home" captain answer work-settled --decision-file "$(answer_file "$home" north)" --source 'captain chat' >/dev/null || fail "the answer failed"
+  assert_equals '[{"kind":"parked","reason":"waits (for the move); then goes on","asked":null,"dated":true}]' "$(open_hold work-pause)" "the pause"
+  assert_equals '[{"kind":"parked","reason":"after the sale","asked":"wait for the sale","dated":false}]' "$(open_hold work-asked)" "the captain's pause"
+  open_hold work-park | jq -e 'length == 1 and .[0].kind == "parked" and (.[0].reason | test("not sure I ever want this")) and (.[0].asked | test("I may never want this"))' >/dev/null || fail "the park: $(open_hold work-park)"
+  open_hold work-settled | jq -e 'length == 1 and .[0].kind == "future" and (.[0].reason | test("question on it is settled")) and .[0].dated' >/dev/null || fail "the settled question: $(open_hold work-settled)"
+  [ ! -s "$home/state/plan-waiting.jsonl" ] || fail "something waits for the Plan: $(cat "$home/state/plan-waiting.jsonl")"
+  # The next import finds each hold there and sets no second one.
+  real import "$home" --home Test --no-ledger >/dev/null || fail "the import failed"
+  for id in work-pause work-asked work-park work-settled; do
+    [ "$(open_hold "$id" | jq length)" = 1 ] || fail "an import held $id twice: $(open_hold "$id")"
+  done
+  pass "the real Plan takes a pause, a park and a settled question at the first try, with the reason"
+}
+
+# A parked job goes back to planned in the real Plan, and an import leaves it there.
+test_real_plan_keeps_a_parked_job_planned() {
+  local home real id
+  real=$REAL_WORK_AXI
+  [ -n "$real" ] || { pass "skip: the real Plan test needs work-axi"; return 0; }
+  home=$(plan_home real-park)
+  rm -f "$home/work.sqlite"
+  printf '#!/usr/bin/env bash\nexec "%s" "$@"\n' "$real" > "$home/fakebin/work-axi"
+  real() { WORK_DB_PATH="$home/work.sqlite" QUARTERDECK_HOME="$home/ledger" "$real" "$@"; }
+  real home add Test --role first_mate --records-path "$home" >/dev/null || fail "no scratch Plan"
+  real add initiative i --name I --home Test --asked "test fixture" >/dev/null || fail "no initiative"
+  real add epic e --parent i --name E --home Test --asked "test fixture" >/dev/null || fail "no epic"
+  for id in park-review park-pr; do
+    add_work "$home" "$id"
+    real add task "$id" --parent e --name "$id" --home Test --asked "test fixture" >/dev/null || fail "no task $id"
+    real stage "$id" review --evidence "a branch" >/dev/null || fail "no review stage for $id"
+    tasks_in "$home" hold "$id" --kind parked --reason "kept for later" >/dev/null || fail "no list hold on $id"
+    mkdir -p "$home/data/$id"
+    printf -- '- parked_at: 2999-01-01T00:00:00Z\n- reason: kept for later\n- last_status: paused: x\n' > "$home/data/$id/resume.md"
+  done
+  real project set sample --origin https://github.com/example/sample.git >/dev/null || fail "no project"
+  real pr record park-pr --project sample --url https://github.com/example/sample/pull/7 --state open >/dev/null || fail "no pull request on park-pr"
+  park() {  # <home> <id>
+    # shellcheck disable=SC2016 # The inner shell expands its own arguments.
+    QUARTERDECK_HOME="$1/ledger" PATH="$1/fakebin:$PATH" bash -c '. "$1/bin/fm-plan-checks-lib.sh"; fm_plan_checks_park "$2/data" "$2/state" "$3"' _ "$ROOT" "$1" "$2"
+  }
+  stage() { real show "$1" --json | jq -r .item.stage; }
+  for id in park-review park-pr; do in_plan "$home" park "$id" || fail "parking $id failed"; done
+  assert_equals planned "$(stage park-review)" "a parked job without a pull request"
+  assert_equals review "$(stage park-pr)" "a parked job with an open pull request"
+  real import "$home" --home Test --no-ledger >/dev/null || fail "the import failed"
+  assert_equals planned "$(stage park-review)" "an import moved the parked job back"
+  assert_equals review "$(stage park-pr)" "an import moved the job with a pull request"
+  assert_equals "kept for later" "$(real show park-review --json | jq -r '[.holds[] | select(.released_at == null) | .reason] | join("|")')" "the parked job's hold"
+  pass "the real Plan keeps a parked job planned after an import, with its reason as the hold"
+}
+
+# A job that waits for a bundle stays finished when the bundle's pull request
+# merges, because the Plan was given the commits. The Plan takes no pause on such
+# finished work: that is said once and does not wait to be tried again.
+test_real_plan_finds_a_waiting_job_in_its_bundle() {
+  local home real id out url=https://github.com/example/sample/pull/7
+  real=$REAL_WORK_AXI
+  [ -n "$real" ] || { pass "skip: the real Plan test needs work-axi"; return 0; }
+  "$real" wait --help 2>&1 | grep -q -- --bundle || { pass "skip: this work-axi has no wait for a bundle"; return 0; }
+  home=$(plan_home real-bundle)
+  rm -f "$home/work.sqlite"
+  printf '#!/usr/bin/env bash\nexec "%s" "$@"\n' "$real" > "$home/fakebin/work-axi"
+  real() { WORK_DB_PATH="$home/work.sqlite" QUARTERDECK_HOME="$home/ledger" "$real" "$@"; }
+  real home add Test --role first_mate --records-path "$home" >/dev/null || fail "no scratch Plan"
+  real project set sample --origin https://github.com/example/sample.git >/dev/null || fail "no project"
+  real add initiative i --name I --home Test --asked "test fixture" >/dev/null || fail "no initiative"
+  real add epic e --parent i --name E --home Test --asked "test fixture" >/dev/null || fail "no epic"
+  for id in bundle carried left-out; do
+    add_work "$home" "$id"
+    real add task "$id" --parent e --name "$id" --home Test --project sample --asked "test fixture" >/dev/null || fail "no task $id"
+    real stage "$id" review --evidence "a branch" >/dev/null || fail "no review stage for $id"
+  done
+  real wait carried --bundle bundle --commit abcdef1234 >/dev/null || fail "the wait on the bundle failed"
+  real wait left-out --bundle bundle --commit 1234567abc >/dev/null || fail "the second wait failed"
+  record() {  # <home>
+    # shellcheck disable=SC2016 # The inner shell expands its own arguments.
+    QUARTERDECK_HOME="$1/ledger" PATH="$1/fakebin:$PATH" bash -c '. "$1/bin/fm-plan-checks-lib.sh"; fm_plan_checks_pull_request "$2/data" bundle "$3" "$4"' \
+      _ "$ROOT" "$1" "$url" abcdef1234abcdef1234abcdef1234abcdef1234
+  }
+  for id in once again; do
+    out=$(in_plan "$home" record 2>&1) && [ -z "$out" ] || fail "recording $id failed: $out"
+  done
+  # The import tells the Plan of the merge and names no commits.
+  real pr record bundle --project sample --url "$url" --state merged >/dev/null || fail "the merge was not recorded"
+  stage() { real show "$1" --json | jq -r .item.stage; }
+  [ "$(stage carried)" != planned ] || fail "a job the bundle carried was sent back"
+  assert_equals planned "$(stage left-out)" "a job the bundle left out"
+  in_plan "$home" record 2>/dev/null
+  assert_equals merged "$(real show bundle --json | jq -r '.pullRequests[0].state')" "recording after the merge"
+  if out=$(in_plan "$home" quarterdeck work-hold carried "kept for later" --stopped-by-team --until 2099-01-01 2>&1); then
+    fail "a pause on finished work was taken: $out"
+  fi
+  assert_contains "$out" "parked hold" "the refusal does not say why"
+  [ ! -s "$home/state/plan-waiting.jsonl" ] || fail "the refused pause waits to be tried again"
+  pass "the real Plan finds a waiting job in its bundle by commit, and a refused pause is not tried again"
 }
 
 test_page_answer_is_heard_once() {
@@ -211,6 +426,33 @@ test_page_answer_is_heard_once() {
   assert_not_contains "$(cat "$home"/state/procevent-inbox/quarterdeck-testhome.*.result)" "work-b" "an answer this home wrote itself was heard back"
   [ "$(tasks_in "$home" show work-b --full | grep -o 'Resolution mode:' | wc -l)" -eq 1 ] || fail "the home's own answer was applied twice"
   pass "an answer pressed on the page is applied once, and this home's own answers are not heard back"
+}
+
+test_a_comment_keeps_its_plan_question_open() {
+  local home key
+  home=$(plan_home comment work-a)
+  add_work "$home" work-a
+  ask_on "$home" work-a >/dev/null || fail "the hold failed"
+  key="fm:testhome:work-a:1:$STAMP"
+  arm_listener "$home"
+  in_plan "$home" page_cli answer "$key" "Is it ready?" --keep-open
+  # Not on the task yet: a close by firstmate must not take the question away.
+  in_plan "$home" quarterdeck settle work-a 1 --by firstmate --reason "moot" --decision "not needed" >/dev/null 2>&1
+  [ "$(item_status "$home" "$key")" = open ] || fail "an unrecorded comment lost its question"
+  in_plan "$home" run_listener_once quarterdeck-testhome >/dev/null
+  assert_contains "$(tasks_in "$home" show work-a --full)" "hold_kind: captain" "a comment let the work go"
+  assert_contains "$(tasks_in "$home" show work-a --full)" "> Is it ready?" "the comment is not on the work"
+  in_plan "$home" quarterdeck sync >/dev/null || fail "sync failed"
+  [ "$(jq -r '"\(length) \(.[0].status) \(.[0].result)"' "$home/page.json")" = "1 open null" ] || fail "the comment changed the question: $(cat "$home/page.json")"
+  in_plan "$home" quarterdeck reply work-a "Yes, since noon" >/dev/null || fail "the reply failed"
+  [ "$(jq -r '"\(length) \(.[0].status) \(.[0].result)"' "$home/page.json")" = "1 open Yes, since noon" ] || fail "the reply is not on the same question"
+  FAKE_QUARTERDECK_NOW=2099-01-01T00:00:00Z in_plan "$home" page_cli answer "$key" "And the south?" --keep-open
+  rm -f "$home/once.done"
+  in_plan "$home" run_listener_once quarterdeck-testhome >/dev/null
+  in_plan "$home" quarterdeck settle work-a 1 --by firstmate --reason "moot" --decision "not needed" >/dev/null 2>&1
+  [ "$(item_status "$home" "$key")" = closed ] || fail "firstmate could not close the recorded question"
+  [ "$(grep -c 'check: comment-unanswered work-a' "$home/state/.wake-queue")" -eq 1 ] || fail "the unanswered comment was not reported once"
+  pass "a comment keeps its Plan question open until it is answered, and closing over it is reported"
 }
 
 test_drop_on_the_page_leaves_work_open() {
@@ -320,10 +562,31 @@ test_ready_follows_the_plan_order() {
   add_work "$home" work-c
   [ "$(plan_ready_ids "$home")" = 'work-a work-b work-c ' ] || fail "without a Plan order the list changed"
   jq -cn '{ready: [{key: "work-c"}, {key: "work-a"}]}' > "$home/plan-ready.json"
-  [ "$(plan_ready_ids "$home")" = 'work-c work-a work-b ' ] || fail "the ready list does not follow the Plan: $(plan_ready_ids "$home")"
-  add_work "$home" work-d
-  [ "$(plan_ready_ids "$home")" = 'work-c work-a work-b work-d ' ] || fail "a task just added is not ready: $(plan_ready_ids "$home")"
-  pass "the ready list shows the Plan's order first and keeps what the Plan does not list yet"
+  [ "$(plan_ready_ids "$home")" = 'work-c work-a ' ] \
+    || fail "the ready list is not what the Plan lists, in its order: $(plan_ready_ids "$home")"
+  jq -cn '{ready: []}' > "$home/plan-ready.json"
+  [ -z "$(plan_ready_ids "$home")" ] || fail "a task the Plan does not list as ready is listed: $(plan_ready_ids "$home")"
+  printf 'not a list\n' > "$home/plan-ready.json"
+  [ "$(plan_ready_ids "$home")" = 'work-a work-b work-c ' ] || fail "an unreadable Plan list changed the ready list: $(plan_ready_ids "$home")"
+  pass "the ready list shows only what the Plan lists as ready, in its order, and an unreadable Plan list changes nothing"
+}
+
+test_a_taken_back_question_leaves_the_page_and_keeps_the_job() {
+  local home key show
+  home=$(plan_home take-back work-a)
+  tasks_in "$home" add work-a "Build work-a" --kind ship --repo sample --start >/dev/null || fail "add failed"
+  ask_on "$home" work-a >/dev/null || fail "the hold failed"
+  key="fm:testhome:work-a:1:$STAMP"
+  printf 'The widget is gone, so no route is needed.\n' > "$home/evidence.txt"
+  in_plan "$home" captain reconcile close work-a --evidence-file "$home/evidence.txt" --by firstmate --release >/dev/null \
+    || fail "taking the question back failed"
+  assert_equals null "$(jq -r '.answer' <<<"$(page_item "$home" "$key")")" "the page shows an answer nobody gave"
+  assert_equals closed "$(jq -r '.status' <<<"$(page_item "$home" "$key")")" "the card is still up"
+  show=$(tasks_in "$home" show work-a --full)
+  assert_contains "$show" "held: no" "the job is still held: $show"
+  assert_contains "$show" "state: in_flight" "the job left its place: $show"
+  [ -z "$(plan_open_holds "$home" work-a)" ] || fail "the Plan holds the job: $(plan_open_holds "$home" work-a)"
+  pass "a question taken back leaves the page, and its job goes on"
 }
 
 test_refused_question_is_not_saved_and_leaves_no_hold() {
@@ -465,6 +728,175 @@ test_question_with_origin_adds_no_plan_task() {
   pass "a question with an origin adds no task to the Plan even with questions=plan off"
 }
 
+body_of() {  # <home> <id>
+  tasks_in "$1" show "$2" --full | sed -n 's/^  body: //p'
+}
+
+refuse_plan() { printf '2\n{"error":"Lavish page Review board has no listener"}\n' > "$1/plan-refuse"; }
+
+test_a_refused_waiting_question_takes_its_answer_along() {
+  local home wake key
+  home=$(plan_home refuse-answered work-a)
+  add_work "$home" work-a
+  : > "$home/plan-down"
+  ask_on "$home" work-a >/dev/null 2>&1 || fail "the hold failed with the Plan away"
+  key=$(jq -r 'select(.kind == "question") | .key' "$home/state/plan-waiting.jsonl")
+  in_plan "$home" captain answer work-a --decision-file "$(answer_file "$home" 'south, before Friday')" --source 'captain chat' >/dev/null 2>&1 \
+    || fail "the answer failed with the Plan away"
+  jq -cn --arg k "$key" '{v:1,kind:"snooze",key:$k,reason:"x",at:"t",args:["snooze",$k,"--until","2099-01-01"]},
+    {v:1,kind:"withdraw",key:$k,reason:"x",at:"t",args:["withdraw",$k,"--reason","r"]}' >> "$home/state/plan-waiting.jsonl"
+  assert_equals 'question hold answer snooze withdraw ' "$(waiting_kinds "$home")" "the records that wait"
+  rm -f -- "$home/plan-down"
+  refuse_plan "$home"
+  in_plan "$home" quarterdeck sync >/dev/null 2>&1 || fail "the sync after the refusal did not end clean"
+  assert_equals '' "$(waiting_kinds "$home")" "records of the refused question still wait"
+  assert_equals 'question answer snooze withdraw ' "$(jq -r 'select(.outcome == "refused") | .kind' "$home/state/plan-waiting.log.jsonl" | tr '\n' ' ')" \
+    "the dropped records in the log"
+  wake=$(grep plan-refused "$home/state/.wake-queue")
+  assert_contains "$wake" 'south, before Friday' "the wake lost the captain's answer: $wake"
+  assert_contains "$wake" 'correct the question and ask again' "the wake names no next step: $wake"
+  in_plan "$home" quarterdeck sync >/dev/null 2>&1 || fail "the next sync did not end clean"
+  assert_equals 1 "$(grep -c plan-refused "$home/state/.wake-queue")" "a second sync reported it again"
+  pass "a refused waiting question takes its saved answer, snooze and withdrawal along, and names the answer"
+}
+
+test_an_answer_given_as_its_question_is_refused_is_reported() {
+  local home
+  home=$(plan_home refuse-while-answering work-a)
+  add_work "$home" work-a
+  : > "$home/plan-down"
+  ask_on "$home" work-a >/dev/null 2>&1 || fail "the hold failed with the Plan away"
+  rm -f -- "$home/plan-down"
+  refuse_plan "$home"
+  in_plan "$home" captain answer work-a --decision-file "$(answer_file "$home" 'south')" --source 'captain chat' >/dev/null 2>&1 \
+    || fail "the answer failed"
+  assert_equals '' "$(waiting_kinds "$home")" "the answer waits for a question that is gone"
+  assert_contains "$(grep plan-refused "$home/state/.wake-queue")" '"south"' "the wake lost the answer"
+  assert_contains "$(body_of "$home" work-a)" south "the answer is not on the task"
+  in_plan "$home" quarterdeck sync >/dev/null 2>&1 || fail "the next sync did not end clean"
+  pass "an answer given while its question is refused is reported, not left waiting"
+}
+
+test_no_task_stays_held_for_a_refused_question() {
+  local home rc=0 out
+  home=$(plan_home refuse-twice work-a work-b)
+  add_work "$home" work-a
+  tasks_in "$home" update work-a --body "Paint it blue." >/dev/null || fail "no text"
+  : > "$home/plan-down"
+  ask_on "$home" work-a >/dev/null 2>&1 || fail "the hold failed with the Plan away"
+  rm -f -- "$home/plan-down"
+  refuse_plan "$home"
+  out=$(in_plan "$home" captain hold work-a --reason "Which route, now corrected?" --needs decision \
+    --option north --option south --recommend south 2>&1) || rc=$?
+  [ "$rc" -ne 0 ] || fail "the corrected question was refused and exited 0"
+  assert_contains "$out" 'correct the question and ask again' "the refusal names no next step: $out"
+  assert_contains "$(tasks_in "$home" show work-a --full)" "held: no" "the task is held for a refused question"
+  assert_equals 'Paint it blue.' "$(body_of "$home" work-a)" "the text after both refusals"
+  in_plan "$home" quarterdeck sync >/dev/null 2>&1 || fail "the next sync did not end clean"
+
+  # A newer question's hold outlives the refusal of the older one.
+  add_work "$home" work-b
+  : > "$home/plan-down"
+  rm -f -- "$home/plan-refuse"
+  ask_on "$home" work-b >/dev/null 2>&1 || fail "the hold failed with the Plan away"
+  tasks_in "$home" hold work-b --kind captain --reason "A newer question?" >/dev/null || fail "no newer question"
+  rm -f -- "$home/plan-down"
+  refuse_plan "$home"
+  in_plan "$home" quarterdeck sync >/dev/null 2>&1 || true
+  assert_contains "$(grep 'plan-refused work-b' "$home/state/.wake-queue" | head -1)" 'a newer question for the task decides its hold' \
+    "the wake says the wrong thing about the hold"
+  pass "no task stays held for a refused question, and a newer question keeps its hold"
+}
+
+test_a_sync_keeps_the_hold_of_a_newer_question() {
+  local home
+  home=$(plan_home refuse-newer work-a)
+  add_work "$home" work-a
+  : > "$home/plan-down"
+  ask_on "$home" work-a >/dev/null 2>&1 || fail "the hold failed with the Plan away"
+  # Only the older line is refused: the newer question goes in under its own words.
+  tasks_in "$home" hold work-a --kind captain --reason "A newer question?" >/dev/null || fail "no newer question"
+  rm -f -- "$home/plan-down"
+  refuse_plan "$home"
+  cat > "$home/fakebin/work-axi.sh" <<'SH'
+#!/usr/bin/env bash
+home=$(cd "$(dirname "$0")/.." && pwd)
+case " $* " in *'A newer question?'*) rm -f -- "$home/plan-refuse" ;; esac
+exec "$home/fakebin/work-axi.real" "$@"
+SH
+  mv "$home/fakebin/work-axi" "$home/fakebin/work-axi.real"
+  mv "$home/fakebin/work-axi.sh" "$home/fakebin/work-axi"
+  chmod +x "$home/fakebin/work-axi"
+  in_plan "$home" quarterdeck sync >/dev/null 2>&1 || fail "the sync failed"
+  assert_contains "$(tasks_in "$home" show work-a --full)" "hold_reason: A newer question?" "the sync lifted a newer question's hold"
+  assert_equals 1 "$(asks_count "$home")" "the newer question is not on the page"
+  pass "a sync drops the refused question and keeps the hold of the newer one"
+}
+
+test_a_hold_that_cannot_be_lifted_is_named() {
+  local home rc=0 out
+  home=$(plan_home refuse-stuck work-a)
+  add_work "$home" work-a
+  : > "$home/plan-down"
+  ask_on "$home" work-a >/dev/null 2>&1 || fail "the hold failed with the Plan away"
+  rm -f -- "$home/plan-down"
+  refuse_plan "$home"
+  cat > "$home/fakebin/tasks-axi" <<SH
+#!/usr/bin/env bash
+[ "\$1" != unhold ] || { echo 'error: the list is read only' >&2; exit 1; }
+exec "$TASKS_AXI_BIN" "\$@"
+SH
+  chmod +x "$home/fakebin/tasks-axi"
+  out=$(in_plan "$home" quarterdeck sync 2>&1) || rc=$?
+  [ "$rc" -ne 0 ] || fail "a hold that stayed left the sync green: $out"
+  assert_contains "$out" 'work-a' "the task still held is not named: $out"
+  assert_contains "$out" 'tasks-axi unhold work-a' "the command that lifts it is not named: $out"
+  assert_contains "$(grep plan-refused "$home/state/.wake-queue")" 'tasks-axi unhold work-a' "the wake does not name the command"
+  rc=0
+  tasks_in "$home" unhold work-a >/dev/null || fail "could not lift it by hand"
+  out=$(ask_on "$home" work-a 2>&1) || rc=$?
+  [ "$rc" -ne 0 ] || fail "a refused question whose hold stayed exited 0"
+  assert_contains "$out" 'tasks-axi unhold work-a' "the refused hold does not name the command: $out"
+  pass "a hold that cannot be lifted fails the command and names the task and what lifts it"
+}
+
+test_a_refusal_leaves_the_text_as_it_was() {
+  local home before id
+  home=$(plan_home refuse-text work-a work-b work-c)
+  for id in work-a work-b work-c; do add_work "$home" "$id"; done
+  tasks_in "$home" update work-b --body $'First line.\n\nSecond part.' >/dev/null || fail "no text"
+  # tasks-axi moves the blank lines between rows on every write.
+  list_text() { grep -v '^$' "$home/data/backlog.md"; }
+  before=$(list_text)
+  refuse_plan "$home"
+  for id in work-a work-b; do ask_on "$home" "$id" >/dev/null 2>&1 && fail "$id was not refused"; done
+  assert_equals "$before" "$(list_text)" "the list after a direct refusal"
+  # The same when the question waited first.
+  rm -f -- "$home/plan-refuse"
+  : > "$home/plan-down"
+  for id in work-a work-b; do ask_on "$home" "$id" >/dev/null 2>&1 || fail "$id did not wait"; done
+  rm -f -- "$home/plan-down"
+  refuse_plan "$home"
+  in_plan "$home" quarterdeck sync >/dev/null 2>&1 || fail "the sync failed"
+  assert_equals "$before" "$(list_text)" "the list after a late refusal"
+  pass "a refusal leaves a task's text as it was, also an empty one"
+}
+
+test_a_question_only_the_page_refuses_leaves_the_plan() {
+  local home out rc=0
+  home=$(plan_home refuse-page work-a)
+  add_work "$home" work-a
+  printf '2\nerror: the page takes no such card\n' > "$home/page-refuse"
+  out=$(ask_on "$home" work-a 2>&1) || rc=$?
+  [ "$rc" -ne 0 ] || fail "the refused question exited 0"
+  assert_contains "$out" 'the page takes no such card' "the reason is missing: $out"
+  assert_contains "$out" 'correct the question and ask again' "the next step is missing: $out"
+  jq -e 'length == 1 and .[0].status == "closed" and .[0].answer == null' "$home/page.json" >/dev/null \
+    || fail "the Plan still asks it: $(cat "$home/page.json")"
+  assert_contains "$(tasks_in "$home" show work-a --full)" "held: no" "the refused question left its hold"
+  pass "a question the Plan took and the page refused is withdrawn from the Plan"
+}
+
 test_sync_refusal_lifts_hold_and_wakes_main_while_exit1_keeps_hold() {
   local home out queue
   # Home without questions=plan: hold succeeds while Quarterdeck is down (exit 1).
@@ -508,14 +940,30 @@ test_failing_line_stays
 test_settling_leaves_work_open
 test_question_only_row_closes
 test_pause_and_park_reach_the_plan
+test_a_pause_without_an_end_is_refused_before_anything_changes
+test_a_refused_pause_fails_and_leaves_both_lists_as_they_were
+test_a_refused_reask_keeps_a_put_off_question_whose_day_came
+test_a_pause_that_waits_past_its_day_ends
+test_real_plan_takes_every_pause_first_time
+test_real_plan_keeps_a_parked_job_planned
+test_real_plan_finds_a_waiting_job_in_its_bundle
 test_page_answer_is_heard_once
+test_a_comment_keeps_its_plan_question_open
 test_drop_on_the_page_leaves_work_open
 test_switching_back_keeps_open_questions
 test_switched_off_never_calls_the_plan
 test_overrule_on_open_work_restores_the_question
 test_ready_follows_the_plan_order
+test_a_taken_back_question_leaves_the_page_and_keeps_the_job
 test_refused_question_is_not_saved_and_leaves_no_hold
 test_waiting_question_refused_on_read_back_is_dropped_and_reported
+test_a_refused_waiting_question_takes_its_answer_along
+test_an_answer_given_as_its_question_is_refused_is_reported
+test_no_task_stays_held_for_a_refused_question
+test_a_sync_keeps_the_hold_of_a_newer_question
+test_a_hold_that_cannot_be_lifted_is_named
+test_a_refusal_leaves_the_text_as_it_was
+test_a_question_only_the_page_refuses_leaves_the_plan
 test_question_with_origin_adds_no_plan_task
 test_sync_refusal_lifts_hold_and_wakes_main_while_exit1_keeps_hold
 require_no_writes_outside_quarterdeck_home

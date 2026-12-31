@@ -119,8 +119,8 @@ test_overrule_reopen_restores_captain_call_and_wakes_owner() {
   assert_contains "$show" "hold_kind: captain" "wait-delivered reopen did not restore hold: $show"
   assert_contains "$show" "Use Y instead." "wait-delivered reopen did not record captain words: $show"
 
-  # 6. Closed secondmate home tells main home on Overrule instead of waking itself.
-  local parent closed main_notes
+  # 6. An Overrule in a closed secondmate home starts that home.
+  local parent closed
   closed=$(page_home overrule-closed)
   parent=$(close_home "$closed")
   FAKE_QUARTERDECK_CAPS="$caps" captain "$closed" hold sm-overrule --title "Secondmate question" \
@@ -129,7 +129,7 @@ test_overrule_reopen_restores_captain_call_and_wakes_owner() {
   FAKE_QUARTERDECK_CAPS="$caps" captain "$closed" reconcile close sm-overrule --evidence-file "$ev" --by mate >/dev/null \
     || fail "reconcile sm-overrule failed"
   key="fm:testhome:sm-overrule:1:$STAMP"
-  rm -f -- "$closed/state/.wake-queue"
+  : > "$closed/state/.wake-queue"
   FAKE_QUARTERDECK_NOW="2026-01-02T07:00:00Z" FAKE_QUARTERDECK_CAPS="$caps" \
     page_cli "$closed" reopen "$key" "Please ship it now."
   arm_listener "$closed"
@@ -137,9 +137,7 @@ test_overrule_reopen_restores_captain_call_and_wakes_owner() {
   show=$(tasks_in "$closed" show sm-overrule --full)
   assert_contains "$show" "hold_kind: captain" "closed secondmate overrule did not restore hold: $show"
   assert_contains "$show" "Please ship it now." "closed secondmate overrule did not record words: $show"
-  [ ! -s "$closed/state/.wake-queue" ] || fail "closed secondmate was woken on overrule: $(cat "$closed/state/.wake-queue")"
-  main_notes=$(inbox_notes "$parent")
-  assert_contains "$main_notes" "Please ship it now." "closed secondmate overrule did not notify main home: $main_notes"
+  assert_closed_home_starts "$parent" "$closed" "an Overrule"
 
   # 7. Overrule on a superseded older card never takes over a newer open question on that task,
   # and Overrule after a PR-settlement release restores the original formatted question from the card body.
@@ -208,7 +206,7 @@ test_overrule_reopen_restores_captain_call_and_wakes_owner() {
 }
 
 test_overrule_currency_replay_and_sibling_ids() {
-  local home ev ev2 old_key new_key item show result_file read_out parent closed main_notes capture
+  local home ev ev2 old_key new_key item show result_file read_out parent closed capture
   local caps="wait response result-text resolve-reason resolve-decision"
   home=$(page_home overrule-currency)
   ev="$home/ev1.txt"
@@ -260,7 +258,7 @@ test_overrule_currency_replay_and_sibling_ids() {
   assert_contains "$read_out" "Reopen stale Q1 please." "read for closed-q2 dropped captain words: $read_out"
 
   # 2. Replay of an already-applied Overrule after success while a newer question is open
-  # does not overwrite the old card's result or tell main it was not applied.
+  # does not overwrite the old card's result or wake the home again.
   closed=$(page_home overrule-replay-closed)
   parent=$(close_home "$closed")
   FAKE_QUARTERDECK_CAPS="$caps" captain "$closed" hold replay-ok --title "Replay ok" \
@@ -273,8 +271,8 @@ test_overrule_currency_replay_and_sibling_ids() {
     page_cli "$closed" reopen "$old_key" "Reopen this once."
   arm_listener "$closed"
   FAKE_QUARTERDECK_CAPS="$caps" run_listener_once "$closed" quarterdeck-testhome >/dev/null
-  main_notes=$(inbox_notes "$parent")
-  assert_contains "$main_notes" "Reopen this once." "initial overrule did not notify main"
+  assert_closed_home_starts "$parent" "$closed" "the first Overrule"
+  : > "$closed/state/.wake-queue"
   assert_contains "$(jq -r '.result // ""' <<<"$(page_item "$closed" "$old_key")")" "reopened with your words" \
     "initial overrule did not record success result"
   # Newer question Q2 replaces Q1 in place (after original close + replacement reconcile, occurrence is 3).
@@ -287,7 +285,7 @@ test_overrule_currency_replay_and_sibling_ids() {
   assert_equals "open" "$(item_status "$closed" "$new_key")" "replay closed newer Q2 card"
   assert_contains "$(jq -r '.result // ""' <<<"$(page_item "$closed" "$old_key")")" "reopened with your words" \
     "replay overwrote the old card's success result: $(page_item "$closed" "$old_key")"
-  assert_equals "$main_notes" "$(inbox_notes "$parent")" "replay sent a bogus not-applied note to main"
+  assert_no_grep 'procevent quarterdeck' "$closed/state/.wake-queue" "replay queued a bogus not-applied wake"
 
   # 3. Dotted sibling task id (x and x.1): an open card on x.1 never blocks reopening x.
   FAKE_QUARTERDECK_CAPS="$caps" captain "$home" hold x --title "Task x" \
@@ -334,7 +332,7 @@ test_overrule_currency_replay_and_sibling_ids() {
 }
 
 test_orphan_responses_without_record_file_are_never_dropped() {
-  local home ev key item show wake_before wake_after result_file read_out parent closed main_notes
+  local home ev key item show wake_before wake_after result_file read_out parent closed
   local caps="wait response result-text resolve-reason resolve-decision snooze"
   home=$(page_home orphan-responses)
   ev="$home/ev.txt"
@@ -380,7 +378,7 @@ test_orphan_responses_without_record_file_are_never_dropped() {
   wake_after=$(cat "$home/state/.wake-queue" 2>/dev/null || true)
   assert_equals "$wake_before" "$wake_after" "second poll double-handled answered reopened orphan"
 
-  # 1b. Same answered + unacknowledged reopen + no record file on a closed secondmate home notifies main once.
+  # 1b. Same answered + unacknowledged reopen + no record file starts a closed secondmate home once.
   closed=$(page_home orphan-closed-sm)
   parent=$(close_home "$closed")
   FAKE_QUARTERDECK_CAPS="$caps" captain "$closed" hold sm-reopen-ans --title "SM reopen ans" \
@@ -395,13 +393,14 @@ test_orphan_responses_without_record_file_are_never_dropped() {
     page_cli "$closed" answer "$key" "Go ahead and deploy now."
   arm_listener "$closed"
   FAKE_QUARTERDECK_CAPS="$caps" run_listener_once "$closed" quarterdeck-testhome >/dev/null
-  main_notes=$(inbox_notes "$parent")
-  assert_contains "$main_notes" "Go ahead and deploy now." "closed SM did not send latest answer to main: $main_notes"
-  assert_contains "$main_notes" "Earlier overrule: Wait, I want to look." "closed SM did not send earlier overrule to main: $main_notes"
+  assert_closed_home_starts "$parent" "$closed" "the latest answer"
+  show=$(tasks_in "$closed" show sm-reopen-ans --full)
+  assert_contains "$show" "Go ahead and deploy now." "closed SM did not record the latest answer: $show"
+  assert_contains "$show" "Earlier overrule: Wait, I want to look." "closed SM did not record the earlier overrule: $show"
   assert_equals "closed" "$(item_status "$closed" "$key")" "closed SM left answered orphan in Waiting"
-  rm -f "$closed/once.done"
+  rm -f "$closed/once.done" "$closed/state/.wake-queue"
   FAKE_QUARTERDECK_CAPS="$caps" run_listener_once "$closed" quarterdeck-testhome >/dev/null
-  assert_equals "$main_notes" "$(inbox_notes "$parent")" "closed SM double-notified main on second poll"
+  [ ! -s "$closed/state/.wake-queue" ] || fail "closed SM was woken again on second poll"
 
   # 2a. Plain answer with no record file on a closed task (no reopen).
   FAKE_QUARTERDECK_CAPS="$caps" captain "$home" hold orphan-closed --title "Orphan closed" \

@@ -287,6 +287,7 @@ case "$cmd" in
                 .status = (if $keep == 1 then "open" else "answered" end)
                 | (if $picks != null then .picks = $picks else del(.picks) end)
                 | .answer = $a | .acknowledged = false
+                | del(.result, .resultStatus, .resultResponse)
                 | (if $has_wait == 1 then .responseId = $ts elif $resp != "" then .responseId = $resp else . end)
                 | .answeredAt = $ts
                 | (if $act != "" then .answerAction = $act else del(.answerAction) end)
@@ -519,6 +520,7 @@ while [ "$#" -gt 0 ]; do
   case "$1" in
     --json) shift ;;
     --option) options=$(jq -c --arg v "$2" '. + [$v]' <<<"$options"); shift 2 ;;
+    --stopped-by-team) f[team]=1; shift ;;
     --needs-words) words=$(jq -c --arg v "$2" '. + [$v]' <<<"${words:-[]}"); shift 2 ;;
     --*) f[${1#--}]=$2; shift 2 ;;
     *) f[kind]=$1; shift ;;
@@ -558,13 +560,20 @@ case "$cmd" in
   show) known "$ref"; jq -c --arg k "$ref" '{item: {key: $k}, holds: .[$k].holds}' "$plan" ;;
   hold)
     known "$ref"
-    save "$plan" "$(jq -c --arg k "$ref" --arg kind "${f[kind]}" --arg r "${f[reason]}" --arg u "${f[until]:-}" '
-      .[$k].holds += [{kind: $kind, reason: $r, until: (if $u == "" then null else $u end), released_at: null}]' "$plan")"
+    refuse() { jq -cn --arg e "$1" '{error: $e}'; exit 2; }
+    [ ! -f "$home/hold-refuse" ] || refuse "$(cat "$home/hold-refuse")"
+    [ -z "${f[until]:-}" ] || [[ "${f[until]}" > "$(date +%Y-%m-%d)" ]] || refuse "--until ${f[until]} has come already: give a later day"
+    [ -n "${f[until]:-}" ] || { [ -n "${f[asked]:-}" ] && [ "${f[kind]}" != external ]; } || refuse 'a hold needs what ends it'
+    [ "${f[kind]}" != parked ] || [ -n "${f[team]:-}${f[asked]:-}" ] || refuse 'a parked hold needs who stopped it'
+    [ -z "${f[team]:-}" ] || { [ "${f[kind]}" = parked ] && [ -z "${f[asked]:-}" ]; } || refuse 'pass only one of --stopped-by-team and --asked'
+    save "$plan" "$(jq -c --arg k "$ref" --arg kind "${f[kind]}" --arg r "${f[reason]}" --arg u "${f[until]:-}" --arg a "${f[asked]:-}" '
+      .[$k].holds += [{id: ((.[$k].holds | length) + 1), kind: $kind, reason: $r, until: (if $u == "" then null else $u end),
+        asked: (if $a == "" then null else $a end), released_at: null}]' "$plan")"
     echo '{}' ;;
   release)
     known "$ref"
-    save "$plan" "$(jq -c --arg k "$ref" --arg kind "${f[kind]}" '
-      .[$k].holds |= map(if .kind == $kind and .released_at == null then .released_at = "2026-01-02T03:04:05Z" else . end)' "$plan")"
+    save "$plan" "$(jq -c --arg k "$ref" --arg kind "${f[kind]:-}" --arg id "${f[id]:-}" '
+      .[$k].holds |= map(if (if $id == "" then .kind == $kind else "\(.id)" == $id end) and .released_at == null then .released_at = "2026-01-02T03:04:05Z" else . end)' "$plan")"
     echo '{}' ;;
   import|check) echo '{}' ;;
   ready) [ -e "$home/plan-ready.json" ] || { echo "error: unknown command $cmd" >&2; exit 2; }; cat "$home/plan-ready.json" ;;
@@ -672,6 +681,38 @@ close_home() {  # <home>: prints the main home
   printf 'schema=fm-secondmate-parent.v1\nroute=local\nparent_home=%s\n' "$main" > "$1/.fm-secondmate-parent"
   printf 'kind=secondmate\nexited_at=100\n' > "$main/state/mate.idle-exit"
   printf '%s\n' "$main"
+}
+
+# comment_on <home> <key> <words> [<time>]: a question or a comment, sent from
+# the page's comment box, which leaves the card open.
+comment_on() {
+  FAKE_QUARTERDECK_NOW="${4:-}" page_cli "$1" answer "$2" "$3" --keep-open
+}
+
+# One tick of the main home's watcher over the closed mate <home>, with stand-ins
+# for the terminal program and the lifecycle command. Prints what was asked of
+# that command, so nothing printed means the session stays closed.
+main_home_tick() {  # <main> <home>
+  local main=$1 home=$2 bin=$1/tickbin
+  mkdir -p "$bin"
+  printf '#!/usr/bin/env bash\nexit 1\n' > "$bin/tmux"
+  printf '#!/usr/bin/env bash\nprintf "%%s\\n" "$*" >> "%s"\n' "$main/control.log" > "$bin/fm-control.sh"
+  chmod +x "$bin/tmux" "$bin/fm-control.sh"
+  : > "$main/control.log"
+  printf 'window=fm:fm-mate\nkind=secondmate\nharness=claude\nworktree=%s\nhome=%s\n' "$home" "$home" > "$main/state/mate.meta"
+  PATH="$bin:$PATH" TMUX='' FM_BACKEND=tmux FM_HOME="$main" FM_STATE_OVERRIDE="$main/state" FM_CONFIG_OVERRIDE="$main/config" \
+    FM_IDLE_EXIT_CONTROL_BIN="$bin/fm-control.sh" FM_IDLE_EXIT_LISTEN_BIN=true FM_IDLE_EXIT_INLINE=1 \
+    "$ROOT/bin/fm-idle-exit.sh" tick >/dev/null || return 1
+  cat "$main/control.log"
+}
+
+# The closed mate <home> was given its own wake for the captain's press, the
+# main home was told nothing, and the main home's next tick starts the session.
+assert_closed_home_starts() {  # <main> <home> <what>
+  assert_contains "$(cat "$2/state/.wake-queue" 2>/dev/null)" "$(printf '\tcheck\t')" "$3 queued nothing in the closed home"
+  assert_equals "" "$(find "$1/state/inbox" -type f 2>/dev/null)" "$3 went to the main home's inbox"
+  assert_contains "$(main_home_tick "$1" "$2")" "mate relaunch" "$3 did not start the stopped session"
+  assert_absent "$1/state/mate.idle-exit" "$3 left the session recorded as stopped"
 }
 
 # Run last in every Quarterdeck suite: nothing it did may have reached a real CLI

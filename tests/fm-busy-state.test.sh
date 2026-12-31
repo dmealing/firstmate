@@ -663,6 +663,9 @@ test_plan_limit_ends_when_its_reset_has_passed() {
   expect_plan_limit_read "dated, passed" over "Dec 28 at 4:30am $ny" $seen 2026-12-28T09:31:00
   expect_plan_limit_read "dated, next year, ahead" "Jan 2, 4:30am $ny" "Jan 2, 4:30am $ny" 2026-12-30T15:00:00 2026-12-31T15:00:00
   expect_plan_limit_read "dated, next year, passed" over "Jan 2, 4:30am $ny" 2026-12-30T15:00:00 2027-01-02T09:31:00
+  expect_plan_limit_read "shown year, ahead" "Jan 1, 2027, 7:30pm $ny" "Jan 1, 2027, 7:30pm $ny" 2026-12-28T15:00:00 2027-01-02T00:29:59
+  expect_plan_limit_read "shown year, passed" over "Jan 1, 2027, 7:30pm $ny" 2026-12-28T15:00:00 2027-01-02T00:31:00
+  expect_plan_limit_read "shown year is not guessed" "Dec 24, 2027 at 4:30am $ny" "Dec 24, 2027 at 4:30am $ny" $seen $seen
   expect_plan_limit_read "dated, already passed when first seen" over "Dec 24 at 4:30am $ny" $seen $seen
   expect_plan_limit_read "weekday, ahead" "Mon 12:00am $ny" "Mon 12:00am $ny" $seen 2026-12-28T04:59:59
   expect_plan_limit_read "weekday, passed" over "Mon 12:00am $ny" $seen 2026-12-28T05:01:00

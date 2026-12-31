@@ -565,6 +565,61 @@ test_reconcile_close_requires_non_blank_evidence_and_reopen_restores_call() {
   pass "reconcile close enforces non-blank decision text and reopen restores closed captain calls idempotently"
 }
 
+# --release takes back a question and leaves its job where it was.
+test_reconcile_release_keeps_the_job() {
+  local home ev out show before
+  home=$(make_home reconcile-release)
+  ev="$home/evidence.txt"
+  printf 'The route no longer matters: both ends moved to one server.\n' > "$ev"
+  tasks_in "$home" add moving-job "Move the server" --kind ship --repo sample --start >/dev/null || fail "add failed"
+  before=$(tasks_in "$home" show moving-job --full | sed -n 's/^ *state: //p')
+  run_captain "$home" hold moving-job --reason "North or south?" >/dev/null || fail "hold failed"
+
+  ! run_captain "$home" reconcile close moving-job --release --by firstmate >/dev/null 2>&1 \
+    || fail "a question was taken back without evidence"
+  printf 'mode=away\n' > "$home/state/.afk"
+  ! out=$(run_captain "$home" reconcile close moving-job --evidence-file "$ev" --by firstmate --release 2>&1) \
+    || fail "a hold was released while the captain is away"
+  assert_contains "$out" "attended session" "the away refusal does not say why: $out"
+  rm -f -- "$home/state/.afk"
+  show=$(tasks_in "$home" show moving-job --full)
+  assert_contains "$show" "hold_kind: captain" "a refusal touched the hold: $show"
+  assert_not_contains "$show" "Resolution recorded by" "a refusal wrote a record: $show"
+
+  out=$(run_captain "$home" reconcile close moving-job --evidence-file "$ev" --by firstmate --release) || fail "the release failed: $out"
+  show=$(tasks_in "$home" show moving-job --full)
+  assert_equals "$before" "$(sed -n 's/^ *state: //p' <<<"$show")" "taking back the question moved the job"
+  assert_contains "$show" "held: no" "the job is still held: $show"
+  assert_contains "$show" "Reconciled by: firstmate" "the record does not name the team: $show"
+  assert_contains "$show" "both ends moved to one server" "the evidence is not in the record: $show"
+  assert_not_contains "$show" "Captain decision:" "the record reads as the captain's words: $show"
+  ! run_captain "$home" answered-with moving-job --any >/dev/null 2>&1 || fail "a taken-back question counts as answered"
+
+  run_captain "$home" reconcile close moving-job --evidence-file "$ev" --by firstmate --release >/dev/null || fail "a repeat failed"
+  assert_equals 1 "$(tasks_in "$home" show moving-job --full | grep -o 'Reconciled by: firstmate' | wc -l | tr -d ' ')" \
+    "a repeat wrote a second record"
+  printf 'Something else.\n' > "$home/other.txt"
+  ! run_captain "$home" reconcile close moving-job --evidence-file "$home/other.txt" --by firstmate --release >/dev/null 2>&1 \
+    || fail "a job with no open question took another reconcile"
+
+  # Cut off between the record and the unhold: the repeat finishes it.
+  tasks_in "$home" hold moving-job --reason "North or south?" --kind captain >/dev/null || fail "hold again failed"
+  run_captain "$home" reconcile close moving-job --evidence-file "$ev" --by firstmate --release >/dev/null || fail "the retry failed"
+  show=$(tasks_in "$home" show moving-job --full)
+  assert_contains "$show" "held: no" "the retry left the hold: $show"
+  assert_equals 1 "$(grep -o 'Reconciled by: firstmate' <<<"$show" | wc -l | tr -d ' ')" "the retry wrote a second record"
+
+  run_captain "$home" hold only-a-question --title "Pick a name" --reason "Which name?" --repo sample >/dev/null || fail "hold failed"
+  ! out=$(run_captain "$home" reconcile close only-a-question --evidence-file "$ev" --by firstmate --release 2>&1) \
+    || fail "a row that is only a question was left open"
+  assert_contains "$out" "without --release" "the refusal names no next step: $out"
+  run_captain "$home" reconcile close only-a-question --evidence-file "$ev" --by firstmate >/dev/null || fail "the plain close failed"
+  assert_contains "$(tasks_in "$home" show only-a-question --full)" "state: done" "the plain close left the row open"
+  ! run_captain "$home" reconcile close only-a-question --evidence-file "$ev" --by firstmate --release >/dev/null 2>&1 \
+    || fail "--release accepted a closed task"
+  pass "reconcile close --release takes back a question and leaves the job in its place"
+}
+
 test_out_of_band_close_is_recordable
 test_secondmate_reconcile_publishes_before_request_retirement
 test_normal_answers_retire_pending_reconcile_requests
@@ -572,3 +627,4 @@ test_reconcile_closes_with_evidence_or_keeps_the_call_open
 test_supervisor_initiated_reconcile_close_and_answer_source
 test_reconcile_outcomes_retry_partial_failures_once
 test_reconcile_close_requires_non_blank_evidence_and_reopen_restores_call
+test_reconcile_release_keeps_the_job

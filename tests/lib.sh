@@ -811,23 +811,36 @@ fm_wait_until() {
   done
 }
 
+# fm_test_prepare_watcher_hold <bin-dir> installs the `sleep` that
+# fm_test_hold_watcher needs. The poll's sleep is the one command an idle
+# watcher starts itself on every bash. Call it before the watcher starts: bash
+# remembers where it found a command, so a wrapper added later is never run.
+# <bin-dir> must be on the watcher's PATH.
+fm_test_prepare_watcher_hold() {
+  local bindir=$1
+  cat > "$bindir/sleep" <<SH
+#!/usr/bin/env bash
+pid='' release=''
+[ ! -e "$bindir/.hold" ] || IFS=\$'\t' read -r pid release < "$bindir/.hold"
+if [ "\$PPID" = "\$pid" ] && [ ! -e "\$release" ]; then
+  trap 'kill -CONT "\$pid"' EXIT
+  kill -STOP "\$pid" && : > "\$release.held"
+  while [ ! -e "\$release" ] && [ -d "$bindir" ] && kill -0 "$FM_TEST_SUITE_PID" 2>/dev/null; do /bin/sleep 0.1; done
+  exit 0
+fi
+exec /bin/sleep "\$@"
+SH
+  chmod +x "$bindir/sleep"
+}
+
 # fm_test_hold_watcher <watcher-pid> <bin-dir> <release-file> freezes a running
-# watcher at its next `date` call and returns once it is held, so a stop sent to
+# watcher at its next poll sleep and returns once it is held, so a stop sent to
 # it lands only after <release-file> exists. SIGSTOP makes that true on every
-# bash; a slow child alone delays a stop only on bash 3.2. <bin-dir> must be on
-# the watcher's PATH. The hold also ends when <bin-dir> or the suite is gone.
+# bash; a slow child alone delays a stop only on bash 3.2. The hold also ends
+# when <bin-dir> or the suite is gone.
 fm_test_hold_watcher() {
   local pid=$1 bindir=$2 release=$3
-  cat > "$bindir/date" <<SH
-#!/usr/bin/env bash
-if [ "\$PPID" = "$pid" ] && [ ! -e "$release" ]; then
-  trap 'kill -CONT "$pid"' EXIT
-  kill -STOP "$pid" && : > "$release.held"
-  while [ ! -e "$release" ] && [ -d "$bindir" ] && kill -0 "$FM_TEST_SUITE_PID" 2>/dev/null; do sleep 0.1; done
-fi
-/bin/date "\$@"
-SH
-  chmod +x "$bindir/date"
+  printf '%s\t%s\n' "$pid" "$release" > "$bindir/.hold.new" && mv "$bindir/.hold.new" "$bindir/.hold"
   fm_wait_until 30 test -e "$release.held" || fail "fixture: watcher pid $pid never reached the hold"
 }
 

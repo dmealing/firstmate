@@ -152,9 +152,9 @@
 #
 # A stopped secondmate whose home uses Quarterdeck keeps listening for the
 # captain's answers: each tick runs `fm-quarterdeck.sh listen --start` in that
-# home, and bin/fm-procevent-quarterdeck.sh applies an answer without a wake
-# there, so an answer never starts the session by itself. A listener that cannot
-# be started is reported once. Each tick does the same for a local secondmate
+# home, and bin/fm-procevent-quarterdeck.sh applies an answer there and queues
+# its wake in that home, which is the queued row that relaunches the session at
+# the next tick. A listener that cannot be started is reported once. Each tick does the same for a local secondmate
 # whose session is open, because its listener can stop while the session sits
 # idle; one that cannot be started there is only tried again at the next tick.
 #
@@ -601,7 +601,7 @@ agent_tree_quiet_meta() {  # <meta> [sup-home]
 # Prints one `<pid> <command name>` line per live process under the agent that
 # it did not start with its session, and nothing when there is none. Returns 2
 # with the reason instead when the tree cannot be read or classified.
-agent_tree_running_meta() {  # <meta> [sup-home]
+agent_tree_running_meta() {  # <meta> [sup-home] [more-supervision-pids]
   local meta=$1 sup_home=${2:-} roots members pid age comm args argv0 amax=-1 agents='' sup_pids=''
   roots=$(tree_roots_meta "$meta" 2>/dev/null | tr '\n' ' ') || roots=
   case "$roots" in *[0-9]*) ;; *) echo "its process tree could not be read"; return 2 ;; esac
@@ -642,7 +642,7 @@ $members
 EOF
   [ -n "$agents" ] || { echo "no agent process was found in its terminal"; return 2; }
   if [ -n "$sup_home" ]; then
-    sup_pids=$(sm_supervision_pids "$sup_home")
+    sup_pids="$(sm_supervision_pids "$sup_home") ${3:-}"
   fi
   printf '%s\n' "$members" | awk -F'\t' -v agents="$agents" -v amax="$amax" -v grace="$HELPER_GRACE_SECS" -v sup_in="$sup_pids" '
     BEGIN {
@@ -1464,11 +1464,24 @@ cmd_list() {
 }
 
 cmd_running() {
-  local meta
+  local meta sup_home parked=''
   task_id_ok "${1-}" && [ "$#" -eq 1 ] || die "usage: fm-idle-exit.sh running <task-id>" 2
   meta=$(meta_of "$1")
   [ -f "$meta" ] || { echo "no task record"; return 2; }
-  agent_tree_running_meta "$meta"
+  sup_home=
+  if [ "$(fm_meta_get "$meta" kind)" = secondmate ] && [ -z "$(fm_meta_get "$meta" remote_host)" ]; then
+    sup_home=$(fm_meta_get "$meta" home)
+    if [ -n "$sup_home" ] && sm_supervision_host_busy "$sup_home"; then
+      echo "0 supervision-host-turn"
+      return 0
+    fi
+    # The turn-end hook an agy mate waits in between turns is not its work.
+    if [ -n "$sup_home" ] && fm_task_inbox_agy_parked "$meta"; then
+      parked=$(cat "$sup_home/state/.agy-park-owner" 2>/dev/null) || parked=
+      parked=${parked%%:*}
+    fi
+  fi
+  agent_tree_running_meta "$meta" "$sup_home" "$parked"
 }
 
 cmd_run() {

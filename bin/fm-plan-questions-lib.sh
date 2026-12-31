@@ -7,9 +7,9 @@
 # bin/fm-procevent-quarterdeck.sh for fm_plan_own_answer alone. docs/quarterdeck.md
 # ("Questions in the Plan") owns the contract and the switch. Needs
 # bin/fm-quarterdeck-lib.sh, bin/fm-timeout-lib.sh, bin/fm-wake-lib.sh,
-# bin/fm-plan-parent-lib.sh, bin/fm-tasks-axi-lib.sh and
-# bin/fm-backlog-transition-lib.sh sourced first, and FM_HOME, STATE, DATA and
-# CONFIG set.
+# bin/fm-plan-parent-lib.sh, bin/fm-tasks-axi-lib.sh,
+# bin/fm-backlog-transition-lib.sh and bin/fm-hold-reason-lib.sh sourced first,
+# and FM_HOME, STATE, DATA and CONFIG set.
 #
 # Waiting file: state/plan-waiting.jsonl, one JSON object per line, shared with
 # Quarterdeck's own `session-end` lines, which are never touched here:
@@ -23,7 +23,9 @@
 # Log: state/plan-waiting.log.jsonl gets one line when a line is written
 # (outcome `waiting`) and one when it is read back (`applied`, or
 # `already_recorded` when the Plan had it, `not_in_plan` for a hold on a task
-# the Plan does not know, or `refused` for a question the Plan turned down).
+# the Plan does not know, `ended` for a hold whose day came while it waited, or
+# `refused` for a record the Plan turned down, and for what waited behind a
+# refused question).
 
 # shellcheck disable=SC2153 # STATE and the rest are set by the sourcing script.
 FM_PLAN_WRITE_TIMEOUT=${FM_PLAN_WRITE_TIMEOUT:-5}
@@ -35,10 +37,20 @@ FM_PLAN_WRITE_LABEL=
 # shellcheck disable=SC2034 # Output global read by bin/fm-quarterdeck.sh.
 FM_PLAN_WRITE_WORK=
 FM_PLAN_AWAY=
+# Keys whose question was refused while this command read the waiting file, and
+# the tasks whose hold for one could not be lifted.
+FM_PLAN_REFUSED_KEYS=$'\n'
+FM_PLAN_STILL_HELD=
+FM_PLAN_HOLD_RESULT=
 
 fm_plan_waiting_file() { printf '%s/plan-waiting.jsonl\n' "$STATE"; }
 fm_plan_waiting_log() { printf '%s/plan-waiting.log.jsonl\n' "$STATE"; }
 fm_plan_now() { date -u +%Y-%m-%dT%H:%M:%SZ; }
+# The day a pause ends when nobody named one.
+FM_PLAN_PAUSE_DAYS=7
+fm_plan_day_after() {  # <days>
+  date -d "+$1 days" +%Y-%m-%d 2>/dev/null || date -v "+$1d" +%Y-%m-%d
+}
 
 # True when the Plan or Quarterdeck answered and refused the call (exit 2, the
 # CLI validation/usage refusal code, or structured JSON `"refused": true`).
@@ -217,21 +229,63 @@ fm_plan_apply() {  # <line>
         fm_plan_call work-axi "${args[@]}" --json
         return
       fi
-      # One parked hold at a time: a changed reason or date replaces the old one.
-      text=$(jq -r --arg reason "${args[4]}" --arg until "${args[6]:-}" '
-        [.holds[]? | select(.kind == "parked" and .released_at == null)] as $open
-        | if ($open | length) == 0 then "none"
-          elif all($open[]; .reason == $reason and (.until // "") == $until) then "same"
-          else "other" end' <<<"$FM_PLAN_WRITE_OUT" 2>/dev/null)
-      case "$text" in
-        same) FM_PLAN_WRITE_OUTCOME=already_recorded; return 0 ;;
-        other) fm_plan_call work-axi release "${args[1]}" --kind parked --json || return 1 ;;
-      esac
-      fm_plan_call work-axi "${args[@]}" --json
+      fm_plan_apply_hold "${args[@]}"
       ;;
     result) fm_plan_call work-axi "${args[@]}" --json ;;
     *) FM_PLAN_WRITE_ERROR="unknown kind $kind"; return 1 ;;
   esac
+}
+
+# Record one hold on a task FM_PLAN_WRITE_OUT describes. A changed reason, date
+# or kind replaces the pause that was there, but only the captain's own words
+# replace one of theirs. A hold whose day came while it waited has ended. The
+# Plan takes no pause on finished work, now or later, so that is a refusal
+# (return 2); its text names the command for what the work waits for instead.
+fm_plan_apply_hold() {  # hold <task-id> <kind> --reason <r> [--until <day>] [--asked <words> | --stopped-by-team]
+  local task=$2 kind=$3 reason='' until='' asked='' basis=0 open ids id kept='' rc=0
+  local -a call=("$@")
+  shift 3
+  while [ "$#" -gt 0 ]; do
+    case "$1" in
+      --reason) reason=${2:-}; shift ;;
+      --until) until=${2:-}; shift ;;
+      --asked) asked=${2:-} basis=1; shift ;;
+      --stopped-by-team) basis=1 ;;
+    esac
+    shift
+  done
+  open=$(jq -c --arg kind "$kind" '[.holds[]? | select(.released_at == null and (.kind | IN("parked", "future", "external", $kind)))]' \
+    <<<"$FM_PLAN_WRITE_OUT" 2>/dev/null) || open='[]'
+  # A line saved before a pause had to say who stopped it and until when.
+  if [ "$kind" = parked ] && [ "$basis" = 0 ]; then
+    call+=(--stopped-by-team)
+    if [ -z "$until" ]; then
+      until=$(jq -r --arg reason "$reason" '[.[] | select(.kind == "parked" and .reason == $reason)][0].until // empty' <<<"$open")
+      [ -n "$until" ] || until=$(fm_plan_day_after "$FM_PLAN_PAUSE_DAYS") || return 1
+      call+=(--until "$until")
+    fi
+  fi
+  ids=$(jq -r --arg kind "$kind" --arg reason "$reason" --arg until "$until" --arg asked "$asked" '
+    def same: .kind == $kind and .reason == $reason and (.until // "") == $until and ($asked == "" or .asked == $asked);
+    if any(.[]; same) then "same" else empty end,
+    (.[] | select((same | not) and ($asked != "" or .asked == null)) | .id // empty)' <<<"$open")
+  if [[ $'\n'"$ids"$'\n' == *$'\nsame\n'* ]]; then
+    FM_PLAN_WRITE_OUTCOME=already_recorded
+  else
+    fm_plan_call work-axi "${call[@]}" --json || rc=$?
+    case "$rc:$FM_PLAN_WRITE_OUT" in
+      0:*) ;;
+      *'has come already'*) FM_PLAN_WRITE_OUTCOME=ended; rc=0 ;;
+      *'parked hold is not allowed'* | *'cannot take a parked hold'*) rc=2 ;;
+    esac
+    [ "$rc" -eq 0 ] || return "$rc"
+    kept=$(jq -r '.hold.id // empty' <<<"$FM_PLAN_WRITE_OUT" 2>/dev/null) || kept=''
+  fi
+  # Only now: a refused hold leaves the earlier ones as they were.
+  for id in $ids; do
+    [ "$id" != same ] && [ "$id" != "$kept" ] || continue
+    fm_plan_call work-axi release "$task" --id "$id" --json || return 1
+  done
 }
 
 # A question refused because the Plan already holds its key, whatever has
@@ -267,47 +321,103 @@ fm_plan_waiting_note() {  # <line> <outcome>
 fm_plan_waiting_lock() { fm_lock_acquire_wait_max "$STATE/.plan-waiting.lock" 60; }
 fm_plan_waiting_unlock() { fm_lock_release "$STATE/.plan-waiting.lock" 2>/dev/null || true; }
 
-# Wake main once about a waiting question the Plan refused, lifting the hold its
-# task still has for it. The hold stays when a newer question for the task waits
-# or is being asked (<asking>, its line). Returns non-zero when the wake could
-# not be written.
+# One field of a `tasks-axi show --full` answer, decoded.
+fm_plan_row_field() {  # <shown> <field>
+  local value
+  value=$(sed -n "s/^  $2: *//p" <<<"$1" | head -1)
+  case "$value" in '"-"'|-) ;; \"*) jq -r . <<<"$value" ;; *) printf '%s\n' "$value" ;; esac
+}
+
+# Lift the hold a refused question left and give the task its text back. Sets
+# FM_PLAN_HOLD_RESULT to what happened, and FM_PLAN_SETTLED_ANSWER to the
+# captain's answer when the task already records one for it. A hold with other words belongs to a
+# newer question.
+fm_plan_lift_refused_hold() {  # <task-id> <question> <occurrence>
+  local task=$1 question=$2 occurrence=$3 data shown reason body
+  FM_PLAN_HOLD_RESULT="task $task may STILL BE HELD for the captain; lift it from the backlog root with: tasks-axi unhold $task"
+  FM_PLAN_SETTLED_ANSWER=''
+  if data=$(fm_backlog_data_absolute "$DATA") && shown=$(fm_backlog_row_show "$data" "$task" --full); then
+    if [ "$(fm_plan_row_field "$shown" state)" = "done" ] || [ "$(fm_plan_row_field "$shown" hold_kind)" != captain ]; then
+      FM_PLAN_HOLD_RESULT='no hold is left'
+      # Once this question is settled, its end is the newest record in the text.
+      body=$(fm_plan_row_field "$shown" body)
+      [ "$(grep -Ec '^Resolution recorded by fm-(captain|decision)-hold[.]$' <<<"$body")" != "$occurrence" ] \
+        || FM_PLAN_SETTLED_ANSWER=$(awk '/^Resolution recorded by / && seen++ { exit } seen && sub(/^Answer: /, "") { print; exit }' <<<"$body")
+      return 0
+    fi
+    reason=$(jq -cn --arg r "$(fm_plan_row_field "$shown" hold_reason)" '{records: [{hold_reason: $r}]}' \
+      | fm_hold_reason_decode_stream json | jq -r '.records[0].hold_reason') || reason=''
+    if [ -n "$reason" ] && [ "$reason" != "$question" ]; then
+      FM_PLAN_HOLD_RESULT='a newer question for the task decides its hold'
+      return 0
+    fi
+    body=$(fm_plan_row_field "$shown" body)
+    if fm_backlog_tasks_axi_addressing "$DATA" \
+      && (cd "$FM_BACKLOG_AXI_ROOT" && tasks-axi unhold "$task" ${FM_BACKLOG_AXI_FILE:+--file "$FM_BACKLOG_AXI_FILE"}) >/dev/null 2>&1; then
+      FM_PLAN_HOLD_RESULT='its hold is lifted'
+      fm_backlog_restore_body "$DATA" "$task" "$(fm_backlog_body_without_hold "$body")" \
+        || printf 'fm-quarterdeck: the text of %s still shows the refused question\n' "$task" >&2
+      return 0
+    fi
+  elif grep -q '^code: NOT_FOUND$' <<<"${shown:-}"; then
+    FM_PLAN_HOLD_RESULT='no hold is left'
+    return 0
+  fi
+  FM_PLAN_STILL_HELD+=" $task"
+  printf 'actionable: the refused question left a hold: %s\n' "$FM_PLAN_HOLD_RESULT" >&2
+  return 1
+}
+
+# Wake main once about a waiting record the Plan refused, and lift the hold a
+# refused question still has, unless a newer question for the task waits or is
+# being asked (<asking>, its line). An answer of the captain that waited behind
+# the question goes with it, so the wake says it. Returns non-zero when the wake
+# could not be written; FM_PLAN_STILL_HELD names each task whose hold stayed.
 fm_plan_report_refusal() {  # <line> [<asking-line>]
-  local line=$1 asking=${2:-} key task question reason hold newest='' waiting_file
+  local line=$1 asking=${2:-} key task question reason newer='' answer='' waiting_file
   key=$(jq -r '.key' <<<"$line")
+  reason=$(tr '\n' ' ' <<<"${FM_PLAN_REFUSAL_ERROR:-$FM_PLAN_WRITE_ERROR}")
+  if [ "$(jq -r '.kind' <<<"$line")" != question ]; then
+    fm_wake_append check "plan-refused:$key" \
+      "check: plan-refused $key: the Plan refused the waiting $(jq -r '.kind' <<<"$line"): $reason; it is dropped, so correct what the reason names and give the command again" >/dev/null
+    return
+  fi
   question=$(jq -r '.args as $a | $a[($a | index("--question")) + 1]' <<<"$line")
-  reason=${FM_PLAN_REFUSAL_ERROR:-$FM_PLAN_WRITE_ERROR}
   fm_quarterdeck_parse_key "$key" || return 1
   task=$FM_QUARTERDECK_KEY_TASK
   waiting_file=$(fm_plan_waiting_file)
-  if [ -s "$waiting_file" ]; then
-    newest=$(jq -Rrn --arg task "${key%:*:*}:" '[inputs | fromjson? | objects
-      | select(.kind == "question" and (.key | type) == "string" and (.key | startswith($task)))] | last | .key // empty' \
-      "$waiting_file")
-  fi
-  if { [ -n "$newest" ] && [ "$newest" != "$key" ]; } || { [ -n "$asking" ] && jq -e --argjson old "$line" --arg task "${key%:*:*}:" \
-    '.kind == "question" and (.key | startswith($task)) and .args != $old.args' <<<"$asking" >/dev/null 2>&1; }; then
-    hold='a newer question for the task decides its hold'
+  [ -s "$waiting_file" ] || waiting_file=/dev/null
+  # Every record after this one: a newer question, or this one's answer.
+  { IFS= read -r newer; IFS= read -r answer; } < <(jq -Rrn --argjson old "$line" --arg asking "$asking" --arg task "${key%:*:*}:" '
+    def body: del(.at?, .reason?);
+    [inputs | fromjson? | objects] as $all
+    | ([$all[] | body] | index([$old | body]) // -1) as $at
+    | ($all[$at + 1:] + [$asking | fromjson? | objects]) as $later
+    | any($later[]; .kind == "question" and (.key | type) == "string" and (.key | startswith($task)) and .args != $old.args),
+      ([$later[] | select(.key == $old.key)] | .[:(map(.kind) | index("question")) // length]
+        | map(select(.kind == "answer") | .args as $a | $a[($a | index("--answer")) + 1]) | last // "" | gsub("[\\r\\n]+"; " "))' "$waiting_file")
+  if [ "$newer" = true ]; then
+    FM_PLAN_HOLD_RESULT='a newer question for the task decides its hold'
   else
-    fm_backlog_row_probe "$DATA" "$task" || true
-    if [ "$FM_BACKLOG_ROW_RESULT" = not_found ] \
-      || { [ "$FM_BACKLOG_ROW_RESULT" = found ] && { [[ "$FM_BACKLOG_ROW_STATE" == done\ * ]] || [ "$FM_BACKLOG_ROW_HOLD_KIND" != captain ]; }; }; then
-      hold='no hold is left'
-    elif [ "$FM_BACKLOG_ROW_RESULT" = found ] && fm_backlog_tasks_axi_addressing "$DATA" \
-      && (cd "$FM_BACKLOG_AXI_ROOT" && tasks-axi unhold "$task" ${FM_BACKLOG_AXI_FILE:+--file "$FM_BACKLOG_AXI_FILE"}) >/dev/null 2>&1; then
-      hold='its hold is lifted'
-    else
-      hold="task $task may STILL BE HELD for the captain; lift it from the backlog root with: tasks-axi unhold $task"
-      printf 'actionable: the refused question left a hold: %s\n' "$hold" >&2
-    fi
+    fm_plan_lift_refused_hold "$task" "$question" "$FM_QUARTERDECK_KEY_OCCURRENCE" || true
+    [ -n "$answer" ] || answer=$FM_PLAN_SETTLED_ANSWER
   fi
+  [ -z "$answer" ] || answer=" the captain had already answered it, and that answer is not in the Plan, so act on it from here: \"$answer\";"
   fm_wake_append check "plan-refused:$key" \
-    "check: plan-refused $task: the Plan refused the waiting question $key \"$question\": $(tr '\n' ' ' <<<"$reason"); $hold; correct it and ask again" \
+    "check: plan-refused $task: the Plan refused the waiting question $key \"$question\": $reason; $FM_PLAN_HOLD_RESULT;$answer correct the question and ask again" \
     >/dev/null
+}
+
+# True for the answer, snooze or withdrawal of a question refused just now.
+fm_plan_ends_refused() {  # <line>
+  [[ "$FM_PLAN_REFUSED_KEYS" == *$'\n'"$(jq -r '.key' <<<"$1")"$'\n'* ]] \
+    && jq -e '.kind | IN("answer", "snooze", "withdraw")' <<<"$1" >/dev/null
 }
 
 # Read the waiting file back in order. A line the Plan does not take stays, and
 # so does every later line with its key, so an answer never overtakes its
-# question. A refused question is reported and dropped. Returns 1 when any line
+# question. A refused record is reported and dropped, and a refused question
+# takes its own waiting answer, snooze and withdrawal along. Returns 1 when any line
 # is left. Caller holds the waiting lock. <asking> is the line about to be
 # written, if any.
 fm_plan_read_back_locked() {  # [<asking-line>]
@@ -323,11 +433,18 @@ fm_plan_read_back_locked() {  # [<asking-line>]
       key=$(jq -r '.key' <<<"$line")
       if [[ "$blocked" != *$'\n'"$key"$'\n'* ]]; then
         rc=0
-        fm_plan_apply "$line" || rc=$?
+        if fm_plan_ends_refused "$line"; then
+          FM_PLAN_WRITE_OUTCOME=refused
+        else
+          fm_plan_apply "$line" || rc=$?
+          # Another question under the same key starts afresh.
+          [ "$rc" -ne 0 ] || FM_PLAN_REFUSED_KEYS=${FM_PLAN_REFUSED_KEYS//$'\n'"$key"$'\n'/$'\n'}
+        fi
         if [ "$rc" -eq 2 ]; then
           FM_PLAN_WRITE_OUTCOME=refused
           if fm_plan_report_refusal "$line" "$asking"; then
             rc=0
+            [ "$(jq -r '.kind' <<<"$line")" != question ] || FM_PLAN_REFUSED_KEYS+="$key"$'\n'
             # A question that never reached the page starts afresh, and one
             # asked again under the same key is told again if it waits.
             if record=$(fm_quarterdeck_rec_path "$STATE" "$key") && [ -f "$record" ]; then
@@ -381,7 +498,9 @@ fm_plan_read_back() {
 # not be reached. Returns 0 when the Plan has it, 2 when the Plan or
 # Quarterdeck explicitly refused it (never saved to the waiting file;
 # FM_PLAN_REFUSAL_ERROR / FM_PLAN_WRITE_ERROR says why), 3 when it waits
-# (FM_PLAN_WRITE_ERROR says why), and 1 when neither took it. <extra> is a JSON
+# (FM_PLAN_WRITE_ERROR says why), and 1 when neither took it. The end of a
+# question the Plan refused during this very call is logged and needs no more, so
+# it returns 0. <extra> is a JSON
 # object merged into the line.
 fm_plan_write() {  # <kind> <key> <extra-json> <work-axi-args>...
   local kind=$1 key=$2 extra=$3 line rc=0 file
@@ -390,6 +509,11 @@ fm_plan_write() {  # <kind> <key> <extra-json> <work-axi-args>...
     '{v: 1, kind: $kind, key: $key, reason: "", at: $at, args: $ARGS.positional} + $extra' --args -- "$@") || return 1
   fm_plan_waiting_lock || { FM_PLAN_WRITE_ERROR='the waiting file is busy'; return 1; }
   fm_plan_read_back_locked "$line" || true
+  if fm_plan_ends_refused "$line" && fm_plan_waiting_note "$line" refused; then
+    fm_plan_waiting_unlock
+    FM_PLAN_WRITE_OUTCOME=refused
+    return 0
+  fi
   if fm_plan_waiting_has "$key"; then
     [ -n "$FM_PLAN_WRITE_ERROR" ] || FM_PLAN_WRITE_ERROR='an earlier record for it still waits'
     rc=1

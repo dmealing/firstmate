@@ -12,6 +12,7 @@
 #   fm-followup.sh drop <id>...
 #   fm-followup.sh early <id>...
 #   fm-followup.sh again <limit seconds> <id>...
+#   fm-followup.sh defer <seconds> <id>...
 #   fm-followup.sh unbook <id>...
 #   fm-followup.sh queue-due | queue-all
 #
@@ -51,6 +52,8 @@
 # again   Put a queued follow-up with stored facts back to wait as long as it did
 #         the first time, but not past <limit seconds> after a model last looked.
 #         One that is not queued is left alone, so it is safe to repeat.
+# defer   Put a queued timed follow-up back to wait <seconds> from now. One
+#         that is missing or not queued is left alone, so it is safe to repeat.
 # unbook  Remove a follow-up unless its notification is already queued.
 # queue-all  Queue every follow-up at once. Used when the dispatcher is switched
 #         off, since nothing else watches for them.
@@ -319,6 +322,22 @@ case "$cmd" in
         && mv -f "$f.tmp.$$" "$f"; }; then
         rm -f "$f.tmp.$$"
         fail "could not book $id again"
+      fi
+    done
+    ;;
+  defer)
+    case "${1:-}" in ''|0|*[!0-9]*) bad "defer needs a positive number of seconds" ;; esac
+    limit=$1
+    shift
+    for id in "$@"; do
+      id_ok "$id" || bad "invalid id $id"
+      f="$DIR/$id.json"
+      { [ -f "$f" ] && jq -e '.queued == true' "$f" >/dev/null 2>&1; } || continue
+      if ! { jq -ce --argjson limit "$limit" 'select(.at != null)
+        | .at = ((now | floor) + $limit) | del(.queued)' "$f" > "$f.tmp.$$" \
+        && mv -f "$f.tmp.$$" "$f"; }; then
+        rm -f "$f.tmp.$$"
+        fail "could not defer $id"
       fi
     done
     ;;

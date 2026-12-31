@@ -190,6 +190,9 @@ A single `Escape` sent mid-turn through `herdr pane send-keys` cancelled it and 
 
 Sending `/quit` plus Enter exited the process; the pane closed under the `exec` launch, and Herdr reported the pane gone.
 With a queued message, `Escape` restores that message into the composer (verified live, agy 1.5.30).
+A line sent mid-turn shows a row ending `to edit queued messages` above the composer while it waits.
+On 2026-12-31, agy 1.6.7 on Linux, the live guard below printed `ok - agy 1.6.7 shows a queued line and gives it back after one Escape`.
+The watcher's recovery of a queued doorbell rests on both facts (`bin/fm-task-inbox-lib.sh` header).
 While a draft is in the box, the `? for shortcuts` hint is hidden and only the right-aligned status cell remains on that row.
 A single `C-u` empties the whole soft-wrapped doorbell line, both typed and restored from the queue.
 `bin/fm-control-lib.sh` records `Escape` once, no unconditional clear key, no ack source, and `/quit` for agy.

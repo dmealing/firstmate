@@ -746,6 +746,22 @@ test_exit_picker_is_dismissed_and_leaves_no_record() {
   pass "worker: the background-work exit picker is dismissed without choosing exit"
 }
 
+test_running_leaves_out_a_parked_agy_turn_end_wait() {
+  local w hook sm_home
+  w=$(make_world sm-agy-parked)
+  add_secondmate "$w"
+  printf 'echo "$$" > "%s"\nsleep 600\n' "$w/hook.pid" > "$w/fm-turnend-guard-agy.sh"
+  start_agent "$w" sm1 "sleep 2; bash '$w/fm-turnend-guard-agy.sh' & read -r x"
+  sleep 3
+  hook=$(cat "$w/hook.pid")
+  sed -i.bak '/^harness=/d' "$w/state/sm1.meta" && echo harness=agy >> "$w/state/sm1.meta"
+  assert_contains "$(run_idle "$w" running sm1)" sleep "an unclaimed process is the mate's own work"
+  sm_home=$(sed -n 's/^home=//p' "$w/state/sm1.meta")
+  printf '%s:1:1\n' "$hook" > "$sm_home/state/.agy-park-owner"
+  assert_equals "" "$(run_idle "$w" running sm1)" "the hook a parked mate waits in is not its work"
+  pass "running: the turn-end hook an agy mate waits in is left out"
+}
+
 test_secondmate_with_background_child_is_not_stopped() {
   local w now
   w=$(make_world sm-busy-child)
@@ -1435,6 +1451,7 @@ test_worker_without_child_is_stopped
 test_session_helper_under_the_agent_does_not_count
 test_unreadable_or_unclassified_tree_is_not_stopped
 test_exit_picker_is_dismissed_and_leaves_no_record
+test_running_leaves_out_a_parked_agy_turn_end_wait
 test_secondmate_with_background_child_is_not_stopped
 test_review_park_refuses_idle_exit_in_preflight_and_under_meta_lock
 test_secondmate_own_watcher_and_supervision_helpers_sleep_by_identity

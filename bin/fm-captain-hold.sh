@@ -32,7 +32,7 @@
 #   fm-captain-hold.sh comment <task-id> --words-file <path> [--source <provenance>] [--comment-id <id>]
 #   fm-captain-hold.sh supersede <task-id> --by <replacement-id>
 #   fm-captain-hold.sh defer <task-id> --until YYYY-MM-DD
-#   fm-captain-hold.sh pause <task-id> --reason <reason> [--until YYYY-MM-DD]
+#   fm-captain-hold.sh pause <task-id> --reason <reason> [--until YYYY-MM-DD] [--asked <captain's words>]
 #   fm-captain-hold.sh park <task-id> --decision-file <path> [--source <provenance>]
 #   fm-captain-hold.sh pr-policy <task-id> <PR-url> <merged|closed|terminal> <close|release>
 #   fm-captain-hold.sh settle-pr <task-id> <PR-url>
@@ -47,7 +47,7 @@
 #   fm-captain-hold.sh answered-with <task-id> <text | --any | --closed-unanswered>
 #   fm-captain-hold.sh diverged
 #   fm-captain-hold.sh reconcile list
-#   fm-captain-hold.sh reconcile close <task-id> --evidence-file <path> [--by <supervisor>]
+#   fm-captain-hold.sh reconcile close <task-id> --evidence-file <path> [--by <supervisor>] [--release]
 #   fm-captain-hold.sh reconcile note <task-id> --note-file <path>
 #
 # `hold` places an existing task under an active captain hold, or creates the
@@ -158,7 +158,9 @@
 # encoding the reason through bin/fm-hold-reason-lib.sh like the other writers,
 # with an optional `--until YYYY-MM-DD` date gate. It records no captain
 # resolution (that is what `park` does) and publishes nothing on the parent
-# channel. With questions in the Plan it also records the hold there. Repeating `pause` is
+# channel. With questions in the Plan it also records the hold there, so it needs
+# what ends the pause: a later day in `--until`, or the captain's own words in
+# `--asked` when they asked for it. Without the Plan `--asked` changes nothing. Repeating `pause` is
 # idempotent and may change the reason or date. A blank reason is refused here, by
 # `hold`, and by a `defer` of a record that has none. Missing tasks, closed tasks,
 # and tasks under an open captain hold are refused so pausing never silently
@@ -284,7 +286,10 @@
 # requires `--evidence-file` with what made the question unnecessary, writes a
 # `reconciled` resolution record carrying `Reconciled by: <supervisor>` under a
 # `Reconciliation evidence:` label so it can never read as the captain's words,
-# closes the task, and retires any pending request. A normal answer also retires
+# closes the task, and retires any pending request. With `--release` it takes back
+# only the question: the hold is lifted and the work keeps its place and state,
+# under the same attended-only rule as `answer --release`; a row that is itself
+# the question is refused. A normal answer also retires
 # any pending request because the call is settled.
 # `list` is the read-only enumeration.
 # `hold` also writes a `reconciled` record before a new lifecycle replaces a
@@ -524,6 +529,7 @@ questions_in_plan() {
 
 # Opt-in Quarterdeck (docs/quarterdeck.md) is a view rebuilt from
 # this backlog, so a failure to update it is reported and never fatal.
+QUARTERDECK_REFUSED=0
 quarterdeck_page() {  # <subcommand> <args...>
   local rc=0
   quarterdeck_enabled || return 0
@@ -531,10 +537,22 @@ quarterdeck_page() {  # <subcommand> <args...>
     FM_CONFIG_OVERRIDE="$CONFIG" "$SCRIPT_DIR/fm-quarterdeck.sh" "$@" </dev/null >/dev/null || rc=$?
   case "$rc" in
     0) ;;
-    2) printf 'actionable: Quarterdeck refused %s %s; the reason is above\n' "$1" "${2:-}" >&2 ;;
+    2)
+      QUARTERDECK_REFUSED=1
+      case "$1" in
+        work-*) printf 'actionable: Quarterdeck refused %s %s for the reason above; correct what it names and give the command again\n' "$1" "${2:-}" >&2 ;;
+        *) printf 'actionable: Quarterdeck refused %s %s for the reason above; correct the question and ask again\n' "$1" "${2:-}" >&2 ;;
+      esac
+      ;;
     *) printf 'actionable: Quarterdeck was not updated for %s %s; the next supervision sync retries it\n' \
       "$1" "${2:-}" >&2 ;;
   esac
+}
+
+# Lift the pause a question took the place of; the Plan refresh only lifts holds
+# it copied itself.
+release_plan_pause() {  # <task-id> <replaced-hold-kind>
+  case "$2" in parked|future|external) quarterdeck_page work-release "$1" "$2" ;; esac
 }
 
 CAPTAIN_META_LOCK=
@@ -1485,21 +1503,27 @@ write_hold_origin() {  # <task-id> <shown-body> <origin>
   rm -f -- "$tmp"
 }
 
-# Best-effort restoration removes a refused hold attempt's stamp while
-# preserving the prior body; the new origin has not been published yet.
-# tasks-axi cannot write an empty body, and a task that began empty carries no
-# earlier answer for a stale stamp to mislabel, so that case keeps its body.
+# Put back the text a task had before a hold that did not go through.
 restore_hold_body() {  # <task-id> <shown-original-body>
-  local id=$1 body tmp
+  local id=$1 body
   body=$(decode_shown_value "$2") || return 1
-  [ -n "$body" ] || return 0
-  tmp=$(umask 077; mktemp "${TMPDIR:-/tmp}/fm-captain-hold-restore.XXXXXX") || return 1
-  if ! printf '%s\n' "$body" > "$tmp" || ! tasks_axi update "$id" --body-file "$tmp" >/dev/null; then
-    rm -f -- "$tmp"
-    printf 'fm-captain-hold: could not restore the body of %s after an incomplete hold\n' "$id" >&2
-    return 1
-  fi
-  rm -f -- "$tmp"
+  fm_backlog_restore_body "$DATA" "$id" "$body" && return 0
+  printf 'fm-captain-hold: could not restore the body of %s after an incomplete hold\n' "$id" >&2
+  return 1
+}
+
+# The line of the question on <task-id> that waits for the Plan, if any, and
+# whether the Plan has refused that line since.
+waiting_question_line() {  # <task-id>
+  [ ! -s "$STATE/plan-waiting.jsonl" ] || jq -Rcn --arg id "$1" '[inputs | fromjson? | objects
+    | select(.kind == "question" and (.key | type) == "string" and (.key | split(":")[2]) == $id)] | last // empty
+    | {key, at}' "$STATE/plan-waiting.jsonl" 2>/dev/null
+}
+
+waiting_line_refused() {  # <line-or-empty>
+  [ -n "$1" ] && jq -Rn --argjson line "$1" -e 'any(inputs | fromjson? | objects;
+    .outcome == "refused" and .kind == "question" and .key == $line.key and .at == $line.at)' \
+    "$STATE/plan-waiting.log.jsonl" >/dev/null 2>&1
 }
 
 refuse_self_inventory() {
@@ -1863,7 +1887,7 @@ hold_guidance_example() {  # <task-id>
 refuse_new_hold_shape() {  # <task-id> <needs> <options-given> <options-json> <recommend>
   local id=$1 needs=$2 options_given=$3 options_json=$4 recommend=$5 missing
   if [ -z "$needs" ] && [ "$options_given" = 0 ]; then
-    fail "new captain hold on $id must declare what it asks (--needs decision|action: --needs action, or a decision with at least two --option values and a --recommend value); to pause work that asks nothing of the captain, use: fm-captain-hold.sh pause $id --reason .... $(hold_guidance_example "$id")"
+    fail "new captain hold on $id must declare what it asks (--needs decision|action: --needs action, or a decision with at least two --option values and a --recommend value); to pause work that asks nothing of the captain, use: fm-captain-hold.sh pause $id --reason ... --until YYYY-MM-DD. $(hold_guidance_example "$id")"
   fi
   missing=$(hold_shape_missing "$needs" "$options_json" "$recommend")
   [ -z "$missing" ] || fail "new captain hold on $id needs $missing. $(hold_guidance_example "$id")"
@@ -2087,7 +2111,7 @@ command_hold() {
   local existing_stored_reason='' existing_reason='' existing_until='' prior_occ='' replaced_text='' kept_origin=''
   local replied=0 needs='' new_question=0 options_given=0 options_json='' consequences_json='' option recorded recommend=''
   local documents_json='' kept_documents='' document pictures='' all_text='' separate=0 topic='' topic_title='' unrelated=0 check=0 header replaced=''
-  local one_card=0 needs_words_json='' publish_rc=0
+  local one_card=0 needs_words_json='' publish_rc=0 earlier_line=''
   local -a row_mark=()
   local -a options=() documents=() needs_words=() asked=("$@")
   [ "$#" -ge 1 ] || { usage >&2; exit 2; }
@@ -2210,7 +2234,8 @@ command_hold() {
       || fail "task $id is already closed; a new captain call needs its own task"
     existing_hold_kind=$(show_field_value "$show" hold_kind)
     existing_held=$(show_field_value "$show" held)
-    if [ "$existing_held" = yes ]; then
+    # A put-off captain question is still open once its day has come.
+    if [ "$existing_held" = yes ] || [ "$existing_hold_kind" = captain ]; then
       existing_stored_reason=$(show_field_value "$show" hold_reason)
       existing_until=$(show_field_value "$show" hold_until)
     fi
@@ -2337,7 +2362,7 @@ $(local_pictures "$(sed -n 's/^Recommendation: //p' <<<"$header")")"
     DECISION_DIGEST=$(sha256_text "$DECISION_TEXT")
     RESOLUTION_BY=$(default_supervisor_actor)
     if ! ( write_resolution_record "$id" reconciled "$(show_field "$show" body)" ); then
-      if [ "$preserve_hold_set" = 1 ]; then
+      if [ "$existing_hold_kind" = captain ]; then
         if [ -n "$existing_until" ]; then
           tasks_axi hold "$id" --reason "$existing_stored_reason" --kind captain --until "$existing_until" >/dev/null 2>&1 || true
         else
@@ -2380,6 +2405,7 @@ $(local_pictures "$(sed -n 's/^Recommendation: //p' <<<"$header")")"
     "$consequences_json" "$preserve_hold_set" "$recommend" "$documents_json" "$topic" "$topic_title" "$needs_words_json" || exit $?
   if quarterdeck_enabled; then
     publish_rc=0
+    earlier_line=$(waiting_question_line "$id")
     FM_HOME="$FM_HOME" FM_STATE_OVERRIDE="$STATE" FM_DATA_OVERRIDE="$DATA" \
       FM_CONFIG_OVERRIDE="$CONFIG" "$SCRIPT_DIR/fm-quarterdeck.sh" publish "$id" "${row_mark[@]+"${row_mark[@]}"}" </dev/null >/dev/null \
       || publish_rc=$?
@@ -2387,25 +2413,37 @@ $(local_pictures "$(sed -n 's/^Recommendation: //p' <<<"$header")")"
       # Quarterdeck explicitly refused the question: undo the backlog change so
       # no hold or newly created row is left behind. fm-quarterdeck.sh already
       # printed the refusal reason to stderr.
+      local left='nothing waits for the captain' still='its captain hold is still there'
       if [ "${#row_mark[@]}" -gt 0 ]; then
         if ! tasks_axi rm "$id" >/dev/null 2>&1; then
           if tasks_axi unhold "$id" >/dev/null 2>&1; then
             printf 'actionable: the question was refused but its new task %s could not be removed; it is left unheld in the backlog\n' "$id" >&2
           else
+            left=$still
             printf 'actionable: the question was refused but the captain hold on new task %s is STILL THERE; remove the task from the backlog root with: tasks-axi rm %s\n' "$id" "$id" >&2
           fi
         fi
-      elif [ "$existing_held" = yes ]; then
+      elif { [ "$existing_held" = yes ] || [ "$existing_hold_kind" = captain ]; } && ! { [ "$existing_hold_kind" = captain ] && waiting_line_refused "$earlier_line"; }; then
         local -a rehold=(hold "$id" --reason "$existing_stored_reason" --kind "$existing_hold_kind")
         [ -z "$existing_until" ] || rehold+=(--until "$existing_until")
-        tasks_axi "${rehold[@]}" >/dev/null 2>&1 \
-          || printf 'actionable: the question was refused but its captain hold on task %s is STILL THERE; restore the earlier %s hold, reason: %s\n' "$id" "$existing_hold_kind" "$existing_stored_reason" >&2
+        if ! tasks_axi "${rehold[@]}" >/dev/null 2>&1; then
+          left=$still
+          printf 'actionable: the question was refused but its captain hold on task %s is STILL THERE; put the earlier hold back from the backlog root with: tasks-axi %s\n' "$id" "$(printf '%q ' "${rehold[@]}")" >&2
+        elif [ "$existing_hold_kind" = captain ]; then
+          left='the earlier question still stands'
+        fi
         restore_hold_body "$id" "$original_body" || true
       else
-        tasks_axi unhold "$id" >/dev/null 2>&1 \
-          || printf 'actionable: the question was refused but the captain hold on task %s is STILL THERE; lift it from the backlog root with: tasks-axi unhold %s\n' "$id" "$id" >&2
+        # Nothing held the task before, or only a question refused just now.
+        [ "$existing_held" != yes ] && [ "$existing_hold_kind" != captain ] \
+          || original_body=$(fm_backlog_body_without_hold "$(decode_shown_value "$original_body")" | jq -Rs 'rtrimstr("\n")')
+        if ! tasks_axi unhold "$id" >/dev/null 2>&1; then
+          left=$still
+          printf 'actionable: the question was refused but the captain hold on task %s is STILL THERE; lift it from the backlog root with: tasks-axi unhold %s\n' "$id" "$id" >&2
+        fi
         restore_hold_body "$id" "$original_body" || true
       fi
+      printf 'fm-captain-hold: the question on %s was refused for the reason above and %s; correct the question and ask again\n' "$id" "$left" >&2
       CAPTAIN_BACKLOG_CHANGED=0
       exit 1
     elif [ "$publish_rc" -ne 0 ]; then
@@ -2420,9 +2458,9 @@ $(local_pictures "$(sed -n 's/^Recommendation: //p' <<<"$header")")"
   rm -f -- "$DATA/$id/hold-pr-policy.json"
   # The captain hold took the place of a parked one, which only the script that
   # wrote it to the Plan can lift there.
-  [ "$existing_hold_kind" != parked ] || quarterdeck_page work-release "$id"
+  release_plan_pause "$id" "$existing_hold_kind"
   [ "$replied" = 0 ] \
-    || printf 'the captain already answered this; read the answer on task %s, and ask a new question if one is left\n' "$id" >&2
+    || printf 'the captain already answered this; read the answer on task %s, and ask a new question if one is left. If the words were a comment, answer on the same card with bin/fm-quarterdeck.sh reply %s "<answer>"\n' "$id" "$id" >&2
   printf '%s\n' "$id"
 }
 
@@ -2626,11 +2664,16 @@ release_attended() {
 }
 
 # With questions in the Plan, settling a question never closes the work it sits
-# on: the captain hold becomes a parked hold, so the work neither starts nor
-# closes until firstmate decides. A row that is only a question still closes,
+# on: the captain hold becomes a dated `future` hold, so the work neither starts
+# nor closes until firstmate decides, and is ready again by itself when nobody
+# does. `future` because nobody stopped the work, so no notice goes out. A row that is only a question still closes,
 # and so does work whose cleanup already finished and kept the row for the
 # question alone (a `retain` close marker).
 SETTLED_WORK_REASON='the question on it is settled; the work stays open until firstmate starts it or closes it'
+SETTLED_WORK_DAYS=7
+day_after() {  # <days>
+  date -d "+$1 days" +%Y-%m-%d 2>/dev/null || date -v "+$1d" +%Y-%m-%d
+}
 settles_only_question() {  # <task-show>
   questions_in_plan && [ "$(show_field "$1" state)" != "done" ] && [ "$(show_field_value "$1" kind)" != captain ]
 }
@@ -2641,7 +2684,7 @@ settled_and_open() {  # <task-show>
 }
 
 leave_work_open() {  # <task-id>; 1 when this row closes instead, 2 on failure
-  local id=$1 marker stored
+  local id=$1 marker stored until
   task_show "$id" || return 2
   settles_only_question "$TASK_SHOW_OUTPUT" || return 1
   [ "$(show_field_value "$TASK_SHOW_OUTPUT" hold_kind)" = captain ] || return 0
@@ -2651,8 +2694,9 @@ leave_work_open() {  # <task-id>; 1 when this row closes instead, 2 on failure
     [ "$FM_BACKLOG_CLOSE_VALIDATED_MODE" != retain ] || return 1
   fi
   stored=$(fm_hold_reason_encode "$SETTLED_WORK_REASON") || return 2
-  tasks_axi hold "$id" --reason "$stored" --kind parked >/dev/null || return 2
-  quarterdeck_page work-hold "$id" "$SETTLED_WORK_REASON"
+  until=$(day_after "$SETTLED_WORK_DAYS") || return 2
+  tasks_axi hold "$id" --reason "$stored" --kind future --until "$until" >/dev/null || return 2
+  quarterdeck_page work-hold "$id" "$SETTLED_WORK_REASON" --kind future --until "$until"
 }
 
 close_answered() {  # <task-id> <release-0-or-1>
@@ -2870,6 +2914,7 @@ restore_reopened_quarterdeck_rec() {  # <key> <kind> <occurrence>
       && fm_quarterdeck_rec_set "$file" mode "$mode" \
       && fm_quarterdeck_rec_set "$file" occurrence "$occ" \
       && fm_quarterdeck_rec_set "$file" captain_replied '' \
+      && fm_quarterdeck_rec_set "$file" owed '' \
       && fm_quarterdeck_rec_set "$file" digest ''
     rc=$?
     fm_quarterdeck_unlock "$STATE"
@@ -3156,7 +3201,7 @@ command_reopen() {
   fi
   task_show_or_fail "$id" "task $id disappeared while restoring its captain hold"
   [ "$(show_field_value "$show" hold_kind)" = captain ] || fail "task $id did not retain its captain hold"
-  [ "$hold_kind" != parked ] || quarterdeck_page work-release "$id"
+  release_plan_pause "$id" "$hold_kind"
   occurrence=$(( $(resolution_record_count "$(show_field "$show" body)") + 1 ))
   restore_reopened_quarterdeck_rec "$qd_key" "$kind" "$occurrence"
   publish_parent_hold "$id" "$occurrence" needs-decision "$plain_reason" "$until"
@@ -3361,13 +3406,16 @@ command_comment() {
 }
 
 command_pause() {
-  local id=${1:-} reason='' until='' show state hold_kind stored_reason
+  local id=${1:-} reason='' until='' ask_words='' show state hold_kind stored_reason
+  local -a ends=()
   [ "$#" -ge 1 ] || { usage >&2; exit 2; }
   shift
   while [ "$#" -gt 0 ]; do
     case "$1" in
       --reason) [ "$#" -ge 2 ] || { usage >&2; exit 2; }; shift; reason=${1:-} ;;
       --until) [ "$#" -ge 2 ] || { usage >&2; exit 2; }; shift; until=${1:-} ;;
+      --asked) [ "$#" -ge 2 ] || { usage >&2; exit 2; }; shift; ask_words=${1:-}
+        ! is_blank "$ask_words" || fail "--asked needs the captain's own words" ;;
       *) usage >&2; exit 2 ;;
     esac
     shift
@@ -3381,6 +3429,11 @@ command_pause() {
       *) fail "--until must be a YYYY-MM-DD date: $until" ;;
     esac
   fi
+  if questions_in_plan; then
+    [ -n "$until$ask_words" ] \
+      || fail "a pause needs what ends it: --until YYYY-MM-DD, the day the work is looked at again, or --asked \"<their words>\" when the captain asked for it; when it waits for another task, use: work-axi needs $id <other task>"
+    [ -z "$until" ] || [[ "$until" > "$(date +%Y-%m-%d)" ]] || fail "--until $until has come already: give a later day"
+  fi
   acquire_task_control_lock "$id"
   require_tasks_axi
   task_show_or_fail "$id" "task $id is absent from this home's configured backlog (data directory $DATA)"
@@ -3389,6 +3442,11 @@ command_pause() {
   hold_kind=$(show_field_value "$show" hold_kind)
   [ "$hold_kind" != captain ] \
     || fail "task $id is under an open captain hold; answer it or park it first so pausing does not silently withdraw a question"
+  if [ -n "$ask_words" ]; then ends=(--asked "$ask_words"); else ends=(--stopped-by-team); fi
+  [ -z "$until" ] || ends+=(--until "$until")
+  # The Plan is asked first, so a pause it refuses leaves the list as it was.
+  quarterdeck_page work-hold "$id" "$reason" "${ends[@]}"
+  [ "$QUARTERDECK_REFUSED" = 0 ] || fail "task $id was not paused: the Plan refused it for the reason above"
   if [ -n "$until" ]; then
     tasks_axi hold "$id" --reason "$stored_reason" --kind parked --until "$until" >/dev/null \
       || fail "could not pause task $id"
@@ -3398,7 +3456,6 @@ command_pause() {
   fi
   task_show_or_fail "$id" "task $id disappeared while pausing it"
   [ "$(show_field_value "$show" hold_kind)" = parked ] || fail "task $id did not retain its parked hold"
-  quarterdeck_page work-hold "$id" "$reason" ${until:+"$until"}
   printf 'paused: %s\n' "$id"
 }
 
@@ -3444,6 +3501,9 @@ command_park() {
       || fail "task $id records this answer with mode ${recorded_mode:-unknown}; it is not a park replay"
     occurrence=$((occurrence - 1))
     if [ "$hold_kind" = parked ]; then
+      quarterdeck_page work-hold "$id" \
+        "$(jq -cn --arg r "$(show_field_value "$show" hold_reason)" '{records:[{hold_reason:$r}]}' | fm_hold_reason_decode_stream json | jq -r '.records[0].hold_reason')" \
+        --asked "$DECISION_TEXT"
       publish_parent_resolution_then_retire "$id" "$occurrence" parked "$settle_reason" captain "$settle_decision"
       printf 'parked: %s\n' "$id"
       return 0
@@ -3465,7 +3525,7 @@ command_park() {
   [ "$(show_field_value "$show" hold_kind)" = parked ] || fail "task $id did not retain its parked hold"
   body_has_resolution_record "$(show_field "$show" body)" \
     || fail "parked task $id did not retain its durable resolution record"
-  quarterdeck_page work-hold "$id" "captain $today: not sure I ever want this"
+  quarterdeck_page work-hold "$id" "captain $today: not sure I ever want this" --asked "$DECISION_TEXT"
   publish_parent_resolution_then_retire "$id" "$occurrence" parked "$settle_reason" captain "$settle_decision"
   printf 'parked: %s\n' "$id"
 }
@@ -4010,15 +4070,17 @@ reconcile_list() {
 # resolution mode plus `Reconciled by:` keep the record under the supervisor's
 # name and never as the captain's words. Passing `--by <supervisor>` also lets a
 # supervisor initiate a reconcile without a prior board-created request.
+# `--release` ends only the question: the work keeps its state, without a hold.
 reconcile_close() {
   local id=${1:-} evidence_file='' reconcile_by='' show state hold_kind body occurrence recorded_mode
-  local has_request=0 evidence_line='' settle_reason='' recorded_by=''
+  local has_request=0 evidence_line='' settle_reason='' recorded_by='' release=0
   [ "$#" -ge 1 ] || { usage >&2; exit 2; }
   shift
   while [ "$#" -gt 0 ]; do
     case "$1" in
       --evidence-file) [ "$#" -ge 2 ] || { usage >&2; exit 2; }; shift; evidence_file=${1:-} ;;
       --by) [ "$#" -ge 2 ] || { usage >&2; exit 2; }; shift; reconcile_by=${1:-} ;;
+      --release) release=1 ;;
       *) usage >&2; exit 2 ;;
     esac
     shift
@@ -4039,6 +4101,10 @@ reconcile_close() {
   if reconcile_request_read "$id"; then
     has_request=1
   fi
+  if [ "$release" = 1 ]; then
+    fm_afk_contract_lock_hold "$STATE" || fail "task $id stays held: the away-posture record is locked"
+    release_attended || fail "task $id stays held: $RELEASE_AWAY_REASON"
+  fi
   if [ "$has_request" = 0 ] && [ -z "$reconcile_by" ]; then
     fail "task $id has no pending board-created reconcile request; pass --by <supervisor> to start a supervisor-initiated reconcile with evidence"
   fi
@@ -4055,8 +4121,13 @@ reconcile_close() {
   hold_kind=$(show_field_value "$show" hold_kind)
   body=$(show_field "$show" body)
   occurrence=$(( $(resolution_record_count "$body") + 1 ))
+  if [ "$release" = 1 ]; then
+    [ "$state" != "done" ] || fail "task $id is already closed; --release cannot reopen it"
+    [ "$(show_field_value "$show" kind)" != captain ] \
+      || fail "task $id is only a question, so no work would be left; run reconcile close without --release"
+  fi
   if [ "$state" = "done" ] \
-    || { settled_and_open "$show" && [ "$(recorded_resolution_mode "$body" || true)" = reconciled ] \
+    || { { settled_and_open "$show" || { [ "$release" = 1 ] && [ "$hold_kind" != captain ]; }; } && [ "$(recorded_resolution_mode "$body" || true)" = reconciled ] \
       && [ "$(recorded_decision_digest "$body" || true)" = "$DECISION_DIGEST" ]; }; then
     # An exact retry finishes an interrupted close and stays idempotent; a
     # different evidence text on an already closed call is refused.
@@ -4090,7 +4161,7 @@ reconcile_close() {
   else
     write_resolution_record "$id" reconciled "$body"
   fi
-  close_answered "$id" 0 || fail "could not close reconciled captain-held task $id"
+  close_answered "$id" "$release" || fail "could not close reconciled captain-held task $id"
   remove_interrupted_answer_stamp "$id"
   task_show_or_fail "$id" "task $id disappeared after closing"
   body_has_resolution_record "$(show_field "$show" body)" \
@@ -4526,8 +4597,8 @@ command_ready() {  # <task-id>
   validate_slug task-id "$id"
   require_tasks_axi
   task_show_or_fail "$id" "there is no task $id; record the question first with hold"
+  # From its date on, tasks-axi calls a put-off call "held: no"; it is still open.
   [ "$(show_field "$show" state)" != "done" ] && [ "$(show_field_value "$show" hold_kind)" = captain ] \
-    && [ "$(show_field_value "$show" held)" = yes ] \
     || fail "task $id is not an open captain call; record the question first with hold"
   body=$(show_field_value "$show" body \
     | awk '/^Resolution recorded by fm-(captain|decision)-hold[.]$/ { exit } { print }')

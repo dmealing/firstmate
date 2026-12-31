@@ -4,8 +4,8 @@
 # Usage:
 #   fm-quarterdeck.sh publish <task-id> [created-row]
 #   fm-quarterdeck.sh settle <task-id> <occurrence> [--reason <reason>] [--by <by>] [--decision <decision>] [--words <words>]
-#   fm-quarterdeck.sh work-hold <task-id> <reason> [<until>]
-#   fm-quarterdeck.sh work-release <task-id>
+#   fm-quarterdeck.sh work-hold <task-id> <reason> [--kind <kind>] [--until YYYY-MM-DD] [--asked <words> | --stopped-by-team]
+#   fm-quarterdeck.sh work-release <task-id> [<kind>]
 #   fm-quarterdeck.sh note <task-id>
 #   fm-quarterdeck.sh fyi [--author <author>] <id> <title> < <body>
 #   fm-quarterdeck.sh sync
@@ -14,6 +14,7 @@
 #   fm-quarterdeck.sh start
 #   fm-quarterdeck.sh siblings <origin-task-id>
 #   fm-quarterdeck.sh result [--response <id>] <key> <line>
+#   fm-quarterdeck.sh reply <task-id> <answer>
 #   fm-quarterdeck.sh url
 #
 # Opt-in per home: every command exits 0 doing nothing unless
@@ -56,9 +57,10 @@
 #          written to the Plan first, or a supervisor's close is, and then the
 #          item is retired. While the Plan is away the record stays for sync.
 # work-hold, work-release
-#          With `questions=plan`, record or lift a parked hold on a task in the
-#          Plan; without it, do nothing. A task the Plan does not know is left
-#          to the Plan refresh.
+#          With `questions=plan`, record a hold on a task in the Plan with what
+#          ends it, or lift its holds of one kind (`parked` unless named);
+#          without it, do nothing. A task the Plan does not know is left
+#          to the Plan refresh. A refusal by the Plan exits 2.
 # note     Refresh one task's item after a reconcile note, replacing its result
 #          line with `still open (checked <date>): <note>`.
 # fyi      Post one FYI item that asks nothing, keyed fm-news:<home-id>:<id>,
@@ -113,6 +115,12 @@
 #          publish keeps it. bin/fm-procevent-quarterdeck.sh calls this; a
 #          result Quarterdeck does not take is reported on stderr with the page
 #          command's own error, and the caller stays non-fatal.
+# reply    Put the team's answer to the captain's comment on the card he wrote
+#          on, as the result line of that comment, and clear the card's `owed`
+#          mark once the page (or, with `questions=plan`, the waiting file) has
+#          it. The task and its hold stay as they are. A failed reply keeps the
+#          mark, so running it again finishes it; with nothing owed it exits 1
+#          and changes nothing. A comment sent meanwhile stays owed.
 # url      Print the Quarterdeck link when the flag is on; print nothing
 #          otherwise. The first line is always the bare link: the `url=`
 #          setting when there is one, else the localhost link. Without that
@@ -132,8 +140,10 @@
 # Item state lives under state/quarterdeck/: one record per published key with
 # its digest, close mode (done for a decision-only task, release for a work
 # item held for the captain), the result line the listener attached, and
-# `captain_replied` once the captain's own words took the card off the waiting
-# list, after which that key is never published again. Exit
+# `captain_replied` once the captain wrote words on the card, after which that
+# key is never published again, and `owed` with the response id of a comment that
+# waits for the team's answer. A card that ends by anyone but the captain while
+# `owed` is set raises one `check: comment-unanswered` notification. Exit
 # status: 0 on success, 1 when Quarterdeck could not be reached or updated
 # (callers report and continue), 2 on usage errors.
 set -u
@@ -149,7 +159,7 @@ die() { printf 'fm-quarterdeck: %s\n' "$1" >&2; exit 1; }
 usage() { sed -n '2,/^set -u$/p' "${BASH_SOURCE[0]}" | sed '$d; s/^# \{0,1\}//'; exit 2; }
 
 case "${1:-}" in
-  publish|settle|work-hold|work-release|note|fyi|news|sync|serve|listen|start|siblings|result|url) ;;
+  publish|settle|work-hold|work-release|note|fyi|news|sync|serve|listen|start|siblings|result|reply|url) ;;
   -h|--help|help) usage ;;
   *) usage ;;
 esac
@@ -173,6 +183,8 @@ fi
 . "$SCRIPT_DIR/fm-backlog-transition-lib.sh"
 # shellcheck source=bin/fm-plan-questions-lib.sh
 . "$SCRIPT_DIR/fm-plan-questions-lib.sh"
+# shellcheck source=bin/fm-hold-reason-lib.sh
+. "$SCRIPT_DIR/fm-hold-reason-lib.sh"
 
 PLAN_ON=0
 ! fm_quarterdeck_questions_in_plan "$CONFIG" || PLAN_ON=1
@@ -534,7 +546,12 @@ publish_record() {  # <record-json>
   if [ "$axi_rc" -ne 0 ]; then
     PUBLISH_ERROR=$(fm_plan_format_error "$axi_out" "$CLI exited $axi_rc")
     if fm_plan_is_refusal "$axi_rc" "$axi_out"; then
-      [ "$was_published" = 1 ] || rm -f -- "$file"
+      if [ "$was_published" = 0 ]; then
+        # The Plan took what the page turned down, so nobody would see it there.
+        [ "$PLAN_ON" = 0 ] || fm_plan_write withdraw "$key" '{}' withdraw "$key" --reason 'the page refused the question' \
+          --by firstmate --decision 'Not asked: the page refused the question.' || true
+        rm -f -- "$file"
+      fi
       return 2
     fi
     return 1
@@ -549,7 +566,7 @@ publish_record() {  # <record-json>
 # Save the end of one question to the Plan: the captain's words as its answer,
 # or a supervisor's close as a withdrawal. Returns 0 when the Plan has it, 3
 # when it waits.
-plan_close() {  # <key> <reason> <by> <decision> <words>
+plan_close() {  # <key> <reason> <by> <decision> <words> <rec-file>
   local show
   if [ "$3" = captain ]; then
     fm_plan_write answer "$1" '{}' answer "$1" --answer "${5:-${4:-$2}}"
@@ -557,8 +574,21 @@ plan_close() {  # <key> <reason> <by> <decision> <words>
   fi
   if show=$(axi show "$1" --json 2>/dev/null); then
     [ "$(jq -r '.item.status // empty' <<<"$show")" = open ] || return 0
+    # A comment not on the task yet keeps its card up until the listener has it.
+    ! fm_quarterdeck_answer_pending "$6" "$show" || return 3
   fi
   fm_plan_write withdraw "$1" '{}' withdraw "$1" --reason "${2:-$4}" --by "$3" --decision "${4:-$2}"
+}
+
+# Say once that a card ends while the captain's comment on it has no answer.
+report_owed_end() {  # <rec-file> <by>
+  local key
+  [ "$2" != captain ] && [ -n "$(rec_get "$1" owed)" ] && [ -z "$(rec_get "$1" owed_reported)" ] || return 0
+  key=$(rec_get "$1" key)
+  fm_quarterdeck_parse_key "$key" || return 0
+  fm_wake_append check "comment-unanswered:$key" \
+    "check: comment-unanswered $FM_QUARTERDECK_KEY_TASK: its card is closing by ${2:-this home} while the captain's comment on it has no answer; read the comment on the task, and tell the captain the answer" \
+    >/dev/null && rec_set "$1" owed_reported 1
 }
 
 # Retire one published key and forget it. Caller holds the lock.
@@ -567,7 +597,7 @@ retire_key() {  # <rec-file> [<reason>] [<by>] [<decision>] [<words>]
   key=$(rec_get "$file" key)
   [ -n "$key" ] || { rm -f -- "$file"; return 0; }
   if [ "$PLAN_ON" = 1 ] && [ -n "$by" ]; then
-    plan_close "$key" "$reason" "$by" "$decision" "${5:-}" || rc=$?
+    plan_close "$key" "$reason" "$by" "$decision" "${5:-}" "$file" || rc=$?
     # Kept for the next sync, which finishes it once the Plan has the line.
     [ "$rc" -ne 3 ] || return 0
     [ "$rc" -eq 0 ] || return 1
@@ -576,13 +606,14 @@ retire_key() {  # <rec-file> [<reason>] [<by>] [<decision>] [<words>]
     # An item the page no longer knows needs no retirement; any other failure
     # keeps the record so the next sync retries.
     case "$show" in
-      *"no item with key"*) rm -f -- "$file"; return 0 ;;
+      *"no item with key"*) report_owed_end "$file" "$by" || return 1; rm -f -- "$file"; return 0 ;;
     esac
     return 1
   fi
   fm_quarterdeck_answer_pending "$file" "$show" || pending=$?
   [ "$pending" -ne 2 ] || return 1
   [ "$pending" -ne 0 ] || [ "$by" = captain ] || return 0
+  report_owed_end "$file" "$by" || return 1
   status=$(jq -r '.item.status // empty' <<<"$show" 2>/dev/null)
   acknowledged=$(jq -r '.item.acknowledged // false' <<<"$show" 2>/dev/null)
   if [ "$status" = answered ] && [ "$acknowledged" != true ]; then
@@ -656,12 +687,14 @@ retire_cause_from_records() {  # <task-id> <occurrence>
 report_unrecorded() {  # <rec-file> <task-id>
   local remedy rec_occ
   [ -z "$(rec_get "$1" unrecorded_reported)" ] || return 0
-  # The captain already replied on that card: nothing is missing, and the kept
-  # record keeps the question off the captain's list.
-  [ -z "$(rec_get "$1" captain_replied)" ] || return 0
+  # The captain already replied on that card and nothing is owed on it: nothing
+  # is missing, and the kept record keeps the question from being asked again.
+  [ -z "$(rec_get "$1" captain_replied)" ] || [ -n "$(rec_get "$1" owed)" ] || return 0
   rec_occ=$(rec_get "$1" occurrence)
   [ -n "$rec_occ" ] || rec_occ=$REC_OCCURRENCE
-  if jq -e --arg id "$2" 'any(.[]; .id == $id and .state == "done" and .hold_kind == "captain")' \
+  if [ -n "$(rec_get "$1" owed)" ]; then
+    remedy="the captain's comment on it has no answer, so answer on the card with bin/fm-quarterdeck.sh reply $2 \"<answer>\""
+  elif jq -e --arg id "$2" 'any(.[]; .id == $id and .state == "done" and .hold_kind == "captain")' \
     <<<"$ALL_RECORDS" >/dev/null; then
     remedy="the task is closed, so record the captain's answer with bin/fm-captain-hold.sh answer $2 --decision-file <path> --source \"<where>\""
   else
@@ -736,7 +769,7 @@ publish_task() {  # <task-id> [note|created-row]
   if [ "$pub_rc" -eq 2 ]; then
     [ -z "$file" ] || [ -n "$(rec_get "$file" digest)" ] || rm -f -- "$file"
     unlock_items
-    printf 'fm-quarterdeck: Quarterdeck refused %s: %s\n' "$id" "${PUBLISH_ERROR:-refused}" >&2
+    printf 'fm-quarterdeck: Quarterdeck refused the question on %s: %s; correct the question and ask again\n' "$id" "${PUBLISH_ERROR:-refused}" >&2
     exit 2
   elif [ "$pub_rc" -ne 0 ]; then
     unlock_items
@@ -808,18 +841,37 @@ cmd_settle() {
   [ "$rc" -eq 0 ] || die "Quarterdeck did not retire every item for $id"
 }
 
-cmd_work_hold() {  # <task-id> [<reason> [<until>]]; no reason releases
+save_work_hold() {  # <task-id> <work-axi-args>...
   local id=$1 rc=0
-  local -a args=(release "$1" --kind parked)
+  shift
+  local -a args=("$@")
   [ "$PLAN_ON" = 1 ] || return 0
   fm_quarterdeck_slug_valid "$id" || die "invalid task id: $id"
-  if [ "$#" -gt 1 ]; then
-    args=(hold "$id" parked --reason "$2")
-    [ -z "${3:-}" ] || args+=(--until "$3")
-  fi
   fm_plan_write "${args[0]}" "work:$id" '{}' "${args[@]}" || rc=$?
+  if [ "$rc" -eq 2 ]; then
+    printf 'fm-quarterdeck: the hold on %s was refused: %s\n' "$id" "${FM_PLAN_REFUSAL_ERROR:-$FM_PLAN_WRITE_ERROR}" >&2
+    exit 2
+  fi
   [ "$rc" -eq 0 ] || [ "$rc" -eq 3 ] || die "the hold on $id could not be saved: $FM_PLAN_WRITE_ERROR"
 }
+
+cmd_work_hold() {  # <task-id> <reason> [--kind <kind>] [--until <day>] [--asked <words> | --stopped-by-team]
+  local id=$1 kind=parked
+  local -a rest=()
+  local reason=$2
+  shift 2
+  while [ "$#" -gt 0 ]; do
+    case "$1" in
+      --stopped-by-team) rest+=("$1") ;;
+      --kind) [ "$#" -ge 2 ] || usage; kind=$2; shift ;;
+      --until|--asked) [ "$#" -ge 2 ] || usage; rest+=("$1" "$2"); shift ;;
+      *) usage ;;
+    esac
+    shift
+  done
+  save_work_hold "$id" hold "$id" "$kind" --reason "$reason" ${rest[@]+"${rest[@]}"}
+}
+
 cmd_sync() {
   local records record file id key current_keys open_rc rc=0 days stamp now due entry fresh=' ' rec_occ cause
   local -a recheck=() pending=()
@@ -851,7 +903,7 @@ cmd_sync() {
       fi
     elif [ "$pub_rc" -eq 2 ]; then
       id=$(jq -r '.id' <<<"$record")
-      printf 'fm-quarterdeck: Quarterdeck refused %s: %s\n' "$id" "${PUBLISH_ERROR:-refused}" >&2
+      printf 'fm-quarterdeck: Quarterdeck refused the question on %s: %s; correct the question and ask again\n' "$id" "${PUBLISH_ERROR:-refused}" >&2
       if fm_quarterdeck_slug_valid "$id"; then
         key=$(fm_quarterdeck_key "$HOME_ID" "$id" "$(fm_quarterdeck_call_generation "$STATE" "$record")")
         # shellcheck disable=SC2034 # Read by fm_plan_report_refusal in bin/fm-plan-questions-lib.sh.
@@ -933,8 +985,9 @@ cmd_sync() {
     done
     unlock_items
   fi
+  [ -z "$FM_PLAN_STILL_HELD" ] || die "a refused question still holds:$FM_PLAN_STILL_HELD; lift each from the backlog root with: tasks-axi unhold <task>"
   [ "$rc" -eq 0 ] || die "some Quarterdeck updates did not apply; the next sync retries them"
-  [ "$refused" = 0 ] || die "Quarterdeck refused a question; correct it and ask again"
+  [ "$refused" = 0 ] || die "Quarterdeck refused a question; correct the question and ask again"
 }
 
 # --- the page server --------------------------------------------------------
@@ -1171,6 +1224,27 @@ cmd_result() {
   unlock_items
 }
 
+cmd_reply() {  # <task-id> <answer>
+  local id=$1 file key owed found=0
+  fm_quarterdeck_slug_valid "$id" || die "invalid task id: $id"
+  [ -n "$(printf '%s' "$2" | tr -d '[:space:]')" ] || die "empty answer"
+  for file in "$ITEMS_DIR/$id".*.rec; do
+    [ -e "$file" ] && rec_name "$file" && [ "$REC_ID" = "$id" ] || continue
+    owed=$(rec_get "$file" owed)
+    [ -n "$owed" ] || continue
+    found=1
+    key=$(rec_get "$file" key)
+    # Outside the lock: result takes it. A failure exits here, still owed.
+    if [ "$owed" = unnamed ]; then cmd_result "$key" "$2"; else cmd_result --response "$owed" "$key" "$2"; fi
+    lock_items
+    [ "$(rec_get "$file" owed)" != "$owed" ] || rec_set "$file" owed '' \
+      || { unlock_items; die "the answer is on the card, but its owed mark for $id could not be cleared; run this again"; }
+    unlock_items
+  done
+  [ "$found" = 1 ] || die "no comment on task $id waits for an answer; nothing was changed"
+  printf 'answered on the card: %s\n' "$id"
+}
+
 cmd_news() {
   die "fm-quarterdeck.sh news is retired and posts nothing. For an FYI that asks nothing, run: bin/fm-quarterdeck.sh fyi <id> <title>. For anything needing a decision or action, run: bin/fm-captain-hold.sh hold <task-id> --title '<title>' --reason '<question>' --needs decision|action --option '<choice> => <consequence>' --option '<choice> => <consequence>' --recommend '<choice>'"
 }
@@ -1207,6 +1281,7 @@ case "$COMMAND" in
   fyi) cmd_fyi "$@" ;;
   news) cmd_news "$@" ;;
   result) cmd_result "$@" ;;
+  reply) [ "$#" -eq 2 ] || usage; cmd_reply "$@" ;;
   siblings) [ "$#" -eq 1 ] || usage; cmd_siblings "$1" ;;
   publish)
     case "$#:${2:-}" in 1:|2:created-row) ;; *) usage ;; esac
@@ -1214,8 +1289,8 @@ case "$COMMAND" in
     ;;
   note) [ "$#" -eq 1 ] || usage; publish_task "$1" note ;;
   settle) cmd_settle "$@" ;;
-  work-hold) case "$#" in 2|3) cmd_work_hold "$@" ;; *) usage ;; esac ;;
-  work-release) [ "$#" -eq 1 ] || usage; cmd_work_hold "$1" ;;
+  work-hold) [ "$#" -ge 2 ] || usage; cmd_work_hold "$@" ;;
+  work-release) case "$#" in 1|2) save_work_hold "$1" release "$1" --kind "${2:-parked}" ;; *) usage ;; esac ;;
   sync) [ "$#" -eq 0 ] || usage; cmd_sync ;;
   serve) [ "$#" -eq 0 ] || usage; cmd_serve ;;
   listen) cmd_listen "$@" ;;
