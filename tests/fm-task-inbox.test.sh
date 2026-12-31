@@ -33,6 +33,8 @@ set -u
 
 # shellcheck source=tests/wake-helpers.sh
 . "$(dirname "${BASH_SOURCE[0]}")/wake-helpers.sh"
+# shellcheck source=tests/agy-screen-fixture.sh
+. "$(dirname "${BASH_SOURCE[0]}")/agy-screen-fixture.sh"
 
 WATCH="$ROOT/bin/fm-watch.sh"
 TMP_ROOT=$(fm_test_tmproot fm-task-inbox)
@@ -90,6 +92,8 @@ case "${1:-}" in
       if [ -n "${FM_RING_MARKS_RETRY:-}" ]; then
         printf '%s\n' "${FM_RING_MARKS_RETRY##*/}" > "${FM_RING_MARKS_RETRY%/*}/.retry-ring"
       fi
+    elif [ -n "${FM_KEY_LOG:-}" ]; then
+      printf '%s\n' "${1:-}" >> "$FM_KEY_LOG"
     fi
     exit 0 ;;
   display-message)
@@ -1140,6 +1144,199 @@ test_watcher_waits_on_busy_pane() {
   pass "watcher: busy deferrals survive restart, escalate once at the bound, and never type"
 }
 
+# --- agy: a busy pane and its message queue ----------------------------------
+
+AGY_QUEUED_HINT='Press up to edit queued messages'
+
+# agy_case <name>: an agy task with one unread message, a pane that shows agy
+# busy with that queued-messages line, and stand-ins for the control plane and
+# the running-process read. The interrupt stand-in puts the doorbell back in the
+# composer the way agy does.
+agy_case() {
+  local dir rec line
+  dir=$(setup_watch_case "$1")
+  fm_write_meta "$dir/state/t1.meta" "window=sess:fm-t1" "kind=ship" "harness=agy"
+  rec=$(inbox_lib "$dir/state" fm_task_inbox_write "$dir/state" t1 "please continue")
+  line=$(inbox_lib "$dir/state" fm_task_inbox_doorbell_line "$rec")
+  age_path "$rec"
+  { printf '⣯  Generating...\n%s\n' "$AGY_QUEUED_HINT"; agy_screen "$(agy_composer_row)" 'esc to cancel'; } > "$dir/busy.capture"
+  agy_screen "$(agy_composer_row "$line")" '' > "$dir/restored.capture"
+  cat > "$dir/control" <<'SH'
+#!/usr/bin/env bash
+printf '%s\n' "$*" >> "$AGY_CASE/control.log"
+[ ! -e "$AGY_CASE/control-fails" ] || exit 1
+[ -e "$AGY_CASE/no-restore" ] || cp "$AGY_CASE/restored.capture" "$AGY_CASE/busy.capture"
+SH
+  cat > "$dir/idle-exit" <<'SH'
+#!/usr/bin/env bash
+cat "$AGY_CASE/running" 2>/dev/null
+exit "$(cat "$AGY_CASE/running-rc" 2>/dev/null || echo 0)"
+SH
+  chmod +x "$dir/control" "$dir/idle-exit"
+  : > "$dir/control.log"; : > "$dir/keys.log"; : > "$dir/send.log"
+  printf '%s' "$dir"
+}
+
+agy_look() {  # <case-dir> [grace]
+  PATH="$1/fakebin:$PATH" HOME="$1" AGY_CASE="$1" FM_HOME="$1" FM_STATE_OVERRIDE="$1/state" \
+    FM_CONFIG_OVERRIDE="$1/config" FM_SEND_LOG="$1/send.log" FM_KEY_LOG="$1/keys.log" \
+    FM_CONTROL_BIN="$1/control" FM_IDLE_EXIT_BIN="$1/idle-exit" \
+    FM_FAKE_TMUX_CAPTURE="$1/busy.capture" FM_TASK_INBOX_GRACE_SECS="${2-0}" FM_TASK_INBOX_BUSY_MAX=50 \
+    bash -c '. "$1" && inbox_steer_check sess:fm-t1 t1' _ "$WATCH" > "$1/check.out" 2>&1
+}
+
+agy_untouched() {  # <case-dir> <why>
+  [ ! -s "$1/control.log" ] || fail "$2: the pane was interrupted"
+  [ ! -s "$1/keys.log" ] || fail "$2: a key was sent: $(cat "$1/keys.log")"
+}
+
+agy_ring() {  # <case-dir> [capture]: one first ring, as fm-send does it
+  local rc=0
+  PATH="$1/fakebin:$PATH" FM_SEND_LOG="$1/send.log" FM_KEY_LOG="$1/keys.log" FM_COMPOSER_HARNESS=agy \
+    FM_FAKE_TMUX_CAPTURE="${2:-$1/busy.capture}" \
+    inbox_lib "$1/state" fm_task_inbox_ring tmux sess:fm-t1 "$1/state/t1.inbox/001.msg" fm-t1 >/dev/null 2>&1 || rc=$?
+  printf '%s' "$rc"
+}
+
+test_ring_leaves_a_busy_agy_pane_alone() {
+  local dir
+  dir=$(agy_case agy-ring)
+  [ "$(agy_ring "$dir")" = 4 ] || fail "a ring at a busy agy pane was not put off"
+  [ ! -s "$dir/send.log" ] || fail "a doorbell was typed into a busy agy pane"
+  agy_screen "$(agy_composer_row)" > "$dir/idle.capture"
+  [ "$(agy_ring "$dir" "$dir/idle.capture")" = 0 ] || fail "an idle agy pane was not rung"
+  grep -q 'Firstmate instruction waiting' "$dir/send.log" || fail "an idle agy pane got no doorbell"
+  : > "$dir/send.log"
+  fm_write_meta "$dir/state/t1.meta" "window=sess:fm-t1" "kind=ship" "harness=claude"
+  [ "$(agy_ring "$dir")" = 0 ] || fail "another harness lost its ring at a busy pane"
+  pass "ring: a busy agy pane is left alone; an idle one, and other harnesses, are rung as before"
+}
+
+test_ring_reaches_a_parked_agy_mate() {
+  local dir hook
+  dir=$(agy_case agy-parked)
+  mkdir -p "$dir/mate/state"
+  fm_write_meta "$dir/state/t1.meta" "window=sess:fm-t1" "kind=secondmate" "harness=agy" "home=$dir/mate"
+  [ "$(agy_ring "$dir")" = 4 ] || fail "a working agy mate was rung"
+  printf '%s:1:1\n' "$$" > "$dir/mate/state/.agy-park-owner"
+  [ "$(agy_ring "$dir")" = 4 ] || fail "a claim left by another process counted as parked"
+  printf 'read -r _\n' > "$dir/fm-turnend-guard-agy.sh"
+  mkfifo "$dir/hold"
+  bash "$dir/fm-turnend-guard-agy.sh" < "$dir/hold" & hook=$!
+  exec 9> "$dir/hold"
+  printf '%s:1:1\n' "$hook" > "$dir/mate/state/.agy-park-owner"
+  [ "$(agy_ring "$dir")" = 0 ] || fail "a mate parked between turns was never rung"
+  : > "$dir/send.log"
+  grep -v "$AGY_QUEUED_HINT" "$dir/busy.capture" > "$dir/plain" && mv "$dir/plain" "$dir/busy.capture"
+  agy_look "$dir"
+  grep -q 'Firstmate instruction waiting' "$dir/send.log" || fail "the watcher did not ring a mate parked between turns"
+  exec 9>&-
+  wait "$hook" 2>/dev/null || true
+  pass "ring: an agy mate parked in its turn-end wait is rung although its pane reads busy"
+}
+
+test_fire_and_forget_put_off_by_busy_agy_rings_later() {
+  local dir rec due
+  dir=$(agy_case agy-later)
+  mv "$dir/state/t1.inbox/001.msg" "$dir/state/t1.inbox/handled/"
+  rec=$(inbox_lib "$dir/state" fm_task_inbox_write "$dir/state" t1 nudge fire-and-forget)
+  inbox_lib "$dir/state" fm_task_inbox_mark_retry "$dir/state" t1 "$rec" busy
+  age_path "$dir/state/t1.inbox/.retry-ring"
+  due=$(FM_HOME="$dir" inbox_lib "$dir/state" fm_task_inbox_due_action "$dir/state" t1)
+  [ "$due" = "retry $rec" ] || fail "a put-off one-time ring was not owed: $due"
+  inbox_lib "$dir/state" fm_task_inbox_clear_retry "$dir/state" t1 "$rec"
+  [ ! -e "$dir/state/t1.inbox/.retry-ring" ] || fail "the put-off ring's mark was not spent"
+  pass "ring: a one-time message put off by a busy agy pane is rung later without any setting"
+}
+
+test_queued_agy_doorbell_is_cleared_once() {
+  local dir
+  dir=$(agy_case agy-clear)
+  agy_look "$dir" 90
+  agy_look "$dir" 90
+  agy_untouched "$dir" "two looks too close together"
+  # Only the spinner moved, and the first look is now old enough.
+  sed 's/⣯/⣷/' "$dir/busy.capture" > "$dir/next" && mv "$dir/next" "$dir/busy.capture"
+  agy_look "$dir"
+  [ "$(cat "$dir/control.log")" = 't1 interrupt' ] || fail "expected one interrupt, got: $(cat "$dir/control.log")"
+  [ "$(cat "$dir/keys.log")" = Enter ] || fail "expected one Enter, got: $(cat "$dir/keys.log")"
+  [ ! -s "$dir/send.log" ] || fail "text was typed: $(cat "$dir/send.log")"
+  # The same message stuck again is left to the ordinary report.
+  { printf '%s\n' "$AGY_QUEUED_HINT"; agy_screen "$(agy_composer_row)" 'esc to cancel'; } > "$dir/busy.capture"
+  agy_look "$dir"; agy_look "$dir"; agy_look "$dir"
+  [ "$(wc -l < "$dir/control.log" | tr -d ' ')" = 1 ] || fail "the same message was interrupted twice"
+  pass "watcher: a queued agy doorbell on an unchanged screen is interrupted and submitted once"
+}
+
+test_repeated_agy_doorbells_are_submitted_together() {
+  local dir line
+  dir=$(agy_case agy-twice)
+  line=$(inbox_lib "$dir/state" fm_task_inbox_doorbell_line "$dir/state/t1.inbox/001.msg")
+  agy_screen "$(agy_composer_row "$line")"$'\n  '"$line" '' > "$dir/restored.capture"
+  agy_look "$dir"; agy_look "$dir"
+  [ "$(cat "$dir/keys.log")" = Enter ] || fail "two queued doorbells were not submitted"
+  pass "watcher: two doorbells given back together count as firstmate's own"
+}
+
+test_working_agy_pane_is_never_interrupted() {
+  local dir case_name i
+  for case_name in changing no-hint read-message other-harness running unreadable idle-footer transcript; do
+    dir=$(agy_case "agy-safe-$case_name")
+    case "$case_name" in
+      no-hint) grep -v "$AGY_QUEUED_HINT" "$dir/busy.capture" > "$dir/next"; mv "$dir/next" "$dir/busy.capture" ;;
+      read-message) mv "$dir/state/t1.inbox/001.msg" "$dir/state/t1.inbox/handled/" ;;
+      other-harness) fm_write_meta "$dir/state/t1.meta" "window=sess:fm-t1" "kind=ship" "harness=gemini" ;;
+      running) echo '4242 sleep' > "$dir/running" ;;
+      unreadable) echo 2 > "$dir/running-rc" ;;
+      idle-footer) { printf '%s\n' "$AGY_QUEUED_HINT"; agy_screen "$(agy_composer_row 'a draft')"; } > "$dir/busy.capture" ;;
+      transcript)
+        cat > "$dir/bash-env" <<'SH'
+fm_busy_agy_transcript_ts() { echo 9999999999; }
+SH
+        ;;
+    esac
+    for i in 1 2 3; do
+      [ "$case_name" != changing ] || printf 'line %s\n' "$i" | cat - "$dir/busy.capture" > "$dir/next"
+      [ "$case_name" != changing ] || mv "$dir/next" "$dir/busy.capture"
+      if [ "$case_name" = transcript ]; then
+        agy_look_growing "$dir"
+      else
+        agy_look "$dir"
+      fi
+    done
+    # Another harness still gets its ordinary ring, which ends in Enter.
+    [ "$case_name" != other-harness ] || : > "$dir/keys.log"
+    agy_untouched "$dir" "$case_name"
+  done
+  pass "watcher: a changing pane, no queued line, nothing unread, another harness, a running tool, an unreadable process tree, an idle footer, or a growing transcript is never interrupted"
+}
+
+agy_look_growing() {
+  PATH="$1/fakebin:$PATH" HOME="$1" AGY_CASE="$1" FM_HOME="$1" FM_STATE_OVERRIDE="$1/state" \
+    FM_CONFIG_OVERRIDE="$1/config" FM_SEND_LOG="$1/send.log" FM_KEY_LOG="$1/keys.log" \
+    FM_CONTROL_BIN="$1/control" FM_IDLE_EXIT_BIN="$1/idle-exit" \
+    FM_FAKE_TMUX_CAPTURE="$1/busy.capture" FM_TASK_INBOX_GRACE_SECS=0 FM_TASK_INBOX_BUSY_MAX=50 \
+    bash -c '. "$1" && . "$2" && inbox_steer_check sess:fm-t1 t1' _ "$WATCH" "$1/bash-env" > "$1/check.out" 2>&1
+}
+
+test_failed_agy_recovery_reports_once() {
+  local dir mode
+  for mode in control-fails no-restore; do
+    dir=$(agy_case "agy-$mode")
+    : > "$dir/$mode"
+    agy_look "$dir"; agy_look "$dir"; agy_look "$dir"; agy_look "$dir"
+    [ "$(wc -l < "$dir/control.log" | tr -d ' ')" = 1 ] || fail "$mode: the interrupt was repeated"
+    [ ! -s "$dir/keys.log" ] || fail "$mode: Enter was pressed on an unproven composer"
+    [ "$(grep -c 'could not be cleared' "$dir/state/.wake-queue")" = 1 ] || fail "$mode: expected one report"
+  done
+  # Cut off right after the attempt was recorded: it is never tried again.
+  dir=$(agy_case agy-cut-off)
+  inbox_lib "$dir/state" fm_task_inbox_agy_look_tried "$dir/state" t1 "$dir/state/t1.inbox/001.msg"
+  agy_look "$dir"; agy_look "$dir"; agy_look "$dir"
+  agy_untouched "$dir" "an attempt cut off halfway"
+  pass "watcher: a recovery that fails or is cut off is not repeated, and a failure is reported once"
+}
+
 # A doorbell typed at a plan-limited worker is a nudge: the message must wait,
 # unrung and unlost, and ring once the limit is over.
 test_watcher_never_rings_a_plan_limited_worker() {
@@ -1870,3 +2067,10 @@ test_watcher_reports_an_overdue_quiet_note_to_a_closed_home
 test_watcher_escalates_once_after_budget
 test_watcher_dead_pane_escalates_once_without_ringing
 test_watcher_dead_pane_ignores_stale_busy_state
+test_ring_leaves_a_busy_agy_pane_alone
+test_ring_reaches_a_parked_agy_mate
+test_fire_and_forget_put_off_by_busy_agy_rings_later
+test_queued_agy_doorbell_is_cleared_once
+test_repeated_agy_doorbells_are_submitted_together
+test_working_agy_pane_is_never_interrupted
+test_failed_agy_recovery_reports_once

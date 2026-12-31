@@ -7,9 +7,9 @@
 # bin/fm-procevent-quarterdeck.sh for fm_plan_own_answer alone. docs/quarterdeck.md
 # ("Questions in the Plan") owns the contract and the switch. Needs
 # bin/fm-quarterdeck-lib.sh, bin/fm-timeout-lib.sh, bin/fm-wake-lib.sh,
-# bin/fm-plan-parent-lib.sh, bin/fm-tasks-axi-lib.sh and
-# bin/fm-backlog-transition-lib.sh and bin/fm-hold-reason-lib.sh sourced first, and FM_HOME, STATE, DATA and
-# CONFIG set.
+# bin/fm-plan-parent-lib.sh, bin/fm-tasks-axi-lib.sh,
+# bin/fm-backlog-transition-lib.sh and bin/fm-hold-reason-lib.sh sourced first,
+# and FM_HOME, STATE, DATA and CONFIG set.
 #
 # Waiting file: state/plan-waiting.jsonl, one JSON object per line, shared with
 # Quarterdeck's own `session-end` lines, which are never touched here:

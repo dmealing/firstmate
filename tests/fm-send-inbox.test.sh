@@ -71,7 +71,9 @@ case "${1:-}" in
     for a in "$@"; do case "$a" in *cursor_y*) printf '1\n'; exit 0 ;; esac; done
     printf 'fakepane\n'; exit 0 ;;
   capture-pane)
-    if [ "${FM_FAKE_TMUX_COMPOSER:-}" = pending ]; then
+    if [ -n "${FM_FAKE_TMUX_CAPTURE:-}" ]; then
+      cat "$FM_FAKE_TMUX_CAPTURE"
+    elif [ "${FM_FAKE_TMUX_COMPOSER:-}" = pending ]; then
       printf '╭──────────────╮\n│ leftover txt │\n╰──────────────╯\n'
     else
       printf '╭────╮\n│    │\n╰────╯\n'
@@ -272,6 +274,33 @@ test_fire_and_forget_unlanded_ring_owes_one_retry() {
   [ ! -e "$dir/home/state/t1.inbox/.retry-ring" ] \
     || fail "an ordinary record rides the ladder and must not owe a separate retry"
   pass "fm-send inbox: a fire-and-forget ring that did not land owes one retry ring"
+}
+
+# agy only queues text typed while it is busy, so nothing is typed: an ordinary
+# message waits for the ladder, and a one-time one owes a ring without any
+# setting. Sending again while the pane is still busy keeps one owed ring.
+test_busy_agy_pane_is_not_typed_into() {
+  local dir err rc
+  dir=$(setup_case agy-busy agy)
+  err="$dir/send.err"
+  printf '  READY\n  esc to cancel\n' > "$dir/busy"
+  run_send "$dir" "$err" FM_FAKE_TMUX_CAPTURE="$dir/busy" -- t1 "please rebase"; rc=$?
+  expect_code 0 "$rc" "a steer to a busy agy pane is still sent"
+  [ ! -s "$dir/send.log" ] || fail "a busy agy pane was typed into: $(cat "$dir/send.log")"
+  [ -f "$dir/home/state/t1.inbox/001.msg" ] || fail "the steer was not recorded"
+  assert_contains "$(cat "$err")" "agy would only queue it" "the notice should say why nothing was typed"
+  [ ! -e "$dir/home/state/t1.inbox/.retry-ring" ] || fail "an ordinary record needs no separate retry"
+
+  dir=$(setup_case agy-busy-once)
+  err="$dir/send.err"
+  printf '  READY\n  esc to cancel\n' > "$dir/busy"
+  rm -f "$dir/home/state/t1.meta"
+  fm_write_secondmate_meta "$dir/home/state/domain.meta" "$dir/home" "sess:fm-t1" alpha agy
+  run_send "$dir" "$err" FM_FAKE_TMUX_CAPTURE="$dir/busy" -- fm-domain --fire-and-forget 0123456789abcdef "one"
+  run_send "$dir" "$err" FM_FAKE_TMUX_CAPTURE="$dir/busy" -- fm-domain --fire-and-forget 1123456789abcdef "two"
+  [ "$(cat "$dir/home/state/domain.inbox/.retry-ring" 2>/dev/null)" = '002.msg busy' ] \
+    || fail "a one-time message to a busy agy pane did not owe its ring"
+  pass "fm-send inbox: a busy agy pane is not typed into, and a one-time message is owed its ring"
 }
 
 # Without the flag a skipped fire-and-forget ring is not owed a retry.
@@ -662,6 +691,7 @@ test_resend_enqueues_new_sequence
 test_pending_composer_skips_ring_advisorily
 test_failed_ring_is_still_sent
 test_fire_and_forget_unlanded_ring_owes_one_retry
+test_busy_agy_pane_is_not_typed_into
 test_fire_and_forget_retry_stays_off_without_the_flag
 test_harness_invocations_stay_typed
 test_explicit_target_stays_typed
