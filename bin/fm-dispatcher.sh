@@ -34,7 +34,7 @@
 #   An event is all queued rows of one task, or one row that names no task, or
 #   every heartbeat. A task has one event at a time: rows that arrive before it
 #   starts join it, later ones wait for it to finish. A row waits
-#   FM_DISPATCHER_SETTLE_SECS (default 10) so a burst becomes one event.
+#   FM_DISPATCHER_SETTLE_SECS (default 60) so a burst becomes one event.
 #   A row a live session has drained but not acknowledged is left to it for
 #   FM_DISPATCHER_CLAIM_SECS (default 900).
 #   A repeat look whose recorded facts have not changed starts no conversation: it
@@ -247,7 +247,7 @@ take_group() {  # <group> <task> <rows: epoch seq class rule kind lines>
   if [ -z "$dir" ]; then
     first=$(head -n 1 <<< "$rows")
     # A burst settles first: its other half is usually seconds behind.
-    [ $(( $(now) - $(cut -f1 <<< "$first") )) -ge "$(number "${FM_DISPATCHER_SETTLE_SECS:-}" 10)" ] || return 0
+    [ $(( $(now) - $(cut -f1 <<< "$first") )) -ge "$(number "${FM_DISPATCHER_SETTLE_SECS:-}" 60)" ] || return 0
     dir="$EVENTS/e$(cut -f1,2 <<< "$first" | tr '\t' '-')"
   fi
   d="$EVENTS/.new"

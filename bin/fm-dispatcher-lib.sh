@@ -51,6 +51,11 @@
 #   followups/<id>.json  waiting follow-ups (bin/fm-followup.sh)
 #   looks/<task>.json    what a model's last look at a task had before it: when, the
 #                        facts, and the notices it was about (bin/fm-look.sh)
+#   done-reviewed/<task>.json
+#                        the last real model decision's status-file byte offset
+#                        and file identity for <task>, used to suppress
+#                        redundant done-review wakes with zero new status bytes
+#                        (bin/fm-dispatch-prefilter-lib.sh)
 #   engine-failures      one byte per engine failure since the last success
 #   stalled              news of a stuck event is out; gone once none is stuck
 #   catch-up-seen        how much of the journal the session has been shown

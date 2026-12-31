@@ -96,6 +96,8 @@ CONFIG="${FM_CONFIG_OVERRIDE:-$FM_HOME/config}"
 . "$SCRIPT_DIR/fm-decision-lib.sh"
 # shellcheck source=bin/fm-supervision-engine-lib.sh
 . "$SCRIPT_DIR/fm-supervision-engine-lib.sh"
+# shellcheck source=bin/fm-dispatch-prefilter-lib.sh
+. "$SCRIPT_DIR/fm-dispatch-prefilter-lib.sh"
 
 MAX_ATTEMPTS=2
 OUTBOX="$STATE/dispatch/outbox"
@@ -442,6 +444,7 @@ decide() {
     last=$({ cut -f5- "$DIR/queue"; cat "$DIR/lines"; } | grep . | tail -n 1 | cut -c1-300)
     notes=$(note_ids | tr '\n' ' ')
     [ ! -f "$DIR/no-fyi" ] || needs_answer="ask-$ID"
+    : > "$DIR/gave-up" || exit 1
     jq -Rc --arg notes "${notes% }" --arg needs_answer "$needs_answer" '
       {verdict: "routine", summary: ("Not handled after two tries: " + .)[0:200], captain: "", started: [], follow_ups: [],
        hand_to_live: ("Two tries got no decision, so look at it and decide."
@@ -557,18 +560,22 @@ if [ ! -s "$DIR/outcome.json" ]; then
     record|show) without_model ;;
     script) deploy_ready ;;
     look) printf '{"verdict":"routine","summary":"nothing recorded had changed, so a script booked the next look","captain":"","started":[],"follow_ups":[]}\n' | write_outcome ;;
-    *) if stopped_on_purpose; then settle_stopped; else decide; fi ;;
+    *) if stopped_on_purpose; then settle_stopped; elif fm_dispatch_prefilter; then :; else decide; fi ;;
   esac || exit 1
   crash_point outcome
 fi
 
 # --- settle -------------------------------------------------------------------
 VERDICT=$(outcome .verdict)
+PREFILTER=$(outcome '.prefilter // ""')
 
 if ! done_step follow-ups; then
   own=$TASK; [ "$own" != - ] || own=
   if [ "$CLASS" = look ]; then
     "$SCRIPT_DIR/fm-look.sh" book "$DIR" || exit 1
+  elif [ "$PREFILTER" = capacity-full ]; then
+    # shellcheck disable=SC2046 # Ids are one word each.
+    "$SCRIPT_DIR/fm-followup.sh" defer "$(fm_dispatch_capacity_defer_secs)" $(cat "$DIR/follow-ups" 2>/dev/null) || exit 1
   else
     # What the captain asked or was told may rest on a follow-up, so it is a
     # model's to keep.
@@ -577,7 +584,7 @@ if ! done_step follow-ups; then
     outcome '.follow_ups' | "$SCRIPT_DIR/fm-followup.sh" import "$ID" "$own" "$(cut -f2 "$DIR/cursor" 2>/dev/null)" "$look" || exit 1
     # shellcheck disable=SC2046 # Ids are one word each.
     "$SCRIPT_DIR/fm-followup.sh" drop $(cat "$DIR/follow-ups" 2>/dev/null)
-    if [ "$CLASS" = model ]; then
+    if [ "$CLASS" = model ] && [ -z "$PREFILTER" ]; then
       [ "$VERDICT" != failed ] || rm -f "$DIR/look"
       "$SCRIPT_DIR/fm-look.sh" looked "$DIR" || exit 1
     fi
@@ -702,7 +709,9 @@ if [ "$VERDICT" != recorded ]; then
   if ! done_step journal; then
     if [ ! -f "$DIR/no-fyi" ] || [ -e "$CONFIG/fleet-ledger" ]; then
       if ! fm_dispatch_journaled "$STATE" "$ID"; then
-        jq -c --arg id "$ID" --arg class "$CLASS" --arg rule "$RULE" --argjson attempts "$(cat "$DIR/attempts" 2>/dev/null || echo 0)" \
+        journal_class=$CLASS
+        [ -z "$PREFILTER" ] || journal_class=script
+        jq -c --arg id "$ID" --arg class "$journal_class" --arg rule "$RULE" --argjson attempts "$(cat "$DIR/attempts" 2>/dev/null || echo 0)" \
           --arg wakes "$(cut -f1,2 "$DIR/queue" | tr '\t' '-' | tr '\n' ' ')" \
           --argjson woke "$(head -n 1 "$DIR/queue" | cut -f1)" \
           --argjson refused "$(cat "$DIR/refused" 2>/dev/null | jq -Rnc '[inputs | fromjson?]')" \
@@ -742,6 +751,15 @@ if ! done_step cursor; then
   # A cursor that cannot move only means the next event shows the lines again.
   commit_cursor || true
   mark_step cursor
+fi
+
+if ! done_step done-reviewed; then
+  if [ "$CLASS" = model ] && [ -z "$PREFILTER" ] && [ ! -f "$DIR/gave-up" ] \
+    && [ "$TASK" != - ] && [ -s "$DIR/cursor" ] \
+    && { [ "$VERDICT" = routine ] || [ "$VERDICT" = captain ]; }; then
+    fm_dispatch_record_done_review "$STATE" "$TASK" "$ID" "$DIR/cursor" || exit 1
+  fi
+  mark_step done-reviewed
 fi
 
 if [ -n "$(rows_queued)" ]; then
