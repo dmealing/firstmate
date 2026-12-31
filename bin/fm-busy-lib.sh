@@ -1301,8 +1301,8 @@ fm_busy_launch_prompt_parked() {  # <harness>
 # to match. A reset time that is absent or not a recognized clock shape is
 # reported as unknown, never guessed.
 #
-# The limit stands until its shown reset has passed. The shown time carries no
-# year and often no date, so it is resolved against the moment the wait began:
+# The limit stands until its shown reset has passed. The shown time carries
+# a year only when that is not the current one and often no date, so it is resolved against the moment the wait began:
 # the task's own turn-end record (state/<id>.busy-state, reading idle), which
 # Claude's StopFailure hook writes as the limit is hit. Without that record the
 # reset is unknown and the wait stands. A passed reset only ends this reading, so
@@ -1310,7 +1310,7 @@ fm_busy_launch_prompt_parked() {  # <harness>
 
 # Set FM_BUSY_PLAN_LIMIT_RESET from the text after "resets ", or leave it.
 _fm_busy_plan_limit_reset() {  # <text>
-  local re='^(((Mon|Tue|Wed|Thu|Fri|Sat|Sun)|(Jan|Feb|Mar|Apr|May|Jun|Jul|Aug|Sep|Oct|Nov|Dec) [0-9]{1,2}),? (at )?)?[0-9]{1,2}(:[0-9]{2})?(am|pm)( \([A-Za-z0-9_+/-]+\))?$'
+  local re='^(((Mon|Tue|Wed|Thu|Fri|Sat|Sun)|(Jan|Feb|Mar|Apr|May|Jun|Jul|Aug|Sep|Oct|Nov|Dec) [0-9]{1,2}(, [0-9]{4})?),? (at )?)?[0-9]{1,2}(:[0-9]{2})?(am|pm)( \([A-Za-z0-9_+/-]+\))?$'
   local text=${1%% · *}
   while [ "${text% }" != "$text" ]; do text=${text% }; done
   if [[ $text =~ $re ]]; then FM_BUSY_PLAN_LIMIT_RESET=$text; fi
@@ -1426,14 +1426,15 @@ fm_busy_plan_limit() {  # <harness> <tail>
 
 # Print the epoch second at which the shown minute of <reset> is over, read in
 # its shown zone (this machine's zone when none is shown): the first such moment
-# after <seen> for a time or weekday, the nearest one for a month and day. Fails
+# after <seen> for a time or weekday, the nearest one for a month and day, the
+# shown one when Claude adds the year (a reset in the next calendar year). Fails
 # on an impossible time or a zone this machine does not know.
 _fm_busy_plan_limit_reset_epoch() (  # <reset> <seen-epoch>
-  re='^((Mon|Tue|Wed|Thu|Fri|Sat|Sun)|(Jan|Feb|Mar|Apr|May|Jun|Jul|Aug|Sep|Oct|Nov|Dec) ([0-9]+))?,? ?(at )?([0-9]+)(:([0-9]+))?(am|pm)( \((.+)\))?$'
+  re='^((Mon|Tue|Wed|Thu|Fri|Sat|Sun)|(Jan|Feb|Mar|Apr|May|Jun|Jul|Aug|Sep|Oct|Nov|Dec) ([0-9]+)(, ([0-9]{4}))?)?,? ?(at )?([0-9]+)(:([0-9]+))?(am|pm)( \((.+)\))?$'
   [[ $1 =~ $re ]] || return 1
-  weekday=${BASH_REMATCH[2]} month=${BASH_REMATCH[3]} mday=${BASH_REMATCH[4]}
-  hour=$((10#${BASH_REMATCH[6]})) minute=$((10#${BASH_REMATCH[8]:-0}))
-  half=${BASH_REMATCH[9]} zone=${BASH_REMATCH[11]} seen=$2
+  weekday=${BASH_REMATCH[2]} month=${BASH_REMATCH[3]} mday=${BASH_REMATCH[4]} shown_year=${BASH_REMATCH[6]}
+  hour=$((10#${BASH_REMATCH[8]})) minute=$((10#${BASH_REMATCH[10]:-0}))
+  half=${BASH_REMATCH[11]} zone=${BASH_REMATCH[13]} seen=$2
   [ "$hour" -ge 1 ] && [ "$hour" -le 12 ] && [ "$minute" -le 59 ] || return 1
   hour=$((hour % 12))
   [ "$half" = am ] || hour=$((hour + 12))
@@ -1455,7 +1456,8 @@ _fm_busy_plan_limit_reset_epoch() (  # <reset> <seen-epoch>
     names=JanFebMarAprMayJunJulAugSepOctNovDec
     names=${names%%"$month"*}
     month=$((${#names} / 3 + 1)) best=''
-    for year in $((${day%%-*} - 1)) "${day%%-*}" $((${day%%-*} + 1)); do
+    years=${shown_year:-$((${day%%-*} - 1)) ${day%%-*} $((${day%%-*} + 1))}
+    for year in $years; do
       at=$(epoch_of "$(printf '%s-%02d-%02d' "$year" "$month" "$((10#$mday))")" "$clock") || continue
       gap=$((at > seen ? at - seen : seen - at))
       if [ -z "$best" ] || [ "$gap" -lt "$best_gap" ]; then best=$at best_gap=$gap; fi
