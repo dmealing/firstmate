@@ -228,6 +228,31 @@ test_a_question_a_turn_ends_on_is_one_item() {
   pass "a question a turn ends on is one complete item, and a chat answer closes it"
 }
 
+# From its date on, tasks-axi calls a put-off call "held: no"; it is still the
+# captain's open question, on the card it always had.
+test_a_question_put_off_to_a_day_that_has_come_can_be_waited_on() {
+  local home out
+  home=$(page_home turn-wait-day-came)
+  captain "$home" hold ask-route --title "Pick a route" --reason "North or south?" --repo sample \
+    --option north --option south --recommend north >/dev/null || fail "hold failed"
+  captain "$home" hold ask-route --reason "North or south?" --until 2026-01-02 >/dev/null || fail "putting the question off failed"
+  assert_contains "$(tasks_in "$home" show ask-route --full)" "held: no" "the fixture's day has not come"
+  captain "$home" ready ask-route >/dev/null || fail "a question whose day has come is not ready to wait on"
+  turn_wait "$home" on ask-route >/dev/null || fail "the turn could not wait on a question whose day has come"
+  out=$(turn_wait "$home" nothing) && fail "a question whose day has come was dropped without its answer"
+  assert_contains "$out" "ask-route" "the refusal does not name the question: $out"
+  turn_wait "$home" on ask-route >/dev/null || fail "the call the refusal named could not be named"
+  assert_equals 1 "$(jq length "$home/page.json")" "the put-off question got a second card"
+
+  tasks_in "$home" add stopped-work "Build it" --kind ship --repo sample >/dev/null || fail "could not add stopped-work"
+  tasks_in "$home" hold stopped-work --reason "waits for a part" --kind external >/dev/null || fail "the other pause failed"
+  ! captain "$home" ready stopped-work >/dev/null 2>&1 || fail "a pause that is not the captain's is ready to wait on"
+  printf 'north\n' > "$home/answer.txt"
+  captain "$home" answer ask-route --decision-file "$home/answer.txt" --source "captain chat" >/dev/null || fail "the answer failed"
+  ! captain "$home" ready ask-route >/dev/null 2>&1 || fail "a finished question is ready to wait on"
+  pass "a question put off to a day that has come can be waited on, on its own card"
+}
+
 test_a_declared_question_answered_on_the_page_reaches_the_session() {
   local home show
   home=$(page_home turn-wait-page)
@@ -585,6 +610,7 @@ test_a_snooze_leaves_a_stopped_team_stopped
 test_a_started_listener_serves_a_closed_home
 test_a_closed_homes_notice_reply_is_handed_over_once
 test_a_question_a_turn_ends_on_is_one_item
+test_a_question_put_off_to_a_day_that_has_come_can_be_waited_on
 test_a_declared_question_answered_on_the_page_reaches_the_session
 test_a_listener_lost_during_a_turn_is_back_by_its_end
 test_a_listener_down_before_a_turn_is_back_by_its_end

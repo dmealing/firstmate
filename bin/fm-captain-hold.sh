@@ -4527,8 +4527,8 @@ command_ready() {  # <task-id>
   validate_slug task-id "$id"
   require_tasks_axi
   task_show_or_fail "$id" "there is no task $id; record the question first with hold"
+  # From its date on, tasks-axi calls a put-off call "held: no"; it is still open.
   [ "$(show_field "$show" state)" != "done" ] && [ "$(show_field_value "$show" hold_kind)" = captain ] \
-    && [ "$(show_field_value "$show" held)" = yes ] \
     || fail "task $id is not an open captain call; record the question first with hold"
   body=$(show_field_value "$show" body \
     | awk '/^Resolution recorded by fm-(captain|decision)-hold[.]$/ { exit } { print }')
