@@ -2342,6 +2342,90 @@ test_silent_recheck_flag_on_wakes_when_the_agent_exited() {
   pass "with paused-recheck-silent on, a paused recheck for an exited agent still wakes"
 }
 
+# One ship worker in a declared wait, already seen once, in a home the Plan copies.
+unnamed_wait_case() {  # <name> <status-body> -> dir
+  local dir
+  dir=$(silent_recheck_case "$1" on "$2")
+  printf 'window=test:fm-until\nkind=ship\nharness=grok\nbackend=tmux\n' > "$dir/state/until.meta"
+  mkdir -p "$dir/data" "$dir/qd"
+  jq -n --arg home "Main=$dir" '{fleetHomes: [$home]}' > "$dir/qd/config.json"
+  : > "$dir/work.sqlite"
+  printf '%s\n' '#!/usr/bin/env bash' 'echo "{\"homes\":[]}"' > "$dir/fakebin/work-axi"
+  chmod +x "$dir/fakebin/work-axi"
+  printf '%s\n' "$dir"
+}
+
+unnamed_wait_poll() {  # <dir>: two watcher polls
+  local dir=$1
+  FM_HOME="$dir" QUARTERDECK_HOME="$dir/qd" WORK_DB_PATH="$dir/work.sqlite" FM_TASK_INBOX_GRACE_SECS=9999 \
+    FM_FAKE_TMUX_CURRENT_COMMAND=grok until_watch "$dir" 14400
+  wait_poll_cycle "$dir/state" "$UNTIL_PID" && wait_poll_cycle "$dir/state" "$UNTIL_PID" || true
+  reap "$UNTIL_PID"
+  # An unread wake would end the next watcher before it looks at the pane.
+  ack_stopped_cycle "$dir/state" || true
+}
+
+questions_asked() { find "$1/state/until.inbox" -name '*.msg' 2>/dev/null | wc -l | tr -d ' '; }
+
+rewrite_wait() {  # <dir> <status-body>: a status the watcher has already seen
+  printf '%s\n' "$2" > "$1/state/until.status"
+  printf '%s' "$(seen_sig "$1/state/until.status")" > "$1/state/.seen-until_status"
+}
+
+test_unnamed_dependency_wait_gets_one_question() {
+  local dir bare
+  bare=$(printf 'working: started\npaused [wait=dependency] [at=%s]: the other work first' "$(date +%s)")
+  dir=$(unnamed_wait_case unnamed-wait "$bare")
+  unnamed_wait_poll "$dir"
+  [ "$(questions_asked "$dir")" = 1 ] || fail "a wait that names nothing did not get exactly one question: $(questions_asked "$dir")"
+  assert_grep 'work-axi wait until --on <its key> --until accepted|merged|live' "$dir/state/until.inbox/001.msg" "the question does not show how to name a Plan job"
+  assert_grep 'work-axi wait until --for "<short name of the check>"' "$dir/state/until.inbox/001.msg" "the question does not show how to name another check"
+  # Read and answered with the same bare pause, and again with the mark lost.
+  mv "$dir/state/until.inbox/001.msg" "$dir/state/until.inbox/handled/"
+  rewrite_wait "$dir" "$bare"$'\n'"paused [wait=dependency] [at=$(date +%s)]: still the other work"
+  unnamed_wait_poll "$dir"
+  rm "$dir/state/until.inbox/.wait-asked"
+  unnamed_wait_poll "$dir"
+  [ "$(questions_asked "$dir")" = 1 ] || fail "the same wait was asked about again"
+  # Work in between makes the next bare pause a new wait.
+  rewrite_wait "$dir" "$bare"$'\n'"working: went on"$'\n'"paused [wait=dependency]: more work"
+  unnamed_wait_poll "$dir"
+  [ "$(questions_asked "$dir")" = 2 ] || fail "a later wait that names nothing was not asked about"
+  pass "a dependency wait that names nothing gets one question, never a second for the same wait"
+}
+
+test_named_or_other_waits_get_no_question() {
+  local dir line
+  dir=$(unnamed_wait_case named-wait 'paused [wait=dependency] [at=1]: waiting for api-change (Change the API) until merged')
+  for line in 'paused [wait=dependency] [at=1]: waiting for api-change (Change the API) until merged' \
+    'paused [wait=dependency] [at=1]: waiting for the security review' \
+    'paused: [wait=dependency] waiting for the security review' \
+    'paused [wait=job] [at=1]: tests' 'paused: the vendor reply'; do
+    rewrite_wait "$dir" "$line"
+    unnamed_wait_poll "$dir"
+    [ "$(questions_asked "$dir")" = 0 ] || fail "asked about: $line"
+  done
+  rewrite_wait "$dir" 'paused: [wait=dependency] waiting for '
+  rm "$dir/qd/config.json"
+  unnamed_wait_poll "$dir"
+  [ "$(questions_asked "$dir")" = 0 ] || fail "a home without the Plan asked a question"
+  jq -n --arg home "Main=$dir" '{fleetHomes: [$home]}' > "$dir/qd/config.json"
+  unnamed_wait_poll "$dir"
+  [ "$(questions_asked "$dir")" = 1 ] || fail "the same bare wait was not asked about in a home with the Plan"
+  pass "a named wait, another kind of wait, and a home without the Plan get no question"
+}
+
+test_first_sight_of_an_unnamed_wait_asks_with_pause_cadence() {
+  local dir
+  dir=$(unnamed_wait_case unnamed-first 'paused: seed')
+  : > "$dir/config/pause-cadence"
+  rm -f "$dir/state/.stale-$(watch_window_key test:fm-until)"
+  rewrite_wait "$dir" 'paused [wait=dependency]: the other work'
+  unnamed_wait_poll "$dir"
+  [ "$(questions_asked "$dir")" = 1 ] || fail "first sight under pause-cadence did not ask"
+  pass "with pause-cadence on, the first sight of an unnamed wait asks too"
+}
+
 test_silent_recheck_flag_on_wakes_when_declared_time_is_due() {
   local dir state
   dir=$(silent_recheck_fixture silent-due "$(( $(date +%s) - 30 ))" 500); state="$dir/state"
@@ -2882,6 +2966,9 @@ fm_test_run \
   test_silent_recheck_flag_on_absorbs_a_ticking_pane_for_a_live_ship_agent \
   test_silent_recheck_flag_on_wakes_when_the_agent_exited \
   test_silent_recheck_flag_on_wakes_when_declared_time_is_due \
+  test_unnamed_dependency_wait_gets_one_question \
+  test_named_or_other_waits_get_no_question \
+  test_first_sight_of_an_unnamed_wait_asks_with_pause_cadence \
   test_paused_bg_job_without_until_stays_silent_after_the_job_ends \
   test_paused_bg_job_until_timeout_rechecks_after_the_job_ends \
   test_control_park_bound_is_off_without_the_switch \

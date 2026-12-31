@@ -349,6 +349,28 @@ status_is_job_wait() {  # <status-line>
   case "$__fm_jw_note" in \[wait=job\]*) return 0 ;; *) return 1 ;; esac
 }
 
+# 0 when a paused line carries "[wait=dependency]", placed as "[wait=job]" is
+# above, and its words are not `waiting for <something>`, the form in which
+# `work-axi wait` writes a Plan key or a short name.
+status_wait_is_unnamed() {  # <status-line>
+  local __fm_uw_line __fm_uw_note tagged=0
+  _fm_status_unstamped "$1" __fm_uw_line
+  status_is_paused "$__fm_uw_line" || return 1
+  case "${__fm_uw_line%%:*}" in *\[wait=dependency\]*) tagged=1 ;; esac
+  __fm_uw_note=
+  case "$__fm_uw_line" in *:*) __fm_uw_note=${__fm_uw_line#*:} ;; esac
+  __fm_uw_note=${__fm_uw_note#"${__fm_uw_note%%[![:space:]]*}"}
+  case "$__fm_uw_note" in
+    \[wait=dependency\]*)
+      tagged=1
+      __fm_uw_note=${__fm_uw_note#*\]}
+      __fm_uw_note=${__fm_uw_note#"${__fm_uw_note%%[![:space:]]*}"}
+      ;;
+  esac
+  [ "$tagged" = 1 ] || return 1
+  case "$__fm_uw_note" in 'waiting for '*[![:space:]]*) return 1 ;; esac
+}
+
 # 0 if a status line's leading verb is the pause verb (paused: <reason>). A pure
 # read of the line itself, so the daemon's classify_stale can reuse the last line
 # it already read without a fm-crew-state.sh call. Matches only the verb before the

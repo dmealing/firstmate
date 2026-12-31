@@ -1358,6 +1358,31 @@ test_ship_and_scout_teach_the_look_field_pause() {
   pass "fm-brief.sh: ship and scout scaffolds teach the [look=...] paused field"
 }
 
+test_named_wait_instructions_follow_the_plan() {
+  local home bin kind id brief
+  home="$TMP_ROOT/named-wait-home"
+  bin="$TMP_ROOT/named-wait-bin"
+  mkdir -p "$home/data" "$home/config" "$home/qd" "$bin"
+  printf '%s\n' '#!/usr/bin/env bash' 'echo "{\"homes\":[]}"' > "$bin/work-axi"
+  chmod +x "$bin/work-axi"
+  : > "$home/work.sqlite"
+  jq -n --arg home "Main=$home" '{fleetHomes: [$home]}' > "$home/qd/config.json"
+  for kind in "--scout" "--mode direct-PR"; do
+    id="brief-named-wait-${kind##*[ -]}"
+    # shellcheck disable=SC2086 # The kind is one or two flags.
+    PATH="$bin:$PATH" QUARTERDECK_HOME="$home/qd" WORK_DB_PATH="$home/work.sqlite" FM_HOME="$home" \
+      "$ROOT/bin/fm-brief.sh" "$id" sample $kind >/dev/null 2>&1 || fail "$kind brief failed"
+    brief="$home/data/$id/brief.md"
+    assert_grep "work-axi wait $id --on api-change --until merged" "$brief" "$kind brief does not show how to name a Plan job"
+    assert_grep "work-axi wait $id --for \"the security review\"" "$brief" "$kind brief does not show how to name another check"
+    # shellcheck disable=SC2086
+    PATH="$bin:$PATH" QUARTERDECK_HOME="$home/none" WORK_DB_PATH="$home/work.sqlite" FM_HOME="$home" \
+      "$ROOT/bin/fm-brief.sh" "$id-plain" sample $kind >/dev/null 2>&1 || fail "$kind brief without the Plan failed"
+    assert_no_grep "work-axi wait" "$home/data/$id-plain/brief.md" "$kind brief names a command this home does not have"
+  done
+  pass "fm-brief.sh: a home in the Plan teaches both ways to name a wait"
+}
+
 test_scout_and_secondmate_load_decision_hold_policy() {
   local home scout charter
   home="$TMP_ROOT/decision-policy-home"
@@ -2128,6 +2153,7 @@ test_secondmate_marked_request_reporting_contract
 test_secondmate_directory_paths_are_absolute_and_output_is_stable
 test_pause_verb_override_renders_all_brief_scaffolds
 test_ship_and_scout_teach_validation_round_pause
+test_named_wait_instructions_follow_the_plan
 test_scout_and_secondmate_load_decision_hold_policy
 test_scout_completion_write_exception_is_task_scoped
 test_scout_and_secondmate_scaffold

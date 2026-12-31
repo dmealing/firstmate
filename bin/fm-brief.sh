@@ -202,6 +202,8 @@ esac
 . "$SCRIPT_DIR/fm-change-digest-lib.sh"
 # shellcheck source=bin/fm-watch-doorbell.sh
 . "$SCRIPT_DIR/fm-watch-doorbell.sh"
+# shellcheck source=bin/fm-plan-parent-lib.sh
+. "$SCRIPT_DIR/fm-plan-parent-lib.sh"
 PAUSED_VERB=${FM_CLASSIFY_PAUSED_VERB:-$FM_CLASSIFY_PAUSED_VERB_DEFAULT}
 IFS= read -r -d '' CREWMATE_PAUSE_INSTRUCTIONS <<EOF || true
    Use \`$PAUSED_VERB: {why}\` - distinct from \`blocked:\` - when deliberately waiting for work or an external condition expected to clear on its own.
@@ -575,6 +577,13 @@ The one exception is `respond`: it sent its answer before it began waiting, so r
 A wait your shell can watch this way needs no `paused:` line, except your own pipeline run, a long foreground command, or your own validation round, which you declare once just before its blocking hold: append `paused [wait=job] [at=<epoch>]:` once just before its first blocking command, then stay in the command, and never append it again as you reissue that command.
 EOF
 WAIT_SECTION=${WAIT_SECTION%$'\n'}
+# Only a home in the Plan has `work-axi wait` to name a wait with; the watcher
+# asks once about a wait that names nothing (ask_unnamed_wait in fm-watch.sh).
+if [ "$KIND" != secondmate ] && fm_plan_home_label "$FM_HOME" "$DATA" >/dev/null; then
+  CREWMATE_PAUSE_INSTRUCTIONS+="   When you wait for other work or for a check outside your own session, name it with \`work-axi wait\`, which also writes the \`$PAUSED_VERB\` line for you:
+   \`work-axi wait $ID --on api-change --until merged\` for a job in the Plan (its key, and \`accepted\`, \`merged\` or \`live\`), or \`work-axi wait $ID --for \"the security review\"\` for a check that is not a Plan job.
+"
+fi
 WAIT_BLOCK=
 if [ -e "$CONFIG/wait-no-turns" ]; then
   WAIT_BLOCK="$WAIT_SECTION"$'\n\n'

@@ -37,6 +37,8 @@
 #                              so later polls suppress another escalation
 #   <task>.inbox/.quiet-told   newest no-decision record already reported to
 #                              firstmate because its session is closed
+#   <task>.inbox/.wait-asked   the wait the watcher last asked the worker to name
+#                              (ask_unnamed_wait in bin/fm-watch.sh)
 #   <task>.inbox/.retry-ring   name of a fire-and-forget record still owed its
 #                              one retry ring (fm_task_inbox_mark_retry)
 #

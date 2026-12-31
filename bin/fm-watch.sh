@@ -354,6 +354,8 @@ WATCH_HOME_EXISTED=0
 # (inbox_steer_check below).
 # shellcheck source=bin/fm-task-inbox-lib.sh
 . "$SCRIPT_DIR/fm-task-inbox-lib.sh"
+# shellcheck source=bin/fm-plan-parent-lib.sh
+. "$SCRIPT_DIR/fm-plan-parent-lib.sh"
 # The away-posture record (state/.afk-contract) is the posture in both the
 # attended and the afk session; bin/fm-afk-contract.sh owns its schema and its
 # away-or-quiet reading, which is all this watcher reads (away_record_present
@@ -3130,6 +3132,32 @@ paused_recheck_silent() {  # <window> <statusf> <key> <declaration> <status-age>
   printf '%s' "$declaration" > "$marker"
 }
 
+# Ask a ship or scout worker once to name the work it waits for, when its
+# "[wait=dependency]" pause names nothing (status_wait_is_unnamed). The question
+# is an ordinary inbox record, so the inbox check above rings it. It names the
+# status line of the worker's last event before the wait: a repeated bare pause
+# is still the same wait, and the idempotent write never asks about it again.
+# <task>.inbox/.wait-asked holds that number so later polls stop here. A home
+# without the Plan has no `work-axi wait` to name a wait with and asks nothing.
+ask_unnamed_wait() {  # <task> <declared-wait-line>
+  local task=$1 meta="$STATE/$1.meta" kind before dir
+  status_wait_is_unnamed "$2" || return 0
+  kind=$(fm_meta_get "$meta" kind)
+  case "$kind" in ship|scout) ;; *) return 0 ;; esac
+  [ -z "$(fm_meta_get "$meta" remote_host)" ] || return 0
+  before=$(awk -v verb="${FM_CLASSIFY_PAUSED_VERB:-$FM_CLASSIFY_PAUSED_VERB_DEFAULT}" \
+    'NF && $1 != verb && $1 != verb ":" { n = NR } END { print n + 0 }' "$STATE/$task.status") || return 0
+  dir=$(fm_task_inbox_dir "$STATE" "$task")
+  [ "$(cat "$dir/.wait-asked" 2>/dev/null)" != "$before" ] || return 0
+  FM_PLAN_HOME_LABEL_TIMEOUT=5 fm_plan_home_label "$FM_HOME" "$DATA" >/dev/null || return 0
+  fm_task_inbox_write_idempotent "$STATE" "$task" "Your pause after line $before of your status file does not say what you wait for. Name it with one command, which also writes the pause line for you:
+  a job in the Plan: work-axi wait $task --on <its key> --until accepted|merged|live
+  anything else: work-axi wait $task --for \"<short name of the check>\"
+Then keep waiting. If you no longer wait, carry on with your task." >/dev/null || return 0
+  printf '%s\n' "$before" > "$dir/.wait-asked" || true
+  triage_log "asked $task to name what it waits for"
+}
+
 # Absorb a stale pane under a declared external-wait pause (paused:) or a
 # captain-held transfer. Non-overdue waits re-surface every
 # PAUSE_RESURFACE_SECS; an overdue pause opens a keyed blocked decision and stays
@@ -3177,6 +3205,7 @@ handle_paused_stale() {  # <window> <task> <hash>
     triage_log "absorbed stale (parked on review, watched by fm-park.sh tick): $win"
     return 0
   fi
+  ask_unnamed_wait "$task" "$last"
   pause_age=$(status_pause_age "$last" "$age" "$now")
   if status_is_paused "$last" && status_pause_is_overdue "$last" "$pause_age" "$now"; then
     detail="paused, wait overdue"
@@ -6290,6 +6319,7 @@ EOF
                   else
                     # First stable sight of an ordinary idle declaration. Later
                     # sights of this same hash use the cadence arm below.
+                    ask_unnamed_wait "$task" "$last"
                     surface_nonterminal_stale "$w" "$h" "$dialog"
                   fi
                 fi
