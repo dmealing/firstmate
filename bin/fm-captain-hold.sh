@@ -47,7 +47,7 @@
 #   fm-captain-hold.sh answered-with <task-id> <text | --any | --closed-unanswered>
 #   fm-captain-hold.sh diverged
 #   fm-captain-hold.sh reconcile list
-#   fm-captain-hold.sh reconcile close <task-id> --evidence-file <path> [--by <supervisor>]
+#   fm-captain-hold.sh reconcile close <task-id> --evidence-file <path> [--by <supervisor>] [--release]
 #   fm-captain-hold.sh reconcile note <task-id> --note-file <path>
 #
 # `hold` places an existing task under an active captain hold, or creates the
@@ -284,7 +284,10 @@
 # requires `--evidence-file` with what made the question unnecessary, writes a
 # `reconciled` resolution record carrying `Reconciled by: <supervisor>` under a
 # `Reconciliation evidence:` label so it can never read as the captain's words,
-# closes the task, and retires any pending request. A normal answer also retires
+# closes the task, and retires any pending request. With `--release` it takes back
+# only the question: the hold is lifted and the work keeps its place and state,
+# under the same attended-only rule as `answer --release`; a row that is itself
+# the question is refused. A normal answer also retires
 # any pending request because the call is settled.
 # `list` is the read-only enumeration.
 # `hold` also writes a `reconciled` record before a new lifecycle replaces a
@@ -4011,15 +4014,17 @@ reconcile_list() {
 # resolution mode plus `Reconciled by:` keep the record under the supervisor's
 # name and never as the captain's words. Passing `--by <supervisor>` also lets a
 # supervisor initiate a reconcile without a prior board-created request.
+# `--release` ends only the question: the work keeps its state, without a hold.
 reconcile_close() {
   local id=${1:-} evidence_file='' reconcile_by='' show state hold_kind body occurrence recorded_mode
-  local has_request=0 evidence_line='' settle_reason='' recorded_by=''
+  local has_request=0 evidence_line='' settle_reason='' recorded_by='' release=0
   [ "$#" -ge 1 ] || { usage >&2; exit 2; }
   shift
   while [ "$#" -gt 0 ]; do
     case "$1" in
       --evidence-file) [ "$#" -ge 2 ] || { usage >&2; exit 2; }; shift; evidence_file=${1:-} ;;
       --by) [ "$#" -ge 2 ] || { usage >&2; exit 2; }; shift; reconcile_by=${1:-} ;;
+      --release) release=1 ;;
       *) usage >&2; exit 2 ;;
     esac
     shift
@@ -4040,6 +4045,10 @@ reconcile_close() {
   if reconcile_request_read "$id"; then
     has_request=1
   fi
+  if [ "$release" = 1 ]; then
+    fm_afk_contract_lock_hold "$STATE" || fail "task $id stays held: the away-posture record is locked"
+    release_attended || fail "task $id stays held: $RELEASE_AWAY_REASON"
+  fi
   if [ "$has_request" = 0 ] && [ -z "$reconcile_by" ]; then
     fail "task $id has no pending board-created reconcile request; pass --by <supervisor> to start a supervisor-initiated reconcile with evidence"
   fi
@@ -4056,8 +4065,13 @@ reconcile_close() {
   hold_kind=$(show_field_value "$show" hold_kind)
   body=$(show_field "$show" body)
   occurrence=$(( $(resolution_record_count "$body") + 1 ))
+  if [ "$release" = 1 ]; then
+    [ "$state" != "done" ] || fail "task $id is already closed; --release cannot reopen it"
+    [ "$(show_field_value "$show" kind)" != captain ] \
+      || fail "task $id is only a question, so no work would be left; run reconcile close without --release"
+  fi
   if [ "$state" = "done" ] \
-    || { settled_and_open "$show" && [ "$(recorded_resolution_mode "$body" || true)" = reconciled ] \
+    || { { settled_and_open "$show" || { [ "$release" = 1 ] && [ "$hold_kind" != captain ]; }; } && [ "$(recorded_resolution_mode "$body" || true)" = reconciled ] \
       && [ "$(recorded_decision_digest "$body" || true)" = "$DECISION_DIGEST" ]; }; then
     # An exact retry finishes an interrupted close and stays idempotent; a
     # different evidence text on an already closed call is refused.
@@ -4091,7 +4105,7 @@ reconcile_close() {
   else
     write_resolution_record "$id" reconciled "$body"
   fi
-  close_answered "$id" 0 || fail "could not close reconciled captain-held task $id"
+  close_answered "$id" "$release" || fail "could not close reconciled captain-held task $id"
   remove_interrupted_answer_stamp "$id"
   task_show_or_fail "$id" "task $id disappeared after closing"
   body_has_resolution_record "$(show_field "$show" body)" \

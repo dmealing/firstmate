@@ -356,6 +356,24 @@ test_ready_follows_the_plan_order() {
   pass "the ready list shows only what the Plan lists as ready, in its order, and an unreadable Plan list changes nothing"
 }
 
+test_a_taken_back_question_leaves_the_page_and_keeps_the_job() {
+  local home key show
+  home=$(plan_home take-back work-a)
+  tasks_in "$home" add work-a "Build work-a" --kind ship --repo sample --start >/dev/null || fail "add failed"
+  ask_on "$home" work-a >/dev/null || fail "the hold failed"
+  key="fm:testhome:work-a:1:$STAMP"
+  printf 'The widget is gone, so no route is needed.\n' > "$home/evidence.txt"
+  in_plan "$home" captain reconcile close work-a --evidence-file "$home/evidence.txt" --by firstmate --release >/dev/null \
+    || fail "taking the question back failed"
+  assert_equals null "$(jq -r '.answer' <<<"$(page_item "$home" "$key")")" "the page shows an answer nobody gave"
+  assert_equals closed "$(jq -r '.status' <<<"$(page_item "$home" "$key")")" "the card is still up"
+  show=$(tasks_in "$home" show work-a --full)
+  assert_contains "$show" "held: no" "the job is still held: $show"
+  assert_contains "$show" "state: in_flight" "the job left its place: $show"
+  [ -z "$(plan_open_holds "$home" work-a)" ] || fail "the Plan holds the job: $(plan_open_holds "$home" work-a)"
+  pass "a question taken back leaves the page, and its job goes on"
+}
+
 test_refused_question_is_not_saved_and_leaves_no_hold() {
   local home out err rc show
   # 1. questions=plan ON, existing work item: work-axi ask refuses with exit 2.
@@ -545,6 +563,7 @@ test_switching_back_keeps_open_questions
 test_switched_off_never_calls_the_plan
 test_overrule_on_open_work_restores_the_question
 test_ready_follows_the_plan_order
+test_a_taken_back_question_leaves_the_page_and_keeps_the_job
 test_refused_question_is_not_saved_and_leaves_no_hold
 test_waiting_question_refused_on_read_back_is_dropped_and_reported
 test_question_with_origin_adds_no_plan_task

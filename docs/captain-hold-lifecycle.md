@@ -370,6 +370,7 @@ Verification resolves a call through one of two outcomes:
   It writes a resolution record whose mode is `reconciled`, carrying `Reconciled by: <supervisor>` and the supplied EVIDENCE under a `Reconciliation evidence:` label, then closes the task and retires any pending request.
   The first non-empty line of that evidence is also sent to Quarterdeck as what was decided, so the closed card shows it.
   The distinct mode, actor, and label keep the record honest: it says a supervisor closed the call against verified evidence, and it never claims the captain answered.
+  With `--release` it takes back only the question: the hold is lifted and the job stays open where it was; the script header owns its rules.
 - `reconcile note <task-id> --note-file <path>` is the still-active outcome, and still requires a pending board-created request.
   It appends one dated `Captain hold reconciled:` note to the task body, leaves the hold in place, and retires the request.
   The call stays the captain's, now carrying what the re-check found.
