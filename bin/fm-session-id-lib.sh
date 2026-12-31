@@ -276,8 +276,8 @@ fm_session_extract_pi_ref() {
 }
 
 # _fm_session_descendant_pids <root-pid> [<fg-pgid>]: print numeric pids in
-# <root-pid>'s descendant tree (plus any in <fg-pgid>), excluding <root-pid>
-# itself if others exist, or including it otherwise.
+# <root-pid>'s descendant tree, plus any other pid in process group <fg-pgid>.
+# <root-pid> itself is never printed.
 _fm_session_descendant_pids() {
   local root_pid=$1 fg_pgid=${2:-}
   case "$root_pid" in ''|*[!0-9]*) return 0 ;; esac
