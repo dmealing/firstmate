@@ -1122,11 +1122,45 @@ test_attended_branch_capable_home_closes_drain_only_wake_without_engine_turn() {
   pass "host: a branch-capable attended home closes a drain-only wake without an engine turn"
 }
 
+# True when pid $1 is dead or an unreaped zombie.
+host_process_ended() {  # <pid>
+  local pid=$1 stat
+  kill -0 "$pid" 2>/dev/null || return 0
+  if [ -r "/proc/$pid/stat" ]; then
+    IFS= read -r stat 2>/dev/null < "/proc/$pid/stat" || return 0
+    case "${stat##*) }" in
+      Z*) return 0 ;;
+    esac
+    return 1
+  fi
+  case "$(ps -p "$pid" -o stat= 2>/dev/null | tr -d '[:space:]' || true)" in
+    ''|Z*) return 0 ;;
+  esac
+  return 1
+}
+
+# Wait until the parked host records an outcome after its initial start line,
+# starts an engine turn, or exits. Waiting on the host's own decision rather
+# than a fixed poll count removes machine-speed dependence and returns at once
+# when the host passes through, runs the engine, or exits instead of merging.
+wait_for_host_wake_outcome() {  # <home> <host-pid>
+  local home=$1 host_pid=$2 log="$1/state/.supervision-host.log"
+  while :; do
+    if grep -qEv '^[0-9]+	start	' "$log" 2>/dev/null \
+      || host_exited "$home" \
+      || [ "$(engine_calls "$home")" -gt 0 ] \
+      || host_process_ended "$host_pid"; then
+      return 0
+    fi
+    sleep 0.1
+  done
+}
+
 # On an attended host with a yolo=on ship task, a green PR done: signal is
 # merged directly via bin/fm-pr-merge.sh without running the branch engine or
 # waking main, and is logged in state/skipped-wakes.log.
 test_attended_host_auto_merges_green_yolo_pr_without_model_turn() {
-  local home parent_dir head=7777777777777777777777777777777777777777
+  local home parent_dir claude_pid host_pid head=7777777777777777777777777777777777777777
   local url=https://github.com/example/repo/pull/77
   home=$(make_home attended-auto-merge attended)
   parent_dir="$home/parent"
@@ -1161,11 +1195,19 @@ esac
 SH
   chmod +x "$home/fakebin/gh-axi" "$home/fakebin/gh"
   NM_HOME="$home/nm" start_host "$home"
-  wait_until 150 watcher_live "$home" || fail "auto-merge host: the host never started a watcher cycle"
+  claude_pid=$!
+  while ! watcher_live "$home" && ! host_exited "$home" && ! host_process_ended "$claude_pid"; do
+    sleep 0.1
+  done
+  watcher_live "$home" \
+    || fail "auto-merge host: the host never started a watcher cycle: $(cat "$home/host.out" 2>/dev/null; cat "$home/claude.err" 2>/dev/null)"
+  host_pid=$(awk -F '\t' '$1 == "host" { print $2; exit }' "$home/state/.supervision-host")
+  [ -n "$host_pid" ] || fail "auto-merge host: no recorded host"
 
   append_status "$home" "PR $url checks green" 'done'
-  wait_until 250 grep -q '	auto-merge	attended	' "$home/state/.supervision-host.log" \
-    || fail "auto-merge host: green yolo PR was not auto-merged: $(cat "$home/host.out"; cat "$home/state/.supervision-host.log")"
+  wait_for_host_wake_outcome "$home" "$host_pid"
+  grep -q '	auto-merge	attended	' "$home/state/.supervision-host.log" \
+    || fail "auto-merge host: green yolo PR was not auto-merged (engine_calls=$(engine_calls "$home")): $(cat "$home/host.out" 2>/dev/null; cat "$home/state/.supervision-host.log" 2>/dev/null)"
   host_exited "$home" && fail "auto-merge host: auto-merged PR must not wake main: $(cat "$home/host.out")"
   [ "$(engine_calls "$home")" -eq 0 ] || fail "auto-merge host: must not spend a branch engine turn (calls=$(engine_calls "$home"))"
   assert_re "^pr merge 77 --repo example/repo --match-head-commit $head" "$home/auto-merge.calls" \
