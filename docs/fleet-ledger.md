@@ -8,7 +8,8 @@ For what a task looks like right now - its screen, validation, commits, and PR c
 
 Create the presence flag `config/fleet-ledger` in a firstmate home to turn the ledger on, and delete it to turn the ledger off.
 The flag is local, gitignored, per home, and not inherited by second mate homes, so each home that should publish a ledger needs its own flag.
-While the flag is absent, each producer performs one file-existence test and nothing else: no process starts and nothing is written.
+While the flag is absent, each producer performs one file-existence test and writes nothing to the ledger.
+The session-id lookup that fills a task's `session_id=` and `session_account=` in its task record is not gated by this flag, but its `task.session` line is written only while the flag is present, so no lasting copy of the id is kept when the ledger is off.
 
 ## The file
 
