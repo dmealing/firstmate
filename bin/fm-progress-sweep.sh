@@ -117,6 +117,16 @@
 #                   a later unrelated event)
 #   stopped-<verb>  bin/fm-crew-state.sh reports the worker parked, blocked,
 #                   or failed
+# Rows a closed worker left (`--clear` only, no output line). For each Queued
+# ship or scout row with no task record:
+#   - a `parked` hold with no date whose reason is exactly the words of the
+#     worker's own last pause (data/<id>/status.log) ends, because nobody is
+#     waiting any more, and the next sweep offers the job as startable. When
+#     that pause named a time still ahead (`until`), the hold gets that date
+#     instead. Any other hold stays: one a lead or the
+#     captain set, a kept branch with its own reason, every dated one, and the
+#     hold on a row that cleanup itself had to file, which nobody approved;
+#   - a `ref=<path>` pointer is taken out of the reason of a hold that stays.
 # A Queued row that `tasks-axi ready` lists (unblocked, unheld, no active date
 # gate) is progressing while this home is on hold, while the Plan refuses its
 # start, or else only while capacity is genuinely full:
@@ -387,9 +397,6 @@ paused_job_excluded() {  # <id> <meta> <meta-kind> <wait-line>
   return 1
 }
 
-# Extract a plain reason for --keep-branch --reason from structured records:
-# existing backlog hold_reason (decoded), else declared paused: text, else
-# idle-exit wait text, else done: text, else a plain fallback.
 decode_shown_scalar() {  # <raw-value>
   local value=$1
   case "$value" in
@@ -418,6 +425,13 @@ status_line_message() {  # <line>
   printf '%s' "$msg"
 }
 
+# Drop `ref=<path>` pointers: they name a file for firstmate, not a reason.
+without_refs() { sed -E 's/[[:space:]]*[(]?ref=[^[:space:])]*[)]?//g; s/^[[:space:]]*//; s/[[:space:]]*$//'; }
+
+# Extract a plain reason for --keep-branch --reason from structured records:
+# existing backlog hold_reason (decoded), else declared paused: text, else
+# idle-exit wait text, else done: text, else a plain fallback. Callers pass the
+# result through without_refs.
 extract_pause_reason() {  # <id> <has-row:0|1> <wait-line> <last-line>
   local id=$1 has_row=$2 wait_line=$3 last_line=$4 show raw decoded msg idle_wait
   if [ "$has_row" = 1 ]; then
@@ -602,7 +616,8 @@ clear_paused_job() {  # <id> <meta> <has-row:0|1> <wait-line> <last-line> <hold-
   local id=$1 meta=$2 has_row=$3 wait_line=$4 last_line=$5 hold_until=$6 token=$7
   local reason out rc=0 why
   local -a td_args=("$id" --keep-branch)
-  reason=$(extract_pause_reason "$id" "$has_row" "$wait_line" "$last_line")
+  reason=$(extract_pause_reason "$id" "$has_row" "$wait_line" "$last_line" | without_refs)
+  [ -n "$reason" ] || reason='paused with no live session'
   td_args+=(--reason "$reason")
   case "$hold_until" in
     [0-9][0-9][0-9][0-9]-[0-9][0-9]-[0-9][0-9]) td_args+=(--until "$hold_until") ;;
@@ -691,6 +706,59 @@ listing_rows() {  # <label> <tail-field-count>
 
 tasks_axi() {
   FM_DATA_OVERRIDE="$DATA" FM_HOME="$HOME_DIR" "$SCRIPT_DIR/fm-tasks-axi.sh" "$@"
+}
+
+# The worker's own last declared wait in its newest archived status log.
+archived_wait_line() {  # <id>
+  local log n newest=0
+  for log in "$DATA/$1"/status.*.log; do
+    n=${log##*/status.}
+    n=${n%.log}
+    case "$n" in ''|*[!0-9]*) continue ;; esac
+    [ "$n" -le "$newest" ] || newest=$n
+  done
+  log="$DATA/$1/status.log"
+  [ "$newest" -eq 0 ] || log="$DATA/$1/status.$newest.log"
+  [ -f "$log" ] && [ ! -L "$log" ] || return 0
+  status_declared_wait_line "$log"
+}
+
+# Settle Queued rows whose worker is gone ("Rows a closed worker left" in the
+# header). Repeat-safe: each step acts only on what is still wrong.
+settle_parked_rows() {
+  local rows id kind held hold_kind hold_until hold_reason reason clean wait_line said until flags rewritten=0
+  rows=$(tasks_axi list --state queued --fields held,hold_kind,hold_until,hold_reason --limit 100000 2>/dev/null) || return 0
+  while IFS=$'\t' read -r id kind _repo held hold_kind hold_until hold_reason; do
+    case "$kind" in ship|scout) ;; *) continue ;; esac
+    fm_task_id_path_safe "$id" && [ ! -e "$STATE/$id.meta" ] && [ ! -e "$STATE/$id.backlog-close" ] || continue
+    if [ "$held" = yes ] && [ "$hold_kind" = parked ] && [[ $rows != *",Parked $kind $id,"* ]]; then
+      reason=$(fm_hold_reason_decode "$hold_reason" 2>/dev/null || printf '%s' "$hold_reason")
+      clean=$(printf '%s' "$reason" | tr '\r\n' '  ' | without_refs)
+      wait_line=$(archived_wait_line "$id")
+      said=
+      if status_is_paused "$wait_line" && ! status_is_job_wait "$wait_line"; then
+        said=$(status_line_message "$wait_line")
+        said=$(printf '%s' "${said:0:1900}" | without_refs)
+      fi
+      case "$hold_until" in ''|-) until= ;; *) until=$hold_until ;; esac
+      flags=
+      if [ -z "$until" ] && [ -n "$said" ] && [ "$clean" = "$said" ]; then
+        # The first day on which the worker's own dated wait is over.
+        if until=$(status_paused_until "$wait_line") && [ "$until" -gt "$(date +%s)" ]; then
+          until=$(perl -MPOSIX=strftime -e 'print strftime("%Y-%m-%d", gmtime($ARGV[0] + 86399))' "$until")
+          flags=rewrite
+        elif tasks_axi unhold "$id" >/dev/null 2>&1; then
+          printf 'fm-progress-sweep: %s: its closed worker'"'"'s own pause ended\n' "$id" >&2
+        fi
+      elif [ "$clean" != "$reason" ] && [ -n "$clean" ]; then
+        flags=rewrite
+      fi
+      if [ -n "$flags" ] && clean=$(fm_hold_reason_encode "$clean"); then
+        ! fm_backlog_mutate "$DATA" hold "$id" --kind parked --reason "$clean" ${until:+--until "$until"} || rewritten=1
+      fi
+    fi
+  done < <(printf '%s\n' "$rows" | listing_rows tasks 4)
+  [ "$rewritten" = 0 ] || FM_HOME="$HOME_DIR" FM_STATE_OVERRIDE="$STATE" FM_DATA_OVERRIDE="$DATA" "$SCRIPT_DIR/fm-plan-refresh.sh" || true
 }
 
 # --- stall recovery (contract in the header) -----------------------------------
@@ -1265,6 +1333,8 @@ for meta in "$STATE"/*.meta; do
     emit orphan "$id" paused-no-session
   fi
 done
+
+[ "$CLEAR" -eq 0 ] || settle_parked_rows
 
 # --- Queued and dispatchable now ------------------------------------------------
 away_full=0

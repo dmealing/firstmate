@@ -17,6 +17,13 @@ fm_hold_reason_encode() {
     'print "fm-hold-v1:", encode_base64($_, "")'
 }
 
+# Print one reason, decoded when it carries the marker.
+fm_hold_reason_decode() {  # <reason>
+  case "$1" in fm-hold-v1:*) ;; *) printf '%s\n' "$1"; return 0 ;; esac
+  jq -cn --arg r "$1" '{records: [{hold_reason: $r}]}' \
+    | fm_hold_reason_decode_stream json | jq -r '.records[0].hold_reason'
+}
+
 # fm_hold_reason_decode_stream [toon|markdown|json]: decode marked reason fields.
 fm_hold_reason_decode_stream() {
   perl -MJSON::PP -MMIME::Base64=encode_base64,decode_base64 -MEncode=decode,FB_CROAK -e '
