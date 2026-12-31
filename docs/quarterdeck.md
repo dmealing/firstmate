@@ -208,7 +208,7 @@ The table below is about captain calls.
 | On Quarterdeck | What happens in the holding home |
 | --- | --- |
 | An option, typed text, or Done | A keyed answer through the intake, with the close mode recorded at publish time: `done` for a decision-only task, `release` for a work item held for the captain. |
-| Typed text on a to-do card that is not one of its choices | A comment, not an answer: `fm-captain-hold.sh comment` records the words, the task stays held with its date, the card leaves the waiting list, and the owner is woken to act on the words. |
+| A question or a comment: words on a card Quarterdeck keeps open, or typed text on a to-do card that is not one of its choices | Not an answer: `fm-captain-hold.sh comment` records the words, the task stays held with its date, the same card stays up and is marked as owed an answer, and the owner is woken once to answer on it. |
 | Backlog | A keyed answer with mode `release` and the text "Backlog: queue it; ask me only if it cannot proceed without a choice". |
 | Do it now | A keyed answer with mode `release` and the text "Do it now: start it next, ahead of everything else queued", with backlog priority 0 and position 1 in `data/queue-order`, which firstmate's ready list and dispatch order put first after the Plan's ready tasks. |
 | Next | A keyed answer with mode `release` and the text "Next: queue it at the top, ahead of other queued work", with backlog priority 1 and placed in `data/queue-order` right after any leading priority-0 work, ahead of other queued work. |
@@ -230,10 +230,16 @@ It is refused while another open task is blocked by this one, while the task is 
 A refused Drop leaves the task held and is not retried; the result line names the reason, for example "Another task depends on this (b-task); park it instead", and the captain can answer again.
 
 An answer or snooze on an item whose task now carries a newer captain call is not applied, and the next sync retires that item.
-After a comment the card leaves the waiting list with the result "the team has your answer", and no sync, note, restart, or changed task body puts it back.
-The captain sees a card for that task again only when the team asks a new question, by holding it with a changed `--reason`.
+Firstmate tells a comment from an answer by what Quarterdeck did with the card: a real answer or a pressed choice makes the card answered, and a question or a comment leaves it open.
+On a to-do card that Quarterdeck marked answered, text that is none of the card's choices is a comment too; nothing is ever read from question marks or wording.
+A commented card stays up and waits on the team, and no sync, note, restart, or changed task body makes a second card for the same question.
+`bin/fm-quarterdeck.sh reply <task-id> "<answer>"` puts the team's answer on that same card, which then waits on the captain again while its question is open.
+Until then the card carries no result line, so Quarterdeck does not show the comment as dealt with; a card Quarterdeck itself marked answered says "the team has your answer" until the reply replaces it.
+A real answer or a pressed choice after a comment settles the card as usual.
+When anyone but the captain closes or replaces a card whose comment has no answer, one `comment-unanswered` check wake says so.
+A comment that is not on the task yet keeps its card up until the listener has recorded it, and one that could not be recorded is retried like a refused answer but writes no `not applied` line on an open card.
+The captain sees another card for that task only when the team asks a new question, by holding it with a changed `--reason`.
 Holding it with the same `--reason`, also after its date has passed, publishes nothing and says that the captain already answered.
-A card the page kept open after a comment is closed once every word and Later sent on it is recorded.
 A Later on a commented card is still applied.
 A Later that is not applied yet keeps the captain's date on Quarterdeck while it waits for its retry, unless firstmate has since re-dated the hold itself.
 

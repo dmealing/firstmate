@@ -37,7 +37,7 @@ It never reads report bodies, review artifacts, terminal output, or chat.
 | `answer` | Records the captain's exact words and resolves the call. | [Answering a call](#answering-a-call-answer) |
 | `reopen` | Restores a call a supervisor closed when the captain overrules it, or with `--comment` one that a comment closed by mistake, recording his words. | [Overrule](quarterdeck.md#answers-coming-back) |
 | `supersede` | Points a replaced captain question to the replacement question holding or awaiting the captain's answer, including when already archived. | [Superseding a replaced call](#superseding-a-replaced-call-supersede) |
-| `comment` | Records words that do not answer an open captain call, which stays held with its date. | [Comments](quarterdeck.md#answers-coming-back) |
+| `comment` | Records words that do not answer an open captain call, which stays held with its date; `bin/fm-quarterdeck.sh reply` answers them on the card. | [Comments](quarterdeck.md#answers-coming-back) |
 | `defer` | Moves only the date of an open captain call. | [Creating a hold](#creating-a-hold-hold) |
 | `pause` | Holds open work as `parked` without a captain resolution, page item, or parent-channel line. | [Pausing work](#pausing-work-pause) |
 | `park` | Records "not sure I ever want this" and parks the task instead of closing it. | [Parking a call](#parking-a-call-park) |
