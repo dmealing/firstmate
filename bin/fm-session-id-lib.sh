@@ -30,19 +30,6 @@ fm_session_uuid() {
   if [ -z "$id" ] && command -v uuidgen >/dev/null 2>&1; then
     id=$(uuidgen 2>/dev/null | tr '[:upper:]' '[:lower:]') || id=''
   fi
-  if [ -z "$id" ] && command -v perl >/dev/null 2>&1; then
-    id=$(perl -e '
-      open(my $fh, "<:raw", "/dev/urandom") or exit 1;
-      read($fh, my $b, 16) == 16 or exit 1;
-      my @x = unpack("C16", $b);
-      $x[6] = ($x[6] & 0x0f) | 0x40;
-      $x[8] = ($x[8] & 0x3f) | 0x80;
-      printf "%02x%02x%02x%02x-%02x%02x-%02x%02x-%02x%02x-%02x%02x%02x%02x%02x%02x\n", @x;
-    ' 2>/dev/null) || id=''
-  fi
-  if [ -z "$id" ] && command -v python3 >/dev/null 2>&1; then
-    id=$(python3 -c 'import uuid; print(uuid.uuid4())' 2>/dev/null) || id=''
-  fi
   case "$id" in
     [0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f]-[0-9a-f][0-9a-f][0-9a-f][0-9a-f]-[0-9a-f][0-9a-f][0-9a-f][0-9a-f]-[0-9a-f][0-9a-f][0-9a-f][0-9a-f]-[0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f])
       printf '%s\n' "$id"
@@ -152,10 +139,10 @@ fm_session_account_resolve() {
         fi
         return 0
       fi
-      if val=$(_fm_session_launch_env_value CLAUDE_CONFIG_DIR "$@") && [ -n "$val" ]; then
-        fm_session_account_folder_name "$val"
-      elif [ -n "${CLAUDE_CONFIG_DIR:-}" ]; then
+      if [ -n "${CLAUDE_CONFIG_DIR:-}" ]; then
         fm_session_account_folder_name "$CLAUDE_CONFIG_DIR"
+      elif val=$(_fm_session_launch_env_value CLAUDE_CONFIG_DIR "$@") && [ -n "$val" ]; then
+        fm_session_account_folder_name "$val"
       else
         printf '.claude\n'
       fi
@@ -171,8 +158,6 @@ fm_session_account_resolve() {
       fi
       if val=$(_fm_session_launch_env_value CODEX_HOME "$@") && [ -n "$val" ]; then
         fm_session_account_folder_name "$val"
-      elif [ -n "${CODEX_HOME:-}" ]; then
-        fm_session_account_folder_name "$CODEX_HOME"
       else
         printf '.codex\n'
       fi
@@ -190,24 +175,16 @@ fm_session_account_resolve() {
       fi
       if val=$(_fm_session_launch_env_value PI_CODING_AGENT_DIR "$@") && [ -n "$val" ]; then
         fm_session_account_folder_name "$val"
-      elif [ -n "${PI_CODING_AGENT_DIR:-}" ]; then
-        fm_session_account_folder_name "$PI_CODING_AGENT_DIR"
       else
         printf '.pi/agent\n'
       fi
       ;;
     agy)
-      if [ -n "${FM_AGY_DIR_OVERRIDE:-}" ]; then
-        fm_session_account_folder_name "$FM_AGY_DIR_OVERRIDE"
-      else
-        printf 'antigravity-cli\n'
-      fi
+      printf 'antigravity-cli\n'
       ;;
     gemini)
       if val=$(_fm_session_launch_env_value GEMINI_CLI_HOME "$@") && [ -n "$val" ]; then
         fm_session_account_folder_name "$val"
-      elif [ -n "${GEMINI_CLI_HOME:-}" ]; then
-        fm_session_account_folder_name "$GEMINI_CLI_HOME"
       else
         printf '.gemini\n'
       fi
@@ -236,8 +213,6 @@ fm_session_account_resolve() {
     grok)
       if val=$(_fm_session_launch_env_value GROK_HOME "$@") && [ -n "$val" ]; then
         fm_session_account_folder_name "$val"
-      elif [ -n "${GROK_HOME:-}" ]; then
-        fm_session_account_folder_name "$GROK_HOME"
       else
         printf '.grok\n'
       fi
@@ -260,10 +235,12 @@ fm_session_account_root_dir() {
         printf '%s\n' "${HOME:-}/.claude"
       elif [ -n "$account" ]; then
         printf '%s\n' "$account"
+      elif [ -n "${CLAUDE_CONFIG_DIR:-}" ]; then
+        printf '%s\n' "$CLAUDE_CONFIG_DIR"
       elif val=$(_fm_session_launch_env_value CLAUDE_CONFIG_DIR "$@") && [ -n "$val" ]; then
         printf '%s\n' "$val"
       else
-        printf '%s\n' "${CLAUDE_CONFIG_DIR:-${HOME:-}/.claude}"
+        printf '%s\n' "${HOME:-}/.claude"
       fi
       ;;
     pi|pi-signed)
@@ -274,11 +251,11 @@ fm_session_account_root_dir() {
       elif val=$(_fm_session_launch_env_value PI_CODING_AGENT_DIR "$@") && [ -n "$val" ]; then
         printf '%s\n' "$val"
       else
-        printf '%s\n' "${PI_CODING_AGENT_DIR:-${HOME:-}/.pi/agent}"
+        printf '%s\n' "${HOME:-}/.pi/agent"
       fi
       ;;
     agy)
-      printf '%s\n' "${FM_AGY_DIR_OVERRIDE:-${HOME:-}/.gemini/antigravity-cli}"
+      printf '%s\n' "${HOME:-}/.gemini/antigravity-cli"
       ;;
   esac
 }
@@ -286,23 +263,10 @@ fm_session_account_root_dir() {
 # fm_session_extract_pi_ref <ref>: given a Pi --session path or id, print its
 # session id if valid, or fail.
 fm_session_extract_pi_ref() {
-  local ref=${1:-} id='' first_line=''
+  local ref=${1:-} id=''
   [ -n "$ref" ] || return 1
   if [ -f "$ref" ] && [ -r "$ref" ]; then
-    if command -v jq >/dev/null 2>&1; then
-      id=$(head -n 1 "$ref" 2>/dev/null | jq -r 'select(.type == "session") | .id // empty' 2>/dev/null) || id=''
-    elif command -v python3 >/dev/null 2>&1; then
-      id=$(python3 -c '
-import json, sys
-with open(sys.argv[1], "r", encoding="utf-8", errors="replace") as f:
-    obj = json.loads(f.readline())
-if isinstance(obj, dict) and obj.get("type") == "session" and isinstance(obj.get("id"), str):
-    print(obj["id"])
-' "$ref" 2>/dev/null) || id=''
-    else
-      IFS= read -r first_line < "$ref" 2>/dev/null || first_line=''
-      id=$(printf '%s' "$first_line" | sed -n 's/.*"id"[[:space:]]*:[[:space:]]*"\([^"]*\)".*/\1/p')
-    fi
+    id=$(head -n 1 "$ref" 2>/dev/null | jq -r 'select(.type == "session") | .id // empty' 2>/dev/null) || id=''
     fm_session_id_valid "$id" || return 1
     printf '%s\n' "$id"
     return 0
@@ -368,6 +332,7 @@ fm_session_endpoint_pids() {
   backend=$(fm_backend_of_meta "$meta")
   target=$(fm_backend_target_of_meta "$meta")
   [ -n "$target" ] || return 0
+  fm_backend_source "$backend" || return 0
   case "$backend" in
     herdr)
       if fm_backend_herdr_parse_target "$target"; then
@@ -615,7 +580,6 @@ def load_db_rows():
                     "lmt": parse_ts(lmt),
                     "luit": parse_ts(luit),
                     "interactive_top": (ntl in (0, False, None, "0")) and not is_subagent,
-                    "root_session": not is_subagent,
                 }
     except (OSError, sqlite3.Error, ValueError):
         return None
@@ -665,7 +629,7 @@ def filter_fd_cids(cids):
             # Conversation not yet flushed into conversation_summaries.db; the
             # live agy process cwd + open presence/conversation fd still binds it.
             kept.add(cid)
-        elif row["root_session"] and uris_match_wt(row["uris"]):
+        elif row["interactive_top"] and uris_match_wt(row["uris"]):
             kept.add(cid)
     return kept
 
@@ -683,12 +647,11 @@ if db_rows is None:
 if not allow_exited and pids and not matched_live_agy_pids:
     sys.exit(1)
 
-interactive_candidates = []
-headless_candidates = []
+db_candidates = []
 for cid, row in db_rows.items():
     if not valid_cid(cid):
         continue
-    if not row["root_session"]:
+    if not row["interactive_top"]:
         continue
     if not uris_match_wt(row["uris"]):
         continue
@@ -697,12 +660,8 @@ for cid, row in db_rows.items():
     if started > 0:
         if (ts is None or ts < started - 2) and (lmt is None or lmt < started - 2):
             continue
-    if row["interactive_top"]:
-        interactive_candidates.append(cid)
-    else:
-        headless_candidates.append(cid)
+    db_candidates.append(cid)
 
-db_candidates = interactive_candidates if interactive_candidates else headless_candidates
 if len(db_candidates) == 1:
     print(db_candidates[0])
     sys.exit(0)
@@ -859,42 +818,29 @@ for c in (wt_norm, wt_real):
     if d.is_dir() and d not in candidate_dirs:
         candidate_dirs.append(d)
 
-def collect_from_dirs(dirs, require_recent_mtime=False):
-    ids = set()
-    for d in dirs:
-        try:
-            entries = list(d.iterdir())
-        except OSError:
+found = set()
+for d in candidate_dirs:
+    try:
+        entries = list(d.iterdir())
+    except OSError:
+        continue
+    for f in entries:
+        if not f.name.endswith(".jsonl") or not f.is_file():
             continue
-        for f in entries:
-            if not f.name.endswith(".jsonl") or not f.is_file():
+        hdr = read_header(str(f))
+        if hdr is None:
+            continue
+        sid, ts = hdr
+        if started > 0:
+            if ts is not None and ts < started - 2:
                 continue
-            if require_recent_mtime and started > 0:
+            if ts is None:
                 try:
-                    if f.stat().st_mtime < started - 5:
+                    if f.stat().st_mtime < started - 2:
                         continue
                 except OSError:
                     continue
-            hdr = read_header(str(f))
-            if hdr is None:
-                continue
-            sid, ts = hdr
-            if started > 0:
-                if ts is not None and ts < started - 2:
-                    continue
-                if ts is None:
-                    try:
-                        if f.stat().st_mtime < started - 2:
-                            continue
-                    except OSError:
-                        continue
-            ids.add(sid)
-    return ids
-
-found = collect_from_dirs(candidate_dirs) if candidate_dirs else set()
-if not found:
-    all_dirs = [d for d in sessions_root.iterdir() if d.is_dir() and d not in candidate_dirs]
-    found = collect_from_dirs(all_dirs, require_recent_mtime=True)
+        found.add(sid)
 
 if len(found) == 1:
     print(next(iter(found)))

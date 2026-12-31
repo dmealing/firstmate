@@ -158,7 +158,9 @@ test_account_folder_sanitization() {
   assert_equals "not known" "$(fm_session_account_folder_name "/")" "root rejected"
   assert_equals "not known" "$(fm_session_account_folder_name "")" "empty rejected"
   assert_equals "not known" "$(fm_session_account_resolve claude '' '' t3code)" "t3code account is not known"
-  assert_equals ".codex-team" "$(CODEX_HOME=/home/alice/.codex-team fm_session_account_resolve codex '' '' herdr)" "codex env folder"
+  assert_equals ".codex-team" "$(fm_session_account_resolve codex '' '' herdr '' '' CODEX_HOME=/home/alice/.codex-team)" "codex launch-env folder"
+  assert_equals ".codex" "$(CODEX_HOME=/home/alice/.codex-team fm_session_account_resolve codex '' '' herdr)" "spawner-only CODEX_HOME never reaches the pane"
+  assert_equals ".claude-work" "$(CLAUDE_CONFIG_DIR=/home/alice/.claude-work fm_session_account_resolve claude '' '' herdr '' '' CLAUDE_CONFIG_DIR=/home/alice/.claude-alt)" "forwarded claude store wins over launch-env"
   pass "account folder resolution keeps safe folder names and rejects emails, keys, and absolute paths"
 }
 
@@ -210,8 +212,8 @@ test_pi_spawn_with_session_id_flag() {
   local out sid meta launch
   make_case pi-direct pi on
   mkdir -p "$HOME_DIR/user-home/.pi-local/agent"
-  out=$(in_home env PI_CODING_AGENT_DIR="$HOME_DIR/user-home/.pi-local/agent" \
-    "$ROOT/bin/fm-spawn.sh" "$TASK" "$PROJ_DIR" --mode local-only --yolo off 2>&1) \
+  out=$(in_home "$ROOT/bin/fm-spawn.sh" "$TASK" "$PROJ_DIR" --mode local-only --yolo off \
+    --launch-env PI_CODING_AGENT_DIR="$HOME_DIR/user-home/.pi-local/agent" 2>&1) \
     || fail "pi spawn failed: $out"
   meta="$HOME_DIR/state/$TASK.meta"
   sid=$(fm_meta_get "$meta" session_id)
@@ -250,22 +252,22 @@ test_pi_legacy_lookup_and_ambiguity_refusal() {
   printf 'pi\0--tui-mode\0regular\0' > "$proc_dir/$fake_pid/cmdline"
   ln -s "$WT_DIR" "$proc_dir/$fake_pid/cwd"
 
-  got=$(FM_PROC_ROOT_OVERRIDE="$proc_dir" "$ROOT/bin/fm-session-record.sh" lookup pi "$WT_DIR" \
-    --root "$pi_root" --started "$(($(date +%s) - 5))" --pid "$fake_pid") \
+  got=$(FM_PROC_ROOT_OVERRIDE="$proc_dir" \
+    fm_session_lookup_pi "$pi_root" "$WT_DIR" "$(($(date +%s) - 5))" '' 0 "$fake_pid") \
     || fail "legacy pi lookup failed"
   assert_equals "$s1" "$got" "legacy pi lookup found unique session matching cwd and live pi process"
 
   # Adding a second matching session in the same window makes file-only lookup
   # ambiguous; it must refuse rather than guess the newest file.
   printf '{"type":"session","version":3,"id":"%s","timestamp":"%s","cwd":"%s"}\n' "$s2" "$now_iso" "$WT_DIR" > "$sdir/b.jsonl"
-  FM_PROC_ROOT_OVERRIDE="$proc_dir" "$ROOT/bin/fm-session-record.sh" lookup pi "$WT_DIR" \
-    --root "$pi_root" --started "$(($(date +%s) - 5))" --pid "$fake_pid" >/dev/null 2>&1 || rc=$?
+  FM_PROC_ROOT_OVERRIDE="$proc_dir" \
+    fm_session_lookup_pi "$pi_root" "$WT_DIR" "$(($(date +%s) - 5))" '' 0 "$fake_pid" >/dev/null 2>&1 || rc=$?
   [ "$rc" -ne 0 ] || fail "ambiguous pi sessions must not guess newest file"
 
   # Holding an open fd to b.jsonl disambiguates by process.
   ln -s "$sdir/b.jsonl" "$proc_dir/$fake_pid/fd/9"
-  got=$(FM_PROC_ROOT_OVERRIDE="$proc_dir" "$ROOT/bin/fm-session-record.sh" lookup pi "$WT_DIR" \
-    --root "$pi_root" --started "$(($(date +%s) - 5))" --pid "$fake_pid") \
+  got=$(FM_PROC_ROOT_OVERRIDE="$proc_dir" \
+    fm_session_lookup_pi "$pi_root" "$WT_DIR" "$(($(date +%s) - 5))" '' 0 "$fake_pid") \
     || fail "process fd disambiguation for pi failed"
   assert_equals "$s2" "$got" "open fd disambiguates concurrent pi sessions"
   pass "pi fallback: matches by process and cwd, refuses ambiguous newest-file guesses, and disambiguates via open fd"
@@ -281,11 +283,11 @@ test_claude_raw_session_file_lookup() {
   printf '{"pid":4100,"sessionId":"aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa","cwd":"%s"}\n' "$wt2" > "$root/sessions/4100.json"
   printf '{"pid":4101,"sessionId":"bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb","cwd":"%s"}\n' "$wt1" > "$root/sessions/4101.json"
 
-  got=$("$ROOT/bin/fm-session-record.sh" lookup claude "$wt1" --root "$root" --pid 4100 --pid 4101) \
+  got=$(fm_session_lookup_claude "$root" "$wt1" 4100 4101) \
     || fail "claude session lookup failed"
   assert_equals "bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb" "$got" "claude lookup matched exact pid and cwd"
 
-  "$ROOT/bin/fm-session-record.sh" lookup claude "$wt1" --root "$root" --pid 4100 >/dev/null 2>&1 || rc=$?
+  fm_session_lookup_claude "$root" "$wt1" 4100 >/dev/null 2>&1 || rc=$?
   [ "$rc" -ne 0 ] || fail "claude lookup must reject wrong cwd"
   pass "claude fallback: reads sessions/<pid>.json matched by both pid and cwd"
 }
@@ -306,8 +308,7 @@ test_agy_process_fd_db_and_periodic_backfill() {
   # Two rows for the same worktree -> DB-only lookup must refuse (never guess newest).
   insert_agy_row "$agy_dir/conversation_summaries.db" "$cid1" "$WT_DIR" "$now_iso" 0 ""
   insert_agy_row "$agy_dir/conversation_summaries.db" "$cid2" "$WT_DIR" "$now_iso" 0 ""
-  FM_AGY_DIR_OVERRIDE="$agy_dir" "$ROOT/bin/fm-session-record.sh" lookup agy "$WT_DIR" \
-    --root "$agy_dir" --started "$((now_epoch - 5))" --allow-exited >/dev/null 2>&1 || rc=$?
+  fm_session_lookup_agy "$agy_dir" "$WT_DIR" "$((now_epoch - 5))" '' 1 >/dev/null 2>&1 || rc=$?
   [ "$rc" -ne 0 ] || fail "agy DB lookup must refuse when two conversations match the same worktree"
 
   # Process + fd + cwd match disambiguates even when two DB rows exist.
@@ -319,9 +320,8 @@ test_agy_process_fd_db_and_periodic_backfill() {
   : > "$agy_dir/presence/$cid2.lock"
   ln -s "$agy_dir/presence/$cid2.lock" "$proc_dir/$fake_pid/fd/7"
 
-  got=$(FM_PROC_ROOT_OVERRIDE="$proc_dir" FM_AGY_DIR_OVERRIDE="$agy_dir" \
-    "$ROOT/bin/fm-session-record.sh" lookup agy "$WT_DIR" \
-    --root "$agy_dir" --started "$((now_epoch - 5))" --pid "$fake_pid") \
+  got=$(FM_PROC_ROOT_OVERRIDE="$proc_dir" \
+    fm_session_lookup_agy "$agy_dir" "$WT_DIR" "$((now_epoch - 5))" '' 0 "$fake_pid") \
     || fail "agy process+fd lookup failed"
   assert_equals "$cid2" "$got" "agy process+fd lookup resolved exact conversation id"
 
@@ -347,7 +347,7 @@ EOF
   # Simulate on-spawn before DB has the unique row (empty DB first).
   rm -f "$agy_dir/conversation_summaries.db"
   create_agy_db "$agy_dir/conversation_summaries.db"
-  out=$(in_home env FM_AGY_DIR_OVERRIDE="$agy_dir" \
+  out=$(in_home \
     "$ROOT/bin/fm-session-record.sh" on-spawn "$TASK" 2>&1) || fail "agy on-spawn failed: $out"
   assert_equals "not known" "$(fm_meta_get "$meta" session_id)" "meta starts not known while agy is still starting"
   assert_present "$HOME_DIR/state/.$TASK.session-pending" "pending marker created for delayed agy lookup"
@@ -359,7 +359,7 @@ EOF
   insert_agy_row "$agy_dir/conversation_summaries.db" "$cid1" "$WT_DIR" "$now_iso" 0 ""
   # Also add a subagent row (non_top_level=1) to prove subagents are ignored.
   insert_agy_row "$agy_dir/conversation_summaries.db" "sub-999" "$WT_DIR" "$now_iso" 1 "$cid1"
-  out=$(in_home env FM_AGY_DIR_OVERRIDE="$agy_dir" FM_FAKE_PANE_CMD=agy \
+  out=$(in_home env FM_FAKE_PANE_CMD=agy \
     "$ROOT/bin/fm-fleet-ledger.sh" capture 2>&1) || fail "ledger capture backfill failed: $out"
   assert_equals "$cid1" "$(fm_meta_get "$meta" session_id)" "backfill updated meta session_id"
   assert_absent "$HOME_DIR/state/.$TASK.session-pending" "backfill cleared pending marker"
@@ -367,17 +367,7 @@ EOF
   assert_equals "https://github.com/acme/sample/pull/99" "$FM_PR_META_URL" "PR URL stayed valid after backfill"
   assert_equals "1" "$(jq -s --arg cid "$cid1" '[.[] | select(.event == "task.session" and .session_id == $cid and .session_account == "antigravity-cli")] | length' "$HOME_DIR/state/fleet-ledger.jsonl")" \
     "backfill appended resolved task.session to ledger"
-  # Also test headless agy --print row (non_top_level=1, no parent/spawner,
-  # nesting_depth=0) when no interactive row exists, while ignoring subagents.
-  rm -f "$agy_dir/conversation_summaries.db"
-  create_agy_db "$agy_dir/conversation_summaries.db"
-  insert_agy_row "$agy_dir/conversation_summaries.db" "$cid2" "$WT_DIR" "$now_iso" 1 ""
-  insert_agy_row "$agy_dir/conversation_summaries.db" "sub-child" "$WT_DIR" "$now_iso" 1 "$cid2"
-  got=$(FM_AGY_DIR_OVERRIDE="$agy_dir" "$ROOT/bin/fm-session-record.sh" lookup agy "$WT_DIR" \
-    --root "$agy_dir" --started "$((now_epoch - 5))" --allow-exited) \
-    || fail "agy headless print-mode lookup failed"
-  assert_equals "$cid2" "$got" "agy headless print-mode row matched while subagent ignored"
-  pass "agy: process+fd disambiguates, DB fallback refuses ambiguity, handles print-mode rows, ignores subagents, and ledger capture backfills meta + ledger while keeping PR validity"
+  pass "agy: process+fd disambiguates, DB fallback refuses ambiguity, ignores subagents, and ledger capture backfills meta + ledger while keeping PR validity"
 }
 
 test_home_summary_backfills_without_fleet_ledger() {
@@ -408,7 +398,7 @@ EOF
   printf 'spawn_gen=s%s.200.2\nrelaunch=0\n' "$now_epoch" > "$HOME_DIR/state/.$TASK.session-pending"
   insert_agy_row "$agy_dir/conversation_summaries.db" "$cid" "$WT_DIR" "$now_iso" 0 ""
 
-  out=$(in_home env FM_AGY_DIR_OVERRIDE="$agy_dir" FM_FAKE_PANE_CMD=agy \
+  out=$(in_home env FM_FAKE_PANE_CMD=agy \
     "$ROOT/bin/fm-home-summary-refresh.sh" --best-effort 2>&1) || fail "home-summary-refresh failed: $out"
   assert_equals "$cid" "$(fm_meta_get "$meta" session_id)" "home-summary-refresh backfilled session_id even with fleet-ledger off"
   assert_absent "$HOME_DIR/state/.$TASK.session-pending" "pending marker removed"
@@ -420,8 +410,8 @@ test_codex_and_other_tools_record_not_known() {
   local out meta
   make_case codex-unk codex on
   mkdir -p "$HOME_DIR/user-home/.codex-alt"
-  out=$(in_home env CODEX_HOME="$HOME_DIR/user-home/.codex-alt" \
-    "$ROOT/bin/fm-spawn.sh" "$TASK" "$PROJ_DIR" --mode local-only --yolo off 2>&1) \
+  out=$(in_home "$ROOT/bin/fm-spawn.sh" "$TASK" "$PROJ_DIR" --mode local-only --yolo off \
+    --launch-env CODEX_HOME="$HOME_DIR/user-home/.codex-alt" 2>&1) \
     || fail "codex spawn failed: $out"
   meta="$HOME_DIR/state/$TASK.meta"
   assert_equals "not known" "$(fm_meta_get "$meta" session_id)" "codex session_id is not known"
@@ -475,7 +465,7 @@ EOF
     FM_STATE_OVERRIDE="$HOME_DIR/state" FM_DATA_OVERRIDE="$HOME_DIR/data" \
     FM_PROJECTS_OVERRIDE="$HOME_DIR/projects" FM_CONFIG_OVERRIDE="$HOME_DIR/config" \
     FM_SPAWN_NO_GUARD=1 FM_FAKE_PANE_PATH="$WT_DIR" TMUX="fake,1,0" \
-    FM_AGY_DIR_OVERRIDE="$agy_dir" PATH="$FAKEBIN:$PATH" \
+    PATH="$FAKEBIN:$PATH" \
     "$ROOT/bin/fm-teardown.sh" "$TASK" --force 2>&1) || fail "teardown failed or hung: $out"
   assert_absent "$HOME_DIR/state/.$TASK.session-pending" "teardown removed pending marker"
   assert_equals "$(cat <<EOF
@@ -522,11 +512,12 @@ EOF
     HOME="$HOME_DIR/user-home" FM_STATE_OVERRIDE="$HOME_DIR/state" \
     FM_DATA_OVERRIDE="$HOME_DIR/data" FM_PROJECTS_OVERRIDE="$HOME_DIR/projects" \
     FM_CONFIG_OVERRIDE="$HOME_DIR/config" FM_FAKE_PANE_PATH="$WT_DIR" \
-    FM_FAKE_PANE_CMD=agy TMUX="fake,1,0" FM_AGY_DIR_OVERRIDE="$agy_dir" \
-    FM_SESSION_RECORD_LOCK_WAIT=1 PATH="$FAKEBIN:$PATH" \
+    FM_FAKE_PANE_CMD=agy TMUX="fake,1,0" \
+    PATH="$FAKEBIN:$PATH" \
     "$ROOT/bin/fm-session-record.sh" backfill "$TASK" 2>&1) || fail "bounded backfill failed or hung: $out"
   rm -rf "$lock"
   assert_equals "not known" "$(fm_meta_get "$meta" session_id)" "meta untouched while lock held"
+  assert_present "$HOME_DIR/state/.$TASK.session-pending" "lock timeout keeps the pending marker for a later backfill"
   pass "backfill bounds meta-lock waits instead of hanging when another caller holds the lock"
 }
 
@@ -559,7 +550,73 @@ EOF
   pass "local secondmate uses the same spawn path and records session_id and session_account"
 }
 
+test_herdr_backfill_loads_adapter_and_writes_once() {
+  local meta sid="99999999-9999-4999-8999-999999999999" other="88888888-8888-4888-8888-888888888888"
+  local pi_sid="abababab-abab-4bab-8bab-abababababab" real_ps
+  make_case herdr-adapter claude on
+  meta="$HOME_DIR/state/$TASK.meta"
+  real_ps=$(command -v ps)
+  cat > "$FAKEBIN/ps" <<SH
+#!/usr/bin/env bash
+[ "\$*" != "-eo pid=,ppid=,pgid=" ] || { printf '4200 1 4200\n4201 4200 4201\n'; exit 0; }
+exec "$real_ps" "\$@"
+SH
+  cat > "$FAKEBIN/herdr" <<SH
+#!/usr/bin/env bash
+case "\$1 \$2" in
+  "pane process-info")
+    [ -z "\${FM_FAKE_RACE_META:-}" ] || sed -i.bak 's/^session_id=.*/session_id=$other/' "\$FM_FAKE_RACE_META"
+    printf '{"result":{"process_info":{"shell_pid":4200,"foreground_process_group_id":4201}}}\n' ;;
+  "agent get")
+    printf '{"result":{"agent":{"agent":"pi","agent_session":{"kind":"id","value":"$pi_sid"}}}}\n' ;;
+  *) exit 1 ;;
+esac
+SH
+  chmod +x "$FAKEBIN/ps" "$FAKEBIN/herdr"
+  mkdir -p "$HOME_DIR/user-home/.claude/sessions"
+  printf '{"pid":4201,"sessionId":"%s","cwd":"%s"}\n' "$sid" "$WT_DIR" > "$HOME_DIR/user-home/.claude/sessions/4201.json"
+  write_herdr_pending() {  # <harness>
+    printf '%s\n' "window=default:w1:p1" "backend=herdr" "worktree=$WT_DIR" "project=$PROJ_DIR" \
+      "harness=$1" "kind=ship" "spawn_gen=s1.1.1" "session_id=not known" > "$meta"
+    printf 'spawn_gen=s1.1.1\nrelaunch=0\n' > "$HOME_DIR/state/.$TASK.session-pending"
+  }
+
+  write_herdr_pending claude
+  in_home "$ROOT/bin/fm-session-record.sh" backfill "$TASK" || fail "herdr claude backfill failed"
+  assert_equals "$sid" "$(fm_meta_get "$meta" session_id)" "herdr process lookup resolved the claude session"
+
+  write_herdr_pending pi
+  in_home "$ROOT/bin/fm-session-record.sh" backfill "$TASK" || fail "herdr pi backfill failed"
+  assert_equals "$pi_sid" "$(fm_meta_get "$meta" session_id)" "herdr pane registration resolved the pi session"
+
+  : > "$HOME_DIR/state/fleet-ledger.jsonl"
+  write_herdr_pending claude
+  in_home env FM_FAKE_RACE_META="$meta" "$ROOT/bin/fm-session-record.sh" backfill "$TASK" \
+    || fail "herdr racing backfill failed"
+  assert_equals "$other" "$(fm_meta_get "$meta" session_id)" "the first writer's session id is kept"
+  [ ! -s "$HOME_DIR/state/fleet-ledger.jsonl" ] || fail "a losing backfill appended a second task.session row"
+  pass "backfill loads the herdr adapter itself and records a resolved session id only once"
+}
+
+test_relaunch_records_pending_previous_session() {
+  local out sdir s1="12121212-1212-4212-8212-121212121212"
+  make_case pi-relaunch pi on "--help --tui-mode <mode> --approve"
+  out=$(in_home "$ROOT/bin/fm-spawn.sh" "$TASK" "$PROJ_DIR" --mode local-only --yolo off 2>&1) \
+    || fail "pi spawn failed: $out"
+  sdir="$HOME_DIR/user-home/.pi/agent/sessions/--$(printf '%s' "$WT_DIR" | sed 's|^/||; s|/|-|g')--"
+  mkdir -p "$sdir"
+  printf '{"type":"session","version":3,"id":"%s","timestamp":"%s","cwd":"%s"}\n' \
+    "$s1" "$(date -u '+%Y-%m-%dT%H:%M:%SZ')" "$WT_DIR" > "$sdir/a.jsonl"
+  out=$(in_home "$ROOT/bin/fm-spawn.sh" "$TASK" --relaunch --harness pi 2>&1) \
+    || fail "pi relaunch failed: $out"
+  assert_equals "1" "$(jq -s --arg sid "$s1" '[.[] | select(.event == "task.session" and .session_id == $sid and .relaunch == false)] | length' "$HOME_DIR/state/fleet-ledger.jsonl")" \
+    "relaunch recorded the previous incarnation's session id before replacing its record"
+  pass "relaunch runs a final lookup for the previous incarnation"
+}
+
 test_account_folder_sanitization
+test_herdr_backfill_loads_adapter_and_writes_once
+test_relaunch_records_pending_previous_session
 test_claude_spawn_and_relaunch_record_session_and_ledger
 test_pi_spawn_with_session_id_flag
 test_pi_legacy_lookup_and_ambiguity_refusal

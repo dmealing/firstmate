@@ -9,8 +9,6 @@
 # Usage:
 #   fm-session-record.sh on-spawn <task-id> [--relaunch]
 #   fm-session-record.sh backfill [--final] [<task-id>]
-#   fm-session-record.sh lookup <harness> <worktree> [--root <dir>]
-#     [--started <epoch>] [--prior <csv>] [--allow-exited] [--pid <pid>...]
 #
 # on-spawn: called once by bin/fm-spawn.sh after task publication. Never sleeps
 # and never fails the spawn. If session_id= is still "not known" for a covered
@@ -28,8 +26,7 @@
 # FM_SESSION_PRIOR_IDS (comma-separated prior session IDs to exclude on a
 # relaunch lookup), FM_SESSION_RECORD_META_LOCK_HELD=1 (caller already holds
 # the task's meta lock, e.g. bin/fm-teardown.sh; child neither takes nor
-# releases it), FM_SESSION_RECORD_LOCK_WAIT (bounded lock wait seconds for
-# other callers, default 5).
+# releases it). Other callers wait at most 5 seconds for that lock.
 set -u
 
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
@@ -39,7 +36,7 @@ STATE="${FM_STATE_OVERRIDE:-$FM_HOME/state}"
 CONFIG="${FM_CONFIG_OVERRIDE:-$FM_HOME/config}"
 
 usage() {
-  echo "usage: fm-session-record.sh on-spawn <task-id> [--relaunch] | backfill [--final] [<task-id>] | lookup <harness> <worktree> [--root <dir>] [--started <epoch>] [--prior <csv>] [--allow-exited] [--pid <pid>...]" >&2
+  echo "usage: fm-session-record.sh on-spawn <task-id> [--relaunch] | backfill [--final] [<task-id>]" >&2
   exit 2
 }
 
@@ -65,36 +62,6 @@ fi
 # shellcheck source=bin/fm-session-id-lib.sh
 . "$SCRIPT_DIR/fm-session-id-lib.sh"
 
-if [ "$cmd" = lookup ]; then
-  [ "$#" -ge 2 ] || usage
-  harness=$1
-  wt=$2
-  shift 2
-  root=''
-  started=0
-  prior=''
-  allow_exited=0
-  pids=()
-  while [ "$#" -gt 0 ]; do
-    case "$1" in
-      --root) [ "$#" -ge 2 ] || usage; root=$2; shift 2 ;;
-      --started) [ "$#" -ge 2 ] || usage; started=$2; shift 2 ;;
-      --prior) [ "$#" -ge 2 ] || usage; prior=$2; shift 2 ;;
-      --allow-exited) allow_exited=1; shift ;;
-      --pid) [ "$#" -ge 2 ] || usage; pids+=("$2"); shift 2 ;;
-      *) usage ;;
-    esac
-  done
-  [ -n "$root" ] || root=$(fm_session_account_root_dir "$harness" "")
-  case "$harness" in
-    claude) fm_session_lookup_claude "$root" "$wt" "${pids[@]+"${pids[@]}"}" ;;
-    agy) fm_session_lookup_agy "$root" "$wt" "$started" "$prior" "$allow_exited" "${pids[@]+"${pids[@]}"}" ;;
-    pi|pi-signed) fm_session_lookup_pi "$root" "$wt" "$started" "$prior" "$allow_exited" "${pids[@]+"${pids[@]}"}" ;;
-    *) exit 1 ;;
-  esac
-  exit $?
-fi
-
 # shellcheck source=bin/fm-backend.sh
 . "$SCRIPT_DIR/fm-backend.sh"
 # shellcheck source=bin/fm-wake-lib.sh
@@ -108,19 +75,18 @@ fi
 update_meta_session_id() {
   local meta=$1 expect_gen=$2 sid=$3 lock='' tmp current_gen line replaced=0 rc=0
   local lock_held=${FM_SESSION_RECORD_META_LOCK_HELD:-0}
-  local wait_secs=${FM_SESSION_RECORD_LOCK_WAIT:-5}
-  case "$wait_secs" in ''|*[!0-9]*|0) wait_secs=5 ;; esac
   [ -f "$meta" ] && [ ! -L "$meta" ] || return 1
   if [ "$lock_held" != 1 ]; then
     lock=$(fm_meta_lock_path "$meta") || return 1
-    fm_lock_acquire_wait_max "$lock" "$wait_secs" || return 1
+    fm_lock_acquire_wait_max "$lock" 5 || return 1
   fi
   if [ ! -f "$meta" ] || [ -L "$meta" ]; then
     [ "$lock_held" = 1 ] || fm_lock_release "$lock" || true
     return 1
   fi
   current_gen=$(fm_meta_get "$meta" spawn_gen)
-  if [ -n "$expect_gen" ] && [ "$current_gen" != "$expect_gen" ]; then
+  if { [ -n "$expect_gen" ] && [ "$current_gen" != "$expect_gen" ]; } \
+    || fm_session_id_valid "$(fm_meta_get "$meta" session_id)"; then
     [ "$lock_held" = 1 ] || fm_lock_release "$lock" || true
     return 1
   fi
@@ -188,6 +154,7 @@ lookup_for_meta() {
 
   backend=$(fm_backend_of_meta "$meta")
   target=$(fm_backend_target_of_meta "$meta")
+  fm_backend_source "$backend" || return 1
 
   # For Pi on Herdr, Herdr's own pane registration may already hold the exact
   # session path or id.
@@ -294,10 +261,9 @@ cmd_on_spawn() {
   if ! fm_session_id_valid "$sid" && [ "$backend" != t3code ]; then
     case "$harness" in
       claude|agy|pi|pi-signed)
-        if found=$(lookup_for_meta "$meta" "$prior" 0) && fm_session_id_valid "$found"; then
-          if update_meta_session_id "$meta" "$spawn_gen" "$found"; then
-            sid=$found
-          fi
+        if found=$(lookup_for_meta "$meta" "$prior" 0) && fm_session_id_valid "$found" \
+          && update_meta_session_id "$meta" "$spawn_gen" "$found"; then
+          sid=$found
         else
           write_pending "$id" "$spawn_gen" "$relaunch" "$prior" || true
         fi
@@ -333,9 +299,8 @@ backfill_one() {  # <id> <final:0|1>
   fi
 
   if found=$(lookup_for_meta "$meta" "$p_prior" "$final") && fm_session_id_valid "$found"; then
-    if update_meta_session_id "$meta" "$m_gen" "$found"; then
-      emit_ledger_session "$id" "$meta" "$p_relaunch" "$found"
-    fi
+    update_meta_session_id "$meta" "$m_gen" "$found" || return 0
+    emit_ledger_session "$id" "$meta" "$p_relaunch" "$found"
     rm -f -- "$p" 2>/dev/null || true
     return 0
   fi
@@ -355,9 +320,8 @@ backfill_one() {  # <id> <final:0|1>
   fi
   if [ "$alive" = dead ] || [ "$alive" = missing ]; then
     if found=$(lookup_for_meta "$meta" "$p_prior" 1) && fm_session_id_valid "$found"; then
-      if update_meta_session_id "$meta" "$m_gen" "$found"; then
-        emit_ledger_session "$id" "$meta" "$p_relaunch" "$found"
-      fi
+      update_meta_session_id "$meta" "$m_gen" "$found" || return 0
+      emit_ledger_session "$id" "$meta" "$p_relaunch" "$found"
     fi
     rm -f -- "$p" 2>/dev/null || true
   fi

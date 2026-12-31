@@ -8396,6 +8396,11 @@ SPAWN_PRIOR_GEN=
 if [ -n "$SPAWN_PRIOR_META" ]; then
   SPAWN_PRIOR_GEN=$(fm_meta_get "$SPAWN_PRIOR_META" spawn_gen)
 fi
+if [ -n "$SPAWN_PRIOR_META" ] && [ -f "$STATE/.$ID.session-pending" ]; then
+  FM_HOME=$FM_HOME FM_STATE_OVERRIDE=$STATE FM_CONFIG_OVERRIDE=$CONFIG FM_SESSION_RECORD_META_LOCK_HELD=1 \
+    "$SCRIPT_DIR/fm-session-record.sh" backfill --final "$ID" >/dev/null 2>&1 || true
+  RELAUNCH_PRIOR_SESSION_ID=$(fm_meta_get "$SPAWN_PRIOR_META" session_id)
+fi
 if [ "$RELAUNCH" -eq 1 ]; then
   SPAWN_META_TMP="$STATE/.$ID.meta.relaunch.${BASHPID:-$$}"
 else

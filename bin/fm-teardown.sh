@@ -4963,6 +4963,7 @@ cleanup_firstmate_home_children() {
           || { endpoint_close_refusal "child $child_id" "$child_backend" "$child_t" 0; return 1; }
       fi
     fi
+    [ ! -f "$sub_state/.$child_id.session-pending" ] || FM_HOME=$home FM_STATE_OVERRIDE=$sub_state FM_CONFIG_OVERRIDE=$home/config FM_SESSION_RECORD_META_LOCK_HELD=1 "$SCRIPT_DIR/fm-session-record.sh" backfill --final "$child_id" >/dev/null 2>&1 || true
     teardown_export_records "$sub_state" "$child_id" || return 1
     if [ "$child_kind" = secondmate ]; then
       child_home=$(meta_value "$child_meta" home)
