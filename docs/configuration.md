@@ -1195,7 +1195,7 @@ A stop keeps every local copy, branch, uncommitted change, instructions, and tas
 A steer sent to a stopped session relaunches it before the doorbell rings, and the watcher relaunches a stopped worker when its wait time arrives or its wait is answered or released, and a stopped secondmate when work is routed to it, when it is exempted by `secondmate_exempt`, when its wake queue gains a row, or when a parked child lane's wait clears (status change, elapsed wait time, merged or degraded PR poll, or a review-park relaunch trigger or close without merge).
 Each watcher sweep spends about 30 seconds on secondmate checks (awake mates, parked child lanes, and answer listeners) and leaves the rest for the next sweep; a mate whose checks cannot finish within one sweep stays awake.
 A local secondmate with [Quarterdeck](quarterdeck.md) on keeps its answer listener whether its session is open or stopped: each watcher sweep starts one that is down.
-For a stopped secondmate, an answer given on the page is still applied to its records without starting its session.
+For a stopped secondmate, an answer given on the page is applied to its records at once, and the wake it queues in that home starts the session at the next watcher sweep.
 A stopped secondmate is left down by the secondmate liveness check, while a secondmate that crashes is still relaunched exactly as before.
 A config push or session start writes changed inherited config into a stopped secondmate's home without waking it for a reread, because it reads its current config when it relaunches.
 
@@ -4232,7 +4232,7 @@ The built-in `bin/fm-procevent-<adapter>.sh self-announcing` command declares an
 | Any other response | Keep strict publish-before-apply ordering; autohandle runs only after this capture's own wake was successfully appended to the durable queue. |
 
 The remote-secondmate reply adapter declares itself self-announcing: a captured reply reaches its local status mirror and settles its correlated pending-reply expectation without any handler step, the mirrored status bytes are the single wake for one remote note through the same signal classification a local secondmate's append gets, and only a capture the adapter could not fully apply is published as a `check` wake, whose adapter handling remains idempotent.
-The Quarterdeck answer adapter declares itself self-announcing so it applies captured presses first, records quiet applied presses in the journal without waking a model, and announces one deduplicated wake only when a press leaves work, failed, or was refused (or in a closed home, when the main home could not be told).
+The Quarterdeck answer adapter declares itself self-announcing so it applies captured presses first, records quiet applied presses in the journal without waking a model, and announces one deduplicated wake only when a press leaves work, failed, or was refused, or when the home's session is stopped and the press must start it.
 The [remote-secondmate channel contract](remote-secondmates.md#normal-operation) owns replay suppression and its bounded upgrade exception; a replay that adds no mirror bytes stays quiet.
 
 **Feed keyed captain answers**

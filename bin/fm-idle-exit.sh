@@ -152,9 +152,9 @@
 #
 # A stopped secondmate whose home uses Quarterdeck keeps listening for the
 # captain's answers: each tick runs `fm-quarterdeck.sh listen --start` in that
-# home, and bin/fm-procevent-quarterdeck.sh applies an answer without a wake
-# there, so an answer never starts the session by itself. A listener that cannot
-# be started is reported once. Each tick does the same for a local secondmate
+# home, and bin/fm-procevent-quarterdeck.sh applies an answer there and queues
+# its wake in that home, which is the queued row that relaunches the session at
+# the next tick. A listener that cannot be started is reported once. Each tick does the same for a local secondmate
 # whose session is open, because its listener can stop while the session sits
 # idle; one that cannot be started there is only tried again at the next tick.
 #

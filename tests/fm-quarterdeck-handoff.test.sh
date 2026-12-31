@@ -6,60 +6,84 @@ set -u
 # shellcheck source=tests/quarterdeck-helpers.sh
 . "$(dirname "${BASH_SOURCE[0]}")/quarterdeck-helpers.sh"
 
-# Answers to a closed home are recorded there, queue nothing that would start
-# its session, and reach the main home only when they leave work to do.
-test_answers_to_a_closed_home_are_applied_without_its_session() {
-  local home main task notes capture before
-  home=$(page_home closed-home)
+# Everything the captain does to a stopped team is applied in its own records,
+# waits in its own queue, and starts its session: each kind of press here is the
+# only thing that happened in its home.
+test_what_the_captain_does_starts_a_stopped_team() {
+  local press home main key=fm:testhome:pick:1:$STAMP capture before note caps="wait response result-text snooze"
+  for press in answer 'done' backlog drop already_done someday now comment recheck reopen notice plan-button; do
+    home=$(page_home "stopped-$press")
+    main=$(close_home "$home")
+    tasks_in "$home" add pick "Pick a route" --kind ship --repo sample >/dev/null || fail "could not add the task"
+    FAKE_QUARTERDECK_CAPS=$caps captain "$home" hold pick --reason "North or south?" --needs decision --option north --option south --recommend north >/dev/null \
+      || fail "hold failed"
+    rm -f -- "$home/state/.wake-queue"
+    assert_equals "" "$(main_home_tick "$main" "$home")" "the session started with nothing to do ($press)"
+    assert_present "$main/state/mate.idle-exit" "a quiet tick ended the stop ($press)"
+    case "$press" in
+      answer) page_cli "$home" answer "$key" "use the blue one" ;;
+      comment) comment_on "$home" "$key" "why not east?" ;;
+      notice)
+        printf 'Body.\n' | FAKE_QUARTERDECK_CAPS=$caps quarterdeck "$home" fyi crash "Title" || fail "could not post the notice"
+        FAKE_QUARTERDECK_CAPS=$caps page_cli "$home" answer fm-news:testhome:crash "Fix it" ;;
+      reopen)
+        printf 'It shipped.\n' > "$home/evidence.txt"
+        FAKE_QUARTERDECK_CAPS=$caps captain "$home" reconcile close pick --evidence-file "$home/evidence.txt" --by mate >/dev/null || fail "reconcile failed"
+        FAKE_QUARTERDECK_CAPS=$caps page_cli "$home" reopen "$key" "look again" ;;
+      # Quarterdeck sends a Plan button as one note through the team's own inbox command.
+      plan-button)
+        note=$(FM_HOME="$home" FM_STATE_OVERRIDE="$home/state" FM_CONFIG_OVERRIDE="$home/config" \
+          "$ROOT/bin/fm-inbox.sh" note "The captain pressed Put on hold on pick") || fail "the note was refused: $note" ;;
+      *) FAKE_QUARTERDECK_ACTION=$press page_cli "$home" answer "$key" "$(page_text "$press")" ;;
+    esac
+    if [ "$press" != plan-button ]; then
+      rm -f -- "$home/state/.wake-queue"
+      arm_listener "$home"
+      FAKE_QUARTERDECK_CAPS=$caps run_listener_once "$home" quarterdeck-testhome >/dev/null
+    fi
+    assert_closed_home_starts "$main" "$home" "$press"
+    [ "$press" != answer ] || assert_contains "$(tasks_in "$home" show pick --full)" "Answer: use the blue one" "the stopped team's record lacks the answer"
+    [ "$press" != notice ] || assert_contains "$(inbox_notes "$home")" "Fix it" "the reply is not in the stopped team's inbox"
+    [ "$press" != answer ] || {
+      # The started session sees the same capture again.
+      capture=$(find "$home/state" -type f -name '*.result' -exec grep -l 'use the blue one' {} + | head -n 1)
+      [ -n "$capture" ] || fail "no capture was kept to replay"
+      before=$(tasks_in "$home" show pick --full)
+      replay_capture "$home" "$(cat "$capture")" >/dev/null 2>&1 || true
+      assert_equals "$before" "$(tasks_in "$home" show pick --full)" "the started session applied the answer again"
+      assert_equals 1 "$(grep -c 'procevent quarterdeck' "$home/state/.wake-queue")" "the started session was handed the answer twice"
+    }
+  done
+  pass "an answer, comment, re-check, Drop, reopening, notice reply or Plan button starts a stopped team, with the words in its queue"
+}
+
+# What the page itself sends for a press with no typed words.
+page_text() {  # <action>
+  case "$1" in
+    backlog) echo "Backlog" ;;
+    drop) echo "Drop" ;;
+    already_done) echo "Already done" ;;
+    someday) echo "Not sure" ;;
+    now) echo "Do it now" ;;
+    recheck) echo "Check if this is still open" ;;
+    done) echo "Done" ;;
+  esac
+}
+
+# A snooze asks for nothing now.
+test_a_snooze_leaves_a_stopped_team_stopped() {
+  local home main caps="wait response result-text snooze"
+  home=$(page_home stopped-snooze)
   main=$(close_home "$home")
-  for task in now-a text-b later-c done-d done-typed; do
-    captain "$home" hold "$task" --title "Title of $task" --reason "captain must decide $task" --repo sample \
-      --needs decision --option yes --option no --recommend yes >/dev/null || fail "hold failed"
-  done
-  tasks_in "$home" add big-review "Design review" --kind scout --repo sample >/dev/null || fail "could not add big-review"
-  for task in topic-e topic-f; do
-    FAKE_QUARTERDECK_CAPS=topic captain "$home" hold "$task" --title "Title of $task" --reason "captain must decide $task" \
-      --repo sample --origin big-review --option yes --option no --recommend yes >/dev/null || fail "hold failed"
-    page_cli "$home" answer "fm:testhome:$task:1:$STAMP" "rethink the whole design"
-  done
-  FAKE_QUARTERDECK_ACTION=now page_cli "$home" answer "fm:testhome:now-a:1:$STAMP" "Do it now"
-  page_cli "$home" answer "fm:testhome:text-b:1:$STAMP" "use the blue one"
-  FAKE_QUARTERDECK_ACTION=backlog page_cli "$home" answer "fm:testhome:later-c:1:$STAMP" "Backlog: queue it; ask me only if it cannot proceed without a choice"
-  FAKE_QUARTERDECK_ACTION='done' page_cli "$home" answer "fm:testhome:done-d:1:$STAMP" "Done"
-  page_cli "$home" answer "fm:testhome:done-typed:1:$STAMP" "Done"
+  FAKE_QUARTERDECK_CAPS=$caps captain "$home" hold pick --title "Pick" --reason "North or south?" --repo sample --option north --option south --recommend north >/dev/null \
+    || fail "hold failed"
+  FAKE_QUARTERDECK_CAPS=$caps page_cli "$home" snooze "fm:testhome:pick:1:$STAMP" --until 2099-02-03
   rm -f -- "$home/state/.wake-queue"
   arm_listener "$home"
-  run_listener_once "$home" quarterdeck-testhome >/dev/null
-  for task in now-a text-b later-c done-d done-typed; do
-    [ "$(item_status "$home" "fm:testhome:$task:1:$STAMP")" = closed ] || fail "the answer to $task was not applied"
-  done
-  assert_contains "$(tasks_in "$home" show text-b --full)" "Answer: use the blue one" "the closed home's record lacks the answer"
-  [ ! -s "$home/state/.wake-queue" ] || fail "the closed home was woken: $(cat "$home/state/.wake-queue")"
-  assert_not_contains "$(inbox_notes "$home")" "Quarterdeck" "the closed home's own inbox took the answer"
-  notes=$(inbox_notes "$main")
-  assert_contains "$notes" "second mate mate" "the main home is not told whose answer it is: $notes"
-  assert_contains "$notes" "now-a - Title of now-a" "Do it now never reached the main home: $notes"
-  assert_contains "$notes" "use the blue one" "free text never reached the main home: $notes"
-  assert_equals 1 "$(grep -o 'rethink the whole design' <<<"$notes" | wc -l | tr -d ' ')" "one reply to a topic became several notes: $notes"
-  assert_contains "$notes" "topic-e - Title of topic-e" "the topic's note lost its first question: $notes"
-  assert_contains "$notes" "topic-f - Title of topic-f" "the topic's note lost its second question: $notes"
-  assert_contains "$notes" "done-typed - Title of done-typed" "unmarked typed Done must reach the main home: $notes"
-  assert_not_contains "$notes" later-c "a backlog answer needs nobody: $notes"
-  assert_not_contains "$notes" done-d "structured Done needs nobody: $notes"
-  [ -f "$main/state/mate.idle-exit" ] || fail "applying an answer opened the closed home"
-
-  # The session comes back and another listener sees the same capture.
-  capture=$(find "$home/state" -type f -name '*.result' -exec grep -l 'use the blue one' {} + | head -n 1)
-  [ -n "$capture" ] || fail "no capture was kept to replay"
-  before=$(tasks_in "$home" show text-b --full)
-  replay_capture "$home" "$(cat "$capture")" >/dev/null 2>&1 || true
-  assert_equals "$notes" "$(inbox_notes "$main")" "a replay in the closed home told the main home twice"
-  rm -f -- "$main/state/mate.idle-exit"
-  replay_capture "$home" "$(cat "$capture")" >/dev/null 2>&1 || true
-  assert_equals "$before" "$(tasks_in "$home" show text-b --full)" "the returning session applied the answer again"
-  assert_equals "$notes" "$(inbox_notes "$main")" "the returning session told the main home again"
-  assert_not_contains "$(inbox_notes "$home")" "blue one" "the returning session was handed the answer again"
-  pass "an answer to a closed home is applied once, without its session, and work reaches the main home"
+  FAKE_QUARTERDECK_CAPS=$caps run_listener_once "$home" quarterdeck-testhome >/dev/null
+  assert_contains "$(tasks_in "$home" show pick --full)" "2099-02-03" "the snooze was not recorded"
+  assert_equals "" "$(main_home_tick "$main" "$home")" "a snooze started the stopped session"
+  pass "a snooze is recorded and leaves a stopped team stopped"
 }
 
 # The call the main home's idle tick makes: the listener outlives its bounded
@@ -85,56 +109,13 @@ test_a_started_listener_serves_a_closed_home() {
   page_cli "$home" answer "$key" north
   while [ "$(item_status "$home" "$key")" != closed ] && [ "$i" -lt 300 ]; do sleep 0.1; i=$((i + 1)); done
   assert_contains "$(tasks_in "$home" show pick-route --full)" "Answer: north" "the started listener did not apply the answer"
-  [ ! -s "$home/state/.wake-queue" ] || fail "the closed home was woken: $(cat "$home/state/.wake-queue")"
+  while [ ! -s "$home/state/.wake-queue" ] && [ "$i" -lt 400 ]; do sleep 0.1; i=$((i + 1)); done
+  assert_contains "$(cat "$home/state/.wake-queue" 2>/dev/null)" "procevent quarterdeck" "the later answer queued nothing in the closed home"
   pass "a listener started for a closed home applies a later answer by itself"
 }
 
-test_a_closed_home_whose_main_home_cannot_be_told_falls_back() {
-  local home main
-  home=$(page_home closed-untold)
-  main=$(close_home "$home")
-  captain "$home" hold pick-route --title "Pick a route" --reason "North or south?" --repo sample --option north --option south --recommend north >/dev/null \
-    || fail "hold failed"
-  page_cli "$home" answer "fm:testhome:pick-route:1:$STAMP" north
-  : > "$main/state/inbox"
-  rm -f -- "$home/state/.wake-queue"
-  arm_listener "$home"
-  run_listener_once "$home" quarterdeck-testhome >/dev/null
-  assert_contains "$(tasks_in "$home" show pick-route --full)" "Answer: north" "the answer was not recorded"
-  assert_contains "$(cat "$home/state/.wake-queue" 2>/dev/null)" "procevent quarterdeck quarterdeck-testhome" \
-    "an answer nobody was told about did not fall back to this home's own wake"
-  pass "an answer the main home cannot be told about opens the closed home instead"
-}
-
-# A later item that cannot be applied ends the run, and the retry reports the
-# earlier one as already applied, so its note must reach the main home first.
-test_a_later_failure_keeps_the_earlier_main_home_note() {
-  local home main capture
-  home=$(page_home closed-partial)
-  main=$(close_home "$home")
-  for task in pick-a pick-b; do
-    captain "$home" hold "$task" --title "Title of $task" --reason "captain must decide $task" --repo sample \
-      --needs decision --option yes --option no --recommend yes >/dev/null || fail "hold failed"
-  done
-  arm_listener "$home"
-  cat > "$home/fakebin/tasks-axi" <<SH
-#!/usr/bin/env bash
-case " \$* " in *" pick-b "*) exit 124 ;; esac
-exec "$TASKS_AXI_BIN" "\$@"
-SH
-  chmod +x "$home/fakebin/tasks-axi"
-  capture=$(jq -cn --arg st "$STAMP" '{items: [
-    {key:"fm:testhome:pick-a:1:\($st)", task:"pick-a", occurrence:1, trigger:"answer", mode:"done",
-      answer:"use the blue one", action:"", answeredAt:"2026-01-02T03:05:00Z", snoozedUntil:"", responseId:"r1"},
-    {key:"fm:testhome:pick-b:1:\($st)", task:"pick-b", occurrence:1, trigger:"reopen", mode:"done",
-      answer:"look again", action:"", answeredAt:"2026-01-02T03:06:00Z", snoozedUntil:"", responseId:"r2"}]}')
-  ! replay_capture "$home" "$capture" >/dev/null 2>&1 || fail "the fixture's second item did not fail"
-  assert_contains "$(inbox_notes "$main")" "use the blue one" "the earlier answer never reached the main home"
-  pass "a failure on a later item keeps the earlier item's note to the main home"
-}
-
-# A notice reply already handed to the main home is not handed over again by
-# the session that comes back before the notice is closed.
+# A notice reply already handed over is not handed over again by the session
+# that comes back before the notice is closed.
 test_a_closed_homes_notice_reply_is_handed_over_once() {
   local home main caps="wait response result-text" key=fm-news:testhome:crash
   home=$(page_home closed-notice)
@@ -150,13 +131,13 @@ SH
   chmod +x "$home/fakebin/firstmate-quarterdeck"
   arm_listener "$home"
   FAKE_QUARTERDECK_CAPS=$caps run_listener_once "$home" quarterdeck-testhome >/dev/null
-  assert_contains "$(inbox_notes "$main")" "Fix it" "the reply never reached the main home"
+  assert_contains "$(inbox_notes "$home")" "Fix it" "the reply never reached the closed home's inbox"
   [ "$(item_status "$home" "$key")" = answered ] || fail "the fixture did not leave the notice unacknowledged"
   rm -f -- "$main/state/mate.idle-exit" "$home/once.done"
   mv -- "$home/page-command" "$home/fakebin/firstmate-quarterdeck"
   FM_QUARTERDECK_RETRY_SECONDS=0 FAKE_QUARTERDECK_CAPS=$caps run_listener_once "$home" quarterdeck-testhome >/dev/null
   [ "$(item_status "$home" "$key")" = closed ] || fail "the returning session did not close the notice"
-  assert_not_contains "$(inbox_notes "$home")" "Fix it" "the returning session was handed the same reply"
+  assert_equals 1 "$(inbox_notes "$home" | grep -c 'Fix it')" "the returning session was handed the same reply again"
   pass "a notice reply taken while a home is closed is not handed over again when it opens"
 }
 
@@ -599,11 +580,10 @@ SH
 
 test_what_the_captain_does_on_a_notice_reaches_firstmate
 test_a_notice_reply_is_kept_until_it_is_handed_over
-test_answers_to_a_closed_home_are_applied_without_its_session
+test_what_the_captain_does_starts_a_stopped_team
+test_a_snooze_leaves_a_stopped_team_stopped
 test_a_started_listener_serves_a_closed_home
-test_a_closed_home_whose_main_home_cannot_be_told_falls_back
 test_a_closed_homes_notice_reply_is_handed_over_once
-test_a_later_failure_keeps_the_earlier_main_home_note
 test_a_question_a_turn_ends_on_is_one_item
 test_a_declared_question_answered_on_the_page_reaches_the_session
 test_a_listener_lost_during_a_turn_is_back_by_its_end

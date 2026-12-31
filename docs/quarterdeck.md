@@ -266,12 +266,12 @@ Typed words with any press (including unmarked "done"), an offered option, Do it
 ## Answers to a second mate whose session is closed
 
 While a second mate sits idle, and after its session stops because it is idle, the main home's watcher keeps that home's listener running ([Idle session exit](configuration.md#idle-session-exit-configidle-exit)).
-An answer is applied to the second mate's own records at once, and its session is not started.
-An answer that leaves work to do, such as "Do it now", typed text, a re-check, an answer this home does not know, any press with typed words, or anything but Already done on a notice, also becomes one inbox note in the main home, which decides whether to open the second mate.
-The questions of one topic that got the same reply share one note.
-When the main home cannot be told, the answer opens the second mate instead.
+An answer is applied to the second mate's own records at once, and its wake is queued in that home with the captain's words.
+The main home's next check starts the session on that queued wake, as it does for a note or a Plan button sent to that home.
+This holds for every answer, comment, re-check, Overrule and Drop, also for the presses that start no model in an open home, because a stopped session has nobody to act on what they changed.
+Only a Later snooze, and Already done on a notice with no typed words, leave the session stopped.
 Each answer is applied and handed over once, including when the session comes back.
-`bin/fm-procevent-quarterdeck.sh` owns which answers need work.
+`bin/fm-procevent-quarterdeck.sh` owns the exact rules.
 
 ## The server
 

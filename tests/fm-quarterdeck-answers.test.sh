@@ -191,7 +191,7 @@ test_listener_closes_already_done_as_done() {
 
 # An answer action newer than this home, and an answer that carries no text.
 test_an_answer_this_home_does_not_know_stays_held_and_says_so() {
-  local home main show notes
+  local home main show
   home=$(page_home unknown-answer)
   main=$(close_home "$home")
   captain "$home" hold pick-a --title "Pick a" --reason "captain must decide a" --repo sample --needs decision --option yes --option no --recommend yes >/dev/null \
@@ -204,11 +204,10 @@ test_an_answer_this_home_does_not_know_stays_held_and_says_so() {
   assert_not_contains "$show" "Resolution mode:" "an unknown answer was recorded as applied: $show"
   assert_result "$home" pick-a 'not applied: this home does not know the answer "teleport"; it stays held'
   [ "$(item_status "$home" "fm:testhome:pick-a:1:$STAMP")" = answered ] || fail "an unknown answer retired its item"
-  notes=$(inbox_notes "$main")
-  assert_contains "$notes" "Move it to the other yard" "the main home never heard of an answer nobody applied: $notes"
-  rm -f "$home/once.done"
+  assert_closed_home_starts "$main" "$home" "an answer nobody could apply"
+  rm -f "$home/once.done" "$home/state/.wake-queue"
   FM_QUARTERDECK_RETRY_SECONDS=0 run_listener_once "$home" quarterdeck-testhome >/dev/null
-  assert_equals "$notes" "$(inbox_notes "$main")" "an unknown answer was handed over again on a retry"
+  [ ! -s "$home/state/.wake-queue" ] || fail "an unknown answer was handed over again on a retry"
   replay_capture "$home" "$(jq -cn --arg st "$STAMP" '{items: [{key:"fm:testhome:pick-a:1:\($st)", task:"pick-a",
     occurrence:1, trigger:"answer", mode:"done", answer:"", action:"", answeredAt:"", snoozedUntil:"", responseId:""}]}')" \
     >/dev/null 2>&1 || true
@@ -244,10 +243,9 @@ test_already_done_on_a_notice_asks_for_nothing() {
   pass "Already done on a notice settles quietly, journals once, and asks nobody for work"
 }
 
-# Words typed with a notice press reach the session that can act on them: this
-# home's while open, the main home's while closed.
+# Words typed with a notice press reach this home's session, open or closed.
 test_words_typed_with_a_notice_press_are_handed_over() {
-  local home main="" where action words target notes caps="wait response result-text" key=fm-news:testhome:crash
+  local home main="" where action words notes caps="wait response result-text" key=fm-news:testhome:crash
   for where in open closed; do
     for action in already_done needs-answer; do
       words="Already done: restarted it"
@@ -258,9 +256,8 @@ test_words_typed_with_a_notice_press_are_handed_over() {
       FAKE_QUARTERDECK_CAPS=$caps page_cli "$home" answer "$key" "$words" --action "$action"
       arm_listener "$home"
       FAKE_QUARTERDECK_CAPS=$caps run_listener_once "$home" quarterdeck-testhome >/dev/null
-      target=$home
-      [ "$where" = open ] || target=$main
-      notes=$(inbox_notes "$target")
+      [ "$where" = open ] || assert_equals "" "$(find "$main/state/inbox" -type f 2>/dev/null)" "the main home was told instead"
+      notes=$(inbox_notes "$home")
       assert_contains "$notes" "$words" "the words typed with a notice $action were lost ($where)"
       if [ "$action" = needs-answer ]; then
         assert_not_contains "$notes" "now closed on the page" "needs-answer note falsely claimed the notice was already closed ($where)"
@@ -335,12 +332,12 @@ SH
   pass "every ACTION_META label and default text stays quiet and records no Captain note"
 }
 
-# A needs-answer with typed words on a closed second mate sends its note once to
-# the main home; if conversion does not finish and the mate opens before retry,
+# A needs-answer with typed words on a closed second mate leaves its note once in
+# the mate's inbox; if conversion does not finish and the mate opens before retry,
 # the sent marker survives notice_unasked and the mate never gets a second copy.
 test_needs_answer_typed_words_not_sent_twice_across_home_open() {
   local home main caps="wait response result-text resolve-reason" key=fm-news:testhome:na-retry
-  local question=ask-needs-answer-na-retry stub words="also inspect the nightly job" main_notes
+  local question=ask-needs-answer-na-retry stub words="also inspect the nightly job" notes
   home=$(page_home na-typed-retry)
   main=$(close_home "$home")
   printf 'Body.\n' | FAKE_QUARTERDECK_CAPS=$caps quarterdeck "$home" fyi --author dispatcher na-retry "Title" || fail "could not post na-retry"
@@ -354,17 +351,17 @@ SH
     page_cli "$home" answer "$key" "$words" --action needs-answer
   arm_listener "$home"
   FM_SUPERVISION_ENGINE_CLAUDE_BIN="$stub" FAKE_QUARTERDECK_CAPS=$caps run_listener_once "$home" quarterdeck-testhome >/dev/null
-  main_notes=$(inbox_notes "$main")
-  assert_contains "$main_notes" "$words" "closed mate needs-answer typed words never reached main: $main_notes"
-  assert_contains "$main_notes" "still being converted" "needs-answer note did not state conversion is still running"
+  notes=$(inbox_notes "$home")
+  assert_contains "$notes" "$words" "closed mate needs-answer typed words never reached its inbox: $notes"
+  assert_equals "" "$(find "$main/state/inbox" -type f 2>/dev/null)" "the main home was told instead"
+  assert_contains "$notes" "still being converted" "needs-answer note did not state conversion is still running"
   [ "$(item_status "$home" "$key")" = answered ] || fail "unfinished conversion closed notice early"
 
   # Main opens the second mate, then a retry runs while the notice is still unasked.
   rm -f -- "$main/state/mate.idle-exit" "$home/once.done"
   FM_QUARTERDECK_RETRY_SECONDS=0 FM_SUPERVISION_ENGINE_CLAUDE_BIN="$stub" FAKE_QUARTERDECK_CAPS=$caps \
     run_listener_once "$home" quarterdeck-testhome >/dev/null
-  assert_not_contains "$(inbox_notes "$home")" "$words" "retry after mate opened delivered typed words a second time to the mate"
-  assert_equals "$main_notes" "$(inbox_notes "$main")" "retry sent a second copy to main"
+  assert_equals 1 "$(inbox_notes "$home" | grep -c "$words")" "retry after mate opened delivered typed words a second time"
 
   # Once the question is held, the next retry closes the notice and cleans up the sent marker.
   FAKE_QUARTERDECK_CAPS=$caps captain "$home" hold "$question" --title "Title" --reason "Which?" --needs decision \
@@ -373,7 +370,7 @@ SH
   FM_QUARTERDECK_RETRY_SECONDS=0 FM_SUPERVISION_ENGINE_CLAUDE_BIN="$stub" FAKE_QUARTERDECK_CAPS=$caps \
     run_listener_once "$home" quarterdeck-testhome >/dev/null
   [ "$(item_status "$home" "$key")" = closed ] || fail "notice did not close after question was shown"
-  assert_not_contains "$(inbox_notes "$home")" "$words" "closing retry delivered typed words to the mate"
+  assert_equals 1 "$(inbox_notes "$home" | grep -c "$words")" "closing retry delivered typed words again"
   [ ! -e "$home/state/quarterdeck/notice-told/na-retry" ] || fail "notice-told marker was not cleaned up after close"
   pass "needs-answer typed-words note survives retry writes and is not delivered twice after home opens"
 }
@@ -825,12 +822,6 @@ test_an_answered_todo_comes_back_only_with_a_new_question() {
 }
 
 COMMENT_CAPS="action actions snooze wait response result-text resolve-reason"
-
-# comment_on <home> <key> <words> [<time>]: a question or a comment, sent from
-# the page's comment box, which leaves the card open.
-comment_on() {
-  FAKE_QUARTERDECK_NOW="${4:-}" page_cli "$1" answer "$2" "$3" --keep-open
-}
 
 listen() {  # <home>
   rm -f "$1/once.done"

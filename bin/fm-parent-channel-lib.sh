@@ -67,8 +67,6 @@ _FM_PARENT_CHANNEL_LIB_DIR="$(d=${BASH_SOURCE[0]%/*}; [ "$d" != "${BASH_SOURCE[0
 FM_PARENT_CHANNEL_ID=
 # shellcheck disable=SC2034 # Output globals read by sourcing callers.
 FM_PARENT_CHANNEL_ROUTE=
-# shellcheck disable=SC2034 # Output globals read by sourcing callers.
-FM_PARENT_CHANNEL_HOME=
 
 # A mate id is used as a file-name component in the parent home, so it is
 # accepted only when it is path-safe: no empty value, leading dot, slash, or
@@ -128,14 +126,12 @@ fm_parent_channel_destination() {  # <home> <state>
 }
 
 # True when <home> is a local mate whose session its parent stopped on purpose
-# (bin/fm-idle-exit.sh's record, kept through the stop and the relaunch), so
-# nothing in that home reads a wake. Sets FM_PARENT_CHANNEL_ID to the mate's id
-# and FM_PARENT_CHANNEL_HOME to the parent home that can open it again.
+# (bin/fm-idle-exit.sh's record, kept through the stop and the relaunch), so a
+# wake queued in that home is read once the parent's next tick starts it again.
+# Sets FM_PARENT_CHANNEL_ID to the mate's id.
 fm_parent_channel_session_closed() {  # <home>
   fm_parent_channel_destination "$1" "$1/state" >/dev/null || return 1
   [ "$FM_PARENT_CHANNEL_ROUTE" = local ] || return 1
-  # shellcheck disable=SC2034 # Output global read by sourcing callers.
-  FM_PARENT_CHANNEL_HOME=$FM_SECONDMATE_PARENT_HOME
   [ -f "$FM_SECONDMATE_PARENT_HOME/state/$FM_PARENT_CHANNEL_ID.idle-exit" ]
 }
 

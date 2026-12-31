@@ -675,6 +675,38 @@ close_home() {  # <home>: prints the main home
   printf '%s\n' "$main"
 }
 
+# comment_on <home> <key> <words> [<time>]: a question or a comment, sent from
+# the page's comment box, which leaves the card open.
+comment_on() {
+  FAKE_QUARTERDECK_NOW="${4:-}" page_cli "$1" answer "$2" "$3" --keep-open
+}
+
+# One tick of the main home's watcher over the closed mate <home>, with stand-ins
+# for the terminal program and the lifecycle command. Prints what was asked of
+# that command, so nothing printed means the session stays closed.
+main_home_tick() {  # <main> <home>
+  local main=$1 home=$2 bin=$1/tickbin
+  mkdir -p "$bin"
+  printf '#!/usr/bin/env bash\nexit 1\n' > "$bin/tmux"
+  printf '#!/usr/bin/env bash\nprintf "%%s\\n" "$*" >> "%s"\n' "$main/control.log" > "$bin/fm-control.sh"
+  chmod +x "$bin/tmux" "$bin/fm-control.sh"
+  : > "$main/control.log"
+  printf 'window=fm:fm-mate\nkind=secondmate\nharness=claude\nworktree=%s\nhome=%s\n' "$home" "$home" > "$main/state/mate.meta"
+  PATH="$bin:$PATH" TMUX='' FM_BACKEND=tmux FM_HOME="$main" FM_STATE_OVERRIDE="$main/state" FM_CONFIG_OVERRIDE="$main/config" \
+    FM_IDLE_EXIT_CONTROL_BIN="$bin/fm-control.sh" FM_IDLE_EXIT_LISTEN_BIN=true FM_IDLE_EXIT_INLINE=1 \
+    "$ROOT/bin/fm-idle-exit.sh" tick >/dev/null || return 1
+  cat "$main/control.log"
+}
+
+# The closed mate <home> was given its own wake for the captain's press, the
+# main home was told nothing, and the main home's next tick starts the session.
+assert_closed_home_starts() {  # <main> <home> <what>
+  assert_contains "$(cat "$2/state/.wake-queue" 2>/dev/null)" "$(printf '\tcheck\t')" "$3 queued nothing in the closed home"
+  assert_equals "" "$(find "$1/state/inbox" -type f 2>/dev/null)" "$3 went to the main home's inbox"
+  assert_contains "$(main_home_tick "$1" "$2")" "mate relaunch" "$3 did not start the stopped session"
+  assert_absent "$1/state/mate.idle-exit" "$3 left the session recorded as stopped"
+}
+
 # Run last in every Quarterdeck suite: nothing it did may have reached a real CLI
 # or server, or written outside its own temp QUARTERDECK_HOME.
 require_no_writes_outside_quarterdeck_home() {
